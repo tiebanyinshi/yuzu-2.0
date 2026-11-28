@@ -133,6 +133,11 @@ export type AuditAction =
   | 'tag_deposit_received'
   | 'tag_away_locked'
   | 'tag_away_unlocked'
+  // 8.2.30 收银申请：提交、处理（批准 / 驳回 / 失效 / 撤回）
+  | 'cashier_request_submit'
+  | 'cashier_request_decide'
+  // 8.2.30 出品单的等叫、起菜、加急、打包
+  | 'dining_kitchen_flags'
   | 'leisure_setup'
   | 'technician_card_bound'
   | 'tag_deposit_refunded'
@@ -149,9 +154,11 @@ export type AuditAction =
   | 'hand_tags_imported'
   | 'hand_tag_locked'
   | 'locker_opened'
-  // 柜锁发卡器（docs/LOCKERS_V8149.md 第 6 节）
+  // 柜锁发卡器、自选柜（docs/LOCKERS_V8149.md 第 6、7 节）
   | 'locker_card_written'
   | 'locker_card_cleared'
+  | 'locker_select_opened'
+  | 'locker_select_released'
   | 'hand_tag_unlocked'
   | 'hand_tag_updated'
   | 'technician_saved'

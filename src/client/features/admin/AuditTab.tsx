@@ -78,6 +78,9 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   tag_deposit_received: { label: '收手牌押金', tone: 'yuzu' },
   tag_away_locked: { label: '锁牌外出', tone: 'clay' },
   tag_away_unlocked: { label: '锁牌解锁', tone: 'lake' },
+  cashier_request_submit: { label: '提交收银申请', tone: 'ember' },
+  cashier_request_decide: { label: '处理收银申请', tone: 'lake' },
+  dining_kitchen_flags: { label: '等叫 / 起菜 / 加急 / 打包', tone: 'yuzu' },
   tag_deposit_refunded: { label: '退手牌押金', tone: 'lake' },
   emenu_order: { label: '平板点餐下单', tone: 'yuzu' },
   // 管家部（8.0.12）：建档、余额核对、凭证、预约接待、交班、名称核准、导出等都记在这一类，详情里的「label」写着具体是哪一样
@@ -105,6 +108,8 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   locker_opened: { label: '远程开柜', tone: 'ember' },
   locker_card_written: { label: '发卡器写手牌', tone: 'ember' },
   locker_card_cleared: { label: '发卡器清手牌', tone: 'neutral' },
+  locker_select_opened: { label: '远程开手机柜', tone: 'ember' },
+  locker_select_released: { label: '释放手机柜', tone: 'neutral' },
   hand_tag_updated: { label: '修改手牌', tone: 'neutral' },
   technician_saved: { label: '保存技师', tone: 'neutral' },
   technicians_imported: { label: '导入技师名册', tone: 'ember' },
