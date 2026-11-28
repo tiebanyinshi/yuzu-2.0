@@ -328,6 +328,7 @@
 - **8.2.30 收银合并（`760`–`769`，店主 2026-11-27 评审 PR #68 后定，设计见 `docs/V8230_CASHIER.md`）**：同事的收银员工作台原型里柚子缺的部分（对照见 `docs/CASHIER_MERGE.md`）——港元现金收款、大额找零确认、没权限的收银员申请退款 / 反结账、交班盲点与交接清单、餐饮的等叫 / 加急 / 打包、沽清一键恢复、待催、分次上菜、杯贴。键盘优先、发卡台界面、速查归主线 8.2.21–8.2.23，手牌没收回归 8.2.24，这里不做。一个 PR；main 到 8.2.25 以后才合并。
   - `760`（`760_cashier_v8230.sql`）：结账收款的港元列（`checkout_payments.fx_*`）、班次的港元应有 / 实点（`shifts.expected_hkd`、`counted_hkd`）、收银申请 `cashier_requests`；操作编号与「确认作废」追加 `cashier_request`。回滚 `docs/rollback/760_cashier_v8230.down.sql`。
   - `761`（`761_dining_v8230.sql`）：出品单的等叫、加急、打包与已上份数（`kitchen_items.hold`、`urgent`、`takeaway`、`served_qty`）。回滚 `docs/rollback/761_dining_v8230.down.sql`。
+- **手机柜自选柜（不改版本号，店主 2026-11-27）**：衣物柜是固定柜、手机柜是自选柜，一张手牌只能占一个手机柜。柜锁桥加自选柜三个接口（列占用、远程开、释放，能力 `select`），柜况页加「手机柜」：标出一牌多柜、已退牌还占着、不认得的卡，店长、值班经理能远程开、释放（`docs/LOCKERS_V8149.md` 第 7 节）。退牌后每分钟自动释放手机柜（柜门还关着的不放，GK3，`LOCKER_AUTO_RELEASE`）。没有迁移。
 - **8.2.18 之后的小修（`740`–`749`，不改版本号，随下一个版本标签发）**：店主报升级后前台自检把 8.2.4 一报多建的技师预约报成重叠（570 加标记时历史预约一律是 false；设计见 `docs/V8222_TECHNICIANS.md` 第 11 节）。
   - `740`（`740_booking_batch_overlap.sql`）：按操作编号（`idempotency_keys` 的 `booking_create` 与 `batchRowKey` 推出的行编号）认出 8.2.4 一报多的技师预约，只把 `technician_overlap` 补成 true、每张记一条审计 `booking_overlap_backfill`；对不上的不动。函数 `yuzu_booking_batch_row_key`、`yuzu_booking_batch_links`（只读核对 `scripts/diagnose-booking-overlap.sql` 共用）。回滚 `docs/rollback/740_booking_batch_overlap.down.sql`。
 - **8.2.20（`620`–`629`，原排 8.2.10）**：《新店系统需求现场走场确认》第二节（休闲娱乐：网吧、桌球按台位刷手牌计时、单独收费，价目表一键建；设计见 `docs/V82220_LEISURE.md`）。
