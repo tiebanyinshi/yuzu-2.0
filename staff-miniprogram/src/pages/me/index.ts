@@ -7,6 +7,7 @@ import { messageOf } from '../../utils/api';
 import { appVersion } from '../../config/env';
 import { initialOf } from '../../utils/format';
 import { requireMe, toLogin } from '../../utils/guard';
+import { canteenOnlyNote } from '../../utils/canteen-only';
 import { instanceTag, versionText } from '../../utils/instance';
 import type { LevelView } from '../../utils/academy';
 import { levelView, loadAcademyMe } from '../../utils/academy';
@@ -43,6 +44,8 @@ Page({
     error: '',
     hasAcademy: false,
     level: null as LevelCard | null,
+    /** 用柚子饭堂账号登录的饭堂身份要写的那句提示（docs/ACCOUNT_UNIFY.md 第 4 节） */
+    canteenNote: '',
   },
 
   onLoad() {
@@ -100,6 +103,8 @@ Page({
       appVersion: appVersion() || '开发版',
       serverVersion: versionText(me.build.version, me.build.commit),
       tag: instanceTag(me.build.instance),
+      // 用柚子饭堂账号登录的饭堂身份：没有微信绑定、不能在这里改密码（饭堂密码在柚子饭堂改）
+      canteenNote: canteenOnlyNote(me),
     });
   },
 
