@@ -121,6 +121,12 @@ export interface PostOptions {
   customSource?: 'dining';
   /** 点单页下单（8.2.8）：登记了此刻这一餐的客人，餐厅出品口的菜自动折成 0（餐台自助） */
   buffet?: boolean;
+  /**
+   * 认不认请求里的 `noKitchen`（8.2.33）：只有收银台挂账接口（frontdesk/routes.ts）带 true。
+   * 别的入口（点单页、房态、钟房、渠道……）共用这份请求格式，带了 `noKitchen` 一律拒绝，
+   * 免得只有点单权限的人让菜跳过沽清与厨房、直接记已上菜（Codex 安全审查 d26bceb 的 P2）
+   */
+  allowNoKitchen?: boolean;
 }
 
 export type PostInputParsed = z.output<typeof PostInput>;
@@ -192,6 +198,7 @@ export async function postCharges(deps: Deps, visitId: number, raw: PostInputDat
  */
 export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: PostInputParsed, meta: PostTxMeta, ctx: OpContext, options: PostOptions = {}): Promise<PostResult> {
   const { key, requestHash, backfill, channel } = meta;
+  if (input.noKitchen && !options.allowNoKitchen) throw badRequest('这个入口不能用「不出厨房单」（只有收银台补单可以）', { field: 'noKitchen' });
   const at = backfill?.at ?? ctx.at ?? new Date();
   // ③ 来访 → 账单
   const visit = (await lockVisits(tx, [visitId])).get(visitId)!;

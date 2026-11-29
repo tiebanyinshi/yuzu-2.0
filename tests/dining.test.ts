@@ -348,6 +348,18 @@ describe('结账与补录', () => {
       noKitchen: false,
     });
     expect(bad.status).toBe(400);
+    // 别的入口不认 noKitchen：点单页下单带了照样拒绝，什么都不建（Codex 安全审查 d26bceb 的 P2）
+    const u = await enter();
+    const viaOrder = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', {
+      clientKey: randomUUID(),
+      visitId: u.id,
+      lines: [{ itemId: dish, quantity: 1 }],
+      expectedTotal: 1500,
+      noKitchen: true,
+    });
+    expect(viaOrder.status, JSON.stringify(viaOrder.body)).toBe(400);
+    expect(await ctx.sql`SELECT id FROM kitchen_items WHERE visit_id = ${u.id}`).toHaveLength(0);
+    expect(await remainingOf(dish)).toBe(4);
     expect((await limit(dish, null)).status).toBe(200);
   });
 });
