@@ -34,3 +34,19 @@
 .past .row-title {
   color: var(--ink-2);
 }
+.rest .row-title {
+  color: var(--ink-3);
+}
+.section {
+  margin-top: 32rpx;
+}
+.shifts-head .row-title {
+  font-weight: 600;
+}
+.tag.late {
+  background-color: var(--warn-soft);
+  color: var(--warn);
+}
+.tag + .tag {
+  margin-left: 8rpx;
+}

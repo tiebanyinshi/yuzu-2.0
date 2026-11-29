@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { MyAttendance, MySchedule } from '../../src/shared/oa';
 import type { Directory } from '../../src/shared/oa-directory';
 import type { MyPayslipDetail } from '../../src/shared/oa-payroll';
-import { attendanceRows, balanceRows, dayRows, entryText } from '../src/utils/attendance';
+import { attendanceRows, balanceRows, dayRows, entryText, shiftInfoRows } from '../src/utils/attendance';
 import { directoryGroups } from '../src/utils/directory';
 import { pageOfLink } from '../src/utils/links';
 import { centsOf, yuan } from '../src/utils/money';
@@ -46,9 +46,34 @@ describe('排班与考勤', () => {
       following: { date: '2026-12-01', items: [] },
     } as unknown as MySchedule;
     const rows = dayRows(s);
-    expect(rows[0]).toMatchObject({ shifts: '早班 09:00–18:00', past: true, isToday: false });
-    expect(rows[1]).toMatchObject({ isToday: true, statusText: '请假（上午）' });
-    expect(rows[2]!.statusText).toBe('休息');
+    expect(rows[0]).toMatchObject({ title: '早班', shifts: '早班 09:00–18:00', past: true, isToday: false, tonight: false });
+    expect(rows[1]).toMatchObject({ isToday: true, statusText: '请假（上午）', title: '请假（上午）' });
+    expect(rows[2]).toMatchObject({ statusText: '休息', title: '休', shifts: '' });
+  });
+
+  it('排班（WCP RD-06）：几个班写班次名、时间点开看；第二天 00:00 上班的前一天标「今晚」（月底看下个月 1 号）', () => {
+    const item = (name: string, startMinute: number, endMinute: number) => ({ shiftId: 1, name, startMinute, endMinute, inAdvanceMinutes: 0, consecutive: false });
+    const s = {
+      month: '2026-11',
+      today: '2026-11-01',
+      days: [
+        { date: '2026-11-29', items: [item('早班', 540, 1080), item('晚班', 1080, 1380)], status: 'work' },
+        { date: '2026-11-30', items: [], status: 'absent' },
+      ],
+      following: { date: '2026-12-01', items: [item('夜班', 0, 480)] },
+    } as unknown as MySchedule;
+    const rows = dayRows(s);
+    expect(rows[0]).toMatchObject({ title: '早班、晚班', shifts: '早班 09:00–18:00；晚班 18:00–23:00', tonight: false });
+    expect(rows[1]).toMatchObject({ title: '缺勤', tonight: true });
+  });
+
+  it('班次信息：名称、上下班（跨天写「次日」）、休息段', () => {
+    const rows = shiftInfoRows([
+      { id: 1, name: '早班', startMinute: 540, endMinute: 1080, restStartMinute: 720, restEndMinute: 780 },
+      { id: 2, name: '夜班', startMinute: 1320, endMinute: 360, restStartMinute: null, restEndMinute: null },
+    ]);
+    expect(rows[0]).toEqual({ id: 1, name: '早班', times: '上班 09:00 · 下班 18:00', overnight: false, rest: '休息 12:00–13:00' });
+    expect(rows[1]).toEqual({ id: 2, name: '夜班', times: '上班 22:00 · 下班 次日 06:00', overnight: true, rest: '' });
   });
 
   it('考勤：缺卡、30 天内、没有审批中的补卡单才给补卡', () => {

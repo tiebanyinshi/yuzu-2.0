@@ -399,3 +399,13 @@ describe('开关与后台（SP12）', () => {
     expect((await s('GET', '/api/staffmp/me', r.body.token)).status).toBe(200);
   });
 });
+
+describe('我的排班的班次信息（WCP RD-06，员工小程序 1.2.2）', () => {
+  it('员工小程序端口转发 GET /api/oa/me/shifts：登录了就能看门店启用的班次（只读）', async () => {
+    const { body } = await pwLogin('clerk');
+    const r = await s('GET', '/api/staffmp/oa/me/shifts', body.token);
+    expect(r.status).toBe(200);
+    expect(Array.isArray(r.body)).toBe(true);
+    expect((await s('GET', '/api/staffmp/oa/me/shifts')).status).toBe(401);
+  });
+});

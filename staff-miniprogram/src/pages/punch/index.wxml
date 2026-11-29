@@ -7,6 +7,15 @@
       <view class="t-title-s label">{{view.label}}</view>
       <view class="t-body muted detail">{{view.detail}}</view>
 
+      <view wx:if="{{fence.gate !== 'free'}}" class="fence {{fence.tone}}">
+        <view class="fence-title">{{fence.title}}</view>
+        <view wx:if="{{fence.detail}}" class="fence-detail">{{fence.detail}}</view>
+        <view class="fence-actions">
+          <view wx:if="{{fence.gate !== 'locating'}}" class="link" bindtap="onRelocate" aria-role="button">重新定位</view>
+          <view wx:if="{{fence.gate === 'out' && view.outworkAllowed && !outwork && !pending}}" class="link" bindtap="onToOutwork" aria-role="button">在外面办事？改成外勤打卡</view>
+        </view>
+      </view>
+
       <view wx:if="{{result}}" class="result {{resultLate ? 'late' : ''}} fade-in">✓ {{result}}</view>
 
       <view wx:if="{{view.blocked}}" class="notice info blocked">{{view.blocked}}</view>
@@ -19,14 +28,14 @@
       </view>
 
       <view wx:if="{{actionError}}" class="notice error action-error">{{actionError}}</view>
-      <button wx:if="{{locationDenied}}" class="btn secondary block setting" hover-class="pressed" hover-stay-time="120" bindtap="onOpenSetting">去打开定位</button>
+      <button wx:if="{{locationDenied || fence.needSetting}}" class="btn secondary block setting" hover-class="pressed" hover-stay-time="120" bindtap="onOpenSetting">去打开定位</button>
 
       <block wx:if="{{!pending && !outwork}}">
-        <button wx:if="{{view.primary}}" class="btn primary block go" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onPunch">
+        <button wx:if="{{view.primary}}" class="btn primary block go" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !fence.canPunch}}" bindtap="onPunch">
           {{busy ? '正在打卡…' : (view.primary === 'in' ? '上班打卡' : '下班打卡')}}
         </button>
         <view wx:if="{{view.early}}" class="early">
-          <view class="link" bindtap="onEarly">{{busy ? '正在打卡…' : '提前下班'}}</view>
+          <view class="link {{fence.canPunch ? '' : 'off'}}" bindtap="onEarly">{{busy ? '正在打卡…' : '提前下班'}}</view>
           <view class="t-caption">还没到下班时间，打了会记早退</view>
         </view>
       </block>

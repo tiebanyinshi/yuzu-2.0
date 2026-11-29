@@ -2,6 +2,9 @@
 //   · 大字的此刻（门店的钟），下面写门店系统回的「下一张卡」；主按钮只有上班打卡、已到下班时间的下班打卡；
 //     没到下班时间只有文字按钮「提前下班」，先确认「会记早退」；
 //   · 要定位的考勤组才取位置（WGS-84，与打卡点同一个坐标系）；没给定位权限的说清楚、给「去打开定位」；
+//   · 打卡围栏（WCP RD-05，1.2.2，utils/fence.ts）：要定位的考勤组进页面就取位置，开着每 30 秒再取一次（wx.getLocation 正式版
+//     30 秒内只认第一次），「重新定位」马上再取；不在范围内、取不到位置时打卡按钮置灰，写明离最近的打卡点多远、范围多大，
+//     走进范围自动变成可点；不在范围内、考勤组允许外勤的可以改成外勤打卡。点打卡时照旧再取一次位置交给门店系统核对；
 //   · 发之前看一眼有没有网：没网直接说到有信号的地方再点，不排队（打卡时间按门店系统收到的时刻记，SP16）；
 //   · 不在打卡范围内、考勤组允许外勤的：写事由、现场拍一张照片，改成外勤打卡；
 //   · 发出去没收到结果（超时、连不上、门店出错）：进「结果待确认」，只能按原编号原样重提（不会重复），没确定以前不打新的；
@@ -18,6 +21,8 @@ import { choosePhotos, uploadPhoto } from '../../utils/photo';
 import { buzz, largeTextOn } from '../../utils/prefs';
 import type { PunchView } from '../../utils/punch';
 import { hintExpiresAt, punchIsLate, punchResultText, punchView } from '../../utils/punch';
+import type { FenceView, FixState } from '../../utils/fence';
+import { fenceView, fixFailure } from '../../utils/fence';
 import { shortTime } from '../../utils/format';
 import { uuid } from '../../utils/uuid';
 
@@ -32,6 +37,11 @@ let gen = 0;
 /** 「下一张卡」过了时间段以后上一次去重新取的时刻（本机毫秒）：取着的、30 秒内取过的不再取 */
 let refreshedAt = 0;
 let refreshing = false;
+/** 打卡围栏：这一页上一次取位置的结果；开着每 30 秒再取一次 */
+let fix: FixState = { state: 'idle' };
+let locTimer: number | null = null;
+let locating = false;
+const LOCATE_EVERY_MS = 30000;
 
 interface PunchRow {
   id: number;
@@ -99,12 +109,15 @@ Page({
     outworkReason: '',
     outworkPhoto: '',
     rows: [] as PunchRow[],
+    /** 打卡围栏（RD-05）：不要定位的考勤组是 free，按钮照常 */
+    fence: fenceView(null, { state: 'idle' }) as FenceView,
   },
 
   onLoad() {
     // 新开的一页：不用上一次（可能是上一位员工）的打卡数据
     me = null;
     today = null;
+    fix = { state: 'idle' };
   },
 
   async onShow() {
@@ -114,17 +127,72 @@ Page({
     if (!me || my !== gen) return;
     this.showPending();
     await this.load();
-    if (my === gen) this.startClock();
+    if (my === gen) {
+      this.startClock();
+      this.startLocating();
+    }
   },
 
   onHide() {
     gen += 1;
     this.stopClock();
+    this.stopLocating();
   },
 
   onUnload() {
     gen += 1;
     this.stopClock();
+    this.stopLocating();
+  },
+
+  /** 要定位的考勤组：马上取一次位置，开着每 30 秒再取一次（不要定位的不取） */
+  startLocating() {
+    this.stopLocating();
+    this.renderFence();
+    if (!today?.group?.gpsRequired) return;
+    this.locate();
+    locTimer = setInterval(() => this.locate(), LOCATE_EVERY_MS) as unknown as number;
+  },
+
+  stopLocating() {
+    if (locTimer !== null) clearInterval(locTimer);
+    locTimer = null;
+  },
+
+  /** 取一次位置；之前没取到过的先显示「正在获取定位…」（取到过的照旧显示上一次的，免得闪） */
+  async locate() {
+    if (locating || !today?.group?.gpsRequired) return;
+    locating = true;
+    const my = gen;
+    if (fix.state !== 'ok') {
+      fix = { state: 'locating' };
+      this.renderFence();
+    }
+    try {
+      const where = await getLocation();
+      if (my !== gen) return;
+      fix = { state: 'ok', lat: where.lat, lng: where.lng };
+    } catch (e) {
+      if (my !== gen) return;
+      fix = { state: 'failed', why: fixFailure(String((e as { errMsg?: string }).errMsg ?? '')) };
+    } finally {
+      locating = false;
+    }
+    this.renderFence();
+  },
+
+  renderFence() {
+    this.setData({ fence: fenceView(today?.group ?? null, fix) });
+  },
+
+  onRelocate() {
+    fix = { state: 'idle' };
+    this.locate();
+  },
+
+  /** 不在打卡范围内、考勤组允许外勤：改成外勤打卡（写事由、拍照片） */
+  onToOutwork() {
+    this.setData({ outwork: true, actionError: '' });
   },
 
   startClock() {
@@ -160,7 +228,7 @@ Page({
       if (my !== undefined && my !== gen) return;
       today = got;
       base = { now: today.now, at: Date.now() };
-      this.setData({ state: 'ready', view: punchView(today), rows: rowsOf(today.punches), error: '' });
+      this.setData({ state: 'ready', view: punchView(today), rows: rowsOf(today.punches), error: '', fence: fenceView(today.group, fix) });
     } catch (e) {
       if (my !== undefined && my !== gen) return;
       if (isApiError(e) && e.status === 401) return toLogin();
@@ -185,12 +253,13 @@ Page({
   },
 
   onPunch() {
+    if (!this.data.fence.canPunch) return;
     this.punch();
   },
 
   onEarly() {
     const v = this.data.view;
-    if (!v) return;
+    if (!v || !this.data.fence.canPunch) return;
     wx.showModal({
       title: '提前下班？',
       content: `现在还没到下班时间，打下班卡会记早退 ${v.earlyMinutes} 分钟。`,
@@ -204,7 +273,10 @@ Page({
 
   onOpenSetting() {
     wx.openSetting({
-      success: () => this.setData({ locationDenied: false, actionError: '' }),
+      success: () => {
+        this.setData({ locationDenied: false, actionError: '' });
+        this.onRelocate();
+      },
     });
   },
 

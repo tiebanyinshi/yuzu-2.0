@@ -7,10 +7,11 @@ import { STAFFMP_PASSTHROUGH, STAFFMP_PREFIX } from '@shared/staffmp';
 import { decodedPath } from '../../lib/paths';
 
 export const STAFFMP_ALLOWLIST: readonly string[] = [
-  // 打卡与考勤：今天的打卡页、打卡（外勤带照片）、我的排班、我的考勤、我的假期
+  // 打卡与考勤：今天的打卡页、打卡（外勤带照片）、我的排班、「我的排班」下的班次信息（WCP RD-06，只读：门店启用的班次）、我的考勤、我的假期
   'GET /api/oa/attendance/today',
   'POST /api/oa/attendance/punch',
   'GET /api/oa/me/schedule',
+  'GET /api/oa/me/shifts',
   'GET /api/oa/me/attendance',
   'GET /api/oa/me/leave',
   // 附件：外勤照片上传；审批单、公告上的附件与缩略图（各模块登记了谁能看）

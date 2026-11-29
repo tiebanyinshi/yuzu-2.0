@@ -14,6 +14,45 @@
 .detail {
   margin-top: 8rpx;
 }
+/* 打卡围栏（RD-05）：在不在打卡范围里、离最近的打卡点多远 */
+.fence {
+  margin-top: 28rpx;
+  padding: 24rpx 28rpx;
+  border-radius: var(--radius-control);
+  background-color: var(--info-soft);
+  color: var(--info);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+.fence.ok {
+  background-color: var(--success-soft);
+  color: var(--success);
+}
+.fence.warn {
+  background-color: var(--warn-soft);
+  color: var(--warn);
+}
+.fence.error {
+  background-color: var(--danger-soft);
+  color: var(--danger);
+}
+.fence-title {
+  font-weight: 600;
+}
+.fence-detail {
+  margin-top: 8rpx;
+}
+.fence-actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 12rpx;
+}
+.fence-actions .link {
+  margin-right: 32rpx;
+}
+.early .link.off {
+  opacity: 0.4;
+}
 .result {
   margin-top: 32rpx;
   padding: 24rpx 28rpx;
