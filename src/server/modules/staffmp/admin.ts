@@ -1,10 +1,10 @@
 // 后台「WCP 设置 → 员工小程序」（docs/STAFF_MP.md 第 6、8.1 节）：主端口上的管理接口。
 //   GET  /api/admin/staffmp                        开关、端口与微信配没配、谁绑了微信
-//   PUT  /api/admin/staffmp/settings               开关（SP12）
+//   PUT  /api/admin/staffmp/settings               开关（SP12）；「柚子饭堂的账号也能登录」（过渡期，docs/ACCOUNT_UNIFY.md 第 4 节）
 //   POST /api/admin/staffmp/bindings/:id/revoke    解开某人的微信绑定（这个人在小程序上的会话一起退出）
 // 谁能管（Codex 审查 467189d，与组织架构同一个门，src/server/modules/oa/org.ts）：总裁（staff.manage），或有 hr.org、岗位由后台核实过的人
 // （老账号自己选成人力负责人、还没核实的不算）；只有 hr.org 的只看、只解开挂的门店都在自己能进的门店里的员工，不能动总裁。
-// 整个员工小程序的开关只有总裁（staff.manage）能改。
+// 整个员工小程序的开关、「柚子饭堂的账号也能登录」只有总裁（staff.manage）能改。
 
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
@@ -21,10 +21,10 @@ import { managesOrg, onDuty, orgScope, storeCond } from '../oa';
 import { idParam, parse } from '../../lib/validate';
 import { unbindWechat } from './auth';
 import { linkCanteenByAdmin, unlinkCanteen } from './canteen';
-import { loadStaffMpEnabled, saveStaffMpEnabled } from './settings';
+import { loadStaffMpSettings, saveStaffMpSettings } from './settings';
 import { wechatReady } from './wechat';
 
-const SettingsInput = z.object({ enabled: z.boolean() });
+const SettingsInput = z.object({ enabled: z.boolean().optional(), canteenLogin: z.boolean().optional() }).refine((x) => x.enabled !== undefined || x.canteenLogin !== undefined, '没有要改的开关');
 const LinkPairs = z.object({
   pairs: z
     .array(z.object({ staffId: z.number().int().positive(), employeeId: z.number().int().positive() }))
@@ -62,8 +62,10 @@ export function registerStaffMpAdminRoutes(app: FastifyInstance, { sql, config }
       lastLoginAt: r.lastLoginAt ? new Date(r.lastLoginAt).toISOString() : null,
       liveSessions: r.liveSessions,
     }));
+    const settings = await loadStaffMpSettings(sql);
     return {
-      enabled: await loadStaffMpEnabled(sql),
+      enabled: settings.enabled,
+      canteenLogin: settings.canteenLogin,
       portOpen: config.staffmp.port !== null,
       wechatConfigured: wechatReady(config.staffmp),
       mockWechat: config.staffmp.mockWechat,
@@ -73,13 +75,13 @@ export function registerStaffMpAdminRoutes(app: FastifyInstance, { sql, config }
   });
 
   app.put('/api/admin/staffmp/settings', { preHandler: auth }, async (req) => {
-    if (!can(req.actor, 'staff.manage')) throw forbidden('整个员工小程序的开关只有总裁能改');
-    const { enabled } = parse(SettingsInput, req.body);
-    await sql.begin(async (tx) => {
-      await saveStaffMpEnabled(tx, enabled, req.actor.id);
-      await writeAudit(tx, { staffId: req.actor.id, action: 'staffmp_settings_changed', detail: { enabled }, ip: req.ip });
+    if (!can(req.actor, 'staff.manage')) throw forbidden('员工小程序的开关只有总裁能改');
+    const patch = parse(SettingsInput, req.body);
+    return sql.begin(async (tx) => {
+      const saved = await saveStaffMpSettings(tx, patch, req.actor.id);
+      await writeAudit(tx, { staffId: req.actor.id, action: 'staffmp_settings_changed', detail: patch, ip: req.ip });
+      return saved;
     });
-    return { enabled };
   });
 
   // 饭卡对上（第 5.4 节，SP10）：在职员工一人一行；对上了的写饭卡，没对上的按人事档案的手机号在饭堂名单里找候选（只此一位、还没对给别人才给）
