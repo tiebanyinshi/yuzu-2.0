@@ -3,6 +3,7 @@
 //   · 自己的接口：登录、微信绑定、我是谁（routes.ts），吃饭与巡场（canteen.ts），重提被拒时的确认作废（ops.ts）；
 //   · WCP、员工培训、汤崎学堂的员工端接口原样挂上（/api/staffmp/oa/… 进的就是 /api/oa/… 那个处理函数），只放行白名单（allowlist.ts）；
 //   · 认证只认 Authorization: Bearer <令牌>，令牌是员工小程序发的员工会话（不认浏览器 Cookie，所以没有跨站请求伪造）；
+//     过渡期还认用柚子饭堂账号登录发的「饭堂身份」会话（canteen-login.ts，开关 canteenLogin）：没有 WCP 身份，只能进 CANTEEN_ONLY_ROUTES；
 //   · 没有管理后台的页面与接口；没设 STAFFMP_PORT 不开。
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
@@ -39,7 +40,8 @@ import { registerStaffMpCanteenRoutes } from './canteen';
 import { registerStaffMpOpsRoutes } from './ops';
 import { MEDIA_TARGETS, mediaRewrite, TICKET_QUERY, verifyTicket } from './media';
 import { registerStaffMpRoutes } from './routes';
-import { loadStaffMpEnabled } from './settings';
+import { CANTEEN_ONLY_ROUTES, resolveCanteenOnlySession } from './canteen-login';
+import { loadStaffMpSettings, type StaffMpSettings } from './settings';
 import { code2sessionFor, type Code2Session } from './wechat';
 
 export interface StaffMpAppOptions {
@@ -71,6 +73,7 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
   });
   app.decorateRequest('actor', null as never);
   app.decorateRequest('hasSession', false);
+  app.decorateRequest('canteenOnly', null);
 
   // 过载保护与网页同一套（8.1.3）；频率限制按令牌（登录了的）或来源 IP（没登录的）算，数与网页一样
   const protection = createProtection({ ...config.protection, sessionPerMin: 0, ipPerMin: 0, allowCidrs: [] });
@@ -89,12 +92,12 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
     protection.close();
   });
 
-  // 开关缓存 3 秒（店主在后台关了，最多 3 秒后小程序就停）
+  // 开关缓存 3 秒（店主在后台关了，最多 3 秒后小程序就停；「柚子饭堂的账号也能登录」关了，最多 3 秒后饭堂身份的会话就进不来）
   const cacheMs = opts.openCacheMs ?? 3000;
-  let openCache: { at: number; open: boolean } | null = null;
-  const isOpen = async () => {
-    if (!openCache || Date.now() - openCache.at >= cacheMs) openCache = { at: Date.now(), open: await loadStaffMpEnabled(sql) };
-    return openCache.open;
+  let settingsCache: { at: number; value: StaffMpSettings } | null = null;
+  const currentSettings = async () => {
+    if (!settingsCache || Date.now() - settingsCache.at >= cacheMs) settingsCache = { at: Date.now(), value: await loadStaffMpSettings(sql) };
+    return settingsCache.value;
   };
 
   const TicketQuery = z.object({ [TICKET_QUERY]: z.string().max(1024) });
@@ -116,7 +119,8 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
     // 白名单：挂上来的模块里，只有白名单里的「方法 + 路由」进得来（管理接口当作没有）
     if (!route || !passthroughAllowed(req.method, route)) throw new AppError(404, 'NOT_FOUND', '接口不存在');
     if (PUBLIC_ROUTES.has(route)) return undefined;
-    if (!(await isOpen())) throw new AppError(503, 'STAFFMP_CLOSED', '员工小程序暂停使用：请找管理员在「WCP 设置 → 员工小程序」里打开');
+    const settings = await currentSettings();
+    if (!settings.enabled) throw new AppError(503, 'STAFFMP_CLOSED', '员工小程序暂停使用：请找管理员在「WCP 设置 → 员工小程序」里打开');
     const token = bearerOf(req.headers.authorization);
     let ticketSession: string | null = null;
     if (token) {
@@ -125,6 +129,16 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
         req.actor = actor;
         req.hasSession = true;
         req.staffmpToken = token;
+      } else if (settings.canteenLogin) {
+        // 用柚子饭堂账号登录的饭堂身份：只认员工小程序发的、饭卡还启用着；只能进吃饭、巡场那几条
+        const employee = await resolveCanteenOnlySession(sql, token);
+        if (employee) {
+          if (!CANTEEN_ONLY_ROUTES.has(`${req.method} ${route}`)) {
+            throw new AppError(403, 'CANTEEN_ONLY', '这是柚子饭堂的账号，只能用吃饭和巡场：打卡、请假、工资条这些请用 WCP 账号登录');
+          }
+          req.canteenOnly = employee;
+          req.staffmpToken = token;
+        }
       }
     } else {
       // 短时地址（media.ts）：票据签名、到期、对得上这一个文件、会话还在，才用这个会话的身份进原来的接口
@@ -136,7 +150,7 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
       }
     }
     // 频率限制按会话算（短时地址按它绑着的会话）：门店里大家连同一个 Wi-Fi、出口 IP 一样，按 IP 算几个人一起看视频就会互相挡
-    const sessionKey = req.hasSession && token ? hashSessionToken(token) : ticketSession;
+    const sessionKey = (req.hasSession || req.canteenOnly) && token ? hashSessionToken(token) : ticketSession;
     const hit = sessionKey ? perSession?.take(`s:${sessionKey.slice(0, 22)}`) : perIp?.take(`ip:${req.ip}`);
     if (hit && !hit.ok) {
       reply.header('retry-after', String(hit.retryAfterSec));

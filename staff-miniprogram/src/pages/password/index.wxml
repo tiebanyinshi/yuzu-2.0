@@ -4,7 +4,7 @@
     <view wx:if="{{first}}" class="notice info intro">第一次登录，先把管理员给的初始密码改成只有你知道的。</view>
     <view class="field">
       <view class="field-label">现在的密码</view>
-      <input class="input" password value="{{current}}" placeholder="{{first ? '管理员给的初始密码' : '现在的密码'}}" placeholder-class="input-placeholder" maxlength="128" bindinput="onCurrent" aria-label="现在的密码" />
+      <input class="input" password value="{{current}}" placeholder="{{first ? '管理员给的初始密码，或刚才登录的柚子饭堂密码' : '现在的密码'}}" placeholder-class="input-placeholder" maxlength="128" bindinput="onCurrent" aria-label="现在的密码" />
     </view>
     <view class="field">
       <view class="field-label">新密码</view>

@@ -20,6 +20,8 @@ const MAX_FAILURES = 5;
 const LOCK_MINUTES = 15;
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+/** 饭堂会话令牌在库里存的摘要（员工小程序用饭堂账号登录时记「是员工小程序发的」要用，docs/ACCOUNT_UNIFY.md 第 4 节） */
+export const canteenTokenHash = hashToken;
 
 export interface CanteenSessionEmployee {
   id: number;

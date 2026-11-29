@@ -2,13 +2,21 @@
 //   · 上面是「微信一键登录」（这个微信绑过账号的，点了直接进）；下面是柚子的账号 + 密码；
 //   · 「以后用这个微信直接进」：这个微信没绑过默认勾上；绑着别人（例如在同事的手机上）默认不勾，要勾先确认会顶掉谁；
 //   · 「同意并登录」一并同意隐私保护指引（之后第一次打卡只剩定位一个弹窗）；
-//   · 门店系统暂停了员工小程序（SP12）、连不上的，写清楚；错误留在原地。
+//   · 门店系统暂停了员工小程序（SP12）、连不上的，写清楚；错误留在原地；
+//   · 过渡期柚子饭堂的账号也能登录（docs/ACCOUNT_UNIFY.md 第 4 节）：登进了对上的 WCP 账号的告诉他以后用哪个 WCP 账号，只给了饭堂身份的说只能用吃饭和巡场。
 
 import { instanceTag, isProdInstance, versionText } from '../../utils/instance';
 import { isApiError, isOffline, messageOf } from '../../utils/api';
+import { loginNotice } from '../../utils/canteen-only';
 import { enterApp } from '../../utils/guard';
 import { largeTextOn } from '../../utils/prefs';
 import { info, passwordLogin, peekWechat, wechatLogin } from '../../utils/session';
+
+function showNotice(n: { title: string; content: string }): Promise<void> {
+  return new Promise((resolve) => {
+    wx.showModal({ title: n.title, content: n.content, showCancel: false, confirmText: '知道了', complete: () => resolve() });
+  });
+}
 
 Page({
   data: {
@@ -117,8 +125,11 @@ Page({
       const replace = await this.confirmReplace();
       const bind = this.data.bind && (!this.data.boundName || replace);
       const r = await passwordLogin(username, password, { bind, replace });
+      const notice = loginNotice(r);
+      // 用饭堂的账号登录的：先说清楚以后怎么登录、能用什么，点「知道了」再进
+      if (notice) await showNotice(notice);
       // 要绑却没绑上（门店系统说了原因，或者取不到微信的登录凭证）：说一声，下次还要输密码
-      if (bind && !r.bound) wx.showToast({ title: '登录了，这次没绑微信', icon: 'none', duration: 2000 });
+      else if (bind && !r.bound) wx.showToast({ title: '登录了，这次没绑微信', icon: 'none', duration: 2000 });
       enterApp();
     } catch (e) {
       // 账号密码不对、账号停用、专用账号、离职：门店系统的话原样写在这里

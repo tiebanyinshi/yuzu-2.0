@@ -5,7 +5,7 @@
 //   · 每个请求当场核对：员工食堂开着、门店系统配了饭卡码的密钥、对上的饭卡还启用着；巡场另看「安保巡场」开着、这个人在不在名单里。
 // 加锁（docs/LOCKING.md 第 11 节「员工小程序」）：对上、开通先拿这位员工的咨询锁（staffmp_staff:<编号>），一人一个、一卡一人由主键与唯一约束兜底。
 
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
 import type { CanteenMe } from '@shared/canteen';
@@ -52,11 +52,21 @@ export async function linkedEmployee(db: Db, staffId: number): Promise<CanteenSe
   return row ? { ...row, id: Number(row.id), departmentId: row.departmentId == null ? null : Number(row.departmentId) } : null;
 }
 
+type CanteenEntry = 'canteen' | 'canteenScan' | 'patrol' | 'patrolLog';
+
 /** 「我是谁」里吃饭、巡场的入口（工作台按它显示；每个接口照旧当场核对） */
-export async function canteenEntries(db: Db, config: Deps['config'], staffId: number): Promise<('canteen' | 'canteenScan' | 'patrol' | 'patrolLog')[]> {
+export async function canteenEntries(db: Db, config: Deps['config'], staffId: number): Promise<CanteenEntry[]> {
   if (!(await canteenReady(db, config))) return [];
-  const out: ('canteen' | 'canteenScan' | 'patrol' | 'patrolLog')[] = ['canteen'];
-  const e = await linkedEmployee(db, staffId);
+  return canteenEntriesFor(db, config, await linkedEmployee(db, staffId));
+}
+
+/**
+ * 按饭卡给吃饭、巡场的入口：WCP 账号对上的饭卡，或者用饭堂账号登录的饭堂身份（canteen-login.ts）。
+ * 员工食堂没开的一样都没有；没有饭卡的（WCP 账号还没对上）只有「饭卡码」（进去先对上）
+ */
+export async function canteenEntriesFor(db: Db, config: Deps['config'], e: CanteenSessionEmployee | null): Promise<CanteenEntry[]> {
+  if (!(await canteenReady(db, config))) return [];
+  const out: CanteenEntry[] = ['canteen'];
   if (!e) return out;
   if (canScan(e.role)) out.push('canteenScan');
   if ((await enabledErpModules(db)).has('patrol')) {
@@ -127,8 +137,15 @@ async function link(sql: Sql, staffId: number, employeeId: number, method: 'pass
 export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, now: () => number = Date.now) {
   const { sql, config } = deps;
   // 与 WCP 员工端的接口同一个关卡（auth/guard）：没登录 401；首次登录没改密码、老账号没选新岗位的，吃饭与巡场的接口一律不放行
-  // （小程序会带去改密码、选岗位，但不能只靠小程序：直接调接口也拿不到码钥匙、交不了巡场）
-  const ready = { preHandler: guard() };
+  // （小程序会带去改密码、选岗位，但不能只靠小程序：直接调接口也拿不到码钥匙、交不了巡场）。
+  // 用饭堂账号登录的饭堂身份（canteen-login.ts）没有 WCP 账号，不过这一关：它的会话由员工小程序端口当场核对过（饭卡启用、开关开着）
+  const staffReady = guard();
+  const ready = {
+    preHandler: async function (this: FastifyInstance, req: FastifyRequest, reply: FastifyReply) {
+      if (req.canteenOnly) return;
+      await staffReady.call(this, req, reply);
+    },
+  };
   const signedIn = (req: FastifyRequest): Actor => {
     if (!req.hasSession) throw unauthorized('请先登录');
     return req.actor;
@@ -136,8 +153,12 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
   const open = async () => {
     if (!(await canteenReady(sql, config))) throw new AppError(503, 'CANTEEN_CLOSED', '饭堂还没开张：请管理员在「ERP 设置 → 模块开关」里打开「员工食堂」');
   };
-  /** 对上的饭堂身份；没对上的回 CANTEEN_NOT_LINKED（小程序去对上） */
+  /** 这次请求的饭卡：饭堂身份的就是它自己；WCP 账号的按对上的找，没对上的回 CANTEEN_NOT_LINKED（小程序去对上） */
   const mine = async (req: FastifyRequest): Promise<CanteenSessionEmployee> => {
+    if (req.canteenOnly) {
+      await open();
+      return req.canteenOnly;
+    }
     const actor = signedIn(req);
     await open();
     const e = await linkedEmployee(sql, actor.id);
@@ -154,8 +175,8 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
   };
 
   /** 对上了的饭卡与这一餐打过卡没有 */
-  const statusOf = async (staffId: number): Promise<StaffMpCanteenStatus> => {
-    const e = await linkedEmployee(sql, staffId);
+  const statusOf = async (staffId: number): Promise<StaffMpCanteenStatus> => statusFor(await linkedEmployee(sql, staffId));
+  const statusFor = async (e: CanteenSessionEmployee | null): Promise<StaffMpCanteenStatus> => {
     if (!e) return { open: true, linked: false, employee: null, currentMeal: null };
     const current = mealAt((await loadCanteenSettings(sql)).meals, new Date(now()), config.timezone);
     let currentMeal: StaffMpCanteenStatus['currentMeal'] = null;
@@ -167,6 +188,10 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
   };
 
   app.get('/api/staffmp/canteen/status', ready, async (req): Promise<StaffMpCanteenStatus> => {
+    if (req.canteenOnly) {
+      if (!(await canteenReady(sql, config))) return { open: false, linked: false, employee: null, currentMeal: null };
+      return statusFor(req.canteenOnly);
+    }
     const actor = signedIn(req);
     if (!(await canteenReady(sql, config))) return { open: false, linked: false, employee: null, currentMeal: null };
     return statusOf(actor.id);
