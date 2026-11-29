@@ -173,6 +173,12 @@ export function PurchasingPage() {
                       {p.channel && <span className="shrink-0 truncate text-[12px] font-semibold text-ink-3">{p.channel.label}</span>}
                       {p.backfill && <Badge tone="ember">补单</Badge>}
                       {p.priority && p.priority !== 'normal' && <Badge tone={p.priority === 'urgent' ? 'clay' : 'yuzu'}>{PRIORITY_LABELS[p.priority]}</Badge>}
+                      {/* 拒收待处理（8.2.32 R2）：要求补发或按实收关闭以后消失 */}
+                      {p.rejectPending && (
+                        <span data-testid={`po-reject-pending-${p.id}`}>
+                          <Badge tone="clay">拒收待处理</Badge>
+                        </span>
+                      )}
                     </span>
                     <span className="block truncate text-[12.5px] text-ink-3">
                       {p.summary}

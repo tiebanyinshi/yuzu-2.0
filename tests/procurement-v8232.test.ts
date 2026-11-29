@@ -3,12 +3,15 @@
 //   · R1 到货 → 补发闭环（第 1.4 节五条验收）：需求单详情的待补发、去补发生成领料单进部门待签收且能追溯来源、收货单与采购单的提示、
 //     补齐并签收后这一行已完成、手工领料单是 manual 不进统计；另核对部分补发累加、拆分行只算采购腿、只能改小、库存不能出成负数、
 //     收货单对不上、操作编号原样重提只出库一次、两台电脑同时补发不超发、合并下单先申请先给、待办列表与权限。
+//   · R2 拒收后处理（第 2.4 节五条验收）：拒收待处理标签、要求补发（供应商留言、经办记录、补发中、再收货到齐）、按实收关闭（原因带 RK、关后不能收货）、
+//     两条路互斥、货款按合格实收 × 单价（订 10 箱 ¥270、合格 9 箱 → ¥2,430）；另核对再拒收回到待处理、补发到货不超过拒收数、操作编号与权限。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DispatchDetail, ReissueLine, ReissueResult } from '../src/shared/dispatch';
 import type { InvDoc } from '../src/shared/inventory';
-import type { PurchaseOrder } from '../src/shared/purchasing';
+import type { PoSummary, PurchaseOrder } from '../src/shared/purchasing';
+import type { PoSupplierPortal, SupplierPublicView } from '../src/shared/supplier-portal';
 import type { PurchaseRequest } from '../src/shared/requests';
 import { todayIn } from '../src/server/lib/dates';
 import { createStaff } from '../src/server/modules/staff';
@@ -383,5 +386,163 @@ describe('R1 采购到货后补发闭环', () => {
     expect((await getDoc(res.doc.id)).lines[0]!.qtyMilli).toBe(q(10));
     const hints = (await getPo(poId)).lines[0]!.pendingReissue;
     expect(hints).toEqual([expect.objectContaining({ requestId: a.id, pendingMilli: q(5), unit: '支' })]);
+  });
+});
+
+// ───────────────────────── R2 拒收后处理 ─────────────────────────
+
+/** 不连需求单的采购单（订多少箱、单价分），确认 */
+async function plainPo(materialId: number, qty: number, priceCents: number) {
+  const po = (
+    await ok<{ po: { id: number; docNo: string; lines: { id: number }[] } }>(
+      api(ctx.app, buyer, 'POST', '/api/purchase-orders', { clientKey: randomUUID(), supplierId, orderDate: today, lines: [{ materialId, purchaseQtyMilli: q(qty), priceCents }] }),
+      201,
+    )
+  ).po;
+  const cur = await getPo(po.id);
+  if (cur.status !== 'approved') await ok(api(ctx.app, ctx.owner, 'POST', `/api/purchase-orders/${po.id}/approve`, {}));
+  return { poId: po.id, docNo: po.docNo, poLineId: po.lines[0]!.id };
+}
+const followUp = (poId: number, lineId: number, kind: 'reject-reissue' | 'close-as-rejected', expectedQtyMilli: number, key = randomUUID(), cookie = buyer) =>
+  api(ctx.app, cookie, 'POST', `/api/purchase-orders/${poId}/lines/${lineId}/${kind}`, { clientKey: key, expectedQtyMilli, note: '' });
+const threeWay = (poId: number) => ok<{ receivedCents: number; poTotalCents: number }>(api(ctx.app, ctx.owner, 'GET', `/api/erp/payments/three-way/po/${poId}`));
+const listed = async (docNo: string) => (await ok<PoSummary[]>(api(ctx.app, buyer, 'GET', `/api/purchase-orders?q=${docNo}`))).find((p) => p.docNo === docNo)!;
+const publicView = (token: string) => ctx.app.inject({ method: 'GET', url: `/api/public/supplier/${token}` });
+const publicReply = (token: string, body: unknown) =>
+  ctx.app.inject({ method: 'POST', url: `/api/public/supplier/${token}/reply`, payload: body as object, headers: { 'content-type': 'application/json' } });
+
+describe('R2 拒收后处理：要求补发 / 按实收关闭', () => {
+  beforeAll(async () => {
+    // 订 10 箱 ¥270 = ¥2,700，过了默认的询价门槛 ¥1,000：测试里调高
+    await ok(api(ctx.app, ctx.owner, 'PUT', '/api/inventory/purchase-rules', { quoteThresholdCents: 100_000_000 }));
+  });
+
+  it('路径 A：拒收 1 箱（质量不合格）→ 拒收待处理 → 要求补发（供应商留言、经办记录、补发中、未到恢复）→ 补发到货合格 → 到齐、标签清除；货款按合格实收 × 单价', async () => {
+    const towel = await material('PC-RA', '浴巾', '箱', '箱', 1);
+    const { poId, docNo, poLineId } = await plainPo(towel, 10, 27_000);
+    // 供应商先确认订单（之后发发货预告链接）
+    const confirm = await ok<{ token: string }>(api(ctx.app, buyer, 'POST', `/api/purchase-orders/${poId}/supplier-links`, { kind: 'po_confirm' }), 201);
+    expect((await publicReply(confirm.token, { clientKey: randomUUID(), name: '李', promisedDate: today })).statusCode).toBe(200);
+
+    const rk = await receive(poId, poLineId, towel, { delivered: 10, accepted: 9, reason: '质量不合格' });
+    // ① 采购单行：拒收 1（质量不合格）、拒收待处理；列表也标「拒收待处理」
+    let po = await getPo(poId);
+    let b = po.lines[0]!.breakdown;
+    expect(b).toMatchObject({ receivedMilli: q(9), rejectedMilli: q(1), rejectReasons: ['质量不合格'], notArrivedMilli: 0 });
+    expect(b.reject).toMatchObject({ state: 'pending', pendingMilli: q(1), pendingReceipts: [{ id: rk.id, docNo: rk.docNo }], reissueRequestedMilli: 0, followUps: [] });
+    expect(b.reject.pendingSummary).toBe(`浴巾 拒收 1 箱（质量不合格），关联 ${rk.docNo}`);
+    expect((await listed(docNo)).rejectPending).toBe(true);
+    // ⑤ 货款：合格 9 箱 × ¥270 = ¥2,430；下单 ¥2,700 不变
+    expect([po.totalCents, po.receivedCents]).toEqual([270_000, 243_000]);
+    expect(await threeWay(poId)).toMatchObject({ poTotalCents: 270_000, receivedCents: 243_000 });
+
+    // 部门申购不能处理；看到的数量变了拒绝
+    expect((await followUp(poId, poLineId, 'reject-reissue', q(1), randomUUID(), req)).status).toBe(403);
+    expect((await followUp(poId, poLineId, 'reject-reissue', q(2))).body.error.code).toBe('REJECT_CHANGED');
+
+    // ② 要求补发
+    const key = randomUUID();
+    po = await ok<PurchaseOrder>(followUp(poId, poLineId, 'reject-reissue', q(1), key));
+    b = po.lines[0]!.breakdown;
+    expect(b.reject).toMatchObject({ state: 'reissue_pending', pendingMilli: 0, reissueRequestedMilli: q(1) });
+    expect(b.reject.followUps).toEqual([expect.objectContaining({ kind: 'reissue_requested', qtyMilli: q(1), receipt: { id: rk.id, docNo: rk.docNo } })]);
+    // 未到恢复成拒收的数量；还要再来的 = 1
+    expect(b).toMatchObject({ expectedAgainMilli: q(1), notArrivedMilli: q(1) });
+    expect(po.status).toBe('approved');
+    // 原样重提只记一次；同一个编号换内容拒绝
+    expect((await ok<PurchaseOrder>(followUp(poId, poLineId, 'reject-reissue', q(1), key))).lines[0]!.breakdown.reject.followUps).toHaveLength(1);
+    expect((await api(ctx.app, buyer, 'POST', `/api/purchase-orders/${poId}/lines/${poLineId}/reject-reissue`, { clientKey: key, expectedQtyMilli: q(1), note: '换了' })).body.error.code).toBe(
+      'IDEMPOTENCY_CONFLICT',
+    );
+    expect(await ok(api(ctx.app, buyer, 'GET', `/api/erp/ops/${key}?type=po_reject_followup`))).toMatchObject({ found: true, refId: poId });
+    // 经办记录（时间线）一条「要求补发」；供应商协同区一条系统留言
+    const message = `请补发不合格数量：浴巾 1 箱，原因：质量不合格，关联 ${rk.docNo}`;
+    expect(po.approvals.filter((a) => a.action === 'reissue_request').map((a) => a.reason)).toEqual([message]);
+    const portal = await ok<PoSupplierPortal>(api(ctx.app, buyer, 'GET', `/api/purchase-orders/${poId}/supplier-portal`));
+    expect(portal.messages.map((m) => m.text)).toEqual([message]);
+    // 列表的「拒收待处理」清掉；两条路互斥：要求补发以后没有待处理的，按实收关闭拒绝
+    expect((await listed(docNo)).rejectPending).toBe(false);
+    expect((await followUp(poId, poLineId, 'close-as-rejected', q(1))).body.error.code).toBe('REJECT_NONE');
+
+    // 供应商打开发货预告链接看得到留言，报一批 1 箱
+    const delivery = await ok<{ token: string }>(api(ctx.app, buyer, 'POST', `/api/purchase-orders/${poId}/supplier-links`, { kind: 'delivery' }), 201);
+    const view = (await publicView(delivery.token)).json() as SupplierPublicView;
+    expect(view.messages.map((m) => m.text)).toEqual([message]);
+    expect((await publicReply(delivery.token, { clientKey: randomUUID(), name: '李', shipDate: today, lines: [{ lineId: poLineId, qtyMilli: q(1) }] })).statusCode).toBe(200);
+
+    // 补发到货：不能超过拒收的数（采购单还能收的就是这 1 箱）
+    const over = await api(ctx.app, keeper, 'POST', '/api/inventory/docs', {
+      clientKey: randomUUID(),
+      docType: 'receipt',
+      docDate: today,
+      supplierId,
+      purchaseOrderId: poId,
+      lines: [{ materialId: towel, poLineId, deliveredMilli: q(2), acceptedMilli: q(2) }],
+    });
+    expect(over.body.error.code).toBe('RECEIPT_EXCEEDS_ORDER');
+    await receive(poId, poLineId, towel, { delivered: 1, accepted: 1 });
+    po = await getPo(poId);
+    b = po.lines[0]!.breakdown;
+    expect(b).toMatchObject({ receivedMilli: q(10), notArrivedMilli: 0 });
+    expect(b.reject.state).toBe('none');
+    expect(po.receiving).toBe('full');
+    expect((await listed(docNo)).rejectPending).toBe(false);
+    // 货款恒等式：合格实收 × 单价（10 箱 × ¥270）
+    expect(po.receivedCents).toBe(270_000);
+  });
+
+  it('补发又拒收：回到拒收待处理，摘要关联新的收货单，可以再要求补发', async () => {
+    const mat = await material('PC-RL', '浴袍', '件', '件', 1);
+    const { poId, poLineId } = await plainPo(mat, 5, 1_000);
+    await receive(poId, poLineId, mat, { delivered: 5, accepted: 3, reason: '规格不符' });
+    await ok(followUp(poId, poLineId, 'reject-reissue', q(2)));
+    const rk2 = await receive(poId, poLineId, mat, { delivered: 2, accepted: 1, reason: '破损' });
+    const b = (await getPo(poId)).lines[0]!.breakdown;
+    expect(b.reject).toMatchObject({ state: 'pending', pendingMilli: q(1), pendingReceipts: [{ id: rk2.id, docNo: rk2.docNo }] });
+    expect(b.reject.pendingSummary).toBe(`浴袍 拒收 1 件（破损），关联 ${rk2.docNo}`);
+    expect(b).toMatchObject({ receivedMilli: q(4), rejectedMilli: q(3), expectedAgainMilli: q(2), notArrivedMilli: 0 });
+    const again = await ok<PurchaseOrder>(followUp(poId, poLineId, 'reject-reissue', q(1)));
+    expect(again.lines[0]!.breakdown).toMatchObject({ notArrivedMilli: q(1), reject: { state: 'reissue_pending', reissueRequestedMilli: q(3) } });
+  });
+
+  it('路径 B：按实收关闭 → 关闭原因「拒收不合格-按实收结束」带 RK、经办记录可查；关后不能再收货、不能再要求补发；货款 ¥2,430 不变', async () => {
+    const towel = await material('PC-RB', '面巾', '箱', '箱', 1);
+    const { poId, docNo, poLineId } = await plainPo(towel, 10, 27_000);
+    const rk = await receive(poId, poLineId, towel, { delivered: 10, accepted: 9, reason: '质量不合格' });
+    expect((await getPo(poId)).lines[0]!.breakdown.reject.state).toBe('pending');
+    const po = await ok<PurchaseOrder>(followUp(poId, poLineId, 'close-as-rejected', q(1)));
+    expect(po).toMatchObject({ status: 'closed', closeKind: 'rejected' });
+    expect(po.closeReason).toBe(`拒收不合格-按实收结束：面巾 拒收 1 箱（质量不合格），关联 ${rk.docNo}`);
+    expect(po.approvals.at(-1)).toMatchObject({ action: 'close', reason: po.closeReason });
+    const b = po.lines[0]!.breakdown;
+    expect(b.reject).toMatchObject({ state: 'closed_as_rejected', pendingMilli: 0 });
+    expect(b.reject.followUps).toEqual([expect.objectContaining({ kind: 'closed_as_rejected', qtyMilli: q(1), receipt: { id: rk.id, docNo: rk.docNo } })]);
+    expect(b).toMatchObject({ notArrivedMilli: 0, receivedMilli: q(9) });
+    expect((await listed(docNo)).rejectPending).toBe(false);
+    // ④ 互斥：关了以后「要求补发」拒绝；也不能再收货
+    expect((await followUp(poId, poLineId, 'reject-reissue', q(1))).body.error.code).toBe('REJECT_PO_CLOSED');
+    const late = await api(ctx.app, keeper, 'POST', '/api/inventory/docs', {
+      clientKey: randomUUID(),
+      docType: 'receipt',
+      docDate: today,
+      supplierId,
+      purchaseOrderId: poId,
+      lines: [{ materialId: towel, poLineId, deliveredMilli: q(1), acceptedMilli: q(1) }],
+    });
+    expect(late.body.error.code).toBe('PO_NOT_APPROVED');
+    // ⑤ 货款：下单 ¥2,700，合格实收 ¥2,430；三单匹配按收货 ¥2,430
+    expect([po.totalCents, po.receivedCents]).toEqual([270_000, 243_000]);
+    expect(await threeWay(poId)).toMatchObject({ poTotalCents: 270_000, receivedCents: 243_000 });
+  });
+
+  it('普通关闭带原因类别（缺货 / 需求取消 / 其他）；拒收不合格只能走「按实收关闭」', async () => {
+    const mat = await material('PC-RC', '牙刷', '支', '支', 1);
+    const { poId } = await plainPo(mat, 5, 100);
+    expect((await api(ctx.app, buyer, 'POST', `/api/purchase-orders/${poId}/close`, { reason: '想关', kind: 'rejected' })).status).toBe(400);
+    const po = await ok<PurchaseOrder>(api(ctx.app, buyer, 'POST', `/api/purchase-orders/${poId}/close`, { reason: '供应商断货', kind: 'out_of_stock' }));
+    expect(po).toMatchObject({ status: 'closed', closeKind: 'out_of_stock', closeReason: '供应商断货' });
+    // 不带类别照旧能关（以前的写法）
+    const { poId: p2 } = await plainPo(mat, 5, 100);
+    expect(await ok<PurchaseOrder>(api(ctx.app, buyer, 'POST', `/api/purchase-orders/${p2}/close`, { reason: '不要了' }))).toMatchObject({ closeKind: null, closeReason: '不要了' });
   });
 });

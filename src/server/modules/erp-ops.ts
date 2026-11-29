@@ -184,6 +184,8 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   // 8.2.6：补发物料与核库同一组权限；终止申购只能查回、作废自己的（SELF_OPS）
   request_dispatch: ['inventory.operate', 'request.stock'],
   mall_terminate: [],
+  // 8.2.32：拒收后处理与关闭采购单同一组（采购经办或负责人）
+  po_reject_followup: ['purchase.manage', 'inventory.approve'],
 };
 /** 查回要的权限 */
 const READ: Record<ErpOpType, Permission[]> = {
@@ -292,6 +294,8 @@ const READ: Record<ErpOpType, Permission[]> = {
   // 8.2.6：补发物料与核库同一组权限；终止申购只能查回、作废自己的（SELF_OPS）
   request_dispatch: ['inventory.operate', 'request.stock'],
   mall_terminate: [],
+  // 8.2.32：拒收后处理与关闭采购单同一组（采购经办或负责人）
+  po_reject_followup: ['purchase.manage', 'inventory.approve'],
 };
 
 export async function lookupErpOp(db: Db, key: string, type: ErpOpType): Promise<ErpOpLookup> {

@@ -142,6 +142,16 @@ export function SupplierPublicPage() {
               {s.note && <p className="text-[13px] text-ink-3">门店备注：{s.note}</p>}
             </header>
             {!view.open && view.closedReason && <Notice tone="info" title={view.closedReason} />}
+            {/* 门店的系统留言（8.2.32 R2）：拒收以后请补发不合格的数量 */}
+            {(view.messages ?? []).length > 0 && (
+              <Notice tone="warning" title="门店留言">
+                <ul className="space-y-0.5" data-testid="sp-messages">
+                  {view.messages.map((m) => (
+                    <li key={m.id}>{m.text}</li>
+                  ))}
+                </ul>
+              </Notice>
+            )}
             {view.kind === 'quote' ? (
               <QuoteForm token={token} view={view} onDone={setView} />
             ) : view.kind === 'po_confirm' ? (

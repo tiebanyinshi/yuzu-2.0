@@ -327,6 +327,7 @@
 - **柜锁发卡器（不改版本号，店主 2026-11-27）**：门店柜锁是沈阳泰格的（衣物柜、手机柜同一种，手牌是 M1 芯片）。厂家接口不公开，先给柜锁桥加读卡、写卡、清卡三个发卡器接口与能力开关 `LOCKER_CAPABILITIES`、模拟柜锁桥 `locker-bridge-mock`，柜况页加「发卡器」；拿到厂家的动态库后写泰格的柜锁桥即可（`docs/LOCKERS_V8149.md` 第 6 节，待定 GK1–GK6）。没有迁移。
 - **8.2.32 采购链路（`770`–`779`，店主 2026-11-29《yuzu ERP 采购链路优化 · 开发需求文档》R1–R9，设计见 `docs/V8232_PROCUREMENT.md`）**：分三批——第一批 R3 采购单行数量拆解、R1 到货补发闭环；第二批 R2 拒收后处理；第三批 R4–R9 表单提示与 UX。
   - `770`（`770_procurement_v8232.sql`）：领料单来源 `inv_issue_sources`（核库领用 / 到货补发 / 手工，来源需求单、需求行、收货单；只追加，升级时按核库与 8.2.6 发配记录补记）。回滚 `docs/rollback/770_procurement_v8232.down.sql`。
+  - `771`（`771_po_reject_followups.sql`）：拒收后处理 `po_line_reject_followups`（要求补发 / 按实收关闭，只追加）、`purchase_orders.close_kind`（关闭原因类别）；审批动作追加 `reissue_request`，操作编号与「确认作废」追加 `po_reject_followup`。回滚 `docs/rollback/771_po_reject_followups.down.sql`。
 - **8.2.30 收银合并（`760`–`769`，店主 2026-11-27 评审 PR #68 后定，设计见 `docs/V8230_CASHIER.md`）**：同事的收银员工作台原型里柚子缺的部分（对照见 `docs/CASHIER_MERGE.md`）——港元现金收款、大额找零确认、没权限的收银员申请退款 / 反结账、交班盲点与交接清单、餐饮的等叫 / 加急 / 打包、沽清一键恢复、待催、分次上菜、杯贴。键盘优先、发卡台界面、速查归主线 8.2.21–8.2.23，手牌没收回归 8.2.24，这里不做。一个 PR；main 到 8.2.25 以后才合并。
   - `760`（`760_cashier_v8230.sql`）：结账收款的港元列（`checkout_payments.fx_*`）、班次的港元应有 / 实点（`shifts.expected_hkd`、`counted_hkd`）、收银申请 `cashier_requests`；操作编号与「确认作废」追加 `cashier_request`。回滚 `docs/rollback/760_cashier_v8230.down.sql`。
   - `761`（`761_dining_v8230.sql`）：出品单的等叫、加急、打包与已上份数（`kitchen_items.hold`、`urgent`、`takeaway`、`served_qty`）。回滚 `docs/rollback/761_dining_v8230.down.sql`。

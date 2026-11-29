@@ -201,7 +201,7 @@ export function PoSupplierCard({ po }: { po: PurchaseOrder }) {
         供应商有没有确认、报了哪几批发货，重试取回来以后再看。
       </LoadFailed>
     );
-  if (!d || (!live && !d.links.length && !d.confirmation)) return null;
+  if (!d || (!live && !d.links.length && !d.confirmation && !d.messages.length)) return null;
   const make = (kind: SupplierLinkKind) => void a.create(`/api/purchase-orders/${po.id}/supplier-links`, { kind });
   return (
     <section className="space-y-2 rounded-lg border border-line bg-card p-3" data-testid="po-supplier-card">
@@ -231,6 +231,19 @@ export function PoSupplierCard({ po }: { po: PurchaseOrder }) {
         )}
       </div>
       {d.confirmation?.note && <p className="text-[12.5px] text-ink-2">供应商留言：{d.confirmation.note}</p>}
+      {/* 门店的系统留言（8.2.32 R2）：要求补发时生成，供应商打开订单确认 / 发货预告链接时看得到 */}
+      {d.messages.length > 0 && (
+        <ul className="space-y-1 text-[12.5px]" data-testid="po-supplier-messages">
+          {d.messages.map((m) => (
+            <li key={m.id} className="rounded-md bg-clay-soft/40 px-2.5 py-1.5">
+              <span className="font-semibold">系统留言</span>：{m.text}
+              <span className="ml-1 text-ink-3">
+                （{m.byName} · {formatDateTime(m.at)}）
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       {a.url && <FreshUrl url={a.url} onDone={() => a.setUrl(null)} />}
       {d.notices.length > 0 && (
         <ul className="space-y-1 text-[12.5px]" data-testid="po-delivery-notices">

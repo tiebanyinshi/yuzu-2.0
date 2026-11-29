@@ -31,6 +31,7 @@ const ACTION_LABELS: Record<InvDoc['approvals'][number]['action'], string> = {
   sign: '部门签收',
   supplier_agree: '供应商已同意',
   supplier_reject: '供应商不同意',
+  reissue_request: '要求补发',
 };
 
 /** 单据详情抽屉：明细、审批记录、关联单据，以及按状态与职责可做的操作 */

@@ -35,6 +35,7 @@ import { usePo, usePos } from '../purchasing/queries';
 import { useDeptDoc, useDeptMeta, useDeptStock, useInvalidateDept } from '../dept-stock/queries';
 import { useCoAcceptors, useDepartments, useInvDoc, useInvDocs, useInvSettings, useInvalidateInventory, useMaterials, useSuppliers, useUsual } from './queries';
 import { DeliveryNoticesHint } from '../purchasing/SupplierLinks';
+import { ReissueReceiptHint } from '../purchasing/PoLineReject';
 import { LedgerActions } from './LedgerActions';
 
 // ───────────────────────── 表单状态 ─────────────────────────
@@ -1176,6 +1177,7 @@ function DocForm({
           )}
           {/* 8.0.21 供应商门户：供应商的承诺到货日与发货预告 */}
           {type === 'receipt' && po.data && form.purchaseOrderId === po.data.id && <DeliveryNoticesHint po={po.data} />}
+          {type === 'receipt' && po.data && form.purchaseOrderId === po.data.id && <ReissueReceiptHint po={po.data} />}
 
           {/* ── 明细 ── */}
           <section className="@container rounded-lg border border-line bg-card shadow-card">

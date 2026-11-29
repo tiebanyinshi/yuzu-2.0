@@ -105,8 +105,10 @@ export interface PoLineBreakdown {
   rejectedMilli: number;
   /** 拒收原因（去重，按第一次出现的先后） */
   rejectReasons: string[];
-  /** 拒收里还要再来的：收货时记的待补（8.1.51）；8.2.32 第二批「要求补发」也记在这里 */
+  /** 拒收里还要再来的：收货时记的待补（8.1.51）加上 8.2.32 第二批「要求补发」的 */
   expectedAgainMilli: number;
+  /** 其中收货时记的待补 */
+  redeliverMilli: number;
   /** 待判 / 待检、暂不入库的（8.2.6） */
   holdMilli: number;
   issuedMilli: number;
@@ -115,7 +117,49 @@ export interface PoLineBreakdown {
   closedShortMilli: number;
   receipts: PoLineReceiptRef[];
   issues: PoLineIssueRef[];
+  /** 拒收后处理（8.2.32 R2）：拒收待处理、补发中、按实收关闭 */
+  reject: PoLineRejectState;
 }
+
+export const REJECT_FOLLOWUP_KINDS = ['reissue_requested', 'closed_as_rejected'] as const;
+export type RejectFollowUpKind = (typeof REJECT_FOLLOWUP_KINDS)[number];
+export const REJECT_FOLLOWUP_LABELS: Record<RejectFollowUpKind, string> = { reissue_requested: '要求补发', closed_as_rejected: '按实收关闭' };
+
+/** 一次拒收后处理（要求补发 / 按实收关闭），只追加 */
+export interface PoLineRejectFollowUp {
+  id: number;
+  kind: RejectFollowUpKind;
+  /** 这一次处理的拒收数量（库存单位） */
+  qtyMilli: number;
+  summary: string;
+  receipt: { id: number; docNo: string };
+  byName: string;
+  at: string;
+}
+
+/**
+ * 采购单行拒收后的状态（8.2.32 R2）：
+ *   · pending 拒收待处理：有还没处理的拒收（拒收 − 收货时记的待补 − 处理过的），采购单还开着；
+ *   · reissue_pending 补发中：要求过补发、还没到齐；
+ *   · closed_as_rejected：按实收关闭了；none：没有要处理的。
+ */
+export interface PoLineRejectState {
+  state: 'none' | 'pending' | 'reissue_pending' | 'closed_as_rejected';
+  /** 拒收待处理的数量（库存单位） */
+  pendingMilli: number;
+  /** 拒收待处理的摘要（要求补发、按实收关闭预填，不可改）：物料 拒收 N 单位（原因），关联 RK… */
+  pendingSummary: string;
+  /** 待处理的拒收在哪几张收货单上 */
+  pendingReceipts: { id: number; docNo: string }[];
+  /** 要求补发的合计（库存单位）：算回「未到」 */
+  reissueRequestedMilli: number;
+  followUps: PoLineRejectFollowUp[];
+}
+
+/** 关闭原因类别（8.2.32 R2）；以前关的单为空，照原来的文字显示 */
+export const PO_CLOSE_KINDS = ['out_of_stock', 'rejected', 'demand_cancelled', 'other'] as const;
+export type PoCloseKind = (typeof PO_CLOSE_KINDS)[number];
+export const PO_CLOSE_KIND_LABELS: Record<PoCloseKind, string> = { out_of_stock: '缺货', rejected: '拒收不合格-按实收结束', demand_cancelled: '需求取消', other: '其他' };
 
 /**
  * 未到（8.2.32 R3）：订 − 已收 − 待判 −（拒收 − 还要再来的），不小于 0。
@@ -232,6 +276,8 @@ export interface PurchaseOrder {
   closedByName: string | null;
   closedAt: string | null;
   closeReason: string | null;
+  /** 关闭原因类别（8.2.32 R2）；以前关的单为空 */
+  closeKind: PoCloseKind | null;
   isSynthetic: boolean;
   lines: PoLine[];
   receiving: ReceivingState;
@@ -283,6 +329,8 @@ export interface PoSummary {
   createdAt: string;
   /** 紧急程度（8.2.12 R2）：关联需求单里最急的那张；没关联需求单的为空 */
   priority: 'urgent' | 'high' | 'normal' | null;
+  /** 有拒收待处理（8.2.32 R2）：列表标「拒收待处理」 */
+  rejectPending: boolean;
 }
 
 // ───────────────────────── 货款与付款 ─────────────────────────

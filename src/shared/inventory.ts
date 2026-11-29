@@ -467,7 +467,7 @@ export interface InvDocLine {
 
 export interface ApprovalLog {
   id: number;
-  action: 'create' | 'submit' | 'approve' | 'return' | 'cancel' | 'void' | 'close' | 'revise' | 'sign' | 'supplier_agree' | 'supplier_reject';
+  action: 'create' | 'submit' | 'approve' | 'return' | 'cancel' | 'void' | 'close' | 'revise' | 'sign' | 'supplier_agree' | 'supplier_reject' | 'reissue_request';
   actorName: string;
   reason: string;
   revision: number | null;

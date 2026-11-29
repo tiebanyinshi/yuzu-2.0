@@ -6,6 +6,8 @@
 //   → 领料单详情写来源需求单与来源收货单；收货单详情写来源需求单（R1 (c)）
 //   → 店主在「本部门小仓」签收两张领料单 → 需求单这一行「已完成」、「去补发」消失（第 1.4 节第 4 条）。
 //   另：拒收的采购单行点「拒收」段，列出收货单、点单号进收货单（R3 第 3.3 节第 2 条）。
+//   R2（回归清单第 3 条）：拒收 1 箱 → 列表与详情「拒收待处理」→ 路径 A「要求补发」（供应商留言、补发中、收货页提示本次为拒收补发、收齐）；
+//   路径 B「按实收关闭」（原因带收货单号、关后不能再要求补发）；货款都按合格实收 × 单价。
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据（物料编号带时间），只在门店电脑尺寸执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
@@ -209,5 +211,97 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
     await list.getByTestId(`po-seg-doc-${rk.id}`).click();
     await expect(page).toHaveURL(new RegExp(`/inventory/docs\\?doc=${rk.id}`));
     await expect(page.getByRole('dialog', { name: '库存单据详情' })).toContainText(rk.docNo);
+  });
+
+  test('拒收后处理：路径 A 要求补发 → 收货页提示拒收补发 → 收齐；路径 B 按实收关闭', async ({ page }) => {
+    test.setTimeout(180_000);
+    await login(page, 'linlan');
+    const c = await prepare(page);
+    // 订 10 箱 ¥270 过了询价门槛：用完改回去
+    const rules = await json<{ quoteThresholdCents: number }>(page, 'get', '/api/inventory/purchase-rules');
+    await json(page, 'put', '/api/inventory/purchase-rules', { quoteThresholdCents: 100_000_000 });
+    try {
+      const tag = String(Date.now()).slice(-7);
+      const makePo = async (code: string, name: string) => {
+        const m = await material(page, c, code, name, '箱', '箱', 1000, 0);
+        const po = (
+          await json<{ po: { id: number; docNo: string; status: string; lines: { id: number }[] } }>(page, 'post', '/api/purchase-orders', {
+            clientKey: randomUUID(),
+            supplierId: c.supplierId,
+            orderDate: c.today,
+            lines: [{ materialId: m, purchaseQtyMilli: 10_000, priceCents: 27_000 }],
+          })
+        ).po;
+        if (po.status === 'draft') await json(page, 'post', `/api/purchase-orders/${po.id}/submit`, {});
+        if ((await json<{ status: string }>(page, 'get', `/api/purchase-orders/${po.id}`)).status !== 'approved') await json(page, 'post', `/api/purchase-orders/${po.id}/approve`, {});
+        const rk = await json<{ doc: { id: number; docNo: string; status: string } }>(page, 'post', '/api/inventory/docs', {
+          clientKey: randomUUID(),
+          docType: 'receipt',
+          docDate: c.today,
+          supplierId: c.supplierId,
+          purchaseOrderId: po.id,
+          lines: [{ materialId: m, poLineId: po.lines[0]!.id, deliveredMilli: 10_000, acceptedMilli: 9_000, rejectReason: '质量不合格' }],
+        });
+        if (rk.doc.status !== 'confirmed') await json(page, 'post', `/api/inventory/docs/${rk.doc.id}/approve`, {});
+        return { po, lineId: po.lines[0]!.id, rk: rk.doc };
+      };
+
+      // 路径 A：要求补发
+      const a = await makePo(`E2E8232C${tag}`, `E2E 拒收浴巾${tag}`);
+      await page.goto(`/purchasing?q=${a.po.docNo}`);
+      await expect(page.getByTestId(`po-reject-pending-${a.po.id}`)).toHaveText('拒收待处理');
+      await page.goto(`/purchasing?po=${a.po.id}`);
+      await expect(page.getByTestId('po-reject-pending-tag')).toBeVisible();
+      await expect(page.getByTestId(`po-seg-rejected-${a.lineId}`)).toContainText('拒收 1（质量不合格）');
+      await page.getByTestId('po-line-reissue-request').click();
+      const modal = page.getByTestId('po-reject-reissue-modal');
+      await expect(modal.getByTestId('po-reject-summary')).toContainText(`拒收 1 箱（质量不合格），关联 ${a.rk.docNo}`);
+      await page.getByTestId('po-reject-submit').click();
+      await expect(page.getByText('已要求供应商补发')).toBeVisible();
+      const line = page.getByTestId(`po-line-reject-${a.lineId}`);
+      await expect(line).toHaveAttribute('data-state', 'reissue_pending');
+      await expect(page.getByTestId(`po-seg-pending-${a.lineId}`)).toContainText('未到 1');
+      await expect(page.getByTestId('po-supplier-messages')).toContainText(`请补发不合格数量：E2E 拒收浴巾${tag} 1 箱，原因：质量不合格，关联 ${a.rk.docNo}`);
+      await expect(page.getByTestId('po-reject-pending-tag')).toHaveCount(0);
+      await expect(page.getByTestId('po-line-close-as-rejected')).toHaveCount(0);
+      // 收货页：本次为拒收补发
+      await page.goto(`/inventory/new/receipt?po=${a.po.id}`);
+      await expect(page.getByTestId('receipt-reissue-context')).toContainText(`本次为拒收补发：预期 E2E 拒收浴巾${tag} 1 箱（关联 ${a.rk.docNo}）`);
+      // 收齐（接口登记，页面的收货录入在别的用例里测）：行回到「无待处理」，货款 = 10 × ¥270
+      await json(page, 'post', '/api/inventory/docs', {
+        clientKey: randomUUID(),
+        docType: 'receipt',
+        docDate: c.today,
+        supplierId: c.supplierId,
+        purchaseOrderId: a.po.id,
+        lines: [
+          {
+            materialId: (await json<{ lines: { materialId: number }[] }>(page, 'get', `/api/purchase-orders/${a.po.id}`)).lines[0]!.materialId,
+            poLineId: a.lineId,
+            deliveredMilli: 1000,
+            acceptedMilli: 1000,
+          },
+        ],
+        approveNow: true,
+      });
+      await page.goto(`/purchasing?po=${a.po.id}`);
+      await expect(page.getByTestId(`po-seg-received-${a.lineId}`)).toContainText('已收 10');
+      await expect(page.getByTestId(`po-line-reject-${a.lineId}`)).toHaveAttribute('data-state', 'none');
+
+      // 路径 B：按实收关闭
+      const b = await makePo(`E2E8232D${tag}`, `E2E 拒收面巾${tag}`);
+      await page.goto(`/purchasing?po=${b.po.id}`);
+      await page.getByTestId('po-line-close-as-rejected').click();
+      const close = page.getByTestId('po-reject-close-modal');
+      await expect(close).toContainText('拒收不合格-按实收结束');
+      await expect(close.getByTestId('po-reject-summary')).toContainText(b.rk.docNo);
+      await page.getByTestId('po-reject-submit').click();
+      await expect(page.getByText('采购单已按实收关闭')).toBeVisible();
+      await expect(page.getByTestId('po-close-reason')).toContainText(`拒收不合格-按实收结束：E2E 拒收面巾${tag} 拒收 1 箱（质量不合格），关联 ${b.rk.docNo}`);
+      await expect(page.getByText('应收发票按合格实收 ¥2430.00')).toBeVisible();
+      await expect(page.getByTestId('po-line-reissue-request')).toHaveCount(0);
+    } finally {
+      await json(page, 'put', '/api/inventory/purchase-rules', { quoteThresholdCents: rules.quoteThresholdCents });
+    }
   });
 });

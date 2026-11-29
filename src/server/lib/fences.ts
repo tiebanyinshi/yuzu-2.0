@@ -224,6 +224,8 @@ export const FENCED_OPS = [
   // 8.2.6（迁移 580）：补发物料（ref_id 是需求行）、终止申购（ref_id 是需求单）
   'request_dispatch',
   'mall_terminate',
+  // 8.2.32（迁移 771）：采购单行拒收后「要求补发」「按实收关闭」（ref_id 是采购单）
+  'po_reject_followup',
 ] as const;
 export type FencedOp = (typeof FENCED_OPS)[number];
 

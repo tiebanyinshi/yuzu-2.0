@@ -524,6 +524,8 @@ export const ERP_OP_TYPES = [
   'mall_terminate',
   // 接单 / 放回、选定 / 撤下方案（部门确认、BP 代记微信确认、BP 撤下）：只能查回、作废自己的
   'mall_quote_act',
+  // 8.2.32：采购单行拒收后「要求补发」「按实收关闭」（docs/V8232_PROCUREMENT.md 第 7 节）
+  'po_reject_followup',
 ] as const;
 export type ErpOpType = (typeof ERP_OP_TYPES)[number];
 export const ERP_OP_LABELS: Record<ErpOpType, string> = {
@@ -624,6 +626,7 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   request_dispatch: '补发物料',
   mall_terminate: '终止申购',
   mall_quote_act: '商城需求接单 / 选定、撤下方案',
+  po_reject_followup: '拒收后处理（要求补发 / 按实收关闭）',
 };
 export interface ErpOpLookup {
   /** 已经登记成功：refId 是那张单据（退回 / 补付另给所在的打款） */
