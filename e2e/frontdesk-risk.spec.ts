@@ -327,7 +327,7 @@ test.describe('发卡台 · NFC 发牌、发牌前风控、异常处置', () => 
     // 手牌卡片与客人卡上数得出待办；发卡台顶上的「异常待办」写着条数
     await expect(page.getByTestId(`tag-${t1!.code}-todo`)).toContainText('待办');
     await expect(page.getByTestId('bill-todo')).toBeVisible();
-    await expect(page.getByTestId('incident-todo-count')).toHaveText(`${todosBefore + 1} 条`);
+    await expect(page.getByTestId('incident-todo-count')).toHaveText(`${todosBefore + 1}`);
     await page.getByTestId('open-incident-todos').click();
     const todo = page.getByTestId('todo-list').locator('li').filter({ hasText: name });
     await expect(todo).toContainText('未结离店');

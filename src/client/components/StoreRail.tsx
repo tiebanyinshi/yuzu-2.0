@@ -9,13 +9,14 @@
 //   收起时鼠标停在业务域上就弹出二级入口（触屏照旧点一下弹出）；
 // - 每个二级入口都是主导航里的一个链接（名字就是页面名），带 data-nav-item；所在的组折着时链接在页面上但看不见，
 //   用例用 e2e/nav.ts 的 navLink 先打开组再点。
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router';
 import { ChevronDown, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { useSlidingIndicator } from '../lib/motion';
 import { useSession } from '../lib/session';
 import { cn } from '../lib/utils';
 import { LogoMark } from './Brand';
+import { Tip, type TipChildProps } from './Tip';
 import { storeDomainOf, useStoreNav, type StoreNavDomain, type StoreNavDomainKey, type StoreNavItem } from './storeNav';
 
 type NavMode = 'expanded' | 'collapsed';
@@ -32,6 +33,8 @@ const WIDE = '(min-width: 1440px)';
 const DOCKED = '(min-width: 1024px)';
 /** 能悬停的指针（鼠标、触控板）：收起时停在业务域上就弹出二级入口 */
 const HOVER = '(hover: hover) and (pointer: fine)';
+/** 8.2.33（docs/V8233_DESK_LAYOUT.md）：发卡台、收银台上导航只留图标（宽 64），名字停上去或 Tab 聚焦时在右边提示 */
+const ICON_ONLY_PAGES = ['/crm/frontdesk', '/crm/cashier'];
 
 function loadPrefs(): NavPrefs {
   try {
@@ -91,7 +94,10 @@ export function StoreRail({ footer }: { footer: ReactNode }) {
   // 窄屏的抽屉：换了页面就收回（记着打开时的地址）
   const [drawerAt, setDrawerAt] = useState<string | null>(null);
   const drawer = !docked && drawerAt === pathname;
-  const expanded = docked ? (prefs.mode ?? (wide ? 'expanded' : 'collapsed')) === 'expanded' : drawer;
+  const deskPage = ICON_ONLY_PAGES.includes(pathname);
+  // 两个台上没自己选过的，宽屏也先收成图标（主工作区占满）；自己点过「展开导航」的照旧展开
+  const expanded = docked ? (prefs.mode ?? (wide && !deskPage ? 'expanded' : 'collapsed')) === 'expanded' : drawer;
+  const iconOnly = !expanded && deskPage;
   useEffect(() => {
     if (!drawer) return;
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && setDrawerAt(null);
@@ -127,6 +133,7 @@ export function StoreRail({ footer }: { footer: ReactNode }) {
 
   const ctx: DomainCtx = {
     expanded,
+    iconOnly,
     current,
     pillDrawn: !!pill.style,
     isOpen,
@@ -162,11 +169,12 @@ export function StoreRail({ footer }: { footer: ReactNode }) {
       aria-label="主导航"
       data-surface="rail"
       data-mode={expanded ? 'expanded' : 'collapsed'}
+      data-icon-only={iconOnly || undefined}
       data-drawer={drawer ? 'open' : undefined}
       data-testid="store-rail"
       className={cn(
         'flex h-full min-h-0 shrink-0 flex-col bg-rail pt-4 pb-4 text-paper short:pt-2.5 short:pb-2.5',
-        expanded ? 'w-[200px] items-stretch gap-1' : 'w-[76px] items-center gap-1 short:gap-0.5 md:w-[84px]',
+        expanded ? 'w-[200px] items-stretch gap-1' : iconOnly ? 'w-16 items-center gap-1 short:gap-0.5' : 'w-[76px] items-center gap-1 short:gap-0.5 md:w-[84px]',
         drawer && 'fixed inset-y-0 left-0 z-40 w-[240px] shadow-pop',
       )}
     >
@@ -222,7 +230,7 @@ export function StoreRail({ footer }: { footer: ReactNode }) {
   // 抽屉开着：原地留一列图标宽的空位（内容不跳），抽屉盖在内容上，遮罩点一下收回
   return (
     <>
-      <div aria-hidden className="w-[76px] shrink-0 bg-rail md:w-[84px]" />
+      <div aria-hidden className={cn('shrink-0 bg-rail', iconOnly ? 'w-16' : 'w-[76px] md:w-[84px]')} />
       <div aria-hidden className="fixed inset-0 z-30 bg-ink/35 animate-fade" onClick={() => setDrawerAt(null)} data-testid="nav-drawer-scrim" />
       {nav}
     </>
@@ -231,6 +239,8 @@ export function StoreRail({ footer }: { footer: ReactNode }) {
 
 interface DomainCtx {
   expanded: boolean;
+  /** 只留图标：名字收进悬浮提示（读屏照旧读名字） */
+  iconOnly: boolean;
   current: StoreNavDomainKey | null;
   /** 滑动的底块画出来了：当前项自己就不再画底色 */
   pillDrawn: boolean;
@@ -274,32 +284,36 @@ function Domain({ domain, ctx }: { domain: StoreNavDomain; ctx: DomainCtx }) {
       onMouseLeave={ctx.onHover && !inline ? () => ctx.onHover!(domain, null) : undefined}
       onMouseEnter={ctx.onKeep && !inline ? ctx.onKeep : undefined}
     >
-      <button
-        type="button"
-        data-nav-toggle
-        aria-expanded={inline ? open : flyoutOpen}
-        aria-controls={groupId}
-        aria-haspopup={inline ? undefined : 'true'}
-        title={`${domain.label}：${domain.items.map((i) => i.label).join('、')}`}
-        onClick={(e) => ctx.onToggle(domain, e.currentTarget)}
-        onMouseEnter={ctx.onHover && !inline ? (e) => ctx.onHover!(domain, e.currentTarget) : undefined}
-        className={cn(
-          'group relative transition-colors',
-          ctx.expanded
-            ? 'flex h-11 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] font-bold'
-            : 'flex w-[64px] flex-col items-center gap-0.5 rounded-[14px] py-2 text-[12px] font-semibold short:gap-0 short:rounded-[12px] short:py-1 tiny:py-[3px]',
-          headerOn ? cn('nav-on text-paper', !ctx.pillDrawn && 'bg-white/12') : here ? 'text-paper' : 'text-paper/60 hover:bg-white/6 hover:text-paper',
-          flyoutOpen && 'bg-white/12 text-paper',
-        )}
-      >
-        <Icon className={cn(ctx.expanded ? 'size-[18px] shrink-0' : 'size-[21px] short:size-[18px]')} strokeWidth={here ? 2.2 : 1.8} />
-        <span className={cn(ctx.expanded && 'flex-1 text-left')}>{domain.label}</span>
-        {ctx.expanded ? (
-          <ChevronDown className={cn('size-4 shrink-0 text-paper/50 transition-transform', open && 'rotate-180')} />
-        ) : (
-          inline && <ChevronDown aria-hidden className={cn('absolute right-1 bottom-1 size-3 text-paper/40 transition-transform', open && 'rotate-180')} />
-        )}
-      </button>
+      <MaybeTip ctx={ctx} label={domain.label} hover={inline || !ctx.onHover}>
+        <button
+          type="button"
+          data-nav-toggle
+          aria-expanded={inline ? open : flyoutOpen}
+          aria-controls={groupId}
+          aria-haspopup={inline ? undefined : 'true'}
+          title={ctx.iconOnly ? undefined : `${domain.label}：${domain.items.map((i) => i.label).join('、')}`}
+          onClick={(e) => ctx.onToggle(domain, e.currentTarget)}
+          onMouseEnter={ctx.onHover && !inline ? (e) => ctx.onHover!(domain, e.currentTarget) : undefined}
+          className={cn(
+            'group relative transition-colors',
+            ctx.expanded
+              ? 'flex h-11 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] font-bold'
+              : ctx.iconOnly
+                ? 'flex size-11 items-center justify-center rounded-[12px]'
+                : 'flex w-[64px] flex-col items-center gap-0.5 rounded-[14px] py-2 text-[12px] font-semibold short:gap-0 short:rounded-[12px] short:py-1 tiny:py-[3px]',
+            headerOn ? cn('nav-on text-paper', !ctx.pillDrawn && 'bg-white/12') : here ? 'text-paper' : 'text-paper/60 hover:bg-white/6 hover:text-paper',
+            flyoutOpen && 'bg-white/12 text-paper',
+          )}
+        >
+          <Icon className={cn(ctx.expanded ? 'size-[18px] shrink-0' : 'size-[21px] short:size-[18px]')} strokeWidth={here ? 2.2 : 1.8} />
+          <span className={cn(ctx.expanded && 'flex-1 text-left', ctx.iconOnly && 'sr-only')}>{domain.label}</span>
+          {ctx.expanded ? (
+            <ChevronDown className={cn('size-4 shrink-0 text-paper/50 transition-transform', open && 'rotate-180')} />
+          ) : (
+            inline && <ChevronDown aria-hidden className={cn('absolute right-0.5 bottom-0.5 size-3 text-paper/40 transition-transform', open && 'rotate-180')} />
+          )}
+        </button>
+      </MaybeTip>
       {inline ? (
         <div id={groupId} role="group" aria-label={domain.label} hidden={!open} className={cn(ctx.expanded ? 'flex flex-col gap-0.5 pb-1.5' : 'flex flex-col items-center gap-0.5 pb-1')}>
           {domain.items.map((item) => (
@@ -342,35 +356,50 @@ function Domain({ domain, ctx }: { domain: StoreNavDomain; ctx: DomainCtx }) {
 function ItemLink({ item, ctx, level, title }: { item: StoreNavItem; ctx: DomainCtx; level: 'top' | 'sub'; title?: string }) {
   const Icon = item.icon;
   return (
-    <NavLink
-      to={item.to}
-      end={item.end}
-      aria-label={item.label}
-      title={title}
-      data-nav-item={item.label}
-      className={({ isActive }) =>
-        cn(
-          'group relative transition-colors',
-          ctx.expanded
-            ? cn('flex h-11 items-center gap-2.5 rounded-lg pr-3 text-[14px] font-semibold', level === 'sub' ? 'pl-9' : 'pl-3')
-            : cn(
-                'flex flex-col items-center gap-0.5 rounded-[14px] font-semibold short:gap-0 short:rounded-[12px]',
-                level === 'sub' ? 'w-[60px] py-1.5 text-[12px] short:py-1 tiny:py-[3px]' : 'w-[64px] py-2 text-[12px] short:py-1 tiny:py-[3px]',
-              ),
-          isActive ? cn('nav-on text-paper', !ctx.pillDrawn && 'bg-white/12') : 'text-paper/60 hover:bg-white/6 hover:text-paper',
-        )
-      }
-    >
-      {({ isActive }) => (
-        <>
-          {isActive && !ctx.pillDrawn && <span className={cn('absolute top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-yuzu', ctx.expanded ? '-left-2' : '-left-[10px]')} />}
-          <Icon
-            className={cn('shrink-0', ctx.expanded ? 'size-[18px]' : level === 'sub' ? 'size-[17px] short:size-4' : 'size-[21px] short:size-[18px]', ctx.expanded && level === 'sub' && 'size-4')}
-            strokeWidth={isActive ? 2.2 : 1.8}
-          />
-          <span>{item.label}</span>
-        </>
-      )}
-    </NavLink>
+    <MaybeTip ctx={ctx} label={title ?? item.label}>
+      <NavLink
+        to={item.to}
+        end={item.end}
+        aria-label={item.label}
+        title={ctx.iconOnly ? undefined : title}
+        data-nav-item={item.label}
+        className={({ isActive }) =>
+          cn(
+            'group relative transition-colors',
+            ctx.expanded
+              ? cn('flex h-11 items-center gap-2.5 rounded-lg pr-3 text-[14px] font-semibold', level === 'sub' ? 'pl-9' : 'pl-3')
+              : ctx.iconOnly
+                ? cn('flex items-center justify-center rounded-[12px]', level === 'sub' ? 'size-10' : 'size-11')
+                : cn(
+                    'flex flex-col items-center gap-0.5 rounded-[14px] font-semibold short:gap-0 short:rounded-[12px]',
+                    level === 'sub' ? 'w-[60px] py-1.5 text-[12px] short:py-1 tiny:py-[3px]' : 'w-[64px] py-2 text-[12px] short:py-1 tiny:py-[3px]',
+                  ),
+            isActive ? cn('nav-on text-paper', !ctx.pillDrawn && 'bg-white/12') : 'text-paper/60 hover:bg-white/6 hover:text-paper',
+          )
+        }
+      >
+        {({ isActive }) => (
+          <>
+            {isActive && !ctx.pillDrawn && <span className={cn('absolute top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-yuzu', ctx.expanded ? '-left-2' : '-left-[10px]')} />}
+            <Icon
+              className={cn('shrink-0', ctx.expanded ? 'size-[18px]' : level === 'sub' ? 'size-[17px] short:size-4' : 'size-[21px] short:size-[18px]', ctx.expanded && level === 'sub' && 'size-4')}
+              strokeWidth={isActive ? 2.2 : 1.8}
+            />
+            <span className={cn(ctx.iconOnly && 'sr-only')}>{item.label}</span>
+          </>
+        )}
+      </NavLink>
+    </MaybeTip>
+  );
+}
+
+/** 只留图标时套上悬浮提示（右边显示名字）；平常原样 */
+function MaybeTip({ ctx, label, hover, children }: { ctx: DomainCtx; label: string; hover?: boolean; children: ReactElement<TipChildProps> }) {
+  return ctx.iconOnly ? (
+    <Tip label={label} side="right" hover={hover}>
+      {children}
+    </Tip>
+  ) : (
+    children
   );
 }

@@ -1,5 +1,5 @@
 // 8.2.27 发卡台总览（docs/V82227_DESK_UI.md；店主 2026-11-27 收银员工作台 demo 的「区域卡片」与「本班已登记」）：
-// 没选手牌时右边一栏不再只是空白提示，改成：
+// 没选手牌时右边一栏不再只是空白提示，改成（8.2.33 卡片间距收紧）：
 //   · 区域状态板：男宾 / 女宾各区的空闲 / 正常 / 繁忙 / 已满、在店占比条、空牌几张，每个分区推荐一个区（点一下在板上筛到这个区）；
 //   · 最近发牌：最近发出去的几张（牌号、客人、几点、哪个区），还在自己能撤销的时间里的标「还可撤销 n 分钟」，点一下打开客人卡。
 import { useMemo } from 'react';
@@ -29,13 +29,13 @@ export function DeskOverview({ tags, now, selfMinutes, onOpen, onArea }: { tags:
   );
   const zones = [...new Set(areas.map((a) => a.zone))];
   return (
-    <div className="scroll-thin h-full overflow-y-auto px-5 py-4" data-testid="desk-overview">
-      <h2 className="text-[15px] font-bold text-ink">区域状态</h2>
-      <p className="mt-0.5 text-[12.5px] text-ink-3">最近 15 分钟没发过的是空闲、发了 3 张以上是繁忙；每个分区推荐一个区</p>
+    <div className="scroll-thin h-full overflow-y-auto px-4 py-3" data-testid="desk-overview">
+      <h2 className="text-[14px] font-bold text-ink">区域状态</h2>
+      <p className="mt-0.5 text-[12px] text-ink-3">最近 15 分钟没发过的是空闲、发了 3 张以上是繁忙；每个分区推荐一个区</p>
       {zones.map((z) => (
-        <section key={z} className="mt-3" aria-label={`${ZONE_LABELS[z].title}区域`}>
+        <section key={z} className="mt-2.5" aria-label={`${ZONE_LABELS[z].title}区域`}>
           <ZoneChip zone={z} size="md" />
-          <div className="mt-2 grid grid-cols-2 gap-2">
+          <div className="mt-1.5 grid grid-cols-2 gap-1.5">
             {areas
               .filter((a) => a.zone === z)
               .map((a) => {
@@ -46,7 +46,7 @@ export function DeskOverview({ tags, now, selfMinutes, onOpen, onArea }: { tags:
                     key={a.area || '_'}
                     type="button"
                     onClick={() => onArea(a.area)}
-                    className={cn('rounded-[12px] border p-2.5 text-left transition hover:border-pine', tone.card, a.recommended && 'ring-2 ring-yuzu')}
+                    className={cn('rounded-[12px] border px-2.5 py-2 text-left transition hover:border-pine', tone.card, a.recommended && 'ring-2 ring-yuzu')}
                     data-testid={`area-${z}-${a.area || 'plain'}`}
                     data-state={a.state}
                   >
@@ -74,7 +74,7 @@ export function DeskOverview({ tags, now, selfMinutes, onOpen, onArea }: { tags:
           </div>
         </section>
       ))}
-      <h2 className="mt-5 text-[15px] font-bold text-ink">最近发牌</h2>
+      <h2 className="mt-4 text-[14px] font-bold text-ink">最近发牌</h2>
       {recent.length === 0 ? (
         <p className="mt-1 text-[13px] text-ink-3">还没有在店的客人</p>
       ) : (
@@ -83,7 +83,7 @@ export function DeskOverview({ tags, now, selfMinutes, onOpen, onArea }: { tags:
             const left = Math.ceil(selfMinutes - (now - Date.parse(t.visit!.checkedInAt)) / 60_000);
             return (
               <li key={t.id}>
-                <button type="button" onClick={() => onOpen(t)} className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-paper-2">
+                <button type="button" onClick={() => onOpen(t)} className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-paper-2">
                   <b className="num w-14 text-[15px]">{t.code}</b>
                   <span className="min-w-0 flex-1 truncate text-[13px] text-ink-2">
                     {t.visit!.memberName ?? t.visit!.guestLabel}
@@ -99,7 +99,7 @@ export function DeskOverview({ tags, now, selfMinutes, onOpen, onArea }: { tags:
           })}
         </ul>
       )}
-      <p className="mt-4 flex flex-wrap items-center gap-1.5 text-[12.5px] text-ink-3">
+      <p className="mt-3 flex flex-wrap items-center gap-1.5 text-[12.5px] text-ink-3">
         <Keyboard className="size-4" /> 直接敲牌号回车 · <Kbd>F2</Kbd> 接待发牌 · <Kbd>F9</Kbd> 去收银台买单 · <Kbd>?</Kbd> 全部快捷键 · <Kbd>⌥0</Kbd> 全部功能
       </p>
     </div>

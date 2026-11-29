@@ -15,6 +15,7 @@ import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
 import { Button, Input, Notice, Select } from '../../components/ui';
+import { DeskTool } from './DeskTools';
 
 interface BackfillState {
   active: boolean;
@@ -73,17 +74,16 @@ export function SupplementToggle() {
   const { state, setState } = useBackfill();
   if (!can('frontdesk.supplement')) return null;
   const on = state.active && state.mode === 'supplement';
+  // 8.2.33：收银台页头的图标工具（停上去显示「补单」）
   return (
-    <Button
-      size="sm"
-      variant={on ? 'accent' : 'ghost'}
-      icon={<NotebookPen className="size-4" />}
+    <DeskTool
+      label="补单"
+      icon={<NotebookPen />}
+      active={on}
       aria-pressed={on}
       onClick={() => setState(on ? INACTIVE.state : { active: true, mode: 'supplement', slipNo: '', at: '', issuerId: null })}
       data-testid="supplement-toggle"
-    >
-      补单
-    </Button>
+    />
   );
 }
 

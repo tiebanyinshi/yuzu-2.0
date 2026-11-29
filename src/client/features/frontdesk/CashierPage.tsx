@@ -15,7 +15,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { Sheet } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Kbd, Segmented, Select, Skeleton } from '../../components/ui';
+import { Kbd, Segmented, Select, Skeleton } from '../../components/ui';
 import { useMedia } from '../inventory/useMedia';
 import { UnsettledPayBanner } from '../pay/ScanPay';
 import { UnusedVerificationsBanner } from '../pay/VoucherVerify';
@@ -26,7 +26,8 @@ import { CheckoutDialog, CheckoutRecordsDialog } from './CheckoutDialog';
 import { BillPerks, gradeShort } from './desk';
 import { ChecksDialog } from './FrontdeskPage';
 import { overstayOf } from '@shared/frontdesk-risk';
-import { GroupMark, Stat, VipChip, VisitStatusChips, ZoneChip } from './parts';
+import { GroupMark, VipChip, VisitStatusChips, ZoneChip } from './parts';
+import { DeskTool, DeskToolbar, ToolDivider } from './DeskTools';
 import { stayMinutes, stayText, useBoard, useCheckoutPreview, useRefreshFrontdesk, useServerNow, useVisit } from './queries';
 import { FindGuestDialog } from './ToolDialogs';
 import { PreviewDialog } from './VisitDialogs';
@@ -217,61 +218,44 @@ export function CashierPage() {
 
   return (
     <>
+      {/* 8.2.33（docs/V8233_DESK_LAYOUT.md）：页头一行——标题旁一行小字统计（未结合计中等字重），工具收成右上角一排图标 */}
       <PageHeader
-        title="收银台 · 待结账"
+        dense
+        title="收银台"
         subtitle={
           stats ? (
-            <span className="flex flex-wrap gap-x-4">
-              <Stat label="在店" tone="pine">
-                {stats.inStore}
-              </Stat>
-              <Stat label="同行">{stats.groups} 组</Stat>
-              <span className="flex items-center gap-1.5">
-                未结合计 <Money cents={stats.unsettledCents} size="key" className="text-ink" />
-              </span>
+            <span className="whitespace-nowrap" data-testid="desk-stats">
+              在店 <b className="num font-bold text-pine">{stats.inStore}</b>
+              {' · '}同行 <b className="num font-semibold text-ink-2">{stats.groups}</b> 组{' · '}未结合计 <Money cents={stats.unsettledCents} className="text-[14px] font-semibold text-ink" />
             </span>
           ) : (
             session.storeName
           )
         }
         actions={
-          <>
-            <Button size="sm" variant="ghost" icon={<Search className="size-4" />} onClick={() => setFinding(true)} data-testid="open-find-guest">
-              找客人
-            </Button>
+          <DeskToolbar>
+            <DeskTool label="找客人" icon={<Search />} onClick={() => setFinding(true)} data-testid="open-find-guest" />
+            <DeskTool label="结账记录" icon={<ReceiptText />} onClick={() => setDialog({ kind: 'records' })} data-testid="open-checkouts" />
+            {(can('platform.redeem') || can('platform.settle')) && <DeskTool label="平台核销" icon={<Store />} onClick={() => navigate('/crm/platform')} data-testid="open-platform" />}
+            {/* 价目表第四批：按生效中的价目表试算一笔（不开单） */}
+            <DeskTool label="价目试算" icon={<Calculator />} onClick={() => setTrial(true)} data-testid="open-price-trial" />
+            <ToolDivider />
             {can('frontdesk.backfill') && (
-              <Button
-                size="sm"
-                variant={backfill.state.active ? 'accent' : 'ghost'}
-                icon={<FilePenLine className="size-4" />}
+              <DeskTool
+                label="补录纸质单"
+                icon={<FilePenLine />}
+                active={backfill.state.active}
                 aria-pressed={backfill.state.active}
                 onClick={() => backfill.setState({ active: !backfill.state.active, slipNo: '', at: '' })}
                 data-testid="backfill-toggle"
-              >
-                补录纸质单
-              </Button>
+              />
             )}
             {/* 8.2.3 补单：按实际时间、出单员补录餐饮与项目（docs/V8223_FRONTDESK.md 第 9 条） */}
             <SupplementToggle />
-            <Button size="sm" variant="ghost" icon={<ReceiptText className="size-4" />} onClick={() => setDialog({ kind: 'records' })} data-testid="open-checkouts">
-              结账记录
-            </Button>
-            {(can('platform.redeem') || can('platform.settle')) && (
-              <Button size="sm" variant="ghost" icon={<Store className="size-4" />} onClick={() => navigate('/crm/platform')} data-testid="open-platform">
-                平台核销
-              </Button>
-            )}
-            {/* 价目表第四批：按生效中的价目表试算一笔（不开单） */}
-            <Button size="sm" variant="ghost" icon={<Calculator className="size-4" />} onClick={() => setTrial(true)} data-testid="open-price-trial">
-              价目试算
-            </Button>
-            <Button size="sm" variant="ghost" icon={<ShieldCheck className="size-4" />} onClick={() => setChecksOpen(true)}>
-              自检
-            </Button>
-            <Button size="sm" variant="ghost" icon={<Keyboard className="size-4" />} onClick={hotkeys.openHelp} kbd="?" data-testid="open-hotkeys">
-              快捷键
-            </Button>
-          </>
+            <ToolDivider />
+            <DeskTool label="自检" icon={<ShieldCheck />} onClick={() => setChecksOpen(true)} data-testid="open-checks" />
+            <DeskTool label="快捷键" kbd="?" icon={<Keyboard />} onClick={hotkeys.openHelp} data-testid="open-hotkeys" />
+          </DeskToolbar>
         }
       />
       {/* 8.1.44 第 11 条：打开一位客人后左栏收窄、清单一行一位，账单区放大 */}
@@ -284,8 +268,9 @@ export function CashierPage() {
         data-expanded={wide && !!selectedId}
       >
         <div className="flex min-h-0 flex-col">
-          <div className="shrink-0 space-y-3 border-b border-line px-5 pt-4 pb-3 md:px-6">
-            <CrossDayShiftNotice />
+          <div className="shrink-0 space-y-2 border-b border-line px-5 pt-3 pb-2.5 md:px-6">
+            {/* 8.2.33：班次提醒降成一行提示条（点开看详情，可关闭） */}
+            <CrossDayShiftNotice slim />
             {/* 8.0.21 扫码收款：收了钱没入账、还在支付中、原路退款没完成的 */}
             <UnsettledPayBanner />
             {/* 8.0.21 平台验券：验过券没结账的 */}
@@ -324,7 +309,7 @@ export function CashierPage() {
                 aria-label="牌号快检"
                 data-testid="tag-search"
                 autoComplete="off"
-                className="num h-[52px] w-full rounded-[14px] border border-line-strong bg-card pr-10 pl-11 text-[22px] font-bold tracking-wide outline-none placeholder:text-[15px] placeholder:font-medium placeholder:tracking-normal focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
+                className="num h-12 w-full rounded-[14px] border border-line-strong bg-card pr-10 pl-11 text-[22px] font-bold tracking-wide outline-none placeholder:text-[15px] placeholder:font-medium placeholder:tracking-normal focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
               />
               {q && (
                 <button type="button" aria-label="清空" onClick={() => setQ('')} className="absolute top-1/2 right-3 -translate-y-1/2 rounded-md p-1 text-ink-3 hover:text-ink">
@@ -409,8 +394,13 @@ export function CashierPage() {
               panel
             ) : (
               <div className="flex h-full flex-col items-center justify-center px-8 text-center" data-testid="cashier-empty">
-                <EmptyState art="calm" title="选一张手牌看账单" description="直接敲牌号（如 23）回车，或点左侧的手牌。加项目、买角、打折、作废、打单、买单、同行、押金都在这里；换牌在发卡台。" />
-                <div className="mt-2 space-y-1.5 text-[12.5px] text-ink-3">
+                <EmptyState
+                  art="calm"
+                  className="py-6 [&>p:first-of-type]:text-[14px] [&>p:last-of-type]:text-[12px]"
+                  title="选一张手牌看账单"
+                  description="直接敲牌号（如 23）回车，或点左侧的手牌。加项目、买角、打折、作废、打单、买单、同行、押金都在这里；换牌在发卡台。"
+                />
+                <div className="mt-1 space-y-1 text-[12px] text-ink-3">
                   <p className="flex flex-wrap items-center justify-center gap-1.5">
                     <Keyboard className="size-4" /> <Kbd>F9</Kbd> 买单 · <Kbd>F10</Kbd> 打单 · <Kbd>F1</Kbd> 充卡 · <Kbd>F7</Kbd> 同行 · <Kbd>F3</Kbd> 备注 · <Kbd>?</Kbd> 全部
                   </p>
