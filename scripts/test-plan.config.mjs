@@ -321,6 +321,7 @@ export const AREAS = [
       'src/shared/erp.ts',
       'src/shared/requests.ts',
       'src/shared/supply.ts',
+      'src/shared/dispatch.ts',
     ],
     tests: [
       'tests/inventory*.test.ts',
@@ -330,6 +331,7 @@ export const AREAS = [
       'tests/warehouses.test.ts',
       'tests/expenses.test.ts',
       'tests/request*.test.ts',
+      'tests/procurement-*.test.ts',
       'tests/erp*.test.ts',
       'tests/replenish-mode.test.ts',
       'tests/auto-replenish.test.ts',
@@ -344,6 +346,7 @@ export const AREAS = [
       'e2e/stock-cycles.spec.ts',
       'e2e/expenses.spec.ts',
       'e2e/request*.spec.ts',
+      'e2e/procurement-*.spec.ts',
       'e2e/purchase-*.spec.ts',
       'e2e/erp*.spec.ts',
       'e2e/legacy.spec.ts',

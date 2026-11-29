@@ -1,3 +1,4 @@
+import type { ReissueLine } from '@shared/dispatch';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CENTRAL_WAREHOUSE_ID,
@@ -132,3 +133,8 @@ export const useUsual = (departmentId: number | null) =>
     queryFn: () => api.get<{ materialId: number; times: number; lastQtyMilli: number }[]>(`/api/inventory/departments/${departmentId}/usual`),
     enabled: !!departmentId,
   });
+
+/** 到货待补发（8.2.32 R1）：库管待办与物料发配记录顶部的列表 */
+export function usePendingReissues(enabled = true) {
+  return useQuery({ queryKey: ['inv', 'reissue'], queryFn: () => api.get<{ lines: ReissueLine[] }>('/api/inventory/reissue'), enabled });
+}

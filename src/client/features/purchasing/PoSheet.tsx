@@ -303,6 +303,18 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
                   )}
                   {/* 数量拆解（8.2.32 R3）：订 / 已收 / 拒收 / 已领 / 未到，点开看单据 */}
                   {(po.status === 'approved' || po.status === 'closed' || l.receivedMilli > 0) && <PoLineBreakdownBar line={l} />}
+                  {/* 到货待补发（8.2.32 R1）：只对应一张需求单的进那张需求单，几张的进库存待办列表 */}
+                  {l.pendingReissue.length > 0 && (
+                    <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[12.5px] font-semibold text-ember" data-testid={`po-line-reissue-hint-${l.id}`}>
+                      有 {l.pendingReissue.map((p) => `${formatQty(p.pendingMilli)} ${p.unit}`).join('、')}到货待补发
+                      <Link
+                        to={new Set(l.pendingReissue.map((p) => p.requestId)).size === 1 ? `/erp/requests?request=${l.pendingReissue[0]!.requestId}` : '/inventory/dispatch?view=reissue'}
+                        className="text-lake hover:underline"
+                      >
+                        去补发
+                      </Link>
+                    </p>
+                  )}
                 </li>
               );
             })}

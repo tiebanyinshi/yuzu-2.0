@@ -1,0 +1,213 @@
+// 8.2.32 采购链路第一批（docs/V8232_PROCUREMENT.md）的浏览器验收，走文档「回归测试清单」第 1 条主流程：
+//   店主替一个部门提需求单（棉柔巾 2 箱，总仓 20 包 ≈ 1 箱）→ 核库领用 1 箱、剩 1 箱转采购 → 采购通过、转采购单、按单收货 20 包（接口造）
+//   → 采购单详情：明细行「订 ｜ 已收 ｜ 未到」与「有 1 箱到货待补发」（R3、R1 (d)）
+//   → 库存首页待办「N 笔到货待补发」（R1 (e)）
+//   → 需求单详情「去补发」：预填弹窗、只能改小、生成领料单（R1 (b)）
+//   → 领料单详情写来源需求单与来源收货单；收货单详情写来源需求单（R1 (c)）
+//   → 店主在「本部门小仓」签收两张领料单 → 需求单这一行「已完成」、「去补发」消失（第 1.4 节第 4 条）。
+//   另：拒收的采购单行点「拒收」段，列出收货单、点单号进收货单（R3 第 3.3 节第 2 条）。
+// 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据（物料编号带时间），只在门店电脑尺寸执行。
+import { randomUUID } from 'node:crypto';
+import { expect, test, type Page } from '@playwright/test';
+import { passPortal } from './portal';
+
+const PASSWORD = 'yuzu2026';
+
+async function login(page: Page, username: string) {
+  await page.goto('/login');
+  await page.fill('#username', username);
+  await page.fill('#password', PASSWORD);
+  await page.getByRole('button', { name: '登录' }).click();
+  await passPortal(page);
+  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
+}
+
+async function json<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
+  const res = await page.request[method](url, data === undefined ? undefined : { data });
+  expect(res.ok(), `${method.toUpperCase()} ${url} → ${res.status()} ${await res.text()}`).toBe(true);
+  return (await res.json()) as T;
+}
+
+interface Ctx {
+  today: string;
+  supplierId: number;
+  dept: { id: number; name: string };
+}
+
+async function prepare(page: Page): Promise<Ctx> {
+  await json(page, 'put', '/api/inventory/purchase-rules', { stockCheckEnabled: true });
+  const today = (await json<{ calendarToday: string }>(page, 'get', '/api/auth/me')).calendarToday;
+  const supplierId = (await json<{ id: number; active?: boolean }[]>(page, 'get', '/api/inventory/suppliers'))[0]!.id;
+  const dept = (await json<{ id: number; name: string }[]>(page, 'get', '/api/inventory/departments'))[0]!;
+  return { today, supplierId, dept };
+}
+
+async function material(page: Page, c: Ctx, code: string, name: string, inventoryUnit: string, purchaseUnit: string, factorMilli: number, stockMilli: number) {
+  const m = await json<{ id: number }>(page, 'post', '/api/inventory/materials', { code, name, inventoryUnit, purchaseUnit, purchaseFactorMilli: factorMilli });
+  if (stockMilli > 0) {
+    const d = await json<{ doc: { status: string } }>(page, 'post', '/api/inventory/docs', {
+      clientKey: randomUUID(),
+      docType: 'opening',
+      docDate: c.today,
+      approveNow: true,
+      lines: [{ materialId: m.id, qtyMilli: stockMilli }],
+    });
+    expect(d.doc.status).toBe('confirmed');
+  }
+  return m.id;
+}
+
+/** 转采购单、确认、按单收货（送达、合格，库存单位千分之一） */
+async function buyAndReceive(page: Page, c: Ctx, materialId: number, purchaseQtyMilli: number, requestLineId: number, delivered: number, accepted: number, reason = '') {
+  const po = (
+    await json<{ po: { id: number; docNo: string; status: string; lines: { id: number }[] } }>(page, 'post', '/api/purchase-orders', {
+      clientKey: randomUUID(),
+      supplierId: c.supplierId,
+      orderDate: c.today,
+      lines: [{ materialId, purchaseQtyMilli, priceCents: 50, requestLineIds: [requestLineId] }],
+    })
+  ).po;
+  if (po.status !== 'approved') {
+    if (po.status === 'draft') await json(page, 'post', `/api/purchase-orders/${po.id}/submit`, {});
+    const cur = await json<{ status: string }>(page, 'get', `/api/purchase-orders/${po.id}`);
+    if (cur.status !== 'approved') await json(page, 'post', `/api/purchase-orders/${po.id}/approve`, {});
+  }
+  const rk = await json<{ doc: { id: number; docNo: string; status: string } }>(page, 'post', '/api/inventory/docs', {
+    clientKey: randomUUID(),
+    docType: 'receipt',
+    docDate: c.today,
+    supplierId: c.supplierId,
+    purchaseOrderId: po.id,
+    lines: [{ materialId, poLineId: po.lines[0]!.id, deliveredMilli: delivered, acceptedMilli: accepted, rejectReason: reason }],
+  });
+  if (rk.doc.status !== 'confirmed') await json(page, 'post', `/api/inventory/docs/${rk.doc.id}/approve`, {});
+  return { po, poLineId: po.lines[0]!.id, rk: rk.doc };
+}
+
+test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
+
+  test('主流程：核库部分领用、剩下的采购到货 → 去补发 → 部门签收 → 需求行已完成', async ({ page }) => {
+    test.setTimeout(180_000);
+    await login(page, 'linlan');
+    const c = await prepare(page);
+    const tag = String(Date.now()).slice(-7);
+    const name = `E2E 补发棉柔巾${tag}`;
+    const tissue = await material(page, c, `E2E8232A${tag}`, name, '包', '箱', 20_000, 20_000); // 1 箱 = 20 包，总仓 20 包
+
+    const r = (
+      await json<{ request: { id: number; docNo: string; stockCheck: string; lines: { id: number }[] } }>(page, 'post', '/api/erp/requests', {
+        clientKey: randomUUID(),
+        departmentId: c.dept.id,
+        lines: [{ materialId: tissue, name, purpose: '客用消耗', qtyMilli: 2000, unit: '箱' }],
+      })
+    ).request;
+    expect(r.stockCheck).toBe('pending');
+    const lineId = r.lines[0]!.id;
+    const checked = await json<{ request: { lines: { stock: { issueDoc: { id: number } } }[] } }>(page, 'post', `/api/erp/requests/${r.id}/stock-check`, {
+      clientKey: randomUUID(),
+      lines: [{ lineId, decision: 'issue', qtyMilli: 1000 }],
+    });
+    const stockDocId = checked.request.lines[0]!.stock.issueDoc.id;
+    await json(page, 'post', `/api/erp/requests/${r.id}/approve`, {});
+    const { po, poLineId, rk } = await buyAndReceive(page, c, tissue, 1000, lineId, 20_000, 20_000);
+
+    // 采购单详情：数量拆解与「有 1 箱到货待补发」
+    await page.goto(`/purchasing?po=${po.id}`);
+    const bar = page.getByTestId(`po-line-breakdown-${poLineId}`);
+    await expect(bar.getByTestId(`po-seg-ordered-${poLineId}`)).toContainText('订 20 包');
+    await expect(bar.getByTestId(`po-seg-received-${poLineId}`)).toContainText('已收 20');
+    await expect(bar.getByTestId(`po-seg-pending-${poLineId}`)).toContainText('未到 0');
+    await expect(page.getByTestId(`po-line-reissue-hint-${poLineId}`)).toContainText('有 1 箱到货待补发');
+    // 点「已收」：列出这张收货单
+    await bar.getByTestId(`po-seg-received-${poLineId}`).click();
+    await expect(page.getByTestId('po-seg-docs').getByTestId(`po-seg-doc-${rk.id}`)).toHaveText(rk.docNo);
+    await page.keyboard.press('Escape');
+
+    // 库存首页待办：N 笔到货待补发 → 物料发配记录顶部的列表里有这一行
+    await page.goto('/inventory');
+    await expect(page.getByTestId('todo-reissue')).toContainText('笔到货待补发');
+    await page.getByTestId('todo-reissue').click();
+    await expect(page).toHaveURL(/\/inventory\/dispatch\?view=reissue/);
+    await expect(page.getByTestId('reissue-list').getByTestId(`reissue-row-${lineId}`)).toContainText('待补发 1');
+
+    // 需求单详情：到货 1 · 已补发 0 · 待补发 1 箱；「去补发」→ 预填弹窗 → 只能改小 → 生成领料单
+    await page.goto(`/erp/requests?request=${r.id}`);
+    const sheet = page.getByTestId('request-sheet');
+    const row = sheet.getByTestId('request-line-1');
+    await expect(row.getByTestId('request-reissue-info-1')).toContainText('待补发 1');
+    await row.getByTestId('request-reissue-btn').click();
+    const modal = page.getByTestId('request-reissue-modal');
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText(c.dept.name);
+    await expect(modal).toContainText(rk.docNo);
+    await expect(modal.getByTestId('reissue-qty')).toHaveValue('1');
+    await expect(modal.getByTestId('reissue-note')).toHaveValue(`${r.docNo} 采购到货补发`);
+    await modal.getByTestId('reissue-qty').fill('2');
+    await expect(page.getByTestId('reissue-submit')).toBeDisabled();
+    await modal.getByTestId('reissue-qty').fill('1');
+    await page.getByTestId('reissue-submit').click();
+    await expect(page.getByText(/已生成领料单 LY\S+，等待部门签收/)).toBeVisible();
+    await expect(modal).toHaveCount(0);
+    await expect(row.getByTestId('request-reissue-info-1')).toContainText('已补发 1');
+    await expect(row.getByTestId('request-reissue-btn')).toHaveCount(0);
+
+    // 领料单详情：来源需求单 / 来源收货单
+    const line = (await json<{ lines: { reissue: { reissuedMilli: number } }[] }>(page, 'get', `/api/erp/requests/${r.id}`)).lines[0]!;
+    expect(line.reissue.reissuedMilli).toBe(1000);
+    const issues = (await json<{ issues: { docId: number; docNo: string; kind: string }[] }>(page, 'get', `/api/inventory/dispatch/lines/${lineId}`)).issues;
+    const ly = issues.find((i) => i.kind === 'arrival')!;
+    expect(ly.docId).not.toBe(stockDocId);
+    await page.goto(`/inventory/docs?doc=${ly.docId}`);
+    const source = page.getByTestId('doc-issue-source');
+    await expect(source).toContainText('采购到货补发');
+    await expect(source).toContainText(r.docNo);
+    await expect(source).toContainText(rk.docNo);
+    // 收货单详情：来源需求单（补完了，没有「去补发」）
+    await page.goto(`/inventory/docs?doc=${rk.id}`);
+    await expect(page.getByTestId('doc-source-requests').getByTestId(`doc-source-request-${r.id}`)).toHaveText(r.docNo);
+    await expect(page.getByTestId('receipt-reissue-btn')).toHaveCount(0);
+
+    // 店主在「本部门小仓」签收两张领料单（核库领用那张、补发这张）
+    for (const id of [stockDocId, ly.docId]) {
+      await page.goto(`/erp/dept-stock?dept=${c.dept.id}&view=sign`);
+      await page.getByTestId(`dept-doc-${id}`).click();
+      await page.getByLabel('签收差异说明').fill('E2E：数量无误');
+      await page.getByTestId('dept-sign-submit').click();
+      await expect(page.getByText('E2E：数量无误')).toBeVisible();
+      await page.keyboard.press('Escape');
+    }
+    // 需求单这一行：已完成
+    await page.goto(`/erp/requests?request=${r.id}`);
+    await expect(page.getByTestId('request-sheet').getByTestId('request-line-done-1')).toHaveText('已完成');
+  });
+
+  test('拒收的采购单行：数量拆解写拒收与原因，点「拒收」段列出收货单、点单号进收货单', async ({ page }) => {
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    const c = await prepare(page);
+    const tag = String(Date.now()).slice(-7);
+    const name = `E2E 拒收拖鞋${tag}`;
+    const slipper = await material(page, c, `E2E8232B${tag}`, name, '双', '双', 1000, 0);
+    const r = (
+      await json<{ request: { id: number; stockCheck: string; lines: { id: number }[] } }>(page, 'post', '/api/erp/requests', {
+        clientKey: randomUUID(),
+        departmentId: c.dept.id,
+        lines: [{ materialId: slipper, name, purpose: '客用消耗', qtyMilli: 10_000, unit: '双' }],
+      })
+    ).request;
+    await json(page, 'post', `/api/erp/requests/${r.id}/approve`, {});
+    const { po, poLineId, rk } = await buyAndReceive(page, c, slipper, 10_000, r.lines[0]!.id, 10_000, 9_000, '质量不合格');
+    await page.goto(`/purchasing?po=${po.id}`);
+    const bar = page.getByTestId(`po-line-breakdown-${poLineId}`);
+    await expect(bar.getByTestId(`po-seg-received-${poLineId}`)).toContainText('已收 9');
+    await expect(bar.getByTestId(`po-seg-rejected-${poLineId}`)).toContainText('拒收 1（质量不合格）');
+    await expect(bar.getByTestId(`po-seg-pending-${poLineId}`)).toContainText('未到 0');
+    await bar.getByTestId(`po-seg-rejected-${poLineId}`).click();
+    const list = page.getByTestId('po-seg-docs');
+    await expect(list).toContainText('拒收 1 双（质量不合格）');
+    await list.getByTestId(`po-seg-doc-${rk.id}`).click();
+    await expect(page).toHaveURL(new RegExp(`/inventory/docs\\?doc=${rk.id}`));
+    await expect(page.getByRole('dialog', { name: '库存单据详情' })).toContainText(rk.docNo);
+  });
+});

@@ -57,6 +57,17 @@ export interface PoLine {
   compare: PriceCompare;
   /** 数量拆解（8.2.32 R3，docs/V8232_PROCUREMENT.md 第 2 节）：订 / 已收 / 拒收 / 已领 / 未到，各段点开看单据；只在详情接口里有 */
   breakdown: PoLineBreakdown;
+  /** 到货待补发（8.2.32 R1）：这一行合并的需求行里到了货、还没补发给部门的（数量是需求行的单位）；只在详情接口里有 */
+  pendingReissue: PoLinePendingReissue[];
+}
+
+export interface PoLinePendingReissue {
+  lineId: number;
+  requestId: number;
+  requestNo: string;
+  departmentName: string;
+  pendingMilli: number;
+  unit: string;
 }
 
 /** 采购单行的一张收货单（只算已生效的）：合格实收、拒收与原因、其中供应商要补发的（待补）、待判（库存单位） */

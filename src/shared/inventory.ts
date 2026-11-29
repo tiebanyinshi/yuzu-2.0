@@ -533,6 +533,11 @@ export interface InvDoc {
   attachments: ReceiptAttachment[];
   /** 是否允许冲销及原因 */
   voidable: { ok: boolean; reason: string | null };
+  /**
+   * 采购链路（8.2.32 R1）：收货单列出来源需求行（收货行 → 采购单行 → 需求行）与各行的到货待补发；
+   * 领料单写来源（核库领用 / 到货补发 / 手工）。别的单据为空
+   */
+  procurement: { requests: import('./dispatch').ReissueLine[]; issueSource: import('./dispatch').IssueSource | null } | null;
 }
 
 export interface InvDocSummary {

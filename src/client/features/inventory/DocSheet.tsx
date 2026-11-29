@@ -17,6 +17,7 @@ import { Badge, Button, IconButton, Notice, Select, Spinner, InfoItem as Info } 
 import { DOC_VISUAL, DocTypeChip, PackHint, Qty, SimRule, StatusChip } from './parts';
 import { CompareChip } from '../purchasing/parts';
 import { useInvDoc, useInvalidateInventory } from './queries';
+import { IssueSourceInfo, ReceiptSourceRequests } from './DocProcurement';
 
 const ACTION_LABELS: Record<InvDoc['approvals'][number]['action'], string> = {
   create: '创建',
@@ -282,6 +283,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
               {doc.noPo && <span className="ml-1 text-[12px] text-ink-3">（补单）</span>}
             </Info>
           )}
+          {doc.procurement?.issueSource && <IssueSourceInfo source={doc.procurement.issueSource} />}
           {doc.note && (
             <Info label={doc.docType === 'direct_use' ? '用途' : doc.docType === 'damage' || doc.docType === 'supplier_return' ? '原因' : '备注'} wide>
               {doc.note}
@@ -296,6 +298,8 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
             </Info>
           )}
         </dl>
+        {/* 收货单的来源需求单与到货待补发（8.2.32 R1） */}
+        {doc.docType === 'receipt' && !!doc.procurement?.requests.length && <ReceiptSourceRequests doc={doc} />}
 
         <section>
           <h3 className="mb-2 text-[13px] font-bold text-ink-2">明细 · {doc.lines.length} 行</h3>

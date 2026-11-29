@@ -45,6 +45,7 @@ import {
 } from './common';
 import { hashRequest } from '../../lib/idempotency';
 import { approvalBrief, approveCurrent, closeApproval, returnCurrent, submitForApproval } from '../approvals/engine';
+import { docProcurement } from '../request-reissue';
 import { urgentPlan } from './urgent';
 import { receiptAttachments } from './attachments';
 import { loadSettings } from '../settings';
@@ -380,7 +381,9 @@ export async function getDoc(db: Db, docId: number, timeZone?: string): Promise<
   const approval = await approvalBrief(db, 'inv_doc', docId);
   // 收货单的附件（8.0.1，CG11）
   const attachments = d.docType === 'receipt' ? ((await receiptAttachments(db, [docId])).get(docId) ?? []) : [];
-  const doc = { ...rest, returnCredit, lines, children, approvals, approval, attachments, voidable: { ok: false, reason: null } } as InvDoc;
+  // 采购链路（8.2.32 R1）：收货单的来源需求行与到货待补发、领料单的来源
+  const procurement = d.docType === 'receipt' || d.docType === 'issue' ? await docProcurement(db, docId, d.docType) : null;
+  const doc = { ...rest, returnCredit, lines, children, approvals, approval, attachments, procurement, voidable: { ok: false, reason: null } } as InvDoc;
   doc.voidable = await voidability(db, doc, timeZone);
   return doc;
 }
@@ -1532,7 +1535,14 @@ export async function createLedgerDoc(tx: Tx, deps: Deps, raw: DocBodyInput, act
 export async function createRequestIssue(
   tx: Tx,
   deps: Deps,
-  o: { departmentId: number; handler: string; note: string; lines: { materialId: number; qtyMilli: number; enteredQtyMilli: number | null; enteredUnit: string | null; note: string }[] },
+  o: {
+    departmentId: number;
+    handler: string;
+    note: string;
+    lines: { materialId: number; qtyMilli: number; enteredQtyMilli: number | null; enteredUnit: string | null; note: string }[];
+    /** 领料单的来源（8.2.32 R1）：核库领用 / 到货补发，来源需求单、需求行与收货单 */
+    source: { type: 'stock_check' | 'arrival_reissue'; requestId: number; requestLineId: number | null; receiptDocId: number | null };
+  },
   staff: Actor,
 ): Promise<{ id: number; docNo: string }> {
   const docDate = todayIn(deps.config.timezone);
@@ -1543,6 +1553,9 @@ export async function createRequestIssue(
   const docNo = await nextDocNo(tx, 'inv_issue', INV_DOC_META.issue.prefix, docDate);
   const newId = await insertDocRow(tx, body, prepared, { docNo, clientKey: randomUUID(), staffId: staff.id, importId: null });
   await insertLines(tx, newId, prepared.lines);
+  await tx`
+    INSERT INTO inv_issue_sources (inv_doc_id, source_type, request_id, request_line_id, receipt_doc_id)
+    VALUES (${newId}, ${o.source.type}, ${o.source.requestId}, ${o.source.requestLineId}, ${o.source.receiptDocId})`;
   await logApproval(tx, 'inv_doc', newId, 'create', staff.id, o.note);
   await submitLocked(tx, await lockDoc(tx, newId), staff, false, deps.config.timezone);
   const [d] = await tx<{ status: string }[]>`SELECT status FROM inv_docs WHERE id = ${newId}`;
@@ -1603,6 +1616,8 @@ export async function createDoc(deps: Deps, raw: CreateDocInput, actor: Actor, i
       const docNo = await nextDocNo(tx, `inv_${body.docType}`, meta2.prefix, body.docDate);
       const newId = await insertDocRow(tx, body, prepared, { docNo, clientKey: meta.clientKey, staffId: actor.id, importId: null });
       await insertLines(tx, newId, prepared.lines);
+      // 库管手工开的部门领料单（8.2.32 R1）：来源记 manual，不进到货补发的统计
+      if (body.docType === 'issue') await tx`INSERT INTO inv_issue_sources (inv_doc_id, source_type) VALUES (${newId}, 'manual')`;
       await tx`
         INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
         VALUES (${meta.clientKey}, 'inv_doc', ${requestHash}, ${newId}, ${actor.id})`;

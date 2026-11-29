@@ -48,6 +48,7 @@ import { authenticateMall, isMallPath, registerMallRoutes } from './modules/mall
 import { registerShopRoutes } from './modules/shop';
 import { registerDesignRoutes } from './modules/design';
 import { registerRequestDispatchRoutes } from './modules/request-dispatch';
+import { registerRequestReissueRoutes } from './modules/request-reissue';
 import { registerRequestStockRoutes } from './modules/request-stock';
 import { registerRequestImportRoutes } from './modules/request-import';
 import { registerRequestDraftRoutes } from './modules/request-drafts';
@@ -513,6 +514,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerRequestStockRoutes(app, deps);
   // 物料发配记录（8.2.6，docs/MALL_V826.md）：分批发配、补发物料
   registerRequestDispatchRoutes(app, deps);
+  registerRequestReissueRoutes(app, deps);
   registerRequestImportRoutes(app, deps);
   registerRequestDraftRoutes(app, deps);
   registerRequestSheetRoutes(app, deps);

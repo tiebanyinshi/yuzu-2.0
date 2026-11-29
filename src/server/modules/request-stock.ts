@@ -316,7 +316,20 @@ export async function submitStockCheck(deps: Deps, requestId: number, raw: unkno
         if (q > m.stockMilli) throw unprocessable('INSUFFICIENT_STOCK', `「${m.name}」总仓只有 ${formatQty(m.stockMilli)} ${m.inventoryUnit}，领用合计 ${formatQty(q)} ${m.inventoryUnit}`);
       }
 
-      const doc = issues.length ? await createRequestIssue(tx, deps, { departmentId: r.departmentId, handler: r.requesterName, note: `需求单 ${r.docNo} 核库转领用`, lines: issues }, actor) : null;
+      const doc = issues.length
+        ? await createRequestIssue(
+            tx,
+            deps,
+            {
+              departmentId: r.departmentId,
+              handler: r.requesterName,
+              note: `需求单 ${r.docNo} 核库转领用`,
+              lines: issues,
+              source: { type: 'stock_check', requestId: r.id, requestLineId: null, receiptDocId: null },
+            },
+            actor,
+          )
+        : null;
       for (const p of plans) {
         // 物料发配记录（8.2.6）：核库领用是这一行的第一次发配
         if (p.decision === 'issue') {
@@ -403,6 +416,7 @@ export async function answerSubstitute(deps: Deps, requestId: number, lineId: nu
                     note: `${r.docNo} 第 ${s.lineNo} 行（替代「${s.name}」）`.slice(0, 100),
                   },
                 ],
+                source: { type: 'stock_check', requestId, requestLineId: lineId, receiptDocId: null },
               },
               proposer,
             ),

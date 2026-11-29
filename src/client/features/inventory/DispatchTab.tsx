@@ -2,7 +2,7 @@
 // 页签：未完成（含部分发配）/ 未发配申请 / 已完成 / 已终止 / 全部；时间按最近一次发配筛，没发过的按申请提交时间。筛选记在本机，刷新后还在。
 
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { PackageOpen, Search } from 'lucide-react';
 import {
@@ -30,6 +30,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Segmented, Skeleton } from '../../components/ui';
+import { ReissuePanel } from './ReissuePanel';
 
 const STORE_KEY = 'yuzu.dispatch.filters';
 interface Filters {
@@ -63,6 +64,7 @@ const qty = (milli: number, unit: string | null) => `${formatQty(milli)}${unit ?
 
 export function DispatchTab() {
   const can = useCan();
+  const [params] = useSearchParams();
   const canIssue = can('inventory.operate') || can('request.stock');
   const [f, setF] = useState<Filters>(loadFilters);
   const [openLine, setOpenLine] = useState<number | null>(null);
@@ -86,6 +88,8 @@ export function DispatchTab() {
   return (
     <div className="space-y-4" data-testid="dispatch-tab">
       <ErpPendingPanel types={['request_dispatch']} className="space-y-2" />
+      {/* 到货待补发（8.2.32 R1）：库存首页待办点进来的列表 */}
+      <ReissuePanel focused={params.get('view') === 'reissue'} />
       <Card className="space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <Segmented<Tab>
