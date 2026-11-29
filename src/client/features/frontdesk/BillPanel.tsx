@@ -107,6 +107,10 @@ export function BillPanel({
   const [cancelling, setCancelling] = useState(false);
   /** 单项打折（8.2.1）：在哪一行上点了「折」 */
   const [discounting, setDiscounting] = useState<BillLine | null>(null);
+  /** 8.2.33 收银台「项目操作」：打开单项打折时从哪一种开始（改价 / 打折 / 赠送） */
+  const [discountStart, setDiscountStart] = useState<'rate' | 'price' | 'free'>('rate');
+  /** 8.2.33 收银台：点选的那一行明细（项目操作作用在它上面） */
+  const [pickedId, setPickedId] = useState<number | null>(null);
   /** 手牌押金（8.2.1） */
   const [depositOpen, setDepositOpen] = useState(false);
   const [awayLockOpen, setAwayLockOpen] = useState(false);
@@ -143,6 +147,15 @@ export function BillPanel({
   const discountCents = visit.bill.discountCents ?? 0;
   const selfMinutes = rules?.selfVoidMinutes ?? DEFAULT_FRONTDESK_RULES.selfVoidMinutes;
   const canFix = (ownerId: number, at: string) => can('frontdesk.correct') || (ownerId === session.staff.id && (now - new Date(at).getTime()) / 60_000 <= selfMinutes);
+  // 每一行能不能作废 / 打折（行旁的按钮、键盘、收银台的「项目操作」同一套判断）
+  const voidable = (l: BillLine) => !issue && open && can('frontdesk.operate') && (l.source === 'dining' || canFix(l.postedById, l.postedAt));
+  const discountable = (l: BillLine) => !issue && open && can('frontdesk.checkout') && !l.name.startsWith('门票');
+  const voidLine = (l: BillLine) => (l.source === 'dining' ? setDishVoiding(l) : setVoiding(l));
+  const discountLine = (l: BillLine, start: 'rate' | 'price' | 'free' = 'rate') => {
+    setDiscountStart(start);
+    setDiscounting(l);
+  };
+  const picked = active.find((l) => l.id === pickedId) ?? null;
 
   const leaveGroup = async () => {
     try {
@@ -342,14 +355,19 @@ export function BillPanel({
           </Notice>
         ))}
         {/* 收银台宽屏放大账单区：够宽时明细在左、权益与备注在右 */}
-        <div className={cn(compact && '@min-[44rem]:grid @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] @min-[44rem]:items-start @min-[44rem]:gap-4')}>
+        <div
+          className={cn(
+            compact &&
+              '@min-[44rem]:grid @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] @min-[44rem]:items-start @min-[44rem]:gap-4 @min-[60rem]:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,21rem)]',
+          )}
+        >
           <div className="relative rounded-[14px] border border-line bg-card px-4 pt-3 pb-4 shadow-card" data-testid="receipt">
             <div className="flex items-center justify-between border-b border-dashed border-line-strong pb-2 text-[12px] text-ink-3">
               <span className="flex items-center gap-1 font-semibold">
                 <ReceiptText className="size-3.5" /> {issue ? '已挂的项目' : `账单 ${visit.bill.billNo}`}
               </span>
               <span>
-                {active.length} 项有效{issue && ' · 加项目、作废在收银台'}
+                {active.length} 项有效{issue && ' · 补单、作废在收银台'}
                 {!issue && active.length > 0 && <span className="ml-2 hidden text-ink-3 md:inline">↓ 选明细 · Del 作废 · / 打折</span>}
               </span>
             </div>
@@ -359,7 +377,7 @@ export function BillPanel({
                 <p className="mt-1 text-[12.5px] text-ink-3">门票结账时按在店时长计算；项目、饮品等可随时挂到这张手牌</p>
                 {!issue && open && can('frontdesk.operate') && (
                   <Button className="mt-3" variant="secondary" icon={<Plus className="size-4" />} onClick={() => onAction('add')}>
-                    加项目
+                    补单
                   </Button>
                 )}
               </div>
@@ -380,9 +398,11 @@ export function BillPanel({
                           canVoid={!issue && open && can('frontdesk.operate')}
                           allowed={l.source === 'dining' || canFix(l.postedById, l.postedAt)}
                           selfMinutes={selfMinutes}
-                          onVoid={() => (l.source === 'dining' ? setDishVoiding(l) : setVoiding(l))}
-                          canDiscount={!issue && open && can('frontdesk.checkout') && !l.name.startsWith('门票')}
-                          onDiscount={() => setDiscounting(l)}
+                          onVoid={() => voidLine(l)}
+                          canDiscount={discountable(l)}
+                          onDiscount={() => discountLine(l)}
+                          picked={compact && l.id === pickedId}
+                          onPick={compact ? () => setPickedId(l.id) : undefined}
                         />
                       ))}
                     </ul>
@@ -460,6 +480,20 @@ export function BillPanel({
               </p>
             </div>
           </div>
+          {/* 8.2.33（店主 2026-11-29，参照领浴收银台）：项目操作、优惠操作两块，作用在点选的那一行明细上 */}
+          {compact && !issue && open && (
+            <LineOps
+              line={picked}
+              canVoid={!!picked && voidable(picked)}
+              canDiscount={!!picked && discountable(picked)}
+              canMove={active.length > 0 && can('frontdesk.operate')}
+              onPrice={() => picked && discountLine(picked, 'price')}
+              onRate={() => picked && discountLine(picked, 'rate')}
+              onFree={() => picked && discountLine(picked, 'free')}
+              onVoid={() => picked && voidLine(picked)}
+              onMove={() => onAction('move')}
+            />
+          )}
           <div className={cn('min-w-0', compact && '@min-[44rem]:[&>*:first-child]:mt-0')}>
             {/* 8.2.33 收银台：同组客人排成小表，放在右栏最上面（明细独占左栏的高度） */}
             {compact && visit.group && (
@@ -598,7 +632,7 @@ export function BillPanel({
           // 8.1.44（第 9、10 条）：加项目、买角在收银台，作废 / 退菜在每条明细上（照旧留原因与经办人）
           <div className="mt-3 flex flex-wrap gap-2" data-testid="cashier-post-actions">
             <Button variant="primary" size="lg" className="flex-1" icon={<Plus className="size-[18px]" />} onClick={() => onAction('add')} kbd="F4" data-testid="action-add">
-              加项目
+              补单
             </Button>
             <Button variant="secondary" size="lg" icon={<Hash className="size-4" />} onClick={() => onAction('buy')} kbd="F6" data-testid="action-buy">
               买角
@@ -697,6 +731,7 @@ export function BillPanel({
           visit={visit}
           line={discounting}
           rules={rules}
+          start={discountStart}
           onClose={() => setDiscounting(null)}
           onDone={(v, message) => {
             setDiscounting(null);
@@ -761,6 +796,8 @@ function LineRow({
   onVoid,
   canDiscount,
   onDiscount,
+  picked,
+  onPick,
 }: {
   line: BillLine;
   canVoid: boolean;
@@ -769,6 +806,9 @@ function LineRow({
   onVoid: () => void;
   canDiscount: boolean;
   onDiscount: () => void;
+  /** 8.2.33 收银台：点选中的一行（项目操作作用在它上面） */
+  picked?: boolean;
+  onPick?: () => void;
 }) {
   const d = line.discount ?? null;
   const operator = [line.postedByEmpNo, line.postedByName, line.postedByPhoneTail ? `尾号 ${line.postedByPhoneTail}` : null].filter(Boolean).join(' · ');
@@ -790,11 +830,19 @@ function LineRow({
   };
   return (
     <li
-      className="group/line flex items-start gap-2 rounded-md outline-none focus-visible:bg-pine-soft/60 focus-visible:ring-2 focus-visible:ring-pine/40"
+      className={cn(
+        'group/line flex items-start gap-2 rounded-md outline-none focus-visible:bg-pine-soft/60 focus-visible:ring-2 focus-visible:ring-pine/40',
+        onPick && '-mx-1.5 cursor-pointer px-1.5 py-0.5 hover:bg-paper-2',
+        picked && 'bg-pine-tint ring-2 ring-pine/50 hover:bg-pine-tint',
+      )}
       data-testid={`line-${line.id}`}
       data-line-row
+      data-picked={picked || undefined}
+      aria-selected={onPick ? !!picked : undefined}
       tabIndex={0}
       onKeyDown={onKeyDown}
+      onClick={onPick}
+      onFocus={onPick}
     >
       <div className="min-w-0 flex-1">
         <p className="num text-[12px] font-semibold text-ink-3" data-testid={`line-${line.id}-operator`}>
@@ -891,6 +939,67 @@ function LineRow({
 }
 
 /** 明细行上的角标：改价、折、赠 */
+/**
+ * 收银台的「项目操作」「优惠操作」（8.2.33，参照领浴收银台）：点选账单里的一行，再点这里的按钮。
+ * 都是已有的能力换个入口：改价 / 打折 / 赠送 = 单项打折（填折后价、按几折、0 折免单，超出自己那一档要授权），
+ * 退项 = 作废 / 退菜，转项 = 明细转到别的手牌；会员优惠在右边「权益与优惠」，结账时选。
+ * 拆项、批量操作、促销活动、整张手牌项目折还没有后端，下一版定了规则再做（店主 2026-11-29）。
+ */
+function LineOps({
+  line,
+  canVoid,
+  canDiscount,
+  canMove,
+  onPrice,
+  onRate,
+  onFree,
+  onVoid,
+  onMove,
+}: {
+  line: BillLine | null;
+  canVoid: boolean;
+  canDiscount: boolean;
+  canMove: boolean;
+  onPrice: () => void;
+  onRate: () => void;
+  onFree: () => void;
+  onVoid: () => void;
+  onMove: () => void;
+}) {
+  const op = (label: string, enabled: boolean, onClick: () => void, testId: string, title?: string) => (
+    <Button variant="secondary" size="sm" className="h-9 justify-center @min-[60rem]:w-full" disabled={!enabled} onClick={onClick} data-testid={testId} title={title}>
+      {label}
+    </Button>
+  );
+  const pickFirst = line ? undefined : '先点选左边账单里的一行';
+  return (
+    <div
+      className="order-first col-span-full mb-3 flex flex-wrap items-center gap-2 @min-[44rem]:mb-0 @min-[60rem]:order-none @min-[60rem]:col-span-1 @min-[60rem]:flex-col @min-[60rem]:items-stretch"
+      data-testid="line-ops"
+    >
+      <p className="text-[12px] font-bold text-ink-3 @min-[60rem]:mt-1">项目操作</p>
+      {op('改价', canDiscount, onPrice, 'op-price', pickFirst ?? (canDiscount ? '填这一行的折后价' : '门票按在店时长算，不能单独改价'))}
+      {op('打折', canDiscount, onRate, 'op-rate', pickFirst ?? '按几折打（8 = 八折）')}
+      {op('赠送', canDiscount, onFree, 'op-free', pickFirst ?? '这一行免单（0 折），超出自己那一档要授权')}
+      {op('退项', canVoid, onVoid, 'op-void', pickFirst ?? (canVoid ? '作废这一行（餐饮按退菜）' : '超过自己能作废的时间，请值班经理'))}
+      {op('转项', canMove, onMove, 'op-move', '把明细转到别的手牌')}
+      <p className="text-[12px] font-bold text-ink-3 @min-[60rem]:mt-2">优惠操作</p>
+      {op(
+        '会员优惠',
+        true,
+        () => document.querySelector<HTMLElement>('[data-testid="bill-perks"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
+        'op-perks',
+        '会员折扣、签赠、券、次卡：看右边「权益与优惠」，买单时勾选',
+      )}
+      {line && (
+        <p className="w-full text-[12px] leading-snug text-ink-3 @min-[60rem]:mt-1" data-testid="line-ops-picked">
+          已选：<b className="text-ink-2">{line.name}</b>
+        </p>
+      )}
+    </div>
+  );
+}
+
 function LineMark({ tone, title, children }: { tone: 'lake' | 'ember' | 'clay'; title: string; children: ReactNode }) {
   const cls = { lake: 'bg-lake-soft text-lake', ember: 'bg-ember-soft text-ember', clay: 'bg-clay-soft text-clay' }[tone];
   return (

@@ -111,7 +111,7 @@ test.describe('前台流程', () => {
 
     // F4 挂账：搓背 + 柚子气泡水
     await page.keyboard.press('F4');
-    const add = page.getByRole('dialog').filter({ hasText: '加项目' });
+    const add = page.getByRole('dialog').filter({ hasText: '补单' });
     await add.getByTestId('item-搓背').click();
     await add.getByTestId('item-柚子气泡水').click();
     await add.getByTestId('add-items-submit').click();

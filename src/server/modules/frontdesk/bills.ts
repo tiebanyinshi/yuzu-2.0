@@ -89,6 +89,11 @@ export const PostInput = z
     expectedTotal: positiveCents('本次合计'),
     /** 按实际时间补录纸质单（R1.9）：纸质单号与实际时间；平时不带 */
     backfill: BackfillInput,
+    /**
+     * 收银台「补单」（8.2.33，店主 2026-11-29）：餐饮的菜只记账、不出厨房单（后厨已经做过，免得再做一遍）——出品单一建就是已上桌，
+     * 不扣今天的沽清（与补录纸质单同一个做法），用料照样扣。不带时与升级前的请求完全相同（幂等摘要不变）
+     */
+    noKitchen: z.literal(true).optional(),
     /** 8.1.15（块 B3）：整单备注、送达房号，写进这一单每道菜的出品单；不带时与升级前的请求完全相同（幂等摘要不变） */
     orderNote: OrderNoteField,
     deliverRoom: DeliverRoomField,
@@ -377,7 +382,9 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
   const dishLines = lines.filter((l) => l.stationId !== null);
   // 临时项目（8.2.4，没有菜品）不扣沽清
   const menuDishes = dishLines.filter((l) => l.itemId !== null);
-  const limited = menuDishes.length > 0 && !backfill ? await takeDishLimits(tx, limitLinesOf(menuDishes.map((l) => ({ ...l, itemId: l.itemId! }))), date, clock) : new Set<number>();
+  // 收银台补单（8.2.33）的菜同样已经做过：不扣沽清、不进厨房
+  const served = !!backfill || input.noKitchen === true;
+  const limited = menuDishes.length > 0 && !served ? await takeDishLimits(tx, limitLinesOf(menuDishes.map((l) => ({ ...l, itemId: l.itemId! }))), date, clock) : new Set<number>();
   const lineIds = new Map<Line, number>();
   for (const l of lines) {
     const [row] = await tx<{ id: number }[]>`
@@ -405,7 +412,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
     date,
     at,
     actor: ctx.actor,
-    backfill: !!backfill,
+    backfill: served,
     orderNote: input.orderNote,
     deliverRoom: input.deliverRoom,
   });

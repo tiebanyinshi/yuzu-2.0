@@ -89,7 +89,7 @@ test.describe('v0.5.0 前台', () => {
     await panel.getByTestId('go-cashier').click();
     await expect(panel).toHaveAttribute('data-desk', 'cashier');
     await page.keyboard.press('F4');
-    const add = page.getByRole('dialog').filter({ hasText: '加项目' });
+    const add = page.getByRole('dialog').filter({ hasText: '补单' });
     await expect(add).toContainText(`补录纸质单 ${slip}`);
     await add.getByTestId('item-搓背').click();
     await add.getByTestId('add-items-submit').click();

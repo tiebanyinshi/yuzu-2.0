@@ -12,10 +12,8 @@ import { FilePenLine, NotebookPen, X } from 'lucide-react';
 import { BACKFILL_WINDOW_HOURS, SLIP_NO_PATTERN, supplementSlipNo, type BackfillRequest } from '@shared/backfill';
 import type { SupplementIssuer } from '@shared/frontdesk-v8223';
 import { api } from '../../lib/api';
-import { useCan } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
 import { Button, Input, Notice, Select } from '../../components/ui';
-import { DeskTool } from './DeskTools';
 
 interface BackfillState {
   active: boolean;
@@ -68,25 +66,6 @@ export const backfillBody = (b: BackfillValue) => (b.request ? { backfill: b.req
 export const backfillSummary = (b: BackfillValue) =>
   b.request ? (b.request.issuerId ? `（补单，实际时间 ${formatDateTime(b.request.at)}）` : `（补录纸质单 ${b.request.slipNo}，实际时间 ${formatDateTime(b.request.at)}）`) : '';
 
-/** 收银台顶上的「补单」开关（8.2.3）：有「补单」权限的人才有 */
-export function SupplementToggle() {
-  const can = useCan();
-  const { state, setState } = useBackfill();
-  if (!can('frontdesk.supplement')) return null;
-  const on = state.active && state.mode === 'supplement';
-  // 8.2.33：收银台页头的图标工具（停上去显示「补单」）
-  return (
-    <DeskTool
-      label="补单"
-      icon={<NotebookPen />}
-      active={on}
-      aria-pressed={on}
-      onClick={() => setState(on ? INACTIVE.state : { active: true, mode: 'supplement', slipNo: '', at: '', issuerId: null })}
-      data-testid="supplement-toggle"
-    />
-  );
-}
-
 const pad = (n: number) => String(n).padStart(2, '0');
 /** datetime-local 的取值格式（本地时间，到分钟） */
 const localValue = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -133,7 +112,7 @@ export function BackfillBar() {
         退出补录
       </Button>
       <p className="w-full text-[12.5px] leading-relaxed text-ink-2">
-        {problem ? <b className="text-clay">{problem}</b> : '接待、加项目、结账都按这个时间办理（门票按实际在店时长计算），每一步换成纸质单上对应的时间。补录的结账不能用会员储值。'}
+        {problem ? <b className="text-clay">{problem}</b> : '接待、补单、结账都按这个时间办理（门票按实际在店时长计算），每一步换成纸质单上对应的时间。补录的结账不能用会员储值。'}
       </p>
     </div>
   );
@@ -195,10 +174,14 @@ function SupplementBar() {
         />
       </label>
       <Button size="sm" variant="ghost" icon={<X className="size-4" />} onClick={() => setState(INACTIVE.state)} data-testid="supplement-exit">
-        退出补单
+        退出按时补录
       </Button>
       <p className="w-full text-[12.5px] leading-relaxed text-ink-2">
-        {problem ? <b className="text-clay">{problem}</b> : '「加项目」按这个时间、出单员补给在店客人（餐饮的菜不打厨房单，明细标「补单」）；补错了照常作废并写原因。接待、结账请先退出补单。'}
+        {problem ? (
+          <b className="text-clay">{problem}</b>
+        ) : (
+          '账单里的「补单」按这个时间、出单员补给在店客人（餐饮的菜不打厨房单，明细标「补单」）；补错了照常作废并写原因。接待、结账请先退出按时补录。'
+        )}
       </p>
     </div>
   );

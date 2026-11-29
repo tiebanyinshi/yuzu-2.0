@@ -119,7 +119,7 @@ test.describe('本机存储写入失败时不提交', () => {
     await page.getByTestId(`queue-${code}`).click();
     await expect(page.getByTestId('bill-tag')).toHaveText(code);
     await page.keyboard.press('F4');
-    const add = page.getByRole('dialog').filter({ hasText: '加项目' });
+    const add = page.getByRole('dialog').filter({ hasText: '补单' });
     await add.getByTestId('item-搓背').click();
     await add.getByTestId('add-items-submit').click();
     await expect(add).toContainText('本机浏览器无法保存「结果待确认」记录');

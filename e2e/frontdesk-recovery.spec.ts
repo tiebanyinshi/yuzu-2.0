@@ -70,7 +70,7 @@ async function loseNextChargeResponse(page: Page) {
 
 async function addScrub(page: Page) {
   await page.keyboard.press('F4');
-  const add = page.getByRole('dialog').filter({ hasText: '加项目' });
+  const add = page.getByRole('dialog').filter({ hasText: '补单' });
   await add.getByTestId('item-搓背').click();
   await add.getByTestId('add-items-submit').click();
   return add;
@@ -91,7 +91,7 @@ test.describe('前台待确认操作与明确选牌', () => {
     await add.getByRole('button', { name: '取消' }).click();
     await expect(page.getByTestId('bill-pending-resolve')).toBeVisible();
     await page.keyboard.press('F4');
-    const again = page.getByRole('dialog').filter({ hasText: '加项目' });
+    const again = page.getByRole('dialog').filter({ hasText: '补单' });
     await expect(again.getByTestId('pending-op')).toContainText('搓背 ×1');
     await expect(again.getByTestId('item-搓背')).toBeDisabled();
     await expect(again.getByTestId('add-items-submit')).toBeDisabled();
@@ -113,7 +113,7 @@ test.describe('前台待确认操作与明确选牌', () => {
     const banner = page.getByTestId('frontdesk-pending-banner');
     await expect(banner).toContainText(code);
     await banner.getByRole('button', { name: '去处理' }).click();
-    const dialog = page.getByRole('dialog').filter({ hasText: '加项目' });
+    const dialog = page.getByRole('dialog').filter({ hasText: '补单' });
     await dialog.getByTestId('pending-retry').click();
     await expect(page.getByText(`已挂到 ${code}`)).toBeVisible();
     await expect(banner).toHaveCount(0);

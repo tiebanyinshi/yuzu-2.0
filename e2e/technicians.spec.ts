@@ -110,7 +110,7 @@ test.describe('v0.7.0 技师', () => {
       const panel = page.getByTestId('bill-panel');
       await expect(panel.getByTestId('bill-tag')).toHaveText(tag);
       await panel.getByTestId('action-add').click();
-      const add = page.getByRole('dialog').filter({ hasText: '加项目' });
+      const add = page.getByRole('dialog').filter({ hasText: '补单' });
       await add.getByRole('button', { name: 'E2E 技师', exact: true }).click();
       await add.getByTestId(`item-${ITEM}-standard`).click();
       const picker = add.getByTestId('technician-picker');

@@ -255,7 +255,7 @@ test.describe('8.1.15 发卡台与收银台', () => {
       // 8.1.44：发卡台不加项目、不作废（F4 不开加项目）；换牌照旧在发卡台
       await expect(panel.getByTestId('action-add')).toHaveCount(0);
       await page.keyboard.press('F4');
-      await expect(page.getByRole('dialog').filter({ hasText: '加项目' })).toHaveCount(0);
+      await expect(page.getByRole('dialog').filter({ hasText: '补单' })).toHaveCount(0);
       await panel.getByTestId('action-swap').click();
       const swap = page.getByRole('dialog').filter({ hasText: '换牌 ·' });
       await swap.locator('#swap-code').fill(tag2!);
@@ -280,7 +280,7 @@ test.describe('8.1.15 发卡台与收银台', () => {
       await expect(panel.getByTestId('bill-stay')).toBeHidden();
       await expect(page.getByTestId('queue-selected-stay')).toContainText('入场');
       await page.keyboard.press('F4');
-      const add = page.getByRole('dialog').filter({ hasText: '加项目' });
+      const add = page.getByRole('dialog').filter({ hasText: '补单' });
       await add.getByTestId('item-搓背').click();
       await add.getByTestId('add-items-submit').click();
       await expect(panel.getByTestId('bill-total')).toContainText('58.00');

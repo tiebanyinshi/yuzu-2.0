@@ -19,7 +19,7 @@ import { Button, IconButton, Kbd, Segmented, Select, Skeleton } from '../../comp
 import { UnsettledPayBanner } from '../pay/ScanPay';
 import { UnusedVerificationsBanner } from '../pay/VoucherVerify';
 import { CrossDayShiftNotice } from '../shift/ShiftGate';
-import { BackfillBar, SupplementToggle, useBackfill } from './backfill';
+import { BackfillBar, useBackfill } from './backfill';
 import { BillPanel, type PanelAction } from './BillPanel';
 import { CheckoutDialog, CheckoutRecordsDialog } from './CheckoutDialog';
 import { BillPerks, gradeShort } from './desk';
@@ -32,6 +32,7 @@ import { FindGuestDialog } from './ToolDialogs';
 import { PreviewDialog } from './VisitDialogs';
 import { PriceTrialDialog } from './PriceTrialDialog';
 import { AddItemsDialog } from './AddItemsDialog';
+import { MoveLinesDialog } from './MoveLinesDialog';
 import { focusRemark, GroupDialog, openPrebill, useDeskHotkeys } from './hotkeys';
 import { lazyPage } from '../../lib/lazyPage';
 
@@ -60,7 +61,9 @@ export function CashierPage() {
   const [picked, setPicked] = useState(false);
   const [filter, setFilter] = useState<QueueFilter>('all');
   const [sort, setSort] = useState<QueueSort>('code');
-  const [dialog, setDialog] = useState<null | { kind: 'preview' | 'add' | 'buy' | 'ticket' | 'group' } | { kind: 'checkout'; ids?: number[] } | { kind: 'records'; checkoutId?: number }>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'preview' | 'add' | 'buy' | 'ticket' | 'group' | 'move' } | { kind: 'checkout'; ids?: number[] } | { kind: 'records'; checkoutId?: number }>(
+    null,
+  );
   const [checksOpen, setChecksOpen] = useState(false);
   const [finding, setFinding] = useState(false);
   const [trial, setTrial] = useState(false);
@@ -118,7 +121,7 @@ export function CashierPage() {
     setParams(next, { replace: true });
   }, [resume, board.data, visit.data, selectedId, params, setParams, navigate]);
 
-  // 快捷键（8.2.1，hotkeys.tsx）：F1 充卡、F3 备注、F4 加项目、F6 买角、F7 同行、F8 预结账、F9 买单、F10 打单；没打开手牌时先选手牌
+  // 快捷键（8.2.1，hotkeys.tsx）：F1 充卡、F3 备注、F4 补单（原「加项目」）、F6 买角、F7 同行、F8 预结账、F9 买单、F10 打单；没打开手牌时先选手牌
   const hotkeys = useDeskHotkeys({
     desk: 'cashier',
     tags,
@@ -141,6 +144,8 @@ export function CashierPage() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       // 窄屏时账单是侧滑抽屉（也是 dialog），不挡；其他弹窗打开时不响应
       if (document.querySelector('[role="dialog"]:not([aria-label="手牌账单"])')) return;
+      // 补单台开着（8.2.33）：敲的字是给项目搜索框的，不跳去牌号框
+      if (document.querySelector('[data-testid="supplement-desk"]')) return;
       const sheetOpen = !!document.querySelector('[role="dialog"][aria-label="手牌账单"]');
       if (isTypingTarget(e.target)) return;
       if (/^[0-9a-zA-Z]$/.test(e.key)) {
@@ -206,7 +211,7 @@ export function CashierPage() {
       onAction={(a: PanelAction) => {
         if (a === 'print') {
           if (visit.data) printPrebill(visit.data);
-        } else if (a === 'preview' || a === 'checkout' || a === 'records' || a === 'add' || a === 'buy' || a === 'ticket' || a === 'group') setDialog({ kind: a });
+        } else if (a === 'preview' || a === 'checkout' || a === 'records' || a === 'add' || a === 'buy' || a === 'ticket' || a === 'group' || a === 'move') setDialog({ kind: a });
       }}
       onSelectVisit={select}
       onChanged={() => refresh(selectedId ? [selectedId] : [])}
@@ -248,8 +253,6 @@ export function CashierPage() {
                 data-testid="backfill-toggle"
               />
             )}
-            {/* 8.2.3 补单：按实际时间、出单员补录餐饮与项目（docs/V8223_FRONTDESK.md 第 9 条） */}
-            <SupplementToggle />
             <ToolDivider />
             <DeskTool label="自检" icon={<ShieldCheck />} onClick={() => setChecksOpen(true)} data-testid="open-checks" />
             <DeskTool label="快捷键" kbd="?" icon={<Keyboard />} onClick={hotkeys.openHelp} data-testid="open-hotkeys" />
@@ -353,7 +356,10 @@ export function CashierPage() {
 
         {/* 账单：主区域整块 */}
         <div className="min-h-0 flex-1">
-          {selectedId ? (
+          {selectedId && visit.data && dialog?.kind === 'add' ? (
+            // 8.2.33 补单台（原「加项目」）：占账单区整块，餐饮的菜只记账、不出厨房单
+            <AddItemsDialog open inline noKitchen visit={visit.data} onClose={() => setDialog(null)} onDone={(v) => afterChange(v, `已补单到 ${v.tag.code}`)} />
+          ) : selectedId ? (
             panel
           ) : (
             <div className="flex h-full flex-col items-center justify-center px-8 text-center" data-testid="cashier-empty">
@@ -361,7 +367,7 @@ export function CashierPage() {
                 art="calm"
                 className="py-6"
                 title={board.data && inStore.length === 0 ? '现在没有在店的客人' : '敲牌号看账单'}
-                description="直接敲牌号（如 23）回车，同组的客人一起列出来；加项目、买角、打折、作废、打单、买单、同行、押金都在账单里。要挑人点上面的「在店清单」。"
+                description="直接敲牌号（如 23）回车，同组的客人一起列出来；补单、买角、打折、作废、打单、买单、同行、押金都在账单里。要挑人点上面的「在店清单」。"
               />
               <div className="mt-1 space-y-1 text-[12.5px] text-ink-3">
                 <p className="flex flex-wrap items-center justify-center gap-1.5">
@@ -464,13 +470,21 @@ export function CashierPage() {
       <FindGuestDialog open={finding} tags={tags} onClose={() => setFinding(false)} onPick={select} />
       {trial && <PriceTrialDialog open onClose={() => setTrial(false)} />}
       {/* 8.1.44：加项目、买角（同一个挂账对话框，买角打开时先敲数字代号）、改票种在收银台 */}
-      {visit.data && (dialog?.kind === 'add' || dialog?.kind === 'buy') && (
-        <AddItemsDialog
+      {visit.data && dialog?.kind === 'buy' && (
+        <AddItemsDialog open visit={visit.data} buyCodes={board.data?.rules.buyCodes ?? []} onClose={() => setDialog(null)} onDone={(v) => afterChange(v, `已挂到 ${v.tag.code}`)} />
+      )}
+      {/* 8.2.33「项目操作 → 转项」：明细转到别的手牌（与发卡台同一个对话框） */}
+      {visit.data && dialog?.kind === 'move' && (
+        <MoveLinesDialog
           open
           visit={visit.data}
-          buyCodes={dialog.kind === 'buy' ? (board.data?.rules.buyCodes ?? []) : undefined}
+          tags={tags}
+          rules={board.data?.rules}
           onClose={() => setDialog(null)}
-          onDone={(v) => afterChange(v, `已挂到 ${v.tag.code}`)}
+          onDone={(v, toVisitId) => {
+            if (toVisitId) refresh([toVisitId]);
+            afterChange(v, '明细已转到别的手牌');
+          }}
         />
       )}
       {visit.data && dialog?.kind === 'group' && <GroupDialog open visit={visit.data} tags={tags} onClose={() => setDialog(null)} onDone={(v, message) => afterChange(v, message)} />}
