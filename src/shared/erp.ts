@@ -526,6 +526,8 @@ export const ERP_OP_TYPES = [
   'mall_quote_act',
   // 8.2.32：采购单行拒收后「要求补发」「按实收关闭」（docs/V8232_PROCUREMENT.md 第 7 节）
   'po_reject_followup',
+  // WCP RD-04 新建部门（Codex 审查 4acb976 的 P1，迁移 772）
+  'oa_org_dept_create',
 ] as const;
 export type ErpOpType = (typeof ERP_OP_TYPES)[number];
 export const ERP_OP_LABELS: Record<ErpOpType, string> = {
@@ -627,6 +629,7 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   mall_terminate: '终止申购',
   mall_quote_act: '商城需求接单 / 选定、撤下方案',
   po_reject_followup: '拒收后处理（要求补发 / 按实收关闭）',
+  oa_org_dept_create: '新建部门',
 };
 export interface ErpOpLookup {
   /** 已经登记成功：refId 是那张单据（退回 / 补付另给所在的打款） */

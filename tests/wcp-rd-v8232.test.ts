@@ -155,7 +155,7 @@ describe('RD-04 组织架构：新建 / 改名 / 换上级（防成环、不重�
   type Org = { departments: Dept[] };
   const org = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/oa/org')).body as Org;
   const dept = async (key: string) => (await org()).departments.find((d) => d.key === key)!;
-  const create = async (body: object) => api(ctx.app, ctx.owner, 'POST', '/api/oa/org/departments', body);
+  const create = async (body: object) => api(ctx.app, ctx.owner, 'POST', '/api/oa/org/departments', { clientKey: randomUUID(), ...body });
   const put = async (key: string, body: object) => {
     const d = await dept(key);
     return api(ctx.app, ctx.owner, 'PUT', `/api/oa/org/departments/${key}`, { parentKey: d.parentKey, headStaffId: null, version: d.version, ...body });
@@ -234,6 +234,46 @@ describe('RD-04 组织架构：新建 / 改名 / 换上级（防成环、不重�
     const ls = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'wcp_ls'`)[0]!.id);
     expect((await api(ctx.app, ctx.owner, 'POST', `/api/oa/employees/${ls}/leave`, { leaveDate: '2026-11-29', version: 0 })).status).toBe(200);
     expect(await search('李四')).toEqual([]);
+  });
+
+  it('新建带操作编号（Codex 审查 4acb976 的 P1）：同一编号原样重提只建一个（删了也不再建）；换内容拒绝；查回认得；确认作废后晚到的原请求拒绝', async () => {
+    const count = async (name: string) => Number((await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM org_departments WHERE name = ${name}`)[0]!.n);
+    // 没带编号：拒绝
+    expect(code(await api(ctx.app, ctx.owner, 'POST', '/api/oa/org/departments', { name: '无编号部' }))).toBe('BAD_REQUEST');
+    const key = randomUUID();
+    const first = await create({ clientKey: key, name: '幂等部', parentKey: 'gmo' });
+    expect(first.status, JSON.stringify(first.body)).toBe(201);
+    const made = first.body as { id: number; key: string; replayed: boolean };
+    expect(made.replayed).toBe(false);
+    // 原样重提：返回原来那一个，不另建
+    const again = await create({ clientKey: key, name: '幂等部', parentKey: 'gmo' });
+    expect(again.status).toBe(201);
+    expect(again.body).toMatchObject({ id: made.id, key: made.key, replayed: true });
+    expect(await count('幂等部')).toBe(1);
+    // 同一编号换了内容：拒绝，不建
+    expect(code(await create({ clientKey: key, name: '幂等部二', parentKey: 'gmo' }))).toBe('IDEMPOTENCY_CONFLICT');
+    expect(await count('幂等部二')).toBe(0);
+    // 查回：已登记，refId 是新部门的数字编号
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/erp/ops/${key}?type=oa_org_dept_create`)).body).toMatchObject({ found: true, abandoned: false, refId: made.id });
+    // 已经建了的编号不能作废（作废返回查回的结果）
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/ops/${key}/abandon`, { type: 'oa_org_dept_create', summary: '幂等部' })).body).toMatchObject({ found: true });
+    // 部门删了以后同一编号再晚到：照样只认原来那次，不再建
+    expect((await del(made.key)).status).toBe(200);
+    const late = await create({ clientKey: key, name: '幂等部', parentKey: 'gmo' });
+    expect(late.status).toBe(201);
+    expect(late.body).toMatchObject({ id: made.id, key: null, replayed: true });
+    expect(await count('幂等部')).toBe(0);
+
+    // 确认作废：查不到 → 作废 → 原请求晚到被拒（OP_ABANDONED），不建
+    const lost = randomUUID();
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/erp/ops/${lost}?type=oa_org_dept_create`)).body).toMatchObject({ found: false, abandoned: false });
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/ops/${lost}/abandon`, { type: 'oa_org_dept_create', summary: '作废部' })).body).toMatchObject({ found: false, abandoned: true });
+    expect(code(await create({ clientKey: lost, name: '作废部', parentKey: 'gmo' }))).toBe('OP_ABANDONED');
+    expect(await count('作废部')).toBe(0);
+    // 作废登记只拦同类型：别的业务类型的作废拦不住新建
+    const other = randomUUID();
+    await api(ctx.app, ctx.owner, 'POST', `/api/erp/ops/${other}/abandon`, { type: 'oa_staff_import', summary: 'x' });
+    expect((await create({ clientKey: other, name: '别类作废部', parentKey: 'gmo' })).status).toBe(201);
   });
 
   it('没有组织架构管理权限的：新建、删除、搜主管都 403', async () => {

@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 499 张表、5894 列。
+共 499 张表、5895 列。
 
 ## 目录
 
@@ -3946,6 +3946,7 @@ Batch 2.4d：旧系统（EBC）会员余额期初导入（店主 2026-10-27 #5 #
 | parent_key | text |  | 是 |  | org_departments |  |
 | head_staff_id | bigint |  | 是 |  | staff |  |
 | version | integer |  |  | 1 |  |  |
+| id | bigint |  |  | identity |  | 数字编号（迁移 772，自动生成）：新建部门的操作编号记在 idempotency_keys，ref_id 是这个编号；部门之间仍按 key 引用 |
 
 ### ota_channels
 

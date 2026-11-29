@@ -9,8 +9,10 @@ import { Building2, Plus, QrCode as QrIcon, Search, UserPlus, X } from 'lucide-r
 import { EMPLOYMENT_STATUS_LABELS, flattenOrgTree, ORG_DEPT_NAME_MAX, type EmployeeProfile, type OrgDepartmentNode, type OrgOverview, type OrgStaffHit, type StaffImportResult } from '@shared/oa';
 import { positionLabel } from '@shared/positions';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import { useSession } from '../../lib/session';
 import { useDebounced } from '../../lib/useDebounced';
-import { cn } from '../../lib/utils';
+import { cn, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -22,6 +24,7 @@ import { MobileEntryDialog } from './MobileEntryDialog';
 import { ResultDialog, StaffImportDialog } from './StaffImportDialog';
 
 const ORG_KEY = ['oa', 'org'] as const;
+const ORG_PENDING_TYPES = ['oa_staff_import', 'oa_org_dept_create'] as const;
 const localToday = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -38,9 +41,9 @@ export function OrgSection() {
       wide
       description="部门的新建、改名、上下级与主管，员工档案（工号、手机号、入职与离职）、批量开通账号。岗位体系里的 15 个部门不能删；办理离职会停用账号，考勤、审批等历史都保留。"
     >
-      {/* OA-02 批量开通没收到结果的：查回、按原内容重新提交或作废 */}
+      {/* OA-02 批量开通、WCP RD-04 新建部门没收到结果的：查回、按原内容重新提交或作废（Codex 审查 4acb976 的 P1） */}
       <ErpPendingPanel
-        types={['oa_staff_import']}
+        types={ORG_PENDING_TYPES}
         className="mb-4 space-y-2"
         onFound={(_op, ref) => {
           void qc.invalidateQueries({ queryKey: ORG_KEY });
@@ -111,6 +114,10 @@ function DepartmentDialog({ dept, org, onClose }: { dept: OrgDepartmentNode | nu
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const { saving, run } = useOrgWrite(onClose);
+  const session = useSession();
+  // 上一次新建部门结果待确认：先在页面上方查回、按原内容重新提交或作废，再新建（AGENTS.md「结果待确认」）
+  const pendingCreate = useErpPending(['oa_org_dept_create']);
+  const createBlocked = !dept && pendingCreate.length > 0;
   // 上级部门的候选：按树排、缩进；编辑时去掉自己和自己下面的部门（服务端照样拦成环）
   const tree = useMemo(() => flattenOrgTree(org.departments), [org.departments]);
   const below = useMemo(() => {
@@ -137,11 +144,23 @@ function DepartmentDialog({ dept, org, onClose }: { dept: OrgDepartmentNode | nu
     run(
       async () => {
         const body = { name: trimmed, parentKey: parentKey || null, headStaffId: head?.staffId ?? null };
-        return dept
-          ? api.put<OrgOverview>(`/api/oa/org/departments/${dept.key}`, { ...body, version: dept.version })
-          : (await api.post<{ key: string; org: OrgOverview }>('/api/oa/org/departments', body)).org;
+        if (dept) return api.put<OrgOverview>(`/api/oa/org/departments/${dept.key}`, { ...body, version: dept.version });
+        // 新建带操作编号（Codex 审查 4acb976 的 P1）：先存本机并读回核对（存不了就不发），没收到结果时记在页面上方，
+        // 查回、按原内容重新提交（同一编号只建一个）或确认作废；每点一次「新建」是一个新编号
+        const clientKey = uuid();
+        const r = await sendErpOp<{ key: string | null; org: OrgOverview }>({
+          key: clientKey,
+          type: 'oa_org_dept_create',
+          url: '/api/oa/org/departments',
+          body: { ...body, clientKey },
+          summary: `新建部门「${trimmed}」`,
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        return r.org;
       },
       dept ? `已保存「${trimmed}」` : `已新建「${trimmed}」`,
+      dept ? undefined : { title: '新建部门结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要另建一个同样的部门' },
     );
   const remove = () => dept && run(() => api.post<OrgOverview>(`/api/oa/org/departments/${dept.key}/delete`, { version: dept.version }), `已删除「${dept.name}」`);
   return (
@@ -159,13 +178,18 @@ function DepartmentDialog({ dept, org, onClose }: { dept: OrgDepartmentNode | nu
           <Button variant="secondary" onClick={onClose}>
             取消
           </Button>
-          <Button variant="primary" loading={saving} disabled={!trimmed} onClick={save} data-testid="org-dept-save">
+          <Button variant="primary" loading={saving} disabled={!trimmed || createBlocked} onClick={save} data-testid="org-dept-save">
             {dept ? '保存' : '新建'}
           </Button>
         </>
       }
     >
       <div className="space-y-4">
+        {createBlocked && (
+          <Notice tone="warning" title="上一次新建部门结果待确认" data-testid="org-dept-create-blocked">
+            请先关掉这个窗口，在页面上方查回、按原内容重新提交或作废，再新建。
+          </Notice>
+        )}
         <Field label="部门名称" htmlFor="org-dept-name" hint="必填，不能和别的部门重名">
           <Input id="org-dept-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={ORG_DEPT_NAME_MAX} data-autofocus data-testid="org-dept-name" />
         </Field>
@@ -383,12 +407,14 @@ function EmployeeTable({ org }: { org: OrgOverview }) {
  *     原样再提交也不会改两遍（版本已经变了会被拒），所以不需要另记操作编号；
  *   · 别人先改过（版本对不上）：同样关掉、载入最新的；
  *   · 其余被明确拒绝的（工号重复等）：对话框留着，改了再提交。
+ * 新建部门不是改已有的记录（重提会再建一个）：带操作编号走「结果待确认」（sendErpOp，Codex 审查 4acb976 的 P1），
+ * 结果不明时提示到页面上方处理（uncertain 给提示文字）；本机存不了记录（ErpPendingStoreError）时没发请求，对话框留着。
  */
 function useOrgWrite(onDone: () => void) {
   const qc = useQueryClient();
   const toast = useToast();
   const [saving, setSaving] = useState(false);
-  const run = async (send: () => Promise<OrgOverview>, ok: string) => {
+  const run = async (send: () => Promise<OrgOverview>, ok: string, uncertain?: { title: string; body: string }) => {
     setSaving(true);
     try {
       qc.setQueryData(ORG_KEY, await send());
@@ -396,7 +422,7 @@ function useOrgWrite(onDone: () => void) {
       onDone();
     } catch (err) {
       if (err instanceof UncertainError) {
-        toast({ tone: 'info', title: `${err.message}，不确定有没有保存上`, body: '已重新载入，请核对这一行是不是已经改好，没改上再重新办理' });
+        toast(uncertain ? { tone: 'info', ...uncertain } : { tone: 'info', title: `${err.message}，不确定有没有保存上`, body: '已重新载入，请核对这一行是不是已经改好，没改上再重新办理' });
         onDone();
       } else if (err instanceof ApiError && err.code === 'VERSION_CONFLICT') {
         toast({ tone: 'info', title: errorMessage(err), body: '已载入最新内容，请核对后再改' });

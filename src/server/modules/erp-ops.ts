@@ -186,6 +186,8 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   mall_terminate: [],
   // 8.2.32：拒收后处理与关闭采购单同一组（采购经办或负责人）
   po_reject_followup: ['purchase.manage', 'inventory.approve'],
+  // WCP RD-04 新建部门：与新建接口一致（管组织架构的）
+  oa_org_dept_create: ['hr.org', 'staff.manage'],
 };
 /** 查回要的权限 */
 const READ: Record<ErpOpType, Permission[]> = {
@@ -296,6 +298,8 @@ const READ: Record<ErpOpType, Permission[]> = {
   mall_terminate: [],
   // 8.2.32：拒收后处理与关闭采购单同一组（采购经办或负责人）
   po_reject_followup: ['purchase.manage', 'inventory.approve'],
+  // WCP RD-04 新建部门：与新建接口一致（管组织架构的）
+  oa_org_dept_create: ['hr.org', 'staff.manage'],
 };
 
 export async function lookupErpOp(db: Db, key: string, type: ErpOpType): Promise<ErpOpLookup> {

@@ -30,9 +30,12 @@ import { destroyStaffSessions } from '../../auth/session';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { assertNotFenced, lockOpKey } from '../../lib/fences';
+import { hashRequest } from '../../lib/idempotency';
 import { likeContains } from '../../lib/like';
 import { DEFAULT_STORE_ID } from '../../lib/store-context';
 import { dateSchema, idParam, parse } from '../../lib/validate';
+import { erpOpAbandoned } from '../erp-ops';
 import { allowedStores } from '../stores';
 
 /**
@@ -82,6 +85,8 @@ const DeptInput = z.object({
   version: z.number().int().positive(),
 });
 const DeptCreateInput = z.object({
+  /** 操作编号（Codex 审查 4acb976 的 P1）：页面先存在本机再发，没收到结果时查回、原样重提或确认作废 */
+  clientKey: z.uuid('缺少操作编号，请刷新页面后重试'),
   name: deptName,
   /** 不选 = 建成顶级部门 */
   parentKey: parentKeyInput.default(null),
@@ -291,30 +296,53 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
     return loadOrg(sql, scope);
   });
 
-  // 新建部门（WCP RD-04）：名称必填、不重名；上级可不选（建成顶级）；可以顺手指定主管。新部门不挂岗位
+  // 新建部门（WCP RD-04）：名称必填、不重名；上级可不选（建成顶级）；可以顺手指定主管。新部门不挂岗位。
+  // 带操作编号（Codex 审查 4acb976 的 P1，与 OA-02 批量开通同一套「结果待确认」）：先取编号的咨询锁（与「确认作废」串行），
+  // 同一编号同样内容重提返回原来建的那一个（部门后来删了也不再建）；内容不同拒绝；确认作废过的拒绝。编号记在 idempotency_keys，ref_id 是新部门的 id
   app.post('/api/oa/org/departments', { preHandler: canManage }, async (req, reply) => {
     const input = parse(DeptCreateInput, req.body);
     const scope = await orgScope(sql, req.actor);
-    let key = '';
+    const requestHash = hashRequest({ op: 'oa_org_dept_create', name: input.name, parentKey: input.parentKey, headStaffId: input.headStaffId });
+    let key: string | null = '';
+    let id = 0;
+    let replayed = false;
     await sql.begin(async (tx) => {
+      await lockOpKey(tx, input.clientKey);
+      const [done] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
+        SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
+      if (done) {
+        if (done.opType !== 'oa_org_dept_create' || done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一次操作，请刷新页面后重新填写');
+        const [d] = await tx<{ key: string }[]>`SELECT key FROM org_departments WHERE id = ${done.refId}`;
+        key = d?.key ?? null;
+        id = Number(done.refId);
+        replayed = true;
+        return;
+      }
+      await assertNotFenced(tx, input.clientKey, 'oa_org_dept_create', erpOpAbandoned);
       await lockHead(tx, input.headStaffId, scope);
       const rows = await lockDepartments(tx);
       if (input.parentKey && !rows.some((r) => r.key === input.parentKey)) throw unprocessable('PARENT_INVALID', '上级部门不存在');
       await assertNameFree(tx, input.name, null);
       // 键：「x」打头的 10 个小写字母（与 15 个部门的键不会撞；万一撞了主键约束兜底，请重试）
-      key = `x${Array.from({ length: 9 }, () => String.fromCharCode(97 + randomInt(26))).join('')}`;
+      const newKey = `x${Array.from({ length: 9 }, () => String.fromCharCode(97 + randomInt(26))).join('')}`;
+      key = newKey;
       const [next] = await tx<{ sort: number }[]>`SELECT coalesce(max(sort), 0) + 1 AS sort FROM org_departments`;
-      await tx`INSERT INTO org_departments (key, name, sort, parent_key, head_staff_id) VALUES (${key}, ${input.name}, ${next!.sort}, ${input.parentKey}, ${input.headStaffId})`;
+      const [created] = await tx<{ id: number }[]>`
+        INSERT INTO org_departments (key, name, sort, parent_key, head_staff_id) VALUES (${newKey}, ${input.name}, ${next!.sort}, ${input.parentKey}, ${input.headStaffId})
+        RETURNING id`;
       await writeAudit(tx, {
         staffId: req.actor.id,
         action: 'org_department_created',
         targetType: 'org_department',
-        detail: { key, name: input.name, parentKey: input.parentKey, headStaffId: input.headStaffId },
+        detail: { key: newKey, name: input.name, parentKey: input.parentKey, headStaffId: input.headStaffId },
         ip: req.ip,
       });
+      id = Number(created!.id);
+      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_org_dept_create', ${requestHash}, ${id}, ${req.actor.id})`;
     });
     reply.code(201);
-    return { key, org: await loadOrg(sql, scope) };
+    // id：新部门的数字编号（结果待确认的「按原内容重新提交」拿它认结果）；key：部门键（部门后来删了为空）
+    return { id, key, replayed, org: await loadOrg(sql, scope) };
   });
 
   // 删除部门（WCP RD-04，Q1）：有子部门、有在职成员、下设岗位（岗位体系的 15 个部门）、被部门群 / 培训 / 学堂引用的都不能删，写明原因
