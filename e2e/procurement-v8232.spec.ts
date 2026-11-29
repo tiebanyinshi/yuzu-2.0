@@ -367,4 +367,33 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
     await row.getByTestId(`po-row-receive-${po.id}`).click();
     await expect(page.getByText(`按采购单 ${po.docNo} 收货`)).toBeVisible();
   });
+
+  test('R6 核库弹窗：换算与总仓现有、超过可领拦下、剩余转采购、按钮带拆分摘要', async ({ page }) => {
+    await login(page, 'linlan');
+    const c = await prepare(page);
+    const tag = String(Date.now()).slice(-7);
+    const name = `E2E 核库提示${tag}`;
+    const m = await material(page, c, `E2E8232F${tag}`, name, '包', '箱', 20_000, 20_000);
+    const r = (
+      await json<{ request: { id: number; stockCheck: string } }>(page, 'post', '/api/erp/requests', {
+        clientKey: randomUUID(),
+        departmentId: c.dept.id,
+        lines: [{ materialId: m, name, purpose: '客用消耗', qtyMilli: 2000, unit: '箱' }],
+      })
+    ).request;
+    expect(r.stockCheck).toBe('pending');
+    await page.goto(`/erp/requests?request=${r.id}`);
+    await page.getByTestId('request-stock-check').click();
+    const dialog = page.getByTestId('stock-check-dialog');
+    await expect(dialog.getByTestId('stock-qty-1')).toHaveValue('1');
+    await expect(dialog.getByTestId('stock-hint-1')).toContainText('1 箱 = 20 包，总仓现有 20 包');
+    await expect(dialog.getByTestId('stock-rest-1')).toHaveText('剩余 1 箱将自动转采购');
+    await expect(page.getByTestId('stock-check-submit')).toHaveText('核库完成（领用 1 箱 + 1 箱转采购）');
+    await dialog.getByTestId('stock-qty-1').fill('2');
+    await expect(dialog.getByTestId('stock-over-1')).toContainText('总仓只够领 1 箱');
+    await expect(page.getByTestId('stock-check-submit')).toBeDisabled();
+    await dialog.getByTestId('stock-qty-1').fill('1');
+    await page.getByTestId('stock-check-submit').click();
+    await expect(dialog).toHaveCount(0);
+  });
 });

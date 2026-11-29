@@ -548,3 +548,17 @@ describe('R2 拒收后处理：要求补发 / 按实收关闭', () => {
     expect(await ok<PurchaseOrder>(api(ctx.app, buyer, 'POST', `/api/purchase-orders/${p2}/close`, { reason: '不要了' }))).toMatchObject({ closeKind: null, closeReason: '不要了' });
   });
 });
+
+// ───────────────────────── 第三批：R6、R7、R8 的服务端部分 ─────────────────────────
+
+describe('第三批：表单提示的服务端部分', () => {
+  it('R6：核库领用超过总仓可领的，服务端拦下（页面也拦，这里兜底）', async () => {
+    const tissue = await material('PC-T6', '抽纸', '包', '箱', 20, 20); // 总仓 20 包 = 1 箱
+    const r = await submitRequest(tissue, '抽纸', 2, '箱');
+    expect(r.stockCheck).toBe('pending');
+    const res = await api(ctx.app, keeper, 'POST', `/api/erp/requests/${r.id}/stock-check`, { clientKey: randomUUID(), lines: [{ lineId: r.lines[0]!.id, decision: 'issue', qtyMilli: q(2) }] });
+    expect(res.body.error.code).toBe('INSUFFICIENT_STOCK');
+    // 领 1 箱：剩下 1 箱进采购
+    await ok(api(ctx.app, keeper, 'POST', `/api/erp/requests/${r.id}/stock-check`, { clientKey: randomUUID(), lines: [{ lineId: r.lines[0]!.id, decision: 'issue', qtyMilli: q(1) }] }));
+  });
+});
