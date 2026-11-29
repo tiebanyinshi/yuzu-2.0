@@ -205,7 +205,9 @@ Page({
    */
   onToOutwork() {
     const v = this.data.view;
-    if (v && v.early && !v.primary) {
+    // 小程序里打不了卡的（要刷脸、没进考勤组，view.blocked）：外勤也打不成（门店系统要刷脸照片），不给这个入口（Codex 审查 858cb20）
+    if (!v || v.blocked) return;
+    if (v.early && !v.primary) {
       wx.showModal({
         title: '提前下班？',
         content: `现在还没到下班时间，打外勤下班卡会记早退 ${v.earlyMinutes} 分钟。`,

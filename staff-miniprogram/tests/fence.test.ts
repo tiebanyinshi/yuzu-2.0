@@ -69,3 +69,16 @@ describe('打卡入口的状态', () => {
     expect(fixFailure('getLocation:fail timeout')).toBe('other');
   });
 });
+
+describe('打卡页的「改成外勤打卡」入口', () => {
+  it('小程序里打不了卡的（要刷脸、没进考勤组）不给这个入口（Codex 审查 858cb20）', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { fileURLToPath } = await import('node:url');
+    const dir = fileURLToPath(new URL('../src/pages/punch/', import.meta.url));
+    const wxml = readFileSync(dir + 'index.wxml', 'utf8');
+    const ts = readFileSync(dir + 'index.ts', 'utf8');
+    const link = wxml.split('\n').find((l) => l.includes('bindtap="onToOutwork"'))!;
+    expect(link).toContain('!view.blocked');
+    expect(ts).toContain('if (!v || v.blocked) return;');
+  });
+});

@@ -12,7 +12,7 @@
         <view wx:if="{{fence.detail}}" class="fence-detail">{{fence.detail}}</view>
         <view class="fence-actions">
           <view wx:if="{{fence.gate !== 'locating'}}" class="link" bindtap="onRelocate" aria-role="button">重新定位</view>
-          <view wx:if="{{fence.gate === 'out' && view.outworkAllowed && !outwork && !pending}}" class="link" bindtap="onToOutwork" aria-role="button">在外面办事？改成外勤打卡</view>
+          <view wx:if="{{fence.gate === 'out' && view.outworkAllowed && !view.blocked && !outwork && !pending}}" class="link" bindtap="onToOutwork" aria-role="button">在外面办事？改成外勤打卡</view>
         </view>
       </view>
 
