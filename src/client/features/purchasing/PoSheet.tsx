@@ -20,6 +20,7 @@ import { Badge, Button, IconButton, Notice, Spinner, InfoItem as Info } from '..
 import { Qty, SimRule } from '../inventory/parts';
 import { CompareChip, PoStatusChip, ReceivingChip } from './parts';
 import { PurchaseFlowPanel } from './PurchaseFlow';
+import { PoLineBreakdownBar } from './PoLineBreakdown';
 import { PoSupplierCard } from './SupplierLinks';
 import { BackfillContract } from './BackfillContract';
 import { useInvalidateAll, usePo } from './queries';
@@ -300,6 +301,8 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
                       </span>
                     </div>
                   )}
+                  {/* 数量拆解（8.2.32 R3）：订 / 已收 / 拒收 / 已领 / 未到，点开看单据 */}
+                  {(po.status === 'approved' || po.status === 'closed' || l.receivedMilli > 0) && <PoLineBreakdownBar line={l} />}
                 </li>
               );
             })}

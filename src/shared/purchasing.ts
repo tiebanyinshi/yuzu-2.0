@@ -55,6 +55,65 @@ export interface PoLine {
   /** 称重物料（#14，v0.7.13） */
   weighed: boolean;
   compare: PriceCompare;
+  /** 数量拆解（8.2.32 R3，docs/V8232_PROCUREMENT.md 第 2 节）：订 / 已收 / 拒收 / 已领 / 未到，各段点开看单据；只在详情接口里有 */
+  breakdown: PoLineBreakdown;
+}
+
+/** 采购单行的一张收货单（只算已生效的）：合格实收、拒收与原因、其中供应商要补发的（待补）、待判（库存单位） */
+export interface PoLineReceiptRef {
+  id: number;
+  docNo: string;
+  docDate: string;
+  qtyMilli: number;
+  rejectedMilli: number;
+  rejectReason: string;
+  redeliverMilli: number;
+  holdMilli: number;
+}
+
+/** 采购单行到货后补发给部门的领料单（只算已生效的；数量按库存单位） */
+export interface PoLineIssueRef {
+  id: number;
+  docNo: string;
+  docDate: string;
+  qtyMilli: number;
+  requestId: number;
+  requestNo: string;
+  /** 部门签收了 */
+  signed: boolean;
+}
+
+/**
+ * 采购单行的数量拆解（8.2.32 R3）。数量都是库存单位（千分之一）。
+ *   · 已收 = 合格实收；拒收 = 各收货单拒收合计（原因列在 rejectReasons）；已领 = 到货补发给部门的领料单（LY）合计（是已收里的一部分）；
+ *   · 未到 = 订 − 已收 − 待判 −（拒收 − 还要再来的），见 notArrivedMilli；采购单关闭了为 0（剩下的不再到，closedShortMilli 记着关掉了多少）。
+ */
+export interface PoLineBreakdown {
+  orderedMilli: number;
+  receivedMilli: number;
+  rejectedMilli: number;
+  /** 拒收原因（去重，按第一次出现的先后） */
+  rejectReasons: string[];
+  /** 拒收里还要再来的：收货时记的待补（8.1.51）；8.2.32 第二批「要求补发」也记在这里 */
+  expectedAgainMilli: number;
+  /** 待判 / 待检、暂不入库的（8.2.6） */
+  holdMilli: number;
+  issuedMilli: number;
+  notArrivedMilli: number;
+  /** 采购单关闭时没到、也不再到的 */
+  closedShortMilli: number;
+  receipts: PoLineReceiptRef[];
+  issues: PoLineIssueRef[];
+}
+
+/**
+ * 未到（8.2.32 R3）：订 − 已收 − 待判 −（拒收 − 还要再来的），不小于 0。
+ * 拒收了、供应商不再补的不算「未到」（店主文档 R3 的例子：已收 900 / 拒收 100 / 未到 0）；记了待补（或第二批「要求补发」）的那部分照样算未到。
+ * 采购单按单收货「还能收多少」照旧是 订 − 已收，不受这里影响。
+ */
+export function notArrivedMilli(b: { orderedMilli: number; receivedMilli: number; rejectedMilli: number; expectedAgainMilli: number; holdMilli: number }): number {
+  const settledReject = Math.max(0, b.rejectedMilli - b.expectedAgainMilli);
+  return Math.max(0, b.orderedMilli - b.receivedMilli - b.holdMilli - settledReject);
 }
 
 /** 采购单行对应的需求行（v0.7.8） */

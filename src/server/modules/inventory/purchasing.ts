@@ -55,6 +55,7 @@ import { formatAmount } from '@shared/money';
 import { approvalBrief, approveCurrent, closeApproval, returnCurrent, submitForApproval } from '../approvals/engine';
 import { assertContractForPo, poContract } from '../contracts/ledger';
 import { poContractDue } from './contract-due';
+import { poLineBreakdowns } from './po-breakdown';
 
 // ───────────────────────── 输入 ─────────────────────────
 
@@ -236,7 +237,7 @@ export async function getPo(db: Db, poId: number): Promise<PurchaseOrder> {
     WHERE po.id = ${poId}`;
   if (!po) throw notFound('采购单不存在');
 
-  const rawLines = await db<Omit<PoLine, 'compare'>[]>`
+  const rawLines = await db<Omit<PoLine, 'compare' | 'breakdown'>[]>`
     SELECT pl.id, pl.line_no, pl.material_id, m.code AS material_code, m.name AS material_name, m.specification, m.decimals, m.weighed,
            pl.purchase_qty_milli, pl.purchase_unit, pl.inventory_unit, pl.factor_milli, pl.base_qty_milli,
            pl.price_cents, pl.amount_cents, pl.note, pl.spec,
@@ -252,13 +253,19 @@ export async function getPo(db: Db, poId: number): Promise<PurchaseOrder> {
     FROM purchase_order_lines pl JOIN materials m ON m.id = pl.material_id
     WHERE pl.po_id = ${poId} ORDER BY pl.line_no`;
   const lines: PoLine[] = [];
+  // 数量拆解（8.2.32 R3）：订 / 已收 / 拒收 / 已领 / 未到
+  const breakdowns = await poLineBreakdowns(
+    db,
+    po.status,
+    rawLines.map((l) => ({ id: Number(l.id), baseQtyMilli: Number(l.baseQtyMilli) })),
+  );
   for (const l of rawLines) {
     const base = await priceBaseline(
       db,
       { materialId: l.materialId, purchaseUnit: l.purchaseUnit, factorMilli: l.factorMilli, priceBasis: po.priceBasis },
       { onOrBefore: po.orderDate, excludePoId: po.id },
     );
-    lines.push({ ...l, compare: { baseline: base, changePercent: base ? priceChangePercent(base.priceCents, l.priceCents) : null } });
+    lines.push({ ...l, compare: { baseline: base, changePercent: base ? priceChangePercent(base.priceCents, l.priceCents) : null }, breakdown: breakdowns.get(Number(l.id))! });
   }
 
   const receipts = await db<PurchaseOrder['receipts']>`
