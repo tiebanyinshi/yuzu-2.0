@@ -86,9 +86,8 @@
 .submit {
   margin-top: 48rpx !important;
 }
-.legal {
-  margin-top: 24rpx;
-  text-align: center;
+.privacy {
+  margin-top: 16rpx;
 }
 .link-inline {
   color: var(--ink);
