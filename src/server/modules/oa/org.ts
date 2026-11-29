@@ -1,13 +1,27 @@
 // OA-01 组织架构与员工档案（docs/OA.md 第 4 节，OA1–OA5）。
-// 部门沿用 8.1.18 的 15 个部门（不增删），这里只改上级部门与指定主管；员工档案（工号、手机号、入职 / 离职日期）与账号一对一。
+// 部门：8.1.18 的 15 个部门随岗位体系（下设岗位，不能删）；WCP RD-04（店主 2026-11-29，docs/V8232_WCP.md）起可以新建、改名、换上级，
+// 删除只限没有子部门、没有在职成员、没挂岗位、没被别处引用的部门（Q1）。表结构不变（org_departments 原有的列）。
+// 选主管按姓名 / 工号 / 账号在服务端搜（全公司，Q2）。员工档案（工号、手机号、入职 / 离职日期）与账号一对一。
 // 办理离职 = 档案记离职、账号停用、登录会话作废；考勤、审批、工资条等历史都不删。
 // 加锁顺序（docs/LOCKING.md「组织架构与员工档案」）：在职店主行 → 目标员工行 → 员工档案行 → 部门行（按 key）。
 
+import { randomInt } from 'node:crypto';
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
-import { departmentOfPosition, EMP_NO_PATTERN, PHONE_PATTERN, wouldCycle, type EmployeeProfile, type EmploymentStatus, type OrgDepartmentNode, type OrgOverview } from '@shared/oa';
-import type { OrgDepartment, PositionKey } from '@shared/positions';
-import { isUniqueViolation, type Db, type Tx } from '../../db';
+import {
+  departmentOfPosition,
+  EMP_NO_PATTERN,
+  ORG_DEPT_NAME_MAX,
+  PHONE_PATTERN,
+  wouldCycle,
+  type EmployeeProfile,
+  type EmploymentStatus,
+  type OrgDepartmentNode,
+  type OrgOverview,
+  type OrgStaffHit,
+} from '@shared/oa';
+import { ORG_DEPARTMENTS, type PositionKey } from '@shared/positions';
+import { isForeignKeyViolation, isUniqueViolation, type Db, type Tx } from '../../db';
 import { maskPhone } from '@shared/labels';
 import { can, type Duty, type Role } from '@shared/permissions';
 import { guardAny } from '../../auth/guard';
@@ -16,6 +30,7 @@ import { destroyStaffSessions } from '../../auth/session';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { likeContains } from '../../lib/like';
 import { DEFAULT_STORE_ID } from '../../lib/store-context';
 import { dateSchema, idParam, parse } from '../../lib/validate';
 import { allowedStores } from '../stores';
@@ -54,14 +69,28 @@ function canManageOrg(db: Db): preHandlerAsyncHookHandler {
  */
 export const NOT_EMPLOYEE_ROLES = ['tablet', 'other_store', 'designer'];
 
+const parentKeyInput = z
+  .string()
+  .regex(/^[a-z]+$/, '上级部门不正确')
+  .nullable();
+const deptName = z.string('请填部门名称').trim().min(1, '请填部门名称').max(ORG_DEPT_NAME_MAX, `部门名称最多 ${ORG_DEPT_NAME_MAX} 个字`);
 const DeptInput = z.object({
-  parentKey: z
-    .string()
-    .regex(/^[a-z]+$/, '上级部门不正确')
-    .nullable(),
+  /** 改名（WCP RD-04）；不给不改 */
+  name: deptName.optional(),
+  parentKey: parentKeyInput,
   headStaffId: z.number().int().positive().nullable(),
   version: z.number().int().positive(),
 });
+const DeptCreateInput = z.object({
+  name: deptName,
+  /** 不选 = 建成顶级部门 */
+  parentKey: parentKeyInput.default(null),
+  headStaffId: z.number().int().positive().nullable().default(null),
+});
+const DeptDeleteInput = z.object({ version: z.number().int().positive() });
+const StaffSearchQuery = z.object({ q: z.string().trim().max(40, '搜索词最多 40 个字').default('') });
+/** 岗位体系里的 15 个部门：下设岗位，员工按岗位归属，不能删；公司必须在最上面，其余要有上级（与以前一样） */
+const BUILTIN = new Set<string>(ORG_DEPARTMENTS.map((d) => d.key));
 const ProfileInput = z.object({
   empNo: z.string().trim().regex(EMP_NO_PATTERN, '工号为 1–20 位字母、数字、- 或 _').nullable(),
   phone: z.string().trim().regex(PHONE_PATTERN, '手机号为 11 位数字').nullable(),
@@ -146,15 +175,15 @@ const toProfile = (r: EmployeeRow): EmployeeProfile => ({
 const isOnDuty = (e: EmployeeProfile) => e.active && e.status === 'active';
 
 /** 部门实际的主管（OA3）：指定的在职就用指定的；否则本部门在职负责人里最早建的；总经办取总经办岗位，公司取总裁 */
-export function effectiveHead(dept: { key: OrgDepartment; headStaffId: number | null }, employees: readonly EmployeeProfile[]): OrgDepartmentNode['head'] {
+export function effectiveHead(dept: { key: string; headStaffId: number | null }, employees: readonly EmployeeProfile[]): OrgDepartmentNode['head'] {
   const onDuty = employees.filter(isOnDuty);
   if (dept.headStaffId) {
     const e = onDuty.find((x) => x.staffId === dept.headStaffId);
-    if (e) return { id: e.staffId, name: e.name, designated: true };
+    if (e) return { id: e.staffId, name: e.name, empNo: e.empNo, designated: true };
   }
   const leadKey = dept.key === 'company' ? 'president' : dept.key === 'gmo' ? 'gmo' : `${dept.key}.lead`;
   const lead = onDuty.filter((e) => e.position === leadKey).sort((a, b) => a.staffId - b.staffId)[0];
-  return lead ? { id: lead.staffId, name: lead.name, designated: false } : null;
+  return lead ? { id: lead.staffId, name: lead.name, empNo: lead.empNo, designated: false } : null;
 }
 
 /** 整份组织架构；主管与人数按全店算，员工名单只给范围里的（看不到别的门店员工的手机号等） */
@@ -162,11 +191,12 @@ export async function loadOrg(db: Db, scope: OrgScope = { all: true }): Promise<
   const rows = await employeeRows(db, scope);
   const employees = rows.map(toProfile);
   const visible = new Set(rows.filter((r) => r.inScope).map((r) => r.staffId));
-  const depts = await db<{ key: OrgDepartment; name: string; parentKey: OrgDepartment | null; headStaffId: number | null; version: number }[]>`
-    SELECT key, name, parent_key, head_staff_id, version FROM org_departments ORDER BY sort`;
+  const depts = await db<{ key: string; name: string; parentKey: string | null; headStaffId: number | null; version: number }[]>`
+    SELECT key, name, parent_key, head_staff_id, version FROM org_departments ORDER BY sort, key`;
   const departments = depts.map((d) => ({
     ...d,
     head: effectiveHead(d, employees),
+    builtin: BUILTIN.has(d.key),
     memberCount: employees.filter((e) => isOnDuty(e) && e.department === d.key).length,
   }));
   return { departments, employees: employees.filter((e) => visible.has(e.staffId)) };
@@ -196,6 +226,42 @@ function translateUnique(error: unknown): never {
   throw error;
 }
 
+type DeptRow = { key: string; name: string; parentKey: string | null; headStaffId: number | null; version: number };
+
+/** 按 key 锁住全部部门（LOCKING「组织架构与员工档案」：改上级与主管、新建、删除、离职清主管都是这个顺序） */
+async function lockDepartments(tx: Tx): Promise<DeptRow[]> {
+  return tx<DeptRow[]>`SELECT key, name, parent_key, head_staff_id, version FROM org_departments ORDER BY key FOR UPDATE`;
+}
+
+/**
+ * 要指定的主管：先锁住这位员工与他的档案（与办理离职互斥：离职先锁员工再清部门主管），在职、在门店范围里才行；
+ * 锁顺序（LOCKING 第 9 节）员工 → 员工档案 → 部门，所以在锁部门之前调
+ */
+async function lockHead(tx: Tx, headStaffId: number | null, scope: OrgScope) {
+  if (!headStaffId) return;
+  const [head] = await tx<{ id: number }[]>`SELECT id FROM staff WHERE id = ${headStaffId} AND active AND NOT system FOR SHARE`;
+  if (head && !(await inStoreScope(tx, head.id, scope))) throw unprocessable('HEAD_INVALID', '主管要选一位在职员工');
+  const [profile] = head ? await tx<{ status: EmploymentStatus }[]>`SELECT status FROM staff_profiles WHERE staff_id = ${head.id} FOR SHARE` : [];
+  if (!head || profile?.status === 'left') throw unprocessable('HEAD_INVALID', '主管要选一位在职员工');
+}
+
+/** 上级部门：岗位体系的部门照旧（公司在最上面、其余要有上级）；新建的部门可以是顶级；不能选自己或自己下面的部门（防成环） */
+function checkParent(rows: readonly DeptRow[], key: string, parentKey: string | null) {
+  if (key === 'company' ? parentKey !== null : BUILTIN.has(key) && !parentKey) throw unprocessable('PARENT_INVALID', '公司在最上面，其余部门都要选上级部门');
+  if (parentKey && !rows.some((r) => r.key === parentKey)) throw unprocessable('PARENT_INVALID', '上级部门不存在');
+  if (wouldCycle(new Map(rows.map((r) => [r.key, r.parentKey])), key, parentKey)) throw unprocessable('PARENT_CYCLE', '上级部门不能选自己或自己下面的部门');
+}
+
+/**
+ * 部门不重名（去掉首尾空白、不分大小写）。在锁住全部部门之后另起一句查：两个人同时新建同名部门时，
+ * 后一个等到锁以后这一句读得到前一个刚提交的那一行（写在加锁那一句里读的是等锁之前的快照）
+ */
+async function assertNameFree(tx: Tx, name: string, exceptKey: string | null) {
+  const [dup] = await tx<{ key: string }[]>`
+    SELECT key FROM org_departments WHERE lower(btrim(name)) = lower(btrim(${name})) AND key IS DISTINCT FROM ${exceptKey} LIMIT 1`;
+  if (dup) throw conflict('DEPT_NAME_EXISTS', `已经有叫「${name}」的部门了，换个名字`);
+}
+
 export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
   const canManage = canManageOrg(sql);
   app.get('/api/oa/org', { preHandler: canManage }, async (req) => loadOrg(sql, await orgScope(sql, req.actor)));
@@ -205,33 +271,97 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
     const input = parse(DeptInput, req.body);
     const scope = await orgScope(sql, req.actor);
     await sql.begin(async (tx) => {
-      // 锁顺序（LOCKING 第 9 节）：员工 → 员工档案 → 部门。先锁住要指定的主管（与办理离职互斥：离职先锁员工再清部门主管），
-      // 免得这边刚核对完在职、那边办完离职，部门上留下一位离职的指定主管
-      if (input.headStaffId) {
-        const [head] = await tx<{ id: number }[]>`SELECT id FROM staff WHERE id = ${input.headStaffId} AND active AND NOT system FOR SHARE`;
-        if (head && !(await inStoreScope(tx, head.id, scope))) throw unprocessable('HEAD_INVALID', '主管要选一位在职员工');
-        const [profile] = head ? await tx<{ status: EmploymentStatus }[]>`SELECT status FROM staff_profiles WHERE staff_id = ${head.id} FOR SHARE` : [];
-        if (!head || profile?.status === 'left') throw unprocessable('HEAD_INVALID', '主管要选一位在职员工');
-      }
-      const rows = await tx<{ key: string; parentKey: string | null; headStaffId: number | null; version: number }[]>`
-        SELECT key, parent_key, head_staff_id, version FROM org_departments ORDER BY key FOR UPDATE`;
+      await lockHead(tx, input.headStaffId, scope);
+      const rows = await lockDepartments(tx);
       const before = rows.find((r) => r.key === key);
       if (!before) throw notFound('部门不存在');
       if (before.version !== input.version) throw conflict('VERSION_CONFLICT', '这个部门刚被别人改过，请刷新后再改');
-      if (key === 'company' ? input.parentKey !== null : !input.parentKey) throw unprocessable('PARENT_INVALID', '公司在最上面，其余部门都要选上级部门');
-      if (input.parentKey && !rows.some((r) => r.key === input.parentKey)) throw unprocessable('PARENT_INVALID', '上级部门不存在');
-      const parents = new Map(rows.map((r) => [r.key, r.parentKey]));
-      if (wouldCycle(parents, key, input.parentKey)) throw unprocessable('PARENT_CYCLE', '上级部门不能选自己或自己下面的部门');
-      await tx`UPDATE org_departments SET parent_key = ${input.parentKey}, head_staff_id = ${input.headStaffId}, version = version + 1 WHERE key = ${key}`;
+      checkParent(rows, key, input.parentKey);
+      const name = input.name ?? before.name;
+      if (name !== before.name) await assertNameFree(tx, name, key);
+      await tx`UPDATE org_departments SET name = ${name}, parent_key = ${input.parentKey}, head_staff_id = ${input.headStaffId}, version = version + 1 WHERE key = ${key}`;
       await writeAudit(tx, {
         staffId: req.actor.id,
         action: 'org_department_updated',
         targetType: 'org_department',
-        detail: { key, before, after: { parentKey: input.parentKey, headStaffId: input.headStaffId } },
+        detail: { key, before, after: { name, parentKey: input.parentKey, headStaffId: input.headStaffId } },
         ip: req.ip,
       });
     });
     return loadOrg(sql, scope);
+  });
+
+  // 新建部门（WCP RD-04）：名称必填、不重名；上级可不选（建成顶级）；可以顺手指定主管。新部门不挂岗位
+  app.post('/api/oa/org/departments', { preHandler: canManage }, async (req, reply) => {
+    const input = parse(DeptCreateInput, req.body);
+    const scope = await orgScope(sql, req.actor);
+    let key = '';
+    await sql.begin(async (tx) => {
+      await lockHead(tx, input.headStaffId, scope);
+      const rows = await lockDepartments(tx);
+      if (input.parentKey && !rows.some((r) => r.key === input.parentKey)) throw unprocessable('PARENT_INVALID', '上级部门不存在');
+      await assertNameFree(tx, input.name, null);
+      // 键：「x」打头的 10 个小写字母（与 15 个部门的键不会撞；万一撞了主键约束兜底，请重试）
+      key = `x${Array.from({ length: 9 }, () => String.fromCharCode(97 + randomInt(26))).join('')}`;
+      const [next] = await tx<{ sort: number }[]>`SELECT coalesce(max(sort), 0) + 1 AS sort FROM org_departments`;
+      await tx`INSERT INTO org_departments (key, name, sort, parent_key, head_staff_id) VALUES (${key}, ${input.name}, ${next!.sort}, ${input.parentKey}, ${input.headStaffId})`;
+      await writeAudit(tx, {
+        staffId: req.actor.id,
+        action: 'org_department_created',
+        targetType: 'org_department',
+        detail: { key, name: input.name, parentKey: input.parentKey, headStaffId: input.headStaffId },
+        ip: req.ip,
+      });
+    });
+    reply.code(201);
+    return { key, org: await loadOrg(sql, scope) };
+  });
+
+  // 删除部门（WCP RD-04，Q1）：有子部门、有在职成员、下设岗位（岗位体系的 15 个部门）、被部门群 / 培训 / 学堂引用的都不能删，写明原因
+  app.post('/api/oa/org/departments/:key/delete', { preHandler: canManage }, async (req) => {
+    const { key } = parse(keyParam, req.params);
+    const input = parse(DeptDeleteInput, req.body);
+    const scope = await orgScope(sql, req.actor);
+    try {
+      await sql.begin(async (tx) => {
+        const rows = await lockDepartments(tx);
+        const before = rows.find((r) => r.key === key);
+        if (!before) throw notFound('部门不存在');
+        if (before.version !== input.version) throw conflict('VERSION_CONFLICT', '这个部门刚被别人改过，请刷新后再改');
+        const kids = rows.filter((r) => r.parentKey === key);
+        if (kids.length) throw conflict('DEPT_HAS_CHILDREN', `「${before.name}」下面还有 ${kids.length} 个子部门（${kids.map((k) => k.name).join('、')}），先把它们移到别的部门下面再删`);
+        const [members] = await tx<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM staff s JOIN position_catalog pc ON pc.key = s.position
+          LEFT JOIN staff_profiles p ON p.staff_id = s.id
+          WHERE pc.department = ${key} AND s.active AND NOT s.system AND coalesce(p.status, 'active') = 'active'`;
+        if (members!.n > 0) throw conflict('DEPT_HAS_MEMBERS', `「${before.name}」还有 ${members!.n} 位在职员工，先把他们转到别的部门（在「员工账号」里改岗位）再删`);
+        const [positions] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM position_catalog WHERE department = ${key}`;
+        if (positions!.n > 0 || BUILTIN.has(key)) throw conflict('DEPT_HAS_POSITIONS', `「${before.name}」是岗位体系里的部门（下设岗位），不能删；不用了可以改名或换上级`);
+        await tx`DELETE FROM org_departments WHERE key = ${key}`;
+        await writeAudit(tx, { staffId: req.actor.id, action: 'org_department_deleted', targetType: 'org_department', detail: { key, before }, ip: req.ip });
+      });
+    } catch (error) {
+      if (isForeignKeyViolation(error)) throw conflict('DEPT_IN_USE', '这个部门还被部门群、培训或学堂的内容引用着，不能删；不用了可以改名或换上级');
+      throw error;
+    }
+    return loadOrg(sql, scope);
+  });
+
+  // 选主管（WCP RD-04）：全公司在职员工按姓名、工号、账号模糊搜（Q2 不限本部门），每次最多 20 个；
+  // 只有 hr.org 的（人力行政部负责人）只搜得到自己门店范围里的人（与保存时的核对一致）
+  app.get('/api/oa/org/staff-search', { preHandler: canManage }, async (req): Promise<OrgStaffHit[]> => {
+    const { q } = parse(StaffSearchQuery, req.query ?? {});
+    const scope = await orgScope(sql, req.actor);
+    const like = likeContains(q);
+    return sql<OrgStaffHit[]>`
+      SELECT s.id AS staff_id, s.display_name AS name, s.username, p.emp_no, d.name AS department_name, pc.title AS position_title
+      FROM staff s LEFT JOIN staff_profiles p ON p.staff_id = s.id
+        LEFT JOIN position_catalog pc ON pc.key = s.position LEFT JOIN org_departments d ON d.key = pc.department
+      WHERE s.active AND NOT s.system AND s.role <> ALL(${NOT_EMPLOYEE_ROLES}) AND coalesce(p.status, 'active') = 'active'
+        AND ${storeCond(sql, scope)}
+        AND (${q === ''} OR s.display_name ILIKE ${like} OR s.username ILIKE ${like} OR coalesce(p.emp_no, '') ILIKE ${like})
+      ORDER BY (p.emp_no ILIKE ${q}) DESC NULLS LAST, s.display_name, s.id
+      LIMIT 20`;
   });
 
   app.put('/api/oa/employees/:id/profile', { preHandler: canManage }, async (req) => {

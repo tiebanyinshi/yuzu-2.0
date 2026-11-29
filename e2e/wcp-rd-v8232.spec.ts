@@ -1,6 +1,7 @@
 // WCP 需求文档（店主 2026-11-29，RD-01–RD-06，docs/V8232_WCP.md）的浏览器验收：
 //   RD-01 冲正二次确认：取消不变、确认才冲、双击只弹一个框；
 //   RD-02 分摊表冻格：横向滚到最右编号与冲正列仍看得见，已冲正的行按钮禁用带原因；
+//   RD-03 员工账号：部门 + 模糊搜索叠加、空态清空；RD-04 组织架构：新建 / 改名 / 防成环候选 / 主管搜索回填 / 删除守卫；
 //   RD-05 打卡围栏：拒绝定位 / 范围外置灰、走进范围自动变深色；
 //   RD-06 移动端排版（375 宽）：顶部无搜索框、日历只显班次名、班次信息、无横向滚动。
 // 依赖演示数据（seed-demo：店主 linlan，密码 yuzu2026）。会登记数据（名字带时间），只在门店电脑这一个项目跑一次，手机尺寸在用例里自己设。
@@ -171,6 +172,84 @@ test.describe('RD-03 员工账号筛选', () => {
     await expect(page.getByTestId('staff-filter-dept')).toHaveValue('');
     await expect(page.getByTestId(`staff-row-sa${stamp}`)).toBeVisible();
     await expect(page.getByTestId('staff-filter-clear')).toHaveCount(0);
+  });
+});
+
+test.describe('RD-04 组织架构管理', () => {
+  test('新建部门出现在正确层级；改名；上级候选去掉自己下面的；主管按工号搜、回填姓名 + 工号；有子部门不能删、空部门能删', async ({ page }) => {
+    await login(page, 'linlan');
+    const stamp = Date.now().toString(36).slice(-5);
+    // 一位带工号的员工，作主管候选
+    const emp = await json<{ id: number }>(page, 'post', '/api/staff', { username: `hd${stamp}`, displayName: `主管候选${stamp}`, position: 'eng.staff', password: PASSWORD });
+    await json(page, 'put', `/api/oa/employees/${emp.id}/profile`, { empNo: `E${stamp}`, phone: null, hireDate: null, version: 0 });
+    await page.goto('/admin/org');
+    const tree = page.getByTestId('org-tree');
+
+    // 新建 A（默认挂公司下）
+    await page.getByTestId('org-dept-new').click();
+    await page.getByTestId('org-dept-name').fill(`新部门${stamp}`);
+    await expect(page.getByTestId('org-dept-parent')).toHaveValue('company');
+    await page.getByTestId('org-dept-save').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const orgNow = async () => json<{ departments: { key: string; name: string; parentKey: string | null }[] }>(page, 'get', '/api/oa/org');
+    const a = (await orgNow()).departments.find((d) => d.name === `新部门${stamp}`)!;
+    expect(a.parentKey).toBe('company');
+    await expect(tree.getByTestId(`org-dept-name-${a.key}`)).toHaveText(`新部门${stamp}`);
+    // 重名：拒绝，弹窗留着
+    await page.getByTestId('org-dept-new').click();
+    await page.getByTestId('org-dept-name').fill(`新部门${stamp}`);
+    await page.getByTestId('org-dept-save').click();
+    await expect(page.getByText(`已经有叫「新部门${stamp}」的部门了`)).toBeVisible();
+    // 改成建在 A 下面的 B
+    await page.getByTestId('org-dept-name').fill(`子部门${stamp}`);
+    await page.getByTestId('org-dept-parent').selectOption(a.key);
+    await page.getByTestId('org-dept-save').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const b = (await orgNow()).departments.find((d) => d.name === `子部门${stamp}`)!;
+    expect(b.parentKey).toBe(a.key);
+    // 树里 B 缩进在 A 下面
+    const ax = (await tree.getByTestId(`org-dept-${a.key}`).boundingBox())!;
+    const bx = (await tree.getByTestId(`org-dept-${b.key}`).boundingBox())!;
+    expect(bx.y).toBeGreaterThan(ax.y);
+
+    // 编辑 A：改名；上级候选里没有自己和 B（防成环）；主管按工号片段搜、点选回填
+    await page.getByTestId(`org-dept-edit-${a.key}`).click();
+    const parent = page.getByTestId('org-dept-parent');
+    await expect(parent.locator(`option[value="${a.key}"]`)).toHaveCount(0);
+    await expect(parent.locator(`option[value="${b.key}"]`)).toHaveCount(0);
+    await page.getByTestId('org-dept-name').fill(`改名部门${stamp}`);
+    await page.getByTestId('org-head-search').fill(`E${stamp}`.slice(0, 4));
+    const option = page.getByTestId(`org-head-option-${emp.id}`);
+    await page.getByTestId('org-head-search').fill(`e${stamp}`);
+    await expect(option).toContainText(`主管候选${stamp}`);
+    await expect(option).toContainText(`工号 E${stamp}`);
+    await expect(option).toContainText('工程');
+    await option.click();
+    await expect(page.getByTestId('org-head-current')).toContainText(`主管候选${stamp}（工号 E${stamp}）`);
+    await page.getByTestId('org-dept-save').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(tree.getByTestId(`org-dept-name-${a.key}`)).toHaveText(`改名部门${stamp}`);
+    await expect(tree.getByTestId(`org-dept-head-${a.key}`)).toContainText(`主管：主管候选${stamp}（工号 E${stamp}）`);
+    // 员工账号的部门筛选跟着显示新名字
+    expect((await json<{ key: string; name: string }[]>(page, 'get', '/api/staff/departments')).find((d) => d.key === a.key)!.name).toBe(`改名部门${stamp}`);
+
+    // 删 A：有子部门，拒绝并写明；删 B、再删 A：成功
+    await page.getByTestId(`org-dept-edit-${a.key}`).click();
+    await page.getByTestId('org-dept-delete').click();
+    await page.getByTestId('org-dept-delete-go').click();
+    await expect(page.getByText('下面还有 1 个子部门')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    for (const key of [b.key, a.key]) {
+      await page.getByTestId(`org-dept-edit-${key}`).click();
+      await page.getByTestId('org-dept-delete').click();
+      await page.getByTestId('org-dept-delete-go').click();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(tree.getByTestId(`org-dept-${key}`)).toHaveCount(0);
+    }
+    // 岗位体系的部门：没有删除按钮
+    await page.getByTestId('org-dept-edit-eng').click();
+    await expect(page.getByTestId('org-dept-delete')).toHaveCount(0);
   });
 });
 

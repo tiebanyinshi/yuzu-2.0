@@ -6,7 +6,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { DEFAULT_DIRECTORY_PHONE_SCOPE, maskPhone, type Directory, type DirectoryDepartment, type DirectoryPerson, type DirectoryPhoneScope } from '@shared/oa-directory';
-import { positionLabel, type OrgDepartment } from '@shared/positions';
+import { positionLabel } from '@shared/positions';
 import type { Db } from '../../db';
 import { guardAny } from '../../auth/guard';
 import type { Actor, Deps } from '../../lib/context';
@@ -29,10 +29,10 @@ async function phoneScopeOf(db: Db): Promise<DirectoryPhoneScope> {
  * 核实过的部门主管（Codex 安全审查 ae2d4b6）：后台指定的主管，或者岗位是后台给的（不是自己选的、还没核实的）负责人。
  * OA-16 里由主管身份得来的权限（看手机号、建部门群）只认这些人；自己选成负责人的不算，等后台核实。
  */
-export async function verifiedHeads(db: Db, org?: Awaited<ReturnType<typeof loadOrg>>): Promise<Map<OrgDepartment, number>> {
+export async function verifiedHeads(db: Db, org?: Awaited<ReturnType<typeof loadOrg>>): Promise<Map<string, number>> {
   const o = org ?? (await loadOrg(db));
   const selfChosen = new Set((await db<{ id: number }[]>`SELECT id FROM staff WHERE position_chosen_at IS NOT NULL`).map((r) => Number(r.id)));
-  const out = new Map<OrgDepartment, number>();
+  const out = new Map<string, number>();
   for (const d of o.departments) if (d.head && (d.head.designated || !selfChosen.has(d.head.id))) out.set(d.key, d.head.id);
   return out;
 }
@@ -41,7 +41,7 @@ export async function loadDirectory(db: Db, actor: Actor): Promise<Directory> {
   const org = await loadOrg(db);
   const phoneScope = await phoneScopeOf(db);
   const verified = await verifiedHeads(db, org);
-  const heads = new Map<number, OrgDepartment[]>();
+  const heads = new Map<number, string[]>();
   for (const d of org.departments) if (d.head) heads.set(d.head.id, [...(heads.get(d.head.id) ?? []), d.key]);
   // 看手机号、建部门群只认核实过的主管（资料卡上「主管」照组织架构显示）
   const isHead = [...verified.values()].includes(actor.id);
@@ -63,7 +63,7 @@ export async function loadDirectory(db: Db, actor: Actor): Promise<Directory> {
     };
   });
   // 部门群：没解散的；我在里面才给编号（不在的只标「有」，点了走建群接口：已经有就把能建的人拉进去再打开）
-  const groups = await db<{ deptKey: OrgDepartment; id: number; mine: boolean }[]>`
+  const groups = await db<{ deptKey: string; id: number; mine: boolean }[]>`
     SELECT c.dept_key, c.id,
            EXISTS (SELECT 1 FROM oa_im_members m WHERE m.conversation_id = c.id AND m.staff_id = ${actor.id} AND m.left_at IS NULL) AS mine
     FROM oa_im_conversations c WHERE c.dept_key IS NOT NULL AND c.dissolved_at IS NULL`;

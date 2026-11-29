@@ -20,7 +20,7 @@ import {
   type ApprovalStep,
   type ApprovalTemplate,
 } from '@shared/oa-approval';
-import type { OrgDepartment, PositionKey } from '@shared/positions';
+import type { PositionKey } from '@shared/positions';
 import type { Db, Fragment } from '../../db';
 import type { Actor } from '../../lib/context';
 import { unprocessable } from '../../lib/errors';
@@ -55,7 +55,7 @@ async function resolver(db: Db, applicant: { id: number; position?: PositionKey 
   const president = top ? { id: Number(top.id) } : null;
   const own = departmentOfPosition(applicant.position ?? null) ?? 'company';
   /** 从 start 部门往上找第一位不是发起人的主管；一路都没有就是总裁（总裁就是发起人自己时为空） */
-  const upFrom = (start: OrgDepartment | null): number | null => {
+  const upFrom = (start: string | null): number | null => {
     const seen = new Set<string>();
     for (let k = start; k && !seen.has(k); k = byKey.get(k)?.parentKey ?? null) {
       seen.add(k);

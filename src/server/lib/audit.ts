@@ -16,6 +16,9 @@ export type AuditAction =
   | 'staff_password_reset'
   // OA-01 组织架构与员工档案（docs/OA.md 第 4 节）
   | 'org_department_updated'
+  // WCP RD-04 新建、删除部门（docs/V8232_WCP.md）
+  | 'org_department_created'
+  | 'org_department_deleted'
   | 'employee_profile_updated'
   | 'employee_left'
   | 'employee_rehired'

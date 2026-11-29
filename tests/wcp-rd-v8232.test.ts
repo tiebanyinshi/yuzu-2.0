@@ -149,3 +149,97 @@ describe('RD-03 员工账号：部门（含子部门）+ 姓名 / 账号模糊�
     expect((await list({ q: 'bulk' })).length).toBe(600);
   });
 });
+
+describe('RD-04 组织架构：新建 / 改名 / 换上级（防成环、不重名）、删除守卫、主管搜索', () => {
+  type Dept = { key: string; name: string; parentKey: string | null; version: number; builtin: boolean; head: { id: number; name: string; empNo: string | null; designated: boolean } | null };
+  type Org = { departments: Dept[] };
+  const org = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/oa/org')).body as Org;
+  const dept = async (key: string) => (await org()).departments.find((d) => d.key === key)!;
+  const create = async (body: object) => api(ctx.app, ctx.owner, 'POST', '/api/oa/org/departments', body);
+  const put = async (key: string, body: object) => {
+    const d = await dept(key);
+    return api(ctx.app, ctx.owner, 'PUT', `/api/oa/org/departments/${key}`, { parentKey: d.parentKey, headStaffId: null, version: d.version, ...body });
+  };
+  const del = async (key: string) => api(ctx.app, ctx.owner, 'POST', `/api/oa/org/departments/${key}/delete`, { version: (await dept(key)).version });
+  let a = '';
+  let b = '';
+
+  it('新建：名称必填、不重名（去空白、不分大小写）；出现在树里的正确层级；可以建成顶级', async () => {
+    expect(code(await create({ name: '  ', parentKey: 'gmo' }))).toBe('BAD_REQUEST');
+    let r = await create({ name: '新媒体中心', parentKey: 'gmo' });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    a = (r.body as { key: string }).key;
+    expect(a).toMatch(/^x[a-z]{9}$/);
+    expect(await dept(a)).toMatchObject({ name: '新媒体中心', parentKey: 'gmo', builtin: false, head: null });
+    expect(code(await create({ name: ' 新媒体中心 ', parentKey: null }))).toBe('DEPT_NAME_EXISTS');
+    expect(code(await create({ name: '前厅部', parentKey: null }))).toBe('DEPT_NAME_EXISTS');
+    expect(code(await create({ name: '外包组', parentKey: 'nosuch' }))).toBe('PARENT_INVALID');
+    r = await create({ name: '短视频组', parentKey: a });
+    b = (r.body as { key: string }).key;
+    expect(await dept(b)).toMatchObject({ parentKey: a });
+    r = await create({ name: 'Studio' });
+    expect(r.status).toBe(201);
+    expect(await dept((r.body as { key: string }).key)).toMatchObject({ parentKey: null });
+    expect(code(await create({ name: 'studio' }))).toBe('DEPT_NAME_EXISTS');
+    const audit = await ctx.sql`SELECT 1 FROM audit_logs WHERE action = 'org_department_created'`;
+    expect(audit.length).toBe(3);
+  });
+
+  it('改名与换上级：改名全局同步（员工账号的部门筛选）；不重名；不能把自己或子部门设为上级', async () => {
+    expect((await put(a, { name: '新媒体部' })).status).toBe(200);
+    const brief = (await api(ctx.app, ctx.owner, 'GET', '/api/staff/departments')).body as { key: string; name: string }[];
+    expect(brief.find((d) => d.key === a)!.name).toBe('新媒体部');
+    expect(code(await put(a, { name: '短视频组' }))).toBe('DEPT_NAME_EXISTS');
+    // 把 A 的上级改成它的子部门 B：拒绝；改成自己：拒绝
+    expect(code(await put(a, { parentKey: b }))).toBe('PARENT_CYCLE');
+    expect(code(await put(a, { parentKey: a }))).toBe('PARENT_CYCLE');
+    // 岗位体系的部门同样：总经办不能挂到前厅部下面（前厅部在总经办下）
+    expect(code(await put('gmo', { parentKey: 'front' }))).toBe('PARENT_CYCLE');
+    // 岗位体系的部门照旧要有上级；新建的可以改成顶级
+    expect(code(await put('front', { parentKey: null }))).toBe('PARENT_INVALID');
+    expect((await put(b, { parentKey: null })).status).toBe(200);
+    expect((await put(b, { parentKey: a })).status).toBe(200);
+    // 不带 name 的老调用照旧（只改上级与主管）
+    const d = await dept('male');
+    const r = await api(ctx.app, ctx.owner, 'PUT', '/api/oa/org/departments/male', { parentKey: 'gmo', headStaffId: null, version: d.version });
+    expect(r.status).toBe(200);
+    expect((await dept('male')).name).toBe(d.name);
+  });
+
+  it('删除（Q1）：有子部门、有在职员工、岗位体系的部门都拒绝并写明原因；空的新部门能删', async () => {
+    const hasKids = await del(a);
+    expect(code(hasKids)).toBe('DEPT_HAS_CHILDREN');
+    expect((hasKids.body as { error: { message: string } }).error.message).toContain('短视频组');
+    expect(code(await del('kitchen'))).toBe('DEPT_HAS_MEMBERS');
+    expect(code(await del('vip'))).toBe('DEPT_HAS_POSITIONS');
+    expect((await del(b)).status).toBe(200);
+    expect((await del(a)).status).toBe(200);
+    expect((await org()).departments.some((d) => d.key === a || d.key === b)).toBe(false);
+    expect(code(await api(ctx.app, ctx.owner, 'POST', `/api/oa/org/departments/${a}/delete`, { version: 1 }))).toBe('NOT_FOUND');
+  });
+
+  it('选主管：全公司按姓名、工号、账号模糊搜，带工号与部门；离职的不出；保存后部门详情的主管写姓名 + 工号', async () => {
+    const zs = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'wcp_zs'`)[0]!.id);
+    const p = await api(ctx.app, ctx.owner, 'PUT', `/api/oa/employees/${zs}/profile`, { empNo: 'QT0901', phone: null, hireDate: null, version: 0 });
+    expect(p.status, JSON.stringify(p.body)).toBe(200);
+    type Hit = { staffId: number; name: string; empNo: string | null; departmentName: string | null };
+    const search = async (q: string) => (await api(ctx.app, ctx.owner, 'GET', `/api/oa/org/staff-search?q=${encodeURIComponent(q)}`)).body as Hit[];
+    expect((await search('张三')).map((h) => h.staffId)).toEqual([zs]);
+    expect(await search('0901')).toEqual([expect.objectContaining({ staffId: zs, name: '张三丰', empNo: 'QT0901', departmentName: '前厅部' })]);
+    expect((await search('wcp_zx')).map((h) => h.name)).toEqual(['张小明']);
+    // 跨部门：给厨房部指定前厅部的人
+    expect((await put('kitchen', { headStaffId: zs })).status).toBe(200);
+    expect((await dept('kitchen')).head).toEqual({ id: zs, name: '张三丰', empNo: 'QT0901', designated: true });
+    // 离职的不出现在候选里
+    const ls = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'wcp_ls'`)[0]!.id);
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/oa/employees/${ls}/leave`, { leaveDate: '2026-11-29', version: 0 })).status).toBe(200);
+    expect(await search('李四')).toEqual([]);
+  });
+
+  it('没有组织架构管理权限的：新建、删除、搜主管都 403', async () => {
+    const clerk = await hire('wcp_noorg', 'front.staff');
+    expect((await api(ctx.app, clerk.cookie, 'POST', '/api/oa/org/departments', { name: '偷建' })).status).toBe(403);
+    expect((await api(ctx.app, clerk.cookie, 'POST', '/api/oa/org/departments/front/delete', { version: 1 })).status).toBe(403);
+    expect((await api(ctx.app, clerk.cookie, 'GET', '/api/oa/org/staff-search?q=张')).status).toBe(403);
+  });
+});
