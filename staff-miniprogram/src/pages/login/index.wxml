@@ -24,7 +24,7 @@
 
     <view class="field">
       <view class="field-label">账号</view>
-      <input class="input" type="text" value="{{username}}" placeholder="柚子的用户名" placeholder-class="input-placeholder" maxlength="32" confirm-type="next" bindinput="onUsername" aria-label="账号" />
+      <input class="input" type="text" value="{{username}}" placeholder="WCP 账号，或柚子饭堂的手机号、用户名" placeholder-class="input-placeholder" maxlength="32" confirm-type="next" bindinput="onUsername" aria-label="账号" />
       <view wx:if="{{usernameError}}" class="field-error">{{usernameError}}</view>
     </view>
     <view class="field">

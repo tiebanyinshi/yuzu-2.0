@@ -12,6 +12,7 @@ import { call, isApiError } from '../../utils/api';
 import { canteenStatus, isMealCode, loadMealKey, loadMenus, patrolCodeOf, patrolDay, refreshMealKey } from '../../utils/canteen';
 import { dayLabel, greeting, initialOf, shortTime, storeClock } from '../../utils/format';
 import { requireMe, toLogin } from '../../utils/guard';
+import { canteenOnlyNote, isCanteenOnly } from '../../utils/canteen-only';
 import { loadPending } from '../../utils/pending';
 import { hasPatrolLink, patrolView, savePatrolLink } from '../../utils/patrol';
 import { openPage } from '../../utils/nav';
@@ -91,6 +92,10 @@ Page({
     unread: 0,
     card: null as TodayCard | null,
     hasMeal: false,
+    hasPunch: true,
+    /** 用柚子饭堂账号登录的饭堂身份（只能用吃饭和巡场）与要写的那句提示 */
+    canteenOnly: false,
+    canteenNote: '',
     todos: [] as TodoRow[],
     shift: '',
     menuLine: '',
@@ -154,6 +159,10 @@ Page({
       sub: `${m.store.name} · ${dayLabel(storeClock().date)}`,
       initial: initialOf(m.staff.displayName),
       hasMeal: m.entries.indexOf('canteen') >= 0,
+      hasPunch: m.entries.indexOf('punch') >= 0,
+      // 用柚子饭堂账号登录的饭堂身份：只有吃饭和巡场，没有打卡、通知（docs/ACCOUNT_UNIFY.md 第 4 节）
+      canteenOnly: isCanteenOnly(m),
+      canteenNote: canteenOnlyNote(m),
     });
   },
 
@@ -189,7 +198,7 @@ Page({
     const [punch, summary, unread, payslips, notices, patrol, menus, key, status, rejectedPage, academyHome] = await Promise.all([
       settle(has('punch') ? call<PunchToday>('GET', '/oa/attendance/today') : skip),
       settle(has('approvals') ? call<ApprovalSummary>('GET', '/oa/approvals/summary') : skip),
-      settle(call<{ unread: number }>('GET', '/oa/notifications/unread-count')),
+      settle(m.canteenOnly ? skip : call<{ unread: number }>('GET', '/oa/notifications/unread-count')),
       settle(has('payslips') ? call<MyPayslipItem[]>('GET', '/oa/my/payslips') : skip),
       settle(has('announcements') ? call<OaAnnouncementList>('GET', '/oa/announcements') : skip),
       settle(has('patrol') ? patrolDay() : skip),
@@ -202,7 +211,7 @@ Page({
     ]);
     if (mine !== seq || !me || me.staff.id !== m.staff.id) return;
     // 登录过期（静默重新登录也不行）：去登录页
-    const expired = [punch, summary, unread].some((r) => !r.ok && isApiError(r.e) && r.e.status === 401);
+    const expired = [punch, summary, unread, status].some((r) => !r.ok && isApiError(r.e) && r.e.status === 401);
     if (expired) return toLogin();
     // 上一份只在是这个人的时候拿来补取不到的块
     const prev = snap && snap.staffId === m.staff.id ? snap : null;
@@ -214,7 +223,7 @@ Page({
     const parts: [boolean, { ok: boolean }][] = [
       [has('punch'), punch],
       [has('approvals'), summary],
-      [true, unread],
+      [!m.canteenOnly, unread],
       [has('payslips'), payslips],
       [has('announcements'), notices],
       [has('patrol'), patrol],

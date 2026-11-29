@@ -30,6 +30,7 @@
 
 - [`ACADEMY.md`](ACADEMY.md)：汤崎学堂 · 员工培训体系（店主 2026-11-27）
 - [`ACADEMY_PACKS.md`](ACADEMY_PACKS.md)：汤崎学堂 · 内置课件清单与核对单
+- [`ACCOUNT_UNIFY.md`](ACCOUNT_UNIFY.md)：柚子饭堂搬进 WCP：唯一账号、过渡期登录与原账号删除（方案）
 - [`AI_V8022.md`](AI_V8022.md)：8.0.22 设计 · AI 辅助（MD-D）
 - [`APPROVALS.md`](APPROVALS.md)：审批中心（v0.7.30）
 - [`APPROVAL_V4.md`](APPROVAL_V4.md)：业财法审批流（V4.0，P01–P07）
@@ -146,6 +147,7 @@
 - [`V8230_CASHIER.md`](V8230_CASHIER.md)：8.2.30 收银合并：港元现金、收银申请、交班盲点、餐饮补全
 - [`V8232_PROCUREMENT.md`](V8232_PROCUREMENT.md)：8.2.32 · 采购链路：到货补发闭环、拒收后处理、采购单数量拆解与表单提示
 - [`V8232_WCP.md`](V8232_WCP.md)：8.2.32 · WCP：冲正二次确认、分摊表冻格、员工账号筛选、组织架构管理、打卡围栏、移动端排版
+- [`V8233_DESK_LAYOUT.md`](V8233_DESK_LAYOUT.md)：8.2.33 发卡台 / 收银台布局主次、收银台补单台与项目操作
 - [`WAREHOUSES.md`](WAREHOUSES.md)：两级库存：总仓 + 部门小仓（v0.7.11，RQ-002 第一步）
 - [`WEBSITE.md`](WEBSITE.md)：柚子官网（店主 2026-11-24）
 - [`WORKBENCH_V811.md`](WORKBENCH_V811.md)：UI 工作台（8.1.1–8.1.2）：设计师在系统里直接改版面

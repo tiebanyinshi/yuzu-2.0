@@ -245,6 +245,7 @@ export const AREAS = [
     e2e: [
       'e2e/frontdesk*.spec.ts',
       'e2e/cashier.spec.ts',
+      'e2e/desk-layout-v8233.spec.ts',
       'e2e/r1-funds.spec.ts',
       'e2e/backfill.spec.ts',
       'e2e/line-move.spec.ts',
@@ -257,7 +258,7 @@ export const AREAS = [
     name: '发卡台与收银台',
     paths: ['src/client/features/frontdesk/desks*', 'src/shared/frontdesk-risk.ts'],
     tests: ['tests/desks*.test.ts', 'tests/frontdesk-risk.test.ts'],
-    e2e: ['e2e/desks.spec.ts', 'e2e/frontdesk-risk.spec.ts', 'e2e/cashier.spec.ts', 'e2e/admin-ia.spec.ts'],
+    e2e: ['e2e/desks.spec.ts', 'e2e/frontdesk-risk.spec.ts', 'e2e/cashier.spec.ts', 'e2e/admin-ia.spec.ts', 'e2e/desk-layout-v8233.spec.ts'],
   },
   {
     name: '餐饮与桌台',

@@ -343,12 +343,3 @@ function CardMoney({ cents }: { cents: number }) {
     </span>
   );
 }
-
-export function Stat({ label, children, tone }: { label: string; children: ReactNode; tone?: 'pine' | 'yuzu' }) {
-  return (
-    <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
-      <span className="text-[12px] text-ink-3">{label}</span>
-      <span className={cn('num text-[14px] font-bold', tone === 'pine' ? 'text-pine' : tone === 'yuzu' ? 'text-yuzu-deep' : 'text-ink')}>{children}</span>
-    </span>
-  );
-}

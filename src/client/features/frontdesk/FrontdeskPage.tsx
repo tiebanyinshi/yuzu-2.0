@@ -3,7 +3,7 @@
 // 8.1.44（docs/V8144_CASHIER.md）：「加项目」「作废」迁到收银台，发卡台与接待发牌都不加项目、不作废。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { FilePenLine, Hash, Keyboard, Lock, Search, ShieldAlert, ShieldCheck, TriangleAlert, UserPlus, X } from 'lucide-react';
+import { ClipboardList, FilePenLine, Hash, Keyboard, Lock, Search, ShieldAlert, ShieldCheck, TriangleAlert, UserPlus, X } from 'lucide-react';
 import {
   matchTags,
   normalizeTagCode,
@@ -21,6 +21,7 @@ import {
 } from '@shared/frontdesk';
 import { useCan, useSession } from '../../lib/session';
 import { DeskOverview } from './DeskOverview';
+import { DeskTool, DeskToolbar, ToolDivider } from './DeskTools';
 import { cn, isTypingTarget } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
@@ -33,7 +34,7 @@ import { BillPanel, type PanelAction } from './BillPanel';
 import { CheckinDialog, type CheckinPrefill } from './CheckinDialog';
 import { IncidentDialog, IncidentTodoDialog } from './IncidentDialogs';
 import { MemberEntitlements } from './desk';
-import { groupTags, Stat, StatusChip, TagCard, TagChip, VipChip, ZoneChip } from './parts';
+import { groupTags, TagCard, TagChip, VipChip, ZoneChip } from './parts';
 import { stayMinutes, useBoard, useFrontdeskChecks, useGuestRules, useRefreshFrontdesk, useServerNow, useVisit } from './queries';
 import { RiskAlertsDialog } from './guest';
 import { highRiskOf } from '@shared/frontdesk-v8223';
@@ -253,22 +254,30 @@ export function FrontdeskPage() {
 
   return (
     <>
+      {/* 8.2.33（docs/V8233_DESK_LAYOUT.md）：页头一行——标题旁一行小字统计，工具收成右上角一排图标（停上去显示全名、计数挂角标） */}
       <PageHeader
-        title="发卡台 · 在店手牌"
+        dense
+        title="发卡台"
         subtitle={
           stats ? (
-            <span className="flex flex-wrap gap-x-4">
-              <Stat label="在店" tone="pine">
-                {stats.inStore}
-              </Stat>
-              <span className="text-ink-3">
-                男 {stats.inStoreByZone.male} · 女 {stats.inStoreByZone.female}
-                {stats.inStoreByZone.child > 0 && ` · 童（旧）${stats.inStoreByZone.child}`}
-              </span>
-              <Stat label="空闲">{stats.free}</Stat>
-              {stats.locked > 0 && <Stat label="锁定">{stats.locked}</Stat>}
-              {stats.outOfService > 0 && <Stat label="暂停 / 维修">{stats.outOfService}</Stat>}
-              <Stat label="同行">{stats.groups} 组</Stat>
+            <span
+              className="whitespace-nowrap"
+              data-testid="desk-stats"
+              title={`在店 男 ${stats.inStoreByZone.male} · 女 ${stats.inStoreByZone.female}${stats.inStoreByZone.child > 0 ? ` · 童（旧）${stats.inStoreByZone.child}` : ''}`}
+            >
+              在店 <b className="num font-bold text-pine">{stats.inStore}</b>
+              {' · '}空闲 <b className="num font-semibold text-ink-2">{stats.free}</b>
+              {stats.locked > 0 && (
+                <>
+                  {' · '}锁定 <b className="num font-semibold text-ink-2">{stats.locked}</b>
+                </>
+              )}
+              {stats.outOfService > 0 && (
+                <>
+                  {' · '}暂停 / 维修 <b className="num font-semibold text-ink-2">{stats.outOfService}</b>
+                </>
+              )}
+              {' · '}同行 <b className="num font-semibold text-ink-2">{stats.groups}</b> 组
             </span>
           ) : (
             session.storeName
@@ -276,67 +285,51 @@ export function FrontdeskPage() {
         }
         actions={
           can('frontdesk.read') ? (
-            <>
-              {/* 异常待办（8.1.15）：有没处理完的写出几条 */}
-              <Button size="sm" variant="ghost" icon={<TriangleAlert className="size-4" />} onClick={() => setTodosOpen(true)} data-testid="open-incident-todos">
-                异常待办
-                {board.data && board.data.risk.openTodos > 0 && (
-                  <StatusChip tone="clay" className="ml-0.5" testId="incident-todo-count">
-                    {board.data.risk.openTodos} 条
-                  </StatusChip>
-                )}
-              </Button>
+            <DeskToolbar>
+              {/* 异常待办（8.1.15）：没处理完的条数挂红角标 */}
+              <DeskTool
+                label="异常待办"
+                icon={<ClipboardList />}
+                count={board.data?.risk.openTodos}
+                countTone="urgent"
+                countTestId="incident-todo-count"
+                onClick={() => setTodosOpen(true)}
+                data-testid="open-incident-todos"
+              />
               {/* 高风险提醒（8.2.3）：阈值与推给谁在后台「手牌与前台 → 客人与提醒」 */}
-              <Button size="sm" variant="ghost" icon={<ShieldAlert className="size-4" />} onClick={() => setRisksOpen(true)} data-testid="open-risk-alerts">
-                高风险
-                {riskCount > 0 && (
-                  <StatusChip tone="clay" className="ml-0.5" testId="risk-alert-count">
-                    {riskCount} 位
-                  </StatusChip>
-                )}
-              </Button>
-              <Button size="sm" variant="ghost" icon={<Search className="size-4" />} onClick={() => setTool({ kind: 'find' })} data-testid="open-find-guest">
-                找客人
-              </Button>
-              <Button size="sm" variant="ghost" icon={<TriangleAlert className="size-4" />} onClick={() => setTool({ kind: 'exceptions' })} data-testid="open-tag-exceptions">
-                异常手牌
-                {lockedCount > 0 && (
-                  <StatusChip tone="clay" className="ml-0.5" testId="tag-exceptions-count">
-                    {lockedCount}
-                  </StatusChip>
-                )}
-              </Button>
-              {can('frontdesk.tags') && (
-                <Button size="sm" variant="ghost" icon={<Lock className="size-4" />} onClick={() => setTool({ kind: 'lock' })} data-testid="open-tag-lock">
-                  锁牌 / 解锁
-                </Button>
-              )}
+              <DeskTool label="高风险" icon={<ShieldAlert />} count={riskCount} countTone="urgent" countTestId="risk-alert-count" onClick={() => setRisksOpen(true)} data-testid="open-risk-alerts" />
+              <DeskTool
+                label="异常手牌"
+                icon={<TriangleAlert />}
+                count={lockedCount}
+                countTestId="tag-exceptions-count"
+                onClick={() => setTool({ kind: 'exceptions' })}
+                data-testid="open-tag-exceptions"
+              />
+              <ToolDivider />
+              <DeskTool label="找客人" icon={<Search />} onClick={() => setTool({ kind: 'find' })} data-testid="open-find-guest" />
+              {can('frontdesk.tags') && <DeskTool label="锁牌 / 解锁" icon={<Lock />} onClick={() => setTool({ kind: 'lock' })} data-testid="open-tag-lock" />}
               {can('frontdesk.backfill') && (
-                <Button
-                  size="sm"
-                  variant={backfill.state.active ? 'accent' : 'ghost'}
-                  icon={<FilePenLine className="size-4" />}
+                <DeskTool
+                  label="补录纸质单"
+                  icon={<FilePenLine />}
+                  active={backfill.state.active}
                   aria-pressed={backfill.state.active}
                   onClick={() => backfill.setState({ active: !backfill.state.active, slipNo: '', at: '' })}
                   data-testid="backfill-toggle"
-                >
-                  补录纸质单
-                </Button>
+                />
               )}
-              <Button size="sm" variant="ghost" icon={<ShieldCheck className="size-4" />} onClick={() => setChecksOpen(true)}>
-                自检
-              </Button>
-              <Button size="sm" variant="ghost" icon={<Keyboard className="size-4" />} onClick={hotkeys.openHelp} kbd="?" data-testid="open-hotkeys">
-                快捷键
-              </Button>
-            </>
+              <ToolDivider />
+              <DeskTool label="自检" icon={<ShieldCheck />} onClick={() => setChecksOpen(true)} data-testid="open-checks" />
+              <DeskTool label="快捷键" kbd="?" icon={<Keyboard />} onClick={hotkeys.openHelp} data-testid="open-hotkeys" />
+            </DeskToolbar>
           ) : null
         }
       />
       <div className={cn('grid min-h-0 flex-1', wide ? 'grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_420px]' : 'grid-cols-1')}>
         <div className="flex min-h-0 flex-col">
           {/* 牌号快检 */}
-          <div className="shrink-0 space-y-3 border-b border-line px-5 pt-4 pb-3 md:px-6">
+          <div className="shrink-0 space-y-2.5 border-b border-line px-5 pt-3 pb-2.5 md:px-6">
             <div className="flex flex-wrap items-stretch gap-3">
               <div className="relative min-w-[240px] flex-1">
                 <Hash className="pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2 text-ink-3" />
@@ -375,7 +368,7 @@ export function FrontdeskPage() {
                   aria-label="牌号快检"
                   data-testid="tag-search"
                   autoComplete="off"
-                  className="num h-[52px] w-full rounded-[14px] border border-line-strong bg-card pr-10 pl-11 text-[22px] font-bold tracking-wide outline-none placeholder:text-[15px] placeholder:font-medium placeholder:tracking-normal focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
+                  className="num h-12 w-full rounded-[14px] border border-line-strong bg-card pr-10 pl-11 text-[22px] font-bold tracking-wide outline-none placeholder:text-[15px] placeholder:font-medium placeholder:tracking-normal focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
                 />
                 {q && (
                   <button type="button" aria-label="清空" onClick={() => setQ('')} className="absolute top-1/2 right-3 -translate-y-1/2 rounded-md p-1 text-ink-3 hover:text-ink">
@@ -387,7 +380,7 @@ export function FrontdeskPage() {
                 <Button
                   variant="primary"
                   size="lg"
-                  className="h-[52px] rounded-[14px] px-6"
+                  className="h-12 rounded-[14px] px-6"
                   icon={<UserPlus className="size-5" />}
                   kbd="F2"
                   onClick={() => setDialog({ kind: 'checkin', prefill: {} })}

@@ -339,7 +339,7 @@ test.describe('S5 餐饮', () => {
       const banner = page.getByTestId('frontdesk-pending-banner');
       await expect(banner).toContainText(tag);
       await banner.getByRole('button', { name: '去处理' }).click();
-      const dialog = page.getByRole('dialog').filter({ hasText: '加项目' });
+      const dialog = page.getByTestId('supplement-desk');
       await expect(dialog.getByTestId('pending-op')).toContainText(HOT.name);
       await dialog.getByTestId('pending-retry').click();
       await expect(page.getByText(`已挂到 ${tag}`)).toBeVisible();

@@ -161,6 +161,8 @@ test.describe('旧账对照（8–10 月）', () => {
     const [, tm, td] = me.today.split('-');
     await page.goto('/crm/cashier');
     await expect(page.getByTestId('shift-cross-day')).toContainText(`这个班次从 ${Number(tm)} 月 ${Number(td)} 日开到现在，请先交班`);
+    // 8.2.33：收银台上是一行提示条，点开才是详情
+    await page.getByTestId('shift-cross-day-toggle').click();
     await expect(page.getByTestId('shift-cross-day')).toContainText(`今天是 ${tomorrow}`);
     await page.unroute('**/api/shifts/current');
   });

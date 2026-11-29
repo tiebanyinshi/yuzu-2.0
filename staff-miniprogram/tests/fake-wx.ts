@@ -1,4 +1,4 @@
-// 单元测试里假的 wx：本机存储、请求（按顺序回事先排好的回复）、登录、版本信息。
+// 单元测试里假的 wx：本机存储、请求（按顺序回事先排好的回复）、登录、版本信息、跑在哪里（默认微信开发者工具）。
 
 export interface FakeReply {
   status: number;
@@ -15,7 +15,20 @@ export interface Sent {
   header: Record<string, string>;
 }
 
-export function installFakeWx(opts: { envVersion?: 'develop' | 'trial' | 'release' } = {}) {
+export interface FakeWxOptions {
+  envVersion?: 'develop' | 'trial' | 'release';
+  /** wx.getDeviceInfo().platform：默认 devtools（开发者工具）；null＝读不到（抛错） */
+  platform?: string | null;
+  /** 老的基础库：没有 getDeviceInfo，只有 getSystemInfoSync */
+  oldBaseLib?: boolean;
+}
+
+export function installFakeWx(opts: FakeWxOptions = {}) {
+  const platform = opts.platform === undefined ? 'devtools' : opts.platform;
+  const deviceInfo = () => {
+    if (platform === null) throw new Error('getDeviceInfo:fail');
+    return { platform, brand: 'devtools', model: 'fake', system: 'fake' };
+  };
   const storage = new Map<string, unknown>();
   const replies: FakeReply[] = [];
   const sent: Sent[] = [];
@@ -26,6 +39,7 @@ export function installFakeWx(opts: { envVersion?: 'develop' | 'trial' | 'releas
     removeStorageSync: (k: string) => void storage.delete(k),
     getStorageInfoSync: () => ({ keys: [...storage.keys()], currentSize: 0, limitSize: 10240 }),
     getAccountInfoSync: () => ({ miniProgram: { envVersion: opts.envVersion ?? 'develop', version: '' } }),
+    ...(opts.oldBaseLib ? { getSystemInfoSync: () => ({ ...deviceInfo(), fontSizeSetting: 16 }) } : { getDeviceInfo: deviceInfo }),
     login: (o: { success: (r: { code: string }) => void }) => o.success({ code: loginCode }),
     request: (o: { url: string; method: string; data: unknown; header: Record<string, string>; success: (r: unknown) => void; fail: () => void }) => {
       sent.push({ url: o.url, method: o.method, data: o.data, header: o.header });

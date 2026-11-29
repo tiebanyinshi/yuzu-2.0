@@ -23,6 +23,7 @@ export function LineDiscountDialog({
   visit,
   line,
   rules,
+  start = 'rate',
   onClose,
   onDone,
 }: {
@@ -32,9 +33,11 @@ export function LineDiscountDialog({
   rules: FrontdeskBoardRules | undefined;
   onClose: () => void;
   onDone: (v: VisitDetail, message: string) => void;
+  /** 8.2.33 收银台的「项目操作」：改价打开时是填折后价，赠送打开时已填好 0 折（免单），打折照旧按几折 */
+  start?: Mode | 'free';
 }) {
   const session = useSession();
-  const [mode, setMode] = useState<Mode>('rate');
+  const [mode, setMode] = useState<Mode>(start === 'price' ? 'price' : 'rate');
   const [rateText, setRateText] = useState('');
   const [priceText, setPriceText] = useState('');
   const [reason, setReason] = useState('');
@@ -42,8 +45,8 @@ export function LineDiscountDialog({
   const [authOpen, setAuthOpen] = useState(false);
   const op = useFrontdeskOp<VisitDetail>({ type: 'line_discount', visitId: visit.id, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   useResetOnOpen(open, () => {
-    setMode('rate');
-    setRateText('');
+    setMode(start === 'price' ? 'price' : 'rate');
+    setRateText(start === 'free' ? '0' : '');
     setPriceText(line.discount ? centsToInput(line.discount.finalAmount) : '');
     setReason('');
     setGrant(null);
@@ -103,7 +106,7 @@ export function LineDiscountDialog({
       onClose={op.busy ? () => {} : onClose}
       title={
         <span className="flex items-center gap-2">
-          <BadgePercent className="size-5 text-ember" /> 单项打折 · {line.name}
+          <BadgePercent className="size-5 text-ember" /> {start === 'price' ? '改价' : start === 'free' ? '赠送（免单）' : '单项打折'} · {line.name}
         </span>
       }
       description={`你是${LINE_DISCOUNT_TIER_LABELS[tier]}，${floorLabel(floor)}；超过的请岗位够的人当场授权。打过折的这一行不再用券、次卡、会员折扣。`}
