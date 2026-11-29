@@ -18,7 +18,8 @@
 
   <view wx:else class="gutter form">
     <block wx:if="{{wechat && boundName}}">
-      <button class="btn primary block" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" open-type="agreePrivacyAuthorization" bindagreeprivacyauthorization="onWechat">微信一键登录（{{boundName}}）</button>
+      <button wx:if="{{privacyAgreed}}" class="btn primary block" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" open-type="agreePrivacyAuthorization" bindagreeprivacyauthorization="onWechat">微信一键登录（{{boundName}}）</button>
+      <button wx:else class="btn primary block" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onNeedPrivacy">微信一键登录（{{boundName}}）</button>
       <view class="divider t-caption">不是{{boundName}}？用自己的账号登录</view>
     </block>
 
@@ -44,10 +45,15 @@
       </view>
     </view>
 
+    <view class="check privacy" hover-class="row-pressed" hover-stay-time="120" bindtap="onTogglePrivacy" aria-role="checkbox" aria-checked="{{privacyAgreed}}" aria-label="我已阅读并同意《用户隐私保护指引》">
+      <view class="box {{privacyAgreed ? 'on' : ''}}">{{privacyAgreed ? '✓' : ''}}</view>
+      <view class="check-text">我已阅读并同意<text class="link-inline" catchtap="onPrivacy">《用户隐私保护指引》</text></view>
+    </view>
+
     <view wx:if="{{error}}" class="notice error error-box">{{error}}</view>
 
-    <button class="btn {{wechat && boundName ? 'secondary' : 'primary'}} block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" open-type="agreePrivacyAuthorization" bindagreeprivacyauthorization="onLogin">同意并登录</button>
-    <view class="t-caption legal">登录即同意<text class="link-inline" bindtap="onPrivacy">《隐私保护指引》</text></view>
+    <button wx:if="{{privacyAgreed}}" class="btn {{wechat && boundName ? 'secondary' : 'primary'}} block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" open-type="agreePrivacyAuthorization" bindagreeprivacyauthorization="onLogin">登录</button>
+    <button wx:else class="btn {{wechat && boundName ? 'secondary' : 'primary'}} block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onNeedPrivacy">登录</button>
   </view>
 
   <view class="foot gutter t-caption">
