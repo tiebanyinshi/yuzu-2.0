@@ -530,6 +530,17 @@ export interface MyScheduleItem {
 export const MY_DAY_STATUSES = ['work', 'rest', 'leave', 'absent'] as const;
 export type MyDayStatus = (typeof MY_DAY_STATUSES)[number];
 export const MY_DAY_STATUS_LABELS: Record<MyDayStatus, string> = { work: '上班', rest: '休息', leave: '请假', absent: '缺勤' };
+/** 「我的排班」页的「班次信息」（WCP RD-06）：这家门店现在启用的全部班次，只读，取自后台「考勤设置 → 班次」 */
+export interface MyShiftInfo {
+  id: number;
+  name: string;
+  /** 当天第几分钟；下班不晚于上班 = 跨天班 */
+  startMinute: number;
+  endMinute: number;
+  restStartMinute: number | null;
+  restEndMinute: number | null;
+}
+
 export interface MySchedule {
   month: string;
   today: string;

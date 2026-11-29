@@ -5,14 +5,15 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarCog, ChevronLeft, ChevronRight, FilePenLine, Fingerprint } from 'lucide-react';
+import { CalendarCog, ChevronDown, ChevronLeft, ChevronRight, Clock3, FilePenLine, Fingerprint } from 'lucide-react';
 import { describeDate, shiftDate } from '@shared/labels';
-import { dateOfEpochMinute, MY_DAY_STATUS_LABELS, nextPunchHint, type MySchedule, type OaAnnouncementList, type PunchToday, type ScheduleAccessSummary } from '@shared/oa';
+import { dateOfEpochMinute, MY_DAY_STATUS_LABELS, nextPunchHint, type MySchedule, type MyShiftInfo, type OaAnnouncementList, type PunchToday, type ScheduleAccessSummary } from '@shared/oa';
 import type { ApprovalSummary } from '@shared/oa-approval';
 import { can } from '@shared/permissions';
 import { clockText } from '@shared/technician-admin';
 import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
+import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -316,10 +317,66 @@ function MySchedulePage() {
                 })}
               </Card>
             )}
+            <ShiftInfoCard />
           </>
         )}
       </div>
     </>
+  );
+}
+
+/**
+ * 「班次信息」（WCP RD-06）：排班详情下面一块，可以展开收起（默认收起），列出这家门店启用的全部班次——名称、上班、下班，
+ * 跨天的标「跨天」、有休息段的写休息时间。只读，取自后台「考勤设置 → 班次」，改了这里跟着变
+ */
+function ShiftInfoCard() {
+  const [open, setOpen] = useState(false);
+  const q = useQuery({ queryKey: ['oa', 'my-shifts'], queryFn: () => api.get<MyShiftInfo[]>('/api/oa/me/shifts'), enabled: open });
+  return (
+    <Card className="p-1" data-testid="my-schedule-shifts">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        data-testid="my-schedule-shifts-toggle"
+        className="tap relative flex h-12 w-full items-center gap-2 rounded-md px-3 text-left text-[15px] font-bold text-ink hover:bg-paper-2"
+      >
+        <Clock3 className="size-5 text-pine" />
+        <span className="mr-auto">班次信息</span>
+        <span className="text-[13px] font-semibold text-ink-3">{open ? '收起' : '展开'}</span>
+        <ChevronDown className={cn('size-4 text-ink-3 transition-transform', open && 'rotate-180')} />
+      </button>
+      {open && (
+        <div className="px-3 pb-3" data-testid="my-schedule-shifts-list">
+          {q.isPending ? (
+            <Skeleton className="h-20" />
+          ) : q.isError && !q.data ? (
+            <LoadFailed title="班次没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />
+          ) : q.data!.length === 0 ? (
+            <p className="text-[13px] text-ink-3">这家门店还没有设班次。</p>
+          ) : (
+            <ul className="divide-y divide-line/70">
+              {q.data!.map((s) => (
+                <li key={s.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-2 text-[13px]" data-testid={`my-shift-${s.id}`}>
+                  <span className="min-w-16 font-bold text-ink">{s.name}</span>
+                  <span className="num text-ink-2">上班 {clockText(s.startMinute)}</span>
+                  <span className="num text-ink-2">
+                    下班 {s.endMinute <= s.startMinute ? '次日 ' : ''}
+                    {clockText(s.endMinute)}
+                  </span>
+                  {s.endMinute <= s.startMinute && <Badge tone="ember">跨天</Badge>}
+                  {s.restStartMinute !== null && s.restEndMinute !== null && (
+                    <span className="num w-full text-[12.5px] text-ink-3">
+                      休息 {clockText(s.restStartMinute)}–{clockText(s.restEndMinute)}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }
 

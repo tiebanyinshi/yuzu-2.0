@@ -318,3 +318,123 @@ test.describe('RD-05 打卡围栏', () => {
     await json(page, 'put', `/api/oa/attendance/locations/${loc.id}`, { name: `围栏${stamp}`, lat: HERE.latitude, lng: HERE.longitude, radiusM: 200, active: false, version: loc.version });
   });
 });
+
+test.describe('RD-06 手机排版（375 宽）', () => {
+  test('顶部无常驻搜索框（工作台改成图标）；日历只写班次名或「休」；排班详情有「班次信息」；不横向滚动；深浅色都看得清', async ({ page, browser }) => {
+    await login(page, 'linlan');
+    const stamp = Date.now().toString(36).slice(-5);
+    const me = await json<{ store: { id: number } }>(page, 'get', '/api/auth/me');
+    const make = (path: string, data: object) =>
+      json<{ shifts: { id: number; name: string }[]; groups: { id: number; name: string; version: number }[] }>(page, 'post', `/api/oa/attendance/${path}`, {
+        clientKey: randomUUID(),
+        storeId: me.store.id,
+        ...data,
+      });
+    const username = `ly${stamp}`;
+    const emp = await json<{ id: number }>(page, 'post', '/api/staff', { username, displayName: `排版员${stamp}`, position: 'front.staff', password: PASSWORD });
+    const shiftName = `晚${stamp}`;
+    const shift = (await make('shifts', { name: shiftName, startMinute: 1020, endMinute: 120, restStartMinute: 1200, restEndMinute: 1230 })).shifts.find((s) => s.name === shiftName)!;
+    const group = (await make('groups', { name: `排版${stamp}`, gpsRequired: false, memberIds: [emp.id] })).groups.find((g) => g.name === `排版${stamp}`)!;
+    const today = (await json<{ calendarToday: string }>(page, 'get', '/api/auth/me')).calendarToday;
+    await json(page, 'post', '/api/oa/attendance/schedule', {
+      clientKey: randomUUID(),
+      storeId: me.store.id,
+      groupId: group.id,
+      cells: [{ staffId: emp.id, date: today, shiftIds: [shift.id], consecutive: false, expected: { shiftIds: [], consecutive: false } }],
+    });
+    await json(page, 'post', '/api/oa/attendance/schedule/publish', { clientKey: randomUUID(), storeId: me.store.id, groupId: group.id, from: today, to: today });
+
+    const ctx = await browser.newContext({ baseURL: test.info().project.use.baseURL, viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
+    const m = await ctx.newPage();
+    expect((await m.request.post('/api/auth/login', { data: { username, password: PASSWORD } })).status()).toBe(200);
+    const newPassword = `Layout-${stamp}-2026`;
+    expect((await m.request.post('/api/auth/change-password', { data: { currentPassword: PASSWORD, newPassword } })).status()).toBe(200);
+    const noHScroll = () => m.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth && document.body.scrollWidth <= window.innerWidth);
+
+    // 工作台：顶部只有标题栏，搜索是图标，点开才出框、能用
+    await m.goto('/oa');
+    await expect(m.getByTestId('wcp-mobile-title')).toHaveText('工作台');
+    await expect(m.getByTestId('wcp-mobile-instance')).toContainText('v');
+    await expect(m.getByTestId('wcp-mobile-search')).toHaveCount(0);
+    await m.getByTestId('wcp-mobile-search-toggle').click();
+    await m.getByTestId('wcp-mobile-search').fill('打卡');
+    await expect(m.getByTestId('oa-tile-punch')).toBeVisible();
+    await expect(m.getByTestId('oa-tile-payslips')).toHaveCount(0);
+    await m.getByTestId('wcp-mobile-search-toggle').click();
+    await expect(m.getByTestId('wcp-mobile-search')).toHaveCount(0);
+    await expect(m.getByTestId('oa-tile-payslips')).toBeVisible();
+    expect(await noHScroll()).toBe(true);
+    // 消息、打卡、我的：没有搜索框也没有搜索图标
+    for (const [path, title] of [
+      ['/oa/im', '消息'],
+      ['/oa/punch', '打卡'],
+      ['/oa/me', '我的'],
+    ] as const) {
+      await m.goto(path);
+      await expect(m.getByTestId('wcp-mobile-title')).toHaveText(title);
+      await expect(m.getByTestId('wcp-mobile-search')).toHaveCount(0);
+      await expect(m.getByTestId('wcp-mobile-search-toggle')).toHaveCount(0);
+      expect(await noHScroll(), `${path} 不横向滚动`).toBe(true);
+    }
+
+    // 我的 → 日历：今天只写班次名，不写时间；休息日写「休」
+    const cell = m.getByTestId(`my-day-${today}`);
+    await expect(cell).toContainText(shiftName);
+    expect(await cell.innerText()).not.toMatch(/\d{1,2}:\d{2}/);
+    const rest = m.locator('[data-status="rest"]').first();
+    await expect(rest.getByTestId('my-day-rest')).toHaveText('休');
+    // 名字整个看得见（不被截断）
+    const shiftLabel = cell.getByTestId('my-day-shift');
+    expect(await shiftLabel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    // 深浅色：「休」与班次名的字和格子底色对比度够
+    const contrast = (testId: string, sel: string) =>
+      m.evaluate(
+        ([t, s]) => {
+          const el = document.querySelector(s!)!.querySelector(`[data-testid="${t}"]`) as HTMLElement;
+          const parse = (c: string) => (c.match(/[\d.]+/g) ?? []).map(Number);
+          const lum = (c: number[]) => {
+            const [r, g, b] = c.slice(0, 3).map((v) => {
+              const x = v / 255;
+              return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+          };
+          let bgEl: HTMLElement | null = el;
+          let bg = parse(getComputedStyle(bgEl).backgroundColor);
+          while (bgEl && (bg.length < 3 || bg[3] === 0)) {
+            bgEl = bgEl.parentElement;
+            bg = bgEl ? parse(getComputedStyle(bgEl).backgroundColor) : [255, 255, 255];
+          }
+          const a = lum(parse(getComputedStyle(el).color));
+          const b = lum(bg);
+          return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        },
+        [testId, sel],
+      );
+    for (const theme of ['light', 'dark']) {
+      await m.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
+      // 格子的底色有颜色过渡，等它走完再量
+      await m.waitForTimeout(600);
+      expect(await contrast('my-day-shift', `[data-testid="my-day-${today}"]`), `${theme} 班次名`).toBeGreaterThan(3);
+      expect(await contrast('my-day-rest', '[data-status="rest"]'), `${theme} 休`).toBeGreaterThan(3);
+    }
+    await m.evaluate(() => (document.documentElement.dataset.theme = 'light'));
+
+    // 排班详情：「班次信息」展开后列出后台配置的班次（名称、上下班、跨天、休息段）
+    await m.getByTestId('oa-me-schedule-more').click();
+    await expect(m).toHaveURL(/\/oa\/schedule$/);
+    await expect(m.getByTestId('my-schedule-shifts-list')).toHaveCount(0);
+    await m.getByTestId('my-schedule-shifts-toggle').click();
+    const row = m.getByTestId(`my-shift-${shift.id}`);
+    await expect(row).toContainText(shiftName);
+    await expect(row).toContainText('上班 17:00');
+    await expect(row).toContainText('下班 次日 02:00');
+    await expect(row).toContainText('跨天');
+    await expect(row).toContainText('休息 20:00–20:30');
+    expect(await noHScroll()).toBe(true);
+    await ctx.close();
+
+    // 收尾：停用考勤组
+    await json(page, 'put', `/api/oa/attendance/groups/${group.id}`, { name: `排版${stamp}`, gpsRequired: false, active: false, version: group.version });
+  });
+});

@@ -21,6 +21,7 @@ import {
   SCHEDULE_SAVE_MAX_CELLS,
   type MyDayStatus,
   type MySchedule,
+  type MyShiftInfo,
   type OaShift,
   type ScheduleBatchResult,
   type ScheduleCell,
@@ -727,6 +728,14 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
       const publish = await loadPublishRecord(tx, pubId);
       return { publish, staffCount, cellCount, replayed: false, saved: { id: pubId } };
     });
+  });
+
+  // 「我的排班」页的「班次信息」（WCP RD-06）：这家门店启用的全部班次（名称、上下班、休息段），只读；登录就能看，后台改了班次这里跟着变
+  app.get('/api/oa/me/shifts', { preHandler: guard() }, async (): Promise<MyShiftInfo[]> => {
+    const rows = await sql<MyShiftInfo[]>`
+      SELECT id, name, start_minute, end_minute, rest_start_minute, rest_end_minute
+      FROM oa_shifts WHERE store_id = ${currentStoreId()} AND active ORDER BY start_minute, id`;
+    return rows.map((r) => ({ ...r, id: Number(r.id) }));
   });
 
   // 员工「我的排班」：本人一个月已发布的排班（各门店的都算）；登录就能看

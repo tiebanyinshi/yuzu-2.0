@@ -243,3 +243,38 @@ describe('RD-04 组织架构：新建 / 改名 / 换上级（防成环、不重�
     expect((await api(ctx.app, clerk.cookie, 'GET', '/api/oa/org/staff-search?q=张')).status).toBe(403);
   });
 });
+
+describe('RD-06 我的排班「班次信息」：门店启用的全部班次，只读、与后台配置一致', () => {
+  it('列出启用的班次（名称、上下班、休息段、跨天）；停用的不列；后台改了跟着变；登录的员工都能看', async () => {
+    const emp = await hire('wcp_shiftview', 'front.staff');
+    let s = await create('shifts', { name: '早班W', startMinute: 480, endMinute: 960, restStartMinute: 720, restEndMinute: 780 });
+    const early = s.shifts.find((x) => x.name === '早班W')!;
+    s = await create('shifts', { name: '夜班W', startMinute: 1320, endMinute: 360 });
+    const night = s.shifts.find((x) => x.name === '夜班W')!;
+    s = await create('shifts', { name: '停用W', startMinute: 600, endMinute: 1080 });
+    const off = s.shifts.find((x) => x.name === '停用W')!;
+    const offRes = await api(ctx.app, ctx.owner, 'PUT', `/api/oa/attendance/shifts/${off.id}`, { ...off, active: false });
+    expect(offRes.status, JSON.stringify(offRes.body)).toBe(200);
+    type Info = { id: number; name: string; startMinute: number; endMinute: number; restStartMinute: number | null; restEndMinute: number | null };
+    const list = async () => (await api(ctx.app, emp.cookie, 'GET', '/api/oa/me/shifts')).body as Info[];
+    let rows = await list();
+    expect(rows.find((r) => r.id === early.id)).toEqual({ id: early.id, name: '早班W', startMinute: 480, endMinute: 960, restStartMinute: 720, restEndMinute: 780 });
+    expect(rows.find((r) => r.id === night.id)).toMatchObject({ startMinute: 1320, endMinute: 360, restStartMinute: null });
+    expect(rows.some((r) => r.id === off.id)).toBe(false);
+    // 与后台的班次清单（启用的）一致
+    const setupShifts = ((await api(ctx.app, ctx.owner, 'GET', '/api/oa/attendance/setup')).body as { shifts: { id: number; active: boolean }[] }).shifts;
+    expect(rows.map((r) => r.id).sort()).toEqual(
+      setupShifts
+        .filter((x) => x.active)
+        .map((x) => Number(x.id))
+        .sort(),
+    );
+    // 后台改名、改时间：这里跟着变
+    const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/oa/attendance/setup')).body as { shifts: (Info & { version: number })[] };
+    const e = cur.shifts.find((x) => Number(x.id) === early.id)!;
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/oa/attendance/shifts/${early.id}`, { ...e, name: '早班W2', startMinute: 450 })).status).toBe(200);
+    rows = await list();
+    expect(rows.find((r) => r.id === early.id)).toMatchObject({ name: '早班W2', startMinute: 450 });
+    expect((await api(ctx.app, '', 'GET', '/api/oa/me/shifts')).status).toBe(401);
+  });
+});

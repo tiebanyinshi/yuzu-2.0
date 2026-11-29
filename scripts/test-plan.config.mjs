@@ -394,9 +394,11 @@ export const AREAS = [
       'src/client/features/oa/wcpNav.ts',
       'src/client/features/oa/MePage.tsx',
       'src/client/features/oa/MyScheduleCalendar.tsx',
+      'src/client/features/oa/OfficePages.tsx',
+      'src/server/modules/oa/schedules.ts',
     ],
     tests: ['tests/wcp-rd-*.test.ts', 'tests/govflow-p07.test.ts', 'tests/oa-punch*.test.ts', 'tests/oa-org*.test.ts'],
-    e2e: ['e2e/wcp-rd-*.spec.ts', 'e2e/oa-punch.spec.ts', 'e2e/oa-org.spec.ts', 'e2e/oa-mobile.spec.ts'],
+    e2e: ['e2e/wcp-rd-*.spec.ts', 'e2e/oa-punch.spec.ts', 'e2e/oa-org.spec.ts', 'e2e/oa-mobile.spec.ts', 'e2e/oa-schedule.spec.ts'],
   },
   {
     name: '文档与治理检查脚本',
