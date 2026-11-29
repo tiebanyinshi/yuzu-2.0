@@ -1,10 +1,12 @@
 // 我的排班（docs/STAFF_MP.md 第 2.4 节）：按月看每一天上什么班（今天标出来），上下月切换；请假、缺勤、休息照门店系统给的状态写。
-// 接口：GET /api/oa/me/schedule?month=YYYY-MM（WCP 网页同一个）。
+// WCP RD-06（与网页一致，1.2.2）：每一天只写班次名或「休」，点开这一天看时间；第二天 00:00 上班的标「今晚」；
+// 下面一块「班次信息」默认收起，点开列出这家门店启用的全部班次（名称、上下班、跨天写「次日」、休息段）。
+// 接口：GET /api/oa/me/schedule?month=YYYY-MM、GET /api/oa/me/shifts（WCP 网页同一套）。
 
-import type { MySchedule } from '../../../../src/shared/oa';
+import type { MySchedule, MyShiftInfo } from '../../../../src/shared/oa';
 import { call, isApiError, isOffline, messageOf } from '../../utils/api';
-import type { DayRow } from '../../utils/attendance';
-import { dayRows } from '../../utils/attendance';
+import type { DayRow, ShiftInfoRow } from '../../utils/attendance';
+import { dayRows, shiftInfoRows } from '../../utils/attendance';
 import { requireMe, toLogin } from '../../utils/guard';
 import { monthLabel, shiftMonth } from '../../utils/month';
 import { largeTextOn } from '../../utils/prefs';
@@ -18,6 +20,13 @@ Page({
     error: '',
     rows: [] as DayRow[],
     workDays: 0,
+    /** 点开看时间的那一天 */
+    selected: '',
+    /** 「班次信息」：默认收起，第一次点开才去取 */
+    shiftsOpen: false,
+    shiftState: 'idle',
+    shiftError: '',
+    shiftRows: [] as ShiftInfoRow[],
   },
 
   async onShow() {
@@ -56,6 +65,29 @@ Page({
   onRetry() {
     this.setData({ state: 'loading' });
     this.load();
+  },
+
+  /** 点一天：在这一行下面看时间，再点收起 */
+  onDay(e: WechatMiniprogram.TouchEvent) {
+    const date = String(e.currentTarget.dataset.date || '');
+    this.setData({ selected: this.data.selected === date ? '' : date });
+  },
+
+  onToggleShifts() {
+    const open = !this.data.shiftsOpen;
+    this.setData({ shiftsOpen: open });
+    if (open && this.data.shiftState !== 'ready') this.loadShifts();
+  },
+
+  async loadShifts() {
+    this.setData({ shiftState: 'loading', shiftError: '' });
+    try {
+      const rows = shiftInfoRows(await call<MyShiftInfo[]>('GET', '/oa/me/shifts'));
+      this.setData({ shiftRows: rows, shiftState: rows.length ? 'ready' : 'empty' });
+    } catch (e) {
+      if (isApiError(e) && e.status === 401) return toLogin();
+      this.setData({ shiftState: isOffline(e) ? 'offline' : 'error', shiftError: messageOf(e) });
+    }
   },
 
   async onPullDownRefresh() {

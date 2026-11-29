@@ -1,6 +1,7 @@
 // 排班、考勤记录、假期余额的显示（纯函数，单元测试核对）。规则都在门店系统里，这里只把它回的东西写成一行一行。
 
-import type { AttendanceDailyRow, LeaveBalance, LeaveEntry, MyAttendance, MySchedule } from '../../../src/shared/oa';
+import type { AttendanceDailyRow, LeaveBalance, LeaveEntry, MyAttendance, MySchedule, MyShiftInfo } from '../../../src/shared/oa';
+import { hhmm } from './format';
 import { dayOfMonthLabel, shiftRange } from './month';
 
 const DAY_STATUS: Record<string, string> = { work: '上班', rest: '休息', leave: '请假', absent: '缺勤' };
@@ -10,22 +11,61 @@ export interface DayRow {
   day: string;
   status: string;
   statusText: string;
+  /**
+   * 这一行的大字（WCP RD-06，与网页的排班日历一致）：上班写班次名（几个班用「、」隔开），休息写「休」，请假、缺勤写状态。
+   * 时间不写在这里，点开这一天在下面看（shifts）
+   */
+  title: string;
+  /** 点开以后看的时间：「早班 09:00–18:00；…」；没排班为空 */
   shifts: string;
+  /** 第二天 00:00 上班的：这一天角上标「今晚」 */
+  tonight: boolean;
   isToday: boolean;
   past: boolean;
 }
 
 /** 我的排班：一天一行 */
 export function dayRows(s: MySchedule): DayRow[] {
-  return s.days.map((d) => ({
-    date: d.date,
-    day: dayOfMonthLabel(d.date),
-    status: d.status,
-    statusText: d.status === 'leave' && d.leavePart && d.leavePart !== 'full' ? `请假（${d.leavePart === 'am' ? '上午' : '下午'}）` : (DAY_STATUS[d.status] ?? d.status),
-    shifts: d.items.map((i) => `${i.name} ${shiftRange(i.startMinute, i.endMinute)}`).join('；'),
-    isToday: d.date === s.today,
-    past: d.date < s.today,
-  }));
+  return s.days.map((d, i) => {
+    const statusText = d.status === 'leave' && d.leavePart && d.leavePart !== 'full' ? `请假（${d.leavePart === 'am' ? '上午' : '下午'}）` : (DAY_STATUS[d.status] ?? d.status);
+    const next = i + 1 < s.days.length ? s.days[i + 1]! : s.following;
+    return {
+      date: d.date,
+      day: dayOfMonthLabel(d.date),
+      status: d.status,
+      statusText,
+      title: d.status === 'leave' || d.status === 'absent' ? statusText : d.items.length ? d.items.map((x) => x.name).join('、') : '休',
+      shifts: d.items.map((x) => `${x.name} ${shiftRange(x.startMinute, x.endMinute)}`).join('；'),
+      tonight: next.items.some((x) => x.startMinute === 0),
+      isToday: d.date === s.today,
+      past: d.date < s.today,
+    };
+  });
+}
+
+export interface ShiftInfoRow {
+  id: number;
+  name: string;
+  /** 「上班 09:00 · 下班 18:00」；跨天的下班写「次日」 */
+  times: string;
+  /** 下班不晚于上班：跨天班 */
+  overnight: boolean;
+  /** 「休息 12:00–13:00」；没有为空 */
+  rest: string;
+}
+
+/** 「班次信息」（WCP RD-06）：这家门店启用的全部班次，名称、上下班（跨天写「次日」）、休息段 */
+export function shiftInfoRows(list: MyShiftInfo[]): ShiftInfoRow[] {
+  return list.map((s) => {
+    const overnight = s.endMinute <= s.startMinute;
+    return {
+      id: s.id,
+      name: s.name,
+      times: `上班 ${hhmm(s.startMinute)} · 下班 ${overnight ? '次日 ' : ''}${hhmm(s.endMinute)}`,
+      overnight,
+      rest: s.restStartMinute !== null && s.restEndMinute !== null ? `休息 ${hhmm(s.restStartMinute)}–${s.restEndMinute <= s.restStartMinute ? '次日 ' : ''}${hhmm(s.restEndMinute)}` : '',
+    };
+  });
 }
 
 /** 补卡最多补几天以前的（与门店系统同一口径：MAKEUP_BACK_DAYS） */

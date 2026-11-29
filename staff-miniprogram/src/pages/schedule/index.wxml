@@ -9,15 +9,39 @@
   <view wx:else class="gutter">
     <view class="t-caption summary">这个月排了 {{workDays}} 天班</view>
     <view class="card list">
-      <view wx:for="{{rows}}" wx:key="date" class="row {{item.isToday ? 'today' : ''}} {{item.past ? 'past' : ''}}">
+      <view wx:for="{{rows}}" wx:key="date" class="row {{item.isToday ? 'today' : ''}} {{item.past ? 'past' : ''}} {{item.title === '休' ? 'rest' : ''}}" hover-class="row-pressed" hover-stay-time="120" data-date="{{item.date}}" bindtap="onDay" aria-role="button">
         <view class="day num">{{item.day}}</view>
         <view class="row-main">
-          <view class="row-title">{{item.shifts || item.statusText}}</view>
-          <view wx:if="{{item.shifts}}" class="row-sub">{{item.statusText}}</view>
+          <view class="row-title">{{item.title}}</view>
+          <view wx:if="{{selected === item.date}}" class="row-sub num">{{item.shifts || (item.title === '休' ? '这一天没有排班' : item.statusText)}}</view>
         </view>
+        <view wx:if="{{item.tonight}}" class="tag late">今晚</view>
         <view wx:if="{{item.isToday}}" class="tag new">今天</view>
-        <view wx:elif="{{item.status === 'leave' || item.status === 'absent'}}" class="tag neutral">{{item.statusText}}</view>
       </view>
+    </view>
+  </view>
+
+  <view class="gutter section">
+    <view class="card list">
+      <view class="row shifts-head" hover-class="row-pressed" hover-stay-time="120" bindtap="onToggleShifts" aria-role="button" aria-expanded="{{shiftsOpen}}">
+        <view class="row-main"><view class="row-title">班次信息</view></view>
+        <view class="t-caption">{{shiftsOpen ? '收起' : '展开'}}</view>
+      </view>
+      <block wx:if="{{shiftsOpen}}">
+        <view wx:if="{{shiftState === 'loading'}}" class="row"><view class="t-body muted">正在取…</view></view>
+        <view wx:elif="{{shiftState === 'empty'}}" class="row"><view class="t-body muted">门店还没设班次</view></view>
+        <view wx:elif="{{shiftState === 'error' || shiftState === 'offline'}}" class="row" bindtap="loadShifts" aria-role="button">
+          <view class="t-body muted">{{shiftState === 'offline' ? '现在连不上门店系统' : shiftError}}，点这里再试</view>
+        </view>
+        <view wx:else wx:for="{{shiftRows}}" wx:key="id" class="row">
+          <view class="row-main">
+            <view class="row-title">{{item.name}}</view>
+            <view class="row-sub num">{{item.times}}</view>
+            <view wx:if="{{item.rest}}" class="row-sub num">{{item.rest}}</view>
+          </view>
+          <view wx:if="{{item.overnight}}" class="tag neutral">跨天</view>
+        </view>
+      </block>
     </view>
   </view>
 </view>

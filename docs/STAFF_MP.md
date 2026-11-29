@@ -249,7 +249,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 - **PR 标题与标签**：【员工小程序线】开头、「员工小程序线」标签；报告第一行 `【员工小程序线·测试】→ 员工小程序线 · PR #<号> · <完整 SHA>`；按文件归线时这些目录里的问题归员工小程序线。
 - **线范围检查**：CI 的「线范围」检查（`scripts/check-line-scope.mjs`）加上员工小程序线：标题、标签是员工小程序线的 PR 只能改上面的目录与登记处。这一次是立项，要动到 CI 与检查脚本本身，按主线的高风险改动走 Codex 审查。
 - **合并**：子 PR 合进集成分支由员工小程序线自己在 CI 与审查都没有问题后合并；集成 PR 合进 `main` 照主线的规矩（CI 与 Codex 审查都没有问题后合并，店主另有安排的照店主的，SP02）。
-- **版本号**：员工小程序自己的版本在 `staff-miniprogram/package.json`（从 `1.0.0` 起，上传体验版、正式版用它；第二版 1.1.0；第一次提审被驳回以后修连接地址的是 1.1.1；过渡期柚子饭堂账号也能登录的是 1.2.0；登录页隐私同意改成自己勾选的是 1.2.1）；服务端的改动随 yuzu 的版本号发。**员工小程序线不改 yuzu 的版本号与 `CHANGELOG.md`**：线范围检查（`scripts/check-line-scope.mjs`）不让员工小程序线的 PR 改，与顾客小程序线一样，代码随主线的下一个版本标签一起发。第一版的 8.2.26 是这条检查进 main 以前（集成 PR 自己带进去的）合的。
+- **版本号**：员工小程序自己的版本在 `staff-miniprogram/package.json`（从 `1.0.0` 起，上传体验版、正式版用它；第二版 1.1.0；第一次提审被驳回以后修连接地址的是 1.1.1；过渡期柚子饭堂账号也能登录的是 1.2.0；登录页隐私同意改成自己勾选的是 1.2.1；打卡围栏与排班排版（WCP RD-05、RD-06）的是 1.2.2）；服务端的改动随 yuzu 的版本号发。**员工小程序线不改 yuzu 的版本号与 `CHANGELOG.md`**：线范围检查（`scripts/check-line-scope.mjs`）不让员工小程序线的 PR 改，与顾客小程序线一样，代码随主线的下一个版本标签一起发。第一版的 8.2.26 是这条检查进 main 以前（集成 PR 自己带进去的）合的。
 
 ## 8. 接口与数据
 
@@ -277,7 +277,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 
 ### 8.2 白名单里的接口（第一版）
 
-打卡与考勤：`GET oa/attendance/today`、`POST oa/attendance/punch`、`GET oa/me/schedule`、`GET oa/me/attendance`、`GET oa/me/leave`、`POST oa/attachments`（外勤照片）、`GET oa/attachments/:id`、`GET oa/attachments/:id/thumb`。审批：`GET oa/approval/templates`、`POST oa/approvals`（发起申请：照模板画表单、带操作编号提交，工作台那一批加）、`GET oa/approvals`、`GET oa/approvals/summary`、`GET oa/approvals/:id`、`POST oa/approvals/:id/act`、`POST oa/approvals/:id/read`。通知与公告：`GET oa/notifications`、`GET oa/notifications/unread-count`、`POST oa/notifications/read`、`GET oa/announcements`、`GET oa/announcements/:id`、`POST oa/announcements/:id/read`。人事：`GET oa/my/payslips`、`GET oa/my/payslips/:id`、`POST oa/my/payslips/:id/sign`、`GET oa/directory`。员工培训：`GET training/folders`、`GET training/search`、`GET training/folders/:id/files`、`GET training/files/:id/content`、`POST training/files/:id/viewed`。账号：`GET auth/position-options`、`POST auth/position`（外面是 `account/…`）。都在前缀 `/api/staffmp/` 下；以 `allowlist.ts` 为准。
+打卡与考勤：`GET oa/attendance/today`、`POST oa/attendance/punch`、`GET oa/me/schedule`、`GET oa/me/shifts`（「我的排班」下的「班次信息」，只读，WCP RD-06，1.2.2）、`GET oa/me/attendance`、`GET oa/me/leave`、`POST oa/attachments`（外勤照片）、`GET oa/attachments/:id`、`GET oa/attachments/:id/thumb`。审批：`GET oa/approval/templates`、`POST oa/approvals`（发起申请：照模板画表单、带操作编号提交，工作台那一批加）、`GET oa/approvals`、`GET oa/approvals/summary`、`GET oa/approvals/:id`、`POST oa/approvals/:id/act`、`POST oa/approvals/:id/read`。通知与公告：`GET oa/notifications`、`GET oa/notifications/unread-count`、`POST oa/notifications/read`、`GET oa/announcements`、`GET oa/announcements/:id`、`POST oa/announcements/:id/read`。人事：`GET oa/my/payslips`、`GET oa/my/payslips/:id`、`POST oa/my/payslips/:id/sign`、`GET oa/directory`。员工培训：`GET training/folders`、`GET training/search`、`GET training/folders/:id/files`、`GET training/files/:id/content`、`POST training/files/:id/viewed`。账号：`GET auth/position-options`、`POST auth/position`（外面是 `account/…`）。都在前缀 `/api/staffmp/` 下；以 `allowlist.ts` 为准。
 
 汤崎学堂（F 批）：`GET academy/home`、`GET academy/courses`、`GET academy/courses/:id`、`GET academy/lessons/:id`（附解析好的块）、`POST academy/lessons/:id/ping`、`POST academy/lessons/:id/complete`、`POST academy/lessons/:id/quiz`（开卷，带操作编号）、`POST academy/attempts/:id/submit`、`GET academy/attempts/:id`、`GET academy/daily`、`POST academy/daily/answer`（带操作编号）、`GET academy/paths/:id`。只放小程序页面用到的：「我的」、地图列表、榜单、课程评分、带教签核、问柚子这一版没有页面，也不挂。
 
@@ -354,6 +354,8 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 | 2    | **首页待办补两样**：「我的申请被驳回」（审批中心已有我的申请与状态）、「必修快到期」（学堂首页的必修带截止日与逾期）                                                                                                           | 交接说明第 5 节；SP18 |
 | 3    | **「我的」里的学分与等级**（学堂首页的 `me`：等级、学分、离下一级还差多少）                                                                                                                                                    | SP18                  |
 | 4    | **学堂剩下的员工端**：证书（学完学习地图发的证书号）、课程评分、榜单；带教签核与问柚子先问店主要不要放进小程序（签核要师傅在场、问柚子要外部模型，网页上都有）                                                                 | SP18                  |
+
+**进度（2026-11-29，1.2.2）**：照 `docs/V8232_WCP.md` 与网页一致——**打卡围栏**（RD-05）：要定位的考勤组进打卡页就取位置、开着每 30 秒再取一次（`wx.getLocation` 正式版 30 秒内只认第一次；没用 `wx.startLocationUpdate`，它要另开接口权限、另写隐私声明），「重新定位」马上取；正在取不可点，取不到、不在范围内打卡按钮置灰，写明离最近的打卡点多远、范围多大，走进范围自动变成可点，考勤组允许外勤的可以改外勤（`src/utils/fence.ts`，距离算法与门店系统逐字一样，`tests/fence.test.ts`）；**排班排版**（RD-06）：「我的排班」每一天只写班次名或「休」，点开看时间，第二天 00:00 上班的标「今晚」；下面一块「班次信息」默认收起，点开列出门店启用的全部班次（名称、上下班、跨天写「次日」、休息段），员工小程序端口转发 `GET /api/oa/me/shifts`。
 
 **进度（2026-11-29）**：第一次提审被驳回（审核的手机上登录页「现在连不上门店系统」：审核机跑开发版，开发版原来一律连 127.0.0.1），第 1 样先修这一处：员工小程序 1.1.1 只有开发者工具里的开发版连本机，手机上的开发版连正式服（第 10 节第 9 条）。
 
