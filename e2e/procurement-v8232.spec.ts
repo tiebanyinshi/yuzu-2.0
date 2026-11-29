@@ -439,4 +439,48 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
     await page.getByTestId('co-acceptor-all').check();
     await expect(select.locator('option')).toHaveCount(everyone.length + 1);
   });
+
+  test('R9 领料换单位：「包」下填 20 切「箱」先问换算为 1，确认后是 1；除不尽的只能清空或不换；生效数量对', async ({ page }) => {
+    await login(page, 'linlan');
+    const c = await prepare(page);
+    const tag = String(Date.now()).slice(-7);
+    const code = `E2E8232U${tag}`;
+    const name = `E2E 换单位${tag}`;
+    const m = await material(page, c, code, name, '包', '箱', 20_000, 40_000);
+    await page.goto('/inventory/new/issue');
+    await page.getByRole('radio', { name: '水吧' }).click();
+    await page.fill('#handler', '水吧小吴');
+    await page.getByLabel('添加物料').fill(code);
+    await page.keyboard.press('Enter');
+    const qty = page.getByLabel('领料数量（包）');
+    await expect(qty).toBeFocused();
+    await page.keyboard.type('20');
+    await page.getByRole('radio', { name: '箱' }).first().click();
+    // 先问，数字和单位都还没动
+    await expect(page.getByTestId('qty-unit-convert-text')).toHaveText('按 1 箱 = 20 包换算为 1 箱？');
+    await expect(qty).toHaveValue('20');
+    await page.getByTestId('qty-unit-convert-ok').click();
+    const packQty = page.getByLabel('领料数量（箱）');
+    await expect(packQty).toHaveValue('1');
+    await expect(page.getByTestId('qty-unit-converted')).toHaveText('已换算：20 包 = 1 箱');
+    // 切回包、选清空：数字清掉，单位换成包
+    await page.getByRole('radio', { name: '包' }).first().click();
+    await expect(page.getByTestId('qty-unit-convert-text')).toHaveText('按 1 箱 = 20 包换算为 20 包？');
+    await page.getByTestId('qty-unit-convert-clear').click();
+    await expect(qty).toHaveValue('');
+    // 换不整的：0.33 箱 = 6.6 包，只能清空或不换单位
+    await page.getByRole('radio', { name: '箱' }).first().click();
+    await packQty.fill('0.33');
+    await page.getByRole('radio', { name: '包' }).first().click();
+    await expect(page.getByTestId('qty-unit-convert-text')).toContainText('不是整包');
+    await expect(page.getByTestId('qty-unit-convert-ok')).toHaveCount(0);
+    await page.getByTestId('qty-unit-convert-cancel').click();
+    await expect(packQty).toHaveValue('0.33');
+    // 按 1 箱领用：生效后总仓少 20 包
+    await packQty.fill('1');
+    await page.getByRole('button', { name: /确认领料/ }).click();
+    await expect(page.getByText('部门领料已生效')).toBeVisible();
+    const after = (await json<{ id: number; stockMilli: number }[]>(page, 'get', '/api/inventory/materials')).find((x) => x.id === m)!;
+    expect(after.stockMilli).toBe(20_000);
+  });
 });

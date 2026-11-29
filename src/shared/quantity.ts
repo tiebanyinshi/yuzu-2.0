@@ -78,3 +78,41 @@ export function priceChangePercent(oldCents: number, newCents: number): number |
 export function conversionText(purchaseUnit: string, factorMilli: Milli, inventoryUnit: string): string {
   return `1 ${purchaseUnit} = ${formatQty(factorMilli)} ${inventoryUnit}`;
 }
+
+/** 切换录入单位时怎么办（8.2.32 R9，docs/V8232_PROCUREMENT.md 第 8.6 节）：base = 库存单位，pack = 采购单位 */
+export type QtyUnitSwitch =
+  /** 没填或填的不是数：直接换单位 */
+  | { kind: 'plain' }
+  /** 能换算：问「按 1 箱 = 20 包换算为 1 箱？」，确认后填 text，done 是换算后留在框下的那句 */
+  | { kind: 'convert'; text: string; prompt: string; done: string }
+  /** 换算除不尽（或换算后不是整的库存单位）：只能清空，或不换单位 */
+  | { kind: 'inexact'; prompt: string };
+
+/**
+ * 原来切换单位只换单位、数字不动（「20」包切成「20」箱），容易错发数量（店主 2026-11-29 文档 R9）。
+ * 现在有数字时先算好换算后的数，页面问一句再换；换算全用 milli 整数。
+ */
+export function planQtyUnitSwitch(
+  text: string,
+  from: 'base' | 'pack',
+  to: 'base' | 'pack',
+  m: { inventoryUnit: string; purchaseUnit: string; purchaseFactorMilli: Milli; decimals: number },
+): QtyUnitSwitch {
+  if (from === to) return { kind: 'plain' };
+  const rule = conversionText(m.purchaseUnit, m.purchaseFactorMilli, m.inventoryUnit);
+  const [fromUnit, toUnit] = from === 'pack' ? [m.purchaseUnit, m.inventoryUnit] : [m.inventoryUnit, m.purchaseUnit];
+  const entered = parseQty(text, from === 'pack' ? 3 : m.decimals);
+  if (entered === null) return { kind: 'plain' };
+  const converted = from === 'pack' ? toBaseQty(entered, m.purchaseFactorMilli) : toPurchaseQty(entered, m.purchaseFactorMilli);
+  if (converted === null || (from === 'pack' && !fitsDecimals(converted, m.decimals))) {
+    const why = from === 'pack' ? `不是整${toUnit}` : '除不尽';
+    return { kind: 'inexact', prompt: `${formatQty(entered)} ${fromUnit}换算成${toUnit}${why}（${rule}），清空重填还是不换单位？` };
+  }
+  const out = formatQty(converted).replace(/,/g, '');
+  return {
+    kind: 'convert',
+    text: out,
+    prompt: `按 ${rule}换算为 ${formatQty(converted)} ${toUnit}？`,
+    done: `已换算：${formatQty(entered)} ${fromUnit} = ${formatQty(converted)} ${toUnit}`,
+  };
+}
