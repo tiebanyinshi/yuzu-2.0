@@ -10,7 +10,7 @@ import { ZONE_LABELS, VISIT_STATUS_LABELS, type VisitDetail } from '@shared/fron
 import { MAX_PREF_VALUE, RISK_REASON_LABELS, type GuestNotes, type RiskAlertRow } from '@shared/frontdesk-v8223';
 import { api, errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
-import { cn, formatDateTime } from '../../lib/utils';
+import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -176,7 +176,20 @@ export function GuestNoteStrip({ visitId, className }: { visitId: number | null 
  * 客人卡上的同行手牌（8.2.3 第 8 条）：点牌号打开那位；在店的同行小标签上有「移出」，确认一下就把那张牌移出同行组
  * （不用先打开那张牌）。移出的是同行关系，不动账单
  */
-export function GroupMates({ visit, onSelectVisit, onChanged }: { visit: VisitDetail; onSelectVisit: (id: number) => void; onChanged: (v: VisitDetail) => void }) {
+/** table（8.2.33 收银台）：同组客人排成一张小表——手牌、分区、客人、已挂（入场与在店时长在悬停提示里），点一行切到那位客人 */
+export function GroupMates({
+  visit,
+  onSelectVisit,
+  onChanged,
+  table,
+  now,
+}: {
+  visit: VisitDetail;
+  onSelectVisit: (id: number) => void;
+  onChanged: (v: VisitDetail) => void;
+  table?: boolean;
+  now?: number;
+}) {
   const can = useCan();
   const toast = useToast();
   const [leaving, setLeaving] = useState<{ visitId: number; tagCode: string } | null>(null);
@@ -198,43 +211,94 @@ export function GroupMates({ visit, onSelectVisit, onChanged }: { visit: VisitDe
       setBusy(false);
     }
   };
+  const leaveButton = (m: { visitId: number; tagCode: string; status: string }, iconOnly = false) =>
+    canLeave &&
+    m.status === 'open' && (
+      <button
+        type="button"
+        onClick={() => setLeaving({ visitId: m.visitId, tagCode: m.tagCode })}
+        className="tap relative flex h-6 items-center gap-0.5 rounded-full px-1.5 text-[12px] font-semibold text-ink-3 hover:bg-clay-soft hover:text-clay"
+        aria-label={`把 ${m.tagCode} 移出同行组`}
+        data-testid={`mate-leave-${m.tagCode}`}
+      >
+        <UserMinus className="size-3.5" />
+        {!iconOnly && ' 移出'}
+      </button>
+    );
   return (
     <>
-      <div className="scroll-thin mt-1.5 flex gap-1.5 overflow-x-auto pb-0.5" data-testid="group-mates">
-        {visit.group.mates.map((m) => (
-          <span
-            key={m.visitId}
-            className={cn(
-              'flex shrink-0 items-center rounded-full border text-[12.5px] font-bold',
-              m.visitId === visit.id ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2',
-              m.status !== 'open' && 'opacity-50',
-            )}
-          >
-            <button
-              type="button"
-              onClick={() => onSelectVisit(m.visitId)}
-              disabled={m.visitId === visit.id}
-              className="flex items-center gap-1.5 py-1 pr-1.5 pl-2.5"
-              title={m.status !== 'open' ? VISIT_STATUS_LABELS[m.status] : undefined}
+      {table ? (
+        <table className="mt-1.5 w-full text-left text-[13px]" data-testid="group-mates">
+          <thead className="text-[12px] text-ink-3">
+            <tr className="border-b border-line">
+              <th className="py-1 pr-2 font-semibold">手牌</th>
+              <th className="py-1 pr-2 font-semibold">客人</th>
+              <th className="py-1 pr-1 text-right font-semibold">已挂</th>
+              <th className="w-8 py-1">
+                <span className="sr-only">操作</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {visit.group.mates.map((m) => {
+              const self = m.visitId === visit.id;
+              return (
+                <tr
+                  key={m.visitId}
+                  className={cn('cursor-pointer border-b border-line/60 last:border-0 hover:bg-paper-2', self && 'bg-pine-tint hover:bg-pine-tint', m.status !== 'open' && 'opacity-55')}
+                  onClick={() => !self && onSelectVisit(m.visitId)}
+                  aria-current={self || undefined}
+                  title={`入场 ${formatTime(m.checkedInAt)}${m.status === 'open' && now !== undefined ? ` · 在店 ${stayText(m.checkedInAt, now)}` : ''}`}
+                  data-testid={`mate-row-${m.tagCode}`}
+                >
+                  <td className="py-1.5 pr-2 whitespace-nowrap">
+                    <button type="button" disabled={self} onClick={() => onSelectVisit(m.visitId)} className="num font-bold text-ink disabled:cursor-default">
+                      {m.tagCode}
+                    </button>
+                    <span className="ml-1 text-[12px] text-ink-3">{ZONE_LABELS[m.zone].short}</span>
+                  </td>
+                  <td className="max-w-[7rem] truncate py-1.5 pr-2 text-ink-2">
+                    {m.memberName ?? m.guestLabel}
+                    {m.status !== 'open' && <span className="ml-1 text-[12px] text-ink-3">{VISIT_STATUS_LABELS[m.status]}</span>}
+                  </td>
+                  <td className="py-1.5 pr-1 text-right whitespace-nowrap">
+                    <Money cents={m.amountCents} className="font-semibold text-ink" />
+                  </td>
+                  <td className="py-1 text-right" onClick={(e) => e.stopPropagation()} title="移出同行组">
+                    {leaveButton(m, true)}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : (
+        <div className="scroll-thin mt-1.5 flex gap-1.5 overflow-x-auto pb-0.5" data-testid="group-mates">
+          {visit.group.mates.map((m) => (
+            <span
+              key={m.visitId}
+              className={cn(
+                'flex shrink-0 items-center rounded-full border text-[12.5px] font-bold',
+                m.visitId === visit.id ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2',
+                m.status !== 'open' && 'opacity-50',
+              )}
             >
-              <span className="num">{m.tagCode}</span>
-              <span className="text-[12px] opacity-70">{ZONE_LABELS[m.zone].short}</span>
-              {m.status === 'open' ? <Money cents={m.amountCents} className="font-semibold text-ink-3" /> : <span className="text-[12px]">{VISIT_STATUS_LABELS[m.status]}</span>}
-            </button>
-            {canLeave && m.status === 'open' && (
               <button
                 type="button"
-                onClick={() => setLeaving({ visitId: m.visitId, tagCode: m.tagCode })}
-                className="tap relative mr-1 flex h-6 items-center gap-0.5 rounded-full px-1.5 text-[12px] font-semibold text-ink-3 hover:bg-clay-soft hover:text-clay"
-                aria-label={`把 ${m.tagCode} 移出同行组`}
-                data-testid={`mate-leave-${m.tagCode}`}
+                onClick={() => onSelectVisit(m.visitId)}
+                disabled={m.visitId === visit.id}
+                className="flex items-center gap-1.5 py-1 pr-1.5 pl-2.5"
+                title={m.status !== 'open' ? VISIT_STATUS_LABELS[m.status] : undefined}
               >
-                <UserMinus className="size-3.5" /> 移出
+                <span className="num">{m.tagCode}</span>
+                <span className="text-[12px] opacity-70">{ZONE_LABELS[m.zone].short}</span>
+                {m.status === 'open' ? <Money cents={m.amountCents} className="font-semibold text-ink-3" /> : <span className="text-[12px]">{VISIT_STATUS_LABELS[m.status]}</span>}
               </button>
-            )}
-          </span>
-        ))}
-      </div>
+              <span className="mr-1">{leaveButton(m)}</span>
+            </span>
+          ))}
+        </div>
+      )}
       <Dialog
         open={!!leaving}
         onClose={busy ? () => {} : () => setLeaving(null)}

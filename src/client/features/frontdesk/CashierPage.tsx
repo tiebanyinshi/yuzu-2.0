@@ -5,7 +5,7 @@
 // 接待发牌、换牌、同行在发卡台（FrontdeskPage）。两个台共用一个「补录纸质单」状态（desk.tsx 的 DeskLayout）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { ArrowDownWideNarrow, Calculator, FilePenLine, Gift, Hash, Keyboard, ReceiptText, Search, ShieldCheck, Store, Ticket, UserRound, X } from 'lucide-react';
+import { ArrowDownWideNarrow, Calculator, FilePenLine, Gift, Hash, Keyboard, ListChecks, ReceiptText, Search, ShieldCheck, Store, Ticket, UserRound, X } from 'lucide-react';
 import { matchTags, normalizeTagCode, uniqueTagMatch, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime, isTypingTarget } from '../../lib/utils';
@@ -15,8 +15,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { Sheet } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Kbd, Segmented, Select, Skeleton } from '../../components/ui';
-import { useMedia } from '../inventory/useMedia';
+import { Button, IconButton, Kbd, Segmented, Select, Skeleton } from '../../components/ui';
 import { UnsettledPayBanner } from '../pay/ScanPay';
 import { UnusedVerificationsBanner } from '../pay/VoucherVerify';
 import { CrossDayShiftNotice } from '../shift/ShiftGate';
@@ -54,7 +53,6 @@ export function CashierPage() {
   const selectedId = Number(params.get('v')) || null;
   const visit = useVisit(selectedId);
   const now = useServerNow(board.data?.serverTime);
-  const wide = useMedia('(min-width: 1024px)');
   const backfill = useBackfill();
 
   const [q, setQ] = useState('');
@@ -66,6 +64,8 @@ export function CashierPage() {
   const [checksOpen, setChecksOpen] = useState(false);
   const [finding, setFinding] = useState(false);
   const [trial, setTrial] = useState(false);
+  /** 在店清单抽屉（8.2.33） */
+  const [queueOpen, setQueueOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const tags = board.data?.tags ?? [];
@@ -157,7 +157,6 @@ export function CashierPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [selectedId, select]);
 
-  const matchedIds = new Set(matches.map((t) => t.id));
   const queue = useMemo(() => {
     const list = inStore.filter((t) => {
       const v = t.visit!;
@@ -171,7 +170,6 @@ export function CashierPage() {
     if (sort === 'stay') return [...list].sort((a, b) => a.visit!.checkedInAt.localeCompare(b.visit!.checkedInAt));
     return list;
   }, [inStore, filter, sort, now]);
-  const shown = q ? queue.filter((t) => matchedIds.has(t.id)) : queue;
 
   const stats = board.data?.stats;
   const open = visit.data?.status === 'open';
@@ -204,7 +202,7 @@ export function CashierPage() {
       error={visit.error}
       rules={board.data?.rules}
       extra={visit.data ? <BillPerks visit={visit.data} preview={perks.data} loading={perks.isPending} /> : undefined}
-      compact={wide}
+      compact
       onAction={(a: PanelAction) => {
         if (a === 'print') {
           if (visit.data) printPrebill(visit.data);
@@ -212,7 +210,7 @@ export function CashierPage() {
       }}
       onSelectVisit={select}
       onChanged={() => refresh(selectedId ? [selectedId] : [])}
-      onClose={wide ? undefined : () => select(null)}
+      onClose={() => select(null)}
     />
   );
 
@@ -258,25 +256,19 @@ export function CashierPage() {
           </DeskToolbar>
         }
       />
-      {/* 8.1.44 第 11 条：打开一位客人后左栏收窄、清单一行一位，账单区放大 */}
-      <div
-        className={cn(
-          'grid min-h-0 flex-1',
-          !wide ? 'grid-cols-1' : selectedId ? 'grid-cols-[320px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)]' : 'grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_460px]',
-        )}
-        data-testid="cashier-layout"
-        data-expanded={wide && !!selectedId}
-      >
-        <div className="flex min-h-0 flex-col">
-          <div className="shrink-0 space-y-2 border-b border-line px-5 pt-3 pb-2.5 md:px-6">
-            {/* 8.2.33：班次提醒降成一行提示条（点开看详情，可关闭） */}
-            <CrossDayShiftNotice slim />
-            {/* 8.0.21 扫码收款：收了钱没入账、还在支付中、原路退款没完成的 */}
-            <UnsettledPayBanner />
-            {/* 8.0.21 平台验券：验过券没结账的 */}
-            <UnusedVerificationsBanner />
-            <div className="relative">
-              <Hash className="pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2 text-ink-3" />
+      {/* 8.2.33（店主 2026-11-29，参照领浴收银台）：左边不再常驻待结账清单——上面只有牌号框，敲出来就整块是这位客人的账单，
+          同组客人排成一张小表在账单抬头；清单收进「在店清单」抽屉（筛选、排序、超时与签赠提醒照旧） */}
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="cashier-layout" data-expanded={!!selectedId}>
+        <div className="shrink-0 space-y-2 border-b border-line px-5 pt-3 pb-2.5 md:px-6">
+          {/* 8.2.33：班次提醒降成一行提示条（点开看详情，可关闭） */}
+          <CrossDayShiftNotice slim />
+          {/* 8.0.21 扫码收款：收了钱没入账、还在支付中、原路退款没完成的 */}
+          <UnsettledPayBanner />
+          {/* 8.0.21 平台验券：验过券没结账的 */}
+          <UnusedVerificationsBanner />
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="relative w-full max-w-[420px] min-w-[240px] flex-1">
+              <Hash className="pointer-events-none absolute top-1/2 left-3.5 size-[18px] -translate-y-1/2 text-ink-3" />
               <input
                 ref={searchRef}
                 value={q}
@@ -292,11 +284,11 @@ export function CashierPage() {
                       openTag(primary);
                       searchRef.current?.blur();
                     }
-                  } else if (e.key === 'ArrowDown') {
+                  } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
                     e.preventDefault();
                     setCursor((c) => (picked ? Math.min(c + 1, Math.max(0, matches.length - 1)) : Math.max(0, matches.indexOf(unique ?? matches[0]!))));
                     setPicked(true);
-                  } else if (e.key === 'ArrowUp') {
+                  } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
                     e.preventDefault();
                     setCursor((c) => (picked ? Math.max(0, c - 1) : Math.max(0, matches.indexOf(unique ?? matches[0]!))));
                     setPicked(true);
@@ -309,7 +301,7 @@ export function CashierPage() {
                 aria-label="牌号快检"
                 data-testid="tag-search"
                 autoComplete="off"
-                className="num h-12 w-full rounded-[14px] border border-line-strong bg-card pr-10 pl-11 text-[22px] font-bold tracking-wide outline-none placeholder:text-[15px] placeholder:font-medium placeholder:tracking-normal focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
+                className="num h-11 w-full rounded-[12px] border border-line-strong bg-card pr-10 pl-10 text-[20px] font-bold tracking-wide outline-none placeholder:text-[14px] placeholder:font-medium placeholder:tracking-normal focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
               />
               {q && (
                 <button type="button" aria-label="清空" onClick={() => setQ('')} className="absolute top-1/2 right-3 -translate-y-1/2 rounded-md p-1 text-ink-3 hover:text-ink">
@@ -317,104 +309,137 @@ export function CashierPage() {
                 </button>
               )}
             </div>
-            <BackfillBar />
-            {q ? (
-              <p className="min-h-8 text-[13px]" aria-live="polite" data-testid="search-hint">
+            <Button variant="secondary" icon={<ListChecks className="size-4" />} onClick={() => setQueueOpen(true)} data-testid="open-queue">
+              在店清单 <span className="num text-pine">{inStore.length}</span>
+            </Button>
+            {q && (
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[13px]" aria-live="polite">
                 {matches.length > 0 ? (
-                  <span className="text-ink-3">
-                    {primary || matches.length === 1 ? `对上 ${matches.length} 张在店的手牌，回车打开` : `对上 ${matches.length} 张，请用方向键选中后回车，或直接点选`}
-                  </span>
+                  <>
+                    <span className="text-ink-3" data-testid="search-hint">
+                      {primary || matches.length === 1 ? `对上 ${matches.length} 张，回车打开：` : `对上 ${matches.length} 张，方向键选中后回车，或直接点：`}
+                    </span>
+                    {matches.slice(0, 8).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => openTag(t)}
+                        className={cn(
+                          'tap relative flex h-8 items-center gap-1.5 rounded-full border px-3 font-bold',
+                          t === primary ? 'border-pine bg-pine text-paper' : 'border-line bg-card text-ink-2 hover:border-line-strong',
+                        )}
+                        data-testid={`match-${t.code}`}
+                      >
+                        <span className="num">{t.code}</span>
+                        <span className="text-[12px] font-semibold opacity-75">{t.visit!.memberName ?? t.visit!.guestLabel}</span>
+                        {t === primary && <Kbd className="ml-0.5 border-white/30 bg-white/15 text-paper">↵</Kbd>}
+                      </button>
+                    ))}
+                  </>
                 ) : idle ? (
-                  <span className="font-semibold text-clay">
+                  <span className="font-semibold text-clay" data-testid="search-hint">
                     手牌 {idle.code} 现在没有在店的客人（{idle.locked ? '锁定' : '空闲'}），没有账单可看
                   </span>
                 ) : (
-                  <span className="font-semibold text-clay">没有匹配「{q}」的在店手牌</span>
+                  <span className="font-semibold text-clay" data-testid="search-hint">
+                    没有匹配「{q}」的在店手牌
+                  </span>
                 )}
-              </p>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2.5">
-                <Segmented
-                  size="sm"
-                  value={filter}
-                  onChange={setFilter}
-                  ariaLabel="筛选"
-                  options={[
-                    { value: 'all', label: `全部 ${inStore.length}` },
-                    { value: 'spent', label: '有消费' },
-                    { value: 'group', label: '同行' },
-                    { value: 'long', label: '超 12 小时' },
-                  ]}
-                />
-                <label className="ml-auto flex items-center gap-1.5 text-[12.5px] text-ink-3">
-                  <ArrowDownWideNarrow className="size-4" />
-                  <Select value={sort} onChange={(e) => setSort(e.target.value as QueueSort)} aria-label="排序" className="h-8 w-auto text-[13px]" data-testid="queue-sort">
-                    {(Object.keys(SORT_LABELS) as QueueSort[]).map((s) => (
-                      <option key={s} value={s}>
-                        {SORT_LABELS[s]}
-                      </option>
-                    ))}
-                  </Select>
-                </label>
               </div>
             )}
           </div>
-
-          {/* 待结账清单 */}
-          <div className="@container scroll-thin min-h-0 flex-1 overflow-y-auto px-5 pt-3 pb-8 md:px-6" data-testid="cashier-queue">
-            {board.isPending ? (
-              <div className="space-y-2">
-                {Array.from({ length: 8 }, (_, i) => (
-                  <Skeleton key={i} className="h-[60px] rounded-[14px]" />
-                ))}
-              </div>
-            ) : board.error ? (
-              <LoadFailed title="待结账清单没取回来" onRetry={() => void board.refetch()} retrying={board.isFetching}>
-                {board.error.message}
-              </LoadFailed>
-            ) : inStore.length === 0 ? (
-              <EmptyState art="calm" title="现在没有在店的客人" description="客人在发卡台发了牌，就会出现在这里；离店时敲牌号回车结账。" />
-            ) : shown.length === 0 ? (
-              <p className="py-10 text-center text-[13.5px] text-ink-3">{q ? '没有对上的在店手牌' : '这个筛选下没有手牌'}</p>
-            ) : (
-              // 清单够宽时排两列（台式收银机的大屏一屏看得到更多手牌），窄了一列
-              <ul className={cn('grid grid-cols-1 @min-[56rem]:grid-cols-2', wide && selectedId ? 'gap-1.5' : 'gap-2')}>
-                {shown.map((t) => (
-                  <QueueRow key={t.id} tag={t} now={now} compact={wide && !!selectedId} selected={t.visit!.id === selectedId} primary={t === primary} onClick={() => openTag(t)} />
-                ))}
-              </ul>
-            )}
-          </div>
+          <BackfillBar />
         </div>
 
-        {/* 右侧只读账单（窄屏改为侧滑） */}
-        {wide ? (
-          <aside className="min-h-0 border-l border-line bg-paper">
-            {selectedId ? (
-              panel
-            ) : (
-              <div className="flex h-full flex-col items-center justify-center px-8 text-center" data-testid="cashier-empty">
-                <EmptyState
-                  art="calm"
-                  className="py-6 [&>p:first-of-type]:text-[14px] [&>p:last-of-type]:text-[12px]"
-                  title="选一张手牌看账单"
-                  description="直接敲牌号（如 23）回车，或点左侧的手牌。加项目、买角、打折、作废、打单、买单、同行、押金都在这里；换牌在发卡台。"
-                />
-                <div className="mt-1 space-y-1 text-[12px] text-ink-3">
-                  <p className="flex flex-wrap items-center justify-center gap-1.5">
-                    <Keyboard className="size-4" /> <Kbd>F9</Kbd> 买单 · <Kbd>F10</Kbd> 打单 · <Kbd>F1</Kbd> 充卡 · <Kbd>F7</Kbd> 同行 · <Kbd>F3</Kbd> 备注 · <Kbd>?</Kbd> 全部
-                  </p>
-                  <p>没打开手牌时按，会先让你选手牌。</p>
-                </div>
+        {/* 账单：主区域整块 */}
+        <div className="min-h-0 flex-1">
+          {selectedId ? (
+            panel
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center px-8 text-center" data-testid="cashier-empty">
+              <EmptyState
+                art="calm"
+                className="py-6"
+                title={board.data && inStore.length === 0 ? '现在没有在店的客人' : '敲牌号看账单'}
+                description="直接敲牌号（如 23）回车，同组的客人一起列出来；加项目、买角、打折、作废、打单、买单、同行、押金都在账单里。要挑人点上面的「在店清单」。"
+              />
+              <div className="mt-1 space-y-1 text-[12.5px] text-ink-3">
+                <p className="flex flex-wrap items-center justify-center gap-1.5">
+                  <Keyboard className="size-4" /> <Kbd>F9</Kbd> 买单 · <Kbd>F10</Kbd> 打单 · <Kbd>F1</Kbd> 充卡 · <Kbd>F7</Kbd> 同行 · <Kbd>F3</Kbd> 备注 · <Kbd>?</Kbd> 全部
+                </p>
+                <p>没打开手牌时按，会先让你选手牌。</p>
               </div>
-            )}
-          </aside>
-        ) : (
-          <Sheet open={!!selectedId} onClose={() => select(null)} label="手牌账单" width="w-[min(460px,100vw)]">
-            {panel}
-          </Sheet>
-        )}
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* 在店清单（8.2.33 收进抽屉）：筛选、排序、点一行打开账单 */}
+      <Sheet open={queueOpen} onClose={() => setQueueOpen(false)} label="在店清单" width="w-[min(520px,100vw)]">
+        <div className="flex shrink-0 items-center gap-2 border-b border-line px-5 py-3">
+          <h2 className="text-[15px] font-bold text-ink">在店清单</h2>
+          <span className="num text-[13px] text-ink-3">{inStore.length} 位</span>
+          <IconButton label="关闭在店清单" onClick={() => setQueueOpen(false)} className="ml-auto">
+            <X className="size-[18px]" />
+          </IconButton>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2.5 px-5 pt-3 pb-2">
+          <Segmented
+            size="sm"
+            value={filter}
+            onChange={setFilter}
+            ariaLabel="筛选"
+            options={[
+              { value: 'all', label: `全部 ${inStore.length}` },
+              { value: 'spent', label: '有消费' },
+              { value: 'group', label: '同行' },
+              { value: 'long', label: '超 12 小时' },
+            ]}
+          />
+          <label className="ml-auto flex items-center gap-1.5 text-[12.5px] text-ink-3">
+            <ArrowDownWideNarrow className="size-4" />
+            <Select value={sort} onChange={(e) => setSort(e.target.value as QueueSort)} aria-label="排序" className="h-8 w-auto text-[13px]" data-testid="queue-sort">
+              {(Object.keys(SORT_LABELS) as QueueSort[]).map((s) => (
+                <option key={s} value={s}>
+                  {SORT_LABELS[s]}
+                </option>
+              ))}
+            </Select>
+          </label>
+        </div>
+        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-8" data-testid="cashier-queue">
+          {board.isPending ? (
+            <div className="space-y-2">
+              {Array.from({ length: 8 }, (_, i) => (
+                <Skeleton key={i} className="h-[60px] rounded-[14px]" />
+              ))}
+            </div>
+          ) : board.error ? (
+            <LoadFailed title="待结账清单没取回来" onRetry={() => void board.refetch()} retrying={board.isFetching}>
+              {board.error.message}
+            </LoadFailed>
+          ) : inStore.length === 0 ? (
+            <EmptyState art="calm" title="现在没有在店的客人" description="客人在发卡台发了牌，就会出现在这里；离店时敲牌号回车结账。" />
+          ) : queue.length === 0 ? (
+            <p className="py-10 text-center text-[13.5px] text-ink-3">这个筛选下没有手牌</p>
+          ) : (
+            <ul className="grid grid-cols-1 gap-2">
+              {queue.map((t) => (
+                <QueueRow
+                  key={t.id}
+                  tag={t}
+                  now={now}
+                  selected={t.visit!.id === selectedId}
+                  onClick={() => {
+                    setQueueOpen(false);
+                    openTag(t);
+                  }}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+      </Sheet>
 
       {visit.data && dialog?.kind === 'preview' && (
         <PreviewDialog open visit={visit.data} tags={tags} onClose={() => setDialog(null)} onCheckout={can('frontdesk.checkout') ? (ids) => setDialog({ kind: 'checkout', ids }) : undefined} />
@@ -459,10 +484,8 @@ export function CashierPage() {
 
 /**
  * 待结账清单的一行：牌号、客人与档阶、同行、手上的券 / 签赠、备注标签（8.1.44）、在店多久、已挂多少。
- * compact（8.1.44 第 11 条，打开了一位客人、左栏收窄时）：一行一位，只留牌号、客人、金额与提醒；选中的那一行另写入场时刻与在店时长
- * （账单抬头不再重复这几样）
  */
-function QueueRow({ tag, now, selected, primary, compact, onClick }: { tag: BoardTag; now: number; selected: boolean; primary: boolean; compact: boolean; onClick: () => void }) {
+function QueueRow({ tag, now, selected, onClick }: { tag: BoardTag; now: number; selected: boolean; onClick: () => void }) {
   const v = tag.visit!;
   return (
     <li>
@@ -474,13 +497,13 @@ function QueueRow({ tag, now, selected, primary, compact, onClick }: { tag: Boar
         aria-label={`手牌 ${tag.code}，${ZONE_LABELS[tag.zone].title}，${v.memberName ? `会员 ${v.memberName}` : '散客'}，已挂 ${(v.amountCents / 100).toFixed(2)} 元`}
         className={cn(
           'flex w-full items-center gap-3 rounded-[14px] border bg-card text-left shadow-card transition-[box-shadow,border-color] hover:border-line-strong hover:shadow-lift',
-          compact ? 'min-h-[44px] px-3 py-1.5' : 'min-h-[60px] px-3.5 py-2',
-          selected ? 'border-pine ring-2 ring-pine ring-offset-2 ring-offset-paper' : primary ? 'border-yuzu ring-2 ring-yuzu' : 'border-line',
+          'min-h-[60px] px-3.5 py-2',
+          selected ? 'border-pine ring-2 ring-pine ring-offset-2 ring-offset-paper' : 'border-line',
         )}
       >
-        <span className={cn('flex shrink-0 flex-col items-start gap-1', compact ? 'w-[56px]' : 'w-[72px]')}>
-          <span className={cn('num leading-none font-bold tracking-tight', compact ? 'text-[17px]' : 'text-[20px]')}>{tag.code}</span>
-          {!compact && (tag.kind === 'vip' ? <VipChip level={tag.vipLevel!} /> : <ZoneChip zone={tag.zone} />)}
+        <span className={'flex w-[72px] shrink-0 flex-col items-start gap-1'}>
+          <span className={'num text-[20px] leading-none font-bold tracking-tight'}>{tag.code}</span>
+          {tag.kind === 'vip' ? <VipChip level={tag.vipLevel!} /> : <ZoneChip zone={tag.zone} />}
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1.5 text-[13.5px]">
@@ -499,12 +522,10 @@ function QueueRow({ tag, now, selected, primary, compact, onClick }: { tag: Boar
             )}
             {v.groupNo && <GroupMark groupNo={v.groupNo} count={v.groupOpenCount} />}
           </span>
-          <span className={cn('mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3', compact && !selected && 'mt-0.5')}>
-            {(!compact || selected) && (
-              <span className="num font-semibold" data-testid={selected ? 'queue-selected-stay' : undefined}>
-                {selected && `入场 ${formatTime(v.checkedInAt)} · `}在店 {stayText(v.checkedInAt, now)}
-              </span>
-            )}
+          <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3">
+            <span className="num font-semibold">
+              入场 {formatTime(v.checkedInAt)} · 在店 {stayText(v.checkedInAt, now)}
+            </span>
             {/* 前台备注的标签（8.1.44）：客诉等，收银别漏看 */}
             {v.remarkTags.map((t) => (
               <span key={t} className="rounded-sm bg-clay-soft px-1 font-bold text-clay" data-testid={`queue-${tag.code}-remark`}>

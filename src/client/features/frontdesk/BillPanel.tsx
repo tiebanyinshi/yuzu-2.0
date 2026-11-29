@@ -157,14 +157,28 @@ export function BillPanel({
     <section aria-label={`手牌 ${visit.tag.code} ${issue ? '客人卡' : '账单'}`} data-testid="bill-panel" data-desk={desk} className="flex h-full min-h-0 flex-col">
       {/* 抬头 */}
       <header className="shrink-0 border-b border-line px-5 pt-4 pb-3.5">
+        {/* 收银台（8.2.33 起左边不再常驻清单）：抬头一行——牌号、分区、入场与在店时长、同行、离店与超时状态 */}
         {compact && (
-          <h2 className="sr-only" data-testid="bill-tag">
-            {visit.tag.code}
-          </h2>
-        )}
-        {/* 收银台宽屏：只留左栏没有的——同行、离店状态、超时与异常待办 */}
-        {compact && (
-          <div className="flex flex-wrap items-center gap-2 empty:hidden" data-testid="bill-compact-head">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1" data-testid="bill-compact-head">
+            <h2 className="num text-[22px] leading-none font-bold tracking-tight" data-testid="bill-tag">
+              {visit.tag.code}
+            </h2>
+            {visit.tag.kind === 'vip' ? (
+              <VipChip level={visit.tag.vipLevel!} />
+            ) : (
+              <span className={cn('rounded-sm px-1.5 text-[12px] font-bold', ZONE_STYLE[visit.zone].chip)}>{ZONE_LABELS[visit.zone].short}</span>
+            )}
+            <span className="num text-[12.5px] text-ink-3">
+              {visit.visitNo} · 入场 {formatTime(visit.checkedInAt)}
+              {open && (
+                <>
+                  {' · '}
+                  <span className="font-semibold text-ink-2" data-testid="bill-stay">
+                    在店 {stayText(visit.checkedInAt, now)}
+                  </span>
+                </>
+              )}
+            </span>
             {visit.group && <GroupMark groupNo={visit.group.groupNo} count={visit.group.mates.filter((m) => m.status === 'open').length} />}
             {!open && <Badge tone={visit.status === 'cancelled' ? 'clay' : 'neutral'}>{VISIT_STATUS_LABELS[visit.status]}</Badge>}
             {open && <VisitStatusChips visit={{ checkedInAt: visit.checkedInAt, awaySince: visit.awaySince, openTodos }} now={now} testId="bill" />}
@@ -175,46 +189,48 @@ export function BillPanel({
             )}
           </div>
         )}
-        <div className={cn('flex items-start gap-3', compact && 'hidden')}>
-          <div className={cn('flex size-[58px] shrink-0 flex-col items-center justify-center rounded-[16px]', ZONE_STYLE[visit.zone].soft)}>
-            <span className={cn('text-[12px] font-bold', ZONE_STYLE[visit.zone].text)}>{ZONE_LABELS[visit.zone].title}</span>
-            <span className="num text-[12px] font-semibold text-ink-3">手牌</span>
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="num text-[30px] leading-none font-bold tracking-tight" data-testid={compact ? undefined : 'bill-tag'}>
-                {visit.tag.code}
-              </h2>
-              {visit.tag.kind === 'vip' && <VipChip level={visit.tag.vipLevel!} size="md" />}
-              {visit.group && <GroupMark groupNo={visit.group.groupNo} count={visit.group.mates.filter((m) => m.status === 'open').length} />}
-              {!open && <Badge tone={visit.status === 'cancelled' ? 'clay' : 'neutral'}>{VISIT_STATUS_LABELS[visit.status]}</Badge>}
+        {!compact && (
+          <div className="flex items-start gap-3">
+            <div className={cn('flex size-[58px] shrink-0 flex-col items-center justify-center rounded-[16px]', ZONE_STYLE[visit.zone].soft)}>
+              <span className={cn('text-[12px] font-bold', ZONE_STYLE[visit.zone].text)}>{ZONE_LABELS[visit.zone].title}</span>
+              <span className="num text-[12px] font-semibold text-ink-3">手牌</span>
             </div>
-            <p className="num mt-1.5 flex flex-wrap items-center gap-x-2 text-[12.5px] text-ink-3">
-              <span>{visit.visitNo}</span>
-              <span className="flex items-center gap-1">
-                <Clock3 className="size-3.5" />
-                入场 {formatTime(visit.checkedInAt)}
-              </span>
-              {open && (
-                <span className="font-semibold text-ink-2" data-testid="bill-stay">
-                  在店 {stayText(visit.checkedInAt, now)}
-                </span>
-              )}
-            </p>
-            {/* 超时在店（超 12 / 24 / 72 小时）、临时外出、异常待办（8.1.15）：颜色都配文字与图标 */}
-            {open && (
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 empty:hidden" data-testid="bill-status">
-                <VisitStatusChips visit={{ checkedInAt: visit.checkedInAt, awaySince: visit.awaySince, openTodos }} now={now} testId="bill" />
-                {visit.awaySince && <span className="num text-[12px] text-ink-3">{formatTime(visit.awaySince)} 起外出</span>}
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="num text-[30px] leading-none font-bold tracking-tight" data-testid="bill-tag">
+                  {visit.tag.code}
+                </h2>
+                {visit.tag.kind === 'vip' && <VipChip level={visit.tag.vipLevel!} size="md" />}
+                {visit.group && <GroupMark groupNo={visit.group.groupNo} count={visit.group.mates.filter((m) => m.status === 'open').length} />}
+                {!open && <Badge tone={visit.status === 'cancelled' ? 'clay' : 'neutral'}>{VISIT_STATUS_LABELS[visit.status]}</Badge>}
               </div>
+              <p className="num mt-1.5 flex flex-wrap items-center gap-x-2 text-[12.5px] text-ink-3">
+                <span>{visit.visitNo}</span>
+                <span className="flex items-center gap-1">
+                  <Clock3 className="size-3.5" />
+                  入场 {formatTime(visit.checkedInAt)}
+                </span>
+                {open && (
+                  <span className="font-semibold text-ink-2" data-testid="bill-stay">
+                    在店 {stayText(visit.checkedInAt, now)}
+                  </span>
+                )}
+              </p>
+              {/* 超时在店（超 12 / 24 / 72 小时）、临时外出、异常待办（8.1.15）：颜色都配文字与图标 */}
+              {open && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 empty:hidden" data-testid="bill-status">
+                  <VisitStatusChips visit={{ checkedInAt: visit.checkedInAt, awaySince: visit.awaySince, openTodos }} now={now} testId="bill" />
+                  {visit.awaySince && <span className="num text-[12px] text-ink-3">{formatTime(visit.awaySince)} 起外出</span>}
+                </div>
+              )}
+            </div>
+            {onClose && (
+              <IconButton label={issue ? '关闭客人卡' : '关闭账单'} onClick={onClose} className="-mt-1 -mr-2">
+                <X className="size-[18px]" />
+              </IconButton>
             )}
           </div>
-          {onClose && (
-            <IconButton label={issue ? '关闭客人卡' : '关闭账单'} onClick={onClose} className="-mt-1 -mr-2">
-              <X className="size-[18px]" />
-            </IconButton>
-          )}
-        </div>
+        )}
         {/* 客人 */}
         <div className={cn('flex items-center gap-2.5 rounded-lg bg-paper-2/70 px-3 py-2', compact ? 'mt-2' : 'mt-3')}>
           <UserRound className={cn('size-4 shrink-0', visit.member ? 'text-pine' : 'text-ink-3')} />
@@ -275,7 +291,7 @@ export function BillPanel({
           </p>
         )}
         {/* 同行 */}
-        {visit.group && (
+        {visit.group && !compact && (
           <div className="mt-2.5" data-testid="bill-group">
             <div className="flex items-center justify-between gap-2 text-[12px]">
               <span className="flex items-center gap-1 font-bold text-pine">
@@ -445,6 +461,20 @@ export function BillPanel({
             </div>
           </div>
           <div className={cn('min-w-0', compact && '@min-[44rem]:[&>*:first-child]:mt-0')}>
+            {/* 8.2.33 收银台：同组客人排成小表，放在右栏最上面（明细独占左栏的高度） */}
+            {compact && visit.group && (
+              <div className="mt-3 rounded-[14px] border border-line bg-card px-3.5 pt-2.5 pb-2 shadow-card" data-testid="bill-group">
+                <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                  <span className="flex items-center gap-1 font-bold text-pine">
+                    <Link2 className="size-3.5" /> 同组 {visit.group.groupNo}
+                  </span>
+                  <span className="text-ink-3">
+                    同组未结 <Money cents={visit.group.openAmountCents} size="key" className="text-ink" />
+                  </span>
+                </div>
+                <GroupMates visit={visit} onSelectVisit={onSelectVisit} onChanged={onChanged} table now={now} />
+              </div>
+            )}
             {extra}
             <AwayLockBlock visit={visit} cashier={!issue} onOpen={() => setAwayLockOpen(true)} />
             <DepositBlock visit={visit} onOpen={() => setDepositOpen(true)} />
