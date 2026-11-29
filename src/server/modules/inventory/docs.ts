@@ -477,6 +477,22 @@ async function voidability(db: Db, doc: InvDoc, timeZone?: string): Promise<InvD
         AND cl.po_line_id IN (SELECT po_line_id FROM inv_doc_lines WHERE doc_id = ${doc.id} AND po_line_id IS NOT NULL)
       ORDER BY c.id LIMIT 1`;
     if (claimed) return { ok: false, reason: `这张收货单的采购单已按采购单报销（${claimed.docNo}），需先冲销或撤回报销` };
+    // 拒收后处理（8.2.32 R2，Codex 审查 4acb976 的 P2）：这张单的拒收（没记待补的部分）生效以后，同一采购单行做过「要求补发」或「按实收关闭」，
+    // 那次处理的数量里就有这张单的拒收。处理记录只追加、撤不回，冲销这张单以后拒收合计少了、处理过的照旧扣，之后新的拒收会被盖住（待处理成 0）。
+    // 所以这样的收货单不能冲销。锁：冲销先锁采购单一行再算这里，与拒收后处理（同一把锁）串行
+    const [handled] = await db<{ docNo: string; kind: string }[]>`
+      SELECT po.doc_no, f.kind FROM po_line_reject_followups f JOIN purchase_orders po ON po.id = f.po_id
+      WHERE f.po_line_id IN (SELECT po_line_id FROM inv_doc_lines WHERE doc_id = ${doc.id} AND po_line_id IS NOT NULL
+                               AND coalesce(rejected_milli, 0) - coalesce(redeliver_milli, 0) > 0)
+        AND (f.receipt_doc_id = ${doc.id} OR f.created_at >= (SELECT confirmed_at FROM inv_docs WHERE id = ${doc.id}))
+      ORDER BY f.id LIMIT 1`;
+    if (handled) {
+      const kind = handled.kind === 'closed_as_rejected' ? '按实收关闭' : '要求补发';
+      return {
+        ok: false,
+        reason: `这张收货单的拒收已在采购单 ${handled.docNo} 上做过拒收后处理（${kind}），处理记录撤不回，冲销会让拒收待处理算错，不能冲销；数量记错的请另开单据更正`,
+      };
+    }
   }
   if (doc.docType === 'supplier_return') {
     // 退货余额已经核销到别的货款或退了款：先冲销那一笔（v0.7.12）
