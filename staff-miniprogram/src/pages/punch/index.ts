@@ -41,6 +41,8 @@ let refreshing = false;
 let fix: FixState = { state: 'idle' };
 let locTimer: number | null = null;
 let locating = false;
+/** 这一页正显示着（藏起来以后回来的取数不再起定位的计时器） */
+let visible = false;
 const LOCATE_EVERY_MS = 30000;
 
 interface PunchRow {
@@ -122,36 +124,43 @@ Page({
 
   async onShow() {
     const my = ++gen;
+    visible = true;
     this.setData({ large: largeTextOn() });
     me = await requireMe();
     if (!me || my !== gen) return;
     this.showPending();
+    // 取到今天的打卡页以后，要定位的考勤组由 load() 起定位（第一次没取到、重试或下拉刷新才取到的也一样，Codex 审查 368990d）
     await this.load();
-    if (my === gen) {
-      this.startClock();
-      this.startLocating();
-    }
+    if (my === gen) this.startClock();
   },
 
   onHide() {
     gen += 1;
+    visible = false;
     this.stopClock();
     this.stopLocating();
   },
 
   onUnload() {
     gen += 1;
+    visible = false;
     this.stopClock();
     this.stopLocating();
   },
 
-  /** 要定位的考勤组：马上取一次位置，开着每 30 秒再取一次（不要定位的不取） */
+  /** 要定位的考勤组：马上取一次位置，开着每 30 秒再取一次（不要定位的不取）；页面藏起来了不起 */
   startLocating() {
     this.stopLocating();
     this.renderFence();
-    if (!today?.group?.gpsRequired) return;
+    if (!visible || !today?.group?.gpsRequired) return;
     this.locate();
     locTimer = setInterval(() => this.locate(), LOCATE_EVERY_MS) as unknown as number;
+  },
+
+  /** 取到今天的打卡页以后：要定位而还没在定位的起定位；不要定位了的停下 */
+  syncLocating() {
+    if (!today?.group?.gpsRequired) this.stopLocating();
+    else if (locTimer === null) this.startLocating();
   },
 
   stopLocating() {
@@ -190,8 +199,24 @@ Page({
     this.locate();
   },
 
-  /** 不在打卡范围内、考勤组允许外勤：改成外勤打卡（写事由、拍照片） */
+  /**
+   * 不在打卡范围内、考勤组允许外勤：改成外勤打卡（写事由、拍照片）。
+   * 还没到下班时间（只有「提前下班」）时外勤打的是下班卡、会记早退：先照「提前下班」一样确认（SP15，Codex 审查 368990d）
+   */
   onToOutwork() {
+    const v = this.data.view;
+    if (v && v.early && !v.primary) {
+      wx.showModal({
+        title: '提前下班？',
+        content: `现在还没到下班时间，打外勤下班卡会记早退 ${v.earlyMinutes} 分钟。`,
+        confirmText: '改外勤打卡',
+        cancelText: '先不打',
+        success: (r) => {
+          if (r.confirm) this.setData({ outwork: true, actionError: '' });
+        },
+      });
+      return;
+    }
     this.setData({ outwork: true, actionError: '' });
   },
 
@@ -229,6 +254,7 @@ Page({
       today = got;
       base = { now: today.now, at: Date.now() };
       this.setData({ state: 'ready', view: punchView(today), rows: rowsOf(today.punches), error: '', fence: fenceView(today.group, fix) });
+      this.syncLocating();
     } catch (e) {
       if (my !== undefined && my !== gen) return;
       if (isApiError(e) && e.status === 401) return toLogin();
