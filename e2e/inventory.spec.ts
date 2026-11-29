@@ -207,7 +207,10 @@ test.describe('库存与采购流程', () => {
     await expect(page.getByText(`按采购单 ${poNo} 收货`)).toBeVisible();
     // 店主 2026-11-10（CG10）：采购不参与库管收货，一起验收的采购改成选填（没选也能提交）；要一起验收的照旧能选
     await expect(page.getByRole('button', { name: /确认收货/ })).toBeEnabled();
-    await page.selectOption('#coAcceptor', { label: '周一（采购）' });
+    // 8.2.32 R8：选项写「姓名（岗位）」
+    const zhouyi = page.locator('#coAcceptor option', { hasText: '周一（采购）（' });
+    await expect(zhouyi).toHaveCount(1);
+    await page.selectOption('#coAcceptor', (await zhouyi.getAttribute('value'))!);
     // 送达 2 箱，只验收 1 箱
     await page.getByLabel('合格实收（箱）').fill('1');
     await page.getByLabel('拒收原因').fill('一箱受潮');

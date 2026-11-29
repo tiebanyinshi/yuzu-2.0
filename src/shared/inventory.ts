@@ -689,3 +689,13 @@ export interface GiftReceipt {
   voidedByName: string | null;
   voidedAt: string | null;
 }
+
+/** 收货时能一起验收的采购经办（#17；8.2.32 R8 带岗位与有没有仓库验收的权限） */
+export interface CoAcceptor {
+  id: number;
+  displayName: string;
+  /** 岗位（没有新岗位的老账号写原来的角色） */
+  positionLabel: string;
+  /** 采购 / 仓库的验收角色（职责有采购经办或物资经办、或外联部岗位）：页面默认只列这些；店主账号不算，「显示全部」里有 */
+  receiving: boolean;
+}

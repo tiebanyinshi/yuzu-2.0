@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import {
   CENTRAL_WAREHOUSE_ID,
   type CheckItem,
+  type CoAcceptor,
   type Department,
   type InvDoc,
   type InvDocSummary,
@@ -78,7 +79,7 @@ export const useWarehouseStock = (warehouseId: number | null) =>
 export const useCoAcceptors = (enabled = true) =>
   useQuery({
     queryKey: ['inv', 'co-acceptors'] as const,
-    queryFn: () => api.get<{ id: number; displayName: string }[]>('/api/inventory/co-acceptors'),
+    queryFn: () => api.get<CoAcceptor[]>('/api/inventory/co-acceptors'),
     staleTime: 60_000,
     enabled,
   });
