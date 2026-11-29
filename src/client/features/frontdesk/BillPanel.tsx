@@ -1118,11 +1118,16 @@ function LineOps({
         'op-perks',
         '会员折扣、签赠、券、次卡：看右边「权益与优惠」，买单时勾选',
       )}
-      {line && (
-        <p className="w-full text-[12px] leading-snug text-ink-3 @min-[60rem]:mt-1" data-testid="line-ops-picked">
-          已选：<b className="text-ink-2">{line.name}</b>
-        </p>
-      )}
+      {/* 一直占着这一行：点选明细时版面不跳（平板上操作排在账单上面，跳了会点偏，CI 平板竖屏 d421a13） */}
+      <p className="w-full truncate text-[12px] leading-snug text-ink-3 @min-[60rem]:mt-1" data-testid={line ? 'line-ops-picked' : undefined}>
+        {line ? (
+          <>
+            已选：<b className="text-ink-2">{line.name}</b>
+          </>
+        ) : (
+          '先点选左边账单里的一行'
+        )}
+      </p>
     </div>
   );
 }
