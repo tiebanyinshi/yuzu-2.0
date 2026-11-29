@@ -136,6 +136,44 @@ test.describe('RD-02 分摊表冻格与冲正按钮', () => {
   });
 });
 
+test.describe('RD-03 员工账号筛选', () => {
+  test('部门（含子部门）+ 姓名 / 账号模糊搜索叠加；没有结果时可一键清空', async ({ page }) => {
+    await login(page, 'linlan');
+    const stamp = Date.now().toString(36).slice(-5);
+    for (const [u, n, p] of [
+      [`sa${stamp}`, `筛甲${stamp}`, 'front.staff'],
+      [`sb${stamp}`, `筛乙${stamp}`, 'kitchen.staff'],
+    ] as const)
+      await json(page, 'post', '/api/staff', { username: u, displayName: n, position: p, password: PASSWORD });
+    await page.goto('/admin/staff');
+    const rows = page.getByTestId('staff-list');
+    await expect(rows).toBeVisible();
+    // 输入即搜（防抖）：两个都出来
+    await page.getByTestId('staff-filter-q').fill(stamp);
+    await expect(page.getByTestId(`staff-row-sa${stamp}`)).toBeVisible();
+    await expect(page.getByTestId(`staff-row-sb${stamp}`)).toBeVisible();
+    await expect(page.getByTestId('staff-filter-count')).toHaveText('找到 2 个账号');
+    // 叠加部门：只剩厨房的那个
+    const kitchen = (await json<{ key: string; name: string }[]>(page, 'get', '/api/staff/departments')).find((d) => d.key === 'kitchen')!;
+    await page.getByTestId('staff-filter-dept').selectOption('kitchen');
+    await expect(page.getByTestId(`staff-row-sa${stamp}`)).toHaveCount(0);
+    await expect(page.getByTestId(`staff-row-sb${stamp}`)).toBeVisible();
+    await expect(page.getByTestId('staff-filter-dept')).toContainText(kitchen.name);
+    // 账号片段（大小写不敏感）+ 回车马上搜
+    await page.getByTestId('staff-filter-q').fill(`SB${stamp}`);
+    await page.getByTestId('staff-filter-q').press('Enter');
+    await expect(page.getByTestId('staff-filter-count')).toHaveText('找到 1 个账号');
+    // 没有结果：空态 + 清空搜索，恢复全量
+    await page.getByTestId('staff-filter-q').fill(`没有这个人${stamp}`);
+    await expect(page.getByTestId('staff-filter-empty')).toContainText('未找到匹配的员工账号');
+    await page.getByTestId('staff-filter-empty-clear').click();
+    await expect(page.getByTestId('staff-filter-q')).toHaveValue('');
+    await expect(page.getByTestId('staff-filter-dept')).toHaveValue('');
+    await expect(page.getByTestId(`staff-row-sa${stamp}`)).toBeVisible();
+    await expect(page.getByTestId('staff-filter-clear')).toHaveCount(0);
+  });
+});
+
 const HERE = { latitude: 31.230416, longitude: 121.473701 };
 /** 正北约 850 米 */
 const FAR = { latitude: 31.238056, longitude: 121.473701 };

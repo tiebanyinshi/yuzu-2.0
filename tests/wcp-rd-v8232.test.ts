@@ -45,7 +45,7 @@ describe('RD-05 打卡：服务端二次校验距离', () => {
   };
 
   beforeAll(async () => {
-    emp = await hire('wcp_punch');
+    emp = await hire('wcp_punch', 'male.staff');
     const s = await create('locations', { name: '围栏点', lat: HERE.lat, lng: HERE.lng, radiusM: 100 });
     const loc = s.locations.find((x) => x.name === '围栏点')!.id;
     await create('groups', { name: '围栏组', gpsRequired: true, locationIds: [loc], memberIds: [emp.id] });
@@ -82,5 +82,70 @@ describe('RD-05 打卡：服务端二次校验距离', () => {
     const r = await punch(HERE, key);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(await count()).toBe(before + 1);
+  });
+});
+
+describe('RD-03 员工账号：部门（含子部门）+ 姓名 / 账号模糊搜索，服务端过滤', () => {
+  type Row = { username: string; displayName: string };
+  const list = async (query: Record<string, string>) => {
+    const r = await api(ctx.app, ctx.owner, 'GET', `/api/staff?${new URLSearchParams(query).toString()}`);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return (r.body as Row[]).map((x) => x.username).sort();
+  };
+  const deptVersion = async (key: string) => Number((await ctx.sql<{ version: number }[]>`SELECT version FROM org_departments WHERE key = ${key}`)[0]!.version);
+
+  beforeAll(async () => {
+    for (const [username, displayName, position] of [
+      ['wcp_zs', '张三丰', 'front.staff'],
+      ['wcp_zxm', '张小明', 'eng.staff'],
+      ['wcp_ls', '李四', 'front.staff'],
+      ['wcp_ww', '王五（张家口）', 'kitchen.staff'],
+    ] as const) {
+      const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName, position, password: PASSWORD });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+    }
+    // 工程部挂到前厅部下面：选前厅部要连工程部的人一起出来
+    const r = await api(ctx.app, ctx.owner, 'PUT', '/api/oa/org/departments/eng', { parentKey: 'front', headStaffId: null, version: await deptVersion('eng') });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+  });
+
+  it('部门树接口：名字与上下级（负责人也能看）', async () => {
+    const r = await api(ctx.app, ctx.owner, 'GET', '/api/staff/departments');
+    expect(r.status).toBe(200);
+    expect(r.body).toContainEqual({ key: 'eng', name: expect.any(String), parentKey: 'front' });
+  });
+
+  it('选部门：只出该部门及其子部门的账号；姓名、账号片段模糊命中；两个条件叠加；清空恢复全量', async () => {
+    const all = await list({});
+    expect(all.length).toBeGreaterThan(4);
+    expect(await list({ dept: 'front' })).toEqual(['wcp_ls', 'wcp_zs', 'wcp_zxm']);
+    expect(await list({ dept: 'eng' })).toEqual(['wcp_zxm']);
+    expect(await list({ q: '张' })).toEqual(['wcp_ww', 'wcp_zs', 'wcp_zxm']);
+    expect(await list({ q: 'WCP_Z' })).toEqual(['wcp_zs', 'wcp_zxm']);
+    expect(await list({ q: '张', dept: 'front' })).toEqual(['wcp_zs', 'wcp_zxm']);
+    expect(await list({ q: '张', dept: 'kitchen' })).toEqual(['wcp_ww']);
+    expect(await list({ q: '没有这个人' })).toEqual([]);
+    // % _ 当普通字符：不会变成「全部」
+    expect(await list({ q: '%' })).toEqual([]);
+    expect(await list({ q: '_' })).toEqual(['wcp_ls', 'wcp_punch', 'wcp_ww', 'wcp_zs', 'wcp_zxm']);
+    expect(await list({ q: '  ' })).toEqual(all);
+    expect(await list({ dept: 'nosuch' })).toEqual([]);
+    expect((await api(ctx.app, ctx.owner, 'GET', '/api/staff?dept=Front-1')).status).toBe(400);
+  });
+
+  it('改部门名以后，部门筛选跟着显示新名字', async () => {
+    await ctx.sql`UPDATE org_departments SET name = '前厅部（新）' WHERE key = 'front'`;
+    const r = await api(ctx.app, ctx.owner, 'GET', '/api/staff/departments');
+    expect((r.body as { key: string; name: string }[]).find((d) => d.key === 'front')!.name).toBe('前厅部（新）');
+    await ctx.sql`UPDATE org_departments SET name = '前厅部' WHERE key = 'front'`;
+  });
+
+  it('账号多（600 个以上）时按全部数据搜，不只当前页', async () => {
+    await ctx.sql`
+      INSERT INTO staff (username, display_name, role, password_hash, position)
+      SELECT 'bulk' || i, '批量员工' || i, 'clerk', 'x', CASE WHEN i % 2 = 0 THEN 'front.staff' ELSE 'kitchen.staff' END FROM generate_series(1, 600) i`;
+    expect(await list({ q: '批量员工599' })).toEqual(['bulk599']);
+    expect((await list({ q: '批量员工', dept: 'kitchen' })).length).toBe(300);
+    expect((await list({ q: 'bulk' })).length).toBe(600);
   });
 });

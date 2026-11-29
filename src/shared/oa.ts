@@ -48,6 +48,37 @@ export interface OrgOverview {
   employees: EmployeeProfile[];
 }
 
+/** 部门树上的一个部门（只有名字与上下级；WCP RD-03 员工账号的部门筛选、RD-04 选上级部门用） */
+export interface OrgDepartmentBrief {
+  key: string;
+  name: string;
+  parentKey: string | null;
+}
+
+/** 按上下级排成一列（先序：父部门后面紧跟它的子部门），带层级深度；没有上级或上级不在名单里的当根 */
+export function flattenOrgTree<T extends OrgDepartmentBrief>(depts: readonly T[]): { dept: T; depth: number }[] {
+  const keys = new Set(depts.map((d) => d.key));
+  const children = new Map<string | null, T[]>();
+  for (const d of depts) {
+    const p = d.parentKey && keys.has(d.parentKey) && d.parentKey !== d.key ? d.parentKey : null;
+    children.set(p, [...(children.get(p) ?? []), d]);
+  }
+  const out: { dept: T; depth: number }[] = [];
+  const seen = new Set<string>();
+  const walk = (parent: string | null, depth: number) => {
+    for (const d of children.get(parent) ?? []) {
+      if (seen.has(d.key)) continue;
+      seen.add(d.key);
+      out.push({ dept: d, depth });
+      walk(d.key, depth + 1);
+    }
+  };
+  walk(null, 0);
+  // 绕成环的（正常不会有）接在最后，不丢
+  for (const d of depts) if (!seen.has(d.key)) out.push({ dept: d, depth: 0 });
+  return out;
+}
+
 /** 部门所属：岗位键的前半段（president → 公司，gmo → 总经办，`前厅部.负责人` → front） */
 export function departmentOfPosition(position: PositionKey | null | undefined): OrgDepartment | null {
   if (!position) return null;

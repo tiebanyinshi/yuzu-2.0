@@ -386,6 +386,7 @@ export const AREAS = [
       'src/client/features/govflow/HrPages.tsx',
       'src/server/modules/govflow/hr.ts',
       'src/client/features/oa/PunchPage.tsx',
+      'src/client/features/admin/StaffTab.tsx',
       'src/server/modules/oa/punches.ts',
       'src/client/features/oa/OrgSection.tsx',
       'src/server/modules/oa/org.ts',
