@@ -86,6 +86,17 @@ test('收银台：牌号框打开账单；在店清单在抽屉里；点选明�
     await desk.getByTestId('add-items-submit').click();
     expect(((await posted).postDataJSON() as { noKitchen?: boolean }).noKitchen).toBe(true);
     await expect(panel.getByTestId('bill-total')).toContainText('116.00');
+    // 补单台开着、点了项目以后换一位客人：点了的不跟过去，「挂到」也是那一位（Codex 审查 d421a13 的 P1）
+    const other = board.tags.find((t) => t.visit && t.code !== free.code)!;
+    await panel.getByTestId('action-add').click();
+    await desk.getByTestId('item-搓背').click();
+    await expect(desk.getByTestId('add-items-submit')).toBeEnabled();
+    await page.getByTestId('open-queue').click();
+    await page.getByTestId(`queue-${other.code}`).click();
+    await expect(desk).toHaveAttribute('aria-label', `补单台 · ${other.code}`);
+    await expect(desk.getByTestId('add-items-submit')).toBeDisabled();
+    await expect(desk.getByTestId('add-items-submit')).toContainText(other.code);
+    await desk.getByTestId('supplement-back').click();
   } finally {
     const v = (await (await page.request.get(`/api/frontdesk/visits/${visitId}`)).json()) as { lines: { id: number; status: string }[] };
     for (const l of v.lines.filter((x) => x.status === 'active')) await page.request.post(`/api/frontdesk/lines/${l.id}/void`, { data: { reason: 'E2E：收尾' } });

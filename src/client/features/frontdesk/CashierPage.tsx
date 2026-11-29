@@ -356,9 +356,10 @@ export function CashierPage() {
 
         {/* 账单：主区域整块 */}
         <div className="min-h-0 flex-1">
-          {selectedId && visit.data && dialog?.kind === 'add' ? (
-            // 8.2.33 补单台（原「加项目」）：占账单区整块，餐饮的菜只记账、不出厨房单
-            <AddItemsDialog open inline noKitchen visit={visit.data} onClose={() => setDialog(null)} onDone={(v) => afterChange(v, `已挂到 ${v.tag.code}`)} />
+          {selectedId && visit.data?.id === selectedId && dialog?.kind === 'add' ? (
+            // 8.2.33 补单台（原「加项目」）：占账单区整块，餐饮的菜只记账、不出厨房单。
+            // 按来访分开（key）：补单台开着时换了一位客人，点了的项目不跟过去（Codex 审查 d421a13 的 P1）
+            <AddItemsDialog key={visit.data.id} open inline noKitchen visit={visit.data} onClose={() => setDialog(null)} onDone={(v) => afterChange(v, `已挂到 ${v.tag.code}`)} />
           ) : selectedId ? (
             panel
           ) : (

@@ -629,6 +629,8 @@ export function BillPanel({
                 onMove={() => onAction('move')}
               />
             )}
+            {/* 结过账、撤销了的没有项目操作：中间那一栏留空，右栏照旧在第三栏（Codex 审查 d421a13 的 P2） */}
+            {!issue && !open && <div aria-hidden className="hidden @min-[60rem]:block" />}
             <div className="scroll-thin min-w-0 @min-[44rem]:min-h-0 @min-[44rem]:overflow-y-auto @min-[44rem]:[&>*:first-child]:mt-0">{rightColumn}</div>
           </div>
         </div>
