@@ -424,4 +424,19 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
       await json(page, 'put', `/api/staff/${self.id}`, restore);
     }
   });
+
+  test('R8 收货「一起验收的采购」：选项写「姓名（岗位）」，默认只列验收角色，「显示全部」列全部', async ({ page }) => {
+    await login(page, 'linlan');
+    const all = await json<{ id: number; displayName: string; positionLabel: string; receiving: boolean }[]>(page, 'get', '/api/inventory/co-acceptors');
+    await page.goto('/inventory/new/receipt');
+    const select = page.getByTestId('co-acceptor');
+    await expect(select).toBeVisible();
+    const me = (await json<{ staff: { id: number } }>(page, 'get', '/api/auth/me')).staff.id;
+    const defaults = all.filter((x) => x.receiving && x.id !== me);
+    const everyone = all.filter((x) => x.id !== me);
+    await expect(select.locator('option')).toHaveCount(defaults.length + 1);
+    for (const x of defaults) await expect(select.locator('option', { hasText: `${x.displayName}（${x.positionLabel}）` })).toHaveCount(1);
+    await page.getByTestId('co-acceptor-all').check();
+    await expect(select.locator('option')).toHaveCount(everyone.length + 1);
+  });
 });

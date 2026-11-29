@@ -577,4 +577,15 @@ describe('第三批：表单提示的服务端部分', () => {
     // 有所属部门的没有这条
     expect(await hintOf(req)).toBeUndefined();
   });
+
+  it('R8：一起验收的名单带岗位；采购经办算验收角色，店主账号不算（页面默认不列，显示全部里有）', async () => {
+    await createStaff(ctx.sql, { username: 'pc_owner2', displayName: '测试店主', role: 'owner', duties: [], departmentId: null, password: PASSWORD, mustChangePassword: false });
+    const list = await ok<{ id: number; displayName: string; positionLabel: string; receiving: boolean }[]>(api(ctx.app, keeper, 'GET', '/api/inventory/co-acceptors'));
+    const buyerRow = list.find((x) => x.displayName === '周一（采购）')!;
+    expect(buyerRow).toMatchObject({ receiving: true });
+    expect(buyerRow.positionLabel.length).toBeGreaterThan(0);
+    expect(list.find((x) => x.displayName === '测试店主')).toMatchObject({ receiving: false, positionLabel: expect.any(String) });
+    // 服务端照旧只认在职的采购经办与店主（名单之外的拒绝）
+    expect(list.every((x) => x.positionLabel)).toBe(true);
+  });
 });
