@@ -8,6 +8,8 @@
 //   另：拒收的采购单行点「拒收」段，列出收货单、点单号进收货单（R3 第 3.3 节第 2 条）。
 //   R2（回归清单第 3 条）：拒收 1 箱 → 列表与详情「拒收待处理」→ 路径 A「要求补发」（供应商留言、补发中、收货页提示本次为拒收补发、收齐）；
 //   路径 B「按实收关闭」（原因带收货单号、关后不能再要求补发）；货款都按合格实收 × 单价。
+//   第三批：R4 自主申请缺项清单与必填标记、点提交滚到缺的；R5 采购单列表「登记收货」；R6 核库弹窗换算、超量拦下、拆分摘要；
+//   R7 没有所属部门「去补齐」直达自己的档案、存好回来不用刷新；R8 一起验收的选项「姓名（岗位）」与「显示全部」；R9 领料换单位先问换算。
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据（物料编号带时间），只在门店电脑尺寸执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
@@ -303,5 +305,43 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
     } finally {
       await json(page, 'put', '/api/inventory/purchase-rules', { quoteThresholdCents: rules.quoteThresholdCents });
     }
+  });
+
+  test('R4 自主申请：必填标记、缺项清单逐项减少、点提交滚到第一个缺的并标红；补齐后提交生成需求单', async ({ page }) => {
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    const c = await prepare(page);
+    const stamp = Date.now().toString(36);
+    await page.goto('/erp/shop/custom');
+    await page.locator('#sc-name').fill(`E2E 收纳筐 ${stamp}`);
+    await page.locator('#sc-qty').fill('2');
+    await page.locator('#sc-details').fill('塑料，40×30cm');
+    await page.locator('#sc-reason').fill('布草间收纳');
+    await page.locator('#shop-dept').selectOption('');
+    await page.locator('#shop-entity').selectOption('');
+    const hint = page.getByTestId('shop-custom-missing-hint');
+    await expect(hint).toHaveText('还差：申请部门、费用承担主体、预算项目、期望到货日期、收货地点');
+    // 预算项目带必填星号
+    await expect(page.locator('label[for="shop-budget"]')).toContainText('*');
+    await expect(page.locator('label[for="shop-budget"]')).toContainText('必填');
+    // 缺项时按钮照样能点：滚到第一个缺的（申请部门）、标红
+    await page.getByTestId('shop-custom-submit').click();
+    await expect(page.locator('#shop-dept')).toBeFocused();
+    await expect(page.locator('#shop-dept')).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.locator('#shop-budget')).toHaveAttribute('aria-invalid', 'true');
+    // 逐项补，清单跟着减少
+    await page.locator('#shop-dept').selectOption({ index: 1 });
+    await expect(hint).toHaveText('还差：费用承担主体、预算项目、期望到货日期、收货地点');
+    await page.locator('#shop-entity').selectOption({ index: 1 });
+    await expect(hint).toHaveText('还差：预算项目、期望到货日期、收货地点');
+    await page.locator('#shop-budget').fill('E2E 布草消耗');
+    await expect(hint).toHaveText('还差：期望到货日期、收货地点');
+    await page.locator('#shop-needby').fill(c.today);
+    await expect(hint).toHaveText('还差：收货地点');
+    await page.locator('#shop-address').fill('本店布草仓');
+    await expect(hint).toHaveCount(0);
+    await expect(page.getByTestId('shop-custom-submit')).toBeEnabled();
+    await page.getByTestId('shop-custom-submit').click();
+    await expect(page.getByTestId('shop-request-detail')).toContainText(`E2E 收纳筐 ${stamp}`, { timeout: 20_000 });
   });
 });
