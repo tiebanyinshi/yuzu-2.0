@@ -166,10 +166,292 @@ export function BillPanel({
     }
   };
 
+  // 账单区的几块（8.2.33：收银台另排成三栏、各自滚动，发卡台照旧一整列滚；两边用同一份）
+  const pendingNotices = (
+    <>
+      {pendingHere.map((p) => (
+        <Notice
+          key={p.key}
+          tone="warning"
+          title={`${FRONTDESK_OP_LABELS[p.type]}结果待确认`}
+          className="mb-3"
+          action={
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                // 8.2.1：押金在押金对话框里处理；单项打折回到那一行的「折」
+                if (p.type === 'tag_deposit' || p.type === 'tag_deposit_refund') return setDepositOpen(true);
+                // 8.2.7：锁牌外出、解锁在锁牌对话框里处理
+                if (p.type === 'tag_away_lock' || p.type === 'tag_away_unlock') return setAwayLockOpen(true);
+                if (p.type === 'line_discount') {
+                  const lineId = Number(/\/lines\/(\d+)\//.exec(p.url)?.[1]);
+                  const line = visit.lines.find((l) => l.id === lineId);
+                  if (line) setDiscounting(line);
+                  return;
+                }
+                onAction(p.type === 'bill_post' ? 'add' : p.type === 'checkout' ? 'checkout' : p.type === 'line_move' ? 'move' : p.type === 'visit_incident' ? 'incident' : 'swap');
+              }}
+              data-testid="bill-pending-resolve"
+            >
+              去处理
+            </Button>
+          }
+        >
+          {p.summary}。确认前请勿重复登记，以免多记一笔。
+        </Notice>
+      ))}
+    </>
+  );
+  const receiptHead = (
+    <>
+      <div className="flex items-center justify-between border-b border-dashed border-line-strong pb-2 text-[12px] text-ink-3">
+        <span className="flex items-center gap-1 font-semibold">
+          <ReceiptText className="size-3.5" /> {issue ? '已挂的项目' : `账单 ${visit.bill.billNo}`}
+        </span>
+        <span>
+          {active.length} 项有效{issue && ' · 补单、作废在收银台'}
+          {!issue && active.length > 0 && <span className="ml-2 hidden text-ink-3 md:inline">↓ 选明细 · Del 作废 · / 打折</span>}
+        </span>
+      </div>
+    </>
+  );
+  const receiptBody = (
+    <>
+      {active.length === 0 ? (
+        <div className="py-8 text-center">
+          <p className="text-[14px] font-bold text-ink-2">还没有挂账</p>
+          <p className="mt-1 text-[12.5px] text-ink-3">门票结账时按在店时长计算；项目、饮品等可随时挂到这张手牌</p>
+          {!issue && open && can('frontdesk.operate') && (
+            <Button className="mt-3" variant="secondary" icon={<Plus className="size-4" />} onClick={() => onAction('add')}>
+              补单
+            </Button>
+          )}
+        </div>
+      ) : (
+        BILL_SOURCES.filter((src) => active.some((l) => l.source === src)).map((src) => {
+          const rows = active.filter((l) => l.source === src);
+          return (
+            <div key={src} className="pt-3">
+              <div className="flex items-center justify-between text-[12px] font-bold text-ink-3">
+                <span>{BILL_SOURCE_LABELS[src]}</span>
+                <Money cents={rows.reduce((s, l) => s + (l.discount ? l.discount.finalAmount : l.amount), 0)} />
+              </div>
+              <ul className="mt-1.5 space-y-1.5">
+                {rows.map((l) => (
+                  <LineRow
+                    key={l.id}
+                    line={l}
+                    canVoid={!issue && open && can('frontdesk.operate')}
+                    allowed={l.source === 'dining' || canFix(l.postedById, l.postedAt)}
+                    selfMinutes={selfMinutes}
+                    onVoid={() => voidLine(l)}
+                    canDiscount={discountable(l)}
+                    onDiscount={() => discountLine(l)}
+                    picked={compact && l.id === pickedId}
+                    onPick={compact ? () => setPickedId(l.id) : undefined}
+                  />
+                ))}
+              </ul>
+            </div>
+          );
+        })
+      )}
+      {voided.length > 0 && (
+        <div className="mt-3 border-t border-dashed border-line pt-2">
+          <button type="button" onClick={() => setShowVoided((v) => !v)} className="flex items-center gap-1 text-[12px] font-semibold text-ink-3 hover:text-ink">
+            <ChevronDown className={cn('size-3.5 transition-transform', showVoided && 'rotate-180')} />
+            已作废 {voided.length} 项（留痕，不计入未结）
+          </button>
+          {showVoided && (
+            <ul className="mt-1.5 space-y-1.5">
+              {voided.map((l) => (
+                <li key={l.id} className="text-[12.5px] text-ink-3">
+                  <div className="flex items-baseline gap-2">
+                    <span className="min-w-0 flex-1 truncate line-through">
+                      {l.name} × {l.quantity}
+                      {l.technician && ` · ${technicianText(l.technician)}`}
+                    </span>
+                    <Money cents={l.amount} className="line-through" />
+                  </div>
+                  <p className="text-[12px]">
+                    {l.voidReason} · {l.voidedByName} {l.voidedAt && formatTime(l.voidedAt)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      <div className="mt-3 border-t border-dashed border-line-strong pt-2.5" data-testid="bill-ticket">
+        {visit.ticket ? (
+          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px]">
+            <Ticket className="size-3.5 self-center text-pine" />
+            <span className="font-semibold">{issue ? `票种 · ${visit.ticket.name}` : `门票 · ${visit.ticket.name}（${visit.ticket.tierLabel}）`}</span>
+            {!issue && <Money cents={visit.ticket.amount} className="font-bold" />}
+            {!issue &&
+              open &&
+              (visit.ticket.endAt ? (
+                // 反结账后重结：门票按第一次结账的时刻计算，不再跳档
+                <span className="text-[12px] text-ink-3">按第一次结账 {formatTime(visit.ticket.endAt)} 计算</span>
+              ) : (
+                <span className="text-[12px] text-ink-3">
+                  {formatTime(visit.ticket.nextJumpAt)} 后 <Money cents={visit.ticket.nextAmount} />
+                </span>
+              ))}
+            {visit.ticket.extension && (
+              <span className="text-[12px] text-lake" data-testid="bill-ticket-extension">
+                会员浴票延迟 {minutesText(visit.ticket.extension.minutes)}
+              </span>
+            )}
+            <span className="flex-1" />
+            {open && can('frontdesk.operate') && (
+              <button type="button" onClick={() => onAction('ticket')} className="text-[12.5px] font-semibold text-pine hover:underline" data-testid="bill-ticket-change">
+                改票种
+              </button>
+            )}
+          </p>
+        ) : open ? (
+          <p className="flex flex-wrap items-center gap-2 text-[13px] text-clay">
+            <Ticket className="size-3.5" /> {issue ? '还没有选票种（结账前需要选择）' : '还没有选票种（结账时选）'}
+            {can('frontdesk.operate') && (
+              <button type="button" onClick={() => onAction('ticket')} className="font-semibold text-pine hover:underline" data-testid="bill-ticket-change">
+                选择票种
+              </button>
+            )}
+          </p>
+        ) : null}
+        <p className="mt-1 flex items-center gap-1.5 text-[12px] text-ink-3">
+          <PendingBadge title="门票按每 12 小时跳一档计算（店主 #31）；跳档宽限默认 0 分钟、1 米以下儿童免票为默认做法，待确认" />
+          门票离店结账时按在店时长计算（每 12 小时跳一档），不预先挂账
+        </p>
+      </div>
+    </>
+  );
+  const rightColumn = (
+    <>
+      {/* 8.2.33 收银台：同组客人排成小表，放在右栏最上面（明细独占左栏的高度） */}
+      {compact && visit.group && (
+        <div className="mt-3 rounded-[14px] border border-line bg-card px-3.5 pt-2.5 pb-2 shadow-card" data-testid="bill-group">
+          <div className="flex items-center justify-between gap-2 text-[12.5px]">
+            <span className="flex items-center gap-1 font-bold text-pine">
+              <Link2 className="size-3.5" /> 同组 {visit.group.groupNo}
+            </span>
+            <span className="text-ink-3">
+              同组未结 <Money cents={visit.group.openAmountCents} size="key" className="text-ink" />
+            </span>
+          </div>
+          <GroupMates visit={visit} onSelectVisit={onSelectVisit} onChanged={onChanged} table now={now} />
+        </div>
+      )}
+      {extra}
+      <AwayLockBlock visit={visit} cashier={!issue} onOpen={() => setAwayLockOpen(true)} />
+      <DepositBlock visit={visit} onOpen={() => setDepositOpen(true)} />
+      <RemarksBoard visit={visit} onChanged={onChanged} />
+    </>
+  );
+  const historyBlock = (
+    <>
+      <button type="button" onClick={() => setShowHistory((v) => !v)} className="mt-3 flex items-center gap-1 px-1 text-[12px] font-semibold text-ink-3 hover:text-ink">
+        <ChevronDown className={cn('size-3.5 transition-transform', showHistory && 'rotate-180')} />
+        经办记录（{visit.history.length}）
+      </button>
+      {showHistory && (
+        <ol className="mt-1.5 space-y-1 border-l-2 border-line pl-3" data-testid="bill-history">
+          {visit.history.map((h, i) => (
+            <li key={i} className="text-[12px] text-ink-2">
+              <span className="num text-ink-3">{formatTime(h.at)}</span> {h.text} <span className="text-ink-3">· {h.operatorName}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </>
+  );
+  /** 收银台账单卡片底下固定的一条（8.2.33）：此刻应收 + 打单 / 预结账 / 买单；补单 / 买角 / 同行；比原来的底栏矮一半 */
+  const checkoutBar = (
+    <div className="shrink-0 rounded-b-[14px] border-t border-line bg-card px-4 pt-2.5 pb-3 shadow-[0_-8px_20px_-18px_rgb(28_35_31/0.35)]" data-testid="checkout-bar">
+      <div className="flex flex-wrap items-end gap-x-3 gap-y-2">
+        <div className="min-w-[11rem] flex-1 basis-0">
+          {open && visit.ticket ? (
+            <>
+              <p className="truncate text-[12px] text-ink-3">
+                <span className="mr-2 font-semibold">应收（含门票）</span>
+                <span>
+                  已挂明细{' '}
+                  <span data-testid="bill-total">
+                    <Money cents={visit.bill.amountCents - discountCents} className="font-bold text-ink-2" />
+                  </span>{' '}
+                  · 门票 <Money cents={visit.ticket.amount} />
+                </span>
+              </p>
+              <span data-testid="bill-due">
+                <Money cents={visit.bill.amountCents - discountCents + visit.ticket.amount} className="text-[28px] leading-tight font-bold text-pine" />
+              </span>
+            </>
+          ) : (
+            <>
+              <p className="text-[12px] font-semibold text-ink-3">{open ? '本牌未结（已挂明细）' : '账单金额'}</p>
+              <span data-testid="bill-total">
+                <Money cents={visit.bill.amountCents - discountCents} className="text-[26px] leading-tight font-bold text-ink" />
+              </span>
+            </>
+          )}
+          {discountCents > 0 && (
+            <p className="text-[12px] text-ember" data-testid="bill-line-discount">
+              原价 <Money cents={visit.bill.amountCents} /> · 单项打折已减 <Money cents={discountCents} />
+            </p>
+          )}
+        </div>
+        {open ? (
+          <div className="flex flex-wrap gap-2">
+            {/* 打单（8.1.44 第 9 条）：打一张预结单给客人核对，不收款、不释放手牌 */}
+            <Button variant="secondary" icon={<Printer className="size-4" />} onClick={() => onAction('print')} kbd={hotkeyOf('print')} data-testid="action-print">
+              打单
+            </Button>
+            <Button variant="secondary" icon={<ReceiptText className="size-4" />} onClick={() => onAction('preview')} kbd="F8" data-testid="action-preview">
+              预结账
+            </Button>
+            {can('frontdesk.checkout') && (
+              <Button variant="accent" icon={<Banknote className="size-4" />} onClick={() => onAction('checkout')} kbd="F9" data-testid="action-checkout">
+                买单
+              </Button>
+            )}
+          </div>
+        ) : (
+          visit.checkout && (
+            <Button variant="secondary" icon={<ReceiptText className="size-4" />} onClick={() => onAction('records')} data-testid="bill-checkout">
+              结账单 {visit.checkout.checkoutNo.slice(-4)}
+            </Button>
+          )
+        )}
+      </div>
+      {open && can('frontdesk.operate') && (
+        <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="cashier-post-actions">
+          <Button variant="primary" className="min-w-[8rem] flex-1" icon={<Plus className="size-4" />} onClick={() => onAction('add')} kbd="F4" data-testid="action-add">
+            补单
+          </Button>
+          <Button variant="secondary" icon={<Hash className="size-4" />} onClick={() => onAction('buy')} kbd="F6" data-testid="action-buy">
+            买角
+          </Button>
+          <Button variant="secondary" icon={<Link2 className="size-4" />} onClick={() => onAction('group')} kbd={hotkeyOf('group')} data-testid="action-group">
+            同行
+          </Button>
+          {/* 收银台不换牌：在发卡台 */}
+          <span className="flex items-center gap-1 text-[12px] text-ink-3" data-testid="cashier-issue-hint">
+            <Lock className="size-3.5 shrink-0" />
+            换牌在
+            <button type="button" onClick={() => navigate(`/crm/frontdesk?v=${visit.id}`)} className="font-semibold text-pine hover:underline" data-testid="go-issue">
+              发卡台 →
+            </button>
+          </span>
+        </div>
+      )}
+    </div>
+  );
   return (
     <section aria-label={`手牌 ${visit.tag.code} ${issue ? '客人卡' : '账单'}`} data-testid="bill-panel" data-desk={desk} className="flex h-full min-h-0 flex-col">
       {/* 抬头 */}
-      <header className="shrink-0 border-b border-line px-5 pt-4 pb-3.5">
+      <header className={cn('shrink-0 border-b border-line px-5', compact ? 'pt-3 pb-2.5' : 'pt-4 pb-3.5')}>
         {/* 收银台（8.2.33 起左边不再常驻清单）：抬头一行——牌号、分区、入场与在店时长、同行、离店与超时状态 */}
         {compact && (
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1" data-testid="bill-compact-head">
@@ -320,361 +602,204 @@ export function BillPanel({
         )}
       </header>
 
-      {/* 小票正文 */}
-      <div className="@container scroll-thin min-h-0 flex-1 overflow-y-auto bg-paper-2/40 px-4 py-4">
-        {pendingHere.map((p) => (
-          <Notice
-            key={p.key}
-            tone="warning"
-            title={`${FRONTDESK_OP_LABELS[p.type]}结果待确认`}
-            className="mb-3"
-            action={
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  // 8.2.1：押金在押金对话框里处理；单项打折回到那一行的「折」
-                  if (p.type === 'tag_deposit' || p.type === 'tag_deposit_refund') return setDepositOpen(true);
-                  // 8.2.7：锁牌外出、解锁在锁牌对话框里处理
-                  if (p.type === 'tag_away_lock' || p.type === 'tag_away_unlock') return setAwayLockOpen(true);
-                  if (p.type === 'line_discount') {
-                    const lineId = Number(/\/lines\/(\d+)\//.exec(p.url)?.[1]);
-                    const line = visit.lines.find((l) => l.id === lineId);
-                    if (line) setDiscounting(line);
-                    return;
-                  }
-                  onAction(p.type === 'bill_post' ? 'add' : p.type === 'checkout' ? 'checkout' : p.type === 'line_move' ? 'move' : p.type === 'visit_incident' ? 'incident' : 'swap');
-                }}
-                data-testid="bill-pending-resolve"
-              >
-                去处理
-              </Button>
-            }
-          >
-            {p.summary}。确认前请勿重复登记，以免多记一笔。
-          </Notice>
-        ))}
-        {/* 收银台宽屏放大账单区：够宽时明细在左、权益与备注在右 */}
-        <div
-          className={cn(
-            compact &&
-              '@min-[44rem]:grid @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] @min-[44rem]:items-start @min-[44rem]:gap-4 @min-[60rem]:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,21rem)]',
-          )}
-        >
-          <div className="relative rounded-[14px] border border-line bg-card px-4 pt-3 pb-4 shadow-card" data-testid="receipt">
-            <div className="flex items-center justify-between border-b border-dashed border-line-strong pb-2 text-[12px] text-ink-3">
-              <span className="flex items-center gap-1 font-semibold">
-                <ReceiptText className="size-3.5" /> {issue ? '已挂的项目' : `账单 ${visit.bill.billNo}`}
-              </span>
-              <span>
-                {active.length} 项有效{issue && ' · 补单、作废在收银台'}
-                {!issue && active.length > 0 && <span className="ml-2 hidden text-ink-3 md:inline">↓ 选明细 · Del 作废 · / 打折</span>}
-              </span>
+      {compact ? (
+        // 8.2.33（店主 2026-11-29）：收银台三栏各占一块、各自滚动——左边账单（明细在卡片里滚，应收与买单、补单固定在卡片底下），
+        // 中间项目操作 / 优惠操作，右边同组、权益、押金、备注。整页不滚，按钮始终看得见
+        <div className="@container flex min-h-0 flex-1 flex-col bg-paper-2/40">
+          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 py-3 @min-[44rem]:grid @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] @min-[44rem]:grid-rows-[auto_minmax(0,1fr)] @min-[44rem]:gap-3 @min-[44rem]:overflow-hidden @min-[60rem]:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,21rem)] @min-[60rem]:grid-rows-[minmax(0,1fr)]">
+            <div className="flex min-h-0 flex-col rounded-[14px] border border-line bg-card shadow-card" data-testid="receipt">
+              <div className="shrink-0 px-4 pt-3">{receiptHead}</div>
+              <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-3" data-testid="receipt-scroll">
+                {pendingHere.length > 0 && <div className="pt-3">{pendingNotices}</div>}
+                {receiptBody}
+                {historyBlock}
+              </div>
+              {!issue && checkoutBar}
             </div>
-            {active.length === 0 ? (
-              <div className="py-8 text-center">
-                <p className="text-[14px] font-bold text-ink-2">还没有挂账</p>
-                <p className="mt-1 text-[12.5px] text-ink-3">门票结账时按在店时长计算；项目、饮品等可随时挂到这张手牌</p>
-                {!issue && open && can('frontdesk.operate') && (
-                  <Button className="mt-3" variant="secondary" icon={<Plus className="size-4" />} onClick={() => onAction('add')}>
-                    补单
-                  </Button>
-                )}
-              </div>
-            ) : (
-              BILL_SOURCES.filter((src) => active.some((l) => l.source === src)).map((src) => {
-                const rows = active.filter((l) => l.source === src);
-                return (
-                  <div key={src} className="pt-3">
-                    <div className="flex items-center justify-between text-[12px] font-bold text-ink-3">
-                      <span>{BILL_SOURCE_LABELS[src]}</span>
-                      <Money cents={rows.reduce((s, l) => s + (l.discount ? l.discount.finalAmount : l.amount), 0)} />
-                    </div>
-                    <ul className="mt-1.5 space-y-1.5">
-                      {rows.map((l) => (
-                        <LineRow
-                          key={l.id}
-                          line={l}
-                          canVoid={!issue && open && can('frontdesk.operate')}
-                          allowed={l.source === 'dining' || canFix(l.postedById, l.postedAt)}
-                          selfMinutes={selfMinutes}
-                          onVoid={() => voidLine(l)}
-                          canDiscount={discountable(l)}
-                          onDiscount={() => discountLine(l)}
-                          picked={compact && l.id === pickedId}
-                          onPick={compact ? () => setPickedId(l.id) : undefined}
-                        />
-                      ))}
-                    </ul>
-                  </div>
-                );
-              })
+            {!issue && open && (
+              <LineOps
+                line={picked}
+                canVoid={!!picked && voidable(picked)}
+                canDiscount={!!picked && discountable(picked)}
+                canMove={active.length > 0 && can('frontdesk.operate')}
+                onPrice={() => picked && discountLine(picked, 'price')}
+                onRate={() => picked && discountLine(picked, 'rate')}
+                onFree={() => picked && discountLine(picked, 'free')}
+                onVoid={() => picked && voidLine(picked)}
+                onMove={() => onAction('move')}
+              />
             )}
-            {voided.length > 0 && (
-              <div className="mt-3 border-t border-dashed border-line pt-2">
-                <button type="button" onClick={() => setShowVoided((v) => !v)} className="flex items-center gap-1 text-[12px] font-semibold text-ink-3 hover:text-ink">
-                  <ChevronDown className={cn('size-3.5 transition-transform', showVoided && 'rotate-180')} />
-                  已作废 {voided.length} 项（留痕，不计入未结）
-                </button>
-                {showVoided && (
-                  <ul className="mt-1.5 space-y-1.5">
-                    {voided.map((l) => (
-                      <li key={l.id} className="text-[12.5px] text-ink-3">
-                        <div className="flex items-baseline gap-2">
-                          <span className="min-w-0 flex-1 truncate line-through">
-                            {l.name} × {l.quantity}
-                            {l.technician && ` · ${technicianText(l.technician)}`}
-                          </span>
-                          <Money cents={l.amount} className="line-through" />
-                        </div>
-                        <p className="text-[12px]">
-                          {l.voidReason} · {l.voidedByName} {l.voidedAt && formatTime(l.voidedAt)}
-                        </p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-            <div className="mt-3 border-t border-dashed border-line-strong pt-2.5" data-testid="bill-ticket">
-              {visit.ticket ? (
-                <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px]">
-                  <Ticket className="size-3.5 self-center text-pine" />
-                  <span className="font-semibold">{issue ? `票种 · ${visit.ticket.name}` : `门票 · ${visit.ticket.name}（${visit.ticket.tierLabel}）`}</span>
-                  {!issue && <Money cents={visit.ticket.amount} className="font-bold" />}
-                  {!issue &&
-                    open &&
-                    (visit.ticket.endAt ? (
-                      // 反结账后重结：门票按第一次结账的时刻计算，不再跳档
-                      <span className="text-[12px] text-ink-3">按第一次结账 {formatTime(visit.ticket.endAt)} 计算</span>
-                    ) : (
-                      <span className="text-[12px] text-ink-3">
-                        {formatTime(visit.ticket.nextJumpAt)} 后 <Money cents={visit.ticket.nextAmount} />
-                      </span>
-                    ))}
-                  {visit.ticket.extension && (
-                    <span className="text-[12px] text-lake" data-testid="bill-ticket-extension">
-                      会员浴票延迟 {minutesText(visit.ticket.extension.minutes)}
-                    </span>
-                  )}
-                  <span className="flex-1" />
-                  {open && can('frontdesk.operate') && (
-                    <button type="button" onClick={() => onAction('ticket')} className="text-[12.5px] font-semibold text-pine hover:underline" data-testid="bill-ticket-change">
-                      改票种
-                    </button>
-                  )}
-                </p>
-              ) : open ? (
-                <p className="flex flex-wrap items-center gap-2 text-[13px] text-clay">
-                  <Ticket className="size-3.5" /> {issue ? '还没有选票种（结账前需要选择）' : '还没有选票种（结账时选）'}
-                  {can('frontdesk.operate') && (
-                    <button type="button" onClick={() => onAction('ticket')} className="font-semibold text-pine hover:underline" data-testid="bill-ticket-change">
-                      选择票种
-                    </button>
-                  )}
-                </p>
-              ) : null}
-              <p className="mt-1 flex items-center gap-1.5 text-[12px] text-ink-3">
-                <PendingBadge title="门票按每 12 小时跳一档计算（店主 #31）；跳档宽限默认 0 分钟、1 米以下儿童免票为默认做法，待确认" />
-                门票离店结账时按在店时长计算（每 12 小时跳一档），不预先挂账
-              </p>
-            </div>
-          </div>
-          {/* 8.2.33（店主 2026-11-29，参照领浴收银台）：项目操作、优惠操作两块，作用在点选的那一行明细上 */}
-          {compact && !issue && open && (
-            <LineOps
-              line={picked}
-              canVoid={!!picked && voidable(picked)}
-              canDiscount={!!picked && discountable(picked)}
-              canMove={active.length > 0 && can('frontdesk.operate')}
-              onPrice={() => picked && discountLine(picked, 'price')}
-              onRate={() => picked && discountLine(picked, 'rate')}
-              onFree={() => picked && discountLine(picked, 'free')}
-              onVoid={() => picked && voidLine(picked)}
-              onMove={() => onAction('move')}
-            />
-          )}
-          <div className={cn('min-w-0', compact && '@min-[44rem]:[&>*:first-child]:mt-0')}>
-            {/* 8.2.33 收银台：同组客人排成小表，放在右栏最上面（明细独占左栏的高度） */}
-            {compact && visit.group && (
-              <div className="mt-3 rounded-[14px] border border-line bg-card px-3.5 pt-2.5 pb-2 shadow-card" data-testid="bill-group">
-                <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                  <span className="flex items-center gap-1 font-bold text-pine">
-                    <Link2 className="size-3.5" /> 同组 {visit.group.groupNo}
-                  </span>
-                  <span className="text-ink-3">
-                    同组未结 <Money cents={visit.group.openAmountCents} size="key" className="text-ink" />
-                  </span>
-                </div>
-                <GroupMates visit={visit} onSelectVisit={onSelectVisit} onChanged={onChanged} table now={now} />
-              </div>
-            )}
-            {extra}
-            <AwayLockBlock visit={visit} cashier={!issue} onOpen={() => setAwayLockOpen(true)} />
-            <DepositBlock visit={visit} onOpen={() => setDepositOpen(true)} />
-            <RemarksBoard visit={visit} onChanged={onChanged} />
+            <div className="scroll-thin min-w-0 @min-[44rem]:min-h-0 @min-[44rem]:overflow-y-auto @min-[44rem]:[&>*:first-child]:mt-0">{rightColumn}</div>
           </div>
         </div>
+      ) : (
+        <>
+          {/* 小票正文 */}
+          <div className="@container scroll-thin min-h-0 flex-1 overflow-y-auto bg-paper-2/40 px-4 py-4">
+            {pendingNotices}
+            {/* 收银台宽屏放大账单区：够宽时明细在左、权益与备注在右 */}
+            <div
+              className={cn(
+                compact &&
+                  '@min-[44rem]:grid @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] @min-[44rem]:items-start @min-[44rem]:gap-4 @min-[60rem]:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,21rem)]',
+              )}
+            >
+              <div className="relative rounded-[14px] border border-line bg-card px-4 pt-3 pb-4 shadow-card" data-testid="receipt">
+                {receiptHead}
+                {receiptBody}
+              </div>
+              <div className={cn('min-w-0', compact && '@min-[44rem]:[&>*:first-child]:mt-0')}>{rightColumn}</div>
+            </div>
 
-        <button type="button" onClick={() => setShowHistory((v) => !v)} className="mt-3 flex items-center gap-1 px-1 text-[12px] font-semibold text-ink-3 hover:text-ink">
-          <ChevronDown className={cn('size-3.5 transition-transform', showHistory && 'rotate-180')} />
-          经办记录（{visit.history.length}）
-        </button>
-        {showHistory && (
-          <ol className="mt-1.5 space-y-1 border-l-2 border-line pl-3" data-testid="bill-history">
-            {visit.history.map((h, i) => (
-              <li key={i} className="text-[12px] text-ink-2">
-                <span className="num text-ink-3">{formatTime(h.at)}</span> {h.text} <span className="text-ink-3">· {h.operatorName}</span>
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
+            {historyBlock}
+          </div>
 
-      {/* 合计与操作：按小票栏实际宽度（容器查询）排版，金额与按钮都完整显示。
+          {/* 合计与操作：按小票栏实际宽度（容器查询）排版，金额与按钮都完整显示。
           较窄时（平板横屏右栏 360px）预结账、结账排到合计下方各占一半；够宽时与合计并排，
           金额位数多、一行放不下时按钮换到下一行靠右（合计上下的说明文字不撑宽这一行，随金额宽度折行） */}
-      <footer className="@container shrink-0 border-t border-line bg-card px-5 pt-3 pb-4 shadow-[0_-8px_24px_-18px_rgb(28_35_31/0.3)]">
-        <div className="flex flex-col gap-2.5 @min-[22rem]:flex-row @min-[22rem]:flex-wrap @min-[22rem]:items-end @min-[22rem]:gap-x-2">
-          {!issue && open && visit.ticket ? (
-            // 8.2.27（收银 demo「应收大字」）：收银台最要紧的是此刻要收多少——含门票的应收用大字，已挂明细降到下面一行
-            <div className="@min-[22rem]:grow">
-              <p className="w-0 min-w-full text-[12px] font-semibold text-ink-3">此刻应收（含门票）</p>
-              <span data-testid="bill-due">
-                <Money cents={visit.bill.amountCents - discountCents + visit.ticket.amount} className="text-[36px] leading-tight font-bold text-pine" />
-              </span>
-              <p className="w-0 min-w-full text-[12.5px] text-ink-3">
-                已挂明细{' '}
-                <span data-testid="bill-total">
-                  <Money cents={visit.bill.amountCents - discountCents} className="font-bold text-ink-2" />
-                </span>{' '}
-                · 门票 <Money cents={visit.ticket.amount} />
-              </p>
-              {discountCents > 0 && (
-                <p className="w-0 min-w-full text-[12px] text-ember" data-testid="bill-line-discount">
-                  原价 <Money cents={visit.bill.amountCents} /> · 单项打折已减 <Money cents={discountCents} />
-                </p>
+          <footer className="@container shrink-0 border-t border-line bg-card px-5 pt-3 pb-4 shadow-[0_-8px_24px_-18px_rgb(28_35_31/0.3)]">
+            <div className="flex flex-col gap-2.5 @min-[22rem]:flex-row @min-[22rem]:flex-wrap @min-[22rem]:items-end @min-[22rem]:gap-x-2">
+              {!issue && open && visit.ticket ? (
+                // 8.2.27（收银 demo「应收大字」）：收银台最要紧的是此刻要收多少——含门票的应收用大字，已挂明细降到下面一行
+                <div className="@min-[22rem]:grow">
+                  <p className="w-0 min-w-full text-[12px] font-semibold text-ink-3">此刻应收（含门票）</p>
+                  <span data-testid="bill-due">
+                    <Money cents={visit.bill.amountCents - discountCents + visit.ticket.amount} className="text-[36px] leading-tight font-bold text-pine" />
+                  </span>
+                  <p className="w-0 min-w-full text-[12.5px] text-ink-3">
+                    已挂明细{' '}
+                    <span data-testid="bill-total">
+                      <Money cents={visit.bill.amountCents - discountCents} className="font-bold text-ink-2" />
+                    </span>{' '}
+                    · 门票 <Money cents={visit.ticket.amount} />
+                  </p>
+                  {discountCents > 0 && (
+                    <p className="w-0 min-w-full text-[12px] text-ember" data-testid="bill-line-discount">
+                      原价 <Money cents={visit.bill.amountCents} /> · 单项打折已减 <Money cents={discountCents} />
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="@min-[22rem]:grow">
+                  <p className="w-0 min-w-full text-[12px] font-semibold text-ink-3">{issue ? '已挂合计（不含门票）' : open ? '本牌未结（已挂明细）' : '账单金额'}</p>
+                  <span data-testid="bill-total">
+                    <Money cents={visit.bill.amountCents - discountCents} className={cn('leading-tight font-bold text-ink', issue ? 'text-[22px]' : 'text-[30px]')} />
+                  </span>
+                  {discountCents > 0 && (
+                    <p className="w-0 min-w-full text-[12px] text-ember" data-testid="bill-line-discount">
+                      原价 <Money cents={visit.bill.amountCents} /> · 单项打折已减 <Money cents={discountCents} />
+                    </p>
+                  )}
+                </div>
+              )}
+              {issue ? (
+                // 发卡台不结账：有结账权限的人从这里带着这张手牌去收银台；已经结过的去收银台看结账单
+                (open ? can('frontdesk.checkout') : !!visit.checkout) && (
+                  <Button
+                    variant="secondary"
+                    className="@min-[22rem]:ml-auto"
+                    icon={<ArrowRight className="size-4" />}
+                    // 按钮只带着手牌过去（到了可以先加项目、打折）；发卡台按 F9「买单」才到了直接打开结账
+                    onClick={() => navigate(`/crm/cashier?v=${visit.id}`)}
+                    data-testid="go-cashier"
+                  >
+                    {open ? '去收银台结账' : '去收银台看结账单'}
+                  </Button>
+                )
+              ) : open ? (
+                <div className="flex flex-wrap gap-2 @min-[22rem]:ml-auto">
+                  {/* 打单（8.1.44 第 9 条）：打一张预结单给客人核对，不收款、不释放手牌 */}
+                  <Button
+                    variant="secondary"
+                    className="flex-auto @min-[22rem]:flex-none"
+                    icon={<Printer className="size-4" />}
+                    onClick={() => onAction('print')}
+                    kbd={hotkeyOf('print')}
+                    data-testid="action-print"
+                  >
+                    打单
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    className="flex-auto @min-[22rem]:flex-none"
+                    icon={<ReceiptText className="size-4" />}
+                    onClick={() => onAction('preview')}
+                    kbd="F8"
+                    data-testid="action-preview"
+                  >
+                    预结账
+                  </Button>
+                  {can('frontdesk.checkout') && (
+                    // 买单就是结账（8.1.44 第 9 条：收银台的说法）
+                    <Button
+                      variant="accent"
+                      className="flex-auto @min-[22rem]:flex-none"
+                      icon={<Banknote className="size-4" />}
+                      onClick={() => onAction('checkout')}
+                      kbd="F9"
+                      data-testid="action-checkout"
+                    >
+                      买单
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                visit.checkout && (
+                  <Button variant="secondary" className="@min-[22rem]:ml-auto" icon={<ReceiptText className="size-4" />} onClick={() => onAction('records')} data-testid="bill-checkout">
+                    结账单 {visit.checkout.checkoutNo.slice(-4)}
+                  </Button>
+                )
               )}
             </div>
-          ) : (
-            <div className="@min-[22rem]:grow">
-              <p className="w-0 min-w-full text-[12px] font-semibold text-ink-3">{issue ? '已挂合计（不含门票）' : open ? '本牌未结（已挂明细）' : '账单金额'}</p>
-              <span data-testid="bill-total">
-                <Money cents={visit.bill.amountCents - discountCents} className={cn('leading-tight font-bold text-ink', issue ? 'text-[22px]' : 'text-[30px]')} />
-              </span>
-              {discountCents > 0 && (
-                <p className="w-0 min-w-full text-[12px] text-ember" data-testid="bill-line-discount">
-                  原价 <Money cents={visit.bill.amountCents} /> · 单项打折已减 <Money cents={discountCents} />
-                </p>
-              )}
-            </div>
-          )}
-          {issue ? (
-            // 发卡台不结账：有结账权限的人从这里带着这张手牌去收银台；已经结过的去收银台看结账单
-            (open ? can('frontdesk.checkout') : !!visit.checkout) && (
-              <Button
-                variant="secondary"
-                className="@min-[22rem]:ml-auto"
-                icon={<ArrowRight className="size-4" />}
-                // 按钮只带着手牌过去（到了可以先加项目、打折）；发卡台按 F9「买单」才到了直接打开结账
-                onClick={() => navigate(`/crm/cashier?v=${visit.id}`)}
-                data-testid="go-cashier"
-              >
-                {open ? '去收银台结账' : '去收银台看结账单'}
-              </Button>
-            )
-          ) : open ? (
-            <div className="flex flex-wrap gap-2 @min-[22rem]:ml-auto">
-              {/* 打单（8.1.44 第 9 条）：打一张预结单给客人核对，不收款、不释放手牌 */}
-              <Button
-                variant="secondary"
-                className="flex-auto @min-[22rem]:flex-none"
-                icon={<Printer className="size-4" />}
-                onClick={() => onAction('print')}
-                kbd={hotkeyOf('print')}
-                data-testid="action-print"
-              >
-                打单
-              </Button>
-              <Button
-                variant="secondary"
-                className="flex-auto @min-[22rem]:flex-none"
-                icon={<ReceiptText className="size-4" />}
-                onClick={() => onAction('preview')}
-                kbd="F8"
-                data-testid="action-preview"
-              >
-                预结账
-              </Button>
-              {can('frontdesk.checkout') && (
-                // 买单就是结账（8.1.44 第 9 条：收银台的说法）
-                <Button
-                  variant="accent"
-                  className="flex-auto @min-[22rem]:flex-none"
-                  icon={<Banknote className="size-4" />}
-                  onClick={() => onAction('checkout')}
-                  kbd="F9"
-                  data-testid="action-checkout"
-                >
-                  买单
+            {!issue && open && can('frontdesk.operate') && (
+              // 8.1.44（第 9、10 条）：加项目、买角在收银台，作废 / 退菜在每条明细上（照旧留原因与经办人）
+              <div className="mt-3 flex flex-wrap gap-2" data-testid="cashier-post-actions">
+                <Button variant="primary" size="lg" className="flex-1" icon={<Plus className="size-[18px]" />} onClick={() => onAction('add')} kbd="F4" data-testid="action-add">
+                  补单
                 </Button>
-              )}
-            </div>
-          ) : (
-            visit.checkout && (
-              <Button variant="secondary" className="@min-[22rem]:ml-auto" icon={<ReceiptText className="size-4" />} onClick={() => onAction('records')} data-testid="bill-checkout">
-                结账单 {visit.checkout.checkoutNo.slice(-4)}
-              </Button>
-            )
-          )}
-        </div>
-        {!issue && open && can('frontdesk.operate') && (
-          // 8.1.44（第 9、10 条）：加项目、买角在收银台，作废 / 退菜在每条明细上（照旧留原因与经办人）
-          <div className="mt-3 flex flex-wrap gap-2" data-testid="cashier-post-actions">
-            <Button variant="primary" size="lg" className="flex-1" icon={<Plus className="size-[18px]" />} onClick={() => onAction('add')} kbd="F4" data-testid="action-add">
-              补单
-            </Button>
-            <Button variant="secondary" size="lg" icon={<Hash className="size-4" />} onClick={() => onAction('buy')} kbd="F6" data-testid="action-buy">
-              买角
-            </Button>
-            {/* 8.2.1：组合 / 拆分同行两个台都有 */}
-            <Button variant="secondary" size="lg" icon={<Link2 className="size-4" />} onClick={() => onAction('group')} kbd={hotkeyOf('group')} data-testid="action-group">
-              同行
-            </Button>
-          </div>
-        )}
-        {!issue && open && (
-          // 收银台不换牌、不绑同行：这几样照旧在发卡台
-          <p className="mt-2 flex flex-wrap items-center gap-x-1.5 text-[12px] text-ink-3" data-testid="cashier-issue-hint">
-            <Lock className="size-3.5 shrink-0" />
-            换牌在发卡台。
-            {can('frontdesk.operate') && (
-              <button type="button" onClick={() => navigate(`/crm/frontdesk?v=${visit.id}`)} className="font-semibold text-pine hover:underline" data-testid="go-issue">
-                去发卡台 →
-              </button>
+                <Button variant="secondary" size="lg" icon={<Hash className="size-4" />} onClick={() => onAction('buy')} kbd="F6" data-testid="action-buy">
+                  买角
+                </Button>
+                {/* 8.2.1：组合 / 拆分同行两个台都有 */}
+                <Button variant="secondary" size="lg" icon={<Link2 className="size-4" />} onClick={() => onAction('group')} kbd={hotkeyOf('group')} data-testid="action-group">
+                  同行
+                </Button>
+              </div>
             )}
-          </p>
-        )}
-        {issue && open && can('frontdesk.operate') && (
-          <div className="mt-3 flex gap-2">
-            <Button variant="secondary" size="lg" className="flex-1" icon={<ArrowLeftRight className="size-4" />} onClick={() => onAction('swap')} data-testid="action-swap">
-              换牌
-            </Button>
-            <Button variant="secondary" size="lg" icon={<Link2 className="size-4" />} onClick={() => onAction('group')} kbd={hotkeyOf('group')} data-testid="action-group">
-              同行
-            </Button>
-            <MoreMenu
-              items={[
-                { icon: <UserPlus className="size-4" />, label: '再发一张同行手牌', onClick: () => onAction('companion') },
-                { icon: <Link2 className="size-4" />, label: visit.group ? '改为与其他客人同行' : '与在店客人同行', onClick: () => onAction('join') },
-                ...(active.length ? [{ icon: <Shuffle className="size-4" />, label: '明细转到别的手牌', onClick: () => onAction('move') }] : []),
-                ...(visit.group ? [{ icon: <LogOut className="size-4" />, label: '退出同行组', onClick: leaveGroup }] : []),
-                { icon: <Undo2 className="size-4" />, label: '撤销误开的牌', onClick: () => setCancelling(true), danger: true },
-              ]}
-            />
-          </div>
-        )}
-      </footer>
+            {!issue && open && (
+              // 收银台不换牌、不绑同行：这几样照旧在发卡台
+              <p className="mt-2 flex flex-wrap items-center gap-x-1.5 text-[12px] text-ink-3" data-testid="cashier-issue-hint">
+                <Lock className="size-3.5 shrink-0" />
+                换牌在发卡台。
+                {can('frontdesk.operate') && (
+                  <button type="button" onClick={() => navigate(`/crm/frontdesk?v=${visit.id}`)} className="font-semibold text-pine hover:underline" data-testid="go-issue">
+                    去发卡台 →
+                  </button>
+                )}
+              </p>
+            )}
+            {issue && open && can('frontdesk.operate') && (
+              <div className="mt-3 flex gap-2">
+                <Button variant="secondary" size="lg" className="flex-1" icon={<ArrowLeftRight className="size-4" />} onClick={() => onAction('swap')} data-testid="action-swap">
+                  换牌
+                </Button>
+                <Button variant="secondary" size="lg" icon={<Link2 className="size-4" />} onClick={() => onAction('group')} kbd={hotkeyOf('group')} data-testid="action-group">
+                  同行
+                </Button>
+                <MoreMenu
+                  items={[
+                    { icon: <UserPlus className="size-4" />, label: '再发一张同行手牌', onClick: () => onAction('companion') },
+                    { icon: <Link2 className="size-4" />, label: visit.group ? '改为与其他客人同行' : '与在店客人同行', onClick: () => onAction('join') },
+                    ...(active.length ? [{ icon: <Shuffle className="size-4" />, label: '明细转到别的手牌', onClick: () => onAction('move') }] : []),
+                    ...(visit.group ? [{ icon: <LogOut className="size-4" />, label: '退出同行组', onClick: leaveGroup }] : []),
+                    { icon: <Undo2 className="size-4" />, label: '撤销误开的牌', onClick: () => setCancelling(true), danger: true },
+                  ]}
+                />
+              </div>
+            )}
+          </footer>
+        </>
+      )}
 
       <QuickReasonDialog
         open={!!voiding}
