@@ -94,3 +94,69 @@ test.describe('RD-01 冲正二次确认', () => {
     await expect(page.getByTestId('gf-alloc')).toContainText(`（冲正 #${run.id}）`);
   });
 });
+
+const HERE = { latitude: 31.230416, longitude: 121.473701 };
+/** 正北约 850 米 */
+const FAR = { latitude: 31.238056, longitude: 121.473701 };
+
+test.describe('RD-05 打卡围栏', () => {
+  test('拒绝定位置灰并提示；范围外置灰写距离；走进范围自动变深色、能打卡', async ({ page, browser }) => {
+    await login(page, 'linlan');
+    const stamp = Date.now().toString(36).slice(-5);
+    const me = await json<{ store: { id: number } }>(page, 'get', '/api/auth/me');
+    const make = (path: string, data: object) =>
+      json<{ locations: { id: number; name: string; version: number }[]; groups: { id: number; name: string; version: number }[] }>(page, 'post', `/api/oa/attendance/${path}`, {
+        clientKey: randomUUID(),
+        storeId: me.store.id,
+        ...data,
+      });
+    const username = `wf${stamp}`;
+    const hired = await json<{ id: number }>(page, 'post', '/api/staff', { username, displayName: `围栏员${stamp}`, position: 'front.staff', password: PASSWORD });
+    const loc = (await make('locations', { name: `围栏${stamp}`, lat: HERE.latitude, lng: HERE.longitude, radiusM: 200 })).locations.find((l) => l.name === `围栏${stamp}`)!;
+    const group = (await make('groups', { name: `围栏组${stamp}`, gpsRequired: true, locationIds: [loc.id], memberIds: [hired.id] })).groups.find((g) => g.name === `围栏组${stamp}`)!;
+    const signIn = async (p: Page) => {
+      expect((await p.request.post('/api/auth/login', { data: { username, password: newPassword } })).status()).toBe(200);
+    };
+    const newPassword = `Fence-${stamp}-2026`;
+    // 第一次登录改密码
+    {
+      const c = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+      const p = await c.newPage();
+      expect((await p.request.post('/api/auth/login', { data: { username, password: PASSWORD } })).status()).toBe(200);
+      expect((await p.request.post('/api/auth/change-password', { data: { currentPassword: PASSWORD, newPassword } })).status()).toBe(200);
+      await c.close();
+    }
+
+    // 不给定位权限：置灰 + 「获取定位失败，请检查手机定位权限」
+    const denied = await browser.newContext({ baseURL: test.info().project.use.baseURL, permissions: [] });
+    const d = await denied.newPage();
+    await signIn(d);
+    await d.goto('/oa/punch');
+    await expect(d.getByTestId('punch-gate')).toHaveAttribute('data-state', 'failed');
+    await expect(d.getByTestId('punch-gate')).toContainText('获取定位失败，请检查手机定位权限');
+    await expect(d.getByTestId('punch-button')).toBeDisabled();
+    await denied.close();
+
+    // 范围外：置灰，写最近的打卡点与距离
+    const ctx = await browser.newContext({ baseURL: test.info().project.use.baseURL, geolocation: FAR, permissions: ['geolocation'] });
+    const emp = await ctx.newPage();
+    await signIn(emp);
+    await emp.goto('/oa/punch');
+    await expect(emp.getByTestId('punch-gate')).toHaveAttribute('data-state', 'out');
+    await expect(emp.getByTestId('punch-gate')).toContainText('不在打卡范围内，请到达打卡点后再打卡');
+    await expect(emp.getByTestId('punch-gate')).toContainText(`「围栏${stamp}」约 85`);
+    await expect(emp.getByTestId('punch-button')).toBeDisabled();
+
+    // 走进范围：不点「重新定位」，跟着位置自动变成可点
+    await ctx.setGeolocation(HERE);
+    await expect(emp.getByTestId('punch-gate')).toHaveAttribute('data-state', 'in', { timeout: 15_000 });
+    await expect(emp.getByTestId('punch-button')).toBeEnabled();
+    await emp.getByTestId('punch-button').click();
+    await expect(emp.getByTestId('punch-last')).toContainText('刚才');
+    await ctx.close();
+
+    // 收尾：停用考勤组与打卡点
+    await json(page, 'put', `/api/oa/attendance/groups/${group.id}`, { name: `围栏组${stamp}`, gpsRequired: true, active: false, version: group.version });
+    await json(page, 'put', `/api/oa/attendance/locations/${loc.id}`, { name: `围栏${stamp}`, lat: HERE.latitude, lng: HERE.longitude, radiusM: 200, active: false, version: loc.version });
+  });
+});
