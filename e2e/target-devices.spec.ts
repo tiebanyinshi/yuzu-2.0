@@ -1205,12 +1205,16 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await expectFits(page);
     await expectOnScreen(page, ['action-swap', 'go-cashier']);
   },
-  // 收银台（8.1.15）：查找框、排序、待结账清单；点第一张手牌，账单上的打单、预结账、买单、加项目、买角在屏幕里（8.1.44）
+  // 收银台（8.1.15）：查找框、在店清单（8.2.33 收进抽屉，里面有排序）；点第一张手牌，账单上的打单、预结账、买单、补单、买角在屏幕里（8.1.44）
   cashier: async (page) => {
     await page.goto('/crm/cashier');
-    await expect(page.getByTestId('cashier-queue')).toBeVisible();
+    await expect(page.getByTestId('cashier-empty')).toBeVisible();
     await expectFits(page);
-    await expectOnScreen(page, ['tag-search', 'queue-sort']);
+    await expectOnScreen(page, ['tag-search', 'open-queue']);
+    await page.getByTestId('open-queue').click();
+    // 抽屉滑进来要一下，停稳了再量
+    await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'));
+    await expectOnScreen(page, ['queue-sort']);
     await page.getByTestId('cashier-queue').locator('button[data-testid^="queue-"]').first().click();
     await expect(page.getByTestId('bill-panel')).toHaveAttribute('data-desk', 'cashier');
     await expectFits(page);

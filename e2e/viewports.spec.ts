@@ -378,7 +378,7 @@ test.describe('视口冒烟', () => {
 
     // 收银台：带着这张手牌过去；应收、买单与加项目按钮在一屏之内
     await panel.getByTestId('go-cashier').click();
-    await expect(page.getByTestId('cashier-queue')).toBeVisible();
+    await expect(page.getByTestId('cashier-layout')).toBeVisible();
     await expect(panel.getByTestId('bill-tag')).toHaveText('A8075');
     await inScreen(['bill-total', 'action-preview', 'action-checkout', 'action-add', 'action-buy']);
     await expectFits(page);

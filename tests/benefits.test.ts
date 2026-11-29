@@ -331,7 +331,7 @@ describe('事件礼', () => {
   it('生日礼：L1·初 起；建档时还是 L0 不发，生日前 3 天里升到 L1 当场发，每年一次', async () => {
     await publish('QY-020', { templateId: gift.id, quantity: 1 });
     const birthday = shiftDate(today, 2);
-    const m = await newMember('生日会员', `1990-${birthday.slice(5)}`);
+    const m = await newMember('生日会员', `1992-${birthday.slice(5)}`);
     expect((await grantsOf(m)).filter((g) => g.code === 'QY-020')).toHaveLength(0);
     await recharge(m, yuan(5000));
     expect((await grantsOf(m)).filter((g) => g.code === 'QY-020')).toEqual([expect.objectContaining({ eventKey: `birthday:${birthday.slice(0, 4)}` })]);
@@ -508,7 +508,7 @@ describe('当天改了生日、节日当周才够格、补跑多步到期', () =
     const graceEnd = shiftDate(before.cycleEnd!, r.graceDays);
     const day = shiftDate(graceEnd, 1);
     // 生日在处理那天的两天后（生日前 3 天到账，那天正该发）
-    await setBirthday(m, `1990-${shiftDate(day, 2).slice(5)}`);
+    await setBirthday(m, `1992-${shiftDate(day, 2).slice(5)}`);
     // 那天到期处理还没轮到这一位（或这一位出错、锁等超时）：会员权益的自动发放、发券规则的 L2 生日礼都先跳过，不按过期的 L2 发
     const rule = await api(ctx.app, ctx.owner, 'POST', '/api/coupons/rules', { clientKey: randomUUID(), kind: 'birthday', level: 2, templateId: gift.id, quantity: 1 });
     expect(rule.status, JSON.stringify(rule.body)).toBe(200);

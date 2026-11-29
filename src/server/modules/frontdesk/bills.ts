@@ -89,6 +89,11 @@ export const PostInput = z
     expectedTotal: positiveCents('本次合计'),
     /** 按实际时间补录纸质单（R1.9）：纸质单号与实际时间；平时不带 */
     backfill: BackfillInput,
+    /**
+     * 收银台「补单」（8.2.33，店主 2026-11-29）：餐饮的菜只记账、不出厨房单（后厨已经做过，免得再做一遍）——出品单一建就是已上桌，
+     * 不扣今天的沽清（与补录纸质单同一个做法），用料照样扣。不带时与升级前的请求完全相同（幂等摘要不变）
+     */
+    noKitchen: z.literal(true).optional(),
     /** 8.1.15（块 B3）：整单备注、送达房号，写进这一单每道菜的出品单；不带时与升级前的请求完全相同（幂等摘要不变） */
     orderNote: OrderNoteField,
     deliverRoom: DeliverRoomField,
@@ -116,6 +121,12 @@ export interface PostOptions {
   customSource?: 'dining';
   /** 点单页下单（8.2.8）：登记了此刻这一餐的客人，餐厅出品口的菜自动折成 0（餐台自助） */
   buffet?: boolean;
+  /**
+   * 认不认请求里的 `noKitchen`（8.2.33）：只有收银台挂账接口（frontdesk/routes.ts）带 true。
+   * 别的入口（点单页、房态、钟房、渠道……）共用这份请求格式，带了 `noKitchen` 一律拒绝，
+   * 免得只有点单权限的人让菜跳过沽清与厨房、直接记已上菜（Codex 安全审查 d26bceb 的 P2）
+   */
+  allowNoKitchen?: boolean;
 }
 
 export type PostInputParsed = z.output<typeof PostInput>;
@@ -187,6 +198,7 @@ export async function postCharges(deps: Deps, visitId: number, raw: PostInputDat
  */
 export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: PostInputParsed, meta: PostTxMeta, ctx: OpContext, options: PostOptions = {}): Promise<PostResult> {
   const { key, requestHash, backfill, channel } = meta;
+  if (input.noKitchen && !options.allowNoKitchen) throw badRequest('这个入口不能用「不出厨房单」（只有收银台补单可以）', { field: 'noKitchen' });
   const at = backfill?.at ?? ctx.at ?? new Date();
   // ③ 来访 → 账单
   const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
@@ -377,7 +389,9 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
   const dishLines = lines.filter((l) => l.stationId !== null);
   // 临时项目（8.2.4，没有菜品）不扣沽清
   const menuDishes = dishLines.filter((l) => l.itemId !== null);
-  const limited = menuDishes.length > 0 && !backfill ? await takeDishLimits(tx, limitLinesOf(menuDishes.map((l) => ({ ...l, itemId: l.itemId! }))), date, clock) : new Set<number>();
+  // 收银台补单（8.2.33）的菜同样已经做过：不扣沽清、不进厨房
+  const served = !!backfill || input.noKitchen === true;
+  const limited = menuDishes.length > 0 && !served ? await takeDishLimits(tx, limitLinesOf(menuDishes.map((l) => ({ ...l, itemId: l.itemId! }))), date, clock) : new Set<number>();
   const lineIds = new Map<Line, number>();
   for (const l of lines) {
     const [row] = await tx<{ id: number }[]>`
@@ -405,7 +419,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
     date,
     at,
     actor: ctx.actor,
-    backfill: !!backfill,
+    backfill: served,
     orderNote: input.orderNote,
     deliverRoom: input.deliverRoom,
   });

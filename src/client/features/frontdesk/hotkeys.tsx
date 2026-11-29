@@ -28,7 +28,7 @@ export const DESK_HOTKEYS: readonly { key: string; action: DeskAction; label: st
   { key: 'F1', action: 'recharge', label: '充卡（会员充值）', desks: ['issue', 'cashier'], needsVisit: true },
   { key: 'F2', action: 'checkin', label: '接待发牌', desks: ['issue'], needsVisit: false },
   { key: 'F3', action: 'remark', label: '备注', desks: ['issue', 'cashier'], needsVisit: true },
-  { key: 'F4', action: 'add', label: '加项目', desks: ['cashier'], needsVisit: true },
+  { key: 'F4', action: 'add', label: '补单', desks: ['cashier'], needsVisit: true },
   { key: 'F6', action: 'buy', label: '买角（敲数字代号）', desks: ['cashier'], needsVisit: true },
   { key: 'F7', action: 'group', label: '组合 / 拆分同行手牌', desks: ['issue', 'cashier'], needsVisit: true },
   { key: 'F8', action: 'preview', label: '预结账', desks: ['cashier'], needsVisit: true },

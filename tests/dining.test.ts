@@ -313,6 +313,55 @@ describe('结账与补录', () => {
     const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string }[];
     expect(checks.filter((c) => !c.ok)).toEqual([]);
   });
+
+  it('8.2.33 收银台补单（noKitchen）：菜只记账、不出厨房单（直接已上菜，不扣沽清）；不带时照旧进厨房', async () => {
+    const dish = item['柠檬茶']!;
+    expect((await limit(dish, 5)).status).toBe(200);
+    const v = await enter();
+    const key = randomUUID();
+    const body = { clientKey: key, lines: [{ itemId: dish, quantity: 2 }], expectedTotal: 3000, noKitchen: true };
+    const r = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/charges`, body);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const [k] = await ctx.sql<{ status: string; limitTaken: boolean }[]>`SELECT status, limit_taken FROM kitchen_items WHERE visit_id = ${v.id}`;
+    expect(k).toEqual({ status: 'served', limitTaken: false });
+    expect(await remainingOf(dish)).toBe(5);
+    // 厨房屏上没有待做的
+    expect((await itemsOf(v.id)).filter((i) => i.status === 'queued')).toEqual([]);
+    // 账照样记上
+    const bill = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v.id}`)).body as { lines: { name: string; amount: number; status: string }[] };
+    expect(bill.lines.filter((l) => l.status === 'active').map((l) => [l.name, l.amount])).toEqual([['柠檬茶', 3000]]);
+    // 同一个操作编号去掉 noKitchen 重提：摘要不同，拒绝（不会被当成另一笔进厨房）
+    const again = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/charges`, { ...body, noKitchen: undefined });
+    expect(again.status).toBe(409);
+    // 不带 noKitchen：照旧排进厨房、扣沽清
+    const w = await enter();
+    const plain = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${w.id}/charges`, { clientKey: randomUUID(), lines: [{ itemId: dish, quantity: 1 }], expectedTotal: 1500 });
+    expect(plain.status, JSON.stringify(plain.body)).toBe(200);
+    const [q] = await ctx.sql<{ status: string }[]>`SELECT status FROM kitchen_items WHERE visit_id = ${w.id}`;
+    expect(q!.status).toBe('queued');
+    expect(await remainingOf(dish)).toBe(4);
+    // noKitchen 只认 true
+    const bad = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${w.id}/charges`, {
+      clientKey: randomUUID(),
+      lines: [{ itemId: dish, quantity: 1 }],
+      expectedTotal: 1500,
+      noKitchen: false,
+    });
+    expect(bad.status).toBe(400);
+    // 别的入口不认 noKitchen：点单页下单带了照样拒绝，什么都不建（Codex 安全审查 d26bceb 的 P2）
+    const u = await enter();
+    const viaOrder = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', {
+      clientKey: randomUUID(),
+      visitId: u.id,
+      lines: [{ itemId: dish, quantity: 1 }],
+      expectedTotal: 1500,
+      noKitchen: true,
+    });
+    expect(viaOrder.status, JSON.stringify(viaOrder.body)).toBe(400);
+    expect(await ctx.sql`SELECT id FROM kitchen_items WHERE visit_id = ${u.id}`).toHaveLength(0);
+    expect(await remainingOf(dish)).toBe(4);
+    expect((await limit(dish, null)).status).toBe(200);
+  });
 });
 
 describe('自检', () => {
