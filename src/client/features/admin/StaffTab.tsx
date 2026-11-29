@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { StoreBrief } from '@shared/stores';
 import { KeyRound, TabletSmartphone, UserPlus, UtensilsCrossed } from 'lucide-react';
@@ -75,6 +76,20 @@ export function StaffTab() {
   const qc = useQueryClient();
   const toast = useToast();
   const [editing, setEditing] = useState<StaffRecord | 'new' | null>(null);
+  // 直达某个人的档案编辑（8.2.32 R7：采购商城「去补齐」所属部门）：?edit=<员工>&back=<回到哪一页>，存好或关掉以后回去
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const editId = Number(params.get('edit')) || null;
+  const back = params.get('back');
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!editId || opened.current || !staff.data) return;
+    const target = staff.data.find((x) => x.id === editId);
+    if (target) {
+      opened.current = true;
+      setEditing(target);
+    }
+  }, [editId, staff.data]);
   const [secret, setSecret] = useState<{ name: string; password: string; kind: 'password' | 'pin' } | null>(null);
   const [resetting, setResetting] = useState<StaffRecord | null>(null);
   // 点单密码（8.0.10，docs/EMENU.md）：服务员在点餐平板上确认下单用的 6 位数字，系统生成、只显示一次
@@ -188,7 +203,10 @@ export function StaffTab() {
         target={editing}
         manageAll={manageAll}
         myPosition={session.staff.position}
-        onClose={() => setEditing(null)}
+        onClose={() => {
+          setEditing(null);
+          if (opened.current && back?.startsWith('/') && !back.startsWith('//')) navigate(back);
+        }}
         onCreated={(name, password) => setSecret({ name, password, kind: 'password' })}
       />
 
@@ -390,6 +408,8 @@ function StaffDialog({
         toast({ tone: 'success', title: '已保存' });
       }
       void qc.invalidateQueries({ queryKey: qk.staff });
+      // 改了所属部门：采购商城（目录里的「我的部门」、提交前路由预览）回去不用刷新（8.2.32 R7）
+      void qc.invalidateQueries({ queryKey: ['shop'] });
       onClose();
     } catch (err) {
       setError(errorMessage(err));

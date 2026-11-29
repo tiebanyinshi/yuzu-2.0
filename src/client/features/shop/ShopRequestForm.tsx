@@ -1,12 +1,13 @@
-// 采购商城提交页的公共部分（从 ShopPage.tsx 拆出，8.2.32）：部门与交付字段（必填标记与缺失清单，R4）、提交前审批路由预览（FR-02）。
+// 采购商城提交页的公共部分（从 ShopPage.tsx 拆出，8.2.32）：部门与交付字段（必填标记与缺失清单，R4）、提交前审批路由预览（FR-02，R7 的「去补齐」）。
 
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, GitBranch } from 'lucide-react';
 import { PAYMENT_INTENT_LABELS, PRIORITY_LABELS, REQUEST_PRIORITIES, type MallPaymentIntent, type RequestPriority } from '@shared/requests';
-import type { ShopCartLine, ShopCatalog, ShopRoutePreview } from '@shared/shop';
+import { missingDeptText, type ShopCartLine, type ShopCatalog, type ShopRoutePreview } from '@shared/shop';
 import { api } from '../../lib/api';
-import { useSession } from '../../lib/session';
+import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { Badge, Button, Card, Field, Input, Select, Skeleton, Textarea } from '../../components/ui';
 import { PriorityDot } from '../requests/parts';
@@ -59,13 +60,33 @@ function Req({ children }: { children: string }) {
   );
 }
 
+/** 员工档案没有所属部门（8.2.32 R7）：说清是自己的档案，给「去补齐」直达自己的档案编辑，存好以后回到这一页 */
+export function MissingDeptNotice({ testId = 'shop-missing-dept', pickable = false }: { testId?: string; pickable?: boolean }) {
+  const session = useSession();
+  const can = useCan();
+  // 改员工档案要「员工管理」权限（店主、总经办）；没有的说清找谁
+  const canFix = can('staff.manage');
+  const back = typeof window === 'undefined' ? '' : `${window.location.pathname}${window.location.search}`;
+  const text = pickable || canFix ? missingDeptText(pickable) : '你的员工档案还没有所属部门，请找店主在员工档案里补齐后再提交。';
+  return (
+    <span data-testid={testId}>
+      {text}
+      {canFix && (
+        <Link to={`/admin/staff?edit=${session.staff.id}&back=${encodeURIComponent(back)}`} className="ml-1 font-semibold text-pine hover:underline" data-testid="shop-fix-dept-link">
+          去补齐
+        </Link>
+      )}
+    </span>
+  );
+}
+
 export function HeaderFields({ c, f, set, invalid = [] }: { c: ShopCatalog; f: HeaderForm; set: (f: HeaderForm) => void; invalid?: readonly HeaderRequiredKey[] }) {
   const session = useSession();
   const bad = (k: HeaderRequiredKey) => invalid.includes(k) || undefined;
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       {c.me.canPickDepartment ? (
-        <Field label={<Req>申请部门</Req>} htmlFor="shop-dept">
+        <Field label={<Req>申请部门</Req>} htmlFor="shop-dept" hint={c.me.departmentId || f.departmentId ? undefined : <MissingDeptNotice testId="shop-dept-hint" pickable />}>
           <Select id="shop-dept" aria-required aria-invalid={bad('departmentId')} value={f.departmentId} onChange={(e) => set({ ...f, departmentId: e.target.value })}>
             <option value="">请选择</option>
             {c.departments.map((d) => (
@@ -76,7 +97,7 @@ export function HeaderFields({ c, f, set, invalid = [] }: { c: ShopCatalog; f: H
           </Select>
         </Field>
       ) : (
-        <Field label={<Req>申请部门</Req>} htmlFor="shop-dept" hint={c.me.departmentId ? undefined : '请店主在员工档案里补上所属部门，补上之前提交不了'}>
+        <Field label={<Req>申请部门</Req>} htmlFor="shop-dept" hint={c.me.departmentId ? undefined : <MissingDeptNotice testId="shop-dept-hint" />}>
           <Input id="shop-dept" aria-required invalid={bad('departmentId')} value={c.me.departmentName ?? '（员工档案里还没填所属部门）'} disabled />
         </Field>
       )}
@@ -209,7 +230,9 @@ export function RoutePreviewCard({
   priority,
   kind,
   lines,
+  pickable = false,
 }: {
+  pickable?: boolean;
   storeId: number;
   departmentId: string;
   paymentIntent: MallPaymentIntent;
@@ -306,7 +329,7 @@ export function RoutePreviewCard({
                 {q.data.hints.map((h) => (
                   <li key={`${h.code}-${h.text.slice(0, 12)}`} className={cn('flex items-start gap-1.5', h.tone === 'warning' ? 'font-semibold text-clay' : 'text-ink-2')}>
                     <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-current" aria-hidden />
-                    <span>{h.text}</span>
+                    <span>{h.code === 'missing_department' ? <MissingDeptNotice testId="shop-route-missing-dept" pickable={pickable} /> : h.text}</span>
                   </li>
                 ))}
               </ul>

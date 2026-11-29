@@ -396,4 +396,32 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
     await page.getByTestId('stock-check-submit').click();
     await expect(dialog).toHaveCount(0);
   });
+
+  test('R7 店主没有所属部门：提示说清是自己的档案，「去补齐」直达自己的档案，存好回来不用刷新', async ({ page }) => {
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    const me = await json<{ staff: { id: number } }>(page, 'get', '/api/auth/me');
+    const staff = await json<{ id: number; displayName: string; role: string; duties: string[]; position: string | null; departmentId: number | null }[]>(page, 'get', '/api/staff');
+    const self = staff.find((x) => x.id === me.staff.id)!;
+    const restore = { displayName: self.displayName, position: self.position, ...(self.position ? {} : { role: self.role }), duties: self.duties, departmentId: self.departmentId, active: true };
+    await json(page, 'put', `/api/staff/${self.id}`, { ...restore, departmentId: null });
+    try {
+      await page.goto('/erp/shop/custom');
+      await expect(page.getByTestId('shop-dept-hint')).toContainText('你的员工档案还没有所属部门');
+      await expect(page.getByTestId('shop-route-missing-dept')).toContainText('你的员工档案还没有所属部门');
+      await page.getByTestId('shop-dept-hint').getByTestId('shop-fix-dept-link').click();
+      await expect(page).toHaveURL(new RegExp(`/admin/staff\\?edit=${self.id}`));
+      const dept = page.getByTestId('staff-dept');
+      await expect(dept).toBeVisible();
+      if (!(await page.getByTestId('staff-org-dept').inputValue())) await page.getByTestId('staff-org-dept').selectOption('company');
+      await dept.selectOption({ index: 1 });
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      // 回到自主申请，不刷新：提示没了、申请部门带上了
+      await expect(page).toHaveURL(/\/erp\/shop\/custom/);
+      await expect(page.getByTestId('shop-dept-hint')).toHaveCount(0);
+      await expect(page.locator('#shop-dept')).not.toHaveValue('');
+    } finally {
+      await json(page, 'put', `/api/staff/${self.id}`, restore);
+    }
+  });
 });

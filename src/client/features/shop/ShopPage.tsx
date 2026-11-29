@@ -42,7 +42,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
 import { PriorityDot } from '../requests/parts';
-import { emptyHeader, headerBody, HeaderFields, headerMissingFields, RoutePreviewCard, type HeaderForm, type HeaderRequiredKey } from './ShopRequestForm';
+import { emptyHeader, headerBody, HeaderFields, headerMissingFields, MissingDeptNotice, RoutePreviewCard, type HeaderForm, type HeaderRequiredKey } from './ShopRequestForm';
 import { ShopCartView } from './ShopCartView';
 import { ProductGallery, ProductImage } from './ProductImage';
 import { MallFixSection } from './ShopFix';
@@ -340,7 +340,7 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
     <div ref={rootRef} className="space-y-4" data-testid="shop-home">
       {showMissingDeptNudge && (
         <div className="flex items-start justify-between gap-2 rounded-xl border border-yuzu-deep/30 bg-yuzu-soft/50 px-3.5 py-2.5 text-[13px] text-ink" data-testid="shop-nudge-missing-dept">
-          <span>您的员工档案尚未补全所属部门，提交采购需求前请联系店主在员工档案中设置部门。</span>
+          <MissingDeptNotice testId="shop-nudge-missing-dept-text" />
           <button type="button" onClick={() => dismissNudge('missing_dept')} className="tap relative shrink-0 text-ink-3 hover:text-ink" aria-label="关闭提示">
             <X className="size-4" />
           </button>
@@ -785,7 +785,9 @@ function Checkout({ c, cart, setCart }: { c: ShopCatalog; cart: Cart; setCart: (
       blocked={blocked}
       submitted={submitted}
       onSubmit={(body, summaryText) => void send(body, summaryText)}
-      renderRoutePreview={(f) => <RoutePreviewCard storeId={c.storeId} departmentId={f.departmentId} paymentIntent={f.paymentIntent} priority={f.priority} kind="catalog" lines={cart.lines} />}
+      renderRoutePreview={(f) => (
+        <RoutePreviewCard storeId={c.storeId} departmentId={f.departmentId} paymentIntent={f.paymentIntent} priority={f.priority} kind="catalog" lines={cart.lines} pickable={c.me.canPickDepartment} />
+      )}
     />
   );
 }
@@ -794,6 +796,11 @@ function CustomForm({ c }: { c: ShopCatalog }) {
   const session = useSession();
   const navigate = useNavigate();
   const [f, setF] = useState<HeaderForm>(() => emptyHeader(c));
+  // 去员工档案补了所属部门回来（8.2.32 R7）：目录重新取回以后带上，不用刷新
+  const myDept = c.me.departmentId;
+  useEffect(() => {
+    if (myDept) setF((cur) => (cur.departmentId ? cur : { ...cur, departmentId: String(myDept) }));
+  }, [myDept]);
   // 8.1.51：先选非定制还是定制，两种要填的不一样（ShopPilot.tsx）
   const [item, setItem, clearDraft] = useCustomDraft(session.staff.id); // 8.2.6：草稿存本机，提交成功清掉
   const [uploading, setUploading] = useState(false);
@@ -819,7 +826,7 @@ function CustomForm({ c }: { c: ShopCatalog }) {
         <p className="mb-3 text-[14px] font-bold">② 部门与交付</p>
         <HeaderFields c={c} f={f} set={setF} invalid={touched ? lacking.map((x): HeaderRequiredKey => x.key) : []} />
       </Card>
-      <RoutePreviewCard storeId={c.storeId} departmentId={f.departmentId} paymentIntent={f.paymentIntent} priority={f.priority} kind="custom" lines={[]} />
+      <RoutePreviewCard storeId={c.storeId} departmentId={f.departmentId} paymentIntent={f.paymentIntent} priority={f.priority} kind="custom" lines={[]} pickable={c.me.canPickDepartment} />
       <div className="flex items-center justify-end gap-3">
         {problem && <span className="text-[12.5px] text-ink-3">{problem}</span>}
         {lacking.length > 0 && (

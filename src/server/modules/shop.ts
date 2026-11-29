@@ -24,6 +24,7 @@ import {
   SHOP_BLOCK_LABELS,
   SHOP_MAX_MATERIAL_IMAGES,
   SHOP_MAX_QTY_MILLI,
+  missingDeptText,
   type ShopBlock,
   type ShopCatalog,
   type ShopCompareBlock,
@@ -875,7 +876,7 @@ async function routePreview(deps: Deps, actor: Actor, raw: unknown): Promise<Sho
   let deptNode: ShopRoutePreviewNode;
   if (!deptId) {
     deptNode = { key: 'dept_confirm', label: '部门主管确认', role: '待补所属部门', status: 'blocked' };
-    hints.push({ code: 'missing_department', tone: 'warning', text: '员工档案尚未填写所属部门，请店主在员工档案补齐后再提交。' });
+    hints.push({ code: 'missing_department', tone: 'warning', text: missingDeptText(canPickDept) });
   } else {
     const [d] = await db<{ name: string; headId: number | null; headName: string | null; headActive: boolean | null }[]>`
       SELECT d.name, d.head_id, h.display_name AS head_name, h.active AS head_active

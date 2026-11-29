@@ -561,4 +561,20 @@ describe('第三批：表单提示的服务端部分', () => {
     // 领 1 箱：剩下 1 箱进采购
     await ok(api(ctx.app, keeper, 'POST', `/api/erp/requests/${r.id}/stock-check`, { clientKey: randomUUID(), lines: [{ lineId: r.lines[0]!.id, decision: 'issue', qtyMilli: q(1) }] }));
   });
+
+  it('R7：没有所属部门时，路由预览说清是自己的员工档案；能选部门的先选部门', async () => {
+    const storeId = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM stores ORDER BY id LIMIT 1`)[0]!.id);
+    await createStaff(ctx.sql, { username: 'pc_nodept', displayName: '没部门的小王', role: 'backoffice', duties: ['request'], departmentId: null, password: PASSWORD, mustChangePassword: false });
+    const nodept = await login(ctx.app, 'pc_nodept');
+    const hintOf = async (cookie: string) =>
+      (await ok<{ hints: { code: string; text: string }[] }>(api(ctx.app, cookie, 'GET', `/api/erp/shop/route-preview?storeId=${storeId}&kind=custom&priority=normal`))).hints.find(
+        (h) => h.code === 'missing_department',
+      );
+    expect((await hintOf(nodept))?.text).toBe('你的员工档案还没有所属部门，补齐后才能提交。');
+    // 店主（演示库的店主没有所属部门）能替部门提：先选部门
+    const [owner] = await ctx.sql<{ departmentId: number | null }[]>`SELECT department_id FROM staff WHERE role = 'owner' ORDER BY id LIMIT 1`;
+    if (owner!.departmentId === null) expect((await hintOf(ctx.owner))?.text).toBe('你的员工档案还没有所属部门，补齐后才能提交；也可以先在上面选申请部门。');
+    // 有所属部门的没有这条
+    expect(await hintOf(req)).toBeUndefined();
+  });
 });
