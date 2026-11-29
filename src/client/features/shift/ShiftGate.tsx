@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ClipboardCheck } from 'lucide-react';
+import { ClipboardCheck, X } from 'lucide-react';
 import type { DrawerBoard, ShiftRecord } from '@shared/checkout';
 import { parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
@@ -48,21 +48,70 @@ export function useCurrentShift(enabled = true) {
  * 提醒先交班；只提醒、不拦截收款（按人交班、交班时核对现金的规则不变）。
  * 「今天」用当班接口每 30 秒轮询时带回的营业日：页面一直开着、过了营业日切换时间也能提醒（登录时的营业日会过时）。
  */
-export function CrossDayShiftNotice({ className }: { className?: string }) {
+export function CrossDayShiftNotice({ className, slim }: { className?: string; slim?: boolean }) {
   const session = useSession();
   const can = useCan();
   const current = useCurrentShift(can('ledger.readToday'));
+  const [open, setOpen] = useState(false);
   const shift = current.data?.shift;
+  const [closedFor, setClosedFor] = useState<string | null>(() => readClosed());
   const today = current.data?.today ?? session.today;
   if (!shift || shift.status !== 'open' || shift.businessDate >= today) return null;
   const [, m, d] = shift.businessDate.split('-');
+  const title = `这个班次从 ${Number(m)} 月 ${Number(d)} 日开到现在，请先交班`;
+  const detail = `班次 ${shift.shiftNo} 开班时是营业日 ${shift.businessDate}，今天是 ${today}。交班后再开新班，交班表按营业日分开；收款照常可以办理。`;
+  if (!slim) {
+    return (
+      <div className={className} data-testid="shift-cross-day">
+        <Notice tone="warning" title={title}>
+          {detail}
+        </Notice>
+      </div>
+    );
+  }
+  // 8.2.33 收银台：一行轻提示（约 36px），点一下展开详情；关掉的这个班次在本次打开的浏览器里不再显示（换了班次照常提醒）
+  if (closedFor === shift.shiftNo) return null;
   return (
-    <div className={className} data-testid="shift-cross-day">
-      <Notice tone="warning" title={`这个班次从 ${Number(m)} 月 ${Number(d)} 日开到现在，请先交班`}>
-        班次 {shift.shiftNo} 开班时是营业日 {shift.businessDate}，今天是 {today}。交班后再开新班，交班表按营业日分开；收款照常可以办理。
-      </Notice>
+    <div className={cn('rounded-md border border-yuzu-deep/25 bg-yuzu-tint text-[13px] text-ink', className)} data-testid="shift-cross-day" data-slim>
+      <div className="flex min-h-9 items-center gap-2 pr-1 pl-3">
+        <ClipboardCheck aria-hidden className="size-4 shrink-0 text-yuzu-deep" />
+        <button type="button" className="min-w-0 flex-1 truncate py-1.5 text-left font-semibold" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="shift-cross-day-toggle">
+          {title}
+          <span className="ml-2 text-[12px] font-normal text-ink-3">{open ? '收起' : '详情'}</span>
+        </button>
+        <button
+          type="button"
+          aria-label="关闭班次提醒"
+          className="tap rounded-sm p-1 text-ink-3 hover:bg-paper-2 hover:text-ink"
+          onClick={() => {
+            setClosedFor(shift.shiftNo);
+            try {
+              window.sessionStorage.setItem(CLOSED_KEY, shift.shiftNo);
+            } catch {
+              // 存不了（无痕窗口）：这一次照样关
+            }
+          }}
+          data-testid="shift-cross-day-close"
+        >
+          <X className="size-4" />
+        </button>
+      </div>
+      {open && (
+        <p className="border-t border-yuzu-deep/15 px-3 py-2 text-[12.5px] text-ink-2" data-testid="shift-cross-day-detail">
+          {detail}
+        </p>
+      )}
     </div>
   );
+}
+
+const CLOSED_KEY = 'yuzu.shiftCrossDay.closed';
+function readClosed(): string | null {
+  try {
+    return window.sessionStorage.getItem(CLOSED_KEY);
+  } catch {
+    return null;
+  }
 }
 
 /** 这次收款能不能直接办理：规则关闭，或本人已开班 */

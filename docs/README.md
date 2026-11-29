@@ -145,6 +145,7 @@
 - [`V8227_AWAY_LOCK.md`](V8227_AWAY_LOCK.md)：8.2.7 收银台「锁牌外出」：锁牌最多 4 小时，锁之前先收预售
 - [`V8228_DINING_MEALS.md`](V8228_DINING_MEALS.md)：8.2.8 餐厅：入口刷手牌、含餐抵扣、裸票时段价、餐台与餐包
 - [`V8230_CASHIER.md`](V8230_CASHIER.md)：8.2.30 收银合并：港元现金、收银申请、交班盲点、餐饮补全
+- [`V8233_DESK_LAYOUT.md`](V8233_DESK_LAYOUT.md)：8.2.33 发卡台 / 收银台布局主次、收银台补单台与项目操作
 - [`WAREHOUSES.md`](WAREHOUSES.md)：两级库存：总仓 + 部门小仓（v0.7.11，RQ-002 第一步）
 - [`WEBSITE.md`](WEBSITE.md)：柚子官网（店主 2026-11-24）
 - [`WORKBENCH_V811.md`](WORKBENCH_V811.md)：UI 工作台（8.1.1–8.1.2）：设计师在系统里直接改版面
