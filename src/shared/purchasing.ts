@@ -97,7 +97,7 @@ export interface PoLineIssueRef {
 /**
  * 采购单行的数量拆解（8.2.32 R3）。数量都是库存单位（千分之一）。
  *   · 已收 = 合格实收；拒收 = 各收货单拒收合计（原因列在 rejectReasons）；已领 = 到货补发给部门的领料单（LY）合计（是已收里的一部分）；
- *   · 未到 = 订 − 已收 − 待判 −（拒收 − 还要再来的），见 notArrivedMilli；采购单关闭了为 0（剩下的不再到，closedShortMilli 记着关掉了多少）。
+ *   · 未到 = 订 − 已收 −（拒收 − 还要再来的），见 notArrivedMilli（待判不减，Codex 审查 4acb976 的 P2（待判））；采购单关闭了为 0（剩下的不再到，closedShortMilli 记着关掉了多少）。
  */
 export interface PoLineBreakdown {
   orderedMilli: number;
@@ -162,13 +162,16 @@ export type PoCloseKind = (typeof PO_CLOSE_KINDS)[number];
 export const PO_CLOSE_KIND_LABELS: Record<PoCloseKind, string> = { out_of_stock: '缺货', rejected: '拒收不合格-按实收结束', demand_cancelled: '需求取消', other: '其他' };
 
 /**
- * 未到（8.2.32 R3）：订 − 已收 − 待判 −（拒收 − 还要再来的），不小于 0。
+ * 未到（8.2.32 R3）：订 − 已收 −（拒收 − 还要再来的），不小于 0。
  * 拒收了、供应商不再补的不算「未到」（店主文档 R3 的例子：已收 900 / 拒收 100 / 未到 0）；记了待补（或第二批「要求补发」）的那部分照样算未到。
+ * 待判不减（Codex 审查 4acb976 的 P2（待判））：待判验完合格的是另做一张收货单入库，那张单和原来的待判之间没有关联，
+ * 分不出哪些待判已经处理了；减掉历史待判会把验完入库的那部分算两遍、未到少算（订 100、50 全待判、再收 50 合格 → 未到 0，其实还有 50 没到）。
+ * 所以待判在入库以前照样算在未到里（未到只会多算、不会少算），待判一段另外写出来提示。
  * 采购单按单收货「还能收多少」照旧是 订 − 已收，不受这里影响。
  */
-export function notArrivedMilli(b: { orderedMilli: number; receivedMilli: number; rejectedMilli: number; expectedAgainMilli: number; holdMilli: number }): number {
+export function notArrivedMilli(b: { orderedMilli: number; receivedMilli: number; rejectedMilli: number; expectedAgainMilli: number }): number {
   const settledReject = Math.max(0, b.rejectedMilli - b.expectedAgainMilli);
-  return Math.max(0, b.orderedMilli - b.receivedMilli - b.holdMilli - settledReject);
+  return Math.max(0, b.orderedMilli - b.receivedMilli - settledReject);
 }
 
 /** 采购单行对应的需求行（v0.7.8） */

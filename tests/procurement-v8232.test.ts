@@ -163,15 +163,31 @@ describe('R3 采购单明细行数量拆解', () => {
     const doc = await ok<{ id: number; docNo: string; docType: string }>(api(ctx.app, keeper, 'GET', `/api/inventory/docs/${rk1.id}`));
     expect(doc).toMatchObject({ id: rk1.id, docType: 'receipt' });
 
-    // 待判：送达 50，待判 50 —— 不算已收、不算未到
+    // 待判：送达 50，待判 50 —— 不算已收；入库以前照样算在未到里（Codex 审查 4acb976 的 P2（待判）：待判和验完以后另做的收货单没有关联，减掉会少算未到）
     await receive(poId, poLineId, slipper, { delivered: 50, accepted: 0, hold: 50 });
     b = (await getPo(poId)).lines[0]!.breakdown;
-    expect(b).toMatchObject({ receivedMilli: q(700), holdMilli: q(50), notArrivedMilli: q(150) });
+    expect(b).toMatchObject({ receivedMilli: q(700), holdMilli: q(50), notArrivedMilli: q(200) });
 
     // 关单：剩下的不再到
     await ok(api(ctx.app, buyer, 'POST', `/api/purchase-orders/${poId}/close`, { reason: '供应商缺货' }));
     b = (await getPo(poId)).lines[0]!.breakdown;
-    expect(b).toMatchObject({ notArrivedMilli: 0, closedShortMilli: q(150), receivedMilli: q(700) });
+    expect(b).toMatchObject({ notArrivedMilli: 0, closedShortMilli: q(200), receivedMilli: q(700) });
+  });
+
+  it('Codex 审查 4acb976 的 P2（待判）：订 100、50 全待判、验完再收 50 合格 → 未到 50（待判不减，不把验完入库的算两遍）', async () => {
+    const mat = await material('PC-HL', '洗发水', '瓶', '瓶', 1);
+    const { poId, poLineId } = await plainPo(mat, 100, 100);
+    await receive(poId, poLineId, mat, { delivered: 50, accepted: 0, hold: 50 });
+    let b = (await getPo(poId)).lines[0]!.breakdown;
+    expect(b).toMatchObject({ orderedMilli: q(100), receivedMilli: 0, holdMilli: q(50), notArrivedMilli: q(100) });
+    // 验完合格：另做一张收货单（与待判那张没有关联）
+    await receive(poId, poLineId, mat, { delivered: 50, accepted: 50 });
+    b = (await getPo(poId)).lines[0]!.breakdown;
+    expect(b).toMatchObject({ receivedMilli: q(50), holdMilli: q(50), notArrivedMilli: q(50), closedShortMilli: 0 });
+    // 关单：剩下的 50 不再到（不是 0）
+    await ok(api(ctx.app, buyer, 'POST', `/api/purchase-orders/${poId}/close`, { reason: '不要了' }));
+    b = (await getPo(poId)).lines[0]!.breakdown;
+    expect(b).toMatchObject({ notArrivedMilli: 0, closedShortMilli: q(50) });
   });
 
   it('核库领用的领料单不算「已领」（不是这批到货）；合并几行需求的采购单行把各行的补发都算上', async () => {

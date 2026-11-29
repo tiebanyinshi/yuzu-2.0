@@ -46,7 +46,7 @@ export function PoLineBreakdownBar({ line }: { line: PoLine }) {
         <>
           <Sep />
           <span className="num text-ember" data-testid={`po-seg-hold-${line.id}`}>
-            待判 {q(b.holdMilli)}
+            待判 {q(b.holdMilli)}（算在未到里，验完合格的另做收货单）
           </span>
         </>
       )}
