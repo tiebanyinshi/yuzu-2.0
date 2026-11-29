@@ -27,7 +27,16 @@ export interface DataColumn<T> {
   headerTestId?: string;
   /** 单元格的 data-label：窄屏把一行排成卡片时，样式表用 attr(data-label) 在格子前面写上列名 */
   dataLabel?: string;
+  /** 横向滚动时冻结在最左 / 最右（编号、操作这类列；带底色与分隔阴影，WCP RD-02）。只给第一列 left、最后一列 right */
+  sticky?: 'left' | 'right';
 }
+
+/** 冻结列：底色盖住滚过去的格子，分隔线 + 朝滚动区一侧的浅阴影 */
+const STICKY = {
+  // 分隔线用内阴影画（表格合并边框时，冻结格的 border 会跟着相邻格滚走）
+  left: 'sticky left-0 z-[1] shadow-[inset_-1px_0_0_var(--color-line-strong),6px_0_8px_-6px_rgb(0_0_0/0.22)]',
+  right: 'sticky right-0 z-[1] shadow-[inset_1px_0_0_var(--color-line-strong),-6px_0_8px_-6px_rgb(0_0_0/0.22)]',
+} as const;
 
 const ALIGN = { left: 'text-left', center: 'text-center', right: 'text-right' } as const;
 
@@ -135,7 +144,14 @@ export function DataTable<T>({
               <th
                 key={c.key}
                 scope="col"
-                className={cn('font-bold whitespace-nowrap', boxed ? 'px-3 py-2' : 'py-1.5 pr-3 last:pr-0', alignOf(c), c.className, c.headerClassName)}
+                className={cn(
+                  'font-bold whitespace-nowrap',
+                  boxed ? 'px-3 py-2' : 'py-1.5 pr-3 last:pr-0',
+                  c.sticky && cn(STICKY[c.sticky], boxed ? 'bg-paper-2' : 'bg-card', !boxed && c.sticky === 'right' && 'pl-3'),
+                  alignOf(c),
+                  c.className,
+                  c.headerClassName,
+                )}
                 data-testid={c.headerTestId}
               >
                 {c.header}
@@ -168,6 +184,7 @@ export function DataTable<T>({
                   key={c.key}
                   className={cn(
                     boxed ? 'px-3 py-2.5' : 'py-2 pr-3 last:pr-0',
+                    c.sticky && cn(STICKY[c.sticky], 'bg-card', !boxed && c.sticky === 'right' && 'pl-3'),
                     alignOf(c),
                     c.numeric && 'num',
                     c.className,

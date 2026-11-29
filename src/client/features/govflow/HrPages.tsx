@@ -339,20 +339,49 @@ function AllocSection({ meta }: { meta: GfMeta }) {
         loading={runs.isPending}
         rowKey={(r) => r.id}
         empty="还没有分摊记录"
+        testId="gf-alloc-table"
         columns={[
-          { key: 'id', header: '编号', cell: (r) => `#${r.id}${r.kind === 'reverse' ? `（冲正 #${r.reversesRunId}）` : ''}` },
+          {
+            key: 'id',
+            header: '编号',
+            sticky: 'left',
+            className: 'whitespace-nowrap',
+            cell: (r) => `#${r.id}${r.kind === 'reverse' ? `（冲正 #${r.reversesRunId}）` : ''}`,
+            cellTestId: (r) => `gf-alloc-no-${r.id}`,
+          },
           { key: 'ver', header: '规则版本', cell: (r) => `规则 ${r.ruleId} · 第 ${r.ruleVersion} 版` },
           { key: 'amount', header: '金额', numeric: true, cell: (r) => <Money cents={r.amountCents} /> },
           { key: 'lines', header: '各部门', cell: (r) => r.lines.map((l) => `${l.departmentName} ¥${(l.cents / 100).toFixed(2)}`).join('、') },
           {
             key: 'act',
-            header: '',
-            cell: (r) =>
-              r.kind === 'run' && !(runs.data ?? []).some((x) => x.reversesRunId === r.id) ? (
-                <Button size="sm" variant="ghost" onClick={() => openConfirm(r)} data-testid={`gf-alloc-reverse-${r.id}`}>
+            header: '冲正',
+            sticky: 'right',
+            align: 'center',
+            cell: (r) => {
+              // 已冲正、冲正记录本身：按钮置灰并写明原因（WCP RD-02：不隐藏）；能冲的点开二次确认（RD-01）
+              const reversedBy = (runs.data ?? []).find((x) => x.reversesRunId === r.id);
+              const why = r.kind !== 'run' ? '这是冲正记录，不能再冲正' : reversedBy ? `已冲正（冲正记录 #${reversedBy.id}）` : null;
+              const button = (
+                <Button
+                  size="sm"
+                  variant="dangerOutline"
+                  disabled={!!why}
+                  className={why ? 'pointer-events-none' : undefined}
+                  onClick={() => openConfirm(r)}
+                  aria-label={why ? `冲正（不可用：${why}）` : `冲正 #${r.id}`}
+                  data-testid={`gf-alloc-reverse-${r.id}`}
+                >
                   冲正
                 </Button>
-              ) : null,
+              );
+              return why ? (
+                <span className="inline-block cursor-not-allowed" title={why} data-testid={`gf-alloc-reverse-why-${r.id}`}>
+                  {button}
+                </span>
+              ) : (
+                button
+              );
+            },
           },
         ]}
       />

@@ -95,6 +95,47 @@ test.describe('RD-01 冲正二次确认', () => {
   });
 });
 
+test.describe('RD-02 分摊表冻格与冲正按钮', () => {
+  test('横向滚到最右：编号与冲正列仍在可视区；已冲正、冲正记录的按钮置灰并写明原因', async ({ page }) => {
+    await login(page, 'linlan');
+    const stamp = Date.now().toString(36).slice(-5);
+    const run = await allocRun(page, stamp, 88_800);
+    const rev = await json<Run>(page, 'post', `/api/gf/alloc-runs/${run.id}/reverse`, { clientKey: randomUUID(), reason: '验收冻格' });
+    const open = await allocRun(page, `${stamp}b`, 50_000);
+    // 窄一点的窗口，表格放不下要横向滚
+    await page.setViewportSize({ width: 480, height: 900 });
+    await page.goto('/oa/gov?box=hr');
+    const no = page.getByTestId(`gf-alloc-no-${open.id}`);
+    const btn = page.getByTestId(`gf-alloc-reverse-${open.id}`);
+    await expect(btn).toBeVisible();
+    const scroller = page.getByTestId('gf-alloc-table');
+    const overflow = await scroller.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow, '表格要比框宽，才看得出冻格').toBeGreaterThan(20);
+    const inside = async () => {
+      const box = (await scroller.boundingBox())!;
+      const a = (await no.boundingBox())!;
+      const b = (await btn.boundingBox())!;
+      return a.x >= box.x - 1 && a.x + a.width <= box.x + box.width + 1 && b.x >= box.x - 1 && b.x + b.width <= box.x + box.width + 1;
+    };
+    expect(await inside()).toBe(true);
+    await scroller.evaluate((el) => (el.scrollLeft = el.scrollWidth));
+    expect(await scroller.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    expect(await inside()).toBe(true);
+    await expect(no).toHaveCSS('position', 'sticky');
+    await expect(btn).toBeEnabled();
+    // 已冲正：置灰、不隐藏，鼠标悬停写原因；冲正记录本身同样
+    await expect(page.getByTestId(`gf-alloc-reverse-${run.id}`)).toBeDisabled();
+    await expect(page.getByTestId(`gf-alloc-reverse-why-${run.id}`)).toHaveAttribute('title', `已冲正（冲正记录 #${rev.id}）`);
+    await expect(page.getByTestId(`gf-alloc-reverse-${rev.id}`)).toBeDisabled();
+    await expect(page.getByTestId(`gf-alloc-reverse-why-${rev.id}`)).toHaveAttribute('title', '这是冲正记录，不能再冲正');
+    // 滚到最右点冲正照样先弹确认框
+    await btn.click();
+    await expect(page.getByTestId('gf-alloc-reverse-no')).toHaveText(`#${open.id}`);
+    await page.getByTestId('gf-alloc-reverse-cancel').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+});
+
 const HERE = { latitude: 31.230416, longitude: 121.473701 };
 /** 正北约 850 米 */
 const FAR = { latitude: 31.238056, longitude: 121.473701 };
