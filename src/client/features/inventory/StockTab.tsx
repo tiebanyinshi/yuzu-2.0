@@ -21,7 +21,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { Sheet } from '../../components/Overlay';
 import { Badge, Button, IconButton, Notice, Skeleton, Spinner } from '../../components/ui';
 import { DOC_VISUAL, MoveIcon, PackHint, Qty, StockMeter } from './parts';
-import { useInvSettings, useMaterials, useOverview, useStockCard, useWarehouseStock, useWarehouses } from './queries';
+import { useInvSettings, useMaterials, useOverview, usePendingReissues, useStockCard, useWarehouseStock, useWarehouses } from './queries';
 import { useMedia } from './useMedia';
 import type { StocktakeProgress } from '@shared/cycles';
 import { useStocktakeReminders } from '../cycles/queries';
@@ -94,8 +94,11 @@ export function StockTab() {
   const directOn = can('inventory.operate') && invSettings.data?.directReceipt === true;
 
   const detail = selectedId ? <MaterialDetail key={`${selectedId}-${warehouseId}`} id={selectedId} warehouseId={warehouseId} onClose={() => select(null)} closable={!wide} /> : null;
+  // 到货待补发（8.2.32 R1）：采购到了货、还没补发给申请部门的需求行
+  const reissues = usePendingReissues(can('inventory.read') || can('inventory.operate') || can('request.stock'));
   const todo = overview.data
     ? [
+        { n: reissues.data?.lines.length ?? 0, label: '笔到货待补发', to: '/inventory/dispatch?view=reissue', testId: 'todo-reissue', countFirst: true },
         { n: overview.data.urgentToVerify, label: '急采待仓库验收', to: '/purchasing/urgent?view=verifying' },
         { n: overview.data.unsignedIssues, label: `领料超过 ${ISSUE_SIGN_DUE_DAYS} 天部门没签收`, to: '/inventory/docs?type=issue&unsigned=1' },
         { n: overview.data.urgentToBackfill, label: '急采待补采购单', to: '/purchasing/urgent?view=backfill' },
@@ -132,8 +135,21 @@ export function StockTab() {
           {todo.length > 0 && (
             <div className="flex flex-wrap gap-2" data-testid="inv-todo-chips">
               {todo.map((t) => (
-                <Link key={t.label} to={t.to} className="tap relative flex h-8 items-center gap-1.5 rounded-full bg-yuzu-soft px-3 text-[12.5px] font-bold text-yuzu-deep hover:bg-yuzu-tint">
-                  {t.label} <span className="num">{t.n}</span>
+                <Link
+                  key={t.label}
+                  to={t.to}
+                  className="tap relative flex h-8 items-center gap-1.5 rounded-full bg-yuzu-soft px-3 text-[12.5px] font-bold text-yuzu-deep hover:bg-yuzu-tint"
+                  data-testid={t.testId}
+                >
+                  {t.countFirst ? (
+                    <>
+                      <span className="num">{t.n}</span> {t.label}
+                    </>
+                  ) : (
+                    <>
+                      {t.label} <span className="num">{t.n}</span>
+                    </>
+                  )}
                   <ArrowRight className="size-3.5" />
                 </Link>
               ))}

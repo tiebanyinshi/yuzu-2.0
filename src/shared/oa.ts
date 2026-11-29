@@ -10,15 +10,20 @@ export const EMP_NO_PATTERN = /^[A-Za-z0-9_-]{1,20}$/;
 /** 手机号：11 位、1 开头（在职员工之间不重复） */
 export const PHONE_PATTERN = /^1[0-9]{10}$/;
 
-/** 部门（组织架构树的一个节点） */
+/**
+ * 部门（组织架构树的一个节点）。key 是岗位体系的 15 个部门（OrgDepartment），或后台新建的部门（WCP RD-04，
+ * 不挂岗位；key 由服务端生成，同样是小写字母）
+ */
 export interface OrgDepartmentNode {
-  key: OrgDepartment;
+  key: string;
   name: string;
-  parentKey: OrgDepartment | null;
+  parentKey: string | null;
   /** 后台指定的主管（可空） */
   headStaffId: number | null;
-  /** 实际生效的主管：指定了用指定的（在职才算），没指定取本部门在职负责人里最早建的一位（OA3） */
-  head: { id: number; name: string; designated: boolean } | null;
+  /** 实际生效的主管：指定了用指定的（在职才算），没指定取本部门在职负责人里最早建的一位（OA3）；带工号（WCP RD-04） */
+  head: { id: number; name: string; empNo: string | null; designated: boolean } | null;
+  /** 岗位体系里的部门（下设岗位，不能删）；后台新建的是 false */
+  builtin: boolean;
   /** 在职人数（按岗位所在的部门） */
   memberCount: number;
   /** 版本：改上级、主管时带上，别人先改过就不能覆盖 */
@@ -46,6 +51,50 @@ export interface EmployeeProfile {
 export interface OrgOverview {
   departments: OrgDepartmentNode[];
   employees: EmployeeProfile[];
+}
+
+/** 部门名称：1–40 个字（与库里的约束一致），同名（去掉首尾空白、不分大小写）不允许 */
+export const ORG_DEPT_NAME_MAX = 40;
+
+/** 选主管的候选人（WCP RD-04：全公司按姓名 / 工号 / 账号搜，Q2 默认不限本部门） */
+export interface OrgStaffHit {
+  staffId: number;
+  name: string;
+  username: string;
+  empNo: string | null;
+  departmentName: string | null;
+  positionTitle: string | null;
+}
+
+/** 部门树上的一个部门（只有名字与上下级；WCP RD-03 员工账号的部门筛选、RD-04 选上级部门用） */
+export interface OrgDepartmentBrief {
+  key: string;
+  name: string;
+  parentKey: string | null;
+}
+
+/** 按上下级排成一列（先序：父部门后面紧跟它的子部门），带层级深度；没有上级或上级不在名单里的当根 */
+export function flattenOrgTree<T extends OrgDepartmentBrief>(depts: readonly T[]): { dept: T; depth: number }[] {
+  const keys = new Set(depts.map((d) => d.key));
+  const children = new Map<string | null, T[]>();
+  for (const d of depts) {
+    const p = d.parentKey && keys.has(d.parentKey) && d.parentKey !== d.key ? d.parentKey : null;
+    children.set(p, [...(children.get(p) ?? []), d]);
+  }
+  const out: { dept: T; depth: number }[] = [];
+  const seen = new Set<string>();
+  const walk = (parent: string | null, depth: number) => {
+    for (const d of children.get(parent) ?? []) {
+      if (seen.has(d.key)) continue;
+      seen.add(d.key);
+      out.push({ dept: d, depth });
+      walk(d.key, depth + 1);
+    }
+  };
+  walk(null, 0);
+  // 绕成环的（正常不会有）接在最后，不丢
+  for (const d of depts) if (!seen.has(d.key)) out.push({ dept: d, depth: 0 });
+  return out;
 }
 
 /** 部门所属：岗位键的前半段（president → 公司，gmo → 总经办，`前厅部.负责人` → front） */
@@ -481,6 +530,17 @@ export interface MyScheduleItem {
 export const MY_DAY_STATUSES = ['work', 'rest', 'leave', 'absent'] as const;
 export type MyDayStatus = (typeof MY_DAY_STATUSES)[number];
 export const MY_DAY_STATUS_LABELS: Record<MyDayStatus, string> = { work: '上班', rest: '休息', leave: '请假', absent: '缺勤' };
+/** 「我的排班」页的「班次信息」（WCP RD-06）：这家门店现在启用的全部班次，只读，取自后台「考勤设置 → 班次」 */
+export interface MyShiftInfo {
+  id: number;
+  name: string;
+  /** 当天第几分钟；下班不晚于上班 = 跨天班 */
+  startMinute: number;
+  endMinute: number;
+  restStartMinute: number | null;
+  restEndMinute: number | null;
+}
+
 export interface MySchedule {
   month: string;
   today: string;

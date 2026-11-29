@@ -10,7 +10,10 @@ import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
-import { CENTRAL_WAREHOUSE_ID } from '@shared/inventory';
+import { CENTRAL_WAREHOUSE_ID, type CoAcceptor } from '@shared/inventory';
+import { ROLE_LABELS } from '@shared/labels';
+import type { Duty, Role } from '@shared/permissions';
+import { isPositionKey, positionLabel } from '@shared/positions';
 import { coverFor, loadInventorySettings, setTxTimeouts, todayIn, usageByMaterial, usageSince } from './common';
 import { assertChannelKey, ChannelKey } from './purchase-rules';
 import { lockSettings } from '../../lib/rule-settings';
@@ -526,14 +529,24 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
     return listSuppliers(sql, true);
   });
 
-  // 收货时一起验收的采购经办（#17，v0.7.11）：在职的采购经办与店主
-  app.get(
-    '/api/inventory/co-acceptors',
-    { preHandler: guard('inventory.read') },
-    async () =>
-      sql<{ id: number; displayName: string }[]>`
-      SELECT id, display_name FROM staff WHERE active AND (role = 'owner' OR 'purchase' = ANY (duties)) ORDER BY role = 'owner', display_name`,
-  );
+  // 收货时一起验收的采购经办（#17，v0.7.11）：在职的采购经办与店主（服务端只认这些，CO_ACCEPTOR_INVALID）。
+  // 8.2.32 R8：每人带岗位（选项写「姓名（岗位）」）与是不是采购 / 仓库的验收角色：职责里有采购经办或物资经办、或外联部（采购库存）的岗位。
+  // 店主账号按权限什么都能做，但不算验收角色（测试服上好几个店主账号会把名单撑长），页面默认不列，「显示全部」里有
+  app.get('/api/inventory/co-acceptors', { preHandler: guard('inventory.read') }, async (): Promise<CoAcceptor[]> => {
+    const rows = await sql<{ id: number; displayName: string; role: Role; duties: Duty[] | null; position: string | null }[]>`
+      SELECT id, display_name, role, duties, position FROM staff
+      WHERE active AND (role = 'owner' OR 'purchase' = ANY (duties)) ORDER BY role = 'owner', display_name`;
+    return rows.map((r) => {
+      const duties = r.duties ?? [];
+      const position = isPositionKey(r.position) ? r.position : null;
+      return {
+        id: Number(r.id),
+        displayName: r.displayName,
+        positionLabel: positionLabel(position) || ROLE_LABELS[r.role],
+        receiving: duties.includes('purchase') || duties.includes('stock') || !!position?.startsWith('outreach.'),
+      };
+    });
+  });
 
   // 选部门主管用的名单（8.0.17，LC1）：在职的员工
   app.get(

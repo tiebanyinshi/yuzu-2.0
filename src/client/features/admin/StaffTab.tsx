@@ -1,20 +1,24 @@
-import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { StoreBrief } from '@shared/stores';
-import { KeyRound, TabletSmartphone, UserPlus, UtensilsCrossed } from 'lucide-react';
+import { KeyRound, Search, TabletSmartphone, UserPlus, UtensilsCrossed, X } from 'lucide-react';
 import { DUTY_LABELS, ROLE_HINTS, ROLE_LABELS } from '@shared/labels';
 import { ALL_PERMISSIONS, PERMISSION_LABELS, dutyConflict, type Permission, type Role } from '@shared/permissions';
 import { ADMIN_LEVEL_LABELS, ORG_DEPARTMENTS, PERMISSION_COLUMN, PERMISSION_COLUMNS, positionDefaults, positionLabel, positionOf, type OrgDepartment, type PositionKey } from '@shared/positions';
 import type { RolePermissionMatrix } from '@shared/admin';
+import { flattenOrgTree, type OrgDepartmentBrief } from '@shared/oa';
 import type { StaffRecord } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { qk, useStaff } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
 import { avatarTone, cn, relativeTime } from '../../lib/utils';
+import { EmptyState } from '../../components/EmptyState';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { useDepartments } from '../inventory/queries';
+import { useDebounced } from '../../lib/useDebounced';
 
 /** 专用账号（8.1.18，GW3）：不是组织里的岗位，照旧按旧岗位建 */
 const SPECIAL_ROLES = ['tablet', 'other_store', 'designer'] as const;
@@ -66,6 +70,19 @@ function PositionBadges({ s }: { s: StaffRecord }) {
   );
 }
 
+/** 搜索命中的关键词标出来（WCP RD-03 加分项；不分大小写） */
+function Hit({ text, q }: { text: string; q: string }) {
+  const at = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <mark className="rounded-xs bg-yuzu/40 text-inherit">{text.slice(at, at + q.length)}</mark>
+      {text.slice(at + q.length)}
+    </>
+  );
+}
+
 export function StaffTab() {
   const session = useSession();
   const can = useCan();
@@ -75,6 +92,40 @@ export function StaffTab() {
   const qc = useQueryClient();
   const toast = useToast();
   const [editing, setEditing] = useState<StaffRecord | 'new' | null>(null);
+  // 直达某个人的档案编辑（8.2.32 R7：采购商城「去补齐」所属部门）：?edit=<员工>&back=<回到哪一页>，存好或关掉以后回去
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const editId = Number(params.get('edit')) || null;
+  const back = params.get('back');
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!editId || opened.current || !staff.data) return;
+    const target = staff.data.find((x) => x.id === editId);
+    if (target) {
+      opened.current = true;
+      setEditing(target);
+    }
+  }, [editId, staff.data]);
+  // 部门筛选 + 姓名 / 账号模糊搜索（WCP RD-03）：两个条件叠加、服务端过滤；输入停 300 毫秒或按回车就搜
+  const [text, setText] = useState('');
+  const [entered, setEntered] = useState<string | null>(null);
+  const [dept, setDept] = useState('');
+  const typed = useDebounced(text, 300);
+  const q = (entered === text ? text : typed).trim();
+  const filtering = q !== '' || dept !== '';
+  const depts = useQuery({ queryKey: [...qk.staff, 'departments'], queryFn: () => api.get<OrgDepartmentBrief[]>('/api/staff/departments') });
+  const filtered = useQuery({
+    queryKey: [...qk.staff, 'filter', q, dept],
+    queryFn: () => api.get<StaffRecord[]>(`/api/staff?${new URLSearchParams({ ...(q ? { q } : {}), ...(dept ? { dept } : {}) }).toString()}`),
+    enabled: filtering,
+    placeholderData: keepPreviousData,
+  });
+  const list = filtering ? filtered : staff;
+  const clearFilters = () => {
+    setText('');
+    setEntered(null);
+    setDept('');
+  };
   const [secret, setSecret] = useState<{ name: string; password: string; kind: 'password' | 'pin' } | null>(null);
   const [resetting, setResetting] = useState<StaffRecord | null>(null);
   // 点单密码（8.0.10，docs/EMENU.md）：服务员在点餐平板上确认下单用的 6 位数字，系统生成、只显示一次
@@ -140,55 +191,109 @@ export function StaffTab() {
           添加员工
         </Button>
       </div>
-      <Card className="divide-y divide-line/70">
-        {staff.isPending
-          ? [0, 1, 2].map((i) => <Skeleton key={i} className="m-3 h-12" />)
-          : staff.data?.map((s) => (
-              <div key={s.id} className={cn('flex flex-wrap items-center gap-3 px-4 py-3', !s.active && 'opacity-55')}>
-                <span className={cn('flex size-10 items-center justify-center rounded-full text-[15px] font-bold', avatarTone(s.id))}>{s.displayName.slice(0, 1)}</span>
-                <div className="min-w-[140px] flex-1">
-                  <p className="flex items-center gap-2 text-[14.5px] font-bold">
-                    {s.displayName}
-                    {s.id === session.staff.id && <span className="text-[12px] font-semibold text-ink-3">（我）</span>}
-                  </p>
-                  <p className="num text-[12.5px] text-ink-3">
-                    {s.username} · 上次登录 {relativeTime(s.lastLoginAt)}
-                  </p>
-                </div>
-                <span className="flex flex-wrap gap-1" data-testid={`staff-position-${s.username}`}>
-                  <PositionBadges s={s} />
-                </span>
-                {s.departmentName && <span className="text-[12.5px] text-ink-2">领料小仓：{s.departmentName}</span>}
-                {!s.active && <Badge tone="clay">已停用</Badge>}
-                {s.active && !s.position && dutyConflict(s.role, s.duties) && <Badge tone="ember">职责跨组</Badge>}
-                {s.mustChangePassword && s.active && <Badge tone="yuzu">待首次改密</Badge>}
-                {s.orderPinSetAt && s.active && (
-                  <span data-testid={`staff-pin-badge-${s.username}`}>
-                    <Badge tone="moss">有点单密码</Badge>
+      <div className="flex flex-wrap items-center gap-2" data-testid="staff-filters">
+        <Select className="w-auto min-w-40" value={dept} onChange={(e) => setDept(e.target.value)} aria-label="部门筛选" data-testid="staff-filter-dept">
+          <option value="">全部部门</option>
+          {flattenOrgTree(depts.data ?? []).map(({ dept: d, depth }) => (
+            <option key={d.key} value={d.key}>
+              {'　'.repeat(depth)}
+              {d.name}
+            </option>
+          ))}
+        </Select>
+        <div className="relative min-w-48 flex-1 sm:max-w-xs">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
+          <Input
+            className="pl-9"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') setEntered(text);
+            }}
+            placeholder="搜姓名或账号"
+            aria-label="搜姓名或账号"
+            maxLength={40}
+            data-testid="staff-filter-q"
+          />
+        </div>
+        {filtering && (
+          <Button size="sm" variant="ghost" icon={<X className="size-4" />} onClick={clearFilters} data-testid="staff-filter-clear">
+            清空筛选
+          </Button>
+        )}
+        {filtering && list.data && (
+          <span className="text-[13px] text-ink-3" data-testid="staff-filter-count">
+            找到 {list.data.length} 个账号
+          </span>
+        )}
+      </div>
+      {filtering && list.data?.length === 0 ? (
+        <EmptyState
+          title="未找到匹配的员工账号"
+          description="换个关键词，或选「全部部门」再找"
+          art="search"
+          className="rounded-lg border border-dashed border-line-strong"
+          testId="staff-filter-empty"
+          action={
+            <Button size="sm" variant="secondary" onClick={clearFilters} data-testid="staff-filter-empty-clear">
+              清空搜索
+            </Button>
+          }
+        />
+      ) : (
+        <Card className="divide-y divide-line/70" data-testid="staff-list">
+          {list.isPending
+            ? [0, 1, 2].map((i) => <Skeleton key={i} className="m-3 h-12" />)
+            : list.data?.map((s) => (
+                <div key={s.id} className={cn('flex flex-wrap items-center gap-3 px-4 py-3', !s.active && 'opacity-55')}>
+                  <span className={cn('flex size-10 items-center justify-center rounded-full text-[15px] font-bold', avatarTone(s.id))}>{s.displayName.slice(0, 1)}</span>
+                  <div className="min-w-[140px] flex-1">
+                    <p className="flex items-center gap-2 text-[14.5px] font-bold" data-testid={`staff-row-${s.username}`}>
+                      <Hit text={s.displayName} q={q} />
+                      {s.id === session.staff.id && <span className="text-[12px] font-semibold text-ink-3">（我）</span>}
+                    </p>
+                    <p className="num text-[12.5px] text-ink-3">
+                      <Hit text={s.username} q={q} /> · 上次登录 {relativeTime(s.lastLoginAt)}
+                    </p>
+                  </div>
+                  <span className="flex flex-wrap gap-1" data-testid={`staff-position-${s.username}`}>
+                    <PositionBadges s={s} />
                   </span>
-                )}
-                <div className="flex gap-1.5">
-                  {manageAll && s.active && s.role !== 'tablet' && (
-                    <Button size="sm" variant="ghost" icon={<UtensilsCrossed className="size-3.5" />} onClick={() => setPinTarget(s)} data-testid={`staff-pin-${s.username}`}>
-                      点单密码
-                    </Button>
+                  {s.departmentName && <span className="text-[12.5px] text-ink-2">领料小仓：{s.departmentName}</span>}
+                  {!s.active && <Badge tone="clay">已停用</Badge>}
+                  {s.active && !s.position && dutyConflict(s.role, s.duties) && <Badge tone="ember">职责跨组</Badge>}
+                  {s.mustChangePassword && s.active && <Badge tone="yuzu">待首次改密</Badge>}
+                  {s.orderPinSetAt && s.active && (
+                    <span data-testid={`staff-pin-badge-${s.username}`}>
+                      <Badge tone="moss">有点单密码</Badge>
+                    </span>
                   )}
-                  <Button size="sm" variant="ghost" icon={<KeyRound className="size-3.5" />} onClick={() => setResetting(s)}>
-                    重置密码
-                  </Button>
-                  <Button size="sm" variant="secondary" onClick={() => setEditing(s)}>
-                    编辑
-                  </Button>
+                  <div className="flex gap-1.5">
+                    {manageAll && s.active && s.role !== 'tablet' && (
+                      <Button size="sm" variant="ghost" icon={<UtensilsCrossed className="size-3.5" />} onClick={() => setPinTarget(s)} data-testid={`staff-pin-${s.username}`}>
+                        点单密码
+                      </Button>
+                    )}
+                    <Button size="sm" variant="ghost" icon={<KeyRound className="size-3.5" />} onClick={() => setResetting(s)}>
+                      重置密码
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => setEditing(s)}>
+                      编辑
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            ))}
-      </Card>
+              ))}
+        </Card>
+      )}
 
       <StaffDialog
         target={editing}
         manageAll={manageAll}
         myPosition={session.staff.position}
-        onClose={() => setEditing(null)}
+        onClose={() => {
+          setEditing(null);
+          if (opened.current && back?.startsWith('/') && !back.startsWith('//')) navigate(back);
+        }}
         onCreated={(name, password) => setSecret({ name, password, kind: 'password' })}
       />
 
@@ -390,6 +495,8 @@ function StaffDialog({
         toast({ tone: 'success', title: '已保存' });
       }
       void qc.invalidateQueries({ queryKey: qk.staff });
+      // 改了所属部门：采购商城（目录里的「我的部门」、提交前路由预览）回去不用刷新（8.2.32 R7）
+      void qc.invalidateQueries({ queryKey: ['shop'] });
       onClose();
     } catch (err) {
       setError(errorMessage(err));

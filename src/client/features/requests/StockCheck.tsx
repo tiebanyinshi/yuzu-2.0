@@ -9,6 +9,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { Check, PackageSearch, Warehouse, X } from 'lucide-react';
 import { formatQty, parseQty } from '@shared/quantity';
+import { stockCheckSubmitLabel, stockIssueHint } from '@shared/stock-check';
 import type { PurchaseRequest, RequestLine, StockCheckLineInput, SubstituteAnswerResult } from '@shared/requests';
 import { errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp } from '../../lib/erpPending';
@@ -186,6 +187,21 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
   const [error, setError] = useState<string | null>(null);
   const set = (id: number, patch: Partial<Draft>) => setDrafts((d) => ({ ...d, [id]: { ...d[id]!, ...patch } }));
   const matMap = useMemo(() => new Map((materials.data ?? []).map((m) => [m.id, m])), [materials.data]);
+  // 领用行的换算、超量与剩下转采购的提示（8.2.32 R6）：超过可领量的拦下，部分领用的把拆分写在确认按钮上
+  const hints = new Map(
+    lines.flatMap((l) => {
+      const d = drafts[l.id]!;
+      return d.choice === 'issue' && l.centralStock ? [[l.id, stockIssueHint(l, l.centralStock, parseQty(d.qty, 3))] as const] : [];
+    }),
+  );
+  const overLine = lines.find((l) => hints.get(l.id)?.over);
+  const submitLabel = stockCheckSubmitLabel(
+    lines.flatMap((l) => {
+      const h = hints.get(l.id);
+      const qm = parseQty(drafts[l.id]!.qty, 3);
+      return h && h.restMilli > 0 && qm !== null ? [{ qtyMilli: qm, restMilli: h.restMilli, unit: l.unit }] : [];
+    }),
+  );
 
   const build = (): StockCheckLineInput[] | string => {
     const out: StockCheckLineInput[] = [];
@@ -197,6 +213,8 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
         const q = parseQty(d.qty, 3);
         if (q === null || q <= 0) return `第 ${l.lineNo} 行「${l.name}」请填领用的数量`;
         if (c?.convertible && q > l.qtyMilli) return `第 ${l.lineNo} 行最多领 ${formatQty(l.qtyMilli)} ${l.unit}`;
+        const over = c ? stockIssueHint(l, c, q).over : null;
+        if (over) return `第 ${l.lineNo} 行：${over}`;
         out.push({ lineId: l.id, decision: 'issue', qtyMilli: q });
       } else {
         const mid = Number(d.materialId);
@@ -251,8 +269,15 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
           <Button variant="secondary" onClick={onClose} disabled={busy}>
             取消
           </Button>
-          <Button icon={<PackageSearch className="size-4" />} onClick={() => void submit()} loading={busy} data-testid="stock-check-submit">
-            核库完成
+          <Button
+            icon={<PackageSearch className="size-4" />}
+            onClick={() => void submit()}
+            loading={busy}
+            disabled={!!overLine}
+            title={overLine ? `第 ${overLine.lineNo} 行领用超过总仓可领的数量` : undefined}
+            data-testid="stock-check-submit"
+          >
+            {submitLabel}
           </Button>
         </>
       }
@@ -313,6 +338,21 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
                       {c.convertible ? '可以只领一部分，剩下的转采购' : `这一行的单位「${l.unit}」换算不了：整行领用，按 ${c.inventoryUnit} 填实际领的数量`}
                     </span>
                   </label>
+                )}
+                {d.choice === 'issue' && c && hints.get(l.id) && (
+                  <div className="space-y-0.5 text-[12.5px]" data-testid={`stock-hint-${l.lineNo}`}>
+                    <p className="num text-ink-2">{hints.get(l.id)!.conversion}</p>
+                    {hints.get(l.id)!.over && (
+                      <p className="font-semibold text-clay" role="alert" data-testid={`stock-over-${l.lineNo}`}>
+                        {hints.get(l.id)!.over}
+                      </p>
+                    )}
+                    {hints.get(l.id)!.rest && (
+                      <p className="font-semibold text-ember" data-testid={`stock-rest-${l.lineNo}`}>
+                        {hints.get(l.id)!.rest}
+                      </p>
+                    )}
+                  </div>
                 )}
                 {d.choice === 'substitute' && (
                   <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">

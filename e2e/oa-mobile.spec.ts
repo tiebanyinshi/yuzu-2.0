@@ -37,7 +37,9 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     await expect(page.getByTestId('oa-tile-makeup')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-    // 搜索：按名字筛宫格
+    // 搜索（WCP RD-06：顶部不再常驻搜索框，点右上角的搜索图标才出来）：按名字筛宫格
+    await expect(page.getByTestId('wcp-mobile-search')).toHaveCount(0);
+    await page.getByTestId('wcp-mobile-search-toggle').click();
     await page.getByTestId('wcp-mobile-search').fill('工资');
     await expect(page).toHaveURL(/\/oa\?q=/);
     await expect(page.getByTestId('oa-tile-payslips')).toBeVisible();

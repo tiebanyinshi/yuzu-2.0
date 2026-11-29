@@ -82,12 +82,13 @@ test.describe('OA-06 打卡', () => {
     await expect(emp.getByTestId('punch-last')).toContainText(`打${stamp}`);
     await expect(emp.getByTestId(`punch-slot-${today.today}-${shiftId}`)).toContainText('已打');
 
-    // 走远了：范围外，改成外勤打卡
+    // 走远了：范围外，打卡按钮置灰（WCP RD-05），改成外勤打卡
     await ctx.setGeolocation(FAR);
     await emp.getByTestId('punch-relocate').click();
     await expect(emp.getByTestId('punch-location')).toContainText('不在范围内');
-    await emp.getByTestId('punch-button').click();
-    await expect(emp.getByTestId('punch-error')).toContainText('不在打卡范围内');
+    await expect(emp.getByTestId('punch-button')).toBeDisabled();
+    await expect(emp.getByTestId('punch-gate')).toContainText('不在打卡范围内，请到达打卡点后再打卡');
+    await emp.getByTestId('punch-outwork-open').click();
     await expect(emp.getByTestId('punch-outwork')).toBeVisible();
     await emp.getByTestId('outwork-reason').fill('去供应商那里验货');
     await emp.getByTestId('outwork-photo').setInputFiles({ name: 'p.png', mimeType: 'image/png', buffer: PNG });

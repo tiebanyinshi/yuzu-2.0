@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router';
 import { Ban, CircleCheck, CornerUpLeft, FilePen, Lock, PackagePlus, Pencil, ReceiptText, Send, X } from 'lucide-react';
 import { CLAIM_STATUS_LABELS } from '@shared/expenses';
 import { INV_STATUS_LABELS } from '@shared/inventory';
-import { channelText, partyLabel, SELF_PAY_METHOD_LABELS, SELF_REASON_LABELS, type PurchaseOrder } from '@shared/purchasing';
+import { channelText, partyLabel, PO_CLOSE_KIND_LABELS, SELF_PAY_METHOD_LABELS, SELF_REASON_LABELS, type PoCloseKind, type PurchaseOrder } from '@shared/purchasing';
 import { formatAmount } from '@shared/money';
 import { formatQty } from '@shared/quantity';
 import { errorMessage } from '../../lib/api';
@@ -16,10 +16,13 @@ import { ReasonDialog } from '../../components/ReasonDialog';
 import { ApprovalProgress, ApprovalResend, useApprovalGate } from '../approvals/ApprovalProgress';
 import { postDocAction } from '../approvals/uncertain';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, IconButton, Notice, Spinner, InfoItem as Info } from '../../components/ui';
+import { Badge, Button, IconButton, Notice, Select, Spinner, InfoItem as Info } from '../../components/ui';
+import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Qty, SimRule } from '../inventory/parts';
 import { CompareChip, PoStatusChip, ReceivingChip } from './parts';
 import { PurchaseFlowPanel } from './PurchaseFlow';
+import { PoLineBreakdownBar } from './PoLineBreakdown';
+import { PoLineReject } from './PoLineReject';
 import { PoSupplierCard } from './SupplierLinks';
 import { BackfillContract } from './BackfillContract';
 import { useInvalidateAll, usePo } from './queries';
@@ -38,6 +41,7 @@ const ACTION_LABELS: Record<PurchaseOrder['approvals'][number]['action'], string
   sign: '签收',
   supplier_agree: '供应商已同意',
   supplier_reject: '供应商不同意',
+  reissue_request: '要求补发',
 };
 
 export function PoSheet({ id, onClose }: { id: number | null; onClose: () => void }) {
@@ -67,6 +71,8 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
   const invalidate = useInvalidateAll();
   const [busy, setBusy] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Pending>(null);
+  // 关闭原因类别（8.2.32 R2）；拒收不合格在明细行的「按实收关闭」
+  const [closeKind, setCloseKind] = useState<Exclude<PoCloseKind, 'rejected'>>('out_of_stock');
   const canManage = can('purchase.manage');
   const canApprove = can('inventory.approve');
   // 审批中心（v0.7.30）：同意的是当前这一级，带上看到的审批单与级别；这一级不归我审时只显示在等谁
@@ -99,6 +105,11 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
             <PoStatusChip status={po.status} />
             {(po.status === 'approved' || po.status === 'closed') && <ReceivingChip state={po.receiving} />}
             {po.backfill && <Badge tone="ember">补单</Badge>}
+            {po.lines.some((l) => l.breakdown.reject.state === 'pending') && (
+              <span data-testid="po-reject-pending-tag">
+                <Badge tone="clay">拒收待处理</Badge>
+              </span>
+            )}
             {po.isSynthetic && <Badge tone="ember">合成演示</Badge>}
           </div>
         </div>
@@ -108,6 +119,8 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
       </header>
 
       <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+        {/* 拒收后处理没收到结果的（8.2.32 R2）：在这里查回、原样重提或确认作废 */}
+        <ErpPendingPanel types={['po_reject_followup']} className="space-y-2" />
         {/* 这张采购单在整条流程里走到哪了（8.0.17）：撤回的不画 */}
         {po.status !== 'cancelled' && (
           <PurchaseFlowPanel
@@ -128,7 +141,12 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
         )}
         {po.status === 'closed' && (
           <Notice tone="info" title={`已关闭 · ${po.closedByName ?? ''} ${po.closedAt ? formatDateTime(po.closedAt) : ''}`}>
-            {po.closeReason}。剩余未到的数量不再收货，已收货与货款不受影响。
+            <span data-testid="po-close-reason">
+              {po.closeKind && `${PO_CLOSE_KIND_LABELS[po.closeKind]}${po.closeKind === 'rejected' ? '' : '：'}`}
+              {po.closeKind === 'rejected' ? po.closeReason?.replace(/^拒收不合格-按实收结束/, '') : po.closeReason}
+            </span>
+            。剩余未到的数量不再收货，已收货与货款不受影响。
+            {po.closeKind === 'rejected' && <> 应收发票按合格实收 ¥{(po.receivedCents / 100).toFixed(2)}（合格实收 × 单价）。</>}
           </Notice>
         )}
         {po.backfill && po.backfillReceipt && (
@@ -300,6 +318,22 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
                       </span>
                     </div>
                   )}
+                  {/* 数量拆解（8.2.32 R3）：订 / 已收 / 拒收 / 已领 / 未到，点开看单据 */}
+                  {(po.status === 'approved' || po.status === 'closed' || l.receivedMilli > 0) && <PoLineBreakdownBar line={l} />}
+                  {/* 拒收后处理（8.2.32 R2）：拒收待处理 / 补发中 / 按实收关闭 */}
+                  <PoLineReject po={po} line={l} />
+                  {/* 到货待补发（8.2.32 R1）：只对应一张需求单的进那张需求单，几张的进库存待办列表 */}
+                  {l.pendingReissue.length > 0 && (
+                    <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[12.5px] font-semibold text-ember" data-testid={`po-line-reissue-hint-${l.id}`}>
+                      有 {l.pendingReissue.map((p) => `${formatQty(p.pendingMilli)} ${p.unit}`).join('、')}到货待补发
+                      <Link
+                        to={new Set(l.pendingReissue.map((p) => p.requestId)).size === 1 ? `/erp/requests?request=${l.pendingReissue[0]!.requestId}` : '/inventory/dispatch?view=reissue'}
+                        className="text-lake hover:underline"
+                      >
+                        去补发
+                      </Link>
+                    </p>
+                  )}
                 </li>
               );
             })}
@@ -460,9 +494,30 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
         description={dialog === 'close' ? '关闭后剩余未到的数量不再收货（例如供应商缺货）；已收货与货款不受影响。' : dialog === 'return' ? '退回后采购经办可以修改再提交。' : '撤回尚未确认的采购单。'}
         label={dialog === 'return' ? '需要修改什么' : '原因'}
         confirmLabel={dialog === 'close' ? '确认关闭' : dialog === 'return' ? '退回修改' : '确认撤回'}
+        extra={
+          dialog === 'close' ? (
+            <div className="space-y-1.5" data-testid="po-close-kind">
+              <Select aria-label="关闭原因类别" value={closeKind} onChange={(e) => setCloseKind(e.target.value as typeof closeKind)}>
+                {(['out_of_stock', 'demand_cancelled', 'other'] as const).map((k) => (
+                  <option key={k} value={k}>
+                    {PO_CLOSE_KIND_LABELS[k]}
+                  </option>
+                ))}
+              </Select>
+              {po.lines.some((l) => l.breakdown.reject.pendingMilli > 0) && (
+                <p className="text-[12.5px] text-clay">有拒收待处理：拒收不合格要按实收结束的，请在明细行点「按实收关闭」（带上拒收记录与收货单号）。</p>
+              )}
+            </div>
+          ) : undefined
+        }
         onClose={() => setDialog(null)}
         onConfirm={(reason) =>
-          void run(dialog!, dialog!, dialog === 'return' ? { reason, ...gate.fence } : { reason }, dialog === 'close' ? '采购单已关闭' : dialog === 'return' ? '已退回修改' : '已撤回')
+          void run(
+            dialog!,
+            dialog!,
+            dialog === 'return' ? { reason, ...gate.fence } : dialog === 'close' ? { reason, kind: closeKind } : { reason },
+            dialog === 'close' ? '采购单已关闭' : dialog === 'return' ? '已退回修改' : '已撤回',
+          )
         }
       />
     </>

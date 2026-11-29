@@ -1,6 +1,8 @@
 // 「我的排班」月历（OA-05 排班优化 + 员工办公 v1.1 第 2 批）：WCP 的「我的排班」页与手机「我的」页共用。
-// 每天的底色按上班 / 休息 / 请假 / 缺勤；跨天班写「至次日 06:00」，第二天 00:00 上班的在前一天写「今晚 24:00 上班」。
-// 传入 onSelectDate 时支持点选某一天（手机端格子窄，点开在下方看完整班次与时间）。
+// 每天的底色按上班 / 休息 / 请假 / 缺勤。WCP RD-06（店主 2026-11-29，docs/V8232_WCP.md）：格子里只写班次名（休息日写「休」，
+// 灰底虚线框与上班日区分），不再堆班次时间——一眼看清每天是什么班；时间在点开的当天详情与「班次信息」里看。
+// 第二天 00:00 上班的，前一天角上标「今晚」（完整的「今晚 24:00 上班」写在当天详情里）。
+// 传入 onSelectDate 时支持点选某一天（点开在下方看完整班次与时间）。
 
 import { shiftDate } from '@shared/labels';
 import { MY_DAY_STATUS_LABELS, MY_DAY_STATUSES, type MyDayStatus, type MySchedule, type MyScheduleItem } from '@shared/oa';
@@ -12,7 +14,7 @@ const WEEK = ['一', '二', '三', '四', '五', '六', '日'];
 /** 每天的底色（排班优化第 4 条）：系统现有的主题色，图例与格子同一张表 */
 const DAY_TONE: Record<MyDayStatus, { cell: string; swatch: string; text: string }> = {
   work: { cell: 'bg-lake-soft border-lake/30', swatch: 'bg-lake-soft border-lake/40', text: 'text-lake' },
-  rest: { cell: 'bg-paper-2 border-line', swatch: 'bg-paper-2 border-line-strong', text: 'text-ink-3' },
+  rest: { cell: 'bg-paper-2 border-dashed border-line-strong', swatch: 'bg-paper-2 border-dashed border-line-strong', text: 'text-ink-3' },
   leave: { cell: 'bg-yuzu-soft border-yuzu/40', swatch: 'bg-yuzu-soft border-yuzu/50', text: 'text-yuzu-deep' },
   absent: { cell: 'bg-clay-soft border-clay/30', swatch: 'bg-clay-soft border-clay/40', text: 'text-clay' },
 };
@@ -58,29 +60,21 @@ export function MonthGrid({ data, selectedDate, onSelectDate }: { data: MySchedu
             <p className="num font-semibold text-ink-2">{Number(day.date.slice(8))}</p>
             {day.status === 'leave' && <p className={cn('font-bold', DAY_TONE.leave.text)}>{LEAVE_PART_LABELS[day.leavePart ?? 'full']}</p>}
             {day.status === 'absent' && <p className={cn('font-bold', DAY_TONE.absent.text)}>缺勤</p>}
-            {day.items.length === 0 && tonight.length === 0 && day.status === 'rest' && (
-              <p className="text-ink-3">
-                休<span className="max-sm:hidden">息</span>
+            {day.items.length === 0 && day.status === 'rest' && (
+              <p className={cn('mt-0.5 font-bold', DAY_TONE.rest.text)} data-testid="my-day-rest">
+                休
               </p>
             )}
             {day.items.map((i) => (
-              <p key={i.shiftId} className="mt-0.5 leading-tight">
-                <span className="block truncate font-bold text-ink">{i.name}</span>
-                <span className={cn('num block text-[12px] text-ink-3', onSelectDate && 'max-sm:hidden')}>{itemText(i)}</span>
+              <p key={i.shiftId} className="mt-0.5 leading-tight font-bold break-all text-ink" data-testid="my-day-shift" title={`${i.name} ${itemText(i)}`}>
+                {i.name}
               </p>
             ))}
-            {tonight.map((i) => (
-              <p key={`t-${i.shiftId}`} className="mt-0.5 text-[12px] leading-tight font-semibold text-ember">
-                {onSelectDate ? (
-                  <>
-                    <span className="sm:hidden">今晚夜</span>
-                    <span className="max-sm:hidden">今晚 24:00 上班（{i.name}）</span>
-                  </>
-                ) : (
-                  <span>今晚 24:00 上班（{i.name}）</span>
-                )}
+            {tonight.length > 0 && (
+              <p className="mt-0.5 text-[12px] leading-tight font-semibold text-ember" title={tonight.map((i) => `今晚 24:00 上班（${i.name}）`).join('、')} data-testid="my-day-tonight">
+                今晚
               </p>
-            ))}
+            )}
           </>
         );
         const cls = cn(

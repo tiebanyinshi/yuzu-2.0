@@ -467,7 +467,7 @@ export interface InvDocLine {
 
 export interface ApprovalLog {
   id: number;
-  action: 'create' | 'submit' | 'approve' | 'return' | 'cancel' | 'void' | 'close' | 'revise' | 'sign' | 'supplier_agree' | 'supplier_reject';
+  action: 'create' | 'submit' | 'approve' | 'return' | 'cancel' | 'void' | 'close' | 'revise' | 'sign' | 'supplier_agree' | 'supplier_reject' | 'reissue_request';
   actorName: string;
   reason: string;
   revision: number | null;
@@ -533,6 +533,11 @@ export interface InvDoc {
   attachments: ReceiptAttachment[];
   /** 是否允许冲销及原因 */
   voidable: { ok: boolean; reason: string | null };
+  /**
+   * 采购链路（8.2.32 R1）：收货单列出来源需求行（收货行 → 采购单行 → 需求行）与各行的到货待补发；
+   * 领料单写来源（核库领用 / 到货补发 / 手工）。别的单据为空
+   */
+  procurement: { requests: import('./dispatch').ReissueLine[]; issueSource: import('./dispatch').IssueSource | null } | null;
 }
 
 export interface InvDocSummary {
@@ -683,4 +688,14 @@ export interface GiftReceipt {
   voidReason: string | null;
   voidedByName: string | null;
   voidedAt: string | null;
+}
+
+/** 收货时能一起验收的采购经办（#17；8.2.32 R8 带岗位与有没有仓库验收的权限） */
+export interface CoAcceptor {
+  id: number;
+  displayName: string;
+  /** 岗位（没有新岗位的老账号写原来的角色） */
+  positionLabel: string;
+  /** 采购 / 仓库的验收角色（职责有采购经办或物资经办、或外联部岗位）：页面默认只列这些；店主账号不算，「显示全部」里有 */
+  receiving: boolean;
 }

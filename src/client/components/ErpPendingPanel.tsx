@@ -160,6 +160,8 @@ const REF_NUMBER: Partial<Record<ErpOpType, string>> = {
   mall_quote: 'id',
   mall_resubmit: 'id',
   mall_quote_act: 'id',
+  // WCP RD-04 新建部门：返回新部门的数字编号
+  oa_org_dept_create: 'id',
 };
 
 function refOfResponse(type: ErpOpType, data: unknown): ErpOpRef | null {

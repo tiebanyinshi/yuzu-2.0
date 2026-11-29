@@ -90,3 +90,69 @@ export interface DispatchDetail {
   row: DispatchRow;
   issues: DispatchIssue[];
 }
+
+// ───────────────────────── 到货补发（8.2.32 R1，docs/V8232_PROCUREMENT.md 第 3 节） ─────────────────────────
+
+/** 部门领料单的来源：需求单从总仓原有库存发（核库领用等）/ 采购到货后补发 / 库管手工开的 */
+export const ISSUE_SOURCE_TYPES = ['stock_check', 'arrival_reissue', 'manual'] as const;
+export type IssueSourceType = (typeof ISSUE_SOURCE_TYPES)[number];
+export const ISSUE_SOURCE_LABELS: Record<IssueSourceType, string> = { stock_check: '需求单从库存发（核库领用）', arrival_reissue: '采购到货补发', manual: '手工开单' };
+
+/** 一张领料单的来源（单据详情里显示） */
+export interface IssueSource {
+  type: IssueSourceType;
+  request: { id: number; docNo: string } | null;
+  receipt: { id: number; docNo: string } | null;
+}
+
+export interface ReissueReceipt {
+  id: number;
+  docNo: string;
+  docDate: string;
+}
+
+/**
+ * 一行需求的到货与补发（数量都是需求行的单位）：
+ * 到货 = 对应采购单行的合格实收分到这一行的（只算采购腿，合并下单按先申请先给）；待补发 = min(到货 − 已补发，申请 − 已发配)。
+ */
+export interface ReissueLine {
+  lineId: number;
+  lineNo: number;
+  requestId: number;
+  docNo: string;
+  name: string;
+  unit: string;
+  departmentId: number;
+  departmentName: string;
+  requesterName: string;
+  /** 需求单的收货地点（商城来的单才有） */
+  deliveryAddress: string;
+  materialId: number | null;
+  materialName: string | null;
+  inventoryUnit: string | null;
+  unitMode: 'inventory' | 'purchase' | null;
+  /** 1 采购单位 = 多少库存单位（千分之一） */
+  factorMilli: number | null;
+  /** 总仓现在的结存（库存单位） */
+  stockMilli: number | null;
+  appliedMilli: number;
+  /** 核库腿：从原有库存发的 */
+  stockLegMilli: number;
+  arrivedMilli: number;
+  reissuedMilli: number;
+  /** 已发配（核库腿 + 补发，领料单作废的不算） */
+  issuedMilli: number;
+  pendingMilli: number;
+  po: { id: number; docNo: string; lineId: number } | null;
+  /** 对应采购单行已生效的收货单（先后顺序，最后一张是最近的） */
+  receipts: ReissueReceipt[];
+  /** 发齐了、领料单都签收了 */
+  completed: boolean;
+  /** 还没签收的领料单张数 */
+  unsignedCount: number;
+}
+
+export interface ReissueResult {
+  doc: { id: number; docNo: string };
+  line: ReissueLine;
+}

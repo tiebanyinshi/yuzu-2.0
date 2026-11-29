@@ -17,7 +17,17 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { DeliveryNotice, PoSupplierPortal, PortalQuote, SupplierConfirmation, SupplierLinkKind, SupplierLinkSnapshot, SupplierLinkState, SupplierPublicView } from '@shared/supplier-portal';
+import type {
+  DeliveryNotice,
+  PoSupplierPortal,
+  PortalQuote,
+  SupplierConfirmation,
+  SupplierLinkKind,
+  SupplierLinkSnapshot,
+  SupplierLinkState,
+  SupplierPublicView,
+  SupplierSystemMessage,
+} from '@shared/supplier-portal';
 import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
@@ -71,8 +81,17 @@ export async function deliveryNotices(db: Db, poId: number): Promise<DeliveryNot
   return rows.map((r) => ({ id: Number(r.id), ...r.content, replyName: r.replyName, createdAt: r.createdAt }));
 }
 
+/** 门店给供应商的系统留言（8.2.32 R2）：拒收后「要求补发」记的那几条，先后顺序 */
+export async function supplierMessages(db: Db, poId: number): Promise<SupplierSystemMessage[]> {
+  const rows = await db<SupplierSystemMessage[]>`
+    SELECT f.id, f.supplier_message AS text, s.display_name AS by_name, f.created_at AS at
+    FROM po_line_reject_followups f JOIN staff s ON s.id = f.created_by
+    WHERE f.po_id = ${poId} AND f.kind = 'reissue_requested' AND f.supplier_message <> '' ORDER BY f.id`;
+  return rows.map((r) => ({ ...r, id: Number(r.id) }));
+}
+
 export async function poSupplierPortal(db: Db, poId: number): Promise<PoSupplierPortal> {
-  return { confirmation: await confirmationOf(db, poId), notices: await deliveryNotices(db, poId), links: await linkStates(db, { poId }) };
+  return { confirmation: await confirmationOf(db, poId), notices: await deliveryNotices(db, poId), messages: await supplierMessages(db, poId), links: await linkStates(db, { poId }) };
 }
 
 // ───────────────────────── 生成、作废 ─────────────────────────
@@ -263,6 +282,7 @@ async function viewOf(db: Db, l: LinkRow): Promise<SupplierPublicView> {
   let quote: PortalQuote | null = null;
   let confirmation: SupplierConfirmation | null = null;
   let notices: DeliveryNotice[] = [];
+  let messages: SupplierSystemMessage[] = [];
   if (l.kind === 'quote') {
     const [e] = await db<{ status: string }[]>`SELECT status FROM sourcing_events WHERE id = ${l.eventId!}`;
     if (e!.status !== 'open') {
@@ -275,6 +295,7 @@ async function viewOf(db: Db, l: LinkRow): Promise<SupplierPublicView> {
     const current = poLinkCurrent(l, po!);
     confirmation = current ? await confirmationOf(db, l.poId!) : null;
     if (l.kind === 'delivery' && current) notices = await deliveryNotices(db, l.poId!);
+    if (current) messages = await supplierMessages(db, l.poId!);
     if (!current) {
       open = false;
       closedReason = '这张采购单改过了（或换了供应商），这个链接不再用；请以门店重新发的链接为准。';
@@ -286,7 +307,7 @@ async function viewOf(db: Db, l: LinkRow): Promise<SupplierPublicView> {
       closedReason = null;
     }
   }
-  return { kind: l.kind, snapshot: l.snapshot, expiresAt: l.expiresAt, open, closedReason, quote, confirmation, notices };
+  return { kind: l.kind, snapshot: l.snapshot, expiresAt: l.expiresAt, open, closedReason, quote, confirmation, notices, messages };
 }
 
 const TokenParam = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/, '链接不对') });

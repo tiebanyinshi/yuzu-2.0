@@ -146,6 +146,8 @@ export interface RequestLine {
   centralStock: RequestLineCentralStock | null;
   /** 采购商城带来的（8.1.31）：SKU 编码与价格版本、品牌型号、预期分类、采购理由、运费、税率（填单的都为空） */
   mall: RequestLineMallInfo | null;
+  /** 到货与补发（8.2.32 R1）：下了采购单的行才有；待补发大于 0 时库管能「去补发」 */
+  reissue: import('./dispatch').ReissueLine | null;
 }
 
 /** 采购商城提来的需求单多记的几项（8.1.31） */

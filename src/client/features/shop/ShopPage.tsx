@@ -10,28 +10,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  ArrowLeft,
-  Building2,
-  ChevronDown,
-  ChevronUp,
-  ClipboardList,
-  Download,
-  Eye,
-  GitBranch,
-  LayoutDashboard,
-  Package,
-  PencilLine,
-  Search,
-  ShoppingCart,
-  Store as StoreIcon,
-  Warehouse,
-  X,
-} from 'lucide-react';
+import { ArrowLeft, Building2, ClipboardList, Download, Eye, LayoutDashboard, Package, PencilLine, Search, ShoppingCart, Store as StoreIcon, Warehouse, X } from 'lucide-react';
 import { formatYuan } from '@shared/money';
 import { formatQty, parseQty } from '@shared/quantity';
 import { MALL_GROUP_LABELS, MALL_REQUEST_GROUPS, type MallDisplayStatus, type MallRequest, type MallRequestBrief, type MallRequestGroup } from '@shared/mall';
-import { MALL_CUSTOM_KIND_LABELS, PAYMENT_INTENT_LABELS, PRIORITY_LABELS, REQUEST_PRIORITIES, type MallPaymentIntent, type RequestPriority } from '@shared/requests';
+import { MALL_CUSTOM_KIND_LABELS, PAYMENT_INTENT_LABELS, PRIORITY_LABELS, REQUEST_PRIORITIES, type RequestPriority } from '@shared/requests';
 import {
   buildCompareOffers,
   catalogCardSummary,
@@ -45,7 +28,6 @@ import {
   type ShopItem,
   type ShopOffer,
   type ShopOverview,
-  type ShopRoutePreview,
 } from '@shared/shop';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
@@ -57,9 +39,10 @@ import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
 import { PriorityDot } from '../requests/parts';
+import { emptyHeader, headerBody, HeaderFields, headerMissingFields, MissingDeptNotice, RoutePreviewCard, type HeaderForm, type HeaderRequiredKey } from './ShopRequestForm';
 import { ShopCartView } from './ShopCartView';
 import { ProductGallery, ProductImage } from './ProductImage';
 import { MallFixSection } from './ShopFix';
@@ -357,7 +340,7 @@ function Home({ c, setStore, updatedAt }: { c: ShopCatalog; setStore: (id: numbe
     <div ref={rootRef} className="space-y-4" data-testid="shop-home">
       {showMissingDeptNudge && (
         <div className="flex items-start justify-between gap-2 rounded-xl border border-yuzu-deep/30 bg-yuzu-soft/50 px-3.5 py-2.5 text-[13px] text-ink" data-testid="shop-nudge-missing-dept">
-          <span>您的员工档案尚未补全所属部门，提交采购需求前请联系店主在员工档案中设置部门。</span>
+          <MissingDeptNotice testId="shop-nudge-missing-dept-text" />
           <button type="button" onClick={() => dismissNudge('missing_dept')} className="tap relative shrink-0 text-ink-3 hover:text-ink" aria-label="关闭提示">
             <X className="size-4" />
           </button>
@@ -742,144 +725,6 @@ function ItemPage({ c, materialId, cart, setCart }: { c: ShopCatalog; materialId
 
 // ───────────────────────── 提交 ─────────────────────────
 
-interface HeaderForm {
-  departmentId: string;
-  entityId: string;
-  contactName: string;
-  budgetProject: string;
-  needBy: string;
-  deliveryAddress: string;
-  paymentIntent: MallPaymentIntent;
-  priority: RequestPriority;
-  note: string;
-  purpose: string;
-}
-
-const PRIORITY_HINT: Record<RequestPriority, string> = {
-  urgent: '希望尽快采购（不跳过主管确认；正式的紧急采购仍按规定特批）',
-  high: '有明确时间要求，请优先安排',
-  normal: '按正常采购周期',
-};
-
-function HeaderFields({ c, f, set }: { c: ShopCatalog; f: HeaderForm; set: (f: HeaderForm) => void }) {
-  const session = useSession();
-  return (
-    <div className="grid gap-3 sm:grid-cols-2">
-      {c.me.canPickDepartment ? (
-        <Field label="申请部门" htmlFor="shop-dept">
-          <Select id="shop-dept" value={f.departmentId} onChange={(e) => set({ ...f, departmentId: e.target.value })}>
-            <option value="">请选择</option>
-            {c.departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-      ) : (
-        <Field label="申请部门" hint={c.me.departmentId ? undefined : '请店主在员工档案里补上所属部门，补上之前提交不了'}>
-          <Input value={c.me.departmentName ?? '（员工档案里还没填所属部门）'} disabled />
-        </Field>
-      )}
-      <Field label="经办人" htmlFor="shop-contact" hint="部门共用账号时写实际经办的人">
-        <Input id="shop-contact" value={f.contactName} maxLength={40} onChange={(e) => set({ ...f, contactName: e.target.value })} placeholder={session.staff.displayName} />
-      </Field>
-      <Field label="费用承担主体" htmlFor="shop-entity">
-        <Select id="shop-entity" value={f.entityId} onChange={(e) => set({ ...f, entityId: e.target.value })}>
-          <option value="">请选择</option>
-          {c.entities.map((e) => (
-            <option key={e.id} value={e.id}>
-              {e.name}
-            </option>
-          ))}
-        </Select>
-      </Field>
-      <Field label="预算项目 / 费用归属" htmlFor="shop-budget">
-        <Input id="shop-budget" value={f.budgetProject} maxLength={80} onChange={(e) => set({ ...f, budgetProject: e.target.value })} placeholder="例如：布草消耗预算" />
-      </Field>
-      <Field label="期望到货日期" htmlFor="shop-needby">
-        <Input id="shop-needby" type="date" min={c.today} value={f.needBy} onChange={(e) => set({ ...f, needBy: e.target.value })} />
-      </Field>
-      <Field label="收货地点" htmlFor="shop-address">
-        <Input id="shop-address" value={f.deliveryAddress} maxLength={120} onChange={(e) => set({ ...f, deliveryAddress: e.target.value })} placeholder="例如：本店布草仓" />
-      </Field>
-      <Field label="用途" htmlFor="shop-purpose">
-        <Select id="shop-purpose" value={f.purpose} onChange={(e) => set({ ...f, purpose: e.target.value })}>
-          {c.purposes.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
-        </Select>
-      </Field>
-      <Field label="拟定支付方式" htmlFor="shop-pay">
-        <Select id="shop-pay" value={f.paymentIntent} onChange={(e) => set({ ...f, paymentIntent: e.target.value as MallPaymentIntent })}>
-          {(Object.keys(PAYMENT_INTENT_LABELS) as MallPaymentIntent[]).map((k) => (
-            <option key={k} value={k}>
-              {PAYMENT_INTENT_LABELS[k]}
-            </option>
-          ))}
-        </Select>
-      </Field>
-      <Field label="紧急程度" hint={PRIORITY_HINT[f.priority]} className="sm:col-span-2">
-        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="紧急程度">
-          {REQUEST_PRIORITIES.map((p) => (
-            <button
-              key={p}
-              type="button"
-              role="radio"
-              aria-checked={f.priority === p}
-              title={PRIORITY_HINT[p]}
-              onClick={() => set({ ...f, priority: p })}
-              className={cn(
-                'tap relative inline-flex h-10 items-center gap-2 rounded-lg border bg-card px-3.5 text-[13px] font-semibold transition-colors',
-                f.priority === p ? 'border-ink text-ink ring-2 ring-ink/15' : 'border-line text-ink-2 hover:border-ink-3 hover:text-ink',
-              )}
-              data-testid={`shop-priority-${p}`}
-            >
-              <PriorityDot priority={p} />
-              {PRIORITY_LABELS[p]}
-            </button>
-          ))}
-        </div>
-      </Field>
-      <Field label="用途与补充说明" htmlFor="shop-note" className="sm:col-span-2">
-        <Textarea id="shop-note" rows={2} maxLength={500} value={f.note} onChange={(e) => set({ ...f, note: e.target.value })} />
-      </Field>
-    </div>
-  );
-}
-
-const emptyHeader = (c: ShopCatalog): HeaderForm => ({
-  departmentId: c.me.departmentId ? String(c.me.departmentId) : '',
-  entityId: String(c.stores.find((s) => s.id === c.storeId)?.entityId ?? ''),
-  contactName: '',
-  budgetProject: '',
-  needBy: '',
-  deliveryAddress: '',
-  paymentIntent: 'company_direct',
-  priority: 'normal',
-  note: '',
-  purpose: c.purposes.includes('其他') ? '其他' : (c.purposes[0] ?? ''),
-});
-
-function headerBody(c: ShopCatalog, f: HeaderForm, fallbackName: string) {
-  return {
-    storeId: c.storeId,
-    departmentId: f.departmentId ? Number(f.departmentId) : null,
-    entityId: Number(f.entityId),
-    contactName: f.contactName.trim() || fallbackName,
-    budgetProject: f.budgetProject.trim(),
-    needBy: f.needBy,
-    deliveryAddress: f.deliveryAddress.trim(),
-    paymentIntent: f.paymentIntent,
-    priority: f.priority,
-    note: f.note.trim(),
-    purpose: f.purpose,
-  };
-}
-const headerMissing = (f: HeaderForm) => !f.departmentId || !f.entityId || !f.budgetProject.trim() || !f.needBy || !f.deliveryAddress.trim();
-
 /** 提交：先在本机记下编号与内容再发；记不下就不发；明确被拒的清掉本机记录，结果不确定的留着（上面的提示条里处理） */
 function useSubmit(onDone: (r: MallRequest) => void) {
   const session = useSession();
@@ -920,130 +765,6 @@ function useSubmit(onDone: (r: MallRequest) => void) {
   return { send, busy, blocked };
 }
 
-const ROUTE_STATUS_BADGE: Record<ShopRoutePreview['nodes'][number]['status'], { label: string; tone: 'pine' | 'ember' | 'clay' | 'neutral' }> = {
-  active: { label: '需流转', tone: 'pine' },
-  auto: { label: '自动确认', tone: 'pine' },
-  skipped: { label: '跳过', tone: 'neutral' },
-  blocked: { label: '需补全', tone: 'clay' },
-};
-
-/** FR-02 提交前审批路由预览（可折叠，服务端实时计算，接口异常时降级静态说明且永不阻塞提交） */
-function RoutePreviewCard({
-  storeId,
-  departmentId,
-  paymentIntent,
-  priority,
-  kind,
-  lines,
-}: {
-  storeId: number;
-  departmentId: string;
-  paymentIntent: MallPaymentIntent;
-  priority: RequestPriority;
-  kind: 'catalog' | 'custom';
-  lines: readonly ShopCartLine[];
-}) {
-  const [open, setOpen] = useState(true);
-  const lineParam = useMemo(() => (kind === 'catalog' ? lines.map((l) => `${l.skuId}:${l.qtyMilli}`).join(',') : ''), [kind, lines]);
-  const url = useMemo(() => {
-    const qs = new URLSearchParams({
-      storeId: String(storeId),
-      paymentIntent,
-      priority,
-      kind,
-    });
-    if (departmentId && /^[1-9]\d*$/.test(departmentId)) qs.set('departmentId', departmentId);
-    if (lineParam) qs.set('lines', lineParam);
-    return `/api/erp/shop/route-preview?${qs.toString()}`;
-  }, [storeId, departmentId, paymentIntent, priority, kind, lineParam]);
-
-  const q = useQuery({
-    queryKey: ['shop', 'route-preview', url],
-    queryFn: () => api.get<ShopRoutePreview>(url),
-    retry: false,
-  });
-
-  return (
-    <Card className="p-4" data-testid="shop-route-preview">
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex w-full items-center justify-between gap-2 text-left" data-testid="shop-route-preview-toggle">
-        <span className="inline-flex items-center gap-1.5 text-[14px] font-bold text-ink">
-          <GitBranch className="size-4 text-pine" aria-hidden />
-          审批路由预览（预计流转，以 ERP 实际核验为准）
-        </span>
-        <span className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-ink-3">
-          {open ? '收起' : '展开'}
-          {open ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
-        </span>
-      </button>
-
-      {open && (
-        <div className="mt-3 space-y-3">
-          {q.isPending ? (
-            <div className="space-y-2">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-8 w-3/4" />
-            </div>
-          ) : q.error || !q.data ? (
-            <div className="space-y-2 rounded-lg border border-line bg-paper-2/50 p-3 text-[12.5px] text-ink-2" data-testid="shop-route-preview-fallback">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-ink">路由预览暂未取回（不影响直接提交）</span>
-                <Button size="sm" variant="ghost" onClick={() => void q.refetch()}>
-                  重试
-                </Button>
-              </div>
-              <p>预计流转：部门主管确认 → 核库 → 采购审核 → 下单 → 到货。</p>
-              <p className="text-ink-3">同日同供应商累计由 ERP 核验；拟用部门备用金的按业财法部门零星采购日额度（默认每天 1 万元）核对，超了不能提交；紧急程度仅用于排序，不构成紧急特批。</p>
-            </div>
-          ) : (
-            <>
-              <ol className="grid gap-2 sm:grid-cols-5" aria-label="预计审批节点" data-testid="shop-route-preview-nodes">
-                {q.data.nodes.map((node, idx) => {
-                  const st = ROUTE_STATUS_BADGE[node.status];
-                  return (
-                    <li
-                      key={node.key}
-                      data-testid={`shop-route-node-${node.key}`}
-                      className={cn(
-                        'rounded-lg border px-2.5 py-2 text-[12.5px]',
-                        node.status === 'skipped' ? 'border-line bg-paper-2/40 text-ink-3' : node.status === 'blocked' ? 'border-clay/50 bg-clay-soft/20' : 'border-pine/30 bg-card',
-                      )}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-bold text-ink">
-                          {idx + 1}. {node.label}
-                        </span>
-                        <Badge tone={st.tone}>{st.label}</Badge>
-                      </div>
-                      <p className="mt-1 truncate text-ink-2" title={node.role}>
-                        {node.role}
-                      </p>
-                    </li>
-                  );
-                })}
-              </ol>
-
-              {q.data.hasUnpriced && (
-                <div className="rounded-lg border border-line bg-paper-2/60 px-3 py-2 text-[12.5px] font-semibold text-ink" data-testid="shop-route-unpriced">
-                  待寻源，金额待定
-                </div>
-              )}
-
-              <ul className="space-y-1 text-[12.5px]" data-testid="shop-route-preview-hints">
-                {q.data.hints.map((h) => (
-                  <li key={`${h.code}-${h.text.slice(0, 12)}`} className={cn('flex items-start gap-1.5', h.tone === 'warning' ? 'font-semibold text-clay' : 'text-ink-2')}>
-                    <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-current" aria-hidden />
-                    <span>{h.text}</span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      )}
-    </Card>
-  );
-}
-
 function Checkout({ c, cart, setCart }: { c: ShopCatalog; cart: Cart; setCart: (c: Cart) => void }) {
   const session = useSession();
   const navigate = useNavigate();
@@ -1064,7 +785,9 @@ function Checkout({ c, cart, setCart }: { c: ShopCatalog; cart: Cart; setCart: (
       blocked={blocked}
       submitted={submitted}
       onSubmit={(body, summaryText) => void send(body, summaryText)}
-      renderRoutePreview={(f) => <RoutePreviewCard storeId={c.storeId} departmentId={f.departmentId} paymentIntent={f.paymentIntent} priority={f.priority} kind="catalog" lines={cart.lines} />}
+      renderRoutePreview={(f) => (
+        <RoutePreviewCard storeId={c.storeId} departmentId={f.departmentId} paymentIntent={f.paymentIntent} priority={f.priority} kind="catalog" lines={cart.lines} pickable={c.me.canPickDepartment} />
+      )}
     />
   );
 }
@@ -1073,12 +796,26 @@ function CustomForm({ c }: { c: ShopCatalog }) {
   const session = useSession();
   const navigate = useNavigate();
   const [f, setF] = useState<HeaderForm>(() => emptyHeader(c));
+  // 去员工档案补了所属部门回来（8.2.32 R7）：目录重新取回以后带上，不用刷新
+  const myDept = c.me.departmentId;
+  useEffect(() => {
+    if (myDept) setF((cur) => (cur.departmentId ? cur : { ...cur, departmentId: String(myDept) }));
+  }, [myDept]);
   // 8.1.51：先选非定制还是定制，两种要填的不一样（ShopPilot.tsx）
   const [item, setItem, clearDraft] = useCustomDraft(session.staff.id); // 8.2.6：草稿存本机，提交成功清掉
   const [uploading, setUploading] = useState(false);
   const { send, busy, blocked } = useSubmit((r) => (clearDraft(), navigate(`${BASE}/mine/${r.id}`)));
   const problem = customItemProblem(item);
-  const missing = !!problem || blocked || uploading || headerMissing(f);
+  // 8.2.32 R4：「② 部门与交付」缺的项列在按钮旁（与禁用条件同一份 HEADER_REQUIRED）；缺项时按钮照样能点，点了滚到第一个缺的并标红
+  const lacking = headerMissingFields(f);
+  const [touched, setTouched] = useState(false);
+  const missing = !!problem || blocked || uploading;
+  const jumpToMissing = () => {
+    setTouched(true);
+    const el = document.getElementById(lacking[0]!.id);
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el?.focus();
+  };
   return (
     <div className="space-y-4" data-testid="shop-custom">
       <Card className="p-4">
@@ -1087,17 +824,24 @@ function CustomForm({ c }: { c: ShopCatalog }) {
       </Card>
       <Card className="p-4">
         <p className="mb-3 text-[14px] font-bold">② 部门与交付</p>
-        <HeaderFields c={c} f={f} set={setF} />
+        <HeaderFields c={c} f={f} set={setF} invalid={touched ? lacking.map((x): HeaderRequiredKey => x.key) : []} />
       </Card>
-      <RoutePreviewCard storeId={c.storeId} departmentId={f.departmentId} paymentIntent={f.paymentIntent} priority={f.priority} kind="custom" lines={[]} />
+      <RoutePreviewCard storeId={c.storeId} departmentId={f.departmentId} paymentIntent={f.paymentIntent} priority={f.priority} kind="custom" lines={[]} pickable={c.me.canPickDepartment} />
       <div className="flex items-center justify-end gap-3">
         {problem && <span className="text-[12.5px] text-ink-3">{problem}</span>}
+        {lacking.length > 0 && (
+          <span className="text-[12.5px] font-semibold text-clay" role="status" data-testid="shop-custom-missing-hint">
+            还差：{lacking.map((x) => x.label).join('、')}
+          </span>
+        )}
         <Button
           variant="primary"
           loading={busy}
           disabled={missing}
           onClick={() =>
-            void send({ ...headerBody(c, f, session.staff.displayName), kind: 'custom', line: customItemBody(item) }, `自主申请（${MALL_CUSTOM_KIND_LABELS[item.kind]}）· ${item.name.trim()}`)
+            lacking.length > 0
+              ? jumpToMissing()
+              : void send({ ...headerBody(c, f, session.staff.displayName), kind: 'custom', line: customItemBody(item) }, `自主申请（${MALL_CUSTOM_KIND_LABELS[item.kind]}）· ${item.name.trim()}`)
           }
           data-testid="shop-custom-submit"
         >

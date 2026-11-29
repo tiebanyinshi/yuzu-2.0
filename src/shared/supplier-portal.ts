@@ -65,6 +65,14 @@ export interface PortalQuote {
   createdAt: string;
 }
 
+/** 门店给供应商的系统留言（8.2.32 R2：拒收后「要求补发」时生成），采购单的供应商协同区与供应商打开的链接里显示 */
+export interface SupplierSystemMessage {
+  id: number;
+  text: string;
+  byName: string;
+  at: string;
+}
+
 export interface SupplierPublicView {
   kind: SupplierLinkKind;
   snapshot: SupplierLinkSnapshot;
@@ -75,6 +83,8 @@ export interface SupplierPublicView {
   quote: PortalQuote | null;
   confirmation: SupplierConfirmation | null;
   notices: DeliveryNotice[];
+  /** 门店的系统留言（8.2.32 R2：请补发不合格数量），采购单的链接才有 */
+  messages: SupplierSystemMessage[];
 }
 
 /** 员工这边看到的一条链接 */
@@ -97,5 +107,7 @@ export interface SupplierLinkState {
 export interface PoSupplierPortal {
   confirmation: SupplierConfirmation | null;
   notices: DeliveryNotice[];
+  /** 门店的系统留言（8.2.32 R2：要求补发） */
+  messages: SupplierSystemMessage[];
   links: SupplierLinkState[];
 }

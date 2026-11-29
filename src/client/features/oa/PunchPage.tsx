@@ -1,11 +1,11 @@
 // OA-06 员工「办公 → 打卡」（docs/OA.md 第 9 节）：现在的时间、考勤组与定位（最近的打卡点、距离、在不在范围内）、
-// 这几天的排班与每条的上下班窗口和有效卡、大按钮「打卡」；在范围外时可以改成「外勤打卡」（事由 + 拍照）；下面是今天的明细。
+// 这几天的排班与每条的上下班窗口和有效卡、大按钮「打卡」；考勤组要定位的，在打卡点范围内才可点（WCP RD-05：取位置时转圈，取不到、范围外置灰并写明原因，跟着位置变），在范围外时可以改成「外勤打卡」（事由 + 拍照）；下面是今天的明细。
 // 打卡算哪一班的哪张卡由服务端按时间匹配（matchPunch），页面只显示结果。
 // 打卡带操作编号、先记在本机再发（sendErpOp）；没收到结果的在页面上方查回、原样重提或作废，确认前不让再打。
 
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Camera, Fingerprint, LocateFixed, MapPin, RefreshCw, ScanFace } from 'lucide-react';
+import { Camera, Fingerprint, LoaderCircle, LocateFixed, MapPin, RefreshCw, ScanFace } from 'lucide-react';
 import { Link } from 'react-router';
 import { clockText } from '@shared/technician-admin';
 import {
@@ -35,40 +35,73 @@ import { Badge, Button, Card, Field, Notice, Skeleton, Textarea } from '../../co
 const TODAY_KEY = ['oa', 'punch-today'] as const;
 
 type Fix = { lat: number; lng: number; accuracy: number };
-type Locate = { state: 'idle' | 'locating' } | { state: 'ok'; fix: Fix } | { state: 'failed'; message: string };
+type Locate = { state: 'locating' } | { state: 'ok'; fix: Fix } | { state: 'failed'; message: string };
+
+/** 取不到位置（拒绝授权、超时、信号差、浏览器不支持）一律这样提示（WCP RD-05），按范围外处理、不放行 */
+const LOCATE_FAILED = '获取定位失败，请检查手机定位权限';
 
 /**
- * 取一次定位（高精度，15 秒）；进页面时可以用半分钟内取过的，「重新定位」一定重新取。
- * 每次打卡前都再取一次（最多用 10 秒内的）：页面开着人走远了，不能拿进页面时的位置打卡（Codex 审查 10545e1）
+ * 定位（WCP RD-05）：一直跟着位置变（watchPosition），走进范围不用退出页面就能打。
+ * 「重新定位」重开一次跟踪、等新的位置；每次打卡前也要一次不超过 10 秒的位置（页面开着人走远了，不能拿进页面时的位置打卡，Codex 审查 10545e1）。
+ * 拒绝授权马上置灰；其他出错（偶尔超时）只在还没有可用位置、或正在等新位置时算失败。
  */
 function useLocation() {
-  const [loc, setLoc] = useState<Locate>({ state: 'idle' });
-  const seq = useRef(0);
+  const [loc, setLoc] = useState<Locate>({ state: 'locating' });
+  const last = useRef<{ fix: Fix; at: number } | null>(null);
+  const watchId = useRef<number | null>(null);
+  const waiters = useRef<((fix: Fix | null) => void)[]>([]);
+  const settle = (fix: Fix | null) => {
+    const list = waiters.current;
+    waiters.current = [];
+    for (const resolve of list) resolve(fix);
+  };
+  const stop = () => {
+    if (watchId.current !== null) navigator.geolocation.clearWatch(watchId.current);
+    watchId.current = null;
+  };
+  const start = () => {
+    stop();
+    setLoc({ state: 'locating' });
+    watchId.current = navigator.geolocation.watchPosition(
+      (p) => {
+        const fix = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy };
+        last.current = { fix, at: Date.now() };
+        setLoc({ state: 'ok', fix });
+        settle(fix);
+      },
+      (e) => {
+        const waiting = waiters.current.length > 0;
+        if (e.code === e.PERMISSION_DENIED || waiting) last.current = null;
+        setLoc((cur) => (e.code === e.PERMISSION_DENIED || waiting || cur.state !== 'ok' ? { state: 'failed', message: LOCATE_FAILED } : cur));
+        settle(null);
+      },
+      { enableHighAccuracy: true, timeout: 15_000, maximumAge: 0 },
+    );
+  };
+  /** 要一个不超过 maximumAge 毫秒的位置：手上的够新直接用，不够新就重开跟踪等下一个 */
   const locate = (maximumAge = 30_000): Promise<Fix | null> =>
     new Promise((resolve) => {
       if (!('geolocation' in navigator)) {
-        setLoc({ state: 'failed', message: '这个浏览器取不了位置' });
+        setLoc({ state: 'failed', message: LOCATE_FAILED });
         resolve(null);
         return;
       }
-      const mine = ++seq.current;
-      setLoc({ state: 'locating' });
-      navigator.geolocation.getCurrentPosition(
-        (p) => {
-          const fix = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy };
-          if (mine === seq.current) setLoc({ state: 'ok', fix });
-          resolve(fix);
-        },
-        (e) => {
-          if (mine === seq.current) setLoc({ state: 'failed', message: e.code === e.PERMISSION_DENIED ? '没有允许取位置：请在浏览器设置里允许这个网站使用位置' : '没取到位置，请到开阔处再试' });
-          resolve(null);
-        },
-        { enableHighAccuracy: true, timeout: 15_000, maximumAge },
-      );
+      const l = last.current;
+      if (l && Date.now() - l.at <= maximumAge) {
+        resolve(l.fix);
+        return;
+      }
+      waiters.current.push(resolve);
+      start();
     });
-  // 进页面就取一次
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => void locate(), []);
+  useEffect(() => {
+    void locate();
+    return () => {
+      if ('geolocation' in navigator) stop();
+      settle(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   return { loc, locate };
 }
 
@@ -137,6 +170,9 @@ export function PunchPage() {
   const inRange = measured.some((l) => l.distance <= l.radiusM);
   const nearest = measured.find((l) => l.distance <= l.radiusM) ?? measured[0] ?? null;
   const needFix = !!group?.gpsRequired;
+  // 打卡入口的状态由定位驱动（WCP RD-05）：考勤组要定位的，取到位置且在范围内才可点；正在取位置转圈、取不到与范围外都置灰。
+  // 页面只做引导，提交时服务端照样按打卡点再算一次距离（范围外拒绝 LOCATION_OUT）。不要定位的考勤组不受影响（free）。
+  const gate: 'free' | 'locating' | 'failed' | 'out' | 'in' = !needFix ? 'free' : loc.state === 'locating' ? 'locating' : loc.state === 'failed' ? 'failed' : inRange ? 'in' : 'out';
   const needFace = !!group?.faceRequired;
   const faceOk = data?.face === 'approved';
 
@@ -255,8 +291,11 @@ export function PunchPage() {
                   </p>
                 </div>
                 <div className="min-w-0 text-left text-[13px] sm:text-right" data-testid="punch-location">
-                  {loc.state === 'locating' || loc.state === 'idle' ? (
-                    <span className="text-ink-3">正在取位置…</span>
+                  {loc.state === 'locating' ? (
+                    <span className="text-ink-3">
+                      <LoaderCircle className="mr-1 inline size-4 animate-spin" aria-hidden />
+                      正在获取定位…
+                    </span>
                   ) : loc.state === 'failed' ? (
                     <span className="text-clay">{loc.message}</span>
                   ) : nearest ? (
@@ -324,14 +363,41 @@ export function PunchPage() {
                 size="lg"
                 className="mt-4 h-16 w-full text-[18px]"
                 icon={<Fingerprint className="size-6" />}
-                loading={busy && !outwork}
-                disabled={busy || (needFix && !fix) || (needFace && (!faceOk || !selfie))}
+                loading={(busy && !outwork) || gate === 'locating'}
+                disabled={busy || (gate !== 'free' && gate !== 'in') || (needFace && (!faceOk || !selfie))}
                 onClick={() => void send({})}
                 data-testid="punch-button"
+                data-gate={gate}
               >
                 {liveNext?.inWindow ? liveNext.label : '打卡'}
               </Button>
-              {needFix && !fix && loc.state !== 'locating' && <p className="mt-2 text-center text-[12px] text-ink-3">这个考勤组打卡要定位：取到位置以后才能打。</p>}
+              {gate !== 'free' && (
+                <div className="mt-2 text-center text-[13px]" data-testid="punch-gate" data-state={gate}>
+                  {gate === 'locating' ? (
+                    <p className="text-ink-3">正在获取定位，取到位置后判断是否在打卡范围内…</p>
+                  ) : gate === 'failed' ? (
+                    <p className="font-semibold text-clay">{LOCATE_FAILED}</p>
+                  ) : gate === 'out' ? (
+                    <>
+                      <p className="font-semibold text-ember">不在打卡范围内，请到达打卡点后再打卡</p>
+                      <p className="mt-0.5 text-ink-3">
+                        {nearest ? `距最近的打卡点「${nearest.name}」约 ${nearest.distance} 米（范围 ${nearest.radiusM} 米）` : '考勤组还没设打卡点，请找人事设打卡点'}
+                      </p>
+                      {!outwork && (
+                        <Button size="sm" variant="ghost" className="mt-1" icon={<Camera className="size-4" />} onClick={() => setOutwork(true)} data-testid="punch-outwork-open">
+                          在外面办事？改成外勤打卡
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    nearest && (
+                      <p className="text-pine">
+                        在打卡点「{nearest.name}」范围内 · 约 {nearest.distance} 米
+                      </p>
+                    )
+                  )}
+                </div>
+              )}
               {last && (
                 <p className="mt-3 text-center text-[13px] text-ink-2" data-testid="punch-last">
                   刚才：{PUNCH_KIND_LABELS[last.punch.kind]} {last.punch.localTime}

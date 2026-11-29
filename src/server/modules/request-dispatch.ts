@@ -284,6 +284,9 @@ export async function dispatchDetail(deps: Deps, lineId: number): Promise<Dispat
   });
 }
 
+/** 发配记录的范围（8.2.32 到货待补发的待办同一个范围）：先取起算时刻（sinceOf），再拼条件（片段不能从 async 函数里返回，会被当成查询执行） */
+export { scopeWhere as dispatchScope, sinceOf as dispatchSince };
+
 // ───────────────────────── 记一次发配（核库、补发都走这里） ─────────────────────────
 
 /** 在开好领料单的事务里记一条发配记录（核库领用、替代同意、补发物料） */
@@ -292,6 +295,113 @@ export async function recordIssue(tx: Tx, e: { lineId: number; requestId: number
     INSERT INTO request_line_issues (request_line_id, request_id, department_id, inv_doc_id, qty_milli, kind, note, created_by)
     VALUES (${e.lineId}, ${e.requestId}, ${e.departmentId}, ${e.docId}, ${e.qtyMilli}, ${e.kind}, ${e.note.slice(0, 200)}, ${e.actorId})
     ON CONFLICT (inv_doc_id, request_line_id) DO NOTHING`;
+}
+
+/** 开领料单要用的需求行信息（发配记录、到货补发两处的行都有这几样） */
+export interface IssueLineInfo {
+  lineId: number;
+  lineNo: number;
+  requestId: number;
+  docNo: string;
+  departmentId: number;
+  departmentName: string;
+  requesterId: number;
+  requesterName: string;
+  name: string;
+  unit: string;
+  appliedMilli: number;
+  materialId: number;
+  materialName: string | null;
+  inventoryUnit: string | null;
+  purchaseUnit: string | null;
+  factorMilli: number | null;
+  decimals: number | null;
+  stockMilli: number | null;
+}
+
+/**
+ * 在锁住需求行的事务里给这一行发一次（8.2.6「补发物料」、8.2.32「去补发」共用）：申请行的单位换成库存出库数，
+ * 开一张部门领料单（与部门领料同一条路、马上生效、进部门小仓待签收），记一条发配记录与领料单来源，写审计。返回领料单。
+ * 数量上限（待发配 / 待补发）由调用方先核对；库存不能出成负数（与出库规则一致），不够的拒绝。
+ */
+export async function issueForLine(
+  tx: Tx,
+  deps: Deps,
+  l: IssueLineInfo,
+  o: {
+    qtyMilli: number;
+    stockQtyMilli?: number;
+    kind: 'stock' | 'arrival';
+    docNote: string;
+    recordNote: string;
+    source: { type: 'stock_check' | 'arrival_reissue'; receiptDocId: number | null };
+    audit: Record<string, unknown>;
+  },
+  actor: Actor,
+  ip?: string,
+): Promise<{ id: number; docNo: string }> {
+  const mode = unitModeOf(l);
+  let base: number;
+  if (mode === 'inventory') base = o.qtyMilli;
+  else if (mode === 'purchase') {
+    const b = toBaseQty(o.qtyMilli, Number(l.factorMilli));
+    if (b === null) throw badRequest(`${formatQty(o.qtyMilli)} ${l.unit} 换算成 ${l.inventoryUnit} 除不尽，请换一个数`);
+    base = b;
+  } else {
+    if (!o.stockQtyMilli) throw badRequest(`申请的单位「${l.unit}」换不成库存单位「${l.inventoryUnit}」，请另填实际出库多少 ${l.inventoryUnit}`);
+    base = o.stockQtyMilli;
+  }
+  if (!fitsDecimals(base, Number(l.decimals))) throw badRequest(`「${l.materialName}」最多 ${l.decimals} 位小数（单位：${l.inventoryUnit}）`);
+  if (base > Number(l.stockMilli)) throw unprocessable('INSUFFICIENT_STOCK', `「${l.materialName}」总仓只有 ${formatQty(Number(l.stockMilli))} ${l.inventoryUnit}，库存不能出成负数`);
+  const doc = await createRequestIssue(
+    tx,
+    deps,
+    {
+      departmentId: Number(l.departmentId),
+      handler: l.requesterName,
+      note: o.docNote.slice(0, 200),
+      lines: [
+        {
+          materialId: Number(l.materialId),
+          qtyMilli: base,
+          enteredQtyMilli: mode === 'purchase' ? o.qtyMilli : null,
+          enteredUnit: mode === 'purchase' ? l.unit : null,
+          note: `${l.docNo} 第 ${l.lineNo} 行`,
+        },
+      ],
+      source: { type: o.source.type, requestId: Number(l.requestId), requestLineId: Number(l.lineId), receiptDocId: o.source.receiptDocId },
+    },
+    actor,
+  );
+  await recordIssue(tx, {
+    lineId: Number(l.lineId),
+    requestId: Number(l.requestId),
+    departmentId: Number(l.departmentId),
+    docId: doc.id,
+    qtyMilli: o.qtyMilli,
+    kind: o.kind,
+    note: o.recordNote,
+    actorId: actor.id,
+  });
+  await writeAudit(tx, {
+    staffId: actor.id,
+    action: 'request_dispatch',
+    targetType: 'purchase_request',
+    targetId: Number(l.requestId),
+    detail: { docNo: l.docNo, line: l.lineNo, issueDocNo: doc.docNo, qtyMilli: o.qtyMilli, unit: l.unit, kind: o.kind, ...o.audit },
+    ip,
+  });
+  return doc;
+}
+
+/** 这一次发完待发配量到 0（left）时通知提单人 */
+export async function notifyIfDone(tx: Tx, l: Pick<IssueLineInfo, 'requesterId' | 'name' | 'docNo' | 'appliedMilli' | 'unit' | 'departmentName'>, left: number, lastDocNo: string) {
+  if (left > 0) return;
+  await notify(tx, [Number(l.requesterId)], {
+    kind: 'system',
+    title: `「${l.name}」已经发齐`,
+    body: `需求单 ${l.docNo}：申请 ${formatQty(Number(l.appliedMilli))} ${l.unit}，已全部发到${l.departmentName}（最后一次领料单 ${lastDocNo}）。`,
+  });
 }
 
 const IssueInput = z.object({
@@ -331,60 +441,29 @@ export async function issueDispatch(deps: Deps, lineId: number, raw: unknown, ac
     const pending = Number(l.appliedMilli) - Number(l.issuedMilli);
     if (pending <= 0) throw conflict('DISPATCH_DONE', `「${l.name}」已经发齐了`);
     if (input.qtyMilli > pending) throw unprocessable('DISPATCH_EXCEEDS', `「${l.name}」最多再发 ${formatQty(pending)} ${l.unit}（待发配量）`);
-    const mode = unitModeOf(l);
-    let base: number;
-    if (mode === 'inventory') base = input.qtyMilli;
-    else if (mode === 'purchase') {
-      const b = toBaseQty(input.qtyMilli, Number(l.factorMilli));
-      if (b === null) throw badRequest(`${formatQty(input.qtyMilli)} ${l.unit} 换算成 ${l.inventoryUnit} 除不尽，请换一个数`);
-      base = b;
-    } else {
-      if (!input.stockQtyMilli) throw badRequest(`申请的单位「${l.unit}」换不成库存单位「${l.inventoryUnit}」，请另填实际出库多少 ${l.inventoryUnit}`);
-      base = input.stockQtyMilli;
-    }
-    if (!fitsDecimals(base, Number(l.decimals))) throw badRequest(`「${l.materialName}」最多 ${l.decimals} 位小数（单位：${l.inventoryUnit}）`);
-    if (base > Number(l.stockMilli)) throw unprocessable('INSUFFICIENT_STOCK', `「${l.materialName}」总仓只有 ${formatQty(Number(l.stockMilli))} ${l.inventoryUnit}`);
-    const doc = await createRequestIssue(
+    // 关联的采购单收过货的算「到货后发配」（来源记到货补发，收货单记最近一张），否则是从原有库存发
+    const [arrived] = await tx<{ id: number | null }[]>`
+      SELECT (SELECT dd.id FROM purchase_order_line_requests x JOIN inv_doc_lines dl ON dl.po_line_id = x.po_line_id JOIN inv_docs dd ON dd.id = dl.doc_id
+              WHERE x.request_line_id = ${lineId} AND dd.doc_type = 'receipt' AND dd.status = 'confirmed'
+              ORDER BY dd.confirmed_at DESC, dd.id DESC LIMIT 1) AS id`;
+    const receiptId = arrived?.id ? Number(arrived.id) : null;
+    const doc = await issueForLine(
       tx,
       deps,
+      { ...l, materialId: Number(l.materialId) },
       {
-        departmentId: Number(l.departmentId),
-        handler: l.requesterName,
-        note: `需求单 ${l.docNo} 第 ${l.lineNo} 行补发${input.note ? `：${input.note}` : ''}`.slice(0, 200),
-        lines: [
-          {
-            materialId: Number(l.materialId),
-            qtyMilli: base,
-            enteredQtyMilli: mode === 'purchase' ? input.qtyMilli : null,
-            enteredUnit: mode === 'purchase' ? l.unit : null,
-            note: `${l.docNo} 第 ${l.lineNo} 行`,
-          },
-        ],
+        qtyMilli: input.qtyMilli,
+        stockQtyMilli: input.stockQtyMilli,
+        kind: receiptId ? 'arrival' : 'stock',
+        docNote: `需求单 ${l.docNo} 第 ${l.lineNo} 行补发${input.note ? `：${input.note}` : ''}`,
+        recordNote: input.note,
+        source: receiptId ? { type: 'arrival_reissue', receiptDocId: receiptId } : { type: 'stock_check', receiptDocId: null },
+        audit: { pendingAfter: pending - input.qtyMilli },
       },
       actor,
-    );
-    // 关联的采购单收过货的算「到货后发配」，否则是从原有库存发
-    const [arrived] = await tx<{ ok: boolean }[]>`
-      SELECT EXISTS (SELECT 1 FROM purchase_order_line_requests x JOIN inv_doc_lines dl ON dl.po_line_id = x.po_line_id JOIN inv_docs dd ON dd.id = dl.doc_id
-                     WHERE x.request_line_id = ${lineId} AND dd.status = 'confirmed') AS ok`;
-    const kind = arrived?.ok ? 'arrival' : 'stock';
-    await recordIssue(tx, { lineId, requestId: Number(l.requestId), departmentId: Number(l.departmentId), docId: doc.id, qtyMilli: input.qtyMilli, kind, note: input.note, actorId: actor.id });
-    const left = pending - input.qtyMilli;
-    if (left === 0) {
-      await notify(tx, [Number(l.requesterId)], {
-        kind: 'system',
-        title: `「${l.name}」已经发齐`,
-        body: `需求单 ${l.docNo}：申请 ${formatQty(Number(l.appliedMilli))} ${l.unit}，已全部发到${l.departmentName}（最后一次领料单 ${doc.docNo}）。`,
-      });
-    }
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'request_dispatch',
-      targetType: 'purchase_request',
-      targetId: Number(l.requestId),
-      detail: { docNo: l.docNo, line: l.lineNo, issueDocNo: doc.docNo, qtyMilli: input.qtyMilli, unit: l.unit, kind, pendingAfter: left },
       ip,
-    });
+    );
+    await notifyIfDone(tx, l, pending - input.qtyMilli, doc.docNo);
     await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'request_dispatch', ${requestHash}, ${lineId}, ${actor.id})`;
   });
   return dispatchDetail(deps, lineId);

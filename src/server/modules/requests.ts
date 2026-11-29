@@ -54,6 +54,7 @@ import { loadPurchaseRules } from './inventory/purchase-rules';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { hashRequest } from '../lib/idempotency';
 import { CENTRAL_STOCK_SQL, centralStockOf, clearStockDecisions, closeOpenStockCheck, enterStockCheck, hasIssuedLines, LINE_STOCK_SQL, lineStockOf } from './request-stock';
+import { reissueByLines } from './request-reissue';
 
 const id = z.number().int().positive();
 const ReasonInput = z.object({ reason: z.string().trim().min(2, '请填写原因（至少 2 个字）').max(200) });
@@ -362,7 +363,7 @@ export async function getRequest(db: Db, actor: Actor, requestId: number, timezo
     LEFT JOIN stores st ON st.id = r.store_id LEFT JOIN legal_entities le ON le.id = r.entity_id
     WHERE r.id = ${requestId}`;
   const lines = await db<
-    (Omit<PurchaseRequest['lines'][number], 'progress' | 'stock' | 'centralStock'> & {
+    (Omit<PurchaseRequest['lines'][number], 'progress' | 'stock' | 'centralStock' | 'reissue'> & {
       progress: RawProgress | null;
       sourcing: { id: number; docNo: string } | null;
       stock: RequestLineStock | null;
@@ -388,6 +389,11 @@ export async function getRequest(db: Db, actor: Actor, requestId: number, timezo
     FROM approval_logs a JOIN staff s ON s.id = a.actor_id WHERE a.doc_kind = 'purchase_request' AND a.doc_id = ${requestId} ORDER BY a.id`;
   // 总仓结存只在还没结束的需求单上给（现在的结存，CK9、CK17）
   const live = row.status === 'submitted' || row.status === 'returned';
+  // 到货与补发（8.2.32 R1）：下了采购单的行
+  const reissue = await reissueByLines(
+    db,
+    lines.filter((l) => l.progress).map((l) => Number(l.id)),
+  );
   return {
     ...toSummary(row),
     ...extra!,
@@ -399,7 +405,13 @@ export async function getRequest(db: Db, actor: Actor, requestId: number, timezo
       const progress = progressOf(l.progress, sourcing);
       // 整行从库存领用、没下采购单的：进度是「已领用」
       const issuedAll = !!stock?.issueDoc && !stock.issueDoc.voided && stock.issuedQtyMilli >= Number(l.qtyMilli);
-      return { ...l, stock, centralStock: live ? centralStockOf(centralRaw, l.unit) : null, progress: issuedAll && !progress.po ? { ...progress, state: 'issued' as const } : progress };
+      return {
+        ...l,
+        stock,
+        centralStock: live ? centralStockOf(centralRaw, l.unit) : null,
+        progress: issuedAll && !progress.po ? { ...progress, state: 'issued' as const } : progress,
+        reissue: reissue.get(Number(l.id)) ?? null,
+      };
     }),
     approvals,
   };

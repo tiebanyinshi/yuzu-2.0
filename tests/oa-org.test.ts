@@ -42,13 +42,13 @@ describe('OA-01 组织架构与员工档案', () => {
     const lead = await hire('oa_front_lead', 'front.lead');
     const staff = await hire('oa_front_staff', 'front.staff');
     let front = (await org()).departments.find((d) => d.key === 'front')!;
-    expect(front.head).toEqual({ id: lead.id, name: 'oa_front_lead', designated: false });
+    expect(front.head).toEqual({ id: lead.id, name: 'oa_front_lead', empNo: null, designated: false });
     expect(front.memberCount).toBeGreaterThanOrEqual(2);
 
     let r = await putDept('front', { parentKey: 'gmo', headStaffId: staff.id });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     front = (r.body as OrgOverview).departments.find((d) => d.key === 'front')!;
-    expect(front.head).toEqual({ id: staff.id, name: 'oa_front_staff', designated: true });
+    expect(front.head).toEqual({ id: staff.id, name: 'oa_front_staff', empNo: null, designated: true });
 
     // 总经办挂到前厅部下面 → 前厅部在总经办下面，绕成环
     r = await putDept('gmo', { parentKey: 'front', headStaffId: null });

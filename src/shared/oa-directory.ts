@@ -22,13 +22,15 @@ export interface DirectoryPerson {
   phone: string | null;
   phoneMasked: boolean;
   /** 是哪个部门的主管 */
-  headOf: OrgDepartment[];
+  /** 是哪些部门的主管（部门的 key；后台新建的部门也可能在里面，WCP RD-04） */
+  headOf: string[];
 }
 
 export interface DirectoryDepartment {
-  key: OrgDepartment;
+  /** 岗位体系的部门或后台新建的部门（WCP RD-04） */
+  key: string;
   name: string;
-  parentKey: OrgDepartment | null;
+  parentKey: string | null;
   headId: number | null;
   /** 没解散的部门群（我在里面才给编号，不在的只标有） */
   group: { id: number | null } | null;

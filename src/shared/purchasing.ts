@@ -55,6 +55,123 @@ export interface PoLine {
   /** 称重物料（#14，v0.7.13） */
   weighed: boolean;
   compare: PriceCompare;
+  /** 数量拆解（8.2.32 R3，docs/V8232_PROCUREMENT.md 第 2 节）：订 / 已收 / 拒收 / 已领 / 未到，各段点开看单据；只在详情接口里有 */
+  breakdown: PoLineBreakdown;
+  /** 到货待补发（8.2.32 R1）：这一行合并的需求行里到了货、还没补发给部门的（数量是需求行的单位）；只在详情接口里有 */
+  pendingReissue: PoLinePendingReissue[];
+}
+
+export interface PoLinePendingReissue {
+  lineId: number;
+  requestId: number;
+  requestNo: string;
+  departmentName: string;
+  pendingMilli: number;
+  unit: string;
+}
+
+/** 采购单行的一张收货单（只算已生效的）：合格实收、拒收与原因、其中供应商要补发的（待补）、待判（库存单位） */
+export interface PoLineReceiptRef {
+  id: number;
+  docNo: string;
+  docDate: string;
+  qtyMilli: number;
+  rejectedMilli: number;
+  rejectReason: string;
+  redeliverMilli: number;
+  holdMilli: number;
+}
+
+/** 采购单行到货后补发给部门的领料单（只算已生效的；数量按库存单位） */
+export interface PoLineIssueRef {
+  id: number;
+  docNo: string;
+  docDate: string;
+  qtyMilli: number;
+  requestId: number;
+  requestNo: string;
+  /** 部门签收了 */
+  signed: boolean;
+}
+
+/**
+ * 采购单行的数量拆解（8.2.32 R3）。数量都是库存单位（千分之一）。
+ *   · 已收 = 合格实收；拒收 = 各收货单拒收合计（原因列在 rejectReasons）；已领 = 到货补发给部门的领料单（LY）合计（是已收里的一部分）；
+ *   · 未到 = 订 − 已收 −（拒收 − 还要再来的），见 notArrivedMilli（待判不减，Codex 审查 4acb976 的 P2（待判））；采购单关闭了为 0（剩下的不再到，closedShortMilli 记着关掉了多少）。
+ */
+export interface PoLineBreakdown {
+  orderedMilli: number;
+  receivedMilli: number;
+  rejectedMilli: number;
+  /** 拒收原因（去重，按第一次出现的先后） */
+  rejectReasons: string[];
+  /** 拒收里还要再来的：收货时记的待补（8.1.51）加上 8.2.32 第二批「要求补发」的 */
+  expectedAgainMilli: number;
+  /** 其中收货时记的待补 */
+  redeliverMilli: number;
+  /** 待判 / 待检、暂不入库的（8.2.6） */
+  holdMilli: number;
+  issuedMilli: number;
+  notArrivedMilli: number;
+  /** 采购单关闭时没到、也不再到的 */
+  closedShortMilli: number;
+  receipts: PoLineReceiptRef[];
+  issues: PoLineIssueRef[];
+  /** 拒收后处理（8.2.32 R2）：拒收待处理、补发中、按实收关闭 */
+  reject: PoLineRejectState;
+}
+
+export const REJECT_FOLLOWUP_KINDS = ['reissue_requested', 'closed_as_rejected'] as const;
+export type RejectFollowUpKind = (typeof REJECT_FOLLOWUP_KINDS)[number];
+export const REJECT_FOLLOWUP_LABELS: Record<RejectFollowUpKind, string> = { reissue_requested: '要求补发', closed_as_rejected: '按实收关闭' };
+
+/** 一次拒收后处理（要求补发 / 按实收关闭），只追加 */
+export interface PoLineRejectFollowUp {
+  id: number;
+  kind: RejectFollowUpKind;
+  /** 这一次处理的拒收数量（库存单位） */
+  qtyMilli: number;
+  summary: string;
+  receipt: { id: number; docNo: string };
+  byName: string;
+  at: string;
+}
+
+/**
+ * 采购单行拒收后的状态（8.2.32 R2）：
+ *   · pending 拒收待处理：有还没处理的拒收（拒收 − 收货时记的待补 − 处理过的），采购单还开着；
+ *   · reissue_pending 补发中：要求过补发、还没到齐；
+ *   · closed_as_rejected：按实收关闭了；none：没有要处理的。
+ */
+export interface PoLineRejectState {
+  state: 'none' | 'pending' | 'reissue_pending' | 'closed_as_rejected';
+  /** 拒收待处理的数量（库存单位） */
+  pendingMilli: number;
+  /** 拒收待处理的摘要（要求补发、按实收关闭预填，不可改）：物料 拒收 N 单位（原因），关联 RK… */
+  pendingSummary: string;
+  /** 待处理的拒收在哪几张收货单上 */
+  pendingReceipts: { id: number; docNo: string }[];
+  /** 要求补发的合计（库存单位）：算回「未到」 */
+  reissueRequestedMilli: number;
+  followUps: PoLineRejectFollowUp[];
+}
+
+/** 关闭原因类别（8.2.32 R2）；以前关的单为空，照原来的文字显示 */
+export const PO_CLOSE_KINDS = ['out_of_stock', 'rejected', 'demand_cancelled', 'other'] as const;
+export type PoCloseKind = (typeof PO_CLOSE_KINDS)[number];
+export const PO_CLOSE_KIND_LABELS: Record<PoCloseKind, string> = { out_of_stock: '缺货', rejected: '拒收不合格-按实收结束', demand_cancelled: '需求取消', other: '其他' };
+
+/**
+ * 未到（8.2.32 R3）：订 − 已收 −（拒收 − 还要再来的），不小于 0。
+ * 拒收了、供应商不再补的不算「未到」（店主文档 R3 的例子：已收 900 / 拒收 100 / 未到 0）；记了待补（或第二批「要求补发」）的那部分照样算未到。
+ * 待判不减（Codex 审查 4acb976 的 P2（待判））：待判验完合格的是另做一张收货单入库，那张单和原来的待判之间没有关联，
+ * 分不出哪些待判已经处理了；减掉历史待判会把验完入库的那部分算两遍、未到少算（订 100、50 全待判、再收 50 合格 → 未到 0，其实还有 50 没到）。
+ * 所以待判在入库以前照样算在未到里（未到只会多算、不会少算），待判一段另外写出来提示。
+ * 采购单按单收货「还能收多少」照旧是 订 − 已收，不受这里影响。
+ */
+export function notArrivedMilli(b: { orderedMilli: number; receivedMilli: number; rejectedMilli: number; expectedAgainMilli: number }): number {
+  const settledReject = Math.max(0, b.rejectedMilli - b.expectedAgainMilli);
+  return Math.max(0, b.orderedMilli - b.receivedMilli - settledReject);
 }
 
 /** 采购单行对应的需求行（v0.7.8） */
@@ -162,6 +279,8 @@ export interface PurchaseOrder {
   closedByName: string | null;
   closedAt: string | null;
   closeReason: string | null;
+  /** 关闭原因类别（8.2.32 R2）；以前关的单为空 */
+  closeKind: PoCloseKind | null;
   isSynthetic: boolean;
   lines: PoLine[];
   receiving: ReceivingState;
@@ -213,6 +332,8 @@ export interface PoSummary {
   createdAt: string;
   /** 紧急程度（8.2.12 R2）：关联需求单里最急的那张；没关联需求单的为空 */
   priority: 'urgent' | 'high' | 'normal' | null;
+  /** 有拒收待处理（8.2.32 R2）：列表标「拒收待处理」 */
+  rejectPending: boolean;
 }
 
 // ───────────────────────── 货款与付款 ─────────────────────────

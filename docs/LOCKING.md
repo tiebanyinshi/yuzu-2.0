@@ -262,6 +262,9 @@
   - 同意替代开领料单放在存档点里（总仓不够了回滚到存档点、这一行记成转采购）；
   - 需求单的提交、修改、主管确认在已经锁住（或刚建好）的需求单一行之后判断要不要核库、不另加锁；
   - 每分钟的超时任务一张需求单一个事务、只锁那张需求单一行；没有先锁物料再锁需求单的路径。
+- 补发物料与到货补发（8.2.6 `docs/MALL_V826.md`、8.2.32 `docs/V8232_PROCUREMENT.md` 第 3.3 节）：操作编号的咨询锁（与「确认作废」串行，两处同一业务类型 `request_dispatch`）→ 需求行一行（`FOR UPDATE`）→ 领料单照库存单据原来的锁（单号 → 物料按 id 升序 → 部门小仓）；锁住需求行以后重新算待发配 / 待补发，同一行两台电脑同时补发、或「补发物料」与「去补发」同时点，后到的按前一笔发完以后的数核对，不超发；
+  - 拒收后处理（8.2.32 R2，同上第 7 节）：操作编号的咨询锁（`po_reject_followup`）→ 采购单一行（`FOR UPDATE`，与收货生效、关单同一把）→ 在锁里重算拒收待处理、核对页面看到的数量（`REJECT_CHANGED`）→ 写处理记录；「按实收关闭」接着在同一把锁里走原来的关单（`closePoLocked`），不锁收货单与物料；
+  - 领料单来源 `inv_issue_sources` 在开领料单的同一事务里只插入一行（领料单是新行，不锁已有单据）；到货与待补发都是只读现算（需求单、采购单、收货单详情与待办），不加锁。
 
 ## 4. 财务与对外接口（8.0.21）
 
@@ -409,7 +412,7 @@
 
 ## 9. OA 办公（`docs/OA.md`）
 
-- **组织架构与员工档案**（OA-01，`src/server/modules/oa/org.ts`）：在职店主行（`staff WHERE role = 'owner'`，与 `PUT /api/staff/:id` 同一个顺序，办理离职、复职才锁）→ 目标员工行（`staff` `FOR NO KEY UPDATE`）→ 员工档案行（`staff_profiles` `FOR UPDATE`）→ 部门行（`org_departments` 按 `key` 全部 `FOR UPDATE`，改上级与主管、离职清指定主管时；离职清主管也先按 `key` 锁全部部门再 `UPDATE`，不让批量更新自己挑顺序）。改部门要指定主管时，先锁那位员工（`staff` `FOR SHARE`）与他的档案（`FOR SHARE`），再锁部门，与办理离职互斥。`PUT /api/staff/:id` 启用账号时读员工档案（`FOR SHARE`，在员工行之后）：办过离职的不能在这里启用，要走复职。部门与档案都带版本（`version`），别人先改过就拒绝。
+- **组织架构与员工档案**（OA-01，`src/server/modules/oa/org.ts`）：在职店主行（`staff WHERE role = 'owner'`，与 `PUT /api/staff/:id` 同一个顺序，办理离职、复职才锁）→ 目标员工行（`staff` `FOR NO KEY UPDATE`）→ 员工档案行（`staff_profiles` `FOR UPDATE`）→ 部门行（`org_departments` 按 `key` 全部 `FOR UPDATE`，改上级与主管、离职清指定主管时；离职清主管也先按 `key` 锁全部部门再 `UPDATE`，不让批量更新自己挑顺序）。改部门要指定主管时，先锁那位员工（`staff` `FOR SHARE`）与他的档案（`FOR SHARE`），再锁部门，与办理离职互斥。`PUT /api/staff/:id` 启用账号时读员工档案（`FOR SHARE`，在员工行之后）：办过离职的不能在这里启用，要走复职。部门与档案都带版本（`version`），别人先改过就拒绝。WCP RD-04（8.2.32）：新建、删除部门与改名同一个顺序——要指定主管的先锁主管（员工、档案 `FOR SHARE`），再按 `key` 锁全部部门；不重名在锁住以后另起一句查（读得到等锁期间别人刚建的那一行），删除前在锁里核对子部门、在职成员与岗位。新建部门带操作编号（`oa_org_dept_create`，Codex 审查 4acb976 的 P1）：最先取编号的咨询锁（与「确认作废」串行），查过编号没用过、没作废，再按上面的顺序锁主管与部门。
 - **批量开通**（OA-02，`src/server/modules/oa/staff-import.ts`）：操作编号（`lockOpKey`）→ 确认作废核对（`assertNotFenced`）→ 批量开通的全局锁（`pg_advisory_xact_lock('oa_staff_import')`，几次开通串行，锁里按库里现在的样子把预览的核对再做一遍）→ 逐个插入账号、门店、员工档案（新行，不锁已有的行；与别处同时建同名账号、同手机号的撞唯一约束整批回滚，`IMPORT_CONFLICT`）。几百个临时密码的散列在事务外先算好。
 - **考勤设置**（OA-04，`src/server/modules/oa/attendance-setup.ts`）：新建的操作编号（`lockOpKey` → 确认作废核对）→ 门店的考勤设置咨询锁（`oa_attendance_setup`，班次、打卡点、考勤组的保存之间串行，与技师管理的做法一样）→ 考勤组的成员：先锁全部总裁行（`staff WHERE role = 'owner'`，与改员工账号、办理离职同一个顺序），再锁员工行（`staff` 按编号 `FOR NO KEY UPDATE`：两家店同时把同一个人加进各自的组时后一个等前一个提交再核对，也与办理离职、调店互斥）→ 要改的那一行（`FOR UPDATE`，核对版本）→ 成员原来所在的本店别的组（按编号 `FOR UPDATE`，版本加一）→ 组与打卡点、组与成员的关联行（先删后插；成员按员工编号唯一，挪组用 `ON CONFLICT` 改过去）。
 - **排班与发布、排班授权**（OA-05 + 员工办公 v1.1 第 2 批，`src/server/modules/oa/schedules.ts`、`schedule-grants.ts`）：
