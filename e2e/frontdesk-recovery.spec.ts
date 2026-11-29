@@ -70,7 +70,7 @@ async function loseNextChargeResponse(page: Page) {
 
 async function addScrub(page: Page) {
   await page.keyboard.press('F4');
-  const add = page.getByRole('dialog').filter({ hasText: '补单' });
+  const add = page.getByTestId('supplement-desk');
   await add.getByTestId('item-搓背').click();
   await add.getByTestId('add-items-submit').click();
   return add;
@@ -88,10 +88,10 @@ test.describe('前台待确认操作与明确选牌', () => {
     const add = await addScrub(page);
     await expect(add.getByTestId('pending-op')).toContainText('搓背 ×1');
     // 关闭再打开：原操作仍在，表单锁定
-    await add.getByRole('button', { name: '取消' }).click();
+    await add.getByRole('button', { name: '返回账单' }).click();
     await expect(page.getByTestId('bill-pending-resolve')).toBeVisible();
     await page.keyboard.press('F4');
-    const again = page.getByRole('dialog').filter({ hasText: '补单' });
+    const again = page.getByTestId('supplement-desk');
     await expect(again.getByTestId('pending-op')).toContainText('搓背 ×1');
     await expect(again.getByTestId('item-搓背')).toBeDisabled();
     await expect(again.getByTestId('add-items-submit')).toBeDisabled();
@@ -108,12 +108,12 @@ test.describe('前台待确认操作与明确选牌', () => {
     // 刷新后的自动查回会直接确认已生效的操作；这里让查回连不上，验证提醒仍在、可原样重提
     await page.route('**/api/frontdesk/ops/*', (route) => route.abort('connectionreset'));
     await addScrub(page);
-    await expect(page.getByRole('dialog').getByTestId('pending-op')).toBeVisible();
+    await expect(page.getByTestId('supplement-desk').getByTestId('pending-op')).toBeVisible();
     await page.reload();
     const banner = page.getByTestId('frontdesk-pending-banner');
     await expect(banner).toContainText(code);
     await banner.getByRole('button', { name: '去处理' }).click();
-    const dialog = page.getByRole('dialog').filter({ hasText: '补单' });
+    const dialog = page.getByTestId('supplement-desk');
     await dialog.getByTestId('pending-retry').click();
     await expect(page.getByText(`已挂到 ${code}`)).toBeVisible();
     await expect(banner).toHaveCount(0);

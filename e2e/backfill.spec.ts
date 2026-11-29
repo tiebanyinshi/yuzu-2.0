@@ -73,7 +73,7 @@ test.describe('v0.5.0 前台', () => {
     await expect(bar).toContainText('请填写纸质单号');
     await bar.getByTestId('backfill-slip').fill(slip);
     await bar.getByTestId('backfill-at').fill(local(new Date(base - 3 * H)));
-    await expect(bar).toContainText('接待、加项目、结账都按这个时间办理');
+    await expect(bar).toContainText('接待、补单、结账都按这个时间办理');
 
     // ① 接待：点空闲手牌发牌，对话框写明按纸质单补录
     await page.getByTestId(`tag-${code}`).click();
@@ -89,7 +89,7 @@ test.describe('v0.5.0 前台', () => {
     await panel.getByTestId('go-cashier').click();
     await expect(panel).toHaveAttribute('data-desk', 'cashier');
     await page.keyboard.press('F4');
-    const add = page.getByRole('dialog').filter({ hasText: '补单' });
+    const add = page.getByTestId('supplement-desk');
     await expect(add).toContainText(`补录纸质单 ${slip}`);
     await add.getByTestId('item-搓背').click();
     await add.getByTestId('add-items-submit').click();

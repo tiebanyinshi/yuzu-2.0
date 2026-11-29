@@ -93,6 +93,7 @@ test.describe('8.0.21 平台验券', () => {
     // 8.1.15：结账在收银台，从待结账清单点这张手牌
     const openVerify = async () => {
       await page.goto('/crm/cashier');
+      await page.getByTestId('open-queue').click();
       await page.getByTestId(`queue-${tag}`).click();
       await page.getByTestId('bill-panel').getByTestId('action-checkout').click();
       await page.getByTestId('pay-add-coupon').click();

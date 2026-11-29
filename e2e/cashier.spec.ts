@@ -158,7 +158,7 @@ test.describe('完整收银', () => {
     await panel.getByTestId('go-cashier').click();
     await expect(panel).toHaveAttribute('data-desk', 'cashier');
     await page.keyboard.press('F4');
-    const add = page.getByRole('dialog').filter({ hasText: '补单' });
+    const add = page.getByTestId('supplement-desk');
     await add.getByTestId('item-搓背').click();
     await add.getByTestId('add-items-submit').click();
     await expect(panel.getByTestId('bill-total')).toContainText('58.00');
@@ -246,6 +246,7 @@ test.describe('完整收银', () => {
 
       // ⑦ 收银台改收现金重新结账（8.1.15）：反结账以后这张牌回到待结账清单；同样 1,056（门票仍是 12 小时档、搓背还在），客人给 1,100 找零 44
       await page.reload();
+      await page.getByTestId('open-queue').click();
       await expect(page.getByTestId('cashier-queue')).toBeVisible();
       await page.getByTestId(`queue-${memberTag}`).click();
       await expect(panel.getByTestId('bill-tag')).toHaveText(memberTag);

@@ -358,7 +358,7 @@ export function CashierPage() {
         <div className="min-h-0 flex-1">
           {selectedId && visit.data && dialog?.kind === 'add' ? (
             // 8.2.33 补单台（原「加项目」）：占账单区整块，餐饮的菜只记账、不出厨房单
-            <AddItemsDialog open inline noKitchen visit={visit.data} onClose={() => setDialog(null)} onDone={(v) => afterChange(v, `已补单到 ${v.tag.code}`)} />
+            <AddItemsDialog open inline noKitchen visit={visit.data} onClose={() => setDialog(null)} onDone={(v) => afterChange(v, `已挂到 ${v.tag.code}`)} />
           ) : selectedId ? (
             panel
           ) : (

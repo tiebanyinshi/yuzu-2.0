@@ -49,7 +49,10 @@ test('收银台：锁牌外出先收预售、锁到几点、客人回来解锁',
   await page.getByTestId('away-lock-submit').click();
   await expect(page.getByTestId('away-lock-state')).toContainText('锁到');
   await expect(page.getByTestId('away-lock-state')).toContainText('150.00');
+  // 在店清单（8.2.33 收进抽屉）上也标着
+  await page.getByTestId('open-queue').click();
   await expect(page.getByTestId(`queue-${free!.code}-away-lock`)).toBeVisible();
+  await page.keyboard.press('Escape');
   // 押金里有这笔预售
   await expect(page.getByTestId('deposit-held')).toContainText('150.00');
 
@@ -57,5 +60,8 @@ test('收银台：锁牌外出先收预售、锁到几点、客人回来解锁',
   await block.getByTestId('away-lock-open').click();
   await page.getByTestId('away-unlock-submit').click();
   await expect(page.getByTestId('away-lock-state')).toContainText('先收预售再锁牌');
+  await page.getByTestId('open-queue').click();
+  await expect(page.getByTestId(`queue-${free!.code}`)).toBeVisible();
   await expect(page.getByTestId(`queue-${free!.code}-away-lock`)).toHaveCount(0);
+  await page.keyboard.press('Escape');
 });

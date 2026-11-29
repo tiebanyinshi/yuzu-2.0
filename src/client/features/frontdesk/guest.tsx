@@ -228,50 +228,48 @@ export function GroupMates({
   return (
     <>
       {table ? (
-        <table className="mt-1.5 w-full text-left text-[13px]" data-testid="group-mates">
-          <thead className="text-[12px] text-ink-3">
-            <tr className="border-b border-line">
-              <th className="py-1 pr-2 font-semibold">手牌</th>
-              <th className="py-1 pr-2 font-semibold">客人</th>
-              <th className="py-1 pr-1 text-right font-semibold">已挂</th>
-              <th className="w-8 py-1">
-                <span className="sr-only">操作</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {visit.group.mates.map((m) => {
-              const self = m.visitId === visit.id;
-              return (
-                <tr
-                  key={m.visitId}
-                  className={cn('cursor-pointer border-b border-line/60 last:border-0 hover:bg-paper-2', self && 'bg-pine-tint hover:bg-pine-tint', m.status !== 'open' && 'opacity-55')}
-                  onClick={() => !self && onSelectVisit(m.visitId)}
-                  aria-current={self || undefined}
-                  title={`入场 ${formatTime(m.checkedInAt)}${m.status === 'open' && now !== undefined ? ` · 在店 ${stayText(m.checkedInAt, now)}` : ''}`}
-                  data-testid={`mate-row-${m.tagCode}`}
-                >
-                  <td className="py-1.5 pr-2 whitespace-nowrap">
-                    <button type="button" disabled={self} onClick={() => onSelectVisit(m.visitId)} className="num font-bold text-ink disabled:cursor-default">
-                      {m.tagCode}
-                    </button>
-                    <span className="ml-1 text-[12px] text-ink-3">{ZONE_LABELS[m.zone].short}</span>
-                  </td>
-                  <td className="max-w-[7rem] truncate py-1.5 pr-2 text-ink-2">
-                    {m.memberName ?? m.guestLabel}
-                    {m.status !== 'open' && <span className="ml-1 text-[12px] text-ink-3">{VISIT_STATUS_LABELS[m.status]}</span>}
-                  </td>
-                  <td className="py-1.5 pr-1 text-right whitespace-nowrap">
-                    <Money cents={m.amountCents} className="font-semibold text-ink" />
-                  </td>
-                  <td className="py-1 text-right" onClick={(e) => e.stopPropagation()} title="移出同行组">
-                    {leaveButton(m, true)}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        // 一行一位：手牌、客人、已挂、移出（小网格，不是数据表：几行、不排序不分页）
+        <div className="mt-1.5 text-[13px]" role="list" data-testid="group-mates">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_2rem] gap-x-2 border-b border-line py-1 text-[12px] font-semibold text-ink-3" aria-hidden>
+            <span>手牌</span>
+            <span>客人</span>
+            <span className="text-right">已挂</span>
+            <span />
+          </div>
+          {visit.group.mates.map((m) => {
+            const self = m.visitId === visit.id;
+            return (
+              <div
+                key={m.visitId}
+                role="listitem"
+                className={cn(
+                  'grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_2rem] items-center gap-x-2 border-b border-line/60 py-1 last:border-0 hover:bg-paper-2',
+                  self && 'bg-pine-tint hover:bg-pine-tint',
+                  m.status !== 'open' && 'opacity-55',
+                )}
+                onClick={() => !self && onSelectVisit(m.visitId)}
+                aria-current={self || undefined}
+                title={`入场 ${formatTime(m.checkedInAt)}${m.status === 'open' && now !== undefined ? ` · 在店 ${stayText(m.checkedInAt, now)}` : ''}`}
+                data-testid={`mate-row-${m.tagCode}`}
+              >
+                <span className="whitespace-nowrap">
+                  <button type="button" disabled={self} onClick={() => onSelectVisit(m.visitId)} className="num font-bold text-ink disabled:cursor-default">
+                    {m.tagCode}
+                  </button>
+                  <span className="ml-1 text-[12px] text-ink-3">{ZONE_LABELS[m.zone].short}</span>
+                </span>
+                <span className="truncate text-ink-2">
+                  {m.memberName ?? m.guestLabel}
+                  {m.status !== 'open' && <span className="ml-1 text-[12px] text-ink-3">{VISIT_STATUS_LABELS[m.status]}</span>}
+                </span>
+                <Money cents={m.amountCents} className="justify-end text-right font-semibold whitespace-nowrap text-ink" />
+                <span className="text-right" onClick={(e) => e.stopPropagation()} title="移出同行组">
+                  {leaveButton(m, true)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
       ) : (
         <div className="scroll-thin mt-1.5 flex gap-1.5 overflow-x-auto pb-0.5" data-testid="group-mates">
           {visit.group.mates.map((m) => (

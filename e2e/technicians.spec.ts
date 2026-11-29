@@ -106,11 +106,12 @@ test.describe('v0.7.0 技师', () => {
       expect(checkin.ok(), await checkin.text()).toBe(true);
       // 8.1.44 起加项目在收银台
       await page.goto('/crm/cashier');
+      await page.getByTestId('open-queue').click();
       await page.getByTestId(`queue-${tag}`).click();
       const panel = page.getByTestId('bill-panel');
       await expect(panel.getByTestId('bill-tag')).toHaveText(tag);
       await panel.getByTestId('action-add').click();
-      const add = page.getByRole('dialog').filter({ hasText: '补单' });
+      const add = page.getByTestId('supplement-desk');
       await add.getByRole('button', { name: 'E2E 技师', exact: true }).click();
       await add.getByTestId(`item-${ITEM}-standard`).click();
       const picker = add.getByTestId('technician-picker');

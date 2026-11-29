@@ -63,7 +63,7 @@ test.describe('前台流程', () => {
   test('接待同行、男女牌防呆、换牌（发卡台），挂账、作废、预结账（收银台），全程不扣会员余额', async ({ page }) => {
     await login(page, 'xiaozhou');
     await clickNav(page, '发卡台');
-    await expect(page.getByRole('heading', { name: '发卡台 · 在店手牌' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '发卡台', exact: true })).toBeVisible();
     const balanceBefore = await memberBalance(page, '韩松');
     const [maleTag, maleTag2] = await freeTags(page, 'male');
     const [femaleTag] = await freeTags(page, 'female');
@@ -106,17 +106,19 @@ test.describe('前台流程', () => {
 
     // 加项目、作废、预结账在收银台（8.1.15 / 8.1.44）：从客人卡带着这张手牌过去
     await panel.getByTestId('go-cashier').click();
-    await expect(page.getByTestId('cashier-queue')).toBeVisible();
+    await expect(page.getByTestId('cashier-layout')).toBeVisible();
     await expect(panel).toHaveAttribute('data-desk', 'cashier');
 
     // F4 挂账：搓背 + 柚子气泡水
     await page.keyboard.press('F4');
-    const add = page.getByRole('dialog').filter({ hasText: '补单' });
+    const add = page.getByTestId('supplement-desk');
     await add.getByTestId('item-搓背').click();
     await add.getByTestId('item-柚子气泡水').click();
     await add.getByTestId('add-items-submit').click();
     await expect(panel.getByTestId('bill-total')).toContainText('80.00');
+    await page.getByTestId('open-queue').click();
     await expect(page.getByTestId(`queue-${maleTag2}`)).toContainText('80');
+    await page.keyboard.press('Escape');
 
     // 作废本人刚登记的气泡水（必须选原因）
     await panel.getByRole('button', { name: '作废 柚子气泡水' }).click();

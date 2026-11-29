@@ -65,10 +65,14 @@ export function PageHeader({
   const closed = !!hours && !isOpenAt(minuteOfDay(new Date(now), session.timezone), hours);
   if (dense) {
     return (
-      <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-3 border-b border-line bg-paper/90 px-4 backdrop-blur md:px-5" data-testid="page-header" data-dense>
-        <div className="flex min-w-0 flex-1 items-baseline gap-3">
+      <header
+        className="sticky top-0 z-20 flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-paper/90 px-4 py-1.5 backdrop-blur md:h-14 md:flex-nowrap md:px-5 md:py-0"
+        data-testid="page-header"
+        data-dense
+      >
+        <div className="flex min-w-0 flex-1 basis-40 items-baseline gap-3">
           <h1 className="shrink-0 text-[16px] font-bold tracking-tight whitespace-nowrap text-ink">{title}</h1>
-          {subtitle && <div className="min-w-0 truncate text-[13px] text-ink-3">{subtitle}</div>}
+          {subtitle && <div className="min-w-0 text-[13px] text-ink-3 md:truncate [&>*]:max-md:!whitespace-normal">{subtitle}</div>}
         </div>
         {actions}
         {session.hasSyntheticData && session.env !== 'production' && (
@@ -81,11 +85,11 @@ export function PageHeader({
           title={`营业时间 ${describeBusinessHours(hours)}；营业日每天 ${String(session.rules.businessDayStartHour).padStart(2, '0')}:00 切换`}
           data-testid="business-day"
         >
-          <span className="rounded-full bg-pine px-2 py-0.5 text-[11.5px] font-bold text-paper">{dateMode === 'business' ? '营业日' : '今天'}</span>
+          <span className="rounded-full bg-pine px-2 py-0.5 text-[12px] font-bold text-paper">{dateMode === 'business' ? '营业日' : '今天'}</span>
           <span className="num text-[12.5px] font-bold text-ink">{d.md}</span>
           <span className="text-[12px] text-ink-3">{d.weekday}</span>
           {closed && (
-            <span className="rounded-full bg-clay-soft px-1.5 text-[11.5px] font-bold text-clay" data-testid="outside-hours">
+            <span className="rounded-full bg-clay-soft px-1.5 text-[12px] font-bold text-clay" data-testid="outside-hours">
               非营业
             </span>
           )}

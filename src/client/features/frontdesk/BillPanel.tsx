@@ -374,7 +374,7 @@ export function BillPanel({
         <div className="min-w-[11rem] flex-1 basis-0">
           {open && visit.ticket ? (
             <>
-              <p className="truncate text-[12px] text-ink-3">
+              <p className="text-[12px] text-ink-3 @min-[36rem]:truncate">
                 <span className="mr-2 font-semibold">应收（含门票）</span>
                 <span>
                   已挂明细{' '}

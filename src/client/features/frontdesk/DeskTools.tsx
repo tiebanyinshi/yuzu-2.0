@@ -37,7 +37,7 @@ export const DeskTool = forwardRef<HTMLButtonElement, DeskToolProps>(function De
         {!!count && count > 0 && (
           <span
             className={cn(
-              'num absolute -top-1 -right-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[11px] leading-none font-bold ring-2 ring-paper',
+              'num absolute -top-1 -right-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[12px] leading-none font-bold ring-2 ring-paper',
               countTone === 'urgent' ? 'bg-clay text-white' : 'bg-yuzu text-ink',
             )}
             data-testid={countTestId}
@@ -53,7 +53,7 @@ export const DeskTool = forwardRef<HTMLButtonElement, DeskToolProps>(function De
 /** 一排图标工具：组与组之间一道细竖线 */
 export function DeskToolbar({ children }: { children: ReactNode }) {
   return (
-    <div role="toolbar" aria-label="工具" className="flex shrink-0 items-center gap-0.5" data-testid="desk-tools">
+    <div role="toolbar" aria-label="工具" className="flex max-w-full min-w-0 flex-wrap items-center gap-0.5 md:shrink-0" data-testid="desk-tools">
       {children}
     </div>
   );

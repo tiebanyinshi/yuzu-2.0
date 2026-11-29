@@ -484,6 +484,7 @@ test.describe('发卡台 · NFC 发牌、发牌前风控、异常处置', () => 
 
       // 收银台的待结账清单一样；「超 12 小时」的筛选只留超时的
       await page.goto('/crm/cashier');
+      await page.getByTestId('open-queue').click();
       await expect(page.getByTestId(`queue-${a!.code}-overstay`)).toHaveText('超 12 小时');
       await expect(page.getByTestId(`queue-${b!.code}-overstay`)).toHaveText('超 24 小时');
       await page.getByRole('radio', { name: '超 12 小时' }).click();

@@ -236,7 +236,7 @@ test.describe('8.1.15 发卡台与收银台', () => {
       expect(onBoard).toMatchObject({ memberGradeLabel: 'L4 望岳 · 初', gifts: 1 });
       expect(onBoard.coupons).toBeGreaterThanOrEqual(1);
       await clickNav(page, '发卡台');
-      await expect(page.getByRole('heading', { name: '发卡台 · 在店手牌' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '发卡台', exact: true })).toBeVisible();
       await expect(page.getByTestId(`tag-${tag}-grade`)).toHaveText('L4');
       await page.getByTestId(`tag-${tag}`).click();
       const panel = page.getByTestId('bill-panel');
@@ -255,7 +255,7 @@ test.describe('8.1.15 发卡台与收银台', () => {
       // 8.1.44：发卡台不加项目、不作废（F4 不开加项目）；换牌照旧在发卡台
       await expect(panel.getByTestId('action-add')).toHaveCount(0);
       await page.keyboard.press('F4');
-      await expect(page.getByRole('dialog').filter({ hasText: '补单' })).toHaveCount(0);
+      await expect(page.getByTestId('supplement-desk')).toHaveCount(0);
       await panel.getByTestId('action-swap').click();
       const swap = page.getByRole('dialog').filter({ hasText: '换牌 ·' });
       await swap.locator('#swap-code').fill(tag2!);
@@ -263,24 +263,26 @@ test.describe('8.1.15 发卡台与收银台', () => {
       await swap.getByTestId('swap-submit').click();
       await expect(panel.getByTestId('bill-tag')).toHaveText(tag2!);
 
-      // ③ 去收银台：带着这张手牌过去；清单上标着签赠；加项目、作废在这里，换牌不在
+      // ③ 去收银台：带着这张手牌过去；在店清单（8.2.33 收进抽屉）上标着签赠；补单、作废在这里，换牌不在
       await panel.getByTestId('go-cashier').click();
       await expect(page).toHaveURL(/\/cashier/);
-      await expect(page.getByRole('heading', { name: '收银台 · 待结账' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '收银台', exact: true })).toBeVisible();
       await expect(panel).toHaveAttribute('data-desk', 'cashier');
       await expect(panel.getByTestId('bill-tag')).toHaveText(tag2!);
+      // 8.2.33：账单占整块，抬头一行写着入场与在店时长
+      await expect(page.getByTestId('cashier-layout')).toHaveAttribute('data-expanded', 'true');
+      await expect(panel.getByTestId('bill-stay')).toContainText('在店');
+      await page.getByTestId('open-queue').click();
       const row = page.getByTestId(`queue-${tag2}`);
       await expect(row).toContainText(memberName);
       await expect(row).toContainText('L4');
+      await expect(row).toHaveAttribute('aria-pressed', 'true');
       await expect(page.getByTestId(`queue-${tag2}-gift`)).toContainText('签赠 1');
-      await expect(panel.getByTestId('cashier-issue-hint')).toContainText('换牌在发卡台');
+      await page.keyboard.press('Escape');
+      await expect(panel.getByTestId('cashier-issue-hint')).toContainText('换牌在');
       for (const id of ['action-swap', 'action-more']) await expect(panel.getByTestId(id), id).toHaveCount(0);
-      // 8.1.44：账单区放大，抬头不再重复手牌、入场、在店时长（清单上选中的那一行写着）
-      await expect(page.getByTestId('cashier-layout')).toHaveAttribute('data-expanded', 'true');
-      await expect(panel.getByTestId('bill-stay')).toBeHidden();
-      await expect(page.getByTestId('queue-selected-stay')).toContainText('入场');
       await page.keyboard.press('F4');
-      const add = page.getByRole('dialog').filter({ hasText: '补单' });
+      const add = page.getByTestId('supplement-desk');
       await add.getByTestId('item-搓背').click();
       await add.getByTestId('add-items-submit').click();
       await expect(panel.getByTestId('bill-total')).toContainText('58.00');
@@ -292,7 +294,9 @@ test.describe('8.1.15 发卡台与收银台', () => {
       await remarks.getByTestId('remark-submit').click();
       await expect(remarks.getByTestId('remarks-list')).toContainText('E2E：嫌水温低');
       await expect(remarks.getByTestId('remarks-list')).toContainText(me.displayName);
+      await page.getByTestId('open-queue').click();
       await expect(page.getByTestId(`queue-${tag2}-remark`)).toHaveText('客诉');
+      await page.keyboard.press('Escape');
       // 权益与优惠：这张签赠能抵多少、谁发的、谁授权的、为什么
       const perks = panel.getByTestId('bill-perks');
       const giftRow = perks.getByTestId('bill-perk-gift');
@@ -334,8 +338,11 @@ test.describe('8.1.15 发卡台与收银台', () => {
       await expect(slip.getByTestId('print-payment-store_coupon')).toHaveCount(0);
       await slip.close();
       await page.getByTestId('checkout-finish').click();
-      // 结完：这张牌不在待结账清单里了
+      // 结完：这张牌不在在店清单里了
+      await page.getByTestId('open-queue').click();
+      await expect(page.getByTestId('cashier-queue')).toBeVisible();
       await expect(page.getByTestId(`queue-${tag2}`)).toHaveCount(0);
+      await page.keyboard.press('Escape');
     } finally {
       if (visitId) await page.request.post(`/api/frontdesk/visits/${visitId}/cancel`, { data: { reason: 'E2E：收尾' } });
       if (opened) await closeMyShift(page, 'E2E：发卡台与收银台临时开的班');
@@ -345,13 +352,14 @@ test.describe('8.1.15 发卡台与收银台', () => {
   test('收银台：输牌号直接选中、按条件筛待结账清单；没有选手牌时提示从清单里选', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto('/crm/cashier');
-    await expect(page.getByTestId('cashier-queue')).toBeVisible();
     await expect(page.getByTestId('cashier-empty')).toBeVisible();
-    // 演示数据里在店未结的手牌都在清单里
+    // 演示数据里在店未结的手牌都在在店清单里（8.2.33 收进抽屉）
     const open = (await boardTags(page)).filter((t) => t.visit);
     expect(open.length).toBeGreaterThan(0);
     const first = open[0]!.code;
+    await page.getByTestId('open-queue').click();
     await expect(page.getByTestId(`queue-${first}`)).toBeVisible();
+    await page.keyboard.press('Escape');
     // 输完整牌号回车：选中这张、右边出账单（加项目、买角、打单、买单都在这里）
     await page.getByTestId('tag-search').fill(first);
     await page.keyboard.press('Enter');
@@ -493,7 +501,7 @@ test.describe('8.1.15 发卡台与收银台', () => {
       await sees(true, false);
       // 入口只管主导航：地址直接打开收银台照旧进得去（按「查看在店手牌」），里面没有结账的按钮可用
       await staff.goto('/crm/cashier');
-      await expect(staff.getByTestId('cashier-queue')).toBeVisible();
+      await expect(staff.getByTestId('cashier-empty')).toBeVisible();
 
       await setClerk(['frontdesk.operate']);
       await sees(false, true);
