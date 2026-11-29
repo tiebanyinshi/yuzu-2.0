@@ -73,7 +73,16 @@ test.describe('OA-05 排班与发布、授权', () => {
     await expect(emp).toHaveURL(/\/oa$/);
     await emp.getByTestId('oa-tile-schedule').click();
     await expect(emp.getByTestId('my-schedule')).toBeVisible();
-    for (let i = 0; i < 2 && !(await emp.getByTestId(`my-day-${monday}`).count()); i += 1) await emp.getByTestId('my-schedule-next').click();
+    // 翻到那个周一所在的月。点「下个月」以后新的月份要取回来（取的时候整块换成骨架），等月份变了再看要不要再翻：
+    // 原来点完马上数格子，数到 0 又点一次，翻过了头。「下周一」在下个月时（门店日期是月底那一周）才碰得到
+    const monthLabel = `${monday.slice(0, 7).replace('-', ' 年 ')} 月`;
+    for (let i = 0; i < 2; i += 1) {
+      const shown = (await emp.getByTestId('my-schedule-month').innerText()).trim();
+      if (shown === monthLabel) break;
+      await emp.getByTestId('my-schedule-next').click();
+      await expect(emp.getByTestId('my-schedule-month')).not.toHaveText(shown);
+    }
+    await expect(emp.getByTestId('my-schedule-month')).toHaveText(monthLabel);
     await expect(emp.getByTestId(`my-day-${monday}`)).toContainText(`早${stamp}`);
     await emp.getByTestId(`my-day-${monday}`).click();
     await expect(emp.getByTestId('my-schedule-detail')).toContainText(`早${stamp}`);
