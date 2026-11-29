@@ -1,46 +1,34 @@
 // OA-01 后台「组织架构」（docs/OA.md 第 4 节）：部门上级与主管、员工档案（工号、手机号、入职 / 离职）、办理离职与复职。
-// 部门沿用 8.1.18 的 15 个部门（OA1：不在这里增删）；部门主管没指定时按负责人岗位自动取（OA3）。
+// WCP RD-04（店主 2026-11-29，docs/V8232_WCP.md）：部门可以新建、改名、换上级（服务端防成环、不重名），没有子部门、没有在职成员、
+// 没挂岗位的可以删；选主管改成按姓名 / 工号搜（服务端搜全公司，Q2），列表写姓名 + 工号 + 部门。岗位体系的 15 个部门照旧不能删。
+// 部门主管没指定时按负责人岗位自动取（OA3）。
 
 import { useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, QrCode as QrIcon, Search, UserPlus } from 'lucide-react';
-import { EMPLOYMENT_STATUS_LABELS, type EmployeeProfile, type OrgDepartmentNode, type OrgOverview, type StaffImportResult } from '@shared/oa';
-import { ORG_DEPARTMENTS, positionLabel } from '@shared/positions';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Building2, Plus, QrCode as QrIcon, Search, UserPlus, X } from 'lucide-react';
+import { EMPLOYMENT_STATUS_LABELS, flattenOrgTree, ORG_DEPT_NAME_MAX, type EmployeeProfile, type OrgDepartmentNode, type OrgOverview, type OrgStaffHit, type StaffImportResult } from '@shared/oa';
+import { positionLabel } from '@shared/positions';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import { useSession } from '../../lib/session';
+import { useDebounced } from '../../lib/useDebounced';
+import { cn, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
 import { MobileEntryDialog } from './MobileEntryDialog';
 import { ResultDialog, StaffImportDialog } from './StaffImportDialog';
 
 const ORG_KEY = ['oa', 'org'] as const;
-const deptName = (key: string | null) => ORG_DEPARTMENTS.find((d) => d.key === key)?.name ?? '未分部门';
+const ORG_PENDING_TYPES = ['oa_staff_import', 'oa_org_dept_create'] as const;
 const localToday = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
-
-/** 部门按上下级排成一棵树：先根（公司），再按原来的顺序深度优先 */
-function treeOrder(depts: readonly OrgDepartmentNode[]): { node: OrgDepartmentNode; depth: number }[] {
-  const out: { node: OrgDepartmentNode; depth: number }[] = [];
-  const seen = new Set<string>();
-  const walk = (parent: string | null, depth: number) => {
-    for (const d of depts) {
-      if (d.parentKey !== parent || seen.has(d.key)) continue;
-      seen.add(d.key);
-      out.push({ node: d, depth });
-      walk(d.key, depth + 1);
-    }
-  };
-  walk(null, 0);
-  // 万一有挂不上的（上级被删、数据不全），放在最后，不丢
-  for (const d of depts) if (!seen.has(d.key)) out.push({ node: d, depth: 0 });
-  return out;
-}
 
 export function OrgSection() {
   const q = useQuery({ queryKey: ORG_KEY, queryFn: () => api.get<OrgOverview>('/api/oa/org') });
@@ -48,10 +36,14 @@ export function OrgSection() {
   // 结果待确认的批量开通按原内容重新提交、这一次才真的开通：回答里有临时密码，照样显示名单（Codex 审查 3568884）
   const [resent, setResent] = useState<StaffImportResult | null>(null);
   return (
-    <AdminPage section="org" wide description="部门的上下级与主管、员工档案（工号、手机号、入职与离职）、批量开通账号。部门清单随岗位体系，不在这里增删；办理离职会停用账号，考勤、审批等历史都保留。">
-      {/* OA-02 批量开通没收到结果的：查回、按原内容重新提交或作废 */}
+    <AdminPage
+      section="org"
+      wide
+      description="部门的新建、改名、上下级与主管，员工档案（工号、手机号、入职与离职）、批量开通账号。岗位体系里的 15 个部门不能删；办理离职会停用账号，考勤、审批等历史都保留。"
+    >
+      {/* OA-02 批量开通、WCP RD-04 新建部门没收到结果的：查回、按原内容重新提交或作废（Codex 审查 4acb976 的 P1） */}
       <ErpPendingPanel
-        types={['oa_staff_import']}
+        types={ORG_PENDING_TYPES}
         className="mb-4 space-y-2"
         onFound={(_op, ref) => {
           void qc.invalidateQueries({ queryKey: ORG_KEY });
@@ -74,22 +66,30 @@ export function OrgSection() {
   );
 }
 
+/** 主管写成「姓名（工号 A001）」，没有工号只写姓名 */
+const headText = (h: { name: string; empNo: string | null }) => (h.empNo ? `${h.name}（工号 ${h.empNo}）` : h.name);
+
 function DepartmentTree({ org }: { org: OrgOverview }) {
-  const [editing, setEditing] = useState<OrgDepartmentNode | null>(null);
-  const rows = useMemo(() => treeOrder(org.departments), [org.departments]);
+  const [editing, setEditing] = useState<OrgDepartmentNode | 'new' | null>(null);
+  const rows = useMemo(() => flattenOrgTree(org.departments), [org.departments]);
   return (
     <Card className="p-4" data-testid="org-tree">
       <h2 className="mb-3 flex items-center gap-2 text-[15px] font-semibold text-ink">
         <Building2 className="size-4 text-ink-3" />
-        部门
+        <span className="mr-auto">部门</span>
+        <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="org-dept-new">
+          新建部门
+        </Button>
       </h2>
       <ul className="space-y-1">
-        {rows.map(({ node, depth }) => (
+        {rows.map(({ dept: node, depth }) => (
           <li key={node.key} className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-paper" style={{ paddingLeft: 8 + depth * 18 }} data-testid={`org-dept-${node.key}`}>
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[14px] font-medium text-ink">{node.name}</div>
-              <div className="text-[12px] text-ink-3">
-                主管：{node.head ? node.head.name : '未设'}
+              <div className="truncate text-[14px] font-medium text-ink" data-testid={`org-dept-name-${node.key}`}>
+                {node.name}
+              </div>
+              <div className="text-[12px] text-ink-3" data-testid={`org-dept-head-${node.key}`}>
+                主管：{node.head ? headText(node.head) : '未设'}
                 {node.head && !node.head.designated && <span>（按负责人岗位）</span>} · 在职 {node.memberCount} 人
               </div>
             </div>
@@ -99,62 +99,193 @@ function DepartmentTree({ org }: { org: OrgOverview }) {
           </li>
         ))}
       </ul>
-      {editing && <DepartmentDialog dept={editing} org={org} onClose={() => setEditing(null)} />}
+      {editing && <DepartmentDialog dept={editing === 'new' ? null : editing} org={org} onClose={() => setEditing(null)} />}
     </Card>
   );
 }
 
-function DepartmentDialog({ dept, org, onClose }: { dept: OrgDepartmentNode; org: OrgOverview; onClose: () => void }) {
-  const [parentKey, setParentKey] = useState<string>(dept.parentKey ?? '');
-  const [headId, setHeadId] = useState<string>(dept.headStaffId ? String(dept.headStaffId) : '');
+/** 新建（dept 为空）或编辑一个部门：名称、上级部门、指定主管；新建的部门可以删 */
+function DepartmentDialog({ dept, org, onClose }: { dept: OrgDepartmentNode | null; org: OrgOverview; onClose: () => void }) {
+  const [name, setName] = useState(dept?.name ?? '');
+  const [parentKey, setParentKey] = useState<string>(dept ? (dept.parentKey ?? '') : 'company');
+  const initialHead = dept?.headStaffId ? org.employees.find((e) => e.staffId === dept.headStaffId) : undefined;
+  const [head, setHead] = useState<{ staffId: number; name: string; empNo: string | null } | null>(
+    dept?.headStaffId ? { staffId: dept.headStaffId, name: initialHead?.name ?? dept.head?.name ?? `#${dept.headStaffId}`, empNo: initialHead?.empNo ?? null } : null,
+  );
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const { saving, run } = useOrgWrite(onClose);
-  const candidates = org.employees.filter((e) => e.active && e.status === 'active');
+  const session = useSession();
+  // 上一次新建部门结果待确认：先在页面上方查回、按原内容重新提交或作废，再新建（AGENTS.md「结果待确认」）
+  const pendingCreate = useErpPending(['oa_org_dept_create']);
+  const createBlocked = !dept && pendingCreate.length > 0;
+  // 上级部门的候选：按树排、缩进；编辑时去掉自己和自己下面的部门（服务端照样拦成环）
+  const tree = useMemo(() => flattenOrgTree(org.departments), [org.departments]);
+  const below = useMemo(() => {
+    const out = new Set<string>();
+    if (!dept) return out;
+    out.add(dept.key);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const d of org.departments) {
+        if (d.parentKey && out.has(d.parentKey) && !out.has(d.key)) {
+          out.add(d.key);
+          grew = true;
+        }
+      }
+    }
+    return out;
+  }, [dept, org.departments]);
+  const company = dept?.key === 'company';
+  // 岗位体系的部门（公司除外）照旧要有上级；新建的部门可以是顶级
+  const mayBeTop = !dept || !dept.builtin || company;
+  const trimmed = name.trim();
   const save = () =>
     run(
-      () => api.put<OrgOverview>(`/api/oa/org/departments/${dept.key}`, { parentKey: parentKey || null, headStaffId: headId ? Number(headId) : null, version: dept.version }),
-      `已保存「${dept.name}」`,
+      async () => {
+        const body = { name: trimmed, parentKey: parentKey || null, headStaffId: head?.staffId ?? null };
+        if (dept) return api.put<OrgOverview>(`/api/oa/org/departments/${dept.key}`, { ...body, version: dept.version });
+        // 新建带操作编号（Codex 审查 4acb976 的 P1）：先存本机并读回核对（存不了就不发），没收到结果时记在页面上方，
+        // 查回、按原内容重新提交（同一编号只建一个）或确认作废；每点一次「新建」是一个新编号
+        const clientKey = uuid();
+        const r = await sendErpOp<{ key: string | null; org: OrgOverview }>({
+          key: clientKey,
+          type: 'oa_org_dept_create',
+          url: '/api/oa/org/departments',
+          body: { ...body, clientKey },
+          summary: `新建部门「${trimmed}」`,
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        return r.org;
+      },
+      dept ? `已保存「${trimmed}」` : `已新建「${trimmed}」`,
+      dept ? undefined : { title: '新建部门结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要另建一个同样的部门' },
     );
+  const remove = () => dept && run(() => api.post<OrgOverview>(`/api/oa/org/departments/${dept.key}/delete`, { version: dept.version }), `已删除「${dept.name}」`);
   return (
     <Dialog
       open
       onClose={onClose}
-      title={`编辑部门：${dept.name}`}
+      title={dept ? `编辑部门：${dept.name}` : '新建部门'}
       footer={
         <>
+          {dept && !dept.builtin && (
+            <Button variant="ghost" className="mr-auto text-clay" onClick={() => setConfirmDelete(true)} disabled={saving} data-testid="org-dept-delete">
+              删除部门
+            </Button>
+          )}
           <Button variant="secondary" onClick={onClose}>
             取消
           </Button>
-          <Button variant="primary" loading={saving} onClick={save} data-testid="org-dept-save">
-            保存
+          <Button variant="primary" loading={saving} disabled={!trimmed || createBlocked} onClick={save} data-testid="org-dept-save">
+            {dept ? '保存' : '新建'}
           </Button>
         </>
       }
     >
       <div className="space-y-4">
-        <Field label="上级部门" htmlFor="org-parent" hint={dept.key === 'company' ? '公司在最上面，没有上级' : '不能选自己或自己下面的部门'}>
-          <Select id="org-parent" value={parentKey} disabled={dept.key === 'company'} onChange={(e) => setParentKey(e.target.value)} data-testid="org-dept-parent">
-            {dept.key === 'company' && <option value="">（无）</option>}
-            {org.departments
-              .filter((d) => d.key !== dept.key)
-              .map((d) => (
+        {createBlocked && (
+          <Notice tone="warning" title="上一次新建部门结果待确认" data-testid="org-dept-create-blocked">
+            请先关掉这个窗口，在页面上方查回、按原内容重新提交或作废，再新建。
+          </Notice>
+        )}
+        <Field label="部门名称" htmlFor="org-dept-name" hint="必填，不能和别的部门重名">
+          <Input id="org-dept-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={ORG_DEPT_NAME_MAX} data-autofocus data-testid="org-dept-name" />
+        </Field>
+        <Field label="上级部门" htmlFor="org-parent" hint={company ? '公司在最上面，没有上级' : '不能选自己或自己下面的部门'}>
+          <Select id="org-parent" value={parentKey} disabled={company} onChange={(e) => setParentKey(e.target.value)} data-testid="org-dept-parent">
+            {mayBeTop && <option value="">（无，作为顶级部门）</option>}
+            {tree
+              .filter(({ dept: d }) => !below.has(d.key))
+              .map(({ dept: d, depth }) => (
                 <option key={d.key} value={d.key}>
+                  {'　'.repeat(depth)}
                   {d.name}
                 </option>
               ))}
           </Select>
         </Field>
-        <Field label="指定主管" htmlFor="org-head" hint="不指定时按本部门在职的负责人岗位自动取；审批的「本部门主管」从这里取">
-          <Select id="org-head" value={headId} onChange={(e) => setHeadId(e.target.value)} data-testid="org-dept-head">
-            <option value="">按负责人岗位自动取</option>
-            {candidates.map((e) => (
-              <option key={e.staffId} value={e.staffId}>
-                {e.name}（{positionLabel(e.position) || '未定岗位'}）
-              </option>
-            ))}
-          </Select>
+        <Field label="指定主管" hint="不指定时按本部门在职的负责人岗位自动取；审批的「本部门主管」从这里取">
+          <HeadPicker value={head} onChange={setHead} />
         </Field>
+        {dept?.builtin && <p className="text-[12px] text-ink-3">这是岗位体系里的部门（下设岗位，员工按岗位归属），可以改名、换上级，不能删。</p>}
+        {confirmDelete && dept && (
+          <Notice tone="error" title={`删除「${dept.name}」？`} data-testid="org-dept-delete-confirm">
+            <p>只有没有子部门、没有在职员工的部门能删；删了不能恢复。</p>
+            <div className="mt-2 flex gap-2">
+              <Button size="sm" variant="secondary" onClick={() => setConfirmDelete(false)}>
+                不删了
+              </Button>
+              <Button size="sm" variant="danger" loading={saving} onClick={remove} data-testid="org-dept-delete-go">
+                确认删除
+              </Button>
+            </div>
+          </Notice>
+        )}
       </div>
     </Dialog>
+  );
+}
+
+/** 选主管（WCP RD-04）：按姓名 / 工号 / 账号在服务端搜（停 300 毫秒才搜），单选；选错了重选或清空 */
+function HeadPicker({
+  value,
+  onChange,
+}: {
+  value: { staffId: number; name: string; empNo: string | null } | null;
+  onChange: (v: { staffId: number; name: string; empNo: string | null } | null) => void;
+}) {
+  const [text, setText] = useState('');
+  const q = useDebounced(text.trim(), 300);
+  const hits = useQuery({
+    queryKey: [...ORG_KEY, 'staff-search', q],
+    queryFn: () => api.get<OrgStaffHit[]>(`/api/oa/org/staff-search?${new URLSearchParams({ q }).toString()}`),
+    placeholderData: keepPreviousData,
+  });
+  return (
+    <div className="space-y-2" data-testid="org-head-picker">
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-paper px-3 py-2 text-[13px]" data-testid="org-head-current">
+        {value ? (
+          <>
+            <span className="font-semibold text-ink">{headText(value)}</span>
+            <Button size="sm" variant="ghost" icon={<X className="size-4" />} onClick={() => onChange(null)} data-testid="org-head-clear">
+              清空
+            </Button>
+          </>
+        ) : (
+          <span className="text-ink-3">按负责人岗位自动取</span>
+        )}
+      </div>
+      <div className="relative">
+        <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
+        <Input value={text} onChange={(e) => setText(e.target.value)} placeholder="搜姓名或工号" className="pl-9" maxLength={40} aria-label="搜主管：姓名或工号" data-testid="org-head-search" />
+      </div>
+      <ul className="max-h-52 divide-y divide-line/70 overflow-y-auto rounded-md border border-line" data-testid="org-head-options">
+        {hits.isPending ? (
+          <li className="px-3 py-2 text-[13px] text-ink-3">正在搜…</li>
+        ) : hits.isError && !hits.data ? (
+          <li className="px-3 py-2 text-[13px] text-clay">没有取回来：{errorMessage(hits.error)}</li>
+        ) : hits.data?.length === 0 ? (
+          <li className="px-3 py-2 text-[13px] text-ink-3">没有找到在职员工</li>
+        ) : (
+          hits.data?.map((h) => (
+            <li key={h.staffId}>
+              <button
+                type="button"
+                className={cn('tap relative flex w-full flex-wrap items-baseline gap-x-2 px-3 py-2 text-left text-[13px] hover:bg-paper-2', value?.staffId === h.staffId && 'bg-pine-soft')}
+                onClick={() => onChange({ staffId: h.staffId, name: h.name, empNo: h.empNo })}
+                data-testid={`org-head-option-${h.staffId}`}
+              >
+                <span className="font-semibold text-ink">{h.name}</span>
+                <span className="text-ink-3">工号 {h.empNo ?? '—'}</span>
+                <span className="text-ink-3">{[h.departmentName, h.positionTitle].filter(Boolean).join(' · ') || '未分部门'}</span>
+              </button>
+            </li>
+          ))
+        )}
+      </ul>
+    </div>
   );
 }
 
@@ -187,7 +318,7 @@ function EmployeeTable({ org }: { org: OrgOverview }) {
         </div>
       ),
     },
-    { key: 'dept', header: '部门 / 岗位', cell: (e) => <span>{e.position ? positionLabel(e.position) : deptName(e.department)}</span> },
+    { key: 'dept', header: '部门 / 岗位', cell: (e) => <span>{e.position ? positionLabel(e.position) : (org.departments.find((d) => d.key === e.department)?.name ?? '未分部门')}</span> },
     { key: 'empNo', header: '工号', cell: (e) => e.empNo ?? '—' },
     { key: 'phone', header: '手机号', cell: (e) => e.phone ?? '—' },
     { key: 'hire', header: '入职日期', cell: (e) => e.hireDate ?? '—' },
@@ -247,8 +378,9 @@ function EmployeeTable({ org }: { org: OrgOverview }) {
         />
         <Select value={dept} onChange={(e) => setDept(e.target.value)} fullWidth={false} aria-label="部门" data-testid="org-emp-dept">
           <option value="">全部部门</option>
-          {ORG_DEPARTMENTS.map((d) => (
+          {flattenOrgTree(org.departments).map(({ dept: d, depth }) => (
             <option key={d.key} value={d.key}>
+              {'　'.repeat(depth)}
               {d.name}
             </option>
           ))}
@@ -275,12 +407,14 @@ function EmployeeTable({ org }: { org: OrgOverview }) {
  *     原样再提交也不会改两遍（版本已经变了会被拒），所以不需要另记操作编号；
  *   · 别人先改过（版本对不上）：同样关掉、载入最新的；
  *   · 其余被明确拒绝的（工号重复等）：对话框留着，改了再提交。
+ * 新建部门不是改已有的记录（重提会再建一个）：带操作编号走「结果待确认」（sendErpOp，Codex 审查 4acb976 的 P1），
+ * 结果不明时提示到页面上方处理（uncertain 给提示文字）；本机存不了记录（ErpPendingStoreError）时没发请求，对话框留着。
  */
 function useOrgWrite(onDone: () => void) {
   const qc = useQueryClient();
   const toast = useToast();
   const [saving, setSaving] = useState(false);
-  const run = async (send: () => Promise<OrgOverview>, ok: string) => {
+  const run = async (send: () => Promise<OrgOverview>, ok: string, uncertain?: { title: string; body: string }) => {
     setSaving(true);
     try {
       qc.setQueryData(ORG_KEY, await send());
@@ -288,7 +422,7 @@ function useOrgWrite(onDone: () => void) {
       onDone();
     } catch (err) {
       if (err instanceof UncertainError) {
-        toast({ tone: 'info', title: `${err.message}，不确定有没有保存上`, body: '已重新载入，请核对这一行是不是已经改好，没改上再重新办理' });
+        toast(uncertain ? { tone: 'info', ...uncertain } : { tone: 'info', title: `${err.message}，不确定有没有保存上`, body: '已重新载入，请核对这一行是不是已经改好，没改上再重新办理' });
         onDone();
       } else if (err instanceof ApiError && err.code === 'VERSION_CONFLICT') {
         toast({ tone: 'info', title: errorMessage(err), body: '已载入最新内容，请核对后再改' });

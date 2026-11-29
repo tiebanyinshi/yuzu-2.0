@@ -126,10 +126,12 @@ test.describe('库存与采购流程', () => {
     await page.fill('#handler', '水吧小吴');
     await page.getByLabel('添加物料').fill('饮用水');
     await page.keyboard.press('Enter');
-    await page.keyboard.type('1');
-    // 「10 箱」与「10 瓶」一眼可辨：切到箱后按换算显示瓶数
+    await page.keyboard.type('24');
+    // 「10 箱」与「10 瓶」一眼可辨：填了数再切到箱，先问换不换算（8.2.32 R9），换算后写清楚
     await page.getByRole('radio', { name: '箱' }).first().click();
-    await expect(page.getByText('= 24 瓶')).toBeVisible();
+    await expect(page.getByTestId('qty-unit-convert-text')).toHaveText('按 1 箱 = 24 瓶换算为 1 箱？');
+    await page.getByTestId('qty-unit-convert-ok').click();
+    await expect(page.getByTestId('qty-unit-converted')).toHaveText('已换算：24 瓶 = 1 箱');
     await page.getByRole('button', { name: /确认领料/ }).click();
     await expect(page.getByText('部门领料已生效')).toBeVisible();
     expect(await stockOf(page, 'M018')).toBe(before - 24);
@@ -207,7 +209,10 @@ test.describe('库存与采购流程', () => {
     await expect(page.getByText(`按采购单 ${poNo} 收货`)).toBeVisible();
     // 店主 2026-11-10（CG10）：采购不参与库管收货，一起验收的采购改成选填（没选也能提交）；要一起验收的照旧能选
     await expect(page.getByRole('button', { name: /确认收货/ })).toBeEnabled();
-    await page.selectOption('#coAcceptor', { label: '周一（采购）' });
+    // 8.2.32 R8：选项写「姓名（岗位）」
+    const zhouyi = page.locator('#coAcceptor option', { hasText: '周一（采购）（' });
+    await expect(zhouyi).toHaveCount(1);
+    await page.selectOption('#coAcceptor', (await zhouyi.getAttribute('value'))!);
     // 送达 2 箱，只验收 1 箱
     await page.getByLabel('合格实收（箱）').fill('1');
     await page.getByLabel('拒收原因').fill('一箱受潮');

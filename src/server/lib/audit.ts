@@ -16,6 +16,9 @@ export type AuditAction =
   | 'staff_password_reset'
   // OA-01 组织架构与员工档案（docs/OA.md 第 4 节）
   | 'org_department_updated'
+  // WCP RD-04 新建、删除部门（docs/V8232_WCP.md）
+  | 'org_department_created'
+  | 'org_department_deleted'
   | 'employee_profile_updated'
   | 'employee_left'
   | 'employee_rehired'
@@ -376,6 +379,7 @@ export type AuditAction =
   | 'material_images_imported'
   | 'request_dispatch'
   | 'mall_terminate'
+  | 'po_reject_followup'
   | 'design_asset_archive'
   | 'design_slot_assign'
   // 备用金申用（8.1.42；8.1.42 以前的记录是 pool_use）：申用、提交 / 撤回报销、更新补单、作废（detail.action 写是哪一样）

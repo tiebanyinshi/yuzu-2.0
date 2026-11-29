@@ -30,6 +30,13 @@ export const SHOP_COMPARE_BLOCK_LABELS: Record<ShopCompareBlock, string> = {
 };
 
 /** 含税单价（分）：未税 ×（1 + 税率），整数四舍五入到分（避免浮点误差） */
+/**
+ * 没有所属部门时的提示（8.2.32 R7）：说清是自己的员工档案；能替别的部门提的（店主、采购审核）选了部门就能提交，多一句。
+ * 服务端提交前路由预览与商城页面共用
+ */
+export const missingDeptText = (canPickDepartment: boolean) =>
+  canPickDepartment ? '你的员工档案还没有所属部门，补齐后才能提交；也可以先在上面选申请部门。' : '你的员工档案还没有所属部门，补齐后才能提交。';
+
 export function grossCents(priceCents: number, taxRateBp: number): number {
   if (priceCents <= 0) return 0;
   return Number((BigInt(priceCents) * BigInt(10_000 + taxRateBp) + 5_000n) / 10_000n);

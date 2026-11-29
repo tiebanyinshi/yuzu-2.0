@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ALL_PERMISSIONS, DUTIES, LOCKED_PERMISSIONS, ROLES, can, dutyConflict, type Duty, type Permission, type Role } from '@shared/permissions';
 import { POSITION_KEYS, positionOf, type PositionKey } from '@shared/positions';
+import type { OrgDepartmentBrief } from '@shared/oa';
 import type { StaffRecord } from '@shared/types';
 import { isForeignKeyViolation, isUniqueViolation, type Db } from '../db';
 import { guardAny } from '../auth/guard';
@@ -9,6 +10,7 @@ import { positionFrom, sanitizeAdjust } from '../auth/role-permissions';
 import { checkPasswordStrength, generateTempPassword, hashPassword } from '../auth/password';
 import { destroyStaffSessions } from '../auth/session';
 import { writeAudit } from '../lib/audit';
+import { likeContains } from '../lib/like';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { allowedStores } from './stores';
 import type { Deps } from '../lib/context';
@@ -61,7 +63,17 @@ const UpdateInput = z.object({
   active: z.boolean(),
 });
 
-export async function listStaff(db: Db): Promise<StaffRecord[]> {
+/**
+ * 员工账号名单的筛选（WCP RD-03，服务端过滤）：q 按姓名或账号模糊匹配；deptKeys 是组织架构里的部门（已展开成含全部子部门），
+ * 员工按岗位所在的部门算（与组织架构的成员一致）
+ */
+export interface StaffListFilter {
+  q?: string;
+  deptKeys?: string[];
+}
+
+export async function listStaff(db: Db, filter: StaffListFilter = {}): Promise<StaffRecord[]> {
+  const q = filter.q?.trim() ?? '';
   const rows = await db<(StaffRecord & { permissionAdjust: unknown })[]>`
     SELECT s.id, s.username, s.display_name, s.role, s.duties, s.department_id, d.name AS department_name, s.active, s.must_change_password,
            s.position, s.permission_adjust, s.needs_position, s.position_chosen_at,
@@ -71,9 +83,30 @@ export async function listStaff(db: Db): Promise<StaffRecord[]> {
     FROM staff s LEFT JOIN departments d ON d.id = s.department_id
     -- 系统账号（小程序线上收款的经办人，v0.7.26）不出现在员工名单里
     WHERE NOT s.system
+      ${q ? db`AND (s.display_name ILIKE ${likeContains(q)} OR s.username ILIKE ${likeContains(q)})` : db``}
+      ${filter.deptKeys ? db`AND EXISTS (SELECT 1 FROM position_catalog pc WHERE pc.key = s.position AND pc.department = ANY(${filter.deptKeys}::text[]))` : db``}
     ORDER BY s.active DESC, (s.role = 'owner') DESC, s.id`;
   return rows.map((r) => ({ ...r, position: positionFrom(r.position), permissionAdjust: sanitizeAdjust(r.permissionAdjust) ?? { add: [], remove: [] } }));
 }
+
+/** 组织架构里一个部门与它下面的全部子部门（按上级部门往下展开；UNION 去重，数据里万一绕成环也不会死循环） */
+export async function orgSubtree(db: Db, key: string): Promise<string[]> {
+  const rows = await db<{ key: string }[]>`
+    WITH RECURSIVE sub AS (
+      SELECT key FROM org_departments WHERE key = ${key}
+      UNION
+      SELECT d.key FROM org_departments d JOIN sub ON d.parent_key = sub.key
+    ) SELECT key FROM sub`;
+  return rows.map((r) => r.key);
+}
+
+const ListQuery = z.object({
+  q: z.string().trim().max(40, '搜索词最多 40 个字').optional(),
+  dept: z
+    .string()
+    .regex(/^[a-z]+$/, '部门不正确')
+    .optional(),
+});
 
 /**
  * 能管哪些员工账号（8.1.18，GW6）：有「管理员工账号」的（总裁）管全部；有「管理本部门员工账号」的负责人只管本部门的「员工」岗位，
@@ -117,8 +150,8 @@ async function scopedIds(db: Db, scope: StaffScope): Promise<Set<number>> {
   const rows = await db<{ id: number }[]>`SELECT s.id FROM staff s WHERE NOT s.system AND ${scopeCond(db, scope)}`;
   return new Set(rows.map((r) => Number(r.id)));
 }
-async function scopedList(db: Db, scope: StaffScope) {
-  const list = await listStaff(db);
+async function scopedList(db: Db, scope: StaffScope, filter: StaffListFilter = {}) {
+  const list = await listStaff(db, filter);
   if (scope.all) return list;
   const ids = await scopedIds(db, scope);
   return list.filter((x) => ids.has(Number(x.id)));
@@ -192,8 +225,17 @@ export async function createStaff(
 }
 
 export function registerStaffRoutes(app: FastifyInstance, { sql }: Deps) {
+  // 不带参数是全部（各处的员工下拉照旧）；带 q / dept 时在服务端筛（WCP RD-03：账号多时不只搜当前页）
   app.get('/api/staff', { preHandler: guardAny('staff.manage', 'staff.dept') }, async (req) => {
-    return scopedList(sql, await staffScope(sql, req.actor));
+    const query = parse(ListQuery, req.query ?? {});
+    const scope = await staffScope(sql, req.actor);
+    const deptKeys = query.dept ? await orgSubtree(sql, query.dept) : undefined;
+    return scopedList(sql, scope, { q: query.q, deptKeys });
+  });
+
+  // 员工账号页的部门筛选：组织架构的部门树（只有名字与上下级，不带成员；负责人也能看，部门名改了这里跟着变）
+  app.get('/api/staff/departments', { preHandler: guardAny('staff.manage', 'staff.dept') }, async (): Promise<OrgDepartmentBrief[]> => {
+    return sql<OrgDepartmentBrief[]>`SELECT key, name, parent_key FROM org_departments ORDER BY sort, key`;
   });
 
   app.post('/api/staff', { preHandler: guardAny('staff.manage', 'staff.dept') }, async (req, reply) => {

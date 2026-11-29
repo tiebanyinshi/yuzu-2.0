@@ -22,6 +22,7 @@ import {
   type RequestStatus,
 } from '@shared/requests';
 import { channelLabel } from '@shared/purchasing';
+import type { ReissueLine } from '@shared/dispatch';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
@@ -43,6 +44,7 @@ import { useDrafts } from './drafts';
 import { PriorityDot, PriorityTag } from './parts';
 import { useInvalidateRequests, useOpenLines, useRequest, useRequestMeta, useRequests } from './queries';
 import { LineStockInfo, StockCheckDialog, SubstituteAnswer } from './StockCheck';
+import { ReissueButton, useCanReissue } from './ReissueDialog';
 
 export const REQUEST_STATUS_TONE: Record<RequestStatus, 'pine' | 'yuzu' | 'neutral' | 'clay'> = {
   submitted: 'yuzu',
@@ -436,11 +438,18 @@ function ExternalLinkText({ href }: { href: string }) {
   );
 }
 
-function ProgressText({ p, canSeePo }: { p: RequestLineProgress; canSeePo: boolean }) {
+function ProgressText({ p, canSeePo, done, lineNo }: { p: RequestLineProgress; canSeePo: boolean; done: boolean; lineNo: number }) {
   const s = PROGRESS[p.state];
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">
-      <Badge tone={s.tone}>{s.label}</Badge>
+      {/* 发齐了、领料单都签收了（8.2.32 R1）：这一行已完成 */}
+      {done ? (
+        <span data-testid={`request-line-done-${lineNo}`}>
+          <Badge tone="pine">已完成</Badge>
+        </span>
+      ) : (
+        <Badge tone={s.tone}>{s.label}</Badge>
+      )}
       {!p.po && p.sourcing && (
         <>
           {canSeePo ? (
@@ -474,6 +483,29 @@ function ProgressText({ p, canSeePo }: { p: RequestLineProgress; canSeePo: boole
   );
 }
 
+/** 到货与补发（8.2.32 R1）：到货、已补发、待补发；有待补发时库管「去补发」 */
+function ReissueInfo({ r }: { r: ReissueLine }) {
+  if (r.arrivedMilli <= 0 && r.reissuedMilli <= 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-2" data-testid={`request-reissue-info-${r.lineNo}`}>
+      <span className="num">
+        到货 {formatQty(r.arrivedMilli)} · 已补发 {formatQty(r.reissuedMilli)}
+        {r.pendingMilli > 0 && (
+          <>
+            {' '}
+            · <b className="text-ember">待补发 {formatQty(r.pendingMilli)}</b>
+          </>
+        )}{' '}
+        {r.unit}
+      </span>
+      {r.unsignedCount > 0 && <span className="text-ink-3">（{r.unsignedCount} 张领料单等部门签收）</span>}
+      <span className="ml-auto">
+        <ReissueButton line={r} testId="request-reissue-btn" />
+      </span>
+    </div>
+  );
+}
+
 function LineCard({ l, canSeePo, request }: { l: RequestLine; canSeePo: boolean; request: PurchaseRequest }) {
   return (
     <li className="space-y-1 px-3 py-2.5 text-[13.5px]" data-testid={`request-line-${l.lineNo}`}>
@@ -503,7 +535,8 @@ function LineCard({ l, canSeePo, request }: { l: RequestLine; canSeePo: boolean;
       <ImageThumbs images={l.images} />
       <LineStockInfo l={l} request={request} />
       <SubstituteAnswer l={l} request={request} />
-      <ProgressText p={l.progress} canSeePo={canSeePo} />
+      <ProgressText p={l.progress} canSeePo={canSeePo} done={!!l.reissue?.completed} lineNo={l.lineNo} />
+      {l.reissue && <ReissueInfo r={l.reissue} />}
     </li>
   );
 }
@@ -514,6 +547,7 @@ function RequestSheet({ id, onClose }: { id: number | null; onClose: () => void 
   const toast = useToast();
   const invalidate = useInvalidateRequests();
   const request = useRequest(id);
+  const canReissue = useCanReissue();
   const [reasonFor, setReasonFor] = useState<'return' | 'reject' | 'cancel' | 'dept-return' | null>(null);
   const [checking, setChecking] = useState(false);
   // 退回商城的单（8.2.6）：逐项标的「本次必补」
@@ -565,6 +599,8 @@ function RequestSheet({ id, onClose }: { id: number | null; onClose: () => void 
         </button>
       </div>
       <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4" data-testid="request-sheet">
+        {/* 去补发没收到结果的（8.2.32 R1）：在这里查回、原样重提或确认作废 */}
+        {canReissue && <ErpPendingPanel types={['request_dispatch']} className="space-y-2" />}
         {!r ? (
           request.error ? (
             <Notice tone="error" title={errorMessage(request.error)} />

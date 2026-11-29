@@ -11,6 +11,7 @@ import { groupShopCart, type ShopCart, type ShopCatalog } from '@shared/shop';
 import { cn } from '../../lib/utils';
 import { Badge, Button, Card, Field, Input, Notice, Select, Textarea } from '../../components/ui';
 import { PriorityDot } from '../requests/parts';
+import { MissingDeptNotice } from './ShopRequestForm';
 
 const BASE = '/erp/shop';
 
@@ -99,7 +100,7 @@ function clearCheckoutDraft(staffId: number) {
 
 function validateStep1(f: CheckoutHeaderState, c: ShopCatalog): Record<string, string> {
   const errs: Record<string, string> = {};
-  if (!f.departmentId) errs.departmentId = c.me.canPickDepartment ? '请选择申请部门' : '员工档案尚未填写所属部门，请联系店主补齐';
+  if (!f.departmentId) errs.departmentId = c.me.canPickDepartment ? '请选择申请部门' : '你的员工档案还没有所属部门，补齐后才能提交';
   if (!f.entityId) errs.entityId = '请选择费用承担主体';
   if (!f.budgetProject.trim()) errs.budgetProject = '请填写预算项目 / 费用归属';
   return errs;
@@ -287,7 +288,7 @@ export function ShopCheckoutView({
                 </Select>
               </Field>
             ) : (
-              <Field label="申请部门" hint={c.me.departmentId ? undefined : '请店主在员工档案里补上所属部门，补上之前提交不了'} error={errors.departmentId}>
+              <Field label="申请部门" hint={c.me.departmentId ? undefined : <MissingDeptNotice testId="shop-checkout-dept-hint" />} error={errors.departmentId}>
                 <Input value={c.me.departmentName ?? '（员工档案里还没填所属部门）'} disabled />
               </Field>
             )}

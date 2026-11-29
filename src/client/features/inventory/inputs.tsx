@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Plus, Search } from 'lucide-react';
 import type { Material } from '@shared/inventory';
-import { formatQty, packText, parseQty, toBaseQty, toPurchaseQty } from '@shared/quantity';
+import { formatQty, packText, parseQty, planQtyUnitSwitch, toBaseQty, toPurchaseQty, type QtyUnitSwitch } from '@shared/quantity';
 import { cn } from '../../lib/utils';
 import { Qty } from './parts';
 
@@ -203,6 +203,28 @@ export function QtyInput({
   const pack = allowPack && hasPack(material);
   const r = resolveQty(value, material);
   const unitLabel = value.unit === 'pack' && pack ? material.purchaseUnit : material.inventoryUnit;
+  // 8.2.32 R9：切换单位时有数字的先问一句（换算 / 清空），不再静默把「20 包」变成「20 箱」
+  const [pending, setPending] = useState<{ to: QtyEntry['unit']; plan: Exclude<QtyUnitSwitch, { kind: 'plain' }> } | null>(null);
+  // 换算以后框下写「已换算：20 包 = 1 箱」，数字或单位再变就不写了
+  const [done, setDone] = useState<{ entry: QtyEntry; text: string } | null>(null);
+  const doneText = done && done.entry.text === value.text && done.entry.unit === value.unit ? done.text : null;
+  const switchUnit = (u: QtyEntry['unit']) => {
+    if (value.unit === u) return setPending(null);
+    const plan = planQtyUnitSwitch(value.text, value.unit, u, material);
+    if (plan.kind === 'plain') {
+      setPending(null);
+      onChange({ ...value, unit: u });
+    } else setPending({ to: u, plan });
+  };
+  const confirmSwitch = (how: 'convert' | 'clear' | 'cancel') => {
+    if (!pending) return;
+    if (how === 'convert' && pending.plan.kind === 'convert') {
+      const next = { text: pending.plan.text, unit: pending.to };
+      setDone({ entry: next, text: pending.plan.done });
+      onChange(next);
+    } else if (how === 'clear') onChange({ text: '', unit: pending.to });
+    setPending(null);
+  };
   return (
     <div className={cn('min-w-0', className)}>
       <div
@@ -214,7 +236,10 @@ export function QtyInput({
         <input
           ref={inputRef}
           value={value.text}
-          onChange={(e) => onChange({ ...value, text: e.target.value })}
+          onChange={(e) => {
+            setPending(null);
+            onChange({ ...value, text: e.target.value });
+          }}
           inputMode="decimal"
           autoComplete="off"
           aria-label={`${label}（${unitLabel}）`}
@@ -230,11 +255,7 @@ export function QtyInput({
                 type="button"
                 role="radio"
                 aria-checked={value.unit === u}
-                onClick={() => {
-                  if (value.unit === u) return;
-                  // 切换单位时按新单位理解所填数字（2 → 2 箱），下方的「= 200 双」提示随之变化，一眼可辨
-                  onChange({ ...value, unit: u });
-                }}
+                onClick={() => switchUnit(u)}
                 className={cn(
                   'h-full min-w-8 rounded-[6px] px-1.5 text-[12.5px] font-bold transition-colors',
                   value.unit === u ? 'bg-card text-ink shadow-[0_1px_2px_rgb(28_35_31/0.12)]' : 'text-ink-3 hover:text-ink',
@@ -248,18 +269,43 @@ export function QtyInput({
           <span className="flex shrink-0 items-center border-l border-line bg-paper-2/70 px-2.5 text-[12.5px] font-bold text-ink-2">{material.inventoryUnit}</span>
         )}
       </div>
-      <p className={cn('mt-1 h-4 truncate text-right text-[12px]', r.error ? 'font-semibold text-clay' : 'text-ink-3')}>
-        {r.error
-          ? r.error
-          : r.milli !== null && value.unit === 'pack' && pack
-            ? `= ${formatQty(r.milli)} ${material.inventoryUnit}`
-            : r.milli !== null && pack
-              ? (() => {
-                  const t = packText(r.milli, material.purchaseFactorMilli, material.purchaseUnit, material.inventoryUnit);
-                  return t ? `= ${t}` : '';
-                })()
-              : ''}
-      </p>
+      {pending ? (
+        <div role="alertdialog" aria-label={`${label}换单位`} data-testid="qty-unit-convert" className="mt-1 rounded-md border border-yuzu-deep/30 bg-yuzu-tint px-2 py-1.5 text-[12px] text-ink-2">
+          <p data-testid="qty-unit-convert-text">{pending.plan.prompt}</p>
+          <div className="mt-1 flex justify-end gap-1.5">
+            {pending.plan.kind === 'convert' ? (
+              <button type="button" onClick={() => confirmSwitch('convert')} className="rounded-sm bg-pine px-2 py-0.5 font-bold text-paper" data-testid="qty-unit-convert-ok">
+                换算
+              </button>
+            ) : (
+              <button type="button" onClick={() => confirmSwitch('cancel')} className="rounded-sm border border-line-strong bg-card px-2 py-0.5 font-semibold" data-testid="qty-unit-convert-cancel">
+                不换单位
+              </button>
+            )}
+            <button type="button" onClick={() => confirmSwitch('clear')} className="rounded-sm border border-line-strong bg-card px-2 py-0.5 font-semibold" data-testid="qty-unit-convert-clear">
+              清空
+            </button>
+          </div>
+        </div>
+      ) : (
+        <p
+          className={cn('mt-1 h-4 truncate text-right text-[12px]', r.error ? 'font-semibold text-clay' : doneText ? 'font-semibold text-pine' : 'text-ink-3')}
+          data-testid={doneText ? 'qty-unit-converted' : undefined}
+        >
+          {r.error
+            ? r.error
+            : doneText
+              ? doneText
+              : r.milli !== null && value.unit === 'pack' && pack
+                ? `= ${formatQty(r.milli)} ${material.inventoryUnit}`
+                : r.milli !== null && pack
+                  ? (() => {
+                      const t = packText(r.milli, material.purchaseFactorMilli, material.purchaseUnit, material.inventoryUnit);
+                      return t ? `= ${t}` : '';
+                    })()
+                  : ''}
+        </p>
+      )}
     </div>
   );
 }

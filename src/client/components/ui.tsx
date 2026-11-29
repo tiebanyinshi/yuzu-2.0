@@ -6,7 +6,7 @@ import { cn } from '../lib/utils';
 
 // ───────────────────────── Button ─────────────────────────
 
-type ButtonVariant = 'primary' | 'accent' | 'secondary' | 'ghost' | 'danger' | 'quiet';
+type ButtonVariant = 'primary' | 'accent' | 'secondary' | 'ghost' | 'danger' | 'dangerOutline' | 'quiet';
 type ButtonSize = 'sm' | 'md' | 'lg';
 
 const VARIANTS: Record<ButtonVariant, string> = {
@@ -15,6 +15,8 @@ const VARIANTS: Record<ButtonVariant, string> = {
   secondary: 'bg-card text-ink border border-line-strong hover:border-ink-3 hover:bg-paper disabled:text-ink-4',
   ghost: 'text-ink-2 hover:bg-paper-2 hover:text-ink disabled:text-ink-4',
   danger: 'bg-clay text-paper hover:bg-clay-hover disabled:bg-ink-4',
+  // 描边式警示（冲正这类要醒目、又不是页面主操作的危险动作，WCP RD-02）：红描边红字，禁用时整个变灰
+  dangerOutline: 'bg-card text-clay border border-clay/60 hover:border-clay hover:bg-clay-soft disabled:border-line disabled:bg-paper-2 disabled:text-ink-4',
   quiet: 'bg-paper-2 text-ink hover:bg-paper-3 disabled:text-ink-4',
 };
 const SIZES: Record<ButtonSize, string> = {

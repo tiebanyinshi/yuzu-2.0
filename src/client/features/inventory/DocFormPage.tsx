@@ -33,8 +33,10 @@ import { DOC_VISUAL, Qty, SimRule, StatusChip } from './parts';
 import type { PoLine } from '@shared/purchasing';
 import { usePo, usePos } from '../purchasing/queries';
 import { useDeptDoc, useDeptMeta, useDeptStock, useInvalidateDept } from '../dept-stock/queries';
-import { useCoAcceptors, useDepartments, useInvDoc, useInvDocs, useInvSettings, useInvalidateInventory, useMaterials, useSuppliers, useUsual } from './queries';
+import { useDepartments, useInvDoc, useInvDocs, useInvSettings, useInvalidateInventory, useMaterials, useSuppliers, useUsual } from './queries';
 import { DeliveryNoticesHint } from '../purchasing/SupplierLinks';
+import { ReissueReceiptHint } from '../purchasing/PoLineReject';
+import { CoAcceptorSelect } from './CoAcceptorSelect';
 import { LedgerActions } from './LedgerActions';
 
 // ───────────────────────── 表单状态 ─────────────────────────
@@ -494,7 +496,6 @@ function DocForm({
   const data = useScopeData(scope);
   const departments = useDepartments(false, (central && type === 'issue') || urgent);
   // 按采购单收货：一起验收的采购经办（#17）
-  const coAcceptors = useCoAcceptors((central || direct) && type === 'receipt');
   const [form, setForm] = useState<FormState>(initial);
   const [phase, setPhase] = useState<Phase>({ kind: 'edit' });
   const [error, setError] = useState<ApiError | null>(null);
@@ -1038,20 +1039,7 @@ function DocForm({
                     </Select>
                   </Field>
                 )}
-                {(central || direct) && (
-                  <Field label="一起验收的采购（选填）" htmlFor="coAcceptor" hint="采购不参与库管收货（店主 2026-11-10），仓库自己验收即可；要一起验收的照旧选上">
-                    <Select id="coAcceptor" value={form.coAcceptorId ?? ''} disabled={locked} onChange={(e) => patch({ coAcceptorId: Number(e.target.value) || null })}>
-                      <option value="">不选（仓库自己验收）</option>
-                      {coAcceptors.data
-                        ?.filter((c) => c.id !== session.staff.id)
-                        .map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.displayName}
-                          </option>
-                        ))}
-                    </Select>
-                  </Field>
-                )}
+                {(central || direct) && <CoAcceptorSelect value={form.coAcceptorId} disabled={locked} enabled={type === 'receipt'} onChange={(id) => patch({ coAcceptorId: id })} />}
                 {urgent && (
                   <Field label="给哪个部门买的" htmlFor="urgent-dept" hint="验收后进这个部门的小仓">
                     <Select id="urgent-dept" value={form.departmentId ?? ''} disabled={locked} onChange={(e) => patch({ departmentId: Number(e.target.value) || null })} data-testid="urgent-dept">
@@ -1176,6 +1164,7 @@ function DocForm({
           )}
           {/* 8.0.21 供应商门户：供应商的承诺到货日与发货预告 */}
           {type === 'receipt' && po.data && form.purchaseOrderId === po.data.id && <DeliveryNoticesHint po={po.data} />}
+          {type === 'receipt' && po.data && form.purchaseOrderId === po.data.id && <ReissueReceiptHint po={po.data} />}
 
           {/* ── 明细 ── */}
           <section className="@container rounded-lg border border-line bg-card shadow-card">

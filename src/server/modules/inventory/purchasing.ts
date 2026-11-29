@@ -14,6 +14,7 @@ import {
   SELF_PAY_METHODS,
   SELF_REASONS,
   partyLabel,
+  type PoCloseKind,
   type PoLine,
   type PoRevision,
   type PoStatus,
@@ -55,6 +56,9 @@ import { formatAmount } from '@shared/money';
 import { approvalBrief, approveCurrent, closeApproval, returnCurrent, submitForApproval } from '../approvals/engine';
 import { assertContractForPo, poContract } from '../contracts/ledger';
 import { poContractDue } from './contract-due';
+import { poLineBreakdowns } from './po-breakdown';
+import { reissueByLines } from '../request-reissue';
+import { registerPoRejectRoutes } from './po-reject';
 
 // ───────────────────────── 输入 ─────────────────────────
 
@@ -221,7 +225,7 @@ export async function getPo(db: Db, poId: number): Promise<PurchaseOrder> {
            po.channel AS channel_key, po.channel_label, po.channel_note,
            se.id AS sourcing_id, se.doc_no AS sourcing_no, se.status AS sourcing_status,
            ab.display_name AS approved_by_name, po.approved_at, po.returned_reason,
-           clb.display_name AS closed_by_name, po.closed_at, po.close_reason, po.is_synthetic, po.total_cents,
+           clb.display_name AS closed_by_name, po.closed_at, po.close_reason, po.close_kind, po.is_synthetic, po.total_cents,
            s.id AS supplier_id, s.name AS supplier_name, cab.display_name AS contract_added_by_name, po.contract_added_at,
            po.purchase_method, po.self_reason, po.self_reason_note, po.self_channel, po.self_handler_id, sh.display_name AS self_handler_name,
            po.self_pay_method, po.self_bought_on::text AS self_bought_on
@@ -236,7 +240,7 @@ export async function getPo(db: Db, poId: number): Promise<PurchaseOrder> {
     WHERE po.id = ${poId}`;
   if (!po) throw notFound('采购单不存在');
 
-  const rawLines = await db<Omit<PoLine, 'compare'>[]>`
+  const rawLines = await db<Omit<PoLine, 'compare' | 'breakdown' | 'pendingReissue'>[]>`
     SELECT pl.id, pl.line_no, pl.material_id, m.code AS material_code, m.name AS material_name, m.specification, m.decimals, m.weighed,
            pl.purchase_qty_milli, pl.purchase_unit, pl.inventory_unit, pl.factor_milli, pl.base_qty_milli,
            pl.price_cents, pl.amount_cents, pl.note, pl.spec,
@@ -252,13 +256,34 @@ export async function getPo(db: Db, poId: number): Promise<PurchaseOrder> {
     FROM purchase_order_lines pl JOIN materials m ON m.id = pl.material_id
     WHERE pl.po_id = ${poId} ORDER BY pl.line_no`;
   const lines: PoLine[] = [];
+  // 数量拆解（8.2.32 R3）：订 / 已收 / 拒收 / 已领 / 未到
+  const breakdowns = await poLineBreakdowns(
+    db,
+    po.status,
+    rawLines.map((l) => ({ id: Number(l.id), baseQtyMilli: Number(l.baseQtyMilli), materialName: l.materialName, inventoryUnit: l.inventoryUnit })),
+  );
+  // 到货待补发（8.2.32 R1）：这一行合并的需求行
+  const reissue = await reissueByLines(
+    db,
+    rawLines.flatMap((l) => l.requests.map((r) => Number(r.lineId))),
+  );
   for (const l of rawLines) {
     const base = await priceBaseline(
       db,
       { materialId: l.materialId, purchaseUnit: l.purchaseUnit, factorMilli: l.factorMilli, priceBasis: po.priceBasis },
       { onOrBefore: po.orderDate, excludePoId: po.id },
     );
-    lines.push({ ...l, compare: { baseline: base, changePercent: base ? priceChangePercent(base.priceCents, l.priceCents) : null } });
+    lines.push({
+      ...l,
+      compare: { baseline: base, changePercent: base ? priceChangePercent(base.priceCents, l.priceCents) : null },
+      breakdown: breakdowns.get(Number(l.id))!,
+      pendingReissue: l.requests.flatMap((r) => {
+        const x = reissue.get(Number(r.lineId));
+        return x && x.pendingMilli > 0 && x.po?.lineId === Number(l.id)
+          ? [{ lineId: x.lineId, requestId: x.requestId, requestNo: x.docNo, departmentName: x.departmentName, pendingMilli: x.pendingMilli, unit: x.unit }]
+          : [];
+      }),
+    });
   }
 
   const receipts = await db<PurchaseOrder['receipts']>`
@@ -350,6 +375,16 @@ export async function getPo(db: Db, poId: number): Promise<PurchaseOrder> {
   };
 }
 
+/**
+ * 采购单有没有「拒收待处理」（8.2.32 R2，po 是 purchase_orders）：还开着、有一行拒收 − 收货时记的待补 − 处理过的 > 0。
+ * 与采购单详情的 breakdown.reject.pendingMilli 同一个口径（inventory/po-breakdown.ts）
+ */
+export const REJECT_PENDING_SQL = (db: Db) => db`(po.status = 'approved' AND EXISTS (
+  SELECT 1 FROM purchase_order_lines rpl WHERE rpl.po_id = po.id
+    AND coalesce((SELECT sum(coalesce(dl.rejected_milli, 0) - dl.redeliver_milli) FROM inv_doc_lines dl JOIN inv_docs dd ON dd.id = dl.doc_id
+                  WHERE dl.po_line_id = rpl.id AND dd.doc_type = 'receipt' AND dd.status = 'confirmed'), 0)
+      - coalesce((SELECT sum(f.qty_milli) FROM po_line_reject_followups f WHERE f.po_line_id = rpl.id), 0) > 0))`;
+
 /** 采购单列表排序（8.2.12 R2）：白名单里的列；空值排最后；同值按单号、编号再排（翻页不重、不漏） */
 const PO_ORDER: Record<PoSort, string> = {
   order_date: 'po.order_date',
@@ -398,7 +433,8 @@ export async function listPos(
            (SELECT max(CASE r.priority WHEN 'urgent' THEN 3 WHEN 'high' THEN 2 WHEN 'normal' THEN 1 END)
               FROM purchase_order_lines pl JOIN purchase_order_line_requests x ON x.po_line_id = pl.id
               JOIN purchase_request_lines rl ON rl.id = x.request_line_id JOIN purchase_requests r ON r.id = rl.request_id
-             WHERE pl.po_id = po.id) AS priority_rank
+             WHERE pl.po_id = po.id) AS priority_rank,
+           ${REJECT_PENDING_SQL(db)} AS reject_pending
     FROM purchase_orders po
     LEFT JOIN suppliers s ON s.id = po.supplier_id
     JOIN staff cb ON cb.id = po.created_by
@@ -1101,17 +1137,31 @@ export async function cancelPo(deps: Deps, poId: number, raw: unknown, actor: Ac
 }
 
 /** 关闭：剩余未到的数量不再收货（例如供应商缺货），已收货与货款不受影响 */
+/** 关闭原因类别（8.2.32 R2）：拒收不合格-按实收结束只能从明细行的「按实收关闭」关（带上拒收记录） */
+const CloseInput = ReasonInput.extend({ kind: z.enum(['out_of_stock', 'demand_cancelled', 'other'], '关闭原因类别不对；拒收不合格请在明细行点「按实收关闭」').optional() });
+
+/**
+ * 在锁住采购单一行的事务里关单（「关闭」与 8.2.32「按实收关闭」共用）：要已确认、没有未生效的收货单。
+ * 返回 false 表示已经是关闭（重复关不报错）。
+ */
+export async function closePoLocked(tx: Tx, po: PoRow, reason: string, kind: PoCloseKind | null, actor: Actor): Promise<boolean> {
+  if (po.status === 'closed') return false;
+  if (po.status !== 'approved') throw conflict('INVALID_STATE', '只有已确认的采购单可以关闭');
+  const [pending] = await tx<{ n: number }[]>`
+    SELECT count(*) AS n FROM inv_docs WHERE purchase_order_id = ${po.id} AND status IN ('draft', 'submitted', 'returned')`;
+  if (pending!.n > 0) throw conflict('PO_PENDING_RECEIPTS', '这张采购单还有未生效的收货单，请先处理');
+  await tx`
+    UPDATE purchase_orders SET status = 'closed', closed_by = ${actor.id}, closed_at = now(), close_reason = ${reason}, close_kind = ${kind}, updated_at = now()
+    WHERE id = ${po.id}`;
+  await logApproval(tx, 'purchase_order', po.id, 'close', actor.id, reason, po.revision);
+  return true;
+}
+
 export async function closePo(deps: Deps, poId: number, raw: unknown, actor: Actor) {
-  const { reason } = parse(ReasonInput, raw);
+  const { reason, kind } = parse(CloseInput, raw);
   await deps.sql.begin(async (tx) => {
     const po = await lockPo(tx, poId);
-    if (po.status === 'closed') return;
-    if (po.status !== 'approved') throw conflict('INVALID_STATE', '只有已确认的采购单可以关闭');
-    const [pending] = await tx<{ n: number }[]>`
-      SELECT count(*) AS n FROM inv_docs WHERE purchase_order_id = ${poId} AND status IN ('draft', 'submitted', 'returned')`;
-    if (pending!.n > 0) throw conflict('PO_PENDING_RECEIPTS', '这张采购单还有未生效的收货单，请先处理');
-    await tx`UPDATE purchase_orders SET status = 'closed', closed_by = ${actor.id}, closed_at = now(), close_reason = ${reason}, updated_at = now() WHERE id = ${poId}`;
-    await logApproval(tx, 'purchase_order', poId, 'close', actor.id, reason, po.revision);
+    await closePoLocked(tx, po, reason, kind ?? null, actor);
   });
   return getPo(deps.sql, poId);
 }
@@ -1175,6 +1225,8 @@ const ListQuery = z.object({
 });
 
 export function registerPurchasingRoutes(app: FastifyInstance, deps: Deps) {
+  // 拒收后处理（8.2.32 R2）：要求补发 / 按实收关闭
+  registerPoRejectRoutes(app, deps);
   const { sql } = deps;
   const poId = (req: FastifyRequest) => parse(idParam, req.params).id;
 
