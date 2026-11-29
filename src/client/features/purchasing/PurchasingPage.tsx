@@ -30,6 +30,8 @@ const FILTERS: { value: string; label: string }[] = [
 
 export function PurchasingPage() {
   const can = useCan();
+  // 登记收货（8.2.32 R5）：能收货的人（库存经办）在行尾看得到入口
+  const canReceive = can('inventory.operate');
   const [params, setParams] = useSearchParams();
   const [q, setQ] = useState(params.get('q') ?? '');
   const status = params.get('status') ?? '';
@@ -148,12 +150,12 @@ export function PurchasingPage() {
         ) : (
           <ul className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
             {pos.data.map((p) => (
-              <li key={p.id} className="border-b border-line/70 last:border-0">
+              <li key={p.id} className="flex items-center border-b border-line/70 last:border-0" data-testid={`po-row-${p.id}`}>
                 <button
                   type="button"
                   onClick={() => update({ po: String(p.id) })}
                   className={cn(
-                    'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-2.5 text-left transition-colors hover:bg-pine-tint/50 lg:grid-cols-[170px_minmax(0,1fr)_120px_120px_96px_96px]',
+                    'grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-2.5 text-left transition-colors hover:bg-pine-tint/50 lg:grid-cols-[170px_minmax(0,1fr)_120px_120px_96px_96px]',
                     openId === p.id && 'bg-pine-tint',
                   )}
                 >
@@ -191,13 +193,26 @@ export function PurchasingPage() {
                   </span>
                   <span className="hidden text-right lg:block">
                     <Money cents={p.receivedCents} className="text-[14px] font-semibold text-pine" />
-                    <span className="block text-[12px] text-ink-3">已收货</span>
+                    {/* 8.2.32 R5：原来写「已收货」，看着像收完了；这一栏是已收货的金额 */}
+                    <span className="block text-[12px] text-ink-3">已收金额</span>
                   </span>
                   <span className="hidden lg:block">{(p.status === 'approved' || p.status === 'closed') && <ReceivingChip state={p.receiving} />}</span>
                   <span className="row-start-1 justify-self-end lg:row-auto">
                     <PoStatusChip status={p.status as PoStatus} />
                   </span>
                 </button>
+                {/* 登记收货（8.2.32 R5）：动作放在行尾、次要按钮；到货状态只看左边那一个 */}
+                <span className="w-24 shrink-0 pr-3 text-right">
+                  {canReceive && p.status === 'approved' && !p.backfill && p.receiving !== 'full' && (
+                    <Link
+                      to={`/inventory/new/receipt?po=${p.id}`}
+                      className="inline-flex h-8 items-center rounded-sm border border-line-strong bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-ink-3 hover:text-ink"
+                      data-testid={`po-row-receive-${p.id}`}
+                    >
+                      登记收货
+                    </Link>
+                  )}
+                </span>
               </li>
             ))}
           </ul>

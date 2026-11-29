@@ -344,4 +344,27 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
     await page.getByTestId('shop-custom-submit').click();
     await expect(page.getByTestId('shop-request-detail')).toContainText(`E2E 收纳筐 ${stamp}`, { timeout: 20_000 });
   });
+
+  test('R5 采购单列表：没有裸文案「已收货」，行尾是次要按钮「登记收货」', async ({ page }) => {
+    await login(page, 'linlan');
+    const c = await prepare(page);
+    const tag = String(Date.now()).slice(-7);
+    const m = await material(page, c, `E2E8232E${tag}`, `E2E 登记收货${tag}`, '个', '个', 1000, 0);
+    const po = (
+      await json<{ po: { id: number; docNo: string; status: string } }>(page, 'post', '/api/purchase-orders', {
+        clientKey: randomUUID(),
+        supplierId: c.supplierId,
+        orderDate: c.today,
+        lines: [{ materialId: m, purchaseQtyMilli: 2000, priceCents: 50 }],
+      })
+    ).po;
+    if ((await json<{ status: string }>(page, 'get', `/api/purchase-orders/${po.id}`)).status !== 'approved') await json(page, 'post', `/api/purchase-orders/${po.id}/approve`, {});
+    await page.goto(`/purchasing?q=${po.docNo}`);
+    const row = page.getByTestId(`po-row-${po.id}`);
+    await expect(row).toBeVisible();
+    await expect(page.getByText('已收货', { exact: true })).toHaveCount(0);
+    await expect(row.getByTestId(`po-row-receive-${po.id}`)).toHaveText('登记收货');
+    await row.getByTestId(`po-row-receive-${po.id}`).click();
+    await expect(page.getByText(`按采购单 ${po.docNo} 收货`)).toBeVisible();
+  });
 });
