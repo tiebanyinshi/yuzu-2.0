@@ -380,6 +380,24 @@ export const AREAS = [
     e2e: ['e2e/viewports.spec.ts', 'e2e/target-devices.spec.ts', 'e2e/ys-v8117.spec.ts', 'e2e/motion.spec.ts'],
   },
   {
+    // 店主 2026-11-29《WCP 端需求开发文档》RD-01–RD-06（docs/V8232_WCP.md）
+    name: 'WCP：冲正确认、分摊冻格、员工账号筛选、组织架构、打卡围栏、移动端排版',
+    paths: [
+      'src/client/features/govflow/HrPages.tsx',
+      'src/server/modules/govflow/hr.ts',
+      'src/client/features/oa/PunchPage.tsx',
+      'src/server/modules/oa/punches.ts',
+      'src/client/features/oa/OrgSection.tsx',
+      'src/server/modules/oa/org.ts',
+      'src/client/features/oa/WcpShell.tsx',
+      'src/client/features/oa/wcpNav.ts',
+      'src/client/features/oa/MePage.tsx',
+      'src/client/features/oa/MyScheduleCalendar.tsx',
+    ],
+    tests: ['tests/wcp-rd-*.test.ts', 'tests/govflow-p07.test.ts', 'tests/oa-punch*.test.ts', 'tests/oa-org*.test.ts'],
+    e2e: ['e2e/wcp-rd-*.spec.ts', 'e2e/oa-punch.spec.ts', 'e2e/oa-org.spec.ts', 'e2e/oa-mobile.spec.ts'],
+  },
+  {
     name: '文档与治理检查脚本',
     paths: ['scripts/check-*.mjs', 'scripts/governance-baseline.json', 'AGENTS.md', 'GEMINI.md'],
     tests: ['tests/check-*.test.ts', 'tests/version-source.test.ts', 'tests/line-scope.test.ts', 'tests/test-tiers.test.ts', 'tests/test-plan.test.ts'],

@@ -2,7 +2,7 @@
 //   /oa/gov?box=hr    HR 生成批次（凭证必备、异常批次关联原批次）；财务的分摊规则（版本）、执行与冲正
 // 事项详情里（HrBatchPanel）：批次要点、人员明细（最小权限）、出纳复核三项一致后付款。
 
-import { useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { GfDocDetail, GfMeta } from '@shared/govflow';
@@ -17,8 +17,8 @@ import {
   type HrBatchKind,
   type HrBatchView,
 } from '@shared/govflow-hr';
-import { api, errorMessage } from '../../lib/api';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { api, errorMessage, isRejected } from '../../lib/api';
+import { formatDate, formatDateTime, uuid } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
@@ -281,7 +281,34 @@ function AllocSection({ meta }: { meta: GfMeta }) {
       .map(([d, pct]) => ({ departmentId: Number(d), bp: Math.round(Number(pct) * 100) }));
   const addRule = useMutation({ mutationFn: () => api.post('/api/gf/alloc-rules', { name, splits: parsedSplits() }), onSuccess: refresh, onError });
   const doRun = useMutation({ mutationFn: () => api.post('/api/gf/alloc-runs', { clientKey: uuid(), ruleId: run.ruleId, amountCents: yuanToCents(run.amount) }), onSuccess: refresh, onError });
-  const reverse = useMutation({ mutationFn: (id: number) => api.post(`/api/gf/alloc-runs/${id}/reverse`, { clientKey: uuid(), reason: '财务冲正' }), onSuccess: refresh, onError });
+  // 冲正先弹二次确认（WCP RD-01）：点「冲正」只打开确认框，确认后才发请求；同一个确认框用同一个操作编号，
+  // 连点「确认冲正」或结果不确定后重点，服务端按编号认出是同一笔，不会冲两笔。
+  const [confirm, setConfirm] = useState<{ run: AllocRunView; clientKey: string } | null>(null);
+  const openedAt = useRef(0);
+  const reverse = useMutation({
+    mutationFn: (c: { run: AllocRunView; clientKey: string }) => api.post(`/api/gf/alloc-runs/${c.run.id}/reverse`, { clientKey: c.clientKey, reason: '财务冲正' }),
+    onSuccess: () => {
+      setConfirm(null);
+      void refresh();
+    },
+    onError: (e) => {
+      // 服务端明确拒绝（已冲正过、没有权限……）：关掉确认框；结果不确定（超时、断网、5xx）：留着确认框与原操作编号，可原样重提
+      if (isRejected(e)) setConfirm(null);
+      onError(e);
+    },
+  });
+  const openConfirm = (r: AllocRunView) => {
+    // 双击「冲正」：第一下打开确认框，第二下落在遮罩上——不能把刚打开的框又关掉，也不另开一个
+    if (confirm) return;
+    openedAt.current = Date.now();
+    setConfirm({ run: r, clientKey: uuid() });
+  };
+  // 点「取消」照办；遮罩、Esc、右上角关闭在刚打开的 0.5 秒内不算（双击的第二下）
+  const closeConfirm = (fromButton: boolean) => {
+    if (reverse.isPending || (!fromButton && Date.now() - openedAt.current < 500)) return;
+    setConfirm(null);
+  };
+  const ruleName = (id: number) => (rules.data ?? []).find((x) => x.id === id)?.name;
   return (
     <Card className="space-y-3 p-4" data-testid="gf-alloc">
       <h2 className="text-[15px] font-bold text-ink">费用分摊（规则有版本、结果只追加、冲正不删原分摊）</h2>
@@ -322,13 +349,77 @@ function AllocSection({ meta }: { meta: GfMeta }) {
             header: '',
             cell: (r) =>
               r.kind === 'run' && !(runs.data ?? []).some((x) => x.reversesRunId === r.id) ? (
-                <Button size="sm" variant="ghost" onClick={() => reverse.mutate(r.id)}>
+                <Button size="sm" variant="ghost" onClick={() => openConfirm(r)} data-testid={`gf-alloc-reverse-${r.id}`}>
                   冲正
                 </Button>
               ) : null,
           },
         ]}
       />
+      <ReverseConfirmDialog
+        run={confirm?.run ?? null}
+        ruleName={confirm ? ruleName(confirm.run.ruleId) : undefined}
+        pending={reverse.isPending}
+        onCancel={closeConfirm}
+        onConfirm={() => confirm && !reverse.isPending && reverse.mutate(confirm)}
+      />
     </Card>
+  );
+}
+
+/** 冲正的二次确认（WCP RD-01）：写清冲的是哪一笔；「取消」默认聚焦，「确认冲正」红色 */
+function ReverseConfirmDialog({
+  run,
+  ruleName,
+  pending,
+  onCancel,
+  onConfirm,
+}: {
+  run: AllocRunView | null;
+  ruleName: string | undefined;
+  pending: boolean;
+  onCancel: (fromButton: boolean) => void;
+  onConfirm: () => void;
+}) {
+  const rows: [string, string, ReactNode][] = run
+    ? [
+        ['no', '编号', `#${run.id}`],
+        ['date', '日期', formatDate(run.createdAt)],
+        ['amount', '金额', <Money key="m" cents={run.amountCents} size="key" />],
+        ['depts', '部门 / 项目', run.lines.map((l) => `${l.departmentName} ¥${(l.cents / 100).toFixed(2)}`).join('、')],
+        ['summary', '摘要', `${ruleName ?? `规则 ${run.ruleId}`} · 第 ${run.ruleVersion} 版${run.sourceDocId ? ` · 来源事项 #${run.sourceDocId}` : ''}`],
+      ]
+    : [];
+  return (
+    <Dialog
+      open={!!run}
+      onClose={() => onCancel(false)}
+      title="确认冲正这笔分摊？"
+      description="冲正后该笔分摊将被撤销并生成冲正记录，是否确认？"
+      footer={
+        <>
+          <Button data-autofocus onClick={() => onCancel(true)} disabled={pending} data-testid="gf-alloc-reverse-cancel">
+            取消
+          </Button>
+          <Button variant="danger" loading={pending} onClick={onConfirm} data-testid="gf-alloc-reverse-confirm">
+            确认冲正
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3" data-testid="gf-alloc-reverse-dialog">
+        <p className="rounded-md border border-clay/40 bg-clay-soft px-3 py-2 text-[13px] font-semibold text-clay">此操作影响付款与分摊数据，请仔细核对编号</p>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
+          {rows.map(([id, k, v]) => (
+            <div key={id} className="contents">
+              <dt className="text-ink-3">{k}</dt>
+              <dd className="min-w-0 break-words text-ink" data-testid={`gf-alloc-reverse-${id}`}>
+                {v}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </Dialog>
   );
 }
