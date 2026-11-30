@@ -249,10 +249,12 @@ export interface CanteenConfig {
   qrVerify?: { file: string; content: string } | null;
 }
 
-/** 员工端口：没设 CANTEEN_PORT 不开；端口不能与员工后台、小程序端口相同。柚子饭堂网页停用后只是提示页，不再要求配饭卡码密钥 */
+/** 员工端口：没设 CANTEEN_PORT 不开；端口不能与员工后台、小程序端口相同。柚子饭堂网页停用后只是提示页，开端口不再要求配饭卡码密钥（配了照旧要够长） */
 export function loadCanteenConfig(env: NodeJS.ProcessEnv, mainPort: number, mpPort: number | null): CanteenConfig {
   const host = env.CANTEEN_HOST?.trim() || env.HOST || '0.0.0.0';
   const codeSecret = env.CANTEEN_CODE_SECRET?.trim() || null;
+  // 饭卡码的签名都由它算出（员工小程序的饭卡码、门口终端核餐）：不配可以（员工小程序亮不出饭卡码），配了就要够长，短了猜得出、能伪造饭卡码（Codex 审查 #108）
+  if (codeSecret && codeSecret.length < 32) throw new Error('CANTEEN_CODE_SECRET 至少 32 个字符（可以用 openssl rand -hex 32 生成）；不用饭卡码就不配');
   const trustProxy = (env.CANTEEN_TRUST_PROXY ?? '')
     .split(',')
     .map((s) => s.trim())

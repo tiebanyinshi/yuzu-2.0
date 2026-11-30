@@ -80,8 +80,9 @@ export async function saveCanteenSettings(sql: Sql, raw: unknown, ctx: OpContext
     sql,
     'canteen',
     loadCanteenSettings,
-    async (_before, tx) => {
-      if (input.departmentId !== null) {
+    async (before, tx) => {
+      // 食堂部门的选择 8.2.47 从页面上去掉了：页面照原样传回原来的值，没改的不再核对（原来那个部门后来停用了也照样能保存开饭时间，Codex 审查 #108）
+      if (input.departmentId !== null && input.departmentId !== before.departmentId) {
         const [d] = await tx<{ active: boolean }[]>`SELECT active FROM departments WHERE id = ${input.departmentId}`;
         if (!d) throw badRequest('没有这个部门');
         if (!d.active) throw unprocessable('DEPARTMENT_INACTIVE', '这个部门已停用，请先在库存「部门」里启用，或选别的部门');

@@ -96,6 +96,21 @@ describe('设置与名单', () => {
     expect([ok.status, ok.body.portalUrl]).toEqual([200, 'https://staff.example.com']);
   });
 
+  it('原来选的食堂部门后来停用了：页面照原样传回，开饭时间照样能保存；换成别的停用部门才拒绝（Codex 审查 #108）', async () => {
+    const [d] = await ctx.sql<{ id: number }[]>`INSERT INTO departments (name, sort_order) VALUES ('旧食堂部门', 98) RETURNING id`;
+    const [off] = await ctx.sql<{ id: number }[]>`INSERT INTO departments (name, sort_order, active) VALUES ('另一个停用的', 99, false) RETURNING id`;
+    const s = (await admin('GET', '/api/erp/canteen/settings')).body;
+    expect((await admin('PUT', '/api/erp/canteen/settings', { ...s, departmentId: d!.id })).status).toBe(200);
+    await ctx.sql`UPDATE departments SET active = false WHERE id = ${d!.id}`;
+    const now = (await admin('GET', '/api/erp/canteen/settings')).body;
+    const lunch = { ...now, meals: now.meals.map((m: any) => (m.meal === 'lunch' ? { ...m, end: '13:30' } : m)) };
+    expect((await admin('PUT', '/api/erp/canteen/settings', lunch)).status).toBe(200);
+    const other = await admin('PUT', '/api/erp/canteen/settings', { ...now, departmentId: off!.id });
+    expect([other.status, other.body.error?.code]).toEqual([422, 'DEPARTMENT_INACTIVE']);
+    await ctx.sql`UPDATE departments SET active = true WHERE id = ${d!.id}`;
+    expect((await admin('PUT', '/api/erp/canteen/settings', s)).status).toBe(200);
+  });
+
   it('加一张饭卡：工号转大写；同一工号原样重提不重复；不发开通码；不传角色就是普通员工', async () => {
     const body = { empNo: 'e001', name: '小林', departmentId: deptId };
     const first = await admin('POST', '/api/erp/canteen/employees', body);

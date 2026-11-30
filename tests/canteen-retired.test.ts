@@ -56,6 +56,9 @@ describe('staff 域名只留提示页（8.2.47）', () => {
   it('不要饭卡码密钥也能开员工端口；端口号的核对照旧', () => {
     expect(loadCanteenConfig({ CANTEEN_PORT: '8090' }, 8080, null)).toMatchObject({ port: 8090, codeSecret: null });
     expect(loadCanteenConfig({ CANTEEN_PORT: '8090', CANTEEN_CODE_SECRET: 'x'.repeat(40) }, 8080, null).codeSecret).toBe('x'.repeat(40));
+    // 配了饭卡码密钥就要够长：短了猜得出、能伪造饭卡码（Codex 审查 #108）；开不开端口都一样
+    expect(() => loadCanteenConfig({ CANTEEN_PORT: '8090', CANTEEN_CODE_SECRET: 'short' }, 8080, null)).toThrow(/至少 32/);
+    expect(() => loadCanteenConfig({ CANTEEN_CODE_SECRET: 'x'.repeat(31) }, 8080, null)).toThrow(/至少 32/);
     expect(() => loadCanteenConfig({ CANTEEN_PORT: '8080' }, 8080, null)).toThrow(/不能与 PORT/);
     expect(() => loadCanteenConfig({ CANTEEN_PORT: 'abc' }, 8080, null)).toThrow(/端口号/);
   });
