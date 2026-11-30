@@ -297,4 +297,34 @@ describe('对上以后：菜单、负责人扫码、巡场', () => {
     const no = await s('POST', '/api/staffmp/canteen/patrol/checkins', eater.token, { clientKey: randomUUID(), code: point.token, employeeId: eater.empId });
     expect(no.status).toBeGreaterThanOrEqual(400);
   });
+
+  it('8.3.3 主线（店主 2026-12-01「超级管理员应该是没有受限制权限的」）：有 patrol.manage 的能扫码、有 patrol.read 的能看任何一天；普通员工照旧锁着', async () => {
+    const point = (await admin('POST', '/api/erp/patrol/points', { clientKey: randomUUID(), name: '南门花园', area: '' })).body.point;
+    const yesterday = new Date(Date.parse(`${today}T12:00:00+08:00`) - 86_400_000).toISOString().slice(0, 10);
+    // 技术支持部（全部权限）：饭卡对上了、不在保安部
+    const techEmp = await canteenEmployee('A601', '技术小林', { password: 'Fan-tang-2026' });
+    const tech = await staffLogin('tech6', '技术小林');
+    await ctx.sql`UPDATE staff SET position = 'tech.staff' WHERE id = ${tech.id}`;
+    await adminLink(tech.id, techEmp);
+    expect((await s('GET', '/api/staffmp/me', tech.token)).body.entries).toEqual(expect.arrayContaining(['patrol', 'patrolLog']));
+    const old = await s('GET', `/api/staffmp/canteen/patrol/day?date=${yesterday}`, tech.token);
+    expect(old.status, JSON.stringify(old.body)).toBe(200);
+    expect(old.body.canViewHistory).toBe(true);
+    const scanned = await s('POST', '/api/staffmp/canteen/patrol/checkins', tech.token, { clientKey: randomUUID(), code: point.token, employeeId: techEmp, scannedAt: new Date(lunch).toISOString() });
+    expect(scanned.status, JSON.stringify(scanned.body)).toBe(200);
+    // 人力行政部负责人：默认有 patrol.read、没有 patrol.manage —— 能看任何一天，不能扫
+    const hrEmp = await canteenEmployee('A602', '人事老陈', { password: 'Fan-tang-2026' });
+    const hr = await staffLogin('hr6', '人事老陈');
+    await ctx.sql`UPDATE staff SET position = 'hr.lead' WHERE id = ${hr.id}`;
+    await adminLink(hr.id, hrEmp);
+    const hrEntries = (await s('GET', '/api/staffmp/me', hr.token)).body.entries;
+    expect(hrEntries).toContain('patrolLog');
+    expect(hrEntries).not.toContain('patrol');
+    expect((await s('GET', `/api/staffmp/canteen/patrol/day?date=${yesterday}`, hr.token)).status).toBe(200);
+    const hrScan = await s('POST', '/api/staffmp/canteen/patrol/checkins', hr.token, { clientKey: randomUUID(), code: point.token, employeeId: hrEmp });
+    expect(hrScan.status).toBe(403);
+    // 普通员工：入口锁着，看、扫都不行
+    expect((await s('GET', '/api/staffmp/me', eater.token)).body.entries).toContain('patrolLocked');
+    expect((await s('GET', '/api/staffmp/canteen/patrol/day', eater.token)).status).toBe(403);
+  });
 });

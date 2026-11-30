@@ -44,7 +44,7 @@ import {
   voidCheckin,
 } from '../canteen';
 import { enabledErpModules } from '../erp';
-import { patrolAccess, patrolDayPortal, recordPatrolCheckin } from '../patrol';
+import { patrolAccess, patrolDayPortal, patrolPermsOf, recordPatrolCheckin } from '../patrol';
 
 /** 员工食堂开着、门店系统配了饭卡码的密钥（没配就生成不了码钥匙） */
 export async function canteenReady(db: Db, config: Deps['config']): Promise<boolean> {
@@ -104,7 +104,7 @@ export async function canteenEntriesFor(db: Db, config: Deps['config'], e: Cante
   if (duties.menu) out.push('canteenMenuEdit');
   if (duties.checkin) out.push('canteenScan');
   if ((await enabledErpModules(db)).has('patrol')) {
-    const a = await patrolAccess(db, e.id);
+    const a = await patrolAccess(db, e.id, patrolPermsOf(actor));
     if (a.scan) out.push('patrol');
     if (a.view) out.push('patrolLog');
     // 店主 2026-11-30：巡场的应用除了保安部，别的部门点开提示看不了——入口照样显示，点开写「巡场只有保安部能用」
@@ -259,7 +259,7 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
     const at = new Date(now());
     const today = businessDateOf(at, config.timezone, 0);
     const [d] = await sql<{ department: string }[]>`SELECT coalesce(name, '') AS department FROM departments WHERE id = ${e.departmentId ?? 0}`;
-    const apps = (await enabledErpModules(sql)).has('patrol') ? await patrolAccess(sql, e.id) : { scan: false, view: false };
+    const apps = (await enabledErpModules(sql)).has('patrol') ? await patrolAccess(sql, e.id, patrolPermsOf(signedIn(req))) : { scan: false, view: false };
     return {
       employee: { id: e.id, empNo: e.empNo, name: e.name, department: d?.department ?? '', role: e.role, avatar: e.avatar, username: null, source: 'admin' },
       codeKey: employeeCodeKey(config.canteen.codeSecret!, e.id, e.codeEpoch).toString('base64url'),
@@ -329,12 +329,12 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
   app.get('/api/staffmp/canteen/patrol/day', ready, async (req) => {
     const e = await mine(req);
     await patrolOpen();
-    return patrolDayPortal(sql, config, e, parse(PatrolDayQuery, req.query ?? {}), now());
+    return patrolDayPortal(sql, config, e, patrolPermsOf(signedIn(req)), parse(PatrolDayQuery, req.query ?? {}), now());
   });
   app.post('/api/staffmp/canteen/patrol/checkins', ready, async (req) => {
     const e = await mine(req);
     await patrolOpen();
-    return recordPatrolCheckin({ sql, config }, e, req.body, now());
+    return recordPatrolCheckin({ sql, config }, e, patrolPermsOf(signedIn(req)), req.body, now());
   });
 }
 
