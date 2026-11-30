@@ -352,7 +352,7 @@ test.describe('RD-06 手机排版（375 宽）', () => {
     const noHScroll = () => m.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth && document.body.scrollWidth <= window.innerWidth);
 
     // 工作台：顶部只有标题栏，搜索是图标，点开才出框、能用
-    await m.goto('/oa');
+    await m.goto('/oa/home');
     await expect(m.getByTestId('wcp-mobile-title')).toHaveText('工作台');
     await expect(m.getByTestId('wcp-mobile-instance')).toContainText('v');
     await expect(m.getByTestId('wcp-mobile-search')).toHaveCount(0);

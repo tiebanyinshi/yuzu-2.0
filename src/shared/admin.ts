@@ -97,7 +97,10 @@ export const ADMIN_SECTIONS = {
   staffmp: { path: '/admin/staffmp', label: '员工小程序', perms: ['staff.manage', 'hr.org'] },
   // 8.0.18（IA1，店主 2026-11-13）：员工食堂、安保巡场从 ERP 挪到后台「人员与行政」。页面、权限、接口都没变；
   // 开没开仍然按 ERP 的模块开关（ADMIN_SECTION_MODULES），员工手机端的入口不变
-  canteen: { path: '/admin/canteen', label: '员工食堂', perms: ['canteen.manage'] },
+  // 应用工作台（8.2.42，店主 2026-11-30，docs/V8242_APP_WORKBENCH.md）：像钉钉、飞书的应用工作台，WCP 后台里专门放柚子饭堂、安保巡场这类应用与它们的设置；
+  // 有其中任一应用权限的看得到（各应用自己的权限照旧）
+  apps: { path: '/admin/apps', label: '应用工作台', perms: ['canteen.manage', 'patrol.read', 'patrol.manage'] },
+  canteen: { path: '/admin/canteen', label: '柚子饭堂', perms: ['canteen.manage'] },
   patrol: { path: '/admin/patrol', label: '安保巡场', perms: ['patrol.read', 'patrol.manage'] },
   opening: { path: '/admin/opening', label: '期初与旧账', perms: ['wallet.opening'] },
   audit: { path: '/admin/audit', label: '操作审计', perms: ['audit.read'] },
@@ -115,7 +118,8 @@ export type AdminBoard = 'crm' | 'erp' | 'wcp' | 'design';
 export const ADMIN_BOARDS: Record<AdminBoard, { name: string; title: string; back: { to: string; label: string } | null }> = {
   crm: { name: 'CRM', title: 'CRM 设置', back: { to: '/crm', label: '返回 CRM' } },
   erp: { name: 'ERP', title: 'ERP 设置', back: { to: '/erp', label: '返回 ERP' } },
-  wcp: { name: 'WCP', title: 'WCP 设置', back: { to: '/oa', label: '返回 WCP' } },
+  // 8.2.42（店主 2026-11-30）：网页 WCP 打开就是后台（员工个人的 WCP 在员工小程序里），没有「返回 WCP」，只回门户
+  wcp: { name: 'WCP', title: 'WCP 设置', back: null },
   design: { name: 'Design', title: 'Design', back: null },
 };
 
@@ -136,8 +140,10 @@ export const ADMIN_GROUPS: readonly { key: string; title: string; board: AdminBo
     key: 'staff',
     title: '人员与行政',
     board: 'wcp',
-    items: ['staff', 'org', 'attendance', 'oaApprovals', 'payroll', 'training', 'academy', 'announcements', 'staffmp', 'permissions', 'canteen', 'patrol'],
+    items: ['staff', 'org', 'attendance', 'oaApprovals', 'payroll', 'training', 'academy', 'announcements', 'staffmp', 'permissions'],
   },
+  // 8.2.42（店主 2026-11-30）：柚子饭堂、安保巡场从「人员与行政」移进「应用工作台」
+  { key: 'apps', title: '应用工作台', board: 'wcp', items: ['apps', 'canteen', 'patrol'] },
   { key: 'design', title: '品牌与设计', board: 'design', items: ['design', 'library', 'studio', 'guide'] },
 ];
 
@@ -167,6 +173,7 @@ export const ADMIN_PERMISSIONS: readonly Permission[] = ADMIN_SECTIONS.home.perm
  */
 export const ADMIN_STANDALONE_SECTIONS: readonly AdminSection[] = [
   'dashboard',
+  'apps',
   'canteen',
   'patrol',
   'design',

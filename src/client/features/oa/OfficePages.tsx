@@ -41,6 +41,9 @@ import { GovFlowPages } from '../govflow/GovFlowPages';
 // 汤崎学堂（docs/ACADEMY.md）：页面多，单独按需加载，不撑大 WCP 这一包
 const AcademyPages = lazyPage(() => import('../academy/AcademyPages').then((m) => m.AcademyPages));
 
+// 网页 /oa 的入口（8.2.42）与个人页面同一个按需加载的文件（单开一个会改变首屏主包的拆分，超过体积上限）
+export { WcpEntry } from './WcpEntry';
+
 /** /oa 下面的几页放在一个按需加载的文件里（首屏主包有体积上限，路由表里只占一行） */
 export function OfficePage() {
   const { pathname } = useLocation();
@@ -80,6 +83,7 @@ export function OfficePage() {
   ) : path.startsWith('/oa/gov') ? (
     <GovFlowPages />
   ) : (
+    // 8.2.42：个人首页在 /oa/home（/oa 本身是 WcpEntry，进后台）；认不出的地址也落到这里
     <OfficeHomePage />
   );
 }

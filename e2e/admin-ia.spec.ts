@@ -59,12 +59,19 @@ test.describe('8.0.17 后台的信息架构', () => {
     // WCP：人员与行政
     await page.goto('/admin/staff');
     await expect(page.getByTestId('admin-board')).toHaveText('WCP 设置');
-    await expect(nav.locator('p')).toHaveText(['人员与行政']);
-    await expect(page.getByTestId('admin-exit')).toHaveText('返回 WCP');
-    await page.getByTestId('admin-exit').click();
-    await expect(page).toHaveURL(/\/oa$/);
-    await page.getByTestId('oa-tile-settings').click();
+    await expect(nav.locator('p')).toHaveText(['人员与行政', '应用工作台']);
+    // 8.2.42（店主 2026-11-30）：网页 WCP 打开就是后台，没有「返回 WCP」；/oa 直接进第一个能进的分区
+    await expect(page.getByTestId('admin-exit')).toHaveCount(0);
+    await page.goto('/oa');
     await expect(page).toHaveURL(/\/admin\/staff$/);
+    // 应用工作台：柚子饭堂、安保巡场两个应用，「设置」直接到设置页签
+    await page.goto('/admin/apps');
+    await expect(page.getByTestId('admin-board')).toHaveText('WCP 设置');
+    await expect(nav.locator('p')).toHaveText(['人员与行政', '应用工作台']);
+    await expect(page.getByTestId('apps-card-canteen')).toContainText('柚子饭堂');
+    await expect(page.getByTestId('apps-card-patrol')).toContainText('安保巡场');
+    await page.getByTestId('apps-settings-patrol').click();
+    await expect(page).toHaveURL(/\/admin\/patrol\?tab=settings$/);
     // Design：对客导览在这里；没有「返回」，只回门户
     await page.goto('/admin/guide');
     await expect(page.getByTestId('admin-board')).toHaveText('Design');

@@ -5,6 +5,7 @@
 //   · 设置：巡场部门、巡场间隔、手机上能看巡场记录的人。
 
 import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, RefreshCw } from 'lucide-react';
 import {
@@ -48,7 +49,12 @@ const KEY = ['patrol'] as const;
 export function PatrolPage() {
   const can = useCan();
   const manage = can('patrol.manage');
-  const [tab, setTab] = useState<Tab>('day');
+  // 应用工作台（8.2.42）的「设置」直接打开设置页签：?tab=settings
+  const [search] = useSearchParams();
+  const asked = search.get('tab');
+  // 只能看的（patrol.read）没有「场所与二维码」「设置」页签：要这两个的落回「今天」（Codex 审查 #89）
+  const allowed: readonly Tab[] = manage ? ['day', 'records', 'points', 'settings'] : ['day', 'records'];
+  const [tab, setTab] = useState<Tab>(allowed.includes(asked as Tab) ? (asked as Tab) : 'day');
   return (
     <AdminPage
       section="patrol"
