@@ -1,5 +1,5 @@
 // 汤崎学堂（店主 2026-11-27，docs/ACADEMY.md）的浏览器验收：
-//   ① 「WCP 设置 → 学堂 → 内置课程包」：勾「直接上架」导入，25 门课都在库里；
+//   ① 「WCP 设置 → 学堂 → 内置课程包」：勾「直接上架」导入，35 门课都在库里；
 //   ② 员工 xiaozhou（周小舟）进「WCP → 学堂」：我的必修里有「新员工入职地图」，点进去是一站一站的地图；
 //      第 1 站第 1 节图文课件点「学完了」记上，课程进度不再是 0；课后测验抽 5 题，全选 A 交卷出成绩；
 //   ③ 每日一练答一题，今天做了的数加 1；「证书与成长」里学分不是 0；榜单（本月学分）里有周小舟。
@@ -33,7 +33,7 @@ test.describe('汤崎学堂', () => {
     await page.getByTestId('academy-pack-publish').check();
     await page.getByTestId('academy-pack-import').click();
     await expect(page.getByTestId('academy-pack-result')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText('课程（25 门）')).toBeVisible();
+    await expect(page.getByText('课程（35 门）')).toBeVisible();
 
     // ② 员工端：学一节、考一次
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
