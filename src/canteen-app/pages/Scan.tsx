@@ -1,6 +1,7 @@
 // 扫码打卡（食堂负责人）：相机对准员工的饭卡码，叮咚一声就记下；没带手机的同事手动登记；登记错了当天可以撤销。
 // 每一笔先存在这台手机上再交给门店系统，没网时显示「已记下」，联网后自动按原编号补交（queue.ts）。
 // 店里局域网用 http 打开时，浏览器不让网页开相机取景（K18）：改成「拍一张扫码」，用手机自带的相机拍员工的码再识别。
+// 终端机自带的扫码窗口（扫码头，商米之类的安卓终端，店主 2026-11-30）：不用开相机，员工把饭卡码对着扫码窗口就登记（scanner-head.ts）。
 // 扫完一笔柚子把结果念出来（店主 2026-11-10，K21，scan-voice.ts）：「扫码成功，可以开饭！」「未识别到汤崎身份，不可开饭！」……
 // 右上角的小喇叭能关（这台手机记住）；浏览器要先点过屏幕才肯出声，点「开始扫码」「拍一张扫码」等按钮时顺便让它允许出声。
 
@@ -12,6 +13,7 @@ import { ApiError, beep, call, messageOf, timeText, unlockAudio, uuid } from '..
 import { enqueue, flush, loadQueue, submit, type Outcome, type QueuedScan, type ScanBody } from '../queue';
 import { SCAN_VOICE, SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../scan-voice';
 import { CameraError, decodeImageFile, preloadDecoder, startScanner } from '../scanner';
+import { useScannerHead } from '../scanner-head';
 import { Button, Card, cn, inputClass, Pill, Sheet, toast } from '../ui';
 import { useYuzuVoice } from '../voice';
 
@@ -128,6 +130,21 @@ export function ScanPage({ me, offsetMs, online }: { me: CanteenMe; offsetMs: nu
 
   const onText = useCallback((text: string) => void record({ code: text }, '扫码', true), [record]);
 
+  // 终端机的扫码窗口：同一个码 3 秒内只认一次（扫码头连着扫时会重复报）；扫到别的码在这里就报，不交给门店系统
+  const lastHead = useRef({ code: '', at: 0 });
+  const head = useScannerHead(
+    (code) => {
+      const at = Date.now();
+      if (code === lastHead.current.code && at - lastHead.current.at < 3000) return;
+      lastHead.current = { code, at };
+      void record({ code }, '扫码窗口');
+    },
+    () => {
+      beep('error');
+      show({ status: 'error', code: 'CODE_INVALID', message: '扫到的不是柚子饭堂的饭卡码：请员工打开柚子饭堂的「饭卡码」再扫' });
+    },
+  );
+
   const start = async () => {
     allowSound();
     setCameraError('');
@@ -166,6 +183,7 @@ export function ScanPage({ me, offsetMs, online }: { me: CanteenMe; offsetMs: nu
   const current = today?.current;
   return (
     <div className="space-y-4">
+      {head.inputProps && <input {...head.inputProps} />}
       <div className="flex items-end justify-between gap-2">
         <h1 className="text-[24px] font-black tracking-tight">扫码打卡 📷</h1>
         <div className="flex items-center gap-2">
@@ -272,6 +290,22 @@ export function ScanPage({ me, offsetMs, online }: { me: CanteenMe; offsetMs: nu
         )}
         {shown && <ResultCard shown={shown} speaking={voice.on && voice.speaking} onClose={() => setShown(null)} />}
       </div>
+
+      {head.seen && (
+        <button
+          type="button"
+          onClick={head.grab}
+          data-testid="scan-head-status"
+          data-ready={head.ready || !head.inputProps}
+          className={cn(
+            'flex w-full items-center gap-2 rounded-2xl px-4 py-2.5 text-left text-[14px] font-bold ring-1',
+            head.ready || !head.inputProps ? 'bg-leaf-soft text-leaf-deep ring-leaf/30' : 'bg-cream-2 text-ink-2 ring-line',
+          )}
+        >
+          <span aria-hidden>{head.ready || !head.inputProps ? '🟢' : '⚪'}</span>
+          {head.ready || !head.inputProps ? '扫码窗口可以用：员工把饭卡码对着终端的扫码窗口就行' : '点一下这里，扫码窗口才收得到'}
+        </button>
+      )}
 
       <div className="grid grid-cols-2 gap-3">
         <label
