@@ -18,13 +18,15 @@ export const STAFFMP_PASSTHROUGH = [
   { outside: 'training', inside: 'training' },
   { outside: 'academy', inside: 'academy' },
   { outside: 'account', inside: 'auth' },
+  // 业财法审批（员工小程序 1.5.0）
+  { outside: 'gf', inside: 'gf' },
 ] as const;
 
 /**
- * 员工小程序上能「确认作废」的操作（/api/staffmp/ops/:key/abandon，第 2.8 节）：打卡、发起申请、处理审批；1.4.0 起加保存排班、发布排班、排班授权。
+ * 员工小程序上能「确认作废」的操作（/api/staffmp/ops/:key/abandon，第 2.8 节）：打卡、发起申请、处理审批；1.4.0 起加保存排班、发布排班、排班授权，1.6.0 起加人脸录入。
  * 原样重提被门店明确拒绝时，小程序先作废原编号再下结论（AGENTS.md「结果待确认」）
  */
-export const STAFFMP_FENCE_TYPES = ['oa_punch', 'oa_approval_submit', 'oa_approval_act', 'oa_schedule_save', 'oa_schedule_publish', 'oa_schedule_grant'] as const;
+export const STAFFMP_FENCE_TYPES = ['oa_punch', 'oa_approval_submit', 'oa_approval_act', 'oa_schedule_save', 'oa_schedule_publish', 'oa_schedule_grant', 'oa_face_enroll'] as const;
 
 /** 小程序把接口回来的地址（例如附件的 /api/oa/attachments/12）换成员工小程序端口上的地址 */
 export function staffMpPath(path: string): string {
@@ -58,6 +60,10 @@ export type StaffMpEntryKey =
   | 'scheduleManage'
   /** 排班授权（员工小程序 1.4.0）：人事、部门经理（被授权的人不能转授） */
   | 'scheduleGrants'
+  /** 业财法审批（员工小程序 1.5.0）：发起一般事项、报销、出差、商务招待，待我审批、我发起的、知会我的 */
+  | 'gov'
+  /** 人脸录入（员工小程序 1.6.0）：交 3 张照片等人事审核；要人脸的考勤组打卡要先通过 */
+  | 'face'
   | 'canteen'
   | 'canteenScan'
   | 'patrol'

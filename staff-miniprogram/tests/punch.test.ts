@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { NextPunchHint, PunchToday } from '../../src/shared/oa';
-import { clockOfEpochMinute, HINT_STALE, hintExpiresAt, punchResultText, punchView } from '../src/utils/punch';
+import { clockOfEpochMinute, faceBlocked, HINT_STALE, hintExpiresAt, punchResultText, punchView } from '../src/utils/punch';
 
 const DAY = 20784 * 1440; // 2026-11-27 的 0 点（1970 起第几分钟）
 const at = (h: number, m = 0) => DAY + h * 60 + m;
@@ -65,10 +65,21 @@ describe('打卡页的按钮', () => {
     }
   });
 
-  it('没进考勤组、要刷脸的考勤组：不给按钮，写清楚找谁或去网页', () => {
+  it('没进考勤组：不给按钮，写清楚找谁', () => {
     expect(punchView(today(at(9), hint({ action: 'no_group' }), null)).blocked).toContain('考勤组');
-    const face = punchView(today(at(9), hint({}), { faceRequired: true }));
-    expect(face).toMatchObject({ primary: null, blocked: '这个考勤组要刷脸，请在 WCP 网页上打卡' });
+  });
+
+  it('要刷脸的考勤组（1.6.0）：人脸录入没通过的不给按钮、给「去人脸录入」；通过了的照常给按钮，要先自拍', () => {
+    for (const face of ['none', 'pending', 'rejected'] as const) {
+      const v = punchView({ ...today(at(9), hint({}), { faceRequired: true }), face });
+      expect(v, face).toMatchObject({ primary: null, faceEntry: true, needFace: false, blocked: faceBlocked(face) });
+    }
+    expect(faceBlocked('pending')).toContain('等人事审核');
+    expect(faceBlocked('rejected')).toContain('被退回');
+    const ok = punchView({ ...today(at(9), hint({}), { faceRequired: true }), face: 'approved' });
+    expect(ok).toMatchObject({ primary: 'in', blocked: '', needFace: true, faceEntry: false });
+    // 不要人脸的考勤组照旧
+    expect(punchView(today(at(9), hint({}))).needFace).toBe(false);
   });
 
   it('页面开着跨过了「下一张卡」的时间段：旧按钮不给、写正在重新取（Codex 对 02d8a3d 的 P2）', () => {

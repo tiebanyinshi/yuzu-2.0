@@ -1,0 +1,44 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="人脸录入" />
+  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
+  <view wx:else class="gutter">
+    <view class="t-body muted intro">考勤组要人脸的，人脸录入通过人事审核以后才能打卡。</view>
+
+    <view class="card card-pad status-card">
+      <view class="status-row">
+        <view class="t-body">现在</view>
+        <view class="status {{summary.status}}">{{summary.statusText}}</view>
+      </view>
+      <view wx:if="{{summary.note}}" class="t-body note">{{summary.note}}</view>
+    </view>
+
+    <view wx:if="{{pending}}" class="notice warn section">
+      <view>{{pending}}</view>
+      <view class="pending-actions">
+        <button class="btn secondary" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onResend">再提交一次（不会重复）</button>
+      </view>
+    </view>
+
+    <view wx:if="{{!summary.canSubmit}}" class="notice info section">已经交了一份，等人事审核完再交新的。</view>
+    <block wx:elif="{{!pending}}">
+      <view class="consent section" bindtap="onConsent" aria-role="checkbox" aria-checked="{{consent}}">
+        <view class="check {{consent ? 'on' : ''}}">{{consent ? '✓' : ''}}</view>
+        <view class="t-body consent-text">{{consentText}}</view>
+      </view>
+
+      <view class="t-body section">{{summary.intro}}</view>
+      <view class="shots">
+        <view wx:for="{{shots}}" wx:key="label" class="shot {{consent ? '' : 'off'}}" hover-class="pressed" hover-stay-time="120" data-index="{{index}}" bindtap="onShot" aria-role="button" aria-label="拍{{item.label}}">
+          <image wx:if="{{item.path}}" class="shot-img" src="{{item.path}}" mode="aspectFill" />
+          <view wx:else class="shot-empty">拍</view>
+          <view class="shot-label">{{item.label}}{{item.path ? ' · 重拍' : ''}}</view>
+        </view>
+      </view>
+
+      <view wx:if="{{progress}}" class="t-caption progress">{{progress}}</view>
+      <view wx:if="{{actionError}}" class="notice error section">{{actionError}}</view>
+      <button class="btn primary block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !ready || !consent}}" bindtap="onSubmit">{{busy ? '正在提交…' : '提交审核'}}</button>
+    </block>
+    <view wx:if="{{actionError && (pending || !summary.canSubmit)}}" class="notice error section">{{actionError}}</view>
+  </view>
+</view>
