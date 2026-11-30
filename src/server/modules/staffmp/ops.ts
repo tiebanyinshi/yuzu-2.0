@@ -20,7 +20,7 @@ import { parse } from '../../lib/validate';
 import { lookupErpOp } from '../erp-ops';
 
 const KeyParam = z.object({ key: z.uuid('操作编号格式不正确') });
-const AbandonInput = z.object({ type: z.enum(STAFFMP_FENCE_TYPES, '员工小程序上只能作废打卡、发起申请、处理审批与排班的操作') });
+const AbandonInput = z.object({ type: z.enum(STAFFMP_FENCE_TYPES, '员工小程序上只能作废打卡、发起申请、处理审批、排班与人脸录入的操作') });
 
 export function registerStaffMpOpsRoutes(app: FastifyInstance, { sql }: Deps) {
   app.post('/api/staffmp/ops/:key/abandon', { preHandler: guard() }, async (req): Promise<ErpOpLookup> => {

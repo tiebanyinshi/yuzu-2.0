@@ -19,6 +19,10 @@
 - [`CONVENTIONS.md`](CONVENTIONS.md)：开发约定（专题）
 - [`TESTING.md`](TESTING.md)：测试与 CI（飞书需求 RQ-008，v0.7.18 定稿；2026-11-20 改成按改动与风险挑选，见第 6 节）
 - [`ROADMAP.md`](ROADMAP.md)：柚子 yuzu 推进路线（ROADMAP）
+- [`ROADMAP.md`](ROADMAP.md)：柚子 yuzu 推进路线（ROADMAP）
+- [`ROADMAP.md`](ROADMAP.md)：柚子 yuzu 推进路线（ROADMAP）
+- [`PENDING_DECISIONS.md`](PENDING_DECISIONS.md)：待确认经营事项
+- [`PENDING_DECISIONS.md`](PENDING_DECISIONS.md)：待确认经营事项
 - [`PENDING_DECISIONS.md`](PENDING_DECISIONS.md)：待确认经营事项
 - [`GOVERNANCE.md`](GOVERNANCE.md)：工程治理 · 让 AI 能长期开发 yuzu（三期）
 - [`DEVICES.md`](DEVICES.md)：目标设备（店主 2026-11-18）
@@ -152,6 +156,9 @@
 - [`V8238_MALL_REORDER.md`](V8238_MALL_REORDER.md)：8.2.38 采购商城：按原单再提、终止的不能再提
 - [`V8241_ACCOUNTS.md`](V8241_ACCOUNTS.md)：8.2.41 账号与组织：账号就是手机号、新建部门自带岗位、保安部与技术支持部、停用旧账号
 - [`V8242_APP_WORKBENCH.md`](V8242_APP_WORKBENCH.md)：8.2.42 起 · WCP 应用工作台：柚子饭堂、安保巡场并进 WCP，网页 WCP 只留后台
+- [`V8242_APP_WORKBENCH.md`](V8242_APP_WORKBENCH.md)：8.2.42 起 · WCP 应用工作台：柚子饭堂、安保巡场并进 WCP，网页 WCP 只留后台
+- [`V8242_APP_WORKBENCH.md`](V8242_APP_WORKBENCH.md)：8.2.42 起 · WCP 应用工作台：柚子饭堂、安保巡场并进 WCP，网页 WCP 只留后台
+- [`V8243_CANTEEN_TERMINAL.md`](V8243_CANTEEN_TERMINAL.md)：8.2.43 饭堂门口终端（店主 2026-11-30）
 - [`V8244_WCP_APP_PERMS.md`](V8244_WCP_APP_PERMS.md)：8.2.44 柚子饭堂、巡场的职责改按 WCP 岗位（店主 2026-11-30）
 - [`WAREHOUSES.md`](WAREHOUSES.md)：两级库存：总仓 + 部门小仓（v0.7.11，RQ-002 第一步）
 - [`WEBSITE.md`](WEBSITE.md)：柚子官网（店主 2026-11-24）

@@ -18,8 +18,9 @@ import { RecordsTab } from './RecordsTab';
 import { RemindersTab } from './RemindersTab';
 import { RosterTab } from './RosterTab';
 import { SettingsTab } from './SettingsTab';
+import { TerminalsTab } from './TerminalsTab';
 
-type Tab = 'today' | 'roster' | 'menus' | 'records' | 'mailbox' | 'reminders' | 'settings';
+type Tab = 'today' | 'roster' | 'menus' | 'records' | 'mailbox' | 'reminders' | 'terminals' | 'settings';
 
 export const useOverview = () => useQuery({ queryKey: ['canteen', 'overview'], queryFn: () => api.get<CanteenOverview>('/api/erp/canteen/overview'), refetchInterval: 60_000 });
 
@@ -45,10 +46,10 @@ function CanteenBody() {
 }
 
 function CanteenTabs() {
-  // 应用工作台（8.2.42）的「设置」直接打开设置页签：?tab=settings
+  // 应用工作台（8.2.42）的「设置」直接打开设置页签：?tab=settings；也认 ?tab=terminals 等别的页签
   const [search] = useSearchParams();
   const asked = search.get('tab');
-  const [tab, setTab] = useState<Tab>((['today', 'roster', 'menus', 'records', 'mailbox', 'reminders', 'settings'] as const).includes(asked as Tab) ? (asked as Tab) : 'today');
+  const [tab, setTab] = useState<Tab>((['today', 'roster', 'menus', 'records', 'mailbox', 'reminders', 'terminals', 'settings'] as const).includes(asked as Tab) ? (asked as Tab) : 'today');
   const overview = useOverview();
   const unread = overview.data?.feedbackUnread ?? 0;
   return (
@@ -64,6 +65,7 @@ function CanteenTabs() {
           { value: 'records', label: '用餐记录' },
           { value: 'mailbox', label: unread ? `柚子信箱 · ${unread}` : '柚子信箱' },
           { value: 'reminders', label: '饭点提醒' },
+          { value: 'terminals', label: '门口终端' },
           { value: 'settings', label: '设置' },
         ]}
       />
@@ -73,6 +75,7 @@ function CanteenTabs() {
       {tab === 'records' && <RecordsTab />}
       {tab === 'mailbox' && <FeedbackTab />}
       {tab === 'reminders' && <RemindersTab />}
+      {tab === 'terminals' && <TerminalsTab />}
       {tab === 'settings' && <SettingsTab />}
     </div>
   );

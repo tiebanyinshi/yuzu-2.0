@@ -192,6 +192,12 @@ describe('工资条、通讯录、通知', () => {
     // 收到排班授权的通知：点开去排班管理（1.4.0）
     expect(pageOfLink('/oa/schedule/manage')).toBe('/pages/schedule-manage/index');
     expect(pageOfLink('/oa/schedule/grants')).toBe('/pages/schedule-grants/index');
+    // 业财法审批的通知（1.5.0）：一张单去详情，列表带上页签
+    expect(pageOfLink('/oa/gov/12')).toBe('/pages/gov-doc/index?id=12');
+    // 人脸录入审核的结果（1.6.0）
+    expect(pageOfLink('/oa/face')).toBe('/pages/face/index');
+    expect(pageOfLink('/oa/gov?box=cc')).toBe('/pages/gov/index?box=cc');
+    expect(pageOfLink('/oa/gov?box=specials')).toBe('/pages/gov/index');
     expect(pageOfLink('/oa/leave')).toBe('/pages/leave/index');
     // 学堂派必修课、学习地图的通知（academy/admin.ts 的 notifyAssigned）
     expect(pageOfLink('/oa/academy/courses/8')).toBe('/pages/academy-course/index?id=8');
