@@ -204,7 +204,9 @@ describe('工资条、通讯录、通知', () => {
     expect(pageOfLink('/oa/academy/paths/4')).toBe('/pages/academy-path/index?id=4');
     expect(pageOfLink('/oa/academy')).toBe('/pages/learn/index');
     expect(pageOfLink('/oa/academyx')).toBeNull();
-    expect(pageOfLink('/oa/im/7')).toBeNull();
+    // 消息（1.7.0）：新消息、@ 我的通知去那个会话
+    expect(pageOfLink('/oa/im/7')).toBe('/pages/chat/index?id=7');
+    expect(pageOfLink('/oa/im')).toBe('/pages/messages/index');
     expect(pageOfLink(null)).toBeNull();
   });
 });

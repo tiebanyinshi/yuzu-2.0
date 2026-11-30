@@ -76,8 +76,39 @@ Page({
     wx.stopPullDownRefresh();
   },
 
+  /** 点一位同事：发消息（1.7.0），或打电话 */
   onCall(e: WechatMiniprogram.TouchEvent) {
-    const { phone, callable, name } = e.currentTarget.dataset as { phone: string; callable: boolean; name: string };
+    const { phone, callable, name, id } = e.currentTarget.dataset as { phone: string; callable: boolean; name: string; id: number };
+    const items = ['发消息', callable ? `打电话 ${phone}` : '看手机号'];
+    wx.showActionSheet({
+      itemList: items,
+      success: (r) => {
+        if (r.tapIndex === 0) this.chatWith(Number(id));
+        else this.phone(phone, callable, name);
+      },
+    });
+  },
+
+  async chatWith(staffId: number) {
+    try {
+      const r = await call<{ id: number }>('POST', '/oa/im/direct', { staffId });
+      wx.navigateTo({ url: `/pages/chat/index?id=${r.id}` });
+    } catch (err) {
+      wx.showToast({ title: messageOf(err), icon: 'none' });
+    }
+  },
+
+  /** 部门群（1.7.0）：有就进，没有、又能建的建一个再进 */
+  async onDeptChat(e: WechatMiniprogram.TouchEvent) {
+    try {
+      const r = await call<{ id: number }>('POST', '/oa/im/dept-groups', { deptKey: String(e.currentTarget.dataset.key) });
+      wx.navigateTo({ url: `/pages/chat/index?id=${r.id}` });
+    } catch (err) {
+      wx.showToast({ title: messageOf(err), icon: 'none' });
+    }
+  },
+
+  phone(phone: string, callable: boolean, name: string) {
     if (!callable) {
       wx.showModal({ title: name, content: phone ? '你看不到这位同事的手机号，有事可以找他的主管或人事。' : '这位同事还没有留手机号。', showCancel: false, confirmText: '知道了' });
       return;

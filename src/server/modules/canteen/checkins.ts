@@ -20,7 +20,7 @@ import { loadCanteenSettings } from './settings';
 const MAX_LATE_MS = 24 * 3_600_000;
 const MAX_AHEAD_MS = 2 * 60_000;
 
-const ROW = (db: Db) => db`
+export const CHECKIN_ROW = (db: Db) => db`
   SELECT c.id, c.employee_id, c.emp_no, c.employee_name AS name, c.department_name AS department, e.avatar,
          to_char(c.meal_date, 'YYYY-MM-DD') AS date, c.meal, c.method, c.note, c.scanned_at, c.recorded_at, c.recorder_name,
          c.voided_at, c.void_reason, coalesce(ve.name, vs.display_name) AS voided_by_name
@@ -30,7 +30,7 @@ const ROW = (db: Db) => db`
   LEFT JOIN staff vs ON vs.id = c.voided_by_staff`;
 
 async function checkinRow(db: Db, where: Fragment): Promise<CanteenCheckinRow | undefined> {
-  const [row] = await db<CanteenCheckinRow[]>`${ROW(db)} WHERE ${where}`;
+  const [row] = await db<CanteenCheckinRow[]>`${CHECKIN_ROW(db)} WHERE ${where}`;
   return row;
 }
 
@@ -54,8 +54,12 @@ const CheckinInput = z
  * 负责人登记一笔：扫码（code）或手动（employeeId）。返回 ok（这次记下的）或 already（这一餐已经有了，不再多记）。
  * 码不对、过期、员工停用、不在开饭时间都明确拒绝（4xx，负责人手机不再补交）。
  */
-export async function recordCheckin(deps: { sql: Sql; config: AppConfig }, recorder: CanteenSessionEmployee, raw: unknown, nowMs = Date.now()): Promise<CheckinResult> {
+/** 登记人：饭堂负责人（员工端、员工小程序），或饭堂门口的扫码终端（8.2.43，只能扫码，记成「终端：某某」） */
+export type CheckinRecorder = Pick<CanteenSessionEmployee, 'id' | 'name'> & { terminal?: boolean };
+
+export async function recordCheckin(deps: { sql: Sql; config: AppConfig }, recorder: CheckinRecorder, raw: unknown, nowMs = Date.now()): Promise<CheckinResult> {
   const input = parse(CheckinInput, raw);
+  if (recorder.terminal && input.code === undefined) throw badRequest('终端只能扫码登记');
   const { sql, config } = deps;
   const secret = config.canteen.codeSecret;
   if (!secret) throw new AppError(503, 'CANTEEN_CODE_UNAVAILABLE', '门店系统没有配饭卡码的密钥，请联系管理员');
@@ -103,9 +107,10 @@ export async function recordCheckin(deps: { sql: Sql; config: AppConfig }, recor
     }
     const [inserted] = await tx<{ id: number }[]>`
       INSERT INTO canteen_checkins (employee_id, emp_no, employee_name, department_name, meal_date, meal, method, note,
-                                    scanned_at, recorder_id, recorder_name, client_key)
+                                    scanned_at, recorder_id, terminal_id, recorder_name, client_key)
       VALUES (${e.id}, ${e.empNo}, ${e.name}, ${e.department}, ${slot.date}, ${slot.meal}, ${code ? 'scan' : 'manual'}, ${input.note},
-              ${new Date(atMs)}, ${recorder.id}, ${recorder.name}, ${input.clientKey})
+              ${new Date(atMs)}, ${recorder.terminal ? null : recorder.id}, ${recorder.terminal ? recorder.id : null},
+              ${recorder.terminal ? `终端：${recorder.name}` : recorder.name}, ${input.clientKey})
       ON CONFLICT DO NOTHING RETURNING id`;
     if (inserted) {
       return { status: 'ok' as const, checkin: (await checkinRow(tx, tx`c.id = ${inserted.id}`))!, mealCount: await mealCount(tx, slot.date, slot.meal) };
@@ -133,7 +138,7 @@ export async function voidCheckin(sql: Sql, id: number, raw: unknown, by: { empl
   const { reason } = parse(VoidInput, raw);
   return sql.begin(async (tx) => {
     await setTxTimeouts(tx);
-    const [c] = await tx<{ recorderId: number; voidedAt: string | null; recordedAt: string }[]>`
+    const [c] = await tx<{ recorderId: number | null; voidedAt: string | null; recordedAt: string }[]>`
       SELECT recorder_id, voided_at, recorded_at FROM canteen_checkins WHERE id = ${id} FOR UPDATE`;
     if (!c) throw notFound('没有这条打卡记录');
     if (c.voidedAt) return (await checkinRow(tx, tx`c.id = ${id}`))!;
@@ -160,7 +165,7 @@ export async function canteenToday(db: Db, config: AppConfig, nowMs = Date.now()
   const rows = await db<{ meal: Meal; n: number }[]>`
     SELECT meal, count(*)::int AS n FROM canteen_checkins WHERE meal_date = ${today} AND voided_at IS NULL GROUP BY meal`;
   const counts = Object.fromEntries(MEALS.map((m) => [m, rows.find((r) => r.meal === m)?.n ?? 0])) as Record<Meal, number>;
-  const recent = await db<CanteenCheckinRow[]>`${ROW(db)} WHERE c.meal_date = ${today} ORDER BY c.recorded_at DESC, c.id DESC LIMIT 30`;
+  const recent = await db<CanteenCheckinRow[]>`${CHECKIN_ROW(db)} WHERE c.meal_date = ${today} ORDER BY c.recorded_at DESC, c.id DESC LIMIT 30`;
   return { today, current, meals: settings.meals, counts, recent };
 }
 
@@ -187,7 +192,7 @@ export async function searchPeople(db: Db, config: AppConfig, rawQ: unknown, now
 export async function myCheckins(db: Db, employeeId: number, rawMonth: unknown): Promise<CanteenCheckinRow[]> {
   const month = parse(z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, '月份写成 YYYY-MM'), rawMonth);
   return db<CanteenCheckinRow[]>`
-    ${ROW(db)} WHERE c.employee_id = ${employeeId} AND c.voided_at IS NULL AND to_char(c.meal_date, 'YYYY-MM') = ${month}
+    ${CHECKIN_ROW(db)} WHERE c.employee_id = ${employeeId} AND c.voided_at IS NULL AND to_char(c.meal_date, 'YYYY-MM') = ${month}
     ORDER BY c.meal_date DESC, c.scanned_at DESC LIMIT 200`;
 }
 
@@ -226,7 +231,7 @@ export const CHECKIN_PAGE_LIMIT = 2000;
 export async function listCheckins(db: Db, raw: unknown, limit: number | null = CHECKIN_PAGE_LIMIT): Promise<CanteenCheckinRow[]> {
   const where = checkinFilter(db, raw);
   return db<CanteenCheckinRow[]>`
-    ${ROW(db)} WHERE ${where}
+    ${CHECKIN_ROW(db)} WHERE ${where}
     ORDER BY c.meal_date DESC, c.scanned_at DESC, c.id DESC ${limit === null ? db`` : db`LIMIT ${limit}`}`;
 }
 

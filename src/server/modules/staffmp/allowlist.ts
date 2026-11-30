@@ -14,6 +14,30 @@ export const STAFFMP_ALLOWLIST: readonly string[] = [
   // 审核、停用、比对服务状态在后台。要人脸的考勤组打卡时自拍一张，照片走上面的附件上传，打卡带 faceImageId
   'GET /api/oa/face/me',
   'POST /api/oa/face/enroll',
+  // 消息（员工小程序 1.7.0，店主 2026-11-30「员工个人功能都放进小程序」）：与网页一样短轮询（没有长连接）——
+  // 同步（未读、最新一条、最近撤回）、会话列表、会话详情、历史、取新消息、发消息（带操作编号）、撤回、已读、退群、发起单聊、部门群；
+  // 是不是成员、能不能用即时通讯由门店系统当场核对。
+  // 1.7.1 起：建群（带操作编号 oa_im_group，能确认作废）、群管理（拉人、移出、设 / 撤管理员、转让群主、改群名、群公告、解散；
+  // 不带操作编号、按结果幂等，谁能做由门店系统照 shared/oa-im 的规则当场核对）
+  'GET /api/oa/im/sync',
+  'GET /api/oa/im/conversations',
+  'GET /api/oa/im/conversations/:id',
+  'GET /api/oa/im/conversations/:id/messages',
+  'GET /api/oa/im/conversations/:id/poll',
+  'POST /api/oa/im/conversations/:id/messages',
+  'POST /api/oa/im/messages/:id/revoke',
+  'POST /api/oa/im/conversations/:id/read',
+  'POST /api/oa/im/conversations/:id/leave',
+  'POST /api/oa/im/direct',
+  'POST /api/oa/im/dept-groups',
+  'POST /api/oa/im/groups',
+  'POST /api/oa/im/conversations/:id/members',
+  'POST /api/oa/im/conversations/:id/members/:staffId/remove',
+  'PUT /api/oa/im/conversations/:id/members/:staffId/role',
+  'POST /api/oa/im/conversations/:id/transfer',
+  'PUT /api/oa/im/conversations/:id/name',
+  'PUT /api/oa/im/conversations/:id/notice',
+  'POST /api/oa/im/conversations/:id/dissolve',
   'GET /api/oa/me/schedule',
   'GET /api/oa/me/shifts',
   'GET /api/oa/me/attendance',

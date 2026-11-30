@@ -1,0 +1,58 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="群设置" />
+  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
+  <view wx:else class="gutter">
+    <view wx:if="{{dissolved}}" class="notice info section">这个群已经解散：只能看成员和以前的消息，不能再管。</view>
+
+    <view class="card list section">
+      <view class="row" hover-class="{{manager ? 'row-pressed' : 'none'}}" hover-stay-time="120" bindtap="onEditName" aria-role="{{manager ? 'button' : 'text'}}">
+        <view class="row-main">
+          <view class="row-sub">群名</view>
+          <view class="row-title">{{name}}</view>
+        </view>
+        <view wx:if="{{manager}}" class="link">改</view>
+      </view>
+      <view class="row" hover-class="{{manager ? 'row-pressed' : 'none'}}" hover-stay-time="120" bindtap="onEditNotice" aria-role="{{manager ? 'button' : 'text'}}">
+        <view class="row-main">
+          <view class="row-sub">群公告<text wx:if="{{noticeBy}}">（{{noticeBy}}）</text></view>
+          <view class="row-title notice-text">{{notice || '还没有公告'}}</view>
+        </view>
+        <view wx:if="{{manager}}" class="link">{{notice ? '改' : '发'}}</view>
+      </view>
+    </view>
+    <view wx:if="{{dept}}" class="t-caption hint">这是部门群：本部门的人跟着岗位自动进出，不能移出、不能自己退。</view>
+
+    <view class="section-head">
+      <view class="section-title">成员（{{members.length}}）</view>
+      <view wx:if="{{manager}}" class="link" bindtap="onAdd" aria-role="button">拉人进群</view>
+    </view>
+    <view class="card list">
+      <view wx:for="{{members}}" wx:key="staffId" class="row" hover-class="{{item.tappable ? 'row-pressed' : 'none'}}" hover-stay-time="120" data-id="{{item.staffId}}" bindtap="onMember" aria-role="{{item.tappable ? 'button' : 'text'}}">
+        <view class="avatar">{{item.initial}}</view>
+        <view class="row-main"><view class="row-title">{{item.name}}<text wx:if="{{item.me}}" class="muted">（我）</text></view></view>
+        <view wx:if="{{item.tag}}" class="tag neutral">{{item.tag}}</view>
+      </view>
+    </view>
+    <view class="t-caption hint">{{manager ? '点一位成员：发消息、设管理员、转让、移出' : '点一位成员能发消息'}}</view>
+
+    <view class="section">
+      <view wx:if="{{leaveWhy}}" class="t-caption">{{leaveWhy}}</view>
+      <button wx:if="{{canLeave}}" class="btn danger block action" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onLeave">退出群聊</button>
+      <button wx:if="{{owner}}" class="btn danger block action" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onDissolve">解散群聊</button>
+    </view>
+  </view>
+
+  <view wx:if="{{editing}}" class="mask" bindtap="onCancelEdit">
+    <view class="sheet" catchtap="noop" role="dialog" aria-label="{{editing === 'name' ? '改群名' : '群公告'}}">
+      <view class="t-title-s">{{editing === 'name' ? '改群名' : '群公告'}}</view>
+      <input wx:if="{{editing === 'name'}}" class="input sheet-gap" value="{{draft}}" maxlength="{{nameMax}}" focus bindinput="onDraft" aria-label="群名" />
+      <block wx:else>
+        <textarea class="input sheet-gap area" value="{{draft}}" maxlength="{{noticeMax}}" auto-height placeholder="大家都要知道的事；清空就是不要公告" placeholder-class="input-placeholder" bindinput="onDraft" aria-label="群公告" />
+        <view class="t-caption sheet-gap">发了以后群里会有一条提示。</view>
+      </block>
+      <button class="btn primary block sheet-gap" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" loading="{{busy}}" bindtap="onSaveEdit">{{editing === 'name' ? '改好了' : '发公告'}}</button>
+    </view>
+  </view>
+
+  <people-picker open="{{addOpen}}" title="拉人进群" confirm-label="拉进群" min="{{1}}" exclude="{{memberIds}}" busy="{{busy}}" error="{{addError}}" bindconfirm="onAddConfirm" bindclose="onCloseAdd" />
+</view>

@@ -24,6 +24,8 @@ export interface DeptGroup {
   key: string;
   name: string;
   people: PersonRow[];
+  /** 部门群（1.7.0）：有的写 open（我在里面能直接进；不在的只标有），没有、我又能建的写 create，别的为空 */
+  chat: '' | 'open' | 'create';
 }
 
 /** 按部门分组（部门的顺序照门店系统给的，主管排在前面）；没有部门的放最后 */
@@ -40,11 +42,17 @@ export function directoryGroups(dir: Directory, q = ''): DeptGroup[] {
     callable: !!p.phone && !p.phoneMasked,
     head: p.headOf.length > 0,
   });
+  const chatOf = (key: string): DeptGroup['chat'] => {
+    const d = dir.departments.find((x) => x.key === key);
+    if (!d) return '';
+    if (d.group) return d.group.id ? 'open' : '';
+    return d.canCreateGroup ? 'create' : '';
+  };
   for (const d of order) {
     const list = people.filter((p) => p.department === d.key);
-    if (list.length) groups.push({ key: d.key, name: d.name, people: list.sort((a, b) => Number(b.headOf.length > 0) - Number(a.headOf.length > 0)).map(rowOf) });
+    if (list.length) groups.push({ key: d.key, name: d.name, people: list.sort((a, b) => Number(b.headOf.length > 0) - Number(a.headOf.length > 0)).map(rowOf), chat: chatOf(d.key) });
   }
   const rest = people.filter((p) => !p.department || !order.some((d) => d.key === p.department));
-  if (rest.length) groups.push({ key: '_none', name: '其他', people: rest.map(rowOf) });
+  if (rest.length) groups.push({ key: '_none', name: '其他', people: rest.map(rowOf), chat: '' });
   return groups;
 }

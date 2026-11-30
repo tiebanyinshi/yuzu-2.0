@@ -28,7 +28,7 @@ function lucide(name) {
   return data.node.map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).filter(([k]) => k !== 'key').map(([k, v]) => `${k}="${v}"`).join(' ')}/>`).join('');
 }
 
-const TABS = { today: 'sun', learn: 'book-open', workbench: 'layout-grid', me: 'user-round' };
+const TABS = { today: 'sun', messages: 'message-circle', learn: 'book-open', workbench: 'layout-grid', me: 'user-round' };
 const ICONS = {
   back: 'chevron-left',
   home: 'house',

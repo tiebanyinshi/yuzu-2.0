@@ -82,6 +82,7 @@ const PickupPublicPage = lazyPage(() => import('./features/dining/PickupPublicPa
 const ShopPage = lazyPage(() => import('./features/shop/ShopPage').then((m) => m.ShopPage));
 const ErpShell = lazyPage(() => import('./features/erp/ErpShell').then((m) => m.ErpShell));
 // WCP 的外壳（店主 2026-11-24）：办公不再套 CRM 的侧栏
+const CanteenTerminalPage = lazyPage(() => import('./features/canteen-terminal/CanteenTerminalPage').then((m) => m.CanteenTerminalPage));
 const WcpEntry = lazyPage(() => import('./features/oa/OfficePages').then((m) => m.WcpEntry));
 const WcpShell = lazyPage(() => import('./features/oa/WcpShell').then((m) => m.WcpShell));
 const ErpHome = lazyPage(() => import('./features/erp/ErpHome').then((m) => m.ErpHome));
@@ -374,6 +375,8 @@ const router = createBrowserRouter([
   // 店主 2026-11-24（docs/BOARDS.md 第 8 节）：门户就是首页 /，CRM 搬到 /crm；原来的 /portal 跳过来
   { path: '/', element: <AuthGate shell="bare" />, children: [{ index: true, element: <PortalPage /> }] },
   { path: '/portal', element: <Navigate to="/" replace /> },
+  // 饭堂门口的扫码终端（8.2.43）：设备钥匙登录、只能核餐，不用员工登录（docs/V8243_CANTEEN_TERMINAL.md）
+  { path: '/canteen-terminal', element: <CanteenTerminalPage /> },
   // CRM 搬到 /crm 以前的地址（书签、发出去的链接、打印出来的二维码）：带着后面的路径、查询参数和 # 跳到 /crm 下面
   ...CRM_MOVED.map((seg) => ({ path: `/${seg}/*`, element: <ToCrm /> })),
   // WCP（员工工作台，原「办公」）：自己的外壳与侧栏，不再套 CRM 的侧栏（店主 2026-11-24）

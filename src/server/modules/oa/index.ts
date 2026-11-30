@@ -11,6 +11,8 @@ export { registerOaPunchRoutes } from './punches';
 export { registerOaScheduleRoutes } from './schedules';
 export { registerOaScheduleGrantRoutes, resolveScheduleAccess } from './schedule-grants';
 export { registerOaFaceRoutes } from './faces';
+export { registerOaImRoutes } from './im';
+export { registerOaImGroupRoutes } from './im-groups';
 export { registerOaAttendanceDailyRoutes } from './attendance-daily';
 export { registerOaLeaveRoutes } from './leave';
 export { registerOaAttachmentRoutes } from './attachments';
