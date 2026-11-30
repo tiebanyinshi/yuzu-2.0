@@ -91,7 +91,6 @@ node dist/server/cli.js locker-bridge-mock [--port 9300] [--token <至少 32 位
 node scripts/check-ocr-assets.mjs [目录]   # 管家部本机 OCR 的第三方文件（8.0.12，docs/CONCIERGE.md「构建资源」）：按清单核对大小与 SHA-256；默认核对仓库里的，npm run build 的最后自动核对 dist 里的
 npx tsx scripts/studio-mp-samples.ts      # 8.1.2 给小程序线的样例版面（docs/STUDIO_MP.md 第 7 节）：重新生成 tests/fixtures/studio/mp/*.json（格式或样例改了以后跑；tests/studio-mp-samples.test.ts 核对一致）
 STUDIO_URL=… STUDIO_USER=… STUDIO_PASSWORD=… node scripts/studio-mp-shots.mjs   # 8.1.2 样例的截图（375 宽、两倍像素，用手机预览页 ?bare=1）：只在独立演示库或本地开发库跑（会传样例图、生成预览码，不发布）
-npm run dev:canteen                        # 柚子饭堂（员工手机端，docs/CANTEEN.md）热更新：接口转到 CANTEEN_PORT（默认 8090）
 ```
 
 ## 6. 各个浏览器用例怎么跑
@@ -142,7 +141,7 @@ E2E_BASE_URL=… npx playwright test e2e/dining-817.spec.ts --project=门店电�
 E2E_BASE_URL=… npx playwright test e2e/dining-v8224.spec.ts --project=门店电脑   # 8.2.4 餐饮（docs/V8224_DINING.md）：后台建包房房型（低消 + 中消按人数）、分组默认档口与核对列表、餐饮规则里的门店服务费与返台时限（房型名带随机后缀，可重复执行）
 E2E_BASE_URL=… npx playwright test e2e/target-devices.spec.ts --project=门店电脑   # 三台目标设备（docs/DEVICES.md）：另开 1920×1080、1280×720、360×800、1355×903 的窗口核对主要页面不横向滚动、按钮在屏幕里（菜单里的菜、桌台与点菜单用合成数据，只读；临时打开餐饮，结束时恢复）
 E2E_BASE_URL=… npx playwright test e2e/ys-v8117.spec.ts --project=门店电脑   # 8.1.17 整体样式（docs/YUZU_REQ_V8117.md YS-1–YS-5）：在 1920×1080、1280×720、360×800、1355×903 四个尺寸上核对统一过的页面——没有小于 12 像素的字、关键金额不小于 16 像素、触屏上的热区补到 44 × 44（用鼠标不外扩）、不横向滚动；只读，统一过的页面加进 PAGES
-E2E_BASE_URL=… E2E_CANTEEN_URL=… npx playwright test -c playwright.canteen.config.ts   # 员工食堂的手机端流程（应用要开着员工端口、带 CANTEEN_PUSH_LOCAL_ENDPOINTS=true，库里有 seed-demo 的店主）；8.1.2 起含 studio.spec：工作台发布的员工食堂版面在员工手机上看得到、用完发回默认版面
+E2E_BASE_URL=… E2E_CANTEEN_URL=… npx playwright test -c playwright.canteen.config.ts   # 员工食堂（应用要开着员工端口、带 CANTEEN_CODE_SECRET，库里有 seed-demo 的店主）：门口终端配对与扫码、staff 域名的提示页（8.2.47 柚子饭堂网页停用后只剩这两条）
 E2E_BASE_URL=… npx playwright test e2e/concierge.spec.ts --project=门店电脑   # 管家部（8.0.12）：建档与余额、管家账号落地、拍一张合成小票在浏览器本机识别（要在构建产物上跑，开发模式测不出识别资源缺不缺）
 E2E_BASE_URL=… npx playwright test e2e/customer.spec.ts --project=门店电脑   # 客户部（PR #107 整合）：总览与小时下钻、手牌筛选、低余额、目标与原单明细、页签地址、权限受限时的提示；只读前台与会员数据，不做收款
 E2E_BASE_URL=… npx playwright test e2e/requests-1114.spec.ts --project=门店电脑   # 店主 2026-11-14 的七条需求里登记消费（数量直接输、项目取不回来有重试）与预约（选明天、弹窗里的日期、时段取不回来有重试、项目搜索）；点单换人确认在 dining.spec，平板下单后回起始页在 emenu.spec

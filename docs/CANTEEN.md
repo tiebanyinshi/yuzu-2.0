@@ -1,5 +1,7 @@
 # 员工食堂 · 柚子饭堂
 
+> **8.2.47 起柚子饭堂网页与饭堂账号停用**（WCP 应用工作台第 4 批，店主 2026-11-30，`docs/V8247_CANTEEN_RETIRE.md`）：员工吃饭（菜单、饭卡码、点赞）、安保巡场、跟柚子说都在员工小程序 → 工作台里，用 WCP 账号登录；`staff.yuzusystem.xyz`（员工端口）只剩一张提示页和扫码打开小程序的校验文件，接口一律回 410 `CANTEEN_WEB_RETIRED`。网页的开通码与开通卡片、自己登记与注册海报、饭点提醒（网页推送）、负责人与厨师的角色、工作台的员工食堂版面都没有了；改菜单、核餐、柚子信箱只看 WCP 岗位权限（`docs/V8244_WCP_APP_PERMS.md`）。后台「应用工作台 → 柚子饭堂」照旧管饭卡名单、菜单、用餐记录、柚子信箱、门口终端、设置。下文第 1–19 节是网页时期的设计，保留作历史；与这一条不一致的以这一条为准。
+
 > 店主 2026-11-06：Codex 在 [PR #68](https://github.com/Venture-VV/yuzu/pull/68) 做了第一版（独立员工服务 + 同步）。店主请 Claude 按自己的审美和功能设计重做：**界面可爱一点；不影响别的模块，就是多出来一个员工食堂模块；有专门的食堂负责人；借这个小功能让大家真正用上新系统，从一个小功能、小入口开始一步步熟悉。**
 >
 > **第二期（店主 2026-11-06 晚）**：看板娘「柚子」改成手绘动画风格（`docs/MASCOT.md`），柚子饭堂的样子收回到品牌色；第一次打开放一段开场动画（台词是店主写的），开场的最后就是「新同事登记」——员工自己填用户名、手机号、密码开好账号，不用再从后台加；之后有互动的新手教程；员工面板加「跟柚子说」。见第 13–16 节，默认 K12–K17。
@@ -131,14 +133,13 @@ staff.<域名> {
 
 | 环境变量 | 说明 |
 | --- | --- |
-| `CANTEEN_PORT` | 员工端口；不设就不开（默认不开）。不能与 `PORT`、`MP_PORT` 相同 |
+| `CANTEEN_CODE_SECRET` | 饭卡码的密钥，至少 32 个字符：员工小程序的饭卡码、门口终端核餐要用（没配时员工小程序里的柚子饭堂不开）。换了它，大家要联网打开一次员工小程序的饭卡码才能亮码。8.2.47 起开员工端口不再要求配它 |
+| `CANTEEN_PORT` | staff 域名的员工端口；不设就不开（默认不开）。不能与 `PORT`、`MP_PORT` 相同。8.2.47 起只挂提示页与下面的校验文件，不连数据库 |
 | `CANTEEN_HOST` | 员工端口监听的地址，默认同 `HOST` |
-| `CANTEEN_CODE_SECRET` | 饭卡码的密钥，至少 32 个字符；开了员工端口就必须配。换了它所有人的饭卡码要重新打开柚子饭堂（联网一次）才能用 |
-| `CANTEEN_COOKIE_SECURE` | 员工端走 HTTPS 时设 `true`（`compose.canteen.yaml` 默认就是 `true`）：登录 Cookie 加 Secure；店里局域网用 http 打开的不加，不然浏览器存不下（第 17 节）。https 打开的不设也加 |
-| `STAFF_QR_VERIFY_FILE`、`STAFF_QR_VERIFY_CONTENT` | 员工小程序「扫普通链接二维码打开小程序」的校验文件（8.2.46）：照微信后台给的文件名（根目录下的 `.txt`）与内容配，两个一起配；员工端口只挂这一个路径、纯文本。第 4 批停用柚子饭堂网页后照旧保留 |
-| `CANTEEN_PUSH_CONTACT` | 饭点提醒（第 19 节）告诉浏览器推送服务怎么联系管理员，`mailto:` 或 `https:` 开头；不设时用员工打开柚子饭堂的 https 地址。服务器要能往外连 `web.push.apple.com`（iPhone），连得上 `fcm.googleapis.com` 的话安卓 Chrome 也收得到 |
-| `CANTEEN_PUSH_LOCAL_ENDPOINTS` | 只在开发、测试环境认：`true` 时推送地址也认本机的 http（浏览器验收用模拟的推送服务）；正式、试用环境设了也不认 |
-| `CANTEEN_TRUST_PROXY` | 前面的转发服务器的地址（逗号分隔，可写网段）；限次按它转来的真实来源 IP 算。不设就不信任转发头。转发服务器和应用在同一台主机、经 Docker 发布的端口连进来时，容器里看到的是 Docker 网络的网关，填它，不是 127.0.0.1（`docs/RELEASE_V800.md` 第 2.3 节第 7 条） |
+| `STAFF_QR_VERIFY_FILE`、`STAFF_QR_VERIFY_CONTENT` | 员工小程序「扫普通链接二维码打开小程序」的校验文件（8.2.46）：照微信后台给的文件名（根目录下的 `.txt`）与内容配，两个一起配；员工端口只挂这一个路径、纯文本。停用柚子饭堂网页后照旧保留 |
+| `CANTEEN_TRUST_PROXY` | 前面的转发服务器的地址（逗号分隔，可写网段）：日志里记真实来源 IP。不设就不信任转发头。转发服务器和应用在同一台主机、经 Docker 发布的端口连进来时，容器里看到的是 Docker 网络的网关，填它，不是 127.0.0.1（`docs/RELEASE_V800.md` 第 2.3 节第 7 条） |
+
+8.2.47 删掉的环境变量：`CANTEEN_COOKIE_SECURE`（网页登录 Cookie）、`CANTEEN_PUSH_CONTACT`、`CANTEEN_PUSH_LOCAL_ENDPOINTS`（饭点提醒）、`CANTEEN_STATIC_DIR`（网页的构建产物）。设了也不认。
 
 ## 10. 这一版不做
 
@@ -148,17 +149,18 @@ staff.<域名> {
 
 | 位置 | 内容 |
 | --- | --- |
-| `src/server/migrations/090_canteen.sql` | 五张表与打卡记录的保护（只能撤销，不能改、不能删） |
-| `src/shared/canteen.ts`、`src/shared/qr-svg.ts`、`src/shared/hmac-sha256.ts` | 角色、餐次与开饭时间、菜与标签、头像、饭卡码与开通码的格式、手机上算饭卡码（纯 JS 的 HMAC-SHA256）、局域网地址的认法、接口的数据；二维码画成 SVG |
-| `src/server/modules/canteen/` | `settings` 设置、`employees` 名单与开通、`registration` 自己登记（开关与登记）、`portal-auth` 员工端登录与会话、`code` 饭卡码、`checkins` 打卡、`menus` 菜单与点赞、`feedback` 跟柚子说、`portal` 员工端口、`admin-routes` 管理后台接口 |
-| `src/canteen-app/` | 手机端「柚子饭堂」（Vite 单独构建到 `dist/canteen-app`，员工端口托管）：看板娘 `Mascot.tsx`、手绘图标 `doodles.tsx`、开场动画 `intro/`（柚子的声音 `voice.ts`，录音放 `intro/voice/`）、新手教程 `tour.tsx`、首页、菜单、饭卡码、跟柚子说、我的、厨房、扫码（扫完柚子播报 `scan-voice.ts`，录音放 `scan-voice/`）、负责人的柚子信箱 `pages/Mailbox.tsx`；离线外壳 `public/sw.js` |
-| `src/client/features/canteen/` | ERP「员工食堂」：今天、员工名单、菜单、用餐记录、柚子信箱、饭点提醒（`RemindersTab.tsx`，第 19 节）、设置（含注册二维码）；开通卡片的打印页 `/print/canteen-cards/:ids`、注册海报 `/print/canteen-poster` |
-| 饭点提醒（第 19 节） | 服务端 `src/server/lib/web-push.ts`（网页推送的加密、签名、发送与推送地址的白名单）、`src/server/modules/canteen/push.ts`（钥匙、订阅、设置、到点发、试发、后台的情况，每分钟的自动任务 `jobs.ts` 调它）；共用 `src/shared/canteen-reminders.ts`（默认话术与规则）；手机端 `src/canteen-app/push.ts`、`reminders.tsx`，`public/sw.js` 的 push / notificationclick / pushsubscriptionchange，清单 `public/manifest.webmanifest` 的长按入口与图标 `public/shortcut-*.png`、状态栏小图标 `public/badge-96.png` |
-| 登记处 | ERP 注册表加模块 `canteen`（分组「员工服务」，8.0.9 起叫「员工工作台」，默认关）、权限 `canteen.manage`、审计动作 `canteen_employee`、`app.ts` 挂管理接口、`index.ts` 开员工端口 |
+| `src/server/migrations/090_canteen.sql` | 五张表与打卡记录的保护（只能撤销，不能改、不能删）；`784_canteen_web_retired.sql`（8.2.47）清掉网页留下的会话、推送凭证与开通码 |
+| `src/shared/canteen.ts`、`src/shared/qr-svg.ts`、`src/shared/hmac-sha256.ts` | 餐次与开饭时间、菜与标签、头像、饭卡码的格式、手机上算饭卡码（纯 JS 的 HMAC-SHA256）、职责（`canteenDutiesOf`，只看 WCP 权限）、接口的数据；二维码画成 SVG |
+| `src/server/modules/canteen/` | `settings` 设置、`employees` 饭卡名单、`code` 饭卡码、`checkins` 打卡、`menus` 菜单与点赞、`feedback` 跟柚子说与柚子信箱、`mailbox-notify` 新留言提醒、`terminals` 门口终端、`admin-routes` 管理后台接口、`portal` staff 域名的提示页（8.2.47）；`portal-auth` 只剩员工小程序过渡期还在调的饭堂账号核对与会话（员工小程序线停用后删）；`types` 饭卡身份的类型 |
+| `src/client/canteen-kit/` | 门口终端、后台用的二维码、柚子、扫码头、语音（8.2.43-2 从网页挪来） |
+| `src/client/features/canteen/` | 后台「柚子饭堂」：今天、饭卡名单、菜单、用餐记录、柚子信箱、门口终端、设置 |
+| 登记处 | ERP 注册表加模块 `canteen`（默认关）、权限 `canteen.manage`（另有 `canteen.menu`、`canteen.checkin`、`canteen.mailbox`，8.2.44）、审计动作 `canteen_employee`、`app.ts` 挂管理接口、`index.ts` 开员工端口 |
 
-本机看界面：`npm run build` 后用独立演示库起应用（`CANTEEN_PORT=8090 CANTEEN_CODE_SECRET=<32 位以上> node dist/server/index.js`），手机尺寸打开 `http://localhost:8090`；改界面时 `npm run dev:canteen` 热更新。
+员工用的界面在员工小程序里（`staff-miniprogram/`，员工小程序线，`docs/STAFF_MP.md` 第 5.4 节），接口在员工小程序端口上（`src/server/modules/staffmp/canteen.ts` 照调这里的规则函数）。柚子饭堂网页（`src/canteen-app/`）、网页推送（`lib/web-push.ts`、`canteen/push.ts`）、自己登记（`canteen/registration.ts`）8.2.47 删了。
 
 ## 12. 测试与验收
+
+> 8.2.47 起：`tests/canteen.test.ts` 直接调饭堂的规则函数（名单、饭卡码与核餐、菜单与点赞、后台记录），`tests/canteen-retired.test.ts` 核对 staff 域名的提示页与 410，`tests/staff-qr-verify-v8246.test.ts` 核对校验文件；`tests/canteen-join.test.ts`、`canteen-mailbox.test.ts`、`canteen-reminders.test.ts`、`canteen-studio.test.ts`、`web-push.test.ts` 随网页删了。浏览器流程 `e2e-canteen/` 只剩门口终端（`terminal.spec.ts`）与提示页（`retired.spec.ts`）。下面是网页时期的记录。
 
 - 饭点提醒（第 19 节）：`tests/web-push.test.ts`（不连数据库）核对加密与 RFC 8291 附录 A 的例子逐字节一致、手机那一边解得开、VAPID 签名验得过、推送地址只认浏览器推送服务的（内网、IP、长得像的都不认）、201 / 404 / 410 / 超时 / 跳转各怎么算；`tests/canteen-reminders.test.ts` 核对打开提醒（地址与钥匙要对、换人登录改到新的人名下、一个人最多 5 台、关掉与退出登录只停自己的、自己关哪几顿）、后台设置（默认话术、rev、标题和话的规矩、审计）、到点发（开饭前不发、到点发一次、关了这一顿 / 打过卡 / 停用的不发、{名字}{菜单} 换好、没发布菜单不用带 {菜单} 的句子、过了 30 分钟不补发、模块关了 / 提醒关了 / 没开饭不发、订阅没了停用、进程中断接着发没发过的）、试发与后台的情况。浏览器流程：清单里的三个长按入口与图标；员工首页问一句、点「好呀」打开（假的通知权限与订阅，推送地址指到用例开的模拟推送服务）、「我的 → 饭点提醒」关掉午餐刷新后还关着、发一条试试（模拟推送服务收到、解得开）；员工点「扫码」入口打开饭卡码；后台改午餐的标题和话、存好、刷新还在，给员工试发；推送交给 sw.js 弹出通知（完整的 Chromium）。
 - 柚子信箱交给负责人（第 18 节）的集成测试 `tests/canteen-mailbox.test.ts`：只有负责人能看（员工、厨师 403，改成普通员工马上看不了）；看过、回信后台写「某某（食堂负责人）」、员工看到回信；看过的人记第一次、回信的人记最后一次（管理员与负责人交替）；回信的操作编号（原样重发不再改、换内容换人拒绝、晚到的旧请求不把之后的回信改回去、同时交两次只记一次）；操作编号表只追加。扫码播报念哪一句 `tests/canteen-scan-voice.test.ts`（店主定的两句一字不差）。
