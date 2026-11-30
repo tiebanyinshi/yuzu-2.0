@@ -241,6 +241,11 @@ export interface CanteenConfig {
   /** 前面的转发服务器（Caddy）的地址：限次按它转来的真实来源 IP 算；空为不信任转发头 */
   trustProxy: string[];
   /**
+   * 微信「扫普通链接二维码打开小程序」的校验文件（员工小程序线 2026-12-01，docs/V8246_GF_FENCES_QR.md）：staff 域名根目录下的一个 .txt，
+   * 文件名与内容照微信后台给的配（STAFF_QR_VERIFY_FILE、STAFF_QR_VERIFY_CONTENT）；两个都没配就不挂
+   */
+  qrVerify?: { file: string; content: string } | null;
+  /**
    * 饭点提醒（网页推送，docs/CANTEEN.md 第 19 节）告诉推送服务的联系方式（CANTEEN_PUSH_CONTACT，mailto: 或 https: 开头）；
    * 没设时用员工打开柚子饭堂的 https 地址
    */
@@ -262,7 +267,7 @@ export function loadCanteenConfig(env: NodeJS.ProcessEnv, mainPort: number, mpPo
   const pushContact = /^(mailto:[^\s@]+@[^\s@]+|https:\/\/[^\s]+)$/.test(contact) ? contact : null;
   const appEnv = env.APP_ENV ?? 'development';
   const pushLocalEndpoints = env.CANTEEN_PUSH_LOCAL_ENDPOINTS === 'true' && (appEnv === 'development' || appEnv === 'test');
-  const push = { pushContact, pushLocalEndpoints };
+  const push = { pushContact, pushLocalEndpoints, qrVerify: loadQrVerify(env) };
   const raw = env.CANTEEN_PORT?.trim();
   if (!raw) return { port: null, host, codeSecret, cookieSecure, trustProxy, ...push };
   const port = Number(raw);
@@ -270,6 +275,17 @@ export function loadCanteenConfig(env: NodeJS.ProcessEnv, mainPort: number, mpPo
   if (port === mainPort || port === mpPort) throw new Error('CANTEEN_PORT 不能与 PORT、MP_PORT 相同：员工端口只挂柚子饭堂');
   if (!codeSecret || codeSecret.length < 32) throw new Error('开了 CANTEEN_PORT 就要配 CANTEEN_CODE_SECRET（至少 32 个字符，可以用 openssl rand -hex 32 生成）');
   return { port, host, codeSecret, cookieSecure, trustProxy, ...push };
+}
+
+/** 扫码打开小程序的校验文件：文件名只认根目录下的 .txt（字母、数字、_ -），内容只认一行可见字符；要么都配、要么都不配 */
+export function loadQrVerify(env: NodeJS.ProcessEnv): { file: string; content: string } | null {
+  const file = env.STAFF_QR_VERIFY_FILE?.trim() ?? '';
+  const content = env.STAFF_QR_VERIFY_CONTENT?.trim() ?? '';
+  if (!file && !content) return null;
+  if (!file || !content) throw new Error('STAFF_QR_VERIFY_FILE 与 STAFF_QR_VERIFY_CONTENT 要一起配（微信后台「扫普通链接二维码打开小程序」给的校验文件名与内容）');
+  if (!/^[A-Za-z0-9_-]{1,64}\.txt$/.test(file)) throw new Error(`STAFF_QR_VERIFY_FILE 应是根目录下的 .txt 文件名（不带斜杠），当前是「${file}」`);
+  if (!/^[\x21-\x7e]{1,256}$/.test(content)) throw new Error('STAFF_QR_VERIFY_CONTENT 应是微信给的一行校验内容（不含空格、换行，最多 256 个字符）');
+  return { file, content };
 }
 
 export interface StaffMpConfig {

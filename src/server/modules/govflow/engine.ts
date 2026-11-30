@@ -24,6 +24,8 @@ import { dateIn, todayIn } from '../../lib/dates';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { nextDocNo } from '../../lib/tx';
 import { notify } from '../oa/notifications';
+import { assertNotFenced } from '../../lib/fences';
+import { erpOpAbandoned } from '../erp-ops';
 
 export interface DocRow {
   id: number;
@@ -228,6 +230,8 @@ export interface NewDoc {
 
 /** 写一行事项（业务编号 YCF…，各类事项共用）；调用方已核对过操作编号没用过 */
 export async function insertDoc(tx: Tx, input: NewDoc, actor: Actor, today: string): Promise<number> {
+  // 发起（合同、付款、报销、出差、招待、HR 批次……都走这里）：页面或小程序确认作废过的编号不再建（8.2.46，员工小程序线要的「确认作废」）
+  await assertNotFenced(tx, input.clientKey, 'gf_create', erpOpAbandoned);
   const bizNo = await nextDocNo(tx, 'gf_doc', 'YCF', today);
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO gf_docs (biz_no, doc_type, title, note, entity_id, department_id, amount_cents, payload, flags, performer_id, subject_staff_id,
@@ -416,6 +420,8 @@ export type ActKind = 'approve' | 'return' | 'reject';
 export async function actFlow(tx: Tx, doc: DocRow, actor: Actor, input: { action: ActKind; level: number; comment: string; clientKey: string; extra?: unknown }) {
   const [done] = await tx<{ flowId: number }[]>`SELECT flow_id FROM gf_flow_actions WHERE client_key = ${input.clientKey}`;
   if (done) return { replayed: true };
+  // 同意、退回、驳回：确认作废过的编号不再记（8.2.46）
+  await assertNotFenced(tx, input.clientKey, 'gf_act', erpOpAbandoned);
   const flow = await latestFlow(tx, doc.id, true);
   if (!flow || flow.status !== 'pending') throw conflict('GF_NOT_PENDING', '这个事项现在不在审批中，请刷新后再看');
   if (input.level !== flow.currentLevel) throw conflict('GF_MOVED', `这个事项已经走到第 ${flow.currentLevel} 级（别人刚审过），请刷新后再看`, { level: flow.currentLevel });
