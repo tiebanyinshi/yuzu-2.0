@@ -12,7 +12,6 @@ import { call, isApiError } from '../../utils/api';
 import { canteenStatus, isMealCode, loadMealKey, loadMenus, patrolCodeOf, patrolDay, refreshMealKey } from '../../utils/canteen';
 import { dayLabel, greeting, initialOf, shortTime, storeClock } from '../../utils/format';
 import { requireMe, toLogin } from '../../utils/guard';
-import { canteenOnlyNote, isCanteenOnly } from '../../utils/canteen-only';
 import { loadPending } from '../../utils/pending';
 import { hasPatrolLink, patrolView, savePatrolLink } from '../../utils/patrol';
 import { setMessagesBadge } from '../../utils/im';
@@ -96,8 +95,6 @@ Page({
     hasMeal: false,
     hasPunch: true,
     /** 用柚子饭堂账号登录的饭堂身份（只能用吃饭和巡场）与要写的那句提示 */
-    canteenOnly: false,
-    canteenNote: '',
     todos: [] as TodoRow[],
     shift: '',
     menuLine: '',
@@ -165,8 +162,6 @@ Page({
       hasMeal: m.entries.indexOf('canteen') >= 0,
       hasPunch: m.entries.indexOf('punch') >= 0,
       // 用柚子饭堂账号登录的饭堂身份：只有吃饭和巡场，没有打卡、通知（docs/ACCOUNT_UNIFY.md 第 4 节）
-      canteenOnly: isCanteenOnly(m),
-      canteenNote: canteenOnlyNote(m),
     });
   },
 
@@ -199,11 +194,11 @@ Page({
     const today = storeClock().date;
     const skip = Promise.reject(new Error('skip'));
     skip.catch(() => undefined);
-    const [punch, summary, unread, payslips, notices, patrol, menus, key, status, rejectedPage, academyHome] = await Promise.all([
+    const [punch, summary, unread, payslips, notices, patrol, menus, key, status, rejectedPage, academyHome, mailbox] = await Promise.all([
       settle(has('punch') ? call<PunchToday>('GET', '/oa/attendance/today') : skip),
       settle(has('approvals') ? call<ApprovalSummary>('GET', '/oa/approvals/summary') : skip),
       // 铃铛只数聊天以外的通知（聊天的未读写在「消息」页签上，1.7.0；与网页一样 breakdown=1 取 systemUnread）
-      settle(m.canteenOnly ? skip : call<{ unread: number; systemUnread: number }>('GET', '/oa/notifications/unread-count?breakdown=1')),
+      settle(call<{ unread: number; systemUnread: number }>('GET', '/oa/notifications/unread-count?breakdown=1')),
       settle(has('payslips') ? call<MyPayslipItem[]>('GET', '/oa/my/payslips') : skip),
       settle(has('announcements') ? call<OaAnnouncementList>('GET', '/oa/announcements') : skip),
       settle(has('patrol') ? patrolDay() : skip),
@@ -213,6 +208,8 @@ Page({
       // 第二版：我的申请被驳回的、必修快到期的
       settle(has('approvals') ? call<ApprovalPage>('GET', '/oa/approvals?box=mine&status=rejected') : skip),
       settle(has('academy') ? loadAcademyHome() : skip),
+      // 柚子信箱的新留言（管柚子信箱的同事，1.8.0，店主「人事账号会有专门的提醒」）
+      settle(has('canteenMailbox') ? call<{ unread: number }>('GET', '/canteen/mailbox/unread') : skip),
     ]);
     if (mine !== seq || !me || me.staff.id !== m.staff.id) return;
     // 登录过期（静默重新登录也不行）：去登录页
@@ -228,7 +225,7 @@ Page({
     const parts: [boolean, { ok: boolean }][] = [
       [has('punch'), punch],
       [has('approvals'), summary],
-      [!m.canteenOnly, unread],
+      [true, unread],
       [has('payslips'), payslips],
       [has('announcements'), notices],
       [has('patrol'), patrol],
@@ -236,6 +233,7 @@ Page({
       [has('canteen'), status],
       [has('approvals'), rejectedPage],
       [has('academy'), academyHome],
+      [has('canteenMailbox'), mailbox],
     ];
     const someFailed = parts.some(([entry, r]) => entry && !r.ok);
     const todoUnknown = !prev && [[has('punch'), punch] as const, [has('approvals'), summary] as const, [has('payslips'), payslips] as const].some(([entry, r]) => entry && !r.ok);
@@ -269,6 +267,7 @@ Page({
       unsignedPayslips: !has('payslips') ? [] : payslips.ok ? payslips.v.filter((p) => !p.signedAt).map((p) => ({ id: p.id, title: p.title })) : prev ? prev.todo.unsignedPayslips : [],
       rejected: !has('approvals') ? [] : rejectedPage.ok ? rejectedTodo(rejectedPage.v.items, seenRejected(m.staff.id)) : prev ? (prev.todo.rejected ?? []).filter((x) => seenRejected(m.staff.id).indexOf(x.id) < 0) : [],
       dueSoon: !has('academy') ? [] : academyHome.ok ? dueSoon(academyHome.v.required, today) : prev ? (prev.todo.dueSoon ?? []) : [],
+      mailboxUnread: !has('canteenMailbox') ? 0 : mailbox.ok ? mailbox.v.unread : prev ? (prev.todo.mailboxUnread ?? 0) : 0,
     };
     const next: Snapshot = {
       staffId: m.staff.id,

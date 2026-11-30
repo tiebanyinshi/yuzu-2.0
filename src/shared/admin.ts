@@ -78,7 +78,7 @@ export const ADMIN_SECTIONS = {
   stores: { path: '/admin/stores', label: '门店与主体', perms: ['settings.manage'] },
   // 8.1.18（GW6）：部门负责人有「管理本部门员工账号」，不进后台首页也看得到这个分区，只看得到本部门的员工
   staff: { path: '/admin/staff', label: '员工账号', perms: ['staff.manage', 'staff.dept'] },
-  permissions: { path: '/admin/permissions', label: '岗位权限', perms: ['settings.manage', 'audit.read'] },
+  permissions: { path: '/admin/permissions', label: '岗位权限', perms: ['settings.manage', 'positions.manage', 'audit.read'] },
   // OA 办公（docs/OA.md 第 4 节）：部门上级与主管、员工档案（工号、手机号、入职 / 离职）、办理离职；人力行政部负责人不进后台首页也看得到
   org: { path: '/admin/org', label: '组织架构', perms: ['hr.org', 'staff.manage'] },
   // OA-04（docs/OA.md 第 7 节）：班次、打卡点、考勤组、排班；人力行政部不进后台首页也看得到。OA-05：部门负责人只看本部门的排班
@@ -99,8 +99,8 @@ export const ADMIN_SECTIONS = {
   // 开没开仍然按 ERP 的模块开关（ADMIN_SECTION_MODULES），员工手机端的入口不变
   // 应用工作台（8.2.42，店主 2026-11-30，docs/V8242_APP_WORKBENCH.md）：像钉钉、飞书的应用工作台，WCP 后台里专门放柚子饭堂、安保巡场这类应用与它们的设置；
   // 有其中任一应用权限的看得到（各应用自己的权限照旧）
-  apps: { path: '/admin/apps', label: '应用工作台', perms: ['canteen.manage', 'patrol.read', 'patrol.manage'] },
-  canteen: { path: '/admin/canteen', label: '柚子饭堂', perms: ['canteen.manage'] },
+  apps: { path: '/admin/apps', label: '应用工作台', perms: ['canteen.manage', 'canteen.mailbox', 'patrol.read', 'patrol.manage'] },
+  canteen: { path: '/admin/canteen', label: '柚子饭堂', perms: ['canteen.manage', 'canteen.mailbox'] },
   patrol: { path: '/admin/patrol', label: '安保巡场', perms: ['patrol.read', 'patrol.manage'] },
   opening: { path: '/admin/opening', label: '期初与旧账', perms: ['wallet.opening'] },
   audit: { path: '/admin/audit', label: '操作审计', perms: ['audit.read'] },

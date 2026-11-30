@@ -205,6 +205,12 @@ export const PERMISSIONS = {
   'patrol.read': { roles: ['owner', 'store_manager'] },
   /** 安保巡场：场所与二维码（新增、换码、停用、打印）、设置（巡场部门、手机上能看记录的人）、作废记录 */
   'patrol.manage': { roles: ['owner', 'store_manager'] },
+  /** 柚子饭堂改菜单（8.2.44，店主 2026-11-30「出品部的人可以改菜单」）：员工小程序的饭堂里编辑、发布菜单；岗位默认给出品部 */
+  'canteen.menu': { roles: ['owner', 'store_manager'] },
+  /** 柚子饭堂核餐（8.2.44，原来食堂负责人的事，店主「职责由出品部的成员获得」）：扫员工的饭卡码、手动登记、撤销登记错的；岗位默认给出品部 */
+  'canteen.checkin': { roles: ['owner', 'store_manager'] },
+  /** 柚子信箱（8.2.44，店主「信箱人事来回」）：看、回员工在「跟柚子说」里的留言，小程序里收新留言提醒；岗位默认给人力行政部 */
+  'canteen.mailbox': { roles: ['owner', 'store_manager'] },
   // ── 费用报销与备用金（v0.7.7，飞书需求 RQ-005；D10：按现有的岗位 + 职责，见 docs/EXPENSES.md）──
   /** 查看费用报销、备用金与每日平账（物资经办、采购经办、负责人只读） */
   'expense.read': { roles: ['owner'], duties: ['stock', 'purchase', 'payable', 'cost', 'approve'] },
@@ -387,6 +393,8 @@ export const PERMISSIONS = {
   'mp.food': { roles: ['owner', 'store_manager'] },
   'mp.booking': { roles: ['owner', 'store_manager'] },
   'settings.manage': { roles: ['owner'] },
+  /** 岗位权限（8.2.44，店主 2026-11-30「人事要给员工账号管理和岗位权限」）：按岗位调整权限（分部门岗位职权配置、旧岗位的权限表），不含其他经营规则；岗位默认给人力行政部负责人 */
+  'positions.manage': { roles: ['owner'] },
   'audit.read': { roles: ['owner', 'store_manager'] },
   // ── 数据看板（v0.6.0；当日看板仍按「查看当日流水与日结」）──
   /** 经营总览：任选时段的营业额、客流、客单价、收款与部门构成、环比（总经理看） */
@@ -435,7 +443,13 @@ export type Permission = keyof typeof PERMISSIONS;
 export const ALL_PERMISSIONS = Object.keys(PERMISSIONS) as Permission[];
 
 /** 只属于店主、不能在后台授给其他岗位的权限：管理员工账号、修改经营规则（含岗位权限本身）、导入期初余额 */
-export const LOCKED_PERMISSIONS: readonly Permission[] = ['staff.manage', 'settings.manage', 'wallet.opening'];
+// 8.2.44：「管理员工账号」放开给人事（店主 2026-11-30），开、改总裁与技术支持部的账号照旧只有他们自己能（staff.ts 的 assertTopAccount）
+export const LOCKED_PERMISSIONS: readonly Permission[] = ['settings.manage', 'wallet.opening'];
+/**
+ * 管账号与权限的两项（8.2.45，Codex 审查 #99）：岗位要由总裁或人事在后台给（核实过）才生效；老账号自己选成人力行政部负责人、
+ * 后台还没核实的没有这两项（与 managesOrg 里 hr.org 的规矩一样，Codex 安全审查 fd91220），免得自选岗位就能重置别人的密码、改权限。
+ */
+export const VERIFIED_POSITION_PERMISSIONS: readonly Permission[] = ['staff.manage', 'positions.manage'];
 
 /**
  * 与财务隔离的权限（8.0.4，HY14）：有这些职责的账号一律没有，后台岗位权限加了也不生效；店主不受限制。
@@ -618,6 +632,9 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'canteen.manage': '员工食堂：名单、开通卡片、用餐记录与设置',
   'patrol.read': '安保巡场：看巡场清单、记录与导出',
   'patrol.manage': '安保巡场：场所与二维码、设置、作废记录',
+  'canteen.menu': '柚子饭堂：改菜单（员工小程序）',
+  'canteen.checkin': '柚子饭堂：核餐（扫饭卡码、手动登记、撤销）',
+  'canteen.mailbox': '柚子饭堂：柚子信箱（看、回员工留言）',
   'expense.read': '查看费用报销、备用金与每日平账',
   'expense.manage': '登记费用报销（发票、税点、科目）',
   'petty.manage': '登记备用金打款、退回、补付',
@@ -694,6 +711,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'mp.food': '小程序扫码点餐：开关、可点的菜、打印桌码、看点单记录',
   'mp.booking': '小程序预约：开关、可约的项目与房间、看小程序的预约',
   'settings.manage': '修改经营规则设置',
+  'positions.manage': '岗位权限：按岗位调整权限',
   'audit.read': '查看操作审计',
   'report.executive': '看经营总览（任选时段、环比）',
   'report.members': '看会员总览（储值、新增、活跃、等级）',
@@ -840,12 +858,12 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'linen.manage',
     ],
   },
-  { title: '员工工作台', items: ['canteen.manage', 'patrol.read', 'patrol.manage'] },
+  { title: '员工工作台', items: ['canteen.manage', 'canteen.menu', 'canteen.checkin', 'canteen.mailbox', 'patrol.read', 'patrol.manage'] },
   { title: '人事与办公', items: ['hr.org', 'hr.attendance', 'hr.attendanceDept', 'oa.templates', 'oa.all', 'payroll.manage', 'training.manage', 'academy.manage', 'academy.coach', 'oa.announce'] },
   { title: '业财法审批', items: ['gf.roles'] },
   { title: '当场授权', items: ['auth.overLimit', 'auth.vipOverride', 'auth.discount', 'auth.memberRefund', 'auth.memberPhone', 'auth.companyCharge'] },
   { title: '数据看板', items: ['report.executive', 'report.members', 'report.technicians', 'report.commission', 'marketing.cost'] },
-  { title: '管理后台', items: ['staff.manage', 'staff.dept', 'catalog.manage', 'emenu.manage', 'technician.manage', 'settings.manage', 'audit.read'] },
+  { title: '管理后台', items: ['staff.manage', 'staff.dept', 'positions.manage', 'catalog.manage', 'emenu.manage', 'technician.manage', 'settings.manage', 'audit.read'] },
   { title: 'UI 工作台', items: ['studio.edit', 'studio.publish'] },
   { title: '前台风控', items: ['frontdesk.blacklist', 'auth.checkinRisk'] },
   { title: '餐饮：按出品口下单', items: ['dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit'] },

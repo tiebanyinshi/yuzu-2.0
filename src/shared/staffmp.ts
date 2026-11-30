@@ -23,10 +23,22 @@ export const STAFFMP_PASSTHROUGH = [
 ] as const;
 
 /**
- * 员工小程序上能「确认作废」的操作（/api/staffmp/ops/:key/abandon，第 2.8 节）：打卡、发起申请、处理审批；1.4.0 起加保存排班、发布排班、排班授权，1.6.0 起加人脸录入，1.7.1 起加建群。
+ * 员工小程序上能「确认作废」的操作（/api/staffmp/ops/:key/abandon，第 2.8 节）：打卡、发起申请、处理审批；1.4.0 起加保存排班、发布排班、排班授权，1.6.0 起加人脸录入，1.7.1 起加建群，1.8.0 起加柚子信箱回信，1.8.1 起加业财法审批的发起与处理（主线 8.2.46）。
  * 原样重提被门店明确拒绝时，小程序先作废原编号再下结论（AGENTS.md「结果待确认」）
  */
-export const STAFFMP_FENCE_TYPES = ['oa_punch', 'oa_approval_submit', 'oa_approval_act', 'oa_schedule_save', 'oa_schedule_publish', 'oa_schedule_grant', 'oa_face_enroll', 'oa_im_group'] as const;
+export const STAFFMP_FENCE_TYPES = [
+  'oa_punch',
+  'oa_approval_submit',
+  'oa_approval_act',
+  'oa_schedule_save',
+  'oa_schedule_publish',
+  'oa_schedule_grant',
+  'oa_face_enroll',
+  'oa_im_group',
+  'canteen_reply',
+  'gf_create',
+  'gf_act',
+] as const;
 
 /** 小程序把接口回来的地址（例如附件的 /api/oa/attachments/12）换成员工小程序端口上的地址 */
 export function staffMpPath(path: string): string {
@@ -67,9 +79,18 @@ export type StaffMpEntryKey =
   /** 消息（员工小程序 1.7.0）：单聊、群聊（底部「消息」页签；饭堂身份用不了） */
   | 'messages'
   | 'canteen'
+  /** 跟柚子说（员工小程序 1.8.0）：有饭卡的都能发留言、看回信 */
+  | 'canteenFeedback'
+  /** 改菜单（员工小程序 1.8.0）：管菜单的同事 */
+  | 'canteenMenuEdit'
+  /** 核餐：扫饭卡码、手动登记、撤销 */
   | 'canteenScan'
+  /** 柚子信箱（员工小程序 1.8.0）：看留言、标看过、回信（WCP 账号） */
+  | 'canteenMailbox'
   | 'patrol'
-  | 'patrolLog';
+  | 'patrolLog'
+  /** 巡场开着、不在巡场名单里（员工小程序 1.8.0，店主「除了保安部，别的部门点开提示看不了」）：入口照样显示，点开写「巡场只有保安部能用」 */
+  | 'patrolLocked';
 
 /** 不用登录：登录页显示的门店名、版本、实例标识；开没开；是不是模拟微信 */
 export interface StaffMpInfo {
@@ -111,11 +132,6 @@ export interface StaffMpMe {
   /** 门店系统今天的日期（自然日，打卡、排班按它） */
   today: string;
   build: { version: string; commit: string; instance: InstanceKind };
-  /**
-   * 用柚子饭堂的账号登录的「饭堂身份」（过渡期，docs/ACCOUNT_UNIFY.md 第 4 节）：只能用吃饭和巡场，WCP 的功能要用 WCP 账号登录。
-   * linked：这张饭卡对上了 WCP 账号（饭堂密码太简单才只给饭堂身份）；没对上的是人事还没开 WCP 账号。WCP 账号登录的没有这一项
-   */
-  canteenOnly?: { linked: boolean };
 }
 
 /**
@@ -131,11 +147,6 @@ export interface StaffMpLoginReply {
   bound: boolean;
   /** 想绑却没绑上的原因（门店系统连不上微信；这个微信绑着别人、没说要换绑）：登录照样成功 */
   bindError: string | null;
-  /**
-   * 用柚子饭堂的账号密码登进了对上的 WCP 账号（过渡期，docs/ACCOUNT_UNIFY.md 第 4 节）：告诉员工以后用哪个 WCP 账号登录；
-   * adopted：这次的饭堂密码直接变成了 WCP 密码（原来是人事给的临时密码）
-   */
-  viaCanteen?: { username: string; adopted: boolean };
 }
 
 /** 吃饭（第 5.4 节）：员工食堂开没开、这个人对没对上饭卡 */
@@ -181,8 +192,6 @@ export interface StaffMpBindingRow {
 export interface StaffMpAdminView {
   /** 开关（SP12，默认开） */
   enabled: boolean;
-  /** 柚子饭堂的账号也能登录（过渡期，docs/ACCOUNT_UNIFY.md 第 4 节，默认开） */
-  canteenLogin: boolean;
   /** 这台门店系统开没开员工小程序端口（STAFFMP_PORT） */
   portOpen: boolean;
   /** 配没配小程序的 AppID 与 AppSecret（没配只能账号密码登录） */

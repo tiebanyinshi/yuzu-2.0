@@ -1,15 +1,18 @@
 // 吃饭与巡场（员工小程序线 E，docs/STAFF_MP.md 第 5.4 节，SP10）：员工小程序用系统账号登录，柚子饭堂与巡场用饭堂自己的员工名单。
 // 这里按 staffmp_canteen_links 找到这位员工的饭堂身份，照调饭堂与巡场原来的函数（规则一样：一人一餐一次、码 30 秒一换、巡场一轮一次）。
-//   · 对上：员工用旧饭堂账号密码证明是自己（走饭堂原来的登录核对与失败计数，核对完不留饭堂的会话）；没登记过的开一个普通员工的饭卡；
-//     后台按手机号预先对好一批（admin.ts）。厨师、负责人、巡场部门这些身份只由后台安排，开通的新饭卡不带；
+//   · 对上：没对上的在小程序里开通一张饭卡（用系统账号的姓名），或人事在后台按手机号对好（admin.ts）；
+//     第 4 批饭堂账号停用以后不再认旧饭堂账号密码（/canteen/link 回 410，员工小程序 1.8.2）。饭堂的职责只看 WCP 岗位（dutiesOf）；
 //   · 每个请求当场核对：员工食堂开着、门店系统配了饭卡码的密钥、对上的饭卡还启用着；巡场另看「安保巡场」开着、这个人在不在名单里。
 // 加锁（docs/LOCKING.md 第 11 节「员工小程序」）：对上、开通先拿这位员工的咨询锁（staffmp_staff:<编号>），一人一个、一卡一人由主键与唯一约束兜底。
+// WCP 应用工作台第 3 批（员工小程序 1.8.0，docs/V8242_APP_WORKBENCH.md 第 3 节）：跟柚子说（员工发留言、看回信）、改菜单、柚子信箱（看、标看过、回信），
+// 照调饭堂原来的函数（规则、锁、操作编号都在那里）；谁能改菜单、核餐、看信箱见 dutiesOf。
 
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
 import type { CanteenMe } from '@shared/canteen';
-import { canScan, mealAt } from '@shared/canteen';
+import { canteenDutiesOf, mealAt } from '@shared/canteen';
+import { can } from '@shared/permissions';
 import type { StaffMpCanteenStatus } from '@shared/staffmp';
 import type { Db, Sql, Tx } from '../../db';
 import { isUniqueViolation } from '../../db';
@@ -23,15 +26,21 @@ import type { CanteenSessionEmployee } from '../canteen';
 import {
   canteenToday,
   createEmployee,
-  destroyCanteenSession,
   employeeCodeKey,
   likeDish,
+  listFeedback,
   listMenus,
   loadCanteenSettings,
-  loginCanteen,
+  MAILBOX_PAGE_LIMIT,
+  markFeedbackRead,
   mealsThisMonth,
+  myFeedback,
   recordCheckin,
+  replyFeedback,
+  saveMenu,
   searchPeople,
+  submitFeedback,
+  unreadFeedbackCount,
   voidCheckin,
 } from '../canteen';
 import { enabledErpModules } from '../erp';
@@ -52,34 +61,61 @@ export async function linkedEmployee(db: Db, staffId: number): Promise<CanteenSe
   return row ? { ...row, id: Number(row.id), departmentId: row.departmentId == null ? null : Number(row.departmentId) } : null;
 }
 
-type CanteenEntry = 'canteen' | 'canteenScan' | 'patrol' | 'patrolLog';
+type CanteenEntry = 'canteen' | 'canteenFeedback' | 'canteenMenuEdit' | 'canteenScan' | 'canteenMailbox' | 'patrol' | 'patrolLog' | 'patrolLocked';
+
+/** 柚子饭堂的三样职责：改菜单、核餐（扫饭卡码、手动登记、撤销）、柚子信箱（看、标看过、回信） */
+export interface CanteenDutyFlags {
+  menu: boolean;
+  checkin: boolean;
+  mailbox: boolean;
+}
+
+/** 饭堂的三项职责权限（8.2.44，迁移 781；岗位权限页「员工工作台」一组） */
+const DUTY_PERMISSIONS = ['canteen.menu', 'canteen.checkin', 'canteen.mailbox'] as const;
+
+/**
+ * 谁能做饭堂的三样事（WCP 应用工作台第 3 批；店主 2026-11-30「食堂负责人还厨师的职责……全部去除，会由出品部的成员获得」）：
+ * 只认 WCP 岗位的 canteen.menu / canteen.checkin / canteen.mailbox（8.2.44 起，岗位默认给出品部、人力行政部；canteenDutiesOf），
+ * 饭卡上的饭堂角色（厨师、负责人）不再给职责（第 4 批，员工小程序 1.8.2）。
+ * 改菜单、核餐还要有对上的饭卡（菜单、登记按饭卡记谁做的），柚子信箱按 WCP 账号记谁看过、谁回的，不要饭卡。
+ */
+export function dutiesOf(actor: Actor, e: CanteenSessionEmployee | null): CanteenDutyFlags {
+  const d = canteenDutiesOf(DUTY_PERMISSIONS.filter((p) => can(actor, p)));
+  return { menu: !!e && d.menu, checkin: !!e && d.checkin, mailbox: d.mailbox };
+}
 
 /** 「我是谁」里吃饭、巡场的入口（工作台按它显示；每个接口照旧当场核对） */
-export async function canteenEntries(db: Db, config: Deps['config'], staffId: number): Promise<CanteenEntry[]> {
+export async function canteenEntries(db: Db, config: Deps['config'], actor: Actor): Promise<CanteenEntry[]> {
   if (!(await canteenReady(db, config))) return [];
-  return canteenEntriesFor(db, config, await linkedEmployee(db, staffId));
+  return canteenEntriesFor(db, config, await linkedEmployee(db, actor.id), actor);
 }
 
 /**
- * 按饭卡给吃饭、巡场的入口：WCP 账号对上的饭卡，或者用饭堂账号登录的饭堂身份（canteen-login.ts）。
- * 员工食堂没开的一样都没有；没有饭卡的（WCP 账号还没对上）只有「饭卡码」（进去先对上）
+ * 按 WCP 账号对上的饭卡给吃饭、巡场的入口。员工食堂没开的一样都没有；没有饭卡的（还没对上）有「饭卡码」（进去开通），
+ * 柚子信箱不看饭卡
  */
-export async function canteenEntriesFor(db: Db, config: Deps['config'], e: CanteenSessionEmployee | null): Promise<CanteenEntry[]> {
+export async function canteenEntriesFor(db: Db, config: Deps['config'], e: CanteenSessionEmployee | null, actor: Actor): Promise<CanteenEntry[]> {
   if (!(await canteenReady(db, config))) return [];
+  const duties = dutiesOf(actor, e);
   const out: CanteenEntry[] = ['canteen'];
+  if (duties.mailbox) out.push('canteenMailbox');
   if (!e) return out;
-  if (canScan(e.role)) out.push('canteenScan');
+  out.push('canteenFeedback');
+  if (duties.menu) out.push('canteenMenuEdit');
+  if (duties.checkin) out.push('canteenScan');
   if ((await enabledErpModules(db)).has('patrol')) {
     const a = await patrolAccess(db, e.id);
     if (a.scan) out.push('patrol');
     if (a.view) out.push('patrolLog');
+    // 店主 2026-11-30：巡场的应用除了保安部，别的部门点开提示看不了——入口照样显示，点开写「巡场只有保安部能用」
+    if (!a.scan && !a.view) out.push('patrolLocked');
   }
   return out;
 }
 
-const LinkInput = z.object({ account: z.string().trim().min(1, '请输入饭堂的账号').max(40), password: z.string().min(1, '请输入饭堂的密码').max(200) });
 const PatrolDayQuery = z.object({ date: z.string().optional() });
-const MenusQuery = z.object({ from: z.string().optional(), to: z.string().optional() });
+const MenusQuery = z.object({ from: z.string().optional(), to: z.string().optional(), drafts: z.enum(['1']).optional() });
+const MenuParams = z.object({ date: z.string(), meal: z.string() });
 const PeopleQuery = z.object({ q: z.string().optional() });
 
 /**
@@ -137,15 +173,8 @@ async function link(sql: Sql, staffId: number, employeeId: number, method: 'pass
 export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, now: () => number = Date.now) {
   const { sql, config } = deps;
   // 与 WCP 员工端的接口同一个关卡（auth/guard）：没登录 401；首次登录没改密码、老账号没选新岗位的，吃饭与巡场的接口一律不放行
-  // （小程序会带去改密码、选岗位，但不能只靠小程序：直接调接口也拿不到码钥匙、交不了巡场）。
-  // 用饭堂账号登录的饭堂身份（canteen-login.ts）没有 WCP 账号，不过这一关：它的会话由员工小程序端口当场核对过（饭卡启用、开关开着）
-  const staffReady = guard();
-  const ready = {
-    preHandler: async function (this: FastifyInstance, req: FastifyRequest, reply: FastifyReply) {
-      if (req.canteenOnly) return;
-      await staffReady.call(this, req, reply);
-    },
-  };
+  // （小程序会带去改密码、选岗位，但不能只靠小程序：直接调接口也拿不到码钥匙、交不了巡场）
+  const ready = { preHandler: guard() };
   const signedIn = (req: FastifyRequest): Actor => {
     if (!req.hasSession) throw unauthorized('请先登录');
     return req.actor;
@@ -153,22 +182,32 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
   const open = async () => {
     if (!(await canteenReady(sql, config))) throw new AppError(503, 'CANTEEN_CLOSED', '饭堂还没开张：请管理员在「ERP 设置 → 模块开关」里打开「员工食堂」');
   };
-  /** 这次请求的饭卡：饭堂身份的就是它自己；WCP 账号的按对上的找，没对上的回 CANTEEN_NOT_LINKED（小程序去对上） */
+  /** 这次请求的饭卡：按 WCP 账号对上的找，没对上的回 CANTEEN_NOT_LINKED（小程序去开通） */
   const mine = async (req: FastifyRequest): Promise<CanteenSessionEmployee> => {
-    if (req.canteenOnly) {
-      await open();
-      return req.canteenOnly;
-    }
     const actor = signedIn(req);
     await open();
     const e = await linkedEmployee(sql, actor.id);
     if (!e) throw conflict('CANTEEN_NOT_LINKED', '还没对上饭卡：先说一下你以前有没有在柚子饭堂登记过');
     return e;
   };
+  /** 核餐：要有饭卡、有核餐的职责 */
   const manager = async (req: FastifyRequest) => {
     const e = await mine(req);
-    if (!canScan(e.role)) throw new AppError(403, 'FORBIDDEN', '只有食堂负责人能扫码登记');
+    if (!dutiesOf(signedIn(req), e).checkin) throw new AppError(403, 'FORBIDDEN', '只有管核餐的同事能扫码登记');
     return e;
+  };
+  /** 改菜单：要有饭卡、有改菜单的职责 */
+  const menuEditor = async (req: FastifyRequest) => {
+    const e = await mine(req);
+    if (!dutiesOf(signedIn(req), e).menu) throw new AppError(403, 'FORBIDDEN', '只有管菜单的同事能改菜单');
+    return e;
+  };
+  /** 柚子信箱：WCP 账号、有柚子信箱的职责（不看饭卡） */
+  const mailboxActor = async (req: FastifyRequest): Promise<Actor> => {
+    const actor = signedIn(req);
+    await open();
+    if (!dutiesOf(actor, null).mailbox) throw new AppError(403, 'FORBIDDEN', '只有管柚子信箱的同事能看');
+    return actor;
   };
   const patrolOpen = async () => {
     if (!(await enabledErpModules(sql)).has('patrol')) throw new AppError(503, 'PATROL_CLOSED', '巡场还没开：请管理员在「ERP 设置 → 模块开关」里打开「安保巡场」');
@@ -188,28 +227,14 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
   };
 
   app.get('/api/staffmp/canteen/status', ready, async (req): Promise<StaffMpCanteenStatus> => {
-    if (req.canteenOnly) {
-      if (!(await canteenReady(sql, config))) return { open: false, linked: false, employee: null, currentMeal: null };
-      return statusFor(req.canteenOnly);
-    }
     const actor = signedIn(req);
     if (!(await canteenReady(sql, config))) return { open: false, linked: false, employee: null, currentMeal: null };
     return statusOf(actor.id);
   });
 
-  /** 以前登记过：输一次饭堂的账号与密码证明是自己（走饭堂原来的核对与失败计数），对上以后不留饭堂的会话 */
-  app.post('/api/staffmp/canteen/link', ready, async (req): Promise<StaffMpCanteenStatus> => {
-    const actor = signedIn(req);
-    await open();
-    const { account, password } = parse(LinkInput, req.body);
-    // 饭堂账号密码不对时饭堂原来的函数回 401：在员工小程序端口上 401 是「登录过期」，这里改成 422（文字照旧），免得小程序当成要重新登录
-    const { token, employeeId } = await loginCanteen(sql, { account, password }, { ip: req.ip, userAgent: 'staffmp link' }).catch((error: unknown) => {
-      if (error instanceof AppError && error.status === 401) throw new AppError(422, 'CANTEEN_LOGIN_FAILED', error.message);
-      throw error;
-    });
-    await destroyCanteenSession(sql, token);
-    await link(sql, actor.id, employeeId, 'password', actor.id, req.ip);
-    return statusOf(actor.id);
+  // 输旧饭堂账号密码对上：第 4 批饭堂账号停用以后不再认（员工小程序 1.8.2）；老版本小程序还会调，回 410 说清楚怎么办
+  app.post('/api/staffmp/canteen/link', ready, async (): Promise<never> => {
+    throw new AppError(410, 'CANTEEN_WEB_RETIRED', '饭堂账号已停用：请在小程序里点「开通饭卡」，或请人事在后台对上');
   });
 
   /** 没登记过：用系统账号的姓名开一个普通员工的饭卡（厨师、负责人、巡场部门只由后台安排） */
@@ -247,15 +272,45 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
     };
   });
 
+  // 菜单：drafts=1 连没发布的一起（改菜单的人）
   app.get('/api/staffmp/canteen/menus', ready, async (req) => {
-    const e = await mine(req);
     const q = parse(MenusQuery, req.query ?? {});
-    return listMenus(sql, q.from, q.to, { drafts: false, viewerId: e.id });
+    const e = q.drafts ? await menuEditor(req) : await mine(req);
+    return listMenus(sql, q.from, q.to, { drafts: !!q.drafts, viewerId: e.id });
+  });
+  // 改菜单：保存、发布、撤回发布某天某餐（带操作编号与版本号，饭堂原来的 saveMenu）
+  app.put('/api/staffmp/canteen/menus/:date/:meal', ready, async (req) => {
+    const e = await menuEditor(req);
+    const p = parse(MenuParams, req.params);
+    return saveMenu(sql, e, p.date, p.meal, req.body, config.timezone);
+  });
+
+  // ── 跟柚子说（有饭卡的都能用；每人每天最多 20 条、同一个操作编号重发回原来那条，饭堂原来的函数管） ──
+  app.get('/api/staffmp/canteen/feedback', ready, async (req) => myFeedback(sql, (await mine(req)).id));
+  app.post('/api/staffmp/canteen/feedback', ready, async (req) => submitFeedback(sql, await mine(req), req.body, config.timezone, now()));
+
+  // ── 柚子信箱（与后台同一份：没看过的在前；回信带操作编号，记在 idempotency_keys 的 canteen_reply） ──
+  // 首页提醒用：只要没看过的条数
+  app.get('/api/staffmp/canteen/mailbox/unread', ready, async (req): Promise<{ unread: number }> => {
+    await mailboxActor(req);
+    return { unread: await unreadFeedbackCount(sql) };
+  });
+  app.get('/api/staffmp/canteen/mailbox', ready, async (req) => {
+    await mailboxActor(req);
+    return listFeedback(sql, req.query, MAILBOX_PAGE_LIMIT);
+  });
+  app.post('/api/staffmp/canteen/mailbox/:id/read', ready, async (req) => {
+    const actor = await mailboxActor(req);
+    return markFeedbackRead(sql, parse(idParam, req.params).id, { actor, ip: req.ip });
+  });
+  app.post('/api/staffmp/canteen/mailbox/:id/reply', ready, async (req) => {
+    const actor = await mailboxActor(req);
+    return replyFeedback(sql, parse(idParam, req.params).id, req.body, { actor, ip: req.ip });
   });
 
   app.put('/api/staffmp/canteen/likes', ready, async (req) => likeDish(sql, await mine(req), req.body));
 
-  // ── 食堂负责人 ──
+  // ── 核餐（扫码登记、手动登记、撤销） ──
   app.get('/api/staffmp/canteen/today', ready, async (req) => {
     await manager(req);
     return canteenToday(sql, config, now());

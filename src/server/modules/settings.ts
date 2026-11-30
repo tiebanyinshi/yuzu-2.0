@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { HHMM } from '@shared/business-date';
+import { businessDateOf, HHMM } from '@shared/business-date';
 import { CASH_DRAWER_KEY, DEFAULT_CASH_DRAWERS, MAX_CASH_DRAWERS, SHIFT_MODES, type CashDrawer } from '@shared/checkout';
 import { DEDUCTION_RULES } from '@shared/deduction';
 import { DEFAULT_MEMBER_CHANNELS, MAX_MEMBER_CHANNELS, MEMBER_CHANNEL_KEY, type MemberChannel } from '@shared/members';
@@ -311,4 +311,14 @@ export function registerSettingsRoutes(app: FastifyInstance, { sql }: Deps) {
     });
     return loadSettings(sql);
   });
+}
+
+/**
+ * 冲销、作废「只限当月」的「当月」（8.2.46，店主 2026-12-01「按营业日算」）：营业日所在的月份；
+ * 凌晨营业日还没切换（例如 1 号 0–6 点，营业日还是上个月最后一天）时，日历上的新月份也算——按日历日记的单据
+ * （库存单据等）在这几个小时里也能当场冲销。返回 'YYYY-MM' 的集合。
+ */
+export async function currentMonths(db: Db, timeZone: string, now = new Date()): Promise<ReadonlySet<string>> {
+  const { businessDayStartHour } = await loadSettings(db);
+  return new Set([businessDateOf(now, timeZone, businessDayStartHour).slice(0, 7), businessDateOf(now, timeZone, 0).slice(0, 7)]);
 }

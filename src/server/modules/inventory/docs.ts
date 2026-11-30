@@ -48,7 +48,7 @@ import { approvalBrief, approveCurrent, closeApproval, returnCurrent, submitForA
 import { docProcurement } from '../request-reissue';
 import { urgentPlan } from './urgent';
 import { receiptAttachments } from './attachments';
-import { loadSettings } from '../settings';
+import { currentMonths, loadSettings } from '../settings';
 import { loadPurchaseRules } from './purchase-rules';
 import { receiptContractDue } from './contract-due';
 
@@ -454,7 +454,8 @@ async function voidability(db: Db, doc: InvDoc, timeZone?: string): Promise<InvD
   if (doc.docType === 'transfer_out' || doc.docType === 'transfer_in') return { ok: false, reason: '调拨生成的单据不能单独冲销：在途的到「调拨」里撤回，调入以后要退回请另开一张反方向的调拨单' };
   // 退供应商按供应商同意（生效）那天算月份（v0.7.12）
   const effectiveDate = effectiveDateOf(doc);
-  if (timeZone && effectiveDate.slice(0, 7) !== todayIn(timeZone).slice(0, 7)) {
+  // 「当月」按营业日算（8.2.46）
+  if (timeZone && !(await currentMonths(db, timeZone)).has(effectiveDate.slice(0, 7))) {
     return { ok: false, reason: `单据日期在 ${Number(effectiveDate.slice(5, 7))} 月，跨月不能冲销；请用本月的单据更正` };
   }
   const activeChildren = doc.children.filter((c) => c.status === 'confirmed' || c.status === 'submitted' || c.status === 'awaiting_supplier');
@@ -1808,7 +1809,7 @@ export async function voidDoc(deps: Deps, docId: number, raw: unknown, actor: Ac
     const doc = await lockDoc(tx, docId);
     if (doc.status === 'voided') return;
     // #21：当月发生的当月冲销完，跨月不能冲销；退供应商按供应商同意（生效）的日期算（v0.7.12）
-    assertSameMonth(doc.docType === 'supplier_return' && doc.supplierAnswerDate ? doc.supplierAnswerDate : doc.docDate, deps.config.timezone);
+    await assertSameMonth(tx, doc.docType === 'supplier_return' && doc.supplierAnswerDate ? doc.supplierAnswerDate : doc.docDate, deps.config.timezone);
     // 锁顺序：单据 → 采购单 → 物料；锁住采购单再查报销，与「按采购单报销」（采购单 → 报销单）串行
     if (doc.purchaseOrderId) await tx`SELECT id FROM purchase_orders WHERE id = ${doc.purchaseOrderId} FOR UPDATE`;
     const check = await voidability(tx, await getDoc(tx, docId), deps.config.timezone);

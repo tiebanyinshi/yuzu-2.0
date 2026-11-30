@@ -27,6 +27,8 @@ async function s<T = any>(method: 'GET' | 'POST' | 'PUT', url: string, token?: s
   return { status: res.statusCode, body: body as T };
 }
 const admin = <T = any>(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => api<T>(ctx.app, ctx.owner, method, url, payload);
+/** 人事在后台把员工对上饭卡（第 4 批起员工自己只能「开通饭卡」，不再认旧饭堂账号密码） */
+const adminLink = (staffId: number, employeeId: number) => admin('POST', '/api/admin/staffmp/canteen-links', { pairs: [{ staffId, employeeId }] });
 
 /** 一位员工（系统账号）登录员工小程序，返回令牌与系统账号编号 */
 async function staffLogin(username: string, displayName: string, phone?: string) {
@@ -88,24 +90,30 @@ describe('对上饭卡', () => {
     expect([me.status, me.body.error.code]).toEqual([409, 'CANTEEN_NOT_LINKED']);
   });
 
-  it('以前登记过：输一次饭堂的账号密码就对上；密码不对是 422（不当成登录过期）；一张饭卡只对给一个人', async () => {
+  it('第 4 批：输旧饭堂账号密码对上回 410（饭堂账号停用）；人事在后台对上的照用，码钥匙对得上；一张饭卡只对给一个人', async () => {
     const empId = await canteenEmployee('E201', '阿丽', { password: 'Fan-tang-2026' });
     const a = await staffLogin('alice2', '阿丽');
-    const wrong = await s('POST', '/api/staffmp/canteen/link', a.token, { account: 'E201', password: 'nope-nope' });
-    expect([wrong.status, wrong.body.error.code]).toEqual([422, 'CANTEEN_LOGIN_FAILED']);
-    // 令牌照样能用
-    expect((await s('GET', '/api/staffmp/me', a.token)).status).toBe(200);
-    const ok = await s('POST', '/api/staffmp/canteen/link', a.token, { account: 'E201', password: 'Fan-tang-2026' });
-    expect(ok.body).toEqual({ open: true, linked: true, employee: { name: '阿丽', empNo: 'E201', role: 'staff' }, currentMeal: { meal: 'lunch', date: today, checkedIn: false } });
-    // 证明的时候不留饭堂的会话
-    expect((await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM canteen_sessions WHERE employee_id = ${empId}`)[0]!.n).toBe(0);
+    const retired = await s('POST', '/api/staffmp/canteen/link', a.token, { account: 'E201', password: 'Fan-tang-2026' });
+    expect([retired.status, retired.body.error.code]).toEqual([410, 'CANTEEN_WEB_RETIRED']);
+    // 饭堂账号也不能再登录员工小程序（过渡期那条路第 4 批去掉了）：照普通的账号密码不对
+    const viaCanteen = await s('POST', '/api/staffmp/auth/login', null, { username: 'E201', password: 'Fan-tang-2026' });
+    expect([viaCanteen.status, viaCanteen.body.error.message]).toEqual([401, '手机号或密码不正确']);
+    // 令牌照样能用，饭卡还没对上
+    expect((await s('GET', '/api/staffmp/canteen/status', a.token)).body.linked).toBe(false);
+    expect((await adminLink(a.id, empId)).body).toEqual({ linked: 1, skipped: 0 });
+    expect((await s('GET', '/api/staffmp/canteen/status', a.token)).body).toEqual({
+      open: true,
+      linked: true,
+      employee: { name: '阿丽', empNo: 'E201', role: 'staff' },
+      currentMeal: { meal: 'lunch', date: today, checkedIn: false },
+    });
     const me = await s('GET', '/api/staffmp/canteen/me', a.token);
     expect(me.status).toBe(200);
     expect(me.body.codeKey).toBe(employeeCodeKey(SECRET, empId, me.body.codeEpoch).toString('base64url'));
     expect(me.body.employee).toMatchObject({ id: empId, name: '阿丽', role: 'staff' });
     const b = await staffLogin('bob2', '冒名的');
-    const taken = await s('POST', '/api/staffmp/canteen/link', b.token, { account: 'E201', password: 'Fan-tang-2026' });
-    expect([taken.status, taken.body.error.code]).toEqual([409, 'CANTEEN_TAKEN']);
+    expect((await adminLink(b.id, empId)).body).toEqual({ linked: 0, skipped: 1 });
+    expect((await s('GET', '/api/staffmp/canteen/status', b.token)).body.linked).toBe(false);
   });
 
   it('没登记过：开通一个普通员工的饭卡（工号用人事档案的，没有就 S + 编号）；再开通拒绝', async () => {
@@ -235,11 +243,13 @@ describe('对上以后：菜单、负责人扫码、巡场', () => {
   beforeAll(async () => {
     const bossEmp = await canteenEmployee('M001', '食堂负责人', { role: 'manager', departmentId: canteenDept, password: 'Fan-tang-2026' });
     boss = await staffLogin('boss4', '食堂负责人');
-    await s('POST', '/api/staffmp/canteen/link', boss.token, { account: 'M001', password: 'Fan-tang-2026' });
+    // 8.2.44 起核餐认 WCP 岗位（出品部，canteen.checkin），不再看饭卡上的「食堂负责人」（员工小程序 1.8.1）
+    await ctx.sql`UPDATE staff SET position = 'kitchen.lead' WHERE id = ${boss.id}`;
+    await adminLink(boss.id, bossEmp);
     expect(bossEmp).toBeGreaterThan(0);
     const empId = await canteenEmployee('E401', '吃饭的人', { password: 'Fan-tang-2026' });
     const e = await staffLogin('eater4', '吃饭的人');
-    await s('POST', '/api/staffmp/canteen/link', e.token, { account: 'E401', password: 'Fan-tang-2026' });
+    await adminLink(e.id, empId);
     eater = { ...e, empId };
   });
 
@@ -271,7 +281,9 @@ describe('对上以后：菜单、负责人扫码、巡场', () => {
   it('巡场部门的人：入口里有巡场，看得到今天、扫得了场所码', async () => {
     const guardEmp = await canteenEmployee('A501', '保安老张', { departmentId: security, password: 'Fan-tang-2026' });
     const g = await staffLogin('guard5', '保安老张');
-    await s('POST', '/api/staffmp/canteen/link', g.token, { account: 'A501', password: 'Fan-tang-2026' });
+    // 8.2.44 起饭卡对上了 WCP 账号的巡场只认保安部（组织架构的岗位），不再看饭堂名单里的部门
+    await ctx.sql`UPDATE staff SET position = 'security.staff' WHERE id = ${g.id}`;
+    await adminLink(g.id, guardEmp);
     const set = (await admin('GET', '/api/erp/patrol/settings')).body;
     expect((await admin('PUT', '/api/erp/patrol/settings', { departmentIds: [security], viewerIds: [], rev: set.rev })).status).toBe(200);
     const point = (await admin('POST', '/api/erp/patrol/points', { clientKey: randomUUID(), name: '北门停车场', area: '' })).body.point;

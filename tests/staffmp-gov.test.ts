@@ -4,6 +4,8 @@
 //   · 发起报销、一般事项带操作编号，原样重提回原来那一张；
 //   · 部门负责人在小程序上看到待我审批、同意，原样重提不多审一次；发起人撤回；
 //   · 角色映射、用印证照、微信特批这些不放行。
+//   · 1.8.1（主线 8.2.46）：「结果待确认」以后原样重提被拒时，小程序能作废发起（gf_create）、处理（gf_act）的原编号；
+//     办过的回 found 与事项编号，作废以后原编号再交回 409 OP_ABANDONED，别人的编号作废不了。
 
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -104,6 +106,47 @@ describe('员工小程序 1.5.0：业财法审批', () => {
     expect(again.body.id).toBe(created.body.id);
     const other = await login('gf_clerk2');
     expect((await s('GET', `/api/staffmp/gf/docs/${created.body.id}`, other.token)).status).toBe(403);
+  });
+
+  it('1.8.1：作废发起、处理的原编号——办过的回 found 与事项编号；作废了的原编号再交回 OP_ABANDONED；别人的作废不了', async () => {
+    const clerk = await login('gf_clerk');
+    const head = await login('gf_head');
+    const abandon = (tk: string, key: string, type: string) => s<{ found: boolean; abandoned: boolean; refId?: number }>('POST', `/api/staffmp/ops/${key}/abandon`, tk, { type });
+
+    // 办过的发起：回 found 与事项编号；别人拿这个编号作废不了
+    const key = randomUUID();
+    const made = await s<{ docId: number }>('POST', '/api/staffmp/gf/expenses', clerk.token, {
+      clientKey: key,
+      departmentId: p.deptId,
+      title: '作废核对',
+      amountCents: yuan(12),
+      invoiceNo: 'INV-MP-9',
+      travelDocId: null,
+    });
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    expect((await abandon(clerk.token, key, 'gf_create')).body).toMatchObject({ found: true, refId: made.body.docId });
+    expect((await abandon(head.token, key, 'gf_create')).status).toBe(403);
+
+    // 没办过的发起：登记作废；之后原编号再交回 409 OP_ABANDONED，不建事项
+    const lost = randomUUID();
+    expect((await abandon(clerk.token, lost, 'gf_create')).body).toMatchObject({ found: false, abandoned: true });
+    const late = await s<{ error: { code: string } }>('POST', '/api/staffmp/gf/expenses', clerk.token, {
+      clientKey: lost,
+      departmentId: p.deptId,
+      title: '晚到的',
+      amountCents: yuan(5),
+      invoiceNo: 'INV-MP-10',
+      travelDocId: null,
+    });
+    expect([late.status, late.body.error.code]).toEqual([409, 'OP_ABANDONED']);
+
+    // 处理：负责人同意一步，原编号作废回 found 与事项编号；发起人拿负责人的编号作废不了
+    const level = (await s<GfDocDetail>('GET', `/api/staffmp/gf/docs/${made.body.docId}`, head.token)).body.currentLevel!;
+    const actKey = randomUUID();
+    const acted = await s('POST', `/api/staffmp/gf/docs/${made.body.docId}/act`, head.token, { clientKey: actKey, action: 'approve', level, comment: '同意' });
+    expect(acted.status, JSON.stringify(acted.body)).toBe(200);
+    expect((await abandon(head.token, actKey, 'gf_act')).body).toMatchObject({ found: true, refId: made.body.docId });
+    expect((await abandon(clerk.token, actKey, 'gf_act')).status).toBe(403);
   });
 
   it('员工用不到的不放行：角色映射、流程配置、用印证照、微信特批、预算设置', async () => {

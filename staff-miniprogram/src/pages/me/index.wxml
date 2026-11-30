@@ -12,7 +12,6 @@
     </view>
 
     <view wx:if="{{error}}" class="notice error section">{{error}}</view>
-    <view wx:if="{{canteenNote}}" class="notice info section">{{canteenNote}}</view>
 
     <view wx:if="{{hasAcademy && level}}" class="section">
       <view class="section-head"><view class="section-title">学习</view></view>
@@ -26,7 +25,7 @@
       </view>
     </view>
 
-    <view wx:if="{{!canteenNote}}" class="section">
+    <view class="section">
       <view class="section-head"><view class="section-title">账号</view></view>
       <view class="card list">
         <view class="row">

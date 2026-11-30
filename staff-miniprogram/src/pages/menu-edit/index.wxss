@@ -1,0 +1,132 @@
+.gap {
+  margin-top: 16rpx;
+}
+.day-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.arrow {
+  width: 80rpx;
+  height: 80rpx;
+  line-height: 80rpx;
+  text-align: center;
+  font-size: var(--fs-title);
+  color: var(--ink);
+}
+.arrow.off {
+  color: var(--ink-3);
+}
+.day {
+  font-weight: 600;
+  text-align: center;
+}
+.meals {
+  display: flex;
+  margin-top: 16rpx;
+  border-radius: var(--radius-card);
+  background-color: var(--surface-2);
+  overflow: hidden;
+}
+.meal {
+  flex: 1;
+  padding: 12rpx 0;
+  text-align: center;
+  font-size: var(--fs-body);
+  color: var(--ink-2);
+}
+.meal.on {
+  background-color: var(--ink);
+  color: var(--on-ink);
+}
+.meal-status {
+  font-size: var(--fs-caption);
+}
+.status-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 24rpx;
+}
+.tag.ok {
+  background-color: var(--success-soft);
+  color: var(--success);
+}
+.list {
+  overflow: hidden;
+}
+.empty {
+  padding: 32rpx;
+  text-align: center;
+}
+.dish {
+  padding: 20rpx 24rpx;
+  border-bottom: 1px solid var(--line);
+}
+.dish:last-child {
+  border-bottom: none;
+}
+.dish-top {
+  display: flex;
+  align-items: center;
+}
+.emoji {
+  width: 56rpx;
+  font-size: var(--fs-title-s);
+  flex: none;
+}
+.name {
+  flex: 1;
+}
+.dish-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12rpx;
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+}
+.chip {
+  height: 56rpx;
+  line-height: 56rpx;
+  padding: 0 20rpx;
+  margin-right: 12rpx;
+  border-radius: 28rpx;
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+}
+.chip.on {
+  background-color: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+.ops {
+  display: flex;
+  flex: none;
+}
+.op {
+  width: 64rpx;
+  height: 56rpx;
+  line-height: 56rpx;
+  text-align: center;
+  color: var(--ink);
+  font-size: var(--fs-body);
+}
+.op.off {
+  color: var(--ink-3);
+}
+.op.danger {
+  color: var(--danger);
+}
+.area {
+  width: 100%;
+  min-height: 120rpx;
+  box-sizing: border-box;
+}
+.undo {
+  margin-top: 24rpx;
+  text-align: center;
+}

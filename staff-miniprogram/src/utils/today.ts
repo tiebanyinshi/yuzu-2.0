@@ -146,6 +146,8 @@ export interface TodoInput {
   rejected?: { id: number; title: string }[];
   /** 必修快到期、已经逾期的（第二版） */
   dueSoon?: { kind: 'path' | 'course'; id: number; title: string; dueOn: string; overdue: boolean }[];
+  /** 柚子信箱没看过的留言（管柚子信箱的同事，1.8.0） */
+  mailboxUnread?: number;
 }
 
 /** 被驳回多久以内的还提（太早的不提了） */
@@ -188,6 +190,8 @@ export function todoRows(t: TodoInput): TodoRow[] {
   if (rejected.length === 1) rows.push({ key: 'rejected', icon: 'approvals', text: `「${rejected[0]!.title}」被驳回了`, sub: '看看原因，改了可以重新提交', page: `/pages/approval/index?id=${rejected[0]!.id}`, urgent: false });
   else if (rejected.length > 1) rows.push({ key: 'rejected', icon: 'approvals', text: `${rejected.length} 张申请被驳回了`, sub: '看看原因，改了可以重新提交', page: '/pages/approvals/index?box=mine', urgent: false });
   if (t.ccUnread > 0) rows.push({ key: 'cc', icon: 'approvals', text: `抄送我的 ${t.ccUnread} 条没看`, sub: '', page: '/pages/approvals/index?box=cc', urgent: false });
+  const mail = t.mailboxUnread ?? 0;
+  if (mail > 0) rows.push({ key: 'mailbox', icon: 'mailbox', text: `柚子信箱有 ${mail > 99 ? '99+' : mail} 条新留言`, sub: '员工在「跟柚子说」里写的', page: '/pages/mailbox/index', urgent: false });
   return rows;
 }
 
@@ -198,9 +202,9 @@ export function routeScan(raw: string, can: { patrol: boolean; canteenScan: bool
   const text = (raw || '').trim();
   const patrol = parse.patrol(text);
   if (patrol && text.length >= 12 && !parse.isMeal(text)) {
-    return can.patrol ? { kind: 'patrol', code: patrol } : { kind: 'refuse', message: '这是巡场的场所码：你不在巡场名单里，扫不了' };
+    return can.patrol ? { kind: 'patrol', code: patrol } : { kind: 'refuse', message: '这是巡场的场所码：巡场只有保安部能用' };
   }
-  if (parse.isMeal(text)) return can.canteenScan ? { kind: 'meal', code: text.toUpperCase() } : { kind: 'refuse', message: '这是饭卡码：请给食堂负责人扫' };
+  if (parse.isMeal(text)) return can.canteenScan ? { kind: 'meal', code: text.toUpperCase() } : { kind: 'refuse', message: '这是饭卡码：请给管核餐的同事扫' };
   return { kind: 'refuse', message: '这不是店里的码' };
 }
 

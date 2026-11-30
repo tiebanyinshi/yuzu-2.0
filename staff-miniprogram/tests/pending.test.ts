@@ -63,6 +63,31 @@ describe('结果待确认', () => {
     expect(loadPending(7, 'punch')).toBeNull();
   });
 
+  it('改菜单用 PUT（1.8.0）：按原来的方法发', async () => {
+    fake.reply({ status: 200, data: { id: 1 } });
+    const r = await sendPending(op({ kind: 'menu_save', ref: '2026-12-01-lunch', method: 'PUT', path: '/canteen/menus/2026-12-01/lunch' }));
+    expect(r.status).toBe('ok');
+    expect(fake.sent[0]!.method).toBe('PUT');
+    expect(loadPending(7, 'menu_save', '2026-12-01-lunch')).toBeNull();
+  });
+
+  it('业财法审批原样重提被拒：先作废原编号（gf_create，1.8.1）；门店查到办过的算办好了（事项编号）', async () => {
+    savePending(op({ kind: 'gf_create', ref: 'expense', path: '/gf/expenses' }));
+    fake.reply({ status: 422, data: { error: { code: 'GF_BUDGET', message: '超预算' } } }, { status: 200, data: { found: true, abandoned: false, refId: 41 } }, { status: 409, data: { error: { code: 'X', message: 'x' } } });
+    const r = await sendPending(op({ kind: 'gf_create', ref: 'expense', path: '/gf/expenses' }));
+    expect(r).toEqual({ status: 'confirmed', refId: 41 });
+    expect(fake.sent[1]!.data).toEqual({ type: 'gf_create' });
+    expect(loadPending(7, 'gf_create', 'expense')).toBeNull();
+  });
+
+  it('柚子信箱回信原样重提被拒：先作废原编号（canteen_reply，1.8.0）', async () => {
+    savePending(op({ kind: 'mailbox_reply', ref: 3, path: '/canteen/mailbox/3/reply' }));
+    fake.reply({ status: 404, data: { error: { code: 'NOT_FOUND_ROW', message: '没有这一条' } } }, { status: 200, data: { found: false, abandoned: true } });
+    const r = await sendPending(op({ kind: 'mailbox_reply', ref: 3, path: '/canteen/mailbox/3/reply' }));
+    expect(r.status).toBe('rejected');
+    expect(fake.sent[1]!.data).toEqual({ type: 'canteen_reply' });
+  });
+
   it('门店明确拒绝（422）：删掉，交出原因', async () => {
     fake.reply({ status: 422, data: { error: { code: 'LOCATION_OUT', message: '不在打卡范围内' } } });
     const r = await sendPending(op());

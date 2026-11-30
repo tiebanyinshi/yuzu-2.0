@@ -1,9 +1,6 @@
 <view class="page {{large ? 'large-text' : ''}}">
   <nav-bar title="消息" />
-  <view wx:if="{{canteenOnly}}" class="gutter">
-    <view class="notice info section">你是用柚子饭堂的账号登录的，用不了消息。用 WCP 账号登录就能和同事聊天。</view>
-  </view>
-  <block wx:else>
+  <block>
     <view class="gutter top">
       <input class="input search" value="{{q}}" placeholder="搜群名、名字、聊过的字" placeholder-class="input-placeholder" maxlength="30" bindinput="onSearch" aria-label="搜会话" />
       <button class="btn secondary start" hover-class="pressed" hover-stay-time="120" bindtap="onStart">单聊</button>

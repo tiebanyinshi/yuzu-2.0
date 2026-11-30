@@ -20,6 +20,7 @@ import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
 import type { CanteenSessionEmployee } from './portal-auth';
+import { notifyMailbox } from './mailbox-notify';
 
 const MY_ROW = (db: Db) => db`
   SELECT id, kind, content, created_at, read_at IS NOT NULL AS read, reply, replied_at FROM canteen_feedback`;
@@ -55,6 +56,8 @@ export async function submitFeedback(sql: Sql, me: CanteenSessionEmployee, raw: 
       INSERT INTO canteen_feedback (employee_id, employee_name, kind, content, client_key)
       VALUES (${me.id}, ${e.name}, ${input.kind}, ${input.content}, ${input.clientKey})
       RETURNING id, kind, content, created_at, false AS read, reply, replied_at`;
+    // 8.2.44：提醒人事（有柚子信箱权限的同事）
+    await notifyMailbox(tx, e.name, input.content);
     return row!;
   });
 }

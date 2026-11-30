@@ -45,7 +45,7 @@ describe('按岗位建账号（GW1、GW2）', () => {
   });
 
   it('个人微调只有总裁能给；店主专属的权限给不了', async () => {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username: 'bad_adj', displayName: 'x', position: 'front.staff', permissionAdjust: { add: ['staff.manage'], remove: [] } });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username: 'bad_adj', displayName: 'x', position: 'front.staff', permissionAdjust: { add: ['settings.manage'], remove: [] } });
     expect(r.status).toBe(400);
     const { cookie } = await hire('fd_adj', { position: 'front.staff', permissionAdjust: { add: ['ledger.readHistory'], remove: ['recharge.create'] } });
     const p = (await me(cookie)).permissions;

@@ -185,6 +185,9 @@ describe('工资条、通讯录、通知', () => {
 
   it('通知的跳转：网页地址换成小程序页面；对不上的只看文字', () => {
     expect(pageOfLink('/oa/approvals/12')).toBe('/pages/approval/index?id=12');
+    // 柚子信箱有新留言（8.2.44 的通知）去柚子信箱（1.8.0）；后台别的页签不跳
+    expect(pageOfLink('/admin/canteen?tab=mailbox')).toBe('/pages/mailbox/index');
+    expect(pageOfLink('/admin/canteen?tab=menus')).toBeNull();
     expect(pageOfLink('/oa/payslips/3?x=1')).toBe('/pages/payslip/index?id=3');
     expect(pageOfLink('/oa/my/payslips/3')).toBe('/pages/payslip/index?id=3');
     expect(pageOfLink('/oa/announcements/5')).toBe('/pages/announcement/index?id=5');

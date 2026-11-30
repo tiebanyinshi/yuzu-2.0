@@ -21,7 +21,7 @@ import {
   type OrgOverview,
   type OrgStaffHit,
 } from '@shared/oa';
-import { CUSTOM_DEFAULTS, customPositionTitle, isCustomDepartment, ORG_DEPARTMENTS, setCustomDepartmentNames, type PositionKey } from '@shared/positions';
+import { CUSTOM_DEFAULTS, customPositionTitle, isCustomDepartment, isTopAccount, ORG_DEPARTMENTS, setCustomDepartmentNames, type PositionKey } from '@shared/positions';
 import { isForeignKeyViolation, isUniqueViolation, type Db, type Tx } from '../../db';
 import { maskPhone } from '@shared/labels';
 import { can, type Duty, type Role } from '@shared/permissions';
@@ -51,7 +51,8 @@ export async function managesOrg(db: Db, actor: Actor): Promise<boolean> {
     SELECT role, duties, position, permission_adjust, active, position_chosen_at IS NOT NULL AS self_chosen FROM staff WHERE id = ${actor.id}`;
   if (!me?.active) return false;
   const now = await subjectOf(db, me);
-  if (can(now, 'staff.manage')) return true;
+  // 自己选的岗位、后台还没核实的，「管理员工账号」也不算（8.2.45，Codex 审查 #99）
+  if (can(now, 'staff.manage') && !me.selfChosen) return true;
   return can(now, 'hr.org') && !me.selfChosen;
 }
 
@@ -116,7 +117,8 @@ const keyParam = z.object({ key: z.string().regex(/^[a-z]+$/, '部门不正确')
 export type OrgScope = { all: true } | { all: false; stores: number[] };
 
 export async function orgScope(db: Db, actor: Actor): Promise<OrgScope> {
-  if (can(actor, 'staff.manage')) return { all: true };
+  // 全店：总裁、技术支持部（最高权限）；人事有「管理员工账号」（8.2.44）照旧只管自己门店的（多门店隔离，Codex 安全审查 19dacb2）
+  if (can(actor, 'staff.manage') && isTopAccount(actor.role, actor.position)) return { all: true };
   return { all: false, stores: (await allowedStores(db, actor)).map((x) => Number(x.id)) };
 }
 
@@ -217,9 +219,9 @@ async function lockOwners(tx: Tx) {
 }
 
 async function lockEmployee(tx: Tx, id: number, scope: OrgScope) {
-  const [row] = await tx<{ id: number; system: boolean; role: string }[]>`SELECT id, system, role FROM staff WHERE id = ${id} FOR NO KEY UPDATE`;
+  const [row] = await tx<{ id: number; system: boolean; role: string; position: string | null }[]>`SELECT id, system, role, position FROM staff WHERE id = ${id} FOR NO KEY UPDATE`;
   if (!row || row.system || NOT_EMPLOYEE_ROLES.includes(row.role) || !(await inStoreScope(tx, id, scope))) throw notFound('员工不存在');
-  if (!scope.all && row.role === 'owner') throw forbidden('总裁的档案、离职与复职只有总裁能办');
+  if (!scope.all && isTopAccount(row.role, row.position)) throw forbidden('总裁、技术支持部的档案、离职与复职只有总裁能办');
   const [profile] = await tx<{ version: number; status: EmploymentStatus; hireDate: string | null }[]>`
     SELECT version, status, hire_date::text AS hire_date FROM staff_profiles WHERE staff_id = ${id} FOR UPDATE`;
   return profile ?? null;

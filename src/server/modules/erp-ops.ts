@@ -124,7 +124,7 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   // 8.0.3：台账里直接登记的发票也是这一类（要「管理进项发票」）
   supplier_invoice: ['payable.manage', 'invoice.manage'],
   // 员工食堂第二期：柚子信箱的回信，与回信接口一致
-  canteen_reply: ['canteen.manage'],
+  canteen_reply: ['canteen.manage', 'canteen.mailbox'],
   request_import: ['request.review'],
   gift_receipt: ['inventory.operate', 'purchase.manage'],
   ar_collection: ['ar.manage'],
@@ -188,6 +188,9 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   po_reject_followup: ['purchase.manage', 'inventory.approve'],
   // WCP RD-04 新建部门：与新建接口一致（管组织架构的）
   oa_org_dept_create: ['hr.org', 'staff.manage'],
+  // 8.2.46 业财法审批：登录就能发起、处理，只能查回、作废自己的（SELF_OPS）
+  gf_create: [],
+  gf_act: [],
 };
 /** 查回要的权限 */
 const READ: Record<ErpOpType, Permission[]> = {
@@ -241,7 +244,7 @@ const READ: Record<ErpOpType, Permission[]> = {
   contract_acceptance: ['contract.read'],
   contract_quality: ['contract.read'],
   supplier_invoice: ['payable.read', 'invoice.manage'],
-  canteen_reply: ['canteen.manage'],
+  canteen_reply: ['canteen.manage', 'canteen.mailbox'],
   request_import: ['request.review'],
   gift_receipt: ['inventory.read'],
   ar_collection: ['ar.read'],
@@ -300,6 +303,9 @@ const READ: Record<ErpOpType, Permission[]> = {
   po_reject_followup: ['purchase.manage', 'inventory.approve'],
   // WCP RD-04 新建部门：与新建接口一致（管组织架构的）
   oa_org_dept_create: ['hr.org', 'staff.manage'],
+  // 8.2.46 业财法审批：登录就能发起、处理，只能查回、作废自己的（SELF_OPS）
+  gf_create: [],
+  gf_act: [],
 };
 
 export async function lookupErpOp(db: Db, key: string, type: ErpOpType): Promise<ErpOpLookup> {
@@ -312,6 +318,15 @@ export async function lookupErpOp(db: Db, key: string, type: ErpOpType): Promise
       return { found: true, abandoned: false, refId, advanceId: s ? Number(s.advanceId) : undefined };
     }
     return { found: true, abandoned: false, refId };
+  }
+  // 业财法审批（8.2.46）：发起的编号记在事项上（refId 是事项），处理的记在审批记录上（refId 是事项）
+  if (type === 'gf_create') {
+    const [d] = await db<{ id: number }[]>`SELECT id FROM gf_docs WHERE client_key = ${key}::uuid`;
+    if (d) return { found: true, abandoned: false, refId: Number(d.id) };
+  }
+  if (type === 'gf_act') {
+    const [a] = await db<{ docId: number }[]>`SELECT f.doc_id FROM gf_flow_actions x JOIN gf_flows f ON f.id = x.flow_id WHERE x.client_key = ${key}::uuid`;
+    if (a) return { found: true, abandoned: false, refId: Number(a.docId) };
   }
   // UI 工作台（8.1.1）的发布、回滚：编号记在版本上，refId 是那一版
   // 价目表录入：导入草稿的编号记在 price_catalog_import_ops（refId 是那份草稿；已被替换、放弃的没有 refId），
@@ -431,7 +446,18 @@ const TypeQuery = z.object({ type: z.enum(ERP_OP_TYPES, '缺少原操作的业�
 const AbandonInput = TypeQuery.extend({ summary: z.string().trim().max(200).default('') });
 
 /** 登录就能做、只能查回与作废自己那一笔的操作（OA-06 打卡、OA-07 提交人脸录入、OA-10 办公审批的提交与处理、8.1.51 商城补资料重提、选定 / 撤下方案） */
-const SELF_OPS: ReadonlySet<ErpOpType> = new Set(['oa_punch', 'oa_face_enroll', 'oa_approval_submit', 'oa_approval_act', 'oa_im_group', 'mall_resubmit', 'mall_quote_act', 'mall_terminate']);
+const SELF_OPS: ReadonlySet<ErpOpType> = new Set([
+  'oa_punch',
+  'oa_face_enroll',
+  'oa_approval_submit',
+  'oa_approval_act',
+  'oa_im_group',
+  'mall_resubmit',
+  'mall_quote_act',
+  'mall_terminate',
+  'gf_create',
+  'gf_act',
+]);
 /** 排班与排班授权：考勤管理员全看全作废；部门经理与被授权人只能查回与作废自己那一笔 */
 const SCHEDULE_OPS: ReadonlySet<ErpOpType> = new Set(['oa_schedule_save', 'oa_schedule_publish', 'oa_schedule_grant']);
 
@@ -447,7 +473,14 @@ async function scheduleOpScope(db: Db, key: string, type: ErpOpType, actor: Acto
 
 async function customerOpScope(db: Db, key: string, type: ErpOpType, actor: Parameters<typeof can>[0] & { id: number }) {
   if (SELF_OPS.has(type)) {
-    const owners = await db`SELECT staff_id FROM idempotency_keys WHERE key=${key}::uuid UNION SELECT staff_id FROM op_fences WHERE key=${key}::uuid AND op_type=${type}`;
+    // 业财法审批（8.2.46）：编号记在事项、审批记录自己的表里（发起人、处理人）
+    const own =
+      type === 'gf_create'
+        ? db`UNION SELECT created_by AS staff_id FROM gf_docs WHERE client_key = ${key}::uuid`
+        : type === 'gf_act'
+          ? db`UNION SELECT actor_id AS staff_id FROM gf_flow_actions WHERE client_key = ${key}::uuid`
+          : db``;
+    const owners = await db`SELECT staff_id FROM idempotency_keys WHERE key=${key}::uuid UNION SELECT staff_id FROM op_fences WHERE key=${key}::uuid AND op_type=${type} ${own}`;
     if (owners.some((row) => Number(row.staffId) !== actor.id)) throw forbidden('只能查回或作废自己的这类操作（打卡、人脸录入、办公审批）');
     return;
   }
