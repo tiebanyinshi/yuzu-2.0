@@ -25,7 +25,11 @@ export type PendingKind =
   | 'academy_daily'
   | 'academy_complete'
   | 'academy_tutor'
-  | 'academy_signoff';
+  | 'academy_signoff'
+  // 排班管理与授权（1.4.0）：保存排班、发布排班（同一个考勤组，ref 写考勤组编号）；排班授权（新建 ref 写「new」，撤销写授权编号）
+  | 'schedule_save'
+  | 'schedule_publish'
+  | 'schedule_grant';
 
 export interface PendingOp {
   /** 谁发的（按人分开存） */
@@ -44,7 +48,14 @@ export interface PendingOp {
 }
 
 /** 能在门店系统作废原编号的（第 2.8 节）：员工小程序端口 /ops/:key/abandon 认的业务类型 */
-const FENCE_TYPES: Partial<Record<PendingKind, string>> = { punch: 'oa_punch', approval_submit: 'oa_approval_submit', approval_act: 'oa_approval_act' };
+const FENCE_TYPES: Partial<Record<PendingKind, string>> = {
+  punch: 'oa_punch',
+  approval_submit: 'oa_approval_submit',
+  approval_act: 'oa_approval_act',
+  schedule_save: 'oa_schedule_save',
+  schedule_publish: 'oa_schedule_publish',
+  schedule_grant: 'oa_schedule_grant',
+};
 
 const keyOf = (staffId: number, kind: PendingKind, ref?: number | string) => `wcp_pending:${staffId}:${kind}${ref ? `:${ref}` : ''}`;
 

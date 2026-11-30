@@ -9,6 +9,7 @@ export { managesOrg, NOT_EMPLOYEE_ROLES, orgScope, storeCond } from './org';
 export type { OrgScope } from './org';
 export { registerOaPunchRoutes } from './punches';
 export { registerOaScheduleRoutes } from './schedules';
+export { registerOaScheduleGrantRoutes, resolveScheduleAccess } from './schedule-grants';
 export { registerOaAttendanceDailyRoutes } from './attendance-daily';
 export { registerOaLeaveRoutes } from './leave';
 export { registerOaAttachmentRoutes } from './attachments';

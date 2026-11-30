@@ -50,3 +50,6 @@
 .tag + .tag {
   margin-left: 8rpx;
 }
+.manage {
+  text-align: right;
+}

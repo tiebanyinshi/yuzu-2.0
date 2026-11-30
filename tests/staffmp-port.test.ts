@@ -59,11 +59,14 @@ describe('端口的边界与白名单', () => {
   });
 
   it('白名单里的每一条都对得上真实的路由，没有管理接口', () => {
+    // 特意放行的：排班授权（员工小程序 1.4.0，店主 2026-11-30「员工个人功能都放进小程序」）——人事、部门经理在手机上授权排班，
+    // 谁能看、能授由门店系统 resolveScheduleAccess 当场核对（tests/staffmp-schedule.test.ts）
+    const deliberate = new Set(['GET /api/oa/attendance/schedule-grants', 'POST /api/oa/attendance/schedule-grants', 'POST /api/oa/attendance/schedule-grants/:id/revoke']);
     for (const entry of STAFFMP_ALLOWLIST) {
       const [method, url] = entry.split(' ') as ['GET' | 'POST', string];
       expect(staffApp.hasRoute({ method, url }), entry).toBe(true);
       expect(url, entry).not.toMatch(/^\/api\/(admin|erp)\//);
-      expect(url, entry).not.toMatch(/payroll\/|employees|grants|setup|templates\/|\/all\b|board/);
+      if (!deliberate.has(entry)) expect(url, entry).not.toMatch(/payroll\/|employees|grants|setup|templates\/|\/all\b|board/);
     }
   });
 
@@ -76,7 +79,8 @@ describe('端口的边界与白名单', () => {
       '/api/auth/login',
       '/api/staffmp/oa/attendance/punches',
       '/api/staffmp/oa/payroll/batches',
-      '/api/staffmp/oa/attendance/schedule',
+      '/api/staffmp/oa/attendance/schedule/batch',
+      '/api/staffmp/oa/attendance/setup',
       '/api/staffmp/nope',
     ]) {
       const r = await s('GET', url, token);
