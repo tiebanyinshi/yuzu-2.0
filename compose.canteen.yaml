@@ -1,7 +1,7 @@
 # 开员工食堂（docs/CANTEEN.md 第 9 节）的 yuzu 实例才叠加这个文件：在那台的 .env 里写
 #   COMPOSE_FILE=compose.yaml:compose.canteen.yaml
 # （同时接了小程序的写 COMPOSE_FILE=compose.yaml:compose.mp.yaml:compose.canteen.yaml）
-# 饭卡码的密钥从这里进容器（员工小程序的饭卡码、门口终端核餐要用）。员工端口（staff 域名）8.2.47 起只挂提示页与扫码打开小程序的校验文件，
+# 饭卡码的密钥从这里进容器（员工小程序的饭卡码、门口终端核餐要用）。员工端口（staff 域名）柚子饭堂网页停用后只挂提示页与扫码打开小程序的校验文件，
 # 只让网关服务器经 Tailscale 连（或测试服本机的 tailscale serve），不做端口转发、不对公网开放。
 services:
   app:

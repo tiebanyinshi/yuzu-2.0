@@ -30,7 +30,7 @@ export interface AppConfig {
   initOwner: { username: string; password: string; displayName: string } | null;
   /** 微信小程序（小程序线，docs/MINIPROGRAM.md 第 12 节）：单开的小程序端口，只挂给网关的 /api/mp/*；没设 MP_PORT 就不开 */
   mp: MpConfig;
-  /** 员工食堂（docs/CANTEEN.md）：饭卡码的密钥；staff 域名的员工端口（8.2.47 起只挂提示页与校验文件），没设 CANTEEN_PORT 就不开 */
+  /** 员工食堂（docs/CANTEEN.md）：饭卡码的密钥；staff 域名的员工端口（柚子饭堂网页停用后只挂提示页与校验文件），没设 CANTEEN_PORT 就不开 */
   canteen: CanteenConfig;
   /** 员工小程序「汤崎 WCP」（员工小程序线，docs/STAFF_MP.md 第 5 节）：单开的员工小程序端口，只挂 /api/staffmp/*；没设 STAFFMP_PORT 就不开 */
   staffmp: StaffMpConfig;
@@ -232,7 +232,7 @@ export function loadSmsConfig(env: NodeJS.ProcessEnv, appEnv: AppEnv): SmsConfig
 }
 
 export interface CanteenConfig {
-  /** staff 域名的员工端口（CANTEEN_PORT）：8.2.47 起只挂提示页与扫码打开小程序的校验文件；没设不开 */
+  /** staff 域名的员工端口（CANTEEN_PORT）：柚子饭堂网页停用后只挂提示页与扫码打开小程序的校验文件；没设不开 */
   port: number | null;
   host: string;
   /**
@@ -249,7 +249,7 @@ export interface CanteenConfig {
   qrVerify?: { file: string; content: string } | null;
 }
 
-/** 员工端口：没设 CANTEEN_PORT 不开；端口不能与员工后台、小程序端口相同。8.2.47 起只是提示页，不再要求配饭卡码密钥 */
+/** 员工端口：没设 CANTEEN_PORT 不开；端口不能与员工后台、小程序端口相同。柚子饭堂网页停用后只是提示页，不再要求配饭卡码密钥 */
 export function loadCanteenConfig(env: NodeJS.ProcessEnv, mainPort: number, mpPort: number | null): CanteenConfig {
   const host = env.CANTEEN_HOST?.trim() || env.HOST || '0.0.0.0';
   const codeSecret = env.CANTEEN_CODE_SECRET?.trim() || null;
