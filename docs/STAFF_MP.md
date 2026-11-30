@@ -102,7 +102,7 @@
 顶上的搜索框搜入口名（打「工资」出工资条、打「假」出请假与假期余额）。入口图标一律细线图标、单色，不用表情。
 
 - **发起申请**：审批模板是后台定的表单（`/api/oa/approval/templates`），小程序照模板的字段画表单（文字、多行文字、数字、日期、时间、选项、照片附件），提交走网页同一个接口、带操作编号；没提交出去的内容留在手机上（草稿）。服务端给的出路都能接上：考勤记录里的缺卡一点「补卡」带着日期、班次进补卡单；工资条「有异议」带着那一月进工资条异议单。模板里有小程序画不了的字段类型时，这一个模板写「请在 WCP 网页上提交」。
-- **工作台那一批的做法**（C）：模板现有的十二种字段都画（附件只收照片，文件在网页上传）；假种从「我的假期」带出来，班次从那天的排班带出来，关联单从「我发起的已通过」带出来；草稿按人、按模板存在手机上（不存照片）。审批人只有「同意」「驳回」，**转交**要选人（`oa/approval/people` 不在白名单），这一版在网页上做。
+- **工作台那一批的做法**（C）：模板现有的十二种字段都画（附件只收照片，文件在网页上传）；假种从「我的假期」带出来，班次从那天的排班带出来，关联单从「我发起的已通过」带出来；草稿按人、按模板存在手机上（不存照片）。审批人有「同意」「驳回」；**转交**（选一位在职同事）1.3.0 起也在小程序里做（`oa/approval/people` 放进白名单，第 11.2 节）。
 - **结果待确认**（第 2.8 节）在手机上按人分开存；没确定以前同一处（自己的打卡、同一个模板的申请、同一张单的处理）不发新的，手机上没有「放弃」按钮（查不到也不能断定没生效）。原样重提被门店明确拒绝时不能断定前一次没生效（打卡在锁编号以前先核对考勤组与位置，前一次可能还在路上；Codex 审查 #53）：打卡、发起申请、处理审批由小程序自动在门店系统**确认作废**原编号（`POST /api/staffmp/ops/:key/abandon`，与网页的「确认作废」同一套）——前一次已经办了的，再原样重提一次拿回原来那一次；作废登记上了，前一次之后才到也整笔回滚，这才算被拒；作废没有明确结果的照旧留着；原样重提撞上「换了门店」（`STORE_SWITCHED`）的也这样先作废，门店系统查到前一次办了的就算办好了（拿不回当时的结果，重新取一次页面）。学堂的开卷、交卷、每日一练、学完了没有作废，重提被拒就算被拒（都按编号、课时或卷子认，前一次办了的重提回原来那一次）。没登录（401）不算拒绝，登录以后原样重提。
 
 ### 2.5 我的
@@ -249,7 +249,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 - **PR 标题与标签**：【员工小程序线】开头、「员工小程序线」标签；报告第一行 `【员工小程序线·测试】→ 员工小程序线 · PR #<号> · <完整 SHA>`；按文件归线时这些目录里的问题归员工小程序线。
 - **线范围检查**：CI 的「线范围」检查（`scripts/check-line-scope.mjs`）加上员工小程序线：标题、标签是员工小程序线的 PR 只能改上面的目录与登记处。这一次是立项，要动到 CI 与检查脚本本身，按主线的高风险改动走 Codex 审查。
 - **合并**：子 PR 合进集成分支由员工小程序线自己在 CI 与审查都没有问题后合并；集成 PR 合进 `main` 照主线的规矩（CI 与 Codex 审查都没有问题后合并，店主另有安排的照店主的，SP02）。
-- **版本号**：员工小程序自己的版本在 `staff-miniprogram/package.json`（从 `1.0.0` 起，上传体验版、正式版用它；第二版 1.1.0；第一次提审被驳回以后修连接地址的是 1.1.1；过渡期柚子饭堂账号也能登录的是 1.2.0；登录页隐私同意改成自己勾选的是 1.2.1；打卡围栏与排班排版（WCP RD-05、RD-06）的是 1.2.2）；服务端的改动随 yuzu 的版本号发。**员工小程序线不改 yuzu 的版本号与 `CHANGELOG.md`**：线范围检查（`scripts/check-line-scope.mjs`）不让员工小程序线的 PR 改，与顾客小程序线一样，代码随主线的下一个版本标签一起发。第一版的 8.2.26 是这条检查进 main 以前（集成 PR 自己带进去的）合的。
+- **版本号**：员工小程序自己的版本在 `staff-miniprogram/package.json`（从 `1.0.0` 起，上传体验版、正式版用它；第二版 1.1.0；第一次提审被驳回以后修连接地址的是 1.1.1；过渡期柚子饭堂账号也能登录的是 1.2.0；登录页隐私同意改成自己勾选的是 1.2.1；打卡围栏与排班排版（WCP RD-05、RD-06）的是 1.2.2；审批转交的是 1.3.0，之后第 11.2 节的几样各加中间一位）；服务端的改动随 yuzu 的版本号发。**员工小程序线不改 yuzu 的版本号与 `CHANGELOG.md`**：线范围检查（`scripts/check-line-scope.mjs`）不让员工小程序线的 PR 改，与顾客小程序线一样，代码随主线的下一个版本标签一起发。第一版的 8.2.26 是这条检查进 main 以前（集成 PR 自己带进去的）合的。
 
 ## 8. 接口与数据
 
@@ -277,7 +277,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 
 ### 8.2 白名单里的接口（第一版）
 
-打卡与考勤：`GET oa/attendance/today`、`POST oa/attendance/punch`、`GET oa/me/schedule`、`GET oa/me/shifts`（「我的排班」下的「班次信息」，只读，WCP RD-06，1.2.2）、`GET oa/me/attendance`、`GET oa/me/leave`、`POST oa/attachments`（外勤照片）、`GET oa/attachments/:id`、`GET oa/attachments/:id/thumb`。审批：`GET oa/approval/templates`、`POST oa/approvals`（发起申请：照模板画表单、带操作编号提交，工作台那一批加）、`GET oa/approvals`、`GET oa/approvals/summary`、`GET oa/approvals/:id`、`POST oa/approvals/:id/act`、`POST oa/approvals/:id/read`。通知与公告：`GET oa/notifications`、`GET oa/notifications/unread-count`、`POST oa/notifications/read`、`GET oa/announcements`、`GET oa/announcements/:id`、`POST oa/announcements/:id/read`。人事：`GET oa/my/payslips`、`GET oa/my/payslips/:id`、`POST oa/my/payslips/:id/sign`、`GET oa/directory`。员工培训：`GET training/folders`、`GET training/search`、`GET training/folders/:id/files`、`GET training/files/:id/content`、`POST training/files/:id/viewed`。账号：`GET auth/position-options`、`POST auth/position`（外面是 `account/…`）。都在前缀 `/api/staffmp/` 下；以 `allowlist.ts` 为准。
+打卡与考勤：`GET oa/attendance/today`、`POST oa/attendance/punch`、`GET oa/me/schedule`、`GET oa/me/shifts`（「我的排班」下的「班次信息」，只读，WCP RD-06，1.2.2）、`GET oa/me/attendance`、`GET oa/me/leave`、`POST oa/attachments`（外勤照片）、`GET oa/attachments/:id`、`GET oa/attachments/:id/thumb`。审批：`GET oa/approval/templates`、`POST oa/approvals`（发起申请：照模板画表单、带操作编号提交，工作台那一批加）、`GET oa/approvals`、`GET oa/approvals/summary`、`GET oa/approvals/:id`、`POST oa/approvals/:id/act`、`POST oa/approvals/:id/read`、`GET oa/approval/people`（转交时选的人：在职员工的名字与部门，只读，1.3.0）。通知与公告：`GET oa/notifications`、`GET oa/notifications/unread-count`、`POST oa/notifications/read`、`GET oa/announcements`、`GET oa/announcements/:id`、`POST oa/announcements/:id/read`。人事：`GET oa/my/payslips`、`GET oa/my/payslips/:id`、`POST oa/my/payslips/:id/sign`、`GET oa/directory`。员工培训：`GET training/folders`、`GET training/search`、`GET training/folders/:id/files`、`GET training/files/:id/content`、`POST training/files/:id/viewed`。账号：`GET auth/position-options`、`POST auth/position`（外面是 `account/…`）。都在前缀 `/api/staffmp/` 下；以 `allowlist.ts` 为准。
 
 汤崎学堂（F 批）：`GET academy/home`、`GET academy/courses`、`GET academy/courses/:id`、`GET academy/lessons/:id`（附解析好的块）、`POST academy/lessons/:id/ping`、`POST academy/lessons/:id/complete`、`POST academy/lessons/:id/quiz`（开卷，带操作编号）、`POST academy/attempts/:id/submit`、`GET academy/attempts/:id`、`GET academy/daily`、`POST academy/daily/answer`（带操作编号）、`GET academy/paths/:id`。只放小程序页面用到的：「我的」、地图列表、榜单、课程评分、带教签核、问柚子这一版没有页面，也不挂。
 
@@ -342,7 +342,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 
 ## 11. 这一版不做
 
-聊天（WCP 网页的即时通讯）、人脸录入与要人脸的打卡（这类考勤组在小程序里提示去网页打，SP13）、厨师发布菜单与柚子信箱（照旧在柚子饭堂网页，SP11）、长期订阅消息（办公类目一般拿不到；发起申请时可以顺手问一句「结果出来提醒我」用一次性订阅，SP08）、多门店切换（登录进最近用过的门店、定在那一家，网页上换门店不跟着变，SP09）、公众号与企业微信。
+（店主 2026-11-30 改了：网页 WCP 只留后台，下面的聊天、人脸录入与要人脸的打卡排进第 11.2 节。）聊天（WCP 网页的即时通讯）、人脸录入与要人脸的打卡（这类考勤组在小程序里提示去网页打，SP13）、厨师发布菜单与柚子信箱（照旧在柚子饭堂网页，SP11）、长期订阅消息（办公类目一般拿不到；发起申请时可以顺手问一句「结果出来提醒我」用一次性订阅，SP08）、多门店切换（登录进最近用过的门店、定在那一家，网页上换门店不跟着变，SP09）、公众号与企业微信。
 
 ## 11.1 第二版排期（8.2.26 合进 main 以后，2026-11-28）
 
@@ -360,6 +360,29 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 **进度（2026-11-29）**：第一次提审被驳回（审核的手机上登录页「现在连不上门店系统」：审核机跑开发版，开发版原来一律连 127.0.0.1），第 1 样先修这一处：员工小程序 1.1.1 只有开发者工具里的开发版连本机，手机上的开发版连正式服（第 10 节第 9 条）。
 
 **进度（2026-11-28）**：第二版已合进 main（[#75](https://github.com/tiebanyinshi/yuzu-2.0/pull/75)，合并提交 `212ef13`，随主线下一个版本标签发）；剩下第 1 样（真机修正），等店主上传体验版、真机走一遍报了问题再做，Codex 在 #75 上合并后补报的问题也在下一个 PR 里修。店主「直接全部开发完就行」「用一次提交」——第 2、3、4 样（带教签核与问柚子也放进来，SP20）在一个提交里做完（[#75](https://github.com/tiebanyinshi/yuzu-2.0/pull/75)，交接说明 `docs/HANDOFF_STAFFMP2.md`；不改 yuzu 的版本号，随主线下一个版本标签发，见第 8 节「版本号」）；第 1 样要等真机试过才有东西改。原定的做法是：每一样一个子 PR（各自过 CI 与 Codex 审查，每个最多 5 轮），合进这一版的集成分支，最后用一个版本号合进 main。白名单加接口照第 5.3 节、第 8.2 节写清用途，`tests/staffmp-port.test.ts` 核对。
+
+## 11.2 第三版：网页上的个人功能都搬进小程序（店主 2026-11-30）
+
+店主 2026-11-30 定：**网页 WCP（`sys.yuzusystem.xyz/oa`）以后打开直接是后台，员工个人的 WCP 功能全部只在员工小程序里用，网页不再留个人页面**（「目前没人在网页上用，由你们补齐即可」，主线会话转来，店主在员工小程序会话里确认）。网页 `/oa` 有、小程序还没有的五样，**按从小到大做**（店主），每样一个员工小程序版本（加中间一位），各自过 CI 与 Codex 审查再合：
+
+| 顺序 | 做什么 | 版本 | 要注意的 |
+| ---- | ------ | ---- | -------- |
+| 1 | **审批转交**：审批人在审批单上选一位在职同事转交 | 1.3.0（已做） | 白名单加只读的 `GET /api/oa/approval/people` |
+| 2 | **排班管理与授权**（网页 `/oa/schedule/manage`、`grants`）：有权限的人在手机上排班、给别人排班的权限 | 1.4.0 | 手机上的排班表格怎么排（按人、按天）先出样子 |
+| 3 | **业财法审批**（网页 `/oa/gov`）：发起、审批、看进度 | 1.5.0 | 表单字段比 OA 审批多（金额、附件、关联单） |
+| 4 | **人脸录入与要刷脸的打卡**（现在这类考勤组在小程序里提示去网页打，SP13） | 1.6.0 | 收集人脸照片是敏感个人信息：隐私保护指引要改，可能还要补类目资质，提审可能被卡，先问清楚再提审 |
+| 5 | **消息**（单聊、群聊） | 1.7.0 | 要实时连接（小程序后台配 socket 合法域名）；小程序在后台收不到消息，提醒另想办法 |
+
+- 每做完一样，网页 `/oa` 上对应的个人页面由主线收掉（不在员工小程序线的范围里）。
+- **主线另外在做的**（主线会话转来的预告，接口由主线做好后再说明，员工小程序线先不动）：工作台加「应用」区：
+  - 柚子饭堂：所有人看菜单、饭卡码；出品部的人改菜单、扫码核餐；
+  - 安保巡场：只有保安部能用，其他部门点开提示看不了；「扫一扫」要认已经贴出去的旧码 `https://staff.yuzusystem.xyz/#patrol=<码>`；
+  - 跟柚子说：单独的入口，人事账号在小程序里收到新留言提醒、回复。
+
+  柚子饭堂网页 `staff.yuzusystem.xyz` 之后关掉，饭堂账号全部停用。
+- **饭堂门口的商米终端**（店主 2026-11-30，交给主线会话做）：在门店系统上做一个终端专用的扫码页，用设备钥匙登录，只能核餐；页面照商米收银机的界面做，不要摄像头扫码；扫码成功、失败的员工清单做成页面的主要部分，注意视觉层次，做好语音播报。终端页上线以前柚子饭堂网页不关（`docs/ACCOUNT_UNIFY.md` 第 5 节）。
+
+**进度（2026-11-30，1.3.0）**：审批转交做好：审批单上轮到我审批时多一个「转交给别人审批」，展开后搜姓名或部门（最多列 30 位，不列自己和发起人），点一位同事先确认「转交给某某？这一步改由他审批」，再带操作编号提交（「结果待确认」照旧只能原样重提）；上面写的意见一起带过去。门店系统的员工小程序端口放行 `GET /api/oa/approval/people`（`tests/staffmp-port.test.ts` 核对转交、原样重提、转交后轮到新的人），随主线下一个版本标签发。
 
 ## 12. 默认做法
 
