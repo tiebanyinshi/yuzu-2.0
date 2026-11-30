@@ -1,0 +1,134 @@
+// 8.2.44 WCP 应用工作台第 2 批（店主 2026-11-30，docs/V8244_WCP_APP_PERMS.md）：柚子饭堂的职责改按 WCP 岗位给。
+//   · 出品部负责人、员工有「改菜单」「核餐」，人力行政部负责人、员工有「柚子信箱」（迁移 781 的建议权限）；
+//   · 人事只有柚子信箱权限的也能在后台看、回信箱，饭堂别的接口进不去；员工发一条留言，人事收到 WCP 通知（总裁不发）；
+//   · 巡场：饭卡对上了 WCP 账号的只认保安部；还没对上的照旧按设置里的巡场部门（过渡到柚子饭堂网页停用）。
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { canteenDutiesOf } from '../src/shared/canteen';
+import { patrolAccess } from '../src/server/modules/patrol';
+import { submitFeedback } from '../src/server/modules/canteen/feedback';
+import type { CanteenSessionEmployee } from '../src/server/modules/canteen/portal-auth';
+import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+
+let ctx: TestContext;
+const owner = <T = any>(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => api<T>(ctx.app, ctx.owner, method, url, payload);
+const permissionsOf = async (phone: string) => ((await api(ctx.app, await login(ctx.app, phone), 'GET', '/api/auth/me')).body as { permissions: string[] }).permissions;
+
+async function account(phone: string, displayName: string, position: string) {
+  const r = await owner<{ id: number }>('POST', '/api/staff', { phone, displayName, position, empNo: null, password: PASSWORD });
+  expect(r.status, JSON.stringify(r.body)).toBe(201);
+  await ctx.sql`UPDATE staff SET must_change_password = false WHERE id = ${r.body.id}`;
+  return Number(r.body.id);
+}
+
+async function card(empNo: string, name: string, departmentId: number | null, staffId: number | null) {
+  const made = await owner('POST', '/api/erp/canteen/employees', { empNo, name, role: 'staff', departmentId });
+  expect(made.status, JSON.stringify(made.body)).toBe(200);
+  const id = Number(made.body.employee.id);
+  if (staffId !== null) await ctx.sql`INSERT INTO staffmp_canteen_links (staff_id, employee_id, method, linked_by) VALUES (${staffId}, ${id}, 'admin', ${ctx.ownerId})`;
+  return id;
+}
+
+beforeAll(async () => {
+  ctx = await setup();
+  expect((await owner('PUT', '/api/erp/modules', { modules: { canteen: true, patrol: true } })).status).toBe(200);
+});
+afterAll(async () => {
+  await ctx?.close();
+});
+
+describe('柚子饭堂的职责按 WCP 岗位（8.2.44）', () => {
+  it('出品部有改菜单、核餐；人力行政部有柚子信箱；前厅都没有', async () => {
+    await account('13800000101', '出品员工', 'kitchen.staff');
+    await account('13800000102', '出品主管', 'kitchen.lead');
+    await account('13800000103', '人事员工', 'hr.staff');
+    await account('13800000104', '前厅员工', 'front.staff');
+    expect(canteenDutiesOf(await permissionsOf('13800000101'))).toEqual({ menu: true, checkin: true, mailbox: false });
+    expect(canteenDutiesOf(await permissionsOf('13800000102'))).toEqual({ menu: true, checkin: true, mailbox: false });
+    expect(canteenDutiesOf(await permissionsOf('13800000103'))).toEqual({ menu: false, checkin: false, mailbox: true });
+    expect(canteenDutiesOf(await permissionsOf('13800000104'))).toEqual({ menu: false, checkin: false, mailbox: false });
+  });
+
+  it('人事只有柚子信箱：后台信箱能看、能回，饭堂别的接口不行；员工发留言，人事收到 WCP 通知（总裁不发）', async () => {
+    const hr = await login(ctx.app, '13800000103');
+    const emp = await card('YZ01', '小留言', null, null);
+    const me = { id: emp, empNo: 'YZ01', name: '小留言', role: 'staff', avatar: '', departmentId: null, codeEpoch: 1 } as CanteenSessionEmployee;
+    const sent = await submitFeedback(ctx.sql, me, { clientKey: randomUUID(), kind: 'wish', content: '想要一台咖啡机' }, ctx.config.timezone);
+    const notes = await ctx.sql<{ staffId: number; title: string; body: string }[]>`
+      SELECT staff_id, title, body FROM oa_notifications WHERE ref_type = 'canteen_mailbox' ORDER BY staff_id`;
+    const [hrStaff] = await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = '13800000103'`;
+    expect(notes.map((n) => Number(n.staffId))).toEqual([Number(hrStaff!.id)]);
+    expect(notes[0]).toMatchObject({ title: '柚子信箱有新留言', body: '小留言：想要一台咖啡机' });
+
+    const list = await api(ctx.app, hr, 'GET', '/api/erp/canteen/feedback');
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    expect(list.body.rows.map((r: { id: number }) => r.id)).toContain(sent.id);
+    const reply = await api(ctx.app, hr, 'POST', `/api/erp/canteen/feedback/${sent.id}/reply`, { clientKey: randomUUID(), reply: '收到，柚子去问问' });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect((await api(ctx.app, hr, 'GET', '/api/erp/canteen/overview')).status).toBe(403);
+    expect((await api(ctx.app, hr, 'GET', '/api/erp/canteen/employees')).status).toBe(403);
+    // 出品部没有信箱
+    expect((await api(ctx.app, await login(ctx.app, '13800000101'), 'GET', '/api/erp/canteen/feedback')).status).toBe(403);
+  });
+});
+
+describe('巡场只认保安部（8.2.44）', () => {
+  it('对上了 WCP 账号的按岗位；还没对上的照旧按巡场部门与指定能看记录的人', async () => {
+    const [dept] = await ctx.sql<{ id: number }[]>`INSERT INTO departments (name) VALUES ('旧安保部') RETURNING id`;
+    const deptId = Number(dept!.id);
+    const legacy = await card('AB01', '旧保安', deptId, null);
+    const viewer = await card('AB02', '旧组长', null, null);
+    // 在旧巡场部门里、但已经对上前厅的 WCP 账号：按岗位，不能巡
+    const movedOn = await card('AB03', '调去前厅', deptId, await account('13800000201', '调去前厅', 'front.staff'));
+    const guard = await card('AB04', '新保安', null, await account('13800000202', '新保安', 'security.staff'));
+    const settings = (await owner('GET', '/api/erp/patrol/settings')).body;
+    const saved = await owner('PUT', '/api/erp/patrol/settings', { departmentIds: [deptId], viewerIds: [viewer], rev: settings.rev });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+
+    expect(await patrolAccess(ctx.sql, legacy)).toEqual({ scan: true, view: false });
+    expect(await patrolAccess(ctx.sql, viewer)).toEqual({ scan: false, view: true });
+    expect(await patrolAccess(ctx.sql, movedOn)).toEqual({ scan: false, view: false });
+    expect(await patrolAccess(ctx.sql, guard)).toEqual({ scan: true, view: false });
+    // 设置页的「巡场的人」：旧保安 + 新保安
+    expect((await owner('GET', '/api/erp/patrol/settings')).body.patrolStaffCount).toBe(2);
+  });
+});
+
+describe('人事管员工账号与岗位权限（8.2.44，店主「人事要给员工账号管理和岗位权限」）', () => {
+  it('人力行政部负责人能开、改普通账号，能调岗位权限；碰不了总裁、技术支持部的账号，加不了「修改经营规则」', async () => {
+    await account('13800000301', '人事主管', 'hr.lead');
+    const hr = await login(ctx.app, '13800000301');
+    const perms = await permissionsOf('13800000301');
+    expect(perms).toEqual(expect.arrayContaining(['staff.manage', 'positions.manage']));
+    expect(perms).not.toContain('settings.manage');
+
+    // 开普通账号可以；开技术支持部、总裁的不行
+    const ok = await api(ctx.app, hr, 'POST', '/api/staff', { phone: '13800000302', displayName: '新前厅', position: 'front.staff', empNo: null, password: PASSWORD });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+    expect((await api(ctx.app, hr, 'POST', '/api/staff', { phone: '13800000303', displayName: '想当技术', position: 'tech.staff', empNo: null, password: PASSWORD })).status).toBe(403);
+    expect((await api(ctx.app, hr, 'POST', '/api/staff', { phone: '13800000304', displayName: '想当总裁', position: 'president', empNo: null, password: PASSWORD })).status).toBe(403);
+    // 把普通账号改成技术支持部不行；重置总裁的密码不行；给总裁办离职不行
+    const newId = Number(ok.body.id);
+    expect((await api(ctx.app, hr, 'PUT', `/api/staff/${newId}`, { displayName: '新前厅', active: true, position: 'tech.lead' })).status).toBe(403);
+    expect((await api(ctx.app, hr, 'POST', `/api/staff/${ctx.ownerId}/reset-password`)).status).toBe(403);
+    const [prof] = await ctx.sql<{ version: number }[]>`SELECT version FROM staff_profiles WHERE staff_id = ${ctx.ownerId}`;
+    const leave = await api(ctx.app, hr, 'POST', `/api/oa/employees/${ctx.ownerId}/leave`, { leaveDate: '2026-11-30', version: prof?.version ?? 0 });
+    expect(leave.status, JSON.stringify(leave.body)).toBe(403);
+    // 员工小程序的开关照旧只有总裁能改
+    expect((await api(ctx.app, hr, 'PUT', '/api/admin/staffmp/settings', { enabled: true })).status).toBe(403);
+    // 改自己的姓名可以（不会被「不能取消自己的总裁」挡住）
+    const [me] = await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = '13800000301'`;
+    expect((await api(ctx.app, hr, 'PUT', `/api/staff/${me!.id}`, { displayName: '人事主管甲', active: true })).status).toBe(200);
+
+    // 岗位权限：能给前厅员工加一项；加「修改经营规则」不行
+    const view = (await api(ctx.app, hr, 'GET', '/api/admin/position-catalog')).body as {
+      departments: { positions: { key: string; suggested: string[]; version: string }[] }[];
+    };
+    const front = view.departments.flatMap((d) => d.positions).find((p) => p.key === 'front.staff')!;
+    const saved = await api(ctx.app, hr, 'PUT', '/api/admin/position-catalog/front.staff', { permissions: [...front.suggested, 'ledger.readHistory'], version: front.version });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const after = (await api(ctx.app, hr, 'GET', '/api/admin/position-catalog')).body as typeof view;
+    const front2 = after.departments.flatMap((d) => d.positions).find((p) => p.key === 'front.staff')!;
+    expect((await api(ctx.app, hr, 'PUT', '/api/admin/position-catalog/front.staff', { permissions: [...front2.suggested, 'settings.manage'], version: front2.version })).status).toBe(400);
+  });
+});

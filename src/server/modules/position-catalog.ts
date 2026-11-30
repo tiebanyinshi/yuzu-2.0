@@ -11,7 +11,7 @@ import type { EditablePosition, PositionCatalogLog, PositionCatalogPosition, Pos
 import { ALL_PERMISSIONS, LOCKED_PERMISSIONS, PERMISSION_GROUPS, PERMISSION_LABELS, type Permission } from '@shared/permissions';
 import { ADMIN_LEVEL_LABELS, isPositionKey } from '@shared/positions';
 import type { Db } from '../db';
-import { guard, guardAny } from '../auth/guard';
+import { guardAny } from '../auth/guard';
 import { knownPermissions, loadRoleOverrides, loadSuggestions } from '../auth/role-permissions';
 import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
@@ -199,7 +199,7 @@ export async function positionCatalogWorkbook(db: Db): Promise<Buffer> {
 }
 
 export function registerPositionCatalogRoutes(app: FastifyInstance, deps: Deps) {
-  const read = { preHandler: guardAny('settings.manage', 'audit.read') };
+  const read = { preHandler: guardAny('settings.manage', 'positions.manage', 'audit.read') };
   app.get('/api/admin/position-catalog', read, async () => positionCatalog(deps.sql));
   app.get('/api/admin/position-catalog/export', read, async (_req, reply) => {
     const buf = await positionCatalogWorkbook(deps.sql);
@@ -207,8 +207,8 @@ export function registerPositionCatalogRoutes(app: FastifyInstance, deps: Deps) 
     attachment(reply, `分部门岗位职权配置-${day}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     return reply.send(buf);
   });
-  // 只有超级管理员（总裁）改：与「设立岗位」一样要「修改经营规则」
-  app.put('/api/admin/position-catalog/:key', { preHandler: guard('settings.manage') }, async (req) => {
+  // 总裁，或有「岗位权限」的人事（8.2.44）
+  app.put('/api/admin/position-catalog/:key', { preHandler: guardAny('settings.manage', 'positions.manage') }, async (req) => {
     const { key } = parse(z.object({ key: z.string().max(40) }), req.params);
     return saveSuggestions(deps, key, req.body, req.actor, req.ip);
   });

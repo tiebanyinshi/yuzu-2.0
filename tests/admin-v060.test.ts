@@ -48,7 +48,7 @@ describe('岗位权限可在后台调整', () => {
   });
 
   it('店主专属的权限不能授出；只有店主能改，店总只能看', async () => {
-    const r = await setRole('store_manager', [...(await matrix()).effective.store_manager, 'staff.manage']);
+    const r = await setRole('store_manager', [...(await matrix()).effective.store_manager, 'settings.manage']);
     expect(r.status).toBe(400);
     expect(r.body.error.message).toContain('只属于店主');
     expect((await setRole('duty_manager', [], duty)).status).toBe(403);

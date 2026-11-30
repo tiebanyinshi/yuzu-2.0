@@ -54,11 +54,26 @@ describe('岗位职权数据（P04）', () => {
     const v8223 = rows.filter((r) => r.permission === 'booking.technician').map((r) => r.positionKey);
     expect([...v8223].sort()).toEqual(['front.lead', 'gmo']);
     expect(rows.some((r) => r.positionKey === 'front.staff' && r.permission === 'booking.technician')).toBe(false);
+    // 781（8.2.44 柚子饭堂职责）：改菜单、核餐给出品部两个岗位，柚子信箱给人力行政部两个岗位，总经办三项各记一条
     expect(log.slice(2).map((l) => [l.action, l.positionKey])).toEqual(
-      [...[...announce].sort(), ...[...ledger].sort(), ...[...pettyUse].sort(), ...[...voidLate].sort(), 'finance.lead', ...[...v8223].sort(), 'dining.lead', 'front.lead', 'gmo'].map((k) => [
-        'suggestions',
-        k,
-      ]),
+      [
+        ...[...announce].sort(),
+        ...[...ledger].sort(),
+        ...[...pettyUse].sort(),
+        ...[...voidLate].sort(),
+        'finance.lead',
+        ...[...v8223].sort(),
+        'dining.lead',
+        'front.lead',
+        'gmo',
+        'kitchen.lead',
+        'kitchen.staff',
+        'hr.lead',
+        'hr.staff',
+        'gmo',
+        // 781 第二段：人力行政部负责人加「管理员工账号」「岗位权限」
+        'hr.lead',
+      ].map((k) => ['suggestions', k]),
     );
     await expect(ctx.sql`DELETE FROM position_config_log`).rejects.toThrow();
   });
@@ -130,7 +145,7 @@ describe('分部门岗位职权配置（P05）', () => {
     const stale = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/position-catalog/kangmei.staff', { permissions: before.suggested, version: before.version });
     expect(stale.body.error.code).toBe('POSITION_STALE');
     // 总裁专属
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/position-catalog/kangmei.staff', { permissions: ['staff.manage'], version: after.version })).status).toBe(400);
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/position-catalog/kangmei.staff', { permissions: ['settings.manage'], version: after.version })).status).toBe(400);
     // 没有「修改经营规则」的改不了
     expect((await api(ctx.app, ctx.clerk, 'PUT', '/api/admin/position-catalog/kangmei.staff', { permissions: [], version: after.version })).status).toBe(403);
     // 总裁没有这一行

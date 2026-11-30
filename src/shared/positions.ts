@@ -67,6 +67,11 @@ export type PositionDepartment = OrgDepartment | CustomDepartment;
 /** 平台上拥有全部权限的岗位：总裁，与技术支持部（店主 2026-11-30「员工在平台的权限等同于超级管理员」） */
 export const ALL_PERMISSION_POSITIONS: readonly PositionKey[] = ['president', 'tech.lead', 'tech.staff'];
 export const hasAllPermissions = (position: PositionKey | null | undefined): boolean => !!position && ALL_PERMISSION_POSITIONS.includes(position);
+/**
+ * 最高权限的账号（8.2.44）：总裁（店主）或全部权限的岗位（总裁、技术支持部）。人事有「管理员工账号」以后，
+ * 开、改、重置密码、办离职这几样碰到最高权限的账号，只有最高权限的人自己能做，免得人事把自己或别人升成超级管理员。
+ */
+export const isTopAccount = (role: string, position: string | null | undefined): boolean => role === 'owner' || (!!position && (ALL_PERMISSION_POSITIONS as readonly string[]).includes(position));
 
 /** 表 3 的八列 */
 export const PERMISSION_COLUMNS = [
@@ -140,6 +145,11 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'dining.order': 'entry',
   'dining.ledger': 'dept',
   'dining.kitchen': 'entry',
+  // 柚子饭堂改菜单、核餐（8.2.44，出品部的日常活）
+  'canteen.menu': 'entry',
+  'canteen.checkin': 'entry',
+  // 柚子信箱（8.2.44，人事看、回员工留言）
+  'canteen.mailbox': 'entry',
   'dining.orderRestaurant': 'entry',
   'dining.orderWater': 'entry',
   'dining.orderFruit': 'entry',
@@ -225,6 +235,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'frontdesk.blacklist': 'member',
   // 账号与权限配置
   'staff.manage': 'account',
+  'positions.manage': 'account',
   'staff.dept': 'account',
   'hr.org': 'account',
   'approval.rules': 'account',
@@ -353,9 +364,13 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     ...LEAD_COMMON,
     'patrol.read',
     'canteen.manage',
+    'canteen.mailbox',
     'audit.read',
     'request.create',
     'hr.org',
+    // 8.2.44（店主「人事要给员工账号管理和岗位权限」）：负责人管全部员工账号与岗位权限（开、改总裁与技术支持部的账号不行）
+    'staff.manage',
+    'positions.manage',
     'hr.attendance',
     'oa.templates',
     'oa.all',
@@ -365,7 +380,7 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'oa.announce',
   ],
   // OA-04：人力行政部员工做考勤设置、排班（hr.attendance 算「业务录入」：只有总裁能有「基础数据 / 价格配置」那一列）
-  'hr.staff': [...BASE_OWN, 'request.create', 'hr.attendance'],
+  'hr.staff': [...BASE_OWN, 'request.create', 'hr.attendance', 'canteen.mailbox'],
   'front.lead': [
     ...FRONT_OP,
     ...LEAD_COMMON,
@@ -464,8 +479,8 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'coupon.issue',
   ],
   'kangmei.staff': [...BASE_OWN, 'member.read', 'frontdesk.read', 'frontdesk.operate', 'dining.order', 'dining.orderWater', 'dining.orderFruit', 'dining.voidWater', 'dining.voidFruit', 'benefit.use'],
-  'kitchen.lead': [...BASE_OWN, ...LEAD_COMMON, ...DEPT_STOCK, 'dining.kitchen', 'inventory.read', 'inventory.cost', 'request.stock'],
-  'kitchen.staff': [...BASE_OWN, 'dining.kitchen', 'deptStock.operate'],
+  'kitchen.lead': [...BASE_OWN, ...LEAD_COMMON, ...DEPT_STOCK, 'dining.kitchen', 'inventory.read', 'inventory.cost', 'request.stock', 'canteen.menu', 'canteen.checkin'],
+  'kitchen.staff': [...BASE_OWN, 'dining.kitchen', 'deptStock.operate', 'canteen.menu', 'canteen.checkin'],
   'wellness.lead': [
     ...BASE_OWN,
     ...LEAD_COMMON,
