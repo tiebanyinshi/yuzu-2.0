@@ -24,7 +24,7 @@
         <input class="input" password value="{{password}}" placeholder="在柚子饭堂设的密码" placeholder-class="input-placeholder" maxlength="200" bindinput="onPassword" aria-label="饭堂的密码" />
       </view>
       <button class="btn primary block choice" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onLink">对上</button>
-      <view class="t-caption tip">忘了饭堂密码：找食堂负责人或人事。</view>
+      <view class="t-caption tip">忘了饭堂密码：找人事。</view>
     </block>
     <view wx:if="{{error}}" class="notice error err">{{error}}</view>
   </view>

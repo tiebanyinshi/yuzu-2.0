@@ -1,0 +1,48 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="柚子信箱" />
+  <view class="gutter">
+    <view class="chips top">
+      <view wx:for="{{filters}}" wx:key="key" class="chip {{filter === item.key ? 'on' : ''}}" data-key="{{item.key}}" bindtap="onFilter" aria-role="tab" aria-selected="{{filter === item.key}}">{{item.label}}<text wx:if="{{item.key === 'unread' && unread}}" class="num">（{{unread}}）</text></view>
+    </view>
+    <view wx:for="{{pending}}" wx:key="key" class="notice warn section">
+      <view>{{item.text}}</view>
+      <view class="t-caption">只能按原内容重新提交（门店认出来就回原来那一次）。</view>
+      <button class="btn secondary block gap" hover-class="pressed" hover-stay-time="120" data-key="{{item.key}}" loading="{{busy}}" disabled="{{busy}}" bindtap="onResend">原样重提</button>
+    </view>
+  </view>
+  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
+  <view wx:else class="gutter">
+    <view wx:if="{{!items.length}}" class="t-body muted empty">{{filter === 'unread' ? '没有没看过的留言' : '还没有留言'}}</view>
+    <view wx:for="{{items}}" wx:key="id" class="card card-pad item {{item.unread ? 'fresh' : ''}}">
+      <view class="head">
+        <view class="who">
+          <text class="avatar">{{item.avatar}}</text>
+          <text class="row-title">{{item.name}}</text>
+          <view class="tag neutral kind">{{item.kind}}</view>
+        </view>
+        <view class="t-caption num">{{item.time}}</view>
+      </view>
+      <view class="t-body content" user-select="{{true}}">{{item.content}}</view>
+      <view wx:if="{{item.reply}}" class="reply">
+        <view class="t-caption">回信<text wx:if="{{item.replyMeta}}"> · {{item.replyMeta}}</text></view>
+        <view class="t-body">{{item.reply}}</view>
+      </view>
+      <view class="actions">
+        <view wx:if="{{item.unread}}" class="link" data-id="{{item.id}}" bindtap="onRead" aria-role="button">标为看过</view>
+        <view wx:else class="t-caption">{{item.readBy ? item.readBy + ' 看过' : '看过了'}}</view>
+        <view class="link" data-id="{{item.id}}" bindtap="onReply" aria-role="button">{{item.reply ? '改回信' : '回信'}}</view>
+      </view>
+    </view>
+    <view wx:if="{{total > items.length}}" class="t-caption more">一次最多列 {{items.length}} 条，共 {{total}} 条；要全部的在后台导出。</view>
+  </view>
+
+  <view wx:if="{{replyId}}" class="mask" bindtap="onCloseReply">
+    <view class="sheet" catchtap="noop" role="dialog" aria-label="回信">
+      <view class="t-title-s">给{{replyTo}}回信</view>
+      <view class="t-caption gap">员工看到的是「柚子回信」；再回一次是改回信。</view>
+      <textarea class="input area gap" value="{{replyText}}" maxlength="{{replyMax}}" auto-height focus placeholder="写一句回信" placeholder-class="input-placeholder" bindinput="onReplyInput" aria-label="回信" />
+      <view wx:if="{{replyError}}" class="field-error">{{replyError}}</view>
+      <button class="btn primary block gap" hover-class="pressed" hover-stay-time="120" loading="{{busy}}" disabled="{{busy || !replyText}}" bindtap="onSendReply">回信</button>
+    </view>
+  </view>
+</view>

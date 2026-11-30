@@ -1,0 +1,41 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="跟柚子说" />
+  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
+  <view wx:elif="{{unlinked}}" class="gutter">
+    <view class="notice info section">跟柚子说要先对上饭卡（和柚子饭堂是同一个身份）。</view>
+    <button class="btn primary block section" hover-class="pressed" hover-stay-time="120" bindtap="onLink">去对上饭卡</button>
+  </view>
+  <view wx:else class="gutter">
+    <view wx:if="{{pending}}" class="notice warn section">
+      <view>{{pending}}</view>
+      <view class="t-caption">只能按原内容重新提交（门店认出来就回原来那一条，不会多一条）。</view>
+      <button class="btn secondary block gap" hover-class="pressed" hover-stay-time="120" loading="{{sending}}" disabled="{{sending}}" bindtap="onResend">原样重提</button>
+    </view>
+
+    <view class="card card-pad section">
+      <view class="t-body muted">想要柚子在汤崎的线上空间做的事，或者随便说几句，柚子都会看。</view>
+      <view class="chips gap">
+        <view wx:for="{{kinds}}" wx:key="key" class="chip {{kind === item.key ? 'on' : ''}}" data-key="{{item.key}}" bindtap="onKind" aria-role="radio" aria-checked="{{kind === item.key}}">{{item.label}}</view>
+      </view>
+      <textarea class="input area" value="{{content}}" maxlength="{{max}}" auto-height placeholder="{{kind === 'wish' ? '想要柚子做什么？' : '说点什么吧'}}" placeholder-class="input-placeholder" bindinput="onInput" aria-label="写给柚子" />
+      <view class="t-caption count num">{{count}} / {{max}}</view>
+      <view wx:if="{{formError}}" class="field-error">{{formError}}</view>
+      <button class="btn primary block gap" hover-class="pressed" hover-stay-time="120" loading="{{sending}}" disabled="{{sending || !count}}" bindtap="onSend">发给柚子</button>
+    </view>
+
+    <view class="section-head"><view class="section-title">我说过的</view></view>
+    <view wx:if="{{!rows.length}}" class="t-body muted">还没跟柚子说过话。</view>
+    <view wx:for="{{rows}}" wx:key="id" class="card card-pad item">
+      <view class="head">
+        <view class="tag neutral">{{item.kind}}</view>
+        <view class="t-caption num">{{item.time}}</view>
+      </view>
+      <view class="t-body content">{{item.content}}</view>
+      <view class="tag {{item.tone}} status">{{item.status}}</view>
+      <view wx:if="{{item.reply}}" class="reply">
+        <view class="t-caption">柚子回信<text wx:if="{{item.replyTime}}"> · {{item.replyTime}}</text></view>
+        <view class="t-body">{{item.reply}}</view>
+      </view>
+    </view>
+  </view>
+</view>

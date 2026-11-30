@@ -23,10 +23,20 @@ export const STAFFMP_PASSTHROUGH = [
 ] as const;
 
 /**
- * 员工小程序上能「确认作废」的操作（/api/staffmp/ops/:key/abandon，第 2.8 节）：打卡、发起申请、处理审批；1.4.0 起加保存排班、发布排班、排班授权，1.6.0 起加人脸录入，1.7.1 起加建群。
+ * 员工小程序上能「确认作废」的操作（/api/staffmp/ops/:key/abandon，第 2.8 节）：打卡、发起申请、处理审批；1.4.0 起加保存排班、发布排班、排班授权，1.6.0 起加人脸录入，1.7.1 起加建群，1.8.0 起加柚子信箱回信。
  * 原样重提被门店明确拒绝时，小程序先作废原编号再下结论（AGENTS.md「结果待确认」）
  */
-export const STAFFMP_FENCE_TYPES = ['oa_punch', 'oa_approval_submit', 'oa_approval_act', 'oa_schedule_save', 'oa_schedule_publish', 'oa_schedule_grant', 'oa_face_enroll', 'oa_im_group'] as const;
+export const STAFFMP_FENCE_TYPES = [
+  'oa_punch',
+  'oa_approval_submit',
+  'oa_approval_act',
+  'oa_schedule_save',
+  'oa_schedule_publish',
+  'oa_schedule_grant',
+  'oa_face_enroll',
+  'oa_im_group',
+  'canteen_reply',
+] as const;
 
 /** 小程序把接口回来的地址（例如附件的 /api/oa/attachments/12）换成员工小程序端口上的地址 */
 export function staffMpPath(path: string): string {
@@ -67,9 +77,18 @@ export type StaffMpEntryKey =
   /** 消息（员工小程序 1.7.0）：单聊、群聊（底部「消息」页签；饭堂身份用不了） */
   | 'messages'
   | 'canteen'
+  /** 跟柚子说（员工小程序 1.8.0）：有饭卡的都能发留言、看回信 */
+  | 'canteenFeedback'
+  /** 改菜单（员工小程序 1.8.0）：管菜单的同事 */
+  | 'canteenMenuEdit'
+  /** 核餐：扫饭卡码、手动登记、撤销 */
   | 'canteenScan'
+  /** 柚子信箱（员工小程序 1.8.0）：看留言、标看过、回信（WCP 账号） */
+  | 'canteenMailbox'
   | 'patrol'
-  | 'patrolLog';
+  | 'patrolLog'
+  /** 巡场开着、不在巡场名单里（员工小程序 1.8.0，店主「除了保安部，别的部门点开提示看不了」）：入口照样显示，点开写「巡场只有保安部能用」 */
+  | 'patrolLocked';
 
 /** 不用登录：登录页显示的门店名、版本、实例标识；开没开；是不是模拟微信 */
 export interface StaffMpInfo {

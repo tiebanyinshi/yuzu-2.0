@@ -111,7 +111,8 @@ describe('没对上 WCP 账号的饭堂账号：只给饭堂身份', () => {
       mustChangePassword: false,
       needsPosition: false,
       wechatBound: false,
-      entries: ['canteen'],
+      // 1.8.0：有饭卡的都能跟柚子说；巡场开着、不在巡场名单里的有 patrolLocked（点开写「巡场只有保安部能用」）
+      entries: ['canteen', 'canteenFeedback', 'patrolLocked'],
       canteenOnly: { linked: false },
     });
     // 只记一笔「是员工小程序发的」，会话就是饭堂的会话
@@ -191,7 +192,8 @@ describe('没对上 WCP 账号的饭堂账号：只给饭堂身份', () => {
   it('食堂负责人：入口里有扫码登记', async () => {
     await canteenEmployee('C103', '负责人', { password: WEAK, role: 'manager' });
     const r = await loginAs('C103', WEAK);
-    expect(r.body.me.entries).toEqual(['canteen', 'canteenScan']);
+    // 饭堂身份照旧看饭堂角色：负责人能改菜单、核餐（1.8.0 起 WCP 账号改认岗位，饭堂身份第 4 批停用）
+    expect(r.body.me.entries).toEqual(['canteen', 'canteenFeedback', 'canteenMenuEdit', 'canteenScan', 'patrolLocked']);
     expect((await s('GET', '/api/staffmp/canteen/today', r.body.token)).status).toBe(200);
   });
 
