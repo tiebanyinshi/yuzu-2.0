@@ -86,7 +86,7 @@ Page({
       if (my !== gen) return;
       if (!key) return this.setData({ state: isOffline(e) ? 'offline' : 'error', error: messageOf(e) });
     }
-    // 谁能核餐由门店系统定（1.8.0 起认 WCP 岗位：出品部；用饭堂账号登录的照旧是食堂负责人），这里看「我是谁」给没给核餐的入口
+    // 谁能核餐由门店系统定（1.8.0 起认 WCP 岗位：出品部），这里看「我是谁」给没给核餐的入口
     if (me.entries.indexOf('canteenScan') < 0) return this.setData({ state: 'error', error: '只有管核餐的同事（出品部）能扫码登记：要开通请找人事在岗位权限里安排。' });
     this.setData({ state: 'ready', waiting: loadQueue('checkin', key.me.employee.id).length });
     this.loadToday();

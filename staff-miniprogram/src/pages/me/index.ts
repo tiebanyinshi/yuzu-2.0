@@ -43,7 +43,6 @@ Page({
     error: '',
     hasAcademy: false,
     level: null as LevelCard | null,
-    /** 用柚子饭堂账号登录的饭堂身份要写的那句提示（docs/ACCOUNT_UNIFY.md 第 4 节） */
   },
 
   onLoad() {
@@ -101,7 +100,6 @@ Page({
       appVersion: appVersion() || '开发版',
       serverVersion: versionText(me.build.version, me.build.commit),
       tag: instanceTag(me.build.instance),
-      // 用柚子饭堂账号登录的饭堂身份：没有微信绑定、不能在这里改密码（饭堂密码在柚子饭堂改）
     });
   },
 
@@ -133,7 +131,7 @@ Page({
   onUnbind() {
     wx.showModal({
       title: '解除这个微信？',
-      content: '解除以后，下次打开要用柚子的账号和密码登录。',
+      content: '解除以后，下次打开要用手机号和密码登录。',
       confirmText: '解除',
       cancelText: '先不解除',
       success: (r) => {
