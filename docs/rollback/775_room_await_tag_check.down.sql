@@ -9,7 +9,9 @@ BEGIN
   END IF;
 END $$;
 ALTER TABLE space_room_events DROP CONSTRAINT space_room_events_kind_check;
+ALTER TABLE space_room_events DISABLE TRIGGER space_room_events_append_only;
 DELETE FROM space_room_events WHERE kind IN ('assign', 'tag_check');
+ALTER TABLE space_room_events ENABLE TRIGGER space_room_events_append_only;
 ALTER TABLE space_room_events ADD CONSTRAINT space_room_events_kind_check
   CHECK (kind IN ('register', 'move_out', 'move_in', 'checkout', 'extend', 'merge', 'unmerge', 'dirty', 'cleaned', 'maintenance', 'restore',
                   'revoke', 'backfill', 'room_fee', 'add_item', 'goods', 'wormhole_in', 'wormhole_out'));

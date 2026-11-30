@@ -12,7 +12,7 @@ import { isLobbyBusinessType } from '@shared/room-center';
 import { z } from 'zod';
 import { CALL_TYPES, canServe, gradeLabel, technicianText, tierFor, type CallType, type Technician, type TechnicianBookingHint } from '@shared/technicians';
 import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
-import { normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS } from '@shared/frontdesk';
+import { ZONE_LABELS } from '@shared/frontdesk';
 import { DEFAULT_CLOCKROOM_RULES, type BoardSession, type BoardTechnician, type ClockEventKind, type ClockroomBoard, type ClockroomRules, type PendingLine, type TechState } from '@shared/clockroom';
 import type { ClockSpace } from '@shared/floormap';
 import { isTechnicianBusinessType, spaceLabel, TECHNICIAN_BUSINESS_TYPES } from '@shared/spaces';
@@ -32,7 +32,6 @@ import { settingRow } from '../lib/store-settings';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { assertSpaceNotInMaintenance } from './room-state';
 import { applyItemChange, assertCanVoidSession } from './clockroom-change';
-import { logRoomEvent } from './room-center-core';
 
 export async function loadClockroomRules(db: Db): Promise<ClockroomRules> {
   const row = await settingRow<Partial<ClockroomRules>>(db, 'clockroom_rules');
@@ -515,7 +514,7 @@ interface SessionRow {
   tagCheckedAt?: string | null;
 }
 
-const lockSession = async (tx: Tx, id: number) =>
+export const lockSession = async (tx: Tx, id: number) =>
   (
     await tx<SessionRow[]>`
       SELECT id, session_no, technician_id, visit_id, item_id, call_type, clocks, minutes, status, queue_key_before, started_at, space_id, booking_id,
@@ -582,7 +581,7 @@ export async function syncSessionAfterVoid(tx: Tx, deps: Deps, sessionId: number
 // ───────────────────────── 上钟、下钟、退钟 / 取消 ─────────────────────────
 
 /** 客人已离店、却还记着在钟上的钟单：按离店时刻自动下钟（钟房忘了点下钟时，不再占着技师） */
-async function closeStale(tx: Tx, deps: Deps, technicianId: number, actor: Actor, at: Date) {
+export async function closeStale(tx: Tx, deps: Deps, technicianId: number, actor: Actor, at: Date) {
   const stale = await tx<{ id: number; closedAt: string | null }[]>`
     SELECT s.id, v.closed_at FROM technician_sessions s JOIN visits v ON v.id = s.visit_id
     WHERE s.technician_id = ${technicianId} AND s.status = 'serving' AND v.status <> 'open' FOR UPDATE OF s`;
@@ -615,69 +614,6 @@ export async function startSession(deps: Deps, id: number, ctx: OpContext) {
     // 实时位置（v0.7.17）：技师与客人在钟单记的房间
     await locateSession(tx, s.id, 'session_start', { at, staffId: ctx.actor.id });
   });
-  return clockroomBoard(deps.sql, deps);
-}
-
-/**
- * 技师到房核对手牌（8.2.37，店主 2026-11-30《房态中心改造》5.2）：技师到了客人跟前，当面核对、自己填手牌号（页面不带入）。
- * 对上了：记一条核对记录，这一刻开始计时（与上钟同一套：先把客人已离店的旧钟收尾、技师不能还在别的钟上、记上钟、记位置）；
- * 对不上：不开始，另起一个事务记一条异常（前台、管理端看得到），回 409。计时时长规则不变，只是起点在核对通过的这一刻
- */
-export async function arriveSession(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
-  const { tagCode } = parse(ArriveInput, raw);
-  const at = ctx.at ?? new Date();
-  const miss = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockQueue(tx);
-    const s = await lockSession(tx, id);
-    if (!s) throw notFound('钟单不存在');
-    if (!s.tagCheck) throw conflict('TAG_CHECK_NOT_NEEDED', `钟单 ${s.sessionNo} 不用到房核对，请直接点「上钟」`);
-    if (s.status !== 'waiting') throw conflict('SESSION_NOT_WAITING', `钟单 ${s.sessionNo} 已${s.status === 'serving' ? '上钟' : '结束'}，请刷新`);
-    const [v] = await tx<{ status: string; visitNo: string; tagCode: string }[]>`
-      SELECT v.status, v.visit_no, h.code AS tag_code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${s.visitId}`;
-    if (v!.status !== 'open') throw conflict('VISIT_CLOSED', `来访 ${v!.visitNo} 已离店，不能再上钟`);
-    if (v!.tagCode !== tagCode) return { expected: v!.tagCode, session: s };
-    await closeStale(tx, deps, s.technicianId, ctx.actor, at);
-    const [other] = await tx<{ sessionNo: string }[]>`
-      SELECT session_no FROM technician_sessions WHERE technician_id = ${s.technicianId} AND status = 'serving' AND id <> ${s.id}`;
-    if (other) throw conflict('TECHNICIAN_BUSY', `这位技师还在钟单 ${other.sessionNo} 上，请先下钟`);
-    await tx`
-      INSERT INTO room_tag_checks (session_id, space_id, visit_id, expected_tag, entered_tag, ok, staff_id, at)
-      VALUES (${s.id}, ${s.spaceId}, ${s.visitId}, ${v!.tagCode}, ${tagCode}, true, ${ctx.actor.id}, ${at})`;
-    await tx`UPDATE technician_sessions SET status = 'serving', started_at = ${at}, started_by = ${ctx.actor.id}, tag_checked_at = ${at} WHERE id = ${s.id}`;
-    const today = await businessDate(tx, deps, at);
-    await logEvent(tx, { technicianId: s.technicianId, sessionId: s.id, kind: 'start', detail: { tagCheck: tagCode }, staffId: ctx.actor.id, businessDate: today, at });
-    if (s.spaceId !== null) {
-      const [t] = await tx<{ techNo: string; name: string }[]>`SELECT tech_no, name FROM technicians WHERE id = ${s.technicianId}`;
-      await logRoomEvent(tx, {
-        spaceId: s.spaceId,
-        kind: 'tag_check',
-        detail: { tag: tagCode, technician: `${t!.techNo} 号 ${t!.name}`, sessionNo: s.sessionNo, ok: true },
-        staffId: ctx.actor.id,
-        at,
-      });
-    }
-    await locateSession(tx, s.id, 'session_start', { at, staffId: ctx.actor.id });
-    return null;
-  });
-  if (miss) {
-    // 对不上：不开始服务，异常单独记下（上面的事务没有改任何东西）
-    await deps.sql.begin(async (tx) => {
-      await tx`
-        INSERT INTO room_tag_checks (session_id, space_id, visit_id, expected_tag, entered_tag, ok, staff_id, at)
-        VALUES (${miss.session.id}, ${miss.session.spaceId}, ${miss.session.visitId}, ${miss.expected}, ${tagCode}, false, ${ctx.actor.id}, ${at})`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'clock_change',
-        targetType: 'technician_session',
-        targetId: miss.session.id,
-        detail: { tagCheck: 'mismatch', sessionNo: miss.session.sessionNo, entered: tagCode },
-        ip: ctx.ip,
-        businessDate: await businessDate(tx, deps, at),
-      });
-    });
-    throw conflict('TAG_MISMATCH', `手牌号对不上（填的是 ${tagCode}）：不能开始服务，已上报前台处理；请与客人再核对一次`);
-  }
   return clockroomBoard(deps.sql, deps);
 }
 
@@ -752,14 +688,6 @@ export async function settleSessionsAtCheckout(tx: Tx, deps: Deps, visitIds: num
   for (const r of rows) await finishLocked(tx, deps, r, actor, at, r.status === 'waiting' ? '结账时还没上钟，按已做完记' : '结账离店', false);
   return rows.filter((r) => r.status === 'serving').map((r) => ({ id: r.id, technicianId: r.technicianId, spaceId: r.spaceId }));
 }
-
-/** 到房核对（8.2.37）：技师自己填的客人手牌号（页面不带入） */
-export const ArriveInput = z.object({
-  tagCode: z
-    .string('请填写客人的手牌号')
-    .transform((v) => normalizeTagCode(v))
-    .pipe(z.string().min(1, '请填写客人的手牌号').regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）')),
-});
 
 export const VoidSessionInput = z.object({
   reason: z.string().trim().min(2, '请填写原因（至少 2 个字）').max(180, '原因最多 180 字'),

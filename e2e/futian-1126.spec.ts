@@ -133,6 +133,12 @@ async function checkin(page: Page, labels: string[], backdateHours = 0) {
   return tags.map((t) => ({ tag: t.code, visitId: after.tags.find((x) => x.code === t.code)!.visit!.id }));
 }
 
+/** 8.2.37 技师到房核对手牌（默认开）：这个文件测的是开房即上钟的原流程，先关掉，跑完打开 */
+async function setTagCheck(page: Page, on: boolean) {
+  const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
+  if (rules.tagCheck !== on) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, tagCheck: on });
+}
+
 const cardOf = async (page: Page, code: string) => (await getJson<RoomCenterBoard>(page, '/api/room-center')).rooms.find((r) => r.code === code)!;
 
 async function ensureSpaces(page: Page) {
@@ -154,6 +160,12 @@ async function freeRoom(page: Page, code: string) {
 }
 
 test.describe('福田店整改 2026-11-26', () => {
+  test.afterAll(async ({ browser }) => {
+    const page = await browser.newPage();
+    await login(page, 'linlan');
+    await setTagCheck(page, true);
+    await page.close();
+  });
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会写数据的流程只在门店电脑尺寸执行一次');
   test.setTimeout(180_000);
 
@@ -237,6 +249,7 @@ test.describe('福田店整改 2026-11-26', () => {
 
   test('批次 2：FT-02 输编号即选；FT-07 括单；FT-06 换技师；FT-09 撤房；FT-19 补单；后台规则', async ({ page }) => {
     await login(page, 'linlan');
+    await setTagCheck(page, false);
     await ensureSpaces(page);
     await ensureService(page);
     for (const code of SPACES.map((s) => s[0])) await clearRoom(page, code);
@@ -357,6 +370,7 @@ test.describe('福田店整改 2026-11-26', () => {
 
   test('批次 3：FT-03 留宿确认单补传；FT-04 待清卡片标留宿；FT-13 康美部只看房态与手牌号', async ({ page }) => {
     await login(page, 'linlan');
+    await setTagCheck(page, false);
     await ensureSpaces(page);
     await ensureService(page);
     for (const code of SPACES.map((s) => s[0])) await clearRoom(page, code);
@@ -452,6 +466,7 @@ test.describe('福田店整改 2026-11-26', () => {
 
   test('批次 4：FT-15 分区、FT-16 大厅开单、FT-12 下钟即空、FT-14 加项目、FT-17 零售与足浴点餐、FT-18 虫洞', async ({ page }) => {
     await login(page, 'linlan');
+    await setTagCheck(page, false);
     await ensureSpaces(page);
     await ensureService(page);
     await ensureDrinks(page);

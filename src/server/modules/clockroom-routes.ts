@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ISO_DATE } from '@shared/business-date';
 import { guard, guardAny } from '../auth/guard';
+import { arriveSession } from './clockroom-arrive';
 import type { Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { idParam, parse } from '../lib/validate';
@@ -27,7 +28,6 @@ import {
   setSessionSpace,
   signInAll,
   startSession,
-  arriveSession,
   transferSession,
   voidSession,
 } from './clockroom';

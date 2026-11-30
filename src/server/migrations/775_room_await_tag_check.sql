@@ -11,6 +11,7 @@ ALTER TABLE room_registrations
   ADD COLUMN pending_tier text CHECK (pending_tier IN ('standard', 'professional', 'premium')),
   ADD COLUMN pending_quantity integer CHECK (pending_quantity BETWEEN 1 AND 9);
 ALTER TABLE room_registrations ADD CONSTRAINT room_registrations_session_or_pending CHECK (session_id IS NOT NULL OR pending_item_id IS NOT NULL);
+CREATE INDEX room_registrations_pending_item_idx ON room_registrations (pending_item_id) WHERE pending_item_id IS NOT NULL;
 COMMENT ON COLUMN room_registrations.pending_item_id IS '候排（迁移 775）：先开房、暂不排技师时客人要做的项目；补排技师后照样留着（钟单记在 session_id）';
 
 CREATE OR REPLACE FUNCTION yuzu_room_registration_guard() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -58,6 +59,8 @@ CREATE TABLE room_tag_checks (
 );
 CREATE INDEX room_tag_checks_open_idx ON room_tag_checks (store_id, at) WHERE NOT ok AND handled_at IS NULL;
 CREATE INDEX room_tag_checks_session_idx ON room_tag_checks (session_id);
+CREATE INDEX room_tag_checks_space_idx ON room_tag_checks (space_id) WHERE space_id IS NOT NULL;
+CREATE INDEX room_tag_checks_visit_idx ON room_tag_checks (visit_id);
 COMMENT ON TABLE room_tag_checks IS '技师到房核对手牌（迁移 775）：每次核对一行，填错的是异常，前台处理后标已处理';
 
 -- 只追加：核对结果不能改，异常只能标一次已处理；不能删
