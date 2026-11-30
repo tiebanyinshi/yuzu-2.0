@@ -10,6 +10,7 @@ import {
   ACADEMY_CATEGORY_LABELS,
   ACADEMY_COVERS,
   ACADEMY_PACK_STATE_LABELS,
+  academyDeptRates,
   type AcademyAdminCourse,
   type AcademyAdminPath,
   type AcademyAssignmentStat,
@@ -17,6 +18,7 @@ import {
   type AcademyCertificate,
   type AcademyCourseSummary,
   type AcademyCover,
+  type AcademyDeptRate,
   type AcademyLearnerRow,
   type AcademyPackCourse,
   type AcademyPackImportResult,
@@ -498,9 +500,41 @@ function PeopleDialog({ a, onClose }: { a: AcademyAssignmentStat; onClose: () =>
     { key: 'due', header: '截止', cell: (p) => p.dueOn ?? '—' },
     { key: 'state', header: '情况', cell: (p) => (p.completed ? <Badge tone="pine">已完成</Badge> : p.overdue ? <Badge tone="clay">已逾期</Badge> : <Badge>学习中</Badge>) },
   ];
+  // 按部门的完成率（8.3.1，给人事、总裁看；docs/V830_ACADEMY_HUMANITIES.md 第 1 节）
+  const [view, setView] = useState<'dept' | 'people'>('dept');
+  const deptColumns: DataColumn<AcademyDeptRate>[] = [
+    { key: 'name', header: '部门', cell: (d) => (d.name === '合计' ? <span className="font-semibold">合计</span> : d.name) },
+    { key: 'people', header: '人数', numeric: true, cell: (d) => d.people },
+    { key: 'done', header: '已完成', numeric: true, cell: (d) => d.completed },
+    { key: 'rate', header: '完成率', numeric: true, cell: (d) => `${d.rate}%` },
+    { key: 'overdue', header: '逾期', numeric: true, cell: (d) => (d.overdue ? <span className="font-bold text-clay">{d.overdue}</span> : 0) },
+  ];
   return (
     <Dialog open onClose={onClose} width="max-w-2xl" title={`「${a.targetTitle}」· ${a.audienceLabel}`}>
-      <DataTable columns={columns} rows={people.data} rowKey={(p) => p.staffId} failed={people.isError && !people.data} onRetry={() => void people.refetch()} empty="没有命中的在职员工" />
+      <div className="mb-3 flex gap-1.5" role="tablist">
+        {(
+          [
+            ['dept', '按部门'],
+            ['people', '按人'],
+          ] as const
+        ).map(([k, label]) => (
+          <Button key={k} size="sm" role="tab" aria-selected={view === k} variant={view === k ? 'primary' : 'secondary'} onClick={() => setView(k)}>
+            {label}
+          </Button>
+        ))}
+      </div>
+      {view === 'dept' ? (
+        <DataTable
+          columns={deptColumns}
+          rows={people.data ? academyDeptRates(people.data) : undefined}
+          rowKey={(d) => d.name}
+          failed={people.isError && !people.data}
+          onRetry={() => void people.refetch()}
+          empty="没有命中的在职员工"
+        />
+      ) : (
+        <DataTable columns={columns} rows={people.data} rowKey={(p) => p.staffId} failed={people.isError && !people.data} onRetry={() => void people.refetch()} empty="没有命中的在职员工" />
+      )}
     </Dialog>
   );
 }
@@ -540,6 +574,7 @@ function AssignmentsTab() {
     { key: 'req', header: '要求', cell: (a) => (a.required ? `必修${a.dueDays ? ` · ${a.dueDays} 天` : ''}` : '推荐') },
     { key: 'people', header: '人数', numeric: true, cell: (a) => a.people },
     { key: 'done', header: '已完成', numeric: true, cell: (a) => a.completed },
+    { key: 'rate', header: '完成率', numeric: true, cell: (a) => (a.people ? `${Math.floor((a.completed * 100) / a.people)}%` : '—') },
     { key: 'overdue', header: '逾期', numeric: true, cell: (a) => (a.overdue ? <span className="font-bold text-clay">{a.overdue}</span> : 0) },
     {
       key: 'actions',

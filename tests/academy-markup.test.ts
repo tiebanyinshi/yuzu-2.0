@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  academyDeptRates,
   academyDueOn,
   academyLevelOf,
   ACADEMY_CATEGORIES,
@@ -129,7 +130,7 @@ describe('学堂课件文本', () => {
 
 describe('学堂等级与截止日', () => {
   it('每个分类、状态、课时类型、题型都有中文名', () => {
-    expect(ACADEMY_CATEGORIES.map((c) => ACADEMY_CATEGORY_LABELS[c])).toEqual(['汤崎之道', '应知应会', '行业通识', '岗位技能', '系统小课堂', '安全', '管理']);
+    expect(ACADEMY_CATEGORIES.map((c) => ACADEMY_CATEGORY_LABELS[c])).toEqual(['汤崎之道', '应知应会', '行业通识', '岗位技能', '系统小课堂', '安全', '管理', '人文素养']);
     expect(Object.values(ACADEMY_STATUS_LABELS)).toEqual(['草稿', '已上架', '已下架']);
     expect(Object.values(ACADEMY_QUESTION_SOURCE_LABELS)).toEqual(['手写', '课件包', 'AI 出题', '表格导入']);
     expect(ACADEMY_LESSON_KINDS.every((k) => ACADEMY_LESSON_KIND_LABELS[k])).toBe(true);
@@ -148,5 +149,19 @@ describe('学堂等级与截止日', () => {
     expect(academyDueOn('2026-11-01', '2026-11-20', 30)).toBe('2026-12-20');
     expect(academyDueOn('2026-11-01', '2026-01-01', 7)).toBe('2026-11-08');
     expect(academyDueOn('2026-11-01', null, null)).toBeNull();
+  });
+});
+
+describe('指派按部门的完成率（8.3.1，docs/V830_ACADEMY_HUMANITIES.md 第 1 节）', () => {
+  it('部门按名单顺序，没有部门的记「未分部门」，最后一行合计；完成率向下取整', () => {
+    const p = (departmentName: string | null, completed: boolean, overdue = false) => ({ departmentName, completed, overdue });
+    const rows = academyDeptRates([p('前厅部', true), p('前厅部', false, true), p('前厅部', true), p('餐饮部', false), p(null, true)]);
+    expect(rows).toEqual([
+      { name: '前厅部', people: 3, completed: 2, overdue: 1, rate: 66 },
+      { name: '餐饮部', people: 1, completed: 0, overdue: 0, rate: 0 },
+      { name: '未分部门', people: 1, completed: 1, overdue: 0, rate: 100 },
+      { name: '合计', people: 5, completed: 3, overdue: 1, rate: 60 },
+    ]);
+    expect(academyDeptRates([])).toEqual([{ name: '合计', people: 0, completed: 0, overdue: 0, rate: 0 }]);
   });
 });

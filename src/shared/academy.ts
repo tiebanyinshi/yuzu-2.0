@@ -3,7 +3,7 @@
 import type { FsrsGrade, MasteryStatus } from './academy-algo';
 import type { AcademyQuestionKind } from './academy-markup';
 
-export const ACADEMY_CATEGORIES = ['culture', 'must_know', 'industry', 'skill', 'system', 'safety', 'management'] as const;
+export const ACADEMY_CATEGORIES = ['culture', 'must_know', 'industry', 'skill', 'system', 'safety', 'management', 'humanities'] as const;
 export type AcademyCategory = (typeof ACADEMY_CATEGORIES)[number];
 /** 分类 = 知识中心的栏目 */
 export const ACADEMY_CATEGORY_LABELS: Record<AcademyCategory, string> = {
@@ -14,6 +14,8 @@ export const ACADEMY_CATEGORY_LABELS: Record<AcademyCategory, string> = {
   system: '系统小课堂',
   safety: '安全',
   management: '管理',
+  /** 8.3.1 人文素养：世界哲学史、世界艺术史等通识课（docs/V830_ACADEMY_HUMANITIES.md，RW6） */
+  humanities: '人文素养',
 };
 
 /** 封面色（取样式表里已有的几种颜色） */
@@ -276,6 +278,36 @@ export interface AcademyPersonProgress {
   total: number;
   completed: boolean;
   overdue: boolean;
+}
+
+/** 一条指派按部门的完成情况（8.3.1，docs/V830_ACADEMY_HUMANITIES.md 第 1 节：给人事、总裁看完成率） */
+export interface AcademyDeptRate {
+  /** 部门名；没有部门的记「未分部门」 */
+  name: string;
+  people: number;
+  completed: number;
+  overdue: number;
+  /** 完成率：整数百分比，向下取整（没人时 0） */
+  rate: number;
+}
+
+/** 按部门汇总一条指派命中的人：部门按第一次出现的顺序（人员名单已按部门排序），最后加一行「合计」 */
+export function academyDeptRates(people: readonly Pick<AcademyPersonProgress, 'departmentName' | 'completed' | 'overdue'>[]): AcademyDeptRate[] {
+  const rows = new Map<string, AcademyDeptRate>();
+  const total: AcademyDeptRate = { name: '合计', people: 0, completed: 0, overdue: 0, rate: 0 };
+  for (const p of people) {
+    const name = p.departmentName ?? '未分部门';
+    const row = rows.get(name) ?? { name, people: 0, completed: 0, overdue: 0, rate: 0 };
+    for (const r of [row, total]) {
+      r.people += 1;
+      if (p.completed) r.completed += 1;
+      if (p.overdue) r.overdue += 1;
+    }
+    rows.set(name, row);
+  }
+  const out = [...rows.values(), total];
+  for (const r of out) r.rate = r.people ? Math.floor((r.completed * 100) / r.people) : 0;
+  return out;
 }
 
 /** 管理端：员工的学习概况 */

@@ -131,7 +131,7 @@
 | code | text |  | 是 |  |  | 课程编号（内置课件包用它对上已导入的课程）；自己新建的为空 |
 | title | text |  |  |  |  |  |
 | summary | text |  |  | ''::text |  |  |
-| category | text |  |  |  |  | culture 汤崎之道 / must_know 应知应会 / industry 行业通识 / skill 岗位技能 / system 系统小课堂 / safety 安全 / management 管理 |
+| category | text |  |  |  |  | culture 汤崎之道 / must_know 应知应会 / industry 行业通识 / skill 岗位技能 / system 系统小课堂 / safety 安全 / management 管理 / humanities 人文素养 |
 | department_key | text |  | 是 |  | org_departments | 属于哪个部门的知识中心；为空是全员通用 |
 | dept_only | boolean |  |  | false |  | 只本部门（与被指派的人）看得到（XT02） |
 | cover | text |  |  | 'pine'::text |  |  |
