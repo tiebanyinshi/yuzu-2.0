@@ -38,7 +38,7 @@ import {
   type PayslipValues,
 } from '@shared/oa-payroll';
 import { can, type Duty, type Role } from '@shared/permissions';
-import { ORG_DEPARTMENTS, type OrgDepartment, type PositionKey } from '@shared/positions';
+import { departmentName, ORG_DEPARTMENTS, type PositionDepartment, type PositionKey } from '@shared/positions';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { subjectOf } from '../../auth/role-permissions';
@@ -152,7 +152,7 @@ function storeCond(db: Db, scope: Scope) {
 
 // ───────────────────────── 名单 ─────────────────────────
 
-const deptName = (key: OrgDepartment | null) => (key ? (ORG_DEPARTMENTS.find((d) => d.key === key)?.name ?? key) : '未分部门');
+const deptName = (key: PositionDepartment | null) => (key ? departmentName(key) : '未分部门');
 
 interface RosterEntry extends PayrollPerson {
   /** 在这个月的在职名单里；不在的写原因 */

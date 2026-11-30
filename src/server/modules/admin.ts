@@ -46,7 +46,7 @@ import { loadCanteenSettings } from './canteen/settings';
 import { loadPatrolSettings } from './patrol/core';
 import { guard, guardAny } from '../auth/guard';
 import { loadRoleOverrides } from '../auth/role-permissions';
-import { applyAdjust, POSITION_KEYS, positionLabel, type PositionOverrides } from '@shared/positions';
+import { applyAdjust, hasAllPermissions, isCustomPosition, POSITION_KEYS, positionLabel, type PositionOverrides } from '@shared/positions';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { badRequest } from '../lib/errors';
@@ -1611,7 +1611,8 @@ export async function permissionMatrix(db: Db): Promise<RolePermissionMatrix> {
   const posStaff = await db<{ position: string; n: number }[]>`SELECT position, count(*)::int AS n FROM staff WHERE active AND position IS NOT NULL GROUP BY position`;
   const [posMeta] = await db<{ updatedAt: string; updatedBy: string | null }[]>`
     SELECT s.updated_at, st.display_name AS updated_by FROM settings s LEFT JOIN staff st ON st.id = s.updated_by WHERE s.key = 'position_permissions'`;
-  const positionKeys = POSITION_KEYS.filter((k): k is EditablePosition => k !== 'president');
+  // 写在代码里的岗位（总裁、技术支持部固定全部权限，不列）+ 组织架构里新建的部门的岗位（库里有建议权限的，8.2.41）
+  const positionKeys: EditablePosition[] = [...EDITABLE_POSITION_KEYS, ...Object.keys(overrides.suggested ?? {}).filter((k): k is EditablePosition => isCustomPosition(k))];
   return {
     positions: {
       overrides: overrides.positions,
@@ -1642,9 +1643,12 @@ function positionPermissions(key: EditablePosition, overrides: Pick<PermissionOv
   return ALL_PERMISSIONS.filter((p) => set.has(p) && !LOCKED_PERMISSIONS.includes(p));
 }
 
+/** 「设立岗位」能调的岗位：写在代码里的、不是固定全部权限的（自建部门的岗位在「分部门岗位职权配置」里改） */
+const EDITABLE_POSITION_KEYS = POSITION_KEYS.filter((k): k is Exclude<typeof k, 'president'> => !hasAllPermissions(k));
+
 const PositionPermissionInput = z.object({
   positions: z.partialRecord(
-    z.enum(POSITION_KEYS.filter((k) => k !== 'president') as [EditablePosition, ...EditablePosition[]]),
+    z.enum(EDITABLE_POSITION_KEYS as [EditablePosition, ...EditablePosition[]]),
     z.array(z.enum(ALL_PERMISSIONS as [Permission, ...Permission[]], '有不认识的权限，请刷新页面后重试')).max(ALL_PERMISSIONS.length),
   ),
 });
@@ -1698,8 +1702,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps) {
       const loaded = await loadRoleOverrides(tx);
       const before = loaded.positions;
       const after: PositionOverrides = {};
-      for (const key of POSITION_KEYS) {
-        if (key === 'president') continue;
+      for (const key of EDITABLE_POSITION_KEYS) {
         const want = positions[key] ?? positionPermissions(key, loaded);
         const dflt = suggestedOf(key, loaded);
         const add = ALL_PERMISSIONS.filter((p) => want.includes(p) && !dflt.includes(p));

@@ -99,7 +99,7 @@ export function AuthorizeDialog<R extends GrantRequest>({
           ))}
         </ul>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="授权人账号" htmlFor="authorize-username">
+          <Field label="授权人手机号" htmlFor="authorize-username">
             <Input id="authorize-username" data-autofocus value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" autoCapitalize="off" />
           </Field>
           <Field label="授权人密码" htmlFor="authorize-password">

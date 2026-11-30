@@ -1,6 +1,6 @@
 // OA 办公（docs/OA.md）：前后端共用的类型与规则。OA-01 组织架构与员工档案。
 
-import type { OrgDepartment, PositionKey } from './positions';
+import type { OrgDepartment, PositionDepartment, PositionKey } from './positions';
 
 export type EmploymentStatus = 'active' | 'left';
 export const EMPLOYMENT_STATUS_LABELS: Record<EmploymentStatus, string> = { active: '在职', left: '离职' };
@@ -36,7 +36,8 @@ export interface EmployeeProfile {
   username: string;
   name: string;
   position: PositionKey | null;
-  department: OrgDepartment | null;
+  /** 岗位所在的部门（写在代码里的，或组织架构里新建的） */
+  department: PositionDepartment | null;
   /** 账号是否启用（离职后停用） */
   active: boolean;
   empNo: string | null;
@@ -98,11 +99,11 @@ export function flattenOrgTree<T extends OrgDepartmentBrief>(depts: readonly T[]
 }
 
 /** 部门所属：岗位键的前半段（president → 公司，gmo → 总经办，`前厅部.负责人` → front） */
-export function departmentOfPosition(position: PositionKey | null | undefined): OrgDepartment | null {
+export function departmentOfPosition(position: PositionKey | null | undefined): PositionDepartment | null {
   if (!position) return null;
   if (position === 'president') return 'company';
   if (position === 'gmo') return 'gmo';
-  return position.split('.')[0] as OrgDepartment;
+  return position.split('.')[0] as PositionDepartment;
 }
 
 /** 改上级部门会不会绕成环：从新的上级一路往上，碰到自己就是环 */
@@ -121,12 +122,11 @@ export function wouldCycle(parents: ReadonlyMap<string, string | null>, key: str
 // ───────────── OA-02 账号与批量开通（docs/OA.md 第 5 节） ─────────────
 
 /** 批量开通表格的列（第 2 行是表头；第 1 行是标题） */
-export const STAFF_IMPORT_COLUMNS = ['姓名', '手机号', '工号', '部门', '岗位', '入职日期', '登录名'] as const;
+/** 8.2.41 起去掉「登录名」：登录账号就是手机号（旧模板留着这一列的，空着或写手机号都行） */
+export const STAFF_IMPORT_COLUMNS = ['姓名', '手机号', '工号', '部门', '岗位', '入职日期'] as const;
 export const STAFF_IMPORT_REQUIRED = ['姓名', '手机号', '部门'] as const;
 /** 一次最多开多少个账号 */
 export const STAFF_IMPORT_MAX_ROWS = 200;
-/** 登录名：与「员工账号」同一个规则 */
-export const USERNAME_PATTERN = /^[a-z0-9_.-]{2,32}$/;
 
 /** 预览里的一行 */
 export interface StaffImportRow {
@@ -135,10 +135,10 @@ export interface StaffImportRow {
   name: string;
   phone: string;
   empNo: string | null;
-  department: OrgDepartment | null;
+  department: PositionDepartment | null;
   position: PositionKey | null;
   hireDate: string | null;
-  /** 登录名：表里填了用表里的，没填按工号或手机号生成 */
+  /** 登录账号：就是手机号（8.2.41） */
   username: string;
   /** 这一行要先改的地方；空的就能开 */
   issues: string[];
@@ -476,11 +476,11 @@ export interface ScheduleGrant {
   scopeType: ScheduleScopeType;
   scopeGroupId: number | null;
   scopeGroupName: string | null;
-  scopeDeptKey: OrgDepartment | null;
+  scopeDeptKey: PositionDepartment | null;
   scopeDeptName: string | null;
   scopeStaffIds: number[] | null;
   scopeStaffNames: string[];
-  scopeCapDepts: OrgDepartment[] | null;
+  scopeCapDepts: PositionDepartment[] | null;
   validFrom: string;
   validTo: string;
   note: string;
@@ -498,16 +498,16 @@ export interface ScheduleAccessSummary {
   canPublish: boolean;
   canGrant: boolean;
   builtInRole: 'hr' | 'dept_head' | 'none';
-  builtInDepts: OrgDepartment[] | null;
+  builtInDepts: PositionDepartment[] | null;
 }
 
 export interface ScheduleGrantPage {
   today: string;
   access: ScheduleAccessSummary;
   grants: ScheduleGrant[];
-  candidates: { staffId: number; name: string; position: PositionKey; department: OrgDepartment | null }[];
+  candidates: { staffId: number; name: string; position: PositionKey; department: PositionDepartment | null }[];
   groups: { id: number; name: string }[];
-  departments: { key: OrgDepartment; name: string }[];
+  departments: { key: PositionDepartment; name: string }[];
 }
 
 export interface ScheduleGrantSaved {

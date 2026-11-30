@@ -2,12 +2,14 @@
 // WCP RD-04（店主 2026-11-29，docs/V8232_WCP.md）：部门可以新建、改名、换上级（服务端防成环、不重名），没有子部门、没有在职成员、
 // 没挂岗位的可以删；选主管改成按姓名 / 工号搜（服务端搜全公司，Q2），列表写姓名 + 工号 + 部门。岗位体系的 15 个部门照旧不能删。
 // 部门主管没指定时按负责人岗位自动取（OA3）。
+// 8.2.41（店主 2026-11-30）：新建的部门同时有「负责人」「员工」两个岗位（「员工账号」里能选，权限在「岗位权限 → 分部门岗位职权配置」里改）；
+// 有账号用它的岗位（含停用的）就不能删。
 
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Building2, Plus, QrCode as QrIcon, Search, UserPlus, X } from 'lucide-react';
 import { EMPLOYMENT_STATUS_LABELS, flattenOrgTree, ORG_DEPT_NAME_MAX, type EmployeeProfile, type OrgDepartmentNode, type OrgOverview, type OrgStaffHit, type StaffImportResult } from '@shared/oa';
-import { positionLabel } from '@shared/positions';
+import { positionLabel, setCustomDepartmentNames } from '@shared/positions';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
@@ -33,13 +35,15 @@ const localToday = () => {
 export function OrgSection() {
   const q = useQuery({ queryKey: ORG_KEY, queryFn: () => api.get<OrgOverview>('/api/oa/org') });
   const qc = useQueryClient();
+  // 新建、改名以后岗位名马上跟着变（自建部门的名字记在 positions.ts，8.2.41）；登录信息里的那份等下次取会话再更新
+  if (q.data) setCustomDepartmentNames(q.data.departments);
   // 结果待确认的批量开通按原内容重新提交、这一次才真的开通：回答里有临时密码，照样显示名单（Codex 审查 3568884）
   const [resent, setResent] = useState<StaffImportResult | null>(null);
   return (
     <AdminPage
       section="org"
       wide
-      description="部门的新建、改名、上下级与主管，员工档案（工号、手机号、入职与离职）、批量开通账号。岗位体系里的 15 个部门不能删；办理离职会停用账号，考勤、审批等历史都保留。"
+      description="部门的新建、改名、上下级与主管，员工档案（工号、手机号、入职与离职）、批量开通账号。新建的部门自带「负责人」「员工」两个岗位；岗位体系里的部门不能删；办理离职会停用账号，考勤、审批等历史都保留。"
     >
       {/* OA-02 批量开通、WCP RD-04 新建部门没收到结果的：查回、按原内容重新提交或作废（Codex 审查 4acb976 的 P1） */}
       <ErpPendingPanel
@@ -210,9 +214,15 @@ function DepartmentDialog({ dept, org, onClose }: { dept: OrgDepartmentNode | nu
           <HeadPicker value={head} onChange={setHead} />
         </Field>
         {dept?.builtin && <p className="text-[12px] text-ink-3">这是岗位体系里的部门（下设岗位，员工按岗位归属），可以改名、换上级，不能删。</p>}
+        {!dept?.builtin && (
+          <p className="text-[12px] text-ink-3" data-testid="org-dept-positions-hint">
+            {dept ? '这个部门' : '新建的部门'}下设「{name.trim() || '部门'}负责人」「{name.trim() || '部门'}员工」两个岗位：在「员工账号」里选部门、岗位给人开账号；岗位的权限在「岗位权限 →
+            分部门岗位职权配置」里改。
+          </p>
+        )}
         {confirmDelete && dept && (
           <Notice tone="error" title={`删除「${dept.name}」？`} data-testid="org-dept-delete-confirm">
-            <p>只有没有子部门、没有在职员工的部门能删；删了不能恢复。</p>
+            <p>只有没有子部门、没有账号用它的岗位（含停用的）的部门能删；两个岗位与它们的权限一起删，不能恢复。</p>
             <div className="mt-2 flex gap-2">
               <Button size="sm" variant="secondary" onClick={() => setConfirmDelete(false)}>
                 不删了

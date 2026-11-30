@@ -77,19 +77,19 @@ test.describe('OA-01 组织架构与员工档案', () => {
 
   test('OA-02 批量开通：选表格 → 预览标出问题 → 改好再开通 → 临时密码只显示这一次、能登录', async ({ page }) => {
     await login(page, 'linlan');
-    const stamp = Date.now().toString(36);
     const tail = String(Date.now()).slice(-8);
-    const head = '姓名,手机号,工号,部门,岗位,入职日期,登录名';
+    // 8.2.41 起模板没有「登录名」：登录账号就是手机号
+    const head = '姓名,手机号,工号,部门,岗位,入职日期';
     await page.goto('/admin/org');
     await page.getByTestId('org-import').click();
     await expect(page.getByTestId('staff-import-template')).toHaveAttribute('href', '/api/oa/employees/import/template');
     // 第一份：一行部门写错
-    await page.getByTestId('staff-import-file').setInputFiles({ name: 'bad.csv', mimeType: 'text/csv', buffer: Buffer.from(`${head}\nE2E甲,139${tail},,不存在部,,,\n`) });
+    await page.getByTestId('staff-import-file').setInputFiles({ name: 'bad.csv', mimeType: 'text/csv', buffer: Buffer.from(`${head}\nE2E甲,139${tail},,不存在部,,\n`) });
     await expect(page.getByTestId('staff-import-issue-2')).toContainText('不存在部');
     await expect(page.getByTestId('staff-import-apply')).toBeDisabled();
     // 第二份：改好了
-    const user = `e2eimp${stamp}`;
-    await page.getByTestId('staff-import-file').setInputFiles({ name: 'good.csv', mimeType: 'text/csv', buffer: Buffer.from(`${head}\nE2E甲,139${tail},,前厅部,员工,2026-11-01,${user}\n`) });
+    const user = `139${tail}`;
+    await page.getByTestId('staff-import-file').setInputFiles({ name: 'good.csv', mimeType: 'text/csv', buffer: Buffer.from(`${head}\nE2E甲,${user},,前厅部,员工,2026-11-01\n`) });
     await expect(page.getByTestId('staff-import-preview')).toContainText('可以开');
     await page.getByTestId('staff-import-apply').click();
     const pw = page.getByTestId(`staff-import-password-${user}`);
@@ -111,14 +111,11 @@ test.describe('OA-01 组织架构与员工档案', () => {
 
   test('OA-02 批量开通没收到结果：页面上方按原内容重新提交，这一次才开通的照样显示临时密码', async ({ page }) => {
     await login(page, 'linlan');
-    const stamp = Date.now().toString(36);
     const tail = String(Date.now()).slice(-8);
-    const user = `e2eresend${stamp}`;
+    const user = `137${tail}`;
     await page.goto('/admin/org');
     await page.getByTestId('org-import').click();
-    await page
-      .getByTestId('staff-import-file')
-      .setInputFiles({ name: 'resend.csv', mimeType: 'text/csv', buffer: Buffer.from(`姓名,手机号,工号,部门,岗位,入职日期,登录名\nE2E重提,137${tail},,前厅部,,,${user}\n`) });
+    await page.getByTestId('staff-import-file').setInputFiles({ name: 'resend.csv', mimeType: 'text/csv', buffer: Buffer.from(`姓名,手机号,工号,部门,岗位,入职日期\nE2E重提,${user},,前厅部,,\n`) });
     await expect(page.getByTestId('staff-import-preview')).toContainText('可以开');
     // 第一次请求断在路上（没到服务器）：记成结果待确认
     let aborted = false;

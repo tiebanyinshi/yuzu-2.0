@@ -2,7 +2,7 @@
 // 金额按分存整数；系统不算工资（应发、实发按 HR 填的）。
 
 import { formatAmount } from './money';
-import type { OrgDepartment } from './positions';
+import type { PositionDepartment } from './positions';
 
 /** 字段类型：money 金额（分）/ number 数字（如出勤天数，最多两位小数）/ text 文字 */
 export type PayslipFieldKind = 'money' | 'number' | 'text';
@@ -72,7 +72,7 @@ export interface PayrollPerson {
   staffId: number;
   name: string;
   empNo: string | null;
-  department: OrgDepartment | null;
+  department: PositionDepartment | null;
   departmentName: string;
 }
 

@@ -12,7 +12,11 @@
 
 import type { Duty, Permission, Role } from './permissions';
 
-/** 组织 / 部门：总裁（公司）、总经办，以及十三个部门（表 1；大客户部 8.1.18 新增，库存、采购归外联部） */
+/**
+ * 组织 / 部门：总裁（公司）、总经办，以及各部门（表 1；大客户部 8.1.18 新增，库存、采购归外联部；
+ * 保安部、技术支持部 8.2.41 新增，店主 2026-11-30：保安部只有巡场，技术支持部在平台上的权限等同超级管理员）。
+ * 后台「组织架构」新建的部门（键是 x + 9 个小写字母）不在这里，岗位见下面的「自建部门」
+ */
 export const ORG_DEPARTMENTS = [
   { key: 'company', name: '汤崎汤泉生活（公司）' },
   { key: 'gmo', name: '总经办' },
@@ -29,17 +33,40 @@ export const ORG_DEPARTMENTS = [
   { key: 'finance', name: '财务部' },
   { key: 'outreach', name: '外联部' },
   { key: 'vip', name: '大客户部' },
+  { key: 'security', name: '保安部' },
+  { key: 'tech', name: '技术支持部' },
 ] as const;
 export type OrgDepartment = (typeof ORG_DEPARTMENTS)[number]['key'];
-/** 下设负责人与员工的十三个部门 */
+/** 下设负责人与员工的部门（公司、总经办以外的全部） */
 export type LinedDepartment = Exclude<OrgDepartment, 'company' | 'gmo'>;
 export const LINED_DEPARTMENTS = ORG_DEPARTMENTS.map((d) => d.key).filter((k): k is LinedDepartment => k !== 'company' && k !== 'gmo');
+/** 8.1.18 表 3 那十三个部门（逐列核对的用例按它；保安部、技术支持部是后来按店主的话加的，规则另写） */
+export const TABLE3_DEPARTMENTS: readonly LinedDepartment[] = LINED_DEPARTMENTS.filter((k) => k !== 'security' && k !== 'tech');
 
 export const ADMIN_LEVELS = ['super', 'senior', 'admin'] as const;
 export type AdminLevel = (typeof ADMIN_LEVELS)[number];
 export const ADMIN_LEVEL_LABELS: Record<AdminLevel, string> = { super: '超级管理员', senior: '高级管理员', admin: '管理员' };
 
-export type PositionKey = 'president' | 'gmo' | `${LinedDepartment}.${'lead' | 'staff'}`;
+/**
+ * 自建部门（WCP RD-04 起后台「组织架构」新建的部门；8.2.41 起新建时自动下设「负责人」「员工」两个岗位，店主 2026-11-30：
+ * 「新建部门，实际上不会有专门的部门岗位权限出来让我选择」）。键由服务端生成：x + 9 个小写字母，与内置部门的键不会撞
+ */
+export type CustomDepartment = `x${string}`;
+export const CUSTOM_DEPT_PATTERN = /^x[a-z]{9}$/;
+export const isCustomDepartment = (key: unknown): key is CustomDepartment => typeof key === 'string' && CUSTOM_DEPT_PATTERN.test(key);
+export type CustomPositionKey = `${CustomDepartment}.${'lead' | 'staff'}`;
+const CUSTOM_POSITION_PATTERN = /^x[a-z]{9}\.(lead|staff)$/;
+export const isCustomPosition = (key: unknown): key is CustomPositionKey => typeof key === 'string' && CUSTOM_POSITION_PATTERN.test(key);
+
+/** 写在代码里的岗位 */
+export type BuiltinPositionKey = 'president' | 'gmo' | `${LinedDepartment}.${'lead' | 'staff'}`;
+export type PositionKey = BuiltinPositionKey | CustomPositionKey;
+/** 岗位所在的部门（内置的或自建的） */
+export type PositionDepartment = OrgDepartment | CustomDepartment;
+
+/** 平台上拥有全部权限的岗位：总裁，与技术支持部（店主 2026-11-30「员工在平台的权限等同于超级管理员」） */
+export const ALL_PERMISSION_POSITIONS: readonly PositionKey[] = ['president', 'tech.lead', 'tech.staff'];
+export const hasAllPermissions = (position: PositionKey | null | undefined): boolean => !!position && ALL_PERMISSION_POSITIONS.includes(position);
 
 /** 表 3 的八列 */
 export const PERMISSION_COLUMNS = [
@@ -250,7 +277,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
 
 export interface PositionDef {
   key: PositionKey;
-  department: OrgDepartment;
+  department: PositionDepartment;
   /** 岗位名称（表 1） */
   title: string;
   level: AdminLevel;
@@ -316,8 +343,8 @@ const AREA_OP: Permission[] = [
 const LEAD_COMMON: Permission[] = ['ledger.readToday', 'approval.act', 'staff.dept', 'hr.attendanceDept', 'academy.coach'];
 const DEPT_STOCK: Permission[] = ['deptStock.operate', 'request.create'];
 
-/** 每个岗位的默认权限（总裁不在这里：总裁是店主，全部权限） */
-export const POSITION_DEFAULTS: Record<Exclude<PositionKey, 'president'>, readonly Permission[]> = {
+/** 每个岗位的默认权限（总裁、技术支持部不在这里用：全部权限；自建部门的见 CUSTOM_DEFAULTS） */
+export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly Permission[]> = {
   // 总经办成员：高级管理员、跨部门；除「账号与权限配置」「基础数据 / 价格配置」以外各列都开（见 gmoDefaults）
   gmo: [],
   // OA 办公（docs/OA.md 第 2 节）：人力行政部负责人管组织架构与员工档案（hr.org 算「账号与权限配置」，部门员工那一列不开）
@@ -578,6 +605,22 @@ export const POSITION_DEFAULTS: Record<Exclude<PositionKey, 'president'>, readon
     'member.phone',
   ],
   'vip.staff': [...BASE_OWN, 'customer.read', 'customer.operate', 'concierge.read', 'concierge.operate', 'member.read', 'member.write', 'benefit.use', 'coupon.issue', 'gift.issue'],
+  // 保安部（8.2.41，店主 2026-11-30「安保部目前的权限就是巡场功能」）：巡场在汤崎 WCP 里扫码，按岗位就能巡（patrol/core.ts 的 patrolAccess），
+  // 后台什么都不开；负责人另外看得到巡场记录
+  'security.lead': ['patrol.read'],
+  'security.staff': [],
+  // 技术支持部（8.2.41，店主 2026-11-30「员工在平台的权限等同于超级管理员」）：全部权限，按 ALL_PERMISSION_POSITIONS 算，这里不用
+  'tech.lead': [],
+  'tech.staff': [],
+};
+
+/**
+ * 自建部门两个岗位的默认（新建部门时写进库里的建议权限，之后在「岗位权限 → 分部门岗位职权配置」按岗位改）：
+ * 员工只有人人都有的几项；负责人另有审批、本部门员工的账号、排班考勤与带教签核（不含当日流水）
+ */
+export const CUSTOM_DEFAULTS: Record<'lead' | 'staff', readonly Permission[]> = {
+  lead: [...BASE_OWN, 'approval.act', 'staff.dept', 'hr.attendanceDept', 'academy.coach'],
+  staff: BASE_OWN,
 };
 
 const LEAD_NOTES: Partial<Record<LinedDepartment, Partial<Record<PermissionColumn, string>>>> = {
@@ -619,10 +662,16 @@ const LEAD_COLUMNS: Record<LinedDepartment, PermissionColumn[]> = {
   finance: ['own', 'dept', 'cross', 'entry', 'approve', 'member'],
   outreach: ['own', 'dept', 'cross', 'entry', 'approve', 'account'],
   vip: ['own', 'dept', 'cross', 'entry', 'approve', 'member', 'account'],
+  // 保安部负责人：只看巡场记录（算「本部门台账」）
+  security: ['dept'],
+  tech: PERMISSION_COLUMNS.map((c) => c.key),
 };
 const STAFF_COLUMNS: Partial<Record<LinedDepartment, PermissionColumn[]>> = {
   finance: ['own', 'dept', 'entry'],
   vip: ['own', 'entry', 'member'],
+  // 保安部员工：后台不开，巡场在 WCP 里按岗位
+  security: [],
+  tech: PERMISSION_COLUMNS.map((c) => c.key),
 };
 
 /** 旧岗位（只给按旧岗位判断的几处用）与职责 */
@@ -642,6 +691,10 @@ const LEGACY: Record<LinedDepartment, { lead: [Role, Duty[]]; staff: [Role, Duty
   // 外联部员工同时做采购、库存、入库（表 4 后台配置说明第 4 条）：这是店主定的，不受「分岗不兼任」限制（GW5）
   outreach: { lead: ['backoffice', ['approve']], staff: ['backoffice', ['stock', 'purchase']] },
   vip: { lead: ['account_manager', ['concierge_manager']], staff: ['account_manager', ['concierge']] },
+  // 保安部、技术支持部（8.2.41）：旧岗位只给按旧岗位判断的几处用，取后勤人员，不进前台的通知、店总 / 店主的审批组；
+  // 技术支持部的权限按 ALL_PERMISSION_POSITIONS 全开，不靠旧岗位
+  security: { lead: ['backoffice', []], staff: ['backoffice', []] },
+  tech: { lead: ['backoffice', []], staff: ['backoffice', []] },
 };
 
 const deptName = (k: OrgDepartment) => ORG_DEPARTMENTS.find((d) => d.key === k)!.name;
@@ -671,7 +724,7 @@ export const POSITIONS: readonly PositionDef[] = [
       key: `${d}.lead`,
       department: d,
       title: `${deptName(d)}负责人`,
-      level: 'senior',
+      level: d === 'tech' ? 'super' : 'senior',
       legacyRole: LEGACY[d].lead[0],
       duties: LEGACY[d].lead[1],
       columns: LEAD_COLUMNS[d],
@@ -681,7 +734,7 @@ export const POSITIONS: readonly PositionDef[] = [
       key: `${d}.staff`,
       department: d,
       title: `${deptName(d)}员工`,
-      level: 'admin',
+      level: d === 'tech' ? 'super' : 'admin',
       legacyRole: LEGACY[d].staff[0],
       duties: LEGACY[d].staff[1],
       columns: STAFF_COLUMNS[d] ?? ['own', 'entry'],
@@ -690,19 +743,55 @@ export const POSITIONS: readonly PositionDef[] = [
   ]),
 ];
 
-export const POSITION_KEYS = POSITIONS.map((p) => p.key);
+/** 写在代码里的岗位（自建部门的岗位不在这里：在库里 position_catalog，键按 isCustomPosition 认） */
+export const POSITION_KEYS = POSITIONS.map((p) => p.key) as BuiltinPositionKey[];
 const BY_KEY = new Map<string, PositionDef>(POSITIONS.map((p) => [p.key, p]));
 
+/**
+ * 自建部门的名字（只用来显示岗位名、部门名）：服务端启动时与组织架构改动以后从库里读（server/lib/org-names.ts），
+ * 页面从登录信息、组织架构与员工账号的部门列表里读。没读到的显示「自建部门」
+ */
+const customNames = new Map<string, string>();
+export function setCustomDepartmentNames(list: readonly { key: string; name: string }[]): void {
+  customNames.clear();
+  for (const d of list) if (isCustomDepartment(d.key)) customNames.set(d.key, d.name);
+}
+/** 部门名：内置的按代码里的名字，自建的按 setCustomDepartmentNames 记下的 */
+export function departmentName(key: string | null | undefined): string {
+  if (!key) return '';
+  return ORG_DEPARTMENTS.find((d) => d.key === key)?.name ?? customNames.get(key) ?? (isCustomDepartment(key) ? '自建部门' : key);
+}
+
+/** 自建部门岗位的名字：部门名 + 负责人 / 员工；库里的岗位名最多 40 个字，部门名太长时截短 */
+export function customPositionTitle(deptName: string, level: 'lead' | 'staff'): string {
+  const suffix = level === 'lead' ? '负责人' : '员工';
+  return `${[...deptName].slice(0, 40 - suffix.length).join('')}${suffix}`;
+}
+
+function customDef(key: CustomPositionKey): PositionDef {
+  const [dept, level] = key.split('.') as [CustomDepartment, 'lead' | 'staff'];
+  const title = customPositionTitle(departmentName(dept), level);
+  return level === 'lead'
+    ? { key, department: dept, title, level: 'senior', legacyRole: 'backoffice', duties: [], columns: ['own', 'dept', 'approve', 'account'] }
+    : { key, department: dept, title, level: 'admin', legacyRole: 'backoffice', duties: [], columns: ['own'] };
+}
+
 export function isPositionKey(value: unknown): value is PositionKey {
-  return typeof value === 'string' && BY_KEY.has(value);
+  return typeof value === 'string' && (BY_KEY.has(value) || isCustomPosition(value));
 }
 export function positionOf(key: PositionKey): PositionDef {
-  return BY_KEY.get(key)!;
+  return BY_KEY.get(key) ?? customDef(key as CustomPositionKey);
 }
 export function positionLabel(key: PositionKey | null | undefined): string {
   if (!key) return '';
   const p = BY_KEY.get(key);
-  return p ? p.title : key;
+  return p ? p.title : isCustomPosition(key) ? customDef(key).title : key;
+}
+/** 这个部门的两个岗位（公司是总裁、总经办是总经办成员，只有一个） */
+export function positionsOfDepartment(dept: PositionDepartment): PositionKey[] {
+  if (dept === 'company') return ['president'];
+  if (dept === 'gmo') return ['gmo'];
+  return [`${dept}.lead`, `${dept}.staff`] as PositionKey[];
 }
 
 /** 总经办成员的默认：除账号与基础数据外各列的全部权限，去掉只属于专用账号的几项 */
@@ -712,11 +801,11 @@ function gmoDefaults(all: readonly Permission[]): Permission[] {
   return all.filter((p) => cols.includes(PERMISSION_COLUMN[p]) && !GMO_EXCLUDE.includes(p));
 }
 
-/** 岗位的默认权限（总裁返回全部） */
+/** 岗位的默认权限（总裁、技术支持部返回全部；自建部门按 CUSTOM_DEFAULTS） */
 export function positionDefaults(key: PositionKey, all: readonly Permission[]): Permission[] {
-  if (key === 'president') return [...all];
+  if (hasAllPermissions(key)) return [...all];
   if (key === 'gmo') return gmoDefaults(all);
-  const set = new Set(POSITION_DEFAULTS[key]);
+  const set = new Set(isCustomPosition(key) ? CUSTOM_DEFAULTS[key.endsWith('.lead') ? 'lead' : 'staff'] : POSITION_DEFAULTS[key as Exclude<BuiltinPositionKey, 'president'>]);
   return all.filter((p) => set.has(p));
 }
 

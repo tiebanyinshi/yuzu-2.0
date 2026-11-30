@@ -24,8 +24,8 @@
     </block>
 
     <view class="field">
-      <view class="field-label">账号</view>
-      <input class="input" type="text" value="{{username}}" placeholder="WCP 账号，或柚子饭堂的手机号、用户名" placeholder-class="input-placeholder" maxlength="32" confirm-type="next" bindinput="onUsername" aria-label="账号" />
+      <view class="field-label">手机号</view>
+      <input class="input" type="text" value="{{username}}" placeholder="11 位手机号（柚子饭堂的账号也能用）" placeholder-class="input-placeholder" maxlength="32" confirm-type="next" bindinput="onUsername" aria-label="手机号" />
       <view wx:if="{{usernameError}}" class="field-error">{{usernameError}}</view>
     </view>
     <view class="field">
@@ -57,7 +57,7 @@
   </view>
 
   <view class="foot gutter t-caption">
-    <view>忘了密码、不知道账号：找人事</view>
+    <view>忘了密码、手机号登不进：找人事</view>
     <view wx:if="{{version}}" class="faint num">{{version}}</view>
   </view>
 </view>

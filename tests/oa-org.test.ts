@@ -32,7 +32,8 @@ describe('OA-01 组织架构与员工档案', () => {
     expect((await api(ctx.app, ctx.clerk, 'GET', '/api/oa/org')).status).toBe(403);
     expect((await api(ctx.app, hrStaff.cookie, 'GET', '/api/oa/org')).status).toBe(403);
     const o = await org(hrLead.cookie);
-    expect(o.departments).toHaveLength(15);
+    // 15 个 + 保安部、技术支持部（8.2.41）
+    expect(o.departments).toHaveLength(17);
     expect(o.departments.find((d) => d.key === 'company')!.parentKey).toBeNull();
     expect(o.departments.find((d) => d.key === 'gmo')!.parentKey).toBe('company');
     expect(o.departments.find((d) => d.key === 'front')!.parentKey).toBe('gmo');

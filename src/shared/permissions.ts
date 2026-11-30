@@ -38,7 +38,7 @@
 // 权限按岗位模板（src/shared/positions.ts）算；员工档案里有岗位（position）的按岗位，没有的（还没重新选岗的老账号、
 // 点餐平板 / 他店查询 / 设计师这几种专用账号）照旧按下面的旧岗位规则。新增「管理本部门员工账号」（staff.dept）。
 
-import { applyAdjust, positionDefaults, type PermissionAdjust, type PositionKey, type PositionOverrides } from './positions';
+import { applyAdjust, hasAllPermissions, positionDefaults, type PermissionAdjust, type PositionKey, type PositionOverrides } from './positions';
 
 export const ROLES = ['owner', 'store_manager', 'duty_manager', 'account_manager', 'clerk', 'backoffice', 'other_store', 'tablet', 'designer'] as const;
 export type Role = (typeof ROLES)[number];
@@ -503,7 +503,7 @@ function normalizeOverrides(overrides: PermissionOverrides | RoleOverrides | nul
 
 /** 岗位的建议权限：库里的（P04）优先，没有按代码里的模板 */
 export function suggestedOf(position: PositionKey, overrides?: Pick<PermissionOverrides, 'suggested'> | null): Permission[] {
-  if (position === 'president') return [...ALL_PERMISSIONS];
+  if (hasAllPermissions(position)) return [...ALL_PERMISSIONS];
   const fromDb = overrides?.suggested?.[position];
   return fromDb ? ALL_PERMISSIONS.filter((p) => fromDb.includes(p)) : positionDefaults(position, ALL_PERMISSIONS);
 }
@@ -511,10 +511,11 @@ export function suggestedOf(position: PositionKey, overrides?: Pick<PermissionOv
 export function permissionsOf(subject: PermissionsOfSubject, rawOverrides?: PermissionOverrides | RoleOverrides | null, opts: { financeExclusion?: boolean } = {}): Permission[] {
   const finance = opts.financeExclusion ?? true;
   const overrides = normalizeOverrides(rawOverrides);
-  if (subject.position === 'president' || (!subject.position && subject.role === 'owner')) return [...ALL_PERMISSIONS];
+  // 总裁与技术支持部（8.2.41，店主 2026-11-30「权限等同于超级管理员」）：全部权限，含店主专属的几项；个人微调不适用
+  if (hasAllPermissions(subject.position) || (!subject.position && subject.role === 'owner')) return [...ALL_PERMISSIONS];
   if (subject.position) {
     // 新岗位：岗位模板 → 后台按岗位的增减 → 个人微调；店主专属的权限（LOCKED_PERMISSIONS）只有总裁有
-    const base = applyAdjust(suggestedOf(subject.position, overrides), overrides?.positions[subject.position], LOCKED_PERMISSIONS);
+    const base = applyAdjust(suggestedOf(subject.position, overrides), overrides?.positions[subject.position as Exclude<PositionKey, 'president'>], LOCKED_PERMISSIONS);
     const mine = applyAdjust(base, subject.adjust, LOCKED_PERMISSIONS);
     return ALL_PERMISSIONS.filter((p) => mine.has(p) && !LOCKED_PERMISSIONS.includes(p) && !excludedByDuty(subject, p, finance));
   }

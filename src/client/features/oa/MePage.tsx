@@ -8,7 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, KeyRound, LayoutGrid, LogOut, Palmtree, ScanFace } from 'lucide-react';
 import { ROLE_LABELS } from '@shared/labels';
 import type { FaceStatus, MyFace, MyLeave, MySchedule } from '@shared/oa';
-import { ORG_DEPARTMENTS, positionLabel, positionOf } from '@shared/positions';
+import { departmentName, positionLabel, positionOf } from '@shared/positions';
 import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PageHeader } from '../../components/AppShell';
@@ -23,7 +23,7 @@ const halvesText = (h: number) => `${h / 2} 天`;
 export function MePage() {
   const session = useSession();
   const staff = session.staff;
-  const dept = staff.position ? ORG_DEPARTMENTS.find((d) => d.key === positionOf(staff.position!).department)?.name : null;
+  const dept = staff.position ? departmentName(positionOf(staff.position).department) : null;
   return (
     <>
       <div className="max-md:hidden">
