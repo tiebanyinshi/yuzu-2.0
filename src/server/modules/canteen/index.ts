@@ -8,3 +8,4 @@ export { employeeCodeKey } from './code';
 export { canteenToday, mealsThisMonth, recordCheckin, searchPeople, voidCheckin } from './checkins';
 export { likeDish, listMenus } from './menus';
 export { loadCanteenSettings } from './settings';
+export { registerCanteenTerminalRoutes } from './terminals';

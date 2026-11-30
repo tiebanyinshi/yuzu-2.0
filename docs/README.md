@@ -152,6 +152,7 @@
 - [`V8238_MALL_REORDER.md`](V8238_MALL_REORDER.md)：8.2.38 采购商城：按原单再提、终止的不能再提
 - [`V8241_ACCOUNTS.md`](V8241_ACCOUNTS.md)：8.2.41 账号与组织：账号就是手机号、新建部门自带岗位、保安部与技术支持部、停用旧账号
 - [`V8242_APP_WORKBENCH.md`](V8242_APP_WORKBENCH.md)：8.2.42 起 · WCP 应用工作台：柚子饭堂、安保巡场并进 WCP，网页 WCP 只留后台
+- [`V8243_CANTEEN_TERMINAL.md`](V8243_CANTEEN_TERMINAL.md)：8.2.43 饭堂门口终端（店主 2026-11-30）
 - [`WAREHOUSES.md`](WAREHOUSES.md)：两级库存：总仓 + 部门小仓（v0.7.11，RQ-002 第一步）
 - [`WEBSITE.md`](WEBSITE.md)：柚子官网（店主 2026-11-24）
 - [`WORKBENCH_V811.md`](WORKBENCH_V811.md)：UI 工作台（8.1.1–8.1.2）：设计师在系统里直接改版面
