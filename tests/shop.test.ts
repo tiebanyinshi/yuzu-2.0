@@ -961,3 +961,29 @@ describe('商品图批量导入（8.1.55）', () => {
     expect((await send(boss, Buffer.from('not a zip file at all').toString('base64'), 'append', false)).body.error.code).toBe('IMPORT_FILE_INVALID');
   });
 });
+
+describe('按原单再提（8.2.40，Codex 审查 #86）', () => {
+  it('选品的行照原单的 SKU：再提时锁住再核一遍，低于起订量 BELOW_MOQ、现在不能采购 SKU_UNAVAILABLE', async () => {
+    const s = await listed((await sku()).id);
+    const r = await api(ctx.app, reqA, 'POST', '/api/erp/shop/requests', { ...header(), kind: 'catalog', lines: [{ skuId: s.id, priceVersion: 1, qtyMilli: q(120) }] });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const req = r.body.request as { id: number; lines: { id: number }[] };
+    expect((await api(ctx.app, reqA, 'POST', `/api/erp/requests/${req.id}/cancel`, { reason: '先撤回' })).status).toBe(200);
+    const reorder = (qtyMilli: number) =>
+      api(ctx.app, reqA, 'POST', `/api/erp/shop/requests/${req.id}/reorder`, {
+        clientKey: randomUUID(),
+        contactName: '王小明',
+        budgetProject: '布草消耗预算',
+        needBy: shiftDate(today, 3),
+        deliveryAddress: '本店布草仓',
+        priority: 'normal',
+        note: '',
+        lines: [{ id: req.lines[0]!.id, qtyMilli }],
+      });
+    expect((await reorder(q(10))).body.error.code).toBe('BELOW_MOQ');
+    await api(ctx.app, buyer, 'POST', `/api/erp/shop/skus/${s.id}/disable`, {});
+    const blocked = await reorder(q(100));
+    expect(blocked.status, JSON.stringify(blocked.body)).toBe(422);
+    expect(blocked.body.error.code).toBe('SKU_UNAVAILABLE');
+  });
+});
