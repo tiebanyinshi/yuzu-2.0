@@ -13,6 +13,7 @@ import { z } from 'zod';
 import type { Role } from '@shared/permissions';
 import type { StaffMpInfo, StaffMpLoginReply, StaffMpMe, StaffMpMediaLink, StaffMpWechatReply } from '@shared/staffmp';
 import { checkLock, clearFailures, recordFailure } from '../../auth/lockout';
+import { loginForAudit, resolveLogin } from '../../auth/login-lookup';
 import { checkPasswordStrength, hashPassword, verifyPassword } from '../../auth/password';
 import { destroySession, destroyStaffSessions, hashSessionToken } from '../../auth/session';
 import { writeAudit } from '../../lib/audit';
@@ -40,7 +41,8 @@ declare module 'fastify' {
 
 const WechatInput = z.object({ code: z.string().trim().min(1, '缺少微信登录凭证').max(128), mode: z.enum(['login', 'peek']).default('login') });
 const LoginInput = z.object({
-  username: z.string().trim().toLowerCase().min(1, '请输入账号').max(32),
+  // 8.2.41 起登录页写「手机号」（店主 2026-11-30）：手机号与原来的账号名都认（auth/login-lookup.ts）；过渡期的饭堂账号照旧
+  username: z.string().trim().toLowerCase().min(1, '请输入手机号').max(32),
   password: z.string().min(1, '请输入密码').max(128),
   code: z.string().trim().max(128).optional(),
   bind: z.boolean().default(true),
@@ -189,15 +191,19 @@ export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2ses
 
   app.post('/api/staffmp/auth/login', async (req): Promise<StaffMpLoginReply> => {
     const input = parse(LoginInput, req.body);
-    // 与网页共用失败计数（同一个账号在网页和小程序上输错算在一起）
-    checkLock(input.username, req.ip);
-    const [staff] = await sql<{ id: number; passwordHash: string; active: boolean; role: Role }[]>`
-      SELECT id, password_hash, active, role FROM staff WHERE username = ${input.username}`;
+    // 手机号或原来的账号名（8.2.41）；与网页共用失败计数，按认出来的账号记（同一个账号在网页和小程序上、用手机号或账号名输错算在一起）
+    const target = await resolveLogin(sql, input.username);
+    const lockKey = target?.username ?? input.username;
+    checkLock(lockKey, req.ip);
+    const [staff] = target
+      ? await sql<{ id: number; passwordHash: string; active: boolean; role: Role }[]>`
+          SELECT id, password_hash, active, role FROM staff WHERE id = ${target.id}`
+      : [];
     const ok = staff ? await verifyPassword(input.password, staff.passwordHash) : false;
     if (staff && ok && staff.active) {
       const staffId = Number(staff.id);
       await refuse(staffId, req);
-      clearFailures(input.username, req.ip);
+      clearFailures(lockKey, req.ip);
       return finishStaffLogin(req, staffId, input, { method: 'password' });
     }
     // WCP 账号不对（没有这个账号、密码不对）：过渡期再按柚子饭堂的账号核对（饭堂自己的失败计数照记）。
@@ -205,20 +211,20 @@ export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2ses
     if (!(staff && ok) && (await loadStaffMpSettings(sql)).canteenLogin) {
       const c = await checkCanteenCredentials(sql, input.username, input.password);
       if (c.ok) {
-        clearFailures(input.username, req.ip);
+        clearFailures(lockKey, req.ip);
         return canteenLogin(req, c.employeeId, input);
       }
       // 饭堂账号锁着、停用了：没有同名的 WCP 账号时照饭堂原来的话说（锁了多久、找管理员）
       if (!staff && c.found && (c.error.status === 429 || c.error.status === 403)) {
-        await writeAudit(sql, { staffId: null, action: 'login_failed', detail: { username: input.username, reason: c.error.code, via: 'staffmp', canteen: true }, ip: req.ip });
+        await writeAudit(sql, { staffId: null, action: 'login_failed', detail: { username: loginForAudit(input.username), reason: c.error.code, via: 'staffmp', canteen: true }, ip: req.ip });
         throw c.error;
       }
     }
-    recordFailure(input.username, req.ip);
+    recordFailure(lockKey, req.ip);
     const reason = !staff ? 'unknown_user' : !ok ? 'bad_password' : 'inactive';
-    await writeAudit(sql, { staffId: staff?.id ?? null, action: 'login_failed', detail: { username: input.username, reason, via: 'staffmp' }, ip: req.ip });
+    await writeAudit(sql, { staffId: staff?.id ?? null, action: 'login_failed', detail: { username: loginForAudit(input.username), reason, via: 'staffmp' }, ip: req.ip });
     if (staff && ok && !staff.active) throw unauthorized('这个账号已停用，请联系管理员');
-    throw unauthorized('账号或密码不正确');
+    throw unauthorized('手机号或密码不正确');
   });
 
   /**

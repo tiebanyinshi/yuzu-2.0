@@ -1,5 +1,5 @@
 // 登录（docs/STAFF_MP.md 第 6 节，SP05）：
-//   · 上面是「微信一键登录」（这个微信绑过账号的，点了直接进）；下面是柚子的账号 + 密码；
+//   · 上面是「微信一键登录」（这个微信绑过账号的，点了直接进）；下面是手机号 + 密码（1.2.3，店主 2026-11-30；原来的账号名服务端照旧认）；
 //   · 「以后用这个微信直接进」：这个微信没绑过默认勾上；绑着别人（例如在同事的手机上）默认不勾，要勾先确认会顶掉谁；
 //   · 隐私保护指引要员工自己勾选（第 2 轮提审被驳回：「不得默认强制用户同意」，2026-11-29）：「我已阅读并同意《用户隐私保护指引》」默认不勾，
 //     点书名号打开微信官方的指引；没勾时点「登录」「微信一键登录」只提示先勾选，不发请求、不触发隐私授权；勾上以后按钮才带 agreePrivacyAuthorization
@@ -133,7 +133,7 @@ Page({
     if (!this.data.privacyAgreed) return this.onNeedPrivacy();
     const username = this.data.username.trim();
     const password = this.data.password;
-    this.setData({ usernameError: username ? '' : '请输入账号', passwordError: password ? '' : '请输入密码', error: '' });
+    this.setData({ usernameError: username ? '' : '请输入手机号', passwordError: password ? '' : '请输入密码', error: '' });
     if (!username || !password) return;
     this.setData({ busy: true });
     try {

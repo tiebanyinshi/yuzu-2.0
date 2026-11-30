@@ -8,7 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { departmentOfPosition, EMPTY_MONTH_STATS, MONTH_STAT_COLUMNS, monthStatValue, OVERTIME_KINDS, type AttendanceMonth, type AttendanceMonthRow, type AttendanceMonthStats } from '@shared/oa';
 import { can } from '@shared/permissions';
-import { ORG_DEPARTMENTS, type OrgDepartment, type PositionKey } from '@shared/positions';
+import { departmentName, ORG_DEPARTMENTS, type OrgDepartment, type PositionKey } from '@shared/positions';
 import { shiftDate } from '@shared/labels';
 import type { Db, Fragment } from '../../db';
 import { guardAny } from '../../auth/guard';
@@ -117,7 +117,7 @@ export async function staffMonthStats(db: Db, staffId: number, month: string): P
   return { ...stats, ...extras };
 }
 
-const deptName = (key: string) => ORG_DEPARTMENTS.find((d) => d.key === key)?.name ?? '';
+const deptName = (key: string) => departmentName(key);
 
 const MonthQuery = z.object({
   month: monthSchema,

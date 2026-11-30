@@ -26,7 +26,7 @@ import {
 } from '@shared/oa-approval';
 import { departmentOfPosition } from '@shared/oa';
 import { can } from '@shared/permissions';
-import { ORG_DEPARTMENTS, type PositionKey } from '@shared/positions';
+import { departmentName, type PositionKey } from '@shared/positions';
 import type { Db, Fragment, Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import type { Actor, Deps } from '../../lib/context';
@@ -324,7 +324,7 @@ export function registerOaApprovalRoutes(app: FastifyInstance, { sql, config }: 
       ORDER BY s.display_name, s.id`;
     return rows.map((r) => {
       const dept = departmentOfPosition(r.position);
-      return { id: Number(r.id), name: r.name, department: ORG_DEPARTMENTS.find((d) => d.key === dept)?.name ?? '' };
+      return { id: Number(r.id), name: r.name, department: dept ? departmentName(dept) : '' };
     });
   });
 

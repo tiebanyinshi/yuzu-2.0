@@ -1,4 +1,6 @@
 // OA-02 账号与批量开通（docs/OA.md 第 5 节，OA2）：后台「组织架构 → 批量开通」按表格一次建一批员工账号与员工档案。
+// 8.2.41（店主 2026-11-30，docs/V8241_ACCOUNTS.md 第 5 节）：登录账号就是手机号（去掉「登录名」一列）；部门按组织架构里现在的认
+// （含新建的部门与保安部；技术支持部的账号等同超级管理员，只在「员工账号」里由总裁建）；总经办的账号总裁也能在这里开。
 // 文档的四种角色对到现有岗位：开的都是「部门 → 负责人 / 员工」岗位，权限照岗位的建议权限来（不另建角色表）。
 //   · 模板：标题 + 表头（姓名、手机号、工号、部门、岗位、入职日期、登录名），部门、岗位带下拉；
 //   · 预览：逐行核对，有问题的行写原因；有一行不对整批不开；
@@ -15,14 +17,13 @@ import {
   STAFF_IMPORT_COLUMNS,
   STAFF_IMPORT_MAX_ROWS,
   STAFF_IMPORT_REQUIRED,
-  USERNAME_PATTERN,
   type StaffImportAccount,
   type StaffImportPreview,
   type StaffImportResult,
   type StaffImportRow,
 } from '@shared/oa';
 import { can, permissionsOf, PERMISSION_LABELS, type Permission } from '@shared/permissions';
-import { LINED_DEPARTMENTS, ORG_DEPARTMENTS, positionLabel, positionOf, type LinedDepartment, type PositionKey } from '@shared/positions';
+import { hasAllPermissions, isCustomDepartment, LINED_DEPARTMENTS, positionLabel, positionOf, positionsOfDepartment, type PositionDepartment, type PositionKey } from '@shared/positions';
 import { isUniqueViolation, type Db } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { generateTempPassword, hashPassword } from '../../auth/password';
@@ -39,7 +40,7 @@ import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { buildWorkbook, type WbSheet, type WbValidation } from '../../lib/xlsx';
 import { erpOpAbandoned } from '../erp-ops';
-import { createStaff } from '../staff';
+import { createStaff, lockPosition } from '../staff';
 
 const canImport = guardAny('hr.org', 'staff.manage');
 const TITLE = '员工批量开通';
@@ -53,23 +54,20 @@ const FileInput = z
   .refine((f) => (f.csv === undefined) !== (f.xlsxBase64 === undefined), '请选择一个表格文件（.xlsx 或 .csv）');
 const ApplyInput = FileInput.and(z.object({ clientKey: z.uuid('操作编号格式不正确') }));
 
-const DEPT_BY_NAME = new Map<string, LinedDepartment>(
-  ORG_DEPARTMENTS.filter((d): d is (typeof ORG_DEPARTMENTS)[number] & { key: LinedDepartment } => (LINED_DEPARTMENTS as readonly string[]).includes(d.key)).flatMap((d) => [
-    [d.name, d.key],
-    [d.key, d.key],
-  ]),
-);
-const deptLabel = (key: string) => ORG_DEPARTMENTS.find((d) => d.key === key)?.name ?? key;
+/**
+ * 能开账号的部门（按组织架构里现在的名字认，改了名的按新名字；写键也认）：下设负责人与员工的部门（技术支持部除外）、新建的部门、总经办。
+ * 公司（总裁）与技术支持部不在这里开
+ */
+async function importDepartments(db: Db): Promise<{ key: PositionDepartment; name: string }[]> {
+  const rows = await db<{ key: string; name: string }[]>`SELECT key, name FROM org_departments ORDER BY sort, key`;
+  return rows
+    .filter((d): d is { key: PositionDepartment; name: string } => d.key === 'gmo' || isCustomDepartment(d.key) || (LINED_DEPARTMENTS as readonly string[]).includes(d.key))
+    .filter((d) => d.key !== 'tech');
+}
 
 const isHeader = (cells: string[]) => cells.includes('姓名') && cells.includes('手机号');
 
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
-
-/** 没填登录名：工号能当登录名的用工号，否则用「u + 手机号」 */
-function defaultUsername(empNo: string | null, phone: string): string {
-  const fromEmp = empNo?.toLowerCase() ?? '';
-  return USERNAME_PATTERN.test(fromEmp) ? fromEmp : `u${phone}`;
-}
 
 /** 读表、逐行核对（预览与开通共用；开通时在锁里再核对一遍） */
 async function plan(db: Db, f: z.infer<typeof FileInput>, actor: Actor): Promise<StaffImportPreview & { sha256: string }> {
@@ -82,6 +80,8 @@ async function plan(db: Db, f: z.infer<typeof FileInput>, actor: Actor): Promise
   if (data.length > STAFF_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一次最多开 ${STAFF_IMPORT_MAX_ROWS} 个账号，这份有 ${data.length} 行，请分几次`);
   const cell = (cells: string[], name: string) => (col(name) < 0 ? '' : (cells[col(name)] ?? '').trim());
   const canLead = can(actor, 'staff.manage');
+  const depts = await importDepartments(db);
+  const deptByName = new Map<string, PositionDepartment>(depts.flatMap((d) => [[d.name.trim(), d.key] as const, [d.key, d.key] as const]));
 
   const rows: StaffImportRow[] = data.map((r) => {
     const issues: string[] = [];
@@ -91,27 +91,33 @@ async function plan(db: Db, f: z.infer<typeof FileInput>, actor: Actor): Promise
     const deptText = cell(r.cells, '部门');
     const title = cell(r.cells, '岗位');
     const hireDate = cell(r.cells, '入职日期').replace(/\//g, '-') || null;
+    // 旧模板的「登录名」一列（8.2.41 起登录账号就是手机号）：空着或写的就是手机号都行，写了别的提示去掉
     const userText = cell(r.cells, '登录名').toLowerCase();
     if (!name) issues.push('姓名没填');
     else if (name.length > 32) issues.push('姓名最多 32 个字');
     if (!PHONE_PATTERN.test(phone)) issues.push('手机号要 11 位数字');
     if (empNo && !EMP_NO_PATTERN.test(empNo)) issues.push('工号为 1–20 位字母、数字、- 或 _');
-    let department: LinedDepartment | null = null;
+    let department: PositionDepartment | null = null;
     if (!deptText) issues.push('部门没填');
-    else if (deptText === '总经办' || deptText === '公司' || /总裁/.test(deptText)) issues.push('总裁、总经办的账号请总裁在「员工账号」里建');
+    else if (deptText === '公司' || /总裁/.test(deptText)) issues.push('总裁的账号请总裁在「员工账号」里建');
+    else if (deptText === '技术支持部' || deptText === 'tech') issues.push('技术支持部的账号权限等同超级管理员，请总裁在「员工账号」里建');
     else {
-      department = DEPT_BY_NAME.get(deptText) ?? null;
-      if (!department) issues.push(`没有「${deptText}」这个部门（请从模板的下拉里选）`);
+      department = deptByName.get(deptText) ?? null;
+      if (!department) issues.push(`没有「${deptText}」这个部门（请从模板的下拉里选；组织架构里新建的部门写它现在的名字）`);
+      else if (department === 'gmo' && !canLead) issues.push('总经办的账号要总裁开');
     }
     let level: 'lead' | 'staff' | null = null;
-    if (!title || title === '员工' || title === '部门员工') level = 'staff';
+    if (!title || title === '员工' || title === '部门员工' || title === '成员') level = 'staff';
     else if (title === '负责人' || title === '部门负责人' || title === '主管') level = 'lead';
     else issues.push('岗位只能写「负责人」或「员工」（空着按员工）');
-    if (level === 'lead' && !canLead) issues.push('部门负责人的账号要总裁开（您能开的是部门员工）');
+    if (level === 'lead' && department !== 'gmo' && !canLead) issues.push('部门负责人的账号要总裁开（您能开的是部门员工）');
     if (hireDate && !isDate(hireDate)) issues.push('入职日期写成 2026-01-05 这样');
-    const username = userText || defaultUsername(empNo, phone);
-    if (userText && !USERNAME_PATTERN.test(userText)) issues.push('登录名为 2–32 位小写字母、数字或 _ . -');
-    const position = department && level ? (`${department}.${level}` as PositionKey) : null;
+    // 登录账号就是手机号（8.2.41）
+    const username = phone;
+    if (userText && userText !== phone) issues.push('登录账号就是手机号：「登录名」一列请空着（新模板已经去掉这一列）');
+    // 总经办只有「总经办成员」一个岗位，写负责人、员工都按它
+    const position = department && level ? (department === 'gmo' ? 'gmo' : (positionsOfDepartment(department).find((k) => k.endsWith(`.${level}`)) ?? null)) : null;
+    if (position && hasAllPermissions(position)) issues.push('这个岗位的权限等同超级管理员，请总裁在「员工账号」里建');
     return { row: r.row, name, phone, empNo, department, position, hireDate, username, issues };
   });
 
@@ -153,19 +159,18 @@ async function plan(db: Db, f: z.infer<typeof FileInput>, actor: Actor): Promise
   };
   dupIn((x) => (PHONE_PATTERN.test(x.phone) ? x.phone : null), '手机号');
   dupIn((x) => x.empNo?.toLowerCase() ?? null, '工号');
-  dupIn((x) => x.username, '登录名');
 
   // 与系统里已有的重复
   const phones = rows.map((x) => x.phone).filter((p) => PHONE_PATTERN.test(p));
   const empNos = rows.flatMap((x) => (x.empNo ? [x.empNo] : []));
-  const usernames = rows.map((x) => x.username);
+  const usernames = rows.map((x) => x.username).filter((u) => u !== '');
   const takenPhones = new Set((await db<{ phone: string }[]>`SELECT phone FROM staff_profiles WHERE status = 'active' AND phone IN ${db(phones.length ? phones : [''])}`).map((x) => x.phone));
   const takenEmp = new Set((await db<{ empNo: string }[]>`SELECT emp_no FROM staff_profiles WHERE emp_no IN ${db(empNos.length ? empNos : [''])}`).map((x) => x.empNo));
-  const takenUser = new Set((await db<{ username: string }[]>`SELECT username FROM staff WHERE username IN ${db(usernames)}`).map((x) => x.username));
+  const takenUser = new Set((await db<{ username: string }[]>`SELECT username FROM staff WHERE username IN ${db(usernames.length ? usernames : [''])}`).map((x) => x.username));
   for (const x of rows) {
-    if (takenPhones.has(x.phone)) x.issues.push('手机号已经是一位在职员工的');
+    // 登录账号就是手机号：已经有账号用这个手机号（当登录账号，或员工档案里是它；含停用的账号）的，不再开
+    if (takenPhones.has(x.phone) || takenUser.has(x.username)) x.issues.push('这个手机号已经开过账号了（可能已停用，在「员工账号」里按手机号找）');
     if (x.empNo && takenEmp.has(x.empNo)) x.issues.push('工号已经有人用了');
-    if (takenUser.has(x.username)) x.issues.push(`登录名「${x.username}」已经有人用了，请在「登录名」一列另写一个`);
   }
   return { fileName: f.fileName, rows, issueCount: rows.filter((x) => x.issues.length).length, sha256: sheet.sha256 };
 }
@@ -232,6 +237,8 @@ async function applyLocked(deps: Deps, f: z.infer<typeof ApplyInput>, requestHas
     await tx`SELECT pg_advisory_xact_lock(hashtextextended('oa_staff_import', 0))`;
     const p = await plan(tx, f, actor);
     if (p.issueCount) throw invalid(p);
+    // 这一批用到的岗位还在（新建的部门可以删，岗位跟着删；8.2.41），按键的顺序加共享锁
+    for (const position of [...new Set(p.rows.map((x) => x.position!))].sort()) await lockPosition(tx, position);
     const storeId = currentStoreId();
     const ids: number[] = [];
     try {
@@ -286,21 +293,21 @@ function invalid(p: StaffImportPreview) {
 
 const COLUMN_HOW: Record<(typeof STAFF_IMPORT_COLUMNS)[number], { width: number; how: string; example: string }> = {
   姓名: { width: 12, how: '必填，最多 32 个字', example: '张三' },
-  手机号: { width: 16, how: '必填，11 位；在职员工之间不能重复', example: '13800000001' },
+  手机号: { width: 16, how: '必填，11 位，就是员工的登录账号；在职员工之间不能重复', example: '13800000001' },
   工号: { width: 12, how: '选填，字母、数字、- 或 _，最多 20 位；全店不重复', example: 'E001' },
-  部门: { width: 14, how: '必填，下拉选；总裁、总经办的账号请总裁在「员工账号」里建', example: '前厅部' },
+  部门: { width: 14, how: '必填，下拉选（组织架构里的部门，含新建的）；总经办的账号要总裁开；总裁、技术支持部的账号请总裁在「员工账号」里建', example: '前厅部' },
   岗位: { width: 10, how: '选填，下拉选负责人或员工，空着按员工；部门负责人的账号要总裁开', example: '员工' },
   入职日期: { width: 14, how: '选填，写成 2026-01-05', example: '2026-01-05' },
-  登录名: { width: 16, how: '选填，2–32 位小写字母、数字或 _ . -；空着按工号生成，没有工号用 u + 手机号', example: 'zhangsan' },
 };
 
-export function staffImportTemplate(): Buffer {
+export async function staffImportTemplate(db: Db): Promise<Buffer> {
+  const depts = await importDepartments(db);
   const required = new Set<string>(STAFF_IMPORT_REQUIRED);
   const last = STAFF_IMPORT_MAX_ROWS + 2;
   const letter = (i: number) => String.fromCharCode(65 + i);
   const validations: WbValidation[] = STAFF_IMPORT_COLUMNS.map((name, i) => {
     const v: WbValidation = { sqref: `${letter(i)}3:${letter(i)}${last}`, promptTitle: `${name}（${required.has(name) ? '必填' : '选填'}）`, prompt: COLUMN_HOW[name].how };
-    if (name === '部门') Object.assign(v, { list: LINED_DEPARTMENTS.map(deptLabel), error: '请从下拉里选部门' });
+    if (name === '部门') Object.assign(v, { list: depts.map((d) => d.name), error: '请从下拉里选部门' });
     if (name === '岗位') Object.assign(v, { list: ['员工', '负责人'], error: '只能选员工或负责人（空着按员工）' });
     return v;
   });
@@ -334,7 +341,7 @@ export function staffImportTemplate(): Buffer {
       })),
       { cells: [] },
       { cells: [{ v: `开通：后台「组织架构 → 批量开通」选文件 →「预览」→ 没有问题再「开通」。一次最多 ${STAFF_IMPORT_MAX_ROWS} 人；有一行不对整批不开。`, style: 'note' }] },
-      { cells: [{ v: '开通后每人一个临时密码（只显示这一次，请当场复制或下载名单），员工第一次登录必须改密码；权限按岗位来。', style: 'note' }] },
+      { cells: [{ v: '开通后每人一个临时密码（只显示这一次，请当场复制或下载名单）；员工用手机号和临时密码登录，第一次登录必须改密码；权限按岗位来。', style: 'note' }] },
     ],
     merges: ['A1:D1', 'A2:D2', `A${n + 5}:D${n + 5}`, `A${n + 6}:D${n + 6}`],
   };
@@ -345,7 +352,7 @@ export function registerOaStaffImportRoutes(app: FastifyInstance, deps: Deps) {
   const bodyLimit = 5_000_000;
   app.get('/api/oa/employees/import/template', { preHandler: canImport }, async (_req, reply) => {
     attachment(reply, '员工批量开通模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(staffImportTemplate());
+    return reply.send(await staffImportTemplate(deps.sql));
   });
   app.post('/api/oa/employees/import/preview', { preHandler: canImport, bodyLimit }, async (req): Promise<StaffImportPreview> => {
     const { sha256: _sha, ...preview } = await plan(deps.sql, parse(FileInput, req.body), req.actor);

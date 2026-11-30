@@ -4,7 +4,7 @@
 //   · 微信绑定：一个 openid 只绑一个账号、一个账号只绑一个 openid；新绑的把旧的解开（rebind）。解开只做标记、不删。
 // 加锁（docs/LOCKING.md「员工小程序」）：绑定与解绑先拿这个 openid 的咨询锁、再拿这位员工的咨询锁（固定顺序），再读写绑定行。
 
-import { isPositionKey, ORG_DEPARTMENTS, positionOf } from '@shared/positions';
+import { departmentName, isPositionKey, positionOf } from '@shared/positions';
 import { can } from '@shared/permissions';
 import { businessDateOf } from '@shared/business-date';
 import type { StaffMpEntryKey, StaffMpMe } from '@shared/staffmp';
@@ -176,7 +176,7 @@ export async function buildMe({ sql, config }: Deps, actor: Actor, token: string
              WHERE m.token_hash = ${tokenHash} AND b.staff_id = ${actor.id} AND b.revoked_at IS NULL
            ) AS bound`;
   const def = isPositionKey(actor.position) ? positionOf(actor.position) : null;
-  const department = def ? (ORG_DEPARTMENTS.find((d) => d.key === def.department)?.name ?? null) : null;
+  const department = def ? departmentName(def.department) || null : null;
   return {
     staff: { id: actor.id, username: actor.username, displayName: actor.displayName, positionTitle: def?.title ?? null, department, empNo: row?.empNo ?? null },
     store: { id: storeId, name: row?.storeName ?? '' },

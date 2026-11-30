@@ -15,6 +15,7 @@ beforeAll(async () => {
 });
 afterAll(async () => ctx.close());
 
+// 旧模板带「登录名」一列（8.2.41 起去掉，登录账号就是手机号；旧表留着这一列空着照样能开）
 const HEAD = '姓名,手机号,工号,部门,岗位,入职日期,登录名';
 const csv = (...rows: string[]) => [HEAD, ...rows].join('\n');
 const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
@@ -42,16 +43,17 @@ describe('OA-02 账号与批量开通', () => {
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const p = r.body as StaffImportPreview;
     expect(p.rows).toHaveLength(5);
-    expect(p.rows[0]).toMatchObject({ row: 2, name: '张三', department: 'hr', position: 'hr.staff', username: 'e101', issues: [] });
+    expect(p.rows[0]).toMatchObject({ row: 2, name: '张三', department: 'hr', position: 'hr.staff', username: '13811110001', issues: [] });
     expect(p.rows[1]!.issues.join()).toContain('不存在部');
     expect(p.rows[1]!.issues.join()).toContain('手机号与第 2 行重复');
     expect(p.rows[2]!.issues.join()).toContain('手机号要 11 位');
-    expect(p.rows[2]!.issues.join()).toContain('总经办');
+    // 总经办的账号（8.2.41 起总裁能在这里开）人力行政部负责人开不了
+    expect(p.rows[2]!.issues.join()).toContain('总经办的账号要总裁开');
     expect(p.rows[2]!.issues.join()).toContain('工号与第 2 行重复');
     expect(p.rows[3]!.issues.join()).toContain('总裁开');
     expect(p.rows[3]!.issues.join()).toContain('入职日期');
     expect(p.rows[4]!.issues.join()).toContain('姓名没填');
-    expect(p.rows[4]!.issues.join()).toContain('「owner」已经有人用了');
+    expect(p.rows[4]!.issues.join()).toContain('登录账号就是手机号');
     expect(p.issueCount).toBe(4);
     // 权限比自己多的岗位（财务部员工）：人力行政部负责人开不了，要总裁开
     const fin = await api(ctx.app, hrLead, 'POST', '/api/oa/employees/import/preview', { fileName: 'f.csv', csv: csv('出纳甲,13811110091,,财务部,员工,,', '出纳乙,13811110092,,财务部,员工,,') });
@@ -66,24 +68,25 @@ describe('OA-02 账号与批量开通', () => {
   });
 
   it('开通：建账号（临时密码、首次登录要改）、岗位、档案、门店；原样重提不开两遍、不再给密码', async () => {
-    const body = { clientKey: randomUUID(), fileName: '十一月新人.csv', csv: csv('孙七,13811110011,E201,人力行政部,,2026-11-01,', '周八,13811110012,,人力行政部,员工,,zhouba') };
+    const body = { clientKey: randomUUID(), fileName: '十一月新人.csv', csv: csv('孙七,13811110011,E201,人力行政部,,2026-11-01,', '周八,13811110012,,人力行政部,员工,,13811110012') };
     const r = await api(ctx.app, hrLead, 'POST', '/api/oa/employees/import', body);
     expect(r.status, JSON.stringify(r.body)).toBe(201);
     const res = r.body as StaffImportResult;
     expect(res.replayed).toBe(false);
+    // 登录账号就是手机号（8.2.41）
     expect(res.accounts.map((a) => [a.username, a.name, a.position])).toEqual([
-      ['e201', '孙七', 'hr.staff'],
-      ['zhouba', '周八', 'hr.staff'],
+      ['13811110011', '孙七', 'hr.staff'],
+      ['13811110012', '周八', 'hr.staff'],
     ]);
     const pw = res.accounts[0]!.temporaryPassword!;
     expect(pw).toMatch(/^yuzu-\d{4}-[a-z]{2}$/);
     // 临时密码能登录，登录后要改密码
-    const lr = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'e201', password: pw } });
+    const lr = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: '13811110011', password: pw } });
     expect(lr.statusCode, lr.body).toBe(200);
     const [row] = await ctx.sql<{ mustChangePassword: boolean; role: string; empNo: string; phone: string; hireDate: string; stores: number }[]>`
       SELECT s.must_change_password, s.role, p.emp_no, p.phone, p.hire_date::text AS hire_date,
              (SELECT count(*)::int FROM staff_stores x WHERE x.staff_id = s.id) AS stores
-      FROM staff s JOIN staff_profiles p ON p.staff_id = s.id WHERE s.username = 'e201'`;
+      FROM staff s JOIN staff_profiles p ON p.staff_id = s.id WHERE s.username = '13811110011'`;
     expect(row).toMatchObject({ mustChangePassword: true, empNo: 'E201', phone: '13811110011', hireDate: '2026-11-01', stores: 1 });
 
     // 原样重提：同一批，不再开，也不再给密码
@@ -93,7 +96,7 @@ describe('OA-02 账号与批量开通', () => {
     expect(re.replayed).toBe(true);
     expect(re.import.id).toBe(res.import.id);
     expect(re.accounts.every((a) => a.temporaryPassword === null)).toBe(true);
-    const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM staff WHERE username IN ('e201', 'zhouba')`;
+    const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM staff WHERE username IN ('13811110011', '13811110012')`;
     expect(n!.n).toBe(2);
     // 同一编号换了内容：拒绝
     const other = await api(ctx.app, hrLead, 'POST', '/api/oa/employees/import', { ...body, csv: csv('吴九,13811110013,,人力行政部,,,') });
@@ -103,9 +106,9 @@ describe('OA-02 账号与批量开通', () => {
     expect(look.body).toMatchObject({ found: true, refId: res.import.id });
     const audit = await ctx.sql`SELECT 1 FROM audit_logs WHERE action = 'oa_staff_imported' AND target_id = ${String(res.import.id)}`;
     expect(audit).toHaveLength(1);
-    // 再导一次同样的人：手机号、工号、登录名都被占了
+    // 再导一次同样的人：手机号（就是登录账号）、工号都被占了
     const dup = await api(ctx.app, hrLead, 'POST', '/api/oa/employees/import/preview', { fileName: 'x.csv', csv: csv('孙七,13811110011,E201,人力行政部,,,') });
-    expect((dup.body as StaffImportPreview).rows[0]!.issues).toHaveLength(3);
+    expect((dup.body as StaffImportPreview).rows[0]!.issues).toHaveLength(2);
   });
 
   it('确认作废以后，原请求晚到也不开；总裁能开部门负责人与各部门员工', async () => {
@@ -124,8 +127,8 @@ describe('OA-02 账号与批量开通', () => {
     });
     expect(boss.status, JSON.stringify(boss.body)).toBe(201);
     expect((boss.body as StaffImportResult).accounts.map((a) => [a.username, a.position])).toEqual([
-      ['l01', 'eng.lead'],
-      ['u13811110032', 'finance.staff'],
+      ['13811110031', 'eng.lead'],
+      ['13811110032', 'finance.staff'],
     ]);
   });
 });

@@ -4,7 +4,7 @@
 // 会话每次请求按最新的调整计算权限，所以店主改完立即生效；授权人（当场授权）同样按调整后的权限核对。
 
 import { ALL_PERMISSIONS, EDITABLE_ROLES, LOCKED_PERMISSIONS, permissionsOf, type Duty, type Permission, type PermissionOverrides, type Role, type RoleOverrides } from '@shared/permissions';
-import { POSITION_KEYS, isPositionKey, type PermissionAdjust, type PositionKey, type PositionOverrides } from '@shared/positions';
+import { POSITION_KEYS, hasAllPermissions, isPositionKey, type PermissionAdjust, type PositionKey, type PositionOverrides } from '@shared/positions';
 import type { Db } from '../db';
 
 const known = (list: unknown) => (Array.isArray(list) ? list.filter((p): p is Permission => ALL_PERMISSIONS.includes(p as Permission)) : []);
@@ -36,7 +36,7 @@ export function sanitizePositionOverrides(value: unknown): PositionOverrides {
   const out: PositionOverrides = {};
   if (!value || typeof value !== 'object') return out;
   for (const key of POSITION_KEYS) {
-    if (key === 'president') continue;
+    if (key === 'president' || hasAllPermissions(key)) continue;
     const a = sanitizeAdjust((value as Record<string, unknown>)[key]);
     if (a) out[key] = a;
   }
