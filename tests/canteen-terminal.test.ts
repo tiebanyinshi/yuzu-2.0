@@ -100,6 +100,8 @@ describe('饭堂门口终端（8.2.43）', () => {
     expect(me.recent.map((x) => x.id)).toEqual([r.body.checkin.id]);
     expect(me.current?.meal).toBe('lunch');
     expect(me.counts.lunch).toBe(1);
+    // 后台的「今天扫了几人次」按饭堂的今天（meal_date）数，与终端的名单一致（Codex 审查 #94）
+    expect((await admin<CanteenTerminalRow[]>('GET', '/api/erp/canteen/terminals')).body.find((t) => t.id === pair.terminal.id)?.todayCount).toBe(1);
     // 打卡记录保护照旧：终端这一列也不能改
     await expect(ctx.sql`UPDATE canteen_checkins SET terminal_id = NULL WHERE id = ${r.body.checkin.id}`).rejects.toThrow();
     // 后台撤销了的不再算在终端的名单里（Codex 审查 #94）

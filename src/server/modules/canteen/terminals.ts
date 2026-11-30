@@ -41,19 +41,24 @@ function newPairCode(): string {
   return code;
 }
 
-const ROW_SQL = (db: Db) => db`
+/**
+ * today：饭堂的今天（与 terminalMe、各餐人次同一个算法 canteenToday，跨夜的那一餐算开饭那天，Codex 审查 #94）；
+ * 登记、重新配对、停用回的那一行不显示今天扫了多少，传 null（记 0）
+ */
+const ROW_SQL = (db: Db, today: string | null) => db`
   SELECT t.id, t.name, t.key_hash IS NOT NULL AS paired, t.paired_at, t.last_seen_at,
          CASE WHEN t.pair_expires_at > now() THEN t.pair_expires_at END AS pair_expires_at,
          t.revoked_at, t.created_at, s.display_name AS created_by_name,
-         (SELECT count(*)::int FROM canteen_checkins c WHERE c.terminal_id = t.id AND c.voided_at IS NULL AND c.recorded_at > now() - interval '18 hours') AS today_count
+         (SELECT count(*)::int FROM canteen_checkins c WHERE c.terminal_id = t.id AND c.voided_at IS NULL AND c.meal_date = ${today}) AS today_count
   FROM canteen_terminals t JOIN staff s ON s.id = t.created_by`;
 
-export async function listTerminals(db: Db): Promise<CanteenTerminalRow[]> {
-  return db<CanteenTerminalRow[]>`${ROW_SQL(db)} ORDER BY t.revoked_at IS NOT NULL, t.id`;
+export async function listTerminals(db: Db, config: Deps['config']): Promise<CanteenTerminalRow[]> {
+  const { today } = await canteenToday(db, config);
+  return db<CanteenTerminalRow[]>`${ROW_SQL(db, today)} ORDER BY t.revoked_at IS NOT NULL, t.id`;
 }
 
 async function terminalRow(db: Db, id: number): Promise<CanteenTerminalRow> {
-  const [row] = await db<CanteenTerminalRow[]>`${ROW_SQL(db)} WHERE t.id = ${id}`;
+  const [row] = await db<CanteenTerminalRow[]>`${ROW_SQL(db, null)} WHERE t.id = ${id}`;
   if (!row) throw notFound('没有这台终端');
   return row;
 }
@@ -163,7 +168,7 @@ export function registerCanteenTerminalRoutes(app: FastifyInstance, deps: Deps) 
   const limiter = new AttemptLimiter(20, 10 * 60_000);
 
   // ── 后台：门口终端 ──
-  app.get('/api/erp/canteen/terminals', manage, async () => listTerminals(sql));
+  app.get('/api/erp/canteen/terminals', manage, async () => listTerminals(sql, config));
   app.post('/api/erp/canteen/terminals', manage, async (req) => createTerminal(sql, req.body, ctxOf(req).actor.id, req.ip));
   app.post('/api/erp/canteen/terminals/:id/repair', manage, async (req) => repairTerminal(sql, parse(idParam, req.params).id, ctxOf(req).actor.id, req.ip));
   app.post('/api/erp/canteen/terminals/:id/revoke', manage, async (req) => revokeTerminal(sql, parse(idParam, req.params).id, ctxOf(req).actor.id, req.ip));

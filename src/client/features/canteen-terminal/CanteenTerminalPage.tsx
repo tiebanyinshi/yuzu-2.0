@@ -196,7 +196,16 @@ interface PendingScan {
   clientKey: string;
   code: string;
   at: number;
+  /** 发出去过、结果没收到：以后的重发被拒绝也不能断定第一次没记上（Codex 审查 #94） */
+  uncertain?: boolean;
 }
+/**
+ * 结果待确认的那笔，重发被拒绝时什么情况下能下结论（Codex 审查 #94 第三轮）：
+ * 服务端先按操作编号查回原来那笔、再核对饭卡码与开饭时间，这几种拒绝说明查回时没有；第一次那个事务最多跑 2 分钟
+ * （语句 10 秒、事务空闲 2 分钟就断），过了 3 分钟查不回就是真没记上。模块关着、没配对、没配密钥这类在查回之前就拒绝，不能下结论。
+ */
+const SETTLED_REJECTIONS = new Set(['CODE_INVALID', 'CODE_EXPIRED', 'EMPLOYEE_INACTIVE', 'NOT_FOUND', 'NOT_MEAL_TIME', 'SCAN_TOO_OLD', 'CLOCK_AHEAD']);
+const ORIGINAL_SETTLED_MS = 3 * 60_000;
 const PENDING_KEY = 'yuzu_canteen_terminal_pending';
 function readPending(): PendingScan[] {
   try {
@@ -257,12 +266,18 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
       return true;
     } catch (e) {
       if (e instanceof UncertainError) {
+        if (!p.uncertain) writePending(readPending().map((x) => (x.clientKey === p.clientKey ? { ...x, uncertain: true } : x)));
         put(pendingEntry(p));
         return false;
       }
       if (e instanceof ApiError && e.status === 401) {
         onUnpaired();
         return true;
+      }
+      if (p.uncertain && !(e instanceof ApiError && SETTLED_REJECTIONS.has(e.code) && Date.now() - p.at >= ORIGINAL_SETTLED_MS)) {
+        // 之前那次可能已经记上：留着接着核对，不当作没登记上
+        put({ ...pendingEntry(p), message: `暂时核对不了（${errorMessage(e)}），会接着用原来的编号核对` });
+        return false;
       }
       writePending(readPending().filter((x) => x.clientKey !== p.clientKey));
       const err = e instanceof ApiError ? { code: e.code, message: e.message } : { code: 'NETWORK', message: errorMessage(e) };
