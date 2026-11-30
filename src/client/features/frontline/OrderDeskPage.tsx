@@ -841,7 +841,7 @@ export function OrderDeskPage() {
           toast({ tone: 'info', title: '菜篮清空了，没有下单' });
         } else if (target) {
           setTarget(null);
-          toast({ tone: 'info', title: `不给${who}点了` });
+          toast({ tone: 'info', title: `不给${who} 点了` });
         }
       } else if (e.key === 'Tab') {
         e.preventDefault();

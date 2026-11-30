@@ -86,4 +86,14 @@
 
 ## 验证记录
 
-（交 PR 时填）
+2026-12-01，前端线在本机做的（本机开发库与独立的浏览器验收库，没有连门店的任何库）：
+
+- `npm run lint`、`npm run typecheck`、`npm run check:code`、`npm run check:docs`、`npm run check:gov`、排版检查：通过。
+- `npm run test:unit`：672 条通过。
+- `npm run build` 后 `npm run check:bundle`：首屏主包 887 KB（上限 900 KB）。
+- `scripts/check-line-scope.mjs`：通过，改动都在前端线的范围里。
+- 新版的浏览器用例 `e2e/frontline-cashier.spec.ts`（9 条）、`e2e/frontline-frontdesk.spec.ts`（8 条）、`e2e/frontline-order.spec.ts`（8 条）：在照 CI 的步骤灌好演示数据的独立库上，门店电脑、平板横屏、平板竖屏三个项目连跑两遍，每遍通过 63、按尺寸跳过 12、失败 0；跑完 `cli check` 全部通过；紧跟在后面的 `futian-1126`、`gifts`、`hand-tag-manage`、`legacy`、`line-move`（门店电脑）14 条照样通过。小屏电脑、手机两个项目在 `playwright.config.ts` 里只收固定的几个文件，新用例不在里面（前端线不能改这份配置）；1280×720 与 360×800 的版面在门店电脑项目里另开窗口核对。
+- 用浏览器自动操作逐项走查（演示库 `demo-reset` 的数据）：发卡台 44 项、收银台 68 项、点单 43 项，全部通过。走查在加侧栏「新版」一栏、页头互跳链接之前跑的；加上之后另外核对了入口、权限、四个尺寸不横向溢出、浅色与深色。
+- 旧版三页在原地址仍是原来的页面；侧栏在 1920×1080、1355×903、1280×720、1024×768 下分组列表都不用滚。
+
+没有做的：集成测试全量、浏览器验收全量没有在本机跑，交 CI；门店真机没有试。

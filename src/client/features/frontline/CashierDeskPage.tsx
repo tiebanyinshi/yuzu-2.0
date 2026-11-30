@@ -324,6 +324,8 @@ export function CashierDeskPage() {
       refresh(result.bills.flatMap((b) => (b.visitId === null ? [] : [b.visitId])));
       // 扫码收的钱这时已经入账，顶上「收了钱没入账」的提醒马上重取
       void qc.invalidateQueries({ queryKey: payKeys.open });
+      // 「历史账单」与速查里的「今天结过几单」马上重取（不等 15 秒一次的定时刷新）
+      void qc.invalidateQueries({ queryKey: ['frontdesk', 'checkouts'] });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result]);
