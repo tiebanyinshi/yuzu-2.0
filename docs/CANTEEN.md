@@ -135,6 +135,7 @@ staff.<域名> {
 | `CANTEEN_HOST` | 员工端口监听的地址，默认同 `HOST` |
 | `CANTEEN_CODE_SECRET` | 饭卡码的密钥，至少 32 个字符；开了员工端口就必须配。换了它所有人的饭卡码要重新打开柚子饭堂（联网一次）才能用 |
 | `CANTEEN_COOKIE_SECURE` | 员工端走 HTTPS 时设 `true`（`compose.canteen.yaml` 默认就是 `true`）：登录 Cookie 加 Secure；店里局域网用 http 打开的不加，不然浏览器存不下（第 17 节）。https 打开的不设也加 |
+| `STAFF_QR_VERIFY_FILE`、`STAFF_QR_VERIFY_CONTENT` | 员工小程序「扫普通链接二维码打开小程序」的校验文件（8.2.46）：照微信后台给的文件名（根目录下的 `.txt`）与内容配，两个一起配；员工端口只挂这一个路径、纯文本。第 4 批停用柚子饭堂网页后照旧保留 |
 | `CANTEEN_PUSH_CONTACT` | 饭点提醒（第 19 节）告诉浏览器推送服务怎么联系管理员，`mailto:` 或 `https:` 开头；不设时用员工打开柚子饭堂的 https 地址。服务器要能往外连 `web.push.apple.com`（iPhone），连得上 `fcm.googleapis.com` 的话安卓 Chrome 也收得到 |
 | `CANTEEN_PUSH_LOCAL_ENDPOINTS` | 只在开发、测试环境认：`true` 时推送地址也认本机的 http（浏览器验收用模拟的推送服务）；正式、试用环境设了也不认 |
 | `CANTEEN_TRUST_PROXY` | 前面的转发服务器的地址（逗号分隔，可写网段）；限次按它转来的真实来源 IP 算。不设就不信任转发头。转发服务器和应用在同一台主机、经 Docker 发布的端口连进来时，容器里看到的是 Docker 网络的网关，填它，不是 127.0.0.1（`docs/RELEASE_V800.md` 第 2.3 节第 7 条） |

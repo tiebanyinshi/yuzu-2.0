@@ -228,6 +228,9 @@ export const FENCED_OPS = [
   'po_reject_followup',
   // WCP RD-04 新建部门（迁移 772，Codex 审查 4acb976 的 P1）：编号记在 idempotency_keys（ref_id 是新部门的 org_departments.id）
   'oa_org_dept_create',
+  // 8.2.46 业财法审批的发起与处理（员工小程序线要的「确认作废」，迁移 782）
+  'gf_create',
+  'gf_act',
 ] as const;
 export type FencedOp = (typeof FENCED_OPS)[number];
 
@@ -286,6 +289,9 @@ export async function fenceKey(tx: Tx, key: string, opType: FencedOp, staffId: n
   if (opType === 'ota_import' && (await tx`SELECT 1 FROM ota_imports WHERE client_key = ${key}`).length) return { existingOpType: opType };
   if (opType === 'studio_publish' && (await tx`SELECT 1 FROM studio_versions WHERE client_key = ${key}`).length) return { existingOpType: opType };
   if (isMemberFormOp(opType) && (await memberFormOpRef(tx, key, opType)) !== null) return { existingOpType: opType };
+  // 8.2.46 业财法审批：发起记在 gf_docs.client_key、处理记在 gf_flow_actions.client_key，已提交的查回，不登记作废（Codex 审查 #102）
+  if (opType === 'gf_create' && (await tx`SELECT 1 FROM gf_docs WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
+  if (opType === 'gf_act' && (await tx`SELECT 1 FROM gf_flow_actions WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
   const rows = await tx`
     INSERT INTO op_fences (key, op_type, staff_id) VALUES (${key}, ${opType}, ${staffId})
     ON CONFLICT (key, op_type) DO NOTHING RETURNING key`;
