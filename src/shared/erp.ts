@@ -529,6 +529,9 @@ export const ERP_OP_TYPES = [
   'po_reject_followup',
   // WCP RD-04 新建部门（Codex 审查 4acb976 的 P1，迁移 772）
   'oa_org_dept_create',
+  // 8.2.46 业财法审批：发起（合同、付款、报销、出差、招待等）与处理（同意、退回、驳回），只能查回、作废自己的（迁移 782）
+  'gf_create',
+  'gf_act',
 ] as const;
 export type ErpOpType = (typeof ERP_OP_TYPES)[number];
 export const ERP_OP_LABELS: Record<ErpOpType, string> = {
@@ -631,6 +634,8 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   mall_quote_act: '商城需求接单 / 选定、撤下方案',
   po_reject_followup: '拒收后处理（要求补发 / 按实收关闭）',
   oa_org_dept_create: '新建部门',
+  gf_create: '业财法审批发起',
+  gf_act: '业财法审批处理',
 };
 export interface ErpOpLookup {
   /** 已经登记成功：refId 是那张单据（退回 / 补付另给所在的打款） */

@@ -369,6 +369,12 @@ export async function buildCanteenApp(sql: Sql, config: AppConfig, opts: Canteen
     return managerReplyFeedback(sql, id, req.body, me, req.ip);
   });
 
+  // 微信「扫普通链接二维码打开小程序」的校验文件（8.2.46）：只挂配好的这一个路径，纯文本；第 4 批停用柚子饭堂网页后照旧保留
+  const qrVerify = config.canteen.qrVerify;
+  if (qrVerify) {
+    app.get(`/${qrVerify.file}`, async (_req, reply) => reply.header('cache-control', 'no-cache').type('text/plain; charset=utf-8').send(qrVerify.content));
+  }
+
   // ── 柚子饭堂的页面（构建产物） ──
   const staticDir = resolve(process.env.CANTEEN_STATIC_DIR ?? 'dist/canteen-app');
   const hasClient = existsSync(resolve(staticDir, 'index.html'));
