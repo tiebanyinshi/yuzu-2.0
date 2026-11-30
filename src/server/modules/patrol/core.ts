@@ -28,7 +28,6 @@ import {
   patrolDayRounds,
   patrolDateAt,
   patrolSettingOn,
-  type PatrolApp,
   type PatrolCheckinResult,
   type PatrolCheckinRow,
   type PatrolDay,
@@ -57,10 +56,9 @@ import { parse } from '../../lib/validate';
 import { daysBetween } from '../../lib/dates';
 import { toCsv } from '../../lib/csv';
 import { erpOpAbandoned } from '../erp-ops';
-import { enabledErpModules } from '../erp';
 import { loadSettings } from '../settings';
 import { loadCanteenSettings } from '../canteen/settings';
-import type { CanteenSessionEmployee } from '../canteen/portal-auth';
+import type { CanteenSessionEmployee } from '../canteen/types';
 
 const MINUTE = 60_000;
 
@@ -81,8 +79,6 @@ async function roundsOn(db: Db, config: AppConfig, date: string, settings?: Patr
 }
 
 // ───────────────────────── 设置（XC1、XC2） ─────────────────────────
-
-const idList = (x: unknown) => (Array.isArray(x) ? [...new Set(x.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0))] : []);
 
 const validRoundMinutes = (n: unknown): n is number =>
   typeof n === 'number' && Number.isInteger(n) && n >= PATROL_ROUND_MIN_MINUTES && n <= PATROL_ROUND_MAX_MINUTES && n % PATROL_ROUND_STEP_MINUTES === 0;
@@ -109,8 +105,6 @@ export async function loadPatrolSettings(db: Db): Promise<PatrolSettings> {
   const v = row?.value ?? {};
   const roundChanges = roundChangeList(v.roundChanges);
   return {
-    departmentIds: idList(v.departmentIds),
-    viewerIds: idList(v.viewerIds),
     roundMinutes: roundChanges.at(-1)?.minutes ?? PATROL_ROUND_DEFAULT_MINUTES,
     startHour: roundChanges.at(-1)?.startHour ?? null,
     roundChanges,
@@ -118,9 +112,8 @@ export async function loadPatrolSettings(db: Db): Promise<PatrolSettings> {
   };
 }
 
+// 8.2.47 起没有「巡场部门」「能看记录的人」两项（巡场只认 WCP 保安部）；旧页面还传来的不认、不存
 const SettingsInput = z.object({
-  departmentIds: z.array(z.number().int().positive(), '请选巡场部门').max(20, '巡场部门最多 20 个'),
-  viewerIds: z.array(z.number().int().positive(), '请选能看记录的人').max(50, '能看记录的人最多 50 位'),
   /** 巡场间隔（分钟，XC13）：不传就不改 */
   roundMinutes: z
     .number('巡场间隔要是数字')
@@ -138,22 +131,12 @@ const SettingsInput = z.object({
 /** 保存设置；改了巡场间隔的，从今天（营业日）起按新的间隔分轮，以前的营业日照旧（XC15） */
 export async function savePatrolSettings(sql: Sql, config: AppConfig, raw: unknown, ctx: OpContext): Promise<PatrolSettings> {
   const input = parse(SettingsInput, raw);
-  const departmentIds = [...new Set(input.departmentIds)];
-  const viewerIds = [...new Set(input.viewerIds)];
   return saveRuleSetting(
     sql,
     'patrol',
     loadPatrolSettings,
     async (before, tx) => {
       if (before.rev !== input.rev) throw conflict('PATROL_SETTINGS_CHANGED', '巡场设置刚被别人改过，请刷新看一下最新的再改');
-      if (departmentIds.length) {
-        const rows = await tx<{ id: number }[]>`SELECT id FROM departments WHERE id IN ${tx(departmentIds)}`;
-        if (rows.length !== departmentIds.length) throw badRequest('选的部门有不存在的，请刷新');
-      }
-      if (viewerIds.length) {
-        const rows = await tx<{ id: number }[]>`SELECT id FROM canteen_employees WHERE id IN ${tx(viewerIds)}`;
-        if (rows.length !== viewerIds.length) throw badRequest('选的员工有不存在的，请刷新');
-      }
       let roundChanges = before.roundChanges;
       const minutes = input.roundMinutes ?? before.roundMinutes;
       const startHour = input.startHour === undefined ? before.startHour : input.startHour;
@@ -174,8 +157,6 @@ export async function savePatrolSettings(sql: Sql, config: AppConfig, raw: unkno
         roundChanges = [...earlier, change, ...timed].slice(-MAX_ROUND_CHANGES);
       }
       return {
-        departmentIds,
-        viewerIds,
         roundMinutes: roundChanges.at(-1)?.minutes ?? PATROL_ROUND_DEFAULT_MINUTES,
         startHour: roundChanges.at(-1)?.startHour ?? null,
         roundChanges,
@@ -188,36 +169,30 @@ export async function savePatrolSettings(sql: Sql, config: AppConfig, raw: unkno
 
 export async function patrolSettingsAdmin(db: Db): Promise<PatrolSettingsAdmin> {
   const s = await loadPatrolSettings(db);
-  const departments = await db<{ id: number; name: string; active: boolean }[]>`SELECT id, name, active FROM departments ORDER BY active DESC, name, id`;
-  const employees = await db<{ id: number; empNo: string; name: string; department: string; active: boolean }[]>`
-    SELECT e.id, e.emp_no, e.name, coalesce(d.name, '') AS department, e.active
-    FROM canteen_employees e LEFT JOIN departments d ON d.id = e.department_id ORDER BY e.active DESC, e.emp_no, e.id`;
-  // 8.2.44：对上了 WCP 账号的按保安部算，还没对上的按巡场部门算（与 patrolAccess 一致）
-  const deptIds = s.departmentIds.length ? s.departmentIds : [0];
+  // 能巡场的：饭卡启用着、对上的 WCP 账号在职、岗位是保安部（与 patrolAccess 一致）
   const [count] = await db<{ n: number }[]>`
     SELECT count(*)::int AS n FROM canteen_employees e
-    LEFT JOIN staffmp_canteen_links l ON l.employee_id = e.id LEFT JOIN staff st ON st.id = l.staff_id LEFT JOIN staff_profiles p ON p.staff_id = st.id
-    WHERE e.active AND CASE WHEN l.employee_id IS NULL THEN e.department_id IN ${db(deptIds)}
-      ELSE st.active AND NOT st.system AND coalesce(p.status, 'active') = 'active' AND st.position IN ('security.lead', 'security.staff') END`;
+    JOIN staffmp_canteen_links l ON l.employee_id = e.id JOIN staff st ON st.id = l.staff_id LEFT JOIN staff_profiles p ON p.staff_id = st.id
+    WHERE e.active AND st.active AND NOT st.system AND coalesce(p.status, 'active') = 'active' AND st.position IN ('security.lead', 'security.staff')`;
   const [meta] = await db<{ updatedAt: string | null; updatedBy: string | null }[]>`
     SELECT s.updated_at, st.display_name AS updated_by FROM settings s LEFT JOIN staff st ON st.id = s.updated_by WHERE s.key = 'patrol'`;
   const { businessDayStartHour } = await loadSettings(db);
-  return { ...s, departments, employees, patrolStaffCount: count!.n, businessDayStartHour, updatedAt: meta?.updatedAt ?? null, updatedBy: meta?.updatedBy ?? null };
+  return { ...s, patrolStaffCount: count!.n, businessDayStartHour, updatedAt: meta?.updatedAt ?? null, updatedBy: meta?.updatedBy ?? null };
 }
 
 // ───────────────────────── 谁能用（员工端） ─────────────────────────
 
 export interface PatrolAccess {
-  /** 巡场部门的人：扫码打卡、看今天 */
+  /** 保安部的人：扫码打卡、看今天 */
   scan: boolean;
-  /** 后台指定的人：看任何一天的记录 */
+  /** 保安部负责人：看任何一天的记录 */
   view: boolean;
 }
 
 /**
- * 这位员工在巡场里能做什么：每个请求当场按名单核对（手机上的入口只是方便，XC1、XC2）。
- * 8.2.41（店主 2026-11-30「安保部目前的权限就是巡场功能」）：饭卡对上的 WCP 账号是保安部的岗位（在职）的，也能扫码巡场；
- * 保安部负责人另外能看记录。原来按饭卡部门、按指定的人的照旧
+ * 这位员工在巡场里能做什么：每个请求当场核对（手机上的入口只是方便，XC1、XC2）。
+ * 8.2.41（店主 2026-11-30「安保部目前的权限就是巡场功能」）：饭卡对上的 WCP 账号是保安部的岗位（在职）的能扫码巡场，
+ * 保安部负责人另外能看记录。8.2.47 起只认这一条。
  */
 const SECURITY_LEAD = 'security.lead';
 const SECURITY_STAFF = 'security.staff';
@@ -236,23 +211,14 @@ export async function linkedPosition(db: Db, employeeId: number): Promise<{ link
 }
 
 /**
- * 能不能巡场打卡、能不能看巡场记录。对上了 WCP 账号的：保安部负责人、员工能打卡，负责人能看记录（8.2.44）。
- * 还没对上的（过渡：柚子饭堂网页停用以前，第 4 批）：照旧按设置里的巡场部门与指定能看记录的人。
+ * 能不能巡场打卡、能不能看巡场记录：只认饭卡对上的 WCP 账号——保安部负责人、员工能打卡，负责人能看记录（8.2.44）。
+ * 没对上 WCP 账号的一律不能（8.2.47 停用柚子饭堂网页，去掉了「按巡场部门、指定的人」的过渡）。
  */
-export async function patrolAccess(db: Db, employeeId: number, settings?: PatrolSettings): Promise<PatrolAccess> {
-  const [e] = await db<{ departmentId: number | null; active: boolean }[]>`SELECT department_id, active FROM canteen_employees WHERE id = ${employeeId}`;
+export async function patrolAccess(db: Db, employeeId: number): Promise<PatrolAccess> {
+  const [e] = await db<{ active: boolean }[]>`SELECT active FROM canteen_employees WHERE id = ${employeeId}`;
   if (!e || !e.active) return { scan: false, view: false };
   const wcp = await linkedPosition(db, employeeId);
-  if (wcp.linked) return { scan: isGuard(wcp.position), view: wcp.position === SECURITY_LEAD };
-  const s = settings ?? (await loadPatrolSettings(db));
-  return { scan: e.departmentId !== null && s.departmentIds.includes(Number(e.departmentId)), view: s.viewerIds.includes(employeeId) };
-}
-
-/** 柚子饭堂「工作台」里巡场相关的应用（安保巡场模块关着时没有） */
-export async function patrolAppsFor(db: Db, employeeId: number): Promise<PatrolApp[]> {
-  if (!(await enabledErpModules(db)).has('patrol')) return [];
-  const a = await patrolAccess(db, employeeId);
-  return [...(a.scan ? (['patrol'] as const) : []), ...(a.view ? (['patrolLog'] as const) : [])];
+  return { scan: wcp.linked && isGuard(wcp.position), view: wcp.linked && wcp.position === SECURITY_LEAD };
 }
 
 // ───────────────────────── 场所与场所码 ─────────────────────────
@@ -489,10 +455,10 @@ export async function recordPatrolCheckin(deps: { sql: Sql; config: AppConfig },
       FROM canteen_employees e LEFT JOIN departments d ON d.id = e.department_id
       WHERE e.id = ${employee.id} FOR SHARE OF e`;
     if (!e || !e.active) throw forbidden('账号已停用，不能巡场打卡');
-    // 8.2.44：对上了 WCP 账号的按岗位（保安部）；还没对上的照旧按巡场部门（过渡到柚子饭堂网页停用）
+    // 8.2.44：按对上的 WCP 账号的岗位（保安部）；8.2.47 起没对上 WCP 账号的不能巡场
     const wcp = await linkedPosition(tx, e.id);
-    if (wcp.linked ? !isGuard(wcp.position) : e.departmentId === null || !settings.departmentIds.includes(Number(e.departmentId))) {
-      throw forbidden(wcp.linked ? '只有保安部的同事能巡场打卡：请在 WCP 的员工账号里把岗位设成保安部' : '只有巡场部门（安保）的员工能巡场打卡；部门不对请找管理员改员工名单');
+    if (!wcp.linked || !isGuard(wcp.position)) {
+      throw forbidden(wcp.linked ? '只有保安部的同事能巡场打卡：请在 WCP 的员工账号里把岗位设成保安部' : '这张饭卡还没对上 WCP 账号：巡场请用 WCP 账号登录员工小程序，饭卡由人事在后台对上');
     }
     const [p] = await tx<{ id: number; name: string; area: string; active: boolean }[]>`SELECT id, name, area, active FROM patrol_points WHERE token = ${token}`;
     if (!p) throw unprocessable('PATROL_CODE_UNKNOWN', '认不出这个码：可能已经换过码了，请找管理员要新打印的码');
@@ -608,7 +574,7 @@ function checkDayInRange(date: string, today: string) {
 export async function patrolDayPortal(db: Db, config: AppConfig, employee: CanteenSessionEmployee, raw: unknown, nowMs = Date.now()): Promise<PatrolPortalDay> {
   const q = parse(DayQuery, raw);
   const access = await patrolAccess(db, employee.id);
-  if (!access.scan && !access.view) throw forbidden('巡场只有安保部门和管理员指定的人能看');
+  if (!access.scan && !access.view) throw forbidden('巡场只有保安部的同事能看：请用 WCP 账号登录员工小程序，岗位在保安部');
   const today = await patrolDateOf(db, config, new Date(nowMs));
   const date = q.date ?? today;
   if (date !== today && !access.view) throw forbidden('只能看今天的巡场；要看以前的请找管理员');

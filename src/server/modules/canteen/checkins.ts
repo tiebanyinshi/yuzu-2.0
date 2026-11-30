@@ -13,7 +13,7 @@ import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { checkCanteenCodeAny } from './code';
-import type { CanteenSessionEmployee } from './portal-auth';
+import type { CanteenSessionEmployee } from './types';
 import { loadCanteenSettings } from './settings';
 
 /** 断网补登只收 24 小时内扫到的（K5）；手机时间最多比门店快 2 分钟 */
@@ -186,14 +186,6 @@ export async function searchPeople(db: Db, config: AppConfig, rawQ: unknown, now
     FROM canteen_employees e LEFT JOIN departments d ON d.id = e.department_id
     WHERE e.active AND (${q} = '' OR e.emp_no ILIKE ${like} OR e.name ILIKE ${like})
     ORDER BY e.emp_no LIMIT 30`;
-}
-
-/** 我在某个月的打卡（员工端「我的」） */
-export async function myCheckins(db: Db, employeeId: number, rawMonth: unknown): Promise<CanteenCheckinRow[]> {
-  const month = parse(z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, '月份写成 YYYY-MM'), rawMonth);
-  return db<CanteenCheckinRow[]>`
-    ${CHECKIN_ROW(db)} WHERE c.employee_id = ${employeeId} AND c.voided_at IS NULL AND to_char(c.meal_date, 'YYYY-MM') = ${month}
-    ORDER BY c.meal_date DESC, c.scanned_at DESC LIMIT 200`;
 }
 
 /** 这个月吃了几顿（门店日期所在的月） */

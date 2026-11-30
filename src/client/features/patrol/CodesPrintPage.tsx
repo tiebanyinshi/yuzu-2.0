@@ -8,7 +8,7 @@ import { useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { patrolLink, type PatrolPointsAdmin } from '@shared/patrol';
 import { api, errorMessage } from '../../lib/api';
-import { QrCode } from '../../../canteen-app/QrCode';
+import { QrCode } from '../../canteen-kit/QrCode';
 import { PrintFrame } from '../print/PrintFrame';
 
 export function PatrolCodesPrintPage() {

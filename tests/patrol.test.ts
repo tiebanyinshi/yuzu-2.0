@@ -1,53 +1,93 @@
-// 8.0.9 安保巡场（docs/PATROL_V809.md）：场所与场所码、谁能巡场（巡场部门）与谁能看（指定的人）、打卡的幂等与去重、
+// 8.0.9 安保巡场（docs/PATROL_V809.md）：场所与场所码、谁能巡场与谁能看、打卡的幂等与去重、
 // 断网补交的时间范围、换码与停用、每天的清单、记录与导出、作废、模块开关。全部是合成数据。
 // 8.0.11 巡场轮次（第 11 节）：同一个场所每轮只记一次（XC14）、巡场间隔可调（XC13，从今天起，以前的日子照旧，XC15）、按轮的清单。
 // 前面几段把巡场间隔设成 24 小时（一天一轮），按轮的清单在最后一段用过去的某一天、拨好员工端的「此刻」来测，不受跑测试的时刻影响。
+// 8.2.47 柚子饭堂网页停用：员工端在员工小程序里（staffmp/canteen.ts 照调 patrolDayPortal、recordPatrolCheckin），这里直接调这两个函数；
+// 谁能巡场只看饭卡对上的 WCP 账号的岗位（保安部员工能打卡，负责人另外能看记录），没对上的一律不能（去掉了按巡场部门的过渡）。
 
 import { randomUUID } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildCanteenApp } from '../src/server/modules/canteen/portal';
 import { patrolDateAt, patrolDayRounds, patrolLink, parsePatrolToken, patrolRoundMinutesOn, patrolRoundPreview, patrolRoundsOf } from '../src/shared/patrol';
 import { minuteOfDay } from '../src/shared/business-date';
-import { api, setup, type TestContext } from './helpers';
+import type { AppConfig } from '../src/server/config';
+import { AppError } from '../src/server/lib/errors';
+import type { CanteenSessionEmployee } from '../src/server/modules/canteen';
+import { enabledErpModules } from '../src/server/modules/erp';
+import { patrolAccess, patrolDayPortal, recordPatrolCheckin } from '../src/server/modules/patrol';
+import { createStaff } from '../src/server/modules/staff';
+import { api, PASSWORD, setup, type TestContext } from './helpers';
 
 const SECRET = 'patrol-test-secret-0123456789abcdef-0123456789';
 
 let ctx: TestContext;
-let canteen: FastifyInstance;
-/** 员工端口的「此刻」：测试里可以往后拨 */
+let config: AppConfig;
+/** 员工端的「此刻」：测试里可以往后拨 */
 let nowMs = Date.now();
 
-async function c<T = any>(cookie: string | null, method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) {
-  const res = await canteen.inject({ method, url, headers: cookie ? { cookie } : {}, ...(payload === undefined ? {} : { payload: payload as object }) });
-  const body = res.headers['content-type']?.toString().includes('json') ? res.json() : res.body;
-  return { status: res.statusCode, body: body as T };
+interface Person {
+  id: number;
+  name: string;
+  empNo: string;
+  me: CanteenSessionEmployee;
+  staffId: number | null;
 }
+
+/** 照接口的样子收结果：成功 200 + 结果，业务错误给状态码与错误码 */
+async function call<T = any>(fn: () => Promise<unknown>): Promise<{ status: number; body: T }> {
+  try {
+    return { status: 200, body: JSON.parse(JSON.stringify(await fn())) as T };
+  } catch (error) {
+    if (error instanceof AppError) return { status: error.status, body: { error: { code: error.code, message: error.message } } as T };
+    throw error;
+  }
+}
+const patrolOpen = async () => {
+  if (!(await enabledErpModules(ctx.sql)).has('patrol')) throw new AppError(503, 'PATROL_CLOSED', '巡场还没开');
+};
+/** 员工小程序端的三件事：工作台里巡场的入口、这一天、打卡（员工小程序端口另外先核对登录与员工食堂开着） */
+const apps = async (who: Person) => {
+  if (!(await enabledErpModules(ctx.sql)).has('patrol')) return [];
+  const a = await patrolAccess(ctx.sql, who.id);
+  return [...(a.scan ? ['patrol'] : []), ...(a.view ? ['patrolLog'] : [])];
+};
+const dayOf = (who: Person, query: Record<string, string> = {}) =>
+  call(async () => {
+    await patrolOpen();
+    return patrolDayPortal(ctx.sql, config, who.me, query, nowMs);
+  });
+const checkin = (who: Person, body: Record<string, unknown>) =>
+  call(async () => {
+    await patrolOpen();
+    return recordPatrolCheckin({ sql: ctx.sql, config }, who.me, body, nowMs);
+  });
 const admin = <T = any>(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown, cookie = ctx.owner) => api<T>(ctx.app, cookie, method, url, payload);
 
-async function hire(empNo: string, name: string, departmentId: number | null) {
-  const made = await admin('POST', '/api/erp/canteen/employees', { empNo, name, role: 'staff', departmentId });
+/** 加一张饭卡；给了岗位的同时开一个 WCP 账号（这个岗位）并对上（人事在后台对上的样子），没给的不对上 */
+async function hire(empNo: string, name: string, departmentId: number | null, position: string | null | undefined = undefined): Promise<Person> {
+  const made = await admin('POST', '/api/erp/canteen/employees', { empNo, name, departmentId });
   expect(made.status, JSON.stringify(made.body)).toBe(200);
-  const id = made.body.employee.id as number;
-  const card = (await admin('GET', `/api/erp/canteen/activation-cards?ids=${id}`)).body[0];
-  const res = await canteen.inject({ method: 'POST', url: '/api/canteen/join', payload: { code: card.code, password: 'Xun-chang-2026' } });
-  expect(res.statusCode, res.body).toBe(200);
-  const sid = res.cookies.find((k) => k.name === 'yuzu_canteen_sid')!.value;
-  return { id, name, empNo, cookie: `yuzu_canteen_sid=${sid}` };
+  const id = Number(made.body.employee.id);
+  let staffId: number | null = null;
+  if (position !== undefined) {
+    staffId = await createStaff(ctx.sql, { username: `p${empNo.toLowerCase()}`, displayName: name, role: 'clerk', password: PASSWORD, mustChangePassword: false });
+    await ctx.sql`UPDATE staff SET position = ${position} WHERE id = ${staffId}`;
+    await ctx.sql`INSERT INTO staffmp_canteen_links (staff_id, employee_id, method, linked_by) VALUES (${staffId}, ${id}, 'admin', ${ctx.ownerId})`;
+  }
+  const [e] = await ctx.sql<CanteenSessionEmployee[]>`SELECT id, emp_no, name, role, avatar, department_id, code_epoch FROM canteen_employees WHERE id = ${id}`;
+  return { id, name, empNo, staffId, me: { ...e!, id, departmentId: e!.departmentId === null ? null : Number(e!.departmentId), codeEpoch: Number(e!.codeEpoch) } };
 }
 
 let security: number;
-let guard: Awaited<ReturnType<typeof hire>>;
-let guard2: Awaited<ReturnType<typeof hire>>;
-let manager: Awaited<ReturnType<typeof hire>>;
-let other: Awaited<ReturnType<typeof hire>>;
+let guard: Person;
+let guard2: Person;
+let manager: Person;
+let other: Person;
+let unlinked: Person;
 const points: Record<string, { id: number; token: string; version: number }> = {};
 
 const addPoint = async (name: string, area = '', key = randomUUID()) => admin('POST', '/api/erp/patrol/points', { clientKey: key, name, area });
-const scan = (who: { cookie: string; id: number }, code: string, extra: Record<string, unknown> = {}, key = randomUUID()) =>
-  c(who.cookie, 'POST', '/api/canteen/patrol/checkins', { clientKey: key, code, employeeId: who.id, ...extra });
-const settings = async () =>
-  (await admin('GET', '/api/erp/patrol/settings')).body as { rev: number; departmentIds: number[]; viewerIds: number[]; roundMinutes: number; roundChanges: { from: string; minutes: number }[] };
+const scan = (who: Person, code: string, extra: Record<string, unknown> = {}, key = randomUUID()) => checkin(who, { clientKey: key, code, employeeId: who.id, ...extra });
+const settings = async () => (await admin('GET', '/api/erp/patrol/settings')).body as { rev: number; roundMinutes: number; roundChanges: { from: string; minutes: number }[] };
 const today = async () => (await admin('GET', '/api/erp/patrol/day')).body.today as string;
 
 beforeAll(async () => {
@@ -63,19 +103,19 @@ beforeAll(async () => {
   const startHour = Array.from({ length: 13 }, (_, h) => h).sort((a, b) => distance(b) - distance(a))[0]!;
   expect((await admin('PUT', '/api/settings', { businessDayStartHour: startHour })).status).toBe(200);
   nowMs = Date.now();
-  const config = { ...ctx.config, canteen: { port: null, host: '127.0.0.1', codeSecret: SECRET, cookieSecure: false, trustProxy: [] } };
-  canteen = await buildCanteenApp(ctx.sql, config, { openCacheMs: 0, clock: () => nowMs });
+  config = { ...ctx.config, canteen: { port: null, host: '127.0.0.1', codeSecret: SECRET, trustProxy: [] } };
   expect((await admin('PUT', '/api/erp/modules', { modules: { canteen: true, patrol: true } })).status).toBe(200);
   security = Number((await ctx.sql<{ id: number }[]>`INSERT INTO departments (name) VALUES ('安保部') RETURNING id`)[0]!.id);
   const kitchen = Number((await ctx.sql<{ id: number }[]>`INSERT INTO departments (name) VALUES ('合成后厨') RETURNING id`)[0]!.id);
-  guard = await hire('A101', '保安老张', security);
-  guard2 = await hire('A102', '保安小李', security);
-  manager = await hire('G001', '店总王姐', null);
-  other = await hire('K101', '后厨小陈', kitchen);
+  guard = await hire('A101', '保安老张', security, 'security.staff');
+  guard2 = await hire('A102', '保安小李', security, 'security.staff');
+  manager = await hire('G001', '保安部王姐', null, 'security.lead');
+  other = await hire('K101', '后厨小陈', kitchen, null);
+  // 部门写着安保部、但饭卡没对上 WCP 账号：8.2.47 起不能巡场（去掉了按巡场部门的过渡）
+  unlinked = await hire('A199', '没对上的保安', security);
 });
 
 afterAll(async () => {
-  await canteen?.close();
   await ctx?.close();
 });
 
@@ -132,26 +172,28 @@ describe('场所与场所码（后台）', () => {
   });
 });
 
-describe('谁能巡场、谁能看（XC1、XC2）', () => {
-  it('没设巡场部门时谁都没有；设了安保部以后安保部的人有「巡场」、指定的人有「巡场记录」，别的部门的人没有、接口也拒绝', async () => {
-    expect((await c(guard.cookie, 'GET', '/api/canteen/me')).body.apps).toEqual([]);
-    expect((await scan(guard, points['北门停车场']!.token)).status).toBe(403);
+describe('谁能巡场、谁能看（XC1、XC2；8.2.44 起按 WCP 保安部，8.2.47 起只认这个）', () => {
+  it('保安部员工有「巡场」、负责人另有「巡场记录」；别的岗位、没对上 WCP 账号的（部门写着安保部也不行）都没有、接口也拒绝', async () => {
     const s = await settings();
     // 没设过巡场间隔：默认 3 小时一轮（XC13）
     expect(s).toMatchObject({ roundMinutes: 180, roundChanges: [] });
-    // 这几段先设成 24 小时一轮（一天一轮）：结果不受跑测试的时刻影响
-    const saved = await admin('PUT', '/api/erp/patrol/settings', { departmentIds: [security], viewerIds: [manager.id], roundMinutes: 1440, rev: s.rev });
+    expect(s).not.toHaveProperty('departmentIds');
+    // 这几段先设成 24 小时一轮（一天一轮）：结果不受跑测试的时刻影响。旧页面还带着巡场部门、能看记录的人：不认、不存
+    const saved = await admin('PUT', '/api/erp/patrol/settings', { departmentIds: [security], viewerIds: [other.id], roundMinutes: 1440, rev: s.rev });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
-    expect(saved.body).toMatchObject({ departmentIds: [security], viewerIds: [manager.id], patrolStaffCount: 2, roundMinutes: 1440, roundChanges: [{ minutes: 1440 }] });
+    expect(saved.body).toMatchObject({ patrolStaffCount: 3, roundMinutes: 1440, roundChanges: [{ minutes: 1440 }] });
+    expect(saved.body).not.toHaveProperty('viewerIds');
     // 拿旧的版本号再存：拒绝，不盖掉
-    expect((await admin('PUT', '/api/erp/patrol/settings', { departmentIds: [], viewerIds: [], rev: s.rev })).body.error.code).toBe('PATROL_SETTINGS_CHANGED');
-    expect((await c(guard.cookie, 'GET', '/api/canteen/me')).body.apps).toEqual(['patrol']);
-    expect((await c(manager.cookie, 'GET', '/api/canteen/me')).body.apps).toEqual(['patrolLog']);
-    expect((await c(other.cookie, 'GET', '/api/canteen/me')).body.apps).toEqual([]);
-    expect((await scan(other, points['北门停车场']!.token)).status).toBe(403);
-    expect((await c(other.cookie, 'GET', '/api/canteen/patrol/day')).status).toBe(403);
-    // 指定能看的人不能打卡
-    expect((await scan(manager, points['北门停车场']!.token)).status).toBe(403);
+    expect((await admin('PUT', '/api/erp/patrol/settings', { rev: s.rev })).body.error.code).toBe('PATROL_SETTINGS_CHANGED');
+    expect(await apps(guard)).toEqual(['patrol']);
+    expect(await apps(manager)).toEqual(['patrol', 'patrolLog']);
+    expect(await apps(other)).toEqual([]);
+    expect(await apps(unlinked)).toEqual([]);
+    for (const who of [other, unlinked]) {
+      expect((await scan(who, points['北门停车场']!.token)).status).toBe(403);
+      expect((await dayOf(who)).status).toBe(403);
+    }
+    expect((await scan(unlinked, points['北门停车场']!.token)).body.error.message).toContain('没对上 WCP 账号');
   });
 });
 
@@ -222,17 +264,21 @@ describe('巡场打卡（员工端）', () => {
     expect(other.status).toBe(409);
     expect(other.body.error.code).toBe('PATROL_OTHER_EMPLOYEE');
     // 没带是谁扫的：格式不对
-    const { status } = await c(guard.cookie, 'POST', '/api/canteen/patrol/checkins', { clientKey: randomUUID(), code: north.token });
+    const { status } = await checkin(guard, { clientKey: randomUUID(), code: north.token });
     expect(status).toBe(400);
     expect((await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM patrol_checkins`)[0]!.n).toBe(before);
   });
 
-  it('员工停用以后不能再打卡；员工改到别的部门以后马上没有巡场', async () => {
-    const extra = await hire('A103', '保安临时', security);
-    expect((await c(extra.cookie, 'GET', '/api/canteen/me')).body.apps).toEqual(['patrol']);
-    await ctx.sql`UPDATE canteen_employees SET department_id = NULL WHERE id = ${extra.id}`;
+  it('WCP 账号调离保安部、饭卡停用以后马上没有巡场；饭卡的部门不算数', async () => {
+    const extra = await hire('A103', '保安临时', null, 'security.staff');
+    expect(await apps(extra)).toEqual(['patrol']);
+    await ctx.sql`UPDATE staff SET position = NULL WHERE id = ${extra.staffId}`;
     expect((await scan(extra, points['北门停车场']!.token)).status).toBe(403);
-    expect((await c(extra.cookie, 'GET', '/api/canteen/me')).body.apps).toEqual([]);
+    expect(await apps(extra)).toEqual([]);
+    await ctx.sql`UPDATE staff SET position = 'security.staff' WHERE id = ${extra.staffId}`;
+    await ctx.sql`UPDATE canteen_employees SET active = false WHERE id = ${extra.id}`;
+    expect((await scan(extra, points['北门停车场']!.token)).status).toBe(403);
+    expect(await apps(extra)).toEqual([]);
   });
 });
 
@@ -257,13 +303,13 @@ describe('每天的清单、记录与导出、作废', () => {
     expect(day.rounds).toMatchObject([{ no: 1, state: 'current', expected: 3, done: 3 }]);
     expect(day.points.every((p) => p.byRound.length === 1 && p.byRound[0]!.length === 1)).toBe(true);
     // 手机上：保安看今天
-    const mine = await c(guard.cookie, 'GET', '/api/canteen/patrol/day');
+    const mine = await dayOf(guard);
     expect(mine.status, JSON.stringify(mine.body)).toBe(200);
     expect(mine.body).toMatchObject({ total: 3, mine: 2, canViewHistory: false, currentRound: 1 });
     const yesterday = new Date(Date.parse(`${day.date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-    expect((await c(guard.cookie, 'GET', `/api/canteen/patrol/day?date=${yesterday}`)).status).toBe(403);
-    // 指定的人：看以前的
-    const past = await c(manager.cookie, 'GET', `/api/canteen/patrol/day?date=${yesterday}`);
+    expect((await dayOf(guard, { date: yesterday })).status).toBe(403);
+    // 保安部负责人：看以前的
+    const past = await dayOf(manager, { date: yesterday });
     expect(past.status, JSON.stringify(past.body)).toBe(200);
     expect(past.body).toMatchObject({ date: yesterday, total: 0, canViewHistory: true });
     // 码不给员工端
@@ -347,7 +393,7 @@ describe('每天的清单、记录与导出、作废', () => {
   it('安保巡场模块关掉：员工端回「巡场还没开」、工作台里没有巡场，后台接口按模块拦截', async () => {
     expect((await admin('PUT', '/api/erp/modules', { modules: { canteen: true, patrol: false } })).status).toBe(200);
     expect((await scan(guard, points['北门停车场']!.token)).body.error.code).toBe('PATROL_CLOSED');
-    expect((await c(guard.cookie, 'GET', '/api/canteen/me')).body.apps).toEqual([]);
+    expect(await apps(guard)).toEqual([]);
     expect((await admin('GET', '/api/erp/patrol/day')).body.error.code).toBe('ERP_MODULE_DISABLED');
     expect((await admin('PUT', '/api/erp/modules', { modules: { canteen: true, patrol: true } })).status).toBe(200);
   });
@@ -403,8 +449,8 @@ describe('巡场轮次（8.0.11，XC13–XC15）', () => {
       expect((await scan(guard2, p2.token, { scannedAt: at(2, 20) })).body).toMatchObject({ status: 'ok', round: { no: 2 } });
       expect((await scan(guard, p2.token, { scannedAt: at(3, 25) })).body).toMatchObject({ status: 'ok', round: { no: 3 } });
 
-      // 手机上能看记录的人：那一天（员工端的「今天」）第 3 轮正在巡；第 1 轮乙漏巡，第 3 轮甲还没巡
-      const view = await c(manager.cookie, 'GET', '/api/canteen/patrol/day');
+      // 保安部负责人：那一天（员工端的「今天」）第 3 轮正在巡；第 1 轮乙漏巡，第 3 轮甲还没巡
+      const view = await dayOf(manager);
       expect(view.status, JSON.stringify(view.body)).toBe(200);
       const v = view.body as {
         date: string;
@@ -459,11 +505,11 @@ describe('巡场轮次（8.0.11，XC13–XC15）', () => {
   it('巡场间隔可以调（半小时一档，30 分钟到 24 小时）：从今天起按新的分轮，以前的日子照旧；带版本号', async () => {
     let s = await settings();
     for (const bad of [45, 20, 1500, 90.5]) {
-      const r = await admin('PUT', '/api/erp/patrol/settings', { departmentIds: s.departmentIds, viewerIds: s.viewerIds, roundMinutes: bad, rev: s.rev });
+      const r = await admin('PUT', '/api/erp/patrol/settings', { roundMinutes: bad, rev: s.rev });
       expect(r.status, `${bad}`).toBe(400);
     }
     const t = await today();
-    const r = await admin('PUT', '/api/erp/patrol/settings', { departmentIds: s.departmentIds, viewerIds: s.viewerIds, roundMinutes: 240, rev: s.rev });
+    const r = await admin('PUT', '/api/erp/patrol/settings', { roundMinutes: 240, rev: s.rev });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     // 今天改了两次：只留今天最后的那一次
     expect(r.body).toMatchObject({ roundMinutes: 240, roundChanges: [{ from: t, minutes: 240 }] });
@@ -471,7 +517,7 @@ describe('巡场轮次（8.0.11，XC13–XC15）', () => {
     expect((await admin('GET', '/api/erp/patrol/day')).body.rounds).toHaveLength(6);
     // 不传巡场间隔：不改
     s = await settings();
-    const keep = await admin('PUT', '/api/erp/patrol/settings', { departmentIds: s.departmentIds, viewerIds: s.viewerIds, rev: s.rev });
+    const keep = await admin('PUT', '/api/erp/patrol/settings', { rev: s.rev });
     expect(keep.body).toMatchObject({ roundMinutes: 240 });
     // 以前的日子照旧按当时的（默认 3 小时）
     const old = new Date(Date.parse(`${t}T00:00:00Z`) - 10 * 86_400_000).toISOString().slice(0, 10);
@@ -590,11 +636,11 @@ describe('巡查起始时间（店主 2026-11-24，XC17、XC18）', () => {
   it('接口：起始时间只收整点 0–23，null 是取消；保存记下改的时刻，只影响之后的轮；不传不改；带版本号', async () => {
     let s = await settings();
     for (const bad of [24, -1, 9.5, '9']) {
-      const r = await admin('PUT', '/api/erp/patrol/settings', { departmentIds: s.departmentIds, viewerIds: s.viewerIds, startHour: bad, rev: s.rev });
+      const r = await admin('PUT', '/api/erp/patrol/settings', { startHour: bad, rev: s.rev });
       expect(r.status, `${bad}`).toBe(400);
     }
     const before = (await admin('GET', '/api/erp/patrol/day')).body as { rounds: { no: number; start: string; end: string }[] };
-    const r = await admin('PUT', '/api/erp/patrol/settings', { departmentIds: s.departmentIds, viewerIds: s.viewerIds, startHour: 9, rev: s.rev });
+    const r = await admin('PUT', '/api/erp/patrol/settings', { startHour: 9, rev: s.rev });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body).toMatchObject({ startHour: 9, businessDayStartHour: expect.any(Number) });
     const last = (r.body.roundChanges as { startHour?: number; at?: string; minutes: number }[]).at(-1)!;
@@ -607,7 +653,7 @@ describe('巡查起始时间（店主 2026-11-24，XC17、XC18）', () => {
     expect(startedBefore(after.rounds)).toEqual(startedBefore(before.rounds));
     // 之后只改间隔（Codex 审查 f1be53c）：今天从几点开始、之前开始的轮、今天是哪一天都不变
     s = await settings();
-    const iv = await admin('PUT', '/api/erp/patrol/settings', { departmentIds: s.departmentIds, viewerIds: s.viewerIds, roundMinutes: s.roundMinutes === 120 ? 240 : 120, rev: s.rev });
+    const iv = await admin('PUT', '/api/erp/patrol/settings', { roundMinutes: s.roundMinutes === 120 ? 240 : 120, rev: s.rev });
     expect(iv.status, JSON.stringify(iv.body)).toBe(200);
     expect(iv.body).toMatchObject({ startHour: 9 });
     const afterIv = (await admin('GET', '/api/erp/patrol/day')).body as { date: string; rounds: { start: string }[] };
@@ -615,13 +661,13 @@ describe('巡查起始时间（店主 2026-11-24，XC17、XC18）', () => {
     expect(afterIv.rounds[0]!.start).toBe(before.rounds[0]!.start);
     // 不传起始时间：不改
     s = await settings();
-    expect((await admin('PUT', '/api/erp/patrol/settings', { departmentIds: s.departmentIds, viewerIds: s.viewerIds, rev: s.rev })).body).toMatchObject({ startHour: 9 });
+    expect((await admin('PUT', '/api/erp/patrol/settings', { rev: s.rev })).body).toMatchObject({ startHour: 9 });
     // 取消（null）：回到从营业日切换时间起
     s = await settings();
-    const off = await admin('PUT', '/api/erp/patrol/settings', { departmentIds: s.departmentIds, viewerIds: s.viewerIds, startHour: null, rev: s.rev });
+    const off = await admin('PUT', '/api/erp/patrol/settings', { startHour: null, rev: s.rev });
     expect(off.body).toMatchObject({ startHour: null });
     // 旧版本号：拒绝
-    expect((await admin('PUT', '/api/erp/patrol/settings', { departmentIds: s.departmentIds, viewerIds: s.viewerIds, startHour: 10, rev: s.rev })).body.error.code).toBe('PATROL_SETTINGS_CHANGED');
+    expect((await admin('PUT', '/api/erp/patrol/settings', { startHour: 10, rev: s.rev })).body.error.code).toBe('PATROL_SETTINGS_CHANGED');
   });
   it('8.1.27 按旧分界记下日期的打卡：「今天」、记录筛选、记录里的日期与轮次都按新的分界（Codex 审查 86d338a、f1efa4a）', async () => {
     const [row] = await ctx.sql<{ value: Record<string, unknown> }[]>`SELECT value FROM settings WHERE key = 'patrol'`;

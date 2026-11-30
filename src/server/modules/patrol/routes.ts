@@ -1,27 +1,21 @@
 // 8.0.9 安保巡场的接口（docs/PATROL_V809.md）：
 //   · 后台 /api/erp/patrol/*（主端口，ERP 注册表按模块开关拦截）：今天、巡场记录与导出、作废、场所与二维码、设置；
-//   · 员工端 /api/canteen/patrol/*（员工端口，柚子饭堂）：今天 / 某一天、打卡。安保巡场模块关着时回「巡场还没开」。
+//   · 员工端在员工小程序端口上（staffmp/canteen.ts 照调 core 的 patrolDayPortal、recordPatrolCheckin）；
+//     原来柚子饭堂网页的 /api/canteen/patrol/* 随网页在 8.2.47 停用。
 
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { guard, guardAny } from '../../auth/guard';
-import type { AppConfig } from '../../config';
-import type { Sql } from '../../db';
 import { ctxOf, type Deps } from '../../lib/context';
 import { csvReply } from '../../lib/csv';
-import { AppError } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
-import { enabledErpModules } from '../erp';
-import type { CanteenSessionEmployee } from '../canteen/portal-auth';
 import {
   createPatrolPoint,
   patrolDayAdmin,
-  patrolDayPortal,
   patrolPointOptions,
   patrolPointsAdmin,
   patrolRecords,
   patrolRecordsCsv,
   patrolSettingsAdmin,
-  recordPatrolCheckin,
   RecordsQuery,
   rotatePatrolToken,
   savePatrolSettings,
@@ -53,37 +47,10 @@ export function registerPatrolAdminRoutes(app: FastifyInstance, deps: Deps) {
   app.put('/api/erp/patrol/points/:id', { preHandler: manage }, async (req) => ({ point: await updatePatrolPoint(sql, parse(idParam, req.params).id, req.body, ctxOf(req)) }));
   app.post('/api/erp/patrol/points/:id/token', { preHandler: manage }, async (req) => ({ point: await rotatePatrolToken(sql, parse(idParam, req.params).id, req.body, ctxOf(req)) }));
 
-  // 设置：巡场部门、手机上能看记录的人、巡场间隔
+  // 设置：巡场间隔、巡查起始时间（谁能巡场只看 WCP 保安部的岗位）
   app.get('/api/erp/patrol/settings', { preHandler: manage }, async () => patrolSettingsAdmin(sql));
   app.put('/api/erp/patrol/settings', { preHandler: manage }, async (req) => {
     await savePatrolSettings(sql, config, req.body, ctxOf(req));
     return patrolSettingsAdmin(sql);
-  });
-}
-
-/**
- * 员工端口上的巡场接口（在柚子饭堂的 Fastify 实例里挂）：登录与来源核对、「员工食堂」开没开都由员工端口的钩子先管，
- * 这里另外核对「安保巡场」模块开没开（缓存 3 秒，与员工食堂的开关一样）。
- */
-export function registerPatrolPortalRoutes(app: FastifyInstance, sql: Sql, config: AppConfig, opts: { who: (req: FastifyRequest) => CanteenSessionEmployee; now: () => number; openCacheMs?: number }) {
-  const cacheMs = opts.openCacheMs ?? 3000;
-  let cache: { at: number; open: boolean } | null = null;
-  const assertOpen = async () => {
-    if (!cache || Date.now() - cache.at >= cacheMs) cache = { at: Date.now(), open: (await enabledErpModules(sql)).has('patrol') };
-    if (!cache.open) throw new AppError(503, 'PATROL_CLOSED', '巡场还没开：请管理员在 yuzu 的「ERP 设置 → 模块开关」里打开「安保巡场」');
-  };
-
-  /** 今天（或某一天，后台指定的人才能看以前的） */
-  app.get('/api/canteen/patrol/day', async (req) => {
-    const me = opts.who(req);
-    await assertOpen();
-    return patrolDayPortal(sql, config, me, req.query ?? {}, opts.now());
-  });
-
-  /** 打卡：扫到的码（整个地址或场所码）、扫到的时间、操作编号 */
-  app.post('/api/canteen/patrol/checkins', async (req) => {
-    const me = opts.who(req);
-    await assertOpen();
-    return recordPatrolCheckin({ sql, config }, me, req.body, opts.now());
   });
 }

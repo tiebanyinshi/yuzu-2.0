@@ -55,11 +55,11 @@ async function main() {
     await mpApp.listen({ host: config.mp.host, port: config.mp.port! });
     app.log.info(`小程序端口已开：${config.mp.host}:${config.mp.port}（只给网关）`);
   }
-  // 员工食堂 · 柚子饭堂（docs/CANTEEN.md）：单开的员工端口，只挂柚子饭堂的页面与 /api/canteen/*；没设 CANTEEN_PORT 不开
-  const canteenApp = config.canteen.port ? await buildCanteenApp(sql, config) : null;
+  // staff 域名的员工端口（docs/CANTEEN.md）：8.2.47 停用柚子饭堂网页后只挂提示页与扫码打开小程序的校验文件；没设 CANTEEN_PORT 不开
+  const canteenApp = config.canteen.port ? await buildCanteenApp(config) : null;
   if (canteenApp) {
     await canteenApp.listen({ host: config.canteen.host, port: config.canteen.port! });
-    app.log.info(`员工端口（柚子饭堂）已开：${config.canteen.host}:${config.canteen.port}`);
+    app.log.info(`员工端口（staff 域名提示页）已开：${config.canteen.host}:${config.canteen.port}`);
   }
 
   // 员工小程序「汤崎 WCP」（员工小程序线，docs/STAFF_MP.md 第 5 节）：单开的员工小程序端口，只挂 /api/staffmp/*；没设 STAFFMP_PORT 不开

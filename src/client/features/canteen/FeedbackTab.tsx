@@ -17,7 +17,7 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Dialog } from '../../components/Overlay';
 import { Badge, Button, Card, Field, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { useToast } from '../../components/Toast';
-import { Mascot } from '../../../canteen-app/Mascot';
+import { Mascot } from '../../canteen-kit/Mascot';
 
 type Status = 'unread' | 'all' | 'replied';
 const REPLY_PENDING = ['canteen_reply'] as const;

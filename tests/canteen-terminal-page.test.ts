@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { CanteenCheckinRow, CheckinResult } from '../src/shared/canteen';
-import { entryOf } from '../src/client/features/canteen-terminal/CanteenTerminalPage';
+import { entryOf, fitScale } from '../src/client/features/canteen-terminal/CanteenTerminalPage';
 
 const row = (over: Partial<CanteenCheckinRow> = {}): CanteenCheckinRow =>
   ({
@@ -40,5 +40,16 @@ describe('终端名单的一行', () => {
       expect(entryOf({ error: { code, message: 'x' } }, 1)).toMatchObject({ status: 'fail', name: null, sub: '未识别到汤崎身份' });
     }
     for (const code of ['NOT_MEAL_TIME', 'NETWORK']) expect(entryOf({ error: { code, message: 'x' } }, 1)).toMatchObject({ status: 'error', sub: '没登记上' });
+  });
+});
+
+describe('整页缩放（8.2.47，商米收银机调了「显示大小」）', () => {
+  it('1920 × 1080 原样；1.5 倍显示的 1280 × 720 缩到三分之二；比例不同取小的；限在 0.5–1.5', () => {
+    expect(fitScale(1920, 1080)).toBe(1);
+    expect(fitScale(1280, 720)).toBeCloseTo(2 / 3, 5);
+    expect(fitScale(1280, 800)).toBeCloseTo(2 / 3, 5);
+    expect(fitScale(1920, 900)).toBeCloseTo(900 / 1080, 5);
+    expect(fitScale(400, 300)).toBe(0.5);
+    expect(fitScale(3840, 2160)).toBe(1.5);
   });
 });

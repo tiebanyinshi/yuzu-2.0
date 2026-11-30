@@ -45,11 +45,11 @@ describe('页面代码里的颜色与字号', () => {
   });
 
   it('颜色按模块目录记数', () => {
-    expect(['src/client/features/rooms/a/B.tsx', 'src/client/components/Brand.tsx', 'src/client/App.tsx', 'src/canteen-app/x/Y.tsx'].map(colorBucket)).toEqual([
+    expect(['src/client/features/rooms/a/B.tsx', 'src/client/components/Brand.tsx', 'src/client/App.tsx', 'src/gateway/x/Y.tsx'].map(colorBucket)).toEqual([
       'src/client/features/rooms',
       'src/client/components',
       'src/client',
-      'src/canteen-app',
+      'src/gateway',
     ]);
   });
 });
@@ -139,7 +139,8 @@ describe('约定检查（docs/CONVENTIONS.md 里能查的几条）', () => {
       '// <table> 与 text-[10px] 写在注释里不算',
     ].join('\n');
     expect(conventionCounts('src/client/features/x/Page.tsx', page)).toEqual({ 'small-text': 3, 'raw-table': 1, 'raw-dialog': 1 });
-    expect(conventionCounts('src/canteen-app/pages/Me.tsx', page)).toEqual({ 'small-text': 3, 'raw-table': 1, 'raw-dialog': 1 });
+    // 柚子饭堂网页（src/canteen-app）8.2.47 删了：不在查的目录里
+    expect(conventionCounts('src/canteen-app/pages/Me.tsx', page)).toEqual({});
     // 整个目录除外（以 / 结尾）与单个文件除外
     expect(conventionCounts('src/client/features/print/CheckoutPrintPage.tsx', page)).toEqual({ 'raw-dialog': 1 });
     expect(conventionCounts('src/client/features/emenu/EmenuPage.tsx', page)).toEqual({ 'raw-table': 1 });

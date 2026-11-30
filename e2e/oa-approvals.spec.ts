@@ -24,8 +24,7 @@ test.describe('OA-11 办公审批', () => {
     const emp = await ctx.newPage();
     expect((await emp.request.post('/api/auth/login', { data: { username, password: 'yuzu2026' } })).status()).toBe(200);
     expect((await emp.request.post('/api/auth/change-password', { data: { currentPassword: 'yuzu2026', newPassword: `Appr-${stamp}-2026` } })).status()).toBe(200);
-    await emp.goto('/oa/home');
-    await emp.getByTestId('oa-tile-approvals').click();
+    await emp.goto('/oa/approvals');
     await emp.getByTestId('oa-approval-new').click();
     await emp.getByTestId('oa-approval-tpl-general').click();
     const title = `用章申请${stamp}`;

@@ -75,8 +75,8 @@ test.describe('系统门户页', () => {
     await page.getByTestId('portal-board-wcp').click();
     await expect(page).toHaveURL(/\/admin\/staff$/);
     await expect(page.getByTestId('admin-board')).toHaveText('WCP 设置');
-    // 个人工作台的页面还在 /oa/home（网页上没有入口）：自己的外壳，没有 CRM 的主导航
-    await page.goto('/oa/home');
+    // 个人工作台的页面还在（网页上没有入口，8.2.47 个人首页删了）：自己的外壳，没有 CRM 的主导航
+    await page.goto('/oa/me');
     await expect(page.getByTestId('wcp-shell')).toBeVisible();
     await expect(page.getByTestId('wcp-instance')).toContainText('v');
     await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);

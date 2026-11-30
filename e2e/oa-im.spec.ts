@@ -42,9 +42,8 @@ test.describe('OA-14 即时通讯', () => {
     await expect(a.page.locator('[data-testid^="im-receipt-"]').first()).toHaveText('未读');
 
     // B：首页「消息」有未读，点开看到，回一句
-    await b.page.goto('/oa/home');
-    await expect(b.page.getByTestId('oa-tile-im-badge')).toHaveText('1');
-    await b.page.getByTestId('oa-tile-im').click();
+    await b.page.goto('/oa/im');
+    await expect(b.page.getByTestId('wcp-nav-oa-tile-im')).toContainText('1');
     await b.page.getByText(a.name).click();
     await expect(b.page.getByTestId('im-messages')).toContainText('你好，下午换班吗 😀');
     // A 不刷新，几秒内变成「已读」

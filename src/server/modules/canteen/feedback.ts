@@ -14,12 +14,12 @@ import type { Db, Sql } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { OpContext } from '../../lib/context';
 import { conflict, notFound, unauthorized, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
+import { assertNotFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
-import type { CanteenSessionEmployee } from './portal-auth';
+import type { CanteenSessionEmployee } from './types';
 import { notifyMailbox } from './mailbox-notify';
 
 const MY_ROW = (db: Db) => db`
@@ -181,65 +181,6 @@ export async function replyFeedback(sql: Sql, id: number, raw: unknown, ctx: OpC
 
 /** 手机上一次最多列这么多条（合计照实给） */
 export const MAILBOX_PAGE_LIMIT = 200;
-
-export async function managerMailbox(db: Db, raw: unknown): Promise<CanteenFeedbackList> {
-  return listFeedback(db, raw, MAILBOX_PAGE_LIMIT);
-}
-
-/** 负责人标为看过（看过的再点不变：第一次看过的那位不变） */
-export async function managerMarkRead(sql: Sql, id: number, me: CanteenSessionEmployee): Promise<CanteenFeedbackRow> {
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const [cur] = await tx<{ readAt: string | null }[]>`SELECT read_at FROM canteen_feedback WHERE id = ${id} FOR UPDATE`;
-    if (!cur) throw notFound('没有这一条');
-    if (!cur.readAt) await tx`UPDATE canteen_feedback SET read_at = now(), read_by_employee = ${me.id} WHERE id = ${id}`;
-    return feedbackRow(tx, id);
-  });
-}
-
-/**
- * 负责人回一句话（回信自动算看过；再回一次是改回信，员工看到的是最新的那句）。
- * 结果待确认：每次回信带操作编号，记在 canteen_feedback_reply_ops。同一个编号再交只返回那一条、不再改一遍
- * （之后改过的回信——管理员的或别的负责人的——不会被晚到的旧请求改回去）；同一个编号换了内容拒绝。
- * 锁：操作编号的咨询锁（同一个编号的重发、连点排队）→ 那一条。
- */
-export async function managerReplyFeedback(sql: Sql, id: number, raw: unknown, me: CanteenSessionEmployee, ip?: string): Promise<CanteenFeedbackRow> {
-  const { clientKey, reply } = parse(ReplyInput, raw);
-  const requestHash = hashRequest({ id, reply });
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, clientKey);
-    const [done] = await tx<{ feedbackId: number; employeeId: number; requestHash: string }[]>`
-      SELECT feedback_id, employee_id, request_hash FROM canteen_feedback_reply_ops WHERE client_key = ${clientKey}`;
-    if (done) {
-      if (Number(done.employeeId) !== me.id || done.requestHash !== requestHash) {
-        throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用过了（内容不一样）：刷新一下再回信');
-      }
-      return feedbackRow(tx, Number(done.feedbackId));
-    }
-    const [cur] = await tx<{ reply: string | null }[]>`SELECT reply FROM canteen_feedback WHERE id = ${id} FOR UPDATE`;
-    if (!cur) throw notFound('没有这一条');
-    if (cur.reply !== reply) {
-      // 回信的人换成这位负责人（管理员那一列清空）；看过的人只在还没人看过时记这位
-      await tx`
-        UPDATE canteen_feedback SET reply = ${reply}, replied_at = now(), replied_by = NULL, replied_by_employee = ${me.id},
-               read_by_employee = CASE WHEN read_at IS NULL THEN ${me.id} ELSE read_by_employee END, read_at = coalesce(read_at, now())
-        WHERE id = ${id}`;
-      await writeAudit(tx, {
-        staffId: null,
-        action: 'canteen_feedback',
-        targetType: 'canteen_feedback',
-        targetId: id,
-        detail: { op: cur.reply === null ? 'reply' : 'edit_reply', before: cur.reply, after: reply, by: 'canteen_manager', employeeId: me.id, employeeName: me.name },
-        ip,
-      });
-    }
-    await tx`
-      INSERT INTO canteen_feedback_reply_ops (client_key, feedback_id, employee_id, request_hash)
-      VALUES (${clientKey}, ${id}, ${me.id}, ${requestHash})`;
-    return feedbackRow(tx, id);
-  });
-}
 
 /** 导出表格的行（不截断） */
 export function feedbackCsvRows(rows: CanteenFeedbackRow[], timeZone: string): string[][] {

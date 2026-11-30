@@ -6,7 +6,6 @@
     "src/server/floorplan/worker.ts",
     "src/gateway/index.ts",
     "src/client/main.tsx",
-    "src/canteen-app/main.tsx",
     "scripts/*.{mjs,ts}",
     "scripts/ci/*.mjs",
     "tests/**/*.test.ts",

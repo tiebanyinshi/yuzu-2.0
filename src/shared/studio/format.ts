@@ -197,9 +197,10 @@ export const ThemeSchema = z.object({
   fonts: z.object({ zh: z.string().max(40), en: z.string().max(40) }),
 });
 
-export const STUDIO_SURFACES = ['emenu', 'mp', 'canteen'] as const;
+// 员工食堂（柚子饭堂网页）的版面随网页在 8.2.47 停用：库里以前存的 canteen 版本照旧留着，工作台不再列、不再改
+export const STUDIO_SURFACES = ['emenu', 'mp'] as const;
 export type StudioSurface = (typeof STUDIO_SURFACES)[number];
-export const STUDIO_SURFACE_LABELS: Record<StudioSurface, string> = { emenu: '平板电子菜单', mp: '微信小程序', canteen: '员工食堂' };
+export const STUDIO_SURFACE_LABELS: Record<StudioSurface, string> = { emenu: '平板电子菜单', mp: '微信小程序' };
 
 /**
  * 卡片模板里一块在一档里的改动：只写改了的（没写的照登记的位置）。bottom 只给放大一档里「下沿贴线、往上长」的文字块

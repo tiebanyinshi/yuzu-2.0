@@ -1,14 +1,13 @@
-// OA 员工端（docs/OA.md 第 1、8 节；docs/OA_MOBILE.md 第 1–2 批）：「办公」首页与「我的排班」及手机排班管理入口。
-//   · 工作台：顶上「今天」打卡卡片（接 nextPunch「该打什么卡」、支持跨天/夜班提示），下面功能宫格（手机一行四个小图标），顶栏搜索按名字筛。
+// OA 员工端（docs/OA.md 第 1、8 节；docs/OA_MOBILE.md 第 1–2 批）：「我的排班」及手机排班管理入口。
+//   · 工作台首页（「今天」打卡卡片与功能宫格）8.2.47 删了：员工个人的 WCP 在员工小程序里，网页 /oa 进后台（WcpEntry）；
 //   · 我的排班：月历，点选某天在下方展开完整班次、时间与状态；有排班权限的员工直接进「排班管理」（/oa/schedule/manage）。
 
-import { useEffect, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router';
+import { useState } from 'react';
+import { Link, Navigate, useLocation } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarCog, ChevronDown, ChevronLeft, ChevronRight, Clock3, FilePenLine, Fingerprint } from 'lucide-react';
+import { CalendarCog, ChevronDown, ChevronLeft, ChevronRight, Clock3 } from 'lucide-react';
 import { describeDate, shiftDate } from '@shared/labels';
-import { dateOfEpochMinute, MY_DAY_STATUS_LABELS, nextPunchHint, type MySchedule, type MyShiftInfo, type OaAnnouncementList, type PunchToday, type ScheduleAccessSummary } from '@shared/oa';
-import type { ApprovalSummary } from '@shared/oa-approval';
+import { MY_DAY_STATUS_LABELS, type MySchedule, type MyShiftInfo, type ScheduleAccessSummary } from '@shared/oa';
 import { can } from '@shared/permissions';
 import { clockText } from '@shared/technician-admin';
 import { api } from '../../lib/api';
@@ -22,18 +21,16 @@ import { AnnouncementsPage } from './AnnouncementsPage';
 import { ApprovalPages } from './ApprovalPages';
 import { DirectoryPage } from './DirectoryPage';
 import { ImPages } from './ImPages';
-import { badgeText, useImUnread, useNotificationUnread } from './MessagesBar';
 import { NotificationsPage } from './Notifications';
 import { FacePage } from './FacePage';
 import { MobileScheduleManagePage } from './MobileScheduleManagePage';
 import { MyAttendancePage } from './MyAttendancePage';
 import { MyLeavePage } from './MyLeavePage';
 import { MyPayslipPages } from './MyPayslipPages';
-import { PunchPage, useMinuteClock } from './PunchPage';
+import { PunchPage } from './PunchPage';
 import { MePage } from './MePage';
 import { DayLegend, itemText, LEAVE_PART_LABELS, MonthGrid } from './MyScheduleCalendar';
 import { ScheduleGrantsTab } from './ScheduleGrantsTab';
-import { useWcpNav, type WcpNavItem } from './wcpNav';
 import { TrainingPages } from '../training/TrainingPages';
 import { lazyPage } from '../../lib/lazyPage';
 import { GovFlowPages } from '../govflow/GovFlowPages';
@@ -83,140 +80,8 @@ export function OfficePage() {
   ) : path.startsWith('/oa/gov') ? (
     <GovFlowPages />
   ) : (
-    // 8.2.42：个人首页在 /oa/home（/oa 本身是 WcpEntry，进后台）；认不出的地址也落到这里
-    <OfficeHomePage />
-  );
-}
-
-/** 工作台宫格里多出来的：补卡直接进补卡审批（店主 2026-11-25 v1.1 第二节「工作台」） */
-const MAKEUP_TILE: WcpNavItem = { to: '/oa/approvals/new/makeup', label: '补卡', hint: '忘打卡、缺卡的补一张，走审批', icon: FilePenLine, testId: 'oa-tile-makeup' };
-/** 排班管理宫格：仅考勤管理员、部门经理与获授排班权限的人可见 */
-const SCHEDULE_MANAGE_TILE: WcpNavItem = { to: '/oa/schedule/manage', label: '排班管理', hint: '按人按天编排草稿并发布排班', icon: CalendarCog, testId: 'oa-tile-schedule-manage' };
-
-function OfficeHomePage() {
-  const approvals = useQuery({ queryKey: ['oa', 'approvals', 'summary'], queryFn: () => api.get<ApprovalSummary>('/api/oa/approvals/summary') });
-  const announcements = useQuery({ queryKey: ['oa', 'announcements'], queryFn: () => api.get<OaAnnouncementList>('/api/oa/announcements'), retry: false });
-  const todo = approvals.data?.todo ?? 0;
-  const annUnread = announcements.data?.unreadCount ?? 0;
-  const unread = useImUnread();
-  const { systemUnread } = useNotificationUnread();
-  const access = useQuery({ queryKey: ['oa', 'schedule-access'], queryFn: () => api.get<ScheduleAccessSummary>('/api/oa/attendance/schedule-access') });
-  const nav = useWcpNav();
-  const [params] = useSearchParams();
-  const q = (params.get('q') ?? '').trim();
-  const extra = access.data?.canView ? [SCHEDULE_MANAGE_TILE] : [];
-  const all = [...nav.slice(0, 3), MAKEUP_TILE, ...nav.slice(3, 5), ...extra, ...nav.slice(5)];
-  const tiles = q ? all.filter((t) => t.label.includes(q) || t.hint.includes(q)) : all;
-  const badge = (t: WcpNavItem) =>
-    t.to === '/oa/im' && unread > 0
-      ? badgeText(unread)
-      : t.to === '/oa/notifications' && systemUnread > 0
-        ? badgeText(systemUnread)
-        : t.to === '/oa/announcements' && annUnread > 0
-          ? badgeText(annUnread)
-          : t.to === '/oa/approvals' && todo > 0
-            ? badgeText(todo)
-            : null;
-  return (
-    <>
-      <div className="max-md:hidden">
-        <PageHeader dateMode="calendar" title="WCP" subtitle="员工工作台：排班、打卡、审批、工资条等员工自己的事" />
-      </div>
-      <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:p-7" data-testid="oa-home">
-        {!q && <TodayCard />}
-        {q && (
-          <p className="px-1 text-[13px] text-ink-3" data-testid="oa-home-search-result">
-            「{q}」{tiles.length ? `找到 ${tiles.length} 项` : '没有找到对应的功能'}
-          </p>
-        )}
-        <div className="grid grid-cols-4 gap-1 rounded-lg border border-line bg-card p-2 shadow-card md:grid-cols-3 md:gap-3 md:border-0 md:bg-transparent md:p-0 md:shadow-none">
-          {tiles.map((t) => {
-            const b = badge(t);
-            return (
-              <Link
-                key={t.to}
-                to={t.to}
-                data-testid={t.testId}
-                className="tap relative flex flex-col items-center rounded-lg px-1 py-2.5 text-center transition-colors md:items-start md:border md:border-line md:bg-card md:p-4 md:text-left md:shadow-card md:hover:border-line-strong"
-              >
-                <t.icon className="size-6 text-pine" />
-                {b && (
-                  <span className="num absolute top-1 right-1 rounded-full bg-clay px-1.5 text-[12px] font-bold text-white md:top-3 md:right-3 md:px-2" data-testid={`${t.testId}-badge`}>
-                    {b}
-                  </span>
-                )}
-                <p className="mt-1.5 text-[12.5px] font-semibold text-ink md:mt-3 md:text-[15px] md:font-bold">{t.label}</p>
-                <p className="mt-0.5 hidden text-[12.5px] text-ink-3 md:block">{t.hint}</p>
-              </Link>
-            );
-          })}
-        </div>
-      </div>
-    </>
-  );
-}
-
-const punchText = (p: { localTime: string } | null) => (p ? `已打 ${p.localTime}` : '未打');
-
-/** 工作台顶上的「今天」打卡卡片：今天的班次、上下班卡、下一张该打的卡（含跨天/次日 00:00 夜班） */
-function TodayCard() {
-  const q = useQuery({ queryKey: ['oa', 'punch-today'], queryFn: () => api.get<PunchToday>('/api/oa/attendance/today') });
-  const d = q.data;
-  const now = useMinuteClock(d?.now);
-  const rolledOver = !!d && now !== undefined && dateOfEpochMinute(now) !== d.today;
-  const refetchToday = q.refetch;
-  useEffect(() => {
-    if (rolledOver) void refetchToday();
-  }, [rolledOver, refetchToday]);
-  const next = d ? nextPunchHint(now ?? d.now, d.today, d.slots, d.group) : null;
-  const visibleSlots = d ? d.slots.filter((x) => x.date === d.today || (next?.shiftId === x.shiftId && next?.businessDate === x.date)) : [];
-  const btnLabel = next?.inWindow ? next.label : '去打卡';
-  return (
-    <Card className="p-4" data-testid="oa-today-card">
-      <div className="flex items-center gap-3">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-pine-tint text-pine">
-          <Fingerprint className="size-5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="text-[15px] font-bold text-ink">今天{d ? ` · ${d.today.slice(5).replace('-', ' 月 ')} 日` : ''}</p>
-          <p className="truncate text-[12.5px] text-ink-3" data-testid="oa-today-group">
-            {q.isPending ? '正在取今天的排班…' : !d ? '今天的排班' : d.group ? d.group.name : '还没加入考勤组，打卡前请找人力行政部'}
-          </p>
-        </div>
-        <Link to="/oa/punch" data-testid="oa-today-punch" className="tap relative inline-flex h-9 shrink-0 items-center rounded-full bg-pine px-4 text-[14px] font-semibold text-white">
-          {btnLabel}
-        </Link>
-      </div>
-      {q.isError && !d && <LoadFailed className="mt-3" title="今天的排班没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />}
-      {next && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-line bg-paper px-3 py-2 text-[13px]" data-testid="oa-today-next" data-action={next.action}>
-          <Badge tone={next.inWindow ? 'pine' : next.action === 'wait' ? 'lake' : next.action === 'no_group' ? 'ember' : 'ink'}>{next.label}</Badge>
-          <span className="min-w-0 flex-1 text-ink-2">{next.detail}</span>
-          {next.outworkAllowed && (next.action === 'in' || next.action === 'out') && <span className="text-[12px] text-ink-3">围栏外可外勤</span>}
-        </div>
-      )}
-      {d && (
-        <div className="mt-2.5 space-y-1.5" data-testid="oa-today-slots">
-          {visibleSlots.length === 0 ? (
-            <p className="rounded-md bg-paper-2 px-3 py-2 text-[13px] text-ink-2">今天没有已发布的排班</p>
-          ) : (
-            visibleSlots.map((s) => (
-              <div key={`${s.date}-${s.shiftId}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-paper-2 px-3 py-2 text-[13px]">
-                <span className="font-bold text-ink">
-                  {s.date !== d.today ? `${s.date < d.today ? '昨日' : '次日'} · ` : ''}
-                  {s.name}
-                </span>
-                <span className="num text-ink-3">{itemText(s)}</span>
-                <span className="ml-auto flex gap-3">
-                  <span className={s.in ? 'text-pine' : 'text-ink-3'}>上班 {punchText(s.in)}</span>
-                  <span className={s.out ? 'text-pine' : 'text-ink-3'}>下班 {punchText(s.out)}</span>
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-    </Card>
+    // 8.2.47：网页上的个人首页（8.2.42 挪到 /oa/home）删了；/oa/home 与认不出的地址回到 /oa（WcpEntry：进后台，或提示用员工小程序）
+    <Navigate to="/oa" replace />
   );
 }
 
