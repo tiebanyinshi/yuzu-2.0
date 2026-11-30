@@ -235,6 +235,40 @@
           "required": false
         }
       ]
+    },
+    {
+      "code": "phil-history",
+      "title": "世界哲学史",
+      "summary": "从「哲学是什么」讲起，按时间走一遍东西方的大思想家：先秦诸子、古希腊、印度与佛学、宋明理学、近代、十九世纪到今天。每课十分钟以内，故事开头、大白话讲道理，最后带回工作和生活。",
+      "cover": "lake",
+      "sort": 90,
+      "credits": 5,
+      "validMonths": null,
+      "courses": ["phil-01", "phil-02", "phil-03", "phil-04", "phil-05", "phil-06", "phil-07", "phil-08", "phil-final"],
+      "assign": [
+        {
+          "audience": "all",
+          "required": true,
+          "dueDays": 180
+        }
+      ]
+    },
+    {
+      "code": "art-history",
+      "title": "世界艺术史",
+      "summary": "从洞穴壁画讲起，东西方并排看一遍：青铜与雕像、书法与石窟、山水与文艺复兴、浮世绘与印象派，一直到今天。学会「看作品的四个问题」，把美带进门店和生活。",
+      "cover": "clay",
+      "sort": 91,
+      "credits": 5,
+      "validMonths": null,
+      "courses": ["art-01", "art-02", "art-03", "art-04", "art-05", "art-06", "art-07", "art-08", "art-final"],
+      "assign": [
+        {
+          "audience": "all",
+          "required": true,
+          "dueDays": 180
+        }
+      ]
     }
   ]
 }
