@@ -1,18 +1,19 @@
-// 员工食堂 · 员工端的开通与登录（docs/CANTEEN.md 第 8 节）：开通码设密码、账号 + 密码登录、30 天会话。
-// 账号可以是工号、自己登记的用户名或手机号（第二期，K13）。
+// 员工食堂 · 饭堂账号的登录核对与会话（docs/CANTEEN.md 第 8 节）：账号（工号、用户名或手机号）+ 密码、30 天会话。
+// 8.2.47 柚子饭堂网页停用：网页的开通、登录、改密码、换头像都删了；这里只剩员工小程序（过渡期的饭堂账号登录、用旧饭堂账号对上）
+// 还在调的核对与会话，员工小程序线停用那两条以后一起删（docs/V8247_CANTEEN_RETIRE.md）。
 //
-// 员工端会话与系统账号的会话完全分开（表、Cookie 名、端口都不同）。锁：只锁那位员工一行（失败计数、开通、改密串行）。
+// 锁：只锁那位员工一行（失败计数串行）。
 
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { ACTIVATION_CODE, AVATARS, normalizeActivationCode, normalizeEmpNo, normalizePhone, PASSWORD_MAX, PASSWORD_MIN, PHONE, type CanteenRole } from '@shared/canteen';
-import { hashPassword, verifyPassword } from '../../auth/password';
+import { normalizeEmpNo, normalizePhone, PHONE } from '@shared/canteen';
+import { verifyPassword } from '../../auth/password';
 import type { Db, Sql, Tx } from '../../db';
-import { AppError, badRequest, unauthorized, unprocessable } from '../../lib/errors';
+import { AppError, unauthorized } from '../../lib/errors';
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
+import type { CanteenSessionEmployee } from './types';
 
-export const CANTEEN_COOKIE = 'yuzu_canteen_sid';
 /** 30 天不用重新登录，用着就顺延（K7） */
 export const CANTEEN_SESSION_DAYS = 30;
 /** 同一工号连续输错 5 次锁 15 分钟（K8） */
@@ -22,54 +23,6 @@ const LOCK_MINUTES = 15;
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 /** 饭堂会话令牌在库里存的摘要（员工小程序用饭堂账号登录时记「是员工小程序发的」要用，docs/ACCOUNT_UNIFY.md 第 4 节） */
 export const canteenTokenHash = hashToken;
-
-export interface CanteenSessionEmployee {
-  id: number;
-  empNo: string;
-  name: string;
-  role: CanteenRole;
-  avatar: string;
-  departmentId: number | null;
-  codeEpoch: number;
-}
-
-/** 同一来源 IP 10 分钟内最多失败 30 次（登录、开通、查开通码一起算；只记失败；进程内计数，K8） */
-export class AttemptLimiter {
-  private fails = new Map<string, number[]>();
-  constructor(
-    private max = 30,
-    private windowMs = 10 * 60_000,
-  ) {}
-  private recent(key: string, now: number) {
-    return (this.fails.get(key) ?? []).filter((t) => now - t < this.windowMs);
-  }
-  /** 失败太多次了就拦下（这一次不再试） */
-  check(key: string, now = Date.now()) {
-    if (this.recent(key, now).length >= this.max) throw new AppError(429, 'TOO_MANY_ATTEMPTS', '试错太多次了，请过 10 分钟再试');
-  }
-  fail(key: string, now = Date.now()) {
-    this.fails.set(key, [...this.recent(key, now), now]);
-    if (this.fails.size > 10_000) {
-      for (const [k, v] of this.fails) if (!v.some((t) => now - t < this.windowMs)) this.fails.delete(k);
-    }
-  }
-  /** 先占的一个名额没用上（这次没成）：还回去 */
-  release(key: string, at: number) {
-    const list = this.fails.get(key);
-    const i = list?.lastIndexOf(at) ?? -1;
-    if (list && i >= 0) list.splice(i, 1);
-  }
-}
-
-const TRIVIAL = new Set(['123456', '654321', '000000', '111111', '666666', '888888', '123123', '112233', 'abcdef', 'qwerty', 'password', 'abc123', '123456789', '12345678']);
-
-/** 密码至少 6 位（K7）；太好猜的、和工号（或用户名、手机号）一样的不行 */
-export function checkCanteenPassword(password: string, ...names: string[]): string | null {
-  if (password.length < PASSWORD_MIN) return `密码至少 ${PASSWORD_MIN} 位`;
-  if (password.length > PASSWORD_MAX) return `密码最多 ${PASSWORD_MAX} 位`;
-  if (TRIVIAL.has(password.toLowerCase()) || /^(.)\1+$/.test(password) || names.some((n) => n && password.toUpperCase() === n.toUpperCase())) return '这个密码太好猜了，换一个吧';
-  return null;
-}
 
 export async function createCanteenSession(db: Db, employeeId: number, meta: { ip?: string; userAgent?: string }): Promise<string> {
   const token = randomBytes(32).toString('base64url');
@@ -104,38 +57,6 @@ export async function resolveCanteenSession(db: Db, token: string): Promise<{ me
 
 export async function destroyCanteenSession(db: Db, token: string): Promise<void> {
   await db`DELETE FROM canteen_sessions WHERE token_hash = ${hashToken(token)}`;
-}
-
-/** 扫开通卡片后先打个招呼：开通码对、没过期、员工在用，才告诉是谁 */
-export async function lookupActivation(db: Db, rawCode: unknown): Promise<{ name: string; empNo: string; avatar: string }> {
-  const code = normalizeActivationCode(parse(z.string('请输入开通码').max(20, '开通码不对'), rawCode));
-  if (!ACTIVATION_CODE.test(code)) throw unprocessable('ACTIVATION_INVALID', '开通码不对：是卡片上的 8 位字母数字');
-  const [e] = await db<{ name: string; empNo: string; avatar: string }[]>`
-    SELECT name, emp_no, avatar FROM canteen_employees WHERE activation_code = ${code} AND activation_expires_at > now() AND active`;
-  if (!e) throw unprocessable('ACTIVATION_INVALID', '开通码不对或已过期：请找管理员重新开通');
-  return e;
-}
-
-const JoinInput = z.object({ code: z.string('请输入开通码').max(20), password: z.string('请设一个密码').max(200) });
-
-/** 用开通码设密码：开通码用掉、登录 */
-export async function joinWithActivation(sql: Sql, raw: unknown, meta: { ip?: string; userAgent?: string }): Promise<{ token: string; employeeId: number }> {
-  const input = parse(JoinInput, raw);
-  const code = normalizeActivationCode(input.code);
-  if (!ACTIVATION_CODE.test(code)) throw unprocessable('ACTIVATION_INVALID', '开通码不对：是卡片上的 8 位字母数字');
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const [e] = await tx<{ id: number; empNo: string; ok: boolean }[]>`
-      SELECT id, emp_no, (activation_expires_at > now() AND active) AS ok FROM canteen_employees WHERE activation_code = ${code} FOR UPDATE`;
-    if (!e || !e.ok) throw unprocessable('ACTIVATION_INVALID', '开通码不对或已过期：请找管理员重新开通');
-    const weak = checkCanteenPassword(input.password, e.empNo);
-    if (weak) throw badRequest(weak);
-    await tx`
-      UPDATE canteen_employees SET password_hash = ${await hashPassword(input.password)}, activation_code = NULL, activation_expires_at = NULL,
-             activated_at = now(), failed_logins = 0, locked_until = NULL, last_seen_at = now(), updated_at = now()
-      WHERE id = ${e.id}`;
-    return { token: await createCanteenSession(tx, e.id, meta), employeeId: e.id };
-  });
 }
 
 const LoginInput = z
@@ -176,17 +97,11 @@ export async function lockLoginNames(tx: Tx, names: string[]): Promise<void> {
   }
 }
 
-/** 只按手机号找人并锁住那一行（自己登记时核对「这个手机号已经有账号了没有」只看手机号，不当工号找） */
-export async function findPhoneRow(tx: Tx, phone: string): Promise<LoginRow | undefined> {
-  const [row] = await tx<LoginRow[]>`SELECT ${LOGIN_COLS(tx)} FROM canteen_employees WHERE phone = ${phone} FOR UPDATE`;
-  return row;
-}
-
 export async function findLoginRow(tx: Tx, rawAccount: string): Promise<LoginRow | undefined> {
   const account = rawAccount.trim();
   const phone = normalizePhone(account);
   if (PHONE.test(phone)) {
-    const byPhone = await findPhoneRow(tx, phone);
+    const [byPhone] = await tx<LoginRow[]>`SELECT ${LOGIN_COLS(tx)} FROM canteen_employees WHERE phone = ${phone} FOR UPDATE`;
     if (byPhone) return byPhone;
   }
   const [row] = await tx<LoginRow[]>`
@@ -205,7 +120,7 @@ export async function verifyLoginRow(tx: Tx, e: LoginRow | undefined, password: 
   if (!e) return { error: unauthorized('账号或密码不对') };
   if (e.lockedMinutes) return { error: new AppError(429, 'ACCOUNT_LOCKED', `密码输错太多次了，请 ${e.lockedMinutes} 分钟后再试`) };
   if (!e.passwordHash) {
-    return { error: e.active ? unprocessable('NOT_ACTIVATED', '还没开通：请扫开通卡片上的二维码，或点「我有开通码」') : unauthorized('账号或密码不对') };
+    return { error: unauthorized('账号或密码不对') };
   }
   if (!(await verifyPassword(password, e.passwordHash))) {
     const failed = e.failedLogins + 1;
@@ -216,7 +131,7 @@ export async function verifyLoginRow(tx: Tx, e: LoginRow | undefined, password: 
       WHERE id = ${e.id}`;
     return {
       error: lock
-        ? new AppError(429, 'ACCOUNT_LOCKED', `密码输错 ${MAX_FAILURES} 次，锁 ${LOCK_MINUTES} 分钟；忘了密码请找管理员重新开通`)
+        ? new AppError(429, 'ACCOUNT_LOCKED', `密码输错 ${MAX_FAILURES} 次，锁 ${LOCK_MINUTES} 分钟；忘了密码请用 WCP 账号登录`)
         : unauthorized(`账号或密码不对（再错 ${MAX_FAILURES - failed} 次会锁 ${LOCK_MINUTES} 分钟）`),
     };
   }
@@ -238,30 +153,4 @@ export async function loginCanteen(sql: Sql, raw: unknown, meta: { ip?: string; 
   // 失败计数要提交，所以错误在事务外抛
   if ('error' in result) throw result.error;
   return result;
-}
-
-const PasswordInput = z.object({ oldPassword: z.string('请输入原密码').max(200), newPassword: z.string('请输入新密码').max(200) });
-
-/** 改密码：码钥匙换新（旧手机上的饭卡码作废），别的手机上的登录退出，这台继续用 */
-export async function changeCanteenPassword(sql: Sql, me: CanteenSessionEmployee, token: string, raw: unknown): Promise<void> {
-  const input = parse(PasswordInput, raw);
-  await sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const [e] = await tx<{ passwordHash: string | null; username: string | null; phone: string | null }[]>`
-      SELECT password_hash, username, phone FROM canteen_employees WHERE id = ${me.id} AND active FOR UPDATE`;
-    if (!e?.passwordHash || !(await verifyPassword(input.oldPassword, e.passwordHash))) throw unprocessable('WRONG_PASSWORD', '原密码不对');
-    const weak = checkCanteenPassword(input.newPassword, me.empNo, e.username ?? '', e.phone ?? '');
-    if (weak) throw badRequest(weak);
-    await tx`
-      UPDATE canteen_employees SET password_hash = ${await hashPassword(input.newPassword)}, code_epoch = code_epoch + 1, updated_at = now()
-      WHERE id = ${me.id}`;
-    await tx`DELETE FROM canteen_sessions WHERE employee_id = ${me.id} AND token_hash <> ${hashToken(token)}`;
-  });
-}
-
-/** 换头像（从给定的表情里选） */
-export async function setCanteenAvatar(db: Db, me: CanteenSessionEmployee, raw: unknown): Promise<string> {
-  const { avatar } = parse(z.object({ avatar: z.enum(AVATARS, '从给的头像里选一个') }), raw);
-  await db`UPDATE canteen_employees SET avatar = ${avatar} WHERE id = ${me.id}`;
-  return avatar;
 }

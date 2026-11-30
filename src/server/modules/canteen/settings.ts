@@ -1,4 +1,5 @@
-// 员工食堂 · 柚子饭堂（docs/CANTEEN.md）：设置（settings 的 canteen 一项）——食堂部门、开饭时间、员工入口地址。
+// 员工食堂 · 柚子饭堂（docs/CANTEEN.md）：设置（settings 的 canteen 一项）——开饭时间、员工入口地址（8.2.47 起只用来印巡场二维码）、
+// 食堂部门（原来给厨师、负责人用；8.2.47 起饭堂角色不给职责，后台不再让选，照旧存着）。
 
 import { z } from 'zod';
 import { DEFAULT_CANTEEN_SETTINGS, isLanHost, MEAL_LABELS, MEALS, mealWindowsOverlap, validMealWindow, type CanteenSettings, type MealWindow } from '@shared/canteen';
@@ -28,7 +29,7 @@ export async function loadCanteenSettings(db: Db): Promise<CanteenSettings> {
 
 /**
  * 员工入口地址：https 的网址；店里局域网的地址（K18：192.168.x.x、10.x.x.x 等，见 isLanHost）可以用 http，
- * 公网地址不能用 http（登录与饭卡码钥匙会明文过公网）；不带路径之外的东西
+ * 公网地址不能用 http；不带路径之外的东西
  */
 const PortalUrl = z
   .string()
@@ -60,7 +61,7 @@ const SettingsInput = z.object({
   portalUrl: PortalUrl,
 });
 
-/** 保存设置：开饭时间不能重叠；换食堂部门时，原部门里的厨师、负责人要先调过去或改成员工 */
+/** 保存设置：开饭时间不能重叠 */
 export async function saveCanteenSettings(sql: Sql, raw: unknown, ctx: OpContext): Promise<CanteenSettings> {
   const input = parse(SettingsInput, raw);
   const meals = MEALS.map((meal) => {
@@ -79,21 +80,11 @@ export async function saveCanteenSettings(sql: Sql, raw: unknown, ctx: OpContext
     sql,
     'canteen',
     loadCanteenSettings,
-    async (before, tx) => {
+    async (_before, tx) => {
       if (input.departmentId !== null) {
         const [d] = await tx<{ active: boolean }[]>`SELECT active FROM departments WHERE id = ${input.departmentId}`;
         if (!d) throw badRequest('没有这个部门');
         if (!d.active) throw unprocessable('DEPARTMENT_INACTIVE', '这个部门已停用，请先在库存「部门」里启用，或选别的部门');
-      }
-      if (input.departmentId !== before.departmentId) {
-        // 厨师、负责人必须在食堂部门（K10）：换部门前要把他们调过去或改成员工
-        const stuck = await tx<{ name: string }[]>`
-          SELECT name FROM canteen_employees
-          WHERE active AND role IN ('cook', 'manager') AND department_id IS DISTINCT FROM ${input.departmentId}
-          ORDER BY id LIMIT 5`;
-        if (stuck.length) {
-          throw unprocessable('CANTEEN_STAFF_ELSEWHERE', `${stuck.map((s) => s.name).join('、')} 是厨师或负责人、不在新选的部门里：先把他们调到新部门或改成员工，再换食堂部门`);
-        }
       }
       return { departmentId: input.departmentId, meals, portalUrl: input.portalUrl };
     },
@@ -111,11 +102,6 @@ export async function createCanteenDepartment(sql: Sql, rawName: unknown, ctx: O
     const [existing] = await tx<{ id: number; active: boolean }[]>`SELECT id, active FROM departments WHERE name = ${name}`;
     if (existing && !existing.active) throw unprocessable('DEPARTMENT_INACTIVE', `部门「${name}」已停用，请先在库存「部门」里启用`);
     const id = existing?.id ?? (await tx<{ id: number }[]>`INSERT INTO departments (name) VALUES (${name}) RETURNING id`)[0]!.id;
-    if (before.departmentId !== id) {
-      const [stuck] = await tx<{ n: number }[]>`
-        SELECT count(*)::int AS n FROM canteen_employees WHERE active AND role IN ('cook', 'manager') AND department_id IS DISTINCT FROM ${id}`;
-      if (stuck!.n > 0) throw unprocessable('CANTEEN_STAFF_ELSEWHERE', '已经有厨师或负责人在别的部门：先把他们调过来或改成员工，再换食堂部门');
-    }
     saved = { ...before, departmentId: id };
     await tx`
       INSERT INTO settings (key, value, updated_at, updated_by) VALUES ('canteen', ${tx.json(saved as never)}, now(), ${ctx.actor.id})

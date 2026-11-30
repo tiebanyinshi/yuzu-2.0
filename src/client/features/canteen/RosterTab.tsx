@@ -1,25 +1,23 @@
-// 员工名单：员工扫注册二维码自己登记的（第二期）、后台单个加、粘贴一批加；修改（工号、部门、角色）与停用、重新开通、打印开通卡片。
-// 写操作都是「原样重试不会重复」：结果不确定时刷新名单核对，或者原样再点一次（同一个工号、同一个版本号、同一个操作编号）。
+// 饭卡名单：员工在员工小程序里开通的、人事对上 WCP 账号的、后台单个加、粘贴一批加；修改（工号、姓名、部门）与停用。
+// 8.2.47 柚子饭堂网页与饭堂账号停用：不再有开通码、开通卡片、重新开通，也不再安排厨师、负责人（职责只看 WCP 岗位权限）。
+// 写操作都是「原样重试不会重复」：结果不确定时刷新名单核对，或者原样再点一次（同一个工号、同一个版本号）。
 
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, Pencil, Plus, Search, UsersRound } from 'lucide-react';
-import { CANTEEN_ROLE_LABELS, displayActivationCode, displayPhone, type ActivationCard, type BatchPreviewRow, type CanteenEmployeeRow, type CanteenRole } from '@shared/canteen';
+import { Pencil, Plus, Search, UsersRound } from 'lucide-react';
+import { displayPhone, type BatchPreviewRow, type CanteenEmployeeRow } from '@shared/canteen';
 import { api, errorMessage, UncertainError } from '../../lib/api';
-import { relativeTime, uuid } from '../../lib/utils';
+import { relativeTime } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Dialog } from '../../components/Overlay';
 import { DataTable } from '../../components/DataTable';
 import { Badge, Button, Field, Input, Notice, Segmented, Select, Textarea } from '../../components/ui';
 import { useToast } from '../../components/Toast';
-import { PrintButton } from '../print/PrintButton';
-import { useOverview } from './CanteenPage';
 
-type Filter = 'all' | 'self' | 'pending' | 'activated' | 'inactive';
-const ROLE_TONE: Record<CanteenRole, 'neutral' | 'yuzu' | 'pine'> = { staff: 'neutral', cook: 'yuzu', manager: 'pine' };
+type Filter = 'all' | 'linked' | 'unlinked' | 'inactive';
 const uncertainHint = '结果不确定：刷新名单看看加上没有；原样再点一次也不会重复';
 
-export const useDepartments = () => useQuery({ queryKey: ['canteen', 'departments'], queryFn: () => api.get<{ id: number; name: string }[]>('/api/erp/canteen/departments') });
+const useDepartments = () => useQuery({ queryKey: ['canteen', 'departments'], queryFn: () => api.get<{ id: number; name: string }[]>('/api/erp/canteen/departments') });
 
 export function RosterTab() {
   const qc = useQueryClient();
@@ -28,8 +26,6 @@ export function RosterTab() {
   const [filter, setFilter] = useState<Filter>('all');
   const [editing, setEditing] = useState<CanteenEmployeeRow | 'new' | null>(null);
   const [batch, setBatch] = useState(false);
-  const [reissue, setReissue] = useState<CanteenEmployeeRow | null>(null);
-  const [card, setCard] = useState<ActivationCard | null>(null);
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['canteen'] });
   };
@@ -37,14 +33,12 @@ export function RosterTab() {
     const kw = q.trim().toUpperCase();
     return (list.data ?? []).filter((e) => {
       if (kw && !e.empNo.includes(kw) && !e.name.toUpperCase().includes(kw) && !(e.username ?? '').toUpperCase().includes(kw) && !(e.phone ?? '').includes(kw)) return false;
-      if (filter === 'self') return e.source === 'self';
-      if (filter === 'pending') return e.active && !e.activated;
-      if (filter === 'activated') return e.active && e.activated;
+      if (filter === 'linked') return e.active && !!e.linkedStaff;
+      if (filter === 'unlinked') return e.active && !e.linkedStaff;
       if (filter === 'inactive') return !e.active;
       return true;
     });
   }, [list.data, q, filter]);
-  const pendingCards = (list.data ?? []).filter((e) => e.active && e.activationPending).length;
 
   return (
     <div className="space-y-4" data-testid="canteen-roster">
@@ -60,9 +54,8 @@ export function RosterTab() {
           ariaLabel="筛选"
           options={[
             { value: 'all', label: '全部' },
-            { value: 'self', label: '自己登记的' },
-            { value: 'pending', label: '待开通' },
-            { value: 'activated', label: '已开通' },
+            { value: 'linked', label: '对上 WCP 账号的' },
+            { value: 'unlinked', label: '没对上的' },
             { value: 'inactive', label: '已停用' },
           ]}
         />
@@ -72,11 +65,6 @@ export function RosterTab() {
         <Button variant="secondary" icon={<UsersRound className="size-4" />} onClick={() => setBatch(true)} data-testid="canteen-batch">
           粘贴一批
         </Button>
-        {pendingCards > 0 && (
-          <PrintButton path="/print/canteen-cards/all" paper="a4" testId="canteen-print-all">
-            {`打印开通卡片（${pendingCards}）`}
-          </PrintButton>
-        )}
       </div>
 
       <DataTable
@@ -86,8 +74,8 @@ export function RosterTab() {
         rowKey={(e) => e.id}
         rowClassName={(e) => (e.active ? undefined : 'text-ink-3')}
         rowTestId={(e) => `canteen-row-${e.empNo}`}
-        empty={list.data?.length ? '没有符合条件的员工' : '名单还是空的'}
-        emptyDescription="在「设置」里打开自己登记，大家扫注册二维码自己登记；没手机的同事在这里单个加，或者把「工号 姓名 部门」一行一位粘贴进来。"
+        empty={list.data?.length ? '没有符合条件的饭卡' : '名单还是空的'}
+        emptyDescription="员工在员工小程序 → 工作台 → 柚子饭堂里「开通饭卡」就会出现在这里；也可以在这里单个加，或者把「工号 姓名 部门」一行一位粘贴进来（再请人事在「WCP 设置 → 员工小程序」里对上 WCP 账号）。"
         columns={[
           {
             key: 'employee',
@@ -110,20 +98,10 @@ export function RosterTab() {
             ),
           },
           { key: 'department', header: '部门', cell: (e) => e.department || <span className="text-ink-4">—</span> },
-          { key: 'role', header: '角色', cell: (e) => <Badge tone={ROLE_TONE[e.role]}>{CANTEEN_ROLE_LABELS[e.role]}</Badge> },
           {
-            key: 'activation',
-            header: '柚子饭堂',
-            cell: (e) =>
-              !e.active ? (
-                <Badge tone="neutral">已停用</Badge>
-              ) : e.activated ? (
-                <Badge tone="pine">已开通</Badge>
-              ) : e.activationPending ? (
-                <Badge tone="yuzu">待开通 · {e.activationExpiresAt ? `${e.activationExpiresAt.slice(5, 10)} 前` : ''}</Badge>
-              ) : (
-                <Badge tone="clay">开通码过期</Badge>
-              ),
+            key: 'linked',
+            header: 'WCP 账号',
+            cell: (e) => (!e.active ? <Badge tone="neutral">已停用</Badge> : e.linkedStaff ? <Badge tone="pine">{e.linkedStaff}</Badge> : <Badge tone="clay">没对上</Badge>),
           },
           { key: 'lastSeen', header: '最近用过', cellClassName: 'text-ink-3', cell: (e) => (e.lastSeenAt ? relativeTime(e.lastSeenAt) : '—') },
           {
@@ -132,16 +110,6 @@ export function RosterTab() {
             align: 'right',
             cell: (e) => (
               <div className="flex justify-end gap-1">
-                {e.active && e.activationPending && (
-                  <PrintButton path={`/print/canteen-cards/${e.id}`} paper="a4" size="sm" testId={`canteen-print-${e.empNo}`}>
-                    开通卡片
-                  </PrintButton>
-                )}
-                {e.active && (
-                  <Button size="sm" variant="ghost" icon={<KeyRound className="size-3.5" />} onClick={() => setReissue(e)}>
-                    重新开通
-                  </Button>
-                )}
                 <Button size="sm" variant="ghost" icon={<Pencil className="size-3.5" />} onClick={() => setEditing(e)} data-testid={`canteen-edit-${e.empNo}`}>
                   修改
                 </Button>
@@ -155,73 +123,40 @@ export function RosterTab() {
         open={editing !== null}
         row={editing === 'new' ? null : editing}
         onClose={() => setEditing(null)}
-        onSaved={(created) => {
+        onSaved={() => {
           setEditing(null);
           refresh();
-          if (created) setCard(created);
         }}
       />
       <BatchDialog open={batch} onClose={() => setBatch(false)} onDone={refresh} />
-      <ReissueDialog
-        row={reissue}
-        onClose={() => setReissue(null)}
-        onDone={(c) => {
-          setReissue(null);
-          refresh();
-          setCard(c);
-        }}
-      />
-      <Dialog open={!!card} onClose={() => setCard(null)} title="开通卡片准备好了">
-        {card && (
-          <div className="space-y-3" data-testid="canteen-new-card">
-            <p className="text-[14px]">
-              <b>{card.name}</b>（{card.empNo}）的开通码：
-            </p>
-            <p className="num rounded-lg bg-yuzu-tint py-3 text-center font-mono text-[28px] font-bold tracking-[0.25em]" data-testid="canteen-activation-code">
-              {displayActivationCode(card.code)}
-            </p>
-            <p className="text-[13px] text-ink-3">7 天内有效。打印开通卡片交给本人；也可以让本人打开柚子饭堂、点「我有开通码」输入。</p>
-            <PrintButton path={`/print/canteen-cards/${card.employeeId}`} paper="a4">
-              打印这张开通卡片
-            </PrintButton>
-          </div>
-        )}
-      </Dialog>
     </div>
   );
 }
 
-function EmployeeDialog({ open, row, onClose, onSaved }: { open: boolean; row: CanteenEmployeeRow | null; onClose: () => void; onSaved: (created: ActivationCard | null) => void }) {
+function EmployeeDialog({ open, row, onClose, onSaved }: { open: boolean; row: CanteenEmployeeRow | null; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   const departments = useDepartments();
-  const overview = useOverview();
-  const canteenDept = overview.data?.settings.departmentId ?? null;
-  const [form, setForm] = useState({ empNo: '', name: '', departmentId: '' as string, role: 'staff' as CanteenRole, active: true });
+  const [form, setForm] = useState({ empNo: '', name: '', departmentId: '' as string, active: true });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useResetOnOpen(open, () => {
     setError('');
-    setForm(
-      row
-        ? { empNo: row.empNo, name: row.name, departmentId: row.departmentId ? String(row.departmentId) : '', role: row.role, active: row.active }
-        : { empNo: '', name: '', departmentId: '', role: 'staff', active: true },
-    );
+    setForm(row ? { empNo: row.empNo, name: row.name, departmentId: row.departmentId ? String(row.departmentId) : '', active: row.active } : { empNo: '', name: '', departmentId: '', active: true });
   }, [row?.id]);
 
   const save = async () => {
     setBusy(true);
     setError('');
-    const body = { empNo: form.empNo, name: form.name, departmentId: form.departmentId ? Number(form.departmentId) : null, role: form.role };
+    const body = { empNo: form.empNo, name: form.name, departmentId: form.departmentId ? Number(form.departmentId) : null };
     try {
       if (row) {
         await api.put(`/api/erp/canteen/employees/${row.id}`, { ...body, active: form.active, version: row.version });
         toast({ tone: 'success', title: `${form.name} 改好了` });
-        onSaved(null);
+        onSaved();
       } else {
         const r = await api.post<{ employee: CanteenEmployeeRow; created: boolean }>('/api/erp/canteen/employees', body);
-        const [c] = await api.get<ActivationCard[]>(`/api/erp/canteen/activation-cards?ids=${r.employee.id}`);
         toast({ tone: 'success', title: r.created ? `加上了 ${r.employee.name}` : `${r.employee.name} 已经在名单里了` });
-        onSaved(c ?? null);
+        onSaved();
       }
     } catch (e) {
       setError(e instanceof UncertainError ? uncertainHint : errorMessage(e));
@@ -229,20 +164,19 @@ function EmployeeDialog({ open, row, onClose, onSaved }: { open: boolean; row: C
       setBusy(false);
     }
   };
-  const roleNeedsDept = form.role !== 'staff';
   return (
     <Dialog
       open={open}
       onClose={onClose}
-      title={row ? `修改 ${row.name}` : '加一位员工'}
-      description="员工账号只能登录手机上的柚子饭堂，进不了管理后台。"
+      title={row ? `修改 ${row.name}` : '加一张饭卡'}
+      description="饭卡是吃饭的身份，没有登录账号：员工用 WCP 账号在员工小程序里用它，请人事在「WCP 设置 → 员工小程序」里对上。"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
           <Button onClick={() => void save()} loading={busy} disabled={!form.empNo.trim() || !form.name.trim()} data-testid="canteen-save-employee">
-            {row ? '保存' : '加上并生成开通码'}
+            {row ? '保存' : '加上'}
           </Button>
         </>
       }
@@ -254,31 +188,18 @@ function EmployeeDialog({ open, row, onClose, onSaved }: { open: boolean; row: C
         <Field label="姓名">
           <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} maxLength={16} aria-label="姓名" />
         </Field>
-        <Field label="角色" className="sm:col-span-2" hint={roleNeedsDept ? '厨师、负责人要在食堂部门里' : '普通员工：看菜单、点赞、亮饭卡码'}>
-          <Segmented<CanteenRole>
-            value={form.role}
-            onChange={(role) => setForm({ ...form, role, departmentId: role !== 'staff' && canteenDept ? String(canteenDept) : form.departmentId })}
-            ariaLabel="角色"
-            options={[
-              { value: 'staff', label: '员工' },
-              { value: 'cook', label: '厨师' },
-              { value: 'manager', label: '食堂负责人' },
-            ]}
-          />
-        </Field>
         <Field label="部门" className="sm:col-span-2">
           <Select value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value })} aria-label="部门">
             <option value="">（不填）</option>
             {departments.data?.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name}
-                {d.id === canteenDept ? '（食堂部门）' : ''}
               </option>
             ))}
           </Select>
         </Field>
         {row && (
-          <Field label="状态" className="sm:col-span-2" hint={form.active ? undefined : '停用后马上失效：他手机上的登录和饭卡码都不能用了'}>
+          <Field label="状态" className="sm:col-span-2" hint={form.active ? undefined : '停用后马上失效：他手机上的饭卡码不能用了'}>
             <Segmented<'on' | 'off'>
               value={form.active ? 'on' : 'off'}
               onChange={(v) => setForm({ ...form, active: v === 'on' })}
@@ -313,7 +234,7 @@ function BatchDialog({ open, onClose, onDone }: { open: boolean; onClose: () => 
       const r = await api.post<{ rows: BatchPreviewRow[]; created: number }>('/api/erp/canteen/employees/batch', { text, apply });
       setRows(r.rows);
       if (apply) {
-        toast({ tone: 'success', title: `加上了 ${r.created} 位`, body: '在名单里点「打印开通卡片」发给大家' });
+        toast({ tone: 'success', title: `加上了 ${r.created} 位`, body: '请人事在「WCP 设置 → 员工小程序」里对上 WCP 账号' });
         onDone();
         setText('');
         setRows(null);
@@ -333,7 +254,7 @@ function BatchDialog({ open, onClose, onDone }: { open: boolean; onClose: () => 
       onClose={onClose}
       width="max-w-2xl"
       title="粘贴一批员工"
-      description="一行一位：工号 姓名 部门（用空格、Tab 或逗号隔开；部门可以不写，要和已有的部门同名）。都先加成普通员工，厨师和负责人单独改。"
+      description="一行一位：工号 姓名 部门（用空格、Tab 或逗号隔开；部门可以不写，要和已有的部门同名）。都加成普通员工。"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -391,52 +312,6 @@ function BatchDialog({ open, onClose, onDone }: { open: boolean; onClose: () => 
             },
           ]}
         />
-      )}
-    </Dialog>
-  );
-}
-
-function ReissueDialog({ row, onClose, onDone }: { row: CanteenEmployeeRow | null; onClose: () => void; onDone: (card: ActivationCard) => void }) {
-  const [clientKey, setClientKey] = useState(uuid);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const go = async () => {
-    if (!row) return;
-    setBusy(true);
-    setError('');
-    try {
-      const c = await api.post<ActivationCard>(`/api/erp/canteen/employees/${row.id}/activation`, { clientKey });
-      setClientKey(uuid());
-      onDone(c);
-    } catch (e) {
-      // 结果不确定：同一个编号再点一次，拿到的是同一张开通码
-      setError(e instanceof UncertainError ? '结果不确定：再点一次「重新开通」（同一个编号，不会作废两次）' : errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog
-      open={!!row}
-      onClose={onClose}
-      title={`重新开通 ${row?.name ?? ''}`}
-      description="忘了密码、换了手机、开通码过期时用。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="danger" onClick={() => void go()} loading={busy} data-testid="canteen-reissue-confirm">
-            重新开通
-          </Button>
-        </>
-      }
-    >
-      <p className="text-[14px] leading-relaxed text-ink-2">重新开通后，他手机上的登录、饭卡码和原来的密码马上作废；要用新的开通卡片重新设密码。</p>
-      {error && (
-        <Notice tone="error" className="mt-3">
-          {error}
-        </Notice>
       )}
     </Dialog>
   );

@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { MEAL_EMOJI, MEAL_LABELS, type CanteenMenu } from '@shared/canteen';
+import { DISH_TAG_EMOJI, DISH_TAG_LABELS, MEAL_EMOJI, MEAL_LABELS, type CanteenMenu } from '@shared/canteen';
 import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
@@ -40,7 +40,7 @@ export function MenusTab() {
         <Button variant="secondary" size="sm" icon={<ChevronRight className="size-4" />} onClick={() => setFrom(add(from, 7))}>
           下一周
         </Button>
-        <p className="ml-auto text-[12.5px] text-ink-3">菜单由厨师、食堂负责人在手机上的「柚子饭堂 → 厨房」里编辑和发布，这里只看。</p>
+        <p className="ml-auto text-[12.5px] text-ink-3">菜单由管菜单的同事（岗位有「柚子饭堂：改菜单」，默认出品部）在员工小程序里编辑和发布，这里只看。</p>
       </div>
       <DataTable
         onPage
@@ -85,6 +85,11 @@ export function MenusTab() {
                         <li key={dish.id} className="flex items-center gap-1">
                           <span>{dish.emoji}</span>
                           <span className="truncate">{dish.name}</span>
+                          {dish.tags.map((t) => (
+                            <span key={t} className="shrink-0 text-[12px]" title={DISH_TAG_LABELS[t]} aria-label={DISH_TAG_LABELS[t]}>
+                              {DISH_TAG_EMOJI[t]}
+                            </span>
+                          ))}
                           {(menu.likes[dish.id] ?? 0) > 0 && <span className="ml-auto shrink-0 text-[12px] text-clay">❤️{menu.likes[dish.id]}</span>}
                         </li>
                       ))}

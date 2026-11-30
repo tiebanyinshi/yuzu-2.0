@@ -48,32 +48,36 @@ async function signature(): Promise<string[]> {
 }
 
 describe('迁移 480 起可回滚', () => {
-  it('迁移 → 回滚 → 再迁移，结构与第一次一样；归档的记录回到原表', async () => {
-    await resetPublicSchema(sql);
-    await migrate(sql);
-    const first = await signature();
+  it(
+    '迁移 → 回滚 → 再迁移，结构与第一次一样；归档的记录回到原表',
+    async () => {
+      await resetPublicSchema(sql);
+      await migrate(sql);
+      const first = await signature();
 
-    await sql`INSERT INTO integration_calls (kind, provider, action, mode, request_summary, ok, result_summary, duration_ms, created_at)
+      await sql`INSERT INTO integration_calls (kind, provider, action, mode, request_summary, ok, result_summary, duration_ms, created_at)
               VALUES ('einvoice', 'mock', 'issue', 'mock', '{"a":1}', true, '{}', 5, now() - interval '400 days')`;
-    const run = await archiveOnce(sql, { locationDays: 180, integrationCallDays: 180, wecomPushDays: 365 });
-    expect(run.integrationCalls).toBe(1);
+      const run = await archiveOnce(sql, { locationDays: 180, integrationCallDays: 180, wecomPushDays: 365 });
+      expect(run.integrationCalls).toBe(1);
 
-    for (const m of [...MINE].reverse()) await sql.unsafe(await readFile(new URL(`${m}.down.sql`, ROLLBACK), 'utf8'));
+      for (const m of [...MINE].reverse()) await sql.unsafe(await readFile(new URL(`${m}.down.sql`, ROLLBACK), 'utf8'));
 
-    const [back] = await sql<{ n: number; arch: string | null; comments: number; fkIdx: number; storeFk: number }[]>`
+      const [back] = await sql<{ n: number; arch: string | null; comments: number; fkIdx: number; storeFk: number }[]>`
       SELECT (SELECT count(*)::int FROM integration_calls WHERE request_summary = '{"a":1}') AS n,
              to_regclass('archived_integration_calls')::text AS arch,
              (SELECT count(*)::int FROM pg_description d JOIN pg_class c ON c.oid = d.objoid WHERE c.relnamespace = 'public'::regnamespace) AS comments,
              (SELECT count(*)::int FROM pg_indexes WHERE schemaname = 'public' AND indexname LIKE '%fk_idx') AS fk_idx,
              (SELECT count(*)::int FROM pg_constraint WHERE conname = 'room_orders_store_id_fkey') AS store_fk`;
-    expect(back).toEqual({ n: 1, arch: null, comments: 0, fkIdx: 0, storeFk: 0 });
-    const done = await sql<{ version: string }[]>`SELECT version FROM schema_migrations WHERE version >= '480'`;
-    expect(done).toEqual([]);
-    // 回到 480 以前，只追加的保护照旧
-    await expect(sql`DELETE FROM integration_calls`).rejects.toThrow(/只追加/);
+      expect(back).toEqual({ n: 1, arch: null, comments: 0, fkIdx: 0, storeFk: 0 });
+      const done = await sql<{ version: string }[]>`SELECT version FROM schema_migrations WHERE version >= '480'`;
+      expect(done).toEqual([]);
+      // 回到 480 以前，只追加的保护照旧
+      await expect(sql`DELETE FROM integration_calls`).rejects.toThrow(/只追加/);
 
-    expect(await migrate(sql)).toEqual(MINE.map((m) => `${m}.sql`));
-    expect(await signature()).toEqual(first);
-    // 与升级用例一样把迁移整个跑两遍（再加全部回滚）：CI 的机器上 11–17 秒，慢的那种过 30 秒（PR #102 的 CI），时限照升级用例放到 2 分钟
-  }, UPGRADE_TEST_TIMEOUT);
+      expect(await migrate(sql)).toEqual(MINE.map((m) => `${m}.sql`));
+      expect(await signature()).toEqual(first);
+      // 与升级用例一样把迁移整个跑两遍（再加全部回滚）：CI 的机器上 11–17 秒，慢的那种过 30 秒（PR #102 的 CI），时限照升级用例放到 2 分钟
+    },
+    UPGRADE_TEST_TIMEOUT,
+  );
 });

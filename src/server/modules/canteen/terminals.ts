@@ -27,7 +27,7 @@ import { AppError, conflict, notFound, unauthorized, unprocessable } from '../..
 import { idParam, parse } from '../../lib/validate';
 import { enabledErpModules } from '../erp';
 import { canteenToday, CHECKIN_ROW, recordCheckin } from './checkins';
-import { AttemptLimiter } from './portal-auth';
+import { AttemptLimiter } from '../../lib/attempt-limiter';
 
 export const TERMINAL_COOKIE = 'yuzu_canteen_terminal';
 /** 设备钥匙的 Cookie 留一年（终端一直开着；停用或重新配对时作废） */

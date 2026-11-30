@@ -30,7 +30,7 @@ export interface AppConfig {
   initOwner: { username: string; password: string; displayName: string } | null;
   /** 微信小程序（小程序线，docs/MINIPROGRAM.md 第 12 节）：单开的小程序端口，只挂给网关的 /api/mp/*；没设 MP_PORT 就不开 */
   mp: MpConfig;
-  /** 员工食堂 · 柚子饭堂（docs/CANTEEN.md）：单开的员工端口，只挂柚子饭堂的页面与 /api/canteen/*；没设 CANTEEN_PORT 就不开 */
+  /** 员工食堂（docs/CANTEEN.md）：饭卡码的密钥；staff 域名的员工端口（8.2.47 起只挂提示页与校验文件），没设 CANTEEN_PORT 就不开 */
   canteen: CanteenConfig;
   /** 员工小程序「汤崎 WCP」（员工小程序线，docs/STAFF_MP.md 第 5 节）：单开的员工小程序端口，只挂 /api/staffmp/*；没设 STAFFMP_PORT 就不开 */
   staffmp: StaffMpConfig;
@@ -232,49 +232,38 @@ export function loadSmsConfig(env: NodeJS.ProcessEnv, appEnv: AppEnv): SmsConfig
 }
 
 export interface CanteenConfig {
+  /** staff 域名的员工端口（CANTEEN_PORT）：8.2.47 起只挂提示页与扫码打开小程序的校验文件；没设不开 */
   port: number | null;
   host: string;
-  /** 饭卡码的密钥（CANTEEN_CODE_SECRET）：员工的码钥匙由它算出；只在 yuzu */
+  /**
+   * 饭卡码的密钥（CANTEEN_CODE_SECRET）：员工的码钥匙由它算出，只在 yuzu。员工小程序的饭卡码、门口终端核餐要用；
+   * 没配时员工小程序里的柚子饭堂不开（与员工端口开不开无关）
+   */
   codeSecret: string | null;
-  /** 员工端走 HTTPS 时设 true（Cookie 加 Secure；店里局域网用 http 打开的不加，K18）。https 打开的不设也加 */
-  cookieSecure: boolean;
-  /** 前面的转发服务器（Caddy）的地址：限次按它转来的真实来源 IP 算；空为不信任转发头 */
+  /** 前面的转发服务器（Caddy）的地址：日志里记真实来源 IP；空为不信任转发头 */
   trustProxy: string[];
   /**
    * 微信「扫普通链接二维码打开小程序」的校验文件（员工小程序线 2026-12-01，docs/V8246_GF_FENCES_QR.md）：staff 域名根目录下的一个 .txt，
    * 文件名与内容照微信后台给的配（STAFF_QR_VERIFY_FILE、STAFF_QR_VERIFY_CONTENT）；两个都没配就不挂
    */
   qrVerify?: { file: string; content: string } | null;
-  /**
-   * 饭点提醒（网页推送，docs/CANTEEN.md 第 19 节）告诉推送服务的联系方式（CANTEEN_PUSH_CONTACT，mailto: 或 https: 开头）；
-   * 没设时用员工打开柚子饭堂的 https 地址
-   */
-  pushContact?: string | null;
-  /** 开发、测试：认本机 http 的推送地址（CANTEEN_PUSH_LOCAL_ENDPOINTS=true，浏览器验收用模拟的推送服务）；别的环境设了也不认 */
-  pushLocalEndpoints?: boolean;
 }
 
-/** 员工端口：没设 CANTEEN_PORT 不开；开了就必须配足够长的饭卡码密钥，端口不能与员工后台、小程序端口相同 */
+/** 员工端口：没设 CANTEEN_PORT 不开；端口不能与员工后台、小程序端口相同。8.2.47 起只是提示页，不再要求配饭卡码密钥 */
 export function loadCanteenConfig(env: NodeJS.ProcessEnv, mainPort: number, mpPort: number | null): CanteenConfig {
   const host = env.CANTEEN_HOST?.trim() || env.HOST || '0.0.0.0';
   const codeSecret = env.CANTEEN_CODE_SECRET?.trim() || null;
-  const cookieSecure = env.CANTEEN_COOKIE_SECURE === 'true';
   const trustProxy = (env.CANTEEN_TRUST_PROXY ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  const contact = env.CANTEEN_PUSH_CONTACT?.trim() ?? '';
-  const pushContact = /^(mailto:[^\s@]+@[^\s@]+|https:\/\/[^\s]+)$/.test(contact) ? contact : null;
-  const appEnv = env.APP_ENV ?? 'development';
-  const pushLocalEndpoints = env.CANTEEN_PUSH_LOCAL_ENDPOINTS === 'true' && (appEnv === 'development' || appEnv === 'test');
-  const push = { pushContact, pushLocalEndpoints, qrVerify: loadQrVerify(env) };
+  const qrVerify = loadQrVerify(env);
   const raw = env.CANTEEN_PORT?.trim();
-  if (!raw) return { port: null, host, codeSecret, cookieSecure, trustProxy, ...push };
+  if (!raw) return { port: null, host, codeSecret, trustProxy, qrVerify };
   const port = Number(raw);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`CANTEEN_PORT 应为 1–65535 的端口号，当前是「${raw}」`);
-  if (port === mainPort || port === mpPort) throw new Error('CANTEEN_PORT 不能与 PORT、MP_PORT 相同：员工端口只挂柚子饭堂');
-  if (!codeSecret || codeSecret.length < 32) throw new Error('开了 CANTEEN_PORT 就要配 CANTEEN_CODE_SECRET（至少 32 个字符，可以用 openssl rand -hex 32 生成）');
-  return { port, host, codeSecret, cookieSecure, trustProxy, ...push };
+  if (port === mainPort || port === mpPort) throw new Error('CANTEEN_PORT 不能与 PORT、MP_PORT 相同：员工端口只挂 staff 域名的提示页');
+  return { port, host, codeSecret, trustProxy, qrVerify };
 }
 
 /** 扫码打开小程序的校验文件：文件名只认根目录下的 .txt（字母、数字、_ -），内容只认一行可见字符；要么都配、要么都不配 */

@@ -265,22 +265,6 @@ export function StudioPhoneScreen({ screen, ctx, background, testId }: { screen:
   );
 }
 
-/**
- * 撑满外面宽度的一屏（员工食堂：手机多宽就多宽，外壳管左右留白、底色、字体）：自动排列照版面；
- * 自由摆放时高是这一屏的高。
- */
-export function StudioFillScreen({ screen, ctx, testId }: { screen: StudioScreen; ctx: StudioRenderCtx; testId?: string }) {
-  const flow = screen.layout && isFlow(screen.layout) ? screen.layout : null;
-  return (
-    <div
-      style={{ position: 'relative', ...(flow ? flowContainerStyle(flow) : { height: screen.height ?? ctx.surface.size.h }), background: colorValue(screen.background, ctx.surface.cssVar) }}
-      data-testid={testId}
-    >
-      <StudioNodes nodes={screen.nodes} ctx={ctx} flow={flow} />
-    </div>
-  );
-}
-
 /** 等比缩放的块：现在是默认大小的几倍 */
 export function blockScale(node: StudioBlockNode, surface: StudioSurfaceDef): number {
   const def = surface.blocks[node.block];

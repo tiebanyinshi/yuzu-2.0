@@ -192,10 +192,16 @@ describe('挑用例', () => {
     expect(client.e2e.all).toBe(true);
   });
 
-  it('员工端（员工食堂、巡场、设计台）有自己的浏览器验收：改到就跑那个 job（Codex 审查 001ebb4）', () => {
-    for (const f of ['src/server/modules/patrol/routes.ts', 'src/shared/patrol.ts', 'src/server/modules/canteen/portal.ts', 'src/client/features/studio/StudioPage.tsx'])
+  it('员工食堂有自己的浏览器验收（门口终端、staff 域名提示页）：改到就跑那个 job（Codex 审查 001ebb4；8.2.47 起巡场、设计台不在里面）', () => {
+    for (const f of [
+      'src/server/modules/canteen/portal.ts',
+      'src/client/features/canteen-terminal/CanteenTerminalPage.tsx',
+      'src/client/canteen-kit/voice.ts',
+      'src/shared/canteen.ts',
+      'e2e-canteen/retired.spec.ts',
+    ])
       expect(plan([f]).jobs.canteen, f).toBe(true);
-    expect(plan(['src/server/modules/dishes.ts']).jobs.canteen).toBe(false);
+    for (const f of ['src/server/modules/dishes.ts', 'src/server/modules/patrol/routes.ts', 'src/client/features/studio/StudioPage.tsx']) expect(plan([f]).jobs.canteen, f).toBe(false);
   });
 
   it('文件名对不上的用例靠对照表补上：改预约页要跑 requests-1114（Codex 审查 a88acd1）', () => {

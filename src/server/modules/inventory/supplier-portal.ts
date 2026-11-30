@@ -35,7 +35,7 @@ import type { Actor, Deps } from '../../lib/context';
 import { AppError, badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { idParam, parse } from '../../lib/validate';
-import { AttemptLimiter } from '../canteen/portal-auth';
+import { AttemptLimiter } from '../../lib/attempt-limiter';
 import { enabledErpModules } from '../erp';
 import { loadSettings } from '../settings';
 import { docDateSchema, setTxTimeouts, todayIn } from './common';

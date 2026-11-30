@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { formatCanteenCode } from '../src/shared/canteen';
-import { emptyKeyBuffer, feedKey, KEY_GAP_MS, mealCodeIn, type KeyBuffer } from '../src/canteen-app/scanner-head';
+import { emptyKeyBuffer, feedKey, KEY_GAP_MS, mealCodeIn, type KeyBuffer } from '../src/client/canteen-kit/scanner-head';
 
 const CODE = formatCanteenCode(42, 58_000_123, 'ABCDEFGH');
 

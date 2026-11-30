@@ -152,7 +152,6 @@ src/
     components/    公共部件（docs/CONVENTIONS.md）
     features/      各模块的页面
     lib/           请求层、连接状态、定时取数、动效
-  canteen-app/     员工手机端「柚子饭堂」
   gateway/         微信小程序网关（小程序线）
 miniprogram/       微信小程序（小程序线）
 tests/             集成测试（Vitest，真实 PostgreSQL）
