@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { TERMINAL_PAIR_MINUTES, TERMINAL_PATH, type CanteenTerminalPairCode, type CanteenTerminalRow } from '@shared/canteen-terminal';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { formatDateTime, relativeTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -164,10 +164,13 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
       if (e instanceof UncertainError) {
         setUncertain(true);
         setError('没收到结果：点「原样重提」核对，不会多登记一台');
+      } else if (uncertain && !(e instanceof ApiError && e.code === 'TERMINAL_ALREADY_CREATED')) {
+        // 之前那次可能已经登记上（Codex 审查 #94 第五轮）：被拒绝（模块关着、没权限……）不能说明第一次没成，留着、锁着，接着原样重提
+        setError(`暂时核对不了（${errorMessage(e)}）：处理好以后再点「原样重提」，不会多登记一台`);
       } else {
         clearCreate();
         setUncertain(false);
-        setError(errorMessage(e));
+        setError(e instanceof ApiError && e.code === 'TERMINAL_ALREADY_CREATED' ? '这台终端上次已经登记好了（已配对或停用）：关掉看列表，需要的话点「重新配对」' : errorMessage(e));
       }
     } finally {
       setBusy(false);
