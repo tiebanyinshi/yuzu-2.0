@@ -25,14 +25,14 @@ const importPacks = (body: Record<string, unknown>) => api<AcademyPackImportResu
 describe('学堂 · 内置课件包', () => {
   it('导入前全是「还没导入」；导入成草稿：课、课时、题都建好，地图建好、指派停用；原样重提返回第一次的结果；再导一次都不变', async () => {
     const before = await status();
-    expect(before.courses).toHaveLength(25);
+    expect(before.courses).toHaveLength(35);
     expect(before.courses.every((c) => c.state === 'new')).toBe(true);
     expect((await api(ctx.app, ctx.clerk, 'GET', '/api/admin/academy/packs')).status).toBe(403);
     const key = randomUUID();
     const r = await api<AcademyPackImportResult>(ctx.app, ctx.owner, 'POST', '/api/admin/academy/packs/import', { clientKey: key });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.courses.every((c) => c.result === 'created')).toBe(true);
-    expect(r.body.paths.map((p) => p.result)).toEqual(Array(8).fill('created'));
+    expect(r.body.paths.map((p) => p.result)).toEqual(Array(10).fill('created'));
     const replay = await api<AcademyPackImportResult>(ctx.app, ctx.owner, 'POST', '/api/admin/academy/packs/import', { clientKey: key });
     expect(replay.body).toEqual(r.body);
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/academy/packs/import', { clientKey: key, publish: true })).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
@@ -41,12 +41,12 @@ describe('学堂 · 内置课件包', () => {
              (SELECT count(*)::int FROM academy_questions WHERE source = 'pack') AS questions,
              (SELECT count(*)::int FROM academy_assignments WHERE active) AS active_assignments,
              (SELECT count(*)::int FROM academy_assignments) AS assignments`;
-    expect(counts).toMatchObject({ courses: 25, activeAssignments: 0 });
-    // 8.3.1 人文素养（迁移 785 放开了分类约束）：两门人文课的第 1–4 单元
+    expect(counts).toMatchObject({ courses: 35, activeAssignments: 0 });
+    // 人文素养（迁移 785 放开了分类约束）：两门人文课各 8 单元 + 结业考
     const [humanities] = await ctx.sql`SELECT count(*)::int AS n FROM academy_courses WHERE category = 'humanities' AND code IS NOT NULL`;
-    expect(humanities!.n).toBe(8);
+    expect(humanities!.n).toBe(18);
     expect(counts!.questions).toBeGreaterThan(200);
-    expect(counts!.assignments).toBeGreaterThanOrEqual(8);
+    expect(counts!.assignments).toBeGreaterThanOrEqual(10);
     // 草稿：员工看不到
     expect((await api(ctx.app, ctx.clerk, 'GET', '/api/academy/courses')).body).toEqual([]);
     const again = await importPacks({});
