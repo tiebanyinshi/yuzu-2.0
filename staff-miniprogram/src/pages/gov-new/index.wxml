@@ -1,0 +1,121 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="发起{{typeLabel}}" />
+  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
+  <view wx:else class="gutter form">
+    <view class="t-caption">{{hint}}。提交以后门店系统按金额与风险排审批链。</view>
+
+    <view wx:if="{{pending}}" class="notice warn section">
+      <view>{{pending}}</view>
+      <view class="pending-actions">
+        <button class="btn secondary" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onResend">再提交一次（不会重复）</button>
+      </view>
+    </view>
+
+    <view class="field">
+      <view class="field-label">费用承担部门</view>
+      <picker mode="selector" range="{{deptNames}}" value="{{deptIndex < 0 ? 0 : deptIndex}}" bindchange="onDept">
+        <view class="input pick">{{deptIndex >= 0 ? deptNames[deptIndex] : '请选部门'}}<text class="caret">▾</text></view>
+      </picker>
+    </view>
+
+    <view class="field">
+      <view class="field-label">{{type === 'general' ? '事项名称' : '标题'}}</view>
+      <input class="input" value="{{title}}" maxlength="100" placeholder="{{type === 'expense' ? '例如：出差打车' : type === 'travel' ? '例如：去广州看设备' : type === 'entertain' ? '例如：招待供应商' : '要审批的是什么事'}}" placeholder-class="input-placeholder" data-key="title" bindinput="onInput" aria-label="标题" />
+    </view>
+
+    <view class="field">
+      <view class="field-label">{{type === 'general' ? '金额（元，不含税；没有可以不写）' : type === 'expense' ? '报销金额（元）' : '预计花费（元）'}}</view>
+      <input class="input num" type="digit" value="{{amount}}" placeholder="0.00" placeholder-class="input-placeholder" data-key="amount" bindinput="onInput" aria-label="金额" />
+    </view>
+
+    <block wx:if="{{type === 'expense'}}">
+      <view class="field">
+        <view class="field-label">发票号（没有发票的要财总复核）</view>
+        <input class="input" value="{{invoiceNo}}" maxlength="40" placeholder="发票上的号码" placeholder-class="input-placeholder" data-key="invoiceNo" bindinput="onInput" aria-label="发票号" />
+      </view>
+      <view class="field">
+        <view class="field-label">关联出差（出差的报销选批了的出差申请）</view>
+        <picker mode="selector" range="{{tripNames}}" value="{{tripIndex}}" bindchange="onTrip">
+          <view class="input pick">{{tripNames[tripIndex]}}<text class="caret">▾</text></view>
+        </picker>
+      </view>
+    </block>
+
+    <block wx:if="{{type === 'travel'}}">
+      <view class="field">
+        <view class="field-label">目的地</view>
+        <input class="input" value="{{destination}}" maxlength="60" placeholder="例如：广州" placeholder-class="input-placeholder" data-key="destination" bindinput="onInput" aria-label="目的地" />
+      </view>
+      <view class="field dates">
+        <view class="date">
+          <view class="field-label">出发</view>
+          <picker mode="date" value="{{startDate}}" data-key="startDate" bindchange="onDate"><view class="input pick num">{{startDate}}</view></picker>
+        </view>
+        <view class="date">
+          <view class="field-label">回来</view>
+          <picker mode="date" value="{{endDate}}" data-key="endDate" bindchange="onDate"><view class="input pick num">{{endDate}}</view></picker>
+        </view>
+      </view>
+      <view wx:if="{{budget}}" class="t-caption budget">{{budget}}</view>
+      <view class="switch-row">
+        <view class="row-main"><view class="row-title">事先申请过</view><view class="row-sub">出发以前申请的勾上</view></view>
+        <switch checked="{{priorApplied}}" color="#1C1A17" data-key="priorApplied" bindchange="onSwitch" aria-label="事先申请过" />
+      </view>
+      <view class="switch-row">
+        <view class="row-main"><view class="row-title">超出差旅标准</view></view>
+        <switch checked="{{overStandard}}" color="#1C1A17" data-key="overStandard" bindchange="onSwitch" aria-label="超出差旅标准" />
+      </view>
+    </block>
+
+    <block wx:if="{{type === 'entertain'}}">
+      <view class="field">
+        <view class="field-label">来宾</view>
+        <input class="input" value="{{guests}}" maxlength="200" placeholder="例如：某供应商两位" placeholder-class="input-placeholder" data-key="guests" bindinput="onInput" aria-label="来宾" />
+      </view>
+      <view class="field">
+        <view class="field-label">一共几个人（含我们的人）</view>
+        <input class="input num" type="number" value="{{people}}" placeholder="例如：4" placeholder-class="input-placeholder" data-key="people" bindinput="onInput" aria-label="人数" />
+      </view>
+      <view class="switch-row">
+        <view class="row-main"><view class="row-title">事先申请过</view></view>
+        <switch checked="{{priorApplied}}" color="#1C1A17" data-key="priorApplied" bindchange="onSwitch" aria-label="事先申请过" />
+      </view>
+    </block>
+
+    <block wx:if="{{type === 'general'}}">
+      <view class="field">
+        <view class="field-label">经营主体（可以不选）</view>
+        <picker mode="selector" range="{{entityNames}}" value="{{entityIndex}}" bindchange="onEntity">
+          <view class="input pick">{{entityNames[entityIndex]}}<text class="caret">▾</text></view>
+        </picker>
+      </view>
+      <view class="field">
+        <view class="field-label">标记（招标、单一来源、新供应商等会自动加内控）</view>
+        <view class="chips">
+          <view wx:for="{{flags}}" wx:key="key" class="chip {{item.on ? 'on' : ''}}" data-key="{{item.key}}" bindtap="onFlag" aria-role="checkbox" aria-checked="{{item.on}}">{{item.label}}</view>
+        </view>
+      </view>
+      <view class="switch-row">
+        <view class="row-main"><view class="row-title">合同类</view><view class="row-sub">要签合同的勾上，自动加内部履约执行人</view></view>
+        <switch checked="{{contractLike}}" color="#1C1A17" data-key="contractLike" bindchange="onSwitch" aria-label="合同类" />
+      </view>
+      <view wx:if="{{contractLike}}" class="field">
+        <view class="field-label">内部履约执行人{{performerName ? '：' + performerName : ''}}</view>
+        <input class="input" value="{{performerQuery}}" placeholder="搜姓名" placeholder-class="input-placeholder" maxlength="20" bindinput="onPerformerQuery" aria-label="搜内部履约执行人" />
+        <view wx:if="{{performerRows.length}}" class="card list people">
+          <view wx:for="{{performerRows}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onPerformer" aria-role="button">
+            <view class="row-main"><view class="row-title">{{item.name}}</view></view>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <view class="field">
+      <view class="field-label">说明（可以不写）</view>
+      <textarea class="input area" value="{{note}}" maxlength="{{type === 'general' ? 1000 : 500}}" placeholder="补充说明" placeholder-class="input-placeholder" data-key="note" bindinput="onInput" aria-label="说明" />
+    </view>
+
+    <view wx:if="{{formError}}" class="field-error">{{formError}}</view>
+    <button class="btn primary block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onSubmit">提交审批</button>
+  </view>
+</view>

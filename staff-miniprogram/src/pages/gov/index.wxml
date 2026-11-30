@@ -1,0 +1,32 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="业财法审批" />
+  <view class="tabs gutter">
+    <view wx:for="{{tabs}}" wx:key="box" class="tab {{box === item.box ? 'on' : ''}}" hover-class="pressed" hover-stay-time="120" data-box="{{item.box}}" bindtap="onTab" aria-role="tab" aria-selected="{{box === item.box}}">
+      {{item.label}}<text wx:if="{{item.box === 'todo' && todoCount}}" class="count num">{{todoCount}}</text>
+    </view>
+  </view>
+  <state-view
+    wx:if="{{state !== 'ready'}}"
+    state="{{state}}"
+    title="{{state === 'empty' ? (box === 'todo' ? '没有要你审批的' : box === 'mine' ? '你还没有发起过' : '没有知会你的') : ''}}"
+    message="{{state === 'empty' ? (box === 'mine' ? '报销、出差、商务招待都在下面「发起」' : '') : error}}"
+    bindretry="onRetry"
+  />
+  <view wx:else class="gutter list-wrap">
+    <view class="card list">
+      <view wx:for="{{rows}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onOpen" aria-role="button">
+        <view class="row-main">
+          <view class="row-title">{{item.title}}</view>
+          <view class="row-sub">{{item.sub}}</view>
+        </view>
+        <view class="right">
+          <view wx:if="{{item.amount}}" class="amount num">{{item.amount}}</view>
+          <view class="status {{item.status}}">{{item.statusText}}<text wx:if="{{item.overdue}}" class="overdue">· 超时</text></view>
+        </view>
+      </view>
+    </view>
+  </view>
+  <view class="bottom-bar">
+    <button class="btn primary block" hover-class="pressed" hover-stay-time="120" bindtap="onNew">发起</button>
+  </view>
+</view>

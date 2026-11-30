@@ -58,6 +58,7 @@ const outside = (route: string) =>
     .replace(/^\/api\/training\//, '/api/staffmp/training/')
     .replace(/^\/api\/academy\//, '/api/staffmp/academy/')
     .replace(/^\/api\/auth\//, '/api/staffmp/account/')
+    .replace(/^\/api\/gf\//, '/api/staffmp/gf/')
     .replace(/:[a-zA-Z]+/g, '1');
 
 beforeAll(async () => {

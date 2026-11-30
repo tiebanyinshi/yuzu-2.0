@@ -86,6 +86,11 @@ Page({
     }
   },
 
+  /** 报销统一到业财法审批（8.2.17）：去那边发起 */
+  onGov() {
+    wx.navigateTo({ url: '/pages/gov/index?box=mine' });
+  },
+
   onRetry() {
     this.setData({ state: 'loading' });
     this.load();

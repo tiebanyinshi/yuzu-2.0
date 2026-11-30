@@ -25,6 +25,7 @@ import {
   registerOaAttachmentRoutes,
   registerOaAttendanceDailyRoutes,
   registerOaDirectoryRoutes,
+  registerOaFaceRoutes,
   registerOaLeaveRoutes,
   registerOaNotificationRoutes,
   registerOaPayrollRoutes,
@@ -33,6 +34,7 @@ import {
   registerOaScheduleRoutes,
 } from '../oa';
 import { registerTrainingRoutes } from '../training';
+import { registerGfExpenseRoutes, registerGovflowRoutes } from '../govflow';
 import { registerAcademyRoutes } from '../academy';
 import { registerAuthRoutes } from '../../auth/routes';
 import { passthroughAllowed, rewriteStaffMpUrl } from './allowlist';
@@ -192,9 +194,14 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
   registerStaffMpOpsRoutes(app, deps);
   // WCP 与员工培训的员工端接口（只放行 allowlist.ts 里的）
   registerOaPunchRoutes(app, deps);
+  // 人脸录入（员工小程序 1.6.0）：只有白名单里的「我的人脸」「提交录入」放行，审核在后台
+  registerOaFaceRoutes(app, deps);
   registerOaScheduleRoutes(app, deps);
   // 排班授权（员工小程序 1.4.0）：只有白名单里的列表、新建、撤销、权限摘要放行
   registerOaScheduleGrantRoutes(app, deps);
+  // 业财法审批（员工小程序 1.5.0）：只有白名单里员工用的那几条放行
+  registerGovflowRoutes(app, deps);
+  registerGfExpenseRoutes(app, deps);
   registerOaAttendanceDailyRoutes(app, deps);
   registerOaLeaveRoutes(app, deps);
   registerOaAttachmentRoutes(app, deps);

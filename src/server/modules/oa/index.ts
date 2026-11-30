@@ -10,6 +10,7 @@ export type { OrgScope } from './org';
 export { registerOaPunchRoutes } from './punches';
 export { registerOaScheduleRoutes } from './schedules';
 export { registerOaScheduleGrantRoutes, resolveScheduleAccess } from './schedule-grants';
+export { registerOaFaceRoutes } from './faces';
 export { registerOaAttendanceDailyRoutes } from './attendance-daily';
 export { registerOaLeaveRoutes } from './leave';
 export { registerOaAttachmentRoutes } from './attachments';
