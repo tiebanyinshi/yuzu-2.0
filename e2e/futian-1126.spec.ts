@@ -558,7 +558,7 @@ test.describe('福田店整改 2026-11-26', () => {
     await expect(page.getByText('已挂到手牌上')).toBeVisible();
     expect((await getJson<{ bill: { amountCents: number } }>(page, `/api/frontdesk/visits/${c!.visitId}`)).bill.amountCents).toBe(ITEM.price * 2 + CIG.price);
 
-    // FT-17：足浴房「点餐」带着手牌进点单页（餐厅、水吧、果吧都能点）
+    // FT-17：足浴房「点餐」——8.2.37 起不跳点单页，在房态中心弹出点单面板，打开在「餐饮」页签（餐饮、水吧、果吧都能点）
     const [f] = await checkin(page, ['E2E 足浴点餐']);
     const foot = await cardOf(page, FOOT);
     await send(page, 'post', `/api/room-center/rooms/${foot.spaceId}/register`, {
@@ -577,8 +577,12 @@ test.describe('福田店整改 2026-11-26', () => {
     await page.getByTestId('rc-search').fill(FOOT);
     await page.getByTestId(`rc-open-${FOOT}`).click();
     await d.getByTestId('rc-act-dining').click();
-    await expect(page).toHaveURL(/\/crm\/dining/);
-    await expect(page.getByTestId('dining-guest')).toContainText('E2E 足浴点餐');
+    const panel = page.getByTestId('room-order-panel');
+    await expect(panel).toBeVisible();
+    await expect(page).toHaveURL(/\/room-center/);
+    await expect(panel.getByRole('radio', { name: '餐饮' })).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
 
     // FT-18：虫洞下单三步（手牌、性别、虫洞号）收费用；客人离开以后空闲
     const [w] = await checkin(page, ['E2E 虫洞']);

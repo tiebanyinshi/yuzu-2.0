@@ -192,6 +192,7 @@ export function RoomDialog({
   onAction,
   onOrders,
   onOrder,
+  onDining,
   limits,
   statusOnly = false,
 }: {
@@ -207,6 +208,8 @@ export function RoomDialog({
   onOrders?: () => void;
   /** 点单（FT-01：原来详情栏里的「点单」挪到这里；在用、能在水吧或果吧下单的给） */
   onOrder?: () => void;
+  /** 足浴房的「点餐」：点单面板打开在「餐饮」页签（8.2.37）；不能点（没权限）为 undefined */
+  onDining?: () => void;
 }) {
   const can = useCan();
   const toast = useToast();
@@ -480,7 +483,7 @@ export function RoomDialog({
               {room.wormhole.stay ? '客人离开' : '虫洞下单'}
             </Button>
           )}
-          {/* 同一工位加项目（FT-14）、零售与杂项（FT-17）、足浴房点餐（FT-17） */}
+          {/* 同一工位加项目（FT-14）、零售与杂项（FT-17）、足浴房点餐（FT-17；8.2.37 起在点单面板的「餐饮」页签里点，不跳到餐饮板块） */}
           {room.status === 'in_use' && room.guests.some((g) => g.registrationId !== null) && (
             <Button variant="secondary" icon={<Plus className="size-4" />} className="h-11" disabled={!canPost} onClick={() => onAction({ kind: 'add_item' })} data-testid="rc-act-add-item">
               加项目
@@ -499,14 +502,7 @@ export function RoomDialog({
             </Button>
           )}
           {room.status === 'in_use' && room.guests.length > 0 && room.businessType.includes('足浴') && (
-            <Button
-              variant="secondary"
-              icon={<UtensilsCrossed className="size-4" />}
-              className="h-11"
-              disabled={!can('dining.order')}
-              onClick={() => navigate(`/crm/dining?tag=${encodeURIComponent(room.guests[0]!.tagCode)}&room=${encodeURIComponent(room.code)}`)}
-              data-testid="rc-act-dining"
-            >
+            <Button variant="secondary" icon={<UtensilsCrossed className="size-4" />} className="h-11" disabled={!onDining} onClick={onDining} data-testid="rc-act-dining">
               点餐
             </Button>
           )}

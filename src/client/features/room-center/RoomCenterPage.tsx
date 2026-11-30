@@ -56,7 +56,7 @@ import { AddItemDialog, GoodsDialog, WormholeDialog } from './RoomExtrasDialogs'
 import { HallOrderDialog } from './HallOrderDialog';
 import { RoomCard as RoomTile } from './RoomCard';
 import { RoomDialog, type RoomDialogAction } from './RoomDialog';
-import { RoomOrderPanel, RoomOrdersDialog, useRoomOrderOutlets } from './RoomOrders';
+import { roomPanelOutlets, RoomOrderPanel, RoomOrdersDialog, useRoomOrderOutlets, type PanelOutlet } from './RoomOrders';
 import { RegisterDialog } from './RegisterDialog';
 import { RoomStateMenu, type MenuAt } from './RoomStateMenu';
 import { TodayBookings } from './TodayBookings';
@@ -147,7 +147,7 @@ function RoomCenterBody() {
   const [usageById, setUsageById] = useState<{ id: number; mode: 'end' | 'cancel' } | null>(null);
   const [forBooking, setForBooking] = useState<BookingDetail | null>(null);
   // 房态点单（回测整改 P08）：点单面板、点单记录；记卡片的 key，看板刷新以后照样对得上
-  const [ordering, setOrdering] = useState<{ key: string; view: 'order' | 'history' } | null>(null);
+  const [ordering, setOrdering] = useState<{ key: string; view: 'order' | 'history'; outlet?: PanelOutlet } | null>(null);
   const orderOutlets = useRoomOrderOutlets();
   // 8.1.40：房号排序（记在这台设备上）
   const [order, setOrderState] = useState<RoomOrder>(readOrder);
@@ -276,7 +276,7 @@ function RoomCenterBody() {
             onOpen={() => open(r)}
             onMenu={(x, y) => setMenu({ room: r, x, y })}
             onDetail={() => openDetail(r)}
-            onOrder={orderOutlets.length ? () => setOrdering({ key: r.key, view: 'order' }) : undefined}
+            onOrder={roomPanelOutlets(r, orderOutlets).length ? () => setOrdering({ key: r.key, view: 'order' }) : undefined}
           />
         ))}
       </div>
@@ -418,12 +418,20 @@ function RoomCenterBody() {
         </>
       )}
 
-      {orderingRoom && ordering?.view === 'order' && <RoomOrderPanel room={orderingRoom} onClose={() => setOrdering(null)} onHistory={() => setOrdering({ key: orderingRoom.key, view: 'history' })} />}
+      {orderingRoom && ordering?.view === 'order' && (
+        <RoomOrderPanel
+          room={orderingRoom}
+          outlets={roomPanelOutlets(orderingRoom, orderOutlets)}
+          initial={ordering.outlet}
+          onClose={() => setOrdering(null)}
+          onHistory={() => setOrdering({ key: orderingRoom.key, view: 'history' })}
+        />
+      )}
       {orderingRoom && ordering?.view === 'history' && (
         <RoomOrdersDialog
           room={orderingRoom}
           onClose={() => setOrdering(null)}
-          onOrder={orderOutlets.length && orderingRoom.status === 'in_use' ? () => setOrdering({ key: orderingRoom.key, view: 'order' }) : undefined}
+          onOrder={roomPanelOutlets(orderingRoom, orderOutlets).length && orderingRoom.status === 'in_use' ? () => setOrdering({ key: orderingRoom.key, view: 'order' }) : undefined}
         />
       )}
       {menu && <RoomStateMenu at={menu} onClose={() => setMenu(null)} onMaintenance={(room) => room.spaceId !== null && setAction({ spaceId: room.spaceId, a: { kind: 'maintenance' } })} />}
@@ -434,7 +442,8 @@ function RoomCenterBody() {
           limits={board.limits}
           statusOnly={board.statusOnly}
           onClose={() => setDetail(null)}
-          onOrder={orderOutlets.length && detailRoom.status === 'in_use' ? () => (setDetail(null), setOrdering({ key: detailRoom.key, view: 'order' })) : undefined}
+          onOrder={roomPanelOutlets(detailRoom, orderOutlets).length && detailRoom.status === 'in_use' ? () => (setDetail(null), setOrdering({ key: detailRoom.key, view: 'order' })) : undefined}
+          onDining={roomPanelOutlets(detailRoom, orderOutlets).includes('restaurant') ? () => (setDetail(null), setOrdering({ key: detailRoom.key, view: 'order', outlet: 'restaurant' })) : undefined}
           onOrders={() => {
             setDetail(null);
             setOrdering({ key: detailRoom.key, view: 'history' });

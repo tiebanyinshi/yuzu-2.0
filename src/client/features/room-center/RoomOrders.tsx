@@ -3,11 +3,14 @@
 //     能点哪几个分类按门店的配置（后台 → 餐饮 → 房态点单）；要选规格、必选做法、换套餐内容的菜在这里不能点（到点单页点）；
 //   · 下单照前台的「结果待确认」（useFrontdeskOp，挂账 bill_post）：提交前本机先存原编号与原请求，断网、超时后查回、原样重提或确认作废，不会重复挂账；
 //   · 点单记录：这间房最近 100 单，逐行写有没有退、谁退的；客人还在店的、有这个出品口退菜权限的可以逐行撤单（要原因，与前台作废明细同一个接口）。
+//   · 8.2.37（店主 2026-11-30《房态中心改造》第四项）：足浴房的「点餐」不再跳到餐饮板块，在这个面板里多一个「餐饮」页签，选菜、下单都在面板里；
+//     下单走点单页同一个接口（/api/dining/orders，挂账 + 出品单，送到「房 F311」），菜单、出品单流转、厨房端都与从餐饮板块下单一样，后端没改；
+//     「结果待确认」也照点单页（挂账 bill_post）。水吧、果吧照旧。
 
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Minus, Plus, Search, Trash2, Undo2 } from 'lucide-react';
-import type { DiningMenu, MenuDish } from '@shared/dining';
+import type { DiningGuest, DiningMenu, MenuDish } from '@shared/dining';
 import { MAX_DISH_NOTE } from '@shared/dining';
 import { MAX_ORDER_NOTE } from '@shared/dining-v8115';
 import { OUTLET_VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
@@ -36,17 +39,26 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { QtyInput } from '../../components/QtyInput';
 import { swappableOf } from '../dining/DishOptionsDialog';
+import { menuKey as diningMenuKey } from '../dining/queries';
 import { PendingPanel, roomOrderUrl, useFrontdeskOp } from '../frontdesk/pending';
 import { roomCenterKey } from './queries';
 import { windowsText } from '@shared/dining-v8139';
 
 const ORDER_PERMS = { water: 'dining.orderWater', fruit: 'dining.orderFruit' } as const satisfies Record<RoomOrderOutlet, string>;
 
-/** 当前账号能在哪几个出品口下单（没有的不出页签；一个都没有就不出「点单」入口） */
-export function useRoomOrderOutlets(): RoomOrderOutlet[] {
+/** 点单面板的页签：餐饮（8.2.37，走点单页的接口）+ 水吧、果吧（房态点单） */
+export type PanelOutlet = 'restaurant' | RoomOrderOutlet;
+export const PANEL_OUTLETS: readonly PanelOutlet[] = ['restaurant', ...ROOM_ORDER_OUTLETS];
+export const PANEL_OUTLET_LABELS: Record<PanelOutlet, string> = { restaurant: '餐饮', ...ROOM_ORDER_OUTLET_LABELS };
+
+/** 当前账号能在哪几个出品口下单（没有的不出页签；一个都没有就不出「点单」入口）；餐饮要「餐饮点单」与「在餐厅下单」（与点单页一样） */
+export function useRoomOrderOutlets(): PanelOutlet[] {
   const can = useCan();
-  return ROOM_ORDER_OUTLETS.filter((o) => can(ORDER_PERMS[o]));
+  return PANEL_OUTLETS.filter((o) => (o === 'restaurant' ? can('dining.order') && can('dining.orderRestaurant') : can(ORDER_PERMS[o])));
 }
+
+/** 这间房能点哪几个（账号有权限的里面）：餐饮只在足浴房 */
+export const roomPanelOutlets = (room: RoomCard, permitted: readonly PanelOutlet[]): PanelOutlet[] => permitted.filter((o) => (o === 'restaurant' ? room.businessType.includes('足浴') : true));
 
 /** 卡片的 key（s12 / r3）与房里现在那位客人的来访（点单挂在他账上，待确认记录按它找） */
 export const roomOrderTarget = (room: RoomCard) => ({
@@ -59,32 +71,52 @@ const configKey = ['room-center', 'order-config'] as const;
 const menuKey = ['room-center', 'order-menu'] as const;
 const ordersKey = (key: string) => ['room-center', 'orders', key] as const;
 
-/** 要选规格、必选做法、换套餐内容的菜：面板上不能点（到点单页点） */
-const needsChoice = (d: MenuDish) => !!(d.prices && d.prices.length > 1) || !!d.methodGroups?.some((g) => g.required) || swappableOf(d).length > 0;
+/** 要选规格、必选做法、换套餐内容、称重或现场填价（8.2.37 餐饮页签）的菜：面板上不能点（到点单页点） */
+const needsChoice = (d: MenuDish) => !!(d.prices && d.prices.length > 1) || !!d.methodGroups?.some((g) => g.required) || swappableOf(d).length > 0 || !!d.priceMode;
 
 interface Line {
   quantity: number;
   note: string;
 }
 
-export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; onClose: () => void; onHistory: () => void }) {
+export function RoomOrderPanel({
+  room,
+  outlets,
+  initial,
+  onClose,
+  onHistory,
+}: {
+  room: RoomCard;
+  /** 这间房、这个账号能点的（roomPanelOutlets） */
+  outlets: PanelOutlet[];
+  /** 打开时在哪个页签（足浴房的「点餐」打开在餐饮） */
+  initial?: PanelOutlet;
+  onClose: () => void;
+  onHistory: () => void;
+}) {
   const session = useSession();
   const toast = useToast();
   const qc = useQueryClient();
-  const outlets = useRoomOrderOutlets();
-  const [outlet, setOutlet] = useState<RoomOrderOutlet>(outlets[0] ?? 'water');
+  const [outlet, setOutlet] = useState<PanelOutlet>(initial && outlets.includes(initial) ? initial : (outlets[0] ?? 'water'));
+  const kitchen = outlet === 'restaurant';
   const [category, setCategory] = useState<string | null>(null);
   const [q, setQ] = useState('');
   const [cart, setCart] = useState<Record<number, Line>>({});
   const [orderNote, setOrderNote] = useState('');
   const [hint, setHint] = useState<string | null>(null);
   // 房态点单自己的菜单接口：只要出品口的下单权限（Codex 审查 4eef781：平板、康美部不一定能读点单页的菜单）；沽清以下单时服务端核对为准
-  const menu = useQuery({ queryKey: menuKey, queryFn: () => api.get<DiningMenu>('/api/room-center/order-menu') });
-  const config = useQuery({ queryKey: configKey, queryFn: () => api.get<RoomOrderConfig>('/api/room-center/order-config') });
+  const roomMenu = useQuery({ queryKey: menuKey, queryFn: () => api.get<DiningMenu>('/api/room-center/order-menu'), enabled: outlets.some((o) => o !== 'restaurant') });
+  // 餐饮：点单页的菜单（同一份缓存）
+  const diningMenu = useQuery({ queryKey: diningMenuKey, queryFn: () => api.get<DiningMenu>('/api/dining/menu'), enabled: outlets.includes('restaurant') });
+  const menu = kitchen ? diningMenu : roomMenu;
+  const config = useQuery({ queryKey: configKey, queryFn: () => api.get<RoomOrderConfig>('/api/room-center/order-config'), enabled: !kitchen });
   const target = roomOrderTarget(room);
   const op = useFrontdeskOp<RoomOrderResult | true>({ type: 'room_order', visitId: target.visitId, roomKey: room.key, staffName: session.staff.displayName, pick: () => true });
+  // 餐饮下单的「结果待确认」与点单页同一种（挂账 bill_post，按这位客人的来访记）
+  const dop = useFrontdeskOp<DiningGuest | true>({ type: 'bill_post', visitId: target.visitId, staffName: session.staff.displayName, pick: () => true });
+  const cur = kitchen ? dop : op;
 
-  const allowed = config.data?.outlets[outlet].categories ?? null;
+  const allowed = kitchen ? null : (config.data?.outlets[outlet as RoomOrderOutlet].categories ?? null);
   const dishes = useMemo(() => (menu.data?.dishes ?? []).filter((d) => d.outlet === outlet && (allowed === null || allowed.includes(roomOrderCategoryOf(d)))), [menu.data, outlet, allowed]);
   const categories = useMemo(() => [...new Set(dishes.map(roomOrderCategoryOf))], [dishes]);
   const shown = dishes.filter((d) => (category === null || roomOrderCategoryOf(d) === category) && (!q.trim() || d.name.includes(q.trim())));
@@ -94,7 +126,8 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
   });
   const total = picked.reduce((s, l) => s + l.dish.price * l.quantity, 0);
 
-  const switchOutlet = (o: RoomOrderOutlet) => {
+  const switchOutlet = (o: PanelOutlet) => {
+    if (op.locked || dop.locked) return;
     setOutlet(o);
     setCategory(null);
     setCart({});
@@ -114,19 +147,39 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
   };
   const submit = async () => {
     const lines = picked.map((l) => ({ itemId: l.dish.id, quantity: l.quantity, ...(l.note.trim() ? { note: l.note.trim() } : {}) }));
+    if (kitchen) {
+      if (target.visitId === null) return;
+      const visitId = target.visitId;
+      // 与点单页下单同一个接口、同一种请求：送到这间房（出品单「送到哪」写「房 F311」）
+      const r = await dop.submit((key) => ({
+        url: '/api/dining/orders',
+        body: { clientKey: key, visitId, lines, expectedTotal: total, deliverRoom: room.code, ...(orderNote.trim() ? { orderNote: orderNote.trim() } : {}) },
+        tagCodes: [`${target.tagCode} · 房 ${room.code}`],
+        summary: `点单 ${picked.map((l) => `${l.dish.name}×${l.quantity}`).join('、')}`.slice(0, 120),
+        amount: total,
+      }));
+      if (r) {
+        done();
+        void qc.invalidateQueries({ queryKey: ['dining'] });
+        toast({ tone: 'success', title: `已下单：${room.code} · 餐饮`, body: `出品单已送到厨房（送到「房 ${room.code}」），${formatYuan(total)} 挂在 ${target.tagCode} 的账上` });
+        onClose();
+      } else void qc.invalidateQueries({ queryKey: diningMenuKey });
+      return;
+    }
+    const roomOutlet = outlet as RoomOrderOutlet;
     const r = await op.submit((key) => ({
       url: roomOrderUrl(room.key),
-      body: { clientKey: key, outlet, lines, expectedTotal: total, ...(orderNote.trim() ? { orderNote: orderNote.trim() } : {}) },
+      body: { clientKey: key, outlet: roomOutlet, lines, expectedTotal: total, ...(orderNote.trim() ? { orderNote: orderNote.trim() } : {}) },
       tagCodes: [`${target.tagCode} · 房 ${room.code}`],
-      summary: `${ROOM_ORDER_OUTLET_LABELS[outlet]} ${picked.map((l) => `${l.dish.name}×${l.quantity}`).join('、')}`,
+      summary: `${ROOM_ORDER_OUTLET_LABELS[roomOutlet]} ${picked.map((l) => `${l.dish.name}×${l.quantity}`).join('、')}`,
       amount: total,
     }));
     if (r) {
       done();
       toast({
         tone: 'success',
-        title: `已下单：${room.code} · ${ROOM_ORDER_OUTLET_LABELS[outlet]}`,
-        body: `出品单已送到${ROOM_ORDER_OUTLET_LABELS[outlet]}，${formatYuan(total)} 挂在 ${target.tagCode} 的账上`,
+        title: `已下单：${room.code} · ${ROOM_ORDER_OUTLET_LABELS[roomOutlet]}`,
+        body: `出品单已送到${ROOM_ORDER_OUTLET_LABELS[roomOutlet]}，${formatYuan(total)} 挂在 ${target.tagCode} 的账上`,
       });
       onClose();
     }
@@ -134,8 +187,8 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
 
   // 房间不在用了（别的终端退房、改维修）：不能再下新单，但之前留下的「结果待确认」照样在这里查回、重提或确认作废（Codex 审查 4eef781）
   const inUse = room.status === 'in_use';
-  const loading = menu.isPending || config.isPending;
-  const failed = (menu.isError && !menu.data) || (config.isError && !config.data);
+  const loading = menu.isPending || (!kitchen && config.isPending);
+  const failed = (menu.isError && !menu.data) || (!kitchen && config.isError && !config.data);
   return (
     <Dialog
       open
@@ -152,7 +205,7 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
           <Button variant="secondary" onClick={onClose}>
             取消
           </Button>
-          <Button variant="primary" loading={op.busy} disabled={!inUse || op.locked || picked.length === 0} onClick={submit} data-testid="room-order-submit">
+          <Button variant="primary" loading={cur.busy} disabled={!inUse || op.locked || dop.locked || picked.length === 0 || target.visitId === null} onClick={submit} data-testid="room-order-submit">
             下单{picked.length ? ` · ${formatYuan(total)}` : ''}
           </Button>
         </>
@@ -160,7 +213,8 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
     >
       <div className="space-y-3" data-testid="room-order-panel">
         <PendingPanel op={op} onResolved={done} />
-        {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} />}
+        <PendingPanel op={dop} onResolved={done} />
+        {cur.state.phase === 'error' && <Notice tone="error" title={cur.state.message} />}
         {!inUse ? (
           <Notice tone="info" title={`${room.code} 现在不在用，不能再点单`} data-testid="room-order-not-in-use">
             之前没确认的点单在上面处理；房里有客人后再点。
@@ -172,7 +226,7 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
                 value={outlet}
                 onChange={switchOutlet}
                 className="w-full"
-                options={outlets.map((o) => ({ value: o, label: ROOM_ORDER_OUTLET_LABELS[o] }))}
+                options={outlets.map((o) => ({ value: o, label: PANEL_OUTLET_LABELS[o] }))}
                 ariaLabel="出品口"
                 data-testid="room-order-outlet"
               />
@@ -204,7 +258,7 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
                   ))}
                 </div>
                 {dishes.length === 0 ? (
-                  <Notice tone="info" title={`${ROOM_ORDER_OUTLET_LABELS[outlet]}现在没有能在房间里点的`}>
+                  <Notice tone="info" title={`${PANEL_OUTLET_LABELS[outlet]}现在没有能在房间里点的`}>
                     {allowed !== null ? '门店只开放了部分分类（后台 → 餐饮 → 房态点单）。' : '菜单里还没有这个出品口的菜。'}
                   </Notice>
                 ) : (
@@ -229,7 +283,7 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
                                   className="tap relative flex size-8 items-center justify-center rounded-full bg-paper-2 hover:bg-paper-3"
                                   onClick={() => setQty(d.id, line.quantity - 1)}
                                   aria-label={line.quantity === 1 ? `不要${d.name}了` : `${d.name}少一份`}
-                                  disabled={op.locked}
+                                  disabled={cur.locked}
                                   data-testid={`room-order-minus-${d.name}`}
                                 >
                                   {line.quantity === 1 ? <Trash2 className="size-3.5" /> : <Minus className="size-3.5" />}
@@ -240,7 +294,7 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
                                   onChange={(n) => setQty(d.id, n)}
                                   onHint={setHint}
                                   label={`${d.name} 的份数`}
-                                  disabled={op.locked}
+                                  disabled={cur.locked}
                                   className="h-8 w-9 text-[15px]"
                                   testId={`room-order-qty-${d.name}`}
                                 />
@@ -249,14 +303,14 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
                                   className="tap relative flex size-8 items-center justify-center rounded-full bg-paper-2 hover:bg-paper-3"
                                   onClick={() => setQty(d.id, Math.min(d.remaining === null ? 99 : Math.min(99, d.remaining), line.quantity + 1))}
                                   aria-label={`${d.name}多一份`}
-                                  disabled={op.locked}
+                                  disabled={cur.locked}
                                   data-testid={`room-order-plus-${d.name}`}
                                 >
                                   <Plus className="size-3.5" />
                                 </button>
                               </span>
                             ) : (
-                              <Button size="sm" variant="secondary" disabled={!!blocked || op.locked} onClick={() => setQty(d.id, 1)} data-testid={`room-order-add-${d.name}`}>
+                              <Button size="sm" variant="secondary" disabled={!!blocked || cur.locked} onClick={() => setQty(d.id, 1)} data-testid={`room-order-add-${d.name}`}>
                                 加一份
                               </Button>
                             )}
@@ -289,7 +343,7 @@ export function RoomOrderPanel({ room, onClose, onHistory }: { room: RoomCard; o
                 />
                 {picked.length > 0 && (
                   <p className="text-[13px] text-ink-2" data-testid="room-order-summary">
-                    {ROOM_ORDER_OUTLET_LABELS[outlet]} {picked.length} 样、{picked.reduce((s, l) => s + l.quantity, 0)} 份，合计 <b className="num">{formatYuan(total)}</b>
+                    {PANEL_OUTLET_LABELS[outlet]} {picked.length} 样、{picked.reduce((s, l) => s + l.quantity, 0)} 份，合计 <b className="num">{formatYuan(total)}</b>
                   </p>
                 )}
               </>
