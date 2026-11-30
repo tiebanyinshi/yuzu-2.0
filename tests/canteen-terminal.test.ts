@@ -102,6 +102,9 @@ describe('饭堂门口终端（8.2.43）', () => {
     expect(me.counts.lunch).toBe(1);
     // 打卡记录保护照旧：终端这一列也不能改
     await expect(ctx.sql`UPDATE canteen_checkins SET terminal_id = NULL WHERE id = ${r.body.checkin.id}`).rejects.toThrow();
+    // 后台撤销了的不再算在终端的名单里（Codex 审查 #94）
+    expect((await admin('POST', `/api/erp/canteen/checkins/${r.body.checkin.id}/void`, { reason: '扫错人了' })).status).toBe(200);
+    expect((await term<CanteenTerminalMe>(key, 'GET', '/api/canteen-terminal/me')).body.recent).toEqual([]);
   });
 
   it('重新配对：旧钥匙立即作废；停用：新钥匙也不认、不能再重新配对', async () => {

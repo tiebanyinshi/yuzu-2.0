@@ -147,11 +147,11 @@ export async function resolveTerminal(sql: Sql, key: string | undefined): Promis
   return { id: Number(t.id), name: t.name };
 }
 
-/** 终端页的状态：哪台终端、现在是哪一餐、今天各餐人次、这台终端今天记上的名单 */
+/** 终端页的状态：哪台终端、现在是哪一餐、今天各餐人次、这台终端今天记上的名单（撤销了的不算，Codex 审查 #94） */
 export async function terminalMe(db: Db, config: Deps['config'], terminal: { id: number; name: string }, nowMs = Date.now()): Promise<CanteenTerminalMe> {
   const today = await canteenToday(db, config, nowMs);
   const recent = await db<CanteenCheckinRow[]>`
-    ${CHECKIN_ROW(db)} WHERE c.terminal_id = ${terminal.id} AND c.meal_date = ${today.today}
+    ${CHECKIN_ROW(db)} WHERE c.terminal_id = ${terminal.id} AND c.meal_date = ${today.today} AND c.voided_at IS NULL
     ORDER BY c.recorded_at DESC, c.id DESC LIMIT 60`;
   const counts = Object.fromEntries(MEALS.map((m) => [m, today.counts[m] ?? 0])) as Record<Meal, number>;
   return { terminal, current: today.current, meals: today.meals, today: today.today, counts, recent };

@@ -190,6 +190,7 @@ const STATUS_STYLE: Record<ScanEntry['status'], { label: string; row: string; ba
 /**
  * 结果待确认的核餐（Codex 审查 #94 P1）：发之前先把操作编号与饭卡码存在本机，结果没收到就用同一个编号重发核对
  * （服务端按操作编号认，已经记上的回原来那笔，不会变成「已打过」）；存不了就不发。刷新、断电以后打开页面接着核对。
+ * 每次都带扫到的时间（scannedAt）：网络晚恢复也按扫码那一刻核对饭卡码、定餐次（Codex 审查 #94）。
  */
 interface PendingScan {
   clientKey: string;
@@ -248,7 +249,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
   const send = async (p: PendingScan): Promise<boolean> => {
     const key = pendingKey(p);
     try {
-      const result = await api.post<CheckinResult>('/api/canteen-terminal/checkins', { clientKey: p.clientKey, code: p.code });
+      const result = await api.post<CheckinResult>('/api/canteen-terminal/checkins', { clientKey: p.clientKey, code: p.code, scannedAt: new Date(p.at).toISOString() });
       writePending(readPending().filter((x) => x.clientKey !== p.clientKey));
       put({ ...entryOf({ ok: result }, p.at), key });
       say(scanVoiceKey({ status: result.status }));

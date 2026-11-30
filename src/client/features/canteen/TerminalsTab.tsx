@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { TERMINAL_PAIR_MINUTES, TERMINAL_PATH, type CanteenTerminalPairCode, type CanteenTerminalRow } from '@shared/canteen-terminal';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { formatDateTime, relativeTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -108,19 +108,67 @@ export function TerminalsTab() {
   );
 }
 
+/**
+ * 登记一台终端（Codex 审查 #94）：发之前把操作编号与名字存在这台电脑上（存不了就不发）；结果没收到的锁住名字、只能「原样重提」，
+ * 关掉、刷新以后再打开照样接着核对（服务端按编号认得是同一台，换一个配对码），不会多登记一台。
+ */
+const CREATE_PENDING = 'yuzu_canteen_terminal_create';
+interface PendingCreate {
+  clientKey: string;
+  name: string;
+}
+function readCreate(): PendingCreate | null {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(CREATE_PENDING) ?? 'null') as PendingCreate | null;
+    return v && typeof v.clientKey === 'string' && typeof v.name === 'string' ? v : null;
+  } catch {
+    return null;
+  }
+}
+function saveCreate(v: PendingCreate): boolean {
+  try {
+    window.localStorage.setItem(CREATE_PENDING, JSON.stringify(v));
+    return readCreate()?.clientKey === v.clientKey;
+  } catch {
+    return false;
+  }
+}
+function clearCreate() {
+  try {
+    window.localStorage.removeItem(CREATE_PENDING);
+  } catch {
+    /* 清不掉的下次照样能原样重提 */
+  }
+}
+
 function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (r: CanteenTerminalPairCode) => void }) {
-  const [name, setName] = useState('饭堂门口');
-  // 同一个对话框里重试用同一个操作编号：回复没收到时再点，认得是同一台，不会多登记
-  const [clientKey] = useState(uuid);
+  const [restored] = useState(readCreate);
+  const [name, setName] = useState(restored?.name ?? '饭堂门口');
+  const [clientKey] = useState(() => restored?.clientKey ?? uuid());
+  const [uncertain, setUncertain] = useState(restored !== null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const submit = async () => {
+    const request = { clientKey, name: name.trim() };
+    if (!uncertain && !saveCreate(request)) {
+      setError('这台电脑存不了数据，没有发出去：请检查浏览器设置后再登记');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
-      onCreated(await api.post<CanteenTerminalPairCode>('/api/erp/canteen/terminals', { clientKey, name: name.trim() }));
+      const r = await api.post<CanteenTerminalPairCode>('/api/erp/canteen/terminals', request);
+      clearCreate();
+      onCreated(r);
     } catch (e) {
-      setError(errorMessage(e));
+      if (e instanceof UncertainError) {
+        setUncertain(true);
+        setError('没收到结果：点「原样重提」核对，不会多登记一台');
+      } else {
+        clearCreate();
+        setUncertain(false);
+        setError(errorMessage(e));
+      }
     } finally {
       setBusy(false);
     }
@@ -137,15 +185,16 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
             取消
           </Button>
           <Button variant="primary" loading={busy} disabled={!name.trim()} onClick={() => void submit()} data-testid="terminal-create-submit">
-            登记
+            {uncertain ? '原样重提' : '登记'}
           </Button>
         </>
       }
     >
+      {uncertain && !error && <Notice tone="warning" title={`上次登记「${name}」没收到结果：点「原样重提」核对，不会多登记一台`} className="mb-3" />}
       <Field label="名字" hint="核餐记录上写「终端：名字」">
-        <Input value={name} maxLength={30} onChange={(e) => setName(e.target.value)} data-testid="terminal-create-name" />
+        <Input value={name} maxLength={30} disabled={uncertain} onChange={(e) => setName(e.target.value)} data-testid="terminal-create-name" />
       </Field>
-      {error && <Notice tone="error" title={error} className="mt-3" />}
+      {error && <Notice tone={uncertain ? 'warning' : 'error'} title={error} className="mt-3" />}
     </Dialog>
   );
 }
