@@ -150,6 +150,7 @@
 - [`V8233_DESK_LAYOUT.md`](V8233_DESK_LAYOUT.md)：8.2.33 发卡台 / 收银台布局主次、收银台补单台与项目操作
 - [`V8237_ROOM_CENTER.md`](V8237_ROOM_CENTER.md)：8.2.37 房态中心改造（6 项）
 - [`V8238_MALL_REORDER.md`](V8238_MALL_REORDER.md)：8.2.38 采购商城：按原单再提、终止的不能再提
+- [`V8242_APP_WORKBENCH.md`](V8242_APP_WORKBENCH.md)：8.2.42 起 · WCP 应用工作台：柚子饭堂、安保巡场并进 WCP，网页 WCP 只留后台
 - [`WAREHOUSES.md`](WAREHOUSES.md)：两级库存：总仓 + 部门小仓（v0.7.11，RQ-002 第一步）
 - [`WEBSITE.md`](WEBSITE.md)：柚子官网（店主 2026-11-24）
 - [`WORKBENCH_V811.md`](WORKBENCH_V811.md)：UI 工作台（8.1.1–8.1.2）：设计师在系统里直接改版面

@@ -20,7 +20,7 @@ import { ThemeToggleButton } from '../../components/ThemeSwitch';
 import { UserMenu } from '../../components/UserMenu';
 import { NotificationBell } from './Notifications';
 import { badgeText, useImSyncPoll, useNotificationUnreadPoll } from './MessagesBar';
-import { isWcpTabRoot, useWcpNav, WCP_TABS, WCP_TILES, wcpTabOf } from './wcpNav';
+import { isWcpTabRoot, useWcpNav, WCP_HOME, WCP_TABS, WCP_TILES, wcpTabOf } from './wcpNav';
 
 export function WcpShell({ children }: { children: ReactNode }) {
   const session = useSession();
@@ -37,7 +37,7 @@ export function WcpShell({ children }: { children: ReactNode }) {
       document.title = session.storeName;
     };
   }, [session.storeName]);
-  const side = [{ to: '/oa', label: '首页', icon: CalendarClock, testId: 'wcp-home' }, { to: '/oa/me', label: '我的', icon: UserRound, testId: 'wcp-me' }, ...items];
+  const side = [{ to: WCP_HOME, label: '首页', icon: CalendarClock, testId: 'wcp-home' }, { to: '/oa/me', label: '我的', icon: UserRound, testId: 'wcp-me' }, ...items];
   const sideBadge = (to: string) => (to === '/oa/im' && imUnread > 0 ? badgeText(imUnread) : to === '/oa/notifications' && systemUnread > 0 ? badgeText(systemUnread) : null);
   const link = (it: (typeof side)[number], compact: boolean) => {
     const b = sideBadge(it.to);
@@ -45,7 +45,7 @@ export function WcpShell({ children }: { children: ReactNode }) {
       <NavLink
         key={it.to}
         to={it.to}
-        end={it.to === '/oa'}
+        end={it.to === WCP_HOME}
         data-testid={compact ? `wcp-tab-${it.testId}` : `wcp-nav-${it.testId}`}
         className={({ isActive }) =>
           cn(
@@ -116,8 +116,8 @@ function MobileTopBar() {
   const [params] = useSearchParams();
   const tab = wcpTabOf(pathname);
   const root = isWcpTabRoot(pathname);
-  const cleanPath = pathname.replace(/\/+$/, '') || '/oa';
-  const onWork = cleanPath === '/oa';
+  const cleanPath = pathname.replace(/\/+$/, '') || WCP_HOME;
+  const onWork = cleanPath === WCP_HOME;
   // 学堂首页（XT01）与知识库：搜索框在学堂首页同时搜课程与培训资料，在知识库只搜培训资料
   const onAcademy = cleanPath === '/oa/academy';
   const onKnowledge = cleanPath === '/oa/training' || onAcademy;
@@ -129,7 +129,7 @@ function MobileTopBar() {
       navigate(text ? `${base}?q=${encodeURIComponent(text)}` : base, { replace: true });
       return;
     }
-    navigate(text ? `/oa?q=${encodeURIComponent(text)}` : '/oa', { replace: onWork });
+    navigate(text ? `${WCP_HOME}?q=${encodeURIComponent(text)}` : WCP_HOME, { replace: onWork });
   };
   // 工作台与知识库的搜索框跟着地址里的 q 走（清掉 q 时框里也清空，Codex 审查 6c8e9e7）
   const [workText, setWorkText] = useState(onWork ? q : '');
