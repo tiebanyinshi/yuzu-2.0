@@ -35,7 +35,9 @@ export type PendingKind =
   | 'gf_create'
   | 'gf_act'
   // 人脸录入（1.6.0）：一个人同时只有一笔
-  | 'face_enroll';
+  | 'face_enroll'
+  // 建群（1.7.1）：一个人同时只有一笔；能确认作废（oa_im_group）
+  | 'im_group';
 
 export interface PendingOp {
   /** 谁发的（按人分开存） */
@@ -62,6 +64,7 @@ const FENCE_TYPES: Partial<Record<PendingKind, string>> = {
   schedule_publish: 'oa_schedule_publish',
   schedule_grant: 'oa_schedule_grant',
   face_enroll: 'oa_face_enroll',
+  im_group: 'oa_im_group',
 };
 
 const keyOf = (staffId: number, kind: PendingKind, ref?: number | string) => `wcp_pending:${staffId}:${kind}${ref ? `:${ref}` : ''}`;

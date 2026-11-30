@@ -10,9 +10,9 @@
   <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{state === 'empty' ? (q ? '没有搜到' : '通讯录还是空的') : ''}}" message="{{state === 'empty' ? (q ? '换个字试试' : '') : error}}" bindretry="onRetry" />
   <view wx:else>
     <view wx:for="{{groups}}" wx:for-item="g" wx:key="key" class="gutter section">
-      <view class="section-head"><view class="section-title">{{g.name}}</view><view class="t-caption num">{{g.people.length}} 人</view></view>
+      <view class="section-head"><view class="section-title">{{g.name}}</view><view class="head-right"><view wx:if="{{g.chat}}" class="link dept-chat" data-key="{{g.key}}" bindtap="onDeptChat" aria-role="button">{{g.chat === 'open' ? '进部门群' : '建部门群'}}</view><view class="t-caption num">{{g.people.length}} 人</view></view></view>
       <view class="card list">
-        <view wx:for="{{g.people}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-phone="{{item.phone}}" data-callable="{{item.callable}}" data-name="{{item.name}}" bindtap="onCall" aria-role="button">
+        <view wx:for="{{g.people}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-phone="{{item.phone}}" data-callable="{{item.callable}}" data-name="{{item.name}}" data-id="{{item.id}}" bindtap="onCall" aria-role="button">
           <view class="avatar">{{item.initial}}</view>
           <view class="row-main">
             <view class="row-title">{{item.name}}<text wx:if="{{item.head}}" class="tag neutral head">主管</text></view>

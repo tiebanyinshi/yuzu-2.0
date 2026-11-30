@@ -1,0 +1,32 @@
+<view wx:if="{{open}}" class="mask" bindtap="onClose">
+  <view class="sheet" catchtap="noop" role="dialog" aria-label="{{title}}">
+    <view class="t-title-s">{{title}}</view>
+    <view wx:if="{{withName}}" class="field gap">
+      <view class="field-label">群名</view>
+      <input class="input" value="{{name}}" placeholder="例如：早班群" placeholder-class="input-placeholder" maxlength="30" bindinput="onName" aria-label="群名" />
+    </view>
+    <view wx:if="{{chosen.length}}" class="chips gap">
+      <view wx:for="{{chosen}}" wx:key="id" class="chip on" data-id="{{item.id}}" bindtap="onToggle" aria-role="button" aria-label="去掉{{item.name}}">{{item.name}} ×</view>
+    </view>
+    <input class="input gap" value="{{query}}" placeholder="搜姓名或部门" placeholder-class="input-placeholder" maxlength="20" bindinput="onQuery" aria-label="搜同事" />
+    <view wx:if="{{state === 'loading'}}" class="t-caption gap">正在取同事名单…</view>
+    <view wx:elif="{{state === 'error'}}" class="gap">
+      <view class="notice error">{{loadError}}</view>
+      <view class="link gap" bindtap="onRetry" aria-role="button">重新加载</view>
+    </view>
+    <view wx:elif="{{!rows.length}}" class="t-caption gap">没有搜到</view>
+    <view wx:else class="card list gap">
+      <view wx:for="{{rows}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onToggle" aria-role="checkbox" aria-checked="{{item.on}}">
+        <view class="check {{item.on ? 'on' : ''}}">{{item.on ? '✓' : ''}}</view>
+        <view class="avatar">{{item.initial}}</view>
+        <view class="row-main">
+          <view class="row-title">{{item.name}}</view>
+          <view wx:if="{{item.department}}" class="row-sub">{{item.department}}</view>
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{more}}" class="t-caption gap">还有 {{more}} 位，搜一下名字</view>
+    <view wx:if="{{error}}" class="notice error gap">{{error}}</view>
+    <button class="btn primary block gap" hover-class="pressed" hover-stay-time="120" disabled="{{busy || chosen.length < min}}" loading="{{busy}}" bindtap="onConfirm">{{confirmLabel}}（{{count}} 人）</button>
+  </view>
+</view>
