@@ -15,6 +15,8 @@ import { requireMe, toLogin } from '../../utils/guard';
 import { canteenOnlyNote, isCanteenOnly } from '../../utils/canteen-only';
 import { loadPending } from '../../utils/pending';
 import { hasPatrolLink, patrolView, savePatrolLink } from '../../utils/patrol';
+import { setMessagesBadge } from '../../utils/im';
+import type { ImSync } from '../../../../src/shared/oa-im';
 import { openPage } from '../../utils/nav';
 import { largeTextOn } from '../../utils/prefs';
 import type { MealWindowLite, PatrolNow, TodayCard, TodoInput, TodoRow } from '../../utils/today';
@@ -117,6 +119,8 @@ Page({
       return;
     }
     this.header(me);
+    // 「消息」页签上的未读（1.7.0）：一打开首页就问一次，不等消息页
+    if (me.entries.indexOf('messages') >= 0) call<ImSync>('GET', '/oa/im/sync').then((sy) => setMessagesBadge(sy.unread), () => undefined);
     // 换了人登录：不用上一位的
     if (!snap || snap.staffId !== me.staff.id) snap = loadSnap(me.staff.id);
     // 先画上次的（不标「之前的信息」：取不到时才标，免得每次切回来闪一下）
@@ -198,7 +202,8 @@ Page({
     const [punch, summary, unread, payslips, notices, patrol, menus, key, status, rejectedPage, academyHome] = await Promise.all([
       settle(has('punch') ? call<PunchToday>('GET', '/oa/attendance/today') : skip),
       settle(has('approvals') ? call<ApprovalSummary>('GET', '/oa/approvals/summary') : skip),
-      settle(m.canteenOnly ? skip : call<{ unread: number }>('GET', '/oa/notifications/unread-count')),
+      // 铃铛只数聊天以外的通知（聊天的未读写在「消息」页签上，1.7.0；与网页一样 breakdown=1 取 systemUnread）
+      settle(m.canteenOnly ? skip : call<{ unread: number; systemUnread: number }>('GET', '/oa/notifications/unread-count?breakdown=1')),
       settle(has('payslips') ? call<MyPayslipItem[]>('GET', '/oa/my/payslips') : skip),
       settle(has('announcements') ? call<OaAnnouncementList>('GET', '/oa/announcements') : skip),
       settle(has('patrol') ? patrolDay() : skip),
@@ -276,7 +281,7 @@ Page({
       dishesDate: menus.ok ? today : prev ? prev.dishesDate : '',
       mealChecked: canteen && status.ok ? status.v.currentMeal : prev ? prev.mealChecked : null,
       todo,
-      unread: unread.ok ? unread.v.unread : prev ? prev.unread : 0,
+      unread: unread.ok ? unread.v.systemUnread : prev ? prev.unread : 0,
       notices: !has('announcements')
         ? []
         : notices.ok

@@ -2,6 +2,9 @@
   "pages": [
     "pages/today/index",
     "pages/learn/index",
+    "pages/messages/index",
+    "pages/chat/index",
+    "pages/group/index",
     "pages/workbench/index",
     "pages/me/index",
     "pages/login/index",
@@ -62,6 +65,7 @@
     "borderStyle": "black",
     "list": [
       { "pagePath": "pages/today/index", "text": "今天", "iconPath": "assets/tab/today.png", "selectedIconPath": "assets/tab/today-on.png" },
+      { "pagePath": "pages/messages/index", "text": "消息", "iconPath": "assets/tab/messages.png", "selectedIconPath": "assets/tab/messages-on.png" },
       { "pagePath": "pages/learn/index", "text": "学习", "iconPath": "assets/tab/learn.png", "selectedIconPath": "assets/tab/learn-on.png" },
       { "pagePath": "pages/workbench/index", "text": "工作台", "iconPath": "assets/tab/workbench.png", "selectedIconPath": "assets/tab/workbench-on.png" },
       { "pagePath": "pages/me/index", "text": "我的", "iconPath": "assets/tab/me.png", "selectedIconPath": "assets/tab/me-on.png" }
@@ -69,7 +73,8 @@
   },
   "usingComponents": {
     "nav-bar": "/components/nav-bar/index",
-    "state-view": "/components/state-view/index"
+    "state-view": "/components/state-view/index",
+    "people-picker": "/components/people-picker/index"
   },
   "requiredPrivateInfos": ["getLocation"],
   "permission": {

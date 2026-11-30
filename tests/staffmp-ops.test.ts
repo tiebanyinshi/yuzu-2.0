@@ -90,8 +90,8 @@ describe('员工小程序 · 确认作废', () => {
     expect((await abandon(mine.token, fenced, 'oa_approval_submit')).status).toBe(403);
   });
 
-  it('只认打卡、发起申请、处理审批；编号属于别的业务的不作废', async () => {
-    for (const type of ['mall_terminate', 'oa_im_group', 'customer_note', 'nope']) {
+  it('只认员工小程序上的几类（STAFFMP_FENCE_TYPES；建群 1.7.1 起也算）；编号属于别的业务的不作废', async () => {
+    for (const type of ['mall_terminate', 'mall_quote_act', 'customer_note', 'nope']) {
       expect((await abandon(mine.token, randomUUID(), type)).status, type).toBe(400);
     }
     expect((await abandon(mine.token, 'not-a-uuid', 'oa_punch')).status).toBe(400);

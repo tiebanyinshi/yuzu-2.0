@@ -57,3 +57,12 @@
   color: var(--ink);
   font-weight: 600;
 }
+.head-right {
+  display: flex;
+  align-items: center;
+}
+.dept-chat {
+  min-height: 56rpx;
+  margin-right: 16rpx;
+  font-size: var(--fs-body);
+}
