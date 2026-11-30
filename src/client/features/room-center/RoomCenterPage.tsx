@@ -89,6 +89,13 @@ interface RoomPick {
   overnight: boolean;
 }
 const picks = (p: RoomPick) => (r: RoomCard) => (!p.status || r.status === p.status) && (!p.overnight || isOvernightRoom(r));
+/**
+ * 休息大厅的分区筛选（8.2.37，店主 2026-11-30《房态中心改造》第二项 2.2）：地址里的 zone——不带是全部，none 是未分区，数字是分区编号。
+ * 只筛休息大厅的床位，别的房间不受影响
+ */
+type ZonePick = 'all' | 'none' | number;
+const isLobbyBed = (r: RoomCard) => r.kind === 'hall' && isLobbyBusinessType(r.businessType);
+const zonePicks = (z: ZonePick) => (r: RoomCard) => z === 'all' || !isLobbyBed(r) || (z === 'none' ? r.hallZone === null : r.hallZone?.id === z);
 const picking = (p: RoomPick) => !!p.status || p.overnight;
 
 const STAY_RESUME: Record<string, StayAction> = { room_extend: 'extend', room_deposit: 'deposit', room_refund: 'refund', room_close: 'close' };
@@ -206,6 +213,9 @@ function RoomCenterBody() {
   const filter = (ROOM_STATUSES as readonly string[]).includes(statusParam ?? '') ? (statusParam as RoomStatus) : null;
   // 8.1.40：只看有过夜客人的房间
   const pick: RoomPick = { status: filter, overnight: params.get('overnight') === '1' };
+  const zoneParam = params.get('zone');
+  const zone: ZonePick = zoneParam === 'none' ? 'none' : board.hallZones.some((z) => String(z.id) === zoneParam) ? Number(zoneParam) : 'all';
+  const zoneBar = (list: RoomCard[]) => <ZoneChips board={board} beds={list.filter(isLobbyBed)} zone={zone} onPick={(z) => setParam({ zone: z === 'all' ? null : String(z) })} />;
   const cat = cats.find((c) => c.key === tab) ?? null;
   const hotelTab = cat?.source === 'hotel';
 
@@ -326,7 +336,7 @@ function RoomCenterBody() {
         <>
           {/* FT-05（福田店 2026-11-26）：筛选类别（区域页签）挪到房态选项（统计卡与状态数量）上面 */}
           <div className="rounded-xl border border-line bg-card p-3" data-testid="rc-category-filter">
-            <Tabs cats={cats} total={board.total.total} active={tab} onPick={(key) => setParam({ tab: key === OVERVIEW ? null : key, status: null })} />
+            <Tabs cats={cats} total={board.total.total} active={tab} onPick={(key) => setParam({ tab: key === OVERVIEW ? null : key, status: null, zone: null })} />
           </div>
           <div className="space-y-2.5 rounded-xl border border-line bg-card p-3" data-testid="rc-filters">
             <div className="flex flex-wrap items-center gap-2">
@@ -399,9 +409,9 @@ function RoomCenterBody() {
               {search.trim() ? (
                 <SearchRooms board={board} q={search} pick={pick} grid={grid} onClear={() => setSearch('')} />
               ) : cat ? (
-                <CategoryRooms board={board} cat={cat} pick={pick} grid={grid} onAll={() => setParam({ status: null, overnight: null })} />
+                <CategoryRooms board={board} cat={cat} pick={pick} zone={zone} zoneBar={zoneBar} grid={grid} onAll={() => setParam({ status: null, overnight: null, zone: null })} />
               ) : (
-                <Overview board={board} pick={pick} grid={grid} onAll={() => setParam({ status: null, overnight: null })} />
+                <Overview board={board} pick={pick} zone={zone} zoneBar={zoneBar} grid={grid} onAll={() => setParam({ status: null, overnight: null, zone: null })} />
               )}
             </div>
           </div>
@@ -583,9 +593,25 @@ function SearchRooms({ board, q, pick, grid, onClear }: { board: RoomCenterBoard
 }
 
 /** 一个房型页签：卡片（按状态筛过的）；一间都没有、筛完没有的写明 */
-function CategoryRooms({ board, cat, pick, grid, onAll }: { board: RoomCenterBoard; cat: RoomCategoryView; pick: RoomPick; grid: (list: RoomCard[]) => ReactNode; onAll: () => void }) {
+function CategoryRooms({
+  board,
+  cat,
+  pick,
+  zone,
+  zoneBar,
+  grid,
+  onAll,
+}: {
+  board: RoomCenterBoard;
+  cat: RoomCategoryView;
+  pick: RoomPick;
+  zone: ZonePick;
+  zoneBar: (list: RoomCard[]) => ReactNode;
+  grid: (list: RoomCard[]) => ReactNode;
+  onAll: () => void;
+}) {
   const all = board.rooms.filter((r) => r.categoryKey === cat.key);
-  const list = all.filter(picks(pick));
+  const list = all.filter((r) => picks(pick)(r) && zonePicks(zone)(r));
   if (all.length === 0) {
     return (
       <EmptyState
@@ -599,20 +625,22 @@ function CategoryRooms({ board, cat, pick, grid, onAll }: { board: RoomCenterBoa
       />
     );
   }
-  if (list.length === 0) return <NoMatch pick={pick} onAll={onAll} />;
+  const beds = all.some(isLobbyBed);
   return (
     <section aria-label={cat.name} data-testid={`rc-group-${cat.key}`}>
       <GroupHead name={cat.name} counts={cat.counts} testId={`rc-group-head-${cat.key}`} />
-      {grid(list)}
+      {beds && zoneBar(all)}
+      {list.length === 0 ? <NoMatch pick={pick} zone={beds && zone !== 'all'} onAll={onAll} /> : grid(list)}
     </section>
   );
 }
 
-function NoMatch({ pick, onAll }: { pick: RoomPick; onAll: () => void }) {
+function NoMatch({ pick, zone = false, onAll }: { pick: RoomPick; zone?: boolean; onAll: () => void }) {
+  const what = [pick.status ? ROOM_STATUS_LABELS[pick.status] : '', pick.overnight ? '有过夜客人' : ''].filter(Boolean).join('、');
   return (
     <EmptyState
       art="calm"
-      title={`没有${[pick.status ? ROOM_STATUS_LABELS[pick.status] : '', pick.overnight ? '有过夜客人' : ''].filter(Boolean).join('、')}的房间`}
+      title={zone ? `这个分区里没有${what}的床位` : `没有${what}的房间`}
       action={
         <Button variant="secondary" className="h-11" onClick={onAll}>
           看全部
@@ -623,20 +651,41 @@ function NoMatch({ pick, onAll }: { pick: RoomPick; onAll: () => void }) {
 }
 
 /** 总览：按区域（房态中心的房型）分组列全部的房间（按状态筛过的），每组一个分组头：区域名、共几间、各状态几间（排版优化第二节 3） */
-function Overview({ board, pick, grid, onAll }: { board: RoomCenterBoard; pick: RoomPick; grid: (list: RoomCard[]) => ReactNode; onAll: () => void }) {
+function Overview({
+  board,
+  pick,
+  zone,
+  zoneBar,
+  grid,
+  onAll,
+}: {
+  board: RoomCenterBoard;
+  pick: RoomPick;
+  zone: ZonePick;
+  zoneBar: (list: RoomCard[]) => ReactNode;
+  grid: (list: RoomCard[]) => ReactNode;
+  onAll: () => void;
+}) {
   if (board.rooms.length === 0) {
     return <EmptyState art="calm" title="还没有房间" description="房间来自空间台账：店主在「后台 → 空间台账」导入或新建房间，在「房态中心房型」里把业态归到房型以后，这里按房型看房态。" />;
   }
-  const groups = board.categories.map((c) => [c, board.rooms.filter((r) => r.categoryKey === c.key && picks(pick)(r))] as const).filter(([, list]) => list.length > 0);
+  // 有休息大厅床位的分组带分区筛选：选了分区筛完没有床位的，分组照样列出来（不然分区条跟着不见了，换不回别的分区）
+  const groups = board.categories
+    .map((c) => {
+      const all = board.rooms.filter((r) => r.categoryKey === c.key);
+      return [c, all, all.filter((r) => picks(pick)(r) && zonePicks(zone)(r))] as const;
+    })
+    .filter(([, all, list]) => list.length > 0 || (zone !== 'all' && all.some(isLobbyBed) && all.some(picks(pick))));
   return (
     <div className="space-y-6" data-testid="rc-overview">
       {groups.length === 0 && picking(pick) ? (
         <NoMatch pick={pick} onAll={onAll} />
       ) : (
-        groups.map(([c, list]) => (
+        groups.map(([c, all, list]) => (
           <section key={c.key} aria-label={c.name} data-testid={`rc-group-${c.key}`}>
             <GroupHead name={c.name} counts={c.counts} testId={`rc-group-head-${c.key}`} />
-            {grid([...list])}
+            {all.some(isLobbyBed) && zoneBar([...all])}
+            {list.length === 0 ? <p className="py-6 text-center text-[13px] text-ink-3">这个分区里没有符合的床位</p> : grid([...list])}
           </section>
         ))
       )}
@@ -754,4 +803,39 @@ function ActionDialog({ room, a, rooms, board, onClose, onDetail }: { room: Room
         />
       );
   }
+}
+
+/**
+ * 休息大厅的分区筛选条（2.2）：全部 ｜ 未分区 ｜ 各分区（后台设的，按顺序），各带床位数；「未分区」计数 0 也显示（便于发现漏分的床位）。
+ * 分区增删以后看板跟着刷新，这一条跟着变；选中的分区被删了，回到「全部」
+ */
+function ZoneChips({ board, beds, zone, onPick }: { board: RoomCenterBoard; beds: RoomCard[]; zone: ZonePick; onPick: (z: ZonePick) => void }) {
+  const chips: { key: ZonePick; name: string; n: number; testId: string }[] = [
+    { key: 'all', name: '全部', n: beds.length, testId: 'rc-zone-all' },
+    { key: 'none', name: '未分区', n: beds.filter((b) => b.hallZone === null).length, testId: 'rc-zone-none' },
+    ...board.hallZones.map((z) => ({ key: z.id as ZonePick, name: z.name, n: beds.filter((b) => b.hallZone?.id === z.id).length, testId: `rc-zone-${z.name}` })),
+  ];
+  return (
+    <div role="group" aria-label="大厅分区" className="-mx-1 mb-2.5 flex gap-1.5 overflow-x-auto px-1 pb-1 sm:flex-wrap sm:overflow-visible" data-testid="rc-zones">
+      {chips.map((c) => {
+        const on = zone === c.key;
+        return (
+          <button
+            key={String(c.key)}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onPick(c.key)}
+            className={cn(
+              'tap inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold whitespace-nowrap',
+              on ? 'border-pine bg-pine-soft text-pine' : 'border-line-strong text-ink-2 hover:border-ink-4',
+            )}
+            data-testid={c.testId}
+          >
+            {c.name}
+            <span className={cn('num', c.key === 'none' && c.n > 0 && !on ? 'text-clay' : 'text-ink-3')}>{c.n}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
 }
