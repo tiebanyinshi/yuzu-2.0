@@ -124,3 +124,22 @@
 .late-text {
   color: var(--danger);
 }
+.selfie {
+  display: flex;
+  align-items: center;
+  margin-top: 24rpx;
+  padding: 20rpx 24rpx;
+  border-radius: var(--radius-card);
+  background-color: var(--surface-2);
+}
+.selfie .photo {
+  margin-right: 20rpx;
+  flex: none;
+}
+.selfie-main {
+  flex: 1;
+}
+.selfie-btn {
+  flex: none;
+  margin-left: 16rpx !important;
+}

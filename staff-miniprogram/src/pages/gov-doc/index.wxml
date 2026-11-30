@@ -1,0 +1,77 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="业财法审批" />
+  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
+  <view wx:else class="gutter">
+    <view class="head">
+      <view class="t-caption num">{{typeText}} · {{bizNo}}</view>
+      <view class="t-title">{{title}}</view>
+      <view class="head-row">
+        <view class="status {{status}}">{{statusText}}</view>
+        <view class="t-caption">{{meta}}</view>
+      </view>
+    </view>
+
+    <view wx:if="{{fields.length}}" class="card list section">
+      <view wx:for="{{fields}}" wx:key="label" class="kv">
+        <view class="k">{{item.label}}</view>
+        <view class="v">{{item.text}}</view>
+      </view>
+    </view>
+    <view wx:if="{{specials}}" class="notice info section">这个事项有 {{specials}} 条微信特批，请在电脑上的 WCP 后台看。</view>
+
+    <view class="section">
+      <view class="section-head"><view class="section-title">审批链</view></view>
+      <view class="card list">
+        <view wx:for="{{nodes}}" wx:key="level" class="row">
+          <view class="row-main">
+            <view class="row-title">第 {{item.level}} 级 · {{item.label}}</view>
+            <view wx:if="{{item.who}}" class="row-sub">{{item.who}}</view>
+          </view>
+          <view class="node {{item.state}}">{{item.stateText}}</view>
+        </view>
+      </view>
+      <view wx:for="{{planNotes}}" wx:key="*this" class="t-caption plan-note">· {{item}}</view>
+    </view>
+
+    <view wx:if="{{actions.length}}" class="section">
+      <view class="section-head"><view class="section-title">经过</view></view>
+      <view wx:for="{{actions}}" wx:key="id" class="event">
+        <view class="t-body">{{item.text}}<text class="t-caption num"> · {{item.time}}</text></view>
+        <view wx:if="{{item.comment}}" class="t-caption">「{{item.comment}}」</view>
+      </view>
+    </view>
+
+    <view wx:if="{{cc.length}}" class="section">
+      <view class="section-head"><view class="section-title">知会</view></view>
+      <view class="t-body muted">
+        <text wx:for="{{cc}}" wx:key="key">{{index ? '、' : ''}}{{item.text}}</text>
+      </view>
+    </view>
+
+    <view wx:if="{{pending}}" class="notice warn section">
+      <view>{{pending}}</view>
+      <view class="pending-actions">
+        <button class="btn secondary" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onResend">再提交一次（不会重复）</button>
+      </view>
+    </view>
+    <view wx:if="{{actionError}}" class="notice error section">{{actionError}}</view>
+
+    <view wx:if="{{actOnPc}}" class="notice info section">轮到你审这一级了。这类单据要看附带的明细，请在电脑上的 WCP 后台审批。</view>
+    <view wx:if="{{!pending && canAct}}" class="section act">
+      <view class="t-caption">你以「{{seats}}」审这一级</view>
+      <view class="field-label act-label">意见（退回、驳回要写原因）</view>
+      <textarea class="input area" value="{{comment}}" maxlength="500" placeholder="写点意见，同意可以不写" placeholder-class="input-placeholder" bindinput="onComment" aria-label="审批意见" />
+      <button class="btn primary block act-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onApprove">同意</button>
+      <view class="act-row">
+        <button class="btn secondary act-half" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onReturn">退回修改</button>
+        <button class="btn danger act-half" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onReject">驳回</button>
+      </view>
+    </view>
+
+    <view wx:if="{{canSubmit || steps.length || canWithdraw}}" class="section own">
+      <button wx:if="{{canSubmit}}" class="btn primary block act-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onSubmit">{{submitText}}</button>
+      <button wx:for="{{steps}}" wx:key="step" class="btn secondary block act-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" data-step="{{item.step}}" bindtap="onStep">{{item.label}}</button>
+      <view wx:if="{{canWithdraw}}" class="link danger-link withdraw" bindtap="onWithdraw" aria-role="button">撤回这个事项</view>
+    </view>
+  </view>
+</view>
