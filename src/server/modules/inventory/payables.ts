@@ -244,7 +244,7 @@ export async function actOnOpening(deps: Deps, openingId: number, action: 'appro
         if (o.status === 'voided') return;
         if (o.status !== 'confirmed') throw conflict('INVALID_STATE', '只有已确认的记录可以冲销');
         // #21：当月的当月冲销完；期初未付没有业务日期，按确认那天的月份算
-        assertSameMonth(dateIn(o.confirmedAt!, deps.config.timezone), deps.config.timezone, '期初未付的确认');
+        await assertSameMonth(tx, dateIn(o.confirmedAt!, deps.config.timezone), deps.config.timezone, '期初未付的确认');
         const [used] = await tx<{ n: number }[]>`
           SELECT count(*) AS n FROM payment_allocations pa JOIN payments p ON p.id = pa.payment_id
           WHERE pa.opening_payable_id = ${o.id} AND p.status IN ('confirmed', 'submitted')`;
@@ -557,7 +557,7 @@ export async function actOnPayment(deps: Deps, paymentId: number, action: 'appro
       case 'void':
         if (p!.status === 'voided') return;
         if (p!.status !== 'confirmed') throw conflict('INVALID_STATE', '只有已确认的付款可以冲销');
-        assertSameMonth(p!.payDate, deps.config.timezone, '付款');
+        await assertSameMonth(tx, p!.payDate, deps.config.timezone, '付款');
         // 预付款已经核销或退了款：先冲销那一笔（v0.7.12）
         const [used] = await tx<{ docNo: string }[]>`
           SELECT doc_no FROM (
@@ -924,7 +924,7 @@ export async function voidOffset(deps: Deps, offsetId: number, raw: unknown, act
     await lockSupplier(tx, head.supplierId);
     const [o] = await tx<{ status: string; offsetDate: string }[]>`SELECT status, offset_date FROM ap_offsets WHERE id = ${offsetId} FOR UPDATE`;
     if (o!.status === 'voided') return;
-    assertSameMonth(o!.offsetDate, deps.config.timezone, '核销');
+    await assertSameMonth(tx, o!.offsetDate, deps.config.timezone, '核销');
     await tx`UPDATE ap_offsets SET status = 'voided', voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason} WHERE id = ${offsetId}`;
     await logApproval(tx, 'ap_offset', offsetId, 'void', actor.id, reason);
   });
@@ -1017,7 +1017,7 @@ export async function voidRefund(deps: Deps, refundId: number, raw: unknown, act
     const [r] = await tx<{ status: string; refundDate: string; amountCents: number; postsAp: boolean }[]>`
       SELECT status, refund_date, amount_cents, posts_ap FROM supplier_refunds WHERE id = ${refundId} FOR UPDATE`;
     if (r!.status === 'voided') return;
-    assertSameMonth(r!.refundDate, deps.config.timezone, '供应商退款');
+    await assertSameMonth(tx, r!.refundDate, deps.config.timezone, '供应商退款');
     await tx`UPDATE supplier_refunds SET status = 'voided', voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason} WHERE id = ${refundId}`;
     if (r!.postsAp) {
       await tx`

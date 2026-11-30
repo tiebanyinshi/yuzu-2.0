@@ -24,7 +24,8 @@ type Draft = Record<EditableRole, Permission[]>;
 
 export function PermissionsSection() {
   const can = useCan();
-  const editable = can('settings.manage');
+  // 总裁，或有「岗位权限」的人事（8.2.45，Codex 审查 #99）
+  const editable = can('settings.manage') || can('positions.manage');
   const qc = useQueryClient();
   const toast = useToast();
   const q = useQuery({ queryKey: ['admin', 'permissions'], queryFn: () => api.get<RolePermissionMatrix>('/api/admin/permissions') });

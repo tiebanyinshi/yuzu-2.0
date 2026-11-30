@@ -947,7 +947,7 @@ export async function voidPayout(deps: Deps, payoutId: number, raw: unknown, act
     await lockRequest(tx, Number(head.requestId));
     const [o] = await tx<{ status: string; payDate: string; docNo: string }[]>`SELECT status, pay_date, doc_no FROM contract_payouts WHERE id = ${payoutId} FOR UPDATE`;
     if (o!.status === 'voided') return;
-    assertSameMonth(o!.payDate, deps.config.timezone, '合同付款');
+    await assertSameMonth(tx, o!.payDate, deps.config.timezone, '合同付款');
     await tx`UPDATE contract_payouts SET status = 'voided', voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason} WHERE id = ${payoutId}`;
     await reopenPaidRequest(tx, Number(head.requestId));
     await writeAudit(tx, { staffId: actor.id, action: 'payment_doc', targetType: 'contract_payout', targetId: payoutId, detail: { op: 'void', docNo: o!.docNo, reason }, ip });

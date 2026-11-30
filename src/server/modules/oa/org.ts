@@ -51,7 +51,8 @@ export async function managesOrg(db: Db, actor: Actor): Promise<boolean> {
     SELECT role, duties, position, permission_adjust, active, position_chosen_at IS NOT NULL AS self_chosen FROM staff WHERE id = ${actor.id}`;
   if (!me?.active) return false;
   const now = await subjectOf(db, me);
-  if (can(now, 'staff.manage')) return true;
+  // 自己选的岗位、后台还没核实的，「管理员工账号」也不算（8.2.45，Codex 审查 #99）
+  if (can(now, 'staff.manage') && !me.selfChosen) return true;
   return can(now, 'hr.org') && !me.selfChosen;
 }
 
