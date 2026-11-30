@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, CircleAlert, Clock3, ScanLine, Volume2, VolumeX } from 'lucide-react';
 import { MEAL_LABELS, mealWindowText, type CanteenCheckinRow, type CheckinResult } from '@shared/canteen';
 import { normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenTerminalMe } from '@shared/canteen-terminal';
-import { api, ApiError, errorMessage } from '../../lib/api';
+import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { cn, uuid } from '../../lib/utils';
 import { SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../../canteen-app/scan-voice';
 import { useScannerHead } from '../../../canteen-app/scanner-head';
@@ -21,7 +21,8 @@ import { useYuzuVoice } from '../../../canteen-app/voice';
 export interface ScanEntry {
   key: string;
   at: number;
-  status: 'ok' | 'already' | 'fail' | 'error';
+  /** pending：发出去了、结果没收到（超时、断网、服务器出错），用同一个操作编号核对中 */
+  status: 'ok' | 'already' | 'fail' | 'error' | 'pending';
   name: string | null;
   sub: string;
   message: string;
@@ -46,6 +47,16 @@ export function entryOf(result: { ok: CheckinResult } | { error: { code: string;
   const { code, message } = result.error;
   return { key: `e${at}-${code}`, at, status: NOT_RECOGNIZED.has(code) ? 'fail' : 'error', name: null, sub: NOT_RECOGNIZED.has(code) ? '未识别到汤崎身份' : '没登记上', message };
 }
+
+const pendingKey = (p: { clientKey: string }) => `p${p.clientKey}`;
+const pendingEntry = (p: { clientKey: string; at: number }): ScanEntry => ({
+  key: pendingKey(p),
+  at: p.at,
+  status: 'pending',
+  name: null,
+  sub: '结果待确认',
+  message: '没收到门店系统的回复，正在用原来的编号核对，请稍等',
+});
 
 const fromRow = (c: CanteenCheckinRow): ScanEntry => ({
   key: `c${c.id}`,
@@ -173,12 +184,43 @@ const STATUS_STYLE: Record<ScanEntry['status'], { label: string; row: string; ba
   already: { label: '已打过', row: 'border-l-yuzu-deep', badge: 'bg-yuzu-soft text-yuzu-deep', hero: 'bg-yuzu-soft text-ink' },
   fail: { label: '未通过', row: 'border-l-clay', badge: 'bg-clay text-paper', hero: 'bg-clay text-paper' },
   error: { label: '没登记上', row: 'border-l-ember-deep', badge: 'bg-ember-soft text-ember-deep', hero: 'bg-ember-soft text-ink' },
+  pending: { label: '结果待确认', row: 'border-l-lake', badge: 'bg-lake-soft text-lake', hero: 'bg-lake-soft text-ink' },
 };
 
+/**
+ * 结果待确认的核餐（Codex 审查 #94 P1）：发之前先把操作编号与饭卡码存在本机，结果没收到就用同一个编号重发核对
+ * （服务端按操作编号认，已经记上的回原来那笔，不会变成「已打过」）；存不了就不发。刷新、断电以后打开页面接着核对。
+ */
+interface PendingScan {
+  clientKey: string;
+  code: string;
+  at: number;
+}
+const PENDING_KEY = 'yuzu_canteen_terminal_pending';
+function readPending(): PendingScan[] {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(PENDING_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? (v as PendingScan[]).filter((x) => typeof x?.clientKey === 'string' && typeof x.code === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+/** 存得下返回 true（存不下的不发请求） */
+function writePending(list: PendingScan[]): boolean {
+  try {
+    window.localStorage.setItem(PENDING_KEY, JSON.stringify(list));
+    return JSON.parse(window.localStorage.getItem(PENDING_KEY) ?? '[]').length === list.length;
+  } catch {
+    return false;
+  }
+}
+const PENDING_RETRY_MS = 5000;
+
 function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUnpaired: () => void; onRefresh: () => void }) {
-  const [entries, setEntries] = useState<ScanEntry[]>(() => me.recent.map(fromRow));
+  const [entries, setEntries] = useState<ScanEntry[]>(() => [...readPending().map(pendingEntry), ...me.recent.map(fromRow)]);
   const [now, setNow] = useState(() => Date.now());
-  const busy = useRef(false);
+  // 一笔一笔发：前一笔还没回来时扫的排队，不丢（Codex 审查 #94 P2）
+  const queue = useRef<Promise<void>>(Promise.resolve());
   const lastCode = useRef({ code: '', at: 0 });
   const voice = useYuzuVoice(SCAN_VOICE_LINES, { recorded: SCAN_VOICE_RECORDED, prefKey: SCAN_VOICE_PREF });
   const voiceRef = useRef(voice);
@@ -187,38 +229,82 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, []);
+  // 过了一天（终端开着过夜）：名单换成新一天的（Codex 审查 #94 P2）；还在核对的留着
+  const day = useRef(me.today);
+  useEffect(() => {
+    if (me.today === day.current) return;
+    day.current = me.today;
+    setEntries((xs) => [...xs.filter((x) => x.status === 'pending'), ...me.recent.map(fromRow)]);
+  }, [me.today, me.recent]);
 
-  const push = (entry: ScanEntry, say: ScanVoiceKey) => {
-    setEntries((xs) => [entry, ...xs].slice(0, 60));
+  const say = (key: ScanVoiceKey) => {
     const v = voiceRef.current;
-    if (v.on && v.available) v.autoSay(scanVoiceIndex(say));
+    if (v.on && v.available) v.autoSay(scanVoiceIndex(key));
+  };
+  /** 新的一行放最上面；同一个编号的（核对中的那行）换成结果 */
+  const put = (entry: ScanEntry) => setEntries((xs) => [entry, ...xs.filter((x) => x.key !== entry.key)].slice(0, 60));
+
+  /** 发一笔（新扫的或核对中的）；返回 true 表示有了确定的结果 */
+  const send = async (p: PendingScan): Promise<boolean> => {
+    const key = pendingKey(p);
+    try {
+      const result = await api.post<CheckinResult>('/api/canteen-terminal/checkins', { clientKey: p.clientKey, code: p.code });
+      writePending(readPending().filter((x) => x.clientKey !== p.clientKey));
+      put({ ...entryOf({ ok: result }, p.at), key });
+      say(scanVoiceKey({ status: result.status }));
+      onRefresh();
+      return true;
+    } catch (e) {
+      if (e instanceof UncertainError) {
+        put(pendingEntry(p));
+        return false;
+      }
+      if (e instanceof ApiError && e.status === 401) {
+        onUnpaired();
+        return true;
+      }
+      writePending(readPending().filter((x) => x.clientKey !== p.clientKey));
+      const err = e instanceof ApiError ? { code: e.code, message: e.message } : { code: 'NETWORK', message: errorMessage(e) };
+      put({ ...entryOf({ error: err }, p.at), key });
+      say(scanVoiceKey({ status: 'error', code: err.code }));
+      return true;
+    }
   };
 
   const record = async (code: string) => {
-    if (busy.current) return;
-    busy.current = true;
-    const at = Date.now();
-    try {
-      const result = await api.post<CheckinResult>('/api/canteen-terminal/checkins', { clientKey: uuid(), code });
-      push(entryOf({ ok: result }, at), scanVoiceKey({ status: result.status }));
-      onRefresh();
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) return onUnpaired();
-      const err = e instanceof ApiError ? { code: e.code, message: e.message } : { code: 'NETWORK', message: '没连上门店系统，请再扫一次' };
-      push(entryOf({ error: err }, at), scanVoiceKey({ status: 'error', code: err.code }));
-    } finally {
-      busy.current = false;
+    const p: PendingScan = { clientKey: uuid(), code, at: Date.now() };
+    if (!writePending([...readPending(), p])) {
+      put(entryOf({ error: { code: 'STORAGE', message: '这台终端存不了数据，不能核餐：请检查浏览器设置后刷新' } }, p.at));
+      say('error');
+      return;
     }
+    await send(p);
   };
+
+  // 核对中的：每 5 秒用原来的编号重发一次，直到有确定的结果
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      const list = readPending();
+      if (!list.length) return;
+      queue.current = queue.current.then(async () => {
+        for (const p of readPending()) if (!(await send(p))) break;
+      });
+    }, PENDING_RETRY_MS);
+    return () => window.clearInterval(t);
+    // send 每次渲染都是新的，但只用到稳定的 ref 与 setState：定时器只开一次
+  }, []);
 
   const head = useScannerHead(
     (code) => {
       const at = Date.now();
       if (code === lastCode.current.code && at - lastCode.current.at < 3000) return;
       lastCode.current = { code, at };
-      void record(code);
+      queue.current = queue.current.then(() => record(code));
     },
-    () => push(entryOf({ error: { code: 'CODE_INVALID', message: '这不是柚子饭堂的饭卡码' } }, Date.now()), 'fail'),
+    () => {
+      put(entryOf({ error: { code: 'CODE_INVALID', message: '这不是柚子饭堂的饭卡码' } }, Date.now()));
+      say('fail');
+    },
   );
 
   const [hero, ...rest] = entries;
@@ -316,10 +402,16 @@ function HeroRow({ entry }: { entry: ScanEntry }) {
   const good = entry.status === 'ok';
   return (
     <section className={cn('flex h-[220px] shrink-0 items-center gap-10 rounded-3xl px-12', s.hero)} data-testid="terminal-latest" data-status={entry.status}>
-      {good || entry.status === 'already' ? <CheckCircle2 className="size-28 shrink-0" /> : <CircleAlert className="size-28 shrink-0" />}
+      {good || entry.status === 'already' ? (
+        <CheckCircle2 className="size-28 shrink-0" />
+      ) : entry.status === 'pending' ? (
+        <Clock3 className="size-28 shrink-0" />
+      ) : (
+        <CircleAlert className="size-28 shrink-0" />
+      )}
       <div className="min-w-0 flex-1">
         <p className="text-[76px] leading-none font-black" data-testid="terminal-latest-title">
-          {entry.name ?? (entry.status === 'fail' ? '未识别到汤崎身份' : '没登记上')}
+          {entry.name ?? (entry.status === 'fail' ? '未识别到汤崎身份' : entry.status === 'pending' ? '正在核对' : '没登记上')}
         </p>
         <p className="mt-4 truncate text-[26px] font-semibold opacity-90">
           {/* 认不出人时大字已经写了「未识别到汤崎身份」，这一行只写原因 */}

@@ -53,8 +53,18 @@ test('门口终端：配对、扫码成功、已打过、未通过（1920×1080�
       await term.keyboard.type(text, { delay: 5 });
       await term.keyboard.press('Enter');
     };
+    // 第一笔：门店系统记上了、回复在路上丢了（Codex 审查 #94 P1）→ 结果待确认，用原来的编号核对回来是「成功」，不是「已打过」
+    let dropped = false;
+    await term.route('**/api/canteen-terminal/checkins', async (route) => {
+      if (dropped) return route.continue();
+      dropped = true;
+      await route.fetch();
+      await route.abort('connectionreset');
+    });
     await headScan(makeCanteenCode(secret, emp.id, 1));
-    await expect(term.getByTestId('terminal-latest')).toHaveAttribute('data-status', 'ok');
+    await expect(term.getByTestId('terminal-latest')).toHaveAttribute('data-status', 'pending');
+    await expect(term.getByTestId('terminal-latest')).toHaveAttribute('data-status', 'ok', { timeout: 15_000 });
+    await term.unroute('**/api/canteen-terminal/checkins');
     await expect(term.getByTestId('terminal-latest-title')).toHaveText(emp.name);
     await expect(term.getByTestId('terminal-ok-count')).toHaveText('成功 1');
     // 同一个码 3 秒内只认一次；过了 3 秒再扫：这一餐已打过
