@@ -53,7 +53,7 @@ export function isFirstPage(): boolean {
 }
 
 /** 四个 Tab 页 */
-export const TAB_PAGES = ['/pages/today/index', '/pages/learn/index', '/pages/workbench/index', '/pages/me/index'];
+export const TAB_PAGES = ['/pages/today/index', '/pages/messages/index', '/pages/learn/index', '/pages/workbench/index', '/pages/me/index'];
 
 /** 打开一页：四个 Tab 页用 switchTab（不能带参数、不能 navigateTo），别的用 navigateTo */
 export function openPage(url: string): void {

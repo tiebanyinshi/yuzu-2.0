@@ -1,0 +1,424 @@
+// 一个会话（员工小程序 1.7.0，docs/STAFF_MP.md 第 11.2 节）：照网页即时通讯的会话页——先取最近 30 条，「查看更早的消息」往上翻；
+// 开着时每 3 秒取一次新消息（after 只算取到的、since 接着取撤回；有系统消息就重新取会话详情），页面显示着才报已读。
+// 发文字（群里打「@」能选人，选过的名字还留在文字里才算 @）、发图片（拍或从相册选，先传成附件）；发出去先存在手机上（存不下就不发），
+// 没收到结果的写「没发出去」，可以「重发」（同一个操作编号，不会多一条）或「不发了」。自己的 2 分钟内长按撤回。
+// 群公告写在上面；解散了的群只能看。「成员」里看成员、退群（部门群同步进来的、群主不能退）。
+// 接口：GET /api/oa/im/conversations/:id、…/messages、…/poll，POST …/messages、…/read、…/leave、/api/oa/im/messages/:id/revoke（网页同一套）。
+
+import type { StaffMpMe, StaffMpMediaLink } from '../../../../src/shared/staffmp';
+import type { ImConversationDetail, ImMessage, ImMessagePage, ImPollResult, ImRead, ImSent } from '../../../../src/shared/oa-im';
+import { absoluteUrl, call, download, isApiError, isOffline, isRejected, messageOf } from '../../utils/api';
+import { requireMe, toLogin } from '../../utils/guard';
+import {
+  applyMention,
+  bubbleOf,
+  dropPendingMessage,
+  loadPendingMessages,
+  mentionCandidates,
+  mentionQuery,
+  mentionsOf,
+  mergeMessages,
+  nextCursor,
+  POLL_MS,
+  receiptText,
+  savePendingMessage,
+  TEXT_MAX,
+} from '../../utils/im';
+import type { Bubble, PendingMessage } from '../../utils/im';
+import { choosePhotos, uploadPhoto } from '../../utils/photo';
+import { largeTextOn } from '../../utils/prefs';
+import { uuid } from '../../utils/uuid';
+
+let me: StaffMpMe | null = null;
+let detail: ImConversationDetail | null = null;
+let messages: ImMessage[] = [];
+let cursor = 0;
+let syncedAt = '';
+let reads: ImRead[] = [];
+let readUpTo = 0;
+let timer: number | null = null;
+let polling = false;
+let gen = 0;
+/** 选过的 @（发的时候按文字里还留着的算） */
+let picked: { id: number; name: string }[] = [];
+/** 图片的短时地址（按附件编号；过期前不再要） */
+const thumbs: Record<number, { url: string; expiresAt: number }> = {};
+
+const OPENABLE = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'];
+
+Page({
+  data: {
+    large: false,
+    id: 0,
+    state: 'loading',
+    error: '',
+    title: '',
+    group: false,
+    dissolved: false,
+    notice: '',
+    memberCount: 0,
+    bubbles: [] as (Bubble & { thumb: string })[],
+    failed: [] as { clientKey: string; text: string }[],
+    receipt: '',
+    hasMore: false,
+    loadingMore: false,
+    text: '',
+    sending: false,
+    candidates: [] as { id: number; name: string }[],
+    membersOpen: false,
+    members: [] as { staffId: number; name: string; tag: string }[],
+    leaveText: '',
+    canLeave: false,
+  },
+
+  onLoad(q: Record<string, string | undefined>) {
+    detail = null;
+    messages = [];
+    cursor = 0;
+    syncedAt = '';
+    reads = [];
+    readUpTo = 0;
+    picked = [];
+    this.setData({ large: largeTextOn(), id: Number(q.id) || 0 });
+  },
+
+  async onShow() {
+    const my = ++gen;
+    me = await requireMe();
+    if (!me || my !== gen) return;
+    if (!detail) await this.load();
+    else await this.poll();
+    if (my === gen && timer === null) timer = setInterval(() => this.poll(), POLL_MS) as unknown as number;
+  },
+
+  onHide() {
+    gen += 1;
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+  },
+
+  onUnload() {
+    this.onHide();
+  },
+
+  async load() {
+    const my = gen;
+    try {
+      const [d, page] = await Promise.all([call<ImConversationDetail>('GET', `/oa/im/conversations/${this.data.id}`), call<ImMessagePage>('GET', `/oa/im/conversations/${this.data.id}/messages`)]);
+      if (my !== gen) return;
+      detail = d;
+      messages = page.messages;
+      cursor = nextCursor(0, page.messages);
+      syncedAt = page.syncedAt;
+      reads = page.reads;
+      readUpTo = d.lastReadMessageId;
+      this.setData({ state: 'ready', error: '', hasMore: page.hasMore });
+      this.renderDetail();
+      this.render(true);
+      this.markRead();
+    } catch (e) {
+      if (my !== gen) return;
+      if (isApiError(e) && e.status === 401) return toLogin();
+      this.setData({ state: isOffline(e) ? 'offline' : 'error', error: isApiError(e) && e.status === 404 ? '这个会话不存在，或者你已经不在里面了' : messageOf(e) });
+    }
+  },
+
+  /** 取一次新消息与撤回 */
+  async poll() {
+    if (polling || !detail) return;
+    polling = true;
+    const my = gen;
+    try {
+      const r = await call<ImPollResult>('GET', `/oa/im/conversations/${this.data.id}/poll?after=${cursor}&since=${encodeURIComponent(syncedAt)}`);
+      if (my !== gen) return;
+      const fresh = r.messages.filter((m) => !messages.some((x) => x.id === m.id));
+      messages = mergeMessages(messages, r.messages, r.revoked);
+      cursor = nextCursor(cursor, r.messages);
+      syncedAt = r.syncedAt;
+      reads = r.reads;
+      // 有系统消息（拉人、改名、解散……）：重新取会话详情
+      if (r.messages.some((m) => m.kind === 'system')) {
+        detail = await call<ImConversationDetail>('GET', `/oa/im/conversations/${this.data.id}`);
+        if (my !== gen) return;
+        this.renderDetail();
+      }
+      this.render(fresh.length > 0);
+      this.markRead();
+    } catch (e) {
+      if (isApiError(e) && e.status === 401) toLogin();
+      // 别的（没网、门店忙）：下一次再取
+    } finally {
+      polling = false;
+    }
+  },
+
+  /** 页面显示着才报已读（只往前走） */
+  markRead() {
+    if (cursor <= readUpTo) return;
+    const upTo = cursor;
+    call('POST', `/oa/im/conversations/${this.data.id}/read`, { upTo })
+      .then(() => {
+        readUpTo = Math.max(readUpTo, upTo);
+      })
+      .catch(() => undefined);
+  },
+
+  renderDetail() {
+    if (!detail || !me) return;
+    const d = detail;
+    const mine = d.members.find((m) => m.staffId === me!.staff.id);
+    let leaveText = '';
+    let canLeave = false;
+    if (d.kind === 'group') {
+      if (d.dissolved) canLeave = true;
+      else if (d.myRole === 'owner') leaveText = '你是群主：要先把群主转让给别人才能退（转让在下一版）';
+      else if (mine && mine.source === 'dept') leaveText = '你是按部门进的部门群，不能自己退';
+      else canLeave = true;
+    }
+    this.setData({
+      title: d.title,
+      group: d.kind === 'group',
+      dissolved: d.dissolved,
+      notice: d.notice ? d.notice.text : '',
+      memberCount: d.members.length,
+      members: d.members.map((m) => ({ staffId: m.staffId, name: m.name, tag: m.role === 'owner' ? '群主' : m.role === 'admin' ? '管理员' : m.source === 'dept' ? '本部门' : '' })),
+      leaveText,
+      canLeave,
+    });
+  },
+
+  /** 画消息（toBottom：滚到最下面） */
+  render(toBottom: boolean) {
+    if (!me || !detail) return;
+    const meId = me.staff.id;
+    const now = Date.now();
+    const bubbles = messages.map((m) => ({ ...bubbleOf(m, meId, now), thumb: m.attachment && thumbs[m.attachment.id] && thumbs[m.attachment.id]!.expiresAt > now ? thumbs[m.attachment.id]!.url : '' }));
+    const lastMine = [...messages].reverse().find((m) => m.senderId === meId && m.kind !== 'system' && !m.revoked);
+    const failed = loadPendingMessages(meId, this.data.id).map((p) => ({ clientKey: p.clientKey, text: p.kind === 'image' ? '[图片]' : p.body }));
+    this.setData({ bubbles, failed, receipt: lastMine ? receiptText(detail.kind, lastMine.id, detail.members, reads, meId) : '' });
+    if (toBottom) wx.nextTick(() => wx.pageScrollTo({ scrollTop: 1000000, duration: 0 }));
+    this.loadThumbs();
+  },
+
+  /** 图片要短时地址（<image> 带不了请求头）；拿过的过期前不再要 */
+  async loadThumbs() {
+    const now = Date.now();
+    const need = messages.filter((m) => m.attachment && m.attachment.isImage && !m.revoked && !(thumbs[m.attachment.id] && thumbs[m.attachment.id]!.expiresAt > now + 30000));
+    for (const m of need.slice(-20)) {
+      const a = m.attachment!;
+      try {
+        const link = await call<StaffMpMediaLink>('POST', '/media', { kind: a.hasThumb ? 'thumb' : 'attachment', id: a.id });
+        thumbs[a.id] = { url: absoluteUrl(link.url), expiresAt: Date.parse(link.expiresAt) || now + 5 * 60000 };
+        const i = this.data.bubbles.findIndex((b) => b.attachmentId === a.id);
+        if (i >= 0) this.setData({ [`bubbles[${i}].thumb`]: thumbs[a.id]!.url });
+      } catch {
+        // 撤回了、退群了、没网：只写「[图片]」
+      }
+    }
+  },
+
+  async onMore() {
+    if (this.data.loadingMore || !messages.length) return;
+    this.setData({ loadingMore: true });
+    try {
+      const page = await call<ImMessagePage>('GET', `/oa/im/conversations/${this.data.id}/messages?before=${messages[0]!.id}`);
+      messages = mergeMessages(messages, page.messages);
+      this.setData({ hasMore: page.hasMore });
+      this.render(false);
+    } catch (e) {
+      wx.showToast({ title: messageOf(e), icon: 'none' });
+    } finally {
+      this.setData({ loadingMore: false });
+    }
+  },
+
+  // ── 发 ──
+
+  onInput(e: WechatMiniprogram.Input) {
+    const text = e.detail.value;
+    const q = this.data.group && detail && me ? mentionQuery(text) : null;
+    this.setData({ text, candidates: q === null || !detail || !me ? [] : mentionCandidates(detail.members, q, me.staff.id) });
+  },
+
+  onMention(e: WechatMiniprogram.TouchEvent) {
+    const c = this.data.candidates.find((x) => x.id === Number(e.currentTarget.dataset.id));
+    if (!c) return;
+    picked = picked.filter((p) => p.id !== c.id).concat([c]);
+    this.setData({ text: applyMention(this.data.text, c.name), candidates: [] });
+  },
+
+  async onSend() {
+    if (!me || this.data.sending) return;
+    const body = this.data.text.trim();
+    if (!body) return;
+    if ([...body].length > TEXT_MAX) {
+      wx.showToast({ title: `一条最多 ${TEXT_MAX} 个字`, icon: 'none' });
+      return;
+    }
+    const at = this.data.group ? mentionsOf(body, picked) : { mentions: [], mentionAll: false };
+    const p: PendingMessage = { clientKey: uuid(), kind: 'text', body, attachmentId: null, mentions: at.mentions, mentionAll: at.mentionAll, at: Date.now() };
+    if (!savePendingMessage(me.staff.id, this.data.id, p)) {
+      wx.showToast({ title: '手机上存不下，为了不重复没有发：清一下微信的存储空间再试', icon: 'none' });
+      return;
+    }
+    this.setData({ text: '', candidates: [] });
+    picked = [];
+    await this.deliver(p);
+  },
+
+  async onImage() {
+    if (!me || this.data.sending) return;
+    try {
+      const [path] = await choosePhotos(1, false);
+      if (!path) return;
+      this.setData({ sending: true });
+      const a = await uploadPhoto(path, `聊天图片-${Date.now()}`);
+      const p: PendingMessage = { clientKey: uuid(), kind: 'image', body: '', attachmentId: a.id, mentions: [], mentionAll: false, at: Date.now() };
+      if (!savePendingMessage(me.staff.id, this.data.id, p)) {
+        wx.showToast({ title: '手机上存不下，为了不重复没有发', icon: 'none' });
+        return;
+      }
+      await this.deliver(p);
+    } catch (e) {
+      wx.showToast({ title: `图片没发出去：${messageOf(e)}`, icon: 'none' });
+    } finally {
+      this.setData({ sending: false });
+    }
+  },
+
+  /** 交一条（第一次或重发，同一个操作编号）：成功或明确被拒都从手机上删掉；别的留着写「没发出去」 */
+  async deliver(p: PendingMessage) {
+    if (!me) return;
+    this.setData({ sending: true });
+    try {
+      const r = await call<ImSent>('POST', `/oa/im/conversations/${this.data.id}/messages`, {
+        clientKey: p.clientKey,
+        kind: p.kind,
+        body: p.body,
+        attachmentId: p.attachmentId,
+        mentions: p.mentions,
+        mentionAll: p.mentionAll,
+      });
+      dropPendingMessage(me.staff.id, this.data.id, p.clientKey);
+      // 自己发的不推进取新消息的位置（免得跳过别人在它之前发的）
+      messages = mergeMessages(messages, [r.message]);
+      this.render(true);
+    } catch (e) {
+      if (isApiError(e) && e.status === 401) return toLogin();
+      if (isRejected(e)) {
+        // 门店系统明确拒绝（不在群里了、群解散了、内容不对）：不再留着
+        dropPendingMessage(me.staff.id, this.data.id, p.clientKey);
+        wx.showToast({ title: messageOf(e), icon: 'none' });
+      }
+      this.render(false);
+    } finally {
+      this.setData({ sending: false });
+    }
+  },
+
+  async onResend(e: WechatMiniprogram.TouchEvent) {
+    if (!me) return;
+    const p = loadPendingMessages(me.staff.id, this.data.id).find((x) => x.clientKey === e.currentTarget.dataset.key);
+    if (p) await this.deliver(p);
+  },
+
+  onGiveUp(e: WechatMiniprogram.TouchEvent) {
+    if (!me) return;
+    const key = String(e.currentTarget.dataset.key);
+    wx.showModal({
+      title: '不发这一条了？',
+      content: '只是不在手机上留着；门店系统要是已经收到了，它还是会出现在聊天里（2 分钟内可以撤回）。',
+      confirmText: '不发了',
+      cancelText: '留着',
+      success: (r) => {
+        if (!r.confirm || !me) return;
+        dropPendingMessage(me.staff.id, this.data.id, key);
+        this.render(false);
+      },
+    });
+  },
+
+  // ── 看图、文件、撤回 ──
+
+  async onAttachment(e: WechatMiniprogram.TouchEvent) {
+    const b = this.data.bubbles.find((x) => x.id === Number(e.currentTarget.dataset.id));
+    if (!b || !b.attachmentId || b.revoked) return;
+    try {
+      if (b.kind === 'image') {
+        const link = await call<StaffMpMediaLink>('POST', '/media', { kind: 'attachment', id: b.attachmentId });
+        wx.previewImage({ urls: [absoluteUrl(link.url)] });
+        return;
+      }
+      const ext = (/\.([a-z0-9]+)$/i.exec(b.fileName)?.[1] ?? '').toLowerCase();
+      if (OPENABLE.indexOf(ext) < 0) {
+      wx.showToast({ title: '这种文件小程序里打不开', icon: 'none' });
+      return;
+    }
+      const path = await download(`/oa/attachments/${b.attachmentId}`);
+      wx.openDocument({ filePath: path, fileType: ext as 'pdf', showMenu: false });
+    } catch (err) {
+      wx.showToast({ title: messageOf(err), icon: 'none' });
+    }
+  },
+
+  onLongPress(e: WechatMiniprogram.TouchEvent) {
+    const b = this.data.bubbles.find((x) => x.id === Number(e.currentTarget.dataset.id));
+    if (!b) return;
+    const items = [...(b.kind === 'text' && !b.revoked ? ['复制'] : []), ...(b.canRevoke ? ['撤回'] : [])];
+    if (!items.length) return;
+    wx.showActionSheet({
+      itemList: items,
+      success: async (r) => {
+        const what = items[r.tapIndex];
+        if (what === '复制') {
+          wx.setClipboardData({ data: b.text });
+          return;
+        }
+        if (what !== '撤回') return;
+        try {
+          const m = await call<ImMessage>('POST', `/oa/im/messages/${b.id}/revoke`, {});
+          messages = mergeMessages(messages, [m]);
+          this.render(false);
+        } catch (err) {
+          wx.showToast({ title: messageOf(err), icon: 'none' });
+        }
+      },
+    });
+  },
+
+  // ── 成员、退群 ──
+
+  onMembers() {
+    this.setData({ membersOpen: true });
+  },
+
+  onCloseMembers() {
+    this.setData({ membersOpen: false });
+  },
+
+  noop() {},
+
+  onLeave() {
+    wx.showModal({
+      title: '退出这个群？',
+      content: '退了以后收不到这个群的消息；要回来得请群主或管理员再拉你。',
+      confirmText: '退出',
+      cancelText: '先不退',
+      success: async (r) => {
+        if (!r.confirm) return;
+        try {
+          await call('POST', `/oa/im/conversations/${this.data.id}/leave`, {});
+          wx.showToast({ title: '已退出', icon: 'success' });
+          wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/messages/index' }) });
+        } catch (err) {
+          wx.showToast({ title: messageOf(err), icon: 'none' });
+        }
+      },
+    });
+  },
+
+  onRetry() {
+    this.setData({ state: 'loading' });
+    this.load();
+  },
+});

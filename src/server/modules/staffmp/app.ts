@@ -26,6 +26,8 @@ import {
   registerOaAttendanceDailyRoutes,
   registerOaDirectoryRoutes,
   registerOaFaceRoutes,
+  registerOaImGroupRoutes,
+  registerOaImRoutes,
   registerOaLeaveRoutes,
   registerOaNotificationRoutes,
   registerOaPayrollRoutes,
@@ -196,6 +198,9 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
   registerOaPunchRoutes(app, deps);
   // 人脸录入（员工小程序 1.6.0）：只有白名单里的「我的人脸」「提交录入」放行，审核在后台
   registerOaFaceRoutes(app, deps);
+  // 消息（员工小程序 1.7.0）：只有白名单里的几条放行（会话、消息、已读、撤回、退群、单聊、部门群）
+  registerOaImRoutes(app, deps);
+  registerOaImGroupRoutes(app, deps);
   registerOaScheduleRoutes(app, deps);
   // 排班授权（员工小程序 1.4.0）：只有白名单里的列表、新建、撤销、权限摘要放行
   registerOaScheduleGrantRoutes(app, deps);

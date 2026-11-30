@@ -24,6 +24,10 @@ export function pageOfLink(link: string | null): string | null {
   // 排班授权的通知（收到排班授权）点开去排班管理（1.4.0）
   if (/^\/oa\/schedule\/manage$/.test(path)) return '/pages/schedule-manage/index';
   if (/^\/oa\/schedule\/grants$/.test(path)) return '/pages/schedule-grants/index';
+  // 消息（1.7.0）：新消息、@ 我的通知点开去那个会话
+  const im = /^\/oa\/im\/(\d+)$/.exec(path);
+  if (im) return `/pages/chat/index?id=${im[1]}`;
+  if (/^\/oa\/im$/.test(path)) return '/pages/messages/index';
   // 人脸录入审核的结果（通过、退回、停用）点开去人脸录入（1.6.0）
   if (/^\/oa\/face$/.test(path)) return '/pages/face/index';
   if (/^\/oa\/(?:me\/)?schedule$/.test(path)) return '/pages/schedule/index';

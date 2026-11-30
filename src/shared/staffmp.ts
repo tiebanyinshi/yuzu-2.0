@@ -64,6 +64,8 @@ export type StaffMpEntryKey =
   | 'gov'
   /** 人脸录入（员工小程序 1.6.0）：交 3 张照片等人事审核；要人脸的考勤组打卡要先通过 */
   | 'face'
+  /** 消息（员工小程序 1.7.0）：单聊、群聊（底部「消息」页签；饭堂身份用不了） */
+  | 'messages'
   | 'canteen'
   | 'canteenScan'
   | 'patrol'
