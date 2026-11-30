@@ -18,7 +18,19 @@
 
       <view wx:if="{{result}}" class="result {{resultLate ? 'late' : ''}} fade-in">✓ {{result}}</view>
 
-      <view wx:if="{{view.blocked}}" class="notice info blocked">{{view.blocked}}</view>
+      <view wx:if="{{view.blocked}}" class="notice info blocked">
+        <view>{{view.blocked}}</view>
+        <view wx:if="{{view.faceEntry}}" class="link" bindtap="onFaceEntry" aria-role="button">去人脸录入</view>
+      </view>
+
+      <view wx:if="{{view.needFace && !pending}}" class="selfie">
+        <image wx:if="{{selfie}}" class="photo" src="{{selfie}}" mode="aspectFill" />
+        <view class="selfie-main">
+          <view class="t-body">{{selfie ? '自拍好了，可以打卡' : '这个考勤组要人脸：先自拍一张再打卡'}}</view>
+          <view class="t-caption">正对镜头、光线充足；照片只用来核对是不是你本人</view>
+        </view>
+        <button class="btn secondary selfie-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onSelfie">{{selfie ? '重拍' : '自拍一张'}}</button>
+      </view>
 
       <view wx:if="{{pending}}" class="notice warn pending">
         <view>{{pending.at}} 的那次{{pending.label}}没收到门店系统的回复，可能已经打上了。</view>
@@ -31,11 +43,11 @@
       <button wx:if="{{locationDenied || fence.needSetting}}" class="btn secondary block setting" hover-class="pressed" hover-stay-time="120" bindtap="onOpenSetting">去打开定位</button>
 
       <block wx:if="{{!pending && !outwork}}">
-        <button wx:if="{{view.primary}}" class="btn primary block go" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !fence.canPunch}}" bindtap="onPunch">
+        <button wx:if="{{view.primary}}" class="btn primary block go" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !fence.canPunch || (view.needFace && !selfie)}}" bindtap="onPunch">
           {{busy ? '正在打卡…' : (view.primary === 'in' ? '上班打卡' : '下班打卡')}}
         </button>
         <view wx:if="{{view.early}}" class="early">
-          <view class="link {{fence.canPunch ? '' : 'off'}}" bindtap="onEarly">{{busy ? '正在打卡…' : '提前下班'}}</view>
+          <view class="link {{fence.canPunch && (!view.needFace || selfie) ? '' : 'off'}}" bindtap="onEarly">{{busy ? '正在打卡…' : '提前下班'}}</view>
           <view class="t-caption">还没到下班时间，打了会记早退</view>
         </view>
       </block>

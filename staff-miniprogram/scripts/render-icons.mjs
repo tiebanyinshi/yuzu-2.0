@@ -46,6 +46,7 @@ const ICONS = {
   scheduleGrants: 'key-round',
   attendance: 'list-checks',
   leave: 'calendar-off',
+  face: 'scan-face',
   approvals: 'stamp',
   gov: 'landmark',
   canteen: 'utensils',

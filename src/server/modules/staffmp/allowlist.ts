@@ -10,6 +10,10 @@ export const STAFFMP_ALLOWLIST: readonly string[] = [
   // 打卡与考勤：今天的打卡页、打卡（外勤带照片）、我的排班、「我的排班」下的班次信息（WCP RD-06，只读：门店启用的班次）、我的考勤、我的假期
   'GET /api/oa/attendance/today',
   'POST /api/oa/attendance/punch',
+  // 人脸录入（员工小程序 1.6.0，店主 2026-11-30「员工个人功能都放进小程序」）：看自己的录入状态、交 3 张照片等人事审核；
+  // 审核、停用、比对服务状态在后台。要人脸的考勤组打卡时自拍一张，照片走上面的附件上传，打卡带 faceImageId
+  'GET /api/oa/face/me',
+  'POST /api/oa/face/enroll',
   'GET /api/oa/me/schedule',
   'GET /api/oa/me/shifts',
   'GET /api/oa/me/attendance',

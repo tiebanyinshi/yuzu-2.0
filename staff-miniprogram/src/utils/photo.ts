@@ -13,14 +13,15 @@ export function mimeOfPath(path: string): { mime: string; ext: string } | null {
   return mime ? { mime, ext: ext === 'jpeg' ? 'jpg' : ext } : null;
 }
 
-/** 拍一张或从相册选；camera = 只能现场拍（外勤） */
-export function choosePhotos(count: number, camera: boolean): Promise<string[]> {
+/** 拍一张或从相册选；camera = 只能现场拍（外勤）；front = 用前置摄像头（人脸录入、打卡自拍，1.6.0） */
+export function choosePhotos(count: number, camera: boolean, front = false): Promise<string[]> {
   return new Promise((resolve, reject) => {
     wx.chooseMedia({
       count: Math.max(1, Math.min(9, count)),
       mediaType: ['image'],
       sourceType: camera ? ['camera'] : ['camera', 'album'],
       sizeType: ['compressed'],
+      camera: front ? 'front' : 'back',
       success: (r) => resolve(r.tempFiles.map((f) => f.tempFilePath)),
       fail: (e) => {
         // 自己点了取消：不算错

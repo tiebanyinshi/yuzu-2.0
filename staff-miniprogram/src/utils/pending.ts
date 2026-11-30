@@ -33,7 +33,9 @@ export type PendingKind =
   // 业财法审批（1.5.0）：发起（ref 写单据类型）、审批（ref 写单据编号）。门店系统按操作编号认出原来那一次（gf_docs、gf_flow_actions 的 client_key），
   // 但还没有「确认作废」（业财法审批没接 op_fences）：原样重提被拒就删掉这一笔，与学堂的几样一样
   | 'gf_create'
-  | 'gf_act';
+  | 'gf_act'
+  // 人脸录入（1.6.0）：一个人同时只有一笔
+  | 'face_enroll';
 
 export interface PendingOp {
   /** 谁发的（按人分开存） */
@@ -59,6 +61,7 @@ const FENCE_TYPES: Partial<Record<PendingKind, string>> = {
   schedule_save: 'oa_schedule_save',
   schedule_publish: 'oa_schedule_publish',
   schedule_grant: 'oa_schedule_grant',
+  face_enroll: 'oa_face_enroll',
 };
 
 const keyOf = (staffId: number, kind: PendingKind, ref?: number | string) => `wcp_pending:${staffId}:${kind}${ref ? `:${ref}` : ''}`;

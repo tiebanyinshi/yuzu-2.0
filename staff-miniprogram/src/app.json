@@ -11,6 +11,7 @@
     "pages/learn-file/index",
     "pages/learn-search/index",
     "pages/punch/index",
+    "pages/face/index",
     "pages/schedule/index",
     "pages/schedule-manage/index",
     "pages/schedule-grants/index",
