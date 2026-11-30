@@ -73,8 +73,6 @@ const RefundPrintPage = lazyPage(() => import('./features/print/RefundPrintPage'
 const CupLabelsPrintPage = lazyPage(() => import('./features/print/CupLabelsPrintPage').then((m) => m.CupLabelsPrintPage));
 const PrebillPrintPage = lazyPage(() => import('./features/print/PrebillPrintPage').then((m) => m.PrebillPrintPage));
 const SettlementPrintPage = lazyPage(() => import('./features/print/SettlementPrintPage').then((m) => m.SettlementPrintPage));
-const CanteenCardsPrintPage = lazyPage(() => import('./features/canteen/CardsPrintPage').then((m) => m.CanteenCardsPrintPage));
-const CanteenPosterPrintPage = lazyPage(() => import('./features/canteen/PosterPrintPage').then((m) => m.CanteenPosterPrintPage));
 const PatrolCodesPrintPage = lazyPage(() => import('./features/patrol/CodesPrintPage').then((m) => m.PatrolCodesPrintPage));
 const ShiftPrintPage = lazyPage(() => import('./features/print/ShiftPrintPage').then((m) => m.ShiftPrintPage));
 // ERP 工作区
@@ -358,8 +356,6 @@ const router = createBrowserRouter([
       { path: 'shift/:id', element: <ShiftPrintPage /> },
       { path: 'settlement/:date', element: <SettlementPrintPage /> },
       // 员工食堂的开通卡片（A4）
-      { path: 'canteen-cards/:ids', element: <CanteenCardsPrintPage /> },
-      { path: 'canteen-poster', element: <CanteenPosterPrintPage /> },
       { path: 'patrol-codes/:ids', element: <PatrolCodesPrintPage /> },
       // 资产标签（8.0.7）
       { path: 'asset-labels/:ids', element: <AssetLabelsPrintPage /> },
@@ -384,7 +380,7 @@ const router = createBrowserRouter([
   // CRM 搬到 /crm 以前的地址（书签、发出去的链接、打印出来的二维码）：带着后面的路径、查询参数和 # 跳到 /crm 下面
   ...CRM_MOVED.map((seg) => ({ path: `/${seg}/*`, element: <ToCrm /> })),
   // WCP（员工工作台，原「办公」）：自己的外壳与侧栏，不再套 CRM 的侧栏（店主 2026-11-24）
-  // 8.2.42（店主 2026-11-30）：网页 /oa 打开直接是 WCP 后台；员工个人的 WCP 在员工小程序里（个人首页挪到 /oa/home，网页上不再有入口）
+  // 8.2.42（店主 2026-11-30）：网页 /oa 打开直接是 WCP 后台；员工个人的 WCP 在员工小程序里（8.2.47 网页上的个人首页 /oa/home 删了，回到 /oa）
   { path: '/oa', element: <AuthGate shell="bare" />, children: [{ index: true, element: <WcpEntry /> }] },
   {
     path: '/oa',

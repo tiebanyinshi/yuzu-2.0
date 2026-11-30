@@ -7,15 +7,15 @@
 //   · 柚子播报（scan-voice.ts）：「扫码成功，可以开饭！」「未识别到汤崎身份，不可开饭！」……浏览器要先点过屏幕才肯出声；
 //   · 还没配对（或在后台停用、重新配对了）：输入后台「柚子饭堂 → 门口终端」给的配对码。
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CheckCircle2, CircleAlert, Clock3, ScanLine, Volume2, VolumeX } from 'lucide-react';
 import { MEAL_LABELS, mealWindowText, type CanteenCheckinRow, type CheckinResult } from '@shared/canteen';
 import { normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenTerminalMe } from '@shared/canteen-terminal';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { cn, uuid } from '../../lib/utils';
-import { SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../../canteen-app/scan-voice';
-import { useScannerHead } from '../../../canteen-app/scanner-head';
-import { useYuzuVoice } from '../../../canteen-app/voice';
+import { SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../canteen-kit/scan-voice';
+import { useScannerHead } from '../../canteen-kit/scanner-head';
+import { useYuzuVoice } from '../../canteen-kit/voice';
 
 /** 名单上的一行：成功（这次记上的）、已打过、未通过（码不对、停用……）、没登记上（网络、不在开饭时间……） */
 export interface ScanEntry {
@@ -102,26 +102,59 @@ export function CanteenTerminalPage() {
 
   return (
     <div className="h-dvh w-full overflow-hidden bg-paper text-ink" data-testid="canteen-terminal">
-      {state === 'loading' ? (
-        <div className="flex h-full items-center justify-center text-[28px] text-ink-3">正在连门店系统…</div>
-      ) : state === 'pair' ? (
-        <PairScreen
-          onPaired={(m) => {
-            setMe(m);
-            setState('ready');
-          }}
-        />
-      ) : state === 'error' || !me ? (
-        <div className="flex h-full flex-col items-center justify-center gap-4 text-center" data-testid="terminal-error">
-          <p className="text-[32px] font-bold">连不上门店系统</p>
-          <p className="text-[20px] text-ink-2">{error}</p>
-          <button type="button" className="tap relative h-14 rounded-xl bg-pine px-8 text-[20px] font-semibold text-paper" onClick={() => void load()}>
-            再试一次
-          </button>
-        </div>
-      ) : (
-        <ScanScreen me={me} onUnpaired={() => setState('pair')} onRefresh={() => void load()} />
-      )}
+      <FitScreen>
+        {state === 'loading' ? (
+          <div className="flex h-full items-center justify-center text-[28px] text-ink-3">正在连门店系统…</div>
+        ) : state === 'pair' ? (
+          <PairScreen
+            onPaired={(m) => {
+              setMe(m);
+              setState('ready');
+            }}
+          />
+        ) : state === 'error' || !me ? (
+          <div className="flex h-full flex-col items-center justify-center gap-4 text-center" data-testid="terminal-error">
+            <p className="text-[32px] font-bold">连不上门店系统</p>
+            <p className="text-[20px] text-ink-2">{error}</p>
+            <button type="button" className="tap relative h-14 rounded-xl bg-pine px-8 text-[20px] font-semibold text-paper" onClick={() => void load()}>
+              再试一次
+            </button>
+          </div>
+        ) : (
+          <ScanScreen me={me} onUnpaired={() => setState('pair')} onRefresh={() => void load()} />
+        )}
+      </FitScreen>
+    </div>
+  );
+}
+
+/** 页面按 1920 × 1080 画；商米收银机把系统「显示大小」调大（如 1.5 倍，网页只剩 1280 × 720）或别的屏幕时，整页等比缩放到正好铺满（8.2.47，店主「适配」） */
+const DESIGN_WIDTH = 1920;
+const DESIGN_HEIGHT = 1080;
+
+/** 按窗口算缩放：取宽、高两个比例里小的那个，限在 0.5–1.5 倍 */
+export function fitScale(width: number, height: number): number {
+  return Math.min(1.5, Math.max(0.5, Math.min(width / DESIGN_WIDTH, height / DESIGN_HEIGHT)));
+}
+
+function useViewport() {
+  const read = () => ({ width: window.innerWidth, height: window.innerHeight });
+  const [size, setSize] = useState(read);
+  useEffect(() => {
+    const onResize = () => setSize(read());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return size;
+}
+
+/** 里面按设计尺寸排版（宽、高按缩放换算回去），整块用 zoom 缩放：字号、行高、扫码头的输入框都跟着走，不出滚动条 */
+function FitScreen({ children }: { children: ReactNode }) {
+  const { width, height } = useViewport();
+  const scale = fitScale(width, height);
+  return (
+    <div data-testid="terminal-fit" data-scale={scale.toFixed(3)} style={{ width: width / scale, height: height / scale, zoom: scale }}>
+      {children}
     </div>
   );
 }

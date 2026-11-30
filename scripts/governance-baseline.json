@@ -1,12 +1,11 @@
 {
   "说明": "治理基线（docs/GOVERNANCE.md）：npm run check:gov 拿现在的数字和这里比，只许持平或下降。清掉一批以后跑 npm run check:gov -- --update 收紧；不要为了让检查通过手改这个文件。",
   "hexColors": {
-    "src/canteen-app": 57,
+    "src/client/canteen-kit": 30,
     "src/client/components": 18,
     "src/client/features/admin": 1,
     "src/client/features/assets": 6,
     "src/client/features/auth": 1,
-    "src/client/features/canteen": 17,
     "src/client/features/concierge": 4,
     "src/client/features/dining": 1,
     "src/client/features/emenu": 13,
@@ -14,11 +13,10 @@
     "src/client/features/invoices": 2,
     "src/client/features/patrol": 6,
     "src/client/features/rooms": 14,
-    "src/client/features/studio": 51
+    "src/client/features/studio": 47
   },
   "fontSizes": [
     "9",
-    "9.5",
     "10",
     "10.5",
     "11",
@@ -61,14 +59,12 @@
   ],
   "deadExports": [],
   "conventions": {
-    "inline-dvh": 1,
-    "module-internal": 256,
-    "navigator.onLine": 1,
-    "polling": 63,
-    "raw-dialog": 5,
+    "module-internal": 253,
+    "polling": 62,
+    "raw-dialog": 3,
     "raw-table": 36,
-    "request-cast": 75,
-    "status-500": 2
+    "request-cast": 66,
+    "status-500": 1
   },
   "duplicationMaxPercent": 1,
   "entryChunkMaxKb": 900

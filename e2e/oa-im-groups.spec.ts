@@ -31,8 +31,7 @@ test.describe('OA-16 通讯录与群管理', () => {
     const c = await staffPage(browser, page, 'c', stamp);
 
     // 通讯录：搜 B，看资料卡，发消息
-    await a.page.goto('/oa/home');
-    await a.page.getByTestId('oa-tile-directory').click();
+    await a.page.goto('/oa/directory');
     await expect(a.page.getByTestId('dir')).toBeVisible();
     await a.page.getByTestId('dir-search').fill(b.name);
     await a.page.getByTestId(`dir-person-${b.id}`).click();

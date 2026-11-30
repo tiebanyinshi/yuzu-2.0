@@ -17,7 +17,7 @@ const read = (dirs: string[]) => dirs.flatMap((d) => files(d)).map((f) => readFi
 describe('错误码登记', () => {
   it('页面里写 code === / !== 的码都登记了', () => {
     const used = new Set<string>();
-    for (const code of read(['src/client', 'src/canteen-app'])) for (const m of code.matchAll(/\bcode\s*[!=]==\s*'([A-Z][A-Z0-9_]+)'/g)) used.add(m[1]!);
+    for (const code of read(['src/client'])) for (const m of code.matchAll(/\bcode\s*[!=]==\s*'([A-Z][A-Z0-9_]+)'/g)) used.add(m[1]!);
     const missing = [...used].filter((c) => !(c in CLIENT_ERROR_CODES)).sort();
     expect(missing, '在 src/shared/error-codes.ts 登记这几个码').toEqual([]);
   });

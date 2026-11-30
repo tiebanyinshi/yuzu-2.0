@@ -58,7 +58,7 @@ export function PatrolPage() {
   return (
     <AdminPage
       section="patrol"
-      description="安保部门在柚子饭堂「工作台 → 巡场」扫场所二维码打卡。每天按巡场间隔（默认 3 小时）分轮，同一个场所每轮只记一次。这里按轮看每个场所巡了没有、巡场记录与导出；管场所与二维码、巡场部门、巡场间隔、手机上能看记录的人。"
+      description="保安部的同事在员工小程序「工作台 → 安保巡场 → 扫一扫」扫场所二维码打卡。每天按巡场间隔（默认 3 小时）分轮，同一个场所每轮只记一次。这里按轮看每个场所巡了没有、巡场记录与导出；管场所与二维码、巡场间隔。"
     >
       <AdminModuleGate section="patrol">
         <div className="space-y-5" data-testid="patrol-admin">
@@ -436,7 +436,7 @@ function PointsTab() {
     <div className="space-y-4" data-testid="patrol-points">
       {data && !data.portalUrl && (
         <Notice tone="warning" title="还没填员工入口地址">
-          二维码里是「员工入口地址 + 场所码」：先在「员工食堂 → 设置」里填员工入口地址，再打印。
+          二维码里是「员工入口地址 + 场所码」：先在「柚子饭堂 → 设置」里填员工入口地址（staff 域名），再打印。
         </Notice>
       )}
       <div className="flex flex-wrap items-center gap-2">
@@ -614,22 +614,18 @@ function SettingsTab() {
   const qc = useQueryClient();
   const toast = useToast();
   const s = useQuery({ queryKey: [...KEY, 'settings'], queryFn: () => api.get<PatrolSettingsAdmin>('/api/erp/patrol/settings') });
-  // 改动中的设置：第一次勾选时记下当时的两份名单与版本号，保存交的就是这个版本号——页面在后台重新取数（切回窗口时）
+  // 改动中的设置：第一次改时记下当时的设置与版本号，保存交的就是这个版本号——页面在后台重新取数（切回窗口时）
   // 不会把别人刚保存的版本号换进来，后保存的照样被拒，不会悄悄盖掉别人的修改（Codex 审查 41a2fbb，P1）
-  const [draft, setDraft] = useState<{ departmentIds: number[]; viewerIds: number[]; roundMinutes: number; startHour: number | null; rev: number } | null>(null);
+  const [draft, setDraft] = useState<{ roundMinutes: number; startHour: number | null; rev: number } | null>(null);
   const [stale, setStale] = useState(false);
-  const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
   const data = s.data;
-  const depIds = draft?.departmentIds ?? data?.departmentIds ?? [];
-  const viewerIds = draft?.viewerIds ?? data?.viewerIds ?? [];
   const roundMinutes = draft?.roundMinutes ?? data?.roundMinutes ?? 180;
   const startHour = draft ? draft.startHour : (data?.startHour ?? null);
   const dirty = draft !== null;
-  const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
-  const edit = (patch: { departmentIds?: number[]; viewerIds?: number[]; roundMinutes?: number; startHour?: number | null }) => {
+  const edit = (patch: { roundMinutes?: number; startHour?: number | null }) => {
     if (!data) return;
-    setDraft((d) => ({ ...(d ?? { departmentIds: data.departmentIds, viewerIds: data.viewerIds, roundMinutes: data.roundMinutes, startHour: data.startHour, rev: data.rev }), ...patch }));
+    setDraft((d) => ({ ...(d ?? { roundMinutes: data.roundMinutes, startHour: data.startHour, rev: data.rev }), ...patch }));
   };
   /** 巡场间隔的选项：半小时一档，30 分钟到 24 小时 */
   const intervalOptions = useMemo(() => {
@@ -639,7 +635,6 @@ function SettingsTab() {
   }, []);
   // 轮次时间表预览（XC17）：按选的起始整点与间隔，营业日切换整点起排一天
   const preview = useMemo(() => (data ? patrolRoundPreview(data.businessDayStartHour, roundMinutes, startHour) : []), [data, roundMinutes, startHour]);
-  const shownEmployees = (data?.employees ?? []).filter((e) => e.active || viewerIds.includes(e.id)).filter((e) => !search.trim() || `${e.name}${e.empNo}${e.department}`.includes(search.trim()));
 
   const save = async () => {
     if (!draft) return;
@@ -649,7 +644,7 @@ function SettingsTab() {
       qc.setQueryData([...KEY, 'settings'], next);
       setDraft(null);
       setStale(false);
-      toast({ tone: 'success', title: '已保存', body: `巡场部门里现在有 ${next.patrolStaffCount} 位员工` });
+      toast({ tone: 'success', title: '已保存', body: `现在有 ${next.patrolStaffCount} 位保安部的同事能巡场` });
     } catch (e) {
       // 别人刚改过、或者没收到结果（可能已经保存好了）：不当作没改成，留着这次的勾选，请看过最新的再改
       if ((e instanceof ApiError && e.code === 'PATROL_SETTINGS_CHANGED') || e instanceof UncertainError) setStale(true);
@@ -669,24 +664,10 @@ function SettingsTab() {
   if (!data) return <Skeleton className="h-40" />;
   return (
     <div className="space-y-5" data-testid="patrol-settings">
-      <Notice tone="info" data-testid="patrol-wcp-note" title="巡场按 WCP 的保安部（8.2.44）">
-        饭卡对上了 WCP 账号的同事：保安部的负责人、员工能扫码巡场，负责人能看巡场记录，在「员工账号」里改岗位。下面的巡场部门、能看记录的人只管还没对上 WCP 账号的（柚子饭堂网页停用前的过渡）。
+      <Notice tone="info" data-testid="patrol-wcp-note" title="谁能巡场：WCP 的保安部（8.2.47 起只看这个）">
+        饭卡对上了 WCP 账号的同事：保安部的负责人、员工能在员工小程序 → 工作台 → 安保巡场里扫码巡场，负责人能看巡场记录；在「员工账号」里改岗位。没对上 WCP 账号的饭卡不能巡场。现在有{' '}
+        {data.patrolStaffCount} 位能巡场。
       </Notice>
-      <Card className="p-5">
-        <SectionTitle>巡场部门</SectionTitle>
-        <p className="mt-1 text-[12.5px] text-ink-3">员工名单（「员工食堂 → 员工名单」）里部门是这几个的员工，柚子饭堂里才有「巡场」、才能扫码打卡。一般选「安保部」；没有的话先在库存「部门」里加。</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {data.departments.length === 0 && <p className="text-[13px] text-ink-3">还没有部门</p>}
-          {data.departments.map((d) => (
-            <label key={d.id} className={cn('flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-[13px]', depIds.includes(d.id) ? 'border-pine bg-pine/10' : 'border-line')}>
-              <input type="checkbox" checked={depIds.includes(d.id)} onChange={() => edit({ departmentIds: toggle(depIds, d.id) })} data-testid={`patrol-dept-${d.name}`} />
-              {d.name}
-              {!d.active && <span className="text-ink-4">（已停用）</span>}
-            </label>
-          ))}
-        </div>
-        <p className="mt-2 text-[12.5px] text-ink-3">保存后巡场部门里有 {data.patrolStaffCount} 位启用的员工。</p>
-      </Card>
       <Card className="p-5">
         <SectionTitle>巡场间隔</SectionTitle>
         <p className="mt-1 text-[12.5px] text-ink-3">
@@ -747,22 +728,6 @@ function SettingsTab() {
               </li>
             ))}
           </ol>
-        </div>
-      </Card>
-      <Card className="p-5">
-        <SectionTitle>手机上能看巡场记录的人</SectionTitle>
-        <p className="mt-1 text-[12.5px] text-ink-3">
-          从员工名单里挑（例如店总、安保主管），他们在柚子饭堂「工作台 → 巡场记录」里看任何一天的巡场清单（最多 {PATROL_MAX_DAYS} 天前）。巡场部门的人在手机上只看今天的。
-        </p>
-        <Input placeholder="搜姓名、工号、部门" value={search} onChange={(e) => setSearch(e.target.value)} className="mt-3 w-64" />
-        <div className="mt-3 grid max-h-72 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
-          {shownEmployees.map((e) => (
-            <label key={e.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-[13px] hover:bg-paper-2">
-              <input type="checkbox" checked={viewerIds.includes(e.id)} onChange={() => edit({ viewerIds: toggle(viewerIds, e.id) })} data-testid={`patrol-viewer-${e.empNo}`} />
-              {e.name} <span className="text-ink-3">{e.empNo}</span>
-              {e.department && <span className="text-ink-4">· {e.department}</span>}
-            </label>
-          ))}
         </div>
       </Card>
       {stale && (

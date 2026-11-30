@@ -82,7 +82,7 @@ function FoldersPage() {
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-[17px] font-bold text-ink md:hidden">知识库</h1>
           <div className="max-md:hidden">
-            <Back to="/oa/home" label="WCP 首页" />
+            <Back to="/oa/academy" label="学堂" />
           </div>
         </div>
         {/* 置顶搜索栏（PC 与手机共用；手机顶栏搜索也会同步写入 ?q=） */}

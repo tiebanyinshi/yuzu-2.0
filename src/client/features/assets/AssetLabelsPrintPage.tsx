@@ -5,7 +5,7 @@ import { useParams } from 'react-router';
 import { ASSET_CATEGORY_LABELS, type AssetCard } from '@shared/assets';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { QrCode } from '../../../canteen-app/QrCode';
+import { QrCode } from '../../canteen-kit/QrCode';
 import { PrintFrame } from '../print/PrintFrame';
 
 /** 一次取几张（与接口的上限一样） */

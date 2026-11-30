@@ -1,5 +1,5 @@
-// ERP「员工食堂」（docs/CANTEEN.md）：今天的概况、员工名单与开通卡片、菜单（只看）、用餐记录、柚子信箱、饭点提醒（第 19 节）、设置（含注册二维码）。
-// 员工、厨师、食堂负责人用的是手机上的「柚子饭堂」（员工端口）；这里给管理员管名单、看记录、回员工的话。
+// ERP「柚子饭堂」（docs/CANTEEN.md）：今天的概况、饭卡名单、菜单、用餐记录、柚子信箱、门口终端、设置。
+// 8.2.47 起员工吃饭（菜单、饭卡码）、跟柚子说都在员工小程序 → 工作台里（柚子饭堂网页停用）；改菜单、核餐、柚子信箱看 WCP 岗位权限。
 
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -10,17 +10,16 @@ import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { relativeTime } from '../../lib/utils';
 import { Badge, Card, Notice, SectionTitle, Segmented, Skeleton } from '../../components/ui';
-import { Mascot } from '../../../canteen-app/Mascot';
+import { Mascot } from '../../canteen-kit/Mascot';
 import { AdminModuleGate, AdminPage } from '../admin/AdminShell';
 import { FeedbackTab } from './FeedbackTab';
 import { MenusTab } from './MenusTab';
 import { RecordsTab } from './RecordsTab';
-import { RemindersTab } from './RemindersTab';
 import { RosterTab } from './RosterTab';
 import { SettingsTab } from './SettingsTab';
 import { TerminalsTab } from './TerminalsTab';
 
-type Tab = 'today' | 'roster' | 'menus' | 'records' | 'mailbox' | 'reminders' | 'terminals' | 'settings';
+type Tab = 'today' | 'roster' | 'menus' | 'records' | 'mailbox' | 'terminals' | 'settings';
 
 export const useOverview = () => useQuery({ queryKey: ['canteen', 'overview'], queryFn: () => api.get<CanteenOverview>('/api/erp/canteen/overview'), refetchInterval: 60_000 });
 
@@ -28,7 +27,7 @@ export function CanteenPage() {
   return (
     <AdminPage
       section="canteen"
-      description="员工手机上的「柚子饭堂」：扫码自己登记、看菜单、点赞、亮饭卡码、跟柚子说；食堂负责人扫码打卡、厨师发布菜单。这里管注册二维码与名单、看用餐记录、回员工的话。"
+      description="员工在员工小程序 → 工作台里看菜单、点赞、亮饭卡码、跟柚子说；出品部改菜单、扫码核餐，人事回柚子信箱（按 WCP 岗位权限）。这里管饭卡名单、看用餐记录、回员工的话。"
     >
       {/* 模块关着时不画里面的内容（里面一进来就取数，接口会被拒绝） */}
       <AdminModuleGate section="canteen">
@@ -49,7 +48,7 @@ function CanteenTabs() {
   // 应用工作台（8.2.42）的「设置」直接打开设置页签：?tab=settings；也认 ?tab=terminals 等别的页签
   const [search] = useSearchParams();
   const asked = search.get('tab');
-  const [tab, setTab] = useState<Tab>((['today', 'roster', 'menus', 'records', 'mailbox', 'reminders', 'terminals', 'settings'] as const).includes(asked as Tab) ? (asked as Tab) : 'today');
+  const [tab, setTab] = useState<Tab>((['today', 'roster', 'menus', 'records', 'mailbox', 'terminals', 'settings'] as const).includes(asked as Tab) ? (asked as Tab) : 'today');
   const overview = useOverview();
   const unread = overview.data?.feedbackUnread ?? 0;
   return (
@@ -60,11 +59,10 @@ function CanteenTabs() {
         ariaLabel="柚子饭堂"
         options={[
           { value: 'today', label: '今天' },
-          { value: 'roster', label: '员工名单' },
+          { value: 'roster', label: '饭卡名单' },
           { value: 'menus', label: '菜单' },
           { value: 'records', label: '用餐记录' },
           { value: 'mailbox', label: unread ? `柚子信箱 · ${unread}` : '柚子信箱' },
-          { value: 'reminders', label: '饭点提醒' },
           { value: 'terminals', label: '门口终端' },
           { value: 'settings', label: '设置' },
         ]}
@@ -74,7 +72,6 @@ function CanteenTabs() {
       {tab === 'menus' && <MenusTab />}
       {tab === 'records' && <RecordsTab />}
       {tab === 'mailbox' && <FeedbackTab />}
-      {tab === 'reminders' && <RemindersTab />}
       {tab === 'terminals' && <TerminalsTab />}
       {tab === 'settings' && <SettingsTab />}
     </div>
@@ -86,26 +83,22 @@ function TodayTab({ go }: { go: (t: Tab) => void }) {
   const o = q.data;
   if (!o) return q.isError ? <Notice tone="error" title="取不到柚子饭堂的概况" /> : <Skeleton className="h-64" />;
   const meals = o.settings.meals.filter((m) => m.enabled).map((m) => m.meal);
-  const reg = o.registration;
   const steps = [
-    { done: o.settings.departmentId !== null, label: '选好食堂部门', detail: o.departmentName ?? '还没选', tab: 'settings' as Tab },
-    { done: !!o.settings.portalUrl, label: '填员工入口地址（注册二维码、开通卡片都用它）', detail: o.settings.portalUrl || '还没填', tab: 'settings' as Tab },
+    { done: o.settings.meals.some((m) => m.enabled), label: '设好开饭时间', detail: meals.map((m) => MEAL_LABELS[m]).join('、') || '一顿都没开', tab: 'settings' as Tab },
     {
-      done: reg.enabled,
-      label: '打开自己登记，把注册二维码发到员工群或贴在饭堂（大家扫码自己登记）',
-      detail: !reg.enabled ? '自己登记关着' : `已经有 ${reg.selfRegistered} 位自己登记`,
-      tab: 'settings' as Tab,
+      done: o.people.linked > 0,
+      label: '员工在员工小程序 → 工作台 → 柚子饭堂里「开通饭卡」（或人事在「WCP 设置 → 员工小程序」里对上）',
+      detail: `在用 ${o.people.active} 张饭卡，对上 WCP 账号的 ${o.people.linked} 张`,
+      tab: 'roster' as Tab,
     },
-    { done: o.people.managers > 0, label: '在名单里安排食堂负责人和厨师', detail: `在用 ${o.people.active} 位 · 负责人 ${o.people.managers} · 厨师 ${o.people.cooks}`, tab: 'roster' as Tab },
   ];
   const ready = steps.every((s) => s.done);
   const maxDay = Math.max(1, ...o.days.map((d) => MEALS.reduce((n, m) => n + d.counts[m], 0)));
   return (
     <div className="space-y-5">
-      {!o.portOpen && (
-        <Notice tone="warning" title="这台 yuzu 还没开员工端口" data-testid="canteen-port-closed">
-          员工的手机要经员工端口打开「柚子饭堂」：部署时设 <code>CANTEEN_PORT</code> 与 <code>CANTEEN_CODE_SECRET</code>，再经网关服务器的 HTTPS 转发（docs/CANTEEN.md 第 9
-          节）。名单、开通卡片可以先在这里准备好。
+      {!o.codeReady && (
+        <Notice tone="warning" title="这台 yuzu 还没配饭卡码的密钥" data-testid="canteen-code-unset">
+          员工小程序里的饭卡码、门口终端核餐都要它：部署时设 <code>CANTEEN_CODE_SECRET</code>（至少 32 个字符，docs/CANTEEN.md 第 9 节）。名单可以先在这里准备好。
         </Notice>
       )}
       {!ready && (
@@ -176,7 +169,7 @@ function TodayTab({ go }: { go: (t: Tab) => void }) {
         <Card className="p-5">
           <SectionTitle>这周最受欢迎的菜</SectionTitle>
           {o.topDishes.length === 0 ? (
-            <p className="mt-4 text-[13px] text-ink-3">还没有人点赞。员工在柚子饭堂里给喜欢的菜点 ❤️，这里就会排出来。</p>
+            <p className="mt-4 text-[13px] text-ink-3">还没有人点赞。员工在员工小程序的柚子饭堂里给喜欢的菜点 ❤️，这里就会排出来。</p>
           ) : (
             <ol className="mt-3 space-y-2">
               {o.topDishes.map((d, i) => (
@@ -212,7 +205,7 @@ function TodayTab({ go }: { go: (t: Tab) => void }) {
         <SectionTitle
           aside={
             <span className="text-[12.5px] text-ink-3">
-              名单：在用 {o.people.active} 位，已开通 {o.people.activated} 位
+              饭卡：在用 {o.people.active} 张，对上 WCP 账号的 {o.people.linked} 张
             </span>
           }
         >

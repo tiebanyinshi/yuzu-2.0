@@ -29,8 +29,6 @@ export const CLIENT_ERROR_CODES = {
   PHOTO_CHANGED: '技师照片刚被别人改过',
   PO_CHANGED: '采购或到货数量刚变了',
   PRICE_CHANGED: '加清单以后改过价（采购商城、点单）',
-  REGISTRATION_CHANGED: '自己登记的开关刚改过',
-  REMINDERS_CHANGED: '提醒设置刚被别人改过',
   RULES_CHANGED: '会员规则刚被别人改过',
   SCHEDULE_CHANGED: '排班的这一格刚被别人改过',
   SPLIT_CHANGED: '会员余额或扣款规则刚变过（拆分结账）',
@@ -74,7 +72,7 @@ export const CLIENT_ERROR_CODES = {
   // ── 汤崎学堂（docs/ACADEMY.md） ──
   ACADEMY_CHANGED: '题、课时或课程刚被改过（每日一练按旧版本作答会被拒，重新取今天的题）',
   ACADEMY_DAILY_GONE: '这道题今天已经练过或不在今天的题里',
-  // ── 员工饭堂（手机端 src/canteen-app） ──
+  // ── 柚子饭堂的规则（员工小程序、饭堂门口终端照调；原来的手机端网页 8.2.47 停用） ──
   BUSY: '刚好有人在改这位员工的打卡，稍后再试',
   CANTEEN_CLOSED: '饭堂还没开张',
   CLIENT_KEY_USED: '这个操作编号已经用过了',
@@ -84,7 +82,6 @@ export const CLIENT_ERROR_CODES = {
   MENU_OUT_OF_RANGE: '只能编辑往前几天以内的菜单',
   NOT_MEAL_TIME: '现在不是开饭时间',
   PATROL_OTHER_EMPLOYEE: '这台手机现在登录的是另一位员工',
-  PHONE_TAKEN: '这个手机号刚登记过了',
-  REGISTRATION_CLOSED: '饭堂现在没开放自己登记',
-  USERNAME_TAKEN: '这个用户名有人用了',
+  // ── 8.2.47 柚子饭堂网页停用：staff 域名上的接口一律回这个码（提示请在员工小程序里用） ──
+  CANTEEN_WEB_RETIRED: '柚子饭堂网页已停用，请在员工小程序里使用',
 } as const;

@@ -39,8 +39,7 @@ test.describe('OA-09 假期余额与考勤月报', () => {
     const emp = await ctx.newPage();
     expect((await emp.request.post('/api/auth/login', { data: { username, password: 'yuzu2026' } })).status()).toBe(200);
     expect((await emp.request.post('/api/auth/change-password', { data: { currentPassword: 'yuzu2026', newPassword: `Leave-${stamp}-2026` } })).status()).toBe(200);
-    await emp.goto('/oa/home');
-    await emp.getByTestId('oa-tile-leave').click();
+    await emp.goto('/oa/leave');
     await expect(emp.getByTestId(`my-leave-${annual.id}`)).toContainText('2.5 天');
     await expect(emp.getByTestId('leave-entry-list')).toContainText('浏览器验收');
     await ctx.close();

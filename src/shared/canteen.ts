@@ -1,27 +1,22 @@
-// 员工食堂 · 柚子饭堂（docs/CANTEEN.md，店主 2026-11-06）：手机端「柚子饭堂」、管理后台与服务端共用的类型与规则。
+// 员工食堂 · 柚子饭堂（docs/CANTEEN.md，店主 2026-11-06）：员工小程序、饭堂门口终端、管理后台与服务端共用的类型与规则。
 //
-// 员工账号与系统账号（staff）分开：员工账号只能登录柚子饭堂（员工端口 CANTEEN_PORT），没有任何 ERP 权限。
-// 饭卡码在手机上离线生成：登录后拿到自己的码钥匙，每 30 秒按时间段算一次签名；服务端按扫到的时间核对。
+// 8.2.47 柚子饭堂网页与饭堂账号停用（docs/V8247_CANTEEN_RETIRE.md）：饭卡是吃饭的身份，员工用 WCP 账号在员工小程序里用；
+// 饭卡码在手机上离线生成：拿到自己的码钥匙，每 30 秒按时间段算一次签名；服务端按扫到的时间核对。
 
 import { businessDateOf, HHMM, minuteOfDay } from './business-date';
 import { hmacSha256 } from './hmac-sha256';
+import type { PatrolApp } from './patrol';
 
 // ── 角色 ──
 
 export const CANTEEN_ROLES = ['staff', 'cook', 'manager'] as const;
+/** 饭卡上旧的饭堂角色（库里的列照旧留着）：8.2.47 起不给任何职责，职责只看 canteenDutiesOf */
 export type CanteenRole = (typeof CANTEEN_ROLES)[number];
-export const CANTEEN_ROLE_LABELS: Record<CanteenRole, string> = { staff: '员工', cook: '厨师', manager: '食堂负责人' };
-/** 厨师、负责人能编辑、发布菜单 */
-export const canEditMenu = (role: CanteenRole) => role === 'cook' || role === 'manager';
-/** 只有负责人能扫码打卡、手动登记、撤销 */
-export const canScan = (role: CanteenRole) => role === 'manager';
-/** 只有负责人能在手机上看柚子信箱、标看过、回信（店主 2026-11-10，docs/CANTEEN.md 第 18 节，K20） */
-export const canUseMailbox = (role: CanteenRole) => role === 'manager';
 
 /**
  * 按 WCP 账号的权限算柚子饭堂的职责（8.2.44，店主「食堂负责人还厨师的职责……全部去除，会由出品部的成员获得」）：
- * 员工小程序里改菜单（canteen.menu）、核餐（canteen.checkin）、柚子信箱（canteen.mailbox）都看这三项；岗位默认给出品部、人事。
- * 上面按饭堂角色的三个判断只给柚子饭堂网页用，第 4 批停用网页时一起删。
+ * 改菜单（canteen.menu）、核餐（canteen.checkin）、柚子信箱（canteen.mailbox）只看这三项；岗位默认给出品部、人事。
+ * 总裁（最高账号）有全部权限，自然也都有。饭卡上旧的饭堂角色不算（8.2.47）。
  */
 export interface CanteenDuties {
   menu: boolean;
@@ -60,7 +55,10 @@ export interface CanteenSettings {
   /** 食堂部门（departments.id）：厨师、负责人必须在这个部门 */
   departmentId: number | null;
   meals: MealWindow[];
-  /** 员工入口地址（打印开通卡片的二维码用），例如 https://staff.example.com；没填时卡片上只印开通码 */
+  /**
+   * 员工入口地址，例如 https://staff.example.com：8.2.47 起只用来印巡场场所的二维码（https://staff…/#patrol=<码>，
+   * 员工小程序「扫一扫」认这个样子；staff 域名本身只剩一张提示页）
+   */
   portalUrl: string;
 }
 
@@ -257,56 +255,23 @@ export function parseCanteenCode(text: string): { employeeId: number; step: numb
   return { employeeId, step, mac: m[3]! };
 }
 
-// ── 开通码（K6）──
-
-/** 去掉容易认错的 0 O 1 I */
-export const ACTIVATION_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-export const ACTIVATION_DAYS = 7;
-/** 输入的开通码：去掉空格与短横线、转大写 */
-export const normalizeActivationCode = (raw: string) => raw.replace(/[\s-]/g, '').toUpperCase();
-export const ACTIVATION_CODE = /^[2-9A-HJ-NP-Z]{8}$/;
-/** 卡片上印的样子：ABCD-2345 */
-export const displayActivationCode = (code: string) => `${code.slice(0, 4)}-${code.slice(4)}`;
-
 // ── 工号与密码 ──
 
 /** 工号：大写字母、数字与短横线，1–16 位（保存时转大写） */
 export const EMP_NO = /^[A-Z0-9][A-Z0-9-]{0,15}$/;
 export const normalizeEmpNo = (raw: string) => raw.trim().toUpperCase();
-export const PASSWORD_MIN = 6;
-export const PASSWORD_MAX = 72;
 
-// ── 自己登记（第二期，docs/CANTEEN.md 第 14 节，K12–K14）──
+// ── 以前自己登记的（第二期，docs/CANTEEN.md 第 14 节；8.2.47 停用）──
 
-/** admin：管理员在后台加的；self：员工自己在柚子饭堂登记的 */
+/** admin：管理员在后台加的（含员工小程序里开通的）；self：以前员工自己在柚子饭堂网页登记的 */
 export type EmployeeSource = 'admin' | 'self';
 
-export const USERNAME_MIN = 2;
-export const USERNAME_MAX = 16;
-/** 用户名：汉字、字母、数字和 · _ -，2–16 个字 */
-const USERNAME_CHARS = /^[\p{Script=Han}A-Za-z0-9·_-]+$/u;
-export const normalizeUsername = (raw: string) => raw.trim();
-/** 用户名的问题（没问题返回 null）；不能全是数字（免得和手机号、工号弄混） */
-export function usernameProblem(name: string): string | null {
-  const n = [...name].length;
-  if (n < USERNAME_MIN) return `用户名至少 ${USERNAME_MIN} 个字`;
-  if (n > USERNAME_MAX) return `用户名最多 ${USERNAME_MAX} 个字`;
-  if (!USERNAME_CHARS.test(name)) return '用户名只能用汉字、字母、数字和 · _ -（不能有空格）';
-  if (/^[0-9]+$/.test(name)) return '用户名不能全是数字';
-  if (/^ZC[0-9]+(-[0-9]+)?$/i.test(name)) return '用户名不能是 ZC 加数字（那是系统给的工号）';
-  return null;
-}
-
-/** 11 位大陆手机号；输入时去掉空格、短横线和 +86 */
-export const PHONE = /^1[3-9][0-9]{9}$/;
-export const normalizePhone = (raw: string) => raw.replace(/[\s-]/g, '').replace(/^(\+?86)(?=1[0-9]{10}$)/, '');
 /** 名单里给人看的手机号：138 0013 8000 */
 export const displayPhone = (phone: string) => `${phone.slice(0, 3)} ${phone.slice(3, 7)} ${phone.slice(7)}`;
 
 /**
  * 店里局域网的地址（K18）：本机、192.168.x.x、10.x.x.x、172.16–31.x.x、100.64–127.x.x（Tailscale 的地址），
- * 或 .local / .lan / .home.arpa / .internal 结尾的名字。员工入口地址用 http 时只能是这样的地址（公网地址要 https），
- * 员工端口按它决定登录 Cookie 要不要加 Secure（局域网 http 打开的加了浏览器存不下）。
+ * 或 .local / .lan / .home.arpa / .internal 结尾的名字。员工入口地址用 http 时只能是这样的地址（公网地址要 https）。
  */
 export function isLanHost(hostname: string): boolean {
   const host = hostname.trim().toLowerCase().replace(/\.$/, '');
@@ -316,29 +281,6 @@ export function isLanHost(hostname: string): boolean {
   const [a, b] = [Number(m[1]), Number(m[2])];
   if ([a, b, Number(m[3]), Number(m[4])].some((n) => n > 255)) return false;
   return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
-}
-
-/**
- * 注册链接：员工入口地址 + #reg（扫海报上的二维码、点员工群里的链接，打开就是「新同事登记」）。
- * 不要注册口令（店主 2026-11-07，K12）：以前印的 #reg=口令 照样打开登记页，口令不再核对。
- */
-export const registrationLink = (portalUrl: string) => `${portalUrl}/#reg`;
-
-/** 管理后台看的「注册二维码」 */
-export interface CanteenRegistration {
-  /** 开着自己登记（没打开过时关着，管理员在后台打开） */
-  enabled: boolean;
-  /** 注册链接（没填员工入口地址时为 null） */
-  link: string | null;
-  /** 自己登记、在用的人数 */
-  selfRegistered: number;
-  /** 改了几次：开关带上看到的这个数，对不上拒绝（REGISTRATION_CHANGED） */
-  rev: number;
-}
-
-/** 员工端：现在能不能自己登记 */
-export interface RegisterInfo {
-  open: boolean;
 }
 
 // ── 跟柚子说（第二期，docs/CANTEEN.md 第 16 节，K16）──
@@ -387,7 +329,7 @@ export interface CanteenFeedbackList {
 
 // ── 接口的数据 ──
 
-/** 员工端：我是谁、码钥匙、开饭时间 */
+/** 员工小程序：我的饭卡、码钥匙、开饭时间 */
 export interface CanteenMe {
   employee: {
     id: number;
@@ -413,7 +355,7 @@ export interface CanteenMe {
    * 工作台里巡场相关的应用（8.0.9，docs/PATROL_V809.md）：巡场部门的人有 patrol，后台指定的人有 patrolLog；
    * 安保巡场模块关着时没有。旧版本门店系统、手机上缓存的旧数据没有这一项（当作没有）
    */
-  apps?: import('./patrol').PatrolApp[];
+  apps?: PatrolApp[];
 }
 
 export type CheckinStatus = 'ok' | 'already';
@@ -488,25 +430,11 @@ export interface CanteenEmployeeRow {
   role: CanteenRole;
   avatar: string;
   active: boolean;
-  /** 设好密码了 */
-  activated: boolean;
-  activatedAt: string | null;
-  /** 有没用掉的开通码（没过期） */
-  activationPending: boolean;
-  activationExpiresAt: string | null;
   lastSeenAt: string | null;
+  /** 对上的 WCP 账号（员工小程序里开通或人事在后台对上的）；没对上为空 */
+  linkedStaff: string | null;
   version: number;
   createdAt: string;
-}
-
-export interface ActivationCard {
-  employeeId: number;
-  empNo: string;
-  name: string;
-  department: string;
-  avatar: string;
-  code: string;
-  expiresAt: string;
 }
 
 export interface BatchPreviewRow {
@@ -525,15 +453,14 @@ export interface CanteenOverview {
   settings: CanteenSettings;
   departmentName: string | null;
   today: CanteenToday;
-  people: { total: number; active: number; activated: number; pending: number; cooks: number; managers: number };
+  /** 饭卡：全部、启用着的、对上了 WCP 账号的（启用着的里面） */
+  people: { total: number; active: number; linked: number };
   /** 最近 14 天每天各餐人数（从早到晚） */
   days: { date: string; counts: Record<Meal, number> }[];
   /** 这周最受欢迎的菜（按赞数） */
   topDishes: { date: string; meal: Meal; name: string; emoji: string; likes: number }[];
-  /** 员工端口开着没有（CANTEEN_PORT） */
-  portOpen: boolean;
-  /** 自己登记（注册二维码） */
-  registration: CanteenRegistration;
+  /** 门店系统配了饭卡码的密钥没有（CANTEEN_CODE_SECRET；没配员工小程序亮不出饭卡码） */
+  codeReady: boolean;
   /** 柚子信箱里还没看的 */
   feedbackUnread: number;
 }

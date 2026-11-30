@@ -1,13 +1,14 @@
 // 8.2.44 WCP 应用工作台第 2 批（店主 2026-11-30，docs/V8244_WCP_APP_PERMS.md）：柚子饭堂的职责改按 WCP 岗位给。
 //   · 出品部负责人、员工有「改菜单」「核餐」，人力行政部负责人、员工有「柚子信箱」（迁移 781 的建议权限）；
 //   · 人事只有柚子信箱权限的也能在后台看、回信箱，饭堂别的接口进不去；员工发一条留言，人事收到 WCP 通知（总裁不发）；
-//   · 巡场：饭卡对上了 WCP 账号的只认保安部；还没对上的照旧按设置里的巡场部门（过渡到柚子饭堂网页停用）。
+//   · 巡场：饭卡对上了 WCP 账号的只认保安部；8.2.47 起还没对上的一律不能（去掉了按巡场部门的过渡）；
+//   · 8.2.47：饭卡上旧的饭堂角色（负责人、厨师）不再给职责，职责只看 WCP 岗位权限。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { canteenDutiesOf } from '../src/shared/canteen';
 import { patrolAccess } from '../src/server/modules/patrol';
 import { submitFeedback } from '../src/server/modules/canteen/feedback';
-import type { CanteenSessionEmployee } from '../src/server/modules/canteen/portal-auth';
+import type { CanteenSessionEmployee } from '../src/server/modules/canteen';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -21,8 +22,8 @@ async function account(phone: string, displayName: string, position: string) {
   return Number(r.body.id);
 }
 
-async function card(empNo: string, name: string, departmentId: number | null, staffId: number | null) {
-  const made = await owner('POST', '/api/erp/canteen/employees', { empNo, name, role: 'staff', departmentId });
+async function card(empNo: string, name: string, departmentId: number | null, staffId: number | null, role: 'staff' | 'manager' = 'staff') {
+  const made = await owner('POST', '/api/erp/canteen/employees', { empNo, name, role, departmentId });
   expect(made.status, JSON.stringify(made.body)).toBe(200);
   const id = Number(made.body.employee.id);
   if (staffId !== null) await ctx.sql`INSERT INTO staffmp_canteen_links (staff_id, employee_id, method, linked_by) VALUES (${staffId}, ${id}, 'admin', ${ctx.ownerId})`;
@@ -72,8 +73,8 @@ describe('柚子饭堂的职责按 WCP 岗位（8.2.44）', () => {
   });
 });
 
-describe('巡场只认保安部（8.2.44）', () => {
-  it('对上了 WCP 账号的按岗位；还没对上的照旧按巡场部门与指定能看记录的人', async () => {
+describe('巡场只认保安部（8.2.44；8.2.47 去掉过渡）', () => {
+  it('对上了 WCP 账号的按岗位；还没对上的不能巡场、不能看（巡场部门、指定能看记录的人不再认）', async () => {
     const [dept] = await ctx.sql<{ id: number }[]>`INSERT INTO departments (name) VALUES ('旧安保部') RETURNING id`;
     const deptId = Number(dept!.id);
     const legacy = await card('AB01', '旧保安', deptId, null);
@@ -81,16 +82,32 @@ describe('巡场只认保安部（8.2.44）', () => {
     // 在旧巡场部门里、但已经对上前厅的 WCP 账号：按岗位，不能巡
     const movedOn = await card('AB03', '调去前厅', deptId, await account('13800000201', '调去前厅', 'front.staff'));
     const guard = await card('AB04', '新保安', null, await account('13800000202', '新保安', 'security.staff'));
+    const lead = await card('AB05', '保安组长', null, await account('13800000203', '保安组长', 'security.lead'));
     const settings = (await owner('GET', '/api/erp/patrol/settings')).body;
+    // 旧页面还带着这两项：不认、不存
     const saved = await owner('PUT', '/api/erp/patrol/settings', { departmentIds: [deptId], viewerIds: [viewer], rev: settings.rev });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
 
-    expect(await patrolAccess(ctx.sql, legacy)).toEqual({ scan: true, view: false });
-    expect(await patrolAccess(ctx.sql, viewer)).toEqual({ scan: false, view: true });
+    expect(await patrolAccess(ctx.sql, legacy)).toEqual({ scan: false, view: false });
+    expect(await patrolAccess(ctx.sql, viewer)).toEqual({ scan: false, view: false });
     expect(await patrolAccess(ctx.sql, movedOn)).toEqual({ scan: false, view: false });
     expect(await patrolAccess(ctx.sql, guard)).toEqual({ scan: true, view: false });
-    // 设置页的「巡场的人」：旧保安 + 新保安
+    expect(await patrolAccess(ctx.sql, lead)).toEqual({ scan: true, view: true });
+    // 设置页的「能巡场的」：新保安 + 保安组长
     expect((await owner('GET', '/api/erp/patrol/settings')).body.patrolStaffCount).toBe(2);
+  });
+});
+
+describe('旧的饭堂角色不再给职责（8.2.47）', () => {
+  it('饭卡上是「食堂负责人」、WCP 岗位在前厅：没有改菜单、核餐、柚子信箱；后台也不再让选角色', async () => {
+    const staffId = await account('13800000701', '原食堂负责人', 'front.staff');
+    const emp = await card('MG01', '原食堂负责人', null, staffId, 'manager');
+    expect((await ctx.sql<{ role: string }[]>`SELECT role FROM canteen_employees WHERE id = ${emp}`)[0]!.role).toBe('manager');
+    expect(canteenDutiesOf(await permissionsOf('13800000701'))).toEqual({ menu: false, checkin: false, mailbox: false });
+    // 概览不再数负责人、厨师
+    const o = (await owner('GET', '/api/erp/canteen/overview')).body;
+    expect(o.people).not.toHaveProperty('managers');
+    expect(o.people).not.toHaveProperty('cooks');
   });
 });
 

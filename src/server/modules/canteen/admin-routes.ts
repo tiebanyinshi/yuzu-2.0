@@ -2,7 +2,6 @@
 // 模块关着时按 ERP 注册表统一拦截（ERP_MODULE_DISABLED）；要有「管理员工食堂」权限（canteen.manage，K1）。
 
 import type { FastifyInstance } from 'fastify';
-import { z } from 'zod';
 import type { CanteenCheckinList, CanteenFeedbackList, CanteenOverview } from '@shared/canteen';
 import { businessDateOf } from '@shared/business-date';
 import { guard, guardAny } from '../../auth/guard';
@@ -13,12 +12,9 @@ import { csvReply, toCsv } from '../../lib/csv';
 import { idParam, parse } from '../../lib/validate';
 import { enabledErpModules } from '../erp';
 import { canteenToday, checkinCsvRows, countCheckins, dailyCounts, listCheckins, voidCheckin } from './checkins';
-import { activationCards, batchEmployees, createEmployee, listEmployees, reissueActivation, updateEmployee } from './employees';
+import { batchEmployees, createEmployee, listEmployees, updateEmployee } from './employees';
 import { feedbackCsvRows, listFeedback, markFeedbackRead, replyFeedback, unreadFeedbackCount } from './feedback';
 import { listMenus, topDishes } from './menus';
-import { canteenPortOpen } from './portal';
-import { adminTestPush, reminderOverview, saveReminderSettings } from './push';
-import { registrationView, setRegistrationEnabled } from './registration';
 import { canteenDepartmentName, createCanteenDepartment, loadCanteenSettings, saveCanteenSettings } from './settings';
 
 const daysAgo = (date: string, n: number) => {
@@ -41,12 +37,9 @@ export function registerCanteenAdminRoutes(app: FastifyInstance, deps: Deps) {
         const settings = await loadCanteenSettings(tx);
         const today = await canteenToday(tx, config);
         const [people] = await tx<CanteenOverview['people'][]>`
-        SELECT count(*)::int AS total, count(*) FILTER (WHERE active)::int AS active,
-               count(*) FILTER (WHERE active AND password_hash IS NOT NULL)::int AS activated,
-               count(*) FILTER (WHERE active AND password_hash IS NULL)::int AS pending,
-               count(*) FILTER (WHERE active AND role = 'cook')::int AS cooks,
-               count(*) FILTER (WHERE active AND role = 'manager')::int AS managers
-        FROM canteen_employees`;
+        SELECT count(*)::int AS total, count(*) FILTER (WHERE e.active)::int AS active,
+               count(*) FILTER (WHERE e.active AND EXISTS (SELECT 1 FROM staffmp_canteen_links l WHERE l.employee_id = e.id))::int AS linked
+        FROM canteen_employees e`;
         const date = businessDateOf(new Date(), config.timezone, 0);
         return {
           enabled: (await enabledErpModules(tx)).has('canteen'),
@@ -56,8 +49,7 @@ export function registerCanteenAdminRoutes(app: FastifyInstance, deps: Deps) {
           people: people!,
           days: await dailyCounts(tx, daysAgo(date, 13), date),
           topDishes: await topDishes(tx, daysAgo(date, 6), date),
-          portOpen: canteenPortOpen(config),
-          registration: await registrationView(tx),
+          codeReady: !!config.canteen.codeSecret,
           feedbackUnread: await unreadFeedbackCount(tx),
         };
       }),
@@ -71,35 +63,13 @@ export function registerCanteenAdminRoutes(app: FastifyInstance, deps: Deps) {
   /** 选部门用：在用的部门 */
   app.get('/api/erp/canteen/departments', manage, async () => sql<{ id: number; name: string }[]>`SELECT id, name FROM departments WHERE active ORDER BY sort_order, id`);
 
-  // ── 饭点提醒（店主 2026-11-10，docs/CANTEEN.md 第 19 节，K23、K24）：设置、今天发了没有、谁开着提醒、给某位员工发一条试试 ──
-  app.get('/api/erp/canteen/reminders', manage, async () => readSnapshot(sql, (tx) => reminderOverview(tx, config)));
-  app.put('/api/erp/canteen/reminders', manage, async (req) => {
-    await saveReminderSettings(sql, req.body, ctxOf(req));
-    return readSnapshot(sql, (tx) => reminderOverview(tx, config));
-  });
-  app.post('/api/erp/canteen/reminders/test', manage, async (req) => adminTestPush(sql, config, req.body));
-
-  // ── 自己登记：注册二维码与开关（第二期，K12；不要注册口令，店主 2026-11-07） ──
-  app.get('/api/erp/canteen/registration', manage, async () => registrationView(sql));
-  app.put('/api/erp/canteen/registration', manage, async (req) => setRegistrationEnabled(sql, req.body, ctxOf(req)));
-
-  // ── 员工名单 ──
+  // ── 饭卡名单（8.2.47 起不发开通码、不安排厨师与负责人） ──
   app.get('/api/erp/canteen/employees', manage, async () => listEmployees(sql));
   app.post('/api/erp/canteen/employees', manage, async (req) => createEmployee(sql, req.body, ctxOf(req)));
   app.post('/api/erp/canteen/employees/batch', manage, async (req) => batchEmployees(sql, req.body, ctxOf(req)));
   app.put('/api/erp/canteen/employees/:id', manage, async (req) => {
     const { id } = parse(idParam, req.params);
     return updateEmployee(sql, id, req.body, ctxOf(req));
-  });
-  app.post('/api/erp/canteen/employees/:id/activation', manage, async (req) => {
-    const { id } = parse(idParam, req.params);
-    return reissueActivation(sql, id, req.body, ctxOf(req));
-  });
-  /** 开通卡片：ids=1,2,3（不给为全部还没开通、开通码没过期的） */
-  app.get('/api/erp/canteen/activation-cards', manage, async (req) => {
-    const raw = (req.query as { ids?: string }).ids;
-    const ids = raw ? parse(z.array(z.coerce.number().int().positive()).max(500), raw.split(',')) : null;
-    return activationCards(sql, ids);
   });
 
   // ── 菜单（只看） ──

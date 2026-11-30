@@ -1,4 +1,4 @@
-// 8.0.9 安保巡场（docs/PATROL_V809.md）：员工端（柚子饭堂「工作台 → 巡场」）与后台（ERP「员工工作台 → 安保巡场」）共用的格式与数据。
+// 8.0.9 安保巡场（docs/PATROL_V809.md）：员工端（员工小程序「工作台 → 安保巡场」；原来的柚子饭堂网页 8.2.47 停用）与后台共用的格式与数据。
 // 8.0.11 巡场轮次（店主 2026-11-11，docs/PATROL_V809.md 第 11 节）：营业日按巡场间隔分成几轮，同一个场所每轮只记一次打卡。
 
 import { businessDateOf, businessDayStart } from './business-date';
@@ -25,7 +25,7 @@ export const PATROL_VIAS = ['scan', 'link', 'photo'] as const;
 export type PatrolVia = (typeof PATROL_VIAS)[number];
 export const PATROL_VIA_LABELS: Record<PatrolVia, string> = { scan: '工作台扫码', link: '直接扫码', photo: '拍照识别' };
 
-/** 二维码里的地址：员工入口地址 + #patrol=场所码（用手机相机、微信直接扫开就是柚子饭堂的巡场页） */
+/** 二维码里的地址：员工入口地址 + #patrol=场所码（员工小程序「扫一扫」认；手机相机、微信直接扫开是 staff 域名的提示页） */
 export function patrolLink(portalUrl: string, token: string): string {
   return `${portalUrl.replace(/\/+$/, '')}/#patrol=${token}`;
 }
@@ -243,16 +243,12 @@ export interface PatrolPointOption {
 
 export interface PatrolPointsAdmin {
   points: PatrolPoint[];
-  /** 员工入口地址（「员工食堂 → 设置」里填的）：打印二维码用；没填为空 */
+  /** 员工入口地址（「柚子饭堂 → 设置」里填的）：打印二维码用（https://staff…/#patrol=<码>，员工小程序「扫一扫」认）；没填为空 */
   portalUrl: string;
   today: string;
 }
 
 export interface PatrolSettings {
-  /** 巡场部门（XC1） */
-  departmentIds: number[];
-  /** 手机上能看巡场记录的员工（柚子饭堂的员工账号，XC2） */
-  viewerIds: number[];
   /** 现在（今天起）的巡场间隔，分钟（XC13） */
   roundMinutes: number;
   /** 现在的巡查起始整点（0–23，XC17）；没设为 null，照原来从营业日切换时间起 */
@@ -264,9 +260,7 @@ export interface PatrolSettings {
 }
 
 export interface PatrolSettingsAdmin extends PatrolSettings {
-  departments: { id: number; name: string; active: boolean }[];
-  employees: { id: number; empNo: string; name: string; department: string; active: boolean }[];
-  /** 现在巡场部门里有几位启用的员工 */
+  /** 现在能巡场的有几位：饭卡启用着、对上的 WCP 账号在职、岗位是保安部（8.2.47 起只认这个） */
   patrolStaffCount: number;
   /** 营业日切换的整点（预览轮次时间表用，XC17） */
   businessDayStartHour: number;

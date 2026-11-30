@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { codeStepOf, fromBase64Url, isLanHost, signCanteenCode } from '../src/shared/canteen';
 import { hmacSha256, sha256 } from '../src/shared/hmac-sha256';
 import { employeeCodeKey, makeCanteenCode } from '../src/server/modules/canteen/code';
-import { pickVoice } from '../src/canteen-app/voice';
+import { pickVoice } from '../src/client/canteen-kit/voice';
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
 const bytes = (h: string) => Uint8Array.from(Buffer.from(h, 'hex'));
