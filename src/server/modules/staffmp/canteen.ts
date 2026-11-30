@@ -1,17 +1,17 @@
 // 吃饭与巡场（员工小程序线 E，docs/STAFF_MP.md 第 5.4 节，SP10）：员工小程序用系统账号登录，柚子饭堂与巡场用饭堂自己的员工名单。
 // 这里按 staffmp_canteen_links 找到这位员工的饭堂身份，照调饭堂与巡场原来的函数（规则一样：一人一餐一次、码 30 秒一换、巡场一轮一次）。
-//   · 对上：员工用旧饭堂账号密码证明是自己（走饭堂原来的登录核对与失败计数，核对完不留饭堂的会话）；没登记过的开一个普通员工的饭卡；
-//     后台按手机号预先对好一批（admin.ts）。厨师、负责人、巡场部门这些身份只由后台安排，开通的新饭卡不带；
+//   · 对上：没对上的在小程序里开通一张饭卡（用系统账号的姓名），或人事在后台按手机号对好（admin.ts）；
+//     第 4 批饭堂账号停用以后不再认旧饭堂账号密码（/canteen/link 回 410，员工小程序 1.8.2）。饭堂的职责只看 WCP 岗位（dutiesOf）；
 //   · 每个请求当场核对：员工食堂开着、门店系统配了饭卡码的密钥、对上的饭卡还启用着；巡场另看「安保巡场」开着、这个人在不在名单里。
 // 加锁（docs/LOCKING.md 第 11 节「员工小程序」）：对上、开通先拿这位员工的咨询锁（staffmp_staff:<编号>），一人一个、一卡一人由主键与唯一约束兜底。
 // WCP 应用工作台第 3 批（员工小程序 1.8.0，docs/V8242_APP_WORKBENCH.md 第 3 节）：跟柚子说（员工发留言、看回信）、改菜单、柚子信箱（看、标看过、回信），
 // 照调饭堂原来的函数（规则、锁、操作编号都在那里）；谁能改菜单、核餐、看信箱见 dutiesOf。
 
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
 import type { CanteenMe } from '@shared/canteen';
-import { canEditMenu, canScan, canteenDutiesOf, mealAt } from '@shared/canteen';
+import { canteenDutiesOf, mealAt } from '@shared/canteen';
 import { can } from '@shared/permissions';
 import type { StaffMpCanteenStatus } from '@shared/staffmp';
 import type { Db, Sql, Tx } from '../../db';
@@ -26,13 +26,11 @@ import type { CanteenSessionEmployee } from '../canteen';
 import {
   canteenToday,
   createEmployee,
-  destroyCanteenSession,
   employeeCodeKey,
   likeDish,
   listFeedback,
   listMenus,
   loadCanteenSettings,
-  loginCanteen,
   MAILBOX_PAGE_LIMIT,
   markFeedbackRead,
   mealsThisMonth,
@@ -76,14 +74,12 @@ export interface CanteenDutyFlags {
 const DUTY_PERMISSIONS = ['canteen.menu', 'canteen.checkin', 'canteen.mailbox'] as const;
 
 /**
- * 谁能做饭堂的三样事（WCP 应用工作台第 3 批；店主 2026-11-30「食堂负责人还厨师的职责……全部去除，会由出品部的成员获得」）。
- * WCP 账号认岗位的 canteen.menu / canteen.checkin / canteen.mailbox（8.2.44 起，岗位默认给出品部、人力行政部；canteenDutiesOf）；
+ * 谁能做饭堂的三样事（WCP 应用工作台第 3 批；店主 2026-11-30「食堂负责人还厨师的职责……全部去除，会由出品部的成员获得」）：
+ * 只认 WCP 岗位的 canteen.menu / canteen.checkin / canteen.mailbox（8.2.44 起，岗位默认给出品部、人力行政部；canteenDutiesOf），
+ * 饭卡上的饭堂角色（厨师、负责人）不再给职责（第 4 批，员工小程序 1.8.2）。
  * 改菜单、核餐还要有对上的饭卡（菜单、登记按饭卡记谁做的），柚子信箱按 WCP 账号记谁看过、谁回的，不要饭卡。
- * 用饭堂账号登录的饭堂身份（过渡期，actor 为空）照旧看饭卡上的饭堂角色（厨师、负责人改菜单，负责人核餐），没有柚子信箱；
- * 第 4 批停用饭堂网页时一起删。
  */
-export function dutiesOf(actor: Actor | null, e: CanteenSessionEmployee | null): CanteenDutyFlags {
-  if (!actor) return { menu: !!e && canEditMenu(e.role), checkin: !!e && canScan(e.role), mailbox: false };
+export function dutiesOf(actor: Actor, e: CanteenSessionEmployee | null): CanteenDutyFlags {
   const d = canteenDutiesOf(DUTY_PERMISSIONS.filter((p) => can(actor, p)));
   return { menu: !!e && d.menu, checkin: !!e && d.checkin, mailbox: d.mailbox };
 }
@@ -95,10 +91,10 @@ export async function canteenEntries(db: Db, config: Deps['config'], actor: Acto
 }
 
 /**
- * 按饭卡给吃饭、巡场的入口：WCP 账号对上的饭卡，或者用饭堂账号登录的饭堂身份（canteen-login.ts，actor 为空）。
- * 员工食堂没开的一样都没有；没有饭卡的（WCP 账号还没对上）有「饭卡码」（进去先对上），柚子信箱不看饭卡
+ * 按 WCP 账号对上的饭卡给吃饭、巡场的入口。员工食堂没开的一样都没有；没有饭卡的（还没对上）有「饭卡码」（进去开通），
+ * 柚子信箱不看饭卡
  */
-export async function canteenEntriesFor(db: Db, config: Deps['config'], e: CanteenSessionEmployee | null, actor: Actor | null = null): Promise<CanteenEntry[]> {
+export async function canteenEntriesFor(db: Db, config: Deps['config'], e: CanteenSessionEmployee | null, actor: Actor): Promise<CanteenEntry[]> {
   if (!(await canteenReady(db, config))) return [];
   const duties = dutiesOf(actor, e);
   const out: CanteenEntry[] = ['canteen'];
@@ -117,7 +113,6 @@ export async function canteenEntriesFor(db: Db, config: Deps['config'], e: Cante
   return out;
 }
 
-const LinkInput = z.object({ account: z.string().trim().min(1, '请输入饭堂的账号').max(40), password: z.string().min(1, '请输入饭堂的密码').max(200) });
 const PatrolDayQuery = z.object({ date: z.string().optional() });
 const MenusQuery = z.object({ from: z.string().optional(), to: z.string().optional(), drafts: z.enum(['1']).optional() });
 const MenuParams = z.object({ date: z.string(), meal: z.string() });
@@ -178,15 +173,8 @@ async function link(sql: Sql, staffId: number, employeeId: number, method: 'pass
 export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, now: () => number = Date.now) {
   const { sql, config } = deps;
   // 与 WCP 员工端的接口同一个关卡（auth/guard）：没登录 401；首次登录没改密码、老账号没选新岗位的，吃饭与巡场的接口一律不放行
-  // （小程序会带去改密码、选岗位，但不能只靠小程序：直接调接口也拿不到码钥匙、交不了巡场）。
-  // 用饭堂账号登录的饭堂身份（canteen-login.ts）没有 WCP 账号，不过这一关：它的会话由员工小程序端口当场核对过（饭卡启用、开关开着）
-  const staffReady = guard();
-  const ready = {
-    preHandler: async function (this: FastifyInstance, req: FastifyRequest, reply: FastifyReply) {
-      if (req.canteenOnly) return;
-      await staffReady.call(this, req, reply);
-    },
-  };
+  // （小程序会带去改密码、选岗位，但不能只靠小程序：直接调接口也拿不到码钥匙、交不了巡场）
+  const ready = { preHandler: guard() };
   const signedIn = (req: FastifyRequest): Actor => {
     if (!req.hasSession) throw unauthorized('请先登录');
     return req.actor;
@@ -194,35 +182,28 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
   const open = async () => {
     if (!(await canteenReady(sql, config))) throw new AppError(503, 'CANTEEN_CLOSED', '饭堂还没开张：请管理员在「ERP 设置 → 模块开关」里打开「员工食堂」');
   };
-  /** 这次请求的饭卡：饭堂身份的就是它自己；WCP 账号的按对上的找，没对上的回 CANTEEN_NOT_LINKED（小程序去对上） */
+  /** 这次请求的饭卡：按 WCP 账号对上的找，没对上的回 CANTEEN_NOT_LINKED（小程序去开通） */
   const mine = async (req: FastifyRequest): Promise<CanteenSessionEmployee> => {
-    if (req.canteenOnly) {
-      await open();
-      return req.canteenOnly;
-    }
     const actor = signedIn(req);
     await open();
     const e = await linkedEmployee(sql, actor.id);
     if (!e) throw conflict('CANTEEN_NOT_LINKED', '还没对上饭卡：先说一下你以前有没有在柚子饭堂登记过');
     return e;
   };
-  /** WCP 账号（饭堂身份为空） */
-  const wcpActor = (req: FastifyRequest): Actor | null => (req.canteenOnly ? null : req.hasSession ? req.actor : null);
   /** 核餐：要有饭卡、有核餐的职责 */
   const manager = async (req: FastifyRequest) => {
     const e = await mine(req);
-    if (!dutiesOf(wcpActor(req), e).checkin) throw new AppError(403, 'FORBIDDEN', '只有管核餐的同事能扫码登记');
+    if (!dutiesOf(signedIn(req), e).checkin) throw new AppError(403, 'FORBIDDEN', '只有管核餐的同事能扫码登记');
     return e;
   };
   /** 改菜单：要有饭卡、有改菜单的职责 */
   const menuEditor = async (req: FastifyRequest) => {
     const e = await mine(req);
-    if (!dutiesOf(wcpActor(req), e).menu) throw new AppError(403, 'FORBIDDEN', '只有管菜单的同事能改菜单');
+    if (!dutiesOf(signedIn(req), e).menu) throw new AppError(403, 'FORBIDDEN', '只有管菜单的同事能改菜单');
     return e;
   };
   /** 柚子信箱：WCP 账号、有柚子信箱的职责（不看饭卡） */
   const mailboxActor = async (req: FastifyRequest): Promise<Actor> => {
-    if (req.canteenOnly) throw new AppError(403, 'FORBIDDEN', '柚子信箱要用 WCP 账号登录');
     const actor = signedIn(req);
     await open();
     if (!dutiesOf(actor, null).mailbox) throw new AppError(403, 'FORBIDDEN', '只有管柚子信箱的同事能看');
@@ -246,28 +227,14 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
   };
 
   app.get('/api/staffmp/canteen/status', ready, async (req): Promise<StaffMpCanteenStatus> => {
-    if (req.canteenOnly) {
-      if (!(await canteenReady(sql, config))) return { open: false, linked: false, employee: null, currentMeal: null };
-      return statusFor(req.canteenOnly);
-    }
     const actor = signedIn(req);
     if (!(await canteenReady(sql, config))) return { open: false, linked: false, employee: null, currentMeal: null };
     return statusOf(actor.id);
   });
 
-  /** 以前登记过：输一次饭堂的账号与密码证明是自己（走饭堂原来的核对与失败计数），对上以后不留饭堂的会话 */
-  app.post('/api/staffmp/canteen/link', ready, async (req): Promise<StaffMpCanteenStatus> => {
-    const actor = signedIn(req);
-    await open();
-    const { account, password } = parse(LinkInput, req.body);
-    // 饭堂账号密码不对时饭堂原来的函数回 401：在员工小程序端口上 401 是「登录过期」，这里改成 422（文字照旧），免得小程序当成要重新登录
-    const { token, employeeId } = await loginCanteen(sql, { account, password }, { ip: req.ip, userAgent: 'staffmp link' }).catch((error: unknown) => {
-      if (error instanceof AppError && error.status === 401) throw new AppError(422, 'CANTEEN_LOGIN_FAILED', error.message);
-      throw error;
-    });
-    await destroyCanteenSession(sql, token);
-    await link(sql, actor.id, employeeId, 'password', actor.id, req.ip);
-    return statusOf(actor.id);
+  // 输旧饭堂账号密码对上：第 4 批饭堂账号停用以后不再认（员工小程序 1.8.2）；老版本小程序还会调，回 410 说清楚怎么办
+  app.post('/api/staffmp/canteen/link', ready, async (): Promise<never> => {
+    throw new AppError(410, 'CANTEEN_WEB_RETIRED', '饭堂账号已停用：请在小程序里点「开通饭卡」，或请人事在后台对上');
   });
 
   /** 没登记过：用系统账号的姓名开一个普通员工的饭卡（厨师、负责人、巡场部门只由后台安排） */

@@ -8,24 +8,10 @@
   </view>
 
   <view wx:elif="{{state === 'link'}}" class="gutter">
-    <view class="t-title-s head">先对上你的饭卡</view>
-    <view class="t-body muted">以前在柚子饭堂（网页）登记过吗？对上一次，以后打开这里就是你的饭卡码。</view>
-    <block wx:if="{{!linkForm}}">
-      <button class="btn primary block choice" hover-class="pressed" hover-stay-time="120" bindtap="onLinkForm">登记过，用饭堂账号对上</button>
-      <button class="btn secondary block choice2" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onCreate">没登记过，开通饭卡</button>
-    </block>
-    <block wx:else>
-      <view class="field">
-        <view class="field-label">饭堂的账号</view>
-        <input class="input" value="{{account}}" placeholder="工号、用户名或手机号" placeholder-class="input-placeholder" maxlength="40" bindinput="onAccount" aria-label="饭堂的账号" />
-      </view>
-      <view class="field">
-        <view class="field-label">饭堂的密码</view>
-        <input class="input" password value="{{password}}" placeholder="在柚子饭堂设的密码" placeholder-class="input-placeholder" maxlength="200" bindinput="onPassword" aria-label="饭堂的密码" />
-      </view>
-      <button class="btn primary block choice" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onLink">对上</button>
-      <view class="t-caption tip">忘了饭堂密码：找人事。</view>
-    </block>
+    <view class="t-title-s head">先开通你的饭卡</view>
+    <view class="t-body muted">没登记过的，点下面开通一张，以后打开这里就是你的饭卡码。</view>
+    <view class="t-body muted tip">以前在柚子饭堂（网页）登记过的：饭堂账号已经停用，请找人事在后台帮你对上原来那张饭卡（以前吃过几顿都还在），不要再开一张。</view>
+    <button class="btn primary block choice" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onCreate">开通饭卡</button>
     <view wx:if="{{error}}" class="notice error err">{{error}}</view>
   </view>
 

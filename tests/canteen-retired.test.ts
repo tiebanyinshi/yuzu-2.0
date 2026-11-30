@@ -26,8 +26,9 @@ describe('staff 域名只留提示页（8.2.47）', () => {
       expect(r.headers['content-type']).toMatch(/^text\/html/);
       expect(r.headers['cache-control']).toBe('no-cache');
       expect(r.body).toContain('柚子饭堂网页已停用');
-      expect(r.body).toContain('员工小程序');
-      expect(r.body).toContain('安保巡场 → 扫一扫');
+      expect(r.body.replace(/<\/?b>/g, '')).toContain('吃饭（菜单、饭卡码）、跟柚子说：请打开员工小程序（汤崎 WCP）→ 工作台。');
+      expect(r.body.replace(/<\/?b>/g, '')).toContain('巡场：请打开员工小程序（汤崎 WCP）→ 工作台 → 安保巡场 → 扫码巡场，扫这个码。');
+      expect(r.body).not.toContain('微信扫');
       expect(r.body).not.toMatch(/<script|<link|src=|https?:\/\//);
       expect(String(r.headers['content-security-policy'])).toContain("default-src 'none'");
       expect(r.headers['x-frame-options']).toBe('DENY');

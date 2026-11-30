@@ -151,7 +151,7 @@ staff.<域名> {
 | --- | --- |
 | `src/server/migrations/090_canteen.sql` | 五张表与打卡记录的保护（只能撤销，不能改、不能删）；`784_canteen_web_retired.sql`（8.2.47）清掉网页留下的会话、推送凭证与开通码 |
 | `src/shared/canteen.ts`、`src/shared/qr-svg.ts`、`src/shared/hmac-sha256.ts` | 餐次与开饭时间、菜与标签、头像、饭卡码的格式、手机上算饭卡码（纯 JS 的 HMAC-SHA256）、职责（`canteenDutiesOf`，只看 WCP 权限）、接口的数据；二维码画成 SVG |
-| `src/server/modules/canteen/` | `settings` 设置、`employees` 饭卡名单、`code` 饭卡码、`checkins` 打卡、`menus` 菜单与点赞、`feedback` 跟柚子说与柚子信箱、`mailbox-notify` 新留言提醒、`terminals` 门口终端、`admin-routes` 管理后台接口、`portal` staff 域名的提示页（8.2.47）；`portal-auth` 只剩员工小程序过渡期还在调的饭堂账号核对与会话（员工小程序线停用后删）；`types` 饭卡身份的类型 |
+| `src/server/modules/canteen/` | `settings` 设置、`employees` 饭卡名单、`code` 饭卡码、`checkins` 打卡、`menus` 菜单与点赞、`feedback` 跟柚子说与柚子信箱、`mailbox-notify` 新留言提醒、`terminals` 门口终端、`admin-routes` 管理后台接口、`portal` staff 域名的提示页（8.2.47）；`types` 饭卡身份的类型（饭堂自己的登录与会话 `portal-auth` 8.2.47 删了） |
 | `src/client/canteen-kit/` | 门口终端、后台用的二维码、柚子、扫码头、语音（8.2.43-2 从网页挪来） |
 | `src/client/features/canteen/` | 后台「柚子饭堂」：今天、饭卡名单、菜单、用餐记录、柚子信箱、门口终端、设置 |
 | 登记处 | ERP 注册表加模块 `canteen`（默认关）、权限 `canteen.manage`（另有 `canteen.menu`、`canteen.checkin`、`canteen.mailbox`，8.2.44）、审计动作 `canteen_employee`、`app.ts` 挂管理接口、`index.ts` 开员工端口 |

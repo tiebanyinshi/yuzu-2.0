@@ -75,24 +75,6 @@ export function StaffMpSection() {
     }
   };
 
-  // 过渡期：柚子饭堂的账号也能登录员工小程序（docs/ACCOUNT_UNIFY.md 第 4 节）
-  const toggleCanteenLogin = async (canteenLogin: boolean) => {
-    setBusy(true);
-    setError('');
-    try {
-      await api.put('/api/admin/staffmp/settings', { canteenLogin });
-      await qc.invalidateQueries({ queryKey: KEY });
-      toast({
-        tone: 'success',
-        title: canteenLogin ? '柚子饭堂的账号也能登录员工小程序了' : '已关：员工小程序只认 WCP 账号，用饭堂账号登录的要换 WCP 账号',
-      });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const revoke = async (row: StaffMpBindingRow) => {
     setBusy(true);
     setError('');
@@ -191,30 +173,6 @@ export function StaffMpSection() {
               <InfoItem label="员工小程序">{view.data.enabled ? <Badge tone="pine">开着</Badge> : <Badge tone="ember">暂停使用</Badge>}</InfoItem>
               <InfoItem label="员工小程序端口">{view.data.portOpen ? '这台门店系统开着' : '没开（.env 没设 STAFFMP_PORT）'}</InfoItem>
               <InfoItem label="微信一键登录">{view.data.mockWechat ? '模拟微信（开发、测试环境）' : view.data.wechatConfigured ? `已配好（${view.data.appId}）` : '没配：只能账号密码登录'}</InfoItem>
-            </div>
-          </Card>
-
-          <Card className="space-y-3 p-5" data-testid="staffmp-canteen-login">
-            <SectionTitle
-              aside={
-                <Button
-                  variant={view.data.canteenLogin ? 'secondary' : 'primary'}
-                  onClick={() => void toggleCanteenLogin(!view.data!.canteenLogin)}
-                  disabled={busy}
-                  data-testid="staffmp-canteen-login-toggle"
-                >
-                  {view.data.canteenLogin ? '关掉' : '打开'}
-                </Button>
-              }
-            >
-              柚子饭堂的账号也能登录（过渡期）
-            </SectionTitle>
-            <div className="flex flex-wrap items-center gap-2 text-sm text-ink-2">
-              {view.data.canteenLogin ? <Badge tone="pine">开着</Badge> : <Badge tone="ember">关着</Badge>}
-              <span>
-                开着时，员工小程序的登录框也认柚子饭堂的账号（手机号、用户名或工号）和密码：饭卡对上了 WCP 账号、密码也够 WCP 的规则（至少 8 位、字母加数字）的，就登成那个 WCP 账号；
-                没对上、或者饭堂密码太简单的，只能用吃饭和巡场。关掉以后只认 WCP 账号。
-              </span>
             </div>
           </Card>
 

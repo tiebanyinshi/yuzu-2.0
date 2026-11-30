@@ -2,7 +2,7 @@
 //   · 后台（应用工作台 → 柚子饭堂 → 门口终端，要「管理员工食堂」canteen.manage）：登记终端、给一次性的配对码、重新配对、停用；
 //   · 终端页（门店系统 /canteen-terminal，不用员工登录）：输入配对码换一把设备钥匙（HttpOnly Cookie，库里只存 sha256），
 //     之后只能做一件事——扫员工的饭卡码核餐（与负责人扫码同一条路 recordCheckin，记成「终端：某某」）。
-// 配对码 8 位、15 分钟内有效、用一次；同一来源 IP 输错太多次先拦下（与柚子饭堂登录同一个限次）。
+// 配对码 8 位、15 分钟内有效、用一次；同一来源 IP 输错太多次先拦下（lib/attempt-limiter）。
 // 员工食堂模块关着时终端接口一律拒绝（与 /api/erp/canteen 一样）。
 
 import { createHash, randomBytes, randomInt } from 'node:crypto';
@@ -33,7 +33,8 @@ export const TERMINAL_COOKIE = 'yuzu_canteen_terminal';
 /** 设备钥匙的 Cookie 留一年（终端一直开着；停用或重新配对时作废） */
 const TERMINAL_COOKIE_DAYS = 365;
 
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+/** 配对码、设备钥匙库里只存 sha256（十六进制） */
+const sha256 = (token: string) => createHash('sha256').update(token).digest('hex');
 
 function newPairCode(): string {
   let code = '';

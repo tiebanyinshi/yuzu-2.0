@@ -13,7 +13,6 @@ import { dayLabel } from './format';
 // ── 接口 ──
 
 export const canteenStatus = () => call<StaffMpCanteenStatus>('GET', '/canteen/status');
-export const linkCanteen = (account: string, password: string) => call<StaffMpCanteenStatus>('POST', '/canteen/link', { account, password });
 export const createCanteen = () => call<StaffMpCanteenStatus>('POST', '/canteen/create', {});
 export const loadMenus = (from: string, to: string) => call<CanteenMenu[]>('GET', `/canteen/menus?from=${from}&to=${to}`);
 export const likeDish = (menuId: number, dishId: string, liked: boolean) => call<{ likes: number; liked: boolean }>('PUT', '/canteen/likes', { menuId, dishId, liked });

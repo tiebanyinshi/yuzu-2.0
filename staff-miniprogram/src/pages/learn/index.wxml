@@ -1,9 +1,6 @@
 <view class="page {{large ? 'large-text' : ''}}">
   <nav-bar large title="学习" eyebrow="LEARN" />
-  <view wx:if="{{canteenNote}}" class="gutter">
-    <view class="notice info">{{canteenNote}}</view>
-  </view>
-  <block wx:else>
+  <block>
   <view class="gutter">
     <view class="search" hover-class="row-pressed" hover-stay-time="120" bindtap="onSearch" aria-role="button" aria-label="搜应知应会、培训资料">
       <image class="search-icon" src="/assets/icons/search.png" />

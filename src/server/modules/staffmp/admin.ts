@@ -1,10 +1,10 @@
 // 后台「WCP 设置 → 员工小程序」（docs/STAFF_MP.md 第 6、8.1 节）：主端口上的管理接口。
 //   GET  /api/admin/staffmp                        开关、端口与微信配没配、谁绑了微信
-//   PUT  /api/admin/staffmp/settings               开关（SP12）；「柚子饭堂的账号也能登录」（过渡期，docs/ACCOUNT_UNIFY.md 第 4 节）
+//   PUT  /api/admin/staffmp/settings               开关（SP12）；过渡期的「柚子饭堂的账号也能登录」第 4 批去掉了（员工小程序 1.8.2）
 //   POST /api/admin/staffmp/bindings/:id/revoke    解开某人的微信绑定（这个人在小程序上的会话一起退出）
 // 谁能管（Codex 审查 467189d，与组织架构同一个门，src/server/modules/oa/org.ts）：总裁（staff.manage），或有 hr.org、岗位由后台核实过的人
 // （老账号自己选成人力负责人、还没核实的不算）；只有 hr.org 的只看、只解开挂的门店都在自己能进的门店里的员工，不能动总裁。
-// 整个员工小程序的开关、「柚子饭堂的账号也能登录」只有总裁（staff.manage）能改。
+// 整个员工小程序的开关只有总裁（isTopAccount）能改。
 
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
@@ -23,7 +23,7 @@ import { linkCanteenByAdmin, unlinkCanteen } from './canteen';
 import { loadStaffMpSettings, saveStaffMpSettings } from './settings';
 import { wechatReady } from './wechat';
 
-const SettingsInput = z.object({ enabled: z.boolean().optional(), canteenLogin: z.boolean().optional() }).refine((x) => x.enabled !== undefined || x.canteenLogin !== undefined, '没有要改的开关');
+const SettingsInput = z.object({ enabled: z.boolean() });
 const LinkPairs = z.object({
   pairs: z
     .array(z.object({ staffId: z.number().int().positive(), employeeId: z.number().int().positive() }))
@@ -64,7 +64,6 @@ export function registerStaffMpAdminRoutes(app: FastifyInstance, { sql, config }
     const settings = await loadStaffMpSettings(sql);
     return {
       enabled: settings.enabled,
-      canteenLogin: settings.canteenLogin,
       portOpen: config.staffmp.port !== null,
       wechatConfigured: wechatReady(config.staffmp),
       mockWechat: config.staffmp.mockWechat,

@@ -5,9 +5,6 @@
 .choice {
   margin-top: 48rpx !important;
 }
-.choice2 {
-  margin-top: 24rpx !important;
-}
 .tip {
   margin-top: 24rpx;
 }

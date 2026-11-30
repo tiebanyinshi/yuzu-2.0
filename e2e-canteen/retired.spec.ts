@@ -10,7 +10,7 @@ test('staff 域名：提示页（含旧巡场码地址）、接口 410', async (
   const page = await ctx.newPage();
   await page.goto(`${staffUrl}/#patrol=ABCDEFGHJKLM`);
   await expect(page.getByRole('heading', { name: '柚子饭堂网页已停用' })).toBeVisible();
-  await expect(page.getByText('安保巡场 → 扫一扫')).toBeVisible();
+  await expect(page.getByText(/安保巡场\s*→\s*扫码巡场，扫这个码/)).toBeVisible();
   await page.screenshot({ path: 'test-results/canteen-retired.png' });
   const api = await ctx.request.get(`${staffUrl}/api/canteen/me`);
   expect(api.status()).toBe(410);

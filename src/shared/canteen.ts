@@ -10,13 +10,8 @@ import type { PatrolApp } from './patrol';
 // ── 角色 ──
 
 export const CANTEEN_ROLES = ['staff', 'cook', 'manager'] as const;
+/** 饭卡上旧的饭堂角色（库里的列照旧留着）：8.2.47 起不给任何职责，职责只看 canteenDutiesOf */
 export type CanteenRole = (typeof CANTEEN_ROLES)[number];
-/**
- * 旧的饭堂角色（厨师、负责人）只给员工小程序里过渡期的「饭堂身份」（用饭堂账号登录的）用：员工小程序线停用饭堂账号登录时一起删。
- * 8.2.47 起柚子饭堂这边（后台、门口终端、柚子信箱的通知）不再看饭堂角色，职责只看 canteenDutiesOf。
- */
-export const canEditMenu = (role: CanteenRole) => role === 'cook' || role === 'manager';
-export const canScan = (role: CanteenRole) => role === 'manager';
 
 /**
  * 按 WCP 账号的权限算柚子饭堂的职责（8.2.44，店主「食堂负责人还厨师的职责……全部去除，会由出品部的成员获得」）：
@@ -271,9 +266,6 @@ export const normalizeEmpNo = (raw: string) => raw.trim().toUpperCase();
 /** admin：管理员在后台加的（含员工小程序里开通的）；self：以前员工自己在柚子饭堂网页登记的 */
 export type EmployeeSource = 'admin' | 'self';
 
-/** 11 位大陆手机号；输入时去掉空格、短横线和 +86 */
-export const PHONE = /^1[3-9][0-9]{9}$/;
-export const normalizePhone = (raw: string) => raw.replace(/[\s-]/g, '').replace(/^(\+?86)(?=1[0-9]{10}$)/, '');
 /** 名单里给人看的手机号：138 0013 8000 */
 export const displayPhone = (phone: string) => `${phone.slice(0, 3)} ${phone.slice(3, 7)} ${phone.slice(7)}`;
 
