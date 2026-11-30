@@ -26,6 +26,17 @@ export const STAFFMP_ALLOWLIST: readonly string[] = [
   'GET /api/oa/approvals/:id',
   'POST /api/oa/approvals/:id/act',
   'POST /api/oa/approvals/:id/read',
+  // 转交时选的人：在职员工的名字与部门（只读；员工小程序 1.3.0，店主 2026-11-30「员工个人功能都放进小程序」）
+  'GET /api/oa/approval/people',
+  // 排班管理与授权（员工小程序 1.4.0，店主 2026-11-30）：与网页手机版 /oa/schedule/manage、/oa/schedule/grants 同一套接口，
+  // 能看谁、能排谁、能发布谁、能不能授权都由门店系统的 resolveScheduleAccess 当场核对；批量排班留在电脑上
+  'GET /api/oa/attendance/schedule-access',
+  'GET /api/oa/attendance/schedule',
+  'POST /api/oa/attendance/schedule',
+  'POST /api/oa/attendance/schedule/publish',
+  'GET /api/oa/attendance/schedule-grants',
+  'POST /api/oa/attendance/schedule-grants',
+  'POST /api/oa/attendance/schedule-grants/:id/revoke',
   // 通知与公告
   'GET /api/oa/notifications',
   'GET /api/oa/notifications/unread-count',

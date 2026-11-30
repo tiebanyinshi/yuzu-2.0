@@ -108,3 +108,32 @@
 .danger-link {
   color: var(--danger);
 }
+.transfer-toggle {
+  margin-top: 24rpx;
+  text-align: center;
+}
+.transfer {
+  margin-top: 16rpx;
+}
+.transfer-tip {
+  margin-top: 16rpx;
+}
+.transfer .people {
+  margin-top: 16rpx;
+}
+.transfer .list {
+  overflow: hidden;
+}
+.transfer .avatar {
+  width: 72rpx;
+  height: 72rpx;
+  margin-right: 24rpx;
+  border-radius: 50%;
+  background-color: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  line-height: 72rpx;
+  text-align: center;
+  flex: none;
+}

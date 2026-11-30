@@ -2,7 +2,7 @@
 // 提交走网页同一个接口（门店系统照旧按模板核对一遍）。这里是不依赖界面的部分：哪些字段画得了、页面上的值怎么变成提交的表单、
 // 先在手机上核对一遍（必填、字数、格式）、从别的页带过来的预填（缺卡补卡、工资条异议）、本机草稿。
 
-import type { ApprovalField, ApprovalFieldType, ApprovalForm, ApprovalTemplate, HalfDay } from '../../../src/shared/oa-approval';
+import type { ApprovalField, ApprovalFieldType, ApprovalForm, ApprovalPerson, ApprovalTemplate, HalfDay } from '../../../src/shared/oa-approval';
 import { centsOf, yuan } from './money';
 
 /** 小程序画得了的字段类型；模板里有别的类型（以后新加的）就整张单请到网页上提交 */
@@ -295,4 +295,19 @@ function decodeSafe(s: string): string {
   } catch {
     return s;
   }
+}
+
+// ── 转交给谁（员工小程序 1.3.0，店主 2026-11-30「员工个人功能都放进小程序」）──
+
+/** 选人列表一次最多列这么多；更多的让他再打几个字 */
+export const TRANSFER_LIST_MAX = 30;
+
+/**
+ * 转交时能选的人：在职员工（门店系统给的名单）去掉不能转交的（自己、发起人，门店系统照样会拒），
+ * 按姓名或部门里有没有这几个字筛（不分大小写、去掉首尾空白）；最多列 TRANSFER_LIST_MAX 个，more 是没列出来的人数
+ */
+export function transferCandidates(people: readonly ApprovalPerson[], keyword: string, exclude: readonly number[]): { rows: ApprovalPerson[]; more: number } {
+  const k = keyword.trim().toLowerCase();
+  const all = people.filter((p) => !exclude.includes(p.id) && (!k || p.name.toLowerCase().includes(k) || p.department.toLowerCase().includes(k)));
+  return { rows: all.slice(0, TRANSFER_LIST_MAX), more: Math.max(0, all.length - TRANSFER_LIST_MAX) };
 }

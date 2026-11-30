@@ -42,6 +42,8 @@ const ICONS = {
   audio: 'headphones',
   punch: 'fingerprint-pattern',
   schedule: 'calendar-days',
+  scheduleManage: 'calendar-cog',
+  scheduleGrants: 'key-round',
   attendance: 'list-checks',
   leave: 'calendar-off',
   approvals: 'stamp',
