@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { base32 } from '@shared/canteen';
 import { ISO_DATE } from '@shared/business-date';
+import { can, type PermissionSubject } from '@shared/permissions';
 import {
   MAX_PATROL_POINT_AREA,
   MAX_PATROL_POINT_NAME,
@@ -183,9 +184,9 @@ export async function patrolSettingsAdmin(db: Db): Promise<PatrolSettingsAdmin> 
 // ───────────────────────── 谁能用（员工端） ─────────────────────────
 
 export interface PatrolAccess {
-  /** 保安部的人：扫码打卡、看今天 */
+  /** 保安部的人（8.3.3 起另有 patrol.manage 的）：扫码打卡、看今天 */
   scan: boolean;
-  /** 保安部负责人：看任何一天的记录 */
+  /** 保安部负责人（8.3.3 起另有 patrol.read 的）：看任何一天的记录 */
   view: boolean;
 }
 
@@ -214,12 +215,27 @@ export async function linkedPosition(db: Db, employeeId: number): Promise<{ link
  * 能不能巡场打卡、能不能看巡场记录：只认饭卡对上的 WCP 账号——保安部负责人、员工能打卡，负责人能看记录（8.2.44）。
  * 没对上 WCP 账号的一律不能（8.2.47 停用柚子饭堂网页，去掉了「按巡场部门、指定的人」的过渡）。
  */
-export async function patrolAccess(db: Db, employeeId: number): Promise<PatrolAccess> {
+export async function patrolAccess(db: Db, employeeId: number, perms: PatrolPerms): Promise<PatrolAccess> {
   const [e] = await db<{ active: boolean }[]>`SELECT active FROM canteen_employees WHERE id = ${employeeId}`;
   if (!e || !e.active) return { scan: false, view: false };
   const wcp = await linkedPosition(db, employeeId);
-  return { scan: wcp.linked && isGuard(wcp.position), view: wcp.linked && wcp.position === SECURITY_LEAD };
+  return { scan: canScan(wcp, perms), view: canView(wcp, perms) };
 }
+
+/**
+ * 登录的 WCP 账号在巡场上的两项权限（8.3.3，店主 2026-12-01「超级管理员应该是没有受限制权限的」）：
+ * 有 patrol.read 的（后台网页本来就能看巡场记录）在小程序上也能看任意一天；有 patrol.manage 的也能扫码记一次。
+ * 默认只有总裁、技术支持部（全部权限）与后台给了这两项的岗位；保安部照旧按岗位。
+ */
+export interface PatrolPerms {
+  read: boolean;
+  manage: boolean;
+}
+export const patrolPermsOf = (actor: PermissionSubject): PatrolPerms => ({ read: can(actor, 'patrol.read'), manage: can(actor, 'patrol.manage') });
+type Linked = { linked: boolean; position: string | null };
+/** 都要饭卡对上了 WCP 账号、账号在职（position 不是 null） */
+const canScan = (w: Linked, perms: PatrolPerms) => w.linked && (isGuard(w.position) || (w.position !== null && perms.manage));
+const canView = (w: Linked, perms: PatrolPerms) => w.linked && (w.position === SECURITY_LEAD || (w.position !== null && perms.read));
 
 // ───────────────────────── 场所与场所码 ─────────────────────────
 
@@ -429,7 +445,7 @@ async function replayedCheckin(db: Db, config: AppConfig, clientKey: string, emp
  * 同一个场所每一轮只记一次打卡（XC14，不论是谁打的；8.0.9 的「同一个人 2 分钟内只记一次」并进这一条）；
  * 扫到的时间不能比门店快 2 分钟以上、不能是 24 小时以前（XC7）。
  */
-export async function recordPatrolCheckin(deps: { sql: Sql; config: AppConfig }, employee: CanteenSessionEmployee, raw: unknown, nowMs = Date.now()): Promise<PatrolCheckinResult> {
+export async function recordPatrolCheckin(deps: { sql: Sql; config: AppConfig }, employee: CanteenSessionEmployee, perms: PatrolPerms, raw: unknown, nowMs = Date.now()): Promise<PatrolCheckinResult> {
   const input = parse(CheckinInput, raw);
   const { sql, config } = deps;
   // 这一笔是别的员工扫的（这台手机后来换了人登录）：不记、不算拒绝，手机上留着等那一位登录再交
@@ -455,9 +471,9 @@ export async function recordPatrolCheckin(deps: { sql: Sql; config: AppConfig },
       FROM canteen_employees e LEFT JOIN departments d ON d.id = e.department_id
       WHERE e.id = ${employee.id} FOR SHARE OF e`;
     if (!e || !e.active) throw forbidden('账号已停用，不能巡场打卡');
-    // 8.2.44：按对上的 WCP 账号的岗位（保安部）；8.2.47 起没对上 WCP 账号的不能巡场
+    // 8.2.44：按对上的 WCP 账号的岗位（保安部）；8.2.47 起没对上 WCP 账号的不能巡场；8.3.3 起有 patrol.manage 的也能打卡
     const wcp = await linkedPosition(tx, e.id);
-    if (!wcp.linked || !isGuard(wcp.position)) {
+    if (!canScan(wcp, perms)) {
       throw forbidden(wcp.linked ? '只有保安部的同事能巡场打卡：请在 WCP 的员工账号里把岗位设成保安部' : '这张饭卡还没对上 WCP 账号：巡场请用 WCP 账号登录员工小程序，饭卡由人事在后台对上');
     }
     const [p] = await tx<{ id: number; name: string; area: string; active: boolean }[]>`SELECT id, name, area, active FROM patrol_points WHERE token = ${token}`;
@@ -571,9 +587,9 @@ function checkDayInRange(date: string, today: string) {
 }
 
 /** 手机上：巡场部门的人只看今天；后台指定的人看任何一天（XC2）。每次当场核对 */
-export async function patrolDayPortal(db: Db, config: AppConfig, employee: CanteenSessionEmployee, raw: unknown, nowMs = Date.now()): Promise<PatrolPortalDay> {
+export async function patrolDayPortal(db: Db, config: AppConfig, employee: CanteenSessionEmployee, perms: PatrolPerms, raw: unknown, nowMs = Date.now()): Promise<PatrolPortalDay> {
   const q = parse(DayQuery, raw);
-  const access = await patrolAccess(db, employee.id);
+  const access = await patrolAccess(db, employee.id, perms);
   if (!access.scan && !access.view) throw forbidden('巡场只有保安部的同事能看：请用 WCP 账号登录员工小程序，岗位在保安部');
   const today = await patrolDateOf(db, config, new Date(nowMs));
   const date = q.date ?? today;

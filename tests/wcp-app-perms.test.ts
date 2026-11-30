@@ -12,6 +12,8 @@ import type { CanteenSessionEmployee } from '../src/server/modules/canteen';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
+/** 这几位都是普通岗位，没有 patrol.read / patrol.manage（有的见 tests/staffmp-canteen.test.ts，8.3.3） */
+const NO_PERMS = { read: false, manage: false };
 const owner = <T = any>(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => api<T>(ctx.app, ctx.owner, method, url, payload);
 const permissionsOf = async (phone: string) => ((await api(ctx.app, await login(ctx.app, phone), 'GET', '/api/auth/me')).body as { permissions: string[] }).permissions;
 
@@ -88,11 +90,11 @@ describe('巡场只认保安部（8.2.44；8.2.47 去掉过渡）', () => {
     const saved = await owner('PUT', '/api/erp/patrol/settings', { departmentIds: [deptId], viewerIds: [viewer], rev: settings.rev });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
 
-    expect(await patrolAccess(ctx.sql, legacy)).toEqual({ scan: false, view: false });
-    expect(await patrolAccess(ctx.sql, viewer)).toEqual({ scan: false, view: false });
-    expect(await patrolAccess(ctx.sql, movedOn)).toEqual({ scan: false, view: false });
-    expect(await patrolAccess(ctx.sql, guard)).toEqual({ scan: true, view: false });
-    expect(await patrolAccess(ctx.sql, lead)).toEqual({ scan: true, view: true });
+    expect(await patrolAccess(ctx.sql, legacy, NO_PERMS)).toEqual({ scan: false, view: false });
+    expect(await patrolAccess(ctx.sql, viewer, NO_PERMS)).toEqual({ scan: false, view: false });
+    expect(await patrolAccess(ctx.sql, movedOn, NO_PERMS)).toEqual({ scan: false, view: false });
+    expect(await patrolAccess(ctx.sql, guard, NO_PERMS)).toEqual({ scan: true, view: false });
+    expect(await patrolAccess(ctx.sql, lead, NO_PERMS)).toEqual({ scan: true, view: true });
     // 设置页的「能巡场的」：新保安 + 保安组长
     expect((await owner('GET', '/api/erp/patrol/settings')).body.patrolStaffCount).toBe(2);
   });
