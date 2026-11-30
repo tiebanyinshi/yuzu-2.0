@@ -136,6 +136,22 @@ describe('第三项 床位自定义编号', () => {
     expect(r2.body.admin.beds.map((b) => b.code)).toContain('H206');
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/hall-zones/beds/new', { bedNo: 'A08' })).status).toBe(409);
     expect((await board()).rooms.some((r) => r.code === 'A08' && r.hallZone?.id === a)).toBe(true);
+    // 按数量建（房型里设床位数）：自动编号同样跳过被床位号占了的编码，照样编够（Codex 审查 #85）
+    expect((await setBedNo('H202', 'H207')).status).toBe(200);
+    const ledger = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger;
+    const lobby = ledger.spaces.find((x) => x.code === 'H201')!;
+    const current = ledger.spaces.filter((x) => x.businessType === '休息大厅' && x.active).length;
+    const pv = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/batch', {
+      businessType: '休息大厅',
+      target: current + 2,
+      floorId: lobby.floorId,
+      zoneId: null,
+      prefix: 'H',
+      width: 3,
+      preview: true,
+    });
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body).toMatchObject({ create: 2, codesFirst: ['H208', 'H209'], taken: [] });
     expect((await setBedNo('H202', null)).status).toBe(200);
   });
 

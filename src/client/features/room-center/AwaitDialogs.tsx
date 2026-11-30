@@ -22,7 +22,7 @@ import { Dialog } from '../../components/Overlay';
 import { Button, Field, Input, Notice, Segmented, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { clockroomKey, roomUrl } from './queries';
-import { foundPosted } from './RegisterDialog';
+import { DUAL_LABELS, foundPosted } from './RegisterDialog';
 
 const dispatchable = (t: BoardTechnician) => t.active && !t.suspendedAt && (t.state === 'on' || t.state === 'rest');
 const byTechNo = (a: BoardTechnician, b: BoardTechnician) => Number(a.techNo) - Number(b.techNo) || a.techNo.localeCompare(b.techNo);
@@ -42,14 +42,24 @@ export function AssignDialog({ room, guest, onClose, onDone }: { room: RoomCard;
   const board = clock.data;
   const rules = board?.techRules;
   const item = (catalog.data?.items ?? []).find((i) => i.id === pending.itemId) ?? null;
-  const cant = (t: BoardTechnician) => (item && rules ? canServe(t, item, rules.tierByGrade) : null);
+  // 专业价 / 资深价二选一的项目（与登记同一判断）：候排时选定的那一档不变，价格跟等级时只列这一档的技师
+  const dual = !!item?.catalogCategory && item.prices.length === 2 && item.prices.every((p) => p.tier === 'professional' || p.tier === 'premium');
+  const pickedTier: PriceTier | null = dual ? (pending.tier ?? 'professional') : null;
+  const cant = (t: BoardTechnician) => {
+    if (!item || !rules) return null;
+    const why = canServe(t, item, rules.tierByGrade);
+    if (why) return why;
+    return dual && rules.tierByGrade && pickedTier && t.grade !== pickedTier ? `是${gradeLabel(t.grade)}，做不了${DUAL_LABELS[pickedTier]}` : null;
+  };
   const queue = (board?.technicians ?? []).filter((t) => t.state === 'on' && !t.busy && !t.suspendedAt && !cant(t)).sort((a, b) => a.position! - b.position!);
   const list = callType === 'rotation' ? queue : (board?.technicians ?? []).filter(dispatchable).sort(byTechNo);
   const first = queue[0] ?? null;
   const tech = list.find((t) => t.id === technicianId) ?? (callType === 'rotation' ? first : null);
   const skipping = callType === 'rotation' && !!tech && !!first && tech.id !== first.id;
   const byGrade = !!rules?.tierByGrade && !!item && item.prices.length > 1;
-  const chosenTier: PriceTier | null = item ? (tech && rules ? tierFor(tech, item, pending.tier ?? item.prices[0]!.tier, rules.tierByGrade) : (pending.tier ?? item.prices[0]!.tier)) : null;
+  const chosenTier: PriceTier | null = item
+    ? (pickedTier ?? (tech && rules ? tierFor(tech, item, pending.tier ?? item.prices[0]!.tier, rules.tierByGrade) : (pending.tier ?? item.prices[0]!.tier)))
+    : null;
   const unit = item && chosenTier ? tierPrice(item.prices, chosenTier) : null;
   const total = unit !== null ? unit * pending.quantity : 0;
   const problem = !item
@@ -75,7 +85,7 @@ export function AssignDialog({ room, guest, onClose, onDone }: { room: RoomCard;
         technicianId: tech.id,
         callType,
         skipReason: skipping ? skipReason.trim() : undefined,
-        tier: byGrade ? undefined : chosenTier,
+        tier: byGrade && !dual ? undefined : chosenTier,
         expectedTotal: total,
       },
       tagCodes: [guest.tagCode],

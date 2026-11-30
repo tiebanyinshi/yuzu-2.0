@@ -9,7 +9,7 @@ import type { Deps, OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
 import { parse } from '../lib/validate';
 import { closeStale, clockroomBoard, lockQueue, lockSession, logEvent } from './clockroom';
-import { businessDate, setTxTimeouts } from './frontdesk';
+import { businessDate, lockVisits, setTxTimeouts } from './frontdesk';
 import { locateSession } from './locations';
 import { logRoomEvent } from './room-center-core';
 
@@ -29,11 +29,16 @@ export const ArriveInput = z.object({
 export async function arriveSession(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
   const { tagCode } = parse(ArriveInput, raw);
   const at = ctx.at ?? new Date();
+  // 与作废钟单（voidSession）同一顺序：先锁来访，再锁队列与钟单——核对记录引用来访（外键），不先锁来访会与作废互相等死
+  const [peek] = await deps.sql<{ visitId: number }[]>`SELECT visit_id FROM technician_sessions WHERE id = ${id}`;
+  if (!peek) throw notFound('钟单不存在');
   const miss = await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
+    await lockVisits(tx, [Number(peek.visitId)]);
     await lockQueue(tx);
     const s = await lockSession(tx, id);
     if (!s) throw notFound('钟单不存在');
+    if (Number(s.visitId) !== Number(peek.visitId)) throw conflict('SESSION_CHANGED', `钟单 ${s.sessionNo} 刚换了客人，请刷新后再核对`);
     if (!s.tagCheck) throw conflict('TAG_CHECK_NOT_NEEDED', `钟单 ${s.sessionNo} 不用到房核对，请直接点「上钟」`);
     if (s.status !== 'waiting') throw conflict('SESSION_NOT_WAITING', `钟单 ${s.sessionNo} 已${s.status === 'serving' ? '上钟' : '结束'}，请刷新`);
     const [v] = await tx<{ status: string; visitNo: string; tagCode: string }[]>`

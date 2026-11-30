@@ -886,7 +886,8 @@ function TagAlerts({ board, now, onOpen }: { board: RoomCenterBoard; now: number
   const toast = useToast();
   const refresh = useRefreshRoomCenter();
   const [busy, setBusy] = useState<number | null>(null);
-  const late = board.awaitTechAlertMinutes > 0 ? board.rooms.filter((r) => r.phase === 'await' && r.since && (now - new Date(r.since).getTime()) / 60_000 >= board.awaitTechAlertMinutes) : [];
+  // 按每位候排客人算（同房另一位已在钟上时房间不是「待排钟」，候排的那位照样要提醒）
+  const late = board.awaitTechAlertMinutes > 0 ? board.rooms.filter((r) => r.guests.some((g) => g.pending && (now - new Date(g.since).getTime()) / 60_000 >= board.awaitTechAlertMinutes)) : [];
   if (board.tagAlerts.length === 0 && late.length === 0) return null;
   const handle = async (id: number) => {
     setBusy(id);
