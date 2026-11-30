@@ -156,6 +156,10 @@ describe('Codex 审查 #99 的修正（8.2.45）', () => {
     expect(perms).toContain('hr.org');
     expect(perms).not.toContain('staff.manage');
     expect(perms).not.toContain('positions.manage');
+    // 登录回复里的权限与之后每次请求一致（Codex 审查 #101）：页面不会显示能用、点了却 403
+    const loginRes = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: '13800000501', password: PASSWORD } });
+    expect(loginRes.json().permissions).not.toContain('staff.manage');
+    expect(loginRes.json().permissions).toContain('hr.org');
     const hr = await login(ctx.app, '13800000501');
     // 能看（有「看审计」），不能改
     expect((await api(ctx.app, hr, 'PUT', '/api/admin/position-catalog/front.staff', { permissions: ['guide.view'], version: 'x' })).status).toBe(403);
