@@ -278,8 +278,16 @@ export const AREAS = [
   {
     name: '客房与房态中心',
     paths: ['src/server/modules/room*', 'src/client/features/rooms/**', 'src/client/features/room-center/**', 'src/shared/room*.ts'],
-    tests: ['tests/rooms*.test.ts', 'tests/room-center.test.ts', 'tests/upgrade-room-center.test.ts', 'tests/tag-scan.test.ts', 'tests/store-nav.test.ts'],
-    e2e: ['e2e/rooms.spec.ts', 'e2e/room-center.spec.ts', 'e2e/frontdesk-808.spec.ts', 'e2e/floormap.spec.ts', 'e2e/locations.spec.ts'],
+    tests: [
+      'tests/rooms*.test.ts',
+      'tests/room-center.test.ts',
+      'tests/room-center-v8237.test.ts',
+      'tests/futian-1126.test.ts',
+      'tests/upgrade-room-center.test.ts',
+      'tests/tag-scan.test.ts',
+      'tests/store-nav.test.ts',
+    ],
+    e2e: ['e2e/rooms.spec.ts', 'e2e/room-center.spec.ts', 'e2e/room-center-v8237.spec.ts', 'e2e/futian-1126.spec.ts', 'e2e/frontdesk-808.spec.ts', 'e2e/floormap.spec.ts', 'e2e/locations.spec.ts'],
   },
   {
     name: '空间、底图、房态图、实时位置',

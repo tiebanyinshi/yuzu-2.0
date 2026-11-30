@@ -127,6 +127,7 @@ export function HallOrderDialog({ board, onClose, onDone }: { board: RoomCenterB
               clock={cb}
               tech={techOf(r, i, cb, picked(i, cb))}
               takenBeds={new Set(rows.filter((x) => x.id !== r.id).flatMap((x) => (x.bedId === null ? [] : [x.bedId])))}
+              tagCheck={board.tagCheck}
               outcome={outcomes[r.id] ?? { state: 'idle' }}
               onChange={(patch) => set(r.id, patch)}
               onRemove={rows.length > 1 && outcomes[r.id]?.state !== 'done' ? () => setRows((rs) => rs.filter((x) => x.id !== r.id)) : undefined}
@@ -162,6 +163,7 @@ function HallRow({
   clock,
   tech,
   takenBeds,
+  tagCheck,
   outcome,
   onChange,
   onRemove,
@@ -176,6 +178,8 @@ function HallRow({
   clock: ClockroomBoard;
   tech: BoardTechnician | null;
   takenBeds: Set<number>;
+  /** 8.2.37：到房核对开着时，技师到床位核对手牌后才开始计时（登记为待上钟） */
+  tagCheck: boolean;
   outcome: Outcome;
   onChange: (patch: Partial<Row>) => void;
   onRemove?: () => void;
@@ -227,7 +231,8 @@ function HallRow({
         callType,
         sellerNo: session.staff.username,
         note: '',
-        start: 'now',
+        // 8.2.37：到房核对开着时，技师到床位核对手牌后才开始计时
+        start: tagCheck ? 'later' : 'now',
         expectedTotal: price,
       },
       tagCodes: [r.tag.trim().toUpperCase()],

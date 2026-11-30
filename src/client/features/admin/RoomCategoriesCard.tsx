@@ -3,6 +3,8 @@
 // 一种业态同时只归一个在用的房型；来源与业态要对得上（客房只管「客房」，技师服务的房间只管技师服务类的业态）——保存前页面先提示，服务端再核对一遍。
 // 有空间、却没归到房型的业态在房态中心放在「其他」页签里，这里写明是哪几种。修改带着看到的版本号，刚被别人改过的拒绝。
 // 「设数量」（店主 2026-11-24）：某种业态要几间 / 几个床位，缺的一次建进空间台账（RoomCountDialog）。
+// 「点单开关」（8.2.37，店主 2026-11-30《房态中心改造》第六项）：每个房型开放哪几样点单（餐饮、水吧、果吧），按房型批量设，单间可覆盖
+// （比如某间足浴房临时关掉）；没设为默认（升级前的样子：水吧、果吧开，餐饮只足浴房开）。只管新下的单，已挂未结的照常结账。
 
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,6 +20,7 @@ import {
   type RoomCategory,
   type RoomSource,
 } from '@shared/room-center';
+import { defaultOrderSwitches, effectiveOrderSwitches, ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
 import { MAX_BUSINESS_TYPE } from '@shared/spaces';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/utils';
@@ -37,6 +40,7 @@ export function RoomCategoriesCard() {
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<RoomCategoriesAdmin>('/api/admin/room-categories') });
   const [editing, setEditing] = useState<RoomCategory | 'new' | null>(null);
   const [counting, setCounting] = useState<RoomCategory | null>(null);
+  const [switching, setSwitching] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const saved = (data: RoomCategoriesAdmin) => {
@@ -98,6 +102,9 @@ export function RoomCategoriesCard() {
                 <span className="mt-0.5 block text-[13px] text-ink-2">
                   {ROOM_SOURCE_LABELS[c.source]}：{ROOM_SOURCE_HINTS[c.source]}
                 </span>
+                <span className="mt-1 block text-[12.5px] text-ink-3" data-testid={`room-category-switches-${c.name}`}>
+                  点单：{switchText(c)}
+                </span>
                 <span className="mt-1 flex flex-wrap gap-1.5">
                   {c.businessTypes.map((t) => (
                     <Badge key={t} tone="lake">
@@ -114,6 +121,9 @@ export function RoomCategoriesCard() {
                   设数量
                 </Button>
               )}
+              <Button variant="secondary" className="h-11" onClick={() => setSwitching(c.id)} data-testid={`room-category-order-${c.name}`}>
+                点单开关
+              </Button>
               <Button variant="secondary" className="h-11" onClick={() => setEditing(c)} data-testid={`room-category-edit-${c.name}`}>
                 修改
               </Button>
@@ -123,6 +133,9 @@ export function RoomCategoriesCard() {
       )}
       {counting && <RoomCountDialog category={counting} counts={new Map(d.businessTypes.map((x) => [x.type, x.spaces]))} onClose={() => setCounting(null)} />}
       {editing && <CategoryDialog admin={d} category={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={saved} />}
+      {switching !== null && d.categories.some((c) => c.id === switching) && (
+        <OrderSwitchDialog admin={d} category={d.categories.find((c) => c.id === switching)!} onClose={() => setSwitching(null)} onSaved={saved} />
+      )}
     </Card>
   );
 }
@@ -265,6 +278,139 @@ function CategoryDialog({ admin, category, onClose, onSaved }: { admin: RoomCate
           <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} className="size-4 accent-pine" data-testid="room-category-active" />
           启用（停用的房型不出页签，它管的业态回到「其他」）
         </label>
+        {error && <Notice tone="error" title={error} />}
+      </div>
+    </Dialog>
+  );
+}
+
+/** 房型这一行写的点单开关：设了的列出来，没设的写「默认」 */
+function switchText(c: RoomCategory): string {
+  if (c.orderOutlets === null) {
+    const all = [...new Set(c.businessTypes.flatMap(defaultOrderSwitches))];
+    return `默认（${ORDER_SWITCHES.filter((o) => all.includes(o))
+      .map((o) => ORDER_SWITCH_LABELS[o])
+      .join('、')}${all.includes('restaurant') ? '；餐饮只足浴房' : ''}）`;
+  }
+  return c.orderOutlets.length ? c.orderOutlets.map((o) => ORDER_SWITCH_LABELS[o]).join('、') : '都关了';
+}
+
+/** 三个开关（餐饮、水吧、果吧） */
+function SwitchBoxes({ value, onChange, disabled, testId }: { value: OrderSwitch[]; onChange: (v: OrderSwitch[]) => void; disabled?: boolean; testId: string }) {
+  return (
+    <span className="flex flex-wrap gap-1.5" role="group" aria-label="点单开关">
+      {ORDER_SWITCHES.map((o) => {
+        const on = value.includes(o);
+        return (
+          <button
+            key={o}
+            type="button"
+            aria-pressed={on}
+            disabled={disabled}
+            onClick={() => onChange(on ? value.filter((x) => x !== o) : ORDER_SWITCHES.filter((x) => x === o || value.includes(x)))}
+            className={cn(
+              'tap relative inline-flex h-9 items-center rounded-full border px-3 text-[13px] font-semibold disabled:opacity-50',
+              on ? 'border-pine bg-pine-soft text-pine' : 'border-line-strong text-ink-3 line-through',
+            )}
+            data-testid={`${testId}-${o}`}
+          >
+            {ORDER_SWITCH_LABELS[o]}
+          </button>
+        );
+      })}
+    </span>
+  );
+}
+
+/**
+ * 点单开关（8.2.37 第六项）：上面按房型批量设（或恢复默认），下面这个房型里的每一间可以单独覆盖（跟房型 / 单独设）。
+ * 点一下就保存；关掉以后这些房间的卡片、点单面板不出对应入口，新单也下不了（服务端拦）；已挂未结的照常结账
+ */
+function OrderSwitchDialog({ admin, category, onClose, onSaved }: { admin: RoomCategoriesAdmin; category: RoomCategory; onClose: () => void; onSaved: (d: RoomCategoriesAdmin) => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (fn: () => Promise<RoomCategoriesAdmin>, ok: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onSaved(await fn());
+      toast({ tone: 'success', title: ok });
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const saveCategory = (outlets: OrderSwitch[] | null) =>
+    run(
+      () => api.put<RoomCategoriesAdmin>(`/api/admin/room-categories/${category.id}/order-outlets`, { outlets }),
+      outlets === null ? `「${category.name}」的点单开关恢复默认` : `「${category.name}」的点单开关已保存`,
+    );
+  const saveRoom = (spaceId: number, code: string, outlets: OrderSwitch[] | null) =>
+    run(() => api.put<RoomCategoriesAdmin>(`/api/admin/room-categories/spaces/${spaceId}/order-outlets`, { outlets }), outlets === null ? `${code} 改回跟房型` : `${code} 的点单开关已保存`);
+  const rooms = category.source === 'hotel' ? [] : admin.spaces.filter((sp) => category.businessTypes.includes(sp.businessType));
+  const catValue = category.orderOutlets ?? [...new Set(category.businessTypes.flatMap(defaultOrderSwitches))];
+  return (
+    <Dialog
+      open
+      onClose={busy ? () => {} : onClose}
+      width="max-w-2xl"
+      title={`点单开关 · ${category.name}`}
+      description="开放哪几样点单：关掉的，房态卡片与点单面板不出这个入口、新单也下不了；已挂未结的照常结账。点一下就保存。"
+      footer={
+        <Button variant="secondary" onClick={onClose} disabled={busy}>
+          关闭
+        </Button>
+      }
+    >
+      <div className="space-y-4" data-testid="order-switch-dialog">
+        <section className="space-y-2 rounded-lg border border-line p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <b className="flex-1 text-[14px]">整个房型</b>
+            {category.orderOutlets === null ? (
+              <Badge tone="neutral">默认</Badge>
+            ) : (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void saveCategory(null)} data-testid="order-switch-category-reset">
+                恢复默认
+              </Button>
+            )}
+          </div>
+          <SwitchBoxes value={catValue} disabled={busy} onChange={(v) => void saveCategory(v)} testId="order-switch-category" />
+          {category.orderOutlets === null && <p className="text-[12.5px] text-ink-3">默认：水吧、果吧开，餐饮只在足浴房开（升级前的样子）。</p>}
+        </section>
+        {rooms.length > 0 && (
+          <section className="space-y-2">
+            <b className="text-[14px]">单间覆盖</b>
+            <ul className="divide-y divide-line/70 rounded-lg border border-line" data-testid="order-switch-rooms">
+              {rooms.map((sp) => {
+                const own = sp.orderOutlets !== null;
+                const value = effectiveOrderSwitches(category.orderOutlets, sp.orderOutlets, sp.businessType);
+                return (
+                  <li key={sp.spaceId} className="flex flex-wrap items-center gap-2 px-3 py-2 text-[13px]" data-testid={`order-switch-room-${sp.code}`}>
+                    <span className="num w-16 font-bold">{sp.code}</span>
+                    <span className="min-w-0 flex-1 truncate text-ink-3">{sp.name}</span>
+                    {own ? (
+                      <>
+                        <SwitchBoxes value={value} disabled={busy} onChange={(v) => void saveRoom(sp.spaceId, sp.code, v)} testId={`order-switch-room-${sp.code}`} />
+                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void saveRoom(sp.spaceId, sp.code, null)} data-testid={`order-switch-room-${sp.code}-follow`}>
+                          跟房型
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-ink-3">跟房型（{value.map((o) => ORDER_SWITCH_LABELS[o]).join('、') || '都关了'}）</span>
+                        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void saveRoom(sp.spaceId, sp.code, value)} data-testid={`order-switch-room-${sp.code}-own`}>
+                          单独设
+                        </Button>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>

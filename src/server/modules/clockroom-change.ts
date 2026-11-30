@@ -111,9 +111,11 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
         queueKeyBefore: string | null;
         spaceId: number | null;
         bookingId: number | null;
+        tagCheck: boolean;
+        tagCheckedAt: string | null;
       }[]
     >`
-      SELECT id, session_no, technician_id, item_id, call_type, status, started_at, queue_key_before, space_id, booking_id
+      SELECT id, session_no, technician_id, item_id, call_type, status, started_at, queue_key_before, space_id, booking_id, tag_check, tag_checked_at
       FROM technician_sessions WHERE id = ${sessionId} FOR UPDATE`;
     if (old!.status !== 'waiting' && old!.status !== 'serving') throw conflict('SESSION_CLOSED', `钟单 ${old!.sessionNo} 已结束，不能再换项目`);
     if (lines.length === 0) throw conflict('SESSION_NO_LINES', `钟单 ${old!.sessionNo} 没有有效的挂账，不能换项目（请刷新）`);
@@ -179,6 +181,8 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
               spaceId: old!.spaceId ?? undefined,
               bookingId: old!.bookingId ?? undefined,
               excludeId: oldTech,
+              // 8.2.37：还没到房核对就换了技师的，新技师照样要核对
+              ...(old!.tagCheck && !old!.tagCheckedAt ? { tagCheck: true } : {}),
             },
           },
     });

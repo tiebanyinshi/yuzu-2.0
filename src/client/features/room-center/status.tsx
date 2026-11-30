@@ -100,49 +100,6 @@ export function CountChips({ counts, filter, onFilter, testId }: { counts: RoomC
   );
 }
 
-/**
- * 顶部统计卡行（店主 2026-11-24《房态中心排版优化需求说明》第二节 1）：空闲、在用、待清、维修、已预订五张，大数字 + 小字说明。
- * 口径与下面的数量、分组头一样（这一页签的房间）；点一张只看这一种，再点看全部（与数量那一排同一个筛选）。
- */
-const STAT_NOTES: Record<RoomStatus, string> = {
-  free: '可排房',
-  in_use: '有客人',
-  dirty: '等打扫',
-  maintenance: '暂不能用',
-  booked: '今天有预订',
-};
-
-export function StatCards({ counts, filter, onFilter }: { counts: RoomCounts; filter: RoomStatus | null; onFilter: (s: RoomStatus | null) => void }) {
-  return (
-    <div className="grid grid-cols-2 gap-2.5 min-[560px]:grid-cols-3 lg:grid-cols-5" role="group" aria-label="房态统计" data-testid="rc-stats">
-      {ROOM_STATUSES.map((s) => {
-        const m = STATUS_META[s];
-        const Icon = m.icon;
-        const on = filter === s;
-        return (
-          <button
-            key={s}
-            type="button"
-            onClick={() => onFilter(on ? null : s)}
-            aria-pressed={on}
-            className={cn('flex min-h-[84px] flex-col justify-between rounded-xl border border-l-[6px] px-4 py-3 text-left', m.card, m.bar, on && 'ring-2 ring-current/40', m.text)}
-            data-testid={`rc-stat-${s}`}
-          >
-            <span className="flex items-center gap-1.5 text-[14px] font-bold">
-              <Icon className="size-4" aria-hidden />
-              {ROOM_STATUS_LABELS[s]}
-            </span>
-            <span className="flex items-baseline justify-between gap-2">
-              <b className="num text-[30px] leading-9 text-ink">{counts[ROOM_COUNT_KEY[s]]}</b>
-              <span className="text-[12.5px] text-ink-3">{STAT_NOTES[s]}</span>
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 /** 区域分组头：区域名 + 共 N 间 + 这个区域空闲 / 在用 / 待清 / 维修各几间（第二节 3） */
 export function GroupHead({ name, counts, testId }: { name: string; counts: RoomCounts; testId?: string }) {
   return (

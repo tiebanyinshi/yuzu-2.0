@@ -601,6 +601,7 @@ const clockSession = (id: number, techIndex: number, over: Partial<ClockSession>
   space: null,
   spaceVersion: 0,
   changed: false,
+  needsTagCheck: false,
   ...over,
 });
 const CLOCK_BOARD: ClockroomBoard = {
@@ -964,10 +965,12 @@ const rcGuest = (visitId: number, tagCode: string, guest: string, techNo: string
       endedAt: null,
       amount: 39600,
       unitPrice: 19800,
+      needsTagCheck: false,
     },
   ],
   amount: 39600,
   billAmount: 52800,
+  pending: null,
 });
 const rcRoom = (spaceId: number, code: string, categoryKey: string, kind: RoomCard['kind'], status: RoomCard['status'], extra: Partial<RoomCard> = {}): RoomCard => ({
   key: `s${spaceId}`,
@@ -1000,6 +1003,7 @@ const rcRoom = (spaceId: number, code: string, categoryKey: string, kind: RoomCa
   phase: null,
   plannedEnd: null,
   orders: null,
+  orderOutlets: ['water', 'fruit'],
   ...extra,
 });
 const RC_GUESTS = [rcGuest(990_801, 'A023', '欧阳慕容雪晴（长名字的会员）', '18', '技师小林'), rcGuest(990_802, 'B105', '王先生', '23', '技师阿秀')];
@@ -1041,6 +1045,9 @@ const rcCounts = (list: RoomCard[]) => ({
 });
 const RC_BOARD: RoomCenterBoard = {
   limits: { swapTechMinutes: 15, revokeMinutes: 15, freeAfterClockOffMinutes: 15 },
+  tagCheck: true,
+  awaitTechAlertMinutes: 30,
+  tagAlerts: [],
   statusOnly: false,
   hallZones: [],
   wormholeFee: null,
@@ -1105,7 +1112,8 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await page.route('**/api/room-center/rooms/*/history', (route) => route.fulfill({ json: RC_HISTORY }));
     try {
       await page.goto('/crm/room-center');
-      await expect(page.getByTestId('rc-stats')).toBeVisible();
+      await expect(page.getByTestId('rc-counts')).toBeVisible();
+      await expect(page.getByTestId('rc-stats')).toHaveCount(0);
       await expect(page.getByTestId('rc-today-bookings')).toContainText('待到店 1 张');
       await expectFits(page);
       await expectOnScreen(page, ['rc-booking-YY-SYN-8144-1', 'rc-booking-YY-SYN-8144-2']);

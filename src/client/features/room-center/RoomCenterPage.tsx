@@ -1,5 +1,6 @@
 // 房态中心（8.1.15 / 8.1.16，《浴族系统需求汇总》房态中心 1–4，docs/ROOM_CENTER_V8115.md 第 7 节）：
-//   · 按房型分页签，另有「总览」；每个页签顶上是总数与空闲、在用、待清、维修、已预订各几间（点一下只看这一种）；
+//   · 按房型分页签，另有「总览」；每个页签顶上是空闲、在用、待清、维修、已预订各几间的筛选条（点一下只看这一种）；
+//     8.2.37（店主 2026-11-30《房态中心改造》第一项）：顶部五张彩色统计卡与筛选条重复，去掉了，卡片网格上移；
 //   · 每间房一张卡片（房号、状态、客人、技师、已用时长、金额）：技师服务的房间点卡片登记、派对房点卡片开单、客房点卡片入住或看入住单，
 //     别的（以及卡片右上角的「详情」）打开房间详情——上钟、下钟、续钟、换房、退房、并房、维修、标待清、清洁完成、房间历史；
 //   · 原来的「客房」页（房态看板、平面图、派对房）并进来：客房在「客房」页签里（入住、入住单、改房态、夜审都是原来的对话框），
@@ -32,10 +33,11 @@ import {
   type RoomStatus,
 } from '@shared/room-center';
 import { ROOM_BOARD_LABELS, type RoomBoard } from '@shared/rooms';
-import { api } from '../../lib/api';
+import { spaceLabel } from '@shared/spaces';
+import { api, errorMessage } from '../../lib/api';
 import { useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
-import { cn } from '../../lib/utils';
+import { cn, formatTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -53,13 +55,14 @@ import { CheckoutRoomDialog, ExtendRoomDialog, MaintenanceDialog, MergeRoomDialo
 import { BackfillRoomDialog, RevokeRoomDialog, SwapTechDialog } from './RoomFutianDialogs';
 import { AddItemDialog, GoodsDialog, WormholeDialog } from './RoomExtrasDialogs';
 import { HallOrderDialog } from './HallOrderDialog';
+import { ArriveDialog, AssignDialog } from './AwaitDialogs';
 import { RoomCard as RoomTile } from './RoomCard';
 import { RoomDialog, type RoomDialogAction } from './RoomDialog';
-import { RoomOrderPanel, RoomOrdersDialog, useRoomOrderOutlets } from './RoomOrders';
+import { roomPanelOutlets, RoomOrderPanel, RoomOrdersDialog, useRoomOrderOutlets, type PanelOutlet } from './RoomOrders';
 import { RegisterDialog } from './RegisterDialog';
 import { RoomStateMenu, type MenuAt } from './RoomStateMenu';
 import { TodayBookings } from './TodayBookings';
-import { CountChips, GroupHead, StatCards } from './status';
+import { CountChips, GroupHead } from './status';
 
 /** 「总览」页签的键（房型页签是 c<编号>、没归类的是 other；地址里 tab=hotel、tab=party 指第一个客房、派对房房型） */
 const OVERVIEW = 'all';
@@ -88,6 +91,13 @@ interface RoomPick {
   overnight: boolean;
 }
 const picks = (p: RoomPick) => (r: RoomCard) => (!p.status || r.status === p.status) && (!p.overnight || isOvernightRoom(r));
+/**
+ * 休息大厅的分区筛选（8.2.37，店主 2026-11-30《房态中心改造》第二项 2.2）：地址里的 zone——不带是全部，none 是未分区，数字是分区编号。
+ * 只筛休息大厅的床位，别的房间不受影响
+ */
+type ZonePick = 'all' | 'none' | number;
+const isLobbyBed = (r: RoomCard) => r.kind === 'hall' && isLobbyBusinessType(r.businessType);
+const zonePicks = (z: ZonePick) => (r: RoomCard) => z === 'all' || !isLobbyBed(r) || (z === 'none' ? r.hallZone === null : r.hallZone?.id === z);
 const picking = (p: RoomPick) => !!p.status || p.overnight;
 
 const STAY_RESUME: Record<string, StayAction> = { room_extend: 'extend', room_deposit: 'deposit', room_refund: 'refund', room_close: 'close' };
@@ -139,7 +149,7 @@ function RoomCenterBody() {
   const [usageById, setUsageById] = useState<{ id: number; mode: 'end' | 'cancel' } | null>(null);
   const [forBooking, setForBooking] = useState<BookingDetail | null>(null);
   // 房态点单（回测整改 P08）：点单面板、点单记录；记卡片的 key，看板刷新以后照样对得上
-  const [ordering, setOrdering] = useState<{ key: string; view: 'order' | 'history' } | null>(null);
+  const [ordering, setOrdering] = useState<{ key: string; view: 'order' | 'history'; outlet?: PanelOutlet } | null>(null);
   const orderOutlets = useRoomOrderOutlets();
   // 8.1.40：房号排序（记在这台设备上）
   const [order, setOrderState] = useState<RoomOrder>(readOrder);
@@ -205,6 +215,9 @@ function RoomCenterBody() {
   const filter = (ROOM_STATUSES as readonly string[]).includes(statusParam ?? '') ? (statusParam as RoomStatus) : null;
   // 8.1.40：只看有过夜客人的房间
   const pick: RoomPick = { status: filter, overnight: params.get('overnight') === '1' };
+  const zoneParam = params.get('zone');
+  const zone: ZonePick = zoneParam === 'none' ? 'none' : board.hallZones.some((z) => String(z.id) === zoneParam) ? Number(zoneParam) : 'all';
+  const zoneBar = (list: RoomCard[]) => <ZoneChips board={board} beds={list.filter(isLobbyBed)} zone={zone} onPick={(z) => setParam({ zone: z === 'all' ? null : String(z) })} />;
   const cat = cats.find((c) => c.key === tab) ?? null;
   const hotelTab = cat?.source === 'hotel';
 
@@ -262,10 +275,11 @@ function RoomCenterBody() {
             hint={null}
             area={areaOf(r)}
             highlight={highlighted(r)}
+            awaitAlert={board.awaitTechAlertMinutes}
             onOpen={() => open(r)}
             onMenu={(x, y) => setMenu({ room: r, x, y })}
             onDetail={() => openDetail(r)}
-            onOrder={orderOutlets.length ? () => setOrdering({ key: r.key, view: 'order' }) : undefined}
+            onOrder={roomPanelOutlets(r, orderOutlets).length ? () => setOrdering({ key: r.key, view: 'order' }) : undefined}
           />
         ))}
       </div>
@@ -325,9 +339,8 @@ function RoomCenterBody() {
         <>
           {/* FT-05（福田店 2026-11-26）：筛选类别（区域页签）挪到房态选项（统计卡与状态数量）上面 */}
           <div className="rounded-xl border border-line bg-card p-3" data-testid="rc-category-filter">
-            <Tabs cats={cats} total={board.total.total} active={tab} onPick={(key) => setParam({ tab: key === OVERVIEW ? null : key, status: null })} />
+            <Tabs cats={cats} total={board.total.total} active={tab} onPick={(key) => setParam({ tab: key === OVERVIEW ? null : key, status: null, zone: null })} />
           </div>
-          <StatCards counts={cat ? cat.counts : board.total} filter={filter} onFilter={(st) => setParam({ status: st })} />
           <div className="space-y-2.5 rounded-xl border border-line bg-card p-3" data-testid="rc-filters">
             <div className="flex flex-wrap items-center gap-2">
               <div className="min-w-0 flex-1">
@@ -358,6 +371,8 @@ function RoomCenterBody() {
               />
             </div>
           </div>
+          {/* 8.2.37 第五项：到房核对的异常（手牌填错）与候排超时 */}
+          <TagAlerts board={board} now={now} onOpen={(spaceId) => spaceId !== null && setDetail(spaceId)} />
           {/* 8.1.44：当天的预约单（跟着看板一起取，只读） */}
           {(board.todayBookings ?? []).length > 0 && <TodayBookings bookings={board.todayBookings} />}
           {cat?.hint && (
@@ -399,21 +414,29 @@ function RoomCenterBody() {
               {search.trim() ? (
                 <SearchRooms board={board} q={search} pick={pick} grid={grid} onClear={() => setSearch('')} />
               ) : cat ? (
-                <CategoryRooms board={board} cat={cat} pick={pick} grid={grid} onAll={() => setParam({ status: null, overnight: null })} />
+                <CategoryRooms board={board} cat={cat} pick={pick} zone={zone} zoneBar={zoneBar} grid={grid} onAll={() => setParam({ status: null, overnight: null, zone: null })} />
               ) : (
-                <Overview board={board} pick={pick} grid={grid} onAll={() => setParam({ status: null, overnight: null })} />
+                <Overview board={board} pick={pick} zone={zone} zoneBar={zoneBar} grid={grid} onAll={() => setParam({ status: null, overnight: null, zone: null })} />
               )}
             </div>
           </div>
         </>
       )}
 
-      {orderingRoom && ordering?.view === 'order' && <RoomOrderPanel room={orderingRoom} onClose={() => setOrdering(null)} onHistory={() => setOrdering({ key: orderingRoom.key, view: 'history' })} />}
+      {orderingRoom && ordering?.view === 'order' && (
+        <RoomOrderPanel
+          room={orderingRoom}
+          outlets={roomPanelOutlets(orderingRoom, orderOutlets)}
+          initial={ordering.outlet}
+          onClose={() => setOrdering(null)}
+          onHistory={() => setOrdering({ key: orderingRoom.key, view: 'history' })}
+        />
+      )}
       {orderingRoom && ordering?.view === 'history' && (
         <RoomOrdersDialog
           room={orderingRoom}
           onClose={() => setOrdering(null)}
-          onOrder={orderOutlets.length && orderingRoom.status === 'in_use' ? () => setOrdering({ key: orderingRoom.key, view: 'order' }) : undefined}
+          onOrder={roomPanelOutlets(orderingRoom, orderOutlets).length && orderingRoom.status === 'in_use' ? () => setOrdering({ key: orderingRoom.key, view: 'order' }) : undefined}
         />
       )}
       {menu && <RoomStateMenu at={menu} onClose={() => setMenu(null)} onMaintenance={(room) => room.spaceId !== null && setAction({ spaceId: room.spaceId, a: { kind: 'maintenance' } })} />}
@@ -424,7 +447,8 @@ function RoomCenterBody() {
           limits={board.limits}
           statusOnly={board.statusOnly}
           onClose={() => setDetail(null)}
-          onOrder={orderOutlets.length && detailRoom.status === 'in_use' ? () => (setDetail(null), setOrdering({ key: detailRoom.key, view: 'order' })) : undefined}
+          onOrder={roomPanelOutlets(detailRoom, orderOutlets).length && detailRoom.status === 'in_use' ? () => (setDetail(null), setOrdering({ key: detailRoom.key, view: 'order' })) : undefined}
+          onDining={roomPanelOutlets(detailRoom, orderOutlets).includes('restaurant') ? () => (setDetail(null), setOrdering({ key: detailRoom.key, view: 'order', outlet: 'restaurant' })) : undefined}
           onOrders={() => {
             setDetail(null);
             setOrdering({ key: detailRoom.key, view: 'history' });
@@ -583,9 +607,25 @@ function SearchRooms({ board, q, pick, grid, onClear }: { board: RoomCenterBoard
 }
 
 /** 一个房型页签：卡片（按状态筛过的）；一间都没有、筛完没有的写明 */
-function CategoryRooms({ board, cat, pick, grid, onAll }: { board: RoomCenterBoard; cat: RoomCategoryView; pick: RoomPick; grid: (list: RoomCard[]) => ReactNode; onAll: () => void }) {
+function CategoryRooms({
+  board,
+  cat,
+  pick,
+  zone,
+  zoneBar,
+  grid,
+  onAll,
+}: {
+  board: RoomCenterBoard;
+  cat: RoomCategoryView;
+  pick: RoomPick;
+  zone: ZonePick;
+  zoneBar: (list: RoomCard[]) => ReactNode;
+  grid: (list: RoomCard[]) => ReactNode;
+  onAll: () => void;
+}) {
   const all = board.rooms.filter((r) => r.categoryKey === cat.key);
-  const list = all.filter(picks(pick));
+  const list = all.filter((r) => picks(pick)(r) && zonePicks(zone)(r));
   if (all.length === 0) {
     return (
       <EmptyState
@@ -599,20 +639,22 @@ function CategoryRooms({ board, cat, pick, grid, onAll }: { board: RoomCenterBoa
       />
     );
   }
-  if (list.length === 0) return <NoMatch pick={pick} onAll={onAll} />;
+  const beds = all.some(isLobbyBed);
   return (
     <section aria-label={cat.name} data-testid={`rc-group-${cat.key}`}>
       <GroupHead name={cat.name} counts={cat.counts} testId={`rc-group-head-${cat.key}`} />
-      {grid(list)}
+      {beds && zoneBar(all)}
+      {list.length === 0 ? <NoMatch pick={pick} zone={beds && zone !== 'all'} onAll={onAll} /> : grid(list)}
     </section>
   );
 }
 
-function NoMatch({ pick, onAll }: { pick: RoomPick; onAll: () => void }) {
+function NoMatch({ pick, zone = false, onAll }: { pick: RoomPick; zone?: boolean; onAll: () => void }) {
+  const what = [pick.status ? ROOM_STATUS_LABELS[pick.status] : '', pick.overnight ? '有过夜客人' : ''].filter(Boolean).join('、');
   return (
     <EmptyState
       art="calm"
-      title={`没有${[pick.status ? ROOM_STATUS_LABELS[pick.status] : '', pick.overnight ? '有过夜客人' : ''].filter(Boolean).join('、')}的房间`}
+      title={zone ? `这个分区里没有${what}的床位` : `没有${what}的房间`}
       action={
         <Button variant="secondary" className="h-11" onClick={onAll}>
           看全部
@@ -623,20 +665,41 @@ function NoMatch({ pick, onAll }: { pick: RoomPick; onAll: () => void }) {
 }
 
 /** 总览：按区域（房态中心的房型）分组列全部的房间（按状态筛过的），每组一个分组头：区域名、共几间、各状态几间（排版优化第二节 3） */
-function Overview({ board, pick, grid, onAll }: { board: RoomCenterBoard; pick: RoomPick; grid: (list: RoomCard[]) => ReactNode; onAll: () => void }) {
+function Overview({
+  board,
+  pick,
+  zone,
+  zoneBar,
+  grid,
+  onAll,
+}: {
+  board: RoomCenterBoard;
+  pick: RoomPick;
+  zone: ZonePick;
+  zoneBar: (list: RoomCard[]) => ReactNode;
+  grid: (list: RoomCard[]) => ReactNode;
+  onAll: () => void;
+}) {
   if (board.rooms.length === 0) {
     return <EmptyState art="calm" title="还没有房间" description="房间来自空间台账：店主在「后台 → 空间台账」导入或新建房间，在「房态中心房型」里把业态归到房型以后，这里按房型看房态。" />;
   }
-  const groups = board.categories.map((c) => [c, board.rooms.filter((r) => r.categoryKey === c.key && picks(pick)(r))] as const).filter(([, list]) => list.length > 0);
+  // 有休息大厅床位的分组带分区筛选：选了分区筛完没有床位的，分组照样列出来（不然分区条跟着不见了，换不回别的分区）
+  const groups = board.categories
+    .map((c) => {
+      const all = board.rooms.filter((r) => r.categoryKey === c.key);
+      return [c, all, all.filter((r) => picks(pick)(r) && zonePicks(zone)(r))] as const;
+    })
+    .filter(([, all, list]) => list.length > 0 || (zone !== 'all' && all.some(isLobbyBed) && all.some(picks(pick))));
   return (
     <div className="space-y-6" data-testid="rc-overview">
       {groups.length === 0 && picking(pick) ? (
         <NoMatch pick={pick} onAll={onAll} />
       ) : (
-        groups.map(([c, list]) => (
+        groups.map(([c, all, list]) => (
           <section key={c.key} aria-label={c.name} data-testid={`rc-group-${c.key}`}>
             <GroupHead name={c.name} counts={c.counts} testId={`rc-group-head-${c.key}`} />
-            {grid([...list])}
+            {all.some(isLobbyBed) && zoneBar([...all])}
+            {list.length === 0 ? <p className="py-6 text-center text-[13px] text-ink-3">这个分区里没有符合的床位</p> : grid([...list])}
           </section>
         ))
       )}
@@ -659,6 +722,7 @@ function ActionDialog({ room, a, rooms, board, onClose, onDetail }: { room: Room
         <RegisterDialog
           room={room}
           join={a.join}
+          tagCheck={board.tagCheck}
           onClose={onClose}
           onDetail={onDetail}
           onDone={(board) => {
@@ -742,6 +806,30 @@ function ActionDialog({ room, a, rooms, board, onClose, onDetail }: { room: Room
           }}
         />
       );
+    case 'assign':
+      return (
+        <AssignDialog
+          room={room}
+          guest={a.guest}
+          onClose={onClose}
+          onDone={(next) => {
+            toast({ tone: 'success', title: `${room.code} 已排技师`, body: board.tagCheck ? '技师到房与客人核对手牌后开始计时' : '已派钟' });
+            done(next);
+          }}
+        />
+      );
+    case 'arrive':
+      return (
+        <ArriveDialog
+          session={a.session}
+          room={spaceLabel(room.code, room.name)}
+          onClose={onClose}
+          onDone={() => {
+            toast({ tone: 'success', title: `${a.session.techNo} 号核对通过，开始计时`, body: `${room.code} · ${a.session.itemName}` });
+            done();
+          }}
+        />
+      );
     case 'backfill':
       return (
         <BackfillRoomDialog
@@ -754,4 +842,99 @@ function ActionDialog({ room, a, rooms, board, onClose, onDetail }: { room: Room
         />
       );
   }
+}
+
+/**
+ * 休息大厅的分区筛选条（2.2）：全部 ｜ 未分区 ｜ 各分区（后台设的，按顺序），各带床位数；「未分区」计数 0 也显示（便于发现漏分的床位）。
+ * 分区增删以后看板跟着刷新，这一条跟着变；选中的分区被删了，回到「全部」
+ */
+function ZoneChips({ board, beds, zone, onPick }: { board: RoomCenterBoard; beds: RoomCard[]; zone: ZonePick; onPick: (z: ZonePick) => void }) {
+  const chips: { key: ZonePick; name: string; n: number; testId: string }[] = [
+    { key: 'all', name: '全部', n: beds.length, testId: 'rc-zone-all' },
+    { key: 'none', name: '未分区', n: beds.filter((b) => b.hallZone === null).length, testId: 'rc-zone-none' },
+    ...board.hallZones.map((z) => ({ key: z.id as ZonePick, name: z.name, n: beds.filter((b) => b.hallZone?.id === z.id).length, testId: `rc-zone-${z.name}` })),
+  ];
+  return (
+    <div role="group" aria-label="大厅分区" className="-mx-1 mb-2.5 flex gap-1.5 overflow-x-auto px-1 pb-1 sm:flex-wrap sm:overflow-visible" data-testid="rc-zones">
+      {chips.map((c) => {
+        const on = zone === c.key;
+        return (
+          <button
+            key={String(c.key)}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onPick(c.key)}
+            className={cn(
+              'tap relative inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold whitespace-nowrap',
+              on ? 'border-pine bg-pine-soft text-pine' : 'border-line-strong text-ink-2 hover:border-ink-4',
+            )}
+            data-testid={c.testId}
+          >
+            {c.name}
+            <span className={cn('num', c.key === 'none' && c.n > 0 && !on ? 'text-clay' : 'text-ink-3')}>{c.n}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * 到房核对的异常（8.2.37 5.2）：技师填的手牌号与钟单对不上的，前台核实后点「已处理」；候排超过提醒时长的房间也列在这里（点一下打开那间房）
+ */
+function TagAlerts({ board, now, onOpen }: { board: RoomCenterBoard; now: number; onOpen: (spaceId: number | null) => void }) {
+  const toast = useToast();
+  const refresh = useRefreshRoomCenter();
+  const [busy, setBusy] = useState<number | null>(null);
+  // 按每位候排客人算（同房另一位已在钟上时房间不是「待排钟」，候排的那位照样要提醒）
+  const late = board.awaitTechAlertMinutes > 0 ? board.rooms.filter((r) => r.guests.some((g) => g.pending && (now - new Date(g.since).getTime()) / 60_000 >= board.awaitTechAlertMinutes)) : [];
+  if (board.tagAlerts.length === 0 && late.length === 0) return null;
+  const handle = async (id: number) => {
+    setBusy(id);
+    try {
+      refresh(await api.post<RoomCenterBoard>(`/api/room-center/tag-alerts/${id}/handle`, {}));
+      toast({ tone: 'success', title: '已标为处理' });
+    } catch (e) {
+      toast({ tone: 'error', title: errorMessage(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="space-y-2" data-testid="rc-alerts">
+      {board.tagAlerts.length > 0 && (
+        <Notice tone="error" title={`到房核对异常 ${board.tagAlerts.length} 条：技师填的手牌号对不上，请核实`} data-testid="rc-tag-alerts">
+          <ul className="mt-1 space-y-1.5">
+            {board.tagAlerts.map((a) => (
+              <li key={a.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]" data-testid={`rc-tag-alert-${a.id}`}>
+                <button type="button" className="font-bold underline-offset-2 hover:underline" onClick={() => onOpen(a.spaceId)}>
+                  {a.room}
+                </button>
+                <span>
+                  {a.techNo} 号 {a.techName} 填 <b className="num">{a.enteredTag}</b>，钟单是 <b className="num">{a.expectedTag}</b>
+                </span>
+                <span className="text-ink-3">
+                  {formatTime(a.at)} · {a.staffName}
+                </span>
+                <Button size="sm" variant="secondary" loading={busy === a.id} onClick={() => void handle(a.id)} data-testid={`rc-tag-alert-handle-${a.id}`}>
+                  已处理
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+      {late.length > 0 && (
+        <Notice tone="warning" title={`${late.length} 间房候排超过 ${board.awaitTechAlertMinutes} 分钟还没排技师`} data-testid="rc-await-late">
+          <span className="flex flex-wrap gap-2">
+            {late.map((r) => (
+              <button key={r.key} type="button" className="font-bold underline-offset-2 hover:underline" onClick={() => onOpen(r.spaceId)}>
+                {r.code}
+              </button>
+            ))}
+          </span>
+        </Notice>
+      )}
+    </div>
+  );
 }

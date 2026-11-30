@@ -175,7 +175,9 @@ test.describe('8.1.16 房态中心', () => {
       await clickNav(page, '房态中心');
       await expect(page).toHaveURL(/\/room-center/);
       await expect(page.getByTestId('rc-overview')).toBeVisible();
-      await expect(page.getByTestId('rc-stats')).toBeVisible();
+      // 8.2.37：顶部五张统计卡去掉了，数量在筛选条上
+      await expect(page.getByTestId('rc-counts')).toBeVisible();
+      await expect(page.getByTestId('rc-stats')).toHaveCount(0);
       await expect(page.getByTestId(`rc-group-head-${spaKey}`)).toContainText('SPA 房');
       await page.getByTestId(`rc-tab-${spaKey}`).click();
       await expect(page.getByTestId(`rc-tab-${spaKey}`)).toHaveAttribute('aria-selected', 'true');
@@ -211,8 +213,18 @@ test.describe('8.1.16 房态中心', () => {
       await expect(room1).toHaveAttribute('data-status', 'in_use');
       await expect(room1.getByTestId('rc-guest')).toContainText('E2E 房态一');
       await expect(room1.getByTestId('rc-tech')).toContainText(TECH.name);
-      await expect(room1.getByTestId('rc-elapsed')).toContainText('已用');
+      // 8.2.37：技师到房核对手牌（默认开）——登记后待技师到房核对，技师自己填对客人的手牌号才开始计时
+      await expect(room1.getByTestId('rc-elapsed')).toContainText('待技师到房核对');
       await expect(room1.getByTestId('rc-amount')).toContainText('98.00');
+      const first = (await cardOf(page, SPA1)).guests[0]!.sessions[0]!;
+      expect(first.needsTagCheck).toBe(true);
+      await page.getByTestId(`rc-detail-${SPA1}`).click();
+      await page.getByTestId('rc-room-dialog').getByTestId(`rc-arrive-${first.sessionNo}`).click();
+      await expect(page.getByTestId('rc-arrive-tag')).toHaveValue('');
+      await page.getByTestId('rc-arrive-tag').fill(g1.tag);
+      await page.getByTestId('rc-arrive-submit').click();
+      await expect(page.getByText(`${TECH.techNo} 号核对通过，开始计时`)).toBeVisible();
+      await expect(room1.getByTestId('rc-elapsed')).toContainText('已用');
 
       // ③ 房间详情：换房到 Q392——单与计时不变，原来的房间转待清
       await page.getByTestId(`rc-detail-${SPA1}`).click();
