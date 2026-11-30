@@ -1,5 +1,5 @@
 /**
- * 前端线 8.3.0（docs/FRONTLINE.md 第 5 节）：三页新版的入口。
+ * 前端线 8.3.0（docs/FRONTLINE.md 第 5 节）：新版的入口（8.3.0 三页；第二波加了房态、钟房，第 8 节）。
  *
  * - FrontlineNav：侧栏里排在业务域分组下面的「新版」一栏。展开时三个入口都列出来；收成图标时，屏幕够高（高过 940）
  *   照样列三个，矮一些的只留第一个（其余的在新版页头互相跳），再矮（1280×720 的收银机）就不占地方——那里一列图标
@@ -10,13 +10,22 @@
  * 谁看得到照旧版对应入口的规矩（发卡台、收银台按 deskEntries，点单按「餐饮点单」权限与餐饮功能开没开）。
  * 店主说「换」、新版换到原地址以后，这个文件连同 StoreRail 里挂它的那一行一起删。
  */
-import { Banknote, ConciergeBell, UtensilsCrossed } from 'lucide-react';
+import { Banknote, BedDouble, ConciergeBell, Hourglass, UtensilsCrossed } from 'lucide-react';
 import { NavLink } from 'react-router';
 import { deskEntries } from '@shared/frontdesk';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 
-type PageKey = 'frontdesk' | 'cashier' | 'order';
+type PageKey = 'frontdesk' | 'cashier' | 'order' | 'clockroom' | 'rooms';
+
+/** 能看房态的权限（照导航表里旧版房态中心的入口：storeNav.ts） */
+const ROOM_PERMS = ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'] as const;
+const ROOM_DESK_PERMS = ['room.operate', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'] as const;
+
+/** 房态新版谁能进：照旧版房态中心在导航表里的入口（有任一项权限；只管打扫的还要客房功能开着） */
+export function canSeeRooms(session: ReturnType<typeof useSession>, can: ReturnType<typeof useCan>) {
+  return ROOM_PERMS.some((p) => can(p)) && (session.rooms || ROOM_DESK_PERMS.some((p) => can(p)));
+}
 
 function useFrontlinePages() {
   const session = useSession();
@@ -26,6 +35,9 @@ function useFrontlinePages() {
     { to: '/crm/new/frontdesk', key: 'frontdesk' as PageKey, name: '发卡台', icon: ConciergeBell, show: can('frontdesk.read') && desks.issue },
     { to: '/crm/new/cashier', key: 'cashier' as PageKey, name: '收银台', icon: Banknote, show: can('frontdesk.read') && desks.cashier },
     { to: '/crm/new/order', key: 'order' as PageKey, name: '点单', icon: UtensilsCrossed, show: session.dining && can('dining.order') },
+    // 前端线第二波：房态、钟房（谁看得到照旧版的入口）
+    { to: '/crm/new/rooms', key: 'rooms' as PageKey, name: '房态', icon: BedDouble, show: canSeeRooms(session, can) },
+    { to: '/crm/new/clockroom', key: 'clockroom' as PageKey, name: '钟房', icon: Hourglass, show: session.technicians && can('technician.dispatch') },
   ].filter((x) => x.show);
 }
 

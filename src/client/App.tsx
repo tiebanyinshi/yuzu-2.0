@@ -33,6 +33,9 @@ const CashierPage = lazyPage(() => import('./features/frontdesk/CashierPage').th
 const CashierDeskPage = lazyPage(() => import('./features/frontline/CashierDeskPage').then((m) => m.CashierDeskPage));
 const IssueDeskPage = lazyPage(() => import('./features/frontline/IssueDeskPage').then((m) => m.IssueDeskPage));
 const OrderDeskPage = lazyPage(() => import('./features/frontline/OrderDeskPage').then((m) => m.OrderDeskPage));
+// 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新，先放 /crm/new/*
+const ClockDeskPage = lazyPage(() => import('./features/frontline/ClockDeskPage').then((m) => m.ClockDeskPage));
+const RoomDeskPage = lazyPage(() => import('./features/frontline/RoomDeskPage').then((m) => m.RoomDeskPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
 const LockersPage = lazyPage(() => import('./features/frontdesk/LockersPage').then((m) => m.LockersPage));
 const ComplaintsPage = lazyPage(() => import('./features/frontdesk/ComplaintsPage').then((m) => m.ComplaintsPage));
@@ -506,6 +509,9 @@ const router = createBrowserRouter([
       // 收银申请（8.2.30，docs/V8230_CASHIER.md 第 2 节）：没权限的收银员申请退款、反结账，值班经理批准或驳回
       { path: 'cashier-requests', element: <CashierRequestsPage /> },
       { path: 'clockroom', element: <ClockroomPage /> },
+      // 前端线第二波：钟房、房态的新版（旧版的地址与页面不动）
+      { path: 'new/clockroom', element: <ClockDeskPage /> },
+      { path: 'new/rooms', element: <RoomDeskPage /> },
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了
       { path: 'announcer', element: <AnnouncerPage /> },
       { path: 'tech-board', element: <TechBoardPage /> },
