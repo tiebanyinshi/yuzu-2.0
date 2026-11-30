@@ -15,6 +15,7 @@ import { ChevronDown, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { useSlidingIndicator } from '../lib/motion';
 import { useSession } from '../lib/session';
 import { cn } from '../lib/utils';
+import { FrontlineNav } from '../features/frontline/FrontlineNav';
 import { LogoMark } from './Brand';
 import { Tip, type TipChildProps } from './Tip';
 import { storeDomainOf, useStoreNav, type StoreNavDomain, type StoreNavDomainKey, type StoreNavItem } from './storeNav';
@@ -34,7 +35,7 @@ const DOCKED = '(min-width: 1024px)';
 /** 能悬停的指针（鼠标、触控板）：收起时停在业务域上就弹出二级入口 */
 const HOVER = '(hover: hover) and (pointer: fine)';
 /** 8.2.33（docs/V8233_DESK_LAYOUT.md）：发卡台、收银台上导航只留图标（宽 64），名字停上去或 Tab 聚焦时在右边提示 */
-const ICON_ONLY_PAGES = ['/crm/frontdesk', '/crm/cashier'];
+const ICON_ONLY_PAGES = ['/crm/frontdesk', '/crm/cashier', '/crm/new/frontdesk', '/crm/new/cashier', '/crm/new/order'];
 
 function loadPrefs(): NavPrefs {
   try {
@@ -207,6 +208,8 @@ export function StoreRail({ footer }: { footer: ReactNode }) {
           <Domain key={d.key} domain={d} ctx={ctx} />
         ))}
       </div>
+      {/* 前端线 8.3.0（docs/FRONTLINE.md 第 5 节）：三页新版的入口，排在分组下面；导航表（storeNav）不动 */}
+      <FrontlineNav expanded={expanded} />
       <div className={cn('flex shrink-0 items-center justify-center', expanded ? 'mx-2 gap-1' : 'gap-0.5')}>
         <button
           type="button"
