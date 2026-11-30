@@ -8,8 +8,8 @@ import { loadPacks } from '../src/server/modules/academy/packs';
 const packs = loadPacks();
 
 describe('学堂内置课件包', () => {
-  it('17 门课都能解析；八张地图引用的课都在；每门课有测验、题够抽，题库三档难度都有', () => {
-    expect(packs.courses).toHaveLength(17);
+  it('25 门课都能解析；八张地图引用的课都在；每门课有测验、题够抽，题库三档难度都有', () => {
+    expect(packs.courses).toHaveLength(25);
     expect(Object.values(ACADEMY_PACK_STATE_LABELS)).toEqual(['还没导入', '已导入', '有新内容', '本地改过']);
     expect(packs.paths.map((p) => p.code)).toEqual(['new-hire', 'front-growth', 'bath-growth', 'wellness-growth', 'dining-growth', 'safety-annual', 'lead-growth', 'spa-general']);
     for (const c of packs.courses) {
@@ -19,6 +19,33 @@ describe('学堂内置课件包', () => {
       expect(c.lessons.filter((l) => l.kind === 'article').length, c.code).toBeGreaterThanOrEqual(3);
       expect(new Set(c.questions.map((q) => q.level)).size, c.code).toBe(3);
       if (c.category === 'must_know') expect(c.questions.filter((q) => q.kind === 'recall').length, c.code).toBeGreaterThanOrEqual(4);
+    }
+  });
+
+  it('人文素养（8.3.1，docs/V830_ACADEMY_HUMANITIES.md 第 4 节）：世界哲学史、世界艺术史第 1–4 单元；每课有课中小测，每单元有记忆卡、情景、时间线、对照表与开放思考题', () => {
+    const hum = packs.courses.filter((c) => c.category === 'humanities');
+    expect(hum.map((c) => c.code)).toEqual(['phil-01', 'phil-02', 'phil-03', 'phil-04', 'art-01', 'art-02', 'art-03', 'art-04']);
+    for (const c of hum) {
+      const articles = c.lessons.filter((l) => l.kind === 'article');
+      expect(articles, c.code).toHaveLength(3);
+      for (const l of articles) {
+        expect(l.minutes, `${c.code} ${l.key}`).toBeGreaterThanOrEqual(5);
+        expect(l.minutes, `${c.code} ${l.key}`).toBeLessThanOrEqual(10);
+        expect(l.body, `${c.code} ${l.key} 课中小测`).toContain(':::check');
+        expect(l.body, `${c.code} ${l.key} 本课小结`).toContain('## 本课小结');
+      }
+      const body = articles.map((l) => l.body).join('\n');
+      for (const block of [':::cards', ':::scenario', ':::steps', ':::table']) expect(body, `${c.code} ${block}`).toContain(block);
+      expect(
+        c.lessons.find((l) => l.kind === 'quiz'),
+        c.code,
+      ).toMatchObject({ quizCount: 5, quizPass: 80 });
+      expect(c.questions.length, c.code).toBeGreaterThanOrEqual(16);
+      expect(c.questions.filter((q) => q.kind === 'recall').length, c.code).toBeGreaterThanOrEqual(2);
+      expect(
+        c.questions.every((q) => q.explanation || q.kind === 'recall'),
+        `${c.code} 每题有解析`,
+      ).toBe(true);
     }
   });
 
