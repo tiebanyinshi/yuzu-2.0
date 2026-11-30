@@ -480,6 +480,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '773_hall_bed_no.sql',
   '774_room_order_switches.sql',
   '775_room_await_tag_check.sql',
+  '776_request_reorder.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

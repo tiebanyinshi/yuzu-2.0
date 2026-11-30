@@ -95,7 +95,7 @@ export function assertCustomSpec(spec: MallCustomSpec, imageIds: readonly number
 
 // ───────────────────────── 退回后在原单补资料 ─────────────────────────
 
-const ResubmitLine = z.object({
+export const ResubmitLine = z.object({
   id,
   qtyMilli: z.number().int().positive('数量必须大于 0').max(1_000_000_000),
   /** 以下只对自主申请的行有用（选品的行只能改数量、删行） */
@@ -129,7 +129,7 @@ const ResubmitInput = z.object({
   lines: z.array(ResubmitLine).min(1, '至少留一行').max(50),
 });
 
-interface StoredLine {
+export interface StoredLine {
   id: number;
   materialId: number | null;
   name: string;
@@ -426,7 +426,7 @@ async function rewriteLinesInPlace(tx: Db, requestId: number, stored: StoredLine
   await tx`UPDATE mall_request_quotes SET status = 'proposed', selected_mode = NULL, selected_by = NULL, selected_at = NULL WHERE request_id = ${requestId} AND status = 'selected'`;
 }
 
-async function storedLines(db: Db, requestId: number): Promise<StoredLine[]> {
+export async function storedLines(db: Db, requestId: number): Promise<StoredLine[]> {
   const rows = await db<(Omit<StoredLine, 'imageIds'> & { imageIds: number[] | null })[]>`
     SELECT l.id, l.material_id, l.name, l.purpose, l.qty_milli, l.unit, l.link, l.details, l.ref_price_cents, l.note, l.supplier_id,
            l.mall_sku_code, l.price_version, l.brand_model, l.expected_category, l.reason_text, l.freight_cents, l.tax_rate_bp,

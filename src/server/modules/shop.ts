@@ -57,6 +57,7 @@ import { supplierLicenses } from './inventory/admission';
 import { docDateSchema } from './inventory/common';
 import { loadPurchaseRules } from './inventory/purchase-rules';
 import { createMallRequest, deptPettyToday, exportMallCsv, mallRequest, pagedMall } from './mall';
+import { registerReorderRoute } from './mall-reorder';
 import { versionOf } from './mall-fix';
 import { addQuote, assertCustomSpec, claimMallRequest, CustomSpecInput, customDetails, decideTermination, resubmitMallRequest, selectQuote, terminateMallRequest, withdrawQuote } from './mall-pilot';
 import { pettyBalances, pettyOccupied } from './petty-uses';
@@ -1248,6 +1249,7 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
     await resubmitMallRequest(deps, rid, req.body, req.actor, req.ip);
     return mallRequest(deps, req.actor, rid);
   });
+  registerReorderRoute(app, deps, P); // 8.2.38 按原单再提
   // 8.2.6：终止申购（提单人申请、负责人或 BP 确认）；版本快照
   app.post(`${P}/requests/:id/terminate`, { preHandler: shopper }, async (req) => {
     const rid = parse(idParam, req.params).id;

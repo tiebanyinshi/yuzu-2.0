@@ -13,7 +13,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { formatAmount } from '@shared/money';
 import { can } from '@shared/permissions';
-import { MALL_TERMINATE_PREFIX, MALL_TERMINATION_STATUS_LABELS } from '@shared/mall-fix';
+import { canReorderRequest, isTerminatedRequest, MALL_TERMINATION_STATUS_LABELS } from '@shared/mall-fix';
 import {
   MALL_BATCH_LIMIT,
   MALL_DISPLAY_LABELS,
@@ -268,6 +268,8 @@ export async function createMallRequest(
   beforeWrite?: (tx: Db) => Promise<void>,
   /** 柚子里的商城页面：按页面原样提交的内容算的摘要（明细是按当时的 SKU 拼出来的，SKU 之后改了也不影响原样重提认得出来） */
   requestHashOverride?: string,
+  /** 按原单再提（8.2.38）：新单记下是从哪张原单再提的 */
+  reorderOf?: number,
 ): Promise<MallCreateResult> {
   const input = parse(MallCreateInput, raw);
   const requestHash = requestHashOverride ?? hashRequest({ ...input, clientKey: undefined });
@@ -302,10 +304,11 @@ export async function createMallRequest(
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO purchase_requests (doc_no, department_id, requester_id, need_by, note, status, client_key, priority, approvable_on,
                                        dept_confirm, dept_head_id, dept_confirmed_by, dept_confirmed_at,
-                                       source, external_no, contact_name, store_id, entity_id, budget_project, delivery_address, payment_intent)
+                                       source, external_no, contact_name, store_id, entity_id, budget_project, delivery_address, payment_intent, reorder_of)
         VALUES (${docNo}, ${deptId}, ${actor.id}, ${input.needBy}, ${input.note}, 'submitted', ${input.clientKey}, ${input.priority}, ${approvableOn},
                 ${confirm.state}, ${confirm.headId}, ${confirm.state === 'confirmed' ? actor.id : null}, ${confirm.state === 'confirmed' ? tx`now()` : null},
-                'mall', ${input.externalNo}, ${input.contactName}, ${input.storeId}, ${input.entityId}, ${input.budgetProject}, ${input.deliveryAddress}, ${input.paymentIntent})
+                'mall', ${input.externalNo}, ${input.contactName}, ${input.storeId}, ${input.entityId}, ${input.budgetProject}, ${input.deliveryAddress}, ${input.paymentIntent},
+                ${reorderOf ?? null})
         RETURNING id`;
       await writeLines(tx, row!.id, lines);
       await saveVersion(tx, row!.id, 'submit', actor.id);
@@ -318,7 +321,7 @@ export async function createMallRequest(
         action: 'purchase_request',
         targetType: 'purchase_request',
         targetId: row!.id,
-        detail: { docNo, lines: input.lines.length, source: 'mall', externalNo: input.externalNo },
+        detail: { docNo, lines: input.lines.length, source: 'mall', externalNo: input.externalNo, ...(reorderOf ? { reorderOf } : {}) },
         ip,
       });
       return { id: row!.id, replayed: false };
@@ -339,6 +342,14 @@ export async function createMallRequest(
 }
 
 // ───────────────────────── 读取 ─────────────────────────
+
+/** 按原单再提（8.2.38）：这张单从哪张原单再提的、之后按它再提的新单 */
+async function reorderLinks(db: Db, requestId: number): Promise<{ reorderOf: { id: number; docNo: string } | null; reorderedTo: { id: number; docNo: string }[] }> {
+  const [from] = await db<{ id: number; docNo: string }[]>`
+    SELECT o.id, o.doc_no FROM purchase_requests r JOIN purchase_requests o ON o.id = r.reorder_of WHERE r.id = ${requestId}`;
+  const to = await db<{ id: number; docNo: string }[]>`SELECT id, doc_no FROM purchase_requests WHERE reorder_of = ${requestId} ORDER BY id DESC LIMIT 20`;
+  return { reorderOf: from ? { id: Number(from.id), docNo: from.docNo } : null, reorderedTo: to.map((x) => ({ id: Number(x.id), docNo: x.docNo })) };
+}
 
 /** 进度最后一次变的时刻：需求单本身、审批流水、采购单、收货退货单、询价单、核库、解开采购单关联里最晚的 */
 async function progressTimes(db: Db, ids: number[]): Promise<Map<number, string>> {
@@ -369,7 +380,7 @@ function progressDisplayOf(states: readonly RequestLineProgress['state'][]): Mal
 
 /** 终止申购（8.2.6）：与撤回同一个状态，商城上写「已终止」 */
 function terminatedLabel(r: { status: string; reason: string | null }): string | null {
-  return r.status === 'cancelled' && r.reason?.startsWith(MALL_TERMINATE_PREFIX) ? MALL_TERMINATION_STATUS_LABELS.approved : null;
+  return isTerminatedRequest(r) ? MALL_TERMINATION_STATUS_LABELS.approved : null;
 }
 
 /** 详情（各行进度齐全）合出给商城看的状态 */
@@ -517,12 +528,15 @@ export async function mallRequest(deps: Deps, actor: Actor, requestId: number): 
     fixItems,
     versions,
     termination,
+    ...(await reorderLinks(deps.sql, requestId)),
     can: {
       terminate: ability.terminate,
       decideTermination: ability.decide,
       seePrices: canSeeDealPrices(actor),
       source: canSeeDealPrices(actor) && ['submitted', 'approved'].includes(r.status),
       resubmit: r.status === 'returned' && r.source === 'mall' && (r.requester.id === actor.id || actor.role === 'owner'),
+      // 8.2.38：不采购（被拒绝）、自己撤回的能按原单再提（带出原来的信息、改或补齐后提成新单）；终止了的不能
+      reorder: canReorderRequest(r) && r.source === 'mall' && (r.requester.id === actor.id || actor.role === 'owner'),
       // 与 selectQuote 同一个判断（Codex 审查）：提单人、这个部门的人、提交时记着的主管或部门现在的主管（不在本部门的主管也算）、店主
       confirmPlan: ['submitted', 'approved'].includes(r.status) && (await canConfirmPlan(deps.sql, actor, requestId)),
     },
