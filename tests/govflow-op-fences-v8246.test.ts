@@ -10,8 +10,7 @@ import { api, setup, type TestContext } from './helpers';
 let ctx: TestContext;
 let p: People;
 const c = (u: string) => p.cookies[u]!;
-const create = (clientKey: string, cookie = c('gf_clerk')) =>
-  api(ctx.app, cookie, 'POST', '/api/gf/docs', { clientKey, docType: 'general', title: '合成事项', departmentId: p.deptId });
+const create = (clientKey: string, cookie = c('gf_clerk')) => api(ctx.app, cookie, 'POST', '/api/gf/docs', { clientKey, docType: 'general', title: '合成事项', departmentId: p.deptId });
 const lookup = (key: string, type: string, cookie: string) => api(ctx.app, cookie, 'GET', `/api/erp/ops/${key}?type=${type}`);
 const abandon = (key: string, type: string, cookie: string) => api(ctx.app, cookie, 'POST', `/api/erp/ops/${key}/abandon`, { type });
 
