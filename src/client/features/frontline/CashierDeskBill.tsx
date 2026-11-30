@@ -1,0 +1,617 @@
+/**
+ * 收银台（CashierDeskPage）中间一栏：页签「消费明细 / 操作记录 / 历史账单」；结清、速查、补单台、收款时多出来的那几块也在这一栏。
+ * 只管画：状态、处理函数、按键都在 CashierDeskPage 里，这里全靠 props。
+ */
+import { CircleCheck, ReceiptText, UserRound } from 'lucide-react';
+import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutDetail, type CheckoutPreview, type CheckoutSummary, type MemberDiscountOption } from '@shared/checkout';
+import type { CheckoutCouponOption } from '@shared/coupons';
+import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail } from '@shared/frontdesk';
+import { sortedVisitIds } from '@shared/grants';
+import { rateLabel } from '@shared/line-discount';
+import { formatYuan } from '@shared/money';
+import { TAG_DEPOSIT_METHOD_LABELS, type TagDeposit } from '@shared/tag-deposit';
+import { api } from '../../lib/api';
+import type { useCan } from '../../lib/session';
+import { cn, formatTime } from '../../lib/utils';
+import { LoadFailed } from '../../components/LoadFailed';
+import { Money } from '../../components/Money';
+import type { useToast } from '../../components/Toast';
+import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
+import { PrintButton } from '../print/PrintButton';
+import { ShiftGate } from '../shift/ShiftGate';
+import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
+import type { useBackfill } from '../frontdesk/backfill';
+import { LineOpStrip, type LineOp } from './CashierLineOps';
+import { TRAIL_LABELS, type CountCardPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import { CheckoutReceipt } from '../frontdesk/CheckoutReceipt';
+import { GroupMark } from '../frontdesk/parts';
+import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
+import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
+import { stayText, type useBoard, type useCheckout, type useCheckoutPreview, type useCheckouts, type useRefreshFrontdesk, type useVisit } from '../frontdesk/queries';
+
+/** 中：照 demo——页签「消费明细 / 操作记录 / 历史账单」一直在；明细行能选、能就地做单项操作；收款时这一栏上面多出收款要确认的几块 */
+export function CashierDeskBill({
+  v,
+  open,
+  selectedId,
+  visit,
+  board,
+  now,
+  toast,
+  can,
+  refresh,
+  tab,
+  goTab,
+  hist,
+  histRows,
+  histCur,
+  setHistCur,
+  histId,
+  setHistId,
+  histDetail,
+  setRecordsId,
+  result,
+  nextGuest,
+  lookup,
+  lookupInfo,
+  trail,
+  supplement,
+  setSupplement,
+  paying,
+  op,
+  finish,
+  waitingNos,
+  unstartedOk,
+  showRows,
+  pay,
+  backfill,
+  preview,
+  p,
+  visitIds,
+  total,
+  due,
+  mates,
+  teamKey,
+  canEdit,
+  activeLines,
+  curLine,
+  pickLine,
+  lineOp,
+  setLineOp,
+  activeReduce,
+  setReduce,
+  autoDiscount,
+  countCard,
+  setCardUses,
+  perkCoupon,
+  setPerk,
+  activeCoupons,
+  setCoupons,
+  heldDeposits,
+  refundOp,
+  refundDeposit,
+  payByMap,
+  setPayBy,
+  codeOf,
+}: {
+  v: VisitDetail | null;
+  open: boolean;
+  selectedId: number | null;
+  visit: ReturnType<typeof useVisit>;
+  board: ReturnType<typeof useBoard>;
+  now: number;
+  toast: ReturnType<typeof useToast>;
+  can: ReturnType<typeof useCan>;
+  refresh: ReturnType<typeof useRefreshFrontdesk>;
+  tab: MidTab;
+  goTab: (k: MidTab) => void;
+  hist: ReturnType<typeof useCheckouts>;
+  histRows: CheckoutSummary[];
+  histCur: number;
+  setHistCur: (i: number) => void;
+  histId: number | null;
+  setHistId: (id: number | null) => void;
+  histDetail: ReturnType<typeof useCheckout>;
+  setRecordsId: (id: number | null) => void;
+  result: CheckoutDetail | null;
+  nextGuest: () => void;
+  lookup: string | null;
+  lookupInfo: LookupInfo;
+  trail: VisitDetail['history'];
+  supplement: null | 'add' | 'buy';
+  setSupplement: (x: null | 'add' | 'buy') => void;
+  paying: boolean;
+  op: ReturnType<typeof useFrontdeskOp<CheckoutDetail>>;
+  finish: (detail: CheckoutDetail) => void;
+  waitingNos: string[];
+  unstartedOk: string;
+  showRows: boolean;
+  pay: ReturnType<typeof usePayRows>;
+  backfill: ReturnType<typeof useBackfill>;
+  preview: ReturnType<typeof useCheckoutPreview>;
+  p: CheckoutPreview | undefined;
+  visitIds: number[];
+  total: number | null;
+  due: number | null;
+  mates: Mate[];
+  teamKey: string;
+  canEdit: boolean;
+  activeLines: BillLine[];
+  curLine: BillLine | null;
+  pickLine: (id: number) => void;
+  lineOp: { id: number; start: LineOp | null } | null;
+  setLineOp: (x: { id: number; start: LineOp | null } | null) => void;
+  activeReduce: StagedReduce | null;
+  setReduce: (x: StagedReduce | null) => void;
+  autoDiscount: MemberDiscountOption | null;
+  countCard: CountCardPick;
+  setCardUses: (x: { key: string; uses: Record<number, number> }) => void;
+  perkCoupon: CheckoutCouponOption | null;
+  setPerk: (x: null | { key: string; code: string }) => void;
+  activeCoupons: StagedCoupon[];
+  setCoupons: (x: { key: string; list: StagedCoupon[] }) => void;
+  heldDeposits: TagDeposit[];
+  refundOp: ReturnType<typeof useFrontdeskOp<VisitDetail>>;
+  refundDeposit: (x: VisitDetail, d: TagDeposit) => Promise<void>;
+  payByMap: Record<number, number>;
+  setPayBy: (x: { key: string; map: Record<number, number> }) => void;
+  codeOf: (id: number) => string;
+}) {
+  return (
+    <section className="flex min-h-0 min-w-0 flex-1 basis-[420px] flex-col rounded-[14px] border border-line bg-card" data-testid="bill-main">
+      <div role="tablist" aria-label="中间面板" className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line px-4 py-2">
+        {(
+          [
+            ['lines', '消费明细', null],
+            ['trail', '操作记录', v ? v.history.length : null],
+            ['hist', '历史账单', histRows.length || null],
+          ] as const
+        ).map(([k, label, count]) => (
+          <button
+            key={k}
+            type="button"
+            role="tab"
+            aria-selected={tab === k}
+            onClick={() => goTab(k)}
+            className={cn('h-9 rounded-full px-3.5 text-[13px] font-semibold', tab === k ? 'bg-pine text-paper' : 'text-ink-2 hover:bg-paper-2')}
+            data-testid={`mid-tab-${k}`}
+          >
+            {label}
+            {count !== null && <span className="num ml-1.5 opacity-70">{count}</span>}
+          </button>
+        ))}
+        <span className="ml-auto hidden text-[12px] text-ink-3 md:inline">
+          <Kbd>Ctrl</Kbd> <Kbd>Z</Kbd> 打开操作记录
+        </span>
+      </div>
+
+      {tab === 'hist' ? (
+        histId ? (
+          <div className="flex min-h-0 flex-1 flex-col" data-testid="hist-detail">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-5 py-2.5">
+              <Button variant="secondary" size="sm" onClick={() => setHistId(null)}>
+                返回 <Kbd>Esc</Kbd>
+              </Button>
+              <span className="text-[13px] font-semibold">处理这张账单</span>
+              <span className="ml-auto flex flex-wrap gap-2">
+                <PrintButton path={`/print/checkout/${histId}`} size="sm" testId="hist-print">
+                  补打结账单
+                </PrintButton>
+                <Button variant="secondary" size="sm" onClick={() => setRecordsId(histId)} data-testid="hist-refund">
+                  退款 / 反结账
+                </Button>
+              </span>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              {histDetail.isPending ? (
+                <Skeleton className="h-48" />
+              ) : histDetail.isError && !histDetail.data ? (
+                <LoadFailed title="这张账单没有取回来" onRetry={() => void histDetail.refetch()} />
+              ) : histDetail.data ? (
+                <CheckoutReceipt detail={histDetail.data} />
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col" data-testid="hist-list">
+            <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-5 py-2.5 text-[12.5px] text-ink-3">
+              <span className="font-semibold text-ink-2">今天营业日已结的账单，最新的在上面</span>
+              <span className="ml-auto">
+                <Kbd>↑</Kbd> <Kbd>↓</Kbd> 选择 · <Kbd>Enter</Kbd> 处理这张账单 · <Kbd>Esc</Kbd> 回到明细
+              </span>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {hist.isPending ? (
+                <Skeleton className="m-4 h-40" />
+              ) : hist.isError && !hist.data ? (
+                <LoadFailed title="历史账单没有取回来" onRetry={() => void hist.refetch()} />
+              ) : histRows.length === 0 ? (
+                <p className="px-5 py-10 text-center text-[13px] text-ink-3">今天还没有已结的账单。结完的每一单都会出现在这里，可以补打小票、退款或反结账。</p>
+              ) : (
+                histRows.map((h, i) => (
+                  <div key={h.id} className={cn('flex items-center gap-3 border-b border-line px-5 py-2.5', i === histCur && 'bg-pine-tint')}>
+                    <button
+                      type="button"
+                      onClick={() => setHistCur(i)}
+                      onDoubleClick={() => setHistId(h.id)}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      data-testid={`hist-row-${h.checkoutNo}`}
+                    >
+                      <span className="num w-[48px] shrink-0 text-[12.5px] text-ink-3">{formatTime(h.createdAt)}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13.5px] font-semibold">
+                          <span className="num">No.{h.checkoutNo}</span> · {[...h.tagCodes, ...h.tableNames.map((t) => `桌 ${t}`)].join('、')}
+                        </span>
+                        <span className="block truncate text-[12px] text-ink-3">
+                          {h.methods.map((m) => CHECKOUT_METHOD_LABELS[m]).join(' + ') || '免收'} · {h.operatorName} ·{' '}
+                          <span className={cn('font-semibold', h.status === 'voided' || h.refundedAmount > 0 ? 'text-clay' : 'text-pine')}>
+                            {h.status === 'voided' ? '已反结账' : h.refundedAmount > 0 ? `已退款 ${formatYuan(h.refundedAmount)}` : '已结清'}
+                          </span>
+                        </span>
+                      </span>
+                      <Money cents={h.totalAmount} className={cn('shrink-0 text-[14px] font-semibold', h.status === 'voided' && 'text-ink-4 line-through')} />
+                    </button>
+                    <Button variant="secondary" size="sm" onClick={() => setHistId(h.id)}>
+                      处理
+                    </Button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )
+      ) : result ? (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center" data-testid="checkout-done">
+          <CircleCheck className="size-10 text-pine" />
+          <h2 className="text-[20px] font-bold">已结清 · {result.checkoutNo}</h2>
+          <p className="text-[13px] text-ink-2">
+            手牌 {result.bills.map((b) => b.tagCode ?? b.tableName).join('、')} 已释放，实收 <Money cents={result.totalAmount} size="key" />
+          </p>
+          <div className="mt-2 flex flex-wrap justify-center gap-2">
+            <PrintButton path={`/print/checkout/${result.id}`} size="lg" testId="checkout-print">
+              打印结账单
+            </PrintButton>
+            <Button variant="primary" size="lg" onClick={nextGuest} data-testid="checkout-next">
+              下一位 <Kbd>Enter</Kbd>
+            </Button>
+          </div>
+        </div>
+      ) : !selectedId && lookup ? (
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4" data-testid="lookup-card">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="text-[12.5px] text-ink-3">速查</span>
+            <span className="num text-[24px] leading-none font-bold">{lookup}</span>
+            <span className="rounded-sm bg-paper-3 px-1.5 text-[12px] font-bold text-ink-2">{lookupInfo.status}</span>
+            <span className="ml-auto text-[12px] text-ink-3">
+              <Kbd>Esc</Kbd> 退出速查
+            </span>
+          </div>
+          <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-[13px] md:grid-cols-4">
+            {lookupInfo.facts.map(([k, val]) => (
+              <div key={k}>
+                <dt className="text-[12px] text-ink-3">{k}</dt>
+                <dd className="font-semibold">{val}</dd>
+              </div>
+            ))}
+          </dl>
+          <h3 className="mt-4 text-[13px] font-bold">今天这张牌结过的账单</h3>
+          {lookupInfo.bills.length === 0 ? (
+            <p className="mt-1 text-[12.5px] text-ink-3">今天营业日里没有结过账。往日的单收银员查不了，要值班经理查。</p>
+          ) : (
+            lookupInfo.bills.map((h) => (
+              <div key={h.id} className="mt-1.5 flex items-center gap-3 rounded-[10px] border border-line bg-paper-2 px-3 py-2 text-[13px]">
+                <span className="num w-[48px] shrink-0 text-ink-3">{formatTime(h.createdAt)}</span>
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="num font-semibold">No.{h.checkoutNo}</span> · {h.tagCodes.join('、')} · {h.methods.map((m) => CHECKOUT_METHOD_LABELS[m]).join(' + ') || '免收'} ·{' '}
+                  {h.status === 'voided' ? '已反结账' : h.refundedAmount > 0 ? `已退款 ${formatYuan(h.refundedAmount)}` : '已结清'}
+                </span>
+                <Money cents={h.totalAmount} className="shrink-0 font-semibold" />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    goTab('hist');
+                    setHistId(h.id);
+                  }}
+                >
+                  处理
+                </Button>
+              </div>
+            ))
+          )}
+        </div>
+      ) : !selectedId ? (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+          <ReceiptText className="size-10 text-ink-4" />
+          <h2 className="text-[18px] font-bold">敲牌号开始</h2>
+          <p className="text-[13px] text-ink-3">在页面任意位置直接敲手牌号，回车打开；同组的手牌会一起排在左边。</p>
+        </div>
+      ) : visit.isPending ? (
+        <Skeleton className="m-4 h-64" />
+      ) : visit.isError && !v ? (
+        <LoadFailed title="这张手牌的账单没有取回来" onRetry={() => void visit.refetch()} />
+      ) : !v ? null : tab === 'trail' ? (
+        <div className="flex min-h-0 flex-1 flex-col" data-testid="bill-trail">
+          <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-5 py-2.5 text-[12.5px] text-ink-3">
+            <span className="font-semibold text-ink-2">
+              手牌 <span className="num">{v.tag.code}</span> 这一单的操作记录，最新的在上面
+            </span>
+            <span className="ml-auto">
+              <Kbd>Esc</Kbd> 回到明细
+            </span>
+          </div>
+          <ul className="min-h-0 flex-1 overflow-y-auto">
+            {trail.map((h, i) => (
+              <li key={i} className="flex items-baseline gap-3 border-b border-line px-5 py-2.5 text-[13.5px]">
+                <span className="num w-[48px] shrink-0 text-[12.5px] text-ink-3">{formatTime(h.at)}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="font-semibold">{TRAIL_LABELS[h.kind] ?? '操作'}</span> · {h.text}
+                </span>
+                <span className="shrink-0 text-[12px] text-ink-3">{h.operatorName}</span>
+              </li>
+            ))}
+            {trail.length === 0 && <li className="px-5 py-10 text-center text-[13px] text-ink-3">这一单还没有操作。加单、退项、打折每一步都会记在这里。</li>}
+          </ul>
+          <p className="shrink-0 border-t border-line px-5 py-2 text-[12px] text-ink-3">要撤掉某一步：赠送、打折、改价在明细行上按 → 选「恢复原价」；退掉的项目敲 /bd（补单）重新补。</p>
+        </div>
+      ) : supplement && open ? (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <AddItemsDialog
+            open
+            inline
+            visit={v}
+            buyCodes={supplement === 'buy' ? (board.data?.rules.buyCodes ?? []) : undefined}
+            noKitchen={supplement === 'add'}
+            onClose={() => setSupplement(null)}
+            onDone={(x) => {
+              setSupplement(null);
+              refresh([x.id]);
+              toast({ tone: 'success', title: `已挂到 ${x.tag.code}` });
+            }}
+          />
+        </div>
+      ) : (
+        <>
+          {paying && (
+            <div className="max-h-[55%] shrink-0 space-y-3 overflow-y-auto border-b border-line px-5 py-3 empty:hidden" data-testid="pay-extra">
+              <ShiftGate action="结账" />
+              <PendingPanel op={op} onResolved={finish} />
+              {waitingNos.length > 0 && (
+                <Notice tone="warning" title={`还有 ${waitingNos.length} 张钟单没上钟`}>
+                  {unstartedOk === waitingNos.join(',') ? '已确认，再按一次回车收款。' : '确认收款时会一起撤掉；按回车先确认一次。'}
+                </Notice>
+              )}
+              {(showRows || (pay.rows.length > 0 && !pay.ok)) && (
+                <PaymentsSection
+                  pay={pay}
+                  total={due}
+                  members={p?.members ?? []}
+                  canWallet={can('consume.create') && !backfill.state.active}
+                  coupons={{
+                    options: p?.storeCoupons ?? [],
+                    check: async (code) => {
+                      const r = await api.post<{ found: boolean; option?: CheckoutCouponOption }>('/api/frontdesk/checkout-coupon', { visitIds, code });
+                      return r.found ? r.option! : null;
+                    },
+                  }}
+                  authorize={(amount, reason) => ({
+                    request: { purpose: 'checkout_discount', scope: { visitIds: sortedVisitIds(visitIds), amount, reason } },
+                    lines: [
+                      `手牌 ${(p?.visits ?? []).map((x) => x.tagCode).join('、')} · 应收 ${total !== null ? formatYuan(total) : ''}`,
+                      `${CHECKOUT_METHOD_LABELS.discount} ${formatYuan(amount)}`,
+                      `原因：${reason}`,
+                    ],
+                  })}
+                />
+              )}
+              {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} />}
+            </div>
+          )}
+          <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-5 py-2.5">
+            <span className="text-[12.5px] text-ink-3">手牌</span>
+            <span className="num text-[24px] leading-none font-bold" data-testid="bill-tag">
+              {v.tag.code}
+            </span>
+            <span className="flex items-center gap-1.5 text-[13.5px] font-semibold">
+              <UserRound className="size-4 text-pine" />
+              {v.member ? v.member.name : v.guestLabel || '散客'}
+              {v.memberGrade && <span className="rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep">{v.memberGrade.label}</span>}
+            </span>
+            <span className="num text-[12.5px] text-ink-3">
+              入场 {formatTime(v.checkedInAt)} · 在店 {stayText(v.checkedInAt, now)}
+            </span>
+            {v.group && <GroupMark groupNo={v.group.groupNo} count={mates.filter((m) => !m.merged).length} />}
+            {!open && <span className="rounded-sm bg-paper-3 px-1.5 text-[12px] font-bold text-ink-2">已结账</span>}
+            {v.awayLock && <span className="rounded-sm bg-clay-soft px-1.5 text-[12px] font-bold text-clay">锁牌外出，到 {formatTime(v.awayLock.lockUntil)}</span>}
+            {canEdit && (
+              <span className="ml-auto text-[12px] text-ink-3">
+                <Kbd>↑</Kbd> <Kbd>↓</Kbd> 选择 · <Kbd>→</Kbd> 单项操作 · <Kbd>Del</Kbd> 退项
+              </span>
+            )}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto" data-testid="bill-lines">
+            {v.remarks.some((r) => !r.removed) && (
+              <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line bg-paper-2 px-5 py-2 text-[12.5px]" data-testid="bill-remarks">
+                {v.remarks
+                  .filter((r) => !r.removed)
+                  .map((r) => (
+                    <span key={r.id}>
+                      <span className="font-bold text-ember-deep">{r.scope === 'group' ? '同组备注' : '备注'}</span>
+                      {r.tag && <span className="ml-1 rounded-sm bg-clay-soft px-1 font-bold text-clay">{r.tag}</span>} {r.note} <span className="text-ink-3">（{r.createdByName}）</span>
+                    </span>
+                  ))}
+              </div>
+            )}
+            {v.ticket && (
+              <div className="flex items-center gap-3 border-b border-line px-5 py-2.5">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[14px] font-semibold">门票 · {v.ticket.name}</span>
+                  <span className="block truncate text-[12px] text-ink-3">门票 · {v.ticket.tierLabel} · 按在店时长计，结账那一刻为准</span>
+                </span>
+                <span className="num w-[44px] shrink-0 text-right text-[13.5px] text-ink-2">×1</span>
+                <Money cents={v.ticket.amount} className="w-[104px] shrink-0 justify-end text-[14px] font-semibold" />
+              </div>
+            )}
+            {v.lines.map((l) => {
+              const voided = l.status === 'voided';
+              const cur = canEdit && !voided && l.id === curLine?.id;
+              const net = l.discount ? l.discount.finalAmount : l.amount;
+              return (
+                <div key={l.id}>
+                  <button
+                    type="button"
+                    disabled={voided || !canEdit}
+                    onClick={() => (cur ? setLineOp({ id: l.id, start: null }) : pickLine(l.id))}
+                    aria-pressed={cur}
+                    data-line-row
+                    data-testid={`line-${l.id}`}
+                    className={cn('flex w-full items-center gap-3 border-b border-line px-5 py-2.5 text-left', cur && 'bg-pine-tint', voided && 'text-ink-4')}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className={cn('block truncate text-[14px] font-semibold', voided && 'line-through')}>
+                        {l.name}
+                        {!voided && l.discount && (
+                          <span className="ml-2 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep">
+                            {net === 0 ? '赠送' : l.discount.rate !== null ? rateLabel(l.discount.rate) : '改价'}
+                          </span>
+                        )}
+                      </span>
+                      <span className="block truncate text-[12px] text-ink-3">
+                        {BILL_SOURCE_LABELS[l.source]} · {formatYuan(l.unitPrice)} · {l.postedByName} {formatTime(l.postedAt)}
+                        {voided
+                          ? ` · 已退：${l.voidReason ?? '没写原因'}（${l.voidedByName ?? ''}）`
+                          : l.discount
+                            ? ` · ${l.discount.reason || '没写原因'}（${l.discount.approvedByName ?? l.discount.byName}）`
+                            : ''}
+                      </span>
+                    </span>
+                    <span className="num w-[44px] shrink-0 text-right text-[13.5px]">×{l.quantity}</span>
+                    <span className="flex w-[104px] shrink-0 flex-col items-end">
+                      <Money cents={voided ? l.amount : net} className={cn('text-[14px] font-semibold', voided && 'line-through')} />
+                      {!voided && l.discount && <Money cents={l.amount} className="text-[12px] text-ink-4 line-through" />}
+                    </span>
+                  </button>
+                  {lineOp?.id === l.id && !voided && canEdit && (
+                    <LineOpStrip
+                      key={`${l.id}-${lineOp.start ?? ''}`}
+                      visit={v}
+                      line={l}
+                      rules={board.data?.rules}
+                      start={lineOp.start}
+                      onClose={() => setLineOp(null)}
+                      onDone={(x, message) => {
+                        setLineOp(null);
+                        refresh(mates.length ? mates.map((m) => m.visitId) : [x.id]);
+                        void preview.refetch();
+                        toast({ tone: 'success', title: message });
+                      }}
+                    />
+                  )}
+                </div>
+              );
+            })}
+            {v.lines.length === 0 && <p className="px-5 py-8 text-center text-[13px] text-ink-3">这张手牌还没有挂消费，只有门票。敲 /bd（补单）加项目。</p>}
+          </div>
+          {(activeReduce || Object.keys(payByMap).length > 0 || activeCoupons.length > 0 || heldDeposits.length > 0 || perkCoupon || autoDiscount || countCard) && (
+            <div className="shrink-0 border-t border-line px-5 py-2.5" data-testid="bill-adjust">
+              <div className="text-[12px] font-semibold text-ink-3">整单优惠与调整</div>
+              {activeReduce && (
+                <div className="mt-1 flex items-center gap-3 text-[13.5px]">
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-semibold">整单减免</span> · {activeReduce.reason} <span className="text-[12px] text-ink-3">收款时要经理授权</span>
+                  </span>
+                  <Money cents={-activeReduce.amount} signed className="font-semibold" />
+                  <Button variant="secondary" size="sm" onClick={() => setReduce(null)} disabled={paying}>
+                    撤销
+                  </Button>
+                </div>
+              )}
+              {autoDiscount && (
+                <div className="mt-1 flex items-center gap-3 text-[13.5px]">
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-semibold">会员折扣</span> · {autoDiscount.name} <span className="text-[12px] text-ink-3">收款时自动带上</span>
+                  </span>
+                  <Money cents={-autoDiscount.amount} signed className="font-semibold" />
+                </div>
+              )}
+              {countCard && (
+                <div className="mt-1 flex items-center gap-3 text-[13.5px]">
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-semibold">次卡</span> · {countCard.names}{' '}
+                    <span className={cn('text-[12px]', countCard.problem ? 'font-semibold text-clay' : 'text-ink-3')}>{countCard.problem ?? '用了次卡就不打会员折扣'}</span>
+                  </span>
+                  <Money cents={-countCard.amount} signed className="font-semibold" />
+                  <Button variant="secondary" size="sm" disabled={paying} onClick={() => setCardUses({ key: teamKey, uses: {} })}>
+                    撤销
+                  </Button>
+                </div>
+              )}
+              {perkCoupon && (
+                <div className="mt-1 flex items-center gap-3 text-[13.5px]">
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-semibold">券</span> · {perkCoupon.templateName} <span className="text-[12px] text-ink-3">用了券就不打会员折扣</span>
+                  </span>
+                  <Money cents={-perkCoupon.amount} signed className="font-semibold" />
+                  <Button variant="secondary" size="sm" disabled={paying} onClick={() => setPerk(null)}>
+                    撤销
+                  </Button>
+                </div>
+              )}
+              {activeCoupons.map((c) => (
+                <div key={c.code} className="mt-1 flex items-center gap-3 text-[13.5px]">
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-semibold">团购券</span> · {COUPON_PLATFORM_LABELS[c.platform]} 尾号 {c.code.slice(-4)}
+                    {c.dealName ? ` · ${c.dealName}` : ''} <span className="text-[12px] text-ink-3">收款时自动带上</span>
+                  </span>
+                  <Money cents={-c.amount} signed className="font-semibold" />
+                  <Button variant="secondary" size="sm" disabled={paying} onClick={() => setCoupons({ key: teamKey, list: activeCoupons.filter((y) => y.code !== c.code) })}>
+                    撤销
+                  </Button>
+                </div>
+              ))}
+              {heldDeposits.map((d) => (
+                <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px]">
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-semibold">押金</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}{' '}
+                    <span className="text-[12px] text-ink-3">{d.method === 'wallet' ? '结账时退回会员储值' : '结账时自动抵'}</span>
+                  </span>
+                  <Money cents={d.amount} className="font-semibold" />
+                  <Button variant="secondary" size="sm" disabled={paying || refundOp.busy} onClick={() => void refundDeposit(v, d)}>
+                    退押金
+                  </Button>
+                </div>
+              ))}
+              {Object.entries(payByMap).map(([k, by]) => (
+                <div key={k} className="mt-1 flex items-center gap-3 text-[13.5px]">
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-semibold">代付</span> · 手牌 {codeOf(Number(k))} 由 {codeOf(by)} 买单 <span className="text-[12px] text-ink-3">跟着 {codeOf(by)} 一起结</span>
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={paying}
+                    onClick={() => {
+                      const map = { ...payByMap };
+                      delete map[Number(k)];
+                      setPayBy({ key: teamKey, map });
+                    }}
+                  >
+                    撤销
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-line px-5 py-2.5 text-[12.5px] text-ink-3">
+            <span>
+              本手牌 <span className="num">{activeLines.length}</span> 项{v.ticket ? ' + 门票' : ''}
+            </span>
+            <span>
+              小计 <Money cents={v.bill.amountCents + (v.ticket?.amount ?? 0) - (v.bill.discountCents ?? 0)} className="text-[15px] font-bold text-ink" />
+            </span>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
