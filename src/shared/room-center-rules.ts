@@ -40,6 +40,10 @@ export interface RoomCenterRules {
   wormhole: { businessTypes: string[]; cleanWindows: CleanWindow[]; feeItemId: number | null };
   /** FT-17 ②③：房间里能挂的零售商品与杂项费——这几个分类里的项目（项目在后台「价目」里维护名称、编号、价格） */
   goodsCategories: string[];
+  /** 8.2.37 第五项：技师到房核对手牌（核对通过才开始计时）；店主文档里是固定环节，默认开 */
+  tagCheck: boolean;
+  /** 8.2.37 第五项：候排（先开房、还没排技师）超过几分钟在房态中心提醒前台（0 = 不提醒） */
+  awaitTechAlertMinutes: number;
 }
 
 export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
@@ -49,6 +53,8 @@ export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
   roomFees: [],
   wormhole: { businessTypes: ['虫洞'], cleanWindows: [], feeItemId: null },
   goodsCategories: ['零售', '杂项'],
+  tagCheck: true,
+  awaitTechAlertMinutes: 30,
 };
 
 export const MAX_RULE_MINUTES = 240;
@@ -72,6 +78,8 @@ export function normalizeRoomCenterRules(raw: unknown): RoomCenterRules {
       feeItemId: typeof w.feeItemId === 'number' ? w.feeItemId : null,
     },
     goodsCategories: Array.isArray(r.goodsCategories) ? r.goodsCategories.filter((c) => typeof c === 'string' && c.trim()) : [...DEFAULT_ROOM_CENTER_RULES.goodsCategories],
+    tagCheck: typeof r.tagCheck === 'boolean' ? r.tagCheck : DEFAULT_ROOM_CENTER_RULES.tagCheck,
+    awaitTechAlertMinutes: num(r.awaitTechAlertMinutes, DEFAULT_ROOM_CENTER_RULES.awaitTechAlertMinutes),
   };
 }
 

@@ -671,9 +671,11 @@ export async function lockRequest(tx: Db, requestId: number) {
       deptHeadId: number | null;
       stockCheck: StockCheckState;
       source: PurchaseRequestSummary['source'];
+      /** 退回 / 不采购 / 撤回的原因（终止申购记「终止：」开头） */
+      reason: string | null;
     }[]
   >`
-    SELECT id, status, requester_id, department_id, doc_no, approvable_on, priority, dept_confirm, dept_head_id, stock_check, source
+    SELECT id, status, requester_id, department_id, doc_no, approvable_on, priority, dept_confirm, dept_head_id, stock_check, source, reason
     FROM purchase_requests WHERE id = ${requestId} FOR UPDATE`;
   if (!r) throw notFound('需求单不存在');
   return r;

@@ -133,6 +133,12 @@ async function checkin(page: Page, labels: string[], backdateHours = 0) {
   return tags.map((t) => ({ tag: t.code, visitId: after.tags.find((x) => x.code === t.code)!.visit!.id }));
 }
 
+/** 8.2.37 技师到房核对手牌（默认开）：这个文件测的是开房即上钟的原流程，先关掉，跑完打开 */
+async function setTagCheck(page: Page, on: boolean) {
+  const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
+  if (rules.tagCheck !== on) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, tagCheck: on });
+}
+
 const cardOf = async (page: Page, code: string) => (await getJson<RoomCenterBoard>(page, '/api/room-center')).rooms.find((r) => r.code === code)!;
 
 async function ensureSpaces(page: Page) {
@@ -154,20 +160,27 @@ async function freeRoom(page: Page, code: string) {
 }
 
 test.describe('福田店整改 2026-11-26', () => {
+  test.afterAll(async ({ browser }) => {
+    const page = await browser.newPage();
+    await login(page, 'linlan');
+    await setTagCheck(page, true);
+    await page.close();
+  });
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会写数据的流程只在门店电脑尺寸执行一次');
   test.setTimeout(180_000);
 
-  test('批次 1：FT-05 页签在统计卡上面；FT-01 点房间直接弹出详情与动作；FT-08 右键设置房态', async ({ page }) => {
+  test('批次 1：FT-05 页签在状态数量上面；FT-01 点房间直接弹出详情与动作；FT-08 右键设置房态', async ({ page }) => {
     await login(page, 'linlan');
     await ensureSpaces(page);
     for (const code of SPACES.map((s) => s[0])) await freeRoom(page, code);
     await page.goto('/room-center');
     await expect(page.getByTestId('room-center')).toBeVisible();
 
-    // FT-05：筛选类别（区域页签）在房态选项（统计卡、状态数量）上面
+    // FT-05：筛选类别（区域页签）在房态选项（状态数量）上面；8.2.37 起统计卡去掉了，数量在筛选条上
     const tabsBox = await page.getByTestId('rc-category-filter').boundingBox();
-    const statsBox = await page.getByTestId('rc-stats').boundingBox();
-    expect(tabsBox && statsBox && tabsBox.y < statsBox.y, '区域页签在统计卡上面').toBe(true);
+    const statsBox = await page.getByTestId('rc-counts').boundingBox();
+    expect(tabsBox && statsBox && tabsBox.y < statsBox.y, '区域页签在状态数量上面').toBe(true);
+    await expect(page.getByTestId('rc-stats')).toHaveCount(0);
 
     // FT-01：点空闲的房间直接弹出「详情与动作」，里面有登记、标为待清、维修；没有右侧详情栏
     await page.getByTestId('rc-search').fill(R1);
@@ -236,6 +249,7 @@ test.describe('福田店整改 2026-11-26', () => {
 
   test('批次 2：FT-02 输编号即选；FT-07 括单；FT-06 换技师；FT-09 撤房；FT-19 补单；后台规则', async ({ page }) => {
     await login(page, 'linlan');
+    await setTagCheck(page, false);
     await ensureSpaces(page);
     await ensureService(page);
     for (const code of SPACES.map((s) => s[0])) await clearRoom(page, code);
@@ -356,6 +370,7 @@ test.describe('福田店整改 2026-11-26', () => {
 
   test('批次 3：FT-03 留宿确认单补传；FT-04 待清卡片标留宿；FT-13 康美部只看房态与手牌号', async ({ page }) => {
     await login(page, 'linlan');
+    await setTagCheck(page, false);
     await ensureSpaces(page);
     await ensureService(page);
     for (const code of SPACES.map((s) => s[0])) await clearRoom(page, code);
@@ -451,6 +466,7 @@ test.describe('福田店整改 2026-11-26', () => {
 
   test('批次 4：FT-15 分区、FT-16 大厅开单、FT-12 下钟即空、FT-14 加项目、FT-17 零售与足浴点餐、FT-18 虫洞', async ({ page }) => {
     await login(page, 'linlan');
+    await setTagCheck(page, false);
     await ensureSpaces(page);
     await ensureService(page);
     await ensureDrinks(page);
@@ -557,7 +573,7 @@ test.describe('福田店整改 2026-11-26', () => {
     await expect(page.getByText('已挂到手牌上')).toBeVisible();
     expect((await getJson<{ bill: { amountCents: number } }>(page, `/api/frontdesk/visits/${c!.visitId}`)).bill.amountCents).toBe(ITEM.price * 2 + CIG.price);
 
-    // FT-17：足浴房「点餐」带着手牌进点单页（餐厅、水吧、果吧都能点）
+    // FT-17：足浴房「点餐」——8.2.37 起不跳点单页，在房态中心弹出点单面板，打开在「餐饮」页签（餐饮、水吧、果吧都能点）
     const [f] = await checkin(page, ['E2E 足浴点餐']);
     const foot = await cardOf(page, FOOT);
     await send(page, 'post', `/api/room-center/rooms/${foot.spaceId}/register`, {
@@ -576,8 +592,12 @@ test.describe('福田店整改 2026-11-26', () => {
     await page.getByTestId('rc-search').fill(FOOT);
     await page.getByTestId(`rc-open-${FOOT}`).click();
     await d.getByTestId('rc-act-dining').click();
-    await expect(page).toHaveURL(/\/crm\/dining/);
-    await expect(page.getByTestId('dining-guest')).toContainText('E2E 足浴点餐');
+    const panel = page.getByTestId('room-order-panel');
+    await expect(panel).toBeVisible();
+    await expect(page).toHaveURL(/\/room-center/);
+    await expect(panel.getByRole('radio', { name: '餐饮' })).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
 
     // FT-18：虫洞下单三步（手牌、性别、虫洞号）收费用；客人离开以后空闲
     const [w] = await checkin(page, ['E2E 虫洞']);

@@ -17,6 +17,7 @@ import { currentStoreId } from '../lib/store-context';
 
 export interface SpaceRow {
   id: number;
+  /** 显示的房号：空间编码；休息大厅自定义了床位号的是床位号（8.2.37，迁移 773） */
   code: string;
   displayName: string;
   businessType: string;
@@ -61,6 +62,8 @@ export interface SessionFact {
   endedAt: string | null;
   amount: number;
   unitPrice: number | null;
+  /** 要技师到房核对手牌、还没核对（8.2.37） */
+  needsTagCheck: boolean;
 }
 
 export interface VisitFact {
@@ -77,7 +80,13 @@ export interface RegistrationFact {
   id: number;
   spaceId: number;
   visitId: number;
-  sessionId: number;
+  /** 登记时建的钟单；候排（8.2.37，还没排技师）的为 null */
+  sessionId: number | null;
+  /** 候排的项目、档次、钟数（8.2.37）；不是候排的为 null */
+  pendingItemId: number | null;
+  pendingItemName: string | null;
+  pendingTier: 'standard' | 'professional' | 'premium' | null;
+  pendingQuantity: number | null;
   sellerNo: string;
   sellerName: string;
   note: string;
@@ -129,10 +138,10 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
   const only = (col: string) => (ids ? db`AND ${db(col)} IN ${db(ids)}` : db``);
   const store = currentStoreId();
   const spaces = await db<SpaceRow[]>`
-    SELECT sp.id, sp.code, sp.display_name, sp.business_type, sp.capacity, sp.active, sp.sellable, f.code AS floor_code, sp.created_at
+    SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name, sp.business_type, sp.capacity, sp.active, sp.sellable, f.code AS floor_code, sp.created_at
     FROM spaces sp JOIN floors f ON f.id = sp.floor_id
     WHERE sp.store_id = ${store} ${only('sp.id')}
-    ORDER BY f.sort_order, f.code, sp.code`;
+    ORDER BY f.sort_order, f.code, coalesce(sp.bed_no, sp.code)`;
   const states = await db<StateRow[]>`
     SELECT st.space_id, st.cleaned_at, st.dirty_at, st.dirty_note, st.maintenance, st.maintenance_reason, st.maintenance_until, st.maintenance_at,
            ms.display_name AS maintenance_by_name, st.merged_into, st.version
@@ -140,14 +149,15 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
     WHERE st.store_id = ${store} ${only('st.space_id')}`;
   // 开着的登记单（客人还在店；结账、撤销来访时登记单一起结束，这里再按来访核对一次）
   const regs = await db<RegistrationFact[]>`
-    SELECT r.id, r.space_id, r.visit_id, r.session_id, r.seller_no, r.seller_name, r.note, r.opened_at, r.overnight, r.kind
-    FROM room_registrations r JOIN visits v ON v.id = r.visit_id
+    SELECT r.id, r.space_id, r.visit_id, r.session_id, r.seller_no, r.seller_name, r.note, r.opened_at, r.overnight, r.kind,
+           r.pending_item_id, pi.name AS pending_item_name, r.pending_tier, r.pending_quantity
+    FROM room_registrations r JOIN visits v ON v.id = r.visit_id LEFT JOIN service_items pi ON pi.id = r.pending_item_id
     WHERE r.status = 'open' AND v.status = 'open' AND r.store_id = ${store} ${only('r.space_id')}
     ORDER BY r.id`;
   // 钟单：在这些房间里还没结束的；加上登记了的客人这次登记里的钟单（做完的也要：下钟以后客人还在房里，金额也算它）
   const sessions = await db<SessionFact[]>`
     SELECT s.id, s.session_no, s.space_id, s.space_version, s.visit_id, s.technician_id, t.tech_no, t.name AS tech_name, s.item_id, i.name AS item_name,
-           s.call_type, s.clocks, s.minutes, s.status, s.created_at, s.started_at, s.ended_at,
+           s.call_type, s.clocks, s.minutes, s.status, s.created_at, s.started_at, s.ended_at, (s.tag_check AND s.tag_checked_at IS NULL) AS needs_tag_check,
            (SELECT coalesce(sum(l.amount), 0)::int FROM bill_lines l WHERE l.session_id = s.id AND l.status = 'active') AS amount,
            (SELECT l.unit_price FROM bill_lines l WHERE l.session_id = s.id AND l.status = 'active' ORDER BY l.id LIMIT 1) AS unit_price
     FROM technician_sessions s JOIN visits v ON v.id = s.visit_id JOIN technicians t ON t.id = s.technician_id JOIN service_items i ON i.id = s.item_id
@@ -195,8 +205,9 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
     const lobby = isLobbyBusinessType(sp.businessType);
     const guests: GuestFact[] = mine.flatMap((r) => {
       const visit = visits.get(Number(r.visitId));
-      const mineSessions = sessions.filter((s) => Number(s.visitId) === Number(r.visitId) && Number(s.id) >= Number(r.sessionId));
-      if (lobby && !mineSessions.some((s) => s.status !== 'done')) return [];
+      // 候排的（8.2.37，还没排技师）：这次登记里还没有钟单，床位照样占着
+      const mineSessions = r.sessionId === null ? [] : sessions.filter((s) => Number(s.visitId) === Number(r.visitId) && Number(s.id) >= Number(r.sessionId));
+      if (lobby && r.sessionId !== null && !mineSessions.some((s) => s.status !== 'done')) return [];
       return visit ? [{ registration: r, visit, sessions: mineSessions }] : [];
     });
     // 钟房直接派进这间房、没有登记单的：一位客人一组，只算还没结束的钟

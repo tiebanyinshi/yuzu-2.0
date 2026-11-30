@@ -214,7 +214,11 @@ export interface MallRequest {
    * 这个账号：能不能看价格、能不能接单记方案、能不能在原单补资料、能不能确认方案；
    * terminate（8.2.6）direct 直接终止、request 申请终止（等负责人或 BP 确认）、null 不能；decideTermination 能确认别人申请的终止
    */
-  can: { seePrices: boolean; source: boolean; resubmit: boolean; confirmPlan: boolean; terminate: 'direct' | 'request' | null; decideTermination: boolean };
+  /** reorder：按原单再提（8.2.38：不采购、撤回的，提单人或店主；终止了的没有） */
+  can: { seePrices: boolean; source: boolean; resubmit: boolean; reorder: boolean; confirmPlan: boolean; terminate: 'direct' | 'request' | null; decideTermination: boolean };
+  /** 按原单再提（8.2.38）：这张单从哪张原单再提的；之后按这张再提的新单（最近的在前） */
+  reorderOf: { id: number; docNo: string } | null;
+  reorderedTo: { id: number; docNo: string }[];
 }
 
 /** 列表、批量查状态的一行（不带明细） */

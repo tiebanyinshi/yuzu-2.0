@@ -33,7 +33,7 @@ interface Req {
   fixItems: { id: number; round: number; lineId: number | null; field: string; originalValue: string; suppliedValue: string | null; resolvedAt: string | null }[];
   versions: { versionNo: number; mode: string }[];
   termination: { status: string; reason: string; requestedAt: string } | null;
-  can: { resubmit: boolean; terminate: 'direct' | 'request' | null; decideTermination: boolean };
+  can: { resubmit: boolean; reorder: boolean; terminate: 'direct' | 'request' | null; decideTermination: boolean };
   approvals: { action: string; reason: string }[];
 }
 
@@ -369,5 +369,63 @@ describe('用例 C：终止该申购（Q5：部门负责人或 BP 确认）', ()
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body).toMatchObject({ result: 'terminated', request: { status: 'cancelled', displayLabel: '已终止' } });
     expect((await api(ctx.app, barHead, 'POST', `/api/erp/shop/requests/${r.id}/terminate`, { clientKey: randomUUID(), reason: '重复申请' })).body.error.code).toBe('INVALID_STATE');
+  });
+});
+
+describe('8.2.38 按原单再提（店主 2026-11-30）', () => {
+  const reorder = (cookie: string, r: Req, over: Record<string, unknown> = {}) =>
+    api(ctx.app, cookie, 'POST', `/api/erp/shop/requests/${r.id}/reorder`, {
+      clientKey: randomUUID(),
+      contactName: '水吧小李',
+      budgetProject: '水吧物料',
+      needBy: shiftDate(today, 13),
+      deliveryAddress: '总店水吧',
+      priority: 'normal',
+      note: '',
+      lines: r.lines.map((l) => ({ id: l.id, qtyMilli: l.qtyMilli })),
+      ...over,
+    });
+
+  it('不采购（被拒绝）的：带出原来的信息，改或补齐后提成新单（原单不动）；只有提单人能提；同一个编号不重复建', async () => {
+    const r = await ready('展示立牌 R');
+    expect((await api(ctx.app, buyer, 'POST', `/api/erp/requests/${r.id}/reject`, { reason: '预算不够' })).status).toBe(200);
+    const back = await detail(bar, r.id);
+    expect(back).toMatchObject({ status: 'rejected', reason: '预算不够' });
+    expect(back.can).toMatchObject({ resubmit: false, reorder: true });
+    expect((await reorder(other, back)).status).toBe(403);
+    const key = randomUUID();
+    const res = await reorder(bar, back, { clientKey: key, lines: [{ id: back.lines[0]!.id, qtyMilli: q(6), customSpec: { ...back.lines[0]!.customSpec, color: '哑光白' } }] });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    const fresh = res.body.request as Req & { reorderOf: { id: number; docNo: string } | null };
+    expect(fresh.docNo).not.toBe(r.docNo);
+    expect(fresh).toMatchObject({ status: 'submitted', reorderOf: { id: r.id, docNo: r.docNo } });
+    expect(fresh.lines).toHaveLength(1);
+    expect(fresh.lines[0]).toMatchObject({ name: back.lines[0]!.name, qtyMilli: q(6), imageIds: back.lines[0]!.imageIds });
+    expect(fresh.lines[0]!.customSpec).toMatchObject({ color: '哑光白', material: back.lines[0]!.customSpec!.material });
+    // 原单不动，详情里看得到按它再提的新单
+    const orig = (await detail(bar, r.id)) as Req & { reorderedTo: { id: number }[] };
+    expect(orig).toMatchObject({ status: 'rejected', docNo: r.docNo });
+    expect(orig.reorderedTo.map((x) => x.id)).toEqual([fresh.id]);
+    // 原样重提（回复丢了）：认得是同一张，不再建
+    const again = await reorder(bar, back, { clientKey: key, lines: [{ id: back.lines[0]!.id, qtyMilli: q(6), customSpec: { ...back.lines[0]!.customSpec, color: '哑光白' } }] });
+    expect(again.status).toBe(200);
+    expect((again.body.request as Req).id).toBe(fresh.id);
+    // 新单在审核中：不能再按它再提；退回的照旧在原单补资料、不走这里
+    expect((await reorder(bar, fresh as Req)).body.error.code).toBe('INVALID_STATE');
+  });
+
+  it('自己撤回的也能按原单再提；终止了的不能（没有入口，服务端也拦）', async () => {
+    const r = await ready('展示立牌 W');
+    expect((await api(ctx.app, bar, 'POST', `/api/erp/requests/${r.id}/cancel`, { reason: '先撤回改改' })).status).toBe(200);
+    const w = await detail(bar, r.id);
+    expect(w.can).toMatchObject({ reorder: true });
+    expect((await reorder(bar, w, { note: '改好了' })).status).toBe(201);
+    const t = await ready('展示立牌 T');
+    expect((await api(ctx.app, barHead, 'POST', `/api/erp/shop/requests/${t.id}/terminate`, { clientKey: randomUUID(), reason: '不买了' })).body.result).toBe('terminated');
+    const end = await detail(bar, t.id);
+    expect(end.can).toMatchObject({ resubmit: false, reorder: false });
+    const blocked = await reorder(bar, end);
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error.code).toBe('REQUEST_TERMINATED');
   });
 });

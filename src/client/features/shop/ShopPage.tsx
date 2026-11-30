@@ -14,6 +14,7 @@ import { ArrowLeft, Building2, ClipboardList, Download, Eye, LayoutDashboard, Pa
 import { formatYuan } from '@shared/money';
 import { formatQty, parseQty } from '@shared/quantity';
 import { MALL_GROUP_LABELS, MALL_REQUEST_GROUPS, type MallDisplayStatus, type MallRequest, type MallRequestBrief, type MallRequestGroup } from '@shared/mall';
+import { isTerminatedRequest } from '@shared/mall-fix';
 import { MALL_CUSTOM_KIND_LABELS, PAYMENT_INTENT_LABELS, PRIORITY_LABELS, REQUEST_PRIORITIES, type RequestPriority } from '@shared/requests';
 import {
   buildCompareOffers,
@@ -1098,6 +1099,8 @@ function RequestDetail({ id, cart, setCart, c }: { id: number; cart: Cart; setCa
   if (q.error) return <LoadFailed title="需求单没有取回来" onRetry={() => void q.refetch()} retrying={q.isFetching} />;
   const r = q.data;
   const ended = ['returned', 'rejected', 'cancelled'].includes(r.displayStatus);
+  // 8.2.38：终止了的申购到此为止，不能按原单再提
+  const terminated = isTerminatedRequest(r);
   // 按原单再提：选品的行按 SKU 编码找回现在的报价加进清单（找不到、不能买的跳过并提示）
   const reorder = () => {
     const lines: CartLine[] = [];
@@ -1122,9 +1125,39 @@ function RequestDetail({ id, cart, setCart, c }: { id: number; cart: Cart; setCa
       </Link>
 
       {/* FR-08：退回 / 不采购 / 撤回原因置顶展示 */}
-      {r.reason && ended && !r.can.resubmit && <Notice tone={r.displayStatus === 'returned' ? 'warning' : 'info'} title={`${r.displayLabel}：${r.reason}`} data-testid="shop-request-reason" />}
-      {/* 退回的（8.1.51）：在原单上补资料、重新提交 */}
+      {r.reason && ended && !r.can.resubmit && !r.can.reorder && (
+        <Notice tone={r.displayStatus === 'returned' ? 'warning' : 'info'} title={`${r.displayLabel}：${r.reason}`} data-testid="shop-request-reason" />
+      )}
+      {/* 退回的（8.1.51）：在原单上补资料、重新提交；8.2.38 起不采购、撤回的也在这里「按原单再提」（原来的信息带出来改或补） */}
       {r.can.resubmit && <ResubmitPanel r={r} categories={c.categories.map((x) => x.name)} onDone={replace} />}
+      {r.can.reorder && <ResubmitPanel reorder r={r} categories={c.categories.map((x) => x.name)} onDone={replace} onReordered={(next) => navigate(`${BASE}/mine/${next.id}`)} />}
+      {/* 8.2.38：按原单再提的来龙去脉 */}
+      {(r.reorderOf || r.reorderedTo.length > 0) && (
+        <p className="text-[12.5px] text-ink-2" data-testid="shop-reorder-links">
+          {r.reorderOf && (
+            <>
+              由原单{' '}
+              <Link className="font-semibold text-lake hover:underline" to={`${BASE}/mine/${r.reorderOf.id}`}>
+                {r.reorderOf.docNo}
+              </Link>{' '}
+              按原单再提。
+            </>
+          )}
+          {r.reorderedTo.length > 0 && (
+            <>
+              已按这张再提：
+              {r.reorderedTo.map((x, i) => (
+                <span key={x.id}>
+                  {i > 0 && '、'}
+                  <Link className="font-semibold text-lake hover:underline" to={`${BASE}/mine/${x.id}`}>
+                    {x.docNo}
+                  </Link>
+                </span>
+              ))}
+            </>
+          )}
+        </p>
+      )}
 
       <Card className="space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-2">
@@ -1208,7 +1241,8 @@ function RequestDetail({ id, cart, setCart, c }: { id: number; cart: Cart; setCa
       {/* 8.2.6：终止申购、退回补资料记录、提交版本 */}
       <MallFixSection r={r} onChange={replace} />
       <div className="flex flex-wrap justify-end gap-2">
-        {ended && r.lines.some((l) => l.skuCode) && (
+        {/* 别人的单（不能按原单再提）：照旧把选品加进自己的清单另提一张；终止了的不给（8.2.38） */}
+        {ended && !terminated && !r.can.resubmit && !r.can.reorder && r.lines.some((l) => l.skuCode) && (
           <Button variant="primary" onClick={reorder} data-testid="shop-reorder">
             按原单再提
           </Button>

@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ISO_DATE } from '@shared/business-date';
 import { guard, guardAny } from '../auth/guard';
+import { arriveSession } from './clockroom-arrive';
 import type { Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { idParam, parse } from '../lib/validate';
@@ -64,6 +65,10 @@ export function registerClockroomRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/clockroom/sessions/:id/space', { preHandler: guard('technician.dispatch') }, async (req) => setSessionSpace(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
 
   app.post('/api/clockroom/sessions/:id/start', { preHandler: guard('technician.dispatch') }, async (req) => startSession(deps, parse(idParam, req.params).id, ctxOf(req)));
+  // 8.2.37：技师到房核对手牌（钟房、房态中心都能点；技师自己填客人的手牌号）
+  app.post('/api/clockroom/sessions/:id/arrive', { preHandler: guardAny('technician.dispatch', 'room.operate') }, async (req) =>
+    arriveSession(deps, parse(idParam, req.params).id, req.body, ctxOf(req)),
+  );
   app.post('/api/clockroom/sessions/:id/finish', { preHandler: guard('technician.dispatch') }, async (req) => finishSession(deps, parse(idParam, req.params).id, ctxOf(req)));
   app.post('/api/clockroom/sessions/:id/void', { preHandler: guard('technician.dispatch', 'frontdesk.operate') }, async (req) =>
     voidSession(deps, parse(idParam, req.params).id, req.body, ctxOf(req)),

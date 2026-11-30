@@ -309,6 +309,8 @@
 - **8.2.33 发卡台 / 收银台布局主次（店主 2026-11-29，`docs/V8233_DESK_LAYOUT.md`）**：先于采购链路发版；采购链路那一版（原排 8.2.32，迁移 `770`–`779`）合并时改为 8.2.34，免得 main 的版本号倒退。没有迁移。
 - **8.2.35 过渡期：柚子饭堂的账号也能登录员工小程序（店主 2026-11-29「请你给最新版号」，`docs/ACCOUNT_UNIFY.md` 第 4 节，迁移 `652`，员工小程序 1.2.0）**：主线开发会话的 [PR #78](https://github.com/tiebanyinshi/yuzu-2.0/pull/78)。8.2.34 照旧留给采购链路那一版；本版先合并的话，采购链路合并时顺延到 8.2.36，免得 main 的版本号倒退。
 - **8.2.36 采购链路（R1–R9，迁移 `770`、`771`）+ WCP（RD-01–RD-06；Codex 审查 4acb976 的 P1 补迁移 `772`）**：8.2.35 先合并，按上一条顺延成 8.2.36；设计见 `docs/V8232_PROCUREMENT.md`、`docs/V8232_WCP.md`（文件名沿用原排的 8.2.32）。
+- **8.2.37 房态中心改造（店主 2026-11-30《房态中心改造 — 需求开发文档》六项，迁移 `773`–`775`，设计见 `docs/V8237_ROOM_CENTER.md`）**：去掉统计卡、大厅分区删除确认与筛选、床位自定义编号、足浴房窗口内点餐、轮钟先开房候排与技师到房核对手牌、房间点单开关。
+- **8.2.38 采购商城按原单再提（店主 2026-11-30，迁移 `776`，设计见 `docs/V8238_MALL_REORDER.md`）**：不采购、撤回的带出原来的信息改或补后提成新单；终止的不能再提。8.2.37 留给房态中心改造（迁移 `773`–`775`）。
 - **8.2.19（`610`–`619`，原排 8.2.9）**：《新店系统需求现场走场确认》第一节第 2 条（水吧：首杯免费、赠标签、取餐叫号与扫码看进度；设计见 `docs/V82219_WATER_BAR.md`）。
   - `610`（`610_pickup_v829.sql`）：取餐号 `pickup_tickets`（只追加，同一店同一营业日号唯一、随机编号给客人扫码）。回滚 `docs/rollback/610_pickup_v829.down.sql`。
 - **8.2.6 采购商城 v0.2（`580`–`589`）**：《汤崎 ERP｜采购商城模块 需求变更文档 v0.2》（店主 2026-11-27，设计见 `docs/MALL_V826.md`）——分批发配与物料发配记录、退回逐项标必补、版本快照、终止申购、收货待判。
@@ -332,6 +334,12 @@
   - `770`（`770_procurement_v8232.sql`）：领料单来源 `inv_issue_sources`（核库领用 / 到货补发 / 手工，来源需求单、需求行、收货单；只追加，升级时按核库与 8.2.6 发配记录补记）。回滚 `docs/rollback/770_procurement_v8232.down.sql`。
   - `771`（`771_po_reject_followups.sql`）：拒收后处理 `po_line_reject_followups`（要求补发 / 按实收关闭，只追加）、`purchase_orders.close_kind`（关闭原因类别）；审批动作追加 `reissue_request`，操作编号与「确认作废」追加 `po_reject_followup`。回滚 `docs/rollback/771_po_reject_followups.down.sql`。
   - `772`（`772_org_dept_create_op.sql`，Codex 审查 4acb976 的 P1）：WCP RD-04 新建部门带操作编号——`org_departments` 加自动生成的数字编号 `id`（`idempotency_keys.ref_id` 指它），操作编号与「确认作废」追加 `oa_org_dept_create`（在当时的约束上追加）。回滚 `docs/rollback/772_org_dept_create_op.down.sql`。
+- **8.2.37 房态中心改造（`773`–`775`，店主 2026-11-30，设计见 `docs/V8237_ROOM_CENTER.md`）**：
+  - `773`（`773_hall_bed_no.sql`）：休息大厅床位号 `spaces.bed_no`（2～10 位大写字母或数字，门店内唯一，触发器拦与任何空间编码重复）。回滚 `docs/rollback/773_hall_bed_no.down.sql`。
+  - `774`（`774_room_order_switches.sql`）：房间点单开关 `room_categories.order_outlets`、单间覆盖 `spaces.order_outlets`（空为默认）。回滚 `docs/rollback/774_room_order_switches.down.sql`。
+  - `775`（`775_room_await_tag_check.sql`）：候排登记（`room_registrations.session_id` 可空、`pending_item_id` / `pending_tier` / `pending_quantity`，钟单只能从空补一次）、到房核对（`technician_sessions.tag_check`、`tag_checked_at`，核对记录 `room_tag_checks` 只追加）、房间事件追加 `assign`、`tag_check`。回滚 `docs/rollback/775_room_await_tag_check.down.sql`（有没补排的候排登记时中止）。
+- **8.2.38 采购商城按原单再提（`776`，店主 2026-11-30，`docs/V8238_MALL_REORDER.md`；`773`–`775` 是 8.2.37 房态中心改造）**：
+  - `776`（`776_request_reorder.sql`）：`purchase_requests.reorder_of`（按原单再提的新单记原单）。回滚 `docs/rollback/776_request_reorder.down.sql`。
 - **8.2.30 收银合并（`760`–`769`，店主 2026-11-27 评审 PR #68 后定，设计见 `docs/V8230_CASHIER.md`）**：同事的收银员工作台原型里柚子缺的部分（对照见 `docs/CASHIER_MERGE.md`）——港元现金收款、大额找零确认、没权限的收银员申请退款 / 反结账、交班盲点与交接清单、餐饮的等叫 / 加急 / 打包、沽清一键恢复、待催、分次上菜、杯贴。键盘优先、发卡台界面、速查归主线 8.2.21–8.2.23，手牌没收回归 8.2.24，这里不做。一个 PR；main 到 8.2.25 以后才合并。
   - `760`（`760_cashier_v8230.sql`）：结账收款的港元列（`checkout_payments.fx_*`）、班次的港元应有 / 实点（`shifts.expected_hkd`、`counted_hkd`）、收银申请 `cashier_requests`；操作编号与「确认作废」追加 `cashier_request`。回滚 `docs/rollback/760_cashier_v8230.down.sql`。
   - `761`（`761_dining_v8230.sql`）：出品单的等叫、加急、打包与已上份数（`kitchen_items.hold`、`urgent`、`takeaway`、`served_qty`）。回滚 `docs/rollback/761_dining_v8230.down.sql`。

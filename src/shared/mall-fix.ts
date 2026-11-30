@@ -137,3 +137,10 @@ export interface MallTermination {
 
 /** 终止申购的原因写进需求单 reason 的前缀（撤回、不采购另有前缀） */
 export const MALL_TERMINATE_PREFIX = '终止：';
+/** 这张单是终止了的（终止申购：撤回并记「终止：」开头的原因）：申请到此为止，不能按原单再提（8.2.38，店主 2026-11-30） */
+export const isTerminatedRequest = (r: { status: string; reason: string | null }): boolean => r.status === 'cancelled' && !!r.reason?.startsWith(MALL_TERMINATE_PREFIX);
+/**
+ * 能「按原单再提」的（8.2.38，店主 2026-11-30）：不采购（被拒绝）、自己撤回的——原来的信息都带出来，只改或补齐资料，提成一张新单
+ * （原单是终态不动）。终止了的不行；被退回的照旧在原单上补资料
+ */
+export const canReorderRequest = (r: { status: string; reason: string | null }): boolean => r.status === 'rejected' || (r.status === 'cancelled' && !isTerminatedRequest(r));
