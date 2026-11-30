@@ -11,7 +11,6 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { businessDateOf } from '../src/shared/business-date';
-import { hashPassword } from '../src/server/auth/password';
 import { createStaff } from '../src/server/modules/staff';
 import { buildStaffMpApp } from '../src/server/modules/staffmp';
 import { api, PASSWORD, setup, type TestContext } from './helpers';
@@ -35,13 +34,13 @@ async function person(username: string, empNo: string, name: string, role: 'staf
   const made = await admin('POST', '/api/erp/canteen/employees', { empNo, name, role, departmentId: role === 'staff' ? null : canteenDept });
   expect(made.status, JSON.stringify(made.body)).toBe(200);
   const empId = made.body.employee.id as number;
-  await ctx.sql`UPDATE canteen_employees SET password_hash = ${await hashPassword('Fan-tang-2026')}, activation_code = NULL, activation_expires_at = NULL WHERE id = ${empId}`;
   const id = await createStaff(ctx.sql, { username, displayName: name, role: 'clerk', password: PASSWORD, mustChangePassword: false });
   if (position) await ctx.sql`UPDATE staff SET position = ${position} WHERE id = ${id}`;
   const r = await s<{ token: string }>('POST', '/api/staffmp/auth/login', null, { username, password: PASSWORD });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
-  const linked = await s('POST', '/api/staffmp/canteen/link', r.body.token, { account: empNo, password: 'Fan-tang-2026' });
-  expect(linked.status, JSON.stringify(linked.body)).toBe(200);
+  // 第 4 批起员工自己不再用旧饭堂账号密码对上：人事在后台对上
+  const linked = await admin('POST', '/api/admin/staffmp/canteen-links', { pairs: [{ staffId: id, employeeId: empId }] });
+  expect(linked.body, JSON.stringify(linked.body)).toEqual({ linked: 1, skipped: 0 });
   return { id, empId, token: r.body.token };
 }
 

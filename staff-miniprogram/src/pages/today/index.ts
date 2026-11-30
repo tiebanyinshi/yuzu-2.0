@@ -12,7 +12,6 @@ import { call, isApiError } from '../../utils/api';
 import { canteenStatus, isMealCode, loadMealKey, loadMenus, patrolCodeOf, patrolDay, refreshMealKey } from '../../utils/canteen';
 import { dayLabel, greeting, initialOf, shortTime, storeClock } from '../../utils/format';
 import { requireMe, toLogin } from '../../utils/guard';
-import { canteenOnlyNote, isCanteenOnly } from '../../utils/canteen-only';
 import { loadPending } from '../../utils/pending';
 import { hasPatrolLink, patrolView, savePatrolLink } from '../../utils/patrol';
 import { setMessagesBadge } from '../../utils/im';
@@ -96,8 +95,6 @@ Page({
     hasMeal: false,
     hasPunch: true,
     /** 用柚子饭堂账号登录的饭堂身份（只能用吃饭和巡场）与要写的那句提示 */
-    canteenOnly: false,
-    canteenNote: '',
     todos: [] as TodoRow[],
     shift: '',
     menuLine: '',
@@ -165,8 +162,6 @@ Page({
       hasMeal: m.entries.indexOf('canteen') >= 0,
       hasPunch: m.entries.indexOf('punch') >= 0,
       // 用柚子饭堂账号登录的饭堂身份：只有吃饭和巡场，没有打卡、通知（docs/ACCOUNT_UNIFY.md 第 4 节）
-      canteenOnly: isCanteenOnly(m),
-      canteenNote: canteenOnlyNote(m),
     });
   },
 
@@ -203,7 +198,7 @@ Page({
       settle(has('punch') ? call<PunchToday>('GET', '/oa/attendance/today') : skip),
       settle(has('approvals') ? call<ApprovalSummary>('GET', '/oa/approvals/summary') : skip),
       // 铃铛只数聊天以外的通知（聊天的未读写在「消息」页签上，1.7.0；与网页一样 breakdown=1 取 systemUnread）
-      settle(m.canteenOnly ? skip : call<{ unread: number; systemUnread: number }>('GET', '/oa/notifications/unread-count?breakdown=1')),
+      settle(call<{ unread: number; systemUnread: number }>('GET', '/oa/notifications/unread-count?breakdown=1')),
       settle(has('payslips') ? call<MyPayslipItem[]>('GET', '/oa/my/payslips') : skip),
       settle(has('announcements') ? call<OaAnnouncementList>('GET', '/oa/announcements') : skip),
       settle(has('patrol') ? patrolDay() : skip),
@@ -230,7 +225,7 @@ Page({
     const parts: [boolean, { ok: boolean }][] = [
       [has('punch'), punch],
       [has('approvals'), summary],
-      [!m.canteenOnly, unread],
+      [true, unread],
       [has('payslips'), payslips],
       [has('announcements'), notices],
       [has('patrol'), patrol],

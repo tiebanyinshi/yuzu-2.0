@@ -8,7 +8,6 @@ import { assignedRows, categoryRows, dailyLine, levelView, loadAcademyHome, load
 import { isApiError, isOffline, messageOf } from '../../utils/api';
 import { listPending, sendPending } from '../../utils/pending';
 import { requireMe, toLogin } from '../../utils/guard';
-import { canteenOnlyNote } from '../../utils/canteen-only';
 import { largeTextOn } from '../../utils/prefs';
 import type { FolderRow } from '../../utils/training';
 import { folderRows, loadFolders } from '../../utils/training';
@@ -47,16 +46,12 @@ Page({
     acStale: false,
     ac: null as AcademyView | null,
     /** 用柚子饭堂账号登录的饭堂身份：知识库、学堂要 WCP 账号，只写一句提示（docs/ACCOUNT_UNIFY.md 第 4 节） */
-    canteenNote: '',
   },
 
   async onShow() {
     this.setData({ large: largeTextOn() });
     const me = await requireMe();
     if (!me) return;
-    const canteenNote = canteenOnlyNote(me);
-    this.setData({ canteenNote });
-    if (canteenNote) return;
     const hasAcademy = me.entries.indexOf('academy') >= 0;
     this.setData({ hasAcademy, coach: me.entries.indexOf('academyCoach') >= 0 });
     this.load(++genKb);
@@ -139,7 +134,7 @@ Page({
 
   async onPullDownRefresh() {
     const me = await requireMe();
-    if (me && !canteenOnlyNote(me)) await Promise.all([this.load(++genKb), this.data.hasAcademy ? this.loadAcademy(++genAc, me.staff.id) : Promise.resolve()]);
+    if (me) await Promise.all([this.load(++genKb), this.data.hasAcademy ? this.loadAcademy(++genAc, me.staff.id) : Promise.resolve()]);
     wx.stopPullDownRefresh();
   },
 
