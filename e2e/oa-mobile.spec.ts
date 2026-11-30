@@ -1,6 +1,6 @@
 // 员工办公 v1.1 第 1 批（店主 2026-11-25《员工办公系统建设需求文档 v1.1》，docs/OA_MOBILE.md）浏览器核对：
-//   · 手机（360 × 800，微信内置浏览器）：扫码打开 /oa → 员工登录（不写「登录已过期」）→ 回到工作台；底部 4 个 Tab、顶部公司名 + 搜索、
-//     「今天」打卡卡片、宫格、搜索筛宫格、「我的」页、子页面「返回」、不横向滚动；
+//   · 手机（360 × 800，微信内置浏览器）：打开个人页面 → 员工登录（不写「登录已过期」）→ 回到原页；底部 4 个 Tab、顶部公司名、
+//     「我的」页、子页面亮「工作台」、不横向滚动（8.2.47：网页上的个人首页——「今天」打卡卡片、宫格与搜索——删了）；
 //   · 电脑：WCP 顶栏的通知铃铛与头像菜单、左边一列有「我的」；「WCP 设置 → 组织架构 → 手机端入口」出二维码，只认 https。
 // 依赖演示数据（仅独立演示库）：店主 linlan、店员 xiaozhou。手机尺寸自己开上下文，只在门店电脑那一组跑一次。
 import { expect, test } from '@playwright/test';
@@ -14,10 +14,10 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     test.skip(info.project.name !== '门店电脑', '手机尺寸自己开上下文，只在门店电脑那一组跑一次');
   });
 
-  test('手机：扫码打开 /oa → 员工登录 → 工作台；底部 4 个 Tab、搜索、我的、返回', async ({ browser }) => {
+  test('手机：打开个人页面 → 员工登录 → 回到原页；底部 4 个 Tab、我的、子页面', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, userAgent: WECHAT_UA, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
     const page = await context.newPage();
-    await page.goto('/oa/home');
+    await page.goto('/oa/payslips');
     await page.waitForURL((u) => u.pathname === '/login');
     await expect(page.getByTestId('login-title')).toHaveText('员工登录');
     // 没登录就打开的不是「登录已过期」
@@ -25,36 +25,18 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     await page.fill('#username', 'xiaozhou');
     await page.fill('#password', PASSWORD);
     await page.getByRole('button', { name: '登录' }).click();
-    await page.waitForURL((u) => u.pathname === '/oa/home', { timeout: 30_000 });
+    await page.waitForURL((u) => u.pathname === '/oa/payslips', { timeout: 30_000 });
 
     // 手机布局：顶部公司名、实例标识与版本常显；电脑的顶栏与左边一列不出
     await expect(page.getByTestId('wcp-mobile-company')).toBeVisible();
     await expect(page.getByTestId('wcp-mobile-instance')).toContainText('v');
     await expect(page.getByTestId('wcp-instance')).toBeHidden();
     await expect(page.getByTestId('wcp-tabbar')).toBeVisible();
+    // 工作台下面的页亮「工作台」，顶栏左边有「返回」；没有搜索图标（工作台首页 8.2.47 删了）
     await expect(page.getByTestId('wcp-tab-work')).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByTestId('oa-today-card')).toBeVisible();
-    await expect(page.getByTestId('oa-tile-makeup')).toBeVisible();
+    await expect(page.getByTestId('wcp-mobile-back')).toBeVisible();
+    await expect(page.getByTestId('wcp-mobile-search-toggle')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-
-    // 搜索（WCP RD-06：顶部不再常驻搜索框，点右上角的搜索图标才出来）：按名字筛宫格
-    await expect(page.getByTestId('wcp-mobile-search')).toHaveCount(0);
-    await page.getByTestId('wcp-mobile-search-toggle').click();
-    await page.getByTestId('wcp-mobile-search').fill('工资');
-    await expect(page).toHaveURL(/\/oa\/home\?q=/);
-    await expect(page.getByTestId('oa-tile-payslips')).toBeVisible();
-    await expect(page.getByTestId('oa-tile-punch')).toHaveCount(0);
-    // 点底部「工作台」清掉搜索：宫格恢复，框里也清空（Codex 审查 6c8e9e7）
-    await page.getByTestId('wcp-tab-work').click();
-    await expect(page.getByTestId('oa-tile-punch')).toBeVisible();
-    await expect(page.getByTestId('wcp-mobile-search')).toHaveValue('');
-
-    // 子页面：工作台亮着，顶栏左边「返回」回工作台
-    await page.getByTestId('oa-tile-payslips').click();
-    await expect(page).toHaveURL(/\/oa\/payslips/);
-    await expect(page.getByTestId('wcp-tab-work')).toHaveAttribute('aria-current', 'page');
-    await page.getByTestId('wcp-mobile-back').click();
-    await expect.poll(() => new URL(page.url()).pathname).toBe('/oa/home');
 
     // 消息、知识库
     await page.getByTestId('wcp-tab-messages').click();
@@ -95,7 +77,7 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     await page.fill('#password', PASSWORD);
     await page.getByRole('button', { name: '登录' }).click();
     await page.waitForURL((u) => u.pathname === '/', { timeout: 30_000 });
-    await page.goto('/oa/home');
+    await page.goto('/oa/me');
     await expect(page.getByTestId('wcp-instance')).toBeVisible();
     await expect(page.getByTestId('wcp-tabbar')).toBeHidden();
     const header = page.getByTestId('wcp-shell').locator('header').first();
@@ -180,18 +162,8 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     expect(signIn.status(), await signIn.text()).toBe(200);
     const changed = await mp.request.post('/api/auth/change-password', { data: { currentPassword: PASSWORD, newPassword: `Mobile-${stamp}-2026` } });
     expect(changed.status(), await changed.text()).toBe(200);
-    await mp.goto('/oa/home');
-    await mp.waitForURL((u) => u.pathname === '/oa/home', { timeout: 30_000 });
-
-    // 打卡卡片显示「打上班卡」，宫格出现「排班管理」，零横向滚动
-    await expect(mp.getByTestId('oa-today-next')).toHaveAttribute('data-action', 'in');
-    await expect(mp.getByTestId('oa-today-next')).toContainText('打上班卡');
-    await expect(mp.getByTestId('oa-today-punch')).toContainText('打上班卡');
-    await expect(mp.getByTestId('oa-tile-schedule-manage')).toBeVisible();
-    expect(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-
-    // 我的排班：点今天看详情，并从「排班管理」入口进手机排班页
-    await mp.getByTestId('oa-tile-schedule').click();
+    // 我的排班（8.2.47 网页个人首页删了，直接打开）：点今天看详情，并从「排班管理」入口进手机排班页
+    await mp.goto('/oa/schedule');
     await expect(mp.getByTestId('my-schedule-detail')).toContainText(`手${stamp}`);
     await mp.getByTestId('my-schedule-manage').click();
     await expect(mp).toHaveURL(/\/oa\/schedule\/manage$/);
@@ -498,8 +470,8 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     const mp = await mobileCtx.newPage();
     await mp.goto('/login');
     expect((await mp.request.post('/api/auth/login', { data: { username: 'xiaozhou', password: PASSWORD } })).status()).toBe(200);
-    await mp.goto('/oa/home');
-    await expect(mp.getByTestId('oa-tile-announcements-badge')).toBeVisible({ timeout: 15_000 });
+    // 8.2.47：网页个人首页（宫格上的公告未读角标）删了，从「我的」进学堂 Tab
+    await mp.goto('/oa/me');
 
     // 学堂 Tab（原来的知识库，XT01）：顶栏搜索框同时搜课程与培训资料，检索刚上传的文档并打开预览，零横向滚动
     await mp.getByTestId('wcp-tab-knowledge').click();
@@ -566,7 +538,6 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     expect((await mp.request.post('/api/auth/login', { data: { username: 'xiaozhou', password: PASSWORD } })).status()).toBe(200);
 
     const routes: { path: string; readyTestId: string }[] = [
-      { path: '/oa/home', readyTestId: 'oa-home' },
       { path: '/oa/punch', readyTestId: 'wcp-mobile-top' },
       { path: '/oa/schedule', readyTestId: 'my-schedule' },
       { path: '/oa/attendance', readyTestId: 'my-attendance' },

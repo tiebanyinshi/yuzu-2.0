@@ -4,7 +4,7 @@
 //   · 其余几种（店主 2026-11-10：照默认）：手动登记成功、已经打过卡、不在开饭时间、没网先记下、别的原因没登记上（不说成「不是汤崎的人」）。
 
 import { describe, expect, it } from 'vitest';
-import { SCAN_VOICE, SCAN_VOICE_KEYS, SCAN_VOICE_LINES, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey } from '../src/canteen-app/scan-voice';
+import { SCAN_VOICE, SCAN_VOICE_KEYS, SCAN_VOICE_LINES, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey } from '../src/client/canteen-kit/scan-voice';
 
 const line = (...args: Parameters<typeof scanVoiceKey>) => SCAN_VOICE[scanVoiceKey(...args)];
 

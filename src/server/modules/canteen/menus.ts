@@ -10,7 +10,7 @@ import type { Db, Sql } from '../../db';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
-import type { CanteenSessionEmployee } from './portal-auth';
+import type { CanteenSessionEmployee } from './types';
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式应为 YYYY-MM-DD');
 /** 能编辑的日子：往前 7 天、往后 30 天（免得手滑改到很久以前的） */

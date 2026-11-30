@@ -10,7 +10,7 @@ import { makeCanteenCode } from '../src/server/modules/canteen/code';
 const tz = 'Asia/Shanghai';
 const secret = process.env.CANTEEN_CODE_SECRET ?? '';
 
-test('门口终端：配对、扫码成功、已打过、未通过（1920×1080）', async ({ browser }) => {
+test('门口终端：配对、扫码成功、已打过、未通过（1920×1080，再缩到 1280×720）', async ({ browser }) => {
   test.skip(!secret, '要 CANTEEN_CODE_SECRET（与员工后台同一把）才算得出饭卡码');
   const adminCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', timezoneId: tz });
   const admin = await adminCtx.newPage();
@@ -84,6 +84,14 @@ test('门口终端：配对、扫码成功、已打过、未通过（1920×1080�
     expect(await term.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     mkdirSync('test-results', { recursive: true });
     await term.screenshot({ path: 'test-results/canteen-terminal-1920.png' });
+
+    // 商米收银机把系统「显示大小」调成 1.5 倍时网页只剩 1280 × 720：整页等比缩到三分之二，不出滚动条，名单照样看得到（8.2.47）
+    await term.setViewportSize({ width: 1280, height: 720 });
+    await expect(term.getByTestId('terminal-fit')).toHaveAttribute('data-scale', '0.667');
+    expect(await term.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth && document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
+    await expect(term.getByTestId('terminal-latest')).toBeInViewport();
+    await expect(term.getByTestId('terminal-row-ok')).toBeInViewport();
+    await term.screenshot({ path: 'test-results/canteen-terminal-1280.png' });
 
     // 后台的用餐记录写「终端：门口…」
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date());

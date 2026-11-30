@@ -39,8 +39,7 @@ test.describe('OA-07 人脸录入与审核', () => {
     const emp = await ctx.newPage();
     expect((await emp.request.post('/api/auth/login', { data: { username, password: 'yuzu2026' } })).status()).toBe(200);
     expect((await emp.request.post('/api/auth/change-password', { data: { currentPassword: 'yuzu2026', newPassword: `Face-${stamp}-2026` } })).status()).toBe(200);
-    await emp.goto('/oa/home');
-    await emp.getByTestId('oa-tile-face').click();
+    await emp.goto('/oa/face');
     await expect(emp.getByTestId('face-status')).toContainText('还没录');
     for (const i of [0, 1, 2]) await emp.getByTestId(`face-input-${i}`).setInputFiles(file(`f${i}.png`));
     await emp.getByTestId('face-submit').click();

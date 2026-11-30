@@ -30,9 +30,9 @@ const CPD_MIN_TOKENS = 70;
 const CPD_MIN_LINES = 8;
 
 /** 页面代码：这些目录里的十六进制颜色与手写字号要记数 */
-const PAGE_ROOTS = ['src/client/', 'src/canteen-app/'];
+const PAGE_ROOTS = ['src/client/'];
 
-/** 颜色记到哪一级目录：src/client/features/<模块>、src/client/<目录>、src/canteen-app */
+/** 颜色记到哪一级目录：src/client/features/<模块>、src/client/<目录>（柚子饭堂网页 src/canteen-app 8.2.47 删了） */
 export function colorBucket(file) {
   const parts = file.split('/');
   if (file.startsWith('src/client/features/')) return parts.slice(0, 4).join('/');
@@ -71,14 +71,14 @@ export const CONVENTION_RULES = [
   {
     key: 'navigator.onLine',
     pattern: /\bnavigator\.onLine\b/g,
-    scope: ['src/client/', 'src/canteen-app/'],
+    scope: ['src/client/'],
     allow: ['src/client/lib/connection.ts'],
     hint: '判断断网用 lib/connection 的 useConnection / onReconnect，不看 navigator.onLine（它在连着路由器、连不上服务器时也是 true）',
   },
   {
     key: 'status-500',
     pattern: /\bstatus\s*(?:<|>=)\s*500\b/g,
-    scope: ['src/client/', 'src/canteen-app/'],
+    scope: ['src/client/'],
     allow: ['src/client/lib/api.ts'],
     hint: '判断「服务端明确没处理」用 lib/api 的 isRejected，不手写 status < 500',
   },
@@ -98,12 +98,10 @@ export const CONVENTION_RULES = [
     key: 'small-text',
     // 写死的小于 12 像素，或小于 1em 的相对字号（没有用 text-[length:max(12px,0.8em)] 兜底的）
     pattern: /\btext-\[(?:(?:\d|1[01])(?:\.\d+)?px|0?\.\d+em)\]/g,
-    scope: ['src/client/', 'src/canteen-app/'],
+    scope: ['src/client/'],
     allow: [
       'src/client/features/print/',
       'src/client/features/emenu/',
-      'src/client/features/canteen/CardsPrintPage.tsx',
-      'src/client/features/canteen/PosterPrintPage.tsx',
       'src/client/features/assets/AssetLabelsPrintPage.tsx',
       'src/client/features/patrol/CodesPrintPage.tsx',
       'src/client/features/studio/Canvas.tsx',
@@ -115,7 +113,7 @@ export const CONVENTION_RULES = [
   {
     key: 'raw-table',
     pattern: /<table\b/g,
-    scope: ['src/client/', 'src/canteen-app/'],
+    scope: ['src/client/'],
     allow: ['src/client/components/DataTable.tsx', 'src/client/features/print/'],
     hint: '表格用公共的 DataTable（src/client/components/DataTable.tsx：表头、对齐、金额等宽、空态、加载失败、窄屏横向滚动都在里面），不再手写 <table>',
   },
@@ -123,7 +121,7 @@ export const CONVENTION_RULES = [
     key: 'raw-dialog',
     // 只数 JSX 的属性；选择器里的 [role="dialog"]（找页面上开着的弹窗）不算
     pattern: /(?<!\[)\brole=(?:"dialog"|'dialog'|\{'dialog'\})/g,
-    scope: ['src/client/', 'src/canteen-app/'],
+    scope: ['src/client/'],
     allow: ['src/client/components/Overlay.tsx', 'src/client/features/emenu/'],
     hint: '弹窗用公共的 Dialog / Sheet（src/client/components/Overlay.tsx：遮罩、Esc、焦点、手机上全屏都在里面），不再自己画',
   },
@@ -213,10 +211,9 @@ export function focusedTests(code, fileName = 'x.test.ts') {
 }
 
 const LAYER_RULES = [
-  { from: 'src/shared/', banned: ['src/server/', 'src/client/', 'src/canteen-app/', 'src/gateway/'], why: 'shared 是前后端共用的，不能引服务端或页面的代码' },
+  { from: 'src/shared/', banned: ['src/server/', 'src/client/', 'src/gateway/'], why: 'shared 是前后端共用的，不能引服务端或页面的代码' },
   { from: 'src/client/', banned: ['src/server/', 'src/gateway/'], why: '页面不能引服务端的代码（共用的放 src/shared）' },
-  { from: 'src/canteen-app/', banned: ['src/server/', 'src/gateway/'], why: '页面不能引服务端的代码（共用的放 src/shared）' },
-  { from: 'src/server/', banned: ['src/client/', 'src/canteen-app/'], why: '服务端不能引页面的代码（共用的放 src/shared）' },
+  { from: 'src/server/', banned: ['src/client/'], why: '服务端不能引页面的代码（共用的放 src/shared）' },
 ];
 
 /** 一份源码里违反分层的引用：[{ specifier, target, why }] */

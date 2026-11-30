@@ -17,7 +17,7 @@ import type { Actor, Deps } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
 import { setTxTimeouts } from '../../lib/tx';
-import { AttemptLimiter } from '../canteen/portal-auth';
+import { AttemptLimiter } from '../../lib/attempt-limiter';
 import { enabledErpModules } from '../erp';
 import { loadSettings } from '../settings';
 import { statement, statementTotals } from './payables';
