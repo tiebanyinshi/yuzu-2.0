@@ -16,8 +16,9 @@ import { RecordsTab } from './RecordsTab';
 import { RemindersTab } from './RemindersTab';
 import { RosterTab } from './RosterTab';
 import { SettingsTab } from './SettingsTab';
+import { TerminalsTab } from './TerminalsTab';
 
-type Tab = 'today' | 'roster' | 'menus' | 'records' | 'mailbox' | 'reminders' | 'settings';
+type Tab = 'today' | 'roster' | 'menus' | 'records' | 'mailbox' | 'reminders' | 'terminals' | 'settings';
 
 export const useOverview = () => useQuery({ queryKey: ['canteen', 'overview'], queryFn: () => api.get<CanteenOverview>('/api/erp/canteen/overview'), refetchInterval: 60_000 });
 
@@ -52,6 +53,7 @@ function CanteenBody() {
           { value: 'records', label: '用餐记录' },
           { value: 'mailbox', label: unread ? `柚子信箱 · ${unread}` : '柚子信箱' },
           { value: 'reminders', label: '饭点提醒' },
+          { value: 'terminals', label: '门口终端' },
           { value: 'settings', label: '设置' },
         ]}
       />
@@ -61,6 +63,7 @@ function CanteenBody() {
       {tab === 'records' && <RecordsTab />}
       {tab === 'mailbox' && <FeedbackTab />}
       {tab === 'reminders' && <RemindersTab />}
+      {tab === 'terminals' && <TerminalsTab />}
       {tab === 'settings' && <SettingsTab />}
     </div>
   );
