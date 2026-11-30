@@ -445,6 +445,11 @@ export const ALL_PERMISSIONS = Object.keys(PERMISSIONS) as Permission[];
 /** 只属于店主、不能在后台授给其他岗位的权限：管理员工账号、修改经营规则（含岗位权限本身）、导入期初余额 */
 // 8.2.44：「管理员工账号」放开给人事（店主 2026-11-30），开、改总裁与技术支持部的账号照旧只有他们自己能（staff.ts 的 assertTopAccount）
 export const LOCKED_PERMISSIONS: readonly Permission[] = ['settings.manage', 'wallet.opening'];
+/**
+ * 管账号与权限的两项（8.2.45，Codex 审查 #99）：岗位要由总裁或人事在后台给（核实过）才生效；老账号自己选成人力行政部负责人、
+ * 后台还没核实的没有这两项（与 managesOrg 里 hr.org 的规矩一样，Codex 安全审查 fd91220），免得自选岗位就能重置别人的密码、改权限。
+ */
+export const VERIFIED_POSITION_PERMISSIONS: readonly Permission[] = ['staff.manage', 'positions.manage'];
 
 /**
  * 与财务隔离的权限（8.0.4，HY14）：有这些职责的账号一律没有，后台岗位权限加了也不生效；店主不受限制。

@@ -41,7 +41,7 @@ import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { dateSchema, idParam, parse } from '../lib/validate';
 import { enabledErpModules, erpModuleDisabled } from './erp';
 import { erpOpAbandoned } from './erp-ops';
-import { loadSettings } from './settings';
+import { currentMonths, loadSettings } from './settings';
 
 // ───────────────────────── 协议单位 ─────────────────────────
 
@@ -260,7 +260,6 @@ export async function createCollection(deps: Deps, raw: unknown, actor: Actor, i
 /** 冲销回款（登错了）：只限当月（按回款日期），写原因；冲销后核销的挂账回到没结清 */
 export async function voidCollection(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string) {
   const { reason } = parse(z.object({ reason: z.string('请写冲销原因').trim().min(2, '请写冲销原因（至少 2 个字）').max(200, '原因最多 200 个字') }), raw);
-  const today = todayIn(deps.config.timezone);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const [head] = await tx<{ accountId: number }[]>`SELECT account_id FROM ar_collections WHERE id = ${id}`;
@@ -269,7 +268,8 @@ export async function voidCollection(deps: Deps, id: number, raw: unknown, actor
     const [k] = await tx<{ docNo: string; collectedOn: string; voidedAt: string | null }[]>`
       SELECT doc_no, collected_on::text AS collected_on, voided_at FROM ar_collections WHERE id = ${id} FOR UPDATE`;
     if (k!.voidedAt) return;
-    if (k!.collectedOn.slice(0, 7) !== today.slice(0, 7)) throw unprocessable('VOID_MONTH', `回款 ${k!.docNo} 不是本月的，不能冲销（只限当月）`);
+    // 「当月」按营业日算（8.2.46，店主 2026-12-01）
+    if (!(await currentMonths(tx, deps.config.timezone)).has(k!.collectedOn.slice(0, 7))) throw unprocessable('VOID_MONTH', `回款 ${k!.docNo} 不是本月的，不能冲销（只限当月）`);
     await tx`UPDATE ar_collections SET voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason} WHERE id = ${id}`;
     await writeAudit(tx, { staffId: actor.id, action: 'ar_collection', targetType: 'ar_collection', targetId: id, detail: { op: 'void', docNo: k!.docNo, reason }, ip });
   });

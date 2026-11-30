@@ -15,6 +15,7 @@ import { csvReply, toCsv } from '../../lib/csv';
 import { checkDateRange } from '../../lib/dates';
 import { parse } from '../../lib/validate';
 import { moveCostCents, todayIn } from './common';
+import { currentMonths } from '../settings';
 
 const Range = z.object({ from: z.string().optional(), to: z.string().optional() });
 
@@ -28,10 +29,11 @@ export const effectiveCost = (db: Db) => db`
         ELSE 0 END)::bigint`;
 
 export async function costReport(db: Db, timezone: string, raw: unknown): Promise<CostReport> {
-  const today = todayIn(timezone);
   const q = parse(Range, raw ?? {});
-  const from = q.from ?? `${today.slice(0, 8)}01`;
-  const to = q.to ?? today;
+  // 默认本月（8.2.46）：从营业日所在的月初起，到日历上的今天——凌晨营业日还没切换时，上个营业日（还在上个月）的销售也算进来
+  const months = [...(await currentMonths(db, timezone))].sort();
+  const from = q.from ?? `${months[0]}-01`;
+  const to = q.to ?? todayIn(timezone);
   checkDateRange(from, to);
 
   const stockRows = await db<{ id: number; code: string; name: string; inventoryUnit: string; central: number; total: number; cost: number; estimated: boolean }[]>`

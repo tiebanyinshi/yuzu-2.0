@@ -293,6 +293,12 @@ export function registerStoreRoutes(app: FastifyInstance, { sql }: Deps) {
       if (!staff) throw notFound('员工不存在');
       // 8.2.44：总裁、技术支持部的门店只有最高权限的人能调（人事有「管理员工账号」也不行）
       if (!isTopAccount(req.actor.role, req.actor.position) && isTopAccount(staff.role, staff.position)) throw forbidden('总裁、技术支持部的账号只有总裁能改');
+      // 8.2.45（Codex 审查 #99）：人事只调挂的门店都在自己能进的门店里的员工（没挂门店的按本店算），
+      // 不然把别的店的员工挂到自己店来，再改账号、重置密码就绕过了多门店隔离；在锁住员工以后读现在挂的门店
+      if (!isTopAccount(req.actor.role, req.actor.position)) {
+        const current = (await tx<{ storeId: number }[]>`SELECT store_id FROM staff_stores WHERE staff_id = ${id}`).map((r) => Number(r.storeId));
+        if ((current.length ? current : [DEFAULT_STORE_ID]).some((x) => !mine.has(x))) throw forbidden('只能调挂在自己能进的门店里的员工');
+      }
       const found = await tx<{ id: number }[]>`SELECT id FROM stores WHERE id IN ${tx(wanted)} AND active FOR KEY SHARE`;
       if (found.length !== wanted.length) throw badRequest('有的门店不存在或已停用');
       await tx`DELETE FROM staff_stores WHERE staff_id = ${id} AND NOT (store_id IN ${tx(wanted)})`;

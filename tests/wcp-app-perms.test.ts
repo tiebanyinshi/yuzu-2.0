@@ -132,3 +132,50 @@ describe('人事管员工账号与岗位权限（8.2.44，店主「人事要给�
     expect((await api(ctx.app, hr, 'PUT', '/api/admin/position-catalog/front.staff', { permissions: [...front2.suggested, 'settings.manage'], version: front2.version })).status).toBe(400);
   });
 });
+
+describe('Codex 审查 #99 的修正（8.2.45）', () => {
+  it('人事调不了别的店的员工的门店（不然挂过来就能改账号、重置密码）', async () => {
+    await account('13800000401', '甲店人事', 'hr.lead');
+    const hr = await login(ctx.app, '13800000401');
+    const [b] = await ctx.sql<{ id: number }[]>`INSERT INTO stores (code, name, entity_id) VALUES ('HB2', '乙店', 1) RETURNING id`;
+    const other = await account('13800000402', '乙店前厅', 'front.staff');
+    await ctx.sql`DELETE FROM staff_stores WHERE staff_id = ${other}`;
+    await ctx.sql`INSERT INTO staff_stores (staff_id, store_id) VALUES (${other}, ${b!.id})`;
+    const r = await api(ctx.app, hr, 'PUT', `/api/staff/${other}/stores`, { storeIds: [1] });
+    expect(r.status, JSON.stringify(r.body)).toBe(403);
+    expect((await api(ctx.app, hr, 'POST', `/api/staff/${other}/reset-password`)).status).not.toBe(200);
+    // 本店的员工照样能调
+    const mine = await account('13800000403', '甲店前厅', 'front.staff');
+    expect((await api(ctx.app, hr, 'PUT', `/api/staff/${mine}/stores`, { storeIds: [1] })).status).toBe(200);
+  });
+
+  it('自己选成人力行政部负责人、后台还没核实的：没有管理员工账号与岗位权限，也不算管组织架构', async () => {
+    const id = await account('13800000501', '自选人事', 'front.staff');
+    await ctx.sql`UPDATE staff SET position = 'hr.lead', position_chosen_at = now() WHERE id = ${id}`;
+    const perms = await permissionsOf('13800000501');
+    expect(perms).toContain('hr.org');
+    expect(perms).not.toContain('staff.manage');
+    expect(perms).not.toContain('positions.manage');
+    // 登录回复里的权限与之后每次请求一致（Codex 审查 #101）：页面不会显示能用、点了却 403
+    const loginRes = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: '13800000501', password: PASSWORD } });
+    expect(loginRes.json().permissions).not.toContain('staff.manage');
+    expect(loginRes.json().permissions).toContain('hr.org');
+    const hr = await login(ctx.app, '13800000501');
+    // 能看（有「看审计」），不能改
+    expect((await api(ctx.app, hr, 'PUT', '/api/admin/position-catalog/front.staff', { permissions: ['guide.view'], version: 'x' })).status).toBe(403);
+    expect((await api(ctx.app, hr, 'POST', `/api/staff/${ctx.ownerId}/reset-password`)).status).toBe(403);
+    // 总裁在后台把岗位给一次（换岗位清掉自选标记）以后才生效
+    const s = (await owner<{ id: number; displayName: string }[]>('GET', '/api/staff')).body.find((x) => x.id === id)!;
+    expect((await owner('PUT', `/api/staff/${id}`, { displayName: s.displayName, active: true, position: 'front.staff' })).status).toBe(200);
+    expect((await owner('PUT', `/api/staff/${id}`, { displayName: s.displayName, active: true, position: 'hr.lead' })).status).toBe(200);
+    expect(await permissionsOf('13800000501')).toEqual(expect.arrayContaining(['staff.manage', 'positions.manage']));
+  });
+
+  it('还在用旧岗位的店总也收得到柚子信箱的新留言提醒', async () => {
+    const { mailboxHolders } = await import('../src/server/modules/canteen/mailbox-notify');
+    const { createStaff } = await import('../src/server/modules/staff');
+    const mgr = await createStaff(ctx.sql, { username: 'legacy_mgr', displayName: '旧店总', role: 'store_manager', password: PASSWORD, mustChangePassword: false });
+    await ctx.sql`UPDATE staff SET needs_position = false WHERE id = ${mgr}`;
+    expect(await mailboxHolders(ctx.sql)).toContain(Number(mgr));
+  });
+});

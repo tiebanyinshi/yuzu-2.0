@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim } from './helpers';
+import { currentMonths } from '../src/server/modules/settings';
 
 let ctx: TestContext;
 let today: string;
@@ -77,7 +78,9 @@ const issue = (materialId: number, qtyMilli: number, departmentId = bathId) => o
 beforeAll(async () => {
   ctx = await setup();
   today = todayIn(ctx.config.timezone);
-  const d = new Date(`${today.slice(0, 7)}-01T00:00:00Z`);
+  // 「上个月」要在能冲销的月份之外（8.2.45 起「当月」按营业日，凌晨营业日还没切换时上个月也算），从两个里早的那个月往前推
+  const earliest = [...(await currentMonths(ctx.sql, ctx.config.timezone))].sort()[0]!;
+  const d = new Date(`${earliest}-01T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - 17);
   lastMonth = d.toISOString().slice(0, 10);
   const depts = await ctx.sql<{ id: number; name: string; warehouseId: number }[]>`

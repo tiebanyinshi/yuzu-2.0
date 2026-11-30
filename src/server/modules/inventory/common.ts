@@ -15,6 +15,7 @@ import type { Actor } from '../../lib/context';
 import { AppError, unprocessable } from '../../lib/errors';
 import { dateSchema } from '../../lib/validate';
 import { dateIn, todayIn } from '../../lib/dates';
+import { currentMonths } from '../settings';
 import { nextDocNo, setTxTimeouts } from '../../lib/tx';
 import { loadPurchaseRules } from './purchase-rules';
 import { currentStoreId } from '../../lib/store-context';
@@ -155,10 +156,9 @@ export function coverFor(
   return { dailyUsageMilli, daysOfCover, isLow };
 }
 
-/** #21：当月发生的当月冲销完——单据日期所在的月份（门店时区的自然月）过了就不能冲销 */
-export function assertSameMonth(date: string, timeZone: string, what = '单据') {
-  const today = todayIn(timeZone);
-  if (date.slice(0, 7) !== today.slice(0, 7)) {
+/** #21：当月发生的当月冲销完——单据日期所在的月份过了就不能冲销；「当月」按营业日算（8.2.46，currentMonths） */
+export async function assertSameMonth(db: Db, date: string, timeZone: string, what = '单据') {
+  if (!(await currentMonths(db, timeZone)).has(date.slice(0, 7))) {
     throw unprocessable('VOID_CROSS_MONTH', `${what}日期在 ${date.slice(0, 4)} 年 ${Number(date.slice(5, 7))} 月，跨月不能冲销；请用本月的单据更正`, {
       docDate: date,
     });
