@@ -10,7 +10,7 @@ import type { CanteenRegistration } from '@shared/canteen';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { Badge, Button, Card, ConfirmCheck, Notice, SectionTitle } from '../../components/ui';
 import { useToast } from '../../components/Toast';
-import { QrCode } from '../../../canteen-app/QrCode';
+import { QrCode } from '../../canteen-kit/QrCode';
 import { PrintButton } from '../print/PrintButton';
 
 export function RegistrationCard({ registration, portalUrl }: { registration: CanteenRegistration; portalUrl: string }) {

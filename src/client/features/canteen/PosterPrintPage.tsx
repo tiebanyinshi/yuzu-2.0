@@ -4,8 +4,8 @@
 import { useQuery } from '@tanstack/react-query';
 import type { CanteenRegistration } from '@shared/canteen';
 import { api, errorMessage } from '../../lib/api';
-import { Mascot } from '../../../canteen-app/Mascot';
-import { QrCode } from '../../../canteen-app/QrCode';
+import { Mascot } from '../../canteen-kit/Mascot';
+import { QrCode } from '../../canteen-kit/QrCode';
 import { PrintFrame } from '../print/PrintFrame';
 
 export function CanteenPosterPrintPage() {

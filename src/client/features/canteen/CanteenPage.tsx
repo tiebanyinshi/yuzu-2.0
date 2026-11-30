@@ -10,7 +10,7 @@ import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { relativeTime } from '../../lib/utils';
 import { Badge, Card, Notice, SectionTitle, Segmented, Skeleton } from '../../components/ui';
-import { Mascot } from '../../../canteen-app/Mascot';
+import { Mascot } from '../../canteen-kit/Mascot';
 import { AdminModuleGate, AdminPage } from '../admin/AdminShell';
 import { FeedbackTab } from './FeedbackTab';
 import { MenusTab } from './MenusTab';

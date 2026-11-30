@@ -13,9 +13,9 @@ import { MEAL_LABELS, mealWindowText, type CanteenCheckinRow, type CheckinResult
 import { normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenTerminalMe } from '@shared/canteen-terminal';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { cn, uuid } from '../../lib/utils';
-import { SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../../canteen-app/scan-voice';
-import { useScannerHead } from '../../../canteen-app/scanner-head';
-import { useYuzuVoice } from '../../../canteen-app/voice';
+import { SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../canteen-kit/scan-voice';
+import { useScannerHead } from '../../canteen-kit/scanner-head';
+import { useYuzuVoice } from '../../canteen-kit/voice';
 
 /** 名单上的一行：成功（这次记上的）、已打过、未通过（码不对、停用……）、没登记上（网络、不在开饭时间……） */
 export interface ScanEntry {

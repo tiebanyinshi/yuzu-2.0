@@ -28,7 +28,7 @@ import { api, ApiError, errorMessage } from '../../lib/api';
 import { cn, relativeTime } from '../../lib/utils';
 import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 import { useToast } from '../../components/Toast';
-import { Mascot } from '../../../canteen-app/Mascot';
+import { Mascot } from '../../canteen-kit/Mascot';
 
 export const useReminders = () => useQuery({ queryKey: ['canteen', 'reminders'], queryFn: () => api.get<ReminderOverview>('/api/erp/canteen/reminders'), refetchInterval: 60_000 });
 
