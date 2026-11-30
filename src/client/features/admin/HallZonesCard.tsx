@@ -9,7 +9,10 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus } from 'lucide-react';
 import { BED_NO_RE, bedLabel, normalizeBedNo, type HallBedSaved, type HallZonesAdmin } from '@shared/room-center';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
+import { ErpPendingStoreError, sendErpOp } from '../../lib/erpPending';
+import { useSession } from '../../lib/session';
+import { uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Dialog } from '../../components/Overlay';
@@ -237,17 +240,33 @@ function BedNoDialog({ bed, zones, onClose, onSaved }: { bed: HallZonesAdmin['be
   const [error, setError] = useState<string | null>(null);
   const no = normalizeBedNo(value);
   const bad = no !== '' && !BED_NO_RE.test(no);
+  const session = useSession();
+  const toast = useToast();
   const save = async () => {
     setBusy(true);
     setError(null);
     try {
-      onSaved(
-        bed
-          ? await api.put<HallBedSaved>(`/api/admin/hall-zones/beds/${bed.spaceId}/no`, { bedNo: no || null })
-          : await api.post<HallBedSaved>('/api/admin/hall-zones/beds/new', { bedNo: no || null, zoneId }),
-      );
+      if (bed) onSaved(await api.put<HallBedSaved>(`/api/admin/hall-zones/beds/${bed.spaceId}/no`, { bedNo: no || null }));
+      else {
+        // 加床位带操作编号（与设数量同一类）：没收到结果时记在本机，页面上方查回、原样重提或作废，不会多建
+        const key = uuid();
+        onSaved(
+          await sendErpOp<HallBedSaved>({
+            key,
+            type: 'space_import',
+            url: '/api/admin/hall-zones/beds/new',
+            body: { bedNo: no || null, zoneId, clientKey: key },
+            summary: `加床位${no ? ` · 编号 ${no}` : '（自动编号）'}`,
+            staffName: session.staff.displayName,
+          }),
+        );
+      }
     } catch (e) {
-      setError(errorMessage(e));
+      if (e instanceof UncertainError) {
+        toast({ tone: 'info', title: '加床位结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，确认前不要再加一次。' });
+        onClose();
+      } else if (e instanceof ErpPendingStoreError) setError(e.message);
+      else setError(errorMessage(e));
     } finally {
       setBusy(false);
     }

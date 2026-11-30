@@ -27,6 +27,9 @@ import { businessDate, hashRequest, runIdempotent, saveKey } from './frontdesk/c
 import { assertRoomVersion, bumpRoomVersion, logRoomEvent } from './room-center-core';
 import { loadRoomCenterRules } from './room-center-fees';
 import { HOTEL_ELSEWHERE, openRooms, roomOf, runRoomOp } from './room-center-ops';
+import { assertNotFenced, lockOpKey } from '../lib/fences';
+import { setTxTimeouts } from '../lib/tx';
+import { erpOpAbandoned } from './erp-ops';
 import { lockLedger } from './spaces';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
@@ -241,7 +244,12 @@ async function saveBeds(deps: Deps, raw: unknown, ctx: OpContext): Promise<HallZ
 
 const bedNoField = z.string('编号不正确').transform(normalizeBedNo).pipe(z.string().regex(BED_NO_RE, '编号是 2～10 位字母或数字'));
 const BedNoInput = z.object({ bedNo: bedNoField.nullable() });
-const NewBedInput = z.object({ bedNo: bedNoField.nullable().default(null), zoneId: z.number().int().positive().nullable().default(null) });
+const NewBedInput = z.object({
+  bedNo: bedNoField.nullable().default(null),
+  zoneId: z.number().int().positive().nullable().default(null),
+  /** 操作编号（与设数量、空间台账导入同一类 space_import）：没收到结果时查回、原样重提得到同一张床位，不会多建 */
+  clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
+});
 
 /**
  * 编号已被占了吗（全店：别的床位的床位号、任何空间的编码）：占了报「编号 X 已存在（A区 07 号位）」，不静默去重。
@@ -295,7 +303,18 @@ async function saveBedNo(deps: Deps, spaceId: number, raw: unknown, ctx: OpConte
  */
 async function createBed(deps: Deps, raw: unknown, ctx: OpContext): Promise<HallBedSaved> {
   const input = parse(NewBedInput, raw);
+  const { clientKey: key, ...payload } = input;
+  const requestHash = hashRequest({ op: 'hall_bed_new', ...payload });
   await deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    // 同一个操作编号排队：原样重提得到原来那次的结果（不再多建一张）；换了内容拒绝；作废过的编号晚到也不写入
+    await lockOpKey(tx, key);
+    const [seen] = await tx<{ opType: string; requestHash: string }[]>`SELECT op_type, request_hash FROM idempotency_keys WHERE key = ${key}`;
+    if (seen) {
+      if (seen.opType !== 'space_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新加床位');
+      return;
+    }
+    await assertNotFenced(tx, key, 'space_import', erpOpAbandoned);
     await lockLedger(tx);
     const beds = await tx<{ id: number; code: string; floorId: number; zoneId: number | null; businessType: string; capacity: number | null; displayName: string }[]>`
       SELECT id, code, floor_id, zone_id, business_type, capacity, display_name FROM spaces
@@ -310,22 +329,27 @@ async function createBed(deps: Deps, raw: unknown, ctx: OpContext): Promise<Hall
     const m = /^([A-Z]+)(\d+)$/.exec(ref.code);
     const prefix = m ? m[1]! : ref.code.replace(/[0-9]+$/, '') || 'B';
     const width = m ? m[2]!.length : 3;
-    const taken = new Set(
-      (await tx<{ code: string; bedNo: string | null }[]>`SELECT code, bed_no FROM spaces WHERE store_id = ${currentStoreId()} AND (code ~ ${`^${prefix}[0-9]+$`} OR bed_no IS NOT NULL)`).flatMap(
-        (r) => [r.code, ...(r.bedNo ? [r.bedNo] : [])],
-      ),
-    );
-    let n = [...taken].reduce((mx, c) => (c.startsWith(prefix) && /^\d+$/.test(c.slice(prefix.length)) ? Math.max(mx, Number(c.slice(prefix.length))) : mx), 0) + 1;
+    const rows = await tx<{ code: string; bedNo: string | null }[]>`
+      SELECT code, bed_no FROM spaces WHERE store_id = ${currentStoreId()} AND (code ~ ${`^${prefix}[0-9]+$`} OR bed_no IS NOT NULL)`;
+    const taken = new Set(rows.flatMap((r) => [r.code, ...(r.bedNo ? [r.bedNo] : [])]));
+    // 起始序号只看空间编码（床位号是显示用的，H999999999 这样的编号不能把台账编码带偏）；撞上床位号的逐个跳过
+    let n = rows.reduce((mx, r) => (r.code.startsWith(prefix) && /^\d+$/.test(r.code.slice(prefix.length)) ? Math.max(mx, Number(r.code.slice(prefix.length))) : mx), 0) + 1;
     let code = `${prefix}${String(n).padStart(width, '0')}`;
     while (taken.has(code) || code === input.bedNo) code = `${prefix}${String(++n).padStart(width, '0')}`;
     if (!/^[A-Z][0-9A-Z]{1,7}$/.test(code)) throw unprocessable('SPACE_BATCH_CODE', `自动编出的编码 ${code} 太长：请在空间台账里新建`);
     const namePrefix = ref.displayName.replace(/[0-9A-Z]+$/, '');
+    // 记成一次「导入」（与设数量同一套查回）：操作编号指向它，新建的床位带着它
+    const [imp] = await tx<{ id: number }[]>`
+      INSERT INTO space_imports (kind, file_name, file_sha256, row_count, created_count, skipped_count, created_by)
+      VALUES ('spaces', ${`加床位：${code}${input.bedNo ? `（编号 ${input.bedNo}）` : ''}`}, ${hashRequest({ key, requestHash })}, 1, 1, 0, ${ctx.actor.id})
+      RETURNING id`;
     try {
       const [row] = await tx<{ id: number }[]>`
-        INSERT INTO spaces (code, bed_no, floor_id, zone_id, business_type, capacity, display_name, hall_zone_id, verify_status, verified_by, verified_at, created_by)
+        INSERT INTO spaces (code, bed_no, floor_id, zone_id, business_type, capacity, display_name, hall_zone_id, verify_status, verified_by, verified_at, import_id, created_by)
         VALUES (${code}, ${input.bedNo}, ${ref.floorId}, ${ref.zoneId}, ${ref.businessType}, ${ref.capacity}, ${`${namePrefix}${input.bedNo ?? code.slice(prefix.length)}`.trim() || code},
-                ${input.zoneId}, 'confirmed', ${ctx.actor.id}, now(), ${ctx.actor.id})
+                ${input.zoneId}, 'confirmed', ${ctx.actor.id}, now(), ${imp!.id}, ${ctx.actor.id})
         RETURNING id`;
+      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${key}, 'space_import', ${requestHash}, ${imp!.id}, ${ctx.actor.id})`;
       await writeAudit(tx, {
         staffId: ctx.actor.id,
         action: 'space_saved',

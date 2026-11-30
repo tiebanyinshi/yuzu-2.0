@@ -126,15 +126,25 @@ describe('第三项 床位自定义编号', () => {
     const a = zones.zones.find((x) => x.name === 'A区' && x.active)!.id;
     // 先让 H204 被占作别的床位的床位号：自动编号要跳过它
     expect((await setBedNo('H202', 'H204')).status).toBe(200);
-    const r1 = await api<HallBedSaved>(ctx.app, ctx.owner, 'POST', '/api/admin/hall-zones/beds/new', { bedNo: 'a08', zoneId: a });
+    const r1 = await api<HallBedSaved>(ctx.app, ctx.owner, 'POST', '/api/admin/hall-zones/beds/new', { bedNo: 'a08', zoneId: a, clientKey: randomUUID() });
     expect(r1.status, JSON.stringify(r1.body)).toBe(200);
     const added = r1.body.admin.beds.find((b) => b.bedNo === 'A08')!;
     expect(added).toMatchObject({ zoneId: a, active: true });
     expect(added.code).toBe('H205');
-    const r2 = await api<HallBedSaved>(ctx.app, ctx.owner, 'POST', '/api/admin/hall-zones/beds/new', {});
+    // 很长的自定义编号（H999999999）不把台账编码的起始序号带偏（Codex 审查 #85）
+    expect((await setBedNo('H201', 'H999999999')).status).toBe(200);
+    // 同一个操作编号重提：得到同一个结果，不多建（结果没收到时页面原样重提，Codex 审查 #85）
+    const k2 = randomUUID();
+    const r2 = await api<HallBedSaved>(ctx.app, ctx.owner, 'POST', '/api/admin/hall-zones/beds/new', { clientKey: k2 });
     expect(r2.status, JSON.stringify(r2.body)).toBe(200);
     expect(r2.body.admin.beds.map((b) => b.code)).toContain('H206');
-    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/hall-zones/beds/new', { bedNo: 'A08' })).status).toBe(409);
+    const again = await api<HallBedSaved>(ctx.app, ctx.owner, 'POST', '/api/admin/hall-zones/beds/new', { clientKey: k2 });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(again.body.admin.beds.length).toBe(r2.body.admin.beds.length);
+    expect(again.body.admin.beds.map((b) => b.code)).not.toContain('H207');
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/hall-zones/beds/new', { clientKey: k2, bedNo: 'B99' })).status).toBe(409);
+    expect((await setBedNo('H201', null)).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/hall-zones/beds/new', { bedNo: 'A08', clientKey: randomUUID() })).status).toBe(409);
     expect((await board()).rooms.some((r) => r.code === 'A08' && r.hallZone?.id === a)).toBe(true);
     // 按数量建（房型里设床位数）：自动编号同样跳过被床位号占了的编码，照样编够（Codex 审查 #85）
     expect((await setBedNo('H202', 'H207')).status).toBe(200);
