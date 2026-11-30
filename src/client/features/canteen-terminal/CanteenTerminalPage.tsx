@@ -1,0 +1,449 @@
+// 饭堂门口的扫码终端（8.2.43，店主 2026-11-30，docs/V8243_CANTEEN_TERMINAL.md）：门店系统上的终端专用扫码页。
+// 店主原话：「用设备钥匙登录，只能核餐，并且页面要按照商米的那个终端设备的界面来做……没有摄像头扫二维码了，直接去掉，
+// 请把扫码成功失败的那个员工清单做成页面主要成分，注意视觉层次，并且做好语音播报。」
+//   · 横屏 1920×1080（商米收银机，型号未定先按这个尺寸）：顶上一条写终端名、现在是哪一餐、今天人次、时间、喇叭；
+//     下面整屏是扫码名单——最新的一笔放大在最上面（成功绿、未通过红），往下是这台终端今天扫过的；
+//   · 只认终端自带的扫码窗口（扫码头，scanner-head.ts）：不开相机；同一个码 3 秒内只认一次；
+//   · 柚子播报（scan-voice.ts）：「扫码成功，可以开饭！」「未识别到汤崎身份，不可开饭！」……浏览器要先点过屏幕才肯出声；
+//   · 还没配对（或在后台停用、重新配对了）：输入后台「柚子饭堂 → 门口终端」给的配对码。
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CheckCircle2, CircleAlert, Clock3, ScanLine, Volume2, VolumeX } from 'lucide-react';
+import { MEAL_LABELS, mealWindowText, type CanteenCheckinRow, type CheckinResult } from '@shared/canteen';
+import { normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenTerminalMe } from '@shared/canteen-terminal';
+import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { cn, uuid } from '../../lib/utils';
+import { SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../../canteen-app/scan-voice';
+import { useScannerHead } from '../../../canteen-app/scanner-head';
+import { useYuzuVoice } from '../../../canteen-app/voice';
+
+/** 名单上的一行：成功（这次记上的）、已打过、未通过（码不对、停用……）、没登记上（网络、不在开饭时间……） */
+export interface ScanEntry {
+  key: string;
+  at: number;
+  /** pending：发出去了、结果没收到（超时、断网、服务器出错），用同一个操作编号核对中 */
+  status: 'ok' | 'already' | 'fail' | 'error' | 'pending';
+  name: string | null;
+  sub: string;
+  message: string;
+  /** 记上的那一笔的编号：核对回来的结果与名单里已有的同一笔只留一行（Codex 审查 #94） */
+  checkinId?: number;
+}
+
+/** 认不出是汤崎的人（与播报的「未识别到汤崎身份」同一组） */
+const NOT_RECOGNIZED = new Set(['CODE_INVALID', 'CODE_EXPIRED', 'EMPLOYEE_INACTIVE', 'NOT_FOUND']);
+
+/** 一笔结果 → 名单上的一行（纯函数，用例里核对） */
+export function entryOf(result: { ok: CheckinResult } | { error: { code: string; message: string } }, at: number): ScanEntry {
+  if ('ok' in result) {
+    const c = result.ok.checkin;
+    return {
+      key: `c${c.id}-${at}`,
+      // 已打过回的是原来那一笔：不带编号，免得把名单里那一行「成功」顶掉
+      checkinId: result.ok.status === 'ok' ? c.id : undefined,
+      at,
+      status: result.ok.status,
+      name: c.name,
+      sub: [c.empNo, c.department].filter(Boolean).join(' · '),
+      message: result.ok.status === 'ok' ? `可以开饭 · ${MEAL_LABELS[c.meal]}第 ${result.ok.mealCount} 位` : `这一餐 ${timeOf(c.scannedAt)} 已经打过卡`,
+    };
+  }
+  const { code, message } = result.error;
+  return { key: `e${at}-${code}`, at, status: NOT_RECOGNIZED.has(code) ? 'fail' : 'error', name: null, sub: NOT_RECOGNIZED.has(code) ? '未识别到汤崎身份' : '没登记上', message };
+}
+
+const pendingKey = (p: { clientKey: string }) => `p${p.clientKey}`;
+const pendingEntry = (p: { clientKey: string; at: number }): ScanEntry => ({
+  key: pendingKey(p),
+  at: p.at,
+  status: 'pending',
+  name: null,
+  sub: '结果待确认',
+  message: '没收到门店系统的回复，正在用原来的编号核对，请稍等',
+});
+
+const fromRow = (c: CanteenCheckinRow): ScanEntry => ({
+  key: `c${c.id}`,
+  checkinId: c.id,
+  at: Date.parse(c.recordedAt),
+  status: 'ok',
+  name: c.name,
+  sub: [c.empNo, c.department].filter(Boolean).join(' · '),
+  message: `可以开饭 · ${MEAL_LABELS[c.meal]}`,
+});
+
+function timeOf(iso: string | number): string {
+  const d = new Date(iso);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+export function CanteenTerminalPage() {
+  const [me, setMe] = useState<CanteenTerminalMe | null>(null);
+  const [state, setState] = useState<'loading' | 'pair' | 'ready' | 'error'>('loading');
+  const [error, setError] = useState('');
+  const load = useCallback(async () => {
+    try {
+      setMe(await api.get<CanteenTerminalMe>('/api/canteen-terminal/me'));
+      setState('ready');
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) setState('pair');
+      else {
+        setError(errorMessage(e));
+        setState((s) => (s === 'ready' ? s : 'error'));
+      }
+    }
+  }, []);
+  useEffect(() => void load(), [load]);
+  // 每分钟刷新一次：换餐、今天的人次
+  useEffect(() => {
+    const t = window.setInterval(() => void load(), 60_000);
+    return () => window.clearInterval(t);
+  }, [load]);
+
+  return (
+    <div className="h-dvh w-full overflow-hidden bg-paper text-ink" data-testid="canteen-terminal">
+      {state === 'loading' ? (
+        <div className="flex h-full items-center justify-center text-[28px] text-ink-3">正在连门店系统…</div>
+      ) : state === 'pair' ? (
+        <PairScreen
+          onPaired={(m) => {
+            setMe(m);
+            setState('ready');
+          }}
+        />
+      ) : state === 'error' || !me ? (
+        <div className="flex h-full flex-col items-center justify-center gap-4 text-center" data-testid="terminal-error">
+          <p className="text-[32px] font-bold">连不上门店系统</p>
+          <p className="text-[20px] text-ink-2">{error}</p>
+          <button type="button" className="tap relative h-14 rounded-xl bg-pine px-8 text-[20px] font-semibold text-paper" onClick={() => void load()}>
+            再试一次
+          </button>
+        </div>
+      ) : (
+        <ScanScreen me={me} onUnpaired={() => setState('pair')} onRefresh={() => void load()} />
+      )}
+    </div>
+  );
+}
+
+function PairScreen({ onPaired }: { onPaired: (me: CanteenTerminalMe) => void }) {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const clean = normalizePairCode(code);
+  const submit = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      onPaired(await api.post<CanteenTerminalMe>('/api/canteen-terminal/pair', { code: clean }));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex h-full items-center justify-center p-8" data-testid="terminal-pair">
+      <form
+        className="w-full max-w-2xl space-y-6 rounded-3xl border border-line bg-card p-12 shadow-sm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (clean.length === TERMINAL_PAIR_LENGTH && !busy) void submit();
+        }}
+      >
+        <div className="space-y-2">
+          <p className="text-[36px] font-bold">柚子饭堂 · 门口扫码终端</p>
+          <p className="text-[20px] text-ink-2">输入后台「应用工作台 → 柚子饭堂 → 门口终端」给的 {TERMINAL_PAIR_LENGTH} 位配对码，这台终端就能扫员工的饭卡码核餐。</p>
+        </div>
+        <input
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+          autoFocus
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={TERMINAL_PAIR_LENGTH + 4}
+          placeholder="配对码"
+          className="h-20 w-full rounded-2xl border border-line-strong bg-paper px-6 text-center text-[40px] font-bold tracking-[0.3em] uppercase outline-none focus:border-pine"
+          data-testid="terminal-pair-code"
+        />
+        {error && (
+          <p className="text-[20px] font-semibold text-clay" data-testid="terminal-pair-error">
+            {error}
+          </p>
+        )}
+        <button
+          type="submit"
+          disabled={clean.length !== TERMINAL_PAIR_LENGTH || busy}
+          className="tap relative h-16 w-full rounded-2xl bg-pine text-[24px] font-bold text-paper disabled:opacity-40"
+          data-testid="terminal-pair-submit"
+        >
+          {busy ? '正在配对…' : '配对'}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+const STATUS_STYLE: Record<ScanEntry['status'], { label: string; row: string; badge: string; hero: string }> = {
+  ok: { label: '成功', row: 'border-l-pine', badge: 'bg-pine text-paper', hero: 'bg-pine text-paper' },
+  already: { label: '已打过', row: 'border-l-yuzu-deep', badge: 'bg-yuzu-soft text-yuzu-deep', hero: 'bg-yuzu-soft text-ink' },
+  fail: { label: '未通过', row: 'border-l-clay', badge: 'bg-clay text-paper', hero: 'bg-clay text-paper' },
+  error: { label: '没登记上', row: 'border-l-ember-deep', badge: 'bg-ember-soft text-ember-deep', hero: 'bg-ember-soft text-ink' },
+  pending: { label: '结果待确认', row: 'border-l-lake', badge: 'bg-lake-soft text-lake', hero: 'bg-lake-soft text-ink' },
+};
+
+/**
+ * 结果待确认的核餐（Codex 审查 #94 P1）：发之前先把操作编号与饭卡码存在本机，结果没收到就用同一个编号重发核对
+ * （服务端按操作编号认，已经记上的回原来那笔，不会变成「已打过」）；存不了就不发。刷新、断电以后打开页面接着核对。
+ * 每次都带扫到的时间（scannedAt）：网络晚恢复也按扫码那一刻核对饭卡码、定餐次（Codex 审查 #94）。
+ */
+interface PendingScan {
+  clientKey: string;
+  code: string;
+  at: number;
+  /** 发出去过、结果没收到：以后的重发被拒绝也不能断定第一次没记上（Codex 审查 #94） */
+  uncertain?: boolean;
+}
+/**
+ * 结果待确认的那笔，重发被拒绝时什么情况下能下结论（Codex 审查 #94 第三轮）：
+ * 服务端先按操作编号查回原来那笔、再核对饭卡码与开饭时间，这几种拒绝说明查回时没有；第一次那个事务最多跑 2 分钟
+ * （语句 10 秒、事务空闲 2 分钟就断），过了 3 分钟查不回就是真没记上。模块关着、没配对、没配密钥这类在查回之前就拒绝，不能下结论。
+ */
+const SETTLED_REJECTIONS = new Set(['CODE_INVALID', 'CODE_EXPIRED', 'EMPLOYEE_INACTIVE', 'NOT_FOUND', 'NOT_MEAL_TIME', 'SCAN_TOO_OLD', 'CLOCK_AHEAD']);
+const ORIGINAL_SETTLED_MS = 3 * 60_000;
+const PENDING_KEY = 'yuzu_canteen_terminal_pending';
+function readPending(): PendingScan[] {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(PENDING_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? (v as PendingScan[]).filter((x) => typeof x?.clientKey === 'string' && typeof x.code === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+/** 存得下返回 true（存不下的不发请求） */
+function writePending(list: PendingScan[]): boolean {
+  try {
+    window.localStorage.setItem(PENDING_KEY, JSON.stringify(list));
+    return JSON.parse(window.localStorage.getItem(PENDING_KEY) ?? '[]').length === list.length;
+  } catch {
+    return false;
+  }
+}
+const PENDING_RETRY_MS = 5000;
+
+function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUnpaired: () => void; onRefresh: () => void }) {
+  const [entries, setEntries] = useState<ScanEntry[]>(() => [...readPending().map(pendingEntry), ...me.recent.map(fromRow)]);
+  const [now, setNow] = useState(() => Date.now());
+  // 一笔一笔发：前一笔还没回来时扫的排队，不丢（Codex 审查 #94 P2）
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const lastCode = useRef({ code: '', at: 0 });
+  const voice = useYuzuVoice(SCAN_VOICE_LINES, { recorded: SCAN_VOICE_RECORDED, prefKey: SCAN_VOICE_PREF });
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  // 过了一天（终端开着过夜）：名单换成新一天的（Codex 审查 #94 P2）；还在核对的留着
+  const day = useRef(me.today);
+  useEffect(() => {
+    if (me.today === day.current) return;
+    day.current = me.today;
+    setEntries((xs) => [...xs.filter((x) => x.status === 'pending'), ...me.recent.map(fromRow)]);
+  }, [me.today, me.recent]);
+
+  const say = (key: ScanVoiceKey) => {
+    const v = voiceRef.current;
+    if (v.on && v.available) v.autoSay(scanVoiceIndex(key));
+  };
+  /** 新的一行放最上面；同一个编号的（核对中的那行）换成结果 */
+  // 同一笔记录（刷新后名单里已有、又核对回来）也只留一行
+  const put = (entry: ScanEntry) => setEntries((xs) => [entry, ...xs.filter((x) => x.key !== entry.key && (entry.checkinId === undefined || x.checkinId !== entry.checkinId))].slice(0, 60));
+
+  /** 发一笔（新扫的或核对中的）；返回 true 表示有了确定的结果 */
+  const send = async (p: PendingScan): Promise<boolean> => {
+    const key = pendingKey(p);
+    try {
+      const result = await api.post<CheckinResult>('/api/canteen-terminal/checkins', { clientKey: p.clientKey, code: p.code, scannedAt: new Date(p.at).toISOString() });
+      writePending(readPending().filter((x) => x.clientKey !== p.clientKey));
+      put({ ...entryOf({ ok: result }, p.at), key });
+      say(scanVoiceKey({ status: result.status }));
+      onRefresh();
+      return true;
+    } catch (e) {
+      if (e instanceof UncertainError) {
+        if (!p.uncertain) writePending(readPending().map((x) => (x.clientKey === p.clientKey ? { ...x, uncertain: true } : x)));
+        put(pendingEntry(p));
+        return false;
+      }
+      if (e instanceof ApiError && e.status === 401) {
+        onUnpaired();
+        return true;
+      }
+      if (p.uncertain && !(e instanceof ApiError && SETTLED_REJECTIONS.has(e.code) && Date.now() - p.at >= ORIGINAL_SETTLED_MS)) {
+        // 之前那次可能已经记上：留着接着核对，不当作没登记上
+        put({ ...pendingEntry(p), message: `暂时核对不了（${errorMessage(e)}），会接着用原来的编号核对` });
+        return false;
+      }
+      writePending(readPending().filter((x) => x.clientKey !== p.clientKey));
+      const err = e instanceof ApiError ? { code: e.code, message: e.message } : { code: 'NETWORK', message: errorMessage(e) };
+      put({ ...entryOf({ error: err }, p.at), key });
+      say(scanVoiceKey({ status: 'error', code: err.code }));
+      return true;
+    }
+  };
+
+  const record = async (code: string) => {
+    const p: PendingScan = { clientKey: uuid(), code, at: Date.now() };
+    if (!writePending([...readPending(), p])) {
+      put(entryOf({ error: { code: 'STORAGE', message: '这台终端存不了数据，不能核餐：请检查浏览器设置后刷新' } }, p.at));
+      say('error');
+      return;
+    }
+    await send(p);
+  };
+
+  // 核对中的：每 5 秒用原来的编号重发一次，直到有确定的结果
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      const list = readPending();
+      if (!list.length) return;
+      queue.current = queue.current.then(async () => {
+        for (const p of readPending()) if (!(await send(p))) break;
+      });
+    }, PENDING_RETRY_MS);
+    return () => window.clearInterval(t);
+    // send 每次渲染都是新的，但只用到稳定的 ref 与 setState：定时器只开一次
+  }, []);
+
+  const head = useScannerHead(
+    (code) => {
+      const at = Date.now();
+      if (code === lastCode.current.code && at - lastCode.current.at < 3000) return;
+      lastCode.current = { code, at };
+      queue.current = queue.current.then(() => record(code));
+    },
+    () => {
+      put(entryOf({ error: { code: 'CODE_INVALID', message: '这不是柚子饭堂的饭卡码' } }, Date.now()));
+      say('fail');
+    },
+  );
+
+  const [hero, ...rest] = entries;
+  const okCount = entries.filter((e) => e.status === 'ok').length;
+  const badCount = entries.filter((e) => e.status === 'fail' || e.status === 'error').length;
+  const current = me.current;
+  const window_ = current ? me.meals.find((m) => m.meal === current.meal) : null;
+
+  return (
+    <div
+      className="flex h-full flex-col"
+      onPointerDown={() => {
+        // 浏览器要先点过屏幕才肯出声：点哪里都算
+        voice.prime();
+        head.grab();
+      }}
+    >
+      {head.inputProps && <input {...head.inputProps} />}
+      <header className="flex h-24 shrink-0 items-center gap-6 border-b border-line bg-card px-10">
+        <ScanLine className="size-10 text-pine" />
+        <div className="min-w-0">
+          <p className="text-[30px] leading-tight font-bold" data-testid="terminal-name">
+            柚子饭堂 · {me.terminal.name}
+          </p>
+          <p className="text-[18px] text-ink-2" data-testid="terminal-meal">
+            {current && window_ ? `${MEAL_LABELS[current.meal]}开饭中 · ${mealWindowText(window_)} · 已有 ${me.counts[current.meal]} 人次` : '现在不是开饭时间'}
+          </p>
+        </div>
+        <div className="ml-auto flex items-center gap-6">
+          <span className="text-[22px] font-semibold text-pine" data-testid="terminal-ok-count">
+            成功 {okCount}
+          </span>
+          <span className="text-[22px] font-semibold text-clay" data-testid="terminal-bad-count">
+            未通过 {badCount}
+          </span>
+          <span className="num flex items-center gap-2 text-[30px] font-bold">
+            <Clock3 className="size-7 text-ink-3" />
+            {timeOf(now)}
+          </span>
+          {voice.available && (
+            <button
+              type="button"
+              onClick={() => voice.toggle(scanVoiceIndex('hello'))}
+              className="tap relative flex size-14 items-center justify-center rounded-full border border-line"
+              aria-label={voice.on ? '关掉播报' : '打开播报'}
+              data-testid="terminal-voice"
+            >
+              {voice.on ? <Volume2 className="size-7" /> : <VolumeX className="size-7 text-ink-3" />}
+            </button>
+          )}
+        </div>
+      </header>
+
+      {voice.on && voice.blocked && (
+        <p className="shrink-0 bg-yuzu-soft py-3 text-center text-[20px] font-semibold" data-testid="terminal-sound-hint">
+          点一下屏幕，柚子才能播报扫码结果
+        </p>
+      )}
+
+      <main className="flex min-h-0 flex-1 flex-col gap-4 p-8">
+        {!hero ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border-2 border-dashed border-line-strong text-center" data-testid="terminal-empty">
+            <ScanLine className="size-24 text-ink-3" />
+            <p className="text-[40px] font-bold">请把饭卡码对准下方的扫码窗口</p>
+            <p className="text-[22px] text-ink-2">打开汤崎 WCP 员工小程序 → 柚子饭堂 → 饭卡码</p>
+          </div>
+        ) : (
+          <>
+            <HeroRow entry={hero} />
+            <ol className="min-h-0 flex-1 space-y-2 overflow-y-auto" data-testid="terminal-list">
+              {rest.map((e) => (
+                <li
+                  key={e.key}
+                  className={cn('flex h-[72px] items-center gap-6 rounded-xl border border-l-8 border-line bg-card px-6', STATUS_STYLE[e.status].row)}
+                  data-testid={`terminal-row-${e.status}`}
+                >
+                  <span className="num w-28 text-[20px] text-ink-3">{timeOf(e.at)}</span>
+                  <span className="w-56 truncate text-[26px] font-bold">{e.name ?? '—'}</span>
+                  <span className="w-72 truncate text-[18px] text-ink-2">{e.sub}</span>
+                  <span className="min-w-0 flex-1 truncate text-[18px] text-ink-2">{e.message}</span>
+                  <span className={cn('rounded-full px-4 py-1 text-[18px] font-bold', STATUS_STYLE[e.status].badge)}>{STATUS_STYLE[e.status].label}</span>
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+/** 最新的一笔：放大在名单最上面（成功绿、未通过红、已打过黄、没登记上橙） */
+function HeroRow({ entry }: { entry: ScanEntry }) {
+  const s = STATUS_STYLE[entry.status];
+  const good = entry.status === 'ok';
+  return (
+    <section className={cn('flex h-[220px] shrink-0 items-center gap-10 rounded-3xl px-12', s.hero)} data-testid="terminal-latest" data-status={entry.status}>
+      {good || entry.status === 'already' ? (
+        <CheckCircle2 className="size-28 shrink-0" />
+      ) : entry.status === 'pending' ? (
+        <Clock3 className="size-28 shrink-0" />
+      ) : (
+        <CircleAlert className="size-28 shrink-0" />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className="text-[76px] leading-none font-black" data-testid="terminal-latest-title">
+          {entry.name ?? (entry.status === 'fail' ? '未识别到汤崎身份' : entry.status === 'pending' ? '正在核对' : '没登记上')}
+        </p>
+        <p className="mt-4 truncate text-[26px] font-semibold opacity-90">
+          {/* 认不出人时大字已经写了「未识别到汤崎身份」，这一行只写原因 */}
+          {[entry.name ? entry.sub : null, entry.message].filter(Boolean).join(' · ')}
+        </p>
+      </div>
+      <div className="text-right">
+        <p className="text-[56px] leading-none font-black">{good ? '可以开饭' : s.label}</p>
+        <p className="num mt-3 text-[22px] opacity-80">{timeOf(entry.at)}</p>
+      </div>
+    </section>
+  );
+}

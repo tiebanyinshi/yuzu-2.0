@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 500 张表、5917 列。
+共 501 张表、5930 列。
 
 ## 目录
 
@@ -16,7 +16,7 @@
 - **办公 OA（oa_）**（35）：[oa_announcement_reads](#oa_announcement_reads) · [oa_announcements](#oa_announcements) · [oa_approval_cc](#oa_approval_cc) · [oa_approval_events](#oa_approval_events) · [oa_approval_steps](#oa_approval_steps) · [oa_approval_templates](#oa_approval_templates) · [oa_approvals](#oa_approvals) · [oa_attachments](#oa_attachments) · [oa_attendance_covers](#oa_attendance_covers) · [oa_attendance_daily](#oa_attendance_daily) · [oa_attendance_groups](#oa_attendance_groups) · [oa_face_enrollments](#oa_face_enrollments) · [oa_group_locations](#oa_group_locations) · [oa_group_members](#oa_group_members) · [oa_holiday_years](#oa_holiday_years) · [oa_holidays](#oa_holidays) · [oa_im_conversations](#oa_im_conversations) · [oa_im_members](#oa_im_members) · [oa_im_messages](#oa_im_messages) · [oa_leave_balances](#oa_leave_balances) · [oa_leave_entries](#oa_leave_entries) · [oa_leave_types](#oa_leave_types) · [oa_locations](#oa_locations) · [oa_notifications](#oa_notifications) · [oa_payroll_audit](#oa_payroll_audit) · [oa_payroll_batches](#oa_payroll_batches) · [oa_payroll_files](#oa_payroll_files) · [oa_payslip_templates](#oa_payslip_templates) · [oa_payslips](#oa_payslips) · [oa_punches](#oa_punches) · [oa_schedule_grants](#oa_schedule_grants) · [oa_schedule_publishes](#oa_schedule_publishes) · [oa_schedules](#oa_schedules) · [oa_shifts](#oa_shifts) · [oa_staff_imports](#oa_staff_imports)
 - **小程序（mp_，小程序线）**（17）：[mp_banners](#mp_banners) · [mp_bindings](#mp_bindings) · [mp_booking_ops](#mp_booking_ops) · [mp_coupon_claims](#mp_coupon_claims) · [mp_food_orders](#mp_food_orders) · [mp_images](#mp_images) · [mp_invites](#mp_invites) · [mp_item_intros](#mp_item_intros) · [mp_op_fences](#mp_op_fences) · [mp_recharge_events](#mp_recharge_events) · [mp_recharge_orders](#mp_recharge_orders) · [mp_recharge_recons](#mp_recharge_recons) · [mp_refund_events](#mp_refund_events) · [mp_refund_orders](#mp_refund_orders) · [mp_reminder_consents](#mp_reminder_consents) · [mp_reminder_messages](#mp_reminder_messages) · [mp_stores](#mp_stores)
 - **员工小程序（staffmp_，员工小程序线）**（4）：[staffmp_bindings](#staffmp_bindings) · [staffmp_canteen_links](#staffmp_canteen_links) · [staffmp_canteen_sessions](#staffmp_canteen_sessions) · [staffmp_sessions](#staffmp_sessions)
-- **员工食堂（canteen_）**（11）：[canteen_checkins](#canteen_checkins) · [canteen_employees](#canteen_employees) · [canteen_feedback](#canteen_feedback) · [canteen_feedback_reply_ops](#canteen_feedback_reply_ops) · [canteen_likes](#canteen_likes) · [canteen_menus](#canteen_menus) · [canteen_push_prefs](#canteen_push_prefs) · [canteen_push_subscriptions](#canteen_push_subscriptions) · [canteen_reminder_deliveries](#canteen_reminder_deliveries) · [canteen_reminder_runs](#canteen_reminder_runs) · [canteen_sessions](#canteen_sessions)
+- **员工食堂（canteen_）**（12）：[canteen_checkins](#canteen_checkins) · [canteen_employees](#canteen_employees) · [canteen_feedback](#canteen_feedback) · [canteen_feedback_reply_ops](#canteen_feedback_reply_ops) · [canteen_likes](#canteen_likes) · [canteen_menus](#canteen_menus) · [canteen_push_prefs](#canteen_push_prefs) · [canteen_push_subscriptions](#canteen_push_subscriptions) · [canteen_reminder_deliveries](#canteen_reminder_deliveries) · [canteen_reminder_runs](#canteen_reminder_runs) · [canteen_sessions](#canteen_sessions) · [canteen_terminals](#canteen_terminals)
 - **客户关系（concierge_）**（9）：[concierge_balance_evidence](#concierge_balance_evidence) · [concierge_members](#concierge_members) · [concierge_operations](#concierge_operations) · [concierge_praise](#concierge_praise) · [concierge_praise_evidence](#concierge_praise_evidence) · [concierge_records](#concierge_records) · [concierge_revisions](#concierge_revisions) · [concierge_sync](#concierge_sync) · [concierge_uploads](#concierge_uploads)
 - **价目表（price_catalog_）**（7）：[price_catalog_changes](#price_catalog_changes) · [price_catalog_entries](#price_catalog_entries) · [price_catalog_import_ops](#price_catalog_import_ops) · [price_catalog_link_ops](#price_catalog_link_ops) · [price_catalog_links](#price_catalog_links) · [price_catalog_set_ops](#price_catalog_set_ops) · [price_catalog_sets](#price_catalog_sets)
 - **员工培训（training_）**（8）：[training_blob_chunks](#training_blob_chunks) · [training_blobs](#training_blobs) · [training_file_versions](#training_file_versions) · [training_files](#training_files) · [training_folders](#training_folders) · [training_upload_chunks](#training_upload_chunks) · [training_uploads](#training_uploads) · [training_views](#training_views)
@@ -8553,13 +8553,14 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 | note | text |  |  | ''::text |  |  |
 | scanned_at | timestamp with time zone |  |  |  |  | 扫到（或手动点下）的时间：断网补登时是手机记下的时间 |
 | recorded_at | timestamp with time zone |  |  | now() |  |  |
-| recorder_id | bigint |  |  |  | canteen_employees |  |
+| recorder_id | bigint |  | 是 |  | canteen_employees |  |
 | recorder_name | text |  |  |  |  |  |
 | client_key | uuid |  |  |  |  |  |
 | voided_at | timestamp with time zone |  | 是 |  |  |  |
 | void_reason | text |  | 是 |  |  |  |
 | voided_by_employee | bigint |  | 是 |  | canteen_employees | 撤销的人：负责人（员工端）或管理员（系统账号），二选一 |
 | voided_by_staff | bigint |  | 是 |  | staff |  |
+| terminal_id | bigint |  | 是 |  | canteen_terminals | 在饭堂门口终端上扫的（迁移 780）：哪台终端；与 recorder_id（负责人）二选一 |
 
 ### canteen_employees
 
@@ -8736,6 +8737,25 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 | expires_at | timestamp with time zone |  |  |  |  |  |
 | ip | text |  | 是 |  |  |  |
 | user_agent | text |  | 是 |  |  |  |
+
+### canteen_terminals
+
+饭堂门口的扫码终端（迁移 780）：设备钥匙登录、只能核餐；配对码、设备钥匙只存 sha256
+
+| 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- |
+| id | bigint | PK |  | nextval('canteen_terminals_id_seq'::regclass) |  |  |
+| name | text |  |  |  |  |  |
+| key_hash | text |  | 是 |  |  |  |
+| pair_code_hash | text |  | 是 |  |  |  |
+| pair_expires_at | timestamp with time zone |  | 是 |  |  |  |
+| create_key | uuid |  |  |  |  |  |
+| created_by | bigint |  |  |  | staff |  |
+| created_at | timestamp with time zone |  |  | now() |  |  |
+| paired_at | timestamp with time zone |  | 是 |  |  |  |
+| last_seen_at | timestamp with time zone |  | 是 |  |  |  |
+| revoked_at | timestamp with time zone |  | 是 |  |  |  |
+| revoked_by | bigint |  | 是 |  | staff |  |
 
 ## 客户关系（concierge_）
 
