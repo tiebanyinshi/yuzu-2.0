@@ -131,6 +131,10 @@ describe('此刻卡', () => {
 describe('待办', () => {
   it('最急的在上面；没有就空', () => {
     expect(todoRows({ pendingPunchAt: null, approvalsTodo: 0, ccUnread: 0, missedPunch: false, unsignedPayslips: [] })).toEqual([]);
+    // 柚子信箱的新留言（管柚子信箱的同事，1.8.0）
+    expect(todoRows({ pendingPunchAt: null, approvalsTodo: 0, ccUnread: 0, missedPunch: false, unsignedPayslips: [], mailboxUnread: 3 })).toEqual([
+      { key: 'mailbox', icon: 'mailbox', text: '柚子信箱有 3 条新留言', sub: '员工在「跟柚子说」里写的', page: '/pages/mailbox/index', urgent: false },
+    ]);
     const rows = todoRows({ pendingPunchAt: '09:01', approvalsTodo: 2, ccUnread: 1, missedPunch: true, unsignedPayslips: [{ id: 5, title: '2026 年 10 月工资条' }] });
     expect(rows.map((r) => r.key)).toEqual(['pending', 'missed', 'approvals', 'payslip', 'cc']);
     expect(rows[3]!.page).toBe('/pages/payslip/index?id=5');
@@ -203,15 +207,15 @@ describe('待办（第二版）：我的申请被驳回、必修快到期', () =
 describe('扫一扫', () => {
   const parse = { patrol: patrolCodeOf, isMeal: isMealCode };
   const all = { patrol: true, canteenScan: true };
-  it('巡场码去巡场；不在巡场名单的说清楚', () => {
+  it('巡场码去巡场；不在巡场名单的说清楚（巡场只有保安部能用，1.8.0）', () => {
     const url = 'https://staff.yuzusystem.xyz/#patrol=ABCDEFGHJKLM';
     expect(routeScan(url, all, parse)).toEqual({ kind: 'patrol', code: parsePatrolToken(url) });
-    expect(routeScan(url, { patrol: false, canteenScan: false }, parse)).toMatchObject({ kind: 'refuse', message: expect.stringContaining('不在巡场名单') });
+    expect(routeScan(url, { patrol: false, canteenScan: false }, parse)).toMatchObject({ kind: 'refuse', message: expect.stringContaining('巡场只有保安部能用') });
   });
 
   it('饭卡码给负责人登记；不是负责人的说给负责人扫', () => {
     expect(routeScan('yzc1:1a:k3:abcdefgh', all, parse)).toEqual({ kind: 'meal', code: 'YZC1:1A:K3:ABCDEFGH' });
-    expect(routeScan('YZC1:1A:K3:ABCDEFGH', { patrol: true, canteenScan: false }, parse)).toMatchObject({ kind: 'refuse', message: '这是饭卡码：请给食堂负责人扫' });
+    expect(routeScan('YZC1:1A:K3:ABCDEFGH', { patrol: true, canteenScan: false }, parse)).toMatchObject({ kind: 'refuse', message: '这是饭卡码：请给管核餐的同事扫' });
   });
 
   it('认不出的码不跳到别处', () => {

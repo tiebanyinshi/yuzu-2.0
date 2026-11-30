@@ -1,6 +1,9 @@
 <view class="page {{large ? 'large-text' : ''}}">
   <nav-bar title="扫码巡场" />
-  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
+  <view wx:if="{{state === 'locked'}}" class="gutter">
+    <view class="notice info section">巡场只有保安部能用。要巡场请找人事把岗位调到保安部。</view>
+  </view>
+  <state-view wx:elif="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
   <view wx:else class="gutter">
     <view class="card card-pad hero">
       <block wx:if="{{view}}">

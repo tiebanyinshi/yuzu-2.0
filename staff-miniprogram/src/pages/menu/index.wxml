@@ -1,6 +1,7 @@
 <view class="page {{large ? 'large-text' : ''}}">
   <nav-bar title="菜单" />
-  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{state === 'empty' ? '这几天还没有发布的菜单' : ''}}" message="{{state === 'empty' ? '厨师发布以后这里就有。' : error}}" bindretry="onRetry" />
+  <view wx:if="{{canEdit}}" class="gutter edit-row"><view class="link" bindtap="onEdit" aria-role="button">改菜单</view></view>
+  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{state === 'empty' ? '这几天还没有发布的菜单' : ''}}" message="{{state === 'empty' ? '出品部发布以后这里就有。' : error}}" bindretry="onRetry" />
   <view wx:else class="gutter">
     <view wx:for="{{days}}" wx:for-item="day" wx:for-index="di" wx:key="date" class="section">
       <view class="section-head"><view class="section-title">{{day.label}}</view></view>
@@ -32,6 +33,6 @@
         </view>
       </view>
     </view>
-    <view class="t-caption foot">菜单由厨师在柚子饭堂里发布。想吃什么，点个赞让厨师知道。</view>
+    <view class="t-caption foot">菜单由出品部发布。想吃什么，点个赞让出品部知道。</view>
   </view>
 </view>

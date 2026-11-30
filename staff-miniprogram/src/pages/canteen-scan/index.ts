@@ -1,4 +1,4 @@
-// 扫码登记（食堂负责人，员工小程序线 E，docs/STAFF_MP.md 第 5.4 节）：相机一直开着，员工亮饭卡码就记一笔；没带手机的按名字手动登记。
+// 扫码核餐（管核餐的同事：1.8.0 起是出品部，原来是食堂负责人；员工小程序线 E，docs/STAFF_MP.md 第 5.4 节）：相机一直开着，员工亮饭卡码就记一笔；没带手机的按名字手动登记。
 //   · 规则照柚子饭堂原来的：码不对、过期、不在开饭时间明确拒绝；这一餐打过的回「已打过」，不多记；
 //   · 扫到的先存在手机上（存不下就不发），没收到明确结果的留着，之后按原来的操作编号补交（第 2.8 节）；
 //   · 同一位员工的码 60 秒内只认一次（码一直对着相机时相机会连着报，每报一次往后顺延）；只有记上了才震动；
@@ -86,7 +86,8 @@ Page({
       if (my !== gen) return;
       if (!key) return this.setData({ state: isOffline(e) ? 'offline' : 'error', error: messageOf(e) });
     }
-    if (key.me.employee.role !== 'manager') return this.setData({ state: 'error', error: '只有食堂负责人能扫码登记：要当负责人请找管理员在后台安排。' });
+    // 谁能核餐由门店系统定（1.8.0 起认 WCP 岗位：出品部；用饭堂账号登录的照旧是食堂负责人），这里看「我是谁」给没给核餐的入口
+    if (me.entries.indexOf('canteenScan') < 0) return this.setData({ state: 'error', error: '只有管核餐的同事（出品部）能扫码登记：要开通请找人事在岗位权限里安排。' });
     this.setData({ state: 'ready', waiting: loadQueue('checkin', key.me.employee.id).length });
     this.loadToday();
     this.flush();
