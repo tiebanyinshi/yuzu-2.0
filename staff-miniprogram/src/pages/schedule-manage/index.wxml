@@ -1,0 +1,108 @@
+<view class="page {{large ? 'large-text' : ''}} {{editable || publishable ? 'has-bar' : ''}}">
+  <nav-bar title="排班管理" />
+  <view class="gutter head">
+    <picker wx:if="{{groupNames.length > 1}}" mode="selector" range="{{groupNames}}" value="{{groupIndex}}" bindchange="onGroup" disabled="{{busy}}">
+      <view class="group" hover-class="pressed" hover-stay-time="120" aria-role="button" aria-label="换考勤组">{{groupNames[groupIndex]}}<text class="caret">▾</text></view>
+    </picker>
+    <view wx:else class="group">{{groupNames[0] || ''}}</view>
+    <view wx:if="{{canGrants}}" class="link" bindtap="onGrants" aria-role="button">排班授权</view>
+  </view>
+
+  <view class="gutter week-bar">
+    <view class="week-btn" hover-class="pressed" hover-stay-time="120" bindtap="onPrevWeek" aria-role="button" aria-label="上一周">上一周</view>
+    <view class="week-mid">
+      <view class="t-title-s num">{{rangeText}}</view>
+      <view wx:if="{{!isThisWeek}}" class="this-week" bindtap="onThisWeek" aria-role="button">回到本周</view>
+    </view>
+    <view class="week-btn" hover-class="pressed" hover-stay-time="120" bindtap="onNextWeek" aria-role="button" aria-label="下一周">下一周</view>
+  </view>
+
+  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{state === 'empty' ? emptyTitle : ''}}" message="{{state === 'empty' ? '要管哪些人的排班，请找人事或部门经理授权' : error}}" bindretry="onRetry" />
+  <view wx:else class="gutter">
+    <view class="seg" role="tablist">
+      <view class="seg-item {{view === 'person' ? 'on' : ''}}" data-view="person" bindtap="onView" aria-role="tab" aria-selected="{{view === 'person'}}">按人</view>
+      <view class="seg-item {{view === 'day' ? 'on' : ''}}" data-view="day" bindtap="onView" aria-role="tab" aria-selected="{{view === 'day'}}">按天</view>
+    </view>
+
+    <picker wx:if="{{view === 'person'}}" mode="selector" range="{{memberNames}}" value="{{personIndex}}" bindchange="onPerson">
+      <view class="person" hover-class="pressed" hover-stay-time="120" aria-role="button" aria-label="换人">{{memberNames[personIndex]}}<text class="caret">▾</text></view>
+    </picker>
+    <view wx:else class="days">
+      <view wx:for="{{days}}" wx:key="date" class="day {{index === dayIndex ? 'on' : ''}} {{item.isToday ? 'today' : ''}}" data-index="{{index}}" bindtap="onDay" aria-role="tab" aria-selected="{{index === dayIndex}}" aria-label="周{{item.wd}} {{item.day}} 日">
+        <view class="day-wd">{{item.wd}}</view>
+        <view class="day-num num">{{item.day}}</view>
+      </view>
+    </view>
+
+    <view wx:if="{{readOnly}}" class="notice info section">你只能看这些排班，不能改、不能发布。</view>
+    <view wx:if="{{pending}}" class="notice warn section">
+      <view>{{pending}}</view>
+      <view class="pending-actions">
+        <button class="btn secondary" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onResend">再提交一次（不会重复）</button>
+      </view>
+    </view>
+    <view wx:if="{{actionError}}" class="notice error section">{{actionError}}</view>
+
+    <view class="cards section">
+      <view wx:for="{{cards}}" wx:key="key" class="cell card {{item.changed ? 'changed' : ''}} {{item.locked ? 'locked' : ''}} {{item.isToday ? 'is-today' : ''}}" hover-class="{{item.locked ? '' : 'row-pressed'}}" hover-stay-time="120" data-key="{{item.key}}" bindtap="onCell" aria-role="button" aria-label="{{item.heading}}：{{item.rest ? '休息' : item.chips[0].name}}{{item.locked ? '（不能改）' : ''}}">
+        <view class="cell-head">
+          <view class="cell-title">{{item.heading}}<text wx:if="{{item.isToday}}" class="tag new today-tag">今天</text></view>
+          <view class="cell-tags">
+            <view wx:if="{{item.consecutive}}" class="tag neutral">连班</view>
+            <view wx:if="{{item.tag === '未保存'}}" class="tag unsaved">未保存</view>
+            <view wx:elif="{{item.tag === '待发布'}}" class="tag pending-tag">待发布</view>
+          </view>
+        </view>
+        <view wx:if="{{item.rest}}" class="cell-rest">休息</view>
+        <view wx:else class="chips">
+          <view wx:for="{{item.chips}}" wx:for-item="c" wx:key="id" class="chip {{c.inactive ? 'inactive' : ''}}">
+            <text class="chip-name">{{c.name}}</text><text class="chip-time num">{{c.time}}</text><text wx:if="{{c.inactive}}" class="chip-off">已停用</text>
+          </view>
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{recent}}" class="t-caption recent">{{recent}}</view>
+  </view>
+
+  <view wx:if="{{state === 'ready' && (editable || publishable)}}" class="bar">
+    <view class="bar-status">
+      <text wx:if="{{dirtyCount}}">未保存 {{dirtyCount}} 格</text>
+      <text wx:elif="{{unpublishedCount}}">待发布 {{unpublishedCount}} 格</text>
+      <text wx:else>这一周的排班都发布了</text>
+      <text wx:if="{{dirtyCount}}" class="bar-discard" bindtap="onDiscard" aria-role="button">放弃</text>
+    </view>
+    <view class="bar-btns">
+      <button wx:if="{{editable}}" class="btn secondary bar-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !dirtyCount}}" bindtap="onSave">保存草稿{{dirtyCount ? '（' + dirtyCount + '）' : ''}}</button>
+      <button wx:if="{{publishable}}" class="btn primary bar-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy || dirtyCount > 0 || !unpublishedCount}}" bindtap="onPublish">发布排班{{unpublishedCount ? '（' + unpublishedCount + '）' : ''}}</button>
+    </view>
+  </view>
+
+  <view wx:if="{{editorOpen}}" class="mask" bindtap="onEditorCancel">
+    <view class="sheet" catchtap="noop" role="dialog" aria-label="{{editorTitle}}">
+      <view class="t-title-s sheet-title">{{editorTitle}}</view>
+      <view class="t-caption">选一个或几个班次；都不选就是休息。一天最多 4 个。</view>
+      <view wx:if="{{!options.length}}" class="notice info sheet-gap">门店还没有启用的班次，请先在电脑上的 WCP 后台建班次。</view>
+      <view wx:else class="card list sheet-gap">
+        <view wx:for="{{options}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onPick" aria-role="checkbox" aria-checked="{{item.picked}}">
+          <view class="check {{item.picked ? 'on' : ''}}">{{item.picked ? '✓' : ''}}</view>
+          <view class="row-main">
+            <view class="row-title">{{item.name}}<text wx:if="{{item.inactive}}" class="tag neutral off-tag">已停用</text></view>
+            <view class="row-sub num">{{item.time}}</view>
+          </view>
+        </view>
+      </view>
+      <view wx:if="{{hasInactive}}" class="field-error">已停用的班次门店系统不收：去掉它、换一个启用的班次才保存得了。</view>
+      <view wx:if="{{picked.length}}" class="consecutive">
+        <view class="row-main">
+          <view class="row-title">连班</view>
+          <view class="row-sub">前后两个班的打卡时间挨在一起时勾上</view>
+        </view>
+        <switch checked="{{consecutive}}" color="#1C1A17" bindchange="onConsecutive" aria-label="连班" />
+      </view>
+      <view class="sheet-btns">
+        <button class="btn secondary sheet-btn" hover-class="pressed" hover-stay-time="120" bindtap="onRest">排成休息</button>
+        <button class="btn primary sheet-btn" hover-class="pressed" hover-stay-time="120" bindtap="onEditorDone">好</button>
+      </view>
+    </view>
+  </view>
+</view>

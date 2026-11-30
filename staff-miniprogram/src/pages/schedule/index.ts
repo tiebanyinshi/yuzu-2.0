@@ -27,6 +27,8 @@ Page({
     shiftState: 'idle',
     shiftError: '',
     shiftRows: [] as ShiftInfoRow[],
+    /** 能给别人排班的（人事、部门经理、被授权的人）：上面给「排班管理」（1.4.0） */
+    canManage: false,
   },
 
   async onShow() {
@@ -34,7 +36,12 @@ Page({
     const me = await requireMe();
     if (!me) return;
     if (!this.data.month) this.setData({ month: me.today.slice(0, 7) });
+    this.setData({ canManage: me.entries.indexOf('scheduleManage') >= 0 });
     this.load();
+  },
+
+  onManage() {
+    wx.navigateTo({ url: '/pages/schedule-manage/index' });
   },
 
   async load() {

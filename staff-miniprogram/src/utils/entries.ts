@@ -31,6 +31,8 @@ export const GROUP_ORDER: EntryGroup[] = ['attendance', 'approval', 'meal', 'pat
 export const ENTRIES: EntryDef[] = [
   { key: 'punch', label: '打卡', icon: 'punch', group: 'attendance', page: '/pages/punch/index', keywords: ['上班', '下班', '考勤', '外勤'] },
   { key: 'schedule', label: '我的排班', icon: 'schedule', group: 'attendance', page: '/pages/schedule/index', keywords: ['班次', '排班', '上班时间'] },
+  { key: 'scheduleManage', label: '排班管理', icon: 'scheduleManage', group: 'attendance', page: '/pages/schedule-manage/index', keywords: ['排班', '排班表', '发布排班', '给员工排班'] },
+  { key: 'scheduleGrants', label: '排班授权', icon: 'scheduleGrants', group: 'attendance', page: '/pages/schedule-grants/index', keywords: ['授权', '排班权限', '代排'] },
   { key: 'attendance', label: '考勤记录', icon: 'attendance', group: 'attendance', page: '/pages/attendance/index', keywords: ['迟到', '早退', '缺卡', '补卡'] },
   { key: 'leave', label: '假期余额', icon: 'leave', group: 'attendance', page: '/pages/leave/index', keywords: ['请假', '年假', '调休', '假'] },
   { key: 'approvals', label: '申请与审批', icon: 'approvals', group: 'approval', page: '/pages/approvals/index', keywords: ['请假', '补卡', '审批', '申请', '异议'] },

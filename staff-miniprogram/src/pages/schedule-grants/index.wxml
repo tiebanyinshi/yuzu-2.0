@@ -1,0 +1,106 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="排班授权" />
+  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
+  <view wx:else class="gutter">
+    <view class="t-body muted intro">{{intro}}</view>
+
+    <view wx:for="{{pending}}" wx:key="key" class="notice warn section">
+      <view>{{item.text}}</view>
+      <view class="pending-actions">
+        <button class="btn secondary" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" data-key="{{item.key}}" bindtap="onResend">再提交一次（不会重复）</button>
+      </view>
+    </view>
+    <view wx:if="{{actionError}}" class="notice error section">{{actionError}}</view>
+
+    <block wx:if="{{!formOpen}}">
+      <button class="btn primary block section" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onNew">新增授权</button>
+      <view class="filters section">
+        <view wx:for="{{filters}}" wx:key="key" class="filter {{filter === item.key ? 'on' : ''}}" data-key="{{item.key}}" bindtap="onFilter" aria-role="tab" aria-selected="{{filter === item.key}}">{{item.label}}</view>
+      </view>
+      <view wx:if="{{!rows.length}}" class="t-body muted section empty">还没有排班授权</view>
+      <view wx:for="{{rows}}" wx:key="id" class="card grant">
+        <view class="grant-head">
+          <view class="grant-name">{{item.grantee}}</view>
+          <view class="tag status-{{item.status}}">{{item.statusText}}</view>
+        </view>
+        <view class="perms">
+          <view wx:for="{{item.perms}}" wx:for-item="p" wx:key="*this" class="tag neutral perm">{{p}}</view>
+        </view>
+        <view class="kv"><text class="k">范围</text><text class="v">{{item.scope}}</text></view>
+        <view class="kv"><text class="k">有效期</text><text class="v num">{{item.valid}}</text></view>
+        <view class="kv"><text class="k">授权人</text><text class="v">{{item.by}}</text></view>
+        <view wx:if="{{item.note}}" class="kv"><text class="k">备注</text><text class="v">{{item.note}}</text></view>
+        <view wx:if="{{item.revokeReason}}" class="kv"><text class="k">撤销原因</text><text class="v">{{item.revokeReason}}</text></view>
+        <view wx:if="{{item.canRevoke}}" class="link danger-link" data-id="{{item.id}}" bindtap="onRevoke" aria-role="button">撤销授权</view>
+      </view>
+    </block>
+
+    <view wx:else class="form section">
+      <view class="t-title-s">新增排班授权</view>
+
+      <view class="field">
+        <view class="field-label">授给谁</view>
+        <picker wx:if="{{granteeNames.length}}" mode="selector" range="{{granteeNames}}" value="{{granteeIndex}}" bindchange="onGrantee">
+          <view class="input pick">{{granteeNames[granteeIndex]}}<text class="caret">▾</text></view>
+        </picker>
+        <view wx:else class="t-body muted">没有可以授权的同事</view>
+      </view>
+
+      <view class="field">
+        <view class="field-label">能做什么（能编排、发布的一定能查看）</view>
+        <view class="card list">
+          <view wx:for="{{perms}}" wx:key="key" class="row" hover-class="row-pressed" hover-stay-time="120" data-key="{{item.key}}" bindtap="onPerm" aria-role="checkbox" aria-checked="{{item.on}}">
+            <view class="check {{item.on ? 'on' : ''}} {{item.locked ? 'locked' : ''}}">{{item.on ? '✓' : ''}}</view>
+            <view class="row-main"><view class="row-title">{{item.label}}</view></view>
+          </view>
+        </view>
+      </view>
+
+      <view class="field">
+        <view class="field-label">管到哪些人</view>
+        <picker mode="selector" range="{{scopeNames}}" value="{{scopeIndex}}" bindchange="onScopeType">
+          <view class="input pick">{{scopeNames[scopeIndex]}}<text class="caret">▾</text></view>
+        </picker>
+        <picker wx:if="{{scopeType === 'group'}}" class="sub-pick" mode="selector" range="{{groupNames}}" value="{{groupIndex}}" bindchange="onGroup">
+          <view class="input pick">{{groupNames[groupIndex] || '没有考勤组'}}<text class="caret">▾</text></view>
+        </picker>
+        <picker wx:if="{{scopeType === 'dept' || scopeType === 'dept_tree'}}" class="sub-pick" mode="selector" range="{{deptNames}}" value="{{deptIndex}}" bindchange="onDept">
+          <view class="input pick">{{deptNames[deptIndex] || '没有部门'}}<text class="caret">▾</text></view>
+        </picker>
+        <block wx:if="{{scopeType === 'staff'}}">
+          <input class="input sub-pick" value="{{staffQuery}}" placeholder="搜姓名" placeholder-class="input-placeholder" maxlength="20" bindinput="onStaffQuery" aria-label="搜范围内的员工" />
+          <view class="t-caption picked">已选 {{staffPicked}} 人</view>
+          <view class="card list staff-list">
+            <view wx:for="{{staffRows}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onStaff" aria-role="checkbox" aria-checked="{{item.on}}">
+              <view class="check {{item.on ? 'on' : ''}}">{{item.on ? '✓' : ''}}</view>
+              <view class="row-main"><view class="row-title">{{item.name}}</view></view>
+            </view>
+          </view>
+        </block>
+      </view>
+
+      <view class="field dates">
+        <view class="date">
+          <view class="field-label">从</view>
+          <picker mode="date" value="{{validFrom}}" bindchange="onValidFrom"><view class="input pick num">{{validFrom}}</view></picker>
+        </view>
+        <view class="date">
+          <view class="field-label">到</view>
+          <picker mode="date" value="{{validTo}}" bindchange="onValidTo"><view class="input pick num">{{validTo}}</view></picker>
+        </view>
+      </view>
+      <view class="t-caption">默认一年，最长两年。</view>
+
+      <view class="field">
+        <view class="field-label">备注（可以不写）</view>
+        <input class="input" value="{{note}}" maxlength="{{noteMax}}" placeholder="例如：店长休假期间代排" placeholder-class="input-placeholder" bindinput="onNote" aria-label="备注" />
+      </view>
+
+      <view wx:if="{{formError}}" class="field-error">{{formError}}</view>
+      <view class="form-btns">
+        <button class="btn secondary form-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onCloseForm">取消</button>
+        <button class="btn primary form-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onSubmit">授权</button>
+      </view>
+    </view>
+  </view>
+</view>
