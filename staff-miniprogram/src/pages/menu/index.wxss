@@ -43,3 +43,9 @@
 .foot {
   margin: 16rpx 0 48rpx;
 }
+
+.edit-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8rpx;
+}

@@ -37,7 +37,13 @@ export type PendingKind =
   // 人脸录入（1.6.0）：一个人同时只有一笔
   | 'face_enroll'
   // 建群（1.7.1）：一个人同时只有一笔；能确认作废（oa_im_group）
-  | 'im_group';
+  | 'im_group'
+  // 柚子饭堂（1.8.0）：跟柚子说（一个人同时只有一笔；门店按操作编号认，没有作废，重提被拒就删）、
+  // 改菜单（ref 写「日期-餐次」；门店按这份菜单最后一次的操作编号认，没有作废，重提被拒就删）、
+  // 柚子信箱回信（ref 写留言编号；能确认作废 canteen_reply）
+  | 'feedback_submit'
+  | 'menu_save'
+  | 'mailbox_reply';
 
 export interface PendingOp {
   /** 谁发的（按人分开存） */
@@ -46,6 +52,8 @@ export interface PendingOp {
   /** 操作编号（clientKey） */
   key: string;
   path: string;
+  /** 默认 POST；改菜单是 PUT */
+  method?: 'POST' | 'PUT';
   body: Record<string, unknown>;
   /** 什么时候发的（毫秒） */
   at: number;
@@ -65,6 +73,7 @@ const FENCE_TYPES: Partial<Record<PendingKind, string>> = {
   schedule_grant: 'oa_schedule_grant',
   face_enroll: 'oa_face_enroll',
   im_group: 'oa_im_group',
+  mailbox_reply: 'canteen_reply',
 };
 
 const keyOf = (staffId: number, kind: PendingKind, ref?: number | string) => `wcp_pending:${staffId}:${kind}${ref ? `:${ref}` : ''}`;
@@ -143,7 +152,7 @@ export async function sendPending<T>(op: PendingOp): Promise<SendOutcome<T>> {
   if (before && before.key !== op.key) return { status: 'blocked', pending: before };
   if (!savePending(op)) return { status: 'not_sent' };
   try {
-    const data = await call<T>('POST', op.path, op.body);
+    const data = await call<T>(op.method ?? 'POST', op.path, op.body);
     clearPending(op.staffId, op.kind, op.ref);
     return { status: 'ok', data };
   } catch (e) {
@@ -176,7 +185,7 @@ async function settleRejectedResend<T>(op: PendingOp, type: string, rejection: u
   }
   if (fenced.found) {
     try {
-      const data = await call<T>('POST', op.path, op.body);
+      const data = await call<T>(op.method ?? 'POST', op.path, op.body);
       clearPending(op.staffId, op.kind, op.ref);
       return { status: 'ok', data };
     } catch (e) {

@@ -30,6 +30,8 @@ export function pageOfLink(link: string | null): string | null {
   if (/^\/oa\/im$/.test(path)) return '/pages/messages/index';
   // 人脸录入审核的结果（通过、退回、停用）点开去人脸录入（1.6.0）
   if (/^\/oa\/face$/.test(path)) return '/pages/face/index';
+  // 柚子信箱有新留言（8.2.44 起发给管柚子信箱的同事，网页地址是后台的柚子饭堂信箱页）点开去柚子信箱（1.8.0）
+  if (/^\/admin\/canteen$/.test(path) && /[?&]tab=mailbox\b/.test(link)) return '/pages/mailbox/index';
   if (/^\/oa\/(?:me\/)?schedule$/.test(path)) return '/pages/schedule/index';
   if (/^\/oa\/(?:me\/)?attendance$/.test(path)) return '/pages/attendance/index';
   if (/^\/oa\/(?:punch|attendance\/punch)$/.test(path)) return '/pages/punch/index';

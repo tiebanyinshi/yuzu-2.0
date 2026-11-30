@@ -1,0 +1,74 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="改菜单" />
+  <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
+  <view wx:elif="{{unlinked}}" class="gutter">
+    <view class="notice info section">改菜单要先对上饭卡（菜单记是哪张饭卡改的）。</view>
+    <button class="btn primary block section" hover-class="pressed" hover-stay-time="120" bindtap="onLink">去对上饭卡</button>
+  </view>
+  <view wx:else class="gutter">
+    <view class="day-row section">
+      <view class="arrow {{date <= first ? 'off' : ''}}" bindtap="onPrev" aria-role="button" aria-label="前一天">‹</view>
+      <picker mode="date" value="{{date}}" start="{{first}}" end="{{last}}" bindchange="onPickDate">
+        <view class="day t-body-l">{{dateText}}</view>
+      </picker>
+      <view class="arrow {{date >= last ? 'off' : ''}}" bindtap="onNext" aria-role="button" aria-label="后一天">›</view>
+    </view>
+    <view class="meals">
+      <view wx:for="{{meals}}" wx:key="key" class="meal {{meal === item.key ? 'on' : ''}}" data-key="{{item.key}}" bindtap="onMeal" aria-role="tab" aria-selected="{{meal === item.key}}">
+        <view>{{item.label}}</view>
+        <view class="meal-status">{{item.status}}</view>
+      </view>
+    </view>
+
+    <view wx:if="{{pending}}" class="notice warn section">
+      <view>{{pending}}</view>
+      <view class="t-caption">只能按原内容重新提交（门店认出来就回原来那一份）。</view>
+      <button class="btn secondary block gap" hover-class="pressed" hover-stay-time="120" loading="{{busy}}" disabled="{{busy}}" bindtap="onResend">原样重提</button>
+    </view>
+
+    <view class="status-line">
+      <view class="tag {{published ? 'ok' : 'neutral'}}">{{status}}</view>
+      <view wx:if="{{updated}}" class="t-caption">{{updated}}</view>
+    </view>
+
+    <view class="card list section">
+      <view wx:if="{{!dishes.length}}" class="t-body muted empty">还没有菜</view>
+      <view wx:for="{{dishes}}" wx:for-index="di" wx:key="id" class="dish">
+        <view class="dish-top">
+          <text class="emoji">{{item.emoji || '🍚'}}</text>
+          <input class="input name" value="{{item.name}}" maxlength="{{nameMax}}" placeholder="菜名" placeholder-class="input-placeholder" data-i="{{di}}" bindinput="onDishName" aria-label="菜名" />
+        </view>
+        <view class="dish-bottom">
+          <view class="tags">
+            <view wx:for="{{item.tags}}" wx:for-item="t" wx:key="key" class="chip small {{t.on ? 'on' : ''}}" data-i="{{di}}" data-tag="{{t.key}}" bindtap="onTag" aria-role="checkbox" aria-checked="{{t.on}}">{{t.label}}</view>
+          </view>
+          <view class="ops">
+            <view class="op {{di === 0 ? 'off' : ''}}" data-i="{{di}}" data-d="-1" bindtap="onMove" aria-role="button" aria-label="往上">↑</view>
+            <view class="op {{di === dishes.length - 1 ? 'off' : ''}}" data-i="{{di}}" data-d="1" bindtap="onMove" aria-role="button" aria-label="往下">↓</view>
+            <view class="op danger" data-i="{{di}}" bindtap="onRemove" aria-role="button" aria-label="删掉这道菜">删</view>
+          </view>
+        </view>
+      </view>
+    </view>
+    <button wx:if="{{dishes.length < dishMax}}" class="btn secondary block gap" hover-class="pressed" hover-stay-time="120" bindtap="onAddDish">加一道菜</button>
+    <view class="t-caption gap">表情按菜名自动带出；最多 {{dishMax}} 道菜。</view>
+
+    <view class="field section">
+      <view class="field-label">备注</view>
+      <textarea class="input area" value="{{note}}" maxlength="{{noteMax}}" auto-height placeholder="例如：今天加了水果" placeholder-class="input-placeholder" bindinput="onNote" aria-label="备注" />
+    </view>
+
+    <view wx:if="{{formError}}" class="field-error">{{formError}}</view>
+    <view class="actions section">
+      <block wx:if="{{published}}">
+        <button class="btn primary block" hover-class="pressed" hover-stay-time="120" loading="{{busy}}" disabled="{{busy || !dirty}}" bindtap="onPublish">保存（照样发布着）</button>
+        <button class="btn secondary block gap" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onUnpublish">撤回发布</button>
+      </block>
+      <block wx:else>
+        <button class="btn primary block" hover-class="pressed" hover-stay-time="120" loading="{{busy}}" disabled="{{busy || !dishes.length}}" bindtap="onPublish">发布</button>
+        <button class="btn secondary block gap" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !dirty}}" bindtap="onSaveDraft">存成草稿</button>
+      </block>
+      <view wx:if="{{dirty}}" class="link undo" bindtap="onUndo" aria-role="button">不改了，回到原来的</view>
+    </view>
+  </view>
+</view>

@@ -31,7 +31,11 @@ export const CANTEEN_ONLY_ROUTES: ReadonlySet<string> = new Set([
   'GET /api/staffmp/canteen/me',
   'GET /api/staffmp/canteen/menus',
   'PUT /api/staffmp/canteen/likes',
-  // 食堂负责人：扫码登记、手动登记、撤销（接口里照旧核对是不是负责人）
+  // 跟柚子说；改菜单（接口里照旧核对是不是厨师、负责人）——柚子信箱要 WCP 账号，不在这里
+  'GET /api/staffmp/canteen/feedback',
+  'POST /api/staffmp/canteen/feedback',
+  'PUT /api/staffmp/canteen/menus/:date/:meal',
+  // 核餐：扫码登记、手动登记、撤销（接口里照旧核对是不是负责人）
   'GET /api/staffmp/canteen/today',
   'GET /api/staffmp/canteen/people',
   'POST /api/staffmp/canteen/checkins',

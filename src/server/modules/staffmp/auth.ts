@@ -197,7 +197,7 @@ export async function buildMe({ sql, config }: Deps, actor: Actor, token: string
       ...BASE_ENTRIES,
       ...(can(actor, 'academy.coach') || can(actor, 'academy.manage') ? (['academyCoach'] as const) : []),
       ...(await scheduleEntries(sql, actor, today)),
-      ...(await canteenEntries(sql, config, actor.id)),
+      ...(await canteenEntries(sql, config, actor)),
     ],
     today,
     build: { version: config.version, commit: config.commit, instance: config.instance },
