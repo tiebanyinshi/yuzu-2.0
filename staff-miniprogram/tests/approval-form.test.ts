@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { ApprovalField } from '../../src/shared/oa-approval';
-import { applyChange, checkValues, fieldViews, prefillOf, templateSupported, toForm, valueText } from '../src/utils/approval-form';
+import { applyChange, checkValues, fieldViews, prefillOf, templateSupported, toForm, transferCandidates, TRANSFER_LIST_MAX, valueText } from '../src/utils/approval-form';
 
 const F = (over: Partial<ApprovalField> & Pick<ApprovalField, 'key' | 'type'>): ApprovalField => ({ label: over.key, ...over });
 const lists = { leaveTypes: [{ id: 3, name: '年假' }], shifts: [{ id: 7, name: '早班' }], refs: [] };
@@ -94,5 +94,32 @@ describe('每一项怎么画、怎么改', () => {
     expect(valueText({ type: 'leave_type' }, 3, { leaveTypes: { 3: '年假' } })).toBe('年假');
     expect(valueText({ type: 'datetime' }, '2026-11-28T14:30')).toBe('2026-11-28 14:30');
     expect(valueText({ type: 'text' }, null)).toBe('—');
+  });
+});
+
+describe('转交给谁（1.3.0）', () => {
+  const people = [
+    { id: 1, name: '林岚', department: '总裁办' },
+    { id: 2, name: '小菲', department: '前厅部' },
+    { id: 3, name: '阿古', department: '前厅部' },
+    { id: 4, name: 'Amy', department: '客户部' },
+  ];
+
+  it('不列自己和发起人（门店系统照样会拒）；不搜时列其余的人，顺序照门店系统给的', () => {
+    expect(transferCandidates(people, '', [1, 2]).rows.map((p) => p.id)).toEqual([3, 4]);
+  });
+
+  it('按姓名或部门里有这几个字筛；英文不分大小写，首尾空白不算', () => {
+    expect(transferCandidates(people, '前厅', []).rows.map((p) => p.name)).toEqual(['小菲', '阿古']);
+    expect(transferCandidates(people, ' 阿古 ', []).rows.map((p) => p.id)).toEqual([3]);
+    expect(transferCandidates(people, 'amy', []).rows.map((p) => p.id)).toEqual([4]);
+    expect(transferCandidates(people, '没有这个人', []).rows).toEqual([]);
+  });
+
+  it('最多列 30 个，说清楚还有几位没列出来', () => {
+    const many = Array.from({ length: TRANSFER_LIST_MAX + 5 }, (_, i) => ({ id: i + 10, name: `员工${i}`, department: '前厅部' }));
+    const r = transferCandidates(many, '', []);
+    expect([r.rows.length, r.more]).toEqual([TRANSFER_LIST_MAX, 5]);
+    expect(transferCandidates(many, '员工3', []).more).toBe(0);
   });
 });

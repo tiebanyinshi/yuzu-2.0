@@ -303,7 +303,7 @@ describe('短时地址（给 <video>、<image> 用）', () => {
 });
 
 describe('工作台：发起申请（第 8.2 节）', () => {
-  it('照模板画表单；提交带操作编号，原样重提回原来那一张；转交选人、模板管理不放行', async () => {
+  it('照模板画表单；提交带操作编号，原样重提回原来那一张；审批人在小程序上转交（选人列表放行）；模板管理不放行', async () => {
     await hire('fay', '小菲');
     const token = (await pwLogin('fay')).body.token as string;
     const templates = await s('GET', '/api/staffmp/oa/approval/templates', token);
@@ -322,7 +322,29 @@ describe('工作台：发起申请（第 8.2 节）', () => {
     expect((await s('GET', '/api/staffmp/oa/approvals?box=mine', token)).body.items).toHaveLength(1);
     expect((await s('GET', `/api/staffmp/oa/approvals/${first.body.approval.id}`, token)).status).toBe(200);
 
-    expect((await s('GET', '/api/staffmp/oa/approval/people', token)).status).toBe(404);
+    // 转交（员工小程序 1.3.0，店主 2026-11-30）：选人列表放行（在职员工的名字与部门，只读）；审批人转交给别人，同一级多一步
+    const gusId = await hire('gus', '阿古');
+    const people = await s('GET', '/api/staffmp/oa/approval/people', token);
+    expect(people.status).toBe(200);
+    expect(people.body.find((p: any) => p.id === gusId)).toMatchObject({ name: '阿古' });
+    expect(Object.keys(people.body[0]).sort()).toEqual(['department', 'id', 'name']);
+    expect((await s('GET', '/api/staffmp/oa/approval/people')).status).toBe(401);
+    const clerk = (await pwLogin('clerk')).body.token as string;
+    const seen = (await s('GET', `/api/staffmp/oa/approvals/${first.body.approval.id}`, clerk)).body;
+    expect(seen.can.transfer).toBe(true);
+    const moveBody = { action: 'transfer', clientKey: randomUUID(), stepId: seen.pendingStepId, toStaffId: gusId, comment: '请阿古看一下' };
+    const moved = await s('POST', `/api/staffmp/oa/approvals/${first.body.approval.id}/act`, clerk, moveBody);
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    expect(moved.body.approval.steps.map((st: any) => st.status)).toEqual(['transferred', 'pending']);
+    expect(moved.body.approval.steps[0].transferredToName).toBe('阿古');
+    // 「结果待确认」以后原样重提：认出来，不多转一次
+    const movedAgain = await s('POST', `/api/staffmp/oa/approvals/${first.body.approval.id}/act`, clerk, moveBody);
+    expect([movedAgain.status, movedAgain.body.replayed, movedAgain.body.approval.steps.length]).toEqual([200, true, 2]);
+    // 转交以后轮到阿古，原来的审批人不能再处理
+    const gus = (await pwLogin('gus')).body.token as string;
+    expect((await s('GET', `/api/staffmp/oa/approvals/${first.body.approval.id}`, gus)).body.can.approve).toBe(true);
+    expect((await s('GET', `/api/staffmp/oa/approvals/${first.body.approval.id}`, clerk)).body.can.transfer).toBe(false);
+
     expect((await s('PUT', `/api/staffmp/oa/approval/templates/${general.id}`, token, {})).status).toBe(404);
   });
 });

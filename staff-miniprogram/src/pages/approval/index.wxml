@@ -63,6 +63,29 @@
       <textarea class="input area" value="{{comment}}" maxlength="500" placeholder="写点意见，可以不写" placeholder-class="input-placeholder" bindinput="onComment" aria-label="审批意见" />
       <button wx:if="{{can.approve}}" class="btn primary block act-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onApprove">同意</button>
       <button wx:if="{{can.reject}}" class="btn danger block act-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onReject">驳回</button>
+      <view wx:if="{{can.transfer}}" class="link transfer-toggle" bindtap="onToggleTransfer" aria-role="button">{{transferOpen ? '收起转交' : '转交给别人审批'}}</view>
+      <view wx:if="{{can.transfer && transferOpen}}" class="transfer">
+        <view class="field-label">转交给谁</view>
+        <input class="input" value="{{peopleQuery}}" placeholder="搜姓名或部门" placeholder-class="input-placeholder" maxlength="20" bindinput="onPeopleQuery" aria-label="搜转交给谁" />
+        <view wx:if="{{peopleState === 'loading'}}" class="t-caption transfer-tip">正在取同事名单…</view>
+        <view wx:elif="{{peopleState === 'error'}}" class="notice error transfer-tip">
+          <view>{{peopleError}}</view>
+          <view class="link" bindtap="loadPeople">再试一次</view>
+        </view>
+        <block wx:elif="{{peopleState === 'ready'}}">
+          <view wx:if="{{!peopleRows.length}}" class="t-caption transfer-tip">没有搜到，换个字试试</view>
+          <view wx:else class="card list people">
+            <view wx:for="{{peopleRows}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onPickPerson" aria-role="button" aria-label="转交给{{item.name}}">
+              <view class="avatar">{{item.initial}}</view>
+              <view class="row-main">
+                <view class="row-title">{{item.name}}</view>
+                <view wx:if="{{item.department}}" class="row-sub">{{item.department}}</view>
+              </view>
+            </view>
+          </view>
+          <view wx:if="{{peopleMore}}" class="t-caption transfer-tip">还有 {{peopleMore}} 位没列出来，多打几个字找</view>
+        </block>
+      </view>
     </view>
     <view wx:if="{{!pending && (can.withdraw || can.urge)}}" class="section own">
       <view wx:if="{{can.urge}}" class="link" bindtap="onUrge">催一下审批人</view>
