@@ -1,5 +1,6 @@
 // 线范围检查（8.1.0，docs/RELEASE_V810.md 第 3 节）：小程序线（店主 2026-11-15 起交给 Gemini）的 PR 只改小程序线自己的文件。
 // 员工小程序线（店主 2026-11-27，docs/STAFF_MP.md 第 7 节）同样：标题【员工小程序线】开头或带「员工小程序线」标签的 PR 只改员工小程序线自己的文件。
+// 前端线（店主 2026-12-01，docs/FRONTLINE.md 第 2 节）同样：标题【前端线】开头或带「前端线」标签的 PR 只改前端线自己的页面与登记处。
 // 由 .github/workflows/line-scope.yml 在 pull_request_target 上运行：用的是 main 上的这份脚本与工作流，PR 自己改不了它们；
 // 只读 PR 改了哪些文件（git diff --name-status），不执行 PR 里的任何代码。
 //
@@ -147,6 +148,55 @@ export function staffFilesTouched(changes) {
   return changes.filter((c) => [c.path, c.from].some((p) => p && (STAFF_FREE_DIRS.some((d) => p.startsWith(d)) || p === 'src/shared/staffmp.ts'))).map((c) => c.path);
 }
 
+// ───────────── 前端线（店主 2026-12-01，docs/FRONTLINE.md 第 2 节） ─────────────
+
+export const FRONT_LINE_LABEL = '前端线';
+export const FRONT_LINE_TITLE = '【前端线】';
+
+/** 前端线自己的目录与文件：三页的页面与部件、自己的文档、用例 */
+const FRONT_FREE_DIRS = ['src/client/features/frontline/'];
+const FRONT_FREE_PATTERNS = [/^docs\/FRONTLINE[^/]*\.md$/, /^docs\/HANDOFF_FRONTLINE[^/]*\.md$/, /^tests\/frontline-[^/]+\.test\.ts$/, /^e2e\/frontline-[^/]+\.spec\.ts$/];
+/** 前端线的登记处：路由、侧栏、点单页签与扫码付的挂接，版本号与变更记录，排期与待确认；只加挂接的几行，主线复核 */
+export const FRONT_REGISTRY = new Map([
+  ['src/client/App.tsx', '页面路由'],
+  ['src/client/components/StoreRail.tsx', '侧栏入口'],
+  ['src/client/components/storeNav.ts', '侧栏入口'],
+  ['src/client/features/dining/DiningPage.tsx', '点单页签的入口'],
+  ['src/client/features/pay/ScanPay.tsx', '扫码付的挂接'],
+  ['package.json', '版本号（只改 version，不加依赖）'],
+  ['package-lock.json', '版本号（只改 version，不加依赖）'],
+  ['CHANGELOG.md', '变更记录'],
+  ['docs/ROADMAP.md', '排期与更新记录'],
+  ['docs/PENDING_DECISIONS.md', '前端线的待确认'],
+  ['docs/README.md', '文档索引'],
+]);
+
+/** 是不是前端线的 PR：标题【前端线】开头、带「前端线」标签，有一样就算（分支照旧是 claude/*，不按分支认） */
+export function isFrontLinePr({ title = '', labels = [] } = {}) {
+  return title.trim().startsWith(FRONT_LINE_TITLE) || labels.some((l) => l.trim() === FRONT_LINE_LABEL);
+}
+
+const isFrontFree = (path) => FRONT_FREE_DIRS.some((d) => path.startsWith(d)) || FRONT_FREE_PATTERNS.some((p) => p.test(path));
+
+/** 前端线的 PR 里一个改动归哪一类（free / registry / blocked；前端线不加迁移） */
+export function classifyFront(change) {
+  const { status, path, from } = change;
+  if (path.startsWith('src/server/migrations/') || from?.startsWith('src/server/migrations/')) return { kind: 'blocked', reason: '前端线只改页面，不加、不改迁移；要改库在主线开着的 PR 上留言' };
+  const paths = from && status === 'R' ? [from, path] : [path];
+  if (paths.every(isFrontFree)) return { kind: 'free' };
+  if (paths.length === 1 && FRONT_REGISTRY.has(path)) {
+    if (status === 'D') return { kind: 'blocked', reason: '登记处的文件不能删' };
+    return { kind: 'registry', note: FRONT_REGISTRY.get(path) };
+  }
+  if (paths.some((p) => isFree(p) || isStaffFree(p))) return { kind: 'blocked', reason: '这是小程序线（顾客或员工）的文件，由那条线改；要它加能力在那条线开着的 PR 上留言' };
+  return { kind: 'blocked', reason: '不在前端线的范围里（接口、规则、权限、库与旧版页面归主线）；要主线加接口或改部件，在主线开着的 PR 上留言写清需求' };
+}
+
+/** 别的 PR 改到了前端线的目录：只提醒，不拦 */
+export function frontFilesTouched(changes) {
+  return changes.filter((c) => [c.path, c.from].some((p) => p && FRONT_FREE_DIRS.some((d) => p.startsWith(d)))).map((c) => c.path);
+}
+
 /** 汇总：ok = 没有 blocked */
 export function checkLineScope(changes, classifyFn = classify) {
   const result = { free: [], registry: [], migrations: [], blocked: [] };
@@ -170,6 +220,7 @@ export function mpFilesTouched(changes) {
 export function report(pr, changes) {
   const lines = [];
   if (isStaffLinePr(pr) && !isMpLinePr(pr)) return staffReport(changes);
+  if (isFrontLinePr(pr) && !isMpLinePr(pr)) return frontReport(changes);
   if (!isMpLinePr(pr)) {
     lines.push(`不是小程序线的 PR（分支 \`${pr.branch || '—'}\`），这个检查不管，通过。`);
     const touched = mpFilesTouched(changes);
@@ -181,6 +232,11 @@ export function report(pr, changes) {
     if (staff.length) {
       lines.push('', `提醒：这个 PR 改到了员工小程序线的文件（${staff.length} 个），员工小程序线由 Claude 员工小程序开发会话开发，请在 PR 说明里写明为什么：`);
       for (const p of staff.slice(0, 30)) lines.push(`- \`${p}\``);
+    }
+    const front = frontFilesTouched(changes);
+    if (front.length) {
+      lines.push('', `提醒：这个 PR 改到了前端线的文件（${front.length} 个），前端线由同事的 Claude 会话开发，请在 PR 说明里写明为什么：`);
+      for (const p of front.slice(0, 30)) lines.push(`- \`${p}\``);
     }
     return { ok: true, text: lines.join('\n') };
   }
@@ -220,6 +276,23 @@ function staffReport(changes) {
     for (const g of r.registry) lines.push(`- \`${g.path}\`：${g.note}`);
   }
   lines.push('', `员工小程序线自己的文件：${r.free.length} 个。规则见 docs/STAFF_MP.md 第 7 节。`);
+  return { ok: r.ok, text: lines.join('\n') };
+}
+
+/** 前端线的 PR 的结果 */
+function frontReport(changes) {
+  const lines = [];
+  const r = checkLineScope(changes, classifyFront);
+  lines.push(r.ok ? `**通过**：前端线的 PR，改了 ${changes.length} 个文件，都在前端线的范围里。` : `**不通过**：前端线的 PR 改了 ${r.blocked.length} 个不该改的文件。`);
+  if (r.blocked.length) {
+    lines.push('', '### 不该改的（先撤掉，或在主线开着的 PR 上留言请主线改）');
+    for (const b of r.blocked) lines.push(`- \`${b.path}\`（${b.status}）：${b.reason}`);
+  }
+  if (r.registry.length) {
+    lines.push('', '### 登记处（允许，请主线开发会话复核只是加挂接的几行、旧页面原来的行为没变）');
+    for (const g of r.registry) lines.push(`- \`${g.path}\`：${g.note}`);
+  }
+  lines.push('', `前端线自己的文件：${r.free.length} 个。规则见 docs/FRONTLINE.md 第 2 节。`);
   return { ok: r.ok, text: lines.join('\n') };
 }
 
