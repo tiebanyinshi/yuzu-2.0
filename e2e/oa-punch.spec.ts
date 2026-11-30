@@ -72,7 +72,7 @@ test.describe('OA-06 打卡', () => {
     expect(signIn.status(), await signIn.text()).toBe(200);
     const changed = await emp.request.post('/api/auth/change-password', { data: { currentPassword: 'yuzu2026', newPassword: `Punch-${stamp}-2026` } });
     expect(changed.status(), await changed.text()).toBe(200);
-    await emp.goto('/oa');
+    await emp.goto('/oa/home');
     await emp.getByTestId('oa-tile-punch').click();
     await expect(emp).toHaveURL(/\/oa\/punch$/);
     await expect(emp.getByTestId('punch-location')).toContainText('在范围内');

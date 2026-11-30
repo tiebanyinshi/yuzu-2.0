@@ -71,8 +71,12 @@ test.describe('系统门户页', () => {
     await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
     await page.getByTestId('portal-back').click();
     await expect.poll(() => new URL(page.url()).pathname).toBe('/');
-    // WCP：自己的外壳，没有 CRM 的主导航
+    // WCP：8.2.42 起门户的 WCP 直接进后台（员工个人的 WCP 在员工小程序里）
     await page.getByTestId('portal-board-wcp').click();
+    await expect(page).toHaveURL(/\/admin\/staff$/);
+    await expect(page.getByTestId('admin-board')).toHaveText('WCP 设置');
+    // 个人工作台的页面还在 /oa/home（网页上没有入口）：自己的外壳，没有 CRM 的主导航
+    await page.goto('/oa/home');
     await expect(page.getByTestId('wcp-shell')).toBeVisible();
     await expect(page.getByTestId('wcp-instance')).toContainText('v');
     await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);

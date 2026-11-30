@@ -16,7 +16,8 @@ describe('后台的一级分组', () => {
   });
 
   it('8 个分组，名称与顺序固定；规则中心里是规则总表、门店基本规则、数据字典与字段', () => {
-    expect(ADMIN_GROUPS.map((g) => g.title)).toEqual(['概览', '规则中心', '会员与营销', '营业项目', '场地、设备与线上', '主体、接口与审计', '人员与行政', '品牌与设计']);
+    expect(ADMIN_GROUPS.map((g) => g.title)).toEqual(['概览', '规则中心', '会员与营销', '营业项目', '场地、设备与线上', '主体、接口与审计', '人员与行政', '应用工作台', '品牌与设计']);
+    // 8.2.42（店主 2026-11-30）：柚子饭堂、安保巡场从「人员与行政」移进「应用工作台」（WCP 板块）
     // 8.0.18：「人员与权限」改叫「人员与行政」，员工食堂、安保巡场从 ERP 挪进来（tests/erp-ia.test.ts）
     // 8.0.21：数据字典与字段（docs/FINANCE_V8021.md 第 1 节）
     expect(ADMIN_GROUPS.find((g) => g.key === 'rules')!.items).toEqual(['settings', 'rules', 'dictionaries']);
@@ -71,7 +72,9 @@ describe('后台的一级分组', () => {
       'mp',
     ]);
     expect(of('erp')).toEqual(['stores', 'integrations', 'opening', 'audit']);
-    expect(of('wcp')).toEqual(['staff', 'org', 'attendance', 'oaApprovals', 'payroll', 'training', 'academy', 'announcements', 'staffmp', 'permissions', 'canteen', 'patrol']);
+    expect(of('wcp')).toEqual(['staff', 'org', 'attendance', 'oaApprovals', 'payroll', 'training', 'academy', 'announcements', 'staffmp', 'permissions', 'apps', 'canteen', 'patrol']);
+    expect(adminSectionOfPath('/admin/apps')).toBe('apps');
+    expect(boardOfSection('canteen')).toBe('wcp');
     expect(of('design')).toEqual(['design', 'library', 'studio', 'guide']);
     expect(boardOfSection('guide')).toBe('design');
     expect(adminSectionOfPath('/admin')).toBe('home');

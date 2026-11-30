@@ -58,7 +58,7 @@ export function usePortalBoards(): Board[] {
     { key: 'crm', name: 'CRM', hint: '客户与前台营业：房态、会员、技师、收银', icon: Waves, to: storeTo, tone: TONES.crm },
     { key: 'erp', name: 'ERP', hint: '财务与经营管理：库存、采购、货款、费用', icon: Building2, to: erp.canEnter ? '/erp' : null, tone: TONES.erp },
     // WCP（员工工作台，原「办公」）人人都有：自己的排班、考勤、审批、通知
-    { key: 'wcp', name: 'WCP', hint: '员工工作台：排班、考勤、审批、工资条', icon: CalendarClock, to: '/oa', tone: TONES.wcp },
+    { key: 'wcp', name: 'WCP', hint: 'WCP 后台：员工账号、组织架构、考勤、审批、应用工作台', icon: CalendarClock, to: '/oa', tone: TONES.wcp },
     { key: 'design', name: 'Design', hint: '品牌与设计：素材、版面、导览、官网', icon: Palette, to: design.length ? '/admin/design' : null, tone: TONES.design },
   ];
 }
