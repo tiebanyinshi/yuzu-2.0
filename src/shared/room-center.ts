@@ -7,6 +7,7 @@
 //   · 大厅类（hall）：没有业务单据，只有待清、维修两样手动的状态。
 // 这里是页面与服务端共用的名称、状态口径与接口返回的形状。
 
+import type { PriceTier } from './catalog';
 import type { CallType } from './technicians';
 import type { RoomBoardRoom } from './rooms';
 import { isTechnicianBusinessType, ROOM_BUSINESS_TYPE } from './spaces';
@@ -156,6 +157,8 @@ export interface RoomSessionView {
   amount: number;
   /** 每钟的单价（续钟按它算；没有有效明细为 null） */
   unitPrice: number | null;
+  /** 要技师到房核对手牌才能开始计时（8.2.37 第五项）；核对过的、不用核对的为 false */
+  needsTagCheck: boolean;
 }
 
 /** 房间里的一位客人 */
@@ -184,6 +187,8 @@ export interface RoomGuestView {
   amount: number;
   /** 这位客人手牌账单此刻的合计（都还没结；退房前预览用） */
   billAmount: number;
+  /** 候排（8.2.37 第五项）：先开房、还没排技师——客人要做的项目；补排了技师或不是候排的为 null */
+  pending: { itemId: number; itemName: string; tier: PriceTier | null; quantity: number } | null;
 }
 
 export interface RoomMaintenance {
@@ -247,8 +252,8 @@ export interface RoomCard {
   techText: string | null;
   since: string | null;
   amount: number | null;
-  /** 在用时的小状态：待上钟 / 服务中 / 已下钟（待退房）；别的为 null */
-  phase: 'waiting' | 'serving' | 'done' | null;
+  /** 在用时的小状态：待排钟（8.2.37 候排，还没排技师）/ 待上钟 / 服务中 / 已下钟（待退房）；别的为 null */
+  phase: 'await' | 'waiting' | 'serving' | 'done' | null;
   /** 服务中的计划下钟时刻（几张钟里最晚的） */
   plannedEnd: string | null;
   /** 房态点单（回测整改 P07）：房里现在的客人从房态点了几单、多少钱（退掉的不算）；没点过为 null */
@@ -276,6 +281,25 @@ export interface RoomCenterBoard {
   goodsCategories: string[];
   /** 只看房态与手牌号（福田店 FT-13：康美部的账户）：卡片上没有项目、技师、金额、客人姓名，房间详情里没有历史与动作 */
   statusOnly: boolean;
+  /** 8.2.37 第五项：技师到房核对手牌开着没有（后台「房态中心规则」）；候排超过几分钟提醒前台 */
+  tagCheck: boolean;
+  awaitTechAlertMinutes: number;
+  /** 到房核对的异常（手牌填错了、还没处理的），前台与管理端看 */
+  tagAlerts: RoomTagAlert[];
+}
+
+/** 技师到房核对手牌的一条异常（8.2.37 第五项：填的手牌号与钟单的客人对不上） */
+export interface RoomTagAlert {
+  id: number;
+  spaceId: number | null;
+  room: string;
+  sessionNo: string;
+  techNo: string;
+  techName: string;
+  expectedTag: string;
+  enteredTag: string;
+  staffName: string;
+  at: string;
 }
 
 /** 房态页上的一张预约（只读；改、到店、取消在预约看板） */
@@ -320,6 +344,8 @@ export const ROOM_EVENT_KINDS = [
   'goods',
   'wormhole_in',
   'wormhole_out',
+  'assign',
+  'tag_check',
 ] as const;
 export type RoomEventKind = (typeof ROOM_EVENT_KINDS)[number];
 export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
@@ -341,6 +367,8 @@ export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
   goods: '零售 / 杂项',
   wormhole_in: '虫洞入住',
   wormhole_out: '虫洞离开',
+  assign: '补排技师',
+  tag_check: '到房核对',
 };
 
 /** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单） */

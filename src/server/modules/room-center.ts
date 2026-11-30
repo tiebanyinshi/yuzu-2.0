@@ -40,6 +40,7 @@ import {
   type RoomHistory,
   type RoomHistoryRow,
   type RoomSessionView,
+  type RoomTagAlert,
   type RoomSource,
   type RoomStartMode,
   type RoomStatus,
@@ -59,6 +60,7 @@ import { businessDate, FRONTDESK_OP_PERMISSIONS, setTxTimeouts } from './frontde
 import { memberGradeBadges } from './membership';
 import { guestName, loadRoomFacts, roomLabel, statusOfFacts, type GuestFact, type SessionFact } from './room-center-core';
 import {
+  assignTechnician,
   checkoutRoom,
   extendRoom,
   findSeller,
@@ -252,6 +254,7 @@ const sessionView = (s: SessionFact): RoomSessionView => ({
   endedAt: s.endedAt,
   amount: s.amount,
   unitPrice: s.unitPrice,
+  needsTagCheck: s.needsTagCheck,
 });
 
 const earliest = (list: (string | null)[]) => list.filter((x): x is string => x !== null).sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0] ?? null;
@@ -315,6 +318,7 @@ function statusOnlyCard(r: RoomCard): RoomCard {
       sessions: [],
       amount: 0,
       billAmount: 0,
+      pending: null,
     })),
     guestText: tags.length ? tags.map((t) => `手牌 ${t}`).join('、') : r.wormhole?.stay ? `手牌 ${r.wormhole.stay.tagCode}` : null,
     // 房内点单的单数与金额照给（店主 2026-11-26：康美部能看到）
@@ -399,6 +403,16 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       sessions,
       amount: sessions.reduce((n, s) => n + s.amount, 0),
       billAmount: g.visit.billAmount,
+      // 候排（8.2.37）：还没排技师
+      pending:
+        g.registration && g.registration.sessionId === null && g.registration.pendingItemId !== null
+          ? {
+              itemId: Number(g.registration.pendingItemId),
+              itemName: g.registration.pendingItemName ?? '',
+              tier: g.registration.pendingTier,
+              quantity: g.registration.pendingQuantity ?? 1,
+            }
+          : null,
     };
   };
 
@@ -450,7 +464,8 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     const guests = f.guests.map(guestView);
     const all = guests.flatMap((g) => g.sessions);
     const usage = usageOf.get(id)?.usage ?? null;
-    const phase = guests.length === 0 ? null : all.some((s) => s.status === 'serving') ? 'serving' : all.some((s) => s.status === 'waiting') ? 'waiting' : 'done';
+    const awaiting = guests.filter((g) => g.pending !== null);
+    const phase = guests.length === 0 ? null : all.some((s) => s.status === 'serving') ? 'serving' : all.some((s) => s.status === 'waiting') ? 'waiting' : awaiting.length ? 'await' : 'done';
     const techs = [...new Set((all.some((s) => s.status !== 'done') ? all.filter((s) => s.status !== 'done') : all).map((s) => `${s.techNo} 号 ${s.techName}`))];
     rooms.push({
       key: `s${id}`,
@@ -490,8 +505,9 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       wormhole: wormholeSpace
         ? { stay: stay ? { id: stay.id, tagCode: stay.tagCode, gender: stay.gender, fee: showGuests ? stay.feeCents : 0, openedAt: new Date(stay.openedAt).toISOString() } : null }
         : null,
-      techText: techs.length ? techs.join('、') : null,
-      since: guests.length ? earliest(all.map((s) => s.startedAt)) : (usage?.openedAt ?? null),
+      techText: techs.length ? techs.join('、') : awaiting.length ? '待排钟' : null,
+      // 待排钟的从开房起算（候排等了多久）
+      since: guests.length ? (earliest(all.map((s) => s.startedAt)) ?? (phase === 'await' ? earliest(awaiting.map((g) => g.since)) : null)) : (usage?.openedAt ?? null),
       amount: guests.length ? guests.reduce((n, g) => n + g.amount, 0) : null,
       phase,
       plannedEnd: latest(all.map((s) => s.plannedEnd)),
@@ -582,7 +598,43 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     hallZones,
     wormholeFee: feeItem ? { itemId: Number(feeItem.id), name: feeItem.name, price: Number(feeItem.price) } : null,
     goodsCategories: rules.goodsCategories,
+    tagCheck: rules.tagCheck,
+    awaitTechAlertMinutes: rules.awaitTechAlertMinutes,
+    tagAlerts: fullRead && !statusOnly ? await openTagAlerts(db) : [],
   };
+}
+
+/** 到房核对的异常（8.2.37 5.2）：填错了手牌、还没处理的，最近的在前 */
+async function openTagAlerts(db: Db): Promise<RoomTagAlert[]> {
+  const rows = await db<(Omit<RoomTagAlert, 'room'> & { roomCode: string | null; roomName: string | null })[]>`
+    SELECT c.id, c.space_id, coalesce(sp.bed_no, sp.code) AS room_code, sp.display_name AS room_name, s.session_no, t.tech_no, t.name AS tech_name,
+           c.expected_tag, c.entered_tag, st.display_name AS staff_name, c.at
+    FROM room_tag_checks c JOIN technician_sessions s ON s.id = c.session_id JOIN technicians t ON t.id = s.technician_id JOIN staff st ON st.id = c.staff_id
+    LEFT JOIN spaces sp ON sp.id = c.space_id
+    WHERE c.store_id = ${currentStoreId()} AND NOT c.ok AND c.handled_at IS NULL
+    ORDER BY c.at DESC LIMIT 50`;
+  return rows.map(({ roomCode, roomName, ...r }) => ({
+    ...r,
+    id: Number(r.id),
+    spaceId: r.spaceId === null ? null : Number(r.spaceId),
+    room: roomCode ? roomLabel({ code: roomCode, displayName: roomName ?? '' }) : '没选房间',
+    at: new Date(r.at).toISOString(),
+  }));
+}
+
+const HandleTagAlertInput = z.object({ note: z.string().trim().max(100, '说明最多 100 字').default('') });
+
+/** 前台核实了一条到房核对的异常：标已处理（记谁、什么时候、说明） */
+async function handleTagAlert(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<{ ok: true }> {
+  const { note } = parse(HandleTagAlertInput, raw);
+  await deps.sql.begin(async (tx) => {
+    const [row] = await tx<{ id: number }[]>`
+      UPDATE room_tag_checks SET handled_at = now(), handled_by = ${ctx.actor.id}, handled_note = ${note || null}
+      WHERE id = ${id} AND store_id = ${currentStoreId()} AND NOT ok AND handled_at IS NULL RETURNING id`;
+    if (!row) throw conflict('TAG_ALERT_HANDLED', '这条异常已经处理过了，请刷新');
+    await writeAudit(tx, { staffId: ctx.actor.id, action: 'clock_change', targetType: 'room_tag_check', targetId: id, detail: { tagCheck: 'handled', note }, ip: ctx.ip });
+  });
+  return { ok: true };
 }
 
 /** 当天的预约单（8.1.44）：与预约看板同一个读法，取消的不列；看不到客人信息的岗位不给名字 */
@@ -632,7 +684,7 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
         `${s('item')}${s('tier') ? `（${s('tier')}）` : ''} × ${n('clocks') || 1}`,
         s('technician'),
         `出单员 ${s('seller')}`,
-        formatYuan(n('amount')),
+        d.awaitTech ? '先开房，补排技师时挂账' : formatYuan(n('amount')),
         START_TEXT(d, tz),
         s('note') ? `备注：${s('note')}` : '',
       ]);
@@ -681,6 +733,10 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
       return parts([`手牌 ${s('tag')} 入住（${d.gender === 'female' ? '女' : '男'}）`, n('fee') ? `费用 ${formatYuan(n('fee'))}` : '不收费']);
     case 'wormhole_out':
       return parts([`手牌 ${s('tag')} 离开`]);
+    case 'assign':
+      return parts([`手牌 ${s('tag')}`, `补排技师 ${s('technician')}`, s('item'), formatYuan(n('amount')), n('waitedMinutes') ? `候排 ${n('waitedMinutes')} 分钟` : '']);
+    case 'tag_check':
+      return parts([`${s('technician')} 到房核对手牌 ${s('tag')}`, '开始计时']);
   }
 }
 
@@ -878,6 +934,16 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
 
   app.post('/api/room-center/rooms/:id/register', { preHandler: post }, async (req) => {
     await registerRoom(deps, await space(req), req.body, ctxOf(req));
+    return board(req);
+  });
+  // 8.2.37 5.1：候排的客人补排技师（与登记同一组岗位）
+  app.post('/api/room-center/rooms/:id/assign', { preHandler: post }, async (req) => {
+    await assignTechnician(deps, await space(req), req.body, ctxOf(req));
+    return board(req);
+  });
+  // 8.2.37 5.2：到房核对的异常标已处理（前台、钟房）
+  app.post('/api/room-center/tag-alerts/:id/handle', { preHandler: guardAny('room.operate', 'frontdesk.operate', 'technician.dispatch') }, async (req) => {
+    await handleTagAlert(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
     return board(req);
   });
   app.post('/api/room-center/rooms/:id/extend', { preHandler: post }, async (req) => {

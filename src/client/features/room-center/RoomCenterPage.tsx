@@ -33,10 +33,11 @@ import {
   type RoomStatus,
 } from '@shared/room-center';
 import { ROOM_BOARD_LABELS, type RoomBoard } from '@shared/rooms';
-import { api } from '../../lib/api';
+import { spaceLabel } from '@shared/spaces';
+import { api, errorMessage } from '../../lib/api';
 import { useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
-import { cn } from '../../lib/utils';
+import { cn, formatTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -54,6 +55,7 @@ import { CheckoutRoomDialog, ExtendRoomDialog, MaintenanceDialog, MergeRoomDialo
 import { BackfillRoomDialog, RevokeRoomDialog, SwapTechDialog } from './RoomFutianDialogs';
 import { AddItemDialog, GoodsDialog, WormholeDialog } from './RoomExtrasDialogs';
 import { HallOrderDialog } from './HallOrderDialog';
+import { ArriveDialog, AssignDialog } from './AwaitDialogs';
 import { RoomCard as RoomTile } from './RoomCard';
 import { RoomDialog, type RoomDialogAction } from './RoomDialog';
 import { roomPanelOutlets, RoomOrderPanel, RoomOrdersDialog, useRoomOrderOutlets, type PanelOutlet } from './RoomOrders';
@@ -273,6 +275,7 @@ function RoomCenterBody() {
             hint={null}
             area={areaOf(r)}
             highlight={highlighted(r)}
+            awaitAlert={board.awaitTechAlertMinutes}
             onOpen={() => open(r)}
             onMenu={(x, y) => setMenu({ room: r, x, y })}
             onDetail={() => openDetail(r)}
@@ -368,6 +371,8 @@ function RoomCenterBody() {
               />
             </div>
           </div>
+          {/* 8.2.37 第五项：到房核对的异常（手牌填错）与候排超时 */}
+          <TagAlerts board={board} now={now} onOpen={(spaceId) => spaceId !== null && setDetail(spaceId)} />
           {/* 8.1.44：当天的预约单（跟着看板一起取，只读） */}
           {(board.todayBookings ?? []).length > 0 && <TodayBookings bookings={board.todayBookings} />}
           {cat?.hint && (
@@ -717,6 +722,7 @@ function ActionDialog({ room, a, rooms, board, onClose, onDetail }: { room: Room
         <RegisterDialog
           room={room}
           join={a.join}
+          tagCheck={board.tagCheck}
           onClose={onClose}
           onDetail={onDetail}
           onDone={(board) => {
@@ -800,6 +806,30 @@ function ActionDialog({ room, a, rooms, board, onClose, onDetail }: { room: Room
           }}
         />
       );
+    case 'assign':
+      return (
+        <AssignDialog
+          room={room}
+          guest={a.guest}
+          onClose={onClose}
+          onDone={(next) => {
+            toast({ tone: 'success', title: `${room.code} 已排技师`, body: board.tagCheck ? '技师到房与客人核对手牌后开始计时' : '已派钟' });
+            done(next);
+          }}
+        />
+      );
+    case 'arrive':
+      return (
+        <ArriveDialog
+          session={a.session}
+          room={spaceLabel(room.code, room.name)}
+          onClose={onClose}
+          onDone={() => {
+            toast({ tone: 'success', title: `${a.session.techNo} 号核对通过，开始计时`, body: `${room.code} · ${a.session.itemName}` });
+            done();
+          }}
+        />
+      );
     case 'backfill':
       return (
         <BackfillRoomDialog
@@ -845,6 +875,65 @@ function ZoneChips({ board, beds, zone, onPick }: { board: RoomCenterBoard; beds
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/**
+ * 到房核对的异常（8.2.37 5.2）：技师填的手牌号与钟单对不上的，前台核实后点「已处理」；候排超过提醒时长的房间也列在这里（点一下打开那间房）
+ */
+function TagAlerts({ board, now, onOpen }: { board: RoomCenterBoard; now: number; onOpen: (spaceId: number | null) => void }) {
+  const toast = useToast();
+  const refresh = useRefreshRoomCenter();
+  const [busy, setBusy] = useState<number | null>(null);
+  const late = board.awaitTechAlertMinutes > 0 ? board.rooms.filter((r) => r.phase === 'await' && r.since && (now - new Date(r.since).getTime()) / 60_000 >= board.awaitTechAlertMinutes) : [];
+  if (board.tagAlerts.length === 0 && late.length === 0) return null;
+  const handle = async (id: number) => {
+    setBusy(id);
+    try {
+      refresh(await api.post<RoomCenterBoard>(`/api/room-center/tag-alerts/${id}/handle`, {}));
+      toast({ tone: 'success', title: '已标为处理' });
+    } catch (e) {
+      toast({ tone: 'error', title: errorMessage(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="space-y-2" data-testid="rc-alerts">
+      {board.tagAlerts.length > 0 && (
+        <Notice tone="error" title={`到房核对异常 ${board.tagAlerts.length} 条：技师填的手牌号对不上，请核实`} data-testid="rc-tag-alerts">
+          <ul className="mt-1 space-y-1.5">
+            {board.tagAlerts.map((a) => (
+              <li key={a.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]" data-testid={`rc-tag-alert-${a.id}`}>
+                <button type="button" className="font-bold underline-offset-2 hover:underline" onClick={() => onOpen(a.spaceId)}>
+                  {a.room}
+                </button>
+                <span>
+                  {a.techNo} 号 {a.techName} 填 <b className="num">{a.enteredTag}</b>，钟单是 <b className="num">{a.expectedTag}</b>
+                </span>
+                <span className="text-ink-3">
+                  {formatTime(a.at)} · {a.staffName}
+                </span>
+                <Button size="sm" variant="secondary" loading={busy === a.id} onClick={() => void handle(a.id)} data-testid={`rc-tag-alert-handle-${a.id}`}>
+                  已处理
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+      {late.length > 0 && (
+        <Notice tone="warning" title={`${late.length} 间房候排超过 ${board.awaitTechAlertMinutes} 分钟还没排技师`} data-testid="rc-await-late">
+          <span className="flex flex-wrap gap-2">
+            {late.map((r) => (
+              <button key={r.key} type="button" className="font-bold underline-offset-2 hover:underline" onClick={() => onOpen(r.spaceId)}>
+                {r.code}
+              </button>
+            ))}
+          </span>
+        </Notice>
+      )}
     </div>
   );
 }

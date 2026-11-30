@@ -72,7 +72,8 @@ export async function addRoomItem(deps: Deps, spaceId: number, raw: unknown, ctx
       }),
       { key, requestHash, backfill: null },
       ctx,
-      { session: { dispatch: { startNow: input.start === 'now', skipReason: input.skipReason, spaceId } } },
+      // 8.2.37 5.2：到房核对开着时，加的这一钟也要技师到房核对手牌才开始计时
+      { session: { dispatch: { startNow: input.start === 'now', skipReason: input.skipReason, spaceId, tagCheck: (await loadRoomCenterRules(tx)).tagCheck } } },
     );
     const line = posted.lines[0]!;
     const [s] = await tx<{ sessionNo: string; techNo: string; techName: string }[]>`

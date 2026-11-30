@@ -197,3 +197,125 @@ describe('第六项 房间点单能力开关', () => {
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/spaces/${spaceId.F311}/order-outlets`, { outlets: null })).status).toBe(200);
   });
 });
+
+describe('第五项 轮钟先开房候排 + 技师到房核对手牌', () => {
+  const sessionOf = async (code: string) => (await roomById(spaceId[code]!)).guests.flatMap((g) => g.sessions)[0]!;
+  const arrive = (id: number, tagCode: string) => api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${id}/arrive`, { tagCode });
+
+  it('到房核对默认开：开房只能「稍后上钟」；钟单待上钟、要核对，钟房不能直接上钟', async () => {
+    const rules = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body as { tagCheck: boolean; awaitTechAlertMinutes: number };
+    expect(rules).toMatchObject({ tagCheck: true, awaitTechAlertMinutes: 30 });
+    const g = await enter();
+    const now = await register('F312', { tagCode: g.tagCode, technicianId: tech['01'], start: 'now' });
+    expect(now.status).toBe(422);
+    expect(now.body.error.code).toBe('TAG_CHECK_REQUIRED');
+    expect((await register('F312', { tagCode: g.tagCode, technicianId: tech['01'] })).status).toBe(200);
+    const s = await sessionOf('F312');
+    expect(s).toMatchObject({ status: 'waiting', needsTagCheck: true, startedAt: null });
+    const start = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s.id}/start`);
+    expect(start.status).toBe(409);
+    expect(start.body.error.code).toBe('TAG_CHECK_REQUIRED');
+    const clock = (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body as { sessions: { id: number; needsTagCheck: boolean }[] };
+    expect(clock.sessions.find((x) => x.id === s.id)!.needsTagCheck).toBe(true);
+  });
+
+  it('手牌填错：拦下、不开始计时、记异常（前台看得到，标已处理后消失）；填对：这一刻开始计时，历史里有「到房核对」', async () => {
+    const s = await sessionOf('F312');
+    const g = (await roomById(spaceId.F312!)).guests[0]!;
+    const wrong = await arrive(s.id, 'F059');
+    expect(wrong.status).toBe(409);
+    expect(wrong.body.error.code).toBe('TAG_MISMATCH');
+    expect((await sessionOf('F312')).status).toBe('waiting');
+    const alerts = (await board()).tagAlerts;
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ expectedTag: g.tagCode, enteredTag: 'F059', techNo: '01' });
+    // 不允许默认带入：空的、格式不对的拒绝
+    expect((await arrive(s.id, '')).status).toBe(400);
+    const ok = await arrive(s.id, g.tagCode.toLowerCase());
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const after = await sessionOf('F312');
+    expect(after).toMatchObject({ status: 'serving', needsTagCheck: false });
+    expect(after.startedAt).not.toBeNull();
+    // 已经开始了的再核对：拒绝
+    expect((await arrive(s.id, g.tagCode)).status).toBe(409);
+    const h = (await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/rooms/${spaceId.F312}/history`)).body as RoomHistory;
+    expect(h.rows.some((r) => r.kind === 'tag_check')).toBe(true);
+    const handled = await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/tag-alerts/${alerts[0]!.id}/handle`, { note: '技师看错了牌号' });
+    expect(handled.status, JSON.stringify(handled.body)).toBe(200);
+    expect((handled.body as RoomCenterBoard).tagAlerts).toHaveLength(0);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/tag-alerts/${alerts[0]!.id}/handle`, {})).status).toBe(409);
+    const [rows] = await ctx.sql<{ n: number; bad: number }[]>`SELECT count(*)::int AS n, count(*) FILTER (WHERE NOT ok)::int AS bad FROM room_tag_checks WHERE session_id = ${s.id}`;
+    expect(rows).toEqual({ n: 2, bad: 1 });
+  });
+
+  it('全员上钟也能开房：选「暂不指定技师」（轮钟）房间进待排钟，不挂账；点钟、带了技师的拒绝', async () => {
+    const g = await enter();
+    expect((await register('S301', { tagCode: g.tagCode, awaitTech: true, callType: 'designated' })).status).toBe(400);
+    expect((await register('S301', { tagCode: g.tagCode, awaitTech: true, callType: 'rotation', technicianId: tech['02'] })).status).toBe(400);
+    const r = await register('S301', { tagCode: g.tagCode, awaitTech: true, callType: 'rotation' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const room = await roomById(spaceId.S301!);
+    expect(room).toMatchObject({ status: 'in_use', phase: 'await', techText: '待排钟' });
+    expect(room.guests[0]).toMatchObject({ tagCode: g.tagCode, sessions: [], pending: { itemId: foot, itemName: '足疗', quantity: 1 } });
+    expect(room.since).not.toBeNull();
+    const v = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${g.visitId}`)).body as { bill: { amountCents: number } };
+    expect(v.bill.amountCents).toBe(0);
+    // 这位客人照样能在别处消费、在房里点单（账单不受「暂无技师」影响）——别的房间登记仍拦（一位客人只登记在一间）
+    expect((await register('H202', { tagCode: g.tagCode, awaitTech: true, callType: 'rotation' })).body.error.code).toBe('GUEST_REGISTERED');
+  });
+
+  it('补排技师：挂账派钟，钟单补到登记单上，之后照样要到房核对；不能补两次', async () => {
+    const room = await roomById(spaceId.S301!);
+    const guest = room.guests[0]!;
+    const body = { registrationId: guest.registrationId, technicianId: tech['02'], callType: 'designated', expectedTotal: 19800 };
+    const r = await api<RoomCenterBoard>(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId.S301}/assign`, { clientKey: randomUUID(), ...body });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const after = r.body.rooms.find((x) => x.spaceId === spaceId.S301)!;
+    expect(after.phase).toBe('waiting');
+    expect(after.guests[0]!.pending).toBeNull();
+    expect(after.guests[0]!.sessions[0]).toMatchObject({ techNo: '02', status: 'waiting', needsTagCheck: true, amount: 19800 });
+    const v = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${guest.visitId}`)).body as { bill: { amountCents: number } };
+    expect(v.bill.amountCents).toBe(19800);
+    const again = await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId.S301}/assign`, { clientKey: randomUUID(), ...body });
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe('ALREADY_ASSIGNED');
+    const h = (await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/rooms/${spaceId.S301}/history`)).body as RoomHistory;
+    expect(h.rows.map((x) => x.kind)).toEqual(expect.arrayContaining(['register', 'assign']));
+    const [reg] = await ctx.sql<{ sessionId: number | null }[]>`SELECT session_id FROM room_registrations WHERE id = ${guest.registrationId!}`;
+    expect(reg!.sessionId).toBe(after.guests[0]!.sessions[0]!.id);
+    // 登记单的钟单补上以后不能再改（数据库护栏）
+    await expect(ctx.sql`UPDATE room_registrations SET session_id = NULL WHERE id = ${guest.registrationId!}`).rejects.toThrow();
+  });
+
+  it('候排的直接退房：不收钱、客人离开房间；关掉到房核对以后开房照旧可以马上开始', async () => {
+    const g = await enter();
+    expect((await register('H202', { tagCode: g.tagCode, awaitTech: true, callType: 'rotation' })).status).toBe(200);
+    expect((await roomById(spaceId.H202!)).phase).toBe('await');
+    const p = (await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/rooms/${spaceId.H202}/checkout-preview`)).body as { unpaidTotal: number; version: number };
+    expect(p.unpaidTotal).toBe(0);
+    const out = await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId.H202}/checkout`, { clientKey: randomUUID(), expectedVersion: p.version, seenUnpaid: 0, inHouse: true });
+    expect(out.status, JSON.stringify(out.body)).toBe(200);
+    expect((await roomById(spaceId.H202!)).guests).toHaveLength(0);
+    const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: false })).status).toBe(200);
+    expect((await board()).tagCheck).toBe(false);
+    const g2 = await enter();
+    const bed = (await board()).rooms.find((x) => x.code === 'A08')!;
+    const now = await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${bed.spaceId}/register`, {
+      clientKey: randomUUID(),
+      tagCode: g2.tagCode,
+      itemId: foot,
+      tier: 'standard',
+      quantity: 1,
+      technicianId: tech['02'],
+      callType: 'designated',
+      sellerNo: 'clerk',
+      note: '',
+      start: 'now',
+      expectedTotal: 19800,
+    });
+    expect(now.status, JSON.stringify(now.body)).toBe(200);
+    expect((await roomById(bed.spaceId!)).guests[0]!.sessions[0]).toMatchObject({ needsTagCheck: false });
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: true })).status).toBe(200);
+  });
+});

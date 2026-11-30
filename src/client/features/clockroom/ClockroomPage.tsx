@@ -23,6 +23,7 @@ import {
   LogOut,
   Megaphone,
   Play,
+  ScanLine,
   Plus,
   RotateCcw,
   ScrollText,
@@ -52,6 +53,7 @@ import {
 import { LEAVE_TYPE_LABELS, leaveRangeText, shiftTimeText } from '@shared/technician-admin';
 import { CALL_TYPE_LABELS, gradeLabel } from '@shared/technicians';
 import { spaceLabel } from '@shared/spaces';
+import { ArriveDialog } from '../room-center/AwaitDialogs';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
@@ -123,6 +125,8 @@ export function ClockroomPage() {
   const [sort, setSort] = useState<TechSort>('queue');
   const [assigning, setAssigning] = useState<PendingLine | null>(null);
   const [transferring, setTransferring] = useState<BoardSession | null>(null);
+  /** 8.2.37：房态中心派出的钟要技师到房核对手牌——「上钟」打开到房核对 */
+  const [arriving, setArriving] = useState<BoardSession | null>(null);
   // 休假、停牌、复牌走「结果待确认」（合并前 Codex 审查 e2cb70d）：在对话框里做，结果不明时留在对话框里处理
   const [techState, setTechState] = useState<{ t: BoardTechnician; action: TechStateAction } | null>(null);
   const techPending = useFrontdeskPending().filter((p) => p.type === 'technician_state');
@@ -304,7 +308,7 @@ export function ClockroomPage() {
                 onState={(t, action, ok) => state(t, action, ok)}
                 onSuspend={openSuspend}
                 onToEnd={(t) => !blockedByPending(t) && setToEnd(t)}
-                onStart={(s) => run(`start-${s.id}`, () => api.post(`/api/clockroom/sessions/${s.id}/start`), `${s.techNo} 号上钟`)}
+                onStart={(s) => (s.needsTagCheck ? setArriving(s) : run(`start-${s.id}`, () => api.post(`/api/clockroom/sessions/${s.id}/start`), `${s.techNo} 号上钟`))}
                 onFinish={(s) => run(`finish-${s.id}`, () => api.post(`/api/clockroom/sessions/${s.id}/finish`), `${s.techNo} 号下钟`)}
                 onTransfer={(s) => setTransferring(s)}
                 onCall={(t, s) => void call(t, s)}
@@ -553,13 +557,13 @@ export function ClockroomPage() {
                                 <Button
                                   size="sm"
                                   variant="primary"
-                                  icon={<Play className="size-3.5" />}
+                                  icon={s.needsTagCheck ? <ScanLine className="size-3.5" /> : <Play className="size-3.5" />}
                                   disabled={queued}
                                   loading={busy === `start-${s.id}`}
-                                  onClick={() => run(`start-${s.id}`, () => api.post(`/api/clockroom/sessions/${s.id}/start`), `${s.techNo} 号上钟`)}
+                                  onClick={() => (s.needsTagCheck ? setArriving(s) : run(`start-${s.id}`, () => api.post(`/api/clockroom/sessions/${s.id}/start`), `${s.techNo} 号上钟`))}
                                   data-testid={`clock-start-${s.sessionNo}`}
                                 >
-                                  上钟
+                                  {s.needsTagCheck ? '到房核对' : '上钟'}
                                 </Button>
                                 <Button
                                   size="sm"
@@ -626,6 +630,18 @@ export function ClockroomPage() {
           onDone={() => {
             setChanging(null);
             toast({ tone: 'success', title: '已换项目' });
+            void qc.invalidateQueries({ queryKey: clockKey });
+          }}
+        />
+      )}
+      {arriving && (
+        <ArriveDialog
+          session={arriving}
+          room={arriving.space ? spaceLabel(arriving.space.code, arriving.space.displayName) : null}
+          onClose={() => setArriving(null)}
+          onDone={() => {
+            toast({ tone: 'success', title: `${arriving.techNo} 号核对通过，开始计时` });
+            setArriving(null);
             void qc.invalidateQueries({ queryKey: clockKey });
           }}
         />
@@ -1058,7 +1074,7 @@ function FilteredTechs({
                   {status === 'waiting' && s && (
                     <>
                       <Button size="sm" variant="primary" icon={<Play className="size-3.5" />} loading={busy === `start-${s.id}`} onClick={() => onStart(s)}>
-                        上钟
+                        {s.needsTagCheck ? '到房核对' : '上钟'}
                       </Button>
                       {callButton}
                       <Button size="sm" variant="secondary" icon={<ArrowRightLeft className="size-3.5" />} disabled={!canPost} onClick={() => onTransfer(s)}>

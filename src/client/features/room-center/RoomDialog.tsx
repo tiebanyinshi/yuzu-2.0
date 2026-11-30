@@ -18,6 +18,7 @@ import {
   Link2,
   Play,
   Plus,
+  ScanLine,
   Shuffle,
   Sparkles,
   Square,
@@ -57,6 +58,7 @@ import { RoomActionStatus } from './RoomActions';
 import { revokeLeft, swapLeft, type RoomLimits } from './RoomFutianDialogs';
 import { StatusChip } from './status';
 import { GuestNoteStrip } from '../frontdesk/guest';
+import { awaitedMinutes } from './AwaitDialogs';
 
 export type RoomDialogAction =
   | { kind: 'register'; join: boolean }
@@ -68,7 +70,10 @@ export type RoomDialogAction =
   /** 福田店 FT-09 撤房、FT-19 补单 */
   | { kind: 'move' | 'merge' | 'checkout' | 'maintenance' | 'dirty' | 'restore' | 'revoke' | 'backfill' }
   /** 福田店批次 4：同一工位加项目（FT-14）、零售与杂项（FT-17）、虫洞下单 / 离开（FT-18） */
-  | { kind: 'add_item' | 'goods' | 'wormhole' };
+  | { kind: 'add_item' | 'goods' | 'wormhole' }
+  /** 8.2.37 第五项：候排的客人补排技师；技师到房核对手牌 */
+  | { kind: 'assign'; guest: RoomGuestView }
+  | { kind: 'arrive'; session: RoomSessionView };
 
 const SESSION_STATE: Record<RoomSessionView['status'], string> = { waiting: '待上钟', serving: '服务中', done: '已下钟' };
 const EVENT_TONE: Partial<Record<RoomEventKind, 'pine' | 'lake' | 'yuzu' | 'clay' | 'neutral'>> = {
@@ -94,6 +99,7 @@ function SessionRow({
   canPost,
   busy,
   onClock,
+  onArrive,
   onExtend,
   swapLeftMin,
   onSwap,
@@ -104,6 +110,8 @@ function SessionRow({
   canPost: boolean;
   busy: boolean;
   onClock: (action: 'start' | 'finish') => void;
+  /** 8.2.37：要到房核对的钟单，「上钟」换成「到房核对」 */
+  onArrive: () => void;
   onExtend: () => void;
   /** FT-06：还剩几分钟能换技师（0 = 不能换，不给按钮） */
   swapLeftMin: number;
@@ -137,11 +145,16 @@ function SessionRow({
             换技师{s.status === 'serving' && <span className="num ml-0.5 text-[12px] text-ink-3">剩 {swapLeftMin} 分</span>}
           </Button>
         )}
-        {s.status === 'waiting' && (
-          <Button size="sm" variant="primary" icon={<Play className="size-3.5" />} disabled={!canDispatch || busy} onClick={() => onClock('start')} data-testid={`rc-start-${s.sessionNo}`}>
-            上钟
-          </Button>
-        )}
+        {s.status === 'waiting' &&
+          (s.needsTagCheck ? (
+            <Button size="sm" variant="primary" icon={<ScanLine className="size-3.5" />} disabled={busy} onClick={onArrive} data-testid={`rc-arrive-${s.sessionNo}`}>
+              到房核对
+            </Button>
+          ) : (
+            <Button size="sm" variant="primary" icon={<Play className="size-3.5" />} disabled={!canDispatch || busy} onClick={() => onClock('start')} data-testid={`rc-start-${s.sessionNo}`}>
+              上钟
+            </Button>
+          ))}
         {s.status === 'serving' && (
           <>
             <Button size="sm" variant="secondary" icon={<Plus className="size-3.5" />} disabled={!canPost || busy} onClick={onExtend} data-testid={`rc-extend-${s.sessionNo}`}>
@@ -415,13 +428,26 @@ export function RoomDialog({
                   canPost={canPost}
                   busy={clockBusy}
                   onClock={(a) => void clock(s, a)}
+                  onArrive={() => onAction({ kind: 'arrive', session: s })}
                   onExtend={() => onAction({ kind: 'extend', session: s })}
                   swapLeftMin={swapLeft(s, limits, now)}
                   onSwap={() => onAction({ kind: 'swap', session: s })}
                 />
               ))}
             </ul>
-            {g.sessions.length === 0 && <p className="mt-1 text-[13px] text-ink-3">这位客人在这间房里没有钟了（钟被取消或转走）：可以退房。</p>}
+            {g.pending ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-ember/40 bg-ember-soft/40 px-3 py-2" data-testid={`rc-await-${g.tagCode}`}>
+                <span className="min-w-0 flex-1 text-[13px]">
+                  <b className="text-ember-deep">待排钟</b> · {g.pending.itemName}
+                  {g.pending.quantity > 1 ? ` × ${g.pending.quantity}` : ''} · 已等 {awaitedMinutes(g.since, now)} 分钟
+                </span>
+                <Button size="sm" variant="primary" disabled={!canPost} onClick={() => onAction({ kind: 'assign', guest: g })} data-testid={`rc-assign-${g.tagCode}`}>
+                  排技师
+                </Button>
+              </div>
+            ) : (
+              g.sessions.length === 0 && <p className="mt-1 text-[13px] text-ink-3">这位客人在这间房里没有钟了（钟被取消或转走）：可以退房。</p>
+            )}
             <p className="mt-1 flex flex-wrap items-baseline justify-end gap-x-4 text-[12.5px] text-ink-3">
               <span>
                 这间房 <Money cents={g.amount} className="text-[16px] font-bold text-ink" />

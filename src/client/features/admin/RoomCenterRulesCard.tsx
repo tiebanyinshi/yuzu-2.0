@@ -13,7 +13,7 @@ import { api, errorMessage } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Button, Card, Field, Input, MoneyInput, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
+import { Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 
 const KEY = ['admin', 'room-center-rules'] as const;
 
@@ -29,6 +29,9 @@ interface Draft {
   wormholeFeeItemId: number | null;
   /** FT-17 零售与杂项能挂的分类（顿号或逗号分开） */
   goods: string;
+  /** 8.2.37 第五项：技师到房核对手牌；候排提醒（分钟） */
+  tagCheck: boolean;
+  awaitTechAlertMinutes: string;
 }
 const splitList = (v: string) => [
   ...new Set(
@@ -48,6 +51,8 @@ const toDraft = (r: RoomCenterRules): Draft => ({
   cleanWindows: r.wormhole.cleanWindows,
   wormholeFeeItemId: r.wormhole.feeItemId,
   goods: r.goodsCategories.join('、'),
+  tagCheck: r.tagCheck,
+  awaitTechAlertMinutes: String(r.awaitTechAlertMinutes),
 });
 
 const LIMITS = [
@@ -105,6 +110,8 @@ export function RoomCenterRulesCard() {
           feeItemId: draft.wormholeFeeItemId,
         },
         goodsCategories: splitList(draft.goods),
+        tagCheck: draft.tagCheck,
+        awaitTechAlertMinutes: minutes(draft.awaitTechAlertMinutes, '候排提醒'),
       };
     } catch (e) {
       return setError((e as Error).message);
@@ -144,6 +151,23 @@ export function RoomCenterRulesCard() {
             />
           </Field>
         ))}
+      </div>
+
+      <div className="space-y-3 border-t border-line pt-4" data-testid="rc-rule-tag-check">
+        <h3 className="text-[14px] font-bold text-ink">轮钟候排与技师到房核对（8.2.37）</h3>
+        <ConfirmCheck checked={draft.tagCheck} onChange={(v) => setDraft({ ...draft, tagCheck: v })}>
+          技师到房核对手牌：房态中心开房、补排技师、加项目派出的钟，技师到客人跟前自己填对手牌号才开始计时，填错的拦下并提醒前台（店主定的固定环节，默认开）
+        </ConfirmCheck>
+        <Field label="候排提醒（分钟）" htmlFor="rc-rule-await" hint="先开房、还没排技师超过这么久，房态中心标红提醒前台；填 0 不提醒" className="max-w-xs">
+          <Input
+            id="rc-rule-await"
+            inputMode="numeric"
+            className="num"
+            value={draft.awaitTechAlertMinutes}
+            onChange={(e) => setDraft({ ...draft, awaitTechAlertMinutes: e.target.value.replace(/[^\d]/g, '') })}
+            data-testid="rc-rule-await"
+          />
+        </Field>
       </div>
 
       <div className="space-y-2 border-t border-line pt-4" data-testid="rc-rule-fees">

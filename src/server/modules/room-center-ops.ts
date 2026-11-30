@@ -58,7 +58,7 @@ import {
   type RoomStatusFacts,
 } from './room-center-core';
 import { getUsage, loadUsageRules, OpenUsageInput, openUsageTx } from './usages';
-import { quoteRoomFee } from './room-center-fees';
+import { loadRoomCenterRules, quoteRoomFee } from './room-center-fees';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const expectedVersion = z.number('缺少房态版本号，请刷新页面后重试').int().min(0);
@@ -172,9 +172,12 @@ export const RegisterInput = z
     /** 档次（价格档）；价格跟技师等级时不带，按技师的等级定 */
     tier: z.enum(PRICE_TIERS, '档次不正确').optional(),
     quantity: z.number('请填写钟数').int('钟数要是整数').min(1, '钟数至少为 1').max(9, '一次最多 9 个钟').default(1),
-    technicianId: z.number('请选择技师').int().positive('请选择技师'),
+    /** 候排（8.2.37 5.1）时不带：先开房、暂不指定技师 */
+    technicianId: z.number('请选择技师').int().positive('请选择技师').optional(),
     callType: z.enum(CALL_TYPES, '上钟方式应为点钟或轮钟'),
     skipReason: z.string().trim().max(100, '原因最多 100 字').optional(),
+    /** 8.2.37 5.1：轮钟先开房、暂不指定技师（候排），房间进「待排钟」，有空闲技师时再补排。不带时与以前的请求一样（摘要不变） */
+    awaitTech: z.boolean().optional(),
     sellerNo: z.string('请填写出单员的工号').trim().min(1, '请填写出单员的工号').max(MAX_SELLER_NO, `工号最多 ${MAX_SELLER_NO} 位`),
     note: z.string().trim().max(MAX_ROOM_NOTE, `备注最多 ${MAX_ROOM_NOTE} 字`).default(''),
     /** 开始时间：现在开始 / 已经开始了（补记几点开始的）/ 稍后上钟（先占房，技师到了再点上钟） */
@@ -189,11 +192,16 @@ export const RegisterInput = z
     expectedTotal: positiveCents('本次合计'),
   })
   .refine((v) => v.start !== 'at' || !!v.startedAt, '已经开始了的，请填写几点开始的')
+  .refine((v) => (v.awaitTech ? v.technicianId === undefined : v.technicianId !== undefined), '请选择技师（全员上钟时可以选「暂不指定技师」先开房）')
+  .refine((v) => !v.awaitTech || (v.callType === 'rotation' && !v.bracket && v.start === 'later'), '暂不指定技师只用于轮钟：补排技师后技师到房再开始')
   .refine((v) => !v.bracket || v.callType === 'designated', '括单是技师自己约的客人，上钟方式请选点钟（约他的那位技师）');
 
-/** 休息大厅的床位上、钟都已结束的登记（福田店 FT-12：下钟即空出床位，登记单在客人另登记或结账时收尾）的条件 */
+/**
+ * 休息大厅的床位上、钟都已结束的登记（福田店 FT-12：下钟即空出床位，登记单在客人另登记或结账时收尾）的条件；
+ * 候排（8.2.37，还没排技师）的登记不算结束
+ */
 export const finishedLobbyRegSql = (db: Db | Tx) => db`
-  NOT EXISTS (SELECT 1 FROM technician_sessions s WHERE s.visit_id = r.visit_id AND s.id >= r.session_id AND s.status IN ('waiting', 'serving'))`;
+  (r.session_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM technician_sessions s WHERE s.visit_id = r.visit_id AND s.id >= r.session_id AND s.status IN ('waiting', 'serving')))`;
 
 /**
  * 这位客人已经登记在别的房间：一位客人同时只登记在一间房。
@@ -235,6 +243,11 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
     if (input.join && isLobbyBusinessType(x.room.space.businessType)) throw unprocessable('LOBBY_NO_JOIN', `${x.label} 是休息大厅，不能同房加人：请另选一个位置登记`);
     if (input.overnight && !asksOvernight(x.kind, x.room.space.businessType)) throw unprocessable('OVERNIGHT_NOT_HERE', `${x.label} 不登记过夜（只有按摩房、足浴房、SPA 房问）`);
     assertOpenable(x, input.join);
+    // 8.2.37 5.2：技师到房核对手牌开着时，计时从核对通过那一刻起——登记只能「稍后上钟」（技师到房核对后开始）
+    const rules = await loadRoomCenterRules(tx);
+    if (rules.tagCheck && input.start !== 'later') {
+      throw unprocessable('TAG_CHECK_REQUIRED', '技师到房与客人核对手牌后才开始计时：开始时间请选「稍后上钟」（后台「房态中心规则」里可以关掉到房核对）');
+    }
     const seller = await findSeller(tx, input.sellerNo);
     // 价目表的项目（重做第五批，PC23）：时长由项目带出，不自选钟数——一次登记一个项目
     const [picked] = await tx<{ catalogKey: string | null; durationMinutes: number | null; name: string }[]>`
@@ -248,6 +261,7 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
     if (!guest) throw conflict('TAG_NOT_IN_STORE', `手牌 ${input.tagCode} 没有在店客人，请核对牌号；客人要先在发卡台接待、领手牌`);
     const visitId = Number(guest.id);
     await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
+    if (input.awaitTech) return registerAwaiting(tx, { input, key, requestHash, x, spaceId, visitId, seller, at, today, ctx });
     // 开始时间（补记的）：不用查库的几条先核对
     const startedAt = input.start === 'at' ? new Date(input.startedAt!) : null;
     if (startedAt) {
@@ -265,12 +279,12 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
       visitId,
       parse(PostInput, {
         clientKey: key,
-        lines: [{ itemId: input.itemId, quantity: input.quantity, tier: input.tier, technicianId: input.technicianId, callType: input.callType }],
+        lines: [{ itemId: input.itemId, quantity: input.quantity, tier: input.tier, technicianId: input.technicianId!, callType: input.callType }],
         expectedTotal: input.expectedTotal,
       }),
       { key, requestHash, backfill: null },
       ctx,
-      { session: { dispatch: { startNow: input.start !== 'later', skipReason: input.skipReason, spaceId } } },
+      { session: { dispatch: { startNow: input.start !== 'later', skipReason: input.skipReason, spaceId, tagCheck: rules.tagCheck } } },
     );
     const line = posted.lines[0]!;
     const [s] = await tx<{ id: number; sessionNo: string; status: string; technicianId: number; techNo: string; techName: string; tier: keyof typeof PRICE_TIER_LABELS | null }[]>`
@@ -322,6 +336,133 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
     };
     await logRoomEvent(tx, { spaceId, kind: 'register', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    return visitId;
+  });
+}
+
+// ───────────────────────── 8.2.37 5.1 候排：先开房、后排技师 ─────────────────────────
+
+/**
+ * 轮钟先开房、暂不指定技师（候排）：在 registerRoom 的事务里（房态行、来访都锁好、已核对没登记在别处）。
+ * 只写登记单（记下候排的项目、档次、钟数），不挂账、不派钟——补排技师时（assignTechnician）再挂账派钟；客人在房里点单、消费、结账照常。
+ * 操作编号照登记记成挂账一类（bill_post，指向这次来访），原样重提得到同一个结果
+ */
+async function registerAwaiting(
+  tx: Tx,
+  a: {
+    input: z.infer<typeof RegisterInput>;
+    key: string;
+    requestHash: string;
+    x: { room: RoomFacts; label: string };
+    spaceId: number;
+    visitId: number;
+    seller: RoomSellerLookup;
+    at: Date;
+    today: string;
+    ctx: OpContext;
+  },
+): Promise<number> {
+  const { input, key, requestHash, x, spaceId, visitId, seller, at, today, ctx } = a;
+  const [item] = await tx<{ name: string; active: boolean; technicianRequired: boolean }[]>`
+    SELECT name, active, technician_required FROM service_items WHERE id = ${input.itemId}`;
+  if (!item || !item.active) throw unprocessable('ITEM_INACTIVE', '项目已停用或不存在，请重新选择');
+  if (!item.technicianRequired) throw unprocessable('TECHNICIAN_REQUIRED', `「${item.name}」不是需要技师的项目，不能在房态中心登记（请到发卡台挂账）`);
+  await saveKey(tx, key, 'bill_post', requestHash, visitId, ctx.actor.id);
+  const [reg] = await tx<{ id: number }[]>`
+    INSERT INTO room_registrations (space_id, visit_id, session_id, seller_no, seller_name, note, opened_at, opened_by, open_key, overnight, kind,
+                                    pending_item_id, pending_tier, pending_quantity)
+    VALUES (${spaceId}, ${visitId}, NULL, ${seller.no}, ${seller.name}, ${input.note}, ${at}, ${ctx.actor.id}, ${key}, ${input.overnight}, 'normal',
+            ${input.itemId}, ${input.tier ?? null}, ${input.quantity})
+    RETURNING id`;
+  await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
+  const detail = {
+    room: x.label,
+    tag: input.tagCode,
+    item: item.name,
+    clocks: input.quantity,
+    technician: '暂不指定（候排）',
+    seller: `${seller.no} ${seller.name}`,
+    awaitTech: true,
+    ...(input.note ? { note: input.note } : {}),
+    ...(input.join ? { join: true } : {}),
+    ...(input.overnight ? { overnight: true } : {}),
+  };
+  await logRoomEvent(tx, { spaceId, kind: 'register', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });
+  await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+  return visitId;
+}
+
+export const AssignInput = z.object({
+  clientKey,
+  registrationId: z.number('请选择是哪位客人').int().positive(),
+  technicianId: z.number('请选择技师').int().positive('请选择技师'),
+  callType: z.enum(CALL_TYPES, '上钟方式应为点钟或轮钟'),
+  skipReason: z.string().trim().max(100, '原因最多 100 字').optional(),
+  /** 档次：价格跟技师等级的不带 */
+  tier: z.enum(PRICE_TIERS, '档次不正确').optional(),
+  expectedTotal: positiveCents('本次合计'),
+});
+
+/**
+ * 补排技师（8.2.37 5.1）：候排的客人有空闲技师了——挂账、派钟与登记同一条路（postChargesTx：价格、轮钟该派给谁、跳过要原因都照登记），
+ * 钟单补到登记单上（只能从空补一次）。之后与正常开房一样：技师到房核对手牌（开着时）后开始计时
+ */
+export async function assignTechnician(deps: Deps, spaceId: number, raw: unknown, ctx: OpContext): Promise<void> {
+  const input = parse(AssignInput, raw);
+  const { clientKey: key, ...payload } = input;
+  const requestHash = hashRequest({ op: 'room_assign', spaceId, ...payload });
+  const rules = await loadRoomCenterRules(deps.sql);
+  await runIdempotent(deps, { key, opType: 'bill_post', requestHash }, async (tx) => {
+    const at = ctx.at ?? new Date();
+    const today = await businessDate(tx, deps, at);
+    const x = roomOf(await openRooms(tx, today, [spaceId]), spaceId);
+    const guest = x.room.guests.find((g) => g.registration && Number(g.registration.id) === input.registrationId);
+    if (!guest) throw conflict('GUEST_NOT_IN_ROOM', `这位客人没有登记在 ${x.label}（可能刚退房或换了房），请刷新`);
+    const [reg] = await tx<{ id: number; sessionId: number | null; pendingItemId: number | null; pendingTier: (typeof PRICE_TIERS)[number] | null; pendingQuantity: number | null }[]>`
+      SELECT id, session_id, pending_item_id, pending_tier, pending_quantity FROM room_registrations WHERE id = ${input.registrationId} AND status = 'open' FOR UPDATE`;
+    if (!reg) throw conflict('GUEST_NOT_IN_ROOM', `这位客人已经退房了，请刷新`);
+    if (reg.sessionId !== null || reg.pendingItemId === null) throw conflict('ALREADY_ASSIGNED', `手牌 ${guest.visit.tagCode} 已经排了技师，请刷新`);
+    if (x.room.state?.maintenance) throw conflict('ROOM_MAINTENANCE', `${x.label} 在维修，恢复以后再排技师`);
+    const visitId = Number(guest.visit.id);
+    const posted = await postChargesTx(
+      tx,
+      deps,
+      visitId,
+      parse(PostInput, {
+        clientKey: key,
+        lines: [
+          {
+            itemId: Number(reg.pendingItemId),
+            quantity: reg.pendingQuantity ?? 1,
+            tier: input.tier ?? reg.pendingTier ?? undefined,
+            technicianId: input.technicianId,
+            callType: input.callType,
+          },
+        ],
+        expectedTotal: input.expectedTotal,
+      }),
+      { key, requestHash, backfill: null },
+      ctx,
+      { session: { dispatch: { startNow: !rules.tagCheck, skipReason: input.skipReason, spaceId, tagCheck: rules.tagCheck } } },
+    );
+    const line = posted.lines[0]!;
+    const [sess] = await tx<{ id: number; sessionNo: string; techNo: string; techName: string }[]>`
+      SELECT s.id, s.session_no, t.tech_no, t.name AS tech_name FROM bill_lines l JOIN technician_sessions s ON s.id = l.session_id JOIN technicians t ON t.id = s.technician_id
+      WHERE l.id = ${line.lineId}`;
+    if (!sess) throw unprocessable('TECHNICIAN_REQUIRED', `「${line.name}」不是需要技师的项目`);
+    await tx`UPDATE room_registrations SET session_id = ${sess.id} WHERE id = ${reg.id}`;
+    await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
+    const detail = {
+      room: x.label,
+      tag: guest.visit.tagCode,
+      item: line.name,
+      technician: `${sess.techNo} 号 ${sess.techName}（${CALL_TYPE_LABELS[input.callType]}）`,
+      amount: posted.total,
+      sessionNo: sess.sessionNo,
+      waitedMinutes: Math.max(0, Math.round((at.getTime() - new Date(guest.registration!.openedAt).getTime()) / 60_000)),
+    };
+    await logRoomEvent(tx, { spaceId, kind: 'assign', registrationId: reg.id, detail, staffId: ctx.actor.id, at });
+    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_register', targetType: 'space', targetId: spaceId, detail: { ...detail, assign: true }, ip: ctx.ip, businessDate: today });
     return visitId;
   });
 }

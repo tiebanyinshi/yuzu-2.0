@@ -70,6 +70,9 @@ export const RoomCenterRulesInput = z.object({
   }),
   /** 零售与杂项能挂的分类（FT-17）；旧页面不带时保持原值 */
   goodsCategories: z.array(z.string().trim().min(1).max(16)).max(10).optional(),
+  /** 8.2.37 第五项：技师到房核对手牌、候排提醒（分钟）；旧页面不带时保持原值 */
+  tagCheck: z.boolean().optional(),
+  awaitTechAlertMinutes: minutesField('候排提醒时长').optional(),
 });
 
 async function saveRoomCenterRules(deps: Deps, raw: unknown, ctx: OpContext): Promise<RoomCenterRules> {
@@ -86,7 +89,12 @@ async function saveRoomCenterRules(deps: Deps, raw: unknown, ctx: OpContext): Pr
         const item = items.get(id);
         if (!item || !item.active) throw unprocessable('FEE_ITEM_INACTIVE', '有计费项目已停用或不存在，请重新选择');
       }
-      return normalizeRoomCenterRules({ ...input, goodsCategories: input.goodsCategories ?? before.goodsCategories });
+      return normalizeRoomCenterRules({
+        ...input,
+        goodsCategories: input.goodsCategories ?? before.goodsCategories,
+        tagCheck: input.tagCheck ?? before.tagCheck,
+        awaitTechAlertMinutes: input.awaitTechAlertMinutes ?? before.awaitTechAlertMinutes,
+      });
     },
     ctx,
   );

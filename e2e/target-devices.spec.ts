@@ -601,6 +601,7 @@ const clockSession = (id: number, techIndex: number, over: Partial<ClockSession>
   space: null,
   spaceVersion: 0,
   changed: false,
+  needsTagCheck: false,
   ...over,
 });
 const CLOCK_BOARD: ClockroomBoard = {
@@ -964,10 +965,12 @@ const rcGuest = (visitId: number, tagCode: string, guest: string, techNo: string
       endedAt: null,
       amount: 39600,
       unitPrice: 19800,
+      needsTagCheck: false,
     },
   ],
   amount: 39600,
   billAmount: 52800,
+  pending: null,
 });
 const rcRoom = (spaceId: number, code: string, categoryKey: string, kind: RoomCard['kind'], status: RoomCard['status'], extra: Partial<RoomCard> = {}): RoomCard => ({
   key: `s${spaceId}`,
@@ -1042,6 +1045,9 @@ const rcCounts = (list: RoomCard[]) => ({
 });
 const RC_BOARD: RoomCenterBoard = {
   limits: { swapTechMinutes: 15, revokeMinutes: 15, freeAfterClockOffMinutes: 15 },
+  tagCheck: true,
+  awaitTechAlertMinutes: 30,
+  tagAlerts: [],
   statusOnly: false,
   hallZones: [],
   wormholeFee: null,
