@@ -124,7 +124,7 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   // 8.0.3：台账里直接登记的发票也是这一类（要「管理进项发票」）
   supplier_invoice: ['payable.manage', 'invoice.manage'],
   // 员工食堂第二期：柚子信箱的回信，与回信接口一致
-  canteen_reply: ['canteen.manage'],
+  canteen_reply: ['canteen.manage', 'canteen.mailbox'],
   request_import: ['request.review'],
   gift_receipt: ['inventory.operate', 'purchase.manage'],
   ar_collection: ['ar.manage'],
@@ -244,7 +244,7 @@ const READ: Record<ErpOpType, Permission[]> = {
   contract_acceptance: ['contract.read'],
   contract_quality: ['contract.read'],
   supplier_invoice: ['payable.read', 'invoice.manage'],
-  canteen_reply: ['canteen.manage'],
+  canteen_reply: ['canteen.manage', 'canteen.mailbox'],
   request_import: ['request.review'],
   gift_receipt: ['inventory.read'],
   ar_collection: ['ar.read'],

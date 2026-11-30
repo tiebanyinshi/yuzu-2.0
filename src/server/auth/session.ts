@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { permissionsOf, type Duty, type Role } from '@shared/permissions';
+import { permissionsOf, VERIFIED_POSITION_PERMISSIONS, type Duty, type Role } from '@shared/permissions';
 import type { Db } from '../db';
 import type { Actor } from '../lib/context';
 import { DEFAULT_STORE_ID } from '../lib/store-context';
@@ -30,10 +30,11 @@ type ActorRow = Actor & {
   permissionAdjust: unknown;
   financeHides: unknown;
   storeIds: number[];
+  selfChosen: boolean;
 };
 const actorColumns = (db: Db) => db`
   st.id, st.username, st.display_name, st.role, st.duties, st.must_change_password, st.active,
-  st.position, st.permission_adjust, st.needs_position,
+  st.position, st.permission_adjust, st.needs_position, st.position_chosen_at IS NOT NULL AS self_chosen,
   (SELECT value FROM settings WHERE key = 'role_permissions') AS overrides,
   (SELECT value FROM settings WHERE key = 'position_permissions') AS position_overrides,
   (SELECT array_agg(ps.permission) FROM position_suggestions ps WHERE ps.position_key = st.position) AS suggested,
@@ -62,7 +63,8 @@ function actorOf(row: ActorRow, preferredStoreId: number | null): Actor {
       {
         financeExclusion: row.financeHides !== false,
       },
-    ),
+      // 自己选的岗位、后台还没核实：管账号与权限的两项不生效（8.2.45）
+    ).filter((p) => !(row.selfChosen && VERIFIED_POSITION_PERMISSIONS.includes(p))),
     storeId: effectiveStore(preferredStoreId, (row.storeIds ?? []).map(Number)),
   };
 }

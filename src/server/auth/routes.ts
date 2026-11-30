@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
-import { permissionsOf, type Duty, type Role } from '@shared/permissions';
+import { permissionsOf, VERIFIED_POSITION_PERMISSIONS, type Duty, type Role } from '@shared/permissions';
 import { ADMIN_LEVEL_LABELS, positionOf, selfSelectablePositions } from '@shared/positions';
 import { loadRoleOverrides, positionFrom, sanitizeAdjust } from './role-permissions';
 import type { SessionInfo } from '@shared/types';
@@ -20,7 +20,7 @@ import { sessionOnly } from './guard';
 import { checkLock, clearFailures, recordFailure } from './lockout';
 import { loginForAudit, resolveLogin } from './login-lookup';
 import { checkPasswordStrength, hashPassword, verifyPassword } from './password';
-import { SESSION_COOKIE, createSession, destroySession, destroyStaffSessions, hashSessionToken, storeIdsOf } from './session';
+import { SESSION_COOKIE, createSession, destroySession, destroyStaffSessions, hashSessionToken, resolveStaffActor, storeIdsOf } from './session';
 import { DEFAULT_STORE_ID, runInStore } from '../lib/store-context';
 import { allowedStores, switchStore } from '../modules/stores';
 
@@ -87,10 +87,14 @@ async function sessionInfoInStore({ sql, config }: Deps, actor: Actor): Promise<
 
 /** 登录、选岗以后会话里还没算好权限时：按员工档案（岗位、个人微调）与后台调整算 */
 async function permissionsOfStaff(sql: Deps['sql'], actor: Actor, financeExclusion: boolean) {
-  const [row] = await sql<{ permissionAdjust: unknown }[]>`SELECT permission_adjust FROM staff WHERE id = ${actor.id}`;
+  // 与会话里算的同一份（岗位建议权限、自选岗位没核实的去掉管账号与权限两项，8.2.45 Codex 审查 #101）：登录、选岗位的回复与之后每次请求一致
+  const resolved = await resolveStaffActor(sql, actor.id, null);
+  if (resolved?.actor.permissions) return resolved.actor.permissions;
+  const [row] = await sql<{ permissionAdjust: unknown; selfChosen: boolean }[]>`
+    SELECT permission_adjust, position_chosen_at IS NOT NULL AS self_chosen FROM staff WHERE id = ${actor.id}`;
   return permissionsOf({ role: actor.role, duties: actor.duties, position: actor.position ?? null, adjust: sanitizeAdjust(row?.permissionAdjust) }, await loadRoleOverrides(sql), {
     financeExclusion,
-  });
+  }).filter((p) => !(row?.selfChosen && VERIFIED_POSITION_PERMISSIONS.includes(p)));
 }
 
 const ChoosePositionInput = z.object({ position: z.string().min(1, '请选择岗位') });
