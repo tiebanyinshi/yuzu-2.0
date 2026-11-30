@@ -46,9 +46,6 @@
   margin-top: 8rpx;
   color: var(--warn);
 }
-.canteen-note {
-  margin-top: 24rpx;
-}
 .now {
   margin-top: 32rpx;
   border-left: 8rpx solid var(--ink);

@@ -1,6 +1,6 @@
 // 消息（底部页签，员工小程序 1.7.0，docs/STAFF_MP.md 第 11.2 节）：会话列表——与网页一样短轮询：开着时每 3 秒问一次同步
 // （GET /api/oa/im/sync：未读、最新一条、最近撤回），变了才取列表；页签上写未读合计。上面能搜（群名、名字、聊过的字），
-// 「发起单聊」选一位在职同事（同一对人只有一个单聊）。饭堂身份用不了消息。
+// 「发起单聊」选一位在职同事（同一对人只有一个单聊）。
 // 1.7.1 起能「建群」（群名 + 连自己 3–500 人，建的人是群主）：带操作编号，发之前存在手机上（存不下就不发）；
 // 没收到结果的在上面写出来，只能原样重提（门店按编号回原来那个群；重提被拒先在门店作废原编号再下结论），确认前不再建新的。
 
@@ -31,7 +31,6 @@ Page({
     large: false,
     state: 'loading',
     error: '',
-    canteenOnly: false,
     q: '',
     rows: [] as ConvRow[],
     // 发起单聊
@@ -59,7 +58,6 @@ Page({
     this.setData({ large: largeTextOn() });
     me = await requireMe();
     if (!me || my !== gen) return;
-    if (me.canteenOnly) return this.setData({ canteenOnly: true, state: 'ready' });
     this.setData({ selfIds: [me.staff.id] });
     this.showPendingGroup();
     lastKey = '';

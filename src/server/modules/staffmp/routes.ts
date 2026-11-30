@@ -2,7 +2,6 @@
 //   GET  /api/staffmp/info           不用登录：门店名、版本 + SHA、实例标识、开没开、微信一键登录能不能用
 //   POST /api/staffmp/auth/wechat    微信 code 换会话：绑过的直接进，没绑过的回 unbound
 //   POST /api/staffmp/auth/login     账号密码登录；带着微信 code 且 bind 为真时顺带绑上（绑不上照样登录）。
-//                                    过渡期（开关 canteenLogin）WCP 账号不对时再按柚子饭堂的账号核对（canteen-login.ts，docs/ACCOUNT_UNIFY.md 第 4 节）
 //   POST /api/staffmp/auth/password  改密码（第一次登录要改的也走这里）；别处的登录全部退出，这台留着
 //   POST /api/staffmp/auth/logout    退出；unbind 为真时同时解开这个微信
 //   GET  /api/staffmp/me             我是谁
@@ -23,25 +22,19 @@ import { parse } from '../../lib/validate';
 import { loadSettings } from '../settings';
 import { bindWechat, buildMe, eligibilityOf, issueSession, resolveStaffMpSession, unbindWechat } from './auth';
 import { issueTicket } from './media';
-import type { CanteenSessionEmployee } from '../canteen';
-import { destroyCanteenSession } from '../canteen';
-import { canteenReady } from './canteen';
-import { buildCanteenMe, checkCanteenCredentials, issueCanteenOnlySession, linkedStaffOf, resolveCanteenOnlySession } from './canteen-login';
-import { loadStaffMpEnabled, loadStaffMpSettings } from './settings';
+import { loadStaffMpEnabled } from './settings';
 import { wechatReady, type Code2Session } from './wechat';
 
 declare module 'fastify' {
   interface FastifyRequest {
     /** 员工小程序端口：这次请求带的令牌（退出、改密码时用） */
     staffmpToken?: string;
-    /** 员工小程序端口：用柚子饭堂账号登录的饭堂身份（没有 WCP 账号，req.actor 为空；canteen-login.ts） */
-    canteenOnly?: CanteenSessionEmployee | null;
   }
 }
 
 const WechatInput = z.object({ code: z.string().trim().min(1, '缺少微信登录凭证').max(128), mode: z.enum(['login', 'peek']).default('login') });
 const LoginInput = z.object({
-  // 8.2.41 起登录页写「手机号」（店主 2026-11-30）：手机号与原来的账号名都认（auth/login-lookup.ts）；过渡期的饭堂账号照旧
+  // 8.2.41 起登录页写「手机号」（店主 2026-11-30）：手机号与原来的账号名都认（auth/login-lookup.ts）；饭堂账号第 4 批起不认（员工小程序 1.8.2）
   username: z.string().trim().toLowerCase().min(1, '请输入手机号').max(32),
   password: z.string().min(1, '请输入密码').max(128),
   code: z.string().trim().max(128).optional(),
@@ -110,13 +103,8 @@ export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2ses
   });
 
   type LoginInputT = z.infer<typeof LoginInput>;
-  /** 登成某个 WCP 账号以后的事：顺带绑微信（问微信在事务外，绑不上不挡登录，第 6 节）、发会话、记审计。WCP 密码、饭堂密码登进对上的 WCP 账号都走这里 */
-  const finishStaffLogin = async (
-    req: FastifyRequest,
-    staffId: number,
-    input: LoginInputT,
-    how: { method: 'password' | 'canteen_password'; employeeId?: number; viaCanteen?: StaffMpLoginReply['viaCanteen'] },
-  ): Promise<StaffMpLoginReply> => {
+  /** 登成某个 WCP 账号以后的事：顺带绑微信（问微信在事务外，绑不上不挡登录，第 6 节）、发会话、记审计 */
+  const finishStaffLogin = async (req: FastifyRequest, staffId: number, input: LoginInputT, how: { method: 'password' }): Promise<StaffMpLoginReply> => {
     let bindingId: number | null = null;
     let bindError: string | null = null;
     if (input.bind && input.code) {
@@ -138,55 +126,8 @@ export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2ses
     }
     if (bindingId) await sql`UPDATE staffmp_bindings SET last_login_at = now() WHERE id = ${bindingId}`;
     await sql`UPDATE staff SET last_login_at = now() WHERE id = ${staffId}`;
-    await writeAudit(sql, { staffId, action: 'login', detail: { via: 'staffmp', method: how.method, ...(how.employeeId ? { employeeId: how.employeeId } : {}) }, ip: req.ip });
-    return { token, me: await meOf(token), bound: bindingId !== null, bindError, ...(how.viaCanteen ? { viaCanteen: how.viaCanteen } : {}) };
-  };
-
-  /**
-   * 饭堂账号密码对了（过渡期，canteen-login.ts）：
-   *   · 饭卡对上了 WCP 账号：WCP 账号不能用员工小程序（停用、离职、专用账号）的照 WCP 的原因拒绝，以人事为准（UA6）；
-   *     - WCP 账号还是人事给的临时密码（第一次登录要改）：登成那个 WCP 账号（UA4）。这次的饭堂密码够 WCP 的规则（至少 8 位、字母加数字）
-   *       就直接变成 WCP 密码；不够的照旧要先改密码，改密码时「现在的密码」填饭堂密码也认（/auth/password）；
-   *     - WCP 账号已经有自己的密码：这次的饭堂密码够规则就登成那个 WCP 账号（WCP 密码不动），不够的只给饭堂身份
-   *       （6 位的饭堂密码换不到工资条、审批；他用 WCP 密码登录就是全部功能）；
-   *   · 没对上：只给饭堂身份。员工食堂没开时饭堂身份什么都做不了，直接说明
-   */
-  const canteenLogin = async (req: FastifyRequest, employeeId: number, input: LoginInputT): Promise<StaffMpLoginReply> => {
-    const staffId = await linkedStaffOf(sql, employeeId);
-    if (staffId !== null) {
-      await refuse(staffId, req);
-      const strong = checkPasswordStrength(input.password) === null;
-      const [st] = await sql<{ mustChangePassword: boolean; username: string }[]>`SELECT must_change_password, username FROM staff WHERE id = ${staffId}`;
-      if (st?.mustChangePassword) {
-        let adopted = false;
-        if (strong) {
-          const hash = await hashPassword(input.password);
-          adopted = await sql.begin(async (tx) => {
-            // 只在还是临时密码时改（同时有人改过密码的不盖）；别处用临时密码的登录一起退出
-            const [done] = await tx`UPDATE staff SET password_hash = ${hash}, must_change_password = false, updated_at = now() WHERE id = ${staffId} AND must_change_password RETURNING id`;
-            if (!done) return false;
-            await destroyStaffSessions(tx, staffId);
-            await writeAudit(tx, { staffId, action: 'password_changed', detail: { via: 'canteen_adopt', employeeId }, ip: req.ip });
-            return true;
-          });
-        }
-        return finishStaffLogin(req, staffId, input, { method: 'canteen_password', employeeId, viaCanteen: { username: st.username, adopted } });
-      }
-      if (strong) return finishStaffLogin(req, staffId, input, { method: 'canteen_password', employeeId, viaCanteen: { username: st?.username ?? '', adopted: false } });
-    }
-    if (!(await canteenReady(sql, config))) throw new AppError(503, 'CANTEEN_CLOSED', '饭堂还没开张：柚子饭堂的账号只能用吃饭，请用 WCP 账号登录');
-    const token = await issueCanteenOnlySession(sql, employeeId, meta(req));
-    const e = await resolveCanteenOnlySession(sql, token);
-    if (!e) throw unauthorized('登录没有成功，请重试');
-    await writeAudit(sql, {
-      staffId: null,
-      action: 'login',
-      targetType: 'canteen_employee',
-      targetId: employeeId,
-      detail: { via: 'staffmp', method: 'canteen_password', canteenOnly: true, linked: staffId !== null },
-      ip: req.ip,
-    });
-    return { token, me: await buildCanteenMe(deps, e), bound: false, bindError: input.bind && input.code ? '用柚子饭堂的账号登录不绑微信：下次请再输账号密码' : null };
+    await writeAudit(sql, { staffId, action: 'login', detail: { via: 'staffmp', method: how.method }, ip: req.ip });
+    return { token, me: await meOf(token), bound: bindingId !== null, bindError };
   };
 
   app.post('/api/staffmp/auth/login', async (req): Promise<StaffMpLoginReply> => {
@@ -206,39 +147,12 @@ export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2ses
       clearFailures(lockKey, req.ip);
       return finishStaffLogin(req, staffId, input, { method: 'password' });
     }
-    // WCP 账号不对（没有这个账号、密码不对）：过渡期再按柚子饭堂的账号核对（饭堂自己的失败计数照记）。
-    // WCP 密码对、账号停用的不再试饭堂账号：这个人就是这个 WCP 账号
-    if (!(staff && ok) && (await loadStaffMpSettings(sql)).canteenLogin) {
-      const c = await checkCanteenCredentials(sql, input.username, input.password);
-      if (c.ok) {
-        clearFailures(lockKey, req.ip);
-        return canteenLogin(req, c.employeeId, input);
-      }
-      // 饭堂账号锁着、停用了：没有同名的 WCP 账号时照饭堂原来的话说（锁了多久、找管理员）
-      if (!staff && c.found && (c.error.status === 429 || c.error.status === 403)) {
-        await writeAudit(sql, { staffId: null, action: 'login_failed', detail: { username: loginForAudit(input.username), reason: c.error.code, via: 'staffmp', canteen: true }, ip: req.ip });
-        throw c.error;
-      }
-    }
     recordFailure(lockKey, req.ip);
     const reason = !staff ? 'unknown_user' : !ok ? 'bad_password' : 'inactive';
     await writeAudit(sql, { staffId: staff?.id ?? null, action: 'login_failed', detail: { username: loginForAudit(input.username), reason, via: 'staffmp' }, ip: req.ip });
     if (staff && ok && !staff.active) throw unauthorized('这个账号已停用，请联系管理员');
     throw unauthorized('手机号或密码不正确');
   });
-
-  /**
-   * 改密码时「现在的密码」：WCP 密码；过渡期（开关开着）也认对上的饭卡的饭堂密码——用饭堂密码登进还是临时密码的 WCP 账号、
-   * 饭堂密码又不够 WCP 规则的人，不知道人事给的临时密码，要用饭堂密码换一个新的（docs/ACCOUNT_UNIFY.md 第 4 节，UA4）
-   */
-  const currentPasswordOk = async (staffId: number, staffHash: string, currentPassword: string): Promise<boolean> => {
-    if (await verifyPassword(currentPassword, staffHash)) return true;
-    if (!(await loadStaffMpSettings(sql)).canteenLogin) return false;
-    const [c] = await sql<{ passwordHash: string }[]>`
-      SELECT e.password_hash FROM staffmp_canteen_links l JOIN canteen_employees e ON e.id = l.employee_id
-      WHERE l.staff_id = ${staffId} AND e.active AND e.password_hash IS NOT NULL`;
-    return c ? verifyPassword(currentPassword, c.passwordHash) : false;
-  };
 
   app.post('/api/staffmp/auth/password', async (req): Promise<StaffMpMe> => {
     const actor = signedIn(req);
@@ -247,7 +161,7 @@ export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2ses
     if (weak) throw badRequest(weak, { field: 'newPassword' });
     if (newPassword === currentPassword) throw badRequest('新密码不能和现在的一样', { field: 'newPassword' });
     const [row] = await sql<{ passwordHash: string }[]>`SELECT password_hash FROM staff WHERE id = ${actor.id}`;
-    if (!row || !(await currentPasswordOk(actor.id, row.passwordHash, currentPassword))) throw badRequest('现在的密码不对', { field: 'currentPassword' });
+    if (!row || !(await verifyPassword(currentPassword, row.passwordHash))) throw badRequest('现在的密码不对', { field: 'currentPassword' });
     const hash = await hashPassword(newPassword);
     await sql.begin(async (tx) => {
       await tx`UPDATE staff SET password_hash = ${hash}, must_change_password = false, updated_at = now() WHERE id = ${actor.id}`;
@@ -260,12 +174,6 @@ export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2ses
 
   app.post('/api/staffmp/auth/logout', async (req) => {
     const { unbind } = parse(LogoutInput, req.body ?? {});
-    // 饭堂身份：删掉这个饭堂会话（没有绑微信，unbind 不用管）
-    if (req.canteenOnly) {
-      if (req.staffmpToken) await destroyCanteenSession(sql, req.staffmpToken);
-      await writeAudit(sql, { staffId: null, action: 'logout', targetType: 'canteen_employee', targetId: req.canteenOnly.id, detail: { via: 'staffmp', canteenOnly: true }, ip: req.ip });
-      return { ok: true, unbound: false };
-    }
     // 解开微信要知道是谁：登录过期了回 401（小程序悄悄重新登录以后再来），不回「好了」却没解开
     if (unbind && !req.hasSession) throw unauthorized('登录过期了：重新登录以后再解除这个微信');
     if (req.hasSession && unbind) await unbindWechat(sql, req.actor.id, { reason: 'self', ip: req.ip });
@@ -274,7 +182,7 @@ export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2ses
     return { ok: true, unbound: unbind };
   });
 
-  app.get('/api/staffmp/me', async (req): Promise<StaffMpMe> => (req.canteenOnly ? buildCanteenMe(deps, req.canteenOnly) : buildMe(deps, signedIn(req), req.staffmpToken ?? null)));
+  app.get('/api/staffmp/me', async (req): Promise<StaffMpMe> => buildMe(deps, signedIn(req), req.staffmpToken ?? null));
 
   // 短时地址：只发给员工小程序的令牌（不发给短时地址自己）；能不能看由原来的接口在打开时当场核对
   app.post('/api/staffmp/media', async (req): Promise<StaffMpMediaLink> => {

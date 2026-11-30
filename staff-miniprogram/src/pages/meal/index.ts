@@ -1,12 +1,12 @@
 // 饭卡码（员工小程序线 E，docs/STAFF_MP.md 第 2.4、5.4 节，SP10）：
-//   · 第一次用先对上饭卡：以前在柚子饭堂登记过的输一次饭堂的账号密码证明；没登记过的开通一个普通员工的饭卡；
+//   · 第一次用先开通饭卡（开一个普通员工的饭卡）；以前在柚子饭堂登记过的请人事在后台对上（第 4 批饭堂账号停用，不再输饭堂账号密码，1.8.2）；
 //   · 对上以后：码在手机上离线生成，30 秒一换（码钥匙存在手机上，没信号、登录过期都照样能亮）；亮码时调亮屏幕、屏幕常亮，离开就恢复；
 //   · 门店系统连不上时用上次存的码钥匙，页面上标「之前的信息」；饭卡被解开了就删掉手机上的码钥匙、不再亮码；
 //   · 页面离开以后才回来的请求、回调一律不再动页面（gen 对不上就丢掉），计时器只在页面显示时走。
 
 import { isApiError, isOffline, messageOf } from '../../utils/api';
 import type { MealKey } from '../../utils/canteen';
-import { canteenStatus, createCanteen, dropMealKey, linkCanteen, loadMealKey, mealNow, mealWindowText, refreshMealKey } from '../../utils/canteen';
+import { canteenStatus, createCanteen, dropMealKey, loadMealKey, mealNow, mealWindowText, refreshMealKey } from '../../utils/canteen';
 import { initialOf, storeClock } from '../../utils/format';
 import { requireMe, toLogin } from '../../utils/guard';
 import { secondsLeft, signMealCode } from '../../utils/meal-code';
@@ -28,9 +28,6 @@ Page({
     state: 'loading',
     error: '',
     stale: false,
-    linkForm: false,
-    account: '',
-    password: '',
     busy: false,
     name: '',
     empNo: '',
@@ -176,37 +173,10 @@ Page({
       });
   },
 
-  onLinkForm() {
-    this.setData({ linkForm: true, error: '' });
-  },
-
-  onAccount(e: WechatMiniprogram.Input) {
-    this.setData({ account: e.detail.value, error: '' });
-  },
-
-  onPassword(e: WechatMiniprogram.Input) {
-    this.setData({ password: e.detail.value, error: '' });
-  },
-
-  async onLink() {
-    if (this.data.busy) return;
-    if (!this.data.account.trim() || !this.data.password) return this.setData({ error: '请输入饭堂的账号（工号、用户名或手机号）和密码' });
-    this.setData({ busy: true, error: '' });
-    try {
-      await linkCanteen(this.data.account.trim(), this.data.password);
-      const me = await requireMe();
-      if (me) this.refresh(me.staff.id);
-    } catch (e) {
-      this.setData({ error: messageOf(e) });
-    } finally {
-      this.setData({ busy: false, password: '' });
-    }
-  },
-
   onCreate() {
     wx.showModal({
       title: '开通饭卡？',
-      content: '用你的名字开一张新饭卡。以前在柚子饭堂登记过的，请选「登记过」，不要再开一张。',
+      content: '用你的名字开一张新饭卡。以前在柚子饭堂登记过的，请找人事在后台对上，不要再开一张。',
       confirmText: '开通',
       cancelText: '先不开',
       success: async (r) => {

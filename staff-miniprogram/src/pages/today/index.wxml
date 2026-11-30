@@ -1,7 +1,7 @@
 <view class="page {{large ? 'large-text' : ''}}">
   <nav-bar large title="今天" eyebrow="TODAY">
     <view slot="actions" class="head-actions">
-      <view wx:if="{{!canteenOnly}}" class="icon-btn" hover-class="pressed" hover-stay-time="120" bindtap="onBell" aria-role="button" aria-label="{{unread ? '通知，' + unread + ' 条没看' : '通知'}}">
+      <view class="icon-btn" hover-class="pressed" hover-stay-time="120" bindtap="onBell" aria-role="button" aria-label="{{unread ? '通知，' + unread + ' 条没看' : '通知'}}">
         <image class="icon" src="/assets/icons/bell.png" />
         <view wx:if="{{unread}}" class="dot"></view>
       </view>
@@ -15,8 +15,6 @@
       <view class="t-body muted num">{{sub}}</view>
       <view wx:if="{{stale}}" class="t-caption stale">之前的信息：现在连不上门店系统</view>
     </view>
-
-    <view wx:if="{{canteenNote}}" class="notice info canteen-note">{{canteenNote}}</view>
 
     <view wx:if="{{card}}" class="now card card-pad {{card.tone}}" hover-class="row-pressed" hover-stay-time="120" data-page="{{card.page}}" bindtap="onGo" aria-role="button">
       <view class="eyebrow">{{card.eyebrow}}</view>
