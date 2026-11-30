@@ -11,7 +11,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
 import type { CanteenMe } from '@shared/canteen';
-import { canEditMenu, canScan, mealAt } from '@shared/canteen';
+import { canEditMenu, canScan, canteenDutiesOf, mealAt } from '@shared/canteen';
 import { can } from '@shared/permissions';
 import type { StaffMpCanteenStatus } from '@shared/staffmp';
 import type { Db, Sql, Tx } from '../../db';
@@ -72,19 +72,20 @@ export interface CanteenDutyFlags {
   mailbox: boolean;
 }
 
+/** 饭堂的三项职责权限（8.2.44，迁移 781；岗位权限页「员工工作台」一组） */
+const DUTY_PERMISSIONS = ['canteen.menu', 'canteen.checkin', 'canteen.mailbox'] as const;
+
 /**
- * 谁能做饭堂的三样事（WCP 应用工作台第 3 批，员工小程序 1.8.0）。改菜单、核餐要有对上的饭卡（菜单、登记按饭卡记谁做的）；
- * 柚子信箱按 WCP 账号记谁看过、谁回的，不要饭卡，饭堂身份（过渡期用饭堂账号登录的）用不了。
- * 现在：改菜单、核餐看饭卡上的饭堂角色（厨师、负责人改菜单，负责人核餐），柚子信箱看后台「员工食堂」的权限（canteen.manage）；
- * 主线 8.2.44（迁移 781）进 main 以后，WCP 账号改认岗位的 canteen.menu / canteen.checkin / canteen.mailbox（canteenDutiesOf），
- * 饭堂身份照旧看饭堂角色、第 4 批停用饭堂网页时一起删。
+ * 谁能做饭堂的三样事（WCP 应用工作台第 3 批；店主 2026-11-30「食堂负责人还厨师的职责……全部去除，会由出品部的成员获得」）。
+ * WCP 账号认岗位的 canteen.menu / canteen.checkin / canteen.mailbox（8.2.44 起，岗位默认给出品部、人力行政部；canteenDutiesOf）；
+ * 改菜单、核餐还要有对上的饭卡（菜单、登记按饭卡记谁做的），柚子信箱按 WCP 账号记谁看过、谁回的，不要饭卡。
+ * 用饭堂账号登录的饭堂身份（过渡期，actor 为空）照旧看饭卡上的饭堂角色（厨师、负责人改菜单，负责人核餐），没有柚子信箱；
+ * 第 4 批停用饭堂网页时一起删。
  */
 export function dutiesOf(actor: Actor | null, e: CanteenSessionEmployee | null): CanteenDutyFlags {
-  return {
-    menu: !!e && canEditMenu(e.role),
-    checkin: !!e && canScan(e.role),
-    mailbox: !!actor && can(actor, 'canteen.manage'),
-  };
+  if (!actor) return { menu: !!e && canEditMenu(e.role), checkin: !!e && canScan(e.role), mailbox: false };
+  const d = canteenDutiesOf(DUTY_PERMISSIONS.filter((p) => can(actor, p)));
+  return { menu: !!e && d.menu, checkin: !!e && d.checkin, mailbox: d.mailbox };
 }
 
 /** 「我是谁」里吃饭、巡场的入口（工作台按它显示；每个接口照旧当场核对） */

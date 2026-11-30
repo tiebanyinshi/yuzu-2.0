@@ -235,6 +235,8 @@ describe('对上以后：菜单、负责人扫码、巡场', () => {
   beforeAll(async () => {
     const bossEmp = await canteenEmployee('M001', '食堂负责人', { role: 'manager', departmentId: canteenDept, password: 'Fan-tang-2026' });
     boss = await staffLogin('boss4', '食堂负责人');
+    // 8.2.44 起核餐认 WCP 岗位（出品部，canteen.checkin），不再看饭卡上的「食堂负责人」（员工小程序 1.8.1）
+    await ctx.sql`UPDATE staff SET position = 'kitchen.lead' WHERE id = ${boss.id}`;
     await s('POST', '/api/staffmp/canteen/link', boss.token, { account: 'M001', password: 'Fan-tang-2026' });
     expect(bossEmp).toBeGreaterThan(0);
     const empId = await canteenEmployee('E401', '吃饭的人', { password: 'Fan-tang-2026' });
