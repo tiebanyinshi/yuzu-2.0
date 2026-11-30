@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { CanteenCheckinList, CanteenFeedbackList, CanteenOverview } from '@shared/canteen';
 import { businessDateOf } from '@shared/business-date';
-import { guard } from '../../auth/guard';
+import { guard, guardAny } from '../../auth/guard';
 import { readSnapshot } from '../../db';
 import type { Deps } from '../../lib/context';
 import { ctxOf } from '../../lib/context';
@@ -30,6 +30,8 @@ const daysAgo = (date: string, n: number) => {
 export function registerCanteenAdminRoutes(app: FastifyInstance, deps: Deps) {
   const { sql, config } = deps;
   const manage = { preHandler: guard('canteen.manage') };
+  // 柚子信箱（8.2.44）：人事（canteen.mailbox）没有饭堂的管理权限也能看、回
+  const mailbox = { preHandler: guardAny('canteen.manage', 'canteen.mailbox') };
 
   app.get(
     '/api/erp/canteen/overview',
@@ -129,17 +131,17 @@ export function registerCanteenAdminRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   // ── 跟柚子说：柚子信箱（第二期，K16） ──
-  app.get('/api/erp/canteen/feedback', manage, async (req): Promise<CanteenFeedbackList> => readSnapshot(sql, (tx) => listFeedback(tx, req.query)));
-  app.get('/api/erp/canteen/feedback.csv', manage, async (req, reply) => {
+  app.get('/api/erp/canteen/feedback', mailbox, async (req): Promise<CanteenFeedbackList> => readSnapshot(sql, (tx) => listFeedback(tx, req.query)));
+  app.get('/api/erp/canteen/feedback.csv', mailbox, async (req, reply) => {
     const list = await listFeedback(sql, req.query, null);
     return csvReply(reply, '跟柚子说.csv', toCsv(feedbackCsvRows(list.rows, config.timezone)));
   });
-  app.post('/api/erp/canteen/feedback/:id/read', manage, async (req) => {
+  app.post('/api/erp/canteen/feedback/:id/read', mailbox, async (req) => {
     const { id } = parse(idParam, req.params);
     return markFeedbackRead(sql, id, ctxOf(req));
   });
   // 回信带操作编号、走 ERP 的「结果待确认」（页面用 sendErpOp 发 POST；查回、作废走 /api/erp/ops）
-  app.post('/api/erp/canteen/feedback/:id/reply', manage, async (req) => {
+  app.post('/api/erp/canteen/feedback/:id/reply', mailbox, async (req) => {
     const { id } = parse(idParam, req.params);
     return replyFeedback(sql, id, req.body, ctxOf(req));
   });

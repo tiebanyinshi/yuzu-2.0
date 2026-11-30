@@ -99,8 +99,8 @@ export const ADMIN_SECTIONS = {
   // 开没开仍然按 ERP 的模块开关（ADMIN_SECTION_MODULES），员工手机端的入口不变
   // 应用工作台（8.2.42，店主 2026-11-30，docs/V8242_APP_WORKBENCH.md）：像钉钉、飞书的应用工作台，WCP 后台里专门放柚子饭堂、安保巡场这类应用与它们的设置；
   // 有其中任一应用权限的看得到（各应用自己的权限照旧）
-  apps: { path: '/admin/apps', label: '应用工作台', perms: ['canteen.manage', 'patrol.read', 'patrol.manage'] },
-  canteen: { path: '/admin/canteen', label: '柚子饭堂', perms: ['canteen.manage'] },
+  apps: { path: '/admin/apps', label: '应用工作台', perms: ['canteen.manage', 'canteen.mailbox', 'patrol.read', 'patrol.manage'] },
+  canteen: { path: '/admin/canteen', label: '柚子饭堂', perms: ['canteen.manage', 'canteen.mailbox'] },
   patrol: { path: '/admin/patrol', label: '安保巡场', perms: ['patrol.read', 'patrol.manage'] },
   opening: { path: '/admin/opening', label: '期初与旧账', perms: ['wallet.opening'] },
   audit: { path: '/admin/audit', label: '操作审计', perms: ['audit.read'] },

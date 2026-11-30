@@ -54,11 +54,24 @@ describe('岗位职权数据（P04）', () => {
     const v8223 = rows.filter((r) => r.permission === 'booking.technician').map((r) => r.positionKey);
     expect([...v8223].sort()).toEqual(['front.lead', 'gmo']);
     expect(rows.some((r) => r.positionKey === 'front.staff' && r.permission === 'booking.technician')).toBe(false);
+    // 781（8.2.44 柚子饭堂职责）：改菜单、核餐给出品部两个岗位，柚子信箱给人力行政部两个岗位，总经办三项各记一条
     expect(log.slice(2).map((l) => [l.action, l.positionKey])).toEqual(
-      [...[...announce].sort(), ...[...ledger].sort(), ...[...pettyUse].sort(), ...[...voidLate].sort(), 'finance.lead', ...[...v8223].sort(), 'dining.lead', 'front.lead', 'gmo'].map((k) => [
-        'suggestions',
-        k,
-      ]),
+      [
+        ...[...announce].sort(),
+        ...[...ledger].sort(),
+        ...[...pettyUse].sort(),
+        ...[...voidLate].sort(),
+        'finance.lead',
+        ...[...v8223].sort(),
+        'dining.lead',
+        'front.lead',
+        'gmo',
+        'kitchen.lead',
+        'kitchen.staff',
+        'hr.lead',
+        'hr.staff',
+        'gmo',
+      ].map((k) => ['suggestions', k]),
     );
     await expect(ctx.sql`DELETE FROM position_config_log`).rejects.toThrow();
   });

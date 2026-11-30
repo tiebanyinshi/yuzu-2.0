@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, Circle } from 'lucide-react';
 import { MEAL_EMOJI, MEAL_LABELS, MEALS, type CanteenOverview, type Meal } from '@shared/canteen';
 import { api } from '../../lib/api';
+import { useCan } from '../../lib/session';
 import { relativeTime } from '../../lib/utils';
 import { Badge, Card, Notice, SectionTitle, Segmented, Skeleton } from '../../components/ui';
 import { Mascot } from '../../../canteen-app/Mascot';
@@ -37,6 +38,13 @@ export function CanteenPage() {
 }
 
 function CanteenBody() {
+  // 只有柚子信箱权限的（8.2.44，人事）：只看柚子信箱
+  const can = useCan();
+  if (!can('canteen.manage')) return <FeedbackTab />;
+  return <CanteenTabs />;
+}
+
+function CanteenTabs() {
   // 应用工作台（8.2.42）的「设置」直接打开设置页签：?tab=settings
   const [search] = useSearchParams();
   const asked = search.get('tab');

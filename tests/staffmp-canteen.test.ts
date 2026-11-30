@@ -271,6 +271,8 @@ describe('对上以后：菜单、负责人扫码、巡场', () => {
   it('巡场部门的人：入口里有巡场，看得到今天、扫得了场所码', async () => {
     const guardEmp = await canteenEmployee('A501', '保安老张', { departmentId: security, password: 'Fan-tang-2026' });
     const g = await staffLogin('guard5', '保安老张');
+    // 8.2.44 起饭卡对上了 WCP 账号的巡场只认保安部（组织架构的岗位），不再看饭堂名单里的部门
+    await ctx.sql`UPDATE staff SET position = 'security.staff' WHERE id = ${g.id}`;
     await s('POST', '/api/staffmp/canteen/link', g.token, { account: 'A501', password: 'Fan-tang-2026' });
     const set = (await admin('GET', '/api/erp/patrol/settings')).body;
     expect((await admin('PUT', '/api/erp/patrol/settings', { departmentIds: [security], viewerIds: [], rev: set.rev })).status).toBe(200);

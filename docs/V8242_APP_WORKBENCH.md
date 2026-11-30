@@ -41,3 +41,7 @@
 - `src/client/features/oa/WcpEntry.tsx`：网页 `/oa` 进 WCP 后台第一个能进的分区；没有的显示「请在员工小程序里使用 WCP」。原来的个人首页挪到 `/oa/home`（网页上不再有入口，页面代码等员工小程序线补齐以后再删）。
 - 门户的 WCP 卡片说明改成「WCP 后台：员工账号、组织架构、考勤、审批、应用工作台」。
 - 用例：`tests/admin-ia.test.ts`、`tests/erp-ia.test.ts`；浏览器用例 `e2e/admin-ia.spec.ts`（/oa 进后台、应用工作台两张卡片、「设置」到设置页签）、`e2e/portal.spec.ts`、`e2e/erp-ia.spec.ts`，打开个人首页的用例改开 `/oa/home`。
+
+## 6. 第 2 批的权限部分（8.2.44）
+
+改菜单、核餐（出品部）、柚子信箱（人事）三项新权限，人事在后台回信箱、收新留言通知，巡场对上了 WCP 账号的只认保安部，见 `docs/V8244_WCP_APP_PERMS.md`。饭堂角色（负责人、厨师）等第 4 批停用网页时删。

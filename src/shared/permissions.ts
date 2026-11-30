@@ -205,6 +205,12 @@ export const PERMISSIONS = {
   'patrol.read': { roles: ['owner', 'store_manager'] },
   /** 安保巡场：场所与二维码（新增、换码、停用、打印）、设置（巡场部门、手机上能看记录的人）、作废记录 */
   'patrol.manage': { roles: ['owner', 'store_manager'] },
+  /** 柚子饭堂改菜单（8.2.44，店主 2026-11-30「出品部的人可以改菜单」）：员工小程序的饭堂里编辑、发布菜单；岗位默认给出品部 */
+  'canteen.menu': { roles: ['owner', 'store_manager'] },
+  /** 柚子饭堂核餐（8.2.44，原来食堂负责人的事，店主「职责由出品部的成员获得」）：扫员工的饭卡码、手动登记、撤销登记错的；岗位默认给出品部 */
+  'canteen.checkin': { roles: ['owner', 'store_manager'] },
+  /** 柚子信箱（8.2.44，店主「信箱人事来回」）：看、回员工在「跟柚子说」里的留言，小程序里收新留言提醒；岗位默认给人力行政部 */
+  'canteen.mailbox': { roles: ['owner', 'store_manager'] },
   // ── 费用报销与备用金（v0.7.7，飞书需求 RQ-005；D10：按现有的岗位 + 职责，见 docs/EXPENSES.md）──
   /** 查看费用报销、备用金与每日平账（物资经办、采购经办、负责人只读） */
   'expense.read': { roles: ['owner'], duties: ['stock', 'purchase', 'payable', 'cost', 'approve'] },
@@ -618,6 +624,9 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'canteen.manage': '员工食堂：名单、开通卡片、用餐记录与设置',
   'patrol.read': '安保巡场：看巡场清单、记录与导出',
   'patrol.manage': '安保巡场：场所与二维码、设置、作废记录',
+  'canteen.menu': '柚子饭堂：改菜单（员工小程序）',
+  'canteen.checkin': '柚子饭堂：核餐（扫饭卡码、手动登记、撤销）',
+  'canteen.mailbox': '柚子饭堂：柚子信箱（看、回员工留言）',
   'expense.read': '查看费用报销、备用金与每日平账',
   'expense.manage': '登记费用报销（发票、税点、科目）',
   'petty.manage': '登记备用金打款、退回、补付',
@@ -840,7 +849,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'linen.manage',
     ],
   },
-  { title: '员工工作台', items: ['canteen.manage', 'patrol.read', 'patrol.manage'] },
+  { title: '员工工作台', items: ['canteen.manage', 'canteen.menu', 'canteen.checkin', 'canteen.mailbox', 'patrol.read', 'patrol.manage'] },
   { title: '人事与办公', items: ['hr.org', 'hr.attendance', 'hr.attendanceDept', 'oa.templates', 'oa.all', 'payroll.manage', 'training.manage', 'academy.manage', 'academy.coach', 'oa.announce'] },
   { title: '业财法审批', items: ['gf.roles'] },
   { title: '当场授权', items: ['auth.overLimit', 'auth.vipOverride', 'auth.discount', 'auth.memberRefund', 'auth.memberPhone', 'auth.companyCharge'] },
