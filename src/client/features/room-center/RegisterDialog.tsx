@@ -197,8 +197,9 @@ export function RegisterDialog({
         awaitTech: waiting ? true : undefined,
         sellerNo: seller.data!.no,
         note: note.trim(),
-        start,
-        startedAt: startedAt?.toISOString(),
+        // 候排一律「稍后开始」：补排技师、到房以后才计时（与到房核对开没开无关）
+        start: waiting ? 'later' : start,
+        startedAt: waiting ? undefined : startedAt?.toISOString(),
         join,
         overnight: askOvernight ? overnight : undefined,
         bracket: mode === 'designated' && bracket ? true : undefined,

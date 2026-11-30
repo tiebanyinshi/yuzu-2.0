@@ -92,12 +92,13 @@ const ConfigBody = z.object({
 // ───────────────────────── 房间与客人 ─────────────────────────
 
 /** 路由上的房间（s12 / r3）：本店的空间或客房；客房业态的空间按客房的房间点（卡片也是按房间出的） */
+/** 床位有自定义编号（8.2.37 第三项）的用编号：送餐单、新点单记下的房号与房态卡片一致；已记下的旧单不动 */
 async function resolveRoom(db: Db, key: string): Promise<{ ref: RoomRef; code: string }> {
   const ref = parseRoomKey(key);
   if (!ref) throw notFound('房间不存在，请刷新后重试');
   if ('spaceId' in ref) {
     const [sp] = await db<{ code: string; businessType: string }[]>`
-      SELECT code, business_type FROM spaces WHERE id = ${ref.spaceId} AND store_id = ${currentStoreId()}`;
+      SELECT coalesce(bed_no, code) AS code, business_type FROM spaces WHERE id = ${ref.spaceId} AND store_id = ${currentStoreId()}`;
     if (!sp || sp.businessType === ROOM_BUSINESS_TYPE) throw notFound('房间不存在，请刷新后重试');
     return { ref, code: sp.code };
   }

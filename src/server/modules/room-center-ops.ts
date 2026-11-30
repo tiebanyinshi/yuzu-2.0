@@ -42,7 +42,7 @@ import { currentStoreId } from '../lib/store-context';
 import { parse, positiveCents } from '../lib/validate';
 import { extensionLine, lockServiceSpace, setSessionSpaceTx } from './clockroom';
 import { PostInput, postChargesTx } from './frontdesk/bills';
-import { businessDate, hashRequest, runIdempotent, saveKey } from './frontdesk/common';
+import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk/common';
 import {
   assertRoomVersion,
   bumpRoomVersion,
@@ -367,6 +367,8 @@ async function registerAwaiting(
     SELECT name, active, technician_required FROM service_items WHERE id = ${input.itemId}`;
   if (!item || !item.active) throw unprocessable('ITEM_INACTIVE', '项目已停用或不存在，请重新选择');
   if (!item.technicianRequired) throw unprocessable('TECHNICIAN_REQUIRED', `「${item.name}」不是需要技师的项目，不能在房态中心登记（请到发卡台挂账）`);
+  // 与挂账同一顺序锁来访并复核仍在店：收银同时结账时，不会给已结账的来访留下一张开着的登记单
+  assertOpen((await lockVisits(tx, [visitId])).get(visitId)!);
   await saveKey(tx, key, 'bill_post', requestHash, visitId, ctx.actor.id);
   const [reg] = await tx<{ id: number }[]>`
     INSERT INTO room_registrations (space_id, visit_id, session_id, seller_no, seller_name, note, opened_at, opened_by, open_key, overnight, kind,
@@ -418,12 +420,14 @@ export async function assignTechnician(deps: Deps, spaceId: number, raw: unknown
     const x = roomOf(await openRooms(tx, today, [spaceId]), spaceId);
     const guest = x.room.guests.find((g) => g.registration && Number(g.registration.id) === input.registrationId);
     if (!guest) throw conflict('GUEST_NOT_IN_ROOM', `这位客人没有登记在 ${x.label}（可能刚退房或换了房），请刷新`);
+    const visitId = Number(guest.visit.id);
+    // 先锁来访、再锁登记单：与结账（锁来访 → 关登记单）同一顺序，同时结账与补排不会互相等死
+    assertOpen((await lockVisits(tx, [visitId])).get(visitId)!);
     const [reg] = await tx<{ id: number; sessionId: number | null; pendingItemId: number | null; pendingTier: (typeof PRICE_TIERS)[number] | null; pendingQuantity: number | null }[]>`
       SELECT id, session_id, pending_item_id, pending_tier, pending_quantity FROM room_registrations WHERE id = ${input.registrationId} AND status = 'open' FOR UPDATE`;
     if (!reg) throw conflict('GUEST_NOT_IN_ROOM', `这位客人已经退房了，请刷新`);
     if (reg.sessionId !== null || reg.pendingItemId === null) throw conflict('ALREADY_ASSIGNED', `手牌 ${guest.visit.tagCode} 已经排了技师，请刷新`);
     if (x.room.state?.maintenance) throw conflict('ROOM_MAINTENANCE', `${x.label} 在维修，恢复以后再排技师`);
-    const visitId = Number(guest.visit.id);
     const posted = await postChargesTx(
       tx,
       deps,

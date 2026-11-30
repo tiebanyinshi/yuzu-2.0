@@ -61,6 +61,8 @@ export async function addRoomItem(deps: Deps, spaceId: number, raw: unknown, ctx
     if (x.kind === 'hotel') throw unprocessable('ROOM_NOT_SERVICE', HOTEL_ELSEWHERE);
     const guest = x.room.guests.find((g) => Number(g.visit.id) === input.visitId && g.registration !== null);
     if (!guest) throw conflict('GUEST_NOT_IN_ROOM', `这位客人没有登记在 ${x.label}（可能刚退房或换了房），请刷新`);
+    // 候排（8.2.37 5.1，还没排技师）：先补排技师，再加项目——否则加出来的钟挂不到这次登记上
+    if (guest.registration!.sessionId === null) throw conflict('AWAITING_TECH', `手牌 ${guest.visit.tagCode} 还在候排，请先补排技师再加项目`);
     const posted = await postChargesTx(
       tx,
       deps,

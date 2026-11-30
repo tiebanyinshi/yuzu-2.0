@@ -262,6 +262,19 @@ describe('第五项 轮钟先开房候排 + 技师到房核对手牌', () => {
     expect(v.bill.amountCents).toBe(0);
     // 这位客人照样能在别处消费、在房里点单（账单不受「暂无技师」影响）——别的房间登记仍拦（一位客人只登记在一间）
     expect((await register('H202', { tagCode: g.tagCode, awaitTech: true, callType: 'rotation' })).body.error.code).toBe('GUEST_REGISTERED');
+    // 候排时加项目：拦下，先补排技师（否则加出来的钟挂不到这次登记上，Codex 审查 #85）
+    const add = await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId.S301}/add-item`, {
+      clientKey: randomUUID(),
+      visitId: g.visitId,
+      itemId: foot,
+      tier: 'standard',
+      technicianId: tech['01'],
+      callType: 'designated',
+      start: 'later',
+      expectedTotal: 19800,
+    });
+    expect(add.status, JSON.stringify(add.body)).toBe(409);
+    expect(add.body.error.code).toBe('AWAITING_TECH');
   });
 
   it('补排技师：挂账派钟，钟单补到登记单上，之后照样要到房核对；不能补两次', async () => {
