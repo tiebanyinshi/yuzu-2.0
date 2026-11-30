@@ -1105,7 +1105,8 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await page.route('**/api/room-center/rooms/*/history', (route) => route.fulfill({ json: RC_HISTORY }));
     try {
       await page.goto('/crm/room-center');
-      await expect(page.getByTestId('rc-stats')).toBeVisible();
+      await expect(page.getByTestId('rc-counts')).toBeVisible();
+      await expect(page.getByTestId('rc-stats')).toHaveCount(0);
       await expect(page.getByTestId('rc-today-bookings')).toContainText('待到店 1 张');
       await expectFits(page);
       await expectOnScreen(page, ['rc-booking-YY-SYN-8144-1', 'rc-booking-YY-SYN-8144-2']);

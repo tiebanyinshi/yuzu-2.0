@@ -175,7 +175,9 @@ test.describe('8.1.16 房态中心', () => {
       await clickNav(page, '房态中心');
       await expect(page).toHaveURL(/\/room-center/);
       await expect(page.getByTestId('rc-overview')).toBeVisible();
-      await expect(page.getByTestId('rc-stats')).toBeVisible();
+      // 8.2.37：顶部五张统计卡去掉了，数量在筛选条上
+      await expect(page.getByTestId('rc-counts')).toBeVisible();
+      await expect(page.getByTestId('rc-stats')).toHaveCount(0);
       await expect(page.getByTestId(`rc-group-head-${spaKey}`)).toContainText('SPA 房');
       await page.getByTestId(`rc-tab-${spaKey}`).click();
       await expect(page.getByTestId(`rc-tab-${spaKey}`)).toHaveAttribute('aria-selected', 'true');

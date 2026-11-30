@@ -157,17 +157,18 @@ test.describe('福田店整改 2026-11-26', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会写数据的流程只在门店电脑尺寸执行一次');
   test.setTimeout(180_000);
 
-  test('批次 1：FT-05 页签在统计卡上面；FT-01 点房间直接弹出详情与动作；FT-08 右键设置房态', async ({ page }) => {
+  test('批次 1：FT-05 页签在状态数量上面；FT-01 点房间直接弹出详情与动作；FT-08 右键设置房态', async ({ page }) => {
     await login(page, 'linlan');
     await ensureSpaces(page);
     for (const code of SPACES.map((s) => s[0])) await freeRoom(page, code);
     await page.goto('/room-center');
     await expect(page.getByTestId('room-center')).toBeVisible();
 
-    // FT-05：筛选类别（区域页签）在房态选项（统计卡、状态数量）上面
+    // FT-05：筛选类别（区域页签）在房态选项（状态数量）上面；8.2.37 起统计卡去掉了，数量在筛选条上
     const tabsBox = await page.getByTestId('rc-category-filter').boundingBox();
-    const statsBox = await page.getByTestId('rc-stats').boundingBox();
-    expect(tabsBox && statsBox && tabsBox.y < statsBox.y, '区域页签在统计卡上面').toBe(true);
+    const statsBox = await page.getByTestId('rc-counts').boundingBox();
+    expect(tabsBox && statsBox && tabsBox.y < statsBox.y, '区域页签在状态数量上面').toBe(true);
+    await expect(page.getByTestId('rc-stats')).toHaveCount(0);
 
     // FT-01：点空闲的房间直接弹出「详情与动作」，里面有登记、标为待清、维修；没有右侧详情栏
     await page.getByTestId('rc-search').fill(R1);

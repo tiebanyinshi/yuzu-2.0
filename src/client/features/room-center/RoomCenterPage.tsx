@@ -1,5 +1,6 @@
 // 房态中心（8.1.15 / 8.1.16，《浴族系统需求汇总》房态中心 1–4，docs/ROOM_CENTER_V8115.md 第 7 节）：
-//   · 按房型分页签，另有「总览」；每个页签顶上是总数与空闲、在用、待清、维修、已预订各几间（点一下只看这一种）；
+//   · 按房型分页签，另有「总览」；每个页签顶上是空闲、在用、待清、维修、已预订各几间的筛选条（点一下只看这一种）；
+//     8.2.37（店主 2026-11-30《房态中心改造》第一项）：顶部五张彩色统计卡与筛选条重复，去掉了，卡片网格上移；
 //   · 每间房一张卡片（房号、状态、客人、技师、已用时长、金额）：技师服务的房间点卡片登记、派对房点卡片开单、客房点卡片入住或看入住单，
 //     别的（以及卡片右上角的「详情」）打开房间详情——上钟、下钟、续钟、换房、退房、并房、维修、标待清、清洁完成、房间历史；
 //   · 原来的「客房」页（房态看板、平面图、派对房）并进来：客房在「客房」页签里（入住、入住单、改房态、夜审都是原来的对话框），
@@ -59,7 +60,7 @@ import { RoomOrderPanel, RoomOrdersDialog, useRoomOrderOutlets } from './RoomOrd
 import { RegisterDialog } from './RegisterDialog';
 import { RoomStateMenu, type MenuAt } from './RoomStateMenu';
 import { TodayBookings } from './TodayBookings';
-import { CountChips, GroupHead, StatCards } from './status';
+import { CountChips, GroupHead } from './status';
 
 /** 「总览」页签的键（房型页签是 c<编号>、没归类的是 other；地址里 tab=hotel、tab=party 指第一个客房、派对房房型） */
 const OVERVIEW = 'all';
@@ -327,7 +328,6 @@ function RoomCenterBody() {
           <div className="rounded-xl border border-line bg-card p-3" data-testid="rc-category-filter">
             <Tabs cats={cats} total={board.total.total} active={tab} onPick={(key) => setParam({ tab: key === OVERVIEW ? null : key, status: null })} />
           </div>
-          <StatCards counts={cat ? cat.counts : board.total} filter={filter} onFilter={(st) => setParam({ status: st })} />
           <div className="space-y-2.5 rounded-xl border border-line bg-card p-3" data-testid="rc-filters">
             <div className="flex flex-wrap items-center gap-2">
               <div className="min-w-0 flex-1">
