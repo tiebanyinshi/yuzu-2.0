@@ -351,19 +351,7 @@ test.describe('RD-06 手机排版（375 宽）', () => {
     expect((await m.request.post('/api/auth/change-password', { data: { currentPassword: PASSWORD, newPassword } })).status()).toBe(200);
     const noHScroll = () => m.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth && document.body.scrollWidth <= window.innerWidth);
 
-    // 工作台：顶部只有标题栏，搜索是图标，点开才出框、能用
-    await m.goto('/oa/home');
-    await expect(m.getByTestId('wcp-mobile-title')).toHaveText('工作台');
-    await expect(m.getByTestId('wcp-mobile-instance')).toContainText('v');
-    await expect(m.getByTestId('wcp-mobile-search')).toHaveCount(0);
-    await m.getByTestId('wcp-mobile-search-toggle').click();
-    await m.getByTestId('wcp-mobile-search').fill('打卡');
-    await expect(m.getByTestId('oa-tile-punch')).toBeVisible();
-    await expect(m.getByTestId('oa-tile-payslips')).toHaveCount(0);
-    await m.getByTestId('wcp-mobile-search-toggle').click();
-    await expect(m.getByTestId('wcp-mobile-search')).toHaveCount(0);
-    await expect(m.getByTestId('oa-tile-payslips')).toBeVisible();
-    expect(await noHScroll()).toBe(true);
+    // 8.2.47：网页上的个人首页（工作台的功能宫格与搜索图标）删了，下面几页照旧
     // 消息、打卡、我的：没有搜索框也没有搜索图标
     for (const [path, title] of [
       ['/oa/im', '消息'],

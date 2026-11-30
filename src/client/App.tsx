@@ -376,7 +376,7 @@ const router = createBrowserRouter([
   // CRM 搬到 /crm 以前的地址（书签、发出去的链接、打印出来的二维码）：带着后面的路径、查询参数和 # 跳到 /crm 下面
   ...CRM_MOVED.map((seg) => ({ path: `/${seg}/*`, element: <ToCrm /> })),
   // WCP（员工工作台，原「办公」）：自己的外壳与侧栏，不再套 CRM 的侧栏（店主 2026-11-24）
-  // 8.2.42（店主 2026-11-30）：网页 /oa 打开直接是 WCP 后台；员工个人的 WCP 在员工小程序里（个人首页挪到 /oa/home，网页上不再有入口）
+  // 8.2.42（店主 2026-11-30）：网页 /oa 打开直接是 WCP 后台；员工个人的 WCP 在员工小程序里（8.2.47 网页上的个人首页 /oa/home 删了，回到 /oa）
   { path: '/oa', element: <AuthGate shell="bare" />, children: [{ index: true, element: <WcpEntry /> }] },
   {
     path: '/oa',

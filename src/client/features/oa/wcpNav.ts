@@ -1,4 +1,4 @@
-// WCP（员工工作台，原「办公」）的入口清单：首页的方块与 WCP 外壳的侧栏用同一份（店主 2026-11-24，docs/BOARDS.md）。
+// WCP（员工工作台，原「办公」）的入口清单：WCP 外壳的侧栏与手机顶栏的页面名用这一份（店主 2026-11-24，docs/BOARDS.md；首页的方块 8.2.47 随网页个人首页删了）。
 
 import {
   Bell,
@@ -82,10 +82,10 @@ export interface WcpTab {
   prefixes: readonly string[];
 }
 /**
- * 员工个人工作台的首页（8.2.42，店主 2026-11-30）：网页 /oa 打开直接是 WCP 后台，员工个人的 WCP 在员工小程序里；
- * 原来 /oa 的个人首页挪到 /oa/home，网页上不再有入口
+ * 「工作台」指向的地方：网页 /oa（WcpEntry：有后台权限的进 WCP 后台，没有的提示「请在员工小程序里使用 WCP」）。
+ * 员工个人的 WCP 在员工小程序里（8.2.42）；网页上的个人首页（8.2.42 挪到 /oa/home）8.2.47 删了
  */
-export const WCP_HOME = '/oa/home';
+export const WCP_HOME = '/oa';
 
 export const WCP_TABS: readonly WcpTab[] = [
   { key: 'work', to: WCP_HOME, label: '工作台', icon: LayoutGrid, prefixes: [] },

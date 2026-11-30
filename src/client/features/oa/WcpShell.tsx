@@ -3,13 +3,13 @@
 // 宽屏以下、平板（768–1024）：入口横排在顶栏下面。
 // 窄屏（手机，768 以下，店主 2026-11-25《员工办公系统建设需求文档 v1.1》第二节，docs/OA_MOBILE.md）：顶部简洁标题栏（页面名 +
 // 门店、实例标识与版本 + 右边的操作图标），底部 4 个 Tab（工作台 / 消息 / 学堂 / 我的），不是 Tab 首页的页面顶栏左边出「返回」。
-// WCP RD-06（店主 2026-11-29，docs/V8232_WCP.md）：工作台、消息、我的（以及打卡等工作台下面的页）顶部不再常驻搜索框；
-// 工作台的搜功能改成右上角的搜索图标，点开才出搜索框；学堂（知识库）的搜索是找课程、文档的主要入口，照旧常显。
+// WCP RD-06（店主 2026-11-29，docs/V8232_WCP.md）：顶部不再常驻搜索框；学堂（知识库）的搜索是找课程、文档的主要入口，照旧常显。
+// 8.2.47：网页上的个人首页删了，「首页」「工作台」指向 /oa（WcpEntry），工作台搜功能宫格的搜索图标随之去掉。
 // 两种布局是同一个页面、同一套接口。
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { CalendarClock, ChevronLeft, Search, UserRound, X } from 'lucide-react';
+import { CalendarClock, ChevronLeft, Search, UserRound } from 'lucide-react';
 import { versionText } from '@shared/instance';
 import { usePageEnter } from '../../lib/motion';
 import { useSession } from '../../lib/session';
@@ -107,7 +107,7 @@ function mobileTitle(path: string, tab: (typeof WCP_TABS)[number]): string {
 
 /**
  * 手机顶栏（WCP RD-06）：左边「返回」（不是 Tab 首页时）、页面名，下面一行小字门店名 + 实例标识与版本（常显，AGENTS.md 环境隔离）；
- * 右边通知铃铛。工作台右上多一个搜索图标，点开才出搜索框（搜功能宫格）；学堂首页与知识库的搜索框照旧常显
+ * 右边通知铃铛。学堂首页与知识库的搜索框常显
  */
 function MobileTopBar() {
   const session = useSession();
@@ -117,36 +117,21 @@ function MobileTopBar() {
   const tab = wcpTabOf(pathname);
   const root = isWcpTabRoot(pathname);
   const cleanPath = pathname.replace(/\/+$/, '') || WCP_HOME;
-  const onWork = cleanPath === WCP_HOME;
   // 学堂首页（XT01）与知识库：搜索框在学堂首页同时搜课程与培训资料，在知识库只搜培训资料
   const onAcademy = cleanPath === '/oa/academy';
   const onKnowledge = cleanPath === '/oa/training' || onAcademy;
-  const q = onWork || onKnowledge ? (params.get('q') ?? '') : '';
-  // 工作台搜功能宫格，知识库搜文档（第 5 批）
+  const q = onKnowledge ? (params.get('q') ?? '') : '';
+  // 知识库搜文档（第 5 批）
   const search = (text: string) => {
-    if (onKnowledge) {
-      const base = onAcademy ? '/oa/academy' : '/oa/training';
-      navigate(text ? `${base}?q=${encodeURIComponent(text)}` : base, { replace: true });
-      return;
-    }
-    navigate(text ? `${WCP_HOME}?q=${encodeURIComponent(text)}` : WCP_HOME, { replace: onWork });
+    const base = onAcademy ? '/oa/academy' : '/oa/training';
+    navigate(text ? `${base}?q=${encodeURIComponent(text)}` : base, { replace: true });
   };
-  // 工作台与知识库的搜索框跟着地址里的 q 走（清掉 q 时框里也清空，Codex 审查 6c8e9e7）
-  const [workText, setWorkText] = useState(onWork ? q : '');
+  // 搜索框跟着地址里的 q 走（清掉 q 时框里也清空，Codex 审查 6c8e9e7）
   const [kbText, setKbText] = useState(onKnowledge ? q : '');
-  // 工作台的搜索框：点右上角的图标才打开；地址里带着 q（搜过、回来）时开着
-  const [workSearchOpen, setWorkSearchOpen] = useState(onWork && !!q);
   useEffect(() => {
-    if (onWork) setWorkText((t) => (t.trim() === q ? t : q));
-    else if (onKnowledge) setKbText((t) => (t.trim() === q ? t : q));
-    if (onWork && q) setWorkSearchOpen(true);
-  }, [onWork, onKnowledge, q]);
-  const showSearch = onKnowledge || (onWork && workSearchOpen);
-  const closeWorkSearch = () => {
-    setWorkSearchOpen(false);
-    setWorkText('');
-    if (q) search('');
-  };
+    if (onKnowledge) setKbText((t) => (t.trim() === q ? t : q));
+  }, [onKnowledge, q]);
+  const showSearch = onKnowledge;
   return (
     <header data-surface="rail" className="shrink-0 bg-rail px-3 pt-[max(env(safe-area-inset-top),0.5rem)] pb-2 text-paper md:hidden" data-testid="wcp-mobile-top">
       <div className="flex h-10 items-center gap-2">
@@ -167,18 +152,6 @@ function MobileTopBar() {
             <span className="num shrink-0 text-[12px] text-paper/60">{versionText(session.version, session.commit)}</span>
           </p>
         </div>
-        {onWork && (
-          <button
-            type="button"
-            onClick={() => (workSearchOpen ? closeWorkSearch() : setWorkSearchOpen(true))}
-            aria-label={workSearchOpen ? '收起搜索' : '搜索功能'}
-            aria-expanded={workSearchOpen}
-            data-testid="wcp-mobile-search-toggle"
-            className="tap relative flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-white/10"
-          >
-            {workSearchOpen ? <X className="size-5" /> : <Search className="size-5" />}
-          </button>
-        )}
         <NotificationBell placement="rail" poll={false} />
       </div>
       {showSearch && (
@@ -194,20 +167,13 @@ function MobileTopBar() {
           <input
             name="q"
             type="search"
-            value={onWork ? workText : kbText}
-            // 点了搜索图标才出来的框：出来就能直接打字
-            autoFocus={onWork && !q}
+            value={kbText}
             onChange={(e) => {
-              if (onWork) {
-                setWorkText(e.target.value);
-                search(e.target.value.trim());
-              } else {
-                setKbText(e.target.value);
-                if (!e.target.value.trim()) search('');
-              }
+              setKbText(e.target.value);
+              if (!e.target.value.trim()) search('');
             }}
-            placeholder={onAcademy ? '搜课程与培训资料，回车查看' : onKnowledge ? '搜索知识库文档，回车查看' : '搜索功能，如 打卡、工资条'}
-            aria-label={onKnowledge ? '搜索知识库' : '搜索'}
+            placeholder={onAcademy ? '搜课程与培训资料，回车查看' : '搜索知识库文档，回车查看'}
+            aria-label="搜索知识库"
             data-testid="wcp-mobile-search"
             className="h-9 w-full rounded-full bg-white/12 pr-3 pl-9 text-[14px] text-paper placeholder:text-paper/50 focus:bg-white/18 focus:outline-none"
           />
