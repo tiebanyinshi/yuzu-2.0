@@ -60,6 +60,8 @@ const ShopCheckoutView = lazyPage(() => import('./ShopCheckoutView').then((m) =>
 
 const BASE = '/erp/shop';
 const SUBMIT_URL = '/api/erp/shop/requests';
+/** 按原单再提（8.2.38）的提交地址：结果待确认的同样在上方查回、原样重提或作废（Codex 审查 #86） */
+const REORDER_URL_RE = /^\/api\/erp\/shop\/requests\/\d+\/reorder$/;
 const CATALOG_RESTORE_KEY = 'yuzu.shop.catalogRestore';
 const catalogKey = (storeId: number | null) => ['shop', 'catalog', storeId] as const;
 
@@ -214,7 +216,7 @@ export function ShopPage() {
       <ErpPendingPanel
         types={['purchase_request']}
         // 本机的登记是整个浏览器共用的：只认这个账号自己提的（换人登录不会替别人查回、清别人的清单，Codex 审查）
-        filter={(op) => op.url === SUBMIT_URL && op.staffId === session.staff.id}
+        filter={(op) => (op.url === SUBMIT_URL || REORDER_URL_RE.test(op.url)) && op.staffId === session.staff.id}
         onFound={(op, ref) => {
           // 查回或原样重提确认已经登记：清单里这一笔买过的行拿掉（之后又加的留着），免得再提一次重复下单（Codex 审查）
           const body = op.body as { kind?: string; lines?: { skuId: number }[] };
@@ -222,6 +224,7 @@ export function ShopPage() {
             const done = new Set(body.lines.map((l) => l.skuId));
             setCart({ ...cart, lines: cart.lines.filter((l) => !done.has(l.skuId)) });
           }
+          // 按原单再提的：查到的就是新提的那张单
           navigate(`${BASE}/mine/${ref.refId}`);
         }}
         className="mb-4"

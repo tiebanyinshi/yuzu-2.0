@@ -25,7 +25,6 @@ import {
   SHOP_MAX_MATERIAL_IMAGES,
   SHOP_MAX_QTY_MILLI,
   missingDeptText,
-  type ShopBlock,
   type ShopCatalog,
   type ShopCompareBlock,
   type ShopCompareOffer,
@@ -62,6 +61,7 @@ import { versionOf } from './mall-fix';
 import { addQuote, assertCustomSpec, claimMallRequest, CustomSpecInput, customDetails, decideTermination, resubmitMallRequest, selectQuote, terminateMallRequest, withdrawQuote } from './mall-pilot';
 import { pettyBalances, pettyOccupied } from './petty-uses';
 import { registerShopImageImportRoutes } from './shop-image-import';
+import { blockOf, SKU_COLS, type SkuRow } from './shop-sku';
 import { allowedStores } from './stores';
 import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
@@ -71,46 +71,6 @@ import { myContext, saveImage } from './requests';
 const id = z.number().int().positive();
 
 // ───────────────────────── 读 ─────────────────────────
-
-interface SkuRow {
-  id: number;
-  materialId: number;
-  supplierId: number;
-  supplierName: string;
-  admission: string;
-  skuCode: string;
-  priceCents: number;
-  taxRateBp: number;
-  moqMilli: number;
-  leadDays: number;
-  freightCents: number;
-  validUntil: string;
-  storeIds: number[];
-  priceVersion: number;
-  status: ShopSkuStatus;
-  corePending: boolean;
-  supplierActive: boolean;
-  /** 报价时的采购单位 */
-  unit: string;
-  /** 物料现在的采购单位、换算与报价时的一样 */
-  unitOk: boolean;
-}
-
-const SKU_COLS = (db: Db) => db`
-  k.id, k.material_id, k.supplier_id, sp.name AS supplier_name, sp.admission, sp.active AS supplier_active, k.sku_code, k.price_cents, k.tax_rate_bp,
-  k.moq_milli, k.lead_days, k.freight_cents, to_char(k.valid_until, 'YYYY-MM-DD') AS valid_until, k.store_ids, k.price_version, k.status, k.core_pending, k.unit,
-  (SELECT m.purchase_unit = k.unit AND m.purchase_factor_milli = k.unit_factor_milli FROM materials m WHERE m.id = k.material_id) AS unit_ok`;
-
-/** 这条 SKU 在这家门店为什么不能采购（能买为空），按原型的顺序取第一个 */
-export function blockOf(k: Pick<SkuRow, 'corePending' | 'status' | 'admission' | 'supplierActive' | 'validUntil' | 'storeIds' | 'unitOk'>, storeId: number, today: string): ShopBlock | null {
-  if (k.corePending) return 'core_pending';
-  if (k.status !== 'approved') return k.status;
-  if (k.admission !== 'approved' || !k.supplierActive) return 'supplier';
-  if (!k.unitOk) return 'unit';
-  if (k.validUntil < today) return 'expired';
-  if (k.storeIds.length && !k.storeIds.map(Number).includes(storeId)) return 'store';
-  return null;
-}
 
 async function catalog(deps: Deps, actor: Actor, storeIdRaw: unknown): Promise<ShopCatalog> {
   const db = deps.sql;
