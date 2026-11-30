@@ -10,7 +10,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { RotateCcw } from 'lucide-react';
 import type { EditablePosition, RolePermissionMatrix } from '@shared/admin';
 import type { Permission } from '@shared/permissions';
-import { ADMIN_LEVEL_LABELS, ORG_DEPARTMENTS, POSITIONS, positionOf } from '@shared/positions';
+import { ADMIN_LEVEL_LABELS, ORG_DEPARTMENTS, POSITIONS, hasAllPermissions, positionOf } from '@shared/positions';
 import { api, errorMessage } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { formatDateTime } from '../../lib/utils';
@@ -19,7 +19,8 @@ import { Badge, Button, Field, Notice, PendingBadge, Select } from '../../compon
 import { Dialog } from '../../components/Overlay';
 import { PermissionPicker } from './PermissionPicker';
 
-const EDITABLE = POSITIONS.filter((p) => p.key !== 'president');
+// 总裁与技术支持部固定全部权限，不在这里调；自建部门的岗位在「分部门岗位职权配置」里按岗位改
+const EDITABLE = POSITIONS.filter((p) => !hasAllPermissions(p.key));
 
 export function PositionPermissions({ data, editable }: { data: RolePermissionMatrix; editable: boolean }) {
   const qc = useQueryClient();
@@ -32,8 +33,8 @@ export function PositionPermissions({ data, editable }: { data: RolePermissionMa
   const [error, setError] = useState<string | null>(null);
 
   const def = positionOf(key);
-  const saved = data.positions.effective[key];
-  const suggested = data.positions.defaults[key];
+  const saved = data.positions.effective[key] ?? [];
+  const suggested = data.positions.defaults[key] ?? [];
   const value = draft?.key === key ? draft.perms : saved;
   const unsaved = diff(value, saved);
   const fromSuggested = diff(value, suggested);
@@ -66,7 +67,7 @@ export function PositionPermissions({ data, editable }: { data: RolePermissionMa
   return (
     <div className="space-y-4" data-testid="position-permissions">
       <Notice tone="info" title={editable ? '选一个岗位，勾选这个岗位的权限；带锁的只属于总裁' : '只有总裁（超级管理员）可以调整岗位权限'}>
-        选岗位就带出这个岗位的建议权限（在「分部门岗位职权配置」里维护）；与建议不同的项标黄点。总裁固定拥有全部权限。
+        选岗位就带出这个岗位的建议权限（在「分部门岗位职权配置」里维护）；与建议不同的项标黄点。总裁与技术支持部固定拥有全部权限；组织架构里新建的部门，岗位权限在「分部门岗位职权配置」里改。
         {data.positions.updatedBy ? `${data.positions.updatedBy} 于 ${formatDateTime(data.positions.updatedAt!)} 调整过。` : '目前全部按建议权限。'}
         {data.positions.needsPosition > 0 && ` 还有 ${data.positions.needsPosition} 个老账号没选新岗位（他们下次登录时自己选）。`}
         <PendingBadge className="ml-2" title="每个岗位具体给哪几项待店主确认（GW4）" />
@@ -74,7 +75,7 @@ export function PositionPermissions({ data, editable }: { data: RolePermissionMa
       <div className="flex flex-wrap items-end gap-3">
         <Field label="岗位" htmlFor="pp-position">
           <Select id="pp-position" value={key} disabled={saving} onChange={(e) => switchTo(e.target.value as EditablePosition)} data-testid="position-permissions-select">
-            {ORG_DEPARTMENTS.filter((d) => d.key !== 'company').map((d) => (
+            {ORG_DEPARTMENTS.filter((d) => EDITABLE.some((p) => p.department === d.key)).map((d) => (
               <optgroup key={d.key} label={d.name}>
                 {EDITABLE.filter((p) => p.department === d.key).map((p) => (
                   <option key={p.key} value={p.key}>

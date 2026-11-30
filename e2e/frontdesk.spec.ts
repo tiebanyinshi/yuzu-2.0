@@ -228,10 +228,10 @@ test.describe('VIP 柜与丢牌', () => {
       await dialog.getByTestId('request-authorize').click();
       const auth = page.getByRole('dialog').filter({ hasText: '当场授权 · 使用 VIP 柜' });
       await expect(auth).toContainText(`VIP 柜 ${vip.code}（第 1 级）`);
-      await auth.getByLabel('授权人账号').fill('zhangjl');
+      await auth.getByLabel('授权人手机号').fill('zhangjl');
       await auth.getByLabel('授权人密码').fill('wrong-password');
       await auth.getByTestId('authorize-submit').click();
-      await expect(auth).toContainText('授权人账号或密码不正确');
+      await expect(auth).toContainText('授权人手机号或密码不正确');
       await auth.getByLabel('授权人密码').fill(PASSWORD);
       await auth.getByTestId('authorize-submit').click();
       await expect(auth).toHaveCount(0);

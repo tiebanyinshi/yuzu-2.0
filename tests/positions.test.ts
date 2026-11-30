@@ -4,13 +4,22 @@ import { describe, expect, it } from 'vitest';
 import { ALL_PERMISSIONS, LOCKED_PERMISSIONS, permissionsOf, type Permission } from '../src/shared/permissions';
 import { ERP_MODULES } from '../src/shared/erp';
 import {
+  CUSTOM_DEFAULTS,
+  customPositionTitle,
+  departmentName,
+  hasAllPermissions,
+  isPositionKey,
   LINED_DEPARTMENTS,
   ORG_DEPARTMENTS,
   PERMISSION_COLUMN,
   POSITIONS,
   positionDefaults,
+  positionLabel,
   positionOf,
+  positionsOfDepartment,
   selfSelectablePositions,
+  setCustomDepartmentNames,
+  TABLE3_DEPARTMENTS,
   type PermissionColumn,
   type PositionKey,
 } from '../src/shared/positions';
@@ -18,7 +27,7 @@ import {
 const columnsOf = (perms: readonly Permission[]) => new Set(perms.map((p) => PERMISSION_COLUMN[p]));
 
 describe('组织架构（表 1）', () => {
-  it('总裁、总经办与十三个部门；大客户部新增；每个部门下设负责人与员工', () => {
+  it('总裁、总经办与十三个部门；大客户部新增；保安部、技术支持部 8.2.41 新增；每个部门下设负责人与员工', () => {
     expect(ORG_DEPARTMENTS.map((d) => d.name)).toEqual([
       '汤崎汤泉生活（公司）',
       '总经办',
@@ -35,9 +44,12 @@ describe('组织架构（表 1）', () => {
       '财务部',
       '外联部',
       '大客户部',
+      '保安部',
+      '技术支持部',
     ]);
+    expect(TABLE3_DEPARTMENTS).toHaveLength(13);
     expect(POSITIONS).toHaveLength(2 + LINED_DEPARTMENTS.length * 2);
-    for (const d of LINED_DEPARTMENTS) {
+    for (const d of LINED_DEPARTMENTS.filter((x) => x !== 'tech')) {
       expect(positionOf(`${d}.lead`).level).toBe('senior');
       expect(positionOf(`${d}.staff`).level).toBe('admin');
     }
@@ -45,11 +57,14 @@ describe('组织架构（表 1）', () => {
     expect(POSITIONS.some((p) => /库存|采购|仓库/.test(p.title))).toBe(false);
   });
 
-  it('三级管理员（表 2）：总裁 = 超级管理员；总经办成员、各部门负责人 = 高级管理员；各部门员工 = 管理员', () => {
+  it('三级管理员（表 2）：总裁 = 超级管理员；总经办成员、各部门负责人 = 高级管理员；各部门员工 = 管理员；技术支持部等同超级管理员', () => {
     expect(positionOf('president').level).toBe('super');
     expect(positionOf('president').legacyRole).toBe('owner');
     expect(positionOf('gmo').level).toBe('senior');
-    expect(POSITIONS.filter((p) => p.level === 'super').map((p) => p.key)).toEqual(['president']);
+    expect(POSITIONS.filter((p) => p.level === 'super').map((p) => p.key)).toEqual(['president', 'tech.lead', 'tech.staff']);
+    // 技术支持部不是店主：不进店主的审批组、不算「至少一位在职店主」
+    expect(positionOf('tech.lead').legacyRole).not.toBe('owner');
+    expect(positionOf('tech.staff').legacyRole).not.toBe('owner');
   });
 });
 
@@ -58,9 +73,10 @@ describe('权限模板（表 3 逐列）', () => {
     for (const p of ALL_PERMISSIONS) expect(PERMISSION_COLUMN[p], p).toBeTruthy();
   });
 
-  it('总裁全部权限；别的岗位都没有「基础数据 / 价格配置」与店主专属的权限', () => {
+  it('总裁、技术支持部全部权限；别的岗位都没有「基础数据 / 价格配置」与店主专属的权限', () => {
     expect(positionDefaults('president', ALL_PERMISSIONS)).toEqual(ALL_PERMISSIONS);
-    for (const pos of POSITIONS.filter((p) => p.key !== 'president')) {
+    expect(positionDefaults('tech.staff', ALL_PERMISSIONS)).toEqual(ALL_PERMISSIONS);
+    for (const pos of POSITIONS.filter((p) => !hasAllPermissions(p.key))) {
       const perms = positionDefaults(pos.key, ALL_PERMISSIONS);
       expect(columnsOf(perms).has('base'), pos.title).toBe(false);
       for (const l of LOCKED_PERMISSIONS) expect(perms, `${pos.title} ${l}`).not.toContain(l);
@@ -68,14 +84,14 @@ describe('权限模板（表 3 逐列）', () => {
   });
 
   it('岗位只拿表上打了 ✔ 的那几列里的权限', () => {
-    for (const pos of POSITIONS.filter((p) => p.key !== 'president')) {
+    for (const pos of POSITIONS.filter((p) => !hasAllPermissions(p.key))) {
       const cols = columnsOf(positionDefaults(pos.key, ALL_PERMISSIONS));
       for (const c of cols) expect(pos.columns, `${pos.title}：${c}`).toContain(c);
     }
   });
 
   it('管理员（各部门员工）：不能审核审批、不能配置账号权限与基础数据；只有财务部员工能看本岗账务、大客户部员工能登记权益', () => {
-    for (const d of LINED_DEPARTMENTS) {
+    for (const d of TABLE3_DEPARTMENTS) {
       const cols = columnsOf(positionDefaults(`${d}.staff`, ALL_PERMISSIONS));
       for (const c of ['approve', 'account', 'base', 'cross'] as PermissionColumn[]) expect(cols.has(c), `${d}.staff ${c}`).toBe(false);
       expect(cols.has('dept'), `${d}.staff dept`).toBe(d === 'finance');
@@ -115,7 +131,7 @@ describe('权限模板（表 3 逐列）', () => {
       outreach: false,
       vip: true,
     };
-    for (const d of LINED_DEPARTMENTS) {
+    for (const d of TABLE3_DEPARTMENTS) {
       const perms = positionDefaults(`${d}.lead`, ALL_PERMISSIONS);
       expect(perms.includes('staff.dept'), `${d} staff.dept`).toBe(d !== 'finance');
       expect(perms, `${d} approval`).toContain('approval.act');
@@ -130,7 +146,7 @@ describe('权限模板（表 3 逐列）', () => {
     const lead = positionDefaults('outreach.lead', ALL_PERMISSIONS);
     for (const p of ['inventory.read', 'inventory.approve', 'request.review', 'payable.read'] as Permission[]) expect(lead).toContain(p);
     // 别的部门的员工都不能入库、采购
-    for (const d of LINED_DEPARTMENTS.filter((x) => x !== 'outreach')) {
+    for (const d of LINED_DEPARTMENTS.filter((x) => x !== 'outreach' && x !== 'tech')) {
       const perms = positionDefaults(`${d}.staff`, ALL_PERMISSIONS);
       expect(perms, d).not.toContain('inventory.operate');
       expect(perms, d).not.toContain('purchase.manage');
@@ -181,6 +197,47 @@ describe('权限模板（表 3 逐列）', () => {
     expect(perms).toContain('approval.act');
     expect(perms).not.toContain('catalog.manage');
     expect(perms).not.toContain('staff.dept');
+  });
+});
+
+describe('保安部、技术支持部与自建部门（8.2.41，店主 2026-11-30）', () => {
+  it('保安部只有巡场：员工后台什么都不开（巡场在 WCP 里按岗位），负责人只看巡场记录', () => {
+    expect(positionDefaults('security.staff', ALL_PERMISSIONS)).toEqual([]);
+    expect(positionDefaults('security.lead', ALL_PERMISSIONS)).toEqual(['patrol.read']);
+    expect(positionOf('security.lead').level).toBe('senior');
+    expect(positionOf('security.staff').level).toBe('admin');
+  });
+
+  it('技术支持部在平台上的权限等同超级管理员：含店主专属的几项；个人微调不减', () => {
+    for (const key of ['tech.lead', 'tech.staff'] as const) {
+      expect(permissionsOf({ role: 'backoffice', position: key })).toEqual(ALL_PERMISSIONS);
+      expect(permissionsOf({ role: 'backoffice', position: key, adjust: { add: [], remove: ['staff.manage'] } })).toContain('staff.manage');
+    }
+    for (const l of LOCKED_PERMISSIONS) expect(permissionsOf({ role: 'backoffice', position: 'tech.staff' })).toContain(l);
+  });
+
+  it('自建部门（x + 9 个小写字母）：两个岗位按键认，名字跟着部门名，权限按库里的建议、没有时按默认', () => {
+    expect(isPositionKey('xabcdefghi.lead')).toBe(true);
+    expect(isPositionKey('xabcdefghi.staff')).toBe(true);
+    expect(isPositionKey('xabc.lead')).toBe(false);
+    expect(isPositionKey('xabcdefghi.boss')).toBe(false);
+    expect(positionsOfDepartment('xabcdefghi')).toEqual(['xabcdefghi.lead', 'xabcdefghi.staff']);
+    expect(positionsOfDepartment('company')).toEqual(['president']);
+    setCustomDepartmentNames([{ key: 'xabcdefghi', name: '新生乐园' }]);
+    expect(positionLabel('xabcdefghi.lead')).toBe('新生乐园负责人');
+    expect(departmentName('xabcdefghi')).toBe('新生乐园');
+    const lead = positionOf('xabcdefghi.lead');
+    expect(lead).toMatchObject({ department: 'xabcdefghi', level: 'senior', legacyRole: 'backoffice', duties: [] });
+    expect(positionOf('xabcdefghi.staff')).toMatchObject({ level: 'admin', legacyRole: 'backoffice' });
+    expect(positionDefaults('xabcdefghi.staff', ALL_PERMISSIONS)).toEqual(ALL_PERMISSIONS.filter((p) => CUSTOM_DEFAULTS.staff.includes(p)));
+    expect(permissionsOf({ role: 'backoffice', position: 'xabcdefghi.lead' })).toContain('staff.dept');
+    // 库里的建议优先
+    expect(permissionsOf({ role: 'backoffice', position: 'xabcdefghi.staff' }, { roles: {}, positions: {}, suggested: { 'xabcdefghi.staff': ['patrol.read'] } })).toEqual(['patrol.read']);
+    for (const l of LOCKED_PERMISSIONS) expect(positionDefaults('xabcdefghi.lead', ALL_PERMISSIONS)).not.toContain(l);
+    // 部门名太长：岗位名截到 40 个字以内
+    expect([...customPositionTitle('长'.repeat(40), 'lead')]).toHaveLength(40);
+    setCustomDepartmentNames([]);
+    expect(positionLabel('xabcdefghi.staff')).toBe('自建部门员工');
   });
 });
 

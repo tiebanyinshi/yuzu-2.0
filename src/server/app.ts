@@ -125,6 +125,7 @@ import { registerWecomRoutes } from './modules/wecom';
 import { registerAiRoutes } from './modules/ai';
 import { registerSettlementRoutes } from './modules/settlement';
 import { registerStaffRoutes } from './modules/staff';
+import { refreshDepartmentNames } from './lib/org-names';
 import { registerOaOrgRoutes } from './modules/oa/org';
 import { registerTrainingRoutes } from './modules/training';
 import { registerAcademyRoutes } from './modules/academy';
@@ -236,6 +237,10 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
     trustProxy: config.trustProxy.length ? config.trustProxy : false,
   });
   const deps: Deps = { sql, config };
+  // 自建部门的名字（岗位名用，8.2.41）：启动时读一次，组织架构改了以后再读（lib/org-names.ts）。只用来显示，读不到不耽误启动
+  app.addHook('onReady', async () => {
+    await refreshDepartmentNames(sql).catch((error: unknown) => app.log.warn({ err: error }, '读自建部门的名字失败'));
+  });
 
   await app.register(cookie);
   app.decorateRequest('actor', null as never);

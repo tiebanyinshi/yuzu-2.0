@@ -59,13 +59,15 @@ import type { PositionKey } from '@shared/positions';
 import { currentStoreId } from '../lib/store-context';
 import { guard } from './guard';
 import { checkLock, clearFailures, recordFailure } from './lockout';
+import { loginForAudit, resolveLogin } from './login-lookup';
 import { verifyPassword } from './password';
 import { subjectOf } from './role-permissions';
 
 const tagCode = z.string('请输入牌号').transform(normalizeTagCode).pipe(z.string().regex(TAG_CODE_PATTERN, '牌号格式不正确'));
 
 const Credentials = z.object({
-  username: z.string().trim().toLowerCase().min(1, '请输入授权人账号'),
+  // 8.2.41 起写「授权人手机号」：手机号与原来的账号名都认（login-lookup.ts）
+  username: z.string().trim().toLowerCase().min(1, '请输入授权人手机号'),
   password: z.string().min(1, '请输入授权人密码'),
   purpose: z.enum(GRANT_PURPOSES, '暂不支持该授权用途'),
 });
@@ -188,7 +190,7 @@ async function assertLineDiscountApprover(db: Db, approver: { displayName: strin
 const KIND_PERMISSION: Record<OverLimitScope['kind'], Permission> = { recharge: 'recharge.create', consume: 'consume.create' };
 const KIND_LABEL: Record<OverLimitScope['kind'], string> = { recharge: '充值', consume: '消费' };
 
-const authFailed = () => new AppError(403, 'AUTH_FAILED', '授权人账号或密码不正确');
+const authFailed = () => new AppError(403, 'AUTH_FAILED', '授权人手机号或密码不正确');
 
 export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
@@ -294,22 +296,27 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       }
       scope = { kind: s.kind, memberId: s.memberId, amount: s.amount, ...(manualNeeds ? { manual: s.manual } : {}) };
     }
-    checkLock(input.username, req.ip);
-    const [approver] = await sql<{ id: number; displayName: string; role: Role; duties: Duty[] | null; position: unknown; permissionAdjust: unknown; active: boolean; passwordHash: string }[]>`
-      SELECT id, display_name, role, duties, position, permission_adjust, active, password_hash FROM staff WHERE username = ${input.username}`;
+    // 授权人的手机号或原来的账号名；输错限次按认出来的账号记（与登录共用一份计数）
+    const target = await resolveLogin(sql, input.username);
+    const lockKey = target?.username ?? input.username;
+    checkLock(lockKey, req.ip);
+    const [approver] = target
+      ? await sql<{ id: number; displayName: string; role: Role; duties: Duty[] | null; position: unknown; permissionAdjust: unknown; active: boolean; passwordHash: string }[]>`
+          SELECT id, display_name, role, duties, position, permission_adjust, active, password_hash FROM staff WHERE id = ${target.id}`
+      : [];
     const ok = approver ? await verifyPassword(input.password, approver.passwordHash) : false;
     if (!approver || !ok || !approver.active) {
-      recordFailure(input.username, req.ip);
+      recordFailure(lockKey, req.ip);
       await writeAudit(sql, {
         staffId: req.actor.id,
         action: 'auth_failed',
-        detail: { purpose: input.purpose, username: input.username, reason: !approver ? 'unknown_user' : !ok ? 'bad_password' : 'inactive' },
+        detail: { purpose: input.purpose, username: loginForAudit(input.username), reason: !approver ? 'unknown_user' : !ok ? 'bad_password' : 'inactive' },
         ip: req.ip,
       });
       if (approver && ok && !approver.active) throw new AppError(403, 'AUTH_FAILED', '授权人账号已停用');
       throw authFailed();
     }
-    clearFailures(input.username, req.ip);
+    clearFailures(lockKey, req.ip);
     const rule = PURPOSE_RULES[input.purpose];
     if (!can(await subjectOf(sql, approver), rule.approver)) {
       throw new AppError(403, 'AUTH_NOT_ALLOWED', `「${approver.displayName}」的岗位不能授权${rule.approverText}`);

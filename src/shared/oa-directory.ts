@@ -1,6 +1,6 @@
 // OA-16 通讯录（docs/OA.md 第 19 节）：部门树、员工资料卡、手机号可见范围。服务端与页面共用。
 
-import type { OrgDepartment, PositionKey } from './positions';
+import type { PositionDepartment, PositionKey } from './positions';
 
 /** 手机号谁能看（OA19）：managers 主管以上（默认）/ all 所有员工 / hr 只有管组织架构的人；自己的总能看 */
 export type DirectoryPhoneScope = 'managers' | 'all' | 'hr';
@@ -15,7 +15,7 @@ export interface DirectoryPerson {
   staffId: number;
   name: string;
   empNo: string | null;
-  department: OrgDepartment | null;
+  department: PositionDepartment | null;
   position: PositionKey | null;
   positionName: string;
   /** 看不到的给打码的（138****0000），没填的为空 */

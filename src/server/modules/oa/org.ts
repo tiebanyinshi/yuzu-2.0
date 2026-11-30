@@ -1,6 +1,7 @@
 // OA-01 组织架构与员工档案（docs/OA.md 第 4 节，OA1–OA5）。
-// 部门：8.1.18 的 15 个部门随岗位体系（下设岗位，不能删）；WCP RD-04（店主 2026-11-29，docs/V8232_WCP.md）起可以新建、改名、换上级，
-// 删除只限没有子部门、没有在职成员、没挂岗位、没被别处引用的部门（Q1）。表结构不变（org_departments 原有的列）。
+// 部门：写在代码里的部门（8.1.18 的 15 个，8.2.41 加保安部、技术支持部）随岗位体系（下设岗位，不能删）；WCP RD-04（店主 2026-11-29，
+// docs/V8232_WCP.md）起可以新建、改名、换上级。8.2.41（店主 2026-11-30，docs/V8241_ACCOUNTS.md 第 2 节）起新建的部门同时建「负责人」「员工」
+// 两个岗位（position_catalog）与默认的建议权限，改名时岗位名跟着改；删除只限没有子部门、没有账号用它的岗位、没被别处引用的自建部门（Q1）。
 // 选主管按姓名 / 工号 / 账号在服务端搜（全公司，Q2）。员工档案（工号、手机号、入职 / 离职日期）与账号一对一。
 // 办理离职 = 档案记离职、账号停用、登录会话作废；考勤、审批、工资条等历史都不删。
 // 加锁顺序（docs/LOCKING.md「组织架构与员工档案」）：在职店主行 → 目标员工行 → 员工档案行 → 部门行（按 key）。
@@ -20,7 +21,7 @@ import {
   type OrgOverview,
   type OrgStaffHit,
 } from '@shared/oa';
-import { ORG_DEPARTMENTS, type PositionKey } from '@shared/positions';
+import { CUSTOM_DEFAULTS, customPositionTitle, isCustomDepartment, ORG_DEPARTMENTS, setCustomDepartmentNames, type PositionKey } from '@shared/positions';
 import { isForeignKeyViolation, isUniqueViolation, type Db, type Tx } from '../../db';
 import { maskPhone } from '@shared/labels';
 import { can, type Duty, type Role } from '@shared/permissions';
@@ -37,6 +38,7 @@ import { DEFAULT_STORE_ID } from '../../lib/store-context';
 import { dateSchema, idParam, parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
 import { allowedStores } from '../stores';
+import { applyLoginPhone } from '../staff';
 
 /**
  * 管组织架构的人（OA-01 的组织架构接口，OA-16 看全员手机号、改可见范围、建 / 打开任意部门群）：总裁（staff.manage），或有 hr.org、岗位由后台给的人。
@@ -198,6 +200,8 @@ export async function loadOrg(db: Db, scope: OrgScope = { all: true }): Promise<
   const visible = new Set(rows.filter((r) => r.inScope).map((r) => r.staffId));
   const depts = await db<{ key: string; name: string; parentKey: string | null; headStaffId: number | null; version: number }[]>`
     SELECT key, name, parent_key, head_staff_id, version FROM org_departments ORDER BY sort, key`;
+  // 岗位名里的自建部门名（只用来显示，lib/org-names.ts）：组织架构每次读写以后都是最新的
+  setCustomDepartmentNames(depts);
   const departments = depts.map((d) => ({
     ...d,
     head: effectiveHead(d, employees),
@@ -228,6 +232,7 @@ function assertVersion(profile: { version: number } | null, version: number) {
 function translateUnique(error: unknown): never {
   if (isUniqueViolation(error, 'staff_profiles_emp_no_key')) throw conflict('EMP_NO_EXISTS', '这个工号已经有人用了');
   if (isUniqueViolation(error, 'staff_profiles_phone_key')) throw conflict('PHONE_EXISTS', '这个手机号已经是另一位在职员工的');
+  if (isUniqueViolation(error, 'staff_username_key')) throw conflict('PHONE_EXISTS', '这个手机号已经是另一个账号的登录账号');
   throw error;
 }
 
@@ -267,6 +272,29 @@ async function assertNameFree(tx: Tx, name: string, exceptKey: string | null) {
   if (dup) throw conflict('DEPT_NAME_EXISTS', `已经有叫「${name}」的部门了，换个名字`);
 }
 
+/**
+ * 自建部门的两个岗位（8.2.41）：岗位名 = 部门名 + 负责人 / 员工，建议权限按 CUSTOM_DEFAULTS（之后在「分部门岗位职权配置」里改）。
+ * 与新建部门在同一个事务里（部门已经按 key 锁住）
+ */
+async function createCustomPositions(tx: Tx, deptKey: string, name: string) {
+  for (const [level, sort, rank] of [
+    ['lead', 1, 'senior'],
+    ['staff', 2, 'admin'],
+  ] as const) {
+    const key = `${deptKey}.${level}`;
+    await tx`
+      INSERT INTO position_catalog (key, department, title, level, sort, all_permissions)
+      VALUES (${key}, ${deptKey}, ${customPositionTitle(name, level)}, ${rank}, ${sort}, false)`;
+    await tx`INSERT INTO position_suggestions (position_key, permission) SELECT ${key}, unnest(${[...CUSTOM_DEFAULTS[level]]}::text[])`;
+  }
+}
+
+async function renameCustomPositions(tx: Tx, deptKey: string, name: string) {
+  for (const level of ['lead', 'staff'] as const) {
+    await tx`UPDATE position_catalog SET title = ${customPositionTitle(name, level)} WHERE key = ${`${deptKey}.${level}`}`;
+  }
+}
+
 export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
   const canManage = canManageOrg(sql);
   app.get('/api/oa/org', { preHandler: canManage }, async (req) => loadOrg(sql, await orgScope(sql, req.actor)));
@@ -285,6 +313,8 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
       const name = input.name ?? before.name;
       if (name !== before.name) await assertNameFree(tx, name, key);
       await tx`UPDATE org_departments SET name = ${name}, parent_key = ${input.parentKey}, head_staff_id = ${input.headStaffId}, version = version + 1 WHERE key = ${key}`;
+      // 自建部门改名：两个岗位的名字跟着改（写在代码里的部门的岗位名照旧按代码里的）
+      if (name !== before.name && isCustomDepartment(key)) await renameCustomPositions(tx, key, name);
       await writeAudit(tx, {
         staffId: req.actor.id,
         action: 'org_department_updated',
@@ -296,7 +326,7 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
     return loadOrg(sql, scope);
   });
 
-  // 新建部门（WCP RD-04）：名称必填、不重名；上级可不选（建成顶级）；可以顺手指定主管。新部门不挂岗位。
+  // 新建部门（WCP RD-04）：名称必填、不重名；上级可不选（建成顶级）；可以顺手指定主管。8.2.41 起同时建「负责人」「员工」两个岗位。
   // 带操作编号（Codex 审查 4acb976 的 P1，与 OA-02 批量开通同一套「结果待确认」）：先取编号的咨询锁（与「确认作废」串行），
   // 同一编号同样内容重提返回原来建的那一个（部门后来删了也不再建）；内容不同拒绝；确认作废过的拒绝。编号记在 idempotency_keys，ref_id 是新部门的 id
   app.post('/api/oa/org/departments', { preHandler: canManage }, async (req, reply) => {
@@ -330,6 +360,7 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
       const [created] = await tx<{ id: number }[]>`
         INSERT INTO org_departments (key, name, sort, parent_key, head_staff_id) VALUES (${newKey}, ${input.name}, ${next!.sort}, ${input.parentKey}, ${input.headStaffId})
         RETURNING id`;
+      await createCustomPositions(tx, newKey, input.name);
       await writeAudit(tx, {
         staffId: req.actor.id,
         action: 'org_department_created',
@@ -345,7 +376,8 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
     return { id, key, replayed, org: await loadOrg(sql, scope) };
   });
 
-  // 删除部门（WCP RD-04，Q1）：有子部门、有在职成员、下设岗位（岗位体系的 15 个部门）、被部门群 / 培训 / 学堂引用的都不能删，写明原因
+  // 删除部门（WCP RD-04，Q1）：有子部门、有账号用它的岗位（8.2.41 起含停用的）、写在代码里的部门、岗位权限改过（有变更记录）、
+  // 被部门群 / 培训 / 学堂引用的都不能删，写明原因。自建部门的两个岗位与建议权限跟着删
   app.post('/api/oa/org/departments/:key/delete', { preHandler: canManage }, async (req) => {
     const { key } = parse(keyParam, req.params);
     const input = parse(DeptDeleteInput, req.body);
@@ -358,17 +390,27 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
         if (before.version !== input.version) throw conflict('VERSION_CONFLICT', '这个部门刚被别人改过，请刷新后再改');
         const kids = rows.filter((r) => r.parentKey === key);
         if (kids.length) throw conflict('DEPT_HAS_CHILDREN', `「${before.name}」下面还有 ${kids.length} 个子部门（${kids.map((k) => k.name).join('、')}），先把它们移到别的部门下面再删`);
-        const [members] = await tx<{ n: number }[]>`
-          SELECT count(*)::int AS n FROM staff s JOIN position_catalog pc ON pc.key = s.position
+        if (BUILTIN.has(key) || !isCustomDepartment(key)) throw conflict('DEPT_HAS_POSITIONS', `「${before.name}」是岗位体系里的部门，不能删；不用了可以改名或换上级`);
+        // 先锁住这个部门的岗位（建账号、改岗位时对岗位加共享锁，LOCKING「组织架构与员工档案」），再数用它的账号：
+        // 不然数完以后、删岗位以前别人刚好给这个岗位建了账号，账号就挂在一个已经没有的岗位上
+        await tx`SELECT key FROM position_catalog WHERE department = ${key} ORDER BY key FOR UPDATE`;
+        const [members] = await tx<{ n: number; onDuty: number }[]>`
+          SELECT count(*)::int AS n,
+                 count(*) FILTER (WHERE s.active AND coalesce(p.status, 'active') = 'active')::int AS on_duty
+          FROM staff s JOIN position_catalog pc ON pc.key = s.position
           LEFT JOIN staff_profiles p ON p.staff_id = s.id
-          WHERE pc.department = ${key} AND s.active AND NOT s.system AND coalesce(p.status, 'active') = 'active'`;
-        if (members!.n > 0) throw conflict('DEPT_HAS_MEMBERS', `「${before.name}」还有 ${members!.n} 位在职员工，先把他们转到别的部门（在「员工账号」里改岗位）再删`);
-        const [positions] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM position_catalog WHERE department = ${key}`;
-        if (positions!.n > 0 || BUILTIN.has(key)) throw conflict('DEPT_HAS_POSITIONS', `「${before.name}」是岗位体系里的部门（下设岗位），不能删；不用了可以改名或换上级`);
+          WHERE pc.department = ${key} AND NOT s.system`;
+        if (members!.onDuty > 0) throw conflict('DEPT_HAS_MEMBERS', `「${before.name}」还有 ${members!.onDuty} 位在职员工，先把他们转到别的部门（在「员工账号」里改岗位）再删`);
+        if (members!.n > 0) throw conflict('DEPT_HAS_MEMBERS', `「${before.name}」的岗位还挂着 ${members!.n} 个停用或离职的账号，先在「员工账号」里把他们改到别的岗位再删；不用了也可以改名或换上级`);
+        await tx`DELETE FROM position_suggestions WHERE position_key IN (SELECT key FROM position_catalog WHERE department = ${key})`;
+        await tx`DELETE FROM position_catalog WHERE department = ${key}`;
         await tx`DELETE FROM org_departments WHERE key = ${key}`;
         await writeAudit(tx, { staffId: req.actor.id, action: 'org_department_deleted', targetType: 'org_department', detail: { key, before }, ip: req.ip });
       });
     } catch (error) {
+      if (isForeignKeyViolation(error, 'position_config_log_position_key_fkey')) {
+        throw conflict('DEPT_IN_USE', '这个部门的岗位权限改过（「分部门岗位职权配置」里有变更记录），不能删；不用了可以改名或换上级');
+      }
       if (isForeignKeyViolation(error)) throw conflict('DEPT_IN_USE', '这个部门还被部门群、培训或学堂的内容引用着，不能删；不用了可以改名或换上级');
       throw error;
     }
@@ -400,6 +442,8 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
       await sql.begin(async (tx) => {
         const profile = await lockEmployee(tx, id, scope);
         assertVersion(profile, input.version);
+        // 手机号就是登录账号的（8.2.41）：登录账号跟着改成新手机号；别的账号的登录账号已经是这个号的拒绝
+        await applyLoginPhone(tx, id, input.phone);
         await tx`
           INSERT INTO staff_profiles (staff_id, emp_no, phone, hire_date, updated_by)
           VALUES (${id}, ${input.empNo}, ${input.phone}, ${input.hireDate}, ${req.actor.id})

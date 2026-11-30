@@ -235,7 +235,7 @@ test.describe('8.0.8 前台整改', () => {
       await expect(auth).toContainText(SEAFOOD.name);
       await expect(auth).toContainText('金额 ¥168.00');
       await expect(auth).toContainText('原因：E2E 等太久不要了');
-      await auth.getByLabel('授权人账号').fill('zhangjl');
+      await auth.getByLabel('授权人手机号').fill('zhangjl');
       await auth.getByLabel('授权人密码').fill(PASSWORD);
       await auth.getByTestId('authorize-submit').click();
       await expect(page.getByText(`${SEAFOOD.name} 已退`)).toBeVisible();

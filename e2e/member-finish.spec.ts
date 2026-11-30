@@ -83,7 +83,7 @@ async function authorize(page: Page, tries: { username: string; rejected?: RegEx
   const dialog = page.getByRole('dialog', { name: /^当场授权/ });
   await expect(dialog).toBeVisible();
   for (const t of tries) {
-    await dialog.getByLabel('授权人账号').fill(t.username);
+    await dialog.getByLabel('授权人手机号').fill(t.username);
     await dialog.getByLabel('授权人密码').fill(PASSWORD);
     await dialog.getByTestId('authorize-submit').click();
     if (t.rejected) await expect(dialog).toContainText(t.rejected);

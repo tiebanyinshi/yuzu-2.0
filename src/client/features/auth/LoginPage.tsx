@@ -37,7 +37,7 @@ export function LoginPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!username.trim() || !password) {
-      setError('请输入账号和密码');
+      setError('请输入手机号和密码');
       return;
     }
     setLoading(true);
@@ -95,7 +95,8 @@ export function LoginPage() {
           )}
 
           <form onSubmit={submit} className="mt-8 flex flex-col gap-5" noValidate>
-            <Field label="账号" htmlFor="username">
+            {/* 8.2.41（店主 2026-11-30）：登录写手机号；总裁、审核用的老账号照旧能用原来的账号名（服务端都认） */}
+            <Field label="手机号" htmlFor="username">
               <div className="relative">
                 <User className="pointer-events-none absolute top-1/2 left-3.5 size-[18px] -translate-y-1/2 text-ink-4" />
                 <Input
@@ -107,7 +108,7 @@ export function LoginPage() {
                   spellCheck={false}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="员工账号"
+                  placeholder="11 位手机号"
                   className="h-12 pl-10 text-[15px]"
                 />
               </div>

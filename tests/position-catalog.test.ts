@@ -4,7 +4,7 @@
 //   · 老账号还在用旧岗位的要先选岗位，专用账号照旧；配置日志只追加。
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ALL_PERMISSIONS } from '../src/shared/permissions';
-import { ORG_DEPARTMENTS, POSITIONS, positionDefaults } from '../src/shared/positions';
+import { hasAllPermissions, ORG_DEPARTMENTS, POSITIONS, positionDefaults } from '../src/shared/positions';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
@@ -23,10 +23,11 @@ describe('岗位职权数据（P04）', () => {
     const cat = await ctx.sql<{ key: string; department: string; title: string; level: string; allPermissions: boolean }[]>`
       SELECT key, department, title, level, all_permissions FROM position_catalog ORDER BY sort`;
     expect(cat.map((c) => c.key)).toEqual(POSITIONS.map((p) => p.key));
-    for (const p of POSITIONS) expect(cat.find((c) => c.key === p.key)).toMatchObject({ department: p.department, title: p.title, level: p.level, allPermissions: p.key === 'president' });
+    // 总裁与技术支持部（8.2.41）固定全部权限
+    for (const p of POSITIONS) expect(cat.find((c) => c.key === p.key)).toMatchObject({ department: p.department, title: p.title, level: p.level, allPermissions: hasAllPermissions(p.key) });
     const rows = await ctx.sql<{ positionKey: string; permission: string }[]>`SELECT position_key, permission FROM position_suggestions`;
     for (const p of POSITIONS) {
-      if (p.key === 'president') continue;
+      if (hasAllPermissions(p.key)) continue;
       const mine = rows
         .filter((r) => r.positionKey === p.key)
         .map((r) => r.permission)
@@ -103,9 +104,10 @@ describe('分部门岗位职权配置（P05）', () => {
 
   it('按部门列出岗位（不含总裁）：岗位名、建议权限项数、在职人数；同一个岗位名在不同部门是两行', async () => {
     const v = await view();
-    expect(v.departments.map((d) => d.key)).toEqual(ORG_DEPARTMENTS.map((d) => d.key).filter((k) => k !== 'company'));
+    // 总裁、技术支持部固定全部权限，不列（8.2.41）
+    expect(v.departments.map((d) => d.key)).toEqual(ORG_DEPARTMENTS.map((d) => d.key).filter((k) => k !== 'company' && k !== 'tech'));
     const all = v.departments.flatMap((d) => d.positions);
-    expect(all).toHaveLength(POSITIONS.length - 1);
+    expect(all).toHaveLength(POSITIONS.length - 3);
     expect(pos(v, 'male.staff').title).toBe('男宾部员工');
     expect(pos(v, 'female.staff').title).toBe('女宾部员工');
     expect(pos(v, 'front.staff').suggested.sort()).toEqual([...positionDefaults('front.staff', ALL_PERMISSIONS)].sort());
