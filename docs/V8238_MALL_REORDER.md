@@ -15,6 +15,8 @@
 - **别人的单**（看得到、不是自己提的）：照旧只把选品加进自己的清单另提一张（终止了的不给）。
 - 「结果待确认」：按原单再提与提新单同一类（`purchase_request`），回复丢了在页面顶部查回、原样重提或确认作废，不会重复建单。
 
+- 8.2.40（Codex 审查 #86）：选品的行照原单的 SKU，建单时锁住再核一遍现在能不能采购、够不够起订量（`SKU_UNAVAILABLE`、`BELOW_MOQ`，价格照原单）；结果待确认的按原单再提列在商城页面上方。
+
 接口 `POST /api/erp/shop/requests/:id/reorder`（`src/server/modules/mall-reorder.ts`）。用例 `tests/mall-fix.test.ts`「8.2.38 按原单再提」。
 
 ## 3. 待确认

@@ -14,6 +14,7 @@ import { canReorderRequest, isTerminatedRequest } from '@shared/mall-fix';
 import type { MallCreateResult } from '@shared/mall';
 import type { Actor, Deps } from '../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { todayIn } from '../lib/dates';
 import { hashRequest } from '../lib/idempotency';
 import { idParam, parse } from '../lib/validate';
 import { guardAny } from '../auth/guard';
@@ -21,6 +22,7 @@ import { docDateSchema } from './inventory';
 import { createMallRequest } from './mall';
 import { stripCustomHead } from './mall-fix';
 import { assertCustomSpec, customDetails, ResubmitLine, storedLines } from './mall-pilot';
+import { assertSkusBuyable } from './shop-sku';
 
 const ReorderInput = z.object({
   clientKey: z.uuid('缺少操作编号，请刷新页面后重试'),
@@ -143,6 +145,8 @@ export async function reorderMallRequest(deps: Deps, requestId: number, raw: unk
     async (tx) => {
       const [now] = await tx<{ status: string; reason: string | null }[]>`SELECT status, reason FROM purchase_requests WHERE id = ${requestId} FOR SHARE`;
       if (!now || !canReorderRequest(now)) throw conflict('REQUEST_TERMINATED', '原单刚刚变了（终止或重新打开），请刷新');
+      // 选品的行照原单的 SKU：锁住再核一遍现在还能不能采购、够不够起订量（与从清单提交同一套，Codex 审查 #86）
+      await assertSkusBuyable(tx, lines, orig.storeId === null ? null : Number(orig.storeId), todayIn(deps.config.timezone));
     },
     requestHash,
     requestId,
