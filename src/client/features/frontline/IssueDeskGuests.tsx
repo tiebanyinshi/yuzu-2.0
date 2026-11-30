@@ -17,6 +17,7 @@ import type { useAsk } from './deskKit';
 import { openPrebill } from '../frontdesk/hotkeys';
 import type { IssueGroup } from './issueDeskModel';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 import { stayMinutes, stayText, type useBoard, type useIncidentTodos, type useVisit } from '../frontdesk/queries';
 
 /** 右上：在店已登记（一组一行，主牌打头） */
@@ -348,7 +349,7 @@ export function guestCardActs({ kit, toast, navigate, board, tags, cats, now, sw
     { name: '同行调整', run: (x) => void cardGroup(x) },
     { name: '外出 / 返回', run: (x) => void incident(x, x.awaySince ? 'return' : 'away', { note: '' }, x.awaySince ? '外出返回' : '临时外出') },
     { name: '异常处置', run: (x) => void cardIncident(x) },
-    { name: '带到收银台', run: (x) => navigate(`/crm/new/cashier?v=${x.id}`) },
+    { name: '带到收银台', run: (x) => navigate(`${FRONTLINE_PATHS.cashier}?v=${x.id}`) },
     { name: '打单', run: (x) => (openPrebill(x) ? undefined : toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口，再按一次' })) },
     { name: '充卡', run: (x) => navigate(x.member ? `/crm?m=${x.member.id}&resume=recharge` : '/crm') },
   ];

@@ -351,9 +351,9 @@ export function IssueDeskInput({
             >
               <span className="text-[14px] font-semibold text-ink-2">{ZONE_LABELS[s].short}</span>
               <span className={cn('num min-w-[44px] text-center text-[26px] leading-none font-bold', !buf[s] && plan[s].codes.length === 0 && 'text-ink-4')}>
-                {buf[s].length >= 3 ? normalizeTagCode(buf[s]) : buf[s] || plan[s].codes.length || 0}
+                {buf[s].length >= 3 || /^[A-Za-z]/.test(buf[s]) ? normalizeTagCode(buf[s]) : buf[s] || plan[s].codes.length || 0}
               </span>
-              <span className="text-[14px] text-ink-3">{buf[s].length >= 3 ? '牌号' : '位'}</span>
+              <span className="text-[14px] text-ink-3">{buf[s].length >= 3 || /^[A-Za-z]/.test(buf[s]) ? '牌号' : '位'}</span>
             </button>
           ))}
           {cats.length > 1 && (

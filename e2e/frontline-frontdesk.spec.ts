@@ -236,7 +236,8 @@ test.describe('前端线 · 发卡台（新版）', () => {
     await expect(page.getByText('这一单还没有手牌')).toBeVisible();
 
     await page.keyboard.type(tag!.code, { delay: 40 });
-    await expect(page.getByTestId('issue-hint')).toContainText('回车找这张手牌');
+    // 带字母的牌号整张都认（开头的字母不丢）
+    await expect(page.getByTestId('issue-hint')).toContainText(`回车找这张手牌：${tag!.code}`);
     await page.keyboard.press('Enter');
     const card = page.getByTestId('guest-card');
     await expect(card).toContainText(tag!.code);
@@ -249,6 +250,26 @@ test.describe('前端线 · 发卡台（新版）', () => {
     await page.keyboard.press('Escape');
     await expect(card).toHaveCount(0);
     await expect(page.getByTestId('issue-order')).toContainText('接待单是空的');
+  });
+});
+
+test.describe('前端线 · 发卡台（新版）· 带着地址参数过来', () => {
+  test('v：打开这位客人的客人卡，用完的参数去掉；结账类的 resume 带着参数转去新版收银台', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = (await boardOf(page)).tags.find((t) => t.visit);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    const id = tag!.visit!.id;
+
+    // 站内通知、收银台「换牌在发卡台」带的就是这样的地址
+    await page.goto(`${NEW_URL}?v=${id}`);
+    await expect(page.getByTestId('guest-card')).toContainText(tag!.code);
+    await expect(page).not.toHaveURL(/[?&]v=/);
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+
+    // 结账、挂账、押金、锁牌、单项打折、转项在收银台处理
+    await page.goto(`${NEW_URL}?v=${id}&resume=tag_deposit`);
+    await expect(page).toHaveURL(new RegExp(`/crm/new/cashier\\?v=${id}\\b`));
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
   });
 });
 

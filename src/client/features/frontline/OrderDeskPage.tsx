@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, NavLink, useSearchParams } from 'react-router';
 import { FrontlineLinks } from './FrontlineNav';
+import { LEGACY_PATHS } from './frontlinePaths';
 import { defaultTier, itemCategoryKey, itemCategoryTabs, PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import {
   DINING_OUTLET_LABELS,
@@ -930,7 +931,7 @@ export function OrderDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to="/crm/dining/order" className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="order-old">
+        <NavLink to={LEGACY_PATHS.order} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="order-old">
           旧版下单
         </NavLink>
         <FrontlineLinks current="order" />
