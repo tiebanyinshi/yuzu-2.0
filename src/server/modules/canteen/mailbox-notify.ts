@@ -18,7 +18,9 @@ export async function mailboxHolders(db: Db): Promise<number[]> {
       AND NOT EXISTS (SELECT 1 FROM position_catalog pc WHERE pc.key = st.position AND pc.all_permissions)
       AND (EXISTS (SELECT 1 FROM position_suggestions ps WHERE ps.position_key = st.position AND ps.permission = ${PERMISSION})
            OR st.permission_adjust::text LIKE ${`%${PERMISSION}%`}
-           OR coalesce((SELECT value::text FROM settings WHERE key = 'position_permissions'), '') LIKE ${`%${PERMISSION}%`})
+           OR coalesce((SELECT value::text FROM settings WHERE key = 'position_permissions'), '') LIKE ${`%${PERMISSION}%`}
+           -- 还在用旧岗位的账号（8.2.45，Codex 审查 #99）：店总默认有，旧岗位的权限表加过的也算
+           OR (st.position IS NULL AND (st.role = 'store_manager' OR coalesce((SELECT value::text FROM settings WHERE key = 'role_permissions'), '') LIKE ${`%${PERMISSION}%`})))
     ORDER BY st.id`;
   const ids: number[] = [];
   for (const c of candidates) {
