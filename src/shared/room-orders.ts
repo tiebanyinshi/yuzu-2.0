@@ -13,6 +13,20 @@ export const ROOM_ORDER_OUTLET_LABELS: Record<RoomOrderOutlet, string> = { water
 /** 在哪个出品口下单要哪一项权限（与点单页相同）；处理这个出品口的待确认点单也要它 */
 export const ROOM_ORDER_PERMISSIONS: Record<RoomOrderOutlet, Permission> = { water: 'dining.orderWater', fruit: 'dining.orderFruit' };
 
+/**
+ * 房间点单能力开关（8.2.37，店主 2026-11-30《房态中心改造》第六项）：餐饮、水吧、果吧三样，房型批量设、单间可覆盖。
+ * 都没设为默认——维持升级前：水吧、果吧都开，餐饮只在足浴房开。只管新下的单
+ */
+export const ORDER_SWITCHES = ['restaurant', 'water', 'fruit'] as const;
+export type OrderSwitch = (typeof ORDER_SWITCHES)[number];
+export const ORDER_SWITCH_LABELS: Record<OrderSwitch, string> = { restaurant: '餐饮', water: '水吧', fruit: '果吧' };
+export const defaultOrderSwitches = (businessType: string): OrderSwitch[] => (businessType.includes('足浴') ? ['restaurant', 'water', 'fruit'] : ['water', 'fruit']);
+/** 一间房实际开放的：单间设了按单间，否则按房型，都没设按默认 */
+export const effectiveOrderSwitches = (category: readonly OrderSwitch[] | null, room: readonly OrderSwitch[] | null, businessType: string): OrderSwitch[] => {
+  const list = room ?? category ?? defaultOrderSwitches(businessType);
+  return ORDER_SWITCHES.filter((o) => list.includes(o));
+};
+
 export const isRoomOrderOutlet = (v: unknown): v is RoomOrderOutlet => typeof v === 'string' && (ROOM_ORDER_OUTLETS as readonly string[]).includes(v);
 
 /** 一道菜在房态点单里归哪个分类：有点单小分类的（水吧：手作饮料、糖水、调酒）按小分类，没有的（果吧）按价目分类 */

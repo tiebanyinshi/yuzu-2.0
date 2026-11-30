@@ -11,7 +11,7 @@ import type { CallType } from './technicians';
 import type { RoomBoardRoom } from './rooms';
 import { isTechnicianBusinessType, ROOM_BUSINESS_TYPE } from './spaces';
 import type { UsageDetail } from './usages';
-import type { RoomOrderSummary } from './room-orders';
+import type { OrderSwitch, RoomOrderSummary } from './room-orders';
 import type { BookingKind, BookingSource, BookingStatus } from './bookings';
 
 export const ROOM_STATUSES = ['free', 'in_use', 'dirty', 'maintenance', 'booked'] as const;
@@ -95,10 +95,14 @@ export interface RoomCategory {
   active: boolean;
   /** 版本号：修改时原样带回，对不上（刚被改过）就拒绝 */
   version: number;
+  /** 房间点单能力开关（8.2.37）：这个房型开放的；null 为默认（水吧果吧开，餐饮只足浴房开） */
+  orderOutlets: OrderSwitch[] | null;
 }
 
 export interface RoomCategoriesAdmin {
   categories: RoomCategory[];
+  /** 单间的点单开关（8.2.37）：空间台账里在用的空间（客房不在这里），orderOutlets 为 null 跟房型 */
+  spaces: { spaceId: number; code: string; name: string; businessType: string; orderOutlets: OrderSwitch[] | null }[];
   /** 空间台账里用到的业态与每种有几间在用的空间 */
   businessTypes: { type: string; spaces: number }[];
   /** 后台设成「开单即占用」的业态（派对房一类） */
@@ -249,6 +253,8 @@ export interface RoomCard {
   plannedEnd: string | null;
   /** 房态点单（回测整改 P07）：房里现在的客人从房态点了几单、多少钱（退掉的不算）；没点过为 null */
   orders: RoomOrderSummary | null;
+  /** 这间房开放的点单（8.2.37 第六项：房型 / 单间的开关；账号还要有对应的下单权限） */
+  orderOutlets: OrderSwitch[];
 }
 
 export interface RoomCenterBoard {

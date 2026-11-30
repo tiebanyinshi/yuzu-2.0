@@ -5,7 +5,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { HallBedSaved, HallZonesAdmin, RoomCenterBoard, RoomHistory } from '../src/shared/room-center';
+import type { HallBedSaved, HallZonesAdmin, RoomCategoriesAdmin, RoomCenterBoard, RoomHistory } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { api, setup, type TestContext } from './helpers';
 
@@ -150,5 +150,50 @@ describe('第三项 床位自定义编号', () => {
     expect((await roomById(spaceId.H203!)).code).toBe('B01');
     const h = (await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/rooms/${spaceId.H203}/history`)).body as RoomHistory;
     expect(JSON.stringify(h)).toContain('H203');
+  });
+});
+
+describe('第六项 房间点单能力开关', () => {
+  const admin = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body as RoomCategoriesAdmin;
+  const outletsOf = async (code: string) => (await roomById(spaceId[code]!)).orderOutlets;
+
+  it('没设为默认（升级前的样子）：水吧果吧都开，餐饮只足浴房开', async () => {
+    if ((await admin()).categories.length === 0) expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories/defaults')).status).toBe(200);
+    expect(await outletsOf('S301')).toEqual(['water', 'fruit']);
+    expect(await outletsOf('F311')).toEqual(['restaurant', 'water', 'fruit']);
+  });
+
+  it('按房型批量设、单间覆盖、改回跟房型、恢复默认；店员不能改', async () => {
+    const foot = (await admin()).categories.find((c) => c.businessTypes.includes('足浴'))!;
+    const r = await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${foot.id}/order-outlets`, { outlets: ['fruit', 'restaurant'] });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.categories.find((c) => c.id === foot.id)!.orderOutlets).toEqual(['restaurant', 'fruit']);
+    expect(await outletsOf('F311')).toEqual(['restaurant', 'fruit']);
+    expect(await outletsOf('F312')).toEqual(['restaurant', 'fruit']);
+    // 单间覆盖：F312 临时只开水吧
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/spaces/${spaceId.F312}/order-outlets`, { outlets: ['water'] })).status).toBe(200);
+    expect(await outletsOf('F312')).toEqual(['water']);
+    expect(await outletsOf('F311')).toEqual(['restaurant', 'fruit']);
+    expect((await api(ctx.app, ctx.clerk, 'PUT', `/api/admin/room-categories/spaces/${spaceId.F312}/order-outlets`, { outlets: [] })).status).toBe(403);
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/spaces/${spaceId.F312}/order-outlets`, { outlets: ['beer'] })).status).toBeGreaterThanOrEqual(400);
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/spaces/${spaceId.F312}/order-outlets`, { outlets: null })).status).toBe(200);
+    expect(await outletsOf('F312')).toEqual(['restaurant', 'fruit']);
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${foot.id}/order-outlets`, { outlets: null })).status).toBe(200);
+    expect(await outletsOf('F311')).toEqual(['restaurant', 'water', 'fruit']);
+  });
+
+  it('关掉的出品口：房间里的客人下不了新单（服务端拦）', async () => {
+    const g = await enter();
+    expect((await register('F311', { tagCode: g.tagCode, technicianId: tech['02'] })).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/spaces/${spaceId.F311}/order-outlets`, { outlets: ['restaurant'] })).status).toBe(200);
+    const r = await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/s${spaceId.F311}/orders`, {
+      clientKey: randomUUID(),
+      outlet: 'water',
+      lines: [{ itemId: foot, quantity: 1 }],
+      expectedTotal: 100,
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect(r.body.error.code).toBe('ROOM_ORDER_CLOSED');
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/spaces/${spaceId.F311}/order-outlets`, { outlets: null })).status).toBe(200);
   });
 });

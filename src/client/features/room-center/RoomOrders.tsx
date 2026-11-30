@@ -57,8 +57,8 @@ export function useRoomOrderOutlets(): PanelOutlet[] {
   return PANEL_OUTLETS.filter((o) => (o === 'restaurant' ? can('dining.order') && can('dining.orderRestaurant') : can(ORDER_PERMS[o])));
 }
 
-/** 这间房能点哪几个（账号有权限的里面）：餐饮只在足浴房 */
-export const roomPanelOutlets = (room: RoomCard, permitted: readonly PanelOutlet[]): PanelOutlet[] => permitted.filter((o) => (o === 'restaurant' ? room.businessType.includes('足浴') : true));
+/** 这间房能点哪几个：账号有权限的、而且这间房开放的（8.2.37 第六项：房型 / 单间的点单开关，默认餐饮只在足浴房） */
+export const roomPanelOutlets = (room: RoomCard, permitted: readonly PanelOutlet[]): PanelOutlet[] => permitted.filter((o) => room.orderOutlets.includes(o));
 
 /** 卡片的 key（s12 / r3）与房里现在那位客人的来访（点单挂在他账上，待确认记录按它找） */
 export const roomOrderTarget = (room: RoomCard) => ({

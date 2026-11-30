@@ -76,7 +76,7 @@ import {
 } from './room-center-ops';
 import { loadRoomRules, roomsBoard } from './rooms';
 import { loadUsageRules, usageBoard } from './usages';
-import type { RoomOrderSummary } from '@shared/room-orders';
+import { effectiveOrderSwitches, ORDER_SWITCHES, type OrderSwitch, type RoomOrderSummary } from '@shared/room-orders';
 import { roomOrderSums } from './room-orders';
 import { addRoomItem, leaveWormhole, loadHallZones, openWormhole, openWormholeStays, postRoomGoods, registerHallZoneRoutes, wormholeStatus } from './room-center-hall';
 import { attachOvernightPhoto, backfillRoom, overnightPhotos, registerRoomCenterRulesRoutes, revokeRoom, swapTechnician } from './room-center-futian';
@@ -87,7 +87,7 @@ import { isWormholeType } from '@shared/room-center-rules';
 
 async function loadCategories(db: Db): Promise<RoomCategory[]> {
   return db<RoomCategory[]>`
-    SELECT id, name, source, business_types, sort_order, active, version FROM room_categories
+    SELECT id, name, source, business_types, sort_order, active, version, order_outlets FROM room_categories
     WHERE store_id = ${currentStoreId()} ORDER BY sort_order, id`;
 }
 
@@ -102,12 +102,47 @@ export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> 
   // 台账里用到的业态在前（按间数），常用业态、房型里已经写了的跟在后面——没有空间的也能先配好
   const all = [...new Set([...used.map((u) => u.type), ...SPACE_BUSINESS_TYPES, ...categories.flatMap((c) => c.businessTypes)])];
   const mapped = new Set(categories.filter((c) => c.active).flatMap((c) => c.businessTypes));
+  const spaces = await db<{ id: number; code: string; displayName: string; businessType: string; orderOutlets: OrderSwitch[] | null }[]>`
+    SELECT id, coalesce(bed_no, code) AS code, display_name, business_type, order_outlets FROM spaces
+    WHERE active AND store_id = ${currentStoreId()} AND business_type <> ${ROOM_BUSINESS_TYPE} ORDER BY business_type, coalesce(bed_no, code)`;
   return {
     categories,
+    spaces: spaces.map((s) => ({ spaceId: Number(s.id), code: s.code, name: s.displayName, businessType: s.businessType, orderOutlets: s.orderOutlets })),
     businessTypes: all.map((type) => ({ type, spaces: counts.get(type) ?? 0 })),
     usageTypes: (await loadUsageRules(db)).businessTypes,
     unmapped: used.filter((u) => !mapped.has(u.type)).map((u) => u.type),
   };
+}
+
+const OrderSwitchInput = z.object({
+  /** 开放的几样；null 为恢复默认（房型）/ 跟房型（单间） */
+  outlets: z
+    .array(z.enum(ORDER_SWITCHES, '点单开关不正确'))
+    .max(ORDER_SWITCHES.length)
+    .transform((list) => ORDER_SWITCHES.filter((o) => list.includes(o)))
+    .nullable(),
+});
+
+/** 改房型或单间的点单开关：只管以后新下的单，已挂未结的照常结账 */
+async function saveOrderSwitches(deps: Deps, target: { categoryId: number } | { spaceId: number }, raw: unknown, ctx: OpContext): Promise<RoomCategoriesAdmin> {
+  const { outlets } = parse(OrderSwitchInput, raw);
+  await deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    if ('categoryId' in target) {
+      await lockCategories(tx);
+      const [c] = await tx<{ name: string }[]>`
+        UPDATE room_categories SET order_outlets = ${outlets}, updated_at = now() WHERE id = ${target.categoryId} AND store_id = ${currentStoreId()} RETURNING name`;
+      if (!c) throw notFound('房型不存在，请刷新');
+      await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_category', targetType: 'room_category', targetId: target.categoryId, detail: { name: c.name, orderOutlets: outlets }, ip: ctx.ip });
+    } else {
+      const [sp] = await tx<{ code: string; businessType: string }[]>`
+        UPDATE spaces SET order_outlets = ${outlets} WHERE id = ${target.spaceId} AND store_id = ${currentStoreId()} AND business_type <> ${ROOM_BUSINESS_TYPE}
+        RETURNING coalesce(bed_no, code) AS code, business_type`;
+      if (!sp) throw notFound('房间不存在，请刷新');
+      await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_category', targetType: 'space', targetId: target.spaceId, detail: { room: sp.code, orderOutlets: outlets }, ip: ctx.ip });
+    }
+  });
+  return roomCategoriesAdmin(deps.sql);
 }
 
 const CategoryInput = z.object({
@@ -336,6 +371,15 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     const c = categories.find((x) => x.businessTypes.includes(businessType));
     return c ? `c${c.id}` : OTHER_CATEGORY_KEY;
   };
+  // 房间点单能力开关（8.2.37 第六项）：单间覆盖 → 房型 → 默认
+  const spaceSwitches = new Map(
+    (await db<{ id: number; orderOutlets: OrderSwitch[] }[]>`SELECT id, order_outlets FROM spaces WHERE store_id = ${currentStoreId()} AND order_outlets IS NOT NULL`).map((r) => [
+      Number(r.id),
+      r.orderOutlets,
+    ]),
+  );
+  const switchesOf = (businessType: string, spaceId: number | null) =>
+    effectiveOrderSwitches(categories.find((x) => x.businessTypes.includes(businessType))?.orderOutlets ?? null, spaceId === null ? null : (spaceSwitches.get(spaceId) ?? null), businessType);
   const guestView = (g: GuestFact): RoomGuestView => {
     const badge = g.visit.memberId === null ? undefined : grades.get(Number(g.visit.memberId));
     const sessions = g.sessions.map(sessionView);
@@ -452,6 +496,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       phase,
       plannedEnd: latest(all.map((s) => s.plannedEnd)),
       orders: sumOrders([...guests.map((g) => g.visitId), ...(usage ? [usage.visitId] : [])]),
+      orderOutlets: switchesOf(sp.businessType, id),
     });
   }
   for (const r of hotel?.rooms ?? []) {
@@ -486,6 +531,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       phase: null,
       plannedEnd: null,
       orders: sumOrders(r.stay ? [r.stay.visitId] : []),
+      orderOutlets: switchesOf(ROOM_BUSINESS_TYPE, null),
     });
   }
 
@@ -914,5 +960,12 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/admin/room-categories', { preHandler: admin }, async (req) => saveCategory(deps, null, req.body, ctxOf(req)));
   app.put('/api/admin/room-categories/:id', { preHandler: admin }, async (req) => saveCategory(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   app.post('/api/admin/room-categories/defaults', { preHandler: admin }, async (req) => createDefaultCategories(deps, ctxOf(req)));
+  // 房间点单能力开关（8.2.37 第六项）：按房型批量设、单间覆盖；与房型的其他设置分开存，不动房型的版本号
+  app.put('/api/admin/room-categories/:id/order-outlets', { preHandler: guard('settings.manage') }, async (req) =>
+    saveOrderSwitches(deps, { categoryId: parse(idParam, req.params).id }, req.body, ctxOf(req)),
+  );
+  app.put('/api/admin/room-categories/spaces/:id/order-outlets', { preHandler: guard('settings.manage') }, async (req) =>
+    saveOrderSwitches(deps, { spaceId: parse(idParam, req.params).id }, req.body, ctxOf(req)),
+  );
   registerRoomCenterRulesRoutes(app, deps);
 }
