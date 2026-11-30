@@ -5,7 +5,7 @@
 // 发出去没收到结果的消息存在手机上（按人、按会话；与网页一样可以「重发」（同一个操作编号）或「不发了」——不发了只是不再管，
 // 门店系统其实收到了的下一次取新消息就会出来，2 分钟内还能撤回）。
 
-import type { ImConversationItem, ImMember, ImMessage, ImMessageKind, ImRead } from '../../../src/shared/oa-im';
+import type { ImConversationDetail, ImConversationItem, ImMember, ImMessage, ImMessageKind, ImRead, ImRole } from '../../../src/shared/oa-im';
 import { shortTime } from './format';
 
 /** 打开的会话、会话列表多久问一次（与门店系统 IM_POLL_MS 一样） */
@@ -166,9 +166,11 @@ export function mentionsOf(text: string, picked: readonly { id: number; name: st
 
 export interface PendingMessage {
   clientKey: string;
-  kind: 'text' | 'image';
+  kind: 'text' | 'image' | 'file';
   body: string;
   attachmentId: number | null;
+  /** 发文件时的文件名（「没发出去」那里写） */
+  fileName?: string;
   mentions: number[];
   mentionAll: boolean;
   at: number;
@@ -207,4 +209,85 @@ export function dropPendingMessage(staffId: number, conversationId: number, clie
   } catch {
     // 删不掉：下次照样显示「没发出去」，可以再点「不发了」
   }
+}
+
+// ── 群（1.7.1）：建群、群设置；规则与门店系统 shared/oa-im 一样（tests/im.test.ts 对着核对），门店系统照样当场核对 ──
+
+/** 群聊连自己至少几人、最多几人；群名、群公告最多几个字 */
+export const GROUP_MIN = 3;
+export const GROUP_MAX = 500;
+export const GROUP_NAME_MAX = 30;
+export const NOTICE_MAX = 500;
+
+/** 群主、管理员：拉人、改群名、发公告 */
+export const canManageGroup = (role: ImRole) => role === 'owner' || role === 'admin';
+
+/** 能不能把 target 移出群：群主移管理员与成员，管理员只移成员；部门同步进来的不能移；不能移自己 */
+export function canKick(me: { staffId: number; role: ImRole }, target: ImMember): boolean {
+  if (target.staffId === me.staffId || target.source === 'dept') return false;
+  if (me.role === 'owner') return target.role !== 'owner';
+  return me.role === 'admin' && target.role === 'member';
+}
+
+/** 成员身份的小标签 */
+export const roleTag = (m: ImMember) => (m.role === 'owner' ? '群主' : m.role === 'admin' ? '管理员' : m.source === 'dept' ? '本部门' : '');
+
+export type MemberAction = '发消息' | '设为管理员' | '取消管理员' | '转让群主' | '移出群聊';
+
+/** 点一位成员能做什么（自己没有；解散了的群只能发消息） */
+export function memberActions(me: { staffId: number; role: ImRole }, target: ImMember, dissolved: boolean): MemberAction[] {
+  if (target.staffId === me.staffId) return [];
+  const out: MemberAction[] = ['发消息'];
+  if (dissolved) return out;
+  if (me.role === 'owner' && target.role !== 'owner') out.push(target.role === 'admin' ? '取消管理员' : '设为管理员', '转让群主');
+  if (canKick(me, target)) out.push('移出群聊');
+  return out;
+}
+
+/** 能不能自己退：解散了的随时能退；群主要先转让；按部门进部门群的不能退 */
+export function leaveRule(d: Pick<ImConversationDetail, 'kind' | 'dissolved' | 'myRole' | 'members'>, meId: number): { canLeave: boolean; why: string } {
+  if (d.kind !== 'group') return { canLeave: false, why: '' };
+  if (d.dissolved) return { canLeave: true, why: '' };
+  if (d.myRole === 'owner') return { canLeave: false, why: '你是群主：要先把群主转让给别人才能退' };
+  const mine = d.members.find((m) => m.staffId === meId);
+  if (mine && mine.source === 'dept') return { canLeave: false, why: '你是按部门进的部门群，不能自己退；调到别的部门会自动出群' };
+  return { canLeave: true, why: '' };
+}
+
+/** 建群前核对：群名、人数（连自己） */
+export function groupDraftError(name: string, picked: number): string {
+  if (!name.trim()) return '请填写群名';
+  if ([...name.trim()].length > GROUP_NAME_MAX) return `群名最多 ${GROUP_NAME_MAX} 个字`;
+  if (picked + 1 < GROUP_MIN) return `群聊连自己至少 ${GROUP_MIN} 人；两个人请直接单聊`;
+  if (picked + 1 > GROUP_MAX) return `一个群最多 ${GROUP_MAX} 人`;
+  return '';
+}
+
+// ── 发文件（1.7.1）：从微信聊天里选一个文件，先传成附件（与门店系统能收的格式一样），再发 ──
+
+/** 单个附件最多多大（与门店系统 ATTACHMENT_MAX_BYTES 一样） */
+export const FILE_MAX_BYTES = 10 * 1024 * 1024;
+
+/** 能发的文件：扩展名 → 类型（与门店系统附件能收的一样；图片走「图片」） */
+export const FILE_MIME: Record<string, string> = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  zip: 'application/zip',
+  txt: 'text/plain',
+  csv: 'text/csv',
+};
+
+/** 选好的文件能不能发：不能的给一句话，能的给类型 */
+export function fileCheck(name: string, size: number): { mime: string; error: '' } | { mime: ''; error: string } {
+  const ext = (/\.([a-z0-9]+)$/i.exec(name)?.[1] ?? '').toLowerCase();
+  const mime = FILE_MIME[ext];
+  if (!mime) return { mime: '', error: '只能发 PDF、Word、Excel、PPT、文本、CSV 或 zip；图片请点「图片」' };
+  if (size > FILE_MAX_BYTES) return { mime: '', error: '文件不能超过 10MB' };
+  if (size <= 0) return { mime: '', error: '这个文件是空的' };
+  return { mime, error: '' };
 }

@@ -94,3 +94,9 @@
 .sheet-gap {
   margin-top: 24rpx;
 }
+.pending {
+  margin-bottom: 24rpx;
+}
+.pending-btn {
+  margin-top: 16rpx;
+}

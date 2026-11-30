@@ -6,9 +6,17 @@
   <block wx:else>
     <view class="gutter top">
       <input class="input search" value="{{q}}" placeholder="搜群名、名字、聊过的字" placeholder-class="input-placeholder" maxlength="30" bindinput="onSearch" aria-label="搜会话" />
-      <button class="btn secondary start" hover-class="pressed" hover-stay-time="120" bindtap="onStart">发起单聊</button>
+      <button class="btn secondary start" hover-class="pressed" hover-stay-time="120" bindtap="onStart">单聊</button>
+      <button class="btn secondary start" hover-class="pressed" hover-stay-time="120" bindtap="onNewGroup">建群</button>
     </view>
-    <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{state === 'empty' ? '还没有聊过' : ''}}" message="{{state === 'empty' ? '点「发起单聊」找同事说话' : error}}" bindretry="onRetry" />
+    <view wx:if="{{pendingGroup}}" class="gutter">
+      <view class="notice warn pending">
+        <view>{{pendingGroup}}</view>
+        <view class="t-caption">只能按原内容重新提交（门店认出来就回原来那个群，不会多建一个）；确认之前不能再建群。</view>
+        <button class="btn secondary block pending-btn" hover-class="pressed" hover-stay-time="120" loading="{{groupBusy}}" disabled="{{groupBusy}}" bindtap="onResendGroup">原样重提</button>
+      </view>
+    </view>
+    <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{state === 'empty' ? '还没有聊过' : ''}}" message="{{state === 'empty' ? '点「单聊」找同事说话，或者「建群」' : error}}" bindretry="onRetry" />
     <view wx:else class="gutter">
       <view wx:if="{{!rows.length}}" class="t-body muted empty">没有搜到</view>
       <view wx:else class="card list">
@@ -47,4 +55,6 @@
       </view>
     </view>
   </view>
+
+  <people-picker open="{{groupOpen}}" title="建群" with-name="{{true}}" count-self="{{true}}" confirm-label="建群" min="{{groupMin}}" exclude="{{selfIds}}" busy="{{groupBusy}}" error="{{groupError}}" bindconfirm="onGroupConfirm" bindclose="onCloseGroup" />
 </view>

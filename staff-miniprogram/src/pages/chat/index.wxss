@@ -163,3 +163,10 @@
 .sheet-gap {
   margin-top: 24rpx;
 }
+.receipt.tappable {
+  color: var(--ink-2);
+}
+.names {
+  margin-top: 8rpx;
+  word-break: break-all;
+}

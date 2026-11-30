@@ -4,6 +4,7 @@
     "pages/learn/index",
     "pages/messages/index",
     "pages/chat/index",
+    "pages/group/index",
     "pages/workbench/index",
     "pages/me/index",
     "pages/login/index",
@@ -72,7 +73,8 @@
   },
   "usingComponents": {
     "nav-bar": "/components/nav-bar/index",
-    "state-view": "/components/state-view/index"
+    "state-view": "/components/state-view/index",
+    "people-picker": "/components/people-picker/index"
   },
   "requiredPrivateInfos": ["getLocation"],
   "permission": {

@@ -2,7 +2,8 @@
 // 开着时每 3 秒取一次新消息（after 只算取到的、since 接着取撤回；有系统消息就重新取会话详情），页面显示着才报已读。
 // 发文字（群里打「@」能选人，选过的名字还留在文字里才算 @）、发图片（拍或从相册选，先传成附件）；发出去先存在手机上（存不下就不发），
 // 没收到结果的写「没发出去」，可以「重发」（同一个操作编号，不会多一条）或「不发了」。自己的 2 分钟内长按撤回。
-// 群公告写在上面；解散了的群只能看。「成员」里看成员、退群（部门群同步进来的、群主不能退）。
+// 群公告写在上面；解散了的群只能看。1.7.1 起：发文件（从微信聊天里选，先传成附件）；群里点「几人已读」看谁读了、谁没读；
+// 上面的「群设置」进单独一页（pages/group：群名、公告、成员、拉人、设管理员、转让、移出、退群、解散）。
 // 接口：GET /api/oa/im/conversations/:id、…/messages、…/poll，POST …/messages、…/read、…/leave、/api/oa/im/messages/:id/revoke（网页同一套）。
 
 import type { StaffMpMe, StaffMpMediaLink } from '../../../../src/shared/staffmp';
@@ -13,6 +14,7 @@ import {
   applyMention,
   bubbleOf,
   dropPendingMessage,
+  fileCheck,
   loadPendingMessages,
   mentionCandidates,
   mentionQuery,
@@ -20,12 +22,13 @@ import {
   mergeMessages,
   nextCursor,
   POLL_MS,
+  readersOf,
   receiptText,
   savePendingMessage,
   TEXT_MAX,
 } from '../../utils/im';
 import type { Bubble, PendingMessage } from '../../utils/im';
-import { choosePhotos, uploadPhoto } from '../../utils/photo';
+import { chooseChatFile, choosePhotos, uploadFile, uploadPhoto } from '../../utils/photo';
 import { largeTextOn } from '../../utils/prefs';
 import { uuid } from '../../utils/uuid';
 
@@ -65,10 +68,12 @@ Page({
     text: '',
     sending: false,
     candidates: [] as { id: number; name: string }[],
-    membersOpen: false,
-    members: [] as { staffId: number; name: string; tag: string }[],
-    leaveText: '',
-    canLeave: false,
+    /** 群里点「几人已读」：谁读了、谁没读（最后一条自己发的） */
+    readersOpen: false,
+    readCount: 0,
+    readText: '',
+    unreadCount: 0,
+    unreadText: '',
   },
 
   onLoad(q: Record<string, string | undefined>) {
@@ -166,24 +171,12 @@ Page({
   renderDetail() {
     if (!detail || !me) return;
     const d = detail;
-    const mine = d.members.find((m) => m.staffId === me!.staff.id);
-    let leaveText = '';
-    let canLeave = false;
-    if (d.kind === 'group') {
-      if (d.dissolved) canLeave = true;
-      else if (d.myRole === 'owner') leaveText = '你是群主：要先把群主转让给别人才能退（转让在下一版）';
-      else if (mine && mine.source === 'dept') leaveText = '你是按部门进的部门群，不能自己退';
-      else canLeave = true;
-    }
     this.setData({
       title: d.title,
       group: d.kind === 'group',
       dissolved: d.dissolved,
       notice: d.notice ? d.notice.text : '',
       memberCount: d.members.length,
-      members: d.members.map((m) => ({ staffId: m.staffId, name: m.name, tag: m.role === 'owner' ? '群主' : m.role === 'admin' ? '管理员' : m.source === 'dept' ? '本部门' : '' })),
-      leaveText,
-      canLeave,
     });
   },
 
@@ -194,7 +187,10 @@ Page({
     const now = Date.now();
     const bubbles = messages.map((m) => ({ ...bubbleOf(m, meId, now), thumb: m.attachment && thumbs[m.attachment.id] && thumbs[m.attachment.id]!.expiresAt > now ? thumbs[m.attachment.id]!.url : '' }));
     const lastMine = [...messages].reverse().find((m) => m.senderId === meId && m.kind !== 'system' && !m.revoked);
-    const failed = loadPendingMessages(meId, this.data.id).map((p) => ({ clientKey: p.clientKey, text: p.kind === 'image' ? '[图片]' : p.body }));
+    const failed = loadPendingMessages(meId, this.data.id).map((p) => ({
+      clientKey: p.clientKey,
+      text: p.kind === 'image' ? '[图片]' : p.kind === 'file' ? `[文件] ${p.fileName ?? ''}` : p.body,
+    }));
     this.setData({ bubbles, failed, receipt: lastMine ? receiptText(detail.kind, lastMine.id, detail.members, reads, meId) : '' });
     if (toBottom) wx.nextTick(() => wx.pageScrollTo({ scrollTop: 1000000, duration: 0 }));
     this.loadThumbs();
@@ -286,6 +282,32 @@ Page({
     }
   },
 
+  /** 发文件（1.7.1）：从微信聊天里选一个，核对格式与大小，先传成附件再发 */
+  async onFile() {
+    if (!me || this.data.sending) return;
+    try {
+      const f = await chooseChatFile();
+      if (!f) return;
+      const ok = fileCheck(f.name, f.size);
+      if (ok.error) {
+        wx.showToast({ title: ok.error, icon: 'none' });
+        return;
+      }
+      this.setData({ sending: true });
+      const a = await uploadFile(f.path, f.name, ok.mime);
+      const p: PendingMessage = { clientKey: uuid(), kind: 'file', body: '', attachmentId: a.id, fileName: a.fileName, mentions: [], mentionAll: false, at: Date.now() };
+      if (!savePendingMessage(me.staff.id, this.data.id, p)) {
+        wx.showToast({ title: '手机上存不下，为了不重复没有发', icon: 'none' });
+        return;
+      }
+      await this.deliver(p);
+    } catch (e) {
+      wx.showToast({ title: `文件没发出去：${messageOf(e)}`, icon: 'none' });
+    } finally {
+      this.setData({ sending: false });
+    }
+  },
+
   /** 交一条（第一次或重发，同一个操作编号）：成功或明确被拒都从手机上删掉；别的留着写「没发出去」 */
   async deliver(p: PendingMessage) {
     if (!me) return;
@@ -351,9 +373,9 @@ Page({
       }
       const ext = (/\.([a-z0-9]+)$/i.exec(b.fileName)?.[1] ?? '').toLowerCase();
       if (OPENABLE.indexOf(ext) < 0) {
-      wx.showToast({ title: '这种文件小程序里打不开', icon: 'none' });
-      return;
-    }
+        wx.showToast({ title: '这种文件小程序里打不开，请在电脑上看', icon: 'none' });
+        return;
+      }
       const path = await download(`/oa/attachments/${b.attachmentId}`);
       wx.openDocument({ filePath: path, fileType: ext as 'pdf', showMenu: false });
     } catch (err) {
@@ -386,36 +408,36 @@ Page({
     });
   },
 
-  // ── 成员、退群 ──
+  // ── 群设置、已读名单 ──
 
-  onMembers() {
-    this.setData({ membersOpen: true });
+  onSettings() {
+    wx.navigateTo({ url: `/pages/group/index?id=${this.data.id}` });
   },
 
-  onCloseMembers() {
-    this.setData({ membersOpen: false });
+  onReceipt() {
+    if (!me || !detail || detail.kind !== 'group') return;
+    const meId = me.staff.id;
+    const lastMine = [...messages].reverse().find((m) => m.senderId === meId && m.kind !== 'system' && !m.revoked);
+    if (!lastMine) return;
+    const { read, unread } = readersOf(
+      lastMine.id,
+      detail.members.filter((m) => m.staffId !== meId),
+      reads.filter((r) => r.staffId !== meId),
+    );
+    this.setData({
+      readersOpen: true,
+      readCount: read.length,
+      readText: read.length ? read.map((m) => m.name).join('、') : '还没有人读',
+      unreadCount: unread.length,
+      unreadText: unread.length ? unread.map((m) => m.name).join('、') : '都读了',
+    });
+  },
+
+  onCloseReaders() {
+    this.setData({ readersOpen: false });
   },
 
   noop() {},
-
-  onLeave() {
-    wx.showModal({
-      title: '退出这个群？',
-      content: '退了以后收不到这个群的消息；要回来得请群主或管理员再拉你。',
-      confirmText: '退出',
-      cancelText: '先不退',
-      success: async (r) => {
-        if (!r.confirm) return;
-        try {
-          await call('POST', `/oa/im/conversations/${this.data.id}/leave`, {});
-          wx.showToast({ title: '已退出', icon: 'success' });
-          wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/messages/index' }) });
-        } catch (err) {
-          wx.showToast({ title: messageOf(err), icon: 'none' });
-        }
-      },
-    });
-  },
 
   onRetry() {
     this.setData({ state: 'loading' });

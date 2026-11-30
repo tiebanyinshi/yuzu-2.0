@@ -23,10 +23,10 @@ export const STAFFMP_PASSTHROUGH = [
 ] as const;
 
 /**
- * 员工小程序上能「确认作废」的操作（/api/staffmp/ops/:key/abandon，第 2.8 节）：打卡、发起申请、处理审批；1.4.0 起加保存排班、发布排班、排班授权，1.6.0 起加人脸录入。
+ * 员工小程序上能「确认作废」的操作（/api/staffmp/ops/:key/abandon，第 2.8 节）：打卡、发起申请、处理审批；1.4.0 起加保存排班、发布排班、排班授权，1.6.0 起加人脸录入，1.7.1 起加建群。
  * 原样重提被门店明确拒绝时，小程序先作废原编号再下结论（AGENTS.md「结果待确认」）
  */
-export const STAFFMP_FENCE_TYPES = ['oa_punch', 'oa_approval_submit', 'oa_approval_act', 'oa_schedule_save', 'oa_schedule_publish', 'oa_schedule_grant', 'oa_face_enroll'] as const;
+export const STAFFMP_FENCE_TYPES = ['oa_punch', 'oa_approval_submit', 'oa_approval_act', 'oa_schedule_save', 'oa_schedule_publish', 'oa_schedule_grant', 'oa_face_enroll', 'oa_im_group'] as const;
 
 /** 小程序把接口回来的地址（例如附件的 /api/oa/attachments/12）换成员工小程序端口上的地址 */
 export function staffMpPath(path: string): string {

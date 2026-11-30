@@ -3,7 +3,7 @@
   <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
   <block wx:else>
     <view class="gutter head">
-      <view wx:if="{{group}}" class="link members-link" bindtap="onMembers" aria-role="button">成员（{{memberCount}}）</view>
+      <view wx:if="{{group}}" class="link members-link" bindtap="onSettings" aria-role="button">群设置（{{memberCount}} 人）</view>
     </view>
     <view wx:if="{{notice}}" class="gutter"><view class="notice info notice-bar">公告：{{notice}}</view></view>
 
@@ -24,7 +24,7 @@
           <view class="meta t-caption num">{{item.time}}<text wx:if="{{item.mentionMe}}" class="at"> · @我</text></view>
         </view>
       </block>
-      <view wx:if="{{receipt}}" class="receipt t-caption">{{receipt}}</view>
+      <view wx:if="{{receipt}}" class="receipt t-caption {{group ? 'tappable' : ''}}" bindtap="onReceipt" aria-role="{{group ? 'button' : 'text'}}">{{receipt}}<text wx:if="{{group}}"> ›</text></view>
       <view wx:for="{{failed}}" wx:key="clientKey" class="msg mine">
         <view class="bubble failed"><view class="text">{{item.text}}</view></view>
         <view class="meta t-caption fail-actions">
@@ -43,6 +43,7 @@
         </view>
         <view class="compose-row">
           <view class="img-btn" hover-class="pressed" hover-stay-time="120" bindtap="onImage" aria-role="button" aria-label="发图片">图片</view>
+          <view class="img-btn" hover-class="pressed" hover-stay-time="120" bindtap="onFile" aria-role="button" aria-label="发文件">文件</view>
           <textarea class="input box" value="{{text}}" auto-height maxlength="2000" fixed cursor-spacing="16" placeholder="{{group ? '说点什么，打 @ 可以选人' : '说点什么'}}" placeholder-class="input-placeholder" bindinput="onInput" aria-label="消息" />
           <button class="btn primary send" hover-class="pressed" hover-stay-time="120" disabled="{{sending || !text}}" bindtap="onSend">发送</button>
         </view>
@@ -50,17 +51,13 @@
     </view>
   </block>
 
-  <view wx:if="{{membersOpen}}" class="mask" bindtap="onCloseMembers">
-    <view class="sheet" catchtap="noop" role="dialog" aria-label="群成员">
-      <view class="t-title-s">群成员（{{memberCount}}）</view>
-      <view class="card list sheet-gap">
-        <view wx:for="{{members}}" wx:key="staffId" class="row">
-          <view class="row-main"><view class="row-title">{{item.name}}</view></view>
-          <view wx:if="{{item.tag}}" class="tag neutral">{{item.tag}}</view>
-        </view>
-      </view>
-      <view wx:if="{{leaveText}}" class="t-caption sheet-gap">{{leaveText}}</view>
-      <button wx:if="{{canLeave}}" class="btn danger block sheet-gap" hover-class="pressed" hover-stay-time="120" bindtap="onLeave">退出群聊</button>
+  <view wx:if="{{readersOpen}}" class="mask" bindtap="onCloseReaders">
+    <view class="sheet" catchtap="noop" role="dialog" aria-label="已读名单">
+      <view class="t-title-s">我最后一条消息</view>
+      <view class="t-caption sheet-gap">已读（{{readCount}}）</view>
+      <view class="t-body names">{{readText}}</view>
+      <view class="t-caption sheet-gap">未读（{{unreadCount}}）</view>
+      <view class="t-body names">{{unreadText}}</view>
     </view>
   </view>
 </view>
