@@ -69,6 +69,7 @@ export const CATEGORY_LABELS: Record<AcademyCategory, string> = {
   system: '系统小课堂',
   safety: '安全',
   management: '管理',
+  humanities: '人文素养',
 };
 
 export const KIND_LABELS: Record<AcademyLessonKind, string> = { article: '图文课件', file: '视频 / 文件', quiz: '测验', practical: '实操签核' };
