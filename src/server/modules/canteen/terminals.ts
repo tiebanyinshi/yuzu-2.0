@@ -5,7 +5,7 @@
 // 配对码 8 位、15 分钟内有效、用一次；同一来源 IP 输错太多次先拦下（与柚子饭堂登录同一个限次）。
 // 员工食堂模块关着时终端接口一律拒绝（与 /api/erp/canteen 一样）。
 
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { MEALS, type CanteenCheckinRow, type CheckinResult, type Meal } from '@shared/canteen';
@@ -27,13 +27,14 @@ import { AppError, conflict, notFound, unauthorized, unprocessable } from '../..
 import { idParam, parse } from '../../lib/validate';
 import { enabledErpModules } from '../erp';
 import { canteenToday, CHECKIN_ROW, recordCheckin } from './checkins';
-import { AttemptLimiter } from './portal-auth';
+import { AttemptLimiter, canteenTokenHash } from './portal-auth';
 
 export const TERMINAL_COOKIE = 'yuzu_canteen_terminal';
 /** 设备钥匙的 Cookie 留一年（终端一直开着；停用或重新配对时作废） */
 const TERMINAL_COOKIE_DAYS = 365;
 
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+/** 配对码、设备钥匙库里只存 sha256（与饭堂会话的令牌同一个算法） */
+const sha256 = canteenTokenHash;
 
 function newPairCode(): string {
   let code = '';
