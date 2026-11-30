@@ -5,6 +5,8 @@
 import { Link } from 'react-router';
 import { ArrowRight, Settings2, ShieldCheck, UtensilsCrossed, type LucideIcon } from 'lucide-react';
 import { ADMIN_SECTIONS, type AdminSection } from '@shared/admin';
+import type { Permission } from '@shared/permissions';
+import { useCan } from '../../lib/session';
 import { Card } from '../../components/ui';
 import { AdminPage, useAdminSections } from './AdminShell';
 
@@ -13,6 +15,8 @@ interface AppCard {
   icon: LucideIcon;
   tone: string;
   hint: string;
+  /** 改设置要的权限：没有的不出「设置」（只能看的进去也只看得到能看的页签，Codex 审查 #89） */
+  settingsPerm: Permission;
 }
 
 const APPS: readonly AppCard[] = [
@@ -21,17 +25,20 @@ const APPS: readonly AppCard[] = [
     icon: UtensilsCrossed,
     tone: 'bg-yuzu-soft text-yuzu-deep',
     hint: '今天的用餐、菜单、用餐记录、柚子信箱、饭点提醒',
+    settingsPerm: 'canteen.manage',
   },
   {
     section: 'patrol',
     icon: ShieldCheck,
     tone: 'bg-lake-soft text-lake',
     hint: '每天的巡场清单与记录、场所与二维码、巡场间隔',
+    settingsPerm: 'patrol.manage',
   },
 ];
 
 export function AppsWorkbench() {
   const visible = new Set(useAdminSections());
+  const can = useCan();
   return (
     <AdminPage section="apps" description="WCP 的应用都放在这里：打开应用管理日常，点「设置」改这个应用的规则。员工在员工小程序的工作台里使用这些应用。">
       <div className="grid gap-3 sm:grid-cols-2" data-testid="apps-workbench">
@@ -59,13 +66,15 @@ export function AppsWorkbench() {
                   >
                     打开 <ArrowRight className="size-4" />
                   </Link>
-                  <Link
-                    to={`${s.path}?tab=settings`}
-                    className="tap relative inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-line px-4 text-[14px] font-semibold text-ink-2"
-                    data-testid={`apps-settings-${app.section}`}
-                  >
-                    <Settings2 className="size-4" /> 设置
-                  </Link>
+                  {can(app.settingsPerm) && (
+                    <Link
+                      to={`${s.path}?tab=settings`}
+                      className="tap relative inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-line px-4 text-[14px] font-semibold text-ink-2"
+                      data-testid={`apps-settings-${app.section}`}
+                    >
+                      <Settings2 className="size-4" /> 设置
+                    </Link>
+                  )}
                 </div>
               ) : (
                 <p className="mt-auto text-[13px] text-ink-3" data-testid={`apps-locked-${app.section}`}>
