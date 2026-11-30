@@ -246,10 +246,12 @@ describe('算权限', () => {
     const subject = { role: 'clerk' as const, duties: [], position: 'front.staff' as PositionKey };
     const base = permissionsOf(subject);
     expect(base).toEqual(positionDefaults('front.staff', ALL_PERMISSIONS));
-    const tuned = permissionsOf(subject, { roles: {}, positions: { 'front.staff': { add: ['ledger.readHistory', 'staff.manage'], remove: ['recharge.create'] } } });
+    const tuned = permissionsOf(subject, { roles: {}, positions: { 'front.staff': { add: ['ledger.readHistory', 'settings.manage', 'staff.manage'], remove: ['recharge.create'] } } });
     expect(tuned).toContain('ledger.readHistory');
     expect(tuned).not.toContain('recharge.create');
-    expect(tuned).not.toContain('staff.manage');
+    expect(tuned).not.toContain('settings.manage');
+    // 8.2.44：「管理员工账号」不再只属于总裁（店主：人事要给员工账号管理），岗位上能加
+    expect(tuned).toContain('staff.manage');
     const mine = permissionsOf(
       { ...subject, adjust: { add: ['recharge.create'], remove: ['ledger.readHistory'] } },
       { roles: {}, positions: { 'front.staff': { add: ['ledger.readHistory'], remove: ['recharge.create'] } } },

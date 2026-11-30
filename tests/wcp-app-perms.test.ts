@@ -93,3 +93,42 @@ describe('巡场只认保安部（8.2.44）', () => {
     expect((await owner('GET', '/api/erp/patrol/settings')).body.patrolStaffCount).toBe(2);
   });
 });
+
+describe('人事管员工账号与岗位权限（8.2.44，店主「人事要给员工账号管理和岗位权限」）', () => {
+  it('人力行政部负责人能开、改普通账号，能调岗位权限；碰不了总裁、技术支持部的账号，加不了「修改经营规则」', async () => {
+    await account('13800000301', '人事主管', 'hr.lead');
+    const hr = await login(ctx.app, '13800000301');
+    const perms = await permissionsOf('13800000301');
+    expect(perms).toEqual(expect.arrayContaining(['staff.manage', 'positions.manage']));
+    expect(perms).not.toContain('settings.manage');
+
+    // 开普通账号可以；开技术支持部、总裁的不行
+    const ok = await api(ctx.app, hr, 'POST', '/api/staff', { phone: '13800000302', displayName: '新前厅', position: 'front.staff', empNo: null, password: PASSWORD });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+    expect((await api(ctx.app, hr, 'POST', '/api/staff', { phone: '13800000303', displayName: '想当技术', position: 'tech.staff', empNo: null, password: PASSWORD })).status).toBe(403);
+    expect((await api(ctx.app, hr, 'POST', '/api/staff', { phone: '13800000304', displayName: '想当总裁', position: 'president', empNo: null, password: PASSWORD })).status).toBe(403);
+    // 把普通账号改成技术支持部不行；重置总裁的密码不行；给总裁办离职不行
+    const newId = Number(ok.body.id);
+    expect((await api(ctx.app, hr, 'PUT', `/api/staff/${newId}`, { displayName: '新前厅', active: true, position: 'tech.lead' })).status).toBe(403);
+    expect((await api(ctx.app, hr, 'POST', `/api/staff/${ctx.ownerId}/reset-password`)).status).toBe(403);
+    const [prof] = await ctx.sql<{ version: number }[]>`SELECT version FROM staff_profiles WHERE staff_id = ${ctx.ownerId}`;
+    const leave = await api(ctx.app, hr, 'POST', `/api/oa/employees/${ctx.ownerId}/leave`, { leaveDate: '2026-11-30', version: prof?.version ?? 0 });
+    expect(leave.status, JSON.stringify(leave.body)).toBe(403);
+    // 员工小程序的开关照旧只有总裁能改
+    expect((await api(ctx.app, hr, 'PUT', '/api/admin/staffmp/settings', { enabled: true })).status).toBe(403);
+    // 改自己的姓名可以（不会被「不能取消自己的总裁」挡住）
+    const [me] = await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = '13800000301'`;
+    expect((await api(ctx.app, hr, 'PUT', `/api/staff/${me!.id}`, { displayName: '人事主管甲', active: true })).status).toBe(200);
+
+    // 岗位权限：能给前厅员工加一项；加「修改经营规则」不行
+    const view = (await api(ctx.app, hr, 'GET', '/api/admin/position-catalog')).body as {
+      departments: { positions: { key: string; suggested: string[]; version: string }[] }[];
+    };
+    const front = view.departments.flatMap((d) => d.positions).find((p) => p.key === 'front.staff')!;
+    const saved = await api(ctx.app, hr, 'PUT', '/api/admin/position-catalog/front.staff', { permissions: [...front.suggested, 'ledger.readHistory'], version: front.version });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const after = (await api(ctx.app, hr, 'GET', '/api/admin/position-catalog')).body as typeof view;
+    const front2 = after.departments.flatMap((d) => d.positions).find((p) => p.key === 'front.staff')!;
+    expect((await api(ctx.app, hr, 'PUT', '/api/admin/position-catalog/front.staff', { permissions: [...front2.suggested, 'settings.manage'], version: front2.version })).status).toBe(400);
+  });
+});

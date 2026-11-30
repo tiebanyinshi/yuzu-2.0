@@ -26,3 +26,14 @@ INSERT INTO position_suggestions (position_key, permission)
 SELECT c.key, p.permission FROM position_catalog c CROSS JOIN unnest(ARRAY['canteen.menu', 'canteen.checkin', 'canteen.mailbox']) AS p (permission)
 WHERE c.key = 'gmo'
 ON CONFLICT DO NOTHING;
+
+-- 人事管员工账号与岗位权限（店主 2026-11-30「人事要给员工账号管理和岗位权限」）：人力行政部负责人加「管理员工账号」（staff.manage，
+-- 8.2.44 起不再只属于总裁）与新的「岗位权限」（positions.manage，只管按岗位调权限，不含其他经营规则）。
+-- 开、改、重置密码、办离职碰到总裁与技术支持部的账号照旧只有总裁能做（staff.ts / org.ts 的 isTopAccount）。
+INSERT INTO position_config_log (staff_id, action, position_key, detail)
+SELECT NULL, 'suggestions', key, '{"added": ["staff.manage", "positions.manage"], "removed": [], "note": "8.2.44 人事管员工账号与岗位权限（迁移 781）"}'::jsonb
+FROM position_catalog WHERE key = 'hr.lead';
+INSERT INTO position_suggestions (position_key, permission)
+SELECT c.key, p.permission FROM position_catalog c CROSS JOIN unnest(ARRAY['staff.manage', 'positions.manage']) AS p (permission)
+WHERE c.key = 'hr.lead'
+ON CONFLICT DO NOTHING;

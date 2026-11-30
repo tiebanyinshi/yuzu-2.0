@@ -393,6 +393,8 @@ export const PERMISSIONS = {
   'mp.food': { roles: ['owner', 'store_manager'] },
   'mp.booking': { roles: ['owner', 'store_manager'] },
   'settings.manage': { roles: ['owner'] },
+  /** 岗位权限（8.2.44，店主 2026-11-30「人事要给员工账号管理和岗位权限」）：按岗位调整权限（分部门岗位职权配置、旧岗位的权限表），不含其他经营规则；岗位默认给人力行政部负责人 */
+  'positions.manage': { roles: ['owner'] },
   'audit.read': { roles: ['owner', 'store_manager'] },
   // ── 数据看板（v0.6.0；当日看板仍按「查看当日流水与日结」）──
   /** 经营总览：任选时段的营业额、客流、客单价、收款与部门构成、环比（总经理看） */
@@ -441,7 +443,8 @@ export type Permission = keyof typeof PERMISSIONS;
 export const ALL_PERMISSIONS = Object.keys(PERMISSIONS) as Permission[];
 
 /** 只属于店主、不能在后台授给其他岗位的权限：管理员工账号、修改经营规则（含岗位权限本身）、导入期初余额 */
-export const LOCKED_PERMISSIONS: readonly Permission[] = ['staff.manage', 'settings.manage', 'wallet.opening'];
+// 8.2.44：「管理员工账号」放开给人事（店主 2026-11-30），开、改总裁与技术支持部的账号照旧只有他们自己能（staff.ts 的 assertTopAccount）
+export const LOCKED_PERMISSIONS: readonly Permission[] = ['settings.manage', 'wallet.opening'];
 
 /**
  * 与财务隔离的权限（8.0.4，HY14）：有这些职责的账号一律没有，后台岗位权限加了也不生效；店主不受限制。
@@ -703,6 +706,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'mp.food': '小程序扫码点餐：开关、可点的菜、打印桌码、看点单记录',
   'mp.booking': '小程序预约：开关、可约的项目与房间、看小程序的预约',
   'settings.manage': '修改经营规则设置',
+  'positions.manage': '岗位权限：按岗位调整权限',
   'audit.read': '查看操作审计',
   'report.executive': '看经营总览（任选时段、环比）',
   'report.members': '看会员总览（储值、新增、活跃、等级）',
@@ -854,7 +858,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
   { title: '业财法审批', items: ['gf.roles'] },
   { title: '当场授权', items: ['auth.overLimit', 'auth.vipOverride', 'auth.discount', 'auth.memberRefund', 'auth.memberPhone', 'auth.companyCharge'] },
   { title: '数据看板', items: ['report.executive', 'report.members', 'report.technicians', 'report.commission', 'marketing.cost'] },
-  { title: '管理后台', items: ['staff.manage', 'staff.dept', 'catalog.manage', 'emenu.manage', 'technician.manage', 'settings.manage', 'audit.read'] },
+  { title: '管理后台', items: ['staff.manage', 'staff.dept', 'positions.manage', 'catalog.manage', 'emenu.manage', 'technician.manage', 'settings.manage', 'audit.read'] },
   { title: 'UI 工作台', items: ['studio.edit', 'studio.publish'] },
   { title: '前台风控', items: ['frontdesk.blacklist', 'auth.checkinRisk'] },
   { title: '餐饮：按出品口下单', items: ['dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit'] },

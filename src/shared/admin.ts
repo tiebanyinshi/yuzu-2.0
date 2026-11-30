@@ -78,7 +78,7 @@ export const ADMIN_SECTIONS = {
   stores: { path: '/admin/stores', label: '门店与主体', perms: ['settings.manage'] },
   // 8.1.18（GW6）：部门负责人有「管理本部门员工账号」，不进后台首页也看得到这个分区，只看得到本部门的员工
   staff: { path: '/admin/staff', label: '员工账号', perms: ['staff.manage', 'staff.dept'] },
-  permissions: { path: '/admin/permissions', label: '岗位权限', perms: ['settings.manage', 'audit.read'] },
+  permissions: { path: '/admin/permissions', label: '岗位权限', perms: ['settings.manage', 'positions.manage', 'audit.read'] },
   // OA 办公（docs/OA.md 第 4 节）：部门上级与主管、员工档案（工号、手机号、入职 / 离职）、办理离职；人力行政部负责人不进后台首页也看得到
   org: { path: '/admin/org', label: '组织架构', perms: ['hr.org', 'staff.manage'] },
   // OA-04（docs/OA.md 第 7 节）：班次、打卡点、考勤组、排班；人力行政部不进后台首页也看得到。OA-05：部门负责人只看本部门的排班

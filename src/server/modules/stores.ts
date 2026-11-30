@@ -11,7 +11,8 @@ import { isUniqueViolation, type Db } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
-import { badRequest, conflict, notFound } from '../lib/errors';
+import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
+import { isTopAccount } from '@shared/positions';
 import { runWithStoreSet } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 
@@ -288,8 +289,10 @@ export function registerStoreRoutes(app: FastifyInstance, { sql }: Deps) {
     const before = new Set((await sql<{ storeId: number }[]>`SELECT store_id FROM staff_stores WHERE staff_id = ${id}`).map((r) => Number(r.storeId)));
     if (wanted.some((x) => !mine.has(x) && !before.has(x))) throw badRequest('只能挂你自己能进的门店');
     await sql.begin(async (tx) => {
-      const [staff] = await tx<{ role: string }[]>`SELECT role FROM staff WHERE id = ${id} FOR NO KEY UPDATE`;
+      const [staff] = await tx<{ role: string; position: string | null }[]>`SELECT role, position FROM staff WHERE id = ${id} FOR NO KEY UPDATE`;
       if (!staff) throw notFound('员工不存在');
+      // 8.2.44：总裁、技术支持部的门店只有最高权限的人能调（人事有「管理员工账号」也不行）
+      if (!isTopAccount(req.actor.role, req.actor.position) && isTopAccount(staff.role, staff.position)) throw forbidden('总裁、技术支持部的账号只有总裁能改');
       const found = await tx<{ id: number }[]>`SELECT id FROM stores WHERE id IN ${tx(wanted)} AND active FOR KEY SHARE`;
       if (found.length !== wanted.length) throw badRequest('有的门店不存在或已停用');
       await tx`DELETE FROM staff_stores WHERE staff_id = ${id} AND NOT (store_id IN ${tx(wanted)})`;

@@ -71,6 +71,8 @@ describe('岗位职权数据（P04）', () => {
         'hr.lead',
         'hr.staff',
         'gmo',
+        // 781 第二段：人力行政部负责人加「管理员工账号」「岗位权限」
+        'hr.lead',
       ].map((k) => ['suggestions', k]),
     );
     await expect(ctx.sql`DELETE FROM position_config_log`).rejects.toThrow();
@@ -143,7 +145,7 @@ describe('分部门岗位职权配置（P05）', () => {
     const stale = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/position-catalog/kangmei.staff', { permissions: before.suggested, version: before.version });
     expect(stale.body.error.code).toBe('POSITION_STALE');
     // 总裁专属
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/position-catalog/kangmei.staff', { permissions: ['staff.manage'], version: after.version })).status).toBe(400);
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/position-catalog/kangmei.staff', { permissions: ['settings.manage'], version: after.version })).status).toBe(400);
     // 没有「修改经营规则」的改不了
     expect((await api(ctx.app, ctx.clerk, 'PUT', '/api/admin/position-catalog/kangmei.staff', { permissions: [], version: after.version })).status).toBe(403);
     // 总裁没有这一行

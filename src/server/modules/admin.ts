@@ -44,7 +44,7 @@ import { loadPaymentRules, PAYMENT_RULES_KEY } from './payments/rules';
 import { loadExpenseRules } from './expenses';
 import { loadCanteenSettings } from './canteen/settings';
 import { loadPatrolSettings } from './patrol/core';
-import { guard, guardAny } from '../auth/guard';
+import { guardAny } from '../auth/guard';
 import { loadRoleOverrides } from '../auth/role-permissions';
 import { applyAdjust, hasAllPermissions, isCustomPosition, POSITION_KEYS, positionLabel, type PositionOverrides } from '@shared/positions';
 import { writeAudit } from '../lib/audit';
@@ -1659,10 +1659,10 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/admin/rules', { preHandler: guardAny('settings.manage', 'audit.read') }, async () => ruleCatalog(sql));
 
-  app.get('/api/admin/permissions', { preHandler: guardAny('settings.manage', 'audit.read') }, async () => permissionMatrix(sql));
+  app.get('/api/admin/permissions', { preHandler: guardAny('settings.manage', 'positions.manage', 'audit.read') }, async () => permissionMatrix(sql));
 
   // 提交各岗位应有的权限（只提交要改的岗位）；存为相对默认规则的增减，店主专属的权限不能授出
-  app.put('/api/admin/permissions', { preHandler: guard('settings.manage') }, async (req) => {
+  app.put('/api/admin/permissions', { preHandler: guardAny('settings.manage', 'positions.manage') }, async (req) => {
     const { roles } = parse(PermissionInput, req.body);
     for (const [role, list] of Object.entries(roles)) {
       const locked = list?.find((p) => LOCKED_PERMISSIONS.includes(p));
@@ -1691,7 +1691,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   // 新岗位的权限开关（8.1.18，GW8）：只提交要改的岗位，存为相对岗位模板的增减；只有超级管理员（总裁）改，店主专属的权限不能授出
-  app.put('/api/admin/position-permissions', { preHandler: guard('settings.manage') }, async (req) => {
+  app.put('/api/admin/position-permissions', { preHandler: guardAny('settings.manage', 'positions.manage') }, async (req) => {
     const { positions } = parse(PositionPermissionInput, req.body);
     for (const [key, list] of Object.entries(positions)) {
       const locked = list?.find((p) => LOCKED_PERMISSIONS.includes(p));

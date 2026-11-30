@@ -67,6 +67,11 @@ export type PositionDepartment = OrgDepartment | CustomDepartment;
 /** 平台上拥有全部权限的岗位：总裁，与技术支持部（店主 2026-11-30「员工在平台的权限等同于超级管理员」） */
 export const ALL_PERMISSION_POSITIONS: readonly PositionKey[] = ['president', 'tech.lead', 'tech.staff'];
 export const hasAllPermissions = (position: PositionKey | null | undefined): boolean => !!position && ALL_PERMISSION_POSITIONS.includes(position);
+/**
+ * 最高权限的账号（8.2.44）：总裁（店主）或全部权限的岗位（总裁、技术支持部）。人事有「管理员工账号」以后，
+ * 开、改、重置密码、办离职这几样碰到最高权限的账号，只有最高权限的人自己能做，免得人事把自己或别人升成超级管理员。
+ */
+export const isTopAccount = (role: string, position: string | null | undefined): boolean => role === 'owner' || (!!position && (ALL_PERMISSION_POSITIONS as readonly string[]).includes(position));
 
 /** 表 3 的八列 */
 export const PERMISSION_COLUMNS = [
@@ -230,6 +235,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'frontdesk.blacklist': 'member',
   // 账号与权限配置
   'staff.manage': 'account',
+  'positions.manage': 'account',
   'staff.dept': 'account',
   'hr.org': 'account',
   'approval.rules': 'account',
@@ -362,6 +368,9 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'audit.read',
     'request.create',
     'hr.org',
+    // 8.2.44（店主「人事要给员工账号管理和岗位权限」）：负责人管全部员工账号与岗位权限（开、改总裁与技术支持部的账号不行）
+    'staff.manage',
+    'positions.manage',
     'hr.attendance',
     'oa.templates',
     'oa.all',
