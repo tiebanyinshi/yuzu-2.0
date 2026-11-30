@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setupPeople, type People } from './govflow-helpers';
+import { fenceKey } from '../src/server/lib/fences';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -54,5 +55,18 @@ describe('业财法审批的确认作废（8.2.46）', () => {
     expect((await abandon(lost, 'gf_act', c('gf_fin'))).body).toMatchObject({ found: false, abandoned: true });
     const late = await api(ctx.app, c('gf_fin'), 'POST', `/api/gf/docs/${docId}/act`, { clientKey: lost, action: 'approve', level: 2, comment: '' });
     expect(late.body.error?.code, JSON.stringify(late.body)).toBe('OP_ABANDONED');
+  });
+
+  it('作废登记在编号锁里认已提交的审批单与处理记录：不登记、回已有结果（Codex 审查 #102）', async () => {
+    const key = randomUUID();
+    const made = await create(key);
+    const actKey = randomUUID();
+    await api(ctx.app, c('gf_head'), 'POST', `/api/gf/docs/${made.body.id}/act`, { clientKey: actKey, action: 'approve', level: 1, comment: '' });
+    await ctx.sql.begin(async (tx) => {
+      expect(await fenceKey(tx, key, 'gf_create', p.ids.gf_clerk!)).toEqual({ existingOpType: 'gf_create' });
+      expect(await fenceKey(tx, actKey, 'gf_act', p.ids.gf_head!)).toEqual({ existingOpType: 'gf_act' });
+    });
+    const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM op_fences WHERE key IN (${key}, ${actKey})`;
+    expect(n!.n).toBe(0);
   });
 });

@@ -485,6 +485,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '780_canteen_terminals.sql',
   '781_canteen_duties_v8244.sql',
   '782_gf_op_fences.sql',
+  '783_gf_op_fences_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
