@@ -36,6 +36,7 @@ export const ENTRIES: EntryDef[] = [
   { key: 'attendance', label: '考勤记录', icon: 'attendance', group: 'attendance', page: '/pages/attendance/index', keywords: ['迟到', '早退', '缺卡', '补卡'] },
   { key: 'leave', label: '假期余额', icon: 'leave', group: 'attendance', page: '/pages/leave/index', keywords: ['请假', '年假', '调休', '假'] },
   { key: 'approvals', label: '申请与审批', icon: 'approvals', group: 'approval', page: '/pages/approvals/index', keywords: ['请假', '补卡', '审批', '申请', '异议'] },
+  { key: 'gov', label: '业财法审批', icon: 'gov', group: 'approval', page: '/pages/gov/index', keywords: ['报销', '出差', '招待', '业财法', '事项', '费用'] },
   { key: 'canteen', label: '饭卡码', icon: 'canteen', group: 'meal', page: '/pages/meal/index', keywords: ['吃饭', '食堂', '菜单', '饭堂'] },
   { key: 'canteenScan', label: '扫码登记', icon: 'scan', group: 'meal', page: '/pages/canteen-scan/index', keywords: ['食堂', '扫码', '负责人'] },
   { key: 'patrol', label: '扫码巡场', icon: 'patrol', group: 'patrol', page: '/pages/patrol/index', keywords: ['巡场', '安保', '巡逻'] },

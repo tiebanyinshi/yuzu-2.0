@@ -18,6 +18,8 @@ export const STAFFMP_PASSTHROUGH = [
   { outside: 'training', inside: 'training' },
   { outside: 'academy', inside: 'academy' },
   { outside: 'account', inside: 'auth' },
+  // 业财法审批（员工小程序 1.5.0）
+  { outside: 'gf', inside: 'gf' },
 ] as const;
 
 /**
@@ -58,6 +60,8 @@ export type StaffMpEntryKey =
   | 'scheduleManage'
   /** 排班授权（员工小程序 1.4.0）：人事、部门经理（被授权的人不能转授） */
   | 'scheduleGrants'
+  /** 业财法审批（员工小程序 1.5.0）：发起一般事项、报销、出差、商务招待，待我审批、我发起的、知会我的 */
+  | 'gov'
   | 'canteen'
   | 'canteenScan'
   | 'patrol'

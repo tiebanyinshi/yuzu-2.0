@@ -5,6 +5,13 @@
 export function pageOfLink(link: string | null): string | null {
   if (!link) return null;
   const path = link.split('?')[0]!.replace(/\/+$/, '');
+  // 业财法审批（1.5.0）：一张单去详情；列表带上页签（知会日报给 ?box=cc；特批、报销那几页在电脑上，去「我发起的」）
+  let g = /^\/oa\/gov\/(\d+)$/.exec(path);
+  if (g) return `/pages/gov-doc/index?id=${g[1]}`;
+  if (/^\/oa\/gov$/.test(path)) {
+    g = /[?&]box=(todo|mine|cc)\b/.exec(link);
+    return `/pages/gov/index${g ? `?box=${g[1]}` : ''}`;
+  }
   let m = /^\/oa\/approvals\/(\d+)$/.exec(path);
   if (m) return `/pages/approval/index?id=${m[1]}`;
   if (/^\/oa\/approvals$/.test(path)) return '/pages/approvals/index';

@@ -29,7 +29,11 @@ export type PendingKind =
   // 排班管理与授权（1.4.0）：保存排班、发布排班（同一个考勤组，ref 写考勤组编号）；排班授权（新建 ref 写「new」，撤销写授权编号）
   | 'schedule_save'
   | 'schedule_publish'
-  | 'schedule_grant';
+  | 'schedule_grant'
+  // 业财法审批（1.5.0）：发起（ref 写单据类型）、审批（ref 写单据编号）。门店系统按操作编号认出原来那一次（gf_docs、gf_flow_actions 的 client_key），
+  // 但还没有「确认作废」（业财法审批没接 op_fences）：原样重提被拒就删掉这一笔，与学堂的几样一样
+  | 'gf_create'
+  | 'gf_act';
 
 export interface PendingOp {
   /** 谁发的（按人分开存） */

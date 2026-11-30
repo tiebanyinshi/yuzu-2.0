@@ -37,6 +37,21 @@ export const STAFFMP_ALLOWLIST: readonly string[] = [
   'GET /api/oa/attendance/schedule-grants',
   'POST /api/oa/attendance/schedule-grants',
   'POST /api/oa/attendance/schedule-grants/:id/revoke',
+  // 业财法审批（员工小程序 1.5.0，店主 2026-11-30「员工个人功能都放进小程序」）：员工用的那几样——发起一般事项、报销、出差、商务招待，
+  // 列表（待我审批、我发起的、知会我的）、详情、同意 / 退回 / 驳回、发起人撤回 / 重新提交 / 办理；谁能看、能审由门店系统当场核对。
+  // 角色映射、流程配置、导出、供应商、合同、付款、人事批量、用印证照、微信特批留在电脑上
+  'GET /api/gf/meta',
+  'GET /api/gf/docs',
+  'POST /api/gf/docs',
+  'GET /api/gf/docs/:id',
+  'POST /api/gf/docs/:id/act',
+  'POST /api/gf/docs/:id/submit',
+  'POST /api/gf/docs/:id/withdraw',
+  'POST /api/gf/docs/:id/execute',
+  'POST /api/gf/expenses',
+  'POST /api/gf/travel',
+  'GET /api/gf/travel-budgets',
+  'POST /api/gf/entertain',
   // 通知与公告
   'GET /api/oa/notifications',
   'GET /api/oa/notifications/unread-count',

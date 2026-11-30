@@ -3,7 +3,7 @@
   <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{state === 'empty' ? '还没有能发起的申请' : ''}}" message="{{state === 'empty' ? '请找人事在后台设好审批模板' : error}}" bindretry="onRetry" />
 
   <view wx:elif="{{!picked}}" class="gutter">
-    <view class="t-body muted intro">要办哪一类？</view>
+    <view class="t-body muted intro">要办哪一类？报销、出差、商务招待在<text class="link" bindtap="onGov">「业财法审批」</text>里发起。</view>
     <view class="card list">
       <view wx:for="{{list}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onTemplate" aria-role="button">
         <view class="row-main">

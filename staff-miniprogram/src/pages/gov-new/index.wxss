@@ -1,0 +1,69 @@
+.form {
+  padding-top: 16rpx;
+  padding-bottom: 64rpx;
+}
+.pending-actions {
+  margin-top: 16rpx;
+}
+.pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.caret {
+  font-size: var(--fs-caption);
+  color: var(--ink-2);
+}
+.dates {
+  display: flex;
+}
+.date {
+  flex: 1;
+}
+.date + .date {
+  margin-left: 16rpx;
+}
+.budget {
+  margin-top: 12rpx;
+}
+.switch-row {
+  display: flex;
+  align-items: center;
+  margin-top: 24rpx;
+  padding: 20rpx 28rpx;
+  border-radius: var(--radius-card);
+  background-color: var(--surface);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+}
+.chip {
+  height: 64rpx;
+  line-height: 64rpx;
+  padding: 0 24rpx;
+  margin: 0 16rpx 16rpx 0;
+  border-radius: 32rpx;
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-size: var(--fs-body);
+}
+.chip.on {
+  background-color: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+.list {
+  overflow: hidden;
+}
+.people {
+  margin-top: 12rpx;
+}
+.area {
+  width: 100%;
+  height: 200rpx;
+  padding: 20rpx 24rpx;
+}
+.submit {
+  margin-top: 40rpx;
+}

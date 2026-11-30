@@ -47,6 +47,7 @@ const ICONS = {
   attendance: 'list-checks',
   leave: 'calendar-off',
   approvals: 'stamp',
+  gov: 'landmark',
   canteen: 'utensils',
   scan: 'scan-line',
   patrol: 'shield-check',

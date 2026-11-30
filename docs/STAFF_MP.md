@@ -249,7 +249,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 - **PR 标题与标签**：【员工小程序线】开头、「员工小程序线」标签；报告第一行 `【员工小程序线·测试】→ 员工小程序线 · PR #<号> · <完整 SHA>`；按文件归线时这些目录里的问题归员工小程序线。
 - **线范围检查**：CI 的「线范围」检查（`scripts/check-line-scope.mjs`）加上员工小程序线：标题、标签是员工小程序线的 PR 只能改上面的目录与登记处。这一次是立项，要动到 CI 与检查脚本本身，按主线的高风险改动走 Codex 审查。
 - **合并**：子 PR 合进集成分支由员工小程序线自己在 CI 与审查都没有问题后合并；集成 PR 合进 `main` 照主线的规矩（CI 与 Codex 审查都没有问题后合并，店主另有安排的照店主的，SP02）。
-- **版本号**：员工小程序自己的版本在 `staff-miniprogram/package.json`（从 `1.0.0` 起，上传体验版、正式版用它；第二版 1.1.0；第一次提审被驳回以后修连接地址的是 1.1.1；过渡期柚子饭堂账号也能登录的是 1.2.0；登录页隐私同意改成自己勾选的是 1.2.1；打卡围栏与排班排版（WCP RD-05、RD-06）的是 1.2.2；审批转交的是 1.3.0，排班管理与授权的是 1.4.0，之后第 11.2 节的几样各加中间一位）；服务端的改动随 yuzu 的版本号发。**员工小程序线不改 yuzu 的版本号与 `CHANGELOG.md`**：线范围检查（`scripts/check-line-scope.mjs`）不让员工小程序线的 PR 改，与顾客小程序线一样，代码随主线的下一个版本标签一起发。第一版的 8.2.26 是这条检查进 main 以前（集成 PR 自己带进去的）合的。
+- **版本号**：员工小程序自己的版本在 `staff-miniprogram/package.json`（从 `1.0.0` 起，上传体验版、正式版用它；第二版 1.1.0；第一次提审被驳回以后修连接地址的是 1.1.1；过渡期柚子饭堂账号也能登录的是 1.2.0；登录页隐私同意改成自己勾选的是 1.2.1；打卡围栏与排班排版（WCP RD-05、RD-06）的是 1.2.2；审批转交的是 1.3.0，排班管理与授权的是 1.4.0，业财法审批的是 1.5.0，之后第 11.2 节的几样各加中间一位）；服务端的改动随 yuzu 的版本号发。**员工小程序线不改 yuzu 的版本号与 `CHANGELOG.md`**：线范围检查（`scripts/check-line-scope.mjs`）不让员工小程序线的 PR 改，与顾客小程序线一样，代码随主线的下一个版本标签一起发。第一版的 8.2.26 是这条检查进 main 以前（集成 PR 自己带进去的）合的。
 
 ## 8. 接口与数据
 
@@ -277,7 +277,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 
 ### 8.2 白名单里的接口（第一版）
 
-打卡与考勤：`GET oa/attendance/today`、`POST oa/attendance/punch`、`GET oa/me/schedule`、`GET oa/me/shifts`（「我的排班」下的「班次信息」，只读，WCP RD-06，1.2.2）、`GET oa/me/attendance`、`GET oa/me/leave`、`POST oa/attachments`（外勤照片）、`GET oa/attachments/:id`、`GET oa/attachments/:id/thumb`。审批：`GET oa/approval/templates`、`POST oa/approvals`（发起申请：照模板画表单、带操作编号提交，工作台那一批加）、`GET oa/approvals`、`GET oa/approvals/summary`、`GET oa/approvals/:id`、`POST oa/approvals/:id/act`、`POST oa/approvals/:id/read`、`GET oa/approval/people`（转交时选的人：在职员工的名字与部门，只读，1.3.0）。排班管理与授权（1.4.0，第 11.2 节）：`GET oa/attendance/schedule-access`、`GET oa/attendance/schedule`、`POST oa/attendance/schedule`（保存草稿）、`POST oa/attendance/schedule/publish`、`GET oa/attendance/schedule-grants`、`POST oa/attendance/schedule-grants`、`POST oa/attendance/schedule-grants/:id/revoke`——谁能看、能排、能发布、能授权都由门店系统 `resolveScheduleAccess` 当场核对；批量排班不放。通知与公告：`GET oa/notifications`、`GET oa/notifications/unread-count`、`POST oa/notifications/read`、`GET oa/announcements`、`GET oa/announcements/:id`、`POST oa/announcements/:id/read`。人事：`GET oa/my/payslips`、`GET oa/my/payslips/:id`、`POST oa/my/payslips/:id/sign`、`GET oa/directory`。员工培训：`GET training/folders`、`GET training/search`、`GET training/folders/:id/files`、`GET training/files/:id/content`、`POST training/files/:id/viewed`。账号：`GET auth/position-options`、`POST auth/position`（外面是 `account/…`）。都在前缀 `/api/staffmp/` 下；以 `allowlist.ts` 为准。
+打卡与考勤：`GET oa/attendance/today`、`POST oa/attendance/punch`、`GET oa/me/schedule`、`GET oa/me/shifts`（「我的排班」下的「班次信息」，只读，WCP RD-06，1.2.2）、`GET oa/me/attendance`、`GET oa/me/leave`、`POST oa/attachments`（外勤照片）、`GET oa/attachments/:id`、`GET oa/attachments/:id/thumb`。审批：`GET oa/approval/templates`、`POST oa/approvals`（发起申请：照模板画表单、带操作编号提交，工作台那一批加）、`GET oa/approvals`、`GET oa/approvals/summary`、`GET oa/approvals/:id`、`POST oa/approvals/:id/act`、`POST oa/approvals/:id/read`、`GET oa/approval/people`（转交时选的人：在职员工的名字与部门，只读，1.3.0）。排班管理与授权（1.4.0，第 11.2 节）：`GET oa/attendance/schedule-access`、`GET oa/attendance/schedule`、`POST oa/attendance/schedule`（保存草稿）、`POST oa/attendance/schedule/publish`、`GET oa/attendance/schedule-grants`、`POST oa/attendance/schedule-grants`、`POST oa/attendance/schedule-grants/:id/revoke`——谁能看、能排、能发布、能授权都由门店系统 `resolveScheduleAccess` 当场核对；批量排班不放。业财法审批（1.5.0，外面是 `gf/…`）：`GET gf/meta`、`GET gf/docs`、`POST gf/docs`（通用事项）、`GET gf/docs/:id`、`POST gf/docs/:id/act|submit|withdraw|execute`、`POST gf/expenses`、`POST gf/travel`、`GET gf/travel-budgets`、`POST gf/entertain`——角色映射、流程配置、导出、供应商、合同、付款、人事批量、用印证照、微信特批不放。通知与公告：`GET oa/notifications`、`GET oa/notifications/unread-count`、`POST oa/notifications/read`、`GET oa/announcements`、`GET oa/announcements/:id`、`POST oa/announcements/:id/read`。人事：`GET oa/my/payslips`、`GET oa/my/payslips/:id`、`POST oa/my/payslips/:id/sign`、`GET oa/directory`。员工培训：`GET training/folders`、`GET training/search`、`GET training/folders/:id/files`、`GET training/files/:id/content`、`POST training/files/:id/viewed`。账号：`GET auth/position-options`、`POST auth/position`（外面是 `account/…`）。都在前缀 `/api/staffmp/` 下；以 `allowlist.ts` 为准。
 
 汤崎学堂（F 批）：`GET academy/home`、`GET academy/courses`、`GET academy/courses/:id`、`GET academy/lessons/:id`（附解析好的块）、`POST academy/lessons/:id/ping`、`POST academy/lessons/:id/complete`、`POST academy/lessons/:id/quiz`（开卷，带操作编号）、`POST academy/attempts/:id/submit`、`GET academy/attempts/:id`、`GET academy/daily`、`POST academy/daily/answer`（带操作编号）、`GET academy/paths/:id`。只放小程序页面用到的：「我的」、地图列表、榜单、课程评分、带教签核、问柚子这一版没有页面，也不挂。
 
@@ -369,7 +369,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 | ---- | ------ | ---- | -------- |
 | 1 | **审批转交**：审批人在审批单上选一位在职同事转交 | 1.3.0（已做） | 白名单加只读的 `GET /api/oa/approval/people` |
 | 2 | **排班管理与授权**（网页 `/oa/schedule/manage`、`grants`）：有权限的人在手机上排班、给别人排班的权限 | 1.4.0（已做） | 照网页手机版的「按人」「按天」两种排法；授权页网页是电脑上的表格，手机上改成卡片 |
-| 3 | **业财法审批**（网页 `/oa/gov`）：发起、审批、看进度 | 1.5.0 | 表单字段比 OA 审批多（金额、附件、关联单） |
+| 3 | **业财法审批**（网页 `/oa/gov`）：发起、审批、看进度 | 1.5.0（已做） | 用印证照、微信特批（要传截图）、零星采购的验收与发票留到 1.5.1；付款、合同、人事批量、供应商这些财务、法务、供应链在电脑后台办，不搬 |
 | 4 | **人脸录入与要刷脸的打卡**（现在这类考勤组在小程序里提示去网页打，SP13） | 1.6.0 | 收集人脸照片是敏感个人信息：隐私保护指引要改，可能还要补类目资质，提审可能被卡，先问清楚再提审 |
 | 5 | **消息**（单聊、群聊） | 1.7.0 | 要实时连接（小程序后台配 socket 合法域名）；小程序在后台收不到消息，提醒另想办法 |
 
@@ -381,6 +381,14 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 
   柚子饭堂网页 `staff.yuzusystem.xyz` 之后关掉，饭堂账号全部停用。
 - **饭堂门口的商米终端**（店主 2026-11-30，交给主线会话做）：在门店系统上做一个终端专用的扫码页，用设备钥匙登录，只能核餐；页面照商米收银机的界面做，不要摄像头扫码；扫码成功、失败的员工清单做成页面的主要部分，注意视觉层次，做好语音播报。终端页上线以前柚子饭堂网页不关（`docs/ACCOUNT_UNIFY.md` 第 5 节）。
+
+**进度（2026-11-30，1.5.0）**：业财法审批做好（照网页 `/oa/gov` 员工用的部分，`src/client/features/govflow/GovFlowPages.tsx`、`ExpensePages.tsx`）：
+- **入口**：工作台「申请与审批」组多「业财法审批」（所有 WCP 账号都有，饭堂身份没有）；「发起申请」页写一句报销、出差、商务招待去业财法审批发起；业财法审批的通知点开去那一张单（知会日报去「知会我的」）。
+- **列表**（`src/pages/gov/`）：待我审批（页签上写几张）、我发起的、知会我的；每行写类型、到哪一级或谁发起、金额、状态，超时标出来。下面「发起」选报销、出差申请、商务招待、通用事项。
+- **一张单**（`src/pages/gov-doc/`）：单据内容（金额、部门、经营主体、履约执行人，报销的发票号与关联出差、出差的目的地与日子、招待的来宾与人数）、审批链（每一级的状态、现在谁能审）、排链时的说明、经过、知会了谁。轮到我审的写「你以某某审这一级」，给「同意」「退回修改」「驳回」（退回、驳回至少写 2 个字）；要看附带明细才能审的（SKU 提报、付款、合同、人事批量、零星采购、额度核定、供应商）写请在电脑上审。发起人能撤回、退回以后「改好了，重新提交」、批了以后「开始执行」「执行完成」「归档」（带版本号，别人先动过就取回最新的）。
+- **发起**（`src/pages/gov-new/`）：报销（发票号；出差的报销可以关联批了的出差申请）、出差申请（目的地、日子、预计花费、事先申请过、超标准；写这个月部门差旅额度还剩多少，超了问一句挪到下个月的额度还是走特批）、商务招待（来宾、人数）、通用事项（金额按不含税可以不写、经营主体、标记、合同类要选内部履约执行人）。费用承担部门默认与我的部门同名的那一个。
+- **结果待确认**：发起、审批带操作编号，没收到结果的只能原样重提（门店系统按 `gf_docs`、`gf_flow_actions` 的 `client_key` 认出原来那一次）。业财法审批还没接「确认作废」（`op_fences`），原样重提被拒时与学堂的几样一样直接删掉这一笔；要接作废得主线在业财法审批的几处写入加 `lockOpKey` 与 `assertNotFenced`。
+- 门店系统：员工小程序端口加 `gf` 前缀、挂上业财法审批与报销出差的路由（新加 `modules/govflow/index.ts`，加载各种单据的审批钩子）；`tests/staffmp-gov.test.ts` 核对入口、发起报销与一般事项、部门负责人在小程序上审、撤回、不放行的接口。
 
 **进度（2026-11-30，1.4.0）**：排班管理与授权做好（店主「CI 过了就合并，接着做排班」）：
 - **入口**：「我是谁」按门店系统的排班权限给——能看到至少一位员工排班的（人事、部门经理、被授权的人）在工作台「考勤」里多「排班管理」，人事、部门经理再多「排班授权」；「我的排班」上面也有「给员工排班（排班管理）」。收到排班授权的通知点开去排班管理。
