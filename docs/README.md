@@ -71,6 +71,12 @@
 - [`FRONTDESK_V808.md`](FRONTDESK_V808.md)：8.0.8 前台整改（钟房、收银、派对房、预约、餐饮、客房）
 - [`FRONTDESK_V8117.md`](FRONTDESK_V8117.md)：8.1.17 · 前台、桌台、退菜、本店价、流水（BW-1、BW-2、BW-3 发卡台、BW-4、BW-11、BW-12）
 - [`FRONTLINE.md`](FRONTLINE.md)：前端线：前台一线三页整页换新（店主 2026-12-01 立项）
+- [`FRONTLINE_CASHIER.md`](FRONTLINE_CASHIER.md)：前端线：收银台验收单（8.3.0）
+- [`FRONTLINE_CASHIER_API.md`](FRONTLINE_CASHIER_API.md)：前端线：收银台要主线补的接口（8.3.0，17 项）
+- [`FRONTLINE_FRONTDESK.md`](FRONTLINE_FRONTDESK.md)：前端线：发卡台验收单（8.3.0）
+- [`FRONTLINE_FRONTDESK_API.md`](FRONTLINE_FRONTDESK_API.md)：前端线：发卡台要主线补的接口（8.3.0，12 项）
+- [`FRONTLINE_ORDER.md`](FRONTLINE_ORDER.md)：前端线：点单验收单（8.3.0）
+- [`FRONTLINE_ORDER_API.md`](FRONTLINE_ORDER_API.md)：前端线：点单要主线补的接口（8.3.0，14 项）
 - [`FUTIAN_1126.md`](FUTIAN_1126.md)：福田店餐饮与房态中心整改（2026-11-26）
 - [`FUTIAN_MIGRATION.md`](FUTIAN_MIGRATION.md)：福田店老数据迁移：核对、配置与导入步骤
 - [`GIFTS_V819.md`](GIFTS_V819.md)：8.1.9 · 全局签赠（签赠券、授权人、签赠台账）
@@ -197,6 +203,7 @@
 - [`HANDOFF_CONCIERGE_LINKS.md`](HANDOFF_CONCIERGE_LINKS.md)：管家服务同源联动交接（PR #99）
 - [`HANDOFF_CONCIERGE_MEMBER_CARE.md`](HANDOFF_CONCIERGE_MEMBER_CARE.md)：管家部会员情况与好评中心交接
 - [`HANDOFF_CUSTOMER_LOCAL.md`](HANDOFF_CUSTOMER_LOCAL.md)：客户部接入 Yuzu · 独立 PR 交接
+- [`HANDOFF_FRONTLINE_V830.md`](HANDOFF_FRONTLINE_V830.md)：v8.3.0 交接说明 · 前端线：收银台、发卡台、点单三页整页换新
 - [`HANDOFF_G2.md`](HANDOFF_G2.md)：G2 提测交接 · S2 到店与未结手牌
 - [`HANDOFF_G2_BATCH2.md`](HANDOFF_G2_BATCH2.md)：G2 · Batch 2 收口提测交接（2.1 – 2.4d）
 - [`HANDOFF_G3.md`](HANDOFF_G3.md)：G3 提测交接 · S3 收银结账、门票跳档、团购防重、交班与双口径日结（G3A / G3B）

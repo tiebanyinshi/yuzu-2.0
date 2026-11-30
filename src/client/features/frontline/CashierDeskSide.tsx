@@ -1,0 +1,372 @@
+/**
+ * 收银台（CashierDeskPage）两边的两栏：左「团队手牌 · 本次结账」（没打开手牌时是在店手牌 / 对上的手牌 / 风险手牌）、右「小票」。
+ * 只管画：状态、处理函数、按键都在 CashierDeskPage 里，这里全靠 props。
+ */
+import type { Dispatch, SetStateAction } from 'react';
+import { COUPON_PLATFORM_LABELS, type CheckoutDetail, type CheckoutPreview, type MemberDiscountOption } from '@shared/checkout';
+import type { CheckoutCouponOption } from '@shared/coupons';
+import type { BoardTag, VisitDetail } from '@shared/frontdesk';
+import { formatYuan } from '@shared/money';
+import type { useSession } from '../../lib/session';
+import { cn } from '../../lib/utils';
+import { LoadFailed } from '../../components/LoadFailed';
+import { Money } from '../../components/Money';
+import type { useToast } from '../../components/Toast';
+import { Kbd, Skeleton } from '../../components/ui';
+import { riskOf, rowLabel, type CountCardPick, type Mate, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import { GroupMark } from '../frontdesk/parts';
+import type { usePayRows } from '../frontdesk/payments';
+import type { useBoard, useCheckoutPreview } from '../frontdesk/queries';
+
+/** 左：团队手牌 · 本次结账（同组在店的手牌，勾上的这次结）；没打开手牌时列在店的、对上的或有风险的手牌 */
+export function CashierDeskTeam({
+  v,
+  open,
+  q,
+  riskOnly,
+  setRiskOnly,
+  riskTags,
+  payIds,
+  mates,
+  toggleMate,
+  toast,
+  select,
+  payByMap,
+  codeOf,
+  nowAmount,
+  board,
+  matches,
+  inStore,
+  openTag,
+  primary,
+  cursor,
+  now,
+}: {
+  v: VisitDetail | null;
+  open: boolean;
+  q: string;
+  riskOnly: boolean;
+  setRiskOnly: Dispatch<SetStateAction<boolean>>;
+  riskTags: BoardTag[];
+  payIds: number[];
+  mates: Mate[];
+  toggleMate: (id: number) => void;
+  toast: ReturnType<typeof useToast>;
+  select: (id: number | null) => void;
+  payByMap: Record<number, number>;
+  codeOf: (id: number) => string;
+  nowAmount: (id: number) => number | null;
+  board: ReturnType<typeof useBoard>;
+  matches: BoardTag[];
+  inStore: BoardTag[];
+  openTag: (t: BoardTag) => void;
+  primary: BoardTag | undefined;
+  cursor: number;
+  now: number;
+}) {
+  return (
+    <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[280px]" data-testid="team-tags">
+      <div className="flex items-baseline justify-between gap-2 border-b border-line px-4 py-3">
+        <h2 className="text-[14px] font-bold">{v && open ? '团队手牌 · 本次结账' : q ? '对上的手牌' : riskOnly ? '风险手牌' : '在店手牌'}</h2>
+        {!(v && open) && !q && (
+          <button
+            type="button"
+            onClick={() => setRiskOnly((x) => !x)}
+            aria-pressed={riskOnly}
+            className={cn('h-7 rounded-full border px-2.5 text-[12px] font-semibold', riskOnly ? 'border-clay bg-clay-soft text-clay' : 'border-line text-ink-3')}
+            data-testid="risk-toggle"
+          >
+            风险 <span className="num">{riskTags.length}</span>
+          </button>
+        )}
+        {v && open && (
+          <span className="num text-[12px] text-ink-3">
+            勾了 {payIds.length} / {mates.length}
+          </span>
+        )}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        {v && open ? (
+          <ul className="space-y-1.5">
+            {mates.map((m) => {
+              const on = payIds.includes(m.visitId);
+              const current = m.visitId === v.id;
+              return (
+                <li key={m.visitId} className={cn('flex items-stretch rounded-[10px] border', current ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2', !on && 'opacity-60')}>
+                  <label className="tap flex w-11 shrink-0 cursor-pointer items-center justify-center" title={on ? '这次结这张；点一下改成不结' : '这次不结这张；点一下改成结'}>
+                    <input type="checkbox" className="size-[18px]" checked={on} onChange={() => toggleMate(m.visitId)} aria-label={`${m.tagCode} 这次结账`} data-testid={`team-check-${m.tagCode}`} />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => (m.merged ? toast({ tone: 'info', title: `${m.tagCode} 是并单带进来的`, body: '这里只一起结；要看它的明细，单独敲牌号打开' }) : select(m.visitId))}
+                    aria-pressed={current}
+                    className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-3 text-left"
+                    data-testid={`team-tag-${m.tagCode}`}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="num block text-[18px] leading-tight font-bold">{m.tagCode}</span>
+                      <span className="block truncate text-[12px] text-ink-3">
+                        {m.merged && <span className="mr-1 rounded-sm bg-yuzu-soft px-1 font-bold text-yuzu-deep">并单</span>}
+                        {payByMap[m.visitId] && <span className="mr-1 rounded-sm bg-yuzu-soft px-1 font-bold text-yuzu-deep">由 {codeOf(payByMap[m.visitId]!)} 代付</span>}
+                        {m.label} · {m.lineCount > 0 ? `${m.lineCount} 项` : '只有门票'}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-right">
+                      <Money cents={nowAmount(m.visitId) ?? m.amountCents} className={cn('text-[14px] font-semibold', !on && 'line-through')} />
+                      <span className={cn('block text-[12px] font-semibold', on ? 'text-pine' : 'text-ink-3')}>{on ? '这次结' : '这次不结'}</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : board.isPending ? (
+          <Skeleton className="h-40" />
+        ) : board.isError && !board.data ? (
+          <LoadFailed title="在店手牌没有取回来" onRetry={() => void board.refetch()} />
+        ) : (
+          <ul className="space-y-1">
+            {(q ? matches : riskOnly ? riskTags : inStore).slice(0, 60).map((t, i) => (
+              <li key={t.code}>
+                <button
+                  type="button"
+                  onClick={() => openTag(t)}
+                  className={cn(
+                    'flex w-full items-center gap-2 rounded-[10px] border px-3 py-2 text-left',
+                    q && t.code === primary?.code ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2 hover:border-line-strong',
+                  )}
+                  data-testid={`queue-${t.code}`}
+                  data-cursor={q && i === cursor}
+                >
+                  <span className="num w-[58px] shrink-0 text-[16px] font-bold">{t.code}</span>
+                  <span className="min-w-0 flex-1 text-[12.5px] text-ink-2">
+                    <span className="block truncate">{t.visit!.memberName ?? (t.visit!.guestLabel || '散客')}</span>
+                    {riskOf(t, now).length > 0 && (
+                      <span className="mt-0.5 flex flex-wrap gap-1">
+                        {riskOf(t, now).map((r) => (
+                          <span key={r} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold text-clay">
+                            {r}
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                  </span>
+                  {t.visit!.groupNo && <GroupMark groupNo={t.visit!.groupNo} count={t.visit!.groupOpenCount} />}
+                  <Money cents={t.visit!.amountCents} className="shrink-0 text-[13px] font-semibold" />
+                </button>
+              </li>
+            ))}
+            {q && matches.length === 0 && <li className="px-2 py-6 text-center text-[12.5px] text-ink-3">在店的手牌里没有「{q}」</li>}
+          </ul>
+        )}
+      </div>
+      {v && open && mates.length > 1 && (
+        <p className="border-t border-line px-4 py-2 text-[12px] text-ink-3">
+          <Kbd>Tab</Kbd> 换手牌 · <Kbd>空格</Kbd> 这张结 / 不结
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** 右：小票（勾选的手牌此刻计价） */
+export function CashierDeskReceipt({
+  session,
+  result,
+  v,
+  open,
+  payIds,
+  preview,
+  p,
+  payByMap,
+  codeOf,
+  lineDiscount,
+  paying,
+  activeReduce,
+  autoDiscount,
+  countCard,
+  perkCoupon,
+  activeCoupons,
+  depositOffset,
+  pay,
+  change,
+  dueShown,
+  due,
+  depositSurplus,
+}: {
+  session: ReturnType<typeof useSession>;
+  result: CheckoutDetail | null;
+  v: VisitDetail | null;
+  open: boolean;
+  payIds: number[];
+  preview: ReturnType<typeof useCheckoutPreview>;
+  p: CheckoutPreview | undefined;
+  payByMap: Record<number, number>;
+  codeOf: (id: number) => string;
+  lineDiscount: number;
+  paying: boolean;
+  activeReduce: StagedReduce | null;
+  autoDiscount: MemberDiscountOption | null;
+  countCard: CountCardPick;
+  perkCoupon: CheckoutCouponOption | null;
+  activeCoupons: StagedCoupon[];
+  depositOffset: number;
+  pay: ReturnType<typeof usePayRows>;
+  change: number;
+  dueShown: number | null;
+  due: number | null;
+  depositSurplus: number;
+}) {
+  return (
+    <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line-strong bg-paper-2 lg:w-[380px]" data-testid="receipt">
+      <div className="border-b border-dashed border-line-strong px-5 py-3 text-center">
+        <div className="text-[15px] font-bold">{session.storeName}</div>
+        <div className="num mt-0.5 text-[12px] text-ink-3">
+          {result ? `结账单 ${result.checkoutNo}` : '预结小票'} · 收银 {session.staff.displayName}
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3 text-[13px]">
+        {!v || !open ? (
+          <p className="py-10 text-center text-[12.5px] text-ink-3">{result ? '这一单已经结清。' : '打开手牌后，这里是这次要结的小票。'}</p>
+        ) : payIds.length === 0 ? (
+          <p className="py-10 text-center text-[12.5px] text-clay">左边一张都没勾，这次不买单。</p>
+        ) : preview.isError && !p ? (
+          <p className="py-10 text-center text-[12.5px] text-clay">小票没有取回来，不是没有消费。稍后会自动再取。</p>
+        ) : !p ? (
+          <Skeleton className="h-48" />
+        ) : (
+          <>
+            {p.visits.map((x) => (
+              <div key={x.visitId} className="mb-3 border-b border-dashed border-line-strong pb-3" data-testid={`receipt-${x.tagCode}`}>
+                <div className="flex items-baseline justify-between gap-2 font-bold">
+                  <span>
+                    <span className="num">{x.tagCode}</span>{' '}
+                    <span className="text-[12px] font-semibold text-ink-3">
+                      {x.memberName ?? (x.guestLabel || '散客')}
+                      {payByMap[x.visitId] ? `（由 ${codeOf(payByMap[x.visitId]!)} 代付）` : ''}
+                    </span>
+                  </span>
+                  <Money cents={x.amount} />
+                </div>
+                {x.ticket && (
+                  <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2">
+                    <span>
+                      门票 · {x.ticket.name}（{x.ticket.tierLabel}）
+                    </span>
+                    <Money cents={x.ticket.amount} />
+                  </div>
+                )}
+                {x.roomFees.map((f) => (
+                  <div key={f.room} className="mt-1 flex items-baseline justify-between gap-2 text-ink-2">
+                    <span>
+                      房费 · {f.room}（{f.chargedMinutes} 分钟）
+                    </span>
+                    <Money cents={f.amount} />
+                  </div>
+                ))}
+                {x.lines.map((l) => (
+                  <div key={l.id} className="mt-1 flex items-baseline justify-between gap-2 text-ink-2">
+                    <span className="min-w-0 truncate">
+                      {l.name} <span className="num text-ink-3">×{l.quantity}</span>
+                    </span>
+                    <Money cents={l.amount} />
+                  </div>
+                ))}
+              </div>
+            ))}
+            <dl className="space-y-1">
+              <div className="flex justify-between gap-2">
+                <dt className="text-ink-3">消费合计（{p.visits.length} 张手牌）</dt>
+                <dd>
+                  <Money cents={p.totalAmount} />
+                </dd>
+              </div>
+              {lineDiscount > 0 && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-ink-3">单项优惠</dt>
+                  <dd>
+                    <Money cents={-lineDiscount} signed />
+                  </dd>
+                </div>
+              )}
+              {!paying && activeReduce && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-ink-3">整单减免 · {activeReduce.reason}</dt>
+                  <dd>
+                    <Money cents={-activeReduce.amount} signed />
+                  </dd>
+                </div>
+              )}
+              {!paying && autoDiscount && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-ink-3">会员折扣 · {autoDiscount.name}</dt>
+                  <dd>
+                    <Money cents={-autoDiscount.amount} signed />
+                  </dd>
+                </div>
+              )}
+              {!paying && countCard && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-ink-3">次卡 · {countCard.names}</dt>
+                  <dd>
+                    <Money cents={-countCard.amount} signed />
+                  </dd>
+                </div>
+              )}
+              {!paying && perkCoupon && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-ink-3">券 · {perkCoupon.templateName}</dt>
+                  <dd>
+                    <Money cents={-perkCoupon.amount} signed />
+                  </dd>
+                </div>
+              )}
+              {!paying &&
+                activeCoupons.map((c) => (
+                  <div key={c.code} className="flex justify-between gap-2">
+                    <dt className="text-ink-3">团购券 · {COUPON_PLATFORM_LABELS[c.platform]}</dt>
+                    <dd>
+                      <Money cents={-c.amount} signed />
+                    </dd>
+                  </div>
+                ))}
+              {!paying && depositOffset > 0 && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-ink-3">押金抵扣</dt>
+                  <dd>
+                    <Money cents={-depositOffset} signed />
+                  </dd>
+                </div>
+              )}
+              {paying && pay.memberDiscount && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-ink-3">会员折扣 · {pay.memberDiscount.name}</dt>
+                  <dd>
+                    <Money cents={-pay.memberDiscount.amount} signed />
+                  </dd>
+                </div>
+              )}
+              {paying &&
+                pay.rows.map((r, i) => (
+                  <div key={r.id} className="flex justify-between gap-2">
+                    <dt className="text-ink-3">{rowLabel(r)}</dt>
+                    <dd>{pay.rowCents[i] === null || pay.rowCents[i] === undefined ? <span className="text-clay">金额没填</span> : <Money cents={pay.rowCents[i]!} />}</dd>
+                  </div>
+                ))}
+            </dl>
+          </>
+        )}
+      </div>
+      {v && open && p && payIds.length > 0 && (
+        <div className="border-t border-dashed border-line-strong px-5 py-3">
+          <div className="flex items-end justify-between gap-2">
+            <span className="text-[13px] font-semibold text-ink-2">{paying ? (pay.remaining === 0 && change > 0 ? '找零' : '还差') : '应收'}</span>
+            <Money cents={paying ? (pay.remaining === 0 && change > 0 ? change : Math.max(0, pay.remaining ?? 0)) : (dueShown ?? 0)} size="key" className="text-[22px]" />
+          </div>
+          {paying && <p className="mt-0.5 text-right text-[12px] text-ink-3">应收 {due !== null ? formatYuan(due) : '—'}</p>}
+          {!paying && depositSurplus > 0 && <p className="mt-0.5 text-right text-[12px] text-ink-3">押金多 {formatYuan(depositSurplus)}，结账时退给客人</p>}
+        </div>
+      )}
+    </section>
+  );
+}

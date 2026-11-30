@@ -35,6 +35,8 @@ const TABS = [
   { key: 'ledger', label: '台账', perms: ['dining.ledger', 'ledger.export', 'report.executive'], subtitle: '按营业日、分类、状态列出每道菜（手牌、桌台、小程序扫码点餐），合计只算有效的，可导出' },
   { key: 'dishes', label: '菜品管理', perms: DISH_PERMISSIONS, subtitle: '全部菜品在一张表里：新增、编辑、上下架、做法、加料、套餐、改价（留改价记录），Excel 导出与导入' },
 ] as const satisfies readonly { key: string; label: string; perms: readonly Permission[]; subtitle: string }[];
+/** 前端线 8.3.0：新版点单页（features/frontline/OrderDeskPage）的页头用同一份清单列出餐饮的其他几页 */
+export const DINING_TABS = TABS;
 
 /** 桌台点单下架时（8.0.8，A05）「桌台」只结账、退菜 */
 const TABLES_OFF = { label: '桌台账单', subtitle: '桌台点单已下架：这里只把还开着的桌结账、退菜；新的消费请挂手牌点单（后台「餐饮」里可以重新打开桌台点单）' };
@@ -84,6 +86,12 @@ export function DiningPage() {
               {t.key === current.key && <span className="absolute inset-x-2 bottom-0 h-[3px] rounded-t-full bg-pine" />}
             </NavLink>
           ))}
+          {/* 前端线 8.3.0（docs/FRONTLINE.md 第 5 节）：整页换新的点单先放新地址，这里给一个入口；旧版点单页签不动 */}
+          {can('dining.order') && (
+            <NavLink to="/crm/new/order" className="ml-auto flex h-11 items-center px-3.5 text-[14px] font-semibold whitespace-nowrap text-ink-3 hover:text-ink" data-testid="dining-new-order">
+              点单（新版）
+            </NavLink>
+          )}
         </div>
       )}
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">

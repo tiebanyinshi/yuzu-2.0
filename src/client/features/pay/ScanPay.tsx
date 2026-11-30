@@ -36,14 +36,14 @@ export function usePayTerminalStatus(enabled = true) {
 export const useOpenPayTxs = (enabled = true) => useQuery({ queryKey: payKeys.open, queryFn: () => api.get<PayTxView[]>('/api/pay/terminal/open'), enabled, refetchInterval: 30_000 });
 
 const PENDING_KEY = 'yuzu.payTerminal.pending';
-interface PendingScan {
+export interface PendingScan {
   key: string;
   provider: PayProvider;
   purpose: PayPurpose;
   amountCents: number;
   at: string;
 }
-function savePending(p: PendingScan | null): boolean {
+export function savePending(p: PendingScan | null): boolean {
   try {
     if (p) localStorage.setItem(PENDING_KEY, JSON.stringify(p));
     else localStorage.removeItem(PENDING_KEY);
@@ -52,7 +52,7 @@ function savePending(p: PendingScan | null): boolean {
     return false;
   }
 }
-function loadPending(): PendingScan | null {
+export function loadPending(): PendingScan | null {
   try {
     const v = localStorage.getItem(PENDING_KEY);
     return v ? (JSON.parse(v) as PendingScan) : null;

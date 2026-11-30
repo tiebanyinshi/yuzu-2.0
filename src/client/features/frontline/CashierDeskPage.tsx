@@ -1,0 +1,1261 @@
+/**
+ * 收银台（一线前端调整 · 样板）：按「收银员工作台」demo 的版面与操作整页重做。
+ *
+ * 版面：三栏——左「团队手牌 · 本次结账」、中「消费明细 / 操作记录」（收款时这一栏换成收款）、右「小票」；
+ * 底部左边是命令栏（敲牌号、「/」敲命令、F 键），右边是结账区（主按钮跟着步骤变）。
+ * 操作：同组在店的手牌默认都勾上，取消勾选的这次不买单；小票按勾选的手牌此刻计价；结账就地完成，不弹窗。
+ * 接口、金额、收款规则、「结果待确认」都用现成的（useCheckoutPreview / usePayRows / useFrontdeskOp），服务端一行没动。
+ *
+ * 这个文件留状态、处理函数、按键和整体布局；别的原样搬到了同目录：cashierDeskModel.ts（类型、常量、纯函数）、
+ * cashierDeskActions.ts（cmdXxx 命令、扫码支付）、CashierDeskSide.tsx（左栏手牌、右栏小票）、CashierDeskBill.tsx（中栏）、
+ * CashierDeskFooter.tsx（命令栏、结账区）。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
+import { FrontlineLinks } from './FrontlineNav';
+import { useQueryClient } from '@tanstack/react-query';
+import { matchTags, normalizeTagCode, uniqueTagMatch, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
+import type { CheckoutDetail, CheckoutMethod } from '@shared/checkout';
+import type { ServiceItem } from '@shared/types';
+import { discountGrantFits } from '@shared/grants';
+import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { bigChange } from '@shared/cashier-v8230';
+import { normalizeQuery, pinyinInitials } from '@shared/pinyin-initials';
+import { useCatalog } from '../../lib/queries';
+import { useCan, useReasons, useSession } from '../../lib/session';
+import { isTypingTarget } from '../../lib/utils';
+import { Money } from '../../components/Money';
+import { useToast } from '../../components/Toast';
+import { loadPending, payKeys, UnsettledPayBanner, usePayTerminalStatus } from '../pay/ScanPay';
+import { UnusedVerificationsBanner } from '../pay/VoucherVerify';
+import { useShiftReady } from '../shift/ShiftGate';
+import { backfillBody, backfillSummary, useBackfill } from '../frontdesk/backfill';
+import { GroupDialog, openPrebill } from '../frontdesk/hotkeys';
+import { cashChange, useCashRules, usePayRows } from '../frontdesk/payments';
+import { useFrontdeskOp } from '../frontdesk/pending';
+import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
+import { useBusinessToday } from '../../lib/revenue';
+import type { LineOp } from './CashierLineOps';
+import { cashierDeskCommands, useCashierDeskScan } from './cashierDeskActions';
+import { CashierDeskBill } from './CashierDeskBill';
+import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
+import { CMDS, countCardOf, itemDirect, lookupInfoOf, PAY_METHODS, riskOf, type Ask, type Mate, type MidTab, type PayStep, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
+import { CheckoutRecordsDialog, TicketDialog } from '../frontdesk/CheckoutDialog';
+import { SwapDialog } from '../frontdesk/VisitDialogs';
+
+export function CashierDeskPage() {
+  const session = useSession();
+  const can = useCan();
+  const toast = useToast();
+  const board = useBoard();
+  const refresh = useRefreshFrontdesk();
+  const [params, setParams] = useSearchParams();
+  const selectedId = Number(params.get('v')) || null;
+  const visit = useVisit(selectedId);
+  const now = useServerNow(board.data?.serverTime);
+  const backfill = useBackfill();
+  const shiftReady = useShiftReady(true);
+
+  const [q, setQ] = useState('');
+  const [cmd, setCmd] = useState('');
+  const [cursor, setCursor] = useState(0);
+  const [tab, setTab] = useState<MidTab>('lines');
+  /** 明细行：选中的那一行、正在做单项操作的那一行 */
+  const [lineId, setLineId] = useState<number | null>(null);
+  const [lineOp, setLineOp] = useState<{ id: number; start: LineOp | null } | null>(null);
+  /** 历史账单：光标、正在处理的那一张、要退款 / 反结账的那一张 */
+  const [histCur, setHistCur] = useState(0);
+  const [histId, setHistId] = useState<number | null>(null);
+  const [recordsId, setRecordsId] = useState<number | null>(null);
+  const [paying, setPaying] = useState(false);
+  const [result, setResult] = useState<CheckoutDetail | null>(null);
+  const [supplement, setSupplement] = useState<null | 'add' | 'buy'>(null);
+  const [grouping, setGrouping] = useState(false);
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [askCur, setAskCur] = useState(0);
+  const [askText, setAskText] = useState('');
+  /** 代付：别的手牌的账这次一起付；整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
+  const [extra, setExtra] = useState<{ key: string; tags: Mate[] }>({ key: '', tags: [] });
+  const [reduce, setReduce] = useState<null | StagedReduce>(null);
+  const [payBy, setPayBy] = useState<{ key: string; map: Record<number, number> }>({ key: '', map: {} });
+  const [ticketDlg, setTicketDlg] = useState(false);
+  const [swapDlg, setSwapDlg] = useState(false);
+  const swapReasons = useReasons('swapReasons');
+  /** 扫码支付（接柚子现成的扫码收款接口）：通道开着才真去扣款；正在扣、等客人输密码、结果不确定各一种状态 */
+  const qc = useQueryClient();
+  const terminal = usePayTerminalStatus();
+  const scanOn = !!terminal.data && terminal.data.enabled && terminal.data.mode !== 'off' && terminal.data.mode !== 'live';
+  const [coupons, setCoupons] = useState<{ key: string; list: StagedCoupon[] }>({ key: '', list: [] });
+  /** 权益里选中的那张会员券：收款时变成一笔「券抵扣」（柚子的规矩：一单一张，和整单减免二选一，用了券就不打会员折扣） */
+  const [perk, setPerk] = useState<null | { key: string; code: string }>(null);
+  const remarkTags = useReasons('remarkTags');
+  const navigate = useNavigate();
+  /** 次卡：权益里选的每张卡这次抵几次（柚子的规矩：用了次卡就不打会员折扣、不能再用券和整单减免） */
+  const [cardUses, setCardUses] = useState<{ key: string; uses: Record<number, number> }>({ key: '', uses: {} });
+  /** 速查：敲的牌号不在店里时，看这张牌现在怎样（空着、锁着、今天结过哪几单） */
+  const [lookup, setLookup] = useState<string | null>(null);
+  /** 左栏在店手牌只看有风险的（在店太久、外出中、有异常待办、挂账多） */
+  const [riskOnly, setRiskOnly] = useState(false);
+  const seeded = useRef(false);
+  const moveReasons = useReasons('moveReasons');
+  const ticketTypes = useTicketTypes();
+  const [unstartedOk, setUnstartedOk] = useState('');
+  /** 收款（照 demo，在底部结账区一步步收）：选中的方式、输入框里敲的金额 / 付款码 / 参考号、等扫码或等 POS 的那一步 */
+  const [payM, setPayM] = useState(0);
+  const [payText, setPayText] = useState('');
+  const [payStep, setPayStep] = useState<null | PayStep>(null);
+  const [showRows, setShowRows] = useState(false);
+  const [bigOk, setBigOk] = useState('');
+  const [doneChange, setDoneChange] = useState(0);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const autoSubmit = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const tags = board.data?.tags ?? [];
+  const inStore = useMemo(() => tags.filter((t) => t.visit), [tags]);
+  const matches = useMemo(() => (q ? matchTags(inStore, q) : []), [inStore, q]);
+  const unique = useMemo(() => (q ? uniqueTagMatch(inStore, q) : null), [inStore, q]);
+  const primary: BoardTag | undefined = matches[Math.min(cursor, matches.length - 1)] ?? unique ?? undefined;
+  const v = visit.data && visit.data.id === selectedId ? visit.data : null;
+  const open = v?.status === 'open';
+
+  const select = useCallback(
+    (id: number | null) => {
+      const next = new URLSearchParams(params);
+      if (id) next.set('v', String(id));
+      else next.delete('v');
+      setParams(next, { replace: true });
+    },
+    [params, setParams],
+  );
+
+  // 团队手牌：同组在店的手牌（没有同行的就只有自己）。默认都勾上；在同组里切换手牌不清掉勾选，换了一组才重来
+  const teamKey = visit.data && visit.data.id === selectedId ? (visit.data.group ? `g${visit.data.group.id}` : `v${visit.data.id}`) : '';
+  const mates: Mate[] = useMemo(() => {
+    if (!v || !open) return [];
+    const list: Mate[] = (v.group?.mates ?? [])
+      .filter((m) => m.status === 'open')
+      .map((m) => ({ visitId: m.visitId, tagCode: m.tagCode, label: m.memberName ?? (m.guestLabel || '散客'), amountCents: m.amountCents, lineCount: m.lineCount }));
+    if (!list.some((m) => m.visitId === v.id))
+      list.unshift({ visitId: v.id, tagCode: v.tag.code, label: v.member?.name ?? (v.guestLabel || '散客'), amountCents: v.bill.amountCents, lineCount: v.bill.lineCount });
+    return [...list, ...(extra.key === teamKey ? extra.tags.filter((t) => !list.some((m) => m.visitId === t.visitId)) : [])];
+  }, [v, open, extra, teamKey]);
+  const [skip, setSkip] = useState<{ key: string; ids: number[] }>({ key: '', ids: [] });
+  const skipIds = skip.key === teamKey ? skip.ids : [];
+  // 代付：被代付的手牌跟着付钱的那张走（那张勾了它就结，没勾它也不结）
+  const payByMap = useMemo(() => {
+    const out: Record<number, number> = {};
+    if (payBy.key === teamKey) for (const [k, by] of Object.entries(payBy.map)) if (mates.some((m) => m.visitId === Number(k)) && mates.some((m) => m.visitId === by)) out[Number(k)] = by;
+    return out;
+  }, [payBy, teamKey, mates]);
+  const codeOf = (id: number) => mates.find((m) => m.visitId === id)?.tagCode ?? '';
+  const payIds = useMemo(() => mates.filter((m) => !skipIds.includes(payByMap[m.visitId] ?? m.visitId)).map((m) => m.visitId), [mates, skipIds, payByMap]);
+  // 左栏每张手牌的金额也按此刻计价（含门票）；有没勾的手牌时另取一次全组的
+  const allIds = useMemo(() => mates.map((m) => m.visitId), [mates]);
+  const allPreview = useCheckoutPreview(allIds, skipIds.length > 0 && allIds.length > 0 && !result, backfill.request?.at);
+  const toggleMate = (id: number) => {
+    if (op.locked) return;
+    if (payByMap[id]) return toast({ tone: 'info', title: `${codeOf(id)} 由 ${codeOf(payByMap[id]!)} 代付`, body: `跟着 ${codeOf(payByMap[id]!)} 一起结；要单独结，先在这张牌上按 F7 撤销代付` });
+    setPaying(false);
+    setSkip({ key: teamKey, ids: skipIds.includes(id) ? skipIds.filter((x) => x !== id) : [...skipIds, id] });
+  };
+
+  // 小票：勾选的手牌按此刻计价（和柚子结账用同一个核对接口）
+  const preview = useCheckoutPreview(payIds, payIds.length > 0 && !result, backfill.request?.at);
+  const p = preview.data;
+  const needsTicket = p?.visits.some((x) => x.needsTicket) ?? false;
+  const total = p && !needsTicket ? p.totalAmount : null;
+  const lineDiscount = p?.lineDiscountAmount ?? 0;
+  const due = total === null ? null : total - lineDiscount;
+  const visitIds = p ? p.visits.map((x) => x.visitId) : payIds;
+  const activeUses = useMemo(() => (cardUses.key === teamKey ? cardUses.uses : {}), [cardUses, teamKey]);
+  const countCard = useMemo(() => countCardOf(p, activeUses), [p, activeUses]);
+  const activeReduce = reduce && reduce.key === teamKey && due !== null && reduce.amount < due ? reduce : null;
+  const activeCoupons = useMemo(() => (coupons.key === teamKey ? coupons.list : []), [coupons, teamKey]);
+  // 现金类的押金结账时自动抵（储值扣的押金退回原卡，不抵）
+  const depositOffset = (p?.deposits ?? []).filter((d) => d.method !== 'wallet').reduce((a, d) => a + d.amount, 0);
+  const perkCoupon = (perk && perk.key === teamKey ? p?.storeCoupons?.find((c) => c.code === perk.code && c.usable) : null) ?? null;
+  // 会员折扣：没用减免、没用券时收款会自动带上，所以收款前的应收里先减掉，免得客人看到的数比实际收的多
+  const autoDiscount = !activeReduce && !perkCoupon && !countCard ? (p?.memberDiscounts?.[0] ?? null) : null;
+  const offsets = (activeReduce?.amount ?? 0) + (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0) + activeCoupons.reduce((a, c) => a + c.amount, 0) + depositOffset;
+  const dueShown = due === null ? null : Math.max(0, due - offsets);
+  /** 押金比应收还多：多出来的结账时当面退给客人 */
+  const depositSurplus = due === null ? 0 : Math.min(depositOffset, Math.max(0, offsets - due));
+  const nowAmount = (id: number): number | null => (skipIds.length > 0 ? allPreview.data : p)?.visits.find((x) => x.visitId === id)?.amount ?? null;
+
+  const op = useFrontdeskOp<CheckoutDetail>({
+    type: 'checkout',
+    visitId: selectedId,
+    staffName: session.staff.displayName,
+    pick: (found) => (found.type === 'checkout' ? found.checkout : null),
+  });
+  const depositOp = useFrontdeskOp<VisitDetail>({ type: 'tag_deposit', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  const refundOp = useFrontdeskOp<VisitDetail>({ type: 'tag_deposit_refund', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  useEffect(() => {
+    if (depositOp.state.phase === 'error') toast({ tone: 'error', title: '押金没收成', body: depositOp.state.message });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [depositOp.state]);
+  useEffect(() => {
+    if (refundOp.state.phase === 'error') toast({ tone: 'error', title: '押金没退成', body: refundOp.state.message });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refundOp.state]);
+  const swapOp = useFrontdeskOp<VisitDetail>({ type: 'tag_swap', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  useEffect(() => {
+    if (swapOp.state.phase === 'error') toast({ tone: 'error', title: '牌没换成', body: swapOp.state.message });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [swapOp.state]);
+  const awayOp = useFrontdeskOp<VisitDetail>({ type: 'tag_away_lock', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  const backOp = useFrontdeskOp<VisitDetail>({ type: 'tag_away_unlock', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  useEffect(() => {
+    if (awayOp.state.phase === 'error') toast({ tone: 'error', title: '牌没锁成', body: awayOp.state.message });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [awayOp.state]);
+  useEffect(() => {
+    if (backOp.state.phase === 'error') toast({ tone: 'error', title: '没解锁成', body: backOp.state.message });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backOp.state]);
+  const moveOp = useFrontdeskOp<VisitDetail>({ type: 'line_move', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => (found.type === 'line_move' ? found.visit : null) });
+  useEffect(() => {
+    if (moveOp.state.phase === 'error') toast({ tone: 'error', title: '没转成', body: moveOp.state.message });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [moveOp.state]);
+  const pay = usePayRows({
+    open: paying,
+    total: due,
+    members: p?.members ?? null,
+    grantFits: (grant, cents) => discountGrantFits(grant, visitIds, cents),
+    backfill: backfill.state.active,
+    scopeName: '手牌',
+    locked: op.locked,
+    onEdit: op.clearError,
+    coupons: p?.storeCoupons ?? null,
+    memberDiscount: p?.memberDiscounts?.[0] ?? null,
+    countCard,
+  });
+
+  // 不能直接收款的几种情况：写清为什么、先去做什么
+  const roomsOpen = (p?.rooms ?? []).length > 0;
+  const usagesUncharged = (p?.usages ?? []).some((u) => u.priced);
+  const waitingNos = (p?.sessions ?? []).filter((x) => x.status === 'waiting').map((x) => x.sessionNo);
+  const backfillBlocked = backfill.state.active && !backfill.request;
+  const block = !open
+    ? null
+    : payIds.length === 0
+      ? '左边一张手牌都没勾，这次不买单'
+      : needsTicket
+        ? '有手牌还没选票种，先到发卡台补上票种'
+        : roomsOpen
+          ? '还住着客房，先退房再结账'
+          : usagesUncharged
+            ? '有计费的房间还没结束使用，先结束使用再结账'
+            : backfillBlocked
+              ? '正在补录纸质单，先填好实际离店时间'
+              : !can('frontdesk.checkout')
+                ? '这个账号没有结账权限'
+                : null;
+  const ready = paying && total !== null && pay.remaining === 0 && pay.ok && !preview.isFetching && shiftReady.ready && !block;
+
+  const startPay = () => {
+    if (!v) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
+    if (!open) return toast({ tone: 'info', title: `${v.tag.code} 已经结过账了` });
+    if (block) return toast({ tone: 'error', title: block });
+    setSupplement(null);
+    setLineOp(null);
+    goTab('lines');
+    setPayM(0);
+    setPayText('');
+    setPayStep(null);
+    setShowRows(false);
+    setBigOk('');
+    autoSubmit.current = false;
+    setPaying(true);
+    window.setTimeout(() => inputRef.current?.focus(), 30);
+  };
+  const submit = async () => {
+    if (!ready || !p) return;
+    const confirmKey = waitingNos.join(',');
+    if (waitingNos.length && unstartedOk !== confirmKey) {
+      setUnstartedOk(confirmKey);
+      return;
+    }
+    // 现金找零特别大，多半是把实给敲错了一位：再按一次回车才结
+    const bigKey = `${change}:${due}`;
+    if (bigChange(change, due ?? 0, cashRules.bigChangeCents) && bigOk !== bigKey) {
+      setBigOk(bigKey);
+      toast({ tone: 'error', title: `找零 ${formatYuan(change)}，比平时大很多`, body: '确认没把客人给的钱敲错，再按一次回车' });
+      return;
+    }
+    const tagCodes = p.visits.map((x) => x.tagCode);
+    const payments = pay.payments();
+    const changeNow = change;
+    const detail = await op.submit((key) => ({
+      url: '/api/frontdesk/checkouts',
+      body: {
+        clientKey: key,
+        visitIds,
+        tickets: [],
+        expectedTotal: total!,
+        payments,
+        ...(p.lineDiscountAmount !== undefined ? { expectedLineDiscount: p.lineDiscountAmount } : {}),
+        note: '',
+        ...(waitingNos.length ? { confirmUnstarted: waitingNos } : {}),
+        ...backfillBody(backfill),
+      },
+      tagCodes,
+      summary: `结账 ${tagCodes.length} 张（${pay.methods.join(' + ') || '免收'}）${backfillSummary(backfill)}`,
+      amount: due!,
+      visitIds,
+    }));
+    if (detail) {
+      setDoneChange(changeNow);
+      finish(detail);
+    }
+  };
+  const finish = (detail: CheckoutDetail) => {
+    setResult(detail);
+    setPaying(false);
+    setPayText('');
+    inputRef.current?.blur();
+  };
+  // 结清以后再刷新手牌（等小票那次核对停下来再刷，不去核对已经离店的手牌）
+  useEffect(() => {
+    if (result) {
+      refresh(result.bills.flatMap((b) => (b.visitId === null ? [] : [b.visitId])));
+      // 扫码收的钱这时已经入账，顶上「收了钱没入账」的提醒马上重取
+      void qc.invalidateQueries({ queryKey: payKeys.open });
+      // 「历史账单」与速查里的「今天结过几单」马上重取（不等 15 秒一次的定时刷新）
+      void qc.invalidateQueries({ queryKey: ['frontdesk', 'checkouts'] });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [result]);
+  const nextGuest = () => {
+    setResult(null);
+    setUnstartedOk('');
+    setReduce(null);
+    setExtra({ key: '', tags: [] });
+    setPayBy({ key: '', map: {} });
+    setCoupons({ key: '', list: [] });
+    setPerk(null);
+    setCardUses({ key: '', uses: {} });
+    select(null);
+    inputRef.current?.focus();
+  };
+  function printPrebill(x: VisitDetail) {
+    if (!openPrebill(x)) toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口，再按一次' });
+  }
+  const cmdWord = normalizeQuery(cmd.slice(1));
+  // 「/」后面可以敲中文名、拼音首字母或 F 键名；首字母撞了（补单 / 并单）用 ↑ ↓ 换
+  const cmdRaw = cmd.slice(1).trim();
+  const cmdMatches = useMemo(
+    () => (cmd ? CMDS.filter((c) => !cmdRaw || c.name.includes(cmdRaw) || (!!cmdWord && (pinyinInitials(c.name).startsWith(cmdWord) || c.key.toLowerCase() === cmdWord))) : []),
+    [cmd, cmdRaw, cmdWord],
+  );
+  const [cmdCur, setCmdCur] = useState(0);
+  /**
+   * 命令栏直接加项目（照 demo，需求方 2026-11-30 定：和补单台、买角两种都留）：打开手牌后敲的是纯字母或汉字就当项目搜，带数字的照旧当牌号。
+   * 只有不用选技师、只有一个价格档的项目能直接加；别的进补单台。和柚子收银台补单一样只记账、不出厨房单。
+   */
+  const [itemQ, setItemQ] = useState('');
+  const [itemCur, setItemCur] = useState(0);
+  const catalog = useCatalog();
+  const itemWord = normalizeQuery(itemQ);
+  const itemMatches = useMemo(() => {
+    if (!itemQ.trim()) return [];
+    const raw = itemQ.trim().toLowerCase();
+    return (catalog.data?.items ?? []).filter((i) => i.active && (i.name.toLowerCase().includes(raw) || (!!itemWord && pinyinInitials(i.name).startsWith(itemWord)))).slice(0, 8);
+  }, [itemQ, itemWord, catalog.data]);
+  const itemPick = itemMatches[Math.min(itemCur, Math.max(0, itemMatches.length - 1))];
+  const chargeOp = useFrontdeskOp<VisitDetail>({ type: 'bill_post', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  useEffect(() => {
+    if (chargeOp.state.phase === 'error') toast({ tone: 'error', title: '没加上', body: chargeOp.state.message });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chargeOp.state]);
+  const addItem = async (i: ServiceItem) => {
+    if (!v || !open) return;
+    setItemQ('');
+    setItemCur(0);
+    if (i.gender && i.gender !== v.zone) return toast({ tone: 'error', title: `「${i.name}」仅限${ZONE_LABELS[i.gender].title}` });
+    if (!itemDirect(i)) {
+      toast({ tone: 'info', title: `「${i.name}」要选${i.technicianRequired ? '技师' : '规格'}`, body: '在补单台里选' });
+      setPaying(false);
+      goTab('lines');
+      return setSupplement('add');
+    }
+    const done = await chargeOp.submit((key) => ({
+      url: `/api/frontdesk/visits/${v.id}/charges`,
+      body: { clientKey: key, lines: [{ itemId: i.id, quantity: 1, tier: i.prices[0]?.tier }], customLines: [], expectedTotal: i.price, noKitchen: true },
+      tagCodes: [v.tag.code],
+      summary: `${i.name} ×1`,
+      amount: i.price,
+    }));
+    if (done) {
+      refreshTeam([v.id]);
+      toast({ tone: 'success', title: `${i.name} 加到 ${v.tag.code}`, body: formatYuan(i.price) });
+    }
+  };
+  /** 快捷栏自定义（F10 布局，照 demo）：哪些命令放在外面、先后顺序，存在这台电脑上 */
+  const [barEdit, setBarEdit] = useState(false);
+  const [pinned, setPinned] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('yuzu.cashier.quickbar') ?? 'null') as unknown;
+      if (Array.isArray(saved) && saved.every((x) => typeof x === 'string')) return (saved as string[]).filter((id) => CMDS.some((c) => c.id === id));
+    } catch {
+      /* 存的东西坏了就用默认的 */
+    }
+    return CMDS.slice(0, 12).map((c) => c.id);
+  });
+  const savePinned = (next: string[]) => {
+    setPinned(next);
+    try {
+      localStorage.setItem('yuzu.cashier.quickbar', JSON.stringify(next));
+    } catch {
+      /* 存不了就只在这一次有效 */
+    }
+  };
+  const barCmds = pinned.map((id) => CMDS.find((c) => c.id === id)).filter((c): c is (typeof CMDS)[number] => !!c);
+  const moreCmds = CMDS.filter((c) => !pinned.includes(c.id));
+  const movePinned = (id: string, delta: number) => {
+    const i = pinned.indexOf(id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= pinned.length) return;
+    const next = [...pinned];
+    [next[i], next[j]] = [next[j]!, next[i]!];
+    savePinned(next);
+  };
+  const cmdPick = cmdMatches[Math.min(cmdCur, Math.max(0, cmdMatches.length - 1))];
+  /** 单项操作类的命令（打折、赠送、改价、退项）：落在选中的那一行上 */
+  const lineCmd = (start: LineOp) => {
+    if (!v || !open) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
+    if (paying) return toast({ tone: 'info', title: '正在收款', body: '先按 Esc 退回账单再改明细' });
+    if (!can('frontdesk.operate') || !curLine) return toast({ tone: 'info', title: '这张手牌没有可以操作的项目' });
+    goTab('lines');
+    setSupplement(null);
+    setLineOp({ id: curLine.id, start });
+  };
+  const runCmd = (id: string) => {
+    setCmd('');
+    setQ('');
+    setMoreOpen(false);
+    const c = CMDS.find((x) => x.id === id);
+    if (!c) return;
+    if (c.st === 'wait') return toast({ tone: 'info', title: `「${c.name}」暂未开放` });
+    if (c.st === 'todo') return toast({ tone: 'info', title: `「${c.name}」新版暂未开放`, body: '先点页头的「旧版收银台」去做' });
+    if (id === 'layout') {
+      setBarEdit((x) => !x);
+      return setMoreOpen(true);
+    }
+    if (id === 'history') return goTab('hist');
+    if (id === 'handover') return navigate('/crm/shift');
+    if (id === 'risk') {
+      setRiskOnly(true);
+      setLookup(null);
+      return select(null);
+    }
+    if (!v) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
+    if (id === 'undo') return goTab('trail');
+    if (id === 'print') return printPrebill(v);
+    if (id === 'discount') return void cmdDiscount();
+    if (id === 'comp') return lineCmd('free');
+    if (id === 'price') return lineCmd('price');
+    if (id === 'void') return lineCmd('void');
+    if (!open) return toast({ tone: 'info', title: `${v.tag.code} 已经结过账了` });
+    if (id === 'checkout') return startPay();
+    if (id === 'single') return setSkip({ key: teamKey, ids: mates.filter((m) => m.visitId !== v.id).map((m) => m.visitId) });
+    if (id === 'together') return setSkip({ key: teamKey, ids: [] });
+    if (id === 'add' || id === 'buy') {
+      setPaying(false);
+      goTab('lines');
+      return setSupplement(id);
+    }
+    if (id === 'remove') return void cmdRemove(v);
+    if (id === 'round') return cmdRound();
+    if (id === 'note') return void cmdNote(v);
+    if (id === 'ticket') return void cmdTicket(v);
+    if (id === 'move') return void cmdMove(v);
+    if (id === 'proxy') return void cmdProxy(v);
+    if (id === 'merge') return void cmdMerge();
+    if (id === 'reduce') return void cmdReduce();
+    if (id === 'member') return void cmdMember(v);
+    if (id === 'deposit' || id === 'prepay') return void cmdDeposit(v);
+    if (id === 'refund') return void cmdRefundDeposit(v);
+    if (id === 'coupon') return void cmdCoupon();
+    if (id === 'swap') return void cmdSwap(v);
+    if (id === 'away') return void cmdAway(v);
+    if (id === 'benefit') return void cmdBenefit();
+    if (id === 'complain') return void cmdTagNote(v, '客诉');
+    if (id === 'care') return void cmdTagNote(v, '关照');
+  };
+
+  const askFor = (a: Omit<Ask, 'resolve'>) =>
+    new Promise<string | null>((resolve) => {
+      setAskCur(0);
+      setAskText('');
+      setAsk({ ...a, resolve });
+      window.setTimeout(() => inputRef.current?.focus(), 30);
+    });
+  const askDone = (value: string | null) => {
+    const a = ask;
+    setAsk(null);
+    setAskText('');
+    inputRef.current?.blur();
+    a?.resolve(value);
+  };
+  /** 回车：敲了字就用敲的；没敲就用选中的那一项 */
+  const askEnter = () => {
+    if (!ask) return;
+    const t = askText.trim();
+    if (t) return askDone(t);
+    const o = ask.options?.[askCur];
+    if (o) askDone(o.value);
+    else if (ask.fallback !== undefined) askDone(ask.fallback);
+  };
+  const refreshTeam = (ids: number[]) => {
+    refresh([...new Set([...mates.map((m) => m.visitId), ...ids])]);
+    void preview.refetch();
+  };
+
+  /** 这一笔收多少：输入框里敲了就按敲的（不超过还差的），没敲就是还差的全部 */
+  const payRemain = Math.max(0, pay.remaining ?? 0);
+  const payTyped = payText.trim() ? parseYuan(payText) : null;
+  const payMethod = PAY_METHODS[payM]!;
+  const payThis = payTyped === null ? payRemain : Math.min(payTyped, payRemain);
+  const payEsc = () => {
+    if (op.locked) return;
+    if (payStep?.kind === 'scan' && scanWaiting)
+      return toast({ tone: 'info', title: scan.uncertain ? '这一笔结果还不确定' : '正在等支付结果', body: scan.uncertain ? '先点「查回」或「确认作废」，再换方式' : '出结果以后再退' });
+    autoSubmit.current = false;
+    setPayText('');
+    if (payStep) setPayStep(null);
+    else {
+      setPaying(false);
+      inputRef.current?.blur();
+    }
+  };
+  // 扫码支付那一组（扫到付款码、到账、查回、确认作废、等客人输密码时每 3 秒查一次）在 cashierDeskActions.ts
+  const { scan, setScan, scanWaiting, scanCharge, scanLookup, scanAbandon } = useCashierDeskScan({ qc, toast, pay, payRemain, autoSubmit, setPayStep, setPayText });
+  const payGo = () => {
+    if (!paying || op.locked) return;
+    if (!shiftReady.ready) return toast({ tone: 'error', title: '还没开班', body: '在中间先开班，开完接着收' });
+    if (payStep) {
+      const code = payText.trim().replace(/\s/g, '');
+      if (payStep.kind === 'scan' && scan.uncertain) return void scanLookup();
+      if (payStep.kind === 'scan' && scan.tx) return setScan((x) => ({ ...x, pollUntil: Date.now() + 60_000 }));
+      if (payStep.kind === 'scan' && scanOn) return void scanCharge(code, payStep.amount);
+      if (payStep.kind === 'scan') {
+        // 付款码：微信 10–15 开头 18 位，支付宝 25–30 开头
+        const method: CheckoutMethod | null = /^1[0-5]\d{16}$/.test(code) ? 'wechat' : /^(2[5-9]|30)\d{14,22}$/.test(code) ? 'alipay' : null;
+        if (!method) return toast({ tone: 'error', title: '没认出付款码', body: '微信付款码是 10–15 开头的 18 位，支付宝是 25–30 开头' });
+        pay.addPreset(method, payStep.amount, { ref: `付款码尾号 ${code.slice(-4)}` });
+      } else {
+        if (!/^[0-9A-Za-z]{6,20}$/.test(code)) return toast({ tone: 'error', title: '交易参考号要 6–20 位', body: '照 POS 小票上的输' });
+        pay.addPreset('bank_card', payStep.amount, { ref: `${payStep.label} ${code}` });
+      }
+      autoSubmit.current = payStep.amount >= payRemain;
+      setPayStep(null);
+      setPayText('');
+      return;
+    }
+    if (payRemain <= 0 && pay.rows.length > 0) return void submit();
+    if (payText.trim() && (payTyped === null || payTyped <= 0)) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 100 或 99.5' });
+    const m = payMethod.id;
+    if (m === 'cash') {
+      pay.addPreset('cash', payThis, payTyped !== null && payTyped > payRemain ? { tendered: centsToInput(payTyped) } : {});
+      autoSubmit.current = payThis >= payRemain;
+    } else if (m === 'hkd') {
+      if (payTyped === null) return toast({ tone: 'info', title: '先敲客人给的港元', body: '按后台的汇率折成人民币，多的找零' });
+      const x = cashChange({ tendered: centsToInput(payTyped), hkd: true }, payRemain, cashRules.hkdRatePpm);
+      if (!x) return toast({ tone: 'error', title: '后台还没设港元汇率', body: '设好汇率才能收港元' });
+      const amount = Math.min(x.worth, payRemain);
+      pay.addPreset('cash', amount, { hkd: true, tendered: centsToInput(payTyped) });
+      autoSubmit.current = amount >= payRemain;
+    } else if (m === 'scan' || m === 'pos1' || m === 'pos2') {
+      setPayStep({ kind: m === 'scan' ? 'scan' : 'pos', label: payMethod.label, amount: payThis });
+      setPayText('');
+      if (m === 'scan') setScan({ busy: false, error: null, tx: null, uncertain: scanOn ? loadPending() : null, pollUntil: 0 });
+      return;
+    } else if (m === 'wallet') {
+      if (!(p?.members.length && can('consume.create'))) return toast({ tone: 'info', title: '这几张手牌上没有能用储值的会员', body: '先按 F1 把会员记到手牌上' });
+      pay.addRow('wallet');
+      autoSubmit.current = true;
+    } else {
+      pay.addRow('on_account');
+      setShowRows(true);
+      autoSubmit.current = false;
+    }
+    setPayText('');
+  };
+  // 收款开始时自动带上的几笔：整单减免（优惠 / 免单，要授权）、记下的团购券、预付的渠道订单、现金类押金抵扣（后两样和柚子结账弹窗里的做法一样）
+  useEffect(() => {
+    if (!paying) {
+      seeded.current = false;
+      return;
+    }
+    if (seeded.current || !p || due === null || pay.rows.length > 0) return;
+    seeded.current = true;
+    let left = due;
+    if (activeReduce) {
+      pay.addPreset('discount', activeReduce.amount, { reason: activeReduce.reason });
+      left -= activeReduce.amount;
+    }
+    if (perkCoupon && !activeReduce) {
+      pay.addPreset('store_coupon', perkCoupon.amount, { coupon: perkCoupon });
+      left -= perkCoupon.amount;
+    }
+    for (const c of activeCoupons) {
+      const amount = Math.min(c.amount, left);
+      if (amount <= 0) break;
+      pay.addPreset('coupon', amount, { platform: c.platform, code: c.code, dealName: c.dealName });
+      left -= amount;
+    }
+    for (const h of p.otaPrepaid ?? []) {
+      const amount = Math.min(h.amountCents, left);
+      if (amount <= 0) break;
+      pay.addPreset('coupon', amount, { platform: 'other', code: h.couponCode, dealName: `${h.channelName}${h.roomTypeName ? ` · ${h.roomTypeName}` : ''}`.slice(0, 48) });
+      left -= amount;
+    }
+    for (const d of p.deposits ?? []) {
+      if (d.method === 'wallet') continue;
+      const amount = Math.min(d.amount, left);
+      if (amount <= 0) break;
+      pay.addPreset(d.method, amount, { ref: `押金 ${d.depositNo} 抵扣` });
+      left -= amount;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paying, p, due, activeReduce, activeCoupons, perkCoupon, pay.rows.length]);
+  // 这一笔收完正好收齐：不用再按一次，直接结清（和 demo 一样）
+  useEffect(() => {
+    if (!autoSubmit.current || !paying) return;
+    if ((pay.remaining ?? 0) > 0) {
+      autoSubmit.current = false;
+      return;
+    }
+    if (ready && !op.busy) {
+      autoSubmit.current = false;
+      void submit();
+    }
+  });
+  const openTag = (t: BoardTag) => {
+    setLookup(null);
+    setRiskOnly(false);
+    setQ('');
+    setCursor(0);
+    setResult(null);
+    setPaying(false);
+    setSupplement(null);
+    if (t.visit) select(t.visit.id);
+    inputRef.current?.blur();
+  };
+
+  // 全页按键（照 demo）：敲字进命令栏；Tab 换手牌、空格勾 / 不勾；↑↓ 选明细行、→ 单项操作、Del 退项；
+  // 回车 = 买单；收款时数字键加一笔、回车确认；Ctrl+Z 打开操作记录；Esc 一层层退
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
+      const desk = document.querySelector('[data-testid="supplement-desk"]');
+      if (desk) {
+        // 补单台开着：键都归它。只有焦点不在补单台里时，Esc 由页面来关（照 demo「Esc 一层层退」；原来这时按 Esc 没反应）
+        if (e.key === 'Escape' && !(e.target instanceof Node && desk.contains(e.target))) {
+          e.preventDefault();
+          setSupplement(null);
+        }
+        return;
+      }
+      // 正在问一句：焦点不在输入框也照样管用
+      if (ask) {
+        if (e.target === inputRef.current) return;
+        if (e.key === 'Escape') askDone(null);
+        else if (e.key === 'Enter') askEnter();
+        else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && ask.options?.length) setAskCur((c) => (c + (e.key === 'ArrowDown' ? 1 : ask.options!.length - 1)) % ask.options!.length);
+        else if (/^[1-9]$/.test(e.key) && ask.options?.[Number(e.key) - 1]) askDone(ask.options[Number(e.key) - 1]!.value);
+        else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          inputRef.current?.focus();
+          setAskText((t) => (t + e.key).slice(0, 200));
+        } else return;
+        e.preventDefault();
+        return;
+      }
+      // F1–F12：照 demo 的键位（F9 打单、F12 结账……）
+      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
+        const c = CMDS.find((x) => x.key === e.key);
+        if (c) {
+          e.preventDefault();
+          runCmd(c.id);
+        }
+        return;
+      }
+      // 单项操作展开时按键归它
+      if (document.querySelector('[data-line-op]')) return;
+      // 勾选框不算在打字：勾完手牌接着敲键盘照样管用
+      const typing = isTypingTarget(e.target) && (e.target as HTMLInputElement).type !== 'checkbox';
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !typing && v) {
+        e.preventDefault();
+        goTab('trail');
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape') {
+        if (op.locked) return;
+        if (moreOpen) setMoreOpen(false);
+        else if (histId) setHistId(null);
+        else if (tab !== 'lines') goTab('lines');
+        else if (paying) payEsc();
+        else if (result) nextGuest();
+        else if (!typing && selectedId) select(null);
+        else if (lookup) setLookup(null);
+        else if (riskOnly) setRiskOnly(false);
+        return;
+      }
+      if (tab === 'hist') {
+        if (typing || histId) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          setHistCur((c) => Math.max(0, Math.min(histRows.length - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
+        } else if (e.key === 'Enter' && histRows[histCur]) {
+          e.preventDefault();
+          setHistId(histRows[histCur]!.id);
+        }
+        return;
+      }
+      if ((e.key === 'r' || e.key === 'R') && result && !typing) {
+        e.preventDefault();
+        void cmdUnreturned(result);
+        return;
+      }
+      if (e.key === 'Enter' && result && (!typing || e.target === inputRef.current)) {
+        e.preventDefault();
+        nextGuest();
+        return;
+      }
+      if (paying && tab === 'lines') {
+        // 收款时：焦点不在输入框也照样管用——回车收这一笔，↑↓ 换方式，敲的字进左边输入框
+        if (typing) return;
+        if (e.key === 'Enter' && (e.target as HTMLElement | null)?.tagName !== 'BUTTON') {
+          e.preventDefault();
+          payGo();
+        } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !payStep) {
+          e.preventDefault();
+          setPayM((m) => (m + (e.key === 'ArrowDown' ? 1 : PAY_METHODS.length - 1)) % PAY_METHODS.length);
+        } else if (/^[0-9A-Za-z.]$/.test(e.key)) {
+          e.preventDefault();
+          inputRef.current?.focus();
+          setPayText((t) => (t + e.key).slice(0, 32));
+        }
+        return;
+      }
+      if (typing && e.key === 'Enter' && e.target === inputRef.current && !q && !cmd && tab === 'lines' && v && open) {
+        e.preventDefault();
+        startPay();
+        return;
+      }
+      if (typing) return;
+      if (e.key === '/') {
+        e.preventDefault();
+        inputRef.current?.focus();
+        setQ('');
+        setCmd('/');
+      } else if (/^[0-9a-zA-Z]$/.test(e.key)) {
+        e.preventDefault();
+        inputRef.current?.focus();
+        if (v && open && /^[a-zA-Z]$/.test(e.key) && !q) {
+          setItemQ((x) => (x + e.key).slice(0, 20));
+          setItemCur(0);
+        } else {
+          setItemQ('');
+          setQ((x) => normalizeTagCode(x + e.key));
+          setCursor(0);
+        }
+      } else if (e.key === 'Tab' && mates.length > 1 && v) {
+        e.preventDefault();
+        const i = mates.findIndex((m) => m.visitId === v.id);
+        setLineId(null);
+        select(mates[(i + (e.shiftKey ? mates.length - 1 : 1)) % mates.length]!.visitId);
+      } else if (e.key === ' ' && v && mates.length > 1) {
+        e.preventDefault();
+        toggleMate(v.id);
+      } else if (tab !== 'lines' || !v || !open) {
+        return;
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        startPay();
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && canEdit && activeLines.length) {
+        e.preventDefault();
+        const i = Math.max(
+          0,
+          activeLines.findIndex((l) => l.id === curLine?.id),
+        );
+        const next = activeLines[Math.max(0, Math.min(activeLines.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]!;
+        setLineId(next.id);
+        document.querySelector(`[data-testid="line-${next.id}"]`)?.scrollIntoView({ block: 'nearest' });
+      } else if ((e.key === 'ArrowRight' || e.key === 'Delete') && canEdit && curLine) {
+        e.preventDefault();
+        setLineOp({ id: curLine.id, start: e.key === 'Delete' ? 'void' : null });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const riskTags = inStore.filter((t) => riskOf(t, now).length > 0);
+  const stats = board.data?.stats;
+  const activeLines = useMemo(() => (v ? v.lines.filter((l) => l.status === 'active') : []), [v]);
+  const canEdit = !!open && can('frontdesk.operate') && !paying;
+  const heldDeposits = useMemo(() => (v?.deposits ?? []).filter((d) => d.status === 'held'), [v]);
+  const curLine = activeLines.find((l) => l.id === lineId) ?? activeLines[0] ?? null;
+  const pickLine = (id: number) => {
+    setLineId(id);
+    setLineOp(null);
+  };
+  const trail = useMemo(() => (v ? [...v.history].sort((a, b) => b.at.localeCompare(a.at)) : []), [v]);
+  const today = useBusinessToday();
+  const hist = useCheckouts(today, true, true);
+  const histRows = useMemo(() => [...(hist.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [hist.data]);
+  const histDetail = useCheckout(histId);
+  const lookupInfo = useMemo(() => lookupInfoOf(lookup, tags, histRows), [lookup, tags, histRows]);
+  const goTab = (k: MidTab) => {
+    setLineOp(null);
+    setHistId(null);
+    setTab(k);
+  };
+  // 找零：现金那一笔敲了「客人实给」就按它算（港元按后台汇率折），小票和结账区都写出来
+  const cashRules = useCashRules();
+  const change = pay.rows.reduce((sum, r, i) => sum + (r.method === 'cash' && r.tendered.trim() ? (cashChange(r, pay.rowCents[i] ?? null, cashRules.hkdRatePpm)?.change ?? 0) : 0), 0);
+
+  // 命令栏输入框里敲字：就地问一句、收款、「/」命令、项目、牌号，各走各的
+  const onSearchChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (ask) {
+      const t = e.target.value;
+      // 有选项时敲一个数字就是选那一项；别的字是自己敲内容
+      if (ask.options?.length && /^[1-9]$/.test(t) && ask.options[Number(t) - 1]) return askDone(ask.options[Number(t) - 1]!.value);
+      setAskText(t.slice(0, 200));
+      return;
+    }
+    if (paying) {
+      setPayText(e.target.value.replace(/[^0-9A-Za-z. ]/g, '').slice(0, 32));
+      return;
+    }
+    if (e.target.value.startsWith('/')) {
+      setCmd(e.target.value.slice(0, 12));
+      setCmdCur(0);
+      setQ('');
+      return;
+    }
+    setCmd('');
+    // 打开着手牌、敲的不带数字：当项目搜（照 demo）；带数字的照旧当牌号
+    if (v && open && e.target.value.trim() && !/\d/.test(e.target.value)) {
+      setItemQ(e.target.value.slice(0, 20));
+      setItemCur(0);
+      setQ('');
+      return;
+    }
+    setItemQ('');
+    setQ(normalizeTagCode(e.target.value));
+    setCursor(0);
+    if (selectedId) select(null);
+  };
+  // 命令栏输入框里的按键（全页按键在上面那个 effect 里）
+  const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (/^F\d+$/.test(e.key)) return;
+    if (ask) {
+      if (e.key === 'Enter') askEnter();
+      else if (e.key === 'Escape') askDone(null);
+      else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && ask.options?.length) setAskCur((c) => (c + (e.key === 'ArrowDown' ? 1 : ask.options!.length - 1)) % ask.options!.length);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (paying) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        payGo();
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !payStep) {
+        e.preventDefault();
+        e.stopPropagation();
+        setPayM((m) => (m + (e.key === 'ArrowDown' ? 1 : PAY_METHODS.length - 1)) % PAY_METHODS.length);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        payEsc();
+      }
+      return;
+    }
+    if (itemQ) {
+      if (e.key === 'Enter') {
+        if (itemPick) void addItem(itemPick);
+        else toast({ tone: 'error', title: `没有叫「${itemQ}」的项目`, body: '换个名字或拼音首字母；要手动输金额的进补单台' });
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && itemMatches.length)
+        setItemCur((c) => (Math.min(c, itemMatches.length - 1) + (e.key === 'ArrowDown' ? 1 : itemMatches.length - 1)) % itemMatches.length);
+      else if (e.key === 'Escape') setItemQ('');
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (cmd) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        inputRef.current?.blur();
+        if (cmdPick) runCmd(cmdPick.id);
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setCmdCur((c) => (cmdMatches.length ? (Math.min(c, cmdMatches.length - 1) + (e.key === 'ArrowDown' ? 1 : cmdMatches.length - 1)) % cmdMatches.length : 0));
+      } else if (e.key === 'Escape') setCmd('');
+      return;
+    }
+    if (e.key === 'Enter' && q) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (primary) openTag(primary);
+      else if (tags.some((t) => t.code === q) || histRows.some((h) => h.tagCodes.includes(q))) {
+        setLookup(q);
+        setRiskOnly(false);
+        setQ('');
+        goTab('lines');
+        inputRef.current?.blur();
+      } else toast({ tone: 'error', title: `没有牌号「${q}」`, body: '在店的、空着的、今天结过账的手牌里都没有' });
+    } else if (e.key === 'ArrowDown' && matches.length) {
+      e.preventDefault();
+      setCursor((c) => Math.min(matches.length - 1, c + 1));
+    } else if (e.key === 'ArrowUp' && matches.length) {
+      e.preventDefault();
+      setCursor((c) => Math.max(0, c - 1));
+    } else if (e.key === 'Escape') {
+      setQ('');
+      inputRef.current?.blur();
+    }
+  };
+
+  // 命令（cmdXxx，在 cashierDeskActions.ts）：每次渲染拿此刻的状态现做一份。放在最后调，是因为它要用的状态这时都声明完了
+  const {
+    cmdAway,
+    cmdBenefit,
+    cmdTagNote,
+    cmdSwap,
+    cmdMember,
+    cmdDeposit,
+    cmdRefundDeposit,
+    refundDeposit,
+    cmdCoupon,
+    cmdNote,
+    cmdTicket,
+    cmdMove,
+    cmdMerge,
+    cmdProxy,
+    cmdDiscount,
+    cmdRound,
+    cmdRemove,
+    cmdUnreturned,
+    cmdReduce,
+  } = cashierDeskCommands({
+    askFor,
+    toast,
+    refresh,
+    refreshTeam,
+    can,
+    session,
+    board,
+    tags,
+    inStore,
+    mates,
+    teamKey,
+    p,
+    due,
+    dueShown,
+    activeReduce,
+    perkCoupon,
+    countCard,
+    activeUses,
+    activeCoupons,
+    extra,
+    payByMap,
+    codeOf,
+    canEdit,
+    paying,
+    curLine,
+    lineCmd,
+    remarkTags,
+    swapReasons,
+    moveReasons,
+    ticketTypes,
+    backOp,
+    awayOp,
+    swapOp,
+    depositOp,
+    refundOp,
+    moveOp,
+    setCardUses,
+    setPerk,
+    setCoupons,
+    setReduce,
+    setExtra,
+    setPayBy,
+    setSwapDlg,
+    setTicketDlg,
+  });
+
+  // 侧栏的导航表里没有这一页（docs/FRONTLINE.md 第 5 节：新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：规矩同外壳对旧版的（AppShell）
+  if (!can('frontdesk.read')) return <Navigate to="/crm" replace />;
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="cashier-desk">
+      {/* 顶上一行：这一页是谁在收、现在店里多少人多少钱 */}
+      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-6 py-2.5">
+        <h1 className="text-[16px] font-bold">收银台</h1>
+        <span className="text-[12.5px] text-ink-3">
+          {session.storeName} · 收银 {session.staff.displayName}
+        </span>
+        <NavLink to="/crm/cashier" className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="cashier-old">
+          旧版收银台
+        </NavLink>
+        <FrontlineLinks current="cashier" />
+        {stats && (
+          <span className="text-[12.5px] text-ink-3" data-testid="desk-stats">
+            在店 <b className="num text-ink">{stats.inStore}</b> · 同行 <b className="num text-ink">{stats.groups}</b> 组 · 未结合计{' '}
+            <Money cents={stats.unsettledCents} className="font-semibold text-ink" />
+          </span>
+        )}
+        <span className="ml-auto text-[12.5px] text-ink-3">{shiftReady.required ? (shiftReady.ready ? '已开班' : '还没开班，开班后才能收款') : ''}</span>
+      </header>
+
+      <div className="shrink-0 px-4 empty:hidden lg:px-6">
+        <UnsettledPayBanner />
+        {/* 柚子原有：「N 张券验过没结账」的提醒，可以撤销核销 */}
+        <UnusedVerificationsBanner />
+      </div>
+      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+        {/* 左：团队手牌 · 本次结账 */}
+        <CashierDeskTeam
+          v={v}
+          open={open}
+          q={q}
+          riskOnly={riskOnly}
+          setRiskOnly={setRiskOnly}
+          riskTags={riskTags}
+          payIds={payIds}
+          mates={mates}
+          toggleMate={toggleMate}
+          toast={toast}
+          select={select}
+          payByMap={payByMap}
+          codeOf={codeOf}
+          nowAmount={nowAmount}
+          board={board}
+          matches={matches}
+          inStore={inStore}
+          openTag={openTag}
+          primary={primary}
+          cursor={cursor}
+          now={now}
+        />
+
+        {/* 中：照 demo——页签「消费明细 / 操作记录 / 历史账单」一直在；明细行能选、能就地做单项操作；收款时这一栏换成收款 */}
+        <CashierDeskBill
+          v={v}
+          open={open}
+          selectedId={selectedId}
+          visit={visit}
+          board={board}
+          now={now}
+          toast={toast}
+          can={can}
+          refresh={refresh}
+          tab={tab}
+          goTab={goTab}
+          hist={hist}
+          histRows={histRows}
+          histCur={histCur}
+          setHistCur={setHistCur}
+          histId={histId}
+          setHistId={setHistId}
+          histDetail={histDetail}
+          setRecordsId={setRecordsId}
+          result={result}
+          nextGuest={nextGuest}
+          lookup={lookup}
+          lookupInfo={lookupInfo}
+          trail={trail}
+          supplement={supplement}
+          setSupplement={setSupplement}
+          paying={paying}
+          op={op}
+          finish={finish}
+          waitingNos={waitingNos}
+          unstartedOk={unstartedOk}
+          showRows={showRows}
+          pay={pay}
+          backfill={backfill}
+          preview={preview}
+          p={p}
+          visitIds={visitIds}
+          total={total}
+          due={due}
+          mates={mates}
+          teamKey={teamKey}
+          canEdit={canEdit}
+          activeLines={activeLines}
+          curLine={curLine}
+          pickLine={pickLine}
+          lineOp={lineOp}
+          setLineOp={setLineOp}
+          activeReduce={activeReduce}
+          setReduce={setReduce}
+          autoDiscount={autoDiscount}
+          countCard={countCard}
+          setCardUses={setCardUses}
+          perkCoupon={perkCoupon}
+          setPerk={setPerk}
+          activeCoupons={activeCoupons}
+          setCoupons={setCoupons}
+          heldDeposits={heldDeposits}
+          refundOp={refundOp}
+          refundDeposit={refundDeposit}
+          payByMap={payByMap}
+          setPayBy={setPayBy}
+          codeOf={codeOf}
+        />
+
+        {/* 右：小票（勾选的手牌此刻计价） */}
+        <CashierDeskReceipt
+          session={session}
+          result={result}
+          v={v}
+          open={open}
+          payIds={payIds}
+          preview={preview}
+          p={p}
+          payByMap={payByMap}
+          codeOf={codeOf}
+          lineDiscount={lineDiscount}
+          paying={paying}
+          activeReduce={activeReduce}
+          autoDiscount={autoDiscount}
+          countCard={countCard}
+          perkCoupon={perkCoupon}
+          activeCoupons={activeCoupons}
+          depositOffset={depositOffset}
+          pay={pay}
+          change={change}
+          dueShown={dueShown}
+          due={due}
+          depositSurplus={depositSurplus}
+        />
+      </main>
+
+      {/* 底部（照 demo）：左边命令栏 + F 键一排 + 更多；右边结账区，主按钮跟着步骤走 */}
+      <footer className="relative flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="cashier-command-bar">
+        <CashierDeskCommandBar
+          inputRef={inputRef}
+          onSearchChange={onSearchChange}
+          onSearchKeyDown={onSearchKeyDown}
+          v={v}
+          q={q}
+          cmd={cmd}
+          cmdMatches={cmdMatches}
+          cmdPick={cmdPick}
+          runCmd={runCmd}
+          itemQ={itemQ}
+          itemMatches={itemMatches}
+          itemPick={itemPick}
+          addItem={addItem}
+          ask={ask}
+          askCur={askCur}
+          askText={askText}
+          askDone={askDone}
+          paying={paying}
+          payText={payText}
+          payStep={payStep}
+          payRemain={payRemain}
+          payMethod={payMethod}
+          barCmds={barCmds}
+          moreCmds={moreCmds}
+          pinned={pinned}
+          savePinned={savePinned}
+          movePinned={movePinned}
+          barEdit={barEdit}
+          setBarEdit={setBarEdit}
+          moreOpen={moreOpen}
+          setMoreOpen={setMoreOpen}
+        />
+
+        <CashierDeskCheckout
+          v={v}
+          open={open}
+          mates={mates}
+          payIds={payIds}
+          due={due}
+          dueShown={dueShown}
+          block={block}
+          startPay={startPay}
+          result={result}
+          doneChange={doneChange}
+          nextGuest={nextGuest}
+          cmdUnreturned={cmdUnreturned}
+          setRecordsId={setRecordsId}
+          paying={paying}
+          op={op}
+          pay={pay}
+          change={change}
+          payM={payM}
+          setPayM={setPayM}
+          payMethod={payMethod}
+          payRemain={payRemain}
+          payTyped={payTyped}
+          payThis={payThis}
+          payStep={payStep}
+          payGo={payGo}
+          payEsc={payEsc}
+          showRows={showRows}
+          setShowRows={setShowRows}
+          scanOn={scanOn}
+          scan={scan}
+          scanWaiting={scanWaiting}
+          scanLookup={scanLookup}
+          scanAbandon={scanAbandon}
+        />
+      </footer>
+
+      {v && grouping && (
+        <GroupDialog
+          open
+          visit={v}
+          tags={tags}
+          onClose={() => setGrouping(false)}
+          onDone={(x, message) => {
+            setGrouping(false);
+            refresh([x.id]);
+            toast({ tone: 'success', title: message });
+          }}
+        />
+      )}
+      <CheckoutRecordsDialog open={recordsId !== null} focusId={recordsId} onClose={() => setRecordsId(null)} />
+      {v && swapDlg && (
+        <SwapDialog
+          open
+          visit={v}
+          tags={tags}
+          rules={board.data?.rules}
+          onClose={() => setSwapDlg(false)}
+          onDone={(x) => {
+            setSwapDlg(false);
+            refreshTeam([x.id]);
+            toast({ tone: 'success', title: `已换牌，现在是 ${x.tag.code}` });
+          }}
+        />
+      )}
+      {v && ticketDlg && (
+        <TicketDialog
+          open
+          visit={v}
+          onClose={() => setTicketDlg(false)}
+          onDone={(x) => {
+            setTicketDlg(false);
+            refreshTeam([x.id]);
+            toast({ tone: 'success', title: `${x.tag.code} 票种改为 ${x.ticket?.name ?? ''}` });
+          }}
+        />
+      )}
+    </div>
+  );
+}

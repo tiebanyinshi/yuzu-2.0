@@ -29,6 +29,10 @@ import { lazyPage } from './lib/lazyPage';
 
 // 会员工作台与前台随首屏加载；其余页面第一次打开时再下载（v0.7.22：收银台首屏更轻）
 const CashierPage = lazyPage(() => import('./features/frontdesk/CashierPage').then((m) => m.CashierPage));
+// 前端线 8.3.0（docs/FRONTLINE.md）：收银台、发卡台、点单整页换新的三页，先放 /crm/new/*
+const CashierDeskPage = lazyPage(() => import('./features/frontline/CashierDeskPage').then((m) => m.CashierDeskPage));
+const IssueDeskPage = lazyPage(() => import('./features/frontline/IssueDeskPage').then((m) => m.IssueDeskPage));
+const OrderDeskPage = lazyPage(() => import('./features/frontline/OrderDeskPage').then((m) => m.OrderDeskPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
 const LockersPage = lazyPage(() => import('./features/frontdesk/LockersPage').then((m) => m.LockersPage));
 const ComplaintsPage = lazyPage(() => import('./features/frontdesk/ComplaintsPage').then((m) => m.ComplaintsPage));
@@ -489,6 +493,10 @@ const router = createBrowserRouter([
         children: [
           { path: 'frontdesk', element: <FrontdeskPage /> },
           { path: 'cashier', element: <CashierPage /> },
+          // 前端线 8.3.0：新版三页的新地址（旧版的地址与页面不动；店主说「换」以后由主线换到原地址）
+          { path: 'new/frontdesk', element: <IssueDeskPage /> },
+          { path: 'new/cashier', element: <CashierDeskPage /> },
+          { path: 'new/order', element: <OrderDeskPage /> },
         ],
       },
       // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态，只看；接了柜锁控制器的能远程开柜
