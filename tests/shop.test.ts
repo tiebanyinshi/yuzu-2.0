@@ -962,7 +962,7 @@ describe('商品图批量导入（8.1.55）', () => {
   });
 });
 
-describe('按原单再提（8.2.39，Codex 审查 #86）', () => {
+describe('按原单再提（8.2.40，Codex 审查 #86）', () => {
   it('选品的行照原单的 SKU：再提时锁住再核一遍，低于起订量 BELOW_MOQ、现在不能采购 SKU_UNAVAILABLE', async () => {
     const s = await listed((await sku()).id);
     const r = await api(ctx.app, reqA, 'POST', '/api/erp/shop/requests', { ...header(), kind: 'catalog', lines: [{ skuId: s.id, priceVersion: 1, qtyMilli: q(120) }] });

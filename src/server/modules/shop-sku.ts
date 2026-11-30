@@ -1,4 +1,4 @@
-// 采购商城 SKU 能不能采购（8.1.32 起在 shop.ts；8.2.39 拆出来，按原单再提也要用）：
+// 采购商城 SKU 能不能采购（8.1.32 起在 shop.ts；8.2.40 拆出来，按原单再提也要用）：
 //   SKU 一行的读取列、「为什么不能采购」的判断（blockOf），与按原单再提时锁住 SKU 再核一遍（assertSkusBuyable）。
 
 import { SHOP_BLOCK_LABELS, type ShopBlock, type ShopSkuStatus } from '@shared/shop';
@@ -46,7 +46,7 @@ export function blockOf(k: Pick<SkuRow, 'corePending' | 'status' | 'admission' |
 }
 
 /**
- * 按原单再提（8.2.39，Codex 审查 #86）：选品的行照原单的 SKU，建单的事务里按 SKU 编号锁住（FOR SHARE，与从清单提交同一个先后：按 id 升序）
+ * 按原单再提（8.2.40，Codex 审查 #86）：选品的行照原单的 SKU，建单的事务里按 SKU 编号锁住（FOR SHARE，与从清单提交同一个先后：按 id 升序）
  * 再核一遍——现在不能采购了拒绝 SKU_UNAVAILABLE，数量低于现在的起订量拒绝 BELOW_MOQ（与从清单提交同一套话）。价格照原单，不在这里比
  */
 export async function assertSkusBuyable(db: Db, lines: { mallSkuCode: string | null; name: string; qtyMilli: number }[], storeId: number | null, today: string) {
