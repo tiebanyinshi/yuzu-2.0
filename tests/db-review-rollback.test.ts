@@ -8,6 +8,7 @@ import { migrate } from '../src/server/migrate';
 import { archiveOnce } from '../src/server/modules/archive';
 import { migrationsFrom, TEST_DB } from './helpers';
 import { resetPublicSchema } from './test-db';
+import { UPGRADE_TEST_TIMEOUT } from './upgrade-timeout';
 
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
 /** 480 起的全部迁移（以后 49x 的也在里面）：按倒序回滚、再迁移 */
@@ -73,5 +74,6 @@ describe('迁移 480 起可回滚', () => {
 
     expect(await migrate(sql)).toEqual(MINE.map((m) => `${m}.sql`));
     expect(await signature()).toEqual(first);
-  });
+    // 与升级用例一样把迁移整个跑两遍（再加全部回滚）：CI 的机器上 11–17 秒，慢的那种过 30 秒（PR #102 的 CI），时限照升级用例放到 2 分钟
+  }, UPGRADE_TEST_TIMEOUT);
 });
