@@ -865,7 +865,7 @@ function ZoneChips({ board, beds, zone, onPick }: { board: RoomCenterBoard; beds
             aria-pressed={on}
             onClick={() => onPick(c.key)}
             className={cn(
-              'tap inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold whitespace-nowrap',
+              'tap relative inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold whitespace-nowrap',
               on ? 'border-pine bg-pine-soft text-pine' : 'border-line-strong text-ink-2 hover:border-ink-4',
             )}
             data-testid={c.testId}

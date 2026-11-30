@@ -309,7 +309,7 @@ function SwitchBoxes({ value, onChange, disabled, testId }: { value: OrderSwitch
             disabled={disabled}
             onClick={() => onChange(on ? value.filter((x) => x !== o) : ORDER_SWITCHES.filter((x) => x === o || value.includes(x)))}
             className={cn(
-              'tap inline-flex h-9 items-center rounded-full border px-3 text-[13px] font-semibold disabled:opacity-50',
+              'tap relative inline-flex h-9 items-center rounded-full border px-3 text-[13px] font-semibold disabled:opacity-50',
               on ? 'border-pine bg-pine-soft text-pine' : 'border-line-strong text-ink-3 line-through',
             )}
             data-testid={`${testId}-${o}`}

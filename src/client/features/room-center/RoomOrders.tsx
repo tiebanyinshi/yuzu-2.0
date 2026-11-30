@@ -250,7 +250,7 @@ export function RoomOrderPanel({
                       type="button"
                       onClick={() => setCategory(c)}
                       aria-pressed={category === c}
-                      className={cn('tap rounded-full border px-3 py-1 text-[13px] font-semibold', category === c ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2')}
+                      className={cn('tap relative rounded-full border px-3 py-1 text-[13px] font-semibold', category === c ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2')}
                       data-testid={`room-order-cat-${c ?? 'all'}`}
                     >
                       {c ?? '全部'}
