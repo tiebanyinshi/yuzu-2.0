@@ -1,10 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ALL_PERMISSIONS, DUTIES, LOCKED_PERMISSIONS, ROLES, can, dutyConflict, type Duty, type Permission, type Role } from '@shared/permissions';
-import { POSITION_KEYS, positionOf, type PositionKey } from '@shared/positions';
-import type { OrgDepartmentBrief } from '@shared/oa';
+import { isPositionKey, positionOf, type PositionKey } from '@shared/positions';
+import { EMP_NO_PATTERN, PHONE_PATTERN, type OrgDepartmentBrief } from '@shared/oa';
+import { maskPhone } from '@shared/labels';
 import type { StaffRecord } from '@shared/types';
-import { isForeignKeyViolation, isUniqueViolation, type Db } from '../db';
+import { isForeignKeyViolation, isUniqueViolation, type Db, type Tx } from '../db';
 import { guardAny } from '../auth/guard';
 import { positionFrom, sanitizeAdjust } from '../auth/role-permissions';
 import { checkPasswordStrength, generateTempPassword, hashPassword } from '../auth/password';
@@ -32,10 +33,20 @@ const EMPTY_ADJUST = { add: [] as Permission[], remove: [] as Permission[] };
 // 组织里的账号一律「部门 → 岗位」（position）；旧岗位（role + duties）只留给脚本与测试用（后台页面不再提供）。
 const permissionList = z.array(z.enum(ALL_PERMISSIONS as [Permission, ...Permission[]], '有不认识的权限，请刷新页面后重试')).max(ALL_PERMISSIONS.length);
 const AdjustInput = z.object({ add: permissionList.default([]), remove: permissionList.default([]) });
-const positionInput = z.enum(POSITION_KEYS as [PositionKey, ...PositionKey[]], '请选择岗位');
+// 写在代码里的岗位，或组织架构里新建的部门的岗位（8.2.41）；库里有没有这个岗位在事务里核对（lockPosition）
+const positionInput = z.custom<PositionKey>((v) => isPositionKey(v), '请选择岗位');
+const phoneInput = z.string().trim().regex(PHONE_PATTERN, '手机号为 11 位数字');
+const empNoInput = z.string().trim().regex(EMP_NO_PATTERN, '工号为 1–20 位字母、数字、- 或 _').nullable();
 
 const CreateInput = z.object({
-  username,
+  /**
+   * 手机号（8.2.41，店主 2026-11-30「账号信息不可以随便起，只能是手机号」）：组织里的账号用手机号当登录账号，同时记进员工档案。
+   * 后台页面只给手机号；username 只留给专用账号（平板、他店、设计师）与脚本、测试
+   */
+  phone: phoneInput.optional(),
+  username: username.optional(),
+  /** 工号（选填，记进员工档案） */
+  empNo: empNoInput.optional(),
   displayName: z.string().trim().min(1, '请填写姓名').max(32, '姓名最多 32 个字'),
   /** 新岗位（8.1.18）：先选部门、再选负责人 / 员工，系统按岗位套用管理员级别与权限模板 */
   position: positionInput.optional(),
@@ -61,6 +72,13 @@ const UpdateInput = z.object({
   /** 不传保持原样，传 null 清空 */
   departmentId: z.number().int().positive().nullable().optional(),
   active: z.boolean(),
+  /**
+   * 手机号与工号（8.2.41：员工账号里也能改，与组织架构的员工档案是同一份）：不传保持原样。手机号改了，用手机号当登录账号的账号
+   * 登录账号跟着改。带上打开时档案的版本，别人先改过就不能覆盖
+   */
+  phone: phoneInput.nullable().optional(),
+  empNo: empNoInput.optional(),
+  profileVersion: z.number().int().nonnegative().optional(),
 });
 
 /**
@@ -79,14 +97,75 @@ export async function listStaff(db: Db, filter: StaffListFilter = {}): Promise<S
            s.position, s.permission_adjust, s.needs_position, s.position_chosen_at,
            s.last_login_at, s.created_at,
            -- 点单密码（8.0.10）：只给有没有、哪天生成的，不含密码
-           (SELECT p.set_at FROM staff_order_pins p WHERE p.staff_id = s.id) AS order_pin_set_at
-    FROM staff s LEFT JOIN departments d ON d.id = s.department_id
+           (SELECT p.set_at FROM staff_order_pins p WHERE p.staff_id = s.id) AS order_pin_set_at,
+           -- 员工档案的手机号、工号（8.2.41：员工账号里也能改）
+           pf.phone, pf.emp_no, coalesce(pf.version, 0) AS profile_version
+    FROM staff s LEFT JOIN departments d ON d.id = s.department_id LEFT JOIN staff_profiles pf ON pf.staff_id = s.id
     -- 系统账号（小程序线上收款的经办人，v0.7.26）不出现在员工名单里
     WHERE NOT s.system
-      ${q ? db`AND (s.display_name ILIKE ${likeContains(q)} OR s.username ILIKE ${likeContains(q)})` : db``}
+      ${q ? db`AND (s.display_name ILIKE ${likeContains(q)} OR s.username ILIKE ${likeContains(q)} OR coalesce(pf.phone, '') ILIKE ${likeContains(q)} OR coalesce(pf.emp_no, '') ILIKE ${likeContains(q)})` : db``}
       ${filter.deptKeys ? db`AND EXISTS (SELECT 1 FROM position_catalog pc WHERE pc.key = s.position AND pc.department = ANY(${filter.deptKeys}::text[]))` : db``}
     ORDER BY s.active DESC, (s.role = 'owner') DESC, s.id`;
-  return rows.map((r) => ({ ...r, position: positionFrom(r.position), permissionAdjust: sanitizeAdjust(r.permissionAdjust) ?? { add: [], remove: [] } }));
+  return rows.map((r) => ({
+    ...r,
+    position: positionFrom(r.position),
+    permissionAdjust: sanitizeAdjust(r.permissionAdjust) ?? { add: [], remove: [] },
+    profileVersion: Number(r.profileVersion),
+  }));
+}
+
+/**
+ * 岗位还在不在（8.2.41：组织架构里新建的部门可以删，岗位跟着删）：对这个岗位加共享锁再核对，
+ * 与删部门（先锁部门、再锁它的岗位、再数用它的账号）互斥，账号不会挂在一个刚删掉的岗位上
+ */
+export async function lockPosition(tx: Tx, position: PositionKey): Promise<void> {
+  const [row] = await tx`SELECT key FROM position_catalog WHERE key = ${position} FOR SHARE`;
+  if (!row) throw unprocessable('POSITION_INVALID', '这个岗位已经没有了（部门可能刚删掉），请刷新后重新选部门与岗位', { field: 'position' });
+}
+
+/**
+ * 员工档案的手机号改了以后（8.2.41）：用手机号当登录账号的账号（登录账号就是 11 位手机号的），登录账号跟着改成新手机号；
+ * 别的账号的登录账号已经是这个手机号的拒绝（不然按手机号登录认不清是谁）。调用前已经锁住这位员工
+ */
+export async function applyLoginPhone(tx: Tx, staffId: number, phone: string | null): Promise<void> {
+  if (!phone) return;
+  const [other] = await tx<{ id: number }[]>`SELECT id FROM staff WHERE username = ${phone} AND id <> ${staffId}`;
+  if (other) throw conflict('PHONE_EXISTS', '这个手机号已经是另一个账号的登录账号');
+  const [me] = await tx<{ username: string }[]>`SELECT username FROM staff WHERE id = ${staffId}`;
+  if (me && PHONE_PATTERN.test(me.username) && me.username !== phone) {
+    try {
+      await tx`UPDATE staff SET username = ${phone}, updated_at = now() WHERE id = ${staffId}`;
+    } catch (error) {
+      if (isUniqueViolation(error, 'staff_username_key')) throw conflict('PHONE_EXISTS', '这个手机号已经是另一个账号的登录账号');
+      throw error;
+    }
+  }
+}
+
+/**
+ * 在员工账号里改手机号、工号（8.2.41）：与组织架构的「员工档案」同一份（staff_profiles），带版本；手机号改了，登录账号跟着改（applyLoginPhone）。
+ * 调用前已经锁住这位员工；这里锁员工档案
+ */
+async function updateProfile(tx: Tx, id: number, input: { phone?: string | null; empNo?: string | null; version: number }, actorId: number) {
+  const [profile] = await tx<{ version: number; phone: string | null; empNo: string | null; status: string }[]>`
+    SELECT version, phone, emp_no, status FROM staff_profiles WHERE staff_id = ${id} FOR UPDATE`;
+  if ((profile?.version ?? 0) !== input.version) throw conflict('VERSION_CONFLICT', '这位员工的手机号或工号刚被别人改过，请刷新后再改');
+  const phone = input.phone === undefined ? (profile?.phone ?? null) : input.phone;
+  const empNo = input.empNo === undefined ? (profile?.empNo ?? null) : input.empNo;
+  if (phone === (profile?.phone ?? null) && empNo === (profile?.empNo ?? null)) return;
+  if (phone !== null && phone !== profile?.phone) await applyLoginPhone(tx, id, phone);
+  await tx`
+    INSERT INTO staff_profiles (staff_id, emp_no, phone, updated_by) VALUES (${id}, ${empNo}, ${phone}, ${actorId})
+    ON CONFLICT (staff_id) DO UPDATE SET emp_no = EXCLUDED.emp_no, phone = EXCLUDED.phone,
+      version = staff_profiles.version + 1, updated_at = now(), updated_by = EXCLUDED.updated_by`;
+}
+
+/** 员工档案的唯一约束 → 给人看的话 */
+export function profileConflict(error: unknown): unknown {
+  if (isUniqueViolation(error, 'staff_profiles_emp_no_key')) return conflict('EMP_NO_EXISTS', '这个工号已经有人用了');
+  if (isUniqueViolation(error, 'staff_profiles_phone_key')) return conflict('PHONE_EXISTS', '这个手机号已经是另一位在职员工的');
+  if (isUniqueViolation(error, 'staff_username_key')) return conflict('PHONE_EXISTS', '这个手机号已经开过账号了');
+  return error;
 }
 
 /** 组织架构里一个部门与它下面的全部子部门（按上级部门往下展开；UNION 去重，数据里万一绕成环也不会死循环） */
@@ -244,23 +323,61 @@ export function registerStaffRoutes(app: FastifyInstance, { sql }: Deps) {
     const resolved = resolveRole(input);
     if (!scope.all && (resolved.position !== scope.position || input.permissionAdjust)) throw forbidden('负责人只能给本部门建「员工」岗位的账号，不能单独调权限');
     assertDeptStock(scope, input.departmentId);
+    // 登录账号（8.2.41）：给了手机号就用手机号；没给的只能是专用账号与脚本、测试按旧办法给的账号名
+    if (input.phone && input.username && input.username !== input.phone) throw badRequest('登录账号就是手机号，不用另起', { field: 'username' });
+    const login = input.phone ?? input.username;
+    if (!login) throw badRequest('请填写手机号', { field: 'phone' });
+    if (!input.phone && input.empNo) throw badRequest('工号要和手机号一起填', { field: 'empNo' });
     // 组织里的岗位（GW1）：后台页面只给「部门 → 岗位」与专用账号；旧岗位只留给脚本与测试
     if (!resolved.position) assertDutiesCompatible(resolved.role, resolved.duties);
     const permissionAdjust = cleanAdjust(input.permissionAdjust);
     const password = input.password || generateTempPassword();
     const weak = checkPasswordStrength(password);
     if (weak) throw badRequest(weak, { field: 'password' });
-    const id = await createStaff(sql, { ...input, ...resolved, permissionAdjust: isSpecialRole(resolved.role) ? EMPTY_ADJUST : permissionAdjust, password, mustChangePassword: true });
-    // 新员工挂在建他的那家门店（8.0.22，docs/MULTISTORE_V8022.md 第 1 节；员工档案里可以再改成几家）
-    await sql`INSERT INTO staff_stores (staff_id, store_id) VALUES (${id}, ${currentStoreId()}) ON CONFLICT DO NOTHING`;
-    await writeAudit(sql, {
-      staffId: req.actor.id,
-      action: 'staff_created',
-      targetType: 'staff',
-      targetId: id,
-      detail: { username: input.username, position: resolved.position, role: resolved.role, duties: resolved.duties, permissionAdjust },
-      ip: req.ip,
-    });
+    // 散列在事务外先算好（事务里不做长时间的计算）
+    const passwordHash = await hashPassword(password);
+    let id = 0;
+    try {
+      await sql.begin(async (tx) => {
+        if (resolved.position) await lockPosition(tx, resolved.position);
+        if (input.phone) {
+          const [taken] = await tx<{ username: string }[]>`SELECT username FROM staff WHERE username = ${input.phone}`;
+          if (taken) throw conflict('PHONE_EXISTS', '这个手机号已经开过账号了');
+        }
+        id = await createStaff(tx, {
+          ...input,
+          ...resolved,
+          username: login,
+          permissionAdjust: isSpecialRole(resolved.role) ? EMPTY_ADJUST : permissionAdjust,
+          password,
+          passwordHash,
+          mustChangePassword: true,
+        });
+        // 员工档案（OA-01）：手机号、工号与账号一起建，组织架构里看得到、按手机号登录认得出
+        if (input.phone) {
+          await tx`INSERT INTO staff_profiles (staff_id, emp_no, phone, updated_by) VALUES (${id}, ${input.empNo ?? null}, ${input.phone}, ${req.actor.id})`;
+        }
+        // 新员工挂在建他的那家门店（8.0.22，docs/MULTISTORE_V8022.md 第 1 节；员工档案里可以再改成几家）
+        await tx`INSERT INTO staff_stores (staff_id, store_id) VALUES (${id}, ${currentStoreId()}) ON CONFLICT DO NOTHING`;
+        await writeAudit(tx, {
+          staffId: req.actor.id,
+          action: 'staff_created',
+          targetType: 'staff',
+          targetId: id,
+          detail: {
+            username: input.phone ? maskPhone(login) : login,
+            empNo: input.empNo ?? null,
+            position: resolved.position,
+            role: resolved.role,
+            duties: resolved.duties,
+            permissionAdjust,
+          },
+          ip: req.ip,
+        });
+      });
+    } catch (error) {
+      throw profileConflict(error);
+    }
     reply.code(201);
     return { id, temporaryPassword: password };
   });
@@ -272,39 +389,47 @@ export function registerStaffRoutes(app: FastifyInstance, { sql }: Deps) {
     const permissionAdjust = cleanAdjust(input.permissionAdjust);
     if (!scope.all && permissionAdjust) throw forbidden('只有总裁能单独调某个人的权限');
     assertDeptStock(scope, input.departmentId);
-    await sql.begin(async (tx) => {
-      // 锁住全部店主行，保证并发修改时仍至少保留一位在职店主。
-      // FOR NO KEY UPDATE（8.0.19，原来是 FOR UPDATE）：改员工的事务之间照旧互相串行，但不再挡住引用店主的写入——
-      // 审计、设备事件等记经办人的外键检查要对店主行加 KEY SHARE，FOR UPDATE 会让全店所有店主经手的写入等这个事务提交
-      await tx`SELECT id FROM staff WHERE role = 'owner' FOR NO KEY UPDATE`;
-      const [before] = await tx<{ role: Role; duties: Duty[]; active: boolean; displayName: string; system: boolean; position: string | null; permissionAdjust: unknown }[]>`
+    // 手机号、工号（8.2.41）：员工档案是人事的事，负责人改不了（在「组织架构」里由人事改，或总裁在这里改）
+    const profileChange = input.phone !== undefined || input.empNo !== undefined;
+    if (profileChange && !scope.all) throw forbidden('手机号、工号请人事在「组织架构」里改，或请总裁在这里改');
+    if (profileChange && input.profileVersion === undefined) throw badRequest('缺少档案版本，请刷新页面后再改');
+    try {
+      await sql.begin(async (tx) => {
+        // 锁住全部店主行，保证并发修改时仍至少保留一位在职店主。
+        // FOR NO KEY UPDATE（8.0.19，原来是 FOR UPDATE）：改员工的事务之间照旧互相串行，但不再挡住引用店主的写入——
+        // 审计、设备事件等记经办人的外键检查要对店主行加 KEY SHARE，FOR UPDATE 会让全店所有店主经手的写入等这个事务提交
+        await tx`SELECT id FROM staff WHERE role = 'owner' FOR NO KEY UPDATE`;
+        const [before] = await tx<{ role: Role; duties: Duty[]; active: boolean; displayName: string; system: boolean; position: string | null; permissionAdjust: unknown }[]>`
         SELECT role, duties, active, display_name, system, position, permission_adjust FROM staff WHERE id = ${id} FOR NO KEY UPDATE`;
-      if (!before || before.system) throw notFound('员工不存在');
-      // OA-01：办过离职的只能在「组织架构」办理复职（核对手机号、清离职日期），这里不能直接启用（Codex 审查 f5465fe）。锁顺序：员工 → 员工档案
-      if (input.active && !before.active) {
-        const [profile] = await tx<{ status: string }[]>`SELECT status FROM staff_profiles WHERE staff_id = ${id} FOR SHARE`;
-        if (profile?.status === 'left') throw unprocessable('EMPLOYEE_LEFT', '这位员工已办理离职，请在「组织架构」里办理复职');
-      }
-      const beforePosition = positionFrom(before.position);
-      // 不传岗位与旧岗位：岗位不变（负责人改本部门员工的姓名、停用时）
-      const resolved =
-        input.position === undefined && input.role === undefined
-          ? { position: beforePosition, role: before.role, duties: before.duties ?? [] }
-          : resolveRole({ position: input.position, role: input.role, duties: input.duties });
-      if (!scope.all && (!inScope(scope, beforePosition) || !inScope(scope, resolved.position) || !(await scopedIds(tx, scope)).has(id))) {
-        throw forbidden('负责人只能管理本部门「员工」岗位、本门店的账号');
-      }
-      // 停用的员工不用先改职责（停用后没有任何权限）
-      if (input.active && !resolved.position) assertDutiesCompatible(resolved.role, resolved.duties);
-      if (id === req.actor.id && (!input.active || resolved.role !== 'owner')) {
-        throw unprocessable('SELF_LOCKOUT', '不能停用自己或取消自己的总裁（店主）岗位');
-      }
-      const positionChanged = resolved.position !== beforePosition;
-      if (input.departmentId) {
-        const [dept] = await tx<{ id: number }[]>`SELECT id FROM departments WHERE id = ${input.departmentId}`;
-        if (!dept) throw unprocessable('DEPARTMENT_INVALID', '所属部门不存在');
-      }
-      await tx`
+        if (!before || before.system) throw notFound('员工不存在');
+        // OA-01：办过离职的只能在「组织架构」办理复职（核对手机号、清离职日期），这里不能直接启用（Codex 审查 f5465fe）。锁顺序：员工 → 员工档案
+        if (input.active && !before.active) {
+          const [profile] = await tx<{ status: string }[]>`SELECT status FROM staff_profiles WHERE staff_id = ${id} FOR SHARE`;
+          if (profile?.status === 'left') throw unprocessable('EMPLOYEE_LEFT', '这位员工已办理离职，请在「组织架构」里办理复职');
+        }
+        const beforePosition = positionFrom(before.position);
+        // 不传岗位与旧岗位：岗位不变（负责人改本部门员工的姓名、停用时）
+        const resolved =
+          input.position === undefined && input.role === undefined
+            ? { position: beforePosition, role: before.role, duties: before.duties ?? [] }
+            : resolveRole({ position: input.position, role: input.role, duties: input.duties });
+        if (!scope.all && (!inScope(scope, beforePosition) || !inScope(scope, resolved.position) || !(await scopedIds(tx, scope)).has(id))) {
+          throw forbidden('负责人只能管理本部门「员工」岗位、本门店的账号');
+        }
+        // 停用的员工不用先改职责（停用后没有任何权限）
+        if (input.active && !resolved.position) assertDutiesCompatible(resolved.role, resolved.duties);
+        if (id === req.actor.id && (!input.active || resolved.role !== 'owner')) {
+          throw unprocessable('SELF_LOCKOUT', '不能停用自己或取消自己的总裁（店主）岗位');
+        }
+        const positionChanged = resolved.position !== beforePosition;
+        // 换到的岗位还在（组织架构里新建的部门可以删，8.2.41）；锁顺序：员工 → 员工档案 → 岗位（LOCKING「组织架构与员工档案」）
+        if (profileChange) await updateProfile(tx, id, { phone: input.phone, empNo: input.empNo, version: input.profileVersion! }, req.actor.id);
+        if (positionChanged && resolved.position) await lockPosition(tx, resolved.position);
+        if (input.departmentId) {
+          const [dept] = await tx<{ id: number }[]>`SELECT id FROM departments WHERE id = ${input.departmentId}`;
+          if (!dept) throw unprocessable('DEPARTMENT_INVALID', '所属部门不存在');
+        }
+        await tx`
         UPDATE staff SET display_name = ${input.displayName}, role = ${resolved.role}, duties = ${uniqueDuties(resolved.duties)},
                department_id = ${input.departmentId === undefined ? tx`department_id` : input.departmentId},
                position = ${resolved.position},
@@ -315,18 +440,22 @@ export function registerStaffRoutes(app: FastifyInstance, { sql }: Deps) {
                position_chosen_at = ${positionChanged ? null : tx`position_chosen_at`},
                active = ${input.active}, updated_at = now()
         WHERE id = ${id}`;
-      const [owners] = await tx<{ count: number }[]>`SELECT count(*) AS count FROM staff WHERE role = 'owner' AND active`;
-      if (!owners || owners.count < 1) throw unprocessable('LAST_OWNER', '至少需要保留一位在职店主');
-      if (!input.active) await destroyStaffSessions(tx, id);
-      await writeAudit(tx, {
-        staffId: req.actor.id,
-        action: 'staff_updated',
-        targetType: 'staff',
-        targetId: id,
-        detail: { before, after: { ...input, ...resolved, permissionAdjust } },
-        ip: req.ip,
+        const [owners] = await tx<{ count: number }[]>`SELECT count(*) AS count FROM staff WHERE role = 'owner' AND active`;
+        if (!owners || owners.count < 1) throw unprocessable('LAST_OWNER', '至少需要保留一位在职店主');
+        if (!input.active) await destroyStaffSessions(tx, id);
+        await writeAudit(tx, {
+          staffId: req.actor.id,
+          action: 'staff_updated',
+          targetType: 'staff',
+          targetId: id,
+          // 手机号只记打码的（与员工档案的审计一样）
+          detail: { before, after: { ...input, phone: input.phone ? maskPhone(input.phone) : input.phone, ...resolved, permissionAdjust } },
+          ip: req.ip,
+        });
       });
-    });
+    } catch (error) {
+      throw profileConflict(error);
+    }
     // 负责人只拿得到本部门、本门店员工的名单（与 GET 同一个范围）
     return scopedList(sql, scope);
   });

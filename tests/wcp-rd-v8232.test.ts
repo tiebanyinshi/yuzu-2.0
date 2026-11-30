@@ -210,7 +210,8 @@ describe('RD-04 组织架构：新建 / 改名 / 换上级（防成环、不重�
     const hasKids = await del(a);
     expect(code(hasKids)).toBe('DEPT_HAS_CHILDREN');
     expect((hasKids.body as { error: { message: string } }).error.message).toContain('短视频组');
-    expect(code(await del('kitchen'))).toBe('DEPT_HAS_MEMBERS');
+    // 岗位体系的部门（有没有人都）不能删；新建的部门有人用它的岗位时不能删见 tests/org-positions-v8241.test.ts（8.2.41）
+    expect(code(await del('kitchen'))).toBe('DEPT_HAS_POSITIONS');
     expect(code(await del('vip'))).toBe('DEPT_HAS_POSITIONS');
     expect((await del(b)).status).toBe(200);
     expect((await del(a)).status).toBe(200);

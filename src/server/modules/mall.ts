@@ -45,6 +45,7 @@ import {
 import { isUniqueViolation, type Db, type Sql } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import { checkLock, clearFailures, recordFailure } from '../auth/lockout';
+import { loginForAudit, resolveLogin } from '../auth/login-lookup';
 import { verifyPassword } from '../auth/password';
 import { resolveStaffActor } from '../auth/session';
 import type { AppConfig } from '../config';
@@ -1006,21 +1007,24 @@ export function registerMallRoutes(app: FastifyInstance, deps: Deps) {
   app.post(`${P}/auth/verify`, async (req) => {
     // 登录校验还没认出人，ERP 模块开关的统一拦截管不到：这里自己看「采购需求单」开没开
     if (!(await enabledErpModules(sql)).has('requests')) throw erpModuleDisabled('requests');
-    const { username, password, clientIp } = parse(VerifyInput, req.body);
+    const { username: login, password, clientIp } = parse(VerifyInput, req.body);
     const ip = clientIp || req.ip;
+    // 手机号或原来的账号名（8.2.41，auth/login-lookup.ts）；输错限次按认出来的账号记
+    const target = await resolveLogin(sql, login);
+    const username = target?.username ?? login;
     checkLock(username, ip);
-    const [staff] = await sql<{ id: number; passwordHash: string; active: boolean }[]>`SELECT id, password_hash, active FROM staff WHERE username = ${username}`;
+    const [staff] = target ? await sql<{ id: number; passwordHash: string; active: boolean }[]>`SELECT id, password_hash, active FROM staff WHERE id = ${target.id}` : [];
     const ok = staff ? await verifyPassword(password, staff.passwordHash) : false;
     if (!staff || !ok || !staff.active) {
       recordFailure(username, ip);
       await writeAudit(sql, {
         staffId: staff?.id ?? null,
         action: 'login_failed',
-        detail: { username, reason: !staff ? 'unknown_user' : !ok ? 'bad_password' : 'inactive', channel: 'mall' },
+        detail: { username: loginForAudit(login), reason: !staff ? 'unknown_user' : !ok ? 'bad_password' : 'inactive', channel: 'mall' },
         ip,
       });
       if (staff && ok && !staff.active) throw unauthorized('该账号已停用，请联系店主');
-      throw unauthorized('账号或密码不正确');
+      throw unauthorized('手机号或密码不正确');
     }
     clearFailures(username, ip);
     const found = await resolveStaffActor(sql, Number(staff.id), null);

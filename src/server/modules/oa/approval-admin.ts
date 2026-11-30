@@ -21,7 +21,7 @@ import {
   type ApprovalStatus,
   type ApprovalTemplate,
 } from '@shared/oa-approval';
-import { ORG_DEPARTMENTS, type OrgDepartment, type PositionKey } from '@shared/positions';
+import { departmentName, ORG_DEPARTMENTS, type OrgDepartment, type PositionKey } from '@shared/positions';
 import type { Db, Fragment } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
@@ -39,7 +39,7 @@ const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.s
 const PAGE = 50;
 /** 一次最多导出几张 */
 const EXPORT_LIMIT = 5000;
-const deptName = (key: string | null) => ORG_DEPARTMENTS.find((d) => d.key === key)?.name ?? '';
+const deptName = (key: string | null) => departmentName(key);
 
 const staffSpec = z.object({ kind: z.literal('staff'), staffId: z.number().int().positive() });
 const TemplatePatch = z.object({
