@@ -249,7 +249,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 - **PR 标题与标签**：【员工小程序线】开头、「员工小程序线」标签；报告第一行 `【员工小程序线·测试】→ 员工小程序线 · PR #<号> · <完整 SHA>`；按文件归线时这些目录里的问题归员工小程序线。
 - **线范围检查**：CI 的「线范围」检查（`scripts/check-line-scope.mjs`）加上员工小程序线：标题、标签是员工小程序线的 PR 只能改上面的目录与登记处。这一次是立项，要动到 CI 与检查脚本本身，按主线的高风险改动走 Codex 审查。
 - **合并**：子 PR 合进集成分支由员工小程序线自己在 CI 与审查都没有问题后合并；集成 PR 合进 `main` 照主线的规矩（CI 与 Codex 审查都没有问题后合并，店主另有安排的照店主的，SP02）。
-- **版本号**：员工小程序自己的版本在 `staff-miniprogram/package.json`（从 `1.0.0` 起，上传体验版、正式版用它；第二版 1.1.0；第一次提审被驳回以后修连接地址的是 1.1.1；过渡期柚子饭堂账号也能登录的是 1.2.0；登录页隐私同意改成自己勾选的是 1.2.1；打卡围栏与排班排版（WCP RD-05、RD-06）的是 1.2.2；审批转交的是 1.3.0，之后第 11.2 节的几样各加中间一位）；服务端的改动随 yuzu 的版本号发。**员工小程序线不改 yuzu 的版本号与 `CHANGELOG.md`**：线范围检查（`scripts/check-line-scope.mjs`）不让员工小程序线的 PR 改，与顾客小程序线一样，代码随主线的下一个版本标签一起发。第一版的 8.2.26 是这条检查进 main 以前（集成 PR 自己带进去的）合的。
+- **版本号**：员工小程序自己的版本在 `staff-miniprogram/package.json`（从 `1.0.0` 起，上传体验版、正式版用它；第二版 1.1.0；第一次提审被驳回以后修连接地址的是 1.1.1；过渡期柚子饭堂账号也能登录的是 1.2.0；登录页隐私同意改成自己勾选的是 1.2.1；打卡围栏与排班排版（WCP RD-05、RD-06）的是 1.2.2；审批转交的是 1.3.0，排班管理与授权的是 1.4.0，登录页写「手机号」（8.2.41，店主 2026-11-30，主线开发会话改，`docs/V8241_ACCOUNTS.md` 第 4.3 节）的是 1.4.1，之后第 11.2 节的几样各加中间一位）；服务端的改动随 yuzu 的版本号发。**员工小程序线不改 yuzu 的版本号与 `CHANGELOG.md`**：线范围检查（`scripts/check-line-scope.mjs`）不让员工小程序线的 PR 改，与顾客小程序线一样，代码随主线的下一个版本标签一起发。第一版的 8.2.26 是这条检查进 main 以前（集成 PR 自己带进去的）合的。
 
 ## 8. 接口与数据
 
@@ -263,7 +263,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 | `POST /api/staffmp/auth/password`                                                    | 改密码（第一次登录要改的也走这里）                                                                                                                                                                                                                               |
 | `POST /api/staffmp/auth/logout`                                                      | 退出；`unbind: true` 时同时解开这个微信                                                                                                                                                                                                                          |
 | `GET /api/staffmp/me`                                                                | 我是谁：姓名、部门、岗位、门店、要不要先改密码 / 选岗位、能用哪些（入口清单）、微信绑没绑                                                                                                                                                                        |
-| `POST /api/staffmp/ops/:key/abandon`                                                 | 确认作废：打卡、发起申请、处理审批原样重提被拒时，小程序先作废原编号（`type` 只认 `oa_punch`、`oa_approval_submit`、`oa_approval_act`，只能作废自己的；已经办了的回 `found`，作废登记上回 `abandoned`；记审计 `erp_op_abandoned`）。网页的 `/api/erp/ops/*` 不挂 |
+| `POST /api/staffmp/ops/:key/abandon`                                                 | 确认作废：打卡、发起申请、处理审批原样重提被拒时，小程序先作废原编号（`type` 只认 `oa_punch`、`oa_approval_submit`、`oa_approval_act`，1.4.0 起加 `oa_schedule_save`、`oa_schedule_publish`、`oa_schedule_grant`，只能作废自己的；已经办了的回 `found`，作废登记上回 `abandoned`；记审计 `erp_op_abandoned`）。网页的 `/api/erp/ops/*` 不挂 |
 | `POST /api/staffmp/media`                                                            | 短时地址：培训视频、审批附件与缩略图给 `<video>`、`<image>` 用（`/api/staffmp/media/<票据>`，附件与缩略图 10 分钟、培训资料 4 小时有效——视频音频边放边取——只给这个会话、只对这一个文件；能不能看由原来的接口当场核对）                                           |
 | `GET /api/staffmp/canteen/status`                                                    | 饭堂开没开、我对上饭卡没有                                                                                                                                                                                                                                       |
 | `POST /api/staffmp/canteen/link`                                                     | 用以前的饭堂账号密码对上（核对完删掉饭堂会话）                                                                                                                                                                                                                   |
@@ -277,7 +277,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 
 ### 8.2 白名单里的接口（第一版）
 
-打卡与考勤：`GET oa/attendance/today`、`POST oa/attendance/punch`、`GET oa/me/schedule`、`GET oa/me/shifts`（「我的排班」下的「班次信息」，只读，WCP RD-06，1.2.2）、`GET oa/me/attendance`、`GET oa/me/leave`、`POST oa/attachments`（外勤照片）、`GET oa/attachments/:id`、`GET oa/attachments/:id/thumb`。审批：`GET oa/approval/templates`、`POST oa/approvals`（发起申请：照模板画表单、带操作编号提交，工作台那一批加）、`GET oa/approvals`、`GET oa/approvals/summary`、`GET oa/approvals/:id`、`POST oa/approvals/:id/act`、`POST oa/approvals/:id/read`、`GET oa/approval/people`（转交时选的人：在职员工的名字与部门，只读，1.3.0）。通知与公告：`GET oa/notifications`、`GET oa/notifications/unread-count`、`POST oa/notifications/read`、`GET oa/announcements`、`GET oa/announcements/:id`、`POST oa/announcements/:id/read`。人事：`GET oa/my/payslips`、`GET oa/my/payslips/:id`、`POST oa/my/payslips/:id/sign`、`GET oa/directory`。员工培训：`GET training/folders`、`GET training/search`、`GET training/folders/:id/files`、`GET training/files/:id/content`、`POST training/files/:id/viewed`。账号：`GET auth/position-options`、`POST auth/position`（外面是 `account/…`）。都在前缀 `/api/staffmp/` 下；以 `allowlist.ts` 为准。
+打卡与考勤：`GET oa/attendance/today`、`POST oa/attendance/punch`、`GET oa/me/schedule`、`GET oa/me/shifts`（「我的排班」下的「班次信息」，只读，WCP RD-06，1.2.2）、`GET oa/me/attendance`、`GET oa/me/leave`、`POST oa/attachments`（外勤照片）、`GET oa/attachments/:id`、`GET oa/attachments/:id/thumb`。审批：`GET oa/approval/templates`、`POST oa/approvals`（发起申请：照模板画表单、带操作编号提交，工作台那一批加）、`GET oa/approvals`、`GET oa/approvals/summary`、`GET oa/approvals/:id`、`POST oa/approvals/:id/act`、`POST oa/approvals/:id/read`、`GET oa/approval/people`（转交时选的人：在职员工的名字与部门，只读，1.3.0）。排班管理与授权（1.4.0，第 11.2 节）：`GET oa/attendance/schedule-access`、`GET oa/attendance/schedule`、`POST oa/attendance/schedule`（保存草稿）、`POST oa/attendance/schedule/publish`、`GET oa/attendance/schedule-grants`、`POST oa/attendance/schedule-grants`、`POST oa/attendance/schedule-grants/:id/revoke`——谁能看、能排、能发布、能授权都由门店系统 `resolveScheduleAccess` 当场核对；批量排班不放。通知与公告：`GET oa/notifications`、`GET oa/notifications/unread-count`、`POST oa/notifications/read`、`GET oa/announcements`、`GET oa/announcements/:id`、`POST oa/announcements/:id/read`。人事：`GET oa/my/payslips`、`GET oa/my/payslips/:id`、`POST oa/my/payslips/:id/sign`、`GET oa/directory`。员工培训：`GET training/folders`、`GET training/search`、`GET training/folders/:id/files`、`GET training/files/:id/content`、`POST training/files/:id/viewed`。账号：`GET auth/position-options`、`POST auth/position`（外面是 `account/…`）。都在前缀 `/api/staffmp/` 下；以 `allowlist.ts` 为准。
 
 汤崎学堂（F 批）：`GET academy/home`、`GET academy/courses`、`GET academy/courses/:id`、`GET academy/lessons/:id`（附解析好的块）、`POST academy/lessons/:id/ping`、`POST academy/lessons/:id/complete`、`POST academy/lessons/:id/quiz`（开卷，带操作编号）、`POST academy/attempts/:id/submit`、`GET academy/attempts/:id`、`GET academy/daily`、`POST academy/daily/answer`（带操作编号）、`GET academy/paths/:id`。只放小程序页面用到的：「我的」、地图列表、榜单、课程评分、带教签核、问柚子这一版没有页面，也不挂。
 
@@ -368,7 +368,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 | 顺序 | 做什么 | 版本 | 要注意的 |
 | ---- | ------ | ---- | -------- |
 | 1 | **审批转交**：审批人在审批单上选一位在职同事转交 | 1.3.0（已做） | 白名单加只读的 `GET /api/oa/approval/people` |
-| 2 | **排班管理与授权**（网页 `/oa/schedule/manage`、`grants`）：有权限的人在手机上排班、给别人排班的权限 | 1.4.0 | 手机上的排班表格怎么排（按人、按天）先出样子 |
+| 2 | **排班管理与授权**（网页 `/oa/schedule/manage`、`grants`）：有权限的人在手机上排班、给别人排班的权限 | 1.4.0（已做） | 照网页手机版的「按人」「按天」两种排法；授权页网页是电脑上的表格，手机上改成卡片 |
 | 3 | **业财法审批**（网页 `/oa/gov`）：发起、审批、看进度 | 1.5.0 | 表单字段比 OA 审批多（金额、附件、关联单） |
 | 4 | **人脸录入与要刷脸的打卡**（现在这类考勤组在小程序里提示去网页打，SP13） | 1.6.0 | 收集人脸照片是敏感个人信息：隐私保护指引要改，可能还要补类目资质，提审可能被卡，先问清楚再提审 |
 | 5 | **消息**（单聊、群聊） | 1.7.0 | 要实时连接（小程序后台配 socket 合法域名）；小程序在后台收不到消息，提醒另想办法 |
@@ -381,6 +381,13 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 
   柚子饭堂网页 `staff.yuzusystem.xyz` 之后关掉，饭堂账号全部停用。
 - **饭堂门口的商米终端**（店主 2026-11-30，交给主线会话做）：在门店系统上做一个终端专用的扫码页，用设备钥匙登录，只能核餐；页面照商米收银机的界面做，不要摄像头扫码；扫码成功、失败的员工清单做成页面的主要部分，注意视觉层次，做好语音播报。终端页上线以前柚子饭堂网页不关（`docs/ACCOUNT_UNIFY.md` 第 5 节）。
+
+**进度（2026-11-30，1.4.0）**：排班管理与授权做好（店主「CI 过了就合并，接着做排班」）：
+- **入口**：「我是谁」按门店系统的排班权限给——能看到至少一位员工排班的（人事、部门经理、被授权的人）在工作台「考勤」里多「排班管理」，人事、部门经理再多「排班授权」；「我的排班」上面也有「给员工排班（排班管理）」。收到排班授权的通知点开去排班管理。
+- **排班管理**（`src/pages/schedule-manage/`，照网页手机版 `/oa/schedule/manage`）：一周一屏（星期一起，上一周 / 下一周 / 回到本周），考勤组多的能换；「按人」选一个人看七天，「按天」选一天看所有人。点一格选班次（最多 4 个，都不选就是休息，选了两个以上可以勾「连班」），已经过了的日子、只读的人点不动；改的先存在手机上标「未保存」，「保存草稿」交给门店系统（按人分批，一批最多 500 格；不通知员工、不影响打卡），之后标「待发布」，「发布排班」确认范围以后才生效并通知排班有变动的员工。换周、换考勤组时有没保存的先问一句；别人先改过（`SCHEDULE_CHANGED`）取回最新的重排。
+- **排班授权**（`src/pages/schedule-grants/`）：卡片列出授给谁、能做什么、范围、有效期、授权人、状态（生效中、未生效、已过期、调岗失效、已撤销），能筛选；「新增授权」默认第一位不是自己的人、查看 + 编排、有考勤组先按考勤组、有效期一年；勾编排、发布带上查看；全公司只给人事选；能撤销（写原因，可以不写）。
+- **结果待确认**：保存、发布（同一个考勤组）、授权（新建、同一条撤销）带操作编号，没收到结果的只能原样重提；原样重提被拒时先在门店系统作废原编号再下结论（`STAFFMP_FENCE_TYPES` 加了三种）。
+- 门店系统：员工小程序端口放行上面那几条接口、挂上排班授权的路由；`tests/staffmp-schedule.test.ts` 核对入口、保存与发布、授权与被授权的人不能转授、作废。
 
 **进度（2026-11-30，1.3.0）**：审批转交做好：审批单上轮到我审批时多一个「转交给别人审批」，展开后搜姓名或部门（最多列 30 位，不列自己和发起人），点一位同事先确认「转交给某某？这一步改由他审批」，再带操作编号提交（「结果待确认」照旧只能原样重提）；上面写的意见一起带过去。门店系统的员工小程序端口放行 `GET /api/oa/approval/people`（`tests/staffmp-port.test.ts` 核对转交、原样重提、转交后轮到新的人），随主线下一个版本标签发。
 

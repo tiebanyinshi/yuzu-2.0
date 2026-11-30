@@ -105,6 +105,8 @@ export interface SessionInfo {
   erpModules: import('./erp').ErpModuleKey[];
   /** 微信小程序已开启（8.0.19：没开的门店，会员详情不显示「微信小程序」一行——还绑着的例外） */
   miniProgram: boolean;
+  /** 组织架构里新建的部门的名字（8.2.41）：页面上显示这些部门的岗位名用（positionLabel） */
+  customDepartments: { key: string; name: string }[];
 }
 
 export interface MemberSummary extends MemberGradeFields {
@@ -546,6 +548,11 @@ export interface StaffRecord {
   createdAt: string;
   /** 点单密码哪天生成的（8.0.10，平板点餐确认下单用）；没有为 null。不含密码本身 */
   orderPinSetAt: string | null;
+  /** 员工档案的手机号、工号（8.2.41：组织里的账号用手机号当登录账号；没建过档案的为 null） */
+  phone: string | null;
+  empNo: string | null;
+  /** 员工档案的版本（没建过档案时是 0）：在员工账号里改手机号、工号时带上 */
+  profileVersion: number;
 }
 
 export interface AuditRecord {

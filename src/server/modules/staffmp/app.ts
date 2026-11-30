@@ -29,6 +29,7 @@ import {
   registerOaNotificationRoutes,
   registerOaPayrollRoutes,
   registerOaPunchRoutes,
+  registerOaScheduleGrantRoutes,
   registerOaScheduleRoutes,
 } from '../oa';
 import { registerTrainingRoutes } from '../training';
@@ -192,6 +193,8 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
   // WCP 与员工培训的员工端接口（只放行 allowlist.ts 里的）
   registerOaPunchRoutes(app, deps);
   registerOaScheduleRoutes(app, deps);
+  // 排班授权（员工小程序 1.4.0）：只有白名单里的列表、新建、撤销、权限摘要放行
+  registerOaScheduleGrantRoutes(app, deps);
   registerOaAttendanceDailyRoutes(app, deps);
   registerOaLeaveRoutes(app, deps);
   registerOaAttachmentRoutes(app, deps);

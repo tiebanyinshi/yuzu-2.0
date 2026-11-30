@@ -481,6 +481,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '774_room_order_switches.sql',
   '775_room_await_tag_check.sql',
   '776_request_reorder.sql',
+  '777_org_positions_v8241.sql',
   '780_canteen_terminals.sql',
 ];
 

@@ -121,7 +121,7 @@ async function openCheckin(page: Page) {
 /** 在当场授权的弹窗里由值班经理授权 */
 async function authorize(page: Page, title: string) {
   const auth = page.getByRole('dialog').filter({ hasText: `当场授权 · ${title}` });
-  await auth.getByLabel('授权人账号').fill('zhangjl');
+  await auth.getByLabel('授权人手机号').fill('zhangjl');
   await auth.getByLabel('授权人密码').fill(PASSWORD);
   await auth.getByTestId('authorize-submit').click();
   await expect(auth).toHaveCount(0);

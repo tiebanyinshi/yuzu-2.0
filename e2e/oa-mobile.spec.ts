@@ -17,7 +17,7 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
   test('手机：扫码打开 /oa → 员工登录 → 工作台；底部 4 个 Tab、搜索、我的、返回', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, userAgent: WECHAT_UA, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
     const page = await context.newPage();
-    await page.goto('/oa');
+    await page.goto('/oa/home');
     await page.waitForURL((u) => u.pathname === '/login');
     await expect(page.getByTestId('login-title')).toHaveText('员工登录');
     // 没登录就打开的不是「登录已过期」
@@ -25,7 +25,7 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     await page.fill('#username', 'xiaozhou');
     await page.fill('#password', PASSWORD);
     await page.getByRole('button', { name: '登录' }).click();
-    await page.waitForURL((u) => u.pathname === '/oa', { timeout: 30_000 });
+    await page.waitForURL((u) => u.pathname === '/oa/home', { timeout: 30_000 });
 
     // 手机布局：顶部公司名、实例标识与版本常显；电脑的顶栏与左边一列不出
     await expect(page.getByTestId('wcp-mobile-company')).toBeVisible();
@@ -41,7 +41,7 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     await expect(page.getByTestId('wcp-mobile-search')).toHaveCount(0);
     await page.getByTestId('wcp-mobile-search-toggle').click();
     await page.getByTestId('wcp-mobile-search').fill('工资');
-    await expect(page).toHaveURL(/\/oa\?q=/);
+    await expect(page).toHaveURL(/\/oa\/home\?q=/);
     await expect(page.getByTestId('oa-tile-payslips')).toBeVisible();
     await expect(page.getByTestId('oa-tile-punch')).toHaveCount(0);
     // 点底部「工作台」清掉搜索：宫格恢复，框里也清空（Codex 审查 6c8e9e7）
@@ -54,7 +54,7 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     await expect(page).toHaveURL(/\/oa\/payslips/);
     await expect(page.getByTestId('wcp-tab-work')).toHaveAttribute('aria-current', 'page');
     await page.getByTestId('wcp-mobile-back').click();
-    await expect.poll(() => new URL(page.url()).pathname).toBe('/oa');
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/oa/home');
 
     // 消息、知识库
     await page.getByTestId('wcp-tab-messages').click();
@@ -95,7 +95,7 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     await page.fill('#password', PASSWORD);
     await page.getByRole('button', { name: '登录' }).click();
     await page.waitForURL((u) => u.pathname === '/', { timeout: 30_000 });
-    await page.goto('/oa');
+    await page.goto('/oa/home');
     await expect(page.getByTestId('wcp-instance')).toBeVisible();
     await expect(page.getByTestId('wcp-tabbar')).toBeHidden();
     const header = page.getByTestId('wcp-shell').locator('header').first();
@@ -180,8 +180,8 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     expect(signIn.status(), await signIn.text()).toBe(200);
     const changed = await mp.request.post('/api/auth/change-password', { data: { currentPassword: PASSWORD, newPassword: `Mobile-${stamp}-2026` } });
     expect(changed.status(), await changed.text()).toBe(200);
-    await mp.goto('/oa');
-    await mp.waitForURL((u) => u.pathname === '/oa', { timeout: 30_000 });
+    await mp.goto('/oa/home');
+    await mp.waitForURL((u) => u.pathname === '/oa/home', { timeout: 30_000 });
 
     // 打卡卡片显示「打上班卡」，宫格出现「排班管理」，零横向滚动
     await expect(mp.getByTestId('oa-today-next')).toHaveAttribute('data-action', 'in');
@@ -498,7 +498,7 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     const mp = await mobileCtx.newPage();
     await mp.goto('/login');
     expect((await mp.request.post('/api/auth/login', { data: { username: 'xiaozhou', password: PASSWORD } })).status()).toBe(200);
-    await mp.goto('/oa');
+    await mp.goto('/oa/home');
     await expect(mp.getByTestId('oa-tile-announcements-badge')).toBeVisible({ timeout: 15_000 });
 
     // 学堂 Tab（原来的知识库，XT01）：顶栏搜索框同时搜课程与培训资料，检索刚上传的文档并打开预览，零横向滚动
@@ -566,7 +566,7 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     expect((await mp.request.post('/api/auth/login', { data: { username: 'xiaozhou', password: PASSWORD } })).status()).toBe(200);
 
     const routes: { path: string; readyTestId: string }[] = [
-      { path: '/oa', readyTestId: 'oa-home' },
+      { path: '/oa/home', readyTestId: 'oa-home' },
       { path: '/oa/punch', readyTestId: 'wcp-mobile-top' },
       { path: '/oa/schedule', readyTestId: 'my-schedule' },
       { path: '/oa/attendance', readyTestId: 'my-attendance' },

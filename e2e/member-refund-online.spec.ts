@@ -103,7 +103,7 @@ test.describe('退储值：门店系统原路退回', () => {
       await dialog.getByTestId('member-refund-submit').click();
       const auth = page.getByRole('dialog', { name: /^当场授权/ });
       await expect(auth).toBeVisible();
-      await auth.getByLabel('授权人账号').fill('linlan');
+      await auth.getByLabel('授权人手机号').fill('linlan');
       await auth.getByLabel('授权人密码').fill(PASSWORD);
       await auth.getByTestId('authorize-submit').click();
       await expect(auth).toBeHidden();

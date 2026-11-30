@@ -7,7 +7,7 @@ import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Copy, Download, FileSearch, FileUp } from 'lucide-react';
 import { STAFF_IMPORT_MAX_ROWS, type StaffImportPreview, type StaffImportResult, type StaffImportRow } from '@shared/oa';
-import { ORG_DEPARTMENTS, positionLabel } from '@shared/positions';
+import { departmentName, positionLabel } from '@shared/positions';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
 import { loadTableFile, type LoadedTable } from '../../lib/import-file';
@@ -18,7 +18,7 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Notice } from '../../components/ui';
 
-const deptName = (key: string | null) => ORG_DEPARTMENTS.find((d) => d.key === key)?.name ?? '—';
+const deptName = (key: string | null) => departmentName(key) || '—';
 
 export function StaffImportDialog({ onClose }: { onClose: () => void }) {
   const session = useSession();
@@ -89,7 +89,7 @@ export function StaffImportDialog({ onClose }: { onClose: () => void }) {
     { key: 'name', header: '姓名', cell: (r) => r.name || '—' },
     { key: 'phone', header: '手机号', cell: (r) => r.phone || '—' },
     { key: 'dept', header: '部门 / 岗位', cell: (r) => (r.position ? positionLabel(r.position) : deptName(r.department)) },
-    { key: 'user', header: '登录名', cell: (r) => r.username },
+    { key: 'user', header: '登录账号', cell: (r) => r.username },
     {
       key: 'issues',
       header: '核对',
@@ -124,7 +124,8 @@ export function StaffImportDialog({ onClose }: { onClose: () => void }) {
     >
       <div className="space-y-3">
         <p className="text-[13px] text-ink-2">
-          用模板填好姓名、手机号、部门（工号、岗位、入职日期、登录名选填），一次最多 {STAFF_IMPORT_MAX_ROWS} 人。岗位按「部门 → 负责人 / 员工」定，权限照岗位来；每人一个临时密码，第一次登录必须改。
+          用模板填好姓名、手机号、部门（工号、岗位、入职日期选填），一次最多 {STAFF_IMPORT_MAX_ROWS} 人。手机号就是登录账号；岗位按「部门 → 负责人 /
+          员工」定，权限照岗位来；每人一个临时密码，第一次登录必须改。
         </p>
         <div className="flex flex-wrap gap-2">
           <a href="/api/oa/employees/import/template" download data-testid="staff-import-template">
@@ -206,7 +207,7 @@ export function ResultDialog({ result, onClose }: { result: StaffImportResult; o
   const columns: DataColumn<StaffImportResult['accounts'][number]>[] = [
     { key: 'name', header: '姓名', cell: (a) => a.name },
     { key: 'pos', header: '岗位', cell: (a) => positionLabel(a.position) },
-    { key: 'user', header: '登录名', cell: (a) => <span className="font-mono">{a.username}</span> },
+    { key: 'user', header: '登录账号（手机号）', cell: (a) => <span className="font-mono">{a.username}</span> },
     {
       key: 'pw',
       header: '临时密码',
@@ -238,7 +239,7 @@ export function ResultDialog({ result, onClose }: { result: StaffImportResult; o
             icon={<Download className="size-4" />}
             onClick={() =>
               downloadCsvRows(
-                [['姓名', '岗位', '登录名', '临时密码'], ...lines].map((r) => r.map(csvCell)),
+                [['姓名', '岗位', '登录账号（手机号）', '临时密码'], ...lines].map((r) => r.map(csvCell)),
                 `开通名单-${result.import.fileName.replace(/\.\w+$/, '')}.csv`,
               )
             }

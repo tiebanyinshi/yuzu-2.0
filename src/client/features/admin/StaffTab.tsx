@@ -5,9 +5,22 @@ import type { StoreBrief } from '@shared/stores';
 import { KeyRound, Search, TabletSmartphone, UserPlus, UtensilsCrossed, X } from 'lucide-react';
 import { DUTY_LABELS, ROLE_HINTS, ROLE_LABELS } from '@shared/labels';
 import { ALL_PERMISSIONS, PERMISSION_LABELS, dutyConflict, type Permission, type Role } from '@shared/permissions';
-import { ADMIN_LEVEL_LABELS, ORG_DEPARTMENTS, PERMISSION_COLUMN, PERMISSION_COLUMNS, positionDefaults, positionLabel, positionOf, type OrgDepartment, type PositionKey } from '@shared/positions';
-import type { RolePermissionMatrix } from '@shared/admin';
-import { flattenOrgTree, type OrgDepartmentBrief } from '@shared/oa';
+import {
+  ADMIN_LEVEL_LABELS,
+  hasAllPermissions,
+  isCustomPosition,
+  PERMISSION_COLUMN,
+  PERMISSION_COLUMNS,
+  positionDefaults,
+  positionLabel,
+  positionOf,
+  positionsOfDepartment,
+  setCustomDepartmentNames,
+  type PositionDepartment,
+  type PositionKey,
+} from '@shared/positions';
+import type { EditablePosition, RolePermissionMatrix } from '@shared/admin';
+import { EMP_NO_PATTERN, flattenOrgTree, PHONE_PATTERN, type OrgDepartmentBrief } from '@shared/oa';
 import type { StaffRecord } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { qk, useStaff } from '../../lib/queries';
@@ -70,6 +83,13 @@ function PositionBadges({ s }: { s: StaffRecord }) {
   );
 }
 
+/** 组织架构的部门树（员工账号的部门筛选、添加员工选部门用）；顺手记下新建部门的名字，岗位名跟着显示（8.2.41） */
+function useStaffDepartments() {
+  const q = useQuery({ queryKey: [...qk.staff, 'departments'], queryFn: () => api.get<OrgDepartmentBrief[]>('/api/staff/departments') });
+  if (q.data) setCustomDepartmentNames(q.data);
+  return q;
+}
+
 /** 搜索命中的关键词标出来（WCP RD-03 加分项；不分大小写） */
 function Hit({ text, q }: { text: string; q: string }) {
   const at = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
@@ -113,7 +133,7 @@ export function StaffTab() {
   const typed = useDebounced(text, 300);
   const q = (entered === text ? text : typed).trim();
   const filtering = q !== '' || dept !== '';
-  const depts = useQuery({ queryKey: [...qk.staff, 'departments'], queryFn: () => api.get<OrgDepartmentBrief[]>('/api/staff/departments') });
+  const depts = useStaffDepartments();
   const filtered = useQuery({
     queryKey: [...qk.staff, 'filter', q, dept],
     queryFn: () => api.get<StaffRecord[]>(`/api/staff?${new URLSearchParams({ ...(q ? { q } : {}), ...(dept ? { dept } : {}) }).toString()}`),
@@ -176,7 +196,7 @@ export function StaffTab() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[13px] text-ink-3">
           {manageAll
-            ? '每位员工使用自己的账号，所有余额与库存操作都记录经办人。新建账号先选部门、再选岗位，系统按岗位套用管理员级别与权限。停用后立即退出登录。'
+            ? '每位员工使用自己的账号，登录账号就是手机号，所有余额与库存操作都记录经办人。新建账号填手机号、姓名、工号，先选部门、再选岗位，系统按岗位套用管理员级别与权限。停用后立即退出登录。'
             : `您是${positionLabel(session.staff.position)}：这里只列本部门「员工」岗位的账号，可以新建、编辑、停用、重置密码。`}
         </p>
         {(() => {
@@ -210,8 +230,8 @@ export function StaffTab() {
             onKeyDown={(e) => {
               if (e.key === 'Enter') setEntered(text);
             }}
-            placeholder="搜姓名或账号"
-            aria-label="搜姓名或账号"
+            placeholder="搜姓名、手机号或工号"
+            aria-label="搜姓名、手机号或工号"
             maxLength={40}
             data-testid="staff-filter-q"
           />
@@ -253,7 +273,14 @@ export function StaffTab() {
                       {s.id === session.staff.id && <span className="text-[12px] font-semibold text-ink-3">（我）</span>}
                     </p>
                     <p className="num text-[12.5px] text-ink-3">
-                      <Hit text={s.username} q={q} /> · 上次登录 {relativeTime(s.lastLoginAt)}
+                      <Hit text={s.username} q={q} />
+                      {s.empNo && (
+                        <>
+                          {' · 工号 '}
+                          <Hit text={s.empNo} q={q} />
+                        </>
+                      )}{' '}
+                      · 上次登录 {relativeTime(s.lastLoginAt)}
                     </p>
                   </div>
                   <span className="flex flex-wrap gap-1" data-testid={`staff-position-${s.username}`}>
@@ -393,8 +420,14 @@ function StaffDialog({
   const leadPosition: PositionKey | null = !manageAll && myPosition && myPosition !== 'president' && myPosition !== 'gmo' ? (`${positionOf(myPosition).department}.staff` as PositionKey) : null;
   const [username, setUsername] = useState('');
   const [name, setName] = useState('');
+  // 手机号（就是登录账号）与工号（8.2.41，店主 2026-11-30「账号信息不可以随便起，只能是手机号，然后姓名，工号」）
+  const [phone, setPhone] = useState('');
+  const [empNo, setEmpNo] = useState('');
   const [kind, setKind] = useState<'org' | 'special'>('org');
-  const [dept, setDept] = useState<OrgDepartment | ''>('');
+  const [dept, setDept] = useState<PositionDepartment | ''>('');
+  // 部门：组织架构里的（含新建的部门，8.2.41）；公司选了就是总裁
+  const deptTree = useStaffDepartments();
+  const deptOptions = flattenOrgTree((deptTree.data ?? []).filter((d) => manageAll || d.key !== 'company'));
   const [position, setPosition] = useState<PositionKey | null>(null);
   const [special, setSpecial] = useState<SpecialRole>('tablet');
   const [adjust, setAdjust] = useState<{ add: Permission[]; remove: Permission[] }>({ add: [], remove: [] });
@@ -417,12 +450,14 @@ function StaffDialog({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [lastTarget, setLastTarget] = useState<typeof target>(null);
-  const [askSwitch, setAskSwitch] = useState<{ dept: OrgDepartment | ''; position: PositionKey | null } | null>(null);
+  const [askSwitch, setAskSwitch] = useState<{ dept: PositionDepartment | ''; position: PositionKey | null } | null>(null);
 
   if (target !== lastTarget) {
     setLastTarget(target);
     setUsername(existing?.username ?? '');
     setName(existing?.displayName ?? '');
+    setPhone(existing?.phone ?? '');
+    setEmpNo(existing?.empNo ?? '');
     const p = existing?.position ?? leadPosition;
     setKind(existing && !existing.position && isSpecial(existing.role) ? 'special' : 'org');
     setSpecial(existing && isSpecial(existing.role) ? existing.role : 'tablet');
@@ -438,20 +473,24 @@ function StaffDialog({
   }
 
   // 换部门 / 岗位：权限跟着换成新岗位的；给这个人逐项微调过的（换岗位就不再适用），先问是否放弃（回测整改 P06，回测 5-1）
-  const applySwitch = (d: OrgDepartment | '', p: PositionKey | null) => {
+  const applySwitch = (d: PositionDepartment | '', p: PositionKey | null) => {
     setDept(d);
     setPosition(p);
     setAdjust({ add: [], remove: [] });
     setAskSwitch(null);
   };
-  const requestSwitch = (d: OrgDepartment | '', p: PositionKey | null) => {
+  const requestSwitch = (d: PositionDepartment | '', p: PositionKey | null) => {
     if (p === position && d === dept) return;
     if (adjust.add.length + adjust.remove.length > 0) setAskSwitch({ dept: d, position: p });
     else applySwitch(d, p);
   };
-  const pickDept = (d: OrgDepartment | '') => requestSwitch(d, d === 'company' ? 'president' : d === 'gmo' ? 'gmo' : d ? (`${d}.staff` as PositionKey) : null);
-  // 岗位权限（模板 + 后台按岗位的调整）；拿不到后台调整时按模板
-  const positionPerms: Permission[] = position ? (position === 'president' ? [...ALL_PERMISSIONS] : (matrix.data?.positions.effective[position] ?? positionDefaults(position, ALL_PERMISSIONS))) : [];
+  const pickDept = (d: PositionDepartment | '') => requestSwitch(d, d ? (positionsOfDepartment(d).at(-1) ?? null) : null);
+  // 岗位权限（模板 + 后台按岗位的调整）；拿不到后台调整时按模板。总裁、技术支持部固定全部权限
+  const positionPerms: Permission[] = position
+    ? hasAllPermissions(position)
+      ? [...ALL_PERMISSIONS]
+      : (matrix.data?.positions.effective[position as EditablePosition] ?? positionDefaults(position, ALL_PERMISSIONS))
+    : [];
   const effective = new Set(positionPerms);
   for (const p of adjust.remove) effective.delete(p);
   for (const p of adjust.add) effective.add(p);
@@ -466,7 +505,15 @@ function StaffDialog({
   const body = () => {
     if (kind === 'special') return { role: special, duties: [] };
     if (!position) throw new Error('请选择部门与岗位');
-    return { position, ...(manageAll && position !== 'president' ? { permissionAdjust: adjust } : {}) };
+    return { position, ...(manageAll && !hasAllPermissions(position) ? { permissionAdjust: adjust } : {}) };
+  };
+  // 组织里的账号：手机号（登录账号）、工号；改了才发（与组织架构的员工档案是同一份，带档案的版本）
+  const profileBody = () => {
+    const p = phone.trim();
+    const e = empNo.trim();
+    if (!PHONE_PATTERN.test(p)) throw new Error('手机号为 11 位数字');
+    if (e && !EMP_NO_PATTERN.test(e)) throw new Error('工号为 1–20 位字母、数字、- 或 _');
+    return { phone: p, empNo: e || null };
   };
 
   const save = async () => {
@@ -475,18 +522,23 @@ function StaffDialog({
     try {
       if (isNew) {
         const r = await api.post<{ temporaryPassword: string }>('/api/staff', {
-          username,
+          // 专用账号（平板、他店、设计师）照旧起账号名；组织里的账号登录账号就是手机号
+          ...(kind === 'special' ? { username } : profileBody()),
           displayName: name,
           ...body(),
           departmentId: departments.data ? departmentId : null,
         });
         onCreated(name, r.temporaryPassword);
       } else if (existing) {
+        // 没改就不发（总裁等老账号没有手机号的，空着照常能保存别的）
+        const profileChanged = editProfile && (phone.trim() !== (existing.phone ?? '') || (empNo.trim() || null) !== existing.empNo);
+        const profile = profileChanged ? profileBody() : null;
         await api.put(`/api/staff/${existing.id}`, {
           displayName: name,
           ...body(),
           active,
           ...(departments.data ? { departmentId } : {}),
+          ...(profileChanged ? { ...profile, profileVersion: existing.profileVersion } : {}),
         });
         if (shownStores && storeIds && storeIds.join(',') !== storesQ.data!.storeIds.join(',')) {
           await api.put(`/api/staff/${existing.id}/stores`, { storeIds });
@@ -506,6 +558,10 @@ function StaffDialog({
   };
 
   const def = position ? positionOf(position) : null;
+  // 自建部门的岗位：权限在库里按岗位改，按实际的权限标八列（写在代码里的岗位按岗位职权表的列）
+  const columns = def ? (isCustomPosition(def.key) ? [...new Set(positionPerms.map((p) => PERMISSION_COLUMN[p]))] : def.columns) : [];
+  // 员工账号里改手机号、工号：只有总裁（管全部账号的）；专用账号不是员工，没有
+  const editProfile = !!existing && manageAll && !(kind === 'special');
   return (
     <Dialog
       open={!!target}
@@ -530,14 +586,33 @@ function StaffDialog({
       }
     >
       <div className="grid gap-4">
-        {isNew && (
-          <Field label="登录账号" htmlFor="s-user" hint="2–32 位小写字母、数字或 _ . -，如 xiaozhou">
+        {isNew && kind === 'special' && (
+          <Field label="登录账号" htmlFor="s-user" hint="专用账号不是员工，没有手机号：2–32 位小写字母、数字或 _ . -，如 table01">
             <Input id="s-user" value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} autoCapitalize="none" data-autofocus />
+          </Field>
+        )}
+        {(isNew ? kind === 'org' : editProfile) && (
+          <Field label="手机号" htmlFor="s-phone" hint={isNew ? '就是员工的登录账号：员工用手机号和密码登录' : '就是登录账号：改了以后用新手机号登录'}>
+            <Input
+              id="s-phone"
+              value={phone}
+              inputMode="numeric"
+              maxLength={11}
+              onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
+              placeholder="11 位手机号"
+              data-autofocus={isNew ? true : undefined}
+              data-testid="staff-phone"
+            />
           </Field>
         )}
         <Field label="姓名" htmlFor="s-name">
           <Input id="s-name" value={name} maxLength={32} onChange={(e) => setName(e.target.value)} />
         </Field>
+        {(isNew ? kind === 'org' : editProfile) && (
+          <Field label="工号" htmlFor="s-empno" hint="选填：字母、数字、- 或 _，最多 20 位，全店不重复；以后可以在这里或「组织架构」里改">
+            <Input id="s-empno" value={empNo} maxLength={20} onChange={(e) => setEmpNo(e.target.value.trim())} autoCapitalize="characters" data-testid="staff-empno" />
+          </Field>
+        )}
         {existing && !existing.position && !isSpecial(existing.role) && (
           <Notice tone="warning" title={`旧岗位：${ROLE_LABELS[existing.role]}${existing.needsPosition ? '（本人还没选新岗位）' : ''}`}>
             选好部门与岗位后保存，就换成新岗位、按新岗位的权限；本人下次登录不再提示选岗位。
@@ -573,11 +648,14 @@ function StaffDialog({
         ) : (
           <>
             <Field label="部门" htmlFor="s-org-dept" hint="先选部门，再选岗位">
-              <Select id="s-org-dept" value={dept} disabled={!manageAll} onChange={(e) => pickDept(e.target.value as OrgDepartment | '')} data-testid="staff-org-dept">
+              <Select id="s-org-dept" value={dept} disabled={!manageAll} onChange={(e) => pickDept(e.target.value as PositionDepartment | '')} data-testid="staff-org-dept">
                 <option value="">请选择部门</option>
-                {ORG_DEPARTMENTS.map((d) => (
+                {/* 负责人只能选本部门（下拉锁着），名单里没有时也要显示出来 */}
+                {dept && !deptOptions.some(({ dept: d }) => d.key === dept) && <option value={dept}>{positionLabel(position).replace(/(负责人|员工)$/, '') || dept}</option>}
+                {deptOptions.map(({ dept: d, depth }) => (
                   <option key={d.key} value={d.key}>
-                    {d.key === 'company' ? `${d.name}（总裁）` : d.name}
+                    {'　'.repeat(depth)}
+                    {d.key === 'company' ? `${d.name}（总裁）` : d.key === 'tech' ? `${d.name}（权限等同超级管理员）` : d.name}
                   </option>
                 ))}
               </Select>
@@ -610,11 +688,11 @@ function StaffDialog({
                 <p className="flex flex-wrap items-center gap-2 text-[13.5px] font-bold">
                   {def.title}
                   <Badge tone="lake">{ADMIN_LEVEL_LABELS[def.level]}</Badge>
-                  <span className="text-[12px] font-normal text-ink-3">按岗位自动套用 {positionPerms.length} 项权限</span>
+                  <span className="text-[12px] font-normal text-ink-3">{hasAllPermissions(def.key) ? '固定拥有全部权限' : `按岗位自动套用 ${positionPerms.length} 项权限`}</span>
                 </p>
                 <div className="mt-2 flex flex-wrap gap-1">
                   {PERMISSION_COLUMNS.map((c) => {
-                    const on = def.columns.includes(c.key);
+                    const on = columns.includes(c.key);
                     const note = def.notes?.[c.key];
                     return (
                       <Badge key={c.key} tone={on ? 'pine' : 'neutral'}>
@@ -626,7 +704,7 @@ function StaffDialog({
                 </div>
               </div>
             )}
-            {manageAll && def && position !== 'president' && (
+            {manageAll && def && !hasAllPermissions(position) && (
               <Field
                 label="逐项微调（只对这个人）"
                 aside={

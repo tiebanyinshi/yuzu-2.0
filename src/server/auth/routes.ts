@@ -18,13 +18,15 @@ import { enabledErpModules } from '../modules/erp';
 import { loadMpRules } from '../modules/mp/rules';
 import { sessionOnly } from './guard';
 import { checkLock, clearFailures, recordFailure } from './lockout';
+import { loginForAudit, resolveLogin } from './login-lookup';
 import { checkPasswordStrength, hashPassword, verifyPassword } from './password';
 import { SESSION_COOKIE, createSession, destroySession, destroyStaffSessions, hashSessionToken, storeIdsOf } from './session';
 import { DEFAULT_STORE_ID, runInStore } from '../lib/store-context';
 import { allowedStores, switchStore } from '../modules/stores';
 
+// 8.2.41 起登录页写「手机号」（店主 2026-11-30）：字段名照旧叫 username，手机号与原来的账号名都认（login-lookup.ts）
 const LoginInput = z.object({
-  username: z.string().trim().toLowerCase().min(1, '请输入账号'),
+  username: z.string().trim().toLowerCase().min(1, '请输入手机号'),
   password: z.string().min(1, '请输入密码'),
 });
 
@@ -79,6 +81,7 @@ async function sessionInfoInStore({ sql, config }: Deps, actor: Actor): Promise<
     emenu: await emenuEnabled(sql),
     erpModules: [...(await enabledErpModules(sql))],
     miniProgram: (await loadMpRules(sql)).enabled,
+    customDepartments: await sql<{ key: string; name: string }[]>`SELECT key, name FROM org_departments WHERE key ~ '^x[a-z]{9}$' ORDER BY sort, key`,
   };
 }
 
@@ -121,11 +124,16 @@ export function registerAuthRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   app.post('/api/auth/login', async (req, reply) => {
-    const { username, password } = parse(LoginInput, req.body);
+    const { username: login, password } = parse(LoginInput, req.body);
+    // 手机号或原来的账号名（login-lookup.ts）；输错限次按认出来的账号记，用手机号、账号名轮着试也算同一个账号的次数
+    const target = await resolveLogin(sql, login);
+    const username = target?.username ?? login;
     checkLock(username, req.ip);
-    const rows = await sql<(Actor & { passwordHash: string; active: boolean })[]>`
-      SELECT id, username, display_name, role, duties, must_change_password, password_hash, active, position, needs_position
-      FROM staff WHERE username = ${username}`;
+    const rows = target
+      ? await sql<(Actor & { passwordHash: string; active: boolean })[]>`
+          SELECT id, username, display_name, role, duties, must_change_password, password_hash, active, position, needs_position
+          FROM staff WHERE id = ${target.id}`
+      : [];
     const staff = rows[0];
     const ok = staff ? await verifyPassword(password, staff.passwordHash) : false;
     if (!staff || !ok || !staff.active) {
@@ -133,16 +141,16 @@ export function registerAuthRoutes(app: FastifyInstance, deps: Deps) {
       await writeAudit(sql, {
         staffId: staff?.id ?? null,
         action: 'login_failed',
-        detail: { username, reason: !staff ? 'unknown_user' : !ok ? 'bad_password' : 'inactive' },
+        detail: { username: loginForAudit(login), reason: !staff ? 'unknown_user' : !ok ? 'bad_password' : 'inactive' },
         ip: req.ip,
       });
       if (staff && ok && !staff.active) throw unauthorized('该账号已停用，请联系店主');
-      throw unauthorized('账号或密码不正确');
+      throw unauthorized('手机号或密码不正确');
     }
     // 挂的门店都停用了（8.1.52 后端评估第 7 节）：不再落到本店，直接拒绝，免得看到、写进别家的数据
     const [reach] = await sql<{ storeIds: number[] }[]>`SELECT ${storeIdsOf(sql)} AS store_ids FROM staff st WHERE st.id = ${staff.id}`;
     if (!(reach?.storeIds ?? []).length) {
-      await writeAudit(sql, { staffId: staff.id, action: 'login_failed', detail: { username, reason: 'no_store' }, ip: req.ip });
+      await writeAudit(sql, { staffId: staff.id, action: 'login_failed', detail: { username: loginForAudit(login), reason: 'no_store' }, ip: req.ip });
       throw new AppError(403, 'NO_STORE', '这个账号挂的门店都停用了：请让店主在后台「员工」里给它挂一家在营业的门店');
     }
     clearFailures(username, req.ip);

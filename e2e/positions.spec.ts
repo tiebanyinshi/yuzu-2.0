@@ -19,12 +19,13 @@ async function login(page: Page, username: string, password = PASSWORD) {
 test.describe('8.1.18 组织架构与岗位', () => {
   test('添加员工：选外联部 → 员工，套用管理员级别；新账号改完密码直接进 ERP 的库存', async ({ page, browser }, info) => {
     test.skip(info.project.name !== '门店电脑', '后台页面的流程，只跑一次');
-    const username = `pos${Date.now().toString(36)}`;
+    // 8.2.41 起登录账号就是手机号
+    const username = `1${String(Date.now()).slice(-10)}`;
     await login(page, 'linlan');
     await page.goto('/admin/staff');
     await page.getByRole('button', { name: '添加员工', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '添加员工' });
-    await dialog.getByLabel('登录账号').fill(username);
+    await dialog.getByLabel('手机号').fill(username);
     await dialog.getByLabel('姓名').fill('外联小新');
     await dialog.getByTestId('staff-org-dept').selectOption('outreach');
     await dialog.getByRole('radio', { name: '员工（管理员）' }).click();

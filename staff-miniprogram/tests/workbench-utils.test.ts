@@ -189,6 +189,9 @@ describe('工资条、通讯录、通知', () => {
     expect(pageOfLink('/oa/my/payslips/3')).toBe('/pages/payslip/index?id=3');
     expect(pageOfLink('/oa/announcements/5')).toBe('/pages/announcement/index?id=5');
     expect(pageOfLink('/oa/schedule')).toBe('/pages/schedule/index');
+    // 收到排班授权的通知：点开去排班管理（1.4.0）
+    expect(pageOfLink('/oa/schedule/manage')).toBe('/pages/schedule-manage/index');
+    expect(pageOfLink('/oa/schedule/grants')).toBe('/pages/schedule-grants/index');
     expect(pageOfLink('/oa/leave')).toBe('/pages/leave/index');
     // 学堂派必修课、学习地图的通知（academy/admin.ts 的 notifyAssigned）
     expect(pageOfLink('/oa/academy/courses/8')).toBe('/pages/academy-course/index?id=8');

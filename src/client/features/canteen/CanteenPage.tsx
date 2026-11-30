@@ -2,6 +2,7 @@
 // 员工、厨师、食堂负责人用的是手机上的「柚子饭堂」（员工端口）；这里给管理员管名单、看记录、回员工的话。
 
 import { useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, Circle } from 'lucide-react';
 import { MEAL_EMOJI, MEAL_LABELS, MEALS, type CanteenOverview, type Meal } from '@shared/canteen';
@@ -37,7 +38,10 @@ export function CanteenPage() {
 }
 
 function CanteenBody() {
-  const [tab, setTab] = useState<Tab>('today');
+  // 应用工作台（8.2.42）的「设置」直接打开设置页签：?tab=settings（8.2.43 门口终端的说明里也用 ?tab=terminals）
+  const [search] = useSearchParams();
+  const asked = search.get('tab');
+  const [tab, setTab] = useState<Tab>((['today', 'roster', 'menus', 'records', 'mailbox', 'reminders', 'terminals', 'settings'] as const).includes(asked as Tab) ? (asked as Tab) : 'today');
   const overview = useOverview();
   const unread = overview.data?.feedbackUnread ?? 0;
   return (
@@ -45,7 +49,7 @@ function CanteenBody() {
       <Segmented<Tab>
         value={tab}
         onChange={setTab}
-        ariaLabel="员工食堂"
+        ariaLabel="柚子饭堂"
         options={[
           { value: 'today', label: '今天' },
           { value: 'roster', label: '员工名单' },
@@ -72,7 +76,7 @@ function CanteenBody() {
 function TodayTab({ go }: { go: (t: Tab) => void }) {
   const q = useOverview();
   const o = q.data;
-  if (!o) return q.isError ? <Notice tone="error" title="取不到员工食堂的概况" /> : <Skeleton className="h-64" />;
+  if (!o) return q.isError ? <Notice tone="error" title="取不到柚子饭堂的概况" /> : <Skeleton className="h-64" />;
   const meals = o.settings.meals.filter((m) => m.enabled).map((m) => m.meal);
   const reg = o.registration;
   const steps = [

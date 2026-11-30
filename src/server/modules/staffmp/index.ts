@@ -2,3 +2,5 @@
 
 export { buildStaffMpApp } from './app';
 export { registerStaffMpAdminRoutes } from './admin';
+// 命令行 staff-retire（8.2.41）停用旧账号时解开饭卡：与后台「解开」同一个做法
+export { unlinkCanteen } from './canteen';

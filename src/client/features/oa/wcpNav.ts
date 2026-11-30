@@ -81,8 +81,14 @@ export interface WcpTab {
   /** 这些地址开头的页面亮这个 Tab */
   prefixes: readonly string[];
 }
+/**
+ * 员工个人工作台的首页（8.2.42，店主 2026-11-30）：网页 /oa 打开直接是 WCP 后台，员工个人的 WCP 在员工小程序里；
+ * 原来 /oa 的个人首页挪到 /oa/home，网页上不再有入口
+ */
+export const WCP_HOME = '/oa/home';
+
 export const WCP_TABS: readonly WcpTab[] = [
-  { key: 'work', to: '/oa', label: '工作台', icon: LayoutGrid, prefixes: [] },
+  { key: 'work', to: WCP_HOME, label: '工作台', icon: LayoutGrid, prefixes: [] },
   { key: 'messages', to: '/oa/im', label: '消息', icon: MessagesSquare, prefixes: ['/oa/im', '/oa/notifications'] },
   // 「知识库」改叫「学堂」（XT01）：学堂首页里有知识库（员工培训的文件夹）入口，两边都亮这个 Tab
   { key: 'knowledge', to: '/oa/academy', label: '学堂', icon: BookOpen, prefixes: ['/oa/academy', '/oa/training'] },
@@ -93,12 +99,12 @@ const under = (path: string, prefix: string) => path === prefix || path.startsWi
 
 /** 地址属于哪个 Tab */
 export function wcpTabOf(pathname: string): WcpTab {
-  const path = pathname.replace(/\/+$/, '') || '/oa';
+  const path = pathname.replace(/\/+$/, '') || WCP_HOME;
   return WCP_TABS.find((t) => t.prefixes.some((p) => under(path, p))) ?? WCP_TABS[0]!;
 }
 
 /** 是不是某个 Tab 的首页（手机顶栏上不出「返回」） */
 export function isWcpTabRoot(pathname: string): boolean {
-  const path = pathname.replace(/\/+$/, '') || '/oa';
+  const path = pathname.replace(/\/+$/, '') || WCP_HOME;
   return WCP_TABS.some((t) => t.to === path);
 }

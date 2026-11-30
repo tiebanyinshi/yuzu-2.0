@@ -68,9 +68,12 @@ test.describe('OA-05 排班与发布、授权', () => {
     const ctx = await browser.newContext({ baseURL: test.info().project.use.baseURL });
     const emp = await ctx.newPage();
     await login(emp, 'xiaozhou');
+    // 8.2.42：员工个人的 WCP 在员工小程序里——前台没有 WCP 后台权限，网页打开 WCP 看到提示；
+    // 网页上的个人首页还在 /oa/home（没有入口，直接打开）
     await emp.getByTestId('portal-back').click();
     await emp.getByTestId('portal-board-wcp').click();
-    await expect(emp).toHaveURL(/\/oa$/);
+    await expect(emp.getByTestId('wcp-use-miniprogram')).toContainText('请在员工小程序里使用 WCP');
+    await emp.goto('/oa/home');
     await emp.getByTestId('oa-tile-schedule').click();
     await expect(emp.getByTestId('my-schedule')).toBeVisible();
     // 翻到那个周一所在的月。点「下个月」以后新的月份要取回来（取的时候整块换成骨架），等月份变了再看要不要再翻：

@@ -4,7 +4,7 @@
 //   · 微信绑定：一个 openid 只绑一个账号、一个账号只绑一个 openid；新绑的把旧的解开（rebind）。解开只做标记、不删。
 // 加锁（docs/LOCKING.md「员工小程序」）：绑定与解绑先拿这个 openid 的咨询锁、再拿这位员工的咨询锁（固定顺序），再读写绑定行。
 
-import { isPositionKey, ORG_DEPARTMENTS, positionOf } from '@shared/positions';
+import { departmentName, isPositionKey, positionOf } from '@shared/positions';
 import { can } from '@shared/permissions';
 import { businessDateOf } from '@shared/business-date';
 import type { StaffMpEntryKey, StaffMpMe } from '@shared/staffmp';
@@ -13,7 +13,7 @@ import { withTx } from '../../lib/tx';
 import type { Actor, Deps } from '../../lib/context';
 import { writeAudit } from '../../lib/audit';
 import { createSession, hashSessionToken, resolveSession, resolveStaffActor, storeIdsOf } from '../../auth/session';
-import { NOT_EMPLOYEE_ROLES, notify, onDuty } from '../oa';
+import { NOT_EMPLOYEE_ROLES, notify, onDuty, resolveScheduleAccess } from '../oa';
 import { canteenEntries } from './canteen';
 
 /** 人人都有的入口（第 2.4 节）；吃饭、巡场按员工食堂与巡场的开关、对上的饭卡加（canteen.ts） */
@@ -160,6 +160,15 @@ export async function unbindWechat(
   });
 }
 
+/**
+ * 排班管理与授权的入口（员工小程序 1.4.0）：照网页同一个判断（resolveScheduleAccess 的摘要）——能看到至少一位员工的排班给「排班管理」，
+ * 人事、部门经理（能授权的）再给「排班授权」。入口只是方便，每个接口照旧当场核对
+ */
+async function scheduleEntries(db: Db, actor: Actor, today: string): Promise<StaffMpEntryKey[]> {
+  const { summary } = await resolveScheduleAccess(db, actor, today);
+  return [...(summary.canView ? (['scheduleManage'] as const) : []), ...(summary.canGrant ? (['scheduleGrants'] as const) : [])];
+}
+
 /** 「我是谁」（第 8.1 节）：姓名、岗位、部门、门店、要不要先改密码、能用哪些入口 */
 /**
  * 「我是谁」。wechatBound 说的是**这一个会话**是不是这台手机的微信绑定登录的（绑定还在）——不是这个账号在哪台手机上绑过：
@@ -175,16 +184,22 @@ export async function buildMe({ sql, config }: Deps, actor: Actor, token: string
              SELECT 1 FROM staffmp_sessions m JOIN staffmp_bindings b ON b.id = m.binding_id
              WHERE m.token_hash = ${tokenHash} AND b.staff_id = ${actor.id} AND b.revoked_at IS NULL
            ) AS bound`;
+  const today = businessDateOf(new Date(), config.timezone, 0);
   const def = isPositionKey(actor.position) ? positionOf(actor.position) : null;
-  const department = def ? (ORG_DEPARTMENTS.find((d) => d.key === def.department)?.name ?? null) : null;
+  const department = def ? departmentName(def.department) || null : null;
   return {
     staff: { id: actor.id, username: actor.username, displayName: actor.displayName, positionTitle: def?.title ?? null, department, empNo: row?.empNo ?? null },
     store: { id: storeId, name: row?.storeName ?? '' },
     mustChangePassword: actor.mustChangePassword,
     needsPosition: actor.needsPosition === true,
     wechatBound: row?.bound ?? false,
-    entries: [...BASE_ENTRIES, ...(can(actor, 'academy.coach') || can(actor, 'academy.manage') ? (['academyCoach'] as const) : []), ...(await canteenEntries(sql, config, actor.id))],
-    today: businessDateOf(new Date(), config.timezone, 0),
+    entries: [
+      ...BASE_ENTRIES,
+      ...(can(actor, 'academy.coach') || can(actor, 'academy.manage') ? (['academyCoach'] as const) : []),
+      ...(await scheduleEntries(sql, actor, today)),
+      ...(await canteenEntries(sql, config, actor.id)),
+    ],
+    today,
     build: { version: config.version, commit: config.commit, instance: config.instance },
   };
 }

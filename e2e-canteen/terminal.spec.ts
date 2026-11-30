@@ -31,8 +31,7 @@ test('门口终端：配对、扫码成功、已打过、未通过（1920×1080�
     const emp = (await made.json()).employee as { id: number; name: string };
 
     // 后台：应用工作台 → 柚子饭堂 → 门口终端，登记一台、拿配对码
-    await admin.goto('/admin/canteen');
-    await admin.getByRole('radio', { name: '门口终端' }).click();
+    await admin.goto('/admin/canteen?tab=terminals');
     await admin.getByTestId('terminal-add').click();
     await admin.getByTestId('terminal-create-name').fill(`门口${stamp}`);
     await admin.getByTestId('terminal-create-submit').click();

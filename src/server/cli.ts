@@ -5,6 +5,9 @@
 //   create-owner <账号> [--name 姓名] [--password 密码]
 //                                         创建店主账号（不填密码则生成临时密码，首次登录需修改）
 //   reset-password <账号>                 重置密码为临时密码
+//   staff-retire --operator <总裁账号> [--keep 账号,账号] [--include-special] [--before "YYYY-MM-DD HH:MM"] [--apply]
+//                                         8.2.41 停用旧账号（店主 2026-11-30）：留下总裁、技术支持部、--keep 列的（微信审核用的）与 --before 以后建的，
+//                                         其余停用（专用账号要加 --include-special）；默认只预览，加 --apply 才写（docs/V8241_ACCOUNTS.md 第 6 节）
 //   seed-demo [--force]                   写入合成演示数据（试用、正式环境禁止；--force 在已有演示数据时再写一遍）
 //   seed-inventory-demo                   写入库存与采购合成演示数据（仅独立演示库；试用 / 正式环境与已有真实库存数据时拒绝）
 //   seed-frontdesk-demo [--previous-day]  写入前台手牌与在店账单合成演示数据（仅独立演示库；试用 / 正式环境与已有真实手牌时拒绝）
@@ -119,6 +122,7 @@ import { createStaff } from './modules/staff';
 import { assertBackupTarget, backupDirFromEnv, backupLoop, backupPolicyFromEnv, createBackup, verifyBackup } from './ops/backup';
 import { balanceChanges, balanceChangesCsv, parseLocalTime } from './ops/balance-changes';
 import { changesSince, changesSinceLines } from './ops/changes-since';
+import { retireApply, retirePlan } from './ops/staff-retire';
 import { consistencyChecks } from './ops/consistency';
 import { demoSeedTime, rememberDemoAnchor } from './ops/demo-time';
 import { computeFingerprint } from './ops/fingerprint';
@@ -457,6 +461,36 @@ async function main() {
           await destroyStaffSessions(sql, rows[0].id);
           await writeAudit(sql, { staffId: null, action: 'staff_password_reset', targetType: 'staff', targetId: rows[0].id, detail: { via: 'cli' } });
           console.log(`已重置「${username}」的密码，临时密码：${password}\n首次登录后需要修改密码。`);
+          break;
+        }
+        case 'staff-retire': {
+          const operatorName = flag(args, 'operator')?.toLowerCase();
+          const usage = '用法：staff-retire --operator <总裁账号> [--keep 账号,账号] [--include-special] [--before "YYYY-MM-DD HH:MM"] [--apply]';
+          if (!operatorName) throw new Error(usage);
+          await prepareDb(sql, config);
+          const [operator] = await sql<{ id: number; role: string; position: string | null; active: boolean }[]>`
+            SELECT id, role, position, active FROM staff WHERE username = ${operatorName}`;
+          if (!operator?.active || !(operator.position === 'president' || (!operator.position && operator.role === 'owner'))) {
+            throw new Error(`「${operatorName}」不是在职的总裁账号：停用账号要记在总裁名下`);
+          }
+          const beforeText = flag(args, 'before');
+          const before = beforeText ? parseLocalTime(beforeText, config.timezone) : new Date();
+          if (!before) throw new Error(usage);
+          const opts = { keep: (flag(args, 'keep') ?? '').split(','), includeSpecial: args.includes('--include-special'), before };
+          const plan = await retirePlan(sql, opts);
+          const kept = plan.filter((r) => r.keep);
+          const gone = plan.filter((r) => !r.keep);
+          console.log(`在职账号 ${plan.length} 个：留下 ${kept.length} 个，停用 ${gone.length} 个`);
+          for (const r of kept) console.log(`  留下  ${r.username}  ${r.displayName}  （${r.keep}）`);
+          for (const r of gone)
+            console.log(`  停用  ${r.username}  ${r.displayName}  ${r.position ?? r.role}  建于 ${new Date(r.createdAt).toLocaleString('zh-CN', { timeZone: config.timezone, hour12: false })}`);
+          if (!args.includes('--apply')) {
+            console.log('以上为预览，没有写入。核对留下的有总裁与微信审核用的账号（没有的用 --keep 加上）后，加 --apply 执行（正式服须店主同意）。');
+            break;
+          }
+          const today = businessDateOf(new Date(), config.timezone, 0);
+          const r = await retireApply(sql, opts, Number(operator.id), today);
+          console.log(`✓ 已停用 ${r.retired} 个账号（登录会话作废，建过档案的记离职 ${today}），解开饭卡 ${r.unlinked} 张。要用回来的在「组织架构」里办理复职。`);
           break;
         }
         case 'seed-demo': {
@@ -951,7 +985,7 @@ async function main() {
         }
         default:
           console.log(
-            '可用命令：migrate | db-report | create-owner <账号> | reset-password <账号> | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
+            '可用命令：migrate | db-report | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
           );
           process.exitCode = command ? 1 : 0;
       }

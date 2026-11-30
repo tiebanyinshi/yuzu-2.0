@@ -36,7 +36,7 @@ import {
 } from '@shared/oa';
 import { shiftDate } from '@shared/labels';
 import { can, type Duty, type Role } from '@shared/permissions';
-import { ORG_DEPARTMENTS, type OrgDepartment, type PositionKey } from '@shared/positions';
+import { departmentName, type PositionDepartment, type PositionKey } from '@shared/positions';
 import type { Db } from '../../db';
 import { guard } from '../../auth/guard';
 import { subjectOf } from '../../auth/role-permissions';
@@ -53,11 +53,9 @@ import { storeEmployee } from './attendance-setup';
 import { notify } from './notifications';
 import { NOT_EMPLOYEE_ROLES } from './org';
 
-const DEPT_NAMES = new Map<string, string>(ORG_DEPARTMENTS.map((d) => [d.key, d.name]));
-
 interface DeptRow {
-  key: OrgDepartment;
-  parentKey: OrgDepartment | null;
+  key: PositionDepartment;
+  parentKey: PositionDepartment | null;
   headStaffId: number | null;
 }
 
@@ -75,9 +73,9 @@ interface LiveActorRow {
 interface BuiltInAccess {
   role: 'hr' | 'dept_head' | 'none';
   /** dept_head 为内置可管的部门树；hr 为 null（全公司）；none 为 [] */
-  depts: OrgDepartment[] | null;
+  depts: PositionDepartment[] | null;
   /** 未经后台核实的自选负责人（有 hr.attendanceDept 但 selfChosen）：只读本部门 */
-  viewOnlyDept: OrgDepartment | null;
+  viewOnlyDept: PositionDepartment | null;
   livePosition: PositionKey | null;
   active: boolean;
 }
@@ -94,13 +92,13 @@ export interface ResolvedScheduleAccess {
 }
 
 /** 按 org_departments.parent_key 向下展开整棵子部门树（含根部门本身） */
-function expandDeptTree(depts: readonly DeptRow[], roots: readonly OrgDepartment[]): OrgDepartment[] {
-  const children = new Map<OrgDepartment, OrgDepartment[]>();
+function expandDeptTree(depts: readonly DeptRow[], roots: readonly PositionDepartment[]): PositionDepartment[] {
+  const children = new Map<PositionDepartment, PositionDepartment[]>();
   for (const d of depts) {
     if (d.parentKey) children.set(d.parentKey, [...(children.get(d.parentKey) ?? []), d.key]);
   }
-  const seen = new Set<OrgDepartment>();
-  const queue: OrgDepartment[] = [...roots];
+  const seen = new Set<PositionDepartment>();
+  const queue: PositionDepartment[] = [...roots];
   while (queue.length) {
     const cur = queue.shift()!;
     if (seen.has(cur)) continue;
@@ -151,9 +149,9 @@ interface RawActiveGrant {
   permissions: ScheduleGrantPerm[];
   scopeType: ScheduleScopeType;
   scopeGroupId: number | null;
-  scopeDeptKey: OrgDepartment | null;
+  scopeDeptKey: PositionDepartment | null;
   scopeStaffIds: number[] | null;
-  scopeCapDepts: OrgDepartment[] | null;
+  scopeCapDepts: PositionDepartment[] | null;
   granteePosition: PositionKey;
 }
 
@@ -207,7 +205,7 @@ export async function resolveScheduleAccess(db: Db, actor: Actor, today: string,
   }
 
   if (builtIn.role === 'dept_head' && builtIn.depts) {
-    const allowed = new Set<OrgDepartment>(builtIn.depts);
+    const allowed = new Set<PositionDepartment>(builtIn.depts);
     for (const e of empList) {
       if (e.dept && allowed.has(e.dept)) {
         builtInEdit.add(e.id);
@@ -253,8 +251,8 @@ export async function resolveScheduleAccess(db: Db, actor: Actor, today: string,
     }
     for (const g of activeGrants) {
       const gid = Number(g.id);
-      const cap = g.scopeCapDepts ? new Set<OrgDepartment>(g.scopeCapDepts) : null;
-      const tree = g.scopeType === 'dept_tree' && g.scopeDeptKey ? new Set<OrgDepartment>(expandDeptTree(depts, [g.scopeDeptKey])) : null;
+      const cap = g.scopeCapDepts ? new Set<PositionDepartment>(g.scopeCapDepts) : null;
+      const tree = g.scopeType === 'dept_tree' && g.scopeDeptKey ? new Set<PositionDepartment>(expandDeptTree(depts, [g.scopeDeptKey])) : null;
       const groupSet = g.scopeType === 'group' && g.scopeGroupId !== null ? (groupMembers.get(Number(g.scopeGroupId)) ?? new Set<number>()) : null;
       const staffSet = g.scopeType === 'staff' && g.scopeStaffIds ? new Set<number>(g.scopeStaffIds.map(Number)) : null;
       const hasEdit = g.permissions.includes('edit');
@@ -327,9 +325,9 @@ interface GrantListRow {
   scopeType: ScheduleScopeType;
   scopeGroupId: number | null;
   scopeGroupName: string | null;
-  scopeDeptKey: OrgDepartment | null;
+  scopeDeptKey: PositionDepartment | null;
   scopeStaffIds: number[] | null;
-  scopeCapDepts: OrgDepartment[] | null;
+  scopeCapDepts: PositionDepartment[] | null;
   validFrom: string;
   validTo: string;
   note: string;
@@ -370,7 +368,7 @@ async function hydrateGrants(db: Db, rows: GrantListRow[], today: string, actorI
       scopeGroupId: r.scopeGroupId === null ? null : Number(r.scopeGroupId),
       scopeGroupName: r.scopeGroupName,
       scopeDeptKey: r.scopeDeptKey,
-      scopeDeptName: r.scopeDeptKey ? (DEPT_NAMES.get(r.scopeDeptKey) ?? r.scopeDeptKey) : null,
+      scopeDeptName: r.scopeDeptKey ? departmentName(r.scopeDeptKey) : null,
       scopeStaffIds: sids,
       scopeStaffNames: sids ? sids.map((id) => staffNames.get(id) ?? `#${id}`) : [],
       scopeCapDepts: r.scopeCapDepts,
@@ -464,7 +462,7 @@ export function registerOaScheduleGrantRoutes(app: FastifyInstance, deps: Deps) 
     const access = await resolveScheduleAccess(sql, req.actor, today);
     if (!access.summary.canGrant) throw forbidden('只有考勤管理员或部门经理可以管理排班授权；获授权限不可转授');
     const isHr = access.summary.builtInRole === 'hr';
-    const allowedDepts = access.summary.builtInDepts ? new Set<OrgDepartment>(access.summary.builtInDepts) : null;
+    const allowedDepts = access.summary.builtInDepts ? new Set<PositionDepartment>(access.summary.builtInDepts) : null;
 
     const rows = await queryGrantRows(sql, isHr ? sql`g.store_id = ${store}` : sql`g.store_id = ${store} AND (g.grantor_staff_id = ${req.actor.id} OR g.grantee_staff_id = ${req.actor.id})`);
     const grants = await hydrateGrants(sql, rows, today, req.actor.id, isHr);
@@ -487,7 +485,10 @@ export function registerOaScheduleGrantRoutes(app: FastifyInstance, deps: Deps) 
             ORDER BY g.id`
         : [];
 
-    const departments = ORG_DEPARTMENTS.filter((d) => d.key !== 'company' && (!allowedDepts || allowedDepts.has(d.key))).map((d) => ({ key: d.key, name: d.name }));
+    // 组织架构里的部门（含新建的，8.2.41）：名字按组织架构里现在的
+    const departments = (await sql<{ key: PositionDepartment; name: string }[]>`SELECT key, name FROM org_departments ORDER BY sort, key`).filter(
+      (d) => d.key !== 'company' && (!allowedDepts || allowedDepts.has(d.key)),
+    );
 
     return {
       today,
@@ -514,7 +515,7 @@ export function registerOaScheduleGrantRoutes(app: FastifyInstance, deps: Deps) 
     if (input.granteeStaffId === req.actor.id) throw unprocessable('GRANT_SELF', '不能给自己授排班权限');
 
     const scopeGroupId = input.scopeType === 'group' ? (input.scopeGroupId ?? null) : null;
-    const scopeDeptKey = input.scopeType === 'dept' || input.scopeType === 'dept_tree' ? ((input.scopeDeptKey as OrgDepartment | null) ?? null) : null;
+    const scopeDeptKey = input.scopeType === 'dept' || input.scopeType === 'dept_tree' ? ((input.scopeDeptKey as PositionDepartment | null) ?? null) : null;
     const scopeStaffIds = input.scopeType === 'staff' ? [...new Set(input.scopeStaffIds ?? [])].sort((a, b) => a - b) : null;
     if (input.scopeType === 'group' && !scopeGroupId) throw unprocessable('GRANT_SCOPE', '请选择要授权的考勤组');
     if ((input.scopeType === 'dept' || input.scopeType === 'dept_tree') && !scopeDeptKey) throw unprocessable('GRANT_SCOPE', '请选择要授权的部门');
@@ -558,7 +559,7 @@ export function registerOaScheduleGrantRoutes(app: FastifyInstance, deps: Deps) 
       }
       const isHr = builtIn.role === 'hr';
       const capDepts = isHr ? null : builtIn.depts!;
-      const capSet = capDepts ? new Set<OrgDepartment>(capDepts) : null;
+      const capSet = capDepts ? new Set<PositionDepartment>(capDepts) : null;
 
       // 核对被授权人：本店在职员工、有岗位；部门经理只能授给本部门及下级部门员工
       const [grantee] = await tx<{ id: number; displayName: string; position: PositionKey | null; active: boolean; role: string; system: boolean; employmentStatus: string }[]>`

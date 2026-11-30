@@ -51,11 +51,11 @@ test.describe('单笔上限与撤销时限', () => {
     const dialog = page.getByRole('dialog').filter({ hasText: '当场授权' });
     await expect(dialog).toContainText('超过单笔上限');
     await expect(dialog).toContainText('充值实收 ¥600,000.00');
-    await dialog.getByLabel('授权人账号').fill('zhangjl');
+    await dialog.getByLabel('授权人手机号').fill('zhangjl');
     await dialog.getByLabel('授权人密码').fill(PASSWORD);
     await dialog.getByTestId('authorize-submit').click();
     await expect(dialog).toContainText('不能授权超过单笔上限');
-    await dialog.getByLabel('授权人账号').fill('linlan');
+    await dialog.getByLabel('授权人手机号').fill('linlan');
     await dialog.getByLabel('授权人密码').fill(PASSWORD);
     await dialog.getByTestId('authorize-submit').click();
     await expect(dialog).toBeHidden();

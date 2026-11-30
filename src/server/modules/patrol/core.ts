@@ -208,12 +208,24 @@ export interface PatrolAccess {
   view: boolean;
 }
 
-/** 这位员工在巡场里能做什么：每个请求当场按名单核对（手机上的入口只是方便，XC1、XC2） */
+/**
+ * 这位员工在巡场里能做什么：每个请求当场按名单核对（手机上的入口只是方便，XC1、XC2）。
+ * 8.2.41（店主 2026-11-30「安保部目前的权限就是巡场功能」）：饭卡对上的 WCP 账号是保安部的岗位（在职）的，也能扫码巡场；
+ * 保安部负责人另外能看记录。原来按饭卡部门、按指定的人的照旧
+ */
 export async function patrolAccess(db: Db, employeeId: number, settings?: PatrolSettings): Promise<PatrolAccess> {
   const s = settings ?? (await loadPatrolSettings(db));
-  const [e] = await db<{ departmentId: number | null; active: boolean }[]>`SELECT department_id, active FROM canteen_employees WHERE id = ${employeeId}`;
+  const [e] = await db<{ departmentId: number | null; active: boolean; position: string | null }[]>`
+    SELECT e.department_id, e.active,
+           (SELECT st.position FROM staffmp_canteen_links l JOIN staff st ON st.id = l.staff_id LEFT JOIN staff_profiles p ON p.staff_id = st.id
+            WHERE l.employee_id = e.id AND st.active AND NOT st.system AND coalesce(p.status, 'active') = 'active') AS position
+    FROM canteen_employees e WHERE e.id = ${employeeId}`;
   if (!e || !e.active) return { scan: false, view: false };
-  return { scan: e.departmentId !== null && s.departmentIds.includes(Number(e.departmentId)), view: s.viewerIds.includes(employeeId) };
+  const guard = e.position === 'security.lead' || e.position === 'security.staff';
+  return {
+    scan: guard || (e.departmentId !== null && s.departmentIds.includes(Number(e.departmentId))),
+    view: e.position === 'security.lead' || s.viewerIds.includes(employeeId),
+  };
 }
 
 /** 柚子饭堂「工作台」里巡场相关的应用（安保巡场模块关着时没有） */
