@@ -973,7 +973,7 @@ export async function actOnClaim(deps: Deps, claimId: number, action: 'approve' 
         if (c!.status === 'voided') return;
         if (c!.status !== 'confirmed') throw conflict('INVALID_STATE', '只有已确认的报销可以冲销');
         // #21：当月发生的当月冲销完（v0.7.11）
-        assertSameMonth(c!.expenseDate, deps.config.timezone, '报销的费用');
+        await assertSameMonth(tx, c!.expenseDate, deps.config.timezone, '报销的费用');
         await tx`UPDATE expense_claims SET status = 'voided', voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason}, updated_at = now() WHERE id = ${claimId}`;
         return logApproval(tx, 'expense_claim', claimId, 'void', actor.id, reason);
     }
@@ -1107,7 +1107,7 @@ export async function voidAdvance(deps: Deps, advanceId: number, raw: unknown, a
     await setTxTimeouts(tx);
     const a = await lockAdvance(tx, advanceId);
     if (a.status === 'voided') return;
-    assertSameMonth(a.advanceDate, deps.config.timezone, '打款');
+    await assertSameMonth(tx, a.advanceDate, deps.config.timezone, '打款');
     const [used] = await tx<{ claims: number; settlements: number }[]>`
       SELECT (SELECT count(*) FROM expense_claims WHERE advance_id = ${advanceId} AND status IN ${tx(ACTIVE_CLAIM)})::int AS claims,
              (SELECT count(*) FROM petty_settlements WHERE advance_id = ${advanceId} AND status = 'active')::int AS settlements`;
@@ -1131,7 +1131,7 @@ export async function voidSettlement(deps: Deps, settlementId: number, raw: unkn
     const [s] = await tx<{ status: string; kind: 'return' | 'topup'; settleDate: string }[]>`
       SELECT status, kind, settle_date FROM petty_settlements WHERE id = ${settlementId} FOR UPDATE`;
     if (s!.status === 'voided') return;
-    assertSameMonth(s!.settleDate, deps.config.timezone, s!.kind === 'return' ? '退回' : '补付');
+    await assertSameMonth(tx, s!.settleDate, deps.config.timezone, s!.kind === 'return' ? '退回' : '补付');
     await tx`UPDATE petty_settlements SET status = 'voided', voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason} WHERE id = ${settlementId}`;
     await logApproval(tx, 'petty_settlement', settlementId, 'void', actor.id, reason);
   });
