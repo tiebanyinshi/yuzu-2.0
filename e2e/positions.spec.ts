@@ -25,7 +25,7 @@ test.describe('8.1.18 组织架构与岗位', () => {
     await page.goto('/admin/staff');
     await page.getByRole('button', { name: '添加员工', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '添加员工' });
-    await dialog.getByLabel('手机号').fill(username);
+    await dialog.getByLabel('手机号', { exact: true }).fill(username);
     await dialog.getByLabel('姓名').fill('外联小新');
     await dialog.getByTestId('staff-org-dept').selectOption('outreach');
     await dialog.getByRole('radio', { name: '员工（管理员）' }).click();
