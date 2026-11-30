@@ -492,6 +492,87 @@ test.describe.serial('员工食堂 · 柚子饭堂', () => {
     await admin.screenshot({ path: `${OUT}/admin.png`, fullPage: true });
   });
 
+  test('负责人：终端机的扫码窗口（扫码头）扫员工的饭卡码，不用开相机；扫到别的码报「不是饭卡码」；搜名字时不抢输入框（店主 2026-11-30）', async ({ browser }) => {
+    // 新来一位员工（放在「后台：今天的人数」后面，不改那边的人数）：后台加人、开通，亮出饭卡码
+    expect((await admin.context().request.post('/api/erp/canteen/employees', { data: { empNo: 'A003', name: '小吴', role: 'staff', departmentId: null } })).status()).toBe(200);
+    const cards = (await (await admin.context().request.get('/api/erp/canteen/activation-cards')).json()) as { empNo: string; code: string }[];
+    const ectx = await phone(browser, 'iphone');
+    const e = await join(ectx, cards.find((c) => c.empNo === 'A003')!.code, 'wu-2026');
+    await e.getByTestId('show-code').click();
+    const qr = e.getByTestId('meal-code').locator('svg[data-qr]');
+    await expect(qr).toHaveAttribute('data-qr', /^YZC1:/);
+    const code = (await qr.getAttribute('data-qr'))!;
+
+    // 负责人在商米之类的安卓终端上打开扫码页：不开相机，看不见的输入框拿着焦点（inputmode=none，不弹键盘）
+    const mctx = await phone(browser, 'android');
+    const m = await mctx.newPage();
+    await m.goto(CANTEEN);
+    await m.getByLabel('账号').fill('M001');
+    await m.getByLabel('密码').fill('chen-2026');
+    await m.getByRole('button', { name: '登录' }).click();
+    await m.getByTestId('tab-scan').click();
+    const head = m.getByTestId('scan-head');
+    const result = m.getByTestId('scan-result');
+    await expect(head).toBeFocused();
+    await expect(head).toHaveAttribute('inputmode', 'none');
+    // 没扫过的机器不写扫码窗口的状态（手机上的负责人看不到这一行）
+    await expect(m.getByTestId('scan-head-status')).toHaveCount(0);
+
+    // 扫码头「填充到输入框」：整串一下子填进来，凑齐就交（不等回车）
+    await m.keyboard.insertText(code);
+    await expect(result).toHaveAttribute('data-status', 'ok');
+    await expect(result).toContainText('小吴');
+    await expect(m.getByTestId('scan-head-status')).toHaveAttribute('data-ready', 'true');
+    await m.screenshot({ path: `${OUT}/scan-head.png` });
+    await result.click();
+    await expect(head).toBeFocused();
+
+    // 「模拟按键」：一个字一个字按，最后回车；同一个码 3 秒内只认一次（扫码头连着扫会重复报），过了再扫回「已经打过」
+    await m.keyboard.type(code, { delay: 5 });
+    await m.keyboard.press('Enter');
+    await m.waitForTimeout(500);
+    await expect(result).toHaveCount(0);
+    await m.waitForTimeout(3_000);
+    await m.keyboard.type(code, { delay: 5 });
+    await m.keyboard.press('Enter');
+    await expect(result).toHaveAttribute('data-status', 'already');
+    await result.click();
+
+    // 扫到别的码：在页面上就报，不交给门店系统
+    await m.keyboard.type('https://example.com/pay/123', { delay: 5 });
+    await m.keyboard.press('Enter');
+    await expect(result).toHaveAttribute('data-status', 'error');
+    await expect(result).toContainText('不是柚子饭堂的饭卡码');
+    await result.click();
+
+    // 手动登记搜名字：输入框照常能打字，不被扫码窗口抢走；关上以后扫码窗口拿回焦点
+    await m.getByRole('button', { name: /手动登记/ }).click();
+    const search = m.getByLabel('搜姓名或工号');
+    await search.click();
+    await search.pressSequentially('小吴');
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue('小吴');
+    await m.getByRole('dialog', { name: '手动登记' }).getByRole('button', { name: '关闭' }).click();
+    await expect(head).toBeFocused();
+    await mctx.close();
+
+    // iPhone 上不放看不见的输入框（拿着焦点会冒出键盘上面那一条）；接了「模拟按键」的扫码枪照样认
+    const ictx = await phone(browser, 'iphone');
+    const i = await ictx.newPage();
+    await i.goto(CANTEEN);
+    await i.getByLabel('账号').fill('M001');
+    await i.getByLabel('密码').fill('chen-2026');
+    await i.getByRole('button', { name: '登录' }).click();
+    await i.getByTestId('tab-scan').click();
+    await expect(i.getByRole('heading', { name: /扫码打卡/ })).toBeVisible();
+    await expect(i.getByTestId('scan-head')).toHaveCount(0);
+    await i.keyboard.type(code, { delay: 5 });
+    await i.keyboard.press('Enter');
+    await expect(i.getByTestId('scan-result')).toHaveAttribute('data-status', 'already');
+    await ictx.close();
+    await ectx.close();
+  });
+
   test('负责人：手机上看柚子信箱、标看过、回信（回复没收到时原样再发）；员工看到回信，后台写是哪位负责人（K20）', async ({ browser }) => {
     // 员工跟柚子说一句
     const ectx = await phone(browser, 'iphone');
