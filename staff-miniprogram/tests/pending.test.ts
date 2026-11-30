@@ -71,6 +71,15 @@ describe('结果待确认', () => {
     expect(loadPending(7, 'menu_save', '2026-12-01-lunch')).toBeNull();
   });
 
+  it('业财法审批原样重提被拒：先作废原编号（gf_create，1.8.1）；门店查到办过的算办好了（事项编号）', async () => {
+    savePending(op({ kind: 'gf_create', ref: 'expense', path: '/gf/expenses' }));
+    fake.reply({ status: 422, data: { error: { code: 'GF_BUDGET', message: '超预算' } } }, { status: 200, data: { found: true, abandoned: false, refId: 41 } }, { status: 409, data: { error: { code: 'X', message: 'x' } } });
+    const r = await sendPending(op({ kind: 'gf_create', ref: 'expense', path: '/gf/expenses' }));
+    expect(r).toEqual({ status: 'confirmed', refId: 41 });
+    expect(fake.sent[1]!.data).toEqual({ type: 'gf_create' });
+    expect(loadPending(7, 'gf_create', 'expense')).toBeNull();
+  });
+
   it('柚子信箱回信原样重提被拒：先作废原编号（canteen_reply，1.8.0）', async () => {
     savePending(op({ kind: 'mailbox_reply', ref: 3, path: '/canteen/mailbox/3/reply' }));
     fake.reply({ status: 404, data: { error: { code: 'NOT_FOUND_ROW', message: '没有这一条' } } }, { status: 200, data: { found: false, abandoned: true } });
