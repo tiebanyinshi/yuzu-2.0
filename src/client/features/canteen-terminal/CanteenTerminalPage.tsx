@@ -26,6 +26,8 @@ export interface ScanEntry {
   name: string | null;
   sub: string;
   message: string;
+  /** 记上的那一笔的编号：核对回来的结果与名单里已有的同一笔只留一行（Codex 审查 #94） */
+  checkinId?: number;
 }
 
 /** 认不出是汤崎的人（与播报的「未识别到汤崎身份」同一组） */
@@ -37,6 +39,8 @@ export function entryOf(result: { ok: CheckinResult } | { error: { code: string;
     const c = result.ok.checkin;
     return {
       key: `c${c.id}-${at}`,
+      // 已打过回的是原来那一笔：不带编号，免得把名单里那一行「成功」顶掉
+      checkinId: result.ok.status === 'ok' ? c.id : undefined,
       at,
       status: result.ok.status,
       name: c.name,
@@ -60,6 +64,7 @@ const pendingEntry = (p: { clientKey: string; at: number }): ScanEntry => ({
 
 const fromRow = (c: CanteenCheckinRow): ScanEntry => ({
   key: `c${c.id}`,
+  checkinId: c.id,
   at: Date.parse(c.recordedAt),
   status: 'ok',
   name: c.name,
@@ -252,7 +257,8 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     if (v.on && v.available) v.autoSay(scanVoiceIndex(key));
   };
   /** 新的一行放最上面；同一个编号的（核对中的那行）换成结果 */
-  const put = (entry: ScanEntry) => setEntries((xs) => [entry, ...xs.filter((x) => x.key !== entry.key)].slice(0, 60));
+  // 同一笔记录（刷新后名单里已有、又核对回来）也只留一行
+  const put = (entry: ScanEntry) => setEntries((xs) => [entry, ...xs.filter((x) => x.key !== entry.key && (entry.checkinId === undefined || x.checkinId !== entry.checkinId))].slice(0, 60));
 
   /** 发一笔（新扫的或核对中的）；返回 true 表示有了确定的结果 */
   const send = async (p: PendingScan): Promise<boolean> => {

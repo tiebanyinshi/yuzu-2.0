@@ -63,8 +63,12 @@ test('门口终端：配对、扫码成功、已打过、未通过（1920×1080�
     });
     await headScan(makeCanteenCode(secret, emp.id, 1));
     await expect(term.getByTestId('terminal-latest')).toHaveAttribute('data-status', 'pending');
+    // 结果待确认时刷新页面：名单里有服务端的这一笔、又有本机待核对的，核对回来只算一笔（Codex 审查 #94）
+    await term.reload();
+    await expect(term.getByTestId('terminal-name')).toBeVisible();
     await expect(term.getByTestId('terminal-latest')).toHaveAttribute('data-status', 'ok', { timeout: 15_000 });
     await term.unroute('**/api/canteen-terminal/checkins');
+    await expect(term.getByTestId('terminal-ok-count')).toHaveText('成功 1');
     await expect(term.getByTestId('terminal-latest-title')).toHaveText(emp.name);
     await expect(term.getByTestId('terminal-ok-count')).toHaveText('成功 1');
     // 同一个码 3 秒内只认一次；过了 3 秒再扫：这一餐已打过
