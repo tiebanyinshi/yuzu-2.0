@@ -83,7 +83,9 @@ describe('短时地址的票据', () => {
     const [body, sig] = ticket.split('.');
     const other = Buffer.from(JSON.stringify({ h, k: 'training', i: 8, v: 3, e: Math.floor(now / 1000) + 600 })).toString('base64url');
     expect(verifyTicket(`${other}.${sig}`, now)).toBeNull();
-    expect(verifyTicket(`${body}.x${sig!.slice(1)}`, now)).toBeNull();
+    // 改签名的第一个字：换成一个一定不一样的字（密钥每次启动随机，签名本来就可能以 x 开头，原来固定换成 x 约 1/64 会没改动）
+    const flipped = sig![0] === 'x' ? 'y' : 'x';
+    expect(verifyTicket(`${body}.${flipped}${sig!.slice(1)}`, now)).toBeNull();
     expect(verifyTicket('nonsense', now)).toBeNull();
   });
 

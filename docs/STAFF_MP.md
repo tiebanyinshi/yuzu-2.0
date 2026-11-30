@@ -386,6 +386,8 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
   柚子饭堂网页 `staff.yuzusystem.xyz` 之后关掉，饭堂账号全部停用。
 - **饭堂门口的商米终端**（店主 2026-11-30，交给主线会话做）：在门店系统上做一个终端专用的扫码页，用设备钥匙登录，只能核餐；页面照商米收银机的界面做，不要摄像头扫码；扫码成功、失败的员工清单做成页面的主要部分，注意视觉层次，做好语音播报。终端页上线以前柚子饭堂网页不关（`docs/ACCOUNT_UNIFY.md` 第 5 节）。
 
+**店主 2026-12-01 定（AW-5 收尾）**：不在小程序后台配「扫普通链接二维码打开小程序」，旧巡场码就让保安用员工小程序里的「扫一扫」扫（工作台「安保巡场 → 扫码巡场」，或首页右上的扫一扫；`utils/canteen.ts` 的 `patrolCodeOf` 认 `https://staff.yuzusystem.xyz/#patrol=<码>`，`tests/canteen.test.ts` 核对）。主线 8.2.46 的校验文件变量（`STAFF_QR_VERIFY_FILE`、`STAFF_QR_VERIFY_CONTENT`）不配，staff 域名的提示页写「请打开员工小程序扫这个码」。
+
 **进度（2026-12-01，1.8.2）**：第 4 批的员工小程序线部分（主线 8.2.47 停用柚子饭堂网页与饭堂账号；员工小程序线先合，主线删饭堂网页代码时员工小程序端口已经不引用它们）：去掉「用柚子饭堂账号登录员工小程序」整条路——`canteen-login.ts`、饭堂身份会话（`req.canteenOnly`、只能进吃饭巡场的那几条）、登录时用饭堂账号兜底、改密码认饭堂密码、后台开关 `canteenLogin`（`settings.ts`、`admin.ts`、后台页面）与「我是谁」的 `canteenOnly`、登录回复的 `viaCanteen`；`POST /api/staffmp/canteen/link` 回 410 `CANTEEN_WEB_RETIRED`；`dutiesOf` 只认 WCP 岗位权限。小程序收掉饭卡码页的「用饭堂账号对上」（只留「开通饭卡」，登记过的请人事在后台对上）与各页饭堂身份的分支（`utils/canteen-only.ts` 删了）。`tests/staffmp-canteen-login.test.ts` 删了；`tests/staffmp-canteen.test.ts` 核对对上接口回 410、饭堂账号登录小程序照普通的账号密码不对，准备数据改用后台对上。
 
 **进度（2026-12-01，1.8.1）**：主线 8.2.46（#102，迁移 782、783）给业财法审批接上「确认作废」以后：`STAFFMP_FENCE_TYPES` 加 `gf_create`、`gf_act`，员工小程序端口的作废接口对这两类另按事项的发起人（`gf_docs.created_by`）、审批记录的处理人（`gf_flow_actions.actor_id`）核对是不是自己的（与网页 `erp-ops` 一样，别人的编号作废不了、也不回别人的事项编号）。小程序业财法的待确认（发起、处理）原样重提被拒时先作废原编号：前一次办了的算办好了（回事项编号，页面去那张事项），登记上作废才算被拒、删掉那一笔（原来只能直接删）。`tests/staffmp-gov.test.ts` 核对办过的回 found 与事项编号、作废了的原编号再交回 409 `OP_ABANDONED`、别人的作废不了；小程序 `tests/pending.test.ts` 核对重提被拒先作废。staff 域名回微信校验文件也在 8.2.46（`STAFF_QR_VERIFY_FILE`、`STAFF_QR_VERIFY_CONTENT`），小程序不用改，店主在小程序后台配「扫普通链接二维码打开小程序」。第 3 批员工小程序线这边的都做完了。
