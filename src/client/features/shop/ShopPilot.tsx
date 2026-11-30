@@ -407,12 +407,31 @@ function SpecRow({ k, v }: { k: string; v: string }) {
 
 // ───────────────────────── 退回后在原单补资料 ─────────────────────────
 
-export function ResubmitPanel({ r, categories, onDone }: { r: MallRequest; categories: string[]; onDone: (next: MallRequest) => void }) {
+/**
+ * 退回的：在原单上补资料、重新提交（单号不变）。8.2.38（店主 2026-11-30）起不采购（被拒绝）、撤回的也用这一个表单「按原单再提」（reorder）：
+ * 原来的信息（经办人、预算项目、期望到货、收货地点、优先级、备注、每一行）都带出来，改或补齐以后提成一张新单（原单是终态不动），
+ * 提完跳到新单。终止了的没有这个入口（服务端也拦）
+ */
+export function ResubmitPanel({
+  r,
+  categories,
+  onDone,
+  reorder = false,
+  onReordered,
+}: {
+  r: MallRequest;
+  categories: string[];
+  onDone: (next: MallRequest) => void;
+  reorder?: boolean;
+  /** 按原单再提建好的新单 */
+  onReordered?: (next: MallRequest) => void;
+}) {
   const toast = useToast();
   const qc = useQueryClient();
   const session = useSession();
   // 本机还有一笔补资料没确认结果（Codex 审查）：先在页面顶部查回、原样重提或确认作废，不另发新的
-  const pending = useErpRecorded(['mall_resubmit']).some((op) => op.staffId === session.staff.id && op.url === `/api/erp/shop/requests/${r.id}/resubmit`);
+  const opUrl = reorder ? `/api/erp/shop/requests/${r.id}/reorder` : `/api/erp/shop/requests/${r.id}/resubmit`;
+  const pending = useErpRecorded([reorder ? 'purchase_request' : 'mall_resubmit']).some((op) => op.staffId === session.staff.id && op.url === opUrl);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(0);
@@ -427,7 +446,7 @@ export function ResubmitPanel({ r, categories, onDone }: { r: MallRequest; categ
   const [remark, setRemark] = useState('');
   // 8.2.6：这一轮标了必补项的默认「仅补必补项」（其余锁定）；也可以切「重新填写」整张改
   const fixItems = openFixItems(r);
-  const [mode, setMode] = useState<MallResubmitMode>(fixItems.length ? 'fix' : 'rewrite');
+  const [mode, setMode] = useState<MallResubmitMode>(!reorder && fixItems.length ? 'fix' : 'rewrite');
   const [fixValues, setFixValues] = useState<Record<number, FixValue>>(() => initialFixValues(r, fixItems));
   const [items, setItems] = useState(() => r.lines.map((l) => ({ line: l, keep: true, qty: formatQty(l.qtyMilli).replace(/,/g, ''), custom: l.skuCode ? null : customItemFrom(l) })));
   const kept = items.filter((x) => x.keep);
@@ -438,12 +457,47 @@ export function ResubmitPanel({ r, categories, onDone }: { r: MallRequest; categ
         ? '至少留一行'
         : (kept.map((x) => (x.custom ? customItemProblem(x.custom) : parseQty(x.qty) ? null : `「${x.line.name}」请填写数量`)).find(Boolean) ??
           (!head.contactName.trim() || !head.budgetProject.trim() || !head.needBy || !head.deliveryAddress.trim() ? '请把经办人、预算项目、期望到货、收货地点填全' : null) ??
-          (!remark.trim() ? '请写一句补了什么' : null) ??
+          (!reorder && !remark.trim() ? '请写一句补了什么' : null) ??
           (pending ? '上一次补资料还没确认结果：先在页面顶部处理' : null));
   // 与记方案同一套「结果待确认」（Codex 审查）：本机先记下编号与内容再发；回复丢了不当成没提交，在页面顶部查回、原样重提或确认作废
   const send = async () => {
     setBusy(true);
     const key = uuid();
+    if (reorder) {
+      try {
+        const res = await sendErpOp<{ request: MallRequest }>({
+          key,
+          type: 'purchase_request',
+          method: 'POST',
+          url: opUrl,
+          body: {
+            clientKey: key,
+            ...head,
+            contactName: head.contactName.trim(),
+            budgetProject: head.budgetProject.trim(),
+            deliveryAddress: head.deliveryAddress.trim(),
+            note: head.note.trim(),
+            lines: kept.map((x) => (x.custom ? { id: x.line.id, ...customItemBody(x.custom) } : { id: x.line.id, qtyMilli: parseQty(x.qty) })),
+          },
+          summary: `按原单再提 · ${r.docNo}`,
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        void qc.invalidateQueries({ queryKey: ['shop'] });
+        toast({ tone: 'success', title: `已按原单再提：${res.request.docNo}`, body: `新单等部门主管确认；原单 ${r.docNo} 不变` });
+        setOpen(false);
+        onReordered?.(res.request);
+      } catch (e) {
+        if (e instanceof UncertainError) {
+          toast({ tone: 'info', title: '再提结果待确认', body: '回复没收到，可能已经提交：记录留在本机，请在页面顶部查回、原样重提或确认作废，不要重新填一张' });
+          void qc.invalidateQueries({ queryKey: ['shop'] });
+          setOpen(false);
+        } else toast({ tone: 'error', title: '没有提交', body: errorMessage(e) });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     try {
       const body =
         mode === 'fix'
@@ -487,25 +541,25 @@ export function ResubmitPanel({ r, categories, onDone }: { r: MallRequest; categ
   return (
     <>
       <Notice
-        tone="warning"
-        title="这张单被退回了：照退回原因补好资料，在原单上重新提交（单号不变）"
+        tone={reorder ? 'info' : 'warning'}
+        title={reorder ? `这张单${r.displayLabel}：可以按原单再提——原来的信息都带出来，只改或补齐资料，提成一张新单` : '这张单被退回了：照退回原因补好资料，在原单上重新提交（单号不变）'}
         action={
           <div className="flex flex-wrap gap-2">
-            <TerminateButton r={r} onDone={onDone} />
-            <Button variant="primary" size="sm" onClick={() => setOpen(true)} data-testid="shop-resubmit-open">
-              在原单补资料
+            {!reorder && <TerminateButton r={r} onDone={onDone} />}
+            <Button variant="primary" size="sm" onClick={() => setOpen(true)} data-testid={reorder ? 'shop-reorder-open' : 'shop-resubmit-open'}>
+              {reorder ? '按原单再提' : '在原单补资料'}
             </Button>
           </div>
         }
-        data-testid="shop-resubmit-notice"
+        data-testid={reorder ? 'shop-reorder-notice' : 'shop-resubmit-notice'}
       >
-        退回原因：{r.reason ?? '（没写原因）'}
-        {fixItems.length > 0 && `（本次必补 ${fixItems.length} 项）`}
+        {reorder ? `${r.displayLabel}原因` : '退回原因'}：{r.reason ?? '（没写原因）'}
+        {!reorder && fixItems.length > 0 && `（本次必补 ${fixItems.length} 项）`}
       </Notice>
       <Dialog
         open={open}
         onClose={() => setOpen(false)}
-        title={`补资料 · ${r.docNo}`}
+        title={reorder ? `按原单再提 · ${r.docNo}` : `补资料 · ${r.docNo}`}
         width="max-w-3xl"
         footer={
           <>
@@ -514,33 +568,39 @@ export function ResubmitPanel({ r, categories, onDone }: { r: MallRequest; categ
               先不提交
             </Button>
             <Button variant="primary" loading={busy} disabled={!!problem || uploading > 0} onClick={() => void send()} data-testid="shop-resubmit-send">
-              {mode === 'fix' ? '补齐后重新提交' : '重新填写后提交'}
+              {reorder ? '提交新单' : mode === 'fix' ? '补齐后重新提交' : '重新填写后提交'}
             </Button>
           </>
         }
       >
         <div className="space-y-4" data-testid="shop-resubmit">
           <div className="rounded-xl bg-clay-soft/60 px-3.5 py-2.5 text-[13px] text-ink ring-1 ring-clay/20">
-            <span className="font-semibold">退回原因：</span>
+            <span className="font-semibold">{reorder ? `${r.displayLabel}原因` : '退回原因'}：</span>
             {r.reason ?? '（没写原因）'}
           </div>
-          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="补资料方式" data-testid="shop-resubmit-mode">
-            {MALL_RESUBMIT_MODES.map((m) => (
-              <Button
-                key={m}
-                size="sm"
-                variant={mode === m ? 'primary' : 'ghost'}
-                role="radio"
-                aria-checked={mode === m}
-                disabled={m === 'fix' && !fixItems.length}
-                onClick={() => setMode(m)}
-                data-testid={`shop-resubmit-mode-${m}`}
-              >
-                {MALL_RESUBMIT_MODE_LABELS[m]}
-              </Button>
-            ))}
-            <span className="self-center text-[12px] text-ink-3">{mode === 'fix' ? '只改标了「本次必补」的项，其余原样' : '整张单的业务内容都能改（单号、部门不变）'}</span>
-          </div>
+          {reorder ? (
+            <p className="text-[12.5px] text-ink-3" data-testid="shop-reorder-hint">
+              下面是原单的内容，改或补齐要变的地方就行；门店、费用主体、部门、拟定支付照原单，提成一张新单（原单 {r.docNo} 不变）。
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="补资料方式" data-testid="shop-resubmit-mode">
+              {MALL_RESUBMIT_MODES.map((m) => (
+                <Button
+                  key={m}
+                  size="sm"
+                  variant={mode === m ? 'primary' : 'ghost'}
+                  role="radio"
+                  aria-checked={mode === m}
+                  disabled={m === 'fix' && !fixItems.length}
+                  onClick={() => setMode(m)}
+                  data-testid={`shop-resubmit-mode-${m}`}
+                >
+                  {MALL_RESUBMIT_MODE_LABELS[m]}
+                </Button>
+              ))}
+              <span className="self-center text-[12px] text-ink-3">{mode === 'fix' ? '只改标了「本次必补」的项，其余原样' : '整张单的业务内容都能改（单号、部门不变）'}</span>
+            </div>
+          )}
           {mode === 'fix' && <FixModeFields r={r} items={fixItems} values={fixValues} setValues={setFixValues} onUploading={(b) => setUploading((n) => Math.max(0, n + (b ? 1 : -1)))} />}
           {mode === 'rewrite' &&
             items.map((x, i) => (
@@ -605,9 +665,11 @@ export function ResubmitPanel({ r, categories, onDone }: { r: MallRequest; categ
               </Field>
             </Card>
           )}
-          <Field label={mode === 'fix' ? '补充说明（选填，不写按补的项自动写）' : '补了什么（给审核的人看）'} htmlFor="rs-remark">
-            <Input id="rs-remark" maxLength={200} value={remark} placeholder="例如：补了尺寸和设计稿，数量改成 100" onChange={(e) => setRemark(e.target.value)} data-testid="shop-resubmit-remark" />
-          </Field>
+          {!reorder && (
+            <Field label={mode === 'fix' ? '补充说明（选填，不写按补的项自动写）' : '补了什么（给审核的人看）'} htmlFor="rs-remark">
+              <Input id="rs-remark" maxLength={200} value={remark} placeholder="例如：补了尺寸和设计稿，数量改成 100" onChange={(e) => setRemark(e.target.value)} data-testid="shop-resubmit-remark" />
+            </Field>
+          )}
         </div>
       </Dialog>
     </>

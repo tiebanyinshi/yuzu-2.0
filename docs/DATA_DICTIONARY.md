@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 499 张表、5895 列。
+共 499 张表、5896 列。
 
 ## 目录
 
@@ -4842,6 +4842,7 @@ v0.7.28 ⑤（主线）：第三方平台核销补录（设计见 docs/SCHEDULE_
 | budget_project | text |  |  | ''::text |  |  |
 | delivery_address | text |  |  | ''::text |  |  |
 | payment_intent | text |  | 是 |  |  |  |
+| reorder_of | bigint |  | 是 |  | purchase_requests | 按原单再提（迁移 776）：这张单是从哪张不采购 / 撤回的原单再提的；直接提的为空 |
 
 ### receipt_imports
 
