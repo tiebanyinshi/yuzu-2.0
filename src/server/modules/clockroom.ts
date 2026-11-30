@@ -203,7 +203,7 @@ interface ServiceSpace {
  */
 export async function lockServiceSpace(tx: Tx, spaceId: number): Promise<ServiceSpace> {
   const [sp] = await tx<(ServiceSpace & { businessType: string; active: boolean; sellable: boolean })[]>`
-    SELECT id, code, display_name, business_type, active, sellable FROM spaces WHERE id = ${spaceId} AND store_id = ${currentStoreId()} FOR SHARE`;
+    SELECT id, coalesce(bed_no, code) AS code, display_name, business_type, active, sellable FROM spaces WHERE id = ${spaceId} AND store_id = ${currentStoreId()} FOR SHARE`;
   if (!sp) throw notFound('房间不存在，请刷新后重新选择');
   const name = spaceLabel(sp.code, sp.displayName);
   if (!sp.active) throw conflict('SPACE_INACTIVE', `房间 ${name} 已停用，请换一间`);
@@ -267,7 +267,7 @@ export async function attachSessions(
   if (space) {
     // 8.1.37：在房态中心登记了房间的客人，派钟只能派进登记的那间（换房到房态中心「换房」），不然客人会同时出现在两间房
     const [reg] = await tx<{ spaceId: number; code: string; displayName: string }[]>`
-      SELECT r.space_id, sp.code, sp.display_name FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id
+      SELECT r.space_id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id
       WHERE r.visit_id = ${args.visitId} AND r.status = 'open'`;
     if (reg && Number(reg.spaceId) !== space.id) {
       throw conflict('SESSION_REGISTERED', `这位客人在房态中心登记在 ${spaceLabel(reg.code, reg.displayName)}，钟要派进这间房；换房请到房态中心点「换房」`);
@@ -747,7 +747,7 @@ export async function setSessionSpace(deps: Deps, id: number, raw: unknown, ctx:
     // 8.1.37：在房态中心登记了房间的客人，钟单的房间跟着登记走——钟房这里只改钟单会让客人同时出现在两间房（登记那间、钟单那间），
     // 要换到房态中心「换房」（客人、钟单一起挪，锁两间房的房态）
     const [reg] = await tx<{ spaceId: number; code: string; displayName: string }[]>`
-      SELECT r.space_id, sp.code, sp.display_name FROM technician_sessions s
+      SELECT r.space_id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name FROM technician_sessions s
       JOIN room_registrations r ON r.visit_id = s.visit_id AND r.status = 'open' AND s.id >= r.session_id
       JOIN spaces sp ON sp.id = r.space_id
       WHERE s.id = ${id}`;
@@ -1065,7 +1065,7 @@ export async function transferSession(deps: Deps, sessionId: number, raw: unknow
 /** 派钟、换房间时可选的技师房：在用、可售的技师服务类空间，带现在的占用（客人在店、还没结束的钟单） */
 export async function clockSpaces(db: Db): Promise<ClockSpace[]> {
   return db<ClockSpace[]>`
-    SELECT sp.id, sp.code, sp.display_name, f.code AS floor_code, z.name AS zone_name, sp.business_type, sp.capacity,
+    SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name, f.code AS floor_code, z.name AS zone_name, sp.business_type, sp.capacity,
            count(s.id) FILTER (WHERE s.status = 'serving')::int AS serving,
            count(s.id) FILTER (WHERE s.status = 'waiting')::int AS waiting
     FROM spaces sp JOIN floors f ON f.id = sp.floor_id LEFT JOIN zones z ON z.id = sp.zone_id
@@ -1286,7 +1286,7 @@ export async function callTechnician(deps: Deps, raw: unknown, ctx: OpContext) {
     const why = t.suspendedAt ? '停牌中' : s.state === 'leave' ? '今天休假' : s.state === 'off' ? '今天还没上牌' : null;
     if (why) throw unprocessable('TECHNICIAN_NOT_ON', `${t.techNo} 号 ${t.name}${why}，不能叫号`);
     const [session] = await tx<{ id: number; code: string | null; displayName: string | null }[]>`
-      SELECT s.id, sp.code, sp.display_name FROM technician_sessions s JOIN visits v ON v.id = s.visit_id LEFT JOIN spaces sp ON sp.id = s.space_id
+      SELECT s.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name FROM technician_sessions s JOIN visits v ON v.id = s.visit_id LEFT JOIN spaces sp ON sp.id = s.space_id
       WHERE s.technician_id = ${t.id} AND s.status IN ('waiting', 'serving') AND v.status = 'open' ${sessionId ? tx`AND s.id = ${sessionId}` : tx``}
       ORDER BY (s.status = 'waiting') DESC, s.id LIMIT 1`;
     if (sessionId && !session) throw conflict('SESSION_CLOSED', '这张钟单已经结束，或者不是这位技师的，请刷新');
@@ -1321,7 +1321,7 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
   >`
     SELECT s.id, s.session_no, s.technician_id, t.tech_no, t.name AS tech_name, s.visit_id, h.code AS tag_code, v.zone,
            m.name AS member_name, v.guest_label, s.item_id, i.name AS item_name, s.call_type, s.clocks, s.minutes, s.status, s.created_at, s.started_at,
-           s.space_id, s.space_version, sp.code AS space_code, sp.display_name AS space_name,
+           s.space_id, s.space_version, coalesce(sp.bed_no, sp.code) AS space_code, sp.display_name AS space_name,
            EXISTS (SELECT 1 FROM technician_session_changes c WHERE c.session_id = s.id OR c.new_session_id = s.id) AS changed
     FROM technician_sessions s JOIN technicians t ON t.id = s.technician_id JOIN visits v ON v.id = s.visit_id
     JOIN hand_tags h ON h.id = v.tag_id JOIN service_items i ON i.id = s.item_id LEFT JOIN members m ON m.id = v.member_id

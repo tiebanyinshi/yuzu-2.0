@@ -338,6 +338,9 @@ async function createSpace(deps: Deps, raw: unknown, ctx: OpContext) {
     const floor = await checkPlace(tx, s.floorId, s.zoneId);
     const [dup] = await tx<{ active: boolean }[]>`SELECT active FROM spaces WHERE code = ${s.code} AND store_id = ${currentStoreId()}`;
     if (dup) throw conflict('SPACE_CODE_TAKEN', `编码 ${s.code} 已在台账里${dup.active ? '' : '（已停用；编码不能重复使用，可以启用原来的）'}`);
+    // 8.2.37：休息大厅的床位号全店唯一，新建空间的编码也不能撞上已有的床位号
+    const [bed] = await tx<{ code: string }[]>`SELECT code FROM spaces WHERE bed_no = ${s.code} AND store_id = ${currentStoreId()}`;
+    if (bed) throw conflict('SPACE_CODE_TAKEN', `编码 ${s.code} 已是床位 ${bed.code} 的床位号，请换一个`);
     try {
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO spaces (code, floor_id, zone_id, business_type, capacity, area_centi_m2, display_name, name_en, sellable,
@@ -411,7 +414,14 @@ async function planSpaceBatch(db: Db, s: z.infer<typeof SpaceBatchInput>): Promi
   const codes = Array.from({ length: create }, (_, i) => batchCode(s.prefix, start, s.width, i));
   const bad = codes.find((c) => c.length > s.prefix.length + s.width || !SPACE_CODE_RE.test(c));
   if (bad) throw unprocessable('SPACE_BATCH_CODE', `编码 ${bad} 不合规（大写字母开头、2 到 8 位，序号不能超过 ${s.width} 位）：换短一点的前缀、加大位数或改起始序号`);
-  const taken = codes.length ? (await db<{ code: string }[]>`SELECT code FROM spaces WHERE store_id = ${store} AND code IN ${db(codes)} ORDER BY code`).map((r) => r.code) : [];
+  // 8.2.37：自动编出来的编码同样不能撞上已有的床位号（休息大厅自定义编号，全店唯一）
+  const taken = codes.length
+    ? (
+        await db<{ code: string }[]>`
+          SELECT code FROM spaces WHERE store_id = ${store} AND code IN ${db(codes)}
+          UNION SELECT bed_no FROM spaces WHERE store_id = ${store} AND bed_no IN ${db(codes)} ORDER BY 1`
+      ).map((r) => r.code)
+    : [];
   return { businessType: s.businessType, current, target: s.target, create, start, codes, codesFirst: codes.slice(0, 5), codesLast: codes.length > 5 ? codes.slice(-3) : [], taken };
 }
 
@@ -1040,6 +1050,12 @@ export async function applySpaceImport(deps: Deps, raw: unknown, actor: Actor, i
           issues: p.issues,
         },
       );
+    }
+    if (f.kind === 'spaces' && p.spaces.length) {
+      // 8.2.37：新编码不能撞上休息大厅已有的床位号（全店唯一）
+      const beds = await tx<{ code: string; bedNo: string }[]>`
+        SELECT code, bed_no FROM spaces WHERE store_id = ${currentStoreId()} AND bed_no IN ${tx(p.spaces.map((s) => s.code))} ORDER BY bed_no`;
+      if (beds.length) throw conflict('SPACE_CODE_TAKEN', `编码 ${beds.map((b) => `${b.bedNo}（床位 ${b.code} 的床位号）`).join('、')} 已被占用，请换一个`);
     }
     const created = f.kind === 'spaces' ? p.spaces.length : p.zones.length;
     if (created === 0) throw unprocessable('IMPORT_NOTHING_NEW', `文件里的${f.kind === 'spaces' ? '编码' : '区域'}都已在台账里，没有要新建的（与台账不同的地方见预览里的差异）`);

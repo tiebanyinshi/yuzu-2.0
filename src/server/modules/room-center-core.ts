@@ -17,6 +17,7 @@ import { currentStoreId } from '../lib/store-context';
 
 export interface SpaceRow {
   id: number;
+  /** 显示的房号：空间编码；休息大厅自定义了床位号的是床位号（8.2.37，迁移 773） */
   code: string;
   displayName: string;
   businessType: string;
@@ -129,10 +130,10 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
   const only = (col: string) => (ids ? db`AND ${db(col)} IN ${db(ids)}` : db``);
   const store = currentStoreId();
   const spaces = await db<SpaceRow[]>`
-    SELECT sp.id, sp.code, sp.display_name, sp.business_type, sp.capacity, sp.active, sp.sellable, f.code AS floor_code, sp.created_at
+    SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name, sp.business_type, sp.capacity, sp.active, sp.sellable, f.code AS floor_code, sp.created_at
     FROM spaces sp JOIN floors f ON f.id = sp.floor_id
     WHERE sp.store_id = ${store} ${only('sp.id')}
-    ORDER BY f.sort_order, f.code, sp.code`;
+    ORDER BY f.sort_order, f.code, coalesce(sp.bed_no, sp.code)`;
   const states = await db<StateRow[]>`
     SELECT st.space_id, st.cleaned_at, st.dirty_at, st.dirty_note, st.maintenance, st.maintenance_reason, st.maintenance_until, st.maintenance_at,
            ms.display_name AS maintenance_by_name, st.merged_into, st.version

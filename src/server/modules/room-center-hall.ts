@@ -12,10 +12,10 @@ import type { FastifyInstance } from 'fastify';
 import { PRICE_TIERS } from '@shared/catalog';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { can } from '@shared/permissions';
-import { isLobbyBusinessType, type HallZonesAdmin, type RoomCard } from '@shared/room-center';
+import { BED_NO_RE, bedLabel, isLobbyBusinessType, normalizeBedNo, type HallBedSaved, type HallZonesAdmin, type RoomCard } from '@shared/room-center';
 import { inCleanWindow, isWormholeType, type RoomCenterRules } from '@shared/room-center-rules';
 import { CALL_TYPES } from '@shared/technicians';
-import type { Db } from '../db';
+import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
@@ -27,6 +27,7 @@ import { businessDate, hashRequest, runIdempotent, saveKey } from './frontdesk/c
 import { assertRoomVersion, bumpRoomVersion, logRoomEvent } from './room-center-core';
 import { loadRoomCenterRules } from './room-center-fees';
 import { HOTEL_ELSEWHERE, openRooms, roomOf, runRoomOp } from './room-center-ops';
+import { lockLedger } from './spaces';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 
@@ -160,13 +161,25 @@ async function hallZonesAdmin(db: Db): Promise<HallZonesAdmin> {
   const zones = await db<{ id: number; name: string; sortOrder: number; active: boolean; beds: number }[]>`
     SELECT z.id, z.name, z.sort_order, z.active, (SELECT count(*)::int FROM spaces s WHERE s.hall_zone_id = z.id AND s.active) AS beds
     FROM hall_zones z WHERE z.store_id = ${currentStoreId()} ORDER BY z.active DESC, z.sort_order, z.id`;
-  const spaces = await db<{ id: number; code: string; displayName: string; businessType: string; active: boolean; hallZoneId: number | null }[]>`
-    SELECT id, code, display_name, business_type, active, hall_zone_id FROM spaces WHERE store_id = ${currentStoreId()} ORDER BY code`;
+  const spaces = await db<{ id: number; code: string; bedNo: string | null; displayName: string; businessType: string; active: boolean; hallZoneId: number | null; inUse: boolean }[]>`
+    SELECT s.id, s.code, s.bed_no, s.display_name, s.business_type, s.active, s.hall_zone_id,
+           (EXISTS (SELECT 1 FROM room_registrations r JOIN visits v ON v.id = r.visit_id WHERE r.space_id = s.id AND r.status = 'open' AND v.status = 'open')
+            OR EXISTS (SELECT 1 FROM technician_sessions t JOIN visits v ON v.id = t.visit_id WHERE t.space_id = s.id AND t.status IN ('waiting', 'serving') AND v.status = 'open')) AS in_use
+    FROM spaces s WHERE s.store_id = ${currentStoreId()} ORDER BY coalesce(s.bed_no, s.code)`;
   return {
     zones: zones.map((z) => ({ ...z, id: Number(z.id) })),
     beds: spaces
       .filter((s) => isLobbyBusinessType(s.businessType))
-      .map((s) => ({ spaceId: Number(s.id), code: s.code, name: s.displayName, businessType: s.businessType, active: s.active, zoneId: s.hallZoneId === null ? null : Number(s.hallZoneId) })),
+      .map((s) => ({
+        spaceId: Number(s.id),
+        code: s.code,
+        bedNo: s.bedNo,
+        name: s.displayName,
+        businessType: s.businessType,
+        active: s.active,
+        zoneId: s.hallZoneId === null ? null : Number(s.hallZoneId),
+        inUse: s.inUse,
+      })),
   };
 }
 
@@ -219,6 +232,111 @@ async function saveBeds(deps: Deps, raw: unknown, ctx: OpContext): Promise<HallZ
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'hall_zone_saved', targetType: 'hall_zone', targetId: 'beds', detail: input, ip: ctx.ip });
   });
   return hallZonesAdmin(deps.sql);
+}
+
+// ───────────────────────── 8.2.37 床位自定义编号 ─────────────────────────
+
+const bedNoField = z.string('编号不正确').transform(normalizeBedNo).pipe(z.string().regex(BED_NO_RE, '编号是 2～10 位字母或数字'));
+const BedNoInput = z.object({ bedNo: bedNoField.nullable() });
+const NewBedInput = z.object({ bedNo: bedNoField.nullable().default(null), zoneId: z.number().int().positive().nullable().default(null) });
+
+/**
+ * 编号已被占了吗（全店：别的床位的床位号、任何空间的编码）：占了报「编号 X 已存在（A区 07 号位）」，不静默去重。
+ * 调用前已拿台账锁（lockLedger），与新建空间、设数量串行
+ */
+async function assertBedNoFree(tx: Tx, bedNo: string, selfId: number | null) {
+  const [hit] = await tx<{ code: string; bedNo: string | null; displayName: string; businessType: string; zoneName: string | null }[]>`
+    SELECT s.code, s.bed_no, s.display_name, s.business_type, z.name AS zone_name
+    FROM spaces s LEFT JOIN hall_zones z ON z.id = s.hall_zone_id AND z.active
+    WHERE s.store_id = ${currentStoreId()} AND (s.code = ${bedNo} OR s.bed_no = ${bedNo}) ${selfId === null ? tx`` : tx`AND s.id <> ${selfId}`}
+    ORDER BY (s.bed_no = ${bedNo}) DESC NULLS LAST LIMIT 1`;
+  if (!hit) return;
+  const where = isLobbyBusinessType(hit.businessType)
+    ? `${hit.zoneName ?? '未分区'} ${bedLabel(hit)} 号位`
+    : `${hit.businessType} ${hit.code}${hit.displayName && hit.displayName !== hit.code ? `「${hit.displayName}」` : ''}`;
+  throw conflict('BED_NO_TAKEN', `编号 ${bedNo} 已存在（${where}）`);
+}
+
+/** 改一张床位的床位号（空为改回用空间编码）：有进行中的手牌照样能改，回一句提醒——只影响以后显示，历史单据按当时的显示，不回写 */
+async function saveBedNo(deps: Deps, spaceId: number, raw: unknown, ctx: OpContext): Promise<HallBedSaved> {
+  const input = parse(BedNoInput, raw);
+  const notice = await deps.sql.begin(async (tx) => {
+    await lockLedger(tx);
+    const [sp] = await tx<{ code: string; bedNo: string | null; businessType: string }[]>`
+      SELECT code, bed_no, business_type FROM spaces WHERE id = ${spaceId} AND store_id = ${currentStoreId()} FOR NO KEY UPDATE`;
+    if (!sp) throw notFound('床位不存在，请刷新');
+    if (!isLobbyBusinessType(sp.businessType)) throw unprocessable('NOT_HALL_BED', '只有休息大厅一类的床位能自定义编号');
+    // 填的就是自己的空间编码：等于不自定义
+    const next = input.bedNo === sp.code ? null : input.bedNo;
+    if (next === sp.bedNo) return null;
+    if (next !== null) await assertBedNoFree(tx, next, spaceId);
+    try {
+      await tx`UPDATE spaces SET bed_no = ${next}, version = version + 1, updated_at = now() WHERE id = ${spaceId}`;
+    } catch (e) {
+      if (isUniqueViolation(e)) throw conflict('BED_NO_TAKEN', `编号 ${next} 刚被占了，请刷新后换一个`);
+      throw e;
+    }
+    const [busy] = await tx<{ n: number }[]>`
+      SELECT ((SELECT count(*) FROM room_registrations r JOIN visits v ON v.id = r.visit_id WHERE r.space_id = ${spaceId} AND r.status = 'open' AND v.status = 'open')
+            + (SELECT count(*) FROM technician_sessions t JOIN visits v ON v.id = t.visit_id WHERE t.space_id = ${spaceId} AND t.status IN ('waiting', 'serving') AND v.status = 'open'))::int AS n`;
+    const detail = { summary: `床位 ${bedLabel(sp)} 的编号改成 ${next ?? sp.code}${next === null ? '（用空间编码）' : ''}`, code: sp.code, from: sp.bedNo, to: next };
+    await writeAudit(tx, { staffId: ctx.actor.id, action: 'space_saved', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip });
+    return busy!.n > 0 ? '该床位有进行中的手牌，编号修改仅影响新开牌显示（历史单据按当时的显示，不回写）' : null;
+  });
+  return { admin: await hallZonesAdmin(deps.sql), notice };
+}
+
+/**
+ * 加一张床位（可填编号，不填按原规则自动编号）：楼层、区域、业态、容量照最近建的那张休息大厅床位，空间编码接着它的前缀编下去
+ * （自动编出来的编码同样不能撞上已有的床位号）；还没有床位的先在房型卡片上「设数量」
+ */
+async function createBed(deps: Deps, raw: unknown, ctx: OpContext): Promise<HallBedSaved> {
+  const input = parse(NewBedInput, raw);
+  await deps.sql.begin(async (tx) => {
+    await lockLedger(tx);
+    const beds = await tx<{ id: number; code: string; floorId: number; zoneId: number | null; businessType: string; capacity: number | null; displayName: string }[]>`
+      SELECT id, code, floor_id, zone_id, business_type, capacity, display_name FROM spaces
+      WHERE store_id = ${currentStoreId()} AND active ORDER BY created_at DESC, id DESC`;
+    const ref = beds.find((b) => isLobbyBusinessType(b.businessType));
+    if (!ref) throw unprocessable('NO_HALL_BED', '还没有休息大厅的床位：先在上面房型卡片的「设数量」建好第一批');
+    if (input.zoneId !== null) {
+      const [zone] = await tx`SELECT 1 FROM hall_zones WHERE id = ${input.zoneId} AND store_id = ${currentStoreId()} AND active`;
+      if (!zone) throw conflict('ZONE_GONE', '分区刚被删了，请刷新');
+    }
+    if (input.bedNo !== null) await assertBedNoFree(tx, input.bedNo, null);
+    const m = /^([A-Z]+)(\d+)$/.exec(ref.code);
+    const prefix = m ? m[1]! : ref.code.replace(/[0-9]+$/, '') || 'B';
+    const width = m ? m[2]!.length : 3;
+    const taken = new Set(
+      (await tx<{ code: string; bedNo: string | null }[]>`SELECT code, bed_no FROM spaces WHERE store_id = ${currentStoreId()} AND (code ~ ${`^${prefix}[0-9]+$`} OR bed_no IS NOT NULL)`).flatMap(
+        (r) => [r.code, ...(r.bedNo ? [r.bedNo] : [])],
+      ),
+    );
+    let n = [...taken].reduce((mx, c) => (c.startsWith(prefix) && /^\d+$/.test(c.slice(prefix.length)) ? Math.max(mx, Number(c.slice(prefix.length))) : mx), 0) + 1;
+    let code = `${prefix}${String(n).padStart(width, '0')}`;
+    while (taken.has(code) || code === input.bedNo) code = `${prefix}${String(++n).padStart(width, '0')}`;
+    if (!/^[A-Z][0-9A-Z]{1,7}$/.test(code)) throw unprocessable('SPACE_BATCH_CODE', `自动编出的编码 ${code} 太长：请在空间台账里新建`);
+    const namePrefix = ref.displayName.replace(/[0-9A-Z]+$/, '');
+    try {
+      const [row] = await tx<{ id: number }[]>`
+        INSERT INTO spaces (code, bed_no, floor_id, zone_id, business_type, capacity, display_name, hall_zone_id, verify_status, verified_by, verified_at, created_by)
+        VALUES (${code}, ${input.bedNo}, ${ref.floorId}, ${ref.zoneId}, ${ref.businessType}, ${ref.capacity}, ${`${namePrefix}${input.bedNo ?? code.slice(prefix.length)}`.trim() || code},
+                ${input.zoneId}, 'confirmed', ${ctx.actor.id}, now(), ${ctx.actor.id})
+        RETURNING id`;
+      await writeAudit(tx, {
+        staffId: ctx.actor.id,
+        action: 'space_saved',
+        targetType: 'space',
+        targetId: row!.id,
+        detail: { summary: `加床位 ${code}${input.bedNo ? `（编号 ${input.bedNo}）` : ''}「${ref.businessType}」`, code, bedNo: input.bedNo },
+        ip: ctx.ip,
+      });
+    } catch (e) {
+      if (isUniqueViolation(e)) throw conflict('BED_NO_TAKEN', '编号刚被占了，请刷新后换一个');
+      throw e;
+    }
+  });
+  return { admin: await hallZonesAdmin(deps.sql), notice: null };
 }
 
 // ───────────────────────── FT-18 虫洞位 ─────────────────────────
@@ -344,5 +462,7 @@ export function registerHallZoneRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/admin/hall-zones', { preHandler: admin }, async () => hallZonesAdmin(deps.sql));
   app.post('/api/admin/hall-zones', { preHandler: write }, async (req) => saveZone(deps, null, req.body, ctxOf(req)));
   app.put('/api/admin/hall-zones/beds', { preHandler: write }, async (req) => saveBeds(deps, req.body, ctxOf(req)));
+  app.post('/api/admin/hall-zones/beds/new', { preHandler: write }, async (req) => createBed(deps, req.body, ctxOf(req)));
+  app.put('/api/admin/hall-zones/beds/:id/no', { preHandler: write }, async (req) => saveBedNo(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   app.put('/api/admin/hall-zones/:id', { preHandler: write }, async (req) => saveZone(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
 }

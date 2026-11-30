@@ -478,6 +478,23 @@ export function arrangeRooms<T extends { code: string; guests: readonly { overni
 /** 后台的休息大厅分区与床位（福田店 FT-15） */
 export interface HallZonesAdmin {
   zones: { id: number; name: string; sortOrder: number; active: boolean; beds: number }[];
-  /** 休息大厅一类的空间（床位）与它在哪个分区 */
-  beds: { spaceId: number; code: string; name: string; businessType: string; active: boolean; zoneId: number | null }[];
+  /**
+   * 休息大厅一类的空间（床位）与它在哪个分区。code 是空间编码（建好不能改）；bedNo 是自定义的床位号（8.2.37，没填为 null，显示空间编码）；
+   * inUse：有进行中的手牌（改床位号只影响以后显示，历史单据不回写）
+   */
+  beds: { spaceId: number; code: string; bedNo: string | null; name: string; businessType: string; active: boolean; zoneId: number | null; inUse: boolean }[];
+}
+
+/**
+ * 床位号（8.2.37，店主 2026-11-30《房态中心改造》第三项）：2～10 位字母或数字，去首尾空格、转大写；全店唯一，也不能与任何空间的编码重复。
+ * 不填用空间编码（原来的自动编号）
+ */
+export const BED_NO_RE = /^[0-9A-Z]{2,10}$/;
+export const normalizeBedNo = (v: string): string => v.trim().toUpperCase();
+/** 床位显示的编号：自定义的床位号，没有就是空间编码 */
+export const bedLabel = (b: { code: string; bedNo: string | null }): string => b.bedNo ?? b.code;
+/** 改床位号的结果：最新的分区与床位；notice 为提醒（有进行中的手牌时） */
+export interface HallBedSaved {
+  admin: HallZonesAdmin;
+  notice: string | null;
 }
