@@ -13,7 +13,7 @@ services:
       CANTEEN_TRUST_PROXY: ${CANTEEN_TRUST_PROXY:-}
       # 饭点提醒（docs/CANTEEN.md 第 19 节）告诉推送服务的联系方式；不设时用员工打开柚子饭堂的 https 地址
       CANTEEN_PUSH_CONTACT: ${CANTEEN_PUSH_CONTACT:-}
-      # 微信「扫普通链接二维码打开小程序」的校验文件（8.2.46）：文件名与内容照微信后台给的配，两个一起配；不配不挂
+      # 微信「扫普通链接二维码打开小程序」的校验文件（docs/V8246_GF_FENCES_QR.md）：文件名与内容照微信后台给的配，两个一起配；不配不挂
       STAFF_QR_VERIFY_FILE: ${STAFF_QR_VERIFY_FILE:-}
       STAFF_QR_VERIFY_CONTENT: ${STAFF_QR_VERIFY_CONTENT:-}
     ports:

@@ -241,7 +241,7 @@ export interface CanteenConfig {
   /** 前面的转发服务器（Caddy）的地址：限次按它转来的真实来源 IP 算；空为不信任转发头 */
   trustProxy: string[];
   /**
-   * 微信「扫普通链接二维码打开小程序」的校验文件（8.2.46，员工小程序线 2026-12-01）：staff 域名根目录下的一个 .txt，
+   * 微信「扫普通链接二维码打开小程序」的校验文件（员工小程序线 2026-12-01，docs/V8246_GF_FENCES_QR.md）：staff 域名根目录下的一个 .txt，
    * 文件名与内容照微信后台给的配（STAFF_QR_VERIFY_FILE、STAFF_QR_VERIFY_CONTENT）；两个都没配就不挂
    */
   qrVerify?: { file: string; content: string } | null;

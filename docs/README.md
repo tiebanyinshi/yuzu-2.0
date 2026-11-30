@@ -155,6 +155,7 @@
 - [`V8242_APP_WORKBENCH.md`](V8242_APP_WORKBENCH.md)：8.2.42 起 · WCP 应用工作台：柚子饭堂、安保巡场并进 WCP，网页 WCP 只留后台
 - [`V8243_CANTEEN_TERMINAL.md`](V8243_CANTEEN_TERMINAL.md)：8.2.43 饭堂门口终端（店主 2026-11-30）
 - [`V8244_WCP_APP_PERMS.md`](V8244_WCP_APP_PERMS.md)：8.2.44 柚子饭堂、巡场的职责改按 WCP 岗位（店主 2026-11-30）
+- [`V8246_GF_FENCES_QR.md`](V8246_GF_FENCES_QR.md)：8.2.46 业财法审批接「确认作废」、staff 域名的扫码校验文件（员工小程序线 2026-12-01）
 - [`WAREHOUSES.md`](WAREHOUSES.md)：两级库存：总仓 + 部门小仓（v0.7.11，RQ-002 第一步）
 - [`WEBSITE.md`](WEBSITE.md)：柚子官网（店主 2026-11-24）
 - [`WORKBENCH_V811.md`](WORKBENCH_V811.md)：UI 工作台（8.1.1–8.1.2）：设计师在系统里直接改版面
