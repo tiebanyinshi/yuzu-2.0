@@ -3,7 +3,7 @@
 //   · ERP 导航：审批单列、应付货款归财务、合同一组，「ERP 设置」在最后；
 //   · 「ERP 设置」的页签写进地址，各页签里是原来那张规则卡片；规则的旧地址都跳到对应的页签；
 //   · 采购、费用与备用金的子页顶上是同一排页签，地址没变；
-//   · 员工食堂、安保巡场在后台「人员与行政」，营业数据在数据看板；旧地址跳过去；
+//   · 柚子饭堂、安保巡场在后台「应用工作台」（8.2.42；原在「人员与行政」），营业数据在数据看板；旧地址跳过去；
 //   · 规则总表里 ERP 的规则「去 ERP 设置」直达页签。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
@@ -154,11 +154,13 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     }
   });
 
-  test('员工食堂、安保巡场在后台「人员与行政」（模块关着时提示去哪开），营业数据在数据看板；旧地址跳过去', async ({ page }) => {
+  test('柚子饭堂、安保巡场在后台「应用工作台」（8.2.42；模块关着时提示去哪开），营业数据在数据看板；旧地址跳过去', async ({ page }) => {
     await login(page, 'linlan');
     // 店主 2026-11-24（docs/BOARDS.md）：人员与行政归 WCP 设置
     await page.goto('/admin/staff');
-    await expect(page.getByTestId('admin-nav-canteen')).toHaveText('员工食堂');
+    // 8.2.42（店主 2026-11-30）：移进「应用工作台」，「员工食堂」改叫「柚子饭堂」
+    await expect(page.getByTestId('admin-nav-canteen')).toHaveText('柚子饭堂');
+    await expect(page.getByTestId('admin-nav-apps')).toHaveText('应用工作台');
     await expect(page.getByTestId('admin-nav-patrol')).toHaveText('安保巡场');
     const modules = ((await (await page.request.get('/api/auth/me')).json()) as { erpModules: string[] }).erpModules;
     for (const [key, testId] of [

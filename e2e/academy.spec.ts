@@ -39,7 +39,7 @@ test.describe('汤崎学堂', () => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
     const mp = await ctx.newPage();
     await login(mp, 'xiaozhou');
-    await mp.goto('/oa');
+    await mp.goto('/oa/home');
     await mp.getByTestId('oa-tile-academy').click();
     await expect(mp.getByTestId('academy-me-card')).toBeVisible({ timeout: 15_000 });
     const required = mp.getByTestId('academy-required');

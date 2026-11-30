@@ -59,7 +59,7 @@ test.describe('OA-08 考勤结算', () => {
     const emp = await ctx.newPage();
     expect((await emp.request.post('/api/auth/login', { data: { username, password: 'yuzu2026' } })).status()).toBe(200);
     expect((await emp.request.post('/api/auth/change-password', { data: { currentPassword: 'yuzu2026', newPassword: `Att-${stamp}-2026` } })).status()).toBe(200);
-    await emp.goto('/oa');
+    await emp.goto('/oa/home');
     await emp.getByTestId('oa-tile-attendance').click();
     await expect(emp.getByTestId(`my-att-${today.today}-${shiftId}`)).toContainText('旷工');
     await ctx.close();
