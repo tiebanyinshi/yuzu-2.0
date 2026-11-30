@@ -94,7 +94,6 @@ Page({
     card: null as TodayCard | null,
     hasMeal: false,
     hasPunch: true,
-    /** 用柚子饭堂账号登录的饭堂身份（只能用吃饭和巡场）与要写的那句提示 */
     todos: [] as TodoRow[],
     shift: '',
     menuLine: '',
@@ -161,7 +160,6 @@ Page({
       initial: initialOf(m.staff.displayName),
       hasMeal: m.entries.indexOf('canteen') >= 0,
       hasPunch: m.entries.indexOf('punch') >= 0,
-      // 用柚子饭堂账号登录的饭堂身份：只有吃饭和巡场，没有打卡、通知（docs/ACCOUNT_UNIFY.md 第 4 节）
     });
   },
 

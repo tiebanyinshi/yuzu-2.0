@@ -45,7 +45,6 @@ Page({
     acError: '',
     acStale: false,
     ac: null as AcademyView | null,
-    /** 用柚子饭堂账号登录的饭堂身份：知识库、学堂要 WCP 账号，只写一句提示（docs/ACCOUNT_UNIFY.md 第 4 节） */
   },
 
   async onShow() {
