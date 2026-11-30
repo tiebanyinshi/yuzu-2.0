@@ -41,3 +41,7 @@
 - `src/client/features/oa/WcpEntry.tsx`：网页 `/oa` 进 WCP 后台第一个能进的分区；没有的显示「请在员工小程序里使用 WCP」。原来的个人首页挪到 `/oa/home`（网页上不再有入口，页面代码等员工小程序线补齐以后再删）。
 - 门户的 WCP 卡片说明改成「WCP 后台：员工账号、组织架构、考勤、审批、应用工作台」。
 - 用例：`tests/admin-ia.test.ts`、`tests/erp-ia.test.ts`；浏览器用例 `e2e/admin-ia.spec.ts`（/oa 进后台、应用工作台两张卡片、「设置」到设置页签）、`e2e/portal.spec.ts`、`e2e/erp-ia.spec.ts`，打开个人首页的用例改开 `/oa/home`。
+
+## 5. 第 2 批先做了门口终端（8.2.43）
+
+AW-2 里「饭堂门口终端机的扫码页挪进 WCP 后台」先做：后台「柚子饭堂 → 门口终端」登记终端，终端打开门店系统的 `/canteen-terminal` 用设备钥匙核餐，见 `docs/V8243_CANTEEN_TERMINAL.md`。第 2 批其余的（权限改认 WCP、去掉负责人与厨师、小程序的接口）等员工账号那条线（8.2.41 已合并）的岗位对齐后做。

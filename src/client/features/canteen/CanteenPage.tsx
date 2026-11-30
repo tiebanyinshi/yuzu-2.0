@@ -38,7 +38,7 @@ export function CanteenPage() {
 }
 
 function CanteenBody() {
-  // 应用工作台（8.2.42）的「设置」直接打开设置页签：?tab=settings（8.2.43 门口终端的说明里也用 ?tab=terminals）
+  // 应用工作台（8.2.42）的「设置」直接打开设置页签：?tab=settings；也认 ?tab=terminals 等别的页签
   const [search] = useSearchParams();
   const asked = search.get('tab');
   const [tab, setTab] = useState<Tab>((['today', 'roster', 'menus', 'records', 'mailbox', 'reminders', 'terminals', 'settings'] as const).includes(asked as Tab) ? (asked as Tab) : 'today');

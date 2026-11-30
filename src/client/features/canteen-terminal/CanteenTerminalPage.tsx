@@ -318,7 +318,7 @@ function HeroRow({ entry }: { entry: ScanEntry }) {
     <section className={cn('flex h-[220px] shrink-0 items-center gap-10 rounded-3xl px-12', s.hero)} data-testid="terminal-latest" data-status={entry.status}>
       {good || entry.status === 'already' ? <CheckCircle2 className="size-28 shrink-0" /> : <CircleAlert className="size-28 shrink-0" />}
       <div className="min-w-0 flex-1">
-        <p className="text-[72px] leading-none font-black" data-testid="terminal-latest-title">
+        <p className="text-[76px] leading-none font-black" data-testid="terminal-latest-title">
           {entry.name ?? (entry.status === 'fail' ? '未识别到汤崎身份' : '没登记上')}
         </p>
         <p className="mt-4 truncate text-[26px] font-semibold opacity-90">
