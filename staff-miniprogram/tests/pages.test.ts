@@ -131,6 +131,18 @@ describe('写法约定', () => {
     }
   });
 
+  it('wx:else、wx:elif 不和 wx:for 写在同一个标签上（微信编译报「wx:if not found」，要套一层 <block wx:else>）', () => {
+    for (const f of files.filter((x) => x.endsWith('.wxml'))) {
+      const wxml = read(f).replace(/<!--[\s\S]*?-->/g, '');
+      // 属性值整段按引号取，表达式里的「>」不会把标签截断
+      for (const m of wxml.matchAll(/<[a-z][\w-]*(?:\s+[^\s=>/]+(?:="[^"]*"|='[^']*')?)*\s*\/?>/g)) {
+        const tag = m[0];
+        const bad = /\swx:for=/.test(tag) && /\swx:(?:else|elif)\b/.test(tag);
+        expect(bad, `${f}: ${tag}`).toBe(false);
+      }
+    }
+  });
+
   it('sitemap 全部不收录；隐私接口只声明要用的', () => {
     const sitemap = JSON.parse(read(join(SRC, 'sitemap.json'))) as { rules: { action: string; page: string }[] };
     expect(sitemap.rules).toEqual([{ action: 'disallow', page: '*' }]);

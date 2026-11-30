@@ -36,14 +36,16 @@
         <view wx:elif="{{shiftState === 'error' || shiftState === 'offline'}}" class="row" bindtap="loadShifts" aria-role="button">
           <view class="t-body muted">{{shiftState === 'offline' ? '现在连不上门店系统' : shiftError}}，点这里再试</view>
         </view>
-        <view wx:else wx:for="{{shiftRows}}" wx:key="id" class="row">
-          <view class="row-main">
-            <view class="row-title">{{item.name}}</view>
-            <view class="row-sub num">{{item.times}}</view>
-            <view wx:if="{{item.rest}}" class="row-sub num">{{item.rest}}</view>
+        <block wx:else>
+          <view wx:for="{{shiftRows}}" wx:key="id" class="row">
+            <view class="row-main">
+              <view class="row-title">{{item.name}}</view>
+              <view class="row-sub num">{{item.times}}</view>
+              <view wx:if="{{item.rest}}" class="row-sub num">{{item.rest}}</view>
+            </view>
+            <view wx:if="{{item.overnight}}" class="tag neutral">跨天</view>
           </view>
-          <view wx:if="{{item.overnight}}" class="tag neutral">跨天</view>
-        </view>
+        </block>
       </block>
     </view>
   </view>
