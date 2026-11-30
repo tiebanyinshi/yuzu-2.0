@@ -12,6 +12,8 @@ export const CLIENT_ERROR_CODES = {
   PASSWORD_CHANGE_REQUIRED: '首次登录要先改密码',
   POSITION_REQUIRED: '要先选好岗位',
   POSITION_STALE: '岗位的建议权限刚被别人改过',
+  // ── 8.2.37 房态中心：技师到房核对手牌填错（页面写明已上报前台） ──
+  TAG_MISMATCH: '技师到房核对填的手牌号与钟单的客人对不上：不开始计时，记一条异常给前台',
   // ── 「刚被别人改过，请刷新」：页面收到后重新取数 ──
   ASSET_CHANGED: '素材刚被改过（归档、恢复、改名、加版本）',
   BALANCE_CHANGED: '会员余额刚变过',

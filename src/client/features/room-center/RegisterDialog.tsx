@@ -1,6 +1,8 @@
 // 卡片式登记（《浴族系统需求汇总》房态中心第 3 条）：点技师服务的房间卡片，填手牌号、项目、档次、技师、出单员工号、备注、开始时间，
 // 一步做完挂账 + 派钟 + 占房。必填的没填不能提交（服务端再核对一遍）。挂账与前台同一套「结果待确认」：提交前本机先存原编号与原请求，
 // 超时、断网以后查回、原样重提或确认作废。轮钟默认队列里第一位空闲、能做这个项目的技师；改派别人要写原因（记进钟房日志）。
+// 8.2.37（店主 2026-11-30《房态中心改造》第五项）：轮钟可以选「暂不指定技师（候排）」先开房，房间进「待排钟」，有空闲技师时在房间详情里「排技师」；
+// 技师到房核对手牌开着时（后台「房态中心规则」，默认开）不再选开始时间——技师到客人跟前自己填对手牌号那一刻开始计时。
 
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -53,8 +55,11 @@ export function RegisterDialog({
   onClose,
   onDone,
   onDetail,
+  tagCheck = false,
 }: {
   room: RoomCard;
+  /** 8.2.37：技师到房核对手牌开着（看板带的）：只能「稍后上钟」，核对通过才开始计时 */
+  tagCheck?: boolean;
   /** 同房加人：这间房已经有客人，再登记一位 */
   join?: boolean;
   onClose: () => void;
@@ -79,7 +84,10 @@ export function RegisterDialog({
   const [skipReason, setSkipReason] = useState('');
   const [sellerNo, setSellerNo] = useState(session.staff.username);
   const [note, setNote] = useState('');
-  const [start, setStart] = useState<RoomStartMode>('now');
+  const [startPick, setStart] = useState<RoomStartMode>('now');
+  const start: RoomStartMode = tagCheck ? 'later' : startPick;
+  /** 8.2.37 5.1：暂不指定技师（候排，只用于轮钟） */
+  const [awaitTech, setAwaitTech] = useState(false);
   const [minutesAgo, setMinutesAgo] = useState(10);
   const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: guest?.visitId ?? null, staffName: session.staff.displayName, pick: foundPosted });
   const finish = (r: RoomCenterBoard | true) => onDone(r === true ? null : r);
@@ -128,7 +136,8 @@ export function RegisterDialog({
   const list = mode === 'rotation' ? queue : (board?.technicians ?? []).filter(dispatchable).sort(byTechNo);
   const first = queue[0] ?? null;
   // 轮钟没选过就是队列里的第一位
-  const tech = list.find((t) => t.id === technicianId) ?? (mode === 'rotation' ? first : null);
+  const tech = awaitTech && mode === 'rotation' ? null : (list.find((t) => t.id === technicianId) ?? (mode === 'rotation' ? first : null));
+  const waiting = awaitTech && mode === 'rotation';
   const skipping = mode === 'rotation' && !!tech && !!first && tech.id !== first.id;
   const chosenTier: PriceTier | null = item ? (pickedTier ?? (tech && rules ? tierFor(tech, item, tier ?? item.prices[0]!.tier, rules.tierByGrade) : (tier ?? item.prices[0]!.tier))) : null;
   const unit = item && chosenTier ? tierPrice(item.prices, chosenTier) : null;
@@ -143,26 +152,36 @@ export function RegisterDialog({
       ? `这位客人还登记在 ${guest.registeredIn}`
       : !item
         ? '请选择项目'
-        : !tech
-          ? '请选择技师'
-          : cant(tech)
-            ? `${tech.techNo} 号${cant(tech)}`
-            : unit === null
-              ? '这个项目没有这一档价格'
-              : skipping && board!.rules.skipNeedsReason && skipReason.trim().length < 2
-                ? `轮钟应派给 ${first!.techNo} 号 ${first!.name}；要改派请写原因`
-                : !sellerNo.trim()
-                  ? '请填写出单员的工号'
-                  : !sellerOk
-                    ? seller.isError
-                      ? errorMessage(seller.error)
-                      : '正在核对出单员的工号'
-                    : start === 'at' && waits
-                      ? `${tech.techNo} 号还在钟上，这一钟要等钟，不能补记开始时间`
-                      : null;
+        : waiting
+          ? !sellerNo.trim()
+            ? '请填写出单员的工号'
+            : !sellerOk
+              ? seller.isError
+                ? errorMessage(seller.error)
+                : '正在核对出单员的工号'
+              : unit === null
+                ? '这个项目没有这一档价格'
+                : null
+          : !tech
+            ? '请选择技师'
+            : cant(tech)
+              ? `${tech.techNo} 号${cant(tech)}`
+              : unit === null
+                ? '这个项目没有这一档价格'
+                : skipping && board!.rules.skipNeedsReason && skipReason.trim().length < 2
+                  ? `轮钟应派给 ${first!.techNo} 号 ${first!.name}；要改派请写原因`
+                  : !sellerNo.trim()
+                    ? '请填写出单员的工号'
+                    : !sellerOk
+                      ? seller.isError
+                        ? errorMessage(seller.error)
+                        : '正在核对出单员的工号'
+                      : start === 'at' && waits
+                        ? `${tech.techNo} 号还在钟上，这一钟要等钟，不能补记开始时间`
+                        : null;
 
   const submit = async () => {
-    if (problem || !guest || !item || !tech || !chosenTier) return;
+    if (problem || !guest || !item || !chosenTier || (!tech && !waiting)) return;
     const where = spaceLabel(room.code, room.name);
     const done = await op.submit((key) => ({
       url: roomUrl(room.spaceId!, 'register'),
@@ -172,20 +191,22 @@ export function RegisterDialog({
         itemId: item.id,
         tier: byGrade && !dual ? undefined : chosenTier,
         quantity: clocks,
-        technicianId: tech.id,
+        technicianId: waiting ? undefined : tech!.id,
         callType: mode,
         skipReason: skipping ? skipReason.trim() : undefined,
+        awaitTech: waiting ? true : undefined,
         sellerNo: seller.data!.no,
         note: note.trim(),
-        start,
-        startedAt: startedAt?.toISOString(),
+        // 候排一律「稍后开始」：补排技师、到房以后才计时（与到房核对开没开无关）
+        start: waiting ? 'later' : start,
+        startedAt: waiting ? undefined : startedAt?.toISOString(),
         join,
         overnight: askOvernight ? overnight : undefined,
         bracket: mode === 'designated' && bracket ? true : undefined,
-        expectedTotal: total,
+        expectedTotal: Math.max(1, total),
       },
       tagCodes: [guest.tagCode],
-      summary: `房态登记 ${where}：${item.name}${overnight && askOvernight ? '（过夜）' : ''}${mode === 'designated' && bracket ? '（括单）' : ''}（${tech.techNo} 号 ${tech.name} · ${CALL_TYPE_LABELS[mode]}，出单员 ${seller.data!.name}）`,
+      summary: `房态登记 ${where}：${item.name}${overnight && askOvernight ? '（过夜）' : ''}${mode === 'designated' && bracket ? '（括单）' : ''}（${waiting ? '暂不指定技师 · 候排' : `${tech!.techNo} 号 ${tech!.name} · ${CALL_TYPE_LABELS[mode]}`}，出单员 ${seller.data!.name}）`,
       amount: total,
     }));
     if (done) finish(done);
@@ -212,6 +233,8 @@ export function RegisterDialog({
           <span className="self-center text-[13px] text-ink-3" data-testid="rc-register-total">
             {problem ? (
               <span className="text-clay">{problem}</span>
+            ) : waiting ? (
+              <span data-testid="rc-register-await-hint">补排技师时再挂账（约 {formatYuan(total)}）</span>
             ) : (
               <>
                 合计 <Money cents={total} className="text-[18px] font-bold text-ink" />
@@ -222,7 +245,7 @@ export function RegisterDialog({
             取消
           </Button>
           <Button variant="primary" size="lg" disabled={!!problem || op.locked} loading={op.busy} onClick={() => void submit()} data-testid="rc-register-submit">
-            {start === 'later' || waits ? '登记（待上钟）' : '登记并上钟'}
+            {waiting ? '开房（待排钟）' : tagCheck ? '登记（技师到房核对后开始）' : start === 'later' || waits ? '登记（待上钟）' : '登记并上钟'}
           </Button>
         </>
       }
@@ -270,38 +293,46 @@ export function RegisterDialog({
             >
               <Input id="rc-seller" value={sellerNo} maxLength={MAX_SELLER_NO} onChange={(e) => setSellerNo(e.target.value)} disabled={op.locked} autoComplete="off" data-testid="rc-register-seller" />
             </Field>
-            <Field
-              label="开始时间"
-              hint={start === 'at' && startedAt ? `按 ${formatTime(startedAt.toISOString())} 开始计时` : start === 'later' ? '先占房、挂账、派钟；技师到了在房间详情里点「上钟」' : undefined}
-            >
-              <Segmented<RoomStartMode>
-                size="sm"
-                ariaLabel="开始时间"
-                value={start}
-                onChange={setStart}
-                className="w-full"
-                options={(['now', 'at', 'later'] as const).map((v) => ({ value: v, label: ROOM_START_LABELS[v] }))}
-              />
-              {start === 'at' && (
-                <div className="flex flex-wrap items-center gap-1.5" data-testid="rc-register-ago">
-                  {BACKDATE_CHOICES.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setMinutesAgo(m)}
-                      aria-pressed={minutesAgo === m}
-                      className={cn(
-                        'h-9 rounded-full border px-3 text-[13px] font-semibold',
-                        minutesAgo === m ? 'border-pine bg-pine-tint text-pine' : 'border-line-strong text-ink-2 hover:border-ink-4',
-                      )}
-                    >
-                      {m} 分钟前
-                    </button>
-                  ))}
-                  <span className="text-[12.5px] text-ink-3">最多补记到 {MAX_START_BACKDATE_MINUTES} 分钟以前</span>
-                </div>
-              )}
-            </Field>
+            {tagCheck ? (
+              <Field label="开始时间">
+                <p className="text-[13px] text-ink-2" data-testid="rc-register-tagcheck">
+                  技师到房与客人当面核对手牌（技师自己填牌号）后开始计时
+                </p>
+              </Field>
+            ) : (
+              <Field
+                label="开始时间"
+                hint={start === 'at' && startedAt ? `按 ${formatTime(startedAt.toISOString())} 开始计时` : start === 'later' ? '先占房、挂账、派钟；技师到了在房间详情里点「上钟」' : undefined}
+              >
+                <Segmented<RoomStartMode>
+                  size="sm"
+                  ariaLabel="开始时间"
+                  value={start}
+                  onChange={setStart}
+                  className="w-full"
+                  options={(['now', 'at', 'later'] as const).map((v) => ({ value: v, label: ROOM_START_LABELS[v] }))}
+                />
+                {start === 'at' && (
+                  <div className="flex flex-wrap items-center gap-1.5" data-testid="rc-register-ago">
+                    {BACKDATE_CHOICES.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setMinutesAgo(m)}
+                        aria-pressed={minutesAgo === m}
+                        className={cn(
+                          'h-9 rounded-full border px-3 text-[13px] font-semibold',
+                          minutesAgo === m ? 'border-pine bg-pine-tint text-pine' : 'border-line-strong text-ink-2 hover:border-ink-4',
+                        )}
+                      >
+                        {m} 分钟前
+                      </button>
+                    ))}
+                    <span className="text-[12.5px] text-ink-3">最多补记到 {MAX_START_BACKDATE_MINUTES} 分钟以前</span>
+                  </div>
+                )}
+              </Field>
+            )}
             <Field label="备注" htmlFor="rc-note" hint="选填，例如客人的偏好">
               <Input id="rc-note" value={note} maxLength={MAX_ROOM_NOTE} onChange={(e) => setNote(e.target.value)} disabled={op.locked} data-testid="rc-register-note" />
             </Field>
@@ -396,11 +427,16 @@ export function RegisterDialog({
                   </span>
                 </div>
               )}
-              {!item ? (
+              {item && mode === 'rotation' && (
+                <ConfirmCheck checked={awaitTech} onChange={setAwaitTech}>
+                  <span data-testid="rc-register-await">暂不指定技师（候排）：先开房，房间进「待排钟」，有空闲技师时在房间详情里「排技师」</span>
+                </ConfirmCheck>
+              )}
+              {waiting ? null : !item ? (
                 <p className="text-[13px] text-ink-3">先选项目</p>
               ) : list.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-line-strong px-3 py-4 text-center text-[13px] text-ink-3">
-                  {mode === 'rotation' ? '没有空闲、能做这个项目的在岗技师（可以改成点钟，让客人等钟）' : '没有上牌的技师（先在钟房上牌）'}
+                  {mode === 'rotation' ? '没有空闲、能做这个项目的在岗技师：可以勾上面「暂不指定技师」先开房候排，或改成点钟让客人等钟' : '没有上牌的技师（先在钟房上牌）'}
                 </p>
               ) : (
                 <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="rc-register-techs">

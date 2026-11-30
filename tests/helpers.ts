@@ -477,6 +477,9 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '770_procurement_v8232.sql',
   '771_po_reject_followups.sql',
   '772_org_dept_create_op.sql',
+  '773_hall_bed_no.sql',
+  '774_room_order_switches.sql',
+  '775_room_await_tag_check.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

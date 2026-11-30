@@ -15,6 +15,8 @@ import { MAX_DISH_NOTE, diningSlotOf } from '@shared/dining';
 import { loadDiningOutlets } from './dining-v8139';
 import { MAX_ORDER_NOTE } from '@shared/dining-v8115';
 import {
+  effectiveOrderSwitches,
+  type OrderSwitch,
   MAX_ROOM_ORDER_CATEGORIES,
   MAX_ROOM_ORDER_LINES,
   MAX_ROOM_ORDER_QUANTITY,
@@ -90,18 +92,33 @@ const ConfigBody = z.object({
 // ───────────────────────── 房间与客人 ─────────────────────────
 
 /** 路由上的房间（s12 / r3）：本店的空间或客房；客房业态的空间按客房的房间点（卡片也是按房间出的） */
+/** 床位有自定义编号（8.2.37 第三项）的用编号：送餐单、新点单记下的房号与房态卡片一致；已记下的旧单不动 */
 async function resolveRoom(db: Db, key: string): Promise<{ ref: RoomRef; code: string }> {
   const ref = parseRoomKey(key);
   if (!ref) throw notFound('房间不存在，请刷新后重试');
   if ('spaceId' in ref) {
     const [sp] = await db<{ code: string; businessType: string }[]>`
-      SELECT code, business_type FROM spaces WHERE id = ${ref.spaceId} AND store_id = ${currentStoreId()}`;
+      SELECT coalesce(bed_no, code) AS code, business_type FROM spaces WHERE id = ${ref.spaceId} AND store_id = ${currentStoreId()}`;
     if (!sp || sp.businessType === ROOM_BUSINESS_TYPE) throw notFound('房间不存在，请刷新后重试');
     return { ref, code: sp.code };
   }
   const [room] = await db<{ roomNo: string }[]>`SELECT room_no FROM rooms WHERE id = ${ref.roomId} AND store_id = ${currentStoreId()}`;
   if (!room) throw notFound('房间不存在，请刷新后重试');
   return { ref, code: room.roomNo };
+}
+
+/** 这间房开放的点单（8.2.37 第六项：单间覆盖 → 房型 → 默认）；客房按客房房型 */
+async function switchesOf(db: Db, ref: RoomRef): Promise<OrderSwitch[]> {
+  const catOf = (bt: string) => db<{ orderOutlets: OrderSwitch[] | null }[]>`
+    SELECT order_outlets FROM room_categories WHERE store_id = ${currentStoreId()} AND active AND ${bt} = ANY(business_types) ORDER BY sort_order, id LIMIT 1`;
+  if ('spaceId' in ref) {
+    const [sp] = await db<{ businessType: string; orderOutlets: OrderSwitch[] | null }[]>`SELECT business_type, order_outlets FROM spaces WHERE id = ${ref.spaceId}`;
+    if (!sp) return [];
+    const [c] = await catOf(sp.businessType);
+    return effectiveOrderSwitches(c?.orderOutlets ?? null, sp.orderOutlets, sp.businessType);
+  }
+  const [c] = await catOf(ROOM_BUSINESS_TYPE);
+  return effectiveOrderSwitches(c?.orderOutlets ?? null, null, ROOM_BUSINESS_TYPE);
 }
 
 /** 这间房现在的客人（点单挂在他的手牌上）：空间按 currentGuestOfSpace（先登记的、最早的钟、开着的使用单）；客房取在住的那一张入住单；没人为 null */
@@ -244,6 +261,10 @@ export async function placeRoomOrder(deps: Deps, roomKey: string, raw: unknown, 
     else await tx`SELECT id FROM spaces WHERE id = ${ref.spaceId} FOR KEY SHARE`;
     const guest = await guestOf(tx, ref);
     if (!guest) throw conflict('ROOM_NOT_IN_USE', `${code} 现在不是在用（没有客人、已退房或在维修），不能点单，请刷新`);
+    // 8.2.37 第六项：房型 / 单间关了这个出品口的，不能下新单（已挂未结的照常结账）
+    if (!(await switchesOf(tx, ref)).includes(body.outlet)) {
+      throw conflict('ROOM_ORDER_CLOSED', `${code} 没有开放${ROOM_ORDER_OUTLET_LABELS[body.outlet]}点单（后台「房型配置」里的点单开关），请刷新`);
+    }
     await assertRoomOrderItems(
       tx,
       body.outlet,

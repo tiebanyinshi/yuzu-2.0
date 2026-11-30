@@ -43,7 +43,7 @@ function StayLines({ stay: s, now }: { stay: StaySummary; now: number }) {
 }
 
 /** 卡片中间那几行：按状态说这间房现在怎么样 */
-function CardBody({ room, now, hint }: { room: Room; now: number; hint: string | null }) {
+function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hint: string | null; awaitAlert: number }) {
   if (room.status === 'maintenance') {
     const m = room.maintenance;
     const late = m ? new Date(m.expectedAt).getTime() < now : false;
@@ -86,8 +86,19 @@ function CardBody({ room, now, hint }: { room: Room; now: number; hint: string |
           <StayLines stay={room.hotel.stay} now={now} />
         ) : (
           <p className="text-[12.5px] text-ink-2" data-testid="rc-elapsed">
-            {room.phase === 'waiting' ? (
-              <span className="font-semibold text-ember-deep">待上钟</span>
+            {room.phase === 'await' ? (
+              // 8.2.37：候排（先开房、还没排技师），超过后台设的提醒时长标红
+              (() => {
+                const waited = room.since ? Math.max(0, Math.floor((now - new Date(room.since).getTime()) / 60_000)) : 0;
+                const late = awaitAlert > 0 && waited >= awaitAlert;
+                return (
+                  <span className={cn('font-semibold', late ? 'text-clay' : 'text-ember-deep')} data-testid="rc-await" data-late={late || undefined}>
+                    待排钟 · 已等 <b className="num">{waited}</b> 分钟{late ? '，请尽快排技师' : ''}
+                  </span>
+                );
+              })()
+            ) : room.phase === 'waiting' ? (
+              <span className="font-semibold text-ember-deep">{room.guests.some((g) => g.sessions.some((x) => x.needsTagCheck)) ? '待技师到房核对' : '待上钟'}</span>
             ) : room.phase === 'done' ? (
               <span className="font-semibold text-ember-deep">已下钟 · 待退房</span>
             ) : room.since ? (
@@ -154,10 +165,13 @@ export function RoomCard({
   onDetail,
   onOrder,
   onMenu,
+  awaitAlert = 0,
 }: {
   room: Room;
   now: number;
   hint: string | null;
+  /** 8.2.37：候排超过几分钟标红（后台「房态中心规则」；0 不提醒） */
+  awaitAlert?: number;
   /** 区域（房态中心的房型）名，写在房号下面的小字里 */
   area?: string;
   /** 右侧详情栏开着的就是这一张 */
@@ -219,7 +233,7 @@ export function RoomCard({
             并房 {room.merged.map((m) => m.code).join(' + ')}
           </Badge>
         )}
-        <CardBody room={room} now={now} hint={hint} />
+        <CardBody room={room} now={now} hint={hint} awaitAlert={awaitAlert} />
       </button>
       {order && (
         <button

@@ -132,6 +132,9 @@ beforeAll(async () => {
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const no of Object.keys(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
+  // 8.2.37：技师到房核对手牌默认开（核对通过才计时）；这个文件测的是开房、续钟、撤房等原来的流程（开房即上钟），先关掉，核对另见 room-center-v8237.test.ts
+  const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
+  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: false })).status).toBe(200);
 });
 afterAll(async () => ctx.close());
 

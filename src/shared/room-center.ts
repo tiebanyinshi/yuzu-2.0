@@ -7,11 +7,12 @@
 //   · 大厅类（hall）：没有业务单据，只有待清、维修两样手动的状态。
 // 这里是页面与服务端共用的名称、状态口径与接口返回的形状。
 
+import type { PriceTier } from './catalog';
 import type { CallType } from './technicians';
 import type { RoomBoardRoom } from './rooms';
 import { isTechnicianBusinessType, ROOM_BUSINESS_TYPE } from './spaces';
 import type { UsageDetail } from './usages';
-import type { RoomOrderSummary } from './room-orders';
+import type { OrderSwitch, RoomOrderSummary } from './room-orders';
 import type { BookingKind, BookingSource, BookingStatus } from './bookings';
 
 export const ROOM_STATUSES = ['free', 'in_use', 'dirty', 'maintenance', 'booked'] as const;
@@ -95,10 +96,14 @@ export interface RoomCategory {
   active: boolean;
   /** 版本号：修改时原样带回，对不上（刚被改过）就拒绝 */
   version: number;
+  /** 房间点单能力开关（8.2.37）：这个房型开放的；null 为默认（水吧果吧开，餐饮只足浴房开） */
+  orderOutlets: OrderSwitch[] | null;
 }
 
 export interface RoomCategoriesAdmin {
   categories: RoomCategory[];
+  /** 单间的点单开关（8.2.37）：空间台账里在用的空间（客房不在这里），orderOutlets 为 null 跟房型 */
+  spaces: { spaceId: number; code: string; name: string; businessType: string; orderOutlets: OrderSwitch[] | null }[];
   /** 空间台账里用到的业态与每种有几间在用的空间 */
   businessTypes: { type: string; spaces: number }[];
   /** 后台设成「开单即占用」的业态（派对房一类） */
@@ -152,6 +157,8 @@ export interface RoomSessionView {
   amount: number;
   /** 每钟的单价（续钟按它算；没有有效明细为 null） */
   unitPrice: number | null;
+  /** 要技师到房核对手牌才能开始计时（8.2.37 第五项）；核对过的、不用核对的为 false */
+  needsTagCheck: boolean;
 }
 
 /** 房间里的一位客人 */
@@ -180,6 +187,8 @@ export interface RoomGuestView {
   amount: number;
   /** 这位客人手牌账单此刻的合计（都还没结；退房前预览用） */
   billAmount: number;
+  /** 候排（8.2.37 第五项）：先开房、还没排技师——客人要做的项目；补排了技师或不是候排的为 null */
+  pending: { itemId: number; itemName: string; tier: PriceTier | null; quantity: number } | null;
 }
 
 export interface RoomMaintenance {
@@ -243,12 +252,14 @@ export interface RoomCard {
   techText: string | null;
   since: string | null;
   amount: number | null;
-  /** 在用时的小状态：待上钟 / 服务中 / 已下钟（待退房）；别的为 null */
-  phase: 'waiting' | 'serving' | 'done' | null;
+  /** 在用时的小状态：待排钟（8.2.37 候排，还没排技师）/ 待上钟 / 服务中 / 已下钟（待退房）；别的为 null */
+  phase: 'await' | 'waiting' | 'serving' | 'done' | null;
   /** 服务中的计划下钟时刻（几张钟里最晚的） */
   plannedEnd: string | null;
   /** 房态点单（回测整改 P07）：房里现在的客人从房态点了几单、多少钱（退掉的不算）；没点过为 null */
   orders: RoomOrderSummary | null;
+  /** 这间房开放的点单（8.2.37 第六项：房型 / 单间的开关；账号还要有对应的下单权限） */
+  orderOutlets: OrderSwitch[];
 }
 
 export interface RoomCenterBoard {
@@ -270,6 +281,25 @@ export interface RoomCenterBoard {
   goodsCategories: string[];
   /** 只看房态与手牌号（福田店 FT-13：康美部的账户）：卡片上没有项目、技师、金额、客人姓名，房间详情里没有历史与动作 */
   statusOnly: boolean;
+  /** 8.2.37 第五项：技师到房核对手牌开着没有（后台「房态中心规则」）；候排超过几分钟提醒前台 */
+  tagCheck: boolean;
+  awaitTechAlertMinutes: number;
+  /** 到房核对的异常（手牌填错了、还没处理的），前台与管理端看 */
+  tagAlerts: RoomTagAlert[];
+}
+
+/** 技师到房核对手牌的一条异常（8.2.37 第五项：填的手牌号与钟单的客人对不上） */
+export interface RoomTagAlert {
+  id: number;
+  spaceId: number | null;
+  room: string;
+  sessionNo: string;
+  techNo: string;
+  techName: string;
+  expectedTag: string;
+  enteredTag: string;
+  staffName: string;
+  at: string;
 }
 
 /** 房态页上的一张预约（只读；改、到店、取消在预约看板） */
@@ -314,6 +344,8 @@ export const ROOM_EVENT_KINDS = [
   'goods',
   'wormhole_in',
   'wormhole_out',
+  'assign',
+  'tag_check',
 ] as const;
 export type RoomEventKind = (typeof ROOM_EVENT_KINDS)[number];
 export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
@@ -335,6 +367,8 @@ export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
   goods: '零售 / 杂项',
   wormhole_in: '虫洞入住',
   wormhole_out: '虫洞离开',
+  assign: '补排技师',
+  tag_check: '到房核对',
 };
 
 /** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单） */
@@ -478,6 +512,23 @@ export function arrangeRooms<T extends { code: string; guests: readonly { overni
 /** 后台的休息大厅分区与床位（福田店 FT-15） */
 export interface HallZonesAdmin {
   zones: { id: number; name: string; sortOrder: number; active: boolean; beds: number }[];
-  /** 休息大厅一类的空间（床位）与它在哪个分区 */
-  beds: { spaceId: number; code: string; name: string; businessType: string; active: boolean; zoneId: number | null }[];
+  /**
+   * 休息大厅一类的空间（床位）与它在哪个分区。code 是空间编码（建好不能改）；bedNo 是自定义的床位号（8.2.37，没填为 null，显示空间编码）；
+   * inUse：有进行中的手牌（改床位号只影响以后显示，历史单据不回写）
+   */
+  beds: { spaceId: number; code: string; bedNo: string | null; name: string; businessType: string; active: boolean; zoneId: number | null; inUse: boolean }[];
+}
+
+/**
+ * 床位号（8.2.37，店主 2026-11-30《房态中心改造》第三项）：2～10 位字母或数字，去首尾空格、转大写；全店唯一，也不能与任何空间的编码重复。
+ * 不填用空间编码（原来的自动编号）
+ */
+export const BED_NO_RE = /^[0-9A-Z]{2,10}$/;
+export const normalizeBedNo = (v: string): string => v.trim().toUpperCase();
+/** 床位显示的编号：自定义的床位号，没有就是空间编码 */
+export const bedLabel = (b: { code: string; bedNo: string | null }): string => b.bedNo ?? b.code;
+/** 改床位号的结果：最新的分区与床位；notice 为提醒（有进行中的手牌时） */
+export interface HallBedSaved {
+  admin: HallZonesAdmin;
+  notice: string | null;
 }

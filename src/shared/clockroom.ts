@@ -161,6 +161,8 @@ export interface BoardSession {
   spaceVersion: number;
   /** 换过项目（8.2.2）：同一位技师换项目、或从别的技师换工种转来的，看板上标出来 */
   changed: boolean;
+  /** 要技师到房核对手牌才能上钟（8.2.37，房态中心开房、补排、加项目派出的钟）：「上钟」改成「到房核对」，填对客人的手牌号才开始计时 */
+  needsTagCheck: boolean;
 }
 
 /**
