@@ -36,7 +36,8 @@ test.describe('8.0.16 动效套件', () => {
     const dialog = page.getByRole('dialog', { name: '添加员工' });
     await expect(dialog).toBeVisible();
     // 8.2.41 起组织里的账号填手机号（就是登录账号）
-    await dialog.getByLabel('手机号').fill('13800009999');
+    // 只认叫「手机号」的那一栏（exact）：员工名单的搜索框叫「搜姓名、手机号或工号」，不精确匹配会把它也算上
+    await dialog.getByLabel('手机号', { exact: true }).fill('13800009999');
     const before = await ghosts(page);
 
     // 关掉的那一刻：页面上已经没有弹窗（不等动画），影子多了一个
@@ -45,12 +46,12 @@ test.describe('8.0.16 动效套件', () => {
     await expect.poll(async () => (await ghosts(page)).total).toBe(before.total + 1);
     // 影子认不到：弹窗的标题与页面上的按钮都叫「添加员工」，按文字找仍然只有按钮那一个；刚才填的字、输入框都找不到
     await expect(page.getByText('添加员工', { exact: true })).toHaveCount(1);
-    await expect(page.getByLabel('手机号')).toHaveCount(0);
+    await expect(page.getByLabel('手机号', { exact: true })).toHaveCount(0);
     await expect(page.locator('input[value="13800009999"]')).toHaveCount(0);
     // 后面的页面马上能点：不用等退场播完，再点一次就是新的弹窗（空的，不带刚才填的字）
     await open.click();
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByLabel('手机号')).toHaveValue('');
+    await expect(dialog.getByLabel('手机号', { exact: true })).toHaveValue('');
     expect(await page.getByRole('dialog').count()).toBe(1);
     // 影子一会儿自己删掉
     await expect.poll(async () => (await ghosts(page)).now, { timeout: 3000 }).toBe(0);
