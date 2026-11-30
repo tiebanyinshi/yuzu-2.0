@@ -192,7 +192,13 @@ export async function patrolSettingsAdmin(db: Db): Promise<PatrolSettingsAdmin> 
   const employees = await db<{ id: number; empNo: string; name: string; department: string; active: boolean }[]>`
     SELECT e.id, e.emp_no, e.name, coalesce(d.name, '') AS department, e.active
     FROM canteen_employees e LEFT JOIN departments d ON d.id = e.department_id ORDER BY e.active DESC, e.emp_no, e.id`;
-  const [count] = s.departmentIds.length ? await db<{ n: number }[]>`SELECT count(*)::int AS n FROM canteen_employees WHERE active AND department_id IN ${db(s.departmentIds)}` : [{ n: 0 }];
+  // 8.2.44：对上了 WCP 账号的按保安部算，还没对上的按巡场部门算（与 patrolAccess 一致）
+  const deptIds = s.departmentIds.length ? s.departmentIds : [0];
+  const [count] = await db<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM canteen_employees e
+    LEFT JOIN staffmp_canteen_links l ON l.employee_id = e.id LEFT JOIN staff st ON st.id = l.staff_id LEFT JOIN staff_profiles p ON p.staff_id = st.id
+    WHERE e.active AND CASE WHEN l.employee_id IS NULL THEN e.department_id IN ${db(deptIds)}
+      ELSE st.active AND NOT st.system AND coalesce(p.status, 'active') = 'active' AND st.position IN ('security.lead', 'security.staff') END`;
   const [meta] = await db<{ updatedAt: string | null; updatedBy: string | null }[]>`
     SELECT s.updated_at, st.display_name AS updated_by FROM settings s LEFT JOIN staff st ON st.id = s.updated_by WHERE s.key = 'patrol'`;
   const { businessDayStartHour } = await loadSettings(db);
@@ -213,19 +219,33 @@ export interface PatrolAccess {
  * 8.2.41（店主 2026-11-30「安保部目前的权限就是巡场功能」）：饭卡对上的 WCP 账号是保安部的岗位（在职）的，也能扫码巡场；
  * 保安部负责人另外能看记录。原来按饭卡部门、按指定的人的照旧
  */
+const SECURITY_LEAD = 'security.lead';
+const SECURITY_STAFF = 'security.staff';
+const isGuard = (position: string | null) => position === SECURITY_LEAD || position === SECURITY_STAFF;
+
+/**
+ * 饭卡对上的 WCP 账号（8.2.44）：巡场只认组织架构里的保安部（店主 2026-11-30「巡场的应用除了保安部，其他部门的人点开会提示看不了」）。
+ * linked：对上过 WCP 账号；position：那个账号在职时的岗位（停用、离职的是 null）。
+ */
+export async function linkedPosition(db: Db, employeeId: number): Promise<{ linked: boolean; position: string | null }> {
+  const [r] = await db<{ position: string | null; current: boolean }[]>`
+    SELECT st.position, (st.active AND NOT st.system AND coalesce(p.status, 'active') = 'active') AS current
+    FROM staffmp_canteen_links l JOIN staff st ON st.id = l.staff_id LEFT JOIN staff_profiles p ON p.staff_id = st.id
+    WHERE l.employee_id = ${employeeId}`;
+  return { linked: !!r, position: r?.current ? r.position : null };
+}
+
+/**
+ * 能不能巡场打卡、能不能看巡场记录。对上了 WCP 账号的：保安部负责人、员工能打卡，负责人能看记录（8.2.44）。
+ * 还没对上的（过渡：柚子饭堂网页停用以前，第 4 批）：照旧按设置里的巡场部门与指定能看记录的人。
+ */
 export async function patrolAccess(db: Db, employeeId: number, settings?: PatrolSettings): Promise<PatrolAccess> {
-  const s = settings ?? (await loadPatrolSettings(db));
-  const [e] = await db<{ departmentId: number | null; active: boolean; position: string | null }[]>`
-    SELECT e.department_id, e.active,
-           (SELECT st.position FROM staffmp_canteen_links l JOIN staff st ON st.id = l.staff_id LEFT JOIN staff_profiles p ON p.staff_id = st.id
-            WHERE l.employee_id = e.id AND st.active AND NOT st.system AND coalesce(p.status, 'active') = 'active') AS position
-    FROM canteen_employees e WHERE e.id = ${employeeId}`;
+  const [e] = await db<{ departmentId: number | null; active: boolean }[]>`SELECT department_id, active FROM canteen_employees WHERE id = ${employeeId}`;
   if (!e || !e.active) return { scan: false, view: false };
-  const guard = e.position === 'security.lead' || e.position === 'security.staff';
-  return {
-    scan: guard || (e.departmentId !== null && s.departmentIds.includes(Number(e.departmentId))),
-    view: e.position === 'security.lead' || s.viewerIds.includes(employeeId),
-  };
+  const wcp = await linkedPosition(db, employeeId);
+  if (wcp.linked) return { scan: isGuard(wcp.position), view: wcp.position === SECURITY_LEAD };
+  const s = settings ?? (await loadPatrolSettings(db));
+  return { scan: e.departmentId !== null && s.departmentIds.includes(Number(e.departmentId)), view: s.viewerIds.includes(employeeId) };
 }
 
 /** 柚子饭堂「工作台」里巡场相关的应用（安保巡场模块关着时没有） */
@@ -469,8 +489,10 @@ export async function recordPatrolCheckin(deps: { sql: Sql; config: AppConfig },
       FROM canteen_employees e LEFT JOIN departments d ON d.id = e.department_id
       WHERE e.id = ${employee.id} FOR SHARE OF e`;
     if (!e || !e.active) throw forbidden('账号已停用，不能巡场打卡');
-    if (e.departmentId === null || !settings.departmentIds.includes(Number(e.departmentId))) {
-      throw forbidden('只有巡场部门（安保）的员工能巡场打卡；部门不对请找管理员改员工名单');
+    // 8.2.44：对上了 WCP 账号的按岗位（保安部）；还没对上的照旧按巡场部门（过渡到柚子饭堂网页停用）
+    const wcp = await linkedPosition(tx, e.id);
+    if (wcp.linked ? !isGuard(wcp.position) : e.departmentId === null || !settings.departmentIds.includes(Number(e.departmentId))) {
+      throw forbidden(wcp.linked ? '只有保安部的同事能巡场打卡：请在 WCP 的员工账号里把岗位设成保安部' : '只有巡场部门（安保）的员工能巡场打卡；部门不对请找管理员改员工名单');
     }
     const [p] = await tx<{ id: number; name: string; area: string; active: boolean }[]>`SELECT id, name, area, active FROM patrol_points WHERE token = ${token}`;
     if (!p) throw unprocessable('PATROL_CODE_UNKNOWN', '认不出这个码：可能已经换过码了，请找管理员要新打印的码');

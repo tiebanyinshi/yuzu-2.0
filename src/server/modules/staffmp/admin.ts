@@ -8,10 +8,9 @@
 
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
-import { isPositionKey, positionOf } from '@shared/positions';
+import { isPositionKey, isTopAccount, positionOf } from '@shared/positions';
 import type { StaffMpAdminView, StaffMpBindingRow, StaffMpCanteenLinkRow } from '@shared/staffmp';
 import { guardAny } from '../../auth/guard';
-import { can } from '@shared/permissions';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
 import type { Tx } from '../../db';
@@ -75,7 +74,7 @@ export function registerStaffMpAdminRoutes(app: FastifyInstance, { sql, config }
   });
 
   app.put('/api/admin/staffmp/settings', { preHandler: auth }, async (req) => {
-    if (!can(req.actor, 'staff.manage')) throw forbidden('员工小程序的开关只有总裁能改');
+    if (!isTopAccount(req.actor.role, req.actor.position)) throw forbidden('员工小程序的开关只有总裁能改');
     const patch = parse(SettingsInput, req.body);
     return sql.begin(async (tx) => {
       const saved = await saveStaffMpSettings(tx, patch, req.actor.id);

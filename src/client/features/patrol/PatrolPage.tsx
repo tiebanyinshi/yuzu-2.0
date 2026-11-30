@@ -669,6 +669,9 @@ function SettingsTab() {
   if (!data) return <Skeleton className="h-40" />;
   return (
     <div className="space-y-5" data-testid="patrol-settings">
+      <Notice tone="info" data-testid="patrol-wcp-note" title="巡场按 WCP 的保安部（8.2.44）">
+        饭卡对上了 WCP 账号的同事：保安部的负责人、员工能扫码巡场，负责人能看巡场记录，在「员工账号」里改岗位。下面的巡场部门、能看记录的人只管还没对上 WCP 账号的（柚子饭堂网页停用前的过渡）。
+      </Notice>
       <Card className="p-5">
         <SectionTitle>巡场部门</SectionTitle>
         <p className="mt-1 text-[12.5px] text-ink-3">员工名单（「员工食堂 → 员工名单」）里部门是这几个的员工，柚子饭堂里才有「巡场」、才能扫码打卡。一般选「安保部」；没有的话先在库存「部门」里加。</p>

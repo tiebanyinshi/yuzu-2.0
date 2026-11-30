@@ -23,7 +23,7 @@ import {
   type StaffImportRow,
 } from '@shared/oa';
 import { can, permissionsOf, PERMISSION_LABELS, type Permission } from '@shared/permissions';
-import { hasAllPermissions, isCustomDepartment, LINED_DEPARTMENTS, positionLabel, positionOf, positionsOfDepartment, type PositionDepartment, type PositionKey } from '@shared/positions';
+import { hasAllPermissions, isCustomDepartment, isTopAccount, LINED_DEPARTMENTS, positionLabel, positionOf, positionsOfDepartment, type PositionDepartment, type PositionKey } from '@shared/positions';
 import { isUniqueViolation, type Db } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { generateTempPassword, hashPassword } from '../../auth/password';
@@ -79,7 +79,8 @@ async function plan(db: Db, f: z.infer<typeof FileInput>, actor: Actor): Promise
   if (data.length === 0) throw unprocessable('IMPORT_EMPTY', '表里没有要开通的员工');
   if (data.length > STAFF_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一次最多开 ${STAFF_IMPORT_MAX_ROWS} 个账号，这份有 ${data.length} 行，请分几次`);
   const cell = (cells: string[], name: string) => (col(name) < 0 ? '' : (cells[col(name)] ?? '').trim());
-  const canLead = can(actor, 'staff.manage');
+  // 总经办的账号只有总裁（最高权限）能开；人事有「管理员工账号」也不行（8.2.44）
+  const canLead = isTopAccount(actor.role, actor.position);
   const depts = await importDepartments(db);
   const deptByName = new Map<string, PositionDepartment>(depts.flatMap((d) => [[d.name.trim(), d.key] as const, [d.key, d.key] as const]));
 

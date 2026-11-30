@@ -38,7 +38,7 @@ import {
   type PayslipValues,
 } from '@shared/oa-payroll';
 import { can, type Duty, type Role } from '@shared/permissions';
-import { departmentName, ORG_DEPARTMENTS, type PositionDepartment, type PositionKey } from '@shared/positions';
+import { departmentName, isTopAccount, ORG_DEPARTMENTS, type PositionDepartment, type PositionKey } from '@shared/positions';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { subjectOf } from '../../auth/role-permissions';
@@ -134,7 +134,8 @@ async function payrollAudit(db: Db, e: { staffId: number; action: PayrollAuditAc
 type Scope = { all: true } | { all: false; stores: number[] };
 
 async function scopeOf(db: Db, actor: Actor): Promise<Scope> {
-  if (can(actor, 'staff.manage')) return { all: true };
+  // 全店只有总裁、技术支持部；人事有「管理员工账号」（8.2.44）照旧按自己能进的门店
+  if (can(actor, 'staff.manage') && isTopAccount(actor.role, actor.position)) return { all: true };
   return { all: false, stores: [...new Set((await allowedStores(db, actor)).map((x) => Number(x.id)))].sort((a, b) => a - b) };
 }
 

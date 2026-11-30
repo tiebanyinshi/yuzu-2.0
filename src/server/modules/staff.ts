@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ALL_PERMISSIONS, DUTIES, LOCKED_PERMISSIONS, ROLES, can, dutyConflict, type Duty, type Permission, type Role } from '@shared/permissions';
-import { isPositionKey, positionOf, type PositionKey } from '@shared/positions';
+import { isPositionKey, isTopAccount, positionOf, type PositionKey } from '@shared/positions';
 import { EMP_NO_PATTERN, PHONE_PATTERN, type OrgDepartmentBrief } from '@shared/oa';
 import { maskPhone } from '@shared/labels';
 import type { StaffRecord } from '@shared/types';
@@ -191,13 +191,20 @@ const ListQuery = z.object({
  * 能管哪些员工账号（8.1.18，GW6）：有「管理员工账号」的（总裁）管全部；有「管理本部门员工账号」的负责人只管本部门的「员工」岗位，
  * 能建、改姓名与领料小仓、停用、重置密码，不能改岗位权限、不能给个人微调。
  */
-type StaffScope = { all: true } | { all: false; position: PositionKey; stores: number[]; departmentId: number | null };
+/**
+ * all：全部部门、全部岗位（总裁、技术支持部碰不了的另见 assertTopAccount）。stores：有「管理员工账号」的人事（8.2.44）只管
+ * 挂的门店都在自己能进的门店里的员工（多门店隔离照旧，Codex 安全审查 49a64d0）；总裁、技术支持部没有这个限制。
+ */
+type StaffScope = { all: true; stores?: number[] } | { all: false; position: PositionKey; stores: number[]; departmentId: number | null };
 /**
  * 多门店（Codex 安全审查 49a64d0）：负责人只管挂的门店都在自己能进的门店里的员工——
  * 不然登录店 A 的负责人能重置只挂店 B 的同部门员工的密码，再拿这个账号进店 B。没挂门店的员工按本店算。
  */
 async function staffScope(db: Db, actor: Actor): Promise<StaffScope> {
-  if (can(actor, 'staff.manage')) return { all: true };
+  if (can(actor, 'staff.manage')) {
+    if (isTopAccount(actor.role, actor.position)) return { all: true };
+    return { all: true, stores: (await allowedStores(db, actor)).map((x) => Number(x.id)) };
+  }
   if (can(actor, 'staff.dept') && actor.position && actor.position !== 'president' && actor.position !== 'gmo') {
     const dept = positionOf(actor.position).department;
     const stores = (await allowedStores(db, actor)).map((x) => Number(x.id));
@@ -209,6 +216,15 @@ async function staffScope(db: Db, actor: Actor): Promise<StaffScope> {
 }
 const inScope = (scope: StaffScope, position: PositionKey | null | undefined) => scope.all || position === scope.position;
 
+/**
+ * 最高权限的账号（总裁、技术支持部，8.2.44）：开、改、重置密码只有最高权限的人自己能做。人事有「管理员工账号」（店主 2026-11-30）
+ * 也不行，免得把自己或别人升成超级管理员、或者拿走总裁的账号。
+ */
+function assertTopAccount(actor: Actor, ...accounts: { role: string; position: string | null | undefined }[]) {
+  if (isTopAccount(actor.role, actor.position)) return;
+  if (accounts.some((a) => isTopAccount(a.role, a.position))) throw forbidden('总裁、技术支持部的账号只有总裁能开、能改');
+}
+
 /** 负责人给员工配的领料小仓：只能是自己的那个或不配 */
 function assertDeptStock(scope: StaffScope, departmentId: number | null | undefined) {
   if (scope.all || departmentId === undefined || departmentId === null) return;
@@ -216,8 +232,12 @@ function assertDeptStock(scope: StaffScope, departmentId: number | null | undefi
 }
 
 /** 负责人范围内的员工（本部门员工岗位、挂的门店都在负责人能进的门店里、没有总裁给的个人加权与别的部门小仓）的条件；s 是 staff 表 */
+function storeReach(db: Db, stores: number[]) {
+  return db`(NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND NOT (x.store_id = ANY(${stores}::bigint[])))
+    AND (EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) OR ${DEFAULT_STORE_ID}::bigint = ANY(${stores}::bigint[])))`;
+}
 function scopeCond(db: Db, scope: StaffScope) {
-  if (scope.all) return db`true`;
+  if (scope.all) return scope.stores ? storeReach(db, scope.stores) : db`true`;
   // 总裁单独加过权限、或配了别的部门小仓的员工也不归负责人管：不然负责人重置密码就能用上总裁给的例外（Codex 安全审查 6dfff92）
   return db`(s.position = ${scope.position}
     AND coalesce(jsonb_array_length(s.permission_adjust->'add'), 0) = 0
@@ -231,7 +251,7 @@ async function scopedIds(db: Db, scope: StaffScope): Promise<Set<number>> {
 }
 async function scopedList(db: Db, scope: StaffScope, filter: StaffListFilter = {}) {
   const list = await listStaff(db, filter);
-  if (scope.all) return list;
+  if (scope.all && !scope.stores) return list;
   const ids = await scopedIds(db, scope);
   return list.filter((x) => ids.has(Number(x.id)));
 }
@@ -322,6 +342,7 @@ export function registerStaffRoutes(app: FastifyInstance, { sql }: Deps) {
     const scope = await staffScope(sql, req.actor);
     const resolved = resolveRole(input);
     if (!scope.all && (resolved.position !== scope.position || input.permissionAdjust)) throw forbidden('负责人只能给本部门建「员工」岗位的账号，不能单独调权限');
+    assertTopAccount(req.actor, { role: resolved.role, position: resolved.position });
     assertDeptStock(scope, input.departmentId);
     // 登录账号（8.2.41）：给了手机号就用手机号；没给的只能是专用账号与脚本、测试按旧办法给的账号名
     if (input.phone && input.username && input.username !== input.phone) throw badRequest('登录账号就是手机号，不用另起', { field: 'username' });
@@ -416,9 +437,12 @@ export function registerStaffRoutes(app: FastifyInstance, { sql }: Deps) {
         if (!scope.all && (!inScope(scope, beforePosition) || !inScope(scope, resolved.position) || !(await scopedIds(tx, scope)).has(id))) {
           throw forbidden('负责人只能管理本部门「员工」岗位、本门店的账号');
         }
+        if (scope.all && scope.stores && !(await scopedIds(tx, scope)).has(id)) throw forbidden('只能管理挂在自己能进的门店里的员工账号');
+        assertTopAccount(req.actor, { role: before.role, position: before.position }, { role: resolved.role, position: resolved.position });
         // 停用的员工不用先改职责（停用后没有任何权限）
         if (input.active && !resolved.position) assertDutiesCompatible(resolved.role, resolved.duties);
-        if (id === req.actor.id && (!input.active || resolved.role !== 'owner')) {
+        // 总裁不能取消自己的总裁；人事等别的人改自己时角色照旧（8.2.44 起人事也能改账号）
+        if (id === req.actor.id && (!input.active || (before.role === 'owner' && resolved.role !== 'owner'))) {
           throw unprocessable('SELF_LOCKOUT', '不能停用自己或取消自己的总裁（店主）岗位');
         }
         const positionChanged = resolved.position !== beforePosition;
@@ -473,7 +497,8 @@ export function registerStaffRoutes(app: FastifyInstance, { sql }: Deps) {
     await sql.begin(async (tx) => {
       // 先锁住这位员工（与调店 PUT /api/staff/:id/stores、改员工串行），再用新的语句核对范围并写入：
       // 范围写进 UPDATE（上面的核对在事务外、又隔着算密码摘要），这期间总裁改了岗位或调了店，负责人这一次就不生效（Codex 审查 4e118c1）
-      await tx`SELECT id FROM staff WHERE id = ${id} FOR NO KEY UPDATE`;
+      const [target] = await tx<{ role: string; position: string | null }[]>`SELECT role, position FROM staff WHERE id = ${id} FOR NO KEY UPDATE`;
+      if (target) assertTopAccount(req.actor, target);
       const rows = await tx`
         UPDATE staff s SET password_hash = ${hash}, must_change_password = true, updated_at = now()
         WHERE s.id = ${id} AND NOT s.system AND ${scopeCond(tx, scope)} RETURNING s.id`;

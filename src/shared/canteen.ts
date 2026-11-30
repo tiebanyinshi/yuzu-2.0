@@ -18,6 +18,22 @@ export const canScan = (role: CanteenRole) => role === 'manager';
 /** 只有负责人能在手机上看柚子信箱、标看过、回信（店主 2026-11-10，docs/CANTEEN.md 第 18 节，K20） */
 export const canUseMailbox = (role: CanteenRole) => role === 'manager';
 
+/**
+ * 按 WCP 账号的权限算柚子饭堂的职责（8.2.44，店主「食堂负责人还厨师的职责……全部去除，会由出品部的成员获得」）：
+ * 员工小程序里改菜单（canteen.menu）、核餐（canteen.checkin）、柚子信箱（canteen.mailbox）都看这三项；岗位默认给出品部、人事。
+ * 上面按饭堂角色的三个判断只给柚子饭堂网页用，第 4 批停用网页时一起删。
+ */
+export interface CanteenDuties {
+  menu: boolean;
+  checkin: boolean;
+  mailbox: boolean;
+}
+export const canteenDutiesOf = (permissions: readonly string[]): CanteenDuties => ({
+  menu: permissions.includes('canteen.menu'),
+  checkin: permissions.includes('canteen.checkin'),
+  mailbox: permissions.includes('canteen.mailbox'),
+});
+
 // ── 餐次与开饭时间（K2）──
 
 export const MEALS = ['breakfast', 'lunch', 'dinner', 'supper'] as const;

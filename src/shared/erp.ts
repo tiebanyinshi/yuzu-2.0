@@ -287,7 +287,8 @@ export const ERP_MODULES: Record<ErpModuleKey, ErpModuleDef> = {
     path: '/admin/canteen',
     pages: ['/erp/canteen'],
     apis: ['/api/erp/canteen'],
-    perms: ['canteen.manage'],
+    // 8.2.44：只有柚子信箱权限的（人事）也进得来，只看柚子信箱
+    perms: ['canteen.manage', 'canteen.mailbox'],
     defaultEnabled: true,
     requires: [],
   },
