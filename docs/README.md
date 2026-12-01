@@ -209,6 +209,7 @@
 - [`HANDOFF_CONCIERGE_MEMBER_CARE.md`](HANDOFF_CONCIERGE_MEMBER_CARE.md)：管家部会员情况与好评中心交接
 - [`HANDOFF_CUSTOMER_LOCAL.md`](HANDOFF_CUSTOMER_LOCAL.md)：客户部接入 Yuzu · 独立 PR 交接
 - [`HANDOFF_FRONTLINE_V830.md`](HANDOFF_FRONTLINE_V830.md)：v8.3.0 交接说明 · 前端线：收银台、发卡台、点单三页整页换新
+- [`HANDOFF_FRONTLINE_WAVE2.md`](HANDOFF_FRONTLINE_WAVE2.md)：前端线第二波交接说明 · 房态、钟房整页换新，收银台第一波收尾
 - [`HANDOFF_G2.md`](HANDOFF_G2.md)：G2 提测交接 · S2 到店与未结手牌
 - [`HANDOFF_G2_BATCH2.md`](HANDOFF_G2_BATCH2.md)：G2 · Batch 2 收口提测交接（2.1 – 2.4d）
 - [`HANDOFF_G3.md`](HANDOFF_G3.md)：G3 提测交接 · S3 收银结账、门票跳档、团购防重、交班与双口径日结（G3A / G3B）
