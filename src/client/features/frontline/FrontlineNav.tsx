@@ -47,25 +47,28 @@ export function FrontlineNav({ expanded }: { expanded: boolean }) {
   return (
     <div className={cn('shrink-0 flex-col border-t border-white/10 pt-1', expanded ? 'mx-2 flex gap-0.5' : 'flex items-center gap-0.5 [@media(max-height:740px)]:hidden')} data-testid="frontline-nav">
       {expanded && <span className="px-3 pt-1 text-[12px] font-semibold text-paper/50">新版</span>}
-      {items.map(({ to, key, name, icon: Icon }, i) => (
-        <NavLink
-          key={key}
-          to={to}
-          aria-label={`${name}（新版）`}
-          title={expanded ? undefined : `${name}（新版）`}
-          data-testid={`frontline-nav-${key}`}
-          className={({ isActive }) =>
-            cn(
-              'relative items-center transition-colors',
-              expanded ? 'flex h-10 gap-2.5 rounded-lg px-3 text-[14px] font-semibold' : cn('size-10 justify-center rounded-[12px]', i === 0 ? 'flex' : 'flex short:hidden'),
-              isActive ? 'bg-white/12 text-paper' : 'text-paper/60 hover:bg-white/6 hover:text-paper',
-            )
-          }
-        >
-          <Icon className="size-[18px] shrink-0" strokeWidth={1.8} />
-          {expanded ? `${name}（新版）` : <span className="absolute -top-0.5 -right-0.5 rounded-full bg-yuzu px-1 text-[12px] leading-[14px] font-bold text-ink">新</span>}
-        </NavLink>
-      ))}
+      {/* 展开时排成两列（第二波加了房态、钟房以后五个入口占三行，和原来三个入口一样高：侧栏的分组列表不能因此要滚动） */}
+      <div className={expanded ? 'grid grid-cols-2 gap-0.5' : 'contents'}>
+        {items.map(({ to, key, name, icon: Icon }, i) => (
+          <NavLink
+            key={key}
+            to={to}
+            aria-label={`${name}（新版）`}
+            title={expanded ? undefined : `${name}（新版）`}
+            data-testid={`frontline-nav-${key}`}
+            className={({ isActive }) =>
+              cn(
+                'relative items-center transition-colors',
+                expanded ? 'flex h-10 min-w-0 gap-2 rounded-lg px-2.5 text-[14px] font-semibold' : cn('size-10 justify-center rounded-[12px]', i === 0 ? 'flex' : 'flex short:hidden'),
+                isActive ? 'bg-white/12 text-paper' : 'text-paper/60 hover:bg-white/6 hover:text-paper',
+              )
+            }
+          >
+            <Icon className="size-[18px] shrink-0" strokeWidth={1.8} />
+            {expanded ? <span className="truncate">{name}</span> : <span className="absolute -top-0.5 -right-0.5 rounded-full bg-yuzu px-1 text-[12px] leading-[14px] font-bold text-ink">新</span>}
+          </NavLink>
+        ))}
+      </div>
     </div>
   );
 }
