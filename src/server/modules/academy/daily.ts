@@ -137,8 +137,8 @@ export async function answerDaily(sql: Sql, l: Learner, raw: unknown, today: str
   const input = parse(AnswerInput, raw);
   return withTx(sql, async (tx) => {
     await lockLearner(tx, l.id);
-    const [had] = await tx<{ staffId: number; questionId: number; grade: FsrsGrade; correct: boolean | null; dueOn: string }[]>`
-      SELECT staff_id, question_id, grade, correct, due_on FROM academy_reviews WHERE client_key = ${input.clientKey}`;
+    const [had] = await tx<{ staffId: number; questionId: number; grade: FsrsGrade; correct: boolean | null; dueOn: string; shownAnswer: number[] | null }[]>`
+      SELECT staff_id, question_id, grade, correct, due_on, shown_answer FROM academy_reviews WHERE client_key = ${input.clientKey}`;
     const stats = await todayStats(tx, l.id, today);
     const pool = had ? [] : await candidates(tx, l, today, ACADEMY_DAILY_TARGET - stats.done, ACADEMY_DAILY_NEW_MAX - stats.fresh, input.kinds);
     if (had) {
@@ -148,7 +148,9 @@ export async function answerDaily(sql: Sql, l: Learner, raw: unknown, today: str
         questionId: input.questionId,
         correct: had.correct,
         grade: had.grade,
-        answer: presentFor(l.id, { ...q!, questionId: input.questionId }).answer,
+        // 原样重提：照第一次给页面看的答案返回（管理员中间改过解析、版本变了也不重新打乱，测试会话报告 #119）；
+        // 8.3.5 以前记的没有这一列，按页面带回的那一版算
+        answer: had.shownAnswer ?? presentFor(l.id, { ...q!, questionId: input.questionId, version: input.version }).answer,
         answerText: q!.answerText,
         explanation: q!.explanation,
         dueOn: had.dueOn,
@@ -171,7 +173,18 @@ export async function answerDaily(sql: Sql, l: Learner, raw: unknown, today: str
       correct = academyIsCorrect(q.kind, input.choice, presentFor(l.id, q).answer);
       grade = correct ? 3 : 1;
     }
-    const { dueOn } = await recordPractice(tx, l.id, { questionId: q.questionId, kind: q.kind, skill: q.skill, grade, correct, source: 'daily', clientKey: input.clientKey, today });
+    const shown = presentFor(l.id, q).answer;
+    const { dueOn } = await recordPractice(tx, l.id, {
+      questionId: q.questionId,
+      kind: q.kind,
+      skill: q.skill,
+      grade,
+      correct,
+      source: 'daily',
+      clientKey: input.clientKey,
+      today,
+      shownAnswer: q.kind === 'recall' ? null : shown,
+    });
     const doneToday = stats.done + 1;
     // 答够了，或今天已经没有别的题可练：给今天的学分
     const finished = doneToday >= ACADEMY_DAILY_TARGET || pool.length <= 1;

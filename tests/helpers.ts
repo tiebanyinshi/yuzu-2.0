@@ -489,6 +489,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '784_canteen_web_retired.sql',
   '785_academy_humanities.sql',
   '786_academy_qtypes.sql',
+  '787_academy_review_shown_answer.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
