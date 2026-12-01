@@ -2,7 +2,7 @@
 //   npx tsx scripts/check-academy-pack.ts src/server/academy-packs/phil-01.md [更多文件…]
 // 解析不过的列出行号；解析过了再报结构（课时数、每课分钟、题数与三档难度、题型分布）和内容红线。全过退出 0。
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { parseCourseFile } from '../src/server/modules/academy/pack-format';
 
 let failed = false;
@@ -27,6 +27,15 @@ for (const file of process.argv.slice(2)) {
   if (/1[3-9]\d{9}/.test(text)) issues.push('出现像手机号的数字');
   if (/希尔顿|欢朋|Hilton|Hampton/i.test(text)) issues.push('出现别家品牌');
   if (/治愈|根治|包治/.test(articles.map((l) => l.body.replace(/:::ban[\s\S]*?\n:::/g, '')).join('\n'))) issues.push('课文里有疗效承诺的词');
+  // 看图块（8.3.4）：图在 media/ 里、不超过 200 KB、登记在 media/CREDITS.md
+  const mediaDir = new URL('../src/server/academy-packs/media/', import.meta.url);
+  const credits = existsSync(new URL('CREDITS.md', mediaDir)) ? readFileSync(new URL('CREDITS.md', mediaDir), 'utf8') : '';
+  for (const m of course.lessons.flatMap((l) => [...l.body.matchAll(/^图[:：]\s*(\S+)\s*$/gm)].map((x) => x[1]!))) {
+    const f = new URL(m, mediaDir);
+    if (!existsSync(f)) issues.push(`图 ${m} 不在 src/server/academy-packs/media/`);
+    else if (statSync(f).size > 200 * 1024) issues.push(`图 ${m} 超过 200 KB`);
+    if (!credits.includes(`\`${m}\``)) issues.push(`图 ${m} 没登记在 media/CREDITS.md（文件名写成 \`${m}\`）`);
+  }
   const kinds = course.questions.reduce<Record<string, number>>((m, q) => ((m[q.kind] = (m[q.kind] ?? 0) + 1), m), {});
   const minutes = course.lessons.map((l) => `${l.kind === 'quiz' ? '测验' : l.key}:${l.minutes}`).join(' ');
   console.log(

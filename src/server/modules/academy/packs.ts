@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
+import { ACADEMY_MEDIA_FILE_RE } from '@shared/academy-markup';
 import { ACADEMY_COVERS, type AcademyPackImportResult, type AcademyPackPath, type AcademyPackState, type AcademyPackStatus, type AcademyStatus } from '@shared/academy';
 import type { Db, Sql, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -22,6 +23,18 @@ import { settlePathForAll } from './progress';
 function packsDir(): URL {
   for (const u of [new URL('./academy-packs/', import.meta.url), new URL('../../academy-packs/', import.meta.url)]) if (existsSync(u)) return u;
   throw new Error('找不到学堂内置课件包目录 academy-packs');
+}
+
+/**
+ * 看图块的图片（8.3.4，docs/V830_ACADEMY_HUMANITIES.md 第 6 节）：academy-packs/media/ 里的公有领域作品图，出处登记在 media/CREDITS.md。
+ * 不要登录也能取（小程序的图片组件带不了登录信息；图都是公有领域的），文件名只认课件里允许的样子。
+ */
+export function academyMedia(file: string): { body: Buffer; type: string } | null {
+  if (!ACADEMY_MEDIA_FILE_RE.test(file)) return null;
+  const url = new URL(`media/${file}`, packsDir());
+  if (!existsSync(url)) return null;
+  const ext = file.slice(file.lastIndexOf('.') + 1);
+  return { body: readFileSync(url), type: ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg' };
 }
 
 const AssignSpec = z.object({

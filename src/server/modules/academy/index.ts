@@ -8,6 +8,7 @@ import { guard } from '../../auth/guard';
 import { ctxOf, type Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { DEFAULT_STORE_ID } from '../../lib/store-context';
+import { notFound } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
 import {
   adminAssignments,
@@ -27,19 +28,26 @@ import {
   updatePath,
 } from './admin';
 import { askTutor, generateQuestions, importQuestionTable, tutorHistory } from './ai';
-import { adminQuestions, createQuestion, quizResult, quizSummary, startQuiz, submitQuiz, updateQuestion } from './assess';
+import { adminQuestions, ClientKinds, createQuestion, quizResult, quizSummary, startQuiz, submitQuiz, updateQuestion } from './assess';
 import { courseDetail, home, lessonView, listCourses, listPaths, pathDetail } from './catalog';
 import { adminCertificates, coachQueue, lessonVersionOf, myDetail, practicalItems, revokeCertificate, signOff, signoffsOf } from './coach';
 import { answerDaily, dailySet } from './daily';
 import { ACADEMY_MANAGE, learnerGuard, learnerOf } from './learner';
 import { completeLesson, pingLesson, rateCourse } from './progress';
-import { importPacks, packStatus } from './packs';
+import { academyMedia, importPacks, packStatus } from './packs';
 import { rank } from './rank';
 
 const CourseQuery = z.object({ category: z.enum(ACADEMY_CATEGORIES).optional(), q: z.string().trim().max(30).optional() });
+/** 客户端能做的新题型（8.3.4）：员工小程序端口的课时回包也按它过滤 */
+export { ClientKinds };
+/** 看图块的图（8.3.4）：按文件名安全读（只认 academy-packs/media/ 里合规的文件名），员工小程序端口另挂一个不要登录的地址用（员工小程序线） */
+export { academyMedia };
+
+const DailyQuery = z.object({ kinds: ClientKinds });
+const MediaParam = z.object({ file: z.string().max(80) });
 const PingInput = z.object({ seconds: z.number().int().min(0).max(600) });
 const FeedbackInput = z.object({ rating: z.number().int().min(1, '评 1–5 星').max(5, '评 1–5 星'), comment: z.string().trim().max(300, '最多 300 个字').default('') });
-const QuizStart = z.object({ clientKey: z.uuid('操作编号不正确') });
+const QuizStart = z.object({ clientKey: z.uuid('操作编号不正确'), kinds: ClientKinds });
 const RankQuery = z.object({
   board: z.enum(['credits', 'minutes']).default('credits'),
   period: z.enum(['month', 'all']).default('month'),
@@ -72,11 +80,11 @@ export function registerAcademyRoutes(app: FastifyInstance, deps: Deps) {
   );
   app.post('/api/academy/lessons/:id/complete', { preHandler: learner }, async (req) => completeLesson(sql, await learnerOf(sql, req.actor), parse(idParam, req.params).id, today()));
   app.post('/api/academy/lessons/:id/quiz', { preHandler: learner }, async (req) =>
-    startQuiz(sql, await learnerOf(sql, req.actor), parse(idParam, req.params).id, parse(QuizStart, req.body ?? {}).clientKey),
+    startQuiz(sql, await learnerOf(sql, req.actor), parse(idParam, req.params).id, parse(QuizStart, req.body ?? {}).clientKey, parse(QuizStart, req.body ?? {}).kinds),
   );
   app.post('/api/academy/attempts/:id/submit', { preHandler: learner }, async (req) => submitQuiz(sql, await learnerOf(sql, req.actor), parse(idParam, req.params).id, req.body, today()));
   app.get('/api/academy/attempts/:id', { preHandler: learner }, async (req) => quizResult(sql, await learnerOf(sql, req.actor), parse(idParam, req.params).id));
-  app.get('/api/academy/daily', { preHandler: learner }, async (req) => dailySet(sql, await learnerOf(sql, req.actor), today()));
+  app.get('/api/academy/daily', { preHandler: learner }, async (req) => dailySet(sql, await learnerOf(sql, req.actor), today(), parse(DailyQuery, req.query ?? {}).kinds));
   app.post('/api/academy/daily/answer', { preHandler: learner }, async (req) => answerDaily(sql, await learnerOf(sql, req.actor), req.body, today()));
   app.get('/api/academy/me', { preHandler: learner }, async (req) => myDetail(sql, await learnerOf(sql, req.actor), req.actor, today()));
   app.get('/api/academy/coach', { preHandler: learner }, async (req) => coachQueue(sql, req.actor));
@@ -88,6 +96,13 @@ export function registerAcademyRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/academy/rank', { preHandler: learner }, async (req) => {
     const q = parse(RankQuery, req.query ?? {});
     return rank(sql, { staffId: req.actor.id, ...q, storeId: req.actor.storeId ?? DEFAULT_STORE_ID, today: today(), timeZone: config.timezone });
+  });
+
+  // ── 看图块的图片（8.3.4）：公有领域作品图，不要登录（小程序的图片组件带不了登录信息） ──
+  app.get('/academy-media/:file', async (req, reply) => {
+    const m = academyMedia(parse(MediaParam, req.params).file);
+    if (!m) throw notFound('没有这张图');
+    return reply.header('cache-control', 'public, max-age=86400').type(m.type).send(m.body);
   });
 
   // ── 管理端 ──

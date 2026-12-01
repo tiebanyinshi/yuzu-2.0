@@ -16,8 +16,8 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Skeleton, Textarea } from '../../components/ui';
-import { ChoiceList } from './ArticleView';
-import { academyKeys, minutesText, useAcademyOp, useAcademyDaily, useAcademyMe, useAcademyRefresh } from './data';
+import { answerComplete, ChoiceList } from './ArticleView';
+import { ACADEMY_CLIENT_KINDS, academyKeys, minutesText, useAcademyOp, useAcademyDaily, useAcademyMe, useAcademyRefresh } from './data';
 import { AcademyFrame, AcademyOpsPanel, ProgressBar } from './parts';
 
 /** onAnswered：记上了（顶上「今天做了几题」马上跟着变）；onDone：看完对错、点了「下一题」（问答卡评完就算） */
@@ -37,7 +37,7 @@ function DailyCard({ item, onAnswered, onDone }: { item: AcademyDailyItem; onAns
         key,
         method: 'POST',
         url: '/api/academy/daily/answer',
-        body: { clientKey: key, questionId: item.questionId, version: item.version, ...body },
+        body: { clientKey: key, questionId: item.questionId, version: item.version, kinds: ACADEMY_CLIENT_KINDS, ...body },
         summary: `每日一练「${item.stem.slice(0, 16)}」`,
       });
       setAnswer(r);
@@ -89,7 +89,13 @@ function DailyCard({ item, onAnswered, onDone }: { item: AcademyDailyItem; onAns
         )
       ) : (
         <>
-          <ChoiceList q={{ kind: item.kind, options: item.options, answer: answer?.answer }} chosen={chosen} onChange={setChosen} reveal={!!answer} testId="academy-daily-choices" />
+          <ChoiceList
+            q={{ kind: item.kind, options: item.options, rights: item.rights, answer: answer?.answer }}
+            chosen={chosen}
+            onChange={setChosen}
+            reveal={!!answer}
+            testId="academy-daily-choices"
+          />
           {answer ? (
             <>
               <p className={cn('text-[15px] font-bold', answer.correct ? 'text-pine' : 'text-clay')}>{answer.correct ? '答对了' : '答错了，明天再练一次'}</p>
@@ -99,7 +105,7 @@ function DailyCard({ item, onAnswered, onDone }: { item: AcademyDailyItem; onAns
               </Button>
             </>
           ) : (
-            <Button variant="primary" className="w-full" disabled={!chosen.length} loading={busy} onClick={() => void send({ choice: chosen })} data-testid="academy-daily-submit">
+            <Button variant="primary" className="w-full" disabled={!answerComplete(item, chosen)} loading={busy} onClick={() => void send({ choice: chosen })} data-testid="academy-daily-submit">
               提交
             </Button>
           )}

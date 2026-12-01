@@ -27,6 +27,8 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': { target: `http://127.0.0.1:${process.env.PORT ?? 8080}`, changeOrigin: false },
+      // 学堂看图块的图（8.3.4）：在后端的 academy-packs/media/，开发时也转给后端（Codex 审查 #117）
+      '/academy-media': { target: `http://127.0.0.1:${process.env.PORT ?? 8080}`, changeOrigin: false },
     },
   },
 });

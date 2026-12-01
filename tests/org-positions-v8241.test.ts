@@ -184,12 +184,12 @@ describe('保安部与技术支持部', () => {
     const guardCard = await card('BA01', '保安甲', guard);
     const chiefCard = await card('BA02', '保安乙', chief);
     const other = await card('QT01', '前厅同事', await phoneAccount('13700000021', '前厅同事', 'front.staff'));
-    expect(await patrolAccess(ctx.sql, guardCard)).toEqual({ scan: true, view: false });
-    expect(await patrolAccess(ctx.sql, chiefCard)).toEqual({ scan: true, view: true });
-    expect(await patrolAccess(ctx.sql, other)).toEqual({ scan: false, view: false });
+    expect(await patrolAccess(ctx.sql, guardCard, { read: false, manage: false })).toEqual({ scan: true, view: false });
+    expect(await patrolAccess(ctx.sql, chiefCard, { read: false, manage: false })).toEqual({ scan: true, view: true });
+    expect(await patrolAccess(ctx.sql, other, { read: false, manage: false })).toEqual({ scan: false, view: false });
     const s = await staffByUser('13700000061');
     expect((await owner('PUT', `/api/staff/${s.id}`, { displayName: s.displayName, active: true, position: 'front.staff' })).status).toBe(200);
-    expect(await patrolAccess(ctx.sql, guardCard)).toEqual({ scan: false, view: false });
+    expect(await patrolAccess(ctx.sql, guardCard, { read: false, manage: false })).toEqual({ scan: false, view: false });
   });
 });
 

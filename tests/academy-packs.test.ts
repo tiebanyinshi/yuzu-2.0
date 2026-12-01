@@ -1,6 +1,8 @@
 // 汤崎学堂的内置课件包（docs/ACADEMY.md 第 6 节，PENDING_DECISIONS XT11）：每一份都能解析、结构够、守住内容红线；表格导入题的解析。不要数据库。
 
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { parseAcademyMarkup } from '../src/shared/academy-markup';
 import { ACADEMY_PACK_STATE_LABELS } from '../src/shared/academy';
 import { parseQuestionTable } from '../src/shared/academy-table';
 import { loadPacks } from '../src/server/modules/academy/packs';
@@ -8,10 +10,21 @@ import { loadPacks } from '../src/server/modules/academy/packs';
 const packs = loadPacks();
 
 describe('学堂内置课件包', () => {
-  it('25 门课都能解析；八张地图引用的课都在；每门课有测验、题够抽，题库三档难度都有', () => {
-    expect(packs.courses).toHaveLength(25);
+  it('35 门课都能解析；十张地图引用的课都在；每门课有测验、题够抽，题库三档难度都有', () => {
+    expect(packs.courses).toHaveLength(35);
     expect(Object.values(ACADEMY_PACK_STATE_LABELS)).toEqual(['还没导入', '已导入', '有新内容', '本地改过']);
-    expect(packs.paths.map((p) => p.code)).toEqual(['new-hire', 'front-growth', 'bath-growth', 'wellness-growth', 'dining-growth', 'safety-annual', 'lead-growth', 'spa-general']);
+    expect(packs.paths.map((p) => p.code)).toEqual([
+      'new-hire',
+      'front-growth',
+      'bath-growth',
+      'wellness-growth',
+      'dining-growth',
+      'safety-annual',
+      'lead-growth',
+      'spa-general',
+      'phil-history',
+      'art-history',
+    ]);
     for (const c of packs.courses) {
       const quiz = c.lessons.find((l) => l.kind === 'quiz');
       expect(quiz, c.code).toBeTruthy();
@@ -22,10 +35,12 @@ describe('学堂内置课件包', () => {
     }
   });
 
-  it('人文素养（8.3.1，docs/V830_ACADEMY_HUMANITIES.md 第 4 节）：世界哲学史、世界艺术史第 1–4 单元；每课有课中小测，每单元有记忆卡、情景、时间线、对照表与开放思考题', () => {
+  it('人文素养（8.3.1–8.3.2，docs/V830_ACADEMY_HUMANITIES.md 第 4、5 节）：两门课各 8 单元 + 结业考；每课有课中小测，每单元有记忆卡、情景、时间线、对照表与开放思考题；两张地图全员必修 180 天', () => {
     const hum = packs.courses.filter((c) => c.category === 'humanities');
-    expect(hum.map((c) => c.code)).toEqual(['phil-01', 'phil-02', 'phil-03', 'phil-04', 'art-01', 'art-02', 'art-03', 'art-04']);
+    const units = (p: string) => [...Array.from({ length: 8 }, (_, i) => `${p}-0${i + 1}`), `${p}-final`];
+    expect(hum.map((c) => c.code)).toEqual([...units('phil'), ...units('art')]);
     for (const c of hum) {
+      const final = c.code.endsWith('-final');
       const articles = c.lessons.filter((l) => l.kind === 'article');
       expect(articles, c.code).toHaveLength(3);
       for (const l of articles) {
@@ -36,16 +51,38 @@ describe('学堂内置课件包', () => {
       }
       const body = articles.map((l) => l.body).join('\n');
       for (const block of [':::cards', ':::scenario', ':::steps', ':::table']) expect(body, `${c.code} ${block}`).toContain(block);
+      // 单元测验 5 题 80 分；结业考 20 题 70 分（RW4），题库覆盖全部单元
       expect(
         c.lessons.find((l) => l.kind === 'quiz'),
         c.code,
-      ).toMatchObject({ quizCount: 5, quizPass: 80 });
-      expect(c.questions.length, c.code).toBeGreaterThanOrEqual(16);
+      ).toMatchObject(final ? { quizCount: 20, quizPass: 70 } : { quizCount: 5, quizPass: 80 });
+      expect(c.questions.length, c.code).toBeGreaterThanOrEqual(final ? 36 : 16);
+      if (final) expect(new Set(c.questions.map((q) => q.skill)).size, c.code).toBeGreaterThanOrEqual(8);
       expect(c.questions.filter((q) => q.kind === 'recall').length, c.code).toBeGreaterThanOrEqual(2);
       expect(
         c.questions.every((q) => q.explanation || q.kind === 'recall'),
         `${c.code} 每题有解析`,
       ).toBe(true);
+    }
+    for (const p of ['phil', 'art']) {
+      const path = packs.paths.find((x) => x.code === `${p}-history`)!;
+      expect(path.courses).toEqual(units(p));
+      expect(path.assign).toEqual([{ audience: 'all', required: true, dueDays: 180 }]);
+    }
+  });
+
+  it('看图（8.3.4）：课件里用到的图都在 media/、都登记在 CREDITS.md、每张不超过 200 KB；media/ 里没有没用到的图', () => {
+    const dir = new URL('../src/server/academy-packs/media/', import.meta.url);
+    const credits = readFileSync(new URL('CREDITS.md', dir), 'utf8');
+    const used = new Set(packs.courses.flatMap((c) => c.lessons.flatMap((l) => parseAcademyMarkup(l.body).blocks.flatMap((b) => (b.type === 'figure' ? [b.src.replace('/academy-media/', '')] : [])))));
+    const files = readdirSync(dir).filter((f) => f !== 'CREDITS.md');
+    for (const f of used) {
+      expect(files, f).toContain(f);
+      expect(credits, f).toContain(`\`${f}\``);
+    }
+    for (const f of files) {
+      expect(used.has(f), `${f} 没被课件用到`).toBe(true);
+      expect(statSync(new URL(f, dir)).size, f).toBeLessThanOrEqual(200 * 1024);
     }
   });
 
