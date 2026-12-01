@@ -15,6 +15,7 @@ import { NavLink } from 'react-router';
 import { deskEntries } from '@shared/frontdesk';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 
 type PageKey = 'frontdesk' | 'cashier' | 'order' | 'clockroom' | 'rooms';
 
@@ -32,12 +33,12 @@ function useFrontlinePages() {
   const can = useCan();
   const desks = deskEntries(session.permissions);
   return [
-    { to: '/crm/new/frontdesk', key: 'frontdesk' as PageKey, name: '发卡台', icon: ConciergeBell, show: can('frontdesk.read') && desks.issue },
-    { to: '/crm/new/cashier', key: 'cashier' as PageKey, name: '收银台', icon: Banknote, show: can('frontdesk.read') && desks.cashier },
-    { to: '/crm/new/order', key: 'order' as PageKey, name: '点单', icon: UtensilsCrossed, show: session.dining && can('dining.order') },
+    { to: FRONTLINE_PATHS.frontdesk, key: 'frontdesk' as PageKey, name: '发卡台', icon: ConciergeBell, show: can('frontdesk.read') && desks.issue },
+    { to: FRONTLINE_PATHS.cashier, key: 'cashier' as PageKey, name: '收银台', icon: Banknote, show: can('frontdesk.read') && desks.cashier },
+    { to: FRONTLINE_PATHS.order, key: 'order' as PageKey, name: '点单', icon: UtensilsCrossed, show: session.dining && can('dining.order') },
     // 前端线第二波：房态、钟房（谁看得到照旧版的入口）
-    { to: '/crm/new/rooms', key: 'rooms' as PageKey, name: '房态', icon: BedDouble, show: canSeeRooms(session, can) },
-    { to: '/crm/new/clockroom', key: 'clockroom' as PageKey, name: '钟房', icon: Hourglass, show: session.technicians && can('technician.dispatch') },
+    { to: FRONTLINE_PATHS.rooms, key: 'rooms' as PageKey, name: '房态', icon: BedDouble, show: canSeeRooms(session, can) },
+    { to: FRONTLINE_PATHS.clockroom, key: 'clockroom' as PageKey, name: '钟房', icon: Hourglass, show: session.technicians && can('technician.dispatch') },
   ].filter((x) => x.show);
 }
 

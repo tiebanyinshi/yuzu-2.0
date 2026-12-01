@@ -322,6 +322,9 @@ function blockView(b: AcademyBlock, i: number): BlockView | null {
     }
     case 'question':
       return null;
+    // 8.3.4 主线加的看图块：这一版还不显示（图片地址、合法域名等员工小程序线接的时候再定）
+    case 'figure':
+      return null;
   }
 }
 

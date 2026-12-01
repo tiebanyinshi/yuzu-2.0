@@ -143,6 +143,13 @@ describe('写法约定', () => {
     }
   });
 
+  it('登录、改密码、我的页不再让人用柚子饭堂的账号（1.8.2 起停用，登录只认手机号）', () => {
+    for (const p of ['pages/login/index.wxml', 'pages/password/index.wxml', 'pages/me/index.wxml', 'pages/me/index.ts']) {
+      const text = read(join(SRC, p)).replace(/\/\/.*$/gm, '');
+      expect(/柚子饭堂(的)?(账号|密码)|饭堂账号|饭堂密码|柚子的账号/.test(text), p).toBe(false);
+    }
+  });
+
   it('sitemap 全部不收录；隐私接口只声明要用的', () => {
     const sitemap = JSON.parse(read(join(SRC, 'sitemap.json'))) as { rules: { action: string; page: string }[] };
     expect(sitemap.rules).toEqual([{ action: 'disallow', page: '*' }]);

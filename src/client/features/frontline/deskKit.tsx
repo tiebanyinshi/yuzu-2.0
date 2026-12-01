@@ -16,16 +16,20 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   const [text, setText] = useState('');
   const live = useRef<Ask | null>(null);
   live.current = ask;
+  /** 弹出后稍等一下再聚焦输入框的定时器：问答先一步关掉（刚弹出就按 Esc）就取消，不把焦点留在输入框里 */
+  const focusTimer = useRef(0);
 
   const askFor = (a: Omit<Ask, 'resolve'>) =>
     new Promise<string | null>((resolve) => {
       setCur(0);
       setText('');
       setAsk({ ...a, resolve });
-      window.setTimeout(() => inputRef.current?.focus(), 30);
+      window.clearTimeout(focusTimer.current);
+      focusTimer.current = window.setTimeout(() => inputRef.current?.focus(), 30);
     });
   const done = (value: string | null) => {
     const a = live.current;
+    window.clearTimeout(focusTimer.current);
     setAsk(null);
     setText('');
     a?.resolve(value);

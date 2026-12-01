@@ -7,14 +7,15 @@
 import { z } from 'zod';
 import { ACADEMY_DAILY_CREDITS, ACADEMY_DAILY_NEW_MAX, ACADEMY_DAILY_TARGET, type AcademyDaily, type AcademyDailyAnswer, type AcademyDailyItem } from '@shared/academy';
 import type { FsrsGrade } from '@shared/academy-algo';
-import type { AcademyQuestionKind } from '@shared/academy-markup';
+import { academyIsCorrect, academyPresent, ACADEMY_NEW_KINDS, isSequenceKind, type AcademyQuestionKind } from '@shared/academy-markup';
 import { shiftDate } from '@shared/labels';
 import type { Db, Sql } from '../../db';
 import { badRequest, conflict } from '../../lib/errors';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { assignmentMatches, courseListed, type Learner } from './learner';
-import { recordPractice, sameChoice } from './memory';
+import { allowedNewKinds, ClientKinds } from './assess';
+import { recordPractice } from './memory';
 import { awardCredits, lockLearner } from './progress';
 
 /** 营业日 → 学分流水的编号（yyyymmdd） */
@@ -50,13 +51,18 @@ async function todayStats(db: Db, staffId: number, today: string) {
   return r!;
 }
 
-/** 今天还能练的题：到期的卡（今天在每日一练里练过的不再出）+ 新题（今天的新题名额以内） */
-async function candidates(db: Db, l: Learner, today: string, limit: number, freshLeft: number): Promise<Candidate[]> {
+/** 排序、配对题在每日一练里的打乱：同一个人、同一道题的同一版总是同一个顺序（出题、判分、原样重提对得上） */
+const dailySeed = (staffId: number, c: { questionId: number; version: number }) => `daily:${staffId}:${c.questionId}:${Number(c.version)}`;
+const presentFor = (staffId: number, c: Candidate) => (isSequenceKind(c.kind) ? academyPresent(c, dailySeed(staffId, c)) : { options: c.options, answer: c.answer });
+
+/** 今天还能练的题：到期的卡（今天在每日一练里练过的不再出）+ 新题（今天的新题名额以内）；客户端不会做的新题型不出（8.3.4） */
+async function candidates(db: Db, l: Learner, today: string, limit: number, freshLeft: number, kinds: Set<string>): Promise<Candidate[]> {
   if (limit <= 0) return [];
+  const kindOk = db`(q.kind NOT IN ${db(ACADEMY_NEW_KINDS as string[])} OR q.kind IN ${db(['', ...allowedNewKinds(kinds)])})`;
   const due = await db<Omit<Candidate, 'isNew'>[]>`
     SELECT ${CANDIDATE_COLS(db)} FROM academy_cards k
     JOIN academy_questions q ON q.id = k.question_id JOIN academy_courses c ON c.id = q.course_id
-    WHERE k.staff_id = ${l.id} AND k.due_on <= ${today} AND q.status = 'active' AND ${courseListed(db, l)}
+    WHERE k.staff_id = ${l.id} AND k.due_on <= ${today} AND q.status = 'active' AND ${courseListed(db, l)} AND ${kindOk}
       AND NOT EXISTS (SELECT 1 FROM academy_reviews r WHERE r.staff_id = ${l.id} AND r.question_id = q.id AND r.reviewed_on = ${today} AND r.source = 'daily')
     ORDER BY k.due_on, k.stability, q.id LIMIT ${limit}`;
   const room = Math.min(limit - due.length, freshLeft);
@@ -64,7 +70,7 @@ async function candidates(db: Db, l: Learner, today: string, limit: number, fres
     room > 0
       ? await db<Omit<Candidate, 'isNew'>[]>`
           SELECT ${CANDIDATE_COLS(db)} FROM academy_questions q JOIN academy_courses c ON c.id = q.course_id
-          WHERE q.status = 'active' AND ${courseListed(db, l)} AND c.id IN (${studyingCourses(db, l)})
+          WHERE q.status = 'active' AND ${courseListed(db, l)} AND ${kindOk} AND c.id IN (${studyingCourses(db, l)})
             AND NOT EXISTS (SELECT 1 FROM academy_cards k WHERE k.staff_id = ${l.id} AND k.question_id = q.id)
           ORDER BY c.sort, c.id, q.level, q.id LIMIT ${room}`
       : [];
@@ -87,9 +93,9 @@ async function streakOf(db: Db, staffId: number, today: string): Promise<number>
   return n;
 }
 
-export async function dailySet(db: Db, l: Learner, today: string): Promise<AcademyDaily> {
+export async function dailySet(db: Db, l: Learner, today: string, kinds: Set<string> = new Set()): Promise<AcademyDaily> {
   const stats = await todayStats(db, l.id, today);
-  const items = await candidates(db, l, today, ACADEMY_DAILY_TARGET - stats.done, ACADEMY_DAILY_NEW_MAX - stats.fresh);
+  const items = await candidates(db, l, today, ACADEMY_DAILY_TARGET - stats.done, ACADEMY_DAILY_NEW_MAX - stats.fresh, kinds);
   return {
     today,
     target: ACADEMY_DAILY_TARGET,
@@ -99,7 +105,8 @@ export async function dailySet(db: Db, l: Learner, today: string): Promise<Acade
         questionId: c.questionId,
         kind: c.kind,
         stem: c.stem,
-        options: c.options,
+        options: presentFor(l.id, c).options,
+        ...(c.kind === 'match' ? { rights: academyPresent(c, dailySeed(l.id, c)).rights } : {}),
         skill: c.skill,
         courseTitle: c.courseTitle,
         isNew: c.isNew,
@@ -121,6 +128,8 @@ const AnswerInput = z.object({
   grade: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional(),
   /** 页面上显示的是这道题的哪一版（管理员改过选项、答案的拒绝，免得按旧题判新答案，Codex 审查 4c50670） */
   version: z.number().int().positive(),
+  /** 客户端能做的新题型（8.3.4，同取题时带的）：今天的题按它挑，答题时照样带 */
+  kinds: ClientKinds,
 });
 
 /** 答一题 */
@@ -131,15 +140,15 @@ export async function answerDaily(sql: Sql, l: Learner, raw: unknown, today: str
     const [had] = await tx<{ staffId: number; questionId: number; grade: FsrsGrade; correct: boolean | null; dueOn: string }[]>`
       SELECT staff_id, question_id, grade, correct, due_on FROM academy_reviews WHERE client_key = ${input.clientKey}`;
     const stats = await todayStats(tx, l.id, today);
-    const pool = had ? [] : await candidates(tx, l, today, ACADEMY_DAILY_TARGET - stats.done, ACADEMY_DAILY_NEW_MAX - stats.fresh);
+    const pool = had ? [] : await candidates(tx, l, today, ACADEMY_DAILY_TARGET - stats.done, ACADEMY_DAILY_NEW_MAX - stats.fresh, input.kinds);
     if (had) {
       if (Number(had.staffId) !== l.id || Number(had.questionId) !== input.questionId) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一题，请刷新');
-      const [q] = await tx<Candidate[]>`SELECT q.id AS question_id, q.answer, q.answer_text, q.explanation FROM academy_questions q WHERE q.id = ${input.questionId}`;
+      const [q] = await tx<Candidate[]>`SELECT q.id AS question_id, q.kind, q.options, q.answer, q.answer_text, q.explanation, q.version FROM academy_questions q WHERE q.id = ${input.questionId}`;
       return {
         questionId: input.questionId,
         correct: had.correct,
         grade: had.grade,
-        answer: q!.answer,
+        answer: presentFor(l.id, { ...q!, questionId: input.questionId }).answer,
         answerText: q!.answerText,
         explanation: q!.explanation,
         dueOn: had.dueOn,
@@ -159,7 +168,7 @@ export async function answerDaily(sql: Sql, l: Learner, raw: unknown, today: str
       correct = null;
     } else {
       if (!input.choice?.length) throw badRequest('请选答案');
-      correct = sameChoice(input.choice, q.answer);
+      correct = academyIsCorrect(q.kind, input.choice, presentFor(l.id, q).answer);
       grade = correct ? 3 : 1;
     }
     const { dueOn } = await recordPractice(tx, l.id, { questionId: q.questionId, kind: q.kind, skill: q.skill, grade, correct, source: 'daily', clientKey: input.clientKey, today });
@@ -167,6 +176,17 @@ export async function answerDaily(sql: Sql, l: Learner, raw: unknown, today: str
     // 答够了，或今天已经没有别的题可练：给今天的学分
     const finished = doneToday >= ACADEMY_DAILY_TARGET || pool.length <= 1;
     const credits = finished ? await awardCredits(tx, l.id, ACADEMY_DAILY_CREDITS, 'daily', dayNo(today), `每日一练 ${today}`) : 0;
-    return { questionId: q.questionId, correct, grade, answer: q.answer, answerText: q.answerText, explanation: q.explanation, dueOn, doneToday, target: ACADEMY_DAILY_TARGET, credits };
+    return {
+      questionId: q.questionId,
+      correct,
+      grade,
+      answer: presentFor(l.id, q).answer,
+      answerText: q.answerText,
+      explanation: q.explanation,
+      dueOn,
+      doneToday,
+      target: ACADEMY_DAILY_TARGET,
+      credits,
+    };
   });
 }

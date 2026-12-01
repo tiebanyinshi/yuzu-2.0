@@ -18,7 +18,7 @@ import {
   type AcademyTutorAnswer,
   type AcademyTutorView,
 } from '@shared/academy';
-import { parseAcademyMarkup } from '@shared/academy-markup';
+import { ACADEMY_QUESTION_KIND_LABELS, parseAcademyMarkup } from '@shared/academy-markup';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
@@ -27,8 +27,8 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, Skeleton, Textarea } from '../../components/ui';
 import { AcademyFrame, AcademyOpsPanel, PendingLock, ProgressBar, useOpPending } from './parts';
-import { ArticleView, ChoiceList } from './ArticleView';
-import { academyKeys, COVER_CLASS, useAcademyOp, useAcademyCourse, useAcademyLesson, useAcademyRefresh, useStudyTimer } from './data';
+import { answerComplete, ArticleView, ChoiceList } from './ArticleView';
+import { ACADEMY_CLIENT_KINDS, academyKeys, COVER_CLASS, useAcademyOp, useAcademyCourse, useAcademyLesson, useAcademyRefresh, useStudyTimer } from './data';
 import { useTrainingFiles } from '../training/TrainingPages';
 import { TrainingViewer } from '../training/TrainingViewer';
 
@@ -383,7 +383,7 @@ function QuizLesson({ view }: { view: AcademyLessonView }) {
         key: startKey.current,
         method: 'POST',
         url: `/api/academy/lessons/${view.lesson.id}/quiz`,
-        body: { clientKey: startKey.current },
+        body: { clientKey: startKey.current, kinds: ACADEMY_CLIENT_KINDS },
         summary: `开始测验「${view.lesson.title}」`,
       });
       startKey.current = null;
@@ -405,7 +405,8 @@ function QuizLesson({ view }: { view: AcademyLessonView }) {
         key: `quiz-${quiz.attemptId}`,
         method: 'POST',
         url: `/api/academy/attempts/${quiz.attemptId}/submit`,
-        body: { answers },
+        // 配对题没选全的（-1）按没答交（算错）
+        body: { answers: answers.map((a) => (a.some((x) => x < 0) ? [] : a)) },
         summary: `交卷「${view.lesson.title}」`,
       });
       setResult(r);
@@ -431,7 +432,7 @@ function QuizLesson({ view }: { view: AcademyLessonView }) {
             <p className="mb-2 text-[15px] font-semibold text-ink">
               {i + 1}. {it.stem}
             </p>
-            <ChoiceList q={{ kind: it.kind, options: it.options, answer: it.answer }} chosen={it.chosen} onChange={() => undefined} reveal />
+            <ChoiceList q={{ kind: it.kind, options: it.options, rights: it.rights, answer: it.answer }} chosen={it.chosen} onChange={() => undefined} reveal />
             {it.explanation && <p className="mt-2 text-[14px] text-ink-2">解析：{it.explanation}</p>}
           </Card>
         ))}
@@ -453,12 +454,20 @@ function QuizLesson({ view }: { view: AcademyLessonView }) {
           <Card key={q.id} className="p-4">
             <p className="mb-2 text-[15px] font-semibold text-ink">
               {i + 1}. {q.stem}
-              {q.kind === 'multi' && <span className="ml-1 text-[12px] text-ink-3">（多选）</span>}
+              {q.kind !== 'single' && q.kind !== 'judge' && <span className="ml-1 text-[12px] text-ink-3">（{ACADEMY_QUESTION_KIND_LABELS[q.kind]}）</span>}
             </p>
             <ChoiceList q={q} chosen={answers[i] ?? []} onChange={(next) => setAnswers((a) => a.map((x, j) => (j === i ? next : x)))} testId={`academy-quiz-q${i}`} />
           </Card>
         ))}
-        <Button variant="primary" size="lg" className="w-full" loading={busy} disabled={answers.some((a) => !a.length)} onClick={() => void submit()} data-testid="academy-quiz-submit">
+        <Button
+          variant="primary"
+          size="lg"
+          className="w-full"
+          loading={busy}
+          disabled={quiz.questions.some((q, i) => !answerComplete(q, answers[i] ?? []))}
+          onClick={() => void submit()}
+          data-testid="academy-quiz-submit"
+        >
           交卷
         </Button>
       </div>

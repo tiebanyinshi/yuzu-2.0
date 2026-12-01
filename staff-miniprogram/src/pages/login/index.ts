@@ -5,7 +5,6 @@
 //     点书名号打开微信官方的指引；没勾时点「登录」「微信一键登录」只提示先勾选，不发请求、不触发隐私授权；勾上以后按钮才带 agreePrivacyAuthorization
 //     （同意以后第一次打卡只剩定位一个弹窗）；
 //   · 门店系统暂停了员工小程序（SP12）、连不上的，写清楚；错误留在原地；
-//   · 过渡期柚子饭堂的账号也能登录（docs/ACCOUNT_UNIFY.md 第 4 节）：登进了对上的 WCP 账号的告诉他以后用哪个 WCP 账号，只给了饭堂身份的说只能用吃饭和巡场。
 
 import { instanceTag, isProdInstance, versionText } from '../../utils/instance';
 import { isApiError, isOffline, messageOf } from '../../utils/api';

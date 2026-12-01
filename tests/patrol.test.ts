@@ -41,24 +41,26 @@ async function call<T = any>(fn: () => Promise<unknown>): Promise<{ status: numb
     throw error;
   }
 }
+/** 这里的人都是普通岗位（保安部按岗位）：没有 patrol.read / patrol.manage；有这两项的另见 tests/wcp-app-perms.test.ts */
+const NO_PERMS = { read: false, manage: false };
 const patrolOpen = async () => {
   if (!(await enabledErpModules(ctx.sql)).has('patrol')) throw new AppError(503, 'PATROL_CLOSED', '巡场还没开');
 };
 /** 员工小程序端的三件事：工作台里巡场的入口、这一天、打卡（员工小程序端口另外先核对登录与员工食堂开着） */
 const apps = async (who: Person) => {
   if (!(await enabledErpModules(ctx.sql)).has('patrol')) return [];
-  const a = await patrolAccess(ctx.sql, who.id);
+  const a = await patrolAccess(ctx.sql, who.id, NO_PERMS);
   return [...(a.scan ? ['patrol'] : []), ...(a.view ? ['patrolLog'] : [])];
 };
 const dayOf = (who: Person, query: Record<string, string> = {}) =>
   call(async () => {
     await patrolOpen();
-    return patrolDayPortal(ctx.sql, config, who.me, query, nowMs);
+    return patrolDayPortal(ctx.sql, config, who.me, NO_PERMS, query, nowMs);
   });
 const checkin = (who: Person, body: Record<string, unknown>) =>
   call(async () => {
     await patrolOpen();
-    return recordPatrolCheckin({ sql: ctx.sql, config }, who.me, body, nowMs);
+    return recordPatrolCheckin({ sql: ctx.sql, config }, who.me, NO_PERMS, body, nowMs);
   });
 const admin = <T = any>(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown, cookie = ctx.owner) => api<T>(ctx.app, cookie, method, url, payload);
 

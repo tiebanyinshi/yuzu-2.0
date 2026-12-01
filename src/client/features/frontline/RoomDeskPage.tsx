@@ -50,6 +50,7 @@ import { RoomCard } from '../room-center/RoomCard';
 import { TodayBookings } from '../room-center/TodayBookings';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks, canSeeRooms } from './FrontlineNav';
+import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
 import { IdleBox, KeyButtons, OrderBox, RecentBox, RoomDetailBox, TagAlertsBar, TechBox } from './RoomDeskSide';
 import { useHotelOps } from './roomDeskHotel';
 import { useRoomOps } from './roomDeskOps';
@@ -691,12 +692,12 @@ export function RoomDeskPage() {
           });
     const g = r.guests.find((x) => String(x.visitId) === picked);
     if (!g) return;
-    navigate(`/crm/new/order?tag=${encodeURIComponent(g.tagCode)}&room=${encodeURIComponent(r.code)}`);
+    navigate(`${FRONTLINE_PATHS.order}?tag=${encodeURIComponent(g.tagCode)}&room=${encodeURIComponent(r.code)}`);
   };
   /** 两个字母的命令 */
   const runCommand = async (cmd: Command) => {
     if (cmd === 'jl') return no('安排记录暂未开放', '每间房的历史在旧版房态的房间详情里；技师的钟在钟房记录里');
-    if (cmd === 'pm') return void navigate('/crm/room-center?view=map');
+    if (cmd === 'pm') return void navigate(`${LEGACY_PATHS.rooms}?view=map`);
     if (cmd === 'fx') return can('settings.manage') || can('catalog.manage') ? void navigate('/admin/spaces/room-categories') : no('房型页签在后台配', '要「系统设置」权限：请楼面主管或店长来改');
     if (cmd === 'ch') return no('撤回房态只有客房有', '客房的房态在旧版房态里改、撤回');
     if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');
@@ -929,7 +930,7 @@ export function RoomDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to="/crm/room-center" className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="room-old">
+        <NavLink to={LEGACY_PATHS.rooms} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="room-old">
           旧版房态
         </NavLink>
         <FrontlineLinks current="rooms" />

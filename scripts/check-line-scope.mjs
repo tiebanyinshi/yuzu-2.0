@@ -171,6 +171,9 @@ export const FRONT_REGISTRY = new Map([
   ['docs/README.md', '文档索引'],
 ]);
 
+/** 前端线可以自己合并的 PR 只动这几个登记处（店主 2026-12-01，docs/FRONTLINE.md 第 3 节）；动到其余登记处的由主线复核后合并 */
+export const FRONT_SELF_MERGE_REGISTRY = new Set(['CHANGELOG.md', 'docs/ROADMAP.md', 'docs/README.md']);
+
 /** 是不是前端线的 PR：标题【前端线】开头、带「前端线」标签，有一样就算（分支照旧是 claude/*，不按分支认） */
 export function isFrontLinePr({ title = '', labels = [] } = {}) {
   return title.trim().startsWith(FRONT_LINE_TITLE) || labels.some((l) => l.trim() === FRONT_LINE_LABEL);
@@ -292,7 +295,16 @@ function frontReport(changes) {
     lines.push('', '### 登记处（允许，请主线开发会话复核只是加挂接的几行、旧页面原来的行为没变）');
     for (const g of r.registry) lines.push(`- \`${g.path}\`：${g.note}`);
   }
-  lines.push('', `前端线自己的文件：${r.free.length} 个。规则见 docs/FRONTLINE.md 第 2 节。`);
+  if (r.ok) {
+    const needMainline = r.registry.filter((g) => !FRONT_SELF_MERGE_REGISTRY.has(g.path)).map((g) => g.path);
+    lines.push(
+      '',
+      needMainline.length
+        ? `**要主线合并**：改到了 ${needMainline.map((p) => `\`${p}\``).join('、')}，等主线开发会话复核以后由主线合（docs/FRONTLINE.md 第 3 节）。`
+        : '**前端线可以自己合并**：只改了前端线自己的文件（登记处只动 CHANGELOG.md、docs/ROADMAP.md、docs/README.md）；还要最后一个提交上 CI 全绿、Codex 审查没有问题（docs/FRONTLINE.md 第 3 节）。',
+    );
+  }
+  lines.push('', `前端线自己的文件：${r.free.length} 个。规则见 docs/FRONTLINE.md 第 2、3 节。`);
   return { ok: r.ok, text: lines.join('\n') };
 }
 

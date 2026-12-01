@@ -27,6 +27,7 @@ import { Kbd, Notice } from '../../components/ui';
 import { AskPanel, useAsk } from './deskKit';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { FrontlineLinks } from './FrontlineNav';
+import { LEGACY_PATHS } from './frontlinePaths';
 import { clockKey, useClockroom } from '../clockroom/ClockroomPage';
 
 type State = Exclude<TechFilter, 'all'>;
@@ -580,7 +581,7 @@ export function ClockDeskPage() {
             </span>
             <span className="ml-auto flex items-center gap-3">
               <FrontlineLinks current="clockroom" />
-              <NavLink to="/crm/clockroom" className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="clock-old">
+              <NavLink to={LEGACY_PATHS.clockroom} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="clock-old">
                 旧版钟房
               </NavLink>
             </span>
