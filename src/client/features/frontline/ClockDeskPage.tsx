@@ -12,7 +12,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, NavLink } from 'react-router';
-import { EVENT_KIND_LABELS, TECH_FILTER_LABELS, TECH_STATUS_ORDER, techFilterOf, type BoardTechnician, type ClockEvent, type ClockroomBoard, type TechFilter } from '@shared/clockroom';
+import {
+  EVENT_KIND_LABELS,
+  TECH_FILTER_LABELS,
+  TECH_STATUS_ORDER,
+  techFilterOf,
+  type BoardTechnician,
+  type ClockEvent,
+  type ClockroomBoard,
+  type PendingLine,
+  type TechFilter,
+} from '@shared/clockroom';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import { spaceLabel } from '@shared/spaces';
 import { LEAVE_TYPE_LABELS, leaveRangeText, shiftTimeText, type LeaveType } from '@shared/technician-admin';
@@ -27,6 +37,8 @@ import { Kbd, Notice } from '../../components/ui';
 import { AskPanel, useAsk } from './deskKit';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { FrontlineLinks } from './FrontlineNav';
+import { ClockPendingTable, dispatchPending } from './ClockDeskPending';
+import { useCatalog } from '../../lib/queries';
 import { LEGACY_PATHS } from './frontlinePaths';
 import { clockKey, useClockroom } from '../clockroom/ClockroomPage';
 
@@ -35,7 +47,8 @@ type TabKey = 'techs' | 'pending' | 'calls' | 'shiftOn' | 'shiftOff';
 /** 五个页签（照 demo）。后四个还没有接口：位置留着，点进去写「暂未开放」和以后这里做什么 */
 const TABS: { key: TabKey; name: string; wait?: string }[] = [
   { key: 'techs', name: '技师牌' },
-  { key: 'pending', name: '待派钟', wait: '这里列等候名单：房态页登记了、还没有技师或房间的客人，能派了一键派。暂未开放。' },
+  // 待派钟（需求方 2026-12-01）：先放柚子现成的「前台点了没派的」，等候名单以后再说
+  { key: 'pending', name: '待派钟' },
   { key: 'calls', name: '叫号记录', wait: '这里列今天每一次叫号：几点叫的、去哪间、用了几分钟到房，超过 5 分钟标红、记一笔。暂未开放。' },
   { key: 'shiftOn', name: '整班上班', wait: '这里按班组一次点到：上班、休假、推迟。柚子现在只有不分班的「全部上牌」（在技师牌页签里输 qb），按班组点到暂未开放。' },
   { key: 'shiftOff', name: '整班下班', wait: '这里按班组一次下班，还要接着做的记加班。暂未开放。' },
@@ -49,7 +62,7 @@ const KEYS: { key: string; name: string; st: 'ok' | 'wait' }[] = [
   { key: 'F6', name: '休假', st: 'ok' },
   { key: 'F7', name: '排到队尾', st: 'ok' },
   { key: 'F8', name: '今天的班', st: 'wait' },
-  { key: 'F9', name: '派待派钟', st: 'wait' },
+  { key: 'F9', name: '派待派钟', st: 'ok' },
   { key: 'F10', name: '停牌 / 复牌', st: 'ok' },
   { key: 'F12', name: '筛选', st: 'ok' },
 ];
@@ -157,6 +170,27 @@ export function ClockDeskPage() {
   const soonCount = techs.filter((t) => (!kind || kindOf(t) === kind) && soonOf(t)).length;
   const filtering = !!kind || !!status || soonOnly;
 
+  // 待派钟：选中的那一行；补派按客人认「结果待确认」（提交时带 visitIds）
+  const catalog = useCatalog();
+  const pendingLines = useMemo(() => board?.pending ?? [], [board]);
+  const [pendCur, setPendCur] = useState(0);
+  const pendOp = useFrontdeskOp<ClockroomBoard | true>({ type: 'bill_post', visitId: null, staffName: session.staff.displayName, pick: doneOnFound });
+  const runPending = async (line?: PendingLine) => {
+    const l = line ?? pendingLines[Math.min(pendCur, pendingLines.length - 1)];
+    if (!l) return no('没有待派的钟', '前台点的要技师的项目都派出去了');
+    if (pendOp.locked) return no('上一笔补派结果待确认', '先在右边处理完');
+    await dispatchPending(l, {
+      board,
+      items: catalog.data?.items ?? [],
+      kit,
+      toast,
+      op: pendOp,
+      onDone: (x, t, call) => {
+        void boardQ.refetch();
+        say(t, `已补派：${label(t)}做手牌 ${x.tagCode} 的${x.itemName}`, `${call === 'designated' ? '点钟' : '轮钟'}，前台已点、不另收费${t.busy ? '；他还在忙，要等钟' : ''}`);
+      },
+    });
+  };
   const op = useFrontdeskOp<ClockroomBoard | true>({ type: 'technician_state', visitId: null, technicianId: sel?.id ?? null, staffName: session.staff.displayName, pick: doneOnFound });
   const setBoard = (b: ClockroomBoard) => qc.setQueryData(clockKey, b);
   const say = (t: BoardTechnician | null, title: string, body?: string) => {
@@ -441,6 +475,7 @@ export function ClockDeskPage() {
   };
   const enter = async () => {
     if (kit.ask) return kit.enter();
+    if (tab === 'pending') return void runPending();
     if (tab !== 'techs') return;
     if (typedAll) return signInAll();
     if (!sel) return no(text.trim() ? `没有找到「${text.trim()}」` : '表里没有技师');
@@ -460,7 +495,8 @@ export function ClockDeskPage() {
         const k = KEYS.find((x) => x.key === e.key);
         if (!k) return no('这个键在钟房没有用', KEYS.map((x) => `${x.key} ${x.name}`).join('　'));
         if (k.st === 'wait') return no(`「${k.name}」暂未开放`);
-        if (tab !== 'techs') return no('这个页签暂未开放', '先按 Tab 回到「技师牌」');
+        if (e.key === 'F9') return void runPending();
+        if (tab !== 'techs') return no(tab === 'pending' ? '待派钟页签里：回车或 F9 补派' : '这个页签暂未开放', '技师的事先按 Tab 回到「技师牌」');
         if (e.key === 'F12') return void pickFilter();
         if (e.key !== 'F10') setArmed(null);
         if (!sel) return no('先选中一位技师', '↑ ↓ 选，或敲工号、名字');
@@ -483,6 +519,9 @@ export function ClockDeskPage() {
       } else if (e.key === 'Tab') {
         e.preventDefault();
         turnTab(e.shiftKey ? -1 : 1);
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && tab === 'pending') {
+        e.preventDefault();
+        setPendCur((c) => Math.max(0, Math.min(pendingLines.length - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && tab === 'techs') {
         e.preventDefault();
         const i = shown.findIndex((t) => t.id === sel?.id);
@@ -573,6 +612,7 @@ export function ClockDeskPage() {
                 >
                   {x.name}
                   {x.key === 'techs' && <span className="num ml-1.5 opacity-80">{techs.length}</span>}
+                  {x.key === 'pending' && pendingLines.length > 0 && <span className="num ml-1.5 opacity-80">{pendingLines.length}</span>}
                 </button>
               ))}
             </div>
@@ -586,7 +626,15 @@ export function ClockDeskPage() {
               </NavLink>
             </span>
           </div>
-          {tab !== 'techs' ? (
+          {tab === 'pending' ? (
+            <>
+              <ClockPendingTable lines={pendingLines} cur={pendCur} onPick={setPendCur} onDispatch={(l) => void runPending(l)} />
+              <div className="px-4 pb-2">
+                <PendingPanel op={pendOp} onResolved={() => void boardQ.refetch()} />
+                {pendOp.state.phase === 'error' && <Notice tone="error" title={pendOp.state.message} className="mt-2" />}
+              </div>
+            </>
+          ) : tab !== 'techs' ? (
             <div className="p-4" data-testid="clock-wait">
               <Notice tone="info" title={`「${tabNow.name}」暂未开放`}>
                 {tabNow.wait}
@@ -777,7 +825,9 @@ export function ClockDeskPage() {
                   ? (kit.ask.placeholder ?? '按数字键选，或 ↑ ↓ 再回车')
                   : tab === 'techs'
                     ? '敲工号、名字、首字母、工种、状态找技师（空格隔开是叠加）；回车列出能做的事；qb = 全部上牌'
-                    : '这个页签暂未开放；按 Tab 回到技师牌'
+                    : tab === 'pending'
+                      ? '↑ ↓ 选一条待派的钟，回车或 F9 补派；按 Tab 回到技师牌'
+                      : '这个页签暂未开放；按 Tab 回到技师牌'
               }
               aria-label={kit.ask ? kit.ask.title : '找技师'}
               autoComplete="off"
