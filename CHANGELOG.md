@@ -1,5 +1,12 @@
 # 变更记录
 
+## 主线：CI 浏览器的字体安装包缓存加固（不改版本号，随下一个版本标签发）
+
+8.3.6 合并后 main 第一次全量（[46669754161](https://github.com/tiebanyinshi/yuzu-2.0/actions/runs/46669754161)）有三台在装字体时失败：Azure 镜像取 5–8 MB 的大字体包失败、退到 `security.ubuntu.com` 又卡住。只改 `.github/actions/chromium`，`docs/TESTING.md` 第 7.6 节。
+
+- 字体安装包的缓存键不再带每周都变的运行机镜像版本号，只按 Ubuntu 版本 + Playwright 版本（换了 Playwright 版本先拿同一个 Ubuntu 版本的旧包试，核对不齐再 apt 装）。
+- 缓存没命中、要 apt 装时整次再试三次（隔 30、60 秒）；去掉对 `mirror+file:` 镜像列表不起作用的「security 源换 Azure」。
+
 ## v8.3.6 · CI 瘦身提速：浏览器验收一台机器同时跑两条通道
 
 店主 2026-12-01「CI 太慢」：一次全量 13–14.5 分钟，最长的是浏览器验收（8 组，每组一个进程按顺序跑 8–11.5 分钟），只改文档的 PR 也要等 4 分多钟的静态检查。验证一项不少，只省等待；挑测试的规则不变（PR 按风险挑、main 每次合并全量）。不加迁移，不改业务代码。详见 `docs/TESTING.md` 第 7 节，默认做法 `PENDING_DECISIONS.md` CS1–CS5。

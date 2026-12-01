@@ -241,7 +241,7 @@ E2E_MP_PORT=<小程序端口> E2E_MP_GATEWAY_KEY=<网关密钥> E2E_BASE_URL=htt
 
 1. **浏览器验收：一台机器同时跑 2 条通道**（`scripts/ci/e2e-lanes.mjs`）。测试计划先把用例分成「通道」（每条约 240 秒、只跑一个尺寸，门店电脑至多 12 条、其余尺寸每个至多 2 条），再两条一台放上机器（CI 的 job，按用时从长到短轮流放）。每条通道：同一个 PostgreSQL 服务里自己的库（第一条用 `yuzu_e2e`，第二条 `yuzu_e2e_l2`）→ 灌五块演示数据并 `cli check` → 自己的端口起应用 → `E2E_BASE_URL=… npx playwright test <这条的参数>` → 应用开着时再 `cli check`；两条的输出按行带通道编号，完整日志与应用日志在失败时上传。本机实测（4 核，与 GitHub 的运行机一样）：同样一份用例单独跑 394 秒，两条同时跑 454 秒（慢约 15%），三条同时跑 543 秒（慢约 38%）——用例里等页面的超时只有 10 秒，定每台 2 条（`scripts/test-plan.mjs` 的 `E2E_LAYOUT`）。全量现在是 18 条通道、9 台机器。两条通道同时灌演示数据时各自在一个事务里跑完全部迁移，默认的锁表（`max_locks_per_transaction` 64）不够两个一起用、报 `out of shared memory`（这个 PR 第一次跑 CI 就碰到；本机实验的库早先调过 512 没暴露），浏览器验收的数据库与集成测试一样调到 512。
 2. **CI 的一次性数据库关掉同步写盘**（`.github/actions/ci-postgres`）：集成测试、浏览器验收、演示数据、升级、员工食堂五个 job 的服务容器都用；集成测试的那台同时照旧把锁表调到 512、重启一次。本机同一批 16 个集成测试文件：32–34 秒 → 26–27 秒。
-3. **浏览器按版本缓存**（`.github/actions/chromium`）：只装无界面版（`--only-shell`，用例都是无界面跑的），缓存按 Playwright 的版本号（发版不再失效）。系统库与字体按 Playwright 自己的清单核对（`install-deps --dry-run`，与原来 `--with-deps` 装的是同一份），缺一个就照旧整套装——**字体不能省**：这个 PR 第二次跑 CI 时只看「浏览器打不打得开」、没装文泉驿等中文字体，按钮变窄（「洗护」41 像素），`e2e/ys-v8117.spec.ts` 的触屏热区检查就报了；本机装着这些字体，复现不出来。GitHub 的运行机缺的是 9 个字体包，头一次照旧 apt 装（`apt-get update` 每次现拉软件源，实测 36 秒到 288 秒不等），同时把这几个安装包按「运行机镜像版本 + Playwright 版本」缓存下来，之后直接 `dpkg -i`、再按清单核对一遍，对不上照旧 apt 装。
+3. **浏览器按版本缓存**（`.github/actions/chromium`）：只装无界面版（`--only-shell`，用例都是无界面跑的），缓存按 Playwright 的版本号（发版不再失效）。系统库与字体按 Playwright 自己的清单核对（`install-deps --dry-run`，与原来 `--with-deps` 装的是同一份），缺一个就照旧整套装——**字体不能省**：这个 PR 第二次跑 CI 时只看「浏览器打不打得开」、没装文泉驿等中文字体，按钮变窄（「洗护」41 像素），`e2e/ys-v8117.spec.ts` 的触屏热区检查就报了；本机装着这些字体，复现不出来。GitHub 的运行机缺的是 9 个字体包，头一次照旧 apt 装（`apt-get update` 每次现拉软件源，实测 36 秒到 288 秒不等），同时把这几个安装包按「Ubuntu 版本 + Playwright 版本」缓存下来（main 上存的各个 PR 都能用），之后直接 `dpkg -i`、再按清单核对一遍，对不上照旧 apt 装；apt 整次没装上隔 30、60 秒再试，一共三次。
 4. **类型检查增量、排版检查按内容缓存**：`npm run check:code`、`npm run typecheck` 带 `--incremental`（记录在 `.cache/tsc/`），`npm run format`、`format:check` 带 `--cache --cache-strategy content`（`.cache/prettier/`）；CI 用 `actions/cache` 取最近的一份。本机：类型检查全量 147 秒，有记录时改一个普通模块 35 秒、没改 10 秒，改到 `src/shared/types.ts` 这种处处在用的文件自己退回全量；排版 53 秒 → 5 秒。故意加的没用到的变量、排乱的文件照样报出来。删掉 `.cache/` 就是全量。
 5. **前端预压缩多线程并行**（`scripts/compress-assets.mjs`）：压出来的字节与原来一样（逐个文件比过摘要），本机 36 秒 → 10 秒；Docker 构建、本机 `npm run build` 也跟着快。
 6. **浏览器验收汇总**：各条通道的 `--list` 同时跑（原来一条接一条）。
@@ -280,7 +280,7 @@ DATABASE_URL=postgres://yuzu:<密码>@127.0.0.1:5432/yuzu_e2e APP_ENV=developmen
 
 1. **两条通道同时迁移，锁表不够**（第一轮）：两条通道各自在一个事务里跑完全部迁移，默认 `max_locks_per_transaction` 64 报 `out of shared memory`；浏览器验收的库与集成测试一样调到 512。本机的库早先调过 512，本机实验没暴露。
 2. **只看「浏览器打不打得开」会漏装中文字体**（第二轮）：按钮变窄，`e2e/ys-v8117.spec.ts` 的触屏热区检查报了；改成按 Playwright 的清单核对系统库与字体。本机装着这些字体，按通道二分 13 个文件都复现不了，靠失败现场的页面快照（多出一个「E2E」分类、「洗护」41 像素宽）和 apt 日志对出来的。
-3. **apt 的软件源不稳**（第三、四轮）：同样 9 个字体包，一台 36 秒、一台 288 秒，还有两台 `security.ubuntu.com` 卡了 4 分半后放弃；改成缓存安装包、之后 `dpkg -i`，缓存没命中时 apt 重试 5 次，security 源连不上换 Azure 镜像。
+3. **apt 的软件源不稳**（第三、四轮，以及合并后 main 的第一轮）：同样 9 个字体包，一台 36 秒、一台 288 秒，还有几台 Azure 镜像取 5–8 MB 的大字体包失败、退到 `security.ubuntu.com` 又卡住放弃；改成缓存安装包、之后 `dpkg -i`。PR 上存的缓存 main 读不到，main 第一次跑照样要现装；缓存键原来带着每周都变的运行机镜像版本号，等于每周都要现装一次，合并后改成只按 Ubuntu 版本 + Playwright 版本，没命中时 apt 每个文件重试 5 次、整次再试三次（原来「security 源换 Azure」那一步对 `mirror+file:` 的镜像列表不起作用，去掉了）。
 
 ### 7.7 维护
 
