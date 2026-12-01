@@ -229,3 +229,15 @@
   margin-top: 28rpx;
   text-align: center;
 }
+.figure {
+  margin-top: 32rpx;
+}
+.figure-img {
+  display: block;
+  width: 100%;
+  border-radius: var(--radius-card);
+  background-color: var(--surface-2);
+}
+.figure-cap {
+  margin-top: 12rpx;
+}

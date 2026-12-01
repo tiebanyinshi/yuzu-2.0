@@ -100,6 +100,14 @@ describe('文档检查', () => {
     expect(problemsOf({ 'docs/README.md': '# 文档索引\n' }).some((p) => p.includes('两个标记'))).toBe(true);
   });
 
+  it('同一个文件列了几遍（合并冲突时 git ls-files 列三遍）：索引里只出现一次，与不重复时一样', () => {
+    const r = repo();
+    const once = checkDocs(r.list, r.read);
+    const thrice = checkDocs([...r.list, ...r.list.filter((f) => f.startsWith('docs/')), ...r.list.filter((f) => f.startsWith('docs/'))], r.read);
+    expect(thrice.wantedReadme).toBe(once.wantedReadme);
+    expect(thrice.problems).toEqual(once.problems);
+  });
+
   it('索引按文件名分组，现行规范按固定顺序、其余按文件名排', () => {
     expect(
       ['LOCKING.md', 'HANDOFF_V819.md', 'HANDOFF_MP1.md', 'MP_PHASE3.md', 'DEPLOY_MAC_MINI.md', 'DEPLOY_GATEWAY.md', 'SCHEDULE_V811.md', 'EMENU.md', 'changelog/CHANGELOG-8.0.md'].map(classifyDoc),

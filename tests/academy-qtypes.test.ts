@@ -119,6 +119,37 @@ describe('学堂 · 排序与配对', () => {
   });
 });
 
+describe('学堂 · 每日一练原样重提（测试会话 #119：管理员中间只改了解析）', () => {
+  it('排序、配对：第一次答对后改解析，原编号原样重提返回第一次的答案下标、照旧判对，只有一条作答记录', async () => {
+    const order = await add({ kind: 'order', skill: '先后', stem: '从早到晚排（重提）', options: ['甲骨文', '小篆', '楷书'], explanation: '旧解析' });
+    const match = await add({ kind: 'match', skill: '配对', stem: '作品配作者（重提）', options: ['《兰亭序》｜王羲之', '《祭侄文稿》｜颜真卿', '《溪山行旅图》｜范宽'], explanation: '旧解析' });
+    const daily = await api<AcademyDaily>(ctx.app, ctx.clerk, 'GET', '/api/academy/daily?kinds=order,match');
+    for (const made of [order.body, match.body]) {
+      const item = daily.body.items.find((i) => i.questionId === made.id)!;
+      expect(item, made.stem).toBeTruthy();
+      const shown = academyPresent(made, `daily:${ctx.clerkId}:${made.id}:${made.version}`);
+      const body = { clientKey: randomUUID(), questionId: item.questionId, version: item.version, kinds: 'order,match', choice: shown.answer };
+      const first = await api<AcademyDailyAnswer>(ctx.app, ctx.clerk, 'POST', '/api/academy/daily/answer', body);
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      expect(first.body).toMatchObject({ correct: true, answer: shown.answer });
+      // 管理员只改解析：选项与正确顺序不变，版本加一（换了打乱的种子）；改到新版本的打乱确实不同为止，免得碰巧一样测不出来
+      let q: AcademyQuestion = made;
+      for (let i = 0; i < 8; i += 1) {
+        const edited = await api<AcademyQuestion>(ctx.app, ctx.owner, 'PUT', `/api/admin/academy/questions/${made.id}`, { ...q, explanation: `新解析 ${i}`, version: q.version });
+        expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+        q = edited.body;
+        if (JSON.stringify(academyPresent(q, `daily:${ctx.clerkId}:${made.id}:${q.version}`).answer) !== JSON.stringify(shown.answer)) break;
+      }
+      expect(academyPresent(q, `daily:${ctx.clerkId}:${made.id}:${q.version}`).answer).not.toEqual(shown.answer);
+      const again = await api<AcademyDailyAnswer>(ctx.app, ctx.clerk, 'POST', '/api/academy/daily/answer', body);
+      expect(again.status, JSON.stringify(again.body)).toBe(200);
+      expect(again.body).toMatchObject({ correct: true, answer: first.body.answer });
+      const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM academy_reviews WHERE client_key = ${body.clientKey}`;
+      expect(n!.n).toBe(1);
+    }
+  });
+});
+
 describe('学堂 · 看图的图片', () => {
   it('文件名不合规、不存在的 404；在 media 里的不要登录也能取', async () => {
     expect((await ctx.app.inject({ method: 'GET', url: '/academy-media/..%2Fpaths.json' })).statusCode).toBe(404);

@@ -58,8 +58,8 @@ export interface StaffMpAppOptions {
   clock?: () => number;
 }
 
-/** 不用登录、也不看开关的接口 */
-const PUBLIC_ROUTES = new Set(['/api/staffmp/info']);
+/** 不用登录、也不看开关的接口（学堂看图块的图：小程序的 <image> 带不了令牌，图都是公有领域的） */
+const PUBLIC_ROUTES = new Set(['/api/staffmp/info', '/api/staffmp/academy-media/:name']);
 
 function bearerOf(header: unknown): string | null {
   if (typeof header !== 'string' || !header.startsWith(STAFFMP_BEARER)) return null;
