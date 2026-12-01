@@ -296,11 +296,21 @@ export function CashierDeskPage() {
   };
   // 带着 resume 过来（顶部「结果待确认」的「去处理」、发卡台按买单）：规矩同旧版收银台。
   // 结账：打开手牌以后直接进收款；押金、锁牌外出、换牌、转项、加项目、单项打折：打开手牌，在上面的「结果待确认」里处理；
-  // 退款单、收银申请：新版还没有结账记录里的退款与申请，带着原参数转回旧版收银台；发牌、异常登记转去发卡台
+  // 退款单、收银申请：同旧版，打开「结账记录」里的原结账单（c），在那里查回、重提或作废（需求方 2026-12-01：换地址后不再转回旧版）；
+  // 批准反结账申请回「收银申请」页（同页顶横幅）；发牌、异常登记转去发卡台
   const resume = params.get('resume');
   useEffect(() => {
     if (!resume) return;
-    if (resume === 'checkout_refund' || resume === 'cashier_request' || resume === 'cashier_void_approve') return void navigate(`${LEGACY_PATHS.cashier}?${params}`, { replace: true });
+    if (resume === 'cashier_void_approve') return void navigate('/crm/cashier-requests', { replace: true });
+    if (resume === 'checkout_refund' || resume === 'cashier_request') {
+      // 没带结账单号的：打开结账记录的列表（0 = 不定位到哪一张）
+      setRecordsId(Number(params.get('c')) || 0);
+      const next = new URLSearchParams(params);
+      next.delete('resume');
+      next.delete('c');
+      setParams(next, { replace: true });
+      return;
+    }
     if (resume === 'checkin' || resume === 'visit_incident') return void navigate(`${FRONTLINE_PATHS.frontdesk}?${params}`, { replace: true });
     if (selectedId && !v) return;
     if (resume === 'checkout' && v && open && !paying) startPay();
@@ -1364,7 +1374,7 @@ export function CashierDeskPage() {
           }}
         />
       )}
-      <CheckoutRecordsDialog open={recordsId !== null} focusId={recordsId} onClose={() => setRecordsId(null)} />
+      <CheckoutRecordsDialog open={recordsId !== null} focusId={recordsId || null} onClose={() => setRecordsId(null)} />
       {v && swapDlg && (
         <SwapDialog
           open
