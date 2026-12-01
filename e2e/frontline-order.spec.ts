@@ -5,7 +5,9 @@
 //   ② 只读的操作：敲手牌号回车选中在店客人，对不上的号有提示；F8 点菜单就地问一句、Esc 退回；F6 临时项目还没有接口，提示「暂未开放」；
 //      敲菜名首字母搜菜、回车加进这一单、加减份数、F5 口味备注，Esc 按两次才清空（菜单用合成的菜，全程不下单）；
 //   ③ 完整流程（会点单，只在宽度 ≥ 1280 的项目里跑）：自己发一张牌、自己建一道专用菜 → 敲牌号 → 敲首字母加菜 → 回车下单 → F8 在点菜单里看到；
-//   ④ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，合成的菜，只读）。
+//   ④ 刷卡（需求方 2026-12-01，只在宽度 ≥ 1280 的项目里跑）：自己给三张空牌绑芯片号（E2EC4 开头）、发两张，键盘式读卡器快 / 慢两种滴卡，
+//      合成的菜、不下单，结束时撤销来访、解绑；
+//   ⑤ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，合成的菜，只读）。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan、前台 xiaozhou、物资经办 lixiao，密码 yuzu2026；仅独立演示库）。
 // 餐饮功能关着的（别的餐饮用例结束时会关）临时打开，结束时恢复原样。完整流程的专用菜与档口（E2E 前端线开头）留在库里下次沿用，
 // 但结束时把菜从档口上拿下来并下架、档口停用（菜单里不留），点的菜退掉、这张牌撤销（不结账、不碰钱箱），可重复执行。
@@ -442,6 +444,137 @@ test.describe('前端线 · 点单（新版）· 下单', () => {
       const admin = await owner.get('/api/admin/dining');
       const station = admin.ok() ? ((await admin.json()) as DiningAdmin).stations.find((s) => s.name === DISH.station) : undefined;
       if (station?.active) await owner.put(`/api/admin/dining/stations/${station.id}`, { data: { name: station.name, sortOrder: station.sortOrder, active: false } });
+      await owner.dispose();
+    }
+  });
+});
+
+/** 键盘式读卡器：很快打出芯片号再回车（delay 8 是一般的读卡器，80 是慢的）。人手敲完字到滴卡之间总要停一会儿（拿卡、靠近读卡器） */
+async function swipeCard(page: Page, uid: string, delay: number) {
+  await page.waitForTimeout(400);
+  await page.keyboard.type(uid, { delay });
+  await page.keyboard.press('Enter');
+}
+
+test.describe('前端线 · 点单（新版）· 刷卡', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、绑芯片号的流程只在门店电脑尺寸执行一次');
+  test.setTimeout(120_000);
+
+  test('滴卡 = 敲牌号：滴在店牌选中、再滴「本次已刷」、敲着菜名滴卡框里不留卡号、慢读卡器滴别的牌问换人、空牌和没绑的卡写原因、改份数时不读、「挂到哪张手牌」里滴卡就是答了（合成的菜，不下单）', async ({
+    page,
+  }) => {
+    const owner = await ownerApi();
+    await login(page, 'linlan');
+    // 准备（店主，接口）：三张空闲男宾牌各绑一个芯片号（E2EC4 开头，每次随机），A、B 各自登记进店，C 留空着；还有一个没绑的芯片号
+    const free = (await boardTags(page))
+      .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit && /^[A-Z]+\d+$/.test(t.code))
+      .map((t) => t.code)
+      .sort();
+    // 从四分之一处挑：和完整流程挑的中间那张、收银台刷卡挑的四分之三处、写死牌号的前几张都不撞
+    const at = Math.floor(free.length / 4);
+    const [a, b, c] = free.slice(at, at + 3);
+    test.skip(!c, '空闲的男宾普通柜不够三张');
+    const pool = await send<{ id: number; code: string }[]>(owner, 'get', '/api/frontdesk/tags');
+    const idOf = (code: string) => pool.find((t) => t.code === code)!.id;
+    const uid = () => `E2EC4${randomUUID().replace(/-/g, '').slice(0, 5).toUpperCase()}`;
+    const cards: Record<string, string> = { [a!]: uid(), [b!]: uid(), [c!]: uid() };
+    const unbound = uid();
+    const visits: number[] = [];
+    try {
+      for (const code of [a!, b!, c!]) await send(owner, 'put', `/api/frontdesk/tags/${idOf(code)}/card`, { cardUid: cards[code] });
+      for (const code of [a!, b!]) {
+        const r = await send<{ visits: { id: number }[] }>(owner, 'post', '/api/frontdesk/checkins', {
+          clientKey: randomUUID(),
+          guests: [{ tagCode: code, zone: 'male', guestLabel: 'E2E 前端线点单刷卡' }],
+        });
+        visits.push(r.visits[0]!.id);
+      }
+      await mockMenu(page);
+      const writes = watchWrites(page);
+      await openDesk(page);
+      await expect(page.getByTestId(`dish-${SYN_DISH.id}`)).toBeVisible();
+      const input = page.getByTestId('order-input');
+      const target = page.getByTestId('order-target');
+      const ask = page.getByTestId('ask-panel');
+
+      // 快的读卡器滴 A：选中 A（等于敲了牌号回车），读卡器打的字不留在框里，回车没跑「没找到」
+      await swipeCard(page, cards[a!]!, 8);
+      await expect(target).toContainText(`手牌 ${a}`);
+      await expect(input).toHaveValue('');
+      await expect(page.getByText('没找到「')).toHaveCount(0);
+
+      // 再滴 A：点给的就是它，提示「本次已刷」，不再读
+      await swipeCard(page, cards[a!]!, 8);
+      await expect(page.getByText(`${a} 本次已刷`).first()).toBeVisible();
+
+      // 敲着菜名和份数时滴卡：卡号不进框、不当份数，读卡器的回车不加菜；之后人按回车照样加 2 份
+      await page.keyboard.type(`${SYN_INITIALS} 2`, { delay: 150 });
+      await swipeCard(page, cards[a!]!, 8);
+      await expect(page.getByText(`${a} 本次已刷`).first()).toBeVisible();
+      await expect(input).toHaveValue(`${SYN_INITIALS} 2`);
+      await expect(page.getByTestId('cart-0')).toHaveCount(0);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('cart-0')).toContainText('× 2');
+
+      // 慢的读卡器滴 B：单里有菜，照敲牌号的规矩问换不换人；按 3 马上回车（人手按得快）还是「不换」，不是回车选了高亮的第一项
+      await swipeCard(page, cards[b!]!, 80);
+      await expect(ask).toContainText('换人');
+      await expect(input).toHaveValue('');
+      await page.keyboard.press('3');
+      await page.keyboard.press('Enter');
+      await expect(ask).toHaveCount(0);
+      await expect(target).toContainText(`手牌 ${a}`);
+      await expect(page.getByTestId('cart-0')).toContainText('× 2');
+      // 刚按了不换，马上再滴 B：B 没点上，不算「本次已刷」，照样再问；Esc 不换
+      await swipeCard(page, cards[b!]!, 8);
+      await expect(ask).toContainText('换人');
+      await expect(page.getByText(`${b} 本次已刷`)).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(ask).toHaveCount(0);
+      await expect(target).toContainText(`手牌 ${a}`);
+
+      // 空着的 C：不能点单，写原因；没绑手牌的卡：提示去手牌池绑定
+      await swipeCard(page, cards[c!]!, 8);
+      await expect(page.getByText(`手牌 ${c} 现在没有在店的客人，不能点单`).first()).toBeVisible();
+      await swipeCard(page, unbound, 80);
+      await expect(page.getByText('这张卡没绑手牌').first()).toBeVisible();
+      await expect(target).toContainText(`手牌 ${a}`);
+
+      // 改份数时滴卡：不读，卡号不当份数
+      await page.keyboard.press('*');
+      await expect(ask).toContainText('改份数');
+      await swipeCard(page, cards[b!]!, 8);
+      await expect(page.getByText('正在「改份数」：刷卡没有读').first()).toBeVisible();
+      await expect(input).toHaveValue('');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('cart-0')).toContainText('× 2');
+
+      // 清空、放下 A；还没选人先敲菜名回车 → 就地问「挂到哪张手牌」→ 慢的读卡器滴 B 就是答了 B，菜照样加上
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await expect(target).toHaveCount(0);
+      await page.keyboard.type(SYN_INITIALS, { delay: 150 });
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('挂到哪张手牌');
+      // 先滴空着的 C：写原因，问句还开着，可以换一张再刷
+      await swipeCard(page, cards[c!]!, 8);
+      await expect(page.getByText(`手牌 ${c} 现在没有在店的客人，不能点单`).first()).toBeVisible();
+      await expect(ask).toContainText('挂到哪张手牌');
+      await swipeCard(page, cards[b!]!, 80);
+      await expect(target).toContainText(`手牌 ${b}`);
+      await expect(page.getByTestId('cart-0')).toContainText(SYN_DISH.name);
+      await expect(input).toHaveValue('');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      expect(writes).toEqual([]);
+    } finally {
+      // 收尾（店主，接口）：两次来访撤销（没下单、不碰钱箱），三张牌解绑
+      for (const id of visits) {
+        const res = await owner.get(`/api/frontdesk/visits/${id}`);
+        const left = res.ok() ? ((await res.json()) as { status: string }) : null;
+        if (left?.status === 'open') await owner.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：前端线点单刷卡收尾' } });
+      }
+      for (const code of [a, b, c]) if (code) await owner.put(`/api/frontdesk/tags/${idOf(code)}/card`, { data: { cardUid: null } });
       await owner.dispose();
     }
   });

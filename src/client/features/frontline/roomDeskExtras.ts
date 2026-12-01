@@ -18,7 +18,7 @@ import { api } from '../../lib/api';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import { roomOrderTarget } from '../room-center/RoomOrders';
 import type { useAsk } from './deskKit';
-import { byTechNo, cantServe, dispatchable, priceFor, roomName, techLabel } from './roomDeskModel';
+import { askTag, byTechNo, cantServe, dispatchable, priceFor, roomName, techLabel } from './roomDeskModel';
 
 type Line = { id: number; name: string; price: number; qty: number };
 
@@ -193,7 +193,7 @@ export function useRoomExtras(c: ExtrasCtx) {
     if (!c.can('frontdesk.backfill') || !c.can('technician.dispatch') || !c.can('frontdesk.operate')) return no('补单要「按实际时间补录纸质单」权限', '还要钟房派钟、前台挂账');
     if (!c.seller) return no('出单员的工号没核对上', '稍等一下再试');
     const rules = c.clock?.techRules;
-    const tagRaw = await kit.askFor({ title: `补单 · ${roomName(r)}`, prompt: '补的是哪张手牌？（客人要还在店）', placeholder: '手牌号', fallback: r.guests[0]?.tagCode });
+    const tagRaw = await askTag(kit, { title: `补单 · ${roomName(r)}`, prompt: '补的是哪张手牌？（客人要还在店）', placeholder: '手牌号', fallback: r.guests[0]?.tagCode });
     if (!tagRaw?.trim()) return;
     let guest: RoomGuestLookup;
     try {

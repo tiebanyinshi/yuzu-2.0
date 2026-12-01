@@ -22,7 +22,7 @@ import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
 import type { useBackfill } from '../frontdesk/backfill';
 import { LineOpStrip, type LineOp } from './CashierLineOps';
-import { TICKET_LINE, TRAIL_LABELS, type CountCardPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import { TICKET_LINE, TRAIL_LABELS, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import { CheckoutReceipt } from '../frontdesk/CheckoutReceipt';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
@@ -80,6 +80,7 @@ export function CashierDeskBill({
   onTicket,
   lineOp,
   setLineOp,
+  linePick,
   activeReduce,
   setReduce,
   autoDiscount,
@@ -146,6 +147,8 @@ export function CashierDeskBill({
   onTicket: () => void;
   lineOp: { id: number; start: LineOp | null } | null;
   setLineOp: (x: { id: number; start: LineOp | null } | null) => void;
+  /** 单项操作数字键「等一下再选」用页面的那一个（读卡器在打时页面能作废，见 LineOpStrip 的 picker） */
+  linePick: DeferredPick;
   activeReduce: StagedReduce | null;
   setReduce: (x: StagedReduce | null) => void;
   autoDiscount: MemberDiscountOption | null;
@@ -377,8 +380,9 @@ export function CashierDeskBill({
         </div>
       ) : (
         <>
+          {/* 收款明细（团购完整券码、无记名券码、POS 参考号、单号后几位……）要扫码、敲长串：标 data-no-swipe，认刷卡（deskCard）不收这一块的按键 */}
           {paying && (
-            <div className="max-h-[55%] shrink-0 space-y-3 overflow-y-auto border-b border-line px-5 py-3 empty:hidden" data-testid="pay-extra">
+            <div className="max-h-[55%] shrink-0 space-y-3 overflow-y-auto border-b border-line px-5 py-3 empty:hidden" data-testid="pay-extra" data-no-swipe>
               <ShiftGate action="结账" />
               <PendingPanel op={op} onResolved={finish} />
               {waitingNos.length > 0 && (
@@ -514,6 +518,7 @@ export function CashierDeskBill({
                       line={l}
                       rules={board.data?.rules}
                       start={lineOp.start}
+                      picker={linePick}
                       onClose={() => setLineOp(null)}
                       onDone={(x, message) => {
                         setLineOp(null);

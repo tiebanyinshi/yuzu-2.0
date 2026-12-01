@@ -5,10 +5,13 @@
 import { tierPrice, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
 import { TAG_CODE_PATTERN, normalizeTagCode } from '@shared/frontdesk';
+import type { TagCardFound } from '@shared/frontdesk-risk';
 import { isLobbyBusinessType, type RoomCard, type RoomGuestView, type RoomSessionView } from '@shared/room-center';
 import { spaceLabel } from '@shared/spaces';
 import { canServe, gradeLabel, tierFor, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
+import { SWIPE_SLOW_GAP_MS } from './deskCard';
+import type { Ask, useAsk } from './deskKit';
 
 /** 房态页的 F 键（照 demo 的键位）。st：ok 已接上；todo 柚子有现成接口、后面几批接；wait 还没有接口（暂未开放） */
 export type DeskKey = { key: string; name: string; st: 'ok' | 'todo' | 'wait' };
@@ -91,4 +94,91 @@ export function priceFor(item: ServiceItem, tech: BoardTechnician | null, rules:
   const base = picked ?? (dual ? 'professional' : item.prices[0]!.tier);
   const tier: PriceTier = dual ? base : tech && rules ? tierFor(tech, item, base, rules.tierByGrade) : base;
   return { tier, unit: tierPrice(item.prices, tier), sendTier: byGrade && !dual ? undefined : tier };
+}
+
+// ── 认刷卡（需求方 2026-12-01：敲手牌号的地方都认刷卡，共用部件 deskCard.ts） ──
+
+/**
+ * 就地问的是手牌号（大厅开单的一行、包房开单、客房入住、补单、到房核对）：问的时候记在这里，页面的认刷卡看到它就把滴到的牌号填进去。
+ * used：这一次里前面已经用了的手牌（大厅开单前面几行），再滴不读，只提示「本次已刷」。
+ * 一个页面同时只问一句，记一份就够；对上标题、说明才算（问句被别的问句顶掉时不会认错）
+ */
+export type TagAsk = { title: string; prompt: string; used: readonly string[] };
+export const roomTagAsk: { current: TagAsk | null } = { current: null };
+
+/** 问一句手牌号（同 kit.askFor；另记下「问的是手牌」，滴卡时填进去） */
+export async function askTag(kit: ReturnType<typeof useAsk>, a: Omit<Ask, 'resolve'>, used: readonly string[] = []): Promise<string | null> {
+  const mark: TagAsk = { title: a.title, prompt: a.prompt, used };
+  roomTagAsk.current = mark;
+  try {
+    return await kit.askFor(a);
+  } finally {
+    if (roomTagAsk.current === mark) roomTagAsk.current = null;
+  }
+}
+
+/** 现在问的是不是手牌号 */
+export const tagAskOf = (ask: Pick<Ask, 'title' | 'prompt'> | null): TagAsk | null => {
+  const t = roomTagAsk.current;
+  return ask && t && ask.title === t.title && ask.prompt === t.prompt ? t : null;
+};
+
+/**
+ * 选项里列的是几位客人 / 几个钟（label 以「手牌 牌号」开头：几位客人先问是哪一位、几个钟先问是哪一个；
+ * 输入框里敲的对上几样时 label 是「手牌 · 手牌 牌号」）时，滴到的牌对上哪几项；不是这种问句为 undefined。
+ * 一张牌对上几项（同一位客人的几个钟）由页面让人按数字键选
+ */
+export function tagOptionsOf(ask: Pick<Ask, 'options'> | null, code: string): { value: string }[] | undefined {
+  const opts = ask?.options ?? [];
+  const tagged = opts.map((o) => ({ o, tag: /^(?:手牌 · )?手牌 (\S+)/.exec(o.label)?.[1] ?? null })).filter((x) => x.tag !== null && x.tag !== '·');
+  if (!tagged.length) return undefined;
+  return tagged.filter((x) => x.tag === code).map((x) => x.o);
+}
+
+/** 按芯片号查到的牌在房态能不能用：要有在店的客人（房态只给在店的客人安排、挂账）；能用为 null */
+export function roomCardProblem(f: TagCardFound): string | null {
+  if (f.visit) return null;
+  const code = f.tag.code;
+  if (f.state === 'inactive') return `手牌 ${code} 已停用，没有在店的客人`;
+  if (f.state === 'locked') return `手牌 ${code} 已锁定（${f.tag.lockReason ?? '原因未填'}），没有在店的客人`;
+  return `手牌 ${code} 没有在店的客人（还没发出去：先在发卡台接待发牌）`;
+}
+
+/** 滴卡没读时给的那句话（问的不是手牌的问句：项目、房号、金额、原因……） */
+export const swipePaused = (title: string) => `正在「${title}」这一步，刷卡没有读，卡号也没有打进框里；先回车或 Esc 结束这一步再刷`;
+
+/**
+ * 数字键选项先等一下再选：键盘式读卡器打卡号时前三个字（慢的读卡器整串）会先进页面，就地问一句有选项时 1–9 是选哪一项——
+ * 卡号以 1–9 开头就会把选项按下去。等这么久里又来了字（读卡器的下一个字、读卡器的回车）这一下就不算；人按一个数字键只是晚一点点才选。
+ * 要比 deskCard 认慢读卡器的字间隔（SWIPE_SLOW_GAP_MS，120 毫秒；房态页用的就是它）长出一截：认得出的读卡器下一个字一定在这之前到。
+ * 比它还慢的读卡器整串都不算刷卡（同人手敲），第一个数字照样选中那一项
+ */
+export const DIGIT_HOLD_MS = SWIPE_SLOW_GAP_MS + 30;
+export function createDigitHold(ms = DIGIT_HOLD_MS) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let run: (() => void) | null = null;
+  const take = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    const r = run;
+    run = null;
+    return r;
+  };
+  return {
+    /** 等 ms 再做 fn（替掉还没做的那一下） */
+    defer(fn: () => void) {
+      take();
+      run = fn;
+      timer = setTimeout(() => take()?.(), ms);
+    },
+    /** 不做了（是读卡器的字） */
+    cancel() {
+      take();
+    },
+    /** 马上做（人接着按了回车） */
+    flush() {
+      take()?.();
+    },
+    pending: () => run !== null,
+  };
 }

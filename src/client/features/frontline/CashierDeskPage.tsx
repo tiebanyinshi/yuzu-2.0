@@ -8,7 +8,9 @@
  *
  * 这个文件留状态、处理函数、按键和整体布局；别的原样搬到了同目录：cashierDeskModel.ts（类型、常量、纯函数）、
  * cashierDeskActions.ts（cmdXxx 命令、扫码支付）、CashierDeskSide.tsx（左栏手牌、右栏小票）、CashierDeskBill.tsx（中栏）、
- * CashierDeskFooter.tsx（命令栏、结账区）。
+ * CashierDeskFooter.tsx（命令栏、结账区）、cashierDeskCard.ts（认刷卡）。
+ *
+ * 认刷卡（需求方 2026-12-01「新版里所有敲手牌号的地方都认刷卡」）：规矩写在 cashierDeskCard.ts 文件头，共用部件是 deskCard.ts。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
@@ -17,7 +19,7 @@ import { FrontlineLinks } from './FrontlineNav';
 import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
 import { useQueryClient } from '@tanstack/react-query';
 import { matchTags, normalizeTagCode, uniqueTagMatch, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
-import type { CheckoutDetail, CheckoutMethod } from '@shared/checkout';
+import type { CheckoutDetail } from '@shared/checkout';
 import type { ServiceItem } from '@shared/types';
 import { discountGrantFits } from '@shared/grants';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
@@ -38,7 +40,7 @@ import { pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pe
 import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 import { useBusinessToday } from '../../lib/revenue';
 import type { LineOp } from './CashierLineOps';
-import { cashierDeskCommands, useCashierDeskScan } from './cashierDeskActions';
+import { cashierDeskCommands, useCashierDeskPayKeys, useCashierDeskScan } from './cashierDeskActions';
 import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import {
@@ -46,7 +48,7 @@ import {
   countCardOf,
   itemDirect,
   lookupInfoOf,
-  PAY_METHODS,
+  payMethodsOf,
   riskOf,
   TICKET_GUARD,
   TICKET_LINE,
@@ -58,6 +60,7 @@ import {
   type StagedReduce,
 } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
+import { useAskPick, useCashierDeskCard } from './cashierDeskCard';
 import { CheckoutRecordsDialog, TicketDialog } from '../frontdesk/CheckoutDialog';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
 
@@ -103,6 +106,8 @@ export function CashierDeskPage() {
   const qc = useQueryClient();
   const terminal = usePayTerminalStatus();
   const scanOn = !!terminal.data && terminal.data.enabled && terminal.data.mode !== 'off' && terminal.data.mode !== 'live';
+  /** 能用的收款方式：通道没开（还在查、没查到也算）时「扫码支付」不能选，加上微信、支付宝手动登记（cashierDeskModel 的 payMethodsOf） */
+  const payMs = payMethodsOf(scanOn ? 'on' : terminal.isLoading ? 'loading' : terminal.isError ? 'error' : 'off');
   const [coupons, setCoupons] = useState<{ key: string; list: StagedCoupon[] }>({ key: '', list: [] });
   /** 权益里选中的那张会员券：收款时变成一笔「券抵扣」（柚子的规矩：一单一张，和整单减免二选一，用了券就不打会员折扣） */
   const [perk, setPerk] = useState<null | { key: string; code: string }>(null);
@@ -118,8 +123,8 @@ export function CashierDeskPage() {
   const moveReasons = useReasons('moveReasons');
   const ticketTypes = useTicketTypes();
   const [unstartedOk, setUnstartedOk] = useState('');
-  /** 收款（照 demo，在底部结账区一步步收）：选中的方式、输入框里敲的金额 / 付款码 / 参考号、等扫码或等 POS 的那一步 */
-  const [payM, setPayM] = useState(0);
+  /** 收款（照 demo，在底部结账区一步步收）：选中的方式（null = 默认：能用的第一种）、输入框里敲的金额 / 付款码 / 参考号、等扫码或等 POS 的那一步 */
+  const [payM, setPayM] = useState<number | null>(null);
   const [payText, setPayText] = useState('');
   const [payStep, setPayStep] = useState<null | PayStep>(null);
   const [showRows, setShowRows] = useState(false);
@@ -285,7 +290,7 @@ export function CashierDeskPage() {
     setSupplement(null);
     setLineOp(null);
     goTab('lines');
-    setPayM(0);
+    setPayM(null);
     setPayText('');
     setPayStep(null);
     setShowRows(false);
@@ -536,14 +541,18 @@ export function CashierDeskPage() {
     if (id === 'care') return void cmdTagNote(v, '关照');
   };
 
+  /** 就地问一句时数字键选第几项：等一下再选，又来了别的键就作废（读卡器打的卡号里的数字不能当成选项；在 cashierDeskCard.ts） */
+  const askPick = useAskPick();
   const askFor = (a: Omit<Ask, 'resolve'>) =>
     new Promise<string | null>((resolve) => {
+      askPick.current?.cancel();
       setAskCur(0);
       setAskText('');
       setAsk({ ...a, resolve });
       window.setTimeout(() => inputRef.current?.focus(), 30);
     });
   const askDone = (value: string | null) => {
+    askPick.current?.cancel();
     const a = ask;
     setAsk(null);
     setAskText('');
@@ -567,7 +576,8 @@ export function CashierDeskPage() {
   /** 这一笔收多少：输入框里敲了就按敲的（不超过还差的），没敲就是还差的全部 */
   const payRemain = Math.max(0, pay.remaining ?? 0);
   const payTyped = payText.trim() ? parseYuan(payText) : null;
-  const payMethod = PAY_METHODS[payM]!;
+  const payIdx = payMs.resolve(payM);
+  const payMethod = payMs.list[payIdx]!;
   const payThis = payTyped === null ? payRemain : Math.min(payTyped, payRemain);
   const payEsc = () => {
     if (op.locked) return;
@@ -583,6 +593,8 @@ export function CashierDeskPage() {
   };
   // 扫码支付那一组（扫到付款码、到账、查回、确认作废、等客人输密码时每 3 秒查一次）在 cashierDeskActions.ts
   const { scan, setScan, scanWaiting, scanCharge, scanLookup, scanAbandon } = useCashierDeskScan({ qc, toast, pay, payRemain, autoSubmit, setPayStep, setPayText });
+  // 通道变成没开时退回能用的收款方式（换走了扫码支付的，第一次回车先确认：payHold）；收款时 ⌥数字 选第几种收款方式、不跳页（cashierDeskActions.ts）
+  const { payHold } = useCashierDeskPayKeys({ paying, methods: payMs, payM, setPayM, payStep, setPayStep, setPayText, scanOn, scanWaiting, busy: op.busy, locked: op.locked, ask, askPick, toast });
   const payGo = () => {
     if (!paying || op.locked) return;
     if (!shiftReady.ready) return toast({ tone: 'error', title: '还没开班', body: '在中间先开班，开完接着收' });
@@ -591,23 +603,25 @@ export function CashierDeskPage() {
       if (payStep.kind === 'scan' && scan.uncertain) return void scanLookup();
       if (payStep.kind === 'scan' && scan.tx) return setScan((x) => ({ ...x, pollUntil: Date.now() + 60_000 }));
       if (payStep.kind === 'scan' && scanOn) return void scanCharge(code, payStep.amount);
+      // 通道没开时不进「等待扫码」、也不把扫到的码记成一笔（需求方 2026-12-01「修」：原来记一笔微信 / 支付宝不扣钱，容易漏收）
       if (payStep.kind === 'scan') {
-        // 付款码：微信 10–15 开头 18 位，支付宝 25–30 开头
-        const method: CheckoutMethod | null = /^1[0-5]\d{16}$/.test(code) ? 'wechat' : /^(2[5-9]|30)\d{14,22}$/.test(code) ? 'alipay' : null;
-        if (!method) return toast({ tone: 'error', title: '没认出付款码', body: '微信付款码是 10–15 开头的 18 位，支付宝是 25–30 开头' });
-        pay.addPreset(method, payStep.amount, { ref: `付款码尾号 ${code.slice(-4)}` });
-      } else {
-        if (!/^[0-9A-Za-z]{6,20}$/.test(code)) return toast({ tone: 'error', title: '交易参考号要 6–20 位', body: '照 POS 小票上的输' });
-        pay.addPreset('bank_card', payStep.amount, { ref: `${payStep.label} ${code}` });
+        setPayStep(null);
+        setPayText('');
+        return toast({ tone: 'error', title: '扫码通道没开，这一笔没有收', body: payMs.scanOff ?? undefined });
       }
+      if (!/^[0-9A-Za-z]{6,20}$/.test(code)) return toast({ tone: 'error', title: '交易参考号要 6–20 位', body: '照 POS 小票上的输' });
+      pay.addPreset('bank_card', payStep.amount, { ref: `${payStep.label} ${code}` });
       autoSubmit.current = payStep.amount >= payRemain;
       setPayStep(null);
       setPayText('');
       return;
     }
     if (payRemain <= 0 && pay.rows.length > 0) return void submit();
+    if (payHold(payText)) return;
     if (payText.trim() && (payTyped === null || payTyped <= 0)) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 100 或 99.5' });
     const m = payMethod.id;
+    const off = payMs.offOf(payMethod);
+    if (off) return toast({ tone: 'error', title: `「${payMethod.label}」现在不能用`, body: off });
     if (m === 'cash') {
       pay.addPreset('cash', payThis, payTyped !== null && payTyped > payRemain ? { tendered: centsToInput(payTyped) } : {});
       autoSubmit.current = payThis >= payRemain;
@@ -623,6 +637,10 @@ export function CashierDeskPage() {
       setPayText('');
       if (m === 'scan') setScan({ busy: false, error: null, tx: null, uncertain: scanOn ? loadPending() : null, pollUntil: 0 });
       return;
+    } else if (m === 'wechat' || m === 'alipay') {
+      // 通道没开时用收款机或扫码牌收：到账以后登记一笔（同旧版手动选微信 / 支付宝）
+      pay.addPreset(m, payThis, {});
+      autoSubmit.current = payThis >= payRemain;
     } else if (m === 'wallet') {
       if (!(p?.members.length && can('consume.create'))) return toast({ tone: 'info', title: '这几张手牌上没有能用储值的会员', body: '先按 F1 把会员记到手牌上' });
       pay.addRow('wallet');
@@ -759,11 +777,20 @@ export function CashierDeskPage() {
       // 正在问一句：焦点不在输入框也照样管用
       if (ask) {
         if (e.target === inputRef.current) return;
+        const pick = askPick.current!;
+        // 数字键等着选的时候：回车马上选；别的键作废（多半是读卡器在打卡号，回车时 deskCard 会把框恢复）
+        if (e.key === 'Enter' && pick.flush()) {
+          e.preventDefault();
+          return;
+        }
+        pick.cancel();
         if (e.key === 'Escape') askDone(null);
         else if (e.key === 'Enter') askEnter();
         else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && ask.options?.length) setAskCur((c) => (c + (e.key === 'ArrowDown' ? 1 : ask.options!.length - 1)) % ask.options!.length);
-        else if (/^[1-9]$/.test(e.key) && ask.options?.[Number(e.key) - 1]) askDone(ask.options[Number(e.key) - 1]!.value);
-        else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        else if (/^[1-9]$/.test(e.key) && ask.options?.[Number(e.key) - 1]) {
+          const value = ask.options[Number(e.key) - 1]!.value;
+          pick.schedule(() => askDone(value));
+        } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
           inputRef.current?.focus();
           setAskText((t) => (t + e.key).slice(0, 200));
         } else return;
@@ -836,7 +863,7 @@ export function CashierDeskPage() {
           payGo();
         } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !payStep) {
           e.preventDefault();
-          setPayM((m) => (m + (e.key === 'ArrowDown' ? 1 : PAY_METHODS.length - 1)) % PAY_METHODS.length);
+          setPayM(payMs.step(payIdx, e.key === 'ArrowDown' ? 1 : -1));
         } else if (/^[0-9A-Za-z.]$/.test(e.key)) {
           e.preventDefault();
           inputRef.current?.focus();
@@ -936,8 +963,12 @@ export function CashierDeskPage() {
   const onSearchChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (ask) {
       const t = e.target.value;
-      // 有选项时敲一个数字就是选那一项；别的字是自己敲内容
-      if (ask.options?.length && /^[1-9]$/.test(t) && ask.options[Number(t) - 1]) return askDone(ask.options[Number(t) - 1]!.value);
+      askPick.current!.cancel();
+      // 有选项时敲一个数字就是选那一项（等一下再选，见 askPick）；别的字是自己敲内容
+      if (ask.options?.length && /^[1-9]$/.test(t) && ask.options[Number(t) - 1]) {
+        const value = ask.options[Number(t) - 1]!.value;
+        askPick.current!.schedule(() => askDone(value));
+      }
       setAskText(t.slice(0, 200));
       return;
     }
@@ -968,8 +999,9 @@ export function CashierDeskPage() {
   const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (/^F\d+$/.test(e.key)) return;
     if (ask) {
-      if (e.key === 'Enter') askEnter();
-      else if (e.key === 'Escape') askDone(null);
+      if (e.key === 'Enter') {
+        if (!askPick.current!.flush()) askEnter();
+      } else if (e.key === 'Escape') askDone(null);
       else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && ask.options?.length) setAskCur((c) => (c + (e.key === 'ArrowDown' ? 1 : ask.options!.length - 1)) % ask.options!.length);
       else return;
       e.preventDefault();
@@ -984,7 +1016,7 @@ export function CashierDeskPage() {
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !payStep) {
         e.preventDefault();
         e.stopPropagation();
-        setPayM((m) => (m + (e.key === 'ArrowDown' ? 1 : PAY_METHODS.length - 1)) % PAY_METHODS.length);
+        setPayM(payMs.step(payIdx, e.key === 'ArrowDown' ? 1 : -1));
       } else if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -1119,6 +1151,15 @@ export function CashierDeskPage() {
     setTicketDlg,
   });
 
+  // 认刷卡（滴牌 = 敲这个牌号回车）：在 cashierDeskCard.ts
+  useCashierDeskCard({
+    desk: { ask, tags, v, open, result, histRows, mates, payIds, payByMap, codeOf, locked: op.locked, teamKey },
+    gate: { payStep, swapDlg, ticketDlg, grouping, recordsId, paying, lineOp: !!lineOp, supplement: !!supplement && !!open },
+    snap: { q, cmd, itemQ, askText, payText, cursor, itemCur },
+    set: { setQ, setCmd, setItemQ, setAskText, setPayText, setCursor, setItemCur },
+    act: { askDone, askPick, toast, refresh, nextGuest, setLookup, setRiskOnly, goTab, inputRef, setLineId, select, addScanned, openTag },
+  });
+
   // 侧栏的导航表里没有这一页（docs/FRONTLINE.md 第 5 节：新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：规矩同外壳对旧版的（AppShell）
   if (!can('frontdesk.read')) return <Navigate to="/crm" replace />;
   return (
@@ -1244,6 +1285,7 @@ export function CashierDeskPage() {
           }}
           lineOp={lineOp}
           setLineOp={setLineOp}
+          linePick={askPick.current!}
           activeReduce={activeReduce}
           setReduce={setReduce}
           autoDiscount={autoDiscount}
@@ -1342,8 +1384,9 @@ export function CashierDeskPage() {
           op={op}
           pay={pay}
           change={change}
-          payM={payM}
+          payM={payIdx}
           setPayM={setPayM}
+          payMs={payMs}
           payMethod={payMethod}
           payRemain={payRemain}
           payTyped={payTyped}

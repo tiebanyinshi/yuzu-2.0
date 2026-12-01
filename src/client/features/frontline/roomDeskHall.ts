@@ -16,7 +16,7 @@ import { api, errorMessage } from '../../lib/api';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import { roomUrl } from '../room-center/queries';
 import type { useAsk } from './deskKit';
-import { byTechNo, canHost, cantServe, dispatchable, isDual, isServiceRoom, priceFor, rotationQueue, roomName, techLabel } from './roomDeskModel';
+import { askTag, byTechNo, canHost, cantServe, dispatchable, isDual, isServiceRoom, priceFor, rotationQueue, roomName, techLabel } from './roomDeskModel';
 
 export interface HallCtx {
   kit: ReturnType<typeof useAsk>;
@@ -78,7 +78,12 @@ export async function hallOrder(c: HallCtx, preferBed: Room | null) {
   };
 
   const pickGuest = async (bed: Room): Promise<RoomGuestLookup | null> => {
-    const v = await kit.askFor({ title: `第 ${rows.length + 1} 行 · ${roomName(bed)} · 刷手牌`, prompt: '刷手牌，或敲手牌号回车', placeholder: '手牌号' });
+    // 滴卡填进来（RoomDeskPage 的认刷卡）；前面几行用过的手牌再滴不读，提示「本次已刷」
+    const v = await askTag(
+      kit,
+      { title: `第 ${rows.length + 1} 行 · ${roomName(bed)} · 刷手牌`, prompt: '刷手牌，或敲手牌号回车', placeholder: '手牌号' },
+      rows.map((x) => x.guest.tagCode),
+    );
     if (v === null || !v.trim()) return null;
     let g: RoomGuestLookup;
     try {

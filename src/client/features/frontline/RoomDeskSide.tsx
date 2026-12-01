@@ -2,7 +2,7 @@
  * 前端线第二波：房态新版右栏的几块（只管显示；动作都在 RoomDeskPage 里，按钮等于按对应的键）。
  * 需求方 2026-11-30 定：点房间以后详情在右栏常驻，不弹窗。
  */
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import type { BoardTechnician } from '@shared/clockroom';
 import { ROOM_STATUS_LABELS, elapsedText, type RoomCard as Room, type RoomTagAlert } from '@shared/room-center';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
@@ -161,8 +161,8 @@ export function IdleBox() {
   );
 }
 
-/** 技师牌（按轮钟顺序，各工种分队）：钟房调度、楼面主管看 */
-export function TechBox({ techs, now, plannedEnd }: { techs: BoardTechnician[]; now: number; plannedEnd: (sessionId: number) => string | null }) {
+/** 技师牌（按轮钟顺序，各工种分队）：钟房调度、楼面主管看。memo：敲字重画页面时不跟着重画（props 稳定时），读卡器的字间隔不被拉长 */
+export const TechBox = memo(function TechBox({ techs, now, plannedEnd }: { techs: BoardTechnician[]; now: number; plannedEnd: (sessionId: number) => string | null }) {
   const on = techs.filter((t) => t.position !== null);
   const kinds = [...new Set(on.map((t) => t.kind.trim() || '未分工种'))];
   return (
@@ -205,7 +205,7 @@ export function TechBox({ techs, now, plannedEnd }: { techs: BoardTechnician[]; 
       {!on.length && <p className="mt-1 text-[12.5px] text-ink-3">现在没有技师在牌上（上牌在钟房）</p>}
     </div>
   );
-}
+});
 
 /** 到房核对的异常（技师填的手牌号对不上），前台核实后点「已处理」 */
 export function TagAlertsBar({ alerts, onHandle, busyId }: { alerts: RoomTagAlert[]; onHandle: (a: RoomTagAlert) => void; busyId: number | null }) {
@@ -235,8 +235,8 @@ export function TagAlertsBar({ alerts, onHandle, busyId }: { alerts: RoomTagAler
   );
 }
 
-/** 底部一排可以点的快捷键按钮：点了等于按那个键 */
-export function KeyButtons({ keys }: { keys: DeskKey[] }) {
+/** 底部一排可以点的快捷键按钮：点了等于按那个键（memo：keys 是常量，敲字时不重画） */
+export const KeyButtons = memo(function KeyButtons({ keys }: { keys: DeskKey[] }) {
   return (
     <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="room-fkeys">
       {keys.map((k) => (
@@ -255,7 +255,7 @@ export function KeyButtons({ keys }: { keys: DeskKey[] }) {
       ))}
     </div>
   );
-}
+});
 
 /** 房间历史（输 ls）：这间房的登记、换房、退房、维修、清洁，加上房里的派钟、上钟、下钟、退钟、开单，新的在上（柚子现成的，最近 200 条） */
 export function RoomHistoryBox({ spaceId, name, onClose }: { spaceId: number; name: string; onClose: () => void }) {

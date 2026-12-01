@@ -13,7 +13,7 @@ import { api } from '../../lib/api';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { roomUrl } from '../room-center/queries';
 import type { useAsk } from './deskKit';
-import { roomName, tagLike } from './roomDeskModel';
+import { askTag as askTagFor, roomName, tagLike } from './roomDeskModel';
 
 export interface HotelCtx {
   kit: ReturnType<typeof useAsk>;
@@ -44,7 +44,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
   const close = useFrontdeskOp<StayDetail>({ type: 'room_close', visitId: null, stayId: stay?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'room_close' ? f.stay : null) });
 
   const askTag = async (title: string): Promise<string | null> => {
-    const v = await c.kit.askFor({ title, prompt: '刷客人的手牌，或输牌号', placeholder: '手牌号' });
+    const v = await askTagFor(c.kit, { title, prompt: '刷客人的手牌，或输牌号', placeholder: '手牌号' });
     if (!v?.trim()) return null;
     const tag = normalizeTagCode(v);
     if (!tagLike(tag)) {

@@ -36,6 +36,9 @@ const OrderDeskPage = lazyPage(() => import('./features/frontline/OrderDeskPage'
 // 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新，先放 /crm/new/*
 const ClockDeskPage = lazyPage(() => import('./features/frontline/ClockDeskPage').then((m) => m.ClockDeskPage));
 const RoomDeskPage = lazyPage(() => import('./features/frontline/RoomDeskPage').then((m) => m.RoomDeskPage));
+// 前端线第三波第 1 组：休闲娱乐、沽清整页换新，先放 /crm/new/*
+const LeisureDeskPage = lazyPage(() => import('./features/frontline/LeisureDeskPage').then((m) => m.LeisureDeskPage));
+const SoldoutDeskPage = lazyPage(() => import('./features/frontline/SoldoutDeskPage').then((m) => m.SoldoutDeskPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
 const LockersPage = lazyPage(() => import('./features/frontdesk/LockersPage').then((m) => m.LockersPage));
 const ComplaintsPage = lazyPage(() => import('./features/frontdesk/ComplaintsPage').then((m) => m.ComplaintsPage));
@@ -512,6 +515,9 @@ const router = createBrowserRouter([
       // 前端线第二波：钟房、房态的新版（旧版的地址与页面不动）
       { path: 'new/clockroom', element: <ClockDeskPage /> },
       { path: 'new/rooms', element: <RoomDeskPage /> },
+      // 前端线第三波第 1 组：休闲娱乐、沽清的新版（旧版的地址与页面不动）
+      { path: 'new/leisure', element: <LeisureDeskPage /> },
+      { path: 'new/soldout', element: <SoldoutDeskPage /> },
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了
       { path: 'announcer', element: <AnnouncerPage /> },
       { path: 'tech-board', element: <TechBoardPage /> },
