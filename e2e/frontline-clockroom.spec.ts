@@ -39,11 +39,6 @@ async function techRestore(page: Page, was: boolean) {
   if (!was) await page.request.put('/api/admin/technicians/rules', { data: { enabled: false } });
 }
 
-async function typeEnter(page: Page, text: string) {
-  await page.keyboard.type(text);
-  await page.keyboard.press('Enter');
-}
-
 test.describe('前端线 · 钟房（新版）', () => {
   test('新地址能打开：五个页签、一个输入框、demo 的 F 键；不派钟；页头回旧版、侧栏有入口；F9 暂未开放', async ({ page, isMobile }) => {
     await login(page, 'linlan');
