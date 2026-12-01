@@ -27,7 +27,21 @@ export function unusedFindings(tscOutput) {
     .filter((line) => !isMpLine(line.split('(')[0].trim()));
 }
 
-const TSC_ARGS = ['--max-old-space-size=4096', 'node_modules/typescript/bin/tsc', '-p', 'tsconfig.json', '--noEmit', '--noUnusedLocals', '--noUnusedParameters'];
+// 8.3.6（CI 提速，docs/TESTING.md 第 7 节）：增量编译，上一次的结果记在 .cache/tsc/（不进 Git；CI 用 actions/cache 带到下一次）。
+// 编译器按文件内容的摘要认哪些改了，只重查改到的与受影响的，没改的照旧报上一次的诊断，结论与全量一样；
+// 记录对不上（编译器版本、选项变了）时自己全量重来。没有记录（第一次、删了 .cache/）就是全量。
+const TSC_ARGS = [
+  '--max-old-space-size=4096',
+  'node_modules/typescript/bin/tsc',
+  '-p',
+  'tsconfig.json',
+  '--noEmit',
+  '--noUnusedLocals',
+  '--noUnusedParameters',
+  '--incremental',
+  '--tsBuildInfoFile',
+  '.cache/tsc/check-code.tsbuildinfo',
+];
 
 /** 用 node 跑一条命令，把结果收成 { status, signal, code, output }：正常结束 status 是 0；出错时从异常里取退出码、信号、错误码与输出 */
 export function runNode(args) {
