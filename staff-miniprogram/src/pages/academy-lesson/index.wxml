@@ -65,16 +65,23 @@
             <view wx:if="{{b.picked === k}}" class="t-caption feedback">{{op.best ? '好的做法：' : ''}}{{op.feedback}}</view>
           </view>
         </view>
+        <view wx:elif="{{b.type === 'figure'}}" class="figure">
+          <view wx:if="{{b.broken}}" class="notice info">图没取到：{{b.alt || b.caption}}</view>
+          <image wx:else class="figure-img" src="{{b.src}}" mode="widthFix" lazy-load aria-label="{{b.alt}}" data-src="{{b.src}}" data-block="{{b.i}}" bindtap="onFigure" binderror="onFigureError" />
+          <view wx:if="{{b.caption}}" class="t-body figure-cap">{{b.caption}}</view>
+          <view wx:if="{{b.credit}}" class="t-caption faint">{{b.credit}}</view>
+        </view>
         <view wx:elif="{{b.type === 'question'}}" class="card qa">
-          <view class="eyebrow">{{b.check ? '课中小测' : '想一想'}}{{b.q.multi ? ' · 多选' : ''}}</view>
+          <view class="eyebrow">{{b.check ? '课中小测' : '想一想'}}{{b.q.multi ? ' · 多选' : b.q.kind === 'order' ? ' · 排序' : b.q.kind === 'match' ? ' · 配对' : ''}}</view>
           <view class="stem">{{b.q.stem}}</view>
           <block wx:if="{{b.q.kind === 'recall'}}">
             <view wx:if="{{b.st.revealed}}" class="notice info answer">{{b.q.answerText}}</view>
             <button wx:else class="btn secondary" hover-class="pressed" hover-stay-time="120" data-block="{{b.i}}" bindtap="onReveal">看答案</button>
           </block>
           <block wx:else>
+            <academy-seq wx:if="{{b.q.seq}}" kind="{{b.q.kind}}" options="{{b.q.options}}" rights="{{b.q.rights}}" chosen="{{b.st.chosen}}" answer="{{b.q.answer}}" revealed="{{b.st.revealed}}" data-block="{{b.i}}" bindchange="onSeq" />
             <view wx:for="{{b.st.opts}}" wx:key="index" wx:for-item="op" wx:for-index="k" class="opt {{op.chosen ? 'chosen' : ''}} {{op.right ? 'right' : ''}} {{op.wrong ? 'wrong' : ''}}" hover-class="pressed" hover-stay-time="120" data-block="{{b.i}}" data-option="{{k}}" bindtap="onOption" aria-role="button">{{op.text}}</view>
-            <button wx:if="{{b.q.multi && !b.st.revealed}}" class="btn secondary" hover-class="pressed" hover-stay-time="120" disabled="{{!b.st.chosen.length}}" data-block="{{b.i}}" bindtap="onReveal">对答案</button>
+            <button wx:if="{{(b.q.multi || b.q.seq) && !b.st.revealed}}" class="btn secondary" hover-class="pressed" hover-stay-time="120" disabled="{{!b.st.ready}}" data-block="{{b.i}}" bindtap="onReveal">对答案</button>
             <view wx:if="{{b.st.revealed}}" class="t-body result {{b.st.correct ? 'ok' : 'bad'}}">{{b.st.correct ? '答对了' : '再看看：对的已经标出来'}}</view>
           </block>
           <view wx:if="{{b.st.revealed && b.q.explanation}}" class="t-caption feedback">{{b.q.explanation}}</view>

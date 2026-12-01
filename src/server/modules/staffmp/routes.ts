@@ -19,6 +19,7 @@ import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { AppError, badRequest, unauthorized } from '../../lib/errors';
 import { parse } from '../../lib/validate';
+import { academyMedia } from '../academy';
 import { loadSettings } from '../settings';
 import { bindWechat, buildMe, eligibilityOf, issueSession, resolveStaffMpSession, unbindWechat } from './auth';
 import { issueTicket } from './media';
@@ -44,6 +45,8 @@ const LoginInput = z.object({
 });
 const PasswordInput = z.object({ currentPassword: z.string().min(1, '请输入当前密码'), newPassword: z.string() });
 const LogoutInput = z.object({ unbind: z.boolean().default(false) });
+/** 学堂看图块的文件名（合不合规由 academyMedia 认） */
+const MediaName = z.object({ name: z.string().max(80) });
 const MediaInput = z.object({ kind: z.enum(['training', 'attachment', 'thumb']), id: z.number().int().positive(), v: z.number().int().positive().optional() });
 
 export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2session: Code2Session) {
@@ -79,6 +82,15 @@ export function registerStaffMpRoutes(app: FastifyInstance, deps: Deps, code2ses
       mockWechat: config.staffmp.mockWechat,
       time: new Date().toISOString(),
     };
+  });
+
+  // 学堂「看图」块的图（8.3.4，员工小程序 1.9.0）：小程序的 <image> 带不了令牌，所以不要登录；只认学堂 academy-packs/media/ 里
+  // 合规的文件名（academyMedia 把关，都是公有领域 / CC0 的作品图，docs/V830_ACADEMY_HUMANITIES.md 第 6 节），缓存一周
+  app.get('/api/staffmp/academy-media/:name', async (req, reply) => {
+    const { name } = parse(MediaName, req.params);
+    const file = academyMedia(name);
+    if (!file) throw new AppError(404, 'NOT_FOUND', '没有这张图');
+    return reply.header('cache-control', 'public, max-age=604800').type(file.type).send(file.body);
   });
 
   app.post('/api/staffmp/auth/wechat', async (req): Promise<StaffMpWechatReply> => {

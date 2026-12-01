@@ -7,8 +7,9 @@
 
 import type { StaffMpMe } from '../../../../src/shared/staffmp';
 import type { AcademyDaily, AcademyDailyAnswer } from '../../../../src/shared/academy';
+import type { AcademyQuestionKind } from '../../../../src/shared/academy-markup';
 import type { OptionView } from '../../utils/academy';
-import { dailyAnswerLine, dailyLine, GRADES, loadDaily, optionViews, toggleChoice } from '../../utils/academy';
+import { answerReady, CLIENT_KINDS, dailyAnswerLine, dailyLine, GRADES, isSeqKind, loadDaily, optionViews, toggleChoice } from '../../utils/academy';
 import { isApiError, isOffline, messageOf } from '../../utils/api';
 import { requireMe, toLogin } from '../../utils/guard';
 import type { PendingOp } from '../../utils/pending';
@@ -25,6 +26,7 @@ let gen = 0;
 let inst = 0;
 
 const UNSURE = '没收到门店系统的回复，可能已经记上了：点下面的按钮原样再交一次（不会重复记）';
+const TAGS: Partial<Record<AcademyQuestionKind, string>> = { multi: ' · 多选', recall: ' · 问答卡', order: ' · 排序', match: ' · 配对' };
 
 Page({
   data: {
@@ -34,8 +36,24 @@ Page({
     idx: 0,
     total: 0,
     head: '',
-    item: null as { stem: string; recall: boolean; multi: boolean; course: string; isNew: boolean; answerText: string } | null,
+    item: null as {
+      stem: string;
+      recall: boolean;
+      course: string;
+      isNew: boolean;
+      answerText: string;
+      /** 题型写在课程名后面（多选、问答卡、排序、配对） */
+      tag: string;
+      /** 排序、配对（8.3.4）用 academy-seq 组件画 */
+      seq: boolean;
+      kind: AcademyQuestionKind;
+      options: string[];
+      rights: string[];
+    } | null,
     opts: [] as OptionView[],
+    /** 排序、配对的作答与交了以后对的下标串 */
+    seqChosen: [] as number[],
+    seqAnswer: [] as number[],
     canSubmit: false,
     showAnswer: false,
     answered: null as { line: string; ok: boolean | null; explanation: string; answerText: string } | null,
@@ -107,8 +125,21 @@ Page({
     this.setData({
       idx,
       head: `第 ${idx + 1}/${daily.items.length} 题 · ${dailyLine(daily)}`,
-      item: { stem: it.stem, recall: it.kind === 'recall', multi: it.kind === 'multi', course: it.courseTitle, isNew: it.isNew, answerText: it.answerText ?? '' },
-      opts: optionViews(it.options, [], null),
+      item: {
+        stem: it.stem,
+        recall: it.kind === 'recall',
+        course: it.courseTitle,
+        isNew: it.isNew,
+        answerText: it.answerText ?? '',
+        tag: TAGS[it.kind] ?? '',
+        seq: isSeqKind(it.kind),
+        kind: it.kind,
+        options: it.options,
+        rights: it.rights ?? [],
+      },
+      opts: isSeqKind(it.kind) ? [] : optionViews(it.options, [], null),
+      seqChosen: [],
+      seqAnswer: [],
       canSubmit: false,
       showAnswer: false,
       answered: null,
@@ -122,7 +153,7 @@ Page({
     if (prior) {
       const sent = Array.isArray(prior.body.choice) ? (prior.body.choice as number[]) : [];
       chosen = sent;
-      this.setData({ opts: optionViews(it.options, sent, null), showAnswer: it.kind === 'recall', notice: UNSURE, unsure: true });
+      this.setData({ opts: isSeqKind(it.kind) ? [] : optionViews(it.options, sent, null), seqChosen: sent, showAnswer: it.kind === 'recall', notice: UNSURE, unsure: true });
     }
   },
 
@@ -134,12 +165,22 @@ Page({
     this.setData({ opts: optionViews(it.options, chosen, null), canSubmit: chosen.length > 0 });
   },
 
+  /** 排序、配对（academy-seq 组件发 change）：整串换成新的作答，答完了才能交 */
+  onSeq(e: WechatMiniprogram.CustomEvent<{ chosen: number[] }>) {
+    if (!daily || this.data.answered || this.data.busy || this.data.unsure) return;
+    const it = daily.items[this.data.idx];
+    if (!it) return;
+    chosen = e.detail.chosen.slice();
+    this.setData({ seqChosen: chosen, canSubmit: answerReady(it.kind, it.options.length, chosen) });
+  },
+
   onShowAnswer() {
     this.setData({ showAnswer: true });
   },
 
   onSubmit() {
-    if (!chosen.length) return;
+    const it = daily?.items[this.data.idx];
+    if (!it || !answerReady(it.kind, it.options.length, chosen)) return;
     this.send({ choice: chosen });
   },
 
@@ -154,7 +195,8 @@ Page({
     if (!it) return;
     const prior = loadPending(me.staff.id, 'academy_daily', it.questionId);
     const key = prior ? prior.key : uuid();
-    const body = prior ? prior.body : { clientKey: key, questionId: it.questionId, version: it.version, ...extra };
+    // kinds：今天的题是按它挑的（8.3.4），答题时照样带上
+    const body = prior ? prior.body : { clientKey: key, questionId: it.questionId, version: it.version, kinds: CLIENT_KINDS, ...extra };
     const op: PendingOp = { staffId: me.staff.id, kind: 'academy_daily', key, path: '/academy/daily/answer', body, at: prior ? prior.at : Date.now(), label: '每日一练', ref: it.questionId };
     const mine = inst;
     this.setData({ busy: true, notice: '', unsure: false, rejected: false });
@@ -166,7 +208,9 @@ Page({
       daily = { ...daily, doneToday: a.doneToday, target: a.target, credited: daily.credited || a.credits > 0 };
       this.setData({
         // 交上去的是哪几个（原样重提时是第一次交的那几个），标出对的与选错的
-        opts: it.kind === 'recall' ? [] : optionViews(it.options, Array.isArray(body.choice) ? (body.choice as number[]) : [], a.answer),
+        opts: it.kind === 'recall' || isSeqKind(it.kind) ? [] : optionViews(it.options, Array.isArray(body.choice) ? (body.choice as number[]) : [], a.answer),
+        seqChosen: Array.isArray(body.choice) ? (body.choice as number[]) : [],
+        seqAnswer: a.answer,
         answered: { line: dailyAnswerLine(a, daily.today) + (a.credits > 0 ? ` · 今天的每日一练完成，+${a.credits} 学分` : ''), ok: a.correct, explanation: a.explanation, answerText: a.answerText },
         head: `第 ${this.data.idx + 1}/${daily.items.length} 题 · ${dailyLine(daily)}`,
       });

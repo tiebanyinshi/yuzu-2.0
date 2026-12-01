@@ -15,6 +15,7 @@
       <view wx:for="{{result.items}}" wx:key="no" class="card qa">
         <view class="eyebrow num">第 {{item.no}} 题 · {{item.correct ? '对' : '错'}}</view>
         <view class="stem">{{item.stem}}</view>
+        <academy-seq wx:if="{{item.seq}}" kind="{{item.kind}}" options="{{item.options}}" rights="{{item.rights}}" chosen="{{item.chosen}}" answer="{{item.answer}}" revealed="{{true}}" />
         <view wx:for="{{item.opts}}" wx:key="index" wx:for-item="op" class="opt {{op.chosen ? 'chosen' : ''}} {{op.right ? 'right' : ''}} {{op.wrong ? 'wrong' : ''}}">{{op.text}}</view>
         <view wx:if="{{item.explanation}}" class="t-caption explain">{{item.explanation}}</view>
       </view>
@@ -24,15 +25,16 @@
 
     <block wx:elif="{{questions.length}}">
       <view wx:for="{{questions}}" wx:key="id" wx:for-item="qq" wx:for-index="qi" class="card qa">
-        <view class="eyebrow num">第 {{qq.no}} 题{{qq.multi ? ' · 多选' : qq.judge ? ' · 判断' : ''}}</view>
+        <view class="eyebrow num">第 {{qq.no}} 题{{qq.tag}}</view>
         <view class="stem">{{qq.stem}}</view>
+        <academy-seq wx:if="{{qq.seq}}" kind="{{qq.kind}}" options="{{qq.options}}" rights="{{qq.rights}}" chosen="{{qq.chosen}}" disabled="{{busy || unsure === 'submit'}}" data-q="{{qi}}" bindchange="onSeq" />
         <view wx:for="{{qq.opts}}" wx:key="index" wx:for-item="op" wx:for-index="k" class="opt {{op.chosen ? 'chosen' : ''}}" hover-class="pressed" hover-stay-time="120" data-q="{{qi}}" data-option="{{k}}" bindtap="onOption" aria-role="button">{{op.text}}</view>
       </view>
       <view wx:if="{{error2}}" class="notice {{unsure === 'submit' ? 'warn' : 'error'}}">
         <view>{{error2}}</view>
         <button wx:if="{{unsure === 'submit'}}" class="btn secondary resend" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onResend">再交一次（同一份卷子）</button>
       </view>
-      <view wx:if="{{!ready}}" class="t-caption foot-hint">每题都选了才能交卷</view>
+      <view wx:if="{{!ready}}" class="t-caption foot-hint">每题都答完了才能交卷（排序要排完，配对每一项都要选）</view>
       <button class="btn primary block foot-btn" hover-class="pressed" hover-stay-time="120" disabled="{{!ready || busy || unsure === 'submit'}}" bindtap="onSubmit">交卷</button>
     </block>
   </view>

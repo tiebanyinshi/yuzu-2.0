@@ -10,7 +10,8 @@
 import type { StaffMpMe } from '../../../../src/shared/staffmp';
 import type { AcademyCompletion } from '../../../../src/shared/academy';
 import type { BlockView, QuestionState } from '../../utils/academy';
-import { blockViews, completionText, KIND_LABELS, loadLesson, PING_SECONDS, pingLesson, questionState, toggleChoice, unansweredCount } from '../../utils/academy';
+import { answerReady, blockViews, completionText, KIND_LABELS, loadLesson, PING_SECONDS, pingLesson, questionState, toggleChoice, unansweredCount } from '../../utils/academy';
+import { apiBase } from '../../config/env';
 import { isApiError, isOffline, messageOf } from '../../utils/api';
 import { shortTime } from '../../utils/format';
 import { requireMe, toLogin } from '../../utils/guard';
@@ -123,7 +124,8 @@ Page({
       if (this.data.state !== 'ready') pingLesson(l.id, 0).catch(() => undefined);
       // 已经在画的图文课件不重画（课中小测答到一半，切出去再回来不清掉）
       const keepBlocks = this.data.state === 'ready' && this.data.kind === 'article' && this.data.blocks.length > 0;
-      const blocks = keepBlocks ? this.data.blocks : blockViews(v.blocks);
+      // 课中小测的排序、配对按课时打乱（同一课时每次打开一样）；看图块的图从员工小程序端口取
+      const blocks = keepBlocks ? this.data.blocks : blockViews(v.blocks, { seed: `lesson:${l.id}`, mediaBase: apiBase() });
       const best = v.quizBest ? `最好成绩 ${v.quizBest.score} 分${v.quizBest.passed ? '（及格）' : ''}` : '还没考过';
       this.setData({
         state: 'ready',
@@ -191,8 +193,29 @@ Page({
     const { block } = e.currentTarget.dataset as { block: number };
     const b = this.data.blocks[block];
     if (!b || b.type !== 'question' || b.st.revealed) return;
-    if (b.q.multi && !b.st.chosen.length) return;
+    if (b.q.kind !== 'recall' && !answerReady(b.q.kind, b.q.options.length, b.st.chosen)) return;
     this.setQuestion(block, questionState(b.q, b.st.chosen, true));
+  },
+
+  /** 课中小测的排序、配对（academy-seq 组件发 change）：答完了点「对答案」 */
+  onSeq(e: WechatMiniprogram.CustomEvent<{ chosen: number[] }>) {
+    const { block } = e.currentTarget.dataset as { block: number };
+    const b = this.data.blocks[block];
+    if (!b || b.type !== 'question' || b.st.revealed) return;
+    this.setQuestion(block, questionState(b.q, e.detail.chosen.slice(), false));
+  },
+
+  /** 看图：点开大图（可以放大看细节） */
+  onFigure(e: WechatMiniprogram.TouchEvent) {
+    const { src } = e.currentTarget.dataset as { src: string };
+    if (src) wx.previewImage({ urls: [src], current: src });
+  },
+
+  /** 图没取到（没信号、图被删了）：写上图的说明，不留一块空白 */
+  onFigureError(e: WechatMiniprogram.TouchEvent) {
+    const { block } = e.currentTarget.dataset as { block: number };
+    const b = this.data.blocks[block];
+    if (b && b.type === 'figure') this.setData({ [`blocks[${block}].broken`]: true });
   },
 
   onScenario(e: WechatMiniprogram.TouchEvent) {
