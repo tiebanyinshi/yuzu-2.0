@@ -323,6 +323,7 @@
 - **8.3.2 学堂人文课第 2 批（不加迁移，`docs/V830_ACADEMY_HUMANITIES.md`）**：两门课第 5–8 单元与结业考（`phil-final`、`art-final`，每次 20 题、70 分及格）；两张学习地图 `phil-history`、`art-history`，默认指派全员必修 180 天。8.3.1 由店主合并（#111，`8b3535e`）。下一批 8.3.3：排序、配对、看图三种题型（给旧版小程序留退路）。
 - **8.3.3 员工小程序的巡场按权限放开（店主 2026-12-01，不加迁移，`docs/V8244_WCP_APP_PERMS.md` 第 3 节）**：有 `patrol.read` 的在小程序上能看任何一天的巡场，有 `patrol.manage` 的也能扫码（总裁、技术支持部两项都有）；员工小程序会话转来的需求，改了 `staffmp/canteen.ts` 的四处传参（对方同意）。学堂人文课的新题型顺延到 8.3.4。
 - **8.3.4 学堂人文课第 3 批：排序、配对、看图（迁移 `786`，店主 2026-12-01「8.3.4 和 8.3.5 请你合并在一个 PR」，`docs/V830_ACADEMY_HUMANITIES.md` 第 4.3、6、9 节）**：题型 `order`、`match`（出题时打乱、整串判分；请求不带 `kinds` 的旧版员工小程序不出这两种）；课件块 `:::figure` 与公有领域作品图（`academy-packs/media/`，出处登记 `CREDITS.md`，`/academy-media/<文件名>` 不要登录）；两门课题库加排序、配对题；后台题库能编这两种。员工小程序的界面由员工小程序线接。
+- **8.3.5 每日一练原样重提照第一次的答案返回（迁移 `787`，测试会话 #119 报的 P2）**：作答流水记下给页面看的正确答案，原样重提照它返回，管理员中间改了解析也对得上。
 - **8.2.19（`610`–`619`，原排 8.2.9）**：《新店系统需求现场走场确认》第一节第 2 条（水吧：首杯免费、赠标签、取餐叫号与扫码看进度；设计见 `docs/V82219_WATER_BAR.md`）。
   - `610`（`610_pickup_v829.sql`）：取餐号 `pickup_tickets`（只追加，同一店同一营业日号唯一、随机编号给客人扫码）。回滚 `docs/rollback/610_pickup_v829.down.sql`。
 - **8.2.6 采购商城 v0.2（`580`–`589`）**：《汤崎 ERP｜采购商城模块 需求变更文档 v0.2》（店主 2026-11-27，设计见 `docs/MALL_V826.md`）——分批发配与物料发配记录、退回逐项标必补、版本快照、终止申购、收货待判。
@@ -366,7 +367,9 @@
 - **8.3.1 学堂人文课（`785`，店主 2026-12-01，`docs/V830_ACADEMY_HUMANITIES.md`；`778`、`779` 仍留给员工账号那条线）**：
   - `785`（`785_academy_humanities.sql`）：`academy_courses.category` 的约束加 `humanities`（人文素养），新约束先 `NOT VALID` 再 `VALIDATE`（表很小）。只改约束，不改数据。回滚 `docs/rollback/785_academy_humanities.down.sql`（有人文素养分类的课时中止）。下一个迁移号从 `786` 起。
 - **8.3.4 学堂新题型（`786`，店主 2026-12-01，`docs/V830_ACADEMY_HUMANITIES.md`；`778`、`779` 仍留给员工账号那条线）**：
-  - `786`（`786_academy_qtypes.sql`）：`academy_questions.kind` 的约束加 `order`（排序）、`match`（配对），新约束先 `NOT VALID` 再 `VALIDATE`；更新 `academy_attempts.questions` 的说明。只改约束，不改数据。回滚 `docs/rollback/786_academy_qtypes.down.sql`（题库里有这两种题时中止）。下一个迁移号从 `787` 起。
+  - `786`（`786_academy_qtypes.sql`）：`academy_questions.kind` 的约束加 `order`（排序）、`match`（配对），新约束先 `NOT VALID` 再 `VALIDATE`；更新 `academy_attempts.questions` 的说明。只改约束，不改数据。回滚 `docs/rollback/786_academy_qtypes.down.sql`（题库里有这两种题时中止）。下一个迁移号从 `787` 起（8.3.5 用了 `787`）。
+- **8.3.5 每日一练原样重提（`787`，测试会话 #119）**：
+  - `787`（`787_academy_review_shown_answer.sql`）：`academy_reviews` 加可空列 `shown_answer`（这次给页面看的正确答案）。只加列，不改旧数据。回滚 `docs/rollback/787_academy_review_shown_answer.down.sql`。下一个迁移号从 `788` 起。
 - **8.2.30 收银合并（`760`–`769`，店主 2026-11-27 评审 PR #68 后定，设计见 `docs/V8230_CASHIER.md`）**：同事的收银员工作台原型里柚子缺的部分（对照见 `docs/CASHIER_MERGE.md`）——港元现金收款、大额找零确认、没权限的收银员申请退款 / 反结账、交班盲点与交接清单、餐饮的等叫 / 加急 / 打包、沽清一键恢复、待催、分次上菜、杯贴。键盘优先、发卡台界面、速查归主线 8.2.21–8.2.23，手牌没收回归 8.2.24，这里不做。一个 PR；main 到 8.2.25 以后才合并。
   - `760`（`760_cashier_v8230.sql`）：结账收款的港元列（`checkout_payments.fx_*`）、班次的港元应有 / 实点（`shifts.expected_hkd`、`counted_hkd`）、收银申请 `cashier_requests`；操作编号与「确认作废」追加 `cashier_request`。回滚 `docs/rollback/760_cashier_v8230.down.sql`。
   - `761`（`761_dining_v8230.sql`）：出品单的等叫、加急、打包与已上份数（`kitchen_items.hold`、`urgent`、`takeaway`、`served_qty`）。回滚 `docs/rollback/761_dining_v8230.down.sql`。

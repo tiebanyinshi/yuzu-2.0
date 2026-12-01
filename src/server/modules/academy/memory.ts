@@ -18,6 +18,8 @@ export interface PracticeInput {
   source: 'daily' | 'quiz';
   clientKey: string | null;
   today: string;
+  /** 每日一练：这次给页面看的正确答案（排序、配对是打乱后的下标；8.3.5，原样重提照它返回，免得管理员改过题后重新打乱对不上） */
+  shownAnswer?: number[] | null;
 }
 
 export async function recordPractice(tx: Tx, staffId: number, input: PracticeInput): Promise<{ dueOn: string; wasNew: boolean }> {
@@ -37,9 +39,9 @@ export async function recordPractice(tx: Tx, staffId: number, input: PracticeInp
       VALUES (${staffId}, ${input.questionId}, ${next.stability}, ${next.difficulty}, ${dueOn}, 1, ${input.today})`;
   }
   await tx`
-    INSERT INTO academy_reviews (staff_id, question_id, client_key, source, grade, correct, was_new, elapsed_days, stability, difficulty, due_on, reviewed_on)
+    INSERT INTO academy_reviews (staff_id, question_id, client_key, source, grade, correct, was_new, elapsed_days, stability, difficulty, due_on, reviewed_on, shown_answer)
     VALUES (${staffId}, ${input.questionId}, ${input.clientKey}, ${input.source}, ${input.grade}, ${input.correct}, ${!card}, ${elapsed},
-            ${next.stability}, ${next.difficulty}, ${dueOn}, ${input.today})`;
+            ${next.stability}, ${next.difficulty}, ${dueOn}, ${input.today}, ${input.shownAnswer ? tx.json(input.shownAnswer) : null})`;
   const right = input.correct ?? input.grade >= 3;
   const [m] = await tx<{ pKnown: number }[]>`SELECT p_known FROM academy_mastery WHERE staff_id = ${staffId} AND skill = ${input.skill} FOR UPDATE`;
   const p = bktUpdate(m ? m.pKnown : null, right, input.kind);
