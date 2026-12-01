@@ -17,8 +17,8 @@ const TALL_ONLY = '[@media(max-height:820px)]:hidden';
 const SHORT_ONLY = 'hidden [@media(max-height:820px)]:inline';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
-/** 维修：同一个维修色的斜纹底（照房态卡片，不加新颜色） */
-const STRIPES = 'bg-[repeating-linear-gradient(135deg,transparent_0_10px,color-mix(in_srgb,var(--color-room-maintenance)_10%,transparent)_10px_20px)]';
+/** 维修：灰色斜纹底（底色照房态的维修色；room-* 四色只给房态的几个文件用，tests/room-colors.test.ts） */
+const STRIPES = 'bg-[repeating-linear-gradient(135deg,transparent_0_10px,color-mix(in_srgb,var(--color-ink-4)_14%,transparent)_10px_20px)]';
 
 export function statusOf(s: Space, room: RoomCard | undefined): DeskStatus {
   if (s.usage) return 'in_use';
@@ -83,8 +83,8 @@ export function SpaceCard({ space: s, room, now, selected, just, onPick }: { spa
               {formatTime(room.booking.startsAt)} 有预订
             </span>
           )}
-          {st === 'free' && <span className="mt-auto text-[13px] font-bold text-room-free-ink">可开台</span>}
-          {st === 'dirty' && <span className="mt-auto text-[13px] font-bold text-room-dirty-ink">可开台 · 还没收拾</span>}
+          {st === 'free' && <span className={cn('mt-auto text-[13px] font-bold', STATUS_META.free.text)}>可开台</span>}
+          {st === 'dirty' && <span className={cn('mt-auto text-[13px] font-bold', STATUS_META.dirty.text)}>可开台 · 还没收拾</span>}
         </>
       )}
     </button>
