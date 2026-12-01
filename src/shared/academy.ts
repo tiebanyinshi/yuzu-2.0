@@ -346,7 +346,10 @@ export interface AcademyQuizQuestion {
   id: number;
   kind: AcademyQuestionKind;
   stem: string;
+  /** 排序题已打乱；配对题是左边 */
   options: string[];
+  /** 配对题：打乱后的右边（8.3.4）；交上来的第 i 项是左边第 i 项选的右边下标。排序题交上来的是选项下标的先后 */
+  rights?: string[];
 }
 
 /** 开一份测验 */
@@ -368,7 +371,7 @@ export interface AcademyQuizResult {
   total: number;
   passed: boolean;
   passPct: number;
-  items: { questionId: number; kind: AcademyQuestionKind; stem: string; options: string[]; answer: number[]; chosen: number[]; correct: boolean; explanation: string }[];
+  items: { questionId: number; kind: AcademyQuestionKind; stem: string; options: string[]; rights?: string[]; answer: number[]; chosen: number[]; correct: boolean; explanation: string }[];
   /** 及格了：这一课时完成带来的学分、课程与地图 */
   completion: AcademyCompletion | null;
 }
@@ -379,6 +382,8 @@ export interface AcademyDailyItem {
   kind: AcademyQuestionKind;
   stem: string;
   options: string[];
+  /** 配对题：打乱后的右边（8.3.4，同 AcademyQuizQuestion.rights） */
+  rights?: string[];
   skill: string;
   courseTitle: string;
   isNew: boolean;

@@ -5,10 +5,11 @@
 //     每道题都记进每日一练的卡（FSRS）与知识点掌握度（BKT）。
 //   · 加锁：学员咨询锁 → 卷子一行 → 卡 / 掌握度 → 进度 → 学分（与 progress.ts 同一把学员锁）。
 
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { ACADEMY_QUESTION_STATUS_LABELS, type AcademyQuestion, type AcademyQuizQuestion, type AcademyQuizResult, type AcademyQuizView } from '@shared/academy';
 import { BKT, type FsrsGrade } from '@shared/academy-algo';
-import { academyQuestionProblems, ACADEMY_QUESTION_KINDS, type AcademyQuestionKind } from '@shared/academy-markup';
+import { academyIsCorrect, academyPresent, academyQuestionProblems, ACADEMY_NEW_KINDS, ACADEMY_QUESTION_KINDS, isSequenceKind, type AcademyQuestionKind } from '@shared/academy-markup';
 import type { Db, Sql, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { OpContext } from '../../lib/context';
@@ -17,7 +18,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import type { Learner } from './learner';
-import { recordPractice, sameChoice } from './memory';
+import { recordPractice } from './memory';
 import { lessonForProgress, lockLearner, markComplete } from './progress';
 
 // ───────────────────────── 题库（管理端） ─────────────────────────
@@ -57,7 +58,9 @@ const QUESTION_COLS = (db: Db) => db`id, course_id, pack_key, skill, kind, level
 const toQuestion = (r: QuestionRow): AcademyQuestion => ({ ...r, id: Number(r.id), courseId: Number(r.courseId) });
 
 function checkQuestion(input: Omit<QuestionFields, 'version'>) {
-  const q = { ...input, options: input.kind === 'recall' ? [] : input.options, answer: input.kind === 'recall' ? [] : input.answer };
+  // 排序、配对：选项按正确顺序存，答案恒为 [0…n−1]（8.3.4）
+  const answer = input.kind === 'recall' ? [] : isSequenceKind(input.kind) ? input.options.map((_, i) => i) : input.answer;
+  const q = { ...input, options: input.kind === 'recall' ? [] : input.options, answer };
   const problems = academyQuestionProblems(q);
   if (problems.length) throw unprocessable('ACADEMY_QUESTION_INVALID', problems[0]!, { problems });
   return q;
@@ -149,10 +152,19 @@ interface Snapshot {
   kind: AcademyQuestionKind;
   skill: string;
   stem: string;
+  /** 排序题存打乱后的、配对题存左边；answer 是对应打乱后的下标（8.3.4，卷子快照里就是作答时的样子） */
   options: string[];
+  rights?: string[];
   answer: number[];
   explanation: string;
 }
+
+/** 客户端能做哪几种新题型（8.3.4）：网页端带 order,match；没带的（旧版员工小程序）不出这两种 */
+export const ClientKinds = z
+  .union([z.string(), z.array(z.string())])
+  .optional()
+  .transform((v) => new Set((Array.isArray(v) ? v.join(',') : (v ?? '')).split(',').map((k) => k.trim())));
+export const allowedNewKinds = (kinds: Set<string>) => ACADEMY_NEW_KINDS.filter((k) => kinds.has(k));
 
 /** 按掌握度抽题：知识点按掌握度从低到高排，每个知识点里的题打乱，知识点轮流抽，直到够数；最后整份打乱 */
 export function pickQuestions<T extends { skill: string }>(pool: T[], mastery: Map<string, number>, count: number, random = Math.random): T[] {
@@ -185,7 +197,7 @@ const toView = (a: { id: number; lessonId: number; passPct: number; questions: S
   attemptId: Number(a.id),
   lessonId: Number(a.lessonId),
   passPct: a.passPct,
-  questions: a.questions.map((q): AcademyQuizQuestion => ({ id: q.id, kind: q.kind, stem: q.stem, options: q.options })),
+  questions: a.questions.map((q): AcademyQuizQuestion => ({ id: q.id, kind: q.kind, stem: q.stem, options: q.options, ...(q.rights ? { rights: q.rights } : {}) })),
   submitted: a.submittedAt !== null,
 });
 
@@ -203,7 +215,7 @@ async function attemptByKey(db: Db, clientKey: string, staffId: number, lessonId
  * 先按编号查开过没有：开上了但没收到结果、之后课时下架或课程归档的，原样重提照样拿回那份卷子（Codex 审查 b6beee8）；
  * 课时能不能考只对新开的卷子核对。
  */
-export async function startQuiz(sql: Sql, l: Learner, lessonId: number, clientKey: string): Promise<AcademyQuizView> {
+export async function startQuiz(sql: Sql, l: Learner, lessonId: number, clientKey: string, kinds: Set<string> = new Set()): Promise<AcademyQuizView> {
   const prior = await attemptByKey(sql, clientKey, l.id, lessonId);
   if (prior) return prior;
   const lesson = await quizLesson(sql, l, lessonId);
@@ -213,14 +225,15 @@ export async function startQuiz(sql: Sql, l: Learner, lessonId: number, clientKe
     if (had) return had;
     const pool = await tx<Snapshot[]>`
       SELECT id, kind, skill, stem, options, answer, explanation FROM academy_questions
-      WHERE course_id = ${lesson.courseId} AND status = 'active' AND kind <> 'recall' ORDER BY id`;
+      WHERE course_id = ${lesson.courseId} AND status = 'active' AND kind <> 'recall'
+        AND (kind NOT IN ${tx(ACADEMY_NEW_KINDS as string[])} OR kind IN ${tx(['', ...allowedNewKinds(kinds)])}) ORDER BY id`;
     if (!pool.length) throw conflict('ACADEMY_NO_QUESTIONS', '这门课的题库还没有能考的题，请联系学堂管理员');
     const mastery = new Map((await tx<{ skill: string; pKnown: number }[]>`SELECT skill, p_known FROM academy_mastery WHERE staff_id = ${l.id}`).map((m) => [m.skill, m.pKnown] as const));
     const picked = pickQuestions(
       pool.map((q) => ({ ...q, id: Number(q.id) })),
       mastery,
       lesson.quizCount,
-    );
+    ).map((q): Snapshot => (isSequenceKind(q.kind) ? { ...q, ...academyPresent(q, randomUUID()) } : q));
     const [a] = await tx<{ id: number }[]>`
       INSERT INTO academy_attempts (staff_id, lesson_id, client_key, questions, pass_pct, total)
       VALUES (${l.id}, ${lessonId}, ${clientKey}, ${tx.json(picked as never)}, ${lesson.quizPass}, ${picked.length})
@@ -257,9 +270,10 @@ function resultOf(a: AttemptRow, completion: AcademyQuizResult['completion']): A
       kind: q.kind,
       stem: q.stem,
       options: q.options,
+      ...(q.rights ? { rights: q.rights } : {}),
       answer: q.answer,
       chosen: answers[i] ?? [],
-      correct: sameChoice(answers[i] ?? [], q.answer),
+      correct: academyIsCorrect(q.kind, answers[i] ?? [], q.answer),
       explanation: q.explanation,
     })),
     completion,
@@ -282,14 +296,14 @@ export async function submitQuiz(sql: Sql, l: Learner, attemptId: number, raw: u
       SELECT l.active AND l.kind = 'quiz' AND c.status = 'published' AS ok FROM academy_lessons l JOIN academy_courses c ON c.id = l.course_id WHERE l.id = ${a.lessonId}`;
     if (!ok?.ok) throw conflict('ACADEMY_PREVIEW_ONLY', '这个测验已经下架，不能再交卷');
     if (answers.length !== a.questions.length) throw badRequest(`这份卷子有 ${a.questions.length} 道题，交上来的是 ${answers.length} 道`);
-    const correct = a.questions.filter((q, i) => sameChoice(answers[i]!, q.answer)).length;
+    const correct = a.questions.filter((q, i) => academyIsCorrect(q.kind, answers[i]!, q.answer)).length;
     const score = Math.round((correct / a.questions.length) * 100);
     const passed = score >= a.passPct;
     const [done] = await tx<AttemptRow[]>`
       UPDATE academy_attempts SET answers = ${tx.json(answers)}, correct = ${correct}, score = ${score}, passed = ${passed}, submitted_at = now()
       WHERE id = ${attemptId} RETURNING id, staff_id, lesson_id, pass_pct, total, questions, answers, correct, score, passed`;
     for (const [i, q] of a.questions.entries()) {
-      const right = sameChoice(answers[i]!, q.answer);
+      const right = academyIsCorrect(q.kind, answers[i]!, q.answer);
       await recordPractice(tx, l.id, { questionId: q.id, kind: q.kind, skill: q.skill, grade: (right ? 3 : 1) as FsrsGrade, correct: right, source: 'quiz', clientKey: null, today });
     }
     let completion: AcademyQuizResult['completion'] = null;

@@ -8,7 +8,8 @@
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { parseAcademyMarkup } from '@shared/academy-markup';
+import { parse } from '../../lib/validate';
+import { parseAcademyMarkup, isSequenceKind } from '@shared/academy-markup';
 import { STAFFMP_BEARER, type StaffMpAcademyLesson } from '@shared/staffmp';
 import type { AppConfig } from '../../config';
 import type { Sql } from '../../db';
@@ -37,7 +38,7 @@ import {
 } from '../oa';
 import { registerTrainingRoutes } from '../training';
 import { registerGfExpenseRoutes, registerGovflowRoutes } from '../govflow';
-import { registerAcademyRoutes } from '../academy';
+import { ClientKinds, registerAcademyRoutes } from '../academy';
 import { registerAuthRoutes } from '../../auth/routes';
 import { passthroughAllowed, rewriteStaffMpUrl } from './allowlist';
 import { resolveStaffMpSession, resolveStaffMpSessionByHash } from './auth';
@@ -210,7 +211,10 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
   app.addHook('preSerialization', async (req, _reply, payload: unknown) => {
     if (req.method !== 'GET' || req.routeOptions.url !== '/api/academy/lessons/:id' || !payload || typeof payload !== 'object' || !('lesson' in payload)) return payload;
     const view = payload as StaffMpAcademyLesson;
-    return { ...view, blocks: view.lesson.kind === 'article' ? parseAcademyMarkup(view.lesson.body).blocks : [] };
+    // 8.3.4 排序、配对的课中小测：请求里没带 kinds（旧版小程序）的不给这两种块，免得按单选画出来
+    const kinds = [...parse(z.object({ kinds: ClientKinds }), req.query ?? {}).kinds];
+    const blocks = view.lesson.kind === 'article' ? parseAcademyMarkup(view.lesson.body).blocks : [];
+    return { ...view, blocks: blocks.filter((b) => b.type !== 'check' || !isSequenceKind(b.question.kind) || kinds.includes(b.question.kind)) };
   });
   // 账号：只放行老账号选新岗位的两个接口（登录、换门店等用 Cookie 的都不在白名单里）
   registerAuthRoutes(app, deps);

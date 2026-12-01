@@ -13,7 +13,7 @@ import {
   ACADEMY_QUESTION_SOURCE_LABELS,
   ACADEMY_STATUS_LABELS,
 } from '../src/shared/academy';
-import { academyPlainText, ACADEMY_QUESTION_KINDS, ACADEMY_QUESTION_KIND_LABELS, parseAcademyMarkup, splitBold } from '../src/shared/academy-markup';
+import { academyIsCorrect, academyPlainText, academyPresent, ACADEMY_QUESTION_KINDS, matchPair, ACADEMY_QUESTION_KIND_LABELS, parseAcademyMarkup, splitBold } from '../src/shared/academy-markup';
 
 const ok = (src: string) => {
   const r = parseAcademyMarkup(src);
@@ -134,7 +134,7 @@ describe('学堂等级与截止日', () => {
     expect(Object.values(ACADEMY_STATUS_LABELS)).toEqual(['草稿', '已上架', '已下架']);
     expect(Object.values(ACADEMY_QUESTION_SOURCE_LABELS)).toEqual(['手写', '课件包', 'AI 出题', '表格导入']);
     expect(ACADEMY_LESSON_KINDS.every((k) => ACADEMY_LESSON_KIND_LABELS[k])).toBe(true);
-    expect(ACADEMY_QUESTION_KINDS.map((k) => ACADEMY_QUESTION_KIND_LABELS[k])).toEqual(['单选', '多选', '判断', '问答卡']);
+    expect(ACADEMY_QUESTION_KINDS.map((k) => ACADEMY_QUESTION_KIND_LABELS[k])).toEqual(['单选', '多选', '判断', '问答卡', '排序', '配对']);
   });
 
   it('等级按学分门槛（XT05），满级没有下一级', () => {
@@ -163,5 +163,59 @@ describe('指派按部门的完成率（8.3.1，docs/V830_ACADEMY_HUMANITIES.md 
       { name: '合计', people: 5, completed: 3, overdue: 1, rate: 60 },
     ]);
     expect(academyDeptRates([])).toEqual([{ name: '合计', people: 0, completed: 0, overdue: 0, rate: 0 }]);
+  });
+});
+
+describe('8.3.4 排序、配对与看图（docs/V830_ACADEMY_HUMANITIES.md 第 4.3、9 节）', () => {
+  it('排序、配对按写的顺序定答案；看图块要有图、出处、许可', () => {
+    const [order, match, figure] = ok(
+      [
+        ':::check order',
+        '从早到晚排：',
+        '- [ ] 孔子',
+        '- [x] 朱熹',
+        '- [ ] 王阳明',
+        ':::',
+        ':::question match skill=诸子 level=1',
+        '配一配：',
+        '- [ ] 孔子｜仁',
+        '- [ ] 老子|道',
+        '解析：……',
+        ':::',
+        ':::figure 《蒙娜丽莎》，达·芬奇',
+        '图：mona-lisa.jpg',
+        '出处：Wikimedia Commons',
+        '许可：公有领域（PD-Art）',
+        ':::',
+      ].join('\n'),
+    );
+    expect(order).toMatchObject({ type: 'check', question: { kind: 'order', options: ['孔子', '朱熹', '王阳明'], answer: [0, 1, 2] } });
+    expect(match).toMatchObject({ type: 'question', question: { kind: 'match', answer: [0, 1] } });
+    expect(matchPair('老子|道')).toEqual({ left: '老子', right: '道' });
+    expect(figure).toEqual({
+      type: 'figure',
+      src: '/academy-media/mona-lisa.jpg',
+      alt: '《蒙娜丽莎》，达·芬奇',
+      caption: '《蒙娜丽莎》，达·芬奇',
+      credit: 'Wikimedia Commons',
+      license: '公有领域（PD-Art）',
+    });
+    const bad = parseAcademyMarkup(':::figure 说明\n图：../x.jpg\n:::').problems.map((p) => p.message);
+    expect(bad).toEqual(['看图块写「图：文件名」（小写字母、数字、短横线，.jpg / .png / .webp）', '看图块要写「出处：」（作品、作者、来源页面）', '看图块要写「许可：」（只用公有领域或 CC0）']);
+  });
+
+  it('打乱：同一个种子同一个样子，不会碰巧就是正确顺序；判分整串一模一样才算对', () => {
+    const q = { kind: 'order' as const, options: ['甲', '乙', '丙', '丁'], answer: [0, 1, 2, 3] };
+    const a = academyPresent(q, 's1');
+    expect(academyPresent(q, 's1')).toEqual(a);
+    expect(a.options).not.toEqual(q.options);
+    expect(a.answer.map((i) => a.options[i])).toEqual(q.options);
+    expect(academyIsCorrect('order', a.answer, a.answer)).toBe(true);
+    expect(academyIsCorrect('order', [...a.answer].reverse(), a.answer)).toBe(false);
+    // 单选、多选照旧按集合
+    expect(academyIsCorrect('multi', [2, 0], [0, 2])).toBe(true);
+    const m = academyPresent({ kind: 'match', options: ['孔子｜仁', '老子｜道', '墨子｜兼爱'], answer: [0, 1, 2] }, 'x');
+    expect(m.options).toEqual(['孔子', '老子', '墨子']);
+    expect(m.answer.map((i) => m.rights![i])).toEqual(['仁', '道', '兼爱']);
   });
 });
