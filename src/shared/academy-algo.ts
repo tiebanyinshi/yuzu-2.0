@@ -70,7 +70,7 @@ export function fsrsReview(card: FsrsState | null, grade: FsrsGrade, elapsedDays
 
 /** BKT 参数（待确认 XT 第 7.1 节）：初始掌握、学会、失误；猜对按题型 */
 export const BKT = { initial: 0.3, learn: 0.15, slip: 0.1 } as const;
-export const BKT_GUESS: Record<AcademyQuestionKind, number> = { single: 0.2, multi: 0.1, judge: 0.4, recall: 0.05 };
+export const BKT_GUESS: Record<AcademyQuestionKind, number> = { single: 0.2, multi: 0.1, judge: 0.4, recall: 0.05, order: 0.05, match: 0.05 };
 /** ≥ 0.95 已掌握、< 0.6 薄弱 */
 export const MASTERY_DONE = 0.95;
 export const MASTERY_WEAK = 0.6;

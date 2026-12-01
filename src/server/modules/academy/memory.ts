@@ -49,6 +49,3 @@ export async function recordPractice(tx: Tx, staffId: number, input: PracticeInp
       correct = academy_mastery.correct + EXCLUDED.correct, updated_at = now()`;
   return { dueOn, wasNew: !card };
 }
-
-/** 选项作答是否正确（顺序无关） */
-export const sameChoice = (a: readonly number[], b: readonly number[]) => a.length === b.length && [...a].sort((x, y) => x - y).every((v, i) => v === [...b].sort((x, y) => x - y)[i]);

@@ -3,9 +3,16 @@
 //   块：「:::名字 参数」开头、单独一行「:::」结束——tip / warn / ban（要点、注意、禁忌）、steps、cards、table、scenario、check、question。
 // 参照 Adapt Learning 的「块—组件」与 H5P 的翻牌卡、分支情景（只借鉴做法，不引用它们的代码）。
 
-export type AcademyQuestionKind = 'single' | 'multi' | 'judge' | 'recall';
-export const ACADEMY_QUESTION_KINDS: readonly AcademyQuestionKind[] = ['single', 'multi', 'judge', 'recall'];
-export const ACADEMY_QUESTION_KIND_LABELS: Record<AcademyQuestionKind, string> = { single: '单选', multi: '多选', judge: '判断', recall: '问答卡' };
+export type AcademyQuestionKind = 'single' | 'multi' | 'judge' | 'recall' | 'order' | 'match';
+export const ACADEMY_QUESTION_KINDS: readonly AcademyQuestionKind[] = ['single', 'multi', 'judge', 'recall', 'order', 'match'];
+export const ACADEMY_QUESTION_KIND_LABELS: Record<AcademyQuestionKind, string> = { single: '单选', multi: '多选', judge: '判断', recall: '问答卡', order: '排序', match: '配对' };
+/**
+ * 8.3.4 新题型（docs/V830_ACADEMY_HUMANITIES.md 第 4.3、9 节）：排序（时间线）与配对。
+ * 题库里 options 按**正确顺序**存（配对每项「左｜右」），answer 恒为 [0, 1, …, n−1]；出题时打乱（academyPresent），
+ * 判分看整串是不是一模一样（academyIsCorrect）。旧版员工小程序不认这两种：请求里不带 kinds 的不出这两种题。
+ */
+export const ACADEMY_NEW_KINDS: readonly AcademyQuestionKind[] = ['order', 'match'];
+export const isSequenceKind = (kind: AcademyQuestionKind) => kind === 'order' || kind === 'match';
 
 /** 题目（课中小测、题库共用）：recall 问答卡没有选项，答案写在 answerText，作答时自己评记没记住 */
 export interface AcademyQuestionDraft {
@@ -16,7 +23,7 @@ export interface AcademyQuestionDraft {
   level: 1 | 2 | 3;
   stem: string;
   options: string[];
-  /** 对的选项（从 0 起） */
+  /** 对的选项（从 0 起）；排序、配对恒为 [0…n−1]（options 按正确顺序存） */
   answer: number[];
   answerText: string;
   explanation: string;
@@ -35,6 +42,8 @@ export type AcademyBlock =
   | { type: 'table'; title: string; head: string[]; rows: string[][] }
   | { type: 'scenario'; title: string; situation: string; options: { text: string; feedback: string; best: boolean }[] }
   | { type: 'check'; question: AcademyQuestionDraft }
+  /** 看图（8.3.4）：只用公有领域 / CC0 的作品图，出处与许可必填（docs/V830_ACADEMY_HUMANITIES.md 第 6 节）；纯展示，不影响学完 */
+  | { type: 'figure'; src: string; alt: string; caption: string; credit: string; license: string }
   | { type: 'question'; question: AcademyQuestionDraft };
 
 export interface AcademyMarkupProblem {
@@ -50,7 +59,10 @@ export const ACADEMY_OPTION_MAX = 120;
 export const ACADEMY_EXPLANATION_MAX = 500;
 export const ACADEMY_SKILL_MAX = 30;
 
-const BLOCK_NAMES = ['tip', 'warn', 'ban', 'steps', 'cards', 'table', 'scenario', 'check', 'question'] as const;
+const BLOCK_NAMES = ['tip', 'warn', 'ban', 'steps', 'cards', 'table', 'scenario', 'check', 'question', 'figure'] as const;
+/** 看图块的图片：门店系统上的地址前缀，文件放在 src/server/academy-packs/media/（8.3.4） */
+export const ACADEMY_MEDIA_PREFIX = '/academy-media/';
+export const ACADEMY_MEDIA_FILE_RE = /^[a-z0-9][a-z0-9-]{1,60}\.(jpg|png|webp)$/;
 type BlockName = (typeof BLOCK_NAMES)[number];
 
 /** 「｜」或「|」分列（全角、半角都认） */
@@ -152,13 +164,15 @@ function parseQuestion(
   let kind: AcademyQuestionKind;
   if (declared && (ACADEMY_QUESTION_KINDS as readonly string[]).includes(declared)) kind = declared as AcademyQuestionKind;
   else if (declared) {
-    problem(`题型「${declared}」不认识（single 单选 / multi 多选 / judge 判断 / recall 问答卡）`);
+    problem(`题型「${declared}」不认识（single 单选 / multi 多选 / judge 判断 / recall 问答卡 / order 排序 / match 配对）`);
     return null;
   } else if (inline) kind = judgeAnswer !== null ? 'judge' : answer.length > 1 ? 'multi' : 'single';
   else {
-    problem('题库题要写题型：:::question single / multi / judge / recall');
+    problem('题库题要写题型：:::question single / multi / judge / recall / order / match');
     return null;
   }
+  // 排序、配对：选项照写的顺序就是正确顺序，「- [ ]」「- [x]」都行（勾不勾不算数）
+  if (isSequenceKind(kind)) answer.splice(0, answer.length, ...options.map((_, i) => i));
   if (kind === 'judge' && !options.length && judgeAnswer !== null) {
     options.push('对', '错');
     answer.push(judgeAnswer ? 0 : 1);
@@ -193,6 +207,7 @@ export function academyQuestionProblems(q: AcademyQuestionDraft, inline = false)
     if (q.answerText.length > ACADEMY_EXPLANATION_MAX) out.push(`答案最多 ${ACADEMY_EXPLANATION_MAX} 个字`);
     return out;
   }
+  if (kind === 'order' && options.length < 3) out.push('排序题至少 3 项（从早到晚、从先到后照写）');
   if (options.length < 2 || options.length > 6) out.push('选项要 2–6 个');
   if (options.some((o) => !o)) out.push('有空的选项');
   if (options.some((o) => o.length > ACADEMY_OPTION_MAX)) out.push(`一个选项最多 ${ACADEMY_OPTION_MAX} 个字`);
@@ -201,7 +216,66 @@ export function academyQuestionProblems(q: AcademyQuestionDraft, inline = false)
   if (kind === 'single' && answer.length !== 1) out.push('单选题要有且只有一个对的选项（- [x]）');
   if (kind === 'multi' && answer.length < 2) out.push('多选题至少两个对的选项（只有一个对的写成单选）');
   if (kind === 'judge' && (options.length !== 2 || answer.length !== 1)) out.push('判断题写「答案：对」或「答案：错」');
+  if (isSequenceKind(kind) && answer.some((a, i) => a !== i)) out.push('排序、配对题的答案就是选项写的顺序');
+  if (kind === 'match') {
+    const pairs = options.map(matchPair);
+    if (pairs.some((p) => !p)) out.push('配对题每项写「左｜右」，两边都不能空');
+    else if (new Set(pairs.map((p) => p!.right)).size !== pairs.length || new Set(pairs.map((p) => p!.left)).size !== pairs.length) out.push('配对题左右两边都不能有重复');
+  }
   return out;
+}
+
+/** 配对题的一项「左｜右」（全角、半角竖线都认，只分第一根） */
+export function matchPair(option: string): { left: string; right: string } | null {
+  const m = /^(.*?)[｜|](.*)$/.exec(option);
+  if (!m) return null;
+  const left = m[1]!.trim();
+  const right = m[2]!.trim();
+  return left && right ? { left, right } : null;
+}
+
+/** 判对错：排序、配对整串一模一样；单选、多选、判断按选中的集合 */
+export function academyIsCorrect(kind: AcademyQuestionKind, chosen: readonly number[], answer: readonly number[]): boolean {
+  if (isSequenceKind(kind)) return chosen.length === answer.length && chosen.every((v, i) => v === answer[i]);
+  const a = [...chosen].sort((x, y) => x - y);
+  const b = [...answer].sort((x, y) => x - y);
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** 打乱用的伪随机（同一个种子出同一个顺序：每日一练出题与判分各算一次要对得上） */
+function seededOrder(n: number, seed: string): number[] {
+  let h = 2166136261;
+  for (const ch of seed) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  const idx = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i -= 1) {
+    h = Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909);
+    const j = (h >>> 0) % (i + 1);
+    [idx[i], idx[j]] = [idx[j]!, idx[i]!];
+  }
+  // 打乱后碰巧就是正确顺序：挪一位（不然一眼就是答案）
+  if (n > 1 && idx.every((v, i) => v === i)) idx.push(idx.shift()!);
+  return idx;
+}
+
+/** 作答时给页面的样子：排序题选项打乱；配对题左边照原样、右边打乱（rights）。answer 换成打乱后的下标 */
+export interface AcademyPresented {
+  options: string[];
+  /** 配对题：打乱后的右边；别的题没有 */
+  rights?: string[];
+  answer: number[];
+}
+export function academyPresent(q: Pick<AcademyQuestionDraft, 'kind' | 'options' | 'answer'>, seed: string): AcademyPresented {
+  if (q.kind === 'order') {
+    const order = seededOrder(q.options.length, seed);
+    // 显示第 k 个是原来的第 order[k] 项；正确答案 = 原第 0、1、2… 项各在显示的第几个
+    return { options: order.map((i) => q.options[i]!), answer: q.options.map((_, i) => order.indexOf(i)) };
+  }
+  if (q.kind === 'match') {
+    const pairs = q.options.map((o) => matchPair(o) ?? { left: o, right: '' });
+    const order = seededOrder(pairs.length, seed);
+    return { options: pairs.map((p) => p.left), rights: order.map((i) => pairs[i]!.right), answer: pairs.map((_, i) => order.indexOf(i)) };
+  }
+  return { options: q.options, answer: q.answer };
 }
 
 interface RawBlock {
@@ -249,6 +323,18 @@ function buildBlock(raw: RawBlock, problems: AcademyMarkupProblem[]): AcademyBlo
       });
       if (!cards.length) problem('记忆卡块是空的');
       return { type: 'cards', title, cards };
+    }
+    case 'figure': {
+      // 图：文件名 / 说明：给看不见图的人的文字 / 出处：… / 许可：…；标题是图下的说明
+      const field = (name: string) => lines.map((l) => new RegExp(`^${name}[:：]\\s*(.*)$`).exec(l.text.trim())?.[1]?.trim()).find((v) => v !== undefined) ?? '';
+      const file = field('图');
+      if (!title) problem('看图块要写标题（图下的说明，如「《蒙娜丽莎》，达·芬奇」）');
+      if (!ACADEMY_MEDIA_FILE_RE.test(file)) problem('看图块写「图：文件名」（小写字母、数字、短横线，.jpg / .png / .webp）');
+      const credit = field('出处');
+      const license = field('许可');
+      if (!credit) problem('看图块要写「出处：」（作品、作者、来源页面）');
+      if (!license) problem('看图块要写「许可：」（只用公有领域或 CC0）');
+      return { type: 'figure', src: `${ACADEMY_MEDIA_PREFIX}${file}`, alt: field('说明') || title, caption: title, credit, license };
     }
     case 'table': {
       const [head, ...rest] = lines.map((l) => cells(l.text));
@@ -398,6 +484,9 @@ export function academyPlainText(blocks: readonly AcademyBlock[]): string {
       case 'check':
       case 'question':
         out.push(b.question.stem, b.question.answerText, b.question.explanation);
+        break;
+      case 'figure':
+        out.push(b.caption, b.alt === b.caption ? '' : b.alt);
         break;
     }
   }

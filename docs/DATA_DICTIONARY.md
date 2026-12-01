@@ -60,7 +60,7 @@
 | staff_id | bigint |  |  |  | staff |  |
 | lesson_id | bigint |  |  |  | academy_lessons |  |
 | client_key | uuid |  |  |  |  |  |
-| questions | jsonb |  |  |  |  | 抽到的题的快照：[{id, kind, skill, stem, options, answer, explanation}] |
+| questions | jsonb |  |  |  |  | 抽到的题的快照：[{id, kind, skill, stem, options, rights?, answer, explanation}]；排序、配对存打乱后的样子（answer 是打乱后的下标） |
 | pass_pct | smallint |  |  |  |  | 这次的及格线（百分制，开卷时取课时的设置） |
 | total | smallint |  |  |  |  |  |
 | answers | jsonb |  | 是 |  |  | 交卷时的作答（每题一个选项下标数组） |
@@ -283,7 +283,7 @@
 | course_id | bigint |  |  |  | academy_courses |  |
 | pack_key | text |  | 是 |  |  | 内置课件包里的题号（课程编号-序号），导入时用它对上已导入的题 |
 | skill | text |  |  |  |  | 知识点（掌握度按它算） |
-| kind | text |  |  |  |  | single 单选 / multi 多选 / judge 判断 / recall 问答卡（自己评记没记住） |
+| kind | text |  |  |  |  | single 单选 / multi 多选 / judge 判断 / recall 问答卡（自己评记没记住）/ order 排序（选项按正确顺序存）/ match 配对（每项「左｜右」） |
 | level | smallint |  |  | 1 |  | 难度：1 记住、2 理解、3 应用（布鲁姆分类三档） |
 | stem | text |  |  |  |  |  |
 | options | jsonb |  |  | '[]'::jsonb |  |  |

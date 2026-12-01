@@ -23,7 +23,7 @@ import {
   type AcademyStatus,
   type AcademyTableImportResult,
 } from '@shared/academy';
-import { academyQuestionProblems, ACADEMY_QUESTION_KIND_LABELS, ACADEMY_QUESTION_KINDS, parseAcademyMarkup, type AcademyQuestionKind } from '@shared/academy-markup';
+import { academyQuestionProblems, ACADEMY_QUESTION_KIND_LABELS, ACADEMY_QUESTION_KINDS, isSequenceKind, parseAcademyMarkup, type AcademyQuestionKind } from '@shared/academy-markup';
 import { ORG_DEPARTMENTS } from '@shared/positions';
 import type { TrainingFile, TrainingFolderList } from '@shared/training';
 import { api, ApiError, errorMessage } from '../../lib/api';
@@ -482,10 +482,21 @@ function QuestionDialog({ courseId, question, onClose, onSaved }: { courseId: nu
   const key = useRef(uuid());
   const pending = useOpPending(key.current);
   const toast = useToast();
-  const draft = { ...q, options: q.kind === 'recall' ? [] : q.kind === 'judge' ? ['对', '错'] : q.options.map((o) => o.trim()), answer: q.kind === 'recall' ? [] : q.answer };
+  const seq = isSequenceKind(q.kind);
+  const draft = {
+    ...q,
+    options: q.kind === 'recall' ? [] : q.kind === 'judge' ? ['对', '错'] : q.options.map((o) => o.trim()),
+    // 排序、配对：选项按正确顺序写，答案就是 [0…n−1]（8.3.4）
+    answer: q.kind === 'recall' ? [] : seq ? q.options.map((_, i) => i) : q.answer,
+  };
   const problems = academyQuestionProblems({ ...draft, stem: draft.stem.trim(), skill: draft.skill.trim() });
   const setKind = (kind: AcademyQuestionKind) =>
-    setQ({ ...q, kind, options: kind === 'judge' ? ['对', '错'] : q.options.length >= 2 ? q.options : ['', ''], answer: kind === 'multi' ? q.answer : q.answer.slice(0, 1) });
+    setQ({
+      ...q,
+      kind,
+      options: kind === 'judge' ? ['对', '错'] : q.options.length >= (kind === 'order' ? 3 : 2) ? q.options : kind === 'order' ? ['', '', ''] : ['', ''],
+      answer: kind === 'multi' ? q.answer : q.answer.slice(0, 1),
+    });
   const save = async () => {
     setBusy(true);
     const body = {
@@ -558,18 +569,22 @@ function QuestionDialog({ courseId, question, onClose, onSaved }: { courseId: nu
             <Textarea rows={3} maxLength={500} value={q.answerText} onChange={(e) => setQ({ ...q, answerText: e.target.value })} />
           </Field>
         ) : (
-          <Field label="选项（勾上对的）">
+          <Field label={seq ? (q.kind === 'order' ? '选项（按正确的先后顺序写，作答时会打乱）' : '配对（每行「左｜右」按正确对应写，作答时右边会打乱）') : '选项（勾上对的）'}>
             <div className="space-y-1.5">
               {(q.kind === 'judge' ? ['对', '错'] : q.options).map((o, i) => (
                 <div key={i} className="flex items-center gap-2">
-                  <input
-                    type={q.kind === 'multi' ? 'checkbox' : 'radio'}
-                    name="academy-answer"
-                    className="size-4"
-                    checked={q.answer.includes(i)}
-                    onChange={(e) => setQ({ ...q, answer: q.kind === 'multi' ? (e.target.checked ? [...q.answer, i].sort() : q.answer.filter((x) => x !== i)) : [i] })}
-                    aria-label={`选项 ${String.fromCharCode(65 + i)} 是对的`}
-                  />
+                  {seq ? (
+                    <span className="w-5 shrink-0 text-center text-[13px] font-bold text-ink-3">{i + 1}</span>
+                  ) : (
+                    <input
+                      type={q.kind === 'multi' ? 'checkbox' : 'radio'}
+                      name="academy-answer"
+                      className="size-4"
+                      checked={q.answer.includes(i)}
+                      onChange={(e) => setQ({ ...q, answer: q.kind === 'multi' ? (e.target.checked ? [...q.answer, i].sort() : q.answer.filter((x) => x !== i)) : [i] })}
+                      aria-label={`选项 ${String.fromCharCode(65 + i)} 是对的`}
+                    />
+                  )}
                   {q.kind === 'judge' ? (
                     <span className="text-[14px]">{o}</span>
                   ) : (
@@ -577,7 +592,7 @@ function QuestionDialog({ courseId, question, onClose, onSaved }: { courseId: nu
                       value={o}
                       maxLength={120}
                       onChange={(e) => setQ({ ...q, options: q.options.map((x, j) => (j === i ? e.target.value : x)) })}
-                      placeholder={`选项 ${String.fromCharCode(65 + i)}`}
+                      placeholder={q.kind === 'match' ? '左边｜右边' : seq ? `第 ${i + 1} 项` : `选项 ${String.fromCharCode(65 + i)}`}
                     />
                   )}
                 </div>

@@ -1,6 +1,8 @@
 // 汤崎学堂的内置课件包（docs/ACADEMY.md 第 6 节，PENDING_DECISIONS XT11）：每一份都能解析、结构够、守住内容红线；表格导入题的解析。不要数据库。
 
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { parseAcademyMarkup } from '../src/shared/academy-markup';
 import { ACADEMY_PACK_STATE_LABELS } from '../src/shared/academy';
 import { parseQuestionTable } from '../src/shared/academy-table';
 import { loadPacks } from '../src/server/modules/academy/packs';
@@ -66,6 +68,21 @@ describe('学堂内置课件包', () => {
       const path = packs.paths.find((x) => x.code === `${p}-history`)!;
       expect(path.courses).toEqual(units(p));
       expect(path.assign).toEqual([{ audience: 'all', required: true, dueDays: 180 }]);
+    }
+  });
+
+  it('看图（8.3.4）：课件里用到的图都在 media/、都登记在 CREDITS.md、每张不超过 200 KB；media/ 里没有没用到的图', () => {
+    const dir = new URL('../src/server/academy-packs/media/', import.meta.url);
+    const credits = readFileSync(new URL('CREDITS.md', dir), 'utf8');
+    const used = new Set(packs.courses.flatMap((c) => c.lessons.flatMap((l) => parseAcademyMarkup(l.body).blocks.flatMap((b) => (b.type === 'figure' ? [b.src.replace('/academy-media/', '')] : [])))));
+    const files = readdirSync(dir).filter((f) => f !== 'CREDITS.md');
+    for (const f of used) {
+      expect(files, f).toContain(f);
+      expect(credits, f).toContain(`\`${f}\``);
+    }
+    for (const f of files) {
+      expect(used.has(f), `${f} 没被课件用到`).toBe(true);
+      expect(statSync(new URL(f, dir)).size, f).toBeLessThanOrEqual(200 * 1024);
     }
   });
 
