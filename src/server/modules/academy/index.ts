@@ -40,6 +40,8 @@ import { rank } from './rank';
 const CourseQuery = z.object({ category: z.enum(ACADEMY_CATEGORIES).optional(), q: z.string().trim().max(30).optional() });
 /** 客户端能做的新题型（8.3.4）：员工小程序端口的课时回包也按它过滤 */
 export { ClientKinds };
+/** 看图块的图（8.3.4）：按文件名安全读（只认 academy-packs/media/ 里合规的文件名），员工小程序端口另挂一个不要登录的地址用（员工小程序线） */
+export { academyMedia };
 
 const DailyQuery = z.object({ kinds: ClientKinds });
 const MediaParam = z.object({ file: z.string().max(80) });

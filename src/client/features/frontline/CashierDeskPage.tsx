@@ -12,7 +12,9 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
+import { DeskPending } from './DeskPending';
 import { FrontlineLinks } from './FrontlineNav';
+import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
 import { useQueryClient } from '@tanstack/react-query';
 import { matchTags, normalizeTagCode, uniqueTagMatch, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import type { CheckoutDetail, CheckoutMethod } from '@shared/checkout';
@@ -32,7 +34,7 @@ import { useShiftReady } from '../shift/ShiftGate';
 import { backfillBody, backfillSummary, useBackfill } from '../frontdesk/backfill';
 import { GroupDialog, openPrebill } from '../frontdesk/hotkeys';
 import { cashChange, useCashRules, usePayRows } from '../frontdesk/payments';
-import { useFrontdeskOp } from '../frontdesk/pending';
+import { pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 import { useBusinessToday } from '../../lib/revenue';
 import type { LineOp } from './CashierLineOps';
@@ -190,6 +192,8 @@ export function CashierDeskPage() {
     staffName: session.staff.displayName,
     pick: (found) => (found.type === 'checkout' ? found.checkout : null),
   });
+  // 单项打折的待确认在那一行的单项操作里处理（CashierLineOps 自己有面板），这里只用来提醒去哪处理
+  const discountWaiting = !!pendingFor(useFrontdeskPending(), 'line_discount', selectedId);
   const depositOp = useFrontdeskOp<VisitDetail>({ type: 'tag_deposit', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   const refundOp = useFrontdeskOp<VisitDetail>({ type: 'tag_deposit_refund', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   useEffect(() => {
@@ -272,6 +276,22 @@ export function CashierDeskPage() {
     setPaying(true);
     window.setTimeout(() => inputRef.current?.focus(), 30);
   };
+  // 带着 resume 过来（顶部「结果待确认」的「去处理」、发卡台按买单）：规矩同旧版收银台。
+  // 结账：打开手牌以后直接进收款；押金、锁牌外出、换牌、转项、加项目、单项打折：打开手牌，在上面的「结果待确认」里处理；
+  // 退款单、收银申请：新版还没有结账记录里的退款与申请，带着原参数转回旧版收银台；发牌、异常登记转去发卡台
+  const resume = params.get('resume');
+  useEffect(() => {
+    if (!resume) return;
+    if (resume === 'checkout_refund' || resume === 'cashier_request' || resume === 'cashier_void_approve') return void navigate(`${LEGACY_PATHS.cashier}?${params}`, { replace: true });
+    if (resume === 'checkin' || resume === 'visit_incident') return void navigate(`${FRONTLINE_PATHS.frontdesk}?${params}`, { replace: true });
+    if (selectedId && !v) return;
+    if (resume === 'checkout' && v && open && !paying) startPay();
+    const next = new URLSearchParams(params);
+    next.delete('resume');
+    next.delete('c');
+    setParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resume, selectedId, v?.id]);
   const submit = async () => {
     if (!ready || !p) return;
     const confirmKey = waitingNos.join(',');
@@ -1006,7 +1026,7 @@ export function CashierDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · 收银 {session.staff.displayName}
         </span>
-        <NavLink to="/crm/cashier" className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="cashier-old">
+        <NavLink to={LEGACY_PATHS.cashier} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="cashier-old">
           旧版收银台
         </NavLink>
         <FrontlineLinks current="cashier" />
@@ -1024,6 +1044,23 @@ export function CashierDeskPage() {
         {/* 柚子原有：「N 张券验过没结账」的提醒，可以撤销核销 */}
         <UnusedVerificationsBanner />
       </div>
+      {/* 这张手牌上没收到结果的操作（押金、锁牌外出、换牌、转项、加项目）：柚子现成的处理面板，处理完才能接着做同一种 */}
+      <DeskPending
+        items={[
+          { name: '押金', op: depositOp },
+          { name: '退押金', op: refundOp },
+          { name: '锁牌外出', op: awayOp },
+          { name: '解锁', op: backOp },
+          { name: '换手牌', op: swapOp },
+          { name: '转项', op: moveOp },
+          { name: '加项目', op: chargeOp },
+        ]}
+        hint={discountWaiting ? '有一笔赠送 / 打折 / 改价还没收到结果：在消费明细里选中那一行按 → 打开单项操作，在那里处理' : null}
+        onResolved={(name) => {
+          refresh(selectedId ? [selectedId] : []);
+          toast({ tone: 'success', title: `「${name}」处理好了` });
+        }}
+      />
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：团队手牌 · 本次结账 */}
         <CashierDeskTeam
