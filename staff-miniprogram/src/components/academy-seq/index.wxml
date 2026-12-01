@@ -1,0 +1,36 @@
+<view wx:if="{{view}}" class="seq">
+  <block wx:if="{{view.order}}">
+    <block wx:if="{{!view.revealed}}">
+      <view class="t-caption hint">按先后点：先点最早的那一项；点错了再点一下取消</view>
+      <view wx:for="{{view.rows}}" wx:key="k" class="item {{item.mark ? 'on' : ''}}" hover-class="pressed" hover-stay-time="120" data-k="{{item.k}}" bindtap="onOrder" aria-role="button" aria-label="{{item.mark ? '第' + item.mark + '：' + item.text : item.text}}">
+        <view class="badge num">{{item.mark}}</view>
+        <view class="item-text">{{item.text}}</view>
+      </view>
+      <view wx:if="{{chosen.length && !disabled}}" class="clear t-caption" hover-class="pressed" hover-stay-time="120" bindtap="onClear" aria-role="button">重排</view>
+    </block>
+    <block wx:else>
+      <view class="t-caption hint">正确的先后</view>
+      <view wx:for="{{view.rows}}" wx:key="k" class="item {{item.ok ? 'right' : 'wrong'}}">
+        <view class="badge num">{{item.mark}}</view>
+        <view class="item-main">
+          <view class="item-text">{{item.text}}</view>
+          <view wx:if="{{!item.ok}}" class="t-caption mine">你排在这一位的是：{{item.mine}}</view>
+        </view>
+      </view>
+    </block>
+  </block>
+
+  <block wx:else>
+    <view wx:if="{{!view.revealed}}" class="t-caption hint">点右边，给左边每一项选一个配对</view>
+    <view wx:for="{{view.rows}}" wx:key="k" class="pair {{view.revealed ? (item.ok ? 'right' : 'wrong') : ''}}">
+      <view class="pair-left">{{item.text}}</view>
+      <picker wx:if="{{!view.revealed}}" class="pair-pick" mode="selector" range="{{rights}}" value="{{item.pick >= 0 ? item.pick : 0}}" disabled="{{disabled}}" data-k="{{item.k}}" bindchange="onMatch">
+        <view class="pick {{item.pick >= 0 ? 'on' : ''}}" aria-role="button" aria-label="{{item.text}}配对：{{item.mark || '还没选'}}">{{item.mark || '选一项'}}</view>
+      </picker>
+      <view wx:else class="pair-right">
+        <view>{{item.mark || '没选'}}</view>
+        <view wx:if="{{!item.ok}}" class="t-caption mine">对的是：{{item.right}}</view>
+      </view>
+    </view>
+  </block>
+</view>

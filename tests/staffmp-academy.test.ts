@@ -32,7 +32,36 @@ async function hire(username: string, displayName: string, mustChangePassword = 
   return { id, token: r.body.token as string };
 }
 
-const ARTICLE = ['## 本课目标', '学完能说出泡汤的三个禁忌。', '', ':::ban 不宜泡汤', '- 酒后', '- 空腹', ':::', '', ':::check', '酒后能泡汤吗？', '- [ ] 能', '- [x] 不能', ':::'].join('\n');
+const ARTICLE = [
+  '## 本课目标',
+  '学完能说出泡汤的三个禁忌。',
+  '',
+  ':::ban 不宜泡汤',
+  '- 酒后',
+  '- 空腹',
+  ':::',
+  '',
+  ':::check',
+  '酒后能泡汤吗？',
+  '- [ ] 能',
+  '- [x] 不能',
+  ':::',
+  '',
+  // 8.3.4 的看图块与排序题（员工小程序 1.9.0 才认；排序照写的顺序就是对的先后）
+  ':::figure 《神奈川冲浪里》，葛饰北斋',
+  '图：great-wave.jpg',
+  '说明：巨浪卷起，远处是富士山。',
+  '出处：Wikimedia Commons',
+  '许可：公有领域',
+  ':::',
+  '',
+  ':::check order',
+  '泡汤的先后：',
+  '- [ ] 淋浴洗净',
+  '- [ ] 下池浸泡',
+  '- [ ] 起身歇息',
+  ':::',
+].join('\n');
 const Q = (stem: string, right: string, wrong: string) => ({
   clientKey: randomUUID(),
   kind: 'single',
@@ -90,10 +119,30 @@ describe('员工小程序 · 汤崎学堂', () => {
   it('课时回包附上学堂自己解析好的块（图文课件）；别的课时是空的', async () => {
     const r = await s('GET', `/api/staffmp/academy/lessons/${articleId}`, token);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body.blocks.map((b: { type: string }) => b.type)).toEqual(['heading', 'paragraph', 'callout', 'check']);
+    // 不带 kinds（1.9.0 以前的小程序）：排序题的课中小测不给，看图块照给（旧版认不出就不画）
+    expect(r.body.blocks.map((b: { type: string }) => b.type)).toEqual(['heading', 'paragraph', 'callout', 'check', 'figure']);
     expect(r.body.blocks[2]).toMatchObject({ tone: 'ban', title: '不宜泡汤' });
     expect(r.body.blocks[3].question).toMatchObject({ stem: '酒后能泡汤吗？', options: ['能', '不能'], answer: [1] });
+    expect(r.body.blocks[4]).toMatchObject({ src: '/academy-media/great-wave.jpg', caption: '《神奈川冲浪里》，葛饰北斋', license: '公有领域' });
     expect((await s('GET', `/api/staffmp/academy/lessons/${quizId}`, token)).body.blocks).toEqual([]);
+    // 1.9.0 带 kinds=order,match：排序题按正确顺序给（页面自己打乱），答案是 [0…n−1]
+    const v19 = await s('GET', `/api/staffmp/academy/lessons/${articleId}?kinds=order,match`, token);
+    expect(v19.body.blocks.map((b: { type: string }) => b.type)).toEqual(['heading', 'paragraph', 'callout', 'check', 'figure', 'check']);
+    expect(v19.body.blocks[5].question).toMatchObject({ kind: 'order', options: ['淋浴洗净', '下池浸泡', '起身歇息'], answer: [0, 1, 2] });
+  });
+
+  it('看图块的图（1.9.0）：员工小程序端口不要登录就能取（<image> 带不了令牌），只认学堂 media 里合规的文件名', async () => {
+    const ok = await staffApp.inject({ method: 'GET', url: '/api/staffmp/academy-media/great-wave.jpg' });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers['content-type']).toContain('image/jpeg');
+    expect(ok.headers['cache-control']).toContain('public');
+    expect(ok.rawPayload.length).toBeGreaterThan(1000);
+    for (const bad of ['nope.jpg', 'Great-Wave.jpg', '..%2Fpacks.ts', '..%2F..%2Fconfig.ts', 'great-wave.gif', 'CREDITS.md']) {
+      const r = await staffApp.inject({ method: 'GET', url: `/api/staffmp/academy-media/${bad}` });
+      expect([bad, r.statusCode]).toEqual([bad, 404]);
+    }
+    // 门店系统网页那边的地址不在员工小程序端口上
+    expect((await staffApp.inject({ method: 'GET', url: '/academy-media/great-wave.jpg' })).statusCode).toBe(404);
   });
 
   it('学完了给学分（同一课时只给一次）；测验开卷带操作编号、原样重提回同一份；交卷重提回第一次的结果', async () => {
