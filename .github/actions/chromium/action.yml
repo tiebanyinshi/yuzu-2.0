@@ -1,0 +1,31 @@
+# 浏览器验收要的 Chromium（8.3.6，docs/TESTING.md 第 7 节）。原来每个 job 都 `playwright install --with-deps chromium`：
+# 每次都 apt-get 一遍系统库（20–55 秒），缓存按 package-lock.json 算、每发一版就失效一次。现在：
+#   · 只装无界面版（chromium-headless-shell，用例都是无界面跑的，Playwright 默认就用它），缓存按 Playwright 的版本号；
+#   · 缓存里有就不下载；先试着打开一次浏览器，打不开（缺系统库）才装系统库，所以不会因为省了这一步而少装。
+name: Playwright 的 Chromium
+description: 按 Playwright 版本缓存无界面版 Chromium；系统库缺了才装
+runs:
+  using: composite
+  steps:
+    - name: 读 Playwright 的版本号
+      id: version
+      shell: bash
+      run: echo "playwright=$(node -p 'require("@playwright/test/package.json").version')" >> "$GITHUB_OUTPUT"
+    - name: 缓存浏览器（按 Playwright 版本）
+      uses: actions/cache@v5
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.playwright }}
+    - name: 装浏览器（缓存里有就跳过下载）；打不开才装系统库
+      shell: bash
+      run: |
+        set -euo pipefail
+        npx playwright install --only-shell chromium
+        launch() { timeout 30s node -e 'require("@playwright/test").chromium.launch().then((b) => b.close()).catch((e) => { console.error(e.message); process.exit(1); })'; }
+        if launch; then
+          echo "Chromium 打得开，不用装系统库"
+        else
+          echo "Chromium 打不开，装系统库"
+          npx playwright install-deps chromium
+          launch
+        fi

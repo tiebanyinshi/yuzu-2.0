@@ -1,0 +1,40 @@
+# CI 的一次性数据库（8.3.6，docs/TESTING.md 第 7 节）：关掉同步写盘，写入不再等落盘。
+# 只用在 CI 的服务容器上（job 结束整个丢掉，没有要保的数据）；门店、测试服、正式服的数据库一律不这样配。
+# fsync、synchronous_commit、full_page_writes 都不用重启，重新载入配置就生效；要调大锁表（max_locks_per_transaction）时才重启一次。
+# 本机实测（4 核，同一批 16 个集成测试文件）：32–34 秒 → 26–27 秒。
+name: CI 的一次性数据库
+description: 关掉同步写盘（只给 CI 的临时库）；可选调大锁表并重启
+inputs:
+  container:
+    description: 数据库服务容器的编号（job.services.postgres.id）
+    required: true
+  database:
+    description: 连哪个库执行设置（服务容器建好的那个）
+    required: true
+  max-locks:
+    description: max_locks_per_transaction，填了就设上并重启数据库（升级用例并行时要 512）
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: 关掉同步写盘（可选调大锁表）
+      shell: bash
+      env:
+        PG_CONTAINER: ${{ inputs.container }}
+        PG_DB: ${{ inputs.database }}
+        PG_MAX_LOCKS: ${{ inputs.max-locks }}
+      run: |
+        set -euo pipefail
+        q() { docker exec "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U yuzu -d "$PG_DB" -qtAc "$1"; }
+        q "ALTER SYSTEM SET fsync = off"
+        q "ALTER SYSTEM SET synchronous_commit = off"
+        q "ALTER SYSTEM SET full_page_writes = off"
+        if [ -n "$PG_MAX_LOCKS" ]; then
+          q "ALTER SYSTEM SET max_locks_per_transaction = $PG_MAX_LOCKS"
+          docker restart "$PG_CONTAINER" > /dev/null
+          for _ in $(seq 1 60); do docker exec "$PG_CONTAINER" pg_isready -q -U yuzu -d "$PG_DB" && break; sleep 1; done
+        else
+          q "SELECT pg_reload_conf()" > /dev/null
+        fi
+        echo "fsync=$(q 'SHOW fsync') synchronous_commit=$(q 'SHOW synchronous_commit') full_page_writes=$(q 'SHOW full_page_writes') max_locks_per_transaction=$(q 'SHOW max_locks_per_transaction')"

@@ -1,0 +1,153 @@
+// 浏览器验收：一台 CI 机器上同时跑几条互不相干的「通道」（8.3.6，docs/TESTING.md 第 7 节）。
+// 每条通道 = 自己的一个库（同一个 PostgreSQL 服务里另建）+ 自己的一个应用进程（自己的端口）+ 自己那份用例清单，
+// 与原来「一个 job 一个库一个应用、按顺序跑一组用例」完全一样，只是几组挤在同一台机器上同时跑：
+//   · 哪条通道跑哪些用例由测试计划定死（scripts/test-plan.mjs 的 shards.e2e，每条通道一项），不按运行时谁先空谁拿，能原样复现：
+//     本机照着跑某一条通道 = 新库灌演示数据、起应用、`E2E_BASE_URL=… npx playwright test <这条通道的参数>`；
+//   · 每条通道交回自己的 Playwright json（e2e-results/<通道编号>.json），「浏览器验收汇总」照旧逐条核对一项不少、没有失败；
+//   · 每条通道跑完再 `cli check`（会员、营业口径、库存、前台全部 ✓），哪一条没过整个 job 失败。
+// 用法：node scripts/ci/e2e-lanes.mjs <test-plan.json> <job 编号>
+// 环境变量：DATABASE_URL 指向这台机器上的库（第一条通道就用它，第二条起库名加 _l2、_l3……，没有就建），PORT 第一条通道的端口（默认 8080，往后加 1）。
+import { spawn } from 'node:child_process';
+import { appendFileSync, createWriteStream, mkdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import postgres from 'postgres';
+
+const SEEDS = ['seed-demo', 'seed-inventory-demo', 'seed-frontdesk-demo', 'seed-billing-demo', 'seed-legacy-demo'];
+
+/** 第 k 条通道（从 0 起）的库地址：第一条就用 DATABASE_URL 本身，其余库名加 _l<k+1> */
+export function laneDatabaseUrl(base, k) {
+  if (k === 0) return base;
+  const u = new URL(base);
+  u.pathname = `/${decodeURIComponent(u.pathname.slice(1))}_l${k + 1}`;
+  return u.toString();
+}
+
+/** 这个 job 的各条通道：[{ id, name, args, seconds, port, databaseUrl }] */
+export function lanesOf(plan, jobId, { databaseUrl, port }) {
+  const job = (plan.shards.e2eJobs ?? []).find((j) => j.id === jobId);
+  if (!job) throw new Error(`测试计划里没有浏览器验收的 job「${jobId}」`);
+  const byId = Object.fromEntries(plan.shards.e2e.map((s) => [s.id, s]));
+  return job.lanes.map((id, k) => {
+    const lane = byId[id];
+    if (!lane) throw new Error(`job「${jobId}」的通道「${id}」不在测试计划的 shards.e2e 里`);
+    return { ...lane, port: port + k, databaseUrl: laneDatabaseUrl(databaseUrl, k) };
+  });
+}
+
+/** 跑一条命令：输出原样写进这条通道的日志，同时按行加上通道编号打到屏幕上（几条通道的输出交错时分得清） */
+function run(cmd, args, { env, log, prefix, shell = false }) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { env: { ...process.env, ...env }, shell, stdio: ['ignore', 'pipe', 'pipe'] });
+    for (const stream of [child.stdout, child.stderr]) {
+      createInterface({ input: stream }).on('line', (line) => {
+        log.write(`${line}\n`);
+        if (line.trim()) process.stdout.write(`${prefix} ${line}\n`);
+      });
+    }
+    child.on('error', () => resolve(1));
+    child.on('close', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
+  });
+}
+
+async function waitHealthy(url, seconds = 30) {
+  for (let i = 0; i < seconds; i++) {
+    try {
+      if ((await fetch(`${url}/api/health`)).ok) return true;
+    } catch {
+      /* 还没起来 */
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return false;
+}
+
+async function ensureDatabase(adminUrl, url) {
+  const name = decodeURIComponent(new URL(url).pathname.slice(1));
+  const admin = postgres(adminUrl, { max: 1, onnotice: () => {} });
+  try {
+    const [found] = await admin`SELECT 1 AS hit FROM pg_database WHERE datname = ${name}`;
+    if (!found) await admin.unsafe(`CREATE DATABASE "${name.replace(/"/g, '""')}"`);
+  } finally {
+    await admin.end({ timeout: 5 });
+  }
+}
+
+/** 一条通道：建库、灌演示数据并自检、起应用、跑这条通道的用例、跑完再自检。返回 { lane, ok, step } */
+async function runLane(lane, { adminUrl, logDir }) {
+  const log = createWriteStream(`${logDir}/${lane.id}.log`);
+  const prefix = `[${lane.id}]`;
+  const env = { DATABASE_URL: lane.databaseUrl, PORT: String(lane.port) };
+  const cli = (cmd) => run(process.execPath, ['dist/server/cli.js', cmd], { env, log, prefix });
+  const fail = (step) => ({ lane, ok: false, step });
+  await ensureDatabase(adminUrl, lane.databaseUrl);
+  for (const seed of SEEDS) if ((await cli(seed)) !== 0) return fail(`写入演示数据（${seed}）`);
+  if ((await cli('check')) !== 0) return fail('灌完演示数据后的自检');
+
+  const appLog = createWriteStream(`${logDir}/${lane.id}-app.log`);
+  const app = spawn(process.execPath, ['dist/server/index.js'], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  app.stdout.pipe(appLog);
+  app.stderr.pipe(appLog);
+  const base = `http://127.0.0.1:${lane.port}`;
+  try {
+    if (!(await waitHealthy(base))) return fail(`启动应用（端口 ${lane.port}）`);
+    // 参数原样交给 shell（测试计划里已经逐个加了单引号，与原来分组 job 的写法一样）；输出目录按通道分开，几个 Playwright 不互相清掉截图
+    const code = await run(`npx playwright test ${lane.args} --reporter=list,json --output=test-results/${lane.id}`, [], {
+      env: { E2E_BASE_URL: base, PLAYWRIGHT_JSON_OUTPUT_FILE: `e2e-results/${lane.id}.json` },
+      log,
+      prefix,
+      shell: true,
+    });
+    if (code !== 0) return fail('浏览器验收');
+    // 与原来一样在应用开着时自检（不在每分钟任务跑到一半时停应用）
+    if ((await cli('check')) !== 0) return fail('浏览器验收改过数据之后的自检');
+    return { lane, ok: true, step: '' };
+  } finally {
+    await stop(app);
+  }
+}
+
+/** 停应用：先 SIGTERM，10 秒没退再 SIGKILL */
+async function stop(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((r) => child.once('exit', r));
+  child.kill('SIGTERM');
+  const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+  await exited;
+  clearTimeout(timer);
+}
+
+async function main() {
+  const [planPath, jobId] = process.argv.slice(2);
+  if (!planPath || !jobId) {
+    console.error('用法：node scripts/ci/e2e-lanes.mjs <test-plan.json> <job 编号>');
+    process.exit(2);
+  }
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) throw new Error('缺少 DATABASE_URL');
+  const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+  const lanes = lanesOf(plan, jobId, { databaseUrl, port: Number(process.env.PORT ?? 8080) });
+  const logDir = 'e2e-lanes';
+  mkdirSync(logDir, { recursive: true });
+  mkdirSync('e2e-results', { recursive: true });
+  console.log(`这台机器同时跑 ${lanes.length} 条通道：${lanes.map((l) => `${l.id}（${l.name}，约 ${l.seconds} 秒，端口 ${l.port}）`).join('；')}`);
+  const started = Date.now();
+  // 一条通道出了意外（建库失败等）只记这一条没过，别的照样跑完
+  const results = await Promise.all(lanes.map((lane) => runLane(lane, { adminUrl: databaseUrl, logDir }).catch((e) => ({ lane, ok: false, step: `出错：${e.message}` }))));
+  const minutes = ((Date.now() - started) / 60000).toFixed(1);
+  const rows = results.map((r) => `| ${r.lane.id} | ${r.lane.name} | ${r.lane.seconds} | ${r.ok ? '✓' : `✗ ${r.step}`} |`);
+  const summary = ['| 通道 | 用例 | 估计用时（秒） | 结果 |', '| --- | --- | --- | --- |', ...rows, '', `${lanes.length} 条通道同时跑，共 ${minutes} 分钟`].join('\n');
+  console.log(summary);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### 浏览器验收（${jobId}）\n\n${summary}\n`);
+  const bad = results.filter((r) => !r.ok);
+  for (const r of bad) console.error(`::error::通道 ${r.lane.id}（${r.lane.name}）没过：${r.step}（完整输出见 e2e-lanes/${r.lane.id}.log）`);
+  process.exit(bad.length ? 1 : 0);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => {
+    console.error(`::error::${e.message}`);
+    process.exit(1);
+  });
+}
