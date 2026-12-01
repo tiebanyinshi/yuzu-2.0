@@ -211,6 +211,34 @@ export function restoreField(snap: FieldSnapshot): void {
   }
 }
 
+/**
+ * 把一串字插回输入框的光标处（照 restoreField 的写法：原型上的 value 写法加一次 input 事件，受控框的 onChange 收得到）。
+ * 用于「先拦下、结果不是读卡器」的字：人手敲得很快（每个字 50 毫秒以内）又没按回车，拦下的字要还给输入框。
+ */
+export function insertIntoField(el: FieldLike, text: string): void {
+  if (!text) return;
+  const v = el.value;
+  let start = v.length;
+  let end = v.length;
+  try {
+    start = el.selectionStart ?? v.length;
+    end = el.selectionEnd ?? v.length;
+  } catch {
+    /* 不支持选区的框：接在最后 */
+  }
+  const next = v.slice(0, start) + text + v.slice(end);
+  const proto = Object.getPrototypeOf(el) as object | null;
+  const setter = proto ? Object.getOwnPropertyDescriptor(proto, 'value')?.set : undefined;
+  if (setter) setter.call(el, next);
+  else el.value = next;
+  el.dispatchEvent?.(new Event('input', { bubbles: true }));
+  try {
+    el.setSelectionRange?.(start + text.length, start + text.length);
+  } catch {
+    /* 不支持选区的框 */
+  }
+}
+
 // ───────────── 同一次操作里刷过的 ─────────────
 
 /** 页面给了 isDuplicate 时，自己再记多久（防读卡器一次滴卡报两遍、页面状态还没跟上） */
@@ -411,9 +439,12 @@ export function useDeskCardSwipe<S = unknown>(opts: DeskCardSwipeOptions<S>): De
     queue.current = queue.current.then(() => handle(raw, via)).catch(() => undefined);
   };
 
-  // 本机设备服务（桥）报的读卡：只认打开之后的新事件（照 TagCardInput 的 useCardReader）
-  useTerminalBridge(opts.active);
-  const events = useTerminalState().events;
+  // 本机设备服务（桥）报的读卡：只认打开之后的新事件（照 TagCardInput 的 useCardReader）。
+  // 只在这台机器选了终端时才连桥（和门店外壳的 TerminalBridgeRunner 一样）：没选终端的机器（含验收用的浏览器）
+  // 不去连 ws://127.0.0.1，免得页面的 CSP（connect-src 'self'）每开一次就报一条违规；键盘模式的读卡器不受影响
+  const terminalState = useTerminalState();
+  useTerminalBridge(opts.active && !!terminalState.terminal);
+  const events = terminalState.events;
   const seenEvent = useRef<string | null>(events[0]?.id ?? null);
   useEffect(() => {
     const e = events[0];
@@ -440,7 +471,37 @@ export function useDeskCardSwipe<S = unknown>(opts: DeskCardSwipeOptions<S>): De
       },
       recognizer: latest.current.recognizer,
     });
+    /**
+     * 拦下的字（光标在输入框里时）：读卡器的回车来了就随这一串一起恢复掉；
+     * 等不到回车（人手敲得很快、没按回车，或接着敲慢了、按了退格方向键）就原样插回那个框，不丢字
+     */
+    let held: { el: HTMLInputElement | HTMLTextAreaElement; text: string } | null = null;
+    /** 光标不在输入框里时拦下的键（发卡台的数量框、点单页焦点在页面上时）：等不到回车就按原样重发给页面 */
+    let heldKeys: { target: EventTarget; keys: string[] } | null = null;
+    let replaying = false;
+    let heldTimer: ReturnType<typeof setTimeout> | null = null;
+    const stopTimer = () => {
+      if (heldTimer !== null) clearTimeout(heldTimer);
+      heldTimer = null;
+    };
+    const release = () => {
+      stopTimer();
+      const h = held;
+      held = null;
+      if (h && h.el.isConnected) insertIntoField(h.el, h.text);
+      const k = heldKeys;
+      heldKeys = null;
+      if (k) {
+        replaying = true;
+        try {
+          for (const key of k.keys) (k.target as Node & EventTarget).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        } finally {
+          replaying = false;
+        }
+      }
+    };
     const onKey = (e: KeyboardEvent) => {
+      if (replaying) return;
       if (!(latest.current.accept ?? defaultSwipeTarget)(e.target)) return;
       target = e.target;
       const { code, hold } = catcher.feed({ key: e.key, at: e.timeStamp, repeat: e.repeat, modifier: e.ctrlKey || e.metaKey || e.altKey, composing: e.isComposing || e.key === 'Process' });
@@ -450,16 +511,42 @@ export function useDeskCardSwipe<S = unknown>(opts: DeskCardSwipeOptions<S>): De
         if (hold) {
           e.preventDefault();
           e.stopPropagation();
+          if (e.key.length === 1 && isField(e.target)) {
+            if (!held || held.el !== e.target) {
+              release();
+              held = { el: e.target, text: '' };
+            }
+            held.text += e.key;
+            stopTimer();
+            heldTimer = setTimeout(release, SWIPE_SLOW_GAP_MS + 30);
+          } else if (e.key.length === 1 && e.target) {
+            if (!heldKeys || heldKeys.target !== e.target) {
+              release();
+              heldKeys = { target: e.target, keys: [] };
+            }
+            heldKeys.keys.push(e.key);
+            stopTimer();
+            heldTimer = setTimeout(release, SWIPE_SLOW_GAP_MS + 30);
+          }
+          return;
         }
+        // 这一串不是读卡器（慢下来了、退格方向键、回车但不像卡号）：先把拦下的字还给输入框，这一下按键再照常进页面
+        release();
         return;
       }
-      // 这一次回车是读卡器打的，不是人按的「确认」：页面原来的回车动作（例如「没有牌号」）不跑
+      // 这一次回车是读卡器打的，不是人按的「确认」：页面原来的回车动作（例如「没有牌号」）不跑；拦下的字随这一串恢复掉
+      stopTimer();
+      held = null;
+      heldKeys = null;
       e.preventDefault();
       e.stopPropagation();
       read(code, 'keyboard');
     };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      release();
+    };
   }, [opts.active]);
 
   return {

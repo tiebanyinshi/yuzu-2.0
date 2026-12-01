@@ -10,6 +10,7 @@ import {
   createSwipeLedger,
   createSwipeRecognizer,
   defaultSwipeTarget,
+  insertIntoField,
   resolveDeskSwipe,
   restoreField,
   snapshotField,
@@ -172,6 +173,45 @@ describe('读卡器打进来的字恢复成原来的', () => {
     // 没变的不发事件
     restoreField(snapshotField(el));
     expect(fired).toHaveLength(1);
+  });
+});
+
+describe('拦下的字还回输入框（人手敲得很快、没按回车）', () => {
+  it('插在光标处、发一次 input、光标放到插进去的字后面', () => {
+    const fired: string[] = [];
+    const el = {
+      value: 'Z99',
+      selectionStart: 3,
+      selectionEnd: 3,
+      sel: [0, 0] as [number, number],
+      setSelectionRange(s: number, e: number) {
+        this.sel = [s, e];
+      },
+      dispatchEvent(e: Event) {
+        fired.push(`${e.type}:${this.value}`);
+        return true;
+      },
+    };
+    insertIntoField(el, '99');
+    expect(el.value).toBe('Z9999');
+    expect(fired).toEqual(['input:Z9999']);
+    expect(el.sel).toEqual([5, 5]);
+    // 光标在中间、选中了一段：替换选中的那段
+    el.selectionStart = 1;
+    el.selectionEnd = 3;
+    insertIntoField(el, 'AB');
+    expect(el.value).toBe('ZAB99');
+    expect(el.sel).toEqual([3, 3]);
+    // 空串不动
+    insertIntoField(el, '');
+    expect(fired).toHaveLength(2);
+  });
+
+  it('快敲 5 个字不按回车：第 4 个字起拦下（hold），回车没来，这一串不当刷卡', () => {
+    const r = createSwipeRecognizer();
+    const steps = keys('Z9999', 40, { enter: false }).map((k) => r.feed(k));
+    expect(steps.map((x) => x.hold)).toEqual([false, false, false, true, true]);
+    expect(steps.every((x) => x.code === null)).toBe(true);
   });
 });
 

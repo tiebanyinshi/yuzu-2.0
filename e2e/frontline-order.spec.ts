@@ -47,7 +47,7 @@ async function login(page: Page, username: string) {
 
 /**
  * 侧栏最下面「新版」一栏里的入口（前端线自己的部件，不在导航的入口表里、不带 data-nav-item，e2e/nav.ts 找不到，按 testid 点）。
- * 侧栏展开时三个都在；收成图标时按窗口高度：高过 940 三个都在，741–940 只留第一个，740 以下整栏不显示。看不到就先展开侧栏。
+ * 「新版」一栏按侧栏实际剩下的高度列几个（frontlineNavFit.ts），放不下从后面少起，可能一个都不列。看不到就先展开侧栏。
  */
 async function railEntry(page: Page, key: 'frontdesk' | 'cashier' | 'order') {
   const rail = page.getByRole('navigation', { name: '主导航', exact: true });
@@ -600,7 +600,9 @@ test.describe('前端线 · 点单（新版）· 三台目标设备', () => {
           // 选中客人、搜到菜加进这一单以后再量一次；然后清空，不下单
           await chooseGuest(p, tag.code);
           await p.keyboard.type(SYN_INITIALS, { delay: 40 });
-          await expect(p.getByTestId('order-groups')).toContainText('正在搜');
+          // 等整串首字母都进了框再回车（同上面的用例）：只等「正在搜」的话，「正在搜「hcc」」一出来就回车，
+          // 快的机器上 5 个字都在 50 毫秒以内、回车又紧跟着，正是读卡器的样子（deskCard 认作刷卡、提示没绑手牌），人不会这样按
+          await expect(p.getByTestId('order-groups')).toContainText(`正在搜「${SYN_INITIALS}」`);
           await p.keyboard.press('Enter');
           await expect(p.getByTestId('cart-0')).toContainText(SYN_DISH.name);
           await expectFits(p);

@@ -35,7 +35,7 @@ async function login(page: Page, username: string) {
 
 /**
  * 侧栏最下面「新版」一栏里的入口（前端线自己的部件，不在导航的入口表里、不带 data-nav-item，e2e/nav.ts 找不到，按 testid 点）。
- * 侧栏展开时三个都在；收成图标时按窗口高度：高过 940 三个都在，741–940 只留第一个，740 以下整栏不显示。看不到就先展开侧栏。
+ * 「新版」一栏按侧栏实际剩下的高度列几个（frontlineNavFit.ts），放不下从后面少起，可能一个都不列。看不到就先展开侧栏。
  */
 async function railEntry(page: Page, key: 'frontdesk' | 'cashier' | 'order') {
   const rail = page.getByRole('navigation', { name: '主导航', exact: true });
@@ -289,7 +289,8 @@ test.describe('前端线 · 发卡台（新版）· 发牌', () => {
 
       // 敲完整牌号回车：这张牌进接待单（手里拿的是哪张就发哪张）
       await page.keyboard.type(code, { delay: 40 });
-      await expect(page.getByTestId('issue-hint')).toContainText('回车找这张手牌');
+      // 等整张牌号都出来再回车（人看到才按）：只等前几个字就回车，快的机器上就跟读卡器一个样子
+      await expect(page.getByTestId('issue-hint')).toContainText(`回车找这张手牌：${code}`);
       await page.keyboard.press('Enter');
       const orderTag = page.getByTestId(`order-tag-${code}`);
       await expect(orderTag).toBeVisible();

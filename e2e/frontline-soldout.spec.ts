@@ -4,7 +4,8 @@
 //   ② 主流程（会改今天的沽清，只在门店电脑跑）：自己建一道专用菜挂到专用档口 → 敲「首字母 + 份数」回车一步改 → 只敲 0 回车沽清 → Del 改回不限量 →
 //      敲着首字母按 Del 也改回不限量 → 服务器出错时写「改没改上不确定」和现在几份 → F9 先就地问一句（Esc 不恢复），再按一次 F9 全店恢复；
 //      结束时今天所有菜的份数原样改回去；
-//   ③ 只有点单权限的康美部：能打开、能看，改的时候提示要「厨房出品」权限（需求方 2026-12-01 第 2 条，只在门店电脑跑）；
+//   ③ 只有点单权限的康美部：能打开、能看（表里有菜：自己把专用菜挂上档口，不靠库里现成的菜——CI 的演示库没有挂档口的菜），
+//      改的时候提示要「厨房出品」权限（需求方 2026-12-01 第 2 条，只在门店电脑跑）；
 //   ④ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出、「全部恢复」点得到（在门店电脑这一组里另开窗口，只读）。
 // 依赖演示数据（店主 linlan，演示密码取 src/server/seed.ts 的 DEMO_PASSWORD；仅独立演示库）。餐饮功能关着的临时打开，结束时恢复原样。
 // 专用菜、档口、康美部账号（E2E 前端线开头）留在库里下次沿用；结束时菜从档口拿下并下架、档口停用，可重复执行。
@@ -218,11 +219,13 @@ test.describe('前端线 · 沽清（新版）', () => {
     const temp = found
       ? (await send<{ temporaryPassword: string }>(owner, 'post', `/api/staff/${found.id}/reset-password`)).temporaryPassword
       : (await send<{ temporaryPassword: string }>(owner, 'post', '/api/staff', { username: KANGMEI, displayName: 'E2E 前端线康美', position: 'kangmei.staff' })).temporaryPassword;
-    const before = (await kitchen(owner)).dishes.map((d) => [d.id, d.remaining]);
-    await owner.dispose();
+    // 表里要有菜：CI 的演示库（seed-demo 等，不灌场景块）没有挂档口的菜，主流程结束时又把专用菜拿下了，所以这里自己挂上
+    let id: number | null = null;
     const ctx = await browser.newContext({ baseURL: BASE, locale: 'zh-CN' });
     const page = await ctx.newPage();
     try {
+      id = await ensureDish(owner);
+      const before = (await kitchen(owner)).dishes.map((d) => [d.id, d.remaining]);
       expect((await page.request.post('/api/auth/login', { data: { username: KANGMEI, password: temp } })).ok()).toBe(true);
       expect((await page.request.post('/api/auth/change-password', { data: { currentPassword: temp, newPassword: `${temp}9` } })).ok()).toBe(true);
       await page.goto(NEW_URL);
@@ -230,7 +233,8 @@ test.describe('前端线 · 沽清（新版）', () => {
       if (!page.url().includes(NEW_URL)) await page.goto(NEW_URL);
       await expect(page.getByTestId('soldout-desk')).toBeVisible({ timeout: 30_000 });
       await expect(page.getByTestId('soldout-readonly')).toContainText('改沽清要「厨房出品」权限');
-      await expect(page.getByTestId('soldout-table').locator('tbody tr').first()).toBeVisible();
+      await expect(page.getByTestId(`dish-${id}`)).toBeVisible();
+      await expect(page.getByTestId(`dish-${id}`)).toContainText(DISH.name);
       // 只敲份数：右边不出「回车：某菜 → 改成」，直接写要权限
       await page.keyboard.type('5');
       await expect(page.getByTestId('soldout-preview')).toHaveText('改沽清要「厨房出品」权限');
@@ -243,6 +247,8 @@ test.describe('前端线 · 沽清（新版）', () => {
       expect(after).toEqual(before);
     } finally {
       await ctx.close();
+      await dropDish(owner, id);
+      await owner.dispose();
     }
   });
 });

@@ -3,7 +3,7 @@
 //      页头能跳去另外两页新版，「旧版收银台」回原地址、原地址还是旧页面；没有前台权限的账号进不去；
 //   ② 只读的操作：敲牌号回车打开一张在店手牌，应收是关键金额（[data-money="key"]）；F4 / F3 就地问一句、Esc 一层层退；
 //      F2 促销还没有接口，提示「暂未开放」；「/」敲命令；没打开手牌按 F12、敲库里没有的牌号各有一句提示；
-//   ③ 完整流程（会结账，只在宽度 ≥ 1280 的项目里跑）：自己发一张牌、挂一笔 → 敲牌号 → F12 → 人民币现金收刚好 → 已结清、手牌释放；
+//   ③ 完整流程（会结账，只在宽度 ≥ 1280 的项目里跑；扫码通道在这一页固定成开着）：自己发一张牌、挂一笔 → 敲牌号 → F12 → 人民币现金收刚好 → 已结清、手牌释放；
 //   ④ 刷卡（需求方 2026-12-01，只在宽度 ≥ 1280 的项目里跑）：自己给三张空牌绑芯片号、两张登记进店，键盘式读卡器（快、慢）滴牌 = 敲牌号，
 //      重复的「本次已刷」、没绑的、空牌、收款时不读；审稿补的：单项操作时卡号里的数字不选操作、左栏没勾上的牌再滴写清、
 //      人手慢敲 8 位金额照常、收款明细里扫券码照常进框；走完退明细、撤销来访、解绑，可重复执行；
@@ -46,7 +46,7 @@ async function login(page: Page, username: string) {
 
 /**
  * 侧栏最下面「新版」一栏里的入口（前端线自己的部件，不在导航的入口表里、不带 data-nav-item，e2e/nav.ts 找不到，按 testid 点）。
- * 侧栏展开时三个都在；收成图标时按窗口高度：高过 940 三个都在，741–940 只留第一个，740 以下整栏不显示。看不到就先展开侧栏。
+ * 「新版」一栏按侧栏实际剩下的高度列几个（frontlineNavFit.ts），放不下从后面少起，可能一个都不列。看不到就先展开侧栏。
  */
 async function railEntry(page: Page, key: 'frontdesk' | 'cashier' | 'order') {
   const rail = page.getByRole('navigation', { name: '主导航', exact: true });
@@ -420,6 +420,9 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
   test.setTimeout(120_000);
 
   test('自己发一张牌、挂一笔 → 敲牌号打开 → F12 结账 → 人民币现金收刚好 → 已结清，手牌释放', async ({ page }) => {
+    // 扫码通道只在这一页固定成开着（不改门店设置）：走通道开着的店的流程，默认扫码支付、↓ 换人民币现金。
+    // 不固定的话跟着环境变：CI 没开模拟通道，默认就是人民币现金（通道没开的流程见「扫码通道没开」那一条）
+    await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'mock', enabled: true } }));
     await login(page, 'xiaozhou');
     // 结账是收款，要在班次里：没开班就临时开一个，结束时按应有现金交掉
     const shiftRes = await page.request.post('/api/shifts', { data: { openingCash: 0 } });
@@ -569,9 +572,10 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
   test.setTimeout(120_000);
 
   test('收款收到一半：⌥数字 选第几种收款方式、不跳页；⌥0、⌥N 只提示；等 POS 时不换；退出收款以后 ⌥0 照全局规矩打开全部功能', async ({ page }) => {
+    // 扫码通道只在这一页固定成开着（不改门店设置；开着时才是 7 种、默认扫码支付）。原来按本机通道跳过，CI 没开模拟通道，这一条一直没跑；
+    // 这里只选方式、等 POS，不真扫码收款
+    await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'mock', enabled: true } }));
     await login(page, 'xiaozhou');
-    const status = await getJson<{ mode: string; enabled: boolean }>(page, '/api/pay/terminal/status');
-    test.skip(!(status.enabled && status.mode !== 'off' && status.mode !== 'live'), '本机的扫码通道没开（模拟通道开着时才是 7 种、默认扫码支付）');
     const prep = await preparePayKeys(page);
     try {
       await prep.ready();
@@ -724,8 +728,15 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await page.keyboard.press('Enter');
       await expect(page.getByText('确认用「人民币现金」收：再按一次回车').first()).toBeVisible();
       await expect(page.getByTestId('pay-got')).toHaveCount(0);
-      // 付款码打进金额框：不当金额，也不收
-      await page.keyboard.type('134567890123456789', { delay: HAND_DELAY });
+      // 付款码打进金额框：不当金额，也不收。扫码枪打得快（这里约 20 毫秒一个字，用 CDP 发键），和读卡器一样被认刷卡拦下（收款时不读，框里不留字）
+      await slowReader(page, '134567890123456789', 20);
+      await expect(page.getByText('正在收款：刷卡没有读').first()).toBeVisible();
+      await expect(page.getByTestId('cashier-search')).toHaveValue('');
+      await expect(page.getByTestId('pay-got')).toHaveCount(0);
+      // 人手一个一个敲进框里，回车时认出像付款码。按 150 毫秒一个字敲：18 位、字间隔 120 毫秒以内是慢的读卡器（deskCard），
+      // 按 HAND_DELAY 敲在构建版（CI）上量到的间隔只有 95–100 毫秒，会被当成刷卡拦下，走不到这一句
+      await page.keyboard.type('134567890123456789', { delay: 150 });
+      await expect(page.getByTestId('cashier-search')).toHaveValue('134567890123456789');
       await page.keyboard.press('Enter');
       await expect(page.getByText('这像是付款码，「人民币现金」没有收').first()).toBeVisible();
       await expect(page.getByTestId('pay-got')).toHaveCount(0);
@@ -974,9 +985,12 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
       // 收款明细（标了 data-no-swipe）：先现金收 ¥0.50 出「改这几笔」，加一笔券抵扣，无记名券码框里扫码枪扫 12 位券码照常进框
       await page.keyboard.press('F12');
       await expect(page.getByTestId('pay-dock')).toBeVisible();
-      await page.keyboard.press('ArrowDown');
+      // ⌥2 选人民币现金：通道开着、没开都是第 2 种（↓ 只在通道开着、默认扫码支付时才到人民币现金；没开时默认就是它，↓ 到会员卡）
+      await page.keyboard.press('Alt+Digit2');
+      await expect(pickedPay(page)).toContainText('人民币现金');
       await page.keyboard.type('0.5', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pay-got')).toContainText('现金 ¥0.50');
       await page.getByText('改这几笔').first().click();
       await page.getByTestId('pay-add-store_coupon').click();
       const box = page.getByTestId('store-coupon-code');
