@@ -338,7 +338,7 @@ test.describe('前端线 · 收银台（新版）', () => {
 });
 
 test.describe('前端线 · 收银台（新版）· 带着地址参数过来与结果待确认', () => {
-  test('v + resume：押金类只打开手牌、用完的参数去掉；退款单带着参数转回旧版收银台；发牌类转去新版发卡台', async ({ page }) => {
+  test('v + resume：押金类只打开手牌、用完的参数去掉；退款单在新版打开结账记录；批准反结账去收银申请页；发牌类转去新版发卡台', async ({ page }) => {
     await login(page, 'linlan');
     const tag = await inStoreTag(page);
     test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
@@ -352,10 +352,16 @@ test.describe('前端线 · 收银台（新版）· 带着地址参数过来与�
     // 没有待确认的操作时，处理区不出现
     await expect(page.getByTestId('desk-pending')).toHaveCount(0);
 
-    // 退款单、收银申请：新版还没有，带着原参数转回旧版收银台（旧版自己打开结账记录）
-    await page.goto(`${NEW_URL}?resume=checkout_refund&c=1`);
-    await expect(page).toHaveURL(/\/crm\/cashier(\?|$)/);
-    await expect(page.getByTestId('cashier-desk')).toHaveCount(0);
+    // 退款单、收银申请：同旧版，在新版打开结账记录（没带结账单号就是列表），不转回旧版；用完的参数去掉
+    await page.goto(`${NEW_URL}?resume=checkout_refund`);
+    await expect(page.getByRole('dialog', { name: '结账记录' })).toBeVisible();
+    await expect(page).toHaveURL(/\/crm\/new\/cashier/);
+    await expect(page).not.toHaveURL(/resume=/);
+    await page.keyboard.press('Escape');
+
+    // 批准反结账申请：去「收银申请」页（同页顶横幅）
+    await page.goto(`${NEW_URL}?resume=cashier_void_approve`);
+    await expect(page).toHaveURL(/\/crm\/cashier-requests(\?|$)/);
 
     // 发牌、异常登记在发卡台处理
     await page.goto(`${NEW_URL}?resume=checkin`);
