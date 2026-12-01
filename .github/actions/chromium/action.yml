@@ -1,0 +1,65 @@
+# 浏览器验收要的 Chromium（8.3.6，docs/TESTING.md 第 7 节）。原来每个 job 都 `playwright install --with-deps chromium`，
+# 缓存按 package-lock.json 算、每发一版就失效一次。现在：
+#   · 只装无界面版（chromium-headless-shell，用例都是无界面跑的，Playwright 默认就用它），缓存按 Playwright 的版本号；
+#   · 系统库与字体按 Playwright 自己的清单核对（install-deps --dry-run，与 --with-deps 装的是同一份），缺一个都不行。
+#     字体会改排版：8.3.6 第二次跑 CI 时只看「浏览器打不打得开」、没装文泉驿等中文字体，按钮变窄，触屏热区检查就报了，所以不能省。
+#   · GitHub 的运行机缺的是 9 个字体包（系统库本来就有）。头一次照旧 apt 装（apt-get update 每次现拉软件源，快的 20 多秒、慢的 5 分钟），
+#     顺手把这几个安装包存下来（按运行机镜像版本 + Playwright 版本缓存）；之后直接 dpkg -i，再按清单核对一遍，对不上就照旧 apt 装。
+name: Playwright 的 Chromium
+description: 按 Playwright 版本缓存无界面版 Chromium；系统库与字体按 Playwright 的清单核对，缺了照旧装
+runs:
+  using: composite
+  steps:
+    - name: 读 Playwright 的版本号
+      id: version
+      shell: bash
+      run: echo "playwright=$(node -p 'require("@playwright/test/package.json").version')" >> "$GITHUB_OUTPUT"
+    - name: 缓存浏览器（按 Playwright 版本）
+      uses: actions/cache@v5
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.playwright }}
+    - name: 读运行机镜像的版本（缓存的安装包只给同一版镜像用）
+      id: image
+      shell: bash
+      run: echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+    - name: 缓存系统库与字体的安装包（按运行机镜像与 Playwright 版本）
+      uses: actions/cache@v5
+      with:
+        path: ~/.cache/playwright-debs
+        key: playwright-debs-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.image }}-${{ steps.version.outputs.playwright }}
+    - name: 装浏览器（缓存里有就跳过下载）；系统库与字体按清单核对，缺了先用缓存的安装包、不行再 apt 装
+      shell: bash
+      run: |
+        set -uo pipefail
+        npx playwright install --only-shell chromium || exit 1
+        report="$RUNNER_TEMP/playwright-deps.txt"
+        debs="$HOME/.cache/playwright-debs"
+        # --dry-run 用 apt-get install -s 按清单模拟一遍：都装了退出码 0，缺了（或模拟不了）非 0，缺的包名列在缩进的行里
+        check() { npx playwright install-deps --dry-run chromium > "$report" 2>&1; }
+        if check; then
+          echo "系统库与字体都在，不用再装"
+        else
+          cat "$report"
+          missing=$(sed -n 's/^  \([a-z0-9][a-z0-9.+:-]*\)$/\1/p' "$report" | sort -u)
+          if ls "$debs"/*.deb > /dev/null 2>&1 && sudo dpkg -i "$debs"/*.deb > /dev/null && check; then
+            echo "用缓存的安装包装上了（$(ls "$debs" | wc -l) 个），按清单核对齐了"
+          else
+            # 软件源偶尔连不上（8.3.6 实测 security.ubuntu.com 卡了 4 分半后放弃）：每个文件重试 5 次、30 秒没响应就重连
+            printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-retries > /dev/null
+            if ! npx playwright install-deps chromium; then
+              # security.ubuntu.com 整个连不上时（同一天两台都卡在它上面），换成运行机自带的 Azure 镜像再试一次
+              echo "软件源连不上：security.ubuntu.com 换成 azure.archive.ubuntu.com 再试一次"
+              sudo sed -i -E 's#https?://security\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2> /dev/null || true
+              npx playwright install-deps chromium || exit 1
+            fi
+            # 存下这几个安装包给下一次（apt-get update 刚跑过，软件源是新的）；下载不全就不存
+            rm -rf "$debs" && mkdir -p "$debs"
+            if [ -n "$missing" ]; then
+              # shellcheck disable=SC2086
+              (cd "$debs" && apt-get download $missing > /dev/null) || rm -rf "$debs"
+            fi
+            check || { cat "$report"; exit 1; }
+          fi
+        fi
+        timeout 30s node -e 'require("@playwright/test").chromium.launch().then((b) => b.close()).catch((e) => { console.error(e.message); process.exit(1); })'
