@@ -5,7 +5,7 @@
     <block wx:if="{{item}}">
       <view class="t-caption num head">{{head}}</view>
       <view class="card qa">
-        <view class="eyebrow">{{item.course}}{{item.isNew ? ' · 新题' : ''}}{{item.multi ? ' · 多选' : ''}}{{item.recall ? ' · 问答卡' : ''}}</view>
+        <view class="eyebrow">{{item.course}}{{item.isNew ? ' · 新题' : ''}}{{item.tag}}</view>
         <view class="stem">{{item.stem}}</view>
 
         <block wx:if="{{item.recall}}">
@@ -19,6 +19,7 @@
           </view>
         </block>
         <block wx:else>
+          <academy-seq wx:if="{{item.seq}}" kind="{{item.kind}}" options="{{item.options}}" rights="{{item.rights}}" chosen="{{seqChosen}}" answer="{{seqAnswer}}" revealed="{{!!answered}}" disabled="{{busy || unsure}}" bindchange="onSeq" />
           <view wx:for="{{opts}}" wx:key="index" wx:for-item="op" wx:for-index="k" class="opt {{op.chosen ? 'chosen' : ''}} {{op.right ? 'right' : ''}} {{op.wrong ? 'wrong' : ''}}" hover-class="pressed" hover-stay-time="120" data-option="{{k}}" bindtap="onOption" aria-role="button">{{op.text}}</view>
           <button wx:if="{{!answered}}" class="btn primary block submit" hover-class="pressed" hover-stay-time="120" disabled="{{!canSubmit || busy || unsure}}" bindtap="onSubmit">交</button>
         </block>

@@ -38,13 +38,19 @@ import { call } from './api';
 
 // ── 接口（员工小程序端口上的 /api/staffmp/academy/…）──
 
+/**
+ * 这一版能做的新题型（学堂 8.3.4：排序 order、配对 match）。开卷、每日一练取题与答题、取课时都带上，学堂才出这两种题；
+ * 不带的（1.9.0 以前的版本）学堂不出，课中小测里这两种块也不给
+ */
+export const CLIENT_KINDS = 'order,match';
+
 export const loadAcademyHome = () => call<AcademyHome>('GET', '/academy/home');
-export const loadDaily = () => call<AcademyDaily>('GET', '/academy/daily');
+export const loadDaily = () => call<AcademyDaily>('GET', `/academy/daily?kinds=${CLIENT_KINDS}`);
 export const loadCourses = (category: AcademyCategory | '') => call<AcademyCourseSummary[]>('GET', `/academy/courses${category ? `?category=${category}` : ''}`);
 export const searchCourses = (q: string) => call<AcademyCourseSummary[]>('GET', `/academy/courses?q=${encodeURIComponent(q)}`);
 export const loadCourse = (id: number) => call<AcademyCourseDetail>('GET', `/academy/courses/${id}`);
 export const loadPath = (id: number) => call<AcademyPathDetail>('GET', `/academy/paths/${id}`);
-export const loadLesson = (id: number) => call<StaffMpAcademyLesson>('GET', `/academy/lessons/${id}`);
+export const loadLesson = (id: number) => call<StaffMpAcademyLesson>('GET', `/academy/lessons/${id}?kinds=${CLIENT_KINDS}`);
 export const pingLesson = (id: number, seconds: number) => call<{ added: number }>('POST', `/academy/lessons/${id}/ping`, { seconds });
 export const loadQuizResult = (attemptId: number) => call<AcademyQuizResult>('GET', `/academy/attempts/${attemptId}`);
 // 第二版：我的（证书、掌握度）、榜单、课程评分、问柚子、带教签核
@@ -245,11 +251,17 @@ export function segs(text: string): Seg[] {
 export interface QuestionView {
   kind: AcademyQuestionKind;
   stem: string;
+  /** 排序题打乱过；配对题是左边 */
   options: string[];
+  /** 配对题：打乱后的右边；别的题空着 */
+  rights: string[];
+  /** 排序、配对是打乱后的下标串 */
   answer: number[];
   answerText: string;
   explanation: string;
   multi: boolean;
+  /** 排序、配对（用 academy-seq 组件画） */
+  seq: boolean;
 }
 
 export type BlockView =
@@ -262,41 +274,53 @@ export type BlockView =
   | { i: number; type: 'cards'; title: string; cards: { front: string; back: string; flipped: boolean }[] }
   | { i: number; type: 'table'; title: string; head: string[]; rows: string[][] }
   | { i: number; type: 'scenario'; title: string; situation: string; options: { text: string; feedback: string; best: boolean }[]; picked: number }
-  | { i: number; type: 'question'; check: boolean; q: QuestionView; st: QuestionState };
+  | { i: number; type: 'question'; check: boolean; q: QuestionView; st: QuestionState }
+  | { i: number; type: 'figure'; src: string; alt: string; caption: string; credit: string; broken: boolean };
 
 /** 课中小测的作答：选了哪几个、亮出答案没有（亮出以后对不对、每个选项的样子） */
 export interface QuestionState {
   chosen: number[];
+  /** 答完了没有（多选选了、排序排完、配对选全）：「对答案」按它亮 */
+  ready: boolean;
   revealed: boolean;
   correct: boolean | null;
   opts: OptionView[];
 }
 
 export function questionState(q: QuestionView, chosen: number[], revealed: boolean): QuestionState {
-  return { chosen, revealed, correct: revealed && q.kind !== 'recall' ? sameChoice(chosen, q.answer) : null, opts: optionViews(q.options, chosen, revealed ? q.answer : null) };
+  return {
+    chosen,
+    ready: answerReady(q.kind, q.options.length, chosen),
+    revealed,
+    correct: revealed && q.kind !== 'recall' ? isCorrect(q.kind, chosen, q.answer) : null,
+    // 排序、配对由 academy-seq 组件按 chosen 画
+    opts: q.seq ? [] : optionViews(q.options, chosen, revealed ? q.answer : null),
+  };
 }
 
 const CALLOUT_TITLES = { tip: '要点', warn: '注意', ban: '禁忌' } as const;
 
-function questionView(q: { kind: AcademyQuestionKind; stem: string; options: string[]; answer: number[]; answerText: string; explanation: string }): QuestionView {
-  return { kind: q.kind, stem: q.stem, options: q.options, answer: q.answer, answerText: q.answerText, explanation: q.explanation, multi: q.kind === 'multi' };
+function questionView(q: { kind: AcademyQuestionKind; stem: string; options: string[]; answer: number[]; answerText: string; explanation: string }, seed: string): QuestionView {
+  // 课中小测的排序、配对：块里按正确顺序存，页面自己打乱（与学堂 academyPresent 同一个打乱法）
+  const p = presentQuestion(q, seed);
+  return { kind: q.kind, stem: q.stem, options: p.options, rights: p.rights, answer: p.answer, answerText: q.answerText, explanation: q.explanation, multi: q.kind === 'multi', seq: isSeqKind(q.kind) };
 }
 
 /**
  * 课件的块 → 页面要画的样子。「:::question」是题库题（进测验、每日一练），学堂网页的课件页不画，这里也不画、不算课中小测；
  * 课中小测只有「:::check」
  */
-export function blockViews(blocks: readonly AcademyBlock[]): BlockView[] {
+export function blockViews(blocks: readonly AcademyBlock[], opts: { seed?: string; mediaBase?: string } = {}): BlockView[] {
   const out: BlockView[] = [];
   // i 是在画出来的这一串里的位置（页面按它改某一块：blocks[i]）
-  for (const b of blocks) {
-    const v = blockView(b, out.length);
+  blocks.forEach((b, n) => {
+    const v = blockView(b, out.length, `${opts.seed ?? ''}:${n}`, opts.mediaBase ?? '');
     if (v) out.push(v);
-  }
+  });
   return out;
 }
 
-function blockView(b: AcademyBlock, i: number): BlockView | null {
+function blockView(b: AcademyBlock, i: number, seed: string, mediaBase: string): BlockView | null {
   switch (b.type) {
     case 'heading':
       return { i, type: 'heading', text: b.text };
@@ -317,14 +341,16 @@ function blockView(b: AcademyBlock, i: number): BlockView | null {
     case 'scenario':
       return { i, type: 'scenario', title: b.title, situation: b.situation, options: b.options, picked: -1 };
     case 'check': {
-      const q = questionView(b.question);
+      const q = questionView(b.question, seed);
       return { i, type: 'question', check: true, q, st: questionState(q, [], false) };
     }
     case 'question':
       return null;
-    // 8.3.4 主线加的看图块：这一版还不显示（图片地址、合法域名等员工小程序线接的时候再定）
-    case 'figure':
-      return null;
+    // 看图（8.3.4，1.9.0）：图从员工小程序端口不要登录的地址取（<image> 带不了令牌）；认不出的地址不画
+    case 'figure': {
+      const src = figureUrl(b.src, mediaBase);
+      return src ? { i, type: 'figure', src, alt: b.alt, caption: b.caption, credit: [b.credit, b.license].filter(Boolean).join(' · '), broken: false } : null;
+    }
   }
 }
 
@@ -365,9 +391,138 @@ export function optionViews(options: readonly string[], chosen: readonly number[
   });
 }
 
-/** 测验：每题都选了才能交 */
+/** 测验：每题都答完了才能交（排序要排完每一项，配对左边每一项都要选） */
 export function quizReady(questions: readonly AcademyQuizView['questions'][number][], answers: readonly (readonly number[])[]): boolean {
-  return questions.length > 0 && questions.every((_, k) => (answers[k]?.length ?? 0) > 0);
+  return questions.length > 0 && questions.every((q, k) => answerReady(q.kind, q.options.length, answers[k] ?? []));
+}
+
+// ── 排序、配对（学堂 8.3.4，员工小程序 1.9.0；docs/V830_ACADEMY_HUMANITIES.md 第 9 节）──
+// 排序：交上来的是选项下标按先后排的整串；配对：第 i 个是左边第 i 项选的右边下标。整串一模一样才算对。
+
+export const isSeqKind = (kind: AcademyQuestionKind): boolean => kind === 'order' || kind === 'match';
+
+/** 判对错：排序、配对整串一模一样；单选、多选、判断按选中的集合（与学堂 academyIsCorrect 一样） */
+export function isCorrect(kind: AcademyQuestionKind, chosen: readonly number[], answer: readonly number[]): boolean {
+  if (isSeqKind(kind)) return chosen.length === answer.length && chosen.every((v, i) => v === answer[i]);
+  return sameChoice(chosen, answer);
+}
+
+/** 答完了没有：排序排完每一项（不重复），配对左边每一项都选了；别的题选了就算 */
+export function answerReady(kind: AcademyQuestionKind, n: number, chosen: readonly number[]): boolean {
+  if (kind === 'order') return chosen.length === n && new Set(chosen).size === n;
+  if (kind === 'match') return chosen.length === n && chosen.every((c) => c >= 0);
+  return chosen.length > 0;
+}
+
+/** 排序：点一项排到最后；点已经排上的取消它（后面的往前挪） */
+export function toggleOrder(chosen: readonly number[], k: number): number[] {
+  return chosen.indexOf(k) >= 0 ? chosen.filter((c) => c !== k) : chosen.concat(k);
+}
+
+/** 配对：左边第 left 项选右边第 right 项；一个右边只配一个，原来配给别的左边的清掉（没选的是 -1） */
+export function setMatch(chosen: readonly number[], n: number, left: number, right: number): number[] {
+  const out = Array.from({ length: n }, (_, i) => (chosen[i] === undefined || chosen[i] === right ? -1 : chosen[i]!));
+  if (left >= 0 && left < n) out[left] = right;
+  return out;
+}
+
+/** 配对题的一项「左｜右」（全角、半角竖线都认，只分第一根；与学堂 matchPair 一样） */
+export function matchPair(option: string): { left: string; right: string } | null {
+  const m = /^(.*?)[｜|](.*)$/.exec(option);
+  if (!m) return null;
+  const left = m[1]!.trim();
+  const right = m[2]!.trim();
+  return left && right ? { left, right } : null;
+}
+
+/** 打乱用的伪随机：与学堂 academy-markup 的 seededOrder 逐步一样（tests/academy-seq.test.ts 核对） */
+function seededOrder(n: number, seed: string): number[] {
+  let h = 2166136261;
+  for (const ch of seed) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  const idx = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i -= 1) {
+    h = Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909);
+    const j = (h >>> 0) % (i + 1);
+    const t = idx[i]!;
+    idx[i] = idx[j]!;
+    idx[j] = t;
+  }
+  // 打乱后碰巧就是正确顺序：挪一位（不然一眼就是答案）
+  if (n > 1 && idx.every((v, i) => v === i)) idx.push(idx.shift()!);
+  return idx;
+}
+
+/** 课中小测（check 块）作答时的样子：排序打乱选项，配对左边照原样、右边打乱；answer 换成打乱后的下标。别的题原样 */
+export function presentQuestion(q: { kind: AcademyQuestionKind; options: readonly string[]; answer: readonly number[] }, seed: string): { options: string[]; rights: string[]; answer: number[] } {
+  if (q.kind === 'order') {
+    const order = seededOrder(q.options.length, seed);
+    return { options: order.map((i) => q.options[i]!), rights: [], answer: q.options.map((_, i) => order.indexOf(i)) };
+  }
+  if (q.kind === 'match') {
+    const pairs = q.options.map((o) => matchPair(o) ?? { left: o, right: '' });
+    const order = seededOrder(pairs.length, seed);
+    return { options: pairs.map((p) => p.left), rights: order.map((i) => pairs[i]!.right), answer: pairs.map((_, i) => order.indexOf(i)) };
+  }
+  return { options: q.options.slice(), rights: [], answer: q.answer.slice() };
+}
+
+/** academy-seq 组件画的一行 */
+export interface SeqRow {
+  k: number;
+  /** 排序：这一项；配对：左边 */
+  text: string;
+  /** 排序：排在第几（没排的空着）；配对：选的右边 */
+  mark: string;
+  /** 配对：选了右边第几项（没选 -1，picker 用） */
+  pick: number;
+  /** 亮出答案以后：对不对；配对该配哪一项；排序这一位自己排的是哪一项（text 是对的那一项） */
+  ok: boolean;
+  right: string;
+  mine: string;
+}
+
+export interface SeqView {
+  order: boolean;
+  revealed: boolean;
+  rows: SeqRow[];
+  /** 答完了没有 */
+  done: boolean;
+}
+
+/**
+ * 排序、配对的样子。没亮答案：排序按选项列、标出排在第几，配对按左边列、写选的右边；
+ * 亮了答案：排序按正确的先后列（每一位写对的那一项与自己排的），配对每一行写对的右边
+ */
+export function seqView(kind: AcademyQuestionKind, options: readonly string[], rights: readonly string[], chosen: readonly number[], answer: readonly number[] | null): SeqView {
+  const n = options.length;
+  const done = answerReady(kind, n, chosen);
+  if (kind === 'order') {
+    if (!answer) return { order: true, revealed: false, done, rows: options.map((text, k) => ({ k, text, mark: chosen.indexOf(k) >= 0 ? String(chosen.indexOf(k) + 1) : '', pick: -1, ok: false, right: '', mine: '' })) };
+    return {
+      order: true,
+      revealed: true,
+      done,
+      rows: answer.map((a, p) => ({ k: p, text: options[a] ?? '', mark: String(p + 1), pick: -1, ok: chosen[p] === a, right: '', mine: chosen[p] === undefined ? '没排' : (options[chosen[p]!] ?? '') })),
+    };
+  }
+  return {
+    order: false,
+    revealed: !!answer,
+    done,
+    rows: options.map((text, k) => {
+      const pick = chosen[k] ?? -1;
+      return { k, text, mark: pick >= 0 ? (rights[pick] ?? '') : '', pick, ok: !!answer && pick === answer[k], right: answer ? (rights[answer[k]!] ?? '') : '', mine: '' };
+    }),
+  };
+}
+
+/** 看图块的图：门店系统上的 /academy-media/<文件名> → 员工小程序端口不要登录的地址（与学堂 ACADEMY_MEDIA_PREFIX、ACADEMY_MEDIA_FILE_RE 一样） */
+const MEDIA_PREFIX = '/academy-media/';
+const MEDIA_FILE = /^[a-z0-9][a-z0-9-]{1,60}\.(jpg|png|webp)$/;
+export function figureUrl(src: string, base: string): string {
+  if (!base || !src.startsWith(MEDIA_PREFIX)) return '';
+  const name = src.slice(MEDIA_PREFIX.length);
+  return MEDIA_FILE.test(name) ? `${base}/api/staffmp/academy-media/${name}` : '';
 }
 
 export function quizResultLine(r: Pick<AcademyQuizResult, 'score' | 'passed' | 'passPct' | 'correct' | 'total'>): string {
