@@ -14,12 +14,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Navigate, NavLink, useNavigate } from 'react-router';
+import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import type { ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
+import { ORDER_SWITCH_LABELS } from '@shared/room-orders';
 import { ROOM_SERVICE_EXCLUDED_CATEGORIES } from '@shared/price-catalog';
 import {
   arrangeRooms,
+  asksOvernight,
   ROOM_STATUS_LABELS,
   ROOM_STATUSES,
   type RoomCard as Room,
@@ -48,6 +51,7 @@ import { TodayBookings } from '../room-center/TodayBookings';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks, canSeeRooms } from './FrontlineNav';
 import { IdleBox, KeyButtons, OrderBox, RecentBox, RoomDetailBox, TagAlertsBar, TechBox } from './RoomDeskSide';
+import { useHotelOps } from './roomDeskHotel';
 import { useRoomOps } from './roomDeskOps';
 import {
   awaitingOf,
@@ -69,7 +73,19 @@ import {
 } from './roomDeskModel';
 
 /** 正在安排的这一单：手牌、项目、房间、技师。没点名时轮钟自动定；awaitTech 是没技师时先开房候排 */
-type Order = { guest: RoomGuestLookup; itemId: number | null; roomKey: string | null; techId: number | null; call: CallType; skipReason: string | null; awaitTech: boolean; join: boolean };
+type Order = {
+  guest: RoomGuestLookup;
+  itemId: number | null;
+  roomKey: string | null;
+  techId: number | null;
+  call: CallType;
+  skipReason: string | null;
+  awaitTech: boolean;
+  join: boolean;
+  seller: RoomSellerLookup | null;
+  tier: PriceTier | null;
+  overnight: boolean;
+};
 const KEYS: DeskKey[] = [
   { key: 'F2', name: '加钟 / 选技师', st: 'ok' },
   { key: 'F3', name: '加项目', st: 'ok' },
@@ -84,6 +100,28 @@ const KEYS: DeskKey[] = [
   { key: 'F12', name: '按状态筛', st: 'ok' },
 ];
 const ALL = 'all';
+/** 房间消费的几档（照 demo）；输「500-1000」「>500」「<300」另加一档。金额是分 */
+type Spend = { label: string; min: number | null; max: number | null };
+const SPENDS: Spend[] = [
+  { label: '不限', min: null, max: null },
+  { label: '¥300 以下', min: null, max: 30_000 },
+  { label: '¥300–800', min: 30_000, max: 80_000 },
+  { label: '¥800 以上', min: 80_000, max: null },
+];
+/** 输入框里的消费范围：500-1000、>500、<300（元） */
+function parseSpend(raw: string): Spend | null {
+  const t = raw.replace(/\s+/g, '').replace(/[¥￥元]/g, '');
+  let m = t.match(/^(\d+)[-–~～](\d+)$/);
+  if (m) {
+    const [a, b] = [Number(m[1]), Number(m[2])].sort((x, y) => x - y);
+    return { label: `¥${a}–${b}`, min: a! * 100, max: b! * 100 };
+  }
+  m = t.match(/^[>＞](\d+)$/);
+  if (m) return { label: `¥${m[1]} 以上`, min: Number(m[1]) * 100, max: null };
+  m = t.match(/^[<＜](\d+)$/);
+  if (m) return { label: `¥${m[1]} 以下`, min: null, max: Number(m[1]) * 100 };
+  return null;
+}
 /** 两个字母的命令（F 键用完了，照 demo；也认汉字） */
 type Command = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx';
 const COMMANDS: Record<string, Command> = {
@@ -140,14 +178,34 @@ export function RoomDeskPage() {
   const rooms = useMemo(() => board?.rooms ?? [], [board]);
   const cats = board?.categories ?? [];
   const inTab = useMemo(() => rooms.filter((r) => tab === ALL || r.categoryKey === tab), [rooms, tab]);
+  const [extra, setExtra] = useState<'overdue' | 'overnight' | null>(null);
+  const [spend, setSpend] = useState<Spend | null>(null);
+  const [zone, setZone] = useState<number | 'none' | null>(null);
   const shown = useMemo(
     () =>
       arrangeRooms(
-        inTab.filter((r) => !status || r.status === status),
+        inTab.filter(
+          (r) =>
+            (!status || r.status === status) &&
+            (extra !== 'overdue' || overdueOf(r, now)) &&
+            (extra !== 'overnight' || r.guests.some((g) => g.overnight)) &&
+            (!spend || (r.amount !== null && r.amount > 0 && (spend.min === null || r.amount >= spend.min) && (spend.max === null || r.amount < spend.max))) &&
+            (zone === null || (r.kind === 'hall' && (zone === 'none' ? !r.hallZone : r.hallZone?.id === zone))),
+        ),
         { order: 'asc', overnightOnly: false },
       ),
-    [inTab, status],
+    [inTab, status, extra, spend, zone, now],
   );
+  const overdueN = inTab.filter((r) => overdueOf(r, now)).length;
+  const nightN = inTab.filter((r) => r.guests.some((g) => g.overnight)).length;
+  const hallBeds = inTab.filter((r) => r.kind === 'hall');
+  const filtering = !!status || !!extra || !!spend || zone !== null;
+  const clearFilters = () => {
+    setStatus(null);
+    setExtra(null);
+    setSpend(null);
+    setZone(null);
+  };
   const sel = shown.find((r) => r.key === selKey) ?? rooms.find((r) => r.key === selKey) ?? null;
   const countOf = (s: RoomStatus) => inTab.filter((r) => r.status === s).length;
   const showMoney = !board?.statusOnly;
@@ -168,7 +226,10 @@ export function RoomDeskPage() {
   const queue = useMemo(() => rotationQueue(techs, item, rules, null), [techs, item, rules]);
   const named = order?.techId ? (techs.find((t) => t.id === order.techId) ?? null) : null;
   const tech = order?.awaitTech ? null : (named ?? queue[0] ?? null);
-  const price = item ? priceFor(item, tech, rules, null) : null;
+  const price = item ? priceFor(item, tech, rules, order?.tier ?? null) : null;
+  /** 出单员：默认是自己，F3 改（业绩记在出单员名下） */
+  const sellerNow = order?.seller ?? seller.data ?? null;
+  const askNight = !!room && asksOvernight(room.kind, room.businessType);
 
   const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: order?.guest.visitId ?? null, staffName: session.staff.displayName, pick: foundPosted });
   const state = useRoomAction(sel ?? { spaceId: null, code: '' }, 'space_state');
@@ -199,6 +260,9 @@ export function RoomDeskPage() {
     skipReason: null,
     awaitTech: false,
     join,
+    seller: null,
+    tier: null,
+    overnight: false,
   });
 
   /** 选房间（就地问）：选中的那间能用就排第一；其余按房号列空着的。柚子没有「项目在哪类房做」「离前台多远」的数据，推荐只按房号 */
@@ -251,6 +315,39 @@ export function RoomDeskPage() {
     if (reason === null) return;
     if (clock.data?.rules.skipNeedsReason && reason.trim().length < 2) return toast({ tone: 'error', title: '写一下原因，至少 2 个字' });
     setOrder({ ...order, techId: t.id, call: 'rotation', skipReason: reason.trim() || null, awaitTech: false });
+  };
+  /** F3（正在安排时）改出单员：输工号（或系统账号的登录名），柚子核对是谁 */
+  const pickSeller = async () => {
+    if (!order) return;
+    const v = await kit.askFor({ title: '出单员', prompt: `输出单员的工号（现在是 ${sellerNow ? `${sellerNow.no} ${sellerNow.name}` : '没有'}；业绩记在出单员名下）`, placeholder: '工号' });
+    if (!v?.trim()) return;
+    try {
+      const got = await api.get<RoomSellerLookup>(`/api/room-center/seller?no=${encodeURIComponent(v.trim())}`);
+      setOrder((o) => (o ? { ...o, seller: got } : o));
+      no(`出单员改成 ${got.no} ${got.name}`);
+    } catch (e) {
+      fail(`员工名单里没有「${v.trim()}」`, e);
+    }
+  };
+  /** F4（正在安排时）换档次：价目表上这个项目有几档就轮着换；价格跟技师等级走的不能选（照柚子） */
+  const turnTier = () => {
+    if (!order || !item) return no('先定项目，再换档次');
+    if (item.prices.length < 2) return no(`${item.name}只有一档价格`);
+    if (rules?.tierByGrade && !isDual(item)) return no('店里设的是价格跟技师等级走', '选了技师档次就定了，不能单独换');
+    const tiers = item.prices.map((x) => x.tier);
+    const cur = price?.tier ?? tiers[0]!;
+    const next = tiers[(tiers.indexOf(cur) + 1) % tiers.length]!;
+    setOrder({ ...order, tier: next, techId: rules?.tierByGrade ? null : order.techId });
+    const unit = item.prices.find((x) => x.tier === next)?.price;
+    no(`档次：${PRICE_TIER_LABELS[next]}${unit !== undefined ? ` · ${formatYuan(unit)}` : ''}`, '再按 F4 换下一档');
+  };
+  /** F5（正在安排时）过夜 / 不过夜：只有按摩房、足浴房、SPA 房问（照柚子；休息大厅的床位不记过夜） */
+  const turnNight = () => {
+    if (!order) return;
+    if (!room) return no('先定房间，再定过不过夜');
+    if (!askNight) return no(`${roomName(room)}不记过夜`, '过夜只记技师房（休息大厅的床位不记）');
+    setOrder({ ...order, overnight: !order.overnight });
+    no(order.overnight ? '改回不过夜' : '记为过夜：客人做完在房里过夜，卡片上会标「过夜」');
   };
   /** F2（正在安排时）选技师：第一项是轮钟，下面列能派的技师和此刻的状态 */
   const pickTech = async () => {
@@ -385,7 +482,7 @@ export function RoomDeskPage() {
   /** 派钟（或先开房候排）：项目挂到手牌、房间占住、通知技师到房；技师到房核对手牌以后才开始计时 */
   const dispatch = async () => {
     if (!order || !item || !room || !price || price.unit === null) return;
-    if (!seller.data) return toast({ tone: 'error', title: '出单员的工号没核对上', body: seller.isError ? errorMessage(seller.error) : '稍等一下再按回车' });
+    if (!sellerNow) return toast({ tone: 'error', title: '出单员的工号没核对上', body: seller.isError ? errorMessage(seller.error) : '稍等一下再按回车' });
     const where = roomName(room);
     const waiting = order.awaitTech;
     if (!waiting && !tech) return;
@@ -401,14 +498,15 @@ export function RoomDeskPage() {
         callType: waiting ? 'rotation' : order.call,
         skipReason: !waiting && order.call === 'rotation' && order.skipReason ? order.skipReason : undefined,
         awaitTech: waiting ? true : undefined,
-        sellerNo: seller.data!.no,
+        sellerNo: sellerNow.no,
+        overnight: askNight && order.overnight,
         note: '',
         start: 'later',
         join: order.join,
         expectedTotal: Math.max(1, price.unit!),
       },
       tagCodes: [order.guest.tagCode],
-      summary: `房态登记 ${where}：${item.name}（${waiting ? '暂不指定技师 · 候排' : `${techLabel(tech!)} · ${CALL_TYPE_LABELS[order.call]}`}，出单员 ${seller.data!.no}）`,
+      summary: `房态登记 ${where}：${item.name}（${waiting ? '暂不指定技师 · 候排' : `${techLabel(tech!)} · ${CALL_TYPE_LABELS[order.call]}`}，出单员 ${sellerNow.no}）${askNight && order.overnight ? '（过夜）' : ''}`,
       amount: waiting ? null : price.unit,
     }));
     if (!done) return;
@@ -511,6 +609,7 @@ export function RoomDeskPage() {
   };
   /** 房态动作（柚子现成的）：清洁完成、标待清、恢复使用（恢复要再按一次，照 demo） */
   const roomState = async (r: Room, action: 'cleaned' | 'dirty' | 'restore') => {
+    if (r.hotel) return no(`${roomName(r)}是客房：打扫、维修在客房自己的房态里改`, '先用旧版房态（客房的房态改错了还能撤回一次）');
     if (!can('room.housekeep')) return no(`${roomName(r)}：${{ cleaned: '清洁完成', dirty: '标待清', restore: '恢复使用' }[action]}要「客房打扫、维修」权限`);
     if (action === 'restore' && armed !== `restore-${r.key}`) {
       setArmed(`restore-${r.key}`);
@@ -562,6 +661,7 @@ export function RoomDeskPage() {
     toggleClock,
     assign,
   });
+  const hotel = useHotelOps(sel, { kit, staffName: session.staff.displayName, canOperate: can('room.operate'), now, say, no, fail, refresh: () => refresh() });
   /** 这间房的状态用不上这个键时，说一句能用哪几个 */
   const stateHint = (r: Room) =>
     r.status === 'free' || r.status === 'booked'
@@ -571,14 +671,36 @@ export function RoomDeskPage() {
         : r.status === 'maintenance'
           ? '回车恢复使用，F11 改维修信息'
           : '回车打开客人的操作';
+  /** 点单（输 dd）：RM-11 按柚子。餐饮带着手牌、房号去点单页（新版）；水吧、果吧在旧版房态卡片上的「点单」里点 */
+  const order_ = async (r: Room) => {
+    if (r.status !== 'in_use' || !r.guests.length) return no(`${roomName(r)}里没有客人，没法点单`, '先选一间有客人的房');
+    const outlets = r.orderOutlets;
+    if (!outlets.includes('restaurant') || !can('dining.order') || !session.dining) {
+      return no(
+        outlets.length ? `${roomName(r)}能点${outlets.map((o) => ORDER_SWITCH_LABELS[o]).join('、')}` : `${roomName(r)}没有开点单`,
+        outlets.length ? '水吧、果吧在旧版房态卡片上的「点单」里点' : '店里后台「房态中心房型」可以开',
+      );
+    }
+    const picked =
+      r.guests.length === 1
+        ? String(r.guests[0]!.visitId)
+        : await kit.askFor({
+            title: `点单 · ${roomName(r)}`,
+            prompt: '挂到哪位客人的手牌上',
+            options: r.guests.map((x) => ({ label: `手牌 ${x.tagCode}`, sub: showMoney ? `账上 ${formatYuan(x.billAmount)}` : x.guest, value: String(x.visitId) })),
+          });
+    const g = r.guests.find((x) => String(x.visitId) === picked);
+    if (!g) return;
+    navigate(`/crm/new/order?tag=${encodeURIComponent(g.tagCode)}&room=${encodeURIComponent(r.code)}`);
+  };
   /** 两个字母的命令 */
   const runCommand = async (cmd: Command) => {
     if (cmd === 'jl') return no('安排记录暂未开放', '每间房的历史在旧版房态的房间详情里；技师的钟在钟房记录里');
     if (cmd === 'pm') return void navigate('/crm/room-center?view=map');
     if (cmd === 'fx') return can('settings.manage') || can('catalog.manage') ? void navigate('/admin/spaces/room-categories') : no('房型页签在后台配', '要「系统设置」权限：请楼面主管或店长来改');
     if (cmd === 'ch') return no('撤回房态只有客房有', '客房的房态在旧版房态里改、撤回');
-    if (cmd === 'dd') return no('点单新版还没接上', '先用旧版房态卡片上的「点单」');
     if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');
+    if (cmd === 'dd') return order_(sel);
     if (cmd === 'cf') return ops.revoke(sel);
     if (cmd === 'ft') return ops.changeState(sel, roomState);
   };
@@ -606,10 +728,13 @@ export function RoomDeskPage() {
       // 整间都在候排：回车就是排技师；有别的客人在做项目时回车打开客人的操作（候排的那位在里面「排技师」）
       const aw = awaitingOf(sel);
       if (aw.length && aw.length === sel.guests.length) return assign(sel, aw[0]!);
-      if (sel.usage || sel.hotel) return no(`${roomName(sel)}在用`, '包房结束计费、客房退房新版还没接上，先用旧版房态');
+      if (sel.usage) return no(`${roomName(sel)}在开单计时`, '结束按 F6');
+      if (sel.hotel) return no(`${roomName(sel)}有客人在住`, '退房按 F6；续住、押金在客房页');
       return ops.guestMenu(sel);
     }
-    no(`${roomName(sel)}空着`, canHost(sel) ? '刷手牌开始安排，会优先排到这间' : '包房开单、客房入住新版还没接上，先用旧版房态');
+    if (sel.hotel) return hotel.checkIn(sel);
+    if (sel.kind === 'party' && sel.spaceId !== null) return hotel.openUsage(sel);
+    no(`${roomName(sel)}空着`, canHost(sel) ? '刷手牌开始安排，会优先排到这间' : undefined);
   };
   const enter = async () => {
     if (kit.ask) return kit.enter();
@@ -620,6 +745,13 @@ export function RoomDeskPage() {
     // 两个字母的命令（照 demo；只在没在安排时认）
     const cmd = !order ? COMMANDS[raw.toLowerCase()] : undefined;
     if (cmd) return runCommand(cmd);
+    const sp = !order ? parseSpend(raw) : null;
+    if (sp) {
+      if (!showMoney) return no('你的岗位看不到房间消费');
+      setSpend(sp);
+      const n = inTab.filter((r) => r.amount !== null && r.amount > 0 && (sp.min === null || r.amount >= sp.min) && (sp.max === null || r.amount < sp.max)).length;
+      return n ? no(`按房间消费筛：${sp.label}`, 'Esc 取消') : no(`没有消费在 ${sp.label} 的房间`, 'Esc 取消');
+    }
     for (const tok of splitTokens(raw)) if (!(await take(tok))) break;
   };
   const turnTab = (delta: number) => {
@@ -627,11 +759,19 @@ export function RoomDeskPage() {
     setTab(all[(all.indexOf(tab) + delta + all.length) % all.length]!);
     setStatus(null);
   };
+  /** F12 按状态轮着筛：全部、各状态、下钟超时、过夜（照 demo） */
   const turnStatus = () => {
-    const all: (RoomStatus | null)[] = [null, ...ROOM_STATUSES.filter((s) => countOf(s) > 0)];
-    const next = all[(all.indexOf(status) + 1) % all.length] ?? null;
-    setStatus(next);
-    no(next ? `只看「${ROOM_STATUS_LABELS[next]}」` : '看全部状态', '再按 F12 换下一种');
+    const all: (RoomStatus | 'overdue' | 'overnight' | null)[] = [
+      null,
+      ...ROOM_STATUSES.filter((s) => countOf(s) > 0),
+      ...(overdueN ? (['overdue'] as const) : []),
+      ...(nightN ? (['overnight'] as const) : []),
+    ];
+    const cur = extra ?? status;
+    const next = all[(all.indexOf(cur) + 1) % all.length] ?? null;
+    setStatus(next === 'overdue' || next === 'overnight' ? null : next);
+    setExtra(next === 'overdue' || next === 'overnight' ? next : null);
+    no(next ? `只看「${next === 'overdue' ? '下钟超时' : next === 'overnight' ? '过夜' : ROOM_STATUS_LABELS[next]}」` : '看全部状态', '再按 F12 换下一种');
   };
   /** 方向键在房间之间移动：左右前后一间；上下按现在一行几间跳 */
   const move = (key: string) => {
@@ -656,7 +796,10 @@ export function RoomDeskPage() {
         if (e.key === 'F9') return void assignNext();
         if (order) {
           if (e.key === 'F2') return void pickTech();
-          return no('正在安排项目', 'F2 选技师 / 改点钟，Enter 确认，Esc 退回');
+          if (e.key === 'F3') return void pickSeller();
+          if (e.key === 'F4') return turnTier();
+          if (e.key === 'F5') return turnNight();
+          return no('正在安排项目', 'F2 选技师 / 改点钟，F3 出单员，F4 档次，F5 过夜，Enter 确认，Esc 退回');
         }
         if (k.st === 'wait') return no(`「${k.name}」暂未开放`);
         if (k.st === 'todo') return no(`「${k.name.split(' / ')[0]}」新版还没接上`, '先用旧版房态（页头「旧版房态」）');
@@ -666,7 +809,7 @@ export function RoomDeskPage() {
         if (e.key === 'F2') return void ops.extend(sel);
         if (e.key === 'F3') return void ops.addItem(sel);
         if (e.key === 'F4') return void ops.swapTech(sel);
-        if (e.key === 'F6') return void ops.checkout(sel);
+        if (e.key === 'F6') return void (sel.usage ? hotel.endUsage(sel) : sel.hotel ? hotel.checkOut(sel) : ops.checkout(sel));
         if (e.key === 'F7') return void ops.move(sel);
         if (e.key === 'F8') return ops.join(sel);
         if (e.key === 'F11') return void ops.maintenance(sel);
@@ -701,8 +844,8 @@ export function RoomDeskPage() {
         } else if (joinRoom) {
           setJoinRoom(null);
           no('不加人了');
-        } else if (status || tab !== ALL) {
-          setStatus(null);
+        } else if (filtering || tab !== ALL) {
+          clearFilters();
           setTab(ALL);
         }
       } else if (e.key === 'Tab') {
@@ -763,7 +906,12 @@ export function RoomDeskPage() {
         { key: 'F3', name: '加项目', on: sel.guests.some((g) => g.registrationId !== null), why: '房里没有登记的客人' },
         { key: 'F4', name: '换技师', on: openSessionsOf(sel).some((x) => ops.swapLeft(x.s) > 0), why: '没有能换技师的项目（超过时限的不能换）' },
         { key: 'F5', name: '上钟 / 下钟', on: openSessionsOf(sel).length > 0 && dispatcher, why: '房里没有待上钟、在钟上的项目' },
-        { key: 'F6', name: '退房', on: sel.status === 'in_use' && isServiceRoom(sel) && openSessionsOf(sel).length === 0, why: '房里的项目都下钟了才能退房' },
+        {
+          key: 'F6',
+          name: sel.usage ? '结束计费' : '退房',
+          on: sel.status === 'in_use' && (!!sel.usage || !!sel.hotel?.stay || (isServiceRoom(sel) && openSessionsOf(sel).length === 0)),
+          why: '房里的项目都下钟了才能退房',
+        },
         { key: 'F7', name: '换房', on: sel.status === 'in_use' && isServiceRoom(sel), why: '有客人的技师房才能换房' },
         { key: 'F8', name: '同房加人', on: isServiceRoom(sel) && sel.kind !== 'hall' && (sel.status === 'in_use' || sel.status === 'free' || sel.status === 'booked'), why: '有位置的技师房才能加人' },
         { key: 'F9', name: '排候排的技师', on: awaitingOf(sel).length > 0, why: '这间没有候排的客人' },
@@ -820,10 +968,68 @@ export function RoomDeskPage() {
                 {ROOM_STATUS_LABELS[s]} <span className="num opacity-70">{countOf(s)}</span>
               </button>
             ))}
+            {overdueN > 0 && (
+              <button
+                type="button"
+                onClick={() => setExtra(extra === 'overdue' ? null : 'overdue')}
+                aria-pressed={extra === 'overdue'}
+                className={cn(chip(extra === 'overdue'), 'text-clay')}
+                data-testid="chip-overdue"
+              >
+                下钟超时 <span className="num opacity-70">{overdueN}</span>
+              </button>
+            )}
+            {nightN > 0 && (
+              <button
+                type="button"
+                onClick={() => setExtra(extra === 'overnight' ? null : 'overnight')}
+                aria-pressed={extra === 'overnight'}
+                className={chip(extra === 'overnight')}
+                data-testid="chip-overnight"
+              >
+                过夜 <span className="num opacity-70">{nightN}</span>
+              </button>
+            )}
             <span className="text-[12px] text-ink-3">
               <Kbd>F12</Kbd> 按状态筛
             </span>
           </div>
+          {showMoney && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-4 py-1.5" data-testid="room-spend">
+              <span className="text-[12px] text-ink-3">房间消费</span>
+              {SPENDS.map((x) => (
+                <button
+                  key={x.label}
+                  type="button"
+                  onClick={() => setSpend(x.min === null && x.max === null ? null : x)}
+                  aria-pressed={spend?.label === x.label || (!spend && x.min === null && x.max === null)}
+                  className={chip(spend?.label === x.label || (!spend && x.min === null && x.max === null))}
+                >
+                  {x.label}
+                </button>
+              ))}
+              {spend && !SPENDS.some((x) => x.label === spend.label) && (
+                <button type="button" onClick={() => setSpend(null)} aria-pressed className={chip(true)} data-testid="room-spend-custom">
+                  {spend.label} ✕
+                </button>
+              )}
+              <span className="text-[12px] text-ink-3">也可以输 500-1000、&gt;500、&lt;300</span>
+            </div>
+          )}
+          {hallBeds.length > 0 && board && board.hallZones.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-4 py-1.5" data-testid="room-zones">
+              <span className="text-[12px] text-ink-3">休息大厅分区</span>
+              {[
+                { id: null as number | 'none' | null, name: '全部', n: hallBeds.length },
+                { id: 'none' as const, name: '未分区', n: hallBeds.filter((r) => !r.hallZone).length },
+                ...board.hallZones.map((z) => ({ id: z.id, name: z.name, n: hallBeds.filter((r) => r.hallZone?.id === z.id).length })),
+              ].map((z) => (
+                <button key={String(z.id)} type="button" onClick={() => setZone(z.id)} aria-pressed={zone === z.id} className={chip(zone === z.id)}>
+                  {z.name} <span className="num opacity-70">{z.n}</span>
+                </button>
+              ))}
+            </div>
+          )}
           {board && <TagAlertsBar alerts={board.tagAlerts} onHandle={(a) => void handleAlert(a)} busyId={alertBusy} />}
           {awaitLate.length > 0 && (
             <p className="shrink-0 border-b border-line bg-ember/10 px-4 py-1.5 text-[12.5px] font-semibold text-ember-deep" data-testid="room-await-late">
@@ -882,7 +1088,15 @@ export function RoomDeskPage() {
                         : '定了项目再定',
                   ok: (!!tech || order.awaitTech) && !!item,
                 },
-                { k: '出单', v: seller.data ? `${seller.data.no} ${seller.data.name}（自己）` : seller.isError ? '工号没核对上' : '核对中…', ok: !!seller.data },
+                {
+                  k: '出单',
+                  v: sellerNow
+                    ? `${sellerNow.no} ${sellerNow.name}${order.seller ? '' : '（自己）'}${price && item && item.prices.length > 1 ? ` · ${PRICE_TIER_LABELS[price.tier]}` : ''}${askNight ? ` · ${order.overnight ? '过夜' : '不过夜'}` : ''}`
+                    : seller.isError
+                      ? '工号没核对上：按 F3 填出单员'
+                      : '核对中…',
+                  ok: !!sellerNow,
+                },
               ]}
               note="一次登记一个项目；一次几个项目、排在后面做的暂未开放，要别的项目派完以后再加。"
             >
@@ -895,6 +1109,16 @@ export function RoomDeskPage() {
                 >
                   <Kbd>F2</Kbd> 选技师
                 </button>
+                {(['F3 出单员', 'F4 档次', 'F5 过夜'] as const).map((x) => (
+                  <button
+                    key={x}
+                    type="button"
+                    onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: x.split(' ')[0]!, bubbles: true }))}
+                    className="tap relative flex h-8 items-center gap-1.5 rounded-full border border-line bg-paper-2 px-2.5 text-[12.5px] font-semibold text-ink-2"
+                  >
+                    <Kbd>{x.split(' ')[0]}</Kbd> {x.split(' ')[1]}
+                  </button>
+                ))}
               </div>
               <PendingPanel
                 op={op}
@@ -913,6 +1137,10 @@ export function RoomDeskPage() {
           ) : sel ? (
             <RoomDetailBox room={sel} now={now} dispatchedAt={dispatchedAt} acts={acts} showMoney={showMoney}>
               <PendingPanel op={state.op} onResolved={() => state.resolved()} />
+              <HotelPending op={hotel.ops.open} onResolved={() => refresh()} />
+              <HotelPending op={hotel.ops.end} onResolved={() => refresh()} />
+              <HotelPending op={hotel.ops.checkin} onResolved={() => refresh()} />
+              <HotelPending op={hotel.ops.close} onResolved={() => refresh()} />
               {state.op.state.phase === 'error' && <Notice tone="error" title={state.op.state.message} className="mt-2" />}
               {op.pending && <PendingPanel op={op} onResolved={() => refresh()} />}
             </RoomDetailBox>
@@ -955,5 +1183,16 @@ export function RoomDeskPage() {
         </div>
       </footer>
     </div>
+  );
+}
+
+/** 包房、客房那几笔的「结果待确认」与拒绝原因 */
+function HotelPending<T>({ op, onResolved }: { op: ReturnType<typeof useFrontdeskOp<T>>; onResolved: () => void }) {
+  if (!op.pending && op.state.phase !== 'error') return null;
+  return (
+    <>
+      <PendingPanel op={op} onResolved={onResolved} />
+      {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-2" />}
+    </>
   );
 }
