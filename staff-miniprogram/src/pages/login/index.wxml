@@ -25,7 +25,7 @@
 
     <view class="field">
       <view class="field-label">手机号</view>
-      <input class="input" type="text" value="{{username}}" placeholder="11 位手机号（柚子饭堂的账号也能用）" placeholder-class="input-placeholder" maxlength="32" confirm-type="next" bindinput="onUsername" aria-label="手机号" />
+      <input class="input" type="text" value="{{username}}" placeholder="11 位手机号" placeholder-class="input-placeholder" maxlength="32" confirm-type="next" bindinput="onUsername" aria-label="手机号" />
       <view wx:if="{{usernameError}}" class="field-error">{{usernameError}}</view>
     </view>
     <view class="field">
