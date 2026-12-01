@@ -15,6 +15,7 @@ import { NavLink } from 'react-router';
 import { deskEntries } from '@shared/frontdesk';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 
 type PageKey = 'frontdesk' | 'cashier' | 'order';
 
@@ -23,9 +24,9 @@ function useFrontlinePages() {
   const can = useCan();
   const desks = deskEntries(session.permissions);
   return [
-    { to: '/crm/new/frontdesk', key: 'frontdesk' as PageKey, name: '发卡台', icon: ConciergeBell, show: can('frontdesk.read') && desks.issue },
-    { to: '/crm/new/cashier', key: 'cashier' as PageKey, name: '收银台', icon: Banknote, show: can('frontdesk.read') && desks.cashier },
-    { to: '/crm/new/order', key: 'order' as PageKey, name: '点单', icon: UtensilsCrossed, show: session.dining && can('dining.order') },
+    { to: FRONTLINE_PATHS.frontdesk, key: 'frontdesk' as PageKey, name: '发卡台', icon: ConciergeBell, show: can('frontdesk.read') && desks.issue },
+    { to: FRONTLINE_PATHS.cashier, key: 'cashier' as PageKey, name: '收银台', icon: Banknote, show: can('frontdesk.read') && desks.cashier },
+    { to: FRONTLINE_PATHS.order, key: 'order' as PageKey, name: '点单', icon: UtensilsCrossed, show: session.dining && can('dining.order') },
   ].filter((x) => x.show);
 }
 
