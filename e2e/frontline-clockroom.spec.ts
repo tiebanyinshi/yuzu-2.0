@@ -94,7 +94,9 @@ test.describe('前端线 · 钟房（新版）', () => {
     try {
       await page.goto(NEW_URL);
       await expect(page.getByTestId('clock-desk')).toBeVisible();
-      await typeEnter(page, TECH.techNo);
+      // 敲工号只是筛出这一位；回车一次就地列出他能做的事（再按一次回车会直接做第一项）
+      await page.keyboard.type(TECH.techNo, { delay: 40 });
+      await expect(page.getByTestId('clock-input')).toHaveValue(TECH.techNo);
       await expect(page.getByTestId(`tech-${t.id}`)).toBeVisible();
       await page.keyboard.press('Enter');
       const ask = page.getByTestId('clock-ask');
