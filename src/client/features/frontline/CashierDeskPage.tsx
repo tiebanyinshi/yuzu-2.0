@@ -39,7 +39,22 @@ import type { LineOp } from './CashierLineOps';
 import { cashierDeskCommands, useCashierDeskScan } from './cashierDeskActions';
 import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
-import { CMDS, countCardOf, itemDirect, lookupInfoOf, PAY_METHODS, riskOf, type Ask, type Mate, type MidTab, type PayStep, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import {
+  CMDS,
+  countCardOf,
+  itemDirect,
+  lookupInfoOf,
+  PAY_METHODS,
+  riskOf,
+  TICKET_GUARD,
+  TICKET_LINE,
+  type Ask,
+  type Mate,
+  type MidTab,
+  type PayStep,
+  type StagedCoupon,
+  type StagedReduce,
+} from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
 import { CheckoutRecordsDialog, TicketDialog } from '../frontdesk/CheckoutDialog';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
@@ -109,6 +124,8 @@ export function CashierDeskPage() {
   const [bigOk, setBigOk] = useState('');
   const [doneChange, setDoneChange] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
+  /** 结账中按了一次 Esc：再按一次才放下这一组（需求方 2026-12-01：结账只有这一种固定的退出方式） */
+  const [dropArmed, setDropArmed] = useState(false);
   const autoSubmit = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -178,10 +195,11 @@ export function CashierDeskPage() {
   const perkCoupon = (perk && perk.key === teamKey ? p?.storeCoupons?.find((c) => c.code === perk.code && c.usable) : null) ?? null;
   // 会员折扣：没用减免、没用券时收款会自动带上，所以收款前的应收里先减掉，免得客人看到的数比实际收的多
   const autoDiscount = !activeReduce && !perkCoupon && !countCard ? (p?.memberDiscounts?.[0] ?? null) : null;
-  const offsets = (activeReduce?.amount ?? 0) + (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0) + activeCoupons.reduce((a, c) => a + c.amount, 0) + depositOffset;
+  // 应收不扣押金（需求方 2026-12-01：收押金不等于结清）；押金在小票上另写「结账时抵」，收款时照旧自动抵
+  const offsets = (activeReduce?.amount ?? 0) + (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0) + activeCoupons.reduce((a, c) => a + c.amount, 0);
   const dueShown = due === null ? null : Math.max(0, due - offsets);
   /** 押金比应收还多：多出来的结账时当面退给客人 */
-  const depositSurplus = due === null ? 0 : Math.min(depositOffset, Math.max(0, offsets - due));
+  const depositSurplus = dueShown === null ? 0 : Math.max(0, depositOffset - dueShown);
   const nowAmount = (id: number): number | null => (skipIds.length > 0 ? allPreview.data : p)?.visits.find((x) => x.visitId === id)?.amount ?? null;
 
   const op = useFrontdeskOp<CheckoutDetail>({
@@ -428,6 +446,7 @@ export function CashierDeskPage() {
   const lineCmd = (start: LineOp) => {
     if (!v || !open) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
     if (paying) return toast({ tone: 'info', title: '正在收款', body: '先按 Esc 退回账单再改明细' });
+    if (ticketSel) return toast({ tone: 'info', title: TICKET_GUARD, body: '要免票或换票种：在门票这一行按 →（改票种）；整单优惠按 F3 打折（按几折算整单）或 F4 减免' });
     if (!can('frontdesk.operate') || !curLine) return toast({ tone: 'info', title: '这张手牌没有可以操作的项目' });
     goTab('lines');
     setSupplement(null);
@@ -635,6 +654,51 @@ export function CashierDeskPage() {
       void submit();
     }
   });
+  /** 放下这一组（这次不买单）：滴过的手牌、勾选、并单、代付、减免、券都清掉，回到敲牌号开始 */
+  const dropGroup = () => {
+    const codes = mates.map((m) => m.tagCode).join('、');
+    setDropArmed(false);
+    setExtra({ key: '', tags: [] });
+    setSkip({ key: '', ids: [] });
+    setPayBy({ key: '', map: {} });
+    setReduce(null);
+    setCoupons({ key: '', list: [] });
+    setPerk(null);
+    setCardUses({ key: '', uses: {} });
+    setLineId(null);
+    setLineOp(null);
+    setQ('');
+    setItemQ('');
+    setCmd('');
+    setSupplement(null);
+    select(null);
+    toast({ tone: 'success', title: '放下了这一组，这次不买单', body: codes ? `滴过的手牌（${codes}）都清掉了，账照旧挂在手牌上；可以接着滴下一批` : undefined });
+  };
+  /** 结账中又滴了一张牌：同组的切过去；不在这次结账里的在店手牌加进这次结账（只这一单一起结，不改同行分组；需求方 2026-12-01） */
+  const addScanned = (t: BoardTag) => {
+    setQ('');
+    setCursor(0);
+    if (!t.visit) return toast({ tone: 'error', title: `手牌 ${t.code} 不在店`, body: '没登记或已经结账' });
+    const mate = mates.find((m) => m.visitId === t.visit!.id);
+    if (mate?.merged) return toast({ tone: 'info', title: `手牌 ${t.code} 已经加进这次结账了` });
+    if (mate) {
+      setLineId(null);
+      select(t.visit.id);
+      return toast({ tone: 'info', title: `手牌 ${t.code} 已经在这次结账里`, body: '切到这张' });
+    }
+    if (op.locked) return toast({ tone: 'info', title: '这一单有结果待确认', body: '先处理完再加手牌' });
+    const tags = extra.key === teamKey ? extra.tags : [];
+    setExtra({
+      key: teamKey,
+      tags: [
+        ...tags,
+        { visitId: t.visit.id, tagCode: t.code, label: t.visit.memberName ?? (t.visit.guestLabel || '散客'), amountCents: t.visit.amountCents, lineCount: t.visit.lineCount, merged: true },
+      ],
+    });
+    setPaying(false);
+    inputRef.current?.blur();
+    toast({ tone: 'success', title: `手牌 ${t.code} 加入这次结账`, body: '只这一单一起结，不改同行分组；不要了在左栏取消勾选，或按两次 Esc 放下整组' });
+  };
   const openTag = (t: BoardTag) => {
     setLookup(null);
     setRiskOnly(false);
@@ -652,6 +716,7 @@ export function CashierDeskPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('[role="dialog"]')) return;
+      if (e.key !== 'Escape' && dropArmed) setDropArmed(false);
       const desk = document.querySelector('[data-testid="supplement-desk"]');
       if (desk) {
         // 补单台开着：键都归它。只有焦点不在补单台里时，Esc 由页面来关（照 demo「Esc 一层层退」；原来这时按 Esc 没反应）
@@ -701,8 +766,14 @@ export function CashierDeskPage() {
         else if (tab !== 'lines') goTab('lines');
         else if (paying) payEsc();
         else if (result) nextGuest();
-        else if (!typing && selectedId) select(null);
-        else if (lookup) setLookup(null);
+        else if (!typing && selectedId) {
+          // 结账中只有这一种退出方式：Esc 按两次（或左栏的「放下这组」）
+          if (dropArmed) dropGroup();
+          else {
+            setDropArmed(true);
+            toast({ tone: 'info', title: '再按一次 Esc 放下这一组', body: '这次不买单：滴过的手牌都清掉，账照旧挂在手牌上' });
+          }
+        } else if (lookup) setLookup(null);
         else if (riskOnly) setRiskOnly(false);
         return;
       }
@@ -770,6 +841,10 @@ export function CashierDeskPage() {
         const i = mates.findIndex((m) => m.visitId === v.id);
         setLineId(null);
         select(mates[(i + (e.shiftKey ? mates.length - 1 : 1)) % mates.length]!.visitId);
+      } else if (e.key === ' ' && e.shiftKey && v) {
+        // 买单不离场（demo：⇧空格把这张牌标成「留下」）：柚子结账就是离店，要主线加接口，先暂未开放
+        e.preventDefault();
+        runCmd('stay');
       } else if (e.key === ' ' && v && mates.length > 1) {
         e.preventDefault();
         toggleMate(v.id);
@@ -778,15 +853,19 @@ export function CashierDeskPage() {
       } else if (e.key === 'Enter') {
         e.preventDefault();
         startPay();
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && canEdit && activeLines.length) {
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && canEdit && (activeLines.length || v.ticket)) {
         e.preventDefault();
-        const i = Math.max(
-          0,
-          activeLines.findIndex((l) => l.id === curLine?.id),
-        );
-        const next = activeLines[Math.max(0, Math.min(activeLines.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]!;
-        setLineId(next.id);
-        document.querySelector(`[data-testid="line-${next.id}"]`)?.scrollIntoView({ block: 'nearest' });
+        // 门票排在最上面，和明细一起用 ↑↓ 选
+        const ids = [...(v.ticket ? [TICKET_LINE] : []), ...activeLines.map((l) => l.id)];
+        const i = Math.max(0, ids.indexOf(ticketSel ? TICKET_LINE : (curLine?.id ?? ids[0]!)));
+        const next = ids[Math.max(0, Math.min(ids.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]!;
+        setLineId(next);
+        setLineOp(null);
+        document.querySelector(`[data-testid="${next === TICKET_LINE ? 'line-ticket' : `line-${next}`}"]`)?.scrollIntoView({ block: 'nearest' });
+      } else if ((e.key === 'ArrowRight' || e.key === 'Delete') && canEdit && ticketSel) {
+        e.preventDefault();
+        if (e.key === 'ArrowRight') void cmdTicket(v);
+        else toast({ tone: 'info', title: TICKET_GUARD, body: '要免票或换票种：在门票这一行按 →（改票种）' });
       } else if ((e.key === 'ArrowRight' || e.key === 'Delete') && canEdit && curLine) {
         e.preventDefault();
         setLineOp({ id: curLine.id, start: e.key === 'Delete' ? 'void' : null });
@@ -801,7 +880,9 @@ export function CashierDeskPage() {
   const activeLines = useMemo(() => (v ? v.lines.filter((l) => l.status === 'active') : []), [v]);
   const canEdit = !!open && can('frontdesk.operate') && !paying;
   const heldDeposits = useMemo(() => (v?.deposits ?? []).filter((d) => d.status === 'held'), [v]);
-  const curLine = activeLines.find((l) => l.id === lineId) ?? activeLines[0] ?? null;
+  /** 选中的是门票那一行（门票按票种和在店时长算，不是明细；照 demo 能选中，但不能单项打折、赠送、改价、退） */
+  const ticketSel = lineId === TICKET_LINE && !!v?.ticket;
+  const curLine = ticketSel ? null : (activeLines.find((l) => l.id === lineId) ?? activeLines[0] ?? null);
   const pickLine = (id: number) => {
     setLineId(id);
     setLineOp(null);
@@ -851,7 +932,7 @@ export function CashierDeskPage() {
     setItemQ('');
     setQ(normalizeTagCode(e.target.value));
     setCursor(0);
-    if (selectedId) select(null);
+    // 结账中删字、敲数字都不退出这一组（需求方 2026-12-01）：敲的牌号回车加进这次结账；退出只有 Esc 按两次
   };
   // 命令栏输入框里的按键（全页按键在上面那个 effect 里）
   const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -908,6 +989,13 @@ export function CashierDeskPage() {
     if (e.key === 'Enter' && q) {
       e.preventDefault();
       e.stopPropagation();
+      if (v && open && !result) {
+        const t = primary ?? uniqueTagMatch(inStore, q);
+        if (t) addScanned(t);
+        else toast({ tone: 'error', title: `在店的手牌里没有「${q}」`, body: '这一组照旧在结账；放下这组按两次 Esc' });
+        setQ('');
+        return;
+      }
       if (primary) openTag(primary);
       else if (tags.some((t) => t.code === q) || histRows.some((h) => h.tagCodes.includes(q))) {
         setLookup(q);
@@ -916,6 +1004,11 @@ export function CashierDeskPage() {
         goTab('lines');
         inputRef.current?.blur();
       } else toast({ tone: 'error', title: `没有牌号「${q}」`, body: '在店的、空着的、今天结过账的手牌里都没有' });
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !q && v && open) {
+      // 结账中输入框空着：↑↓ 选明细（含门票），和焦点不在输入框时一样
+      e.preventDefault();
+      inputRef.current?.blur();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: e.key }));
     } else if (e.key === 'ArrowDown' && matches.length) {
       e.preventDefault();
       setCursor((c) => Math.min(matches.length - 1, c + 1));
@@ -1048,6 +1141,7 @@ export function CashierDeskPage() {
           primary={primary}
           cursor={cursor}
           now={now}
+          onDrop={dropGroup}
         />
 
         {/* 中：照 demo——页签「消费明细 / 操作记录 / 历史账单」一直在；明细行能选、能就地做单项操作；收款时这一栏换成收款 */}
@@ -1097,6 +1191,10 @@ export function CashierDeskPage() {
           activeLines={activeLines}
           curLine={curLine}
           pickLine={pickLine}
+          ticketSel={ticketSel}
+          onTicket={() => {
+            if (v) void cmdTicket(v);
+          }}
           lineOp={lineOp}
           setLineOp={setLineOp}
           activeReduce={activeReduce}

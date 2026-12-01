@@ -43,6 +43,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'ticket', name: '改票种', key: '', st: 'ok' },
   { id: 'deposit', name: '押金', key: '', st: 'ok' },
   { id: 'away', name: '锁牌外出', key: '', st: 'ok' },
+  { id: 'stay', name: '买单不离场', key: '⇧空格', st: 'wait' },
   { id: 'benefit', name: '权益', key: '', st: 'ok' },
   { id: 'complain', name: '客诉', key: '', st: 'ok' },
   { id: 'care', name: '关照', key: '', st: 'ok' },
@@ -86,6 +87,10 @@ export const TRAIL_LABELS: Record<string, string> = {
   guest: '客人',
 };
 export type Mate = { visitId: number; tagCode: string; label: string; amountCents: number; lineCount: number; merged?: boolean };
+/** 消费明细里门票那一行的「行号」（门票不是明细，没有真的行号；照 demo 能用 ↑↓ 选中） */
+export const TICKET_LINE = -1;
+/** 在门票那一行上按打折、赠送、改价、退项时的提示（照 demo） */
+export const TICKET_GUARD = '门票按票种和在店时长算，不能直接打折、赠送、改价或退';
 /** 就地问一句（照 demo）：在命令栏上面出一块，选一项或敲一句，回车确定，Esc 取消 */
 type AskOpt = { label: string; sub?: string; value: string };
 export type Ask = { title: string; prompt: string; options?: AskOpt[]; placeholder?: string; /** 什么都没敲就回车时用的值 */ fallback?: string; resolve: (v: string | null) => void };

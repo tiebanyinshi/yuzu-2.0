@@ -202,6 +202,10 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('checkout-start')).toBeEnabled();
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
 
+    // 结账中只有一种退出方式（需求方 2026-12-01）：Esc 按一次只提示，再按一次才放下这一组
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('再按一次 Esc 放下这一组')).toBeVisible();
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('bill-tag')).toHaveCount(0);
     await expect(page.getByTestId('bill-main')).toContainText('敲牌号开始');
@@ -242,10 +246,59 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByText('「促销」暂未开放')).toBeVisible();
     await expect(ask).toHaveCount(0);
 
-    // 再按 Esc：退回没打开手牌的样子（上面几步都没有改这张牌）
+    // 再按 Esc 两次：退回没打开手牌的样子（上面几步都没有改这张牌）；第一次只提示
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('bill-tag')).toHaveCount(0);
     await expect(page.getByTestId('bill-main')).toContainText('敲牌号开始');
+  });
+
+  test('结账中不会意外退出：删字、敲数字、敲项目都还在；滴别组的在店手牌加进这次结账；门票那一行能选中、单项优惠有提示；⇧空格买单不离场暂未开放', async ({ page }) => {
+    await login(page, 'linlan');
+    const all = (await boardTags(page)).filter((t) => t.visit);
+    const tag = all.find((t) => !t.visit!.groupNo) ?? all[0];
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    const other = all.find((t) => t.visit!.id !== tag!.visit!.id && (!t.visit!.groupNo || t.visit!.groupNo !== tag!.visit!.groupNo));
+    await openDesk(page);
+    await openTag(page, tag!.code);
+    const url = page.url();
+
+    // 敲字再删光、敲数字：都还开着这一组（需求方 2026-12-01：结账只有 Esc 两次 / 「放下这组」能退出）
+    await page.keyboard.type('abc', { delay: 40 });
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Backspace');
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
+    await page.keyboard.type('9', { delay: 40 });
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
+    await expect(page.getByTestId('team-scan-hint')).toBeVisible();
+    await page.keyboard.press('Backspace');
+    expect(page.url()).toBe(url);
+
+    // 滴一张别组的在店手牌：加进这次结账，不换组
+    if (other) {
+      await page.keyboard.type(other.code, { delay: 40 });
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(`手牌 ${other.code} 加入这次结账`)).toBeVisible();
+      await expect(page.getByTestId(`team-tag-${other.code}`)).toContainText('加入本单');
+      await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
+    }
+
+    // 门票：↑ 选中，F5 赠送提示改用改票种或整单优惠
+    const ticket = page.getByTestId('line-ticket');
+    if (await ticket.count()) {
+      for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowUp');
+      await expect(ticket).toHaveAttribute('aria-pressed', 'true');
+      await page.keyboard.press('F5');
+      await expect(page.getByText('门票按票种和在店时长算，不能直接打折、赠送、改价或退')).toBeVisible();
+    }
+    await page.keyboard.press('Shift+Space');
+    await expect(page.getByText('「买单不离场」暂未开放')).toBeVisible();
+
+    // 左栏「放下这组」：清空，回到敲牌号开始
+    await page.getByTestId('team-drop').click();
+    await expect(page.getByText('放下了这一组，这次不买单')).toBeVisible();
+    await expect(page.getByTestId('bill-tag')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/[?&]v=/);
   });
 
   test('没打开手牌时按 F12 提示先敲牌号；敲一个库里没有的牌号提示没有这张牌', async ({ page }) => {
