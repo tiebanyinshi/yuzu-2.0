@@ -4,8 +4,9 @@
 
 import type { StaffMpMe } from '../../../../src/shared/staffmp';
 import type { AcademyQuizResult, AcademyQuizView } from '../../../../src/shared/academy';
+import type { AcademyQuestionKind } from '../../../../src/shared/academy-markup';
 import type { OptionView } from '../../utils/academy';
-import { completionText, loadQuizResult, optionViews, quizReady, quizResultLine, toggleChoice } from '../../utils/academy';
+import { CLIENT_KINDS, completionText, isSeqKind, loadQuizResult, optionViews, quizReady, quizResultLine, toggleChoice } from '../../utils/academy';
 import { isOffline, messageOf } from '../../utils/api';
 import { requireMe, toLogin } from '../../utils/guard';
 import type { PendingOp } from '../../utils/pending';
@@ -13,21 +14,32 @@ import { listPending, loadPending, SAVE_FAILED, sendPending } from '../../utils/
 import { largeTextOn } from '../../utils/prefs';
 import { uuid } from '../../utils/uuid';
 
-interface QuestionRow {
+/** 排序、配对（8.3.4）用 academy-seq 组件画：带上选项、右边与作答 */
+interface SeqFields {
+  kind: AcademyQuestionKind;
+  seq: boolean;
+  options: string[];
+  rights: string[];
+  chosen: number[];
+}
+interface QuestionRow extends SeqFields {
   id: number;
   no: number;
   stem: string;
-  multi: boolean;
-  judge: boolean;
+  /** 题号后面写的题型（多选、判断、排序、配对） */
+  tag: string;
   opts: OptionView[];
 }
-interface ResultRow {
+interface ResultRow extends SeqFields {
   no: number;
   stem: string;
   correct: boolean;
   opts: OptionView[];
+  answer: number[];
   explanation: string;
 }
+
+const TAGS: Partial<Record<AcademyQuestionKind, string>> = { multi: ' · 多选', judge: ' · 判断', order: ' · 排序', match: ' · 配对' };
 
 let me: StaffMpMe | null = null;
 let quiz: AcademyQuizView | null = null;
@@ -79,7 +91,7 @@ Page({
     for (const old of listPending(me.staff.id, 'academy_submit')) sendPending(old).catch(() => undefined);
     const prior = loadPending(me.staff.id, 'academy_quiz', lessonId);
     const key = prior ? prior.key : uuid();
-    const op: PendingOp = { staffId: me.staff.id, kind: 'academy_quiz', key, path: `/academy/lessons/${lessonId}/quiz`, body: { clientKey: key }, at: prior ? prior.at : Date.now(), label: '开测验', ref: lessonId };
+    const op: PendingOp = { staffId: me.staff.id, kind: 'academy_quiz', key, path: `/academy/lessons/${lessonId}/quiz`, body: { clientKey: key, kinds: CLIENT_KINDS }, at: prior ? prior.at : Date.now(), label: '开测验', ref: lessonId };
     this.setData({ busy: true, error: '', unsure: '' });
     const out = await sendPending<AcademyQuizView>(op);
     if (mine !== inst) return;
@@ -104,13 +116,17 @@ Page({
 
   render() {
     if (!quiz) return;
-    const questions = quiz.questions.map((q, k) => ({
+    const questions: QuestionRow[] = quiz.questions.map((q, k) => ({
       id: q.id,
       no: k + 1,
       stem: q.stem,
-      multi: q.kind === 'multi',
-      judge: q.kind === 'judge',
-      opts: optionViews(q.options, answers[k] ?? [], null),
+      tag: TAGS[q.kind] ?? '',
+      kind: q.kind,
+      seq: isSeqKind(q.kind),
+      options: q.options,
+      rights: q.rights ?? [],
+      chosen: answers[k] ?? [],
+      opts: isSeqKind(q.kind) ? [] : optionViews(q.options, answers[k] ?? [], null),
     }));
     this.setData({ state: 'ready', questions, ready: quizReady(quiz.questions, answers) });
   },
@@ -123,6 +139,15 @@ Page({
     if (!item) return;
     answers[q] = toggleChoice(answers[q] ?? [], option, item.kind === 'multi');
     this.setData({ [`questions[${q}].opts`]: optionViews(item.options, answers[q]!, null), ready: quizReady(quiz.questions, answers) });
+  },
+
+  /** 排序、配对（academy-seq 组件发 change）：整串换成新的作答 */
+  onSeq(e: WechatMiniprogram.CustomEvent<{ chosen: number[] }>) {
+    if (!quiz || this.data.busy || this.data.unsure === 'submit') return;
+    const q = Number((e.currentTarget.dataset as { q: number }).q);
+    if (!quiz.questions[q]) return;
+    answers[q] = e.detail.chosen.slice();
+    this.setData({ [`questions[${q}].chosen`]: answers[q], ready: quizReady(quiz.questions, answers) });
   },
 
   /** 交卷：没确定的那一次原样重提（同一份卷子交过的门店系统回第一次的结果） */
@@ -176,7 +201,19 @@ Page({
         line: quizResultLine(r),
         passed: r.passed,
         completion: completionText(r.completion),
-        items: r.items.map((it, k) => ({ no: k + 1, stem: it.stem, correct: it.correct, opts: optionViews(it.options, it.chosen, it.answer), explanation: it.explanation })),
+        items: r.items.map((it, k) => ({
+          no: k + 1,
+          stem: it.stem,
+          correct: it.correct,
+          kind: it.kind,
+          seq: isSeqKind(it.kind),
+          options: it.options,
+          rights: it.rights ?? [],
+          chosen: it.chosen,
+          answer: it.answer,
+          opts: isSeqKind(it.kind) ? [] : optionViews(it.options, it.chosen, it.answer),
+          explanation: it.explanation,
+        })),
       },
     });
   },

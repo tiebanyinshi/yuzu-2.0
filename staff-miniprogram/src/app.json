@@ -77,7 +77,8 @@
   "usingComponents": {
     "nav-bar": "/components/nav-bar/index",
     "state-view": "/components/state-view/index",
-    "people-picker": "/components/people-picker/index"
+    "people-picker": "/components/people-picker/index",
+    "academy-seq": "/components/academy-seq/index"
   },
   "requiredPrivateInfos": ["getLocation"],
   "permission": {

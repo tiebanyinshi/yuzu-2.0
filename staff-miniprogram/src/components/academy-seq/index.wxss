@@ -1,0 +1,94 @@
+.seq {
+  margin-top: 8rpx;
+}
+.hint {
+  margin-top: 8rpx;
+}
+.item {
+  display: flex;
+  align-items: center;
+  margin-top: 12rpx;
+  padding: 20rpx 24rpx;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  font-size: var(--fs-body-l);
+  line-height: 1.5;
+}
+.item.on {
+  border-color: var(--ink);
+  border-width: 2px;
+}
+.item.right,
+.pair.right {
+  border-color: var(--success);
+  background-color: var(--success-soft);
+}
+.item.wrong,
+.pair.wrong {
+  border-color: var(--danger);
+  background-color: var(--danger-soft);
+}
+.badge {
+  flex-shrink: 0;
+  width: 48rpx;
+  height: 48rpx;
+  margin-right: 20rpx;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  text-align: center;
+  line-height: 46rpx;
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+.item.on .badge,
+.item.right .badge,
+.item.wrong .badge {
+  border-color: var(--ink);
+  background-color: var(--ink);
+  color: var(--on-ink);
+}
+.item-main,
+.item-text {
+  flex: 1;
+  min-width: 0;
+}
+.mine {
+  margin-top: 4rpx;
+}
+.clear {
+  margin-top: 16rpx;
+  padding: 12rpx 0;
+  text-align: right;
+  color: var(--info);
+}
+.pair {
+  display: flex;
+  align-items: center;
+  margin-top: 12rpx;
+  padding: 16rpx 20rpx;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  font-size: var(--fs-body-l);
+  line-height: 1.5;
+}
+.pair-left {
+  flex: 1;
+  min-width: 0;
+  margin-right: 16rpx;
+}
+.pair-pick,
+.pair-right {
+  flex: 1;
+  min-width: 0;
+}
+.pick {
+  padding: 12rpx 16rpx;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-control);
+  color: var(--ink-3);
+}
+.pick.on {
+  border-style: solid;
+  border-color: var(--ink);
+  color: var(--ink);
+}
