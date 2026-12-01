@@ -141,7 +141,8 @@ function listFiles() {
 /** 全部检查：返回问题清单（空数组 = 通过）。files 是仓库里的文件，read(path) 取内容 */
 export function checkDocs(files, read) {
   const problems = [];
-  const present = files.filter((f) => read(f) !== null);
+  // 去重：合并冲突时 git ls-files 会把没解决的文件列三遍（stage 1/2/3），索引里同一份文档就出现三次（第三次了：635069d、#117、#119）
+  const present = [...new Set(files)].filter((f) => read(f) !== null);
   const fileSet = new Set(present);
   const dirSet = new Set();
   for (const f of present) for (let d = posix.dirname(f); d !== '.'; d = posix.dirname(d)) dirSet.add(d);
@@ -208,8 +209,28 @@ export function checkDocs(files, read) {
   return { problems, docs, wantedReadme: wanted };
 }
 
+/** 还有没解决的合并冲突的文件（git ls-files -u） */
+function unmergedFiles() {
+  const out = execFileSync('git', ['ls-files', '-u', '-z'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return [
+    ...new Set(
+      out
+        .split('\0')
+        .filter(Boolean)
+        .map((line) => line.split('\t')[1]),
+    ),
+  ];
+}
+
 function main() {
   const fix = process.argv.includes('--fix');
+  if (fix) {
+    const unmerged = unmergedFiles();
+    if (unmerged.length) {
+      console.error(`还有没解决的合并冲突，先解决再重新生成索引：\n  ${unmerged.join('\n  ')}`);
+      process.exit(1);
+    }
+  }
   const files = listFiles();
   const cache = new Map();
   const read = (path) => {
