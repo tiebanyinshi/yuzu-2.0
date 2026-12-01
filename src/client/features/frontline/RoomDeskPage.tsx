@@ -55,6 +55,7 @@ import { IdleBox, KeyButtons, OrderBox, RecentBox, RoomDetailBox, RoomHistoryBox
 import { useHotelOps } from './roomDeskHotel';
 import { useRoomOps } from './roomDeskOps';
 import { useRoomExtras } from './roomDeskExtras';
+import { hallOrder } from './roomDeskHall';
 import { roomOrderTarget, useRoomOrderOutlets } from '../room-center/RoomOrders';
 import {
   awaitingOf,
@@ -126,7 +127,7 @@ function parseSpend(raw: string): Spend | null {
   return null;
 }
 /** 两个字母的命令（F 键用完了，照 demo；也认汉字） */
-type Command = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx' | 'zx' | 'bd' | 'ls';
+type Command = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx' | 'zx' | 'bd' | 'ls' | 'dt';
 const COMMANDS: Record<string, Command> = {
   jl: 'jl',
   记录: 'jl',
@@ -150,6 +151,10 @@ const COMMANDS: Record<string, Command> = {
   补单: 'bd',
   ls: 'ls',
   历史: 'ls',
+  // 需求方 2026-12-01 第 9 条选 A：柚子的「休息大厅开单」现在搬进来
+  dt: 'dt',
+  大厅: 'dt',
+  大厅开单: 'dt',
 };
 
 export function RoomDeskPage() {
@@ -725,6 +730,10 @@ export function RoomDeskPage() {
     if (cmd === 'pm') return void navigate(`${LEGACY_PATHS.rooms}?view=map`);
     if (cmd === 'fx') return can('settings.manage') || can('catalog.manage') ? void navigate('/admin/spaces/room-categories') : no('房型页签在后台配', '要「系统设置」权限：请楼面主管或店长来改');
     if (cmd === 'ch') return no('撤回房态只有客房有', '客房的房态在旧版房态里改、撤回');
+    if (cmd === 'dt') {
+      if (!dispatcher || !can('frontdesk.operate') || !session.technicians) return no('大厅开单要「钟房派钟」和「前台操作」权限');
+      return hallOrder({ kit, board, clock: clock.data, itemsFor, seller: seller.data ?? null, bill: guestOp, say, no, refresh }, sel && sel.kind === 'hall' && canHost(sel) ? sel : null);
+    }
     if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');
     if (cmd === 'dd') return extras.roomOrder(sel);
     if (cmd === 'zx') return extras.goods(sel);
@@ -952,6 +961,9 @@ export function RoomDeskPage() {
         { key: 'zx', name: '零售 / 杂项', on: sel.status === 'in_use' && sel.guests.length > 0 && can('frontdesk.operate'), why: '房里有客人才能挂', run: () => void runCommand('zx') },
         { key: 'bd', name: '补单', on: isServiceRoom(sel) && can('frontdesk.backfill'), why: '技师房、有「按实际时间补录纸质单」权限才能补', run: () => void runCommand('bd') },
         { key: 'ls', name: showHist ? '收起历史' : '房间历史', on: sel.spaceId !== null, why: '这间没有房间历史', run: () => void runCommand('ls') },
+        ...(sel.kind === 'hall' && isServiceRoom(sel)
+          ? [{ key: 'dt', name: '大厅开单', on: canHost(sel) && dispatcher && can('frontdesk.operate'), why: '空着的大厅床位才能开单', run: () => void runCommand('dt') }]
+          : []),
       ]
     : [];
 
