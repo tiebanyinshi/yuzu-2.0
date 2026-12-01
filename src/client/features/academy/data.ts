@@ -44,7 +44,9 @@ export const useAcademyCourses = (q: string, category: string, enabled = true) =
 export const useAcademyCourse = (id: number) => useQuery({ queryKey: academyKeys.course(id), queryFn: () => api.get<AcademyCourseDetail>(`/api/academy/courses/${id}`) });
 export const useAcademyLesson = (id: number) => useQuery({ queryKey: academyKeys.lesson(id), queryFn: () => api.get<AcademyLessonView>(`/api/academy/lessons/${id}`) });
 export const useAcademyPath = (id: number) => useQuery({ queryKey: academyKeys.path(id), queryFn: () => api.get<AcademyPathDetail>(`/api/academy/paths/${id}`) });
-export const useAcademyDaily = () => useQuery({ queryKey: academyKeys.daily, queryFn: () => api.get<AcademyDaily>('/api/academy/daily') });
+/** 网页端会做的新题型（8.3.4）：取题、开卷、答题时带上；旧版员工小程序不带，服务端就不出这两种 */
+export const ACADEMY_CLIENT_KINDS = 'order,match';
+export const useAcademyDaily = () => useQuery({ queryKey: academyKeys.daily, queryFn: () => api.get<AcademyDaily>(`/api/academy/daily?kinds=${ACADEMY_CLIENT_KINDS}`) });
 export const useAcademyMe = () => useQuery({ queryKey: academyKeys.me, queryFn: () => api.get<AcademyMeDetail>('/api/academy/me') });
 export const useAcademyRank = (board: AcademyRankBoard, period: AcademyRankPeriod, scope: AcademyRankScope) =>
   useQuery({
