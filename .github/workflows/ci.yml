@@ -10,7 +10,7 @@
 #
 # 8.3.6 提速（docs/TESTING.md 第 7 节；验证一项不少，只省等待）：
 #   · 浏览器验收一台机器同时跑 2 条通道（scripts/ci/e2e-lanes.mjs）：每条自己的库、自己的应用端口、自己那份用例，与原来一组一样，只是两组挤一台；
-#   · CI 的一次性数据库关掉同步写盘（.github/actions/ci-postgres）；浏览器按 Playwright 版本缓存、缺系统库才装（.github/actions/chromium）；
+#   · CI 的一次性数据库关掉同步写盘（.github/actions/ci-postgres）；浏览器按 Playwright 版本缓存、系统库与字体按清单核对（.github/actions/chromium）；
 #   · 类型检查增量编译、排版检查按内容缓存（.cache/，actions/cache 带到下一次）；前端预压缩多线程并行（scripts/compress-assets.mjs）。
 #
 # 运行机：GitHub 托管。2026-11-03 曾改到门店 Mac mini 的自托管运行机，店主 2026-11-05 嫌太慢改回。

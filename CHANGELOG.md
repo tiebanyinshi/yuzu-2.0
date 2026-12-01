@@ -6,7 +6,7 @@
 
 - **浏览器验收分成通道、一台机器同时跑两条**（`scripts/ci/e2e-lanes.mjs`）：每条通道自己的库、自己的应用端口、测试计划定死的一份用例，灌演示数据、跑用例、跑完自检与原来一组一样；全量 18 条通道放 9 台机器。本机 4 核实测两条同时跑每条只慢约 15%。
 - **CI 的一次性数据库关掉同步写盘**（`.github/actions/ci-postgres`，只在 CI 的服务容器上）：本机同一批集成测试快约 20%。
-- **浏览器只在缺的时候装**（`.github/actions/chromium`）：只装无界面版、缓存按 Playwright 版本，打不开才装系统库（原来每个 job apt 一遍，20–55 秒）。
+- **浏览器按版本缓存**（`.github/actions/chromium`）：只装无界面版、缓存按 Playwright 版本（原来按 `package-lock.json`，每发一版失效）；系统库与字体按 Playwright 自己的清单核对，缺了照旧整套装（字体影响排版，不能省）。
 - **类型检查增量、排版检查按内容缓存**（`.cache/`，CI 用 `actions/cache` 带到下一次）：本机改一个普通模块类型检查 147 秒 → 35 秒，排版 53 秒 → 5 秒；结论与全量一样。本机的 `npm run typecheck`、`check:code`、`format`、`format:check` 也跟着快。
 - **前端预压缩多线程并行**（`scripts/compress-assets.mjs`）：压出来的字节不变，36 秒 → 10 秒（Docker 构建也快）。
 - 浏览器验收汇总的 `--list` 同时跑；用时表按 main 最近一次全量重新生成（原来估得偏低约 1.3–1.5 倍，分组不匀）。
