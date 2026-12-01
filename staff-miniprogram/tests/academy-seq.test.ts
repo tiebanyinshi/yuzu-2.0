@@ -3,6 +3,7 @@
 //   · 作答（排序点选、配对挑选）、答完了没有、测验能不能交、组件画的样子；
 //   · 课中小测按课时打乱、看图块的图走员工小程序端口不要登录的地址。
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { AcademyQuestionKind } from '../../src/shared/academy-markup';
 import { ACADEMY_MEDIA_FILE_RE, ACADEMY_MEDIA_PREFIX, academyIsCorrect, academyPresent, matchPair as sharedMatchPair, parseAcademyMarkup } from '../../src/shared/academy-markup';
@@ -82,6 +83,13 @@ describe('与主线学堂一致', () => {
 describe('作答', () => {
   it('这一版向学堂要排序、配对两种新题', () => {
     expect(CLIENT_KINDS.split(',').sort()).toEqual(['match', 'order']);
+  });
+
+  it('开卷、每日一练答题：手机上留着没确定的那一次照当时的请求体重提，新开的才带 kinds（Codex 审查 #116）', () => {
+    for (const page of ['academy-quiz', 'academy-daily']) {
+      const code = readFileSync(new URL(`../src/pages/${page}/index.ts`, import.meta.url), 'utf8');
+      expect(code, page).toMatch(/const body = prior \? prior\.body : \{ clientKey: key,[^}]*kinds: CLIENT_KINDS/);
+    }
   });
 
   it('排序：点一项排到最后，点已经排上的取消（后面的往前挪）', () => {

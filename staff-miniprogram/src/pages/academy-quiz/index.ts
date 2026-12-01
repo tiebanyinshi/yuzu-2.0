@@ -91,7 +91,10 @@ Page({
     for (const old of listPending(me.staff.id, 'academy_submit')) sendPending(old).catch(() => undefined);
     const prior = loadPending(me.staff.id, 'academy_quiz', lessonId);
     const key = prior ? prior.key : uuid();
-    const op: PendingOp = { staffId: me.staff.id, kind: 'academy_quiz', key, path: `/academy/lessons/${lessonId}/quiz`, body: { clientKey: key, kinds: CLIENT_KINDS }, at: prior ? prior.at : Date.now(), label: '开测验', ref: lessonId };
+    // 原样重提：手机上留着的那一次照当时的请求体发（1.8.x 留下的没有 kinds，换了请求体学堂可能按不同的题型挑一份新卷子；Codex 审查 #116）；
+    // 新开的才带上这一版能做的题型
+    const body = prior ? prior.body : { clientKey: key, kinds: CLIENT_KINDS };
+    const op: PendingOp = { staffId: me.staff.id, kind: 'academy_quiz', key, path: `/academy/lessons/${lessonId}/quiz`, body, at: prior ? prior.at : Date.now(), label: '开测验', ref: lessonId };
     this.setData({ busy: true, error: '', unsure: '' });
     const out = await sendPending<AcademyQuizView>(op);
     if (mine !== inst) return;
