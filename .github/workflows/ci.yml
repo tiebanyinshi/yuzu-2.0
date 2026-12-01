@@ -8,6 +8,11 @@
 # 集成测试与浏览器验收按上次的用时均匀分到几个并行 job（scripts/ci/timings.json），汇总 job 核对计划里的一项不少、没有失败。
 # 「CI 结论」job 写明这次是全量还是按改动挑选；任何一个该跑的 job 没过，整次 CI 失败。
 #
+# 8.3.6 提速（docs/TESTING.md 第 7 节；验证一项不少，只省等待）：
+#   · 浏览器验收一台机器同时跑 2 条通道（scripts/ci/e2e-lanes.mjs）：每条自己的库、自己的应用端口、自己那份用例，与原来一组一样，只是两组挤一台；
+#   · CI 的一次性数据库关掉同步写盘（.github/actions/ci-postgres）；浏览器按 Playwright 版本缓存、系统库与字体按清单核对（.github/actions/chromium）；
+#   · 类型检查增量编译、排版检查按内容缓存（.cache/，actions/cache 带到下一次）；前端预压缩多线程并行（scripts/compress-assets.mjs）。
+#
 # 运行机：GitHub 托管。2026-11-03 曾改到门店 Mac mini 的自托管运行机，店主 2026-11-05 嫌太慢改回。
 name: CI
 
@@ -76,6 +81,13 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # 类型检查的增量记录与排版检查的缓存（.cache/）：按内容认改动，结论与全量一样；取最近的一份（main 上的或这个 PR 上一次的）
+      - name: 取回类型检查、排版检查的缓存
+        uses: actions/cache@v5
+        with:
+          path: .cache
+          key: static-cache-${{ github.sha }}
+          restore-keys: static-cache-
       - name: 运维脚本静态检查（shellcheck）
         env:
           LC_ALL: C.UTF-8
@@ -140,13 +152,13 @@ jobs:
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       # 升级用例从旧库一次迁移到最新（migrate 把要跑的迁移放在一个事务里，迁移越多锁住的表越多），四个进程同时跑几个升级用例时，
       # 服务器的锁表（默认 max_locks_per_transaction 64 × 连接数）不够用，报 out of shared memory（OA-12 #166 的 CI 第一次碰到）。
-      # 服务容器不能带启动参数：改配置再重启一次，等它起来
-      - name: 调大数据库的锁表（升级用例并行时够用）
-        run: |
-          docker exec ${{ job.services.postgres.id }} psql -U yuzu -d yuzu_test -c "ALTER SYSTEM SET max_locks_per_transaction = 512"
-          docker restart ${{ job.services.postgres.id }}
-          for i in $(seq 1 60); do docker exec ${{ job.services.postgres.id }} pg_isready -U yuzu -d yuzu_test && break; sleep 1; done
-          docker exec ${{ job.services.postgres.id }} psql -U yuzu -d yuzu_test -tAc "SHOW max_locks_per_transaction"
+      # 服务容器不能带启动参数：改配置再重启一次，等它起来；同时关掉同步写盘（一次性的库）
+      - name: 数据库：关掉同步写盘、调大锁表（升级用例并行时够用）
+        uses: ./.github/actions/ci-postgres
+        with:
+          container: ${{ job.services.postgres.id }}
+          database: yuzu_test
+          max-locks: '512'
       - name: 集成测试（这一组，约 ${{ matrix.seconds }} 秒的单进程用时）
         run: npx vitest run ${{ matrix.files }} --reporter=default --reporter=json --outputFile.json=vitest-results/${{ matrix.id }}.json
       - name: 交回这一组的结果（给汇总核对）
@@ -197,6 +209,8 @@ jobs:
             node scripts/ci/vitest-summary.mjs test-plan.json vitest-results
           fi
 
+  # 一个 job = 一台机器，同时跑测试计划分给它的 2 条通道（scripts/ci/e2e-lanes.mjs）：每条通道自己的库（同一个服务里另建）、
+  # 自己的应用端口、自己那份用例，灌演示数据、起应用、跑用例、跑完再 cli check，与原来一组一个 job 一样，哪一条没过这个 job 就失败
   e2e:
     name: 浏览器验收（${{ matrix.name }}）
     needs: plan
@@ -229,44 +243,23 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build
-      - name: 写入合成演示数据（会员 + 库存采购 + 前台手牌 + 结账交班 + 旧账合成样例）
-        run: |
-          node dist/server/cli.js seed-demo
-          node dist/server/cli.js seed-inventory-demo
-          node dist/server/cli.js seed-frontdesk-demo
-          node dist/server/cli.js seed-billing-demo
-          node dist/server/cli.js seed-legacy-demo
-          node dist/server/cli.js check
-      - name: 启动应用
-        run: |
-          node dist/server/index.js > app.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/api/health && exit 0; sleep 1; done
-          cat app.log; exit 1
-      - name: 检查预装 Chromium 是否可用
-        id: chromium_ready
-        run: |
-          if timeout 15s node -e 'const {chromium}=require("@playwright/test"); chromium.launch().then(async b=>{await b.close()}).catch(()=>process.exit(1))'; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "当前版本的 Chromium 可用，跳过缓存恢复"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "当前版本的 Chromium 不可用，恢复缓存并执行安装"
-          fi
-      - name: 缓存 Playwright 浏览器（按依赖版本）
-        if: steps.chromium_ready.outputs.ready != 'true'
-        uses: actions/cache@v5
+      # 两条通道同时灌演示数据，各自在一个事务里跑完全部迁移：默认的锁表（max_locks_per_transaction 64）不够两个一起用，
+      # 报 out of shared memory（8.3.6 第一次跑就碰到），与集成测试一样调到 512、重启一次
+      - name: 数据库：关掉同步写盘、调大锁表（两条通道同时迁移时够用）
+        uses: ./.github/actions/ci-postgres
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-      - run: npx playwright install --with-deps chromium
-      - name: 浏览器验收（这一组，约 ${{ matrix.seconds }} 秒）
-        env:
-          PLAYWRIGHT_JSON_OUTPUT_FILE: e2e-results/${{ matrix.id }}.json
-        run: npx playwright test ${{ matrix.args }} --reporter=list,json
-      - name: 浏览器验收改过数据之后再自检（会员、营业口径、库存、前台全部 ✓）
-        run: node dist/server/cli.js check
-      - name: 交回这一组的结果（给汇总核对）
+          container: ${{ job.services.postgres.id }}
+          database: yuzu_e2e
+          max-locks: '512'
+      - run: npm run build
+      - name: 取回测试计划（各条通道跑哪些用例）
+        uses: actions/download-artifact@v7
+        with:
+          name: test-plan
+      - uses: ./.github/actions/chromium
+      - name: 这台机器的通道同时跑（各自：写入合成演示数据并自检 → 起应用 → 浏览器验收 → 改过数据之后再自检）
+        run: node scripts/ci/e2e-lanes.mjs test-plan.json ${{ matrix.id }}
+      - name: 交回各条通道的结果（给汇总核对）
         if: always()
         uses: actions/upload-artifact@v6
         with:
@@ -274,17 +267,17 @@ jobs:
           path: e2e-results
           if-no-files-found: ignore
           retention-days: 7
-      - name: 保留失败截图与日志
+      - name: 保留失败截图与日志（各条通道的完整输出、应用日志）
         if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: e2e-failure-${{ matrix.id }}
           path: |
             test-results
-            app.log
+            e2e-lanes
           retention-days: 7
 
-  # 名字沿用原来的（分支保护按名字认检查）；现在核对的是测试计划里的各组
+  # 名字沿用原来的（别的 AI 按名字认这个检查）；现在核对的是测试计划里的各条通道
   e2e-summary:
     name: 浏览器验收汇总（三组都跑完、用例一项不少、没有失败）
     runs-on: ubuntu-latest
@@ -298,11 +291,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: 测试计划算出来了，计划里的各组都成功（分组的结果文件齐全，但组里浏览器验收之后的 cli check 没过也算失败）
+      - name: 测试计划算出来了，计划里的各台机器都成功（通道的结果文件齐全，但通道里浏览器验收之后的 cli check 没过也算失败）
         run: |
           [ "${{ needs.plan.result }}" = success ] || { echo "::error::测试计划没算出来"; exit 1; }
           if [ "${{ needs.plan.outputs.e2e_count }}" != 0 ] && [ "${{ needs.e2e.result }}" != success ]; then
-            echo "::error::浏览器验收有分组没成功（${{ needs.e2e.result }}）"; exit 1
+            echo "::error::浏览器验收有机器没成功（${{ needs.e2e.result }}）"; exit 1
           fi
       - run: npm ci
         if: needs.plan.outputs.e2e_count != '0'
@@ -354,6 +347,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: 数据库：关掉同步写盘（一次性的库）
+        uses: ./.github/actions/ci-postgres
+        with:
+          container: ${{ job.services.postgres.id }}
+          database: yuzu_demo
       - run: npm run build
       - name: 新库：demo-prepare 一次准备完（最后自带一致性自检与演示核对）
         run: |
@@ -408,23 +406,7 @@ jobs:
           echo $! > app.pid
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/api/health && exit 0; sleep 1; done
           cat app.log; exit 1
-      - name: 检查预装 Chromium 是否可用
-        id: chromium_ready
-        run: |
-          if timeout 15s node -e 'const {chromium}=require("@playwright/test"); chromium.launch().then(async b=>{await b.close()}).catch(()=>process.exit(1))'; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "当前版本的 Chromium 可用，跳过缓存恢复"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "当前版本的 Chromium 不可用，恢复缓存并执行安装"
-          fi
-      - name: 缓存 Playwright 浏览器（按依赖版本）
-        if: steps.chromium_ready.outputs.ready != 'true'
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-      - run: npx playwright install --with-deps chromium
+      - uses: ./.github/actions/chromium
       - name: 浏览器打开关键页面（只读，门店电脑尺寸）
         env:
           E2E_DEMO_SHOWCASE: '1'
@@ -500,6 +482,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: 数据库：关掉同步写盘（一次性的库）
+        uses: ./.github/actions/ci-postgres
+        with:
+          container: ${{ job.services.postgres.id }}
+          database: yuzu_upgrade
       - name: 找上一发布版本（目标分支上最新的版本标签）
         id: prev
         run: |
@@ -635,6 +622,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: 数据库：关掉同步写盘（一次性的库）
+        uses: ./.github/actions/ci-postgres
+        with:
+          container: ${{ job.services.postgres.id }}
+          database: yuzu_canteen
       - run: npm run build
       - name: 写入合成演示数据（会员演示里有店主账号 linlan）
         run: node dist/server/cli.js seed-demo
@@ -643,21 +635,7 @@ jobs:
           node dist/server/index.js > app.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/api/health > /dev/null && curl -sf http://127.0.0.1:8090/ > /dev/null && exit 0; sleep 1; done
           cat app.log; exit 1
-      - name: 检查预装 Chromium 是否可用
-        id: chromium_ready
-        run: |
-          if timeout 15s node -e 'const {chromium}=require("@playwright/test"); chromium.launch().then(async b=>{await b.close()}).catch(()=>process.exit(1))'; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 缓存 Playwright 浏览器（按依赖版本）
-        if: steps.chromium_ready.outputs.ready != 'true'
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-      - run: npx playwright install --with-deps chromium
+      - uses: ./.github/actions/chromium
       - name: 员工食堂浏览器流程
         env:
           E2E_BASE_URL: http://localhost:8080

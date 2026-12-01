@@ -18,7 +18,8 @@ npm run test:plan                          # 2026-11-20：测试计划，这次�
 npm run test:quick                         # 快测：秒级一档 + 测试计划挑出的集成测试（高风险就是全量；-- --list 先看会跑哪些）
 npm run check:migrations                   # 2026-11-20：新迁移的数据风险（删数据、改账本、改类型、改名、加 NOT NULL、重建作废约束要写「-- 风险已知：」；已有迁移不许改）
 npm test                                   # TEST_DATABASE_URL 指向独立测试库；按文件并行，另建 <库名>_w1…、<库名>_tpl（要建库权限；TEST_WORKERS=1 回到单库串行）
-E2E_BASE_URL=http://127.0.0.1:<端口> npm run e2e   # 1440×900 / 1024×768 / 820×1180，另有 1280×720 与手机只跑视口冒烟（CI 按用时均匀分组并行，见 docs/TESTING.md 第 6 节）
+E2E_BASE_URL=http://127.0.0.1:<端口> npm run e2e   # 1440×900 / 1024×768 / 820×1180，另有 1280×720 与手机只跑视口冒烟（CI 按用时分成通道、一台机器同时跑两条，见 docs/TESTING.md 第 6、7 节）
+DATABASE_URL=… APP_ENV=development node scripts/ci/e2e-lanes.mjs test-plan.json b3   # 8.3.6 照 CI 跑某一台机器的两条通道（各自新库、灌数据、起应用、跑完自检；test-plan.json 由 node scripts/test-plan.mjs --ci 写出，docs/TESTING.md 第 7.5 节）
 ```
 
 ## 2. 数据库与演示数据
