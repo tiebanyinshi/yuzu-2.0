@@ -9,6 +9,7 @@ import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
+import { useRoomHistory } from '../room-center/queries';
 import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, overdueOf, roomName, sessionText, sessionsOf, techLabel, type DeskKey } from './roomDeskModel';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
@@ -252,6 +253,38 @@ export function KeyButtons({ keys }: { keys: DeskKey[] }) {
           <Kbd>{k.key}</Kbd> {k.name}
         </button>
       ))}
+    </div>
+  );
+}
+
+/** 房间历史（输 ls）：这间房的登记、换房、退房、维修、清洁，加上房里的派钟、上钟、下钟、退钟、开单，新的在上（柚子现成的，最近 200 条） */
+export function RoomHistoryBox({ spaceId, name, onClose }: { spaceId: number; name: string; onClose: () => void }) {
+  const q = useRoomHistory(spaceId);
+  return (
+    <div className={box} data-testid="room-history">
+      <div className="flex items-baseline gap-2">
+        <h2 className="min-w-0 flex-1 truncate text-[13px] font-bold">房间历史 · {name}</h2>
+        <button type="button" onClick={onClose} className="tap relative text-[12.5px] font-semibold text-ink-3 hover:text-ink">
+          收起 <Kbd>ls</Kbd>
+        </button>
+      </div>
+      {q.isPending ? (
+        <p className="mt-1 text-[12.5px] text-ink-3">正在取……</p>
+      ) : q.isError ? (
+        <p className="mt-1 text-[12.5px] text-clay">没取到，稍后再输 ls</p>
+      ) : (
+        <ul className="mt-1 grid max-h-[320px] gap-1 overflow-y-auto text-[12.5px] text-ink-2">
+          {q.data.rows.slice(0, 60).map((row) => (
+            <li key={row.key} className="flex gap-2">
+              <span className="num shrink-0 text-ink-3">{formatTime(row.at)}</span>
+              <span className="min-w-0">
+                <span className="font-semibold text-ink">{row.label}</span> {row.text} <span className="text-ink-3">· {row.staffName}</span>
+              </span>
+            </li>
+          ))}
+          {!q.data.rows.length && <li className="text-ink-3">这间房还没有记录</li>}
+        </ul>
+      )}
     </div>
   );
 }

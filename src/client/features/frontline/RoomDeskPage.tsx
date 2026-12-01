@@ -18,7 +18,7 @@ import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import type { ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
-import { ORDER_SWITCH_LABELS } from '@shared/room-orders';
+import type { RoomOrderOutlet } from '@shared/room-orders';
 import { ROOM_SERVICE_EXCLUDED_CATEGORIES } from '@shared/price-catalog';
 import {
   arrangeRooms,
@@ -51,9 +51,11 @@ import { TodayBookings } from '../room-center/TodayBookings';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks, canSeeRooms } from './FrontlineNav';
 import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
-import { IdleBox, KeyButtons, OrderBox, RecentBox, RoomDetailBox, TagAlertsBar, TechBox } from './RoomDeskSide';
+import { IdleBox, KeyButtons, OrderBox, RecentBox, RoomDetailBox, RoomHistoryBox, TagAlertsBar, TechBox } from './RoomDeskSide';
 import { useHotelOps } from './roomDeskHotel';
 import { useRoomOps } from './roomDeskOps';
+import { useRoomExtras } from './roomDeskExtras';
+import { roomOrderTarget, useRoomOrderOutlets } from '../room-center/RoomOrders';
 import {
   awaitingOf,
   byTechNo,
@@ -124,7 +126,7 @@ function parseSpend(raw: string): Spend | null {
   return null;
 }
 /** 两个字母的命令（F 键用完了，照 demo；也认汉字） */
-type Command = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx';
+type Command = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx' | 'zx' | 'bd' | 'ls';
 const COMMANDS: Record<string, Command> = {
   jl: 'jl',
   记录: 'jl',
@@ -140,6 +142,14 @@ const COMMANDS: Record<string, Command> = {
   撤回: 'ch',
   fx: 'fx',
   房型: 'fx',
+  // 需求方 2026-12-01 第 7 条：柚子旧版房态有的几样搬进来
+  zx: 'zx',
+  零售: 'zx',
+  杂项: 'zx',
+  bd: 'bd',
+  补单: 'bd',
+  ls: 'ls',
+  历史: 'ls',
 };
 
 export function RoomDeskPage() {
@@ -663,6 +673,28 @@ export function RoomDeskPage() {
     assign,
   });
   const hotel = useHotelOps(sel, { kit, staffName: session.staff.displayName, canOperate: can('room.operate'), now, say, no, fail, refresh: () => refresh() });
+  // 房里点水吧果吧（按房间认「结果待确认」）、房间历史开没开
+  const orderTarget = sel ? roomOrderTarget(sel) : null;
+  const orderOp = useFrontdeskOp<unknown>({ type: 'room_order', visitId: orderTarget?.visitId ?? null, roomKey: sel?.key ?? null, staffName: session.staff.displayName, pick: () => true });
+  const panelOutlets = useRoomOrderOutlets();
+  const [showHist, setShowHist] = useState(false);
+  useEffect(() => setShowHist(false), [sel?.key]);
+  const extras = useRoomExtras({
+    kit,
+    board,
+    clock: clock.data,
+    catalogItems: catalog.data?.items ?? [],
+    can,
+    outletsAllowed: panelOutlets.filter((o): o is RoomOrderOutlet => o !== 'restaurant'),
+    seller: sellerNow ?? null,
+    bill: guestOp,
+    order: orderOp,
+    say,
+    no,
+    fail,
+    refresh: () => refresh(),
+    goDining: (r) => void goDining(r),
+  });
   /** 这间房的状态用不上这个键时，说一句能用哪几个 */
   const stateHint = (r: Room) =>
     r.status === 'free' || r.status === 'booked'
@@ -673,20 +705,13 @@ export function RoomDeskPage() {
           ? '回车恢复使用，F11 改维修信息'
           : '回车打开客人的操作';
   /** 点单（输 dd）：RM-11 按柚子。餐饮带着手牌、房号去点单页（新版）；水吧、果吧在旧版房态卡片上的「点单」里点 */
-  const order_ = async (r: Room) => {
-    if (r.status !== 'in_use' || !r.guests.length) return no(`${roomName(r)}里没有客人，没法点单`, '先选一间有客人的房');
-    const outlets = r.orderOutlets;
-    if (!outlets.includes('restaurant') || !can('dining.order') || !session.dining) {
-      return no(
-        outlets.length ? `${roomName(r)}能点${outlets.map((o) => ORDER_SWITCH_LABELS[o]).join('、')}` : `${roomName(r)}没有开点单`,
-        outlets.length ? '水吧、果吧在旧版房态卡片上的「点单」里点' : '店里后台「房态中心房型」可以开',
-      );
-    }
+  /** 点单的餐饮：带着手牌、房号去新版点单页（几位客人先问挂到谁） */
+  const goDining = async (r: Room) => {
     const picked =
-      r.guests.length === 1
-        ? String(r.guests[0]!.visitId)
+      r.guests.length <= 1
+        ? String(r.guests[0]?.visitId ?? '')
         : await kit.askFor({
-            title: `点单 · ${roomName(r)}`,
+            title: `点餐 · ${roomName(r)}`,
             prompt: '挂到哪位客人的手牌上',
             options: r.guests.map((x) => ({ label: `手牌 ${x.tagCode}`, sub: showMoney ? `账上 ${formatYuan(x.billAmount)}` : x.guest, value: String(x.visitId) })),
           });
@@ -701,7 +726,10 @@ export function RoomDeskPage() {
     if (cmd === 'fx') return can('settings.manage') || can('catalog.manage') ? void navigate('/admin/spaces/room-categories') : no('房型页签在后台配', '要「系统设置」权限：请楼面主管或店长来改');
     if (cmd === 'ch') return no('撤回房态只有客房有', '客房的房态在旧版房态里改、撤回');
     if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');
-    if (cmd === 'dd') return order_(sel);
+    if (cmd === 'dd') return extras.roomOrder(sel);
+    if (cmd === 'zx') return extras.goods(sel);
+    if (cmd === 'bd') return extras.backfill(sel);
+    if (cmd === 'ls') return void setShowHist((x) => !x);
     if (cmd === 'cf') return ops.revoke(sel);
     if (cmd === 'ft') return ops.changeState(sel, roomState);
   };
@@ -920,6 +948,10 @@ export function RoomDeskPage() {
         { key: 'F11', name: sel.status === 'maintenance' ? '改维修信息' : '维修', on: sel.status !== 'in_use' && can('room.housekeep'), why: '有客人在用的不能设维修；要「客房打扫、维修」权限' },
         { key: 'cf', name: '撤房', on: ops.revokeLeft(sel) > 0, why: '开房超过撤房时限、或已经有钟下过', run: () => void runCommand('cf') },
         { key: 'ft', name: '改房态', on: sel.status !== 'in_use' && !sel.hotel && can('room.housekeep'), why: '有客人在用的不能改房态', run: () => void runCommand('ft') },
+        { key: 'dd', name: '点单', on: sel.status === 'in_use' && sel.orderOutlets.length > 0, why: '有客人、开了点单的房间才能点', run: () => void runCommand('dd') },
+        { key: 'zx', name: '零售 / 杂项', on: sel.status === 'in_use' && sel.guests.length > 0 && can('frontdesk.operate'), why: '房里有客人才能挂', run: () => void runCommand('zx') },
+        { key: 'bd', name: '补单', on: isServiceRoom(sel) && can('frontdesk.backfill'), why: '技师房、有「按实际时间补录纸质单」权限才能补', run: () => void runCommand('bd') },
+        { key: 'ls', name: showHist ? '收起历史' : '房间历史', on: sel.spaceId !== null, why: '这间没有房间历史', run: () => void runCommand('ls') },
       ]
     : [];
 
@@ -1136,15 +1168,21 @@ export function RoomDeskPage() {
               </Button>
             </OrderBox>
           ) : sel ? (
-            <RoomDetailBox room={sel} now={now} dispatchedAt={dispatchedAt} acts={acts} showMoney={showMoney}>
-              <PendingPanel op={state.op} onResolved={() => state.resolved()} />
-              <HotelPending op={hotel.ops.open} onResolved={() => refresh()} />
-              <HotelPending op={hotel.ops.end} onResolved={() => refresh()} />
-              <HotelPending op={hotel.ops.checkin} onResolved={() => refresh()} />
-              <HotelPending op={hotel.ops.close} onResolved={() => refresh()} />
-              {state.op.state.phase === 'error' && <Notice tone="error" title={state.op.state.message} className="mt-2" />}
-              {op.pending && <PendingPanel op={op} onResolved={() => refresh()} />}
-            </RoomDetailBox>
+            <>
+              <RoomDetailBox room={sel} now={now} dispatchedAt={dispatchedAt} acts={acts} showMoney={showMoney}>
+                <PendingPanel op={state.op} onResolved={() => state.resolved()} />
+                <HotelPending op={hotel.ops.open} onResolved={() => refresh()} />
+                <HotelPending op={hotel.ops.end} onResolved={() => refresh()} />
+                <HotelPending op={hotel.ops.checkin} onResolved={() => refresh()} />
+                <HotelPending op={hotel.ops.close} onResolved={() => refresh()} />
+                {state.op.state.phase === 'error' && <Notice tone="error" title={state.op.state.message} className="mt-2" />}
+                {op.pending && <PendingPanel op={op} onResolved={() => refresh()} />}
+                <HotelPending op={guestOp} onResolved={() => refresh()} />
+                <HotelPending op={moves.op} onResolved={() => moves.resolved()} />
+                <HotelPending op={orderOp} onResolved={() => refresh()} />
+              </RoomDetailBox>
+              {showHist && sel.spaceId !== null && <RoomHistoryBox spaceId={sel.spaceId} name={roomName(sel)} onClose={() => setShowHist(false)} />}
+            </>
           ) : (
             <IdleBox />
           )}
