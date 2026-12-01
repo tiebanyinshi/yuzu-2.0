@@ -45,7 +45,14 @@ runs:
           if ls "$debs"/*.deb > /dev/null 2>&1 && sudo dpkg -i "$debs"/*.deb > /dev/null && check; then
             echo "用缓存的安装包装上了（$(ls "$debs" | wc -l) 个），按清单核对齐了"
           else
-            npx playwright install-deps chromium || exit 1
+            # 软件源偶尔连不上（8.3.6 实测 security.ubuntu.com 卡了 4 分半后放弃）：每个文件重试 5 次、30 秒没响应就重连
+            printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-retries > /dev/null
+            if ! npx playwright install-deps chromium; then
+              # security.ubuntu.com 整个连不上时（同一天两台都卡在它上面），换成运行机自带的 Azure 镜像再试一次
+              echo "软件源连不上：security.ubuntu.com 换成 azure.archive.ubuntu.com 再试一次"
+              sudo sed -i -E 's#https?://security\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2> /dev/null || true
+              npx playwright install-deps chromium || exit 1
+            fi
             # 存下这几个安装包给下一次（apt-get update 刚跑过，软件源是新的）；下载不全就不存
             rm -rf "$debs" && mkdir -p "$debs"
             if [ -n "$missing" ]; then
