@@ -11,6 +11,8 @@ import * as planModule from '../scripts/test-plan.mjs';
 import * as shardsModule from '../scripts/ci/shards.mjs';
 // @ts-expect-error 同上
 import * as migrationsModule from '../scripts/check-migrations.mjs';
+// @ts-expect-error 同上
+import * as lanesModule from '../scripts/ci/e2e-lanes.mjs';
 
 interface Unit {
   project: string;
@@ -42,6 +44,12 @@ interface Shard {
   args?: string;
   seconds: number;
 }
+interface Job {
+  id: string;
+  name: string;
+  lanes: string[];
+  seconds: number;
+}
 const p = planModule as {
   globToRegExp: (glob: string) => RegExp;
   classifyFile: (file: string) => { level: string; why: string };
@@ -50,13 +58,18 @@ const p = planModule as {
   affectedBy: (changed: string[], graph: Map<string, string[]>, hubs?: string[], depth?: number) => Set<string>;
   hasDataWrite: (diff: string) => boolean;
   makePlan: (input: PlanInput) => Plan;
-  shardPlan: (plan: Plan, timings: { vitest: Record<string, number>; e2e: Record<string, number> }) => { integration: Shard[]; e2e: Shard[] };
+  shardPlan: (plan: Plan, timings: { vitest: Record<string, number>; e2e: Record<string, number> }) => { integration: Shard[]; e2e: Shard[]; e2eJobs: Job[] };
+  laneJobs: (lanes: { id: string; name: string; seconds: number }[], lanesPerJob?: number) => Job[];
   playwrightArgs: (projects: string[], files: string[]) => string;
 };
 const s = shardsModule as {
   pack: (items: { key: string; seconds: number }[], n: number) => { keys: string[]; seconds: number }[];
   shardCount: (items: { key: string; seconds: number }[], target: number, max: number) => number;
   estimate: (keys: string[], table: Record<string, number>) => { key: string; seconds: number }[];
+};
+const lanes = lanesModule as {
+  laneDatabaseUrl: (base: string, k: number) => string;
+  lanesOf: (plan: object, jobId: string, opts: { databaseUrl: string; port: number }) => { id: string; port: number; databaseUrl: string; args: string }[];
 };
 const m = migrationsModule as {
   splitStatements: (sql: string) => string[];
@@ -252,21 +265,72 @@ describe('分组', () => {
     ]);
   });
 
-  it('全量时各组合起来一项不少、不重复；门店电脑与其余尺寸分开；文件名转义并锚在结尾', () => {
+  it('全量时各组合起来一项不少、不重复；一条通道只跑一个尺寸；文件名转义并锚在结尾', () => {
     const r = plan(['src/server/modules/wallet.ts']);
     const sh = p.shardPlan(r, { vitest: {}, e2e: {} });
     const files = sh.integration.flatMap((x) => String(x.files).split(' '));
     expect(files.sort()).toEqual([...r.integration.files].sort());
     expect(new Set(files).size).toBe(files.length);
-    const store = sh.e2e.filter((x) => x.id.startsWith('s'));
-    expect(store.flatMap((x) => x.files as string[]).sort()).toEqual(['e2e/dishes.spec.ts', 'e2e/flows.spec.ts', 'e2e/frontdesk.spec.ts', 'e2e/viewports.spec.ts']);
-    expect(sh.e2e.find((x) => x.id === 'o1')?.args).toBe("'--project=手机'");
+    // 用时表是空的：每个尺寸一条通道，全量时只写尺寸不列文件（新加的用例文件一定跑到）
+    expect(sh.e2e.map((x) => [x.id, x.args])).toEqual([
+      ['s1', "'--project=门店电脑'"],
+      ['o1', "'--project=手机'"],
+    ]);
+    expect(sh.e2eJobs).toEqual([{ id: 'b1', name: '1/1：门店电脑、手机', lanes: ['s1', 'o1'], seconds: 4 }]);
     expect(p.playwrightArgs(['门店电脑'], ['e2e/erp.spec.ts'])).toBe("'--project=门店电脑' 'e2e/erp\\.spec\\.ts$'");
+  });
+
+  it('一个尺寸要分成几条通道时逐个列文件，合起来一项不少、不重复；两条通道放一台机器', () => {
+    const r = plan(['src/server/modules/wallet.ts']);
+    const e2e = {
+      '门店电脑|e2e/dishes.spec.ts': 300,
+      '门店电脑|e2e/flows.spec.ts': 250,
+      '门店电脑|e2e/frontdesk.spec.ts': 200,
+      '门店电脑|e2e/viewports.spec.ts': 100,
+      '手机|e2e/viewports.spec.ts': 50,
+    };
+    const sh = p.shardPlan(r, { vitest: {}, e2e });
+    const store = sh.e2e.filter((x) => x.id.startsWith('s'));
+    expect(store.length).toBeGreaterThan(1);
+    const storeFiles = store.flatMap((x) => x.files as string[]);
+    expect(storeFiles.sort()).toEqual(['e2e/dishes.spec.ts', 'e2e/flows.spec.ts', 'e2e/frontdesk.spec.ts', 'e2e/viewports.spec.ts']);
+    for (const lane of sh.e2e) expect(String(lane.args).match(/--project=/g)).toHaveLength(1);
+    expect(store.every((x) => String(x.args).startsWith("'--project=门店电脑' "))).toBe(true);
+    // 每条通道正好在一台机器上；每台至多 2 条
+    const placed = sh.e2eJobs.flatMap((j) => j.lanes);
+    expect(placed.sort()).toEqual(sh.e2e.map((x) => x.id).sort());
+    expect(sh.e2eJobs.every((j) => j.lanes.length <= 2)).toBe(true);
+    expect(p.shardPlan(r, { vitest: {}, e2e })).toEqual(sh);
+  });
+
+  it('通道放上机器：按用时从长到短轮流放，每台的条数相差不超过 1、最长的几条不在同一台', () => {
+    const lanes = [300, 290, 280, 100, 90].map((seconds, i) => ({ id: `l${i + 1}`, name: `L${i + 1}`, seconds }));
+    const jobs = p.laneJobs(lanes, 2);
+    expect(jobs.map((j) => j.lanes)).toEqual([['l1', 'l4'], ['l2', 'l5'], ['l3']]);
+    expect(jobs.map((j) => j.seconds)).toEqual([300, 290, 280]);
+    expect(p.laneJobs(lanes, 3).map((j) => j.lanes.length)).toEqual([3, 2]);
+    expect(p.laneJobs([], 2)).toEqual([]);
   });
 
   it('文件名里有不能放进命令行的字符：拒绝', () => {
     const bad = { ...plan(['README.md']), integration: { all: false, files: ["tests/x';rm -rf /;'.test.ts"] } };
     expect(() => p.shardPlan(bad, { vitest: {}, e2e: {} })).toThrow('不能放进命令行');
+  });
+});
+
+describe('浏览器验收的通道（scripts/ci/e2e-lanes.mjs）', () => {
+  it('每条通道自己的库与端口：第一条用 DATABASE_URL 本身，其余库名加 _l2、_l3，端口往后加 1', () => {
+    const base = 'postgres://yuzu:x@127.0.0.1:5432/yuzu_e2e';
+    expect(lanes.laneDatabaseUrl(base, 0)).toBe(base);
+    expect(lanes.laneDatabaseUrl(base, 1)).toBe('postgres://yuzu:x@127.0.0.1:5432/yuzu_e2e_l2');
+    const r = plan(['src/server/modules/wallet.ts']);
+    const shards = p.shardPlan(r, { vitest: {}, e2e: {} });
+    const got = lanes.lanesOf({ shards }, 'b1', { databaseUrl: base, port: 8080 });
+    expect(got.map((l) => [l.id, l.port, l.databaseUrl])).toEqual([
+      ['s1', 8080, base],
+      ['o1', 8081, 'postgres://yuzu:x@127.0.0.1:5432/yuzu_e2e_l2'],
+    ]);
+    expect(() => lanes.lanesOf({ shards }, 'b9', { databaseUrl: base, port: 8080 })).toThrow('没有浏览器验收的 job');
   });
 });
 
