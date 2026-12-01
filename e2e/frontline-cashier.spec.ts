@@ -284,6 +284,67 @@ test.describe('前端线 · 收银台（新版）', () => {
   });
 });
 
+test.describe('前端线 · 收银台（新版）· 带着地址参数过来与结果待确认', () => {
+  test('v + resume：押金类只打开手牌、用完的参数去掉；退款单带着参数转回旧版收银台；发牌类转去新版发卡台', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    const id = tag!.visit!.id;
+
+    // 顶部「结果待确认」的「去处理」带的就是这样的地址：打开这张手牌，resume 用完去掉，v 留着
+    await page.goto(`${NEW_URL}?v=${id}&resume=tag_deposit`);
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
+    await expect(page).not.toHaveURL(/resume=/);
+    await expect(page).toHaveURL(new RegExp(`[?&]v=${id}\\b`));
+    // 没有待确认的操作时，处理区不出现
+    await expect(page.getByTestId('desk-pending')).toHaveCount(0);
+
+    // 退款单、收银申请：新版还没有，带着原参数转回旧版收银台（旧版自己打开结账记录）
+    await page.goto(`${NEW_URL}?resume=checkout_refund&c=1`);
+    await expect(page).toHaveURL(/\/crm\/cashier(\?|$)/);
+    await expect(page.getByTestId('cashier-desk')).toHaveCount(0);
+
+    // 发牌、异常登记在发卡台处理
+    await page.goto(`${NEW_URL}?resume=checkin`);
+    await expect(page).toHaveURL(/\/crm\/new\/frontdesk(\?|$)/);
+    await expect(page.getByTestId('issue-desk')).toBeVisible();
+  });
+
+  test('押金这一笔没收到结果：页面上出现「结果待确认」处理区（查回 / 重新提交 / 确认作废），确认作废以后消失', async ({ page, viewport }) => {
+    test.skip((viewport?.width ?? 0) < 1280, '会登记一个作废编号，只在门店电脑尺寸执行一次');
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌');
+    await openDesk(page);
+    await openTag(page, tag!.code);
+
+    // 这一笔的请求发不出去（断网）：服务端没有收到，手牌上的账不变；本机留下一条待确认的记录
+    let cut = true;
+    await page.route('**/api/frontdesk/visits/*/deposits', (route) => (cut && route.request().method() === 'POST' ? route.abort('connectionfailed') : route.continue()));
+    const ask = page.getByTestId('ask-panel');
+    await page.keyboard.press('F8');
+    await expect(ask).toContainText('收多少押金');
+    await page.keyboard.type('100', { delay: 40 });
+    await page.keyboard.press('Enter');
+    await expect(ask).toContainText('为什么收');
+    await page.keyboard.press('1');
+    await expect(ask).toContainText('怎么收');
+    await page.keyboard.press('1');
+
+    const block = page.getByTestId('desk-pending-tag_deposit');
+    await expect(block).toBeVisible();
+    await expect(block).toContainText('押金');
+    await expect(block.getByTestId('pending-check')).toBeVisible();
+    await expect(block.getByTestId('pending-retry')).toBeVisible();
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+
+    // 网络恢复：确认作废（服务端把这个编号登记为作废，原请求以后即使到达也不生效），处理区消失
+    cut = false;
+    await block.getByTestId('pending-abandon').click();
+    await expect(page.getByTestId('desk-pending-tag_deposit')).toHaveCount(0);
+  });
+});
+
 test.describe('前端线 · 收银台（新版）· 现金结账', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、结账的流程只在门店电脑尺寸执行一次');
   test.setTimeout(120_000);

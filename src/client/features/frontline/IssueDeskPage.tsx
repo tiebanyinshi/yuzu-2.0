@@ -7,8 +7,9 @@
  * 文件分工：这一页留状态、处理函数、全页按键和整体布局；纯数据和纯函数在 issueDeskModel，「这一单」的画面在 IssueDeskOrder，「在店客人」的画面和客人卡上的动作在 IssueDeskGuests。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, NavLink, useNavigate } from 'react-router';
+import { Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
 import { FrontlineLinks } from './FrontlineNav';
+import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
 import { areaLabel, areaStatuses } from '@shared/desk-areas';
 import type { CashierMemberHit } from '@shared/cashier-member';
 import { isFreeTicket } from '@shared/checkout';
@@ -42,7 +43,7 @@ import { IssueDeskAreas, IssueDeskInput, IssueDeskOrder } from './IssueDeskOrder
 import { FindGuestDialog } from '../frontdesk/ToolDialogs';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
 import { byCode, groupTags, KEYS, MAX_GUESTS, planTags, SEXES, type IssueMember, type Sex, type View } from './issueDeskModel';
-import { useFrontdeskOp } from '../frontdesk/pending';
+import { CASHIER_OPS, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
 import { stayMinutes, useBoard, useGuestRules, useIncidentTodos, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 
 // 柚子原有的几个工具框（demo 把它们放在柜况页、风险手牌页；那两页做好之前先留在发卡台页头）
@@ -83,6 +84,29 @@ export function IssueDeskPage() {
   }, [swapOp.state]);
 
   const tags = useMemo(() => board.data?.tags ?? [], [board.data]);
+  // 带着 v、resume 过来（站内通知、顶部「结果待确认」的「去处理」、收银台转过来的）：规矩同旧版发卡台。
+  // v：打开这位客人的客人卡（换牌、异常登记的待确认就在卡上处理）；发牌的待确认在接待单上；
+  // 结账、挂账、押金、锁牌、单项打折、转项在收银台处理，带着原参数转过去
+  const [params, setParams] = useSearchParams();
+  const resume = params.get('resume');
+  const fromVisit = Number(params.get('v')) || null;
+  useEffect(() => {
+    if (!resume && !fromVisit) return;
+    if (resume && (CASHIER_OPS.includes(resume as FrontdeskOpType) || resume === 'line_move')) return void navigate(`${FRONTLINE_PATHS.cashier}?${params}`, { replace: true });
+    if (!board.data) return;
+    if (fromVisit) {
+      if (tags.some((t) => t.visit?.id === fromVisit)) {
+        setTodoOpen(false);
+        setCardId(fromVisit);
+      } else toast({ tone: 'info', title: '这位客人已经不在店了', body: '可能已经结账离店，或手牌换过了' });
+    }
+    const next = new URLSearchParams(params);
+    next.delete('v');
+    next.delete('resume');
+    next.delete('c');
+    setParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resume, fromVisit, board.data]);
   const areas = useMemo(() => areaStatuses(tags, now), [tags, now]);
 
   // ── 这一单：男、女各敲了什么（1–2 位是人数，3 位以上当牌号）、想要哪个区、手点 / 手输进来的牌 ──
@@ -114,8 +138,9 @@ export function IssueDeskPage() {
   const [join, setJoin] = useState<null | { visitId: number; lead: string }>(null);
   const [cancelling, setCancelling] = useState(false);
 
-  const typedCount = (s: Sex) => (buf[s].length > 0 && buf[s].length <= 2 ? Number(buf[s]) : 0);
-  const codeMode = buf[focus].length >= 3;
+  const typedCount = (s: Sex) => (/^\d{1,2}$/.test(buf[s]) ? Number(buf[s]) : 0);
+  // 敲满三位、或者以字母开头（A8001、V12 这种带字母的牌号）就当牌号
+  const codeMode = buf[focus].length >= 3 || /^[A-Za-z]/.test(buf[focus]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const plan = useMemo(() => planTags(tags, areas, typedCount, pref, manual), [tags, areas, buf, pref, manual]);
   const allCodes = [...plan.male.codes, ...plan.female.codes];
@@ -126,6 +151,8 @@ export function IssueDeskPage() {
   const groups = useMemo(() => groupTags(tags), [tags]);
 
   const op = useFrontdeskOp<CheckinResult>({ type: 'checkin', visitId: null, staffName: session.staff.displayName, pick: (found) => ('checkin' in found ? found.checkin : null) });
+  /** 接待单这一块显不显示：正在接待，或者发牌有一笔没收到结果（处理面板在接待单里） */
+  const showOrder = serving || !!op.pending;
   const defaultTicket = (ticketTypes.data ?? []).find((t) => t.isDefault && t.active)?.id;
 
   const clear = (say?: boolean) => {
@@ -713,7 +740,7 @@ export function IssueDeskPage() {
       if (/^[0-9]$/.test(e.key)) {
         e.preventDefault();
         type(e.key);
-      } else if (/^[a-zA-Z]$/.test(e.key) && buf[focus].length >= 0 && codeMode) {
+      } else if (/^[a-zA-Z]$/.test(e.key) && (codeMode || buf[focus] === '')) {
         e.preventDefault();
         type(e.key.toUpperCase());
       } else if (e.key === 'Backspace') {
@@ -780,7 +807,7 @@ export function IssueDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to="/crm/frontdesk" className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="issue-old">
+        <NavLink to={LEGACY_PATHS.frontdesk} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="issue-old">
           旧版发卡台
         </NavLink>
         <FrontlineLinks current="frontdesk" />
@@ -866,15 +893,16 @@ export function IssueDeskPage() {
         />
 
         <div className="w-full min-w-0 lg:w-[520px]" data-testid="issue-order" aria-label="接待单">
-          {!serving && todoOpen ? (
+          {/* 发牌有一笔没收到结果（刷新页面以后接待单是空的）：照样显示接待单这一块，处理面板在里面 */}
+          {!showOrder && todoOpen ? (
             <div className="max-h-[46vh] overflow-y-auto rounded-[14px] border border-line-strong bg-card px-4 py-3" data-testid="todo-panel">
               <IssueDeskTodos todos={todos} todoList={todoList} todoCur={todoCur} setTodoCur={setTodoCur} />
             </div>
-          ) : !serving && cardId !== null ? (
+          ) : !showOrder && cardId !== null ? (
             <div className="max-h-[46vh] overflow-y-auto rounded-[14px] border border-line-strong bg-card px-4 py-3" data-testid="guest-card">
               <IssueDeskGuestCard cv={cv} card={card} cats={cats} now={now} acts={CARD_ACTS} incidentOp={incidentOp} swapOp={swapOp} after={after} />
             </div>
-          ) : !serving ? (
+          ) : !showOrder ? (
             <div className="hidden rounded-[14px] border border-dashed border-line-strong px-4 py-3 text-[12.5px] text-ink-3 md:block">
               <p className="font-semibold text-ink-2">接待单是空的</p>
               <p className="mt-1">敲男宾人数，Tab 到女宾再敲；页面按推荐的区自动分牌。手里拿的不是页面分的那张：到「手牌」视图点手里这张。Enter 发牌，Esc 清空。</p>
