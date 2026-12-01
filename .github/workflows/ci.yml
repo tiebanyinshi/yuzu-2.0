@@ -243,11 +243,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: 数据库：关掉同步写盘（一次性的库）
+      # 两条通道同时灌演示数据，各自在一个事务里跑完全部迁移：默认的锁表（max_locks_per_transaction 64）不够两个一起用，
+      # 报 out of shared memory（8.3.6 第一次跑就碰到），与集成测试一样调到 512、重启一次
+      - name: 数据库：关掉同步写盘、调大锁表（两条通道同时迁移时够用）
         uses: ./.github/actions/ci-postgres
         with:
           container: ${{ job.services.postgres.id }}
           database: yuzu_e2e
+          max-locks: '512'
       - run: npm run build
       - name: 取回测试计划（各条通道跑哪些用例）
         uses: actions/download-artifact@v7

@@ -12,7 +12,7 @@ inputs:
     description: 连哪个库执行设置（服务容器建好的那个）
     required: true
   max-locks:
-    description: max_locks_per_transaction，填了就设上并重启数据库（升级用例并行时要 512）
+    description: max_locks_per_transaction，填了就设上并重启数据库（几个进程同时整套迁移时要 512：集成测试的升级用例、浏览器验收的两条通道）
     required: false
     default: ''
 runs:
