@@ -10,7 +10,7 @@
 // 依赖演示数据（店主 linlan，演示密码取 src/server/seed.ts 的 DEMO_PASSWORD；仅独立演示库）。此刻不在供餐时间的，临时把夜宵的结束时间拨到覆盖现在，
 // 结束时恢复原样；走查客人的明细作废、来访撤销，芯片号解绑，可重复执行。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, request, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
 import type { DiningAdmin } from '../src/shared/dining';
 import type { MealEntryRow, MealPeriod } from '../src/shared/dining-meals';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
@@ -51,6 +51,30 @@ async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string
   expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);
   return (await res.json()) as T;
 }
+
+// 这一页要餐饮功能开着：同一条 CI 通道里排在前面的用例（如 dining-817）收尾会把它关掉。
+// 关着的就临时打开（只改这一个开关），这个文件跑完恢复原样（照 frontline-order、frontline-soldout 的做法）
+let diningWasOff = false;
+async function ownerRequest(): Promise<APIRequestContext> {
+  const api = await request.newContext({ baseURL: process.env.E2E_BASE_URL ?? 'http://localhost:8080' });
+  const r = await api.post('/api/auth/login', { data: { username: 'linlan', password: PASSWORD } });
+  if (!r.ok()) throw new Error(`店主登录失败（${r.status()}）`);
+  return api;
+}
+test.beforeAll(async () => {
+  const api = await ownerRequest();
+  const res = await api.get('/api/admin/dining');
+  expect(res.ok(), `/api/admin/dining → ${res.status()}`).toBe(true);
+  diningWasOff = !((await res.json()) as { rules: { enabled: boolean } }).rules.enabled;
+  if (diningWasOff) expect((await api.put('/api/admin/dining/rules', { data: { enabled: true } })).ok(), '临时打开餐饮功能').toBe(true);
+  await api.dispose();
+});
+test.afterAll(async () => {
+  if (!diningWasOff) return;
+  const api = await ownerRequest();
+  await api.put('/api/admin/dining/rules', { data: { enabled: false } });
+  await api.dispose();
+});
 
 /** 门店时区一天里的第几分钟 */
 function minuteNow() {

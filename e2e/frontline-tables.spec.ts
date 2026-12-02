@@ -15,7 +15,7 @@
 // 主流程点的菜不靠库里现成的（CI 的演示库不灌场景块，没有挂档口的菜）：自己建一道专用菜挂到专用档口、归在餐厅（同 frontline-soldout.spec.ts），
 // 用完从档口拿下、下架，档口停用（留在库里下次沿用）。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, request, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
 import { DEFAULT_OUTLET_GROUPS, type DiningAdmin, type DiningMenu, type MenuDish, type TableSessionDetail, type TablesAdmin, type TablesBoard } from '../src/shared/dining';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import { DEMO_PASSWORD } from '../src/server/seed';
@@ -63,6 +63,30 @@ async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string
   expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);
   return (await res.json()) as T;
 }
+
+// 这一页要餐饮功能开着：同一条 CI 通道里排在前面的用例（如 dining-817）收尾会把它关掉。
+// 关着的就临时打开（只改这一个开关），这个文件跑完恢复原样（照 frontline-order、frontline-soldout 的做法）
+let diningWasOff = false;
+async function ownerRequest(): Promise<APIRequestContext> {
+  const api = await request.newContext({ baseURL: process.env.E2E_BASE_URL ?? 'http://localhost:8080' });
+  const r = await api.post('/api/auth/login', { data: { username: 'linlan', password: PASSWORD } });
+  if (!r.ok()) throw new Error(`店主登录失败（${r.status()}）`);
+  return api;
+}
+test.beforeAll(async () => {
+  const api = await ownerRequest();
+  const res = await api.get('/api/admin/dining');
+  expect(res.ok(), `/api/admin/dining → ${res.status()}`).toBe(true);
+  diningWasOff = !((await res.json()) as { rules: { enabled: boolean } }).rules.enabled;
+  if (diningWasOff) expect((await api.put('/api/admin/dining/rules', { data: { enabled: true } })).ok(), '临时打开餐饮功能').toBe(true);
+  await api.dispose();
+});
+test.afterAll(async () => {
+  if (!diningWasOff) return;
+  const api = await ownerRequest();
+  await api.put('/api/admin/dining/rules', { data: { enabled: false } });
+  await api.dispose();
+});
 
 /** 在页面上敲字再回车（光标在整页唯一的输入框里） */
 async function typeEnter(page: Page, text: string, delay = HAND_DELAY) {
