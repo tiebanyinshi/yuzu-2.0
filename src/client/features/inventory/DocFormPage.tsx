@@ -208,6 +208,8 @@ function deptMaterial(m: DeptStockMeta['materials'][number], row: WarehouseStock
   return {
     ...m,
     refPriceCents: null,
+    lowStockRemindAt: null,
+    expiryRemindDays: null,
     defaultSupplierId: null,
     defaultSupplierName: null,
     lowStockMilli: null,

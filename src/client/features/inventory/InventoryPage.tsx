@@ -1,9 +1,10 @@
 import { NavLink, Navigate, useParams } from 'react-router';
-import { Archive, ArrowRightLeft, BarChart3, Boxes, Calculator, FileStack, Gift, Hourglass, PackageMinus, PackageOpen } from 'lucide-react';
+import { Archive, ArrowRightLeft, BarChart3, BellRing, Boxes, Calculator, FileStack, Gift, Hourglass, PackageMinus, PackageOpen } from 'lucide-react';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { AgingTab } from './AgingTab';
+import { AlertsTab } from './AlertsTab';
 import { CostTab } from './CostTab';
 import { DispatchTab } from './DispatchTab';
 import { DocsTab } from './DocsTab';
@@ -24,6 +25,8 @@ const TABS = [
   // 呆滞与周转、临期批次（8.0.7）
   { key: 'aging', label: '呆滞与临期', icon: Hourglass },
   // 赠品台账（8.0.1 采购组整改 09）：只记台账，不进库存
+  // 库存预警记录（8.3.16 FR-09）
+  { key: 'alerts', label: '预警', icon: BellRing },
   { key: 'gifts', label: '赠品台账', icon: Gift },
   // 门店间调拨（8.0.22）：有第二家店（门店主仓）时才有
   { key: 'transfers', label: '调拨', icon: ArrowRightLeft },
@@ -66,6 +69,7 @@ export function InventoryPage() {
       {tab === 'summary' && <SummaryTab />}
       {tab === 'dispatch' && <DispatchTab />}
       {tab === 'aging' && <AgingTab />}
+      {tab === 'alerts' && <AlertsTab />}
       {tab === 'gifts' && <GiftsTab />}
       {tab === 'transfers' && <TransfersTab />}
       {tab === 'usage' && <UsageTab />}

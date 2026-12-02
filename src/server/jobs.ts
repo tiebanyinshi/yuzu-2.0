@@ -16,6 +16,7 @@ import { resumeCampaigns } from './modules/coupon-campaigns';
 import { processGiftOuts } from './modules/gift-outs';
 import { processStockUsage } from './modules/stock-usage';
 import { runAutoReplenish } from './modules/inventory/auto-replenish';
+import { sweepStockAlerts } from './modules/inventory';
 import { sweepDrafts } from './modules/request-drafts';
 import { sweepStockChecks } from './modules/request-stock';
 import { sendPendingSms } from './modules/sms';
@@ -230,6 +231,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
       log.info(
         `自动补货 ${r.date}：建了 ${r.poIds.length} 张采购单草稿（${r.lineCount} 样物料）${r.skippedNoSupplier ? `、${r.skippedNoSupplier} 样没有供应商` : ''}${r.error ? `；出错：${r.error}` : ''}`,
       );
+  });
+  // 库存预警（8.3.16 FR-09）：总仓结存低于物料的下限记一条预警，回到下限以上自动解除
+  await step('库存预警', '库存预警没扫完，下一分钟重试', async () => {
+    const r = await sweepStockAlerts(sql, config.timezone);
+    if (r.raised || r.resolved) log.info(`库存预警：新记 ${r.raised} 条、解除 ${r.resolved} 条`);
   });
   // 次卡（v0.7.28）：过了有效期没用完的次数作废
   await step('次卡的过期处理', '次卡的过期处理失败，下一分钟重试', async () => {
