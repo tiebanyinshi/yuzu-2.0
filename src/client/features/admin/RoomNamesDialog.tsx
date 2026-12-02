@@ -1,6 +1,8 @@
 // 房态中心房型的「房间」（8.3.11，店主 2026-12-02：单个房间也要能自定义名字）：列出这个房型管的业态在空间台账里在用的房间，
 // 每间改显示名（房态中心卡片上编码下面那行、登记与排钟时写的「编码 显示名」）。编码不在这里改（编码是房号，单据里记着）。
-// 走空间台账同一个修改接口（带着看到的版本号，刚被别人改过的拒绝）；其余字段原样带回，只改显示名。
+// 走空间台账同一个修改接口（带着开始改时看到的版本号，刚被别人改过的拒绝）；其余字段原样带回，只改显示名。
+// 开始改的那一刻把名字与版本号一起记下（Codex 审查 b3f06a9）：窗口切回来会重取台账，版本号跟着变，
+// 要是用新版本号交旧草稿，会悄悄盖掉别人刚改的名字。被别人改过时提示、点「用最新的」再改。
 
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -51,13 +53,16 @@ function RoomNameRow({ space }: { space: Space }) {
   const qc = useQueryClient();
   const toast = useToast();
   const invalidate = useInvalidateSpaces();
-  const [name, setName] = useState(space.displayName);
+  /** 正在改的草稿：开始改时看到的名字与版本号；没在改为 null（显示台账里最新的名字） */
+  const [draft, setDraft] = useState<{ name: string; baseName: string; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const name = draft?.name ?? space.displayName;
   const next = name.trim();
-  const changed = next !== space.displayName;
+  const changed = draft !== null && next !== draft.baseName;
+  const stale = draft !== null && draft.version !== space.version;
   const save = async () => {
-    if (!next || !changed) return;
+    if (!draft || !next || !changed) return;
     setBusy(true);
     setError(null);
     try {
@@ -73,14 +78,17 @@ function RoomNameRow({ space }: { space: Space }) {
         sourceLabel: space.sourceLabel,
         note: space.note,
         active: space.active,
-        version: space.version,
+        version: draft.version,
       });
       await invalidate(ledger);
       await qc.invalidateQueries({ queryKey: ['admin', 'room-categories'] });
       await qc.invalidateQueries({ queryKey: ['room-center'] });
+      setDraft(null);
       toast({ tone: 'success', title: `房间 ${space.code} 改名为「${next}」` });
     } catch (e) {
       setError(errorMessage(e));
+      // 被拒（多半是别人刚改过）：重取台账，下面就会提示最新的名字、可以点「用最新的」
+      void invalidate();
     } finally {
       setBusy(false);
     }
@@ -92,7 +100,10 @@ function RoomNameRow({ space }: { space: Space }) {
         aria-label={`房间 ${space.code} 的名字`}
         value={name}
         maxLength={MAX_DISPLAY_NAME}
-        onChange={(e) => setName(e.target.value)}
+        onChange={(e) => {
+          const v = e.target.value;
+          setDraft((d) => (d ? { ...d, name: v } : { name: v, baseName: space.displayName, version: space.version }));
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter') void save();
         }}
@@ -102,6 +113,21 @@ function RoomNameRow({ space }: { space: Space }) {
       <Button variant={changed ? 'primary' : 'secondary'} className="h-11" disabled={!next || !changed} loading={busy} onClick={() => void save()} data-testid={`room-name-save-${space.code}`}>
         保存
       </Button>
+      {stale && (
+        <span className="flex basis-full flex-wrap items-center gap-2 text-[13px] text-clay" data-testid={`room-name-stale-${space.code}`}>
+          这间刚被别人改成「{space.displayName}」，保存会被拒绝
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setDraft(null);
+              setError(null);
+            }}
+          >
+            用最新的
+          </Button>
+        </span>
+      )}
       {error && <span className="basis-full text-[13px] text-clay">{error}</span>}
     </li>
   );
