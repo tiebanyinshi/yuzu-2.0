@@ -53,6 +53,7 @@ import { DINING_TABS } from '../dining/DiningPage';
 import { methodOptionsOf, needsOptions, swappableOf, tierPriceOf } from '../dining/DishOptionsDialog';
 import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
+import { useSubmitLatch } from './submitLatch';
 
 /** 点给谁：手牌（或按房号找到的客人），或者一张已开台的桌 */
 type Target = { kind: 'guest'; g: DiningGuest } | { kind: 'table'; sessionId: number; name: string; guests: number; label: string };
@@ -136,6 +137,7 @@ export function OrderDeskPage() {
   const [orderNote, setOrderNote] = useState('');
   const [armed, setArmed] = useState(false); // 单里有菜时 Esc 要按两次才清空
   const cartNow = useRef(cart);
+  const latch = useSubmitLatch(); // 同步的「正在提交」锁：防连按下两单（submitLatch.ts）
   cartNow.current = cart;
   const [picking, setPicking] = useState<Picking | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -166,7 +168,9 @@ export function OrderDeskPage() {
   const parts = text.trim().match(/^(.*?)(?:\s+(\d{1,2}))?$/);
   const word = normalizeQuery(parts?.[1] ?? '');
   const qty = Math.max(1, Math.min(99, Number(parts?.[2] ?? 1) || 1));
-  const asCode = codeLike(text);
+  // 桌台看板上有这个桌名（A1、1、包1……桌名随门店起，不一定像牌号）也按找桌（Codex 审查 849d2e8）
+  const typedTable = tablesOn && !!text.trim() && (board.data?.tables ?? []).some((x) => x.name.toUpperCase() === text.trim().toUpperCase());
+  const asCode = codeLike(text) || typedTable;
   const searching = !!word && !asCode;
   const inOutlet = useMemo(() => dishes.filter((d) => d.outlet === atOutlet), [dishes, atOutlet]);
   const groups = useMemo(() => [...new Set(inOutlet.map((d) => d.group).filter(Boolean))], [inOutlet]);
@@ -694,8 +698,8 @@ export function OrderDeskPage() {
         ? `「${badLine.dish.name}」${unsellable(badLine.dish)}，请去掉`
         : `「${badLine.dish.name}」在${DINING_OUTLET_LABELS[badLine.dish.outlet]}，你的岗位不能在这里下单，请去掉`;
   const problem = picking ? `先选完${picking.dish.name}的做法` : !target ? '先感应手牌' : !cart.length ? '先点菜' : kit.ask ? '先完成右下角这一步' : lineProblem;
-  const submit = async () => {
-    if (op.locked) return;
+  const submit = async () => void (op.locked || (await latch.run(submitNow)));
+  const submitNow = async () => {
     if (problem) return toast({ tone: 'info', title: problem, body: !target ? '感应手牌，或敲手牌号、桌号、房号再回车' : !cart.length ? '敲菜名首字母，回车加入' : undefined });
     const t = target!;
     // 饮品一杯一行（需求方 2026-11-30 定，页面下单时自己拆）：水吧的饮品几杯就拆成几行，以后撤一杯只撤这一杯。带加料的、称重的不拆

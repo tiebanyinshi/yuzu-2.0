@@ -50,6 +50,10 @@ describe('播报记录后面写到没到（店主 TC-24）', () => {
     expect(callArrival(b, b.calls[1]!, T0 + 4 * 60_000)).toEqual({ text: '还没到，已叫 4 分钟', tone: 'warn', late: false });
     expect(callArrival(b, b.calls[1]!, T0 + 5 * 60_000)).toEqual({ text: '还没到，已叫 5 分钟', tone: 'bad', late: true });
   });
+  it('派钟时的自动叫号滚出看板（只带最近 10 分钟）以后，剩下的手动重叫不重新起算：从派钟时刻算（Codex 审查 849d2e8）', () => {
+    const b = board([session({ createdAt: at(0) })], [call({ id: 7, at: at(12), kind: 'manual' })]);
+    expect(callArrival(b, b.calls[0]!, T0 + 12 * 60_000)).toEqual({ text: '还没到，已叫 12 分钟', tone: 'bad', late: true });
+  });
   it('已到房：写用了几分钟；钟单不在看板上写「钟已结束」；不带钟单的不写', () => {
     const b = board([session({ status: 'serving', startedAt: at(3) })], [call({ at: at(0) }), call({ id: 2, sessionId: 9 }), call({ id: 3, sessionId: null })]);
     expect(callArrival(b, b.calls[0]!, T0)).toMatchObject({ text: '已到房，用了 3 分钟', tone: 'ok' });

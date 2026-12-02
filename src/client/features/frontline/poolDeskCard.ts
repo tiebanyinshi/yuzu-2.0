@@ -47,8 +47,15 @@ async function findBadge(uid: string): Promise<PoolTechnician | null> {
  */
 async function findTag(uid: string, canFrontdesk: boolean): Promise<TagByCard> {
   if (canFrontdesk) return api.get<TagByCard>(`/api/frontdesk/tags/by-card?uid=${encodeURIComponent(uid)}`);
-  if (TAG_CODE_PATTERN.test(normalizeCardUid(uid))) return { found: false, cardUid: uid };
-  const g = await api.get<PoolGuest>(`/api/pool/guest?uid=${encodeURIComponent(uid)}`);
+  // 先按绑定查（与 deskCard 的「先认绑定」一致，Codex 审查 849d2e8）：像牌号的芯片号（如 12345）也可能是绑过的卡；
+  // 只有服务端说这张卡没对上在店客人（404）时，才交回「没绑」，让刷卡部件再按牌号认
+  let g: PoolGuest;
+  try {
+    g = await api.get<PoolGuest>(`/api/pool/guest?uid=${encodeURIComponent(uid)}`);
+  } catch (e) {
+    if (TAG_CODE_PATTERN.test(normalizeCardUid(uid)) && e instanceof ApiError && e.status === 404) return { found: false, cardUid: uid };
+    throw e;
+  }
   return {
     found: true,
     cardUid: uid,

@@ -27,6 +27,7 @@ import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, type BarOutlet } from './barDeskModel';
 import type { useAsk } from './deskKit';
+import { useSubmitLatch } from './submitLatch';
 
 /** 点给谁：手牌（或按房号找到的客人），或者一张已开台的桌 */
 export type BarTarget = { kind: 'guest'; g: DiningGuest } | { kind: 'table'; sessionId: number; name: string; guests: number; label: string };
@@ -71,6 +72,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const [picking, setPicking] = useState<Picking | null>(null);
   const [finding, setFinding] = useState(false);
   const cartNow = useRef(cart);
+  const latch = useSubmitLatch(); // 同步的「正在提交」锁：防连按下两单（submitLatch.ts）
   cartNow.current = cart;
 
   const dishes = useMemo(() => menu.data?.dishes ?? [], [menu.data]);
@@ -85,7 +87,9 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const parts = text.trim().match(/^(.*?)(?:\s*[*×xX]\s*|\s+)(\d{1,2})$/) ?? [text.trim(), text.trim(), undefined];
   const word = normalizeQuery(parts[1] ?? '');
   const qty = Math.max(1, Math.min(99, Number(parts[2] ?? 1) || 1));
-  const asCode = codeLike(text);
+  // 桌台看板上有这个桌名（A1、1、包1……桌名随门店起，不一定像牌号）也按找桌（Codex 审查 849d2e8）
+  const typedTable = tablesOn && !!text.trim() && (board.data?.tables ?? []).some((x) => x.name.toUpperCase() === text.trim().toUpperCase());
+  const asCode = codeLike(text) || typedTable;
   const searching = !!word && !asCode;
   const inOutlet = useMemo(() => dishes.filter((d) => d.outlet === outlet), [dishes, outlet]);
   const groups = useMemo(() => [...new Set(inOutlet.map((d) => d.group).filter(Boolean))], [inOutlet]);
@@ -258,17 +262,20 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     return { dish: d, qty: n, steps, at: 0, chosen };
   };
   /** 面板里选一个（数字键或点）：单选的换成这一个、选完跳到下一组；多选的选上 / 去掉；小料按一次加一份 */
-  const pickOpt = (i: number) => {
+  /** g：点的是哪一组（触屏点别的组里的选项时带上，换组与选中在同一次更新里；数字键不带 = 当前这一组） */
+  const pickOpt = (i: number, g?: number) => {
     if (!picking) return;
-    const st = picking.steps[picking.at]!;
+    const k0 = g ?? picking.at;
+    const st = picking.steps[k0];
+    if (!st) return;
     const x = st.opts[i];
     if (!x) return info(`「${st.name}」只有 ${st.opts.length} 个选项`);
     if (x.off) return info(`「${x.label}」${x.off}`);
-    const was = picking.chosen[picking.at]!;
+    const was = picking.chosen[k0]!;
     const next =
       st.kind === 'addon' ? [...was, x.value] : st.multi ? (was.includes(x.value) ? was.filter((v) => v !== x.value) : [...was, x.value]) : was.includes(x.value) && !st.required ? [] : [x.value];
-    const at = !st.multi && picking.at < picking.steps.length - 1 ? picking.at + 1 : picking.at;
-    setPicking({ ...picking, at, chosen: picking.chosen.map((c, k) => (k === picking.at ? next : c)) });
+    const at = !st.multi && k0 < picking.steps.length - 1 ? k0 + 1 : k0;
+    setPicking({ ...picking, at, chosen: picking.chosen.map((c, k) => (k === k0 ? next : c)) });
   };
   const pickMove = (delta: number) => picking && setPicking({ ...picking, at: Math.max(0, Math.min(picking.steps.length - 1, picking.at + delta)) });
   const pickClear = () => picking && setPicking({ ...picking, chosen: picking.chosen.map((c, k) => (k === picking.at && !picking.steps[k]!.required ? [] : c)) });
@@ -418,7 +425,11 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const problem = picking ? `先选完「${picking.dish.name}」的规格` : !target ? '先感应手牌' : !cart.length ? '单里还没有东西' : kit.ask ? '先完成右下这一步' : lineProblem;
 
   const submit = async () => {
+    if (latch.held()) return info('正在下单');
     if (op.locked) return info(op.pending ? '这位客人上一单结果待确认' : '正在下单', op.pending ? '先在右栏处理「结果待确认」' : undefined);
+    await latch.run(submitNow);
+  };
+  const submitNow = async () => {
     if (problem) return info(problem, !target ? '感应手牌，或敲手牌号、桌号再回车' : !cart.length ? '敲首字母找饮品（bqcz），回车加入' : undefined);
     const t = target!;
     // 一杯一行（需求方第 3 条 A，同新版点单页）：水吧的饮品几杯就拆成几行，以后撤一杯只撤这一杯；带小料的不拆

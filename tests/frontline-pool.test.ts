@@ -202,6 +202,19 @@ describe('泡池 · 认刷卡：第三步先认工牌，不把工牌当手牌去
     expect(r.found && r.visit?.id).toBe(5);
     expect(get.mock.calls[0]![0]).toBe('/api/pool/guest?uid=E2ECC0002');
   });
+  it('没有前台查手牌权限的：像牌号的芯片号（12345）也先按绑定查，查到就是这位客人；没对上（404）才交回「没绑」再按牌号认（Codex 审查 849d2e8）', async () => {
+    get.mockResolvedValue({ visitId: 6, tagCode: 'A8063', zone: 'male', ticketName: null });
+    const r = await poolCardLookup({ mode: () => 'guest', canFrontdesk: false, badges: new Map() })('12345');
+    expect(r.found && r.tag.code).toBe('A8063');
+    expect(get.mock.calls[0]![0]).toBe('/api/pool/guest?uid=12345');
+    get.mockReset();
+    get.mockRejectedValue(new ApiError(404, 'NOT_FOUND', '这张卡不是在店客人的手牌'));
+    const miss = await poolCardLookup({ mode: () => 'guest', canFrontdesk: false, badges: new Map() })('12345');
+    expect(miss.found).toBe(false);
+    get.mockReset();
+    get.mockRejectedValue(new ApiError(404, 'NOT_FOUND', '这张卡不是在店客人的手牌'));
+    await expect(poolCardLookup({ mode: () => 'guest', canFrontdesk: false, badges: new Map() })('E2ECC0009')).rejects.toThrow('这张卡不是在店客人的手牌');
+  });
   it('手牌没有在店的客人写原因；工牌、在店的不拦', () => {
     expect(poolCardProblem(tagFound())).toBeNull();
     expect(poolCardProblem(tagFound({ state: 'free', visit: null }))).toBe(POOL_SWIPE_TEXT.noGuest('A8061'));

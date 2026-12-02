@@ -217,6 +217,43 @@ test.describe('前端线 · 柜况（新版）', () => {
     }
   });
 
+  test('结果待确认：重提被明确拒绝、柜子还没变时这一笔留着（不能断定上一笔没生效），点「已核对」才去掉', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会锁柜，只在门店电脑尺寸跑一次');
+    test.setTimeout(90_000);
+    await login(page, 'linlan');
+    try {
+      await setUp(page);
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('locker-grid')).toBeVisible();
+      const recent = page.getByTestId('locker-recent');
+      await typeEnter(page, '96101');
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-selected', 'true');
+      // 第一次锁定：服务器出错（5xx），结果待确认
+      const lockUrl = (u: URL) => /^\/api\/frontdesk\/tags\/\d+\/lock$/.test(u.pathname);
+      await page.route(lockUrl, (r) => r.fulfill({ status: 500, json: { error: { code: 'INTERNAL', message: '服务器出错' } } }));
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('locker-ask')).toContainText('锁定 EZ96101');
+      await typeEnter(page, '1');
+      await expect(recent).toContainText('结果待确认：锁定 EZ96101');
+      await expect(page.getByTestId('locker-pending')).toContainText('EZ96101');
+      // 按原内容重提：这次被明确拒绝，柜子也没锁上 → 这一笔留着，写清不能断定没生效（Codex 审查 849d2e8）
+      await page.unroute(lockUrl);
+      await page.route(lockUrl, (r) => r.fulfill({ status: 422, json: { error: { code: 'TAG_STATE', message: '这个柜现在不能锁' } } }));
+      await page.getByTestId('locker-pending-resend').click();
+      await expect(recent).toContainText('重提没做成：锁定 EZ96101');
+      await expect(recent).toContainText('不能断定上一笔没生效');
+      await expect(page.getByTestId('locker-pending')).toContainText('EZ96101');
+      expect((await tagOf(page, 'EZ96101'))?.locked).toBe(false);
+      // 核对过了点「已核对」才去掉
+      await page.unroute(lockUrl);
+      await page.getByTestId('locker-pending-dismiss').click();
+      await expect(recent).toContainText('已核对：锁定 EZ96101');
+      await expect(page.getByTestId('locker-pending')).toHaveCount(0);
+    } finally {
+      await tearDown(page);
+    }
+  });
+
   test('刷卡：滴手牌 = 找到这张牌的柜；再滴「本次已刷」；没绑的写去绑；问原因时不读；手敲 8 位照旧', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会绑卡，只在门店电脑尺寸跑一次');
     test.setTimeout(120_000);

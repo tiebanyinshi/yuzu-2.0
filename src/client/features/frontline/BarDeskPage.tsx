@@ -437,7 +437,8 @@ function BarDesk() {
       amount: line.amount,
       status,
       outlet: line.outlet,
-      withAddons: false,
+      // 点菜单上撤一杯：挂在它上面、还没退的小料一起退（同制作屏，Codex 审查 849d2e8）；点的是小料那一行时它下面没有小料，服务端不多退
+      withAddons: true,
       kitchenId: null,
     });
   };
@@ -1029,7 +1030,7 @@ function BarDesk() {
                 {ord.picking ? (
                   <PickPanel
                     p={ord.picking}
-                    onOpt={(i) => ord.pickOpt(i)}
+                    onOpt={(i, k) => ord.pickOpt(i, k)}
                     onStep={(i) => ord.setPicking({ ...ord.picking!, at: i })}
                     onAdd={() => ord.pickNext(true)}
                     onCancel={() => ord.pickCancel()}

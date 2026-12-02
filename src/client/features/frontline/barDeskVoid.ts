@@ -82,7 +82,8 @@ export async function lineOfCup(k: KitchenItem, sameName: readonly KitchenItem[]
         twins.findIndex((x) => x.id === k.id),
       )
     ] ?? lines[0];
-  return line ? { billLineId: line.billLineId, amount: line.amount, withAddons: false } : null;
+  // 已取走的：点菜单不带「挂在哪一杯上」，照「还没上的」一样带上 withAddons（服务端只退挂在这一行上、还没退的小料，没有就不动；Codex 审查 849d2e8）
+  return line ? { billLineId: line.billLineId, amount: line.amount, withAddons: true } : null;
 }
 
 /** 退菜规则里这一页要用的两样：小额退菜上限、首杯赠开没开（看板带的 rules） */

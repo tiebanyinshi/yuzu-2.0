@@ -85,10 +85,13 @@ export type Tone = 'ok' | 'warn' | 'bad' | 'off';
 /** 这一次叫号叫的那张钟单还在不在看板上、是什么样 */
 export const sessionOfCall = (board: ClockroomBoard, c: ClockCall): BoardSession | null => (c.sessionId ? (board.sessions.find((s) => s.id === c.sessionId) ?? null) : null);
 
-/** 这张钟单第一次叫号（「已叫几分钟」从这一次算；看板只带最近 10 分钟的叫号，更早的从派钟时刻算） */
+/**
+ * 这张钟单第一次叫号（「已叫几分钟」从这一次算）：只认派钟时的自动叫号；看板只带最近 10 分钟（至多 30 条）的叫号，
+ * 自动叫号滚出去以后剩下的手动重叫不能当成第一次（12:00 派钟、12:12 重叫，应是已叫 12 分钟，Codex 审查 849d2e8），这时从派钟时刻算
+ */
 export function firstCalledAt(board: ClockroomBoard, s: BoardSession): string {
   let hit: ClockCall | null = null;
-  for (const c of board.calls) if (c.sessionId === s.id && (!hit || c.id < hit.id)) hit = c;
+  for (const c of board.calls) if (c.sessionId === s.id && c.kind === 'dispatch' && (!hit || c.id < hit.id)) hit = c;
   return hit && new Date(hit.at).getTime() >= new Date(s.createdAt).getTime() ? hit.at : s.createdAt;
 }
 

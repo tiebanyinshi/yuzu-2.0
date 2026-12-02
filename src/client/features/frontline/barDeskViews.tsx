@@ -295,7 +295,7 @@ function CartRow({ l, on, onPick }: { l: CartLine & { dish: MenuDish | null }; o
 }
 
 /** 杯型 / 温度 / 糖度 / 小料一屏选（数字键选这一组、选完跳下一组，Enter 下一组、最后加入，Esc 不加）；「加入」「不加」两个按钮（触屏） */
-export function PickPanel({ p, onOpt, onStep, onAdd, onCancel }: { p: Picking; onOpt: (i: number) => void; onStep: (i: number) => void; onAdd: () => void; onCancel: () => void }) {
+export function PickPanel({ p, onOpt, onStep, onAdd, onCancel }: { p: Picking; onOpt: (i: number, group: number) => void; onStep: (i: number) => void; onAdd: () => void; onCancel: () => void }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4" data-testid="bar-pick">
       <h3 className="text-[16px] font-bold">
@@ -318,7 +318,7 @@ export function PickPanel({ p, onOpt, onStep, onAdd, onCancel }: { p: Picking; o
                   <button
                     key={x.value}
                     type="button"
-                    onClick={() => (onStep(k), onOpt(i))}
+                    onClick={() => onOpt(i, k)}
                     className={cn(
                       'flex min-h-9 items-center gap-1.5 rounded-[10px] border px-2.5 text-[13px]',
                       picked ? 'border-pine bg-card font-bold' : 'border-line bg-paper-2',

@@ -228,12 +228,21 @@ function LockerDesk() {
     } catch (raw) {
       const e = notSentAsRejection(raw);
       if (isRejected(e)) {
-        // 重提被明确拒绝：再看一眼柜子，已经是要的样子就是上一笔已经生效（例如锁过的回「已经是锁定状态」）
+        // 重提被明确拒绝（或这次没发出去）：不能断定上一笔不会生效（AGENTS「原样重提被明确拒绝时同样不能断定」，Codex 审查 849d2e8）。
+        // 只有在这一笔之后取回的手牌板上柜子已经是要的样子，才按做成了去掉；别的（取板失败、还没变）都留着，等核对或「已核对」
         const r = await boardQ.refetch();
-        const t = r.data?.tags.find((x) => x.id === p.tagId);
-        lockerDeskPending.remove(p.id);
-        if (t && tagOpDone(p.op, t)) say({ title: `核对过了：${TAG_OP_LABELS[p.op]} ${p.code} 已经生效`, body: afterText(t), code: p.code, tone: 'ok' });
-        else say({ title: `${p.code} 没${TAG_OP_LABELS[p.op]}`, body: e.message, code: p.code, tone: 'error' });
+        const fresh = r.data && r.dataUpdatedAt > Date.parse(p.at) ? r.data : null;
+        const t = fresh?.tags.find((x) => x.id === p.tagId);
+        if (t && tagOpDone(p.op, t)) {
+          lockerDeskPending.remove(p.id);
+          say({ title: `核对过了：${TAG_OP_LABELS[p.op]} ${p.code} 已经生效`, body: afterText(t), code: p.code, tone: 'ok' });
+        } else
+          say({
+            title: `重提没做成：${TAG_OP_LABELS[p.op]} ${p.code}`,
+            body: `${e.message}。不能断定上一笔没生效（这几项还没有操作编号，作废登记暂未开放）：这一笔留着，核对过柜子再点「已核对」`,
+            code: p.code,
+            tone: 'warn',
+          });
       } else say({ title: `重提还是没收到结果：${TAG_OP_LABELS[p.op]} ${p.code}`, body: '这一笔留着，手牌板刷新后自动核对', code: p.code, tone: 'warn' });
     } finally {
       setBusy(false);

@@ -265,8 +265,16 @@ test.describe('前端线 · 吧台（新版）', () => {
       await expect(page.getByTestId('bar-title')).toContainText('果吧');
       await page.getByTestId(`bar-dish-${FRUIT.name}`).click();
       await input.focus();
+      // 连按两次回车只下一单（Codex 审查 849d2e8）：带加急的单下单前先查一次「还没上的」，把那一下放慢，期间再按一次回车
+      const slowGuest = (u: URL) => u.pathname === '/api/dining/guest';
+      await page.route(slowGuest, async (r) => {
+        await new Promise((ok) => setTimeout(ok, 800));
+        await r.continue();
+      });
+      await page.keyboard.press('Enter');
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('bar-recent')).toContainText(`已下单 手牌 ${g!.code}`, { timeout: 15_000 });
+      await page.unroute(slowGuest);
       const no = await lastPickup(page, g!.visitId);
       await expect(page.getByTestId('bar-recent')).toContainText(`取餐号 ${no}`);
       // 一杯一行：三杯拆成三行，加急补标上了
