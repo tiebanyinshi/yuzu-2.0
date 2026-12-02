@@ -21,7 +21,7 @@ import { WorkbenchPage } from './features/workbench/WorkbenchPage';
 import { FrontdeskPage } from './features/frontdesk/FrontdeskPage';
 import { DeskLayout } from './features/frontdesk/desk';
 import { ADMIN_SECTIONS } from '@shared/admin';
-import { adminRoutes } from './features/admin/AdminPage';
+import { adminRoutes, erpBoardAdminRoutes } from './features/admin/AdminPage';
 import { homeIsEmenu } from './lib/landing';
 import { useCan, useOptionalSession } from './lib/session';
 import { useErpAccess } from './features/erp/access';
@@ -391,63 +391,65 @@ const router = createBrowserRouter([
   { path: '/admin', element: <AuthGate shell="admin" />, children: adminRoutes },
   // ERP 工作区（v0.7.3）：首页、模块设置、营业数据，以及库存、采购、货款、待办（原来的地址不变，门店主导航里不再有）。
   // 页面属于哪个模块按注册表（@shared/erp）里的页面前缀认，模块关着时 ERP 外壳提示没有开启
-  {
-    path: '/erp',
-    element: <AuthGate shell="erp" />,
-    children: [
-      { index: true, element: <ErpHome /> },
-      // 8.0.18：ERP 的规则收成「ERP 设置」；模块设置、营业数据、员工食堂、安保巡场的旧地址跳到新位置（docs/IA_V8017.md 第 3.3 节）
-      { path: 'settings/:tab?', element: <ErpSettingsPage /> },
-      { path: 'modules', element: <ErpModulesMoved /> },
-      { path: 'revenue', element: <Navigate to="/admin/dashboard/revenue" replace /> },
-      { path: 'expenses', element: <ExpensesPage /> },
-      { path: 'expenses/new', element: <ClaimFormPage /> },
-      // 费用预算与进项发票台账（8.0.3）
-      { path: 'expenses/budgets', element: <BudgetsPage /> },
-      { path: 'invoices', element: <InvoicesPage /> },
-      { path: 'sales-invoices', element: <SalesInvoicesPage /> },
-      { path: 'bank', element: <BankPage /> },
-      { path: 'receivables', element: <ReceivablesPage /> },
-      { path: 'assets', element: <AssetsPage /> },
-      // 布草洗涤（8.0.20）
-      { path: 'linen', element: <LinenPage /> },
-      { path: 'petty', element: <PettyPage /> },
-      { path: 'petty/accounts', element: <PettyAccountsPage /> },
-      // 备用金申用（8.1.42 并进备用金，docs/V8142_PETTY.md）；/erp/pool 是 8.1.9–8.1.41 的旧地址，收藏的链接转过来
-      { path: 'petty/uses', element: <PettyUsesPage /> },
-      { path: 'pool', element: <Navigate to="/erp/petty/uses" replace /> },
-      { path: 'requests', element: <RequestsPage /> },
-      // 采购商城（8.1.32，docs/MALL_V8132.md）：选品比价、清单、自主申请、我的需求、需求池、SKU 维护
-      { path: 'shop/*', element: <ShopPage /> },
-      { path: 'dept-stock', element: <DeptStockPage /> },
-      { path: 'dept-stock/new/:type', element: <DeptDocFormPage /> },
-      { path: 'dept-stock/docs/:id/edit', element: <DeptDocFormPage /> },
-      { path: 'requests/new', element: <RequestFormPage mode="new" /> },
-      { path: 'requests/import', element: <RequestSheetImportPage /> },
-      { path: 'requests/:id/edit', element: <RequestFormPage mode="edit" /> },
-      { path: 'ledger', element: <PurchaseLedgerPage /> },
-      { path: 'audit', element: <AuditPage /> },
-      { path: 'legacy', element: <LegacyPage /> },
-      // 合同与法务审查（v0.7.31）
-      { path: 'contracts', element: <ContractsPage /> },
-      { path: 'contracts/new', element: <ContractFormPage mode="new" /> },
-      { path: 'contracts/:id', element: <ContractDetailPage /> },
-      { path: 'contracts/:id/edit', element: <ContractFormPage mode="edit" /> },
-      { path: 'contracts/:id/change', element: <ContractFormPage mode="change" /> },
-      { path: 'contracts/:id/changes/:changeId/edit', element: <ContractFormPage mode="change-edit" /> },
-      // 付款流（v0.7.32）
-      { path: 'payments', element: <PaymentsPage /> },
-      { path: 'payments/requests/new', element: <PaymentRequestFormPage /> },
-      { path: 'payments/requests/:id', element: <PaymentRequestPage /> },
-      // 员工食堂 · 柚子饭堂（docs/CANTEEN.md）
-      { path: 'canteen', element: <Navigate to="/admin/canteen" replace /> },
-      { path: 'patrol', element: <Navigate to="/admin/patrol" replace /> },
-      { path: '*', element: <Navigate to="/erp" replace /> },
-    ],
-  },
+  // 8.3.7（店主 2026-12-02）：ERP 的页面挂在同一个外壳下（一个不带地址的父路由），换页时左边的侧栏不重新挂载、只换右边的内容区；
+  // 归 ERP 的四个后台分区（/admin/stores、/admin/integrations、/admin/opening、/admin/audit）也在这一组里
   {
     element: <AuthGate shell="erp" />,
     children: [
+      {
+        path: '/erp',
+        children: [
+          { index: true, element: <ErpHome /> },
+          // 8.0.18：ERP 的规则收成「ERP 设置」；模块设置、营业数据、员工食堂、安保巡场的旧地址跳到新位置（docs/IA_V8017.md 第 3.3 节）
+          { path: 'settings/:tab?', element: <ErpSettingsPage /> },
+          { path: 'modules', element: <ErpModulesMoved /> },
+          { path: 'revenue', element: <Navigate to="/admin/dashboard/revenue" replace /> },
+          { path: 'expenses', element: <ExpensesPage /> },
+          { path: 'expenses/new', element: <ClaimFormPage /> },
+          // 费用预算与进项发票台账（8.0.3）
+          { path: 'expenses/budgets', element: <BudgetsPage /> },
+          { path: 'invoices', element: <InvoicesPage /> },
+          { path: 'sales-invoices', element: <SalesInvoicesPage /> },
+          { path: 'bank', element: <BankPage /> },
+          { path: 'receivables', element: <ReceivablesPage /> },
+          { path: 'assets', element: <AssetsPage /> },
+          // 布草洗涤（8.0.20）
+          { path: 'linen', element: <LinenPage /> },
+          { path: 'petty', element: <PettyPage /> },
+          { path: 'petty/accounts', element: <PettyAccountsPage /> },
+          // 备用金申用（8.1.42 并进备用金，docs/V8142_PETTY.md）；/erp/pool 是 8.1.9–8.1.41 的旧地址，收藏的链接转过来
+          { path: 'petty/uses', element: <PettyUsesPage /> },
+          { path: 'pool', element: <Navigate to="/erp/petty/uses" replace /> },
+          { path: 'requests', element: <RequestsPage /> },
+          // 采购商城（8.1.32，docs/MALL_V8132.md）：选品比价、清单、自主申请、我的需求、需求池、SKU 维护
+          { path: 'shop/*', element: <ShopPage /> },
+          { path: 'dept-stock', element: <DeptStockPage /> },
+          { path: 'dept-stock/new/:type', element: <DeptDocFormPage /> },
+          { path: 'dept-stock/docs/:id/edit', element: <DeptDocFormPage /> },
+          { path: 'requests/new', element: <RequestFormPage mode="new" /> },
+          { path: 'requests/import', element: <RequestSheetImportPage /> },
+          { path: 'requests/:id/edit', element: <RequestFormPage mode="edit" /> },
+          { path: 'ledger', element: <PurchaseLedgerPage /> },
+          { path: 'audit', element: <AuditPage /> },
+          { path: 'legacy', element: <LegacyPage /> },
+          // 合同与法务审查（v0.7.31）
+          { path: 'contracts', element: <ContractsPage /> },
+          { path: 'contracts/new', element: <ContractFormPage mode="new" /> },
+          { path: 'contracts/:id', element: <ContractDetailPage /> },
+          { path: 'contracts/:id/edit', element: <ContractFormPage mode="edit" /> },
+          { path: 'contracts/:id/change', element: <ContractFormPage mode="change" /> },
+          { path: 'contracts/:id/changes/:changeId/edit', element: <ContractFormPage mode="change-edit" /> },
+          // 付款流（v0.7.32）
+          { path: 'payments', element: <PaymentsPage /> },
+          { path: 'payments/requests/new', element: <PaymentRequestFormPage /> },
+          { path: 'payments/requests/:id', element: <PaymentRequestPage /> },
+          // 员工食堂 · 柚子饭堂（docs/CANTEEN.md）
+          { path: 'canteen', element: <Navigate to="/admin/canteen" replace /> },
+          { path: 'patrol', element: <Navigate to="/admin/patrol" replace /> },
+          { path: '*', element: <Navigate to="/erp" replace /> },
+        ],
+      },
+      ...erpBoardAdminRoutes,
       // 库管入库与台账导入（8.1.9）
       { path: 'inventory/direct/new', element: <DirectDocFormPage /> },
       { path: 'inventory/direct/import', element: <LedgerImportPage /> },
