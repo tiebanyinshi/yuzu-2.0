@@ -57,7 +57,7 @@ export type VoidSay = (r: { tone: 'ok' | 'err' | 'wait'; title: string; sub?: st
 const whoText = (w: VoidWho) => (w.kind === 'guest' ? `手牌 ${w.tagCode}` : `桌 ${w.name}`);
 
 /**
- * 制作屏上的一杯对上账单的明细：出品单带着它的明细编号（billLineId，8.3.13）。没上的照「还没上的」取金额与小料；
+ * 制作屏上的一杯对上账单的明细：出品单带着它的明细编号（billLineId，8.3.14）。没上的照「还没上的」取金额与小料；
  * 已取的到点菜单里按同一个明细编号找（不再按同名第几杯猜：看板只带最近 30 条已上的，较早的滚出去以后序号会错位，Codex 审查 ed038fe），
  * 找不到（已经退了、点菜单没有这一行）交回 null，页面请到点菜单里撤
  */

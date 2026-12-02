@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { Ban, CircleCheck, CircleX, CornerUpLeft, FilePlus2, Handshake, Pencil, RotateCcw, Send, Truck, Undo2, X } from 'lucide-react';
-import { COUNT_REASON_LABELS, COUNT_REASONS, INV_DOC_META, type CountReason, type InvDoc } from '@shared/inventory';
+import { COUNT_REASON_LABELS, COUNT_REASONS, INV_DOC_META, measureOf, RECEIPT_MEASURE_LABELS, type CountReason, type InvDoc } from '@shared/inventory';
 import { formatQty } from '@shared/quantity';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
@@ -369,6 +369,12 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
                     {Number(l.holdMilli) > 0 && (
                       <p className="col-span-full text-ink-2" data-testid="doc-line-hold">
                         待判 / 待检 {formatQty(Number(l.holdMilli))} {l.inventoryUnit}（暂不入库；验完合格的再做一张收货单）
+                      </p>
+                    )}
+                    {doc.docType === 'receipt' && (
+                      <p className="col-span-full text-ink-3" data-testid="doc-line-measure">
+                        {RECEIPT_MEASURE_LABELS[measureOf(l, l.weighed)]}
+                        {measureOf(l, l.weighed) === 'weight' ? `（${l.inventoryUnit}）` : ''}
                       </p>
                     )}
                     {(l.batchNo || l.expiresOn) && (

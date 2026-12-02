@@ -3,6 +3,7 @@
 // 账号：店主 linlan / 物资经办 lixiao / 采购 zhouyi / 对账付款 qianfen，密码 yuzu2026。会改演示数据，断言都用相对变化。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
+import { receiptPhotoIds } from './receipt-photo';
 
 const PASSWORD = 'yuzu2026';
 
@@ -46,6 +47,8 @@ async function ownerSetup(page: Page) {
       await post(page, '/api/inventory/docs', {
         clientKey: crypto.randomUUID(),
         docType: 'receipt',
+
+        photoImageIds: await receiptPhotoIds(page.request),
         docDate: today,
         supplierId: sup.id,
         purchaseOrderId: po.id,

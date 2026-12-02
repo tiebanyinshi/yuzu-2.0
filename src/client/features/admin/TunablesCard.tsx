@@ -48,6 +48,7 @@ const GROUPS: { title: string; code: string; scope: Scope; fields: FieldDef[] }[
       { key: 'contractRemindDays', label: '合同结束日前几天提醒', hint: '进 ERP 待办（C11）', unit: '天' },
       { key: 'pdfMaxMb', label: 'PDF 每份最大（MB）', hint: '签约供应商合同、收货附件、发票附件（CG08，最多 10）', unit: 'MB' },
       { key: 'receiptAttachmentsMax', label: '每张收货单最多几份附件', hint: 'CG11', unit: '份' },
+      { key: 'receiptPhotosMin', label: '确认收货至少几张验收照片', hint: 'ERP V1.1 FR-07；填 0 可以免拍', unit: '张' },
     ],
   },
   {

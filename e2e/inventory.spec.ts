@@ -5,6 +5,7 @@
 import { expect, request, test, type Page } from '@playwright/test';
 import { navItem } from './nav';
 import { passPortal } from './portal';
+import { addReceiptPhoto, receiptPhotoIds } from './receipt-photo';
 
 const PASSWORD = 'yuzu2026';
 
@@ -62,6 +63,8 @@ async function topUp(baseURL: string, materialCode: string, supplierCode: string
       data: {
         clientKey: crypto.randomUUID(),
         docType: 'receipt',
+
+        photoImageIds: await receiptPhotoIds(api),
         docDate: me.calendarToday,
         supplierId,
         purchaseOrderId: order.id,
@@ -207,6 +210,10 @@ test.describe('库存与采购流程', () => {
     await page.getByRole('button', { name: new RegExp(poNo) }).click();
     await page.getByRole('button', { name: '按单收货' }).click();
     await expect(page.getByText(`按采购单 ${poNo} 收货`)).toBeVisible();
+    // 验收拍照（8.3.13 FR-07）：演示库默认至少 1 张，没拍不能确认收货
+    await expect(page.getByRole('button', { name: /确认收货/ })).toBeDisabled();
+    await expect(page.getByText('请拍至少 1 张验收照片')).toBeVisible();
+    await addReceiptPhoto(page);
     // 店主 2026-11-10（CG10）：采购不参与库管收货，一起验收的采购改成选填（没选也能提交）；要一起验收的照旧能选
     await expect(page.getByRole('button', { name: /确认收货/ })).toBeEnabled();
     // 8.2.32 R8：选项写「姓名（岗位）」

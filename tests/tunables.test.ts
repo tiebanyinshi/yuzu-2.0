@@ -29,8 +29,10 @@ describe('可调的数值（8.0.7 A1）', () => {
   it('默认与原来写死的一样，会话里带着；只改提交的项，不合格的拒绝，改动进规则总表', async () => {
     const s = (await api(ctx.app, ctx.owner, 'GET', '/api/settings')).body;
     // 企业微信周推 8.0.20 起默认开；用例的基线把它关着（tests/helpers.ts 的 legacySwitchesOff），默认值在 switches-default 里核对
-    expect(s).toMatchObject({ ...DEFAULT_TUNABLES, wecomWeeklyPush: false });
+    // 确认收货至少几张验收照片 8.3.13 起默认 1；用例的基线设成 0（免拍，tests/helpers.ts）
+    expect(s).toMatchObject({ ...DEFAULT_TUNABLES, wecomWeeklyPush: false, receiptPhotosMin: 0 });
     expect(DEFAULT_TUNABLES.wecomWeeklyPush).toBe(true);
+    expect(DEFAULT_TUNABLES.receiptPhotosMin).toBe(1);
     expect(s).toMatchObject({
       approvalBatchMaxCents: 500_000,
       approvalBatchMax: 50,
@@ -40,6 +42,7 @@ describe('可调的数值（8.0.7 A1）', () => {
       contractRemindDays: 60,
       pdfMaxMb: 10,
       receiptAttachmentsMax: 9,
+      receiptPhotosMin: 0, // 默认 1；用例的公共设置里设成 0（免拍，tests/helpers.ts）
       mpFoodMaxQuantity: 20,
       mpFoodMaxTotalCents: 50_000,
       platformBackfillDays: 31,

@@ -61,6 +61,9 @@ export async function setup(options: { keepDefaultSwitches?: boolean } = {}): Pr
   // 「收款前必须先开班」（R1.2）默认开启；之前的用例按开班可选的口径编写，这里关闭，
   // 开启时的行为由 tests/r1-funds.test.ts 单独验证（openShiftRequired(ctx) 重新开启）
   await sql`INSERT INTO settings (key, value) VALUES ('require_open_shift', 'false'::jsonb)`;
+  // 确认收货至少几张验收照片（8.3.13 ERP V1.1 FR-07）默认 1；之前的用例收货不拍照，这里设成 0（免拍），
+  // 要照片时的行为由 tests/erp-v8313.test.ts 单独验证（设回 1）
+  await sql`INSERT INTO settings (key, value) VALUES ('receipt_photos_min', '0'::jsonb)`;
   // 会员体系 v2（v0.7.23）的首充 / 续充最低默认 5,000 元；之前的用例按小额充值编写，这里设成不限，
   // 最低充值的行为由 tests/membership.test.ts 单独验证（那里按需改回）
   await sql`INSERT INTO settings (key, value) VALUES ('membership_rules', ${sql.json({ firstRechargeMinCents: 0, topUpMinCents: 0 })})`;
@@ -492,6 +495,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '787_academy_review_shown_answer.sql',
   '788_room_category_code_prefix.sql',
   '789_erp_barcode_arrival.sql',
+  '790_receipt_measure.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

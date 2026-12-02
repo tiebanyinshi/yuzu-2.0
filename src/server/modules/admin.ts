@@ -1310,6 +1310,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
   tun('contract_remind_days', 'erp', '合同到期提醒', (v: number) => `结束日前 ${v} 天`, 'C11');
   tun('pdf_max_mb', 'inventory', 'PDF 每份最大', n('MB'), 'CG08；签约供应商合同、收货附件、发票附件');
   tun('receipt_attachments_max', 'inventory', '每张收货单最多附件', n('份'), 'CG11');
+  tun('receipt_photos_min', 'inventory', '确认收货至少验收照片', (v: number) => (v === 0 ? '可以免拍' : `${v} 张`), 'ERP V1.1 FR-07；0 = 可以免拍');
   tun('mp_food_max_quantity', 'dining', '扫码点餐一单最多', n('份'), 'N1');
   tun('mp_food_max_total_cents', 'dining', '扫码点餐一单最多金额', (v: number) => formatYuan(v), 'N1');
   tun('platform_backfill_days', 'frontdesk', '平台核销最早补到', (v: number) => `${v} 天前`, 'N6');
