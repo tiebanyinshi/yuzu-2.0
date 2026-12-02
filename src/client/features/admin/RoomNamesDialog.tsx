@@ -100,6 +100,8 @@ function RoomNameRow({ space }: { space: Space }) {
         aria-label={`房间 ${space.code} 的名字`}
         value={name}
         maxLength={MAX_DISPLAY_NAME}
+        // 保存期间不让改（Codex 审查 582c463）：否则保存成功清草稿时会把这期间新输入的名字一起清掉
+        disabled={busy}
         onChange={(e) => {
           const v = e.target.value;
           setDraft((d) => (d ? { ...d, name: v } : { name: v, baseName: space.displayName, version: space.version }));

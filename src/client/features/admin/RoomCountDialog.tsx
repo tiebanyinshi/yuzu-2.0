@@ -38,7 +38,9 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
   const invalidate = useInvalidateSpaces();
   const ledger = useSpaceLedger();
   const [businessType, setBusinessType] = useState(category.businessTypes[0] ?? '');
-  const current = counts.get(businessType) ?? 0;
+  // 现有几间（Codex 审查 582c463）：先用打开时的数，预览回来以后以服务端读到的为准——
+  // 别人在这期间加了或停了同业态的房间，「设成几间」= 最新的现有 + 新建，新建的间数始终等于填的数
+  const [current, setCurrent] = useState(counts.get(businessType) ?? 0);
   const [add, setAdd] = useState(1);
   const [floorId, setFloorId] = useState<number | null>(null);
   const [zoneId, setZoneId] = useState<number | null>(null);
@@ -56,6 +58,7 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
     setPrefix(d.prefix);
     setNamePrefix(d.namePrefix);
     setAdd(1);
+    setCurrent(counts.get(businessType) ?? 0);
     setStart('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [businessType]);
@@ -97,7 +100,12 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
     enabled: !!valid && debounced === bodyKey,
     retry: false,
   });
-  const p = valid && debounced === bodyKey ? preview.data : undefined;
+  useEffect(() => {
+    if (preview.data && preview.data.businessType === businessType && preview.data.current !== current) setCurrent(preview.data.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview.data]);
+  // 预览的现有数与这里用的对不上时（刚同步了最新的数，新的预览还在路上）不给保存
+  const p = valid && debounced === bodyKey && preview.data?.current === current ? preview.data : undefined;
 
   const save = async () => {
     if (!p || !p.create || p.taken.length) return;
