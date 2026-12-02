@@ -5,7 +5,8 @@
 //   node scripts/review-budget.mjs --pr <号> --post                          写：更新 PR 上的「审查名额」评论（.github/workflows/review-budget.yml 用）
 //
 // 怎么数（与 yuzu-local-control 的总协调同一口径）：
-//   · 一轮 = Codex 交回一次代码审查结果：有问题的（PR 审查「💡 Codex Review」）或没问题的（评论「Codex Review: Didn't find any major issues」）；
+//   · 一轮 = Codex 交回一次代码审查结果：有问题的（PR 审查「💡 Codex Review」）或没问题的（评论「Codex Review: Didn't find any major issues」，
+//     开 PR 时那次没问题的只更新摘要评论 codex-review-state，摘要里审完、别处没算过的提交补算一轮）；
 //     安全审查（🛡️ Codex Security Review）不占名额。
 //   · 最后一次结果之后还有人评论了 `@codex review`：这一轮正在审，算已用。
 //   · 还没有任何结果、PR 也不是草稿：给开 PR 时自动触发的那一次留 1 轮。
@@ -23,17 +24,34 @@ const FINDINGS = /###\s*💡\s*Codex Review/;
 const CLEAN = /Codex Review:\s*Didn't find any major issues/i;
 const REQUEST = /(?<![\w.])@codex\s+review\b/i; // 「【主线·开发】@codex review」前面是全角括号，不能要求前面是空白
 const REVIEWED = /\*\*Reviewed commit:\*\*\s*`([0-9a-f]{7,40})`/;
+const STATE = /<!-- codex-review-state:v1 (\{[^\n]*\}) -->/;
 
 const isBot = (user) => !user || user.type === 'Bot' || (user.login ?? '').endsWith('[bot]');
 
 /**
  * 已用几轮（纯函数，方便单测）。
- * reviews：PR 审查（user、body、commit_id、submitted_at）；comments：PR 的普通评论（user、body、created_at）；draft：是不是草稿
+ * reviews：PR 审查（user、body、commit_id、submitted_at）；comments：PR 的普通评论（user、body、created_at、updated_at）；draft：是不是草稿
  */
 export function countRounds({ reviews = [], comments = [], draft = false }) {
   const outcomes = [];
   for (const r of reviews) if (r.user?.login === CODEX_BOT && r.submitted_at && FINDINGS.test(r.body ?? '')) outcomes.push({ at: r.submitted_at, sha: r.commit_id ?? null, findings: true });
   for (const c of comments) if (c.user?.login === CODEX_BOT && CLEAN.test(c.body ?? '')) outcomes.push({ at: c.created_at, sha: REVIEWED.exec(c.body)?.[1] ?? null, findings: false });
+  // 开 PR 时自动的那次审查没问题时只更新摘要评论（codex-review-state），不另发结果：摘要里审完的提交还没算过的，补算一轮
+  for (const c of comments) {
+    if (c.user?.login !== CODEX_BOT) continue;
+    const state = STATE.exec(c.body ?? '');
+    if (!state) continue;
+    let review;
+    try {
+      review = JSON.parse(state[1]).code_review ?? {};
+    } catch {
+      continue;
+    }
+    const sha = review.commit_sha;
+    if (review.status !== 'completed' || !/^[0-9a-f]{40}$/.test(sha ?? '')) continue;
+    if (outcomes.some((o) => o.sha && (sha.startsWith(o.sha) || o.sha.startsWith(sha)))) continue;
+    outcomes.push({ at: c.updated_at ?? c.created_at, sha, findings: Boolean(review.has_any_findings) });
+  }
   outcomes.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   const lastAt = outcomes.length ? outcomes[outcomes.length - 1].at : '';
   const requests = comments.filter((c) => !isBot(c.user) && REQUEST.test(c.body ?? '')).map((c) => c.created_at);

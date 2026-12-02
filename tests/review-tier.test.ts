@@ -37,7 +37,11 @@ const t = tierModule as {
 const b = budgetModule as {
   CODEX_BOT: string;
   MARKER: string;
-  countRounds: (input: { reviews?: { user: User; body: string; commit_id: string; submitted_at: string }[]; comments?: { user: User; body: string; created_at: string }[]; draft?: boolean }) => Rounds;
+  countRounds: (input: {
+    reviews?: { user: User; body: string; commit_id: string; submitted_at: string }[];
+    comments?: { user: User; body: string; created_at: string; updated_at?: string }[];
+    draft?: boolean;
+  }) => Rounds;
   renderBudget: (input: { tier: Tier; rounds: Rounds; head: string }) => string;
 };
 const p = planModule as {
@@ -130,6 +134,19 @@ describe('审查名额', () => {
     expect(r).toMatchObject({ used: 2, pending: true });
     const botOnly = b.countRounds({ reviews: [findings(SHA_A, '2026-12-02T10:00:00Z')], comments: [request('2026-12-02T10:40:00Z', { login: 'github-actions[bot]', type: 'Bot' })] });
     expect(botOnly).toMatchObject({ used: 1, pending: false });
+  });
+
+  it('开 PR 时那次没问题只更新摘要评论：补算一轮；摘要里的提交已经算过的不重复算', () => {
+    const summary = (sha: string, findingsFlag: boolean) => ({
+      user: bot(),
+      body: `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${sha}","has_any_findings":${findingsFlag},"status":"completed"}} -->`,
+      created_at: '2026-12-02T09:00:00Z',
+      updated_at: '2026-12-02T09:30:00Z',
+    });
+    expect(b.countRounds({ comments: [summary(HEAD, false)] })).toMatchObject({ used: 1, reservedNative: false });
+    expect(b.renderBudget({ tier: t.reviewTier([code('src/client/a.tsx', 5)]), rounds: b.countRounds({ comments: [summary(HEAD, false)] }), head: HEAD })).toContain('可以合并');
+    expect(b.countRounds({ reviews: [findings(SHA_A, '2026-12-02T10:00:00Z')], comments: [summary(SHA_A, true)] }).used).toBe(1);
+    expect(b.countRounds({ comments: [clean(SHA_B, '2026-12-02T11:00:00Z'), summary(SHA_B, false)] }).used).toBe(1);
   });
 
   it('还没有结果：不是草稿时给开 PR 那一次留一轮，草稿不留', () => {
