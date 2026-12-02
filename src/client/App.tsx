@@ -39,6 +39,12 @@ const RoomDeskPage = lazyPage(() => import('./features/frontline/RoomDeskPage').
 // 前端线第三波第 1 组：休闲娱乐、沽清整页换新，先放 /crm/new/*
 const LeisureDeskPage = lazyPage(() => import('./features/frontline/LeisureDeskPage').then((m) => m.LeisureDeskPage));
 const SoldoutDeskPage = lazyPage(() => import('./features/frontline/SoldoutDeskPage').then((m) => m.SoldoutDeskPage));
+// 前端线第三波第 2–4 组：客诉台账、餐厅入口、桌台、平板点餐与上菜、后厨出品整页换新，先放 /crm/new/*
+const ComplaintDeskPage = lazyPage(() => import('./features/frontline/ComplaintDeskPage').then((m) => m.ComplaintDeskPage));
+const MealGateDeskPage = lazyPage(() => import('./features/frontline/MealGateDeskPage').then((m) => m.MealGateDeskPage));
+const TableDeskPage = lazyPage(() => import('./features/frontline/TableDeskPage').then((m) => m.TableDeskPage));
+const TabletDeskPage = lazyPage(() => import('./features/frontline/TabletDeskPage').then((m) => m.TabletDeskPage));
+const KitchenDeskPage = lazyPage(() => import('./features/frontline/KitchenDeskPage').then((m) => m.KitchenDeskPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
 const LockersPage = lazyPage(() => import('./features/frontdesk/LockersPage').then((m) => m.LockersPage));
 const ComplaintsPage = lazyPage(() => import('./features/frontdesk/ComplaintsPage').then((m) => m.ComplaintsPage));
@@ -518,6 +524,11 @@ const router = createBrowserRouter([
       // 前端线第三波第 1 组：休闲娱乐、沽清的新版（旧版的地址与页面不动）
       { path: 'new/leisure', element: <LeisureDeskPage /> },
       { path: 'new/soldout', element: <SoldoutDeskPage /> },
+      { path: 'new/complaints', element: <ComplaintDeskPage /> },
+      { path: 'new/mealgate', element: <MealGateDeskPage /> },
+      { path: 'new/tables', element: <TableDeskPage /> },
+      { path: 'new/tablet', element: <TabletDeskPage /> },
+      { path: 'new/kitchen', element: <KitchenDeskPage /> },
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了
       { path: 'announcer', element: <AnnouncerPage /> },
       { path: 'tech-board', element: <TechBoardPage /> },

@@ -13,6 +13,11 @@ export const FRONTLINE_PATHS = {
   clockroom: '/crm/new/clockroom',
   leisure: '/crm/new/leisure',
   soldout: '/crm/new/soldout',
+  complaints: '/crm/new/complaints',
+  mealgate: '/crm/new/mealgate',
+  tables: '/crm/new/tables',
+  tablet: '/crm/new/tablet',
+  kitchen: '/crm/new/kitchen',
 } as const;
 export const LEGACY_PATHS = {
   frontdesk: '/crm/frontdesk',
@@ -22,4 +27,10 @@ export const LEGACY_PATHS = {
   clockroom: '/crm/clockroom',
   leisure: '/crm/leisure',
   soldout: '/crm/dining/limits',
+  complaints: '/crm/complaints',
+  mealgate: '/crm/dining/entry',
+  tables: '/crm/dining/tables',
+  // 平板点餐与上菜：旧版是桌台、厨房出品两个页签里分着做的，回旧版先到厨房出品（上菜在那里）
+  tablet: '/crm/dining/kitchen',
+  kitchen: '/crm/dining/kitchen',
 } as const;

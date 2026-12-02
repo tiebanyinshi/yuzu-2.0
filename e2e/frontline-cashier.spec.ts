@@ -926,7 +926,12 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
     await login(page, 'linlan');
     const { a, b, c, cards, ready, cleanup } = await prepareCards(page);
     test.skip(!c, '空闲的男宾普通柜不够三张');
+    // 后面要现金收 ¥0.50，收款要在班次里（演示库里林岚没有开着的班）：没开班就临时开一个（200 是这里开的，409 是本来就开着），收尾只关自己开的
+    let opened = false;
     try {
+      const shiftRes = await page.request.post('/api/shifts', { data: { openingCash: 0 } });
+      expect([200, 409], await shiftRes.text()).toContain(shiftRes.status());
+      opened = shiftRes.status() === 200;
       await ready();
       await openDesk(page);
       const search = page.getByTestId('cashier-search');
@@ -998,8 +1003,21 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
       await swipeCard(page, '123456789012', 8);
       await expect(box).toHaveValue('123456789012');
       await expect(page.getByText('正在收款：刷卡没有读')).toHaveCount(0);
+      // 退出收款（没结账）：¥0.50 现金和券都只在收款区里，没有发结账，不入账
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('pay-dock')).toHaveCount(0);
     } finally {
+      // 收尾：两次来访退明细、撤销，三张牌解绑（prepareCards）；自己开的班按应有现金交掉
       await cleanup();
+      if (opened) {
+        const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
+        if (shift) {
+          const expected = shift.summary.cash.expected;
+          const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线收银台刷卡用例临时开的班' } });
+          expect(closed.ok(), await closed.text()).toBe(true);
+        }
+      }
     }
   });
 });

@@ -11,7 +11,7 @@
  * 谁看得到照旧版对应入口的规矩（发卡台、收银台按 deskEntries，点单按「餐饮点单」权限与餐饮功能开没开）。
  * 店主说「换」、新版换到原地址以后，这个文件连同 StoreRail 里挂它的那一行一起删。
  */
-import { Banknote, BedDouble, ConciergeBell, Gamepad2, Hourglass, PackageX, UtensilsCrossed } from 'lucide-react';
+import { Banknote, BedDouble, ChefHat, ConciergeBell, DoorOpen, Gamepad2, Hourglass, LayoutGrid, MessageSquareWarning, PackageX, Tablet, UtensilsCrossed } from 'lucide-react';
 import { useRef } from 'react';
 import { NavLink } from 'react-router';
 import { deskEntries } from '@shared/frontdesk';
@@ -23,7 +23,7 @@ import { useFrontlineFit } from './frontlineNavFit';
 // 侧栏不是按需加载的，所以从这里引用，见 frontlineAltKeys.ts 开头
 import './frontlineAltKeys';
 
-type PageKey = 'frontdesk' | 'cashier' | 'order' | 'clockroom' | 'rooms' | 'leisure' | 'soldout';
+type PageKey = 'frontdesk' | 'cashier' | 'order' | 'clockroom' | 'rooms' | 'leisure' | 'soldout' | 'complaints' | 'mealgate' | 'tables' | 'tablet' | 'kitchen';
 
 /** 能看房态的权限（照导航表里旧版房态中心的入口：storeNav.ts） */
 const ROOM_PERMS = ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'] as const;
@@ -48,6 +48,12 @@ function useFrontlinePages() {
     // 第三波第 1 组：休闲娱乐（照旧版入口：room.operate）、沽清（需求方 12-01 定：有点单权限的也能看，改要厨房出品权限）
     { to: FRONTLINE_PATHS.leisure, key: 'leisure' as PageKey, name: '休闲娱乐', icon: Gamepad2, show: can('room.operate') },
     { to: FRONTLINE_PATHS.soldout, key: 'soldout' as PageKey, name: '沽清', icon: PackageX, show: session.dining && (can('dining.kitchen') || can('dining.order')) },
+    // 第三波第 2–4 组（谁看得到照旧版的入口；客诉台账需求方 12-01 选「前台都能看、能登记」，要主线补权限，补上以前照旧版）
+    { to: FRONTLINE_PATHS.complaints, key: 'complaints' as PageKey, name: '客诉台账', icon: MessageSquareWarning, show: can('frontdesk.complaints') },
+    { to: FRONTLINE_PATHS.mealgate, key: 'mealgate' as PageKey, name: '餐厅入口', icon: DoorOpen, show: session.dining && can('dining.orderRestaurant') },
+    { to: FRONTLINE_PATHS.tables, key: 'tables' as PageKey, name: '桌台', icon: LayoutGrid, show: session.dining && (can('dining.order') || can('frontdesk.checkout')) },
+    { to: FRONTLINE_PATHS.tablet, key: 'tablet' as PageKey, name: '平板上菜', icon: Tablet, show: session.dining && can('dining.order') },
+    { to: FRONTLINE_PATHS.kitchen, key: 'kitchen' as PageKey, name: '后厨出品', icon: ChefHat, show: session.dining && (can('dining.kitchen') || can('dining.order')) },
   ].filter((x) => x.show);
 }
 

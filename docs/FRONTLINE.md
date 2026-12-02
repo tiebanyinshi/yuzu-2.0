@@ -65,4 +65,4 @@
 
 ## 9. 第三波：剩下的一线页面
 
-需求方 2026-12-01 对剩下的 13 页（合成 11 份 demo）逐页选完做法，照前两波先放 `/crm/new/*`、旧版不动，两页一组写进柚子。第 1 组休闲娱乐、沽清随 8.3.7 一起（PR #115，需求方要求尽快上，前端线同一时间只开一个 PR，所以追加进来）；验收单 `docs/FRONTLINE_LEISURE.md`、`docs/FRONTLINE_SOLDOUT.md`，要主线补的接口 `docs/FRONTLINE_LEISURE_API.md`、`docs/FRONTLINE_SOLDOUT_API.md`。其余几组（客诉台账、餐厅入口、桌台、平板点餐与上菜、后厨出品、泡池、柜况、大屏、吧台）照同样的规矩后续交。泡池里「点钟派钟、下钟都不动牌」改的是店主定的钟房规则，要店主确认（草稿 #122）。
+需求方 2026-12-01 对剩下的 13 页（合成 11 份 demo）逐页选完做法，照前两波先放 `/crm/new/*`、旧版不动，两页一组写进柚子。第 1 组休闲娱乐、沽清随 8.3.7 一起（PR #115，需求方要求尽快上，前端线同一时间只开一个 PR，所以追加进来）；验收单 `docs/FRONTLINE_LEISURE.md`、`docs/FRONTLINE_SOLDOUT.md`，要主线补的接口 `docs/FRONTLINE_LEISURE_API.md`、`docs/FRONTLINE_SOLDOUT_API.md`。第 2–4 组客诉台账、餐厅入口、桌台、平板点餐与上菜、后厨出品也追加进 #115（需求方 2026-12-01 要求做完直接推）；验收单与要主线补的接口照同样命名：`docs/FRONTLINE_COMPLAINTS.md`、`FRONTLINE_MEALGATE.md`、`FRONTLINE_TABLES.md`、`FRONTLINE_TABLET.md`、`FRONTLINE_KITCHEN.md`，各自的 `*_API.md`。剩下泡池、柜况、大屏、吧台照同样的规矩后续交。侧栏「新版」一栏到 12 个入口，列几个按侧栏剩下的实际高度算（`frontlineNavFit.ts`）。泡池里「点钟派钟、下钟都不动牌」改的是店主定的钟房规则，要店主确认（草稿 #122）。
