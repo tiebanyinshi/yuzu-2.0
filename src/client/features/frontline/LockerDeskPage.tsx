@@ -64,7 +64,7 @@ import {
   type TagOp,
   type ZoneKey,
 } from './lockerDeskModel';
-import { canResend, lockerDeskPending, ofStore, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
+import { canResend, lockerDeskPending, ofStore, resendable, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
 import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, type Act, type Recent } from './lockerDeskSide';
 import { createDigitHold } from './roomDeskModel';
 
@@ -219,11 +219,12 @@ function LockerDesk() {
       refresh();
     }
   };
-  const resend = async (p: LockerDeskPending) => {
+  const resend = async (shown: LockerDeskPending) => {
     if (busy) return;
+    // 重提发的是页面内存里记下的原件，不用本机记录（谁都能改）里的内容；对不上就不重提（Codex 安全审查第 5 轮）
+    const p = myPending().some((x) => x.id === shown.id) ? resendable(shown, staffId) : null;
+    if (!p) return no('这一笔不能在这里按原内容重提', '只有这个页面这次打开以后你自己记的、内容没被改过的才能重提；先查回，核对过柜子点「已核对」，要改柜子再重新做一遍');
     // 只重提自己记的、本机记录里格式对的那一笔；按记下的「哪一项、哪个柜、原因」重新生成请求，柜号要和手牌板上这个柜对得上
-    if (!myPending().some((x) => x.id === p.id) || !canResend(p, staffId))
-      return no('这一笔不能在这里按原内容重提', '只有这个页面这次打开以后你自己记的才能重提；先查回，核对过柜子点「已核对」，要改柜子再重新做一遍');
     const now = tags.find((x) => x.id === p.tagId);
     if (!now || now.code !== p.code) return no(`对不上柜子：${p.code}`, '手牌板上找不到这个柜，或柜号变了；核对过柜子点「已核对」');
     const req = tagOpRequest(p.op, p.tagId, p.reason);

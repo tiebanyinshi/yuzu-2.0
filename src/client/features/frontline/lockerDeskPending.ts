@@ -11,7 +11,8 @@
  * 重提时按这几项重新生成请求（lockerDeskModel.ts 的 tagOpRequest）。
  * 本店的每一笔都列出来、都挡着柜子上的写操作（换班、换账号的同事也看得到，不会接着去动同一个柜）；谁都能查回、点「已核对」。
  * 「按原内容重提」只给这个页面这一次打开以后、由现在登录的这位员工自己记下的那几笔：本机记录谁都能改，
- * 写着谁记的不能当凭据，只认页面内存里记着的（Codex 安全审查：同一台电脑上别人塞一条记录，经理一点「按原内容重提」就解了别的柜）。
+ * 写着谁记的不能当凭据，只认页面内存里记着的那一份原样（Codex 安全审查：同一台电脑上别人塞一条记录，经理一点「按原内容重提」就解了别的柜；
+ * 第 5 轮：留着编号、把内容改成解锁别的柜也不行——重提用内存里的原件，本机记录和原件对不上就不让重提）。
  */
 import { useSyncExternalStore } from 'react';
 import type { TagOp } from './lockerDeskModel';
@@ -94,16 +95,24 @@ function persist(list: LockerDeskPending[]): boolean {
   }
 }
 
-/** 这个页面这一次打开以后自己记下的几笔：编号 → 记的员工（只在内存里，本机记录改不了它） */
-const ours = new Map<string, number>();
+/** 这个页面这一次打开以后自己记下的几笔的原件（只在内存里，本机记录改不了它） */
+const ours = new Map<string, Readonly<LockerDeskPending>>();
+const SAME: readonly (keyof LockerDeskPending)[] = ['id', 'storeId', 'staffId', 'staffName', 'tagId', 'code', 'op', 'reason'];
 
-/** 这一笔能不能由现在登录的这位员工按原内容重提 */
-export const canResend = (p: Pick<LockerDeskPending, 'id'>, staffId: number) => ours.get(p.id) === staffId;
+/**
+ * 这一笔按原内容重提要发的那一份：内存里有原件、是现在登录的这位记的、本机记录（除发出时间）和原件一模一样，才交回原件；否则 null
+ */
+export function resendable(p: LockerDeskPending, staffId: number): Readonly<LockerDeskPending> | null {
+  const own = ours.get(p.id);
+  if (!own || own.staffId !== staffId) return null;
+  return SAME.every((k) => own[k] === p[k]) ? own : null;
+}
+export const canResend = (p: LockerDeskPending, staffId: number) => resendable(p, staffId) !== null;
 
 export const lockerDeskPending = {
   /** 发请求以前记下；存不了（或读回对不上）返回 false，调用方不发 */
   add(p: LockerDeskPending): boolean {
-    ours.set(p.id, p.staffId);
+    ours.set(p.id, Object.freeze({ ...p }));
     return persist([...readAll().filter((x) => x.id !== p.id), p]);
   },
   /** 此刻本机记着的（不经渲染） */
@@ -111,6 +120,7 @@ export const lockerDeskPending = {
     return readAll();
   },
   remove(id: string): void {
+    ours.delete(id);
     const list = readAll();
     if (list.some((x) => x.id === id)) persist(list.filter((x) => x.id !== id));
   },

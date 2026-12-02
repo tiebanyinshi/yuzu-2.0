@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { LockerSelectView } from '../src/shared/lockers';
-import { canResend, isPending, lockerDeskPending, ofStore } from '../src/client/features/frontline/lockerDeskPending';
+import { canResend, isPending, lockerDeskPending, ofStore, resendable } from '../src/client/features/frontline/lockerDeskPending';
 import {
   afterText,
   countStates,
@@ -164,6 +164,10 @@ describe('柜况「结果待确认」的本机记录（Codex 安全审查）', (
     lockerDeskPending.add(own);
     expect(canResend(own, 7)).toBe(true);
     expect(canResend(own, 8)).toBe(false);
+    // 第 5 轮：留着编号、把内容改成解锁别的柜，不让重提；重提用的是原件
+    expect(canResend({ ...own, op: 'unlock', tagId: 13, code: 'A8013' }, 7)).toBe(false);
+    expect(resendable({ ...own, at: '2026-12-02T12:05:00.000Z' }, 7)).toEqual(own);
     lockerDeskPending.remove(own.id);
+    expect(canResend(own, 7)).toBe(false);
   });
 });
