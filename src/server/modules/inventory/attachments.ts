@@ -101,6 +101,11 @@ export async function attachReceiptPhotos(tx: Tx, docId: number, imageIds: numbe
   const have = new Set((await tx<{ imageId: number }[]>`SELECT image_id FROM inv_doc_attachments WHERE doc_id = ${docId} AND image_id IS NOT NULL`).map((r) => Number(r.imageId)));
   const fresh = ids.filter((i) => !have.has(i));
   if (fresh.length === 0) return;
+  // 只认自己传的（Codex 安全审查 a094ce6）：经拍照接口传过的，或图片本来就是自己建的
+  const mine = await tx<{ id: number }[]>`
+    SELECT i.id FROM erp_images i
+    WHERE i.id IN ${tx(fresh)} AND (i.created_by = ${actor.id} OR EXISTS (SELECT 1 FROM receipt_photo_uploads u WHERE u.image_id = i.id AND u.staff_id = ${actor.id}))`;
+  if (mine.length !== fresh.length) throw badRequest('照片不存在或不能用在这里，请重新上传');
   const [n] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM inv_doc_attachments WHERE doc_id = ${docId}`;
   const { receiptAttachmentsMax } = await loadSettings(tx);
   if (n!.n + fresh.length > receiptAttachmentsMax) throw conflict('ATTACHMENT_LIMIT', `每张收货单最多 ${receiptAttachmentsMax} 份附件`);
@@ -127,6 +132,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: Deps) {
   // 看图：挂在收货单上的，或自己刚传、还没随单交的；只给一般用途的图（合同扫描件、报价截图只走各自的接口，Codex 审查 a094ce6）
   app.post('/api/inventory/receipt-photos', { preHandler: guardAny('inventory.operate', 'purchase.manage'), bodyLimit: 1_600_000 }, async (req, reply) => {
     const img = await saveImage(sql, req.body, req.actor);
+    await sql`INSERT INTO receipt_photo_uploads (image_id, staff_id) VALUES (${img.id}, ${req.actor.id}) ON CONFLICT DO NOTHING`;
     reply.code(201);
     return { id: img.id, url: `/api/inventory/receipt-photos/${img.id}` };
   });
@@ -135,7 +141,8 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: Deps) {
     const [img] = await sql<{ mime: string; data: Buffer }[]>`
       SELECT i.mime, i.data FROM erp_images i
       WHERE i.id = ${id} AND i.scope = 'general'
-        AND (i.created_by = ${req.actor.id} OR EXISTS (SELECT 1 FROM inv_doc_attachments a WHERE a.image_id = i.id))`;
+        AND (i.created_by = ${req.actor.id} OR EXISTS (SELECT 1 FROM inv_doc_attachments a WHERE a.image_id = i.id)
+             OR EXISTS (SELECT 1 FROM receipt_photo_uploads u WHERE u.image_id = i.id AND u.staff_id = ${req.actor.id}))`;
     if (!img) throw notFound('图片不存在');
     reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable').header('x-content-type-options', 'nosniff');
     return reply.send(img.data);
