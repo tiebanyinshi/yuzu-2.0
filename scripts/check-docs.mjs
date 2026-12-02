@@ -36,7 +36,20 @@ export const DOC_GROUPS = [
   ['releases', '发版记录（每次发版一份 PR 记录，发版当时的快照）'],
 ];
 /** 现行规范这一组的文档与顺序 */
-const CORE_DOCS = ['LOCKING.md', 'COMMANDS.md', 'CONVENTIONS.md', 'TESTING.md', 'ROADMAP.md', 'PENDING_DECISIONS.md', 'GOVERNANCE.md', 'DEVICES.md', 'DESIGN.md', 'UI_V8016.md', 'IA_V8017.md'];
+const CORE_DOCS = [
+  'LOCKING.md',
+  'COMMANDS.md',
+  'CONVENTIONS.md',
+  'TESTING.md',
+  'REVIEW.md',
+  'ROADMAP.md',
+  'PENDING_DECISIONS.md',
+  'GOVERNANCE.md',
+  'DEVICES.md',
+  'DESIGN.md',
+  'UI_V8016.md',
+  'IA_V8017.md',
+];
 
 /** 一份文档（docs/ 下的相对路径）归到哪一组 */
 export function classifyDoc(rel) {

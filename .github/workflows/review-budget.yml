@@ -1,0 +1,49 @@
+# 审查名额（店主 2026-12-02，docs/REVIEW.md 第 4 节）：每个 PR 的 Codex 审查按档位最多 1 / 2 / 3 轮（硬上限 3）。
+# 有审查结果、有人申请复审、推了新提交、改了标签时，重算档位与已用轮数，更新 PR 上唯一一条「审查名额」评论。
+# 只读 GitHub 接口、不执行 PR 里的代码：脚本一律从 main 取（PR 自己改不了这次用的脚本）；main 上还没有脚本时跳过。
+# 只报告、不拦合并：合并条件见 AGENTS.md「提交、PR 与评论」。
+name: 审查名额
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: review-budget-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  budget:
+    name: 审查名额
+    # 普通评论只在 PR 上、且是申请审查或 Codex 交回结果时才算
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request &&
+       (contains(github.event.comment.body, '@codex review') || github.event.comment.user.login == 'chatgpt-codex-connector[bot]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: 算档位与已用轮数，更新名额评论
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          if [ ! -f scripts/review-budget.mjs ]; then echo "main 上还没有 scripts/review-budget.mjs，跳过"; exit 0; fi
+          node scripts/review-budget.mjs --pr "$PR_NUMBER" --post

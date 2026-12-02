@@ -287,3 +287,13 @@ DATABASE_URL=postgres://yuzu:<密码>@127.0.0.1:5432/yuzu_e2e APP_ENV=developmen
 - **每台几条、每条多长**：`scripts/test-plan.mjs` 的 `E2E_LAYOUT`（`lanesPerJob`、`laneSeconds`、`storeLanes`、`otherLanes`）。两条同时跑出现不稳定（一条单独跑过、两条同时跑不过）时把 `lanesPerJob` 改成 1，就回到「一台一条」，分得比原来细，照样一项不少。
 - **用时表**照 6.7；通道的 json 也能直接拿来更新（`node scripts/ci/shards.mjs update`），两条同时跑记下的用时偏长约 15%，只影响分得匀不匀。
 - 规则与脚本的用例：`tests/test-plan.test.ts`（通道与机器的分法、各通道的库名与端口）。
+
+## 8. 随改动强度变、以瘦身为主（店主 2026-12-02）
+
+审查档位、名额与「测试的评价与瘦身」写在 [`docs/REVIEW.md`](REVIEW.md)（第 3、6、8 节），这里只列和 CI 有关的几条：
+
+- 测试计划 job 同时算**审查档位**（`scripts/review-tier.mjs`：快审 / 标准 / 深审），写进摘要；PR 上的「审查名额」评论由 `.github/workflows/review-budget.yml` 维护（只读接口、脚本从 main 取、只报告不拦）。
+- **员工小程序包**（`staff-miniprogram/`）与顾客小程序包一样只跑自己的 job（原来认不出归属，按全量跑）；`.claude/`、`.gemini/` 的 AI 说明与 PR 模板按文档处理；两个小程序 job 只在改到自己的包或共用类型（`src/shared/`）时跑，全量时照跑（`scripts/test-plan.config.mjs` 的 `PACKAGE_JOBS`）。
+- 归类规则（`classifyFile`、`hasDataWrite`）搬到不要依赖的 `scripts/plan-rules.mjs`，测试计划与审查档位共用；`scripts/test-plan.mjs` 照旧导出。
+- 静态检查 job 末尾跑 `npm run test:health`（`scripts/test-health.mjs`）：最慢的用例、到期的「重点观察」、以版本号命名的用例、用时表该更新的文件，**只报告不拦**；测试会话每次发版后看一眼，可删可并的在下一版做。
+- 规则与脚本的用例：`tests/review-tier.test.ts`、`tests/test-health.test.ts`（不要数据库）。
