@@ -35,9 +35,10 @@ export const HIGH_RISK = [
   { glob: 'src/client/main.tsx', why: '前端入口' },
   { glob: 'scripts/*.sh', why: '运维脚本' },
   { glob: 'scripts/lib/**', why: '运维脚本' },
-  { glob: '.github/**', why: 'CI 本身' },
+  { glob: '.github/**', why: 'CI 本身', unless: /^\.github\/pull_request_template\.md$/ },
   { glob: 'scripts/ci/**', why: 'CI 本身' },
   { glob: 'scripts/test-plan*.mjs', why: '测试计划本身' },
+  { glob: 'scripts/plan-rules.mjs', why: '测试计划本身' },
   { glob: 'scripts/test-tiers.mjs', why: '测试分档本身' },
   { glob: 'tests/helpers.ts', why: '集成测试的公共准备' },
   { glob: 'tests/test-db.ts', why: '集成测试的公共准备' },
@@ -55,10 +56,22 @@ export const HIGH_RISK = [
 ];
 
 /** 只改这些不跑集成测试与浏览器验收（静态检查照跑：文档检查、排版、治理基线都在里面） */
-export const DOCS_ONLY = ['docs/**', 'brand/**', '*.md', 'CHANGELOG*', '.env.example', 'LICENSE'];
+export const DOCS_ONLY = ['docs/**', 'brand/**', '*.md', 'CHANGELOG*', '.env.example', 'LICENSE', '.claude/**', '.gemini/**', '.github/pull_request_template.md'];
 
 /** 小程序线自己的包：只跑「小程序」那个 job（它每次都跑），主线的用例不受影响 */
 export const MP_PACKAGE = ['miniprogram/**'];
+
+/**
+ * 员工小程序线自己的包（店主 2026-12-02，docs/REVIEW.md 第 6 节）：只跑「员工小程序」那个 job。
+ * 原来认不出归属、每次都按全量跑（一个员工小程序 PR 跑满 9 台浏览器验收机器），改成与小程序包一样。
+ */
+export const STAFFMP_PACKAGE = ['staff-miniprogram/**'];
+
+/** 两个小程序 job 什么时候跑：改到自己的包或它们引用的共用类型（src/shared/）时；全量时照跑 */
+export const PACKAGE_JOBS = {
+  miniprogram: ['miniprogram/**', 'src/shared/**'],
+  staffmp: ['staff-miniprogram/**', 'src/shared/**'],
+};
 
 /** 员工食堂另有一套浏览器验收（e2e-canteen/ 的门口终端、staff 域名提示页）：改到这些才跑那个 job（全量时照跑） */
 export const CANTEEN = [

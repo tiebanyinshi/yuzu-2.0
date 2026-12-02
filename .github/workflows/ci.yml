@@ -13,6 +13,10 @@
 #   · CI 的一次性数据库关掉同步写盘（.github/actions/ci-postgres）；浏览器按 Playwright 版本缓存、系统库与字体按清单核对（.github/actions/chromium）；
 #   · 类型检查增量编译、排版检查按内容缓存（.cache/，actions/cache 带到下一次）；前端预压缩多线程并行（scripts/compress-assets.mjs）。
 #
+# 2026-12-02（docs/REVIEW.md 第 3、6 节）：测试计划 job 同时算审查档位（快审 / 标准 / 深审，Codex 审查 1 / 2 / 3 轮）写进摘要；
+#   两个小程序 job 只在改到自己的包或共用类型（src/shared/）时跑，全量时照跑；员工小程序包与顾客小程序包一样只跑自己的 job；
+#   静态检查 job 末尾附「测试体检」报告（只报告，不拦）。名额评论在 .github/workflows/review-budget.yml。
+#
 # 运行机：GitHub 托管。2026-11-03 曾改到门店 Mac mini 的自托管运行机，店主 2026-11-05 嫌太慢改回。
 name: CI
 
@@ -40,6 +44,9 @@ jobs:
       upgrade: ${{ steps.plan.outputs.upgrade }}
       demo: ${{ steps.plan.outputs.demo }}
       canteen: ${{ steps.plan.outputs.canteen }}
+      miniprogram: ${{ steps.plan.outputs.miniprogram }}
+      staffmp: ${{ steps.plan.outputs.staffmp }}
+      review_tier: ${{ steps.tier.outputs.review_tier }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -61,6 +68,11 @@ jobs:
           if [ "$FULL_LABEL" = "true" ]; then export TEST_PLAN_FULL="PR 带 ci:full 标签：全量"; fi
           if git log -1 --format=%B "$HEAD_SHA" | grep -qiF '[ci full]'; then export TEST_PLAN_FULL="提交信息写了 [ci full]：全量"; fi
           node scripts/test-plan.mjs --ci --base HEAD^1 --head HEAD
+      - name: 算审查档位（docs/REVIEW.md 第 3 节：快审 / 标准 / 深审，Codex 审查 1 / 2 / 3 轮）
+        id: tier
+        env:
+          REVIEW_FORCE: ${{ contains(github.event.pull_request.labels.*.name, 'review:deep') && 'deep' || '' }}
+        run: node scripts/review-tier.mjs --ci --base HEAD^1 --head HEAD
       - name: 交出测试计划（给两个汇总 job 核对）
         uses: actions/upload-artifact@v6
         with:
@@ -112,6 +124,8 @@ jobs:
       - run: npm run build
       - name: 打包体积（首屏主包不超过上限）
         run: npm run check:bundle
+      - name: 测试体检（只报告不拦：最慢的用例、到期的重点观察、以版本号命名的用例，docs/REVIEW.md 第 8 节）
+        run: node scripts/test-health.mjs --summary
 
   integration:
     name: 集成测试（${{ matrix.name }}）
@@ -550,8 +564,11 @@ jobs:
 
   # 微信小程序（小程序线，docs/MINIPROGRAM.md 第 11 节）：miniprogram/ 自己的依赖；类型检查连同 src/shared/mp.ts 等共用类型，
   # 接口改了小程序这边会报错。单元测试不要微信开发者工具（页面在开发者工具与真机上测，见第 11 节）。
+  # 2026-12-02：只在改到 miniprogram/ 或共用类型（src/shared/）时跑，全量（main）时照跑（scripts/test-plan.config.mjs 的 PACKAGE_JOBS）
   miniprogram:
     name: 小程序：类型检查 · 单元测试
+    needs: plan
+    if: needs.plan.outputs.miniprogram == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -570,8 +587,11 @@ jobs:
 
   # 员工小程序「汤崎 WCP」（员工小程序线，docs/STAFF_MP.md）：staff-miniprogram/ 自己的依赖；类型检查连同 src/shared/staffmp.ts 等共用类型，
   # 接口改了小程序这边会报错。单元测试不要微信开发者工具（页面完整性与写法约定、接口层与登录、配色对比度……）。
+  # 2026-12-02：只在改到 staff-miniprogram/ 或共用类型（src/shared/）时跑，全量（main）时照跑
   staffmp:
     name: 员工小程序：类型检查 · 单元测试
+    needs: plan
+    if: needs.plan.outputs.staffmp == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -676,6 +696,8 @@ jobs:
               demo: plan.demo === "true",
               upgrade: plan.upgrade === "true",
               canteen: plan.canteen === "true",
+              miniprogram: plan.miniprogram === "true",
+              staffmp: plan.staffmp === "true",
             };
             const bad = [];
             for (const [job, n] of Object.entries(needs)) {
@@ -684,6 +706,6 @@ jobs:
               console.log(`${ok ? "✓" : "✗"} ${job}: ${n.result}${planned ? "" : "（按计划不跑）"}`);
               if (!ok) bad.push(job);
             }
-            console.log(`方式：${plan.mode === "full" ? "全量" : "按改动挑选"}；风险：${plan.risk ?? "（没算出来）"}`);
+            console.log(`方式：${plan.mode === "full" ? "全量" : "按改动挑选"}；风险：${plan.risk ?? "（没算出来）"}；审查档位：${plan.review_tier ?? "（没算出来）"}（docs/REVIEW.md）`);
             if (bad.length) { console.error(`::error::这些 job 没通过：${bad.join("、")}`); process.exit(1); }
           '

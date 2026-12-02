@@ -43,7 +43,7 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
       await page.goto(path);
       await expect(page.getByTestId('store-rail'), path).toHaveAttribute('data-icon-only', 'true');
     }
-    // 8.3.17 换过去的两页：原地址是新版，/crm/new/* 跳回原地址（查询参数照带）；没换的原地址照旧是旧版
+    // 8.3.18 换过去的两页：原地址是新版，/crm/new/* 跳回原地址（查询参数照带）；没换的原地址照旧是旧版
     await page.goto('/crm/lockers');
     await expect(page.getByTestId('locker-desk')).toBeVisible();
     await page.goto('/crm/new/lockers?x=1');

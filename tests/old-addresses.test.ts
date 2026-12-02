@@ -63,11 +63,11 @@ const flip = (key: FrontlineKey): Record<FrontlineKey, FrontlinePage> => {
 };
 const flipDining = (key: DiningTab['key'], extra: Partial<DiningTab> = {}): DiningTab[] => DINING_TABS.map((t) => (t.key === key ? { ...t, impl: 'new' as const, ...extra } : t));
 
-describe('页面地址的登记（底座；8.3.17 先换过去客诉台账、柜况）', () => {
+describe('页面地址的登记（底座；8.3.18 先换过去客诉台账、柜况）', () => {
   it('推导出来的新版、旧版地址：没换的与原来逐项相同，换了的新版在原地址、旧版在 -old', () => {
     expect(FRONTLINE_PATHS).toEqual(TODAY_FRONT);
     expect(LEGACY_PATHS).toEqual(TODAY_LEGACY);
-    // 8.3.17 换过去的：客诉台账、柜况（不用补，QM2）
+    // 8.3.18 换过去的：客诉台账、柜况（不用补，QM2）
     expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual(['complaints', 'locker']);
   });
 
