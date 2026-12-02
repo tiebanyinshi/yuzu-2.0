@@ -143,7 +143,9 @@ describe('退货待供应商确认（#20）', () => {
     expect(await centralStock(m.id)).toBe(q(100));
     // 退 20 个 = 20 元，不超过免确认门槛：不用负责人确认，直接等供应商
     const ret = (await ok(returnOf(rc, 20))).doc;
-    expect(ret).toMatchObject({ status: 'awaiting_supplier', amountCents: 2_000, supplierAnswer: null, returnCredit: null });
+    // 仓库看不到金额（8.3.14 FR-08），采购看得到
+    expect(ret).toMatchObject({ status: 'awaiting_supplier', amountCents: null, supplierAnswer: null, returnCredit: null });
+    expect((await api(ctx.app, buyer, 'GET', `/api/inventory/docs/${ret.id}`)).body.amountCents).toBe(2_000);
     expect(await centralStock(m.id)).toBe(q(100));
     expect(await ctx.sql`SELECT 1 FROM ap_entries WHERE inv_doc_id = ${ret.id}`).toHaveLength(0);
     // 待供应商确认的退货占着可退数量

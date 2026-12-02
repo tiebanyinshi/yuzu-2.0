@@ -17,6 +17,7 @@ import { isPositionKey, positionLabel } from '@shared/positions';
 import { coverFor, loadInventorySettings, setTxTimeouts, todayIn, usageByMaterial, usageSince } from './common';
 import { assertChannelKey, ChannelKey } from './purchase-rules';
 import { lockSettings } from '../../lib/rule-settings';
+import { canSeePrices, priceGuard } from './price-guard';
 
 const MATERIAL_COLUMNS = (db: Db) => db`
   m.id, m.code, m.name, m.category, m.specification, m.inventory_unit, m.decimals, m.purchase_unit,
@@ -225,7 +226,7 @@ async function assertDeptWarehouseEmpty(tx: Tx, departmentId: number) {
   if (pending) throw unprocessable('DEPT_DOCS_PENDING', `这个部门的小仓还有待确认的单据 ${pending.docNo}，请先确认或退回再停用`);
 }
 
-export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInputData, extra: { isSynthetic?: boolean } = {}): Promise<number> {
+export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInputData, extra: { isSynthetic?: boolean; keepRefPrice?: boolean } = {}): Promise<number> {
   const m = parse(MaterialInput, raw);
   try {
     if (id === null) {
@@ -272,7 +273,7 @@ export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInpu
       await tx`
         UPDATE materials SET code = ${m.code}, name = ${m.name}, category = ${m.category}, specification = ${m.specification},
                inventory_unit = ${m.inventoryUnit}, decimals = ${m.decimals}, purchase_unit = ${m.purchaseUnit},
-               purchase_factor_milli = ${m.purchaseFactorMilli}, ref_price_cents = ${m.refPriceCents},
+               purchase_factor_milli = ${m.purchaseFactorMilli}, ref_price_cents = ${extra.keepRefPrice ? tx`ref_price_cents` : m.refPriceCents},
                default_supplier_id = ${m.defaultSupplierId}, low_stock_milli = ${m.lowStockMilli}, cover_days = ${m.coverDays},
                counter_use = ${m.counterUse}, weighed = ${m.weighed}, expiry_tracked = ${m.expiryTracked}, shelf_life_days = ${m.shelfLifeDays}, tracked = ${m.tracked},
                replenish_mode = coalesce(${m.replenishMode ?? null}, replenish_mode),
@@ -459,21 +460,24 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
     return loadInventorySettings(sql);
   });
 
-  app.get('/api/inventory/materials', { preHandler: guard('inventory.read') }, async (req) => listMaterials(sql, { includeInactive: all(req.query), timeZone: config.timezone }));
-  app.get('/api/inventory/materials/:id', { preHandler: guard('inventory.read') }, async (req) => {
+  // 单价保密（8.3.14 FR-08）：看不到单价的人，物料的参考价返回为空（priceGuard）；改物料时参考价保持原样，不会被空值盖掉
+  app.get('/api/inventory/materials', { preHandler: guard('inventory.read'), preSerialization: priceGuard }, async (req) =>
+    listMaterials(sql, { includeInactive: all(req.query), timeZone: config.timezone }),
+  );
+  app.get('/api/inventory/materials/:id', { preHandler: guard('inventory.read'), preSerialization: priceGuard }, async (req) => {
     const { id } = parse(idParam, req.params);
     return getMaterial(sql, id, config.timezone);
   });
   // 审计记校验过的内容（8.1.52 后端评估：不把原样的请求体写进审计，多带的字段丢掉）
-  app.post('/api/inventory/materials', { preHandler: guard('inventory.master') }, async (req, reply) => {
+  app.post('/api/inventory/materials', { preHandler: guard('inventory.master'), preSerialization: priceGuard }, async (req, reply) => {
     const id = await saveMaterial(sql, null, req.body as MaterialInputData);
     await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'material', targetId: id, detail: parse(MaterialInput, req.body), ip: req.ip });
     reply.code(201);
     return getMaterial(sql, id, config.timezone);
   });
-  app.put('/api/inventory/materials/:id', { preHandler: guard('inventory.master') }, async (req) => {
+  app.put('/api/inventory/materials/:id', { preHandler: guard('inventory.master'), preSerialization: priceGuard }, async (req) => {
     const { id } = parse(idParam, req.params);
-    await saveMaterial(sql, id, req.body as MaterialInputData);
+    await saveMaterial(sql, id, req.body as MaterialInputData, { keepRefPrice: !canSeePrices(req.actor) });
     await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'material', targetId: id, detail: parse(MaterialInput, req.body), ip: req.ip });
     return getMaterial(sql, id, config.timezone);
   });

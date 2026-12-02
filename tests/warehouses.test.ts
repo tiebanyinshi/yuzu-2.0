@@ -415,7 +415,9 @@ describe('急采（#19；8.0.1 收拢到采购、按金额分级审批，CG05）
     const linked = (await api(ctx.app, bath, 'GET', `/api/erp/dept-stock/docs/${rc.id}`)).body;
     expect(linked.purchaseOrder.id).toBe(bf.body.po.id);
     expect(linked.lines[0]).not.toHaveProperty('compare');
-    expect((await api(ctx.app, keeper, 'GET', `/api/inventory/docs/${rc.id}`)).body.lines[0]).toHaveProperty('compare');
+    // 库存页上采购看得到比价；库管连单价都看不到（8.3.14 FR-08）
+    expect((await api(ctx.app, buyer, 'GET', `/api/inventory/docs/${rc.id}`)).body.lines[0]).toHaveProperty('compare');
+    expect((await api(ctx.app, keeper, 'GET', `/api/inventory/docs/${rc.id}`)).body.lines[0]).not.toHaveProperty('compare');
     expect(await deptStock(bathWh, m.id)).toBe(q(20));
     const [ap2] = await ctx.sql<{ total: number }[]>`SELECT coalesce(sum(amount_delta_cents), 0) AS total FROM ap_entries WHERE supplier_id = ${supplierId}`;
     expect(ap2!.total).toBeGreaterThanOrEqual(30_000);

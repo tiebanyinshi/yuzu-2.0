@@ -228,7 +228,7 @@ function DocList({
                 </span>
                 <span className="block truncate text-[12px] text-ink-3">
                   {d.partyName ?? ''} · {d.createdByName}
-                  {d.amountCents > 0 && (
+                  {d.amountCents !== null && d.amountCents > 0 && (
                     <>
                       {' '}
                       · <Money cents={d.amountCents} />
@@ -397,7 +397,7 @@ function DeptDocDetail({ id, dept, meta, onClose }: { id: number; dept: { id: nu
               </li>
             ))}
           </ul>
-          {doc.docType === 'receipt' && (
+          {doc.docType === 'receipt' && doc.amountCents !== null && (
             <p className="mt-2 text-right text-[13px]">
               合计 <Money cents={doc.amountCents} className="text-[16px] font-bold" />
             </p>

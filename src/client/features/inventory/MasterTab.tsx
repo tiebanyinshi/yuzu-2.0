@@ -1,6 +1,7 @@
 import { SUPPLIER_SETTLEMENT_LABELS, type SupplierSettlement } from '@shared/expenses';
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router';
 import { FileText, Plus, Search, Upload } from 'lucide-react';
 import {
   RECONCILE_CYCLE_LABELS,
@@ -90,6 +91,16 @@ function Materials({ editable }: { editable: boolean }) {
           />
         </div>
         <span className="flex-1" />
+        {editable && (
+          <Link
+            to="/inventory/materials/import"
+            className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
+            data-testid="material-import-link"
+          >
+            <Upload className="size-4" />
+            批量导入
+          </Link>
+        )}
         {editable && (
           <Button size="sm" variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>
             新增物料

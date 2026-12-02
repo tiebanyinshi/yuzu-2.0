@@ -157,7 +157,7 @@ export function UrgentPage() {
                         {d.partyName ?? '—'} · {d.createdByName} 登记 · {formatDateTime(d.createdAt)}
                       </span>
                     </span>
-                    <Money cents={d.amountCents} className="hidden text-right text-[14px] font-bold md:block" />
+                    {d.amountCents !== null ? <Money cents={d.amountCents} className="hidden text-right text-[14px] font-bold md:block" /> : <span className="hidden md:block" />}
                     <span className="flex flex-wrap items-center justify-end gap-1.5">{stage ? <Badge tone={stage.tone}>{stage.label}</Badge> : <StatusChip status={d.status} />}</span>
                   </button>
                 </li>

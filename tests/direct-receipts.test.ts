@@ -127,7 +127,10 @@ describe('库管入库', () => {
         ...body,
       });
     expect((await put({ direct: false })).status).toBe(400);
-    expect((await put({ direct: true, action: 'submit' })).body).toMatchObject({ status: 'confirmed', direct: true, amountCents: 4000 / (mat.purchaseFactorMilli / 1000) });
+    const done = (await put({ direct: true, action: 'submit' })).body;
+    // 生效以后库管看不到金额（8.3.14 FR-08：库管没有看单价的权限，只有自己还能改的草稿例外）；采购看得到
+    expect(done).toMatchObject({ status: 'confirmed', direct: true, amountCents: null });
+    expect((await api(ctx.app, buyer, 'GET', `/api/inventory/docs/${done.id}`)).body.amountCents).toBe(4000 / (mat.purchaseFactorMilli / 1000));
   });
 
   it('补采购单：补单只挂上采购单，不再入库', async () => {
@@ -183,7 +186,10 @@ describe('库管入库台账：模板与一键导入', () => {
     expect(issues[2]).toContain('拒收原因');
     expect(issues[2]).toContain('金额');
     // 第一行：按采购单位换算成库存单位
-    expect(p.body.rows[0]).toMatchObject({ deliveredMilli: mat.purchaseFactorMilli * 2, acceptedMilli: mat.purchaseFactorMilli * 2, priceCents: 3000, amountCents: 6000 });
+    // 库管看不到单价与金额（8.3.14 FR-08）：按店主的预览核对金额
+    expect(p.body.rows[0]).toMatchObject({ deliveredMilli: mat.purchaseFactorMilli * 2, acceptedMilli: mat.purchaseFactorMilli * 2, priceCents: null, amountCents: null });
+    const pBoss = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/direct-receipts/import/preview', { fileName: '入库台账.csv', csv: bad });
+    expect(pBoss.body.rows[0]).toMatchObject({ priceCents: 3000, amountCents: 6000 });
     const refused = await api(ctx.app, keeper, 'POST', '/api/inventory/direct-receipts/import', { fileName: '入库台账.csv', csv: bad, clientKey: randomUUID() });
     expect(refused.body.error.code).toBe('IMPORT_INVALID');
 
@@ -194,7 +200,7 @@ describe('库管入库台账：模板与一键导入', () => {
       ['3', today, credit.name, mat2.name, mat2.code, '1', '', '', '8', '', '', '', '', ''],
       ['4', today, cash.name, mat2.name, '', '4', '', '', '5', '', '', '', '早班', '单独一张'],
     ]);
-    const prev = await api(ctx.app, keeper, 'POST', '/api/inventory/direct-receipts/import/preview', { fileName: '入库台账.csv', csv: good });
+    const prev = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/direct-receipts/import/preview', { fileName: '入库台账.csv', csv: good });
     expect(prev.body).toMatchObject({ issueCount: 0, previous: null });
     expect(prev.body.groups).toEqual([
       expect.objectContaining({ supplierName: cash.name, group: '', lines: 2, amountCents: 6000 + 1000 }),
@@ -206,7 +212,8 @@ describe('库管入库台账：模板与一键导入', () => {
     const key = randomUUID();
     const done = await api(ctx.app, keeper, 'POST', '/api/inventory/direct-receipts/import', { fileName: '入库台账.csv', csv: good, clientKey: key });
     expect(done.status, JSON.stringify(done.body)).toBe(201);
-    expect(done.body.import).toMatchObject({ rowCount: 4, docCount: 3, amountCents: 9800 });
+    expect(done.body.import).toMatchObject({ rowCount: 4, docCount: 3, amountCents: null });
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/inventory/direct-receipts/imports/${done.body.import.id}`)).body.import.amountCents).toBe(9800);
     expect(done.body.docs).toHaveLength(3);
     expect(await stock(mat.id)).toBe(s1 + mat.purchaseFactorMilli * 2);
     expect(await stock(mat2.id)).toBe(s2 + q(2) + q(1) + q(4));

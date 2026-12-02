@@ -590,8 +590,9 @@ export interface SupplierRefundDoc {
 
 // ───────────────────────── 供应商与期初未付批量导入（#16，v0.7.12） ─────────────────────────
 
-export type ErpImportKind = 'suppliers' | 'opening_payables';
-export const ERP_IMPORT_LABELS: Record<ErpImportKind, string> = { suppliers: '供应商', opening_payables: '期初未付' };
+/** 物料（8.3.14 FR-04）走自己的导入页（库存 → 物料档案），记录与这两类记在同一张表 */
+export type ErpImportKind = 'suppliers' | 'opening_payables' | 'materials';
+export const ERP_IMPORT_LABELS: Record<ErpImportKind, string> = { suppliers: '供应商', opening_payables: '期初未付', materials: '物料' };
 
 /** 导入模板的列（第一行是表头，顺序不限，按名称找） */
 export const SUPPLIER_IMPORT_COLUMNS = ['编码', '名称', '联系人', '电话', '结算方式', '备注'] as const;
@@ -854,7 +855,8 @@ export interface ReplenishGroup {
   /** 物料的默认供应商，没设的取最近一次收货的供应商；都没有为空（要先选供应商） */
   supplier: Ref | null;
   lines: ReplenishLine[];
-  totalCents: number;
+  /** 看不到单价的人为空（8.3.14 FR-08） */
+  totalCents: number | null;
 }
 
 export interface ReplenishSuggestions {

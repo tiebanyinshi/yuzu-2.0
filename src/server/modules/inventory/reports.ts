@@ -30,6 +30,7 @@ import { expiryLots } from './expiry';
 import { coverFor, docDateSchema, loadInventorySettings, todayIn, usageByMaterial, usageSince, warehouseInfo } from './common';
 import { getMaterial, listMaterials } from './master';
 import { reconciliationChecks } from './cycles';
+import { priceGuard } from './price-guard';
 
 /** 查询参数里的仓：数字是某一个仓，all 是全部合计；不填是总仓（与 v0.7.10 以前一样） */
 export const warehouseParam = z
@@ -482,7 +483,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: Deps) {
     return reply.send(img.data);
   });
 
-  app.get('/api/inventory/materials/:id/card', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/inventory/materials/:id/card', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { id } = parse(idParam, req.params);
     const f = parse(CardQuery, req.query);
     return readSnapshot(sql, (tx) => stockCard(tx, id, { from: f.from, to: f.to, warehouseId: cardWarehouse(f.warehouse), timeZone: config.timezone }));
