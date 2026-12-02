@@ -375,6 +375,8 @@
   - `786`（`786_academy_qtypes.sql`）：`academy_questions.kind` 的约束加 `order`（排序）、`match`（配对），新约束先 `NOT VALID` 再 `VALIDATE`；更新 `academy_attempts.questions` 的说明。只改约束，不改数据。回滚 `docs/rollback/786_academy_qtypes.down.sql`（题库里有这两种题时中止）。下一个迁移号从 `787` 起（8.3.5 用了 `787`）。
 - **8.3.5 每日一练原样重提（`787`，测试会话 #119）**：
   - `787`（`787_academy_review_shown_answer.sql`）：`academy_reviews` 加可空列 `shown_answer`（这次给页面看的正确答案）。只加列，不改旧数据。回滚 `docs/rollback/787_academy_review_shown_answer.down.sql`。下一个迁移号从 `788` 起。
+- **8.3.11 房态中心的房间配置（`788`，店主 2026-12-02，`docs/ROOM_CENTER_V8115.md` 第 13 节；`778`、`779` 仍留给员工账号那条线）**：
+  - `788`（`788_room_category_code_prefix.sql`）：`room_categories` 加可空列 `code_prefix`（房间编号开头字母，1–4 个大写字母，CHECK 先 `NOT VALID` 再 `VALIDATE`）。只加列，不改旧数据。回滚 `docs/rollback/788_room_category_code_prefix.down.sql`。下一个迁移号从 `789` 起。
 - **8.2.30 收银合并（`760`–`769`，店主 2026-11-27 评审 PR #68 后定，设计见 `docs/V8230_CASHIER.md`）**：同事的收银员工作台原型里柚子缺的部分（对照见 `docs/CASHIER_MERGE.md`）——港元现金收款、大额找零确认、没权限的收银员申请退款 / 反结账、交班盲点与交接清单、餐饮的等叫 / 加急 / 打包、沽清一键恢复、待催、分次上菜、杯贴。键盘优先、发卡台界面、速查归主线 8.2.21–8.2.23，手牌没收回归 8.2.24，这里不做。一个 PR；main 到 8.2.25 以后才合并。
   - `760`（`760_cashier_v8230.sql`）：结账收款的港元列（`checkout_payments.fx_*`）、班次的港元应有 / 实点（`shifts.expected_hkd`、`counted_hkd`）、收银申请 `cashier_requests`；操作编号与「确认作废」追加 `cashier_request`。回滚 `docs/rollback/760_cashier_v8230.down.sql`。
   - `761`（`761_dining_v8230.sql`）：出品单的等叫、加急、打包与已上份数（`kitchen_items.hold`、`urgent`、`takeaway`、`served_qty`）。回滚 `docs/rollback/761_dining_v8230.down.sql`。
@@ -548,6 +550,7 @@
 
 ## 更新记录
 
+- 2026-12-02（续）：**8.3.11**（店主看房态中心截图）：房态中心去掉「房型配置」入口；房型加「房间编号开头字母」（迁移 `788`），「设数量」改成「批量建房间」（填新建几间、默认用开头字母）；房型行加「房间」，单间改名字。
 - 2026-12-02（续）：**8.3.10 合进 main**（#127，合并提交 `6da1f9c`；前端线那一版改号）。主线从最新 main 重开分支，下一版 8.3.11 待排。
 - 2026-12-02（续）：**店主确认 CI 瘦身的 CS1–CS5**（8.3.6，`PENDING_DECISIONS.md`「CI 瘦身提速」）：浏览器验收每台 2 条通道、每条约 240 秒（全量 18 条、9 台），CI 的一次性数据库关同步写盘，类型检查与排版加缓存，不换付费运行机、不回自托管、不加合并队列、不跳过用例。只改文档，不改版本号。
 - 2026-12-02（续）：**8.3.10**（版本号撞号的收口）：主线 8.3.9（Lusitana，#126，`ec60cde`）与前端线 #115（`6f4a4ab`）先后合进 main，两边都写了 8.3.9；`v8.3.9` 打在先通过 CI 的那个 main 提交上，前端线的第二波、第三波第 1–4 组改记 **8.3.10**（CHANGELOG 标题改号，内容不动），主线 #127 发版补打 `v8.3.10`。之后照旧先合先用下一个号（主线下一版 8.3.11）。

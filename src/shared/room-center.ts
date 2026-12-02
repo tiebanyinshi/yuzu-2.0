@@ -98,6 +98,8 @@ export interface RoomCategory {
   version: number;
   /** 房间点单能力开关（8.2.37）：这个房型开放的；null 为默认（水吧果吧开，餐饮只足浴房开） */
   orderOutlets: OrderSwitch[] | null;
+  /** 房间编号开头字母（8.3.11）：后台「批量建房间」默认的编码前缀；null = 按业态的默认 */
+  codePrefix: string | null;
 }
 
 export interface RoomCategoriesAdmin {

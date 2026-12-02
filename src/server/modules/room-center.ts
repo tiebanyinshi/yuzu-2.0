@@ -46,7 +46,7 @@ import {
   type RoomStatus,
 } from '@shared/room-center';
 import type { RoomBoardStatus } from '@shared/rooms';
-import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, SPACE_BUSINESS_TYPES } from '@shared/spaces';
+import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, SPACE_BATCH_PREFIX_RE, SPACE_BUSINESS_TYPES } from '@shared/spaces';
 import { durationText } from '@shared/usages';
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
@@ -89,7 +89,7 @@ import { isWormholeType } from '@shared/room-center-rules';
 
 async function loadCategories(db: Db): Promise<RoomCategory[]> {
   return db<RoomCategory[]>`
-    SELECT id, name, source, business_types, sort_order, active, version, order_outlets FROM room_categories
+    SELECT id, name, source, business_types, sort_order, active, version, order_outlets, code_prefix FROM room_categories
     WHERE store_id = ${currentStoreId()} ORDER BY sort_order, id`;
 }
 
@@ -156,6 +156,15 @@ const CategoryInput = z.object({
     .transform((list) => [...new Set(list)]),
   sortOrder: z.number('排序不正确').int('排序要是整数').min(0, '排序不能是负数').max(9999, '排序最大 9999').default(0),
   active: z.boolean().default(true),
+  /** 房间编号开头字母（8.3.11）：1–4 个字母，空字符串 = 不设；不带这个字段时修改保留原来的 */
+  codePrefix: z
+    .string('开头字母不正确')
+    .trim()
+    .toUpperCase()
+    .refine((v) => v === '' || SPACE_BATCH_PREFIX_RE.test(v), '开头字母是 1–4 个英文字母，例如 U')
+    .transform((v) => (v === '' ? null : v))
+    .nullable()
+    .optional(),
   /** 修改时带上看到的版本号 */
   version: z.number().int().min(1).optional(),
 });
@@ -180,8 +189,8 @@ async function saveCategory(deps: Deps, id: number | null, raw: unknown, ctx: Op
       let targetId = id;
       if (id === null) {
         const [row] = await tx<{ id: number }[]>`
-          INSERT INTO room_categories (name, source, business_types, sort_order, active, created_by, created_at, updated_by, updated_at)
-          VALUES (${input.name}, ${input.source}, ${input.businessTypes}, ${input.sortOrder}, ${input.active}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
+          INSERT INTO room_categories (name, source, business_types, sort_order, active, code_prefix, created_by, created_at, updated_by, updated_at)
+          VALUES (${input.name}, ${input.source}, ${input.businessTypes}, ${input.sortOrder}, ${input.active}, ${input.codePrefix ?? null}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
           RETURNING id`;
         targetId = Number(row!.id);
       } else {
@@ -190,7 +199,8 @@ async function saveCategory(deps: Deps, id: number | null, raw: unknown, ctx: Op
         if (input.version !== cur.version) throw conflict('CATEGORY_STALE', '这个房型刚被别人改过，请刷新后再改');
         await tx`
           UPDATE room_categories SET name = ${input.name}, source = ${input.source}, business_types = ${input.businessTypes}, sort_order = ${input.sortOrder},
-                 active = ${input.active}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at}
+                 active = ${input.active}, code_prefix = ${input.codePrefix === undefined ? tx`code_prefix` : input.codePrefix},
+                 version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at}
           WHERE id = ${id}`;
       }
       await writeAudit(tx, {
@@ -198,7 +208,15 @@ async function saveCategory(deps: Deps, id: number | null, raw: unknown, ctx: Op
         action: 'room_category',
         targetType: 'room_category',
         targetId: targetId!,
-        detail: { change: id === null ? 'create' : 'update', name: input.name, source: input.source, businessTypes: input.businessTypes, sortOrder: input.sortOrder, active: input.active },
+        detail: {
+          change: id === null ? 'create' : 'update',
+          name: input.name,
+          source: input.source,
+          businessTypes: input.businessTypes,
+          sortOrder: input.sortOrder,
+          active: input.active,
+          codePrefix: input.codePrefix,
+        },
         ip: ctx.ip,
       });
     });

@@ -215,6 +215,27 @@ describe('房型与数量', () => {
     const [audit] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'room_category'`;
     expect(audit!.n).toBe(3);
   });
+
+  it('房间编号开头字母（8.3.11）：1–4 个字母、转大写；不是字母的拒绝；修改时不带这个字段保留原来的，传空清掉', async () => {
+    const list = async () => ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body as RoomCategoriesAdmin).categories;
+    const made = await api(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories', { name: '棋牌室', source: 'hall', businessTypes: ['棋牌'], sortOrder: 90, codePrefix: ' qp ' });
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    let c = (await list()).find((x) => x.name === '棋牌室')!;
+    expect(c.codePrefix).toBe('QP');
+    const put = (body: Record<string, unknown>) =>
+      api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${c.id}`, { name: '棋牌室', source: 'hall', businessTypes: ['棋牌'], sortOrder: 90, active: true, version: c.version, ...body });
+    for (const bad of ['Q1', 'ABCDE', '棋']) expect((await put({ codePrefix: bad })).status, bad).toBe(400);
+    expect((await put({})).status).toBe(200);
+    c = (await list()).find((x) => x.name === '棋牌室')!;
+    expect(c.codePrefix).toBe('QP');
+    expect((await put({ codePrefix: 'k' })).status).toBe(200);
+    c = (await list()).find((x) => x.name === '棋牌室')!;
+    expect(c.codePrefix).toBe('K');
+    expect((await put({ codePrefix: '' })).status).toBe(200);
+    expect((await list()).find((x) => x.name === '棋牌室')!.codePrefix).toBeNull();
+    // 默认建的房型没有开头字母
+    expect((await list()).filter((x) => x.name !== '棋牌室').every((x) => x.codePrefix === null)).toBe(true);
+  });
 });
 
 describe('卡片式登记', () => {
