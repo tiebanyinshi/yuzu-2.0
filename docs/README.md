@@ -73,6 +73,7 @@
 - [`FRONTDESK_V808.md`](FRONTDESK_V808.md)：8.0.8 前台整改（钟房、收银、派对房、预约、餐饮、客房）
 - [`FRONTDESK_V8117.md`](FRONTDESK_V8117.md)：8.1.17 · 前台、桌台、退菜、本店价、流水（BW-1、BW-2、BW-3 发卡台、BW-4、BW-11、BW-12）
 - [`FRONTLINE.md`](FRONTLINE.md)：前端线：前台一线三页整页换新（店主 2026-12-01 立项）
+- [`FRONTLINE_API_PRIORITY.md`](FRONTLINE_API_PRIORITY.md)：前端线 157 项服务端补项 · 优先级草案（待需求方、店主定）
 - [`FRONTLINE_BAR.md`](FRONTLINE_BAR.md)：前端线：吧台验收单（第三波第 5–6 组）
 - [`FRONTLINE_BAR_API.md`](FRONTLINE_BAR_API.md)：前端线：吧台要主线补的接口（第三波第 5–6 组，11 项）
 - [`FRONTLINE_CARD_TEST.md`](FRONTLINE_CARD_TEST.md)：新版一线页面 · 门店真读卡器滴卡清单
@@ -92,6 +93,7 @@
 - [`FRONTLINE_LOCKER_API.md`](FRONTLINE_LOCKER_API.md)：前端线：柜况要主线补的接口（第三波第 5–6 组，7 项）
 - [`FRONTLINE_MEALGATE.md`](FRONTLINE_MEALGATE.md)：前端线：餐厅入口验收单（第三波）
 - [`FRONTLINE_MEALGATE_API.md`](FRONTLINE_MEALGATE_API.md)：前端线：餐厅入口要主线补的接口（第三波，6 项）
+- [`FRONTLINE_MERGE.md`](FRONTLINE_MERGE.md)：新老页面合并：店主 2026-12-02 定的
 - [`FRONTLINE_ORDER.md`](FRONTLINE_ORDER.md)：前端线：点单验收单（8.3.0）
 - [`FRONTLINE_ORDER_API.md`](FRONTLINE_ORDER_API.md)：前端线：点单要主线补的接口（8.3.0，14 项）
 - [`FRONTLINE_POOL.md`](FRONTLINE_POOL.md)：前端线：泡池验收单（第三波第 5–6 组）
@@ -339,6 +341,8 @@
 ## 发版记录（每次发版一份 PR 记录，发版当时的快照）
 
 - [`releases/README.md`](releases/README.md)：发版记录（每次发版一份 PR 记录）
+- [`releases/v8.3.14.md`](releases/v8.3.14.md)：v8.3.14 · ERP V1.1 第三版：单价保密、物料批量导入
 - [`releases/v8.3.15.md`](releases/v8.3.15.md)：v8.3.15 · 前端线第三波第 5–6 组：柜况、泡池、大屏、吧台整页换新
+- [`releases/v8.3.16.md`](releases/v8.3.16.md)：v8.3.16 · ERP V1.1 第四版：库存预警按物料、保质期提前天数按物料
 
 <!-- docs-index:end -->
