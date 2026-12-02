@@ -14,7 +14,7 @@
  * 写着谁记的不能当凭据，只认页面内存里记着的那一份原样（Codex 安全审查：同一台电脑上别人塞一条记录，经理一点「按原内容重提」就解了别的柜；
  * 第 5 轮：留着编号、把内容改成解锁别的柜也不行——重提用内存里的原件，本机记录和原件对不上就不让重提）。
  */
-import { useSyncExternalStore } from 'react';
+import { createLocalList } from '../../lib/localList';
 import type { TagOp } from './lockerDeskModel';
 
 const OPS: readonly TagOp[] = ['lock', 'unlock', 'repair', 'fixed', 'pause', 'resume'];
@@ -32,11 +32,6 @@ export interface LockerDeskPending {
   /** 本机发出的时间（ISO）：只拿在这之后才取回来的手牌板核对（都按本机的钟比） */
   at: string;
 }
-
-const KEY = 'yuzu.frontline.lockerDesk.pending';
-const listeners = new Set<() => void>();
-let cachedRaw: string | null | undefined;
-let cached: LockerDeskPending[] = [];
 
 const posInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0;
 /** 本机记录逐条校验：格式不对的（旧版本存的、被改过的）不认 */
@@ -64,36 +59,7 @@ export function isPending(v: unknown): v is LockerDeskPending {
   );
 }
 
-function readAll(): LockerDeskPending[] {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(KEY);
-  } catch {
-    raw = null;
-  }
-  if (raw === cachedRaw) return cached;
-  cachedRaw = raw;
-  try {
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    cached = Array.isArray(parsed) ? parsed.filter(isPending) : [];
-  } catch {
-    cached = [];
-  }
-  return cached;
-}
-
-function persist(list: LockerDeskPending[]): boolean {
-  const raw = list.length ? JSON.stringify(list) : null;
-  try {
-    if (raw === null) localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, raw);
-    return localStorage.getItem(KEY) === raw;
-  } catch {
-    return false;
-  } finally {
-    listeners.forEach((l) => l());
-  }
-}
+const { readAll, persist, useAll } = createLocalList<LockerDeskPending>('yuzu.frontline.lockerDesk.pending', isPending);
 
 /** 这个页面这一次打开以后自己记下的几笔的原件（只在内存里，本机记录改不了它） */
 const ours = new Map<string, Readonly<LockerDeskPending>>();
@@ -131,22 +97,9 @@ export const lockerDeskPending = {
   },
 };
 
-function subscribe(fn: () => void) {
-  listeners.add(fn);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === KEY) fn();
-  };
-  window.addEventListener('storage', onStorage);
-  return () => {
-    listeners.delete(fn);
-    window.removeEventListener('storage', onStorage);
-  };
-}
-
 /** 这家店没核对的几笔（换店登录只列本店的；谁记的都列） */
 export const ofStore = (list: readonly LockerDeskPending[], storeId: number) => list.filter((p) => p.storeId === storeId);
 
 export function useLockerDeskPending(storeId: number): LockerDeskPending[] {
-  const all = useSyncExternalStore(subscribe, readAll, readAll);
-  return ofStore(all, storeId);
+  return ofStore(useAll(), storeId);
 }

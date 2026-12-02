@@ -33,6 +33,7 @@ export const DOC_GROUPS = [
   ['plan', '排期、规划与调研（当时的计划，写完不再更新）'],
   ['handoff', '交接说明（发版当时的快照，不随代码更新；与专题文档不一致时以专题文档为准）'],
   ['changelog', '更新记录分卷'],
+  ['releases', '发版记录（每次发版一份 PR 记录，发版当时的快照）'],
 ];
 /** 现行规范这一组的文档与顺序 */
 const CORE_DOCS = ['LOCKING.md', 'COMMANDS.md', 'CONVENTIONS.md', 'TESTING.md', 'ROADMAP.md', 'PENDING_DECISIONS.md', 'GOVERNANCE.md', 'DEVICES.md', 'DESIGN.md', 'UI_V8016.md', 'IA_V8017.md'];
@@ -40,6 +41,7 @@ const CORE_DOCS = ['LOCKING.md', 'COMMANDS.md', 'CONVENTIONS.md', 'TESTING.md', 
 /** 一份文档（docs/ 下的相对路径）归到哪一组 */
 export function classifyDoc(rel) {
   if (rel.startsWith('changelog/')) return 'changelog';
+  if (rel.startsWith('releases/')) return 'releases';
   if (rel.startsWith('HANDOFF_')) return 'handoff';
   if (/^(MINIPROGRAM|MP_|DEPLOY_GATEWAY)/.test(rel)) return 'mp';
   if (/^(DEPLOY_|RELEASE_|TRIAL_RUN|EVALUATION|DEMO_DATA)/.test(rel)) return 'ops';

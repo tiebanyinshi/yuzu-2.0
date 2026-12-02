@@ -62,9 +62,10 @@ export function ActButtons({ acts, where }: { acts: Act[]; where: string }) {
   );
 }
 
-export function RecentCard({ recent, empty }: { recent: Recent[]; empty: string }) {
+/** 「刚刚」：最近几步做了什么（后厨出品、吧台共用；testId 分开，用例各认各的） */
+export function RecentCard({ recent, empty, testId = 'kitchen-recent' }: { recent: Recent[]; empty: string; testId?: string }) {
   return (
-    <div className={card} data-testid="kitchen-recent">
+    <div className={card} data-testid={testId}>
       <h2 className="mb-1 text-[13px] font-bold">刚刚</h2>
       {recent.length ? (
         <ul className="grid gap-1.5">

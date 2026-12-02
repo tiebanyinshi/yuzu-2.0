@@ -110,8 +110,19 @@ describe('文档检查', () => {
 
   it('索引按文件名分组，现行规范按固定顺序、其余按文件名排', () => {
     expect(
-      ['LOCKING.md', 'HANDOFF_V819.md', 'HANDOFF_MP1.md', 'MP_PHASE3.md', 'DEPLOY_MAC_MINI.md', 'DEPLOY_GATEWAY.md', 'SCHEDULE_V811.md', 'EMENU.md', 'changelog/CHANGELOG-8.0.md'].map(classifyDoc),
-    ).toEqual(['core', 'handoff', 'handoff', 'mp', 'ops', 'mp', 'plan', 'module', 'changelog']);
+      [
+        'LOCKING.md',
+        'HANDOFF_V819.md',
+        'HANDOFF_MP1.md',
+        'MP_PHASE3.md',
+        'DEPLOY_MAC_MINI.md',
+        'DEPLOY_GATEWAY.md',
+        'SCHEDULE_V811.md',
+        'EMENU.md',
+        'changelog/CHANGELOG-8.0.md',
+        'releases/v8.3.15.md',
+      ].map(classifyDoc),
+    ).toEqual(['core', 'handoff', 'handoff', 'mp', 'ops', 'mp', 'plan', 'module', 'changelog', 'releases']);
     const index = buildIndex([
       { rel: 'TESTING.md', title: '测试' },
       { rel: 'ZEBRA.md', title: '斑马' },
