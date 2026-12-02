@@ -260,10 +260,12 @@ test.describe('8.1.14 品牌部：英文衬线展示体、加号间距 2 / 3.5�
       expect(probe.loaded).toContain('loaded');
       expect(probe.spacing).toBe('normal');
       expect(probe.numeric).toContain('lining-nums');
-      // 页面上排版与画布上量的会差千分之几（字偶间距的取整不一样），所以比的是「离哪一款近」：两款字体差着一成
+      // 页面上排版与画布上量的会差千分之几（字偶间距的取整不一样），所以比的是「离哪一款近」：
+      // 两款字体在这段字上差 4%–5%（CI 的 Linux 上 837 对 801），页面的宽要贴着 Lusitana、离 Average Sans 远
       console.log(`衬线展示体的宽：页面 ${probe.width}，Lusitana ${probe.lusitana.toFixed(1)}，Average Sans ${probe.averageSans.toFixed(1)}`);
-      expect(Math.abs(probe.lusitana - probe.averageSans)).toBeGreaterThan(probe.lusitana * 0.05);
+      expect(Math.abs(probe.lusitana - probe.averageSans)).toBeGreaterThan(probe.lusitana * 0.02);
       expect(Math.abs(probe.width - probe.lusitana)).toBeLessThan(probe.lusitana * 0.01);
+      expect(Math.abs(probe.width - probe.lusitana)).toBeLessThan(Math.abs(probe.width - probe.averageSans) / 2);
 
       // ① 顶栏：英文那一行是衬线展示体，中文那一行不是
       const zhHead = await headerLines(page);
