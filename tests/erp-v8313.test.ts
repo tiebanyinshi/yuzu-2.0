@@ -182,6 +182,17 @@ describe('验收照片走库存自己的接口（Codex 审查 b0dc8e4）', () =>
   });
 });
 
+describe('门店规则', () => {
+  it('验收照片下限不能多于附件上限：一起改、分开改都核对（Codex 审查 e25a252）', async () => {
+    const put = (body: Record<string, unknown>) => api(ctx.app, ctx.owner, 'PUT', '/api/settings', body);
+    expect((await put({ receiptAttachmentsMax: 1, receiptPhotosMin: 2 })).status).toBe(400);
+    expect((await put({ receiptAttachmentsMax: 2, receiptPhotosMin: 2 })).status).toBe(200);
+    expect((await put({ receiptAttachmentsMax: 1 })).status).toBe(400);
+    expect((await put({ receiptPhotosMin: 3 })).status).toBe(400);
+    expect((await put({ receiptAttachmentsMax: 10, receiptPhotosMin: 1 })).status).toBe(200);
+  });
+});
+
 describe('兼容', () => {
   it('没传照片、没选计量方式的收货请求，摘要与升级前（没有这两个字段）一样：结果待确认的旧请求原样重提认得出', () => {
     const raw = { clientKey: randomUUID(), docType: 'receipt', docDate: today, supplierId: 1, purchaseOrderId: 2, lines: [{ materialId: 3, poLineId: 4, deliveredMilli: q(1), acceptedMilli: q(1) }] };

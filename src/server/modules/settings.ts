@@ -287,6 +287,10 @@ export function registerSettingsRoutes(app: FastifyInstance, { sql }: Deps) {
       const mode = input.shiftMode ?? before.shiftMode;
       const drawers = input.cashDrawers ?? before.cashDrawers;
       if (mode === 'drawer' && !drawers.some((d) => d.active)) throw badRequest('按钱箱交班至少要有一个启用的钱箱');
+      // 验收照片下限不能超过每张收货单的附件上限（8.3.13 FR-07，Codex 审查 e25a252）：不然收货单永远确认不了；两项分开改也照合并后的值核对
+      const photosMin = input.receiptPhotosMin ?? before.receiptPhotosMin;
+      const attachmentsMax = input.receiptAttachmentsMax ?? before.receiptAttachmentsMax;
+      if (photosMin > attachmentsMax) throw badRequest(`确认收货至少几张验收照片（${photosMin}）不能多于每张收货单最多几份附件（${attachmentsMax}）`);
       const storeId = currentStoreId();
       for (const [key, prop] of Object.entries(KEY_MAP)) {
         if (!(prop in input)) continue;
