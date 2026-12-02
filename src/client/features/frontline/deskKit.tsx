@@ -95,7 +95,7 @@ export function AskPanel({ kit, className }: { kit: ReturnType<typeof useAsk>; c
     <div className={cn('rounded-[14px] border border-pine bg-card px-3.5 py-3 shadow-lift', className)} role="group" aria-label={ask.title} data-testid="ask-panel">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="text-[14px] font-bold">{ask.title}</span>
-        <span className="text-[13px] text-ink-2">{ask.prompt}</span>
+        <span className="whitespace-pre-line text-[13px] text-ink-2">{ask.prompt}</span>
         <span className="ml-auto text-[12px] text-ink-3">
           {ask.options?.length ? (
             <>

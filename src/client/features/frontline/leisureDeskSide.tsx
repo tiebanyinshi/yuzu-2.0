@@ -1,0 +1,280 @@
+/**
+ * 前端线第三波：休闲娱乐新版的台位卡片与右栏几块（只管显示；动作都在 LeisureDeskPage 里，按钮等于按对应的键）。
+ * 右栏常驻：「刚刚」、选中的这一台、今天结束的、这一页的规矩（照 demo，不弹窗）。
+ */
+import type { ReactNode } from 'react';
+import type { RoomCard } from '@shared/room-center';
+import { formatYuan } from '@shared/money';
+import { durationText, pricingText, usageEstimate, usageMinutes, type UsageDetail } from '@shared/usages';
+import { cn, formatTime } from '../../lib/utils';
+import { Money } from '../../components/Money';
+import { Kbd } from '../../components/ui';
+import { STATUS_META, StatusChip } from '../room-center/status';
+import { bookedSoon, closedFormula, closeKindText, extraSteps, formulaAt, type DeskStatus, type Space } from './leisureDeskModel';
+
+/** 矮屏（1280×720 这种）把「选中的这一台」收紧：使用单号、算式、长句藏起来，给「今天结束的」留地方（照 demo） */
+const TALL_ONLY = '[@media(max-height:820px)]:hidden';
+const SHORT_ONLY = 'hidden [@media(max-height:820px)]:inline';
+
+const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
+/** 维修：灰色斜纹底（底色照房态的维修色；room-* 四色只给房态的几个文件用，tests/room-colors.test.ts） */
+const STRIPES = 'bg-[repeating-linear-gradient(135deg,transparent_0_10px,color-mix(in_srgb,var(--color-ink-4)_14%,transparent)_10px_20px)]';
+
+export function statusOf(s: Space, room: RoomCard | undefined): DeskStatus {
+  if (s.usage) return 'in_use';
+  if (room?.maintenance || room?.status === 'maintenance') return 'maintenance';
+  if (room?.status === 'dirty') return 'dirty';
+  return 'free';
+}
+
+/** 一台的卡片：台号、状态、在用的手牌、已用多久、加钟几次、现在结多少；空闲的写「可开台」，待清的写「可开台 · 还没收拾」，维修的写原因 */
+export function SpaceCard({ space: s, room, now, selected, just, onPick }: { space: Space; room: RoomCard | undefined; now: number; selected: boolean; just: boolean; onPick: () => void }) {
+  const st = statusOf(s, room);
+  const u = s.usage;
+  const minutes = u ? usageMinutes(u, now) : 0;
+  const p = u?.pricing ?? s.pricing;
+  const soon = !u && bookedSoon(room, now);
+  return (
+    <button
+      type="button"
+      onClick={onPick}
+      data-testid={`leisure-space-${s.code}`}
+      data-status={st}
+      data-selected={selected ? 'true' : undefined}
+      className={cn(
+        'tap relative flex min-h-[118px] w-full flex-col rounded-xl border border-l-[6px] px-3 py-2.5 text-left transition-colors',
+        STATUS_META[st].card,
+        STATUS_META[st].bar,
+        st === 'maintenance' && STRIPES,
+        selected && 'ring-2 ring-yuzu ring-offset-1',
+      )}
+    >
+      <span className="flex w-full items-center gap-2">
+        <b className="num text-[20px] leading-tight">{s.code}</b>
+        <StatusChip status={st} compact />
+        {just && <span className="ml-auto rounded-full bg-yuzu px-2 py-0.5 text-[12px] font-bold text-ink">刚刚</span>}
+      </span>
+      {u ? (
+        <>
+          <span className="mt-1 text-[14px] font-bold">手牌 {u.tagCode}</span>
+          <span className="text-[12.5px] text-ink-2">
+            已用 {durationText(minutes)}
+            {p && extraSteps(minutes, p) > 0 ? ` · 加钟 ${extraSteps(minutes, p)}` : ''}
+          </span>
+          {p && (
+            <span className="mt-auto self-end text-[12.5px] text-ink-2">
+              现在结 <Money cents={usageEstimate(minutes, p)} className="text-[18px] font-bold text-ink" />
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          <span className="mt-1 truncate text-[12.5px] text-ink-2">
+            {s.displayName}
+            {s.floorCode ? ` · ${s.floorCode}` : ''}
+          </span>
+          {st === 'maintenance' && room?.maintenance && (
+            <span className="text-[12.5px] text-ink-2">
+              {room.maintenance.reason}，预计 {formatTime(room.maintenance.expectedAt)} 修好
+            </span>
+          )}
+          {room?.booking && (
+            <span className={cn('text-[12.5px] font-semibold', soon ? 'text-ember-deep' : 'text-ink-3')} data-testid={`leisure-booked-${s.code}`}>
+              {formatTime(room.booking.startsAt)} 有预订
+            </span>
+          )}
+          {st === 'free' && <span className={cn('mt-auto text-[13px] font-bold', STATUS_META.free.text)}>可开台</span>}
+          {st === 'dirty' && <span className={cn('mt-auto text-[13px] font-bold', STATUS_META.dirty.text)}>可开台 · 还没收拾</span>}
+        </>
+      )}
+    </button>
+  );
+}
+
+/** 「刚刚」：一直留着，写上一次操作的结果；点它选中刚动过的那一台 */
+export function RecentBox({ recent, onGo }: { recent: { title: string; body?: string; code: string | null; tone: 'ok' | 'warn' | 'error' } | null; onGo: () => void }) {
+  if (!recent) {
+    return (
+      <div className={box} data-testid="leisure-recent">
+        <h2 className="text-[13px] font-bold">刚刚</h2>
+        <p className="mt-0.5 text-[12.5px] text-ink-3">还没有操作。刷手牌开台、再刷一次结束；结果写在这里。</p>
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onGo}
+      className={cn('tap relative rounded-[14px] border px-4 py-2.5 text-left', recent.tone === 'error' ? 'border-clay bg-clay-soft' : 'border-yuzu bg-yuzu-soft/40')}
+      data-testid="leisure-recent"
+    >
+      <span className={cn('text-[12px] font-semibold', recent.tone === 'error' ? 'text-clay' : 'text-yuzu-deep')}>刚刚</span>
+      <span className="mt-0.5 block text-[13.5px] font-bold text-ink">{recent.title}</span>
+      {recent.body && <span className="mt-0.5 block text-[12.5px] text-ink-2">{recent.body}</span>}
+      {recent.code && <span className="mt-1 block text-[12px] font-semibold text-yuzu-deep">点这里选中 {recent.code}</span>}
+    </button>
+  );
+}
+
+function Row({ k, children }: { k: string; children: ReactNode }) {
+  return (
+    <>
+      <dt className="text-ink-3">{k}</dt>
+      <dd className="min-w-0 text-ink">{children}</dd>
+    </>
+  );
+}
+
+/** 选中的这一台：在用的写开始、已用、现在结（含加钟几次）和算式；空闲的写价钱、预订；维修的写原因 */
+export function DetailBox({
+  space: s,
+  room,
+  now,
+  acts,
+  children,
+}: {
+  space: Space;
+  room: RoomCard | undefined;
+  now: number;
+  acts: { key: string; name: string; on: boolean; why: string }[];
+  children?: ReactNode;
+}) {
+  const st = statusOf(s, room);
+  const u = s.usage;
+  const p = u?.pricing ?? s.pricing;
+  const minutes = u ? usageMinutes(u, now) : 0;
+  return (
+    <div className={box} data-testid="leisure-detail">
+      <h2 className="text-[13px] font-bold">选中的这一台</h2>
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        <b className="num text-[17px]">{s.code}</b>
+        <StatusChip status={st} compact />
+        {u && <span className="text-[14px] font-bold">手牌 {u.tagCode}</span>}
+      </div>
+      <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[12.5px]">
+        {/* 在用的台在矮屏上不写名称（卡片上有），给「今天结束的」留地方 */}
+        <dt className={cn('text-ink-3', u && TALL_ONLY)}>名称</dt>
+        <dd className={cn('min-w-0 text-ink', u && TALL_ONLY)}>
+          {s.displayName} · {s.businessType}
+          {s.floorCode ? ` · ${s.floorCode}` : ''}
+        </dd>
+        {u ? (
+          <>
+            <Row k="开始">
+              {formatTime(u.openedAt)} · 已用 {minutes} 分钟 · {u.openedByName}开的
+            </Row>
+            {p ? (
+              <Row k="现在结">
+                <Money cents={usageEstimate(minutes, p)} size="key" />
+                {p.extraPrice != null && (extraSteps(minutes, p) > 0 ? `（含加钟 ${extraSteps(minutes, p)} 次）` : '（基础）')}
+                <span className={cn('block text-ink-3', TALL_ONLY)} data-testid="leisure-detail-formula">
+                  {formulaAt(minutes, p)}
+                </span>
+              </Row>
+            ) : (
+              <Row k="收费">这一类没设计费，结束不收费</Row>
+            )}
+            <dt className={cn('text-ink-3', TALL_ONLY)}>使用单</dt>
+            <dd className={cn('min-w-0 text-ink', TALL_ONLY)}>{u.usageNo}</dd>
+            <Row k="没结束去结账">
+              <span className={TALL_ONLY}>收银台拦下，先结束再结账（结账框里能就地点「结束使用并挂房费」）</span>
+              <span className={SHORT_ONLY}>收银台会拦下，先按 F6 结束</span>
+            </Row>
+          </>
+        ) : (
+          <>
+            <Row k="价格">{p ? pricingText(p, formatYuan) : '这一类没设计费，结束不收费'}</Row>
+            {st === 'dirty' && <Row k="房态">待清：上一位用完还没收拾（能开台；收拾完在房态点「清洁完成」）</Row>}
+            {st === 'maintenance' && room?.maintenance && (
+              <Row k="维修">
+                {room.maintenance.reason}，预计 {formatTime(room.maintenance.expectedAt)} 修好（在房态改维修）
+              </Row>
+            )}
+            {room?.booking && (
+              <Row k="预订">
+                <span className={cn(bookedSoon(room, now) && 'font-semibold text-ember-deep')}>
+                  {room.booking.guest || '客人'} {room.booking.guests} 位 · {formatTime(room.booking.startsAt)} 到 {formatTime(room.booking.endsAt)}
+                  {bookedSoon(room, now) ? '（一小时内，开台要确认占用）' : ''}
+                </span>
+              </Row>
+            )}
+          </>
+        )}
+      </dl>
+      <div className="mt-2 flex flex-wrap gap-1.5" data-testid="leisure-acts">
+        {acts.map((a) => (
+          <button
+            key={a.key}
+            type="button"
+            title={a.on ? undefined : a.why}
+            onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: a.key, bubbles: true }))}
+            className={cn(
+              'tap relative flex h-8 items-center gap-1.5 rounded-full border border-line bg-paper-2 px-2.5 text-[12.5px] font-semibold',
+              a.on ? 'text-ink-2 hover:border-line-strong' : 'text-ink-4',
+            )}
+          >
+            <Kbd>{a.key}</Kbd> {a.name}
+          </button>
+        ))}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** 今天结束的：台位、手牌、金额（撤单的写不收费）、分钟数和算式，新的在上 */
+export function TodayBox({ list }: { list: UsageDetail[] }) {
+  return (
+    <div className={box} data-testid="leisure-today">
+      <h2 className="text-[13px] font-bold">
+        今天结束的 <span className="num font-normal text-ink-3">{list.length} 条</span>
+      </h2>
+      <ul className="mt-1 grid gap-1.5 text-[12.5px] [@media(max-height:820px)]:gap-1">
+        {list.slice(0, 30).map((u) => {
+          const cancelled = u.status === 'cancelled';
+          const f = closedFormula(u);
+          return (
+            <li key={u.id} className="border-b border-dashed border-line pb-1.5 last:border-0 last:pb-0 [@media(max-height:820px)]:pb-1" data-testid={`leisure-today-${u.usageNo}`}>
+              <span className="num font-bold">{u.spaceCode}</span> · 手牌 <span className="num">{u.tagCode}</span> ·{' '}
+              {cancelled || !u.fee ? <span className="text-ink-2">{closeKindText(u)}</span> : <Money cents={u.fee.amount + u.fee.openFee} className="font-bold" />}
+              <span className="block text-ink-3">
+                {cancelled
+                  ? `${u.closedAt ? formatTime(u.closedAt) : ''} · ${u.closeReason ?? '没写原因'}`
+                  : [u.fee ? `${u.fee.chargedMinutes} 分钟` : u.closedAt ? `${usageMinutes(u, 0)} 分钟` : '', f, u.closedAt ? formatTime(u.closedAt) : '', u.fee ? closeKindText(u) : '']
+                      .filter(Boolean)
+                      .join(' · ')}
+              </span>
+            </li>
+          );
+        })}
+        {!list.length && <li className="text-ink-3">还没有</li>}
+      </ul>
+    </div>
+  );
+}
+
+const RULES = [
+  '刷手牌：没在用的手牌右下问开哪一台，回车开最近的空台（人数记 1 位，不写备注）；在用的手牌直接问结束计时。也可以先选台、回车，再刷手牌。',
+  '读卡器刷卡等于敲了这个牌号，光标在不在输入框里都认；同一次操作（开台、结束、撤单）里再刷这一张只提示「本次已刷」；卡没绑手牌的到后台「手牌与前台 → 手牌池」绑定，这一次先手输牌号。',
+  '同一张手牌只能开一台：已经在用一台的，先结束那一台。',
+  '锁牌外出的手牌、没有在店客人的手牌不能开台；维修中的台不能开。',
+  '一小时内有预订的台：开台前问一句「确认占用」，确认的记进操作日志；是预订的客人到了，请从「预约」点到店开单。',
+  '结束时按时长算钱，挂到手牌（有加钟价的分基础一行、加钟一行，按单位计费的一行），最后在收银台一起结。没结束就去结账，收银台会拦下：结账框里点「结束使用并挂房费」就能接着结，或者先在这一页按 F6 结束。',
+  '开错了按 F8 撤单：写原因（至少 2 个字），不收费，台位空出来。',
+];
+
+/** 这一页的规矩：收起来，点开看 */
+export function RulesBox() {
+  return (
+    <details className={box} data-testid="leisure-rules">
+      <summary className="cursor-pointer text-[13px] font-bold">
+        这一页的规矩 <span className="font-normal text-ink-3">{RULES.length} 条，点开看</span>
+      </summary>
+      <ol className="mt-1.5 grid list-decimal gap-1 pl-5 text-[12.5px] text-ink-2">
+        {RULES.map((r) => (
+          <li key={r}>{r}</li>
+        ))}
+      </ol>
+    </details>
+  );
+}

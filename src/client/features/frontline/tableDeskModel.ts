@@ -1,0 +1,273 @@
+/**
+ * 前端线第三波：桌台新版（TableDeskPage）用的纯逻辑——桌的状态、分区与结账方式、菜的出品状态、找桌、预计恢复时间、退菜分级。
+ * 不依赖 React，tests/frontline-tables.test.ts 直接测。
+ */
+import { TABLE_ZONES, type DiningRules, type PendingDish, type TableSessionDetail, type TablesBoard } from '@shared/dining';
+import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
+import { toHalfWidth } from '@shared/halfwidth';
+
+export type Tile = TablesBoard['tables'][number];
+export type Line = TableSessionDetail['lines'][number];
+
+/** 桌的六种状态（照 demo）：空闲、待点菜、用餐中、待催、待清台（已去结账要主线补，先归在这里）、维修中 */
+export type TileState = 'free' | 'open' | 'eat' | 'late' | 'dirty' | 'fix';
+export const TILE_STATES: readonly TileState[] = ['free', 'open', 'eat', 'late', 'dirty', 'fix'];
+
+/** 颜色只用柚子的主题色（room-* 四色只给房态用，tests/room-colors.test.ts）；颜色加文字 */
+export const TILE_META: Record<TileState, { label: string; card: string; text: string; dot: string }> = {
+  free: { label: '空闲', card: 'border-dashed border-line-strong bg-card', text: 'text-pine', dot: 'bg-pine' },
+  open: { label: '待点菜', card: 'border-lake/50 bg-lake-soft', text: 'text-lake', dot: 'bg-lake' },
+  eat: { label: '用餐中', card: 'border-yuzu-deep/40 bg-yuzu-tint', text: 'text-yuzu-deep', dot: 'bg-yuzu-deep' },
+  late: { label: '待催', card: 'border-clay/60 bg-clay-soft', text: 'text-clay', dot: 'bg-clay' },
+  dirty: { label: '待清台', card: 'border-ember/60 bg-ember-soft', text: 'text-ember-deep', dot: 'bg-ember' },
+  fix: { label: '维修中', card: 'border-line-strong bg-paper-3', text: 'text-ink-2', dot: 'bg-ink-4' },
+};
+
+/** 一桌最早一道没出餐的菜等了几分钟（等叫的不算，服务端给的 oldestWaitingAt）；没有为 null */
+export const waitedMinutes = (t: Tile, now: number): number | null => (t.session?.oldestWaitingAt ? Math.max(0, Math.floor((now - new Date(t.session.oldestWaitingAt).getTime()) / 60_000)) : null);
+
+/** 需求方第 5 条选 A：照柚子一个数（餐饮规则「多少分钟没出餐标红」，默认 15），餐厅、水吧共用 */
+export function tileState(t: Tile, now: number, warnMinutes: number): TileState {
+  const s = t.session;
+  if (s) {
+    const w = waitedMinutes(t, now);
+    if (w !== null && w >= warnMinutes) return 'late';
+    return s.lineCount === 0 ? 'open' : 'eat';
+  }
+  if (t.state === 'dirty') return 'dirty';
+  if (t.state === 'maintenance') return 'fix';
+  return 'free';
+}
+
+// ───────────── 分区与结账方式（需求方第 1 条选 A） ─────────────
+
+/**
+ * 按区域定结账方式（需求方 2026-12-01 第 1 条 A）：散桌、包厢挂手牌（开台感应主牌，收银台一起结）；吧台座不用手牌、在桌台结。
+ * 区域配置要主线补，先按柚子的四个分区名定：散桌、景观包厢算「挂手牌」，其余（休闲水吧区、休息果吧区、别的区域）算「桌台结账」。
+ * 挂手牌的那一套（开台记主牌、菜挂手牌、收银台一起结）也要主线补：现在主牌写进称呼，账照旧记在桌上、在这一页结
+ */
+export const TAG_ZONES: readonly string[] = ['散桌', '景观包厢'];
+export type PayMode = 'tag' | 'bill';
+export const payModeOf = (area: string): PayMode => (TAG_ZONES.includes(area) ? 'tag' : 'bill');
+export const PAY_MODE_TEXT: Record<PayMode, string> = {
+  tag: '挂手牌、收银台一起结（暂未开放：现在照旧记在桌上、在这里结账）',
+  bill: '不用手牌、在桌台结账',
+};
+
+export interface Zone {
+  key: string;
+  label: string;
+  tables: Tile[];
+}
+/** 分区：柚子的四个分区（有桌的）在前，别的区域按名字跟在后面（没写区域的叫「未分区」） */
+export function zonesOf(tables: readonly Tile[]): Zone[] {
+  const list: Zone[] = TABLE_ZONES.map((z) => ({ key: z, label: z, tables: tables.filter((t) => t.area === z) })).filter((z) => z.tables.length > 0);
+  const others = new Map<string, Tile[]>();
+  for (const t of tables) if (!(TABLE_ZONES as readonly string[]).includes(t.area)) others.set(t.area, [...(others.get(t.area) ?? []), t]);
+  for (const [area, list2] of others) list.push({ key: area || '-', label: area || '未分区', tables: list2 });
+  return list;
+}
+
+export interface ZoneStats {
+  busy: number;
+  guests: number;
+  pending: number;
+  amount: number;
+}
+export const zoneStats = (list: readonly Tile[]): ZoneStats => {
+  const busy = list.filter((t) => t.session);
+  return {
+    busy: busy.length,
+    guests: busy.reduce((n, t) => n + t.session!.guests, 0),
+    pending: busy.reduce((n, t) => n + t.session!.pendingDishes, 0),
+    amount: busy.reduce((n, t) => n + t.session!.amount, 0),
+  };
+};
+
+// ───────────── 主牌（写在称呼里）、找桌 ─────────────
+
+/** 开台感应的主牌：开台接口不收手牌（要主线补），先写进称呼「主牌 A8061」，按手牌找桌时认它 */
+export const MAIN_TAG_PREFIX = '主牌 ';
+export const mainTagLabel = (code: string) => `${MAIN_TAG_PREFIX}${code}`;
+export const mainTagOf = (guestLabel: string | null | undefined): string | null => {
+  const m = /^主牌 ([0-9A-Z]+)$/.exec((guestLabel ?? '').trim());
+  return m ? m[1]! : null;
+};
+
+/** 输入框里敲的：先规范成半角、去空格、大写 */
+export const normalizeInput = (raw: string) => toHalfWidth(raw).trim().replace(/\s+/g, '').toUpperCase();
+
+/** 敲的是不是桌号：按桌名对（不分大小写） */
+export const matchTable = (raw: string, tables: readonly Tile[]): Tile | null => {
+  const q = normalizeInput(raw);
+  if (!q) return null;
+  return tables.find((t) => t.name.toUpperCase().replace(/\s+/g, '') === q) ?? null;
+};
+
+/** 像不像牌号（敲手牌找桌、开台问主牌时用） */
+export const asTagCode = (raw: string): string | null => {
+  const c = normalizeTagCode(normalizeInput(raw));
+  return TAG_CODE_PATTERN.test(c) ? c : null;
+};
+
+/** 这张手牌在哪桌当主牌（主牌写在称呼里；服务端记主牌要主线补） */
+export const tableOfTag = (tables: readonly Tile[], code: string): Tile | null =>
+  tables.find((t) => mainTagOf(t.session?.guestLabel) === code || (t.shared ?? []).some((x) => mainTagOf(x.guestLabel) === code)) ?? null;
+
+/** 前台看板上用得到的那几样：牌号和来访的同行组 */
+export type GroupBoard = { tags: readonly { code: string; visit: { groupId: number | null } | null }[] };
+
+/** 同组的牌：按前台看板的同行组（visit.groupId）找同组当主牌的那桌；不是同组、同组没人当主牌的为 null */
+export function tableOfGroupTag(tables: readonly Tile[], board: GroupBoard, code: string): { table: Tile; main: string } | null {
+  const g = board.tags.find((t) => t.code === code)?.visit?.groupId;
+  if (!g) return null;
+  for (const x of board.tags) {
+    if (x.code === code || x.visit?.groupId !== g) continue;
+    const table = tableOfTag(tables, x.code);
+    if (table) return { table, main: x.code };
+  }
+  return null;
+}
+
+/** 称呼一栏显示什么：会员名、主牌、称呼，都没有写「散客」 */
+export const guestOf = (s: { memberName: string | null; guestLabel: string }) => s.memberName ?? (s.guestLabel || '散客');
+
+// ───────────── 菜的出品状态 ─────────────
+
+export type LineTone = 'hold' | 'wait' | 'late' | 'done' | 'up' | 'void' | 'none';
+export const LINE_TONE_TEXT: Record<LineTone, string> = {
+  hold: 'text-lake',
+  wait: 'text-ink-2',
+  late: 'text-clay',
+  done: 'text-pine',
+  up: 'text-ink-3',
+  void: 'text-clay',
+  none: 'text-ink-3',
+};
+export const isGiftLine = (l: Line) => l.status === 'voided' && (l.voidReason ?? '').startsWith('赠送');
+const minsSince = (at: string, now: number) => Math.max(0, Math.floor((now - new Date(at).getTime()) / 60_000));
+
+/**
+ * 一道菜现在的出品状态（照 demo）：等叫、待做 / 在做 N 分钟、已出餐待上、已上 x/y、已上、已退；水吧的写排队中、制作中、待取餐、已取。
+ * 待做、在做超过待催分钟数的标红
+ */
+export function lineState(l: Line, p: PendingDish | undefined, water: boolean, now: number, warnMinutes: number): { text: string; tone: LineTone } {
+  if (l.status === 'voided') return { text: isGiftLine(l) ? '赠送' : '已退', tone: 'void' };
+  if (p) {
+    const m = minsSince(p.createdAt, now);
+    const late = !p.hold && (p.status === 'queued' || p.status === 'cooking') && m >= warnMinutes;
+    if (p.status === 'queued' && p.hold) return { text: '等叫', tone: 'hold' };
+    if (p.status === 'queued') return { text: `${water ? '排队中' : '待做'} ${m} 分钟`, tone: late ? 'late' : 'wait' };
+    if (p.status === 'cooking') return { text: `${water ? '制作中' : '在做'} ${m} 分钟`, tone: late ? 'late' : 'wait' };
+    if (p.status === 'done') return { text: water ? '待取餐' : (p.servedQty ?? 0) > 0 ? `已上 ${p.servedQty}/${p.quantity}` : '已出餐，待上', tone: 'done' };
+  }
+  const k = l.kitchen?.status;
+  if (k === 'served') return { text: water ? '已取' : '已上', tone: 'up' };
+  if (k === 'cancelled') return { text: '已退', tone: 'void' };
+  if (k === 'done') return { text: water ? '待取餐' : '已出餐，待上', tone: 'done' };
+  if (k === 'queued' || k === 'cooking') return { text: k === 'queued' ? '待做' : '在做', tone: 'wait' };
+  return { text: '', tone: 'none' };
+}
+
+/** 还没出品（等叫、待做、在做）：需求方第 2 条 A 要「直接撤」的那一类 */
+export const notOut = (l: Line, p: PendingDish | undefined) =>
+  l.status === 'active' && (p ? p.status === 'queued' || p.status === 'cooking' : l.kitchen?.status === 'queued' || l.kitchen?.status === 'cooking');
+
+/**
+ * 退菜按柚子现在的分级（DishVoid.tsx、服务端 authorizeLineVoid）：小额（不超过餐饮规则的上限，默认 ¥50）直接退；
+ * 有「作废他人或超时明细」的直接退；自己点的、店员自行更正时限内直接退；其余要值班经理及以上当场授权
+ */
+export type VoidTier = 'small' | 'correct' | 'mine' | 'grant';
+export function voidTier(rules: Pick<DiningRules, 'voidFreeCents'> | undefined, amount: number, opts: { correct: boolean; mine: boolean }): VoidTier {
+  if (!rules || (rules.voidFreeCents > 0 && amount <= rules.voidFreeCents)) return 'small';
+  if (opts.correct) return 'correct';
+  if (opts.mine) return 'mine';
+  return 'grant';
+}
+
+// ───────────── 快捷原因（数字键选） ─────────────
+
+export const VOID_WHY = ['上错菜', '菜品质量', '等太久不要了', '点错了', '客人不要了'] as const;
+export const GIFT_WHY = ['等太久，送一道', '菜品有问题，补偿', '生日 / 纪念日', '客户经理招待'] as const;
+export const MOVE_WHY = ['客人要求', '换大桌', '位置不合适（空调、过道）', '原桌要维修'] as const;
+export const CANCEL_WHY = ['开错台', '客人没点就走了', '换到别的桌了'] as const;
+export const FIX_WHY = ['桌椅坏了', '漏水 / 空调', '灯坏了', '留给预订'] as const;
+export const NOTE_WORDS = ['生日', '不吃辣', '要儿童椅', '有老人，菜做软一点'] as const;
+export const PARK_WHY = ['低消没结清，客户经理跟进', '签单，月结'] as const;
+
+// ───────────── 维修的预计恢复时间 ─────────────
+
+/** 快捷项：今天 18:00、明天 10:00、明天 18:00（已经过了的不给） */
+export function untilChoices(now: number): { label: string; at: Date }[] {
+  const at = (days: number, h: number) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + days);
+    d.setHours(h, 0, 0, 0);
+    return d;
+  };
+  return [
+    { label: '今天 18:00', at: at(0, 18) },
+    { label: '明天 10:00', at: at(1, 10) },
+    { label: '明天 18:00', at: at(1, 18) },
+  ].filter((c) => c.at.getTime() > now);
+}
+
+/** 敲的预计恢复时间：「18:30」「今天 18:30」「明天 9:00」「后天 14:00」「2 小时」；看不懂的为 null */
+export function parseUntil(raw: string, now: number): Date | null {
+  const s = toHalfWidth(raw).trim().replace(/：/g, ':');
+  const hours = /^(\d{1,2})\s*(个)?小时$/.exec(s);
+  if (hours) return new Date(now + Number(hours[1]) * 3_600_000);
+  const m = /^(今天|明天|后天)?\s*(\d{1,2})(?::(\d{2}))?\s*(点)?$/.exec(s);
+  if (!m) return null;
+  const h = Number(m[2]);
+  const min = m[3] ? Number(m[3]) : 0;
+  if (h > 23 || min > 59 || (!m[3] && !m[4] && !m[1])) return null;
+  const d = new Date(now);
+  d.setDate(d.getDate() + (m[1] === '明天' ? 1 : m[1] === '后天' ? 2 : 0));
+  d.setHours(h, min, 0, 0);
+  // 没写哪天、时刻已经过了的：算明天
+  if (!m[1] && d.getTime() <= now) d.setDate(d.getDate() + 1);
+  return d;
+}
+
+// ───────────── 原因、预计恢复时间、备注这几问的回车 ─────────────
+
+/**
+ * reason：原因必填（需求方第 6、7 条 A）——数字键直接选，空着回车不提交、不默认选第 1 项；
+ * until：预计恢复时间必填——数字留在框里，回车时框里只有一个 1–n 才算快捷项（人手敲「18:30」「2 小时」不会被头一个字选走）；
+ * optional：选填（桌台备注）——空着回车跳过。三种都要先用 ↑↓ 动过，空着回车才选高亮的那一项。
+ */
+export type StrictMode = 'reason' | 'until' | 'optional';
+export type StrictEnter = { kind: 'pick'; value: string } | { kind: 'text' } | { kind: 'hint'; text: string };
+export function strictEnter(mode: StrictMode, text: string, cur: number, options: readonly { value: string }[], fallback = ''): StrictEnter {
+  const t = toHalfWidth(text).trim();
+  if (mode === 'until' && /^[1-9]$/.test(t) && options[Number(t) - 1]) return { kind: 'pick', value: options[Number(t) - 1]!.value };
+  if (t) return { kind: 'text' };
+  if (cur >= 0 && options[cur]) return { kind: 'pick', value: options[cur]!.value };
+  if (mode === 'optional') return { kind: 'pick', value: fallback };
+  const n = options.length;
+  if (mode === 'reason') return { kind: 'hint', text: n ? '写原因：按数字键选，或敲至少 2 个字' : '写原因：至少 2 个字' };
+  return { kind: 'hint', text: `预计恢复时间要填：${n ? `按 ${n === 1 ? '1' : `1–${n}`} 再回车选，或` : ''}敲时间（例如 18:30、2 小时）` };
+}
+
+/** 原因：至少 2 个字，光是数字的不算（按数字键选快捷原因是选项，不是原因） */
+export const reasonProblem = (v: string): string | null => {
+  const t = v.trim();
+  return t.length < 2 || /^\d+$/.test(t) ? '原因至少写 2 个字（或按数字键选一个）' : null;
+};
+
+// ───────────── 刷卡 ─────────────
+
+/** 就地问一句在问别的（人数、桌号、原因……）时刷卡不读，提示这一句 */
+export const tableSwipePaused = (title: string) => `正在「${title}」，刷卡没有读；先回车或 Esc 结束这一步`;
+
+/** 星POS 的交易参考号：6–20 位字母数字（照 demo、新版收银台） */
+export const POS_REF_RE = /^[0-9A-Za-z]{6,20}$/;
+
+/** 按芯片号查到的牌能不能当主牌：要有在店的客人 */
+export function mainTagProblem(f: { state: string; tag: { code: string; lockReason?: string | null } }): string | null {
+  const code = f.tag.code;
+  if (f.state === 'in_use') return null;
+  if (f.state === 'inactive') return `手牌 ${code} 已停用，不能当主牌`;
+  return `手牌 ${code} ${f.state === 'locked' ? `已锁定（${f.tag.lockReason ?? '原因未填'}），` : ''}现在没有在店的客人，不能当主牌`;
+}

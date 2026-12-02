@@ -1,0 +1,278 @@
+// 前端线第三波 · 沽清（新版，docs/FRONTLINE_SOLDOUT.md）：新地址 /crm/new/soldout，旧版照旧在 /crm/dining/limits（点单页的「沽清」页签）。
+//   ① 新地址能打开：三块（菜品表、右边一栏、底部整页唯一的输入框与一排键）都在，键位照 demo（没有演示用的 F8）；页头「旧版沽清」回原地址；
+//      别的 F 键提示这一页的键位；敲一样都对不上的有提示；全程没有弹窗（只读）；
+//   ② 主流程（会改今天的沽清，只在门店电脑跑）：自己建一道专用菜挂到专用档口 → 敲「首字母 + 份数」回车一步改 → 只敲 0 回车沽清 → Del 改回不限量 →
+//      敲着首字母按 Del 也改回不限量 → 服务器出错时写「改没改上不确定」和现在几份 → F9 先就地问一句（Esc 不恢复），再按一次 F9 全店恢复；
+//      结束时今天所有菜的份数原样改回去；
+//   ③ 只有点单权限的康美部：能打开、能看（表里有菜：自己把专用菜挂上档口，不靠库里现成的菜——CI 的演示库没有挂档口的菜），
+//      改的时候提示要「厨房出品」权限（需求方 2026-12-01 第 2 条，只在门店电脑跑）；
+//   ④ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出、「全部恢复」点得到（在门店电脑这一组里另开窗口，只读）。
+// 依赖演示数据（店主 linlan，演示密码取 src/server/seed.ts 的 DEMO_PASSWORD；仅独立演示库）。餐饮功能关着的临时打开，结束时恢复原样。
+// 专用菜、档口、康美部账号（E2E 前端线开头）留在库里下次沿用；结束时菜从档口拿下并下架、档口停用，可重复执行。
+import { expect, request, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
+import type { DiningAdmin, KitchenBoard } from '../src/shared/dining';
+import { DEMO_PASSWORD } from '../src/server/seed';
+import { expectFits } from './fits';
+import { passPortal } from './portal';
+
+const PASSWORD = process.env.YUZU_DEMO_PASSWORD ?? DEMO_PASSWORD;
+const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
+const NEW_URL = '/crm/new/soldout';
+/** 专用菜：拼音首字母 e2eqdxgqnmc，敲「gqnmc」只对得上它 */
+const DISH = { name: 'E2E前端线沽清柠檬茶', word: 'gqnmc', category: 'E2E 前端线', price: 2200, station: 'E2E 前端线沽清档口', slot: 'water:手作饮料' } as const;
+const KANGMEI = 'e2eflsoldkm';
+
+const DEVICES = [
+  { name: '商米 D3 Pro', viewport: { width: 1920, height: 1080 } },
+  { name: '商米 D3 Pro（系统缩放 1.5 倍）', viewport: { width: 1280, height: 720 } },
+  { name: '小米平板 6S Pro 12.4', viewport: { width: 1355, height: 903 } },
+  { name: '商米 V3', viewport: { width: 360, height: 800 } },
+] as const;
+
+async function login(page: Page, username: string, password = PASSWORD) {
+  await page.goto('/login');
+  await page.fill('#username', username);
+  await page.fill('#password', password);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await passPortal(page);
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
+}
+
+async function ownerApi(): Promise<APIRequestContext> {
+  const api = await request.newContext({ baseURL: BASE });
+  const r = await api.post('/api/auth/login', { data: { username: 'linlan', password: PASSWORD } });
+  if (!r.ok()) throw new Error(`店主登录失败（${r.status()}）`);
+  return api;
+}
+
+async function send<T>(api: APIRequestContext, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
+  const res = await api[method](url, data === undefined ? {} : { data });
+  expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);
+  return (await res.json()) as T;
+}
+
+const kitchen = (api: APIRequestContext) => send<KitchenBoard>(api, 'get', '/api/kitchen');
+
+/** 专用菜（没有就建、下架的重新上架）挂到专用档口（没有就建、停用的重新启用），归在水吧 · 手作饮料 */
+async function ensureDish(api: APIRequestContext): Promise<number> {
+  const items = (await send<{ items: { id: number; name: string; active: boolean }[] }>(api, 'get', '/api/catalog?all=1')).items;
+  const old = items.find((i) => i.name === DISH.name);
+  const body = { name: DISH.name, category: DISH.category, price: DISH.price };
+  if (!old) await send(api, 'post', '/api/items', body);
+  else if (!old.active) await send(api, 'put', `/api/items/${old.id}`, { ...body, active: true });
+  let admin = await send<DiningAdmin>(api, 'get', '/api/admin/dining');
+  const st = admin.stations.find((s) => s.name === DISH.station);
+  if (!st) admin = await send<DiningAdmin>(api, 'post', '/api/admin/dining/stations', { name: DISH.station });
+  else if (!st.active) admin = await send<DiningAdmin>(api, 'put', `/api/admin/dining/stations/${st.id}`, { name: DISH.station, sortOrder: st.sortOrder, active: true });
+  const id = admin.items.find((i) => i.name === DISH.name)!.id;
+  await send(api, 'put', '/api/admin/dining/items', { items: [{ id, stationId: admin.stations.find((s) => s.name === DISH.station)!.id, slot: DISH.slot }] });
+  return id;
+}
+
+async function dropDish(api: APIRequestContext, id: number | null) {
+  if (id !== null) {
+    await api.put('/api/admin/dining/items', { data: { items: [{ id, stationId: null }] } });
+    await api.put(`/api/items/${id}`, { data: { name: DISH.name, category: DISH.category, price: DISH.price, active: false } });
+  }
+  const admin = await api.get('/api/admin/dining');
+  const st = admin.ok() ? ((await admin.json()) as DiningAdmin).stations.find((s) => s.name === DISH.station) : undefined;
+  if (st?.active) await api.put(`/api/admin/dining/stations/${st.id}`, { data: { name: st.name, sortOrder: st.sortOrder, active: false } });
+}
+
+async function typeEnter(page: Page, text: string) {
+  await page.keyboard.type(text);
+  await page.keyboard.press('Enter');
+}
+
+// 新版沽清要餐饮功能开着：关着的临时打开（只改这一个开关），这个文件跑完恢复原样
+let diningWasOff = false;
+test.beforeAll(async () => {
+  const api = await ownerApi();
+  diningWasOff = !(await send<DiningAdmin>(api, 'get', '/api/admin/dining')).rules.enabled;
+  if (diningWasOff) await send(api, 'put', '/api/admin/dining/rules', { enabled: true });
+  await api.dispose();
+});
+test.afterAll(async () => {
+  if (!diningWasOff) return;
+  const api = await ownerApi();
+  await api.put('/api/admin/dining/rules', { data: { enabled: false } });
+  await api.dispose();
+});
+
+test.describe('前端线 · 沽清（新版）', () => {
+  test('新地址能打开：三块都在、键位照 demo、页头回旧版；别的 F 键提示键位、对不上的有提示；没有弹窗', async ({ page }) => {
+    await login(page, 'linlan');
+    await page.goto(NEW_URL);
+    const desk = page.getByTestId('soldout-desk');
+    await expect(desk).toBeVisible();
+    await expect(page.getByTestId('soldout-main')).toBeVisible();
+    await expect(page.getByTestId('soldout-side')).toBeAttached();
+    await expect(desk.locator('input')).toHaveCount(1);
+    await expect(page.getByTestId('soldout-input')).toBeFocused();
+    await expect(page.getByTestId('soldout-stats')).toContainText(/营业日 \d\d-\d\d · 已沽清 \d+ 道 · 限量 \d+ 道/);
+    // 页头「门店 · 当班的人」，同别的新版页
+    await expect(page.getByTestId('soldout-who')).toContainText(' · 林岚');
+    // 窄屏也显示这排键（商米 V3 没有键盘，全部恢复只有这里能点）
+    const keys = page.getByTestId('soldout-fkeys');
+    await expect(keys).toBeVisible();
+    for (const k of ['Enter 改剩几份', 'Del 改回不限量', 'F9 全部恢复', 'Esc 清空 / 返回']) await expect(keys).toContainText(k);
+    await expect(keys).not.toContainText('F8');
+    await expect(page.getByTestId('soldout-old')).toHaveAttribute('href', '/crm/dining/limits');
+    await page.keyboard.press('F4');
+    await expect(page.getByText('这个键在沽清页没有用')).toBeVisible();
+    await typeEnter(page, 'zzqqx');
+    await expect(page.getByText('没有首字母或菜名对得上「zzqqx」的菜').first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('soldout-input')).toHaveValue('');
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    await expectFits(page);
+
+    // 旧版原地址还是旧页面
+    await page.getByTestId('soldout-old').click();
+    await expect(page).toHaveURL(/\/crm\/dining\/limits/);
+    await expect(page.getByTestId('soldout-desk')).toHaveCount(0);
+  });
+
+  test('主流程：首字母 + 份数一步改 → 只敲 0 沽清 → Del 不限量 → F9 两步全店恢复', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改今天的沽清，只在门店电脑跑一次');
+    const owner = await ownerApi();
+    const before = (await kitchen(owner)).dishes.map((d) => [d.id, d.remaining] as const);
+    let id: number | null = null;
+    try {
+      id = await ensureDish(owner);
+      await send(owner, 'put', `/api/kitchen/limits/${id}`, { remaining: null });
+      const rem = async () => (await kitchen(owner)).dishes.find((d) => d.id === id)?.remaining;
+      await login(page, 'linlan');
+      await page.goto(NEW_URL);
+      await page.evaluate(() => localStorage.removeItem('yuzu.frontline.soldout.outlet'));
+      await page.reload();
+      await expect(page.getByTestId(`dish-${id}`)).toBeVisible();
+
+      // 首字母 + 份数：先提示回车要改成什么，回车一步改；「刚刚」写从几份到几份
+      await page.keyboard.type(`${DISH.word}3`);
+      await expect(page.getByTestId('soldout-preview')).toHaveText(`回车：${DISH.name} 不限量 → 剩 3 份`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId(`dish-today-${id}`)).toHaveText('剩 3 份');
+      await expect(page.getByTestId('soldout-recent')).toContainText(`${DISH.name}：不限量 → 剩 3 份`);
+      await expect(page.getByTestId('soldout-detail-name')).toHaveText(DISH.name);
+      await expect(page.getByTestId('soldout-input')).toHaveValue('');
+      expect(await rem()).toBe(3);
+
+      // 选中后只敲 0 回车：已沽清；Del：改回不限量
+      await typeEnter(page, '0');
+      await expect(page.getByTestId(`dish-today-${id}`)).toHaveText('已沽清');
+      expect(await rem()).toBe(0);
+      await page.keyboard.press('Delete');
+      await expect(page.getByTestId(`dish-today-${id}`)).toHaveText('不限量');
+      await expect(page.getByTestId('soldout-recent')).toContainText('已沽清 → 不限量');
+      expect(await rem()).toBeNull();
+
+      // 照 demo：敲着首字母（光标在末尾）按 Del，也是把对上的那道改回不限量，输入框清空
+      await typeEnter(page, '5');
+      await expect(page.getByTestId(`dish-today-${id}`)).toHaveText('剩 5 份');
+      await page.keyboard.type(DISH.word);
+      await page.keyboard.press('Delete');
+      await expect(page.getByTestId(`dish-today-${id}`)).toHaveText('不限量');
+      await expect(page.getByTestId('soldout-input')).toHaveValue('');
+      expect(await rem()).toBeNull();
+
+      // 请求到了服务器、回应丢了（服务器出错）：不当作没改上，重新取一次，写清现在几份、改没改上不确定
+      await page.route('**/api/kitchen/limits/**', async (route) => {
+        await (await route.fetch()).body();
+        await route.fulfill({ status: 500, body: '' });
+      });
+      await typeEnter(page, `${DISH.word}4`);
+      await expect(page.getByTestId('soldout-recent')).toContainText(`${DISH.name}：改没改上不确定`);
+      await expect(page.getByTestId('soldout-recent')).toContainText('现在是「剩 4 份」（跟要改的一样）');
+      await expect(page.getByTestId('soldout-recent')).not.toContainText('还没改上');
+      await page.unroute('**/api/kitchen/limits/**');
+      expect(await rem()).toBe(4);
+
+      // F9：先就地问一句写清全店几道，Esc 不恢复；再按 F9、再按一次 F9 才恢复
+      await typeEnter(page, '2');
+      await expect(page.getByTestId(`dish-today-${id}`)).toHaveText('剩 2 份');
+      const n = (await kitchen(owner)).dishes.filter((d) => d.remaining !== null).length;
+      await page.keyboard.press('F9');
+      await expect(page.getByTestId('ask-panel')).toContainText('全部恢复（全店）');
+      await expect(page.getByTestId('ask-panel')).toContainText(`全店 ${n} 道`);
+      await page.keyboard.press('Escape');
+      await expect(page.getByText('没有恢复').first()).toBeVisible();
+      expect(await rem()).toBe(2);
+      await page.keyboard.press('F9');
+      await expect(page.getByTestId('ask-panel')).toBeVisible();
+      await page.keyboard.press('F9');
+      await expect(page.getByTestId('soldout-recent')).toContainText(`全店恢复了 ${n} 道`);
+      expect((await kitchen(owner)).dishes.every((d) => d.remaining === null)).toBe(true);
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      // 今天的份数原样改回去（F9 把全店的都清了）；专用菜从档口拿下、下架，档口停用
+      for (const [dishId, r] of before) await owner.put(`/api/kitchen/limits/${dishId}`, { data: { remaining: r } });
+      await dropDish(owner, id);
+      await owner.dispose();
+    }
+  });
+
+  test('只有点单权限的康美部：能打开、能看，改的时候提示要「厨房出品」权限', async ({ browser }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '要建账号，只在门店电脑跑一次');
+    const owner = await ownerApi();
+    const found = (await send<{ id: number; username: string }[]>(owner, 'get', `/api/staff?q=${KANGMEI}`)).find((s) => s.username === KANGMEI);
+    const temp = found
+      ? (await send<{ temporaryPassword: string }>(owner, 'post', `/api/staff/${found.id}/reset-password`)).temporaryPassword
+      : (await send<{ temporaryPassword: string }>(owner, 'post', '/api/staff', { username: KANGMEI, displayName: 'E2E 前端线康美', position: 'kangmei.staff' })).temporaryPassword;
+    // 表里要有菜：CI 的演示库（seed-demo 等，不灌场景块）没有挂档口的菜，主流程结束时又把专用菜拿下了，所以这里自己挂上
+    let id: number | null = null;
+    const ctx = await browser.newContext({ baseURL: BASE, locale: 'zh-CN' });
+    const page = await ctx.newPage();
+    try {
+      id = await ensureDish(owner);
+      const before = (await kitchen(owner)).dishes.map((d) => [d.id, d.remaining]);
+      expect((await page.request.post('/api/auth/login', { data: { username: KANGMEI, password: temp } })).ok()).toBe(true);
+      expect((await page.request.post('/api/auth/change-password', { data: { currentPassword: temp, newPassword: `${temp}9` } })).ok()).toBe(true);
+      await page.goto(NEW_URL);
+      await passPortal(page);
+      if (!page.url().includes(NEW_URL)) await page.goto(NEW_URL);
+      await expect(page.getByTestId('soldout-desk')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('soldout-readonly')).toContainText('改沽清要「厨房出品」权限');
+      await expect(page.getByTestId(`dish-${id}`)).toBeVisible();
+      await expect(page.getByTestId(`dish-${id}`)).toContainText(DISH.name);
+      // 只敲份数：右边不出「回车：某菜 → 改成」，直接写要权限
+      await page.keyboard.type('5');
+      await expect(page.getByTestId('soldout-preview')).toHaveText('改沽清要「厨房出品」权限');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Delete');
+      await expect(page.getByText('改沽清要「厨房出品」权限').nth(1)).toBeVisible();
+      await page.keyboard.press('F9');
+      await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+      const after = (await send<KitchenBoard>(page.request, 'get', '/api/kitchen')).dishes.map((d) => [d.id, d.remaining]);
+      expect(after).toEqual(before);
+    } finally {
+      await ctx.close();
+      await dropDish(owner, id);
+      await owner.dispose();
+    }
+  });
+});
+
+test.describe('前端线 · 沽清（新版）· 三台目标设备', () => {
+  test('四个尺寸下不横向溢出，输入框看得到', async ({ browser }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '另开窗口量四个尺寸，只在门店电脑这一组跑一次');
+    for (const d of DEVICES) await checkSize(browser, d.viewport);
+  });
+});
+
+async function checkSize(browser: Browser, viewport: { width: number; height: number }) {
+  const ctx = await browser.newContext({ baseURL: BASE, viewport, locale: 'zh-CN' });
+  const page = await ctx.newPage();
+  try {
+    await login(page, 'linlan');
+    await page.goto(NEW_URL);
+    await expect(page.getByTestId('soldout-desk')).toBeVisible();
+    await expect(page.getByTestId('soldout-input')).toBeVisible();
+    // 每个尺寸都能点到「全部恢复」（360 宽这排键横着滚）
+    await page.getByTestId('soldout-key-F9').scrollIntoViewIfNeeded();
+    await expect(page.getByTestId('soldout-key-F9')).toBeInViewport();
+    await expectFits(page);
+  } finally {
+    await ctx.close();
+  }
+}

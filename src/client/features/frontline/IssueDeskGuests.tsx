@@ -15,7 +15,7 @@ import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Skeleton } from '../../components/ui';
 import type { useAsk } from './deskKit';
 import { openPrebill } from '../frontdesk/hotkeys';
-import type { IssueGroup } from './issueDeskModel';
+import type { AskTagFn, IssueGroup } from './issueDeskModel';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { stayMinutes, stayText, type useBoard, type useIncidentTodos, type useVisit } from '../frontdesk/queries';
@@ -187,6 +187,8 @@ type GuestCardAct = { name: string; run: (x: VisitDetail) => void };
 /** 客人卡上的动作要用的东西：都是页面这一次渲染时的值 */
 type GuestCardActsCtx = {
   kit: ReturnType<typeof useAsk>;
+  /** 问牌号的那几句（滴卡填进去） */
+  askTag: AskTagFn;
   toast: ReturnType<typeof useToast>;
   navigate: NavigateFunction;
   board: ReturnType<typeof useBoard>;
@@ -202,7 +204,7 @@ type GuestCardActsCtx = {
 };
 
 /** 客人卡上的动作：数字键 1–9 */
-export function guestCardActs({ kit, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg }: GuestCardActsCtx): GuestCardAct[] {
+export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg }: GuestCardActsCtx): GuestCardAct[] {
   /** 登记一条异常（提醒、加收、上报、外出、返回、未结离店），接口同柚子发卡台的异常处置 */
   const incident = async (x: VisitDetail, kind: IncidentKind, body: Record<string, unknown>, summary: string, amount: number | null = null) => {
     const done = await incidentOp.submit((key) => ({ url: `/api/frontdesk/visits/${x.id}/incidents`, body: { clientKey: key, kind, ...body }, tagCodes: [x.tag.code], summary, amount }));
@@ -241,7 +243,7 @@ export function guestCardActs({ kit, toast, navigate, board, tags, cats, now, sw
   };
   /** 换牌（两个台都能换，规矩一样）：新牌号 → 原因 → 原牌怎么处理 */
   const cardSwap = async (x: VisitDetail) => {
-    const raw = await kit.askFor({ title: '换手牌', prompt: `手牌 ${x.tag.code} 换成哪一张？敲新牌号回车`, placeholder: '新牌号' });
+    const raw = await askTag('any', { title: '换手牌', prompt: `手牌 ${x.tag.code} 换成哪一张？敲新牌号回车，或刷新牌`, placeholder: '新牌号' });
     if (!raw) return;
     const c = normalizeTagCode(raw);
     const target = tags.find((t) => t.code === c);
@@ -295,7 +297,7 @@ export function guestCardActs({ kit, toast, navigate, board, tags, cats, now, sw
         await api.post<VisitDetail>(`/api/frontdesk/visits/${x.id}/group`, { action: 'leave' });
         return after(x, `手牌 ${x.tag.code} 退出同行，单独一组`);
       }
-      const raw = await kit.askFor({ title: '同行调整', prompt: '对方的手牌号？', placeholder: '牌号' });
+      const raw = await askTag('inStore', { title: '同行调整', prompt: '对方的手牌号？敲牌号回车，或刷对方的牌', placeholder: '牌号' });
       if (!raw) return;
       const t = tags.find((y) => y.code === normalizeTagCode(raw));
       if (!t?.visit) return toast({ tone: 'error', title: `在店的手牌里没有「${normalizeTagCode(raw)}」` });
