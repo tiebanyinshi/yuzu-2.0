@@ -77,6 +77,9 @@ export interface SwipeRecognizerOptions {
   slowGapMs?: number;
   /** 慢的一串至少几位（默认 8） */
   slowMinLength?: number;
+  /** 部分读卡器在首字符后或发送结束回车前有额外停顿；串内其他间隔仍按原门槛。 */
+  firstGapMs?: number;
+  enterGapMs?: number;
 }
 
 /**
@@ -104,13 +107,16 @@ export function createSwipeRecognizer(opts: SwipeRecognizerOptions = {}) {
     feed(k: SwipeKey): SwipeStep {
       const gap = k.at - last;
       last = k.at;
-      if (gap > slowGap) reset();
+      let maxGap = slowGap;
+      if (k.key === 'Enter' && buffer.length >= slowMin) maxGap = opts.enterGapMs ?? slowGap;
+      else if (k.key.length === 1 && buffer.length === 1) maxGap = opts.firstGapMs ?? slowGap;
+      if (gap > maxGap) reset();
       if (k.modifier || k.composing || k.repeat) {
         reset();
         return none;
       }
       if (k.key === 'Enter') {
-        // 走到这里回车与上一个字的间隔一定在 slowGap 以内（隔得久的上面已经清空）：
+        // 结束回车须在允许的间隔内；字符之间的速度仍单独判断。
         // 长的一串（芯片号）慢的读卡器也认；短的一串（印着的牌号）字与字要快
         const code = buffer;
         const ok = SWIPE_CODE_RE.test(code) && (code.length >= slowMin || (widest <= fastGap && code.length >= fastMin));
@@ -480,6 +486,7 @@ export function useDeskCardSwipe<S = unknown>(opts: DeskCardSwipeOptions<S>): De
     let heldKeys: { target: EventTarget; keys: string[] } | null = null;
     let replaying = false;
     let heldTimer: ReturnType<typeof setTimeout> | null = null;
+    const releaseDelay = Math.max(SWIPE_SLOW_GAP_MS, latest.current.recognizer?.enterGapMs ?? 0) + 30;
     const stopTimer = () => {
       if (heldTimer !== null) clearTimeout(heldTimer);
       heldTimer = null;
@@ -518,7 +525,7 @@ export function useDeskCardSwipe<S = unknown>(opts: DeskCardSwipeOptions<S>): De
             }
             held.text += e.key;
             stopTimer();
-            heldTimer = setTimeout(release, SWIPE_SLOW_GAP_MS + 30);
+            heldTimer = setTimeout(release, releaseDelay);
           } else if (e.key.length === 1 && e.target) {
             if (!heldKeys || heldKeys.target !== e.target) {
               release();
@@ -526,7 +533,7 @@ export function useDeskCardSwipe<S = unknown>(opts: DeskCardSwipeOptions<S>): De
             }
             heldKeys.keys.push(e.key);
             stopTimer();
-            heldTimer = setTimeout(release, SWIPE_SLOW_GAP_MS + 30);
+            heldTimer = setTimeout(release, releaseDelay);
           }
           return;
         }

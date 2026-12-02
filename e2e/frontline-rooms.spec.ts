@@ -1,3 +1,4 @@
+// 重点观察：选房时读卡器首位停顿导致误选；到期 2027-01-16；来源 PR #115
 // 前端线第二波 · 房态（新版，docs/FRONTLINE_ROOMS.md）：新地址 /crm/new/rooms，旧版照旧在 /crm/room-center。
 //   ① 新地址能打开：三块（房型页签与卡片、右边一栏、底部整页唯一的输入框与一排 F 键）都在，F 键是 demo 的键位；页头「旧版房态」回原地址；
 //      侧栏「新版」一栏有「房态」；敲一样都对不上的有提示；jl（安排记录）提示「暂未开放」（只读）；
@@ -260,6 +261,7 @@ test.describe('前端线 · 房态（新版）· 刷卡', () => {
       const input = page.getByTestId('room-input');
       const message = page.getByTestId('reader-message');
       const order = page.getByTestId('room-order');
+      await typeEnter(page, ROOM); // 明确推荐哪间，其他演示房间的数量与排序不固定
 
       // 快的读卡器：开一单（= 敲了这个牌号），卡号没留在框里，也没跑「没有找到」
       await swipe(page, CARD.guest);
@@ -301,7 +303,23 @@ test.describe('前端线 · 房态（新版）· 刷卡', () => {
       await expect(input).toHaveValue('');
       await page.waitForTimeout(400);
       await expect(page.getByTestId('room-ask')).toContainText('选房间');
-      await typeEnter(page, ROOM);
+      // 第一位后停顿，焦点起初在输入框外。慢刷仍须留在选房，不留下卡号。
+      await input.evaluate((el: HTMLInputElement) => el.blur());
+      await page.keyboard.press('1');
+      await page.waitForTimeout(180);
+      await expect(page.getByTestId('room-ask')).toContainText('选房间');
+      await page.keyboard.type('357924680', { delay: 60 });
+      await page.keyboard.press('Enter');
+      await expect(input).toHaveValue('');
+      await expect(page.getByTestId('room-ask')).toContainText('选房间');
+
+      // 这次人为选择推荐的专用房间，完整流程用例另测直接输入房号。
+      const options = page.getByTestId('room-ask').getByRole('button');
+      const index = (await options.allTextContents()).findIndex((label) => label.includes(ROOM));
+      expect(index).toBeGreaterThanOrEqual(0);
+      await page.keyboard.press(String(index + 1));
+      await expect(page.getByTestId('room-ask')).toContainText('选房间');
+      await page.keyboard.press('Enter');
       await expect(page.getByTestId('room-order-房间')).toContainText(ROOM);
       await typeEnter(page, `#${TECH.techNo}`);
       await expect(page.getByTestId('room-go')).toContainText(`派钟 · 通知 ${TECH.techNo} 号到 ${ROOM}`);
