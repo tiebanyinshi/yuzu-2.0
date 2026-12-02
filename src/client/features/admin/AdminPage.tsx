@@ -70,8 +70,6 @@ export const adminRoutes: RouteObject[] = [
   { path: 'rules/:tab?', element: <RulesTab /> },
   // 数据字典与字段（8.0.21）
   { path: 'dictionaries/:tab?', element: <DictionariesSection /> },
-  // 对外接口（8.0.21）
-  { path: 'integrations', element: <IntegrationsSection /> },
   // 会员体系（8.0.19，IA5）：会员规则、会员权益、渠道与标签合成一个分区的三个页签；旧地址带着查询参数跳过来
   { path: 'membership/:tab?', element: <MembershipSection /> },
   { path: 'benefits', element: <MovedWithSearch to="/admin/membership/benefits" /> },
@@ -113,19 +111,29 @@ export const adminRoutes: RouteObject[] = [
   { path: 'announcements', element: <AnnouncementsSection /> },
   { path: 'staffmp', element: <StaffMpSection /> },
   { path: 'permissions', element: <PermissionsSection /> },
-  { path: 'stores', element: <StoresSection /> },
   // 8.0.18（IA1）：员工食堂、安保巡场从 ERP 挪到后台「人员与行政」
   { path: 'apps', element: <AppsWorkbench /> },
   { path: 'canteen', element: <CanteenPage /> },
   { path: 'patrol', element: <PatrolPage /> },
-  { path: 'opening/:tab?', element: <OpeningTab /> },
+  { path: '*', element: <Navigate to="/admin" replace /> },
+];
+
+/**
+ * 归 ERP 的四个分区（门店与主体、对外接口、期初与旧账、操作审计，docs/BOARDS.md 第 2 节）：地址照旧是 /admin/…，
+ * 但挂在 ERP 外壳里（店主 2026-12-02：跟「ERP 设置」一样，点了只换右边的内容区，左边还是 ERP 的侧栏）。
+ * App.tsx 把它们放进 ERP 那一组路由；路径写全（不在 /admin 下面）。
+ */
+export const erpBoardAdminRoutes: RouteObject[] = [
+  { path: 'admin/stores', element: <StoresSection /> },
+  // 对外接口（8.0.21）
+  { path: 'admin/integrations', element: <IntegrationsSection /> },
+  { path: 'admin/opening/:tab?', element: <OpeningTab /> },
   {
-    path: 'audit',
+    path: 'admin/audit',
     element: (
       <AdminPage section="audit" wide description="登录、授权、规则与价目变动、会员与收银操作的记录。">
         <AuditTab />
       </AdminPage>
     ),
   },
-  { path: '*', element: <Navigate to="/admin" replace /> },
 ];
