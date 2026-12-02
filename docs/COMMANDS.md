@@ -125,6 +125,7 @@ E2E_BASE_URL=… npx playwright test e2e/erp-819.spec.ts --project=门店电脑 
 E2E_BASE_URL=… npx playwright test e2e/erp-8120.spec.ts --project=门店电脑  # 8.1.20 出入库台账（docs/HANDOFF_V8120.md）：库管入库页右上角三个入口；下载模板、导入一份合成的台账生成库管入库与部门领料、导出台账（会登记单据）
 E2E_BASE_URL=… npx playwright test e2e/gifts.spec.ts --project=门店电脑   # 8.1.9 签赠（docs/GIFTS_V819.md）：后台建签赠券类型 → 管家部发放（授权人张经理）→ 前台结账选这张签赠券 → 客户部签赠台账里是已使用、按授权人有张经理（要 seed-demo、seed-frontdesk-demo；会登记单据，每次用新的名称）
 E2E_BASE_URL=… npx playwright test e2e/erp-8110.spec.ts --project=门店电脑   # 8.1.13 ERP 采购（原排 8.1.10，docs/HANDOFF_V8110.md）：采购规则的四项新设置、急采「待补合同」；核库转领用——店主提需求单（两样新建、有期初的物料）→ 待核库里核库（第 1 行只领一部分、第 2 行提议替代）→ 同意替代 → 通过 → 待转采购单只买剩下的（会登记单据，物料编号带时间）
+E2E_BASE_URL=… npx playwright test e2e/request-to-po.spec.ts --project=门店电脑   # 8.3.8 需求单转采购单：「待转采购单」视图与状态筛选、列表行与详情的「转采购单」带这张单待转的行去新建采购单、转完后「已转采购单」与采购单号、不能再转（数据自己备，会登记需求单与采购单）。集成：tests/request-to-po.test.ts
 E2E_BASE_URL=… npx playwright test e2e/procurement-v8232.spec.ts --project=门店电脑   # 8.2.32 采购链路第一批（docs/V8232_PROCUREMENT.md）：核库部分领用、剩下的采购到货 → 采购单行数量拆解与「到货待补发」→ 库存待办「到货待补发」→ 需求单「去补发」（只能改小）→ 领料单与收货单的来源 → 部门小仓签收 → 这一行已完成；拒收的行点「拒收」进收货单（会登记单据，物料编号带时间）
 E2E_BASE_URL=… npx playwright test e2e/desks.spec.ts --project=门店电脑   # 8.1.15 发卡台与收银台（docs/DESKS_V8115.md）：导航里两个台；发卡台认会员档阶、加项目、换牌，没有结账；收银台只读、「权益与优惠」写着签赠的发放人与授权人；用签赠结账，结账单与小票的「优惠与赠送」写明经办人；预结账分列（合成的返回）与四种屏幕、两个台的入口按权限显示（临时改前台店员的岗位权限，用完改回；8.1.15 前台 1 细化）
 E2E_BASE_URL=… npx playwright test e2e/exit.spec.ts --project=门店电脑   # 8.1.15 平板电子菜单与工作台的退出（docs/EMENU.md 第 18 节）：左下角的退出键、退出界面、按住才离开；工作台带字的「退出」、草稿没存上时先存

@@ -216,6 +216,26 @@ const PRIORITY_RANK = (db: Db, col: ReturnType<Db>) => db`(CASE ${col} WHEN 'urg
 const STOCK_FILTER = (db: Db, f: { status?: RequestStatus; stock?: boolean }) =>
   f.stock ? db`AND r.status = 'submitted' AND r.stock_check IN ('pending', 'confirming')` : f.status === 'submitted' ? db`AND r.stock_check NOT IN ('pending', 'confirming')` : db``;
 
+/**
+ * 「待转采购单」的需求行（l 是需求行、r 是它的需求单）：需求单已通过，这一行没在有效的采购单里（撤回的不算）、没被询价单占着，
+ * 也没整行从库存领用、补发齐。待转采购单的行（openLines）、列表上每张单的 openLineIds、「待转采购单」筛选用同一个条件（8.3.8）。
+ */
+const OPEN_LINE = (db: Db) => db`r.status = 'approved'
+      AND ${UNORDERED_LINE(db)}
+      AND NOT EXISTS (SELECT 1 FROM sourcing_line_requests sr JOIN sourcing_lines sl ON sl.id = sr.sourcing_line_id
+                      JOIN sourcing_events e ON e.id = sl.event_id
+                      WHERE sr.request_line_id = l.id AND ${sourcingHolds(db)})`;
+
+/** 还要买、还没在有效的采购单里的行（询价中的也算）：一行都没有了才是「已转采购单」（Codex 审查 b4ab05b：询价中的行不算转完） */
+const UNORDERED_LINE = (db: Db) => db`NOT EXISTS (SELECT 1 FROM purchase_order_line_requests x JOIN purchase_order_lines pl ON pl.id = x.po_line_id
+                      JOIN purchase_orders po ON po.id = pl.po_id
+                      WHERE x.request_line_id = l.id AND po.status <> 'cancelled')
+      AND ${requestLineIssuedSql(db)} < l.qty_milli`;
+
+/** 「待转采购单」筛选（8.3.8）：已通过、还有待转的行的需求单（里面的 l 遮住外层导出时的行） */
+const CONVERT_FILTER = (db: Db, convert: boolean | undefined) =>
+  convert ? db`AND r.status = 'approved' AND EXISTS (SELECT 1 FROM purchase_request_lines l WHERE l.request_id = r.id AND ${OPEN_LINE(db)})` : db``;
+
 /** 按单号 / 商城单号（不管大小写与分隔符）或物品名称搜（8.2.12 R1）：列表与导出同一个条件 */
 const SEARCH_FILTER = (db: Db, q: string | undefined) => {
   if (!q) return db``;
@@ -236,6 +256,8 @@ export async function summaries(
     status?: RequestStatus;
     /** 待核库（8.1.10）：待审核里还在核库、等部门确认替代的 */
     stock?: boolean;
+    /** 待转采购单（8.3.8）：已通过、还有待转的行的 */
+    convert?: boolean;
     /** 采购商城（8.1.31）：status 只按状态筛，不套 ERP 待审核队列「不含核库中」的口径 */
     plainStatus?: boolean;
     departmentId?: number;
@@ -250,7 +272,8 @@ export async function summaries(
   // 截单（03）：今天还不能通过的（最早可通过日期在今天以后）；截单关了以后都能通过（按现在的规则）
   const today = f.timezone && (await loadPurchaseRules(db)).cutoffEnabled ? todayIn(f.timezone) : null;
   return db<
-    (Omit<PurchaseRequestSummary, 'department' | 'requester' | 'deptConfirm' | 'stockCheck'> & {
+    (Omit<PurchaseRequestSummary, 'department' | 'requester' | 'deptConfirm' | 'stockCheck' | 'openLineIds'> & {
+      openLineIds: (number | string)[];
       stockCheck: StockCheckState;
       departmentId: number;
       departmentName: string;
@@ -277,7 +300,10 @@ export async function summaries(
               SELECT 1 FROM purchase_order_line_requests x JOIN purchase_order_lines pl ON pl.id = x.po_line_id JOIN purchase_orders po ON po.id = pl.po_id
               WHERE x.request_line_id = l.id AND po.status <> 'cancelled'
                 AND (SELECT coalesce(sum(il.qty_milli), 0) FROM inv_doc_lines il JOIN inv_docs dd ON dd.id = il.doc_id
-                     WHERE il.po_line_id = pl.id AND dd.doc_type = 'receipt' AND dd.status = 'confirmed') >= pl.base_qty_milli)) AS received_lines
+                     WHERE il.po_line_id = pl.id AND dd.doc_type = 'receipt' AND dd.status = 'confirmed') >= pl.base_qty_milli)) AS received_lines,
+           -- 待转采购单的行（8.3.8）：列表行、详情上的「转采购单」带这些行
+           coalesce((SELECT array_agg(l.id ORDER BY l.line_no) FROM purchase_request_lines l WHERE l.request_id = r.id AND ${OPEN_LINE(db)}), '{}') AS open_line_ids,
+           (SELECT count(*)::int FROM purchase_request_lines l WHERE l.request_id = r.id AND ${UNORDERED_LINE(db)}) AS unordered_lines
     FROM purchase_requests r JOIN departments d ON d.id = r.department_id JOIN staff s ON s.id = r.requester_id
     LEFT JOIN staff hd ON hd.id = r.dept_head_id LEFT JOIN staff cf ON cf.id = r.dept_confirmed_by
     WHERE TRUE
@@ -287,6 +313,7 @@ export async function summaries(
       ${f.updatedSince ? db`AND r.updated_at >= ${f.updatedSince}` : db``}
       ${f.status ? db`AND r.status = ${f.status}` : db``}
       ${f.plainStatus ? db`` : STOCK_FILTER(db, f)}
+      ${CONVERT_FILTER(db, f.convert)}
       ${f.departmentId ? db`AND r.department_id = ${f.departmentId}` : db``}
       ${f.from && f.timezone ? db`AND (r.created_at AT TIME ZONE ${f.timezone})::date >= ${f.from}` : db``}
       ${f.to && f.timezone ? db`AND (r.created_at AT TIME ZONE ${f.timezone})::date <= ${f.to}` : db``}
@@ -305,9 +332,10 @@ export async function summaries(
 }
 
 export const toSummary = (r: Awaited<ReturnType<typeof summaries>>[number]): PurchaseRequestSummary => {
-  const { departmentId, departmentName, requesterId, requesterName, deptConfirm, deptHeadId, deptHeadName, deptConfirmedByName, deptConfirmedAt, ...rest } = r;
+  const { departmentId, departmentName, requesterId, requesterName, deptConfirm, deptHeadId, deptHeadName, deptConfirmedByName, deptConfirmedAt, openLineIds, ...rest } = r;
   return {
     ...rest,
+    openLineIds: openLineIds.map(Number),
     department: { id: departmentId, name: departmentName },
     requester: { id: requesterId, name: requesterName },
     deptConfirm: {
@@ -326,7 +354,7 @@ export const isHeadOf = (me: Awaited<ReturnType<typeof myContext>>, actor: Actor
 export async function listRequests(
   db: Db,
   actor: Actor,
-  f: { status?: RequestStatus; stock?: boolean; departmentId?: number; from?: string; to?: string; timezone?: string; q?: string },
+  f: { status?: RequestStatus; stock?: boolean; convert?: boolean; departmentId?: number; from?: string; to?: string; timezone?: string; q?: string },
 ): Promise<RequestsList> {
   const me = await myContext(db, actor);
   const rows = await summaries(db, { ...f, requesterOrDept: me.canReview || me.canStock ? undefined : { staffId: actor.id, departmentId: me.departmentId } });
@@ -434,15 +462,8 @@ export async function openLines(db: Db, ids?: number[]): Promise<OpenRequestLine
     FROM purchase_request_lines l JOIN purchase_requests r ON r.id = l.request_id
     JOIN departments d ON d.id = r.department_id JOIN staff s ON s.id = r.requester_id
     LEFT JOIN materials m ON m.id = l.material_id LEFT JOIN suppliers sp ON sp.id = l.supplier_id
-    WHERE r.status = 'approved'
-      AND NOT EXISTS (SELECT 1 FROM purchase_order_line_requests x JOIN purchase_order_lines pl ON pl.id = x.po_line_id
-                      JOIN purchase_orders po ON po.id = pl.po_id
-                      WHERE x.request_line_id = l.id AND po.status <> 'cancelled')
-      AND NOT EXISTS (SELECT 1 FROM sourcing_line_requests sr JOIN sourcing_lines sl ON sl.id = sr.sourcing_line_id
-                      JOIN sourcing_events e ON e.id = sl.event_id
-                      WHERE sr.request_line_id = l.id AND ${sourcingHolds(db)})
-      -- 整行从库存领用、补发齐了的不再转采购（8.1.10；8.2.6 起补发也算）
-      AND ${requestLineIssuedSql(db)} < l.qty_milli
+    -- 整行从库存领用、补发齐了的不再转采购（8.1.10；8.2.6 起补发也算）：条件与列表的 openLineIds 同一份（OPEN_LINE）
+    WHERE ${OPEN_LINE(db)}
       ${ids ? db`AND l.id IN ${db(ids)}` : db``}
     ORDER BY ${PRIORITY_RANK(db, db`r.priority`)}, r.need_by ASC NULLS LAST, r.submitted_at, r.id, l.line_no
     LIMIT 500`;
@@ -912,11 +933,11 @@ const PROGRESS_LABELS: Record<RequestLineProgress['state'], string> = {
 };
 
 /** 需求单导出：每一行需求一行，带下单 / 到货 / 退货与采购单号。能导出的是有「导出费用」权限的人（店主、对账付款、成本核算、负责人），导出全部部门 */
-async function requestsCsv(db: Db, timezone: string, f: { from: string; to: string; status?: RequestStatus; stock?: boolean; departmentId?: number; q?: string }) {
+async function requestsCsv(db: Db, timezone: string, f: { from: string; to: string; status?: RequestStatus; stock?: boolean; convert?: boolean; departmentId?: number; q?: string }) {
   const [n] = await db<{ count: number }[]>`
     SELECT count(*)::int AS count FROM purchase_request_lines l JOIN purchase_requests r ON r.id = l.request_id
     WHERE (r.created_at AT TIME ZONE ${timezone})::date BETWEEN ${f.from} AND ${f.to}
-      ${f.status ? db`AND r.status = ${f.status}` : db``} ${STOCK_FILTER(db, f)} ${f.departmentId ? db`AND r.department_id = ${f.departmentId}` : db``} ${SEARCH_FILTER(db, f.q)}`;
+      ${f.status ? db`AND r.status = ${f.status}` : db``} ${STOCK_FILTER(db, f)} ${CONVERT_FILTER(db, f.convert)} ${f.departmentId ? db`AND r.department_id = ${f.departmentId}` : db``} ${SEARCH_FILTER(db, f.q)}`;
   if (n!.count > EXPORT_LIMIT) throw unprocessable('EXPORT_TOO_LARGE', `这段时间有 ${n!.count} 行需求，一次最多导出 ${EXPORT_LIMIT} 行，请缩短日期范围`);
   const rows = await db<
     {
@@ -954,7 +975,7 @@ async function requestsCsv(db: Db, timezone: string, f: { from: string; to: stri
     JOIN departments d ON d.id = r.department_id JOIN staff s ON s.id = r.requester_id
     LEFT JOIN materials m ON m.id = l.material_id
     WHERE (r.created_at AT TIME ZONE ${timezone})::date BETWEEN ${f.from} AND ${f.to}
-      ${f.status ? db`AND r.status = ${f.status}` : db``} ${STOCK_FILTER(db, f)} ${f.departmentId ? db`AND r.department_id = ${f.departmentId}` : db``} ${SEARCH_FILTER(db, f.q)}
+      ${f.status ? db`AND r.status = ${f.status}` : db``} ${STOCK_FILTER(db, f)} ${CONVERT_FILTER(db, f.convert)} ${f.departmentId ? db`AND r.department_id = ${f.departmentId}` : db``} ${SEARCH_FILTER(db, f.q)}
     ORDER BY r.created_at, r.id, l.line_no`;
   const out: (string | number)[][] = [
     [
@@ -1026,6 +1047,8 @@ const ListQuery = z.object({
   status: z.enum(['submitted', 'returned', 'approved', 'rejected', 'cancelled', 'issued']).optional(),
   /** 待核库（8.1.10） */
   stock: z.enum(['open']).optional(),
+  /** 待转采购单（8.3.8）：已通过、还有待转的行的需求单 */
+  convert: z.enum(['open']).optional(),
   departmentId: z.coerce.number().int().positive().optional(),
   // 按提交日期筛选（v0.7.9）
   from: docDateSchema.optional(),
@@ -1049,8 +1072,8 @@ export function registerRequestRoutes(app: FastifyInstance, deps: Deps) {
   const anyRequest = guardAny('request.create', 'request.review', 'request.stock');
 
   app.get('/api/erp/requests', { preHandler: anyRequest }, async (req) => {
-    const { stock, ...q } = parse(ListQuery, req.query);
-    return readSnapshot(sql, (tx) => listRequests(tx, req.actor, { ...q, stock: stock === 'open', timezone: deps.config.timezone }));
+    const { stock, convert, ...q } = parse(ListQuery, req.query);
+    return readSnapshot(sql, (tx) => listRequests(tx, req.actor, { ...q, stock: stock === 'open', convert: convert === 'open', timezone: deps.config.timezone }));
   });
   app.get('/api/erp/requests/open-lines', { preHandler: guardAny('request.review') }, async (req) => {
     const { ids } = parse(IdsQuery, req.query);
@@ -1068,8 +1091,8 @@ export function registerRequestRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/erp/requests/export', { preHandler: guard('expense.export') }, async (req, reply) => {
     const f = parse(ExportQuery, req.query);
     if (f.from > f.to) throw badRequest('开始日期不能晚于结束日期');
-    const { stock, ...q } = f;
-    const csv = await readSnapshot(sql, (tx) => requestsCsv(tx, deps.config.timezone, { ...q, stock: stock === 'open' }));
+    const { stock, convert, ...q } = f;
+    const csv = await readSnapshot(sql, (tx) => requestsCsv(tx, deps.config.timezone, { ...q, stock: stock === 'open', convert: convert === 'open' }));
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'purchase_requests', detail: f, ip: req.ip });
     attachment(reply, `采购需求单_${f.from}_${f.to}.csv`, CSV_TYPE);
     return csv;
