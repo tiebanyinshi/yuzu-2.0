@@ -48,6 +48,7 @@ const KEY_MAP = {
   contract_remind_days: 'contractRemindDays',
   pdf_max_mb: 'pdfMaxMb',
   receipt_attachments_max: 'receiptAttachmentsMax',
+  receipt_photos_min: 'receiptPhotosMin',
   mp_food_max_quantity: 'mpFoodMaxQuantity',
   mp_food_max_total_cents: 'mpFoodMaxTotalCents',
   platform_backfill_days: 'platformBackfillDays',

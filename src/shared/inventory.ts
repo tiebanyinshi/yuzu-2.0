@@ -464,6 +464,8 @@ export interface InvDocLine {
   batchNo: string | null;
   producedOn: string | null;
   expiresOn: string | null;
+  /** 收货的计量方式（8.3.13 FR-02）：旧行为空（按物料推断，见 measureOf） */
+  measure?: ReceiptMeasure | null;
   expiryTracked: boolean;
   note: string;
   /** 收货行：与此前同口径成交价的比较 */
@@ -708,3 +710,14 @@ export interface CoAcceptor {
   /** 采购 / 仓库的验收角色（职责有采购经办或物资经办、或外联部岗位）：页面默认只列这些；店主账号不算，「显示全部」里有 */
   receiving: boolean;
 }
+
+/** 收货的计量方式（8.3.13 ERP V1.1 FR-02）：按数量（整数）或按重量（带单位，可有小数）；同一条收货不混用 */
+export const RECEIPT_MEASURES = ['count', 'weight'] as const;
+export type ReceiptMeasure = (typeof RECEIPT_MEASURES)[number];
+export const RECEIPT_MEASURE_LABELS: Record<ReceiptMeasure, string> = { count: '按数量', weight: '按重量' };
+/** 算重量单位的库存单位（按重量登记要库存单位是其中之一） */
+export const WEIGHT_UNITS = ['kg', 'KG', '公斤', '千克', 'g', '克', '斤', '两', '吨'] as const;
+export const isWeightUnit = (unit: string) => (WEIGHT_UNITS as readonly string[]).includes(unit.trim());
+/** 收货行没记计量方式（旧行）时：称重的物料或库存单位是重量单位的按重量，其余按数量 */
+export const measureOf = (line: { measure?: ReceiptMeasure | null; inventoryUnit: string }, weighed = false): ReceiptMeasure =>
+  line.measure ?? (weighed || isWeightUnit(line.inventoryUnit) ? 'weight' : 'count');

@@ -6,12 +6,12 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { ReceiptAttachment } from '@shared/inventory';
-import type { Db } from '../../db';
+import type { Db, Tx } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import { attachment } from '../../lib/csv';
 import type { Actor, Deps } from '../../lib/context';
-import { conflict, notFound, unprocessable } from '../../lib/errors';
+import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
 import { saveImage } from '../requests';
 import { readFile, storePdf } from './files';
@@ -86,6 +86,27 @@ export async function addReceiptAttachment(deps: Deps, docId: number, raw: unkno
     });
   });
   return (await receiptAttachments(deps.sql, [docId])).get(docId) ?? [];
+}
+
+/**
+ * 验收照片随收货单一起交（8.3.13 FR-07）：已经传好的图片（erp_images）挂成这张收货单的附件。
+ * 在收货单自己的写事务里调（收货单行已锁），只追加；同一张已经挂着的跳过；超过每张的份数上限拒绝。
+ */
+export async function attachReceiptPhotos(tx: Tx, docId: number, imageIds: number[], actor: Actor, ip?: string): Promise<void> {
+  const ids = [...new Set(imageIds)];
+  if (ids.length === 0) return;
+  const found = await tx<{ id: number }[]>`SELECT id FROM erp_images WHERE id IN ${tx(ids)} AND scope = 'general'`;
+  if (found.length !== ids.length) throw badRequest('照片不存在或不能用在这里，请重新上传');
+  const have = new Set((await tx<{ imageId: number }[]>`SELECT image_id FROM inv_doc_attachments WHERE doc_id = ${docId} AND image_id IS NOT NULL`).map((r) => Number(r.imageId)));
+  const fresh = ids.filter((i) => !have.has(i));
+  if (fresh.length === 0) return;
+  const [n] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM inv_doc_attachments WHERE doc_id = ${docId}`;
+  const { receiptAttachmentsMax } = await loadSettings(tx);
+  if (n!.n + fresh.length > receiptAttachmentsMax) throw conflict('ATTACHMENT_LIMIT', `每张收货单最多 ${receiptAttachmentsMax} 份附件`);
+  for (const imageId of fresh) {
+    await tx`INSERT INTO inv_doc_attachments (doc_id, image_id, file_id, name, uploaded_by) VALUES (${docId}, ${imageId}, NULL, '验收照片', ${actor.id})`;
+  }
+  await writeAudit(tx, { staffId: actor.id, action: 'receipt_attachment', targetType: 'inv_doc', targetId: docId, detail: { name: '验收照片', imageIds: fresh }, ip });
 }
 
 export function registerAttachmentRoutes(app: FastifyInstance, deps: Deps) {

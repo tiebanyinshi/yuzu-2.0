@@ -8,12 +8,17 @@ import {
   DEFAULT_COUNT_BIG_PCT,
   INV_DOC_META,
   isBigVariance,
+  isWeightUnit,
+  measureOf,
+  RECEIPT_MEASURE_LABELS,
+  RECEIPT_MEASURES,
   type CountReason,
   type DeptStockMeta,
   type InvDoc,
   type InvDocSummary,
   type InvDocType,
   type Material,
+  type ReceiptMeasure,
   type WarehouseStockRow,
 } from '@shared/inventory';
 import { centsToInput, parseYuan } from '@shared/money';
@@ -24,7 +29,8 @@ import { ReasonChips } from '../../components/ReasonChips';
 import { cn, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
-import { ImageThumbs } from '../../components/Images';
+import { ImagePicker, ImageThumbs } from '../../components/Images';
+import type { ImageRef } from '@shared/requests';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, IconButton, Input, MoneyInput, Notice, Select, Skeleton, Spinner } from '../../components/ui';
@@ -59,6 +65,8 @@ interface LineDraft {
   batchNo?: string;
   producedOn?: string;
   expiresOn?: string;
+  /** 收货的计量方式（8.3.13 FR-02）：不选按物料推断 */
+  measure?: ReceiptMeasure;
   /** 每采购单位价格（元） */
   price: string;
   sourceLineId: number | null;
@@ -78,6 +86,8 @@ interface FormState {
   docDate: string;
   /** 到货日期（8.3.12 FR-06，收货单选填） */
   arrivedOn: string;
+  /** 验收照片（8.3.13 FR-07）：已经传好的图片，随收货单一起交 */
+  photos?: ImageRef[];
   supplierId: number | null;
   departmentId: number | null;
   sourceDocId: number | null;
@@ -120,6 +130,7 @@ const blankForm = (date: string): FormState => ({
   clientKey: uuid(),
   docDate: date,
   arrivedOn: '',
+  photos: [],
   supplierId: null,
   departmentId: null,
   sourceDocId: null,
@@ -285,6 +296,7 @@ function formFromDoc(doc: InvDoc, materials: Map<number, Material>): FormState {
     clientKey: uuid(),
     docDate: doc.docDate,
     arrivedOn: doc.arrivedOn ?? '',
+    photos: [],
     supplierId: doc.supplier?.id ?? null,
     departmentId: doc.department?.id ?? null,
     sourceDocId: doc.sourceDoc?.id ?? null,
@@ -503,6 +515,7 @@ function DocForm({
   const departments = useDepartments(false, (central && type === 'issue') || urgent);
   // 按采购单收货：一起验收的采购经办（#17）
   const [form, setForm] = useState<FormState>(initial);
+  const [photoUploading, setPhotoUploading] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: 'edit' });
   const [error, setError] = useState<ApiError | null>(null);
   const [approveNow, setApproveNow] = useState(false);
@@ -698,6 +711,9 @@ function DocForm({
           else if (l.redeliver.trim() && (parseQty(l.redeliver) === null || parseQty(l.redeliver)! > rejected)) errorText = errorText ?? '待补不能多于拒收数量';
           // 管效期的物料（8.0.7 3.3）：到期日必填，填了生产日期、有保质期的可以不填
           else if (m.expiryTracked && !l.expiresOn && !(l.producedOn && m.shelfLifeDays)) errorText = errorText ?? `「${m.name}」管效期，请填到期日`;
+          // 按数量登记要整数（8.3.13 FR-02）
+          else if ((l.measure ?? measureOf({ inventoryUnit: m.inventoryUnit }, m.weighed)) === 'count' && (delivered.milli % 1000 !== 0 || accepted.milli % 1000 !== 0))
+            errorText = errorText ?? `按数量登记要填整数（${m.inventoryUnit}）；有小数的请选按重量`;
           after = m.stockMilli + accepted.milli;
         }
         if (!pl && l.price.trim() && price === null) errorText = errorText ?? '单价格式不正确';
@@ -789,8 +805,12 @@ function DocForm({
                         ? '单据日期不能晚于今天'
                         : null;
   const noLines = activeRows.length === 0;
+  // 验收照片（8.3.13 FR-07）：新登记的收货单按门店规则至少几张；修改已有的单由服务端按已挂的附件核对
+  const photosMin = session.rules.receiptPhotosMin;
+  const photosShort = type === 'receipt' && !editing && (form.photos ?? []).length < photosMin;
   const blocking =
     headerError ??
+    (photoUploading ? '照片还在上传' : null) ??
     (noLines
       ? isReturn
         ? '请至少填写一行退回数量'
@@ -801,7 +821,9 @@ function DocForm({
           ? type === 'count'
             ? `还有 ${unfilled.length} 项没填实盘数`
             : `还有 ${unfilled.length} 行没填完整`
-          : null);
+          : photosShort
+            ? `请拍至少 ${photosMin} 张验收照片`
+            : null);
 
   const buildBody = (action: 'save' | 'submit') => {
     // 部门小仓的期初、耗用、报损、盘点记在本部门小仓（v0.7.11）
@@ -854,6 +876,7 @@ function DocForm({
           ...(urgent ? { urgent: true, departmentId: form.departmentId } : {}),
           ...(direct ? { direct: true } : {}),
           arrivedOn: form.arrivedOn || null,
+          photoImageIds: (form.photos ?? []).map((p) => p.id),
           handler: form.handler.trim(),
           lines: lines.map((r) => ({
             materialId: r.line.materialId,
@@ -867,6 +890,7 @@ function DocForm({
             batchNo: r.line.batchNo?.trim() || null,
             producedOn: r.line.producedOn || null,
             expiresOn: r.line.expiresOn || null,
+            measure: r.line.measure ?? measureOf({ inventoryUnit: r.m!.inventoryUnit }, r.m!.weighed),
             note: r.line.note,
           })),
         };
@@ -1009,6 +1033,22 @@ function DocForm({
             <Field label={type === 'receipt' ? '入库日期' : '单据日期'} htmlFor="docDate">
               <Input id="docDate" type="date" value={form.docDate} max={session.calendarToday} disabled={locked} onChange={(e) => patch({ docDate: e.target.value })} className="h-10" />
             </Field>
+            {type === 'receipt' && (
+              <Field
+                label={photosMin > 0 ? `验收照片（至少 ${photosMin} 张）` : '验收照片（选填）'}
+                className="sm:col-span-2 lg:col-span-4"
+                hint="货物、送货单、小票都可以拍；手机上点了直接打开相机，也能从相册选。确认收货以后还能在单据里补传，不能删"
+              >
+                <ImagePicker
+                  value={form.photos ?? []}
+                  onChange={(photos) => patch({ photos })}
+                  max={session.rules.receiptAttachmentsMax}
+                  disabled={locked}
+                  onBusyChange={setPhotoUploading}
+                  testId="receipt-photos"
+                />
+              </Field>
+            )}
             {type === 'receipt' && (
               <Field label="到货日期（选填）" htmlFor="arrivedOn" hint="不能晚于入库日期">
                 <Input
@@ -1721,6 +1761,30 @@ function ReceiptCells({
       </div>
       <span className="hidden justify-self-end @5xl:block">{remove}</span>
       {/* 有效期（8.3.12 FR-01）：每行都能填；管效期的物料必填，其余选填 */}
+      {/* 计量方式（8.3.13 FR-02）：按数量（整数）或按重量（库存单位是重量单位才能选），同一条不混用 */}
+      <div className="flex flex-wrap items-center gap-2 @lg:col-span-3 @5xl:col-span-full" data-testid="receipt-measure">
+        <span className="text-[12px] font-semibold text-ink-3">计量方式</span>
+        {RECEIPT_MEASURES.map((k) => {
+          const current = line.measure ?? measureOf({ inventoryUnit: m.inventoryUnit }, m.weighed);
+          const weightOk = m.weighed || isWeightUnit(m.inventoryUnit);
+          const off = k === 'weight' && !weightOk;
+          return (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={current === k}
+              disabled={locked || off}
+              title={off ? `库存单位「${m.inventoryUnit}」不是重量单位，只能按数量` : undefined}
+              onClick={() => onPatch({ measure: k })}
+              className={cn('tap h-8 rounded-full px-3 text-[12.5px] font-semibold', current === k ? 'bg-ink text-paper' : 'border border-line-strong bg-card text-ink-2', off && 'opacity-40')}
+              data-testid={`receipt-measure-${k}`}
+            >
+              {RECEIPT_MEASURE_LABELS[k]}
+              {k === 'weight' && weightOk ? `（${m.inventoryUnit}）` : ''}
+            </button>
+          );
+        })}
+      </div>
       <div className="flex flex-wrap items-center gap-2 @lg:col-span-3 @5xl:col-span-full" data-testid="receipt-expiry">
         <span className="text-[12px] font-semibold text-ink-3">{m.expiryTracked ? '效期（必填）' : '有效期（选填）'}</span>
         <Input

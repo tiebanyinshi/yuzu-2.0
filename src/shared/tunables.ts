@@ -38,6 +38,8 @@ export interface Tunables {
   pdfMaxMb: number;
   /** CG11 每张收货单最多几份附件 */
   receiptAttachmentsMax: number;
+  /** ERP V1.1 FR-07 确认收货至少几张验收照片（0 = 可以免拍；8.3.13，默认 1，待业务确认 EV4） */
+  receiptPhotosMin: number;
   /** N1 小程序扫码点餐：一单最多几份 */
   mpFoodMaxQuantity: number;
   /** N1 小程序扫码点餐：一单最多多少钱（分） */
@@ -88,6 +90,7 @@ export const DEFAULT_TUNABLES: Tunables = {
   contractRemindDays: CONTRACT_EXPIRY_REMIND_DAYS,
   pdfMaxMb: MAX_PDF_BYTES / (1024 * 1024),
   receiptAttachmentsMax: MAX_RECEIPT_ATTACHMENTS,
+  receiptPhotosMin: 1,
   mpFoodMaxQuantity: MP_FOOD_ORDER_LIMITS.maxQuantity,
   mpFoodMaxTotalCents: MP_FOOD_ORDER_LIMITS.maxTotalCents,
   platformBackfillDays: PLATFORM_BACKFILL_DAYS,
@@ -120,6 +123,7 @@ export const TUNABLE_LIMITS = {
   // 文件库（erp_files）里 PDF 最大 10 MB（迁移 083 的约束），这里只能往小调
   pdfMaxMb: { min: 1, max: 10, label: 'PDF 每份最大（MB）' },
   receiptAttachmentsMax: { min: 1, max: 30, label: '每张收货单最多几份附件' },
+  receiptPhotosMin: { min: 0, max: 9, label: '确认收货至少几张验收照片' },
   mpFoodMaxQuantity: { min: 1, max: 200, label: '扫码点餐一单最多几份' },
   mpFoodMaxTotalCents: { min: 100, max: 10_000_000, label: '扫码点餐一单最多多少钱' },
   platformBackfillDays: { min: 1, max: 366, label: '平台核销最早补到几天前' },

@@ -9,7 +9,20 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { CENTRAL_WAREHOUSE_ID, COUNT_REASONS, INV_DOC_META, isBigVariance, type CountReason, type InvDoc, type InvDocSummary, type InvDocType } from '@shared/inventory';
+import {
+  CENTRAL_WAREHOUSE_ID,
+  COUNT_REASONS,
+  INV_DOC_META,
+  isBigVariance,
+  isWeightUnit,
+  measureOf,
+  RECEIPT_MEASURES,
+  type CountReason,
+  type InvDoc,
+  type InvDocSummary,
+  type InvDocType,
+  type ReceiptMeasure,
+} from '@shared/inventory';
 import type { SupplierSettlement } from '@shared/expenses';
 import { can, type Permission } from '@shared/permissions';
 import { fitsDecimals, formatQty, lineAmountCents, priceChangePercent, toBaseQty } from '@shared/quantity';
@@ -47,7 +60,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { approvalBrief, approveCurrent, closeApproval, returnCurrent, submitForApproval } from '../approvals/engine';
 import { docProcurement } from '../request-reissue';
 import { urgentPlan } from './urgent';
-import { receiptAttachments } from './attachments';
+import { attachReceiptPhotos, receiptAttachments } from './attachments';
 import { currentMonths, loadSettings } from '../settings';
 import { loadPurchaseRules } from './purchase-rules';
 import { receiptContractDue } from './contract-due';
@@ -92,6 +105,8 @@ const ReceiptLine = z.object({
   batchNo: z.string().trim().max(40, '批号最多 40 个字').nullable().default(null),
   producedOn: docDateSchema.nullable().default(null),
   expiresOn: docDateSchema.nullable().default(null),
+  /** 计量方式（8.3.13 FR-02）：按数量（整数）或按重量（库存单位要是重量单位）；不填按物料推断（旧页面、导入） */
+  measure: z.enum(RECEIPT_MEASURES, '计量方式只能是按数量或按重量').nullable().default(null),
   note: note(),
 });
 
@@ -122,6 +137,11 @@ const DocBody = z.discriminatedUnion('docType', [
     direct: z.boolean().default(false),
     /** 到货日期（8.3.12 FR-06，迁移 789）：选填，与入库日期（docDate）分开记，不能晚于入库日期 */
     arrivedOn: docDateSchema.nullable().default(null),
+    /**
+     * 验收照片（8.3.13 FR-07）：先传到 /api/erp/images 拿编号，随收货单一起交；挂成收货单的附件（只追加，保存草稿时也挂上）。
+     * 确认收货时按「门店基本规则 → 确认收货至少几张验收照片」核对（默认 1，0 = 可以免拍）
+     */
+    photoImageIds: z.array(id).max(30, '照片太多了').default([]),
     lines: lines(ReceiptLine),
   }),
   z.object({ docType: z.literal('issue'), ...Header, departmentId: id, handler: z.string().trim().min(1, '请填写领料人').max(32), lines: lines(QtyLine) }),
@@ -331,7 +351,7 @@ export async function getDoc(db: Db, docId: number, timeZone?: string): Promise<
            l.qty_milli, l.inventory_unit, l.purchase_unit, l.factor_milli, l.entered_qty_milli, l.entered_unit,
            l.delivered_milli, l.rejected_milli, l.reject_reason, l.redeliver_milli, l.hold_milli, l.price_cents, l.amount_cents, l.po_line_id,
            l.book_milli, l.counted_milli, l.diff_reason, l.diff_note, l.source_line_id, l.note, m.counter_use, m.weighed,
-           l.batch_no, l.produced_on::text AS produced_on, l.expires_on::text AS expires_on, m.expiry_tracked,
+           l.batch_no, l.produced_on::text AS produced_on, l.expires_on::text AS expires_on, l.measure, m.expiry_tracked,
            CASE WHEN ${isDept} THEN coalesce(ws.stock_milli, 0) ELSE m.stock_milli END AS stock_milli,
            -- 台面日耗品（#14，v0.7.13）：领料、急采生效时在部门小仓自动记的耗用
            EXISTS (SELECT 1 FROM stock_moves am WHERE am.doc_line_id = l.id AND am.move_type = 'direct_use'
@@ -544,6 +564,8 @@ interface PreparedLine {
   batchNo?: string | null;
   producedOn?: string | null;
   expiresOn?: string | null;
+  /** 收货的计量方式（8.3.13 FR-02） */
+  measure?: ReceiptMeasure | null;
 }
 
 interface Prepared {
@@ -583,6 +605,21 @@ interface MaterialInfo {
   weighed: boolean;
   expiryTracked: boolean;
   shelfLifeDays: number | null;
+}
+
+/**
+ * 收货行的计量方式（8.3.13 FR-02）：按数量的送达、实收、待判、待补都要是整数（库存单位），按重量的要库存单位是重量单位（称重的物料也算）。
+ * 不填按物料推断（称重或重量单位的按重量，其余按数量），不做整数核对，与旧页面、导入一样。
+ */
+function measureFor(m: MaterialInfo, l: { measure: ReceiptMeasure | null; deliveredMilli: number; acceptedMilli: number; holdMilli: number; redeliverMilli: number }): ReceiptMeasure {
+  if (l.measure === null) return measureOf({ inventoryUnit: m.inventoryUnit }, m.weighed);
+  if (l.measure === 'weight' && !m.weighed && !isWeightUnit(m.inventoryUnit)) {
+    throw unprocessable('MEASURE_NOT_WEIGHT', `「${m.name}」的库存单位是「${m.inventoryUnit}」，不是重量单位：请按数量登记（要按重量收，先在物料档案里把库存单位改成 kg、斤等）`);
+  }
+  if (l.measure === 'count' && [l.deliveredMilli, l.acceptedMilli, l.holdMilli, l.redeliverMilli].some((v) => v % 1000 !== 0)) {
+    throw unprocessable('MEASURE_COUNT_INTEGER', `「${m.name}」按数量登记要填整数（${m.inventoryUnit}）；有小数的请选按重量`);
+  }
+  return l.measure;
 }
 
 /**
@@ -1043,6 +1080,7 @@ async function prepare(
           poLineId: body.purchaseOrderId ? l.poLineId : null,
           note: l.note,
           ...expiryOf(m, l),
+          measure: measureFor(m, l),
         };
       });
       if (body.purchaseOrderId) {
@@ -1083,11 +1121,11 @@ async function insertLines(tx: Tx, docId: number, lines: PreparedLine[]) {
       INSERT INTO inv_doc_lines (doc_id, line_no, material_id, qty_milli, inventory_unit, purchase_unit, factor_milli,
                                  entered_qty_milli, entered_unit, delivered_milli, rejected_milli, reject_reason, redeliver_milli, hold_milli, price_cents,
                                  amount_cents, po_line_id, book_milli, counted_milli, book_move_id, source_line_id, note, diff_reason, diff_note,
-                                 batch_no, produced_on, expires_on)
+                                 batch_no, produced_on, expires_on, measure)
       VALUES (${docId}, ${i + 1}, ${l.materialId}, ${l.qtyMilli}, ${l.inventoryUnit}, ${l.purchaseUnit}, ${l.factorMilli},
               ${l.enteredQtyMilli}, ${l.enteredUnit}, ${l.deliveredMilli}, ${l.rejectedMilli}, ${l.rejectReason}, ${l.redeliverMilli}, ${l.holdMilli ?? 0}, ${l.priceCents},
               ${l.amountCents}, ${l.poLineId}, ${l.bookMilli}, ${l.countedMilli}, ${l.bookMoveId}, ${l.sourceLineId}, ${l.note},
-              ${l.diffReason ?? null}, ${l.diffNote ?? ''}, ${l.batchNo ?? null}, ${l.producedOn ?? null}, ${l.expiresOn ?? null})`;
+              ${l.diffReason ?? null}, ${l.diffNote ?? ''}, ${l.batchNo ?? null}, ${l.producedOn ?? null}, ${l.expiresOn ?? null}, ${l.measure ?? null})`;
   }
 }
 
@@ -1173,6 +1211,17 @@ interface LineRow {
 
 /** 让单据生效：写库存流水（与应付流水），状态改为已生效。调用方已锁定单据行。 */
 async function confirmDoc(tx: Tx, doc: DocRow & { docNo: string; amountCents: number }, actor: Actor, opts: { countReasons?: Record<string, CountReason> } = {}) {
+  // 验收拍照（8.3.13 FR-07）：确认收货时至少几张照片（门店基本规则，默认 1、0 = 免拍）；导入的历史收货单不要
+  if (doc.docType === 'receipt') {
+    const [r] = await tx<{ imported: boolean; photos: number }[]>`
+      SELECT (import_id IS NOT NULL OR ledger_import_id IS NOT NULL) AS imported,
+             (SELECT count(*)::int FROM inv_doc_attachments a WHERE a.doc_id = ${doc.id} AND a.image_id IS NOT NULL) AS photos
+      FROM inv_docs WHERE id = ${doc.id}`;
+    const { receiptPhotosMin } = await loadSettings(tx);
+    if (r && !r.imported && r.photos < receiptPhotosMin) {
+      throw unprocessable('RECEIPT_PHOTOS_REQUIRED', `确认收货要至少 ${receiptPhotosMin} 张验收照片（现在 ${r.photos} 张）：拍照或从相册传好再确认`);
+    }
+  }
   const lines = await tx<LineRow[]>`
     SELECT id, material_id, qty_milli, amount_cents, po_line_id, source_line_id, book_move_id, diff_reason
     FROM inv_doc_lines WHERE doc_id = ${doc.id} ORDER BY line_no`;
@@ -1600,12 +1649,15 @@ export function docRequestHashes(body: z.infer<typeof DocBody>, meta: { action: 
   const tail = {
     ...(receipt && !body.direct ? { direct: undefined } : {}),
     ...(receipt && body.arrivedOn === null ? { arrivedOn: undefined } : {}),
+    ...(receipt && !body.photoImageIds?.length ? { photoImageIds: undefined } : {}),
     action: meta.action,
     approveNow: meta.approveNow,
   };
-  const hashLines = receipt ? body.lines.map((l) => ('holdMilli' in l && !l.holdMilli ? { ...l, holdMilli: undefined } : l)) : body.lines;
+  // 收货行的计量方式（8.3.13）不填时也不进摘要：升级前的请求没有这个字段
+  const noMeasure = <L extends object>(l: L): L => ('measure' in l && l.measure === null ? { ...l, measure: undefined } : l);
+  const hashLines = receipt ? body.lines.map((l) => noMeasure('holdMilli' in l && !l.holdMilli ? { ...l, holdMilli: undefined } : l)) : body.lines;
   const requestHash = hashRequest({ ...body, lines: hashLines, ...tail });
-  const legacy826Hash = receipt ? hashRequest({ ...body, ...tail }) : requestHash;
+  const legacy826Hash = receipt ? hashRequest({ ...body, lines: body.lines.map(noMeasure), ...tail }) : requestHash;
   return { requestHash, legacy826Hash };
 }
 
@@ -1649,6 +1701,7 @@ export async function createDoc(deps: Deps, raw: CreateDocInput, actor: Actor, i
       const docNo = await nextDocNo(tx, `inv_${body.docType}`, meta2.prefix, body.docDate);
       const newId = await insertDocRow(tx, body, prepared, { docNo, clientKey: meta.clientKey, staffId: actor.id, importId: null });
       await insertLines(tx, newId, prepared.lines);
+      if (body.docType === 'receipt') await attachReceiptPhotos(tx, newId, body.photoImageIds, actor, ip);
       // 库管手工开的部门领料单（8.2.32 R1）：来源记 manual，不进到货补发的统计
       if (body.docType === 'issue') await tx`INSERT INTO inv_issue_sources (inv_doc_id, source_type) VALUES (${newId}, 'manual')`;
       await tx`
@@ -1706,6 +1759,7 @@ export async function updateDoc(deps: Deps, docId: number, raw: DocBodyInput & {
              direct = ${prepared.direct}, arrived_on = ${body.docType === 'receipt' ? body.arrivedOn : null}, updated_at = now()
       WHERE id = ${docId}`;
     await insertLines(tx, docId, prepared.lines);
+    if (body.docType === 'receipt') await attachReceiptPhotos(tx, docId, body.photoImageIds, actor);
     if (meta.action === 'submit') await submitLocked(tx, await lockDoc(tx, docId), actor, meta.approveNow, deps.config.timezone);
   });
   return getDoc(deps.sql, docId, deps.config.timezone);
