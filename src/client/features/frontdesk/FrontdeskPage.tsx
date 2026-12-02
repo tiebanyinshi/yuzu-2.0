@@ -43,6 +43,7 @@ import { JoinGroupDialog, SwapDialog } from './VisitDialogs';
 import { MoveLinesDialog } from './MoveLinesDialog';
 import { focusRemark, GroupDialog, openPrebill, useDeskHotkeys } from './hotkeys';
 import { lazyPage } from '../../lib/lazyPage';
+import { frontlineResumePath } from '../frontline/frontlinePaths';
 
 // 改票种的对话框在结账那份代码里（很大）：发卡台首屏不用它，点到才下载（8.1.37：首屏主包超过上限）
 const TicketDialog = lazyPage(() => import('./CheckoutDialog').then((m) => m.TicketDialog));
@@ -131,7 +132,7 @@ export function FrontdeskPage() {
     if (!resume) return;
     // 结账、退款单在收银台处理（8.1.15），挂账也是（8.1.44）：带着这几种来的转过去
     if (resume === 'checkout' || resume === 'checkout_refund' || resume === 'bill_post') {
-      navigate(`/crm/cashier?${params}`, { replace: true });
+      navigate(`${frontlineResumePath('cashier')}?${params}`, { replace: true });
       return;
     }
     if (!board.data) return;

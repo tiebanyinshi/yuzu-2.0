@@ -34,7 +34,7 @@ import { NavLink } from 'react-router';
 import { deskEntries } from '@shared/frontdesk';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
-import { FRONTLINE_PATHS } from './frontlinePaths';
+import { FRONTLINE_PATHS, isSwitched } from './frontlinePaths';
 import { useFrontlineFit } from './frontlineNavFit';
 // 新版页面的 ⌥ 键要排在全局快捷键前面看（收银台收款时 ⌥数字 不跳页）：这个模块加载时就挂上监听，
 // 侧栏不是按需加载的，所以从这里引用，见 frontlineAltKeys.ts 开头
@@ -86,7 +86,8 @@ function useFrontlinePages() {
 }
 
 export function FrontlineNav({ expanded }: { expanded: boolean }) {
-  const items = useFrontlinePages();
+  // 换到原地址的页由主导航的原入口进，侧栏「新版」一栏不再列（新老页面合并，docs/FRONTLINE_MERGE.md）；页头的新版链接照旧
+  const items = useFrontlinePages().filter((x) => !isSwitched(x.key));
   const ref = useRef<HTMLDivElement>(null);
   const shown = useFrontlineFit(ref, items.length, expanded ? 2 : 1);
   if (!items.length) return null;

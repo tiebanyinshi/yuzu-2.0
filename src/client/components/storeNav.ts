@@ -36,6 +36,7 @@ import { DISH_PERMISSIONS } from '@shared/dishes';
 import { deskEntries } from '@shared/frontdesk';
 import type { Permission } from '@shared/permissions';
 import { useCan, useSession } from '../lib/session';
+import { mergePageOfOld } from '../features/frontline/frontlinePaths';
 
 type Session = ReturnType<typeof useSession>;
 
@@ -201,11 +202,20 @@ function covers(item: StoreNavItem, pathname: string): boolean {
  * 没有这个页面权限的人打开它时，门店外壳回到首页（与看板、后台一致；测试服 E2E 报告）。
  */
 export function storePageOf(pathname: string): StoreNavItem | null {
+  // 新老页面合并（docs/FRONTLINE_MERGE.md）：旧版搬到「原地址-old」，照原入口拦，但权限用合并那天记下的（oldPerm），
+  // 以后放宽新版的入口不会顺带放宽旧版；只认登记过的几页，/crm/cashier-requests 这类不会被收银台吞掉
+  const old = mergePageOfOld(pathname);
+  if (old) {
+    const item = ALL_ITEMS.find(({ item: n }) => n.to === old.orig)?.item;
+    return item ? { ...item, to: `${old.orig}-old`, perm: [...old.oldPerm] } : null;
+  }
   return ALL_ITEMS.find(({ item }) => item.to !== '/crm' && covers(item, pathname))?.item ?? null;
 }
 
 /** 地址属于哪个业务域（主导航里这一组标成当前、展开时默认打开）；不属于任何一组（改密码、网络与同步）为 null */
 export function storeDomainOf(pathname: string): StoreNavDomainKey | null {
+  const old = mergePageOfOld(pathname);
+  if (old) return ALL_ITEMS.find(({ item }) => item.to === old.orig)?.domain ?? null;
   return ALL_ITEMS.find(({ item }) => covers(item, pathname))?.domain ?? null;
 }
 

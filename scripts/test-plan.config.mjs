@@ -254,6 +254,13 @@ export const AREAS = [
     e2e: ['e2e/desks.spec.ts', 'e2e/frontdesk-risk.spec.ts', 'e2e/cashier.spec.ts', 'e2e/admin-ia.spec.ts', 'e2e/desk-layout-v8233.spec.ts'],
   },
   {
+    // 新老页面合并（docs/FRONTLINE_MERGE.md）：页面地址的登记、「原地址-old」、侧栏的权限拦截、餐饮页签的登记
+    name: '新老页面合并的地址与权限',
+    paths: ['src/client/features/frontline/frontlinePaths.ts', 'src/client/features/dining/diningTabs.ts', 'src/client/components/storeNav.ts', 'src/client/components/StoreRail.tsx'],
+    tests: ['tests/old-addresses.test.ts', 'tests/store-nav.test.ts'],
+    e2e: ['e2e/old-addresses.spec.ts', 'e2e/desk-layout-v8233.spec.ts'],
+  },
+  {
     name: '餐饮与桌台',
     paths: [
       'src/server/modules/dining*',
