@@ -28,6 +28,7 @@ import { shiftDate } from '@shared/labels';
 import { docDateSchema, loadInventorySettings, nextDocNo, priceBaseline, requestLineIssuedSql, setTxTimeouts, sourcingHolds, todayIn } from './common';
 import { loadPurchaseRules } from './purchase-rules';
 import { createPo } from './purchasing';
+import { priceGuard } from './price-guard';
 
 const id = z.number().int().positive();
 const Reason = z.string().trim().min(2, '请填写原因（至少 2 个字）').max(200);
@@ -616,15 +617,15 @@ export function registerSourcingRoutes(app: FastifyInstance, deps: Deps) {
   const { sql, config } = deps;
   const eventId = (req: FastifyRequest) => parse(idParam, req.params).id;
 
-  app.get('/api/purchase-sourcing', { preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => listSourcing(tx, parse(ListQuery, req.query))));
-  app.get('/api/purchase-sourcing/by-key/:key', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/purchase-sourcing', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => listSourcing(tx, parse(ListQuery, req.query))));
+  app.get('/api/purchase-sourcing/by-key/:key', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { key } = parse(z.object({ key: z.uuid() }), req.params);
     const [row] = await sql<{ id: number }[]>`SELECT id FROM sourcing_events WHERE client_key = ${key}`;
     if (row) return { found: true, event: await getSourcing(sql, Number(row.id)) };
     const [quote] = await sql<{ eventId: number }[]>`SELECT event_id FROM sourcing_quotes WHERE client_key = ${key}`;
     return quote ? { found: true, event: await getSourcing(sql, Number(quote.eventId)) } : { found: false };
   });
-  app.get('/api/purchase-sourcing/:id', { preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => getSourcing(tx, eventId(req))));
+  app.get('/api/purchase-sourcing/:id', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => getSourcing(tx, eventId(req))));
   app.post('/api/purchase-sourcing', { preHandler: guard('purchase.manage') }, async (req, reply) => {
     const r = await createSourcing(deps, req.body, req.actor, req.ip);
     reply.code(r.replayed ? 200 : 201);
@@ -641,7 +642,7 @@ export function registerSourcingRoutes(app: FastifyInstance, deps: Deps) {
     reply.code(r.replayed ? 200 : 201);
     return r;
   });
-  app.get('/api/purchase-price-history', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/purchase-price-history', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { materialId, months } = parse(z.object({ materialId: z.coerce.number().int().positive(), months: z.coerce.number().int().min(1).max(24).default(12) }), req.query);
     return readSnapshot(sql, (tx) => priceHistory(tx, config.timezone, materialId, months));
   });

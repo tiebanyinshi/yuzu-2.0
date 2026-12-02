@@ -15,6 +15,7 @@ import type { Deps } from '../../lib/context';
 import { guardAny } from '../../auth/guard';
 import { checkDateRange, daysBetween, todayIn } from '../../lib/dates';
 import { dateSchema, parse } from '../../lib/validate';
+import { priceGuard } from './price-guard';
 
 const Query = z.object({
   from: dateSchema('开始日期').optional(),
@@ -124,5 +125,7 @@ export async function supplierCompare(db: Db, timezone: string, raw: unknown): P
 
 export function registerCompareRoutes(app: FastifyInstance, { sql, config }: Deps) {
   // 挂在采购的接口前缀下（采购模块关着时一起关，注册表里登记）；有查看库存或编采购单的人都能看
-  app.get('/api/purchase-compare', { preHandler: guardAny('inventory.read', 'purchase.manage') }, async (req) => readSnapshot(sql, (tx) => supplierCompare(tx, config.timezone, req.query)));
+  app.get('/api/purchase-compare', { preSerialization: priceGuard, preHandler: guardAny('inventory.read', 'purchase.manage') }, async (req) =>
+    readSnapshot(sql, (tx) => supplierCompare(tx, config.timezone, req.query)),
+  );
 }

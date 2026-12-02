@@ -10,8 +10,11 @@ import type { Actor } from '../../lib/context';
 
 export const canSeePrices = (actor: Actor) => seesPrices((p) => can(actor, p));
 
-/** 换成空的字段：单价、金额、合计；与上次成交价的比较整个去掉；退货扣款的去向（金额）换成空 */
-const PRICE_KEYS = new Set(['refPriceCents', 'priceCents', 'amountCents', 'totalCents', 'returnCredit']);
+/**
+ * 换成空的字段：所有金额字段（按约定以 Cents 结尾：单价、金额、合计、已收货 / 已付 / 未付货款、报价……，Codex 安全审查 a598f96：
+ * 只列几个名字会漏掉采购单上的已收货金额之类，从数量就能倒推单价）；退货扣款的去向换成空；与上次成交价的比较整个去掉
+ */
+const isMoneyKey = (k: string) => k.endsWith('Cents') || k === 'returnCredit';
 const DROP_KEYS = new Set(['compare']);
 
 type DocLike = { docType?: unknown; lines?: unknown; noPo?: unknown; createdBy?: unknown; status?: unknown };
@@ -31,7 +34,7 @@ export function hidePrices(v: unknown, actorId: number): unknown {
   const out: Record<string, unknown> = {};
   for (const [k, x] of Object.entries(v)) {
     if (DROP_KEYS.has(k)) continue;
-    out[k] = PRICE_KEYS.has(k) ? null : hidePrices(x, actorId);
+    out[k] = isMoneyKey(k) ? null : hidePrices(x, actorId);
   }
   return out;
 }

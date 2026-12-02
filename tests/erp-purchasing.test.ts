@@ -556,7 +556,8 @@ describe('⑤ 询价比价与定标（E5–E8）', () => {
     expect((await quote(e1.id, { supplierId: s1.id, prices: [{ lineId, priceCents: 1 }] })).body.error.code).toBe('QUOTE_EXISTS');
     expect((await quote(e1.id, { supplierId: s3.id, prices: [{ lineId: lineId + 9999, priceCents: 1 }] })).body.error.code).toBe('QUOTE_LINES');
     expect((await quote(e1.id, { supplierId: s3.id, validUntil: '2020-01-01', prices: [{ lineId, priceCents: 1 }] })).body.error.code).toBe('QUOTE_EXPIRED');
-    const ev = (await api(ctx.app, keeper, 'GET', `/api/purchase-sourcing/${e1.id}`)).body;
+    // 比价按采购看（库管看不到报价金额，8.3.14 FR-08）
+    const ev = (await api(ctx.app, buyer, 'GET', `/api/purchase-sourcing/${e1.id}`)).body;
     const qa = ev.quotes.find((x: { supplier: { id: number } }) => x.supplier.id === s1.id);
     const qb = ev.quotes.find((x: { supplier: { id: number } }) => x.supplier.id === s2.id);
     expect(qa).toMatchObject({ goodsCents: 900_000, freightCents: 0, landedCents: 900_000, rank: 1, payTerms: '月结 30 天', creditDays: 30 });
@@ -564,7 +565,7 @@ describe('⑤ 询价比价与定标（E5–E8）', () => {
     // 单行最低的是乙
     expect(ev.lowest).toEqual({ [lineId]: qb.id });
     expect(ev.lines[0].baseline).not.toBeNull();
-    const list = (await api(ctx.app, keeper, 'GET', '/api/purchase-sourcing?status=open')).body;
+    const list = (await api(ctx.app, buyer, 'GET', '/api/purchase-sourcing?status=open')).body;
     expect(list.find((x: { id: number }) => x.id === e1.id)).toMatchObject({ quoteCount: 2, lowestLandedCents: 900_000, summary: mat.name });
 
     // 定标甲（理由必填）；定标后不能再报价
@@ -608,7 +609,7 @@ describe('⑤ 询价比价与定标（E5–E8）', () => {
     expect((await api(ctx.app, buyer, 'POST', `/api/purchase-sourcing/${e2.id}/cancel`, { reason: '不买了' })).body).toMatchObject({ status: 'cancelled', cancelReason: '不买了' });
 
     // 价格曲线：近 12 个月的成交价与报价（撤销的询价单不算）
-    const hist = (await api(ctx.app, keeper, 'GET', `/api/purchase-price-history?materialId=${mat.id}`)).body;
+    const hist = (await api(ctx.app, buyer, 'GET', `/api/purchase-price-history?materialId=${mat.id}`)).body;
     expect(hist.materialName).toBe(mat.name);
     const quotes = hist.points.filter((p: { source: string }) => p.source === 'quote');
     expect(quotes.map((p: { docNo: string; priceCents: number }) => [p.docNo, p.priceCents]).sort()).toEqual([

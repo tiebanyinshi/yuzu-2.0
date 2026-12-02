@@ -190,6 +190,51 @@ describe('FR-08 单价保密', () => {
   });
 });
 
+describe('FR-08 单价保密：采购的各个查询都不给库管带金额（Codex 安全审查 a598f96）', () => {
+  /** 整份回复里所有以 Cents 结尾的字段都不是数字 */
+  const moneyLeaks = (v: unknown, path = ''): string[] => {
+    if (Array.isArray(v)) return v.flatMap((x, i) => moneyLeaks(x, `${path}[${i}]`));
+    if (v === null || typeof v !== 'object') return [];
+    return Object.entries(v).flatMap(([k, x]) => (k.endsWith('Cents') && typeof x === 'number' ? [`${path}.${k}`] : moneyLeaks(x, `${path}.${k}`)));
+  };
+
+  it('采购单详情、比价、价格走势、询价、评分：库管读到的金额全为空', async () => {
+    const m = await material('PX09', 5000);
+    const po = await approvedPo(m.id, 2500);
+    // 收一批货，让采购单有已收货金额
+    const r = await api(ctx.app, keeper, 'POST', '/api/inventory/docs', {
+      clientKey: randomUUID(),
+      docDate: today,
+      docType: 'receipt',
+      supplierId,
+      purchaseOrderId: po.id,
+      coAcceptorId: buyerId,
+      lines: [{ materialId: m.id, poLineId: po.lines[0]!.id, deliveredMilli: q(12), acceptedMilli: q(12) }],
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const urls = [
+      `/api/purchase-orders/${po.id}`,
+      '/api/purchase-orders?open=1',
+      `/api/purchase-compare?from=${today}&to=${today}`,
+      `/api/purchase-price-history?materialId=${m.id}`,
+      '/api/purchase-sourcing',
+      '/api/purchase-compare/scores',
+      '/api/purchase-compare/watch',
+      `/api/purchase-baseline?materialId=${m.id}`,
+      '/api/purchase-suggestions',
+    ];
+    for (const url of urls) {
+      const res = await api(ctx.app, keeper, 'GET', url);
+      if (res.status !== 200) continue;
+      expect(moneyLeaks(res.body), url).toEqual([]);
+    }
+    // 采购看得到
+    expect((await api(ctx.app, buyer, 'GET', `/api/purchase-orders/${po.id}`)).body.receivedCents).toBeGreaterThan(0);
+    // 评分导出带金额：库管不能导
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/purchase-compare/scores/export', headers: { cookie: keeper } })).statusCode).toBe(403);
+  });
+});
+
 describe('FR-04 物料批量导入', () => {
   const header = '编码,名称,分类,规格,库存单位,小数位,采购单位,换算,参考价（元）,默认供应商编码,低库存提醒,条形码,库位,管效期,保质期天数,备注';
   const file = (rows: string[]) => ({ fileName: 'materials.csv', csv: [header, ...rows].join('\n'), encoding: 'UTF-8' });
