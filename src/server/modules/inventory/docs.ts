@@ -120,6 +120,8 @@ const DocBody = z.discriminatedUnion('docType', [
     departmentId: id.nullable().default(null),
     /** 库管入库（8.1.9，docs/ERP_V819.md 第 3 节，KR1）：不选采购单，其余与按采购单收货一样 */
     direct: z.boolean().default(false),
+    /** 到货日期（8.3.12 FR-06，迁移 789）：选填，与入库日期（docDate）分开记，不能晚于入库日期 */
+    arrivedOn: docDateSchema.nullable().default(null),
     lines: lines(ReceiptLine),
   }),
   z.object({ docType: z.literal('issue'), ...Header, departmentId: id, handler: z.string().trim().min(1, '请填写领料人').max(32), lines: lines(QtyLine) }),
@@ -284,7 +286,7 @@ const WAREHOUSE_NAME_SQL = (db: Db) => db`CASE WHEN w.kind = 'central'
 
 export async function getDoc(db: Db, docId: number, timeZone?: string): Promise<InvDoc> {
   const [d] = await db<(InvDoc & Record<string, unknown>)[]>`
-    SELECT d.id, d.doc_no, d.doc_type, d.status, d.doc_date, d.handler, d.note, d.amount_cents, d.no_po, d.is_synthetic, d.created_by,
+    SELECT d.id, d.doc_no, d.doc_type, d.status, d.doc_date, d.arrived_on::text AS arrived_on, d.handler, d.note, d.amount_cents, d.no_po, d.is_synthetic, d.created_by,
            d.created_at, d.submitted_at, d.confirmed_at, d.returned_reason, d.voided_at, d.void_reason,
            d.warehouse_id, d.urgent, d.urgent_cap_cents, d.urgent_approved_at, d.use_purpose, d.direct, d.import_id,
            CASE WHEN uh.id IS NULL THEN NULL ELSE json_build_object('id', uh.id, 'name', uh.display_name) END AS use_handler,
@@ -742,6 +744,9 @@ async function prepare(
   actor: Actor,
 ): Promise<Prepared> {
   assertNotFuture(body.docDate, deps.config.timezone);
+  if (body.docType === 'receipt' && body.arrivedOn && body.arrivedOn > body.docDate) {
+    throw unprocessable('ARRIVED_AFTER_DOC', `到货日期 ${body.arrivedOn} 晚于入库日期 ${body.docDate}：先到货再入库，请改一下`);
+  }
   if (wh && !wh.active && body.docType !== 'issue_return' && body.docType !== 'supplier_return') {
     throw unprocessable('WAREHOUSE_INACTIVE', `${wh.name}所属的部门已停用`);
   }
@@ -1489,12 +1494,12 @@ async function insertDocRow(
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO inv_docs (doc_no, doc_type, status, doc_date, supplier_id, purchase_order_id, department_id, handler,
                           source_doc_id, note, amount_cents, no_po, price_basis, warehouse_id, urgent, urgent_cap_cents,
-                          co_acceptor_id, use_purpose, use_handler_id, client_key, created_by, direct, import_id, ledger_import_id)
+                          co_acceptor_id, use_purpose, use_handler_id, client_key, created_by, direct, import_id, ledger_import_id, arrived_on)
     VALUES (${o.docNo}, ${body.docType}, 'draft', ${body.docDate}, ${prepared.supplierId}, ${prepared.purchaseOrderId},
             ${prepared.departmentId}, ${prepared.handler}, ${prepared.sourceDocId}, ${body.note}, ${prepared.amountCents},
             ${prepared.noPo}, ${prepared.priceBasis}, ${prepared.warehouseId}, ${prepared.urgent}, ${prepared.urgentCapCents},
             ${prepared.coAcceptorId}, ${prepared.usePurpose}, ${prepared.useHandlerId}, ${o.clientKey}, ${o.staffId}, ${prepared.direct}, ${o.importId},
-            ${o.ledgerImportId ?? null})
+            ${o.ledgerImportId ?? null}, ${body.docType === 'receipt' ? body.arrivedOn : null})
     RETURNING id`;
   return Number(row!.id);
 }
@@ -1591,11 +1596,22 @@ export async function createRequestIssue(
  */
 export function docRequestHashes(body: z.infer<typeof DocBody>, meta: { action: string; approveNow: boolean }) {
   const receipt = body.docType === 'receipt';
-  const tail = { ...(receipt && !body.direct ? { direct: undefined } : {}), action: meta.action, approveNow: meta.approveNow };
+  // 后加的、取默认值的字段不进摘要（与 direct、待判为 0 一样）：升级前提交、「结果待确认」的收货单升级后原样重提照样认得出（Codex 审查 1f74f86）
+  const tail = {
+    ...(receipt && !body.direct ? { direct: undefined } : {}),
+    ...(receipt && body.arrivedOn === null ? { arrivedOn: undefined } : {}),
+    action: meta.action,
+    approveNow: meta.approveNow,
+  };
   const hashLines = receipt ? body.lines.map((l) => ('holdMilli' in l && !l.holdMilli ? { ...l, holdMilli: undefined } : l)) : body.lines;
   const requestHash = hashRequest({ ...body, lines: hashLines, ...tail });
   const legacy826Hash = receipt ? hashRequest({ ...body, ...tail }) : requestHash;
   return { requestHash, legacy826Hash };
+}
+
+/** 测试用：解析好的单据请求（模拟升级前的版本解析出来的样子：去掉后加的字段再算摘要） */
+export function parseDocRequest(raw: unknown) {
+  return { body: parse(DocBody, raw), meta: parse(CreateInput, raw) };
 }
 
 /** 测试用：按页面原样提交的请求算出两种摘要（模拟 8.2.6 补丁前写进库的摘要） */
@@ -1687,7 +1703,7 @@ export async function updateDoc(deps: Deps, docId: number, raw: DocBodyInput & {
              note = ${body.note}, amount_cents = ${prepared.amountCents}, no_po = ${prepared.noPo}, price_basis = ${prepared.priceBasis},
              warehouse_id = ${prepared.warehouseId}, urgent = ${prepared.urgent}, urgent_cap_cents = ${prepared.urgentCapCents},
              co_acceptor_id = ${prepared.coAcceptorId}, use_purpose = ${prepared.usePurpose}, use_handler_id = ${prepared.useHandlerId},
-             direct = ${prepared.direct}, updated_at = now()
+             direct = ${prepared.direct}, arrived_on = ${body.docType === 'receipt' ? body.arrivedOn : null}, updated_at = now()
       WHERE id = ${docId}`;
     await insertLines(tx, docId, prepared.lines);
     if (meta.action === 'submit') await submitLocked(tx, await lockDoc(tx, docId), actor, meta.approveNow, deps.config.timezone);
