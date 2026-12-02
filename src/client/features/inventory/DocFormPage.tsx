@@ -328,6 +328,8 @@ function formFromDoc(doc: InvDoc, materials: Map<number, Material>): FormState {
         note: l.note,
         diffReason: l.diffReason && l.diffReason !== 'pending' ? l.diffReason : '',
         diffNote: l.diffNote ?? '',
+        // 收货登记过的计量方式（8.3.13 FR-02）照原样带回，不按物料重新推断（Codex 审查 b0dc8e4）
+        ...(l.measure ? { measure: l.measure } : {}),
       });
     }),
   };
@@ -1046,6 +1048,7 @@ function DocForm({
                   max={session.rules.receiptAttachmentsMax}
                   disabled={locked}
                   onBusyChange={setPhotoUploading}
+                  uploadUrl="/api/inventory/receipt-photos"
                   testId="receipt-photos"
                 />
               </Field>
@@ -1374,7 +1377,13 @@ function DocForm({
             </label>
           )}
           {(type === 'count' || editing || type === 'opening') && (
-            <Button variant="secondary" disabled={locked || noLines || !!headerError} loading={phase.kind === 'submitting'} onClick={() => submit('save')}>
+            <Button
+              variant="secondary"
+              // 照片还在上传时不能存（Codex 审查 b0dc8e4）：照片传完才进表单，这时存会漏掉它们
+              disabled={locked || noLines || !!headerError || photoUploading}
+              loading={phase.kind === 'submitting'}
+              onClick={() => submit('save')}
+            >
               存草稿
             </Button>
           )}

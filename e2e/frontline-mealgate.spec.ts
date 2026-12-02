@@ -84,14 +84,17 @@ function minuteNow() {
 }
 const inPeriod = (p: MealPeriod, m: number) => p.price > 0 && (p.start <= p.end ? m >= p.start && m < p.end : m >= p.start || m < p.end);
 
-/** 此刻不供餐就把夜宵的结束拨到现在之后 4 小时；返回原来的餐段（用完放回），本来就在供餐时间的返回 null */
+/**
+ * 此刻不供餐就把夜宵挪成从现在开始、到 1 小时以后；返回原来的餐段（用完放回），本来就在供餐时间的返回 null。
+ * 只拨结束不够：晚餐结束到夜宵开始之间（默认 21:00–22:00 前后）夜宵还没开始，照样不供餐（2026-12-02 晚上 CI 连着挂）
+ */
 async function ensureServing(page: Page): Promise<MealPeriod[] | null> {
   const admin = await getJson<DiningAdmin>(page, '/api/admin/dining');
   test.skip(!admin.rules.enabled, '餐饮功能没开');
   const m = minuteNow();
   if (admin.rules.mealPeriods.some((p) => inPeriod(p, m))) return null;
   const original = admin.rules.mealPeriods;
-  await send(page, 'put', '/api/admin/dining/rules', { mealPeriods: original.map((p) => (p.key === 'supper' ? { ...p, end: (m + 240) % 1440 } : p)) });
+  await send(page, 'put', '/api/admin/dining/rules', { mealPeriods: original.map((p) => (p.key === 'supper' ? { ...p, start: m, end: (m + 60) % 1440 } : p)) });
   return original;
 }
 

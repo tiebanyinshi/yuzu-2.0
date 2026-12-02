@@ -8,3 +8,30 @@ ALTER TABLE inv_doc_lines ADD COLUMN measure text;
 ALTER TABLE inv_doc_lines ADD CONSTRAINT inv_doc_lines_measure_ck CHECK (measure IS NULL OR measure IN ('count', 'weight')) NOT VALID;
 ALTER TABLE inv_doc_lines VALIDATE CONSTRAINT inv_doc_lines_measure_ck;
 COMMENT ON COLUMN inv_doc_lines.measure IS '收货的计量方式（8.3.13 FR-02）：count 按数量（整数）、weight 按重量（库存单位是重量单位，可有小数）；别的单据与旧行为空';
+
+-- 生效以后不能改计量方式（Codex 审查 b0dc8e4）：明细守护触发器的受保护列加上 measure，其余照 103_expiry.sql 的定义
+CREATE OR REPLACE FUNCTION yuzu_inv_line_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  doc_status text;
+BEGIN
+  SELECT status INTO doc_status FROM inv_docs WHERE id = OLD.doc_id;
+  IF doc_status IN ('awaiting_supplier', 'confirmed', 'voided') THEN
+    IF TG_OP = 'DELETE' THEN
+      RAISE EXCEPTION '已生效单据的明细不可删除' USING ERRCODE = 'P0001';
+    END IF;
+    IF (NEW.doc_id, NEW.material_id, NEW.qty_milli, NEW.factor_milli, NEW.price_cents, NEW.amount_cents,
+        NEW.delivered_milli, NEW.rejected_milli, NEW.counted_milli, NEW.book_milli, NEW.source_line_id,
+        NEW.batch_no, NEW.produced_on, NEW.expires_on, NEW.measure)
+       IS DISTINCT FROM
+       (OLD.doc_id, OLD.material_id, OLD.qty_milli, OLD.factor_milli, OLD.price_cents, OLD.amount_cents,
+        OLD.delivered_milli, OLD.rejected_milli, OLD.counted_milli, OLD.book_milli, OLD.source_line_id,
+        OLD.batch_no, OLD.produced_on, OLD.expires_on, OLD.measure)
+       OR (OLD.po_line_id IS NOT NULL AND NEW.po_line_id IS DISTINCT FROM OLD.po_line_id) THEN
+      RAISE EXCEPTION '已生效单据的明细不可修改' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END $$;
