@@ -51,7 +51,7 @@ import { readXlsx, serialToDate, XlsxReadError } from '../../lib/xlsx-read';
 import { erpOpAbandoned } from '../erp-ops';
 import { isoDate } from '../request-import';
 import { loadInventorySettings } from './common';
-import { canSeePrices } from './price-guard';
+import { canSeePrices, priceGuard } from './price-guard';
 import { createLedgerDoc, nextIssueNo, nextReceiptNo } from './docs';
 
 const FileFields = z.object({
@@ -530,7 +530,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
     issueCount,
     warningCount: out.filter((r) => r.warnings.length).length,
     // 按合成以后的单据汇总（每张单每一行各自取整，与生成的收货单、应付一致）
-    amountCents: docs.reduce((t, d) => t + d.amountCents, 0),
+    amountCents: docs.reduce((t, d) => t + (d.amountCents ?? 0), 0),
     previous: prev ? { id: Number(prev.id), createdAt: prev.createdAt, createdByName: prev.createdByName, receiptCount: Number(prev.receiptCount), issueCount: Number(prev.issueCount) } : null,
   };
 }
@@ -993,13 +993,14 @@ export function registerLedgerImportRoutes(app: FastifyInstance, deps: Deps) {
     attachment(reply, fileName, XLSX);
     return reply.send(buf);
   });
-  app.post('/api/inventory/ledger/import/preview', { preHandler: operate, bodyLimit }, async (req) => previewLedgerImport(deps, req.body));
-  app.post('/api/inventory/ledger/import', { preHandler: operate, bodyLimit }, async (req, reply) => {
+  // 单价保密（8.3.14 FR-08，Codex 审查 a598f96）：预览、导入结果里的单价与金额同样按权限藏（服务端内部照常按参考价算、摘要照旧）
+  app.post('/api/inventory/ledger/import/preview', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req) => previewLedgerImport(deps, req.body));
+  app.post('/api/inventory/ledger/import', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req, reply) => {
     const r = await applyLedgerImport(deps, req.body, req.actor, req.ip);
     if (!r.replayed) reply.code(201);
     return r;
   });
-  app.get('/api/inventory/ledger/imports/:id', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/inventory/ledger/imports/:id', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.params);
     return ledgerImportResult(deps.sql, id, false);
   });
