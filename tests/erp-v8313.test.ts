@@ -1,5 +1,5 @@
 // 8.3.13 ERP V1.1（店主 2026-12-02《ERP 模块开发需求文档 V1.1》）：
-//   · FR-07 收货验收拍照：门店规则「确认收货至少几张验收照片」默认 1；照片先传到 /api/erp/images（仓管也能传），随收货单一起交，挂成附件；
+//   · FR-07 收货验收拍照：门店规则「确认收货至少几张验收照片」默认 1；照片先传到 /api/inventory/receipt-photos（仓管、采购能传，只能交自己传的），随收货单一起交，挂成附件；
 //     不够的确认收货拒绝（RECEIPT_PHOTOS_REQUIRED），照片不存在拒绝；规则设成 0 可以免拍
 //   · FR-02 收货按重量或数量登记：按数量要整数（MEASURE_COUNT_INTEGER）；按重量要库存单位是重量单位（MEASURE_NOT_WEIGHT）；记下、读回；不填按物料推断
 
@@ -20,7 +20,7 @@ const q = (n: number) => Math.round(n * 1000);
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 async function photo(cookie: string) {
-  const r = await api(ctx.app, cookie, 'POST', '/api/erp/images', { mime: 'image/png', data: PNG });
+  const r = await api(ctx.app, cookie, 'POST', '/api/inventory/receipt-photos', { mime: 'image/png', data: PNG });
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   return r.body.id as number;
 }
@@ -171,6 +171,14 @@ describe('验收照片走库存自己的接口（Codex 审查 b0dc8e4）', () =>
       { id: number }[]
     >`INSERT INTO erp_images (sha256, mime, data, size_bytes, created_by, scope) VALUES (${'f'.repeat(64)}, 'image/png', ${Buffer.from(PNG, 'base64')}, 70, ${buyerId}, 'general') RETURNING id`;
     expect((await ctx.app.inject({ method: 'GET', url: `/api/inventory/receipt-photos/${other!.id}`, headers: { cookie: keeper } })).statusCode).toBe(404);
+    // 别人传的图不能按编号挂到自己的收货单上（Codex 安全审查 a094ce6）
+    const stolen = await receipt(await po(), { photoImageIds: [other!.id] });
+    expect(stolen.status).toBe(400);
+    expect(await ctx.sql`SELECT 1 FROM inv_doc_attachments WHERE image_id = ${other!.id}`).toHaveLength(0);
+    // 同一张图别人先传过（按内容去重拿到同一个编号）：自己经拍照接口传过就认
+    const buyer = await login(ctx.app, 'buyer1');
+    const shared = await api(ctx.app, buyer, 'POST', '/api/inventory/receipt-photos', { mime: 'image/png', data: PNG });
+    expect(shared.body.id).toBe(up.body.id);
   });
 });
 
