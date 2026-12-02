@@ -1,0 +1,592 @@
+/**
+ * 前端线第二波：房态新版里「房里的操作」（第 2 批）——加钟、加项目、换技师、换项目、退项目、换房、退房、维修、撤房、改房态、客人的操作。
+ * 每一样都用柚子现有的接口，规矩（时限、原因、权限）照柚子；操作方式照 demo：选中房间按 F 键，要问的在右下就地问一句，不弹窗。
+ * 记账的动作走「结果待确认」（bill_post 按客人、房间动作 space_dispatch / space_state 按房间，frontdesk/pending.tsx）。
+ */
+import type { PriceTier } from '@shared/catalog';
+import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
+import { formatYuan } from '@shared/money';
+import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
+import { OTHER_CATEGORY_KEY, ROOM_STATUS_LABELS, type RoomCard as Room, type RoomCenterBoard, type RoomCheckoutPreview, type RoomGuestView, type RoomSessionView } from '@shared/room-center';
+import type { Permission } from '@shared/permissions';
+import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
+import type { ServiceItem } from '@shared/types';
+import { api } from '../../lib/api';
+import type { useFrontdeskOp } from '../frontdesk/pending';
+import type { useRoomAction } from '../room-center/queries';
+import type { useAsk } from './deskKit';
+import { byTechNo, cantServe, dispatchable, isDual, isServiceRoom, minutesSince, openSessionsOf, priceFor, roomName, rotationQueue, techLabel, type GuestSession } from './roomDeskModel';
+
+type Kit = ReturnType<typeof useAsk>;
+type BillOp = ReturnType<typeof useFrontdeskOp<RoomCenterBoard | true>>;
+type RoomAct = ReturnType<typeof useRoomAction>;
+
+export interface RoomOpsCtx {
+  kit: Kit;
+  board: RoomCenterBoard | undefined;
+  rooms: Room[];
+  techs: BoardTechnician[];
+  clock: ClockroomBoard | undefined;
+  /** 这位客人能做的、要技师的项目（性别不限时传 null） */
+  itemsFor: (zone: 'male' | 'female' | 'child' | null) => ServiceItem[];
+  /** 记账的动作（按客人认「结果待确认」，提交时带 visitIds） */
+  bill: BillOp;
+  /** 选中这间房的调度动作（换房、退房、撤房）与房态动作（维修、标待清、清洁完成、恢复） */
+  dispatchAct: RoomAct;
+  stateAct: RoomAct;
+  can: (p: Permission) => boolean;
+  now: number;
+  say: (title: string, body: string | undefined, roomKey: string | null) => void;
+  no: (title: string, body?: string) => void;
+  fail: (title: string, e: unknown) => void;
+  refresh: (b?: RoomCenterBoard | null) => void;
+  refetchClock: () => void;
+  /** 开始一单「同房加人」：手牌、项目照登记，房间就是这一间 */
+  startJoin: (r: Room) => void;
+  toggleClock: (r: Room) => Promise<void>;
+  /** 候排的客人补排技师（轮钟第一位） */
+  assign: (r: Room, g: RoomGuestView) => Promise<void>;
+}
+
+/** 维修预计多久修好的五档（照 demo） */
+const REPAIR_CHOICES: { label: string; hours: number }[] = [
+  { label: '1 小时', hours: 1 },
+  { label: '2 小时', hours: 2 },
+  { label: '4 小时', hours: 4 },
+  { label: '明天这个时候', hours: 24 },
+  { label: '3 天', hours: 72 },
+];
+
+export function useRoomOps(c: RoomOpsCtx) {
+  const { kit, no, fail, say } = c;
+  const limits = c.board?.limits;
+  const rules = c.clock?.techRules;
+  const skipNeedsReason = !!c.clock?.rules.skipNeedsReason;
+  const reasonOk = (v: string | null): v is string => {
+    if (v === null) return false;
+    if (v.trim().length < 2) {
+      no('写一下原因，至少 2 个字');
+      return false;
+    }
+    return true;
+  };
+  const sessionLabel = (x: GuestSession) => `手牌 ${x.g.tagCode} · ${x.s.itemName} · ${x.s.techNo} 号 ${x.s.techName}`;
+  const sessionSub = (s: RoomSessionView) => (s.status === 'waiting' ? (s.needsTagCheck ? '已派，等到房核对' : '已派，还没上钟') : s.status === 'serving' ? '在钟上' : '已下钟');
+
+  /** 几位客人时先问是哪一位 */
+  const pickGuest = async (r: Room, list: RoomGuestView[], title: string): Promise<RoomGuestView | null> => {
+    if (list.length <= 1) return list[0] ?? null;
+    const v = await kit.askFor({
+      title: `${title} · ${roomName(r)}`,
+      prompt: `房里有 ${list.length} 位，哪一位？`,
+      options: list.map((g) => ({
+        label: `手牌 ${g.tagCode} · ${g.guest}`,
+        sub: g.sessions.map((s) => `${s.itemName}（${sessionSub(s)}）`).join('、') || (g.pending ? `${g.pending.itemName}（候排）` : ''),
+        value: String(g.visitId),
+      })),
+    });
+    return list.find((g) => String(g.visitId) === v) ?? null;
+  };
+  /** 几个钟时先问是哪一个 */
+  const pickSession = async (r: Room, list: GuestSession[], title: string): Promise<GuestSession | null> => {
+    if (list.length <= 1) return list[0] ?? null;
+    const v = await kit.askFor({
+      title: `${title} · ${roomName(r)}`,
+      prompt: '选一个项目（数字或 ↑↓）',
+      options: list.map((x) => ({ label: sessionLabel(x), sub: sessionSub(x.s), value: String(x.s.id) })),
+    });
+    return list.find((x) => String(x.s.id) === v) ?? null;
+  };
+  /** 问一个项目：在输入框里敲名字或首字母；对上几个再选 */
+  const askItem = async (title: string, zone: 'male' | 'female' | 'child' | null, notId?: number): Promise<ServiceItem | null> => {
+    const all = c.itemsFor(zone);
+    const v = await kit.askFor({ title, prompt: '敲项目名或首字母，回车', placeholder: '项目' });
+    if (!v?.trim()) return null;
+    const hits = all.filter((i) => matchesQuery(normalizeQuery(v), [i.name, i.catalogCode ?? '']));
+    if (!hits.length) {
+      no(`没有找到项目「${v.trim()}」`, '敲项目名或首字母');
+      return null;
+    }
+    let it = hits[0]!;
+    if (hits.length > 1) {
+      const k = await kit.askFor({
+        title,
+        prompt: `「${v.trim()}」对上 ${hits.length} 个`,
+        options: hits.slice(0, 9).map((i) => ({ label: i.name, sub: `${i.durationMinutes ?? '—'} 分钟 · ${formatYuan(i.price)}`, value: String(i.id) })),
+      });
+      const got = hits.find((i) => String(i.id) === k);
+      if (!got) return null;
+      it = got;
+    }
+    if (notId !== undefined && it.id === notId) {
+      no('就是现在这个项目');
+      return null;
+    }
+    return it;
+  };
+  /**
+   * 选技师（换技师、加项目）：第一项轮钟（轮到谁），下面列能派的。选了排第一以外的，问是客人点名（点钟）还是轮钟改派（写原因），照柚子。
+   * 返回 null 是不做了
+   */
+  const askTech = async (
+    title: string,
+    item: ServiceItem,
+    dualTier: PriceTier | null,
+    exclude: number | null,
+    allowBusy: boolean,
+  ): Promise<{ tech: BoardTechnician; call: CallType; skipReason?: string } | null> => {
+    const queue = rotationQueue(c.techs, item, rules, dualTier).filter((t) => t.id !== exclude);
+    const list = c.techs.filter((t) => dispatchable(t) && t.id !== exclude).sort(byTechNo);
+    const v = await kit.askFor({
+      title,
+      prompt: '按数字键选，或敲 #工号；「轮钟」是按排位自动定',
+      options: [
+        { label: '轮钟', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
+        ...list.slice(0, 8).map((t) => ({
+          label: techLabel(t),
+          sub: cantServe(t, item, rules, dualTier) ?? (t.busy ? (t.busy.status === 'serving' ? '在钟上' : '派了还没到房') : t.state === 'rest' ? '暂离' : '空闲'),
+          value: String(t.id),
+        })),
+      ],
+      placeholder: '#工号',
+    });
+    if (v === null) return null;
+    if (v === 'rotation') {
+      if (!queue[0]) {
+        no(`${item.name}现在没有空闲、会做的技师`, '可以点一位在钟上的（要等钟），或过一会再换');
+        return null;
+      }
+      return { tech: queue[0], call: 'rotation' };
+    }
+    const t = list.find((x) => String(x.id) === v) ?? c.techs.find((x) => x.techNo.toUpperCase() === v.replace(/^[#＃jJ]/, '').toUpperCase());
+    if (!t) {
+      no(`没有 ${v.replace(/^[#＃jJ]/, '')} 号技师`);
+      return null;
+    }
+    const why = cantServe(t, item, rules, dualTier);
+    if (why) {
+      no(`${t.techNo} 号${why}`);
+      return null;
+    }
+    if (t.busy && !allowBusy) {
+      no(`${t.techNo} 号现在不空（${t.busy.status === 'serving' ? '在钟上' : '派了还没到房'}）`, '换个空闲的，或等一会');
+      return null;
+    }
+    if (/^[#＃jJ]/.test(v) || !queue[0] || queue[0].id === t.id || t.busy) return { tech: t, call: queue[0]?.id === t.id && !/^[#＃jJ]/.test(v) ? 'rotation' : 'designated' };
+    const how = await kit.askFor({
+      title: `${techLabel(t)} · 算点钟还是轮钟`,
+      prompt: `轮钟现在轮到 ${techLabel(queue[0])}。客人点名要他，还是轮钟改派给他？`,
+      options: [
+        { label: '客人点名（点钟）', sub: '记点钟，按点钟算提成', value: 'designated' },
+        { label: '轮钟改派', sub: skipNeedsReason ? '记轮钟，要写改派原因' : '记轮钟', value: 'rotation' },
+      ],
+    });
+    if (how === 'designated') return { tech: t, call: 'designated' };
+    if (how !== 'rotation') return null;
+    const reason = await kit.askFor({ title: `轮钟改派 · ${techLabel(t)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因' });
+    if (reason === null || (skipNeedsReason && !reasonOk(reason))) return null;
+    return { tech: t, call: 'rotation', skipReason: reason.trim() || undefined };
+  };
+  const itemOf = (id: number) => c.itemsFor(null).find((i) => i.id === id) ?? null;
+  const swapLeft = (s: RoomSessionView) => {
+    if (!limits || limits.swapTechMinutes <= 0 || s.status === 'done') return 0;
+    if (s.status === 'waiting' || !s.startedAt) return limits.swapTechMinutes;
+    return Math.max(0, limits.swapTechMinutes - minutesSince(s.startedAt, c.now));
+  };
+  const revokeLeft = (r: Room) => {
+    const regs = r.guests.filter((g) => g.registrationId !== null);
+    if (r.kind !== 'service' || !regs.length || !limits || limits.revokeMinutes <= 0) return 0;
+    if (regs.some((g) => g.sessions.some((s) => s.status === 'done'))) return 0;
+    return Math.min(...regs.map((g) => Math.max(0, limits.revokeMinutes - minutesSince(g.since, c.now))));
+  };
+  const needBill = () => {
+    if (!c.can('technician.dispatch') || !c.can('frontdesk.operate')) {
+      no('这件事要「钟房派钟」和「前台挂账」两项权限');
+      return false;
+    }
+    return true;
+  };
+
+  /** F2 加钟：在钟上的项目同一个项目再加一个钟，原技师接着做（RM-4 按 demo；接口不带项目就是按原项目加一钟） */
+  const extend = async (r: Room) => {
+    if (!needBill()) return;
+    const list = openSessionsOf(r).filter((x) => x.s.status === 'serving');
+    if (!list.length) return no(`${roomName(r)}没有在钟上的项目`, '只有在钟上的能加钟');
+    const x = await pickSession(r, list, '加钟');
+    if (!x) return;
+    const unit = x.s.unitPrice;
+    if (unit === null) return no('这张钟单没有有效的挂账，加不了钟', '请刷新');
+    const done = await c.bill.submit((key) => ({
+      url: `/api/room-center/rooms/${r.spaceId}/extend`,
+      body: { clientKey: key, sessionId: x.s.id, quantity: 1, expectedTotal: unit },
+      tagCodes: [x.g.tagCode],
+      summary: `加钟 ${roomName(r)}：${x.s.itemName} +1 钟（${x.s.techNo} 号）`,
+      amount: unit,
+      visitIds: [x.g.visitId],
+    }));
+    if (!done) return;
+    c.refresh(done === true ? null : done);
+    say(`手牌 ${x.g.tagCode} ${x.s.itemName}加钟`, `${x.s.minutes / Math.max(1, x.s.clocks)} 分钟 · ${formatYuan(unit)} 挂到手牌，${x.s.techNo} 号接着做`, r.key);
+  };
+
+  /** F3 加项目：另一个项目。柚子现在只能「马上做」（另一位技师同时做，各一张钟单）；排在后面、同一位接着做的暂未开放 */
+  const addItem = async (r: Room, guest?: RoomGuestView) => {
+    if (!needBill()) return;
+    const regs = r.guests.filter((g) => g.registrationId !== null);
+    if (!regs.length) return no(`${roomName(r)}没有登记的客人`, r.status === 'in_use' ? '这间的钟是钟房直接派进来的，加项目到旧版钟房' : '空房请刷手牌开始安排');
+    const g = guest ?? (await pickGuest(r, regs, '加项目'));
+    if (!g) return;
+    const it = await askItem(`加项目 · 手牌 ${g.tagCode} · ${roomName(r)}`, null);
+    if (!it) return;
+    const running = openSessionsOf(r).filter((x) => x.g.visitId === g.visitId);
+    if (running.length) {
+      const when = await kit.askFor({
+        title: `手牌 ${g.tagCode} 还在做${running.map((x) => x.s.itemName).join('、')}`,
+        prompt: `新加的${it.name}什么时候做？`,
+        options: [
+          { label: '马上安排上钟', sub: '另派一位技师，跟正在做的同时进行', value: 'now' },
+          { label: '等现在的项目做完再做', sub: '暂未开放', value: 'later' },
+        ],
+      });
+      if (when === 'later') return no('「等现在的做完再做」暂未开放', `先等 ${running[0]!.s.techNo} 号下钟，再给手牌 ${g.tagCode} 加${it.name}`);
+      if (when !== 'now') return;
+    }
+    const dualTier = isDual(it) ? 'professional' : null;
+    const busyIds = new Set(running.map((x) => x.s.technicianId));
+    const pick = await askTech(`加项目 · ${it.name} · 选技师`, it, dualTier, null, false);
+    if (!pick) return;
+    if (busyIds.has(pick.tech.id)) return no(`${pick.tech.techNo} 号正在给这位客人做，马上做要换一位技师`);
+    const p = priceFor(it, pick.tech, rules, null);
+    if (p.unit === null) return no('这个项目没有这一档价格');
+    const done = await c.bill.submit((key) => ({
+      url: `/api/room-center/rooms/${r.spaceId}/add-item`,
+      body: {
+        clientKey: key,
+        visitId: g.visitId,
+        itemId: it.id,
+        tier: p.sendTier,
+        quantity: 1,
+        technicianId: pick.tech.id,
+        callType: pick.call,
+        skipReason: pick.skipReason,
+        start: 'later',
+        expectedTotal: p.unit,
+      },
+      tagCodes: [g.tagCode],
+      summary: `加项目 ${roomName(r)}：${it.name}（${techLabel(pick.tech)} · ${CALL_TYPE_LABELS[pick.call]}）`,
+      amount: p.unit,
+      visitIds: [g.visitId],
+    }));
+    if (!done) return;
+    c.refresh(done === true ? null : done);
+    c.refetchClock();
+    say(`给手牌 ${g.tagCode} 加了${it.name}`, `${formatYuan(p.unit)} 挂到手牌；已通知 ${techLabel(pick.tech)} 到房，${c.board?.tagCheck ? '到房核对手牌后开始计时' : '到房后上钟'}`, r.key);
+  };
+
+  /** F4 换技师：时限按柚子后台「房态中心规则」（默认 15 分钟），原因必填（柚子）；在钟上的换过去马上接着计时（柚子） */
+  const swapTech = async (r: Room, only?: GuestSession) => {
+    if (!needBill()) return;
+    const list = openSessionsOf(r);
+    if (!list.length) return no(`${roomName(r)}没有可以换技师的项目`);
+    const x = only ?? (await pickSession(r, list, '换技师'));
+    if (!x) return;
+    const left = swapLeft(x.s);
+    if (left <= 0)
+      return no(
+        limits && limits.swapTechMinutes > 0
+          ? `已经上钟 ${x.s.startedAt ? minutesSince(x.s.startedAt, c.now) : '—'} 分钟，超过换技师的时限（${limits.swapTechMinutes} 分钟），不能换技师了`
+          : '店里后台设的是不让换技师',
+        '客人坚持要换：先退这个项目（要「超时退技师」权限），再重新安排',
+      );
+    const it = itemOf(x.s.itemId);
+    if (!it) return no(`「${x.s.itemName}」在价目表里找不到了`, '请到旧版房态处理');
+    const pick = await askTech(`换技师 · 手牌 ${x.g.tagCode} · ${x.s.itemName}（现在是 ${x.s.techNo} 号 ${x.s.techName}）`, it, null, x.s.technicianId, true);
+    if (!pick) return;
+    const reason = await kit.askFor({ title: `换技师 · ${x.s.techNo} 号 → ${pick.tech.techNo} 号`, prompt: '写换技师的原因（至少 2 个字）', placeholder: '原因' });
+    if (!reasonOk(reason)) return;
+    const done = await c.bill.submit((key) => ({
+      url: `/api/room-center/rooms/${r.spaceId}/swap-tech`,
+      body: { clientKey: key, sessionId: x.s.id, technicianId: pick.tech.id, callType: pick.call, reason: reason.trim(), skipReason: pick.skipReason },
+      tagCodes: [x.g.tagCode],
+      summary: `换技师（${r.code}）${x.s.itemName}：${x.s.techNo} 号 ${x.s.techName} → ${techLabel(pick.tech)}（${CALL_TYPE_LABELS[pick.call]}）`,
+      amount: x.s.amount,
+      visitIds: [x.g.visitId],
+    }));
+    if (!done) return;
+    c.refresh(done === true ? null : done);
+    c.refetchClock();
+    say(
+      `手牌 ${x.g.tagCode} 的${x.s.itemName}换成 ${techLabel(pick.tech)}`,
+      x.s.status === 'serving' ? '新技师马上接着计时（柚子的规矩），金额不变' : `金额不变；已通知到房，${c.board?.tagCheck ? '到房核对手牌后开始计时' : '到房后上钟'}`,
+      r.key,
+    );
+  };
+
+  /** 换项目：时限、原因照柚子（钟房规则里的换项目时限）；原技师会做就他接着做，不会做按轮钟另派 */
+  const changeItem = async (r: Room, only?: GuestSession) => {
+    if (!needBill()) return;
+    const list = openSessionsOf(r);
+    if (!list.length) return no(`${roomName(r)}没有可以换项目的`);
+    const x = only ?? (await pickSession(r, list, '换项目'));
+    if (!x) return;
+    const it = await askItem(`换项目 · 手牌 ${x.g.tagCode} · ${x.s.itemName}`, null, x.s.itemId);
+    if (!it) return;
+    const me = c.techs.find((t) => t.id === x.s.technicianId) ?? null;
+    let tech = me;
+    let call: CallType | undefined;
+    if (!me || cantServe(me, it, rules, null)) {
+      const q = rotationQueue(c.techs, it, rules, null);
+      if (!q[0]) return no(`${x.s.techNo} 号不做${it.name}，现在也没有空闲的技师`, '先退这个项目，再重新安排');
+      tech = q[0];
+      call = 'rotation';
+    }
+    const p = priceFor(it, tech, rules, null);
+    if (p.unit === null) return no('这个项目没有这一档价格');
+    const reason = await kit.askFor({
+      title: `换项目 · ${x.s.itemName} → ${it.name}`,
+      prompt: `写换项目的原因（至少 2 个字）；${tech && tech.id !== x.s.technicianId ? `${x.s.techNo} 号不做${it.name}，轮钟另派 ${techLabel(tech)}` : `${x.s.techNo} 号接着做`}`,
+      placeholder: '原因',
+    });
+    if (!reasonOk(reason)) return;
+    const done = await c.bill.submit((key) => ({
+      url: `/api/clockroom/sessions/${x.s.id}/change`,
+      body: {
+        clientKey: key,
+        itemId: it.id,
+        tier: p.sendTier,
+        quantity: 1,
+        ...(tech && tech.id !== x.s.technicianId ? { technicianId: tech.id, callType: call } : {}),
+        reason: reason.trim(),
+        expectedTotal: p.unit,
+      },
+      tagCodes: [x.g.tagCode],
+      summary: `换项目（${r.code}）${x.s.itemName} → ${it.name}${tech && tech.id !== x.s.technicianId ? `（${techLabel(tech)}）` : ''}`,
+      amount: p.unit,
+      visitIds: [x.g.visitId],
+    }));
+    if (!done) return;
+    c.refresh();
+    c.refetchClock();
+    say(`手牌 ${x.g.tagCode}：${x.s.itemName}换成${it.name}（${formatYuan(p.unit)}）`, tech && tech.id !== x.s.technicianId ? `${techLabel(tech)}接着做` : `${x.s.techNo} 号接着做`, r.key);
+  };
+
+  /** 退项目：没上钟的记取消派钟，上了钟的记退钟；挂账全部作废（不收费）。原因、时限、权限照柚子 */
+  const voidItem = async (r: Room, only?: GuestSession) => {
+    if (!needBill()) return;
+    const list = openSessionsOf(r);
+    if (!list.length) return no(`${roomName(r)}没有可以退的项目`, '做完的走退房；改账走收银台');
+    const x = only ?? (await pickSession(r, list, '退项目'));
+    if (!x) return;
+    const served = x.s.status === 'serving' && x.s.startedAt ? minutesSince(x.s.startedAt, c.now) : 0;
+    const reason = await kit.askFor({
+      title: `退项目 · 手牌 ${x.g.tagCode} · ${x.s.itemName}`,
+      prompt: `${x.s.status === 'serving' ? `已经上钟 ${served} 分钟` : '还没上钟'}：${formatYuan(x.s.amount)} 从手牌上去掉、不收费。写原因（至少 2 个字）`,
+      placeholder: '原因',
+    });
+    if (!reasonOk(reason)) return;
+    try {
+      await api.post(`/api/clockroom/sessions/${x.s.id}/void`, { reason: reason.trim() });
+      c.refresh();
+      c.refetchClock();
+      say(`退了手牌 ${x.g.tagCode} 的${x.s.itemName}`, `${formatYuan(x.s.amount)} 从手牌上去掉、不收费；${x.s.techNo} 号按店里的规则回排位`, r.key);
+    } catch (e) {
+      fail('没退成', e);
+    }
+  };
+
+  /** F7 换房：柚子现在整间换、只能换到同一房型的空房（单独换一位、跨房型、进有人的房暂未开放） */
+  const move = async (r: Room) => {
+    if (!c.can('technician.dispatch')) return no('换房要「钟房派钟」权限');
+    if (r.status !== 'in_use' || !isServiceRoom(r) || !r.guests.length) return no(`${roomName(r)}现在没有客人在做项目，不用换房`);
+    if (r.guests.length > 1) {
+      const all = await kit.askFor({
+        title: `换房 · ${roomName(r)}`,
+        prompt: `房里有 ${r.guests.length} 位`,
+        options: [
+          { label: '全部一起换', sub: '钟和计时不变', value: 'all' },
+          { label: '只换一位', sub: '暂未开放', value: 'one' },
+        ],
+      });
+      if (all === 'one') return no('单独换一位暂未开放', '现在只能整间一起换');
+      if (all !== 'all') return;
+    }
+    const same = (x: Room) => x.categoryKey === r.categoryKey && (x.categoryKey !== OTHER_CATEGORY_KEY || x.businessType === r.businessType);
+    const targets = c.rooms.filter((x) => x.kind === 'service' && x.spaceId !== r.spaceId && (x.status === 'free' || x.status === 'booked') && same(x));
+    if (!targets.length) return no(`没有同类的空房可以换`, '柚子现在只能换到同一房型的空房');
+    const v = await kit.askFor({
+      title: `换房 · ${roomName(r)}`,
+      prompt: '换去哪间？钟和计时不变',
+      options: targets.slice(0, 9).map((x) => ({ label: roomName(x), sub: [x.capacity ? `${x.capacity} 人间` : '', ROOM_STATUS_LABELS[x.status]].filter(Boolean).join(' · '), value: x.key })),
+      placeholder: '房号',
+    });
+    if (!v) return;
+    const to = targets.find((x) => x.key === v) ?? targets.find((x) => x.code.toUpperCase() === v.trim().toUpperCase());
+    if (!to) return no(`「${v}」不能去`, '只能换到同一房型的空房');
+    const ok = await c.dispatchAct.run('move', { toSpaceId: to.spaceId, expectedVersion: r.version, note: '' }, `换房 ${r.code} → ${to.code}`, to.spaceId!);
+    if (ok) say(`${roomName(r)}换到${roomName(to)}`, `钟和计时不变；${roomName(r)}${openSessionsOf(r).some((x) => x.s.status !== 'waiting') ? '转待清' : '回到空闲'}`, to.key);
+  };
+
+  /** F6 退房（整间）：先看预览（每张手牌账上多少），再按一次确认；账没结的客人带着手牌接着在店（照柚子） */
+  const checkout = async (r: Room) => {
+    if (!c.can('technician.dispatch')) return no('退房要「钟房派钟」权限');
+    if (r.status !== 'in_use' || !isServiceRoom(r)) return no(`${roomName(r)}现在没有客人，不用退房`, r.usage || r.hotel ? '包房结束计费、客房退房新版还没接上，先用旧版房态' : undefined);
+    let p: RoomCheckoutPreview;
+    try {
+      p = await api.get<RoomCheckoutPreview>(`/api/room-center/rooms/${r.spaceId}/checkout-preview`);
+    } catch (e) {
+      return fail('退房预览没取到', e);
+    }
+    const running = p.guests.flatMap((g) => g.running);
+    if (running.length)
+      return no(
+        `还有 ${running.length} 个项目没做完（${running.map((x) => `${x.techNo} 号${x.status === 'serving' ? '在钟上' : '还没上钟'}`).join('、')}）`,
+        '在钟上的先下钟（F5）；还没上钟的不做了：回车选客人「退项目」；开错了房整间撤房输 cf',
+      );
+    const v = await kit.askFor({
+      title: `退房 · ${roomName(r)}`,
+      prompt: `${p.guests.map((g) => `手牌 ${g.tagCode} 账上 ${formatYuan(g.billAmount)}`).join('，')}${p.unpaidTotal > 0 ? '（账没结，客人带着手牌接着在店，离店在收银台结）' : ''}${p.roomFee ? `；房费约 ${formatYuan(p.roomFee.amount)}（已计 ${p.roomFee.chargedMinutes} 分钟），在收银台结` : ''}`,
+      options: [{ label: '确认退房', sub: '房间转待清', value: 'ok' }],
+    });
+    if (v !== 'ok') return;
+    const tags = p.guests.map((g) => g.tagCode).join('、');
+    const ok = await c.dispatchAct.run(
+      'checkout',
+      { expectedVersion: r.version, seenUnpaid: p.unpaidTotal, inHouse: p.unpaidTotal > 0 },
+      `退房 ${r.code}（手牌 ${tags}${p.unpaidTotal > 0 ? `，账单未结 ${formatYuan(p.unpaidTotal)}，客人带手牌在店` : ''}）`,
+    );
+    if (ok) say(`${roomName(r)}退房，转待清`, p.unpaidTotal > 0 ? `手牌 ${tags} 的账离店时在收银台结` : undefined, r.key);
+  };
+
+  /** 撤房（输 cf）：开房后限时内、还没有钟下过；写原因，这次登记的都不收费，房间直接回空闲（照柚子） */
+  const revoke = async (r: Room) => {
+    if (!c.can('technician.dispatch')) return no('撤房要「钟房派钟」权限');
+    if (!r.guests.some((g) => g.registrationId !== null)) return no(`${roomName(r)}没有登记的项目，不用撤房`);
+    if (r.kind !== 'service') return no(`${roomName(r)}没有撤房`, '包房结束计费、客房退房在旧版房态');
+    if (r.guests.some((g) => g.sessions.some((s) => s.status === 'done'))) return no(`${roomName(r)}已经有钟下过了，不能撤房`, '做完的走退房（F6），没做的单个退');
+    const left = revokeLeft(r);
+    if (left <= 0) return no(`${roomName(r)}开房已经超过撤房时限（${limits?.revokeMinutes ?? 0} 分钟）`, '不做的项目单个退（回车选「退项目」），做完的走退房');
+    const regs = r.guests.filter((g) => g.registrationId !== null);
+    const reason = await kit.askFor({
+      title: `撤房 · ${roomName(r)}（还剩 ${left} 分钟）`,
+      prompt: `整间撤掉：手牌 ${regs.map((g) => g.tagCode).join('、')} 的项目都不收费，房间直接回空闲。写原因（至少 2 个字）`,
+      placeholder: '原因',
+    });
+    if (!reasonOk(reason)) return;
+    const ok = await c.dispatchAct.run('revoke', { expectedVersion: r.version, reason: reason.trim() }, `撤房 ${r.code}（手牌 ${regs.map((g) => g.tagCode).join('、')}）：${reason.trim()}`);
+    if (ok) {
+      c.refetchClock();
+      say(`${roomName(r)}撤房了`, '这次登记的项目从手牌上去掉、不收费；房间回到空闲，不用清洁', r.key);
+    }
+  };
+
+  /** F11 维修：写哪里坏了，再选预计多久修好；维修中的再按一次是改维修信息（照柚子，同一个接口） */
+  const maintenance = async (r: Room) => {
+    if (!c.can('room.housekeep')) return no('维修要「客房打扫、维修」权限');
+    if (r.status === 'in_use') return no(`${roomName(r)}有客人在用，退房以后再设维修`);
+    if (r.hotel) return no('客房的房态在旧版房态里改');
+    const reason = await kit.askFor({
+      title: `${r.status === 'maintenance' ? '改维修信息' : '维修'} · ${roomName(r)}`,
+      prompt: `哪里坏了？至少 2 个字。维修期间这间房排不进来${r.maintenance ? `（现在：${r.maintenance.reason}）` : ''}`,
+      placeholder: '原因',
+    });
+    if (!reasonOk(reason)) return;
+    const v = await kit.askFor({
+      title: `预计多久修好 · ${roomName(r)}`,
+      prompt: '按数字选一档，或输小时数（12）、天数（2天）',
+      options: REPAIR_CHOICES.map((x) => ({
+        label: x.label,
+        sub: `预计 ${new Date(c.now + x.hours * 3_600_000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`,
+        value: String(x.hours),
+      })),
+      placeholder: '12 或 2天',
+    });
+    if (v === null) return;
+    const m = v.trim().match(/^(\d+(?:\.\d+)?)\s*(天|d)?$/i);
+    if (!m) return no('输小时数（12）或天数（2天），或按数字选一档');
+    const hours = Number(m[1]) * (m[2] ? 24 : 1);
+    if (!(hours > 0) || hours > 365 * 24) return no('预计时间要比现在晚、一年以内');
+    const expectedAt = new Date(c.now + hours * 3_600_000);
+    const ok = await c.stateAct.run('maintenance', { reason: reason.trim(), expectedAt: expectedAt.toISOString(), expectedVersion: r.version }, `维修 ${r.code}：${reason.trim()}`);
+    if (ok)
+      say(
+        `${roomName(r)}设为维修：${reason.trim()}`,
+        `预计 ${expectedAt.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 修好；过了还没恢复会标红。修好以后选中它回车恢复使用`,
+        r.key,
+      );
+  };
+
+  /** 改房态（输 ft）：按现在的状态列能改成什么（照柚子的右键菜单） */
+  const changeState = async (r: Room, mark: (r: Room, a: 'cleaned' | 'dirty' | 'restore') => Promise<void>) => {
+    if (r.status === 'in_use') return no(`${roomName(r)}有客人在用，不能改房态`, '退房以后自动转待清');
+    if (r.hotel) return no('客房的房态在旧版房态里改');
+    const opts =
+      r.status === 'dirty'
+        ? [
+            { label: '清洁完成', value: 'cleaned' },
+            { label: '维修', value: 'maintenance' },
+          ]
+        : r.status === 'maintenance'
+          ? [
+              { label: '恢复使用', value: 'restore' },
+              { label: '改维修信息', value: 'maintenance' },
+            ]
+          : [
+              { label: '标为待清', value: 'dirty' },
+              { label: '维修', value: 'maintenance' },
+            ];
+    const v = await kit.askFor({ title: `改房态 · ${roomName(r)}`, prompt: `现在${ROOM_STATUS_LABELS[r.status]}`, options: opts });
+    if (v === 'maintenance') return maintenance(r);
+    if (v === 'cleaned' || v === 'dirty' || v === 'restore') return mark(r, v);
+  };
+
+  /** 在用的房间回车：先选客人，再列他能做的事（照 demo） */
+  const guestMenu = async (r: Room) => {
+    const g = await pickGuest(r, r.guests, '选一位客人');
+    if (!g) return;
+    const mine = openSessionsOf(r).filter((x) => x.g.visitId === g.visitId);
+    const waiting = mine.filter((x) => x.s.status === 'waiting');
+    const serving = mine.filter((x) => x.s.status === 'serving');
+    const opts = [
+      { label: '排技师', sub: `候排 ${g.pending ? g.pending.itemName : ''}：轮钟第一位空闲、会做的`, value: 'assign', on: !!g.pending && g.registrationId !== null },
+      { label: '加项目', sub: '另一个项目', value: 'add', on: g.registrationId !== null },
+      { label: '加钟', sub: '同一个项目再加一个钟', value: 'extend', on: serving.length > 0 },
+      { label: waiting.length ? '上钟（到房核对）' : '下钟', sub: '一般技师自己上下钟，忘了的在这里补', value: 'clock', on: mine.length > 0 },
+      { label: '换技师', sub: limits?.swapTechMinutes ? `还没上钟的直接换；上钟 ${limits.swapTechMinutes} 分钟内能换` : '店里后台设的是不让换', value: 'swap', on: mine.length > 0 },
+      { label: '换项目', sub: '时限照钟房规则', value: 'change', on: mine.length > 0 },
+      { label: '退项目', sub: '不收费；超时要「超时退技师」权限', value: 'void', on: mine.length > 0 },
+      { label: '换房', sub: '整间一起换', value: 'move', on: true },
+      { label: '撤房（整间）', sub: `开房 ${limits?.revokeMinutes ?? 0} 分钟内、还没有钟下过`, value: 'revoke', on: revokeLeft(r) > 0 },
+    ].filter((o) => o.on);
+    const v = await kit.askFor({
+      title: `手牌 ${g.tagCode} · ${roomName(r)}`,
+      prompt: mine.map((x) => `${x.s.itemName}（${x.s.techNo} 号 · ${sessionSub(x.s)}）`).join('、') || (g.pending ? `${g.pending.itemName}（候排）` : '项目都做完了'),
+      options: opts.map(({ label, sub, value }) => ({ label, sub, value })),
+    });
+    const one = async (list: GuestSession[], title: string) => (list.length === 1 ? list[0]! : await pickSession(r, list, title));
+    if (v === 'assign') return c.assign(r, g);
+    if (v === 'add') return addItem(r, g);
+    if (v === 'extend') return extend(r);
+    if (v === 'clock') return c.toggleClock(r);
+    if (v === 'swap') {
+      const x = await one(mine, '换技师');
+      if (x) await swapTech(r, x);
+    } else if (v === 'change') {
+      const x = await one(mine, '换项目');
+      if (x) await changeItem(r, x);
+    } else if (v === 'void') {
+      const x = await one(mine, '退项目');
+      if (x) await voidItem(r, x);
+    } else if (v === 'move') await move(r);
+    else if (v === 'revoke') await revoke(r);
+  };
+
+  /** F8 同房加人：在用的技师房再登记一位（休息大厅不行，照柚子）；空闲的就是指定这间安排 */
+  const join = (r: Room) => {
+    if (!isServiceRoom(r)) return no(`${roomName(r)}不是技师房`, '包房、客房在旧版房态');
+    if (r.status === 'dirty' || r.status === 'maintenance') return no(`${roomName(r)}现在${ROOM_STATUS_LABELS[r.status]}`);
+    if (r.kind === 'hall') return no('休息大厅的床位不能同房加人', '一个床位一位客人');
+    c.startJoin(r);
+  };
+
+  return { extend, addItem, swapTech, changeItem, voidItem, move, checkout, revoke, maintenance, changeState, guestMenu, join, revokeLeft, swapLeft };
+}

@@ -2,7 +2,7 @@
  * 发卡台（IssueDeskPage）「这一单」的三块画面：左上手牌区域、底部输入区和 F 键、右下接待单。
  * 只管画：状态、处理函数、按键都在 IssueDeskPage 里，这里全靠 props。
  */
-import type { RefObject } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 import { areaLabel, AREA_BUSY_WINDOW_MINUTES, type AreaStatus } from '@shared/desk-areas';
 import { normalizeTagCode, tagArea, tagBlockedText, tagIssuable, ZONE_LABELS, type BoardTag, type CheckinResult } from '@shared/frontdesk';
 import { crowdAdvice, type GuestRules } from '@shared/frontdesk-v8223';
@@ -13,6 +13,7 @@ import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { AskPanel, type useAsk } from './deskKit';
 import { areaKey, areaText, byCode, KEYS, SEXES, type IssueMember, type IssuePlan, type Sex, type View } from './issueDeskModel';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
+import { ReaderStatusLine, type CardMessage } from '../frontdesk/TagCardInput';
 import type { useBoard, useTicketTypes } from '../frontdesk/queries';
 
 /** 左上：手牌区域（区域 / 手牌两个视图） */
@@ -292,6 +293,9 @@ export function IssueDeskInput({
   curCat,
   catFor,
   view,
+  onAskInput,
+  onAskKey,
+  swipeMsg,
 }: {
   kit: ReturnType<typeof useAsk>;
   inputRef: RefObject<HTMLInputElement | null>;
@@ -311,6 +315,11 @@ export function IssueDeskInput({
   curCat: string | null;
   catFor: (code: string) => string;
   view: View;
+  /** 问一句的输入框里敲字、按键（页面包了一层：有选项时单个数字先等一下，免得读卡器打的卡号把选项按下去） */
+  onAskInput: (value: string) => void;
+  onAskKey: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
+  /** 最近一次刷卡的结果（读卡器状态那一行） */
+  swipeMsg: CardMessage | null;
 }) {
   const hint = codeMode
     ? `回车找这张手牌：${normalizeTagCode(buf[focus])}（敲末几位也行）`
@@ -320,7 +329,7 @@ export function IssueDeskInput({
         ? `Enter 发牌 · ← → 换区 · ↑ ↓ 换客人类型 · Tab 换男 / 女 / 按类型 · Esc 清空`
         : join
           ? `给主牌 ${join.lead} 这一组加人：输入人数，或点一张空牌`
-          : '输入人数，或直接点一张空牌 · ↑ ↓ 选右边的组，Delete 取消，+ 加人';
+          : '输入人数、刷卡，或直接点一张空牌 · ↑ ↓ 选右边的组，Delete 取消，+ 加人';
   return (
     <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
       <AskPanel kit={kit} className="mb-2" />
@@ -328,8 +337,8 @@ export function IssueDeskInput({
         <input
           ref={inputRef}
           value={kit.text}
-          onChange={(e) => kit.onInput(e.target.value)}
-          onKeyDown={(e) => void kit.onInputKey(e)}
+          onChange={(e) => onAskInput(e.target.value)}
+          onKeyDown={onAskKey}
           placeholder={kit.ask.placeholder ?? '按数字键选，或 ↑ ↓ 再回车'}
           aria-label={kit.ask.title}
           autoComplete="off"
@@ -380,6 +389,7 @@ export function IssueDeskInput({
       <p className="mt-2 text-[12.5px] text-ink-2" data-testid="issue-hint">
         {hint}
       </p>
+      <ReaderStatusLine message={swipeMsg} className="mt-2 py-1.5" />
       <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="issue-fkeys">
         {KEYS.map((k) => (
           <button

@@ -7,6 +7,7 @@
  *
  * 第 1 批：点给谁（一个框依次查手牌、桌号、房号）、找菜、加菜、单里加减、口味备注、整单备注、下单。
  * 有做法 / 规格 / 套餐 / 称重 / 时价的菜、等叫加急打包、临时项目、点菜单和退菜在后面几批。
+ * 认刷卡（需求方 2026-12-01）：滴卡 = 敲了这个牌号回车，怎么读见 orderDeskCard.ts。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -44,6 +45,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
+import { useLoneKey, useOrderCardSwipe } from './orderDeskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { GuestNoteStrip } from '../frontdesk/guest';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
@@ -147,6 +149,8 @@ export function OrderDeskPage() {
   const voidReasons = useReasons('voidReasons');
   const can = useCan();
   const [params, setParams] = useSearchParams();
+  /** 马上生效的单键动作（就地问里按数字选、点菜单里 C / S）先等一下，看是不是读卡器的头一个字（orderDeskCard.ts） */
+  const lone = useLoneKey();
   const atOutlet = outlet ?? outlets[0]?.key ?? null;
   const dishes = useMemo(() => menu.data?.dishes ?? [], [menu.data]);
   const dishOf = (id: number) => dishes.find((d) => d.id === id) ?? null;
@@ -194,11 +198,25 @@ export function OrderDeskPage() {
     pick: doneOnFound,
   });
 
-  /** 找人（需求方 2026-11-30 定）：一个框，手牌、桌号、房号都查一遍；只对上一个直接用，对上不止一个就地问是哪个 */
-  const find = async (raw: string): Promise<Target | null> => {
+  /** 「挂到哪张手牌」「看谁的点菜单」是滴卡答的：答的这个牌号只按手牌找 */
+  const viaCard = useRef<string | null>(null);
+  /** 找人（需求方 2026-11-30 定）：一个框，手牌、桌号、房号都查一遍；只对上一个直接用，对上不止一个就地问是哪个。滴卡来的（tagOnly）只按手牌找 */
+  const find = async (raw: string, tagOnly = false): Promise<Target | null> => {
     const code = raw.trim().toUpperCase();
     if (!code) return null;
+    if (viaCard.current === code) tagOnly = true;
+    viaCard.current = null;
     setFinding(true);
+    if (tagOnly) {
+      try {
+        return { kind: 'guest', g: await api.get<DiningGuest>(`/api/dining/guest?${guestParams(code, null)}`) };
+      } catch (e) {
+        toast({ tone: 'error', title: `手牌 ${code} 没找到在店的客人`, body: errorMessage(e) });
+        return null;
+      } finally {
+        setFinding(false);
+      }
+    }
     const [byTag, byRoom] = await Promise.allSettled([api.get<DiningGuest>(`/api/dining/guest?${guestParams(code, null)}`), api.get<DiningGuest>(`/api/dining/guest?${guestParams(null, code)}`)]);
     setFinding(false);
     const found: { label: string; sub: string; t: Target }[] = [];
@@ -224,7 +242,10 @@ export function OrderDeskPage() {
   /** 选人 / 换人：单里有菜还没下单时先问一句 */
   const choose = async (raw: string) => {
     const next = await find(raw);
-    if (!next) return;
+    if (next) await switchTo(next);
+  };
+  /** keepText：滴卡换的人，输入框里正在敲的菜名（「hl 2」）留着，回车照样加给新选的人 */
+  const switchTo = async (next: Target, keepText = false) => {
     const same =
       target &&
       ((next.kind === 'guest' && target.kind === 'guest' && next.g.visitId === target.g.visitId) || (next.kind === 'table' && target.kind === 'table' && next.sessionId === target.sessionId));
@@ -239,12 +260,16 @@ export function OrderDeskPage() {
           { label: '不换', sub: `还是点给${who}`, value: 'stay' },
         ],
       });
-      if (!pick || pick === 'stay') return setText('');
+      if (!pick || pick === 'stay') {
+        if (!keepText) setText('');
+        return false;
+      }
       if (pick === 'empty') setCart([]);
     }
     setTarget(next);
-    setText('');
+    if (!keepText) setText('');
     setArmed(false);
+    return true;
   };
 
   /** 加一道菜；还没选客人就先问挂到哪张手牌，答完照样加上 */
@@ -794,6 +819,12 @@ export function OrderDeskPage() {
           body: k.st === 'wait' ? undefined : '先点页头的「旧版下单」去做',
         });
       }
+      // 就地问一句里焦点不在输入框时按数字选一项：先等一下，看是不是读卡器的头一个字（LONE_MS）
+      if (kit.ask?.options?.length && e.target !== inputRef.current && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        const k = e.key;
+        return lone(() => kit.onInput(k));
+      }
       if (kit.onWindowKey(e)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
@@ -818,8 +849,8 @@ export function OrderDeskPage() {
           else setSheet(null);
         } else if (groupSum) {
           if (e.key === 'Tab') void sheetTab();
-        } else if (e.key === 'c' || e.key === 'C') void sheetAct('rush');
-        else if (e.key === 's' || e.key === 'S') void sheetAct('serve');
+        } else if (e.key === 'c' || e.key === 'C') lone(() => void sheetAct('rush'));
+        else if (e.key === 's' || e.key === 'S') lone(() => void sheetAct('serve'));
         else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') setSheet({ ...sheet, cur: Math.max(0, Math.min(sheetRows.length - 1, sheet.cur + (e.key === 'ArrowDown' ? 1 : -1))) });
         else if (e.key === 'Tab') void sheetTab();
         else if (e.key === 'Enter') void voidRow();
@@ -880,6 +911,12 @@ export function OrderDeskPage() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
+
+  // 认刷卡（orderDeskCard.ts）：键盘式读卡器（光标在不在输入框里都认）与本机设备服务报的读卡
+  useOrderCardSwipe(
+    { active: !!session.dining && can('dining.order') && !voidAuth, kit, target, text, setText, picking, setPicking, finding, sheetOpen: !!sheet, busy: op.busy },
+    { can, toast, findTag: (code) => find(code, true), switchTo: (t) => switchTo(t, true), answer: (code) => ((viaCard.current = code), kit.done(code)) },
+  );
 
   // 从桌台页、房态页带着桌 / 客人过来（?table=开台号、?tag=手牌号&room=房号）：直接选好，然后把参数从地址里拿掉
   useEffect(() => {
@@ -1349,7 +1386,13 @@ export function OrderDeskPage() {
               ref={inputRef}
               autoFocus
               value={kit.ask ? kit.text : text}
-              onChange={(e) => (kit.ask ? kit.onInput(e.target.value) : setText(e.target.value.slice(0, 30)))}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (!kit.ask) return setText(v.slice(0, 30));
+                // 有选项时敲一个数字就是选那一项：先等一下，看是不是读卡器的头一个字（LONE_MS）
+                if (kit.ask.options?.length && !kit.text && /^[1-9]$/.test(v)) return lone(() => kit.onInput(v));
+                kit.onInput(v);
+              }}
               onKeyDown={(e) => void kit.onInputKey(e)}
               placeholder={placeholder}
               aria-label={kit.ask ? kit.ask.title : '手牌号、桌号、房号，或菜名首字母'}

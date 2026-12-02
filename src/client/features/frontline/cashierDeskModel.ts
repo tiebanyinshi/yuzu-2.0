@@ -43,6 +43,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'ticket', name: '改票种', key: '', st: 'ok' },
   { id: 'deposit', name: '押金', key: '', st: 'ok' },
   { id: 'away', name: '锁牌外出', key: '', st: 'ok' },
+  { id: 'stay', name: '买单不离场', key: '⇧空格', st: 'wait' },
   { id: 'benefit', name: '权益', key: '', st: 'ok' },
   { id: 'complain', name: '客诉', key: '', st: 'ok' },
   { id: 'care', name: '关照', key: '', st: 'ok' },
@@ -58,7 +59,10 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
 ];
 /** 风险手牌里「挂账多」的门槛（分）：柚子现在是后台可改的，新版面先按 ¥2,000，接后台参数时再换 */
 const RISK_AMOUNT_CENTS = 200_000;
-/** 收款方式（照 demo 的顺序）：↑↓ 换，回车收 */
+/**
+ * 收款方式（照 demo 的顺序）：↑↓ 或 ⌥数字 换，回车收。扫码通道开着时只有前 7 种；
+ * 没开时（需求方 2026-12-01「修」）「扫码支付」变灰不能选，后面加上微信、支付宝两种手动登记（照旧版：用收款机或扫码牌收，到账后登记）
+ */
 export const PAY_METHODS = [
   { id: 'scan', label: '扫码支付' },
   { id: 'cash', label: '人民币现金' },
@@ -67,7 +71,108 @@ export const PAY_METHODS = [
   { id: 'pos1', label: '星POS' },
   { id: 'pos2', label: '建行支付' },
   { id: 'account', label: '挂账' },
+  { id: 'wechat', label: '微信' },
+  { id: 'alipay', label: '支付宝' },
 ] as const;
+export type PayMethod = (typeof PAY_METHODS)[number];
+/** 扫码通道开着的店用前几种（不加微信、支付宝：付款码扫了自己认） */
+const SCAN_ON_COUNT = 7;
+
+/**
+ * 这台店现在能用的收款方式，和每种不能用的原因（null = 能用）。
+ * scan：通道开着是 'on'；没开 'off'；还在查 'loading'；没查到 'error'（后三种都不能扫码收）
+ */
+export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error') {
+  const list: readonly PayMethod[] = scan === 'on' ? PAY_METHODS.slice(0, SCAN_ON_COUNT) : PAY_METHODS;
+  const scanOff =
+    scan === 'on'
+      ? null
+      : scan === 'loading'
+        ? '正在查扫码通道开没开，稍等；急的话用收款机或扫码牌收，到账后选微信或支付宝登记'
+        : scan === 'error'
+          ? '没查到扫码通道的状态：用收款机或扫码牌收，到账后选微信或支付宝登记'
+          : '扫码通道没开：用收款机或扫码牌收，到账后选微信或支付宝登记';
+  const offOf = (m: PayMethod) => (m.id === 'scan' ? scanOff : null);
+  const first = Math.max(
+    0,
+    list.findIndex((m) => !offOf(m)),
+  );
+  return {
+    list,
+    offOf,
+    scanOff,
+    /** 还在查扫码通道开没开：这时没自己选过方式就不收（查到是开着的，默认会变成扫码支付） */
+    loading: scan === 'loading',
+    /** 选着的那一种（null = 还没自己选，用默认的：能用的第一种）；选着的那种不能用了也回到默认 */
+    resolve: (picked: number | null) => (picked !== null && list[picked] && !offOf(list[picked]) ? picked : first),
+    /** ↑↓：跳过不能用的 */
+    step: (cur: number, dir: 1 | -1) => {
+      for (let i = 1; i <= list.length; i++) {
+        const n = (cur + dir * i + list.length * 2) % list.length;
+        if (!offOf(list[n]!)) return n;
+      }
+      return cur;
+    },
+  };
+}
+export type PayMethods = ReturnType<typeof payMethodsOf>;
+
+/**
+ * 扫码通道的状态变了以后（审稿 2026-12-01）：wasId / now = 变之前、之后实际用的那一种（默认选着的也算，不只看收银员自己选的）。
+ * 收款中从扫码支付换成了别的：提示「还没有收」，之后第一次回车只提示、不收（confirm），免得「F12、回车、扫码」的习惯把整单记成现金结掉；
+ * 别的变化（还在查 → 开着、开着以后微信 / 支付宝不在了）只提示换成了哪种。
+ * 返回 dropStep = 作废还没发出去的「等待扫码」这一步；confirm：true 设上、false 清掉、undefined 不动；toast = 提示这一句
+ */
+export function payChannelShift(s: { wasId: PayMethod['id']; now: PayMethod; paying: boolean; scanOn: boolean; stepScan: boolean; scanWaiting: boolean; scanOff: string | null }) {
+  const dropStep = !s.scanOn && s.stepScan && !s.scanWaiting;
+  if (!s.paying || s.wasId === s.now.id) return { dropStep, confirm: undefined, toast: null };
+  if (s.wasId === 'scan')
+    return {
+      dropStep,
+      confirm: true,
+      toast: {
+        tone: 'error' as const,
+        title: dropStep ? '扫码通道没开了，这一笔没有收' : s.stepScan && s.scanWaiting ? '扫码通道没开了：已经扫出去的这一笔照旧先查回' : '扫码通道没开了，还没有收',
+        body: `收款方式换成了「${s.now.label}」：确认用它收就再按一次回车，不是就 ⌥数字 或 ↑↓ 换一种。${s.scanOff ?? ''}`,
+      },
+    };
+  return {
+    dropStep,
+    confirm: false,
+    toast: { tone: 'info' as const, title: `收款方式换成了「${s.now.label}」`, body: s.scanOn ? '扫码通道查到是开着的：回车进「等待扫码」' : (s.scanOff ?? undefined) },
+  };
+}
+
+/**
+ * 收款时按 ⌥ / Alt + 数字、⌥N 怎么办（需求方 2026-12-01「修」：收款收到一半按 ⌥数字 被全局快捷键切走）。
+ * 收款时一律不切走（已收的几笔还没结账，切走就没了；扫码已经扣了钱的那笔会变成「收了钱没入账」）：
+ * ⌥1–⌥9 选第几种收款方式（同旧版买单对话框里的肌肉记忆；编号按新版收款方式的顺序）；⌥0（全部功能，从那里会切走）、⌥N（系统通知页）只提示。
+ * 收款明细（旧版的 PaymentsSection，按钮上写着「微信⌥1 支付宝⌥2 …」）展开着时，⌥1–⌥9 照按钮上写的加第几种（rows = 那排按钮，没展开是 null）。
+ * 返回 pick = 选这一种；row = 点明细里第几个按钮；text = 不切也不选，提示这一句
+ */
+export function payAltKey(
+  k: string,
+  s: { methods: PayMethods; payStep: PayStep | null; busy: boolean; locked: boolean; asking: string | null; rows: readonly { label: string; disabled: boolean }[] | null },
+): { pick: number } | { row: number } | { text: string; body?: string } {
+  const stay = '正在收款，没有切走：已收的几笔还没结账，切走就没了';
+  if (k === '0' || k === 'N') return { text: `正在收款：⌥${k} 先不${k === '0' ? '打开全部功能' : '去系统通知'}`, body: `${stay}。先结清，或按 Esc 退回账单再按` };
+  if (s.busy) return { text: '正在结账，稍等', body: stay };
+  if (s.locked) return { text: '这一笔结账结果待确认', body: '先在上面「结果待确认」里查回或处理，再换收款方式' };
+  if (s.asking) return { text: `正在「${s.asking}」`, body: '先回车或 Esc 结束这一步，再换收款方式' };
+  if (s.payStep) return { text: s.payStep.kind === 'scan' ? '正在等扫码，没有换方式' : `正在等 ${s.payStep.label} 收款，没有换方式`, body: '先收完这一笔，或按 Esc 改金额再换' };
+  const i = Number(k) - 1;
+  if (s.rows) {
+    const r = s.rows[i];
+    if (!r) return { text: `收款明细里只有 ${s.rows.length} 种可以加`, body: `⌥1–⌥${s.rows.length} 加第几种（按钮上写着）；${stay}` };
+    if (r.disabled) return { text: `「${r.label}」现在加不了`, body: '按钮是灰的：应收还没取到，或者这一单已经用了优惠、券、次卡' };
+    return { row: i };
+  }
+  const m = s.methods.list[i];
+  if (!m) return { text: `收款方式只有 ${s.methods.list.length} 种`, body: `⌥1–⌥${s.methods.list.length} 选第几种；${stay}` };
+  const off = s.methods.offOf(m);
+  if (off) return { text: `「${m.label}」现在不能用，没有换`, body: off };
+  return { pick: i };
+}
 
 export type MidTab = 'lines' | 'trail' | 'hist';
 export const TRAIL_LABELS: Record<string, string> = {
@@ -86,9 +191,82 @@ export const TRAIL_LABELS: Record<string, string> = {
   guest: '客人',
 };
 export type Mate = { visitId: number; tagCode: string; label: string; amountCents: number; lineCount: number; merged?: boolean };
+/** 消费明细里门票那一行的「行号」（门票不是明细，没有真的行号；照 demo 能用 ↑↓ 选中） */
+export const TICKET_LINE = -1;
+/** 在门票那一行上按打折、赠送、改价、退项时的提示（照 demo） */
+export const TICKET_GUARD = '门票按票种和在店时长算，不能直接打折、赠送、改价或退';
 /** 就地问一句（照 demo）：在命令栏上面出一块，选一项或敲一句，回车确定，Esc 取消 */
 type AskOpt = { label: string; sub?: string; value: string };
-export type Ask = { title: string; prompt: string; options?: AskOpt[]; placeholder?: string; /** 什么都没敲就回车时用的值 */ fallback?: string; resolve: (v: string | null) => void };
+export type Ask = {
+  title: string;
+  prompt: string;
+  options?: AskOpt[];
+  placeholder?: string;
+  /** 什么都没敲就回车时用的值 */
+  fallback?: string;
+  /**
+   * 这一句里滴卡（读卡器、本机桥）怎么办（需求方 2026-12-01「敲手牌号的地方都认刷卡」）：
+   * tag = 问的是牌号（换牌的新牌、转项、并单），滴到的牌号直接当敲的牌号回车；
+   * option = 选项就是几张手牌（代付、没收回的是哪张），滴到的牌选上那一项；
+   * off = 这一句可能要扫别的码（会员卡号、团购券码），读卡器打的字照常进框，不认刷卡；
+   * 不写 = 问的是金额、原因、备注，滴卡不读、卡号不进框，只提示先结束这一步
+   */
+  swipe?: 'tag' | 'option' | 'off';
+  resolve: (v: string | null) => void;
+};
+
+/**
+ * 数字键选一项要等多久再选（毫秒）。读卡器打卡号时有字会先进页面（见 deskCard.ts「漏进页面的字」：快的读卡器前三个字，
+ * 慢的读卡器整串），卡号里的 1–9 不能当成「选第几项」：按了数字先等一下，这段时间里又来了别的键就不选（那是读卡器在打），
+ * 人按的回车马上选；读卡器的回车被 deskCard 拦下、页面 restore 时作废。
+ * 要比 deskCard 认慢读卡器的字间隔（SWIPE_SLOW_GAP_MS，120 毫秒）长出一截：慢读卡器最后一个字是数字时，
+ * 它后面那次回车最晚 120 毫秒到，得赶在「选上」之前。人按一个数字等 0.2 秒感觉不出来
+ */
+export const PICK_DELAY_MS = 200;
+
+/** 数字键选一项：等 PICK_DELAY_MS 再选；又来了别的键 cancel，回车 flush（马上选） */
+export function createDeferredPick(delayMs = PICK_DELAY_MS) {
+  let pending: { id: ReturnType<typeof setTimeout>; run: () => void } | null = null;
+  const cancel = () => {
+    if (pending) clearTimeout(pending.id);
+    pending = null;
+  };
+  return {
+    schedule(run: () => void) {
+      cancel();
+      const go = () => {
+        pending = null;
+        run();
+      };
+      pending = { id: setTimeout(go, delayMs), run: go };
+    },
+    cancel,
+    /** 有等着的就马上选，返回 true；没有返回 false */
+    flush(): boolean {
+      const p = pending;
+      if (!p) return false;
+      clearTimeout(p.id);
+      p.run();
+      return true;
+    },
+  };
+}
+export type DeferredPick = ReturnType<typeof createDeferredPick>;
+
+/**
+ * 这时候滴卡读不读：返回一句话就是不读（卡号不进框、读卡器的回车不跑，只提示这句话）；null 照常读。
+ * 收款、单项操作、补单台、就地问金额 / 原因时都不读，免得卡号打进金额框、回车把这一步确认掉
+ */
+export function swipePausedText(s: { ask: Ask | null; paying: boolean; lineOp: boolean; supplement: boolean }): string | null {
+  if (s.ask) return s.ask.swipe === 'tag' || s.ask.swipe === 'option' ? null : `正在「${s.ask.title}」：这一步不认刷卡，卡号没有打进框里；先回车或 Esc 结束这一步再刷`;
+  if (s.paying) return '正在收款：刷卡没有读，卡号也没有打进金额框；要加手牌先按 Esc 退回账单再刷';
+  if (s.lineOp) return '正在做单项操作：刷卡没有读；先回车或 Esc 结束这一步再刷';
+  if (s.supplement) return '补单台开着：刷卡没有读；先按 Esc 关掉补单台再刷';
+  return null;
+}
+
+/** 问的是几张手牌（ask.swipe = option）时，滴到的牌对上哪一项（选项的 label 是牌号） */
+export const swipeOption = (ask: Ask, code: string) => ask.options?.find((o) => o.label === code) ?? null;
 export type StagedCoupon = { platform: CouponPlatform; code: string; dealName: string; amount: number };
 /** 整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
 export type StagedReduce = { key: string; amount: number; reason: string };

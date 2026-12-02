@@ -72,11 +72,29 @@
 - [`FRONTDESK_V8117.md`](FRONTDESK_V8117.md)：8.1.17 · 前台、桌台、退菜、本店价、流水（BW-1、BW-2、BW-3 发卡台、BW-4、BW-11、BW-12）
 - [`FRONTLINE.md`](FRONTLINE.md)：前端线：前台一线三页整页换新（店主 2026-12-01 立项）
 - [`FRONTLINE_CASHIER.md`](FRONTLINE_CASHIER.md)：前端线：收银台验收单（8.3.0）
-- [`FRONTLINE_CASHIER_API.md`](FRONTLINE_CASHIER_API.md)：前端线：收银台要主线补的接口（8.3.0，17 项）
+- [`FRONTLINE_CASHIER_API.md`](FRONTLINE_CASHIER_API.md)：前端线：收银台要主线补的接口（8.3.0 起，18 项）
+- [`FRONTLINE_CLOCKROOM.md`](FRONTLINE_CLOCKROOM.md)：前端线：钟房验收单（第二波）
+- [`FRONTLINE_CLOCKROOM_API.md`](FRONTLINE_CLOCKROOM_API.md)：前端线：钟房要主线补的接口（第二波，8 项）
+- [`FRONTLINE_COMPLAINTS.md`](FRONTLINE_COMPLAINTS.md)：前端线：客诉台账验收单（第三波第 2 组）
+- [`FRONTLINE_COMPLAINTS_API.md`](FRONTLINE_COMPLAINTS_API.md)：前端线：客诉台账要主线补的接口（第三波第 2 组，9 项）
 - [`FRONTLINE_FRONTDESK.md`](FRONTLINE_FRONTDESK.md)：前端线：发卡台验收单（8.3.0）
 - [`FRONTLINE_FRONTDESK_API.md`](FRONTLINE_FRONTDESK_API.md)：前端线：发卡台要主线补的接口（8.3.0，12 项）
+- [`FRONTLINE_KITCHEN.md`](FRONTLINE_KITCHEN.md)：前端线：后厨出品验收单（第三波第 2–4 组）
+- [`FRONTLINE_KITCHEN_API.md`](FRONTLINE_KITCHEN_API.md)：前端线：后厨出品要主线补的接口（第三波第 2–4 组，13 项）
+- [`FRONTLINE_LEISURE.md`](FRONTLINE_LEISURE.md)：前端线：休闲娱乐验收单（第三波第 1 组）
+- [`FRONTLINE_LEISURE_API.md`](FRONTLINE_LEISURE_API.md)：前端线：休闲娱乐要主线补的接口（第三波第 1 组，3 项）
+- [`FRONTLINE_MEALGATE.md`](FRONTLINE_MEALGATE.md)：前端线：餐厅入口验收单（第三波）
+- [`FRONTLINE_MEALGATE_API.md`](FRONTLINE_MEALGATE_API.md)：前端线：餐厅入口要主线补的接口（第三波，6 项）
 - [`FRONTLINE_ORDER.md`](FRONTLINE_ORDER.md)：前端线：点单验收单（8.3.0）
 - [`FRONTLINE_ORDER_API.md`](FRONTLINE_ORDER_API.md)：前端线：点单要主线补的接口（8.3.0，14 项）
+- [`FRONTLINE_ROOMS.md`](FRONTLINE_ROOMS.md)：前端线：房态验收单（第二波）
+- [`FRONTLINE_ROOMS_API.md`](FRONTLINE_ROOMS_API.md)：前端线：房态要主线补的接口（第二波，13 项）
+- [`FRONTLINE_SOLDOUT.md`](FRONTLINE_SOLDOUT.md)：前端线：沽清验收单（第三波第 1 组）
+- [`FRONTLINE_SOLDOUT_API.md`](FRONTLINE_SOLDOUT_API.md)：前端线：沽清要主线补的接口（第三波第 1 组，4 项）
+- [`FRONTLINE_TABLES.md`](FRONTLINE_TABLES.md)：前端线：桌台验收单（第三波第 3 组）
+- [`FRONTLINE_TABLES_API.md`](FRONTLINE_TABLES_API.md)：前端线：桌台要主线补的接口（第三波第 3 组，12 项）
+- [`FRONTLINE_TABLET.md`](FRONTLINE_TABLET.md)：前端线：平板点餐与上菜验收单（第三波第 2–4 组）
+- [`FRONTLINE_TABLET_API.md`](FRONTLINE_TABLET_API.md)：前端线：平板点餐与上菜要主线补的接口（第三波第 2–4 组，11 项）
 - [`FUTIAN_1126.md`](FUTIAN_1126.md)：福田店餐饮与房态中心整改（2026-11-26）
 - [`FUTIAN_MIGRATION.md`](FUTIAN_MIGRATION.md)：福田店老数据迁移：核对、配置与导入步骤
 - [`GIFTS_V819.md`](GIFTS_V819.md)：8.1.9 · 全局签赠（签赠券、授权人、签赠台账）
@@ -205,6 +223,7 @@
 - [`HANDOFF_CONCIERGE_MEMBER_CARE.md`](HANDOFF_CONCIERGE_MEMBER_CARE.md)：管家部会员情况与好评中心交接
 - [`HANDOFF_CUSTOMER_LOCAL.md`](HANDOFF_CUSTOMER_LOCAL.md)：客户部接入 Yuzu · 独立 PR 交接
 - [`HANDOFF_FRONTLINE_V830.md`](HANDOFF_FRONTLINE_V830.md)：v8.3.0 交接说明 · 前端线：收银台、发卡台、点单三页整页换新
+- [`HANDOFF_FRONTLINE_WAVE2.md`](HANDOFF_FRONTLINE_WAVE2.md)：前端线第二波交接说明 · 房态、钟房整页换新，收银台第一波收尾
 - [`HANDOFF_G2.md`](HANDOFF_G2.md)：G2 提测交接 · S2 到店与未结手牌
 - [`HANDOFF_G2_BATCH2.md`](HANDOFF_G2_BATCH2.md)：G2 · Batch 2 收口提测交接（2.1 – 2.4d）
 - [`HANDOFF_G3.md`](HANDOFF_G3.md)：G3 提测交接 · S3 收银结账、门票跳档、团购防重、交班与双口径日结（G3A / G3B）

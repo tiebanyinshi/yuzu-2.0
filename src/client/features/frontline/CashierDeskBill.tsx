@@ -22,7 +22,7 @@ import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
 import type { useBackfill } from '../frontdesk/backfill';
 import { LineOpStrip, type LineOp } from './CashierLineOps';
-import { TRAIL_LABELS, type CountCardPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import { TICKET_LINE, TRAIL_LABELS, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import { CheckoutReceipt } from '../frontdesk/CheckoutReceipt';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
@@ -76,8 +76,11 @@ export function CashierDeskBill({
   activeLines,
   curLine,
   pickLine,
+  ticketSel,
+  onTicket,
   lineOp,
   setLineOp,
+  linePick,
   activeReduce,
   setReduce,
   autoDiscount,
@@ -139,8 +142,13 @@ export function CashierDeskBill({
   activeLines: BillLine[];
   curLine: BillLine | null;
   pickLine: (id: number) => void;
+  /** 选中的是门票那一行；在门票上按 → / 再点一下是改票种 */
+  ticketSel: boolean;
+  onTicket: () => void;
   lineOp: { id: number; start: LineOp | null } | null;
   setLineOp: (x: { id: number; start: LineOp | null } | null) => void;
+  /** 单项操作数字键「等一下再选」用页面的那一个（读卡器在打时页面能作废，见 LineOpStrip 的 picker） */
+  linePick: DeferredPick;
   activeReduce: StagedReduce | null;
   setReduce: (x: StagedReduce | null) => void;
   autoDiscount: MemberDiscountOption | null;
@@ -372,8 +380,9 @@ export function CashierDeskBill({
         </div>
       ) : (
         <>
+          {/* 收款明细（团购完整券码、无记名券码、POS 参考号、单号后几位……）要扫码、敲长串：标 data-no-swipe，认刷卡（deskCard）不收这一块的按键 */}
           {paying && (
-            <div className="max-h-[55%] shrink-0 space-y-3 overflow-y-auto border-b border-line px-5 py-3 empty:hidden" data-testid="pay-extra">
+            <div className="max-h-[55%] shrink-0 space-y-3 overflow-y-auto border-b border-line px-5 py-3 empty:hidden" data-testid="pay-extra" data-no-swipe>
               <ShiftGate action="结账" />
               <PendingPanel op={op} onResolved={finish} />
               {waitingNos.length > 0 && (
@@ -443,14 +452,25 @@ export function CashierDeskBill({
               </div>
             )}
             {v.ticket && (
-              <div className="flex items-center gap-3 border-b border-line px-5 py-2.5">
+              // 门票（照 demo）：能用 ↑↓ 选中；选中再点或按 → 是改票种；打折、赠送、改价、退项会提示改用改票种或整单优惠
+              <button
+                type="button"
+                disabled={!canEdit}
+                onClick={() => (ticketSel ? onTicket() : pickLine(TICKET_LINE))}
+                aria-pressed={ticketSel}
+                data-line-row
+                data-testid="line-ticket"
+                className={cn('flex w-full items-center gap-3 border-b border-line px-5 py-2.5 text-left', ticketSel && canEdit && 'bg-pine-tint')}
+              >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px] font-semibold">门票 · {v.ticket.name}</span>
-                  <span className="block truncate text-[12px] text-ink-3">门票 · {v.ticket.tierLabel} · 按在店时长计，结账那一刻为准</span>
+                  <span className="block truncate text-[12px] text-ink-3">
+                    门票 · {v.ticket.tierLabel} · 按在店时长计，结账那一刻为准{ticketSel && canEdit ? ' · → 改票种（免票、换票种）；整单优惠按 F3 / F4' : ''}
+                  </span>
                 </span>
                 <span className="num w-[44px] shrink-0 text-right text-[13.5px] text-ink-2">×1</span>
                 <Money cents={v.ticket.amount} className="w-[104px] shrink-0 justify-end text-[14px] font-semibold" />
-              </div>
+              </button>
             )}
             {v.lines.map((l) => {
               const voided = l.status === 'voided';
@@ -498,6 +518,7 @@ export function CashierDeskBill({
                       line={l}
                       rules={board.data?.rules}
                       start={lineOp.start}
+                      picker={linePick}
                       onClose={() => setLineOp(null)}
                       onDone={(x, message) => {
                         setLineOp(null);

@@ -1,0 +1,863 @@
+/**
+ * 前端线第三波第 1 组：休闲娱乐新版，放在 /crm/new/leisure，旧版 /crm/leisure 不动（docs/FRONTLINE.md 第 5 节）。
+ * 照「收银员工作台」demo 的休闲娱乐页整页重做，不弹窗；验收单 docs/FRONTLINE_LEISURE.md，要主线补的 docs/FRONTLINE_LEISURE_API.md。
+ *
+ * 需求方 2026-12-01 定：
+ *   1 A 刷手牌开台：刷牌（或敲牌号）后右下就地问「开哪一台」，回车开最近的空台；不填人数、备注（开单传 guests 1、note 空）。也可以先选台再刷手牌。
+ *   2 B 没结束计时就去结账：照柚子，收银台拦下、结账框里就地「结束使用并挂房费」——这一页只在规矩、详情里写清楚。
+ *   3 B 开错了：保留柚子的撤单，F8，写原因，不收费（POST /api/usages/:id/cancel）。
+ *   4 B 一小时内有预订的台：开台前就地问一句「确认占用？」，确认了带 useReserved（照旧版开单框）。
+ *
+ * 版面：左边类别页签（Tab 换）、计费说明、台位卡片；右边「刚刚」「选中的这一台」「今天结束的」「这一页的规矩」；
+ * 底部左是整页唯一的输入框和一排键，右是「就地问一句」与「结果待确认」。
+ * 接口都是柚子现成的：看板 /api/usages/board（5 秒刷新）、维修与预订读 /api/room-center、今天的单 /api/usages?date=营业日；
+ * 开台、结束、撤单走 /api/usages 那三个写接口，带操作编号走「结果待确认」（features/frontdesk/pending.tsx），服务端一行没动。
+ * 认刷卡用新版共用的 deskCard.ts（useDeskCardSwipe，docs/FRONTLINE.md 第 6 节）：底部输入框、「刷客人的手牌」那一问都认，光标在不在框里都认。
+ */
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Navigate, NavLink } from 'react-router';
+import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
+import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
+import { formatYuan } from '@shared/money';
+import type { RoomCard } from '@shared/room-center';
+import { durationText, pricingText, usageEstimate, usageMinutes, type UsageBoard, type UsageDetail } from '@shared/usages';
+import { api } from '../../lib/api';
+import { useLivePoll } from '../../lib/livePoll';
+import { serverNowMs, useServerNow } from '../../lib/serverClock';
+import { useCan, useSession } from '../../lib/session';
+import { cn, formatTime, isTypingTarget } from '../../lib/utils';
+import { LoadFailed } from '../../components/LoadFailed';
+import { useToast } from '../../components/Toast';
+import { Kbd, Notice, Skeleton } from '../../components/ui';
+import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
+import { lookupCard } from '../frontdesk/TagCardInput';
+import { roomCenterKey, useRoomCenter } from '../room-center/queries';
+import { roomsKey } from '../rooms/queries';
+import { useDeskCardSwipe, type CardMessage, type DeskCardSwipe } from './deskCard';
+import { AskPanel, useAsk } from './deskKit';
+import { FrontlineLinks } from './FrontlineNav';
+import { LEGACY_PATHS } from './frontlinePaths';
+import { billLinesText, bookedSoon, formulaAt, JUST_MS, leisureCardLookup, leisureCardProblem, leisureSwipePaused, leisureSwipeRoute, matchSpace, type Space } from './leisureDeskModel';
+import { useLeisureSetup } from './leisureDeskSetup';
+import { DetailBox, RecentBox, RulesBox, SpaceCard, statusOf, TodayBox } from './leisureDeskSide';
+import { createDigitHold } from './roomDeskModel';
+
+const boardKey = ['usages', 'board'] as const;
+/** 底部一排键（照 demo 的键位：Enter 开台或结束、F6 结束计时、F8 撤单、方向键选台、Tab 换一类、Esc 返回） */
+const KEYS = [
+  { key: 'Enter', name: '开台 / 结束' },
+  { key: 'F6', name: '结束计时' },
+  { key: 'F8', name: '撤单' },
+  { key: 'ArrowRight', label: '↑↓←→', name: '选台' },
+  { key: 'Tab', name: '换一类' },
+  { key: 'Escape', label: 'Esc', name: '返回' },
+] as const;
+/** 撤单原因像不像读卡器打进来的（牌号或芯片号：只有字母数字、没有别的字） */
+const looksLikeScan = (raw: string) => {
+  const t = raw.trim();
+  return TAG_CODE_PATTERN.test(normalizeTagCode(t)) || (/^[0-9A-Za-z:\-\s]+$/.test(t) && /\d/.test(t) && CARD_UID_PATTERN.test(normalizeCardUid(t)));
+};
+type Recent = { title: string; body?: string; spaceId: number | null; code: string | null; tone: 'ok' | 'warn' | 'error'; at: number };
+type Focus = { spaceId: number | null; usageId: number | null };
+
+export function LeisureDeskPage() {
+  const session = useSession();
+  const can = useCan();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const kit = useAsk(inputRef);
+  /** 正在问「刷哪张手牌」（读卡器刷到的牌只在这时填进去） */
+  const askingTag = useRef(false);
+  /**
+   * 这一次操作在处理哪张手牌：刷到（或敲了）一张起，到开台、结束、撤单做完（或 Esc 不做）为止。
+   * 这中间再刷这一张只提示「X 本次已刷」，刷别的不读（deskCard 的 isDuplicate、leisureSwipeRoute）
+   */
+  const flowTag = useRef<string | null>(null);
+  /** 认刷卡（下面的 useDeskCardSwipe）：这一次操作做完时让它忘掉这张，马上再刷是新的一次（不当成 3 秒内报两遍） */
+  const cardSwipe = useRef<DeskCardSwipe | null>(null);
+  const inFlow = async (tag: string, run: () => Promise<void>) => {
+    if (flowTag.current) return run();
+    flowTag.current = tag;
+    try {
+      await run();
+    } finally {
+      flowTag.current = null;
+      cardSwipe.current?.forget(tag);
+    }
+  };
+  /**
+   * 就地问一句有选项时按的单个数字先等一下再选（roomDeskModel 的 createDigitHold，150 毫秒）：键盘式读卡器打卡号时头几个字先进页面，
+   * 卡号以 1–9 开头就会把选项按下去；等的这一下里又来了字就不算（人接着敲的连成一串，读卡器打的回车时恢复）。digitHeld 是先压着的那个数字
+   */
+  const digitHold = useRef(createDigitHold()).current;
+  const digitHeld = useRef<string | null>(null);
+  // 又来了一个字：等着的那一下数字键不做了。在 window 捕获阶段看：deskCard 从一串的第 4 个字起就拦下，页面自己的监听、输入框都收不到
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (digitHold.pending() && e.key.length === 1) digitHold.cancel();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [digitHold]);
+  useEffect(() => {
+    digitHeld.current = null;
+    digitHold.cancel();
+  }, [kit.ask, digitHold]);
+  // 照旧版的看得到、能动手：看板 room.operate / room.housekeep / frontdesk.checkout 都能看；开台、结束、撤单要 room.operate
+  const canRead = can('room.operate') || can('room.housekeep') || can('frontdesk.checkout');
+  const canOp = can('room.operate');
+  const canSetup = can('settings.manage');
+
+  const boardQ = useQuery({ queryKey: boardKey, queryFn: () => api.get<UsageBoard>('/api/usages/board'), enabled: canRead });
+  useLivePoll(
+    async (isLive) => {
+      if (canRead && isLive()) await boardQ.refetch({ cancelRefetch: false });
+    },
+    [canRead],
+    { intervalMs: 5000 },
+  );
+  // 维修、预订、营业日：看板不带，读房态中心的（同一份缓存，10 秒刷新）
+  const rcQ = useRoomCenter();
+  const date = rcQ.data?.businessDate ?? null;
+  const dayQ = useQuery({ queryKey: ['usages', 'day', date], queryFn: () => api.get<UsageDetail[]>(`/api/usages?date=${date}`), enabled: canRead && !!date });
+  useLivePoll(
+    async (isLive) => {
+      if (canRead && date && isLive()) await dayQ.refetch({ cancelRefetch: false });
+    },
+    [canRead, date],
+    { intervalMs: 15_000 },
+  );
+  const now = useServerNow(rcQ.data?.serverTime, 5000);
+
+  const board = boardQ.data ?? null;
+  const types = useMemo(() => {
+    if (!board) return [];
+    const list = board.leisureTypes?.length ? board.leisureTypes : board.businessTypes;
+    return list.filter((t) => board.spaces.some((s) => s.businessType === t));
+  }, [board]);
+  const all = useMemo(() => (board?.spaces ?? []).filter((s) => types.includes(s.businessType)), [board, types]);
+  const roomOf = useMemo(() => {
+    const m = new Map<number, RoomCard>();
+    for (const r of rcQ.data?.rooms ?? []) if (r.spaceId !== null) m.set(r.spaceId, r);
+    return m;
+  }, [rcQ.data]);
+  const [type, setType] = useState('');
+  const current = type && types.includes(type) ? type : (types[0] ?? '');
+  const spaces = all.filter((s) => s.businessType === current);
+  const [selId, setSelId] = useState<number | null>(null);
+  const sel = spaces.find((s) => s.id === selId) ?? spaces[0] ?? null;
+  const [text, setText] = useState('');
+  const [recent, setRecent] = useState<Recent | null>(null);
+  const maintOf = (s: Space) => statusOf(s, roomOf.get(s.id)) === 'maintenance';
+  const freeIn = (list: Space[]) => list.filter((s) => !s.usage && !maintOf(s));
+  const today = useMemo(
+    () => (dayQ.data ?? []).filter((u) => u.status !== 'open' && types.includes(u.businessType)).sort((a, b) => (b.closedAt ?? '').localeCompare(a.closedAt ?? '') || b.id - a.id),
+    [dayQ.data, types],
+  );
+
+  // ── 结果待确认：这一页台位上的开台、结束、撤单，有一笔没收到结果就先处理它（别的写操作都先不做） ──
+  const allPending = useFrontdeskPending();
+  const waiting = useMemo(() => {
+    const ids = new Set(all.map((s) => s.id));
+    const usages = new Set([...all.flatMap((s) => (s.usage ? [s.usage.id] : [])), ...(dayQ.data ?? []).filter((u) => types.includes(u.businessType)).map((u) => u.id)]);
+    return (
+      allPending.find((p) =>
+        p.type === 'usage_open' ? p.spaceId != null && ids.has(p.spaceId) : (p.type === 'usage_end' || p.type === 'usage_cancel') && !!p.usageIds?.some((id) => usages.has(id)),
+      ) ?? null
+    );
+  }, [allPending, all, dayQ.data, types]);
+  const [focus, setFocus] = useState<Focus>({ spaceId: null, usageId: null });
+  const staffName = session.staff.displayName;
+  const open = useFrontdeskOp<UsageDetail>({
+    type: 'usage_open',
+    visitId: null,
+    spaceId: waiting?.type === 'usage_open' ? (waiting.spaceId ?? null) : focus.spaceId,
+    staffName,
+    pick: (f) => (f.type === 'usage_open' ? f.usage : null),
+  });
+  const end = useFrontdeskOp<UsageDetail>({
+    type: 'usage_end',
+    visitId: null,
+    usageId: waiting?.type === 'usage_end' ? (waiting.usageIds?.[0] ?? null) : focus.usageId,
+    staffName,
+    pick: (f) => (f.type === 'usage_end' ? f.usage : null),
+  });
+  const cancel = useFrontdeskOp<UsageDetail>({
+    type: 'usage_cancel',
+    visitId: null,
+    usageId: waiting?.type === 'usage_cancel' ? (waiting.usageIds?.[0] ?? null) : focus.usageId,
+    staffName,
+    pick: (f) => (f.type === 'usage_cancel' ? f.usage : null),
+  });
+  const waitOp = !waiting ? null : waiting.type === 'usage_open' ? open : waiting.type === 'usage_end' ? end : cancel;
+  const [pendHidden, setPendHidden] = useState(false);
+  /**
+   * 提交以前先把操作编号挂到要动的那一台（或那张使用单）上：等页面按新的对象重画一次，再用那一次的 submit。
+   * （「结果待确认」按对象记：同一台上没处理完的，别的入口也认得出来）
+   */
+  const live = useRef({ open, end, cancel, focus });
+  live.current = { open, end, cancel, focus };
+  const waiters = useRef<{ ok: () => boolean; done: () => void }[]>([]);
+  useEffect(() => {
+    waiters.current = waiters.current.filter((w) => {
+      if (!w.ok()) return true;
+      w.done();
+      return false;
+    });
+  });
+  const focusOn = (spaceId: number | null, usageId: number | null) =>
+    new Promise<void>((done) => {
+      const ok = () => live.current.focus.spaceId === spaceId && live.current.focus.usageId === usageId;
+      if (ok()) return done();
+      waiters.current.push({ ok, done });
+      setFocus({ spaceId, usageId });
+    });
+
+  /** 写操作回来的使用单先放进看板（开着的挂到那一台上，结束、撤单的拿掉），不等下一次取数，紧接着按 F6、F8 也认得 */
+  const refresh = (u?: UsageDetail) => {
+    if (u) qc.setQueryData<UsageBoard>(boardKey, (b) => (b ? { ...b, spaces: b.spaces.map((s) => (s.id === u.spaceId ? { ...s, usage: u.status === 'open' ? u : null } : s)) } : b));
+    void boardQ.refetch();
+    void dayQ.refetch();
+    void qc.invalidateQueries({ queryKey: roomCenterKey });
+    void qc.invalidateQueries({ queryKey: roomsKey });
+  };
+  const codeOf = (id: number | null) => all.find((s) => s.id === id)?.code ?? null;
+  const say = (title: string, body: string | undefined, spaceId: number | null, tone: Recent['tone'] = 'ok') => {
+    setRecent({ title, body, spaceId, code: codeOf(spaceId), tone, at: serverNowMs() });
+    toast({ tone: tone === 'ok' ? 'success' : tone === 'warn' ? 'info' : 'error', title, body });
+  };
+  const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
+  // 店主「按价目表一键建」：就地问建在哪一层、确认建哪几种，不弹窗（接口现成：/api/admin/leisure/plan、/setup）
+  const setup = useLeisureSetup({
+    kit,
+    enabled: canSetup,
+    blocked: () => !!kit.ask && (no('先完成右下这一步，或按 Esc 返回'), true),
+    say: (title, body, tone) => say(title, body, null, tone),
+    onDone: () => {
+      void qc.invalidateQueries({ queryKey: ['usages'] });
+      void qc.invalidateQueries({ queryKey: roomCenterKey });
+      void qc.invalidateQueries({ queryKey: roomsKey });
+    },
+  });
+  /** 选中一台（在别的类别里就换过去） */
+  const locate = (s: Space) => {
+    setType(s.businessType);
+    setSelId(s.id);
+  };
+
+  // 写操作被拒绝：「刚刚」写原因（一小时内有预订被拦的，下次开这一台先问一句）
+  const forceAsk = useRef(new Set<number>());
+  useEffect(() => {
+    for (const [name, o] of [
+      ['开台', open],
+      ['结束', end],
+      ['撤单', cancel],
+    ] as const) {
+      if (o.state.phase !== 'error') continue;
+      if (name === '开台' && o.state.code === 'SPACE_BOOKED' && live.current.focus.spaceId) forceAsk.current.add(live.current.focus.spaceId);
+      say(`${name}没成`, o.state.message, name === '开台' ? live.current.focus.spaceId : (all.find((s) => s.usage?.id === live.current.focus.usageId)?.id ?? null), 'error');
+      o.clearError();
+    }
+  }, [open.state, end.state, cancel.state]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 出现一笔没收到结果的：「刚刚」写一句、右下打开处理；处理完了（作废的不会回调）也写一句
+  const lastWait = useRef<string | null>(null);
+  const resolvedKey = useRef<string | null>(null);
+  useEffect(() => {
+    const key = waiting?.key ?? null;
+    const prev = lastWait.current;
+    lastWait.current = key;
+    if (key && key !== prev) {
+      setPendHidden(false);
+      say(`结果待确认：${waiting!.tagCodes.join('、')} ${waiting!.summary}`, '网络断了，没收到结果。查回、按原内容重提、确认作废，都在右下', waiting!.spaceId ?? null, 'warn');
+    } else if (!key && prev) {
+      refresh();
+      // 查回、重提生效的由处理区回调写「核对过了」（回调比这里晚一步到）；等一下还没回调的，就是确认作废了
+      const timer = window.setTimeout(() => {
+        if (resolvedKey.current !== prev) say('那一笔待确认处理完了：确认作废，没有生效', '可以重新开台、结束或撤单', null, 'warn');
+      }, 800);
+      return () => window.clearTimeout(timer);
+    }
+  }, [waiting?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const blocked = () => {
+    if (!waiting) return false;
+    setPendHidden(false);
+    no('先处理右下「结果待确认」那一步', '查回、按原内容重提或确认作废；处理完之前不能做别的写操作');
+    return true;
+  };
+  const guardOp = () => {
+    if (!canOp) no('只能看：开台、结束、撤单要「客房入住、退房」权限', '可以输台号或手牌找到那一台');
+    return canOp;
+  };
+
+  /**
+   * 敲进来的是哪张手牌：像牌号的直接用。读卡器刷的卡由 deskCard 认（按芯片号查绑定），到不了这里；
+   * 人手敲的一串芯片号（每个字隔得比读卡器久）照旧当敲的字，不去查绑定（同房态 K-14）
+   */
+  const toTag = (raw: string): string | null => {
+    const code = normalizeTagCode(raw);
+    if (TAG_CODE_PATTERN.test(code)) return code;
+    no(`没有找到「${raw.trim()}」`, `刷手牌（例如 A8062）或输台号（例如 ${all[0]?.code ?? 'NB03'}）`);
+    return null;
+  };
+
+  /** 开台：没选台的先问开哪一台（第一项是最近的空台）；一小时内有预订的问一句确认占用；人数 1、不写备注 */
+  const openFor = async (tag: string, preset: Space | null) => {
+    if (blocked() || !guardOp()) return;
+    return inFlow(tag, () => openTable(tag, preset));
+  };
+  const openTable = async (tag: string, preset: Space | null) => {
+    const using = all.find((s) => s.usage?.tagCode === tag);
+    if (using) return no(`手牌 ${tag} 已经在用一台了（${using.code}），先结束那一台`, '同一张手牌只能开一台');
+    let target = preset;
+    let useReserved = false;
+    for (;;) {
+      if (!target) {
+        const free = freeIn(spaces);
+        if (!free.length) return no(`${current}都在用，换一类或等人结束`, types.length > 1 ? '按 Tab 换一类' : undefined);
+        const v = await kit.askFor({
+          title: `开台 · 手牌 ${tag}`,
+          prompt: `开哪一台？回车开第一台（最近的空台）${free.length > 9 ? '；后面的敲台号' : ''}`,
+          options: free.slice(0, 9).map((s, i) => ({
+            label: s.code,
+            sub: i === 0 ? '最近的空台（推荐）' : roomOf.get(s.id)?.booking ? `${formatTime(roomOf.get(s.id)!.booking!.startsAt)} 有预订` : '空闲',
+            value: `#${s.id}`,
+          })),
+          placeholder: '回车开第一台，或敲台号',
+        });
+        if (v === null) return;
+        target = free.find((s) => `#${s.id}` === v) ?? matchSpace(v, all);
+        if (!target) return no(`没有「${v}」这一台`, '敲台号，例如 ' + free[0]!.code);
+      }
+      const t: Space = target;
+      if (t.usage) return no(`${t.code} 已经有人在用（手牌 ${t.usage.tagCode}），换一台`);
+      if (maintOf(t)) return no(`${t.code} 维修中（${roomOf.get(t.id)?.maintenance?.reason ?? '没写原因'}），不能开台，换一台`);
+      const room = roomOf.get(t.id);
+      if (bookedSoon(room, serverNowMs()) || forceAsk.current.has(t.id)) {
+        const b = room?.booking;
+        const v = await kit.askFor({
+          title: `${t.code} 一小时内有预订`,
+          prompt: `${b ? `预订 ${b.bookingNo}（${b.guest || '客人'} ${b.guests} 位，${formatTime(b.startsAt)} 到）。` : ''}是预订的客人到了，请从「预约」点到店开单；现场客人要占用就选 1，会记进操作日志`,
+          options: [
+            { label: `确认占用 ${t.code}`, sub: '记进审计', value: 'yes' },
+            { label: '换一台', sub: '回到选台', value: 'other' },
+          ],
+        });
+        if (v === 'other') {
+          target = null;
+          continue;
+        }
+        if (v !== 'yes') return;
+        useReserved = true;
+      }
+      break;
+    }
+    const t: Space = target;
+    await focusOn(t.id, null);
+    const u = await live.current.open.submit((key) => ({
+      url: '/api/usages',
+      body: { clientKey: key, spaceId: t.id, tagCode: tag, guests: 1, note: '', ...(useReserved ? { useReserved: true } : {}) },
+      tagCodes: [`台 ${t.code}`],
+      summary: `开台（手牌 ${tag}）${useReserved ? '，占用已预订的台' : ''}`,
+      amount: null,
+    }));
+    if (!u) return;
+    forceAsk.current.delete(t.id);
+    refresh(u);
+    locate(t);
+    say(
+      `${u.spaceCode} 开台了：手牌 ${u.tagCode}，从 ${formatTime(u.openedAt)} 开始计时`,
+      [t.pricing ? pricingText(t.pricing, formatYuan) : '这一类没设计费，结束不收费', '再刷一次手牌结束', useReserved ? '占用了已预订的台（已记审计）' : '', `使用单 ${u.usageNo}`]
+        .filter(Boolean)
+        .join('；'),
+      t.id,
+    );
+  };
+
+  /** 选中空台回车：就地问刷哪张手牌，回车就开 */
+  const openSelected = async (s: Space) => {
+    if (blocked() || !guardOp()) return;
+    if (maintOf(s)) return no(`${s.code} 维修中（${roomOf.get(s.id)?.maintenance?.reason ?? '没写原因'}），不能开台，换一台`);
+    askingTag.current = true;
+    const v = await kit.askFor({ title: `开台 · ${s.code}`, prompt: '刷客人的手牌（或输牌号），回车就开', placeholder: '手牌号' }).finally(() => {
+      askingTag.current = false;
+    });
+    if (!v?.trim()) return;
+    const tag = toTag(v);
+    if (tag) await openFor(tag, s);
+  };
+
+  /** 结束计时（F6、刷在用的手牌、选中在用的台回车）：问一句确认金额；也可以在这里改成撤单 */
+  const endFlow = async (s: Space) => {
+    // 先选中那一台再看能不能动手：只能看的岗位刷手牌、按 F6 也能找到那一台
+    locate(s);
+    if (blocked() || !guardOp()) return;
+    const u = s.usage;
+    if (!u) return no(`${s.code} 这台没在用`, '开台：选中按回车再刷手牌，或直接刷手牌');
+    return inFlow(u.tagCode, () => endUsage(s, u));
+  };
+  const endUsage = async (s: Space, u: NonNullable<Space['usage']>) => {
+    const p = u.pricing ?? s.pricing;
+    const minutes = usageMinutes(u, serverNowMs());
+    const est = p ? usageEstimate(minutes, p) : null;
+    const v = await kit.askFor({
+      title: `结束计时 · ${s.code} · 手牌 ${u.tagCode}`,
+      prompt: p ? `${minutes} 分钟：${formulaAt(minutes, p)} = ${formatYuan(est!)}，挂到手牌，最后在收银台一起结` : `${durationText(minutes)}：这一类没设计费，结束不收费`,
+      options: [
+        { label: est !== null ? `结束，挂到手牌 ${formatYuan(est)}` : '结束', sub: `按确认那一刻计时；${billLinesText(p)}`, value: 'end' },
+        { label: '撤单（开错了）', sub: '写原因，不收费', value: 'cancel' },
+        { label: '先不结束', value: 'no' },
+      ],
+    });
+    if (v === 'cancel') return cancelFlow(s);
+    if (v !== 'end') return;
+    await focusOn(null, u.id);
+    const d = await live.current.end.submit((key) => ({ url: `/api/usages/${u.id}/end`, body: { clientKey: key }, tagCodes: [`台 ${s.code}`], summary: `结束计时 ${u.usageNo}`, amount: null }));
+    if (!d) return;
+    refresh(d);
+    const fee = d.fee ? d.fee.amount + d.fee.openFee : 0;
+    say(
+      `${d.spaceCode} 结束了：${d.fee ? `${d.fee.chargedMinutes} 分钟 ${formatYuan(fee)}，挂到手牌 ${d.tagCode}` : `用了 ${durationText(usageMinutes(d, serverNowMs()))}，不收费`}`,
+      `收银台可以接着给手牌 ${d.tagCode} 结账了 · 使用单 ${d.usageNo}`,
+      s.id,
+    );
+  };
+
+  /** 撤单（F8，开错了）：写原因（至少 2 个字），不收费 */
+  const cancelFlow = async (s: Space) => {
+    locate(s);
+    if (blocked() || !guardOp()) return;
+    const u = s.usage;
+    if (!u) return no(`${s.code} 这台没在用，没有可撤的`);
+    return inFlow(u.tagCode, () => cancelUsage(s, u));
+  };
+  const cancelUsage = async (s: Space, u: NonNullable<Space['usage']>) => {
+    const reason = await kit.askFor({
+      title: `撤单 · ${s.code} · 手牌 ${u.tagCode}`,
+      prompt: '开错了才撤：写一下原因（至少 2 个字），回车。不收费，台位空出来',
+      placeholder: '例如 刷错台，客人要旁边那台',
+    });
+    if (reason === null) return;
+    if (reason.trim().length < 2) return toast({ tone: 'error', title: '撤单原因至少写 2 个字' });
+    // 键盘式读卡器在问原因时刷了一下：打进来的是牌号或芯片号加回车，不能当原因撤掉（会漏收钱）
+    if (looksLikeScan(reason)) return toast({ tone: 'error', title: '这像是刷到的卡号，不是撤单原因', body: '没有撤单。要撤单再按 F8，用字写原因' });
+    await focusOn(null, u.id);
+    const d = await live.current.cancel.submit((key) => ({
+      url: `/api/usages/${u.id}/cancel`,
+      body: { clientKey: key, reason: reason.trim() },
+      tagCodes: [`台 ${s.code}`],
+      summary: `撤单（${reason.trim()}）${u.usageNo}`,
+      amount: null,
+    }));
+    if (!d) return;
+    refresh(d);
+    say(`${d.spaceCode} 撤单了：手牌 ${d.tagCode}，不收费`, `原因：${reason.trim()}；记进操作日志 · 使用单 ${d.usageNo}`, s.id);
+  };
+
+  /** 刷手牌（或敲牌号）：在用的直接问结束，没在用的问开哪一台 */
+  const swipe = async (tag: string) => {
+    const using = all.find((s) => s.usage?.tagCode === tag);
+    // 在用的手牌先选中它开着的那一台（只能看、待确认没处理完的时候也能找到），再问结束
+    if (using) return endFlow(using);
+    if (blocked()) return;
+    return openFor(tag, null);
+  };
+  const enter = async () => {
+    if (kit.ask) return kit.enter();
+    const raw = text.trim();
+    if (raw) {
+      setText('');
+      const s = matchSpace(raw, all);
+      if (s) return locate(s);
+      const tag = toTag(raw);
+      if (tag) await swipe(tag);
+      return;
+    }
+    if (!sel) return no('这一类没有台位');
+    if (sel.usage) return endFlow(sel);
+    return openSelected(sel);
+  };
+  const turnType = (delta: number) => {
+    if (types.length < 2) return;
+    const i = types.indexOf(current);
+    setType(types[(i + delta + types.length) % types.length]!);
+    setSelId(null);
+  };
+  /** 方向键选台：左右一台，上下一行（行宽按网格现在排了几列） */
+  const moveSel = (key: string) => {
+    if (!spaces.length) return;
+    const cols = gridRef.current ? Math.max(1, getComputedStyle(gridRef.current).gridTemplateColumns.split(' ').length) : 1;
+    const i = Math.max(
+      0,
+      spaces.findIndex((s) => s.id === sel?.id),
+    );
+    const d = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : key === 'ArrowDown' ? cols : -cols;
+    const next = spaces[Math.max(0, Math.min(spaces.length - 1, i + d))];
+    if (next) setSelId(next.id);
+  };
+
+  // 认刷卡（共用部件 deskCard.ts，需求方 2026-12-01）：键盘式读卡器光标在不在输入框里都认，本机设备服务报的读卡也收；
+  // 读卡器打进框里的字恢复成滴卡前的，它的回车不跑页面原来的回车动作。滴卡 = 敲了这个牌号：
+  //   没在做别的时候同敲牌号回车（在用的问结束，没在用的问开哪一台）；问「刷客人的手牌」时填进去；
+  //   这一次操作（flowTag）正在处理的这张再刷只提示「本次已刷」；问别的、正在提交时不读，只提示一句
+  const onReader = (m: CardMessage) => toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
+  cardSwipe.current = useDeskCardSwipe<{ text: string; askText: string }>({
+    active: canRead && !!board,
+    paused: kit.ask && !askingTag.current && !flowTag.current ? leisureSwipePaused(kit.ask.title) : null,
+    lookup: leisureCardLookup(can('frontdesk.read'), lookupCard),
+    opKey: kit.ask ? `ask:${kit.ask.title}:${kit.ask.prompt}` : 'idle',
+    isDuplicate: (c) => flowTag.current === c,
+    // 开台要有在店的客人：芯片号查到的牌没有在店的来访，先写原因（问别的、正在处理别的牌时不看，下面只提示刷卡没有读）
+    check: (f) => (flowTag.current || (kit.ask && !askingTag.current) ? null : leisureCardProblem(f)),
+    snapshot: () => ({ text, askText: kit.text }),
+    restore: (x) => {
+      digitHold.cancel();
+      digitHeld.current = null;
+      setText(x.text);
+      if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);
+    },
+    onTag: (hit) => {
+      const r = leisureSwipeRoute({ askTitle: kit.ask?.title ?? null, askingTag: askingTag.current, flowTag: flowTag.current });
+      if (r.kind === 'fill') {
+        kit.done(hit.code);
+        return true;
+      }
+      if (r.kind === 'busy') {
+        onReader({ tone: 'warn', text: r.text });
+        return false;
+      }
+      // 扫码枪很快扫进来的台号（没绑芯片、对得上一台）照敲台号回车处理：先认台号、选中那一台，不当手牌（同 enter）
+      const space = hit.found ? null : matchSpace(hit.raw, all);
+      if (space) {
+        locate(space);
+        return false;
+      }
+      // 开不了台（待确认没处理完、只能看）：提示原因，不记作本次已刷，马上再刷照样提示原因（在用的照旧问结束）
+      if (!all.some((s) => s.usage?.tagCode === hit.code) && (blocked() || !guardOp())) return false;
+      void swipe(hit.code);
+      return true;
+    },
+    onMessage: onReader,
+  });
+  /** 问一句的输入框：有选项时敲了单个数字先等一下（卡号以 1–9 开头时不能把选项按下去）；接着又敲了字就连起来当一串 */
+  const onAskInput = (v: string) => {
+    const held = digitHeld.current;
+    digitHeld.current = null;
+    digitHold.cancel();
+    const value = held !== null && v !== '' ? held + v : v;
+    const a = kit.ask;
+    if (a?.options?.length && !kit.text && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
+      digitHeld.current = value;
+      return digitHold.defer(() => {
+        digitHeld.current = null;
+        kit.onInput(value);
+      });
+    }
+    kit.onInput(value);
+  };
+  const onAskKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (digitHold.pending() && e.key === 'Enter') {
+      // 人敲了数字马上回车：就是选这一项
+      e.preventDefault();
+      e.stopPropagation();
+      return digitHold.flush();
+    }
+    if (e.key === 'Escape') {
+      digitHeld.current = null;
+      digitHold.cancel();
+    }
+    void kit.onInputKey(e);
+  };
+
+  // 全页按键（照 demo）：直接敲字就进输入框；Enter 开台或结束；F6 结束、F8 撤单；方向键选台；Tab 换一类；Esc 一层层退
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
+      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
+        e.preventDefault();
+        if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
+        if (e.key !== 'F6' && e.key !== 'F8') return no(`${e.key} 在这一页没有用`, '看底下的快捷键：F6 结束计时、F8 撤单');
+        if (!sel) return no('先选一台在用的（↑↓←→）');
+        return void (e.key === 'F6' ? endFlow(sel) : cancelFlow(sel));
+      }
+      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+      // 光标不在输入框、先压着一个数字（下面）：又来了字就连成一串进输入框；人按了回车，先把那一下选了
+      if (kit.ask && digitHeld.current !== null && e.target !== inputRef.current) {
+        if (e.key.length === 1 && plain) {
+          e.preventDefault();
+          const v = digitHeld.current + e.key;
+          digitHeld.current = null;
+          digitHold.cancel();
+          inputRef.current?.focus();
+          return kit.onInput(v);
+        }
+        if (e.key === 'Enter' && digitHold.pending()) {
+          e.preventDefault();
+          return digitHold.flush();
+        }
+        digitHeld.current = null;
+        digitHold.cancel();
+      }
+      // 就地问一句有选项、光标不在输入框里：数字键选哪一项也先等一下（读卡器打的头一个字不能把选项按下去）
+      const opt = kit.ask && e.target !== inputRef.current && plain && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
+      if (opt) {
+        e.preventDefault();
+        digitHeld.current = e.key;
+        return digitHold.defer(() => {
+          digitHeld.current = null;
+          kit.done(opt.value);
+        });
+      }
+      if (kit.onWindowKey(e)) return;
+      if (!plain) return;
+      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void enter();
+      } else if (e.key === 'Escape') {
+        if (waiting && !pendHidden) setPendHidden(true);
+        else if (text) setText('');
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        turnType(e.shiftKey ? -1 : 1);
+      } else if (e.key.startsWith('Arrow') && !text) {
+        e.preventDefault();
+        moveSel(e.key);
+      } else if (e.key.length === 1 && e.target !== inputRef.current) {
+        e.preventDefault();
+        inputRef.current?.focus();
+        setText((x) => (x + e.key).slice(0, 40));
+      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
+        e.preventDefault();
+        setText((x) => x.slice(0, -1));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+  useEffect(() => {
+    if (sel) gridRef.current?.querySelector(`[data-testid="leisure-space-${sel.code}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [sel?.code]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 侧栏的导航表里没有这一页（新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：能看旧版看板的才进来
+  if (!canRead) return <Navigate to="/crm" replace />;
+  const fresh = recent && now - recent.at < JUST_MS ? recent : null;
+  const counts = {
+    inUse: spaces.filter((s) => s.usage).length,
+    free: freeIn(spaces).length,
+    dirty: spaces.filter((s) => statusOf(s, roomOf.get(s.id)) === 'dirty').length,
+    maint: spaces.filter((s) => !s.usage && maintOf(s)).length,
+  };
+  const full = spaces.length > 0 && counts.free === 0;
+  const acts = sel
+    ? sel.usage
+      ? [
+          { key: 'F6', name: '结束计时', on: canOp, why: '要「客房入住、退房」权限' },
+          { key: 'F8', name: '撤单', on: canOp, why: '要「客房入住、退房」权限' },
+        ]
+      : [{ key: 'Enter', name: '开台（再刷手牌）', on: canOp && !maintOf(sel), why: maintOf(sel) ? '维修中的台不能开' : '要「客房入住、退房」权限' }]
+    : [];
+  const placeholder = kit.ask ? (kit.ask.placeholder ?? '按数字键选，或 ↑↓ 再回车') : canOp ? '刷手牌：没在用的开台，在用的结束计时；也可以输台号' : '输台号或手牌找到那一台（只能看）';
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="leisure-desk">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-4 py-2.5 lg:px-6">
+        <h1 className="text-[16px] font-bold">休闲娱乐</h1>
+        <span className="text-[12.5px] text-ink-3">
+          {session.storeName} · {session.staff.displayName}
+          {!canOp && ' · 只能看'}
+        </span>
+        <NavLink to={LEGACY_PATHS.leisure} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="leisure-old">
+          旧版休闲娱乐
+        </NavLink>
+        <FrontlineLinks current="leisure" />
+        {canSetup && (
+          <button
+            type="button"
+            onClick={() => void setup.run()}
+            className="tap relative text-[12.5px] font-semibold text-pine underline-offset-2 hover:underline lg:ml-auto"
+            data-testid="leisure-setup"
+            title="照价目表「娱乐价格」建台位与计费（店主）"
+          >
+            按价目表一键建
+          </button>
+        )}
+      </header>
+      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+        {/* 左：类别页签、计费说明、台位卡片 */}
+        <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="leisure-main">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
+            <div role="tablist" aria-label="娱乐类别" className="flex flex-wrap gap-1" data-testid="leisure-tabs">
+              {types.map((t) => {
+                const list = all.filter((s) => s.businessType === t);
+                return (
+                  <button
+                    key={t}
+                    type="button"
+                    role="tab"
+                    aria-selected={t === current}
+                    onClick={() => {
+                      setType(t);
+                      setSelId(null);
+                    }}
+                    className={cn('tap relative h-9 rounded-full px-3.5 text-[14px] font-semibold', t === current ? 'bg-pine text-paper' : 'text-ink-2 hover:bg-paper-3')}
+                  >
+                    {t}{' '}
+                    <span className="num ml-1 opacity-80">
+                      {list.filter((s) => s.usage).length}/{list.length}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {types.length > 1 && (
+              <span className="text-[12px] text-ink-3">
+                <Kbd>Tab</Kbd> 换一类
+              </span>
+            )}
+          </div>
+          {spaces.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-1.5 text-[12.5px] text-ink-2" data-testid="leisure-info">
+              <span>{spaces[0]!.pricing ? `${current} ${pricingText(spaces[0]!.pricing, formatYuan)}，不足一个按一个` : `${current}还没有设定计费，结束不收费`}</span>
+              <span>
+                在用 <b className="num text-ink">{counts.inUse}</b> · 空闲 <b className="num text-ink">{counts.free}</b>
+                {counts.dirty > 0 && <span className="text-ink-3">（其中待清 {counts.dirty}）</span>}
+                {counts.maint > 0 && (
+                  <>
+                    {' '}
+                    · 维修 <b className="num text-ink">{counts.maint}</b>
+                  </>
+                )}
+              </span>
+            </div>
+          )}
+          {full && (
+            <p className="shrink-0 border-b border-line bg-clay-soft px-4 py-1.5 text-[12.5px] font-semibold text-clay" data-testid="leisure-full">
+              {current}都在用，换一类或等人结束
+            </p>
+          )}
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {boardQ.isError ? (
+              <LoadFailed title="台位没取到" onRetry={() => void boardQ.refetch()} />
+            ) : boardQ.isPending ? (
+              <Skeleton className="h-40" />
+            ) : types.length === 0 ? (
+              <Notice tone="info" title="还没有休闲娱乐的台位" data-testid="leisure-empty">
+                {canSetup ? '点页头「按价目表一键建」，按价目表「娱乐价格」建网吧、桌球的台位与计费。' : '请店主在休闲娱乐页按价目表一键建台位与计费。'}
+              </Notice>
+            ) : (
+              <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2.5" data-testid="leisure-spaces">
+                {spaces.map((s) => (
+                  <SpaceCard
+                    key={s.id}
+                    space={s}
+                    room={roomOf.get(s.id)}
+                    now={now}
+                    selected={s.id === sel?.id}
+                    just={!!fresh && fresh.spaceId === s.id}
+                    onPick={() => {
+                      setSelId(s.id);
+                      if (waiting) blocked();
+                      inputRef.current?.focus();
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 右：刚刚、选中的这一台、今天结束的、这一页的规矩 */}
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[400px] lg:shrink-0" data-testid="leisure-side">
+          <RecentBox
+            recent={recent}
+            onGo={() => {
+              const s = all.find((x) => x.id === recent?.spaceId);
+              if (!s) return;
+              locate(s);
+              no(`选中了刚才那一台：${s.code}`);
+            }}
+          />
+          {sel && <DetailBox space={sel} room={roomOf.get(sel.id)} now={now} acts={acts} />}
+          <TodayBox list={today} />
+          <RulesBox />
+        </aside>
+      </main>
+
+      {/* 底部：左输入框 + 一排键，右「就地问一句」与「结果待确认」 */}
+      <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="leisure-bar">
+        <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
+          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
+            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="leisure-input-label">
+              {kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : '手牌'}
+            </span>
+            <input
+              ref={inputRef}
+              autoFocus
+              value={kit.ask ? kit.text : text}
+              onChange={(e) => {
+                if (kit.ask) return onAskInput(e.target.value);
+                setText(e.target.value.slice(0, 40));
+              }}
+              onKeyDown={onAskKey}
+              placeholder={placeholder}
+              aria-label={kit.ask ? kit.ask.title : '手牌号或台号'}
+              autoComplete="off"
+              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
+              data-testid="leisure-input"
+            />
+          </div>
+          <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="leisure-keys">
+            {KEYS.map((k) => (
+              <button
+                key={k.key}
+                type="button"
+                onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }))}
+                className="tap relative flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
+              >
+                <Kbd>{'label' in k ? k.label : k.key}</Kbd> {k.name}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="w-full min-w-0 lg:w-[400px]" data-testid="leisure-ask">
+          <AskPanel kit={kit} />
+          {!kit.ask && waitOp && waiting && !pendHidden && (
+            <div className="max-h-[45vh] overflow-y-auto rounded-[14px] border border-yuzu bg-card px-3.5 py-3 shadow-lift" data-testid="leisure-pending">
+              <p className="text-[14px] font-bold">
+                结果待确认 · {waiting.tagCodes.join('、')} {waiting.summary}
+              </p>
+              <p className="mb-2 text-[12.5px] text-ink-2">网络断了，没收到结果。原编号已存在本机；这一步处理完之前不能做别的写操作。按 Esc 先收起。</p>
+              <PendingPanel
+                op={waitOp}
+                onResolved={(u) => {
+                  resolvedKey.current = waiting.key;
+                  refresh(u);
+                  say(
+                    `${u.spaceCode} 那一笔核对过了：已经生效`,
+                    `${u.status === 'open' ? '在用' : u.status === 'cancelled' ? '已撤单' : '已结束'} · 手牌 ${u.tagCode} · 使用单 ${u.usageNo}`,
+                    u.spaceId,
+                  );
+                }}
+              />
+              {waitOp.state.phase === 'error' && <Notice tone="error" title={waitOp.state.message} className="mt-2" />}
+            </div>
+          )}
+          {!kit.ask && waiting && pendHidden && (
+            <button
+              type="button"
+              onClick={() => setPendHidden(false)}
+              className="tap relative w-full rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-3.5 py-2 text-left text-[13px] font-semibold"
+              data-testid="leisure-pending-reopen"
+            >
+              还有一笔结果待确认（{waiting.tagCodes.join('、')}），点这里处理
+            </button>
+          )}
+        </div>
+      </footer>
+    </div>
+  );
+}

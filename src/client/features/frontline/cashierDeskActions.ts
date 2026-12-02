@@ -1,8 +1,9 @@
 /**
- * 收银台（CashierDeskPage）搬出来的两组处理函数：命令（cmdXxx：就地问一句、再办）和扫码支付（useCashierDeskScan）。
+ * 收银台（CashierDeskPage）搬出来的几组处理函数：命令（cmdXxx：就地问一句、再办）、扫码支付（useCashierDeskScan）、
+ * 收款方式能不能用与收款时的 ⌥ 键（useCashierDeskPayKeys）。
  * 状态还在 CashierDeskPage 里，从参数传进来；函数每次渲染现做一份，读到的就是那一次渲染的值（和原来写在页面里一样）。
  */
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import { normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import { AUTH_CODE_PATTERN, type PayProvider, type PayTxView } from '@shared/integrations';
@@ -29,7 +30,8 @@ import { formatTime, uuid } from '../../lib/utils';
 import type { useToast } from '../../components/Toast';
 import { payKeys, savePending, type PendingScan } from '../pay/ScanPay';
 import type { LineOp } from './CashierLineOps';
-import type { Ask, CountCardPick, Mate, PayStep, StagedCoupon, StagedReduce } from './cashierDeskModel';
+import { payAltKey, payChannelShift, type Ask, type CountCardPick, type DeferredPick, type Mate, type PayMethods, type PayStep, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import { useFrontlineAltKeys } from './frontlineAltKeys';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import type { useBoard, useRefreshFrontdesk, useTicketTypes } from '../frontdesk/queries';
@@ -276,7 +278,7 @@ export function cashierDeskCommands({
    * 新牌要和客人同一个区、空着、能发；换到 VIP 柜而档级不够的要授权，走柚子原来的换牌框。
    */
   const cmdSwap = async (x: VisitDetail) => {
-    const raw = await askFor({ title: '换手牌', prompt: `手牌 ${x.tag.code} 换成哪一张？敲新牌号回车`, placeholder: '新牌号' });
+    const raw = await askFor({ title: '换手牌', prompt: `手牌 ${x.tag.code} 换成哪一张？敲新牌号回车，或滴新牌`, placeholder: '新牌号（或滴卡）', swipe: 'tag' });
     if (!raw) return;
     const c = normalizeTagCode(raw);
     const target = tags.find((t) => t.code === c);
@@ -323,7 +325,7 @@ export function cashierDeskCommands({
   };
   /** 会员（F1）：敲手机号、卡号或姓名查到会员，记到当前这张手牌上；储值、会员折扣、券跟着重新算 */
   const cmdMember = async (x: VisitDetail) => {
-    const term = await askFor({ title: '会员', prompt: `给手牌 ${x.tag.code} 记会员：敲手机号、卡号或姓名，回车查`, placeholder: '手机号 / 卡号 / 姓名' });
+    const term = await askFor({ title: '会员', prompt: `给手牌 ${x.tag.code} 记会员：敲手机号、卡号或姓名，回车查`, placeholder: '手机号 / 卡号 / 姓名', swipe: 'off' });
     if (!term) return;
     let list: MemberSummary[];
     try {
@@ -422,7 +424,7 @@ export function cashierDeskCommands({
     if (due === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
     const platform = (await askFor({ title: '团购券', prompt: '哪个平台的券？', options: COUPON_PLATFORMS.map((k) => ({ label: COUPON_PLATFORM_LABELS[k], value: k })) })) as CouponPlatform | null;
     if (!platform || !COUPON_PLATFORMS.includes(platform)) return;
-    const raw = await askFor({ title: '团购券', prompt: `${COUPON_PLATFORM_LABELS[platform]}：扫券码，或手敲再回车`, placeholder: '券码' });
+    const raw = await askFor({ title: '团购券', prompt: `${COUPON_PLATFORM_LABELS[platform]}：扫券码，或手敲再回车`, placeholder: '券码', swipe: 'off' });
     if (!raw) return;
     const code = normalizeCouponCode(raw);
     if (!COUPON_CODE_PATTERN.test(code)) return toast({ tone: 'error', title: '券码不对', body: '券码是 6–64 位数字或字母' });
@@ -490,9 +492,10 @@ export function cashierDeskCommands({
     const targets = mates.filter((m) => m.visitId !== x.id && !m.merged);
     const to = await askFor({
       title: '转项',
-      prompt: `「${line.name}」转到哪张手牌？${targets.length ? '按数字选同组的，或' : ''}直接敲牌号`,
+      prompt: `「${line.name}」转到哪张手牌？${targets.length ? '按数字选同组的，或' : ''}直接敲牌号、滴卡`,
       options: targets.map((m) => ({ label: m.tagCode, sub: m.label, value: m.tagCode })),
-      placeholder: '敲牌号',
+      placeholder: '敲牌号（或滴卡）',
+      swipe: 'tag',
     });
     if (!to) return;
     const target = uniqueTagMatch(inStore, normalizeTagCode(to));
@@ -515,7 +518,7 @@ export function cashierDeskCommands({
   };
   /** 并单（demo 没有，需求方 2026-11-30 定了留下）：把同行组以外的在店手牌拉进这次结账 */
   const cmdMerge = async () => {
-    const code = await askFor({ title: '并单', prompt: '哪张手牌也并到这次一起结？敲牌号回车', placeholder: '敲牌号' });
+    const code = await askFor({ title: '并单', prompt: '哪张手牌也并到这次一起结？敲牌号回车，或滴卡', placeholder: '敲牌号（或滴卡）', swipe: 'tag' });
     if (!code) return;
     const t = uniqueTagMatch(inStore, normalizeTagCode(code));
     if (!t?.visit) return toast({ tone: 'error', title: `在店的手牌里没有「${code}」` });
@@ -541,7 +544,8 @@ export function cashierDeskCommands({
     if (!others.length && !cur) return toast({ tone: 'info', title: '这次结账里只有这一张手牌', body: '同组或并单进来的手牌才能代付' });
     const r = await askFor({
       title: '代付',
-      prompt: `手牌 ${x.tag.code} 由哪张手牌买单？`,
+      prompt: `手牌 ${x.tag.code} 由哪张手牌买单？按数字选，或滴那张牌`,
+      swipe: 'option',
       options: [...others.map((m) => ({ label: m.tagCode, sub: m.label, value: String(m.visitId) })), ...(cur ? [{ label: '撤销代付', sub: `${x.tag.code} 自己结`, value: 'none' }] : [])],
     });
     if (!r) return;
@@ -620,7 +624,8 @@ export function cashierDeskCommands({
   const cmdUnreturned = async (detail: CheckoutDetail) => {
     const codes = detail.bills.map((b) => b.tagCode).filter((c): c is string => !!c);
     if (!codes.length) return;
-    const code = codes.length === 1 ? codes[0]! : await askFor({ title: '手牌没收回', prompt: '哪一张没收回来？', options: codes.map((c) => ({ label: c, value: c })) });
+    const code =
+      codes.length === 1 ? codes[0]! : await askFor({ title: '手牌没收回', prompt: '哪一张没收回来？按数字选，或滴那张牌', options: codes.map((c) => ({ label: c, value: c })), swipe: 'option' });
     const tag = tags.find((t) => t.code === code);
     if (!code || !tag) return;
     try {
@@ -782,3 +787,124 @@ export function useCashierDeskScan({
   return { scan, setScan, scanWaiting, scanCharge, scanLookup, scanAbandon };
 }
 export type CashierDeskScan = ReturnType<typeof useCashierDeskScan>;
+
+/**
+ * 收款方式能不能用、收款时的 ⌥ 键（需求方 2026-12-01「修」，上线走查计划的两条 P1）：
+ * ① 扫码通道没开时「扫码支付」不能选：已经选着、正在「等待扫码」时通道变成没开的，退回默认（能用的第一种），
+ *    正在等的那一笔还没发出去的作废这一步（已经发出去、结果不确定或等客人输密码的照旧先查回，不丢）；
+ *    收款中实际用的从扫码支付换成了别的（默认选着的也算），之后第一次回车只提示、不收（payHold）；通道没开的店没自己选过方式、空着回车（整单按默认收齐）也先确认一次；
+ * ② 收款时 ⌥1–⌥9 选第几种收款方式（收款明细展开着时照明细按钮上写的加第几种）、⌥0 / ⌥N 只提示，都不跳页
+ *    （frontlineAltKeys.ts 排在全局快捷键前面拦）；不在收款时照全局的规矩。
+ */
+export function useCashierDeskPayKeys({
+  paying,
+  methods,
+  payM,
+  setPayM,
+  payStep,
+  setPayStep,
+  setPayText,
+  scanOn,
+  scanWaiting,
+  busy,
+  locked,
+  ask,
+  askPick,
+  toast,
+}: {
+  paying: boolean;
+  methods: PayMethods;
+  payM: number | null;
+  setPayM: (i: number | null) => void;
+  payStep: PayStep | null;
+  setPayStep: (x: PayStep | null) => void;
+  setPayText: (x: string) => void;
+  scanOn: boolean;
+  scanWaiting: boolean;
+  busy: boolean;
+  locked: boolean;
+  ask: Ask | null;
+  askPick: RefObject<DeferredPick | null>;
+  toast: ReturnType<typeof useToast>;
+}) {
+  const now = methods.list[methods.resolve(payM)]!;
+  /**
+   * 收款中通道变成没开、实际用的方式（不管是默认的还是自己选的）从扫码支付换成了别的：这之后第一次回车只提示、不收、不自动结账，
+   * 免得「F12、回车、扫码」的习惯把整单记成现金结掉（审稿 2026-12-01）。收银员自己换一种（payM 不再是 null）就不用再确认
+   */
+  const [confirm, setConfirm] = useState(false);
+  const prev = useRef({ id: now.id, scanOff: methods.scanOff });
+  useEffect(() => {
+    const was = prev.current;
+    if (was.scanOff === methods.scanOff) return;
+    const r = payChannelShift({ wasId: was.id, now, paying, scanOn, stepScan: payStep?.kind === 'scan', scanWaiting, scanOff: methods.scanOff });
+    if (payM !== null && (!methods.list[payM] || methods.offOf(methods.list[payM]))) setPayM(null);
+    if (r.dropStep) {
+      setPayStep(null);
+      setPayText('');
+    }
+    if (r.confirm !== undefined) setConfirm(r.confirm);
+    if (r.toast) toast(r.toast);
+    // 只跟着通道状态走；was 是上一次画的时候实际用的那一种（下面那个 effect 每次画完记一下）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [methods.scanOff]);
+  useEffect(() => {
+    prev.current = { id: now.id, scanOff: methods.scanOff };
+  });
+  /**
+   * 扫码通道没开的店：收银员没自己选过收款方式（默认的人民币现金），这一次收款第一次回车只提示、不收。
+   * 原来「F12、回车」进的是等待扫码，现在默认是现金，一样的按法会一下把整单记成现金结掉（审稿 2026-12-01 nice 4，前端线定：先确认）
+   */
+  const offOk = useRef(false);
+  useEffect(() => {
+    if (!paying) {
+      setConfirm(false);
+      offOk.current = false;
+    }
+  }, [paying]);
+
+  /** 收款时回车（不在等扫码 / 等 POS 那一步时）先过这一道：返回 true = 只提示了一句，这一笔不收 */
+  const payHold = (text: string): boolean => {
+    if (confirm && payM === null) {
+      setConfirm(false);
+      offOk.current = true;
+      toast({ tone: 'info', title: `确认用「${now.label}」收：再按一次回车`, body: '扫码通道刚变成没开，收款方式是自动换的；不是这种就 ⌥数字 或 ↑↓ 换一种' });
+      return true;
+    }
+    if (payM === null && methods.loading) {
+      toast({ tone: 'info', title: '正在查扫码通道开没开，这一笔先没收', body: '稍等就好；急的话先 ⌥数字 或 ↑↓ 自己选一种再回车' });
+      return true;
+    }
+    // 敲了金额的是收银员自己定的，不再问；只拦空着回车（= 整单按默认方式收齐）
+    if (payM === null && methods.scanOff && !offOk.current && !text.trim()) {
+      offOk.current = true;
+      toast({ tone: 'info', title: `确认用「${now.label}」收：再按一次回车`, body: `${methods.scanOff}。不是这种就 ⌥数字 或 ↑↓ 换一种` });
+      return true;
+    }
+    if (now.id !== 'scan' && AUTH_CODE_PATTERN.test(text.trim().replace(/\s/g, ''))) {
+      setPayText('');
+      toast({ tone: 'error', title: `这像是付款码，「${now.label}」没有收`, body: methods.scanOff ?? '要扫码收先选「扫码支付」再回车' });
+      return true;
+    }
+    return false;
+  };
+
+  useFrontlineAltKeys((k) => {
+    if (!paying) return false;
+    askPick.current?.cancel();
+    // 收款明细（旧版 PaymentsSection）展开着：照它按钮上写的 ⌥数字 加第几种；它自己挂的 ⌥ 监听排在后面收不到，这里替它点
+    const btns = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="pay-extra"] button[data-paykey]')];
+    const rows = btns.length ? btns.map((b) => ({ label: (b.textContent ?? '').replace(/⌥\d$/, '').trim(), disabled: b.disabled })) : null;
+    const r = payAltKey(k, { methods, payStep, busy, locked, asking: ask?.title ?? null, rows });
+    if ('pick' in r) setPayM(r.pick);
+    else if ('row' in r) {
+      const b = btns[r.row]!;
+      const root = b.parentElement?.parentElement;
+      b.click();
+      // 新加的那一笔在列表最后：光标放到它的金额框（同 PaymentsSection）
+      requestAnimationFrame(() => root?.querySelector<HTMLInputElement>('ul > li:last-child input')?.focus());
+    } else toast({ tone: 'info', title: r.text, body: r.body });
+    return true;
+  });
+  return { payHold };
+}

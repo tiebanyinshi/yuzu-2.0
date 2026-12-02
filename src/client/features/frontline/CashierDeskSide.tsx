@@ -41,6 +41,7 @@ export function CashierDeskTeam({
   primary,
   cursor,
   now,
+  onDrop,
 }: {
   v: VisitDetail | null;
   open: boolean;
@@ -56,6 +57,8 @@ export function CashierDeskTeam({
   payByMap: Record<number, number>;
   codeOf: (id: number) => string;
   nowAmount: (id: number) => number | null;
+  /** 放下这一组（这次不买单），和按两次 Esc 一样 */
+  onDrop: () => void;
   board: ReturnType<typeof useBoard>;
   matches: BoardTag[];
   inStore: BoardTag[];
@@ -98,7 +101,7 @@ export function CashierDeskTeam({
                   </label>
                   <button
                     type="button"
-                    onClick={() => (m.merged ? toast({ tone: 'info', title: `${m.tagCode} 是并单带进来的`, body: '这里只一起结；要看它的明细，单独敲牌号打开' }) : select(m.visitId))}
+                    onClick={() => (m.merged ? toast({ tone: 'info', title: `${m.tagCode} 是加进这次结账的`, body: '这里只一起结；要单独看它的明细，先放下这组再敲牌号' }) : select(m.visitId))}
                     aria-pressed={current}
                     className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-3 text-left"
                     data-testid={`team-tag-${m.tagCode}`}
@@ -106,7 +109,8 @@ export function CashierDeskTeam({
                     <span className="min-w-0 flex-1">
                       <span className="num block text-[18px] leading-tight font-bold">{m.tagCode}</span>
                       <span className="block truncate text-[12px] text-ink-3">
-                        {m.merged && <span className="mr-1 rounded-sm bg-yuzu-soft px-1 font-bold text-yuzu-deep">并单</span>}
+                        {m.merged && <span className="mr-1 rounded-sm bg-yuzu-soft px-1 font-bold text-yuzu-deep">加入本单</span>}
+                        {inStore.find((t) => t.visit?.id === m.visitId)?.visit?.awaySince && <span className="mr-1 rounded-sm bg-clay-soft px-1 font-bold text-clay">外出</span>}
                         {payByMap[m.visitId] && <span className="mr-1 rounded-sm bg-yuzu-soft px-1 font-bold text-yuzu-deep">由 {codeOf(payByMap[m.visitId]!)} 代付</span>}
                         {m.label} · {m.lineCount > 0 ? `${m.lineCount} 项` : '只有门票'}
                       </span>
@@ -119,6 +123,15 @@ export function CashierDeskTeam({
                 </li>
               );
             })}
+            {q && (
+              <li className="rounded-[10px] border border-dashed border-line-strong px-3 py-2 text-[12.5px] text-ink-2" data-testid="team-scan-hint">
+                {primary?.visit
+                  ? mates.some((m) => m.visitId === primary.visit!.id)
+                    ? `回车切到手牌 ${primary.code}（已在这次结账里）`
+                    : `回车把手牌 ${primary.code} 加进这次结账`
+                  : `在店的手牌里没有「${q}」`}
+              </li>
+            )}
           </ul>
         ) : board.isPending ? (
           <Skeleton className="h-40" />
@@ -160,10 +173,25 @@ export function CashierDeskTeam({
           </ul>
         )}
       </div>
-      {v && open && mates.length > 1 && (
-        <p className="border-t border-line px-4 py-2 text-[12px] text-ink-3">
-          <Kbd>Tab</Kbd> 换手牌 · <Kbd>空格</Kbd> 这张结 / 不结
-        </p>
+      {v && open && (
+        <div className="relative z-[1] flex flex-wrap items-center gap-x-2 gap-y-1 rounded-b-[14px] border-t border-line bg-card px-4 py-2 text-[12px] text-ink-3">
+          {mates.length > 1 && (
+            <span>
+              <Kbd>Tab</Kbd> 换手牌 · <Kbd>空格</Kbd> 这张结 / 不结
+            </span>
+          )}
+          {/* 结账中唯一的退出方式（需求方 2026-12-01）：这个按钮，或按两次 Esc */}
+          <button
+            type="button"
+            onClick={onDrop}
+            title="这次不买单：滴过的手牌都清掉，账照旧挂在手牌上"
+            className="tap relative ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line px-2.5 font-semibold whitespace-nowrap text-ink-2 hover:border-line-strong"
+            data-testid="team-drop"
+          >
+            放下这组 <Kbd>Esc</Kbd>
+            <Kbd>Esc</Kbd>
+          </button>
+        </div>
       )}
     </section>
   );
@@ -330,14 +358,6 @@ export function CashierDeskReceipt({
                     </dd>
                   </div>
                 ))}
-              {!paying && depositOffset > 0 && (
-                <div className="flex justify-between gap-2">
-                  <dt className="text-ink-3">押金抵扣</dt>
-                  <dd>
-                    <Money cents={-depositOffset} signed />
-                  </dd>
-                </div>
-              )}
               {paying && pay.memberDiscount && (
                 <div className="flex justify-between gap-2">
                   <dt className="text-ink-3">会员折扣 · {pay.memberDiscount.name}</dt>
@@ -364,7 +384,12 @@ export function CashierDeskReceipt({
             <Money cents={paying ? (pay.remaining === 0 && change > 0 ? change : Math.max(0, pay.remaining ?? 0)) : (dueShown ?? 0)} size="key" className="text-[22px]" />
           </div>
           {paying && <p className="mt-0.5 text-right text-[12px] text-ink-3">应收 {due !== null ? formatYuan(due) : '—'}</p>}
-          {!paying && depositSurplus > 0 && <p className="mt-0.5 text-right text-[12px] text-ink-3">押金多 {formatYuan(depositSurplus)}，结账时退给客人</p>}
+          {!paying && depositOffset > 0 && (
+            <p className="mt-0.5 text-right text-[12px] text-ink-3" data-testid="receipt-deposit">
+              押金 {formatYuan(depositOffset)} 结账时抵{depositSurplus > 0 ? `，多 ${formatYuan(depositSurplus)} 退给客人` : `，还要收 ${formatYuan(Math.max(0, (dueShown ?? 0) - depositOffset))}`}
+              （押金不是结账，离场要走完收款）
+            </p>
+          )}
         </div>
       )}
     </section>
