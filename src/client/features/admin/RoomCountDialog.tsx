@@ -38,9 +38,8 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
   const invalidate = useInvalidateSpaces();
   const ledger = useSpaceLedger();
   const [businessType, setBusinessType] = useState(category.businessTypes[0] ?? '');
-  // 现有几间（Codex 审查 582c463）：先用打开时的数，预览回来以后以服务端读到的为准——
-  // 别人在这期间加了或停了同业态的房间，「设成几间」= 最新的现有 + 新建，新建的间数始终等于填的数
-  const [current, setCurrent] = useState(counts.get(businessType) ?? 0);
+  // 现有几间只用来显示：交给服务端的是「新建几间」（add），设成几间由服务端按它读到的现有数算（Codex 审查 582c463、1fd308e）
+  const opened = counts.get(businessType) ?? 0;
   const [add, setAdd] = useState(1);
   const [floorId, setFloorId] = useState<number | null>(null);
   const [zoneId, setZoneId] = useState<number | null>(null);
@@ -58,7 +57,6 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
     setPrefix(d.prefix);
     setNamePrefix(d.namePrefix);
     setAdd(1);
-    setCurrent(counts.get(businessType) ?? 0);
     setStart('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [businessType]);
@@ -73,13 +71,12 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
   }, [ledger.data, businessType]);
   const zones = (ledger.data?.zones ?? []).filter((z) => z.active && z.floorId === floorId);
 
-  const n = current + add;
   const st = intOrNull(start);
   const cap = capacity;
   const valid = businessType && floorId !== null && /^[A-Za-z]{1,4}$/.test(prefix.trim()) && !Number.isNaN(st);
   const body = {
     businessType,
-    target: n,
+    add,
     floorId,
     zoneId,
     prefix: prefix.trim().toUpperCase(),
@@ -100,12 +97,8 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
     enabled: !!valid && debounced === bodyKey,
     retry: false,
   });
-  useEffect(() => {
-    if (preview.data && preview.data.businessType === businessType && preview.data.current !== current) setCurrent(preview.data.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preview.data]);
-  // 预览的现有数与这里用的对不上时（刚同步了最新的数，新的预览还在路上）不给保存
-  const p = valid && debounced === bodyKey && preview.data?.current === current ? preview.data : undefined;
+  const p = valid && debounced === bodyKey ? preview.data : undefined;
+  const current = p?.current ?? opened;
 
   const save = async () => {
     if (!p || !p.create || p.taken.length) return;
