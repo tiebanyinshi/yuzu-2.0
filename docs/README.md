@@ -18,6 +18,8 @@
 - [`COMMANDS.md`](COMMANDS.md)：常用命令
 - [`CONVENTIONS.md`](CONVENTIONS.md)：开发约定（专题）
 - [`TESTING.md`](TESTING.md)：测试与 CI（飞书需求 RQ-008，v0.7.18 定稿；2026-11-20 改成按改动与风险挑选，见第 6 节；8.3.6 瘦身提速，见第 7 节）
+- [`REVIEW.md`](REVIEW.md)：代码审查（店主 2026-12-02：灵活、快速、自适应，以瘦身为主，省 token）
+- [`COLLAB.md`](COLLAB.md)：协作约定（专题）：分工、需求来源、分支与 PR、合并、版本标签、评论
 - [`ROADMAP.md`](ROADMAP.md)：柚子 yuzu 推进路线（ROADMAP）
 - [`PENDING_DECISIONS.md`](PENDING_DECISIONS.md)：待确认经营事项
 - [`GOVERNANCE.md`](GOVERNANCE.md)：工程治理 · 让 AI 能长期开发 yuzu（三期）
@@ -41,7 +43,6 @@
 - [`CANTEEN.md`](CANTEEN.md)：员工食堂 · 柚子饭堂
 - [`CASHIER.md`](CASHIER.md)：收银完善（v0.7.6 起）
 - [`CASHIER_MERGE.md`](CASHIER_MERGE.md)：收银合并：把同事做的收银员工作台对照进柚子
-- [`COLLAB.md`](COLLAB.md)：协作约定（专题）：分工、需求来源、分支与 PR、合并、版本标签、评论
 - [`CONCIERGE.md`](CONCIERGE.md)：管家部 · 8.0.12
 - [`CONCIERGE_LINKS.md`](CONCIERGE_LINKS.md)：管家部与会员、资源系统联动
 - [`CONTRACTS.md`](CONTRACTS.md)：合同与法务审查（v0.7.31）

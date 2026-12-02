@@ -20,42 +20,14 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { estimate, loadTimings, pack, shardCount } from './ci/shards.mjs';
-import { AFFECT_DEPTH, ALWAYS, AREAS, BROAD_KEYWORDS, BROAD_SHARE, CANTEEN, DATA_WRITE_PATTERNS, DATA_WRITE_TESTS, DOCS_ONLY, HIGH_RISK, HUBS, MP_PACKAGE } from './test-plan.config.mjs';
+import { AFFECT_DEPTH, ALWAYS, AREAS, BROAD_KEYWORDS, BROAD_SHARE, CANTEEN, DATA_WRITE_TESTS, HUBS, PACKAGE_JOBS } from './test-plan.config.mjs';
+import { classifyFile, hasDataWrite, matchAny } from './plan-rules.mjs';
+
+// 归类与匹配的规则放在 plan-rules.mjs（不要依赖，审查名额的工作流不装依赖也能用），这里照旧导出给用例与别的脚本
+export { classifyFile, globToRegExp, hasDataWrite, matchGlob } from './plan-rules.mjs';
 import { matchesKeyword, needsDatabase, resolveImport, runtimeImports } from './test-tiers.mjs';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
-
-/** glob → 正则：** 跨目录，* 与 ? 不跨目录 */
-export function globToRegExp(glob) {
-  let re = '';
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === '*' && glob[i + 1] === '*') {
-      re += glob[i + 2] === '/' ? '(?:.*/)?' : '.*';
-      i += glob[i + 2] === '/' ? 2 : 1;
-    } else if (c === '*') re += '[^/]*';
-    else if (c === '?') re += '[^/]';
-    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  }
-  return new RegExp(`^${re}$`);
-}
-
-const globCache = new Map();
-export function matchGlob(file, glob) {
-  if (!globCache.has(glob)) globCache.set(glob, globToRegExp(glob));
-  return globCache.get(glob).test(file);
-}
-const matchAny = (file, globs) => globs.some((g) => matchGlob(file, g));
-
-/** 一个改动文件的风险：high（全量）/ docs（不跑运行时用例）/ mp（只跑小程序 job）/ code（按影响挑） */
-export function classifyFile(file) {
-  for (const rule of HIGH_RISK) if (matchGlob(file, rule.glob) && !(rule.unless && rule.unless.test(file))) return { level: 'high', why: rule.why };
-  if (matchAny(file, MP_PACKAGE)) return { level: 'mp', why: '小程序包（只跑小程序 job）' };
-  if (matchAny(file, DOCS_ONLY)) return { level: 'docs', why: '文档' };
-  if (/^(src|tests|e2e|e2e-canteen|scripts)\//.test(file)) return { level: 'code', why: '代码' };
-  // 认不出来的（根目录的新文件等）：拿不准就全量
-  return { level: 'high', why: '认不出归属（拿不准按全量）' };
-}
 
 /**
  * 改到的文件 → 模块名（找沾边的用例用）：目录下的文件给目录名和文件名两个；
@@ -139,12 +111,6 @@ export function affectedBy(changed, graph, hubs = HUBS, depth = AFFECT_DEPTH) {
   return seen;
 }
 
-/** 这段改动（增删的行）里有没有写数据的语句 */
-export function hasDataWrite(diffText) {
-  const lines = diffText.split('\n').filter((l) => /^[+-](?![+-])/.test(l));
-  return lines.some((l) => DATA_WRITE_PATTERNS.some((p) => p.test(l)));
-}
-
 /**
  * 计划（纯函数，方便单测）。
  * input: { changed: string[], diffs: { [file]: string }, tests: string[], unitTests: string[], specs: string[],
@@ -160,7 +126,7 @@ export function makePlan(input) {
   const canteen = changed.some((f) => matchAny(f, CANTEEN));
 
   let risk = 'docs';
-  if (perFile.length && perFile.every((f) => f.level === 'mp')) risk = 'mp';
+  if (perFile.length && perFile.every((f) => f.level === 'mp' || f.level === 'staffmp')) risk = 'mp';
   if (code.length) risk = dataWrites.length ? 'data' : 'code';
   if (high.length) risk = 'high';
 
@@ -261,6 +227,13 @@ export function makePlan(input) {
   plan.e2e = e2eAll ? { all: true, units: [...e2eUnits] } : { all: false, units: e2eUnits.filter((u) => e2eFiles.has(u.file)) };
   if (integrationAll || e2eAll) plan.jobs.demo = plan.jobs.demo || e2eAll;
   return plan;
+}
+
+/** 两个小程序 job 跑不跑（docs/REVIEW.md 第 6 节）：全量时都跑；否则改到自己的包或共用类型才跑 */
+export function packageJobs(changed, full) {
+  const out = {};
+  for (const [job, globs] of Object.entries(PACKAGE_JOBS)) out[job] = Boolean(full) || changed.some((f) => matchAny(f, globs));
+  return out;
 }
 
 /** 文件名与尺寸名会拼进 CI 的命令行：只认字母、数字、中文与 ./_-，别的一律拒绝 */
@@ -428,7 +401,7 @@ export function collectRepo({ base, head }) {
 
 // ───────────────────────── 输出 ─────────────────────────
 
-const RISK_LABEL = { docs: '只改文档', mp: '只改小程序包', code: '一般代码', data: '数据写入', high: '高风险（全量）' };
+const RISK_LABEL = { docs: '只改文档', mp: '只改小程序包（顾客或员工小程序）', code: '一般代码', data: '数据写入', high: '高风险（全量）' };
 
 export function describePlan(plan, shards) {
   const lines = [];
@@ -507,6 +480,13 @@ function main() {
     set('upgrade', String(plan.jobs.upgrade));
     set('demo', String(plan.jobs.demo));
     set('canteen', String(plan.jobs.canteen));
+    // 两个小程序 job（docs/REVIEW.md 第 6 节）：没改到自己的包与共用类型就不跑
+    const pkg = packageJobs(
+      plan.changed.map((f) => f.file),
+      plan.full,
+    );
+    set('miniprogram', String(pkg.miniprogram));
+    set('staffmp', String(pkg.staffmp));
   }
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### 测试计划\n\n\`\`\`\n${text}\n\`\`\`\n`);
 }
