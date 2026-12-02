@@ -357,11 +357,12 @@ test.describe('8.1.16 房态中心', () => {
       await expect(page).toHaveURL(/\/room-center\?tab=hotel/);
       await expect(page.getByTestId('room-center')).toHaveAttribute('data-tab', /^c\d+$/);
 
-      // ⑩ 店主：后台「空间台账 → 房态中心房型」；房态中心顶上的「房型配置」带过去
+      // ⑩ 店主：后台「空间台账 → 房态中心房型」；房态中心不放「房型配置」入口（店主 2026-12-02）
       await relogin(page, 'linlan');
       await page.goto('/crm/room-center');
-      await page.getByTestId('rc-admin-link').click();
-      await expect(page).toHaveURL(/\/admin\/spaces\/room-categories/);
+      await expect(page.getByTestId('room-center')).toBeVisible();
+      await expect(page.getByText('房型配置')).toHaveCount(0);
+      await page.goto('/admin/spaces/room-categories');
       await expect(page.getByTestId('room-categories')).toContainText('SPA 房');
       await page.getByTestId('room-category-edit-SPA 房').click();
       const dlg = page.getByTestId('room-category-dialog');
@@ -370,11 +371,9 @@ test.describe('8.1.16 房态中心', () => {
       await dlg.getByTestId('room-category-source-hotel').click();
       await expect(page.getByTestId('room-category-save')).toBeDisabled();
       await page.keyboard.press('Escape');
-      // 设数量（店主 2026-11-24：休息大厅设几个床位）：只预览、不保存（不改演示数据）
+      // 批量建房间（店主 2026-11-24 设数量，2026-12-02 改成填新建几间）：只预览、不保存（不改演示数据）
       await page.getByTestId('room-category-count-休息大厅').click();
-      const target = page.getByTestId('room-count-target');
-      const now = Number(await target.inputValue());
-      await target.fill(String(now + 3));
+      await page.getByTestId('room-count-target').fill('3');
       await expect(page.getByTestId('room-count-preview')).toContainText('新建 3 间');
       await expect(page.getByTestId('room-count-save')).toHaveText('新建 3 间');
       await expectFits(page);

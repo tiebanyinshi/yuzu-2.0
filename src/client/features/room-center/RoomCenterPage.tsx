@@ -13,9 +13,9 @@
 //   · 当天的预约单（8.1.44，《前台系统开发》）：筛选条下面列今天的技师、派对房、客房预约（TodayBookings，只读）。
 
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BedDouble, History, LayoutGrid, Map as MapIcon, MoonStar, Settings2 } from 'lucide-react';
+import { BedDouble, History, LayoutGrid, Map as MapIcon, MoonStar } from 'lucide-react';
 import type { BookingDetail } from '@shared/bookings';
 import {
   arrangeRooms,
@@ -322,15 +322,7 @@ function RoomCenterBody() {
             大厅开单
           </Button>
         )}
-        {(can('settings.manage') || can('catalog.manage')) && (
-          <Link
-            to="/admin/spaces/room-categories"
-            className="flex h-11 items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-ink-2 hover:bg-paper-2 hover:text-ink"
-            data-testid="rc-admin-link"
-          >
-            <Settings2 className="size-4" /> 房型配置
-          </Link>
-        )}
+        {/* 房型配置的入口不放在房态中心（店主 2026-12-02）：在后台「空间台账 → 房态中心房型」里配 */}
       </div>
 
       {view === 'map' ? (
