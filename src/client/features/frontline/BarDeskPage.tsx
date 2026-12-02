@@ -250,8 +250,9 @@ function BarDesk() {
     if (blocked()) return;
     const label = labelOf(t);
     let plan = advancePlan(t);
-    // 没等叫的几杯已经做好、要取餐的，直接推，不问起不起做
-    if (t.state === 'queued' && t.held.length && !('action' in plan && plan.action === 'serve')) {
+    // 没等叫的几杯已经做好的（serve）：能起做的照样问（起做等叫的，或只取做好的）；不能起做的直接取（Codex 审查 8ad0089 修后自查）
+    const serving = 'action' in plan && plan.action === 'serve';
+    if (t.state === 'queued' && t.held.length && (!serving || canOrder)) {
       const free = 'cups' in plan ? plan.cups.length : 0;
       const unit = t.outlet === 'fruit' ? '份' : '杯';
       // 起做 = 把等叫关掉（POST /api/dining/items/flags 要「餐饮点单」）：只有厨房出品的照旧版厨房屏，等点单的同事起做
@@ -261,7 +262,7 @@ function BarDesk() {
         prompt: canOrder ? '点单时按了 F2 等叫：客人叫了再做。现在起做吗？' : '点单时按了 F2 等叫：客人叫了再做。等叫要点单的同事在点单页或这里起做',
         options: [
           ...(canOrder ? [{ label: '起做（取消等叫）', sub: t.held.map((k) => k.name).join('、'), value: 'all' }] : []),
-          ...(free ? [{ label: '只做没等叫的', sub: `${free} ${unit}`, value: 'free' }] : []),
+          ...(free ? [{ label: serving ? '只取没等叫的' : '只做没等叫的', sub: serving ? `${free} ${unit}做好了，客人取走` : `${free} ${unit}`, value: 'free' }] : []),
           { label: '先不做', sub: '等客人叫', value: 'wait' },
         ],
       });

@@ -367,6 +367,7 @@ export function TagPendingPanel({
   busy,
   onCheck,
   onResend,
+  canResend,
   onVoid,
   onDismiss,
 }: {
@@ -374,6 +375,8 @@ export function TagPendingPanel({
   busy: boolean;
   onCheck: () => void;
   onResend: (p: LockerDeskPending) => void;
+  /** 能不能按原内容重提：只有这个页面这次打开以后、现在登录的人自己记的 */
+  canResend: (p: LockerDeskPending) => boolean;
   onVoid: () => void;
   onDismiss: (p: LockerDeskPending) => void;
 }) {
@@ -386,13 +389,14 @@ export function TagPendingPanel({
         {list.map((p) => (
           <li key={p.id} className="rounded-[10px] border border-line bg-paper-2 px-3 py-2">
             <p className="text-[13px] font-semibold">
-              {TAG_OP_LABELS[p.op]} {p.code}（{p.reason}）· {formatTime(p.at)}
+              {TAG_OP_LABELS[p.op]} {p.code}（{p.reason}）· {formatTime(p.at)} · {p.staffName || '同事'}记的
             </p>
+            {!canResend(p) && <p className="text-[12px] text-ink-3">不是这个页面这次打开以后你自己记的：只能查回或核对过点「已核对」；要改柜子，核对后重新做一遍</p>}
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               <button type="button" className={btn} disabled={busy} onClick={onCheck} data-testid="locker-pending-check">
                 查回
               </button>
-              <button type="button" className={btn} disabled={busy} onClick={() => onResend(p)} data-testid="locker-pending-resend">
+              <button type="button" className={btn} disabled={busy || !canResend(p)} onClick={() => onResend(p)} data-testid="locker-pending-resend">
                 按原内容重提
               </button>
               <button type="button" className={btn} onClick={onVoid}>

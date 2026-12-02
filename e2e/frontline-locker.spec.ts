@@ -249,6 +249,23 @@ test.describe('前端线 · 柜况（新版）', () => {
       await page.getByTestId('locker-pending-dismiss').click();
       await expect(recent).toContainText('已核对：锁定 EZ96101');
       await expect(page.getByTestId('locker-pending')).toHaveCount(0);
+      // 本机记录谁都能改：塞进去的一笔（写着是别人记的）列出来、挡着写操作，但不能按原内容重提，只能查回或「已核对」（Codex 安全审查）。
+      // 用「锁定」：柜子没锁，手牌板刷新核对不会把它当做成了去掉
+      const tagId = (await tagOf(page, 'EZ96101'))!.id;
+      const me = (await (await page.request.get('/api/auth/me')).json()) as { store: { id: number } };
+      await page.evaluate(
+        ([id, store, at]) =>
+          localStorage.setItem(
+            'yuzu.frontline.lockerDesk.pending',
+            JSON.stringify([{ id: '9d1e28ba-2fa1-11d2-883f-0016d3cca427', storeId: store, staffId: 1, staffName: '店主', tagId: id, code: 'EZ96101', op: 'lock', reason: '别人塞的', at }]),
+          ),
+        [tagId, me.store.id, new Date().toISOString()] as const,
+      );
+      await page.reload();
+      await expect(page.getByTestId('locker-pending')).toContainText('锁定 EZ96101（别人塞的）');
+      await expect(page.getByTestId('locker-pending-resend')).toBeDisabled();
+      await page.getByTestId('locker-pending-dismiss').click();
+      await expect(page.getByTestId('locker-pending')).toHaveCount(0);
     } finally {
       await tearDown(page);
     }

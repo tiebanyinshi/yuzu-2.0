@@ -8,8 +8,10 @@
  * 或核对过了点「已核对」去掉。「确认作废」要服务端登记作废编号，接口清单第 5 项。
  *
  * 本机记录只存要做什么（哪一项、哪个柜、原因）和谁记的，不存请求地址与内容；读出来逐条校验，对不上格式的丢掉；
- * 重提时按这几项重新生成请求（lockerDeskModel.ts 的 tagOpRequest），只列、只让记这一笔的那位员工处理，
- * 换了账号登录看不到、也重提不了别人记的（Codex 安全审查：同一台电脑上别人塞一条记录，经理一点「按原内容重提」就解了别的柜）。
+ * 重提时按这几项重新生成请求（lockerDeskModel.ts 的 tagOpRequest）。
+ * 本店的每一笔都列出来、都挡着柜子上的写操作（换班、换账号的同事也看得到，不会接着去动同一个柜）；谁都能查回、点「已核对」。
+ * 「按原内容重提」只给这个页面这一次打开以后、由现在登录的这位员工自己记下的那几笔：本机记录谁都能改，
+ * 写着谁记的不能当凭据，只认页面内存里记着的（Codex 安全审查：同一台电脑上别人塞一条记录，经理一点「按原内容重提」就解了别的柜）。
  */
 import { useSyncExternalStore } from 'react';
 import type { TagOp } from './lockerDeskModel';
@@ -19,8 +21,9 @@ const OPS: readonly TagOp[] = ['lock', 'unlock', 'repair', 'fixed', 'pause', 're
 export interface LockerDeskPending {
   id: string;
   storeId: number;
-  /** 记这一笔的员工：只有他能看到、重提、点「已核对」 */
+  /** 记这一笔的员工（列出来给人看；能不能重提不看它，看 canResend） */
   staffId: number;
+  staffName: string;
   tagId: number;
   code: string;
   op: TagOp;
@@ -44,6 +47,8 @@ export function isPending(v: unknown): v is LockerDeskPending {
     /^[0-9a-f-]{8,64}$/i.test(p.id) &&
     posInt(p.storeId) &&
     posInt(p.staffId) &&
+    typeof p.staffName === 'string' &&
+    p.staffName.length <= 40 &&
     posInt(p.tagId) &&
     typeof p.code === 'string' &&
     /^[0-9A-Za-z-]{1,20}$/.test(p.code) &&
@@ -53,7 +58,8 @@ export function isPending(v: unknown): v is LockerDeskPending {
     p.reason.trim().length > 0 &&
     p.reason.length <= 200 &&
     typeof p.at === 'string' &&
-    Number.isFinite(Date.parse(p.at))
+    Number.isFinite(Date.parse(p.at)) &&
+    Date.parse(p.at) <= Date.now() + 5 * 60_000
   );
 }
 
@@ -88,9 +94,16 @@ function persist(list: LockerDeskPending[]): boolean {
   }
 }
 
+/** 这个页面这一次打开以后自己记下的几笔：编号 → 记的员工（只在内存里，本机记录改不了它） */
+const ours = new Map<string, number>();
+
+/** 这一笔能不能由现在登录的这位员工按原内容重提 */
+export const canResend = (p: Pick<LockerDeskPending, 'id'>, staffId: number) => ours.get(p.id) === staffId;
+
 export const lockerDeskPending = {
   /** 发请求以前记下；存不了（或读回对不上）返回 false，调用方不发 */
   add(p: LockerDeskPending): boolean {
+    ours.set(p.id, p.staffId);
     return persist([...readAll().filter((x) => x.id !== p.id), p]);
   },
   /** 此刻本机记着的（不经渲染） */
@@ -120,10 +133,10 @@ function subscribe(fn: () => void) {
   };
 }
 
-/** 这位员工在这家店记的、还没核对的几笔（换店、换账号登录都只列自己的） */
-export const mine = (list: readonly LockerDeskPending[], storeId: number, staffId: number) => list.filter((p) => p.storeId === storeId && p.staffId === staffId);
+/** 这家店没核对的几笔（换店登录只列本店的；谁记的都列） */
+export const ofStore = (list: readonly LockerDeskPending[], storeId: number) => list.filter((p) => p.storeId === storeId);
 
-export function useLockerDeskPending(storeId: number, staffId: number): LockerDeskPending[] {
+export function useLockerDeskPending(storeId: number): LockerDeskPending[] {
   const all = useSyncExternalStore(subscribe, readAll, readAll);
-  return mine(all, storeId, staffId);
+  return ofStore(all, storeId);
 }

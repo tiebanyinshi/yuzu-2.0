@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { LockerSelectView } from '../src/shared/lockers';
-import { isPending, mine } from '../src/client/features/frontline/lockerDeskPending';
+import { canResend, isPending, lockerDeskPending, ofStore } from '../src/client/features/frontline/lockerDeskPending';
 import {
   afterText,
   countStates,
@@ -133,8 +133,18 @@ describe('锁牌、报修、暂停的结果待确认', () => {
 });
 
 describe('柜况「结果待确认」的本机记录（Codex 安全审查）', () => {
-  const ok = { id: '1b4e28ba-2fa1-11d2-883f-0016d3cca427', storeId: 1, staffId: 7, tagId: 12, code: 'A8012', op: 'lock', reason: '客人说丢了', at: '2026-12-02T12:00:00.000Z' };
-  it('只认格式对的：不存请求地址与内容，项目只能是那六种，柜号、原因有长度', () => {
+  const ok = {
+    id: '1b4e28ba-2fa1-11d2-883f-0016d3cca427',
+    storeId: 1,
+    staffId: 7,
+    staffName: '小王',
+    tagId: 12,
+    code: 'A8012',
+    op: 'lock' as const,
+    reason: '客人说丢了',
+    at: '2026-12-02T12:00:00.000Z',
+  };
+  it('只认格式对的：不存请求地址与内容，项目只能是那六种，柜号、原因有长度，时间不在以后', () => {
     expect(isPending(ok)).toBe(true);
     expect(isPending({ ...ok, op: 'delete' })).toBe(false);
     expect(isPending({ ...ok, staffId: undefined })).toBe(false);
@@ -142,10 +152,18 @@ describe('柜况「结果待确认」的本机记录（Codex 安全审查）', (
     expect(isPending({ ...ok, code: 'A8012/../unlock' })).toBe(false);
     expect(isPending({ ...ok, reason: ' ' })).toBe(false);
     expect(isPending({ ...ok, at: 'later' })).toBe(false);
+    expect(isPending({ ...ok, at: new Date(Date.now() + 86_400_000).toISOString() })).toBe(false);
     expect(isPending(null)).toBe(false);
   });
-  it('只列这位员工在这家店记的（换账号登录看不到、重提不了别人记的）', () => {
-    const list = [ok, { ...ok, id: 'b', staffId: 8 }, { ...ok, id: 'c', storeId: 2 }].filter(isPending);
-    expect(mine(list, 1, 7).map((p) => p.id)).toEqual([ok.id]);
+  it('本店的都列出来（换班的同事也看得到）；按原内容重提只认这个页面自己记下、现在登录的这位', () => {
+    const list = [ok, { ...ok, id: 'b0000000-0000', staffId: 8 }, { ...ok, id: 'c0000000-0000', storeId: 2 }].filter(isPending);
+    expect(ofStore(list, 1).map((p) => p.id)).toEqual([ok.id, 'b0000000-0000']);
+    // 本机记录里写着是 7 号记的，但不是这个页面记下的：不能重提
+    expect(canResend(ok, 7)).toBe(false);
+    const own = { ...ok, id: '2c4e28ba-2fa1-11d2-883f-0016d3cca427' };
+    lockerDeskPending.add(own);
+    expect(canResend(own, 7)).toBe(true);
+    expect(canResend(own, 8)).toBe(false);
+    lockerDeskPending.remove(own.id);
   });
 });

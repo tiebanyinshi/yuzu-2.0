@@ -64,7 +64,7 @@ import {
   type TagOp,
   type ZoneKey,
 } from './lockerDeskModel';
-import { lockerDeskPending, mine, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
+import { canResend, lockerDeskPending, ofStore, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
 import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, type Act, type Recent } from './lockerDeskSide';
 import { createDigitHold } from './roomDeskModel';
 
@@ -139,8 +139,8 @@ function LockerDesk() {
 
   // ── 锁定、报修、暂停：没有操作编号的「结果待确认」（本机记着，手牌板刷新核对） ──
   const staffId = session.staff.id;
-  const pend = useLockerDeskPending(storeId, staffId);
-  const myPending = () => mine(lockerDeskPending.list(), storeId, staffId);
+  const pend = useLockerDeskPending(storeId);
+  const myPending = () => ofStore(lockerDeskPending.list(), storeId);
   const [pendHidden, setPendHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const blocked = () => {
@@ -197,7 +197,7 @@ function LockerDesk() {
   };
   const doTagOp = async (op: TagOp, t: BoardTag, reason: string) => {
     const req = tagOpRequest(op, t.id, reason);
-    const p: LockerDeskPending = { id: uuid(), storeId, staffId, tagId: t.id, code: t.code, op, reason, at: new Date().toISOString() };
+    const p: LockerDeskPending = { id: uuid(), storeId, staffId, staffName: session.staff.displayName.slice(0, 40), tagId: t.id, code: t.code, op, reason, at: new Date().toISOString() };
     if (!lockerDeskPending.add(p)) return say({ title: `没有${TAG_OP_LABELS[op]} ${t.code}`, body: NOT_SAVED, code: t.code, tone: 'error' });
     setBusy(true);
     try {
@@ -222,7 +222,8 @@ function LockerDesk() {
   const resend = async (p: LockerDeskPending) => {
     if (busy) return;
     // 只重提自己记的、本机记录里格式对的那一笔；按记下的「哪一项、哪个柜、原因」重新生成请求，柜号要和手牌板上这个柜对得上
-    if (!myPending().some((x) => x.id === p.id)) return no('这一笔不是你记的', '换记这一笔的同事登录处理');
+    if (!myPending().some((x) => x.id === p.id) || !canResend(p, staffId))
+      return no('这一笔不能在这里按原内容重提', '只有这个页面这次打开以后你自己记的才能重提；先查回，核对过柜子点「已核对」，要改柜子再重新做一遍');
     const now = tags.find((x) => x.id === p.tagId);
     if (!now || now.code !== p.code) return no(`对不上柜子：${p.code}`, '手牌板上找不到这个柜，或柜号变了；核对过柜子点「已核对」');
     const req = tagOpRequest(p.op, p.tagId, p.reason);
@@ -920,6 +921,7 @@ function LockerDesk() {
               busy={busy}
               onCheck={() => void checkBack()}
               onResend={(p) => void resend(p)}
+              canResend={(p) => canResend(p, staffId)}
               onVoid={() => no('确认作废：暂未开放', '锁定、报修、暂停没有操作编号，服务端还不能登记作废；核对过了点「已核对」')}
               onDismiss={(p) => {
                 lockerDeskPending.remove(p.id);
