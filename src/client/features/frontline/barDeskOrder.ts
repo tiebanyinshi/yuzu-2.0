@@ -10,7 +10,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { defaultTier, PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
-import { MAX_DISH_NOTE, type DiningGuest, type DiningReceipt, type MenuDish, type PendingDish, type TableSessionDetail } from '@shared/dining';
+import { MAX_DISH_NOTE, type DiningGuest, type DiningReceipt, type DiningReceiptOrder, type MenuDish, type PendingDish, type TableSessionDetail } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import { MAX_ORDER_NOTE, outletBlockedText } from '@shared/dining-v8115';
 import { windowsText } from '@shared/dining-v8139';
@@ -25,7 +25,8 @@ import { useFrontdeskOp } from '../frontdesk/pending';
 import { methodOptionsOf, swappableOf, tierPriceOf } from '../dining/DishOptionsDialog';
 import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
-import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, type BarOutlet } from './barDeskModel';
+import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, withCups, type BarOutlet } from './barDeskModel';
+import { afterPlaced, orderNosOf } from './placedOrder';
 import type { useAsk } from './deskKit';
 import { useSubmitLatch } from './submitLatch';
 
@@ -316,9 +317,9 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     const left = d?.remaining ?? null;
     const had = cart.filter((x) => x.dishId === l.dishId).reduce((sum, x) => sum + x.quantity, 0);
     if (delta > 0 && left !== null && had >= left) return info(`「${d?.name ?? ''}」只剩 ${left} 份`);
-    const q = l.quantity + delta;
+    const q = Math.min(99, l.quantity + delta);
     if (q <= 0) return remove();
-    setCart(cart.map((x, i) => (i === cur ? { ...x, quantity: Math.min(99, q) } : x)));
+    setCart(withCups(cart, l.key, q));
   };
   const remove = () => {
     const gone = cart[cur];
@@ -380,40 +381,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     t.kind === 'table'
       ? (await api.get<TableSessionDetail>(`/api/dining/tables/sessions/${t.sessionId}`)).pending
       : (await api.get<DiningGuest>(`/api/dining/guest?${guestParams(t.g.tagCode, null)}`)).pending;
-  /** 下单成功后补标（同点单页）：找出这次新下的出品单，按「同一杯、同样份数」对上标过的行 */
-  const applyFlags = async (t: BarTarget, before: Set<number> | null, sent: CartLine[]): Promise<string> => {
-    const marked = sent.filter((l) => !l.addonOf && FLAGS.some((f) => l[f]));
-    if (!marked.length) return '';
-    if (!before) return '等叫 / 加急 / 打包没标上（下单前没取到出品单），请按 F8 看点菜单';
-    let fresh: PendingDish[];
-    try {
-      fresh = (await pendingOf(t)).filter((p) => !before.has(p.id) && !p.addonOf).sort((a, b) => a.id - b.id);
-    } catch {
-      return '等叫 / 加急 / 打包没标上（没取到出品单），请在制作屏上核对';
-    }
-    const used = new Set<number>();
-    const ids: Record<Flag, number[]> = { hold: [], urgent: [], takeaway: [] };
-    const lost: string[] = [];
-    for (const l of sent.filter((x) => !x.addonOf)) {
-      const p = fresh.find((x) => !used.has(x.id) && x.itemId === l.dishId && x.quantity === l.quantity);
-      if (p) used.add(p.id);
-      if (!FLAGS.some((f) => l[f])) continue;
-      if (!p) lost.push(dishOf(l.dishId)?.name ?? '一杯');
-      else for (const f of FLAGS) if (l[f]) ids[f].push(p.id);
-    }
-    const said: string[] = [];
-    for (const f of FLAGS) {
-      if (!ids[f].length) continue;
-      try {
-        await api.post('/api/dining/items/flags', { ids: ids[f], [f]: true });
-        said.push(`${FLAG_LABELS[f]} ${ids[f].length} 杯已标上`);
-      } catch (e) {
-        said.push(`${FLAG_LABELS[f]}没标上：${errorMessage(e)}`);
-      }
-    }
-    if (lost.length) said.push(`「${lost.join('、')}」没对上出品单，标记没标上`);
-    return said.join('；');
-  };
+  const receiptOf = (t: BarTarget) => api.get<DiningReceipt>(`/api/dining/receipt?${t.kind === 'table' ? `session=${t.sessionId}` : `visit=${t.g.visitId}`}`);
 
   const badLine = lines.find((l) => !l.dish || unsellable(l.dish) || !allowed.includes(l.dish.outlet as BarOutlet));
   const lineProblem = !badLine
@@ -448,13 +416,12 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       ...(l.addonOf ? { addonOf: sent.findIndex((x) => x.key === l.addonOf) } : {}),
       ...(l.note ? { note: l.note } : {}),
     }));
-    let before: Set<number> | null = null;
-    if (sent.some((l) => FLAGS.some((f) => l[f]))) {
-      try {
-        before = new Set((await pendingOf(t)).map((p) => p.id));
-      } catch {
-        before = null;
-      }
+    // 下单前记下已有的出品单号：下单后认出这一次的那一张（补标记、报取餐号），不认别的终端同时下的（placedOrder.ts）
+    let before: Set<string> | null = null;
+    try {
+      before = orderNosOf(await receiptOf(t));
+    } catch {
+      before = null;
     }
     const cups = cart.filter((l) => !l.addonOf).reduce((n, l) => n + l.quantity, 0);
     const done = await op.submit((key) =>
@@ -475,17 +442,18 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
           },
     );
     if (!done) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
-    await after(t, await applyFlags(t, before, sent));
+    const placed = await afterPlaced({ before, receipt: () => receiptOf(t), pending: () => pendingOf(t), sent, nameOf: (id) => dishOf(id)?.name ?? '一杯', unit: '杯', fix: '请在制作屏上核对' });
+    await after(t, placed.marks, placed.order);
   };
-  /** 下单成了（或「结果待确认」查回是成了）：取这一单的取餐号，清空等下一位 */
-  const after = async (t: BarTarget, marks = '') => {
+  /** 下单成了（或「结果待确认」查回是成了）：报这一单的取餐号，清空等下一位。own 是下单后认出来的那一单（null = 认不出，不报）；
+   * 「结果待确认」事后确认的没有下单前的记录，照原来取点菜单最后一单 */
+  const after = async (t: BarTarget, marks = '', own?: DiningReceiptOrder | null) => {
     const outlets = BAR_OUTLETS.filter((x) => cart.some((l) => dishOf(l.dishId)?.outlet === x));
     const cups = cart.filter((l) => !l.addonOf).reduce((n, l) => n + l.quantity, 0);
     let orderNo: string | null = null;
     let pickupNo: number | null = null;
     try {
-      const r = await api.get<DiningReceipt>(`/api/dining/receipt?${t.kind === 'table' ? `session=${t.sessionId}` : `visit=${t.g.visitId}`}`);
-      const last = r.orders[r.orders.length - 1];
+      const last = own !== undefined ? own : (await receiptOf(t)).orders.at(-1);
       orderNo = last?.orderNo ?? null;
       pickupNo = last?.pickup?.no ?? null;
     } catch {

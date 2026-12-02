@@ -23,6 +23,7 @@ import {
   type DiningOutlet,
   type DiningGroupSummary,
   type DiningReceipt,
+  type DiningReceiptOrder,
   type DiningReceiptLine,
   type MenuDish,
   type PendingDish,
@@ -53,6 +54,7 @@ import { DINING_TABS } from '../dining/DiningPage';
 import { methodOptionsOf, needsOptions, swappableOf, tierPriceOf } from '../dining/DishOptionsDialog';
 import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
+import { afterPlaced, orderNosOf } from './placedOrder';
 import { useSubmitLatch } from './submitLatch';
 
 /** 点给谁：手牌（或按房号找到的客人），或者一张已开台的桌 */
@@ -637,40 +639,7 @@ export function OrderDeskPage() {
     toast({ tone: 'success', title: `「${v.line.name}」已退`, body: note });
     await loadSheet(v.t, sheet ?? undefined);
   };
-  /** 下单成功后补标：找出这一次新下的出品单，按「同一道菜、同样份数」对上单里标过的行，一种标记调一次接口 */
-  const applyFlags = async (t: Target, before: Set<number> | null, sent: CartLine[]): Promise<string> => {
-    const marked = sent.filter((l) => !l.addonOf && FLAGS.some((f) => l[f]));
-    if (!marked.length) return '';
-    if (!before) return '等叫 / 加急 / 打包没标上（下单前没取到出品单），请按 F8 到点菜单里补标';
-    let fresh: PendingDish[];
-    try {
-      fresh = (await pendingOf(t)).filter((p) => !before.has(p.id) && !p.addonOf).sort((a, b) => a.id - b.id);
-    } catch {
-      return '等叫 / 加急 / 打包没标上（没取到出品单），请按 F8 到点菜单里补标';
-    }
-    const used = new Set<number>();
-    const ids: Record<Flag, number[]> = { hold: [], urgent: [], takeaway: [] };
-    const lost: string[] = [];
-    for (const l of sent.filter((x) => !x.addonOf)) {
-      const p = fresh.find((x) => !used.has(x.id) && x.itemId === l.dishId && x.quantity === l.quantity);
-      if (p) used.add(p.id);
-      if (!FLAGS.some((f) => l[f])) continue;
-      if (!p) lost.push(dishOf(l.dishId)?.name ?? '一道菜');
-      else for (const f of FLAGS) if (l[f]) ids[f].push(p.id);
-    }
-    const said: string[] = [];
-    for (const f of FLAGS) {
-      if (!ids[f].length) continue;
-      try {
-        await api.post('/api/dining/items/flags', { ids: ids[f], [f]: true });
-        said.push(`${FLAG_LABELS[f]} ${ids[f].length} 道已标上`);
-      } catch (e) {
-        said.push(`${FLAG_LABELS[f]}没标上：${errorMessage(e)}，请按 F8 到点菜单里补标`);
-      }
-    }
-    if (lost.length) said.push(`「${lost.join('、')}」没对上出品单，标记没标上，请按 F8 到点菜单里补标`);
-    return said.join('；');
-  };
+  const receiptOf = (t: Target) => api.get<DiningReceipt>(`/api/dining/receipt?${t.kind === 'table' ? `session=${t.sessionId}` : `visit=${t.g.visitId}`}`);
   /** F5 口味备注（选中的这道）、F9 整单备注（写进这一单每道菜的出品单） */
   const lineNote = async () => {
     const l = cart[cur];
@@ -720,13 +689,11 @@ export function OrderDeskPage() {
       ...(l.customPrice ? { customPrice: l.customPrice } : {}),
       ...(l.weight ? { weight: l.weight } : {}),
     }));
-    let before: Set<number> | null = null;
-    if (sent.some((l) => FLAGS.some((f) => l[f]))) {
-      try {
-        before = new Set((await pendingOf(t)).map((p) => p.id));
-      } catch {
-        before = null;
-      }
+    let before: Set<string> | null = null; // 下单前已有的出品单号：下单后认出这一次的那一张（placedOrder.ts）
+    try {
+      before = orderNosOf(await receiptOf(t));
+    } catch {
+      before = null;
     }
     const room = t.kind === 'guest' && toRoom && !!t.g.roomNo && !t.g.deliverRoom;
     const done = await op.submit((key) =>
@@ -747,14 +714,22 @@ export function OrderDeskPage() {
           },
     );
     if (!done) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
-    await after(t, cart.length, total, await applyFlags(t, before, sent));
+    const placed = await afterPlaced({
+      before,
+      receipt: () => receiptOf(t),
+      pending: () => pendingOf(t),
+      sent,
+      nameOf: (id) => dishOf(id)?.name ?? '一道菜',
+      unit: '道',
+      fix: '请按 F8 到点菜单里补标',
+    });
+    await after(t, cart.length, total, placed.marks, placed.order);
   };
   /** 下单成了：提示挂到哪、取餐号、有没有折成 ¥0；然后照 demo 清空这一单和客人，等下一位 */
-  const after = async (t: Target, n: number, _sent: number, marks = '') => {
+  const after = async (t: Target, n: number, _sent: number, marks = '', own?: DiningReceiptOrder | null) => {
     let tail = '';
     try {
-      const r = await api.get<DiningReceipt>(`/api/dining/receipt?${t.kind === 'table' ? `session=${t.sessionId}` : `visit=${t.g.visitId}`}`);
-      const last = r.orders[r.orders.length - 1];
+      const last = own !== undefined ? own : (await receiptOf(t)).orders.at(-1); // own：下单后认出的这一单（null 不报）；事后确认的照取最后一单
       // 含餐 / 自助 / 首杯赠是后端在下单时自动折的，下单的回复和小票里都不带折了多少（要主线加），这里只报取餐号
       tail = last?.pickup ? `取餐号 ${pickupLabel(last.pickup.no)}` : '';
     } catch {

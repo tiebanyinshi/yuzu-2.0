@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addonsForCups,
+  withCups,
   advancePlan,
   barTickets,
   cupRows,
@@ -172,5 +173,30 @@ describe('限量压了杯数，加料跟着缩（Codex 审查 ed038fe）', () =>
       { dishId: 9, quantity: 4 },
       { dishId: 8, quantity: 2 },
     ]);
+  });
+});
+
+describe('改杯数时加料跟着改（Codex 审查 e758adc）', () => {
+  const cart = [
+    { key: 'a', dishId: 1, quantity: 3 },
+    { key: 'p', dishId: 9, quantity: 3, addonOf: 'a' },
+    { key: 'b', dishId: 2, quantity: 1 },
+    { key: 'q', dishId: 9, quantity: 1, addonOf: 'b' },
+  ];
+  it('3 杯每杯一份珍珠减到 2 杯 → 2 份珍珠；别的杯不动', () => {
+    expect(withCups(cart, 'a', 2).map((x) => x.quantity)).toEqual([2, 2, 1, 1]);
+  });
+  it('加到 4 杯 → 4 份；加料至少留 1 份', () => {
+    expect(withCups(cart, 'a', 4).map((x) => x.quantity)).toEqual([4, 4, 1, 1]);
+    expect(
+      withCups(
+        [
+          { key: 'a', quantity: 3 },
+          { key: 'p', quantity: 1, addonOf: 'a' },
+        ],
+        'a',
+        1,
+      ).map((x) => x.quantity),
+    ).toEqual([1, 1]);
   });
 });

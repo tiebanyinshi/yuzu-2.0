@@ -209,3 +209,10 @@ export const BAR_NOTE_WORDS: readonly string[] = ['去冰', '少冰', '少糖', 
 /** 加料是按 n 杯算的（每杯几份 × n）：主饮品被限量压到 fit 杯时，加料跟着按杯数缩（Codex 审查 ed038fe） */
 export const addonsForCups = <T extends { quantity: number }>(addons: readonly T[], n: number, fit: number): T[] =>
   addons.map((x) => ({ ...x, quantity: n > 0 ? Math.round((x.quantity * fit) / n) : 0 }));
+
+/** 改一杯的杯数：吧台的加料是按杯算的（选规格时每杯几份 × 杯数），挂在这一杯上的加料跟着按杯数改，至少留 1 份（Codex 审查 e758adc） */
+export function withCups<T extends { key: string; quantity: number; addonOf?: string }>(cart: readonly T[], key: string, cups: number): T[] {
+  const from = cart.find((x) => x.key === key)?.quantity ?? 0;
+  if (from <= 0) return [...cart];
+  return cart.map((x) => (x.key === key ? { ...x, quantity: cups } : x.addonOf === key ? { ...x, quantity: Math.max(1, Math.round((x.quantity * cups) / from)) } : x));
+}
