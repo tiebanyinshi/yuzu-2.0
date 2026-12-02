@@ -59,6 +59,7 @@ import { poContractDue } from './contract-due';
 import { poLineBreakdowns } from './po-breakdown';
 import { reissueByLines } from '../request-reissue';
 import { registerPoRejectRoutes } from './po-reject';
+import { priceGuard } from './price-guard';
 
 // ───────────────────────── 输入 ─────────────────────────
 
@@ -1230,7 +1231,7 @@ export function registerPurchasingRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const poId = (req: FastifyRequest) => parse(idParam, req.params).id;
 
-  app.get('/api/purchase-orders', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/purchase-orders', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const q = parse(ListQuery, req.query);
     return listPos(sql, { ...q, open: q.open === '1' });
   });
@@ -1240,18 +1241,18 @@ export function registerPurchasingRoutes(app: FastifyInstance, deps: Deps) {
     { preHandler: guard('inventory.read') },
     async () => sql<{ id: number; name: string }[]>`SELECT id, display_name AS name FROM staff WHERE active AND NOT system ORDER BY display_name`,
   );
-  app.get('/api/purchase-orders/by-key/:key', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/purchase-orders/by-key/:key', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { key } = parse(z.object({ key: z.uuid() }), req.params);
     const [row] = await sql<{ id: number }[]>`SELECT id FROM purchase_orders WHERE client_key = ${key}`;
     return row ? { found: true, po: await getPo(sql, row.id) } : { found: false };
   });
-  app.get('/api/purchase-orders/:id', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/purchase-orders/:id', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const id = poId(req);
     // 8.1.10：补单采购单的急采要补合同时写着期限（CK19）
     return { ...(await getPo(sql, id)), contractDue: await poContractDue(sql, id, deps.config.timezone) };
   });
   // 编制采购单时实时比价：按物料当前包装与当前价格口径
-  app.get('/api/purchase-baseline', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/purchase-baseline', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { materialId } = parse(z.object({ materialId: z.coerce.number().int().positive() }), req.query);
     const [m] = await sql<{ purchaseUnit: string; purchaseFactorMilli: number }[]>`SELECT purchase_unit, purchase_factor_milli FROM materials WHERE id = ${materialId}`;
     if (!m) throw notFound('物料不存在');

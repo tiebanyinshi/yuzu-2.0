@@ -52,8 +52,8 @@ export interface LedgerImportRow {
   outs: LedgerOutEvent[];
   inMilli: number;
   outMilli: number;
-  /** 入库金额（分） */
-  amountCents: number;
+  /** 入库金额（分）；看不到单价的人为空（8.3.14 FR-08） */
+  amountCents: number | null;
   note: string;
   /** 挡住导入的问题 */
   issues: string[];
@@ -68,7 +68,8 @@ export interface LedgerImportDoc {
   party: string;
   receiver: string;
   lines: number;
-  amountCents: number;
+  /** 看不到单价的人为空（8.3.14 FR-08） */
+  amountCents: number | null;
 }
 
 export interface LedgerImportPreview {
@@ -81,7 +82,8 @@ export interface LedgerImportPreview {
   docs: LedgerImportDoc[];
   issueCount: number;
   warningCount: number;
-  amountCents: number;
+  /** 看不到单价的人为空（8.3.14 FR-08） */
+  amountCents: number | null;
   previous: { id: number; createdAt: string; createdByName: string; receiptCount: number; issueCount: number } | null;
 }
 
@@ -92,10 +94,11 @@ export interface LedgerImportResult {
     rowCount: number;
     receiptCount: number;
     issueCount: number;
-    amountCents: number;
+    /** 看不到单价的人为空（8.3.14 FR-08） */
+    amountCents: number | null;
     createdAt: string;
     createdByName: string;
   };
-  docs: { id: number; docNo: string; docType: 'receipt' | 'issue'; docDate: string; party: string; amountCents: number; lineCount: number }[];
+  docs: { id: number; docNo: string; docType: 'receipt' | 'issue'; docDate: string; party: string; amountCents: number | null; lineCount: number }[];
   replayed: boolean;
 }

@@ -51,6 +51,7 @@ import { readXlsx, serialToDate, XlsxReadError } from '../../lib/xlsx-read';
 import { erpOpAbandoned } from '../erp-ops';
 import { isoDate } from '../request-import';
 import { loadInventorySettings } from './common';
+import { canSeePrices, priceGuard } from './price-guard';
 import { createLedgerDoc, nextIssueNo, nextReceiptNo } from './docs';
 
 const FileFields = z.object({
@@ -529,7 +530,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
     issueCount,
     warningCount: out.filter((r) => r.warnings.length).length,
     // 按合成以后的单据汇总（每张单每一行各自取整，与生成的收货单、应付一致）
-    amountCents: docs.reduce((t, d) => t + d.amountCents, 0),
+    amountCents: docs.reduce((t, d) => t + (d.amountCents ?? 0), 0),
     previous: prev ? { id: Number(prev.id), createdAt: prev.createdAt, createdByName: prev.createdByName, receiptCount: Number(prev.receiptCount), issueCount: Number(prev.issueCount) } : null,
   };
 }
@@ -818,12 +819,13 @@ function ledgerHeader(inSlots: number, outSlots: number, title: string, keeper: 
   };
 }
 
-function ledgerBody(rows: LedgerSheetRow[], inSlots: number, outSlots: number) {
+function ledgerBody(rows: LedgerSheetRow[], inSlots: number, outSlots: number, withPrice = true) {
   return rows.map((r) => {
     const cells: (WbCell | string | number | null)[] = [r.seq, r.date, r.supplier, r.name, r.spec, r.location, r.open];
     for (let i = 0; i < inSlots; i++) cells.push(r.ins[i]?.date ?? null, r.ins[i]?.qty ?? null);
     for (let i = 0; i < outSlots; i++) cells.push(r.outs[i]?.date ?? null, r.outs[i]?.qty ?? null, r.outs[i]?.who ?? null);
-    cells.push(r.close, r.note, r.price);
+    cells.push(r.close, r.note);
+    if (withPrice) cells.push(r.price);
     return { cells };
   });
 }
@@ -907,7 +909,8 @@ const OUT_LABEL: Record<string, string> = {
 };
 
 /** 导出台账：总仓一个月的出入库，与模板同一个版式（标题带「系统导出」，导入时认出来拒绝）；入库、出库按日期（与去向）合并，组数不够就往后加 */
-export async function ledgerExport(db: Db, month: string): Promise<{ buf: Buffer; fileName: string }> {
+// 8.3.14 FR-08：看不到单价的人导出不带「参考价」一列
+export async function ledgerExport(db: Db, month: string, withPrice = true): Promise<{ buf: Buffer; fileName: string }> {
   const start = `${month}-01`;
   const [y, m] = month.split('-').map(Number) as [number, number];
   const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
@@ -969,8 +972,8 @@ export async function ledgerExport(db: Db, month: string): Promise<{ buf: Buffer
   const inSlots = Math.max(LEDGER_IN_SLOTS, ...rows.map((r) => r.ins.length));
   const outSlots = Math.max(LEDGER_OUT_SLOTS, ...rows.map((r) => r.outs.length));
   const title = `${settings.scopeName ?? '仓库'}出入库记录（${y}年${m}月 · ${LEDGER_EXPORT_MARK}，只用来对账）`;
-  const head = ledgerHeader(inSlots, outSlots, title, '库管：', ['参考价']);
-  const sheet: WbSheet = { name: '仓库库位表', active: true, widths: head.widths, freezeRows: 3, rows: [...head.rows, ...ledgerBody(rows, inSlots, outSlots)], merges: head.merges };
+  const head = ledgerHeader(inSlots, outSlots, title, '库管：', withPrice ? ['参考价'] : []);
+  const sheet: WbSheet = { name: '仓库库位表', active: true, widths: head.widths, freezeRows: 3, rows: [...head.rows, ...ledgerBody(rows, inSlots, outSlots, withPrice)], merges: head.merges };
   return { buf: buildWorkbook([sheet]), fileName: `出入库台账-${month}.xlsx` };
 }
 
@@ -986,17 +989,18 @@ export function registerLedgerImportRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/inventory/ledger/export', { preHandler: guard('inventory.read') }, async (req, reply) => {
     const { month } = parse(ExportQuery, req.query);
     // 期初期末与明细在同一个只读快照里取，营业中导出也对得上
-    const { buf, fileName } = await readSnapshot(deps.sql, (tx) => ledgerExport(tx, month));
+    const { buf, fileName } = await readSnapshot(deps.sql, (tx) => ledgerExport(tx, month, canSeePrices(req.actor)));
     attachment(reply, fileName, XLSX);
     return reply.send(buf);
   });
-  app.post('/api/inventory/ledger/import/preview', { preHandler: operate, bodyLimit }, async (req) => previewLedgerImport(deps, req.body));
-  app.post('/api/inventory/ledger/import', { preHandler: operate, bodyLimit }, async (req, reply) => {
+  // 单价保密（8.3.14 FR-08，Codex 审查 a598f96）：预览、导入结果里的单价与金额同样按权限藏（服务端内部照常按参考价算、摘要照旧）
+  app.post('/api/inventory/ledger/import/preview', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req) => previewLedgerImport(deps, req.body));
+  app.post('/api/inventory/ledger/import', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req, reply) => {
     const r = await applyLedgerImport(deps, req.body, req.actor, req.ip);
     if (!r.replayed) reply.code(201);
     return r;
   });
-  app.get('/api/inventory/ledger/imports/:id', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/inventory/ledger/imports/:id', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.params);
     return ledgerImportResult(deps.sql, id, false);
   });

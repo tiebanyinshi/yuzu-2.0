@@ -15,10 +15,11 @@ import { guardAny } from '../../auth/guard';
 import { csvReply, toCsv } from '../../lib/csv';
 import type { Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
-import { badRequest } from '../../lib/errors';
+import { badRequest, forbidden } from '../../lib/errors';
 import { parse } from '../../lib/validate';
 import { loadSettings } from '../settings';
 import { loadPurchaseRules } from './purchase-rules';
+import { canSeePrices, priceGuard } from './price-guard';
 
 const Query = z.object({
   quarter: z
@@ -145,12 +146,14 @@ const pct = (bp: number | null) => (bp === null ? '' : (bp / 100).toFixed(1));
 
 export function registerScoreRoutes(app: FastifyInstance, { sql, config }: Deps) {
   const readers = guardAny('inventory.read', 'purchase.manage');
-  app.get('/api/purchase-compare/scores', { preHandler: readers }, async (req) => {
+  app.get('/api/purchase-compare/scores', { preSerialization: priceGuard, preHandler: readers }, async (req) => {
     const q = parse(Query, req.query);
     return supplierScores(sql, q.quarter ?? quarterOf(todayIn(config.timezone)));
   });
-  app.get('/api/purchase-compare/watch', { preHandler: readers }, async () => watchList(sql, todayIn(config.timezone)));
+  app.get('/api/purchase-compare/watch', { preSerialization: priceGuard, preHandler: readers }, async () => watchList(sql, todayIn(config.timezone)));
   app.get('/api/purchase-compare/scores/export', { preHandler: readers }, async (req, reply) => {
+    // 导出带送货、拒收、退货金额：看不到单价的人不给导（8.3.14 FR-08，Codex 安全审查 a598f96）
+    if (!canSeePrices(req.actor)) throw forbidden('导出带金额，要有看成本、编采购单或看供应商货款的权限');
     const q = parse(Query, req.query);
     const report = await supplierScores(sql, q.quarter ?? quarterOf(todayIn(config.timezone)));
     const csv = toCsv([

@@ -114,12 +114,14 @@ describe('核心案例（库存部分）：拖鞋 箱入双出、拒收、领用
     expect(r1.noPo).toBe(false);
     expect(r1.coAcceptor.id).toBe(buyerId);
     expect(r1.warehouse).toMatchObject({ id: 1, kind: 'central' });
-    expect(r1.amountCents).toBe(144000);
+    // 库管看不到金额（8.3.14 FR-08），负责人看得到
+    expect(r1.amountCents).toBeNull();
+    expect((await api(ctx.app, approver, 'GET', `/api/inventory/docs/${r1.id}`)).body.amountCents).toBe(144000);
     expect(r1.lines[0].rejectedMilli).toBe(q(200));
     expect(await stockOf(slipper.id)).toBe(q(900));
 
     const r2 = await okDoc(keeper, receiptBody(po, { deliveredMilli: q(200), acceptedMilli: q(200) }));
-    expect(r2.amountCents).toBe(36000);
+    expect((await api(ctx.app, approver, 'GET', `/api/inventory/docs/${r2.id}`)).body.amountCents).toBe(36000);
     expect(await stockOf(slipper.id)).toBe(q(1100));
 
     // 浴区领用 120 双（按双录入）
@@ -161,7 +163,7 @@ describe('核心案例（库存部分）：拖鞋 箱入双出、拒收、领用
       lines: [{ sourceLineId: r1.lines[0].id, qtyMilli: q(10) }],
     });
     expect(ret.status).toBe('awaiting_supplier');
-    expect(ret.amountCents).toBe(1800);
+    expect((await api(ctx.app, approver, 'GET', `/api/inventory/docs/${ret.id}`)).body.amountCents).toBe(1800);
     expect(await stockOf(slipper.id)).toBe(q(977));
     const retOk = await api(ctx.app, ctx.owner, 'POST', `/api/inventory/docs/${ret.id}/supplier-answer`, { agreed: true, date: today, note: '供应商同意扣款' });
     expect(retOk.body.status).toBe('confirmed');

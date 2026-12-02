@@ -97,7 +97,8 @@ async function stockIn(materialId: number, boxes: number) {
   const po = await approvedPo(materialId, q(boxes), 1_000);
   const r = await ok(receivePo(po, materialId, q(boxes * 10)));
   expect(r.doc.status).toBe('confirmed');
-  return r.doc as { id: number; amountCents: number };
+  // 仓库看不到金额（8.3.14 FR-08）：按采购看到的单据
+  return (await ok(api(ctx.app, buyer, 'GET', `/api/inventory/docs/${r.doc.id}`), 200)) as { id: number; amountCents: number };
 }
 
 const issue = (materialId: number, qtyMilli: number) => doc(keeper, { docType: 'issue', departmentId: bathId, handler: '浴区同事', lines: [{ materialId, qtyMilli }] });
@@ -307,10 +308,11 @@ describe('称重（#14）', () => {
     const po = await approvedPo(m.id, q(20), 1_500); // 订 20 斤，15 元 / 斤
     // 第一批称了 20.6 斤
     const r1 = await ok(receivePo(po, m.id, q(20.6)));
-    expect(r1.doc).toMatchObject({ status: 'confirmed', amountCents: 30_900 });
+    expect(r1.doc).toMatchObject({ status: 'confirmed', amountCents: null });
+    expect((await ok(api(ctx.app, buyer, 'GET', `/api/inventory/docs/${r1.doc.id}`), 200)).amountCents).toBe(30_900);
     // 再收 1.4 斤正好到 22 斤（容差 10% 的上限）
     const r2 = await ok(receivePo(po, m.id, q(1.4)));
-    expect(r2.doc.amountCents).toBe(2_100);
+    expect((await ok(api(ctx.app, buyer, 'GET', `/api/inventory/docs/${r2.doc.id}`), 200)).amountCents).toBe(2_100);
     // 再多 0.01 斤就超了
     const over = await receivePo(po, m.id, q(0.01));
     expect(over.status).toBe(422);

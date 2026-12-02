@@ -25,6 +25,15 @@ export const INV_DOC_META: Record<InvDocType, { title: string; prefix: string; v
 export const INV_DOC_STATUSES = ['draft', 'submitted', 'returned', 'awaiting_supplier', 'confirmed', 'cancelled', 'voided'] as const;
 export type InvDocStatus = (typeof INV_DOC_STATUSES)[number];
 
+/**
+ * 单价保密（8.3.14 FR-08，ERP V1.1）：有这三个权限之一的人看得到单价与金额（看成本、编采购单、看供应商货款）；
+ * 别的人（默认是只管收发的库管）在物料、单据、台账导出、补货建议里看到的单价与金额为空。服务端与页面用同一条规则。
+ */
+export const PRICE_VIEW_PERMISSIONS = ['inventory.cost', 'purchase.manage', 'payable.read'] as const;
+export function seesPrices(has: (p: (typeof PRICE_VIEW_PERMISSIONS)[number]) => boolean): boolean {
+  return PRICE_VIEW_PERMISSIONS.some(has);
+}
+
 export const INV_STATUS_LABELS: Record<InvDocStatus, string> = {
   draft: '草稿',
   submitted: '待确认',
@@ -500,7 +509,8 @@ export interface InvDoc {
   /** 耗用的用途与经办人（8.0.7 2.3）：之前的耗用单与别的单据为空 */
   usePurpose: string | null;
   useHandler: Ref | null;
-  amountCents: number;
+  /** 看不到单价的人为空（8.3.14 FR-08） */
+  amountCents: number | null;
   noPo: boolean;
   /** 这张单动的仓；领料与退回是部门小仓（另一头是总仓）；迁移前的领料、退回为空（没进部门小仓） */
   warehouse: { id: number; name: string; kind: Warehouse['kind'] } | null;
@@ -558,7 +568,8 @@ export interface InvDocSummary {
   partyName: string | null;
   lineCount: number;
   summary: string;
-  amountCents: number;
+  /** 看不到单价的人为空（8.3.14 FR-08） */
+  amountCents: number | null;
   noPo: boolean;
   warehouseName: string | null;
   urgent: boolean;
@@ -721,3 +732,58 @@ export const isWeightUnit = (unit: string) => (WEIGHT_UNITS as readonly string[]
 /** 收货行没记计量方式（旧行）时：称重的物料或库存单位是重量单位的按重量，其余按数量 */
 export const measureOf = (line: { measure?: ReceiptMeasure | null; inventoryUnit: string }, weighed = false): ReceiptMeasure =>
   line.measure ?? (weighed || isWeightUnit(line.inventoryUnit) ? 'weight' : 'count');
+
+// ───────────────────────── 物料批量导入（8.3.14 ERP V1.1 FR-04，docs/ERP_V11.md 第 4 节） ─────────────────────────
+
+/** 模板的列（第一行是表头，顺序不限，按名称找；带 * 的必填） */
+export const MATERIAL_IMPORT_COLUMNS = [
+  '编码',
+  '名称',
+  '分类',
+  '规格',
+  '库存单位',
+  '小数位',
+  '采购单位',
+  '换算',
+  '参考价（元）',
+  '默认供应商编码',
+  '低库存提醒',
+  '条形码',
+  '库位',
+  '管效期',
+  '保质期天数',
+  '备注',
+] as const;
+export const MATERIAL_IMPORT_REQUIRED = ['编码', '名称', '库存单位'] as const;
+/** 一份文件最多多少行 */
+export const MATERIAL_IMPORT_MAX_ROWS = 2000;
+
+export interface MaterialImportIssue {
+  /** 文件里的行号（表头是第 1 行） */
+  row: number;
+  code: string;
+  message: string;
+}
+
+/** 预览：能建的、要跳过的（编码已存在）、有问题的（写入时不建，导入记录里留着行号与原因） */
+export interface MaterialImportPreview {
+  fileName: string;
+  fileSha256: string;
+  encoding: string;
+  rowCount: number;
+  ready: { row: number; code: string; name: string }[];
+  skipped: MaterialImportIssue[];
+  failed: MaterialImportIssue[];
+  duplicateOf: { id: number; createdAt: string; createdByName: string } | null;
+}
+
+export interface MaterialImportResult {
+  id: number;
+  fileName: string;
+  rowCount: number;
+  createdCount: number;
+  skipped: MaterialImportIssue[];
+  failed: MaterialImportIssue[];
+  createdByName: string;
+  createdAt: string;
+}
