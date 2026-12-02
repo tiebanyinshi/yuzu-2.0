@@ -31,7 +31,8 @@ const NOW = Date.parse('2026-12-01T12:00:00Z');
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
 let seq = 1;
 const item = (over: Partial<KitchenItem> = {}): KitchenItem => ({
-  id: seq++,
+  id: seq,
+  billLineId: seq++,
   orderNo: 'D001',
   visitId: 1,
   tagCode: 'A8062',

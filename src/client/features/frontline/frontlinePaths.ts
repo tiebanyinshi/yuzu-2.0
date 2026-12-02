@@ -18,6 +18,10 @@ export const FRONTLINE_PATHS = {
   tables: '/crm/new/tables',
   tablet: '/crm/new/tablet',
   kitchen: '/crm/new/kitchen',
+  locker: '/crm/new/lockers',
+  pool: '/crm/new/pool',
+  screens: '/crm/new/screens',
+  bar: '/crm/new/bar',
 } as const;
 export const LEGACY_PATHS = {
   frontdesk: '/crm/frontdesk',
@@ -33,4 +37,10 @@ export const LEGACY_PATHS = {
   // 平板点餐与上菜：旧版是桌台、厨房出品两个页签里分着做的，回旧版先到厨房出品（上菜在那里）
   tablet: '/crm/dining/kitchen',
   kitchen: '/crm/dining/kitchen',
+  locker: '/crm/lockers',
+  pool: '/crm/pool',
+  // 大屏：旧版是上钟播报、上钟轮播、导览三页，回旧版先到上钟播报
+  screens: '/crm/announcer',
+  // 吧台：旧版是餐饮页的取餐叫号页签（制作在厨房出品页签里按出品口看）
+  bar: '/crm/dining/pickup',
 } as const;

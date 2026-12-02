@@ -5,7 +5,7 @@
 - **地址**：新版 `/crm/new/order`。入口有两处，都是有点单权限才显示：侧栏最下面「新版」一栏的「点单（新版）」；旧版餐饮页（`/crm/dining`）页签那一行最右边的「点单（新版）」。没有点单权限的账号直接打开新地址，会被带回 `/crm/dining`。
 - 旧版在原地址 `/crm/dining/order`（「餐饮」里的点单页签），一点没动；新版页头的「旧版下单」点回去。
 - **对照的版本**：8.3.0，基于 main@e0e23a33。
-- **页面代码**：`src/client/features/frontline/OrderDeskPage.tsx`，共用的「就地问一句」在 `deskKit.tsx`；认刷卡这一页的那一段在 `orderDeskCard.ts`（共用部件是 `deskCard.ts`）。
+- **页面代码**：`src/client/features/frontline/OrderDeskPage.tsx`，共用的「就地问一句」在 `deskKit.tsx`；认刷卡这一页的那一段在 `orderDeskCard.ts`（共用部件是 `deskCard.ts`）。下单后认出这一次的出品单、补等叫 / 加急 / 打包、报取餐号在 `placedOrder.ts`（与吧台共用，见 `FRONTLINE_ORDER_API.md`）。
 - **还没有接口的功能**：清单在 [`FRONTLINE_ORDER_API.md`](FRONTLINE_ORDER_API.md)。
 
 ## 1. 怎么用这张单

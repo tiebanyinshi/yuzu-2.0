@@ -45,6 +45,11 @@ const MealGateDeskPage = lazyPage(() => import('./features/frontline/MealGateDes
 const TableDeskPage = lazyPage(() => import('./features/frontline/TableDeskPage').then((m) => m.TableDeskPage));
 const TabletDeskPage = lazyPage(() => import('./features/frontline/TabletDeskPage').then((m) => m.TabletDeskPage));
 const KitchenDeskPage = lazyPage(() => import('./features/frontline/KitchenDeskPage').then((m) => m.KitchenDeskPage));
+// 前端线第三波第 5–6 组：柜况、泡池、大屏（上钟播报、上钟轮播、导览）、吧台整页换新，先放 /crm/new/*
+const LockerDeskPage = lazyPage(() => import('./features/frontline/LockerDeskPage').then((m) => m.LockerDeskPage));
+const PoolDeskPage = lazyPage(() => import('./features/frontline/PoolDeskPage').then((m) => m.PoolDeskPage));
+const ScreenDeskPage = lazyPage(() => import('./features/frontline/ScreenDeskPage').then((m) => m.ScreenDeskPage));
+const BarDeskPage = lazyPage(() => import('./features/frontline/BarDeskPage').then((m) => m.BarDeskPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
 const LockersPage = lazyPage(() => import('./features/frontdesk/LockersPage').then((m) => m.LockersPage));
 const ComplaintsPage = lazyPage(() => import('./features/frontdesk/ComplaintsPage').then((m) => m.ComplaintsPage));
@@ -534,6 +539,10 @@ const router = createBrowserRouter([
       { path: 'new/tables', element: <TableDeskPage /> },
       { path: 'new/tablet', element: <TabletDeskPage /> },
       { path: 'new/kitchen', element: <KitchenDeskPage /> },
+      { path: 'new/lockers', element: <LockerDeskPage /> },
+      { path: 'new/pool', element: <PoolDeskPage /> },
+      { path: 'new/screens', element: <ScreenDeskPage /> },
+      { path: 'new/bar', element: <BarDeskPage /> },
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了
       { path: 'announcer', element: <AnnouncerPage /> },
       { path: 'tech-board', element: <TechBoardPage /> },
