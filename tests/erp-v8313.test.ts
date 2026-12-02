@@ -121,6 +121,43 @@ describe('FR-02 收货按重量或数量登记', () => {
     // 称重的物料也能按数量（整数）登记
     expect((await line(meat, { deliveredMilli: q(10), acceptedMilli: q(10), measure: 'count' })).status).toBe(201);
   });
+
+  it('生效以后不能改计量方式（明细守护触发器，Codex 审查 b0dc8e4）', async () => {
+    const p = await po();
+    const r = await receipt(p, {
+      photoImageIds: [await photo(keeper)],
+      lines: [{ materialId: p.lines[0]!.materialId, poLineId: p.lines[0]!.id, deliveredMilli: q(12), acceptedMilli: q(12), measure: 'count' }],
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const lineId = r.body.doc.lines[0].id;
+    await expect(ctx.sql`UPDATE inv_doc_lines SET measure = 'weight' WHERE id = ${lineId}`).rejects.toThrow('已生效单据的明细不可修改');
+  });
+});
+
+describe('验收照片走库存自己的接口（Codex 审查 b0dc8e4）', () => {
+  it('采购模块停用时库管照样能传、能看、能随收货单交', async () => {
+    const p = await po();
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/erp/modules', { modules: { purchasing: false } })).status).toBe(200);
+    try {
+      expect((await api(ctx.app, keeper, 'POST', '/api/erp/images', { mime: 'image/png', data: PNG })).body.error.code).toBe('ERP_MODULE_DISABLED');
+      const up = await api(ctx.app, keeper, 'POST', '/api/inventory/receipt-photos', { mime: 'image/png', data: PNG });
+      expect(up.status, JSON.stringify(up.body)).toBe(201);
+      expect(up.body.url).toBe(`/api/inventory/receipt-photos/${up.body.id}`);
+      const img = await ctx.app.inject({ method: 'GET', url: up.body.url, headers: { cookie: keeper } });
+      expect(img.statusCode).toBe(200);
+      expect(img.headers['content-type']).toBe('image/png');
+    } finally {
+      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/erp/modules', { modules: { purchasing: true } })).status).toBe(200);
+    }
+    const up = await api(ctx.app, keeper, 'POST', '/api/inventory/receipt-photos', { mime: 'image/png', data: PNG });
+    const r = await receipt(p, { photoImageIds: [up.body.id] });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    // 不是自己传的、也没挂在收货单上的图，按编号看不到
+    const [other] = await ctx.sql<
+      { id: number }[]
+    >`INSERT INTO erp_images (sha256, mime, data, size_bytes, created_by, scope) VALUES (${'f'.repeat(64)}, 'image/png', ${Buffer.from(PNG, 'base64')}, 70, ${buyerId}, 'general') RETURNING id`;
+    expect((await ctx.app.inject({ method: 'GET', url: `/api/inventory/receipt-photos/${other!.id}`, headers: { cookie: keeper } })).statusCode).toBe(404);
+  });
 });
 
 describe('兼容', () => {
