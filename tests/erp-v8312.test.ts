@@ -2,10 +2,13 @@
 //   · FR-05 对外条形码：4–32 位字母数字横线；不能重复（BARCODE_EXISTS）；修改不带这个字段保持原样，传空清掉；与内部编码指同一样物料
 //   · FR-06 收货单到货日期：选填、与入库日期分开记，不能晚于入库日期（ARRIVED_AFTER_DOC），详情读回
 //   · FR-01 有效期选填：不管效期的物料入库时填了有效期，库存卡「剩下的批次」里能看到；不填照常入库；非法日期拒收
+//   · 升级前提交、结果待确认的收货单原样重提：没填到货日期的请求摘要与升级前一样（Codex 审查 1f74f86）
+//   · 库存卡的封面图走库存自己的接口（不靠采购商城模块）；只给挂在物料上的图
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { todayIn } from '../src/server/modules/inventory/common';
+import { docRequestHashes, parseDocRequest } from '../src/server/modules/inventory/docs';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold } from './helpers';
 
@@ -121,5 +124,28 @@ describe('FR-06 到货日期、FR-01 有效期选填', () => {
     // 临期批次报表也带上不管效期、但填过有效期的物料
     const lots = (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/expiry-lots')).body as { materialId: number }[];
     expect(lots.some((l) => l.materialId === m.id)).toBe(true);
+  });
+});
+
+describe('兼容与图片', () => {
+  it('没填到货日期的收货请求，摘要与升级前（没有 arrivedOn 这个字段）一样；填了的不一样', () => {
+    const raw = { clientKey: randomUUID(), docType: 'receipt', docDate: today, supplierId: 1, purchaseOrderId: 2, lines: [{ materialId: 3, poLineId: 4, deliveredMilli: q(1), acceptedMilli: q(1) }] };
+    const { body, meta } = parseDocRequest(raw);
+    const { arrivedOn: _gone, ...pre } = body as typeof body & { arrivedOn?: string | null };
+    expect(docRequestHashes(body, meta)).toEqual(docRequestHashes(pre as typeof body, meta));
+    const dated = parseDocRequest({ ...raw, arrivedOn: today });
+    expect(docRequestHashes(dated.body, dated.meta).requestHash).not.toBe(docRequestHashes(body, meta).requestHash);
+  });
+
+  it('库存卡的封面图：管库存的人从库存接口取得到；没挂在物料上的图取不到', async () => {
+    const m = (await material('IMG1')).body as { id: number };
+    const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const img = (await api(ctx.app, ctx.owner, 'POST', '/api/erp/images', { mime: 'image/png', data: PNG })).body as { id: number };
+    expect((await api(ctx.app, keeper, 'GET', `/api/inventory/material-images/${img.id}`)).status).toBe(404);
+    const set = await api(ctx.app, ctx.owner, 'PUT', `/api/erp/shop/materials/${m.id}/images`, { clientKey: randomUUID(), imageIds: [img.id], expectedImageIds: [] });
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/inventory/materials/${m.id}`)).body.coverImageId).toBe(img.id);
+    const got = await api(ctx.app, keeper, 'GET', `/api/inventory/material-images/${img.id}`);
+    expect(got.status).toBe(200);
   });
 });

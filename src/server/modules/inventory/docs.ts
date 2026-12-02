@@ -1596,11 +1596,22 @@ export async function createRequestIssue(
  */
 export function docRequestHashes(body: z.infer<typeof DocBody>, meta: { action: string; approveNow: boolean }) {
   const receipt = body.docType === 'receipt';
-  const tail = { ...(receipt && !body.direct ? { direct: undefined } : {}), action: meta.action, approveNow: meta.approveNow };
+  // 后加的、取默认值的字段不进摘要（与 direct、待判为 0 一样）：升级前提交、「结果待确认」的收货单升级后原样重提照样认得出（Codex 审查 1f74f86）
+  const tail = {
+    ...(receipt && !body.direct ? { direct: undefined } : {}),
+    ...(receipt && body.arrivedOn === null ? { arrivedOn: undefined } : {}),
+    action: meta.action,
+    approveNow: meta.approveNow,
+  };
   const hashLines = receipt ? body.lines.map((l) => ('holdMilli' in l && !l.holdMilli ? { ...l, holdMilli: undefined } : l)) : body.lines;
   const requestHash = hashRequest({ ...body, lines: hashLines, ...tail });
   const legacy826Hash = receipt ? hashRequest({ ...body, ...tail }) : requestHash;
   return { requestHash, legacy826Hash };
+}
+
+/** 测试用：解析好的单据请求（模拟升级前的版本解析出来的样子：去掉后加的字段再算摘要） */
+export function parseDocRequest(raw: unknown) {
+  return { body: parse(DocBody, raw), meta: parse(CreateInput, raw) };
 }
 
 /** 测试用：按页面原样提交的请求算出两种摘要（模拟 8.2.6 补丁前写进库的摘要） */

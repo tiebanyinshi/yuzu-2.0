@@ -471,6 +471,17 @@ export function registerReportRoutes(app: FastifyInstance, deps: Deps) {
     return { count: row!.count };
   });
 
+  // 物料的商品图（8.3.12 FR-06）：库存卡的封面图走库存自己的接口，不靠采购商城模块（商城停用时库存照样看得到图，Codex 审查 1f74f86）；
+  // 只给挂在物料上的图，别的图片按编号取不到
+  app.get('/api/inventory/material-images/:id', { preHandler: guard('inventory.read') }, async (req, reply) => {
+    const { id } = parse(idParam, req.params);
+    const [img] = await sql<{ mime: string; data: Buffer }[]>`
+      SELECT i.mime, i.data FROM erp_images i WHERE i.id = ${id} AND EXISTS (SELECT 1 FROM material_images mi WHERE mi.image_id = i.id)`;
+    if (!img) throw notFound('图片不存在');
+    reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable').header('x-content-type-options', 'nosniff');
+    return reply.send(img.data);
+  });
+
   app.get('/api/inventory/materials/:id/card', { preHandler: guard('inventory.read') }, async (req) => {
     const { id } = parse(idParam, req.params);
     const f = parse(CardQuery, req.query);
