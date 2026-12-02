@@ -11,6 +11,7 @@ import { formatYuan } from '@shared/money';
 import {
   PAYMENT_INTENT_LABELS,
   REQUEST_STATUS_LABELS,
+  requestConverted,
   requestStatusLabel,
   stockCheckOpen,
   type PurchaseRequest,
@@ -55,9 +56,12 @@ export const REQUEST_STATUS_TONE: Record<RequestStatus, 'pine' | 'yuzu' | 'neutr
   issued: 'pine',
 };
 
-/** 列表、详情上状态的颜色：等主管确认、在核库的标橙 */
-const statusTone = (r: Pick<PurchaseRequestSummary, 'status' | 'deptConfirm' | 'stockCheck'>) =>
-  r.status === 'submitted' && (r.deptConfirm.state === 'pending' || stockCheckOpen(r.stockCheck)) ? 'ember' : REQUEST_STATUS_TONE[r.status];
+/** 列表、详情上状态的颜色：等主管确认、在核库的标橙；都转了采购单的标蓝（8.3.8） */
+const statusTone = (r: Pick<PurchaseRequestSummary, 'status' | 'deptConfirm' | 'stockCheck' | 'openLineIds' | 'orderedLines'>) =>
+  r.status === 'submitted' && (r.deptConfirm.state === 'pending' || stockCheckOpen(r.stockCheck)) ? 'ember' : requestConverted(r) ? 'lake' : REQUEST_STATUS_TONE[r.status];
+
+/** 转采购单（8.3.8，店主 2026-12-02）：带这张需求单待转的行去新建采购单（物料、数量带过去；同一行不会被转两次，服务端也拦） */
+const toPoPath = (lineIds: readonly number[]) => `/purchasing/new?requestLines=${lineIds.join(',')}`;
 
 const PROGRESS: Record<RequestLineProgress['state'], { label: string; tone: 'neutral' | 'lake' | 'yuzu' | 'pine' }> = {
   none: { label: '未下单', tone: 'neutral' },
@@ -98,8 +102,10 @@ export function RequestsPage() {
     view === 'stock'
       ? { stock: 'open' }
       : {
-          status: status && status !== 'stock' ? status : undefined,
+          status: status && status !== 'stock' && status !== 'to_po' ? status : undefined,
           stock: status === 'stock' ? 'open' : undefined,
+          // 待转采购单（8.3.8）：已通过、还有待转的行的需求单
+          convert: status === 'to_po' ? 'open' : undefined,
           departmentId: departmentId || undefined,
           from: from || undefined,
           to: to || undefined,
@@ -111,8 +117,9 @@ export function RequestsPage() {
     Object.entries({
       from: from || `${session.calendarToday.slice(0, 8)}01`,
       to: to || session.calendarToday,
-      status: status === 'stock' ? '' : status,
+      status: status === 'stock' || status === 'to_po' ? '' : status,
       stock: status === 'stock' ? 'open' : '',
+      convert: status === 'to_po' ? 'open' : '',
       departmentId,
       // 搜索词也带上：导出的就是列表里搜出来的那些单
       q,
@@ -208,6 +215,7 @@ export function RequestsPage() {
                   </option>
                 ))}
                 <option value="stock">待核库</option>
+                {me?.canReview && <option value="to_po">待转采购单</option>}
               </Select>
               {(me?.canReview || me?.canStock) && (
                 <Select aria-label="部门" value={departmentId} onChange={(e) => setDepartmentId(e.target.value)} fullWidth={false} className="w-40">
@@ -262,11 +270,11 @@ export function RequestsPage() {
               <Card className="overflow-hidden">
                 <ul className="divide-y divide-line/70">
                   {list.data!.requests.map((r) => (
-                    <li key={r.id}>
+                    <li key={r.id} className="flex items-center hover:bg-paper-2">
                       <button
                         type="button"
                         onClick={() => open(r.id)}
-                        className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 text-left hover:bg-paper-2 md:grid-cols-[150px_minmax(0,1fr)_150px_auto]"
+                        className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 text-left md:grid-cols-[150px_minmax(0,1fr)_150px_auto]"
                         data-testid={`request-row-${r.id}`}
                       >
                         <span className="num flex items-start gap-2 text-[13.5px] font-bold">
@@ -300,6 +308,14 @@ export function RequestsPage() {
                           <Badge tone={statusTone(r)}>{requestStatusLabel(r)}</Badge>
                         </span>
                       </button>
+                      {/* 行内的「转采购单」（8.3.8）：已通过、还有待转的行时才有 */}
+                      {canConvert && r.status === 'approved' && r.openLineIds.length > 0 && (
+                        <Link to={toPoPath(r.openLineIds)} className="shrink-0 pr-4" data-testid={`request-row-to-po-${r.id}`}>
+                          <Button variant="secondary" size="sm" icon={<ShoppingCart className="size-3.5" />}>
+                            转采购单
+                          </Button>
+                        </Link>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -613,6 +629,7 @@ function RequestSheet({ id, onClose }: { id: number | null; onClose: () => void 
               <span data-testid="request-sheet-status">
                 <Badge tone={statusTone(r)}>{requestStatusLabel(r)}</Badge>
               </span>
+              <PoNumbers r={r} canSeePo={can('purchase.manage') || can('inventory.read')} />
               <PriorityTag priority={r.priority} />
               {r.needBy && <span className="text-[12.5px] text-ink-3">期望 {r.needBy} 到货</span>}
               {r.source === 'import' && <Badge tone="neutral">集采导入</Badge>}
@@ -713,6 +730,14 @@ function RequestSheet({ id, onClose }: { id: number | null; onClose: () => void 
               )}
             </>
           )}
+          {/* 转采购单（8.3.8）：已通过、还有待转的行；转完了（都在有效的采购单里）就没有这个按钮 */}
+          {r.status === 'approved' && review && can('purchase.manage') && r.openLineIds.length > 0 && (
+            <Link to={toPoPath(r.openLineIds)} data-testid="request-to-po">
+              <Button variant="primary" icon={<ShoppingCart className="size-4" />}>
+                转采购单{r.openLineIds.length < r.lineCount ? `（${r.openLineIds.length} 行）` : ''}
+              </Button>
+            </Link>
+          )}
           {r.canStockCheck && (
             <Button variant="primary" icon={<PackageSearch className="size-4" />} disabled={busy} onClick={() => setChecking(true)} data-testid="request-stock-check">
               核库
@@ -767,6 +792,28 @@ function RequestSheet({ id, onClose }: { id: number | null; onClose: () => void 
         onConfirm={(reason) => reasonFor && void act(reasonFor, reason)}
       />
     </Sheet>
+  );
+}
+
+/** 这张需求单转成的采购单（8.3.8）：各行的采购单号去重写在状态旁边（每行的下单、到货照旧写在行上） */
+function PoNumbers({ r, canSeePo }: { r: PurchaseRequest; canSeePo: boolean }) {
+  const pos = [...new Map(r.lines.flatMap((l) => (l.progress.po ? [[l.progress.po.id, l.progress.po] as const] : []))).values()];
+  if (!pos.length) return null;
+  return (
+    <span className="flex flex-wrap items-center gap-x-1.5 text-[12.5px] text-ink-2" data-testid="request-po-numbers">
+      采购单
+      {pos.map((po) =>
+        canSeePo ? (
+          <Link key={po.id} to={`/purchasing?po=${po.id}`} className="num font-semibold text-lake hover:underline">
+            {po.docNo}
+          </Link>
+        ) : (
+          <span key={po.id} className="num font-semibold">
+            {po.docNo}
+          </span>
+        ),
+      )}
+    </span>
   );
 }
 
