@@ -232,7 +232,7 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
         `自动补货 ${r.date}：建了 ${r.poIds.length} 张采购单草稿（${r.lineCount} 样物料）${r.skippedNoSupplier ? `、${r.skippedNoSupplier} 样没有供应商` : ''}${r.error ? `；出错：${r.error}` : ''}`,
       );
   });
-  // 库存预警（8.3.15 FR-09）：总仓结存低于物料的下限记一条预警，回到下限以上自动解除
+  // 库存预警（8.3.16 FR-09）：总仓结存低于物料的下限记一条预警，回到下限以上自动解除
   await step('库存预警', '库存预警没扫完，下一分钟重试', async () => {
     const r = await sweepStockAlerts(sql, config.timezone);
     if (r.raised || r.resolved) log.info(`库存预警：新记 ${r.raised} 条、解除 ${r.resolved} 条`);

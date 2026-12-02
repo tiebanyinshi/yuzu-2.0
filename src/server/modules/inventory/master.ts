@@ -119,7 +119,7 @@ export const MaterialInput = z
     note: text(200, '备注').default(''),
     /** 库位（8.1.20，迁移 200）：新建不填为空，修改不填保持原样（出入库台账导入也会写） */
     location: text(20, '库位').optional(),
-    /** 低库存提醒时间（8.3.15 FR-09，迁移 792）：'HH:MM' 每天这个时间提醒，空 = 实时；修改不带这个字段保持原样 */
+    /** 低库存提醒时间（8.3.16 FR-09，迁移 792）：'HH:MM' 每天这个时间提醒，空 = 实时；修改不带这个字段保持原样 */
     lowStockRemindAt: z
       .string('提醒时间不正确')
       .trim()
@@ -127,7 +127,7 @@ export const MaterialInput = z
       .transform((v) => (v === '' ? null : v))
       .nullable()
       .optional(),
-    /** 保质期提前几天提醒（8.3.15 FR-10）：空 = 按全店默认；修改不带这个字段保持原样 */
+    /** 保质期提前几天提醒（8.3.16 FR-10）：空 = 按全店默认；修改不带这个字段保持原样 */
     expiryRemindDays: z.number('提前天数要是数字').int('提前天数要是整数').min(1, '提前天数至少 1 天').max(365, '提前天数最多 365 天').nullable().optional(),
     /** 对外条形码（8.3.12 FR-05，迁移 789）：扫码或手填，4–32 位字母、数字或横线；空字符串 = 不填；修改不带这个字段保持原样 */
     barcode: z

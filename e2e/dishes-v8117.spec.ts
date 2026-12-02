@@ -423,6 +423,7 @@ const SYN_DISHES = [SYN_FISH, SYN_SET, dish(997_003, '合成加蛋', 300), dish(
 const SYN_NOW = new Date().toISOString();
 const SYN_COMBO_TICKET: KitchenItem = {
   id: 997_501,
+  billLineId: 997_501,
   orderNo: 'K-SYN-01',
   visitId: null,
   tagCode: 'A8060',

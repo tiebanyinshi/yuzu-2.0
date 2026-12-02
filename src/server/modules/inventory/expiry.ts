@@ -22,7 +22,7 @@ import { dueStockAlertCount, registerStockAlertRoutes } from './stock-alerts';
  * 推算剩下的批次（只返回到期前 days 天以内与已过期的；days = Infinity 返回全部有到期日的）。
  * 管效期的物料，加上入库时选填过有效期的物料（8.3.12 FR-01：不管效期的物料也能在入库单上填，填了的一样推算）。
  * materialId：只看一样物料（库存卡用）。
- * 提前天数（8.3.15 FR-10）：物料自己设了 expiry_remind_days 的按它，没设的按 days（全店默认）；days = Infinity 时不过滤。
+ * 提前天数（8.3.16 FR-10）：物料自己设了 expiry_remind_days 的按它，没设的按 days（全店默认）；days = Infinity 时不过滤。
  */
 export async function expiryLots(db: Db, today: string, days: number, materialId?: number): Promise<ExpiryLot[]> {
   const mats = await db<{ id: number; code: string; name: string; inventoryUnit: string; decimals: number; stockMilli: string; expiryRemindDays: number | null }[]>`
@@ -86,7 +86,7 @@ export async function supplyTodo(db: Db, today: string): Promise<SupplyTodo> {
 
 export function registerExpiryRoutes(app: FastifyInstance, deps: Deps) {
   const { sql, config } = deps;
-  // 库存预警记录（8.3.15 FR-09）
+  // 库存预警记录（8.3.16 FR-09）
   registerStockAlertRoutes(app, deps);
   const today = () => todayIn(config.timezone);
   app.get('/api/inventory/expiry-lots', { preHandler: guard('inventory.read') }, async () => {

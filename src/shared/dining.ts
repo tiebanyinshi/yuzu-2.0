@@ -245,6 +245,8 @@ export interface KitchenStation {
 /** 厨房屏上的一道菜（一条餐饮明细）：手牌客人的（牌号）或桌台的（桌号） */
 export interface KitchenItem {
   id: number;
+  /** 这道菜对应的账单明细（8.3.15：吧台撤已取走的饮品按它定位，不再按同名第几杯猜） */
+  billLineId: number;
   orderNo: string;
   visitId: number | null;
   tagCode: string | null;

@@ -410,7 +410,7 @@ export function MaterialDialog({
         >
           <Input id="m-low" value={form.low} inputMode="decimal" disabled={onDemand} onChange={(e) => set({ low: e.target.value })} className="num text-right" />
         </Field>
-        <Field label="低库存提醒时间" htmlFor="m-remind-at" className="sm:col-span-3" hint="低于提醒线时什么时候提醒（8.3.15）：实时 = 一低就提醒；也可以每天固定一个时间。预警记录在「库存 → 预警」里">
+        <Field label="低库存提醒时间" htmlFor="m-remind-at" className="sm:col-span-3" hint="低于提醒线时什么时候提醒（8.3.16）：实时 = 一低就提醒；也可以每天固定一个时间。预警记录在「库存 → 预警」里">
           <span className="flex items-center gap-2">
             <Select
               id="m-remind-mode"

@@ -25,7 +25,7 @@ const TABS = [
   // 呆滞与周转、临期批次（8.0.7）
   { key: 'aging', label: '呆滞与临期', icon: Hourglass },
   // 赠品台账（8.0.1 采购组整改 09）：只记台账，不进库存
-  // 库存预警记录（8.3.15 FR-09）
+  // 库存预警记录（8.3.16 FR-09）
   { key: 'alerts', label: '预警', icon: BellRing },
   { key: 'gifts', label: '赠品台账', icon: Gift },
   // 门店间调拨（8.0.22）：有第二家店（门店主仓）时才有
