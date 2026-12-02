@@ -26,6 +26,7 @@ import type { Deps } from '../../lib/context';
 import { toCsv, CSV_TYPE, attachment } from '../../lib/csv';
 import { badRequest, notFound } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { expiryLots } from './expiry';
 import { coverFor, docDateSchema, loadInventorySettings, todayIn, usageByMaterial, usageSince, warehouseInfo } from './common';
 import { getMaterial, listMaterials } from './master';
 import { reconciliationChecks } from './cycles';
@@ -119,6 +120,8 @@ export async function stockCard(db: Db, materialId: number, f: { from?: string; 
     balances: await materialBalances(db, materialId),
     moves,
     pending,
+    // 剩下的批次与有效期（8.3.12 FR-01）：总仓按先进先出推算，入库时填过有效期的才有
+    expiryLots: central && f.timeZone ? await expiryLots(db, todayIn(f.timeZone), Number.POSITIVE_INFINITY, materialId) : [],
   };
 }
 

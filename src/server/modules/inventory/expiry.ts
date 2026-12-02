@@ -17,11 +17,17 @@ import { slowMovingCount } from './slow';
 import { contractDueCount } from './contract-due';
 import { stockCheckCount } from '../request-stock';
 
-/** 管效期的物料推算剩下的批次（只返回到期前 days 天以内与已过期的；days = Infinity 返回全部有到期日的） */
-export async function expiryLots(db: Db, today: string, days: number): Promise<ExpiryLot[]> {
+/**
+ * 推算剩下的批次（只返回到期前 days 天以内与已过期的；days = Infinity 返回全部有到期日的）。
+ * 管效期的物料，加上入库时选填过有效期的物料（8.3.12 FR-01：不管效期的物料也能在入库单上填，填了的一样推算）。
+ * materialId：只看一样物料（库存卡用）。
+ */
+export async function expiryLots(db: Db, today: string, days: number, materialId?: number): Promise<ExpiryLot[]> {
   const mats = await db<{ id: number; code: string; name: string; inventoryUnit: string; decimals: number; stockMilli: string }[]>`
-    SELECT id, code, name, inventory_unit, decimals, stock_milli::text AS stock_milli FROM materials
-    WHERE expiry_tracked AND tracked AND stock_milli > 0 ORDER BY code`;
+    SELECT id, code, name, inventory_unit, decimals, stock_milli::text AS stock_milli FROM materials m
+    WHERE tracked AND stock_milli > 0 ${materialId === undefined ? db`` : db`AND id = ${materialId}`}
+      AND (expiry_tracked OR EXISTS (SELECT 1 FROM inv_doc_lines l WHERE l.material_id = m.id AND l.expires_on IS NOT NULL))
+    ORDER BY code`;
   if (mats.length === 0) return [];
   const lines = await db<{ materialId: number; docId: number; docNo: string; docDate: string; qtyMilli: string; batchNo: string | null; expiresOn: string | null }[]>`
     SELECT l.material_id, d.id AS doc_id, d.doc_no, d.doc_date::text AS doc_date, l.qty_milli::text AS qty_milli, l.batch_no, l.expires_on::text AS expires_on

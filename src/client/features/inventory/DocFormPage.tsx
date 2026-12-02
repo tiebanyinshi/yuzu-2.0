@@ -76,6 +76,8 @@ interface LineDraft {
 interface FormState {
   clientKey: string;
   docDate: string;
+  /** 到货日期（8.3.12 FR-06，收货单选填） */
+  arrivedOn: string;
   supplierId: number | null;
   departmentId: number | null;
   sourceDocId: number | null;
@@ -117,6 +119,7 @@ const blankLine = (materialId: number, over: Partial<LineDraft> = {}): LineDraft
 const blankForm = (date: string): FormState => ({
   clientKey: uuid(),
   docDate: date,
+  arrivedOn: '',
   supplierId: null,
   departmentId: null,
   sourceDocId: null,
@@ -210,6 +213,8 @@ function deptMaterial(m: DeptStockMeta['materials'][number], row: WarehouseStock
     lastMoveAt: row?.lastMoveAt ?? null,
     note: '',
     location: '',
+    barcode: null,
+    coverImageId: null,
     isSynthetic: false,
     // 部门小仓不分批（V17）
     expiryTracked: false,
@@ -279,6 +284,7 @@ function formFromDoc(doc: InvDoc, materials: Map<number, Material>): FormState {
   return {
     clientKey: uuid(),
     docDate: doc.docDate,
+    arrivedOn: doc.arrivedOn ?? '',
     supplierId: doc.supplier?.id ?? null,
     departmentId: doc.department?.id ?? null,
     sourceDocId: doc.sourceDoc?.id ?? null,
@@ -847,6 +853,7 @@ function DocForm({
           coAcceptorId: urgent ? null : form.coAcceptorId,
           ...(urgent ? { urgent: true, departmentId: form.departmentId } : {}),
           ...(direct ? { direct: true } : {}),
+          arrivedOn: form.arrivedOn || null,
           handler: form.handler.trim(),
           lines: lines.map((r) => ({
             materialId: r.line.materialId,
@@ -999,9 +1006,23 @@ function DocForm({
 
           {/* ── 表头 ── */}
           <section className="grid gap-4 rounded-lg border border-line bg-card p-5 shadow-card sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="单据日期" htmlFor="docDate">
+            <Field label={type === 'receipt' ? '入库日期' : '单据日期'} htmlFor="docDate">
               <Input id="docDate" type="date" value={form.docDate} max={session.calendarToday} disabled={locked} onChange={(e) => patch({ docDate: e.target.value })} className="h-10" />
             </Field>
+            {type === 'receipt' && (
+              <Field label="到货日期（选填）" htmlFor="arrivedOn" hint="不能晚于入库日期">
+                <Input
+                  id="arrivedOn"
+                  type="date"
+                  value={form.arrivedOn ?? ''}
+                  max={form.docDate}
+                  disabled={locked}
+                  onChange={(e) => patch({ arrivedOn: e.target.value })}
+                  className="h-10"
+                  data-testid="receipt-arrived-on"
+                />
+              </Field>
+            )}
 
             {type === 'receipt' && (
               <>
@@ -1699,47 +1720,46 @@ function ReceiptCells({
         {row.amount != null ? <Money cents={row.amount} className="text-[15px] font-bold text-pine @5xl:pt-2" /> : <span className="text-ink-4 @5xl:block @5xl:pt-2.5">—</span>}
       </div>
       <span className="hidden justify-self-end @5xl:block">{remove}</span>
-      {m.expiryTracked && (
-        <div className="flex flex-wrap items-center gap-2 @lg:col-span-3 @5xl:col-span-full" data-testid="receipt-expiry">
-          <span className="text-[12px] font-semibold text-ink-3">效期</span>
+      {/* 有效期（8.3.12 FR-01）：每行都能填；管效期的物料必填，其余选填 */}
+      <div className="flex flex-wrap items-center gap-2 @lg:col-span-3 @5xl:col-span-full" data-testid="receipt-expiry">
+        <span className="text-[12px] font-semibold text-ink-3">{m.expiryTracked ? '效期（必填）' : '有效期（选填）'}</span>
+        <Input
+          fullWidth={false}
+          value={line.batchNo ?? ''}
+          disabled={locked}
+          onChange={(e) => onPatch({ batchNo: e.target.value })}
+          placeholder="批号（选填）"
+          maxLength={40}
+          className="h-9 w-36 text-[13px]"
+          aria-label="批号"
+        />
+        <label className="flex items-center gap-1 text-[12px] text-ink-3">
+          生产日期
           <Input
             fullWidth={false}
-            value={line.batchNo ?? ''}
+            type="date"
+            value={line.producedOn ?? ''}
             disabled={locked}
-            onChange={(e) => onPatch({ batchNo: e.target.value })}
-            placeholder="批号（选填）"
-            maxLength={40}
+            onChange={(e) => onPatch({ producedOn: e.target.value })}
             className="h-9 w-36 text-[13px]"
-            aria-label="批号"
+            aria-label="生产日期"
           />
-          <label className="flex items-center gap-1 text-[12px] text-ink-3">
-            生产日期
-            <Input
-              fullWidth={false}
-              type="date"
-              value={line.producedOn ?? ''}
-              disabled={locked}
-              onChange={(e) => onPatch({ producedOn: e.target.value })}
-              className="h-9 w-36 text-[13px]"
-              aria-label="生产日期"
-            />
-          </label>
-          <label className="flex items-center gap-1 text-[12px] text-ink-3">
-            到期日
-            <Input
-              fullWidth={false}
-              type="date"
-              value={line.expiresOn ?? ''}
-              disabled={locked}
-              onChange={(e) => onPatch({ expiresOn: e.target.value })}
-              className="h-9 w-36 text-[13px]"
-              aria-label="到期日"
-              data-testid="receipt-expires-on"
-            />
-          </label>
-          {m.shelfLifeDays && <span className="text-[12px] text-ink-3">保质期 {m.shelfLifeDays} 天（只填生产日期的按它算）</span>}
-        </div>
-      )}
+        </label>
+        <label className="flex items-center gap-1 text-[12px] text-ink-3">
+          {m.expiryTracked ? '到期日' : '有效期至'}
+          <Input
+            fullWidth={false}
+            type="date"
+            value={line.expiresOn ?? ''}
+            disabled={locked}
+            onChange={(e) => onPatch({ expiresOn: e.target.value })}
+            className="h-9 w-36 text-[13px]"
+            aria-label="到期日"
+            data-testid="receipt-expires-on"
+          />
+        </label>
+        {m.shelfLifeDays && <span className="text-[12px] text-ink-3">保质期 {m.shelfLifeDays} 天（只填生产日期的按它算）</span>}
+      </div>
       {row.error && (line.delivered.text || line.price) && <p className="text-[12px] font-semibold text-clay @lg:col-span-3 @5xl:col-span-full">{row.error}</p>}
     </>
   );

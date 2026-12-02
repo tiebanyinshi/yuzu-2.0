@@ -1139,7 +1139,8 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
   app.put(`${P}/materials/:id/images`, { preHandler: masterWrite }, async (req) => ({
     imageIds: await setMaterialImages(sql, parse(idParam, req.params).id, req.body, req.actor.id, req.ip),
   }));
-  app.get(`${P}/images/:id`, { preHandler: catalogRead }, async (req, reply) => {
+  // 库存里看物料的封面图（8.3.12 FR-06）：管库存的人（inventory.read）也能取
+  app.get(`${P}/images/:id`, { preHandler: guardAny('request.create', 'request.review', 'request.stock', 'purchase.manage', 'purchase.rules', 'inventory.read') }, async (req, reply) => {
     const id = parse(idParam, req.params).id;
     const [img] = await sql<{ mime: string; data: Buffer }[]>`
       SELECT i.mime, i.data FROM erp_images i WHERE i.id = ${id} AND i.scope = 'general' AND EXISTS (SELECT 1 FROM material_images mi WHERE mi.image_id = i.id)`;
