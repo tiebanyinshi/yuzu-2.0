@@ -373,8 +373,8 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
                     )}
                     {doc.docType === 'receipt' && (
                       <p className="col-span-full text-ink-3" data-testid="doc-line-measure">
-                        {RECEIPT_MEASURE_LABELS[measureOf(l)]}
-                        {measureOf(l) === 'weight' ? `（${l.inventoryUnit}）` : ''}
+                        {RECEIPT_MEASURE_LABELS[measureOf(l, l.weighed)]}
+                        {measureOf(l, l.weighed) === 'weight' ? `（${l.inventoryUnit}）` : ''}
                       </p>
                     )}
                     {(l.batchNo || l.expiresOn) && (

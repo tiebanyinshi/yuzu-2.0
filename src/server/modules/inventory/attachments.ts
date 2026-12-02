@@ -40,7 +40,8 @@ export async function receiptAttachments(db: Db, docIds: number[]): Promise<Map<
       id: Number(r.id),
       kind: r.imageId ? 'image' : 'pdf',
       name: r.name,
-      url: r.imageId ? `/api/erp/images/${r.imageId}` : `/api/inventory/receipt-attachments/${r.id}/download`,
+      // 图片走库存自己的看图接口（采购模块停用时照样看得到，Codex 审查 a094ce6）
+      url: r.imageId ? `/api/inventory/receipt-photos/${r.imageId}` : `/api/inventory/receipt-attachments/${r.id}/download`,
       sizeBytes: Number(r.sizeBytes),
       uploadedByName: r.uploadedByName,
       uploadedAt: r.uploadedAt,
@@ -123,7 +124,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: Deps) {
     return list;
   });
   // 验收照片（8.3.13 FR-07）走库存自己的接口：采购模块停用时库管照样能拍照收货（Codex 审查 b0dc8e4）。
-  // 看图：挂在收货单上的，或自己刚传、还没随单交的
+  // 看图：挂在收货单上的，或自己刚传、还没随单交的；只给一般用途的图（合同扫描件、报价截图只走各自的接口，Codex 审查 a094ce6）
   app.post('/api/inventory/receipt-photos', { preHandler: guardAny('inventory.operate', 'purchase.manage'), bodyLimit: 1_600_000 }, async (req, reply) => {
     const img = await saveImage(sql, req.body, req.actor);
     reply.code(201);
@@ -133,7 +134,8 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     const [img] = await sql<{ mime: string; data: Buffer }[]>`
       SELECT i.mime, i.data FROM erp_images i
-      WHERE i.id = ${id} AND (i.created_by = ${req.actor.id} OR EXISTS (SELECT 1 FROM inv_doc_attachments a WHERE a.image_id = i.id))`;
+      WHERE i.id = ${id} AND i.scope = 'general'
+        AND (i.created_by = ${req.actor.id} OR EXISTS (SELECT 1 FROM inv_doc_attachments a WHERE a.image_id = i.id))`;
     if (!img) throw notFound('图片不存在');
     reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable').header('x-content-type-options', 'nosniff');
     return reply.send(img.data);
