@@ -136,17 +136,25 @@ describe('审查名额', () => {
     expect(botOnly).toMatchObject({ used: 1, pending: false });
   });
 
-  it('开 PR 时那次没问题只更新摘要评论：补算一轮；摘要里的提交已经算过的不重复算', () => {
-    const summary = (sha: string, findingsFlag: boolean) => ({
+  it('开 PR 时那次没问题只更新摘要评论：补算一轮；摘要后来被复审覆盖成新提交也不漏算、不重算', () => {
+    const summary = (sha: string, findingsFlag: boolean, status = 'completed') => ({
       user: bot(),
-      body: `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${sha}","has_any_findings":${findingsFlag},"status":"completed"}} -->`,
+      body: `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${sha}","has_any_findings":${findingsFlag},"status":"${status}"}} -->`,
       created_at: '2026-12-02T09:00:00Z',
-      updated_at: '2026-12-02T09:30:00Z',
     });
-    expect(b.countRounds({ comments: [summary(HEAD, false)] })).toMatchObject({ used: 1, reservedNative: false });
-    expect(b.renderBudget({ tier: t.reviewTier([code('src/client/a.tsx', 5)]), rounds: b.countRounds({ comments: [summary(HEAD, false)] }), head: HEAD })).toContain('可以合并');
-    expect(b.countRounds({ reviews: [findings(SHA_A, '2026-12-02T10:00:00Z')], comments: [summary(SHA_A, true)] }).used).toBe(1);
-    expect(b.countRounds({ comments: [clean(SHA_B, '2026-12-02T11:00:00Z'), summary(SHA_B, false)] }).used).toBe(1);
+    // 只有开 PR 那一次、没问题
+    const opening = b.countRounds({ comments: [summary(HEAD, false)] });
+    expect(opening).toMatchObject({ used: 1, reservedNative: false });
+    expect(b.renderBudget({ tier: t.reviewTier([code('src/client/a.tsx', 5)]), rounds: opening, head: HEAD })).toContain('可以合并');
+    // 开 PR 那次没问题，复审一次也没问题：摘要被覆盖成复审的提交，照样算两轮（本 PR #139 就是这样）
+    expect(b.countRounds({ comments: [summary(SHA_B, false), request('2026-12-02T10:00:00Z'), clean(SHA_B, '2026-12-02T10:10:00Z')] }).used).toBe(2);
+    // 开 PR 那次有问题：已经由「💡」算过，摘要不再补算
+    expect(b.countRounds({ reviews: [findings(SHA_A, '2026-12-02T09:10:00Z')], comments: [summary(SHA_A, true)] }).used).toBe(1);
+    expect(b.countRounds({ reviews: [findings(SHA_A, '2026-12-02T09:10:00Z')], comments: [summary(SHA_B, false), request('2026-12-02T10:00:00Z'), clean(SHA_B, '2026-12-02T10:10:00Z')] }).used).toBe(
+      2,
+    );
+    // 摘要还在审：算正在审，不重复留
+    expect(b.countRounds({ comments: [summary(HEAD, false, 'in_progress')] })).toMatchObject({ used: 1, reservedNative: true });
   });
 
   it('还没有结果：不是草稿时给开 PR 那一次留一轮，草稿不留', () => {

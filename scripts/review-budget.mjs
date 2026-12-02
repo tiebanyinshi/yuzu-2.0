@@ -6,7 +6,7 @@
 //
 // 怎么数（与 yuzu-local-control 的总协调同一口径）：
 //   · 一轮 = Codex 交回一次代码审查结果：有问题的（PR 审查「💡 Codex Review」）或没问题的（评论「Codex Review: Didn't find any major issues」，
-//     开 PR 时那次没问题的只更新摘要评论 codex-review-state，摘要里审完、别处没算过的提交补算一轮）；
+//     开 PR 时那次没问题的只更新摘要评论 codex-review-state：有摘要、第一次申请之前没有「有问题」的结果，就补算这一轮）；
 //     安全审查（🛡️ Codex Security Review）不占名额。
 //   · 最后一次结果之后还有人评论了 `@codex review`：这一轮正在审，算已用。
 //   · 还没有任何结果、PR 也不是草稿：给开 PR 时自动触发的那一次留 1 轮。
@@ -36,27 +36,29 @@ export function countRounds({ reviews = [], comments = [], draft = false }) {
   const outcomes = [];
   for (const r of reviews) if (r.user?.login === CODEX_BOT && r.submitted_at && FINDINGS.test(r.body ?? '')) outcomes.push({ at: r.submitted_at, sha: r.commit_id ?? null, findings: true });
   for (const c of comments) if (c.user?.login === CODEX_BOT && CLEAN.test(c.body ?? '')) outcomes.push({ at: c.created_at, sha: REVIEWED.exec(c.body)?.[1] ?? null, findings: false });
-  // 开 PR 时自动的那次审查没问题时只更新摘要评论（codex-review-state），不另发结果：摘要里审完的提交还没算过的，补算一轮
-  for (const c of comments) {
-    if (c.user?.login !== CODEX_BOT) continue;
-    const state = STATE.exec(c.body ?? '');
-    if (!state) continue;
-    let review;
+  const requests = comments.filter((c) => !isBot(c.user) && REQUEST.test(c.body ?? '')).map((c) => c.created_at);
+  const firstRequest = requests.length ? requests.reduce((a, b) => (a < b ? a : b)) : '\uffff';
+  // 开 PR 时自动的那一次：有问题会留「💡 Codex Review」；没问题时只留摘要评论（codex-review-state），而且摘要之后会被
+  // 每次复审覆盖成最新的提交，所以不能按摘要里的提交去数。认法：有摘要评论、第一次申请之前没有「有问题」的结果 →
+  // 开 PR 那次没问题，补算一轮（摘要还是「审完」以外的状态、又没有任何申请时，算正在审）。
+  let reservedNative = false;
+  const summary = comments.find((c) => c.user?.login === CODEX_BOT && STATE.test(c.body ?? ''));
+  const openingCounted = outcomes.some((o) => o.findings && o.at < firstRequest);
+  if (summary && !openingCounted) {
+    let review = {};
     try {
-      review = JSON.parse(state[1]).code_review ?? {};
+      review = JSON.parse(STATE.exec(summary.body)[1]).code_review ?? {};
     } catch {
-      continue;
+      review = {};
     }
-    const sha = review.commit_sha;
-    if (review.status !== 'completed' || !/^[0-9a-f]{40}$/.test(sha ?? '')) continue;
-    if (outcomes.some((o) => o.sha && (sha.startsWith(o.sha) || o.sha.startsWith(sha)))) continue;
-    outcomes.push({ at: c.updated_at ?? c.created_at, sha, findings: Boolean(review.has_any_findings) });
+    if (review.status === 'completed' || requests.length) outcomes.push({ at: summary.created_at, sha: requests.length ? null : (review.commit_sha ?? null), findings: false });
+    else reservedNative = true;
   }
   outcomes.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   const lastAt = outcomes.length ? outcomes[outcomes.length - 1].at : '';
-  const requests = comments.filter((c) => !isBot(c.user) && REQUEST.test(c.body ?? '')).map((c) => c.created_at);
   const pending = requests.some((at) => at > lastAt);
-  const reservedNative = !outcomes.length && !pending && !draft;
+  // 还没有摘要、也没有任何结果：不是草稿就给开 PR 时自动触发的那一次留一轮
+  if (!summary && !outcomes.length && !pending && !draft) reservedNative = true;
   const used = outcomes.length + (pending || reservedNative ? 1 : 0);
   return { outcomes, pending, reservedNative, used };
 }
