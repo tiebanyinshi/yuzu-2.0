@@ -257,7 +257,7 @@ export function report(pr, changes) {
     lines.push('', '### 登记处（允许，请主线开发会话复核只是加挂接的几行）');
     for (const g of r.registry) lines.push(`- \`${g.path}\`：${g.note}`);
   }
-  lines.push('', `小程序线自己的文件：${r.free.length} 个。规则见 docs/RELEASE_V810.md 第 3 节、AGENTS.md「四个 AI 按线协作」。`);
+  lines.push('', `小程序线自己的文件：${r.free.length} 个。规则见 docs/RELEASE_V810.md 第 3 节、docs/COLLAB.md 第 2 节「四个 AI 按线协作」。`);
   return { ok: r.ok, text: lines.join('\n') };
 }
 

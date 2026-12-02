@@ -6,7 +6,7 @@
 
 ## 先读
 
-1. `AGENTS.md`：环境隔离（红线）、开发约定、「四个 AI 按线协作」。它是入口：加锁顺序在 `docs/LOCKING.md`（写事务前读总则，以及「会员、券与权益」一节里给小程序线的几条），其余约定在 `docs/CONVENTIONS.md`，命令在 `docs/COMMANDS.md`。
+1. `AGENTS.md`：环境隔离（红线）、开发约定；「四个 AI 按线协作」等分工与 PR 细则搬到了 `docs/COLLAB.md`（店主 2026-12-02 给 AGENTS.md 瘦身）。它是入口：加锁顺序在 `docs/LOCKING.md`（写事务前读总则，以及「会员、券与权益」一节里给小程序线的几条），其余约定在 `docs/CONVENTIONS.md`，命令在 `docs/COMMANDS.md`。
 2. `docs/MINIPROGRAM.md`：架构、目录（第 2 节）、两条线怎么协作（第 8 节）、测试（第 11 节）、视觉照汤崎品牌书（第 13 节，素材在 `brand/`）。
 3. `docs/HANDOFF_MP_GEMINI.md`，以及最近几份 `docs/HANDOFF_MP*.md`（每一期做了什么、怎么测）。
 

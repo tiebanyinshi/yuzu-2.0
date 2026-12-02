@@ -1,6 +1,6 @@
 # 常用命令
 
-每天用的几条在 `AGENTS.md`「常用命令」；这里是全部。命令行都是从 `AGENTS.md` 原样搬来的（工程治理一期，`docs/GOVERNANCE.md`），只分了组。新命令加在这里对应的一组。
+每天用的几条在 `AGENTS.md`「快测、门禁与高风险目录」；这里是全部。命令行都是从 `AGENTS.md` 原样搬来的（工程治理一期，`docs/GOVERNANCE.md`），只分了组。新命令加在这里对应的一组。
 演示数据的固定预期结果在 `src/server/demo/*-expected.json`。
 
 ## 1. 检查、构建与测试
