@@ -136,7 +136,9 @@ async function receiveUnderContract(contractId: number | null, boxes: number, pr
     }),
   );
   expect(rc.doc.status).toBe('confirmed');
-  return { poId: po.po.id as number, receipt: rc.doc as { id: number; docNo: string; amountCents: number } };
+  // 仓库看不到金额（8.3.14 FR-08）：按店主看到的单据
+  const receipt = await ok(api(ctx.app, ctx.owner, 'GET', `/api/inventory/docs/${rc.doc.id}`), 200);
+  return { poId: po.po.id as number, receipt: receipt as { id: number; docNo: string; amountCents: number } };
 }
 const invoice = (lines: { poId: number; amountCents: number }[], extra: Record<string, unknown> = {}) =>
   api(ctx.app, payer, 'POST', '/api/erp/payments/invoices', {

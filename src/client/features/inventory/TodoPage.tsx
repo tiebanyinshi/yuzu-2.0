@@ -140,7 +140,7 @@ export function TodoPage() {
                           line={`${d.partyName ? `${d.partyName} · ` : ''}${d.summary}${d.lineCount > 3 ? ` 等 ${d.lineCount} 项` : ''}`}
                           meta={`${d.createdByName} 提交 · ${relativeTime(d.createdAt)}`}
                           amount={
-                            d.docType === 'supplier_return' ? (
+                            d.amountCents === null ? undefined : d.docType === 'supplier_return' ? (
                               <Money cents={-d.amountCents} className="text-[14px] font-bold text-clay" />
                             ) : d.urgent ? (
                               <Money cents={d.amountCents} className="text-[14px] font-bold" />
@@ -270,7 +270,7 @@ export function TodoPage() {
                         <span className="min-w-0 flex-1 truncate text-ink-3">{d.partyName}</span>
                         {d.direct && <Badge tone="lake">库管入库 · 待补采购单</Badge>}
                         {overdueBackfill.has(d.id) && <Badge tone="clay">超 {overdueBackfill.get(d.id)} 天</Badge>}
-                        <Money cents={d.amountCents} className="font-semibold" />
+                        {d.amountCents !== null && <Money cents={d.amountCents} className="font-semibold" />}
                       </button>
                     </li>
                   ))}

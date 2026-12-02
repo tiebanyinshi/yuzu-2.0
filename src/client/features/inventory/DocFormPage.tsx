@@ -614,7 +614,7 @@ function DocForm({
       .map((l) => {
         const m = materials.get(l.materialId) ?? { purchaseFactorMilli: l.factorMilli };
         const remaining = qtyEntryFromMilli(l.baseQtyMilli - l.receivedMilli, m, 'pack');
-        return blankLine(l.materialId, { poLineId: l.id, delivered: remaining, accepted: remaining, price: centsToInput(l.priceCents) });
+        return blankLine(l.materialId, { poLineId: l.id, delivered: remaining, accepted: remaining, price: l.priceCents == null ? '' : centsToInput(l.priceCents) });
       });
     if (lines.length) patch({ lines });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -689,7 +689,7 @@ function DocForm({
         const pl = l.poLineId ? poLines.get(l.poLineId) : undefined;
         delivered = resolveQty(l.delivered, m);
         accepted = l.acceptedTouched ? resolveQty(l.accepted, m) : delivered;
-        price = pl ? pl.priceCents : parseYuan(l.price);
+        price = pl ? (pl.priceCents ?? null) : parseYuan(l.price);
         errorText = delivered.error ?? accepted.error;
         if (pl) {
           // 称重物料按实际称重收货，可以比订购数量多出容差（v0.7.13）
@@ -719,7 +719,8 @@ function DocForm({
         if (!pl && l.price.trim() && price === null) errorText = errorText ?? '单价格式不正确';
         if (!pl && !l.price.trim()) errorText = errorText ?? `请填写单价（元/${m.purchaseUnit}）`;
         if (accepted.milli !== null && price !== null) amount = lineAmountCents(accepted.milli, price, pl ? pl.factorMilli : m.purchaseFactorMilli);
-        ready = delivered.milli !== null && delivered.milli > 0 && accepted.milli !== null && price !== null && !errorText;
+        // 按采购单收货的单价由采购单定（服务端取）：看不到单价的人（8.3.14 FR-08）这里是空的，照样能收
+        ready = delivered.milli !== null && delivered.milli > 0 && accepted.milli !== null && (price !== null || !!pl) && !errorText;
         break;
       }
     }
@@ -1747,7 +1748,7 @@ function ReceiptCells({
       <div className="min-w-0">
         {caption(`单价（元/${row.poLine?.purchaseUnit ?? m.purchaseUnit}）`)}
         <MoneyInput
-          value={row.poLine ? centsToInput(row.poLine.priceCents) : line.price}
+          value={row.poLine ? (row.poLine.priceCents == null ? '' : centsToInput(row.poLine.priceCents)) : line.price}
           disabled={locked || !!row.poLine}
           onChange={(e) => onPatch({ price: e.target.value })}
           aria-label={`单价（元/${row.poLine?.purchaseUnit ?? m.purchaseUnit}）`}

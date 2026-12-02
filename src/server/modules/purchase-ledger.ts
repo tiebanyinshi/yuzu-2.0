@@ -38,6 +38,7 @@ import { advanceRows, loadExpenseRules, toAdvanceSummary } from './expenses';
 import { loadPurchaseRules } from './inventory/purchase-rules';
 import { checkDateRange, todayIn } from '../lib/dates';
 import { shiftDate } from '@shared/labels';
+import { canSeePrices, priceGuard } from './inventory';
 
 /** 页面最多显示多少笔；合计与导出不受这个限制 */
 const LEDGER_LIST_LIMIT = 3000;
@@ -320,6 +321,10 @@ const ORDERED_HEADERS = [
   '状态',
   '需求部门',
 ];
+/** 单价保密（8.3.14 FR-08）：看不到单价的人导出不带「单价」「金额」两列 */
+const PRICE_HEADERS = new Set(['单价（元）', '金额（元）']);
+const withoutPrice = <T>(cells: T[], headers: readonly string[]) => cells.filter((_, i) => !PRICE_HEADERS.has(headers[i]!));
+
 function orderedCells(l: OrderedLine): (string | number)[] {
   return [
     l.orderDate,
@@ -355,7 +360,7 @@ async function orderedForExport(db: Db, timezone: string, f: OrderedFilter) {
  * 下单物料导出 Excel：每行嵌入第一张图片；总量超过上限后，后面的行写明没嵌入。
  * 先只读图片的格式与大小排好哪些行能嵌入，再只取这些图片的内容（读进内存的不超过上限，v0.7.9 审查修正）。
  */
-export async function orderedXlsx(db: Db, timezone: string, f: OrderedFilter, imageBudget = ORDERED_IMAGE_BUDGET) {
+export async function orderedXlsx(db: Db, timezone: string, f: OrderedFilter, imageBudget = ORDERED_IMAGE_BUDGET, withPrice = true) {
   const lines = await orderedForExport(db, timezone, f);
   const firstIds = [...new Set(lines.map((l) => l.images[0]?.id).filter((x): x is number => !!x))];
   const info = new Map<number, { mime: string; size: number }>();
@@ -391,40 +396,42 @@ export async function orderedXlsx(db: Db, timezone: string, f: OrderedFilter, im
     const data = embed ? blobs.get(embed.id) : undefined;
     if (embed && data) images.push({ row: i, col: 0, image: { data, ext: embed.ext } });
   });
-  const rows = lines.map((l, i) => [null, ...orderedCells(l), plan[i]!.note]);
+  const rows = lines.map((l, i) => [null, ...(withPrice ? orderedCells(l) : withoutPrice(orderedCells(l), ORDERED_HEADERS)), plan[i]!.note]);
+  const columns = [
+    { header: '图片', width: 14 },
+    { header: '下单日期', width: 11 },
+    { header: '采购单号', width: 16 },
+    { header: '供应商', width: 16 },
+    { header: '采购途径', width: 16 },
+    { header: '物料编码', width: 10 },
+    { header: '物料', width: 22 },
+    { header: '规格', width: 22 },
+    { header: '采购数量', width: 9 },
+    { header: '采购单位', width: 8 },
+    { header: '库存数量', width: 9 },
+    { header: '已到', width: 8 },
+    { header: '未到', width: 8 },
+    { header: '库存单位', width: 8 },
+    { header: '单价（元）', width: 10 },
+    { header: '金额（元）', width: 11 },
+    { header: '应到日期', width: 11 },
+    { header: '状态', width: 12 },
+    { header: '需求部门', width: 14 },
+    { header: '图片说明', width: 22 },
+  ];
   return buildXlsx({
     name: '下单物料',
-    columns: [
-      { header: '图片', width: 14 },
-      { header: '下单日期', width: 11 },
-      { header: '采购单号', width: 16 },
-      { header: '供应商', width: 16 },
-      { header: '采购途径', width: 16 },
-      { header: '物料编码', width: 10 },
-      { header: '物料', width: 22 },
-      { header: '规格', width: 22 },
-      { header: '采购数量', width: 9 },
-      { header: '采购单位', width: 8 },
-      { header: '库存数量', width: 9 },
-      { header: '已到', width: 8 },
-      { header: '未到', width: 8 },
-      { header: '库存单位', width: 8 },
-      { header: '单价（元）', width: 10 },
-      { header: '金额（元）', width: 11 },
-      { header: '应到日期', width: 11 },
-      { header: '状态', width: 12 },
-      { header: '需求部门', width: 14 },
-      { header: '图片说明', width: 22 },
-    ],
+    columns: withPrice ? columns : columns.filter((c) => !PRICE_HEADERS.has(c.header)),
     rows,
     images,
     imageRowHeight: 64,
   });
 }
 
-async function orderedCsv(db: Db, timezone: string, f: OrderedFilter) {
+async function orderedCsv(db: Db, timezone: string, f: OrderedFilter, withPrice = true) {
   const lines = await orderedForExport(db, timezone, f);
-  return toCsv([[...ORDERED_HEADERS, '图片张数'], ...lines.map((l) => [...orderedCells(l), l.images.length])]);
+  const keep = <T>(cells: T[]) => (withPrice ? cells : withoutPrice(cells, ORDERED_HEADERS));
+  return toCsv([[...keep([...ORDERED_HEADERS]), '图片张数'], ...lines.map((l) => [...keep(orderedCells(l)), l.images.length])]);
 }
 
 // ───────────────────────── 12 条账目自检 ─────────────────────────
@@ -639,7 +646,7 @@ export function registerPurchaseLedgerRoutes(app: FastifyInstance, deps: Deps) {
   });
   app.get('/api/erp/audit', { preHandler: guard('expense.read') }, async () => readSnapshot(sql, (tx) => ledgerAudit(tx, config.timezone)));
 
-  app.get('/api/purchase-orders/ordered-lines', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/purchase-orders/ordered-lines', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const f = parse(OrderedQuery, req.query);
     checkDateRange(f.from, f.to);
     return readSnapshot(sql, (tx) => orderedLines(tx, config.timezone, f));
@@ -647,14 +654,14 @@ export function registerPurchaseLedgerRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/purchase-orders/ordered-lines/export.csv', { preHandler: guard('inventory.read') }, async (req, reply) => {
     const f = parse(OrderedQuery, req.query);
     checkDateRange(f.from, f.to);
-    const csv = await readSnapshot(sql, (tx) => orderedCsv(tx, config.timezone, f));
+    const csv = await readSnapshot(sql, (tx) => orderedCsv(tx, config.timezone, f, canSeePrices(req.actor)));
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'ordered_lines', detail: { ...f, format: 'csv' }, ip: req.ip });
     return csvReply(reply, `下单物料_${f.from}_${f.to}.csv`, csv);
   });
   app.get('/api/purchase-orders/ordered-lines/export.xlsx', { preHandler: guard('inventory.read') }, async (req, reply) => {
     const f = parse(OrderedQuery, req.query);
     checkDateRange(f.from, f.to);
-    const buf = await readSnapshot(sql, (tx) => orderedXlsx(tx, config.timezone, f));
+    const buf = await readSnapshot(sql, (tx) => orderedXlsx(tx, config.timezone, f, undefined, canSeePrices(req.actor)));
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'ordered_lines', detail: { ...f, format: 'xlsx' }, ip: req.ip });
     attachment(reply, `下单物料_${f.from}_${f.to}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     return reply.send(buf);

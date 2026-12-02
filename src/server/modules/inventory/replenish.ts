@@ -27,6 +27,7 @@ import { guard } from '../../auth/guard';
 import type { Deps } from '../../lib/context';
 import { loadInventorySettings, priceBaseline, todayIn, usageByMaterial, usageDaysByMaterial, usageSince } from './common';
 import { loadPurchaseRules } from './purchase-rules';
+import { priceGuard } from './price-guard';
 
 /** 补到目标天数：规则的目标天数；物料的提醒天数不短于它时取提醒天数 + 7 */
 export const targetDaysFor = (triggerDays: number, ruleTarget: number) => (triggerDays >= ruleTarget ? triggerDays + 7 : ruleTarget);
@@ -220,7 +221,7 @@ export async function replenishSuggestions(db: Db, timezone: string): Promise<Re
     const key = m.supplierId ? String(m.supplierId) : 'none';
     const g = groups.get(key) ?? { supplier: m.supplierId ? { id: Number(m.supplierId), name: m.supplierName ?? '' } : null, lines: [], totalCents: 0 };
     g.lines.push(line);
-    g.totalCents += line.amountCents ?? 0;
+    g.totalCents = (g.totalCents ?? 0) + (line.amountCents ?? 0);
     groups.set(key, g);
     count += 1;
   }
@@ -238,5 +239,5 @@ export async function replenishSuggestions(db: Db, timezone: string): Promise<Re
 }
 
 export function registerReplenishRoutes(app: FastifyInstance, { sql, config }: Deps) {
-  app.get('/api/purchase-suggestions', { preHandler: guard('inventory.read') }, async () => readSnapshot(sql, (tx) => replenishSuggestions(tx, config.timezone)));
+  app.get('/api/purchase-suggestions', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async () => readSnapshot(sql, (tx) => replenishSuggestions(tx, config.timezone)));
 }

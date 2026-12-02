@@ -51,7 +51,8 @@ test.describe('8.1.20 出入库台账', () => {
     }[];
     const depts = (await (await page.request.get('/api/inventory/departments')).json()) as { name: string; active: boolean }[];
     const supplier = suppliers.find((s) => s.active)!;
-    const usable = (m: (typeof mats)[number]) => m.active && m.tracked && !m.expiryTracked && m.refPriceCents !== null;
+    // 库管看不到参考价（8.3.14 FR-08，这里读到的都为空）：演示库的「抽纸」有参考价，导入时服务端按它算
+    const usable = (m: (typeof mats)[number]) => m.active && m.tracked && !m.expiryTracked;
     const mat = mats.find((m) => usable(m) && m.name === '抽纸') ?? mats.find(usable)!;
     const dept = depts.find((d) => d.active)!;
 

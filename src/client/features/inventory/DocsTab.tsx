@@ -154,7 +154,9 @@ export function DocsTab() {
                     </span>
                   </span>
                   <span className="hidden text-right lg:block">
-                    {d.docType === 'receipt' || d.docType === 'supplier_return' ? (
+                    {d.amountCents === null ? (
+                      <span />
+                    ) : d.docType === 'receipt' || d.docType === 'supplier_return' ? (
                       <Money cents={d.docType === 'supplier_return' ? -d.amountCents : d.amountCents} className="text-[14px] font-bold" />
                     ) : (
                       <span className="text-[12.5px] text-ink-3">{d.lineCount} 项</span>

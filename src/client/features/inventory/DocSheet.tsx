@@ -228,7 +228,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
             {doc.supplierAnswer.note || '没有写说明。'}
           </Notice>
         )}
-        {doc.returnCredit && doc.amountCents > 0 && (
+        {doc.returnCredit && doc.amountCents !== null && doc.amountCents > 0 && (
           <div className="rounded-lg border border-line bg-card px-4 py-3 text-[13px]" data-testid="return-credit">
             <p className="font-bold text-ink-2">退货扣款的去向</p>
             {doc.returnCredit.settlement === 'cash' ? (
@@ -390,7 +390,13 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
                       </p>
                     )}
                     <p className="col-span-full text-ink-3">
-                      1 {l.purchaseUnit} = {formatQty(l.factorMilli)} {l.inventoryUnit} · 金额 <Money cents={l.amountCents ?? 0} className="font-bold text-ink" />
+                      1 {l.purchaseUnit} = {formatQty(l.factorMilli)} {l.inventoryUnit}
+                      {l.amountCents !== null && (
+                        <>
+                          {' '}
+                          · 金额 <Money cents={l.amountCents} className="font-bold text-ink" />
+                        </>
+                      )}
                       {l.returnedMilli > 0 && (
                         <>
                           {' '}
@@ -456,7 +462,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
               </li>
             ))}
           </ul>
-          {(doc.docType === 'receipt' || doc.docType === 'supplier_return') && (
+          {(doc.docType === 'receipt' || doc.docType === 'supplier_return') && doc.amountCents !== null && (
             <div className="mt-2 flex items-baseline justify-end gap-2 px-1">
               <span className="text-[12.5px] font-semibold text-ink-3">{doc.docType === 'receipt' ? '确认货款' : '退货扣款'}</span>
               <Money cents={doc.amountCents} className={cn('text-[20px] font-bold', doc.docType === 'receipt' ? 'text-pine' : 'text-clay')} />
@@ -678,7 +684,7 @@ function AgreeDialog({ open, doc, busy, onClose, onConfirm }: { open: boolean; d
       open={open}
       onClose={onClose}
       title={`供应商已同意 · ${doc.docNo}`}
-      description={`登记后退货生效：从${doc.warehouse?.name ?? '原收货单的仓'}出库，${doc.amountCents > 0 ? '按原收货价扣款' : '不涉及金额'}。出库与扣款记在供应商同意的那天。`}
+      description={`登记后退货生效：从${doc.warehouse?.name ?? '原收货单的仓'}出库，${doc.amountCents === null ? '按原收货价扣款' : doc.amountCents > 0 ? '按原收货价扣款' : '不涉及金额'}。出库与扣款记在供应商同意的那天。`}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>

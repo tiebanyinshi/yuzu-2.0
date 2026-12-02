@@ -426,7 +426,8 @@ describe('④ 补货建议（E4）', () => {
       lowStockMilli: q(24),
     });
     const y = await mkMaterial({ code: 'RY01', name: '纸巾（补货）', inventoryUnit: '包', purchaseUnit: '包', purchaseFactorMilli: q(1), refPriceCents: 500, coverDays: 5 });
-    const suggest = async () => (await api(ctx.app, keeper, 'GET', '/api/purchase-suggestions')).body;
+    // 看单价的是采购（8.3.14 FR-08：库管看到的单价、金额为空，见 erp-v8314.test.ts）
+    const suggest = async () => (await api(ctx.app, buyer, 'GET', '/api/purchase-suggestions')).body;
     const lineOf = (d: { groups: { supplier: { id: number } | null; lines: { materialId: number }[] }[] }, id: number) => {
       for (const g of d.groups) {
         const l = g.lines.find((x) => x.materialId === id);

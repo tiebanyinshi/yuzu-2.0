@@ -496,6 +496,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '788_room_category_code_prefix.sql',
   '789_erp_barcode_arrival.sql',
   '790_receipt_measure.sql',
+  '791_material_import.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

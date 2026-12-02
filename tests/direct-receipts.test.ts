@@ -127,7 +127,10 @@ describe('库管入库', () => {
         ...body,
       });
     expect((await put({ direct: false })).status).toBe(400);
-    expect((await put({ direct: true, action: 'submit' })).body).toMatchObject({ status: 'confirmed', direct: true, amountCents: 4000 / (mat.purchaseFactorMilli / 1000) });
+    const done = (await put({ direct: true, action: 'submit' })).body;
+    // 生效以后库管看不到金额（8.3.14 FR-08：库管没有看单价的权限，只有自己还能改的草稿例外）；采购看得到
+    expect(done).toMatchObject({ status: 'confirmed', direct: true, amountCents: null });
+    expect((await api(ctx.app, buyer, 'GET', `/api/inventory/docs/${done.id}`)).body.amountCents).toBe(4000 / (mat.purchaseFactorMilli / 1000));
   });
 
   it('补采购单：补单只挂上采购单，不再入库', async () => {

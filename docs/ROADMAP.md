@@ -380,7 +380,9 @@
 - **8.3.12 ERP V1.1 物品档案（`789`，店主 2026-12-02，`docs/ERP_V11.md`；`778`、`779` 仍留给员工账号那条线）**：
   - `789`（`789_erp_barcode_arrival.sql`）：`materials` 加 `barcode`（对外条形码，CHECK 先 `NOT VALID` 再 `VALIDATE`，部分唯一索引 `materials_barcode_uq`）；`inv_docs` 加 `arrived_on`（收货单到货日期）。只加列，不改旧数据。回滚 `docs/rollback/789_erp_barcode_arrival.down.sql`。下一个迁移号从 `790` 起。
 - **8.3.13 ERP V1.1 收货（`790`，店主 2026-12-02，`docs/ERP_V11.md` 第 3 节；`778`、`779` 仍留给员工账号那条线）**：
-  - `790`（`790_receipt_measure.sql`）：`inv_doc_lines` 加 `measure`（收货的计量方式 count / weight，CHECK 先 `NOT VALID` 再 `VALIDATE`）。只加列，不改旧数据。回滚 `docs/rollback/790_receipt_measure.down.sql`。下一个迁移号从 `791` 起。
+  - `790`（`790_receipt_measure.sql`）：`inv_doc_lines` 加 `measure`（收货的计量方式 count / weight，CHECK 先 `NOT VALID` 再 `VALIDATE`）。只加列，不改旧数据。回滚 `docs/rollback/790_receipt_measure.down.sql`。
+- **8.3.14 ERP V1.1 单价与导入（`791`，店主 2026-12-02，`docs/ERP_V11.md` 第 4 节）**：
+  - `791`（`791_material_import.sql`）：`erp_imports.kind` 加 `materials`（CHECK 先 `NOT VALID` 再 `VALIDATE`）、加 `result`（物料导入的成功、跳过、失败行）；`materials` 加 `import_id`（外键先 `NOT VALID` 再 `VALIDATE`，带索引）。不改旧数据。回滚 `docs/rollback/791_material_import.down.sql`。下一个迁移号从 `792` 起。
 - **8.2.30 收银合并（`760`–`769`，店主 2026-11-27 评审 PR #68 后定，设计见 `docs/V8230_CASHIER.md`）**：同事的收银员工作台原型里柚子缺的部分（对照见 `docs/CASHIER_MERGE.md`）——港元现金收款、大额找零确认、没权限的收银员申请退款 / 反结账、交班盲点与交接清单、餐饮的等叫 / 加急 / 打包、沽清一键恢复、待催、分次上菜、杯贴。键盘优先、发卡台界面、速查归主线 8.2.21–8.2.23，手牌没收回归 8.2.24，这里不做。一个 PR；main 到 8.2.25 以后才合并。
   - `760`（`760_cashier_v8230.sql`）：结账收款的港元列（`checkout_payments.fx_*`）、班次的港元应有 / 实点（`shifts.expected_hkd`、`counted_hkd`）、收银申请 `cashier_requests`；操作编号与「确认作废」追加 `cashier_request`。回滚 `docs/rollback/760_cashier_v8230.down.sql`。
   - `761`（`761_dining_v8230.sql`）：出品单的等叫、加急、打包与已上份数（`kitchen_items.hold`、`urgent`、`takeaway`、`served_qty`）。回滚 `docs/rollback/761_dining_v8230.down.sql`。
@@ -554,7 +556,7 @@
 
 ## 更新记录
 
-- 2026-12-02（续）：**8.3.12 合进 main**（#132，合并提交 `39e3b3f`；Codex 第 1 轮报的两处 P2——升级前收货请求的摘要、封面图依赖商城模块——已修，第 3 轮代码与安全审查在 `58d93e8` 上没有问题）。**8.3.13**：ERP V1.1 FR-07 收货验收拍照（默认至少 1 张，门店规则可改成免拍）、FR-02 收货按重量或数量登记（迁移 `790`）。
+- 2026-12-02（续）：**8.3.12 合进 main**（#132，合并提交 `39e3b3f`；Codex 第 1 轮报的两处 P2——升级前收货请求的摘要、封面图依赖商城模块——已修，第 3 轮代码与安全审查在 `58d93e8` 上没有问题）。**8.3.13**：ERP V1.1 FR-07 收货验收拍照（默认至少 1 张，门店规则可改成免拍）、FR-02 收货按重量或数量登记（迁移 `790`）。 **8.3.14**：ERP V1.1 FR-08 单价保密（库管看不到单价与金额，导出不带这几列）、FR-04 物料批量导入（迁移 `791`）。
 - 2026-12-02（续）：**8.3.11 合进 main**（#129，合并提交 `281abb0`；Codex 四轮审查报的 4 处 P2 都修了，第 4 轮代码与安全审查在 `5149d80` 上没有问题）。**8.3.12 开工：ERP V1.1**（店主《ERP 模块开发需求文档 V1.1》FR-01～FR-10，`docs/ERP_V11.md`）：分 8.3.12–8.3.15 四版，这一版做 FR-01 有效期选填、FR-05 对外条形码、FR-06 库位 / 图片 / 到货日期、FR-03 库存「现有 / 数量为0」筛选。
 - 2026-12-02（续）：**8.3.11**（店主看房态中心截图）：房态中心去掉「房型配置」入口；房型加「房间编号开头字母」（迁移 `788`），「设数量」改成「批量建房间」（填新建几间、默认用开头字母）；房型行加「房间」，单间改名字。
 - 2026-12-02（续）：**8.3.10 合进 main**（#127，合并提交 `6da1f9c`；前端线那一版改号）。主线从最新 main 重开分支，下一版 8.3.11 待排。
