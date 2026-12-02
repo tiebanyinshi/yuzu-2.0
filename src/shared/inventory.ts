@@ -1,6 +1,7 @@
 // 库存与采购：前后端共用的类型与中文名称。数量为 milli（千分之一库存单位），金额为分。
 
 import type { ApprovalBrief } from './approvals';
+import type { ExpiryLot } from './supply';
 import type { PriceCompare } from './purchasing';
 
 // 调出、调入（8.0.22，门店间调拨）：由调拨单生成、一建就生效，不能单独新建或冲销（在「调拨」里撤回）
@@ -377,6 +378,10 @@ export interface Material {
   shelfLifeDays: number | null;
   /** 库位（8.1.20，迁移 200），如 J-1；出入库台账导入会写、导出会带出 */
   location: string;
+  /** 对外条形码（8.3.12 FR-05，迁移 789）：商城等外部渠道用的条码，扫码或手填；与内部编码 code 指同一样物料，不填为 null */
+  barcode: string | null;
+  /** 封面图（8.3.12 FR-06）：采购商城物料档案里传的第 1 张图（erp_images），没有为 null */
+  coverImageId: number | null;
   /** 补货方式（迁移 161）：按需采购的不提补货、不做低库存提醒 */
   replenishMode: ReplenishMode;
   /** 补货方式的版本号（每改一次加一）：只改补货方式时带上，对不上拒绝 */
@@ -482,6 +487,8 @@ export interface InvDoc {
   docType: InvDocType;
   status: InvDocStatus;
   docDate: string;
+  /** 到货日期（8.3.12 FR-06，收货单选填）：只在详情接口里有；与入库日期 docDate 分开记 */
+  arrivedOn?: string | null;
   supplier: Ref | null;
   purchaseOrder: { id: number; docNo: string } | null;
   department: Ref | null;
@@ -599,6 +606,8 @@ export interface StockCard {
   balances: { warehouseId: number; name: string; kind: Warehouse['kind']; stockMilli: number }[];
   moves: StockMoveRow[];
   pending: { id: number; docNo: string; docType: InvDocType; status: InvDocStatus; docDate: string; qtyMilli: number }[];
+  /** 总仓剩下的批次与有效期（8.3.12 FR-01）：先进先出推算，入库时填过有效期的才有，按剩余天数升序 */
+  expiryLots: ExpiryLot[];
 }
 
 /** 报表选的仓：某一个仓，或「全部合计」 */

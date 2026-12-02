@@ -21,7 +21,8 @@ import { lockSettings } from '../../lib/rule-settings';
 const MATERIAL_COLUMNS = (db: Db) => db`
   m.id, m.code, m.name, m.category, m.specification, m.inventory_unit, m.decimals, m.purchase_unit,
   m.purchase_factor_milli, m.ref_price_cents, m.default_supplier_id, s.name AS default_supplier_name,
-  m.low_stock_milli, m.cover_days, m.counter_use, m.weighed, m.expiry_tracked, m.shelf_life_days, m.replenish_mode, m.replenish_rev, m.tracked, m.active, m.stock_milli, m.location,
+  m.low_stock_milli, m.cover_days, m.counter_use, m.weighed, m.expiry_tracked, m.shelf_life_days, m.replenish_mode, m.replenish_rev, m.tracked, m.active, m.stock_milli, m.location, m.barcode,
+  (SELECT mi.image_id FROM material_images mi WHERE mi.material_id = m.id AND mi.sort_no = 1) AS cover_image_id,
   (SELECT coalesce(sum(ws.stock_milli), 0) FROM warehouse_stock ws WHERE ws.material_id = m.id) AS dept_stock_milli,
   (m.low_stock_milli IS NOT NULL AND m.tracked AND m.replenish_mode <> 'on_demand' AND m.stock_milli < m.low_stock_milli) AS is_low,
   (m.last_move_id IS NOT NULL) AS has_moves,
@@ -117,6 +118,14 @@ export const MaterialInput = z
     note: text(200, '备注').default(''),
     /** 库位（8.1.20，迁移 200）：新建不填为空，修改不填保持原样（出入库台账导入也会写） */
     location: text(20, '库位').optional(),
+    /** 对外条形码（8.3.12 FR-05，迁移 789）：扫码或手填，4–32 位字母、数字或横线；空字符串 = 不填；修改不带这个字段保持原样 */
+    barcode: z
+      .string('条形码不正确')
+      .trim()
+      .refine((v) => v === '' || /^[0-9A-Za-z-]{4,32}$/.test(v), '条形码是 4–32 位字母、数字或横线')
+      .transform((v) => (v === '' ? null : v))
+      .nullable()
+      .optional(),
   })
   .refine((m) => fitsDecimals(m.purchaseFactorMilli, m.decimals), {
     message: '换算数量的小数位超过了库存单位允许的精度',
@@ -223,10 +232,10 @@ export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInpu
       const [row] = await db<{ id: number }[]>`
         INSERT INTO materials (code, name, category, specification, inventory_unit, decimals, purchase_unit, purchase_factor_milli,
                                ref_price_cents, default_supplier_id, low_stock_milli, cover_days, counter_use, weighed, expiry_tracked, shelf_life_days,
-                               replenish_mode, tracked, active, note, is_synthetic, location)
+                               replenish_mode, tracked, active, note, is_synthetic, location, barcode)
         VALUES (${m.code}, ${m.name}, ${m.category}, ${m.specification}, ${m.inventoryUnit}, ${m.decimals}, ${m.purchaseUnit},
                 ${m.purchaseFactorMilli}, ${m.refPriceCents}, ${m.defaultSupplierId}, ${m.lowStockMilli}, ${m.coverDays}, ${m.counterUse}, ${m.weighed},
-                ${m.expiryTracked}, ${m.shelfLifeDays}, ${m.replenishMode ?? 'auto'}, ${m.tracked}, ${m.active}, ${m.note}, ${extra.isSynthetic ?? false}, ${m.location ?? ''})
+                ${m.expiryTracked}, ${m.shelfLifeDays}, ${m.replenishMode ?? 'auto'}, ${m.tracked}, ${m.active}, ${m.note}, ${extra.isSynthetic ?? false}, ${m.location ?? ''}, ${m.barcode ?? null})
         RETURNING id`;
       return row!.id;
     }
@@ -269,12 +278,14 @@ export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInpu
                replenish_mode = coalesce(${m.replenishMode ?? null}, replenish_mode),
                -- 补货方式变了就把它的版本号加一（迁移 161）：补货建议页上没等到回音的旧请求晚到时会被拒绝
                replenish_rev = replenish_rev + ${m.replenishMode !== undefined && before && m.replenishMode !== before.replenishMode ? 1 : 0},
-               active = ${m.active}, note = ${m.note}, location = coalesce(${m.location ?? null}, location), updated_at = now()
+               active = ${m.active}, note = ${m.note}, location = coalesce(${m.location ?? null}, location),
+               barcode = ${m.barcode === undefined ? tx`barcode` : m.barcode}, updated_at = now()
         WHERE id = ${id}`;
       return id;
     });
   } catch (error) {
     if (isUniqueViolation(error, 'materials_code_key')) throw conflict('CODE_EXISTS', '物料编码已存在');
+    if (isUniqueViolation(error, 'materials_barcode_uq')) throw conflict('BARCODE_EXISTS', '这个条形码已经用在别的物料上了');
     throw error;
   }
 }

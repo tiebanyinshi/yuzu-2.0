@@ -1,5 +1,6 @@
-// 房态中心房型的「数量」（店主 2026-11-24：比如休息大厅设成 101 个床位）：选这个房型里的一种业态，填要几间（几个床位），
-// 缺的按「编码前缀 + 补零序号」一次建进空间台账（显示名 = 名称前缀 + 序号），房态中心马上多出这些卡片。
+// 房态中心房型的「批量建房间」（店主 2026-11-24 设数量；2026-12-02 改成填新建几间、默认用房型的「房间编号开头字母」）：
+// 选这个房型里的一种业态，填一次新建几间（几个床位），按「编码前缀 + 补零序号」一次建进空间台账（显示名 = 名称前缀 + 序号），
+// 房态中心马上多出这些卡片；单间的显示名建好后在「房间」里改（RoomNamesDialog）。服务端照旧收「设成几间」= 现有 + 新建。
 // 先预览（现有几间、要新建几间、编码从哪到哪、有没有编码已被占）再保存；保存带着预览时看到的「现有几间」，期间有变化服务端拒绝。
 // 保存带操作编号（与空间台账导入同一个类型 space_import）：没收到结果时记在本机，在空间台账页面上方查回、原样重提或作废，
 // 确认前不能改了设置再保存（免得原来那次晚到，用旧的设置建了）。客房不在这里设（卡片来自「客房 → 房间」）。
@@ -20,10 +21,10 @@ import { Button, Field, Input, Notice, Select, Skeleton } from '../../components
 import { useSpaceLedger, useInvalidateSpaces } from '../spaces/queries';
 import { QtyInput } from '../../components/QtyInput';
 
-/** 业态默认的编码前缀与名称前缀：大厅类按床位算 */
-function defaults(businessType: string) {
+/** 默认的编码前缀与名称前缀：房型设了开头字母用它，否则大厅类 BED、其余 R；名称前缀大厅类按床位算 */
+function defaults(businessType: string, codePrefix: string | null) {
   const lobby = /大厅|大堂|休息区|休息厅/.test(businessType);
-  return { prefix: lobby ? 'BED' : 'R', namePrefix: lobby ? '床位 ' : `${businessType} ` };
+  return { prefix: codePrefix ?? (lobby ? 'BED' : 'R'), namePrefix: lobby ? '床位 ' : `${businessType} ` };
 }
 
 const intOrNull = (v: string) => (v.trim() === '' ? null : Number.isInteger(Number(v)) ? Number(v) : NaN);
@@ -37,12 +38,13 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
   const invalidate = useInvalidateSpaces();
   const ledger = useSpaceLedger();
   const [businessType, setBusinessType] = useState(category.businessTypes[0] ?? '');
-  const current = counts.get(businessType) ?? 0;
-  const [target, setTarget] = useState(Math.max(current, 1));
+  // 现有几间只用来显示：交给服务端的是「新建几间」（add），设成几间由服务端按它读到的现有数算（Codex 审查 582c463、1fd308e）
+  const opened = counts.get(businessType) ?? 0;
+  const [add, setAdd] = useState(1);
   const [floorId, setFloorId] = useState<number | null>(null);
   const [zoneId, setZoneId] = useState<number | null>(null);
-  const [prefix, setPrefix] = useState(defaults(businessType).prefix);
-  const [namePrefix, setNamePrefix] = useState(defaults(businessType).namePrefix);
+  const [prefix, setPrefix] = useState(defaults(businessType, category.codePrefix).prefix);
+  const [namePrefix, setNamePrefix] = useState(defaults(businessType, category.codePrefix).namePrefix);
   const [start, setStart] = useState('');
   const [capacity, setCapacity] = useState(1);
   const [hint, setHint] = useState<string | null>(null);
@@ -51,10 +53,10 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
 
   // 换业态：现有数量、前缀跟着换
   useEffect(() => {
-    const d = defaults(businessType);
+    const d = defaults(businessType, category.codePrefix);
     setPrefix(d.prefix);
     setNamePrefix(d.namePrefix);
-    setTarget(Math.max(counts.get(businessType) ?? 0, 1));
+    setAdd(1);
     setStart('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [businessType]);
@@ -69,13 +71,12 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
   }, [ledger.data, businessType]);
   const zones = (ledger.data?.zones ?? []).filter((z) => z.active && z.floorId === floorId);
 
-  const n = target;
   const st = intOrNull(start);
   const cap = capacity;
   const valid = businessType && floorId !== null && /^[A-Za-z]{1,4}$/.test(prefix.trim()) && !Number.isNaN(st);
   const body = {
     businessType,
-    target: n,
+    add,
     floorId,
     zoneId,
     prefix: prefix.trim().toUpperCase(),
@@ -97,6 +98,7 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
     retry: false,
   });
   const p = valid && debounced === bodyKey ? preview.data : undefined;
+  const current = p?.current ?? opened;
 
   const save = async () => {
     if (!p || !p.create || p.taken.length) return;
@@ -110,7 +112,7 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
         type: 'space_import',
         url: '/api/admin/spaces/batch',
         body: { ...body, start: p.start, current: p.current, clientKey: key },
-        summary: `设数量 · ${businessType} ${p.current} → ${p.target} 间（${p.codesFirst[0]} 起）`,
+        summary: `批量建房间 · ${businessType} 新建 ${p.create} 间（${p.current} → ${p.target}，${p.codesFirst[0]} 起）`,
         staffName: session.staff.displayName,
       });
       toast({ tone: 'success', title: `已新建 ${r.created ?? 0} 间「${businessType}」，现在共 ${r.target} 间` });
@@ -120,7 +122,7 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
       onClose();
     } catch (e) {
       if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '设数量结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废；确认前不要改了设置再保存。' });
+        toast({ tone: 'info', title: '批量建房间结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废；确认前不要改了设置再保存。' });
         onClose();
       } else if (e instanceof ErpPendingStoreError) setError(e.message);
       else {
@@ -136,8 +138,8 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
     <Dialog
       open
       onClose={saving ? () => {} : onClose}
-      title={`设置数量 · ${category.name}`}
-      description="填这种业态要几间（大厅填几个床位），缺的一次建进空间台账，房态中心马上就有。比现在少的请到空间台账里停用。"
+      title={`批量建房间 · ${category.name}`}
+      description="填这种业态一次新建几间（大厅填几个床位），按开头字母 + 序号编号，建进空间台账，房态中心马上就有。单间的名字建好后在「房间」里改；要减少请到空间台账里停用。"
       width="max-w-xl"
       footer={
         <>
@@ -161,7 +163,7 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
         <LoadFailed title="空间台账没取回来" onRetry={() => void ledger.refetch()} retrying={ledger.isFetching} />
       ) : category.businessTypes.length === 0 ? (
         <Notice tone="warning" title="这个房型还没有业态">
-          先点「修改」给它加一种业态（比如「休息大厅」），再设数量。
+          先点「修改」给它加一种业态（比如「休息大厅」），再批量建房间。
         </Notice>
       ) : (
         <div className="space-y-4">
@@ -175,13 +177,14 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
                 ))}
               </Select>
             </Field>
-            <Field label={`设成几间（现有 ${current} 间）`}>
+            <Field label={`新建几间（现有 ${current} 间）`}>
               <QtyInput
-                value={target}
-                max={MAX_CAPACITY}
-                onChange={setTarget}
+                value={add}
+                min={1}
+                max={SPACE_BATCH_MAX}
+                onChange={setAdd}
                 onHint={setHint}
-                label="设成几间"
+                label="新建几间"
                 className="rounded-md border border-line-strong bg-card h-11 w-full text-[15px]"
                 testId="room-count-target"
               />
@@ -213,7 +216,10 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
                 ))}
               </Select>
             </Field>
-            <Field label="编码前缀（1–4 个字母）" hint="编码 = 前缀 + 三位序号，例如 BED001">
+            <Field
+              label="开头字母（1–4 个字母）"
+              hint={`编码 = 开头字母 + 三位序号，例如 ${prefix.trim() || 'U'}001${category.codePrefix ? `；房型设的是 ${category.codePrefix}` : '；可在「修改」里给房型设默认的开头字母'}`}
+            >
               <Input value={prefix} maxLength={4} onChange={(e) => setPrefix(e.target.value.toUpperCase())} data-testid="room-count-prefix" />
             </Field>
             <Field label="起始序号" hint="不填：接着这个前缀已有的最大序号">
@@ -241,7 +247,7 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
           )}
           <div className="rounded-lg border border-line bg-paper-2 px-4 py-3 text-[13.5px] text-ink-2" data-testid="room-count-preview">
             {!valid ? (
-              <span>填好数量、楼层、编码前缀后自动预览</span>
+              <span>填好数量、楼层、开头字母后自动预览</span>
             ) : preview.isError ? (
               <span className="text-clay">{errorMessage(preview.error)}</span>
             ) : !p ? (
@@ -263,7 +269,7 @@ export function RoomCountDialog({ category, counts, onClose }: { category: RoomC
                 {p.taken.length > 0 && (
                   <p className="text-clay" data-testid="room-count-taken">
                     编码 {p.taken.slice(0, 5).join('、')}
-                    {p.taken.length > 5 && ` 等 ${p.taken.length} 个`} 已在台账里：换前缀或起始序号
+                    {p.taken.length > 5 && ` 等 ${p.taken.length} 个`} 已在台账里：换开头字母或起始序号
                   </p>
                 )}
               </div>

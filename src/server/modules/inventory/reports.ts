@@ -26,6 +26,7 @@ import type { Deps } from '../../lib/context';
 import { toCsv, CSV_TYPE, attachment } from '../../lib/csv';
 import { badRequest, notFound } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { expiryLots } from './expiry';
 import { coverFor, docDateSchema, loadInventorySettings, todayIn, usageByMaterial, usageSince, warehouseInfo } from './common';
 import { getMaterial, listMaterials } from './master';
 import { reconciliationChecks } from './cycles';
@@ -119,6 +120,8 @@ export async function stockCard(db: Db, materialId: number, f: { from?: string; 
     balances: await materialBalances(db, materialId),
     moves,
     pending,
+    // 剩下的批次与有效期（8.3.12 FR-01）：总仓按先进先出推算，入库时填过有效期的才有
+    expiryLots: central && f.timeZone ? await expiryLots(db, todayIn(f.timeZone), Number.POSITIVE_INFINITY, materialId) : [],
   };
 }
 
@@ -466,6 +469,17 @@ export function registerReportRoutes(app: FastifyInstance, deps: Deps) {
            + (SELECT count(*) FROM payments WHERE status = 'submitted') + (SELECT count(*) FROM opening_payables WHERE status = 'submitted')
            + (SELECT count(*) FROM expense_claims WHERE status = 'submitted') AS count`;
     return { count: row!.count };
+  });
+
+  // 物料的商品图（8.3.12 FR-06）：库存卡的封面图走库存自己的接口，不靠采购商城模块（商城停用时库存照样看得到图，Codex 审查 1f74f86）；
+  // 只给挂在物料上的图，别的图片按编号取不到
+  app.get('/api/inventory/material-images/:id', { preHandler: guard('inventory.read') }, async (req, reply) => {
+    const { id } = parse(idParam, req.params);
+    const [img] = await sql<{ mime: string; data: Buffer }[]>`
+      SELECT i.mime, i.data FROM erp_images i WHERE i.id = ${id} AND EXISTS (SELECT 1 FROM material_images mi WHERE mi.image_id = i.id)`;
+    if (!img) throw notFound('图片不存在');
+    reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable').header('x-content-type-options', 'nosniff');
+    return reply.send(img.data);
   });
 
   app.get('/api/inventory/materials/:id/card', { preHandler: guard('inventory.read') }, async (req) => {

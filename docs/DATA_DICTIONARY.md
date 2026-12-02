@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 501 张表、5931 列。
+共 501 张表、5934 列。
 
 ## 目录
 
@@ -3071,6 +3071,7 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 | import_id | bigint |  | 是 |  | receipt_imports |  |
 | needs_contract | boolean |  |  | false |  |  |
 | ledger_import_id | bigint |  | 是 |  | ledger_imports |  |
+| arrived_on | date |  | 是 |  |  | 到货日期（8.3.12 FR-06，收货单选填）：与入库日期 doc_date 分开记；旧单为空 |
 
 ### inv_issue_sources
 
@@ -3473,6 +3474,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | replenish_mode | text |  |  | 'auto'::text |  |  |
 | replenish_rev | integer |  |  | 0 |  | 补货方式的版本号：每改一次加一。页面改补货方式时带上看到的版本号，对不上拒绝—— 没等到回音的旧请求晚到时，只要这之后补货方式被改过（哪怕改走又改回原来的值）就不会生效。 |
 | location | text |  |  | ''::text |  |  |
+| barcode | text |  | 是 |  |  | 对外条形码（8.3.12 FR-05）：商城等外部渠道用，4–32 位字母、数字或横线；与内部编码 code 指同一样物料，不能重复，不填为空 |
 
 ### meal_entries
 
@@ -5109,6 +5111,7 @@ v0.7.28 ⑤（主线）：第三方平台核销补录（设计见 docs/SCHEDULE_
 | updated_by | bigint |  | 是 |  | staff |  |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
 | order_outlets | text[] |  | 是 |  |  | 房态点单开关（迁移 774）：这个房型开放哪几样点单（restaurant 餐饮、water 水吧、fruit 果吧）；空为默认（水吧果吧开，餐饮只足浴房开） |
+| code_prefix | text |  | 是 |  |  | 房间编号开头字母（1–4 个大写字母）：后台「批量建房间」默认的编码前缀；空 = 按业态的默认（大厅类 BED，其余 R） |
 
 ### room_deposits
 

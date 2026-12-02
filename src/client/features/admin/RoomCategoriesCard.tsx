@@ -2,7 +2,8 @@
 // 名称、排序、管空间台账里的哪几种业态、是哪一类房间（技师服务的房间 / 开单即占用的房间 / 客房 / 大厅类）、启用或停用。
 // 一种业态同时只归一个在用的房型；来源与业态要对得上（客房只管「客房」，技师服务的房间只管技师服务类的业态）——保存前页面先提示，服务端再核对一遍。
 // 有空间、却没归到房型的业态在房态中心放在「其他」页签里，这里写明是哪几种。修改带着看到的版本号，刚被别人改过的拒绝。
-// 「设数量」（店主 2026-11-24）：某种业态要几间 / 几个床位，缺的一次建进空间台账（RoomCountDialog）。
+// 「批量建房间」（店主 2026-11-24 设数量，2026-12-02 改成批量新建）：某种业态一次新建几间 / 几个床位，建进空间台账（RoomCountDialog）；
+// 房型上记「房间编号开头字母」（8.3.11），批量建房间默认用它当编码前缀。「房间」（8.3.11）：列出这个房型的房间，单间改显示名。
 // 「点单开关」（8.2.37，店主 2026-11-30《房态中心改造》第六项）：每个房型开放哪几样点单（餐饮、水吧、果吧），按房型批量设，单间可覆盖
 // （比如某间足浴房临时关掉）；没设为默认（升级前的样子：水吧、果吧开，餐饮只足浴房开）。只管新下的单，已挂未结的照常结账。
 
@@ -21,7 +22,7 @@ import {
   type RoomSource,
 } from '@shared/room-center';
 import { defaultOrderSwitches, effectiveOrderSwitches, ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
-import { MAX_BUSINESS_TYPE } from '@shared/spaces';
+import { MAX_BUSINESS_TYPE, SPACE_BATCH_PREFIX_RE } from '@shared/spaces';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
@@ -31,6 +32,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Skeleton } from '../../components/ui';
 import { PriceSheetLink } from './AdminShell';
 import { RoomCountDialog } from './RoomCountDialog';
+import { RoomNamesDialog } from './RoomNamesDialog';
 
 const KEY = ['admin', 'room-categories'] as const;
 
@@ -40,6 +42,7 @@ export function RoomCategoriesCard() {
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<RoomCategoriesAdmin>('/api/admin/room-categories') });
   const [editing, setEditing] = useState<RoomCategory | 'new' | null>(null);
   const [counting, setCounting] = useState<RoomCategory | null>(null);
+  const [naming, setNaming] = useState<RoomCategory | null>(null);
   const [switching, setSwitching] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -98,6 +101,9 @@ export function RoomCategoriesCard() {
                   <span className="text-[15px] font-bold text-ink">{c.name}</span>
                   <Badge tone={c.active ? 'pine' : 'neutral'}>{c.active ? '启用' : '停用'}</Badge>
                   <span className="text-[13px] text-ink-3">排序 {c.sortOrder}</span>
+                  <span className="text-[13px] text-ink-3" data-testid={`room-category-prefix-${c.name}`}>
+                    开头字母 {c.codePrefix ?? '未设'}
+                  </span>
                 </span>
                 <span className="mt-0.5 block text-[13px] text-ink-2">
                   {ROOM_SOURCE_LABELS[c.source]}：{ROOM_SOURCE_HINTS[c.source]}
@@ -117,9 +123,14 @@ export function RoomCategoriesCard() {
               {c.source === 'hotel' ? (
                 <span className="text-[12.5px] text-ink-3">客房数量在「客房 → 房间」里加</span>
               ) : (
-                <Button variant="secondary" className="h-11" onClick={() => setCounting(c)} data-testid={`room-category-count-${c.name}`}>
-                  设数量
-                </Button>
+                <>
+                  <Button variant="secondary" className="h-11" onClick={() => setCounting(c)} data-testid={`room-category-count-${c.name}`}>
+                    批量建房间
+                  </Button>
+                  <Button variant="secondary" className="h-11" onClick={() => setNaming(c)} data-testid={`room-category-rooms-${c.name}`}>
+                    房间
+                  </Button>
+                </>
               )}
               <Button variant="secondary" className="h-11" onClick={() => setSwitching(c.id)} data-testid={`room-category-order-${c.name}`}>
                 点单开关
@@ -131,6 +142,7 @@ export function RoomCategoriesCard() {
           ))}
         </ul>
       )}
+      {naming && <RoomNamesDialog category={naming} onClose={() => setNaming(null)} />}
       {counting && <RoomCountDialog category={counting} counts={new Map(d.businessTypes.map((x) => [x.type, x.spaces]))} onClose={() => setCounting(null)} />}
       {editing && <CategoryDialog admin={d} category={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={saved} />}
       {switching !== null && d.categories.some((c) => c.id === switching) && (
@@ -149,6 +161,7 @@ function CategoryDialog({ admin, category, onClose, onSaved }: { admin: RoomCate
   const [extra, setExtra] = useState('');
   const [sortOrder, setSortOrder] = useState(String(category?.sortOrder ?? admin.categories.reduce((m, c) => Math.max(m, c.sortOrder), 0) + 10));
   const [active, setActive] = useState(category?.active ?? true);
+  const [codePrefix, setCodePrefix] = useState(category?.codePrefix ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const order = /^\d{1,4}$/.test(sortOrder.trim()) ? Number(sortOrder.trim()) : null;
@@ -162,12 +175,14 @@ function CategoryDialog({ admin, category, onClose, onSaved }: { admin: RoomCate
     ? '请填写房型名称'
     : order === null
       ? '排序请填 0–9999 的整数'
-      : (categoryProblem(source, types) ?? (taken ? `「${taken}」已经在房型「${takenBy.get(taken)}」里` : null));
+      : codePrefix.trim() && !SPACE_BATCH_PREFIX_RE.test(codePrefix.trim())
+        ? '开头字母是 1–4 个英文字母，例如 U'
+        : (categoryProblem(source, types) ?? (taken ? `「${taken}」已经在房型「${takenBy.get(taken)}」里` : null));
   const save = async () => {
     if (problem) return;
     setBusy(true);
     setError(null);
-    const body = { name: name.trim(), source, businessTypes: types, sortOrder: order, active, ...(category ? { version: category.version } : {}) };
+    const body = { name: name.trim(), source, businessTypes: types, sortOrder: order, active, codePrefix: codePrefix.trim(), ...(category ? { version: category.version } : {}) };
     try {
       onSaved(category ? await api.put<RoomCategoriesAdmin>(`/api/admin/room-categories/${category.id}`, body) : await api.post<RoomCategoriesAdmin>('/api/admin/room-categories', body));
       toast({ tone: 'success', title: `房型「${name.trim()}」已保存` });
@@ -184,7 +199,7 @@ function CategoryDialog({ admin, category, onClose, onSaved }: { admin: RoomCate
       onClose={busy ? () => {} : onClose}
       width="max-w-2xl"
       title={category ? `修改房型 · ${category.name}` : '新建房型'}
-      description="名称、是哪一类房间、管哪几种业态（一种业态只归一个在用的房型）、排序、启用或停用。"
+      description="名称、是哪一类房间、管哪几种业态（一种业态只归一个在用的房型）、房间编号开头字母、排序、启用或停用。"
       footer={
         <>
           {problem && <span className="mr-auto self-center text-[13px] text-clay">{problem}</span>}
@@ -273,6 +288,17 @@ function CategoryDialog({ admin, category, onClose, onSaved }: { admin: RoomCate
               加上
             </Button>
           </div>
+        </Field>
+        <Field label="房间编号开头字母（可不填）" hint="1–4 个英文字母，批量建房间时编码 = 开头字母 + 三位序号，例如 U001；只影响以后新建的，已有房间的编码不变">
+          <Input
+            id="rcat-prefix"
+            value={codePrefix}
+            maxLength={4}
+            onChange={(e) => setCodePrefix(e.target.value.toUpperCase())}
+            placeholder="例如 U"
+            className="num w-32"
+            data-testid="room-category-prefix"
+          />
         </Field>
         <label className="flex min-h-11 items-center gap-2 text-[14px] font-semibold">
           <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} className="size-4 accent-pine" data-testid="room-category-active" />

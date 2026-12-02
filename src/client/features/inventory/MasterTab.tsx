@@ -69,7 +69,9 @@ function Materials({ editable }: { editable: boolean }) {
   const materials = useMaterials(true);
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState<Material | 'new' | null>(null);
-  const list = (materials.data ?? []).filter((m) => !q.trim() || `${m.code} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const list = (materials.data ?? []).filter(
+    (m) => !q.trim() || `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase()),
+  );
   const custom = useCustomListValues(
     'material',
     list.map((m) => m.id),
@@ -118,6 +120,7 @@ function Materials({ editable }: { editable: boolean }) {
                 <p className="text-[12px] text-ink-3">
                   {m.specification || '—'}
                   {m.location && <span className="ml-2">库位 {m.location}</span>}
+                  {m.barcode && <span className="num ml-2">条码 {m.barcode}</span>}
                 </p>
                 <CustomFieldInline data={custom.data} id={m.id} />
               </>
@@ -227,6 +230,7 @@ export function MaterialDialog({
       category: form.category.trim(),
       specification: form.specification.trim(),
       location: form.location.trim(),
+      barcode: form.barcode.trim(),
       inventoryUnit: form.inventoryUnit.trim(),
       decimals,
       purchaseUnit: form.purchaseUnit.trim(),
@@ -295,6 +299,22 @@ export function MaterialDialog({
         </Field>
         <Field label="库位" htmlFor="m-loc" className="sm:col-span-3" hint="放在仓库哪个架位，出入库台账导入时也会写">
           <Input id="m-loc" value={form.location} maxLength={20} onChange={(e) => set({ location: e.target.value })} placeholder="如 J-2" data-testid="material-location" />
+        </Field>
+        <Field label="对外条形码（选填）" htmlFor="m-barcode" className="sm:col-span-3" hint="商城等外部渠道用的条码，扫码枪对准这里扫一下即可；与上面的内部编码指同一样物料，两个都能搜">
+          <Input
+            id="m-barcode"
+            value={form.barcode}
+            maxLength={32}
+            inputMode="text"
+            onChange={(e) => set({ barcode: e.target.value.replace(/\s/g, '') })}
+            onKeyDown={(e) => {
+              // 扫码枪扫完会带一个回车：别把整张表单提交了
+              if (e.key === 'Enter') e.preventDefault();
+            }}
+            placeholder="如 6901234567892"
+            className="num"
+            data-testid="material-barcode"
+          />
         </Field>
 
         <div className="rounded-lg border border-line bg-paper-2/50 p-4 sm:col-span-6">
@@ -460,6 +480,7 @@ function toForm(m: Material | null) {
     category: m?.category ?? '',
     specification: m?.specification ?? '',
     location: m?.location ?? '',
+    barcode: m?.barcode ?? '',
     inventoryUnit: m?.inventoryUnit ?? '',
     decimals: String(m?.decimals ?? 0),
     purchaseUnit: m?.purchaseUnit ?? '',

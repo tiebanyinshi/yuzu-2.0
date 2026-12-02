@@ -9,7 +9,7 @@ import { Qty } from './parts';
 
 function matches(m: Material, q: string) {
   if (!q) return true;
-  const text = `${m.code} ${m.name} ${m.specification} ${m.category}`.toLowerCase();
+  const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase();
   return q
     .toLowerCase()
     .split(/\s+/)

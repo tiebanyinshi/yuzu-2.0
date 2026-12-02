@@ -254,9 +254,16 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
         )}
 
         <dl className="grid grid-cols-2 gap-x-5 gap-y-2.5 rounded-lg border border-line bg-card px-4 py-3.5 text-[13px]">
-          <Info label="单据日期">
+          <Info label={doc.docType === 'receipt' ? '入库日期' : '单据日期'}>
             <span className="num">{doc.docDate}</span>
           </Info>
+          {doc.docType === 'receipt' && (
+            <Info label="到货日期">
+              <span className="num" data-testid="doc-arrived-on">
+                {doc.arrivedOn ?? '未填写'}
+              </span>
+            </Info>
+          )}
           {doc.supplier && <Info label="供应商">{doc.supplier.name}</Info>}
           {doc.department && <Info label={doc.docType === 'issue_return' ? '退回部门' : doc.docType === 'issue' ? '领料部门' : '部门'}>{doc.department.name}</Info>}
           {doc.warehouse && (
