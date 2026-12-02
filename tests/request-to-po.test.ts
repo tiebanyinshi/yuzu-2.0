@@ -119,4 +119,21 @@ describe('需求单 · 转采购单', () => {
     expect(d.openLineIds).toEqual([l2!.id]);
     expect(requestStatusLabel(d)).toBe('已通过');
   });
+
+  it('一行下了采购单、另一行还在询价单里：不算转完，照旧「已通过」，也没有待转的行（Codex 审查 b4ab05b）', async () => {
+    const r = await submitApproved();
+    const [l1, l2] = r.lines;
+    expect((await po([{ materialId: mat.id, purchaseQtyMilli: q(2), priceCents: 45_000, requestLineIds: [l1!.id] }])).status).toBe(201);
+    const ev = await api(ctx.app, buyer, 'POST', '/api/purchase-sourcing', {
+      clientKey: randomUUID(),
+      title: '另一行询价',
+      lines: [{ materialId: other.id, purchaseQtyMilli: q(3), requestLineIds: [l2!.id] }],
+    });
+    expect(ev.status, JSON.stringify(ev.body)).toBe(201);
+    const d = await detail(r.id);
+    expect(d.openLineIds).toEqual([]);
+    expect(d.unorderedLines).toBe(1);
+    expect(requestStatusLabel(d)).toBe('已通过');
+    expect((await list('?convert=open')).requests.map((x) => x.id)).not.toContain(r.id);
+  });
 });

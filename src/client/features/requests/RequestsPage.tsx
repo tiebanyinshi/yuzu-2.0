@@ -57,7 +57,7 @@ export const REQUEST_STATUS_TONE: Record<RequestStatus, 'pine' | 'yuzu' | 'neutr
 };
 
 /** 列表、详情上状态的颜色：等主管确认、在核库的标橙；都转了采购单的标蓝（8.3.8） */
-const statusTone = (r: Pick<PurchaseRequestSummary, 'status' | 'deptConfirm' | 'stockCheck' | 'openLineIds' | 'orderedLines'>) =>
+const statusTone = (r: Pick<PurchaseRequestSummary, 'status' | 'deptConfirm' | 'stockCheck' | 'unorderedLines' | 'orderedLines'>) =>
   r.status === 'submitted' && (r.deptConfirm.state === 'pending' || stockCheckOpen(r.stockCheck)) ? 'ember' : requestConverted(r) ? 'lake' : REQUEST_STATUS_TONE[r.status];
 
 /** 转采购单（8.3.8，店主 2026-12-02）：带这张需求单待转的行去新建采购单（物料、数量带过去；同一行不会被转两次，服务端也拦） */

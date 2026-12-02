@@ -221,12 +221,15 @@ const STOCK_FILTER = (db: Db, f: { status?: RequestStatus; stock?: boolean }) =>
  * 也没整行从库存领用、补发齐。待转采购单的行（openLines）、列表上每张单的 openLineIds、「待转采购单」筛选用同一个条件（8.3.8）。
  */
 const OPEN_LINE = (db: Db) => db`r.status = 'approved'
-      AND NOT EXISTS (SELECT 1 FROM purchase_order_line_requests x JOIN purchase_order_lines pl ON pl.id = x.po_line_id
-                      JOIN purchase_orders po ON po.id = pl.po_id
-                      WHERE x.request_line_id = l.id AND po.status <> 'cancelled')
+      AND ${UNORDERED_LINE(db)}
       AND NOT EXISTS (SELECT 1 FROM sourcing_line_requests sr JOIN sourcing_lines sl ON sl.id = sr.sourcing_line_id
                       JOIN sourcing_events e ON e.id = sl.event_id
-                      WHERE sr.request_line_id = l.id AND ${sourcingHolds(db)})
+                      WHERE sr.request_line_id = l.id AND ${sourcingHolds(db)})`;
+
+/** 还要买、还没在有效的采购单里的行（询价中的也算）：一行都没有了才是「已转采购单」（Codex 审查 b4ab05b：询价中的行不算转完） */
+const UNORDERED_LINE = (db: Db) => db`NOT EXISTS (SELECT 1 FROM purchase_order_line_requests x JOIN purchase_order_lines pl ON pl.id = x.po_line_id
+                      JOIN purchase_orders po ON po.id = pl.po_id
+                      WHERE x.request_line_id = l.id AND po.status <> 'cancelled')
       AND ${requestLineIssuedSql(db)} < l.qty_milli`;
 
 /** 「待转采购单」筛选（8.3.8）：已通过、还有待转的行的需求单（里面的 l 遮住外层导出时的行） */
@@ -299,7 +302,8 @@ export async function summaries(
                 AND (SELECT coalesce(sum(il.qty_milli), 0) FROM inv_doc_lines il JOIN inv_docs dd ON dd.id = il.doc_id
                      WHERE il.po_line_id = pl.id AND dd.doc_type = 'receipt' AND dd.status = 'confirmed') >= pl.base_qty_milli)) AS received_lines,
            -- 待转采购单的行（8.3.8）：列表行、详情上的「转采购单」带这些行
-           coalesce((SELECT array_agg(l.id ORDER BY l.line_no) FROM purchase_request_lines l WHERE l.request_id = r.id AND ${OPEN_LINE(db)}), '{}') AS open_line_ids
+           coalesce((SELECT array_agg(l.id ORDER BY l.line_no) FROM purchase_request_lines l WHERE l.request_id = r.id AND ${OPEN_LINE(db)}), '{}') AS open_line_ids,
+           (SELECT count(*)::int FROM purchase_request_lines l WHERE l.request_id = r.id AND ${UNORDERED_LINE(db)}) AS unordered_lines
     FROM purchase_requests r JOIN departments d ON d.id = r.department_id JOIN staff s ON s.id = r.requester_id
     LEFT JOIN staff hd ON hd.id = r.dept_head_id LEFT JOIN staff cf ON cf.id = r.dept_confirmed_by
     WHERE TRUE
