@@ -39,6 +39,19 @@ export async function seedInventoryDemo(sql: Sql, config: AppConfig) {
   const [done] = await sql<{ n: number }[]>`SELECT count(*) AS n FROM materials WHERE is_synthetic`;
   if (done!.n > 0) return { skipped: true as const };
 
+  // 验收拍照（8.3.13 FR-07）：演示单据走正式的建单、确认流程，但没有照片——准备期间临时免拍，准备完恢复原来的设置
+  // （演示库照默认「确认收货至少 1 张」，浏览器用例要看到这条规则）
+  const [photoRule] = await sql<{ value: unknown }[]>`SELECT value FROM settings WHERE key = 'receipt_photos_min'`;
+  await sql`INSERT INTO settings (key, value) VALUES ('receipt_photos_min', '0'::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+  try {
+    return await seedDocs(sql, config);
+  } finally {
+    if (photoRule) await sql`UPDATE settings SET value = ${sql.json(photoRule.value as never)} WHERE key = 'receipt_photos_min'`;
+    else await sql`DELETE FROM settings WHERE key = 'receipt_photos_min'`;
+  }
+}
+
+async function seedDocs(sql: Sql, config: AppConfig) {
   const deps: Deps = { sql, config };
   // 演示库统一使用默认的模拟审批规则；免确认门槛设为 0（全部要负责人确认），固定预期里的待确认单据才会停在待确认（v0.7.12）。
   // 验收 #18 时在 后台「规则总表 → 库存与采购」把门槛改回 2000 元。

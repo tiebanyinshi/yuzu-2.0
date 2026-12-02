@@ -14,6 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
+import { receiptPhotoIds } from './receipt-photo';
 
 const PASSWORD = 'yuzu2026';
 
@@ -79,6 +80,8 @@ async function buyAndReceive(page: Page, c: Ctx, materialId: number, purchaseQty
   const rk = await json<{ doc: { id: number; docNo: string; status: string } }>(page, 'post', '/api/inventory/docs', {
     clientKey: randomUUID(),
     docType: 'receipt',
+
+    photoImageIds: await receiptPhotoIds(page.request),
     docDate: c.today,
     supplierId: c.supplierId,
     purchaseOrderId: po.id,
@@ -239,6 +242,8 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
         const rk = await json<{ doc: { id: number; docNo: string; status: string } }>(page, 'post', '/api/inventory/docs', {
           clientKey: randomUUID(),
           docType: 'receipt',
+
+          photoImageIds: await receiptPhotoIds(page.request),
           docDate: c.today,
           supplierId: c.supplierId,
           purchaseOrderId: po.id,
@@ -273,6 +278,8 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
       await json(page, 'post', '/api/inventory/docs', {
         clientKey: randomUUID(),
         docType: 'receipt',
+
+        photoImageIds: await receiptPhotoIds(page.request),
         docDate: c.today,
         supplierId: c.supplierId,
         purchaseOrderId: a.po.id,

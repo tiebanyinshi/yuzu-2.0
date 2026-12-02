@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { deputyApproveClaim, makeDeputy } from './deputy';
 import { passPortal } from './portal';
+import { addReceiptPhoto } from './receipt-photo';
 
 const PASSWORD = 'yuzu2026';
 
@@ -126,6 +127,8 @@ test.describe('8.1.9 ERP 供应链', () => {
     await page.keyboard.press('Enter');
     await page.keyboard.type('3');
     await page.getByLabel(/^单价（元\//).fill('12.5');
+    // 验收拍照（8.3.13 FR-07）：演示库默认确认收货至少 1 张
+    await addReceiptPhoto(page);
     await page.getByRole('button', { name: /确认收货/ }).click();
     await expect(page.getByRole('heading', { name: '库管入库已生效' })).toBeVisible();
     await page.getByRole('button', { name: '查看单据' }).click();
