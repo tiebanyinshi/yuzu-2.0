@@ -815,3 +815,9 @@ export interface StockAlert {
   resolvedStockMilli: number | null;
   currentStockMilli: number;
 }
+
+/** 预警记录一页（游标分页：nextCursor 是这一页最后一条的编号，空 = 没有了） */
+export interface StockAlertPage {
+  items: StockAlert[];
+  nextCursor: number | null;
+}

@@ -9,7 +9,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { StockAlert } from '@shared/inventory';
+import type { StockAlert, StockAlertPage } from '@shared/inventory';
 import type { Db } from '../../db';
 import { guard } from '../../auth/guard';
 import type { Deps } from '../../lib/context';
@@ -19,14 +19,17 @@ import { parse } from '../../lib/validate';
 /** 这样物料现在该不该预警（与物料档案的 is_low 一致：只看固定的提醒线） */
 const LOW = (m: string) => `${m}.active AND ${m}.tracked AND ${m}.replenish_mode <> 'on_demand' AND ${m}.low_stock_milli IS NOT NULL AND ${m}.stock_milli < ${m}.low_stock_milli`;
 
-export async function sweepStockAlerts(db: Db, timeZone: string): Promise<{ raised: number; resolved: number }> {
+/** 按物料现在的提醒时间算「该提醒的时间」：实时的就是现在，每天固定时间的是之后第一个那个时间 */
+const notifyAtOf = (db: Db, today: string, timeZone: string) => db`
+  CASE WHEN m.low_stock_remind_at IS NULL THEN now()
+       ELSE (SELECT CASE WHEN t > now() THEN t ELSE t + interval '1 day' END
+             FROM (SELECT ((${today}::date + m.low_stock_remind_at::time) AT TIME ZONE ${timeZone}) AS t) x) END`;
+
+export async function sweepStockAlerts(db: Db, timeZone: string): Promise<{ raised: number; resolved: number; rescheduled: number }> {
   const today = todayIn(timeZone);
   const raised = await db<{ id: number }[]>`
     INSERT INTO stock_alerts (material_id, stock_milli, threshold_milli, notify_at)
-    SELECT m.id, m.stock_milli, m.low_stock_milli,
-           CASE WHEN m.low_stock_remind_at IS NULL THEN now()
-                ELSE (SELECT CASE WHEN t > now() THEN t ELSE t + interval '1 day' END
-                      FROM (SELECT ((${today}::date + m.low_stock_remind_at::time) AT TIME ZONE ${timeZone}) AS t) x) END
+    SELECT m.id, m.stock_milli, m.low_stock_milli, ${notifyAtOf(db, today, timeZone)}
     FROM materials m
     WHERE ${db.unsafe(LOW('m'))}
       AND NOT EXISTS (SELECT 1 FROM stock_alerts a WHERE a.material_id = m.id AND a.resolved_at IS NULL)
@@ -37,7 +40,15 @@ export async function sweepStockAlerts(db: Db, timeZone: string): Promise<{ rais
     FROM materials m
     WHERE a.material_id = m.id AND a.resolved_at IS NULL AND NOT (${db.unsafe(LOW('m'))})
     RETURNING a.id`;
-  return { raised: raised.length, resolved: resolved.length };
+  // 还没到提醒时间的，物料的提醒时间改了（改成实时、换了钟点）就按新的设置重算；已经提醒过的不动
+  const rescheduled = await db<{ id: number }[]>`
+    UPDATE stock_alerts a SET notify_at = n.notify_at
+    FROM (SELECT a2.id, ${notifyAtOf(db, today, timeZone)} AS notify_at
+          FROM stock_alerts a2 JOIN materials m ON m.id = a2.material_id
+          WHERE a2.resolved_at IS NULL AND a2.notify_at > now()) n
+    WHERE a.id = n.id AND a.notify_at <> n.notify_at
+    RETURNING a.id`;
+  return { raised: raised.length, resolved: resolved.length, rescheduled: rescheduled.length };
 }
 
 /** 没解除、到了提醒时间的（导航上的数字） */
@@ -49,9 +60,13 @@ export async function dueStockAlertCount(db: Db): Promise<number> {
 const ListQuery = z.object({
   status: z.enum(['open', 'resolved', 'all']).default('open'),
   materialId: z.coerce.number().int().positive().optional(),
+  /** 游标：上一页最后一条的编号（docs/CONVENTIONS.md 第 3 节） */
+  before: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
 });
 
-export async function listStockAlerts(db: Db, f: z.infer<typeof ListQuery>): Promise<StockAlert[]> {
+/** 按编号从新到旧一页一页取（游标 before = 上一页最后一条的编号），nextCursor 为空表示没有了 */
+export async function listStockAlerts(db: Db, f: z.infer<typeof ListQuery>): Promise<StockAlertPage> {
   const rows = await db<
     (Omit<StockAlert, 'stockMilli' | 'thresholdMilli' | 'resolvedStockMilli' | 'currentStockMilli'> & {
       stockMilli: string;
@@ -66,9 +81,10 @@ export async function listStockAlerts(db: Db, f: z.infer<typeof ListQuery>): Pro
     FROM stock_alerts a JOIN materials m ON m.id = a.material_id
     WHERE ${f.status === 'open' ? db`a.resolved_at IS NULL` : f.status === 'resolved' ? db`a.resolved_at IS NOT NULL` : db`true`}
       ${f.materialId ? db`AND a.material_id = ${f.materialId}` : db``}
-    ORDER BY a.resolved_at IS NOT NULL, a.raised_at DESC, a.id DESC
-    LIMIT 500`;
-  return rows.map((r) => ({
+      ${f.before ? db`AND a.id < ${f.before}` : db``}
+    ORDER BY a.id DESC
+    LIMIT ${f.limit + 1}`;
+  const items = rows.slice(0, f.limit).map((r) => ({
     ...r,
     id: Number(r.id),
     materialId: Number(r.materialId),
@@ -77,6 +93,7 @@ export async function listStockAlerts(db: Db, f: z.infer<typeof ListQuery>): Pro
     resolvedStockMilli: r.resolvedStockMilli === null ? null : Number(r.resolvedStockMilli),
     currentStockMilli: Number(r.currentStockMilli),
   }));
+  return { items, nextCursor: rows.length > f.limit ? items[items.length - 1]!.id : null };
 }
 
 export function registerStockAlertRoutes(app: FastifyInstance, { sql }: Deps) {

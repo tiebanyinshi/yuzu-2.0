@@ -2,19 +2,36 @@
 // 每样物料的提醒线与提醒时间（实时 / 每天固定时间）在「档案 → 物料」里设。只读。
 
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import type { StockAlert } from '@shared/inventory';
+import { useInfiniteQuery } from '@tanstack/react-query';
+import type { StockAlert, StockAlertPage } from '@shared/inventory';
 import { formatQty } from '@shared/quantity';
 import { api, errorMessage } from '../../lib/api';
+import { useLivePoll } from '../../lib/livePoll';
 import { formatDateTime } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
-import { Badge, Segmented } from '../../components/ui';
+import { Badge, Button, Segmented } from '../../components/ui';
 
 type Status = 'open' | 'resolved' | 'all';
+/** 开着这一页时多久刷一次：每分钟的自动任务会记新的、解除旧的，到了提醒时间的也要从「等提醒时间」变成「要补货」 */
+const REFRESH_MS = 30_000;
 
 export function AlertsTab() {
   const [status, setStatus] = useState<Status>('open');
-  const alerts = useQuery({ queryKey: ['inv', 'stock-alerts', status], queryFn: () => api.get<StockAlert[]>(`/api/inventory/stock-alerts?status=${status}`) });
+  // 游标分页（一页 100 条，「再看早一些的」往下接）；开着时按 useLivePoll 定时刷新已经取回的几页
+  const alerts = useInfiniteQuery({
+    queryKey: ['inv', 'stock-alerts', status],
+    queryFn: ({ pageParam }) => api.get<StockAlertPage>(`/api/inventory/stock-alerts?status=${status}&limit=100${pageParam ? `&before=${pageParam}` : ''}`),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+  useLivePoll(
+    async (isLive) => {
+      if (isLive()) await alerts.refetch({ cancelRefetch: false });
+    },
+    [status],
+    { intervalMs: REFRESH_MS },
+  );
+  const rows = alerts.data?.pages.flatMap((p) => p.items);
   const qty = (a: StockAlert, milli: number) => `${formatQty(milli)} ${a.inventoryUnit}`;
   return (
     <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4 md:px-7" data-testid="alerts-tab">
@@ -38,7 +55,7 @@ export function AlertsTab() {
         onPage
         testId="alerts-table"
         tableClassName="min-w-[820px]"
-        rows={alerts.data}
+        rows={rows}
         failed={!!alerts.error}
         failedTitle={alerts.error ? errorMessage(alerts.error) : undefined}
         onRetry={() => void alerts.refetch()}
@@ -81,6 +98,13 @@ export function AlertsTab() {
           },
         ]}
       />
+      {alerts.hasNextPage && (
+        <div className="flex justify-center">
+          <Button size="sm" variant="secondary" loading={alerts.isFetchingNextPage} onClick={() => void alerts.fetchNextPage()} data-testid="alerts-more">
+            再看早一些的
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

@@ -49,7 +49,7 @@ async function issue(materialId: number, qty: number) {
   expect(r.status, JSON.stringify(r.body)).toBe(201);
 }
 
-const alertsOf = async (materialId: number, status = 'all') => (await api(ctx.app, ctx.owner, 'GET', `/api/inventory/stock-alerts?status=${status}&materialId=${materialId}`)).body;
+const alertsOf = async (materialId: number, status = 'all') => (await api(ctx.app, ctx.owner, 'GET', `/api/inventory/stock-alerts?status=${status}&materialId=${materialId}`)).body.items;
 const dueCount = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/supply-todo')).body.stockAlerts as number;
 
 beforeAll(async () => {
@@ -156,6 +156,45 @@ describe('FR-09 库存预警', () => {
     });
     await sweep();
     expect(await alertsOf(m.id, 'open')).toEqual([]);
+  });
+
+  it('还没到提醒时间的，物料改成实时后下一次扫就算进提醒数字；已经提醒过的不动', async () => {
+    const m = await material('AL06', { lowStockMilli: q(10) });
+    await stockIn(m.id, 2);
+    const [row] = await ctx.sql<{ hhmm: string }[]>`SELECT to_char((now() - interval '1 minute') AT TIME ZONE ${ctx.config.timezone}, 'HH24:MI') AS hhmm`;
+    const body = { code: 'AL06', name: '物料AL06', inventoryUnit: '瓶', purchaseUnit: '瓶', purchaseFactorMilli: q(1), lowStockMilli: q(10) };
+    await api(ctx.app, ctx.owner, 'PUT', `/api/inventory/materials/${m.id}`, { ...body, lowStockRemindAt: row!.hhmm });
+    await sweep();
+    const [a] = await alertsOf(m.id);
+    expect(a).toMatchObject({ due: false });
+    const before = await dueCount();
+    await api(ctx.app, ctx.owner, 'PUT', `/api/inventory/materials/${m.id}`, { ...body, lowStockRemindAt: '' });
+    expect(await sweep()).toMatchObject({ rescheduled: 1 });
+    const [b] = await alertsOf(m.id);
+    expect(b).toMatchObject({ id: a.id, remindAt: null, due: true });
+    expect(await dueCount()).toBe(before + 1);
+    // 再改回每天固定时间：已经提醒过的不再往后挪
+    await api(ctx.app, ctx.owner, 'PUT', `/api/inventory/materials/${m.id}`, { ...body, lowStockRemindAt: row!.hhmm });
+    expect(await sweep()).toMatchObject({ rescheduled: 0 });
+    expect((await alertsOf(m.id))[0]).toMatchObject({ id: a.id, due: true });
+  });
+
+  it('预警记录按游标分页：limit 条一页，nextCursor 接着取，取完为空', async () => {
+    const m = await material('AL07', { lowStockMilli: q(10) });
+    for (let i = 0; i < 3; i++) {
+      await stockIn(m.id, 1);
+      await sweep();
+      await ctx.sql`UPDATE stock_alerts SET resolved_at = now(), resolved_stock_milli = stock_milli WHERE material_id = ${m.id} AND resolved_at IS NULL`;
+    }
+    const url = `/api/inventory/stock-alerts?status=all&materialId=${m.id}&limit=2`;
+    const p1 = (await api(ctx.app, ctx.owner, 'GET', url)).body;
+    expect(p1.items).toHaveLength(2);
+    expect(p1.nextCursor).toBe(p1.items[1].id);
+    const p2 = (await api(ctx.app, ctx.owner, 'GET', `${url}&before=${p1.nextCursor}`)).body;
+    expect(p2.items).toHaveLength(1);
+    expect(p2.items[0].id).toBeLessThan(p1.items[1].id);
+    expect(p2.nextCursor).toBeNull();
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/inventory/stock-alerts?limit=201`)).status).toBe(400);
   });
 
   it('按需采购、没设提醒线的不预警', async () => {
