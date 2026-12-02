@@ -1,0 +1,402 @@
+// 前端线第三波 · 柜况（新版，docs/FRONTLINE_LOCKER.md）：新地址 /crm/new/lockers，旧版照旧在 /crm/lockers。
+//   ① 新地址能打开：左边分区页签与柜子、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版柜况」回原地址；侧栏「新版」一栏有「柜况」；
+//      敲一样都对不上的写「没有对得上」；F2 提示在这一页没有用；
+//   ② 主流程（会锁柜、报修、暂停，只在门店电脑跑）：自己按清单导入两张女宾柜 EZ96101、EZ96102（「EZ 区」）→ 只输数字找到它 →
+//      Enter 锁定（输 1 回车选常用原因）→ Enter 解锁（打字写原因）→ F3 报修 → F3 修好了 → F4 暂停 → F4 恢复；
+//      没接柜锁控制器的库上 F5 写「还没有接智能柜锁控制器」，F6 写暂未开放；
+//   ③ 刷卡（需求方 2026-12-01，共用部件 deskCard.ts，只在门店电脑跑）：给 EZ96101 绑专用芯片号（E2ECB 开头），
+//      快的、慢的读卡器滴卡 = 找到这张牌的柜；再滴「本次已刷」；没绑的卡写去手牌池绑；问原因时滴卡不读、原因框里没有卡号；
+//      人手 150 毫秒一个字敲 8 位回车照旧是敲的字；
+//   ④ 确认问句开着时点右栏、底部一排键的「Enter」不把确认按下去（审稿：点了写着「锁定」的灰按钮就开了在用的柜）：
+//      拦下 /api/lockers/* 模拟接了控制器、拦下手牌板把 EZ96101 改成在用（只改浏览器拿到的，库里没动）；确认那一下再取一次手牌板，
+//      客人已经退牌（不再改）→ 不开；
+//   ⑤ 三台目标设备与平板的五个尺寸下不横向溢出（在门店电脑这一组里另开窗口，只读）。
+// 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
+// 专用的两张柜用完解绑、解锁、恢复正常并删除（删除是软删，下次按清单导入同一个号会恢复），可重复执行。
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import type { BoardTag } from '../src/shared/frontdesk';
+import type { LockerControllerInfo } from '../src/shared/lockers';
+import { expectFits } from './fits';
+import { passPortal } from './portal';
+
+const PASSWORD = 'yuzu2026';
+const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
+const NEW_URL = '/crm/new/lockers';
+const CODES = ['EZ96101', 'EZ96102'] as const;
+const CARD = { a: 'E2ECB1001', unbound: 'E2ECB1009' } as const;
+
+const DEVICES = [
+  { width: 1920, height: 1080 },
+  { width: 1280, height: 720 },
+  { width: 1355, height: 903 },
+  { width: 1024, height: 768 },
+  { width: 360, height: 800 },
+] as const;
+
+/** 人手敲字的间隔：慢于读卡器（deskCard.ts：8 位以下的一串要 50 毫秒以内才当刷卡） */
+const HAND_DELAY = 90;
+
+async function login(page: Page, username: string) {
+  await page.goto('/login');
+  await page.fill('#username', username);
+  await page.fill('#password', PASSWORD);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await passPortal(page);
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
+}
+
+async function getJson<T>(page: Page, url: string): Promise<T> {
+  const res = await page.request.get(url);
+  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
+  return (await res.json()) as T;
+}
+
+async function send(page: Page, method: 'post' | 'put', url: string, data: unknown = {}) {
+  const res = await page.request[method](url, { data });
+  expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);
+}
+
+const board = async (page: Page) => (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags;
+const tagOf = async (page: Page, code: string) => (await board(page)).find((t) => t.code === code);
+
+interface PoolTag {
+  id: number;
+  code: string;
+  cardUid: string | null;
+}
+
+/** 按清单导入两张专用柜（女宾普通柜，「EZ 区」）；删过的同号会恢复 */
+async function setUp(page: Page) {
+  await tearDown(page);
+  await send(page, 'post', '/api/frontdesk/tags/import', { rows: CODES.map((code) => ({ code, zone: 'female', kind: 'normal', vipLevel: null })), dryRun: false });
+  const mine = (await board(page)).filter((t) => (CODES as readonly string[]).includes(t.code));
+  expect(mine.map((t) => t.code).sort()).toEqual([...CODES]);
+  return Object.fromEntries(mine.map((t) => [t.code, t.id])) as Record<(typeof CODES)[number], number>;
+}
+
+/** 收拾：解绑专用芯片号；专用柜解锁、恢复正常、删除 */
+async function tearDown(page: Page) {
+  for (const t of (await getJson<PoolTag[]>(page, '/api/frontdesk/tags')).filter((x) => x.cardUid?.startsWith('E2ECB1')))
+    await send(page, 'put', `/api/frontdesk/tags/${t.id}/card`, { cardUid: null });
+  for (const t of await board(page)) {
+    if (!(CODES as readonly string[]).includes(t.code)) continue;
+    if (t.locked) await send(page, 'post', `/api/frontdesk/tags/${t.id}/unlock`);
+    if (t.serviceStatus !== 'normal') await send(page, 'post', `/api/frontdesk/tags/${t.id}/service`, { status: 'normal' });
+    if (!t.visit) await send(page, 'post', `/api/frontdesk/tags/${t.id}/delete`);
+  }
+}
+
+async function typeEnter(page: Page, text: string) {
+  await page.keyboard.type(text, { delay: HAND_DELAY });
+  await page.keyboard.press('Enter');
+}
+
+/**
+ * 键盘式读卡器：快的 8 毫秒一个字、慢的 80 毫秒一个字，都用 CDP 带时间戳发键（同 frontline-leisure.spec.ts 的慢读卡器）。
+ * 快的也带时间戳：keyboard.type 的按键时间是浏览器收到的时刻，页面正在重画（手牌板 750 张牌）时两个字之间会被拉开，本机连跑偶尔被当成手敲
+ */
+async function swipe(page: Page, uid: string, gapMs = 8) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const t0 = Date.now() + 20;
+    const keys = [...uid, 'Enter'];
+    for (let i = 0; i < keys.length; i++) {
+      const at = t0 + i * gapMs;
+      const wait = at - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      const k = keys[i]!;
+      const key = k === 'Enter' ? { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' } : { key: k, text: k, windowsVirtualKeyCode: k.toUpperCase().charCodeAt(0) };
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key, timestamp: at / 1000 });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: key.key, windowsVirtualKeyCode: key.windowsVirtualKeyCode, timestamp: (at + 5) / 1000 });
+    }
+  } finally {
+    await cdp.detach();
+  }
+}
+
+test.describe('前端线 · 柜况（新版）', () => {
+  test('新地址能打开：三块都在、一排键、页头回旧版、侧栏有入口；对不上的有提示', async ({ page, isMobile }) => {
+    await login(page, 'linlan');
+    await page.goto(NEW_URL);
+    const desk = page.getByTestId('locker-desk');
+    await expect(desk).toBeVisible();
+    await expect(page.getByTestId('locker-grid')).toBeVisible();
+    await expect(page.getByTestId('locker-side')).toBeVisible();
+    await expect(page.getByTestId('locker-recent')).toContainText('还没有锁柜');
+    await expect(page.getByTestId('locker-detail')).toBeVisible();
+    await expect(page.getByTestId('locker-tabs')).toContainText('VIP 柜');
+    await expect(page.getByTestId('locker-tabs')).toContainText('手机柜');
+    await expect(desk.locator('input')).toHaveCount(1);
+    await expect(page.getByTestId('locker-input')).toBeFocused();
+    if (!isMobile) for (const k of ['锁 / 解锁', '报修', '暂停', '开柜', '开空柜打扫', '读卡', '写卡', '按状态筛', '换区']) await expect(page.getByTestId('locker-keys')).toContainText(k);
+    await expect(page.getByTestId('locker-old')).toHaveAttribute('href', '/crm/lockers');
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-locker')).toBeAttached();
+
+    await typeEnter(page, 'zz?');
+    await expect(page.getByTestId('locker-hint')).toContainText('没有对得上「zz?」');
+    await page.keyboard.press('F2');
+    await expect(page.getByTestId('locker-hint')).toContainText('F2 在这一页没有用');
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    await expectFits(page);
+
+    // 旧版原地址还是旧页面
+    await page.getByTestId('locker-old').click();
+    await expect(page).toHaveURL(/\/crm\/lockers$/);
+    await expect(page.getByTestId('lockers-page')).toBeVisible();
+    await expect(page.getByTestId('locker-desk')).toHaveCount(0);
+  });
+
+  test('主流程：找柜 → 锁定 → 解锁 → 报修 → 修好了 → 暂停 → 恢复，都写原因、「刚刚」写结果', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会锁柜、报修，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    try {
+      await setUp(page);
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('locker-grid')).toBeVisible();
+      const recent = page.getByTestId('locker-recent');
+      const ask = page.getByTestId('locker-ask');
+
+      // 只输数字找柜：换到女宾 EZ 区、选中它
+      await typeEnter(page, '96101');
+      await expect(page.getByTestId('locker-zone-title')).toContainText('女宾 EZ 区');
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-selected', 'true');
+      await expect(page.getByTestId('locker-detail')).toContainText('EZ96101');
+
+      // Enter 锁定：输 1 不马上选（留在框里），回车才选第 1 条常用原因
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('锁定 EZ96101');
+      await page.keyboard.type('1', { delay: HAND_DELAY });
+      await expect(page.getByTestId('locker-input')).toHaveValue('1');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('EZ96101 锁定了（客人反映打不开，已换别的柜）');
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-state', 'locked');
+      expect((await tagOf(page, 'EZ96101'))?.lockReason).toBe('客人反映打不开，已换别的柜');
+
+      // Enter 解锁：空着回车不选第 1 项；打字写原因（数字开头也整句当原因）
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('解锁 EZ96101');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('ask-panel')).toBeVisible();
+      await typeEnter(page, '12点交班查过能用');
+      await expect(recent).toContainText('EZ96101 解锁了（12点交班查过能用）');
+      await expect.poll(async () => (await tagOf(page, 'EZ96101'))?.locked).toBe(false);
+
+      // F3 报修 → F3 修好了；F4 暂停 → F4 恢复
+      await page.keyboard.press('F3');
+      await expect(ask).toContainText('报修 EZ96101');
+      await typeEnter(page, '柜门关不上');
+      await expect(recent).toContainText('EZ96101 报修了（柜门关不上）');
+      await expect(recent).toContainText('推给工程部：暂未开放');
+      await expect(page.getByTestId('locker-detail')).toContainText('谁标的');
+      await page.keyboard.press('F3');
+      await expect(ask).toContainText('修好了 · EZ96101');
+      await typeEnter(page, '1');
+      await expect.poll(async () => (await tagOf(page, 'EZ96101'))?.serviceStatus).toBe('normal');
+      await page.keyboard.press('F4');
+      await expect(ask).toContainText('暂停使用 EZ96101');
+      await typeEnter(page, '2');
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-state', 'paused');
+      await page.keyboard.press('F4');
+      await expect(ask).toContainText('恢复 EZ96101');
+      await typeEnter(page, '1');
+      await expect(recent).toContainText('EZ96101 恢复使用了');
+      await expect.poll(async () => (await tagOf(page, 'EZ96101'))?.serviceStatus).toBe('normal');
+
+      // 开柜：没接控制器的库写清楚；一键开空柜暂未开放
+      const ctl = await getJson<LockerControllerInfo>(page, '/api/lockers/controller');
+      if (!ctl.canOpen) {
+        await page.keyboard.press('F5');
+        await expect(page.getByTestId('locker-hint')).toContainText('还没有接智能柜锁控制器');
+      }
+      await page.keyboard.press('F6');
+      await expect(page.getByTestId('locker-hint')).toContainText('本区一键开空柜打扫：暂未开放');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await tearDown(page);
+    }
+  });
+
+  test('刷卡：滴手牌 = 找到这张牌的柜；再滴「本次已刷」；没绑的写去绑；问原因时不读；手敲 8 位照旧', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会绑卡，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    try {
+      const ids = await setUp(page);
+      await send(page, 'put', `/api/frontdesk/tags/${ids.EZ96101}/card`, { cardUid: CARD.a });
+      await page.goto(NEW_URL);
+      // 手牌板取到以后才收读卡
+      await expect(page.getByTestId('locker-grid')).toBeVisible();
+      const input = page.getByTestId('locker-input');
+
+      // 快的读卡器：换到女宾 EZ 区、选中 EZ96101；卡号不留在框里，也没跑「没有对得上」
+      await swipe(page, CARD.a);
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-selected', 'true');
+      await expect(page.getByTestId('locker-zone-title')).toContainText('女宾 EZ 区');
+      await expect(input).toHaveValue('');
+      await expect(page.getByTestId('locker-hint')).not.toContainText('没有对得上');
+      // 还选着它时再滴：本次已刷
+      await swipe(page, CARD.a);
+      await expect(page.getByText('EZ96101 本次已刷').first()).toBeVisible();
+      // 换个区再用慢的读卡器（80 毫秒一个字）滴：又找到
+      await typeEnter(page, '男a');
+      await expect(page.getByTestId('locker-zone-title')).toContainText('男宾 A 区');
+      await swipe(page, CARD.a, 80);
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-selected', 'true');
+      await expect(input).toHaveValue('');
+      // 没绑的卡
+      await swipe(page, CARD.unbound);
+      await expect(page.getByText('这张卡没绑手牌').first()).toBeVisible();
+      // 问原因时滴卡：不读，原因框里没有卡号
+      await typeEnter(page, 'EZ96102');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('locker-ask')).toContainText('锁定 EZ96102');
+      await swipe(page, CARD.a);
+      await expect(page.getByText('正在「锁定 EZ96102」这一步，刷卡没有读').first()).toBeVisible();
+      await expect(input).toHaveValue('');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+      expect((await tagOf(page, 'EZ96102'))?.locked).toBe(false);
+      // 手输照旧：人手每个字 150 毫秒敲 8 位回车 → 当敲的字找柜，不当刷卡
+      await input.focus();
+      await page.keyboard.type('12345678', { delay: 150 });
+      await expect(input).toHaveValue('12345678');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('locker-hint')).toContainText('没有对得上「12345678」');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await tearDown(page);
+    }
+  });
+});
+
+test.describe('前端线 · 柜况（新版）· 确认问句', () => {
+  test('确认开在用的柜时，点右栏、底部的 Enter 不按下确认；确认那一下再取手牌板，已经退牌的不开', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '要建柜，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    try {
+      const ids = await setUp(page);
+      const ctl: LockerControllerInfo & { reasons: string[]; cardReasons: string[]; selectReasons: string[] } = {
+        driver: 'mock',
+        canOpen: true,
+        canDoors: false,
+        canCard: false,
+        canSelect: false,
+        reasons: ['客人忘带手牌', '手牌失灵', '清洁、检修', '客人遗留物品'],
+        cardReasons: [],
+        selectReasons: [],
+      };
+      let opened = 0;
+      await page.route('**/api/lockers/controller', (r) => r.fulfill({ json: ctl }));
+      await page.route('**/api/lockers/*/open', (r) => {
+        opened++;
+        return r.fulfill({ json: { code: 'EZ96101', opened: true, uncertain: false, message: '用例：模拟开了' } });
+      });
+      // 浏览器拿到的手牌板里，EZ96101 有客人（库里没动）
+      let inUse = true;
+      await page.route('**/api/frontdesk/board', async (r) => {
+        const res = await r.fetch();
+        const json = (await res.json()) as { tags: BoardTag[] };
+        if (inUse)
+          for (const t of json.tags)
+            if (t.id === ids.EZ96101)
+              t.visit = {
+                id: -1,
+                visitNo: 'E2E前端线',
+                billId: -1,
+                checkedInAt: new Date(Date.now() - 3_600_000).toISOString(),
+                memberId: null,
+                memberName: null,
+                memberPhoneTail: null,
+                guestLabel: 'E2E前端线 客人',
+                groupId: null,
+                groupNo: null,
+                groupOpenCount: 1,
+                amountCents: 0,
+                lineCount: 0,
+                memberGradeLabel: null,
+                coupons: 0,
+                gifts: 0,
+                awaySince: null,
+                awayLockUntil: null,
+                openTodos: 0,
+                remarkTags: [],
+              } as unknown as NonNullable<BoardTag['visit']>;
+        await r.fulfill({ response: res, json });
+      });
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('locker-grid')).toBeVisible();
+      await typeEnter(page, '96101');
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-state', 'in_use');
+
+      const ask = page.getByTestId('locker-ask');
+      const askOpen = async () => {
+        await page.keyboard.press('F5');
+        await expect(ask).toContainText('开在用的柜 EZ96101');
+        await typeEnter(page, '1');
+        await expect(ask).toContainText('开在用的柜 EZ96101 · 再确认');
+      };
+      await askOpen();
+      // 点右栏那颗灰掉的「Enter 锁定 · 客人在用」、底部一排键的 Enter、按 Tab：确认都不被按下去
+      await page.getByTestId('locker-act-Enter').click({ force: true }); // 灰掉的（aria-disabled）照样点得到
+      await expect(page.getByText('先完成右下这一步，或按 Esc 返回').first()).toBeVisible();
+      await page
+        .getByTestId('locker-keys')
+        .getByRole('button', { name: /^Enter/ })
+        .click();
+      await page.getByTestId('locker-input').focus();
+      await page.keyboard.press('Tab');
+      await expect(page.getByTestId('locker-input')).toBeFocused();
+      await expect(ask).toContainText('再确认');
+      expect(opened).toBe(0);
+      // 底部的 Esc 照样能退
+      await page.getByTestId('locker-keys').getByRole('button', { name: /^Esc/ }).click();
+      await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+      expect(opened).toBe(0);
+
+      // 客人在写原因、确认期间退了牌：确认那一下再取手牌板，不开
+      await askOpen();
+      inUse = false;
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('locker-recent')).toContainText('EZ96101 现在不是在用了（客人已经退牌），没有开');
+      expect(opened).toBe(0);
+
+      // 还在用：确认就开
+      inUse = true;
+      await page.reload();
+      await expect(page.getByTestId('locker-grid')).toBeVisible();
+      await typeEnter(page, '96101');
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-state', 'in_use');
+      await askOpen();
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('locker-recent')).toContainText('EZ96101 已开（客人忘带手牌）');
+      expect(opened).toBe(1);
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page);
+    }
+  });
+});
+
+test.describe('前端线 · 柜况（新版）· 目标设备', () => {
+  test('五个尺寸下不横向溢出，输入框看得到', async ({ browser }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '另开窗口量五个尺寸，只在门店电脑这一组跑一次');
+    for (const d of DEVICES) await checkSize(browser, d);
+  });
+});
+
+async function checkSize(browser: Browser, viewport: { width: number; height: number }) {
+  const ctx = await browser.newContext({ baseURL: BASE, viewport, locale: 'zh-CN' });
+  const page = await ctx.newPage();
+  try {
+    await login(page, 'linlan');
+    await page.goto(NEW_URL);
+    await expect(page.getByTestId('locker-grid')).toBeVisible();
+    await expect(page.getByTestId('locker-input')).toBeVisible();
+    await expectFits(page);
+  } finally {
+    await ctx.close();
+  }
+}

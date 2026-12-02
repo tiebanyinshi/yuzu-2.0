@@ -1,0 +1,217 @@
+// 新版泡池（src/client/features/frontline/poolDeskModel.ts、poolDeskCard.ts，需求方 2026-12-01）：按技师类型分队、轮到谁、泡池项目、
+// 价钱、排位规则那一句；认刷卡第三步怎么把工牌和手牌分开（lookup 先认工牌，onTag 按「工牌#」认出来）。秒级，不连数据库。
+// 认读卡器、去重、恢复框里的字是共用部件 deskCard.ts 的事（tests/frontline-deskcard.test.ts）。
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BoardTechnician, ClockroomRules } from '../src/shared/clockroom';
+import { DEFAULT_CLOCKROOM_RULES } from '../src/shared/clockroom';
+import type { TagCardFound } from '../src/shared/frontdesk-risk';
+import type { PoolTechnician } from '../src/shared/pool';
+import type { ServiceItem } from '../src/shared/types';
+
+const { get } = vi.hoisted(() => ({ get: vi.fn<(url: string) => Promise<unknown>>() }));
+vi.mock('../src/client/lib/api', async (orig) => ({ ...(await orig<typeof import('../src/client/lib/api')>()), api: { get: (url: string) => get(url) } }));
+
+const { ApiError } = await import('../src/client/lib/api');
+const { SWIPE_TEXT } = await import('../src/client/features/frontline/deskCard');
+const { badgeCode, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, swipeMessageFor } = await import('../src/client/features/frontline/poolDeskCard');
+const { afterDispatchText, afterFinishText, matchItems, needsTier, poolItems, poolPrice, poolQueues, queueTechs, rotationPick, sideOfKind, techNoOf } =
+  await import('../src/client/features/frontline/poolDeskModel');
+
+type T = Pick<BoardTechnician, 'id' | 'techNo' | 'kind' | 'active' | 'position' | 'state' | 'busy' | 'suspendedAt' | 'booking' | 'skills' | 'grade'>;
+const tech = (over: Partial<T>): T => ({
+  id: 1,
+  techNo: 'C1',
+  kind: '搓背·男汤',
+  active: true,
+  position: 1,
+  state: 'on',
+  busy: null,
+  suspendedAt: null,
+  booking: null,
+  skills: [],
+  grade: 'standard',
+  ...over,
+});
+const item = (over: Partial<ServiceItem>): ServiceItem =>
+  ({
+    id: 1,
+    name: '搓背',
+    category: '泡池',
+    price: 8800,
+    prices: [{ tier: 'standard', price: 8800 }],
+    durationMinutes: 40,
+    gender: null,
+    active: true,
+    technicianRequired: true,
+    catalogCategory: null,
+    catalogCode: null,
+    ...over,
+  }) as ServiceItem;
+const rules = (over: Partial<ClockroomRules> = {}): ClockroomRules => ({ ...DEFAULT_CLOCKROOM_RULES, ...over });
+
+describe('泡池 · 按技师类型分队（需求方 1 A）', () => {
+  it('类型名带「男汤」「女汤」的是泡池的队，别的不是', () => {
+    expect(sideOfKind('搓背·男汤')).toBe('male');
+    expect(sideOfKind(' 搓背·女汤 ')).toBe('female');
+    expect(sideOfKind('足浴')).toBeNull();
+  });
+  it('清单与技师身上的类型合起来，男汤在前；停用技师的类型不算', () => {
+    const q = poolQueues(['足浴', '搓背·女汤'], [tech({ kind: '搓背·男汤' }), tech({ kind: 'E2E·男汤', active: false })]);
+    expect(q).toEqual([
+      { kind: '搓背·男汤', side: 'male' },
+      { kind: '搓背·女汤', side: 'female' },
+    ]);
+  });
+  it('这一队按排位在前，不在排位里的按工号排后面；别的类型、停用的不列', () => {
+    const list = queueTechs(
+      [
+        tech({ id: 1, techNo: 'C10', position: null }),
+        tech({ id: 2, techNo: 'C3', position: 2 }),
+        tech({ id: 3, techNo: 'C2', position: 1 }),
+        tech({ id: 4, techNo: 'C4', position: null }),
+        tech({ id: 5, techNo: 'C5', kind: '足浴' }),
+        tech({ id: 6, techNo: 'C6', active: false }),
+      ],
+      '搓背·男汤',
+    );
+    expect(list.map((t) => t.techNo)).toEqual(['C2', 'C3', 'C4', 'C10']);
+  });
+});
+
+describe('泡池 · 轮到谁（需求方 2 A：不刷工牌直接回车）', () => {
+  it('排位里第一位空闲的；在钟上、暂离、停牌、有约、不会做的跳过', () => {
+    const list = [
+      tech({ id: 1, position: 1, busy: { sessionId: 9, status: 'serving' } }),
+      tech({ id: 2, position: 2, suspendedAt: '2026-12-01T00:00:00Z' }),
+      tech({ id: 3, position: 3, booking: { startsAt: '2026-12-01T10:00:00Z', locked: true } }),
+      tech({ id: 4, position: 4, skills: ['足浴'] }),
+      tech({ id: 5, position: 6 }),
+      tech({ id: 6, position: 5 }),
+      tech({ id: 7, position: null, state: 'rest' }),
+    ];
+    expect(rotationPick(list, item({}), false)?.id).toBe(6);
+    // 还没选项目时只看空闲（会不会做选了项目再说）
+    expect(rotationPick(list, null, false)?.id).toBe(4);
+  });
+  it('都没空：null（等候暂未开放）', () => {
+    expect(rotationPick([tech({ busy: { sessionId: 1, status: 'serving' } })], item({}), false)).toBeNull();
+  });
+});
+
+describe('泡池 · 项目与价钱（需求方 5 C）', () => {
+  const list = [
+    item({ id: 1, name: '搓背' }),
+    item({ id: 2, name: '盐浴' }),
+    item({ id: 3, name: '牛奶浴', gender: 'female' }),
+    item({ id: 4, name: '足疗', category: '足浴' }),
+    item({ id: 5, name: '旧搓背', active: false }),
+    item({ id: 6, name: '泡池搓澡', category: '洗浴', catalogCategory: { code: 'P', name: '泡池', group: '技师', sort: 1 } }),
+  ];
+  it('只列「泡池」分类（项目分类或价目表分类）、在用、同性别或不限的', () => {
+    expect(poolItems(list, 'male').map((i) => i.id)).toEqual([1, 2, 6]);
+    expect(poolItems(list, 'female').map((i) => i.id)).toEqual([1, 2, 3, 6]);
+  });
+  it('输首字母选：cb → 搓背；名字完全一样的优先；对不上为空', () => {
+    const pool = poolItems(list, 'female');
+    expect(matchItems('cb', pool).map((i) => i.name)).toEqual(['搓背']);
+    expect(matchItems('搓背', pool).map((i) => i.name)).toEqual(['搓背']);
+    expect(matchItems('zzq', pool)).toEqual([]);
+    expect(matchItems('  ', pool)).toEqual([]);
+  });
+  it('一项一个价不问档；几档价、价格不跟等级的要问；跟等级的按技师等级取价，提交时不带档', () => {
+    const one = item({});
+    const two = item({
+      prices: [
+        { tier: 'standard', price: 8800 },
+        { tier: 'professional', price: 9800 },
+      ],
+    });
+    expect(needsTier(one, false)).toBe(false);
+    expect(needsTier(two, false)).toBe(true);
+    expect(needsTier(two, true)).toBe(false);
+    expect(poolPrice(one, null, true, null)).toEqual({ tier: 'standard', unit: 8800, sendTier: 'standard' });
+    expect(poolPrice(two, { grade: 'professional' }, true, null)).toEqual({ tier: 'professional', unit: 9800, sendTier: undefined });
+    expect(poolPrice(two, { grade: 'professional' }, false, 'standard')).toEqual({ tier: 'standard', unit: 8800, sendTier: 'standard' });
+  });
+});
+
+describe('泡池 · 排位照钟房规则（需求方 3 C：页面不改设置）', () => {
+  it('派完怎么动', () => {
+    expect(afterDispatchText('rotation', rules())).toBe('轮钟，排到末尾');
+    expect(afterDispatchText('designated', rules())).toBe('点钟，下钟后排到末尾');
+    expect(afterDispatchText('designated', rules({ afterDesignated: 'keep' }))).toBe('点钟，排位不动');
+  });
+  it('下钟怎么动', () => {
+    expect(afterFinishText('designated', rules())).toBe('点钟下钟，排到末尾');
+    expect(afterFinishText('designated', rules({ afterDesignated: 'keep' }))).toBe('排位按钟房规则不动');
+    expect(afterFinishText('rotation', rules({ afterRotation: 'finish' }))).toBe('排到末尾');
+  });
+  it('工号：#c1、C1 都认，长的、带别的字的不认', () => {
+    expect(techNoOf('#c1')).toBe('C1');
+    expect(techNoOf('C12')).toBe('C12');
+    expect(techNoOf('搓背')).toBeNull();
+    expect(techNoOf('ABCDEFG')).toBeNull();
+  });
+});
+
+describe('泡池 · 认刷卡：第三步先认工牌，不把工牌当手牌去查', () => {
+  const tagFound = (over: Partial<TagCardFound> = {}): TagCardFound =>
+    ({
+      found: true,
+      cardUid: 'E2ECC0001',
+      tag: { id: 1, code: 'A8061', zone: 'male', kind: 'normal', vipLevel: null, locked: false, lockReason: null, active: true },
+      state: 'in_use',
+      visit: { id: 9, visitNo: 'V1' },
+      ...over,
+    }) as TagCardFound;
+  const badge: PoolTechnician = { id: 7, techNo: 'C3', name: '演示技师', nickname: '' };
+  // 不能写成箭头直接返回：beforeEach 返回的函数会被当成收尾钩子再调一次
+  beforeEach(() => {
+    get.mockReset();
+  });
+
+  it('手上有单：工牌芯片号查到技师 → 交回「工牌#工号」，记下这位技师；不去查手牌', async () => {
+    get.mockImplementation(async (url: string) => (url.startsWith('/api/pool/technician') ? badge : tagFound()));
+    const badges = new Map<string, PoolTechnician>();
+    const r = await poolCardLookup({ mode: () => 'tech', canFrontdesk: true, badges })('E2ECC0101');
+    expect(r.found && r.tag.code).toBe(badgeCode(badge));
+    expect(r.found && isBadgeCode(r.tag.code)).toBe(true);
+    expect(badges.get('工牌#C3')).toEqual(badge);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0]![0]).toBe('/api/pool/technician?uid=E2ECC0101');
+  });
+  it('手上有单：不是工牌（404）→ 再按手牌芯片号查（刷到手牌，页面提示「这是手牌，不是工牌」）', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/pool/technician')) throw new ApiError(404, 'NOT_FOUND', '这张卡还没绑技师');
+      return tagFound();
+    });
+    const r = await poolCardLookup({ mode: () => 'tech', canFrontdesk: true, badges: new Map() })('E2ECC0001');
+    expect(r.found && r.tag.code).toBe('A8061');
+    expect(get.mock.calls.map((c) => String(c[0]).split('?')[0])).toEqual(['/api/pool/technician', '/api/frontdesk/tags/by-card']);
+  });
+  it('第一步（没有单）：只按手牌查，不查工牌', async () => {
+    get.mockResolvedValue({ found: false, cardUid: 'X' });
+    await poolCardLookup({ mode: () => 'guest', canFrontdesk: true, badges: new Map() })('E2ECC0101');
+    expect(get.mock.calls.map((c) => String(c[0]).split('?')[0])).toEqual(['/api/frontdesk/tags/by-card']);
+  });
+  it('没有前台查手牌权限的：用泡池认客人的接口（只认在店的）', async () => {
+    get.mockResolvedValue({ visitId: 5, tagCode: 'A8062', zone: 'female', ticketName: null });
+    const r = await poolCardLookup({ mode: () => 'guest', canFrontdesk: false, badges: new Map() })('E2ECC0002');
+    expect(r.found && r.tag.code).toBe('A8062');
+    expect(r.found && r.visit?.id).toBe(5);
+    expect(get.mock.calls[0]![0]).toBe('/api/pool/guest?uid=E2ECC0002');
+  });
+  it('手牌没有在店的客人写原因；工牌、在店的不拦', () => {
+    expect(poolCardProblem(tagFound())).toBeNull();
+    expect(poolCardProblem(tagFound({ state: 'free', visit: null }))).toBe(POOL_SWIPE_TEXT.noGuest('A8061'));
+    expect(poolCardProblem(tagFound({ state: 'inactive', visit: null }))).toContain('已停用');
+    expect(poolCardProblem(tagFound({ state: 'free', visit: null, tag: { ...tagFound().tag, code: '工牌#C3' } }))).toBeNull();
+  });
+  it('手上有单时「没绑手牌」改说「没绑技师工牌」，第一步照旧', () => {
+    const unbound = { tone: 'error' as const, text: SWIPE_TEXT.unbound };
+    expect(swipeMessageFor(unbound, 'tech').text).toBe(POOL_SWIPE_TEXT.badgeUnbound);
+    expect(swipeMessageFor(unbound, 'guest').text).toBe(SWIPE_TEXT.unbound);
+    expect(POOL_SWIPE_TEXT.notBadge('A8061')).toContain('这是手牌 A8061，不是工牌');
+  });
+});

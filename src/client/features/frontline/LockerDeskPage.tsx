@@ -1,0 +1,940 @@
+/**
+ * 前端线第三波第 5–6 组：柜况新版，放在 /crm/new/lockers，旧版 /crm/lockers 不动（docs/FRONTLINE.md 第 5 节）。
+ * 照「收银员工作台」demo 的柜况页整页重做，不弹窗；验收单 docs/FRONTLINE_LOCKER.md，要主线补的 docs/FRONTLINE_LOCKER_API.md。
+ *
+ * 需求方 2026-12-01 定：
+ *   1 A F4 = 暂停使用 / 恢复（柚子的 service 状态 paused）；
+ *   2 B VIP 柜各级合成一个「VIP 柜」页签，卡片上标等级；
+ *   3 B 客人在用的柜，值班经理及以上能开（照柚子：frontdesk.tags，开之前再确认一次客人在场）；
+ *   4 A 空柜开柜值班经理及以上（照柚子，FD-31）；一键开空柜柚子没有接口，F6 暂未开放；
+ *   5 B 解锁、修好了、恢复也都写原因；
+ *   6 A 报修推给工程部（铃铛 / 待办）：暂未开放；
+ *   7 A 保留发卡器（F9 读卡、F10 写卡、清卡）和「手机柜」页签。
+ *
+ * 版面：左边男宾 / 女宾（F8）、分区页签（Tab）、按状态筛（F12）、柜子卡片；右边「刚刚」「选中这个柜」「发卡器」「打扫」「这一页的规矩」；
+ * 底部左是整页唯一的输入框和一排键，右是「就地问一句」与「结果待确认」。
+ * 接口都是柚子现成的：手牌板 /api/frontdesk/board（10 秒）、异常手牌 /api/frontdesk/tag-exceptions（谁锁的、谁标的）、
+ * 锁定 / 解锁 / 报修暂停 /api/frontdesk/tags/:id/lock、/unlock、/service；柜锁 /api/lockers/*（lockerDeskHardware.ts）。服务端一行没动。
+ * 锁定、报修、暂停这几个接口没有操作编号，「结果待确认」记在本机（lockerDeskPending.ts），手牌板刷新核对。
+ * 认刷卡用新版共用的 deskCard.ts：滴手牌 = 找到这张牌的柜（同敲柜号回车）；发卡器读卡（F9）是写卡清卡用的，走柜锁桥，不是找柜。
+ */
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Navigate, NavLink } from 'react-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { TAG_ZONES, ZONE_LABELS, type BoardTag, type FrontdeskBoard, type TagException, type TagZone } from '@shared/frontdesk';
+import { lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
+import { api, isRejected, notSentAsRejection } from '../../lib/api';
+import { useLivePoll } from '../../lib/livePoll';
+import { useServerNow } from '../../lib/serverClock';
+import { useCan, useSession } from '../../lib/session';
+import { cn, isTypingTarget, uuid } from '../../lib/utils';
+import { LoadFailed } from '../../components/LoadFailed';
+import { useToast } from '../../components/Toast';
+import { Kbd, Notice, Skeleton } from '../../components/ui';
+import { lockerPending } from '../frontdesk/lockerPending';
+import { fk, useBoard } from '../frontdesk/queries';
+import { useDeskCardSwipe, type CardMessage } from './deskCard';
+import { useAsk } from './deskKit';
+import { FrontlineLinks } from './FrontlineNav';
+import { LEGACY_PATHS } from './frontlinePaths';
+import { LockerAskPanel, useReasonAsk } from './lockerDeskAsk';
+import { useLockerHardware, type ControllerView } from './lockerDeskHardware';
+import {
+  afterText,
+  countStates,
+  filterLabel,
+  JUST_MS,
+  LOCKER_FILTERS,
+  lockerSwipePaused,
+  PHONE_FILTER_LABELS,
+  PHONE_FILTERS,
+  PHONE_ZONE,
+  phoneMatches,
+  REASONS,
+  resolveQuery,
+  TAG_OP_LABELS,
+  tagOpDone,
+  tagOpRequest,
+  zoneKeyOf,
+  zonesOf,
+  zoneTags,
+  zoneTitle,
+  type LockerFilter,
+  type PhoneFilter,
+  type TagOp,
+  type ZoneKey,
+} from './lockerDeskModel';
+import { lockerDeskPending, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
+import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, type Act, type Recent } from './lockerDeskSide';
+import { createDigitHold } from './roomDeskModel';
+
+const exKey = ['frontdesk', 'tag-exceptions'] as const;
+const NEED_TAGS = '要「维护手牌池」权限（店长、值班经理）';
+const NOT_SAVED = '本机记不下待核对记录，没有发：浏览器存不了数据（隐私窗口或存满了），换个普通窗口再试';
+const sexText = (z: TagZone) => ZONE_LABELS[z].title;
+
+export function LockerDeskPage() {
+  const can = useCan();
+  // 侧栏的导航表里没有这一页（新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：照旧版，能看在店手牌的才进来
+  if (!can('frontdesk.read')) return <Navigate to="/crm" replace />;
+  return <LockerDesk />;
+}
+
+function LockerDesk() {
+  const session = useSession();
+  const can = useCan();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const storeId = session.store.id;
+  const canLock = can('frontdesk.operate');
+  const canTags = can('frontdesk.tags');
+  const inputRef = useRef<HTMLInputElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const kit = useAsk(inputRef);
+  const [msg, setMsg] = useState<CardMessage | null>(null);
+  const no = (title: string, body?: string) => {
+    setMsg({ tone: 'warn', text: body ? `${title}：${body}` : title });
+    toast({ tone: 'info', title, body });
+  };
+  const ra = useReasonAsk(kit, (t) => no(t));
+
+  const boardQ = useBoard();
+  const tags = useMemo(() => boardQ.data?.tags ?? [], [boardQ.data]);
+  const boardRef = useRef<BoardTag[]>(tags);
+  boardRef.current = tags;
+  const exQ = useQuery({ queryKey: exKey, queryFn: () => api.get<{ tags: TagException[] }>('/api/frontdesk/tag-exceptions') });
+  useLivePoll(
+    async (isLive) => {
+      if (isLive()) await exQ.refetch({ cancelRefetch: false });
+    },
+    [],
+    { intervalMs: 30_000 },
+  );
+  const ctlQ = useQuery({ queryKey: ['lockers', 'controller'], queryFn: () => api.get<ControllerView>('/api/lockers/controller'), staleTime: 60_000 });
+  const ctl = ctlQ.data ?? null;
+  const now = useServerNow(boardQ.data?.serverTime, 30_000);
+
+  // ── 分区、筛选、选中 ──
+  const [sex, setSex] = useState<TagZone>('male');
+  const [zone, setZone] = useState<ZoneKey | null>(null);
+  const zones = useMemo(() => [...zonesOf(tags, sex), PHONE_ZONE], [tags, sex]);
+  /** 手牌板取到了、这边（男宾 / 女宾）一个柜子都没有：左栏写清楚，不自己落到手机柜页签（点手机柜页签照样能看） */
+  const noLockers = !!boardQ.data && zones.length === 1 && zone !== PHONE_ZONE;
+  const cur = noLockers ? null : zone && zones.includes(zone) ? zone : zones[0]!;
+  const isPhone = cur === PHONE_ZONE;
+  const [filter, setFilter] = useState<LockerFilter>('all');
+  const [pfilter, setPfilter] = useState<PhoneFilter>('all');
+  const inZone = useMemo(() => (!cur || isPhone ? [] : zoneTags(tags, cur)), [tags, cur, isPhone]);
+  const list = useMemo(() => (filter === 'all' ? inZone : inZone.filter((t) => lockerState(t) === filter)), [inZone, filter]);
+  const [selCode, setSelCode] = useState<string | null>(null);
+  const sel = list.find((t) => t.code === selCode) ?? list[0] ?? null;
+  const [selNo, setSelNo] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [recent, setRecent] = useState<Recent[]>([]);
+  const say = (r: Omit<Recent, 'at'>) => {
+    setRecent((l) => [{ ...r, at: Date.now() }, ...l].slice(0, 6));
+    setMsg(null);
+    toast({ tone: r.tone === 'ok' ? 'success' : r.tone === 'warn' ? 'info' : 'error', title: r.title, body: r.body });
+  };
+
+  // ── 锁定、报修、暂停：没有操作编号的「结果待确认」（本机记着，手牌板刷新核对） ──
+  const pend = useLockerDeskPending(storeId);
+  const [pendHidden, setPendHidden] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const blocked = () => {
+    if (!lockerDeskPending.list().some((p) => p.storeId === storeId)) return false;
+    setPendHidden(false);
+    no('先处理右下「结果待确认」那一笔', '查回、按原内容重提，或核对过了点「已核对」；处理完之前柜子上不能做别的写操作');
+    return true;
+  };
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: fk.board });
+    void qc.invalidateQueries({ queryKey: exKey });
+  };
+  /** 手牌板在这一笔之后取回来、柜子已经是要的样子：按做成了算，去掉 */
+  const settle = (fresh: readonly BoardTag[], fetchedAt: number, report: boolean) => {
+    for (const p of lockerDeskPending.list().filter((x) => x.storeId === storeId)) {
+      const t = fresh.find((x) => x.id === p.tagId);
+      if (fetchedAt <= Date.parse(p.at) || !t) continue;
+      if (tagOpDone(p.op, t)) {
+        lockerDeskPending.remove(p.id);
+        say({ title: `核对过了：${TAG_OP_LABELS[p.op]} ${p.code} 已经生效`, body: afterText(t), code: p.code, tone: 'ok' });
+      } else if (report) {
+        say({ title: `查回：${p.code} 还没${TAG_OP_LABELS[p.op]}`, body: '不能断定没生效（可能还在路上）；可以按原内容重提，或核对过了点「已核对」', code: p.code, tone: 'warn' });
+      }
+    }
+  };
+  useEffect(() => {
+    if (boardQ.data && pend.length) settle(boardQ.data.tags, boardQ.dataUpdatedAt, false);
+  }, [boardQ.dataUpdatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** 写之前先把这一笔改进手牌板（不等下一次取数），紧接着再按也认得 */
+  const patchTag = (id: number, op: TagOp, reason: string) =>
+    qc.setQueryData<FrontdeskBoard>(fk.board, (b) =>
+      b
+        ? {
+            ...b,
+            tags: b.tags.map((t) =>
+              t.id !== id
+                ? t
+                : op === 'lock'
+                  ? { ...t, locked: true, lockReason: reason }
+                  : op === 'unlock'
+                    ? { ...t, locked: false, lockReason: null }
+                    : { ...t, serviceStatus: op === 'repair' ? 'repair' : op === 'pause' ? 'paused' : 'normal', serviceNote: op === 'repair' || op === 'pause' ? reason : null },
+            ),
+          }
+        : b,
+    );
+  const okText = (op: TagOp, t: BoardTag, reason: string): { title: string; body: string } => {
+    const after = boardRef.current.find((x) => x.id === t.id) ?? t;
+    if (op === 'lock') return { title: `${t.code} 锁定了（${reason}）`, body: '发卡台不会发它；解锁再按 Enter' };
+    if (op === 'repair') return { title: `${t.code} 报修了（${reason}）`, body: '修好前发卡台不发；修好了按 F3。推给工程部：暂未开放' };
+    if (op === 'pause') return { title: `${t.code} 暂停使用（${reason}）`, body: '发卡台不发；恢复再按 F4' };
+    return { title: `${t.code} ${TAG_OP_LABELS[op]}了（${reason}）`, body: afterText(after) };
+  };
+  const doTagOp = async (op: TagOp, t: BoardTag, reason: string) => {
+    const req = tagOpRequest(op, t.id, reason);
+    const p: LockerDeskPending = { id: uuid(), storeId, tagId: t.id, code: t.code, op, reason, url: req.url, body: req.body, at: new Date().toISOString() };
+    if (!lockerDeskPending.add(p)) return say({ title: `没有${TAG_OP_LABELS[op]} ${t.code}`, body: NOT_SAVED, code: t.code, tone: 'error' });
+    setBusy(true);
+    try {
+      await api.post(req.url, req.body);
+      lockerDeskPending.remove(p.id);
+      patchTag(t.id, op, reason);
+      say({ ...okText(op, t, reason), code: t.code, tone: 'ok' });
+    } catch (raw) {
+      const e = notSentAsRejection(raw);
+      if (isRejected(e)) {
+        lockerDeskPending.remove(p.id);
+        say({ title: `${t.code} 没${TAG_OP_LABELS[op]}`, body: e.message, code: t.code, tone: 'error' });
+      } else {
+        setPendHidden(false);
+        say({ title: `结果待确认：${TAG_OP_LABELS[op]} ${t.code}`, body: '网络断了，没收到结果；手牌板刷新后自动核对。查回、按原内容重提都在右下', code: t.code, tone: 'warn' });
+      }
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
+  const resend = async (p: LockerDeskPending) => {
+    if (busy) return;
+    setBusy(true);
+    lockerDeskPending.touch(p.id, new Date().toISOString());
+    try {
+      await api.post(p.url, p.body);
+      lockerDeskPending.remove(p.id);
+      say({ title: `按原内容重提：${TAG_OP_LABELS[p.op]} ${p.code} 做成了`, body: `原因：${p.reason}`, code: p.code, tone: 'ok' });
+    } catch (raw) {
+      const e = notSentAsRejection(raw);
+      if (isRejected(e)) {
+        // 重提被明确拒绝：再看一眼柜子，已经是要的样子就是上一笔已经生效（例如锁过的回「已经是锁定状态」）
+        const r = await boardQ.refetch();
+        const t = r.data?.tags.find((x) => x.id === p.tagId);
+        lockerDeskPending.remove(p.id);
+        if (t && tagOpDone(p.op, t)) say({ title: `核对过了：${TAG_OP_LABELS[p.op]} ${p.code} 已经生效`, body: afterText(t), code: p.code, tone: 'ok' });
+        else say({ title: `${p.code} 没${TAG_OP_LABELS[p.op]}`, body: e.message, code: p.code, tone: 'error' });
+      } else say({ title: `重提还是没收到结果：${TAG_OP_LABELS[p.op]} ${p.code}`, body: '这一笔留着，手牌板刷新后自动核对', code: p.code, tone: 'warn' });
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
+  const checkBack = async () => {
+    const r = await boardQ.refetch();
+    if (r.data) settle(r.data.tags, r.dataUpdatedAt, true);
+  };
+
+  // ── 柜锁：开柜、发卡器、手机柜 ──
+  const hw = useLockerHardware({
+    kit,
+    askReason: ra.askReason,
+    say,
+    no,
+    storeId,
+    canTags,
+    controller: ctl,
+    liveTag: (id) => boardRef.current.find((t) => t.id === id) ?? null,
+    freshTag: async (id) => {
+      setMsg({ tone: 'ok', text: '再取一次手牌板，看客人还在不在用……' });
+      const r = await boardQ.refetch();
+      return r.isError || !r.data ? undefined : (r.data.tags.find((t) => t.id === id) ?? null);
+    },
+    liveCode: (code) => boardRef.current.find((t) => t.code === code) ?? null,
+    blocked,
+    phoneOn: isPhone,
+  });
+  const phones = hw.phones ?? [];
+  const phoneList = phones.filter((s) => phoneMatches(s, pfilter));
+  const selPhone = phoneList.find((s) => s.no === selNo) ?? phoneList[0] ?? null;
+  const holding = useMemo(() => new Map(phones.filter((s) => s.holder).map((s) => [s.holder!.code, s.no])), [phones]);
+
+  // ── 找柜子、换区 ──
+  const goTo = (t: BoardTag) => {
+    setSex(t.zone);
+    setZone(zoneKeyOf(t));
+    setFilter('all');
+    setSelCode(t.code);
+  };
+  const turnZone = (d: number) => {
+    const i = cur ? zones.indexOf(cur) : -1;
+    setZone(zones[(i + d + zones.length) % zones.length]!);
+    setFilter('all');
+    setPfilter('all');
+    setSelCode(null);
+    setSelNo(null);
+  };
+  /** F8 换男宾 / 女宾（有儿童区的店轮到儿童） */
+  const sexes = useMemo(() => TAG_ZONES.filter((z) => tags.some((t) => t.zone === z)), [tags]);
+  const nextSex = sexes[(sexes.indexOf(sex) + 1) % Math.max(1, sexes.length)] ?? sex;
+  const noLockersText = !tags.length
+    ? { title: '这家店还没有柜子', body: '到后台「手牌」建牌（柜号就是手牌号）；接了手机柜的点「手机柜」页签看' }
+    : { title: `${sexText(sex)}没有柜子`, body: `按 F8 看${sexText(nextSex)}` };
+  const turnSex = () => {
+    const next = nextSex;
+    setSex(next);
+    setZone(null);
+    setFilter('all');
+    setSelCode(null);
+    setMsg({ tone: 'ok', text: `换到${sexText(next)}柜` });
+  };
+  const turnFilter = () => {
+    if (isPhone) {
+      setPfilter(PHONE_FILTERS[(PHONE_FILTERS.indexOf(pfilter) + 1) % PHONE_FILTERS.length]!);
+      setSelNo(null);
+    } else {
+      setFilter(LOCKER_FILTERS[(LOCKER_FILTERS.indexOf(filter) + 1) % LOCKER_FILTERS.length]!);
+      setSelCode(null);
+    }
+  };
+  const query = (raw: string) => {
+    const r = resolveQuery(raw, { tags, sex, phones: hw.phones });
+    if (r.kind === 'tag') {
+      goTo(r.tag);
+      return setMsg({ tone: 'ok', text: `找到 ${r.tag.code}：${zoneTitle(zoneKeyOf(r.tag))}，${LOCKER_STATE_LABELS[lockerState(r.tag)]}` });
+    }
+    if (r.kind === 'zone') {
+      setSex(r.sex);
+      setZone(r.zone);
+      setFilter('all');
+      setSelCode(null);
+      return setMsg({ tone: 'ok', text: `换到${zoneTitle(r.zone)}` });
+    }
+    if (r.kind === 'phone') {
+      setZone(PHONE_ZONE);
+      setPfilter('all');
+      setSelNo(r.no);
+      return setMsg({ tone: 'ok', text: r.no ? `找到手机柜 ${r.no}` : '换到手机柜' });
+    }
+    if (r.kind === 'clear') return void hw.clearCard();
+    no(r.text);
+  };
+
+  // ── 柜子上的动作 ──
+  const actMain = async (t: BoardTag) => {
+    const s = lockerState(t);
+    if (s === 'in_use') return no(`${t.code} 在用（客人拿着这张手牌）`, '要锁，先在发卡台给客人换牌并勾「锁定原手牌」');
+    if (s === 'inactive') return no(`${t.code} 停用了`, '停用的柜在后台「手牌」启用');
+    if (t.locked) {
+      if (!canTags) return no(`解锁${NEED_TAGS}`, '请值班经理用自己的账号来解锁');
+      if (blocked() || busy) return;
+      const reason = await ra.askReason({ title: `解锁 ${t.code}`, pre: `锁的原因：${t.lockReason || '没写原因'}。`, options: REASONS.unlock });
+      if (reason !== null) await doTagOp('unlock', t, reason);
+      return;
+    }
+    if (!canLock) return no('锁定要「接待发牌」权限');
+    if (blocked() || busy) return;
+    const reason = await ra.askReason({ title: `锁定 ${t.code}`, pre: s === 'repair' || s === 'paused' ? `现在${LOCKER_STATE_LABELS[s]}。` : undefined, options: REASONS.lock });
+    if (reason === null) return;
+    if (boardRef.current.find((x) => x.id === t.id)?.visit) return no(`${t.code} 刚刚发出去了，没有锁`, '在用的柜不能锁');
+    await doTagOp('lock', t, reason);
+  };
+  const actRepair = async (t: BoardTag) => {
+    const s = lockerState(t);
+    if (s === 'in_use') return no(`${t.code} 在用，客人退牌以后再报修`);
+    if (!canTags) return no(`报修、修好了${NEED_TAGS}`, '请值班经理用自己的账号来做');
+    if (blocked() || busy) return;
+    if (t.serviceStatus === 'repair') {
+      const reason = await ra.askReason({ title: `修好了 · ${t.code}`, pre: `报修原因：${t.serviceNote || '没写'}。`, options: REASONS.fixed });
+      if (reason !== null) await doTagOp('fixed', t, reason);
+      return;
+    }
+    const reason = await ra.askReason({
+      title: `报修 ${t.code}`,
+      pre: t.serviceStatus === 'paused' ? `现在暂停使用（${t.serviceNote || '没写'}），报修以后改成维修中。` : undefined,
+      options: REASONS.repair,
+    });
+    if (reason !== null) await doTagOp('repair', t, reason);
+  };
+  const actPause = async (t: BoardTag) => {
+    const s = lockerState(t);
+    if (s === 'in_use') return no(`${t.code} 在用，客人退牌以后再暂停`);
+    if (s === 'inactive') return no(`${t.code} 停用了`, '停用的柜在后台「手牌」启用');
+    if (t.serviceStatus === 'repair') return no(`${t.code} 在维修`, '修好了（F3）再暂停');
+    if (!canTags) return no(`暂停、恢复${NEED_TAGS}`, '请值班经理用自己的账号来做');
+    if (blocked() || busy) return;
+    if (t.serviceStatus === 'paused') {
+      const reason = await ra.askReason({ title: `恢复 ${t.code}`, pre: `暂停的原因：${t.serviceNote || '没写'}。`, options: REASONS.resume });
+      if (reason !== null) await doTagOp('resume', t, reason);
+      return;
+    }
+    const reason = await ra.askReason({ title: `暂停使用 ${t.code}`, options: REASONS.pause });
+    if (reason !== null) await doTagOp('pause', t, reason);
+  };
+
+  const runKey = (key: string) => {
+    if (key === 'F8') return turnSex();
+    if (key === 'F9') return void hw.readCard();
+    if (key === 'F12') return turnFilter();
+    if (key === 'F6') return no('本区一键开空柜打扫：暂未开放', '现在可以选中一个空柜按 F5 开（接了柜锁控制器才行）');
+    if (key === 'F7') return no('本区打扫完：暂未开放', '打扫好的柜照常能发');
+    if (isPhone) {
+      if (key !== 'Enter' && key !== 'F5') return no(`${key} 在手机柜页签没有用`, '手机柜只有 Enter 释放、F5 远程开');
+      if (!ctl?.canSelect) return no('这家店还没有接手机柜（自选柜）的锁');
+      if (!selPhone) return no('先选一个手机柜：输柜号（P012），或用方向键选');
+      return void (key === 'Enter' ? hw.phoneRelease(selPhone) : hw.phoneOpen(selPhone));
+    }
+    if (!['Enter', 'F3', 'F4', 'F5', 'F10'].includes(key)) return no(`${key} 在这一页没有用`, '看底下的快捷键');
+    if (noLockers) return no(noLockersText.title, noLockersText.body);
+    if (!sel) return no('先选一个柜子：输柜号，或用方向键选');
+    if (key === 'Enter') return void actMain(sel);
+    if (key === 'F3') return void actRepair(sel);
+    if (key === 'F4') return void actPause(sel);
+    if (key === 'F5') return void hw.openLocker(sel);
+    return void hw.writeCard(sel);
+  };
+  const enter = () => {
+    const raw = text.trim();
+    if (raw) {
+      setText('');
+      return query(raw);
+    }
+    runKey('Enter');
+  };
+  /** 方向键选柜：左右一个，上下一行（行宽按网格现在排了几列） */
+  const moveSel = (key: string) => {
+    const codes = isPhone ? phoneList.map((s) => s.no) : list.map((t) => t.code);
+    if (!codes.length) return;
+    const cols = gridRef.current ? Math.max(1, getComputedStyle(gridRef.current).gridTemplateColumns.split(' ').length) : 1;
+    const at = Math.max(0, codes.indexOf(isPhone ? (selPhone?.no ?? '') : (sel?.code ?? '')));
+    const d = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : key === 'ArrowDown' ? cols : -cols;
+    const next = codes[Math.max(0, Math.min(codes.length - 1, at + d))]!;
+    if (isPhone) setSelNo(next);
+    else setSelCode(next);
+  };
+
+  // ── 认刷卡：滴手牌 = 找到这张牌的柜（同敲柜号回车）；手机柜页签上，这张牌占着手机柜的选中那个手机柜 ──
+  /** 刚刚滴卡找到的柜：还选着它时再滴同一张只提示「本次已刷」 */
+  const swiped = useRef<string | null>(null);
+  const selRef = useRef<string | null>(null);
+  selRef.current = isPhone ? (selPhone ? `P:${selPhone.no}` : null) : (sel?.code ?? null);
+  const onReader = (m: CardMessage) => {
+    setMsg(m);
+    toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
+  };
+  const digitHold = useRef(createDigitHold()).current;
+  const digitHeld = useRef<string | null>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (digitHold.pending() && e.key.length === 1) digitHold.cancel();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [digitHold]);
+  useEffect(() => {
+    digitHeld.current = null;
+    digitHold.cancel();
+  }, [kit.ask, digitHold]);
+  useDeskCardSwipe<{ text: string; askText: string }>({
+    active: !!boardQ.data,
+    paused: kit.ask ? lockerSwipePaused(kit.ask.title) : null,
+    opKey: `${cur}:${selRef.current ?? ''}`,
+    isDuplicate: (c) => swiped.current === c && (selRef.current === c || selRef.current === `P:${holding.get(c)}`),
+    snapshot: () => ({ text, askText: kit.text }),
+    restore: (x) => {
+      digitHold.cancel();
+      digitHeld.current = null;
+      setText(x.text);
+      if (kit.ask && kit.text !== x.askText && !(kit.ask.options?.length && /^[1-9]$/.test(x.askText))) kit.onInput(x.askText);
+    },
+    onTag: (hit) => {
+      const t = boardRef.current.find((x) => x.code === hit.code);
+      if (!t) {
+        onReader({ tone: 'error', text: `没有柜号 ${hit.code}（不在这家店的柜况里）` });
+        return false;
+      }
+      swiped.current = t.code;
+      const phoneNo = isPhone ? holding.get(t.code) : undefined;
+      if (phoneNo) {
+        setPfilter('all');
+        setSelNo(phoneNo);
+        setMsg({ tone: 'ok', text: `滴卡：手牌 ${t.code} 占着手机柜 ${phoneNo}` });
+        return true;
+      }
+      goTo(t);
+      setMsg({ tone: 'ok', text: `滴卡找到 ${t.code}：${zoneTitle(zoneKeyOf(t))}，${LOCKER_STATE_LABELS[lockerState(t)]}` });
+      return true;
+    },
+    onMessage: onReader,
+  });
+  /** 问一句的输入框：确认那几问敲了单个数字先等一下（读卡器卡号的头一个字不能把选项按下去）；写原因的数字留在框里，回车才算 */
+  const onAskInput = (v: string) => {
+    const held = digitHeld.current;
+    digitHeld.current = null;
+    digitHold.cancel();
+    const value = held !== null && v !== '' ? held + v : v;
+    const a = kit.ask;
+    if (a?.options?.length && !kit.text && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
+      digitHeld.current = value;
+      return digitHold.defer(() => {
+        digitHeld.current = null;
+        kit.onInput(value);
+      });
+    }
+    kit.onInput(value);
+  };
+  const onInputKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (!kit.ask) return;
+    if (e.key === 'Tab') {
+      // 问着的时候光标不离开这个框（同框外按 Tab）
+      e.preventDefault();
+      return no('先完成右下这一步，或按 Esc 返回');
+    }
+    if (digitHold.pending() && e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      return digitHold.flush();
+    }
+    if (e.key === 'Escape') {
+      digitHeld.current = null;
+      digitHold.cancel();
+    }
+    if ((e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') && ra.onKey(e.key)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    void kit.onInputKey(e);
+  };
+
+  // 全页按键（照 demo）：直接敲字就进输入框；Enter 锁 / 解锁（敲了字是找柜）；F3–F12；方向键选柜；Tab 换区；Esc 一层层退
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
+      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
+        e.preventDefault();
+        if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
+        return runKey(e.key);
+      }
+      if (kit.ask && digitHeld.current !== null && e.target !== inputRef.current) {
+        if (e.key.length === 1 && plain) {
+          e.preventDefault();
+          const v = digitHeld.current + e.key;
+          digitHeld.current = null;
+          digitHold.cancel();
+          inputRef.current?.focus();
+          return kit.onInput(v);
+        }
+        if (e.key === 'Enter' && digitHold.pending()) {
+          e.preventDefault();
+          return digitHold.flush();
+        }
+        digitHeld.current = null;
+        digitHold.cancel();
+      }
+      if (kit.ask && e.target !== inputRef.current) {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          return no('先完成右下这一步，或按 Esc 返回');
+        }
+        if ((e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') && ra.onKey(e.key)) return e.preventDefault();
+        const opt = plain && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
+        if (opt) {
+          e.preventDefault();
+          digitHeld.current = e.key;
+          return digitHold.defer(() => {
+            digitHeld.current = null;
+            kit.done(opt.value);
+          });
+        }
+      }
+      if (kit.onWindowKey(e)) return;
+      if (!plain) return;
+      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        enter();
+      } else if (e.key === 'Escape') {
+        if (pend.length && !pendHidden) setPendHidden(true);
+        else if (text) setText('');
+        else if (filter !== 'all' || pfilter !== 'all') {
+          setFilter('all');
+          setPfilter('all');
+        } else setMsg(null);
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        turnZone(e.shiftKey ? -1 : 1);
+      } else if (e.key.startsWith('Arrow') && !text) {
+        e.preventDefault();
+        moveSel(e.key);
+      } else if (e.key.length === 1 && e.target !== inputRef.current) {
+        e.preventDefault();
+        inputRef.current?.focus();
+        setText((x) => (x + e.key).slice(0, 40));
+      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
+        e.preventDefault();
+        setText((x) => x.slice(0, -1));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+  const selKey = isPhone ? selPhone?.no : sel?.code;
+  useEffect(() => {
+    if (selKey) gridRef.current?.querySelector(`[data-selected="true"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [selKey, cur]);
+
+  // ── 画 ──
+  const total = useMemo(() => countStates(tags), [tags]);
+  const zoneCounts = useMemo(() => countStates(inZone), [inZone]);
+  const exOf = useMemo(() => new Map((exQ.data?.tags ?? []).map((x) => [x.tagId, x])), [exQ.data]);
+  const freshAt = Date.now() - JUST_MS;
+  const justCodes = new Set(recent.filter((r) => r.at > freshAt && r.code).map((r) => r.code!));
+  const issues = phones.filter((s) => s.issue).length;
+  const tagActs = (t: BoardTag): Act[] => {
+    const s = lockerState(t);
+    const busyUse = s === 'in_use' ? '客人在用' : '';
+    return [
+      { key: 'Enter', name: t.locked ? '解锁' : '锁定', why: busyUse || (s === 'inactive' ? '停用了' : t.locked ? (canTags ? '' : '要值班经理及以上') : canLock ? '' : '要前台权限') },
+      { key: 'F3', name: t.serviceStatus === 'repair' ? '修好了' : '报修', why: busyUse || (canTags ? '' : '要值班经理及以上') },
+      {
+        key: 'F4',
+        name: t.serviceStatus === 'paused' ? '恢复使用' : '暂停使用',
+        why: busyUse || (s === 'inactive' ? '停用了' : t.serviceStatus === 'repair' ? '先修好' : canTags ? '' : '要值班经理及以上'),
+      },
+      { key: 'F5', name: s === 'in_use' ? '开在用的柜（要再确认）' : '开柜', why: !ctl?.canOpen ? '没接柜锁控制器' : canTags ? '' : '要值班经理及以上' },
+      { key: 'F6', name: '本区开空柜打扫', why: '暂未开放' },
+      { key: 'F7', name: '本区打扫完', why: '暂未开放' },
+      { key: 'F10', name: '写卡', why: !ctl?.canCard ? '没接发卡器' : canTags ? '' : '要值班经理及以上' },
+    ];
+  };
+  const phoneActs = (s: NonNullable<typeof selPhone>): Act[] => [
+    { key: 'Enter', name: '释放', why: !canTags ? '要值班经理及以上' : !s.uid ? '空着' : '' },
+    { key: 'F5', name: '远程开（不释放）', why: !ctl?.canSelect ? '没接' : canTags ? '' : '要值班经理及以上' },
+  ];
+  /**
+   * 点右栏的动作、底下一排键 = 按那个键。右下正在问的时候（写原因、确认开在用的柜、确认写卡、释放手机柜）除了 Esc 一律不派发：
+   * 派发出去的 Enter 会落到「就地问一句」上，把光标停着的「确认」按下去（点一颗写着「锁定」的灰按钮就开了在用的柜）
+   */
+  const press = (key: string) => {
+    if (kit.ask && key !== 'Escape') return no('先完成右下这一步，或按 Esc 返回', '要选哪一项，点右下那一块里的选项');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+  };
+  const keys: { key: string; label?: string; name: string }[] = isPhone
+    ? [
+        { key: 'Enter', name: '释放' },
+        { key: 'F5', name: '远程开' },
+        { key: 'F8', name: `看${sexText(nextSex)}` },
+        { key: 'F12', name: '按状态筛' },
+        { key: 'Tab', name: '换区' },
+        { key: 'Escape', label: 'Esc', name: '返回' },
+      ]
+    : [
+        { key: 'Enter', name: sel?.locked ? '解锁' : '锁 / 解锁' },
+        { key: 'F3', name: sel?.serviceStatus === 'repair' ? '修好了' : '报修' },
+        { key: 'F4', name: sel?.serviceStatus === 'paused' ? '恢复' : '暂停' },
+        { key: 'F5', name: '开柜' },
+        { key: 'F6', name: '开空柜打扫' },
+        { key: 'F7', name: '打扫完' },
+        { key: 'F8', name: `看${sexText(nextSex)}` },
+        { key: 'F9', name: '读卡' },
+        { key: 'F10', name: '写卡' },
+        { key: 'F12', name: '按状态筛' },
+        { key: 'Tab', name: '换区' },
+        { key: 'Escape', label: 'Esc', name: '返回' },
+      ];
+  const placeholder = kit.ask ? (kit.ask.placeholder ?? '按数字键选，或 ↑↓ 再回车') : '输柜号或滴手牌找柜，输区名换区';
+  const pendShown = !kit.ask && pend.length > 0 && !pendHidden;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="locker-desk">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-4 py-2.5 lg:px-6">
+        <h1 className="text-[16px] font-bold">柜况</h1>
+        <span className="text-[12.5px] text-ink-3">
+          {session.storeName} · {session.staff.displayName}
+        </span>
+        <NavLink to={LEGACY_PATHS.locker} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="locker-old">
+          旧版柜况
+        </NavLink>
+        <FrontlineLinks current="locker" />
+        <button
+          type="button"
+          onClick={() => no('通知（报修推给工程部、没打扫的柜子待办）：暂未开放', '报修以后先当面告诉工程部')}
+          className="tap relative h-8 rounded-full border border-line px-3 text-[12.5px] font-semibold text-ink-2 lg:ml-auto"
+          data-testid="locker-bell"
+        >
+          通知
+        </button>
+      </header>
+      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+        {/* 左：男宾 / 女宾、分区页签、按状态筛、柜子卡片 */}
+        <section className="flex min-h-[360px] min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="locker-main">
+          <div className="shrink-0 space-y-2 border-b border-line px-4 py-2.5">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+              <span className="text-[15px] font-bold" data-testid="locker-zone-title">
+                柜况{cur ? ` · ${zoneTitle(cur)}` : ''}
+              </span>
+              {boardQ.data && (
+                <span className="text-[12.5px] text-ink-2" data-testid="locker-summary">
+                  全店 <b className="num text-ink">{tags.length}</b> 个 · 在用 <b className="num text-ink">{total.in_use}</b> · 空闲 <b className="num text-ink">{total.free}</b> · 锁定 / 维修 / 暂停 /
+                  停用 <b className="num text-ink">{total.locked + total.repair + total.paused + total.inactive}</b>
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={turnSex}
+                className="tap relative flex h-10 items-center gap-1.5 rounded-[10px] border border-line px-2.5 text-[13px] font-bold text-ink-2"
+                data-testid="locker-sex"
+              >
+                {sexText(sex)} <Kbd>F8</Kbd>
+              </button>
+              <div role="tablist" aria-label="分区" className="flex flex-wrap gap-1.5" data-testid="locker-tabs">
+                {zones.map((z) => {
+                  const zt = z === PHONE_ZONE ? [] : zoneTags(tags, z);
+                  const c = z === PHONE_ZONE ? null : countStates(zt);
+                  return (
+                    <button
+                      key={z}
+                      type="button"
+                      role="tab"
+                      aria-selected={z === cur}
+                      onClick={() => {
+                        setZone(z);
+                        setFilter('all');
+                        setPfilter('all');
+                        setSelCode(null);
+                        setSelNo(null);
+                        inputRef.current?.focus();
+                      }}
+                      className={cn(
+                        'tap relative flex min-h-10 flex-col justify-center rounded-[10px] border px-3 py-0.5 text-left',
+                        z === cur ? 'border-pine bg-pine text-paper' : 'border-line bg-paper-2 text-ink-2',
+                      )}
+                      data-testid={`locker-tab-${z === PHONE_ZONE ? 'phone' : z.split(':')[1]}`}
+                    >
+                      <span className="text-[13px] leading-tight font-bold">{zoneTitle(z, true)}</span>
+                      <span className="num text-[12px] leading-tight opacity-85">
+                        {c ? `空 ${c.free}` : !ctl?.canSelect ? '没接' : hw.phones ? `占 ${phones.filter((s) => s.uid).length} / ${phones.length}${issues ? ` · 要处理 ${issues}` : ''}` : '…'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="text-[12px] text-ink-3">
+                <Kbd>Tab</Kbd> 换区
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="locker-filters">
+              {isPhone
+                ? PHONE_FILTERS.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setPfilter(f)}
+                      className={cn('tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold', f === pfilter ? 'bg-ink text-paper' : 'bg-paper-3 text-ink-2')}
+                    >
+                      {PHONE_FILTER_LABELS[f]} <span className="num">{phones.filter((s) => phoneMatches(s, f)).length}</span>
+                    </button>
+                  ))
+                : LOCKER_FILTERS.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => {
+                        setFilter(f);
+                        setSelCode(null);
+                      }}
+                      className={cn('tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold', f === filter ? 'bg-ink text-paper' : 'bg-paper-3 text-ink-2')}
+                      data-testid={`locker-filter-${f}`}
+                    >
+                      {f !== 'all' && <span className={cn('mr-1 inline-block size-2.5 rounded-sm border align-middle', STATE_STYLE[f])} />}
+                      {filterLabel(f)} <span className="num">{f === 'all' ? inZone.length : zoneCounts[f]}</span>
+                    </button>
+                  ))}
+              <span className="text-[12px] text-ink-3">
+                <Kbd>F12</Kbd> 按状态筛
+              </span>
+            </div>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {boardQ.isError && !boardQ.data ? (
+              <LoadFailed title="柜况取不回来，请检查网络" onRetry={() => void boardQ.refetch()} retrying={boardQ.isFetching} testId="locker-error" />
+            ) : !boardQ.data ? (
+              <Skeleton className="h-40" />
+            ) : noLockers ? (
+              <Notice tone="info" title={noLockersText.title} data-testid="locker-none">
+                {noLockersText.body}
+              </Notice>
+            ) : isPhone ? (
+              !ctl?.canSelect ? (
+                <Notice tone="info" title="这家店还没有接手机柜（自选柜）的锁" data-testid="locker-phone-none">
+                  接上柜锁桥的自选柜能力（select）以后，这里看谁占着哪个手机柜、标出要处理的，Enter 释放、F5 远程开（docs/LOCKERS_V8149.md 第 7 节）。
+                </Notice>
+              ) : hw.phoneFailed && !hw.phones ? (
+                <LoadFailed title={`手机柜取不回来：${hw.phoneFailed}`} onRetry={() => void hw.loadPhones()} testId="locker-phone-error" />
+              ) : !hw.phones ? (
+                <Skeleton className="h-40" />
+              ) : phoneList.length === 0 ? (
+                <p className="py-6 text-center text-[13px] text-ink-3">没有「{PHONE_FILTER_LABELS[pfilter]}」的手机柜</p>
+              ) : (
+                <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-2" data-testid="locker-grid">
+                  {phoneList.map((s) => (
+                    <PhoneCard key={s.no} slot={s} selected={s.no === selPhone?.no} onPick={() => setSelNo(s.no)} />
+                  ))}
+                </div>
+              )
+            ) : list.length === 0 || !cur ? (
+              <p className="py-6 text-center text-[13px] text-ink-3" data-testid="locker-empty">
+                {cur ? zoneTitle(cur) : ''}没有「{filterLabel(filter)}」的柜子；按 F12 或 Esc 看全部
+              </p>
+            ) : (
+              <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2" data-testid="locker-grid">
+                {list.map((t) => (
+                  <LockerCard
+                    key={t.id}
+                    tag={t}
+                    now={now}
+                    selected={t.code === sel?.code}
+                    just={justCodes.has(t.code)}
+                    onPick={() => {
+                      setSelCode(t.code);
+                      inputRef.current?.focus();
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 右：刚刚、选中这个柜、发卡器、打扫、这一页的规矩 */}
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[400px] lg:shrink-0" data-testid="locker-side">
+          <RecentBox
+            list={recent}
+            onGo={() => {
+              const t = tags.find((x) => x.code === recent[0]?.code);
+              if (t) goTo(t);
+            }}
+          />
+          {isPhone
+            ? selPhone && <PhoneDetail slot={selPhone} acts={phoneActs(selPhone)} onAct={press} />
+            : sel && <LockerDetail tag={sel} ex={exOf.get(sel.id)} phone={ctl?.canSelect && hw.phones ? (holding.get(sel.code) ?? null) : undefined} now={now} acts={tagActs(sel)} onAct={press} />}
+          <EncoderBox
+            canCard={!!ctl?.canCard}
+            card={hw.card}
+            canClear={canTags}
+            pending={hw.cardPending}
+            onClear={() => void hw.clearCard()}
+            onDismiss={(id) => {
+              const p = hw.cardPending.find((x) => x.id === id);
+              lockerPending.remove(id);
+              if (p) say({ title: `已核对：${p.op === 'write' ? `写卡 柜 ${p.code}` : '清卡'} · 芯片号 ${p.uid}`, body: '去掉了这一笔待确认', code: null, tone: 'warn' });
+            }}
+          />
+          {isPhone && hw.selectPending.length > 0 && (
+            <div className="rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-4 py-2.5 text-[12.5px]" data-testid="locker-phone-pending">
+              <p className="font-bold">释放结果待确认：列表刷新后自动核对</p>
+              {hw.selectPending.map((p) => (
+                <p key={p.id}>
+                  手机柜 {p.no}
+                  {p.uid ? `（芯片号 ${p.uid}）` : ''}：柜子空了就是释放了；还占着的可以再释放一次
+                </p>
+              ))}
+            </div>
+          )}
+          <CleanBox />
+          <RulesBox />
+        </aside>
+      </main>
+
+      {/* 底部：左输入框 + 一排键，右「就地问一句」与「结果待确认」 */}
+      <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="locker-bar">
+        <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
+          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
+            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="locker-input-label">
+              {kit.ask ? (ra.live ? '原因' : kit.ask.options?.length ? '确认' : '输入') : isPhone ? '手机柜' : '柜号'}
+            </span>
+            <input
+              ref={inputRef}
+              autoFocus
+              value={kit.ask ? kit.text : text}
+              onChange={(e) => {
+                if (kit.ask) return onAskInput(e.target.value);
+                setText(e.target.value.slice(0, 40));
+              }}
+              onKeyDown={onInputKey}
+              placeholder={placeholder}
+              aria-label={kit.ask ? kit.ask.title : '柜号、区名'}
+              autoComplete="off"
+              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
+              data-testid="locker-input"
+            />
+          </div>
+          <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="locker-keys">
+            {keys.map((k) => (
+              <button
+                key={k.key}
+                type="button"
+                onClick={() => press(k.key)}
+                className="tap relative flex h-8 whitespace-nowrap items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
+              >
+                <Kbd>{k.label ?? k.key}</Kbd> {k.name}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="w-full min-w-0 lg:w-[400px]" data-testid="locker-ask">
+          <LockerAskPanel kit={kit} ra={ra} />
+          {pendShown && (
+            <TagPendingPanel
+              list={pend}
+              busy={busy}
+              onCheck={() => void checkBack()}
+              onResend={(p) => void resend(p)}
+              onVoid={() => no('确认作废：暂未开放', '锁定、报修、暂停没有操作编号，服务端还不能登记作废；核对过了点「已核对」')}
+              onDismiss={(p) => {
+                lockerDeskPending.remove(p.id);
+                say({ title: `已核对：${TAG_OP_LABELS[p.op]} ${p.code}`, body: '去掉了这一笔待确认', code: p.code, tone: 'warn' });
+              }}
+            />
+          )}
+          {!kit.ask && pend.length > 0 && pendHidden && (
+            <button
+              type="button"
+              onClick={() => setPendHidden(false)}
+              className="tap relative w-full rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-3.5 py-2 text-left text-[13px] font-semibold"
+              data-testid="locker-pending-reopen"
+            >
+              还有 {pend.length} 笔结果待确认，点这里处理
+            </button>
+          )}
+          {!kit.ask && !pendShown && (
+            <div
+              className={cn(
+                'rounded-[14px] border px-3.5 py-2.5 text-[13px]',
+                msg?.tone === 'error' ? 'border-clay bg-clay-soft' : msg?.tone === 'warn' ? 'border-yuzu bg-yuzu-soft/40' : 'border-line bg-card',
+              )}
+              data-testid="locker-hint"
+            >
+              <span className="block text-[12px] font-semibold text-ink-3">就地问一句 · 提示</span>
+              {msg ? msg.text : '要写原因、要确认的事在这里问：确认按数字键选；写原因输数字回车选常用的，或直接打字回车；Esc 返回。'}
+            </div>
+          )}
+        </div>
+      </footer>
+    </div>
+  );
+}

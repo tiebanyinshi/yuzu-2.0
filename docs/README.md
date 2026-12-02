@@ -71,6 +71,8 @@
 - [`FRONTDESK_V808.md`](FRONTDESK_V808.md)：8.0.8 前台整改（钟房、收银、派对房、预约、餐饮、客房）
 - [`FRONTDESK_V8117.md`](FRONTDESK_V8117.md)：8.1.17 · 前台、桌台、退菜、本店价、流水（BW-1、BW-2、BW-3 发卡台、BW-4、BW-11、BW-12）
 - [`FRONTLINE.md`](FRONTLINE.md)：前端线：前台一线三页整页换新（店主 2026-12-01 立项）
+- [`FRONTLINE_BAR.md`](FRONTLINE_BAR.md)：前端线：吧台验收单（第三波第 5–6 组）
+- [`FRONTLINE_BAR_API.md`](FRONTLINE_BAR_API.md)：前端线：吧台要主线补的接口（第三波第 5–6 组，11 项）
 - [`FRONTLINE_CASHIER.md`](FRONTLINE_CASHIER.md)：前端线：收银台验收单（8.3.0）
 - [`FRONTLINE_CASHIER_API.md`](FRONTLINE_CASHIER_API.md)：前端线：收银台要主线补的接口（8.3.0 起，18 项）
 - [`FRONTLINE_CLOCKROOM.md`](FRONTLINE_CLOCKROOM.md)：前端线：钟房验收单（第二波）
@@ -83,12 +85,18 @@
 - [`FRONTLINE_KITCHEN_API.md`](FRONTLINE_KITCHEN_API.md)：前端线：后厨出品要主线补的接口（第三波第 2–4 组，13 项）
 - [`FRONTLINE_LEISURE.md`](FRONTLINE_LEISURE.md)：前端线：休闲娱乐验收单（第三波第 1 组）
 - [`FRONTLINE_LEISURE_API.md`](FRONTLINE_LEISURE_API.md)：前端线：休闲娱乐要主线补的接口（第三波第 1 组，3 项）
+- [`FRONTLINE_LOCKER.md`](FRONTLINE_LOCKER.md)：前端线：柜况验收单（第三波第 5–6 组）
+- [`FRONTLINE_LOCKER_API.md`](FRONTLINE_LOCKER_API.md)：前端线：柜况要主线补的接口（第三波第 5–6 组，7 项）
 - [`FRONTLINE_MEALGATE.md`](FRONTLINE_MEALGATE.md)：前端线：餐厅入口验收单（第三波）
 - [`FRONTLINE_MEALGATE_API.md`](FRONTLINE_MEALGATE_API.md)：前端线：餐厅入口要主线补的接口（第三波，6 项）
 - [`FRONTLINE_ORDER.md`](FRONTLINE_ORDER.md)：前端线：点单验收单（8.3.0）
 - [`FRONTLINE_ORDER_API.md`](FRONTLINE_ORDER_API.md)：前端线：点单要主线补的接口（8.3.0，14 项）
+- [`FRONTLINE_POOL.md`](FRONTLINE_POOL.md)：前端线：泡池验收单（第三波第 5–6 组）
+- [`FRONTLINE_POOL_API.md`](FRONTLINE_POOL_API.md)：前端线：泡池要主线补的接口（第三波第 5–6 组，6 项）
 - [`FRONTLINE_ROOMS.md`](FRONTLINE_ROOMS.md)：前端线：房态验收单（第二波）
 - [`FRONTLINE_ROOMS_API.md`](FRONTLINE_ROOMS_API.md)：前端线：房态要主线补的接口（第二波，13 项）
+- [`FRONTLINE_SCREENS.md`](FRONTLINE_SCREENS.md)：前端线：大屏验收单（第三波第 5–6 组）
+- [`FRONTLINE_SCREENS_API.md`](FRONTLINE_SCREENS_API.md)：前端线：大屏要主线补的接口（第三波第 5–6 组，10 项）
 - [`FRONTLINE_SOLDOUT.md`](FRONTLINE_SOLDOUT.md)：前端线：沽清验收单（第三波第 1 组）
 - [`FRONTLINE_SOLDOUT_API.md`](FRONTLINE_SOLDOUT_API.md)：前端线：沽清要主线补的接口（第三波第 1 组，4 项）
 - [`FRONTLINE_TABLES.md`](FRONTLINE_TABLES.md)：前端线：桌台验收单（第三波第 3 组）

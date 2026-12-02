@@ -1,0 +1,132 @@
+// 前端线第三波 · 柜况新版的纯逻辑（src/client/features/frontline/lockerDeskModel.ts，验收单 docs/FRONTLINE_LOCKER.md）
+import { describe, expect, it } from 'vitest';
+import type { BoardTag } from '../src/shared/frontdesk';
+import type { LockerSelectView } from '../src/shared/lockers';
+import {
+  afterText,
+  countStates,
+  findLocker,
+  looksLikeScan,
+  PHONE_ZONE,
+  reasonEnter,
+  reasonProblem,
+  resolveQuery,
+  tagOpDone,
+  tagOpRequest,
+  zoneKeyOf,
+  zonesOf,
+  zoneTags,
+  zoneTitle,
+} from '../src/client/features/frontline/lockerDeskModel';
+
+let seq = 0;
+const tag = (code: string, over: Partial<BoardTag> = {}): BoardTag => ({
+  id: ++seq,
+  code,
+  zone: 'male',
+  kind: /^\d+$/.test(code) ? 'vip' : 'normal',
+  vipLevel: /^\d+$/.test(code) ? 1 : null,
+  locked: false,
+  lockReason: null,
+  active: true,
+  isSynthetic: false,
+  serviceStatus: 'normal',
+  serviceNote: null,
+  visit: null,
+  ...over,
+});
+
+const TAGS: BoardTag[] = [
+  tag('A8060'),
+  tag('A8061', { locked: true, lockReason: '柜锁故障' }),
+  tag('B8186'),
+  tag('8001', { vipLevel: 3 }),
+  tag('9033', { vipLevel: 1 }),
+  tag('A6001', { zone: 'female' }),
+  tag('D6581', { zone: 'female', serviceStatus: 'repair', serviceNote: '锁打不开' }),
+];
+
+describe('分区页签', () => {
+  it('普通柜按区、VIP 各级合成一个页签（需求方第 2 条 B），VIP 按等级排', () => {
+    expect(zonesOf(TAGS, 'male')).toEqual(['male:A', 'male:B', 'male:VIP']);
+    expect(zonesOf(TAGS, 'female')).toEqual(['female:A', 'female:D']);
+    expect(zoneTags(TAGS, 'male:VIP').map((t) => t.code)).toEqual(['9033', '8001']);
+    expect(zoneKeyOf(TAGS[3]!)).toBe('male:VIP');
+    expect(zoneTitle('male:A')).toBe('男宾 A 区');
+    expect(zoneTitle('female:VIP', true)).toBe('VIP 柜');
+    expect(zoneTitle(PHONE_ZONE, true)).toBe('手机柜');
+  });
+  it('各状态计数', () => {
+    const c = countStates(TAGS);
+    expect(c.locked).toBe(1);
+    expect(c.repair).toBe(1);
+    expect(c.free).toBe(5);
+  });
+});
+
+describe('敲柜号、区名', () => {
+  it('柜号就是手牌号：整号、小写、全角、只输数字都认', () => {
+    expect(findLocker(TAGS, 'a8061')?.code).toBe('A8061');
+    expect(findLocker(TAGS, 'Ａ８０６１')?.code).toBe('A8061');
+    expect(findLocker(TAGS, '8186')?.code).toBe('B8186');
+    expect(findLocker(TAGS, '8001')?.code).toBe('8001');
+    expect(findLocker(TAGS, '7777')).toBeNull();
+  });
+  it('区名换区，前面可以带男 / 女；对不上的写「没有对得上」', () => {
+    const ctx = { tags: TAGS, sex: 'male' as const, phones: null };
+    expect(resolveQuery('b', ctx)).toEqual({ kind: 'zone', sex: 'male', zone: 'male:B' });
+    expect(resolveQuery('女d区', ctx)).toEqual({ kind: 'zone', sex: 'female', zone: 'female:D' });
+    expect(resolveQuery('vip', ctx)).toEqual({ kind: 'zone', sex: 'male', zone: 'male:VIP' });
+    expect(resolveQuery('女', ctx)).toEqual({ kind: 'zone', sex: 'female', zone: 'female:A' });
+    expect(resolveQuery('手机柜', ctx)).toEqual({ kind: 'phone', no: null });
+    expect(resolveQuery('清卡', ctx)).toEqual({ kind: 'clear' });
+    const none = resolveQuery('zz?', ctx);
+    expect(none.kind === 'none' && none.text).toContain('没有对得上「zz?」');
+    const miss = resolveQuery('A9999', ctx);
+    expect(miss.kind === 'none' && miss.text).toContain('柜号就是手牌号');
+  });
+  it('手机柜号', () => {
+    const phones = [{ no: 'P012', uid: null, doorOpen: null, since: null, holder: null, issue: null }] as LockerSelectView[];
+    expect(resolveQuery('p12', { tags: TAGS, sex: 'male', phones })).toEqual({ kind: 'phone', no: 'P012' });
+  });
+});
+
+describe('写原因', () => {
+  const opts = ['找回手牌了', '查过了，能正常用'];
+  it('框里只有 1 位数字再回车才算选常用原因，别的字都当原因', () => {
+    expect(reasonEnter('2', -1, opts)).toEqual({ kind: 'pick', value: '查过了，能正常用' });
+    expect(reasonEnter('12 点的客人说打不开', -1, opts)).toEqual({ kind: 'text', value: '12 点的客人说打不开' });
+    expect(reasonEnter('3', -1, opts).kind).toBe('hint');
+  });
+  it('空着回车：↑↓ 动过选高亮的，没动过提示，不默认选第 1 项', () => {
+    expect(reasonEnter('', 1, opts)).toEqual({ kind: 'pick', value: '查过了，能正常用' });
+    expect(reasonEnter('', -1, opts).kind).toBe('hint');
+  });
+  it('原因 2–100 字；像刷到的卡号的不算', () => {
+    expect(reasonProblem('坏')).not.toBeNull();
+    expect(reasonProblem('A8061')).toContain('卡号');
+    expect(reasonProblem('04A1B2C3')).toContain('卡号');
+    expect(reasonProblem('柜门关不上')).toBeNull();
+    expect(looksLikeScan('柜门关不上')).toBe(false);
+  });
+});
+
+describe('锁牌、报修、暂停的结果待确认', () => {
+  it('柜子现在的样子是不是要的结果', () => {
+    expect(tagOpDone('lock', { locked: true, serviceStatus: 'normal' })).toBe(true);
+    expect(tagOpDone('unlock', { locked: true, serviceStatus: 'normal' })).toBe(false);
+    expect(tagOpDone('repair', { locked: false, serviceStatus: 'repair' })).toBe(true);
+    expect(tagOpDone('pause', { locked: false, serviceStatus: 'repair' })).toBe(false);
+    expect(tagOpDone('fixed', { locked: false, serviceStatus: 'normal' })).toBe(true);
+    expect(tagOpDone('resume', { locked: false, serviceStatus: 'paused' })).toBe(false);
+  });
+  it('请求：锁定带原因；报修、暂停、恢复走 /service，原因写进说明', () => {
+    expect(tagOpRequest('lock', 7, '柜门坏了')).toEqual({ url: '/api/frontdesk/tags/7/lock', body: { reason: '柜门坏了' } });
+    expect(tagOpRequest('repair', 7, '锁打不开')).toEqual({ url: '/api/frontdesk/tags/7/service', body: { status: 'repair', note: '锁打不开' } });
+    expect(tagOpRequest('resume', 7, '查过了')).toEqual({ url: '/api/frontdesk/tags/7/service', body: { status: 'normal', note: '查过了' } });
+  });
+  it('做完以后还发不发得出去', () => {
+    expect(afterText(TAGS[0]!)).toBe('现在可以发');
+    expect(afterText(TAGS[1]!)).toContain('锁定了（柜锁故障）');
+  });
+});
