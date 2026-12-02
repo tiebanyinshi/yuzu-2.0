@@ -234,6 +234,8 @@ export function MaterialDialog({
     const coverDays = form.coverDays.trim() ? Number(form.coverDays) : null;
     if (coverDays !== null && (!Number.isInteger(coverDays) || coverDays < 1 || coverDays > 90)) return setError('提醒天数要是 1 到 90 的整数');
     if (form.price.trim() && price === null) return setError('参考价格式不正确');
+    const expiryRemindDays = form.expiryRemindDays.trim() ? Number(form.expiryRemindDays) : null;
+    if (expiryRemindDays !== null && (!Number.isInteger(expiryRemindDays) || expiryRemindDays < 1 || expiryRemindDays > 365)) return setError('保质期提前提醒天数要是 1 到 365 的整数');
     if (form.weighed && decimals < 1) return setError('称重的物料按实际重量记，小数位至少 1 位（例如斤保留 2 位）');
     const body = {
       code: form.code.trim(),
@@ -254,6 +256,8 @@ export function MaterialDialog({
       weighed: form.weighed,
       expiryTracked: form.expiryTracked,
       shelfLifeDays: form.shelfLifeDays.trim() ? Number(form.shelfLifeDays) : null,
+      lowStockRemindAt: form.remindAt,
+      expiryRemindDays,
       replenishMode: form.replenishMode,
       tracked: form.tracked,
       active: form.active,
@@ -406,6 +410,33 @@ export function MaterialDialog({
         >
           <Input id="m-low" value={form.low} inputMode="decimal" disabled={onDemand} onChange={(e) => set({ low: e.target.value })} className="num text-right" />
         </Field>
+        <Field label="低库存提醒时间" htmlFor="m-remind-at" className="sm:col-span-3" hint="低于提醒线时什么时候提醒（8.3.15）：实时 = 一低就提醒；也可以每天固定一个时间。预警记录在「库存 → 预警」里">
+          <span className="flex items-center gap-2">
+            <Select
+              id="m-remind-mode"
+              value={form.remindAt ? 'daily' : 'realtime'}
+              disabled={onDemand}
+              onChange={(e) => set({ remindAt: e.target.value === 'daily' ? '09:00' : '' })}
+              aria-label="提醒方式"
+              data-testid="m-remind-mode"
+            >
+              <option value="realtime">实时</option>
+              <option value="daily">每天固定时间</option>
+            </Select>
+            {form.remindAt && (
+              <Input
+                id="m-remind-at"
+                type="time"
+                fullWidth={false}
+                value={form.remindAt}
+                disabled={onDemand}
+                onChange={(e) => set({ remindAt: e.target.value })}
+                className="h-10 w-28"
+                data-testid="m-remind-at"
+              />
+            )}
+          </span>
+        </Field>
 
         <div className="space-y-2.5 rounded-lg border border-line bg-paper-2/50 p-4 sm:col-span-6">
           <label className="flex items-start gap-2.5 text-[13px]">
@@ -447,6 +478,20 @@ export function MaterialDialog({
                   天（选填：填了的收货时只填生产日期也行）
                 </span>
               )}
+              <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                到期前
+                <Input
+                  fullWidth={false}
+                  inputMode="numeric"
+                  value={form.expiryRemindDays}
+                  onChange={(e) => set({ expiryRemindDays: e.target.value })}
+                  className="h-8 w-20"
+                  aria-label="保质期提前提醒天数"
+                  placeholder="默认"
+                  data-testid="m-expiry-remind-days"
+                />
+                天提醒（选填，空着按全店默认；没填有效期的批次不提醒）
+              </span>
             </span>
           </label>
         </div>
@@ -504,6 +549,8 @@ function toForm(m: Material | null) {
     weighed: m?.weighed ?? false,
     expiryTracked: m?.expiryTracked ?? false,
     shelfLifeDays: m?.shelfLifeDays != null ? String(m.shelfLifeDays) : '',
+    remindAt: m?.lowStockRemindAt ?? '',
+    expiryRemindDays: m?.expiryRemindDays != null ? String(m.expiryRemindDays) : '',
     replenishMode: (m?.replenishMode ?? 'auto') as ReplenishMode,
     tracked: m?.tracked ?? true,
     active: m?.active ?? true,

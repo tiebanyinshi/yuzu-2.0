@@ -387,6 +387,10 @@ export interface Material {
   shelfLifeDays: number | null;
   /** 库位（8.1.20，迁移 200），如 J-1；出入库台账导入会写、导出会带出 */
   location: string;
+  /** 低库存提醒时间（8.3.15 FR-09，迁移 792）：'HH:MM' = 每天这个时间提醒，null = 实时 */
+  lowStockRemindAt: string | null;
+  /** 保质期提前几天提醒（8.3.15 FR-10）：null = 按全店默认 */
+  expiryRemindDays: number | null;
   /** 对外条形码（8.3.12 FR-05，迁移 789）：商城等外部渠道用的条码，扫码或手填；与内部编码 code 指同一样物料，不填为 null */
   barcode: string | null;
   /** 封面图（8.3.12 FR-06）：采购商城物料档案里传的第 1 张图（erp_images），没有为 null */
@@ -786,4 +790,28 @@ export interface MaterialImportResult {
   failed: MaterialImportIssue[];
   createdByName: string;
   createdAt: string;
+}
+
+// ───────────────────────── 库存预警记录（8.3.15 ERP V1.1 FR-09） ─────────────────────────
+
+export interface StockAlert {
+  id: number;
+  materialId: number;
+  code: string;
+  name: string;
+  inventoryUnit: string;
+  decimals: number;
+  /** 物料现在的提醒时间：'HH:MM' 每天，null 实时 */
+  remindAt: string | null;
+  raisedAt: string;
+  /** 记预警时的总仓结存与下限 */
+  stockMilli: number;
+  thresholdMilli: number;
+  notifyAt: string;
+  /** 到了提醒时间 */
+  due: boolean;
+  /** 自动解除的时间与当时结存；没解除为空 */
+  resolvedAt: string | null;
+  resolvedStockMilli: number | null;
+  currentStockMilli: number;
 }

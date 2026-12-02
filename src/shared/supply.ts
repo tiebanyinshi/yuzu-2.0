@@ -211,6 +211,8 @@ export interface ExpiryLot {
   /** 这一批推算还剩多少（先进先出：剩下的是最近收的几批） */
   remainingMilli: number;
   daysLeft: number;
+  /** 这样物料提前几天提醒（8.3.15 FR-10：物料自己设的，没设按全店默认） */
+  remindDays: number;
 }
 
 /** ERP 待办里供应链的几项（导航数字） */
@@ -231,4 +233,6 @@ export interface SupplyTodo {
   stockChecks: number;
   /** 物料发配记录里到货以后可以补发的申请行（8.2.6；给库管） */
   dispatchReady: number;
+  /** 没解除、到了提醒时间的低库存预警（8.3.15 FR-09） */
+  stockAlerts: number;
 }

@@ -3,3 +3,4 @@ export { docDateSchema, logApproval, requestLineIssuedSql } from './common';
 export { createRequestIssue } from './docs';
 export { loadPurchaseRules } from './purchase-rules';
 export { canSeePrices, priceGuard } from './price-guard';
+export { sweepStockAlerts } from './stock-alerts';
