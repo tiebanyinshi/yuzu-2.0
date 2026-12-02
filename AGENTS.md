@@ -33,7 +33,7 @@
 | 还没定的经营规则与默认做法                                            | [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)                                                         |
 | 某个模块的设计、某一版的交接说明                                      | [`docs/README.md`](docs/README.md)（文档索引）                                                                   |
 | 部署、发版、回滚                                                      | [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md`                                               |
-| 发版以后写这一版的 PR 记录（店主 2026-12-02：每次发版一份）           | [`docs/releases/README.md`](docs/releases/README.md)（规则与模板）                                               |
+| 合并以后：PR 记录（每版一份）、飞书「主线合并记录」（每个 PR 一条）   | [`docs/releases/README.md`](docs/releases/README.md)（规则与模板）                                               |
 | 三台目标设备、界面与动效                                              | [`docs/DEVICES.md`](docs/DEVICES.md)、[`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/UI_V8016.md`](docs/UI_V8016.md) |
 | 工程治理：基线、巡检、三期方案                                        | [`docs/GOVERNANCE.md`](docs/GOVERNANCE.md)                                                                       |
 

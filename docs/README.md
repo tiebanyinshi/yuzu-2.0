@@ -340,6 +340,8 @@
 ## 发版记录（每次发版一份 PR 记录，发版当时的快照）
 
 - [`releases/README.md`](releases/README.md)：发版记录（每次发版一份 PR 记录）
+- [`releases/v8.3.14.md`](releases/v8.3.14.md)：v8.3.14 · ERP V1.1 第三版：单价保密、物料批量导入
 - [`releases/v8.3.15.md`](releases/v8.3.15.md)：v8.3.15 · 前端线第三波第 5–6 组：柜况、泡池、大屏、吧台整页换新
+- [`releases/v8.3.16.md`](releases/v8.3.16.md)：v8.3.16 · ERP V1.1 第四版：库存预警按物料、保质期提前天数按物料
 
 <!-- docs-index:end -->
