@@ -265,15 +265,19 @@ test.describe('前端线 · 吧台（新版）', () => {
       await expect(page.getByTestId('bar-title')).toContainText('果吧');
       await page.getByTestId(`bar-dish-${FRUIT.name}`).click();
       await input.focus();
-      // 连按两次回车只下一单（Codex 审查 849d2e8）：带加急的单下单前先查一次「还没上的」，把那一下放慢，期间再按一次回车
-      const slowGuest = (u: URL) => u.pathname === '/api/dining/guest';
+      // 连按两次回车只下一单（Codex 审查 849d2e8）：下单前先查一次点菜单、下单后查「还没上的」补标记，把这两下放慢，期间再按一次回车；
+      // 提交中按两次 Esc 也清不了这一单（Codex 审查 8ad0089：原来清了菜篮、提示「没有下单」，回来照样挂了账）
+      const slowGuest = (u: URL) => u.pathname === '/api/dining/guest' || u.pathname === '/api/dining/receipt';
       await page.route(slowGuest, async (r) => {
         await new Promise((ok) => setTimeout(ok, 800));
         await r.continue();
       });
       await page.keyboard.press('Enter');
       await page.keyboard.press('Enter');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
       await expect(page.getByTestId('bar-recent')).toContainText(`已下单 手牌 ${g!.code}`, { timeout: 15_000 });
+      await expect(page.getByTestId('bar-recent')).not.toContainText('没有下单');
       await page.unroute(slowGuest);
       const no = await lastPickup(page, g!.visitId);
       await expect(page.getByTestId('bar-recent')).toContainText(`取餐号 ${no}`);

@@ -64,7 +64,7 @@ import {
   type TagOp,
   type ZoneKey,
 } from './lockerDeskModel';
-import { lockerDeskPending, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
+import { lockerDeskPending, mine, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
 import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, type Act, type Recent } from './lockerDeskSide';
 import { createDigitHold } from './roomDeskModel';
 
@@ -138,11 +138,13 @@ function LockerDesk() {
   };
 
   // ── 锁定、报修、暂停：没有操作编号的「结果待确认」（本机记着，手牌板刷新核对） ──
-  const pend = useLockerDeskPending(storeId);
+  const staffId = session.staff.id;
+  const pend = useLockerDeskPending(storeId, staffId);
+  const myPending = () => mine(lockerDeskPending.list(), storeId, staffId);
   const [pendHidden, setPendHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const blocked = () => {
-    if (!lockerDeskPending.list().some((p) => p.storeId === storeId)) return false;
+    if (!myPending().length) return false;
     setPendHidden(false);
     no('先处理右下「结果待确认」那一笔', '查回、按原内容重提，或核对过了点「已核对」；处理完之前柜子上不能做别的写操作');
     return true;
@@ -153,7 +155,7 @@ function LockerDesk() {
   };
   /** 手牌板在这一笔之后取回来、柜子已经是要的样子：按做成了算，去掉 */
   const settle = (fresh: readonly BoardTag[], fetchedAt: number, report: boolean) => {
-    for (const p of lockerDeskPending.list().filter((x) => x.storeId === storeId)) {
+    for (const p of myPending()) {
       const t = fresh.find((x) => x.id === p.tagId);
       if (fetchedAt <= Date.parse(p.at) || !t) continue;
       if (tagOpDone(p.op, t)) {
@@ -195,7 +197,7 @@ function LockerDesk() {
   };
   const doTagOp = async (op: TagOp, t: BoardTag, reason: string) => {
     const req = tagOpRequest(op, t.id, reason);
-    const p: LockerDeskPending = { id: uuid(), storeId, tagId: t.id, code: t.code, op, reason, url: req.url, body: req.body, at: new Date().toISOString() };
+    const p: LockerDeskPending = { id: uuid(), storeId, staffId, tagId: t.id, code: t.code, op, reason, at: new Date().toISOString() };
     if (!lockerDeskPending.add(p)) return say({ title: `没有${TAG_OP_LABELS[op]} ${t.code}`, body: NOT_SAVED, code: t.code, tone: 'error' });
     setBusy(true);
     try {
@@ -219,10 +221,15 @@ function LockerDesk() {
   };
   const resend = async (p: LockerDeskPending) => {
     if (busy) return;
+    // 只重提自己记的、本机记录里格式对的那一笔；按记下的「哪一项、哪个柜、原因」重新生成请求，柜号要和手牌板上这个柜对得上
+    if (!myPending().some((x) => x.id === p.id)) return no('这一笔不是你记的', '换记这一笔的同事登录处理');
+    const now = tags.find((x) => x.id === p.tagId);
+    if (!now || now.code !== p.code) return no(`对不上柜子：${p.code}`, '手牌板上找不到这个柜，或柜号变了；核对过柜子点「已核对」');
+    const req = tagOpRequest(p.op, p.tagId, p.reason);
     setBusy(true);
     lockerDeskPending.touch(p.id, new Date().toISOString());
     try {
-      await api.post(p.url, p.body);
+      await api.post(req.url, req.body);
       lockerDeskPending.remove(p.id);
       say({ title: `按原内容重提：${TAG_OP_LABELS[p.op]} ${p.code} 做成了`, body: `原因：${p.reason}`, code: p.code, tone: 'ok' });
     } catch (raw) {

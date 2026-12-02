@@ -173,6 +173,13 @@ export const ADVANCE_LABELS: Record<AdvanceAction, string> = { start: '开始做
  */
 export function advancePlan(t: BarTicket): { action: AdvanceAction; cups: KitchenItem[] } | { reason: string } {
   const free = t.live.filter((k) => !(k.status === 'queued' && k.hold));
+  // 同一单里有等叫的几杯时，卡片照旧按「待制作」留在制作栏；没等叫的几杯按它们自己到哪一步往下推，
+  // 做好了照样能取餐，等叫的那几杯不动（Codex 审查 8ad0089：原来做好以后卡在「都在等叫」，没等叫的取不了）
+  if (t.state === 'queued' && t.held.length && free.length) {
+    const own = ticketState(free);
+    if (own === 'done') return { action: 'serve', cups: free.filter((k) => k.status === 'done') };
+    if (own === 'served') return { reason: '没等叫的都取走了，剩下的在等叫' };
+  }
   if (t.state === 'queued') {
     const cups = free.filter((k) => k.status === 'queued');
     return cups.length ? { action: 'start', cups } : { reason: '都在等叫' };

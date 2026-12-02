@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { LockerSelectView } from '../src/shared/lockers';
+import { isPending, mine } from '../src/client/features/frontline/lockerDeskPending';
 import {
   afterText,
   countStates,
@@ -128,5 +129,23 @@ describe('锁牌、报修、暂停的结果待确认', () => {
   it('做完以后还发不发得出去', () => {
     expect(afterText(TAGS[0]!)).toBe('现在可以发');
     expect(afterText(TAGS[1]!)).toContain('锁定了（柜锁故障）');
+  });
+});
+
+describe('柜况「结果待确认」的本机记录（Codex 安全审查）', () => {
+  const ok = { id: '1b4e28ba-2fa1-11d2-883f-0016d3cca427', storeId: 1, staffId: 7, tagId: 12, code: 'A8012', op: 'lock', reason: '客人说丢了', at: '2026-12-02T12:00:00.000Z' };
+  it('只认格式对的：不存请求地址与内容，项目只能是那六种，柜号、原因有长度', () => {
+    expect(isPending(ok)).toBe(true);
+    expect(isPending({ ...ok, op: 'delete' })).toBe(false);
+    expect(isPending({ ...ok, staffId: undefined })).toBe(false);
+    expect(isPending({ ...ok, tagId: -1 })).toBe(false);
+    expect(isPending({ ...ok, code: 'A8012/../unlock' })).toBe(false);
+    expect(isPending({ ...ok, reason: ' ' })).toBe(false);
+    expect(isPending({ ...ok, at: 'later' })).toBe(false);
+    expect(isPending(null)).toBe(false);
+  });
+  it('只列这位员工在这家店记的（换账号登录看不到、重提不了别人记的）', () => {
+    const list = [ok, { ...ok, id: 'b', staffId: 8 }, { ...ok, id: 'c', storeId: 2 }].filter(isPending);
+    expect(mine(list, 1, 7).map((p) => p.id)).toEqual([ok.id]);
   });
 });

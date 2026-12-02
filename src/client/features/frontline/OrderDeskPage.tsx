@@ -140,6 +140,8 @@ export function OrderDeskPage() {
   const [armed, setArmed] = useState(false); // 单里有菜时 Esc 要按两次才清空
   const cartNow = useRef(cart);
   const latch = useSubmitLatch(); // 同步的「正在提交」锁：防连按下两单（submitLatch.ts）
+  // 提交中（下单前查点菜单、下单、补标记这一整段）改不了这一单：清空、换人、加减、标记、备注都先等它回来（Codex 审查 8ad0089）
+  const frozen = () => latch.held() && (toast({ tone: 'info', title: '正在下单', body: '等这一单回来再改' }), true);
   cartNow.current = cart;
   const [picking, setPicking] = useState<Picking | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -247,11 +249,13 @@ export function OrderDeskPage() {
   };
   /** 选人 / 换人：单里有菜还没下单时先问一句 */
   const choose = async (raw: string) => {
+    if (frozen()) return;
     const next = await find(raw);
     if (next) await switchTo(next);
   };
   /** keepText：滴卡换的人，输入框里正在敲的菜名（「hl 2」）留着，回车照样加给新选的人 */
   const switchTo = async (next: Target, keepText = false) => {
+    if (frozen()) return false;
     const same =
       target &&
       ((next.kind === 'guest' && target.kind === 'guest' && next.g.visitId === target.g.visitId) || (next.kind === 'table' && target.kind === 'table' && next.sessionId === target.sessionId));
@@ -280,6 +284,7 @@ export function OrderDeskPage() {
 
   /** 加一道菜；还没选客人就先问挂到哪张手牌，答完照样加上 */
   const add = async (d: MenuDish, n = 1) => {
+    if (frozen()) return;
     const why = unsellable(d);
     if (why) return toast({ tone: 'error', title: `「${d.name}」${why}` });
     if (!target) {
@@ -297,6 +302,7 @@ export function OrderDeskPage() {
   };
   /** 放进菜篮：限量的不超过还剩的份数；和单里一模一样的一行（没做法、没备注、不是称重时价）合成一行；加料跟在主菜下面 */
   const push = (d: MenuDish, main: Omit<CartLine, 'key' | 'dishId' | 'note'>, addons: { dishId: number; quantity: number }[]) => {
+    if (frozen()) return;
     const list = cartNow.current;
     const left = d.remaining;
     const had = list.filter((l) => l.dishId === d.id).reduce((sum, l) => sum + l.quantity, 0);
@@ -399,6 +405,7 @@ export function OrderDeskPage() {
   };
   /** 面板里选一个：单选的组换成这一个（可不选的再按一次是不选）；做法多选是选上 / 去掉；加料按一次加一份 */
   const pickOpt = (i: number) => {
+    if (frozen()) return;
     if (!picking) return;
     const st = picking.steps[picking.at]!;
     const o = st.opts[i];
@@ -411,6 +418,7 @@ export function OrderDeskPage() {
   };
   /** 面板回车：到下一步；最后一步是加入（做法没选全会停在那一组；称重、时价接着问） */
   const pickNext = async () => {
+    if (frozen()) return;
     if (!picking) return;
     const { dish: d, steps, at, chosen, qty: n } = picking;
     if (steps[at]!.required && !chosen[at]!.length) return toast({ tone: 'info', title: `先选「${steps[at]!.name}」` });
@@ -439,6 +447,7 @@ export function OrderDeskPage() {
     push(d, { quantity: d.priceMode === 'weight' ? 1 : n, ...(tier ? { tier } : {}), ...(methods.length ? { methods } : {}), ...(swaps.length ? { swaps } : {}), ...price }, addons);
   };
   const bump = (delta: number) => {
+    if (frozen()) return;
     const l = cart[cur];
     if (!l) return toast({ tone: 'info', title: '先选中单里的一道菜', body: '↑ ↓ 或点一下' });
     const left = dishOf(l.dishId)?.remaining ?? null;
@@ -453,6 +462,7 @@ export function OrderDeskPage() {
   };
   /** 直接敲份数（柚子原有）：选中一道按 *，问改成几份 */
   const setQty = async () => {
+    if (frozen()) return;
     const l = cart[cur];
     if (!l) return toast({ tone: 'info', title: '先选中单里的一道菜', body: '↑ ↓ 或点一下，再按 * 改份数' });
     if (l.weight) return toast({ tone: 'info', title: '称重的菜一行就是一份' });
@@ -466,6 +476,7 @@ export function OrderDeskPage() {
     setCart((list) => list.map((x) => (x.key === l.key ? { ...x, quantity: q } : x)));
   };
   const remove = () => {
+    if (frozen()) return;
     const gone = cart[cur];
     if (!gone) return;
     setCart(cart.filter((x, i) => i !== cur && x.addonOf !== gone.key));
@@ -534,6 +545,7 @@ export function OrderDeskPage() {
    * 没开：标在单里选中的这道上；柚子下单时带不了标记，下单成功后页面紧跟着补标（需求方 2026-11-30 定：页面先顶着，同时请主线改成下单时一起带）
    */
   const flag = async (f: Flag) => {
+    if (frozen()) return;
     if (sheet) {
       const row = sheetRows[Math.min(sheet.cur, sheetRows.length - 1)];
       if (!row) return toast({ tone: 'info', title: '点菜单里没有能标的菜' });
@@ -554,6 +566,7 @@ export function OrderDeskPage() {
   };
   /** F7 整单等叫（再按一次全部取消）；点菜单开着时是把还没开始做的全部等叫 / 全部起菜 */
   const holdAll = async () => {
+    if (frozen()) return;
     if (sheet) {
       const queued = sheet.pending.filter((p) => p.status === 'queued' && !p.addonOf);
       if (!queued.length) return toast({ tone: 'info', title: '没有还没开始做的菜' });
@@ -642,6 +655,7 @@ export function OrderDeskPage() {
   const receiptOf = (t: Target) => api.get<DiningReceipt>(`/api/dining/receipt?${t.kind === 'table' ? `session=${t.sessionId}` : `visit=${t.g.visitId}`}`);
   /** F5 口味备注（选中的这道）、F9 整单备注（写进这一单每道菜的出品单） */
   const lineNote = async () => {
+    if (frozen()) return;
     const l = cart[cur];
     if (!l) return toast({ tone: 'info', title: '先选中单里的一道菜', body: '↑ ↓ 或点一下，再按 F5' });
     const v = await kit.askFor({
@@ -654,6 +668,7 @@ export function OrderDeskPage() {
     setCart((list) => list.map((x) => (x.key === l.key ? { ...x, note: v.trim().slice(0, MAX_DISH_NOTE) } : x)));
   };
   const wholeNote = async () => {
+    if (frozen()) return;
     const v = await kit.askFor({ title: '整单备注', prompt: `给厨房留一句话（最多 ${MAX_ORDER_NOTE} 个字）；空着回车 = 清掉`, placeholder: '例如 客人赶时间，一起上', fallback: '' });
     if (v !== null) setOrderNote(v.trim().slice(0, MAX_ORDER_NOTE));
   };
@@ -841,7 +856,7 @@ export function OrderDeskPage() {
         e.preventDefault();
         void enter();
       } else if (e.key === 'Escape') {
-        if (op.locked) return;
+        if (op.locked || frozen()) return;
         if (text) setText('');
         else if (cart.length && !armed) {
           setArmed(true);
@@ -894,7 +909,7 @@ export function OrderDeskPage() {
 
   // 认刷卡（orderDeskCard.ts）：键盘式读卡器（光标在不在输入框里都认）与本机设备服务报的读卡
   useOrderCardSwipe(
-    { active: !!session.dining && can('dining.order') && !voidAuth, kit, target, text, setText, picking, setPicking, finding, sheetOpen: !!sheet, busy: op.busy },
+    { active: !!session.dining && can('dining.order') && !voidAuth, kit, target, text, setText, picking, setPicking, finding, sheetOpen: !!sheet, busy: op.busy || latch.busy },
     { can, toast, findTag: (code) => find(code, true), switchTo: (t) => switchTo(t, true), answer: (code) => ((viaCard.current = code), kit.done(code)) },
   );
 
@@ -1248,7 +1263,7 @@ export function OrderDeskPage() {
               {target.g.roomNo && !target.g.deliverRoom && (
                 <button
                   type="button"
-                  onClick={() => setToRoom((x) => !x)}
+                  onClick={() => frozen() || setToRoom((x) => !x)}
                   aria-pressed={toRoom}
                   className={cn('mt-1.5 h-8 rounded-full border px-3 text-[12.5px] font-semibold', toRoom ? 'border-pine bg-pine text-paper' : 'border-line bg-paper-2 text-ink-2')}
                   data-testid="order-to-room"
@@ -1335,8 +1350,8 @@ export function OrderDeskPage() {
             </div>
           )}
           <div className="shrink-0 px-3 pb-3">
-            <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={() => void submit()} disabled={!!problem || op.busy} data-testid="order-go">
-              {op.busy ? '正在下单…' : mainText} {!problem && <Kbd>Enter</Kbd>}
+            <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={() => void submit()} disabled={!!problem || op.busy || latch.busy} data-testid="order-go">
+              {op.busy || latch.busy ? '正在下单…' : mainText} {!problem && <Kbd>Enter</Kbd>}
             </Button>
           </div>
         </section>

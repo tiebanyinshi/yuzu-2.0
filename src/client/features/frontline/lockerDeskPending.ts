@@ -6,19 +6,25 @@
  * 明确做成、明确没做成才删；没收到回答的留着，手牌板（10 秒一次）在这笔之后取回来的样子已经是要的结果，就按做成了算、去掉。
  * 柜子还是原样的不下结论（可能还在路上），店员可以按原内容重提（同样的请求再发一次：锁过的回「已经是锁定状态」，报修、暂停重复做没坏处），
  * 或核对过了点「已核对」去掉。「确认作废」要服务端登记作废编号，接口清单第 5 项。
+ *
+ * 本机记录只存要做什么（哪一项、哪个柜、原因）和谁记的，不存请求地址与内容；读出来逐条校验，对不上格式的丢掉；
+ * 重提时按这几项重新生成请求（lockerDeskModel.ts 的 tagOpRequest），只列、只让记这一笔的那位员工处理，
+ * 换了账号登录看不到、也重提不了别人记的（Codex 安全审查：同一台电脑上别人塞一条记录，经理一点「按原内容重提」就解了别的柜）。
  */
 import { useSyncExternalStore } from 'react';
 import type { TagOp } from './lockerDeskModel';
 
+const OPS: readonly TagOp[] = ['lock', 'unlock', 'repair', 'fixed', 'pause', 'resume'];
+
 export interface LockerDeskPending {
   id: string;
   storeId: number;
+  /** 记这一笔的员工：只有他能看到、重提、点「已核对」 */
+  staffId: number;
   tagId: number;
   code: string;
   op: TagOp;
   reason: string;
-  url: string;
-  body: Record<string, unknown>;
   /** 本机发出的时间（ISO）：只拿在这之后才取回来的手牌板核对（都按本机的钟比） */
   at: string;
 }
@@ -27,6 +33,29 @@ const KEY = 'yuzu.frontline.lockerDesk.pending';
 const listeners = new Set<() => void>();
 let cachedRaw: string | null | undefined;
 let cached: LockerDeskPending[] = [];
+
+const posInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0;
+/** 本机记录逐条校验：格式不对的（旧版本存的、被改过的）不认 */
+export function isPending(v: unknown): v is LockerDeskPending {
+  if (!v || typeof v !== 'object') return false;
+  const p = v as Record<string, unknown>;
+  return (
+    typeof p.id === 'string' &&
+    /^[0-9a-f-]{8,64}$/i.test(p.id) &&
+    posInt(p.storeId) &&
+    posInt(p.staffId) &&
+    posInt(p.tagId) &&
+    typeof p.code === 'string' &&
+    /^[0-9A-Za-z-]{1,20}$/.test(p.code) &&
+    typeof p.op === 'string' &&
+    (OPS as readonly string[]).includes(p.op) &&
+    typeof p.reason === 'string' &&
+    p.reason.trim().length > 0 &&
+    p.reason.length <= 200 &&
+    typeof p.at === 'string' &&
+    Number.isFinite(Date.parse(p.at))
+  );
+}
 
 function readAll(): LockerDeskPending[] {
   let raw: string | null;
@@ -38,8 +67,8 @@ function readAll(): LockerDeskPending[] {
   if (raw === cachedRaw) return cached;
   cachedRaw = raw;
   try {
-    const parsed = raw ? (JSON.parse(raw) as LockerDeskPending[]) : [];
-    cached = Array.isArray(parsed) ? parsed : [];
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    cached = Array.isArray(parsed) ? parsed.filter(isPending) : [];
   } catch {
     cached = [];
   }
@@ -91,8 +120,10 @@ function subscribe(fn: () => void) {
   };
 }
 
-/** 这家店没核对的几笔（换店登录只列本店的） */
-export function useLockerDeskPending(storeId: number): LockerDeskPending[] {
+/** 这位员工在这家店记的、还没核对的几笔（换店、换账号登录都只列自己的） */
+export const mine = (list: readonly LockerDeskPending[], storeId: number, staffId: number) => list.filter((p) => p.storeId === storeId && p.staffId === staffId);
+
+export function useLockerDeskPending(storeId: number, staffId: number): LockerDeskPending[] {
   const all = useSyncExternalStore(subscribe, readAll, readAll);
-  return all.filter((p) => p.storeId === storeId);
+  return mine(all, storeId, staffId);
 }

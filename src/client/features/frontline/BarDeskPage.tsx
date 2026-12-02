@@ -250,7 +250,8 @@ function BarDesk() {
     if (blocked()) return;
     const label = labelOf(t);
     let plan = advancePlan(t);
-    if (t.state === 'queued' && t.held.length) {
+    // 没等叫的几杯已经做好、要取餐的，直接推，不问起不起做
+    if (t.state === 'queued' && t.held.length && !('action' in plan && plan.action === 'serve')) {
       const free = 'cups' in plan ? plan.cups.length : 0;
       const unit = t.outlet === 'fruit' ? '份' : '杯';
       // 起做 = 把等叫关掉（POST /api/dining/items/flags 要「餐饮点单」）：只有厨房出品的照旧版厨房屏，等点单的同事起做
@@ -645,7 +646,7 @@ function BarDesk() {
     if (ord.picking) return ord.pickCancel();
     if (sheet) return setSheet(null);
     if (mode === 'order') {
-      if (ord.op.locked) return info('这一单还在提交或「结果待确认」', '先在右栏处理');
+      if (ord.op.locked || ord.submitting()) return info('这一单还在提交或「结果待确认」', '先在右栏处理');
       const m = ord.escape();
       if (m) info(m);
       if (!text && (!ord.cart.length || ord.armed)) setMode('idle');
@@ -709,7 +710,7 @@ function BarDesk() {
       if (mode === 'order') {
         const next = await ord.find(hit.code, true);
         if (!next) return false;
-        void ord.switchTo(next, true).then((ok) => {
+        void Promise.resolve(ord.switchTo(next, true)).then((ok) => {
           if (!ok) swipe.forget(hit.code);
         });
         return true;

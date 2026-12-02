@@ -120,6 +120,18 @@ describe('吧台：空格推进一步', () => {
     const pd = advancePlan(d!);
     expect('action' in pd && pd.action === 'serve' && pd.cups.length).toBe(1);
   });
+  it('同一单里一杯等叫、一杯不等叫：不等叫的做好了照样能取餐，等叫的不动（Codex 审查 8ad0089）', () => {
+    const held = cup({ orderNo: 'H', hold: true });
+    const ready = cup({ orderNo: 'H', status: 'done' });
+    const [t] = barTickets({ items: [held, ready] }, 'water');
+    expect(t!.state).toBe('queued');
+    expect(advancePlan(t!)).toEqual({ action: 'serve', cups: [ready] });
+    const [gone] = barTickets({ items: [cup({ orderNo: 'G', hold: true }), cup({ orderNo: 'G', status: 'served' })] }, 'water');
+    expect(advancePlan(gone!)).toEqual({ reason: '没等叫的都取走了，剩下的在等叫' });
+    const [cooking] = barTickets({ items: [cup({ orderNo: 'K', hold: true }), cup({ orderNo: 'K', status: 'cooking' })] }, 'water');
+    expect(advancePlan(cooking!)).toMatchObject({ action: 'done' });
+    expect('cups' in advancePlan(cooking!) && advancePlan(cooking!)).toMatchObject({ cups: [expect.objectContaining({ status: 'cooking' })] });
+  });
   it('都在等叫、已取、已撤的写原因', () => {
     const [h] = barTickets({ items: [cup({ orderNo: 'A', hold: true })] }, 'water');
     expect(advancePlan(h!)).toEqual({ reason: '都在等叫' });
