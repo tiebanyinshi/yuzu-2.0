@@ -206,7 +206,10 @@ describe('出入库台账', () => {
     expect(p.body.rows[0].issues).toEqual([]);
     expect(p.body.rows[0].inMilli).toBe(q(2));
     expect(p.body.rows[0].priceFromRef).toBe(true);
-    expect(p.body.rows[0].priceCents).toBe(mat.refPriceCents);
+    // 库管看不到参考价（8.3.14 FR-08）：预览里的单价为空；看得到单价的人预览同一份是档案的参考价
+    expect(p.body.rows[0].priceCents).toBeNull();
+    const asBoss = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/ledger/import/preview', { fileName: '库管出入库明细及库位表.xlsx', xlsxBase64: buf.toString('base64') });
+    expect(asBoss.body.rows[0].priceCents).toBe(mat.refPriceCents);
     expect(p.body.docs.map((d: { kind: string }) => d.kind)).toEqual(['receipt']);
     expect(await stock(mat.id)).toBe(before);
   });
@@ -268,14 +271,18 @@ describe('出入库台账', () => {
     expect(prev.body.rows[0].warnings).toEqual([]);
     // 入库：同一天同一供应商合一张（两样物料，同一种物料两组加在一起）；出库：按部门 + 领料人分两张
     expect(prev.body.docs).toEqual([
-      expect.objectContaining({ kind: 'receipt', party: sup.name, lines: 2, amountCents: 15 * 250 + 3 * 100 }),
+      // 库管看不到金额（8.3.14 FR-08），金额在下面按店主的预览核对
+      expect.objectContaining({ kind: 'receipt', party: sup.name, lines: 2, amountCents: null }),
       expect.objectContaining({ kind: 'issue', party: dept.name, receiver: '张三', lines: 1 }),
       expect.objectContaining({ kind: 'issue', party: dept.name, receiver: '李四', lines: 1 }),
     ]);
+    const ownerView = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/ledger/import/preview', { fileName: '十一月台账.csv', csv });
+    expect(ownerView.body.docs[0]).toMatchObject({ kind: 'receipt', amountCents: 15 * 250 + 3 * 100 });
     const key = randomUUID();
     const done = await api(ctx.app, keeper, 'POST', '/api/inventory/ledger/import', { fileName: '十一月台账.csv', csv, clientKey: key, previewDigest: prev.body.digest });
     expect(done.status, JSON.stringify(done.body)).toBe(201);
-    expect(done.body.import).toMatchObject({ rowCount: 2, receiptCount: 1, issueCount: 2, amountCents: 4050 });
+    expect(done.body.import).toMatchObject({ rowCount: 2, receiptCount: 1, issueCount: 2, amountCents: null });
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/inventory/ledger/imports/${done.body.import.id}`)).body.import.amountCents).toBe(4050);
     expect(await stock(mat.id)).toBe(s1 + q(15) - q(6));
     expect(await stock(bare.id)).toBe(s2 + q(3) - q(1));
     for (const d of done.body.docs) {
@@ -313,7 +320,8 @@ describe('出入库台账', () => {
     await ctx.sql`UPDATE materials SET ref_price_cents = 100 WHERE id = ${bare.id}`;
     const before = await stock(bare.id);
     const csv = ledger('台账', [row({ supplier: sup.name, name: bare.name, in1: [today, '1'], note: `stale ${Date.now()}` })]);
-    const p = await api(ctx.app, keeper, 'POST', '/api/inventory/ledger/import/preview', { fileName: '改价.csv', csv });
+    // 预览按店主看（库管看不到参考价，8.3.14 FR-08）；摘要与谁预览无关
+    const p = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/ledger/import/preview', { fileName: '改价.csv', csv });
     expect(p.body.rows[0]).toMatchObject({ priceCents: 100, priceFromRef: true });
     await ctx.sql`UPDATE materials SET ref_price_cents = 900 WHERE id = ${bare.id}`;
     const stale = await api(ctx.app, keeper, 'POST', '/api/inventory/ledger/import', { fileName: '改价.csv', csv, clientKey: randomUUID(), previewDigest: p.body.digest });
@@ -322,7 +330,7 @@ describe('出入库台账', () => {
     const p2 = await api(ctx.app, keeper, 'POST', '/api/inventory/ledger/import/preview', { fileName: '改价.csv', csv });
     const ok = await api(ctx.app, keeper, 'POST', '/api/inventory/ledger/import', { fileName: '改价.csv', csv, clientKey: randomUUID(), previewDigest: p2.body.digest });
     expect(ok.status, JSON.stringify(ok.body)).toBe(201);
-    expect(ok.body.import.amountCents).toBe(900);
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/inventory/ledger/imports/${ok.body.import.id}`)).body.import.amountCents).toBe(900);
     await ctx.sql`UPDATE materials SET ref_price_cents = NULL WHERE id = ${bare.id}`;
   });
 
