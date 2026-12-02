@@ -98,6 +98,17 @@ describe('FR-08 单价保密', () => {
 
   it('库管自己开的无采购单收货草稿看得到自己填的单价；提交生效后看不到', async () => {
     const m = await material('PX03');
+    // 先有一张别人收的（生效的）单子：库管的草稿里不能借「与此前成交价比较」看到它的价
+    const prior = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/docs', {
+      clientKey: randomUUID(),
+      docDate: today,
+      docType: 'receipt',
+      supplierId,
+      direct: true,
+      lines: [{ materialId: m.id, deliveredMilli: q(12), acceptedMilli: q(12), priceCents: 1800 }],
+    });
+    expect(prior.status, JSON.stringify(prior.body)).toBe(201);
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/inventory/docs/${prior.body.doc.id}`)).body.status).toBe('confirmed');
     const r = await api(ctx.app, keeper, 'POST', '/api/inventory/docs', {
       clientKey: randomUUID(),
       docDate: today,
@@ -112,6 +123,8 @@ describe('FR-08 单价保密', () => {
     expect(r.body.doc.lines[0].priceCents).toBe(2000);
     expect(r.body.doc.amountCents).toBe(2000);
     const id = r.body.doc.id;
+    expect(r.body.doc.lines[0]).not.toHaveProperty('compare');
+    expect((await api(ctx.app, ctx.owner, 'GET', `/api/inventory/docs/${id}`)).body.lines[0].compare).toBeTruthy();
     expect((await api(ctx.app, keeper, 'GET', `/api/inventory/docs/${id}`)).body.lines[0].priceCents).toBe(2000);
     // 别人开的草稿看不到
     await ctx.sql`UPDATE inv_docs SET created_by = ${buyerId} WHERE id = ${id}`;
