@@ -36,6 +36,7 @@ import { erpOpAbandoned } from '../erp-ops';
 import { isoDate } from '../request-import';
 import { loadInventorySettings } from './common';
 import { createImportedReceipt, nextReceiptNo } from './docs';
+import { priceGuard } from './price-guard';
 
 const FileFields = z.object({
   fileName: z.string().trim().min(1, '缺少文件名').max(120, '文件名太长'),
@@ -400,13 +401,14 @@ export function registerReceiptImportRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/inventory/direct-receipts/template', { preHandler: operate }, async (_req, reply) => {
     return reply.code(410).send({ error: { code: 'TEMPLATE_RETIRED', message: '入库台账模板已停用，请在「库管入库」页右上角下载新的出入库台账模板' } });
   });
-  app.post('/api/inventory/direct-receipts/import/preview', { preHandler: operate, bodyLimit }, async (req) => previewReceiptImport(deps, req.body));
-  app.post('/api/inventory/direct-receipts/import', { preHandler: operate, bodyLimit }, async (req, reply) => {
+  // 单价保密（8.3.14 FR-08，Codex 审查 404b13f）：旧入库台账导入的预览、导入、查回结果同样按权限藏金额
+  app.post('/api/inventory/direct-receipts/import/preview', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req) => previewReceiptImport(deps, req.body));
+  app.post('/api/inventory/direct-receipts/import', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req, reply) => {
     const r = await applyReceiptImport(deps, req.body, req.actor, req.ip);
     if (!r.replayed) reply.code(201);
     return r;
   });
-  app.get('/api/inventory/direct-receipts/imports/:id', { preHandler: guard('inventory.read') }, async (req) => {
+  app.get('/api/inventory/direct-receipts/imports/:id', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.params);
     return receiptImportResult(deps.sql, id, false);
   });
