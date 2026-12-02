@@ -57,10 +57,11 @@ export type VoidSay = (r: { tone: 'ok' | 'err' | 'wait'; title: string; sub?: st
 const whoText = (w: VoidWho) => (w.kind === 'guest' ? `手牌 ${w.tagCode}` : `桌 ${w.name}`);
 
 /**
- * 制作屏上的一杯对上账单的明细（出品单不带明细编号）：没上的按这位客人（这一桌）的「还没上的」对出品单编号；
- * 已取的（不在「还没上的」里）按点菜单：同一单、同名、同状态的第几杯对第几行
+ * 制作屏上的一杯对上账单的明细：出品单带着它的明细编号（billLineId，8.3.13）。没上的照「还没上的」取金额与小料；
+ * 已取的到点菜单里按同一个明细编号找（不再按同名第几杯猜：看板只带最近 30 条已上的，较早的滚出去以后序号会错位，Codex 审查 ed038fe），
+ * 找不到（已经退了、点菜单没有这一行）交回 null，页面请到点菜单里撤
  */
-export async function lineOfCup(k: KitchenItem, sameName: readonly KitchenItem[]): Promise<{ billLineId: number; amount: number; withAddons: boolean } | null> {
+export async function lineOfCup(k: KitchenItem): Promise<{ billLineId: number; amount: number; withAddons: boolean } | null> {
   let pending: PendingDish[] = [];
   try {
     if (k.tableSessionId) pending = (await api.get<TableSessionDetail>(`/api/dining/tables/sessions/${k.tableSessionId}`)).pending;
@@ -73,15 +74,7 @@ export async function lineOfCup(k: KitchenItem, sameName: readonly KitchenItem[]
   const q = k.tableSessionId ? `session=${k.tableSessionId}` : k.visitId ? `visit=${k.visitId}` : null;
   if (!q) return null;
   const r = await api.get<DiningReceipt>(`/api/dining/receipt?${q}`);
-  const lines = r.orders.filter((o) => o.orderNo === k.orderNo).flatMap((o) => o.lines.filter((l) => l.name === k.name && l.state !== 'voided' && l.kitchenStatus === k.status));
-  const twins = sameName.filter((x) => x.name === k.name && x.status === k.status).sort((a, b) => a.id - b.id);
-  const line =
-    lines[
-      Math.max(
-        0,
-        twins.findIndex((x) => x.id === k.id),
-      )
-    ] ?? lines[0];
+  const line = r.orders.flatMap((o) => o.lines).find((l) => l.billLineId === k.billLineId && l.state !== 'voided');
   // 已取走的：点菜单不带「挂在哪一杯上」，照「还没上的」一样带上 withAddons（服务端只退挂在这一行上、还没退的小料，没有就不动；Codex 审查 849d2e8）
   return line ? { billLineId: line.billLineId, amount: line.amount, withAddons: true } : null;
 }

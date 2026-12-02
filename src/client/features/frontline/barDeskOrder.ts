@@ -25,7 +25,7 @@ import { useFrontdeskOp } from '../frontdesk/pending';
 import { methodOptionsOf, swappableOf, tierPriceOf } from '../dining/DishOptionsDialog';
 import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
-import { BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, type BarOutlet } from './barDeskModel';
+import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, type BarOutlet } from './barDeskModel';
 import type { useAsk } from './deskKit';
 import { useSubmitLatch } from './submitLatch';
 
@@ -231,7 +231,8 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     } else {
       const key = uuid();
       setCur(list.length);
-      setCart([...list, { ...main, key, dishId: d.id, quantity: fit, note: '' }, ...addons.map((x) => ({ key: uuid(), dishId: x.dishId, quantity: x.quantity, note: '', addonOf: key }))]);
+      const extra = addonsForCups(addons, n, fit);
+      setCart([...list, { ...main, key, dishId: d.id, quantity: fit, note: '' }, ...extra.map((x) => ({ key: uuid(), dishId: x.dishId, quantity: x.quantity, note: '', addonOf: key }))]);
     }
     setText('');
     setArmed(false);

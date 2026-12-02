@@ -205,3 +205,7 @@ export function voidKind(status: KitchenStatus): VoidKind | null {
 export const BAR_VOID_REASONS: readonly string[] = ['客人不要了', '做错了', '等太久不要了', '点错了', '饮品质量'];
 /** 口味备注常用的几句（照原型 NOTE_WORDS） */
 export const BAR_NOTE_WORDS: readonly string[] = ['去冰', '少冰', '少糖', '不要吸管', '打包带走'];
+
+/** 加料是按 n 杯算的（每杯几份 × n）：主饮品被限量压到 fit 杯时，加料跟着按杯数缩（Codex 审查 ed038fe） */
+export const addonsForCups = <T extends { quantity: number }>(addons: readonly T[], n: number, fit: number): T[] =>
+  addons.map((x) => ({ ...x, quantity: n > 0 ? Math.round((x.quantity * fit) / n) : 0 }));

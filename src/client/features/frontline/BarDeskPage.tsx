@@ -351,7 +351,7 @@ function BarDesk() {
     setBusy(true);
     let line: Awaited<ReturnType<typeof lineOfCup>> = null;
     try {
-      line = await lineOfCup(k, t.items);
+      line = await lineOfCup(k);
     } catch (e) {
       setBusy(false);
       return deny(`没对上「${k.name}」的账单明细`, errorMessage(e));

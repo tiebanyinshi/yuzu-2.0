@@ -1,7 +1,20 @@
 // 前端线第三波 · 吧台新版（docs/FRONTLINE_BAR.md）的纯逻辑：出品单合成一单一张卡、到哪一步、在哪一栏、先后、超时、
 // 空格推进一步动哪几杯、撤一杯按状态分、卡片上的号、敲字对得上。
 import { describe, expect, it } from 'vitest';
-import { advancePlan, barTickets, cupRows, orderTail, parsePickupNo, tabList, ticketLabel, ticketLate, ticketMatches, ticketState, voidKind } from '../src/client/features/frontline/barDeskModel';
+import {
+  addonsForCups,
+  advancePlan,
+  barTickets,
+  cupRows,
+  orderTail,
+  parsePickupNo,
+  tabList,
+  ticketLabel,
+  ticketLate,
+  ticketMatches,
+  ticketState,
+  voidKind,
+} from '../src/client/features/frontline/barDeskModel';
 import type { KitchenItem } from '../src/shared/dining';
 
 const NOW = new Date('2026-12-02T12:00:00+08:00').getTime();
@@ -12,6 +25,7 @@ function cup(p: Partial<KitchenItem> & Pick<KitchenItem, 'orderNo'>): KitchenIte
   seq += 1;
   return {
     id: seq,
+    billLineId: seq,
     visitId: 7,
     tagCode: 'A8061',
     zone: 'male',
@@ -137,5 +151,26 @@ describe('吧台：撤一杯、号、敲字', () => {
     expect(ticketMatches(t!, 'a8061', 12)).toBe(true);
     expect(ticketMatches(t!, 'bqcz', 12)).toBe(true);
     expect(ticketMatches(t!, 'zzz', 12)).toBe(false);
+  });
+});
+
+describe('限量压了杯数，加料跟着缩（Codex 审查 ed038fe）', () => {
+  it('点 3 杯、每杯 2 份珍珠，只剩 1 杯 → 加 1 杯、2 份珍珠', () => {
+    expect(addonsForCups([{ dishId: 9, quantity: 6 }], 3, 1)).toEqual([{ dishId: 9, quantity: 2 }]);
+  });
+  it('没压（fit = n）原样', () => {
+    expect(
+      addonsForCups(
+        [
+          { dishId: 9, quantity: 4 },
+          { dishId: 8, quantity: 2 },
+        ],
+        2,
+        2,
+      ),
+    ).toEqual([
+      { dishId: 9, quantity: 4 },
+      { dishId: 8, quantity: 2 },
+    ]);
   });
 });
