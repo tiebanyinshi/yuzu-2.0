@@ -1,12 +1,12 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link, Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
 import { MATERIAL_IMPORT_COLUMNS, MATERIAL_IMPORT_MAX_ROWS, MATERIAL_IMPORT_REQUIRED, type MaterialImportIssue, type MaterialImportPreview, type MaterialImportResult } from '@shared/inventory';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
 import { useCan, useSession } from '../../lib/session';
+import { useTableImport } from '../../lib/useTableImport';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
@@ -28,13 +28,8 @@ export function MaterialImportPage() {
   const qc = useQueryClient();
   const invalidateInventory = useInvalidateInventory();
   const allowed = can('inventory.master');
-  const [file, setFile] = useState<LoadedTable | null>(null);
-  const [preview, setPreview] = useState<MaterialImportPreview | null>(null);
+  const { file, preview, busy, setBusy, error, setError, reset, choose: chooseFile, runPreview: previewWith } = useTableImport<MaterialImportPreview>();
   const [result, setResult] = useState<MaterialImportResult | null>(null);
-  // 每换一次文件就加一：晚回来的预览对不上现在选的文件，丢掉
-  const selection = useRef(0);
-  const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const pending = useErpPending(['erp_import']);
   const history = useMaterialImports(allowed);
   if (!allowed) return <Navigate to="/inventory/master" replace />;
@@ -43,44 +38,13 @@ export function MaterialImportPage() {
     await invalidateInventory();
     await qc.invalidateQueries({ queryKey: ['inv', 'material-imports'] });
   };
-  const reset = () => {
-    selection.current += 1;
-    setFile(null);
-    setPreview(null);
-    setError(null);
-  };
   const body = () => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, encoding: file!.encoding });
 
-  const choose = async (f: File | undefined) => {
-    reset();
+  const choose = (f: File | undefined) => {
     setResult(null);
-    if (!f) return;
-    const ticket = selection.current;
-    setBusy('read');
-    try {
-      const loaded = await loadTableFile(f);
-      if (selection.current === ticket) setFile(loaded);
-    } catch (e) {
-      if (selection.current === ticket) setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
+    return chooseFile(f);
   };
-
-  const runPreview = async () => {
-    if (!file) return;
-    const ticket = selection.current;
-    setBusy('preview');
-    setError(null);
-    try {
-      const r = await api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body());
-      if (selection.current === ticket) setPreview(r);
-    } catch (e) {
-      if (selection.current === ticket) setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
+  const runPreview = () => previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body()));
 
   // 写入带新的操作编号：先把编号与原请求记在本机并读回核对，记不下就不发；结果不明的由页面上方查回、原样重新提交或作废
   const apply = async () => {

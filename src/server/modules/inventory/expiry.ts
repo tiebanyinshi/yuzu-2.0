@@ -16,15 +16,17 @@ import { admissionCounts } from './admission';
 import { slowMovingCount } from './slow';
 import { contractDueCount } from './contract-due';
 import { stockCheckCount } from '../request-stock';
+import { dueStockAlertCount, registerStockAlertRoutes } from './stock-alerts';
 
 /**
  * 推算剩下的批次（只返回到期前 days 天以内与已过期的；days = Infinity 返回全部有到期日的）。
  * 管效期的物料，加上入库时选填过有效期的物料（8.3.12 FR-01：不管效期的物料也能在入库单上填，填了的一样推算）。
  * materialId：只看一样物料（库存卡用）。
+ * 提前天数（8.3.16 FR-10）：物料自己设了 expiry_remind_days 的按它，没设的按 days（全店默认）；days = Infinity 时不过滤。
  */
 export async function expiryLots(db: Db, today: string, days: number, materialId?: number): Promise<ExpiryLot[]> {
-  const mats = await db<{ id: number; code: string; name: string; inventoryUnit: string; decimals: number; stockMilli: string }[]>`
-    SELECT id, code, name, inventory_unit, decimals, stock_milli::text AS stock_milli FROM materials m
+  const mats = await db<{ id: number; code: string; name: string; inventoryUnit: string; decimals: number; stockMilli: string; expiryRemindDays: number | null }[]>`
+    SELECT id, code, name, inventory_unit, decimals, stock_milli::text AS stock_milli, expiry_remind_days FROM materials m
     WHERE tracked AND stock_milli > 0 ${materialId === undefined ? db`` : db`AND id = ${materialId}`}
       AND (expiry_tracked OR EXISTS (SELECT 1 FROM inv_doc_lines l WHERE l.material_id = m.id AND l.expires_on IS NOT NULL))
     ORDER BY code`;
@@ -38,13 +40,14 @@ export async function expiryLots(db: Db, today: string, days: number, materialId
   const out: ExpiryLot[] = [];
   for (const m of mats) {
     let rest = Number(m.stockMilli);
+    const remindDays = days === Infinity ? Infinity : (m.expiryRemindDays ?? days);
     for (const l of lines.filter((x) => Number(x.materialId) === Number(m.id))) {
       if (rest <= 0) break;
       const take = Math.min(rest, Number(l.qtyMilli));
       rest -= take;
       if (!l.expiresOn) continue;
       const daysLeft = daysBetween(today, l.expiresOn);
-      if (daysLeft > days) continue;
+      if (daysLeft > remindDays) continue;
       out.push({
         materialId: Number(m.id),
         code: m.code,
@@ -58,6 +61,7 @@ export async function expiryLots(db: Db, today: string, days: number, materialId
         expiresOn: l.expiresOn,
         remainingMilli: take,
         daysLeft,
+        remindDays: m.expiryRemindDays ?? (days === Infinity ? 0 : days),
       });
     }
   }
@@ -76,10 +80,14 @@ export async function supplyTodo(db: Db, today: string): Promise<SupplyTodo> {
     contractDue: await contractDueCount(db),
     stockChecks: await stockCheckCount(db),
     dispatchReady: await dispatchReadyCount(db),
+    stockAlerts: await dueStockAlertCount(db),
   };
 }
 
-export function registerExpiryRoutes(app: FastifyInstance, { sql, config }: Deps) {
+export function registerExpiryRoutes(app: FastifyInstance, deps: Deps) {
+  const { sql, config } = deps;
+  // 库存预警记录（8.3.16 FR-09）
+  registerStockAlertRoutes(app, deps);
   const today = () => todayIn(config.timezone);
   app.get('/api/inventory/expiry-lots', { preHandler: guard('inventory.read') }, async () => {
     const { expiryRemindDays } = await loadSettings(sql);
