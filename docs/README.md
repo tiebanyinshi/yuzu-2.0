@@ -19,6 +19,7 @@
 - [`CONVENTIONS.md`](CONVENTIONS.md)：开发约定（专题）
 - [`TESTING.md`](TESTING.md)：测试与 CI（飞书需求 RQ-008，v0.7.18 定稿；2026-11-20 改成按改动与风险挑选，见第 6 节；8.3.6 瘦身提速，见第 7 节）
 - [`REVIEW.md`](REVIEW.md)：代码审查（店主 2026-12-02：灵活、快速、自适应，以瘦身为主，省 token）
+- [`COLLAB.md`](COLLAB.md)：协作约定（专题）：分工、需求来源、分支与 PR、合并、版本标签、评论
 - [`ROADMAP.md`](ROADMAP.md)：柚子 yuzu 推进路线（ROADMAP）
 - [`PENDING_DECISIONS.md`](PENDING_DECISIONS.md)：待确认经营事项
 - [`GOVERNANCE.md`](GOVERNANCE.md)：工程治理 · 让 AI 能长期开发 yuzu（三期）

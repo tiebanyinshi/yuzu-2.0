@@ -42,6 +42,7 @@ const CORE_DOCS = [
   'CONVENTIONS.md',
   'TESTING.md',
   'REVIEW.md',
+  'COLLAB.md',
   'ROADMAP.md',
   'PENDING_DECISIONS.md',
   'GOVERNANCE.md',
