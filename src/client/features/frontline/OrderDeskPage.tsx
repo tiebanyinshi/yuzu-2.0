@@ -722,6 +722,7 @@ export function OrderDeskPage() {
       nameOf: (id) => dishOf(id)?.name ?? '一道菜',
       unit: '道',
       fix: '请按 F8 到点菜单里补标',
+      check: '（有的话）请按 F8 看点菜单',
     });
     await after(t, cart.length, total, placed.marks, placed.order);
   };
@@ -736,7 +737,7 @@ export function OrderDeskPage() {
       tail = ''; // 小票没取到不影响下单，只是少一句提示
     }
     toast({
-      tone: marks.includes('没标上') ? 'error' : 'success',
+      tone: /没标上|没认出来/.test(marks) ? 'error' : 'success',
       title: `已下单 ${n} 道，${t.kind === 'table' ? `记到桌 ${t.name}` : `挂到手牌 ${t.g.tagCode}`}`,
       body: [tail, marks].filter(Boolean).join('；') || undefined,
     });

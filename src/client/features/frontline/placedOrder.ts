@@ -23,7 +23,8 @@ const signature = (xs: readonly { itemId: number | null; quantity: number }[]) =
     .join(',');
 
 /**
- * 多出来的出品单里哪一张是这一次的，连同它还没上的主菜（按出品单编号排，就是下单时的先后）；认不出交回 null。
+ * 多出来的出品单里哪一张是这一次的，连同它还没上的主菜（按出品单编号排，就是下单时的先后）；认不出交回原因：
+ * none = 一张都没多出来，ambiguous = 多出来几张、按组成对不上或不止一张对得上。
  * pending 只在多出来不止一张时才要（按组成认），用函数传进来，用不着就不取
  */
 export async function ownOrder(
@@ -31,7 +32,7 @@ export async function ownOrder(
   before: ReadonlySet<string>,
   pending: () => Promise<readonly PendingDish[]>,
   sent: readonly SentLine[],
-): Promise<{ order: DiningReceiptOrder; mains: () => Promise<PendingDish[]> } | null> {
+): Promise<{ order: DiningReceiptOrder; mains: () => Promise<PendingDish[]> } | { why: 'none' | 'ambiguous' }> {
   const fresh = receipt.orders.filter((o) => o.orderNo && !before.has(o.orderNo));
   let cache: readonly PendingDish[] | null = null;
   const all = async () => (cache ??= await pending());
@@ -40,11 +41,11 @@ export async function ownOrder(
     return (await all()).filter((p) => lines.has(p.billLineId) && !p.addonOf).sort((a, b) => a.id - b.id);
   };
   if (fresh.length === 1) return { order: fresh[0]!, mains: () => mainsOf(fresh[0]!) };
-  if (!fresh.length) return null;
+  if (!fresh.length) return { why: 'none' };
   const want = signature(sent.filter((l) => !l.addonOf).map((l) => ({ itemId: l.dishId, quantity: l.quantity })));
   const hits: DiningReceiptOrder[] = [];
   for (const o of fresh) if (signature(await mainsOf(o)) === want) hits.push(o);
-  return hits.length === 1 ? { order: hits[0]!, mains: () => mainsOf(hits[0]!) } : null;
+  return hits.length === 1 ? { order: hits[0]!, mains: () => mainsOf(hits[0]!) } : { why: 'ambiguous' };
 }
 
 /** 在认出来的这一单的主菜里，按「同一道菜、同样份数」逐行对上标过的行：交回每种标记要标的出品单编号，与没对上的行 */
@@ -64,7 +65,8 @@ export function flagTargets(mains: readonly PendingDish[], sent: readonly SentLi
 
 /**
  * 下单成了以后：认出这一单（取餐号用），补标等叫 / 加急 / 打包，交回这一单与给店员看的一句。
- * before 为空（下单前没取到点菜单）、点菜单没取到、认不出的：不标、不报取餐号，说清楚请店员核对
+ * - 下单前没取到点菜单（before 为空）：认不了，取餐号照原来报点菜单最后一单（一台终端时就是这一单）；有标记的不标，说清楚
+ * - 下单后点菜单没取到、没找到多出来的那张、分不出是哪一张：不标、不报取餐号，不管有没有标记都说一句请店员核对
  */
 export async function afterPlaced(opts: {
   before: ReadonlySet<string> | null;
@@ -76,17 +78,28 @@ export async function afterPlaced(opts: {
   unit: string;
   /** 没标上时请店员怎么补，例如「请按 F8 到点菜单里补标」 */
   fix: string;
+  /** 取餐号没认出来时请店员去哪看，例如「请在制作屏上核对」 */
+  check: string;
 }): Promise<{ order: DiningReceiptOrder | null; marks: string }> {
   const marked = opts.sent.some((l) => !l.addonOf && ORDER_FLAGS.some((f) => l[f]));
-  const miss = (why: string) => ({ order: null, marks: marked ? `等叫 / 加急 / 打包没标上（${why}），${opts.fix}` : '' });
-  if (!opts.before) return miss('下单前没取到点菜单');
+  const flagsLost = (why: string) => `等叫 / 加急 / 打包没标上（${why}），${opts.fix}`;
+  const lost = (why: string) => ({ order: null, marks: [`这一单没认出来（${why}），取餐号${opts.check}`, marked ? flagsLost(why) : ''].filter(Boolean).join('；') });
+  if (!opts.before) {
+    let last: DiningReceiptOrder | null = null;
+    try {
+      last = (await opts.receipt()).orders.at(-1) ?? null;
+    } catch {
+      return lost('下单前、下单后都没取到点菜单');
+    }
+    return { order: last, marks: marked ? flagsLost('下单前没取到点菜单') : '' };
+  }
   let own: Awaited<ReturnType<typeof ownOrder>>;
   try {
     own = await ownOrder(await opts.receipt(), opts.before, opts.pending, opts.sent);
   } catch {
-    return miss('没取到出品单');
+    return lost('下单后没取到点菜单');
   }
-  if (!own) return miss('同时还有别的单下给这位客人，分不出哪一单是这一次的');
+  if ('why' in own) return lost(own.why === 'none' ? '下单后没在点菜单里找到这一单' : '同时还有别的单下给这位客人，分不出哪一单是这一次的');
   if (!marked) return { order: own.order, marks: '' };
   let plan: ReturnType<typeof flagTargets>;
   try {

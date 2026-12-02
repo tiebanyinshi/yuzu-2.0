@@ -159,11 +159,11 @@ function BarDesk() {
     if (p.orderNo) setSelKey(`${first}:${p.orderNo}`);
     const parts = p.outlets.map((x) => (x === 'water' ? (p.pickupNo ? `取餐号 ${pickupLabel(p.pickupNo)}` : '水吧') : '果吧（不发取餐号）'));
     say({
-      tone: p.marks.includes('没标上') ? 'err' : 'ok',
+      tone: /没标上|没认出来/.test(p.marks) ? 'err' : 'ok',
       title: `已下单 ${p.who} · ${parts.join('，')} · ${p.cups} 杯 · ${formatYuan(p.amount)}`,
       sub: [
         p.who.startsWith('桌') ? '记在桌上，在桌台结账' : '挂在手牌上，最后在收银台一起结',
-        p.outlets.includes('water') ? `杯贴下单自动出${SOON}，要打选中这一单按 F7` : '',
+        p.outlets.includes('water') ? `杯贴下单自动出${SOON}，${p.orderNo ? '要打选中这一单按 F7' : '要打在制作栏里选中这一单按 F7'}` : '',
         '进了制作栏，空格开始做',
         p.marks,
       ]

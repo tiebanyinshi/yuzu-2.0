@@ -442,7 +442,16 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
           },
     );
     if (!done) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
-    const placed = await afterPlaced({ before, receipt: () => receiptOf(t), pending: () => pendingOf(t), sent, nameOf: (id) => dishOf(id)?.name ?? '一杯', unit: '杯', fix: '请在制作屏上核对' });
+    const placed = await afterPlaced({
+      before,
+      receipt: () => receiptOf(t),
+      pending: () => pendingOf(t),
+      sent,
+      nameOf: (id) => dishOf(id)?.name ?? '一杯',
+      unit: '杯',
+      fix: '请在制作屏上核对',
+      check: '请在制作屏上核对',
+    });
     await after(t, placed.marks, placed.order);
   };
   /** 下单成了（或「结果待确认」查回是成了）：报这一单的取餐号，清空等下一位。own 是下单后认出来的那一单（null = 认不出，不报）；
