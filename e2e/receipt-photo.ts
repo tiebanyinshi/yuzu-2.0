@@ -7,7 +7,7 @@ export const RECEIPT_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlE
 
 /** 传一张验收照片，返回给收货单 photoImageIds 用的编号 */
 export async function receiptPhotoIds(request: APIRequestContext): Promise<number[]> {
-  const r = await request.post('/api/erp/images', { data: { mime: 'image/png', data: RECEIPT_PNG } });
+  const r = await request.post('/api/inventory/receipt-photos', { data: { mime: 'image/png', data: RECEIPT_PNG } });
   if (!r.ok()) throw new Error(`验收照片没传上：${r.status()} ${await r.text()}`);
   return [((await r.json()) as { id: number }).id];
 }

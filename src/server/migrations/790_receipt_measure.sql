@@ -35,3 +35,13 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+
+-- 验收照片是谁传的（Codex 安全审查 a094ce6）：图片按内容去重，同一张图第二个人传时拿到的是原来那一行（created_by 是第一个人），
+-- 所以另记「谁通过收货拍照传过这张」；随收货单交照片时只认自己传过的，免得按编号把别人的图挂到自己的单上再看。
+CREATE TABLE receipt_photo_uploads (
+  image_id    bigint NOT NULL REFERENCES erp_images (id),
+  staff_id    bigint NOT NULL REFERENCES staff (id),
+  uploaded_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (image_id, staff_id)
+);
+COMMENT ON TABLE receipt_photo_uploads IS '收货验收照片的上传记录（8.3.13 FR-07）：谁经库存的拍照接口传过哪张图；随收货单交照片时只认自己传过的';
