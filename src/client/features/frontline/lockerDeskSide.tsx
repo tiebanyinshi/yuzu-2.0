@@ -391,7 +391,7 @@ export function TagPendingPanel({
             <p className="text-[13px] font-semibold">
               {TAG_OP_LABELS[p.op]} {p.code}（{p.reason}）· {formatTime(p.at)} · {p.staffName || '同事'}记的
             </p>
-            {!canResend(p) && <p className="text-[12px] text-ink-3">不是这个页面这次打开以后你自己记的：只能查回或核对过点「已核对」；要改柜子，核对后重新做一遍</p>}
+            {!canResend(p) && <p className="text-[12px] text-ink-3">不能按原内容重提（不是这个页面这次打开以后你记的，或本机记录被改过、和原件对不上）：只能查回或核对过点「已核对」；要改柜子，核对后重新做一遍</p>}
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               <button type="button" className={btn} disabled={busy} onClick={onCheck} data-testid="locker-pending-check">
                 查回
