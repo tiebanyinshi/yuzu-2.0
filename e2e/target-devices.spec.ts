@@ -434,6 +434,7 @@ const DISH_BOARD: DishesBoard = {
 const TEA_PART = '招牌手打香水柠檬茶（大杯）';
 const COMBO_TICKET: KitchenItem = {
   id: 995_901,
+  billLineId: 995_901,
   orderNo: 'K-SYN-8117',
   visitId: null,
   tagCode: 'A8060',

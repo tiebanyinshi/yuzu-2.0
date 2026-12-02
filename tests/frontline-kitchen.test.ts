@@ -32,6 +32,7 @@ function item(p: Partial<KitchenItem> = {}): KitchenItem {
   seq++;
   return {
     id: seq,
+    billLineId: seq,
     orderNo: `CD${seq}`,
     visitId: 100 + seq,
     tagCode: `A80${String(seq).padStart(2, '0')}`,
