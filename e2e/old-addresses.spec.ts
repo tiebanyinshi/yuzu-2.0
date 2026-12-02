@@ -1,6 +1,6 @@
 // 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与第一批换过去的两页（客诉台账、柜况）；
 // 旧版先能在「原地址-old」打开（以后换页时旧版搬去那里），侧栏的权限照原入口拦；餐饮认 <页签>-old，不带页签的落到第一个能用的页签。
-// 只读：不改设置、不写数据；功能（技师、餐饮）没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
+// 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 
@@ -57,21 +57,38 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
 
   test('餐饮：不带页签落到第一个能用的页签；认 <页签>-old；没有旧版可搬的 -old 回到餐饮', async ({ page }) => {
     await login(page, 'linlan');
-    test.skip(!(await me(page)).dining, '演示库没开餐饮');
-    await page.goto('/crm/dining');
-    await expect(page).toHaveURL(/\/crm\/dining\/order$/);
-    await expect(page.getByTestId('dining-order')).toBeVisible();
-    await page.goto('/crm/dining/limits-old');
-    await expect(page).toHaveURL(/\/crm\/dining\/limits-old$/);
-    await expect(page.getByTestId('dining-tab-limits')).toHaveAttribute('aria-selected', 'true');
-    // 在 -old 上点别的页签去那个页签的原地址
-    await page.getByTestId('dining-tab-kitchen').click();
-    await expect(page).toHaveURL(/\/crm\/dining\/kitchen$/);
-    await page.goto('/crm/dining/order-old');
-    await expect(page).toHaveURL(/\/crm\/dining\/order-old$/);
-    await expect(page.getByTestId('dining-order')).toBeVisible();
-    await page.goto('/crm/dining/pickup-old');
-    await expect(page).toHaveURL(/\/crm\/dining\/order$/);
+    // 演示库默认没开餐饮：没开就先开，结束时恢复成开始时的样子
+    const before = ((await (await page.request.get('/api/admin/dining')).json()) as { rules: { enabled: boolean } }).rules.enabled;
+    const setDining = async (enabled: boolean) => {
+      const res = await page.request.put('/api/admin/dining/rules', { data: { enabled } });
+      expect(res.ok(), await res.text()).toBe(true);
+    };
+    if (!before) await setDining(true);
+    try {
+      await page.goto('/crm/dining');
+      await expect(page).toHaveURL(/\/crm\/dining\/order$/);
+      await expect(page.getByTestId('dining-order')).toBeVisible();
+      await page.goto('/crm/dining/limits-old');
+      await expect(page).toHaveURL(/\/crm\/dining\/limits-old$/);
+      await expect(page.getByTestId('dining-tab-limits')).toHaveAttribute('aria-selected', 'true');
+      // 在 -old 上点别的页签去那个页签的原地址
+      await page.getByTestId('dining-tab-kitchen').click();
+      await expect(page).toHaveURL(/\/crm\/dining\/kitchen$/);
+      await page.goto('/crm/dining/order-old');
+      await expect(page).toHaveURL(/\/crm\/dining\/order-old$/);
+      await expect(page.getByTestId('dining-order')).toBeVisible();
+      await page.goto('/crm/dining/pickup-old');
+      await expect(page).toHaveURL(/\/crm\/dining\/order$/);
+      // 补地址不卸掉一直留着的点单页：点单页上填了手牌，去厨房出品，再点侧栏「餐饮」回来，填的还在（#141 Codex）
+      await page.getByTestId('dining-tag').fill('E2E-KEEP-01');
+      await page.getByTestId('dining-tab-kitchen').click();
+      await expect(page).toHaveURL(/\/crm\/dining\/kitchen$/);
+      await page.getByTestId('nav-domain-dining').locator('a[href="/crm/dining"]').first().click();
+      await expect(page).toHaveURL(/\/crm\/dining\/order$/);
+      await expect(page.getByTestId('dining-tag')).toHaveValue('E2E-KEEP-01');
+    } finally {
+      if (!before) await setDining(false);
+    }
   });
 
   test('没有权限的账号打开 -old 被挡回去（照原入口的权限）', async ({ page }) => {

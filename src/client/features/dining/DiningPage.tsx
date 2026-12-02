@@ -37,14 +37,16 @@ export function DiningPage() {
   const tablesOff = menu.data ? !menu.data.rules.tablesEnabled : false;
   // 页签都从登记表来（diningTabs.ts，新老页面合并第 0 步）
   const tabs = usableDiningTabs(can).map((t) => (t.key === 'tables' && tablesOff ? { ...t, ...TABLES_OFF } : t));
-  // 不带页签：跳到第一个能用的页签（落点与原来一样），查询参数照带；一个都没有回首页
-  if (!tab) return <Navigate to={tabs.length ? { pathname: diningTabPath(tabs[0]!.key), search, hash } : '/'} replace />;
-  // 认 <页签> 与换页以后旧版搬去的 <页签>-old；权限按这个页签自己的查
-  const hit = resolveDiningTab(tab);
+  if (!tabs.length) return <Navigate to="/" replace />;
+  // 认 <页签> 与换页以后旧版搬去的 <页签>-old；权限按这个页签自己的查。不带页签的照旧画第一个能用的页签
+  const hit = tab ? resolveDiningTab(tab) : { tab: tabs[0]!, old: false };
   const current = hit ? tabs.find((t) => t.key === hit.tab.key) : undefined;
-  if (!current) return <Navigate to={tabs.length ? '/crm/dining' : '/'} replace />;
+  if (!current) return <Navigate to="/crm/dining" replace />;
   // 这一页画旧版吗：没换的页签、或者换了以后的 <页签>-old（换页的 PR 在下面挂新版）
   const showOld = current.impl === 'old' || hit!.old;
+  // 不带页签：地址补成第一个能用的页签（查询参数照带）。放在页面里跳、不提前 return——侧栏「餐饮」从厨房出品点回来时，
+  // 一直留着的点单页（OrderTab）不被卸掉，没下单的菜与选好的客人还在（Codex 在 #141 指出）
+  const canonical = tab ? null : <Navigate to={{ pathname: diningTabPath(current.key), search, hash }} replace />;
 
   if (!session.dining) {
     return (
@@ -61,6 +63,7 @@ export function DiningPage() {
 
   return (
     <>
+      {canonical}
       <PageHeader title="餐饮" subtitle={current.subtitle} />
       {tabs.length > 1 && (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-5 md:px-7" role="tablist" aria-label="餐饮">
