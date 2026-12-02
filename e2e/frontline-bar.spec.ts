@@ -1,3 +1,4 @@
+// 重点观察：经理撤杯后立即取餐时看板仍含已撤的杯；到期 2027-01-16；来源 PR #144
 // 前端线第三波 · 吧台（新版，docs/FRONTLINE_BAR.md）：新地址 /crm/new/bar，旧版照旧在 /crm/dining/pickup（取餐叫号）与厨房出品。
 //   ① 新地址能打开：制作、待取餐两栏、右栏、底部整页唯一的输入框与一排键都在；页头「旧版取餐叫号」回原地址；对不上的有提示；
 //      没选中单按 F7 提示先选；没有弹窗；
@@ -336,8 +337,14 @@ test.describe('前端线 · 吧台（新版）', () => {
       await page.keyboard.press('2');
       await pickOption(page, '水吧');
       await pickOption(page, '做错了');
+      const kitchenBoard = '**/api/kitchen';
+      await page.route(kitchenBoard, async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 1_200));
+        await route.continue();
+      });
       await pickOption(page, '经理在场授权');
-      await expect(page.getByTestId('bar-recent')).toContainText(`已撤 ${no} ${DRINK.name}`);
+      // 等这次经理撤杯的反馈，前一次直接撤同名饮品也写「已撤」。
+      await expect(page.getByTestId('bar-recent')).toContainText('经理撤的');
       await expect
         .poll(async () =>
           (await cupsOf(page, g!.visitId))
@@ -349,6 +356,7 @@ test.describe('前端线 · 吧台（新版）', () => {
       await page.keyboard.press(' ');
       await expect(page.getByTestId('bar-recent')).toContainText(`${no} 已取餐`);
       await expect.poll(async () => (await cupsOf(page, g!.visitId)).filter((k) => k.name === DRINK.name && k.status === 'served').length).toBe(1);
+      await page.unroute(kitchenBoard);
       // Tab 换果吧：果吧单不发取餐号
       await page.keyboard.press('Tab');
       await expect(page.getByTestId('bar-title')).toContainText('制作屏 · 果吧');
