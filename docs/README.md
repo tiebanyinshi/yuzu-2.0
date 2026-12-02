@@ -74,6 +74,7 @@
 - [`FRONTLINE.md`](FRONTLINE.md)：前端线：前台一线三页整页换新（店主 2026-12-01 立项）
 - [`FRONTLINE_BAR.md`](FRONTLINE_BAR.md)：前端线：吧台验收单（第三波第 5–6 组）
 - [`FRONTLINE_BAR_API.md`](FRONTLINE_BAR_API.md)：前端线：吧台要主线补的接口（第三波第 5–6 组，11 项）
+- [`FRONTLINE_CARD_TEST.md`](FRONTLINE_CARD_TEST.md)：新版一线页面 · 门店真读卡器滴卡清单
 - [`FRONTLINE_CASHIER.md`](FRONTLINE_CASHIER.md)：前端线：收银台验收单（8.3.0）
 - [`FRONTLINE_CASHIER_API.md`](FRONTLINE_CASHIER_API.md)：前端线：收银台要主线补的接口（8.3.0 起，18 项）
 - [`FRONTLINE_CLOCKROOM.md`](FRONTLINE_CLOCKROOM.md)：前端线：钟房验收单（第二波）
@@ -333,5 +334,10 @@
 - [`changelog/CHANGELOG-0.x.md`](changelog/CHANGELOG-0.x.md)：变更记录 · v0.x（v0.1.0 – v0.7.33 与首版之前）
 - [`changelog/CHANGELOG-8.0.md`](changelog/CHANGELOG-8.0.md)：变更记录 · v8.0.x（v8.0.0 – v8.0.22）
 - [`changelog/README-0.x.md`](changelog/README-0.x.md)：首版时期的 README（v0.x，2026-10 – 2026-11 初）
+
+## 发版记录（每次发版一份 PR 记录，发版当时的快照）
+
+- [`releases/README.md`](releases/README.md)：发版记录（每次发版一份 PR 记录）
+- [`releases/v8.3.15.md`](releases/v8.3.15.md)：v8.3.15 · 前端线第三波第 5–6 组：柜况、泡池、大屏、吧台整页换新
 
 <!-- docs-index:end -->

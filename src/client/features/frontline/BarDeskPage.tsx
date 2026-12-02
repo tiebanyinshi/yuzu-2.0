@@ -72,7 +72,8 @@ import {
 } from './barDeskModel';
 import { useBarOrder, whoOf, type BarTarget, type Flag, type Placed } from './barDeskOrder';
 import { usePickupBoard, usePickupNos } from './barDeskQueries';
-import { CupLabelCard, GuestDrinks, HintCard, PickupPreview, RecentCard, SideNote, TicketDetail, type BarRecent } from './barDeskSide';
+import { CupLabelCard, GuestDrinks, HintCard, PickupPreview, SideNote, TicketDetail, type BarRecent } from './barDeskSide';
+import { RecentCard } from './kitchenDeskSide';
 import { lineOfCup, useBarVoid, type VoidReq, type VoidWho } from './barDeskVoid';
 import { CartPanel, MenuGrid, PickPanel, SheetView, sheetRows, TicketCard, TicketGrid, type BarAct } from './barDeskViews';
 
@@ -1079,7 +1080,7 @@ function BarDesk() {
           )}
         </section>
         <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[360px] lg:shrink-0 lg:overflow-y-auto" data-testid="bar-side">
-          <RecentCard recent={recent} empty="还没有操作；空格推进一单、Del 撤单、下单以后，这里写清做了什么。" />
+          <RecentCard recent={recent} testId="bar-recent" empty="还没有操作；空格推进一单、Del 撤单、下单以后，这里写清做了什么。" />
           {mode === 'idle' && sel && !sheet && <TicketDetail t={sel} label={labelOf(sel)} now={now} warnMinutes={warn} late={late(sel)} acts={sideActs(sel)} />}
           {mode === 'order' && ord.target && <GuestDrinks who={whoOf(ord.target)} list={guestList} labelOf={labelOf} />}
           {outlet === 'water' && <PickupPreview board={pickups ?? undefined} />}

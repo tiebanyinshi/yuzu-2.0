@@ -23,18 +23,19 @@
 
 这份文件是**入口**：每个 AI 会话开工都整份读它，所以只放红线、核心规则和「去哪看」。专题内容在下面这些文档里，用到哪份读哪份；新规则写进专题文档，这里只加一行指路（体积有预算，`npm run check:docs` 核对；来由见 `docs/GOVERNANCE.md`）。
 
-| 要做的事 | 先读 |
-| --- | --- |
-| 写事务、加锁、新的写入路径 | [`docs/LOCKING.md`](docs/LOCKING.md)：总则 + 自己模块那一节 |
-| 找命令：演示数据、备份回滚、导入、硬件模拟、每个浏览器用例怎么跑 | [`docs/COMMANDS.md`](docs/COMMANDS.md) |
-| 功能开关、多门店、公共小工具、页面部件、目标设备、后台与 ERP 的登记处 | [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md) |
-| 改了什么先跑哪些用例、CI 怎么排 | [`docs/TESTING.md`](docs/TESTING.md) |
-| 需求、里程碑、分工、迁移号登记 | [`docs/ROADMAP.md`](docs/ROADMAP.md)（第 7 节） |
-| 还没定的经营规则与默认做法 | [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md) |
-| 某个模块的设计、某一版的交接说明 | [`docs/README.md`](docs/README.md)（文档索引） |
-| 部署、发版、回滚 | [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md` |
-| 三台目标设备、界面与动效 | [`docs/DEVICES.md`](docs/DEVICES.md)、[`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/UI_V8016.md`](docs/UI_V8016.md) |
-| 工程治理：基线、巡检、三期方案 | [`docs/GOVERNANCE.md`](docs/GOVERNANCE.md) |
+| 要做的事                                                              | 先读                                                                                                             |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 写事务、加锁、新的写入路径                                            | [`docs/LOCKING.md`](docs/LOCKING.md)：总则 + 自己模块那一节                                                      |
+| 找命令：演示数据、备份回滚、导入、硬件模拟、每个浏览器用例怎么跑      | [`docs/COMMANDS.md`](docs/COMMANDS.md)                                                                           |
+| 功能开关、多门店、公共小工具、页面部件、目标设备、后台与 ERP 的登记处 | [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md)                                                                     |
+| 改了什么先跑哪些用例、CI 怎么排                                       | [`docs/TESTING.md`](docs/TESTING.md)                                                                             |
+| 需求、里程碑、分工、迁移号登记                                        | [`docs/ROADMAP.md`](docs/ROADMAP.md)（第 7 节）                                                                  |
+| 还没定的经营规则与默认做法                                            | [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)                                                         |
+| 某个模块的设计、某一版的交接说明                                      | [`docs/README.md`](docs/README.md)（文档索引）                                                                   |
+| 部署、发版、回滚                                                      | [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md`                                               |
+| 发版以后写这一版的 PR 记录（店主 2026-12-02：每次发版一份）           | [`docs/releases/README.md`](docs/releases/README.md)（规则与模板）                                               |
+| 三台目标设备、界面与动效                                              | [`docs/DEVICES.md`](docs/DEVICES.md)、[`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/UI_V8016.md`](docs/UI_V8016.md) |
+| 工程治理：基线、巡检、三期方案                                        | [`docs/GOVERNANCE.md`](docs/GOVERNANCE.md)                                                                       |
 
 交接说明（`docs/HANDOFF_*.md`）是发版当时的快照，写完不再改；与专题文档不一致时以专题文档为准。同一类问题在审查里第二次出现，就写成检查（`check:code` / `check:gov`），不再只写进文档；治理基线只降不升（`docs/GOVERNANCE.md` 第 5、8 节）。
 

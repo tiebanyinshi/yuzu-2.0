@@ -7,31 +7,10 @@ import { PrintButton } from '../print/PrintButton';
 import { ActRow, CupFlags, StateBadge, type BarAct } from './barDeskViews';
 import { BAR_OUTLET_LABELS, CUP_STATE_LABELS, cupRows, ticketClock, type BarTicket } from './barDeskModel';
 
-export type BarRecent = { id: number; at: number; tone: 'ok' | 'err' | 'wait'; title: string; sub?: string };
+export type { Recent as BarRecent } from './kitchenDeskSide';
 
 const card = 'rounded-[14px] border border-line bg-card px-4 py-3';
 const Soon = () => <span className="ml-1 rounded-full bg-paper-2 px-1.5 py-0.5 text-[12px] font-semibold text-ink-3">暂未开放</span>;
-
-export function RecentCard({ recent, empty }: { recent: BarRecent[]; empty: string }) {
-  return (
-    <div className={card} data-testid="bar-recent">
-      <h2 className="mb-1 text-[13px] font-bold">刚刚</h2>
-      {recent.length ? (
-        <ul className="grid gap-1.5">
-          {recent.map((r, i) => (
-            <li key={r.id} className={cn('text-[13px]', i > 0 && 'border-t border-dashed border-line pt-1.5')}>
-              <span className="num mr-1.5 text-[12px] text-ink-3">{formatTime(new Date(r.at).toISOString())}</span>
-              <span className={cn('font-semibold', r.tone === 'err' ? 'text-clay' : r.tone === 'wait' ? 'text-yuzu-deep' : 'text-ink', i > 0 && 'font-normal')}>{r.title}</span>
-              {r.sub && i === 0 && <span className="block text-[12.5px] text-ink-2">{r.sub}</span>}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-[12.5px] text-ink-3">{empty}</p>
-      )}
-    </div>
-  );
-}
 
 /** 选中这一单：号和状态、给谁、下单（谁、几点）、一杯一行、整单备注、等了多久；一排按钮（空格、F2、Del、F7）；水吧的单能打杯贴（现成的打印页） */
 export function TicketDetail({ t, label, now, warnMinutes, late, acts }: { t: BarTicket; label: string; now: number; warnMinutes: number; late: boolean; acts: BarAct[] }) {
