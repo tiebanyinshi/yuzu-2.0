@@ -32,6 +32,19 @@
 @import '@fontsource/average-sans/latin-400.css';
 @import '@fontsource/playfair-display/latin-400.css';
 
+/*
+ * 菜品英文名、顶栏分类英文的字体（8.3.9，品牌部《工作台需求汇总 · 菜单英文字体统一替换为 Lusitana》，PENDING_DECISIONS.md PE1）：
+ * Lusitana Regular（Ana Paula Megda，2011，SIL OFL 1.1，许可在 fonts/OFL.txt；保留字体名 Lusitana，所以原样打包 TTF、不转格式不改名）。
+ * 只有拉丁字母与常用符号（没有中文）：英文名里夹的中文照旧落到后面的朱雀仿宋
+ */
+@font-face {
+  font-family: 'Lusitana';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./fonts/Lusitana-Regular.ttf') format('truetype');
+}
+
 @font-face {
   font-family: 'Em Box Zh';
   font-display: block;
@@ -74,7 +87,11 @@
    * 8.1.19（品牌部《工作台需求汇总 1.3》，PENDING_DECISIONS.md PD1）：这两处换成品牌部数据包里的示例字体 ABC Arizona Flare——
    * 就是门店授权的品牌英文字体（服务器 brand-fonts/en.woff2，Tangqi Brand En），排在最前；门店没放授权文件时照旧是 Playfair Display
    */
-  --em-en-display: 'Em Box En', 'Tangqi Brand En', 'Playfair Display', 'Average Sans', 'Zhuque Fangsong', 'FangSong', 'STFangsong', serif;
+  /*
+   * 8.3.9（品牌部《菜单英文字体统一替换为 Lusitana》，PE1）：这两处统一是 Lusitana（随应用打包），排在授权的品牌英文字体前面——
+   * 门店服务器放没放 brand-fonts 都一样；其余英文（介绍、价格、按钮、手牌）照旧（品牌英文字体 / Average Sans）
+   */
+  --em-en-display: 'Em Box En', 'Lusitana', 'Tangqi Brand En', 'Playfair Display', 'Average Sans', 'Zhuque Fangsong', 'FangSong', 'STFangsong', serif;
   /*
    * 动效（8.0.13，docs/EMENU.md 第 11.3 节）：整体舒缓。要调快慢改这几个数：
    *   --em-in 进入（弹窗、抽屉、菜品详情）；--em-out 退出；--em-page 翻页与分类切换；--em-micro 按下、选中这类小反馈。

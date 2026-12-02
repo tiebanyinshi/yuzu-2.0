@@ -45,7 +45,7 @@ export function BrandFontNotice({ compact }: { compact?: boolean }) {
             .join('、')} 是 Dinamo 的试用版（字体里写着 Unlicensed Trial，条款不许放在服务器上、不许分发），系统不发它。请换成授权包里的字体文件，${where}。`
         : d.state === 'invalid'
           ? `${d.files.map((f) => `${f.name}（${f.problem === 'too_large' ? '超过 8 MB' : '不是字体文件'}）`).join('、')}。请换成授权包里的字体文件，${where}。`
-          : `现在英文用顶替的字体（Playfair Display、Average Sans）。把 ABC Arizona Flare 授权包里的 Regular 字体文件（WOFF2 最好，TTF、OTF 也行）${where}。`}
+          : `现在菜品英文名、分类英文用 Lusitana（随应用打包，不受这里影响），其余英文用顶替的 Average Sans。把 ABC Arizona Flare 授权包里的 Regular 字体文件（WOFF2 最好，TTF、OTF 也行）${where}。`}
     </Notice>
   );
 }
