@@ -152,6 +152,20 @@ describe('验收照片走库存自己的接口（Codex 审查 b0dc8e4）', () =>
     const up = await api(ctx.app, keeper, 'POST', '/api/inventory/receipt-photos', { mime: 'image/png', data: PNG });
     const r = await receipt(p, { photoImageIds: [up.body.id] });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
+    // 保存后附件的地址也是库存的看图接口（采购停用时照样看得到）
+    expect(r.body.doc.attachments[0].url).toBe(`/api/inventory/receipt-photos/${up.body.id}`);
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/erp/modules', { modules: { purchasing: false } })).status).toBe(200);
+    try {
+      expect((await ctx.app.inject({ method: 'GET', url: r.body.doc.attachments[0].url, headers: { cookie: keeper } })).statusCode).toBe(200);
+    } finally {
+      await api(ctx.app, ctx.owner, 'PUT', '/api/erp/modules', { modules: { purchasing: true } });
+    }
+    // 合同扫描件（scope = contract）就算是自己传的也不从这里给
+    const [scan] = await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'keeper'`;
+    const [contractImg] = await ctx.sql<
+      { id: number }[]
+    >`INSERT INTO erp_images (sha256, mime, data, size_bytes, created_by, scope) VALUES (${'e'.repeat(64)}, 'image/png', ${Buffer.from(PNG, 'base64')}, 70, ${scan!.id}, 'contract') RETURNING id`;
+    expect((await ctx.app.inject({ method: 'GET', url: `/api/inventory/receipt-photos/${contractImg!.id}`, headers: { cookie: keeper } })).statusCode).toBe(404);
     // 不是自己传的、也没挂在收货单上的图，按编号看不到
     const [other] = await ctx.sql<
       { id: number }[]
