@@ -468,7 +468,13 @@ function MaterialDetail({ id, warehouseId: initialWarehouse, onClose, closable }
             </p>
           </div>
           {m.coverImageId !== null && (
-            <img src={`/api/inventory/material-images/${m.coverImageId}`} alt={m.name} loading="lazy" className="size-16 shrink-0 rounded-md border border-line object-cover" data-testid="stock-card-image" />
+            <img
+              src={`/api/inventory/material-images/${m.coverImageId}`}
+              alt={m.name}
+              loading="lazy"
+              className="size-16 shrink-0 rounded-md border border-line object-cover"
+              data-testid="stock-card-image"
+            />
           )}
           {closable && (
             <IconButton label="关闭" onClick={onClose} className="-mt-1 -mr-2">
