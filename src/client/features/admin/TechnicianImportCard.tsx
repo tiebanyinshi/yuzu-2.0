@@ -1,12 +1,12 @@
 // 网页导入技师（8.2.2，docs/V8222_TECHNICIANS.md 第 8 节）：上传 Excel / CSV，自动认表头，先预览逐行核对，有一处问题一行都不写。
 // 再导一次同一份文件结果一样（都是「不变」）；结果不明时重新预览就看得出导没导进去（导进去了的都是「不变」）。
 
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Download, FileSearch, FileUp } from 'lucide-react';
 import { TECH_IMPORT_ACTION_LABELS, type TechnicianImportPreview } from '@shared/technician-import-web';
 import { api, errorMessage } from '../../lib/api';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
+import { useTableImport } from '../../lib/useTableImport';
 import { DataTable } from '../../components/DataTable';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented } from '../../components/ui';
@@ -14,46 +14,12 @@ import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented } fr
 export function TechnicianImportCard() {
   const qc = useQueryClient();
   const toast = useToast();
-  const [file, setFile] = useState<LoadedTable | null>(null);
+  const { file, preview, setPreview, busy, setBusy, error, setError, choose, runPreview: previewWith } = useTableImport<TechnicianImportPreview>();
   const [gender, setGender] = useState<'none' | 'female' | 'male'>('none');
   const [gradeMap, setGradeMap] = useState('');
-  const [preview, setPreview] = useState<TechnicianImportPreview | null>(null);
-  const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const selection = useRef(0);
   const body = () => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, defaultGender: gender === 'none' ? null : gender, gradeMap: gradeMap.trim() });
 
-  const choose = async (f: File | undefined) => {
-    selection.current += 1;
-    setFile(null);
-    setPreview(null);
-    setError(null);
-    if (!f) return;
-    const ticket = selection.current;
-    setBusy('read');
-    try {
-      const loaded = await loadTableFile(f);
-      if (selection.current === ticket) setFile(loaded);
-    } catch (e) {
-      if (selection.current === ticket) setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-  const runPreview = async () => {
-    if (!file) return;
-    const ticket = selection.current;
-    setBusy('preview');
-    setError(null);
-    try {
-      const r = await api.post<TechnicianImportPreview>('/api/admin/technicians/import/preview', body());
-      if (selection.current === ticket) setPreview(r);
-    } catch (e) {
-      if (selection.current === ticket) setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
+  const runPreview = () => previewWith(() => api.post<TechnicianImportPreview>('/api/admin/technicians/import/preview', body()));
   const apply = async () => {
     if (!file || !preview) return;
     setBusy('apply');
