@@ -102,10 +102,10 @@ async function typeEnter(page: Page, text: string, delay = HAND_DELAY) {
 
 /**
  * 键盘式读卡器：快的（默认，8 毫秒一个字）用键盘直接打；慢的（80 毫秒）用 CDP 带时间戳发键（同 frontline-leisure.spec.ts），
- * 页面里量到的间隔就是给的值
+ * 页面里量到的间隔就是给的值。timed：快的也带时间戳发（一长串用键盘直接打时，测试工具等页面画完才发下一个键，量到的间隔会忽大忽小）
  */
-async function swipe(page: Page, uid: string, gapMs = 8) {
-  if (gapMs <= 20) {
+async function swipe(page: Page, uid: string, gapMs = 8, timed = false) {
+  if (gapMs <= 20 && !timed) {
     await page.keyboard.type(uid, { delay: gapMs });
     await page.keyboard.press('Enter');
     return;
@@ -854,6 +854,69 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.24）', (
         for (const c of coupons.filter((x) => x.state === 'available')) await send(page, 'post', `/api/coupons/${c.id}/void`, { reason: 'E2E 收拾' });
       }
       await closeShift();
+    }
+  });
+});
+
+test.describe('前端线 · 桌台（新版）· F5 会员那一问认会员码（T-M27）', () => {
+  test('扫码盒快扫、慢的读卡器打会员码：字进框、交 yuzu 校验，不当刷卡吞掉；认出来登记会员（结账能用储值），过期的写原因', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台、登记会员，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    // 会员码要小程序绑定和签名密钥，演示库没有：拦下校验那一步（GET /api/mp-codes/:code），对上的给这位会员、别的照 yuzu 回过期
+    const GOOD = '8000123456789012';
+    const STALE = '9000000123456789012';
+    const asked: string[] = [];
+    try {
+      await setUp(page, ctx);
+      const created = await send<{ id: number }>(page, 'post', '/api/members', { name: `E2E 桌台会员码${String(Date.now()).slice(-6)}`, phone: `192${String(Date.now()).slice(-8)}`, gender: 'male' });
+      const member = await getJson<{ id: number; memberNo: string; name: string }>(page, `/api/members/${created.id}`);
+      await page.route('**/api/mp-codes/*', async (route) => {
+        const code = new URL(route.request().url()).pathname.split('/').pop()!;
+        asked.push(code);
+        if (code === GOOD) await route.fulfill({ status: 200, json: { memberId: member.id, memberNo: member.memberNo, name: member.name } });
+        else await route.fulfill({ status: 410, json: { error: { code: 'CODE_EXPIRED', message: '会员码过期或不对（或微信已解绑），请让客人刷新后再扫' } } });
+      });
+      const s = await openVia(page, C1);
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`tables-tile-${C1}`)).toHaveAttribute('data-state', BUSY);
+      const ask = page.getByTestId('tables-ask');
+      const recent = page.getByTestId('tables-recent');
+      const input = page.getByTestId('tables-input');
+      const toMemberAsk = async () => {
+        await typeEnter(page, C1);
+        await page.keyboard.press('F5');
+        await expect(ask).toContainText('改人数');
+        await page.keyboard.press('Enter');
+        await expect(ask).toContainText('桌台备注');
+        await page.keyboard.press('Enter');
+        await expect(ask).toContainText(`${C1} · 称呼、会员`);
+        await input.focus();
+      };
+
+      // 扫码盒（8 毫秒一个字，带时间戳发）：16 位会员码进框、回车交 yuzu 校验，登记这位会员
+      await toMemberAsk();
+      await swipe(page, GOOD, 8, true);
+      await expect(recent).toContainText(`会员 ${member.name}（${member.memberNo}）`);
+      expect(asked).toEqual([GOOD]);
+      await expect(page.getByText('刷卡没有读')).toHaveCount(0);
+      expect((await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`)).member?.id).toBe(member.id);
+      // 结账核对里有这位会员（能用储值）
+      const pv = await getJson<{ members: { id: number }[] }>(page, `/api/dining/tables/checkout-preview?ids=${s.id}`);
+      expect(pv.members.map((m) => m.id)).toContain(member.id);
+
+      // 慢的读卡器（80 毫秒一个字）打 19 位：照样进框、交校验；过期的写原因，会员不变
+      await toMemberAsk();
+      await swipe(page, STALE, 80);
+      await expect(recent).toContainText('会员码没认出来');
+      await expect(recent).toContainText('会员码过期或不对');
+      expect(asked).toEqual([GOOD, STALE]);
+      await expect(page.getByText('刷卡没有读')).toHaveCount(0);
+      expect((await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`)).member?.id).toBe(member.id);
+    } finally {
+      await page.unroute('**/api/mp-codes/*');
+      await tearDown(page, ctx);
     }
   });
 });
