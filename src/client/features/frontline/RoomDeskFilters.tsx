@@ -3,13 +3,14 @@
  * 8.3.22 换到原地址之前补的（docs/FRONTLINE_ROOMS.md 第 2.10 节 R-13）：地址上的筛选照柚子旧版房态认——
  * ?tab=（房型的键，或 hotel / party = 第一个客房 / 派对房页签）、?status=、?overnight=1、?zone=（分区编号或 none）；
  * 页面上改了筛选也写回地址（刷新、转发照样是这几样），房间消费不写。
+ * 第三批：平面图视图（?view=map，R-17）也记在地址上；房号从大到小排（R-18）照旧版记在这台设备上（与旧版同一个键）。
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { SetURLSearchParams } from 'react-router';
-import { arrangeRooms, ROOM_STATUS_LABELS, ROOM_STATUSES, type RoomCard as Room, type RoomCenterBoard, type RoomStatus } from '@shared/room-center';
+import { arrangeRooms, ROOM_ORDER_LABELS, ROOM_STATUS_LABELS, ROOM_STATUSES, type RoomCard as Room, type RoomCenterBoard, type RoomOrder, type RoomStatus } from '@shared/room-center';
 import { cn } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
-import { ALL_TABS, filtersFromUrl, filtersToUrl } from './roomDeskMerge';
+import { ALL_TABS, filtersFromUrl, filtersToUrl, readRoomOrder, saveRoomOrder, type RoomView } from './roomDeskMerge';
 import { overdueOf } from './roomDeskModel';
 
 /** 房间消费的几档（照 demo）；输「500-1000」「>500」「<300」另加一档。金额是分 */
@@ -55,6 +56,8 @@ export function useRoomFilters(c: {
   const [extra, setExtra] = useState<Extra>(null);
   const [spend, setSpend] = useState<Spend | null>(null);
   const [zone, setZone] = useState<number | 'none' | null>(null);
+  const [view, setView] = useState<RoomView>('cards');
+  const [order, setOrderState] = useState<RoomOrder>(readRoomOrder);
   /** 看板第一次取到时照地址上的筛选摆好；摆好以前不往地址里写（免得把地址上的筛选先抹掉） */
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -68,13 +71,14 @@ export function useRoomFilters(c: {
     setStatus(f.status);
     setExtra(f.overnight ? 'overnight' : null);
     setZone(f.zone);
+    setView(f.view);
     setReady(true);
   }, [ready, board, params]);
   useEffect(() => {
     if (!ready) return;
-    const next = filtersToUrl(params, { tab, status, overnight: extra === 'overnight', zone });
+    const next = filtersToUrl(params, { tab, status, overnight: extra === 'overnight', zone, view });
     if (next.toString() !== params.toString()) setParams(next, { replace: true });
-  }, [ready, params, setParams, tab, status, extra, zone]);
+  }, [ready, params, setParams, tab, status, extra, zone, view]);
 
   const inTab = useMemo(() => rooms.filter((r) => tab === ALL_TABS || r.categoryKey === tab), [rooms, tab]);
   const { gridNow } = c;
@@ -89,9 +93,9 @@ export function useRoomFilters(c: {
             (!spend || inSpend(r, spend)) &&
             (zone === null || (r.kind === 'hall' && (zone === 'none' ? !r.hallZone : r.hallZone?.id === zone))),
         ),
-        { order: 'asc', overnightOnly: false },
+        { order, overnightOnly: false },
       ),
-    [inTab, status, extra, spend, zone, gridNow],
+    [inTab, status, extra, spend, zone, gridNow, order],
   );
   const overdueN = inTab.filter((r) => overdueOf(r, c.now)).length;
   const nightN = inTab.filter((r) => r.guests.some((g) => g.overnight)).length;
@@ -99,6 +103,8 @@ export function useRoomFilters(c: {
   const filtering = !!status || !!extra || !!spend || zone !== null;
 
   return {
+    view,
+    order,
     tab,
     status,
     extra,
@@ -120,6 +126,20 @@ export function useRoomFilters(c: {
     setExtra,
     setSpend,
     setZone,
+    setView,
+    setOrder: (v: RoomOrder) => {
+      setOrderState(v);
+      saveRoomOrder(v);
+    },
+    /** 按预约入住（R-20）：到房间卡片、第一个客房页签，筛选清掉 */
+    goHotel: () => {
+      setTab(cats.find((x) => x.source === 'hotel')?.key ?? ALL_TABS);
+      setStatus(null);
+      setExtra(null);
+      setSpend(null);
+      setZone(null);
+      setView('cards');
+    },
     clear: () => {
       setTab(ALL_TABS);
       setStatus(null);
@@ -171,10 +191,45 @@ type Filters = ReturnType<typeof useRoomFilters>;
 const chip = (on: boolean) =>
   cn('tap relative flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-semibold', on ? 'border-pine bg-pine-tint text-ink' : 'border-line bg-paper-2 text-ink-2');
 
-/** 房型页签、状态小块、房间消费、休息大厅分区（房间卡片上面那几行） */
+/** 房间卡片 / 平面图（R-17）、房号排序（R-18）：房型页签那一行的右边 */
+function ViewChips({ f }: { f: Filters }) {
+  return (
+    <div className="ml-auto flex flex-wrap items-center gap-1.5" data-testid="room-view">
+      {f.view === 'cards' && (
+        <button
+          type="button"
+          onClick={() => f.setOrder(f.order === 'asc' ? 'desc' : 'asc')}
+          aria-pressed={f.order === 'desc'}
+          className={chip(f.order === 'desc')}
+          title="记在这台设备上"
+          data-testid="room-order-toggle"
+        >
+          {ROOM_ORDER_LABELS[f.order]}
+        </button>
+      )}
+      {(['cards', 'map'] as const).map((v) => (
+        <button key={v} type="button" onClick={() => f.setView(v)} aria-pressed={f.view === v} className={chip(f.view === v)} data-testid={`room-view-${v}`}>
+          {v === 'cards' ? '房态' : '平面图'}
+        </button>
+      ))}
+      <span className="text-[12px] text-ink-3">
+        <Kbd>pm</Kbd> 换视图
+      </span>
+    </div>
+  );
+}
+
+/** 房型页签、状态小块、房间消费、休息大厅分区（房间卡片上面那几行）；平面图只留一行 */
 export function RoomFilterBars({ f, board, total, showMoney }: { f: Filters; board: RoomCenterBoard | undefined; total: number; showMoney: boolean }) {
   const { tab, status, extra, spend, zone, inTab } = f;
   const hallBeds = inTab.filter((r) => r.kind === 'hall');
+  if (f.view === 'map')
+    return (
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
+        <span className="text-[13px] font-semibold text-ink-2">平面图：点图上的房间，右边看这间房的详情；按房间的颜色看状态</span>
+        <ViewChips f={f} />
+      </div>
+    );
   return (
     <>
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
@@ -195,6 +250,7 @@ export function RoomFilterBars({ f, board, total, showMoney }: { f: Filters; boa
         <span className="text-[12px] text-ink-3">
           <Kbd>Tab</Kbd> 换房型
         </span>
+        <ViewChips f={f} />
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-4 py-2" data-testid="room-chips">
         <button type="button" onClick={() => f.setStatus(null)} aria-pressed={!status} className={chip(!status)}>

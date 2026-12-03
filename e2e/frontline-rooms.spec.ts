@@ -18,15 +18,24 @@
 //      点掉写回地址；房间历史带日期、「看全部」；有预订的房间详情里有「去预约看板」（库里此刻有才查）。
 //      改数据的只在门店电脑跑：右键改房态（选了马上生效、说明写「右键设置房态」）、ft 清洁完成、F10 标待清写说明、F11 维修后回车恢复使用写说明，
 //      房间历史里有这两句说明；专用派对房今天订一场看「去预约看板」（走完取消）；「去处理」里确认作废（会在库里记一条作废的编号）。完整流程里到房核对异常的房号点了选中那间（被状态筛选挡住的放开）。
+//   ⑧ 8.3.22 第三批（第 2.10 节 R-17 起）：只读的每个尺寸都跑——?view=map 是平面图、写回地址、pm 与「房间卡片 / 平面图」来回换（卡片视图整页一个输入框）；
+//      房号倒序记在这台设备上（刷新还是倒序，点回恢复）；地址上的 ?booking= 对不上的提示并从地址上去掉；
+//      刷卡不按半截卡号误选（v8.3.21 体检）：卡号前几位正好是一张在店客人的牌号，快的（8 毫秒）、慢的（80 毫秒）读卡器在房间卡片、平面图（含平面图的搜索框）
+//      各滴一次，都只说「这张卡没绑手牌」：不开单、不问、选中的房间不变、框里没有字。④ 里另在平面图上用快、慢的读卡器滴绑好的卡 = 这张牌的一单。
+//      改数据的只在门店电脑跑：专用客房（E8322，没有就建）ft 改待打扫写备注、ch 撤回、F11 维修写原因、ft 改回已打扫；没到店的预约 ?booking= 提示不能入住，
+//      点到店以后 ?booking= 标出预约、回车按预约入住（入住记到预约）；ls 客房详情列入住、房费、房态记录，按类别筛、近 30 天、换日子（看不懂的写原因）。
+//      走完作废房费、撤销入住与来访、房间打扫好，客房功能原来关着的关回去。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
-// 专用的空间（三层 Q381）、项目、技师（R96）留在库里下次沿用；这间房结束时收拾成空闲，可重复执行。
+// 专用的空间（三层 Q381）、项目、技师（R96）、客房（E8322）留在库里下次沿用；这间房结束时收拾成空闲，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { DiningAdmin } from '../src/shared/dining';
+import type { BookingDetail } from '../src/shared/bookings';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { RoomCenterBoard, RoomCheckoutPreview, RoomSellerLookup } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { RoomOrderHistory } from '../src/shared/room-orders';
+import type { RoomBoard, RoomRules, RoomsAdmin, StayDetail } from '../src/shared/rooms';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { swipe } from './card-reader';
 import { expectFits } from './fits';
@@ -333,6 +342,25 @@ test.describe('前端线 · 房态（新版）· 刷卡', () => {
       const message = page.getByTestId('reader-message');
       const order = page.getByTestId('room-order');
       await typeEnter(page, ROOM); // 明确推荐哪间，其他演示房间的数量与排序不固定
+
+      // 平面图（R-17）也认刷卡：快、慢的读卡器各滴一次，都是这张牌的一单，卡号不留在框里；选中的房间不变（不按半截卡号选别的房、别的牌）
+      await typeEnter(page, 'pm');
+      await expect(page.getByTestId('room-map')).toBeVisible();
+      for (const gap of [8, 80]) {
+        await swipe(page, CARD.guest, gap);
+        await expect(order, `平面图 ${gap} 毫秒`).toContainText(tag);
+        await expect(message).toHaveText(`刷到手牌 ${tag}`);
+        await expect(input).toHaveValue('');
+        await expect(page.getByTestId('room-map')).toBeVisible();
+        // 同一单再滴「本次已刷」（Esc 以后 3 秒内再滴同一张也当读卡器报了两遍，所以先在这一单里滴一次）
+        await swipe(page, CARD.guest);
+        await expect(message).toHaveText(`${tag} 本次已刷`);
+        await page.keyboard.press('Escape');
+        await expect(order).toHaveCount(0);
+        await expect(page.getByTestId('room-detail').locator('h2')).toContainText(ROOM);
+      }
+      await typeEnter(page, 'pm');
+      await expect(page.getByTestId('room-grid')).toBeVisible();
 
       // 快的读卡器：开一单（= 敲了这个牌号），卡号没留在框里，也没跑「没有找到」
       await swipe(page, CARD.guest);
@@ -809,6 +837,254 @@ test.describe('前端线 · 房态（新版）· 8.3.22 第二批', () => {
     } finally {
       await putPending(page, []);
       await clearRoom(page, spaceId);
+    }
+  });
+});
+
+/** 8.3.22 第三批：这条用例专用的客房（房型、房间都以「E2E 前端线」开头，留在库里下次沿用） */
+const HOTEL_TYPE = { name: 'E2E 前端线大床房', kind: 'daily', price: 18800, blockMinutes: null, sortOrder: 9810, active: true } as const;
+const HOTEL_NO = 'E8322';
+
+/** 专用客房：没有就建（客房功能关着的先打开，返回原来的规则好关回去）；上次中断留下的入住撤掉，打扫好 */
+async function ensureHotel(page: Page): Promise<{ roomId: number; typeId: number; rules: RoomRules | null }> {
+  let admin = await getJson<RoomsAdmin>(page, '/api/admin/rooms');
+  const rules = admin.rules.enabled ? null : admin.rules;
+  if (rules) await send(page, 'put', '/api/admin/rooms/rules', { ...rules, enabled: true });
+  if (!admin.rooms.some((r) => r.roomNo === HOTEL_NO)) {
+    test.skip(admin.spaceRequired, '台账里有客房空间的库新建客房要选空间，这条用例不借别的房');
+    let typeId = admin.types.find((t) => t.name === HOTEL_TYPE.name)?.id;
+    if (!typeId) typeId = (await send<RoomsAdmin>(page, 'post', '/api/admin/rooms/types', HOTEL_TYPE)).types.find((t) => t.name === HOTEL_TYPE.name)!.id;
+    await send(page, 'post', '/api/admin/rooms/rooms', { roomNo: HOTEL_NO, floor: 'E2E', roomTypeId: typeId, sortOrder: 9810, active: true });
+    admin = await getJson<RoomsAdmin>(page, '/api/admin/rooms');
+  }
+  const room = admin.rooms.find((r) => r.roomNo === HOTEL_NO)!;
+  await clearHotel(page, room.id);
+  return { roomId: room.id, typeId: room.roomTypeId, rules };
+}
+
+/** 收拾专用客房：在住的作废房费、撤销入住与来访；打扫好 */
+async function clearHotel(page: Page, roomId: number) {
+  const reason = 'E2E 收尾';
+  const r = (await getJson<RoomBoard>(page, '/api/rooms')).rooms.find((x) => x.id === roomId);
+  if (r?.stay) {
+    const s = await getJson<StayDetail>(page, `/api/rooms/stays/${r.stay.id}`);
+    for (const c of s.charges.filter((x) => x.lineStatus === 'active')) await send(page, 'post', `/api/frontdesk/lines/${c.lineId}/void`, { reason });
+    await send(page, 'post', `/api/rooms/stays/${s.id}/cancel`, { reason });
+    const v = await getJson<{ status: string; lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${s.visitId}`);
+    if (v.status === 'open') {
+      for (const l of v.lines.filter((x) => x.status === 'active')) await send(page, 'post', `/api/frontdesk/lines/${l.id}/void`, { reason, blame: 'other' });
+      await send(page, 'post', `/api/frontdesk/visits/${s.visitId}/cancel`, { reason });
+    }
+  }
+  const now = (await getJson<RoomBoard>(page, '/api/rooms')).rooms.find((x) => x.id === roomId);
+  if (now && now.housekeeping !== 'clean') await send(page, 'put', `/api/rooms/${roomId}/housekeeping`, { status: 'clean' });
+}
+
+test.describe('前端线 · 房态（新版）· 8.3.22 第三批', () => {
+  test.setTimeout(180_000);
+
+  test('平面图 ?view=map 与 pm、房号倒序记在这台设备上、?booking= 对不上的提示并去掉（只读）', async ({ page }) => {
+    await login(page, 'linlan');
+    const grid = page.getByTestId('room-grid');
+    const map = page.getByTestId('room-map');
+    // R-17：?view=map 进来是平面图，地址上留着 view=map；pm 回到房间卡片（整页一个输入框），地址上去掉；点「平面图」「房间卡片」也来回换
+    await page.goto(`${NEW_URL}?view=map`);
+    await expect(map).toBeVisible();
+    await expect(map.getByTestId('floormap').or(map.getByTestId('floormap-empty'))).toBeVisible();
+    await expect(grid).toHaveCount(0);
+    await expect(page.getByTestId('room-view-map')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page).toHaveURL(/view=map/);
+    await typeEnter(page, 'pm');
+    await expect(grid).toBeVisible();
+    await expect(page).not.toHaveURL(/view=/);
+    await expect(page.getByTestId('room-desk').locator('input')).toHaveCount(1);
+    await page.getByTestId('room-view-map').click();
+    await expect(map).toBeVisible();
+    await expect(page).toHaveURL(/view=map/);
+    await page.getByTestId('room-view-cards').click();
+    await expect(grid).toBeVisible();
+    await expect(page).not.toHaveURL(/view=/);
+
+    // R-18：房号倒序（与旧版房态同一个键，记在这台设备上）：刷新还是倒序；点回从小到大，记的删掉
+    const codes = () => grid.locator('[data-testid^="rc-room-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+    const toggle = page.getByTestId('room-order-toggle');
+    try {
+      await expect(grid.locator('[data-testid^="rc-room-"]').first()).toBeVisible();
+      const asc = await codes();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      if (asc.length > 1) await expect.poll(codes).not.toEqual(asc);
+      const desc = await codes();
+      expect(await page.evaluate(() => localStorage.getItem('yuzu.roomCenter.order'))).toBe('desc');
+      await page.reload();
+      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      await expect.poll(codes).toEqual(desc);
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+      await expect.poll(codes).toEqual(asc);
+      expect(await page.evaluate(() => localStorage.getItem('yuzu.roomCenter.order'))).toBeNull();
+    } finally {
+      await page.evaluate(() => localStorage.removeItem('yuzu.roomCenter.order'));
+    }
+
+    // R-20：地址上的预约对不上：提示一句，从地址上去掉，不标预约
+    await page.goto(`${NEW_URL}?booking=990322`);
+    await expect(page.getByText('预约没取到').first()).toBeVisible();
+    await expect(page).not.toHaveURL(/booking=/);
+    await expect(page.getByTestId('room-for-booking')).toHaveCount(0);
+  });
+
+  test('刷卡不按半截卡号误选：快、慢的读卡器在房间卡片、平面图上滴没绑的卡，只说没绑手牌（只读）', async ({ page }) => {
+    await login(page, 'linlan');
+    // 卡号的前几位正好是一张在店客人的牌号：半截认成牌号就会给那位客人开一单（v8.3.21 体检要一直查）
+    const tags = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags;
+    const near = tags.find((t) => t.visit && t.kind === 'normal')?.code ?? '8001';
+    const uid = `${near}7F3E9C1D`.slice(0, Math.max(8, near.length + 3));
+    const pick = (await boardOf(page)).rooms.find((r) => r.kind !== 'hotel')!;
+    const input = page.getByTestId('room-input');
+    const message = page.getByTestId('reader-message');
+    const h2 = page.getByTestId('room-detail').locator('h2');
+    // 每一下都从头来（刷新、选中同一间），读卡器那一行是这一下的
+    const prep = async (view: 'cards' | 'map') => {
+      await page.goto(NEW_URL);
+      await page.getByTestId(`room-${pick.code}`).click();
+      await expect(h2).toContainText(pick.code);
+      if (view === 'map') {
+        await typeEnter(page, 'pm');
+        await expect(page.getByTestId('room-map')).toBeVisible();
+      }
+    };
+    const unmoved = async (where: string) => {
+      await expect(message, where).toContainText('这张卡没绑手牌');
+      await expect(input, where).toHaveValue('');
+      await expect(page.getByTestId('room-order'), where).toHaveCount(0);
+      await expect(page.getByTestId('ask-panel'), where).toHaveCount(0);
+      await expect(h2, where).toContainText(pick.code);
+      await expect(page.getByText(`刷到手牌 ${near}`), where).toHaveCount(0);
+    };
+    for (const view of ['cards', 'map'] as const)
+      for (const gap of [8, 80]) {
+        await prep(view);
+        await swipe(page, uid, gap);
+        await unmoved(`${view} ${gap} 毫秒`);
+      }
+    // 平面图的搜索框里有光标时慢的读卡器滴：搜索框里不留卡号（有平面图的库才有这个框）
+    const search = page.getByTestId('floormap-search');
+    if (await search.isVisible()) {
+      await prep('map');
+      await search.focus();
+      await swipe(page, uid, 80);
+      await expect(search).toHaveValue('');
+      await unmoved('平面图搜索框');
+    }
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+  });
+
+  test('客房：ft 改房态、ch 撤回、F11 维修；按预约入住（?booking=）；ls 客房详情时间线与换日子', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会建专用客房、改房态、入住，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const h = await ensureHotel(page);
+    let tag: string | null = null;
+    let booking: BookingDetail | null = null;
+    try {
+      await page.goto(NEW_URL);
+      const ask = page.getByTestId('room-ask');
+      const recent = page.getByTestId('room-recent');
+      const detail = page.getByTestId('room-detail');
+      const status = page.getByTestId('room-detail-status');
+      // 看板取到以后再敲房号（还没取到时敲的对不上房间）
+      await expect(page.getByTestId(`room-${HOTEL_NO}`)).toBeVisible();
+      await typeEnter(page, HOTEL_NO);
+      await expect(detail.locator('h2')).toContainText(HOTEL_NO);
+      await expect(status).toHaveText('空闲');
+
+      // R-19：ft 问改成什么（已打扫的：待打扫、维修…）；选待打扫写一句备注
+      await typeEnter(page, 'ft');
+      await expect(ask).toContainText(`改房态 · `);
+      await expect(ask).toContainText('维修…');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('待打扫 · ');
+      await typeEnter(page, 'E2E前端线换床品');
+      await expect(status).toHaveText('待清');
+      await expect(recent).toContainText('改为待打扫');
+      // ch 撤回上一次（确认一次）：回到已打扫
+      await typeEnter(page, 'ch');
+      await expect(ask).toContainText('撤回房态 · ');
+      await expect(ask).toContainText('撤回到「已打扫（空闲）」');
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('空闲');
+      await expect(recent).toContainText('撤回到「已打扫（空闲）」');
+      // F11 维修：要写原因；ft 改回已打扫（备注选填，直接回车）
+      await page.keyboard.press('F11');
+      await expect(ask).toContainText('维修 · ');
+      await typeEnter(page, 'E2E空调不凉');
+      await expect(status).toContainText('维修');
+      await typeEnter(page, 'ft');
+      await expect(ask).toContainText('已打扫（空闲）');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('已打扫（空闲） · ');
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('空闲');
+
+      // R-20：没到店的预约提示不能入住；点到店以后 ?booking= 标出预约，回车按预约入住
+      tag = await checkin(page, 'E2E 前端线订房');
+      booking = await send<BookingDetail>(page, 'post', '/api/bookings', {
+        clientKey: randomUUID(),
+        kind: 'room',
+        roomTypeId: h.typeId,
+        startsAt: new Date(Date.now() + 20 * 60_000).toISOString(),
+        guests: 2,
+        guestName: 'E2E 前端线订房',
+        guestPhone: '13900000322',
+      });
+      await page.goto(`${NEW_URL}?booking=${booking.id}`);
+      await expect(page.getByText(`预约 ${booking.bookingNo} 不是已到店的客房预约`).first()).toBeVisible();
+      await expect(page).not.toHaveURL(/booking=/);
+      booking = await send<BookingDetail>(page, 'post', `/api/bookings/${booking.id}/change`, { clientKey: randomUUID(), action: 'arrive', tagCode: tag });
+      await page.goto(`${NEW_URL}?booking=${booking.id}`);
+      const box = page.getByTestId('room-for-booking');
+      await expect(box).toContainText(booking.bookingNo);
+      await expect(page).not.toHaveURL(/booking=/);
+      await typeEnter(page, HOTEL_NO);
+      await expect(detail.locator('h2')).toContainText(HOTEL_NO);
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('按预约入住 · ');
+      await expect(ask).toContainText(`预约 ${booking.bookingNo}：手牌 ${tag} · 2 人`);
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText(`挂到手牌 ${tag}`);
+      await expect(box).toHaveCount(0);
+      expect((await getJson<BookingDetail>(page, `/api/bookings/${booking.id}`)).service?.kind).toBe('stay');
+
+      // R-21：ls 客房详情：入住、房费、房态记录；按类别筛；近 30 天；换日子（看不懂的写原因）
+      await typeEnter(page, 'ls');
+      const tl = page.getByTestId('room-timeline');
+      await expect(tl).toContainText(`客房详情 · `);
+      await expect(page.getByTestId('room-timeline-totals')).toContainText('188');
+      await expect(page.getByTestId('room-timeline-entry').filter({ hasText: '入住' }).first()).toBeVisible();
+      await page.getByTestId('room-timeline-kind-housekeeping').click();
+      await expect(tl).toContainText('E2E空调不凉');
+      await expect(page.getByTestId('room-timeline-entry').filter({ hasText: '房费' })).toHaveCount(0);
+      await page.getByTestId('room-timeline-kind-all').click();
+      const range = page.getByTestId('room-timeline-range');
+      const to = (await range.textContent())!.match(/\d{4}-\d{2}-\d{2}/g)![1]!;
+      await page.getByTestId('room-timeline-days-30').click();
+      await expect(range).not.toContainText(`${to} 至 ${to}`);
+      await page.getByTestId('room-timeline-pick').click();
+      await expect(ask).toContainText('客房详情 · 换日子');
+      await typeEnter(page, 'abc');
+      await expect(page.getByText('日期看不懂').first()).toBeVisible();
+      // 这一问里不认刷卡：10 个字的日期按 90 毫秒一个字敲（像慢的读卡器）照样是敲的日期
+      await page.getByTestId('room-timeline-pick').click();
+      await typeEnter(page, to);
+      await expect(range).toContainText(`${to} 至 ${to}`);
+      await expect(page.getByTestId('room-timeline-entry').filter({ hasText: '入住' }).first()).toBeVisible();
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await clearHotel(page, h.roomId);
+      if (tag) await releaseGuest(page, tag);
+      if (booking && (booking.status === 'pending' || booking.status === 'confirmed'))
+        await send(page, 'post', `/api/bookings/${booking.id}/change`, { clientKey: randomUUID(), action: 'cancel', reason: 'E2E 收尾' });
+      if (h.rules) await send(page, 'put', '/api/admin/rooms/rules', h.rules);
     }
   });
 });

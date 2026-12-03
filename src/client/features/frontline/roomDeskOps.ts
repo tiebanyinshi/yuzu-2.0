@@ -23,10 +23,9 @@ import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { api } from '../../lib/api';
 import type { useFrontdeskOp } from '../frontdesk/pending';
-import { roomUrl, type useRoomAction } from '../room-center/queries';
-import { stateTargets } from '../room-center/RoomStateMenu';
+import { roomUrl, type useRoomAction } from './roomQueries';
 import type { useAsk } from './deskKit';
-import { extendPrice } from './roomDeskMerge';
+import { extendPrice, stateTargets } from './roomDeskMerge';
 import {
   askNote,
   askTier,
@@ -75,6 +74,8 @@ export interface RoomOpsCtx {
   /** 开始一单「同房加人」：手牌、项目照登记，房间就是这一间 */
   startJoin: (r: Room) => void;
   toggleClock: (r: Room) => Promise<void>;
+  /** 客房的改房态（roomDeskHotel.ts：照柚子旧版客房的改房态框，R-19）；ft、右键、F11 维修遇到客房走它 */
+  hotelState: (r: Room, to?: 'maintenance', how?: 'ask' | 'menu') => Promise<void>;
 }
 
 /** 维修预计多久修好的五档（照 demo） */
@@ -560,7 +561,7 @@ export function useRoomOps(c: RoomOpsCtx) {
   /** F6 退房（整间）：先看预览（每张手牌账上多少），再按一次确认；账没结的客人带着手牌接着在店（照柚子） */
   const checkout = async (r: Room) => {
     if (!c.can('technician.dispatch')) return no('退房要「钟房派钟」权限');
-    if (r.status !== 'in_use' || !isServiceRoom(r)) return no(`${roomName(r)}现在没有客人，不用退房`, r.usage || r.hotel ? '包房结束计费、客房退房新版还没接上，先用旧版房态' : undefined);
+    if (r.status !== 'in_use' || !isServiceRoom(r)) return no(`${roomName(r)}现在没有客人，不用退房`, r.usage || r.hotel ? '包房、客房选中那间按 F6（包房结束计费、客房退房）' : undefined);
     let p: RoomCheckoutPreview;
     try {
       p = await api.get<RoomCheckoutPreview>(`/api/room-center/rooms/${r.spaceId}/checkout-preview`);
@@ -614,7 +615,7 @@ export function useRoomOps(c: RoomOpsCtx) {
   const maintenance = async (r: Room) => {
     if (!c.can('room.housekeep')) return no('维修要「客房打扫、维修」权限');
     if (r.status === 'in_use') return no(`${roomName(r)}有客人在用，退房以后再设维修`);
-    if (r.hotel) return no('客房的房态在旧版房态里改');
+    if (r.hotel) return c.hotelState(r, 'maintenance');
     const reason = await kit.askFor({
       title: `${r.status === 'maintenance' ? '改维修信息' : '维修'} · ${roomName(r)}`,
       prompt: `哪里坏了？至少 2 个字。维修期间这间房排不进来${r.maintenance ? `（现在：${r.maintenance.reason}）` : ''}`,
@@ -652,8 +653,9 @@ export function useRoomOps(c: RoomOpsCtx) {
    * 右键（menu）的照旧版选了马上生效、说明写「右键设置房态」；输 ft 的标待清、恢复使用再问一句选填的说明（mark 里问）
    */
   const changeState = async (r: Room, mark: (r: Room, a: 'cleaned' | 'dirty' | 'restore', note?: string) => Promise<void>, menu = false) => {
+    if (r.hotel) return r.hotel.stay ? no(`${roomName(r)}有客人在住`, '退房以后自动转待打扫') : c.hotelState(r, undefined, menu ? 'menu' : 'ask');
     const targets = stateTargets(r);
-    if (!targets.length) return r.hotel ? no('客房的房态在旧版房态里改') : no(`${roomName(r)}有客人在用，不能改房态`, '退房（或下钟、结束使用）以后自动转待清');
+    if (!targets.length) return no(`${roomName(r)}有客人在用，不能改房态`, '退房（或下钟、结束使用）以后自动转待清');
     if (!c.can('room.housekeep')) return no(`改${roomName(r)}的房态要「客房打扫、维修」权限`);
     const v = await kit.askFor({
       title: `改房态 · ${roomName(r)}`,
@@ -707,7 +709,7 @@ export function useRoomOps(c: RoomOpsCtx) {
 
   /** F8 同房加人：在用的技师房再登记一位（休息大厅不行，照柚子）；空闲的就是指定这间安排 */
   const join = (r: Room) => {
-    if (!isServiceRoom(r)) return no(`${roomName(r)}不是技师房`, '包房、客房在旧版房态');
+    if (!isServiceRoom(r)) return no(`${roomName(r)}不是技师房`, '包房、客房不能同房加人');
     if (r.status === 'dirty' || r.status === 'maintenance') return no(`${roomName(r)}现在${ROOM_STATUS_LABELS[r.status]}`);
     if (r.kind === 'hall') return no('休息大厅的床位不能同房加人', '一个床位一位客人');
     c.startJoin(r);

@@ -27,8 +27,8 @@ import { Button, Field, Input, Notice, Segmented, Skeleton } from '../../compone
 import { TransferDialog } from '../clockroom/DispatchDialog';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { ItemPicker } from './ItemPicker';
-import { clockroomKey, roomUrl, useRoomAction } from './queries';
-import { DUAL_LABELS, foundPosted } from './RegisterDialog';
+import { clockroomKey, foundPosted, roomUrl, useRoomAction } from '../frontline/roomQueries';
+import { DUAL_LABELS } from './RegisterDialog';
 import { RoomActionStatus } from './RoomActions';
 import { TagField } from './TagField';
 

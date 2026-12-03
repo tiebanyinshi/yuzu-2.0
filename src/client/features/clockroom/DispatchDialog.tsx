@@ -19,7 +19,7 @@ import { Button, Field, Input, Notice, Segmented, Skeleton } from '../../compone
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { useQuery } from '@tanstack/react-query';
 import { spaceLabel } from '@shared/spaces';
-import { useClockSpaces } from '../rooms/floormap-api';
+import { useClockSpaces } from '../floormap/floormap-api';
 import { RoomSelect } from './RoomPicker';
 import { GuestNoteStrip } from '../frontdesk/guest';
 

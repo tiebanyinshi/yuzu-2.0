@@ -7,7 +7,7 @@ import { ROOM_BOARD_LABELS } from '@shared/rooms';
 import { useSession } from '../../lib/session';
 import { Money } from '../../components/Money';
 import { Card, Notice, SectionTitle, Skeleton } from '../../components/ui';
-import { useRoomsReport } from '../rooms/queries';
+import { useRoomsReport } from '../../lib/rooms';
 import { Columns, HBars, Kpi, PeriodPicker, presetRange, yuan, yuanShort, type Period } from './charts';
 import { useReportScope } from '../../lib/reportScope';
 

@@ -52,11 +52,11 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Notice, SectionTitle, Skeleton } from '../../components/ui';
-import { roomUrl, useRefreshRoomCenter, useRoomAction, useRoomHistory } from './queries';
+import { roomUrl, useRefreshRoomCenter, useRoomAction, useRoomHistory } from '../frontline/roomQueries';
 import { uploadPhoto } from '../oa/oaImage';
 import { RoomActionStatus } from './RoomActions';
 import { revokeLeft, swapLeft, type RoomLimits } from './RoomFutianDialogs';
-import { StatusChip } from './status';
+import { StatusChip } from '../frontline/roomStatus';
 import { GuestNoteStrip } from '../frontdesk/guest';
 import { awaitedMinutes } from './AwaitDialogs';
 

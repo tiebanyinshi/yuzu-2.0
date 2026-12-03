@@ -7,8 +7,11 @@ import { tierPrice, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
 import { OUTLET_VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import type { Permission } from '@shared/permissions';
-import { ROOM_START_LABELS, ROOM_STATUSES, type RoomCard, type RoomCategoryView, type RoomStartMode, type RoomStatus } from '@shared/room-center';
+import type { BookingDetail } from '@shared/bookings';
+import { shiftDate } from '@shared/labels';
+import { ROOM_START_LABELS, ROOM_STATUSES, type RoomCard, type RoomCategoryView, type RoomOrder, type RoomStartMode, type RoomStatus } from '@shared/room-center';
 import type { RoomOrderHistory, RoomOrderLineView, RoomOrderView } from '@shared/room-orders';
+import { HOUSEKEEPING_LABELS, MAX_ROOM_TIMELINE_DAYS, MAX_STAY_GUESTS, type Housekeeping, type RoomBoardRoom } from '@shared/rooms';
 import { tierFor, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { MAX_USAGE_GUESTS } from '@shared/usages';
@@ -79,7 +82,9 @@ export const voidableLines = (h: Pick<RoomOrderHistory, 'orders'>, can: (p: Perm
 
 /** 「全部」页签 */
 export const ALL_TABS = 'all';
-export type RoomFilterUrl = { tab: string; status: RoomStatus | null; overnight: boolean; zone: number | 'none' | null };
+/** 视图（R-17）：房间卡片 / 平面图（地址上 ?view=map） */
+export type RoomView = 'cards' | 'map';
+export type RoomFilterUrl = { tab: string; status: RoomStatus | null; overnight: boolean; zone: number | 'none' | null; view: RoomView };
 
 /** 地址上的筛选：tab 是房型的键，hotel / party 是第一个客房 / 派对房页签；对不上的一律当没写 */
 export function filtersFromUrl(p: URLSearchParams, cats: readonly Pick<RoomCategoryView, 'key' | 'source'>[], zoneIds: readonly number[]): RoomFilterUrl {
@@ -92,11 +97,12 @@ export function filtersFromUrl(p: URLSearchParams, cats: readonly Pick<RoomCateg
     status: (ROOM_STATUSES as readonly string[]).includes(s ?? '') ? (s as RoomStatus) : null,
     overnight: p.get('overnight') === '1',
     zone: z === 'none' ? 'none' : zoneIds.some((id) => String(id) === z) ? Number(z) : null,
+    view: p.get('view') === 'map' ? 'map' : 'cards',
   };
 }
 
-/** 顶部「结果待确认」的「去处理」带来的那几样（PendingBanner）：页面认过以后从地址上去掉 */
-const RESUME_KEYS = ['resume', 'r', 's', 'sp', 'u', 'v', 'rk'] as const;
+/** 顶部「结果待确认」的「去处理」带来的那几样（PendingBanner）、预约页「去开房」带来的预约（?booking=，R-19）：页面认过以后从地址上去掉 */
+const RESUME_KEYS = ['resume', 'r', 's', 'sp', 'u', 'v', 'rk', 'booking'] as const;
 
 /** 写回地址：筛选照现在的写（「全部」不写），「去处理」带来的去掉，别的照留 */
 export function filtersToUrl(p: URLSearchParams, f: RoomFilterUrl): URLSearchParams {
@@ -107,6 +113,7 @@ export function filtersToUrl(p: URLSearchParams, f: RoomFilterUrl): URLSearchPar
   put('status', f.status);
   put('overnight', f.overnight ? '1' : null);
   put('zone', f.zone === null ? null : String(f.zone));
+  put('view', f.view === 'map' ? 'map' : null);
   return next;
 }
 
@@ -171,4 +178,100 @@ export function roomsByGuestName(rooms: readonly RoomCard[], tok: string): RoomC
   if (!/[\u3400-\u9fff]/.test(k)) return [];
   const hit = (s: string | null | undefined) => !!s && s.replace(/\s+/g, '').toLowerCase().includes(k);
   return rooms.filter((r) => r.guests.some((g) => hit(g.guest)) || hit(r.guestText) || hit(r.hotel?.stay?.guestLabel));
+}
+
+// ── 改房态（R-11）：照柚子旧版房态的右键菜单（8.3.22 从 room-center/RoomStateMenu.tsx 挪到这里，新旧两版共用） ──
+
+/** 右键菜单里能选的目标房态（按这间房现在的状态给）；空的说明为什么不能改（客房的另见 hotelStateTargets） */
+export function stateTargets(room: RoomCard): { key: 'cleaned' | 'restore' | 'dirty' | 'maintenance'; label: string }[] {
+  if (room.kind === 'hotel' || room.status === 'in_use') return [];
+  const out: { key: 'cleaned' | 'restore' | 'dirty' | 'maintenance'; label: string }[] = [];
+  if (room.status === 'dirty') out.push({ key: 'cleaned', label: '空闲（清洁完成）' });
+  if (room.status === 'maintenance') out.push({ key: 'restore', label: '恢复使用（结束维修）' });
+  if (room.status === 'free' || room.status === 'booked') out.push({ key: 'dirty', label: '待清' });
+  out.push({ key: 'maintenance', label: room.status === 'maintenance' ? '改维修信息' : '维修…' });
+  return out;
+}
+
+// ── 客房改房态与撤回（R-19）：照柚子旧版客房的改房态框（rooms/RoomDetail 的 HousekeepingDialog） ──
+
+/** 改房态时显示的名字：打扫好了就是空闲（在住的房另说） */
+export const hotelStateText = (s: Housekeeping, occupied: boolean) => (s === 'clean' ? (occupied ? '已打扫（在住）' : '已打扫（空闲）') : HOUSEKEEPING_LABELS[s]);
+
+/** 客房能改成什么：不是现在这一样；有人住的不能设维修（照旧版的框） */
+export function hotelStateTargets(h: Pick<RoomBoardRoom, 'housekeeping' | 'stay'>): { key: Housekeeping; label: string }[] {
+  const occupied = !!h.stay;
+  return (['clean', 'dirty', 'maintenance'] as const)
+    .filter((k) => k !== h.housekeeping && !(k === 'maintenance' && occupied))
+    .map((k) => ({ key: k, label: k === 'maintenance' ? '维修…' : hotelStateText(k, occupied) }));
+}
+
+// ── 房号排序（R-18）：记在这台设备上，与旧版房态同一个键（8.1.40）；存不进、读不出时按默认（从小到大） ──
+
+const ROOM_ORDER_PREF = 'yuzu.roomCenter.order';
+export function readRoomOrder(): RoomOrder {
+  try {
+    return localStorage.getItem(ROOM_ORDER_PREF) === 'desc' ? 'desc' : 'asc';
+  } catch {
+    return 'asc';
+  }
+}
+export function saveRoomOrder(v: RoomOrder) {
+  try {
+    if (v === 'asc') localStorage.removeItem(ROOM_ORDER_PREF);
+    else localStorage.setItem(ROOM_ORDER_PREF, v);
+  } catch {
+    /* 存不进只影响下次打开 */
+  }
+}
+
+// ── 按预约入住（R-20）：预约页「去开房」带 ?booking=（照旧版房态：已到店、没入住的客房预约） ──
+
+/** 这张预约能不能按它入住；能的为 null */
+export function bookingProblem(bk: Pick<BookingDetail, 'bookingNo' | 'kind' | 'status' | 'service'>): string | null {
+  if (bk.kind !== 'room' || bk.status !== 'arrived') return `预约 ${bk.bookingNo} 不是已到店的客房预约`;
+  if (bk.service) return `预约 ${bk.bookingNo} 已经入住了（${bk.service.no}）`;
+  return null;
+}
+
+/** 按预约入住带上的：到店的手牌、人数（1 到 MAX_STAY_GUESTS）、称呼（会员名或预约人，最多 16 个字），照旧版的入住框 */
+export const bookingCheckin = (bk: Pick<BookingDetail, 'arrivalTagCode' | 'guests' | 'memberName' | 'guestName'>) => ({
+  tagCode: bk.arrivalTagCode ?? '',
+  guests: Math.min(MAX_STAY_GUESTS, Math.max(1, bk.guests)),
+  guestLabel: (bk.memberName ?? bk.guestName ?? '').slice(0, 16),
+});
+
+/** 标出来的空房：空闲、同房型的客房 */
+export const bookingFits = (r: Pick<RoomCard, 'kind' | 'hotel'>, roomTypeName: string | null) => r.kind === 'hotel' && r.hotel?.status === 'vacant' && r.hotel.typeName === roomTypeName;
+
+// ── 客房详情的日子（R-21）：照旧版房间详情，止日不晚于今天、一次最多 MAX_ROOM_TIMELINE_DAYS 天 ──
+
+/**
+ * 敲的起止日期：「2026-11-01 2026-11-30」「11-01~11-30」「2026-11-03」（只一天）；不写年份的按今年，算出来晚于今天的按去年。
+ * 看不懂、不合规矩的给出原因
+ */
+export function parseDateRange(raw: string, today: string): { from: string; to: string } | { error: string } {
+  const parts = raw
+    .trim()
+    .replace(/[／/.]/g, '-')
+    .split(/\s*(?:\s|~|～|至|到|—|–)\s*/)
+    .filter(Boolean);
+  if (parts.length < 1 || parts.length > 2) return { error: '输起止日期，例如 2026-11-01 2026-11-30' };
+  const day = (t: string): string | null => {
+    const m = t.match(/^(?:(\d{4})-)?(\d{1,2})-(\d{1,2})$/);
+    if (!m) return null;
+    const pad = (n: string) => n.padStart(2, '0');
+    const at = (y: string) => `${y}-${pad(m[2]!)}-${pad(m[3]!)}`;
+    let d = at(m[1] ?? today.slice(0, 4));
+    if (!m[1] && d > today) d = at(String(Number(today.slice(0, 4)) - 1));
+    const ms = Date.parse(`${d}T00:00:00Z`);
+    return Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== d ? null : d;
+  };
+  const from = day(parts[0]!);
+  const to = parts[1] ? day(parts[1]) : from;
+  if (!from || !to) return { error: '日期看不懂，例如 2026-11-01 或 11-01' };
+  if (from > to) return { error: '开始日期不能晚于结束日期' };
+  if (to > today) return { error: '结束日期不能晚于今天' };
+  if (shiftDate(from, MAX_ROOM_TIMELINE_DAYS - 1) < to) return { error: `一次最多查 ${MAX_ROOM_TIMELINE_DAYS} 天` };
+  return { from, to };
 }

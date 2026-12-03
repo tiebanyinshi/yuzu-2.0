@@ -34,15 +34,12 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { Button, ConfirmCheck, Field, Input, Notice, Segmented, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
-import { clockroomKey, roomUrl } from './queries';
+import { clockroomKey, foundPosted, roomUrl } from '../frontline/roomQueries';
 import { durationText, ItemPicker } from './ItemPicker';
 import { TagField } from './TagField';
 
 /** 价目表双价的叫法（PC7：专业价 → 专业档、资深价 → 优选档） */
 export const DUAL_LABELS: Record<PriceTier, string> = { standard: '标准价', professional: '专业价', premium: '资深价' };
-
-/** 「结果待确认」查回来：按挂账的编号查到这位客人的账单，就是登记（续钟）已经生效——没有最新的看板，交给页面重新取 */
-export const foundPosted = (found: { found: true } | { found: false }): true | null => (found.found && 'visit' in found ? true : null);
 
 /** 能派钟的技师：在职、没停牌、当天在岗或休息（休假、未上牌的不列） */
 const dispatchable = (t: BoardTechnician) => t.active && !t.suspendedAt && (t.state === 'on' || t.state === 'rest');

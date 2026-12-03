@@ -9,10 +9,10 @@
     "src/client/features/concierge": 4,
     "src/client/features/dining": 1,
     "src/client/features/emenu": 13,
+    "src/client/features/floormap": 14,
     "src/client/features/guide": 8,
     "src/client/features/invoices": 2,
     "src/client/features/patrol": 6,
-    "src/client/features/rooms": 14,
     "src/client/features/studio": 47
   },
   "fontSizes": [
@@ -60,7 +60,7 @@
   "deadExports": [],
   "conventions": {
     "module-internal": 253,
-    "polling": 62,
+    "polling": 58,
     "raw-dialog": 3,
     "raw-table": 36,
     "request-cast": 66,

@@ -13,8 +13,8 @@ import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { formatYuan } from '@shared/money';
 import { Badge } from '../../components/ui';
-import { dayText } from '../rooms/queries';
-import { STATUS_META, StatusChip } from './status';
+import { dayText } from '../../lib/rooms';
+import { STATUS_META, StatusChip } from './roomStatus';
 
 /** 服务中的钟还剩几分钟（超了为负） */
 const minutesLeft = (plannedEnd: string, now: number) => Math.ceil((new Date(plannedEnd).getTime() - now) / 60_000);

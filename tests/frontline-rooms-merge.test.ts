@@ -1,7 +1,8 @@
 // 房态新版 8.3.22 照旧版补的（docs/FRONTLINE_MERGE.md 第 3 节「房态」、docs/FRONTLINE_ROOMS.md 第 2.10 节）的纯逻辑：
 // 点单每样、整单写备注，派对房开单的人数，登记的开始时间，加钟换别的项目的档次与单价，点单记录里能撤的几行；
 // 第二批：选项目时问不问档次与叫法（R-9），搜客人姓名（R-10），「去处理」认哪一笔、选中哪一间（R-12），地址上的筛选（R-13），右键改房态能改成什么（R-11）。
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BookingDetail } from '../src/shared/bookings';
 import type { BoardTechnician } from '../src/shared/clockroom';
 import type { RoomCard, RoomCategoryView } from '../src/shared/room-center';
 import type { RoomOrderHistory, RoomOrderView } from '../src/shared/room-orders';
@@ -9,28 +10,37 @@ import type { TechnicianRules } from '../src/shared/technicians';
 import type { ServiceItem } from '../src/shared/types';
 import type { Permission } from '../src/shared/permissions';
 import { MAX_USAGE_GUESTS } from '../src/shared/usages';
+import { HOUSEKEEPING_LABELS, MAX_STAY_GUESTS, type RoomBoardRoom } from '../src/shared/rooms';
 import {
   ALL_TABS,
   RESUME_TYPES,
   START_AGO_CHOICES,
+  bookingCheckin,
+  bookingFits,
+  bookingProblem,
   cartText,
   canVoidOrder,
   extendPrice,
   filtersFromUrl,
   filtersToUrl,
+  hotelStateTargets,
+  hotelStateText,
   orderLinesOf,
+  parseDateRange,
   parseGuests,
   parseResume,
+  readRoomOrder,
   resumeRoomOf,
   roomsByGuestName,
+  saveRoomOrder,
   startModeOf,
   startProblem,
   startText,
   startedAtOf,
+  stateTargets,
   voidableLines,
 } from '../src/client/features/frontline/roomDeskMerge';
 import { dualTierOf, tierAsked, tierLabel } from '../src/client/features/frontline/roomDeskModel';
-import { stateTargets } from '../src/client/features/room-center/RoomStateMenu';
 
 const item = (prices: ServiceItem['prices'], extra: Partial<ServiceItem> = {}) => ({ id: 9, name: '刮痧', price: prices[0]!.price, prices, ...extra }) as ServiceItem;
 const tech = (grade: BoardTechnician['grade'], busy: BoardTechnician['busy'] = null) => ({ id: 3, techNo: '07', name: '小林', grade, busy }) as BoardTechnician;
@@ -263,14 +273,19 @@ describe('地址上的筛选（照旧版房态认的那几样，R-13）', () => 
     expect(read('').tab).toBe(ALL_TABS);
   });
   it('status、overnight=1、zone（分区编号或 none）；对不上的当没写', () => {
-    expect(read('status=dirty&overnight=1&zone=4')).toEqual({ tab: ALL_TABS, status: 'dirty', overnight: true, zone: 4 });
-    expect(read('status=nope&overnight=yes&zone=5')).toEqual({ tab: ALL_TABS, status: null, overnight: false, zone: null });
+    expect(read('status=dirty&overnight=1&zone=4')).toEqual({ tab: ALL_TABS, status: 'dirty', overnight: true, zone: 4, view: 'cards' });
+    expect(read('status=nope&overnight=yes&zone=5')).toEqual({ tab: ALL_TABS, status: null, overnight: false, zone: null, view: 'cards' });
     expect(read('zone=none').zone).toBe('none');
   });
-  it('写回地址：「全部」与没筛的不写，「去处理」带来的去掉，别的照留', () => {
-    const p = new URLSearchParams('resume=space_state&sp=12&r=1&s=2&u=3&v=4&rk=s1&view=map&status=free');
-    expect(filtersToUrl(p, { tab: 'c7', status: null, overnight: true, zone: 'none' }).toString()).toBe('view=map&tab=c7&overnight=1&zone=none');
-    expect(filtersToUrl(p, { tab: ALL_TABS, status: 'maintenance', overnight: false, zone: 3 }).toString()).toBe('view=map&status=maintenance&zone=3');
+  it('view=map 是平面图（R-17），别的都是房间卡片', () => {
+    expect(read('view=map').view).toBe('map');
+    expect(read('view=cards').view).toBe('cards');
+    expect(read('view=MAP').view).toBe('cards');
+  });
+  it('写回地址：「全部」与没筛的不写，「去处理」与预约（booking）带来的去掉，别的照留', () => {
+    const p = new URLSearchParams('resume=space_state&sp=12&r=1&s=2&u=3&v=4&rk=s1&booking=8&view=map&status=free&x=1');
+    expect(filtersToUrl(p, { tab: 'c7', status: null, overnight: true, zone: 'none', view: 'cards' }).toString()).toBe('x=1&tab=c7&overnight=1&zone=none');
+    expect(filtersToUrl(p, { tab: ALL_TABS, status: 'maintenance', overnight: false, zone: 3, view: 'map' }).toString()).toBe('view=map&status=maintenance&x=1&zone=3');
     // 读进来再写回去不变
     const back = filtersToUrl(new URLSearchParams('tab=c8&status=dirty&overnight=1&zone=4'), read('tab=c8&status=dirty&overnight=1&zone=4'));
     expect(back.toString()).toBe('tab=c8&status=dirty&overnight=1&zone=4');
@@ -285,8 +300,110 @@ describe('右键改房态能改成什么（照旧版房态的右键菜单 stateT
     expect(keys({ status: 'free' })).toEqual(['dirty', 'maintenance']);
     expect(keys({ status: 'booked' })).toEqual(['dirty', 'maintenance']);
   });
-  it('有客人在用的、客房：不能改（客房在客房自己的房态里改）', () => {
+  it('有客人在用的不能改；客房不走这一张（客房按自己的房态改，R-19）', () => {
     expect(keys({ status: 'in_use' })).toEqual([]);
     expect(keys({ kind: 'hotel', status: 'free' })).toEqual([]);
+  });
+});
+
+// ── 8.3.22 第三批（R-17 至 R-21） ──
+
+describe('客房改房态（照旧版客房的改房态框，R-19）', () => {
+  const stay = { id: 5 } as NonNullable<RoomBoardRoom['stay']>;
+  const keys = (housekeeping: RoomBoardRoom['housekeeping'], occupied = false) => hotelStateTargets({ housekeeping, stay: occupied ? stay : null }).map((t) => t.key);
+  it('能改成的不含现在这一样', () => {
+    expect(keys('dirty')).toEqual(['clean', 'maintenance']);
+    expect(keys('clean')).toEqual(['dirty', 'maintenance']);
+    expect(keys('maintenance')).toEqual(['clean', 'dirty']);
+  });
+  it('有人住的不能设维修', () => {
+    expect(keys('dirty', true)).toEqual(['clean']);
+    expect(keys('clean', true)).toEqual(['dirty']);
+  });
+  it('打扫好了按住没住分开写；维修要写原因（带「…」）', () => {
+    expect(hotelStateText('clean', false)).toBe('已打扫（空闲）');
+    expect(hotelStateText('clean', true)).toBe('已打扫（在住）');
+    expect(hotelStateText('dirty', false)).toBe(HOUSEKEEPING_LABELS.dirty);
+    expect(hotelStateTargets({ housekeeping: 'clean', stay: null }).map((t) => t.label)).toEqual([HOUSEKEEPING_LABELS.dirty, '维修…']);
+  });
+});
+
+describe('房号倒序记在这台设备上（R-18，与旧版房态同一个键）', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('倒序记下来，正序删掉', () => {
+    const m = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) });
+    expect(readRoomOrder()).toBe('asc');
+    saveRoomOrder('desc');
+    expect(m.get('yuzu.roomCenter.order')).toBe('desc');
+    expect(readRoomOrder()).toBe('desc');
+    saveRoomOrder('asc');
+    expect(m.has('yuzu.roomCenter.order')).toBe(false);
+    expect(readRoomOrder()).toBe('asc');
+  });
+  it('存不进、读不出（隐私窗口、清过站点数据）：按默认从小到大，不报错', () => {
+    const boom = () => {
+      throw new Error('blocked');
+    };
+    vi.stubGlobal('localStorage', { getItem: boom, setItem: boom, removeItem: boom });
+    expect(readRoomOrder()).toBe('asc');
+    expect(() => saveRoomOrder('desc')).not.toThrow();
+  });
+});
+
+describe('按预约入住（照旧版房态的 ?booking=，R-20）', () => {
+  const bk = (x: Partial<BookingDetail> = {}) =>
+    ({
+      id: 8,
+      bookingNo: 'YD2026',
+      kind: 'room',
+      status: 'arrived',
+      service: null,
+      arrivalTagCode: 'A12',
+      guests: 2,
+      memberName: null,
+      guestName: '王先生',
+      roomTypeName: '大床房',
+      ...x,
+    }) as BookingDetail;
+  it('只认已到店、还没入住的客房预约', () => {
+    expect(bookingProblem(bk())).toBeNull();
+    expect(bookingProblem(bk({ status: 'confirmed' }))).toBe('预约 YD2026 不是已到店的客房预约');
+    expect(bookingProblem(bk({ kind: 'technician' }))).toBe('预约 YD2026 不是已到店的客房预约');
+    expect(bookingProblem(bk({ service: { kind: 'stay', no: 'RZ1' } }))).toBe('预约 YD2026 已经入住了（RZ1）');
+  });
+  it('带上到店的手牌、人数（1 到上限）、称呼（会员名优先，最多 16 个字）', () => {
+    expect(bookingCheckin(bk())).toEqual({ tagCode: 'A12', guests: 2, guestLabel: '王先生' });
+    expect(bookingCheckin(bk({ arrivalTagCode: null, guests: 0, memberName: '林会员' }))).toEqual({ tagCode: '', guests: 1, guestLabel: '林会员' });
+    expect(bookingCheckin(bk({ guests: 99 })).guests).toBe(MAX_STAY_GUESTS);
+    expect(bookingCheckin(bk({ guestName: '一二三四五六七八九十一二三四五六七八' })).guestLabel).toHaveLength(16);
+  });
+  it('标出来的：空闲、同房型的客房', () => {
+    const hotel = (status: RoomBoardRoom['status'], typeName: string) => room({ kind: 'hotel', hotel: { status, typeName } as RoomBoardRoom });
+    expect(bookingFits(hotel('vacant', '大床房'), '大床房')).toBe(true);
+    expect(bookingFits(hotel('vacant', '双床房'), '大床房')).toBe(false);
+    expect(bookingFits(hotel('dirty', '大床房'), '大床房')).toBe(false);
+    expect(bookingFits(room({ kind: 'service' }), '大床房')).toBe(false);
+  });
+});
+
+describe('客房详情换日子（照旧版房间详情，R-21）', () => {
+  const today = '2026-12-03';
+  it('起止日期：带年份、不带年份、只一天，分隔写法都认', () => {
+    expect(parseDateRange('2026-11-01 2026-11-30', today)).toEqual({ from: '2026-11-01', to: '2026-11-30' });
+    expect(parseDateRange('11-01~11-30', today)).toEqual({ from: '2026-11-01', to: '2026-11-30' });
+    expect(parseDateRange('11/1 至 11/30', today)).toEqual({ from: '2026-11-01', to: '2026-11-30' });
+    expect(parseDateRange('2026-11-03', today)).toEqual({ from: '2026-11-03', to: '2026-11-03' });
+  });
+  it('不带年份、算出来晚于今天的按去年', () => {
+    expect(parseDateRange('12-25', today)).toEqual({ from: '2025-12-25', to: '2025-12-25' });
+  });
+  it('看不懂、倒过来、晚于今天、超过 92 天的写原因', () => {
+    expect(parseDateRange('abc', today)).toEqual({ error: '日期看不懂，例如 2026-11-01 或 11-01' });
+    expect(parseDateRange('2026-02-30', today)).toEqual({ error: '日期看不懂，例如 2026-11-01 或 11-01' });
+    expect(parseDateRange('11-30 11-01', today)).toEqual({ error: '开始日期不能晚于结束日期' });
+    expect(parseDateRange('2026-12-01 2026-12-04', today)).toEqual({ error: '结束日期不能晚于今天' });
+    expect(parseDateRange('2026-09-03 2026-12-03', today)).toEqual({ from: '2026-09-03', to: '2026-12-03' });
+    expect(parseDateRange('2026-09-02 2026-12-03', today)).toEqual({ error: '一次最多查 92 天' });
   });
 });

@@ -43,48 +43,33 @@ import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Input, Notice, Segmented, Skeleton } from '../../components/ui';
-import { FLOOR_MAP_REFRESH_MS } from '../rooms/floormap-api';
-import { FloorMapView, type MapAction } from '../rooms/FloorMap';
+import { FLOOR_MAP_REFRESH_MS } from '../floormap/floormap-api';
+import { FloorMapView, type MapAction } from '../floormap/FloorMap';
 import { AuditDialog, AuditStrip, CheckinDialog } from '../rooms/HotelDialogs';
-import { useRoomBoard } from '../rooms/queries';
+import { useRoomBoard } from '../../lib/rooms';
 import { HousekeepingDialog, RoomDetailDialog } from '../rooms/RoomDetail';
 import { StayDialog, type StayAction } from '../rooms/StayDialog';
 import { CloseUsageDialog, CloseUsageFor, EndUsageById, OpenUsageDialog } from '../rooms/UsageDialogs';
-import { roomUrl, useRefreshRoomCenter, useRoomCenter } from './queries';
+import { roomUrl, useRefreshRoomCenter, useRoomCenter } from '../frontline/roomQueries';
 import { CheckoutRoomDialog, ExtendRoomDialog, MaintenanceDialog, MergeRoomDialog, MoveRoomDialog, NoteActionDialog } from './RoomActions';
 import { BackfillRoomDialog, RevokeRoomDialog, SwapTechDialog } from './RoomFutianDialogs';
 import { AddItemDialog, GoodsDialog, WormholeDialog } from './RoomExtrasDialogs';
 import { HallOrderDialog } from './HallOrderDialog';
 import { ArriveDialog, AssignDialog } from './AwaitDialogs';
-import { RoomCard as RoomTile } from './RoomCard';
+import { RoomCard as RoomTile } from '../frontline/RoomCard';
 import { RoomDialog, type RoomDialogAction } from './RoomDialog';
-import { roomPanelOutlets, RoomOrderPanel, RoomOrdersDialog, useRoomOrderOutlets, type PanelOutlet } from './RoomOrders';
+import { RoomOrderPanel, RoomOrdersDialog } from './RoomOrders';
+import { roomPanelOutlets, useRoomOrderOutlets, type PanelOutlet } from '../frontline/roomOutlets';
+import { readRoomOrder, saveRoomOrder } from '../frontline/roomDeskMerge';
 import { RegisterDialog } from './RegisterDialog';
 import { RoomStateMenu, type MenuAt } from './RoomStateMenu';
-import { TodayBookings } from './TodayBookings';
-import { CountChips, GroupHead } from './status';
+import { TodayBookings } from '../frontline/TodayBookings';
+import { CountChips, GroupHead } from '../frontline/roomStatus';
 
 /** 「总览」页签的键（房型页签是 c<编号>、没归类的是 other；地址里 tab=hotel、tab=party 指第一个客房、派对房房型） */
 const OVERVIEW = 'all';
 /** 客房功能没开时平面图用的空看板（平面图只用它的房间） */
 const NO_HOTEL_ROOMS: Pick<RoomBoard, 'rooms'> = { rooms: [] };
-/** 房号排序记在这台设备上（8.1.40）：存不进、读不出时按默认（从小到大） */
-const ORDER_PREF = 'yuzu.roomCenter.order';
-const readOrder = (): RoomOrder => {
-  try {
-    return localStorage.getItem(ORDER_PREF) === 'desc' ? 'desc' : 'asc';
-  } catch {
-    return 'asc';
-  }
-};
-const saveOrder = (v: RoomOrder) => {
-  try {
-    if (v === 'asc') localStorage.removeItem(ORDER_PREF);
-    else localStorage.setItem(ORDER_PREF, v);
-  } catch {
-    /* 存不进只影响下次打开 */
-  }
-};
 /** 卡片按什么筛：状态（地址里的 status）与只看过夜（地址里的 overnight=1） */
 interface RoomPick {
   status: RoomStatus | null;
@@ -151,11 +136,11 @@ function RoomCenterBody() {
   // 房态点单（回测整改 P08）：点单面板、点单记录；记卡片的 key，看板刷新以后照样对得上
   const [ordering, setOrdering] = useState<{ key: string; view: 'order' | 'history'; outlet?: PanelOutlet } | null>(null);
   const orderOutlets = useRoomOrderOutlets();
-  // 8.1.40：房号排序（记在这台设备上）
-  const [order, setOrderState] = useState<RoomOrder>(readOrder);
+  // 8.1.40：房号排序（记在这台设备上；8.3.22 起与新版房态同一个键，readRoomOrder / saveRoomOrder）
+  const [order, setOrderState] = useState<RoomOrder>(readRoomOrder);
   const setOrder = (v: RoomOrder) => {
     setOrderState(v);
-    saveOrder(v);
+    saveRoomOrder(v);
   };
 
   const setParam = (patch: Record<string, string | null>) => {

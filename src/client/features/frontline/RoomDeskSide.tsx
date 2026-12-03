@@ -7,6 +7,7 @@
  */
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import type { BookingDetail } from '@shared/bookings';
 import type { BoardTechnician } from '@shared/clockroom';
 import { ROOM_STATUS_LABELS, elapsedText, type RoomCard as Room, type RoomCenterBoard, type RoomTagAlert } from '@shared/room-center';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
@@ -15,9 +16,9 @@ import { Money } from '../../components/Money';
 import { Badge, Kbd, Notice } from '../../components/ui';
 import { GuestNoteStrip } from '../frontdesk/guest';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
-import { useRoomHistory } from '../room-center/queries';
-import { RoomCard } from '../room-center/RoomCard';
-import type { ResumeAt } from './roomDeskMerge';
+import { useRoomHistory } from './roomQueries';
+import { RoomCard } from './RoomCard';
+import { bookingFits, type ResumeAt } from './roomDeskMerge';
 import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, overdueOf, roomName, sessionText, sessionsOf, techLabel, type DeskKey } from './roomDeskModel';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
@@ -392,7 +393,7 @@ export function RoomHistoryBox({ spaceId, name, onClose }: { spaceId: number; na
 /**
  * 房间卡片那一片。单独拿出来、props 不随输入框里的字变：一整页房间卡片每敲一个字都重画一遍时，读卡器（尤其是慢的）
  * 字与字的间隔在页面上被拉长（本机 delay 80 量到 110–138 毫秒），超过 deskCard 认慢读卡器的 120 毫秒就认不出来。
- * onMenu：在卡片上点右键（改房态，照旧版房态的右键菜单）
+ * onMenu：在卡片上点右键（改房态，照旧版房态的右键菜单）；bookingType：按预约入住时标出同房型的空客房（R-20，照旧版）
  */
 export const RoomGrid = memo(function RoomGrid({
   rooms,
@@ -402,6 +403,7 @@ export const RoomGrid = memo(function RoomGrid({
   cats,
   selKey,
   awaitAlert,
+  bookingType,
   onPick,
   onMenu,
 }: {
@@ -412,6 +414,7 @@ export const RoomGrid = memo(function RoomGrid({
   cats: RoomCenterBoard['categories'];
   selKey: string | null;
   awaitAlert: number;
+  bookingType: string | null;
   onPick: (key: string, open: boolean) => void;
   onMenu: (key: string) => void;
 }) {
@@ -425,7 +428,7 @@ export const RoomGrid = memo(function RoomGrid({
             hint={orderRoom === r.key ? '这一单排在这间' : recentRoom === r.key ? '刚派钟' : null}
             area={cats.find((c) => c.key === r.categoryKey)?.name}
             selected={r.key === selKey}
-            highlight={orderRoom === r.key}
+            highlight={orderRoom === r.key || (bookingType !== null && bookingFits(r, bookingType))}
             awaitAlert={awaitAlert}
             onOpen={() => onPick(r.key, true)}
             onDetail={() => onPick(r.key, false)}
@@ -478,6 +481,21 @@ export function ResumeBox({ at, staffName, hidden, onDone }: { at: ResumeAt; sta
       <h2 className="text-[13px] font-bold">从顶上「结果待确认」过来的这一笔</h2>
       <p className="mt-0.5 mb-2 text-[12.5px] text-ink-3">先查回结果；查不到的按原内容重新提交，或确认作废以后重新做</p>
       <HotelPending op={op} onResolved={() => undefined} />
+    </div>
+  );
+}
+
+/** 按预约入住（R-20，照旧版房态）：预约页「去开房」带来的预约，选中空的客房回车入住 */
+export function BookingBox({ bk, onCancel }: { bk: BookingDetail; onCancel: () => void }) {
+  return (
+    <div className="rounded-[14px] border border-pine bg-card px-4 py-3" data-testid="room-for-booking">
+      <h2 className="text-[13px] font-bold">
+        预约 {bk.bookingNo} 到店：{bk.roomTypeName ?? ''} · 手牌 {bk.arrivalTagCode ?? ''} · {bk.guests} 人
+      </h2>
+      <p className="mt-0.5 text-[12.5px] text-ink-2">选中一间空闲的客房回车入住（同房型的空房已标出）；手牌、人数照预约带上，入住记到这张预约，同一张预约不会重复开房。</p>
+      <button type="button" onClick={onCancel} className="tap relative mt-1.5 text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="room-for-booking-cancel">
+        不按预约开房
+      </button>
     </div>
   );
 }

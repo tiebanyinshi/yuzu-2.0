@@ -15,7 +15,7 @@ import { useToast } from '../../components/Toast';
 import { Button, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/ShiftGate';
-import { dayText, roomsKey, stayKey, useStay, useStayClosePreview } from './queries';
+import { dayText, roomsKey, stayKey, useStay, useStayClosePreview } from '../../lib/rooms';
 
 /** 房费的叫法：「11月1日 一晚」「11月2日 超时半天」「第 2 段」 */
 export const chargeText = (c: Pick<StayCharge, 'kind' | 'nightDate' | 'blockNo'>) =>

@@ -1,4 +1,4 @@
-// 房态中心（8.1.15，docs/ROOM_CENTER_V8115.md）的取数与提交：看板 10 秒刷新一次（共用的 useLivePoll：页面在后台、连不上服务器时不取，
+// 房态中心（8.1.15，docs/ROOM_CENTER_V8115.md）的取数与提交（8.3.22 从 room-center/queries.ts 挪到这里：新旧两版房态共用，旧版删掉时它留下）：看板 10 秒刷新一次（共用的 useLivePoll：页面在后台、连不上服务器时不取，
 // 回到页面、网络恢复时马上取），房间历史、退房前的预览点开时取。
 // 房间动作（换房、退房、并房、拆并、维修、恢复、标待清、清洁完成）8.1.16 起带操作编号，照前台的「结果待确认」（useRoomAction）。
 
@@ -8,7 +8,7 @@ import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
 import { useFrontdeskOp } from '../frontdesk/pending';
-import { roomsKey } from '../rooms/queries';
+import { roomsKey } from '../../lib/rooms';
 
 export const roomCenterKey = ['room-center'] as const;
 /**
@@ -91,6 +91,9 @@ export function useRoomAction(room: Pick<RoomCard, 'spaceId' | 'code'>, type: Ro
   };
   return { type, op, run, busy: op.busy, locked: op.locked, resolved: () => refresh() };
 }
+
+/** 「结果待确认」查回来：按挂账的编号查到这位客人的账单，就是登记（续钟）已经生效——没有最新的看板，交给页面重新取 */
+export const foundPosted = (found: { found: true } | { found: false }): true | null => (found.found && 'visit' in found ? true : null);
 
 /** 房间的操作地址 */
 export const roomUrl = (spaceId: number, action: string) => `/api/room-center/rooms/${spaceId}/${action}`;

@@ -17,7 +17,6 @@ import { OUTLET_VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import type { RoomCard } from '@shared/room-center';
 import {
   ROOM_ORDER_OUTLET_LABELS,
-  ROOM_ORDER_OUTLETS,
   roomOrderCategoryOf,
   type RoomOrderConfig,
   type RoomOrderHistory,
@@ -41,31 +40,9 @@ import { QtyInput } from '../../components/QtyInput';
 import { swappableOf } from '../dining/DishOptionsDialog';
 import { menuKey as diningMenuKey } from '../dining/queries';
 import { PendingPanel, roomOrderUrl, useFrontdeskOp } from '../frontdesk/pending';
-import { roomCenterKey } from './queries';
+import { roomCenterKey } from '../frontline/roomQueries';
+import { PANEL_OUTLET_LABELS, roomOrderTarget, type PanelOutlet } from '../frontline/roomOutlets';
 import { windowsText } from '@shared/dining-v8139';
-
-const ORDER_PERMS = { water: 'dining.orderWater', fruit: 'dining.orderFruit' } as const satisfies Record<RoomOrderOutlet, string>;
-
-/** 点单面板的页签：餐饮（8.2.37，走点单页的接口）+ 水吧、果吧（房态点单） */
-export type PanelOutlet = 'restaurant' | RoomOrderOutlet;
-export const PANEL_OUTLETS: readonly PanelOutlet[] = ['restaurant', ...ROOM_ORDER_OUTLETS];
-export const PANEL_OUTLET_LABELS: Record<PanelOutlet, string> = { restaurant: '餐饮', ...ROOM_ORDER_OUTLET_LABELS };
-
-/** 当前账号能在哪几个出品口下单（没有的不出页签；一个都没有就不出「点单」入口）；餐饮要「餐饮点单」与「在餐厅下单」（与点单页一样） */
-export function useRoomOrderOutlets(): PanelOutlet[] {
-  const can = useCan();
-  return PANEL_OUTLETS.filter((o) => (o === 'restaurant' ? can('dining.order') && can('dining.orderRestaurant') : can(ORDER_PERMS[o])));
-}
-
-/** 这间房能点哪几个：账号有权限的、而且这间房开放的（8.2.37 第六项：房型 / 单间的点单开关，默认餐饮只在足浴房） */
-export const roomPanelOutlets = (room: RoomCard, permitted: readonly PanelOutlet[]): PanelOutlet[] => permitted.filter((o) => room.orderOutlets.includes(o));
-
-/** 卡片的 key（s12 / r3）与房里现在那位客人的来访（点单挂在他账上，待确认记录按它找） */
-export const roomOrderTarget = (room: RoomCard) => ({
-  key: room.key,
-  visitId: room.guests[0]?.visitId ?? room.usage?.visitId ?? room.hotel?.stay?.visitId ?? null,
-  tagCode: room.guests[0]?.tagCode ?? room.usage?.tagCode ?? room.hotel?.stay?.tagCode ?? '',
-});
 
 const configKey = ['room-center', 'order-config'] as const;
 const menuKey = ['room-center', 'order-menu'] as const;

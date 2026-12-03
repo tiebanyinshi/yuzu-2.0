@@ -17,7 +17,7 @@ import type { ServiceItem } from '@shared/types';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { api } from '../../lib/api';
 import type { useFrontdeskOp } from '../frontdesk/pending';
-import { roomOrderTarget } from '../room-center/RoomOrders';
+import { roomOrderTarget } from './roomOutlets';
 import type { useAsk } from './deskKit';
 import { cartText, orderLinesOf, type CartLine as Line } from './roomDeskMerge';
 import { askNote, askTag, askTier, byTechNo, cantServe, dispatchable, dualTierOf, priceFor, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';

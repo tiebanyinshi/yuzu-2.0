@@ -1,6 +1,7 @@
+// 客房的数据（S7）：8.3.22 从 features/rooms/queries.ts 挪来，新版房态、平面图、旧版客房与房态、后台、OTA、经营看板共用（旧版的目录以后删，这里留着）。
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { RoomBoard, RoomsAdmin, RoomsReport, StayCheckoutPreview, StayDetail } from '@shared/rooms';
-import { api } from '../../lib/api';
+import { api } from './api';
 
 /** 客房（S7）：房态看板、入住单与退房核对都在 ['rooms'] 下，入住、押金、退房、夜审、改房态后一起刷新 */
 export const roomsKey = ['rooms'] as const;
@@ -37,3 +38,6 @@ export const minuteText = (m: number) => `${String(Math.floor(m / 60)).padStart(
 
 /** 「11月2日」 */
 export const dayText = (date: string) => `${Number(date.slice(5, 7))}月${Number(date.slice(8, 10))}日`;
+
+/** 住客的叫法：手牌上登记的会员、入住时的称呼，都没有时写手牌号 */
+export const guestOf = (s: { memberName: string | null; guestLabel: string; tagCode?: string | null }) => s.memberName ?? (s.guestLabel || (s.tagCode ? `手牌 ${s.tagCode}` : '散客'));

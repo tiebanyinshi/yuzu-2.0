@@ -28,7 +28,7 @@ import { cn, formatDateTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
-import { roomsKey } from './queries';
+import { roomsKey } from '../../lib/rooms';
 
 /** 改房态时显示的名字：打扫好了就是空闲（在住的房另说） */
 const stateText = (s: Housekeeping, occupied: boolean) => (s === 'clean' ? (occupied ? '已打扫（在住）' : '已打扫（空闲）') : HOUSEKEEPING_LABELS[s]);

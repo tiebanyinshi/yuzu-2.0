@@ -27,7 +27,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useCan, useSession } from '../../lib/session';
 import { downloadUrl, uuid } from '../../lib/utils';
 import { readTablePayload } from '../../lib/import-file';
-import { useRoomsAdmin } from '../rooms/queries';
+import { useRoomsAdmin } from '../../lib/rooms';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, IconButton, Input, Notice, Select, Skeleton } from '../../components/ui';
 

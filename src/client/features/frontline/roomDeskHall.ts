@@ -14,7 +14,7 @@ import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import type { useFrontdeskOp } from '../frontdesk/pending';
-import { roomUrl } from '../room-center/queries';
+import { roomUrl } from './roomQueries';
 import type { useAsk } from './deskKit';
 import { askTag, askTier, byTechNo, canHost, cantServe, dispatchable, isDual, isServiceRoom, priceFor, rotationQueue, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';
 

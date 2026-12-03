@@ -22,8 +22,8 @@ import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { stayText } from '../frontdesk/queries';
 import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/ShiftGate';
 import { chargeText, CloseStayDialog } from './CloseStayDialog';
-import { DepositFields, depositProblem, guestOf, kindLabel, rateText, type DepositDraft } from './parts';
-import { dayText, roomsKey, stayKey, useStay } from './queries';
+import { DepositFields, depositProblem, kindLabel, rateText, type DepositDraft } from './parts';
+import { dayText, guestOf, roomsKey, stayKey, useStay } from '../../lib/rooms';
 
 /** 从「结果待确认」回来时直接打开的操作 */
 export type StayAction = 'extend' | 'deposit' | 'refund' | 'close';

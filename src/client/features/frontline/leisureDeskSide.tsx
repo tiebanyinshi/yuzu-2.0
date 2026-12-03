@@ -9,7 +9,7 @@ import { durationText, pricingText, usageEstimate, usageMinutes, type UsageDetai
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
-import { STATUS_META, StatusChip } from '../room-center/status';
+import { STATUS_META, StatusChip } from './roomStatus';
 import { bookedSoon, closedFormula, closeKindText, extraSteps, formulaAt, noFeeText, type DeskStatus, type Space } from './leisureDeskModel';
 
 /** 矮屏（1280×720 这种）把「选中的这一台」收紧：使用单号、算式、长句藏起来，给「今天结束的」留地方（照 demo） */

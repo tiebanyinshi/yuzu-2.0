@@ -31,15 +31,14 @@ import { useCan } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Badge, Button, Input, Notice, Segmented, Skeleton } from '../../components/ui';
-import { guestOf } from './parts';
-import { dayText } from './queries';
+import { dayText, guestOf } from '../../lib/rooms';
 import { useActiveFloorplan, useFloorMap, useLocations } from './floormap-api';
 import { PeopleLayer, PeoplePanel, personText, TrackDialog, usePeopleOnFloor, type ZoneBadge } from './People';
-import type { StayAction } from './StayDialog';
 
 export type MapAction =
   | { kind: 'checkin'; roomId: number }
-  | { kind: 'stay'; stayId: number; action?: StayAction | 'move' }
+  // 入住单上的动作（同 rooms/StayDialog 的 StayAction 与换房）
+  | { kind: 'stay'; stayId: number; action?: 'extend' | 'deposit' | 'refund' | 'close' | 'move' }
   | { kind: 'housekeep'; room: RoomBoardRoom }
   // 派对房等（v0.7.19）：开单、结束使用、撤单
   | { kind: 'usage_open'; space: FloorMapSpace }
@@ -68,22 +67,29 @@ export interface UsageResume {
   usageId: number | null;
 }
 
-/** board：客房的房态看板（只用它的房间；客房功能没开时给一个空的） */
+/**
+ * board：客房的房态看板（只用它的房间；客房功能没开时给一个空的）。
+ * 8.3.22 新版房态也用它（从 rooms/ 挪到这里）：onSelect 点开一间时告诉页面是哪个空间；simpleStay 在住的客房只放查房、退房（新版不做续住、押金、换房）
+ */
 export function FloorMapView({
   board,
   onAction,
   resume = null,
   onResumed,
+  onSelect,
+  simpleStay = false,
 }: {
   board: Pick<RoomBoard, 'rooms'>;
   onAction: (a: MapAction) => void;
   resume?: UsageResume | null;
   onResumed?: () => void;
+  onSelect?: (spaceId: number | null) => void;
+  simpleStay?: boolean;
 }) {
   const fm = useFloorMap();
   const plan = useActiveFloorplan(fm.data ? fm.data.floorplanBatchId : undefined, fm.data?.floorplanRev ?? 0);
   const [floorCode, setFloorCode] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelectedState] = useState<string | null>(null);
   const [types, setTypes] = useState<string[]>([]);
   const [vacantOnly, setVacantOnly] = useState(false);
   const [query, setQuery] = useState('');
@@ -133,6 +139,10 @@ export function FloorMapView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resume, data ? 1 : 0]);
   const spaceByCode = useMemo(() => new Map((data?.spaces ?? []).map((s) => [s.code, s])), [data]);
+  const setSelected = (code: string | null) => {
+    setSelectedState(code);
+    onSelect?.(code === null ? null : (spaceByCode.get(code)?.id ?? null));
+  };
   const roomBySpace = useMemo(() => new Map(board.rooms.flatMap((r) => (r.spaceId ? [[r.spaceId, r] as const] : []))), [board]);
   const statusOf = useCallback((s: FloorMapSpace) => spaceStatus(s, roomBySpace.get(s.id), data?.sessions ?? [], data?.usages ?? [], data?.usageTypes ?? []), [roomBySpace, data]);
 
@@ -343,6 +353,7 @@ export function FloorMapView({
             onTrack={setTrackOf}
             onAction={onAction}
             onClose={() => setSelected(null)}
+            simpleStay={simpleStay}
           />
           {peopleOn && showPeople && loc.data && (
             <PeoplePanel data={loc.data} floorCode={floor.code} zoneFilter={zoneFilter} onClearZone={() => setZoneFilter(null)} onLocate={locatePerson} onTrack={setTrackOf} />
@@ -797,6 +808,7 @@ function SpacePanel({
   onTrack,
   onAction,
   onClose,
+  simpleStay,
 }: {
   entry: Entry | null;
   space: FloorMapSpace | null;
@@ -808,6 +820,7 @@ function SpacePanel({
   onTrack: (p: LocationPerson) => void;
   onAction: (a: MapAction) => void;
   onClose: () => void;
+  simpleStay: boolean;
 }) {
   const can = useCan();
   const ref = useRef<HTMLElement>(null);
@@ -871,7 +884,7 @@ function SpacePanel({
           店主或店总在「后台 → 空间台账」补上（以台账为准，不按图纸改台账），这里就显示状态。
         </Notice>
       ) : status?.kind === 'room' ? (
-        <RoomPart space={space} status={status} canOperate={can('room.operate')} canHousekeep={can('room.housekeep')} onAction={onAction} />
+        <RoomPart space={space} status={status} canOperate={can('room.operate')} canHousekeep={can('room.housekeep')} simpleStay={simpleStay} onAction={onAction} />
       ) : status?.kind === 'technician' ? (
         <SessionsPart sessions={status.sessions} now={now} canDispatch={can('technician.dispatch')} />
       ) : status?.kind === 'usage' || status?.usage ? (
@@ -884,7 +897,21 @@ function SpacePanel({
   );
 }
 
-function RoomPart({ space, status, canOperate, canHousekeep, onAction }: { space: FloorMapSpace; status: SpaceStatus; canOperate: boolean; canHousekeep: boolean; onAction: (a: MapAction) => void }) {
+function RoomPart({
+  space,
+  status,
+  canOperate,
+  canHousekeep,
+  simpleStay,
+  onAction,
+}: {
+  space: FloorMapSpace;
+  status: SpaceStatus;
+  canOperate: boolean;
+  canHousekeep: boolean;
+  simpleStay: boolean;
+  onAction: (a: MapAction) => void;
+}) {
   const r = status.room;
   if (!r) {
     return status.state === 'unlinked' ? (
@@ -902,15 +929,21 @@ function RoomPart({ space, status, canOperate, canHousekeep, onAction }: { space
       <Button key="view" size="sm" variant="primary" onClick={() => onAction({ kind: 'stay', stayId: s.id })} data-testid="floormap-stay">
         查房
       </Button>,
-      <Button key="extend" size="sm" variant="secondary" onClick={() => onAction({ kind: 'stay', stayId: s.id, action: 'extend' })} data-testid="floormap-extend">
-        续住
-      </Button>,
-      <Button key="move" size="sm" variant="secondary" onClick={() => onAction({ kind: 'stay', stayId: s.id, action: 'move' })} data-testid="floormap-move">
-        换房
-      </Button>,
-      <Button key="deposit" size="sm" variant="secondary" onClick={() => onAction({ kind: 'stay', stayId: s.id, action: 'deposit' })} data-testid="floormap-deposit">
-        押金
-      </Button>,
+    );
+    // 新版房态（simpleStay）：续住、押金、换房不做（店主 2026-12-02，docs/FRONTLINE_MERGE.md 第 3 节「房态」不补）
+    if (!simpleStay)
+      buttons.push(
+        <Button key="extend" size="sm" variant="secondary" onClick={() => onAction({ kind: 'stay', stayId: s.id, action: 'extend' })} data-testid="floormap-extend">
+          续住
+        </Button>,
+        <Button key="move" size="sm" variant="secondary" onClick={() => onAction({ kind: 'stay', stayId: s.id, action: 'move' })} data-testid="floormap-move">
+          换房
+        </Button>,
+        <Button key="deposit" size="sm" variant="secondary" onClick={() => onAction({ kind: 'stay', stayId: s.id, action: 'deposit' })} data-testid="floormap-deposit">
+          押金
+        </Button>,
+      );
+    buttons.push(
       <Button key="close" size="sm" variant="secondary" onClick={() => onAction({ kind: 'stay', stayId: s.id, action: 'close' })} data-testid="floormap-close">
         退房
       </Button>,

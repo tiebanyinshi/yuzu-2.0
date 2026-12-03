@@ -22,8 +22,8 @@ import { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/ShiftGate';
-import { DepositFields, depositProblem, guestOf, kindLabel, rateText, type DepositDraft } from './parts';
-import { dayText, minuteText, roomsKey } from './queries';
+import { DepositFields, depositProblem, kindLabel, rateText, type DepositDraft } from './parts';
+import { dayText, guestOf, minuteText, roomsKey } from '../../lib/rooms';
 
 /** 夜审提醒：今晚还有在住的全天房没挂房费；没到时刻时说明几点以后做 */
 export function AuditStrip({ board, onRun }: { board: RoomBoard; onRun?: () => void }) {
