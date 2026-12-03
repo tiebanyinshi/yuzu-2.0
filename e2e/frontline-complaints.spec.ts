@@ -1,5 +1,5 @@
 // 前端线第三波 · 客诉台账（新版，docs/FRONTLINE_COMPLAINTS.md）：8.3.18 起新版换到原地址 /crm/complaints（/crm/new/complaints 跳过来）；
-// 8.3.22 起旧版删了（店主 2026-12-03 QM9），/crm/complaints-old 跳回原地址。
+// 8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/complaints-old 跳回原地址。
 //   ① 新地址能打开：台账、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」按钮、-old 跳回原地址；侧栏「新版」一栏有「客诉台账」；
 //      别的 F 键提示键位；全程没有弹窗（只读）；
 //   ② 主流程（会登记、处理，只在门店电脑跑）：自己登记一位客人 → F2 → 敲牌号 → 1 客诉 → 写内容回车 → 「刚刚」写清、台账多一行「待处理」→
@@ -21,7 +21,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = process.env.YUZU_DEMO_PASSWORD ?? DEMO_PASSWORD;
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-// 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.22 起旧版删了
+// 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/complaints';
 const SIZES = [
   { name: '商米 D3 Pro', viewport: { width: 1920, height: 1080 } },
@@ -134,7 +134,7 @@ test.describe('前端线 · 客诉台账（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 8.3.22 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
     await page.goto(`${NEW_URL}-old`);
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('complaints-desk')).toBeVisible();

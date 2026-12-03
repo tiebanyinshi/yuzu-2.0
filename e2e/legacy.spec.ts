@@ -2,7 +2,7 @@
 //   旧账合成样例（seed-legacy-demo）导入后，ERP「费用与备用金 → 旧账对照」常显「不进正式账」；核验的数与
 //   src/server/demo/legacy-expected.json 一致；点开第 3 条里不平的日子跳到付款台账并高亮那一行；已下单物料显示原图；
 //   品牌清单的链接只放行 http(s)（超链接或格里写的网址；只写了名称的算没有链接）。
-//   8.3.22 起旧版收银台删了（店主 2026-12-03 QM9）：在旧版上测的跨日班次提醒随之删掉（收银台新版的跨日提醒见 frontline-cashier.spec.ts）。
+//   8.3.23 起旧版收银台删了（店主 2026-12-03 QM9）：在旧版上测的跨日班次提醒随之删掉（收银台新版的跨日提醒见 frontline-cashier.spec.ts）。
 // 依赖五套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。数据流程只在门店电脑尺寸执行。
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';

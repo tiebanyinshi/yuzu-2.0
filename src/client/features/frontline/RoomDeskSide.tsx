@@ -1,8 +1,8 @@
 /**
  * 前端线第二波：房态新版右栏的几块（只管显示；动作都在 RoomDeskPage 里，按钮等于按对应的键）。
  * 需求方 2026-11-30 定：点房间以后详情在右栏常驻，不弹窗。
- * 8.3.22 补（照柚子旧版房间详情）：每位客人的会员档阶、登记备注、客人偏好与前台备注；派对房的人数、备注；房内点单几单多少钱。
- * 8.3.22 第二批（docs/FRONTLINE_ROOMS.md 第 2.10 节）：预订一行带「去预约看板」，房间历史看全部、带日期，到房核对异常点房号选中那间，
+ * 8.3.23 补（照柚子旧版房间详情）：每位客人的会员档阶、登记备注、客人偏好与前台备注；派对房的人数、备注；房内点单几单多少钱。
+ * 8.3.23 第二批（docs/FRONTLINE_ROOMS.md 第 2.10 节）：预订一行带「去预约看板」，房间历史看全部、带日期，到房核对异常点房号选中那间，
  * 「结果待确认」的「去处理」那一笔（ResumeBox）；房间卡片那一片（RoomGrid）也从 RoomDeskPage 挪到这里。
  */
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -44,7 +44,7 @@ export function OrderBox({
   rows: { k: string; v: string; ok: boolean }[];
   need: string | null;
   note?: ReactNode;
-  /** 这一单的客人：客人的类别、偏好与前台备注（8.3.22，柚子旧版派钟框也显示） */
+  /** 这一单的客人：客人的类别、偏好与前台备注（8.3.23，柚子旧版派钟框也显示） */
   visitId?: number;
   children?: ReactNode;
 }) {

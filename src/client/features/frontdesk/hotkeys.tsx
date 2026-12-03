@@ -1,5 +1,5 @@
 // 打单（8.1.44）：新版发卡台、收银台共用。
-// 原来两个台的一键快捷键（8.2.1 的 DESK_HOTKEYS、选手牌、快捷键一览、组合同行框）跟着旧版两个台在 8.3.22 删了（店主 2026-12-03 QM9）；
+// 原来两个台的一键快捷键（8.2.1 的 DESK_HOTKEYS、选手牌、快捷键一览、组合同行框）跟着旧版两个台在 8.3.23 删了（店主 2026-12-03 QM9）；
 // 新版两个台的键在 frontline/issueDeskModel.ts、cashierDeskModel.ts。
 
 import type { VisitDetail } from '@shared/frontdesk';

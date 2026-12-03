@@ -97,7 +97,7 @@ export function FrontdeskPendingBanner() {
       return;
     }
     // 房态点单（回测整改 P08）到房态中心处理：打开那间房的点单面板。
-    // 8.3.22：放在客房的前面——room_order 也是 room_ 开头，原来先进了客房那一支、没带上房间（rk），到了房态认不出是哪一间
+    // 8.3.23：放在客房的前面——room_order 也是 room_ 开头，原来先进了客房那一支、没带上房间（rk），到了房态认不出是哪一间
     if (op.type === 'room_order') {
       const m = /\/rooms\/([sr]\d+)\/orders$/.exec(op.url);
       if (m) params.set('rk', m[1]!);
@@ -130,7 +130,7 @@ export function FrontdeskPendingBanner() {
       navigate(`${frontlineResumePath('clockroom')}?${params}`);
       return;
     }
-    // 登记进餐（餐厅入口、平板点的）到餐厅入口处理：那一页按原编号认得这一笔（8.3.22 以前去发卡台，发卡台接不住）
+    // 登记进餐（餐厅入口、平板点的）到餐厅入口处理：那一页按原编号认得这一笔（8.3.23 以前去发卡台，发卡台接不住）
     if (op.type === 'meal_entry') {
       navigate(diningResumePath('entry'));
       return;

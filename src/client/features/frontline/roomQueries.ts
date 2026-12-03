@@ -1,4 +1,4 @@
-// 房态中心（8.1.15，docs/ROOM_CENTER_V8115.md）的取数与提交（8.3.22 从 room-center/queries.ts 挪到这里，旧版房态删了）：看板 10 秒刷新一次（共用的 useLivePoll：页面在后台、连不上服务器时不取，
+// 房态中心（8.1.15，docs/ROOM_CENTER_V8115.md）的取数与提交（8.3.23 从 room-center/queries.ts 挪到这里，旧版房态删了）：看板 10 秒刷新一次（共用的 useLivePoll：页面在后台、连不上服务器时不取，
 // 回到页面、网络恢复时马上取），房间历史点开时取。
 // 房间动作（换房、退房、并房、拆并、维修、恢复、标待清、清洁完成）8.1.16 起带操作编号，照前台的「结果待确认」（useRoomAction）。
 
@@ -14,7 +14,7 @@ import { roomsKey } from '../../lib/rooms';
 export const roomCenterKey = ['room-center'] as const;
 /**
  * 钟房看板的缓存键：登记、续钟、换房以后让钟房跟着刷新，登记对话框按它取技师（钟房、泡池、大屏、上钟播报共用）。
- * 8.3.22 旧版钟房删了，原来在旧版钟房页里的 clockKey、useClockroom 并到这里
+ * 8.3.23 旧版钟房删了，原来在旧版钟房页里的 clockKey、useClockroom 并到这里
  */
 export const clockroomKey = ['clockroom'] as const;
 

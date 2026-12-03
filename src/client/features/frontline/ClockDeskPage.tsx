@@ -1,5 +1,5 @@
 /**
- * 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房新版。8.3.22 换到原地址 /crm/clockroom、旧版删了（店主 2026-12-03 QM9、QM10），
+ * 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房新版。8.3.23 换到原地址 /crm/clockroom、旧版删了（店主 2026-12-03 QM9、QM10），
  * /crm/new/clockroom 与 /crm/clockroom-old 跳回原地址（查询参数照带）。
  * 照「收银员工作台」demo 的钟房页整页重做，不弹窗。
  *
@@ -11,7 +11,7 @@
  * 版面：左边一张技师表（工种、排位、技师、会做、班次、状态、今日钟、叫号超时），右边「刚刚」、选中这位的详情和动作、各队下一位、钟房记录；
  * 底部左是整页唯一的输入框和一排 F 键，右是「就地问一句」。接口都用现成的（/api/clockroom 及其动作），服务端一行没动。
  *
- * 8.3.22 换到原地址之前照旧版补的（docs/FRONTLINE_MERGE.md 第 3 节「钟房」，验收单第 2.10 节）：「上钟中」「待上钟」「钟房日志」三个页签（ClockDeskBoard.tsx）、
+ * 8.3.23 换到原地址之前照旧版补的（docs/FRONTLINE_MERGE.md 第 3 节「钟房」，验收单第 2.10 节）：「上钟中」「待上钟」「钟房日志」三个页签（ClockDeskBoard.tsx）、
  * 页头今日统计、技师的性别等级与连续被退次数、顶部「结果待确认」带回（?resume=technician_state&t=）、预约到店带入派钟（?booking=，ClockDeskPending.tsx）、
  * 上钟播报的提示和链接；第二组：给空闲 / 在钟上的技师叫号、按项目分类与多个工种叠加筛、按状态排、取消休假、暂离中直接下牌与休假中停牌、
  * 休假自填原因与选不选「休完自动上牌」、休假单「去销假」（规矩在 clockDeskModel.ts）。
@@ -164,7 +164,7 @@ export function ClockDeskPage() {
 
   const [tab, setTab] = useState<TabKey>('techs');
   const [text, setText] = useState('');
-  // 筛选（8.3.22 照旧版钟房：工种、项目分类各自多选，与状态、快到钟、敲的字叠加）；按状态排
+  // 筛选（8.3.23 照旧版钟房：工种、项目分类各自多选，与状态、快到钟、敲的字叠加）；按状态排
   const [kindsPicked, setKindsPicked] = useState<string[]>([]);
   const [cats, setCats] = useState<string[]>([]);
   const [catsOpen, setCatsOpen] = useState(false);
@@ -652,7 +652,7 @@ export function ClockDeskPage() {
     clearFilters();
     setSelId(id);
   };
-  // 上钟中、待上钟两个页签（8.3.22 照旧版）：↑ ↓ 选；上钟中回车看这位技师，待上钟回车或 F5 重叫
+  // 上钟中、待上钟两个页签（8.3.23 照旧版）：↑ ↓ 选；上钟中回车看这位技师，待上钟回车或 F5 重叫
   const servingList = useMemo(() => servingOf(board), [board]);
   const waitingList = useMemo(() => waitingOf(board), [board]);
   const [servCur, setServCur] = useState(0);
@@ -668,7 +668,7 @@ export function ClockDeskPage() {
     if (!s) return no('现在没有技师在钟上');
     showTech(s.technicianId);
   };
-  // 钟房日志（8.3.22 照旧版的「钟房日志」，不弹窗）：整页的输入框里敲的字筛记录
+  // 钟房日志（8.3.23 照旧版的「钟房日志」，不弹窗）：整页的输入框里敲的字筛记录
   const logShown = events.filter((ev) => tokens.every((q) => matchesQuery(q, [ev.techNo ?? '', ev.techName ?? '', EVENT_KIND_LABELS[ev.kind], ev.text, ev.staffName])));
 
   // 顶部「结果待确认」点「去处理」过来（?resume=technician_state&t=技师，同旧版钟房）：回到技师牌、选中这位，他那一笔在右边详情里查回、原样重提或确认作废
@@ -818,7 +818,7 @@ export function ClockDeskPage() {
     document.querySelector(`[data-testid="clock-tab-${tab}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [tab]);
 
-  // 8.3.22 起在原地址，门店外壳照侧栏「钟房」的入口拦；这里再拦一次（规矩同那个入口）
+  // 8.3.23 起在原地址，门店外壳照侧栏「钟房」的入口拦；这里再拦一次（规矩同那个入口）
   if (!can('technician.dispatch')) return <Navigate to="/crm" replace />;
   if (!session.technicians) return <Notice tone="info" title="技师功能没有开启" className="m-6" />;
   if (boardQ.isError) return <LoadFailed title="钟房没取到" onRetry={() => void boardQ.refetch()} />;
@@ -847,7 +847,7 @@ export function ClockDeskPage() {
         <>
           <span className="num font-bold">{t.techNo}</span> <span className="font-semibold">{t.name}</span>
           {t.nickname && <span className="text-ink-3">「{t.nickname}」</span>}
-          {/* 性别、等级、连续被退几次（8.3.22 照旧版钟房的技师卡片） */}
+          {/* 性别、等级、连续被退几次（8.3.23 照旧版钟房的技师卡片） */}
           <span className={cn('ml-1.5 text-[12px] font-semibold', t.gender === 'female' ? 'text-clay' : 'text-lake')}>{genderText(t)}</span>
           <span className="ml-1.5 text-[12px] text-ink-3">{gradeLabel(t.grade)}</span>
           {t.rejectStreak > 0 && <span className="ml-1.5 text-[12px] font-semibold text-clay">{streakText(t)}</span>}
@@ -886,13 +886,13 @@ export function ClockDeskPage() {
         {/* 左：页签、筛选小块、技师表 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card" data-testid="clock-main">
           {/*
-            页头两行（8.3.22）：上一行标题、今日统计、去别的新版页（一行，放不下的横着滑；连一小段都放不下时换到下一行）；
+            页头两行（8.3.23）：上一行标题、今日统计、去别的新版页（一行，放不下的横着滑；连一小段都放不下时换到下一行）；
             下一行页签（一行，放不下的横着滑）
           */}
           <div className="shrink-0 border-b border-line px-4 pt-2 pb-1.5" data-testid="clock-head">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <h1 className="shrink-0 text-[16px] font-bold">钟房</h1>
-              {/* 页头今日统计（8.3.22 照旧版钟房的页头）：写全，不截断 */}
+              {/* 页头今日统计（8.3.23 照旧版钟房的页头）：写全，不截断 */}
               {board && (
                 <span className="max-w-full shrink-0 text-[12.5px] text-ink-3" data-testid="clock-today">
                   {todayText(board)}
@@ -972,7 +972,7 @@ export function ClockDeskPage() {
                 <button type="button" onClick={() => setKindsPicked([])} aria-pressed={!kindsPicked.length} className={chip(!kindsPicked.length)}>
                   全部工种 <span className="num opacity-70">{techs.length}</span>
                 </button>
-                {/* 工种可以多选（8.3.22 照旧版钟房）：选中的任一种都列出来 */}
+                {/* 工种可以多选（8.3.23 照旧版钟房）：选中的任一种都列出来 */}
                 {kinds.map((k) => (
                   <button
                     key={k}
@@ -1017,7 +1017,7 @@ export function ClockDeskPage() {
                   </button>
                 )}
               </div>
-              {/* 按可做的项目分类筛（8.3.22 照旧版钟房）：可以多选，会做其中任一类的列出来；没设可做分类的技师算全部都做 */}
+              {/* 按可做的项目分类筛（8.3.23 照旧版钟房）：可以多选，会做其中任一类的列出来；没设可做分类的技师算全部都做 */}
               {(catsOpen || cats.length > 0) && (
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-4 py-2" role="group" aria-label="按可做的项目筛选" data-testid="clock-cats">
                   <span className="mr-1 text-[12.5px] font-semibold text-ink-3">会做</span>

@@ -59,7 +59,7 @@ export const ROOM_COMMANDS: Record<string, RoomCommand> = {
   dt: 'dt',
   大厅: 'dt',
   大厅开单: 'dt',
-  // 8.3.22：房内点单记录、逐行撤点单（照柚子旧版房态的点单记录）
+  // 8.3.23：房内点单记录、逐行撤点单（照柚子旧版房态的点单记录）
   dj: 'dj',
   点单记录: 'dj',
   cd: 'cd',

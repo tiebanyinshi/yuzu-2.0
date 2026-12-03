@@ -2,7 +2,7 @@
 
 这一页是前端线（规矩见 [`FRONTLINE.md`](FRONTLINE.md)）按「收银员工作台」demo 的餐厅入口页整页重做的餐厅入口：左边此刻的餐段、这一餐的统计和今天登记的列表，右边「刚刚」「这一组」「选中的这一行」「这一页的规矩」，底部整页唯一的输入框和一排键，右下「就地问一句」「结果待确认」和「登记进餐」。只换页面：登记进餐的接口、含餐与裸票时段价的规则照旧是柚子那一套（8.2.8，[`V8228_DINING_MEALS.md`](V8228_DINING_MEALS.md)），作废照柚子的作废明细（8.0.8 退菜分级）。
 
-- 8.3.22 起旧版删了（店主 2026-12-03 QM9），`/crm/dining/entry-old` 跳回原地址。
+- 8.3.23 起旧版删了（店主 2026-12-03 QM9），`/crm/dining/entry-old` 跳回原地址。
 - **8.3.20 起换进餐饮的「餐厅入口」页签**（`FRONTLINE_MERGE.md` 第 4 节，餐饮第 1 步）：新版在 `/crm/dining/entry`（餐饮的页签行下面画，`/crm/new/mealgate` 跳过来），旧版搬到 `/crm/dining/entry-old`（新版页头「旧版」按钮进），留两周；侧栏「新版」一栏不再列。下面一条是换过去以前的样子。
 - **地址**：新版 `/crm/new/mealgate`，入口在侧栏最下面「新版」一栏的「餐厅入口」（餐饮功能开着、有「点单：在餐厅下单」才显示，同旧版入口）。直接打开新地址时没有这两样的被带回 `/crm`。旧版在原地址 `/crm/dining/entry`（点单页的「餐厅入口」页签），一点没动，新版页头的「旧版餐厅入口」点回去。
 - **页面代码**：`src/client/features/frontline/MealGateDeskPage.tsx`（页面与按键、登记整组、作废、认刷卡）、`mealGateDeskSide.tsx`（今天登记的列表和右栏几块）、`mealGateDeskModel.ts`（此刻哪一餐、下一餐几点、这一位怎么收、为什么加不进这一组、统计、作废时找那一行餐费、读卡器什么时候不读）；共用的「就地问一句」在 `deskKit.tsx`，共用的认刷卡在 `deskCard.ts`（第 2.7 节）。秒级用例 `tests/frontline-mealgate.test.ts`，浏览器用例 `e2e/frontline-mealgate.spec.ts`。
@@ -177,5 +177,5 @@
 
 ## 6. 换到原地址之前要核对的
 
-- 页顶「结果待确认」横幅（`PendingBanner.tsx`）的 `meal_entry`：8.3.22 起「去处理」到餐厅入口 `/crm/dining/entry`（以前去发卡台，那里接不住），这一页按原编号认得，打开就显示在右下（`e2e/frontline-mealgate.spec.ts`「登记响应丢失」）。
+- 页顶「结果待确认」横幅（`PendingBanner.tsx`）的 `meal_entry`：8.3.23 起「去处理」到餐厅入口 `/crm/dining/entry`（以前去发卡台，那里接不住），这一页按原编号认得，打开就显示在右下（`e2e/frontline-mealgate.spec.ts`「登记响应丢失」）。
 - 旧版在点单页的页签里（`DiningPage.tsx` 的 `entry`），换过去时点单页的「餐厅入口」页签要指到新版。

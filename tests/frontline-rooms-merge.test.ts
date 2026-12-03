@@ -1,4 +1,4 @@
-// 房态新版 8.3.22 照旧版补的（docs/FRONTLINE_MERGE.md 第 3 节「房态」、docs/FRONTLINE_ROOMS.md 第 2.10 节）的纯逻辑：
+// 房态新版 8.3.23 照旧版补的（docs/FRONTLINE_MERGE.md 第 3 节「房态」、docs/FRONTLINE_ROOMS.md 第 2.10 节）的纯逻辑：
 // 点单每样、整单写备注，派对房开单的人数，登记的开始时间，加钟换别的项目的档次与单价，点单记录里能撤的几行；
 // 第二批：选项目时问不问档次与叫法（R-9），搜客人姓名（R-10），「去处理」认哪一笔、选中哪一间（R-12），地址上的筛选（R-13），右键改房态能改成什么（R-11）。
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -306,7 +306,7 @@ describe('右键改房态能改成什么（照旧版房态的右键菜单 stateT
   });
 });
 
-// ── 8.3.22 第三批（R-17 至 R-21） ──
+// ── 8.3.23 第三批（R-17 至 R-21） ──
 
 describe('客房改房态（照旧版客房的改房态框，R-19）', () => {
   const stay = { id: 5 } as NonNullable<RoomBoardRoom['stay']>;

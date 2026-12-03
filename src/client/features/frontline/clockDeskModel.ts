@@ -1,6 +1,6 @@
 /**
- * 前端线 8.3.22：钟房新版换到原地址之前补的那几样（docs/FRONTLINE_MERGE.md 第 3 节「钟房」，验收单 docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）里
- * 不带界面的小工具。规矩都照旧版钟房（8.3.22 删了）：上钟中的倒计时、快到钟与超时，待上钟，页头今日统计，
+ * 前端线 8.3.23：钟房新版换到原地址之前补的那几样（docs/FRONTLINE_MERGE.md 第 3 节「钟房」，验收单 docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）里
+ * 不带界面的小工具。规矩都照旧版钟房（8.3.23 删了）：上钟中的倒计时、快到钟与超时，待上钟，页头今日统计，
  * 技师的性别、等级与连续被退次数，预约到店带入派钟，「结果待确认」带回处理，钟房日志里要标出来的几类；
  * 第二组：给空闲 / 在钟上的叫号，按项目分类与多个工种叠加筛、按状态排，取消休假，暂离中直接下牌、休假中停牌，休假自填原因与选不选「休完自动上牌」，休假单「去销假」。
  */
@@ -113,7 +113,7 @@ export function bookingPlan(
   return { kind: 'dispatch', tagCode: b.arrivalTagCode, itemId: b.itemId, carry };
 }
 
-// ───────────────────────── 第二组（8.3.22）：管人的几样照旧版补齐 ─────────────────────────
+// ───────────────────────── 第二组（8.3.23）：管人的几样照旧版补齐 ─────────────────────────
 
 /** 做不了时说一句为什么（就地提示，不弹窗） */
 export type Refusal = { title: string; body?: string };
@@ -128,7 +128,7 @@ const leaveFix = '到「技师管理 → 休假名册」里销假（F6 或右边
 const stoppedText = (t: Who) => `${t.techNo} 号在停牌（${t.suspendedReason ?? '没写原因'}）`;
 
 /**
- * F2 上牌还是下牌（照旧版钟房的按钮）：在牌上、暂离中（8.3.22 照旧版：暂离中直接下牌）的是下牌，
+ * F2 上牌还是下牌（照旧版钟房的按钮）：在牌上、暂离中（8.3.23 照旧版：暂离中直接下牌）的是下牌，
  * 未上牌、今天休假（上牌即取消休假）的是上牌；停用、停牌、批过的休假单、在钟上或叫了没到的做不了
  */
 export function signPlan(t: Who): 'sign_in' | 'sign_out' | Refusal {
@@ -164,7 +164,7 @@ export function leavePlan(t: Who): 'set' | 'cancel' | 'revoke' | Refusal {
   return 'set';
 }
 
-/** F10 停牌 / 复牌（8.3.22 照旧版：休假中也能停牌，停了回到未上牌）；在钟上、叫了没到的不能停牌 */
+/** F10 停牌 / 复牌（8.3.23 照旧版：休假中也能停牌，停了回到未上牌）；在钟上、叫了没到的不能停牌 */
 export function suspendPlan(t: Who): 'suspend' | 'resume' | Refusal {
   if (!t.active) return { title: `${t.techNo} 号已经停用（离职）` };
   if (t.suspendedAt) return 'resume';
@@ -179,7 +179,7 @@ export const approvedLeaveText = (t: Pick<BoardTechnician, 'approvedLeave'>) => 
 const REASON_MAX = 100;
 
 /**
- * 休假自填的原因（8.3.22 照旧版：选填）：空着就记假的类型；写了的至少 2 个字（休几天的服务端要求至少 2 个字）；
+ * 休假自填的原因（8.3.23 照旧版：选填）：空着就记假的类型；写了的至少 2 个字（休几天的服务端要求至少 2 个字）；
  * 休 1 天的记成「类型：原因」，总共不超过 100 字
  */
 export function leaveReasonProblem(reason: string, leaveType: LeaveType, days: number): string | null {

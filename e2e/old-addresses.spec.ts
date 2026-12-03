@@ -1,6 +1,6 @@
 // 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与换过去的几页（8.3.18 客诉台账、柜况；8.3.19 休闲娱乐、泡池；8.3.20 餐厅入口、沽清、吧台、上菜）；
 // 旧版先能在「原地址-old」打开（以后换页时旧版搬去那里），侧栏的权限照原入口拦；餐饮认 <页签>-old，不带页签的落到第一个能用的页签。
-// 8.3.22 起旧版删了（店主 2026-12-03 QM9、QM10）：发卡台、收银台、柜况、客诉台账、休闲娱乐、泡池、餐厅入口、沽清的 -old 跳回原地址（查询参数照带）；
+// 8.3.23 起旧版删了（店主 2026-12-03 QM9、QM10）：发卡台、收银台、柜况、客诉台账、休闲娱乐、泡池、餐厅入口、沽清的 -old 跳回原地址（查询参数照带）；
 // 房态、钟房换到原地址、旧版也删了，/crm/new/* 与 -old 一样跳回原地址。
 // 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
 import { expect, test, type Page } from '@playwright/test';
@@ -26,7 +26,7 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
   test('店长打开合并页的 -old：旧版删了的 8 页跳回原地址（查询参数照带）；发卡台、收银台侧栏只留图标', async ({ page }) => {
     await login(page, 'linlan');
     const m = await me(page);
-    // 8.3.22 删了旧版的（QM9、QM10）：-old 跳回原地址、查询参数照带，画的是新版
+    // 8.3.23 删了旧版的（QM9、QM10）：-old 跳回原地址、查询参数照带，画的是新版
     const deleted: { orig: string; root: string; needs?: keyof Me }[] = [
       { orig: '/crm/room-center', root: 'room-desk' },
       { orig: '/crm/clockroom', root: 'clock-desk', needs: 'technicians' },
@@ -70,7 +70,7 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
     await page.goto('/crm/new/cashier');
     await expect(page).toHaveURL(/\/crm\/cashier$/);
     await expect(page.getByTestId('cashier-desk')).toBeVisible();
-    // 8.3.22 换过去的两页：房态、钟房（一起换，旧版删了）；/crm/new/* 带着查询参数跳回原地址
+    // 8.3.23 换过去的两页：房态、钟房（一起换，旧版删了）；/crm/new/* 带着查询参数跳回原地址
     await page.goto('/crm/room-center');
     await expect(page.getByTestId('room-desk')).toBeVisible();
     await page.goto('/crm/new/rooms?status=free');
@@ -98,7 +98,7 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
       await page.goto('/crm/dining');
       await expect(page).toHaveURL(/\/crm\/dining\/order$/);
       await expect(page.getByTestId('dining-order')).toBeVisible();
-      // 8.3.22 起沽清的旧版删了（QM9）：-old 跳回原地址，查询参数照带
+      // 8.3.23 起沽清的旧版删了（QM9）：-old 跳回原地址，查询参数照带
       await page.goto('/crm/dining/limits-old?x=1');
       await expect(page).toHaveURL(/\/crm\/dining\/limits\?x=1$/);
       await expect(page.getByTestId('dining-tab-limits')).toHaveAttribute('aria-selected', 'true');
@@ -118,7 +118,7 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
       await expect(page).toHaveURL(/\/crm\/dining\/order$/);
       await expect(page.getByTestId('dining-tag')).toHaveValue('E2E-KEEP-01');
 
-      // 8.3.20 餐饮第 1 步：餐厅入口、沽清换成新版（8.3.22 起旧版删了，-old 跳回原地址）；吧台、上菜是新页签（没有 -old）；取餐叫号不动
+      // 8.3.20 餐饮第 1 步：餐厅入口、沽清换成新版（8.3.23 起旧版删了，-old 跳回原地址）；吧台、上菜是新页签（没有 -old）；取餐叫号不动
       const views: [string, RegExp, string][] = [
         ['/crm/dining/entry', /\/crm\/dining\/entry$/, 'mealgate-desk'],
         ['/crm/dining/entry-old', /\/crm\/dining\/entry$/, 'mealgate-desk'],

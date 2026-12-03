@@ -209,7 +209,7 @@ export const AREAS = [
       'src/server/modules/commission.ts',
       'src/client/features/technicians/**',
       'src/client/features/clockroom/**',
-      // 8.3.22 起钟房是新版（旧版删了，QM9、QM10）
+      // 8.3.23 起钟房是新版（旧版删了，QM9、QM10）
       'src/client/features/frontline/ClockDesk*',
       'src/client/features/frontline/clockDesk*',
       'src/shared/technician*.ts',
@@ -253,7 +253,7 @@ export const AREAS = [
     ],
     e2e: [
       'e2e/frontdesk*.spec.ts',
-      // 8.3.22 起旧版发卡台、收银台删了（QM9）：两个台的浏览器用例是新版的
+      // 8.3.23 起旧版发卡台、收银台删了（QM9）：两个台的浏览器用例是新版的
       'e2e/frontline-frontdesk.spec.ts',
       'e2e/frontline-cashier.spec.ts',
       'e2e/backfill.spec.ts',
@@ -292,7 +292,7 @@ export const AREAS = [
   },
   {
     name: '客房与房态中心',
-    // 8.3.22 起房态是新版（旧版 rooms/、room-center/ 删了，QM9、QM10）；收银台退房、结束使用的两个框也在这里
+    // 8.3.23 起房态是新版（旧版 rooms/、room-center/ 删了，QM9、QM10）；收银台退房、结束使用的两个框也在这里
     paths: [
       'src/server/modules/room*',
       'src/client/features/frontline/Room*',

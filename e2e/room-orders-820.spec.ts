@@ -1,5 +1,5 @@
 // 回测整改 P08（docs/YUZU_REQ_V820.md 第 9 节，回测 3-1）：后台「餐饮 → 档口与出品」里能配房态点单的分类（只读，不写库）。
-// 8.3.22 起旧版房态删了（店主 2026-12-03 QM9、QM10）：旧版房态卡片上的点单面板、点单记录里撤单那一条随之删掉——
+// 8.3.23 起旧版房态删了（店主 2026-12-03 QM9、QM10）：旧版房态卡片上的点单面板、点单记录里撤单那一条随之删掉——
 //   新版房态的房内点单（dd）、点单记录（dj）与撤点单（cd）在 frontline-rooms.spec.ts（第 2.10 节），服务端规则见 tests/room-orders.test.ts。
 // 账号：店主 linlan，密码 yuzu2026。
 import { expect, test, type Page } from '@playwright/test';

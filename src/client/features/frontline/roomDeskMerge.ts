@@ -1,6 +1,6 @@
 /**
- * 8.3.22 换到原地址之前补的（docs/FRONTLINE_MERGE.md 第 3 节「房态」，验收在 docs/FRONTLINE_ROOMS.md 第 2.10 节）：不带界面的小工具。
- * 规矩照柚子旧版房态（8.3.22 删了）：登记框的开始时间、加钟框、派对房开单、点单面板与点单记录，这里只做挑选与写法。
+ * 8.3.23 换到原地址之前补的（docs/FRONTLINE_MERGE.md 第 3 节「房态」，验收在 docs/FRONTLINE_ROOMS.md 第 2.10 节）：不带界面的小工具。
+ * 规矩照柚子旧版房态（8.3.23 删了）：登记框的开始时间、加钟框、派对房开单、点单面板与点单记录，这里只做挑选与写法。
  */
 import { tierPrice, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
@@ -77,7 +77,7 @@ export const canVoidOrder = (o: Pick<RoomOrderView, 'outlet'>, can: (p: Permissi
 export const voidableLines = (h: Pick<RoomOrderHistory, 'orders'>, can: (p: Permission) => boolean): { o: RoomOrderView; l: RoomOrderLineView }[] =>
   h.orders.filter((o) => o.visitOpen && canVoidOrder(o, can)).flatMap((o) => o.lines.filter((l) => l.status === 'posted').map((l) => ({ o, l })));
 
-// ── 地址上的筛选（R-13）：照柚子旧版房态（8.3.22 删了）认的那几样 ──
+// ── 地址上的筛选（R-13）：照柚子旧版房态（8.3.23 删了）认的那几样 ──
 
 /** 「全部」页签 */
 export const ALL_TABS = 'all';
@@ -179,7 +179,7 @@ export function roomsByGuestName(rooms: readonly RoomCard[], tok: string): RoomC
   return rooms.filter((r) => r.guests.some((g) => hit(g.guest)) || hit(r.guestText) || hit(r.hotel?.stay?.guestLabel));
 }
 
-// ── 改房态（R-11）：照柚子旧版房态的右键菜单（8.3.22 从 room-center/RoomStateMenu.tsx 挪到这里，新旧两版共用） ──
+// ── 改房态（R-11）：照柚子旧版房态的右键菜单（8.3.23 从 room-center/RoomStateMenu.tsx 挪到这里，新旧两版共用） ──
 
 /** 右键菜单里能选的目标房态（按这间房现在的状态给）；空的说明为什么不能改（客房的另见 hotelStateTargets） */
 export function stateTargets(room: RoomCard): { key: 'cleaned' | 'restore' | 'dirty' | 'maintenance'; label: string }[] {

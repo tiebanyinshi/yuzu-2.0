@@ -69,7 +69,7 @@ export interface UsageResume {
 
 /**
  * board：客房的房态看板（只用它的房间；客房功能没开时给一个空的）。
- * 8.3.22 新版房态也用它（从 rooms/ 挪到这里）：onSelect 点开一间时告诉页面是哪个空间；simpleStay 在住的客房只放查房、退房（新版不做续住、押金、换房）
+ * 8.3.23 新版房态也用它（从 rooms/ 挪到这里）：onSelect 点开一间时告诉页面是哪个空间；simpleStay 在住的客房只放查房、退房（新版不做续住、押金、换房）
  */
 export function FloorMapView({
   board,

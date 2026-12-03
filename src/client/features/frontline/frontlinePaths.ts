@@ -39,7 +39,7 @@ export interface MergePage {
   readonly oldPerm: readonly Permission[];
   /** 「结果待确认」横幅去新版处理（新版认得横幅带来的 resume 以后才设） */
   readonly resumeOnNew?: boolean;
-  /** 旧版删了（8.3.22 起，QM9）：「原地址-old」跳回原地址，横幅去原地址，不再算旧版地址 */
+  /** 旧版删了（8.3.23 起，QM9）：「原地址-old」跳回原地址，横幅去原地址，不再算旧版地址 */
   readonly oldDeleted?: boolean;
 }
 /** 餐饮几页：换没换看 diningTabs.ts */
@@ -60,10 +60,10 @@ export type FrontlinePage = MergePage | DiningPageEntry | StayPage;
 export type MergeKey = 'frontdesk' | 'cashier' | 'rooms' | 'clockroom' | 'leisure' | 'complaints' | 'locker' | 'pool';
 
 export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
-  // 8.3.21 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「发卡台」「收银台」；两页一起换：发卡台去掉的由收银台做）；8.3.22 旧版删了（QM9）
+  // 8.3.21 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「发卡台」「收银台」；两页一起换：发卡台去掉的由收银台做）；8.3.23 旧版删了（QM9）
   frontdesk: { kind: 'merge', newAt: '/crm/new/frontdesk', orig: '/crm/frontdesk', switched: true, oldPerm: ['frontdesk.read'], oldDeleted: true },
   cashier: { kind: 'merge', newAt: '/crm/new/cashier', orig: '/crm/cashier', switched: true, oldPerm: ['frontdesk.read'], oldDeleted: true },
-  // 8.3.22 换过去、旧版删了（店主 2026-12-03 QM9、QM10；新版不做的见 docs/FRONTLINE_ROOMS.md 第 6 节）。
+  // 8.3.23 换过去、旧版删了（店主 2026-12-03 QM9、QM10；新版不做的见 docs/FRONTLINE_ROOMS.md 第 6 节）。
   // 新版认得横幅带来的房间、使用单、房间动作、房态点单（第 2.10 节 R-12）
   rooms: {
     kind: 'merge',
@@ -74,7 +74,7 @@ export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
     oldPerm: ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
     oldDeleted: true,
   },
-  // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节），8.3.22 换过去、旧版删了（QM9、QM10）；
+  // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节），8.3.23 换过去、旧版删了（QM9、QM10）；
   // 新版认得横幅带来的技师「结果待确认」（停牌、复牌、休假、调排位，?resume=technician_state&t=）
   clockroom: {
     kind: 'merge',
@@ -85,9 +85,9 @@ export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
     resumeOnNew: true,
     oldDeleted: true,
   },
-  // 8.3.19 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「休闲娱乐」「泡池」）；8.3.22 旧版删了（QM9）
+  // 8.3.19 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「休闲娱乐」「泡池」）；8.3.23 旧版删了（QM9）
   leisure: { kind: 'merge', newAt: '/crm/new/leisure', orig: '/crm/leisure', switched: true, oldPerm: ['room.operate'], oldDeleted: true },
-  // 8.3.18 换过去（店主 2026-12-02：这两页不用补，QM2）；8.3.22 旧版删了（QM9）
+  // 8.3.18 换过去（店主 2026-12-02：这两页不用补，QM2）；8.3.23 旧版删了（QM9）
   complaints: { kind: 'merge', newAt: '/crm/new/complaints', orig: '/crm/complaints', switched: true, oldPerm: ['frontdesk.complaints'], oldDeleted: true },
   locker: { kind: 'merge', newAt: '/crm/new/lockers', orig: '/crm/lockers', switched: true, oldPerm: ['frontdesk.read'], oldDeleted: true },
   pool: { kind: 'merge', newAt: '/crm/new/pool', orig: '/crm/pool', switched: true, oldPerm: ['technician.dispatch'], oldDeleted: true },

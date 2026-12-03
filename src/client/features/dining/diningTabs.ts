@@ -21,7 +21,7 @@ export interface DiningTab {
   readonly oldKey?: `${DiningTabKey}-old`;
   /** 「结果待确认」横幅去新版处理（D5：桌台换新以前必须是 true） */
   readonly resumeOnNew?: boolean;
-  /** 旧版删了（8.3.22 起，QM9）：<页签>-old 还认得，跳回原地址；旧版地址、横幅都是原地址 */
+  /** 旧版删了（8.3.23 起，QM9）：<页签>-old 还认得，跳回原地址；旧版地址、横幅都是原地址 */
   readonly oldDeleted?: boolean;
 }
 
@@ -34,7 +34,7 @@ export const DINING_TABS: readonly DiningTab[] = [
     label: '餐厅入口',
     perms: ['dining.orderRestaurant'],
     subtitle: '刷手牌登记进餐：含餐的这一餐抵扣成 0，裸票按时段价记在手牌上；登记了的客人点餐厅的菜不另收，最后在前台结账',
-    // 8.3.20 换成新版（餐饮第 1 步，FRONTLINE_MERGE.md 第 4 节）；8.3.22 旧版删了（QM9）
+    // 8.3.20 换成新版（餐饮第 1 步，FRONTLINE_MERGE.md 第 4 节）；8.3.23 旧版删了（QM9）
     impl: 'new',
     oldKey: 'entry-old',
     oldDeleted: true,
@@ -60,7 +60,7 @@ export const DINING_TABS: readonly DiningTab[] = [
     subtitle: '水吧今天制作中、请取餐的号（5 秒刷新），可以放在水吧门口的大屏上；客人扫小票二维码也能看自己的进度',
     impl: 'old',
   },
-  // 8.3.20 换成新版（餐饮第 1 步）：照新版的规矩（需求方 12-01 定）有点单权限的也能看，改要厨房出品；8.3.22 旧版删了（QM9）
+  // 8.3.20 换成新版（餐饮第 1 步）：照新版的规矩（需求方 12-01 定）有点单权限的也能看，改要厨房出品；8.3.23 旧版删了（QM9）
   {
     key: 'limits',
     label: '沽清',

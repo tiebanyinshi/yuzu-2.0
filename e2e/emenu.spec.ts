@@ -543,7 +543,7 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
         expect(k.postedByName).toBe(clerk.displayName);
         expect(k.tagCode).toBe(tag);
       }
-      // （原来在旧版发卡台的账单上再看一眼，8.3.22 随旧版删了，店主 2026-12-03 QM9；账单明细上面已经按接口核对）
+      // （原来在旧版发卡台的账单上再看一眼，8.3.23 随旧版删了，店主 2026-12-03 QM9；账单明细上面已经按接口核对）
 
       // ⑩ 沽清：厨房把柠檬茶设成沽清，平板刷新后标「已售罄」、加号点不了；这一次点餐（手牌、桌号）刷新后还在
       await send(page, 'put', `/api/kitchen/limits/${teaItem}`, { remaining: 0 });

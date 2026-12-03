@@ -51,7 +51,7 @@ export function DiningPage() {
   const hit = tab ? resolveDiningTab(tab) : { tab: tabs[0]!, old: false };
   const current = hit ? tabs.find((t) => t.key === hit.tab.key) : undefined;
   if (!current) return <Navigate to="/crm/dining" replace />;
-  // 旧版删了的（8.3.22 起餐厅入口、沽清，QM9）：<页签>-old 跳回原地址，查询参数照带（书签、站内通知里还有）
+  // 旧版删了的（8.3.23 起餐厅入口、沽清，QM9）：<页签>-old 跳回原地址，查询参数照带（书签、站内通知里还有）
   if (hit!.old && current.oldDeleted) return <Navigate to={{ pathname: diningTabPath(current.key), search, hash }} replace />;
   // 这一页画旧版吗：没换的页签、或者换了以后的 <页签>-old（换页的 PR 在下面挂新版）
   const showOld = current.impl === 'old' || hit!.old;

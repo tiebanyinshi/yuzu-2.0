@@ -17,7 +17,7 @@ export function CashierDeskBanners({ backfill }: { backfill: ReturnType<typeof u
         <div data-no-swipe data-testid="cashier-backfill">
           <BackfillBar />
           {backfill.state.mode !== 'supplement' && (
-            // 发卡台不补「补录纸质单」（店主 2026-12-02），8.3.22 起旧版发卡台也删了（QM9）：接待照此刻登记
+            // 发卡台不补「补录纸质单」（店主 2026-12-02），8.3.23 起旧版发卡台也删了（QM9）：接待照此刻登记
             <p className="mt-1 px-1 text-[12px] text-ink-3">在这里补单、加项目、结账按纸质单上的时间登记；发卡台的接待不按纸质单时间登记，照此刻登记。</p>
           )}
         </div>

@@ -1,6 +1,6 @@
 // 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md 第 4、5 节）：页面地址的登记与推导、「原地址-old」的侧栏权限、
 // 餐饮页签的登记。把某一格翻过来，地址照规则走。
-// 8.3.22（店主 2026-12-03 QM9、QM10）：已在 -old 的 8 页旧版删了，房态、钟房换到原地址、旧版也删了——旧版地址记原地址、
+// 8.3.23（店主 2026-12-03 QM9、QM10）：已在 -old 的 8 页旧版删了，房态、钟房换到原地址、旧版也删了——旧版地址记原地址、
 // -old 不再算旧版地址（App.tsx 让它跳回原地址）、横幅去原地址。合并页都没有旧版了，-old 的推导用翻过来的登记核对。
 import { describe, expect, it } from 'vitest';
 import type { Permission } from '../src/shared/permissions';
@@ -40,7 +40,7 @@ const TODAY_FRONT = {
   screens: '/crm/new/screens',
   bar: '/crm/dining/bar',
 };
-// 旧版删了的合并页（8.3.22）：没有旧版，记原地址
+// 旧版删了的合并页（8.3.23）：没有旧版，记原地址
 const TODAY_LEGACY = {
   frontdesk: '/crm/frontdesk',
   cashier: '/crm/cashier',
@@ -59,19 +59,19 @@ const TODAY_LEGACY = {
   screens: '/crm/announcer',
   bar: '/crm/dining/pickup',
 };
-/** 8.3.22 删了旧版的合并页：全部 8 页（餐厅入口、沽清在餐饮页签上） */
+/** 8.3.23 删了旧版的合并页：全部 8 页（餐厅入口、沽清在餐饮页签上） */
 const DELETED: readonly MergeKey[] = ['frontdesk', 'cashier', 'rooms', 'clockroom', 'leisure', 'complaints', 'locker', 'pool'];
 
 /** 把一格翻回「旧版还在」：switched 给 false 是还没换，给 true 是换了、旧版在 -old */
 const keepOld = (key: MergeKey, switched: boolean): Record<FrontlineKey, FrontlinePage> => ({ ...FRONTLINE_PAGES, [key]: { ...MERGE_PAGES[key], switched, oldDeleted: false } });
 const flipDining = (key: DiningTab['key'], extra: Partial<DiningTab> = {}): DiningTab[] => DINING_TABS.map((t) => (t.key === key ? { ...t, impl: 'new' as const, ...extra } : t));
 
-describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台，8.3.22 房态、钟房）', () => {
+describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台，8.3.23 房态、钟房）', () => {
   it('推导出来的新版、旧版地址：没换的与原来逐项相同，换了的新版在原地址、旧版在 -old；旧版删了的旧版地址记原地址', () => {
     expect(FRONTLINE_PATHS).toEqual(TODAY_FRONT);
     expect(LEGACY_PATHS).toEqual(TODAY_LEGACY);
     // 8.3.18 换过去的：客诉台账、柜况（不用补，QM2）；8.3.19：休闲娱乐、泡池（补齐以后换）；
-    // 8.3.20（餐饮第 1 步）：餐厅入口、沽清换进原页签，吧台、平板上菜搬进餐饮的新页签；8.3.21：发卡台、收银台（一起换）；8.3.22：房态、钟房（一起换）
+    // 8.3.20（餐饮第 1 步）：餐厅入口、沽清换进原页签，吧台、平板上菜搬进餐饮的新页签；8.3.21：发卡台、收银台（一起换）；8.3.23：房态、钟房（一起换）
     expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual([
       'frontdesk',
       'cashier',
@@ -88,7 +88,7 @@ describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19
     ]);
   });
 
-  it('-old 地址只给旧版还在的合并页：8.3.22 起一页都没有了（大屏不合并、餐饮按页签）；只留图标的页：发卡台、收银台的原地址，点单', () => {
+  it('-old 地址只给旧版还在的合并页：8.3.23 起一页都没有了（大屏不合并、餐饮按页签）；只留图标的页：发卡台、收银台的原地址，点单', () => {
     expect([...OLD_ADDRESSES.keys()]).toEqual([]);
     expect(new Set(ICON_ONLY_PAGES)).toEqual(new Set(['/crm/frontdesk', '/crm/cashier', '/crm/new/order']));
     // 旧版删了的：-old 不再算旧版地址（App.tsx 里跳回原地址）
@@ -110,7 +110,7 @@ describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19
     expect(MERGE_PAGES.rooms.oldDeleted).toBe(MERGE_PAGES.clockroom.oldDeleted);
   });
 
-  it('翻一格（推导的规矩还在，8.3.24 才收 -old）：旧版还在、没换的新版在 /crm/new/*、旧版在原地址；换了的新版在原地址、旧版在 -old；别的页不动', () => {
+  it('翻一格（推导的规矩还在，8.3.25 才收 -old）：旧版还在、没换的新版在 /crm/new/*、旧版在原地址；换了的新版在原地址、旧版在 -old；别的页不动', () => {
     const before = derivePaths(keepOld('rooms', false));
     expect(before.FRONTLINE_PATHS.rooms).toBe('/crm/new/rooms');
     expect(before.LEGACY_PATHS.rooms).toBe('/crm/room-center');
@@ -125,7 +125,7 @@ describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19
     expect(isSwitched('rooms', keepOld('rooms', true))).toBe(true);
   });
 
-  it('发卡台、收银台、房态、钟房旧版删了（8.3.22）：「结果待确认」横幅去原地址（新版）；餐厅入口、沽清的也是', () => {
+  it('发卡台、收银台、房态、钟房旧版删了（8.3.23）：「结果待确认」横幅去原地址（新版）；餐厅入口、沽清的也是', () => {
     expect(frontlineResumePath('frontdesk')).toBe('/crm/frontdesk');
     expect(frontlineResumePath('cashier')).toBe('/crm/cashier');
     expect(frontlineResumePath('rooms')).toBe('/crm/room-center');
@@ -208,7 +208,7 @@ describe('餐饮页签的登记', () => {
     ]);
     // 换成新版的：餐厅入口、沽清（换进原页签），上菜、吧台（生来就是新版）
     expect(DINING_TABS.filter((t) => t.impl === 'new').map((t) => t.key)).toEqual(['entry', 'serve', 'bar', 'limits']);
-    // 8.3.22 旧版删了的：餐厅入口、沽清（-old 还认得，餐饮页跳回原地址）
+    // 8.3.23 旧版删了的：餐厅入口、沽清（-old 还认得，餐饮页跳回原地址）
     expect(DINING_TABS.filter((t) => t.oldDeleted).map((t) => t.key)).toEqual(['entry', 'limits']);
   });
 

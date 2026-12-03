@@ -1,5 +1,5 @@
 // 8.1.16 浏览器验收：技师（《浴族系统需求汇总》技师 1–3，docs/TECHNICIANS_V8115.md）。
-//   ① 钟房里没有播报条（8.3.22 起钟房是新版、旧版删了，店主 2026-12-03 QM9、QM10：旧版钟房的搜索、按类型与项目叠加筛、按状态排那两步删了，
+//   ① 钟房里没有播报条（8.3.23 起钟房是新版、旧版删了，店主 2026-12-03 QM9、QM10：旧版钟房的搜索、按类型与项目叠加筛、按状态排那两步删了，
 //      新版的在 frontline-clockroom.spec.ts，C-16、C-17）；
 //   ② 上钟播报（回测整改起是单独的页面）：另一台终端在播时本机不出声 → 由本机接管 → 音量、试音、静音（静音时写明、没念的条数）、取消静音以后手动叫号照常念、重播 →
 //      不由本机播报。语音换成浏览器里记录调用的假实现（不真的出声）；
@@ -156,7 +156,7 @@ test.describe('8.1.16 技师：钟房搜索筛选、上钟播报、技师管理'
       await send(page, 'post', '/api/clockroom/announcer', { action: 'claim', clientId: 'e2e-other-terminal', label: 'E2E 另一台' });
       await page.goto('/crm');
       await clickNav(page, '钟房');
-      // 回测整改 P03：钟房里没有播报条了（在「技师 → 上钟播报」），只有一条提示（8.3.22 起钟房是新版，旧版删了）
+      // 回测整改 P03：钟房里没有播报条了（在「技师 → 上钟播报」），只有一条提示（8.3.23 起钟房是新版，旧版删了）
       await expect(page.getByTestId('clock-desk')).toBeVisible();
       await expect(page.getByTestId('announcer-bar')).toHaveCount(0);
       await expect(page.getByTestId('clock-announcer-moved')).toBeVisible();
@@ -317,7 +317,7 @@ test.describe('8.1.16 技师：钟房搜索筛选、上钟播报、技师管理'
       expect(t2).toMatchObject({ state: 'leave', position: null });
       expect(t2.approvedLeave?.id).toBe(leave.id);
 
-      // 8.3.22 起钟房是新版（旧版删了）：批过的休假单在新钟房里不能直接上牌、写「去销假」，在 frontline-clockroom.spec.ts（第二组）核对
+      // 8.3.23 起钟房是新版（旧版删了）：批过的休假单在新钟房里不能直接上牌、写「去销假」，在 frontline-clockroom.spec.ts（第二组）核对
 
       await page.goto('/crm/technicians/leaves');
       await page.getByTestId('tech-leaves-filter-all').click();

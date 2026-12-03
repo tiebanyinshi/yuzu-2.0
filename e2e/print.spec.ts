@@ -175,7 +175,7 @@ test.describe('打印', () => {
     await popup.close().catch(() => {});
   });
 
-  // 旧版收银台结账记录里的「打印」8.3.22 随旧版收银台删了（店主 2026-12-03 QM9）
+  // 旧版收银台结账记录里的「打印」8.3.23 随旧版收银台删了（店主 2026-12-03 QM9）
   test('入口：交班页的「打印」在新窗口打开打印页', async ({ page }) => {
     await login(page, 'chenyin');
     const found = await checkouts(page).catch(() => null);

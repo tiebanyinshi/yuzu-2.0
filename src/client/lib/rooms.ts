@@ -1,4 +1,4 @@
-// 客房的数据（S7）：8.3.22 从 features/rooms/queries.ts 挪来（旧版客房与房态删了），新版房态、收银台退房、平面图、后台、OTA、经营看板共用。
+// 客房的数据（S7）：8.3.23 从 features/rooms/queries.ts 挪来（旧版客房与房态删了），新版房态、收银台退房、平面图、后台、OTA、经营看板共用。
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { RoomKind, RoomsAdmin, RoomsReport, StayCheckoutPreview, StayDetail } from '@shared/rooms';
 import { api } from './api';
@@ -32,7 +32,7 @@ export const useRoomsReport = (from: string, to: string, enabled = true, scopeQ 
 /** 「几点几分」：规则里的第几分钟 */
 export const minuteText = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
-/** 房价的写法：「¥288 / 晚」「¥60 / 小时」「¥98 / 段（3 小时）」（8.3.22 从旧版 features/rooms/parts.tsx 挪来） */
+/** 房价的写法：「¥288 / 晚」「¥60 / 小时」「¥98 / 段（3 小时）」（8.3.23 从旧版 features/rooms/parts.tsx 挪来） */
 export function rateText(kind: RoomKind, price: number, blockMinutes: number | null) {
   const yuan = `¥${(price / 100).toFixed(2).replace(/\.00$/, '')}`;
   if (kind === 'daily') return `${yuan} / 晚`;

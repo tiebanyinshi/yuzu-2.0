@@ -1,5 +1,5 @@
 // 前端线 8.3.0 · 收银台（新版，docs/FRONTLINE.md）：8.3.21 起新版换到原地址 /crm/cashier（/crm/new/cashier 跳过来）；
-//   8.3.22 起旧版删了（店主 2026-12-03 QM9），/crm/cashier-old 跳回原地址。
+//   8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/cashier-old 跳回原地址。
 //   ① 原地址能打开，三栏（团队手牌、消费明细、小票）、命令栏、结账区都在；侧栏「新版」一栏不再列，
 //      页头能跳去另外两页新版，没有「旧版」按钮、-old 跳回原地址；没有前台权限的账号进不去；
 //   ② 只读的操作：敲牌号回车打开一张在店手牌，应收是关键金额（[data-money="key"]）；F4 / F3 就地问一句、Esc 一层层退；
@@ -34,7 +34,7 @@ const PASSWORD = 'yuzu2026';
  * 原来按 40 毫秒敲牌号，页面画得快的时候会被当成刷卡（后两个字被拦下、回车读成一张卡），所以人手敲按 90 毫秒
  */
 const HAND_DELAY = 90;
-// 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.22 起旧版删了
+// 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/cashier';
 
 /** 三台目标设备的四个尺寸（docs/DEVICES.md） */
@@ -184,7 +184,7 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('cashier-desk')).toBeVisible();
 
-    // 8.3.22 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
     await expect(page.getByTestId('cashier-old')).toHaveCount(0);
     await page.goto(`${NEW_URL}-old`);
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));

@@ -32,7 +32,7 @@ import { lazyPage } from './lib/lazyPage';
 const CashierDeskPage = lazyPage(() => import('./features/frontline/CashierDeskPage').then((m) => m.CashierDeskPage));
 const IssueDeskPage = lazyPage(() => import('./features/frontline/IssueDeskPage').then((m) => m.IssueDeskPage));
 const OrderDeskPage = lazyPage(() => import('./features/frontline/OrderDeskPage').then((m) => m.OrderDeskPage));
-// 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新（8.3.22 换到原地址，旧版删了）
+// 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新（8.3.23 换到原地址，旧版删了）
 const ClockDeskPage = lazyPage(() => import('./features/frontline/ClockDeskPage').then((m) => m.ClockDeskPage));
 const RoomDeskPage = lazyPage(() => import('./features/frontline/RoomDeskPage').then((m) => m.RoomDeskPage));
 // 前端线第三波第 1 组：休闲娱乐、沽清整页换新，先放 /crm/new/*
@@ -299,7 +299,7 @@ function KeepQueryNavigate({ to }: { to: string }) {
 }
 
 /**
- * 旧版删了的合并页（8.3.22 起，店主 2026-12-03 QM9；frontlinePaths.ts 里 oldDeleted）：原地址是新版，
+ * 旧版删了的合并页（8.3.23 起，店主 2026-12-03 QM9；frontlinePaths.ts 里 oldDeleted）：原地址是新版，
  * 「原地址-old」与 /crm/new/* 都跳回原地址（查询参数照带：书签、站内通知、「结果待确认」里还有旧地址）
  */
 function replacedRoutes(key: MergeKey, newPage: ReactNode): RouteObject[] {
@@ -534,7 +534,7 @@ const router = createBrowserRouter([
       {
         element: <DeskLayout />,
         children: [
-          // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.22 旧版删了，-old 跳回原地址
+          // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.23 旧版删了，-old 跳回原地址
           ...replacedRoutes('frontdesk', <IssueDeskPage />),
           ...replacedRoutes('cashier', <CashierDeskPage />),
           { path: 'new/order', element: <OrderDeskPage /> },
@@ -546,10 +546,10 @@ const router = createBrowserRouter([
       ...replacedRoutes('complaints', <ComplaintDeskPage />),
       // 收银申请（8.2.30，docs/V8230_CASHIER.md 第 2 节）：没权限的收银员申请退款、反结账，值班经理批准或驳回
       { path: 'cashier-requests', element: <CashierRequestsPage /> },
-      // 前端线第二波：钟房、房态的新版（两页一起换；8.3.22 换到原地址、旧版删了，QM9、QM10）
+      // 前端线第二波：钟房、房态的新版（两页一起换；8.3.23 换到原地址、旧版删了，QM9、QM10）
       ...replacedRoutes('clockroom', <ClockDeskPage />),
       ...replacedRoutes('rooms', <RoomDeskPage />),
-      // 前端线第三波第 1 组：休闲娱乐、沽清的新版（8.3.22 旧版删了）
+      // 前端线第三波第 1 组：休闲娱乐、沽清的新版（8.3.23 旧版删了）
       ...replacedRoutes('leisure', <LeisureDeskPage />),
       newAtRoute('soldout', <SoldoutDeskPage />),
       newAtRoute('mealgate', <MealGateDeskPage />),

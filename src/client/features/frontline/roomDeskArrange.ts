@@ -1,8 +1,8 @@
 /**
  * 房态新版（RoomDeskPage）的「这一单」：刷了手牌以后一步步定项目、房间、技师，回车派钟（或先开房候排）。
- * 8.3.22 从页面里拿出来（页面文件快到 1500 行的上限）；算法照柚子的登记框（room-center/RegisterDialog.tsx），后端还会再核一遍。
+ * 8.3.23 从页面里拿出来（页面文件快到 1500 行的上限）；算法照柚子的登记框（room-center/RegisterDialog.tsx），后端还会再核一遍。
  * 正在安排时的 F 键：F2 选技师、F3 出单员、F4 档次、F5 过夜、F6 开始时间、F7 备注。
- * 8.3.22 照旧版登记框补的（docs/FRONTLINE_ROOMS.md 第 2.10 节）：选了双价项目问专业价 / 资深价（跟技师等级走时只派这一档的技师）、
+ * 8.3.23 照旧版登记框补的（docs/FRONTLINE_ROOMS.md 第 2.10 节）：选了双价项目问专业价 / 资深价（跟技师等级走时只派这一档的技师）、
  * 选填的备注（F7）、开始时间（F6）。
  */
 import { useMemo, useState } from 'react';
@@ -44,7 +44,7 @@ export type Order = {
   seller: RoomSellerLookup | null;
   tier: PriceTier | null;
   overnight: boolean;
-  /** 开始时间（8.3.22，照柚子旧版登记框；登记默认稍后上钟，照新版，店主 2026-12-03）：ago 是「已经开始了」的几分钟前 */
+  /** 开始时间（8.3.23，照柚子旧版登记框；登记默认稍后上钟，照新版，店主 2026-12-03）：ago 是「已经开始了」的几分钟前 */
   start: RoomStartMode;
   ago: number;
   /** 登记的备注（选填，F7；照柚子旧版登记框，例如客人的偏好） */
@@ -206,7 +206,7 @@ export function useArrange(c: ArrangeCtx) {
     setOrder({ ...order, overnight: !order.overnight });
     no(order.overnight ? '改回不过夜' : '记为过夜：客人做完在房里过夜，卡片上会标「过夜」');
   };
-  /** F6 开始时间（8.3.22，照柚子旧版登记框）：稍后上钟 / 现在开始 / 已经开始了（几分钟前）；到房核对开着、候排的一律稍后上钟 */
+  /** F6 开始时间（8.3.23，照柚子旧版登记框）：稍后上钟 / 现在开始 / 已经开始了（几分钟前）；到房核对开着、候排的一律稍后上钟 */
   const pickStart = async () => {
     if (!order) return;
     if (c.board?.tagCheck) return no('店里开了到房核对，开始时间不另选', '技师到房与客人当面核对手牌（技师自己填牌号）后开始计时');
@@ -237,7 +237,7 @@ export function useArrange(c: ArrangeCtx) {
     const why = startProblem(v, tech);
     no(why ?? `开始时间：${ROOM_START_LABELS[v]}`, why ? '换一位空闲的技师，或按 F6 换开始时间' : '再按 F6 能改');
   };
-  /** F7 备注（8.3.22，照柚子旧版登记框的选填备注）：记在这次登记上，房间详情里写「备注：……」 */
+  /** F7 备注（8.3.23，照柚子旧版登记框的选填备注）：记在这次登记上，房间详情里写「备注：……」 */
   const pickNote = async () => {
     if (!order) return;
     const v = await askNote(kit, `备注 · 手牌 ${order.guest.tagCode}`, `例如客人的偏好${order.note ? `（现在：${order.note}）` : ''}`);

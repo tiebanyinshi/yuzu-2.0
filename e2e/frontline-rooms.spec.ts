@@ -1,5 +1,5 @@
 // 重点观察：选房时读卡器首位停顿导致误选；到期 2027-01-16；来源 PR #115
-// 前端线第二波 · 房态（新版，docs/FRONTLINE_ROOMS.md）：8.3.22 起换到原地址 /crm/room-center、旧版删了（店主 2026-12-03 QM9、QM10），
+// 前端线第二波 · 房态（新版，docs/FRONTLINE_ROOMS.md）：8.3.23 起换到原地址 /crm/room-center、旧版删了（店主 2026-12-03 QM9、QM10），
 //   /crm/new/rooms 与 /crm/room-center-old 跳回原地址。
 //   ① 原地址能打开：三块（房型页签与卡片、右边一栏、底部整页唯一的输入框与一排 F 键）都在，F 键是 demo 的键位；页头没有「旧版」按钮；
 //      侧栏「新版」一栏不再列；敲一样都对不上的有提示；jl（安排记录）提示「暂未开放」（只读）；
@@ -10,16 +10,16 @@
 //      开一单、卡号不留在框里、没有「没有找到」；同一单再滴「本次已刷」；问房间时滴卡不读（以 1 开头的卡号慢滴也不按下选项）；
 //      空牌写「没有在店的客人」；没绑的提示去手牌池绑；8 位数字按人手的速度敲照旧走敲字的流程；
 //      派钟后 F5 到房核对时滴客人的牌（快的读卡器）= 填对牌号，开始计时；走完解绑、房间收拾成空闲、这位客人撤销来访，可重复执行。
-//   ⑤ 8.3.22 换到原地址之前补的（docs/FRONTLINE_ROOMS.md 第 2.10 节，只在门店电脑跑；这条用例里先关到房核对，走完恢复）：
+//   ⑤ 8.3.23 换到原地址之前补的（docs/FRONTLINE_ROOMS.md 第 2.10 节，只在门店电脑跑；这条用例里先关到房核对，走完恢复）：
 //      这一单里看得到客人的前台备注；F6「已经开始了 · 5 分钟前」带着开始时刻提交（客人刚入场，柚子按「比入场还早」拒绝）、
 //      F6「现在开始」派钟即计时；F2 加钟敲别的项目、问过夜；候排（接口登记、带登记备注）的详情写备注，回车排技师敲 #工号 = 点钟；
 //   ⑥ 同上：专用派对房（三层 Q396）回车开单填人数、备注；dd 点水吧写每样备注与整单备注；dj 点单记录、cd 撤这一行；cf 撤单回到空闲。
-//   ⑦ 8.3.22 第二批（第 2.10 节 R-8 起）：只读的每个尺寸都跑——「去处理」：本机放 11 类待确认记录（假的编号，只查回不提交），带横幅的参数进来，
+//   ⑦ 8.3.23 第二批（第 2.10 节 R-8 起）：只读的每个尺寸都跑——「去处理」：本机放 11 类待确认记录（假的编号，只查回不提交），带横幅的参数进来，
 //      右栏列出这一笔、地址上的参数去掉，选中那间房的详情里已经列着的不重复列，进来时已经没有这一笔的提示一句；地址上的 ?status= ?tab=party 照旧版认、
 //      点掉写回地址；房间历史带日期、「看全部」；有预订的房间详情里有「去预约看板」（库里此刻有才查）。
 //      改数据的只在门店电脑跑：右键改房态（选了马上生效、说明写「右键设置房态」）、ft 清洁完成、F10 标待清写说明、F11 维修后回车恢复使用写说明，
 //      房间历史里有这两句说明；专用派对房今天订一场看「去预约看板」（走完取消）；「去处理」里确认作废（会在库里记一条作废的编号）。完整流程里到房核对异常的房号点了选中那间（被状态筛选挡住的放开）。
-//   ⑧ 8.3.22 第三批（第 2.10 节 R-17 起）：只读的每个尺寸都跑——?view=map 是平面图、写回地址、pm 与「房间卡片 / 平面图」来回换（卡片视图整页一个输入框）；
+//   ⑧ 8.3.23 第三批（第 2.10 节 R-17 起）：只读的每个尺寸都跑——?view=map 是平面图、写回地址、pm 与「房间卡片 / 平面图」来回换（卡片视图整页一个输入框）；
 //      房号倒序记在这台设备上（刷新还是倒序，点回恢复）；地址上的 ?booking= 对不上的提示并从地址上去掉；
 //      刷卡不按半截卡号误选（v8.3.21 体检）：卡号前几位正好是一张在店客人的牌号，快的（8 毫秒）、慢的（80 毫秒）读卡器在房间卡片、平面图（含平面图的搜索框）
 //      各滴一次，都只说「这张卡没绑手牌」：不开单、不问、选中的房间不变、框里没有字。④ 里另在平面图上用快、慢的读卡器滴绑好的卡 = 这张牌的一单。
@@ -44,15 +44,15 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-// 8.3.22 起换到原地址、旧版删了
+// 8.3.23 起换到原地址、旧版删了
 const NEW_URL = '/crm/room-center';
 const ROOM = 'Q381';
 /** 项目名里没有空格（输入框按空格拆成几样）；敲「前端线房态」只对得上它 */
 const ITEM = { name: 'E2E前端线房态足疗', category: 'E2E 前端线', price: 9900, durationMinutes: 60, technicianRequired: true };
 const TECH = { techNo: 'R96', name: 'E2E 前端线技师' };
-/** 8.3.22：加钟换别的项目用的第二个专用项目（名字里没有「前端线房态」，敲「前端线房态」照旧只对上 ITEM） */
+/** 8.3.23：加钟换别的项目用的第二个专用项目（名字里没有「前端线房态」，敲「前端线房态」照旧只对上 ITEM） */
 const ITEM2 = { name: 'E2E前端线加钟刮痧', category: 'E2E 前端线', price: 6600, durationMinutes: 30, technicianRequired: true };
-/** 8.3.22：派对房开单、房内点单用的专用派对房与水吧饮品（名字里没有「房态奶茶」，旧版点单用例搜它只对上自己的） */
+/** 8.3.23：派对房开单、房内点单用的专用派对房与水吧饮品（名字里没有「房态奶茶」，旧版点单用例搜它只对上自己的） */
 const PARTY = 'Q396';
 const DRINK = { name: 'E2E前端线柠檬茶', category: '手作饮料', price: 1800 };
 
@@ -233,7 +233,7 @@ test.describe('前端线 · 房态（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 8.3.22 起旧版删了：/crm/new/rooms 与 -old（书签、站内通知里还有）跳回原地址，查询参数照带
+    // 8.3.23 起旧版删了：/crm/new/rooms 与 -old（书签、站内通知里还有）跳回原地址，查询参数照带
     for (const from of ['/crm/new/rooms', `${NEW_URL}-old`]) {
       await page.goto(`${from}?status=free`);
       await expect(page, from).toHaveURL(new RegExp(`${NEW_URL}\\?status=free$`));
@@ -450,7 +450,7 @@ test.describe('前端线 · 房态（新版）· 刷卡', () => {
   });
 });
 
-test.describe('前端线 · 房态（新版）· 8.3.22 换到原地址之前补的', () => {
+test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补的', () => {
   test.setTimeout(150_000);
 
   test('F6 开始时间、F2 加钟换别的项目并问过夜、客人的前台备注与登记备注、候排补排时敲 #工号点钟', async ({ page }, testInfo) => {
@@ -664,7 +664,7 @@ async function putPending(page: Page, list: unknown[]) {
   await page.evaluate(([k, v]) => (v ? localStorage.setItem(k!, v) : localStorage.removeItem(k!)), [PENDING_KEY, list.length ? JSON.stringify(list) : ''] as const);
 }
 
-test.describe('前端线 · 房态（新版）· 8.3.22 第二批', () => {
+test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
   test.setTimeout(180_000);
 
   test('「去处理」11 类都列出这一笔、参数去掉；地址上的筛选照旧版认、改了写回；房间历史带日期、看全部；预订的「去预约看板」（只读）', async ({ page }) => {
@@ -851,7 +851,7 @@ test.describe('前端线 · 房态（新版）· 8.3.22 第二批', () => {
   });
 });
 
-/** 8.3.22 第三批：这条用例专用的客房（房型、房间都以「E2E 前端线」开头，留在库里下次沿用） */
+/** 8.3.23 第三批：这条用例专用的客房（房型、房间都以「E2E 前端线」开头，留在库里下次沿用） */
 const HOTEL_TYPE = { name: 'E2E 前端线大床房', kind: 'daily', price: 18800, blockMinutes: null, sortOrder: 9810, active: true } as const;
 const HOTEL_NO = 'E8322';
 
@@ -890,7 +890,7 @@ async function clearHotel(page: Page, roomId: number) {
   if (now && now.housekeeping !== 'clean') await send(page, 'put', `/api/rooms/${roomId}/housekeeping`, { status: 'clean' });
 }
 
-test.describe('前端线 · 房态（新版）· 8.3.22 第三批', () => {
+test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
   test.setTimeout(180_000);
 
   test('平面图 ?view=map 与 pm、房号倒序记在这台设备上、?booking= 对不上的提示并去掉（只读）', async ({ page }) => {

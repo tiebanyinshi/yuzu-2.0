@@ -861,7 +861,7 @@ export function IssueDeskPage() {
           return setTodoOpen((x) => !x);
         }
         if (!k) return toast({ tone: 'info', title: '这一页的快捷键', body: KEYS.map((x) => `${x.key} ${x.name}`).join('　') });
-        // 8.3.22 起旧版删了（QM9）：没接上的键只说暂未开放，不再叫去旧版
+        // 8.3.23 起旧版删了（QM9）：没接上的键只说暂未开放，不再叫去旧版
         return toast({ tone: 'info', title: `「${k.name}」暂未开放` });
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;

@@ -49,7 +49,7 @@ function parsePick(raw: string): { q: string; qty: number } {
 export function useRoomExtras(c: ExtrasCtx) {
   const { kit, no } = c;
 
-  /** 点单写备注（8.3.22，照柚子旧版点单面板）：给哪一样写口味备注（少冰、去籽……印在出品单上）；空着回车 = 不写 */
+  /** 点单写备注（8.3.23，照柚子旧版点单面板）：给哪一样写口味备注（少冰、去籽……印在出品单上）；空着回车 = 不写 */
   const lineNote = async (title: string, lines: Line[]) => {
     let l = lines[0];
     if (lines.length > 1) {

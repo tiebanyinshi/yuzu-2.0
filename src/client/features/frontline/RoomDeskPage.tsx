@@ -1,5 +1,5 @@
 /**
- * 前端线第二波（docs/FRONTLINE.md 第 8 节）：房态新版。8.3.22 换到原地址 /crm/room-center、旧版删了（店主 2026-12-03 QM9、QM10），
+ * 前端线第二波（docs/FRONTLINE.md 第 8 节）：房态新版。8.3.23 换到原地址 /crm/room-center、旧版删了（店主 2026-12-03 QM9、QM10），
  * /crm/new/rooms 与 /crm/room-center-old 跳回原地址（查询参数照带）。
  * 照「收银员工作台」demo 的房态页整页重做：左边房间卡片，右边一栏常驻（这一单 / 选中这间房的详情、技师牌、今天的预约单），
  * 底部一个输入框走到底，需要追问时在右下就地问一句；除柚子的当场授权以外不弹窗。
@@ -11,11 +11,11 @@
  * 技师到房核对手牌（柚子 8.2.37，店主定的固定环节）：F5 对要核对的钟先问客人的手牌号（技师自己填），对上了才开始计时。
  *
  * 接口都用柚子现有的（/api/room-center、/api/clockroom 及其动作），写操作走「结果待确认」（frontdesk/pending.tsx）。
- * 8.3.22 换到原地址之前补的（docs/FRONTLINE_ROOMS.md 第 2.10 节）：登记时 F6 选开始时间、房内点单记录（dj）与撤点单（cd）、派对房撤单（cf）；
+ * 8.3.23 换到原地址之前补的（docs/FRONTLINE_ROOMS.md 第 2.10 节）：登记时 F6 选开始时间、房内点单记录（dj）与撤点单（cd）、派对房撤单（cf）；
  * 第二批：各处选填的说明、备注，双价项目选资深价，搜客人姓名，右键改房态，「结果待确认」的「去处理」与地址上的筛选，房间历史看全部，
  * 到房核对异常点房号选中那间，预订一行的「去预约看板」。这一单在 roomDeskArrange.ts，筛选在 RoomDeskFilters.tsx。
  * 第三批：平面图视图（pm、?view=map，含人员位置，floormap/FloorMap.tsx）、房号倒序、客房改房态和撤回（ch）、按预约入住（?booking=）、
- * 客房详情的时间线（客房输 ls，RoomDeskTimeline.tsx）。旧版房态的目录（room-center/、rooms/）8.3.22 删了。
+ * 客房详情的时间线（客房输 ls，RoomDeskTimeline.tsx）。旧版房态的目录（room-center/、rooms/）8.3.23 删了。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -854,7 +854,7 @@ export function RoomDeskPage() {
     gridRef.current?.querySelector(`[data-room="${sel?.key ?? ''}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [sel?.key]);
 
-  // 8.3.22 起在原地址，门店外壳照侧栏「房态中心」的入口拦；这里再拦一次（规矩同那个入口）
+  // 8.3.23 起在原地址，门店外壳照侧栏「房态中心」的入口拦；这里再拦一次（规矩同那个入口）
   if (!canSeeRooms(session, can)) return <Navigate to="/crm" replace />;
   if (boardQ.isError && !board) return <LoadFailed title="房态没取到" onRetry={() => void boardQ.refetch()} />;
   const fresh = recent && Date.now() - recent.at < 120_000 ? recent : null;

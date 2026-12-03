@@ -2,7 +2,7 @@
  * 前端线第二波：房态新版里「房里的操作」（第 2 批）——加钟、加项目、换技师、换项目、退项目、换房、退房、维修、撤房、改房态、客人的操作。
  * 每一样都用柚子现有的接口，规矩（时限、原因、权限）照柚子；操作方式照 demo：选中房间按 F 键，要问的在右下就地问一句，不弹窗。
  * 记账的动作走「结果待确认」（bill_post 按客人、房间动作 space_dispatch / space_state 按房间，frontdesk/pending.tsx）。
- * 8.3.22 补（照柚子旧版加钟框、排技师框）：加钟可以换别的项目、问过夜；候排的客人补排技师时可以选人、点钟。
+ * 8.3.23 补（照柚子旧版加钟框、排技师框）：加钟可以换别的项目、问过夜；候排的客人补排技师时可以选人、点钟。
  */
 import type { PriceTier } from '@shared/catalog';
 import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
@@ -241,7 +241,7 @@ export function useRoomOps(c: RoomOpsCtx) {
   };
 
   /**
-   * F2 加钟：在钟上的项目再加一钟，原技师接着做（RM-4 按 demo）。8.3.22 照柚子旧版加钟框：回车 = 原项目再加一钟，
+   * F2 加钟：在钟上的项目再加一钟，原技师接着做（RM-4 按 demo）。8.3.23 照柚子旧版加钟框：回车 = 原项目再加一钟，
    * 敲别的项目名 = 换这个项目加一钟（时长、价格照价目表，档次能选的问档次）；按摩房、足浴房、SPA 房问过不过夜
    */
   const extend = async (r: Room) => {

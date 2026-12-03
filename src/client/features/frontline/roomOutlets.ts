@@ -1,6 +1,6 @@
 /**
  * 房里点单的出品口（回测整改 P08、8.2.37）：账号能在哪几个出品口下单、这间房能点哪几个、点单挂到房里哪位客人。
- * 8.3.22 从旧版房态的 room-center/RoomOrders.tsx 挪到这里（旧版删了）。
+ * 8.3.23 从旧版房态的 room-center/RoomOrders.tsx 挪到这里（旧版删了）。
  */
 import type { RoomCard } from '@shared/room-center';
 import { ROOM_ORDER_OUTLETS, type RoomOrderOutlet } from '@shared/room-orders';

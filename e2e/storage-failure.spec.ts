@@ -1,6 +1,6 @@
 // G2 第 2 轮复测意见 1 的回归（门店电脑尺寸）：本机存储「读正常、写失败」时，待确认记录保存不了，
 // 页面必须拦下这笔、不发请求；否则响应一旦丢失，关闭或刷新后找不到原编号，就会重复充值 / 重复挂账。
-// 8.3.22 起旧版收银台删了（店主 2026-12-03 QM9）：在旧版上测的前台挂账随之删掉（新版收银台的「结果待确认」见 frontline-cashier.spec.ts）。
+// 8.3.23 起旧版收银台删了（店主 2026-12-03 QM9）：在旧版上测的前台挂账随之删掉（新版收银台的「结果待确认」见 frontline-cashier.spec.ts）。
 // 依赖 seed-demo 与 seed-frontdesk-demo（仅独立演示库）；可重复执行。
 import { expect, test, type Page } from '@playwright/test';
 import { ensureShift } from './shift';

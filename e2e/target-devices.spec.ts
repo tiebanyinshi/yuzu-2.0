@@ -30,7 +30,7 @@ interface Device {
   pages: PageKey[];
 }
 
-// 8.3.22 起旧版发卡台、收银台、沽清删了（店主 2026-12-03 QM9）：这三页的尺寸在 frontline-frontdesk / frontline-cashier / frontline-soldout.spec.ts
+// 8.3.23 起旧版发卡台、收银台、沽清删了（店主 2026-12-03 QM9）：这三页的尺寸在 frontline-frontdesk / frontline-cashier / frontline-soldout.spec.ts
 type PageKey =
   | 'shift'
   | 'workbench'
@@ -53,9 +53,9 @@ type PageKey =
   // 8.1.15 菜品管理：菜品表与新增 / 编辑、改价、导入三个弹窗；点单时选做法与加料的弹窗（合成的菜品）
   | 'dining-dishes'
   | 'dining-dish-options'
-  // 8.1.16 房态中心（8.3.22 起是新版房态）：卡片（五种状态都有、客人名有长有短）、右边一栏的详情（合成的看板）
+  // 8.1.16 房态中心（8.3.23 起是新版房态）：卡片（五种状态都有、客人名有长有短）、右边一栏的详情（合成的看板）
   | 'room-center'
-  // 8.1.16 技师（块 E）：钟房（8.3.22 起是新版钟房：技师牌、上钟中、待上钟）、技师管理四个页签与它们的弹窗（合成的技师）
+  // 8.1.16 技师（块 E）：钟房（8.3.23 起是新版钟房：技师牌、上钟中、待上钟）、技师管理四个页签与它们的弹窗（合成的技师）
   | 'clockroom'
   | 'technician-admin'
   // 8.1.16 会员（块 F）：新建会员两步（先选卡类型）、会员详情（卡类型、推荐人、偏好项目、会员卡与押金、退卡弹窗）
@@ -1099,7 +1099,7 @@ const RC_HISTORY: RoomHistory = {
 };
 
 const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
-  // 8.1.16 房态中心（合成的看板）；8.3.22 起原地址是新版房态（旧版删了，店主 2026-12-03 QM9、QM10）：
+  // 8.1.16 房态中心（合成的看板）；8.3.23 起原地址是新版房态（旧版删了，店主 2026-12-03 QM9、QM10）：
   // 卡片（五种状态都有、客人名有长有短）、右边一栏选中在用的房间看详情（两位客人）、底部输入框与 F 键
   'room-center': async (page) => {
     await page.route('**/api/room-center', (route) => route.fulfill({ json: RC_BOARD }));
@@ -1344,7 +1344,7 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('dish-options')).toHaveCount(0);
   },
-  // 8.1.16 钟房（合成的技师）；8.3.22 起原地址是新版钟房（旧版删了，QM9、QM10）：技师牌、上钟中、待上钟三个页签与底部输入框。
+  // 8.1.16 钟房（合成的技师）；8.3.23 起原地址是新版钟房（旧版删了，QM9、QM10）：技师牌、上钟中、待上钟三个页签与底部输入框。
   // 回测整改 P03：上钟播报移到了单独的页面（这台是主播报终端，播报条上按钮最多），最后看那一页
   clockroom: async (page) => {
     await page.evaluate((id) => localStorage.setItem('yuzu.clock.announcer.client', id), ANNOUNCER_CLIENT);
