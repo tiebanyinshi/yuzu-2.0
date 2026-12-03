@@ -106,6 +106,7 @@ export function CashierDeskBill({
   payByMap,
   setPayBy,
   codeOf,
+  setRoomDlg,
 }: {
   v: VisitDetail | null;
   open: boolean;
@@ -179,6 +180,8 @@ export function CashierDeskBill({
   payByMap: Record<number, number>;
   setPayBy: (x: { key: string; map: Record<number, number> }) => void;
   codeOf: (id: number) => string;
+  /** 结账前提醒里的退房、结束使用框开着没有（开着时不认刷卡） */
+  setRoomDlg: (open: boolean) => void;
 }) {
   const refundedDeposits = (v?.deposits ?? []).filter((d) => d.status === 'refunded');
   return (
@@ -488,7 +491,7 @@ export function CashierDeskBill({
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto" data-testid="bill-lines">
             {/* 结账前的提醒：钟单、出菜、客房、房间使用单（能就地退房、结束使用、确认没上钟的） */}
-            {open && p && <CashierDeskNotices p={p} unstartedOk={unstartedOk} setUnstartedOk={setUnstartedOk} locked={op.locked} onRoomDone={() => refreshTeam([v.id])} />}
+            {open && p && <CashierDeskNotices p={p} unstartedOk={unstartedOk} setUnstartedOk={setUnstartedOk} locked={op.locked} onRoomDone={() => refreshTeam([v.id])} onDialog={setRoomDlg} />}
             {/* 已结的手牌：这张结账单用了的优惠与赠送（柚子原来的那一块，没用就不画） */}
             {!open && v.checkout && (
               <div className="px-5 pb-3">

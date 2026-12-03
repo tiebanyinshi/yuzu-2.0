@@ -6,7 +6,7 @@
  * ④ 开着的房间使用单：按时长收费的就地「结束使用并挂房费」，不计费的结账后自动结束。
  * 退房、结束使用的接口、操作编号与「结果待确认」都在柚子原来的两个框里（CloseStayById、EndUsageById），这里只负责打开、完了重新核对。
  */
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { LogOut } from 'lucide-react';
 import { minutesText } from '@shared/benefits';
 import type { CheckoutPreview } from '@shared/checkout';
@@ -46,6 +46,7 @@ export function CashierDeskNotices({
   setUnstartedOk,
   locked,
   onRoomDone,
+  onDialog,
 }: {
   p: CheckoutPreview;
   /** 已确认的「没上钟的钟单」（钟单号用逗号连起来）；和收款时再按一次回车是同一个确认 */
@@ -54,11 +55,18 @@ export function CashierDeskNotices({
   locked: boolean;
   /** 退完房、结束使用以后：重新核对、刷新手牌 */
   onRoomDone: () => void;
+  /** 退房、结束使用的框开着没有：开着时页面不认刷卡（同别的框，免得滴卡换掉框后面的客人、卡号敲不进框里） */
+  onDialog: (open: boolean) => void;
 }) {
   const can = useCan();
   const roomOk = can('room.operate');
   const [stayId, setStayId] = useState<number | null>(null);
   const [usageId, setUsageId] = useState<number | null>(null);
+  const dialogOpen = stayId !== null || usageId !== null;
+  useEffect(() => {
+    onDialog(dialogOpen);
+    return () => onDialog(false);
+  }, [dialogOpen, onDialog]);
   const sessions = p.sessions ?? [];
   const waitingKey = sessions
     .filter((s) => s.status === 'waiting')

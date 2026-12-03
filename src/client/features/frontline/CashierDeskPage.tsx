@@ -95,6 +95,8 @@ export function CashierDeskPage() {
   const [finding, setFinding] = useState(false);
   const [giftDlg, setGiftDlg] = useState(false);
   const [moveDlg, setMoveDlg] = useState(false);
+  // 结账前提醒里的退房、结束使用框（框在 CashierDeskNotices 里）开着：同别的框，不认刷卡
+  const [roomDlg, setRoomDlg] = useState(false);
   /** 价目试算、前台账务自检：柚子原来的两个只读框（同旧版收银台工具栏） */
   const [tool, setTool] = useState<null | 'trial' | 'checks'>(null);
   /** 备注上一次没收到结果时的操作编号：原样再记一次沿用它（cashierDeskModel 的 remarkKeyFor） */
@@ -1212,7 +1214,7 @@ export function CashierDeskPage() {
   // 认刷卡（滴牌 = 敲这个牌号回车）：在 cashierDeskCard.ts
   useCashierDeskCard({
     desk: { ask, tags, v, open, result, histRows, mates, payIds, payByMap, codeOf, locked: op.locked, teamKey },
-    gate: { payStep, swapDlg, ticketDlg, toolDlg: finding || giftDlg || moveDlg || !!tool, recordsId, paying, lineOp: !!lineOp, supplement: !!supplement && !!open },
+    gate: { payStep, swapDlg, ticketDlg, toolDlg: finding || giftDlg || moveDlg || roomDlg || !!tool, recordsId, paying, lineOp: !!lineOp, supplement: !!supplement && !!open },
     snap: { q, cmd, itemQ, askText, payText, cursor, itemCur },
     set: { setQ, setCmd, setItemQ, setAskText, setPayText, setCursor, setItemCur },
     act: { askDone, askPick, toast, refresh, nextGuest, setLookup, setRiskOnly, goTab, inputRef, setLineId, select, addScanned, openTag },
@@ -1359,6 +1361,7 @@ export function CashierDeskPage() {
           payByMap={payByMap}
           setPayBy={setPayBy}
           codeOf={codeOf}
+          setRoomDlg={setRoomDlg}
         />
 
         {/* 右：小票（勾选的手牌此刻计价） */}
