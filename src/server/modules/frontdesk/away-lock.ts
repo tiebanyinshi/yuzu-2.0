@@ -109,11 +109,6 @@ export async function awayLockVisit(deps: Deps, visitId: number, raw: unknown, c
   const prepay = (input.deposit?.kind ?? 'deposit') === 'current_bill_prepay';
   const deposit = input.deposit ? parse(CollectDepositInput, { ...input.deposit, clientKey: input.clientKey, reason: prepay ? PREPAY_REASON : AWAY_LOCK_REASON }) : null;
   if (deposit?.method === 'wallet' && !can(ctx.actor, 'consume.create')) throw forbidden('当前岗位不能用会员储值收预售');
-  // 不收钱只锁牌（8.3.28 I05）：只有此刻的应收为 ¥0 才行；锁住来访以后再核对账单没变
-  const quote = deposit ? null : await prepayQuote(deps, visitId);
-  if (quote && quote.currentDueCents > 0) {
-    throw conflict('PREPAY_REQUIRED', `手牌 ${quote.tagCode} 此刻还有 ${formatYuan(quote.currentDueCents)} 没结，锁牌外出先收预付当前消费`);
-  }
   // 摘要：原来的字段照旧（升级前没收到结果的那一笔原样重提对得上）；不限时、免收、种类、付款人备注不是默认值时才进
   const requestHash = hashRequest({
     op: 'tag_away_lock',
@@ -140,10 +135,14 @@ export async function awayLockVisit(deps: Deps, visitId: number, raw: unknown, c
     const tag = { code: peek.code };
     const [held] = await tx<{ lockUntil: Date }[]>`SELECT lock_until FROM visit_tag_locks WHERE visit_id = ${visit.id} AND released_at IS NULL FOR UPDATE`;
     if (held) throw conflict('TAG_AWAY_LOCKED', `手牌 ${tag.code} 已经锁着了（外出中），客人回来先解锁`);
-    if (quote) {
-      // 只锁牌不收钱：核对的时候账单是多少，锁住来访以后还得是多少（中间有人挂了账就要先收预付）
-      const [b] = await tx<{ amountCents: number }[]>`SELECT amount_cents FROM bills WHERE id = ${visit.billId}`;
-      if (Number(b!.amountCents) !== quote.billTotalCents) throw conflict('PRICE_CHANGED', `手牌 ${tag.code} 的账单刚有变化，请刷新后重新锁`);
+    if (!deposit) {
+      // 不收钱只锁牌（8.3.28 I05）：只有此刻的应收为 ¥0 才行。在锁住来访以后、同一个事务里按结账核对的口径重算
+      // （已挂明细、单项打折、此刻的门票、房费、押着的押金都算；挂账、退押金、撤打折都要先锁来访，与这里排队）。
+      // 放在编号查回之后（Codex 审查 a0def7b P1）：没收到结果的原样重提先拿到原来的结果，不会因为后来跳了档被拒
+      const quote = await prepayQuote(deps, visit.id, at, tx);
+      if (quote.currentDueCents > 0) {
+        throw conflict('PREPAY_REQUIRED', `手牌 ${tag.code} 此刻还有 ${formatYuan(quote.currentDueCents)} 没结，锁牌外出先收预付当前消费`);
+      }
     }
     // 先收预售：收不到（储值不够、方式不对……）整笔不锁
     const depositId = deposit ? await insertDeposit(tx, deps, { visit, input: deposit, key: input.clientKey, shiftId, at, ctx }) : null;

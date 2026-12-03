@@ -155,6 +155,35 @@ describe('不限时外出', () => {
     await checks();
   });
 
+  it('只锁牌不收钱：编号先查回（后来有了应收，原样重提照样拿到原来的结果）；应收在锁住来访以后重算（Codex 审查 a0def7b 两处 P1）', async () => {
+    const v = await enter();
+    expect((await post(v.id)).status).toBe(200);
+    expect((await prepay(v.id, { amount: (await quote(v.id)).currentDueCents })).status).toBe(200);
+    const key = randomUUID();
+    expect((await lock(v.id, { deposit: null, minutes: 60 }, key)).status).toBe(200);
+    // 客人回来解锁、又挂了一笔：此刻有应收了；没收到结果的那一次原样重提，拿到的是原来的结果，不是 PREPAY_REQUIRED
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/away-unlock`, { clientKey: randomUUID() })).status).toBe(200);
+    expect((await post(v.id)).status).toBe(200);
+    const again = await lock(v.id, { deposit: null, minutes: 60 }, key);
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect((await ctx.sql`SELECT 1 FROM visit_tag_locks WHERE visit_id = ${v.id}`).length).toBe(1);
+
+    // 页面核对时应收为 ¥0；锁的请求等来访锁期间门票变贵了（已挂明细没变）：锁住来访以后重算，拒绝
+    const w = await enter();
+    expect((await post(w.id)).status).toBe(200);
+    expect((await prepay(w.id, { amount: (await quote(w.id)).currentDueCents })).status).toBe(200);
+    expect((await quote(w.id)).currentDueCents).toBe(0);
+    let pending: ReturnType<typeof lock> | null = null;
+    await ctx.sql.begin(async (tx) => {
+      await tx`SELECT id FROM visits WHERE id = ${w.id} FOR UPDATE`;
+      pending = lock(w.id, { deposit: null, minutes: 60 });
+      await new Promise((r) => setTimeout(r, 400));
+      await tx`UPDATE visits SET ticket_price_12h = ticket_price_12h + 10000, ticket_price_24h = ticket_price_24h + 10000 WHERE id = ${w.id}`;
+    });
+    expect(code(await pending!)).toBe('PREPAY_REQUIRED');
+    expect((await ctx.sql`SELECT 1 FROM visit_tag_locks WHERE visit_id = ${w.id}`).length).toBe(0);
+  });
+
   it('满 4 / 20 / 24 小时各记一条「外出逾期」、推给值班经理；同一级只记一次；待办只算最高一级；结账以后不再记', async () => {
     const v = await enter();
     expect((await post(v.id)).status).toBe(200);

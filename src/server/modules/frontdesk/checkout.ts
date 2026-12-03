@@ -246,14 +246,20 @@ async function loadVisitRows(db: Db, ids: number[]): Promise<VisitRow[]> {
     WHERE v.id IN ${db(ids)} AND v.store_id = ${currentStoreId()} ORDER BY t.code`;
 }
 
-/** 结账前核对：所选手牌的已挂明细与按此刻计算的门票（只读） */
-export async function previewCheckout(deps: Deps, visitIds: number[], at = new Date()): Promise<CheckoutPreview> {
+/**
+ * 结账前核对：所选手牌的已挂明细与按此刻计算的门票（只读）。
+ * inTx：在调用方的事务里算（8.3.28 Codex 审查 a0def7b P1：锁牌外出不收钱时，锁住来访以后用同一个事务重算此刻应收，
+ * 押金退了、单项打折撤了、门票跳了档都算进去）；这时不作废到期赠金（那要另开事务，余额与应收无关）
+ */
+export async function previewCheckout(deps: Deps, visitIds: number[], at = new Date(), inTx?: Tx): Promise<CheckoutPreview> {
   const ids = [...new Set(visitIds)];
   if (ids.length === 0) throw badRequest('请选择要结账的手牌');
   // 会员到期的赠金先作废，员工核对的余额与入账时一致
-  const memberIds = await deps.sql<{ memberId: number }[]>`SELECT DISTINCT member_id FROM visits WHERE id IN ${deps.sql(ids)} AND member_id IS NOT NULL`;
-  for (const m of memberIds) await expireMemberBonus(deps, m.memberId, at);
-  return deps.sql.begin('isolation level repeatable read read only', async (tx) => {
+  if (!inTx) {
+    const memberIds = await deps.sql<{ memberId: number }[]>`SELECT DISTINCT member_id FROM visits WHERE id IN ${deps.sql(ids)} AND member_id IS NOT NULL`;
+    for (const m of memberIds) await expireMemberBonus(deps, m.memberId, at);
+  }
+  const run = async (tx: Tx): Promise<CheckoutPreview> => {
     const rules = await loadFrontdeskRules(tx);
     const rows = await loadVisitRows(tx, ids);
     if (rows.length !== ids.length) throw notFound('有手牌的来访记录不存在，请刷新后重试');
@@ -399,7 +405,8 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       usages: await openUsagesOf(tx, ids, at),
       otaPrepaid: await otaPrepaidHints(tx, ids),
     };
-  });
+  };
+  return inTx ? run(inTx) : deps.sql.begin('isolation level repeatable read read only', run);
 }
 
 /** 这几位客人还在住的客房（S7）：结账前要先退房（补齐房费挂到手牌账单、退押金） */

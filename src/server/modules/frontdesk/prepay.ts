@@ -3,11 +3,13 @@
 // 口径照结账核对的这一张手牌（previewCheckout：已挂明细、单项打折、此刻的门票、房费），减去已经押着的押金 / 预付。只读。
 
 import type { PrepayQuote } from '@shared/tag-deposit';
+import type { Tx } from '../../db';
 import type { Deps } from '../../lib/context';
 import { previewCheckout } from './checkout';
 
-export async function prepayQuote(deps: Deps, visitId: number, at = new Date()): Promise<PrepayQuote> {
-  const p = await previewCheckout(deps, [visitId], at);
+/** tx：锁牌外出不收钱时在锁住来访的那个事务里重算（不带就自己开一个只读的） */
+export async function prepayQuote(deps: Deps, visitId: number, at = new Date(), tx?: Tx): Promise<PrepayQuote> {
+  const p = await previewCheckout(deps, [visitId], at, tx);
   const v = p.visits[0]!;
   const held = (p.deposits ?? []).filter((d) => d.status === 'held').reduce((n, d) => n + d.amount, 0);
   const lineDiscount = v.lineDiscount ?? 0;
