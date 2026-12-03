@@ -658,7 +658,7 @@ test.describe('前端线 · 发卡台（新版）· 刷卡', () => {
           await swipe(page, uid, delay);
           await expect(message).toContainText('这张卡没绑手牌');
           await page.waitForTimeout(300);
-          await expect(page).toHaveURL(/\/crm\/new\/frontdesk/);
+          await expect(page).toHaveURL(/\/crm\/frontdesk(\?|$)/);
           await expect(page.getByTestId('ask-panel')).toHaveCount(0);
           await expect(page.getByTestId('guest-card')).toContainText(inStore!);
         }

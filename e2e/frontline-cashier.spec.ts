@@ -580,7 +580,7 @@ test.describe('前端线 · 收银台（新版）', () => {
     });
     await openDesk(page);
     const cross = page.getByTestId('shift-cross-day');
-    await expect(cross).toHaveAttribute('data-slim', '');
+    await expect(cross).toHaveAttribute('data-slim', 'true');
     await expect(cross).toContainText('这个班次从 1 月 1 日开到现在，请先交班');
     await page.getByTestId('shift-cross-day-toggle').click();
     await expect(page.getByTestId('shift-cross-day-detail')).toContainText('E2E-跨日');
@@ -648,7 +648,7 @@ test.describe('前端线 · 收银台（新版）', () => {
 });
 
 test.describe('前端线 · 收银台（新版）· 带着地址参数过来与结果待确认', () => {
-  test('v + resume：押金类只打开手牌、用完的参数去掉；退款单在新版打开结账记录；批准反结账去收银申请页；发牌类转去新版发卡台', async ({ page }) => {
+  test('v + resume：押金类只打开手牌、用完的参数去掉；退款单在新版打开结账记录；批准反结账去收银申请页；发牌类转去发卡台（原地址）', async ({ page }) => {
     await login(page, 'linlan');
     const tag = await inStoreTag(page);
     test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
@@ -679,7 +679,7 @@ test.describe('前端线 · 收银台（新版）· 带着地址参数过来与�
     // 退款单、收银申请：同旧版，在新版打开结账记录（没带结账单号就是列表），不转回旧版；用完的参数去掉
     await page.goto(`${NEW_URL}?resume=checkout_refund`);
     await expect(page.getByRole('dialog', { name: '结账记录' })).toBeVisible();
-    await expect(page).toHaveURL(/\/crm\/new\/cashier/);
+    await expect(page).toHaveURL(/\/crm\/cashier(\?|$)/);
     await expect(page).not.toHaveURL(/resume=/);
     await page.keyboard.press('Escape');
 
@@ -689,7 +689,7 @@ test.describe('前端线 · 收银台（新版）· 带着地址参数过来与�
 
     // 发牌、异常登记在发卡台处理
     await page.goto(`${NEW_URL}?resume=checkin`);
-    await expect(page).toHaveURL(/\/crm\/new\/frontdesk(\?|$)/);
+    await expect(page).toHaveURL(/\/crm\/frontdesk(\?|$)/);
     await expect(page.getByTestId('issue-desk')).toBeVisible();
   });
 
