@@ -3,18 +3,23 @@
  * 先放柚子现成的「待派钟」：前台点了要技师的项目、还没选技师的明细（钟房看板的 pending），就地选技师补派——
  * 不另收费（前台点的时候已经挂过账），接口同旧版钟房的补派（POST /api/clockroom/lines/:id/assign，走「结果待确认」）。
  * demo 的等候名单（房态登记了、还没有技师或房间的客人）要主线加接口，做好以后要不要和这里并成一个，由主线和店主定。
+ * 8.3.22（换到原地址之前补的，docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）：预约到店带入派钟也在这里——前台点了的补派那一条，没点的按预约派钟。
  */
+import type { PriceTier } from '@shared/catalog';
 import type { BoardTechnician, ClockroomBoard, PendingLine } from '@shared/clockroom';
+import type { FrontdeskBoard } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
+import { api, errorMessage } from '../../lib/api';
 import { cn, formatTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Money } from '../../components/Money';
 import type { useToast } from '../../components/Toast';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import type { useAsk } from './deskKit';
-import { byTechNo, cantServe, dispatchable, rotationQueue, techLabel } from './roomDeskModel';
+import type { BookingCarry } from './clockDeskModel';
+import { byTechNo, cantServe, dispatchable, priceFor, rotationQueue, techLabel } from './roomDeskModel';
 
 type Ctx = {
   board: ClockroomBoard | undefined;
@@ -22,74 +27,142 @@ type Ctx = {
   kit: ReturnType<typeof useAsk>;
   toast: ReturnType<typeof useToast>;
   op: ReturnType<typeof useFrontdeskOp<ClockroomBoard | true>>;
-  onDone: (line: PendingLine, tech: BoardTechnician, call: CallType) => void;
+  onDone: (line: Pick<PendingLine, 'tagCode' | 'itemName'>, tech: BoardTechnician, call: CallType) => void;
 };
+type Picked = { tech: BoardTechnician; call: CallType; skipReason?: string };
 
-/** 补派一条待派钟：第一项轮钟（轮到谁），下面列能派的技师；选了排第一以外的，问点钟还是轮钟改派（照柚子：改派写原因） */
-export async function dispatchPending(line: PendingLine, c: Ctx) {
+/**
+ * 就地问派给谁：第一项轮钟（轮到谁），下面列能派的技师；选了排第一以外的，问点钟还是轮钟改派（照柚子：改派写原因）。
+ * 预约到店（carry，8.3.22 照旧版钟房）：预约的技师排在最前面，派给他记扩钟；派给别人时也能选扩钟
+ */
+async function pickTech(c: Ctx, item: ServiceItem, tier: PriceTier | null, head: { title: string; prompt: string }, carry: BookingCarry | null): Promise<Picked | null> {
   const { kit, toast } = c;
   const rules = c.board?.techRules;
   const techs = c.board?.technicians ?? [];
-  const item = c.items.find((i) => i.id === line.itemId) ?? null;
-  if (!item) return toast({ tone: 'error', title: `「${line.itemName}」在价目表里找不到了`, body: '请到旧版钟房补派' });
-  const queue = rotationQueue(techs, item, rules, line.tier);
-  const list = techs.filter(dispatchable).sort(byTechNo);
+  const queue = rotationQueue(techs, item, rules, tier);
+  const booked = carry?.technicianId ? (techs.find((t) => t.id === carry.technicianId) ?? null) : null;
+  const list = techs.filter((t) => dispatchable(t) && t.id !== booked?.id).sort(byTechNo);
+  const stateText = (t: BoardTechnician) =>
+    cantServe(t, item, rules, tier) ??
+    (!dispatchable(t) ? '现在不能派（不在牌上）' : t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲');
   const v = await kit.askFor({
-    title: `补派 · 手牌 ${line.tagCode} · ${line.itemName}${line.quantity > 1 ? ` × ${line.quantity}` : ''}`,
-    prompt: '前台已经点了、挂过账，补派不另收费。按数字键选，或敲 #工号；「轮钟」是按排位自动定',
+    ...head,
     options: [
+      ...(booked ? [{ label: `预约的 ${techLabel(booked)}`, sub: `记扩钟 · ${stateText(booked)}`, value: 'booked' }] : []),
       { label: '轮钟', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
-      ...list.slice(0, 8).map((t) => ({
-        label: techLabel(t),
-        sub: cantServe(t, item, rules, line.tier) ?? (t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲'),
-        value: String(t.id),
-      })),
+      ...list.slice(0, booked ? 7 : 8).map((t) => ({ label: techLabel(t), sub: stateText(t), value: String(t.id) })),
     ],
     placeholder: '#工号',
   });
-  if (v === null) return;
-  let tech: BoardTechnician | undefined;
-  let call: CallType = 'rotation';
-  let skipReason: string | undefined;
+  if (v === null) return null;
+  // 客人点名：平常记点钟；预约到店的照旧版默认记扩钟（场外预约、客人到店）
+  const named: CallType = carry ? 'call' : 'designated';
   if (v === 'rotation') {
-    tech = queue[0];
-    if (!tech) return toast({ tone: 'info', title: `${line.itemName}现在没有空闲、会做的技师`, body: '客人点名的话敲 #工号（在钟上的要等钟）' });
-  } else {
-    const typed = /^[#＃jJ]/.test(v);
-    tech = list.find((x) => String(x.id) === v) ?? techs.find((x) => x.techNo.toUpperCase() === v.replace(/^[#＃jJ]/, '').toUpperCase());
-    if (!tech) return toast({ tone: 'error', title: `没有 ${v.replace(/^[#＃jJ]/, '')} 号技师` });
-    const why = cantServe(tech, item, rules, line.tier);
-    if (why) return toast({ tone: 'error', title: `${tech.techNo} 号${why}` });
-    if (typed || !queue[0] || tech.busy) call = 'designated';
-    else if (queue[0].id === tech.id) call = 'rotation';
-    else {
-      const how = await kit.askFor({
-        title: `${techLabel(tech)} · 算点钟还是轮钟`,
-        prompt: `轮钟现在轮到 ${techLabel(queue[0])}。客人点名要他，还是轮钟改派给他？`,
-        options: [
-          { label: '客人点名（点钟）', sub: '记点钟，按点钟算提成', value: 'designated' },
-          { label: '轮钟改派', sub: c.board?.rules.skipNeedsReason ? '记轮钟，要写改派原因' : '记轮钟', value: 'rotation' },
-        ],
-      });
-      if (how === 'designated') call = 'designated';
-      else if (how === 'rotation') {
-        const r = await kit.askFor({ title: `轮钟改派 · ${techLabel(tech)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因' });
-        if (r === null) return;
-        if (c.board?.rules.skipNeedsReason && r.trim().length < 2) return toast({ tone: 'error', title: '写一下原因，至少 2 个字' });
-        skipReason = r.trim() || undefined;
-      } else return;
-    }
+    if (queue[0]) return { tech: queue[0], call: 'rotation' };
+    toast({ tone: 'info', title: `${item.name}现在没有空闲、会做的技师`, body: '客人点名的话敲 #工号（在钟上的要等钟）' });
+    return null;
   }
-  const t = tech;
+  const typed = /^[#＃jJ]/.test(v);
+  const tech = v === 'booked' ? booked : (list.find((x) => String(x.id) === v) ?? techs.find((x) => x.techNo.toUpperCase() === v.replace(/^[#＃jJ]/, '').toUpperCase()));
+  if (!tech) {
+    toast({ tone: 'error', title: `没有 ${v.replace(/^[#＃jJ]/, '')} 号技师` });
+    return null;
+  }
+  const why = cantServe(tech, item, rules, tier) ?? (dispatchable(tech) ? null : '现在不能派（不在牌上）');
+  if (why) {
+    toast({ tone: 'error', title: `${tech.techNo} 号${why}` });
+    return null;
+  }
+  if (v === 'booked' || typed || !queue[0] || tech.busy) return { tech, call: named };
+  if (queue[0].id === tech.id) return { tech, call: 'rotation' };
+  const how = await kit.askFor({
+    title: `${techLabel(tech)} · 算${carry ? '扩钟、' : ''}点钟还是轮钟`,
+    prompt: `轮钟现在轮到 ${techLabel(queue[0])}。客人点名要他，还是轮钟改派给他？`,
+    options: [
+      ...(carry ? [{ label: '扩钟（预约到店）', sub: '场外预约、客人到店', value: 'call' }] : []),
+      { label: '客人点名（点钟）', sub: '记点钟，按点钟算提成', value: 'designated' },
+      { label: '轮钟改派', sub: c.board?.rules.skipNeedsReason ? '记轮钟，要写改派原因' : '记轮钟', value: 'rotation' },
+    ],
+  });
+  if (how === 'designated' || how === 'call') return { tech, call: how };
+  if (how !== 'rotation') return null;
+  const r = await kit.askFor({ title: `轮钟改派 · ${techLabel(tech)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因' });
+  if (r === null) return null;
+  if (c.board?.rules.skipNeedsReason && r.trim().length < 2) {
+    toast({ tone: 'error', title: '写一下原因，至少 2 个字' });
+    return null;
+  }
+  return { tech, call: 'rotation', skipReason: r.trim() || undefined };
+}
+
+/** 补派一条待派钟（前台已经点了、挂过账，不另收费）；预约到店带进来的同时把这张预约记成已派钟 */
+export async function dispatchPending(line: PendingLine, c: Ctx, carry: BookingCarry | null = null) {
+  const item = c.items.find((i) => i.id === line.itemId) ?? null;
+  if (!item) return c.toast({ tone: 'error', title: `「${line.itemName}」在价目表里找不到了`, body: '请到旧版钟房补派' });
+  const what = `手牌 ${line.tagCode} · ${line.itemName}${line.quantity > 1 ? ` × ${line.quantity}` : ''}`;
+  const tip = '前台已经点了、挂过账，补派不另收费。按数字键选，或敲 #工号；「轮钟」是按排位自动定';
+  const p = await pickTech(c, item, line.tier, carry ? { title: `按预约派钟 · ${what}`, prompt: `${carry.note}。${tip}` } : { title: `补派 · ${what}`, prompt: tip }, carry);
+  if (!p) return;
   const done = await c.op.submit((key) => ({
     url: `/api/clockroom/lines/${line.lineId}/assign`,
-    body: { clientKey: key, technicianId: t.id, callType: call, startNow: !t.busy, skipReason },
+    body: { clientKey: key, technicianId: p.tech.id, callType: p.call, startNow: !p.tech.busy, skipReason: p.skipReason, bookingId: carry?.id },
     tagCodes: [line.tagCode],
-    summary: `补派 ${line.itemName} × ${line.quantity}（${techLabel(t)} · ${CALL_TYPE_LABELS[call]}，前台已点、不另收费）`,
+    summary: `补派 ${line.itemName} × ${line.quantity}（${techLabel(p.tech)} · ${CALL_TYPE_LABELS[p.call]}，前台已点、不另收费${carry ? ` · 按预约 ${carry.no}` : ''}）`,
     amount: 0,
     visitIds: [line.visitId],
   }));
-  if (done) c.onDone(line, t, call);
+  if (done) c.onDone(line, p.tech, p.call);
+}
+
+/**
+ * 预约到店、前台还没点这个项目（同旧版钟房的「派钟」带好手牌、项目、技师）：按预约派一钟、挂到客人的手牌上，
+ * 接口同旧版（POST /api/clockroom/dispatch，带预约编号；价钱按技师等级，后端再核一遍），走「结果待确认」
+ */
+export async function dispatchBooking(plan: { tagCode: string; itemId: number; carry: BookingCarry }, c: Ctx) {
+  const { toast } = c;
+  const item = c.items.find((i) => i.id === plan.itemId) ?? null;
+  if (!item) return toast({ tone: 'error', title: `预约 ${plan.carry.no} 的项目在价目表里找不到了` });
+  let visitId: number | null = null;
+  try {
+    const fb = await api.get<FrontdeskBoard>('/api/frontdesk/board');
+    visitId = fb.tags.find((t) => t.code.toLowerCase() === plan.tagCode.toLowerCase())?.visit?.id ?? null;
+  } catch (e) {
+    return toast({ tone: 'error', title: '在店客人没取到', body: errorMessage(e) });
+  }
+  if (!visitId) return toast({ tone: 'error', title: `手牌 ${plan.tagCode} 现在没有在店的客人`, body: `预约 ${plan.carry.no} 到店时记的是这张牌；换过牌的到房态派钟` });
+  const p = await pickTech(
+    c,
+    item,
+    null,
+    { title: `按预约派钟 · 手牌 ${plan.tagCode} · ${item.name}`, prompt: `${plan.carry.note}。派钟挂到手牌上，结账时一起结；按数字键选，或敲 #工号` },
+    plan.carry,
+  );
+  if (!p) return;
+  const price = priceFor(item, p.tech, c.board?.techRules, null);
+  if (price.unit === null) return toast({ tone: 'error', title: `${item.name}没有${p.tech.techNo} 号这一档的价格` });
+  const unit = price.unit;
+  const vid = visitId;
+  const done = await c.op.submit((key) => ({
+    url: '/api/clockroom/dispatch',
+    body: {
+      clientKey: key,
+      visitId: vid,
+      itemId: item.id,
+      tier: price.sendTier,
+      quantity: 1,
+      technicianId: p.tech.id,
+      callType: p.call,
+      startNow: !p.tech.busy,
+      skipReason: p.skipReason,
+      bookingId: plan.carry.id,
+      expectedTotal: unit,
+    },
+    tagCodes: [plan.tagCode],
+    summary: `派钟 ${item.name} × 1（${techLabel(p.tech)} · ${CALL_TYPE_LABELS[p.call]} · 按预约 ${plan.carry.no}）`,
+    amount: unit,
+    visitIds: [vid],
+  }));
+  if (done) c.onDone({ tagCode: plan.tagCode, itemName: item.name }, p.tech, p.call);
 }
 
 /** 「待派钟」页签：按点单先后列出来；选中的那一行回车或按 F9 补派 */
