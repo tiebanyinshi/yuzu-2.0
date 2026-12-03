@@ -415,6 +415,24 @@ export interface VisitHistoryEvent {
   operatorName: string;
 }
 
+/**
+ * 会员此刻能用的储值（8.3.26 I14 / I15，收银台中栏会员条与「可一次扣清 / 还差」）：口径与结账一致——
+ * 已到期还没作废的赠金不算、这张手牌押着的储值押金结账时退回原卡要加回；当天充过值的另有储值额度（spendQuota.remaining 封顶）
+ */
+export interface MemberAvailable {
+  principal: number;
+  bonus: number;
+  /** principal + bonus */
+  total: number;
+  spendQuota: import('./spend-quota').SpendQuota | null;
+  /** 这次能用储值付的上限：total 与当天额度取小 */
+  cap: number;
+}
+/** 批量取手牌详情（GET /api/frontdesk/visits/batch，8.3.26 I22）：每张带会员此刻能用的储值；includeHistory=0 时 history 为空 */
+export type VisitBatchItem = VisitDetail & { memberAvailable: MemberAvailable | null };
+/** 批量取手牌详情一次最多几张（与结账、核对一样） */
+export const MAX_BATCH_VISITS = 30;
+
 export interface VisitDetail {
   id: number;
   visitNo: string;

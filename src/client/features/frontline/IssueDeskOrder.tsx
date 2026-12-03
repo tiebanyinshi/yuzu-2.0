@@ -308,7 +308,6 @@ export function IssueDeskInput({
   buf,
   plan,
   cats,
-  defCat,
   allCodes,
   curCat,
   catFor,
@@ -330,7 +329,6 @@ export function IssueDeskInput({
   buf: Record<Sex, string>;
   plan: IssuePlan;
   cats: string[];
-  defCat: number;
   allCodes: string[];
   curCat: string | null;
   catFor: (code: string) => string;
@@ -344,9 +342,11 @@ export function IssueDeskInput({
   const hint = codeMode
     ? `回车找这张手牌：${normalizeTagCode(buf[focus])}（敲末几位也行）`
     : inCat
-      ? `← → 换类型 · 敲数字 =「${curCat ?? ''}」几位 · 没填的都算「${cats[defCat] ?? ''}」（↑ ↓ 换）· Tab 回男宾 · Enter 发牌`
+      ? curCat === cats[0]
+        ? `「${cats[0] ?? ''}」是没分到别的类型的人 · ← → 换类型 · Tab 回男宾 · Enter 发牌`
+        : `← → 换类型 · 敲数字 =「${curCat ?? ''}」几位 · 没分的都是「${cats[0] ?? ''}」· Tab 回男宾 · Enter 发牌`
       : serving
-        ? `Enter 发牌 · ← → 换区 · ↑ ↓ 换客人类型 · Tab 换男 / 女 / 按类型 · Esc 清空`
+        ? `Enter 发牌 · ← → 换区 · ↑ ↓ 整单换客人类型 · Tab 换男 / 女 / 按类型 · Esc 清空`
         : join
           ? `给主牌 ${join.lead} 这一组加人：输入人数，或点一张空牌`
           : '输入人数、刷卡，或直接点一张空牌 · ↑ ↓ 选右边的组，Delete 取消，+ 加人';
@@ -445,12 +445,10 @@ export function IssueDeskOrder({
   join,
   cats,
   catFor,
-  defCat,
-  setDefCat,
+  pickCat,
   inCat,
   curCat,
-  catOf,
-  setCatOf,
+  cycleCat,
   memberOf,
   labelOf,
   ticketOf,
@@ -473,12 +471,12 @@ export function IssueDeskOrder({
   join: null | { visitId: number; lead: string };
   cats: string[];
   catFor: (code: string) => string;
-  defCat: number;
-  setDefCat: (i: number) => void;
+  /** 点右边某一类：左边按类型跳到这一类、进类型格 */
+  pickCat: (i: number) => void;
   inCat: boolean;
   curCat: string | null;
-  catOf: Record<string, string>;
-  setCatOf: (m: Record<string, string>) => void;
+  /** 点一张牌：这一张单独换到下一类 */
+  cycleCat: (code: string) => void;
   memberOf: Record<string, IssueMember>;
   labelOf: Record<string, string>;
   ticketOf: Record<string, number>;
@@ -505,14 +503,16 @@ export function IssueDeskOrder({
               <button
                 key={c}
                 type="button"
-                onClick={() => setDefCat(i)}
-                aria-pressed={i === defCat}
+                onClick={() => pickCat(i)}
+                aria-pressed={inCat && c === curCat}
+                data-testid={`order-cat-${i}`}
+                data-count={n}
                 className={cn(
                   'h-8 rounded-full border px-2.5 text-[12.5px] font-semibold',
-                  i === defCat ? 'border-pine bg-pine text-paper' : inCat && c === curCat ? 'border-pine bg-pine-tint text-ink' : 'border-line bg-paper-2 text-ink-2',
+                  inCat && c === curCat ? 'border-pine bg-pine text-paper' : n > 0 && i > 0 ? 'border-pine bg-pine-tint text-ink' : 'border-line bg-paper-2 text-ink-2',
                 )}
               >
-                {c} <span className="num opacity-80">{i === defCat ? `其余 ${n}` : n}</span>
+                {c} <span className="num opacity-80">{n}</span>
               </button>
             );
           })}
@@ -562,11 +562,8 @@ export function IssueDeskOrder({
                 <button
                   key={c}
                   type="button"
-                  onClick={() => {
-                    if (cats.length < 2) return;
-                    const next = cats[(cats.indexOf(catFor(c)) + 1) % cats.length]!;
-                    setCatOf({ ...catOf, [c]: next });
-                  }}
+                  onClick={() => cycleCat(c)}
+                  data-cat={catFor(c)}
                   className={cn('rounded-md border px-2 py-1 text-left text-[13px]', manual[s].includes(c) ? 'border-yuzu bg-yuzu text-on-bright' : 'border-yuzu bg-yuzu-soft text-yuzu-deep')}
                   title={`${manual[s].includes(c) ? '手点 / 手输的牌' : '自动分的牌'}；点一下单独换这一位的类型`}
                   data-testid={`order-tag-${c}`}
@@ -576,7 +573,8 @@ export function IssueDeskOrder({
                     const t = tags.find((x) => x.code === c);
                     const parts = [
                       labelOf[c] ?? '',
-                      catFor(c) !== (cats[defCat] ?? '') ? catFor(c) : '',
+                      // 与提交一致：不是第一类（普通）就写上类型
+                      catFor(c) !== (cats[0] ?? '') ? catFor(c) : '',
                       ticketOf[c] && ticketOf[c] !== defaultTicket ? ((ticketTypes.data ?? []).find((x) => x.id === ticketOf[c])?.name ?? '') : '',
                       memberOf[c] ? `会员 ${memberOf[c]!.name}${memberOf[c]!.owing ? '（上次未结，要授权）' : ''}` : '',
                       t?.kind === 'vip' ? `VIP ${t.vipLevel ?? ''} 级柜${(memberOf[c]?.level ?? 0) < (t.vipLevel ?? 0) ? '（要授权）' : ''}` : '',

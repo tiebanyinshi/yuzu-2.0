@@ -6,7 +6,8 @@ import { can } from '@shared/permissions';
 import { guard, guardAny } from '../../auth/guard';
 import { MAX_OVERTIME_HOURLY_CENTS, VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import { readSnapshot, type Tx } from '../../db';
-import { BUY_CODE_PATTERN, MAX_BUY_CODES, type BuyCode } from '@shared/frontdesk';
+import { BUY_CODE_PATTERN, MAX_BATCH_VISITS, MAX_BUY_CODES, type BuyCode } from '@shared/frontdesk';
+import { getVisitsBatch } from './visits-batch';
 import { HKD_RATE_MAX_PPM, HKD_RATE_MIN_PPM } from '@shared/cashier-v8230';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
 import { PRICE_TIERS } from '@shared/catalog';
@@ -134,6 +135,22 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/frontdesk/board', { preHandler: guard('frontdesk.read') }, async () =>
     readSnapshot(sql, async (tx) => withMemberMarks(tx, await getBoard(tx), await businessDate(tx, deps, new Date()))),
   );
+
+  // 收银台中栏连续账单（8.3.26 I22）：一次取同组几张手牌的详情（按入参顺序），带会员此刻能用的储值（I14 / I15）；
+  // includeHistory=0 时不给操作记录（切到「操作记录」页签再按单张取）
+  app.get('/api/frontdesk/visits/batch', { preHandler: guard('frontdesk.read') }, async (req) => {
+    const { ids, includeHistory } = parse(
+      z.object({
+        ids: z
+          .string('请选择手牌')
+          .transform((s) => [...new Set(s.split(',').map(Number))])
+          .pipe(z.array(z.number().int().positive('手牌编号不正确')).min(1, '请选择手牌').max(MAX_BATCH_VISITS, `一次最多 ${MAX_BATCH_VISITS} 张手牌`)),
+        includeHistory: z.enum(['0', '1']).default('0'),
+      }),
+      req.query,
+    );
+    return readSnapshot(sql, (tx) => getVisitsBatch(tx, deps, ids, includeHistory === '1'));
+  });
 
   app.get('/api/frontdesk/visits/:id', { preHandler: guard('frontdesk.read') }, async (req) => {
     const { id } = parse(idParam, req.params);

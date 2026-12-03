@@ -318,6 +318,7 @@ export function CashierDeskCheckout({
   scanWaiting,
   scanLookup,
   scanAbandon,
+  walletLeft,
 }: {
   v: VisitDetail | null;
   open: boolean;
@@ -355,6 +356,8 @@ export function CashierDeskCheckout({
   scanWaiting: boolean;
   scanLookup: CashierDeskScan['scanLookup'];
   scanAbandon: CashierDeskScan['scanAbandon'];
+  /** 会员卡这次还能扣多少（几位会员合计，已扣掉登记了的）；没会员是 null */
+  walletLeft: number | null;
 }) {
   return (
     <div className="w-full min-w-0 lg:w-[420px] lg:min-w-[320px]" data-testid="checkout-area" aria-label="结账区">
@@ -364,7 +367,7 @@ export function CashierDeskCheckout({
             <span className="text-[12.5px] text-ink-3">已收款{doneChange > 0 ? ` · 找零 ${formatYuan(doneChange)}` : ''}</span>
             <Money cents={result.totalAmount} className="text-[26px] leading-none font-bold" />
           </div>
-          <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={nextGuest}>
+          <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={() => nextGuest()}>
             下一位 <Kbd>Enter</Kbd>
           </Button>
           <button
@@ -456,6 +459,12 @@ export function CashierDeskCheckout({
                     )}
                   >
                     <span className="num opacity-70">{i + 1}</span> {m.label}
+                    {/* 会员卡上标这次还能扣多少（I14）；扣不了的淡下来，点了说原因 */}
+                    {m.id === 'wallet' && walletLeft !== null && (
+                      <span className={cn('num text-[12px]', walletLeft > 0 ? 'opacity-80' : 'opacity-50')} data-testid="pay-wallet-left" data-left={walletLeft}>
+                        · {walletLeft > 0 ? `可扣 ${formatYuan(walletLeft)}` : '余额不足 ¥0'}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>

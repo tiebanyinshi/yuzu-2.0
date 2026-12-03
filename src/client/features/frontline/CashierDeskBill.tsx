@@ -31,6 +31,7 @@ import { giftOriginText, TICKET_LINE, TRAIL_LABELS, type CountCardPick, type Def
 import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
 import { BillPerks } from '../frontdesk/desk';
 import { CashierDeskNotices } from './CashierDeskNotices';
+import { MemberPayStrip, useMateStream, type MateStream } from './CashierDeskMates';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
@@ -107,6 +108,7 @@ export function CashierDeskBill({
   setPayBy,
   codeOf,
   setRoomDlg,
+  stream,
 }: {
   v: VisitDetail | null;
   open: boolean;
@@ -158,6 +160,8 @@ export function CashierDeskBill({
   activeLines: BillLine[];
   curLine: BillLine | null;
   pickLine: (id: number) => void;
+  /** 中栏连续排同组几张手牌、会员条（8.3.26 I22 / I14 / I15） */
+  stream: MateStream;
   /** 选中的是门票那一行；在门票上按 → / 再点一下是改票种 */
   ticketSel: boolean;
   onTicket: () => void;
@@ -184,6 +188,7 @@ export function CashierDeskBill({
   setRoomDlg: (open: boolean) => void;
 }) {
   const refundedDeposits = (v?.deposits ?? []).filter((d) => d.status === 'refunded');
+  const mateStream = useMateStream(v, open, mates, stream, pickLine);
   return (
     <section className="flex min-h-0 min-w-0 flex-1 basis-[420px] flex-col rounded-[14px] border border-line bg-card" data-testid="bill-main">
       <div role="tablist" aria-label="中间面板" className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line px-4 py-2">
@@ -310,7 +315,7 @@ export function CashierDeskBill({
             <PrintButton path={`/print/checkout/${result.id}`} size="lg" testId="checkout-print">
               打印结账单
             </PrintButton>
-            <Button variant="primary" size="lg" onClick={nextGuest} data-testid="checkout-next">
+            <Button variant="primary" size="lg" onClick={() => nextGuest()} data-testid="checkout-next">
               下一位 <Kbd>Enter</Kbd>
             </Button>
           </div>
@@ -469,6 +474,8 @@ export function CashierDeskBill({
                 {v.member.status === 'frozen' && <span className="ml-1 font-bold text-clay">已冻结</span>}
               </span>
             )}
+            {/* 会员条（I14 / I15）：可用储值（已扣到期赠金、加回押着的储值押金）、今日额度，滴卡就写明够不够这一单 */}
+            {open && mateStream.mine && <MemberPayStrip d={mateStream.mine} due={stream.dueShown} onRecharge={stream.recharge} />}
             <span className="num text-[12.5px] text-ink-3">
               入场 {formatTime(v.checkedInAt)} · 在店 {stayText(v.checkedInAt, now)}
             </span>
@@ -498,6 +505,8 @@ export function CashierDeskBill({
                 <BillPerks visit={v} preview={undefined} loading={false} />
               </div>
             )}
+            {mateStream.before}
+            {mateStream.head}
             {v.remarks.length > 0 && (
               <div className="border-b border-line bg-paper-2 px-5 py-2 text-[12.5px]" data-testid="bill-remarks">
                 <div className="flex flex-wrap gap-x-4 gap-y-1">
@@ -646,6 +655,7 @@ export function CashierDeskBill({
               );
             })}
             {v.lines.length === 0 && <p className="px-5 py-8 text-center text-[13px] text-ink-3">这张手牌还没有挂消费，只有门票。敲 /bd（补单）加项目。</p>}
+            {mateStream.after}
           </div>
           {(activeReduce || Object.keys(payByMap).length > 0 || activeCoupons.length > 0 || heldDeposits.length > 0 || refundedDeposits.length > 0 || perkCoupon || autoDiscount || countCard) && (
             <div className="shrink-0 border-t border-line px-5 py-2.5" data-testid="bill-adjust">
