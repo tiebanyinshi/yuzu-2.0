@@ -1,5 +1,5 @@
 // 下单新版（OrderDeskPage）的点菜单（F8）：这位客人（这一桌）点过的菜、同组汇总。只画；退菜、催菜、上菜、切换、关都由页面给。
-// 8.3.23 照旧版补的（docs/FRONTLINE_ORDER.md 第 8 节）：触屏上也能退菜、催菜、上菜（选中那一行下面三个按钮），切换和关在标题行点。
+// 8.3.24 照旧版补的（docs/FRONTLINE_ORDER.md 第 8 节）：触屏上也能退菜、催菜、上菜（选中那一行下面三个按钮），切换和关在标题行点。
 import type { DiningGroupSummary, DiningReceipt, DiningReceiptLine, DiningReceiptOrder, PendingDish } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import { formatYuan } from '@shared/money';

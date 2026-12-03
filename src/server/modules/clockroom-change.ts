@@ -22,8 +22,8 @@ import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
 import { parse, positiveCents } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
 import { assertOpen, businessDate, hashRequest, loadBills, lockVisits, runIdempotent } from './frontdesk';
-import { clockroomBoard, loadClockroomRules, lockQueue, logEvent, offStatus, statusMap, writeStatus, type SessionLine } from './clockroom';
-import { locateSessionEnd } from './locations';
+import { clockroomBoard, loadClockroomRules, lockQueue, logEvent, offStatus, signOutIfDone, statusMap, writeStatus, type SessionLine } from './clockroom';
+import { locateSessionEnd, locateSignOut } from './locations';
 import { writeAudit } from '../lib/audit';
 
 // ───────────────────────── 超时退技师 ─────────────────────────
@@ -163,7 +163,10 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
         businessDate: today,
         at,
       });
-      if (serving) await locateSessionEnd(tx, [{ id: old!.id, technicianId: oldTech, spaceId: old!.spaceId }], { at, staffId: ctx.actor.id });
+      // 技师 12.02：原技师整班下班时记了「下钟后下牌」的，手上的钟都结束了就下牌（下钟即离店）
+      const gone = await signOutIfDone(tx, oldTech, today, ctx.actor, at);
+      if (serving) await locateSessionEnd(tx, [{ id: old!.id, technicianId: oldTech, spaceId: old!.spaceId, signedOut: gone }], { at, staffId: ctx.actor.id });
+      else if (gone) await locateSignOut(tx, oldTech, { at, staffId: ctx.actor.id });
     }
 
     const post = parse(PostInput, {

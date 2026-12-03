@@ -1,4 +1,4 @@
-// 8.3.23 · 后厨出品照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 2 步、docs/FRONTLINE_KITCHEN.md 第 7 节）的纯逻辑：
+// 8.3.24 · 后厨出品照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 2 步、docs/FRONTLINE_KITCHEN.md 第 7 节）的纯逻辑：
 // 「全部档口」、新单高亮、传菜口 F6 上菜上哪几道、只出水吧果吧饮品的档口提示去吧台、这台屏记着「全部档口」。
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {

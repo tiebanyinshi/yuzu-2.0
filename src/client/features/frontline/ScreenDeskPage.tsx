@@ -35,7 +35,7 @@ import { useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
 import { cn, isTypingTarget } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
-import { clockKey } from '../clockroom/ClockroomPage';
+import { clockroomKey } from './roomQueries';
 import { AskPanel, useAsk, type AskOpt } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
@@ -105,13 +105,13 @@ export function ScreenDeskPage() {
 
   // ───────────── 数据 ─────────────
 
-  const clockQ = useQuery({ queryKey: clockKey, queryFn: () => api.get<ClockroomBoard>('/api/clockroom'), enabled: canCall });
+  const clockQ = useQuery({ queryKey: clockroomKey, queryFn: () => api.get<ClockroomBoard>('/api/clockroom'), enabled: canCall });
   useLivePoll(
     async (isLive) => {
       if (!canCall) return;
       try {
         const next = await api.get<ClockroomBoard>('/api/clockroom');
-        if (isLive()) qc.setQueryData(clockKey, next);
+        if (isLive()) qc.setQueryData(clockroomKey, next);
       } catch {
         /* 取不到：下一轮再取，页面照旧显示上一次的 */
       }
@@ -142,7 +142,7 @@ export function ScreenDeskPage() {
   const board = canRest ? (boardQ.data ?? null) : null;
   const guide = canGuide ? (guideQ.data ?? null) : null;
   const now = useServerNow(clock?.serverTime ?? board?.serverTime, 15_000);
-  const setClock = useCallback((b: ClockroomBoard) => qc.setQueryData(clockKey, b), [qc]);
+  const setClock = useCallback((b: ClockroomBoard) => qc.setQueryData(clockroomKey, b), [qc]);
   const ann = useScreenAnnouncer(clock, setClock);
   const { claim, mine, pref, speech } = ann;
   const muted = mine && pref.muted;

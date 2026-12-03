@@ -1,7 +1,7 @@
 // S5 餐饮第一步浏览器验收：后台建出品档口、把菜挂到档口、开启餐饮 → 限量（接口设）→ 点单页按手牌点菜（限量写剩几份）
 // → 厨房开始做、出餐、上菜、退菜（接口，限量份数加回）→ 沽清（接口设）后点单页点不了 → 账单里出品状态对。
-// 8.3.22 起旧版沽清、发卡台、收银台删了（店主 2026-12-03 QM9）：限量与沽清改用接口设，账单与结账核对不再在旧版页面上看。
-// 8.3.23 起旧版点单、厨房出品删了（QM10）：点单在新版上点；厨房、上菜、退菜用接口（新版各自的用例见 frontline-kitchen / frontline-tablet.spec.ts），
+// 8.3.23 起旧版沽清、发卡台、收银台删了（店主 2026-12-03 QM9）：限量与沽清改用接口设，账单与结账核对不再在旧版页面上看。
+// 8.3.24 起旧版点单、厨房出品删了（QM10）：点单在新版上点；厨房、上菜、退菜用接口（新版各自的用例见 frontline-kitchen / frontline-tablet.spec.ts），
 // 口味备注、出品口切换、已点菜品的列表见 frontline-order.spec.ts；服务端的规则见 tests/dining.test.ts。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
 // 专用菜品与档口（E2E 开头）留着下次沿用；结束时关闭餐饮功能、取消沽清，可重复执行。
@@ -152,14 +152,14 @@ test.describe('S5 餐饮', () => {
         .reverse()[0]!;
       await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 点单客人' }] });
       const visitId = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
-      // ③ 柠檬茶今天限量 2 份（上一轮留下的先取消）。8.3.22 起旧版沽清删了（店主 2026-12-03 QM9）：限量用接口设，新版沽清页见 frontline-soldout.spec.ts
+      // ③ 柠檬茶今天限量 2 份（上一轮留下的先取消）。8.3.23 起旧版沽清删了（店主 2026-12-03 QM9）：限量用接口设，新版沽清页见 frontline-soldout.spec.ts
       const teaId = (await getJson<DiningMenu>(page, '/api/dining/menu')).dishes.find((d) => d.name === TEA.name)!.id;
       await send(page, 'put', `/api/kitchen/limits/${teaId}`, { remaining: null });
       await send(page, 'put', `/api/kitchen/limits/${teaId}`, { remaining: 2 });
       const menu0 = await getJson<DiningMenu>(page, '/api/dining/menu');
       const hotId = menu0.dishes.find((d) => d.name === HOT.name)!.id;
 
-      // ④ 点单（8.3.23 起点单是新版、旧版删了，店主 2026-12-03 QM10；键盘的完整流程见 frontline-order.spec.ts）：侧栏「餐饮」落到点单，
+      // ④ 点单（8.3.24 起点单是新版、旧版删了，店主 2026-12-03 QM10；键盘的完整流程见 frontline-order.spec.ts）：侧栏「餐饮」落到点单，
       //    敲牌号回车选中客人，搜菜点一下加进这一单（限量的写着剩几份），下单就是挂账
       await page.goto('/crm');
       await clickNav(page, '餐饮');
@@ -231,7 +231,7 @@ test.describe('S5 餐饮', () => {
       await page.keyboard.press('Escape');
       await noHorizontalScroll(page);
 
-      // ⑧ 账单上的出品状态与结账核对原来在旧版发卡台、收银台上看，8.3.22 随旧版删了（店主 2026-12-03 QM9）；
+      // ⑧ 账单上的出品状态与结账核对原来在旧版发卡台、收银台上看，8.3.23 随旧版删了（店主 2026-12-03 QM9）；
       // 收银台新版明细行写出菜、列出没上齐的菜见 frontline-cashier.spec.ts。这里按接口核对账单
       lines = (await getJson<{ lines: Line[] }>(page, `/api/frontdesk/visits/${visitId}`)).lines;
       expect(lines.filter((l) => l.source === 'dining').map((l) => [l.name, l.status])).toEqual([
@@ -275,7 +275,7 @@ test.describe('S5 餐饮', () => {
       await page.route('**/api/frontdesk/ops/*', (route) => route.abort('connectionreset'));
       // 8.1.15 起点单页下单的查回、作废走餐饮的地址（康美部没有前台权限，Codex 审查 f6327a4）：一样先连不上
       await page.route('**/api/dining/ops/*', (route) => route.abort('connectionreset'));
-      // 8.3.23 起点单是新版（店主 2026-12-03 QM10）：敲牌号回车选中客人，搜菜点一下加上，点下单
+      // 8.3.24 起点单是新版（店主 2026-12-03 QM10）：敲牌号回车选中客人，搜菜点一下加上，点下单
       const hotId = (await getJson<DiningMenu>(page, '/api/dining/menu')).dishes.find((d) => d.name === HOT.name)!.id;
       await page.goto('/crm/dining/order');
       await expect(page.getByTestId('order-desk')).toBeVisible();
@@ -306,7 +306,7 @@ test.describe('S5 餐饮', () => {
       await page.reload();
       const banner = page.getByTestId('frontdesk-pending-banner');
       await expect(banner).toContainText(tag);
-      // 8.3.22 起旧版收银台删了（店主 2026-12-03 QM9）：「去处理」到新版收银台（原地址），这张手牌上面就地列着「加项目」这一笔
+      // 8.3.23 起旧版收银台删了（店主 2026-12-03 QM9）：「去处理」到新版收银台（原地址），这张手牌上面就地列着「加项目」这一笔
       await banner.getByRole('button', { name: '去处理' }).click();
       await expect(page).toHaveURL(/\/crm\/cashier\?/);
       const pendingBox = page.getByTestId('desk-pending-bill_post');

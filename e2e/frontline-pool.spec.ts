@@ -1,5 +1,5 @@
 // 前端线第三波 · 泡池（新版，docs/FRONTLINE_POOL.md）：8.3.19 起新版换到原地址 /crm/pool（/crm/new/pool 跳过来）；
-// 8.3.22 起旧版删了（店主 2026-12-03 QM9），/crm/pool-old 跳回原地址。
+// 8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/pool-old 跳回原地址。
 //   ① 新地址能打开：左边队的页签与排位表、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」按钮、-old 跳回原地址；侧栏「新版」一栏不再列；
 //      敲一样都对不上的有提示；F9（等候）提示暂未开放；F2 提示在这一页没有用；
 //   ② 完整流程（会派钟、下钟，只在门店电脑跑）：自己建的技师类型「E2E前端线·男汤」「E2E前端线·女汤」、技师、价目表「泡池」分类的项目 →
@@ -24,7 +24,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-// 8.3.19 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.22 起旧版删了
+// 8.3.19 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/pool';
 const KIND_M = 'E2E前端线·男汤';
 const KIND_F = 'E2E前端线·女汤';
@@ -267,7 +267,7 @@ test.describe('前端线 · 泡池（新版）', () => {
     await expect(desk.locator('input')).toHaveCount(1);
     await expectFits(page);
 
-    // 8.3.22 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
     await page.goto(`${NEW_URL}-old`);
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('pool-desk')).toBeVisible();

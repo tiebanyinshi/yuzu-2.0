@@ -3,7 +3,7 @@
 //   按工作表 / 板块筛、搜名称与房号、只看待定价（写「待定价」不写 0 元）。
 //   第三批：改价（改动记录写旧价 → 新价）、表单校验（待定价的菜不能下单）、补价、单条新增、停用、
 //   切换生效（条数对不上要写原因）、再切换一份、整体回滚到上一版。
-//   第四批：对接一个收银项目（价格换成价目表的价）；旧版收银台的「价目试算」8.3.22 随旧版删了（店主 2026-12-03 QM9）。
+//   第四批：对接一个收银项目（价格换成价目表的价）；旧版收银台的「价目试算」8.3.23 随旧版删了（店主 2026-12-03 QM9）。
 // 店主 linlan（密码 yuzu2026）。导入只替换草稿，不影响正在用的价格；可重复执行。只在门店电脑尺寸跑。
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { buildWorkbook, type WbSheet } from '../src/server/lib/xlsx';
@@ -244,7 +244,7 @@ test.describe('价目表录入 第四批：对接收银项目', () => {
       const after = await (await page.request.get('/api/catalog?all=1')).json();
       expect(after.items.find((i: { name: string }) => i.name === name).price).toBe(cents);
     }
-    // 旧版收银台的「价目试算」8.3.22 随旧版收银台删了（店主 2026-12-03 QM9）；试算的算法见 tests/price-catalog.test.ts，
+    // 旧版收银台的「价目试算」8.3.23 随旧版收银台删了（店主 2026-12-03 QM9）；试算的算法见 tests/price-catalog.test.ts，
     // 收银台新版「/」敲 jmss 打开价目试算见 frontline-cashier.spec.ts
   });
 });

@@ -1,6 +1,6 @@
 // v0.5.0 浏览器验收：依赖 seed-demo、seed-frontdesk-demo、seed-billing-demo（仅独立演示库）。
 //   · 看板在店未结含门票估算。
-//   · 8.3.22 起旧版发卡台删了（店主 2026-12-03 QM9），在旧版上测的补录纸质单、找客人、锁牌解锁、会话出错不跳登录随之删掉；
+//   · 8.3.23 起旧版发卡台删了（店主 2026-12-03 QM9），在旧版上测的补录纸质单、找客人、锁牌解锁、会话出错不跳登录随之删掉；
 //     收银台的补录纸质单见 frontline-cashier.spec.ts，服务端规则见 tests/backfill.test.ts。
 // 账号：店主 linlan，密码 yuzu2026。只读，只在门店电脑尺寸执行。
 import { expect, test, type Page } from '@playwright/test';

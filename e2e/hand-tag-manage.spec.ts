@@ -75,7 +75,7 @@ test.describe('手牌管理', () => {
       await expect(dialog).toHaveCount(0);
       await expect(page.getByTestId(`admin-tag-${first}`)).toHaveAttribute('data-service', 'repair');
 
-      // 前台看板上是维修中（原来在旧版发卡台的手牌板上点一下看提示，8.3.22 随旧版删了，店主 2026-12-03 QM9；发不出去的规则见 tests/hand-tag-manage.test.ts）
+      // 前台看板上是维修中（原来在旧版发卡台的手牌板上点一下看提示，8.3.23 随旧版删了，店主 2026-12-03 QM9；发不出去的规则见 tests/hand-tag-manage.test.ts）
       expect((await boardTag(page, first))?.serviceStatus).toBe('repair');
 
       // 恢复正常 → 前台空闲

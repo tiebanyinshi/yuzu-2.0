@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 503 张表、5950 列。
+共 503 张表、5953 列。
 
 ## 目录
 
@@ -6643,6 +6643,8 @@ v0.7.1 S6 技师第二步（ROADMAP 第 10 节）：钟房看板、轮钟排队�
 | reject_streak | integer |  |  | 0 |  | 连续被退钟的次数（正常下钟后清零） |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
 | updated_by | bigint |  | 是 |  | staff |  |
+| off_after_session | boolean |  |  | false |  | 下钟后自动下牌（技师 12.02）：整班下班时还在钟上、派了没上的，手上的钟都结束后自动下牌；只对 business_date 那一天有效 |
+| overtime | boolean |  |  | false |  | 加班（技师 12.02）：整班下班时记加班、留在牌上；只对 business_date 那一天有效，过了营业日自动没了 |
 
 ### technician_targets
 
@@ -6695,6 +6697,7 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | weight_kg | smallint |  | 是 |  |  | 体重（公斤，8.2.2）；没填为空 |
 | star | smallint |  | 是 |  |  | 星级（1–10，8.2.2）：提成可以按星级定；与价格档（等级）分开，价格档照旧决定价格 |
 | card_uid | text |  | 是 |  |  | 8.2.27 技师工牌芯片号（泡池区刷工牌认技师）：写法同 hand_tags.card_uid；同一门店里不重复 |
+| staff_id | bigint |  | 是 |  | staff | 绑定的员工账号（技师 12.02）：这位员工在 WCP 提的请假审批通过后，同步成技师已批准的休假单；员工端看自己的上钟。没绑为空 |
 
 ### ticket_types
 

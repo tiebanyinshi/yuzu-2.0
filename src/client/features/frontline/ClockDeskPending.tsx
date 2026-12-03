@@ -3,7 +3,7 @@
  * 先放柚子现成的「待派钟」：前台点了要技师的项目、还没选技师的明细（钟房看板的 pending），就地选技师补派——
  * 不另收费（前台点的时候已经挂过账），接口同旧版钟房的补派（POST /api/clockroom/lines/:id/assign，走「结果待确认」）。
  * demo 的等候名单（房态登记了、还没有技师或房间的客人）要主线加接口，做好以后要不要和这里并成一个，由主线和店主定。
- * 8.3.22（换到原地址之前补的，docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）：预约到店带入派钟也在这里——前台点了的补派那一条，没点的按预约派钟。
+ * 8.3.23（换到原地址之前补的，docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）：预约到店带入派钟也在这里——前台点了的补派那一条，没点的按预约派钟。
  */
 import type { PriceTier } from '@shared/catalog';
 import type { BoardTechnician, ClockroomBoard, PendingLine } from '@shared/clockroom';
@@ -33,7 +33,7 @@ type Picked = { tech: BoardTechnician; call: CallType; skipReason?: string };
 
 /**
  * 就地问派给谁：第一项轮钟（轮到谁），下面列能派的技师；选了排第一以外的，问点钟还是轮钟改派（照柚子：改派写原因）。
- * 预约到店（carry，8.3.22 照旧版钟房）：预约的技师排在最前面，派给他记扩钟；派给别人时也能选扩钟
+ * 预约到店（carry，8.3.23 照旧版钟房）：预约的技师排在最前面，派给他记扩钟；派给别人时也能选扩钟
  */
 async function pickTech(c: Ctx, item: ServiceItem, tier: PriceTier | null, head: { title: string; prompt: string }, carry: BookingCarry | null): Promise<Picked | null> {
   const { kit, toast } = c;
@@ -98,7 +98,7 @@ async function pickTech(c: Ctx, item: ServiceItem, tier: PriceTier | null, head:
 /** 补派一条待派钟（前台已经点了、挂过账，不另收费）；预约到店带进来的同时把这张预约记成已派钟 */
 export async function dispatchPending(line: PendingLine, c: Ctx, carry: BookingCarry | null = null) {
   const item = c.items.find((i) => i.id === line.itemId) ?? null;
-  if (!item) return c.toast({ tone: 'error', title: `「${line.itemName}」在价目表里找不到了`, body: '请到旧版钟房补派' });
+  if (!item) return c.toast({ tone: 'error', title: `「${line.itemName}」在价目表里找不到了`, body: '项目在后台停用了，补派不了：请后台恢复这个项目，或到收银台把这一项退掉（前台已挂账）' });
   const what = `手牌 ${line.tagCode} · ${line.itemName}${line.quantity > 1 ? ` × ${line.quantity}` : ''}`;
   const tip = '前台已经点了、挂过账，补派不另收费。按数字键选，或敲 #工号；「轮钟」是按排位自动定';
   const p = await pickTech(c, item, line.tier, carry ? { title: `按预约派钟 · ${what}`, prompt: `${carry.note}。${tip}` } : { title: `补派 · ${what}`, prompt: tip }, carry);

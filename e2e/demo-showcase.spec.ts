@@ -36,11 +36,12 @@ test('演示场景：前台、客房与平面图、钟房、厨房、旧账都�
   for (const t of board.tags) if (t.visit && (expected.guests as string[]).includes(t.visit.guestLabel)) tagOf[t.visit.guestLabel] = t.code;
   expect(Object.keys(tagOf).sort()).toEqual([...expected.guests].sort());
 
-  // 四位演示客人的手牌在用：上面按前台接口核对（原来在旧版发卡台的手牌板上再看一眼，8.3.22 随旧版删了，店主 2026-12-03 QM9）
+  // 四位演示客人的手牌在用：上面按前台接口核对（原来在旧版发卡台的手牌板上再看一眼，8.3.23 随旧版删了，店主 2026-12-03 QM9）
 
-  await test.step('客房：房态中心的「客房」页签（8.1.16 起原来的「客房」页并进房态中心，/rooms 跳过去）', async () => {
+  await test.step('客房：房态中心的「客房」页签（8.1.16 起原来的「客房」页并进房态中心，/rooms 跳过去；8.3.23 起是新版房态）', async () => {
     await page.goto('/crm/rooms');
-    await expect(page).toHaveURL(/\/room-center\?tab=hotel/);
+    await expect(page).toHaveURL(/\/room-center\?tab=/);
+    await expect(page.getByTestId('room-desk')).toBeVisible();
     // 客房原来的房态（在住 / 待打扫 / 维修）在房态中心是在用 / 待清 / 维修
     const STATUS: Record<string, string> = { vacant: 'free', occupied: 'in_use', dirty: 'dirty', maintenance: 'maintenance' };
     for (const [room, state] of Object.entries(expected.rooms)) await expect(page.getByTestId(`rc-room-${room}`)).toHaveAttribute('data-status', STATUS[state]!);
@@ -86,18 +87,21 @@ test('演示场景：前台、客房与平面图、钟房、厨房、旧账都�
     const waiting = clock.sessions.find((s) => s.techNo === 'D02' && s.status === 'waiting');
     expect(serving?.tagCode).toBe(tagOf['演示客人乙']);
     expect(waiting?.tagCode).toBe(tagOf['演示客人丙']);
+    // 8.3.23 起钟房是新版（旧版删了，店主 2026-12-03 QM9、QM10）：在「上钟中」「待上钟」两个页签里看
     await page.goto('/crm/clockroom');
-    await expect(page.getByTestId(`clock-serving-${serving!.sessionNo}`)).toBeVisible();
-    await expect(page.getByTestId(`clock-waiting-${waiting!.sessionNo}`)).toBeVisible();
+    await page.getByTestId('clock-tab-serving').click();
+    await expect(page.getByTestId(`serving-${serving!.sessionNo}`)).toBeVisible();
+    await page.getByTestId('clock-tab-waiting').click();
+    await expect(page.getByTestId(`waiting-call-${waiting!.sessionNo}`)).toBeVisible();
   });
 
   await test.step('厨房：果汁待出', async () => {
-    // 8.3.23 起厨房出品是新版（店主 2026-12-03 QM10）：果汁在哪一屏（档口屏还是吧台）跟着档口出什么走，这里按接口核对待做、页面能打开
+    // 8.3.24 起厨房出品是新版（店主 2026-12-03 QM10）：果汁在哪一屏（档口屏还是吧台）跟着档口出什么走，这里按接口核对待做、页面能打开
     const kitchen = await getJson<KitchenBoard>(page, '/api/kitchen');
     expect(kitchen.items.some((k) => k.name === '演示果汁' && k.status === 'queued')).toBe(true);
     await page.goto('/crm/dining/kitchen');
     await expect(page.getByTestId('kitchen-desk')).toBeVisible();
-    // 演示果汁沽清原来在旧版沽清上核对，8.3.22 随旧版删了（店主 2026-12-03 QM9）；新版沽清的版式见 frontline-soldout.spec.ts
+    // 演示果汁沽清原来在旧版沽清上核对，8.3.23 随旧版删了（店主 2026-12-03 QM9）；新版沽清的版式见 frontline-soldout.spec.ts
   });
 
   await test.step('旧账对照：四份合成样例', async () => {

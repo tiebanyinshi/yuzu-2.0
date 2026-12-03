@@ -160,14 +160,18 @@ export interface RosterTechnician extends Technician {
   restToday: boolean;
   /** 今天在已批准的休假里 */
   leaveToday: { id: number; fromDate: string; toDate: string; leaveType: LeaveType } | null;
-  /** 打码的手机号（8.2.2；有「维护技师名册」的才给，没留为空字符串） */
+  /** 打码的手机号（8.2.2；有「维护技师名册」或「看技师电话」的才给，没留为空字符串） */
   phoneMasked: string;
+  /** 绑定的员工账号（技师 12.02：员工在 WCP 提的请假审批通过后同步成这位技师的休假单）；没绑为 null */
+  staff: { id: number; displayName: string } | null;
 }
 
 export interface TechnicianAdminView {
   businessDate: string;
   /** 能不能改（有「维护技师名册」权限）；只有钟房权限的只能看、能替技师申请休假 */
   canManage: boolean;
+  /** 能看完整手机号（技师 12.02，「看技师电话」）：点「看电话」逐个取，每次记审计 */
+  canPhone: boolean;
   kinds: string[];
   /** 项目分类（技师可做的分类从这里选） */
   categories: string[];

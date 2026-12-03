@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BookingBoard, BookingDetail, BookingSlot } from '../src/shared/bookings';
 import type { Deps } from '../src/server/lib/context';
 import { bookingChecks, cancelBookingFromMp, createBookingFromMp, memberBookings, monthDayTime, mpBookingBan, sweepBookings, type MpBookingInput } from '../src/server/modules/bookings';
-import { signInAll } from '../src/server/modules/clockroom';
+import { signInAll } from '../src/server/modules/clockroom-roll';
 import { postCharges } from '../src/server/modules/frontdesk/bills';
 import { api, setup, type TestContext } from './helpers';
 

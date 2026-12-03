@@ -127,6 +127,8 @@ export type AuditAction =
   | 'clock_transfer'
   | 'clock_change'
   | 'technician_targets_saved'
+  // 技师 12.02：看技师完整手机号（每次记一条）
+  | 'technician_phone_viewed'
   | 'technicians_imported_web'
   | 'clock_session_room'
   | 'frontdesk_move'

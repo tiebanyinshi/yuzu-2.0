@@ -152,6 +152,7 @@
 - [`SUPPLIER_SETTLEMENT.md`](SUPPLIER_SETTLEMENT.md)：供应商结算与库存采购收尾（v0.7.12，RQ-002 第二步）
 - [`TECHNICIANS_V8115.md`](TECHNICIANS_V8115.md)：8.1.16 技师：钟房搜索与筛选、排位播报、技师管理
 - [`TECH_RANKING.md`](TECH_RANKING.md)：技师榜单（店主 2026-11-24《技师榜单模块需求说明》）
+- [`TECH_V1202.md`](TECH_V1202.md)：技师 12.02：整班上下班、撤销调位、看技师电话、超时统计、员工端请假
 - [`TEST_AUDIT.md`](TEST_AUDIT.md)：用例体检（2026-11-18，工程治理三期）
 - [`TRAINING.md`](TRAINING.md)：员工培训（店主 2026-11-25，8.1.36）
 - [`V8138.md`](V8138.md)：8.1.38–8.1.41：店主 2026-11-25 的三份需求
@@ -349,5 +350,7 @@
 - [`releases/v8.3.19.md`](releases/v8.3.19.md)：v8.3.19 · 新老页面合并第二步：休闲娱乐、泡池换成新版
 - [`releases/v8.3.20.md`](releases/v8.3.20.md)：v8.3.20 · 新老页面合并第三步：餐饮第 1 步（餐厅入口、沽清换新，加吧台、上菜页签）
 - [`releases/v8.3.21.md`](releases/v8.3.21.md)：v8.3.21 · 新老页面合并第四步：发卡台、收银台换新
+- [`releases/v8.3.22.md`](releases/v8.3.22.md)：v8.3.22 · 技师 12.02：整班上下班、撤销调位、看技师电话、超时统计、员工端请假
+- [`releases/v8.3.23.md`](releases/v8.3.23.md)：v8.3.23 · 新老页面合并第五步：房态、钟房换新，旧版直接删
 
 <!-- docs-index:end -->

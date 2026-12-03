@@ -14,6 +14,7 @@ import { Badge, Card, Notice, SectionTitle, Skeleton } from '../../components/ui
 import { HBars, Kpi, PeriodPicker, presetRange, type Period } from './charts';
 import { useReportScope } from '../../lib/reportScope';
 import { TechnicianStats } from './TechnicianStats';
+import { TechnicianTimeouts } from './TechnicianTimeouts';
 
 export function TechniciansTab() {
   const scope = useReportScope();
@@ -175,6 +176,7 @@ export function TechniciansTab() {
           </>
         )
       )}
+      {period.from <= period.to && <TechnicianTimeouts from={period.from} to={period.to} />}
       <TechnicianStats />
     </div>
   );

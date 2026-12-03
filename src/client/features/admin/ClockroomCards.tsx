@@ -208,6 +208,35 @@ export function ClockroomRulesCard() {
           </div>,
         )}
         {row(
+          '超时',
+          '技师 12.02：叫号（派钟）后多少分钟还没到房算准备超时，钟房「叫号记录」标红；过了计划时长再多做多少分钟才下钟算下钟超时。两种都进「技师业绩 → 超时统计」。',
+          <div className="flex flex-wrap items-center gap-2 text-[13px] text-ink-3">
+            叫号
+            <Input
+              value={String(draft.callLateMinutes)}
+              inputMode="numeric"
+              disabled={!editable}
+              onChange={(e) => set({ callLateMinutes: num(e.target.value, 1, 60) })}
+              fullWidth={false}
+              className="num h-9 w-14"
+              aria-label="叫号超时分钟数"
+              data-testid="rules-call-late"
+            />
+            分钟没到房；超出计划
+            <Input
+              value={String(draft.overrunMinutes)}
+              inputMode="numeric"
+              disabled={!editable}
+              onChange={(e) => set({ overrunMinutes: num(e.target.value, 1, 120) })}
+              fullWidth={false}
+              className="num h-9 w-14"
+              aria-label="下钟超时分钟数"
+              data-testid="rules-overrun"
+            />
+            分钟才下钟
+          </div>,
+        )}
+        {row(
           '休假到期',
           '钟房设了几天的休假，休完后的第一个营业日自动上牌、排到队尾（那天已经有人改过他的状态的不动）。',
           <Segmented

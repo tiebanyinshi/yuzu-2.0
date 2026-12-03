@@ -508,7 +508,7 @@ export function CashierDeskPage() {
     setMoreOpen(false);
     const c = CMDS.find((x) => x.id === id);
     if (!c) return;
-    // 8.3.22 起旧版删了（QM9）：没接上的只说暂未开放，不再叫去旧版
+    // 8.3.23 起旧版删了（QM9）：没接上的只说暂未开放，不再叫去旧版
     if (c.st !== 'ok') return toast({ tone: 'info', title: `「${c.name}」暂未开放` });
     if (id === 'layout') {
       setBarEdit((x) => !x);

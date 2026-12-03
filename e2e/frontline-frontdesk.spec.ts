@@ -1,5 +1,5 @@
 // 前端线 8.3.0 · 发卡台（新版，docs/FRONTLINE.md）：8.3.21 起新版换到原地址 /crm/frontdesk（/crm/new/frontdesk 跳过来）；
-//   8.3.22 起旧版删了（店主 2026-12-03 QM9），/crm/frontdesk-old 跳回原地址。
+//   8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/frontdesk-old 跳回原地址。
 //   ① 原地址能打开，四块（手牌区域、在店已登记、输入区与一排 F 键、接待单）都在；侧栏「新版」一栏不再列，
 //      页头能跳去另外两页新版，没有「旧版」按钮、-old 跳回原地址；没有前台权限的账号进不去；
 //   ② 只读的操作：敲人数页面自动分牌、Tab 换女宾、Esc 清空（没有发牌）；F3 快记就地问一句、Esc 退回；F5 有预约、F6 验券还没有接口，
@@ -17,7 +17,7 @@ import { expectFits } from './fits';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
-// 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.22 起旧版删了
+// 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/frontdesk';
 const GUEST = 'E2E 前端线发牌';
 
@@ -135,7 +135,7 @@ test.describe('前端线 · 发卡台（新版）', () => {
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('issue-desk')).toBeVisible();
 
-    // 8.3.22 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
     await expect(page.getByTestId('issue-old')).toHaveCount(0);
     await page.goto(`${NEW_URL}-old`);
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));

@@ -108,7 +108,7 @@ async function prepare(page: Page) {
     const plans = await getJson<{ activeId: number | null; activationSeq: number }>(page, '/api/admin/floorplans');
     await send(page, 'post', `/api/admin/floorplans/${up.batch.id}/activate`, { expectedActiveId: plans.activeId, expectedSeq: plans.activationSeq });
   }
-  // 平面图在「客房」页：开启客房功能（收尾时关掉）
+  // 平面图在房态（原来的「客房」页并进房态中心，8.3.23 起是新版）：开启客房功能（收尾时关掉）
   await send(page, 'put', '/api/admin/rooms/rules', ROOM_RULES);
   return { spa: spa.id, rooms: rooms.id };
 }
@@ -187,8 +187,9 @@ test.describe('v0.7.17 第一级实时位置', () => {
       await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 实时位置客人' }] });
       visit = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
 
+      // 8.3.23 起房态中心是新版（旧版删了，QM9、QM10）：筛选一排右边的「平面图」
       await clickNav(page, '房态中心');
-      await page.getByRole('radiogroup', { name: '视图' }).getByRole('radio', { name: '平面图' }).click();
+      await page.getByTestId('room-view-map').click();
       await expect(page.getByTestId('floormap-show-people')).toBeChecked();
       const zoneBadge = page.getByTestId(`map-zone-${zone.spa}`);
       await expect(zoneBadge).toBeVisible();

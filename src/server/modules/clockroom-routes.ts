@@ -11,7 +11,8 @@ import { idParam, parse } from '../lib/validate';
 import { businessDate, hashRequest, loadBills, runIdempotent } from './frontdesk';
 import { setAnnouncer } from './clock-calls';
 import { dispatchBatch } from './clockroom-batch';
-import { moveBefore } from './clockroom-queue';
+import { moveBefore, undoQueueMove } from './clockroom-queue';
+import { parseRollMode, shiftRoll, shiftRollView, signInAll } from './clockroom-roll';
 import { clockEvents } from './clockroom-events';
 import { changeSessionItem } from './clockroom-change';
 import { setLeaveDays } from './technician-leave-return';
@@ -26,7 +27,6 @@ import {
   extensionLine,
   finishSession,
   setSessionSpace,
-  signInAll,
   startSession,
   transferSession,
   voidSession,
@@ -42,7 +42,8 @@ export function registerClockroomRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/clockroom/events', { preHandler: guard('technician.dispatch') }, async (req) => {
     const { date } = parse(z.object({ date: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD').optional() }), req.query ?? {});
-    return clockEvents(sql, date ?? (await businessDate(sql, deps, new Date())));
+    const today = await businessDate(sql, deps, new Date());
+    return clockEvents(sql, date ?? today, today);
   });
 
   app.post('/api/clockroom/dispatch', { preHandler: guard('technician.dispatch', 'frontdesk.operate') }, async (req) => {
@@ -124,6 +125,11 @@ export function registerClockroomRoutes(app: FastifyInstance, deps: Deps) {
     changeSessionItem(deps, parse(idParam, req.params).id, req.body, ctxOf(req)),
   );
   app.post('/api/clockroom/sign-in-all', { preHandler: guard('technician.dispatch') }, async (req) => signInAll(deps, ctxOf(req)));
+  // 技师 12.02：整班上下班（按班次一次点到）、撤销调位
+  app.get('/api/clockroom/shift-roll', { preHandler: guard('technician.dispatch') }, async (req) => shiftRollView(deps, parseRollMode(req.query)));
+  app.post('/api/clockroom/shift-on', { preHandler: guard('technician.dispatch') }, async (req) => shiftRoll(deps, 'on', req.body, ctxOf(req)));
+  app.post('/api/clockroom/shift-off', { preHandler: guard('technician.dispatch') }, async (req) => shiftRoll(deps, 'off', req.body, ctxOf(req)));
+  app.post('/api/clockroom/queue-undo', { preHandler: guard('technician.dispatch') }, async (req) => undoQueueMove(deps, req.body, ctxOf(req)));
 
   // 8.1.15 排位播报：手动叫号、登记主播报终端（接管、放下、报到）；回测整改 P03 起是单独的页面与权限，钟房的岗位照旧能叫号
   const announce = guardAny('technician.dispatch', 'technician.announce');

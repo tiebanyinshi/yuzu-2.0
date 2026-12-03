@@ -1,5 +1,5 @@
 // 前端线第三波 · 餐厅入口（新版，docs/FRONTLINE_MEALGATE.md）：8.3.20 起换进餐饮的「餐厅入口」页签 /crm/dining/entry（/crm/new/mealgate 跳过来），
-// 8.3.22 起旧版删了（店主 2026-12-03 QM9），/crm/dining/entry-old 跳回原地址。
+// 8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/dining/entry-old 跳回原地址。
 //   ① 新地址能打开：左边餐段与今天登记的列表、右边一栏、底部整页唯一的输入框与一排键（照 demo）都在；页头没有「旧版」按钮、-old 跳回原地址；在餐饮页签行下面画、侧栏「新版」一栏不再列；
 //      空桌、排队、F9 写「暂未开放」；别的 F 键提示没有用；敲一样都对不上的有提示；全程没有弹窗；
 //   ② 主流程（会登记、作废，只在门店电脑跑）：两位走查客人连着敲牌号加进这一组 → Enter 一次登记整组 →「刚刚」写 2 位登记了、列表有这两行 →
@@ -190,7 +190,7 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 8.3.22 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
     await page.goto(`${NEW_URL}-old`);
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('mealgate-desk')).toBeVisible();
@@ -262,7 +262,7 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
     }
   });
 
-  // 8.3.22：顶部横幅里「登记进餐」的「去处理」以前去发卡台（接不住），改去餐厅入口
+  // 8.3.23：顶部横幅里「登记进餐」的「去处理」以前去发卡台（接不住），改去餐厅入口
   test('登记响应丢失：别的页顶部横幅「去处理」回到餐厅入口，按原编号查回只登记一次', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会登记，只在门店电脑尺寸跑一次');
     await login(page, 'linlan');

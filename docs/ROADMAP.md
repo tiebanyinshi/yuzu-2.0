@@ -385,12 +385,15 @@
 - **8.3.14 ERP V1.1 单价与导入（`791`，店主 2026-12-02，`docs/ERP_V11.md` 第 4 节）**：
   - `791`（`791_material_import.sql`）：`erp_imports.kind` 加 `materials`（CHECK 先 `NOT VALID` 再 `VALIDATE`）、加 `result`（物料导入的成功、跳过、失败行）；`materials` 加 `import_id`（外键先 `NOT VALID` 再 `VALIDATE`，带索引）。不改旧数据。回滚 `docs/rollback/791_material_import.down.sql`。
 - **8.3.16 ERP V1.1 预警（`792`，店主 2026-12-02，`docs/ERP_V11.md` 第 5 节）**：
-  - `792`（`792_stock_alerts.sql`）：`materials` 加 `low_stock_remind_at`（低库存提醒时间，空 = 实时）、`expiry_remind_days`（保质期提前天数，空 = 全店默认），两条 CHECK 先 `NOT VALID` 再 `VALIDATE`；新表 `stock_alerts`（预警记录，同一物料只有一条没解除的）。不改旧数据。回滚 `docs/rollback/792_stock_alerts.down.sql`。下一个迁移号从 `793` 起。
+  - `792`（`792_stock_alerts.sql`）：`materials` 加 `low_stock_remind_at`（低库存提醒时间，空 = 实时）、`expiry_remind_days`（保质期提前天数，空 = 全店默认），两条 CHECK 先 `NOT VALID` 再 `VALIDATE`；新表 `stock_alerts`（预警记录，同一物料只有一条没解除的）。不改旧数据。回滚 `docs/rollback/792_stock_alerts.down.sql`。
+- **8.3.22 技师 12.02（`793`，店主 2026-12-03《技师排班系统需求沟通会》「12.02 日对接汇总」第 3、4、6、7 条，`docs/TECH_V1202.md`；版本号先合先用，QM10 排的新老页面合并顺延）**：钟房整班上班 / 整班下班（下钟后自动下牌、加班）、调排位的确认与撤销、看技师电话、叫号记录与超时统计、技师绑员工账号后员工端请假审批通过同步成技师休假单。
+  - `793`（`793_technicians_v1202.sql`）：`technician_status` 加 `off_after_session`、`overtime`；钟房日志类型约束追加 `roll`、`call`（在当时的约束上 `OR`，先 `NOT VALID` 再 `VALIDATE`）与按批读点到记录的部分索引；`technicians.staff_id`（外键先 `NOT VALID` 再 `VALIDATE`，部分唯一索引）；`technician.phone` 的岗位建议权限与配置日志。只加列、加行，不改旧数据。回滚 `docs/rollback/793_technicians_v1202.down.sql`。下一个迁移号从 `794` 起。
 - **8.3.18 新老页面合并：底座与第一批（店主 2026-12-02，QM1–QM8，`docs/FRONTLINE_MERGE.md` 第 4、5 节；不加迁移）**：页面地址每页一格登记、「原地址-old」与侧栏权限、餐饮页签登记表与 `<页签>-old`；客诉台账、柜况换成新版（旧版在 -old）。之后换页一步一个 PR：休闲娱乐、泡池、餐厅入口、沽清、吧台 → 收银台、发卡台、房态与钟房 → 后厨、点单、桌台。
 - **8.3.19 新老页面合并第二步（`docs/FRONTLINE_MERGE.md` 第 3、5 节；不加迁移）**：休闲娱乐、泡池补齐勾选的缺项后换成新版（旧版在 `/crm/leisure-old`、`/crm/pool-old`，从合并那天算两周）（吧台撤杯后马上「已取」的竞态由 bug 修复线 #145 修）。餐厅入口、沽清、吧台与「上菜」页签是下一步（餐饮第 1 步，D9 一个 PR）。
 - **8.3.20 新老页面合并第三步：餐饮第 1 步（`docs/FRONTLINE_MERGE.md` 第 4 节；不加迁移）**：餐厅入口、沽清换成新版，餐饮加「吧台」`/crm/dining/bar`、「上菜」`/crm/dining/serve` 页签；叫号屏照旧 `/crm/dining/pickup`。
 - **8.3.21 新老页面合并第四步（`docs/FRONTLINE_MERGE.md` 第 3、5 节；不加迁移）**：发卡台、收银台补齐勾选的缺项后一起换成新版（旧版在 `/crm/frontdesk-old`、`/crm/cashier-old`；发卡台去掉的在店改票种、收退押金、明细转手牌、F9 由收银台做，所以两页一起换）；休闲娱乐的读卡器提示照餐厅入口改。店主 2026-12-03（QM9、QM10）：旧版不留了、换上去直接删，剩下的分三次做完——8.3.22 房态与钟房（已在 `-old` 的 8 页一起删）、8.3.23 后厨出品与点单、8.3.24 桌台并收掉 `-old` 那一套；之后做收银台测试提需 I01–I24（QM11，一个开发包一个 PR）。
-- **8.3.22 新老页面合并第五步（QM9、QM10；不加迁移）**：房态、钟房补齐勾选的缺项后一起换成新版，旧版直接删；已在 `-old` 的 8 页一起删。8.3.23 后厨出品、点单；8.3.24 桌台并收掉 `-old` 那一套。
+- **8.3.23 新老页面合并第五步（QM9、QM10；不加迁移）**：房态、钟房补齐勾选的缺项后一起换成新版，旧版直接删；已在 `-old` 的 8 页一起删。8.3.24 后厨出品、点单；8.3.25 桌台并收掉 `-old` 那一套。
+- **8.3.24 新老页面合并第六步（QM9、QM10；不加迁移）**：后厨出品、点单补齐 `docs/FRONTLINE_MERGE.md` 第 4 节第 2、3 步的项后换成新版，在餐饮的页签行下面画，旧版直接删。8.3.25 桌台并收掉 `-old` 那一套。
 - **8.2.30 收银合并（`760`–`769`，店主 2026-11-27 评审 PR #68 后定，设计见 `docs/V8230_CASHIER.md`）**：同事的收银员工作台原型里柚子缺的部分（对照见 `docs/CASHIER_MERGE.md`）——港元现金收款、大额找零确认、没权限的收银员申请退款 / 反结账、交班盲点与交接清单、餐饮的等叫 / 加急 / 打包、沽清一键恢复、待催、分次上菜、杯贴。键盘优先、发卡台界面、速查归主线 8.2.21–8.2.23，手牌没收回归 8.2.24，这里不做。一个 PR；main 到 8.2.25 以后才合并。
   - `760`（`760_cashier_v8230.sql`）：结账收款的港元列（`checkout_payments.fx_*`）、班次的港元应有 / 实点（`shifts.expected_hkd`、`counted_hkd`）、收银申请 `cashier_requests`；操作编号与「确认作废」追加 `cashier_request`。回滚 `docs/rollback/760_cashier_v8230.down.sql`。
   - `761`（`761_dining_v8230.sql`）：出品单的等叫、加急、打包与已上份数（`kitchen_items.hold`、`urgent`、`takeaway`、`served_qty`）。回滚 `docs/rollback/761_dining_v8230.down.sql`。

@@ -127,7 +127,7 @@ test.describe('S5 餐饮第二步 · 桌台', () => {
       await relogin(page, 'xiaozhou');
       // 点单请求没到服务器（断网）：记在「结果待确认」
       await page.route('**/api/dining/tables/sessions/*/orders', (route) => route.abort('connectionreset'));
-      // 8.3.23 起点单是新版（店主 2026-12-03 QM10）：带着这一桌进来，搜菜点一下加上，下单
+      // 8.3.24 起点单是新版（店主 2026-12-03 QM10）：带着这一桌进来，搜菜点一下加上，下单
       const teaId = (await getJson<DiningMenu>(page, '/api/dining/menu')).dishes.find((d) => d.name === TEA.name)!.id;
       await page.goto(`/crm/dining/order?table=${s.id}`);
       await expect(page.getByTestId('order-target')).toContainText(`桌 ${B1}`);

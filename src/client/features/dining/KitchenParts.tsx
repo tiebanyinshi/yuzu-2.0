@@ -1,6 +1,6 @@
 // 套餐在别的档口出的子项单（8.1.17 BW7，docs/DISHES_V8117.md 第 7 节）：套餐里的一样不在套餐的档口做的（热菜的套餐里有水吧的饮料），
 // 在那个档口的出品屏上单独出一张——待做 → 制作中 → 已出餐，与普通的菜放在同一列、按下单先后；上菜在套餐那一张上点。
-// 套餐那一张（主档口）上写出别的档口的几样各做到哪了。子项单那一张原来也在这里，8.3.23 随旧版厨房出品删了（QM9、QM10），
+// 套餐那一张（主档口）上写出别的档口的几样各做到哪了。子项单那一张原来也在这里，8.3.24 随旧版厨房出品删了（QM9、QM10），
 // 新版的在 frontline/kitchenDeskViews.tsx；这里只剩吧台还在用的这一行。
 
 import { KITCHEN_PART_STATUS_LABELS, type KitchenItem, type KitchenPartStatus } from '@shared/dining';

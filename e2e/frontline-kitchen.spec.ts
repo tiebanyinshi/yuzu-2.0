@@ -1,4 +1,4 @@
-// 前端线第三波 · 后厨出品（新版，docs/FRONTLINE_KITCHEN.md）：8.3.23 起换进餐饮的「厨房出品」页签 /crm/dining/kitchen（/crm/new/kitchen 跳过来），
+// 前端线第三波 · 后厨出品（新版，docs/FRONTLINE_KITCHEN.md）：8.3.24 起换进餐饮的「厨房出品」页签 /crm/dining/kitchen（/crm/new/kitchen 跳过来），
 // 旧版删了（店主 2026-12-03 QM9、QM10），/crm/dining/kitchen-old 跳回原地址。
 //   ① 原地址能打开：左边档口屏、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」、-old 与 /crm/new/kitchen 跳回原地址；
 //      在餐饮页签行下面画、侧栏「新版」一栏不再列；
@@ -8,7 +8,7 @@
 //   ③ 刷卡（需求方 2026-12-01，共用部件 deskCard.ts，只在门店电脑跑）：给客人的牌绑专用芯片号（E2ECA1 开头），传菜口滴卡 = 敲了这个牌号、
 //      筛到那一格；同一张再滴「本次已刷」；档口里慢的读卡器也认；没绑的写原因；就地问一句开着时不读；人手 150 毫秒一个字敲 8 位照旧是敲的字。走完解绑；
 //   ④ 三台目标设备与平板横屏下不横向溢出（在门店电脑这一组里另开窗口，只读）；
-//   ⑤ 8.3.23 照旧版补的（docs/FRONTLINE_KITCHEN.md 第 7 节）：页签「全部档口」、只出饮品的档口「去吧台」、这台屏记着看水吧的提示去吧台（只读，每个尺寸）；
+//   ⑤ 8.3.24 照旧版补的（docs/FRONTLINE_KITCHEN.md 第 7 节）：页签「全部档口」、只出饮品的档口「去吧台」、这台屏记着看水吧的提示去吧台（只读，每个尺寸）；
 //      新单写「新单」、「全部档口」里有这道菜和它的档口、传菜口 F6 上菜（店主按键）、只有点单权限的收银员在商米 V3 360×800 上点按钮上菜（只在门店电脑跑；
 //      收银员默认也有「厨房出品」，临时从岗位上拿掉，走完恢复）。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
@@ -202,7 +202,7 @@ test.describe('前端线 · 后厨出品（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 8.3.23 起旧版删了（QM10）：-old（书签、站内通知里还有）与原来的新地址都跳回原地址，查询参数照带
+    // 8.3.24 起旧版删了（QM10）：-old（书签、站内通知里还有）与原来的新地址都跳回原地址，查询参数照带
     await page.goto(`${NEW_URL}-old?x=1`);
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}\\?x=1$`));
     await expect(page.getByTestId('kitchen-desk')).toBeVisible();
@@ -356,7 +356,7 @@ test.describe('前端线 · 后厨出品（新版）· 刷卡', () => {
 
 const BAR_URL = '/crm/dining/bar';
 
-test.describe('前端线 · 后厨出品（新版）· 照旧版补的（8.3.23）', () => {
+test.describe('前端线 · 后厨出品（新版）· 照旧版补的（8.3.24）', () => {
   test('「全部档口」页签、只出饮品的档口写「去吧台」、这台屏记着看水吧的提示去吧台（只读）', async ({ page }) => {
     await login(page, 'linlan');
     const board = await getJson<KitchenBoard>(page, '/api/kitchen');

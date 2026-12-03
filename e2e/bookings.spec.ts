@@ -1,7 +1,7 @@
 // v0.7.28 ③ 浏览器验收：预约。前台从门店导航进「预约」，给明天建一个电话预约（技师项目、指定技师、选时段、客人姓名电话）
 // → 看板上「已预约」→ 改时间（换一个时段）→ 取消（写原因）→「已取消」；后台「预约」有规则卡片。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
-// 与 clockroom.spec 共用「E2E 技师足疗」项目与 E8 号技师（没有就建，做法与它一样），可重复执行。
+// 与 requests-1114.spec 共用「E2E 技师足疗」项目与 E8 号技师（没有就建，做法与它一样），可重复执行。
 import { expect, test, type Page } from '@playwright/test';
 import { clickNav } from './nav';
 import { passPortal } from './portal';

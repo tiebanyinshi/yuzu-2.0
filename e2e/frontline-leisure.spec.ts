@@ -1,5 +1,5 @@
 // 前端线第三波 · 休闲娱乐（新版，docs/FRONTLINE_LEISURE.md）：8.3.19 起新版换到原地址 /crm/leisure（/crm/new/leisure 跳过来）；
-// 8.3.22 起旧版删了（店主 2026-12-03 QM9），/crm/leisure-old 跳回原地址。
+// 8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/leisure-old 跳回原地址。
 //   ① 新地址能打开：左边页签与台位、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」按钮、-old 跳回原地址；侧栏「新版」一栏不再列；
 //      敲一样都对不上的有提示；F2 提示在这一页没有用；
 //   ② 完整流程（会开台、结束，只在门店电脑跑）：自己的业态、台位、计费 → 刷手牌（敲牌号）→ 右下问开哪一台，回车开第一台 →
@@ -25,7 +25,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-// 8.3.19 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.22 起旧版删了
+// 8.3.19 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/leisure';
 const TYPE = 'E2E前端线网吧';
 const SPACES = ['V951', 'V952'];
@@ -185,7 +185,7 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 8.3.22 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
     await page.goto(`${NEW_URL}-old`);
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('leisure-desk')).toBeVisible();

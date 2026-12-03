@@ -1,0 +1,193 @@
+// 技师超时（技师 12.02，docs/TECH_V1202.md 第 4 节；口径在 src/shared/technician-timeouts.ts）：
+//   · GET /api/clockroom/call-log?date：钟房「叫号记录」页签——这一天每一次叫号（派钟）、到房用了几分钟、超时标红，每位技师超时几次；
+//   · GET /api/reports/technicians/timeouts?from&to：「技师业绩 → 超时统计」——按日期段看每位技师的准备超时与下钟超时。
+// 只读：钟单本来就记了派钟（created_at）、到房核对（tag_checked_at）、上钟（started_at）、下钟（ended_at），不另记，读的时候算。
+// 结账时一起收尾、从没上过钟的（上钟、下钟记在同一刻）不算到房，也不算下钟超时。
+
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { ISO_DATE } from '@shared/business-date';
+import { MAX_CALL_STAT_DAYS } from '@shared/technician-stats';
+import type { CallLog, CallLogRow, CallLogTech, TimeoutReport, TimeoutSession, TimeoutTechRow } from '@shared/technician-timeouts';
+import { readSnapshot, type Db } from '../db';
+import { guard } from '../auth/guard';
+import type { Deps } from '../lib/context';
+import { badRequest } from '../lib/errors';
+import { parse } from '../lib/validate';
+import { currentStoreId, storeIn } from '../lib/store-context';
+import { businessDate } from './frontdesk';
+import { loadTechnicians } from './technicians';
+import { loadClockroomRules } from './clockroom';
+import { withReportScope } from './stores';
+
+const minutesBetween = (a: Date, b: Date) => Math.max(0, Math.round((b.getTime() - a.getTime()) / 60_000));
+const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((s, x) => s + x, 0) / xs.length) : null);
+
+/** 到房的时刻：要核对手牌的按核对通过，其余按上钟；结账时一起收尾、从没上过钟的不算 */
+const arrivalOf = (r: { tagCheckedAt: string | null; startedAt: string | null; endedAt: string | null }) => {
+  if (r.tagCheckedAt) return new Date(r.tagCheckedAt);
+  if (!r.startedAt) return null;
+  if (r.endedAt && new Date(r.endedAt).getTime() === new Date(r.startedAt).getTime()) return null;
+  return new Date(r.startedAt);
+};
+
+export async function callLog(db: Db, date: string): Promise<CallLog> {
+  const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
+  const at = new Date(now!.now);
+  const rules = await loadClockroomRules(db);
+  const rows = await db<
+    {
+      sessionId: number;
+      sessionNo: string;
+      technicianId: number;
+      techNo: string;
+      techName: string;
+      tagCode: string;
+      itemName: string;
+      callType: CallLogRow['callType'];
+      room: string | null;
+      createdAt: string;
+      tagCheckedAt: string | null;
+      startedAt: string | null;
+      endedAt: string | null;
+      status: CallLogRow['status'];
+      staffName: string;
+      recalls: number;
+    }[]
+  >`
+    SELECT s.id AS session_id, s.session_no, s.technician_id, t.tech_no, t.name AS tech_name, h.code AS tag_code, i.name AS item_name, s.call_type,
+           coalesce(sp.bed_no, sp.code) AS room, s.created_at, s.tag_checked_at, s.started_at, s.ended_at, s.status, st.display_name AS staff_name,
+           (SELECT count(*)::int FROM technician_calls c WHERE c.session_id = s.id AND c.kind = 'manual') AS recalls
+    FROM technician_sessions s JOIN technicians t ON t.id = s.technician_id JOIN visits v ON v.id = s.visit_id JOIN hand_tags h ON h.id = v.tag_id
+    JOIN service_items i ON i.id = s.item_id JOIN staff st ON st.id = s.created_by LEFT JOIN spaces sp ON sp.id = s.space_id
+    WHERE s.business_date = ${date} AND t.store_id = ${currentStoreId()}
+    ORDER BY s.created_at DESC, s.id DESC`;
+  const out: CallLogRow[] = rows.map((r) => {
+    const called = new Date(r.createdAt);
+    const arrived = arrivalOf(r);
+    // 还没到的：在等的算到现在，取消、退钟的算到取消那一刻
+    const until = arrived ?? (r.status === 'waiting' ? at : r.endedAt ? new Date(r.endedAt) : at);
+    const minutes = minutesBetween(called, until);
+    const counted = arrived !== null || r.status === 'waiting';
+    return {
+      sessionId: Number(r.sessionId),
+      sessionNo: r.sessionNo,
+      technicianId: Number(r.technicianId),
+      techNo: r.techNo,
+      techName: r.techName,
+      tagCode: r.tagCode,
+      itemName: r.itemName,
+      callType: r.callType,
+      room: r.room,
+      calledAt: called.toISOString(),
+      arrivedAt: arrived?.toISOString() ?? null,
+      minutes,
+      late: counted && until.getTime() - called.getTime() >= rules.callLateMinutes * 60_000,
+      status: r.status,
+      staffName: r.staffName,
+      recalls: r.recalls,
+    };
+  });
+  const byTech = new Map<number, CallLogTech & { arrivals: number[] }>();
+  for (const r of out) {
+    const x = byTech.get(r.technicianId) ?? { technicianId: r.technicianId, techNo: r.techNo, techName: r.techName, calls: 0, late: 0, avgMinutes: null, arrivals: [] };
+    x.calls += 1;
+    if (r.late) x.late += 1;
+    if (r.arrivedAt) x.arrivals.push(r.minutes);
+    byTech.set(r.technicianId, x);
+  }
+  const techs = [...byTech.values()].map(({ arrivals, ...x }) => ({ ...x, avgMinutes: avg(arrivals) })).sort((a, b) => b.late - a.late || a.techNo.localeCompare(b.techNo, 'zh-CN', { numeric: true }));
+  return { businessDate: date, serverTime: at.toISOString(), callLateMinutes: rules.callLateMinutes, rows: out, byTech: techs, late: out.filter((r) => r.late).length };
+}
+
+/** 按日期段的超时统计（营业日，含首尾）：每位技师准备超时、下钟超时几次，超时的钟单列最多 200 张 */
+export async function timeoutReport(db: Db, from: string, to: string): Promise<TimeoutReport> {
+  const rules = await loadClockroomRules(db);
+  const rows = await db<
+    {
+      sessionNo: string;
+      businessDate: string;
+      technicianId: number;
+      itemName: string;
+      minutes: number;
+      createdAt: string;
+      tagCheckedAt: string | null;
+      startedAt: string | null;
+      endedAt: string | null;
+    }[]
+  >`
+    SELECT s.session_no, s.business_date::text AS business_date, s.technician_id, i.name AS item_name, s.minutes, s.created_at, s.tag_checked_at, s.started_at, s.ended_at
+    FROM technician_sessions s JOIN technicians t ON t.id = s.technician_id JOIN service_items i ON i.id = s.item_id
+    WHERE s.business_date BETWEEN ${from} AND ${to} AND s.status IN ('serving', 'done') AND ${storeIn(db, 't.store_id')}
+    ORDER BY s.id`;
+  const techs = await loadTechnicians(db);
+  const byTech = new Map<number, TimeoutTechRow & { prep: number[]; over: number[] }>();
+  const sessions: TimeoutSession[] = [];
+  for (const r of rows) {
+    const t = techs.get(Number(r.technicianId));
+    const x = byTech.get(Number(r.technicianId)) ?? {
+      technicianId: Number(r.technicianId),
+      techNo: t?.techNo ?? '',
+      techName: t?.name ?? '',
+      kind: t?.kind.trim() ?? '',
+      sessions: 0,
+      prepLate: 0,
+      prepAvgMinutes: null,
+      prepMaxMinutes: null,
+      overrun: 0,
+      overrunAvgMinutes: null,
+      prep: [],
+      over: [],
+    };
+    x.sessions += 1;
+    const arrived = arrivalOf(r);
+    const base = { sessionNo: r.sessionNo, businessDate: r.businessDate, techNo: x.techNo, techName: x.techName, itemName: r.itemName };
+    if (arrived) {
+      const m = minutesBetween(new Date(r.createdAt), arrived);
+      x.prep.push(m);
+      if (arrived.getTime() - new Date(r.createdAt).getTime() >= rules.callLateMinutes * 60_000) {
+        x.prepLate += 1;
+        sessions.push({ ...base, kind: 'prep', minutes: m });
+      }
+    }
+    if (arrived && r.startedAt && r.endedAt) {
+      const extra = minutesBetween(new Date(r.startedAt), new Date(r.endedAt)) - r.minutes;
+      if (extra >= rules.overrunMinutes) {
+        x.overrun += 1;
+        x.over.push(extra);
+        sessions.push({ ...base, kind: 'overrun', minutes: extra });
+      }
+    }
+    byTech.set(x.technicianId, x);
+  }
+  const list = [...byTech.values()]
+    .map(({ prep, over, ...x }) => ({ ...x, prepAvgMinutes: avg(prep), prepMaxMinutes: prep.length ? Math.max(...prep) : null, overrunAvgMinutes: avg(over) }))
+    .sort((a, b) => b.prepLate + b.overrun - (a.prepLate + a.overrun) || b.prepLate - a.prepLate || a.techNo.localeCompare(b.techNo, 'zh-CN', { numeric: true }));
+  return {
+    from,
+    to,
+    callLateMinutes: rules.callLateMinutes,
+    overrunMinutes: rules.overrunMinutes,
+    rows: list,
+    sessions: sessions.sort((a, b) => b.minutes - a.minutes).slice(0, 200),
+    totals: { sessions: list.reduce((n, r) => n + r.sessions, 0), prepLate: list.reduce((n, r) => n + r.prepLate, 0), overrun: list.reduce((n, r) => n + r.overrun, 0) },
+  };
+}
+
+const dayMs = 86_400_000;
+const DateQuery = z.object({ date: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD').optional() });
+const RangeQuery = z.object({ from: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD'), to: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD') });
+
+export function registerTechnicianTimeoutRoutes(app: FastifyInstance, deps: Deps) {
+  const { sql } = deps;
+  app.get('/api/clockroom/call-log', { preHandler: guard('technician.dispatch') }, async (req) => {
+    const { date } = parse(DateQuery, req.query ?? {});
+    return callLog(sql, date ?? (await businessDate(sql, deps, new Date())));
+  });
+  app.get('/api/reports/technicians/timeouts', { preHandler: guard('report.technicians') }, async (req) => {
+    const q = parse(RangeQuery, req.query);
+    if (q.to < q.from) throw badRequest('结束日期不能早于开始日期');
+    if (Math.round((Date.parse(q.to) - Date.parse(q.from)) / dayMs) + 1 > MAX_CALL_STAT_DAYS) throw badRequest(`一次最多看 ${MAX_CALL_STAT_DAYS} 天`);
+    return withReportScope(sql, req, () => readSnapshot(sql, (tx) => timeoutReport(tx, q.from, q.to)));
+  });
+}

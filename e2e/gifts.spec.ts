@@ -1,7 +1,7 @@
 // 8.1.9 全局签赠（docs/GIFTS_V819.md）的浏览器验收：
 //   ① 店主在后台「签赠 → 知识库」新建一个签赠券类型（代金券 ¥20，板块、权益内容）；
 //   ② 店主在管家部的「签赠台账」点「签赠发放」：找会员、选券种、授权人选张经理（值班经理）、渠道默认管家部、写事由；
-//   （③ 前台结账抵这张签赠券、④ 客户部台账里「已使用」是在旧版结账框里测的，8.3.22 随旧版发卡台、收银台删了，店主 2026-12-03 QM9）
+//   （③ 前台结账抵这张签赠券、④ 客户部台账里「已使用」是在旧版结账框里测的，8.3.23 随旧版发卡台、收银台删了，店主 2026-12-03 QM9）
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan、收银 xiaozhou、值班经理 zhangjl，密码 yuzu2026）。会登记单据，只在门店电脑尺寸执行；
 // 每次用新的名称，不改演示数据里已有的档案。
 import { randomUUID } from 'node:crypto';
@@ -92,7 +92,7 @@ test.describe('8.1.9 签赠', () => {
     const coupon = ledger.rows[0]!;
     expect(coupon).toMatchObject({ status: 'available', authorizer: { name: '张经理' } });
     await expect(page.getByTestId('concierge-gift-ledger').getByTestId(`gift-row-${coupon.couponId}`)).toContainText('张经理');
-    // ③ 前台结账选这张签赠券、④ 客户部台账里「已使用」是在旧版结账框里测的，8.3.22 随旧版发卡台、收银台删了（店主 2026-12-03 QM9）；
+    // ③ 前台结账选这张签赠券、④ 客户部台账里「已使用」是在旧版结账框里测的，8.3.23 随旧版发卡台、收银台删了（店主 2026-12-03 QM9）；
     // 结账抵签赠券的服务端规则见 tests/gifts.test.ts
   });
 

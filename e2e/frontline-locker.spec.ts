@@ -1,5 +1,5 @@
 // 前端线第三波 · 柜况（新版，docs/FRONTLINE_LOCKER.md）：8.3.18 起新版换到原地址 /crm/lockers（/crm/new/lockers 跳过来）；
-// 8.3.22 起旧版删了（店主 2026-12-03 QM9），/crm/lockers-old 跳回原地址。
+// 8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/lockers-old 跳回原地址。
 //   ① 新地址能打开：左边分区页签与柜子、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」按钮、-old 跳回原地址；侧栏「新版」一栏有「柜况」；
 //      敲一样都对不上的写「没有对得上」；F2 提示在这一页没有用；
 //   ② 主流程（会锁柜、报修、暂停，只在门店电脑跑）：自己按清单导入两张女宾柜 EZ96101、EZ96102（「EZ 区」）→ 只输数字找到它 →
@@ -22,7 +22,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-// 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.22 起旧版删了
+// 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/lockers';
 const CODES = ['EZ96101', 'EZ96102'] as const;
 const CARD = { a: 'E2ECB1001', unbound: 'E2ECB1009' } as const;
@@ -142,7 +142,7 @@ test.describe('前端线 · 柜况（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 8.3.22 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
     await page.goto(`${NEW_URL}-old`);
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('locker-desk')).toBeVisible();

@@ -31,7 +31,7 @@ import { lazyPage } from './lib/lazyPage';
 // 前端线 8.3.0（docs/FRONTLINE.md）：收银台、发卡台、点单整页换新的三页，先放 /crm/new/*
 const CashierDeskPage = lazyPage(() => import('./features/frontline/CashierDeskPage').then((m) => m.CashierDeskPage));
 const IssueDeskPage = lazyPage(() => import('./features/frontline/IssueDeskPage').then((m) => m.IssueDeskPage));
-// 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新，先放 /crm/new/*
+// 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新（8.3.23 换到原地址，旧版删了）
 const ClockDeskPage = lazyPage(() => import('./features/frontline/ClockDeskPage').then((m) => m.ClockDeskPage));
 const RoomDeskPage = lazyPage(() => import('./features/frontline/RoomDeskPage').then((m) => m.RoomDeskPage));
 // 前端线第三波第 1 组：休闲娱乐、沽清整页换新，先放 /crm/new/*
@@ -48,12 +48,10 @@ const ScreenDeskPage = lazyPage(() => import('./features/frontline/ScreenDeskPag
 const BarDeskPage = lazyPage(() => import('./features/frontline/BarDeskPage').then((m) => m.BarDeskPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
 const ComplaintsPrintPage = lazyPage(() => import('./features/print/ComplaintsPrintPage').then((m) => m.ComplaintsPrintPage));
-const ClockroomPage = lazyPage(() => import('./features/clockroom/ClockroomPage').then((m) => m.ClockroomPage));
 const AnnouncerPage = lazyPage(() => import('./features/clockroom/AnnouncerPage').then((m) => m.AnnouncerPage));
 const TechnicianAdminPage = lazyPage(() => import('./features/technicians/TechnicianAdminPage').then((m) => m.TechnicianAdminPage));
 const DiningPage = lazyPage(() => import('./features/dining/DiningPage').then((m) => m.DiningPage));
 const TechBoardPage = lazyPage(() => import('./features/clockroom/TechBoardPage').then((m) => m.TechBoardPage));
-const RoomCenterPage = lazyPage(() => import('./features/room-center/RoomCenterPage').then((m) => m.RoomCenterPage));
 const BookingsPage = lazyPage(() => import('./features/bookings/BookingsPage').then((m) => m.BookingsPage));
 const ParkingLogPage = lazyPage(() => import('./features/membership/ParkingLogCard').then((m) => m.ParkingLogPage));
 const CouponIssuePage = lazyPage(() => import('./features/coupons/CouponIssuePage').then((m) => m.CouponIssuePage));
@@ -298,21 +296,16 @@ function KeepQueryNavigate({ to }: { to: string }) {
 }
 
 /**
- * 合并页的两个地址（docs/FRONTLINE_MERGE.md 第 1 节）：原地址（换了以后是新版）、/crm/new/*（换了以后跳回原地址）。
- * 换页只改 frontlinePaths.ts 里那一格的 switched。
+ * 合并页的两个地址（docs/FRONTLINE_MERGE.md 第 1 节）。8.3.25 起都换过去、旧版都删了（店主 2026-12-03 QM9、QM10）：
+ * 原地址是新版，/crm/new/* 跳回原地址（查询参数照带：站内通知、书签里还有）。
  */
-function mergedRoutes(key: MergeKey, oldPage: ReactNode, newPage: ReactNode): RouteObject[] {
+function replacedRoutes(key: MergeKey, newPage: ReactNode): RouteObject[] {
   const p = MERGE_PAGES[key];
   const at = (path: string) => path.replace(/^\/crm\//, '');
   return [
-    { path: at(p.orig), element: p.switched ? newPage : oldPage },
-    { path: at(p.newAt), element: p.switched ? <KeepQueryNavigate to={p.orig} /> : newPage },
+    { path: at(p.orig), element: newPage },
+    { path: at(p.newAt), element: <KeepQueryNavigate to={p.orig} /> },
   ];
-}
-
-/** 换过去、旧版删了的合并页（8.3.23 起，店主 2026-12-03 QM9）：原地址是新版，/crm/new/* 跳回原地址（查询参数照带：站内通知、书签里还有） */
-function replacedRoutes(key: MergeKey, newPage: ReactNode): RouteObject[] {
-  return mergedRoutes(key, newPage, newPage);
 }
 
 /**
@@ -558,10 +551,10 @@ const router = createBrowserRouter([
       ...replacedRoutes('complaints', <ComplaintDeskPage />),
       // 收银申请（8.2.30，docs/V8230_CASHIER.md 第 2 节）：没权限的收银员申请退款、反结账，值班经理批准或驳回
       { path: 'cashier-requests', element: <CashierRequestsPage /> },
-      // 前端线第二波：钟房、房态的新版（两页一起换）
-      ...mergedRoutes('clockroom', <ClockroomPage />, <ClockDeskPage />),
-      ...mergedRoutes('rooms', <RoomCenterPage />, <RoomDeskPage />),
-      // 前端线第三波第 1 组：休闲娱乐、沽清的新版（8.3.22 旧版删了）
+      // 前端线第二波：钟房、房态的新版（两页一起换；8.3.23 换到原地址、旧版删了，QM9、QM10）
+      ...replacedRoutes('clockroom', <ClockDeskPage />),
+      ...replacedRoutes('rooms', <RoomDeskPage />),
+      // 前端线第三波第 1 组：休闲娱乐、沽清的新版（8.3.23 旧版删了）
       ...replacedRoutes('leisure', <LeisureDeskPage />),
       newAtRoute('soldout', <SoldoutDeskPage />),
       newAtRoute('mealgate', <MealGateDeskPage />),

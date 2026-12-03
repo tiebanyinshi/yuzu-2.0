@@ -2,7 +2,7 @@
 //   · useOrderOutlets：这个岗位能在哪几处下单（在餐厅 / 水吧 / 果吧下单三项权限），只列这几处；
 //   · guestParams：找客人的查询参数（手牌号、房号至少一样；只填房号按这间房现在的客人找，都填时房号是送到哪）；
 //   · orderExtras：下单时多带的送达房号、只填房号的核对、整单备注。
-// 旧版点单页的整单备注输入框、出品口核对 8.3.23 随旧版点单删了（QM9、QM10）；吧台、前台加项目还用这里的几个。
+// 旧版点单页的整单备注输入框、出品口核对 8.3.24 随旧版点单删了（QM9、QM10）；吧台、前台加项目还用这里的几个。
 
 import { DINING_OUTLET_KEYS, type DiningGuest, type DiningOutlet } from '@shared/dining';
 import { OUTLET_ORDER_PERMISSIONS } from '@shared/dining-v8115';

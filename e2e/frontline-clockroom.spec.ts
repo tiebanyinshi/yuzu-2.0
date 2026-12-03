@@ -1,14 +1,15 @@
-// 前端线第二波 · 钟房（新版，docs/FRONTLINE_CLOCKROOM.md）：新地址 /crm/new/clockroom，旧版照旧在 /crm/clockroom。
-//   ① 新地址能打开：五个页签（待派钟列前台点了没派的，另外三个写「暂未开放」）、整页唯一的输入框、demo 的 F 键；这一页不派新钟；
-//      页头「旧版钟房」回原地址；侧栏「新版」一栏有「钟房」；F8 提示「暂未开放」（只读）；
+// 前端线第二波 · 钟房（新版，docs/FRONTLINE_CLOCKROOM.md）：8.3.23 起换到原地址 /crm/clockroom、旧版删了（店主 2026-12-03 QM9、QM10），
+//   /crm/new/clockroom 与 /crm/clockroom-old 跳回原地址。
+//   ① 原地址能打开：页签（待派钟列前台点了没派的；叫号记录、整班上班、整班下班技师 12.02 接上了）、整页唯一的输入框、demo 的 F 键；这一页不派新钟；
+//      页头没有「旧版」按钮；侧栏「新版」一栏不再列；F8 提示「暂未开放」（只读）；
 //   ② 管人（会改技师状态，只在门店电脑跑）：专用技师（R97）敲工号回车就地列出能做的事 → 上牌 → F3 暂离选原因 → F3 回来 → F2 下牌；
 //   ③ 三台目标设备的四个尺寸下不横向溢出（在门店电脑这一组里另开窗口，只读）；
-//   ④ 8.3.22 换到原地址之前照旧版补的（docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）：
+//   ④ 8.3.23 换到原地址之前照旧版补的（docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）：
 //      只读（每个尺寸都跑，看板与日志在页面里换成假数据，不写库）：页头今日统计、技师的性别等级与连续被退、「上钟中」倒计时与快到钟 / 超时标红、
 //      「待上钟」、「钟房日志」全天与筛选、上钟播报的提示和链接、「结果待确认」带回（?resume=）、预约不是已到店的技师预约（?booking=）；
 //      真的派一个钟（只在门店电脑跑）：专用技师（R96）、项目、在店客人，派钟不马上上钟 → 「待上钟」里 F5 重叫 → 上钟后「上钟中」倒计时在走 →
 //      预约到店带入派钟就地问（预约是假的：问到预约的技师先 Esc，再进来回车提交一次，服务端拒绝、不派不挂账）；钟下钟、项目作废、来访撤销、技师停用、项目停用。
-//   ⑤ 8.3.22 第二组（第 2.10 节 C-15 起）：只读（每个尺寸都跑，看板换成假数据、写的接口换成假的，只看发了什么）：多个工种与项目分类叠加筛、按状态排、
+//   ⑤ 8.3.23 第二组（第 2.10 节 C-15 起）：只读（每个尺寸都跑，看板换成假数据、写的接口换成假的，只看发了什么）：多个工种与项目分类叠加筛、按状态排、
 //      给空闲 / 在钟上的叫号、暂离的不叫、暂离中直接下牌、取消休假、休假中停牌、批过的休假单「去销假」、休几天自填原因与「不自动上牌」、原因太短被拦；
 //      真的做一遍（只在门店电脑跑，专用技师 R97）：叫空闲的号 → 暂离中下牌 → 休 1 天写原因 → 休假中停牌 → 复牌 → 休 1 天再取消 → 休 2 天不自动上牌 → 去销假；
 //      结束时销假、复牌、下牌。
@@ -23,7 +24,8 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/clockroom';
+// 8.3.23 起换到原地址、旧版删了
+const NEW_URL = '/crm/clockroom';
 const TECH = { techNo: 'R97', name: 'E2E 前端线钟房' };
 const DEVICES = [
   { width: 1920, height: 1080 },
@@ -52,7 +54,7 @@ async function techRestore(page: Page, was: boolean) {
 }
 
 test.describe('前端线 · 钟房（新版）', () => {
-  test('新地址能打开：五个页签、一个输入框、demo 的 F 键；不派钟；页头回旧版、侧栏有入口；F9 暂未开放', async ({ page, isMobile }) => {
+  test('原地址能打开：五个页签、一个输入框、demo 的 F 键；不派钟；没有「旧版」按钮、侧栏「新版」不再列、旧地址跳回来；F8 暂未开放', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     const was = await techOn(page);
     try {
@@ -68,19 +70,31 @@ test.describe('前端线 · 钟房（新版）', () => {
         const fkeys = page.getByTestId('clock-fkeys');
         for (const k of ['F2 上牌 / 下牌', 'F3 暂离 / 回来', 'F4 调排位', 'F5 叫号', 'F10 停牌 / 复牌']) await expect(fkeys).toContainText(k);
       }
-      await expect(page.getByTestId('clock-old')).toHaveAttribute('href', '/crm/clockroom');
-      await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-clockroom')).toBeAttached();
+      await expect(page.getByTestId('clock-old')).toHaveCount(0);
+      await expect(page.getByTestId('frontline-nav-clockroom')).toHaveCount(0);
 
-      // 待派钟（需求方 2026-12-01）：列柚子现成的「前台点了没派的」；叫号记录等三个页签写「暂未开放」；F8 也是
+      // 待派钟（需求方 2026-12-01）：列柚子现成的「前台点了没派的」；F8 写「暂未开放」
       await page.getByRole('tab', { name: /待派钟/ }).click();
       await expect(page.getByTestId('clock-pending')).toContainText('补派不另收费');
-      await page.getByRole('tab', { name: '叫号记录' }).click();
-      await expect(page.getByTestId('clock-wait')).toContainText('暂未开放');
+      // 技师 12.02：叫号记录（今天叫号几次、超时几次）；整班上班、整班下班按班次点到（只看不点）
+      await page.getByRole('tab', { name: /叫号记录/ }).click();
+      await expect(page.getByTestId('clock-calls-sum')).toContainText('今天叫号');
+      await page.getByRole('tab', { name: '整班上班' }).click();
+      await expect(page.getByTestId('roll-shifts')).toBeAttached();
+      await page.getByRole('tab', { name: '整班下班' }).click();
+      await expect(page.getByTestId('roll-shifts')).toBeAttached();
       await page.getByRole('tab', { name: /技师牌/ }).click();
       await page.keyboard.press('F8');
       await expect(page.getByText('「今天的班」暂未开放')).toBeVisible();
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
       await expectFits(page);
+
+      // 8.3.23 起旧版删了：/crm/new/clockroom 与 -old（书签、站内通知里还有）跳回原地址，查询参数照带
+      for (const from of ['/crm/new/clockroom', `${NEW_URL}-old`]) {
+        await page.goto(`${from}?tab=x`);
+        await expect(page, from).toHaveURL(new RegExp(`${NEW_URL}\\?tab=x$`));
+        await expect(page.getByTestId('clock-desk')).toBeVisible();
+      }
     } finally {
       await techRestore(page, was);
     }
@@ -135,7 +149,7 @@ test.describe('前端线 · 钟房（新版）', () => {
   });
 });
 
-// ── 8.3.22 换到原地址之前照旧版补的 ──
+// ── 8.3.23 换到原地址之前照旧版补的 ──
 
 const FAKE_NOW = () => Date.now();
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -173,6 +187,8 @@ function fakeTech(id: number, techNo: string, p: Partial<BoardTechnician>): Boar
     shiftToday: null,
     restToday: false,
     approvedLeave: null,
+    offAfterSession: false,
+    overtime: false,
     ...p,
   };
 }
@@ -236,6 +252,7 @@ async function fakeBoard(page: Page, extra: () => BoardTechnician[] = () => []) 
           id: 990300 + i,
           at: iso(FAKE_NOW() - i * 60_000),
           kind: i === 3 ? 'skip' : 'sign_in',
+          technicianId: null,
           techNo: t,
           techName: `E2E 假技师${t}`,
           sessionNo: null,
@@ -248,7 +265,7 @@ async function fakeBoard(page: Page, extra: () => BoardTechnician[] = () => []) 
   return () => last;
 }
 
-test.describe('前端线 · 钟房（新版）· 8.3.22 照旧版补的', () => {
+test.describe('前端线 · 钟房（新版）· 8.3.23 照旧版补的', () => {
   test('只读：今日统计、性别等级与连续被退、上钟中倒计时与超时标红、待上钟、钟房日志、上钟播报提示、结果待确认带回、预约核对', async ({ page }) => {
     await login(page, 'linlan');
     const was = await techOn(page);
@@ -435,7 +452,7 @@ test.describe('前端线 · 钟房（新版）· 8.3.22 照旧版补的', () => 
   });
 });
 
-// ── 8.3.22 第二组 ──
+// ── 8.3.23 第二组 ──
 
 const G2 = { footKind: 'E2E足疗工', spaKind: 'E2E按摩工', footCat: 'E2E足疗类', spaCat: 'E2E推拿类' };
 /** 第二组的假技师：X98 已带、X94 空闲（足疗工，排第 1、2 位）、X95 暂离、X96 今天休假（按摩工）、X97 批过的休假单（足疗工） */
@@ -467,7 +484,7 @@ async function pickTech(page: Page, techNo: string, id: number) {
   await expect(page.getByTestId('clock-detail')).toContainText(`${techNo} 号`);
 }
 
-test.describe('前端线 · 钟房（新版）· 8.3.22 第二组', () => {
+test.describe('前端线 · 钟房（新版）· 8.3.23 第二组', () => {
   test('只读：多个工种与项目分类叠加筛、按状态排、给空闲 / 在钟上的叫号、暂离中下牌、取消休假、休假中停牌、去销假、休几天自填原因与不自动上牌', async ({ page }) => {
     await login(page, 'linlan');
     const was = await techOn(page);

@@ -2,7 +2,7 @@
 // 应用要带 INTEGRATIONS_MOCK=true 启动（只许开发、测试实例）；没带时整组跳过。
 // 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026。
 //   · 平台核销补录页「验券对账」取不回来：写明加载失败、可以重试。
-// 8.3.22 起旧版发卡台、收银台删了（店主 2026-12-03 QM9）：在旧版结账框里测的验券、核销、撤销核销、验券结果待确认随之删掉，服务端规则见 tests/platform-verify.test.ts。
+// 8.3.23 起旧版发卡台、收银台删了（店主 2026-12-03 QM9）：在旧版结账框里测的验券、核销、撤销核销、验券结果待确认随之删掉，服务端规则见 tests/platform-verify.test.ts。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 

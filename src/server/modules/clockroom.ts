@@ -48,6 +48,10 @@ export interface Status {
   rejectStreak: number;
   /** 今天在已批准的休假里（8.1.15）：state 一定是 leave */
   approvedLeave?: ApprovedLeave;
+  /** 整班下班记了「下钟后下牌」（技师 12.02）：手上的钟都结束后自动下牌。只管当天 */
+  offAfter?: boolean;
+  /** 整班下班记了加班、留在牌上（技师 12.02）。只管当天 */
+  overtime?: boolean;
 }
 
 /**
@@ -56,14 +60,16 @@ export interface Status {
  * ——排位号、叫号念的号偏大，轮钟「该派给谁」还会撞上查不到的技师。停用的技师也不进排位（停用时会改成未上牌，这里兜底）。
  */
 async function recordedStatusMap(db: Db, today: string): Promise<Map<number, Status>> {
-  const rows = await db<{ technicianId: number; businessDate: string; state: TechState; queueKey: string; rejectStreak: number }[]>`
-    SELECT ts.technician_id, ts.business_date::text AS business_date, ts.state, ts.queue_key, ts.reject_streak
+  const rows = await db<{ technicianId: number; businessDate: string; state: TechState; queueKey: string; rejectStreak: number; offAfterSession: boolean; overtime: boolean }[]>`
+    SELECT ts.technician_id, ts.business_date::text AS business_date, ts.state, ts.queue_key, ts.reject_streak, ts.off_after_session, ts.overtime
     FROM technician_status ts JOIN technicians t ON t.id = ts.technician_id
     WHERE t.store_id = ${currentStoreId()} AND t.active`;
   return new Map(
     rows.map((r) => [
       r.technicianId,
-      r.businessDate === today ? { state: r.state, queueKey: new Date(r.queueKey), rejectStreak: r.rejectStreak } : { state: 'off' as const, queueKey: null, rejectStreak: 0 },
+      r.businessDate === today
+        ? { state: r.state, queueKey: new Date(r.queueKey), rejectStreak: r.rejectStreak, offAfter: r.offAfterSession, overtime: r.overtime }
+        : { state: 'off' as const, queueKey: null, rejectStreak: 0 },
     ]),
   );
 }
@@ -82,12 +88,38 @@ export async function statusMap(db: Db, today: string): Promise<Map<number, Stat
 
 export const offStatus: Status = { state: 'off', queueKey: null, rejectStreak: 0 };
 
+/**
+ * 写今天的上牌状态。「下钟后下牌」「加班」两个当天标记跟着 s 走（技师 12.02）：照着原状态改的（{ ...status, … }）原样留着，
+ * 新建的状态（上牌、全部上牌、休假到期上牌）不带就是清掉；下牌、休假、停牌由调用方明确清掉
+ */
 export async function writeStatus(tx: Tx, technicianId: number, today: string, s: Status, staffId: number, at: Date) {
   await tx`
-    INSERT INTO technician_status (technician_id, business_date, state, queue_key, reject_streak, updated_at, updated_by)
-    VALUES (${technicianId}, ${today}, ${s.state}, ${s.queueKey ?? at}, ${s.rejectStreak}, ${at}, ${staffId})
+    INSERT INTO technician_status (technician_id, business_date, state, queue_key, reject_streak, off_after_session, overtime, updated_at, updated_by)
+    VALUES (${technicianId}, ${today}, ${s.state}, ${s.queueKey ?? at}, ${s.rejectStreak}, ${s.offAfter ?? false}, ${s.overtime ?? false}, ${at}, ${staffId})
     ON CONFLICT (technician_id) DO UPDATE SET business_date = EXCLUDED.business_date, state = EXCLUDED.state, queue_key = EXCLUDED.queue_key,
-      reject_streak = EXCLUDED.reject_streak, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`;
+      reject_streak = EXCLUDED.reject_streak, off_after_session = EXCLUDED.off_after_session, overtime = EXCLUDED.overtime,
+      updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`;
+}
+
+/** 这位技师手上还有没结束的钟（在钟上，或派了没上；客人还在店） */
+export async function busySessionOf(tx: Tx, technicianId: number) {
+  const [busy] = await tx<{ sessionNo: string; status: 'waiting' | 'serving' }[]>`
+    SELECT s.session_no, s.status FROM technician_sessions s JOIN visits v ON v.id = s.visit_id
+    WHERE s.technician_id = ${technicianId} AND s.status IN ('waiting', 'serving') AND v.status = 'open' ORDER BY (s.status = 'serving') DESC, s.id LIMIT 1`;
+  return busy ?? null;
+}
+
+/**
+ * 整班下班记了「下钟后下牌」的（技师 12.02）：手上的钟都结束了就下牌，钟房日志记「整班下班：下钟后自动下牌」。
+ * 调用前已拿技师队列锁、钟单已收尾、技师状态已写好；只看当天记下的状态。返回下了牌没有（调用方据此记位置：下钟即离店）
+ */
+export async function signOutIfDone(tx: Tx, technicianId: number, today: string, actor: Actor, at: Date): Promise<boolean> {
+  const s = (await recordedStatusMap(tx, today)).get(technicianId);
+  if (!s?.offAfter || s.state === 'off') return false;
+  if (await busySessionOf(tx, technicianId)) return false;
+  await writeStatus(tx, technicianId, today, { state: 'off', queueKey: s.queueKey, rejectStreak: s.rejectStreak }, actor.id, at);
+  await logEvent(tx, { technicianId, kind: 'sign_out', detail: { auto: 'shift_off', from: s.state }, staffId: actor.id, businessDate: today, at });
+  return true;
 }
 
 export async function logEvent(
@@ -573,9 +605,12 @@ export async function syncSessionAfterVoid(tx: Tx, deps: Deps, sessionId: number
     }
     await writeStatus(tx, s.technicianId, today, next, actor.id, at);
   }
-  // 实时位置（v0.7.17）：上了钟被退钟，技师回休息区（没设的离开那间房）；没上钟的取消不动。
+  // 技师 12.02：整班下班时记了「下钟后下牌」的，手上的钟都结束了就下牌
+  const gone = await signOutIfDone(tx, s.technicianId, today, actor, at);
+  // 实时位置（v0.7.17）：上了钟被退钟，技师回休息区（没设的离开那间房）；没上钟的取消不动；下了牌的离店。
   // 业务行（钟单、技师状态）都锁好、写好之后最后记，之后不再等别的业务锁
-  if (rejected) await locateSessionEnd(tx, [{ id: s.id, technicianId: s.technicianId, spaceId: s.spaceId }], { at, staffId: actor.id });
+  if (rejected) await locateSessionEnd(tx, [{ id: s.id, technicianId: s.technicianId, spaceId: s.spaceId, signedOut: gone }], { at, staffId: actor.id });
+  else if (gone) await locateSignOut(tx, s.technicianId, { at, staffId: actor.id });
 }
 
 // ───────────────────────── 上钟、下钟、退钟 / 取消 ─────────────────────────
@@ -621,7 +656,7 @@ export async function startSession(deps: Deps, id: number, ctx: OpContext) {
  * 下钟（钟单已锁、已拿技师队列锁）：记实际时长；轮钟按规则排到队尾，连续被退钟的次数清零。
  * auto 为自动下钟的原因；还没上钟的（只有结账时一起收尾才会）上钟、下钟都记在这一刻，实际 0 分钟。
  */
-async function finishLocked(tx: Tx, deps: Deps, s: SessionRow, actor: Actor, at: Date, auto?: string, locate = true) {
+async function finishLocked(tx: Tx, deps: Deps, s: SessionRow, actor: Actor, at: Date, auto?: string, locate = true): Promise<boolean> {
   const start = s.startedAt ? new Date(s.startedAt) : at;
   const end = new Date(Math.max(at.getTime(), start.getTime()));
   await tx`
@@ -645,9 +680,12 @@ async function finishLocked(tx: Tx, deps: Deps, s: SessionRow, actor: Actor, at:
     const toEnd = (s.callType === 'rotation' && rules.afterRotation === 'finish') || (s.callType === 'designated' && rules.afterDesignated === 'finish');
     await writeStatus(tx, s.technicianId, today, { ...status, queueKey: toEnd ? at : status.queueKey, rejectStreak: 0 }, actor.id, at);
   }
-  // 实时位置（v0.7.17）：在钟上的下钟，技师回休息区（没设的离开那间房）；还没上钟的（结账时一起收尾）不动。
+  // 技师 12.02：整班下班时记了「下钟后下牌」的，手上的钟都结束了就下牌
+  const gone = await signOutIfDone(tx, s.technicianId, today, actor, at);
+  // 实时位置（v0.7.17）：在钟上的下钟，技师回休息区（没设的离开那间房）；还没上钟的（结账时一起收尾）不动；下了牌的离店。
   // 业务行（钟单、技师状态）都锁好、写好之后最后记，之后不再等别的业务锁
-  if (locate && s.status === 'serving') await locateSessionEnd(tx, [{ id: s.id, technicianId: s.technicianId, spaceId: s.spaceId }], { at, staffId: actor.id });
+  if (locate && s.status === 'serving') await locateSessionEnd(tx, [{ id: s.id, technicianId: s.technicianId, spaceId: s.spaceId, signedOut: gone }], { at, staffId: actor.id });
+  return gone;
 }
 
 export async function finishSession(deps: Deps, id: number, ctx: OpContext) {
@@ -677,16 +715,30 @@ export async function openSessionsOf(db: Db, visitIds: number[]) {
  * 还没上钟的按已做完记（明细已经结进账单；客人没做的应在结账前取消派钟，结账核对里会列出来提醒）。
  * 客人离店后不再占着技师，反结账重开账单也不会再冒出来。没有钟单时不拿技师队列锁，平时结账不受影响。
  */
-export async function settleSessionsAtCheckout(tx: Tx, deps: Deps, visitIds: number[], actor: Actor, at: Date): Promise<{ id: number; technicianId: number; spaceId: number | null }[]> {
+export async function settleSessionsAtCheckout(
+  tx: Tx,
+  deps: Deps,
+  visitIds: number[],
+  actor: Actor,
+  at: Date,
+): Promise<{ id: number; technicianId: number; spaceId: number | null; signedOut?: boolean }[]> {
   const [any] = await tx<{ id: number }[]>`SELECT id FROM technician_sessions WHERE visit_id IN ${tx(visitIds)} AND status IN ('waiting', 'serving') LIMIT 1`;
   if (!any) return [];
   await lockQueue(tx);
   const rows = await tx<SessionRow[]>`
     SELECT id, session_no, technician_id, visit_id, item_id, call_type, clocks, minutes, status, queue_key_before, started_at, space_id, booking_id
     FROM technician_sessions WHERE visit_id IN ${tx(visitIds)} AND status IN ('waiting', 'serving') ORDER BY id FOR UPDATE`;
-  // 实时位置在结账最后一起记（先客人离店、再技师回休息区，按固定顺序锁当前位置）：这里只返回在钟上的
-  for (const r of rows) await finishLocked(tx, deps, r, actor, at, r.status === 'waiting' ? '结账时还没上钟，按已做完记' : '结账离店', false);
-  return rows.filter((r) => r.status === 'serving').map((r) => ({ id: r.id, technicianId: r.technicianId, spaceId: r.spaceId }));
+  // 实时位置在结账最后一起记（先客人离店、再技师回休息区，按固定顺序锁当前位置）：这里只返回在钟上的，
+  // 与这一下因为「下钟后下牌」（技师 12.02）下了牌的技师（下钟即离店）
+  const gone = new Set<number>();
+  for (const r of rows) {
+    if (await finishLocked(tx, deps, r, actor, at, r.status === 'waiting' ? '结账时还没上钟，按已做完记' : '结账离店', false)) gone.add(r.technicianId);
+  }
+  const out = rows.filter((r) => r.status === 'serving').map((r) => ({ id: r.id, technicianId: r.technicianId, spaceId: r.spaceId, signedOut: gone.has(r.technicianId) }));
+  for (const r of rows) {
+    if (gone.has(r.technicianId) && !out.some((o) => o.technicianId === r.technicianId)) out.push({ id: r.id, technicianId: r.technicianId, spaceId: null, signedOut: true });
+  }
+  return out;
 }
 
 export const VoidSessionInput = z.object({
@@ -1149,7 +1201,8 @@ export async function changeState(deps: Deps, technicianId: number, raw: unknown
         break;
       case 'back':
         if (s.state !== 'rest') throw conflict('NOT_RESTING', `${label}不在休息`);
-        next = { state: 'on', queueKey: rules.backToEnd ? at : s.queueKey, rejectStreak: s.rejectStreak };
+        // 技师 12.02：暂离回来照旧算加班（整班下班时记的，只管当天）
+        next = { state: 'on', queueKey: rules.backToEnd ? at : s.queueKey, rejectStreak: s.rejectStreak, overtime: s.overtime };
         break;
       case 'rest':
         if (s.state !== 'on') throw conflict('NOT_ON', `${label}不在岗`);
@@ -1159,23 +1212,25 @@ export async function changeState(deps: Deps, technicianId: number, raw: unknown
         if (s.state === 'off') return;
         // 休假的点「取消休假」也走这里：回到未上牌
         if (s.state === 'leave') detail = { ...detail, from: 'leave' };
-        next = { ...s, state: 'off' };
+        next = { ...s, state: 'off', offAfter: false, overtime: false };
         break;
       case 'to_end':
         if (s.state !== 'on') throw conflict('NOT_ON', `${label}不在岗`);
         next = { ...s, queueKey: at };
+        // 技师 12.02：记下原来的排位值，撤销时改回去（clockroom-queue.ts 的 undoQueueMove）
+        if (s.queueKey) detail = { ...detail, moves: [{ id: t.id, from: s.queueKey.toISOString(), to: at.toISOString() }] };
         break;
       case 'leave':
         if (s.state === 'leave') return;
         await assertIdle('设休假');
-        next = { ...s, state: 'leave', queueKey: s.queueKey ?? at };
+        next = { ...s, state: 'leave', queueKey: s.queueKey ?? at, offAfter: false, overtime: false };
         break;
       case 'suspend':
         if (t.suspendedAt) return;
         await assertIdle('停牌');
         await tx`UPDATE technicians SET suspended_at = ${at}, suspended_reason = ${reason!}, suspended_by = ${ctx.actor.id}, updated_at = ${at} WHERE id = ${t.id}`;
         // 停牌的不在队列里：在岗、休息、休假的都回到未上牌
-        next = s.state === 'off' ? null : { ...s, state: 'off' };
+        next = s.state === 'off' ? null : { ...s, state: 'off', offAfter: false, overtime: false };
         break;
       case 'resume':
         if (!t.suspendedAt) return;
@@ -1203,30 +1258,6 @@ export async function changeState(deps: Deps, technicianId: number, raw: unknown
   return clockroomBoard(deps.sql, deps);
 }
 
-/** 全部上牌：在职、今天还没上牌的技师按名册顺序上牌（已在岗、休息、休假、停牌的不动；8.1.15 起今天排休的也不动） */
-export async function signInAll(deps: Deps, ctx: OpContext) {
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const at = ctx.at ?? new Date();
-    await lockQueue(tx);
-    const today = await businessDate(tx, deps, at);
-    const statuses = await statusMap(tx, today);
-    // 8.1.15：排班表上今天排休的跳过（要上可以单独点上牌）
-    const schedule = await scheduleOn(tx, today);
-    let i = 0;
-    const signed: number[] = [];
-    for (const t of (await loadTechnicians(tx)).values()) {
-      if (!t.active || t.suspendedAt || (statuses.get(t.id)?.state ?? 'off') !== 'off' || schedule.get(t.id)?.rest) continue;
-      const key = new Date(at.getTime() + i++);
-      await writeStatus(tx, t.id, today, { state: 'on', queueKey: key, rejectStreak: 0 }, ctx.actor.id, at);
-      await logEvent(tx, { technicianId: t.id, kind: 'sign_in', detail: { all: true }, staffId: ctx.actor.id, businessDate: today, at });
-      signed.push(t.id);
-    }
-    await locateSignIn(tx, signed, { at, staffId: ctx.actor.id });
-  });
-  return clockroomBoard(deps.sql, deps);
-}
-
 // ───────────────────────── 休假单与今天的排位、手动叫号（8.1.15） ─────────────────────────
 
 /**
@@ -1234,12 +1265,11 @@ export async function signInAll(deps: Deps, ctx: OpContext) {
  * on：批准的休假含今天——在钟上、有派了没上的钟的拒绝（先下钟或转钟），当天记着在岗、休息的改成休假，在店的算离店；
  * off：销假——当天记着休假的回到未上牌，之后照常上牌。都记进钟房日志。
  */
-export async function syncLeaveToday(tx: Tx, deps: Deps, t: { id: number; label: string }, mode: 'on' | 'off', leaveId: number, ctx: OpContext, at: Date) {
-  const today = await businessDate(tx, deps, at);
+export async function syncLeaveToday(tx: Tx, today: string, t: { id: number; label: string }, mode: 'on' | 'off', leaveId: number, staffId: number, at: Date, source = '休假单') {
   const s = (await recordedStatusMap(tx, today)).get(t.id) ?? offStatus;
   if (mode === 'off') {
-    if (s.state === 'leave') await writeStatus(tx, t.id, today, { ...s, state: 'off' }, ctx.actor.id, at);
-    await logEvent(tx, { technicianId: t.id, kind: 'sign_out', detail: { from: 'leave', reason: `休假单 ${leaveId} 销假` }, staffId: ctx.actor.id, businessDate: today, at });
+    if (s.state === 'leave') await writeStatus(tx, t.id, today, { ...s, state: 'off' }, staffId, at);
+    await logEvent(tx, { technicianId: t.id, kind: 'sign_out', detail: { from: 'leave', reason: `${source} ${leaveId} 销假` }, staffId: staffId, businessDate: today, at });
     return;
   }
   const [busy] = await tx<{ sessionNo: string; status: string }[]>`
@@ -1249,10 +1279,10 @@ export async function syncLeaveToday(tx: Tx, deps: Deps, t: { id: number; label:
     throw conflict('TECHNICIAN_BUSY', `${t.label}${busy.status === 'serving' ? '正在钟上' : '还有派了没上的钟'}（${busy.sessionNo}），先下钟或转钟再批准今天开始的休假`);
   }
   if (s.state === 'on' || s.state === 'rest') {
-    await writeStatus(tx, t.id, today, { ...s, state: 'leave', queueKey: s.queueKey ?? at }, ctx.actor.id, at);
-    await locateSignOut(tx, t.id, { at, staffId: ctx.actor.id });
+    await writeStatus(tx, t.id, today, { ...s, state: 'leave', queueKey: s.queueKey ?? at, offAfter: false, overtime: false }, staffId, at);
+    await locateSignOut(tx, t.id, { at, staffId: staffId });
   }
-  await logEvent(tx, { technicianId: t.id, kind: 'leave', detail: { reason: `休假单 ${leaveId} 批准` }, staffId: ctx.actor.id, businessDate: today, at });
+  await logEvent(tx, { technicianId: t.id, kind: 'leave', detail: { reason: `${source} ${leaveId} 批准` }, staffId: staffId, businessDate: today, at });
 }
 
 /**
@@ -1300,16 +1330,11 @@ export async function callTechnician(deps: Deps, raw: unknown, ctx: OpContext) {
       WHERE s.technician_id = ${t.id} AND s.status IN ('waiting', 'serving') AND v.status = 'open' ${sessionId ? tx`AND s.id = ${sessionId}` : tx``}
       ORDER BY (s.status = 'waiting') DESC, s.id LIMIT 1`;
     if (sessionId && !session) throw conflict('SESSION_CLOSED', '这张钟单已经结束，或者不是这位技师的，请刷新');
-    await recordCall(tx, {
-      technician: t,
-      sessionId: session?.id ?? null,
-      kind: 'manual',
-      position: s.state === 'on' ? (queuePositions(statuses, await loadTechnicians(tx)).get(t.id) ?? null) : null,
-      room: spokenRoom(session?.code ? { code: session.code, displayName: session.displayName } : null),
-      businessDate: today,
-      staffId: ctx.actor.id,
-      at,
-    });
+    const position = s.state === 'on' ? (queuePositions(statuses, await loadTechnicians(tx)).get(t.id) ?? null) : null;
+    const room = spokenRoom(session?.code ? { code: session.code, displayName: session.displayName } : null);
+    await recordCall(tx, { technician: t, sessionId: session?.id ?? null, kind: 'manual', position, room, businessDate: today, staffId: ctx.actor.id, at });
+    // 技师 12.02：重叫也记一条钟房日志（叫号记录页签、谁叫的一眼看到）
+    await logEvent(tx, { technicianId: t.id, sessionId: session?.id ?? null, kind: 'call', detail: { room: room ?? '', position }, staffId: ctx.actor.id, businessDate: today, at });
   });
   return clockroomBoard(deps.sql, deps);
 }
@@ -1379,6 +1404,8 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
         shiftToday: day?.shift ?? null,
         restToday: day?.rest ?? false,
         approvedLeave: leave ? { id: leave.id, fromDate: leave.fromDate, toDate: leave.toDate, leaveType: leave.leaveType } : null,
+        offAfterSession: st.state !== 'off' && !!st.offAfter,
+        overtime: st.state !== 'off' && !!st.overtime,
       };
     });
   return {

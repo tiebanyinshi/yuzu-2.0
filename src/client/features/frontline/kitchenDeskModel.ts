@@ -6,7 +6,7 @@
 //   ② 卡住了按每一步各自的时限；格子、档口屏的「超时」标红照旧一个数（后台「下单多少分钟还没出餐标红」，默认 15）；
 //   ⑤ 等叫的菜灰着显示「等叫」，不能开始做；⑥ F7 撤这块屏（这个档口）最近一步；
 //   ⑧ 没有桌号的菜也进传菜口：一张手牌、一个房间一格；⑨ 水吧、果吧不在档口屏（用吧台页）。
-// 8.3.23 照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 2 步，docs/FRONTLINE_KITCHEN.md 第 7 节）：「全部档口」、新单高亮、
+// 8.3.24 照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 2 步，docs/FRONTLINE_KITCHEN.md 第 7 节）：「全部档口」、新单高亮、
 // 传菜口 F6 上菜（只有点单权限的也能上）、水吧果吧的档口提示去吧台。
 import { kitchenElapsed, type KitchenBoard, type KitchenItem, type KitchenPartItem, type KitchenStation, type KitchenStatus, type MenuDish } from '@shared/dining';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
@@ -358,9 +358,9 @@ export function currentOf(board: KitchenBoard, kind: DeskRow['kind'], id: number
 
 // ───────────── 这台屏看哪个档口（照旧版：只记在这台设备上） ─────────────
 
-/** 沿用旧版厨房屏的键（旧版 8.3.23 删了，QM9、QM10）：换版前这台屏选过的档口照旧打开；总控、「全部档口」不存这个键 */
+/** 沿用旧版厨房屏的键（旧版 8.3.24 删了，QM9、QM10）：换版前这台屏选过的档口照旧打开；总控、「全部档口」不存这个键 */
 export const STATION_PREF = 'yuzu.kitchen.station';
-/** 新版的「全部档口」另记一个键（8.3.23）：记着的档口优先，没有档口时有它是「全部档口」，都没有是总控 */
+/** 新版的「全部档口」另记一个键（8.3.24）：记着的档口优先，没有档口时有它是「全部档口」，都没有是总控 */
 const EVERY_PREF = 'yuzu.frontline.kitchen.every';
 const SCREEN_PREF = 'yuzu.frontline.kitchen.screen';
 export type DeskTab = number | 'all' | 'every' | 'cfg';

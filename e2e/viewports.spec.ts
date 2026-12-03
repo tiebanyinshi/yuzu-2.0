@@ -157,25 +157,21 @@ test.describe('视口冒烟', () => {
     }
   });
 
-  test('钟房：看板、派钟对话框，开启技师后主导航 8 个入口都看得到（v0.7.1；v0.7.3 起库存等在 ERP）', async ({ page, isMobile }) => {
+  test('钟房：看板（8.3.23 起是新版钟房，不派钟），开启技师后主导航 8 个入口都看得到（v0.7.1；v0.7.3 起库存等在 ERP）', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     // 只临时打开「技师功能」开关看页面（不派钟、不写业务数据），结束时恢复原样
     const before = (await (await page.request.get('/api/admin/technicians')).json()) as { rules: { enabled: boolean } };
     if (!before.rules.enabled) expect((await page.request.put('/api/admin/technicians/rules', { data: { enabled: true } })).ok()).toBe(true);
     try {
       await page.goto('/crm/clockroom');
-      await expect(page.getByTestId('clock-queue')).toBeVisible();
+      await expect(page.getByTestId('clock-desk')).toBeVisible();
+      await expect(page.getByTestId('clock-table')).toBeVisible();
       await expectFits(page);
       if (!isMobile) {
         const nav = page.getByRole('navigation', { name: '主导航' });
         await expectNavFits(page, ['发卡台', '收银台', '钟房', '会员', '流水', '日结', '交班', 'CRM 设置']);
         await expectNavRoomForTwoLineTag(nav);
       }
-      await page.getByTestId('clock-dispatch').click();
-      await expect(page.getByRole('dialog', { name: '派钟' })).toBeVisible();
-      await expectFits(page);
-      await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog', { name: '派钟' })).toBeHidden();
       await page.goto('/admin/technicians');
       await expect(page.getByTestId('clockroom-rules-card')).toBeVisible();
       await expect(page.getByTestId('commission-card')).toBeVisible();
@@ -193,7 +189,7 @@ test.describe('视口冒烟', () => {
     if (!tech.rules.enabled) expect((await page.request.put('/api/admin/technicians/rules', { data: { enabled: true } })).ok()).toBe(true);
     if (!dining.rules.enabled) expect((await page.request.put('/api/admin/dining/rules', { data: { enabled: true } })).ok()).toBe(true);
     try {
-      // 8.3.23 起点单、厨房出品是新版（店主 2026-12-03 QM10）
+      // 8.3.24 起点单、厨房出品是新版（店主 2026-12-03 QM10）
       await page.goto('/crm/dining');
       await expect(page.getByTestId('order-desk')).toBeVisible();
       await expect(page.getByTestId('order-cart')).toBeVisible();
@@ -206,7 +202,7 @@ test.describe('视口冒烟', () => {
       await page.getByTestId('dining-tab-kitchen').click();
       await expect(page.getByTestId('kitchen-desk')).toBeVisible();
       await expectFits(page);
-      // 沽清（8.3.20 起是新版，8.3.22 删了旧版）的尺寸在 frontline-soldout.spec.ts
+      // 沽清（8.3.20 起是新版，8.3.23 删了旧版）的尺寸在 frontline-soldout.spec.ts
       // 第二步：桌台页（8.3.25 起是新版，QM9、QM10；五个尺寸另在 frontline-tables.spec.ts）
       await page.getByTestId('dining-tab-tables').click();
       await expect(page.getByTestId('tables-desk')).toBeVisible();
@@ -235,7 +231,7 @@ test.describe('视口冒烟', () => {
     if (!rooms.rules.enabled) expect((await page.request.put('/api/admin/rooms/rules', { data: { ...rooms.rules, enabled: true } })).ok()).toBe(true);
     try {
       await page.goto('/crm/rooms');
-      await expect(page.getByTestId('room-center')).toBeVisible();
+      await expect(page.getByTestId('room-desk')).toBeVisible();
       await expectFits(page);
       if (!isMobile) {
         const nav = page.getByRole('navigation', { name: '主导航' });
@@ -353,7 +349,7 @@ test.describe('视口冒烟', () => {
     await expectFits(page);
   });
 
-  // 8.3.22 起旧版发卡台、收银台删了（店主 2026-12-03 QM9）：两个台的尺寸在 frontline-frontdesk.spec.ts、frontline-cashier.spec.ts
+  // 8.3.23 起旧版发卡台、收银台删了（店主 2026-12-03 QM9）：两个台的尺寸在 frontline-frontdesk.spec.ts、frontline-cashier.spec.ts
   test('交班、会员工作台（电脑与平板）', async ({ page, isMobile }) => {
     test.skip(!!isMobile, '交班、会员工作台只在电脑与平板上用');
     await login(page, 'linlan');

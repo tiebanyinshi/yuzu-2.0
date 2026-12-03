@@ -75,7 +75,7 @@ export function DiningPage() {
   const current = tab ? tabs.find((t) => t.key === tab) : tabs[0];
   if (!current) return <Navigate to="/crm/dining" replace />;
   // 不带页签：地址补成第一个能用的页签（查询参数照带；点单的落到点单，只有厨房出品的落到厨房出品）。
-  // 8.3.23 起点单是新版、页签一换就卸下，没下单的菜篮记在本标签页里，回来放回（orderDeskCart.ts）
+  // 8.3.24 起点单是新版、页签一换就卸下，没下单的菜篮记在本标签页里，回来放回（orderDeskCart.ts）
   const canonical = tab ? null : <Navigate to={{ pathname: diningTabPath(current.key), search, hash }} replace />;
 
   if (!session.dining) {

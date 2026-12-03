@@ -1,5 +1,5 @@
 // 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md 第 4、5 节）：页面地址的登记与推导、餐饮页签的登记。把某一格翻过来，地址照规则走。
-// 8.3.23（店主 2026-12-03 QM9）：已在 -old 的 8 页旧版删了；房态、钟房照旧（没换、旧版还在）。
+// 8.3.23（店主 2026-12-03 QM9、QM10）：已在 -old 的 8 页旧版删了，房态、钟房换到原地址、旧版也删了。
 // 8.3.24（QM10）：点单、厨房出品换进餐饮的原页签、旧版删了。
 // 8.3.25（QM10 第 3 步）：桌台换进原页签、旧版删了；「原地址-old」那一套收掉（oldPerm、oldDeleted、resumeOnNew、侧栏对 -old 的拦截），
 // -old 地址只剩一条规则：去掉 -old 跳回原地址（oldAddressTarget，App.tsx 在登录以前就跳，查询参数照带）。
@@ -24,8 +24,8 @@ const TODAY_FRONT = {
   frontdesk: '/crm/frontdesk',
   cashier: '/crm/cashier',
   order: '/crm/dining/order',
-  rooms: '/crm/new/rooms',
-  clockroom: '/crm/new/clockroom',
+  rooms: '/crm/room-center',
+  clockroom: '/crm/clockroom',
   leisure: '/crm/leisure',
   soldout: '/crm/dining/limits',
   complaints: '/crm/complaints',
@@ -38,7 +38,7 @@ const TODAY_FRONT = {
   screens: '/crm/new/screens',
   bar: '/crm/dining/bar',
 };
-// 换过去的旧版都删了（QM9）：旧版地址记原地址；没换的房态、钟房原地址照旧是旧版；平板上菜的「回旧版」跟着厨房出品，吧台回取餐叫号，大屏回上钟播报
+// 换过去的旧版都删了（QM9）：旧版地址记原地址；平板上菜的「回旧版」跟着厨房出品，吧台回取餐叫号，大屏回上钟播报
 const TODAY_LEGACY = {
   frontdesk: '/crm/frontdesk',
   cashier: '/crm/cashier',
@@ -58,22 +58,25 @@ const TODAY_LEGACY = {
   bar: '/crm/dining/pickup',
 };
 
-const flip = (key: FrontlineKey): Record<FrontlineKey, FrontlinePage> => {
+/** 把一格翻回「还没换」：合并页都换过去了（8.3.23 起），推导的规矩用翻回来的登记核对 */
+const unflip = (key: FrontlineKey): Record<FrontlineKey, FrontlinePage> => {
   const p = FRONTLINE_PAGES[key];
   if (p.kind !== 'merge') throw new Error(key);
-  return { ...FRONTLINE_PAGES, [key]: { ...p, switched: true } };
+  return { ...FRONTLINE_PAGES, [key]: { ...p, switched: false } };
 };
 
-describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台，8.3.24 点单、厨房出品，8.3.25 桌台）', () => {
+describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台，8.3.23 房态、钟房，8.3.24 点单、厨房出品，8.3.25 桌台）', () => {
   it('推导出来的新版、旧版地址：没换的与原来逐项相同，换了的新版在原地址；旧版都删了，旧版地址记原地址', () => {
     expect(FRONTLINE_PATHS).toEqual(TODAY_FRONT);
     expect(LEGACY_PATHS).toEqual(TODAY_LEGACY);
     // 8.3.18 换过去的：客诉台账、柜况（不用补，QM2）；8.3.19：休闲娱乐、泡池（补齐以后换）；
-    // 8.3.20（餐饮第 1 步）：餐厅入口、沽清换进原页签，吧台、平板上菜搬进餐饮的新页签；8.3.21：发卡台、收银台（一起换）；
+    // 8.3.20（餐饮第 1 步）：餐厅入口、沽清换进原页签，吧台、平板上菜搬进餐饮的新页签；8.3.21：发卡台、收银台（一起换）；8.3.23：房态、钟房（一起换）；
     // 8.3.24（餐饮第 2、3 步）：点单、厨房出品换进原页签；8.3.25（餐饮第 4 步）：桌台换进原页签
     expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual([
       'frontdesk',
       'cashier',
+      'rooms',
+      'clockroom',
       'leisure',
       'complaints',
       'locker',
@@ -96,13 +99,15 @@ describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19
     expect(MERGE_PAGES.rooms.switched).toBe(MERGE_PAGES.clockroom.switched);
   });
 
-  it('翻一格：房态换过去——新版在原地址，旧版跟着删（记原地址，不再搬去 -old）；别的页（钟房）不动，只留图标的不变', () => {
-    const d = derivePaths(flip('rooms'));
-    expect(d.FRONTLINE_PATHS.rooms).toBe('/crm/room-center');
+  it('翻回一格（推导的规矩）：还没换的新版在 /crm/new/*、原地址记旧版；换了的新版在原地址，旧版记原地址（不再搬去 -old）；别的页（钟房）不动，只留图标的不变', () => {
+    const d = derivePaths(unflip('rooms'));
+    expect(d.FRONTLINE_PATHS.rooms).toBe('/crm/new/rooms');
     expect(d.LEGACY_PATHS.rooms).toBe('/crm/room-center');
-    expect(d.FRONTLINE_PATHS.clockroom).toBe('/crm/new/clockroom');
+    expect(d.FRONTLINE_PATHS.clockroom).toBe('/crm/clockroom');
     expect(d.ICON_ONLY_PAGES).toEqual(ICON_ONLY_PAGES);
-    expect(isSwitched('rooms', flip('rooms'))).toBe(true);
+    expect(isSwitched('rooms', unflip('rooms'))).toBe(false);
+    expect(isSwitched('rooms')).toBe(true);
+    expect(LEGACY_PATHS.rooms).toBe('/crm/room-center');
   });
 
   it('吧台、平板上菜搬进了页签（inTab）：新版在页签上；吧台的「回旧版」是取餐叫号，大屏不合并', () => {
@@ -120,8 +125,7 @@ describe('「原地址-old」（8.3.25 起只剩一条规则：去掉 -old 跳�
       expect(oldAddressTarget(`${p.orig}-old/`), p.orig).toBe(p.orig);
     }
     for (const t of DINING_TABS) expect(oldAddressTarget(`/crm/dining/${t.key}-old`), t.key).toBe(diningTabPath(t.key));
-    // 不按页登记：以后再换的页（房态、钟房）、没登记过的也是这一条
-    expect(oldAddressTarget('/crm/room-center-old')).toBe('/crm/room-center');
+    // 不按页登记：没登记过的也是这一条
     expect(oldAddressTarget('/crm/announcer-old')).toBe('/crm/announcer');
   });
 

@@ -209,12 +209,15 @@ export const AREAS = [
       'src/server/modules/commission.ts',
       'src/client/features/technicians/**',
       'src/client/features/clockroom/**',
+      // 8.3.23 起钟房是新版（旧版删了，QM9、QM10）
+      'src/client/features/frontline/ClockDesk*',
+      'src/client/features/frontline/clockDesk*',
       'src/shared/technician*.ts',
       'src/shared/clockroom.ts',
       'src/shared/pinyin-initials.ts',
     ],
     tests: ['tests/technician*.test.ts', 'tests/clockroom*.test.ts', 'tests/catalog-tiers.test.ts', 'tests/review-v071.test.ts', 'tests/pinyin-initials.test.ts'],
-    e2e: ['e2e/technician*.spec.ts', 'e2e/clockroom.spec.ts', 'e2e/target-devices.spec.ts'],
+    e2e: ['e2e/technician*.spec.ts', 'e2e/frontline-clockroom.spec.ts', 'e2e/announcer-820.spec.ts', 'e2e/target-devices.spec.ts'],
   },
   {
     name: '客户部',
@@ -250,7 +253,7 @@ export const AREAS = [
     ],
     e2e: [
       'e2e/frontdesk*.spec.ts',
-      // 8.3.22 起旧版发卡台、收银台删了（QM9）：两个台的浏览器用例是新版的
+      // 8.3.23 起旧版发卡台、收银台删了（QM9）：两个台的浏览器用例是新版的
       'e2e/frontline-frontdesk.spec.ts',
       'e2e/frontline-cashier.spec.ts',
       'e2e/backfill.spec.ts',
@@ -270,11 +273,13 @@ export const AREAS = [
     name: '新老页面合并的地址与权限',
     paths: ['src/client/features/frontline/frontlinePaths.ts', 'src/client/features/dining/diningTabs.ts', 'src/client/components/storeNav.ts', 'src/client/components/StoreRail.tsx'],
     tests: ['tests/old-addresses.test.ts', 'tests/store-nav.test.ts'],
-    // 8.3.24 起点单、后厨出品，8.3.25 起桌台换到餐饮页签下的原地址（QM10）：页签的登记也管着这三页
+    // 8.3.23 起房态、钟房换到原地址；8.3.24 起点单、后厨出品，8.3.25 起桌台换到餐饮页签下的原地址（QM10）：页签的登记也管着这三页
     e2e: [
       'e2e/old-addresses.spec.ts',
       'e2e/frontline-frontdesk.spec.ts',
       'e2e/frontline-cashier.spec.ts',
+      'e2e/frontline-rooms.spec.ts',
+      'e2e/frontline-clockroom.spec.ts',
       'e2e/frontline-order.spec.ts',
       'e2e/frontline-kitchen.spec.ts',
       'e2e/frontline-tables.spec.ts',
@@ -298,7 +303,15 @@ export const AREAS = [
   },
   {
     name: '客房与房态中心',
-    paths: ['src/server/modules/room*', 'src/client/features/rooms/**', 'src/client/features/room-center/**', 'src/shared/room*.ts'],
+    // 8.3.23 起房态是新版（旧版 rooms/、room-center/ 删了，QM9、QM10）；收银台退房、结束使用的两个框也在这里
+    paths: [
+      'src/server/modules/room*',
+      'src/client/features/frontline/Room*',
+      'src/client/features/frontline/room*',
+      'src/client/features/frontline/Close*',
+      'src/client/lib/rooms.ts',
+      'src/shared/room*.ts',
+    ],
     tests: [
       'tests/rooms*.test.ts',
       'tests/room-center.test.ts',
@@ -308,7 +321,16 @@ export const AREAS = [
       'tests/tag-scan.test.ts',
       'tests/store-nav.test.ts',
     ],
-    e2e: ['e2e/rooms.spec.ts', 'e2e/room-center.spec.ts', 'e2e/room-center-v8237.spec.ts', 'e2e/futian-1126.spec.ts', 'e2e/frontdesk-808.spec.ts', 'e2e/floormap.spec.ts', 'e2e/locations.spec.ts'],
+    e2e: [
+      'e2e/frontline-rooms.spec.ts',
+      'e2e/frontline-cashier.spec.ts',
+      'e2e/room-center-v8237.spec.ts',
+      'e2e/room-orders-820.spec.ts',
+      'e2e/futian-1126.spec.ts',
+      'e2e/frontdesk-808.spec.ts',
+      'e2e/floormap.spec.ts',
+      'e2e/locations.spec.ts',
+    ],
   },
   {
     name: '空间、底图、房态图、实时位置',

@@ -1,4 +1,4 @@
-// 前端线 8.3.0 · 点单（新版，docs/FRONTLINE.md、docs/FRONTLINE_ORDER.md）：8.3.23 起换进餐饮的「点单」页签 /crm/dining/order（/crm/new/order 跳过来），
+// 前端线 8.3.0 · 点单（新版，docs/FRONTLINE.md、docs/FRONTLINE_ORDER.md）：8.3.24 起换进餐饮的「点单」页签 /crm/dining/order（/crm/new/order 跳过来），
 // 旧版删了（店主 2026-12-03 QM9、QM10），/crm/dining/order-old 跳回原地址。
 //   ① 原地址能打开，四块（菜单、这一单、整页唯一的输入框与一排 F 键、右下「就地问一句」的位置）都在；在餐饮页签行下面画；
 //      入口：侧栏「餐饮」点一下落到点单（侧栏「新版」一栏不再列），页头能跳去另外两页新版；页头没有「旧版下单」，-old 与 /crm/new/order 跳回原地址、查询参数照带；
@@ -9,7 +9,7 @@
 //   ④ 刷卡（需求方 2026-12-01，只在宽度 ≥ 1280 的项目里跑）：自己给三张空牌绑芯片号（E2EC4 开头）、发两张，键盘式读卡器快 / 慢两种滴卡，
 //      合成的菜、不下单，结束时撤销来访、解绑；
 //   ⑤ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，合成的菜，只读）；
-//   ⑥ 8.3.23 照旧版补的（docs/FRONTLINE_ORDER.md 第 8 节）：常用口味点一下加上、再点去掉，菜篮标题行点两下清空，离开再回来菜篮还在、
+//   ⑥ 8.3.24 照旧版补的（docs/FRONTLINE_ORDER.md 第 8 节）：常用口味点一下加上、再点去掉，菜篮标题行点两下清空，离开再回来菜篮还在、
 //      地址带了别的客人不放回（合成的菜，只读，每个尺寸）；商米 V3 360×800 上 F6–F9 排出来、点「整单备注」「点菜单」，点菜单里点一行、
 //      下面点上菜、催菜、退菜（点菜单和写请求都在浏览器里拦下，不进库；只在门店电脑跑）；旧版记着的「结果待确认」（挂账、桌台点单各一笔，
 //      本机记录照旧版 useFrontdeskOp 存的样子放进去）新版接得住：选到那位客人 / 横幅带来的桌就是那一笔、先锁着，确认作废以后才放开（作废会在演示库登记，只在门店电脑跑）。
@@ -184,7 +184,7 @@ test.describe('前端线 · 点单（新版）', () => {
     await expect(page.getByTestId('order-cart')).toContainText('在底部输入框感应手牌');
     await expect(page.getByTestId('order-go')).toBeDisabled();
     await expect(page.getByTestId('order-go')).toContainText('先感应手牌');
-    // 换进了餐饮页签（8.3.23）：上面是餐饮的页签行、「点单」亮着，去厨房出品等几页点页签；一排 F 键照 demo 的键位（768 宽以上才排出来；这里的三个尺寸都有）
+    // 换进了餐饮页签（8.3.24）：上面是餐饮的页签行、「点单」亮着，去厨房出品等几页点页签；一排 F 键照 demo 的键位（768 宽以上才排出来；这里的三个尺寸都有）
     await expect(page.getByTestId('dining-tab-order')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByTestId('dining-tab-kitchen')).toBeVisible();
     const fkeys = page.getByTestId('order-fkeys');
@@ -194,7 +194,7 @@ test.describe('前端线 · 点单（新版）', () => {
 
   test('入口：侧栏「餐饮」落到点单、「新版」一栏不再列；页头能跳去新版收银台；没有「旧版下单」，-old 与 /crm/new/order 跳回原地址', async ({ page }) => {
     await login(page, 'linlan');
-    // 8.3.21 起发卡台、收银台，8.3.23 起点单换到了原地址：侧栏「新版」一栏不再列这三个，「餐饮」点一下落到点单
+    // 8.3.21 起发卡台、收银台，8.3.24 起点单换到了原地址：侧栏「新版」一栏不再列这三个，「餐饮」点一下落到点单
     const nav = page.getByRole('navigation', { name: '主导航', exact: true });
     for (const key of ['frontdesk', 'cashier', 'order']) await expect(nav.getByTestId(`frontline-nav-${key}`)).toHaveCount(0);
     await expect(navItem(page, '点单（新版）')).toHaveCount(0);
@@ -215,7 +215,7 @@ test.describe('前端线 · 点单（新版）', () => {
     await expect(page.getByTestId('cashier-desk')).toBeVisible();
     await expect(page.getByTestId('frontline-links').getByTestId('frontline-link-order')).toHaveAttribute('href', NEW_URL);
 
-    // 8.3.23 起旧版删了（QM10）：-old（书签、站内通知里还有）与原来的新地址都跳回原地址，查询参数照带
+    // 8.3.24 起旧版删了（QM10）：-old（书签、站内通知里还有）与原来的新地址都跳回原地址，查询参数照带
     for (const from of [`${NEW_URL}-old?x=1`, '/crm/new/order?x=1']) {
       await page.goto(from);
       await expect(page, from).toHaveURL(new RegExp(`${NEW_URL}\\?x=1$`));
@@ -563,7 +563,7 @@ test.describe('前端线 · 点单（新版）· 刷卡', () => {
   });
 });
 
-test.describe('前端线 · 点单（新版）· 照旧版补的（8.3.23）', () => {
+test.describe('前端线 · 点单（新版）· 照旧版补的（8.3.24）', () => {
   test('常用口味点一下加上、再点去掉；菜篮标题行点两下清空；离开再回来菜篮还在，地址带了别的客人不放回（合成的菜，只读）', async ({ page }) => {
     await login(page, 'linlan');
     const tag = await inStoreTag(page);

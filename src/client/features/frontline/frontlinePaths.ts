@@ -55,16 +55,18 @@ export type FrontlinePage = MergePage | DiningPageEntry | StayPage;
 export type MergeKey = 'frontdesk' | 'cashier' | 'rooms' | 'clockroom' | 'leisure' | 'complaints' | 'locker' | 'pool';
 
 export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
-  // 8.3.21 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「发卡台」「收银台」；两页一起换：发卡台去掉的由收银台做）；8.3.22 旧版删了（QM9）
+  // 8.3.21 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「发卡台」「收银台」；两页一起换：发卡台去掉的由收银台做）；8.3.23 旧版删了（QM9）
   frontdesk: { kind: 'merge', newAt: '/crm/new/frontdesk', orig: '/crm/frontdesk', switched: true },
   cashier: { kind: 'merge', newAt: '/crm/new/cashier', orig: '/crm/cashier', switched: true },
-  rooms: { kind: 'merge', newAt: '/crm/new/rooms', orig: '/crm/room-center', switched: false },
-  // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节）；
-  // 8.3.23 起新版认得横幅带来的技师「结果待确认」（停牌、复牌、休假、调排位，?resume=technician_state&t=），换过去以后横幅去原地址就是新版
-  clockroom: { kind: 'merge', newAt: '/crm/new/clockroom', orig: '/crm/clockroom', switched: false },
-  // 8.3.19 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「休闲娱乐」「泡池」）；8.3.22 旧版删了（QM9）
+  // 8.3.23 换过去、旧版删了（店主 2026-12-03 QM9、QM10；新版不做的见 docs/FRONTLINE_ROOMS.md 第 6 节）。
+  // 新版认得横幅带来的房间、使用单、房间动作、房态点单（第 2.10 节 R-12）
+  rooms: { kind: 'merge', newAt: '/crm/new/rooms', orig: '/crm/room-center', switched: true },
+  // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节），8.3.23 换过去、旧版删了（QM9、QM10）；
+  // 新版认得横幅带来的技师「结果待确认」（停牌、复牌、休假、调排位，?resume=technician_state&t=）
+  clockroom: { kind: 'merge', newAt: '/crm/new/clockroom', orig: '/crm/clockroom', switched: true },
+  // 8.3.19 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「休闲娱乐」「泡池」）；8.3.23 旧版删了（QM9）
   leisure: { kind: 'merge', newAt: '/crm/new/leisure', orig: '/crm/leisure', switched: true },
-  // 8.3.18 换过去（店主 2026-12-02：这两页不用补，QM2）；8.3.22 旧版删了（QM9）
+  // 8.3.18 换过去（店主 2026-12-02：这两页不用补，QM2）；8.3.23 旧版删了（QM9）
   complaints: { kind: 'merge', newAt: '/crm/new/complaints', orig: '/crm/complaints', switched: true },
   locker: { kind: 'merge', newAt: '/crm/new/lockers', orig: '/crm/lockers', switched: true },
   pool: { kind: 'merge', newAt: '/crm/new/pool', orig: '/crm/pool', switched: true },
@@ -78,7 +80,7 @@ export const FRONTLINE_PAGES: Readonly<Record<FrontlineKey, FrontlinePage>> = {
   tables: { kind: 'dining', newAt: '/crm/new/tables', tab: 'tables' },
   kitchen: { kind: 'dining', newAt: '/crm/new/kitchen', tab: 'kitchen' },
   // 平板点餐与上菜：旧版是桌台、厨房出品两个页签里分着做的，回旧版先到厨房出品（上菜在那里）；8.3.20（D2）起是餐饮新页签「上菜」；
-  // 8.3.23 起旧版厨房出品删了，页头不再有「旧版」（这一格照旧推导，记的是厨房出品的原地址）
+  // 8.3.24 起旧版厨房出品删了，页头不再有「旧版」（这一格照旧推导，记的是厨房出品的原地址）
   tablet: { kind: 'stay', newAt: '/crm/new/tablet', legacy: { sameAs: 'kitchen' }, inTab: 'serve' },
   // 大屏：不合并（QM1）；旧版是上钟播报、上钟轮播、导览三页，回旧版先到上钟播报
   screens: { kind: 'stay', newAt: '/crm/new/screens', legacy: '/crm/announcer' },
