@@ -110,6 +110,15 @@ export function urlMatches(s: SavedCart, params: URLSearchParams): boolean {
 }
 
 /**
+ * 开始下单就删掉记着的菜篮（Codex 审查 b2fdde2：下单途中换了餐饮页签，点单页卸下了，成了以后清菜篮的那一步不会跑；
+ * 回来时又放回、当成没下单，再按一次就换了操作编号、又记一次账）。不等页面重画，在发请求以前同步删；
+ * 这一笔下单在「结果待确认」的本机记录里（原编号、原内容），不靠菜篮兜着。下单回来以前、有待确认的点单时都不再记（useKeptCart 的 hold）
+ */
+export function forgetKeptCart() {
+  writeSaved(null);
+}
+
+/**
  * 页面一打开取回记着的菜篮（只取一次）；之后菜篮一变就记下（空了就删）。核对点给谁：桌在看板上还开着，手牌照原来的找法找到同一次来访。
  * 取回之前已经点了新菜的、地址带了别人的、对不上的都不放回，写一句为什么
  */
@@ -124,6 +133,10 @@ export function useKeptCart(o: {
   state: CartState;
   /** 现在单里已经有菜了（取回之前就开始点了） */
   started: () => boolean;
+  /** 正在下单、或者有一笔点单结果待确认：这时不记菜篮（放开以后照现在的菜篮再记；被拒绝了的菜篮还在，照样记上） */
+  hold: boolean;
+  /** 这一位（这一桌、这次来访）还有一笔点单结果待确认：记着的菜篮不放回，先处理那一笔 */
+  pendingAt: (target: Target) => boolean;
   apply: (s: CartState) => void;
   say: (title: string, body?: string) => void;
 }) {
@@ -148,6 +161,7 @@ export function useKeptCart(o: {
     const put = (target: Target) => {
       deciding.current = false;
       if (live.current.started()) return drop('你已经开始点新的了');
+      if (live.current.pendingAt(target)) return drop('这一位还有一笔点单结果待确认，先处理那一笔');
       live.current.apply({ target, cart: s.lines, orderNote: s.orderNote, toRoom: s.toRoom });
       live.current.say(`上次没下单的 ${n} 份放回来了（${s.target.label}）`, '核对过还是这一位；不要了按两次 Esc 清空');
     };
@@ -166,7 +180,7 @@ export function useKeptCart(o: {
 
   const { target, cart, orderNote, toRoom } = o.state;
   useEffect(() => {
-    if (deciding.current) return;
+    if (deciding.current || o.hold) return;
     writeSaved(target && cart.length ? { staffId: live.current.staffId, at: Date.now(), target: savedTargetOf(target), lines: cart, orderNote, toRoom } : null);
-  }, [target, cart, orderNote, toRoom]);
+  }, [target, cart, orderNote, toRoom, o.hold]);
 }

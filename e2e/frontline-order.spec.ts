@@ -624,6 +624,54 @@ test.describe('前端线 · 点单（新版）· 照旧版补的（8.3.24）', (
     expect(writes).toEqual([]);
   });
 
+  test('下单途中换了页签（点单页卸下了），下单成了以后回来：菜篮不放回、不能当成没下单再下一次（下单拦在浏览器里，不进库）', async ({ page }) => {
+    // Codex 审查 b2fdde2：原来只有点单页挂着时才清记着的菜篮，卸下以后成了没人清，回来放回、再按一次就换了编号又记一次账
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    const guest = await getJson<unknown>(page, `/api/dining/guest?tag=${encodeURIComponent(tag!.code)}`);
+    await mockMenu(page);
+    const writes = watchWrites(page);
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    await page.route('**/api/dining/orders', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      await held;
+      await route.fulfill({ json: guest });
+    });
+    await openDesk(page);
+    await chooseGuest(page, tag!.code);
+    await page.keyboard.type(SYN_INITIALS, { delay: 40 });
+    await expect(page.getByTestId('order-groups')).toContainText(`正在搜「${SYN_INITIALS}」`);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('cart-0')).toContainText(SYN_DISH.name);
+    // 先离开再回来一次：菜篮记下了（下面才看得出来下单以后删掉了）
+    await page.getByTestId('dining-tab-kitchen').click();
+    await page.getByTestId('dining-tab-order').click();
+    await expect(page.getByTestId('cart-0')).toContainText(SYN_DISH.name);
+
+    const posted = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/dining/orders');
+    await page.getByTestId('order-go').click();
+    await posted;
+    // 下单还没回来就点去厨房出品：点单页卸下了
+    await page.getByTestId('dining-tab-kitchen').click();
+    await expect(page.getByTestId('kitchen-desk')).toBeVisible();
+    await expect(page.getByTestId('order-desk')).toHaveCount(0);
+    const answered = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/dining/orders');
+    release();
+    await answered;
+    // 下单成了（结果待确认的本机记录也删了）：回到点单，菜篮是空的，不提示「上次没下单的…放回来了」
+    await expect.poll(() => page.evaluate(() => window.localStorage.getItem('yuzu.frontdeskPending.v1') ?? '')).not.toContain('/api/dining/orders');
+    await page.getByTestId('dining-tab-order').click();
+    await expect(page.getByTestId('order-desk')).toBeVisible();
+    await expect(page.getByTestId('order-outlets').getByRole('tab').first()).toBeVisible();
+    await expect(page.getByTestId('cart-0')).toHaveCount(0);
+    await expect(page.getByText(/上次没下单的 \d+ 份放回来了/)).toHaveCount(0);
+    expect(await page.evaluate(() => window.sessionStorage.getItem('yuzu.frontline.order.cart'))).toBeNull();
+    await page.unroute('**/api/dining/orders');
+    expect(writes).toEqual(['POST /api/dining/orders']);
+  });
+
   test('商米 V3 360×800：F6–F9 排出来，点「整单备注」「点菜单」；点菜单里点一行，下面点上菜、催菜、退菜（拦在浏览器里，不进库）', async ({ browser, baseURL }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '另开 360×800 的触屏窗口，只在门店电脑这一组跑一次');
     const { ctx, page } = await openDevice(browser, baseURL!, DEVICES[3]);
