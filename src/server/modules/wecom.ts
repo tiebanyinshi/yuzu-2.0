@@ -7,11 +7,16 @@
 //   · 「发一条试试」：经营规则页上的按钮，马上推一条（内容与每周一推的一样，标题写「试发」），每次一行记录。
 //   · 只读业务数据，不加锁（与 ERP 导航上的数字一样）；推送记录只锁自己那一行。
 //   · 机器人地址是密钥：只从 config 读，不进库、不写日志、出错原因里不带地址。
+//   · 8.3.33 每日敏感操作汇总（PRD I16「敏感操作日报」，docs/CASHIER_V8326.md 第 19 节）：营业日切换 30 分钟以后，把上一个营业日的门票降档、打折、
+//     优惠 / 免单、反结账、退项等（与日结「敏感操作汇总」同一份）推到同一个群机器人；同一个营业日只推一次，认领、租约、重试与每周一推一样；
+//     开关在「可调的数值」（默认开）。只推上一个营业日的，应用停了一整天没推的不补。
 
 import type { FastifyInstance } from 'fastify';
+import { businessDateOf } from '@shared/business-date';
 import { INSTANCE_LABELS } from '@shared/instance';
 import { formatYuan } from '@shared/money';
-import { WECOM_MAX_ATTEMPTS, WECOM_WEEKLY_AT, type WecomPushView, type WecomStatus, type WecomTestResult } from '@shared/wecom';
+import { sensitiveGroupText, sensitiveOpsOf, type SensitiveOpsReport } from '@shared/sensitive-ops';
+import { WECOM_DAILY_SENSITIVE_DELAY_MINUTES, WECOM_MAX_ATTEMPTS, WECOM_WEEKLY_AT, type WecomPushView, type WecomStatus, type WecomTestResult } from '@shared/wecom';
 import type { AppConfig } from '../config';
 import { readSnapshot, type Db, type Sql } from '../db';
 import { guard } from '../auth/guard';
@@ -25,6 +30,7 @@ import { supplyTodo } from './inventory/expiry';
 import { warrantyLedger, weeklyPayables } from './payments/ledger';
 import { arTodo } from './receivables';
 import { loadSettings } from './settings';
+import { computeSettlement } from './settlement';
 
 /** 一条最多等多久 */
 const SEND_TIMEOUT_MS = 10_000;
@@ -152,30 +158,83 @@ export async function runWecomWeekly(deps: { sql: Sql; config: AppConfig }, now:
   if (new Date(`${monday}T00:00:00Z`).getUTCDay() !== 1 || clockIn(config.timezone, now) < WECOM_WEEKLY_AT) return null;
   const { wecomWeeklyPush } = await loadSettings(sql);
   if (!wecomWeeklyPush) return null;
-  const [prev] = await sql<{ status: string }[]>`SELECT status FROM wecom_pushes WHERE kind = 'weekly' AND period_key = ${monday}`;
+  return claimAndPush(sql, url, 'weekly', monday, (tx) => buildWeeklyMessage(tx, config, now), opts.send);
+}
+
+/**
+ * 每周一推、每日敏感操作汇总共用：这一期（周一 / 营业日）已经推出去的不再推；认领（没有记录就新建；上次没发出去、隔了 5 分钟、还没试满 3 次的再认领一次；
+ * 已发出、正在发的不认领），事务外生成内容、发送，再记结果。没认领到返回 null
+ */
+async function claimAndPush(
+  sql: Sql,
+  url: string,
+  kind: 'weekly' | 'daily_sensitive',
+  periodKey: string,
+  build: (tx: Db) => Promise<string>,
+  send: Send = postWecom,
+): Promise<{ id: number; ok: boolean; error: string | null } | null> {
+  const [prev] = await sql<{ status: string }[]>`SELECT status FROM wecom_pushes WHERE kind = ${kind} AND period_key = ${periodKey}`;
   if (prev?.status === 'sent') return null;
   await failStale(sql);
-  // 认领：这一周还没有记录就新建；上次没发出去（隔了 5 分钟、还没试满 3 次）的再认领一次；已发出、正在发的不认领
-  const [claim] = await sql<{ id: number }[]>`
-    INSERT INTO wecom_pushes (kind, period_key, status, attempts, claimed_until)
-    VALUES ('weekly', ${monday}, 'sending', 1, now() + ${LEASE_SECONDS} * interval '1 second')
-    ON CONFLICT (period_key) WHERE kind = 'weekly' DO UPDATE
+  const retry = sql`
       SET status = 'sending', attempts = wecom_pushes.attempts + 1, claimed_until = EXCLUDED.claimed_until, error = NULL, finished_at = NULL
       WHERE wecom_pushes.status = 'failed' AND wecom_pushes.attempts < ${WECOM_MAX_ATTEMPTS}
-        AND wecom_pushes.finished_at < now() - ${RETRY_MINUTES} * interval '1 minute'
+        AND wecom_pushes.finished_at < now() - ${RETRY_MINUTES} * interval '1 minute'`;
+  const [claim] = await sql<{ id: number }[]>`
+    INSERT INTO wecom_pushes (kind, period_key, status, attempts, claimed_until)
+    VALUES (${kind}, ${periodKey}, 'sending', 1, now() + ${LEASE_SECONDS} * interval '1 second')
+    ${kind === 'weekly' ? sql`ON CONFLICT (period_key) WHERE kind = 'weekly' DO UPDATE` : sql`ON CONFLICT (period_key) WHERE kind = 'daily_sensitive' DO UPDATE`}
+    ${retry}
     RETURNING id`;
   if (!claim) return null;
   const id = Number(claim.id);
   let content = '';
   let error: string | null = null;
   try {
-    content = await readSnapshot(sql, (tx) => buildWeeklyMessage(tx, config, now));
-    await (opts.send ?? postWecom)(url, content);
+    content = await readSnapshot(sql, build);
+    await send(url, content);
   } catch (e) {
     error = content ? (e instanceof Error ? e.message : String(e)).slice(0, 250) : `内容没生成出来：${e instanceof Error ? e.message : String(e)}`.slice(0, 250);
   }
   await finish(sql, id, content, error);
   return { id, ok: !error, error };
+}
+
+/** 每日敏感操作汇总每类最多列几笔（其余写「另有 N 笔」；整条超过 4096 字节的再截断） */
+const DAILY_ITEMS_PER_KIND = 3;
+
+/** 每日敏感操作汇总的整条消息（markdown）：与日结「敏感操作汇总」同一份 */
+export function buildDailySensitiveMessage(r: SensitiveOpsReport, config: Pick<AppConfig, 'timezone' | 'instance'>, now: Date): string {
+  const title = `**柚子 每日敏感操作汇总** · ${r.date} · ${INSTANCE_LABELS[config.instance]}`;
+  const lines = r.groups.flatMap((g) => [
+    `> **${g.label}** ${sensitiveGroupText(g).slice(g.label.length + 1)}`,
+    ...g.items.slice(0, DAILY_ITEMS_PER_KIND).map((i) => `> 　· ${i.docNo ? `${i.docNo} ` : ''}${i.description}`),
+    ...(g.items.length > DAILY_ITEMS_PER_KIND ? [`> 　· 另有 ${g.items.length - DAILY_ITEMS_PER_KIND} 笔`] : []),
+  ]);
+  const body = lines.length ? lines.join('\n') : '> 没有门票降档、打折、优惠、反结账、退项这类操作';
+  const foot = `共 ${r.count} 笔；数字是 ${clockIn(config.timezone, now)} 的，每一笔到「日结 → 异常与提醒」里看。`;
+  return truncateBytes(`${title}\n${body}\n${foot}`, MAX_BYTES);
+}
+
+/**
+ * 每分钟的自动任务调用：营业日切换 30 分钟以后，推上一个营业日的敏感操作汇总（已经推过、开关关着、没配地址的什么都不做）。
+ * 返回这一次的结果；没轮到推时返回 null
+ */
+export async function runWecomDailySensitive(
+  deps: { sql: Sql; config: AppConfig },
+  now: Date = new Date(),
+  opts: { send?: Send } = {},
+): Promise<{ id: number; ok: boolean; error: string | null } | null> {
+  const { sql, config } = deps;
+  const url = config.wecom.webhook;
+  if (!url) return null;
+  const s = await loadSettings(sql);
+  if (!s.wecomDailySensitive) return null;
+  const today = businessDateOf(now, config.timezone, s.businessDayStartHour);
+  // 切换以后先等半小时（交班、补录这一阵过去）：半小时前的那一刻还在上一个营业日的不推
+  if (businessDateOf(new Date(now.getTime() - WECOM_DAILY_SENSITIVE_DELAY_MINUTES * 60_000), config.timezone, s.businessDayStartHour) !== today) return null;
+  const day = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  return claimAndPush(sql, url, 'daily_sensitive', day, async (tx) => buildDailySensitiveMessage(sensitiveOpsOf(day, (await computeSettlement(tx, day, today)).anomalies), config, now), opts.send);
 }
 
 const PUSH_COLUMNS = (db: Db) => db`
@@ -198,10 +257,10 @@ function toView(r: Record<string, unknown>): WecomPushView {
 }
 
 export async function wecomStatus(db: Db, config: AppConfig): Promise<WecomStatus> {
-  const { wecomWeeklyPush } = await loadSettings(db);
+  const { wecomWeeklyPush, wecomDailySensitive } = await loadSettings(db);
   const rows = await db<Record<string, unknown>[]>`
     SELECT ${PUSH_COLUMNS(db)} FROM wecom_pushes p LEFT JOIN staff st ON st.id = p.created_by ORDER BY p.id DESC LIMIT 6`;
-  return { configured: !!config.wecom.webhook, invalid: config.wecom.invalid, enabled: wecomWeeklyPush, recent: rows.map(toView) };
+  return { configured: !!config.wecom.webhook, invalid: config.wecom.invalid, enabled: wecomWeeklyPush, dailySensitive: wecomDailySensitive, recent: rows.map(toView) };
 }
 
 /** 「发一条试试」：马上推一条（不看开关、不看周几）；10 秒内只能试一次 */

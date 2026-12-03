@@ -7053,8 +7053,8 @@ Batch 3 · S3.1–S3.3：门票 12 小时跳档、结账收款、团购券、会
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
 | id | bigint | PK |  | nextval('wecom_pushes_id_seq'::regclass) |  |  |
-| kind | text |  |  |  |  |  |
-| period_key | date |  | 是 |  |  | weekly：那一周的周一（门店时区）；test 为空 |
+| kind | text |  |  |  |  | weekly 每周一推 / test 发一条试试 / daily_sensitive 每日敏感操作汇总（8.3.33） |
+| period_key | date |  | 是 |  |  | weekly：那一周的周一（门店时区）；daily_sensitive：汇总的那个营业日；test 为空 |
 | status | text |  |  |  |  |  |
 | content | text |  |  | ''::text |  |  |
 | error | text |  | 是 |  |  |  |

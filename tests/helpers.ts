@@ -511,6 +511,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '809_ticket_downgrade_validate.sql',
   '810_ticket_line_discount.sql',
   '811_ticket_line_discount_validate.sql',
+  '812_wecom_daily_sensitive.sql',
+  '813_wecom_daily_sensitive_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
