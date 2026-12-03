@@ -80,13 +80,22 @@ export async function extraHistory(db: Db, visitId: number, billId: number, time
     }
   }
   const locks = await db<
-    { lockedAt: string; lockUntil: string; reason: string; lockedByName: string; releasedAt: string | null; releaseKind: 'return' | 'expired' | 'checkout' | null; releasedByName: string | null }[]
+    {
+      lockedAt: string;
+      lockUntil: string | null;
+      reason: string;
+      lockedByName: string;
+      releasedAt: string | null;
+      releaseKind: 'return' | 'expired' | 'checkout' | null;
+      releasedByName: string | null;
+    }[]
   >`
     SELECT l.locked_at, l.lock_until, l.reason, s.display_name AS locked_by_name, l.released_at, l.release_kind, rs.display_name AS released_by_name
     FROM visit_tag_locks l JOIN staff s ON s.id = l.locked_by LEFT JOIN staff rs ON rs.id = l.released_by
     WHERE l.visit_id = ${visitId} ORDER BY l.id`;
   for (const l of locks) {
-    out.push({ at: l.lockedAt, kind: 'lock', text: `锁牌外出（到 ${hhmm(l.lockUntil, timeZone)}${l.reason && l.reason !== AWAY_LOCK_REASON ? `，${l.reason}` : ''}）`, operatorName: l.lockedByName });
+    const until = l.lockUntil ? `到 ${hhmm(l.lockUntil, timeZone)}` : '不限时';
+    out.push({ at: l.lockedAt, kind: 'lock', text: `锁牌外出（${until}${l.reason && l.reason !== AWAY_LOCK_REASON ? `，${l.reason}` : ''}）`, operatorName: l.lockedByName });
     if (l.releasedAt && l.releaseKind) out.push({ at: l.releasedAt, kind: 'lock', text: RELEASE_TEXT[l.releaseKind], operatorName: l.releasedByName ?? '系统' });
   }
   const billLocks = await db<{ createdAt: string; action: 'frontdesk_bill_locked' | 'frontdesk_bill_unlocked'; reason: string | null; operatorName: string }[]>`

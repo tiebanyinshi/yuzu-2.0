@@ -5,8 +5,37 @@ export const TAG_DEPOSIT_METHODS = ['cash', 'wechat', 'alipay', 'bank_card', 'wa
 export type TagDepositMethod = (typeof TAG_DEPOSIT_METHODS)[number];
 export const TAG_DEPOSIT_METHOD_LABELS: Record<TagDepositMethod, string> = { cash: '现金', wechat: '微信', alipay: '支付宝', bank_card: '银行卡', wallet: '会员储值' };
 
-/** 一笔押金最多多少（分） */
-export const MAX_TAG_DEPOSIT = 1_000_000;
+/**
+ * 一笔押金最多多少（分）：硬上限 ¥100,000（8.3.28 I05 预付当前消费按此刻应收收，原来的 ¥10,000 不够）；
+ * 门店在后台「收银台」设的上限（tagDepositMaxCents）不能超过它
+ */
+export const MAX_TAG_DEPOSIT = 10_000_000;
+/**
+ * 押金的种类（8.3.28 I05）：deposit 押金；current_bill_prepay 预付当前消费（防逃单，按此刻应收收，客人外出、A 离场帮 B 先付）；
+ * group_master_prepay 团队主牌先离场的预付（I09）。结账时都照押金抵扣
+ */
+export const TAG_DEPOSIT_KINDS = ['deposit', 'current_bill_prepay', 'group_master_prepay'] as const;
+export type TagDepositKind = (typeof TAG_DEPOSIT_KINDS)[number];
+export const TAG_DEPOSIT_KIND_LABELS: Record<TagDepositKind, string> = { deposit: '押金', current_bill_prepay: '预付当前消费', group_master_prepay: '团队主牌预付' };
+/** 预付当前消费的原因（与押金共用一张表，原因写这个） */
+export const PREPAY_REASON = '预付当前消费';
+
+/**
+ * 预付当前消费的建议金额（8.3.28 I05，GET /api/frontdesk/visits/:id/prepay-quote）：口径同结账核对的这一张手牌——
+ * 已挂明细 − 单项打折 + 此刻的门票 + 房费 − 已押着的押金 / 预付 = 建议收的（不低于 0）
+ */
+export interface PrepayQuote {
+  visitId: number;
+  tagCode: string;
+  billTotalCents: number;
+  lineDiscountCents: number;
+  ticketCents: number;
+  roomFeeCents: number;
+  heldPrepayCents: number;
+  currentDueCents: number;
+  /** 此刻的门票下一次跳档的时刻（没有门票为 null）：确认单上写「之后新增与超时门票照常计费」 */
+  nextJumpAt: string | null;
+}
 /** 收押金的常见原因（也能手填） */
 export const TAG_DEPOSIT_REASONS = ['外出留牌', '去其他区域', '借用物品'] as const;
 
@@ -25,6 +54,10 @@ export interface TagDeposit {
   split: { principal: number; bonus: number } | null;
   reason: string;
   ref: string;
+  /** 8.3.28 起：押金 / 预付当前消费 / 团队主牌预付；升级前的都是押金 */
+  kind?: TagDepositKind;
+  /** 谁付的（例如「由 A8075 代付当前消费」） */
+  payerNote?: string;
   staffName: string;
   createdAt: string;
   status: 'held' | 'refunded';

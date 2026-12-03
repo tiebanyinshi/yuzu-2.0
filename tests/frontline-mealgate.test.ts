@@ -117,7 +117,8 @@ describe('餐厅入口 · 这一位怎么收、能不能加进这一组', () => 
   it('已登记写几点谁登的；锁牌外出写锁到几点；不在供餐时间；能登的为 null', () => {
     expect(previewProblem(preview(), [], null, hm)).toBeNull();
     expect(previewProblem(preview({ entered: true }), [row()], null, hm)).toBe('手牌 A8061 今天的晚餐已经登记过了（18:30 · 演示迎宾），不再登记');
-    expect(previewProblem(preview(), [], '2026-12-01T20:00:00.000Z', hm)).toContain('锁牌外出（锁到 20:00）');
+    expect(previewProblem(preview(), [], { lockUntil: '2026-12-01T20:00:00.000Z' }, hm)).toContain('锁牌外出（锁到 20:00）');
+    expect(previewProblem(preview(), [], { lockUntil: null }, hm)).toContain('锁牌外出（不限时）');
     expect(previewProblem(preview({ period: null, kind: null }), [], null, hm)).toContain('现在不是供餐时间');
   });
   it('芯片号查到的牌：在店能用；空牌、停用、锁定写原因', () => {

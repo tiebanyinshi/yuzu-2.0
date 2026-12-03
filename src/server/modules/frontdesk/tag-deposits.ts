@@ -23,7 +23,7 @@ import { nextDocNo } from '../../lib/tx';
 import { cents, parse } from '../../lib/validate';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { consumeForDeposit, reverseForCheckout } from '../wallet';
-import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './common';
+import { assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
 import { getVisit } from './visits';
 import { assertDepositNotLocking } from './away-lock';
 
@@ -38,6 +38,9 @@ export const CollectDepositInput = z
     ref: z.string().trim().max(64, '收款备注最多 64 字').default(''),
     /** 储值扣：员工确认时看到的本金 / 赠金扣款构成 */
     expectedSplit: z.object({ principal: cents('扣本金'), bonus: cents('扣赠金') }).optional(),
+    /** 8.3.28 I05：押金还是预付当前消费（团队主牌预付 I09 再开）；谁付的 */
+    kind: z.enum(['deposit', 'current_bill_prepay'], '押金种类不对').default('deposit'),
+    payerNote: z.string().trim().max(64, '付款人备注最多 64 字').default(''),
   })
   .refine((v) => v.method !== 'wallet' || v.expectedSplit !== undefined, '缺少确认时的扣款构成，请重新核对');
 
@@ -58,8 +61,9 @@ interface DepositRow {
 export async function collectDeposit(deps: Deps, visitId: number, raw: unknown, ctx: OpContext) {
   const input = parse(CollectDepositInput, raw);
   if (input.method === 'wallet' && !can(ctx.actor, 'consume.create')) throw forbidden('当前岗位不能用会员储值收押金');
-  const { clientKey: key, ...payload } = input;
-  const requestHash = hashRequest({ visitId, ...payload });
+  const { clientKey: key, kind, payerNote, ...payload } = input;
+  // 种类、付款人备注是默认值时不进摘要：升级前没收到结果的那一笔原样重提，摘要照旧对得上
+  const requestHash = hashRequest({ visitId, ...payload, ...(kind !== 'deposit' ? { kind } : {}), ...(payerNote ? { payerNote } : {}) });
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   await runIdempotent(deps, { key, opType: 'tag_deposit', requestHash }, async (tx) => {
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
@@ -83,6 +87,9 @@ export async function insertDeposit(
   a: { visit: { id: number; visitNo: string; tagId: number; memberId: number | null }; input: z.output<typeof CollectDepositInput>; key: string; shiftId: number | null; at: Date; ctx: OpContext },
 ): Promise<number> {
   const { visit, input, key, shiftId, at, ctx } = a;
+  // 门店设的单笔上限（8.3.28 I05：默认 ¥100,000，后台「收银台」可调低）
+  const max = Math.min(MAX_TAG_DEPOSIT, (await loadFrontdeskRules(tx)).tagDepositMaxCents);
+  if (input.amount > max) throw unprocessable('DEPOSIT_TOO_LARGE', `一笔押金 / 预付最多 ${formatYuan(max)}（后台「收银台」设的上限）`);
   const date = await businessDate(tx, deps, at);
   const depositNo = await nextDocNo(tx, 'tag_deposit', 'YJ', date);
   const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;
@@ -94,9 +101,9 @@ export async function insertDeposit(
     wallet = { memberId: visit.memberId, consumptionId: r.consumptionId, split: r.split };
   }
   const [row] = await tx<{ id: number }[]>`
-      INSERT INTO tag_deposits (deposit_no, visit_id, method, amount, member_id, consumption_id, reason, ref, client_key, shift_id, business_date, staff_id, created_at)
+      INSERT INTO tag_deposits (deposit_no, visit_id, method, amount, member_id, consumption_id, reason, ref, client_key, shift_id, business_date, staff_id, created_at, kind, payer_note)
       VALUES (${depositNo}, ${visit.id}, ${input.method}, ${input.amount}, ${wallet?.memberId ?? null}, ${wallet?.consumptionId ?? null}, ${input.reason}, ${input.ref},
-              ${key}, ${shiftId}, ${date}, ${ctx.actor.id}, ${at})
+              ${key}, ${shiftId}, ${date}, ${ctx.actor.id}, ${at}, ${input.kind}, ${input.payerNote})
       RETURNING id`;
   await writeAudit(tx, {
     staffId: ctx.actor.id,
@@ -110,6 +117,8 @@ export async function insertDeposit(
       method: input.method,
       amount: input.amount,
       reason: input.reason,
+      kind: input.kind,
+      ...(input.payerNote ? { payerNote: input.payerNote } : {}),
       ...(wallet ? { memberId: wallet.memberId, split: wallet.split } : {}),
     },
     ip: ctx.ip,

@@ -63,7 +63,7 @@ describe('锁牌外出', () => {
     const r = await lock(v.id, {}, key);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.awayLock).toMatchObject({ reason: '锁牌外出预收', deposit: { amount: 20000, method: 'cash' } });
-    expect(Date.parse(r.body.awayLock!.lockUntil) - Date.parse(r.body.awayLock!.lockedAt)).toBe(120 * 60_000);
+    expect(Date.parse(r.body.awayLock!.lockUntil!) - Date.parse(r.body.awayLock!.lockedAt)).toBe(120 * 60_000);
     expect(r.body.awaySince).not.toBeNull();
     expect(r.body.deposits!.filter((d) => d.status === 'held').map((d) => [d.reason, d.amount])).toEqual([['锁牌外出预收', 20000]]);
     // 原样重提：只锁一次、只收一笔
@@ -76,7 +76,7 @@ describe('锁牌外出', () => {
     expect(board.tags.find((t) => t.code === v.tagCode)!.visit!.awayLockUntil).toBe(r.body.awayLock!.lockUntil);
     // 锁着：不能挂账；预售不能单独退
     expect(code(await post(v.id))).toBe('TAG_AWAY_LOCKED');
-    const depositId = r.body.awayLock!.deposit.id;
+    const depositId = r.body.awayLock!.deposit!.id;
     expect(code(await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${depositId}/refund`, { clientKey: randomUUID() }))).toBe('DEPOSIT_LOCKING');
 
     // 客人回来解锁：外出取消、能挂账；预售照押金留着

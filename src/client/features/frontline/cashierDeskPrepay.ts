@@ -1,0 +1,118 @@
+// 收银台「预付当前消费」（8.3.28，店主 2026-12-03《发卡台与收银台优化 PRD》I05、D1；docs/CASHIER_V8326.md 第 9 节）：
+//   · F8 预付当前消费：客人外出、A 离场帮 B 先付——防逃单，按这张手牌此刻的应收收一笔预付（记成手牌押金，种类「预付当前消费」，
+//     结账时照押金抵扣）。建议金额由服务端按结账核对的口径算（GET /api/frontdesk/visits/:id/prepay-quote），默认全额，可以改；
+//     不再有 ¥100 的押金底线；可以写谁付的（例如「由 A8075 代付」）；收完能打 80mm 的确认单让客人签字；
+//   · 锁牌外出也用这一套问金额：默认「不限时外出 + 预付当前消费」；此刻应收为 ¥0 的可以只锁牌不收钱（服务端再核对一次）。
+
+import type { VisitDetail } from '@shared/frontdesk';
+import { splitDeduction, type DeductionRule } from '@shared/deduction';
+import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { MAX_TAG_DEPOSIT, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, type PrepayQuote, type TagDepositMethod } from '@shared/tag-deposit';
+import { api, errorMessage } from '../../lib/api';
+import type { useToast } from '../../components/Toast';
+import type { Ask } from './cashierDeskModel';
+
+/** 问好的一笔预付：金额、方式、谁付的；储值扣的带员工确认时看到的扣款构成 */
+export interface PrepayAnswer {
+  amount: number;
+  method: TagDepositMethod;
+  payerNote: string;
+  expectedSplit?: { principal: number; bonus: number };
+}
+
+/** 建议金额怎么来的：已挂 − 单项打折 + 门票 + 房费 − 已预付 = 此刻应收（金额是 0 的那几项不写） */
+export function prepayBreakdown(q: PrepayQuote): string {
+  const parts = [
+    `已挂 ${formatYuan(q.billTotalCents)}`,
+    q.lineDiscountCents > 0 ? `− 单项打折 ${formatYuan(q.lineDiscountCents)}` : '',
+    q.ticketCents > 0 ? `+ 门票 ${formatYuan(q.ticketCents)}` : '',
+    q.roomFeeCents > 0 ? `+ 房费 ${formatYuan(q.roomFeeCents)}` : '',
+    q.heldPrepayCents > 0 ? `− 已预付 / 押金 ${formatYuan(q.heldPrepayCents)}` : '',
+  ].filter(Boolean);
+  return `${parts.join(' ')} = 此刻应收 ${formatYuan(q.currentDueCents)}`;
+}
+
+/** 收完打确认单（80mm，客人签字）；弹窗被浏览器拦下回 false */
+export function openPrepayReceipt(visitId: number, depositId: number): boolean {
+  return !!window.open(`/print/prepay/${visitId}/${depositId}?auto=1`, '_blank', 'popup,width=420,height=760');
+}
+
+/**
+ * 问一笔预付当前消费：先取建议金额 → 金额（回车 = 此刻应收）→ 谁付的（选填）→ 怎么收。
+ * 回 null = 取消或没问成（已经说了为什么）；回 'none' = 此刻应收为 ¥0、选了只锁牌不收钱（allowNone 时才有）
+ */
+export async function askPrepay(o: {
+  x: VisitDetail;
+  title: string;
+  askFor: (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
+  toast: ReturnType<typeof useToast>;
+  /** 能不能用这位会员的储值收（有会员、正常、有消费权限） */
+  walletOk: boolean;
+  deductionRule: DeductionRule;
+  /** 门店设的一笔上限（后台「收银台」；不超过 ¥100,000） */
+  maxCents: number | undefined;
+  /** 锁牌外出：应收为 ¥0 时可以只锁牌不收钱 */
+  allowNone?: boolean;
+  /** 问谁付的（F8 问；锁牌外出不问，少按一次回车） */
+  askPayer?: boolean;
+}): Promise<PrepayAnswer | 'none' | null> {
+  const { x, title, askFor, toast } = o;
+  let q: PrepayQuote;
+  try {
+    q = await api.get<PrepayQuote>(`/api/frontdesk/visits/${x.id}/prepay-quote`);
+  } catch (e) {
+    toast({ tone: 'error', title: '此刻应收没取回来', body: errorMessage(e) });
+    return null;
+  }
+  const due = q.currentDueCents;
+  if (due === 0 && o.allowNone) {
+    const r = await askFor({
+      title,
+      prompt: `手牌 ${x.tag.code}：${prepayBreakdown(q)}，不用先收钱`,
+      options: [
+        { label: '只锁牌，不收钱', sub: '客人回来照常消费；之后新增的照常计费', value: 'none' },
+        { label: '另收一笔预付', sub: '例如客人要先押一笔', value: 'collect' },
+      ],
+    });
+    if (r === 'none') return 'none';
+    if (r !== 'collect') return null;
+  }
+  const a = await askFor({
+    title,
+    prompt: `手牌 ${x.tag.code}：${prepayBreakdown(q)}。收多少？${due > 0 ? `直接回车 = ${formatYuan(due)}` : ''}`,
+    placeholder: '预付金额',
+    fallback: due > 0 ? centsToInput(due) : undefined,
+  });
+  if (!a) return null;
+  const amount = parseYuan(a);
+  if (amount === null || amount <= 0) {
+    toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 500' });
+    return null;
+  }
+  const max = Math.min(MAX_TAG_DEPOSIT, o.maxCents ?? MAX_TAG_DEPOSIT);
+  if (amount > max) {
+    toast({ tone: 'error', title: `一笔最多 ${formatYuan(max)}`, body: '上限在后台「收银台」里设' });
+    return null;
+  }
+  let payerNote = '';
+  if (o.askPayer) {
+    const r = await askFor({ title, prompt: '谁付的？（选填，例如「由 A8075 代付」），直接回车跳过', placeholder: '选填', fallback: '' });
+    if (r === null) return null;
+    payerNote = r.trim().slice(0, 64);
+  }
+  const method = (await askFor({
+    title,
+    prompt: `预付 ${formatYuan(amount)}，怎么收？`,
+    options: TAG_DEPOSIT_METHODS.filter((k) => k !== 'wallet' || o.walletOk).map((k) => ({ label: TAG_DEPOSIT_METHOD_LABELS[k], value: k })),
+  })) as TagDepositMethod | null;
+  if (!method || !TAG_DEPOSIT_METHODS.includes(method)) return null;
+  if (method === 'wallet' && x.member) {
+    const sp = splitDeduction(amount, { principal: x.member.principalBalance, bonus: x.member.bonusBalance }, o.deductionRule);
+    if (!sp.ok) {
+      toast({ tone: 'error', title: '储值余额不够预付这么多', body: '换一种方式收' });
+      return null;
+    }
+    return { amount, method, payerNote, expectedSplit: { principal: sp.principal, bonus: sp.bonus } };
+  }
+  return { amount, method, payerNote };
+}

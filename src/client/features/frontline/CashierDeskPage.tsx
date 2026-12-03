@@ -581,7 +581,7 @@ export function CashierDeskPage() {
     if (id === 'merge') return void cmdMerge();
     if (id === 'reduce') return void cmdReduce();
     if (id === 'member') return void cmdMember(v);
-    if (id === 'deposit' || id === 'prepay') return void cmdDeposit(v);
+    if (id === 'deposit' || id === 'prepay') return void (id === 'prepay' ? cmdPrepay : cmdDeposit)(v);
     if (id === 'refund') return void cmdRefundDeposit(v);
     if (id === 'coupon') return void cmdCoupon();
     if (id === 'swap') return void cmdSwap(v);
@@ -1150,6 +1150,7 @@ export function CashierDeskPage() {
   // 命令（cmdXxx，在 cashierDeskActions.ts）：每次渲染拿此刻的状态现做一份。放在最后调，是因为它要用的状态这时都声明完了
   const {
     cmdAway,
+    cmdPrepay,
     cmdBenefit,
     cmdTagNote,
     cmdSwap,

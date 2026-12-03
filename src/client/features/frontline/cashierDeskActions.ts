@@ -18,9 +18,9 @@ import {
   type CheckoutPreview,
   type CouponPlatform,
 } from '@shared/checkout';
-import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_MINUTE_OPTIONS, awayLockPrefill } from '@shared/away-lock';
+import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_MINUTE_OPTIONS, AWAY_OVERDUE_HOURS, awayUntilText } from '@shared/away-lock';
 import { splitDeduction } from '@shared/deduction';
-import { MAX_TAG_DEPOSIT, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_REASONS, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
+import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_REASONS, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
 import type { MemberSummary } from '@shared/types';
 import type { CheckoutCouponOption } from '@shared/coupons';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
@@ -49,6 +49,7 @@ import {
   type StagedReduce,
 } from './cashierDeskModel';
 import { moveBlock } from '../frontdesk/MoveLinesDialog';
+import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
@@ -168,15 +169,16 @@ export function cashierDeskCommands({
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
 
   /**
-   * 锁牌外出（接口同柚子收银台的锁牌外出）：锁多久 → 预收多少 → 怎么收；已经锁着的，再按一次就是解锁。
-   * 柚子的规矩是最多 4 小时、锁之前先收预售；demo 的「不限时」要主线改。
+   * 锁牌外出（接口同柚子收银台的锁牌外出）：锁多久（默认不限时）→ 预付当前消费（回车 = 此刻应收）→ 怎么收；已经锁着的，再按一次就是解锁。
+   * 8.3.28 I05：默认「不限时外出 + 预付当前消费」，只能人工解锁或结账时解锁，满 4、20、24 小时提醒值班经理；限时的最多 4 小时、到点自动解锁。
+   * 此刻应收为 ¥0 的可以只锁牌不收钱
    */
   const cmdAway = async (x: VisitDetail) => {
     if (x.awayLock) {
       const r = await askFor({
         title: '锁牌外出',
-        prompt: `手牌 ${x.tag.code} 锁到 ${formatTime(x.awayLock.lockUntil)}，客人回来了？`,
-        options: [{ label: '解锁', sub: '可以接着消费；预收的钱留着结账时抵', value: 'unlock' }],
+        prompt: `手牌 ${x.tag.code} 锁牌外出（${awayUntilText(x.awayLock.lockUntil, formatTime)}），客人回来了？`,
+        options: [{ label: '解锁', sub: '可以接着消费；预付的钱留着结账时抵', value: 'unlock' }],
       });
       if (r !== 'unlock') return;
       const done = await backOp.submit((key) => ({
@@ -192,49 +194,82 @@ export function cashierDeskCommands({
       }
       return;
     }
-    const label = (m: number) => (m % 60 === 0 ? `${m / 60} 小时` : m > 60 ? `${Math.floor(m / 60)} 小时半` : `${m} 分钟`);
+    if (depositStop()) return;
+    const label = (m: number | null) => (m === null ? '不限时' : m % 60 === 0 ? `${m / 60} 小时` : m > 60 ? `${Math.floor(m / 60)} 小时半` : `${m} 分钟`);
     const mins = await askFor({
       title: '锁牌外出',
-      prompt: `手牌 ${x.tag.code} 锁多久？最多 ${AWAY_LOCK_MAX_HOURS} 小时，到点自动解锁`,
-      options: [...AWAY_LOCK_MINUTE_OPTIONS].reverse().map((m) => ({ label: label(m), value: String(m) })),
+      prompt: `手牌 ${x.tag.code} 锁多久？不限时的只能人工解锁或结账时解锁；限时的最多 ${AWAY_LOCK_MAX_HOURS} 小时，到点自动解锁`,
+      options: [
+        { label: '不限时外出 + 预付当前消费', sub: `满 ${AWAY_OVERDUE_HOURS.join('、')} 小时提醒值班经理`, value: 'unlimited' },
+        ...[...AWAY_LOCK_MINUTE_OPTIONS].reverse().map((m) => ({ label: label(m), value: String(m) })),
+      ],
     });
-    const minutes = Number(mins);
-    if (!mins || !AWAY_LOCK_MINUTE_OPTIONS.some((m) => m === minutes)) return;
-    const prefill = awayLockPrefill({
-      billCents: x.bill.amountCents,
-      discountCents: x.bill.discountCents ?? 0,
-      ticketCents: x.ticket?.amount ?? 0,
-      heldDepositCents: (x.deposits ?? []).filter((d) => d.status === 'held').reduce((a, d) => a + d.amount, 0),
-      minimumCents: board.data?.rules.tagDepositDefaultCents ?? 10000,
-    });
-    const a = await askFor({ title: '锁牌外出', prompt: `锁之前先收预售。收多少？直接回车 = ${formatYuan(prefill)}（此刻应收）`, placeholder: '预收金额', fallback: centsToInput(prefill) });
-    if (!a) return;
-    const amount = parseYuan(a);
-    if (amount === null || amount <= 0) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 500' });
-    const walletOk = !!x.member && x.member.status === 'active' && can('consume.create');
-    const method = (await askFor({
+    if (!mins) return;
+    const minutes = mins === 'unlimited' ? null : Number(mins);
+    if (minutes !== null && !AWAY_LOCK_MINUTE_OPTIONS.some((m) => m === minutes)) return;
+    const pay = await askPrepay({
+      x,
       title: '锁牌外出',
-      prompt: `预收 ${formatYuan(amount)}，怎么收？`,
-      options: TAG_DEPOSIT_METHODS.filter((k) => k !== 'wallet' || walletOk).map((k) => ({ label: TAG_DEPOSIT_METHOD_LABELS[k], value: k })),
-    })) as TagDepositMethod | null;
-    if (!method || !TAG_DEPOSIT_METHODS.includes(method)) return;
-    let expectedSplit: { principal: number; bonus: number } | undefined;
-    if (method === 'wallet' && x.member) {
-      const sp = splitDeduction(amount, { principal: x.member.principalBalance, bonus: x.member.bonusBalance }, session.rules.deductionRule);
-      if (!sp.ok) return toast({ tone: 'error', title: '储值余额不够预收这么多', body: '换一种方式收' });
-      expectedSplit = { principal: sp.principal, bonus: sp.bonus };
-    }
+      askFor,
+      toast,
+      walletOk: !!x.member && x.member.status === 'active' && can('consume.create'),
+      deductionRule: session.rules.deductionRule,
+      maxCents: board.data?.rules.tagDepositMaxCents,
+      allowNone: true,
+    });
+    if (!pay) return;
+    const deposit = pay === 'none' ? null : { amount: pay.amount, method: pay.method, ref: '', kind: 'current_bill_prepay', ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}) };
+    const paid = pay === 'none' ? '当前消费 ¥0，没收钱' : `预付 ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`;
     const done = await awayOp.submit((key) => ({
       url: `/api/frontdesk/visits/${x.id}/away-lock`,
-      body: { clientKey: key, minutes, deposit: { amount, method, ref: '', ...(expectedSplit ? { expectedSplit } : {}) } },
+      body: { clientKey: key, minutes, deposit },
       tagCodes: [x.tag.code],
-      summary: `锁牌外出 ${label(minutes)}，预收 ${formatYuan(amount)}（${TAG_DEPOSIT_METHOD_LABELS[method]}）`,
-      amount,
+      summary: `锁牌外出 ${label(minutes)}，${paid}`,
+      amount: pay === 'none' ? null : pay.amount,
     }));
     if (done) {
       refreshTeam([x.id]);
-      toast({ tone: 'success', title: `手牌 ${x.tag.code} 已锁 ${label(minutes)}`, body: `预收 ${formatYuan(amount)}；锁着期间这张牌不能再挂账` });
+      toast({ tone: 'success', title: `手牌 ${x.tag.code} 已锁牌外出（${label(minutes)}）`, body: `${paid}；锁着期间这张牌不能再挂账` });
     }
+  };
+  /** F8 预付当前消费（8.3.28 I05）：按此刻应收收一笔预付（结账时照押金抵扣），可写谁付的；收完问要不要打确认单 */
+  const cmdPrepay = async (x: VisitDetail) => {
+    if (depositStop()) return;
+    const pay = await askPrepay({
+      x,
+      title: '预付当前消费',
+      askFor,
+      toast,
+      walletOk: !!x.member && x.member.status === 'active' && can('consume.create'),
+      deductionRule: session.rules.deductionRule,
+      maxCents: board.data?.rules.tagDepositMaxCents,
+      askPayer: true,
+    });
+    if (!pay || pay === 'none') return;
+    const done = await depositOp.submit((key) => ({
+      url: `/api/frontdesk/visits/${x.id}/deposits`,
+      body: {
+        clientKey: key,
+        amount: pay.amount,
+        method: pay.method,
+        reason: PREPAY_REASON,
+        ref: '',
+        kind: 'current_bill_prepay',
+        payerNote: pay.payerNote,
+        ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}),
+      },
+      tagCodes: [x.tag.code],
+      summary: `预付当前消费 ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}${pay.payerNote ? ` · ${pay.payerNote}` : ''}）`,
+      amount: pay.amount,
+    }));
+    if (!done) return;
+    refreshTeam([x.id]);
+    // 刚收的那一笔：这张手牌上最新的一笔预付当前消费
+    const dep = [...(done.deposits ?? [])].reverse().find((d) => d.status === 'held' && d.kind === 'current_bill_prepay' && d.amount === pay.amount);
+    toast({ tone: 'success', title: `预付 ${formatYuan(pay.amount)} 收下了（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`, body: '结账时照押金抵扣，多退少补' });
+    if (!dep) return;
+    const r = await askFor({ title: '预付当前消费', prompt: '打一张确认单给客人签字？', options: [{ label: '打确认单', sub: '80mm：明细、这笔预付、客人签字', value: 'print' }] });
+    if (r === 'print' && !openPrepayReceipt(x.id, dep.id)) toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口' });
   };
   /** 权益：这几张手牌上的会员此刻能用的折扣、券、次卡，各写能抵多少或为什么不能用；选一张券就记到这一单上 */
   const cmdBenefit = async () => {
@@ -478,7 +513,7 @@ export function cashierDeskCommands({
       url: `/api/frontdesk/deposits/${d.id}/refund`,
       body: { clientKey: key },
       tagCodes: [x.tag.code],
-      summary: `退押金 ${d.depositNo} ${formatYuan(d.amount)}（${TAG_DEPOSIT_METHOD_LABELS[d.method]}）`,
+      summary: `退${d.kind && d.kind !== 'deposit' ? '预付' : '押金'} ${d.depositNo} ${formatYuan(d.amount)}（${TAG_DEPOSIT_METHOD_LABELS[d.method]}）`,
       amount: d.amount,
     }));
     if (done) {
@@ -783,6 +818,7 @@ export function cashierDeskCommands({
 
   return {
     cmdAway,
+    cmdPrepay,
     cmdBenefit,
     cmdTagNote,
     cmdSwap,

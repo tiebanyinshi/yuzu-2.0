@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 503 张表、5956 列。
+共 503 张表、5960 列。
 
 ## 目录
 
@@ -6426,6 +6426,8 @@ v0.7.32（主线）付款流 第二部分（docs/PAYMENTS.md 第 4 节，默认 
 | refunded_at | timestamp with time zone |  | 是 |  |  | 退押金的时间 |
 | refund_reversal_id | bigint |  | 是 |  | reversals | 储值扣的押金退回原卡的那张撤销单 |
 | checkout_id | bigint |  | 是 |  | checkouts | 结账时退的：那张结账单 |
+| kind | text |  |  | 'deposit'::text |  | 8.3.28 I05：deposit 押金 / current_bill_prepay 预付当前消费（防逃单，按此刻应收收）/ group_master_prepay 团队主牌先离场的预付（I09）；结账时都照押金抵扣 |
+| payer_note | text |  |  | ''::text |  | 8.3.28 I05：谁付的（例如「由 A8075 代付当前消费」），打在预付确认单上；不填为空串 |
 
 ### technician_announcer
 
@@ -6794,6 +6796,8 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | created_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | overtime_hours | smallint |  | 是 |  |  | 2. 超时提醒（BW-1）：异常多一种，记着是哪一级 |
+| away_lock_id | bigint |  | 是 |  | visit_tag_locks | 外出逾期（8.3.28 I05，away_overdue）：哪一把不限时的外出锁 |
+| away_hours | smallint |  | 是 |  |  | 外出逾期：满几小时的那一级（4 / 20 / 24） |
 
 ### visit_remark_removals
 
@@ -6878,9 +6882,9 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | visit_id | bigint |  |  |  | visits |  |
 | tag_id | bigint |  |  |  | hand_tags |  |
 | locked_at | timestamp with time zone |  |  |  |  |  |
-| lock_until | timestamp with time zone |  |  |  |  | 到这个时刻自动解锁（不超过锁牌时刻 + 4 小时） |
+| lock_until | timestamp with time zone |  | 是 |  |  | 到这个时刻自动解锁（限时的不超过锁牌时刻 + 4 小时）；空 = 不限时外出（8.3.28 I05），只能人工解锁或结账时解锁 |
 | reason | text |  |  |  |  |  |
-| tag_deposit_id | bigint |  |  |  | tag_deposits | 锁牌前收的预售（手牌押金，原因「锁牌外出预收」），结账时照押金抵扣 |
+| tag_deposit_id | bigint |  | 是 |  | tag_deposits | 锁牌前收的预售 / 预付当前消费（手牌押金），结账时照押金抵扣；空 = 当前消费为 ¥0、只锁牌不收钱（8.3.28 I05） |
 | client_key | uuid |  |  |  |  |  |
 | locked_by | bigint |  |  |  | staff |  |
 | released_at | timestamp with time zone |  | 是 |  |  |  |

@@ -75,6 +75,8 @@ export interface FrontdeskRules {
   lineDiscountFloors: import('./line-discount').LineDiscountFloors;
   /** 手牌押金（8.2.1）：收押金时先填好的金额（分），可以改；0 = 不预填 */
   tagDepositDefaultCents: number;
+  /** 一笔押金 / 预付最多多少（分，8.3.28 I05）：默认 ¥100,000，不能超过 MAX_TAG_DEPOSIT */
+  tagDepositMaxCents: number;
   /**
    * 港元现金（8.2.30，CM-2、CM-3）：每 1 港元折多少人民币（百万分之一，920000 = 0.92）；null = 不收港元（默认）。
    * 店长在后台「手牌与前台 → 收银台」改；结账时记下当时的汇率，以后改不影响已结的单
@@ -111,6 +113,7 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   buyCodes: [],
   lineDiscountFloors: { cashier: 90, duty: 70, lead: 50, owner: 0 },
   tagDepositDefaultCents: 10000,
+  tagDepositMaxCents: 10_000_000,
   hkdRatePpm: null,
   bigChangeCents: 50000,
   shiftBlind: false,
@@ -314,8 +317,10 @@ export interface BoardVisit {
   gifts: number;
   /** 临时外出（8.1.15，docs/FRONTDESK_RISK_V8115.md）：从几点起；牌照旧占着，不能发给别人。没外出为 null */
   awaySince: string | null;
-  /** 锁牌外出（8.2.7）：锁到几点；没锁为 null */
+  /** 锁牌外出（8.2.7）：锁到几点；没锁、不限时外出为 null（看 awayLocked） */
   awayLockUntil: string | null;
+  /** 锁牌外出锁着（8.3.28 起有不限时外出，锁着不一定有到期时刻） */
+  awayLocked?: boolean;
   /** 这次来访上没处理完的异常待办（上报、未结离店）几条 */
   openTodos: number;
   /** 前台备注（8.1.44）：这位客人与他所在同行组上没撤下的备注带的标签（去重，如「客诉」），收银台清单上标出来 */

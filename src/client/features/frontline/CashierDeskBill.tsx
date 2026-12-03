@@ -3,6 +3,7 @@
  * 只管画：状态、处理函数、按键都在 CashierDeskPage 里，这里全靠 props。
  */
 import { CircleCheck, ReceiptText, UserRound } from 'lucide-react';
+import { awayUntilText } from '@shared/away-lock';
 import { minutesText } from '@shared/benefits';
 import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutDetail, type CheckoutPreview, type CheckoutSummary, type MemberDiscountOption } from '@shared/checkout';
 import type { CheckoutCouponOption } from '@shared/coupons';
@@ -14,7 +15,7 @@ import { rateLabel } from '@shared/line-discount';
 import { maskPhone } from '@shared/labels';
 import { technicianText } from '@shared/technicians';
 import { formatYuan } from '@shared/money';
-import { TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_REFUND_LABELS, type TagDeposit } from '@shared/tag-deposit';
+import { TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_REFUND_LABELS, type TagDeposit } from '@shared/tag-deposit';
 import { api } from '../../lib/api';
 import type { useCan } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
@@ -33,6 +34,7 @@ import { BillPerks } from '../frontdesk/desk';
 import { CashierDeskNotices } from './CashierDeskNotices';
 import { MemberPayStrip, useMateStream, type MateStream } from './CashierDeskMates';
 import { BillLockStrip } from './cashierDeskBillLock';
+import { openPrepayReceipt } from './cashierDeskPrepay';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
@@ -491,7 +493,7 @@ export function CashierDeskBill({
               ) : (
                 <span className="rounded-sm bg-paper-3 px-1.5 text-[12px] font-bold text-ink-2">{v.status === 'cancelled' ? '已撤销' : '已结账'}</span>
               ))}
-            {v.awayLock && <span className="rounded-sm bg-clay-soft px-1.5 text-[12px] font-bold text-clay">锁牌外出，到 {formatTime(v.awayLock.lockUntil)}</span>}
+            {v.awayLock && <span className="rounded-sm bg-clay-soft px-1.5 text-[12px] font-bold text-clay">锁牌外出，{awayUntilText(v.awayLock.lockUntil, formatTime)}</span>}
             {/* 结账锁单（8.3.27 I04）：客人核对过预打单，锁着不能再挂账、转单、退项、打折 */}
             {open && v.billLock && <BillLockStrip lock={v.billLock} onUnlock={stream.unlock} />}
             {canEdit && (
@@ -722,12 +724,19 @@ export function CashierDeskBill({
               {heldDeposits.map((d) => (
                 <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid={`deposit-held-${d.id}`}>
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">押金</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
-                    {d.ref && <span className="num"> · {d.ref}</span>} <span className="text-[12px] text-ink-3">{d.method === 'wallet' ? '结账时退回会员储值' : '结账时自动抵'}</span>
+                    <span className="font-semibold">{TAG_DEPOSIT_KIND_LABELS[d.kind ?? 'deposit']}</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
+                    {d.ref && <span className="num"> · {d.ref}</span>}
+                    {d.payerNote && ` · ${d.payerNote}`} <span className="text-[12px] text-ink-3">{d.method === 'wallet' ? '结账时退回会员储值' : '结账时自动抵'}</span>
                   </span>
                   <Money cents={d.amount} className="font-semibold" />
+                  {/* 预付当前消费（8.3.28 I05）：补打确认单给客人签字 */}
+                  {d.kind === 'current_bill_prepay' && (
+                    <Button variant="secondary" size="sm" onClick={() => openPrepayReceipt(v.id, d.id)} data-testid={`prepay-receipt-${d.id}`}>
+                      确认单
+                    </Button>
+                  )}
                   <Button variant="secondary" size="sm" disabled={paying || refundOp.busy} onClick={() => void refundDeposit(v, d)}>
-                    退押金
+                    {d.kind && d.kind !== 'deposit' ? '退预付' : '退押金'}
                   </Button>
                 </div>
               ))}
@@ -735,7 +744,7 @@ export function CashierDeskBill({
               {refundedDeposits.map((d) => (
                 <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px] text-ink-3" data-testid={`deposit-refunded-${d.id}`}>
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">押金</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
+                    <span className="font-semibold">{TAG_DEPOSIT_KIND_LABELS[d.kind ?? 'deposit']}</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
                     {d.ref && <span className="num"> · {d.ref}</span>} · 已退 · {TAG_DEPOSIT_REFUND_LABELS[d.refundKind ?? 'manual']} · {d.refundedByName ?? ''}{' '}
                     {d.refundedAt ? formatTime(d.refundedAt) : ''}
                   </span>

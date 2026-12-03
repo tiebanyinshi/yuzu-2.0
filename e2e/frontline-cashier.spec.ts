@@ -693,7 +693,7 @@ test.describe('前端线 · 收银台（新版）· 带着地址参数过来与�
     await expect(page.getByTestId('issue-desk')).toBeVisible();
   });
 
-  test('押金这一笔没收到结果：页面上出现「结果待确认」处理区（查回 / 重新提交 / 确认作废），确认作废以后消失', async ({ page, viewport }) => {
+  test('F8 预付当前消费这一笔没收到结果：页面上出现「结果待确认」处理区（查回 / 重新提交 / 确认作废），确认作废以后消失', async ({ page, viewport }) => {
     test.skip((viewport?.width ?? 0) < 1280, '会登记一个作废编号，只在门店电脑尺寸执行一次');
     await login(page, 'linlan');
     const tag = await inStoreTag(page);
@@ -708,17 +708,15 @@ test.describe('前端线 · 收银台（新版）· 带着地址参数过来与�
       let cut = true;
       await page.route('**/api/frontdesk/visits/*/deposits', (route) => (cut && route.request().method() === 'POST' ? route.abort('connectionfailed') : route.continue()));
       const ask = page.getByTestId('ask-panel');
+      // 8.3.28：F8 是「预付当前消费」：先列出此刻应收怎么算的，金额 → 谁付的（选填，回车跳过）→ 怎么收
       await page.keyboard.press('F8');
-      await expect(ask).toContainText('收多少押金');
+      await expect(ask).toContainText('此刻应收');
       await page.keyboard.type('100', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
-      await expect(ask).toContainText('为什么收');
-      await page.keyboard.press('1');
+      await expect(ask).toContainText('谁付的');
+      await page.keyboard.press('Enter');
       await expect(ask).toContainText('怎么收');
       await page.keyboard.press('1');
-      // 8.3.21：单号 / 收款备注（选填），直接回车跳过
-      await expect(ask).toContainText('单号');
-      await page.keyboard.press('Enter');
 
       const block = page.getByTestId('desk-pending-tag_deposit');
       await expect(block).toBeVisible();
@@ -1098,7 +1096,7 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、收退押金、补录结账的流程只在门店电脑尺寸执行一次');
   test.setTimeout(120_000);
 
-  test('F8 收押金多问一句单号 / 收款备注（选填）：押金行写上单号；点「退押金」以后照样列着，金额划掉、写「已退 · 退押金」和谁退的', async ({ page }) => {
+  test('「/yj」押金多问一句单号 / 收款备注（选填）：押金行写上单号；点「退押金」以后照样列着，金额划掉、写「已退 · 退押金」和谁退的', async ({ page }) => {
     await login(page, 'linlan');
     const closeShift = await tempShift(page, 'E2E：前端线收银台押金单号临时开的班');
     let visitId: number | null = null;
@@ -1119,7 +1117,11 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       await openDesk(page);
       await openTag(page, tag!);
       const ask = page.getByTestId('ask-panel');
-      await page.keyboard.press('F8');
+      // 8.3.28 起 F8 是「预付当前消费」，押金在命令栏「/yj 押金」
+      await page.keyboard.press('/');
+      await page.keyboard.type('yj', { delay: HAND_DELAY });
+      await expect(page.getByTestId('cmd-matches')).toContainText('押金');
+      await page.keyboard.press('Enter');
       await expect(ask).toContainText('收多少押金');
       await page.keyboard.type('100', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
@@ -1243,8 +1245,14 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       await expect(page.getByTestId('pay-methods').locator('[aria-pressed="true"]')).toContainText('人民币现金');
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
-      const list = await getJson<{ tagCodes: string[]; status: string; backfillSlipNo: string | null }[]>(page, '/api/frontdesk/checkouts');
-      expect(list.find((c) => c.status === 'completed' && c.tagCodes.includes(tag!))?.backfillSlipNo).toBe(slip);
+      // 结账单按纸质单 1 小时前离店记营业日：营业日切换后一小时内跑，它记在上一个营业日，所以今天、上一天两天都查
+      const slips: (string | null)[] = [];
+      for (const n of [0, 1]) {
+        const date = new Date(Date.parse(`${me.today}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+        for (const c of await getJson<{ tagCodes: string[]; status: string; backfillSlipNo: string | null }[]>(page, `/api/frontdesk/checkouts?date=${date}`))
+          if (c.status === 'completed' && c.tagCodes.includes(tag!)) slips.push(c.backfillSlipNo);
+      }
+      expect(slips).toContain(slip);
 
       // 退出补录
       await bar.getByTestId('backfill-exit').click();
