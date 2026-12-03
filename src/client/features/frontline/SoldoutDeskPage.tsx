@@ -384,6 +384,7 @@ export function SoldoutDeskPage() {
               <div className="space-y-3 p-3">
                 {groups.map((g) => (
                   <Card key={g.key} data-testid={`soldout-group-${g.label}`}>
+                    {/* 卡片标题粘在顶上（约 37px），行留 scroll-mt-10：↑ 选到上面那行时滚进来不被标题盖住 */}
                     <SectionTitle
                       className="sticky top-0 z-[1] rounded-t-lg border-b border-line bg-card px-4 py-2"
                       aside={
@@ -396,7 +397,7 @@ export function SoldoutDeskPage() {
                     </SectionTitle>
                     <ul aria-label={g.label} className="divide-y divide-line/70">
                       {g.list.map((d) => (
-                        <li key={d.id} className={cn(d.id === sel?.id && 'bg-yuzu-soft/40 outline outline-1 -outline-offset-1 outline-yuzu')} data-testid={`dish-${d.id}`}>
+                        <li key={d.id} className={cn('scroll-mt-10', d.id === sel?.id && 'bg-yuzu-soft/40 outline outline-1 -outline-offset-1 outline-yuzu')} data-testid={`dish-${d.id}`}>
                           <button
                             type="button"
                             aria-pressed={d.id === sel?.id}

@@ -220,10 +220,12 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
       await expect(page.getByTestId(`mealgate-row-${rows[0]!.id}`)).toContainText('刚刚');
       // 一位一行写怎么收：含餐的写还剩几餐（演示票种含几餐不固定，只核写法）
       for (const r of rows) await expect(page.getByTestId('mealgate-recent-lines')).toContainText(r.kind === 'included' ? `${r.tagCode} 含餐折 0（还剩` : `${r.tagCode} 照价 ¥`);
-      // 今天共几条：照接口数（别的用例今天也可能登记过，每次现取再比）
+      // 今天共几条、作废几条：照接口数（别的用例今天也可能登记、作废过，每次现取再比）
       const totalMatches = async () => {
-        const n = (await getJson<{ entries: MealEntryRow[] }>(page, '/api/dining/meal-entries')).entries.length;
-        return ((await page.getByTestId('mealgate-today-total').textContent()) ?? '').includes(`今天共 ${n} 条`);
+        const { entries } = await getJson<{ entries: MealEntryRow[] }>(page, '/api/dining/meal-entries');
+        const v = entries.filter((e) => e.voided).length;
+        const t = (await page.getByTestId('mealgate-today-total').textContent()) ?? '';
+        return t.includes(`今天共 ${entries.length} 条`) && (v ? t.includes(`（作废 ${v}）`) : !t.includes('作废'));
       };
       await expect.poll(totalMatches).toBe(true);
 
@@ -244,8 +246,7 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
       await typeEnter(page, 'E2E 刷错了');
       await expect(page.getByTestId('mealgate-recent')).toContainText('登记作废了');
       await expect.poll(async () => (await entriesOf(page, visits)).find((e) => e.id === rowA.id)?.voided).toBe(true);
-      // 作废的照样算在「今天共 n 条」里，另写作废了几条
-      await expect(page.getByTestId('mealgate-today-total')).toContainText('作废');
+      // 作废的照样算在「今天共 n 条」里，另写作废了几条（这一条作废了，至少 1 条）
       await expect.poll(totalMatches).toBe(true);
       // 选中作废的一行：写作废原因、谁、几点（照 demo）；「这一餐」不再写挂在手牌上
       await page.getByTestId(`mealgate-row-${rowA.id}`).click();
@@ -364,6 +365,8 @@ test.describe('前端线 · 餐厅入口（新版）· 刷卡', () => {
       await expect(group).toContainText(a);
       await expect(input).toHaveValue('');
       await expect(page.getByText(/没有找到「E2EC/)).toHaveCount(0);
+      await expect(page.getByTestId('reader-message')).toHaveText(new RegExp(`读到手牌 ${a}$`));
+      await expect(page.getByTestId('reader-message')).toHaveAttribute('data-tone', 'ok');
       // 同一组再滴：不再读
       await swipe(page, CARD.a);
       await expect(page.getByText(`${a} 本次已刷`).first()).toBeVisible();
@@ -377,6 +380,9 @@ test.describe('前端线 · 餐厅入口（新版）· 刷卡', () => {
       // 空牌、没绑的：写原因，不加进来
       await swipe(page, CARD.free);
       await expect(page.getByText(`手牌 ${g.spare} 现在没有在店的客人`).first()).toBeVisible();
+      // 读卡器那一行不写成绿的：没加进这一组
+      await expect(page.getByTestId('reader-message')).toContainText(`读到手牌 ${g.spare}，没加进这一组`);
+      await expect(page.getByTestId('reader-message')).not.toHaveAttribute('data-tone', 'ok');
       await swipe(page, CARD.unbound);
       await expect(page.getByText('这张卡没绑手牌').first()).toBeVisible();
       await expect(page.getByTestId('reader-message')).toContainText('这张卡没绑手牌');

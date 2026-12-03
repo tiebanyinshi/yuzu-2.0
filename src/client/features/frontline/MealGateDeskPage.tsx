@@ -563,9 +563,14 @@ export function MealGateDeskPage() {
       setText(x.text);
       if (kit.ask && kit.text !== x.askText) kit.onInput(x.askText);
     },
-    onTag: (hit) => {
-      setReaderMsg({ tone: 'ok', text: `读到手牌 ${hit.code}` });
-      return add(hit.code);
+    // 读卡器那一行照 add 的结果写：加进这一组才写绿的「读到手牌」，被拦下的（已登记、不在店、锁牌外出、不在饭点、结果待确认…）写没加进，原因看提示
+    onTag: async (hit) => {
+      const checking: CardMessage = { tone: 'warn', text: `读到手牌 ${hit.code}，正在查` };
+      setReaderMsg(checking);
+      const ok = await add(hit.code);
+      // 查的时候又滴了别的卡、或者框里敲了字，这一行已经换掉了，就不再写回这一张
+      setReaderMsg((cur) => (cur !== checking ? cur : ok ? { tone: 'ok', text: `读到手牌 ${hit.code}` } : { tone: 'warn', text: `读到手牌 ${hit.code}，没加进这一组（原因看提示）` }));
+      return ok;
     },
     onMessage: onReader,
   });

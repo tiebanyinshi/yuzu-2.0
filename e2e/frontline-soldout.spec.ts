@@ -312,7 +312,28 @@ async function checkSize(browser: Browser, viewport: { width: number; height: nu
     await page.getByTestId('soldout-key-F9').scrollIntoViewIfNeeded();
     await expect(page.getByTestId('soldout-key-F9')).toBeInViewport();
     await expectFits(page);
+    await expectSelectedNotUnderTitle(page);
   } finally {
     await ctx.close();
   }
+}
+
+/** 列表自己滚的尺寸：滚到底再 ↓，选中的那行滚回上面时露在卡片标题（粘在顶上）下面，不被盖住 */
+async function expectSelectedNotUnderTitle(page: Page) {
+  const table = page.getByTestId('soldout-table');
+  const scrolls = await table.evaluate((el) => el.scrollHeight > el.clientHeight + 80);
+  if (!scrolls) return;
+  await table.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await page.keyboard.press('ArrowDown');
+  await expect
+    .poll(() =>
+      table.evaluate((el) => {
+        const li = el.querySelector('button[aria-pressed="true"]')?.closest('li');
+        const title = li?.closest('[data-testid^="soldout-group-"]')?.firstElementChild;
+        if (!li || !title) return 'none';
+        const gap = li.getBoundingClientRect().top - Math.max(title.getBoundingClientRect().bottom, el.getBoundingClientRect().top);
+        return gap >= -1 ? 'clear' : `covered ${Math.round(-gap)}px`;
+      }),
+    )
+    .toBe('clear');
 }
