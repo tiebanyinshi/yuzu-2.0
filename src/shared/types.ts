@@ -548,6 +548,10 @@ export interface StaffRecord {
   createdAt: string;
   /** 点单密码哪天生成的（8.0.10，平板点餐确认下单用）；没有为 null。不含密码本身 */
   orderPinSetAt: string | null;
+  /** 当场授权的授权密码哪天生成的（8.3.29，I17）；没有为 null。不含密码本身 */
+  authPinSetAt: string | null;
+  /** 绑了当场授权的权限卡（8.3.29，I17）；不给芯片号 */
+  hasAuthCard: boolean;
   /** 员工档案的手机号、工号（8.2.41：组织里的账号用手机号当登录账号；没建过档案的为 null） */
   phone: string | null;
   empNo: string | null;

@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 503 张表、5960 列。
+共 503 张表、5963 列。
 
 ## 目录
 
@@ -5803,6 +5803,9 @@ v0.7.28 ②（主线）：派对房等「开单即占用」的计费（设计见
 | permission_adjust | jsonb |  |  | '{}'::jsonb |  |  |
 | needs_position | boolean |  |  | false |  |  |
 | position_chosen_at | timestamp with time zone |  | 是 |  |  |  |
+| auth_card_uid | text |  | 是 |  |  | 当场授权的权限卡芯片号（8.3.29 I17）：写法同 hand_tags.card_uid（大写字母与数字 4–32 位）；空 = 没绑。全库唯一，不能同时是手牌或技师工牌 |
+| auth_pin_hash | text |  | 是 |  |  | 当场授权的 6 位授权密码（8.3.29 I17）：整个密码的 scrypt 摘要（与登录密码同一套），系统生成、只显示一次；空 = 没有。点选授权人后输它，输错与登录共用限次 |
+| auth_pin_updated_at | timestamp with time zone |  | 是 |  |  | 授权密码什么时候生成的；与 auth_pin_hash 同时有、同时空 |
 
 ### staff_order_pins
 

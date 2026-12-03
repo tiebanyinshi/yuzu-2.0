@@ -12,6 +12,8 @@
 // 优惠与降档的原因由申请的员工在弹窗里填写，随授权一起签发、核销后记到单据上。
 
 //   · company_charge：结账时「公司承担」（值班经理、店总、店主可授权，8.2.4，docs/V8224_DINING.md 第 5 节），绑定一起结账的来访或开台、金额、原因与说明。
+import type { Permission } from './permissions';
+
 export const GRANT_PURPOSES = [
   'vip_tag',
   'over_limit',
@@ -27,6 +29,45 @@ export const GRANT_PURPOSES = [
 export type GrantPurpose = (typeof GRANT_PURPOSES)[number];
 
 export const GRANT_TTL_MINUTES = 5;
+
+/** 各用途的授权人要有哪项权限（服务端签发、核销时都核对；本人改密码页据此决定显示不显示「授权密码」） */
+export const GRANT_APPROVER_PERMISSION: Record<GrantPurpose, Permission> = {
+  vip_tag: 'auth.vipOverride',
+  over_limit: 'auth.overLimit',
+  checkout_discount: 'auth.discount',
+  ticket_discount: 'auth.discount',
+  member_refund: 'auth.memberRefund',
+  member_phone: 'auth.memberPhone',
+  line_void: 'frontdesk.correct',
+  checkin_risk: 'auth.checkinRisk',
+  line_discount: 'auth.discount',
+  company_charge: 'auth.companyCharge',
+};
+/** 能授权至少一种用途的权限（有其中一项的人才用得上授权密码、权限卡） */
+export const GRANT_APPROVER_PERMISSIONS: readonly Permission[] = [...new Set(Object.values(GRANT_APPROVER_PERMISSION))];
+
+// ── 快捷授权（8.3.29，I17，D4；docs/CASHIER_V8326.md 第 11 节）──
+// 授权人不用再输手机号与登录密码：刷自己的权限卡，或在弹窗里点选自己、输 6 位授权密码；手机号 + 登录密码收在「其他方式」里照旧能用。
+/** 授权密码几位（系统生成、只显示一次，同点单密码） */
+export const AUTH_PIN_LENGTH = 6;
+/** 授权人怎么证明是自己：刷权限卡 / 点选 + 6 位授权密码 / 手机号 + 登录密码（不带 mode 的旧请求按 password） */
+export type AuthorizeCredentials = { mode: 'card'; cardUid: string } | { mode: 'pin'; staffId: number; pin: string } | { mode: 'password'; username: string; password: string };
+/** 授权弹窗里点选的授权人（GET /api/auth/approvers?purpose=）：本店在职、岗位能授权这项的人；不能由本人授权的用途不列本人 */
+export interface Approver {
+  id: number;
+  name: string;
+  roleLabel: string;
+  /** 有授权密码（没有的点了也输不了，灰掉） */
+  hasPin: boolean;
+  /** 绑了权限卡 */
+  hasCard: boolean;
+}
+/** 本人的授权密码、权限卡（本人改密码页） */
+export interface AuthQuickStatus {
+  hasPin: boolean;
+  pinSetAt: string | null;
+  hasCard: boolean;
+}
 
 /** VIP 柜授权的对象：哪位客人（会员编号；散客为 null）用哪张柜 */
 export interface VipGrantTag {

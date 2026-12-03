@@ -98,6 +98,8 @@ export async function listStaff(db: Db, filter: StaffListFilter = {}): Promise<S
            s.last_login_at, s.created_at,
            -- 点单密码（8.0.10）：只给有没有、哪天生成的，不含密码
            (SELECT p.set_at FROM staff_order_pins p WHERE p.staff_id = s.id) AS order_pin_set_at,
+           -- 当场授权（8.3.29）：授权密码哪天生成的、有没有权限卡，不含密码与芯片号
+           s.auth_pin_updated_at AS auth_pin_set_at, s.auth_card_uid IS NOT NULL AS has_auth_card,
            -- 员工档案的手机号、工号（8.2.41：员工账号里也能改）
            pf.phone, pf.emp_no, coalesce(pf.version, 0) AS profile_version
     FROM staff s LEFT JOIN departments d ON d.id = s.department_id LEFT JOIN staff_profiles pf ON pf.staff_id = s.id
