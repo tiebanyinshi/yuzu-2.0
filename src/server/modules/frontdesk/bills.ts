@@ -13,7 +13,7 @@ import type { Tx } from '../../db';
 import type { Deps, OpContext } from '../../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { parse, positiveCents } from '../../lib/validate';
-import { assertCanFix, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
+import { assertBillUnlocked, assertCanFix, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
 import { loadPricedItems, priceLine } from '../pricing';
 import { loadTechnicianRules, loadTechnicians } from '../technicians';
 import { attachSessions, lockQueue, syncSessionAfterVoid, type SessionPostOptions } from '../clockroom';
@@ -28,7 +28,7 @@ import { getVisit } from './visits';
 import { recordSupplement } from './guest-tx';
 import { locateCharges, locateSession } from '../locations';
 import { currentStoreId } from '../../lib/store-context';
-import { assertNotAwayLocked } from './away-lock';
+import { assertNotAwayLocked, assertVisitWritable } from './away-lock';
 import { revokeBuffetOfMeal } from './line-discounts';
 
 export const PostInput = z
@@ -203,6 +203,8 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
   // ③ 来访 → 账单
   const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
   assertOpen(visit);
+  // 结账锁单（8.3.27 I04）：客人核对过账单以后什么都不能再挂（含异常处置的加收），要挂先解锁
+  assertBillUnlocked(visit);
   // 锁牌外出（8.2.7）：客人外出、牌锁着期间不能挂账；发牌后的异常处置（加收）照旧能记
   if (meta.opType !== 'visit_incident') await assertNotAwayLocked(tx, visit.id);
   if (channel && Number(visit.memberId) !== channel.memberId) {
@@ -525,6 +527,7 @@ export async function voidLine(deps: Deps, lineId: number, raw: unknown, ctx: Op
     // ③ 来访 → 账单 → 明细
     const visit = (await lockVisits(tx, [peek.visitId])).get(peek.visitId)!;
     assertOpen(visit);
+    assertBillUnlocked(visit);
     await tx`SELECT id FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
     const [line] = await tx<
       { id: number; name: string; source: string; quantity: number; amount: number; status: string; postedBy: number; postedAt: string; voidedByName: string | null; sessionId: number | null }[]
@@ -617,8 +620,9 @@ export async function moveLines(deps: Deps, raw: unknown, ctx: OpContext) {
     assertOpen(to);
     // 读到目标客人之后、锁好之前，这位客人可能刚在别的终端换了牌：牌号对不上就拒绝，不把明细转给已不在这张牌上的客人
     if (to.tagId !== target.tagId) throw conflict('TAG_CHANGED', `手牌 ${input.toTagCode} 刚刚换过牌，请刷新后重新填写转到哪张手牌`);
-    // 8.2.7：锁牌外出的客人不能挂账，转单转进去也一样
-    await assertNotAwayLocked(tx, to.id, input.toTagCode);
+    // 8.2.7：锁牌外出的客人不能挂账，转单转进去也一样；8.3.27：锁了单的转出、转入都不行
+    assertBillUnlocked(from);
+    await assertVisitWritable(tx, to.id, input.toTagCode);
     const bills = await tx<{ status: string }[]>`SELECT status FROM bills WHERE id IN ${tx([from.billId, to.billId])} ORDER BY id FOR UPDATE`;
     if (bills.some((b) => b.status !== 'open')) throw conflict('BILL_CLOSED', '账单已结束，不能再转单');
     const lines = await tx<

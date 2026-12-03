@@ -15,7 +15,14 @@ import { TICKET_LINE, type Mate } from './cashierDeskModel';
 import { memberPayState } from './cashierDeskPay';
 
 /** 中栏连续排要的东西（页面一个对象传进来） */
-export type MateStream = { select: (id: number | null) => void; payIds: number[]; dueShown: number | null; recharge?: (memberId: number) => void };
+export type MateStream = {
+  select: (id: number | null) => void;
+  payIds: number[];
+  dueShown: number | null;
+  recharge?: (memberId: number) => void;
+  /** 解开这次勾了结的几张的锁单（8.3.27 I04，要写原因） */
+  unlock?: () => void;
+};
 
 /** 会员条（I14 / I15）：可用储值、当天额度，与够不够这一单（「可一次扣清」/「储值不足，还差 ¥x」） */
 export function MemberPayStrip({
@@ -94,6 +101,11 @@ function BlockHead({
     >
       <span className="num text-[16px] font-bold">{mate.tagCode}</span>
       {d?.memberGrade && <span className="rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep">{d.memberGrade.label}</span>}
+      {d?.billLock && (
+        <span className="rounded-sm bg-ember-soft px-1 text-[12px] font-bold text-ember" data-testid={`mate-locked-${mate.tagCode}`}>
+          已锁单
+        </span>
+      )}
       <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">{d?.member ? d.member.name : mate.label}</span>
       <span className={cn('text-[12px] font-semibold', on ? 'text-pine' : 'text-ink-3')}>{on ? '这次结' : '本次不结'}</span>
       <Money cents={subtotal} className={cn('text-[13.5px] font-semibold', !on && 'text-ink-3')} />

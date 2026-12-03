@@ -5,8 +5,9 @@
 import type { VisitDetail } from '@shared/frontdesk';
 
 /** 打单（8.1.44）：这位客人与同组在店的手牌一起打一张预结单，新窗口打开、读到数据自动调出打印；被浏览器拦下返回 false */
-export function openPrebill(visit: VisitDetail): boolean {
+export function openPrebill(visit: VisitDetail, only?: number[]): boolean {
   const mates = visit.group?.mates.filter((m) => m.status === 'open').map((m) => m.visitId) ?? [];
-  const ids = mates.length ? mates : [visit.id];
+  // only：收银台按这次勾了结的那几张打（8.3.27 I04 打单并锁单）
+  const ids = only?.length ? only : mates.length ? mates : [visit.id];
   return !!window.open(`/print/prebill/${ids.join(',')}?auto=1`, '_blank', 'popup,width=420,height=760');
 }

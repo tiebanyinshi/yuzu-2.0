@@ -22,7 +22,7 @@ import { parse } from '../../lib/validate';
 import { derivedKey } from '../../lib/derived-key';
 import type { AutoDiscountRule } from '@shared/dining-meals';
 import { consumeLineDiscountGrant } from '../../auth/grants';
-import { assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
 import { getVisit } from './visits';
 
 export const LineDiscountInput = z
@@ -64,6 +64,7 @@ interface LockedDiscount {
 async function lockLine(tx: Tx, visitId: number, lineId: number) {
   const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
   assertOpen(visit);
+  assertBillUnlocked(visit);
   const [bill] = await tx<{ status: string }[]>`SELECT status FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
   if (bill!.status !== 'open') throw conflict('BILL_CLOSED', '账单已结束，不能再打折');
   const [line] = await tx<LockedLine[]>`

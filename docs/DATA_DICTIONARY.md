@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 503 张表、5953 列。
+共 503 张表、5956 列。
 
 ## 目录
 
@@ -6938,6 +6938,9 @@ Batch 3 · S3.1–S3.3：门票 12 小时跳档、结账收款、团购券、会
 | risk_approved_at | timestamp with time zone |  | 是 |  |  |  |
 | risk_reason | text |  | 是 |  |  |  |
 | guest_category | text |  |  | ''::text |  | 客人类别（8.2.3）：发牌时选的（普通、港客、外宾、儿童……，后台「客人与提醒」的清单）；空 = 默认类别（升级前的来访） |
+| bill_locked_at | timestamp with time zone |  | 是 |  |  | 结账锁单（8.3.27 I04）：什么时候锁的；空 = 没锁。锁着不能挂账、转单、作废、打折、改票种，结账时自动解开 |
+| bill_locked_by | bigint |  | 是 |  | staff | 结账锁单：谁锁的（员工） |
+| bill_lock_reason | text |  | 是 |  |  | 结账锁单：锁的原因（可空，例如「客人已核对预打单」） |
 
 ### warehouse_stock
 

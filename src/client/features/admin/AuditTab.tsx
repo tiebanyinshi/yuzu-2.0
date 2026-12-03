@@ -80,6 +80,8 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   tag_deposit_received: { label: '收手牌押金', tone: 'yuzu' },
   tag_away_locked: { label: '锁牌外出', tone: 'clay' },
   tag_away_unlocked: { label: '锁牌解锁', tone: 'lake' },
+  frontdesk_bill_locked: { label: '结账锁单', tone: 'clay' },
+  frontdesk_bill_unlocked: { label: '结账解锁', tone: 'lake' },
   cashier_request_submit: { label: '提交收银申请', tone: 'ember' },
   cashier_request_decide: { label: '处理收银申请', tone: 'lake' },
   dining_kitchen_flags: { label: '等叫 / 起菜 / 加急 / 打包', tone: 'yuzu' },

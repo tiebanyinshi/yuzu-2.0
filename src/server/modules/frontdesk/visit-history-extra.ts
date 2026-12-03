@@ -1,0 +1,102 @@
+// 收银台「操作记录」补齐（8.3.27，店主 2026-12-03《发卡台与收银台优化 PRD》I03；docs/CASHIER_V8326.md 第 7 节）：
+// 原来手牌的经办记录只有开牌、换牌、挂账、作废、打折、押金、改票种、结账与反结账、异常处置、改类别，
+// 这里补上：这张手牌结账单的退款单（开、作废）、收银申请（退款 / 反结账的申请与处理结果）、锁牌外出与解锁、结账锁单与解锁。
+// 只读：都从原表现查（退款单、收银申请、锁牌记录、审计），不另存。
+
+import { AWAY_LOCK_REASON } from '@shared/away-lock';
+import { CASHIER_REQUEST_KIND_LABELS, CASHIER_REQUEST_STATUS_LABELS, type CashierRequestKind, type CashierRequestStatus } from '@shared/cashier-v8230';
+import { minuteOfDay } from '@shared/business-date';
+import type { VisitHistoryEvent } from '@shared/frontdesk';
+import { formatYuan } from '@shared/money';
+import type { Db } from '../../db';
+
+/** 门店时区里的「时:分」 */
+const hhmm = (at: Date | string, timeZone: string) => {
+  const m = minuteOfDay(new Date(at), timeZone);
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+};
+const RELEASE_TEXT: Record<'return' | 'expired' | 'checkout', string> = { return: '客人回来解锁', expired: '到时间自动解锁', checkout: '结账时解锁' };
+
+/** 这次来访的退款单、收银申请、锁牌外出、结账锁单（billId：这次来访的账单，用来找它的结账单） */
+export async function extraHistory(db: Db, visitId: number, billId: number, timeZone: string): Promise<VisitHistoryEvent[]> {
+  const out: VisitHistoryEvent[] = [];
+  const refunds = await db<
+    {
+      refundNo: string;
+      checkoutNo: string;
+      amount: number;
+      reason: string;
+      createdAt: string;
+      operatorName: string;
+      voidedAt: string | null;
+      voidedByName: string | null;
+      voidReason: string | null;
+      methods: string | null;
+    }[]
+  >`
+    SELECT r.refund_no, c.checkout_no, r.amount, r.reason, r.created_at, s.display_name AS operator_name,
+           r.voided_at, vs.display_name AS voided_by_name, r.void_reason,
+           (SELECT string_agg(p.method, '、' ORDER BY p.id) FROM refund_payments p WHERE p.refund_id = r.id) AS methods
+    FROM refunds r JOIN checkouts c ON c.id = r.checkout_id JOIN staff s ON s.id = r.operator_id LEFT JOIN staff vs ON vs.id = r.voided_by
+    WHERE r.checkout_id IN (SELECT checkout_id FROM checkout_bills WHERE bill_id = ${billId}) ORDER BY r.id`;
+  for (const r of refunds) {
+    out.push({
+      at: r.createdAt,
+      kind: 'refund',
+      text: `退款单 ${r.refundNo}（原结账单 ${r.checkoutNo}，${formatYuan(Number(r.amount))}${r.methods ? `，退回 ${r.methods}` : ''}，${r.reason}）`,
+      operatorName: r.operatorName,
+    });
+    if (r.voidedAt) out.push({ at: r.voidedAt, kind: 'refund', text: `作废退款单 ${r.refundNo}（${r.voidReason ?? ''}）`, operatorName: r.voidedByName ?? '' });
+  }
+  const requests = await db<
+    {
+      requestNo: string;
+      kind: CashierRequestKind;
+      checkoutNo: string;
+      amount: number;
+      reason: string;
+      requestedAt: string;
+      requestedByName: string;
+      status: CashierRequestStatus;
+      decidedAt: string | null;
+      decidedByName: string | null;
+      decisionNote: string;
+    }[]
+  >`
+    SELECT q.request_no, q.kind, c.checkout_no, q.amount, q.reason, q.requested_at, s.display_name AS requested_by_name,
+           q.status, q.decided_at, d.display_name AS decided_by_name, q.decision_note
+    FROM cashier_requests q JOIN checkouts c ON c.id = q.checkout_id JOIN staff s ON s.id = q.requested_by LEFT JOIN staff d ON d.id = q.decided_by
+    WHERE q.checkout_id IN (SELECT checkout_id FROM checkout_bills WHERE bill_id = ${billId}) ORDER BY q.id`;
+  for (const q of requests) {
+    const what = `${CASHIER_REQUEST_KIND_LABELS[q.kind]}申请 ${q.requestNo}（原结账单 ${q.checkoutNo}，${formatYuan(Number(q.amount))}）`;
+    out.push({ at: q.requestedAt, kind: 'request', text: `提交${what}：${q.reason}`, operatorName: q.requestedByName });
+    if (q.decidedAt) {
+      out.push({
+        at: q.decidedAt,
+        kind: 'request',
+        text: `${what}${CASHIER_REQUEST_STATUS_LABELS[q.status]}${q.decisionNote ? `：${q.decisionNote}` : ''}`,
+        operatorName: q.decidedByName ?? '系统',
+      });
+    }
+  }
+  const locks = await db<
+    { lockedAt: string; lockUntil: string; reason: string; lockedByName: string; releasedAt: string | null; releaseKind: 'return' | 'expired' | 'checkout' | null; releasedByName: string | null }[]
+  >`
+    SELECT l.locked_at, l.lock_until, l.reason, s.display_name AS locked_by_name, l.released_at, l.release_kind, rs.display_name AS released_by_name
+    FROM visit_tag_locks l JOIN staff s ON s.id = l.locked_by LEFT JOIN staff rs ON rs.id = l.released_by
+    WHERE l.visit_id = ${visitId} ORDER BY l.id`;
+  for (const l of locks) {
+    out.push({ at: l.lockedAt, kind: 'lock', text: `锁牌外出（到 ${hhmm(l.lockUntil, timeZone)}${l.reason && l.reason !== AWAY_LOCK_REASON ? `，${l.reason}` : ''}）`, operatorName: l.lockedByName });
+    if (l.releasedAt && l.releaseKind) out.push({ at: l.releasedAt, kind: 'lock', text: RELEASE_TEXT[l.releaseKind], operatorName: l.releasedByName ?? '系统' });
+  }
+  const billLocks = await db<{ createdAt: string; action: 'frontdesk_bill_locked' | 'frontdesk_bill_unlocked'; reason: string | null; operatorName: string }[]>`
+    SELECT a.created_at, a.action, a.detail ->> 'reason' AS reason, s.display_name AS operator_name
+    FROM audit_logs a JOIN staff s ON s.id = a.staff_id
+    WHERE a.action IN ('frontdesk_bill_locked', 'frontdesk_bill_unlocked') AND a.target_id = ${String(visitId)} AND a.target_type = 'visit'
+    ORDER BY a.id`;
+  for (const b of billLocks) {
+    const locked = b.action === 'frontdesk_bill_locked';
+    out.push({ at: b.createdAt, kind: 'lock', text: `${locked ? '结账锁单' : '结账解锁'}${b.reason ? `（${b.reason}）` : ''}`, operatorName: b.operatorName });
+  }
+  return out;
+}

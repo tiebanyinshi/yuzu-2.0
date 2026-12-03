@@ -23,7 +23,7 @@ import { parse } from '../../lib/validate';
 import { notify } from '../oa/index';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { systemAutoStaffId } from '../system-staff';
-import { assertOpen, businessDate, hashRequest, lockTagsByCode, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockTagsByCode, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
 import { CollectDepositInput, insertDeposit } from './tag-deposits';
 
 const MAX_MINUTES = AWAY_LOCK_MAX_HOURS * 60;
@@ -80,6 +80,15 @@ export async function assertNotAwayLocked(tx: Tx, visitId: number, tagCode?: str
     'TAG_AWAY_LOCKED',
     `手牌${tagCode ? ` ${tagCode} ` : ''}的客人外出、牌锁着（到 ${String(until.getHours()).padStart(2, '0')}:${String(until.getMinutes()).padStart(2, '0')}），不能挂账；客人回来先在收银台解锁`,
   );
+}
+
+/**
+ * 挂账、开单、转入的入口核对（8.3.27）：锁牌外出（8.2.7）与结账锁单（I04）都拦。调用方已锁来访（FOR UPDATE 或共享锁），这里只读
+ */
+export async function assertVisitWritable(tx: Tx, visitId: number, tagCode?: string) {
+  const [v] = await tx<{ visitNo: string; billLockedAt: Date | null }[]>`SELECT visit_no, bill_locked_at FROM visits WHERE id = ${visitId}`;
+  if (v) assertBillUnlocked(v, tagCode);
+  await assertNotAwayLocked(tx, visitId, tagCode);
 }
 
 /** 锁牌外出：先收预售再锁，返回来访编号 */

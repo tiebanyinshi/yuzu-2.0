@@ -69,6 +69,7 @@ import { rateLabel } from '@shared/line-discount';
 import { TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_REFUND_LABELS } from '@shared/tag-deposit';
 import { remarkTagsSql, visitRemarks } from './remark-read';
 import { categoryChanges, categoryOf, guestProfile, loadGuestRules } from './guest-read';
+import { extraHistory } from './visit-history-extra';
 import { checkinCategory, derivedKey, GuestCheckinFields, recordBookedTechnician } from './guest-tx';
 import { arriveBookingsTx, blacklistedError, blacklistHits, loadRiskRules, lockArrivableBookings, unsettledDebts, visitsToday, type LockedRiskBooking } from './risk';
 import { awayLockOf } from './away-lock';
@@ -852,6 +853,9 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       riskApprovedAt: string | null;
       riskReason: string | null;
       guestCategory: string;
+      billLockedAt: string | null;
+      billLockedByName: string | null;
+      billLockReason: string | null;
     }[]
   >`
     SELECT v.id, v.visit_no, v.status, v.zone, v.guest_label, v.guest_category, v.business_date, v.checked_in_at, ${backfillMarkSql(db, 'v.checkin_key')} AS backfill,
@@ -862,10 +866,11 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
            t.locked AS tag_locked, t.lock_reason AS tag_lock_reason, t.active AS tag_active, t.is_synthetic AS tag_synthetic,
            t.service_status AS tag_service_status, t.service_note AS tag_service_note,
            os.display_name AS vip_override_by_name,
-           v.away_since, rk.display_name AS risk_approved_by_name, v.risk_approved_at, v.risk_reason
+           v.away_since, rk.display_name AS risk_approved_by_name, v.risk_approved_at, v.risk_reason,
+           v.bill_locked_at, bl.display_name AS bill_locked_by_name, v.bill_lock_reason
     FROM visits v JOIN bills b ON b.id = v.bill_id JOIN hand_tags t ON t.id = v.tag_id
     JOIN staff s ON s.id = v.checked_in_by LEFT JOIN staff cs ON cs.id = v.closed_by LEFT JOIN staff os ON os.id = v.vip_override_by
-    LEFT JOIN staff rk ON rk.id = v.risk_approved_by
+    LEFT JOIN staff rk ON rk.id = v.risk_approved_by LEFT JOIN staff bl ON bl.id = v.bill_locked_by
     WHERE v.id = ${id} AND v.store_id = ${currentStoreId()}`;
   if (!v) throw notFound('来访记录不存在');
 
@@ -1043,6 +1048,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   for (const c of await categoryChanges(db, id)) {
     history.push({ at: c.createdAt, kind: 'guest', text: `客人类别 ${categoryOf(c.fromCategory, guestRules)} → ${categoryOf(c.toCategory, guestRules)}`, operatorName: c.operatorName });
   }
+  // 8.3.27 I03：退款单、收银申请、锁牌外出、结账锁单（visit-history-extra.ts）
+  history.push(...(await extraHistory(db, id, v.billId, timezone)));
   history.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
@@ -1088,6 +1095,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     lines,
     deposits,
     awayLock,
+    billLock: v.billLockedAt ? { lockedAt: new Date(v.billLockedAt).toISOString(), lockedByName: v.billLockedByName ?? '', reason: v.billLockReason } : null,
     group,
     history,
     serverTime: now!.now,
@@ -1158,8 +1166,13 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
   // 单项打折（8.2.1）：编号记在那次来访上；手牌押金的收、退：编号记在那一笔押金上，查回这位客人
   if (row.opType === 'line_discount') return { found: true as const, type: 'line_discount' as const, visit: await getVisit(db, row.refId, timezone) };
   // 锁牌外出（8.2.7）：锁、解锁的编号记在那次来访上
-  if (row.opType === 'tag_away_lock' || row.opType === 'tag_away_unlock' || row.opType === 'meal_entry') {
-    return { found: true as const, type: row.opType as 'tag_away_lock' | 'tag_away_unlock' | 'meal_entry', visit: await getVisit(db, row.refId, timezone) };
+  // 结账锁单、解锁（8.3.27）：编号记在一起锁的第一张来访上
+  if (row.opType === 'tag_away_lock' || row.opType === 'tag_away_unlock' || row.opType === 'meal_entry' || row.opType === 'bill_lock' || row.opType === 'bill_unlock') {
+    return {
+      found: true as const,
+      type: row.opType as 'tag_away_lock' | 'tag_away_unlock' | 'meal_entry' | 'bill_lock' | 'bill_unlock',
+      visit: await getVisit(db, row.refId, timezone),
+    };
   }
   if (row.opType === 'tag_deposit' || row.opType === 'tag_deposit_refund') {
     const [d] = await db<{ visitId: number }[]>`SELECT visit_id FROM tag_deposits WHERE id = ${row.refId}`;

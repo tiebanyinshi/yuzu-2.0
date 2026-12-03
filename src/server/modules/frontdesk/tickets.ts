@@ -14,7 +14,7 @@ import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { cents, parse } from '../../lib/validate';
-import { assertOpen, businessDate, loadFrontdeskRules, lockVisits, setTxTimeouts } from './common';
+import { assertBillUnlocked, assertOpen, businessDate, loadFrontdeskRules, lockVisits, setTxTimeouts } from './common';
 import { memberTicketExtensions } from '../ticket-extensions';
 
 export async function listTicketTypes(db: Db, all = false): Promise<TicketType[]> {
@@ -119,6 +119,7 @@ export async function setVisitTicket(deps: Deps, visitId: number, raw: unknown, 
     const at = ctx.at ?? new Date();
     const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
     assertOpen(visit);
+    assertBillUnlocked(visit);
     const [cur] = await tx<{ ticketTypeId: number | null; price12h: number | null; price24h: number | null; tagCode: string }[]>`
       SELECT v.ticket_type_id, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, t.code AS tag_code
       FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE v.id = ${visitId}`;
