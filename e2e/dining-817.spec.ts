@@ -1,5 +1,5 @@
 // 8.1.7 餐饮分区与点菜单浏览器验收（docs/DINING_V817.md、docs/HANDOFF_V817.md）：
-//   后台给菜选点单分类、建桌选分区 → 桌台页分区卡片与详情 → 从桌台进点单（8.3.23 起是新版：带着这一桌，上面一排餐厅 / 水吧 / 果吧与小分类；
+//   后台给菜选点单分类、建桌选分区 → 桌台页分区卡片与详情 → 从桌台进点单（8.3.24 起是新版：带着这一桌，上面一排餐厅 / 水吧 / 果吧与小分类；
 //   菜用接口点，键盘点菜见 frontline-order.spec.ts）→ 桌台详情的点菜单（每道菜已上 / 未上 / 制作中 / 已退，只看还没上的）
 //   → 台账、退菜记录按果吧 / 水吧筛（沽清列表按出品口筛是在旧版沽清上测的，8.3.22 随旧版删了）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
@@ -150,7 +150,7 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       await openDialog.getByTestId('table-guests').fill('6');
       await openDialog.getByTestId('table-open-submit').click();
       await expect(page.getByText(`桌 ${BOX} 已开台`)).toBeVisible();
-      // 8.3.23 起点单是新版（店主 2026-12-03 QM10）：桌台详情「点单」带着这一桌到点单页；三处在上面一排，水吧的小分类有糖水、调酒（莫吉托刚改的）。
+      // 8.3.24 起点单是新版（店主 2026-12-03 QM10）：桌台详情「点单」带着这一桌到点单页；三处在上面一排，水吧的小分类有糖水、调酒（莫吉托刚改的）。
       // 换一处菜篮还在、搜菜加菜的键盘流程见 frontline-order.spec.ts；这里五道菜用接口点到这一桌
       await page.getByTestId('table-order').click();
       await expect(page).toHaveURL(/\/crm\/dining\/order\?table=\d+/);
@@ -181,7 +181,7 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       // ⑤ 点菜单：抬头桌号与分区、人数；每道菜一个章；合计只算有效的
       const r = await getJson<DiningReceipt>(page, `/api/dining/receipt?session=${s.id}`);
       const lineId = (name: string) => r.orders.flatMap((o) => o.lines).find((l) => l.name === name)!.billLineId;
-      // 点单页旧版「还没上的菜」旁的点菜单 8.3.23 随旧版删了（新版的 F8 点菜单见 frontline-order.spec.ts）：在桌台详情里看
+      // 点单页旧版「还没上的菜」旁的点菜单 8.3.24 随旧版删了（新版的 F8 点菜单见 frontline-order.spec.ts）：在桌台详情里看
       await page.goto('/crm/dining/tables?zone=景观包厢');
       await page.getByTestId(`table-tile-${BOX}`).click();
       await expect(page.getByTestId('table-session')).toBeVisible();

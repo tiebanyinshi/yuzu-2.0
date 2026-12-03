@@ -89,7 +89,7 @@ export const FRONTLINE_PAGES: Readonly<Record<FrontlineKey, FrontlinePage>> = {
   tables: { kind: 'dining', newAt: '/crm/new/tables', tab: 'tables' },
   kitchen: { kind: 'dining', newAt: '/crm/new/kitchen', tab: 'kitchen' },
   // 平板点餐与上菜：旧版是桌台、厨房出品两个页签里分着做的，回旧版先到厨房出品（上菜在那里）；8.3.20（D2）起是餐饮新页签「上菜」；
-  // 8.3.23 起旧版厨房出品删了，页头不再有「旧版」（这一格照旧推导，记的是厨房出品的原地址）
+  // 8.3.24 起旧版厨房出品删了，页头不再有「旧版」（这一格照旧推导，记的是厨房出品的原地址）
   tablet: { kind: 'stay', newAt: '/crm/new/tablet', legacy: { sameAs: 'kitchen' }, inTab: 'serve' },
   // 大屏：不合并（QM1）；旧版是上钟播报、上钟轮播、导览三页，回旧版先到上钟播报
   screens: { kind: 'stay', newAt: '/crm/new/screens', legacy: '/crm/announcer' },

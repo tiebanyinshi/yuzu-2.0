@@ -571,7 +571,7 @@ const router = createBrowserRouter([
       ...replacedRoutes('pool', <PoolDeskPage />),
       { path: 'new/screens', element: <ScreenDeskPage /> },
       newAtRoute('bar', <BarDeskPage />),
-      // 8.3.23 点单、厨房出品换进餐饮的原页签、旧版删了（QM9、QM10）：/crm/new/* 跳到页签上（查询参数照带），新版由餐饮页画
+      // 8.3.24 点单、厨房出品换进餐饮的原页签、旧版删了（QM9、QM10）：/crm/new/* 跳到页签上（查询参数照带），新版由餐饮页画
       { path: 'new/order', element: <KeepQueryNavigate to={FRONTLINE_PATHS.order} /> },
       { path: 'new/kitchen', element: <KeepQueryNavigate to={FRONTLINE_PATHS.kitchen} /> },
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了

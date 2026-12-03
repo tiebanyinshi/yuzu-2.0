@@ -1,6 +1,6 @@
 // 8.1.39 菜品的计价方式（docs/V8139.md 第 2 节）：按价目 / 时价、杂项（点的时候填价）/ 称重（点的时候填斤数）。
 // 在「改价」弹窗里，与改价同一项权限；选了就保存（只改以后点的，已经点了的照点的时候记的）。
-// 旧版点单页填价的对话框 8.3.23 随旧版点单删了（QM9、QM10）；新版点单在 frontline/OrderDeskPage.tsx 里用一行提问填价、斤数。
+// 旧版点单页填价的对话框 8.3.24 随旧版点单删了（QM9、QM10）；新版点单在 frontline/OrderDeskPage.tsx 里用一行提问填价、斤数。
 
 import { useState } from 'react';
 import { PRICE_MODE_HINTS, PRICE_MODE_LABELS, PRICE_MODES, type PriceMode } from '@shared/dish-price-mode';

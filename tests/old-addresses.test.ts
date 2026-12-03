@@ -2,7 +2,7 @@
 // 餐饮页签的登记。把某一格翻过来，地址照规则走。
 // 8.3.22（店主 2026-12-03 QM9）：已在 -old 的 8 页旧版删了——旧版地址记原地址、-old 不再算旧版地址（App.tsx 让它跳回原地址）、
 // 横幅去原地址；房态、钟房照旧（没换、旧版还在）。
-// 8.3.23（QM10）：点单、厨房出品换进餐饮的原页签、旧版删了；点单的新版认得横幅带来的桌台点单（resumeOnNew），桌台还没换（8.3.24）。
+// 8.3.24（QM10）：点单、厨房出品换进餐饮的原页签、旧版删了；点单的新版认得横幅带来的桌台点单（resumeOnNew），桌台还没换（8.3.25）。
 import { describe, expect, it } from 'vitest';
 import type { Permission } from '../src/shared/permissions';
 import { storeDomainOf, storePageOf } from '../src/client/components/storeNav';
@@ -41,7 +41,7 @@ const TODAY_FRONT = {
   screens: '/crm/new/screens',
   bar: '/crm/dining/bar',
 };
-// 旧版删了的 8 页（8.3.22）与点单、厨房出品（8.3.23）：没有旧版，记原地址；平板上菜的「回旧版」跟着厨房出品，也是原地址
+// 旧版删了的 8 页（8.3.23）与点单、厨房出品（8.3.24）：没有旧版，记原地址；平板上菜的「回旧版」跟着厨房出品，也是原地址
 const TODAY_LEGACY = {
   frontdesk: '/crm/frontdesk',
   cashier: '/crm/cashier',
@@ -70,13 +70,13 @@ const flip = (key: FrontlineKey): Record<FrontlineKey, FrontlinePage> => {
 };
 const flipDining = (key: DiningTab['key'], extra: Partial<DiningTab> = {}): DiningTab[] => DINING_TABS.map((t) => (t.key === key ? { ...t, impl: 'new' as const, ...extra } : t));
 
-describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台，8.3.23 点单、厨房出品）', () => {
+describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台，8.3.24 点单、厨房出品）', () => {
   it('推导出来的新版、旧版地址：没换的与原来逐项相同，换了的新版在原地址、旧版在 -old；旧版删了的旧版地址记原地址', () => {
     expect(FRONTLINE_PATHS).toEqual(TODAY_FRONT);
     expect(LEGACY_PATHS).toEqual(TODAY_LEGACY);
     // 8.3.18 换过去的：客诉台账、柜况（不用补，QM2）；8.3.19：休闲娱乐、泡池（补齐以后换）；
     // 8.3.20（餐饮第 1 步）：餐厅入口、沽清换进原页签，吧台、平板上菜搬进餐饮的新页签；8.3.21：发卡台、收银台（一起换）；
-    // 8.3.23（餐饮第 2、3 步）：点单、厨房出品换进原页签
+    // 8.3.24（餐饮第 2、3 步）：点单、厨房出品换进原页签
     expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual([
       'frontdesk',
       'cashier',
@@ -125,7 +125,7 @@ describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19
     expect(isSwitched('rooms', flip('rooms'))).toBe(true);
   });
 
-  it('发卡台、收银台旧版删了（8.3.22）：「结果待确认」横幅去原地址（新版）；餐厅入口、沽清的也是；8.3.23 起桌台点单去原地址的新版点单', () => {
+  it('发卡台、收银台旧版删了（8.3.23）：「结果待确认」横幅去原地址（新版）；餐厅入口、沽清的也是；8.3.24 起桌台点单去原地址的新版点单', () => {
     expect(frontlineResumePath('frontdesk')).toBe('/crm/frontdesk');
     expect(frontlineResumePath('cashier')).toBe('/crm/cashier');
     expect(diningResumePath('entry')).toBe('/crm/dining/entry');
@@ -219,9 +219,9 @@ describe('餐饮页签的登记', () => {
       ['ledger', ['dining.ledger', 'ledger.export', 'report.executive']],
       ['dishes', DINING_TABS.find((t) => t.key === 'dishes')!.perms.slice(0, 3)],
     ]);
-    // 换成新版的：餐厅入口、沽清（8.3.20）、点单、厨房出品（8.3.23，换进原页签），上菜、吧台（生来就是新版）；还剩桌台
+    // 换成新版的：餐厅入口、沽清（8.3.20）、点单、厨房出品（8.3.24，换进原页签），上菜、吧台（生来就是新版）；还剩桌台
     expect(DINING_TABS.filter((t) => t.impl === 'new').map((t) => t.key)).toEqual(['order', 'entry', 'serve', 'kitchen', 'bar', 'limits']);
-    // 旧版删了的：餐厅入口、沽清（8.3.22）、点单、厨房出品（8.3.23；-old 还认得，餐饮页跳回原地址）
+    // 旧版删了的：餐厅入口、沽清（8.3.23）、点单、厨房出品（8.3.24；-old 还认得，餐饮页跳回原地址）
     expect(DINING_TABS.filter((t) => t.oldDeleted).map((t) => t.key)).toEqual(['order', 'entry', 'kitchen', 'limits']);
     // 认得横幅带来的「结果待确认」的：只有点单（桌台点单）
     expect(DINING_TABS.filter((t) => t.resumeOnNew).map((t) => t.key)).toEqual(['order']);

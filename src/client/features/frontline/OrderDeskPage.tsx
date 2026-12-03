@@ -8,11 +8,11 @@
  * 第 1 批：点给谁（一个框依次查手牌、桌号、房号）、找菜、加菜、单里加减、口味备注、整单备注、下单。
  * 有做法 / 规格 / 套餐 / 称重 / 时价的菜、等叫加急打包、临时项目、点菜单和退菜在后面几批。
  * 认刷卡（需求方 2026-12-01）：滴卡 = 敲了这个牌号回车，怎么读见 orderDeskCard.ts。
- * 8.3.23 照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 3 步，验收单第 8 节）：点菜单里触屏退菜、催菜、上菜（orderDeskSheet.tsx）；
+ * 8.3.24 照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 3 步，验收单第 8 节）：点菜单里触屏退菜、催菜、上菜（orderDeskSheet.tsx）；
  * 窄屏也排出 F6–F9（看点菜单、写整单备注）；菜篮标题行点两下清空；选中的菜下面一排常用口味；离开再回来菜篮还在（orderDeskCart.ts）；
  * 旧版记着的「结果待确认」接得住：同一个 useFrontdeskOp（类型、手牌、开台号都一样），处理完之前这一单锁着（照旧版）；
  * 横幅带来的桌（?table=）已经结账、桌台点单关了也进来，只为处理那一笔。
- * 8.3.23 起换到原地址 /crm/dining/order（在餐饮的页签行下面画）、旧版删了（店主 2026-12-03 QM9、QM10），/crm/new/order 跳过来。
+ * 8.3.24 起换到原地址 /crm/dining/order（在餐饮的页签行下面画）、旧版删了（店主 2026-12-03 QM9、QM10），/crm/new/order 跳过来。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -848,7 +848,7 @@ export function OrderDeskPage() {
         if (e.key === 'F9') return void wholeNote();
         const k = KEYS.find((x) => x.key === e.key);
         if (!k) return toast({ tone: 'info', title: '下单页的快捷键', body: KEYS.map((x) => `${x.key} ${x.name}`).join('　') });
-        // 8.3.23 起旧版删了（QM9、QM10）：没接上的键只说暂未开放，不再叫去旧版
+        // 8.3.24 起旧版删了（QM9、QM10）：没接上的键只说暂未开放，不再叫去旧版
         return toast({ tone: 'info', title: `「${k.name}」暂未开放` });
       }
       // 就地问一句里焦点不在输入框时按数字选一项：先等一下，看是不是读卡器的头一个字（LONE_MS）

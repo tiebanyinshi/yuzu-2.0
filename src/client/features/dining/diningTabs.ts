@@ -27,7 +27,7 @@ export interface DiningTab {
 
 // 不写 as const：impl 要能在换页时改成 'new'
 export const DINING_TABS: readonly DiningTab[] = [
-  // 8.3.23 换成新版、旧版删了（餐饮第 3 步，FRONTLINE_MERGE.md 第 4 节；QM9、QM10）；新版认得横幅带来的桌台点单「结果待确认」
+  // 8.3.24 换成新版、旧版删了（餐饮第 3 步，FRONTLINE_MERGE.md 第 4 节；QM9、QM10）；新版认得横幅带来的桌台点单「结果待确认」
   {
     key: 'order',
     label: '点单',
@@ -57,9 +57,9 @@ export const DINING_TABS: readonly DiningTab[] = [
     impl: 'old',
     oldKey: 'tables-old',
   },
-  // 8.3.20（D2）：平板点餐与上菜的新版，只给有点单权限的；生来就是新版（8.3.23 起旧版厨房出品删了，页头不再有「旧版」）
+  // 8.3.20（D2）：平板点餐与上菜的新版，只给有点单权限的；生来就是新版（8.3.24 起旧版厨房出品删了，页头不再有「旧版」）
   { key: 'serve', label: '上菜', perms: ['dining.order'], subtitle: '平板上看这一桌、这位客人的菜做到哪了，做好的上菜', impl: 'new' },
-  // 8.3.23 换成新版、旧版删了（餐饮第 2 步；QM9、QM10）：档口屏、传菜口
+  // 8.3.24 换成新版、旧版删了（餐饮第 2 步；QM9、QM10）：档口屏、传菜口
   {
     key: 'kitchen',
     label: '厨房出品',

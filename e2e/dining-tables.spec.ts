@@ -1,5 +1,5 @@
 // S5 餐饮第二步浏览器验收（桌台与不洗浴客人结账）：
-//   后台建桌台 → 桌台页开台（登记会员）→ 点单页（8.3.23 起是新版）点到桌台 → 出品单写桌号（厨房出餐用接口）→ 桌台详情上菜、退菜 → 转台
+//   后台建桌台 → 桌台页开台（登记会员）→ 点单页（8.3.24 起是新版）点到桌台 → 出品单写桌号（厨房出餐用接口）→ 桌台详情上菜、退菜 → 转台
 //   → 合并两桌结账（会员储值 + 现金）→ 结账记录反结账，两桌恢复为用餐中 → 收尾；
 //   开台响应丢失：刷新后顶部仍提醒待确认，「去处理」回到那张桌台的开台对话框，查回已生效、只开了一次。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
@@ -145,7 +145,7 @@ test.describe('S5 餐饮第二步 · 桌台', () => {
       const panel = page.getByTestId('table-session');
       await expect(panel).toBeVisible();
 
-      // ② 点单：从桌台详情进入点单页，已选好这一桌；宫保鸡丁 2 份、柠檬茶 1 杯（8.3.23 起点单是新版，店主 2026-12-03 QM10：搜菜点一下加上，
+      // ② 点单：从桌台详情进入点单页，已选好这一桌；宫保鸡丁 2 份、柠檬茶 1 杯（8.3.24 起点单是新版，店主 2026-12-03 QM10：搜菜点一下加上，
       //    同一道再点一下合成一行 2 份，宫保鸡丁在餐厅、柠檬茶在水吧，搜菜不分出品口）
       await page.getByTestId('table-order').click();
       await expect(page).toHaveURL(/\/crm\/dining\/order\?table=\d+/);
@@ -170,7 +170,7 @@ test.describe('S5 餐饮第二步 · 桌台', () => {
       const a1 = (await sessionOf(page, A1))!;
       expect(a1.amount).toBe(2 * HOT.price + TEA.price);
 
-      // ③ 厨房：出品单写着桌号；柠檬茶出餐（接口；8.3.23 起厨房出品是新版，档口屏、传菜口见 frontline-kitchen.spec.ts）
+      // ③ 厨房：出品单写着桌号；柠檬茶出餐（接口；8.3.24 起厨房出品是新版，档口屏、传菜口见 frontline-kitchen.spec.ts）
       const kitchen = await getJson<KitchenBoard>(page, '/api/kitchen');
       const mine = kitchen.items.filter((k) => k.tableSessionId === a1.id);
       expect(mine.map((k) => [k.name, k.tableName, k.tagCode, k.status]).sort()).toEqual([
@@ -340,7 +340,7 @@ test.describe('S5 餐饮第二步 · 桌台', () => {
       await relogin(page, 'xiaozhou');
       // 点单请求没到服务器（断网）：记在「结果待确认」
       await page.route('**/api/dining/tables/sessions/*/orders', (route) => route.abort('connectionreset'));
-      // 8.3.23 起点单是新版（店主 2026-12-03 QM10）：带着这一桌进来，搜菜点一下加上，下单
+      // 8.3.24 起点单是新版（店主 2026-12-03 QM10）：带着这一桌进来，搜菜点一下加上，下单
       const teaId = (await getJson<DiningMenu>(page, '/api/dining/menu')).dishes.find((d) => d.name === TEA.name)!.id;
       await page.goto(`/crm/dining/order?table=${s.id}`);
       await expect(page.getByTestId('order-target')).toContainText(`桌 ${B1}`);

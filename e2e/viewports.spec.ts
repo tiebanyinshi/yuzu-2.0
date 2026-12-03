@@ -193,7 +193,7 @@ test.describe('视口冒烟', () => {
     if (!tech.rules.enabled) expect((await page.request.put('/api/admin/technicians/rules', { data: { enabled: true } })).ok()).toBe(true);
     if (!dining.rules.enabled) expect((await page.request.put('/api/admin/dining/rules', { data: { enabled: true } })).ok()).toBe(true);
     try {
-      // 8.3.23 起点单、厨房出品是新版（店主 2026-12-03 QM10）
+      // 8.3.24 起点单、厨房出品是新版（店主 2026-12-03 QM10）
       await page.goto('/crm/dining');
       await expect(page.getByTestId('order-desk')).toBeVisible();
       await expect(page.getByTestId('order-cart')).toBeVisible();

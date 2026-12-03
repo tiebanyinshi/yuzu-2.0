@@ -1,7 +1,7 @@
 // 8.1.15《浴族系统需求汇总》块 B 浏览器验收（docs/DINING_V8115.md 第 8 节）：
 //   桌台：并台 → 附台不显示结账、核对时一组都勾上 → 主台一起结 → 两桌待清台 → 清台；维修（原因、预计时间）→ 历史 → 恢复；
 //   台账：退菜带责任岗位（接口）→ 旧地址 /dining/voids 跳到台账的「退菜」，写原因、怎么批的、责任岗位、退菜率。
-//   康美部只看得到水吧、果吧、只填房号找客人、厨房屏写「送到房」与整单备注的那一条是在旧版点单、厨房出品上测的，8.3.23 随旧版删了
+//   康美部只看得到水吧、果吧、只填房号找客人、厨房屏写「送到房」与整单备注的那一条是在旧版点单、厨房出品上测的，8.3.24 随旧版删了
 //   （店主 2026-12-03 QM10）；服务端的规矩见 tests/dining-v8115.test.ts、tests/dining-v8115-orders.test.ts。
 // 只在独立演示库跑（CI 的几套 seed 或 demo-prepare 都行）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
 // 专用菜品、档口、桌台（E2E 8115 开头）留着下次沿用；开始时把这两张桌收拾成空闲，结束时退菜、撤销来访，可重复执行。
@@ -183,7 +183,7 @@ test.describe('8.1.15 餐饮：桌台动作、台账退菜', () => {
     const visitId = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
     try {
       await send(page, 'post', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines: [{ itemId: await itemId(page, FRUIT.name), quantity: 1 }], expectedTotal: FRUIT.price });
-      // 退菜的对话框原来在旧版点单页上，8.3.23 随旧版删了（店主 2026-12-03 QM10）：这里用接口退，带责任岗位（没带责任岗位不能退的规矩见 tests/dining-v8115.test.ts；
+      // 退菜的对话框原来在旧版点单页上，8.3.24 随旧版删了（店主 2026-12-03 QM10）：这里用接口退，带责任岗位（没带责任岗位不能退的规矩见 tests/dining-v8115.test.ts；
       // 新版点单、平板上菜的退菜见 frontline-order / frontline-tablet.spec.ts）
       const fruitLine = (await getJson<{ lines: { id: number; name: string; status: string }[] }>(page, `/api/frontdesk/visits/${visitId}`)).lines.find(
         (l) => l.name === FRUIT.name && l.status === 'active',

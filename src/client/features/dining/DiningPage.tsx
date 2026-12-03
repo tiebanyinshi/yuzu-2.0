@@ -1,5 +1,5 @@
 // 餐饮（S5）：点单（挂到客人的手牌账单上，或点到桌台上）、桌台（不洗浴客人开台、单独结账）、厨房出品屏、沽清。
-// 8.3.20 起餐厅入口、沽清、吧台、上菜，8.3.23 起点单、厨房出品是新版（frontline/*DeskPage，在页签行下面画；docs/FRONTLINE_MERGE.md 第 4 节）。
+// 8.3.20 起餐厅入口、沽清、吧台、上菜，8.3.24 起点单、厨房出品是新版（frontline/*DeskPage，在页签行下面画；docs/FRONTLINE_MERGE.md 第 4 节）。
 // 功能关闭时（默认）主导航没有「餐饮」；直接打开地址时提示店主到后台开启。
 // 店员默认四页都有；后勤（厨房）只有厨房出品与沽清；只有点单权限的服务员在出品屏上只能「上菜」；
 // 收银（结账收款）能看桌台并结账。
@@ -51,12 +51,12 @@ export function DiningPage() {
   const hit = tab ? resolveDiningTab(tab) : { tab: tabs[0]!, old: false };
   const current = hit ? tabs.find((t) => t.key === hit.tab.key) : undefined;
   if (!current) return <Navigate to="/crm/dining" replace />;
-  // 旧版删了的（8.3.22 起餐厅入口、沽清，8.3.23 起点单、厨房出品，QM9、QM10）：<页签>-old 跳回原地址，查询参数照带（书签、站内通知里还有）
+  // 旧版删了的（8.3.23 起餐厅入口、沽清，8.3.24 起点单、厨房出品，QM9、QM10）：<页签>-old 跳回原地址，查询参数照带（书签、站内通知里还有）
   if (hit!.old && current.oldDeleted) return <Navigate to={{ pathname: diningTabPath(current.key), search, hash }} replace />;
   // 这一页画旧版吗：没换的页签、或者换了以后的 <页签>-old（换页的 PR 在下面挂新版）
   const showOld = current.impl === 'old' || hit!.old;
   // 不带页签：地址补成第一个能用的页签（查询参数照带；点单的落到点单，只有厨房出品的落到厨房出品）。
-  // 8.3.23 起点单是新版、页签一换就卸下，没下单的菜篮记在本标签页里，回来放回（orderDeskCart.ts）
+  // 8.3.24 起点单是新版、页签一换就卸下，没下单的菜篮记在本标签页里，回来放回（orderDeskCart.ts）
   const canonical = tab ? null : <Navigate to={{ pathname: diningTabPath(current.key), search, hash }} replace />;
 
   if (!session.dining) {

@@ -1,4 +1,4 @@
-// 8.3.23 · 点单照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 3 步、docs/FRONTLINE_ORDER.md 第 8 节）的纯逻辑：
+// 8.3.24 · 点单照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 3 步、docs/FRONTLINE_ORDER.md 第 8 节）的纯逻辑：
 // 常用口味点一下加上、再点去掉；离开再回来菜篮还在——记着的是谁的、过没过期、长得对不对，地址带了别的桌 / 客人不放回。
 import { describe, expect, it } from 'vitest';
 import { CART_KEEP_MS, hasNote, parseSaved, QUICK_NOTES, savedTargetOf, toggleNote, urlMatches, type CartLine, type SavedCart } from '../src/client/features/frontline/orderDeskCart';

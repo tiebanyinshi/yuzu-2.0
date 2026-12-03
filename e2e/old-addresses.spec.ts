@@ -1,7 +1,7 @@
 // 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与换过去的几页（8.3.18 客诉台账、柜况；8.3.19 休闲娱乐、泡池；8.3.20 餐厅入口、沽清、吧台、上菜）；
 // 旧版先能在「原地址-old」打开（以后换页时旧版搬去那里），侧栏的权限照原入口拦；餐饮认 <页签>-old，不带页签的落到第一个能用的页签。
 // 8.3.22 起旧版删了（店主 2026-12-03 QM9）：发卡台、收银台、柜况、客诉台账、休闲娱乐、泡池、餐厅入口、沽清的 -old 跳回原地址（查询参数照带），
-// 房态、钟房的 -old 照旧是旧版。8.3.23 起点单、厨房出品换进餐饮的原页签、旧版删了（QM10），-old 与 /crm/new/* 跳回原地址。
+// 房态、钟房的 -old 照旧是旧版。8.3.24 起点单、厨房出品换进餐饮的原页签、旧版删了（QM10），-old 与 /crm/new/* 跳回原地址。
 // 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
@@ -114,7 +114,7 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
       await expect(page.getByTestId('order-desk')).toBeVisible();
 
       // 8.3.20 餐饮第 1 步：餐厅入口、沽清换成新版（8.3.22 起旧版删了，-old 跳回原地址）；吧台、上菜是新页签（没有 -old）；取餐叫号不动
-      // 8.3.23 第 2、3 步：点单、厨房出品换成新版、旧版删了（QM10）
+      // 8.3.24 第 2、3 步：点单、厨房出品换成新版、旧版删了（QM10）
       const views: [string, RegExp, string][] = [
         ['/crm/dining/order', /\/crm\/dining\/order$/, 'order-desk'],
         ['/crm/dining/order-old?x=1', /\/crm\/dining\/order\?x=1$/, 'order-desk'],

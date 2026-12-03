@@ -3,7 +3,7 @@
 //   · GroupChips：这一处的小分类（果吧不分小类，不显示）；
 //   · SlotBadge：「餐厅 · 酒水」「果吧」。
 // 8.1.15（块 B3）：点单页只列有下单权限的出品口（allowed，不带为三处都列）。
-// 旧版点单页先弹出的三个大入口（OutletEntry）8.3.23 随旧版点单删了（QM9、QM10）。
+// 旧版点单页先弹出的三个大入口（OutletEntry）8.3.24 随旧版点单删了（QM9、QM10）。
 
 import type { ReactNode } from 'react';
 import { ChefHat, Citrus, CupSoda } from 'lucide-react';

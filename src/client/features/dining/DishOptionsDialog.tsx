@@ -1,5 +1,5 @@
 // 点单时选规格、做法、加料、套餐换菜的几个小函数（8.1.15 菜品管理，docs/DISHES_V8115.md 第 5 节；8.1.17 docs/DISHES_V8117.md 第 2、3 节）。
-// 原来这里还有旧版点单页的选做法对话框，8.3.23 随旧版点单删了（店主 2026-12-03 QM9、QM10）；新版点单的做法面板在
+// 原来这里还有旧版点单页的选做法对话框，8.3.24 随旧版点单删了（店主 2026-12-03 QM9、QM10）；新版点单的做法面板在
 // frontline/orderDeskPick.tsx，吧台、房态点单各有自己的，都用这里的几个函数。规矩（分组单选、必选、加价、可换）见 @shared/dishes。
 
 import { tierPrice, type PriceTier } from '@shared/catalog';

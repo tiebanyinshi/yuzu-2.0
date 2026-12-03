@@ -31,7 +31,7 @@ interface Device {
 }
 
 // 8.3.22 起旧版发卡台、收银台、沽清删了（店主 2026-12-03 QM9）：这三页的尺寸在 frontline-frontdesk / frontline-cashier / frontline-soldout.spec.ts
-// 8.3.23 起旧版点单、厨房出品删了（QM10）：点单是新版（这里看合成菜单的版面），选做法的面板、厨房屏的尺寸在 frontline-order / frontline-kitchen.spec.ts；
+// 8.3.24 起旧版点单、厨房出品删了（QM10）：点单是新版（这里看合成菜单的版面），选做法的面板、厨房屏的尺寸在 frontline-order / frontline-kitchen.spec.ts；
 // 点菜单在桌台详情里看（dining-tables）
 type PageKey =
   | 'shift'
@@ -1136,7 +1136,7 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await expect(page.getByTestId('workbench-coupon-issue')).toBeVisible();
     await expectFits(page);
   },
-  // 点单（8.3.23 起是新版，店主 2026-12-03 QM10）：上面一排三处、菜单是合成的菜（限量的写着还剩几份——带做法、加料的小炒黄牛肉也限量，
+  // 点单（8.3.24 起是新版，店主 2026-12-03 QM10）：上面一排三处、菜单是合成的菜（限量的写着还剩几份——带做法、加料的小炒黄牛肉也限量，
   // 剩几份先写；套餐写着含哪几样）→ 换水吧 → 换果吧；输入框与下单按钮在屏幕里
   'dining-order': async (page) => {
     await page.goto('/crm/dining/order');
