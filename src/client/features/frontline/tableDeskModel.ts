@@ -5,6 +5,7 @@
 import { TABLE_ZONES, type DiningRules, type PendingDish, type TableSessionDetail, type TablesBoard } from '@shared/dining';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { toHalfWidth } from '@shared/halfwidth';
+import { MP_CODE } from '@shared/mp';
 
 export type Tile = TablesBoard['tables'][number];
 export type Line = TableSessionDetail['lines'][number];
@@ -269,6 +270,20 @@ export const reasonProblem = (v: string): string | null => {
 
 /** 就地问一句在问别的（人数、桌号、原因……）时刷卡不读，提示这一句 */
 export const tableSwipePaused = (title: string) => `正在「${title}」，刷卡没有读；先回车或 Esc 结束这一步`;
+
+/**
+ * F5 第三步「称呼、会员」敲的（扫的）是什么：会员码（扫码盒扫的小程序会员码，16 或 19 位、8 或 9 开头，空格横线不算，同柚子查找框的 memberCodeOf）、
+ * 手机号 / 会员号（查会员）、别的当称呼（最多 16 字）；空的为 null（不改）
+ */
+export type MemberTerm = { kind: 'code'; code: string } | { kind: 'search'; q: string } | { kind: 'label'; label: string };
+export function memberTermOf(raw: string): MemberTerm | null {
+  const w = raw.trim();
+  if (!w) return null;
+  const code = w.replace(/[\s-]/g, '');
+  if (MP_CODE.test(code)) return { kind: 'code', code };
+  if (/^(\d{4,11}|[A-Za-z]{1,2}\d{3,})$/.test(w)) return { kind: 'search', q: w };
+  return { kind: 'label', label: w.slice(0, 16) };
+}
 
 /** 星POS 的交易参考号：6–20 位字母数字（照 demo、新版收银台） */
 export const POS_REF_RE = /^[0-9A-Za-z]{6,20}$/;

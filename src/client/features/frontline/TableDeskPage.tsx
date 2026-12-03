@@ -34,6 +34,7 @@ import { formatYuan } from '@shared/money';
 import type { MemberSummary } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
+import { memberByCode } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime, isTypingTarget } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
@@ -64,6 +65,7 @@ import {
   mainTagProblem,
   mainTagOf,
   matchTable,
+  memberTermOf,
   MOVE_WHY,
   NOTE_WORDS,
   PAY_MODE_TEXT,
@@ -664,21 +666,25 @@ export function TableDeskPage() {
     let memberId = detail?.member?.id ?? s.memberId ?? null;
     let who = '';
     if (payModeOf(t.area) === 'bill') {
+      // 会员码（8.3.24 照旧版 T-M27）：扫码盒扫进来很快，这一问不认刷卡（swipe: 'off'，同收银台记会员那一问），扫的字照常进框
       const v = await kit.askFor({
         title: `${t.name} · 称呼、会员`,
-        prompt: `称呼（王先生）或会员手机号 / 会员号（结账能用储值）；直接回车${s.memberName ? `保留会员 ${s.memberName}` : s.guestLabel ? `保留「${s.guestLabel}」` : '不登记'}`,
-        placeholder: '王先生 / 手机号 / 会员号',
+        prompt: `称呼（王先生）或会员手机号 / 会员号，或扫会员码（结账能用储值）；直接回车${s.memberName ? `保留会员 ${s.memberName}` : s.guestLabel ? `保留「${s.guestLabel}」` : '不登记'}`,
+        placeholder: '王先生 / 手机号 / 会员号 / 会员码',
         fallback: '',
+        swipe: 'off',
       });
       if (v === null) return;
+      const term = memberTermOf(v);
       const w = v.trim();
-      if (w && /^(\d{4,11}|[A-Za-z]{1,2}\d{3,})$/.test(w)) {
+      if (term && term.kind !== 'label') {
         if (!can('member.read')) return no('查会员要「查找与查看会员」权限', '可以只写称呼');
         let found: MemberSummary[];
         try {
-          found = await api.get<MemberSummary[]>(`/api/members?q=${encodeURIComponent(w)}`);
+          // 会员码照旧版查找框：yuzu 校验签名、时间、绑定、会员状态（过期、解绑、冻结写原因），再取这位会员
+          found = term.kind === 'code' ? [await memberByCode(term.code)] : await api.get<MemberSummary[]>(`/api/members?q=${encodeURIComponent(term.q)}`);
         } catch (e) {
-          return say('没查到会员', errorMessage(e), t.id, 'error');
+          return say(term.kind === 'code' ? '会员码没认出来' : '没查到会员', `${errorMessage(e)}；可以再按 F5 敲手机号`, t.id, 'error');
         }
         let m = found.length === 1 ? found[0]! : null;
         if (!found.length) return no(`没有找到会员「${w}」`, '可以再按 F5 只写称呼');
@@ -693,8 +699,8 @@ export function TableDeskPage() {
         }
         memberId = m.id;
         who = `会员 ${m.name}（${m.memberNo}）`;
-      } else if (w) {
-        label = w.slice(0, 16);
+      } else if (term) {
+        label = term.label;
         who = `称呼 ${label}`;
       }
     }
@@ -807,7 +813,8 @@ export function TableDeskPage() {
   }, [kit.ask, digitHold]);
   const onReader = (m: CardMessage) => toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
   useDeskCardSwipe<{ text: string; askText: string }>({
-    active: on && !!boardQ.data && !auth && panelFor === null && recordsId === null,
+    // 要扫别的码的那一问（会员码）不认，扫码盒打的字照常进框
+    active: on && !!boardQ.data && !auth && panelFor === null && recordsId === null && kit.ask?.swipe !== 'off',
     paused: kit.ask && !askingTag.current ? tableSwipePaused(kit.ask.title) : null,
     lookup: orderCardLookup(can),
     opKey: kit.ask ? `ask:${kit.ask.title}` : 'idle',

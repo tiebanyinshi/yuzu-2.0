@@ -1,6 +1,6 @@
 // 8.3.24 桌台新版照旧版补的（docs/FRONTLINE_TABLES.md 第 7 节，店主 D4/D5、QM10）的纯逻辑，不要数据库：
 // 拼台、挂账的单当成一张桌；这一页认哪几笔「结果待确认」、横幅「去处理」回到哪；单道菜的标记；结账时每桌的服务费 / 房费 / 低消说明；
-// 合并结账敲的桌号；券；分区的空闲、待清台、维修数。
+// 合并结账敲的桌号；券；分区的空闲、待清台、维修数；F5 会员那一问认会员码。
 import { describe, expect, it } from 'vitest';
 import {
   billTile,
@@ -17,7 +17,7 @@ import {
   sessionTableName,
   type ParkedBill,
 } from '../src/client/features/frontline/tableDeskBills';
-import { zoneStats, type Tile } from '../src/client/features/frontline/tableDeskModel';
+import { memberTermOf, zoneStats, type Tile } from '../src/client/features/frontline/tableDeskModel';
 import type { FrontdeskPendingOp } from '../src/client/features/frontdesk/pending';
 import type { CheckoutCouponOption } from '../src/shared/coupons';
 import type { PendingDish, TableCheckoutPreview, TableSessionDetail } from '../src/shared/dining';
@@ -328,5 +328,25 @@ describe('分区写空闲、待清台、维修各几桌（T-M24，照旧版分�
       table(4, 'D', { state: 'maintenance' }),
     ]);
     expect(z).toEqual({ busy: 1, guests: 3, pending: 2, amount: 3800, free: 1, dirty: 1, fix: 1 });
+  });
+});
+
+describe('F5 会员那一问：会员码、手机号 / 会员号、称呼（T-M27，照旧版查找框的 memberCodeOf）', () => {
+  it('扫进来的会员码：16 位 8 开头、19 位 9 开头，空格横线不算', () => {
+    expect(memberTermOf('8000123456789012')).toEqual({ kind: 'code', code: '8000123456789012' });
+    expect(memberTermOf(' 9000000123 456-789-012 ')).toEqual({ kind: 'code', code: '9000000123456789012' });
+  });
+  it('不是会员码的：手机号、后四位、会员号去查会员；位数不对、开头不对的不当会员码', () => {
+    expect(memberTermOf('13800138000')).toEqual({ kind: 'search', q: '13800138000' });
+    expect(memberTermOf('0012')).toEqual({ kind: 'search', q: '0012' });
+    expect(memberTermOf('M10023')).toEqual({ kind: 'search', q: 'M10023' });
+    // 16 位但 7 开头、17 位 8 开头：不是会员码，也不是手机号、会员号，当称呼
+    expect(memberTermOf('7000123456789012')).toEqual({ kind: 'label', label: '7000123456789012' });
+    expect(memberTermOf('80001234567890123')).toEqual({ kind: 'label', label: '8000123456789012' });
+  });
+  it('别的当称呼（最多 16 个字）；空着为不改', () => {
+    expect(memberTermOf('王先生')).toEqual({ kind: 'label', label: '王先生' });
+    expect(memberTermOf('一二三四五六七八九十一二三四五六七')).toEqual({ kind: 'label', label: '一二三四五六七八九十一二三四五六' });
+    expect(memberTermOf('   ')).toBeNull();
   });
 });
