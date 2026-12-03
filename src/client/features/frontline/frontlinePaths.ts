@@ -65,11 +65,12 @@ export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
   },
   // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节）
   clockroom: { kind: 'merge', newAt: '/crm/new/clockroom', orig: '/crm/clockroom', switched: false, oldPerm: ['technician.dispatch'] },
-  leisure: { kind: 'merge', newAt: '/crm/new/leisure', orig: '/crm/leisure', switched: false, oldPerm: ['room.operate'] },
+  // 8.3.19 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「休闲娱乐」「泡池」）
+  leisure: { kind: 'merge', newAt: '/crm/new/leisure', orig: '/crm/leisure', switched: true, oldPerm: ['room.operate'] },
   // 8.3.18 换过去（店主 2026-12-02：这两页不用补，QM2）
   complaints: { kind: 'merge', newAt: '/crm/new/complaints', orig: '/crm/complaints', switched: true, oldPerm: ['frontdesk.complaints'] },
   locker: { kind: 'merge', newAt: '/crm/new/lockers', orig: '/crm/lockers', switched: true, oldPerm: ['frontdesk.read'] },
-  pool: { kind: 'merge', newAt: '/crm/new/pool', orig: '/crm/pool', switched: false, oldPerm: ['technician.dispatch'] },
+  pool: { kind: 'merge', newAt: '/crm/new/pool', orig: '/crm/pool', switched: true, oldPerm: ['technician.dispatch'] },
 };
 
 export const FRONTLINE_PAGES: Readonly<Record<FrontlineKey, FrontlinePage>> = {

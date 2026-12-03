@@ -5,7 +5,11 @@
  *   1 A 泡池技师单独一队用柚子现成的「技师类型」：门店后台建「搓背·男汤」「搓背·女汤」，这一页按类型分队——
  *       类型名里带「男汤」的是男汤的一队，带「女汤」的是女汤的一队（一边可以有几队，各排各的，服务端 queueOrderOfKind 也是按类型排）；
  *   3 C 「点钟不动牌」是全店钟房规则的一项设置，要店主确认，这一页不改设置：照服务端现在的规则排位、只把规则写出来；
- *   5 C 价目表里建「泡池」分类、每项一个价，这一页只列这个分类，输首字母选。
+ *   5 C 价目表里建「泡池」分类、每项一个价，输首字母选。
+ *
+ * 店主 2026-12-02 新老页面合并（docs/FRONTLINE_MERGE.md 第 3 节「泡池」）改掉了两处：
+ *   · 项目不再只列「泡池」分类：价目表里「需要技师」的项目都能下（同旧版，服务端派钟也只收需要技师的），「泡池」分类排在前面；
+ *   · 男汤 / 女汤是两个常驻的按钮，不靠技师类型推：每一边下面是这一边的几队（poolStops 排成 Tab 轮着走的一串）。
  */
 import { AFTER_DESIGNATED_LABELS, AFTER_ROTATION_LABELS, type BoardSession, type BoardTechnician, type ClockroomRules } from '@shared/clockroom';
 import { tierPrice, type PriceTier } from '@shared/catalog';
@@ -73,9 +77,37 @@ export function rotationPick<T extends Pick<BoardTechnician, 'position' | 'skill
   return [...list].filter((t) => t.position !== null && isFree(t) && (!item || !canServe(t, item, tierByGrade))).sort((a, b) => a.position! - b.position!)[0] ?? null;
 }
 
-/** 这一边能做的泡池项目：价目表「泡池」分类（项目的分类或价目表分类叫「泡池」）、在用、性别不限或同性别 */
+/** 这一项是不是价目表「泡池」分类的（项目的分类或价目表分类叫「泡池」） */
+export const isPoolCategory = (i: Pick<ServiceItem, 'category' | 'catalogCategory'>) => i.category.trim() === POOL_CATEGORY || i.catalogCategory?.name.trim() === POOL_CATEGORY;
+
+/**
+ * 这一边能下的项目：在用、价目表里「需要技师」、性别不限或同性别（同旧版泡池；服务端派钟碰到不需要技师的会拒绝）。
+ * 「泡池」分类的排在前面（需求方 5 C 的意思留着：首字母提示、点选的按钮先列泡池项目），其余照价目表原来的先后
+ */
 export function poolItems(items: readonly ServiceItem[], side: PoolSide): ServiceItem[] {
-  return items.filter((i) => i.active && (i.category.trim() === POOL_CATEGORY || i.catalogCategory?.name.trim() === POOL_CATEGORY) && (!i.gender || i.gender === side));
+  const list = items.filter((i) => i.active && i.technicianRequired && (!i.gender || i.gender === side));
+  return [...list.filter(isPoolCategory), ...list.filter((i) => !isPoolCategory(i))];
+}
+
+/** Tab 轮着走的一站：一边的一队；那一边没有泡池的队时就是那一边本身（kind 为 null） */
+export interface PoolStop {
+  side: PoolSide;
+  kind: string | null;
+}
+/** 男汤、女汤各自的队排平成一串（男汤在前）：两边各一队时 Tab 就是男汤 ↔ 女汤；没建类型时 Tab 也能换边 */
+export function poolStops(queues: readonly PoolQueue[]): PoolStop[] {
+  return (['male', 'female'] as const).flatMap((side): PoolStop[] => {
+    const mine = queues.filter((q) => q.side === side);
+    return mine.length ? mine.map((q) => ({ side, kind: q.kind })) : [{ side, kind: null }];
+  });
+}
+/** 从现在这一站往前（delta 1）或往后（-1）走一站 */
+export function nextStop(stops: readonly PoolStop[], at: PoolStop, delta: number): PoolStop {
+  const i = Math.max(
+    0,
+    stops.findIndex((s) => s.side === at.side && s.kind === at.kind),
+  );
+  return stops[(i + delta + stops.length) % stops.length] ?? at;
 }
 
 /** 敲的字对上哪几项：名字完全一样的先；再按名字、拼音首字母、价目表编号（cb → 搓背） */
