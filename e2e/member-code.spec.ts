@@ -1,6 +1,7 @@
 // 前台查找框接小程序会员码（v0.7.25，docs/MINIPROGRAM.md MP9）浏览器验收：
-//   扫码盒把会员码（16 或 19 位、8 或 9 开头）扫进会员工作台、接待对话框、桌台开台的查找框，yuzu 在本机校验后直接打开 / 选上那位会员；
+//   扫码盒把会员码（16 或 19 位、8 或 9 开头）扫进会员工作台、桌台开台的查找框，yuzu 在本机校验后直接打开 / 选上那位会员；
 //   门店系统没配会员码（没有 MP_CODE_SECRET，浏览器验收的环境就是这样）时写明原因、让客人报手机号，不当成手机号去搜。
+// 8.3.22 起旧版发卡台删了（店主 2026-12-03 QM9）：在旧版接待对话框里测的扫会员码随之删掉（新版发卡台不补扫会员码，FRONTLINE_MERGE.md 第 3 节）。
 // 校验通过的路径（签名、时间、绑定）由小程序线的会员码用例覆盖；这里核对页面认得出会员码、出错时写明原因。
 // 同一个码先认出过、之后失效（过期、解绑）再扫（测试会话预检 a040d79）：每次扫都重新校验，不拿上一次成功的结果选人、不清空查找框，
 // 校验期间回车、点选都选不到人；校验结果用 page.route 模拟（第一次认出演示会员，之后都是过期）。
@@ -131,47 +132,6 @@ test.describe('会员码', () => {
       await expect(search).toHaveValue(expiredFirst);
       await expect(page).toHaveURL(selected(han.id));
       expect(expiredCalls()).toBe(1);
-    } finally {
-      await page.unrouteAll({ behavior: 'ignoreErrors' });
-    }
-  });
-
-  test('接待发牌：同一个码先选上、换人后失效再扫，写明原因、保留查找框，不选回上一次的会员；第一次就过期的写明原因', async ({ page }) => {
-    await login(page, 'xiaozhou');
-    const qiao = await demoMember(page, QIAO_PHONE);
-    const code = '8000003357924680';
-    const expiredFirst = '9000000004246813579';
-    const calls = await mockCode(page, code, qiao);
-    const expiredCalls = await mockCode(page, expiredFirst, null);
-    try {
-      await page.goto('/crm/frontdesk-old');
-      await expect(page.getByTestId('tag-board')).toBeVisible();
-      await page.keyboard.press('F2');
-      const dialog = page.getByRole('dialog', { name: '接待发牌' });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole('radiogroup', { name: '客人类型' }).getByRole('radio', { name: '会员' }).click();
-      const search = dialog.getByLabel('查找会员');
-
-      // ① 第一次扫：直接选上乔木
-      await search.fill(code);
-      await expect(dialog.getByTestId('checkin-member')).toContainText('乔木');
-      // ② 换人，再扫同一个码（这次过期）：写明原因、查找框留着码、没有选上会员
-      await dialog.getByTestId('checkin-member').getByRole('button', { name: '换人' }).click();
-      await expect(dialog.getByTestId('checkin-member')).toHaveCount(0);
-      await search.fill(code);
-      await expect(dialog.getByTestId('checkin-member-code-error')).toHaveText(EXPIRED);
-      await expect(search).toHaveValue(code);
-      await expect(dialog.getByTestId('checkin-member')).toHaveCount(0);
-      expect(calls()).toBe(2);
-
-      // ③ 对照：第一次就过期的码
-      await search.fill(expiredFirst);
-      await expect(dialog.getByTestId('checkin-member-code-error')).toHaveText(EXPIRED);
-      await expect(search).toHaveValue(expiredFirst);
-      await expect(dialog.getByTestId('checkin-member')).toHaveCount(0);
-      expect(expiredCalls()).toBe(1);
-      await page.keyboard.press('Escape');
-      await expect(dialog).toHaveCount(0);
     } finally {
       await page.unrouteAll({ behavior: 'ignoreErrors' });
     }

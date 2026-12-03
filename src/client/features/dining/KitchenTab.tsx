@@ -1,4 +1,4 @@
-// 厨房出品屏（KDS）与沽清。
+// 厨房出品屏（KDS）。沽清的旧版（LimitsTab）8.3.22 删了（QM9），新版是 frontline/SoldoutDeskPage。
 // 出品屏：待做 → 制作中 → 已出餐（待上菜）三列，按下单先后；下单超过规定分钟还没出餐标红，催过的标出次数。
 // 每个操作都带上页面看到的状态，连点两下或别人刚改过时服务端拒绝（DISH_CHANGED），不会多走一步。
 // 只有点单权限的服务员只能「上菜」与撤回上菜；开始做、出餐、沽清要厨房的岗位。
@@ -8,27 +8,14 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { BellRing, ChefHat, CircleCheckBig, Flame, Undo2 } from 'lucide-react';
-import {
-  allDiningSlots,
-  diningOutletsOf,
-  KITCHEN_STATUS_LABELS,
-  kitchenElapsed,
-  slotLabel,
-  type DiningOutlet,
-  type KitchenBoard,
-  type KitchenItem,
-  type KitchenPartItem,
-  type MenuDish,
-} from '@shared/dining';
+import { KITCHEN_STATUS_LABELS, kitchenElapsed, type KitchenBoard, type KitchenItem, type KitchenPartItem } from '@shared/dining';
 import { partsText } from '@shared/dishes';
 import { api, errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
-import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Input, Notice, SectionTitle, Skeleton } from '../../components/ui';
-import { kitchenKey, tablesKey, menuKey, useKitchenBoard, useServerNow } from './queries';
-import { OutletFilter } from './slots';
+import { Badge, Button, Card, Notice, SectionTitle, Skeleton } from '../../components/ui';
+import { kitchenKey, tablesKey, useKitchenBoard, useServerNow } from './queries';
 import { kitchenCards, PartTicket, PartTicketsLine } from './KitchenParts';
 import { DishFlagBadges } from './DishFlags';
 import { PrintButton } from '../print/PrintButton';
@@ -371,150 +358,6 @@ function Ticket({ k, now, warnMinutes, showStation, children }: { k: KitchenItem
         )}
         <span className="flex flex-1 flex-wrap justify-end gap-1.5">{children}</span>
       </div>
-    </div>
-  );
-}
-
-/** 沽清：今天某道菜还剩几份（0 为沽清）；不限量就是没有限制 */
-export function LimitsTab() {
-  const qc = useQueryClient();
-  const toast = useToast();
-  const board = useKitchenBoard(30_000);
-  const [editing, setEditing] = useState<{ id: number; value: string } | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
-  const [restoring, setRestoring] = useState(false);
-  const restoreAll = async () => {
-    setRestoring(true);
-    try {
-      const r = await api.post<{ restored: number; board: KitchenBoard }>('/api/kitchen/limits/restore-all', {});
-      qc.setQueryData(kitchenKey, r.board);
-      void qc.invalidateQueries({ queryKey: menuKey });
-      toast({ tone: 'success', title: r.restored ? `已恢复 ${r.restored} 道` : '没有要恢复的' });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setRestoring(false);
-    }
-  };
-  /** 沽清列表按点单分类（8.1.7，CF7）：全部 / 餐厅 / 水吧 / 果吧 */
-  const [outlet, setOutlet] = useState<DiningOutlet | null>(null);
-  const d = board.data;
-  if (board.error && !d) return <Notice tone="error" title={errorMessage(board.error)} className="m-6" />;
-  if (!d) return <Skeleton className="m-6 h-64" />;
-
-  const save = async (dish: MenuDish, remaining: number | null) => {
-    setBusy(dish.id);
-    try {
-      qc.setQueryData(kitchenKey, await api.put<KitchenBoard>(`/api/kitchen/limits/${dish.id}`, { remaining }));
-      void qc.invalidateQueries({ queryKey: menuKey });
-      setEditing(null);
-      toast({ tone: 'success', title: remaining === null ? `「${dish.name}」不限量` : remaining === 0 ? `「${dish.name}」已沽清` : `「${dish.name}」今天限量 ${remaining} 份` });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  // 按点单分类分组（餐厅 → 餐饮、酒水；水吧 → 手作饮料、糖水、调酒；果吧），出品档口写在每道菜旁边（8.1.7，CF7）
-  const groups = allDiningSlots(diningOutletsOf(d.rules))
-    .filter((sl) => !outlet || sl.outlet === outlet)
-    .map((sl) => [slotLabel(sl), d.dishes.filter((x) => x.outlet === sl.outlet && x.group === sl.group)] as [string, MenuDish[]])
-    .filter(([, list]) => list.length > 0);
-  const counts: Partial<Record<DiningOutlet | 'all', number>> = { all: d.dishes.length };
-  for (const x of d.dishes) counts[x.outlet] = (counts[x.outlet] ?? 0) + 1;
-  const soldOut = d.dishes.filter((x) => x.remaining === 0).length;
-  const limited = d.dishes.filter((x) => x.remaining !== null && x.remaining > 0).length;
-
-  return (
-    <div className="mx-auto max-w-[1080px] space-y-4 px-5 py-5 md:px-7" data-testid="limits">
-      <div className="flex flex-wrap items-center gap-3">
-        <p className="min-w-0 flex-1 text-[13px] text-ink-3">
-          营业日 {d.businessDate}：已沽清 {soldOut} 道，限量 {limited} 道。沽清 = 这道菜今天卖完、不再接单；只管今天，换了营业日自动恢复不限量。
-        </p>
-        {/* 8.2.30（CM-17）：开市一键把今天的沽清、限量全部取消 */}
-        {soldOut + limited > 0 && (
-          <Button size="sm" variant="secondary" loading={restoring} onClick={() => void restoreAll()} data-testid="limits-restore-all">
-            全部恢复
-          </Button>
-        )}
-      </div>
-      {d.dishes.length > 0 && <OutletFilter value={outlet} onChange={setOutlet} counts={counts} testPrefix="limits" />}
-      {d.dishes.length === 0 ? (
-        <Card className="px-4 py-8 text-center text-[13px] text-ink-3">还没有进厨房的菜</Card>
-      ) : groups.length === 0 ? (
-        <Card className="px-4 py-8 text-center text-[13px] text-ink-3" data-testid="limits-empty">
-          这里还没有菜。店主在「后台 → 餐饮 → 出品档口与菜品」里给菜选点单分类。
-        </Card>
-      ) : (
-        groups.map(([name, list]) => (
-          <Card key={name} className="p-4" data-testid={`limits-group-${name}`}>
-            <SectionTitle>{name}</SectionTitle>
-            <ul className="mt-2 divide-y divide-line/70">
-              {list.map((dish) => {
-                const edit = editing?.id === dish.id ? editing : null;
-                const n = edit ? Number(edit.value) : NaN;
-                const valid = !!edit && edit.value.trim() !== '' && Number.isInteger(n) && n >= 0 && n <= 9999;
-                return (
-                  <li key={dish.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5" data-testid={`limit-${dish.name}`}>
-                    <span className="min-w-[120px] flex-1 text-[14px] font-semibold">
-                      {dish.name}
-                      <span className="ml-2 text-[12px] font-normal text-ink-4">{dish.stationName}</span>
-                    </span>
-                    <Money cents={dish.price} className="text-[13px] text-ink-3" />
-                    {dish.remaining === null ? <Badge>不限量</Badge> : dish.remaining === 0 ? <Badge tone="clay">已沽清</Badge> : <Badge tone="yuzu">剩 {dish.remaining} 份</Badge>}
-                    {edit ? (
-                      <span className="flex items-center gap-1.5">
-                        <Input
-                          type="number"
-                          inputMode="numeric"
-                          min={0}
-                          max={9999}
-                          value={edit.value}
-                          onChange={(e) => setEditing({ id: dish.id, value: e.target.value })}
-                          className="num h-9 w-24"
-                          aria-label={`${dish.name} 今天还剩几份`}
-                          data-autofocus
-                          data-testid={`limit-input-${dish.name}`}
-                        />
-                        <span className="text-[13px] text-ink-3">份</span>
-                        <Button size="sm" variant="primary" disabled={!valid} loading={busy === dish.id} onClick={() => void save(dish, n)} data-testid={`limit-save-${dish.name}`}>
-                          保存
-                        </Button>
-                        <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
-                          取消
-                        </Button>
-                      </span>
-                    ) : (
-                      <span className="flex items-center gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={busy !== null}
-                          onClick={() => setEditing({ id: dish.id, value: dish.remaining ? String(dish.remaining) : '' })}
-                          data-testid={`limit-set-${dish.name}`}
-                        >
-                          限量
-                        </Button>
-                        {dish.remaining !== 0 && (
-                          <Button size="sm" variant="danger" loading={busy === dish.id} disabled={busy !== null} onClick={() => void save(dish, 0)} data-testid={`limit-soldout-${dish.name}`}>
-                            沽清
-                          </Button>
-                        )}
-                        {dish.remaining !== null && (
-                          <Button size="sm" variant="ghost" loading={busy === dish.id} disabled={busy !== null} onClick={() => void save(dish, null)} data-testid={`limit-clear-${dish.name}`}>
-                            不限
-                          </Button>
-                        )}
-                      </span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </Card>
-        ))
-      )}
     </div>
   );
 }

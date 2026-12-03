@@ -1,5 +1,10 @@
 # 变更记录
 
+## v8.3.22 · 新老页面合并第五步：房态、钟房换新，旧版直接删（进行中）
+
+- 房态、钟房补齐 `docs/FRONTLINE_MERGE.md` 第 3 节勾选的项后一起换成新版，旧版直接删、不留 `-old`（店主 2026-12-03 QM9、QM10）；8.3.18–8.3.21 已搬去 `-old` 的 8 页（发卡台、收银台、柜况、客诉台账、休闲娱乐、泡池、餐厅入口、沽清）一起删。
+- v8.3.21 的发版记录：`docs/releases/v8.3.21.md`。
+
 ## v8.3.21 · 新老页面合并第四步：发卡台、收银台换新
 
 - **发卡台** `/crm/frontdesk`、**收银台** `/crm/cashier` 换成新版（`frontlinePaths.ts` 两格 `switched: true`），旧版搬到 `/crm/frontdesk-old`、`/crm/cashier-old` 留两周；`/crm/new/frontdesk`、`/crm/new/cashier` 带着查询参数跳过来；进入权限照原入口（「查看在店手牌与手牌账单」）。两页一起换：发卡台去掉的在店改票种、收退押金、明细转手牌、F9 进收款由收银台做（`docs/FRONTLINE_MERGE.md` 第 3、5 节）。
@@ -10,6 +15,7 @@
 - 用例：旧版的 42 份浏览器用例改去 `-old`；`e2e/frontline-frontdesk.spec.ts`、`e2e/frontline-cashier.spec.ts` 按原地址打开，补了换页、权限与各补项的断言；`e2e/old-addresses.spec.ts`、`tests/old-addresses.test.ts` 加了这两页。
 - 触屏点按热区：带 `tap` 的元素外扩热区要自己是定位元素；收银台团队手牌的「这次结这张」勾选框、班次跨营业日提醒的关闭键没有，在平板与收银机触屏上盖住了整块（点明细行点到勾选框），这两处和别处同样的 9 处补上 `relative`。
 - 店主 2026-12-03：开发侧不再开子代理自审，审查交给 Codex 审查与安全审查（`docs/REVIEW.md` 第 3、5 节，`AGENTS.md`、`GEMINI.md`、`.claude/skills/yuzu-review` 跟着改）；新老页面合并剩下的分三次做完、旧版直接删不留 `-old`（`docs/PENDING_DECISIONS.md` QM9、QM10，`docs/FRONTLINE_MERGE.md`）。
+- 店主 2026-12-03：本地只跑秒级、快测和这次新写的用例，全量交给 CI，全仓都这样、高风险也一样（Z12，`docs/TESTING.md` 第 4 节，`AGENTS.md`、`docs/REVIEW.md` 跟着改）；收银台测试提需 I01–I24 排在 8.3.24 之后（QM11）。
 - 服务端、迁移、高风险目录：没有动。
 - v8.3.20 的发版记录：`docs/releases/v8.3.20.md`。
 

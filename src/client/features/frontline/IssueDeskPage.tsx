@@ -7,9 +7,9 @@
  * 文件分工：这一页留状态、处理函数、全页按键和整体布局；纯数据和纯函数在 issueDeskModel，「这一单」的画面在 IssueDeskOrder，「在店客人」的画面和客人卡上的动作在 IssueDeskGuests。
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { FrontlineLinks } from './FrontlineNav';
-import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 import { areaLabel, areaStatuses } from '@shared/desk-areas';
 import type { CashierMemberHit } from '@shared/cashier-member';
 import { isFreeTicket } from '@shared/checkout';
@@ -39,10 +39,9 @@ import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { useToast } from '../../components/Toast';
 import { useAsk } from './deskKit';
 import { defaultSwipeTarget, restoreField, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
-import { ChecksDialog } from '../frontdesk/FrontdeskPage';
 import { IssueDeskGroups, IssueDeskGuestCard, IssueDeskTodos, guestCardActs } from './IssueDeskGuests';
 import { IssueDeskAreas, IssueDeskInput, IssueDeskOrder } from './IssueDeskOrder';
-import { FindGuestDialog } from '../frontdesk/ToolDialogs';
+import { ChecksDialog, FindGuestDialog } from '../frontdesk/ToolDialogs';
 import { RiskAlertsDialog } from '../frontdesk/guest';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
 import {
@@ -862,11 +861,8 @@ export function IssueDeskPage() {
           return setTodoOpen((x) => !x);
         }
         if (!k) return toast({ tone: 'info', title: '这一页的快捷键', body: KEYS.map((x) => `${x.key} ${x.name}`).join('　') });
-        return toast({
-          tone: 'info',
-          title: k.st === 'wait' ? `「${k.name}」暂未开放` : `「${k.name}」新版暂未开放`,
-          body: k.st === 'wait' ? undefined : '先点页头的「旧版发卡台」去做',
-        });
+        // 8.3.22 起旧版删了（QM9）：没接上的键只说暂未开放，不再叫去旧版
+        return toast({ tone: 'info', title: `「${k.name}」暂未开放` });
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
@@ -1083,9 +1079,6 @@ export function IssueDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to={LEGACY_PATHS.frontdesk} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="issue-old">
-          旧版发卡台
-        </NavLink>
         <FrontlineLinks current="frontdesk" />
         {stats && <IssueDeskStats stats={stats} />}
         <span className="ml-auto flex flex-wrap items-center gap-1.5" data-testid="issue-tools">

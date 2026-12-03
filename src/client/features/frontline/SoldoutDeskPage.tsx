@@ -13,7 +13,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink } from 'react-router';
+import { Navigate } from 'react-router';
 import type { DiningOutlet, KitchenBoard, MenuDish } from '@shared/dining';
 import { diningOutletsOf } from '@shared/dining';
 import { windowsText } from '@shared/dining-v8139';
@@ -29,7 +29,6 @@ import { kitchenKey, menuKey, useDiningOutlets, useKitchenBoard } from '../dinin
 import { OutletFilter } from '../dining/slots';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
-import { LEGACY_PATHS } from './frontlinePaths';
 import { effectText, findDishes, groupBySlot, loadOutlet, MAX_REMAINING, orderDishes, parseInput, qtyProblem, remainingText, restoreSummary, saveOutlet, slotText } from './soldoutDeskModel';
 
 /** 底部那一排键（照 demo；demo 的 F8「演示：换营业日」是演示用的，不做：营业日到点自动换） */
@@ -354,9 +353,6 @@ export function SoldoutDeskPage() {
               <span className="hidden sm:contents">
                 <FrontlineLinks current="soldout" />
               </span>
-              <NavLink to={LEGACY_PATHS.soldout} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="soldout-old">
-                旧版沽清
-              </NavLink>
             </span>
           </div>
           <div className="shrink-0 space-y-2 border-b border-line px-4 py-2">

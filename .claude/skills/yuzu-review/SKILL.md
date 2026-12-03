@@ -11,14 +11,14 @@ description: 柚子 yuzu 交 PR 前的验证与处理审查意见：写完一块
 
 ```bash
 node scripts/review-tier.mjs     # 快审 / 标准 / 深审，以及依据
-npm run test:plan                # 照「本机照着跑」的命令跑完；高风险就是 AGENTS.md 的整条门禁
+npm run lint && npm run test:unit && npm run test:quick   # 再加这次新写的用例；整条门禁、浏览器全量交给 CI（店主 2026-12-03）
 ```
 
 把跑了哪些命令、结果如何记下来，第 3 步写进 PR 说明。只说「做完了」不算。
 
 ## 2. 不开子代理自审
 
-店主 2026-12-03：审查交给 Codex 审查与安全审查，开发侧不再开全新上下文的子代理审 diff（三档都一样）。测试计划跑完、CI 绿了就改成待审。
+店主 2026-12-03：审查交给 Codex 审查与安全审查，开发侧不再开全新上下文的子代理审 diff（三档都一样）。第 1 步跑完、CI 绿了就改成待审。
 
 ## 3. 开 PR
 

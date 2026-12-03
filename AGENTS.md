@@ -45,7 +45,7 @@
 - 高风险：`src/server/migrations/`、`src/server/modules/wallet*.ts`、`src/server/modules/frontdesk/**`、`src/server/modules/shifts.ts`、`src/server/modules/settlement.ts`、`src/server/auth/**`、`src/server/lib/idempotency.ts`、`src/server/lib/fences.ts`、`src/shared/permissions.ts`、`src/shared/money.ts`、`src/shared/deduction.ts`、`scripts/*.sh`、`.github/workflows/**`
 - 禁改：`miniprogram/`、`src/gateway/`、`src/server/modules/mp/`、`src/client/features/mp/`、`src/shared/mp.ts`、`src/client/public/concierge/ocr/`
 
-写代码途中只跑秒级的（`npm run lint`、`npm run test:unit`）；写完一块跑快测；交 PR 前照 `npm run test:plan` 列的跑（改到高风险的文件就是上面整条门禁）。CI 在 PR 上按改动与风险挑、main 每次合并全量，测试 AI 验收用 `node scripts/test-plan.mjs --base <上一版本标签> --head <SHA>` 定必测范围（店主 2026-11-20，`docs/TESTING.md` 第 6 节）。高风险目录的改动要独立审查（Codex）；禁改的是小程序线的目录（主线不改）与按清单核对摘要的第三方文件；已发布的迁移文件不改（见下「开发约定」）。
+写代码途中只跑秒级的（`npm run lint`、`npm run test:unit`）；写完一块跑快测；交 PR 前本地只跑秒级、快测和这次新写的用例，整条门禁与浏览器全量交给 CI，改到高风险的文件也一样（店主 2026-12-03，`docs/TESTING.md` 第 4 节）。CI 在 PR 上按改动与风险挑、main 每次合并全量，测试 AI 验收用 `node scripts/test-plan.mjs --base <上一版本标签> --head <SHA>` 定必测范围（店主 2026-11-20，`docs/TESTING.md` 第 6 节）。高风险目录的改动要独立审查（Codex）；禁改的是小程序线的目录（主线不改）与按清单核对摘要的第三方文件；已发布的迁移文件不改（见下「开发约定」）。
 
 演示库准备、自检、迁移风险检查等其余命令在 [`docs/COMMANDS.md`](docs/COMMANDS.md)；演示数据的固定预期结果在 `src/server/demo/*-expected.json`。
 

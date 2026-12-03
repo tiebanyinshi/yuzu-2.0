@@ -1,12 +1,19 @@
 // 手牌管理（店主 2026-11-24，docs/FRONTDESK_TAGS_V8127.md）的浏览器验收：
 //   ① 管理 → 手牌 →「批量添加与导入」：按规则（数量、起始号码、位数、前缀、排除尾数 4 和 7）预览，再添加，号码不重、不含尾数 4 / 7；
-//   ② 手牌池点一张：标「维修中」带说明 → 手牌池里换色；前台看板上同色、点了提示换一张；改回正常 → 前台照常是空闲；
+//   ② 手牌池点一张：标「维修中」带说明 → 手牌池里换色、前台看板接口里是维修中；改回正常 → 前台照常是空闲；
 //   ③ 改牌号；删除要勾确认，删了的手牌池里没有了。
 // 依赖演示数据（值班经理 zhangjl，密码 yuzu2026）。每次用一个新的号段（前缀 ZQ、起始号码随机），做完把建的牌都删掉；只在门店电脑尺寸执行。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
+
+/** 前台看板接口里的这张牌 */
+async function boardTag(page: Page, code: string) {
+  const res = await page.request.get('/api/frontdesk/board');
+  expect(res.ok(), await res.text()).toBe(true);
+  return ((await res.json()) as { tags: { code: string; serviceStatus: string; visit: unknown }[] }).tags.find((t) => t.code === code);
+}
 
 async function login(page: Page, username: string) {
   await page.goto('/login');
@@ -68,12 +75,8 @@ test.describe('手牌管理', () => {
       await expect(dialog).toHaveCount(0);
       await expect(page.getByTestId(`admin-tag-${first}`)).toHaveAttribute('data-service', 'repair');
 
-      await page.goto('/crm/frontdesk-old');
-      const tile = page.getByTestId(`tag-${first}`);
-      await expect(tile).toHaveAttribute('data-state', 'repair');
-      await tile.click();
-      await expect(page.getByText(`手牌 ${first} 维修中，请换一张`)).toBeVisible();
-      await expect(page.getByRole('dialog')).toHaveCount(0);
+      // 前台看板上是维修中（原来在旧版发卡台的手牌板上点一下看提示，8.3.22 随旧版删了，店主 2026-12-03 QM9；发不出去的规则见 tests/hand-tag-manage.test.ts）
+      expect((await boardTag(page, first))?.serviceStatus).toBe('repair');
 
       // 恢复正常 → 前台空闲
       await page.goto('/admin/tags/pool');
@@ -86,8 +89,7 @@ test.describe('手牌管理', () => {
         .click();
       await service2.getByTestId('tag-service-save').click();
       await expect(page.getByTestId(`admin-tag-${first}`)).toHaveAttribute('data-service', 'normal');
-      await page.goto('/crm/frontdesk-old');
-      await expect(page.getByTestId(`tag-${first}`)).toHaveAttribute('data-state', 'free');
+      expect(await boardTag(page, first)).toMatchObject({ serviceStatus: 'normal', visit: null });
 
       // ③ 改牌号
       const renamed = `ZQ${String(start + 900).padStart(4, '0')}`;
