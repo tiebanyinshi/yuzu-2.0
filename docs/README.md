@@ -189,6 +189,14 @@
 - [`YUZU_REQ_V8115.md`](YUZU_REQ_V8115.md)：8.1.15 追加 ·《浴族系统需求汇总》：对照现状与做法
 - [`YUZU_REQ_V8117.md`](YUZU_REQ_V8117.md)：8.1.17 ·《浴族系统需求汇总》整体样式与没做完的部分
 - [`YUZU_REQ_V820.md`](YUZU_REQ_V820.md)：8.1.15–8.1.18 回测整改（《浴族系统 8.1.15–8.1.18 回测问题汇总与 PR 拆分》）
+- [`requests/20261202-cashier/01-business.md`](requests/20261202-cashier/01-business.md)：2026-12-02 收银台测试提需：业务需求整理
+- [`requests/20261202-cashier/02-engineering.md`](requests/20261202-cashier/02-engineering.md)：2026-12-02 收银台测试提需：工程需求文档
+- [`requests/20261202-cashier/03-admin.md`](requests/20261202-cashier/03-admin.md)：2026-12-02 收银台测试提需：后台调整需求清单
+- [`requests/20261202-cashier/HANDOFF.md`](requests/20261202-cashier/HANDOFF.md)：交接：2026-12-02 收银台测试提需（需求整理 → 开发）
+- [`requests/20261202-cashier/demo/src/BRIEF.md`](requests/20261202-cashier/demo/src/BRIEF.md)：评审页 demo 的做法（给做 demo 的助手）
+- [`requests/20261202-cashier/original.md`](requests/20261202-cashier/original.md)：汤泉收银系统开发需求文档
+- [`requests/FLOWS.md`](requests/FLOWS.md)：三条基准流程（店主 2026-12-02 定）
+- [`requests/README.md`](requests/README.md)：业务提需整理（2026-12-02 起）
 
 ## 部署、发版与环境
 
