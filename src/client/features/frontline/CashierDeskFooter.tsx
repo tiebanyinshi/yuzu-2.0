@@ -296,6 +296,7 @@ export function CashierDeskCheckout({
   nextGuest,
   cmdUnreturned,
   setRecordsId,
+  viewCheckout,
   paying,
   op,
   pay,
@@ -331,6 +332,8 @@ export function CashierDeskCheckout({
   nextGuest: () => void;
   cmdUnreturned: (detail: CheckoutDetail) => Promise<void>;
   setRecordsId: (id: number | null) => void;
+  /** 打开的手牌已结账：去历史账单里看那张结账单；没有结账单是 null */
+  viewCheckout: (() => void) | null;
   paying: boolean;
   op: ReturnType<typeof useFrontdeskOp<CheckoutDetail>>;
   pay: ReturnType<typeof usePayRows>;
@@ -494,16 +497,18 @@ export function CashierDeskCheckout({
         <>
           <div className="mb-2 flex items-end justify-between gap-3">
             <span className="text-[12.5px] text-ink-3">
-              {!v || !open
-                ? '还没打开手牌'
-                : mates.length > 1
-                  ? payIds.length < mates.length
-                    ? `本次结账 · 手牌 ${mates
-                        .filter((m) => payIds.includes(m.visitId))
-                        .map((m) => m.tagCode)
-                        .join('、')}`
-                    : '团队应收'
-                  : '应收'}
+              {v && !open && viewCheckout
+                ? '这张手牌已结账'
+                : !v || !open
+                  ? '还没打开手牌'
+                  : mates.length > 1
+                    ? payIds.length < mates.length
+                      ? `本次结账 · 手牌 ${mates
+                          .filter((m) => payIds.includes(m.visitId))
+                          .map((m) => m.tagCode)
+                          .join('、')}`
+                      : '团队应收'
+                    : '应收'}
             </span>
             {v && open && dueShown !== null && (
               <span data-testid="checkout-due">
@@ -512,9 +517,15 @@ export function CashierDeskCheckout({
             )}
           </div>
           {block && v && open && <p className="mb-2 text-[12.5px] font-semibold text-clay">{block}</p>}
-          <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={startPay} disabled={!v || !open} data-testid="checkout-start">
-            结账 <Kbd>F12</Kbd>
-          </Button>
+          {v && !open && viewCheckout ? (
+            <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={viewCheckout} data-testid="checkout-view">
+              看结账单 <Kbd>Enter</Kbd>
+            </Button>
+          ) : (
+            <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={startPay} disabled={!v || !open} data-testid="checkout-start">
+              结账 <Kbd>F12</Kbd>
+            </Button>
+          )}
         </>
       )}
     </div>

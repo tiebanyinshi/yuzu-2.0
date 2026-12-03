@@ -14,6 +14,7 @@ import { AskPanel, type useAsk } from './deskKit';
 import { areaKey, areaText, byCode, KEYS, SEXES, type IssueMember, type IssuePlan, type Sex, type View } from './issueDeskModel';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { ReaderStatusLine, type CardMessage } from '../frontdesk/TagCardInput';
+import { IssueDeskBoard } from './IssueDeskBoard';
 import type { useBoard, useTicketTypes } from '../frontdesk/queries';
 
 /** 左上：手牌区域（区域 / 手牌两个视图） */
@@ -35,6 +36,8 @@ export function IssueDeskAreas({
   mine,
   now,
   sense,
+  cardId,
+  companions,
 }: {
   board: ReturnType<typeof useBoard>;
   tags: BoardTag[];
@@ -53,6 +56,9 @@ export function IssueDeskAreas({
   mine: Set<string>;
   now: number;
   sense: (raw: string) => Promise<unknown>;
+  /** 客人卡开着的那一位、和他同一组的：「全部」页签的手牌板上描边 */
+  cardId: number | null;
+  companions: ReadonlySet<number>;
 }) {
   // 男宾的区排前面（和区域视图、人数格的顺序一样）；每个分区里照推荐顺序
   const shownAreas = [...areas.filter((a) => a.zone === 'male'), ...areas.filter((a) => a.zone === 'female')];
@@ -62,8 +68,9 @@ export function IssueDeskAreas({
     const list = tags.filter((t) => t.zone === z && t.kind === 'vip' && !shownAreas.some((a) => a.zone === z && a.area === tagArea(t.code))).sort((a, b) => byCode(a.code, b.code));
     return list.length ? [{ zone: z, key: `${z}:vip-only`, list }] : [];
   });
+  // 「全部」（key all）：整页手牌板与筛选（店主 2026-12-02，IssueDeskBoard）
   const tabKey =
-    areaTab && (shownAreas.some((a) => areaKey(a.zone, a.area) === areaTab) || vipTabs.some((v) => v.key === areaTab))
+    areaTab === 'all' || (areaTab && (shownAreas.some((a) => areaKey(a.zone, a.area) === areaTab) || vipTabs.some((v) => v.key === areaTab)))
       ? areaTab
       : (orderArea ?? (shownAreas[0] ? areaKey(shownAreas[0].zone, shownAreas[0].area) : null));
   const tabArea = shownAreas.find((a) => areaKey(a.zone, a.area) === tabKey);
@@ -191,6 +198,15 @@ export function IssueDeskAreas({
         ) : (
           <>
             <div className="mb-3 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAreaTab('all')}
+                aria-pressed={tabKey === 'all'}
+                className={cn('h-8 rounded-full border px-3 text-[12.5px] font-semibold', tabKey === 'all' ? 'border-pine bg-pine text-paper' : 'border-line bg-paper-2 text-ink-2')}
+                data-testid="area-tab-all"
+              >
+                全部 <span className="num opacity-80">空 {board.data?.stats.free ?? ''}</span>
+              </button>
               {shownAreas.map((a) => (
                 <button
                   key={areaKey(a.zone, a.area)}
@@ -231,41 +247,45 @@ export function IssueDeskAreas({
                 {tabTags.some((t) => !t.visit && !tagIssuable(t)) ? ` · ${tabTags.filter((t) => !t.visit && !tagIssuable(t)).length} 个现在不能发` : ''}
               </p>
             )}
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1.5" data-testid="tag-grid">
-              {tabTags.map((t) => {
-                const blocked = !t.visit && !tagIssuable(t);
-                return (
-                  <button
-                    key={t.code}
-                    type="button"
-                    onClick={() => void sense(t.code)}
-                    title={
-                      t.visit
-                        ? `在用：${t.visit.memberName ?? (t.visit.guestLabel || '散客')}`
-                        : blocked
-                          ? (tagBlockedText(t) ?? '现在不能发')
-                          : t.kind === 'vip'
-                            ? `VIP 柜（${t.vipLevel ?? ''} 级），自动分牌不分`
-                            : '空闲，点一下发这张'
-                    }
-                    data-testid={`tag-${t.code}`}
-                    className={cn(
-                      'num h-9 rounded-md border text-[12.5px] font-semibold',
-                      mine.has(t.code)
-                        ? 'border-yuzu bg-yuzu-soft text-yuzu-deep'
-                        : t.visit
-                          ? 'border-ink-3 bg-ink-3 text-paper'
+            {tabKey === 'all' ? (
+              <IssueDeskBoard tags={tags} stats={board.data?.stats} now={now} mine={mine} cardId={cardId} companions={companions} sense={sense} />
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1.5" data-testid="tag-grid">
+                {tabTags.map((t) => {
+                  const blocked = !t.visit && !tagIssuable(t);
+                  return (
+                    <button
+                      key={t.code}
+                      type="button"
+                      onClick={() => void sense(t.code)}
+                      title={
+                        t.visit
+                          ? `在用：${t.visit.memberName ?? (t.visit.guestLabel || '散客')}`
                           : blocked
-                            ? 'border-line text-ink-4 line-through'
-                            : 'border-line-strong bg-paper-2 text-ink-2 hover:border-pine',
-                      t.kind === 'vip' && !t.visit && 'border-dashed',
-                    )}
-                  >
-                    {t.code}
-                  </button>
-                );
-              })}
-            </div>
+                            ? (tagBlockedText(t) ?? '现在不能发')
+                            : t.kind === 'vip'
+                              ? `VIP 柜（${t.vipLevel ?? ''} 级），自动分牌不分`
+                              : '空闲，点一下发这张'
+                      }
+                      data-testid={`tag-${t.code}`}
+                      className={cn(
+                        'num h-9 rounded-md border text-[12.5px] font-semibold',
+                        mine.has(t.code)
+                          ? 'border-yuzu bg-yuzu-soft text-yuzu-deep'
+                          : t.visit
+                            ? 'border-ink-3 bg-ink-3 text-paper'
+                            : blocked
+                              ? 'border-line text-ink-4 line-through'
+                              : 'border-line-strong bg-paper-2 text-ink-2 hover:border-pine',
+                        t.kind === 'vip' && !t.visit && 'border-dashed',
+                      )}
+                    >
+                      {t.code}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </>
         )}
       </div>

@@ -4,7 +4,8 @@
  */
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod, type CheckoutPreview, type CheckoutSummary, type CouponPlatform } from '@shared/checkout';
 import { allocateCountCards } from '@shared/count-cards';
-import { tagBlockedText, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag } from '@shared/frontdesk';
+import { tagBlockedText, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
+import type { GiftMemberOption } from '@shared/gifts';
 import { overstayOf } from '@shared/frontdesk-risk';
 import type { ServiceItem } from '@shared/types';
 import { stayMinutes } from '../frontdesk/queries';
@@ -32,7 +33,9 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'void', name: '退项', key: 'Del', st: 'ok' },
   { id: 'undo', name: '操作记录', key: 'Ctrl Z', st: 'ok' },
   { id: 'history', name: '历史账单', key: '', st: 'ok' },
+  { id: 'records', name: '结账记录', key: '', st: 'ok' },
   { id: 'risk', name: '风险手牌', key: '', st: 'ok' },
+  { id: 'find', name: '找客人', key: '', st: 'ok' },
   { id: 'add', name: '补单', key: '', st: 'ok' },
   { id: 'buy', name: '买角', key: '', st: 'ok' },
   { id: 'merge', name: '并单', key: '', st: 'ok' },
@@ -45,6 +48,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'away', name: '锁牌外出', key: '', st: 'ok' },
   { id: 'stay', name: '买单不离场', key: '⇧空格', st: 'wait' },
   { id: 'benefit', name: '权益', key: '', st: 'ok' },
+  { id: 'gift', name: '发放签赠', key: '', st: 'ok' },
   { id: 'complain', name: '客诉', key: '', st: 'ok' },
   { id: 'care', name: '关照', key: '', st: 'ok' },
   { id: 'refund', name: '退预付 / 退押金', key: '', st: 'ok' },
@@ -329,3 +333,13 @@ export function lookupInfoOf(lookup: string | null, tags: BoardTag[], histRows: 
   };
 }
 export type LookupInfo = ReturnType<typeof lookupInfoOf>;
+
+/**
+ * 发放签赠（同旧版收银台账单上的「发放签赠」）：发给这张手牌上的会员，签赠框里不用再找人、也换不了人。
+ * 散客是 null；冻结的会员照样列出来，签赠框里写明不能发（usable = false）
+ */
+export function giftMemberOf(v: Pick<VisitDetail, 'member' | 'memberGrade'>): GiftMemberOption | null {
+  const m = v.member;
+  if (!m) return null;
+  return { id: m.id, memberNo: m.memberNo, name: m.name, phone: m.phone, grade: v.memberGrade?.grade ?? 0, usable: m.status === 'active' };
+}

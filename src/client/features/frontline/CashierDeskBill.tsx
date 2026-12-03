@@ -3,11 +3,13 @@
  * 只管画：状态、处理函数、按键都在 CashierDeskPage 里，这里全靠 props。
  */
 import { CircleCheck, ReceiptText, UserRound } from 'lucide-react';
+import { minutesText } from '@shared/benefits';
 import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutDetail, type CheckoutPreview, type CheckoutSummary, type MemberDiscountOption } from '@shared/checkout';
 import type { CheckoutCouponOption } from '@shared/coupons';
 import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail } from '@shared/frontdesk';
 import { sortedVisitIds } from '@shared/grants';
 import { rateLabel } from '@shared/line-discount';
+import { maskPhone } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { TAG_DEPOSIT_METHOD_LABELS, type TagDeposit } from '@shared/tag-deposit';
 import { api } from '../../lib/api';
@@ -50,6 +52,7 @@ export function CashierDeskBill({
   setHistId,
   histDetail,
   setRecordsId,
+  viewCheckout,
   result,
   nextGuest,
   lookup,
@@ -116,6 +119,8 @@ export function CashierDeskBill({
   setHistId: (id: number | null) => void;
   histDetail: ReturnType<typeof useCheckout>;
   setRecordsId: (id: number | null) => void;
+  /** 打开的手牌已结账：去历史账单里看那张结账单（补打、退款 / 反结账）；没有结账单是 null */
+  viewCheckout: (() => void) | null;
   result: CheckoutDetail | null;
   nextGuest: () => void;
   lookup: string | null;
@@ -224,6 +229,10 @@ export function CashierDeskBill({
           <div className="flex min-h-0 flex-1 flex-col" data-testid="hist-list">
             <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-5 py-2.5 text-[12.5px] text-ink-3">
               <span className="font-semibold text-ink-2">今天营业日已结的账单，最新的在上面</span>
+              {/* 换营业日、搜单、当天汇总：打开柚子的「结账记录」列表（同旧版工具栏的「结账记录」，0 = 不定位到哪一张） */}
+              <Button variant="secondary" size="sm" onClick={() => setRecordsId(0)} data-testid="hist-records">
+                换日子 · 搜单 · 汇总
+              </Button>
               <span className="ml-auto">
                 <Kbd>↑</Kbd> <Kbd>↓</Kbd> 选择 · <Kbd>Enter</Kbd> 处理这张账单 · <Kbd>Esc</Kbd> 回到明细
               </span>
@@ -424,13 +433,32 @@ export function CashierDeskBill({
             <span className="flex items-center gap-1.5 text-[13.5px] font-semibold">
               <UserRound className="size-4 text-pine" />
               {v.member ? v.member.name : v.guestLabel || '散客'}
-              {v.memberGrade && <span className="rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep">{v.memberGrade.label}</span>}
+              {v.memberGrade && (
+                <span className={cn('rounded-sm px-1 text-[12px] font-bold', v.memberGrade.graceUntil ? 'bg-ember-soft text-ember' : 'bg-yuzu-soft text-yuzu-deep')} data-testid="bill-member-grade">
+                  {v.memberGrade.label}
+                </span>
+              )}
             </span>
+            {v.member && (
+              // 会员卡号、手机（打码）与储值余额：同旧版账单抬头，结账时可用储值支付
+              <span className="num text-[12.5px] text-ink-3" data-testid="bill-member-balance">
+                {v.member.memberNo} · {maskPhone(v.member.phone)} · 本金 <Money cents={v.member.principalBalance} /> · 赠金 <Money cents={v.member.bonusBalance} />
+                {v.member.status === 'frozen' && <span className="ml-1 font-bold text-clay">已冻结</span>}
+              </span>
+            )}
             <span className="num text-[12.5px] text-ink-3">
               入场 {formatTime(v.checkedInAt)} · 在店 {stayText(v.checkedInAt, now)}
             </span>
             {v.group && <GroupMark groupNo={v.group.groupNo} count={mates.filter((m) => !m.merged).length} />}
-            {!open && <span className="rounded-sm bg-paper-3 px-1.5 text-[12px] font-bold text-ink-2">已结账</span>}
+            {!open &&
+              (v.checkout && viewCheckout ? (
+                // 已结的手牌：直接去历史账单看这张结账单（同旧版账单上的「结账单」按钮）
+                <Button variant="secondary" size="sm" onClick={viewCheckout} data-testid="bill-checkout">
+                  {v.checkout.status === 'voided' ? '已反结账' : '已结账'} · 结账单 <span className="num">No.{v.checkout.checkoutNo}</span>
+                </Button>
+              ) : (
+                <span className="rounded-sm bg-paper-3 px-1.5 text-[12px] font-bold text-ink-2">{v.status === 'cancelled' ? '已撤销' : '已结账'}</span>
+              ))}
             {v.awayLock && <span className="rounded-sm bg-clay-soft px-1.5 text-[12px] font-bold text-clay">锁牌外出，到 {formatTime(v.awayLock.lockUntil)}</span>}
             {canEdit && (
               <span className="ml-auto text-[12px] text-ink-3">
@@ -465,7 +493,16 @@ export function CashierDeskBill({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px] font-semibold">门票 · {v.ticket.name}</span>
                   <span className="block truncate text-[12px] text-ink-3">
-                    门票 · {v.ticket.tierLabel} · 按在店时长计，结账那一刻为准{ticketSel && canEdit ? ' · → 改票种（免票、换票种）；整单优惠按 F3 / F4' : ''}
+                    门票 · {v.ticket.tierLabel}
+                    {open && (
+                      // 下一次跳档的时刻与金额（同旧版）；反结账后重结的门票按第一次结账的时刻算、不再跳档
+                      <span data-testid="bill-ticket-next">
+                        {v.ticket.endAt ? ` · 按第一次结账 ${formatTime(v.ticket.endAt)} 计算` : ` · ${formatTime(v.ticket.nextJumpAt)} 后 ${formatYuan(v.ticket.nextAmount)}`}
+                      </span>
+                    )}
+                    {v.ticket.extension && <span className="text-lake" data-testid="bill-ticket-extension">{` · 会员浴票延迟 ${minutesText(v.ticket.extension.minutes)}`}</span>}
+                    {' · 按在店时长计，结账那一刻为准'}
+                    {ticketSel && canEdit ? ' · → 改票种（免票、换票种）；整单优惠按 F3 / F4' : ''}
                   </span>
                 </span>
                 <span className="num w-[44px] shrink-0 text-right text-[13.5px] text-ink-2">×1</span>

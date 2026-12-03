@@ -54,7 +54,7 @@ export interface CashierCardOptions {
     teamKey: string;
   };
   /** 收不收、读不读（要扫别的码、收款、单项操作、补单台……） */
-  gate: { payStep: PayStep | null; swapDlg: boolean; ticketDlg: boolean; grouping: boolean; recordsId: number | null; paying: boolean; lineOp: boolean; supplement: boolean };
+  gate: { payStep: PayStep | null; swapDlg: boolean; ticketDlg: boolean; toolDlg: boolean; recordsId: number | null; paying: boolean; lineOp: boolean; supplement: boolean };
   snap: SwipeSnap;
   set: { [K in keyof SwipeSnap as `set${Capitalize<K>}`]: (x: SwipeSnap[K]) => void };
   /** 刷到牌以后页面做什么 */
@@ -161,7 +161,7 @@ export function useCashierDeskCard({ desk, gate, snap, set, act }: CashierCardOp
   };
   useDeskCardSwipe<SwipeSnap>({
     // 要扫别的码的时候不认（扫付款码、输 POS 参考号、会员卡号、团购券码），柚子原来的对话框开着时交给对话框自己的读卡
-    active: ask?.swipe !== 'off' && !gate.payStep && !gate.swapDlg && !gate.ticketDlg && !gate.grouping && gate.recordsId === null,
+    active: ask?.swipe !== 'off' && !gate.payStep && !gate.swapDlg && !gate.ticketDlg && !gate.toolDlg && gate.recordsId === null,
     paused: swipePausedText({ ask, paying: gate.paying, lineOp: gate.lineOp, supplement: gate.supplement }),
     // 一次结账（一组）是一次操作；问一句时另算
     opKey: ask ?? desk.teamKey,
