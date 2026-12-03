@@ -384,8 +384,8 @@ test.describe('前端线 · 餐厅入口（新版）· 刷卡', () => {
       // 空牌、没绑的：写原因，不加进来
       await swipe(page, CARD.free);
       await expect(page.getByText(`手牌 ${g.spare} 现在没有在店的客人`).first()).toBeVisible();
-      // 读卡器那一行不写成绿的：没加进这一组
-      await expect(page.getByTestId('reader-message')).toContainText(`读到手牌 ${g.spare}，没加进这一组`);
+      // 读卡器那一行不写成绿的：滴卡时先查牌的状态，空牌直接写原因（没加进这一组）
+      await expect(page.getByTestId('reader-message')).toContainText(`手牌 ${g.spare} 现在没有在店的客人`);
       await expect(page.getByTestId('reader-message')).not.toHaveAttribute('data-tone', 'ok');
       await swipe(page, CARD.unbound);
       await expect(page.getByText('这张卡没绑手牌').first()).toBeVisible();

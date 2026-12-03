@@ -381,10 +381,13 @@ export function parseStationPref(raw: string | null): StationPref {
     return {};
   }
 }
-/** 现在看的档口：记的那个还在这个出品口的档口里才算，否则看全部 */
+/**
+ * 现在看的档口：记的那个还在这个出品口的档口里才算，否则看全部。只剩一个档口的也看全部：那排档口不显示、F3 不让换，
+ * 停用了的档口还有没做完的单照样要列出来（停用的不在 barStations 里）
+ */
 export const pickStation = (pref: StationPref, outlet: BarOutlet, stations: readonly Pick<KitchenStation, 'id'>[]): number | 'all' => {
   const id = pref[outlet];
-  return id !== undefined && stations.some((s) => s.id === id) ? id : 'all';
+  return id !== undefined && stations.length > 1 && stations.some((s) => s.id === id) ? id : 'all';
 };
 /** F3 换档口：全部 → 第一个 → … → 最后一个 → 全部 */
 export function nextStation(cur: number | 'all', stations: readonly Pick<KitchenStation, 'id'>[]): number | 'all' {

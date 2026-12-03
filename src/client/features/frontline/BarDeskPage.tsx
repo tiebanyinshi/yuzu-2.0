@@ -1032,7 +1032,7 @@ function BarDesk() {
   const emptyText = (tb: BarTab) => (query ? `没有对得上「${query}」的单` : { make: '没有在做、在排队的单', ready: '没有等取餐的', served: '今天还没有取走的', gone: '今天没有撤掉的单' }[tb]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="bar-desk">
+    <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="bar-desk" data-busy={busy ? '' : undefined}>
       <header className="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1.5 border-b border-line bg-paper-2 px-4 py-2.5 lg:px-6">
         <h1 className="text-[16px] font-bold">吧台</h1>
         <span className="text-[12.5px] text-ink-3" data-testid="bar-who">
