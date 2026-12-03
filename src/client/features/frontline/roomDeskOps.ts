@@ -4,7 +4,7 @@
  * 记账的动作走「结果待确认」（bill_post 按客人、房间动作 space_dispatch / space_state 按房间，frontdesk/pending.tsx）。
  * 8.3.22 补（照柚子旧版加钟框、排技师框）：加钟可以换别的项目、问过夜；候排的客人补排技师时可以选人、点钟。
  */
-import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
+import type { PriceTier } from '@shared/catalog';
 import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
@@ -24,10 +24,29 @@ import type { ServiceItem } from '@shared/types';
 import { api } from '../../lib/api';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import { roomUrl, type useRoomAction } from '../room-center/queries';
-import { DUAL_LABELS } from '../room-center/RegisterDialog';
+import { stateTargets } from '../room-center/RoomStateMenu';
 import type { useAsk } from './deskKit';
 import { extendPrice } from './roomDeskMerge';
-import { awaitingOf, byTechNo, cantServe, dispatchable, isDual, isServiceRoom, minutesSince, openSessionsOf, priceFor, roomName, rotationQueue, techLabel, type GuestSession } from './roomDeskModel';
+import {
+  askNote,
+  askTier,
+  awaitingOf,
+  byTechNo,
+  cantServe,
+  dispatchable,
+  dualTierOf,
+  isDual,
+  isServiceRoom,
+  minutesSince,
+  openSessionsOf,
+  priceFor,
+  roomName,
+  rotationQueue,
+  techLabel,
+  tierAsked,
+  tierLabel,
+  type GuestSession,
+} from './roomDeskModel';
 
 type Kit = ReturnType<typeof useAsk>;
 type BillOp = ReturnType<typeof useFrontdeskOp<RoomCenterBoard | true>>;
@@ -248,18 +267,14 @@ export function useRoomOps(c: RoomOpsCtx) {
       if (!tech || !rules) return no('技师排位还没取到', '稍等一下再按 F2');
       const why = cantServe(tech, it, rules, null);
       if (why) return no(`${x.s.techNo} 号 ${x.s.techName}${why}`, '加钟是原技师接着做；要换技师做别的，按 F3 加项目');
+      // 原技师接着做：价格跟技师等级时档次由这位技师定，不问（照旧版加钟框）
       let picked: PriceTier | null = null;
       if (it.prices.length > 1 && !rules.tierByGrade) {
-        const tv = await kit.askFor({
-          title: `${title} · ${it.name}`,
-          prompt: isDual(it) ? '专业价还是资深价？' : '哪一档？',
-          options: it.prices.map((p) => ({ label: isDual(it) ? DUAL_LABELS[p.tier] : PRICE_TIER_LABELS[p.tier], sub: formatYuan(p.price), value: p.tier })),
-        });
-        picked = it.prices.find((p) => p.tier === tv)?.tier ?? null;
+        picked = await askTier(kit, it, `${title} · ${it.name}`);
         if (!picked) return;
       }
       const p = extendPrice(it, tech, rules, picked);
-      if (p.unit === null) return no(`${it.name}没有${PRICE_TIER_LABELS[p.tier]}这一档价格`);
+      if (p.unit === null) return no(`${it.name}没有${tierLabel(it, p.tier)}这一档价格`);
       unit = p.unit;
       tier = p.sendTier;
     }
@@ -361,13 +376,16 @@ export function useRoomOps(c: RoomOpsCtx) {
       if (when === 'later') return no('「等现在的做完再做」暂未开放', `先等 ${running[0]!.s.techNo} 号下钟，再给手牌 ${g.tagCode} 加${it.name}`);
       if (when !== 'now') return;
     }
-    const dualTier = isDual(it) ? 'professional' : null;
+    // 双价项目专业价 / 资深价二选一、别的多档项目价格不跟技师等级时选一档（照旧版加项目框，R-9）
+    const picked = tierAsked(it, rules) ? await askTier(kit, it, `加项目 · ${it.name}`) : null;
+    if (tierAsked(it, rules) && !picked) return;
+    const dualTier = dualTierOf(it, picked);
     const busyIds = new Set(running.map((x) => x.s.technicianId));
     const pick = await askTech(`加项目 · ${it.name} · 选技师`, it, dualTier, null, false);
     if (!pick) return;
     if (busyIds.has(pick.tech.id)) return no(`${pick.tech.techNo} 号正在给这位客人做，马上做要换一位技师`);
-    const p = priceFor(it, pick.tech, rules, null);
-    if (p.unit === null) return no('这个项目没有这一档价格');
+    const p = priceFor(it, pick.tech, rules, picked);
+    if (p.unit === null) return no(`${it.name}没有${tierLabel(it, p.tier)}这一档价格`);
     const done = await c.bill.submit((key) => ({
       url: `/api/room-center/rooms/${r.spaceId}/add-item`,
       body: {
@@ -532,7 +550,10 @@ export function useRoomOps(c: RoomOpsCtx) {
     if (!v) return;
     const to = targets.find((x) => x.key === v) ?? targets.find((x) => x.code.toUpperCase() === v.trim().toUpperCase());
     if (!to) return no(`「${v}」不能去`, '只能换到同一房型的空房');
-    const ok = await c.dispatchAct.run('move', { toSpaceId: to.spaceId, expectedVersion: r.version, note: '' }, `换房 ${r.code} → ${to.code}`, to.spaceId!);
+    // 选填的说明（照旧版换房框，R-8）
+    const note = await askNote(kit, `换房 · ${roomName(r)} → ${roomName(to)}`, '为什么换，例如 空调不凉、客人要安静的');
+    if (note === null) return;
+    const ok = await c.dispatchAct.run('move', { toSpaceId: to.spaceId, expectedVersion: r.version, note }, `换房 ${r.code} → ${to.code}${note ? `（${note}）` : ''}`, to.spaceId!);
     if (ok) say(`${roomName(r)}换到${roomName(to)}`, `钟和计时不变；${roomName(r)}${openSessionsOf(r).some((x) => x.s.status !== 'waiting') ? '转待清' : '回到空闲'}`, to.key);
   };
 
@@ -626,27 +647,21 @@ export function useRoomOps(c: RoomOpsCtx) {
   };
 
   /** 改房态（输 ft）：按现在的状态列能改成什么（照柚子的右键菜单） */
-  const changeState = async (r: Room, mark: (r: Room, a: 'cleaned' | 'dirty' | 'restore') => Promise<void>) => {
-    if (r.status === 'in_use') return no(`${roomName(r)}有客人在用，不能改房态`, '退房以后自动转待清');
-    if (r.hotel) return no('客房的房态在旧版房态里改');
-    const opts =
-      r.status === 'dirty'
-        ? [
-            { label: '清洁完成', value: 'cleaned' },
-            { label: '维修', value: 'maintenance' },
-          ]
-        : r.status === 'maintenance'
-          ? [
-              { label: '恢复使用', value: 'restore' },
-              { label: '改维修信息', value: 'maintenance' },
-            ]
-          : [
-              { label: '标为待清', value: 'dirty' },
-              { label: '维修', value: 'maintenance' },
-            ];
-    const v = await kit.askFor({ title: `改房态 · ${roomName(r)}`, prompt: `现在${ROOM_STATUS_LABELS[r.status]}`, options: opts });
+  /**
+   * 改房态（输 ft，或在房间卡片上点右键）：能改成什么、要什么权限照柚子旧版房态的右键菜单（stateTargets，R-11）。
+   * 右键（menu）的照旧版选了马上生效、说明写「右键设置房态」；输 ft 的标待清、恢复使用再问一句选填的说明（mark 里问）
+   */
+  const changeState = async (r: Room, mark: (r: Room, a: 'cleaned' | 'dirty' | 'restore', note?: string) => Promise<void>, menu = false) => {
+    const targets = stateTargets(r);
+    if (!targets.length) return r.hotel ? no('客房的房态在旧版房态里改') : no(`${roomName(r)}有客人在用，不能改房态`, '退房（或下钟、结束使用）以后自动转待清');
+    if (!c.can('room.housekeep')) return no(`改${roomName(r)}的房态要「客房打扫、维修」权限`);
+    const v = await kit.askFor({
+      title: `改房态 · ${roomName(r)}`,
+      prompt: `现在${ROOM_STATUS_LABELS[r.status]}${menu ? '；选了马上生效' : ''}`,
+      options: targets.map((t) => ({ label: t.label, value: t.key })),
+    });
     if (v === 'maintenance') return maintenance(r);
-    if (v === 'cleaned' || v === 'dirty' || v === 'restore') return mark(r, v);
+    if (v === 'cleaned' || v === 'dirty' || v === 'restore') return mark(r, v, menu ? '右键设置房态' : undefined);
   };
 
   /** 在用的房间回车：先选客人，再列他能做的事（照 demo） */

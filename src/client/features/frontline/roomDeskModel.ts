@@ -2,11 +2,13 @@
  * 前端线第二波：房态新版（RoomDeskPage）用到的、不带界面的小工具。
  * 规矩都是柚子现有的（看板字段见 src/shared/room-center.ts），这里只做页面上的挑选与写法。
  */
-import { tierPrice, type PriceTier } from '@shared/catalog';
+import { PRICE_TIER_LABELS, tierPrice, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
 import { TAG_CODE_PATTERN, normalizeTagCode } from '@shared/frontdesk';
 import type { TagCardFound } from '@shared/frontdesk-risk';
-import { isLobbyBusinessType, type RoomCard, type RoomGuestView, type RoomSessionView } from '@shared/room-center';
+import { formatYuan } from '@shared/money';
+import { ROOM_SERVICE_EXCLUDED_CATEGORIES } from '@shared/price-catalog';
+import { isLobbyBusinessType, MAX_ROOM_NOTE, type RoomCard, type RoomGuestLookup, type RoomGuestView, type RoomSessionView } from '@shared/room-center';
 import { spaceLabel } from '@shared/spaces';
 import { canServe, gradeLabel, tierFor, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
@@ -15,6 +17,54 @@ import type { Ask, useAsk } from './deskKit';
 
 /** 房态页的 F 键（照 demo 的键位）。st：ok 已接上；todo 柚子有现成接口、后面几批接；wait 还没有接口（暂未开放） */
 export type DeskKey = { key: string; name: string; st: 'ok' | 'todo' | 'wait' };
+export const ROOM_KEYS: DeskKey[] = [
+  { key: 'F2', name: '加钟 / 选技师', st: 'ok' },
+  { key: 'F3', name: '加项目', st: 'ok' },
+  { key: 'F4', name: '换技师', st: 'ok' },
+  { key: 'F5', name: '上钟 / 下钟', st: 'ok' },
+  { key: 'F6', name: '退房', st: 'ok' },
+  { key: 'F7', name: '换房', st: 'ok' },
+  { key: 'F8', name: '同房加人', st: 'ok' },
+  { key: 'F9', name: '排候排的技师', st: 'ok' },
+  { key: 'F10', name: '标待清', st: 'ok' },
+  { key: 'F11', name: '维修', st: 'ok' },
+  { key: 'F12', name: '按状态筛', st: 'ok' },
+];
+/** 两个字母的命令（F 键用完了，照 demo；也认汉字） */
+export type RoomCommand = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx' | 'zx' | 'bd' | 'ls' | 'dt' | 'dj' | 'cd';
+export const ROOM_COMMANDS: Record<string, RoomCommand> = {
+  jl: 'jl',
+  记录: 'jl',
+  pm: 'pm',
+  平面图: 'pm',
+  dd: 'dd',
+  点单: 'dd',
+  cf: 'cf',
+  撤房: 'cf',
+  ft: 'ft',
+  房态: 'ft',
+  ch: 'ch',
+  撤回: 'ch',
+  fx: 'fx',
+  房型: 'fx',
+  // 需求方 2026-12-01 第 7 条：柚子旧版房态有的几样搬进来
+  zx: 'zx',
+  零售: 'zx',
+  杂项: 'zx',
+  bd: 'bd',
+  补单: 'bd',
+  ls: 'ls',
+  历史: 'ls',
+  // 需求方 2026-12-01 第 9 条选 A：柚子的「休息大厅开单」现在搬进来
+  dt: 'dt',
+  大厅: 'dt',
+  大厅开单: 'dt',
+  // 8.3.22：房内点单记录、逐行撤点单（照柚子旧版房态的点单记录）
+  dj: 'dj',
+  点单记录: 'dj',
+  cd: 'cd',
+  撤点单: 'cd',
+};
 
 /** 派了钟多久还没到房算超时（分钟）：跟钟房统一（店主 2026-11-28 给钟房定的 5 分钟；需求方 2026-11-30 同意按默认做） */
 export const LATE_ARRIVE_MINUTES = 5;
@@ -94,6 +144,53 @@ export function priceFor(item: ServiceItem, tech: BoardTechnician | null, rules:
   const base = picked ?? (dual ? 'professional' : item.prices[0]!.tier);
   const tier: PriceTier = dual ? base : tech && rules ? tierFor(tech, item, base, rules.tierByGrade) : base;
   return { tier, unit: tierPrice(item.prices, tier), sendTier: byGrade && !dual ? undefined : tier };
+}
+
+/** 能在房间里登记的项目：要技师、在用、合这位客人的性别；浴区的助浴、护理不在房间里做（照柚子登记框，PC22） */
+export const roomItemsFor = (items: readonly ServiceItem[], zone: RoomGuestLookup['zone'] | null) =>
+  items.filter((i) => i.active && i.technicianRequired && (!i.gender || !zone || i.gender === zone) && !ROOM_SERVICE_EXCLUDED_CATEGORIES.includes(i.catalogCategory?.code ?? ''));
+
+/** 价目表来的项目各档的叫法（照柚子登记框的 DUAL_LABELS：专业价、资深价）；别的项目照收银项目的档次名 */
+export const TIER_PRICE_LABELS: Record<PriceTier, string> = { standard: '标准价', professional: '专业价', premium: '资深价' };
+export const tierLabel = (item: Pick<ServiceItem, 'catalogCategory'>, tier: PriceTier) => (item.catalogCategory ? TIER_PRICE_LABELS[tier] : PRICE_TIER_LABELS[tier]);
+/** 双价项目这一钟按哪一档派技师（价格跟技师等级时只派这一档的）；不是双价为 null */
+export const dualTierOf = (item: ServiceItem | null, picked: PriceTier | null): PriceTier | null => (item && isDual(item) ? (picked ?? 'professional') : null);
+/**
+ * 选了项目要不要问做哪一档（照柚子登记框、大厅开单、加项目、补单）：双价项目专业价 / 资深价二选一；
+ * 别的多档项目价格不跟技师等级走时选一档（跟等级走的由技师定，不问）
+ */
+export const tierAsked = (item: ServiceItem, rules: Pick<TechnicianRules, 'tierByGrade'> | undefined) => isDual(item) || (item.prices.length > 1 && !rules?.tierByGrade);
+
+/** 问做哪一档：回车 = 双价的专业价、别的第一档；Esc 为 null（不做了） */
+export async function askTier(kit: ReturnType<typeof useAsk>, item: ServiceItem, title: string): Promise<PriceTier | null> {
+  const dual = isDual(item);
+  const prices = dual ? [...item.prices].sort((a, b) => Number(b.tier === 'professional') - Number(a.tier === 'professional')) : item.prices;
+  const v = await kit.askFor({
+    title: `${title} · ${dual ? '专业价 / 资深价' : '哪一档'}`,
+    prompt: dual ? '二选一，按所选计费；回车 = 专业价' : '回车用第一档',
+    options: prices.map((p) => ({ label: tierLabel(item, p.tier), sub: formatYuan(p.price), value: p.tier })),
+  });
+  if (v === null) return null;
+  return prices.find((p) => p.tier === v)?.tier ?? prices[0]!.tier;
+}
+
+/**
+ * 选填的一句说明、备注（照柚子旧版对话框里选填的「说明」「备注」框，最多 MAX_ROOM_NOTE 个字）：空着回车 = 不写；Esc 为 null（不做了）。
+ * 写长了再问一遍（旧版的框打不进去更多的字）
+ */
+export async function askNote(kit: ReturnType<typeof useAsk>, title: string, hint: string): Promise<string | null> {
+  for (let long = 0; ; ) {
+    const v = await kit.askFor({
+      title,
+      prompt: `${long ? `刚才写了 ${long} 个字，最多 ${MAX_ROOM_NOTE} 个，写短一点。` : ''}${hint}；选填，空着回车 = 不写`,
+      placeholder: '选填',
+      fallback: '',
+    });
+    if (v === null) return null;
+    const t = v.trim();
+    if (t.length <= MAX_ROOM_NOTE) return t;
+    long = t.length;
+  }
 }
 
 // ── 认刷卡（需求方 2026-12-01：敲手牌号的地方都认刷卡，共用部件 deskCard.ts） ──

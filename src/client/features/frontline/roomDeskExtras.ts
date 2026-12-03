@@ -20,7 +20,7 @@ import type { useFrontdeskOp } from '../frontdesk/pending';
 import { roomOrderTarget } from '../room-center/RoomOrders';
 import type { useAsk } from './deskKit';
 import { cartText, orderLinesOf, type CartLine as Line } from './roomDeskMerge';
-import { askTag, byTechNo, cantServe, dispatchable, priceFor, roomName, techLabel } from './roomDeskModel';
+import { askNote, askTag, askTier, byTechNo, cantServe, dispatchable, dualTierOf, priceFor, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';
 
 export interface ExtrasCtx {
   kit: ReturnType<typeof useAsk>;
@@ -263,17 +263,21 @@ export function useRoomExtras(c: ExtrasCtx) {
       item = hits.find((i) => String(i.id) === k);
     }
     if (!item) return no(`没有找到项目「${q.trim()}」`);
+    // 双价项目专业价 / 资深价二选一，别的多档项目价格不跟技师等级时选一档（照旧版补单框，R-9）
+    const picked = tierAsked(item, rules) ? await askTier(kit, item, `补单 · ${item.name}`) : null;
+    if (tierAsked(item, rules) && !picked) return;
+    const dualTier = dualTierOf(item, picked);
     const techs = (c.clock?.technicians ?? []).filter((t) => t.active).sort(byTechNo);
     const tv = await kit.askFor({
       title: `补单 · ${item.name} · 哪位技师做的`,
       prompt: '按数字键选，或敲工号（补单不动排位）',
-      options: techs.slice(0, 9).map((t) => ({ label: techLabel(t), sub: cantServe(t, item, rules, null) ?? (dispatchable(t) ? '在牌上' : '不在牌上'), value: String(t.id) })),
+      options: techs.slice(0, 9).map((t) => ({ label: techLabel(t), sub: cantServe(t, item, rules, dualTier) ?? (dispatchable(t) ? '在牌上' : '不在牌上'), value: String(t.id) })),
       placeholder: '工号',
     });
     if (!tv) return;
     const tech: BoardTechnician | undefined = techs.find((t) => String(t.id) === tv) ?? techs.find((t) => t.techNo.toUpperCase() === tv.replace(/^[#＃jJ]/, '').toUpperCase());
     if (!tech) return no(`没有 ${tv} 号技师`);
-    const why = cantServe(tech, item, rules, null);
+    const why = cantServe(tech, item, rules, dualTier);
     if (why) return no(`${tech.techNo} 号${why}`);
     const cv = await kit.askFor({
       title: `补单 · ${techLabel(tech)}`,
@@ -296,8 +300,11 @@ export function useRoomExtras(c: ExtrasCtx) {
     const slip = await kit.askFor({ title: '补单 · 手工单号', prompt: '纸质手工单上的编号（字母、数字、短横线）；没有纸质单就写个编号，如 BD1', placeholder: '手工单号' });
     if (slip === null) return;
     if (!/^[0-9A-Za-z-]{1,32}$/.test(slip.trim())) return no('手工单号要填：字母、数字或短横线，最多 32 位', '没有纸质单就写个编号，如 BD1');
-    const p = priceFor(item, tech, rules, null);
-    if (p.unit === null) return no('这个项目没有这一档价格');
+    // 选填的备注（照旧版补单框，R-8）
+    const note = await askNote(kit, `补单 · 手牌 ${guest.tagCode} · ${item.name}`, '备注，例如漏开的原因');
+    if (note === null) return;
+    const p = priceFor(item, tech, rules, picked);
+    if (p.unit === null) return no(`${item.name}没有${tierLabel(item, p.tier)}这一档价格`);
     const at = startedAt;
     const done = await c.bill.submit((key) => ({
       url: `/api/room-center/rooms/${r.spaceId}/backfill`,
@@ -312,7 +319,7 @@ export function useRoomExtras(c: ExtrasCtx) {
         sellerNo: c.seller!.no,
         slipNo: slip.trim(),
         startedAt: at.toISOString(),
-        note: '',
+        note,
         expectedTotal: p.unit!,
       },
       tagCodes: [guest.tagCode],
