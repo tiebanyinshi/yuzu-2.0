@@ -35,10 +35,13 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'undo', name: '操作记录', key: 'Ctrl Z', st: 'ok' },
   { id: 'history', name: '历史账单', key: '', st: 'ok' },
   { id: 'records', name: '结账记录', key: '', st: 'ok' },
+  { id: 'trial', name: '价目试算', key: '', st: 'ok' },
+  { id: 'checks', name: '自检', key: '', st: 'ok' },
   { id: 'risk', name: '风险手牌', key: '', st: 'ok' },
   { id: 'find', name: '找客人', key: '', st: 'ok' },
   { id: 'add', name: '补单', key: '', st: 'ok' },
   { id: 'buy', name: '买角', key: '', st: 'ok' },
+  { id: 'backfill', name: '补录纸质单', key: '', st: 'ok' },
   { id: 'merge', name: '并单', key: '', st: 'ok' },
   { id: 'remove', name: '移除手牌', key: '', st: 'ok' },
   { id: 'note', name: '备注', key: '', st: 'ok' },
@@ -372,4 +375,25 @@ export const removableRemarks = (remarks: readonly VisitRemark[], staffId: numbe
  */
 export function remarkKeyFor(prev: { sig: string; key: string } | null, sig: string, fresh: () => string): { sig: string; key: string } {
   return prev && prev.sig === sig ? prev : { sig, key: fresh() };
+}
+
+/**
+ * 收、退押金之前先说明为什么办不了（同旧版押金框：要「前台挂账」权限，店里要求先开班时要先开班）；能办是 null。
+ * 只是事先说明，服务端照样核对
+ */
+export function depositBlock(canOperate: boolean, shift: { required: boolean; loading: boolean; ready: boolean }): { title: string; body?: string } | null {
+  if (!canOperate) return { title: '这个账号不能收、退押金', body: '要有「前台挂账」权限的同事办' };
+  if (!shift.required || shift.ready) return null;
+  if (shift.loading) return { title: '正在查班次，稍等再收、退押金' };
+  return { title: '还没开班', body: '收、退押金要先开班：按 F12 进收款时在中间开班，或敲 /交班 去交班页开班' };
+}
+
+/**
+ * 单项操作这一项此刻能不能做（同旧版账单行上的「作废」「打折」按钮：灰着并写明原因）；能做是 null。
+ * 退项：餐饮的菜另走退菜（不在这里拦）；别的要「前台更正」，或是自己在规定分钟内挂的（见 lineFixable）。
+ * 赠送、打折、改价、恢复原价：要有结账权限。只是事先说明，服务端照样核对
+ */
+export function lineOpBlock(kind: 'free' | 'rate' | 'price' | 'void' | 'restore', o: { dining: boolean; fixable: boolean; canDiscount: boolean; selfMinutes: number }): string | null {
+  if (kind === 'void') return o.dining || o.fixable ? null : `超过 ${o.selfMinutes} 分钟或不是你登记的：要有「前台更正」权限的值班经理退`;
+  return o.canDiscount ? null : '这个账号没有结账权限，不能赠送、打折、改价：请值班经理处理';
 }

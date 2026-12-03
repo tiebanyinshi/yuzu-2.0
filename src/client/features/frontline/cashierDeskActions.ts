@@ -31,6 +31,7 @@ import type { useToast } from '../../components/Toast';
 import { payKeys, savePending, type PendingScan } from '../pay/ScanPay';
 import type { LineOp } from './CashierLineOps';
 import {
+  depositBlock,
   giftOriginText,
   lineFixable,
   moveSetOf,
@@ -108,6 +109,7 @@ export function cashierDeskCommands({
   now,
   noteKey,
   remarkRemoveReasons,
+  shiftReady,
 }: {
   askFor: (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
   toast: ReturnType<typeof useToast>;
@@ -160,6 +162,8 @@ export function cashierDeskCommands({
   /** 备注上一次没收到结果时用的操作编号（页面的 ref，跨渲染留着；见 remarkKeyFor） */
   noteKey: { current: { sig: string; key: string } | null };
   remarkRemoveReasons: readonly string[];
+  /** 当班（useShiftReady）：收、退押金之前先看开没开班 */
+  shiftReady: { required: boolean; loading: boolean; ready: boolean };
 }) {
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
 
@@ -403,8 +407,15 @@ export function cashierDeskCommands({
       fail(e, '记会员没有成功');
     }
   };
-  /** 押金（接口同柚子账单里的手牌押金）：金额 → 原因 → 收款方式；结账时自动抵，没用完的照原方式退 */
+  /** 收、退押金之前：没权限、没开班先说（同旧版押金框；服务端照样核对） */
+  const depositStop = () => {
+    const b = depositBlock(can('frontdesk.operate'), shiftReady);
+    if (b) toast({ tone: 'error', ...b });
+    return !!b;
+  };
+  /** 押金（接口同柚子账单里的手牌押金）：金额 → 原因 → 收款方式 → 单号（选填）；结账时自动抵，没用完的照原方式退 */
   const cmdDeposit = async (x: VisitDetail) => {
+    if (depositStop()) return;
     const def = board.data?.rules.tagDepositDefaultCents;
     const a = await askFor({
       title: '押金',
@@ -425,6 +436,10 @@ export function cashierDeskCommands({
       options: TAG_DEPOSIT_METHODS.filter((k) => k !== 'wallet' || walletOk).map((k) => ({ label: TAG_DEPOSIT_METHOD_LABELS[k], value: k })),
     })) as TagDepositMethod | null;
     if (!method || !TAG_DEPOSIT_METHODS.includes(method)) return;
+    // 单号 / 收款备注（同旧版押金框的「收款备注」，选填，例如微信单号后几位）：直接回车跳过
+    const rawRef = await askFor({ title: '押金', prompt: '单号 / 收款备注（选填，例如微信单号后几位），直接回车跳过', placeholder: '选填', fallback: '' });
+    if (rawRef === null) return;
+    const ref = rawRef.trim().slice(0, 64);
     let expectedSplit: { principal: number; bonus: number } | undefined;
     if (method === 'wallet' && x.member) {
       const sp = splitDeduction(amount, { principal: x.member.principalBalance, bonus: x.member.bonusBalance }, session.rules.deductionRule);
@@ -433,9 +448,9 @@ export function cashierDeskCommands({
     }
     const done = await depositOp.submit((key) => ({
       url: `/api/frontdesk/visits/${x.id}/deposits`,
-      body: { clientKey: key, amount, method, reason, ref: '', ...(expectedSplit ? { expectedSplit } : {}) },
+      body: { clientKey: key, amount, method, reason, ref, ...(expectedSplit ? { expectedSplit } : {}) },
       tagCodes: [x.tag.code],
-      summary: `收押金 ${formatYuan(amount)}（${TAG_DEPOSIT_METHOD_LABELS[method]}）`,
+      summary: `收押金 ${formatYuan(amount)}（${TAG_DEPOSIT_METHOD_LABELS[method]}${ref ? ` · ${ref}` : ''}）`,
       amount,
     }));
     if (done) {
@@ -446,7 +461,9 @@ export function cashierDeskCommands({
   /** 退预付 / 退押金：这张手牌上押着的，选一笔照原方式退 */
   const cmdRefundDeposit = async (x: VisitDetail) => {
     const held = (x.deposits ?? []).filter((d) => d.status === 'held');
-    if (!held.length) return toast({ tone: 'info', title: `手牌 ${x.tag.code} 上没有押着的预付 / 押金` });
+    const refunded = (x.deposits ?? []).length - held.length;
+    if (!held.length) return toast({ tone: 'info', title: `手牌 ${x.tag.code} 上没有押着的预付 / 押金`, body: refunded ? `退过的 ${refunded} 笔在明细下面列着（已退）` : undefined });
+    if (depositStop()) return;
     const r = await askFor({
       title: '退预付 / 退押金',
       prompt: '退哪一笔？照原方式退',
@@ -456,6 +473,7 @@ export function cashierDeskCommands({
     if (d) await refundDeposit(x, d);
   };
   const refundDeposit = async (x: VisitDetail, d: TagDeposit) => {
+    if (depositStop()) return;
     const done = await refundOp.submit((key) => ({
       url: `/api/frontdesk/deposits/${d.id}/refund`,
       body: { clientKey: key },

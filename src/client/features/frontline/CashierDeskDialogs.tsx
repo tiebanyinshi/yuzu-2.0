@@ -1,5 +1,6 @@
 /**
- * 收银台（CashierDeskPage）用到的柚子原来的几个框：结账记录、找客人、发放签赠、换手牌、改票种（改便宜的要授权）、转项（一次转几项）。
+ * 收银台（CashierDeskPage）用到的柚子原来的几个框：结账记录、找客人、发放签赠、换手牌、改票种（改便宜的要授权）、转项（一次转几项）、
+ * 价目试算与前台账务自检（只读，同旧版收银台工具栏）。
  * 开没开着的状态还在页面里（命令和认刷卡要看），这里只负责画和办完以后刷新。
  * 这几个框都是 role=dialog：开着的时候页面的按键与认刷卡自动让开。
  */
@@ -7,7 +8,9 @@ import type { BoardTag, FrontdeskBoardRules, VisitDetail } from '@shared/frontde
 import type { GiftMemberOption } from '@shared/gifts';
 import type { useToast } from '../../components/Toast';
 import { CheckoutRecordsDialog, TicketDialog } from '../frontdesk/CheckoutDialog';
+import { ChecksDialog } from '../frontdesk/FrontdeskPage';
 import { MoveLinesDialog } from '../frontdesk/MoveLinesDialog';
+import { PriceTrialDialog } from '../frontdesk/PriceTrialDialog';
 import { FindGuestDialog } from '../frontdesk/ToolDialogs';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
 import { GiftIssueDialog } from '../gifts/GiftIssueDialog';
@@ -27,7 +30,7 @@ export function CashierDeskDialogs({
   tags: BoardTag[];
   rules: FrontdeskBoardRules | undefined;
   /** recordsId：要看的结账单（0 = 列表，不定位到哪一张；null = 没开） */
-  open: { recordsId: number | null; finding: boolean; giftDlg: boolean; swapDlg: boolean; ticketDlg: boolean; moveDlg: boolean };
+  open: { recordsId: number | null; finding: boolean; giftDlg: boolean; swapDlg: boolean; ticketDlg: boolean; moveDlg: boolean; tool: null | 'trial' | 'checks' };
   set: {
     setRecordsId: (x: number | null) => void;
     setFinding: (x: boolean) => void;
@@ -35,6 +38,7 @@ export function CashierDeskDialogs({
     setSwapDlg: (x: boolean) => void;
     setTicketDlg: (x: boolean) => void;
     setMoveDlg: (x: boolean) => void;
+    setTool: (x: null | 'trial' | 'checks') => void;
   };
   giftMember: GiftMemberOption | null;
   pickGuest: (visitId: number) => void;
@@ -44,6 +48,8 @@ export function CashierDeskDialogs({
   return (
     <>
       <CheckoutRecordsDialog open={open.recordsId !== null} focusId={open.recordsId || null} onClose={() => set.setRecordsId(null)} />
+      {open.tool === 'trial' && <PriceTrialDialog open onClose={() => set.setTool(null)} />}
+      <ChecksDialog open={open.tool === 'checks'} onClose={() => set.setTool(null)} />
       <FindGuestDialog open={open.finding} tags={tags} onClose={() => set.setFinding(false)} onPick={pickGuest} />
       {v && open.giftDlg && giftMember && (
         <GiftIssueDialog

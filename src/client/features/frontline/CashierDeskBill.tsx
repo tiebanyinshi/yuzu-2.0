@@ -14,7 +14,7 @@ import { rateLabel } from '@shared/line-discount';
 import { maskPhone } from '@shared/labels';
 import { technicianText } from '@shared/technicians';
 import { formatYuan } from '@shared/money';
-import { TAG_DEPOSIT_METHOD_LABELS, type TagDeposit } from '@shared/tag-deposit';
+import { TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_REFUND_LABELS, type TagDeposit } from '@shared/tag-deposit';
 import { api } from '../../lib/api';
 import type { useCan } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
@@ -25,7 +25,7 @@ import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { PrintButton } from '../print/PrintButton';
 import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
-import type { useBackfill } from '../frontdesk/backfill';
+import { BackfillNotice, type useBackfill } from '../frontdesk/backfill';
 import { LineOpStrip, type LineOp } from './CashierLineOps';
 import { giftOriginText, TICKET_LINE, TRAIL_LABELS, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
@@ -180,6 +180,7 @@ export function CashierDeskBill({
   setPayBy: (x: { key: string; map: Record<number, number> }) => void;
   codeOf: (id: number) => string;
 }) {
+  const refundedDeposits = (v?.deposits ?? []).filter((d) => d.status === 'refunded');
   return (
     <section className="flex min-h-0 min-w-0 flex-1 basis-[420px] flex-col rounded-[14px] border border-line bg-card" data-testid="bill-main">
       <div role="tablist" aria-label="中间面板" className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line px-4 py-2">
@@ -411,6 +412,7 @@ export function CashierDeskBill({
           {paying && (
             <div className="max-h-[55%] shrink-0 space-y-3 overflow-y-auto border-b border-line px-5 py-3 empty:hidden" data-testid="pay-extra" data-no-swipe>
               <ShiftGate action="结账" />
+              <BackfillNotice action="结账" />
               <PendingPanel op={op} onResolved={finish} />
               {waitingNos.length > 0 && (
                 <Notice tone="warning" title={`还有 ${waitingNos.length} 张钟单没上钟：按已做完收费、记技师钟数`}>
@@ -642,7 +644,7 @@ export function CashierDeskBill({
             })}
             {v.lines.length === 0 && <p className="px-5 py-8 text-center text-[13px] text-ink-3">这张手牌还没有挂消费，只有门票。敲 /bd（补单）加项目。</p>}
           </div>
-          {(activeReduce || Object.keys(payByMap).length > 0 || activeCoupons.length > 0 || heldDeposits.length > 0 || perkCoupon || autoDiscount || countCard) && (
+          {(activeReduce || Object.keys(payByMap).length > 0 || activeCoupons.length > 0 || heldDeposits.length > 0 || refundedDeposits.length > 0 || perkCoupon || autoDiscount || countCard) && (
             <div className="shrink-0 border-t border-line px-5 py-2.5" data-testid="bill-adjust">
               <div className="text-[12px] font-semibold text-ink-3">整单优惠与调整</div>
               {activeReduce && (
@@ -701,15 +703,26 @@ export function CashierDeskBill({
                 </div>
               ))}
               {heldDeposits.map((d) => (
-                <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px]">
+                <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid={`deposit-held-${d.id}`}>
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">押金</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}{' '}
-                    <span className="text-[12px] text-ink-3">{d.method === 'wallet' ? '结账时退回会员储值' : '结账时自动抵'}</span>
+                    <span className="font-semibold">押金</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
+                    {d.ref && <span className="num"> · {d.ref}</span>} <span className="text-[12px] text-ink-3">{d.method === 'wallet' ? '结账时退回会员储值' : '结账时自动抵'}</span>
                   </span>
                   <Money cents={d.amount} className="font-semibold" />
                   <Button variant="secondary" size="sm" disabled={paying || refundOp.busy} onClick={() => void refundDeposit(v, d)}>
                     退押金
                   </Button>
+                </div>
+              ))}
+              {/* 退过的押金也列着（同旧版押金框的列表）：金额划掉，写怎么退的、谁退的、几点 */}
+              {refundedDeposits.map((d) => (
+                <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px] text-ink-3" data-testid={`deposit-refunded-${d.id}`}>
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-semibold">押金</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
+                    {d.ref && <span className="num"> · {d.ref}</span>} · 已退 · {TAG_DEPOSIT_REFUND_LABELS[d.refundKind ?? 'manual']} · {d.refundedByName ?? ''}{' '}
+                    {d.refundedAt ? formatTime(d.refundedAt) : ''}
+                  </span>
+                  <Money cents={d.amount} className="line-through" />
                 </div>
               ))}
               {Object.entries(payByMap).map(([k, by]) => (
