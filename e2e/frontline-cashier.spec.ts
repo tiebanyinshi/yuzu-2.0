@@ -593,7 +593,9 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('cmd-matches')).toContainText('价目试算');
     await page.keyboard.press('Enter');
     await expect(page.getByRole('dialog', { name: '价目试算' })).toBeVisible();
-    await expect(page.getByTestId('price-trial')).toBeVisible();
+    // 柚子原来的价目试算框：库里有生效的价目表就是试算，没有（新建的演示库没导入）就写先去后台导入
+    const trial = page.getByRole('dialog', { name: '价目试算' });
+    await expect(trial.getByTestId('price-trial').or(trial.getByText('还没有生效的价目表'))).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog', { name: '价目试算' })).toHaveCount(0);
 
