@@ -807,7 +807,8 @@ test.describe('前端线 · 房态（新版）· 8.3.22 第二批', () => {
 
       // R-16：专用派对房今天订一场（库里有这间才做，走完取消）：详情里写预约号，「去预约看板」去预约页
       const party = (await getJson<SpaceLedger>(page, '/api/admin/spaces')).spaces.find((x) => x.code === PARTY);
-      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+      // 按营业日订（房态列的是营业日的预约；凌晨还没换营业日时日历日期已经是第二天，不能按日历取）
+      const today = (await getJson<{ businessDate: string }>(page, '/api/room-center')).businessDate;
       const slot = party
         ? (await getJson<{ startsAt: string; free: number }[]>(page, `/api/bookings/slots?kind=space&date=${today}&spaceId=${party.id}&durationMinutes=60`)).find(
             (x) => x.free > 0 && new Date(x.startsAt).getTime() > Date.now() + 10 * 60_000,

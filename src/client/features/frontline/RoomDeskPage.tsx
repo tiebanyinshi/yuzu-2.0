@@ -17,7 +17,7 @@
  * 第三批：平面图视图（pm、?view=map，含人员位置，floormap/FloorMap.tsx）、房号倒序、客房改房态和撤回（ch）、按预约入住（?booking=）、
  * 客房详情的时间线（客房输 ls，RoomDeskTimeline.tsx）。旧版房态的目录（room-center/、rooms/）8.3.22 删了。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import type { BookingDetail } from '@shared/bookings';
@@ -770,8 +770,9 @@ export function RoomDeskPage() {
     kit.onInputKey(e);
   };
 
-  // 全页按键（照 demo）：直接敲字进输入框；Enter 确认 / 往下走；Esc 一层层退；方向键选房；Tab 换房型；F 键做动作
-  useEffect(() => {
+  // 全页按键（照 demo）：直接敲字进输入框；Enter 确认 / 往下走；Esc 一层层退；方向键选房；Tab 换房型；F 键做动作。
+  // 每次渲染换上新的（读的是这一次的选中、输入）；用 useLayoutEffect 和页面同步换：刚选中一间马上回车，不能还按选中之前的那一份走
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // 先等着的那一下数字键（createDigitHold）：又来了字 = 读卡器在打，那一下不算；人按了回车等别的键，先把那一下做了
       if (digitHold.pending() && e.target !== inputRef.current) {
