@@ -3,6 +3,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { createStaff } from '../src/server/modules/staff';
 import { tableRuleOf, usesMidSpend } from '../src/shared/dining-v8224';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
@@ -336,6 +337,24 @@ describe('返台补低消', () => {
     const [t] = await ctx.sql<{ state: string }[]>`SELECT state FROM dining_tables WHERE id = ${table['包B']!}`;
     expect(t!.state).toBe('available');
     expect((await back(s, { clientKey: key, reason: '客人还要点，补到低消' })).status).toBe(200);
+
+    // 对照（8.3.25 验收建议）：作废的低消补足不报，普通的菜缺出品单照样报——在一个事务里补一行没有出品单的菜，核对后回滚
+    const rollback = new Error('rollback');
+    await expect(
+      ctx.sql.begin(async (tx) => {
+        const [extra] = await tx<{ id: number }[]>`
+          INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by)
+          SELECT l.bill_id, l.source, l.item_id, l.name, l.unit_price, l.quantity, l.amount, ${randomUUID()}, l.business_date, l.posted_by
+          FROM bill_lines l JOIN table_sessions ts ON ts.bill_id = l.bill_id
+          WHERE ts.id = ${s} AND l.status = 'active' AND l.source = 'dining' AND l.charge_kind IS NULL
+          LIMIT 1
+          RETURNING id`;
+        const bad = (await frontdeskChecks(tx)).find((c) => c.key === 'kitchen_items')!;
+        expect(bad.ok).toBe(false);
+        expect(bad.detail).toBe(`1 张出品单与餐饮明细不符（如 明细 ${extra!.id}）`);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
 
     // 补点到低消，再结账不用补足
     expect((await order(s, [{ itemId: item['小炒肉'], quantity: 2 }], 11600)).status).toBe(200);

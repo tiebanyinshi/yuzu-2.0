@@ -147,7 +147,9 @@ test.describe('S5 餐饮第二步 · 桌台', () => {
       const banner = page.getByTestId('frontdesk-pending-banner');
       await expect(banner).toContainText(`桌 ${B1}`);
       await banner.getByRole('button', { name: '去处理' }).click();
-      await expect(page).toHaveURL(/\/crm\/dining\/order\?table=\d+/);
+      // 只认到点单页：点单页选好这一桌以后马上把 ?table= 从地址里拿掉（OrderDeskPage），带没带对桌看下一行
+      // （原来连 ?table= 一起认，菜单回得快就认不到；8.3.26 合并 main 以后 CI 上挂过一次）
+      await expect(page).toHaveURL(/\/crm\/dining\/order(\?|$)/);
       await expect(page.getByTestId('order-target')).toContainText(`桌 ${B1}`);
       await expect(cart.getByTestId('pending-op')).toContainText(`桌 ${B1}`);
       await cart.getByTestId('pending-abandon').click();

@@ -129,7 +129,10 @@ test.describe('8.1.9 签赠', () => {
     await dialog.getByTestId('gift-authorizer').selectOption({ label: '张经理' });
     await dialog.getByTestId('gift-reason').fill('E2E：结果待确认');
     await page.getByTestId('gift-issue-save').click();
-    await expect(dialog.getByText('结果待确认')).toBeVisible();
+    // 只认标题那一行（exact）：原因框里填的「E2E：结果待确认」也带这几个字，
+    // 不加 exact 时服务器回得慢就只认到原因框、没等到提示也算过，回得快就三处都认到、严格模式报错（8.3.26 main 的 CI 上挂过一次）
+    await expect(dialog.getByText('结果待确认', { exact: true })).toBeVisible();
+    await expect(dialog.getByText(/没收到结果，不知道发没发出去/)).toBeVisible();
     await page.getByRole('button', { name: /先关掉/ }).click();
     await page.unroute('**/api/gifts/issues');
     // 不能另起一笔：按钮挡住，上面列着那一笔
