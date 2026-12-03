@@ -19,7 +19,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink } from 'react-router';
+import { Navigate } from 'react-router';
 import { minuteOfDay } from '@shared/business-date';
 import type { KitchenBoard } from '@shared/dining';
 import type { MealEntryPreview } from '@shared/dining-meals';
@@ -38,7 +38,6 @@ import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
-import { LEGACY_PATHS } from './frontlinePaths';
 import { cardProblemForOrder, orderCardLookup } from './orderDeskCard';
 import { createDigitHold } from './roomDeskModel';
 import { fireFlow, rushFlow, serveFlow, undoFlow, urgentFlow, voidFlow, type DishCtx } from './tabletDeskDish';
@@ -511,9 +510,6 @@ export function TabletDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to={LEGACY_PATHS.tablet} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="tablet-old">
-          旧版厨房出品
-        </NavLink>
         <FrontlineLinks current="tablet" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">

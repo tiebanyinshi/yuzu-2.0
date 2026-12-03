@@ -27,7 +27,17 @@ export interface DiningTab {
 
 // 不写 as const：impl 要能在换页时改成 'new'
 export const DINING_TABS: readonly DiningTab[] = [
-  { key: 'order', label: '点单', perms: ['dining.order'], subtitle: '找到手牌客人或用餐中的桌，点的菜记在客人或这桌的账上（结账时一起结），同时送到厨房', impl: 'old', oldKey: 'order-old' },
+  // 8.3.24 换成新版、旧版删了（餐饮第 3 步，FRONTLINE_MERGE.md 第 4 节；QM9、QM10）；新版认得横幅带来的桌台点单「结果待确认」
+  {
+    key: 'order',
+    label: '点单',
+    perms: ['dining.order'],
+    subtitle: '找到手牌客人或用餐中的桌，点的菜记在客人或这桌的账上（结账时一起结），同时送到厨房',
+    impl: 'new',
+    oldKey: 'order-old',
+    resumeOnNew: true,
+    oldDeleted: true,
+  },
   // 8.2.8：所有进餐厅的人刷手牌登记进餐（含餐抵扣、裸票时段价）
   {
     key: 'entry',
@@ -47,9 +57,18 @@ export const DINING_TABS: readonly DiningTab[] = [
     impl: 'old',
     oldKey: 'tables-old',
   },
-  // 8.3.20（D2）：平板点餐与上菜的新版，只给有点单权限的；生来就是新版，「旧版」去厨房出品（上菜在那里）
+  // 8.3.20（D2）：平板点餐与上菜的新版，只给有点单权限的；生来就是新版（8.3.24 起旧版厨房出品删了，页头不再有「旧版」）
   { key: 'serve', label: '上菜', perms: ['dining.order'], subtitle: '平板上看这一桌、这位客人的菜做到哪了，做好的上菜', impl: 'new' },
-  { key: 'kitchen', label: '厨房出品', perms: ['dining.kitchen', 'dining.order'], subtitle: '待做 → 制作中 → 已出餐 → 上菜，5 秒刷新；点错了可以撤回一步', impl: 'old', oldKey: 'kitchen-old' },
+  // 8.3.24 换成新版、旧版删了（餐饮第 2 步；QM9、QM10）：档口屏、传菜口
+  {
+    key: 'kitchen',
+    label: '厨房出品',
+    perms: ['dining.kitchen', 'dining.order'],
+    subtitle: '档口屏：开始做、做好、撤回一步；传菜口：一桌一格，做好的上菜；5 秒刷新',
+    impl: 'new',
+    oldKey: 'kitchen-old',
+    oldDeleted: true,
+  },
   // 8.3.20（D1）：水吧、果吧的制作与取餐（新版吧台）；取餐叫号屏照旧在下一个页签，水吧门口的电视不动
   { key: 'bar', label: '吧台', perms: ['dining.kitchen', 'dining.order'], subtitle: '水吧、果吧的单：做好出餐、按取餐号取走，撤回一步', impl: 'new' },
   // 8.2.19：水吧取餐叫号屏（制作中 / 请取餐）；D1：水吧门口的电视照旧开这里，不换

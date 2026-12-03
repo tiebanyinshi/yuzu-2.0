@@ -1,15 +1,16 @@
 // 8.1.17 菜品补完浏览器验收（docs/DISHES_V8117.md）：
 // ① 会写数据的流程（只在门店电脑这一组执行一次）：
 //    菜品编辑里做法分组、必选与加价（BW6）、套餐的一样标「可换」与差价（BW7）→ 排序（BW10）→ 批量下架、上架 → 删除与恢复
-//    → 点单页：选规格（BW5）、必选的做法没选不能加、加料；套餐换菜；菜篮写做法与换菜、合计对 → 下单
-//    → 退主菜带加料（BW8）→ 厨房屏：套餐里在水吧做的一样单独出一张子项单（开始做、出餐），套餐那一张写着进度。
-// ② 各尺寸（合成数据代替接口、只读，门店电脑、平板横屏、手机都跑）：点单弹窗（选规格、分组单选、必选、换菜）、
-//    厨房屏的子项单、平板的选做法抽屉（必选、换菜）不横向滚动、按钮在屏幕里。
+//    → 点单页（8.3.24 起是新版）的菜单上写着规格、套餐含哪几样 → 接口下单（规格、做法加价、加料、套餐换菜，合计对）
+//    → 子项单：套餐里在水吧做的一样单独出一张（开始做、出餐），套餐那一张写着进度 → 退主菜带加料（BW8）。都用接口核对
+//    （旧版点单的选做法对话框、旧版厨房屏 8.3.24 删了，店主 2026-12-03 QM10；新版的见 frontline-order / frontline-kitchen.spec.ts）。
+// ② 各尺寸（合成数据代替接口、只读，门店电脑、平板横屏跑）：平板的选做法抽屉（必选、换菜）不横向滚动、按钮在屏幕里
+//    （旧版点单的选做法对话框、旧版厨房屏的子项单 8.3.24 随旧版删了）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。
 // 菜品不真删：每次用不同的后缀建菜，结束时都下架、删除；专用档口（E2E 菜品 开头）留着下次沿用；餐饮功能的开关恢复成开始时的样子。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import type { DiningAdmin, DiningMenu, KitchenBoard, KitchenItem, KitchenPartItem, MenuDish } from '../src/shared/dining';
+import type { DiningAdmin, DiningMenu, KitchenBoard, KitchenItem, KitchenPartItem } from '../src/shared/dining';
 import type { DishRow, DishSaveResult, DishesBoard } from '../src/shared/dishes';
 import { DEFAULT_EMENU_PERIODS, type EmenuMenu } from '../src/shared/emenu';
 import { expectFits } from './fits';
@@ -52,17 +53,6 @@ async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string
 const dishes = async (page: Page) => (await getJson<DishesBoard>(page, '/api/dining/dishes?deleted=1')).dishes;
 const dishOf = async (page: Page, name: string) => (await dishes(page)).find((d) => d.name === name)!;
 const row = (page: Page, name: string) => page.getByTestId(`dish-row-${name}`);
-
-/** 这几个按钮、输入框都在屏幕里（不用横着滚才点得到） */
-async function expectOnScreen(page: Page, testIds: string[]) {
-  const vw = page.viewportSize()!.width;
-  for (const id of testIds) {
-    const box = await page.getByTestId(id).first().boundingBox();
-    expect(box, `${id} 没显示`).not.toBeNull();
-    expect(box!.x, `${id} 在屏幕左边外面`).toBeGreaterThanOrEqual(-1);
-    expect(box!.x + box!.width, `${id} 超出屏幕右边`).toBeLessThanOrEqual(vw + 1);
-  }
-}
 
 interface BoardTag {
   code: string;
@@ -196,7 +186,9 @@ test.describe('8.1.17 菜品补完', () => {
       await expect(row(page, FRUIT_A)).toHaveAttribute('data-active', 'false');
       expect((await dishOf(page, FRUIT_A)).deleted).toBe(false);
 
-      // ⑦ 点单：接待一位男宾 → 点水煮鱼：选优选、必选的辣度没选不能加，选特辣（+¥2）、加蛋 → 点套餐：可乐换橙汁（+¥3）→ 下单
+      // ⑦ 点单（8.3.24 起点单是新版、旧版的选做法对话框删了，店主 2026-12-03 QM10；新版的规格、必选、换菜面板见 frontline-order.spec.ts，
+      //    必选的做法没选不能下单的规矩见 tests/dishes-v8117.test.ts）：新版菜单上套餐写着可选换菜；接待一位男宾，用接口下单——
+      //    水煮鱼优选、特辣（+¥2）、加蛋配水煮鱼，套餐可乐换橙汁（+¥3）
       const tags = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags;
       const tag = tags
         .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit)
@@ -204,77 +196,56 @@ test.describe('8.1.17 菜品补完', () => {
         .reverse()[0]!;
       await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 菜品补完客人' }] });
       visitId = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
+      const menu = await getJson<DiningMenu>(page, '/api/dining/menu');
+      const idOf = (name: string) => menu.dishes.find((d) => d.name === name)!.id;
       await page.getByTestId('dining-tab-order').click();
-      await page.getByTestId('dining-tag').fill(tag);
-      await page.getByTestId('dining-find').click();
-      await expect(page.getByTestId('dining-guest')).toContainText('E2E 菜品补完客人');
-      await page.getByTestId('dining-outlet-restaurant').click();
-      await expect(page.getByTestId(`dining-dish-${SET}`)).toContainText('可选换菜');
-      await page.getByTestId(`dining-dish-${FISH}`).click();
-      const options = page.getByTestId('dish-options');
-      await expect(options).toBeVisible();
-      await page.getByTestId('dish-options-tier-premium').click();
-      await expect(page.getByTestId('dish-options-group-辣度')).toContainText('必选');
-      await expect(page.getByTestId('dish-options-problem')).toHaveText('请先选「辣度」');
-      await expect(page.getByTestId('dish-options-add')).toBeDisabled();
-      await page.getByTestId('dish-options-method-特辣').click();
-      await page.getByTestId(`dish-options-addon-add-${EGG}`).click();
-      await expect(page.getByTestId('dish-options-preview')).toContainText('特辣 +¥2');
+      await expect(page.getByTestId('order-desk')).toBeVisible();
+      await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
+      await expect(page.getByTestId(`dish-${idOf(FISH)}`)).toContainText('规格');
+      await expect(page.getByTestId(`dish-${idOf(SET)}`)).toContainText(`含 ${RICE}、${COLA}`);
+      // 选了客人点水煮鱼：右下就地选做法的面板一组一步（规格、必选的辣度、加料）；Esc 不加
+      const input = page.getByTestId('order-input');
+      await input.click();
+      await page.keyboard.type(tag, { delay: 40 });
+      await expect(input).toHaveValue(tag);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('order-target')).toContainText('E2E 菜品补完客人');
+      await page.getByTestId(`dish-${idOf(FISH)}`).click();
+      const pick = page.getByTestId('pick-panel');
+      await expect(pick).toContainText('优选');
+      await expect(pick).toContainText('辣度');
+      await expect(pick).toContainText(EGG);
       await expectFits(page);
-      await page.getByTestId('dish-options-add').click();
-      await expect(options).toHaveCount(0);
-      await expect(page.getByTestId('dining-line-0')).toContainText(`${FISH}（优选）`);
-      await expect(page.getByTestId('dining-line-options-0')).toHaveText('特辣 +¥2');
-      await expect(page.getByTestId('dining-line-options-1')).toHaveText(`配 ${FISH}`);
-      await page.getByTestId(`dining-dish-${SET}`).click();
-      await expect(page.getByTestId(`dish-options-swap-${COLA}`)).toBeVisible();
-      await page.getByTestId(`dish-options-swap-${COLA}-${JUICE}`).click();
-      await expect(page.getByTestId('dish-options-combo')).toContainText(`${JUICE}×1（原 ${COLA}）`);
-      await expect(page.getByTestId('dish-options-preview')).toContainText(`${COLA}换${JUICE} +¥3`);
-      await expectFits(page);
-      await page.getByTestId('dish-options-add').click();
-      await expect(page.getByTestId('dining-line-options-2')).toHaveText(`${COLA}换${JUICE} +¥3`);
-      await expect(page.getByTestId('dining-line-combo-2')).toContainText(`套餐含 ${RICE}×1、${JUICE}×1（原 ${COLA}）`);
-      // 合计：水煮鱼优选 48 + 特辣 2 + 加蛋 3 + 套餐 48 + 换橙汁 3 = 104
-      await expect(page.getByTestId('dining-cart')).toContainText('104');
-      await page.getByTestId('dining-submit').click();
-      await expect(page.getByText(`${tag} 已下单`)).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(pick).toHaveCount(0);
+      await expect(page.getByTestId('cart-0')).toHaveCount(0);
+      await send(page, 'post', '/api/dining/orders', {
+        clientKey: randomUUID(),
+        visitId,
+        lines: [
+          { itemId: idOf(FISH), quantity: 1, tier: 'premium', methods: ['特辣'] },
+          { itemId: idOf(EGG), quantity: 1, addonOf: 0 },
+          { itemId: idOf(SET), quantity: 1, swaps: [{ from: idOf(COLA), to: idOf(JUICE) }] },
+        ],
+        // 合计：水煮鱼优选 48 + 特辣 2 + 加蛋 3 + 套餐 48 + 换橙汁 3 = 104
+        expectedTotal: 10_400,
+      });
       const bill = await getJson<{ lines: { id: number; name: string; unitPrice: number; amount: number; status: string; addonOf?: number | null }[] }>(page, `/api/frontdesk/visits/${visitId}`);
       expect(bill.lines.filter((l) => l.status === 'active').map((l) => `${l.name}|${l.unitPrice}`)).toEqual([`${FISH}（优选）|5000`, `${EGG}|300`, `${SET}|5100`]);
 
-      // ⑧ 厨房屏：可乐换成的橙汁在水吧单独出一张子项单；套餐那一张在热菜，写着水吧那一样做到哪了
+      // ⑧ 出品：可乐换成的橙汁在水吧单独出一张子项单；套餐那一张在热菜，写着水吧那一样做到哪了（接口；新版厨房屏的子项单见 frontline-kitchen.spec.ts）
       const board = await getJson<KitchenBoard>(page, '/api/kitchen');
       const ticket = board.parts!.find((p: KitchenPartItem) => p.comboName === SET)!;
       const combo = board.items.find((k: KitchenItem) => k.visitId === visitId && k.name === SET)!;
       expect(ticket).toMatchObject({ name: JUICE, swappedFrom: COLA, stationName: BAR, status: 'queued' });
-      await page.getByTestId('dining-tab-kitchen').click();
-      await page.getByTestId(`kds-station-${BAR}`).click();
-      const part = page.getByTestId(`kds-part-${ticket.id}`);
-      await expect(part).toContainText(`套餐「${SET}」里的（原 ${COLA}）`);
-      await expect(page.getByTestId('kds-col-queued').getByTestId(`kds-part-${ticket.id}`)).toBeVisible();
-      await expectFits(page);
-      await page.getByTestId(`kds-part-start-${ticket.id}`).click();
-      await expect(page.getByTestId('kds-col-cooking').getByTestId(`kds-part-${ticket.id}`)).toBeVisible();
-      await page.getByTestId(`kds-part-done-${ticket.id}`).click();
-      await expect(page.getByTestId('kds-col-done').getByTestId(`kds-part-${ticket.id}`)).toBeVisible();
-      await page.getByTestId(`kds-station-${HOT}`).click();
-      await expect(page.getByTestId(`kds-part-tickets-${combo.id}`)).toContainText(`${JUICE}×1 · ${BAR} 已出餐`);
-      await expect(page.getByTestId(`kds-${combo.id}`)).toContainText(`${RICE}×1、${JUICE}×1（原 ${COLA}）`);
+      expect(combo.parts.map((p) => `${p.name}×${p.quantity}${p.from ? `（原 ${p.from}）` : ''}`)).toEqual([`${RICE}×1`, `${JUICE}×1（原 ${COLA}）`]);
+      for (const action of ['start', 'done'] as const) await send(page, 'post', `/api/kitchen/parts/${ticket.id}/${action}`, {});
+      const after8 = await getJson<KitchenBoard>(page, '/api/kitchen');
+      expect(after8.items.find((k: KitchenItem) => k.id === combo.id)!.partTickets).toMatchObject([{ name: JUICE, stationName: BAR, status: 'done' }]);
 
-      // ⑨ 退主菜带加料（BW8）：退水煮鱼时问「它的加料一起退吗」，默认勾上，一起退
-      await page.getByTestId('dining-tab-order').click();
-      await page.getByTestId('dining-tag').fill(tag);
-      await page.getByTestId('dining-find').click();
-      const pending = page.getByTestId(`dining-pending-${FISH}（优选）`);
-      await expect(pending).toBeVisible();
-      await pending.getByRole('button', { name: '退菜' }).click();
-      await expect(page.getByTestId('dish-void-addons')).toContainText(EGG);
-      await expect(page.getByTestId('dish-void-addons-check')).toBeChecked();
-      await page.getByTestId('dish-void-reason').fill('客人不要了');
-      await page.getByTestId('dish-void-blame-guest').click();
-      await expectFits(page);
-      await page.getByTestId('dish-void-confirm').click();
-      await expect(page.getByTestId(`dining-pending-${FISH}（优选）`)).toHaveCount(0);
+      // ⑨ 退主菜带加料（BW8，接口带 withAddons；新版点单、吧台的退菜见 frontline-order / frontline-bar.spec.ts）：水煮鱼与它的加蛋一起退
+      const fishLine = bill.lines.find((l) => l.name === `${FISH}（优选）`)!;
+      await send(page, 'post', `/api/frontdesk/lines/${fishLine.id}/void`, { reason: '客人不要了', blame: 'guest', withAddons: true });
       const after = await getJson<{ lines: { name: string; status: string }[] }>(page, `/api/frontdesk/visits/${visitId}`);
       expect(after.lines.map((l) => `${l.name}|${l.status}`)).toEqual([`${FISH}（优选）|voided`, `${EGG}|voided`, `${SET}|active`]);
     } finally {
@@ -292,40 +263,15 @@ test.describe('8.1.17 菜品补完', () => {
     }
   });
 
-  test('各尺寸：点单弹窗（规格、分组、必选、换菜）、厨房屏的子项单、平板的选做法抽屉放得下（合成数据，只读）', async ({ page }, info) => {
+  // 原来还看旧版点单的选做法对话框、旧版厨房屏的子项单，8.3.24 随旧版删了（店主 2026-12-03 QM10）；新版点单的做法面板在上面一条里看
+  test('各尺寸：平板的选做法抽屉放得下（合成数据，只读）', async ({ page }, info) => {
+    // 平板点餐页不在手机上用（docs/DEVICES.md），手机这一组不看
+    test.skip(info.project.name === '手机', '平板点餐页不在手机上用');
     await login(page, 'linlan');
     const before = ((await (await page.request.get('/api/admin/dining')).json()) as { rules: { enabled: boolean } }).rules;
     if (!before.enabled) await send(page, 'put', '/api/admin/dining/rules', { enabled: true });
     try {
-      await mockDining(page);
-      // 点单弹窗
-      await page.goto('/crm/dining/order');
-      await page.getByTestId('dining-outlet-restaurant').click();
-      await expect(page.getByTestId(`dining-dish-${SYN_SET.name}`)).toContainText('可选换菜');
-      await expectFits(page);
-      await page.getByTestId(`dining-dish-${SYN_FISH.name}`).click();
-      await expect(page.getByTestId('dish-options')).toBeVisible();
-      await expect(page.getByTestId('dish-options-add')).toBeDisabled();
-      await page.getByTestId('dish-options-tier-premium').click();
-      await page.getByTestId('dish-options-method-特辣').click();
-      await page.getByTestId('dish-options-method-少冰').click();
-      await expect(page.getByTestId('dish-options-add')).toBeEnabled();
-      await expectFits(page);
-      await expectOnScreen(page, ['dish-options-add', 'dish-options-tier-premium', 'dish-options-method-加芝士', 'dish-options-qty']);
-      await page.keyboard.press('Escape');
-      await page.getByTestId(`dining-dish-${SYN_SET.name}`).click();
-      await page.getByTestId(`dish-options-swap-${SYN_TEA}-合成杨枝甘露`).click();
-      await expect(page.getByTestId('dish-options-preview')).toContainText(`${SYN_TEA}换合成杨枝甘露 +¥6`);
-      await expectFits(page);
-      await expectOnScreen(page, ['dish-options-add', `dish-options-swap-${SYN_TEA}-合成杨枝甘露`]);
-      await page.keyboard.press('Escape');
-      // 厨房屏：合成的套餐那一张（带别的档口的进度）与一张子项单
-      await page.goto('/crm/dining/kitchen');
-      await expect(page.getByTestId(`kds-part-${SYN_PART.id}`)).toContainText(`套餐「${SYN_SET.name}」里的（原 ${SYN_TEA}）`);
-      await expect(page.getByTestId(`kds-part-tickets-${SYN_COMBO_TICKET.id}`)).toContainText('合成杨枝甘露×2');
-      await expectFits(page);
-      // 平板：选做法抽屉（必选的组、换菜）；平板点餐页不在手机上用（docs/DEVICES.md），手机这一组不看
-      if (info.project.name === '手机') return;
+      // 平板：选做法抽屉（必选的组、换菜）
       await mockEmenu(page);
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.goto('/emenu');
@@ -370,126 +316,6 @@ test.describe('8.1.17 菜品补完', () => {
 });
 
 // ───────────── 合成数据（只读用例用，代替接口） ─────────────
-
-const SYN_TEA = '合成柠檬茶（大杯）';
-const dish = (id: number, name: string, price: number, extra: Partial<MenuDish> = {}): MenuDish => ({
-  id,
-  name,
-  category: '餐饮',
-  price,
-  stationId: 997_100,
-  stationName: '合成热菜',
-  remaining: null,
-  outlet: 'restaurant',
-  group: '餐饮',
-  ...extra,
-});
-const SYN_FISH = dish(997_001, '合成招牌秘制酸菜水煮鱼（大份）', 3800, {
-  prices: [
-    { tier: 'standard', price: 3800 },
-    { tier: 'premium', price: 5800 },
-  ],
-  methods: ['微辣', '中辣', '特辣', '少冰', '去冰', '免葱', '加芝士'],
-  methodOptions: [
-    { name: '微辣', group: '辣度', price: 0 },
-    { name: '中辣', group: '辣度', price: 0 },
-    { name: '特辣', group: '辣度', price: 200 },
-    { name: '少冰', group: '冰量', price: 0 },
-    { name: '去冰', group: '冰量', price: 0 },
-    { name: '免葱', group: '', price: 0 },
-    { name: '加芝士', group: '', price: 500 },
-  ],
-  methodGroups: [
-    { name: '辣度', required: true },
-    { name: '冰量', required: false },
-  ],
-  addons: [{ id: 997_003, name: '合成加蛋', price: 300 }],
-});
-const SYN_SET = dish(997_002, '合成午餐套餐', 6800, {
-  combo: [
-    { itemId: 997_004, name: '合成米饭', quantity: 1 },
-    {
-      itemId: 997_005,
-      name: SYN_TEA,
-      quantity: 2,
-      swaps: [
-        { itemId: 997_006, name: '合成柚子气泡水', priceDiff: 0, available: true },
-        { itemId: 997_007, name: '合成杨枝甘露', priceDiff: 600, available: true },
-      ],
-    },
-  ],
-});
-const SYN_DISHES = [SYN_FISH, SYN_SET, dish(997_003, '合成加蛋', 300), dish(997_004, '合成米饭', 200)];
-const SYN_NOW = new Date().toISOString();
-const SYN_COMBO_TICKET: KitchenItem = {
-  id: 997_501,
-  billLineId: 997_501,
-  orderNo: 'K-SYN-01',
-  visitId: null,
-  tagCode: 'A8060',
-  zone: 'male',
-  tableSessionId: null,
-  tableName: null,
-  guest: '合成客人',
-  itemId: SYN_SET.id,
-  name: SYN_SET.name,
-  quantity: 1,
-  note: `${SYN_TEA}换合成杨枝甘露 +¥6`,
-  deliverTo: '',
-  parts: [
-    { name: '合成米饭', quantity: 1 },
-    { name: '合成杨枝甘露', quantity: 2, from: SYN_TEA },
-  ],
-  status: 'queued',
-  stationId: 997_100,
-  stationName: '合成热菜',
-  rushCount: 0,
-  createdAt: SYN_NOW,
-  startedAt: null,
-  doneAt: null,
-  servedAt: null,
-  postedByName: '林岚',
-  visitClosed: false,
-  orderNote: '',
-  deliverRoom: '',
-  partTickets: [{ id: 997_601, name: '合成杨枝甘露', quantity: 2, stationId: 997_101, stationName: '合成水吧', status: 'cooking' }],
-};
-const SYN_PART: KitchenPartItem = {
-  id: 997_601,
-  kitchenItemId: SYN_COMBO_TICKET.id,
-  orderNo: 'K-SYN-01',
-  comboName: SYN_SET.name,
-  name: '合成杨枝甘露',
-  swappedFrom: SYN_TEA,
-  quantity: 2,
-  stationId: 997_101,
-  stationName: '合成水吧',
-  status: 'cooking',
-  tagCode: 'A8060',
-  tableName: null,
-  guest: '合成客人',
-  note: `${SYN_TEA}换合成杨枝甘露 +¥6`,
-  orderNote: '',
-  createdAt: SYN_NOW,
-  startedAt: SYN_NOW,
-  doneAt: null,
-  visitClosed: false,
-  hold: false,
-};
-
-/** 点单页的菜单换成合成的；厨房屏取真的，再加一张合成的套餐与它的子项单（只读，写请求不改） */
-async function mockDining(page: Page) {
-  await page.route('**/api/dining/menu', async (route) => {
-    const res = await route.fetch();
-    await route.fulfill({ response: res, json: { ...((await res.json()) as DiningMenu), dishes: SYN_DISHES } });
-  });
-  await page.route('**/api/kitchen', async (route) => {
-    if (route.request().method() !== 'GET') return route.fallback();
-    const res = await route.fetch();
-    const real = (await res.json()) as KitchenBoard;
-    await route.fulfill({ response: res, json: { ...real, items: [SYN_COMBO_TICKET, ...real.items], parts: [SYN_PART, ...(real.parts ?? [])] } });
-  });
-}
 
 /** 平板：合成的菜单（一页两道：要选做法的水煮鱼、可换菜的套餐），按手牌找客人、核对桌号；写请求一律掐掉 */
 async function mockEmenu(page: Page) {

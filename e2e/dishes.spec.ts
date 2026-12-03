@@ -1,8 +1,8 @@
 // 8.1.15 菜品管理浏览器验收（docs/DISHES_V8115.md）：
 //   餐饮里的「菜品管理」页签 → 新增一道带做法、加料的菜 → 新增一个套餐（含哪几样、每样几份）→ 搜索与按出品口、状态筛
 //   → 改价（写原因，改价记录里看得到改前改后）→ 下架、上架（点单页的菜单马上跟上）→ 导出全部（Excel）→ 导入（先预览再生效）
-//   → 点单页：点这道菜弹出做法与加料，选好加进已点（加料另起一行、备注「配 某菜」），套餐一行（写着含的几样），下单
-//   → 厨房出品屏上写着做法、「配 某菜」、套餐含哪几样。
+//   → 点单页（8.3.24 起是新版）的菜单上写着要选加料、套餐含哪几样 → 接口下单（做法、加料配主菜、套餐）
+//   → 出品单上写着做法、「配 某菜」、套餐含哪几样（接口核对；新版厨房屏、点单的做法面板见 frontline-kitchen / frontline-order.spec.ts）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。
 // 菜品不能删：每次用不同的后缀建菜，结束时都下架；专用档口（E2E 菜品 开头）留着下次沿用；餐饮功能的开关恢复成开始时的样子。可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -68,7 +68,7 @@ test.describe('8.1.15 菜品管理', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改菜品与规则的流程只在门店电脑尺寸执行一次');
   test.setTimeout(240_000);
 
-  test('新增（做法、加料、套餐）→ 筛选 → 改价 → 上下架 → 导出、导入 → 点单选做法与加料、点套餐 → 厨房屏', async ({ page }) => {
+  test('新增（做法、加料、套餐）→ 筛选 → 改价 → 上下架 → 导出、导入 → 点单页菜单写着加料与套餐 → 下单的出品单', async ({ page }) => {
     await login(page, 'linlan');
     const before = (await getJson<DiningAdmin>(page, '/api/admin/dining')).rules;
     let visitId: number | null = null;
@@ -202,7 +202,8 @@ test.describe('8.1.15 菜品管理', () => {
       await expect(page.getByText('已导入：新建 0 道、修改 1 道')).toBeVisible();
       await expect(row(page, TEA)).toContainText('做法 去冰、少冰');
 
-      // ⑩ 点单：接待一位男宾 → 点牛肉面弹出做法与加料 → 选微辣、加蛋 ×2、写备注 → 再点套餐（直接一行）→ 下单
+      // ⑩ 点单（8.3.24 起点单是新版、旧版的选做法对话框随旧版删了，店主 2026-12-03 QM10；新版的做法、加料面板见 frontline-order.spec.ts）：
+      //    新版菜单上牛肉面写着要选加料、套餐写着含哪几样；接待一位男宾，用接口下单——牛肉面微辣（备注多放葱）、加蛋 ×2 配牛肉面、套餐一份
       const tags = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags;
       const tag = tags
         .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit)
@@ -210,36 +211,24 @@ test.describe('8.1.15 菜品管理', () => {
         .reverse()[0]!;
       await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 菜品客人' }] });
       visitId = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
+      const menu = await getJson<DiningMenu>(page, '/api/dining/menu');
+      const idOf = (name: string) => menu.dishes.find((d) => d.name === name)!.id;
       await page.getByTestId('dining-tab-order').click();
-      await page.getByTestId('dining-tag').fill(tag);
-      await page.getByTestId('dining-find').click();
-      await expect(page.getByTestId('dining-guest')).toContainText('E2E 菜品客人');
-      await page.getByTestId('dining-outlet-restaurant').click();
-      await expect(page.getByTestId(`dining-dish-${NOODLE}`)).toContainText('可选做法、加料');
-      await expect(page.getByTestId(`dining-dish-${COMBO}`)).toContainText(`含 ${NOODLE}×1、${TEA}×2`);
-      await page.getByTestId(`dining-dish-${NOODLE}`).click();
-      const options = page.getByTestId('dish-options');
-      await expect(options).toBeVisible();
-      await page.getByTestId('dish-options-method-微辣').click();
-      await page.getByTestId(`dish-options-addon-add-${EGG}`).click();
-      await page.getByTestId(`dish-options-addon-qty-${EGG}`).fill('2');
-      await page.getByTestId('dish-options-note').fill('多放葱');
-      await expect(page.getByTestId('dish-options-preview')).toContainText('微辣，多放葱');
-      await expectFits(page);
-      await page.getByTestId('dish-options-add').click();
-      await expect(options).toHaveCount(0);
-      // 8.1.17：做法与「配 某菜」写在这一行下面（出品单上就是这样写），备注框里是手写的
-      await expect(page.getByTestId('dining-line-options-0')).toHaveText('微辣');
-      await expect(page.getByTestId('dining-note-0')).toHaveValue('多放葱');
-      await expect(page.getByTestId('dining-line-1')).toContainText(EGG);
-      await expect(page.getByTestId('dining-line-options-1')).toHaveText(`配 ${NOODLE}`);
-      await expect(page.getByTestId('dining-note-1')).toHaveValue('');
-      await page.getByTestId(`dining-dish-${COMBO}`).click();
-      await expect(page.getByTestId('dining-line-combo-2')).toContainText(`套餐含 ${NOODLE}×1、${TEA}×2`);
-      // 合计：牛肉面 42 + 加蛋 3×2 + 套餐 48 = 96
-      await expect(page.getByTestId('dining-cart')).toContainText('96');
-      await page.getByTestId('dining-submit').click();
-      await expect(page.getByText(`${tag} 已下单`)).toBeVisible();
+      await expect(page.getByTestId('order-desk')).toBeVisible();
+      await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
+      await expect(page.getByTestId(`dish-${idOf(NOODLE)}`)).toContainText('加料');
+      await expect(page.getByTestId(`dish-${idOf(COMBO)}`)).toContainText(`含 ${NOODLE}、${TEA}`);
+      await send(page, 'post', '/api/dining/orders', {
+        clientKey: randomUUID(),
+        visitId,
+        lines: [
+          { itemId: idOf(NOODLE), quantity: 1, methods: ['微辣'], note: '多放葱' },
+          { itemId: idOf(EGG), quantity: 2, addonOf: 0 },
+          { itemId: idOf(COMBO), quantity: 1 },
+        ],
+        // 合计：牛肉面 42 + 加蛋 3×2 + 套餐 48 = 96
+        expectedTotal: 4200 + 600 + 4800,
+      });
 
       // ⑪ 出品单：做法在备注里，加料写「配 牛肉面」，套餐列出含的几样；账上的金额对
       const mine = (await getJson<KitchenBoard>(page, '/api/kitchen')).items.filter((k) => k.visitId === visitId);
@@ -250,12 +239,6 @@ test.describe('8.1.15 菜品管理', () => {
       ]);
       const bill = await getJson<{ lines: { name: string; amount: number; status: string }[] }>(page, `/api/frontdesk/visits/${visitId}`);
       expect(bill.lines.filter((l) => l.status === 'active').reduce((n, l) => n + l.amount, 0)).toBe(4200 + 600 + 4800);
-      await page.getByTestId('dining-tab-kitchen').click();
-      const comboTicket = page.getByTestId(`kds-${mine[2]!.id}`);
-      await expect(comboTicket).toContainText(`含 ${NOODLE}×1、${TEA}×2`);
-      await expect(page.getByTestId(`kds-${mine[1]!.id}`)).toContainText(`配 ${NOODLE}`);
-      await expect(page.getByTestId(`kds-${mine[0]!.id}`)).toContainText('微辣，多放葱');
-      await expectFits(page);
     } finally {
       // 收尾：退掉点的菜、客人撤销离店（不结账、不碰钱箱）；这一次建的菜都下架；餐饮功能恢复成开始时的样子
       if (visitId !== null) {

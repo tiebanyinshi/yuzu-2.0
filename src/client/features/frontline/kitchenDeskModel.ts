@@ -6,6 +6,8 @@
 //   ② 卡住了按每一步各自的时限；格子、档口屏的「超时」标红照旧一个数（后台「下单多少分钟还没出餐标红」，默认 15）；
 //   ⑤ 等叫的菜灰着显示「等叫」，不能开始做；⑥ F7 撤这块屏（这个档口）最近一步；
 //   ⑧ 没有桌号的菜也进传菜口：一张手牌、一个房间一格；⑨ 水吧、果吧不在档口屏（用吧台页）。
+// 8.3.24 照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 2 步，docs/FRONTLINE_KITCHEN.md 第 7 节）：「全部档口」、新单高亮、
+// 传菜口 F6 上菜（只有点单权限的也能上）、水吧果吧的档口提示去吧台。
 import { kitchenElapsed, type KitchenBoard, type KitchenItem, type KitchenPartItem, type KitchenStation, type KitchenStatus, type MenuDish } from '@shared/dining';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import { toHalfWidth } from '@shared/halfwidth';
@@ -36,6 +38,7 @@ export const rowOrderNote = (r: DeskRow) => (r.kind === 'item' ? r.k.orderNote :
 export const rowClosed = (r: DeskRow) => (r.kind === 'item' ? r.k.visitClosed : r.p.visitClosed);
 export const rowTag = (r: DeskRow) => (r.kind === 'item' ? r.k.tagCode : r.p.tagCode);
 export const rowId = (r: DeskRow) => (r.kind === 'item' ? r.k.id : r.p.id);
+export const rowStation = (r: DeskRow) => (r.kind === 'item' ? r.k.stationName : r.p.stationName);
 
 /** 菜送到哪里：桌号、房号、手牌号（照旧版 whereOf；送房的写房号） */
 export function whereOf(x: { tableName: string | null; tagCode: string | null; deliverRoom?: string; deliverTo?: string }): string {
@@ -50,6 +53,15 @@ export const rowWhere = (r: DeskRow) => (r.kind === 'item' ? whereOf(r.k) : `${w
 /** 水吧、果吧的饮品（需求方第 9 条 A：不在档口屏，用吧台页）；手工的临时项目没有点单分类，算后厨 */
 export const isBarItem = (k: Pick<KitchenItem, 'outlet'>) => k.outlet === 'water' || k.outlet === 'fruit';
 const isBarDish = (d: Pick<MenuDish, 'outlet'>) => d.outlet === 'water' || d.outlet === 'fruit';
+/** 只出水吧、果吧饮品的档口：挂着菜，而且全是水吧果吧的（一道菜都没挂的新档口不算） */
+const barOnlyStation = (board: KitchenBoard, stationId: number) => {
+  const dishes = board.dishes.filter((d) => d.stationId === stationId);
+  return dishes.length > 0 && dishes.every(isBarDish);
+};
+
+/** 新单高亮（照旧版厨房出品：下单 60 秒内的套一圈黄；新版再写「新单」两个字，不只靠颜色）；吧台同一个时长 */
+export const FRESH_MS = 60_000;
+export const rowFresh = (r: DeskRow, now: number) => now - new Date(rowCreated(r)).getTime() < FRESH_MS;
 
 /** 这一行这一步做了多久：待做「排了 N 分钟」，在做「做了 N 分钟」，等叫「等叫 N 分钟」；超时按后台一个数（下单起算，照旧版） */
 export function rowClock(r: DeskRow, now: number, warnMinutes: number): { text: string; late: boolean } {
@@ -95,6 +107,16 @@ export function rowMatches(r: DeskRow, query: string): boolean {
   return textMatches(query, [rowName(r), r.kind === 'item' ? (r.k.tableName ?? '') : (r.p.tableName ?? ''), rowTag(r) ?? '', r.kind === 'item' ? r.k.deliverRoom : '']);
 }
 
+/**
+ * 「全部档口」（照旧版厨房出品的「全部档口」）：后厨所有排着的菜放在一张表里，先后照一个档口里的排法；
+ * 水吧、果吧的饮品照样不列（需求方第 9 条 A），只出饮品的档口的子项单也不列；停用了的档口还有没做完的照样列（旧版也列）
+ */
+export function everyRows(board: KitchenBoard): DeskRow[] {
+  const items: DeskRow[] = board.items.filter((k) => !isBarItem(k) && (k.status === 'queued' || k.status === 'cooking')).map((k) => ({ kind: 'item', k }));
+  const parts: DeskRow[] = (board.parts ?? []).filter((p) => !barOnlyStation(board, p.stationId) && (p.status === 'queued' || p.status === 'cooking')).map((p) => ({ kind: 'part', p }));
+  return [...items, ...parts].sort(compareRows);
+}
+
 // ───────────── 哪些档口上档口屏 ─────────────
 
 /**
@@ -104,11 +126,15 @@ export function rowMatches(r: DeskRow, query: string): boolean {
 export function deskStations(board: KitchenBoard): KitchenStation[] {
   return board.stations.filter((s) => {
     if (!s.active) return false;
-    const dishes = board.dishes.filter((d) => d.stationId === s.id);
-    const barOnly = dishes.length > 0 && dishes.every(isBarDish);
-    if (!barOnly) return true;
+    if (!barOnlyStation(board, s.id)) return true;
     return board.items.some((k) => k.stationId === s.id && !isBarItem(k) && (k.status === 'queued' || k.status === 'cooking'));
   });
+}
+
+/** 启用的、只出水吧果吧饮品的档口（不上档口屏的那几个）：页签行写「去吧台」，这台屏记着看它的提示去吧台 */
+export function barStations(board: KitchenBoard): KitchenStation[] {
+  const desk = new Set(deskStations(board).map((s) => s.id));
+  return board.stations.filter((s) => s.active && !desk.has(s.id) && barOnlyStation(board, s.id));
 }
 
 /** 档口屏「设置」页签列的菜：后厨的（水吧、果吧的在吧台页） */
@@ -202,6 +228,31 @@ export function cellMatches(c: PassCell, query: string): boolean {
 }
 
 export const cellState = (c: PassCell) => (c.allReady ? '可以走' : c.ready.length ? '等齐' : '在做');
+
+// ───────────── 传菜口 F6 上菜（照旧版「待上菜」的「上菜」） ─────────────
+
+/** 一道菜还有几份没上 */
+const leftOf = (k: KitchenItem) => k.quantity - (k.servedQty ?? 0);
+/** 这一格能上菜的：做好了、还没上齐的 */
+export const servableIn = (c: PassCell) => c.ready.filter((k) => leftOf(k) > 0);
+
+/**
+ * 上哪几道：只有一道直接上（照旧版一点就上）；几道的就地问，第一项「全部 n 道」。
+ * 一道整道上（旧版的上菜就是上齐，带看到的已上份数）；分次上几份在上菜页
+ */
+export function serveChoices(c: PassCell): { label: string; sub?: string; value: string }[] {
+  const list = servableIn(c);
+  if (list.length < 2) return [];
+  return [
+    { label: `全部 ${list.length} 道`, sub: list.map((k) => `${k.name} ×${leftOf(k)}`).join('、'), value: 'all' },
+    ...list.slice(0, 8).map((k) => ({ label: `${k.name} ×${leftOf(k)}`, sub: `${(k.servedQty ?? 0) > 0 ? `已上 ${k.servedQty} 份 · ` : ''}${k.stationName}`, value: `#${k.id}` })),
+  ];
+}
+/** 就地问答了以后上哪几道；对不上的为空 */
+export function servePicked(c: PassCell, value: string): KitchenItem[] {
+  const list = servableIn(c);
+  return value === 'all' ? list : list.filter((k) => `#${k.id}` === value);
+}
 
 // ───────────── 卡住了（需求方第 2 条 A：每一步各自的时限） ─────────────
 
@@ -307,16 +358,19 @@ export function currentOf(board: KitchenBoard, kind: DeskRow['kind'], id: number
 
 // ───────────── 这台屏看哪个档口（照旧版：只记在这台设备上） ─────────────
 
-/** 与旧版厨房屏同一个键（KitchenTab.tsx）：新旧两版在同一台屏上看的是同一个档口；总控记成「全部」（不存） */
+/** 沿用旧版厨房屏的键（旧版 8.3.24 删了，QM9、QM10）：换版前这台屏选过的档口照旧打开；总控、「全部档口」不存这个键 */
 export const STATION_PREF = 'yuzu.kitchen.station';
+/** 新版的「全部档口」另记一个键（8.3.24）：记着的档口优先，没有档口时有它是「全部档口」，都没有是总控 */
+const EVERY_PREF = 'yuzu.frontline.kitchen.every';
 const SCREEN_PREF = 'yuzu.frontline.kitchen.screen';
-export type DeskTab = number | 'all' | 'cfg';
+export type DeskTab = number | 'all' | 'every' | 'cfg';
 export type Screen = 'station' | 'pass';
 
 export function loadTab(): DeskTab {
   try {
     const v = Number(localStorage.getItem(STATION_PREF));
-    return Number.isInteger(v) && v > 0 ? v : 'all';
+    if (Number.isInteger(v) && v > 0) return v;
+    return localStorage.getItem(EVERY_PREF) ? 'every' : 'all';
   } catch {
     return 'all';
   }
@@ -324,8 +378,10 @@ export function loadTab(): DeskTab {
 export function saveTab(t: DeskTab) {
   if (t === 'cfg') return;
   try {
-    if (t === 'all') localStorage.removeItem(STATION_PREF);
-    else localStorage.setItem(STATION_PREF, String(t));
+    if (typeof t === 'number') localStorage.setItem(STATION_PREF, String(t));
+    else localStorage.removeItem(STATION_PREF);
+    if (t === 'every') localStorage.setItem(EVERY_PREF, '1');
+    else localStorage.removeItem(EVERY_PREF);
   } catch {
     // 存不了只是不记住
   }
@@ -345,7 +401,10 @@ export function saveScreen(s: Screen) {
   }
 }
 
-/** Tab / Shift+Tab 换档口：总控 → 各档口 → 设置 → 总控 */
+/** 页签：总控 →（两个档口以上时）全部档口 → 各档口 → 设置；只有一个档口时「全部档口」就是它，不另列（照旧版） */
+export const deskTabs = (stations: readonly KitchenStation[]): DeskTab[] => ['all', ...(stations.length > 1 ? (['every'] as const) : []), ...stations.map((s) => s.id), 'cfg'];
+
+/** Tab / Shift+Tab 换档口：总控 → 全部档口 → 各档口 → 设置 → 总控 */
 export function nextTab(tabs: readonly DeskTab[], cur: DeskTab, delta: number): DeskTab {
   if (!tabs.length) return 'all';
   const i = Math.max(0, tabs.indexOf(cur));

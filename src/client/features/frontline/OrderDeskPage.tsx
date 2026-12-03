@@ -8,12 +8,16 @@
  * 第 1 批：点给谁（一个框依次查手牌、桌号、房号）、找菜、加菜、单里加减、口味备注、整单备注、下单。
  * 有做法 / 规格 / 套餐 / 称重 / 时价的菜、等叫加急打包、临时项目、点菜单和退菜在后面几批。
  * 认刷卡（需求方 2026-12-01）：滴卡 = 敲了这个牌号回车，怎么读见 orderDeskCard.ts。
+ * 8.3.24 照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 3 步，验收单第 8 节）：点菜单里触屏退菜、催菜、上菜（orderDeskSheet.tsx）；
+ * 窄屏也排出 F6–F9（看点菜单、写整单备注）；菜篮标题行点两下清空；选中的菜下面一排常用口味；离开再回来菜篮还在（orderDeskCart.ts）；
+ * 旧版记着的「结果待确认」接得住：同一个 useFrontdeskOp（类型、手牌、开台号都一样），处理完之前这一单锁着（照旧版）；
+ * 横幅带来的桌（?table=）已经结账、桌台点单关了也进来，只为处理那一笔。
+ * 8.3.24 起换到原地址 /crm/dining/order（在餐饮的页签行下面画）、旧版删了（店主 2026-12-03 QM9、QM10），/crm/new/order 跳过来。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink, useSearchParams } from 'react-router';
+import { Navigate, useSearchParams } from 'react-router';
 import { FrontlineLinks } from './FrontlineNav';
-import { LEGACY_PATHS } from './frontlinePaths';
 import { defaultTier, itemCategoryKey, itemCategoryTabs, PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import {
   DINING_OUTLET_LABELS,
@@ -40,7 +44,7 @@ import { formatYuan, parseYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery, pinyinInitials } from '@shared/pinyin-initials';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { useCan, useReasons, useSession } from '../../lib/session';
-import { cn, formatTime, isTypingTarget, uuid } from '../../lib/utils';
+import { cn, isTypingTarget, uuid } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
@@ -49,38 +53,16 @@ import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { useLoneKey, useOrderCardSwipe } from './orderDeskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { GuestNoteStrip } from '../frontdesk/guest';
-import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
-import { DINING_TABS, diningTabPath } from '../dining/diningTabs';
+import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { methodOptionsOf, needsOptions, swappableOf, tierPriceOf } from '../dining/DishOptionsDialog';
 import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { afterPlaced, orderNosOf } from './placedOrder';
 import { useSubmitLatch } from './submitLatch';
+import { FLAG_LABELS, FLAGS, forgetKeptCart, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
+import { OrderSheet, sheetRowsOf, STATE_LABELS, type Sheet } from './orderDeskSheet';
+import { PickPanel, type Picking, type Step } from './orderDeskPick';
 
-/** 点给谁：手牌（或按房号找到的客人），或者一张已开台的桌 */
-type Target = { kind: 'guest'; g: DiningGuest } | { kind: 'table'; sessionId: number; name: string; guests: number; label: string };
-/** 菜篮里的一行（字段和柚子原来的点单页一样）：规格、做法、套餐换菜、加料挂在哪一行、时价 / 每斤单价、斤数（0.01 斤） */
-type CartLine = {
-  key: string;
-  dishId: number;
-  quantity: number;
-  note: string;
-  tier?: PriceTier;
-  methods?: string[];
-  swaps?: DishSwapChoice[];
-  addonOf?: string;
-  customPrice?: number;
-  weight?: number;
-  hold?: boolean;
-  urgent?: boolean;
-  takeaway?: boolean;
-};
-type Flag = 'hold' | 'urgent' | 'takeaway';
-const FLAG_LABELS: Record<Flag, string> = { hold: '等叫', urgent: '加急', takeaway: '打包' };
-const FLAGS: readonly Flag[] = ['hold', 'urgent', 'takeaway'];
-const STATE_LABELS: Record<DiningReceiptLine['state'], string> = { waiting: '未上', cooking: '制作中', done: '已出餐', served: '已上', voided: '已退' };
-/** 点菜单（F8）：看的是谁的、只看没上的还是全部、光标在第几行、小票和还没上的菜（标记要用出品单的编号） */
-type Sheet = { t: Target; all: boolean; cur: number; receipt: DiningReceipt; pending: PendingDish[] };
 /** 一次退菜：退哪一行、留几份（只退其中几份时）、责任岗位、原因 */
 type Voiding = { t: Target; line: DiningReceiptLine; p: PendingDish | null; keep: number; blame: VoidBlame; reason: string };
 /** 一行的单价（和服务端同样算）：时价按填的价；称重按每斤单价 × 斤数；其余按这一档的价 + 做法加价 + 换菜差价 */
@@ -90,16 +72,6 @@ const unitOf = (l: CartLine, d: MenuDish | null) => {
     d.priceMode === 'open' && l.customPrice ? l.customPrice : d.priceMode === 'weight' && l.weight ? weighedAmount(l.customPrice ?? tierPriceOf(d, l.tier), l.weight) : tierPriceOf(d, l.tier);
   return base + methodsExtra(methodOptionsOf(d), l.methods ?? []) + comboChoice(d.combo ?? [], l.swaps).extra;
 };
-/** 就地选做法的面板：一组一步（规格、做法组、不分组的做法、套餐里能换的一样、加料） */
-type Step = {
-  kind: 'tier' | 'group' | 'loose' | 'swap' | 'addon';
-  name: string;
-  required: boolean;
-  multi: boolean;
-  from?: number;
-  opts: { label: string; sub?: string; value: string; off?: string }[];
-};
-type Picking = { dish: MenuDish; qty: number; steps: Step[]; at: number; chosen: string[][] };
 /** 下单页的 F 键（照 demo 的键位）。st：ok 已接上；todo 柚子有现成接口、后面几批接；wait 要等主线加接口 */
 const KEYS: { key: string; name: string; st: 'ok' | 'todo' | 'wait'; line?: boolean }[] = [
   { key: 'F2', name: '等叫', st: 'ok', line: true },
@@ -140,8 +112,6 @@ export function OrderDeskPage() {
   const [armed, setArmed] = useState(false); // 单里有菜时 Esc 要按两次才清空
   const cartNow = useRef(cart);
   const latch = useSubmitLatch(); // 同步的「正在提交」锁：防连按下两单（submitLatch.ts）
-  // 提交中（下单前查点菜单、下单、补标记这一整段）改不了这一单：清空、换人、加减、标记、备注都先等它回来（Codex 审查 8ad0089）
-  const frozen = () => latch.held() && (toast({ tone: 'info', title: '正在下单', body: '等这一单回来再改' }), true);
   cartNow.current = cart;
   const [picking, setPicking] = useState<Picking | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -204,6 +174,41 @@ export function OrderDeskPage() {
     sessionId: target?.kind === 'table' ? target.sessionId : null,
     staffName: session.staff.displayName,
     pick: doneOnFound,
+  });
+  const pendSummary = op.pending?.summary;
+  // 提交中（下单前查点菜单、下单、补标记这一整段）改不了这一单：清空、换人、加减、标记、备注都先等它回来（Codex 审查 8ad0089）；
+  // 上一笔「结果待确认」没处理完也改不了（照旧版：表单锁着，查回、按原内容重提或确认作废以后才能另下新单，重提的是原来那一单）
+  const frozen = () =>
+    latch.held()
+      ? (toast({ tone: 'info', title: '正在下单', body: '等这一单回来再改' }), true)
+      : !!op.pending && (toast({ tone: 'info', title: '上一笔点单结果待确认', body: '先在右边查回结果、按原内容重新提交，或确认作废' }), true);
+  /** 这一桌（横幅带来的）还有没处理的桌台点单（与原来旧版点单的 tablePending 同一份本机记录，换版前留下的照样接得上） */
+  const allPending = useFrontdeskPending();
+  const tablePending = (sid: number) => allPending.some((p) => p.type === 'table_post' && !!p.sessionIds?.includes(sid));
+  const openSession = (sid: number) => {
+    const x = (board.data?.tables ?? []).find((t) => t.session?.id === sid);
+    return x?.session ? { sessionId: sid, name: x.name, guests: x.session.guests, label: x.session.memberName ?? x.session.guestLabel } : null;
+  };
+  // 离开再回来菜篮还在（orderDeskCart.ts）：取回时核对还是不是那位客人、那一桌还开着
+  useKeptCart({
+    staffId: session.staff.id,
+    ready: !!menu.data && (!tablesOn || !!board.data),
+    tablesOn,
+    params,
+    openSession,
+    findGuest: (tag, room) => api.get<DiningGuest>(`/api/dining/guest?${guestParams(tag, room)}`),
+    state: { target, cart, orderNote, toRoom },
+    started: () => cartNow.current.length > 0,
+    hold: latch.busy || op.busy || !!op.pending,
+    pendingAt: (t) => (t.kind === 'table' ? tablePending(t.sessionId) : allPending.some((p) => p.type === 'bill_post' && p.visitId === t.g.visitId)),
+    apply: (x) => {
+      setTarget(x.target);
+      setCart(x.cart);
+      setOrderNote(x.orderNote);
+      setToRoom(x.toRoom);
+      setCur(0);
+    },
+    say: (title, body) => toast({ tone: 'info', title, body }),
   });
 
   /** 「挂到哪张手牌」「看谁的点菜单」是滴卡答的：答的这个牌号只按手牌找 */
@@ -508,9 +513,7 @@ export function OrderDeskPage() {
     }
     await loadSheet(t);
   };
-  const sheetRows = sheet
-    ? sheet.receipt.orders.flatMap((o) => o.lines.map((line) => ({ o, line }))).filter((r) => sheet.all || r.line.state === 'waiting' || r.line.state === 'cooking' || r.line.state === 'done')
-    : [];
+  const sheetRows = sheetRowsOf(sheet);
   /** 点菜单里（柚子原有）：C 催单；S 上菜（厨房出餐以后）；Tab 第三下看同组每位客人点了什么 */
   const sheetAct = async (act: 'rush' | 'serve') => {
     if (!sheet) return;
@@ -653,6 +656,13 @@ export function OrderDeskPage() {
     await loadSheet(v.t, sheet ?? undefined);
   };
   const receiptOf = (t: Target) => api.get<DiningReceipt>(`/api/dining/receipt?${t.kind === 'table' ? `session=${t.sessionId}` : `visit=${t.g.visitId}`}`);
+  /** 常用口味（照旧版点单页那一排）：点一下加在选中的这道上，再点一下去掉 */
+  const quickNote = (w: string) => {
+    if (frozen()) return;
+    const l = cart[cur];
+    if (!l || l.addonOf) return;
+    setCart((list) => list.map((x) => (x.key === l.key ? { ...x, note: toggleNote(x.note, w, MAX_DISH_NOTE) } : x)));
+  };
   /** F5 口味备注（选中的这道）、F9 整单备注（写进这一单每道菜的出品单） */
   const lineNote = async () => {
     if (frozen()) return;
@@ -681,8 +691,26 @@ export function OrderDeskPage() {
       : unsellable(badLine.dish)
         ? `「${badLine.dish.name}」${unsellable(badLine.dish)}，请去掉`
         : `「${badLine.dish.name}」在${DINING_OUTLET_LABELS[badLine.dish.outlet]}，你的岗位不能在这里下单，请去掉`;
-  const problem = picking ? `先选完${picking.dish.name}的做法` : !target ? '先感应手牌' : !cart.length ? '先点菜' : kit.ask ? '先完成右下角这一步' : lineProblem;
-  const submit = async () => void (op.locked || (await latch.run(submitNow)));
+  const problem = picking
+    ? `先选完${picking.dish.name}的做法`
+    : !target
+      ? '先感应手牌'
+      : target.kind === 'table' && target.closed
+        ? target.closed
+        : !cart.length
+          ? '先点菜'
+          : kit.ask
+            ? '先完成右下角这一步'
+            : lineProblem;
+  // 抢到锁就先删掉记着的菜篮（forgetKeptCart，Codex 审查 b2fdde2）：下单途中换了页签、点单页卸下了，回来也不会把下过的菜当成没下单放回
+  const submit = async () =>
+    void (
+      op.locked ||
+      (await latch.run(async () => {
+        forgetKeptCart();
+        await submitNow();
+      }))
+    );
   const submitNow = async () => {
     if (problem) return toast({ tone: 'info', title: problem, body: !target ? '感应手牌，或敲手牌号、桌号、房号再回车' : !cart.length ? '敲菜名首字母，回车加入' : undefined });
     const t = target!;
@@ -756,6 +784,14 @@ export function OrderDeskPage() {
       title: `已下单 ${n} 道，${t.kind === 'table' ? `记到桌 ${t.name}` : `挂到手牌 ${t.g.tagCode}`}`,
       body: [tail, marks].filter(Boolean).join('；') || undefined,
     });
+    resetOrder();
+  };
+  /** 「结果待确认」核对过了、已经生效，可单里已经没有那几道了（刷新过、记着的菜篮没放回、横幅带来的桌）：照样写清，等下一位 */
+  const settledEmpty = (t: Target, summary?: string) => {
+    toast({ tone: 'success', title: '上一笔点单核对过了：已经生效', body: `${summary ? `${summary}，` : ''}${t.kind === 'table' ? `记在桌 ${t.name}` : `挂在手牌 ${t.g.tagCode}`}` });
+    resetOrder();
+  };
+  const resetOrder = () => {
     setCart([]);
     setOrderNote('');
     setTarget(null);
@@ -766,6 +802,20 @@ export function OrderDeskPage() {
     void qc.invalidateQueries({ queryKey: ['dining'] });
     void qc.invalidateQueries({ queryKey: ['frontdesk'] });
   };
+
+  /** 清空菜篮（Esc 按两次，或触屏点两下「清空」）：第一下只提示，第二下才清 */
+  const clearCart = () => {
+    if (op.locked || frozen() || !cart.length) return;
+    if (!armed) {
+      setArmed(true);
+      return toast({ tone: 'info', title: `单里还有 ${count} 份没下单`, body: '再按一次 Esc 清空（触屏再点一下「清空」）' });
+    }
+    setCart([]);
+    setOrderNote('');
+    setArmed(false);
+    toast({ tone: 'info', title: '菜篮清空了，没有下单' });
+  };
+  const closeSheet = () => (groupSum ? setGroupSum(null) : setSheet(null));
 
   const enter = async () => {
     if (kit.ask) return kit.enter();
@@ -808,11 +858,8 @@ export function OrderDeskPage() {
         if (e.key === 'F9') return void wholeNote();
         const k = KEYS.find((x) => x.key === e.key);
         if (!k) return toast({ tone: 'info', title: '下单页的快捷键', body: KEYS.map((x) => `${x.key} ${x.name}`).join('　') });
-        return toast({
-          tone: 'info',
-          title: k.st === 'wait' ? `「${k.name}」暂未开放` : `「${k.name}」新版暂未开放`,
-          body: k.st === 'wait' ? undefined : '先点页头的「旧版下单」去做',
-        });
+        // 8.3.24 起旧版删了（QM9、QM10）：没接上的键只说暂未开放，不再叫去旧版
+        return toast({ tone: 'info', title: `「${k.name}」暂未开放` });
       }
       // 就地问一句里焦点不在输入框时按数字选一项：先等一下，看是不是读卡器的头一个字（LONE_MS）
       if (kit.ask?.options?.length && e.target !== inputRef.current && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -839,10 +886,8 @@ export function OrderDeskPage() {
       // 点菜单开着：↑ ↓ 选，Tab 切「只看没上的 / 看全部」，Esc 关；别的键不理
       if (sheet) {
         e.preventDefault();
-        if (e.key === 'Escape') {
-          if (groupSum) setGroupSum(null);
-          else setSheet(null);
-        } else if (groupSum) {
+        if (e.key === 'Escape') closeSheet();
+        else if (groupSum) {
           if (e.key === 'Tab') void sheetTab();
         } else if (e.key === 'c' || e.key === 'C') lone(() => void sheetAct('rush'));
         else if (e.key === 's' || e.key === 'S') lone(() => void sheetAct('serve'));
@@ -856,17 +901,11 @@ export function OrderDeskPage() {
         e.preventDefault();
         void enter();
       } else if (e.key === 'Escape') {
-        if (op.locked || frozen()) return;
+        // 敲的字随时能清；单里的菜、点给谁在提交中、「结果待确认」没处理完时不动
         if (text) setText('');
-        else if (cart.length && !armed) {
-          setArmed(true);
-          toast({ tone: 'info', title: `单里还有 ${count} 份没下单`, body: '再按一次 Esc 清空' });
-        } else if (cart.length) {
-          setCart([]);
-          setOrderNote('');
-          setArmed(false);
-          toast({ tone: 'info', title: '菜篮清空了，没有下单' });
-        } else if (target) {
+        else if (op.locked || frozen()) return;
+        else if (cart.length) clearCart();
+        else if (target) {
           setTarget(null);
           toast({ tone: 'info', title: `不给${who} 点了` });
         }
@@ -913,6 +952,20 @@ export function OrderDeskPage() {
     { can, toast, findTag: (code) => find(code, true), switchTo: (t) => switchTo(t, true), answer: (code) => ((viaCard.current = code), kit.done(code)) },
   );
 
+  /**
+   * 这一桌还有一笔「结果待确认」的桌台点单，可桌台点单关了、或者这一桌已经结账（照原来的旧版点单：照样进来，只为查回、原样重提或确认作废那一笔）：
+   * 点给这一桌、标上「不能再点」，处理完不能另下新单
+   */
+  const recoverTable = (sid: number) => {
+    const why = tablesOn ? '这一桌已经结账，或者不在用餐中了：只处理那一笔待确认的点单' : '桌台点单没有开启：只处理这一桌那笔待确认的点单';
+    const named = (name: string, guests: number, label: string) => setTarget({ kind: 'table', sessionId: sid, name, guests, label, closed: why });
+    const fromRecord = allPending.find((p) => p.type === 'table_post' && !!p.sessionIds?.includes(sid))?.tagCodes[0]?.replace(/^桌 /, '') ?? `开台 ${sid}`;
+    api.get<TableSessionDetail>(`/api/dining/tables/sessions/${sid}`).then(
+      (d) => named(d.tableName, d.guests, d.member?.name ?? d.guestLabel),
+      () => named(fromRecord, 0, ''),
+    );
+    toast({ tone: 'info', title: '这一桌还有一笔点单结果待确认', body: `${why}；新的消费请挂手牌点单` });
+  };
   // 从桌台页、房态页带着桌 / 客人过来（?table=开台号、?tag=手牌号&room=房号）：直接选好，然后把参数从地址里拿掉
   useEffect(() => {
     const tableId = Number(params.get('table')) || null;
@@ -920,14 +973,11 @@ export function OrderDeskPage() {
     const room = params.get('room');
     if (!tableId && !tag && !room) return;
     if (tableId) {
-      if (!board.data) {
-        if (!menu.data || tablesOn) return; // 桌台数据还没到，等下一轮
-        toast({ tone: 'error', title: '桌台点单没有开启' });
-      } else {
-        const x = board.data.tables.find((t) => t.session?.id === tableId);
-        if (x?.session) setTarget({ kind: 'table', sessionId: x.session.id, name: x.name, guests: x.session.guests, label: x.session.memberName ?? x.session.guestLabel });
-        else toast({ tone: 'error', title: '这一桌已经不在用餐中了' });
-      }
+      if (!menu.data || (tablesOn && !board.data)) return; // 桌台数据还没到，等下一轮
+      const open = tablesOn ? openSession(tableId) : null;
+      if (open) setTarget({ kind: 'table', ...open });
+      else if (tablePending(tableId)) recoverTable(tableId);
+      else toast({ tone: 'error', title: tablesOn ? '这一桌已经不在用餐中了' : '桌台点单没有开启' });
     } else {
       api
         .get<DiningGuest>(`/api/dining/guest?${guestParams(tag, room)}`)
@@ -963,21 +1013,7 @@ export function OrderDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to={LEGACY_PATHS.order} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="order-old">
-          旧版下单
-        </NavLink>
         <FrontlineLinks current="order" />
-        <nav className="ml-auto flex flex-wrap items-center gap-1.5" aria-label="餐饮的其他页" data-testid="order-tabs">
-          {DINING_TABS.filter((t) => t.key !== 'order' && t.perms.some((p) => can(p))).map((t) => (
-            <NavLink
-              key={t.key}
-              to={diningTabPath(t.key)}
-              className="flex h-8 items-center rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
-            >
-              {t.label}
-            </NavLink>
-          ))}
-        </nav>
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左上：菜单 */}
@@ -1080,83 +1116,17 @@ export function OrderDeskPage() {
             </div>
           )}
           {sheet && (
-            <div className="flex min-h-0 flex-1 flex-col" data-testid="order-sheet">
-              <div className="flex shrink-0 flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line bg-pine-tint px-4 py-2">
-                <h2 className="text-[15px] font-bold">点菜单 · {sheet.t.kind === 'guest' ? `手牌 ${sheet.t.g.tagCode}` : `桌 ${sheet.t.name}`}</h2>
-                <span className="text-[12.5px] text-ink-2">
-                  {sheet.receipt.guest} · 一共 {sheet.receipt.totals.quantity} 份 · 没上 {sheet.receipt.totals.waiting} 份 · {formatYuan(sheet.receipt.totals.amount)}
-                </span>
-                <span className="ml-auto text-[12px] text-ink-3">
-                  {groupSum ? '同组汇总' : sheet.all ? '看全部' : '只看没上的'} · <Kbd>Tab</Kbd> 切换 · <Kbd>Enter</Kbd> 退这道 · <Kbd>C</Kbd> 催单 · <Kbd>S</Kbd> 上菜 · <Kbd>Esc</Kbd> 关
-                </span>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto p-3">
-                {groupSum && (
-                  <div data-testid="sheet-group">
-                    <p className="mb-2 px-1 text-[13px] font-semibold">
-                      同组 {groupSum.members.length} 位 · 一共 {groupSum.quantity} 份 · {formatYuan(groupSum.amount)}
-                    </p>
-                    {groupSum.members.map((m) => (
-                      <div key={m.visitId} className="mb-1.5 rounded-[10px] border border-line px-3 py-2">
-                        <p className="flex items-baseline gap-2 text-[14px] font-semibold">
-                          <span className="num">{m.tagCode}</span>
-                          <span className="min-w-0 flex-1 truncate text-[12.5px] font-normal text-ink-3">
-                            {m.guest}
-                            {m.closed ? ' · 已结账离店' : ''}
-                          </span>
-                          <span className="num text-[13px] text-ink-2">{m.quantity} 份</span>
-                          <Money cents={m.amount} className="w-[84px] text-right font-bold" />
-                        </p>
-                        <p className="mt-0.5 text-[12.5px] text-ink-3">
-                          {m.lines.length ? m.lines.map((x) => `${x.name} × ${x.quantity}${x.state === 'voided' ? '（已退）' : ''}`).join('，') : '还没点菜'}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {!groupSum && !sheetRows.length && <p className="px-1 py-6 text-center text-[13px] text-ink-3">{sheet.all ? '还没点过菜' : '没有还没上的菜；按 Tab 看全部'}</p>}
-                {(groupSum ? [] : sheetRows).map((r, i) => {
-                  const p = sheet.pending.find((x) => x.billLineId === r.line.billLineId);
-                  return (
-                    <button
-                      key={r.line.billLineId}
-                      type="button"
-                      onClick={() => setSheet({ ...sheet, cur: i })}
-                      aria-pressed={i === sheet.cur}
-                      className={cn(
-                        'mb-1.5 block w-full rounded-[10px] border px-3 py-2 text-left',
-                        i === sheet.cur ? 'border-yuzu ring-1 ring-yuzu' : 'border-line',
-                        r.line.state === 'voided' && 'opacity-60',
-                      )}
-                      data-testid={`sheet-${i}`}
-                    >
-                      <span className="flex items-baseline gap-2">
-                        <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{r.line.name}</span>
-                        <span className="num text-[13px] text-ink-2">× {r.line.quantity}</span>
-                        <Money cents={r.line.amount} className="w-[84px] text-right text-[14px] font-bold" />
-                        <span className={cn('w-[52px] text-right text-[12.5px] font-semibold', r.line.state === 'served' ? 'text-ink-3' : r.line.state === 'voided' ? 'text-clay' : 'text-pine')}>
-                          {STATE_LABELS[r.line.state]}
-                        </span>
-                      </span>
-                      <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-ink-3">
-                        {p &&
-                          FLAGS.filter((f) => p[f]).map((f) => (
-                            <span key={f} className="rounded-full bg-yuzu-soft px-2 py-0.5 text-[12px] font-semibold text-yuzu-deep">
-                              {FLAG_LABELS[f]}
-                            </span>
-                          ))}
-                        {p && p.rushCount > 0 && <span className="font-semibold text-clay">催 {p.rushCount} 次</span>}
-                        {r.line.note && <span>{r.line.note}</span>}
-                        <span>
-                          第 {r.o.seq} 次 · {formatTime(r.o.postedAt)} · {r.o.postedByName}
-                          {r.o.pickup ? ` · 取餐号 ${pickupLabel(r.o.pickup.no)}` : ''}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <OrderSheet
+              sheet={sheet}
+              rows={sheetRows}
+              groupSum={groupSum}
+              onPick={(i) => setSheet({ ...sheet, cur: i })}
+              onTab={() => void sheetTab()}
+              onClose={closeSheet}
+              onVoid={() => void voidRow()}
+              onRush={() => void sheetAct('rush')}
+              onServe={() => void sheetAct('serve')}
+            />
           )}
           <div className={cn('min-h-0 flex-1 overflow-y-auto p-3', sheet && 'hidden')}>
             {menu.isLoading ? (
@@ -1255,6 +1225,19 @@ export function OrderDeskPage() {
                 </span>
               </h2>
               <span className="num shrink-0 text-[12.5px] text-ink-3">{count} 份</span>
+              {cart.length > 0 && (
+                <button
+                  type="button"
+                  onClick={clearCart}
+                  className={cn(
+                    'tap relative h-8 shrink-0 self-center rounded-full border px-3 text-[12.5px] font-semibold',
+                    armed ? 'border-clay bg-clay-soft text-clay' : 'border-line bg-paper-2 text-ink-2',
+                  )}
+                  data-testid="order-clear"
+                >
+                  {armed ? '再点一下清空' : '清空'}
+                </button>
+              )}
             </div>
           )}
           {target?.kind === 'guest' && (
@@ -1340,10 +1323,32 @@ export function OrderDeskPage() {
                   </button>
                 ))}
               </div>
+              {cart[cur] && !cart[cur]!.addonOf && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="order-quick-notes">
+                  <span className="text-[12px] text-ink-3">常用口味</span>
+                  {QUICK_NOTES.map((w) => {
+                    const on = hasNote(cart[cur]!.note, w);
+                    return (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => quickNote(w)}
+                        aria-pressed={on}
+                        className={cn('tap relative h-8 rounded-full border px-2.5 text-[12.5px] font-semibold', on ? 'border-pine bg-pine-tint text-ink' : 'border-line bg-paper-2 text-ink-2')}
+                      >
+                        {w}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <PendingPanel
                 op={op}
                 onResolved={() =>
-                  target && void after(target, cart.length, total, cart.some((l) => FLAGS.some((f) => l[f])) ? '等叫 / 加急 / 打包没标上（这一单是事后确认成功的），请按 F8 到点菜单里补标' : '')
+                  target &&
+                  (cart.length
+                    ? void after(target, cart.length, total, cart.some((l) => FLAGS.some((f) => l[f])) ? '等叫 / 加急 / 打包没标上（这一单是事后确认成功的），请按 F8 到点菜单里补标' : '')
+                    : settledEmpty(target, pendSummary))
                 }
               />
               {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-2" />}
@@ -1397,91 +1402,30 @@ export function OrderDeskPage() {
             />
             {asCode && !kit.ask && <span className="shrink-0 text-[12.5px] text-ink-3">回车：找手牌 / 桌号 / 房号</span>}
           </div>
-          <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="order-fkeys">
+          {/* 窄屏（商米 V3）也排出来，一行横着滑：点菜单、整单备注只在这里 */}
+          <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible md:pb-0" data-testid="order-fkeys">
             {KEYS.filter((k) => !k.line).map((k) => (
               <button
                 key={k.key}
                 type="button"
                 onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }))}
                 className={cn(
-                  'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
+                  'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
                   k.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
                 )}
-                title={k.st === 'wait' ? '暂未开放' : k.st === 'todo' ? '新版暂未开放，先用旧版' : undefined}
+                title={k.st === 'ok' ? undefined : '暂未开放'}
               >
                 <Kbd>{k.key}</Kbd> {k.name}
               </button>
             ))}
-            <span className="ml-1 text-[12px] text-ink-3">
+            <span className="ml-1 hidden text-[12px] text-ink-3 md:inline">
               <Kbd>Tab</Kbd> 换出品口 · <Kbd>Enter</Kbd> {text ? '加菜 / 找人' : '下单'} · <Kbd>Esc</Kbd> 返回
             </span>
           </div>
         </div>
         <div className="w-full min-w-0 lg:w-[440px]" data-testid="order-ask">
           <AskPanel kit={kit} />
-          {picking && !kit.ask && (
-            <div className="rounded-[14px] border border-pine bg-card px-3.5 py-3 shadow-lift" role="group" aria-label={`${picking.dish.name}的做法`} data-testid="pick-panel">
-              <div className="flex items-baseline gap-2">
-                <span className="text-[14px] font-bold">{picking.dish.name}</span>
-                {picking.qty > 1 && <span className="num text-[13px] text-ink-2">× {picking.qty}</span>}
-                <span className="num ml-auto text-[14px] font-bold">
-                  {(() => {
-                    const d = picking.dish;
-                    const of = (kind: Step['kind']) => picking.steps.flatMap((st, k) => (st.kind === kind ? picking.chosen[k]! : []));
-                    const swaps = picking.steps.flatMap((st, k) => (st.kind === 'swap' && Number(picking.chosen[k]![0]) !== st.from ? [{ from: st.from!, to: Number(picking.chosen[k]![0]) }] : []));
-                    const unit = tierPriceOf(d, of('tier')[0] as PriceTier | undefined) + methodsExtra(methodOptionsOf(d), [...of('group'), ...of('loose')]) + comboChoice(d.combo ?? [], swaps).extra;
-                    const extra = of('addon').reduce((sum, id) => sum + (d.addons?.find((x) => String(x.id) === id)?.price ?? 0), 0);
-                    return d.priceMode === 'open' ? '时价' : `${formatYuan(unit)}${d.priceMode === 'weight' ? '/斤' : ' 一份'}${extra ? `，加料 ${formatYuan(extra)}` : ''}`;
-                  })()}
-                </span>
-              </div>
-              <div className="mt-2 grid max-h-[38vh] gap-1 overflow-y-auto">
-                {picking.steps.map((st, k) => (
-                  <div
-                    key={`${st.kind}-${st.name}`}
-                    className={cn('flex flex-wrap items-center gap-1.5 rounded-[10px] px-2 py-1.5', k === picking.at ? 'bg-pine-tint' : '')}
-                    data-testid={`pick-step-${k}`}
-                  >
-                    <button type="button" onClick={() => setPicking({ ...picking, at: k })} className="w-[92px] shrink-0 text-left text-[12.5px] font-semibold text-ink-2">
-                      {st.name}
-                      {st.required ? '' : '（可不选）'}
-                    </button>
-                    {st.opts.map((o, i) => {
-                      const times = picking.chosen[k]!.filter((v) => v === o.value).length;
-                      return (
-                        <button
-                          key={o.value}
-                          type="button"
-                          onClick={() => {
-                            if (k !== picking.at) return setPicking({ ...picking, at: k });
-                            pickOpt(i);
-                          }}
-                          className={cn(
-                            'flex min-h-8 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px]',
-                            times ? 'border-pine bg-pine text-paper' : 'border-line bg-paper-2 text-ink-2',
-                            o.off && 'opacity-50',
-                          )}
-                        >
-                          {k === picking.at && <span className="num opacity-70">{i + 1}</span>}
-                          <span className="font-semibold">{o.label}</span>
-                          {(o.off ?? o.sub) && <span className="opacity-80">{o.off ?? o.sub}</span>}
-                          {st.kind === 'addon' && times > 0 && <span className="num">× {times}</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <span className="text-[12px] text-ink-3">
-                  数字键选 · <Kbd>←</Kbd> <Kbd>→</Kbd> 换组 · <Kbd>Enter</Kbd> 下一项，最后一项加入 · <Kbd>Esc</Kbd> 不加
-                </span>
-                <Button variant="primary" size="sm" className="ml-auto" onClick={() => void pickNext()} data-testid="pick-add">
-                  {picking.at < picking.steps.length - 1 ? '下一项' : '加入'}
-                </Button>
-              </div>
-            </div>
-          )}
+          {picking && !kit.ask && <PickPanel picking={picking} onAt={(k) => setPicking({ ...picking, at: k })} onPick={pickOpt} onNext={() => void pickNext()} />}
         </div>
       </footer>
     </div>

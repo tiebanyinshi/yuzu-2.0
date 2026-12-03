@@ -270,10 +270,8 @@ test.describe('8.0.20 进销存做深与客房', () => {
     await page.keyboard.press('Escape');
     // 停用这个验收房型（不留在房型清单里碍事）
     await send(page.request, 'put', `/api/admin/rooms/types/${typeId}`, { name: typeName, kind: 'daily', price: 30000, active: false });
-    // 点餐页
+    // 点餐页（8.1.15 块 B3：手牌号、房号至少一样；8.3.24 起是新版，店主 2026-12-03 QM10：一个输入框敲手牌号、桌号或房号）
     await page.goto('/crm/dining');
-    // 8.1.15（块 B3）：手牌号、房号两个框，至少填一样
-    await expect(page.getByLabel('手牌号', { exact: true })).toBeVisible();
-    await expect(page.getByLabel('房号', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('order-input')).toHaveAttribute('aria-label', /手牌号.*房号/);
   });
 });

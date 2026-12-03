@@ -1,5 +1,6 @@
 /**
- * 前端线第三波（docs/FRONTLINE.md 第 9 节）：后厨出品新版，放在 /crm/new/kitchen，旧版（餐饮页的「厨房出品」页签 /crm/dining/kitchen）不动。
+ * 前端线第三波（docs/FRONTLINE.md 第 9 节）：后厨出品新版。8.3.24 起换到餐饮的「厨房出品」页签 /crm/dining/kitchen、旧版删了
+ * （店主 2026-12-03 QM9、QM10），/crm/new/kitchen 跳过来。
  * 照「收银员工作台」demo 的后厨出品（原型「档口屏」「传菜口」两页）整页重做，不弹窗。验收单 docs/FRONTLINE_KITCHEN.md，
  * 要主线补的接口 docs/FRONTLINE_KITCHEN_API.md。
  *
@@ -11,10 +12,13 @@
  *     设置（第 7 条 A）：菜去哪个档口——店长（「菜品管理」）直接改，存的就是后台那一份；别人要店长授权暂未开放。
  *   · 传菜口：一桌、一张手牌、一个房间一格（第 8 条 A），做好的亮、全做好了「可以走」，压单标红；送出等暂未开放（第 3、4 条见验收单）。
  *   · 水吧、果吧的饮品不在这一页（第 9 条 A）。
+ * 8.3.24 照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 2 步，验收单第 7 节）：页签「全部档口」（两个档口以上，旧版的「全部档口」）；
+ *   下单 60 秒内的写「新单」、整行浅亮；传菜口 F6 上菜（照旧版「待上菜」的「上菜」：整道上，只有点单权限的也能上，服务端本来就让）；
+ *   窄屏（商米 V3 360×800）选中那一格下面就有上菜的按钮；只出水吧、果吧饮品的档口在页签下面写「去吧台」，这台屏记着看它的也提示去吧台。
  * 认刷卡（docs/FRONTLINE.md 第 6 节，共用部件 deskCard.ts）：档口里、传菜口敲手牌号筛的地方滴卡 = 敲了这个牌号；同一张再滴「本次已刷」。
  * 只有「厨房出品」的岗位（出品部厨师）查不了芯片号，滴卡提示暂未开放（kitchenDeskCard.ts，接口清单第 12 项）。
  *
- * 接口都是旧版在用的，服务端一行没动：GET /api/kitchen（5 秒刷新）、POST /api/kitchen/items/:id/(start|done|undo)、
+ * 接口都是旧版在用的，服务端一行没动：GET /api/kitchen（5 秒刷新）、POST /api/kitchen/items/:id/(start|done|serve|undo)、
  * POST /api/kitchen/parts/:id/(start|done|undo)（套餐在别的档口出的一样）、PUT /api/kitchen/limits/:id（沽清）、
  * PUT /api/admin/dining/items（菜去哪个档口，「菜品管理」）、GET /api/audit（出品设置的操作记录，「查看操作审计」）。出品的写没有操作编号，柚子的「结果待确认」接不上：
  * 照沽清新版，断网、超时时马上重新取一次、写清现在是什么样（每一下都带页面看到的状态，重按不会多走一步）。
@@ -34,14 +38,17 @@ import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk, type AskOpt } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
-import { LEGACY_PATHS } from './frontlinePaths';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 import {
+  barStations,
   CANCELLED_KEEP_MINUTES,
   cellMatches,
   cookReached,
   currentOf,
   deskDishes,
   deskStations,
+  deskTabs,
+  everyRows,
   isBarItem,
   loadScreen,
   loadTab,
@@ -59,6 +66,9 @@ import {
   rowWhere,
   saveScreen,
   saveTab,
+  servableIn,
+  serveChoices,
+  servePicked,
   stationRows,
   stationSummaries,
   statusWord,
@@ -127,12 +137,29 @@ export function KitchenDeskPage() {
   const [gone, setGone] = useState<{ k: KitchenItem; at: number }[]>([]);
 
   const stations = useMemo(() => (board ? deskStations(board) : []), [board]);
-  const tabs: DeskTab[] = useMemo(() => ['all', ...stations.map((s) => s.id), 'cfg'], [stations]);
-  const tab: DeskTab = tabPref === 'cfg' ? 'cfg' : typeof tabPref === 'number' && stations.some((s) => s.id === tabPref) ? tabPref : 'all';
+  const toBar = useMemo(() => (board ? barStations(board) : []), [board]);
+  const tabs = useMemo(() => deskTabs(stations), [stations]);
+  // 记着「全部档口」、可现在只有一个档口：就看那一个（旧版只有一个档口时也不列「全部档口」）
+  const tab: DeskTab =
+    tabPref === 'cfg'
+      ? 'cfg'
+      : tabPref === 'every'
+        ? stations.length > 1
+          ? 'every'
+          : (stations[0]?.id ?? 'all')
+        : typeof tabPref === 'number' && stations.some((s) => s.id === tabPref)
+          ? tabPref
+          : 'all';
   const station = typeof tab === 'number' ? (stations.find((s) => s.id === tab) ?? null) : null;
+  const every = tab === 'every';
+  /** 这台屏记着看的是只出水吧、果吧饮品的档口（旧版能选）：提示去吧台 */
+  const barPref = typeof tabPref === 'number' && tab === 'all' ? (toBar.find((s) => s.id === tabPref) ?? null) : null;
+  const deskName = every ? '全部档口' : (station?.name ?? '');
+  /** F7 撤回按哪块屏记：一个档口一块；「全部档口」另算一块（0） */
+  const undoScreen = every ? 0 : (station?.id ?? null);
   const view: 'rows' | 'sum' | 'cfg' | 'pass' = screen === 'pass' ? 'pass' : tab === 'all' ? 'sum' : tab === 'cfg' ? 'cfg' : 'rows';
 
-  const allRows = useMemo(() => (board && station ? stationRows(board, station.id) : []), [board, station]);
+  const allRows = useMemo(() => (board ? (every ? everyRows(board) : station ? stationRows(board, station.id) : []) : []), [board, station, every]);
   const rows = useMemo(() => allRows.filter((r) => rowMatches(r, text)), [allRows, text]);
   const sums = useMemo(() => (board ? stationSummaries(board, now) : []), [board, now]);
   const sumHits = useMemo(() => sums.filter((s) => textMatches(text, [s.station.name])), [sums, text]);
@@ -161,7 +188,7 @@ export function KitchenDeskPage() {
     }
     openIds.current = new Set(board.items.filter((k) => k.status === 'queued' || k.status === 'cooking').map((k) => k.id));
   }, [board]);
-  const goneHere = gone.filter((g) => g.k.stationId === station?.id && Date.now() - g.at < CANCELLED_KEEP_MINUTES * 60_000);
+  const goneHere = gone.filter((g) => (every || g.k.stationId === station?.id) && Date.now() - g.at < CANCELLED_KEEP_MINUTES * 60_000);
 
   const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
   const say = (r: Omit<Recent, 'id' | 'at'>) => setRecent((list) => [{ ...r, id: Date.now() + Math.random(), at: Date.now() }, ...list].slice(0, 6));
@@ -229,8 +256,8 @@ export function KitchenDeskPage() {
     begin();
     try {
       setBoard(await post(r.kind, rowId(r), action, from));
-      if (station)
-        undo.current = [...undo.current, { stationId: station.id, kind: r.kind, id: rowId(r), name: rowName(r), qty: rowQty(r), where: rowWhere(r), action, at: Date.now() }].slice(-UNDO_KEEP);
+      if (undoScreen !== null)
+        undo.current = [...undo.current, { stationId: undoScreen, kind: r.kind, id: rowId(r), name: rowName(r), qty: rowQty(r), where: rowWhere(r), action, at: Date.now() }].slice(-UNDO_KEEP);
       const sub =
         action === 'start'
           ? `${rowWhere(r)}；做好再按 Enter（或 F5）；点错了按 F7 撤回`
@@ -261,11 +288,11 @@ export function KitchenDeskPage() {
   const enterRow = (r: DeskRow) => (rowStatus(r) === 'cooking' ? cook(r, 'done') : cook(r, 'start'));
 
   const undoLast = async () => {
-    if (!station) return no('进一个档口再撤回', 'F7 撤这个档口这块屏最近一步（Tab 换档口）');
+    if (undoScreen === null) return no('进一个档口再撤回', 'F7 撤这个档口这块屏最近一步（Tab 换档口）');
     if (!canCook) return deny(NEED_KITCHEN);
     if (blocked()) return;
-    const step = undo.current.filter((s) => s.stationId === station.id).at(-1);
-    if (!step) return no('这块屏还没有可以撤回的', '只撤这一页里按过的开始做、做好（刷新以后就没了）；更早的在旧版厨房出品里一道一道撤');
+    const step = undo.current.filter((s) => s.stationId === undoScreen).at(-1);
+    if (!step) return no('这块屏还没有可以撤回的', '只撤这一页里按过的开始做、做好（刷新以后就没了）；更早的、别的屏按的撤回暂未开放');
     undo.current = undo.current.filter((s) => s !== step);
     const what = `${step.action === 'start' ? '开始做' : '做好'} ${step.name} ×${step.qty}`;
     const plan = board ? undoPlan(step, currentOf(board, step.kind, step.id), board.rules.trackServed) : { reason: '屏还没取到' };
@@ -282,7 +309,7 @@ export function KitchenDeskPage() {
       say({
         tone: 'ok',
         title: `撤回了「${what}」`,
-        sub: `${step.where}：回到${after?.status === 'cooking' ? '在做' : '待做'}${undo.current.some((s) => s.stationId === station.id) ? '；再按 F7 撤再前一步' : ''}`,
+        sub: `${step.where}：回到${after?.status === 'cooking' ? '在做' : '待做'}${undo.current.some((s) => s.stationId === undoScreen) ? '；再按 F7 撤再前一步' : ''}`,
       });
     } catch (raw) {
       const e = notSentAsRejection(raw);
@@ -392,10 +419,59 @@ export function KitchenDeskPage() {
     }
   };
 
-  // ───────────── 传菜口（送出等暂未开放） ─────────────
+  // ───────────── 传菜口（F6 上菜；送出等暂未开放） ─────────────
 
   const passSoon = (what: string) =>
-    no(`${what}${SOON}`, board?.rules.trackServed === false ? '后台开着「出餐即算上菜」：做好就算已上' : '做好的菜端到桌上以后，服务员在上菜页（平板上菜）点「已上」划掉');
+    no(`${what}${SOON}`, board?.rules.trackServed === false ? '后台开着「出餐即算上菜」：做好就算已上' : '做好的菜端到桌上以后按 F6 上菜（或服务员在上菜页点「已上」）划掉');
+
+  /**
+   * F6 上菜（照旧版「待上菜」的「上菜」）：这一格做好的端上桌了，整道划掉。有点单权限的就能上（服务端只让这样的人上菜、撤回上菜）。
+   * 一道直接上；几道的就地问「全部 n 道」还是哪一道；分次上几份在上菜页。每一道带页面看到的状态和已上份数，重按不会多上
+   */
+  const serve = async (c: PassCell) => {
+    if (board?.rules.trackServed === false) return no('不用上菜', '后台开着「出餐即算上菜」：做好就算已上');
+    const list = servableIn(c);
+    if (!list.length) return no(`${c.label} 还没有做好的菜`, '做好了才能上菜；还在做的看「齐了几道」');
+    if (blocked()) return;
+    let picked = list;
+    if (list.length > 1) {
+      const v = await askOpts(`上菜 · ${c.label}`, '端上桌的整道划掉（分次上几份在上菜页）', serveChoices(c));
+      if (v === null) return;
+      picked = servePicked(c, v);
+      if (!picked.length || blocked()) return;
+    }
+    const names = (ks: readonly KitchenItem[]) => ks.map((k) => `${k.name} ×${k.quantity - (k.servedQty ?? 0)}`).join('、');
+    const sub = `${c.label}：已划掉；点错了到上菜页撤回`;
+    const ok: KitchenItem[] = [];
+    begin();
+    try {
+      let b: KitchenBoard | null = null;
+      for (const k of picked) {
+        b = await api.post<KitchenBoard>(`/api/kitchen/items/${k.id}/serve`, { from: 'done', servedQty: k.servedQty ?? 0 });
+        ok.push(k);
+      }
+      if (b) setBoard(b);
+      say({ tone: 'ok', title: `上菜 ${names(ok)}`, sub });
+    } catch (raw) {
+      const e = notSentAsRejection(raw);
+      const left = picked.filter((k) => !ok.includes(k));
+      const head = ok.length ? `上了 ${names(ok)}；` : '';
+      if (isRejected(e)) {
+        say({ tone: 'err', title: `${left[0]!.name} 没上菜`, sub: `${head}${e.message}` });
+        toast({ tone: 'error', title: `${left[0]!.name} 没上菜`, body: `${head}${e.message}` });
+        void qc.invalidateQueries({ queryKey: kitchenKey });
+        void qc.invalidateQueries({ queryKey: ['dining', 'guest'] });
+      } else
+        await recheck(`${names(left)}：上了没有不确定`, e, (b) => {
+          const cur = left.map((k) => b.items.find((x) => x.id === k.id) ?? null);
+          if (cur.every((x) => x?.status === 'served')) return `${head}刚重新取了一次，已经上了（不用再按）`;
+          const still = cur.filter((x): x is KitchenItem => x?.status === 'done');
+          return `${head}刚重新取了一次，${still.length ? `${still.map((x) => x.name).join('、')} 还没上，要上再按 F6` : '这几道已经不在传菜口了'}`;
+        });
+    } finally {
+      end();
+    }
+  };
 
   // ───────────── 选、换、回车 ─────────────
 
@@ -413,7 +489,7 @@ export function KitchenDeskPage() {
     if (kit.ask) return kit.enter();
     if (text.trim() && !keys.length) return notFound();
     if (view === 'rows') {
-      if (!selRow) return no(station ? `「${station.name}」现在没有排着的菜` : '没有档口');
+      if (!selRow) return no(deskName ? `「${deskName}」现在没有排着的菜` : '没有档口');
       return void enterRow(selRow);
     }
     if (view === 'sum') {
@@ -438,6 +514,7 @@ export function KitchenDeskPage() {
       if (k === 'F3') return no(`改标准出品时长${SOON}`, `现在超时按后台一个数：下单 ${board?.rules.warnMinutes ?? 15} 分钟还没做好标红`);
       if (k === 'F7') return no('进一个档口再撤回', 'F7 撤这个档口这块屏最近一步（Enter 进档口）');
     } else if (view === 'pass') {
+      if (k === 'F6') return selCell ? void serve(selCell) : no('先选一格', '↑↓ 选一格（或敲桌号、手牌号、刷卡筛）');
       if (k === 'F5') return passSoon('同区一趟送');
       if (k === 'F7') return passSoon('撤回上一趟');
     }
@@ -467,6 +544,7 @@ export function KitchenDeskPage() {
               { key: 'Escape', name: '清空' },
             ]
           : [
+              { key: 'F6', name: '上菜' },
               { key: 'Enter', name: '送出', soon: true },
               { key: 'F5', name: '同区一趟送', soon: true },
               { key: 'F7', name: '撤回上一趟', soon: true },
@@ -524,7 +602,7 @@ export function KitchenDeskPage() {
       setText(hit.code);
       setSelKey(null);
       const n = view === 'pass' ? allCells.filter((c) => cellMatches(c, hit.code)).length : allRows.filter((r) => rowMatches(r, hit.code)).length;
-      if (!n) no(`手牌 ${hit.code}`, view === 'pass' ? '传菜口现在没有这张手牌还没上的菜' : `「${station?.name ?? ''}」现在没有手牌 ${hit.code} 的菜；别的档口 Tab 换，或 Alt+2 看传菜口`);
+      if (!n) no(`手牌 ${hit.code}`, view === 'pass' ? '传菜口现在没有这张手牌还没上的菜' : `「${deskName}」现在没有手牌 ${hit.code} 的菜；别的档口 Tab 换，或 Alt+2 看传菜口`);
       return true;
     },
     onMessage: onReader,
@@ -657,7 +735,8 @@ export function KitchenDeskPage() {
     { key: 'F3', name: '改标准时长', run: () => fkey('F3'), soon: true },
   ];
   const dishActs = (d: MenuDish): Act[] => [{ key: 'Enter', name: canCfg ? '改设置' : '改设置（要店长）', run: () => void cfgDish(d) }];
-  const cellActs = (): Act[] => [
+  const cellActs = (c: PassCell): Act[] => [
+    { key: 'F6', name: '上菜', run: () => void serve(c), off: board?.rules.trackServed === false ? '后台开着「出餐即算上菜」：做好就算已上' : !servableIn(c).length && '还没有做好的菜' },
     { key: 'Enter', name: '送出', run: () => passSoon('送出'), soon: true },
     { key: 'F5', name: '同区一趟送', run: () => passSoon('同区一趟送'), soon: true },
     { key: 'F7', name: '撤回上一趟', run: () => passSoon('撤回上一趟'), soon: true },
@@ -669,7 +748,7 @@ export function KitchenDeskPage() {
       const q = allRows.filter((r) => !rowHold(r) && rowStatus(r) === 'queued').length;
       const c = allRows.filter((r) => rowStatus(r) === 'cooking').length;
       const held = allRows.filter(rowHold).length;
-      const late = sums.find((s) => s.station.id === station?.id)?.late ?? 0;
+      const late = every ? sums.reduce((n, s) => n + s.late, 0) : (sums.find((s) => s.station.id === station?.id)?.late ?? 0);
       return `待做 ${q} 道 · 在做 ${c} 道 · 超时 ${late} 道${held ? ` · 等叫 ${held} 道` : ''}`;
     }
     if (view === 'sum')
@@ -679,12 +758,12 @@ export function KitchenDeskPage() {
   })();
   const headNote =
     view === 'rows'
-      ? `先做哪一道：加急 → 被催 → 等得最久；等叫的灰着排最后。Enter 开始做，再按做好；点错了 F7 撤这块屏最近一步。超时：下单 ${board?.rules.warnMinutes ?? 15} 分钟还没做好标红。同一道菜合成一锅${SOON}`
+      ? `${every ? '全部档口排着的菜放在一张表里。' : ''}先做哪一道：加急 → 被催 → 等得最久；等叫的灰着排最后；下单 1 分钟内的写「新单」。Enter 开始做，再按做好；点错了 F7 撤这块屏最近一步。超时：下单 ${board?.rules.warnMinutes ?? 15} 分钟还没做好标红。同一道菜合成一锅${SOON}`
       : view === 'sum'
         ? '各档口排了多少、谁超时；Enter 进那个档口的屏。档口出到哪个传菜口、标准出品时长（F2、F3）暂未开放'
         : view === 'cfg'
           ? '每道菜去哪个档口：店长直接改（存的就是后台那一份，后台、菜品页改的也跟着变）；别人要店长授权暂未开放。敲菜名或首字母找菜，Enter 改'
-          : '一桌、一张手牌、一个房间一格；做好的亮，全做好了「可以走」，做好压了 3 分钟以上标红。敲桌号、手牌号或刷卡筛。水吧、果吧的饮品不进传菜口（用吧台页）';
+          : '一桌、一张手牌、一个房间一格；做好的亮，全做好了「可以走」，做好压了 3 分钟以上标红。端上桌了按 F6 上菜。敲桌号、手牌号或刷卡筛。水吧、果吧的饮品不进传菜口（用吧台页）';
   const placeholder = kit.ask
     ? (kit.ask.placeholder ?? '按数字键选，或 ↑↓ 再回车')
     : view === 'rows'
@@ -694,7 +773,7 @@ export function KitchenDeskPage() {
         : view === 'cfg'
           ? '敲菜名或首字母找菜，Enter 改设置'
           : '敲桌号、手牌号筛（也能刷卡），↑↓ 选一格';
-  const inputLabel = kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : view === 'pass' ? '传菜' : view === 'sum' ? '总控' : view === 'cfg' ? '设置' : (station?.name ?? '档口');
+  const inputLabel = kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : view === 'pass' ? '传菜' : view === 'sum' ? '总控' : view === 'cfg' ? '设置' : deskName || '档口';
   const hint =
     view === 'rows'
       ? '↑↓ 选一道；Enter 开始做，再按 Enter 做好；F5 直接做好；F7 撤回这块屏最近一步；F8 缺料退回。敲字按菜名、桌号、手牌号筛'
@@ -702,12 +781,8 @@ export function KitchenDeskPage() {
         ? '↑↓ 选档口，Enter 进去；Tab 也能一个一个换'
         : view === 'cfg'
           ? '↑↓ 选一道菜，Enter 改它去哪个档口'
-          : '↑↓ 选一格（或敲桌号、手牌号、刷卡筛）；送出暂未开放';
-  const emptyRows = text.trim()
-    ? `「${station?.name ?? ''}」没有对得上「${text.trim()}」的菜`
-    : canCook
-      ? `「${station?.name ?? ''}」现在没有排着的菜`
-      : `「${station?.name ?? ''}」现在没有排着的菜（你能看，不能按）`;
+          : '↑↓ 选一格（或敲桌号、手牌号、刷卡筛）；端上桌了按 F6 上菜；送出暂未开放';
+  const emptyRows = text.trim() ? `「${deskName}」没有对得上「${text.trim()}」的菜` : canCook ? `「${deskName}」现在没有排着的菜` : `「${deskName}」现在没有排着的菜（你能看，不能按）`;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="kitchen-desk">
@@ -715,11 +790,8 @@ export function KitchenDeskPage() {
         <h1 className="text-[16px] font-bold">后厨出品</h1>
         <span className="text-[12.5px] text-ink-3" data-testid="kitchen-who">
           {session.storeName} · {session.staff.displayName}
-          {!canCook && ' · 只能看'}
+          {!canCook && ' · 只能看（传菜口能上菜）'}
         </span>
-        <NavLink to={LEGACY_PATHS.kitchen} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="kitchen-old">
-          旧版厨房出品
-        </NavLink>
         <div className="flex overflow-hidden rounded-full border border-line-strong" role="tablist" aria-label="哪块屏" data-testid="kitchen-screens">
           {(
             [
@@ -753,7 +825,7 @@ export function KitchenDeskPage() {
           <div className="shrink-0 space-y-1.5 border-b border-line px-4 py-2.5">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h2 className="text-[16px] font-bold" data-testid="kitchen-title">
-                {view === 'pass' ? '传菜口 · 全部后厨' : view === 'sum' ? '档口 · 厨师长总控' : view === 'cfg' ? '档口 · 出品设置' : `档口屏 · ${station?.name ?? ''}`}
+                {view === 'pass' ? '传菜口 · 全部后厨' : view === 'sum' ? '档口 · 厨师长总控' : view === 'cfg' ? '档口 · 出品设置' : `档口屏 · ${deskName}`}
               </h2>
               <span className="text-[13px] text-ink-2" data-testid="kitchen-stats">
                 {headLine}
@@ -767,7 +839,7 @@ export function KitchenDeskPage() {
               <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="档口" data-testid="kitchen-tabs">
                 {tabs.map((t) => {
                   const s = typeof t === 'number' ? stations.find((x) => x.id === t) : null;
-                  const n = s && board ? stationRows(board, s.id).length : 0;
+                  const n = s && board ? stationRows(board, s.id).length : t === 'every' && board ? everyRows(board).length : 0;
                   return (
                     <button
                       key={String(t)}
@@ -781,8 +853,8 @@ export function KitchenDeskPage() {
                       )}
                       data-testid={`kitchen-tab-${s ? s.name : t}`}
                     >
-                      {t === 'all' ? '总控' : t === 'cfg' ? '设置' : s?.name}
-                      {s && <span className="num ml-1.5 opacity-80">{n}</span>}
+                      {t === 'all' ? '总控' : t === 'cfg' ? '设置' : t === 'every' ? '全部档口' : s?.name}
+                      {(s || t === 'every') && <span className="num ml-1.5 opacity-80">{n}</span>}
                     </button>
                   );
                 })}
@@ -790,6 +862,30 @@ export function KitchenDeskPage() {
                   <Kbd>Tab</Kbd> 换档口（这台屏记住）
                 </span>
               </div>
+            )}
+            {screen === 'station' && toBar.length > 0 && (
+              <p className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-ink-3" data-testid="kitchen-to-bar">
+                水吧、果吧的档口不在这里：
+                {toBar.map((s) => (
+                  <NavLink
+                    key={s.id}
+                    to={FRONTLINE_PATHS.bar}
+                    className="tap relative inline-flex h-8 items-center rounded-full border border-dashed border-line-strong px-3 font-semibold text-ink-2 hover:text-ink"
+                    data-testid={`kitchen-to-bar-${s.name}`}
+                  >
+                    {s.name} · 去吧台
+                  </NavLink>
+                ))}
+              </p>
+            )}
+            {barPref && (
+              <Notice tone="info" title={`这台屏记着看「${barPref.name}」：它只出水吧、果吧的饮品，不在后厨出品`} data-testid="kitchen-bar-pref">
+                饮品在
+                <NavLink to={FRONTLINE_PATHS.bar} className="mx-1 font-bold underline underline-offset-2">
+                  吧台页
+                </NavLink>
+                做、出餐、取餐；这里先看总控
+              </Notice>
             )}
           </div>
           <div className="min-h-0 flex-1 overflow-auto" data-testid="kitchen-list">
@@ -803,6 +899,7 @@ export function KitchenDeskPage() {
                 empty={emptyRows}
                 onPick={(r) => setSelKey(rowKey(r))}
                 rowActs={(r) => <ActButtons acts={rowActs(r)} where="row" />}
+                every={every}
               />
             )}
             {view === 'sum' && (
@@ -828,6 +925,7 @@ export function KitchenDeskPage() {
                 now={now}
                 onPick={(c: PassCell) => setSelKey(c.key)}
                 empty={text.trim() ? `没有对得上「${text.trim()}」的格子（桌号、手牌号）` : '传菜口现在没有菜'}
+                cellActs={(c) => <ActButtons acts={cellActs(c)} where="cell" />}
               />
             )}
             {!board && <p className="px-4 py-10 text-center text-[13px] text-ink-3">正在取…</p>}
@@ -836,17 +934,22 @@ export function KitchenDeskPage() {
 
         {/* 右：刚刚、选中的、这一页常看的 */}
         <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[400px] lg:shrink-0 lg:overflow-y-auto" data-testid="kitchen-side">
-          <RecentCard recent={recent} empty="还没有操作；开始做、做好、撤回、沽清、改档口以后，这里写清做了什么。" />
+          <RecentCard recent={recent} empty="还没有操作；开始做、做好、撤回、沽清、改档口、上菜以后，这里写清做了什么。" />
           {board && selRow && <RowDetail r={selRow} now={now} board={board} acts={rowActs(selRow)} />}
           {selSum && <StationDetail s={selSum} dishes={dishes} acts={sumActs(selSum)} />}
           {selDish && <DishDetail d={selDish} canCfg={canCfg} acts={dishActs(selDish)} />}
-          {selCell && <CellDetail c={selCell} now={now} acts={cellActs()} />}
+          {selCell && <CellDetail c={selCell} now={now} acts={cellActs(selCell)} />}
           {view === 'rows' && <GoneCard list={goneHere} />}
           {view === 'sum' && board && <StuckCard list={stuck} warnMinutes={board.rules.warnMinutes} />}
           {view === 'pass' && board && <StuckCard list={passStuck(stuck)} warnMinutes={board.rules.warnMinutes} pass trackServed={board.rules.trackServed} />}
           {(view === 'sum' || view === 'cfg') && <CfgLogCard canRead={can('audit.read')} />}
           {view === 'pass' && board && <PassRuleCard trackServed={board.rules.trackServed} />}
-          <p className="px-1 text-[12px] text-ink-3">水吧、果吧的饮品不在这一页（需求方定的），用吧台页</p>
+          <p className="px-1 text-[12px] text-ink-3">
+            水吧、果吧的饮品不在这一页（需求方定的），用
+            <NavLink to={FRONTLINE_PATHS.bar} className="tap relative mx-0.5 font-semibold text-ink-2 underline underline-offset-2" data-testid="kitchen-side-bar">
+              吧台页
+            </NavLink>
+          </p>
         </aside>
       </main>
 

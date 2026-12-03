@@ -1,12 +1,13 @@
 // S5 餐饮第二步浏览器验收（桌台与不洗浴客人结账）：
-//   后台建桌台 → 桌台页开台（登记会员）→ 点单页点到桌台 → 厨房屏显示桌号 → 桌台详情上菜、退菜 → 转台
+//   后台建桌台 → 桌台页开台（登记会员）→ 点单页（8.3.24 起是新版）点到桌台 → 出品单写桌号（厨房出餐用接口）→ 桌台详情上菜、退菜 → 转台
 //   → 合并两桌结账（会员储值 + 现金）→ 结账记录反结账，两桌恢复为用餐中 → 收尾；
 //   开台响应丢失：刷新后顶部仍提醒待确认，「去处理」回到那张桌台的开台对话框，查回已生效、只开了一次。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
 // 专用菜品、档口、桌台（E2E 开头）留着下次沿用；开始时收掉上次中断留下的开台，结束时关闭餐饮功能，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import type { DiningAdmin, KitchenBoard, TableSessionDetail, TablesAdmin, TablesBoard } from '../src/shared/dining';
+import type { DiningAdmin, DiningMenu, KitchenBoard, TableSessionDetail, TablesAdmin, TablesBoard } from '../src/shared/dining';
+import { formatYuan } from '../src/shared/money';
 import type { CheckoutDetail } from '../src/shared/checkout';
 import type { MemberSummary } from '../src/shared/types';
 import { ensureShift } from './shift';
@@ -53,9 +54,6 @@ async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string
   expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);
   return (await res.json()) as T;
 }
-
-/** 点单页选到这道菜所在的那一处（三个入口与上面那排都是 dining-outlet-<入口>） */
-const openOutlet = (page: Page, dish: (typeof DISHES)[number]) => page.getByTestId(`dining-outlet-${dish.outlet}`).click();
 
 const sessionOf = async (page: Page, name: string) => (await getJson<TablesBoard>(page, '/api/dining/tables')).tables.find((t) => t.name === name)!.session;
 
@@ -147,35 +145,40 @@ test.describe('S5 餐饮第二步 · 桌台', () => {
       const panel = page.getByTestId('table-session');
       await expect(panel).toBeVisible();
 
-      // ② 点单：从桌台详情进入点单页，已选好这一桌；宫保鸡丁 2 份、柠檬茶 1 杯
+      // ② 点单：从桌台详情进入点单页，已选好这一桌；宫保鸡丁 2 份、柠檬茶 1 杯（8.3.24 起点单是新版，店主 2026-12-03 QM10：搜菜点一下加上，
+      //    同一道再点一下合成一行 2 份，宫保鸡丁在餐厅、柠檬茶在水吧，搜菜不分出品口）
       await page.getByTestId('table-order').click();
-      await expect(page.getByTestId('dining-table-selected')).toContainText(`桌 ${A1}`);
-      // 8.1.7：从桌台进来也先选一处；宫保鸡丁在餐厅、柠檬茶在水吧，来回换着点，菜篮都在
-      await expect(page.getByTestId('dining-outlets')).toBeVisible();
-      await openOutlet(page, HOT);
-      await page.getByTestId(`dining-dish-${HOT.name}`).click();
-      await openOutlet(page, TEA);
-      await page.getByTestId(`dining-dish-${TEA.name}`).click();
-      await openOutlet(page, HOT);
-      await page.getByTestId(`dining-dish-${HOT.name}`).click();
-      await expect(page.getByTestId('dining-line-0')).toContainText('2');
-      await page.getByTestId('dining-submit').click();
-      await expect(page.getByText(`桌 ${A1} 已下单`)).toBeVisible();
+      await expect(page).toHaveURL(/\/crm\/dining\/order\?table=\d+/);
+      await expect(page.getByTestId('order-target')).toContainText(`桌 ${A1}`);
+      const menu0 = await getJson<DiningMenu>(page, '/api/dining/menu');
+      const dishId = (d: (typeof DISHES)[number]) => menu0.dishes.find((x) => x.name === d.name)!.id;
+      for (const [d, initials] of [
+        [HOT, 'e2egbjd'],
+        [TEA, 'e2enmc'],
+        [HOT, 'e2egbjd'],
+      ] as const) {
+        await page.getByTestId('order-input').click();
+        await page.keyboard.type(initials, { delay: 40 });
+        // 敲得快的几个字先当读卡器的头几个字压着（orderDeskCard.ts），放回框里以后再点菜，免得点完又冒出来
+        await expect(page.getByTestId('order-input')).toHaveValue(initials);
+        await page.getByTestId(`dish-${dishId(d)}`).click();
+      }
+      await expect(page.getByTestId('cart-0')).toContainText('× 2');
+      await expect(page.getByTestId('order-go')).toContainText(`下单 2 道 · ${formatYuan(2 * HOT.price + TEA.price)} · 记到桌 ${A1}`);
+      await page.getByTestId('order-go').click();
+      await expect(page.getByText(`已下单 2 道，记到桌 ${A1}`)).toBeVisible({ timeout: 30_000 });
       const a1 = (await sessionOf(page, A1))!;
       expect(a1.amount).toBe(2 * HOT.price + TEA.price);
 
-      // ③ 厨房屏：显示桌号；柠檬茶出餐
+      // ③ 厨房：出品单写着桌号；柠檬茶出餐（接口；8.3.24 起厨房出品是新版，档口屏、传菜口见 frontline-kitchen.spec.ts）
       const kitchen = await getJson<KitchenBoard>(page, '/api/kitchen');
       const mine = kitchen.items.filter((k) => k.tableSessionId === a1.id);
       expect(mine.map((k) => [k.name, k.tableName, k.tagCode, k.status]).sort()).toEqual([
         [HOT.name, A1, null, 'queued'],
         [TEA.name, A1, null, 'queued'],
       ]);
-      await page.getByTestId('dining-tab-kitchen').click();
       const tea = mine.find((k) => k.name === TEA.name)!;
-      await expect(page.getByTestId(`kds-${tea.id}`)).toContainText(`桌 ${A1}`);
-      await page.getByTestId(`kds-done-${tea.id}`).click();
-      await expect(page.getByTestId(`kds-${tea.id}`)).toContainText('出餐');
+      for (const action of ['start', 'done'] as const) await send(page, 'post', `/api/kitchen/items/${tea.id}/${action}`, {});
 
       // ④ 桌台详情：柠檬茶上菜；宫保鸡丁退菜（写原因）
       await page.getByTestId('dining-tab-tables').click();
@@ -325,7 +328,7 @@ test.describe('S5 餐饮第二步 · 桌台', () => {
   });
 
   // 8.0.8（Codex 审查 d5e0c06）：桌台点单下架以前留下的「结果待确认」，下架以后照样能回到那一桌处理（查回、原样重提或确认作废）
-  test('桌台点单没发出去、之后桌台点单下架：「去处理」照样回到这一桌，确认作废以后回到手牌点单', async ({ page, playwright, baseURL }) => {
+  test('桌台点单没发出去、之后桌台点单下架：「去处理」照样回到这一桌（新版点单），确认作废以后放下这一桌', async ({ page, playwright, baseURL }) => {
     await login(page, 'linlan');
     const owner = await playwright.request.newContext({ baseURL });
     try {
@@ -337,12 +340,18 @@ test.describe('S5 餐饮第二步 · 桌台', () => {
       await relogin(page, 'xiaozhou');
       // 点单请求没到服务器（断网）：记在「结果待确认」
       await page.route('**/api/dining/tables/sessions/*/orders', (route) => route.abort('connectionreset'));
+      // 8.3.24 起点单是新版（店主 2026-12-03 QM10）：带着这一桌进来，搜菜点一下加上，下单
+      const teaId = (await getJson<DiningMenu>(page, '/api/dining/menu')).dishes.find((d) => d.name === TEA.name)!.id;
       await page.goto(`/crm/dining/order?table=${s.id}`);
-      await expect(page.getByTestId('dining-table-selected')).toContainText(`桌 ${B1}`);
-      await openOutlet(page, TEA);
-      await page.getByTestId(`dining-dish-${TEA.name}`).click();
-      await page.getByTestId('dining-submit').click();
-      await expect(page.getByTestId('pending-op')).toContainText(`桌 ${B1}`);
+      await expect(page.getByTestId('order-target')).toContainText(`桌 ${B1}`);
+      await page.getByTestId('order-input').click();
+      await page.keyboard.type('e2enmc', { delay: 40 });
+      // 敲得快的几个字先当读卡器的头几个字压着（orderDeskCard.ts），放回框里以后再点菜，免得点完又冒出来
+      await expect(page.getByTestId('order-input')).toHaveValue('e2enmc');
+      await page.getByTestId(`dish-${teaId}`).click();
+      await page.getByTestId('order-go').click();
+      const cart = page.getByTestId('order-cart');
+      await expect(cart.getByTestId('pending-op')).toContainText(`桌 ${B1}`);
       await page.unroute('**/api/dining/tables/sessions/*/orders');
       // 店主把桌台点单下架（另开会话）
       expect((await owner.put('/api/admin/dining/rules', { data: { tablesEnabled: false } })).ok()).toBe(true);
@@ -351,14 +360,18 @@ test.describe('S5 餐饮第二步 · 桌台', () => {
       const banner = page.getByTestId('frontdesk-pending-banner');
       await expect(banner).toContainText(`桌 ${B1}`);
       await banner.getByRole('button', { name: '去处理' }).click();
-      await expect(page).toHaveURL(/\/dining\/order/);
-      await expect(page.getByTestId('dining-table-selected')).toContainText(`桌 ${B1}`);
-      await expect(page.getByTestId('pending-op')).toContainText(`桌 ${B1}`);
-      await page.getByTestId('pending-abandon').click();
-      await expect(page.getByTestId('pending-op')).toHaveCount(0);
+      await expect(page).toHaveURL(/\/crm\/dining\/order\?table=\d+/);
+      await expect(page.getByTestId('order-target')).toContainText(`桌 ${B1}`);
+      await expect(cart.getByTestId('pending-op')).toContainText(`桌 ${B1}`);
+      await cart.getByTestId('pending-abandon').click();
+      await expect(cart.getByTestId('pending-op')).toHaveCount(0);
       await expect(banner).toHaveCount(0);
-      // 处理完回到手牌点单；这一桌的账没多
-      await expect(page.getByTestId('dining-tag-only')).toBeVisible();
+      // 处理完不能再给这一桌下新单（桌台点单关了）；Esc 放下这一桌、回到手牌点单；这一桌的账没多
+      await expect(page.getByTestId('order-go')).toBeDisabled();
+      await expect(page.getByTestId('order-go')).toContainText('只处理');
+      await page.getByTestId('order-input').click();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('order-target')).toHaveCount(0);
       expect((await sessionOf(page, B1))!.amount).toBe(0);
     } finally {
       await page.unrouteAll({ behavior: 'ignoreErrors' });

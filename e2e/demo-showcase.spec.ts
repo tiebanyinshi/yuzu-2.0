@@ -6,6 +6,7 @@
 // 账号：店主 linlan，密码 yuzu2026。全部是合成数据。
 import { expect, test, type Page } from '@playwright/test';
 import type { ClockroomBoard } from '../src/shared/clockroom';
+import type { KitchenBoard } from '../src/shared/dining';
 import type { FrontdeskBoard } from '../src/shared/frontdesk';
 import expected from '../src/server/demo/showcase-expected.json' with { type: 'json' };
 import { passPortal } from './portal';
@@ -95,8 +96,11 @@ test('演示场景：前台、客房与平面图、钟房、厨房、旧账都�
   });
 
   await test.step('厨房：果汁待出', async () => {
+    // 8.3.24 起厨房出品是新版（店主 2026-12-03 QM10）：果汁在哪一屏（档口屏还是吧台）跟着档口出什么走，这里按接口核对待做、页面能打开
+    const kitchen = await getJson<KitchenBoard>(page, '/api/kitchen');
+    expect(kitchen.items.some((k) => k.name === '演示果汁' && k.status === 'queued')).toBe(true);
     await page.goto('/crm/dining/kitchen');
-    await expect(page.getByTestId('kds-col-queued')).toContainText('演示果汁');
+    await expect(page.getByTestId('kitchen-desk')).toBeVisible();
     // 演示果汁沽清原来在旧版沽清上核对，8.3.23 随旧版删了（店主 2026-12-03 QM9）；新版沽清的版式见 frontline-soldout.spec.ts
   });
 

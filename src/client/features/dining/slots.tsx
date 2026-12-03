@@ -1,15 +1,14 @@
 // 8.1.7 点单分类（餐厅 / 水吧 / 果吧，docs/DINING_V817.md）的小部件：
-//   · OutletEntry：点单页菜单区先弹出的三个大入口（二级菜单）；
 //   · OutletFilter：全部 / 餐厅 / 水吧 / 果吧（点单页换一处、沽清列表、台账、退菜记录）；
 //   · GroupChips：这一处的小分类（果吧不分小类，不显示）；
 //   · SlotBadge：「餐厅 · 酒水」「果吧」。
 // 8.1.15（块 B3）：点单页只列有下单权限的出品口（allowed，不带为三处都列）。
+// 旧版点单页先弹出的三个大入口（OutletEntry）8.3.24 随旧版点单删了（QM9、QM10）。
 
 import type { ReactNode } from 'react';
 import { ChefHat, Citrus, CupSoda } from 'lucide-react';
-import { outletDef, slotLabel, type DiningOutlet, type DiningSlot, type MenuDish } from '@shared/dining';
+import { outletDef, slotLabel, type DiningOutlet, type DiningSlot } from '@shared/dining';
 import { useDiningOutlets } from './queries';
-import { Stagger } from '../../lib/motion';
 import { cn } from '../../lib/utils';
 
 export const OUTLET_ICONS: Record<DiningOutlet, ReactNode> = {
@@ -18,56 +17,12 @@ export const OUTLET_ICONS: Record<DiningOutlet, ReactNode> = {
   fruit: <Citrus className="size-5" />,
 };
 
-/** 三处各自的颜色（入口卡片、分类小标签） */
-export const OUTLET_TONE: Record<DiningOutlet, { tile: string; icon: string; badge: string }> = {
-  restaurant: { tile: 'hover:border-pine', icon: 'bg-pine-tint text-pine', badge: 'bg-pine-tint text-pine' },
-  water: { tile: 'hover:border-lake', icon: 'bg-lake-soft text-lake', badge: 'bg-lake-soft text-lake' },
-  fruit: { tile: 'hover:border-yuzu-deep', icon: 'bg-yuzu-tint text-yuzu-deep', badge: 'bg-yuzu-tint text-yuzu-deep' },
+/** 三处各自的颜色（切换按钮上的小图标、分类小标签） */
+export const OUTLET_TONE: Record<DiningOutlet, { icon: string; badge: string }> = {
+  restaurant: { icon: 'bg-pine-tint text-pine', badge: 'bg-pine-tint text-pine' },
+  water: { icon: 'bg-lake-soft text-lake', badge: 'bg-lake-soft text-lake' },
+  fruit: { icon: 'bg-yuzu-tint text-yuzu-deep', badge: 'bg-yuzu-tint text-yuzu-deep' },
 };
-
-/**
- * 点单页的二级菜单（CF4）：餐厅、水吧、果吧三个大入口，各写着小分类与有几道菜（沽清的另标）；
- * 菜单区一进来、每次下单成功以后都先弹出这里，选了进对应的点单页
- */
-export function OutletEntry({ dishes, onPick, disabled, allowed }: { dishes: MenuDish[]; onPick: (o: DiningOutlet) => void; disabled?: boolean; allowed?: readonly DiningOutlet[] }) {
-  const outlets = useDiningOutlets().filter((o) => !allowed || allowed.includes(o.key));
-  return (
-    <div className="mt-3 animate-dialog-in" data-testid="dining-outlets">
-      <p className="text-[13px] font-semibold text-ink-2">这一单点哪里的？</p>
-      <Stagger className={cn('mt-2.5 grid grid-cols-1 gap-3', outlets.length === 3 ? 'sm:grid-cols-3' : outlets.length === 2 ? 'sm:grid-cols-2' : '')}>
-        {outlets.map((o) => {
-          const list = dishes.filter((d) => d.outlet === o.key);
-          const out = list.filter((d) => d.remaining === 0).length;
-          return (
-            <button
-              key={o.key}
-              type="button"
-              onClick={() => onPick(o.key)}
-              disabled={disabled}
-              className={cn(
-                // 手持点单机（商米 V3，窄屏）上一处一行：图标、名称与小分类、几道菜；平板、收银机上是一张卡片
-                'mo-lift grid min-h-[68px] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-xl border border-line bg-card px-4 py-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60',
-                'sm:flex sm:min-h-[136px] sm:flex-col sm:items-start sm:gap-0 sm:py-3.5',
-                OUTLET_TONE[o.key].tile,
-              )}
-              data-testid={`dining-outlet-${o.key}`}
-            >
-              <span className={cn('flex size-10 items-center justify-center rounded-full', OUTLET_TONE[o.key].icon)}>{OUTLET_ICONS[o.key]}</span>
-              <span className="min-w-0 sm:mt-2">
-                <span className="block text-[19px] leading-tight font-bold sm:text-[20px]">{o.label}</span>
-                <span className="mt-0.5 block truncate text-[12.5px] text-ink-3">{o.groups.length ? o.groups.join(' · ') : '不再细分'}</span>
-              </span>
-              <span className="text-right text-[12.5px] font-semibold text-ink-2 sm:mt-auto sm:pt-2 sm:text-left">
-                <span className="num">{list.length}</span> 道菜
-                {out > 0 && <span className="block text-clay sm:ml-1.5 sm:inline">沽清 {out}</span>}
-              </span>
-            </button>
-          );
-        })}
-      </Stagger>
-    </div>
-  );
-}
 
 /** 全部 / 餐厅 / 水吧 / 果吧（withAll 为假时只有三处，点单页换一处用） */
 export function OutletFilter({
