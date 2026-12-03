@@ -6,7 +6,7 @@ import { kitchenElapsed, type KitchenBoard, type KitchenItem, type KitchenPartIt
 import { pickupLabel } from '@shared/dining-meals';
 import { toHalfWidth } from '@shared/halfwidth';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
-import { whereOf } from './kitchenDeskModel';
+import { FRESH_MS, whereOf } from './kitchenDeskModel';
 
 /** 这一页管的两个出品口（需求方第 7 条 B：Tab 换水吧 / 果吧） */
 export type BarOutlet = 'water' | 'fruit';
@@ -242,8 +242,7 @@ export function withCups<T extends { key: string; quantity: number; addonOf?: st
 
 // ───────────── 照旧版补的（餐饮第 1 步，docs/FRONTLINE_MERGE.md 第 3 节） ─────────────
 
-/** 新单高亮（照旧版：下单 60 秒内的套一圈黄）：还在制作栏的才亮 */
-export const FRESH_MS = 60_000;
+/** 新单高亮（照旧版：下单 60 秒内的套一圈黄，时长与后厨出品同一个）：还在制作栏的才亮 */
 export const ticketFresh = (t: { state: TicketState; createdAt: string }, now: number) => (t.state === 'queued' || t.state === 'cooking') && now - new Date(t.createdAt).getTime() < FRESH_MS;
 
 /** 全店今日（照旧版厨房屏一行；服务端的数是全店的，不分出品口、档口） */

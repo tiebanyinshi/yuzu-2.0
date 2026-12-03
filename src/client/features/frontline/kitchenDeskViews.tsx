@@ -12,12 +12,14 @@ import {
   cellState,
   rowClock,
   rowClosed,
+  rowFresh,
   rowHold,
   rowKey,
   rowName,
   rowNote,
   rowQty,
   rowRush,
+  rowStation,
   rowStatus,
   rowUrgent,
   rowWhere,
@@ -63,6 +65,7 @@ export function StationTable({
   empty,
   onPick,
   rowActs,
+  every = false,
 }: {
   rows: DeskRow[];
   selKey: string | null;
@@ -73,6 +76,8 @@ export function StationTable({
   onPick: (r: DeskRow) => void;
   /** 窄屏选中那一行下面的触屏按钮 */
   rowActs: (r: DeskRow) => ReactNode;
+  /** 「全部档口」：多一列在哪个档口（窄屏写在菜名下面） */
+  every?: boolean;
 }) {
   const columns: DataColumn<DeskRow>[] = [
     {
@@ -83,6 +88,12 @@ export function StationTable({
         const clock = rowClock(r, now, warnMinutes);
         return (
           <>
+            {/* 新单（照旧版：下单 60 秒内）：写「新单」两个字，整行也浅浅地亮一下 */}
+            {rowFresh(r, now) && (
+              <span className="mr-1.5 inline-block align-middle" data-testid="kitchen-fresh">
+                <Badge tone="yuzu">新单</Badge>
+              </span>
+            )}
             <span className={cn('text-[16px] font-bold', rowHold(r) && 'text-ink-3')}>{rowName(r)}</span>
             {rowNote(r) && <span className="ml-2 rounded-md bg-yuzu-tint px-1.5 py-0.5 text-[12.5px] font-bold text-yuzu-deep">{rowNote(r)}</span>}
             <span className="ml-1.5 inline-flex flex-wrap gap-1 align-middle">
@@ -93,6 +104,7 @@ export function StationTable({
             {rowHold(r) && <span className="block text-[12.5px] text-ink-3">等叫：服务员起菜以后才能做</span>}
             {/* 窄屏：给谁、等了多久挪到菜名下面 */}
             <span className="block text-[12.5px] text-ink-2 md:hidden">
+              {every && `${rowStation(r)} · `}
               {rowWhere(r)} · <span className={clock.late ? 'font-bold text-clay' : ''}>{clock.text}</span>
             </span>
             {selKey === rowKey(r) && <div className="mt-2 md:hidden">{rowActs(r)}</div>}
@@ -101,6 +113,7 @@ export function StationTable({
       },
     },
     { key: 'qty', header: '份数', align: 'right', cell: (r) => <span className={cn('num text-[18px] font-bold', rowHold(r) && 'text-ink-3')}>×{rowQty(r)}</span> },
+    ...(every ? [{ key: 'station', header: '档口', className: 'hidden md:table-cell', cellClassName: 'text-[13.5px] text-ink-2', cell: rowStation }] : []),
     { key: 'where', header: '给谁', className: 'hidden md:table-cell', cellClassName: 'text-[13.5px] font-semibold', cell: (r) => rowWhere(r) },
     { key: 'status', header: '状态', cell: (r) => <StatusBadge r={r} /> },
     {
@@ -124,8 +137,7 @@ export function StationTable({
       rowLabel={(r) => `${rowName(r)} ×${rowQty(r)}，${rowWhere(r)}，${statusText(r)}`}
       rowClassName={(r) =>
         cn(
-          rowKey(r) === selKey && 'bg-yuzu-soft/40 outline outline-1 -outline-offset-1 outline-yuzu',
-          rowHold(r) && 'bg-paper-2/70',
+          rowKey(r) === selKey ? 'bg-yuzu-soft/40 outline outline-1 -outline-offset-1 outline-yuzu' : rowHold(r) ? 'bg-paper-2/70' : rowFresh(r, now) && 'bg-yuzu-tint/50',
           rowClock(r, now, warnMinutes).late && 'shadow-[inset_4px_0_0_var(--color-clay)]',
           !rowClock(r, now, warnMinutes).late && rowStatus(r) === 'cooking' && 'shadow-[inset_4px_0_0_var(--color-lake)]',
         )
@@ -200,7 +212,22 @@ export function CfgTable({ dishes, selId, onPick, empty }: { dishes: MenuDish[];
 export const itemLine = (k: KitchenItem, now: number) =>
   k.status === 'done' ? `做好 ${k.doneAt ? kitchenElapsed(k.doneAt, now) : 0} 分钟` : k.hold ? '等叫' : k.status === 'cooking' ? `在做 · ${k.stationName}` : `待做 · ${k.stationName}`;
 
-export function PassGrid({ cells, selKey, now, onPick, empty }: { cells: PassCell[]; selKey: string | null; now: number; onPick: (c: PassCell) => void; empty: string }) {
+export function PassGrid({
+  cells,
+  selKey,
+  now,
+  onPick,
+  empty,
+  cellActs,
+}: {
+  cells: PassCell[];
+  selKey: string | null;
+  now: number;
+  onPick: (c: PassCell) => void;
+  empty: string;
+  /** 窄屏（商米 V3 360×800）选中那一格下面的触屏按钮（F6 上菜在这里点）；宽屏在右边「选中这一格」里 */
+  cellActs: (c: PassCell) => ReactNode;
+}) {
   if (!cells.length) return <p className="px-4 py-10 text-center text-[13px] text-ink-3">{empty}</p>;
   const groups = [...new Set(cells.map((c) => c.group))] as CellGroup[];
   return (
@@ -214,44 +241,46 @@ export function PassGrid({ cells, selKey, now, onPick, empty }: { cells: PassCel
             </h3>
             <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2">
               {list.map((c) => (
-                <button
-                  key={c.key}
-                  type="button"
-                  onClick={() => onPick(c)}
-                  className={cn(
-                    'min-w-0 rounded-[12px] border bg-card px-3 py-2 text-left',
-                    c.pressed ? 'border-clay bg-clay-soft/40' : c.allReady ? 'border-pine bg-pine-tint' : 'border-line',
-                    c.key === selKey && 'outline outline-2 outline-offset-1 outline-yuzu',
-                  )}
-                  data-testid={`kitchen-cell-${c.label}`}
-                  data-state={cellState(c)}
-                  aria-pressed={c.key === selKey}
-                >
-                  <span className="flex items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate text-[16px] font-bold">{c.label}</span>
-                    <span className="num shrink-0 text-[12px] text-ink-3" data-testid="kitchen-ready-count">
-                      齐了 {c.ready.length} / {c.items.length}
+                <div key={c.key} className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onPick(c)}
+                    className={cn(
+                      'w-full min-w-0 rounded-[12px] border bg-card px-3 py-2 text-left',
+                      c.pressed ? 'border-clay bg-clay-soft/40' : c.allReady ? 'border-pine bg-pine-tint' : 'border-line',
+                      c.key === selKey && 'outline outline-2 outline-offset-1 outline-yuzu',
+                    )}
+                    data-testid={`kitchen-cell-${c.label}`}
+                    data-state={cellState(c)}
+                    aria-pressed={c.key === selKey}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-[16px] font-bold">{c.label}</span>
+                      <span className="num shrink-0 text-[12px] text-ink-3" data-testid="kitchen-ready-count">
+                        齐了 {c.ready.length} / {c.items.length}
+                      </span>
+                      <Badge tone={c.allReady ? 'pine' : c.ready.length ? 'yuzu' : 'neutral'}>{c.pressed ? '压单' : cellState(c)}</Badge>
                     </span>
-                    <Badge tone={c.allReady ? 'pine' : c.ready.length ? 'yuzu' : 'neutral'}>{c.pressed ? '压单' : cellState(c)}</Badge>
-                  </span>
-                  {c.closed && (
-                    <span className="mt-1 inline-block">
-                      <Badge tone="ember">{c.group === 'table' ? '这桌已结账' : '客人已结账'}</Badge>
-                    </span>
-                  )}
-                  <ul className="mt-1 grid gap-0.5 text-[12.5px]">
-                    {c.items.slice(0, 5).map((k) => (
-                      <li key={k.id} className="flex gap-2">
-                        <span className={cn('min-w-0 flex-1 truncate', k.status === 'done' ? 'font-bold text-ink' : 'text-ink-2')}>
-                          {k.name} ×{k.quantity}
-                        </span>
-                        <span className={cn('num shrink-0', k.status === 'done' ? 'text-pine' : 'text-ink-3')}>{itemLine(k, now).split(' · ')[0]}</span>
-                      </li>
-                    ))}
-                    {c.items.length > 5 && <li className="text-ink-3">还有 {c.items.length - 5} 道</li>}
-                  </ul>
-                  {c.orderNote && <span className="mt-1 block truncate text-[12.5px] font-semibold text-yuzu-deep">整单：{c.orderNote}</span>}
-                </button>
+                    {c.closed && (
+                      <span className="mt-1 inline-block">
+                        <Badge tone="ember">{c.group === 'table' ? '这桌已结账' : '客人已结账'}</Badge>
+                      </span>
+                    )}
+                    <ul className="mt-1 grid gap-0.5 text-[12.5px]">
+                      {c.items.slice(0, 5).map((k) => (
+                        <li key={k.id} className="flex gap-2">
+                          <span className={cn('min-w-0 flex-1 truncate', k.status === 'done' ? 'font-bold text-ink' : 'text-ink-2')}>
+                            {k.name} ×{k.quantity}
+                          </span>
+                          <span className={cn('num shrink-0', k.status === 'done' ? 'text-pine' : 'text-ink-3')}>{itemLine(k, now).split(' · ')[0]}</span>
+                        </li>
+                      ))}
+                      {c.items.length > 5 && <li className="text-ink-3">还有 {c.items.length - 5} 道</li>}
+                    </ul>
+                    {c.orderNote && <span className="mt-1 block truncate text-[12.5px] font-semibold text-yuzu-deep">整单：{c.orderNote}</span>}
+                  </button>
+                  {c.key === selKey && <div className="mt-1.5 md:hidden">{cellActs(c)}</div>}
+                </div>
               ))}
             </div>
           </section>

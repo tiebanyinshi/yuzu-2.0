@@ -1,7 +1,7 @@
 // 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与换过去的几页（8.3.18 客诉台账、柜况；8.3.19 休闲娱乐、泡池；8.3.20 餐厅入口、沽清、吧台、上菜）；
 // 旧版先能在「原地址-old」打开（以后换页时旧版搬去那里），侧栏的权限照原入口拦；餐饮认 <页签>-old，不带页签的落到第一个能用的页签。
 // 8.3.23 起旧版删了（店主 2026-12-03 QM9、QM10）：发卡台、收银台、柜况、客诉台账、休闲娱乐、泡池、餐厅入口、沽清的 -old 跳回原地址（查询参数照带）；
-// 房态、钟房换到原地址、旧版也删了，/crm/new/* 与 -old 一样跳回原地址。
+// 房态、钟房换到原地址、旧版也删了，/crm/new/* 与 -old 一样跳回原地址。8.3.24 起点单、厨房出品换进餐饮的原页签、旧版删了（QM10），-old 与 /crm/new/* 跳回原地址。
 // 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
@@ -97,7 +97,7 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
     try {
       await page.goto('/crm/dining');
       await expect(page).toHaveURL(/\/crm\/dining\/order$/);
-      await expect(page.getByTestId('dining-order')).toBeVisible();
+      await expect(page.getByTestId('order-desk')).toBeVisible();
       // 8.3.23 起沽清的旧版删了（QM9）：-old 跳回原地址，查询参数照带
       await page.goto('/crm/dining/limits-old?x=1');
       await expect(page).toHaveURL(/\/crm\/dining\/limits\?x=1$/);
@@ -105,21 +105,22 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
       // 点别的页签去那个页签的原地址
       await page.getByTestId('dining-tab-kitchen').click();
       await expect(page).toHaveURL(/\/crm\/dining\/kitchen$/);
-      await page.goto('/crm/dining/order-old');
-      await expect(page).toHaveURL(/\/crm\/dining\/order-old$/);
-      await expect(page.getByTestId('dining-order')).toBeVisible();
+      await expect(page.getByTestId('kitchen-desk')).toBeVisible();
       await page.goto('/crm/dining/pickup-old');
       await expect(page).toHaveURL(/\/crm\/dining\/order$/);
-      // 补地址不卸掉一直留着的点单页：点单页上填了手牌，去厨房出品，再点侧栏「餐饮」回来，填的还在（#141 Codex）
-      await page.getByTestId('dining-tag').fill('E2E-KEEP-01');
+      // 侧栏「餐饮」（补地址）落到点单
       await page.getByTestId('dining-tab-kitchen').click();
-      await expect(page).toHaveURL(/\/crm\/dining\/kitchen$/);
       await page.getByTestId('nav-domain-dining').locator('a[href="/crm/dining"]').first().click();
       await expect(page).toHaveURL(/\/crm\/dining\/order$/);
-      await expect(page.getByTestId('dining-tag')).toHaveValue('E2E-KEEP-01');
+      await expect(page.getByTestId('order-desk')).toBeVisible();
 
       // 8.3.20 餐饮第 1 步：餐厅入口、沽清换成新版（8.3.23 起旧版删了，-old 跳回原地址）；吧台、上菜是新页签（没有 -old）；取餐叫号不动
+      // 8.3.24 第 2、3 步：点单、厨房出品换成新版、旧版删了（QM10）
       const views: [string, RegExp, string][] = [
+        ['/crm/dining/order', /\/crm\/dining\/order$/, 'order-desk'],
+        ['/crm/dining/order-old?x=1', /\/crm\/dining\/order\?x=1$/, 'order-desk'],
+        ['/crm/dining/kitchen', /\/crm\/dining\/kitchen$/, 'kitchen-desk'],
+        ['/crm/dining/kitchen-old', /\/crm\/dining\/kitchen$/, 'kitchen-desk'],
         ['/crm/dining/entry', /\/crm\/dining\/entry$/, 'mealgate-desk'],
         ['/crm/dining/entry-old', /\/crm\/dining\/entry$/, 'mealgate-desk'],
         ['/crm/dining/limits', /\/crm\/dining\/limits$/, 'soldout-desk'],
@@ -131,6 +132,8 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
         ['/crm/new/soldout?x=1', /\/crm\/dining\/limits\?x=1$/, 'soldout-desk'],
         ['/crm/new/bar', /\/crm\/dining\/bar$/, 'bar-desk'],
         ['/crm/new/tablet', /\/crm\/dining\/serve$/, 'tablet-desk'],
+        ['/crm/new/order?x=1', /\/crm\/dining\/order\?x=1$/, 'order-desk'],
+        ['/crm/new/kitchen', /\/crm\/dining\/kitchen$/, 'kitchen-desk'],
       ];
       for (const [path, url, root] of views) {
         await page.goto(path);
@@ -138,7 +141,7 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
         await expect(page.getByTestId(root), path).toBeVisible();
       }
       // 新版画在餐饮的页签行下面：页签行在、当前页签亮着；新版有自己的页头，餐饮的页头不画
-      await expect(page.getByTestId('dining-tab-serve')).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByTestId('dining-tab-kitchen')).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByTestId('dining-tab-bar')).toBeVisible();
       await page.getByTestId('dining-tab-pickup').click();
       await expect(page).toHaveURL(/\/crm\/dining\/pickup$/);

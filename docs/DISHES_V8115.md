@@ -91,7 +91,7 @@
 - **改价**（`DishPriceDialog.tsx`）：三档的新价、改前 → 改后的预览、原因（快捷原因 + 手填）、这道菜的改价记录。
 - **导入**（`DishImportDialog.tsx`）：选文件、下载模板、预览（新建 / 修改 / 没变各几道、逐行的问题、每一道改什么）、改价原因、生效。
 - **点单时选做法、加料**（`DishOptionsDialog.tsx`）：见第 5 节。
-- 四种屏幕都看过：1920 × 1080、1280 × 720、360 × 800、1355 × 903（`e2e/target-devices.spec.ts` 的 `dining-dishes`、`dining-dish-options` 两页，合成数据）。
+- 四种屏幕都看过：1920 × 1080、1280 × 720、360 × 800、1355 × 903（`e2e/target-devices.spec.ts` 的 `dining-dishes`、`dining-dish-options` 两页，合成数据；8.3.24 旧版点单删了，`dining-dish-options` 随之去掉，新版点单页在 `dining-order`）。
 
 ## 8. 接口
 

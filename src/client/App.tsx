@@ -31,7 +31,6 @@ import { lazyPage } from './lib/lazyPage';
 // 前端线 8.3.0（docs/FRONTLINE.md）：收银台、发卡台、点单整页换新的三页，先放 /crm/new/*
 const CashierDeskPage = lazyPage(() => import('./features/frontline/CashierDeskPage').then((m) => m.CashierDeskPage));
 const IssueDeskPage = lazyPage(() => import('./features/frontline/IssueDeskPage').then((m) => m.IssueDeskPage));
-const OrderDeskPage = lazyPage(() => import('./features/frontline/OrderDeskPage').then((m) => m.OrderDeskPage));
 // 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新（8.3.23 换到原地址，旧版删了）
 const ClockDeskPage = lazyPage(() => import('./features/frontline/ClockDeskPage').then((m) => m.ClockDeskPage));
 const RoomDeskPage = lazyPage(() => import('./features/frontline/RoomDeskPage').then((m) => m.RoomDeskPage));
@@ -43,7 +42,6 @@ const ComplaintDeskPage = lazyPage(() => import('./features/frontline/ComplaintD
 const MealGateDeskPage = lazyPage(() => import('./features/frontline/MealGateDeskPage').then((m) => m.MealGateDeskPage));
 const TableDeskPage = lazyPage(() => import('./features/frontline/TableDeskPage').then((m) => m.TableDeskPage));
 const TabletDeskPage = lazyPage(() => import('./features/frontline/TabletDeskPage').then((m) => m.TabletDeskPage));
-const KitchenDeskPage = lazyPage(() => import('./features/frontline/KitchenDeskPage').then((m) => m.KitchenDeskPage));
 // 前端线第三波第 5–6 组：柜况、泡池、大屏（上钟播报、上钟轮播、导览）、吧台整页换新，先放 /crm/new/*
 const LockerDeskPage = lazyPage(() => import('./features/frontline/LockerDeskPage').then((m) => m.LockerDeskPage));
 const PoolDeskPage = lazyPage(() => import('./features/frontline/PoolDeskPage').then((m) => m.PoolDeskPage));
@@ -537,7 +535,6 @@ const router = createBrowserRouter([
           // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.23 旧版删了，-old 跳回原地址
           ...replacedRoutes('frontdesk', <IssueDeskPage />),
           ...replacedRoutes('cashier', <CashierDeskPage />),
-          { path: 'new/order', element: <OrderDeskPage /> },
         ],
       },
       // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态，只看；接了柜锁控制器的能远程开柜
@@ -555,10 +552,12 @@ const router = createBrowserRouter([
       newAtRoute('mealgate', <MealGateDeskPage />),
       { path: 'new/tables', element: <TableDeskPage /> },
       newAtRoute('tablet', <TabletDeskPage />),
-      { path: 'new/kitchen', element: <KitchenDeskPage /> },
       ...replacedRoutes('pool', <PoolDeskPage />),
       { path: 'new/screens', element: <ScreenDeskPage /> },
       newAtRoute('bar', <BarDeskPage />),
+      // 8.3.24 点单、厨房出品换进餐饮的原页签、旧版删了（QM9、QM10）：/crm/new/* 跳到页签上（查询参数照带），新版由餐饮页画
+      { path: 'new/order', element: <KeepQueryNavigate to={FRONTLINE_PATHS.order} /> },
+      { path: 'new/kitchen', element: <KeepQueryNavigate to={FRONTLINE_PATHS.kitchen} /> },
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了
       { path: 'announcer', element: <AnnouncerPage /> },
       { path: 'tech-board', element: <TechBoardPage /> },

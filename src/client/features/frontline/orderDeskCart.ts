@@ -1,0 +1,172 @@
+// 下单新版（OrderDeskPage）的菜篮：一行的字段、常用口味、离开再回来菜篮还在（8.3.24 照旧版补的，docs/FRONTLINE_ORDER.md 第 8 节）。
+//   · 旧版点单页在餐饮页里一直挂着（换到别的页签再回来菜篮还在，刷新、离开餐饮页就没了）；新版换到原地址以后页签一换就卸下，
+//     所以把没下单的菜篮记在这个浏览器标签页里（sessionStorage：关掉标签页就没了，别的设备、别的人看不到），只是本机的方便；
+//   · 记着的是点给谁（手牌按原来怎么找的再找一次、桌按开台号）、菜篮、整单备注、送到客房；回来时先核对还是不是那位客人、那一桌还在不在用餐中，
+//     对不上的不放回（不会把菜挂到别人头上）；换了账号、过了 4 小时不放回；存不了、读不了只是不记住。
+import { useEffect, useRef } from 'react';
+import type { DiningGuest } from '@shared/dining';
+import type { PriceTier } from '@shared/catalog';
+import type { DishSwapChoice } from '@shared/dishes';
+
+/** 点给谁：手牌（或按房号找到的客人），或者一张已开台的桌（closed：那一桌已经不能再点了，只为处理它那一笔「结果待确认」进来的） */
+export type Target = { kind: 'guest'; g: DiningGuest } | { kind: 'table'; sessionId: number; name: string; guests: number; label: string; closed?: string };
+/** 菜篮里的一行（字段和柚子原来的点单页一样）：规格、做法、套餐换菜、加料挂在哪一行、时价 / 每斤单价、斤数（0.01 斤） */
+export type CartLine = {
+  key: string;
+  dishId: number;
+  quantity: number;
+  note: string;
+  tier?: PriceTier;
+  methods?: string[];
+  swaps?: DishSwapChoice[];
+  addonOf?: string;
+  customPrice?: number;
+  weight?: number;
+  hold?: boolean;
+  urgent?: boolean;
+  takeaway?: boolean;
+};
+export type Flag = 'hold' | 'urgent' | 'takeaway';
+export const FLAG_LABELS: Record<Flag, string> = { hold: '等叫', urgent: '加急', takeaway: '打包' };
+export const FLAGS: readonly Flag[] = ['hold', 'urgent', 'takeaway'];
+
+// ───────────── 常用口味（照旧版点单页的那一排） ─────────────
+
+export const QUICK_NOTES = ['少辣', '不辣', '不要香菜', '不要葱', '少冰', '去冰', '热的'] as const;
+const noteParts = (note: string) => note.split(/[，,、\s]+/).filter(Boolean);
+export const hasNote = (note: string, word: string) => noteParts(note).includes(word);
+/** 点一下加上（照旧版：拆开再用「，」连起来，最多 max 个字）；触屏上再点一下去掉 */
+export function toggleNote(note: string, word: string, max: number): string {
+  const parts = noteParts(note);
+  return (parts.includes(word) ? parts.filter((p) => p !== word) : [...parts, word]).join('，').slice(0, max);
+}
+
+// ───────────── 离开再回来菜篮还在 ─────────────
+
+const KEY = 'yuzu.frontline.order.cart';
+/** 记着的菜篮多久不放回 */
+export const CART_KEEP_MS = 4 * 3600_000;
+/** 记着点给谁：手牌按原来怎么找的（手牌号、送到的房号）再找一次，对上同一次来访才算；桌按开台号 */
+type SavedTarget = { kind: 'guest'; visitId: number; tag: string | null; room: string | null; label: string } | { kind: 'table'; sessionId: number; label: string };
+export type SavedCart = { staffId: number; at: number; target: SavedTarget; lines: CartLine[]; orderNote: string; toRoom: boolean };
+export type CartState = { target: Target | null; cart: CartLine[]; orderNote: string; toRoom: boolean };
+
+export function savedTargetOf(t: Target): SavedTarget {
+  if (t.kind === 'table') return { kind: 'table', sessionId: t.sessionId, label: `桌 ${t.name}` };
+  const g = t.g;
+  return { kind: 'guest', visitId: g.visitId, tag: g.via === 'room' ? null : g.tagCode, room: g.deliverRoom ?? null, label: `手牌 ${g.tagCode}` };
+}
+
+const isLine = (x: unknown): x is CartLine => {
+  const l = x as CartLine;
+  return !!l && typeof l.key === 'string' && Number.isInteger(l.dishId) && Number.isInteger(l.quantity) && l.quantity > 0 && typeof l.note === 'string';
+};
+/** 读出来的是不是这一位、没过期、长得对；不对的当没有 */
+export function parseSaved(raw: string | null, staffId: number, now: number): SavedCart | null {
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(raw) as SavedCart;
+    const t = s?.target;
+    const okTarget = t && ((t.kind === 'guest' && Number.isInteger(t.visitId)) || (t.kind === 'table' && Number.isInteger(t.sessionId)));
+    if (s.staffId !== staffId || typeof s.at !== 'number' || now - s.at > CART_KEEP_MS || now < s.at || !okTarget) return null;
+    if (!Array.isArray(s.lines) || !s.lines.length || !s.lines.every(isLine)) return null;
+    return { ...s, orderNote: typeof s.orderNote === 'string' ? s.orderNote : '', toRoom: s.toRoom === true };
+  } catch {
+    return null;
+  }
+}
+
+const store = () => {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+};
+function readSaved(staffId: number): SavedCart | null {
+  try {
+    return parseSaved(store()?.getItem(KEY) ?? null, staffId, Date.now());
+  } catch {
+    return null;
+  }
+}
+function writeSaved(s: SavedCart | null) {
+  try {
+    if (s) store()?.setItem(KEY, JSON.stringify(s));
+    else store()?.removeItem(KEY);
+  } catch {
+    // 存不了只是不记住
+  }
+}
+
+/** 地址里带了点给谁（从桌台、房态过来）：是不是记着的那一位（是就照样放回菜篮，不是就不放回） */
+export function urlMatches(s: SavedCart, params: URLSearchParams): boolean {
+  const table = Number(params.get('table')) || null;
+  const tag = params.get('tag');
+  const room = params.get('room');
+  if (!table && !tag && !room) return true;
+  if (s.target.kind === 'table') return table === s.target.sessionId && !tag && !room;
+  return !table && (tag ?? null) === s.target.tag && (room || null) === s.target.room;
+}
+
+/**
+ * 页面一打开取回记着的菜篮（只取一次）；之后菜篮一变就记下（空了就删）。核对点给谁：桌在看板上还开着，手牌照原来的找法找到同一次来访。
+ * 取回之前已经点了新菜的、地址带了别人的、对不上的都不放回，写一句为什么
+ */
+export function useKeptCart(o: {
+  staffId: number;
+  /** 菜单到了，桌台点单开着的话看板也到了 */
+  ready: boolean;
+  tablesOn: boolean;
+  params: URLSearchParams;
+  openSession: (sessionId: number) => Omit<Extract<Target, { kind: 'table' }>, 'kind'> | null;
+  findGuest: (tag: string | null, room: string | null) => Promise<DiningGuest>;
+  state: CartState;
+  /** 现在单里已经有菜了（取回之前就开始点了） */
+  started: () => boolean;
+  apply: (s: CartState) => void;
+  say: (title: string, body?: string) => void;
+}) {
+  const saved = useRef<SavedCart | null | undefined>(undefined);
+  if (saved.current === undefined) saved.current = readSaved(o.staffId);
+  const deciding = useRef(saved.current !== null);
+  const urlAtOpen = useRef(o.params);
+  const live = useRef(o);
+  live.current = o;
+
+  useEffect(() => {
+    const s = saved.current;
+    const c = live.current;
+    if (!deciding.current || !s || !o.ready) return;
+    saved.current = null;
+    const n = s.lines.reduce((sum, l) => sum + l.quantity, 0);
+    const drop = (why: string) => {
+      deciding.current = false;
+      writeSaved(null);
+      live.current.say(`上次没下单的 ${n} 份没放回（${s.target.label}）`, why);
+    };
+    const put = (target: Target) => {
+      deciding.current = false;
+      if (live.current.started()) return drop('你已经开始点新的了');
+      live.current.apply({ target, cart: s.lines, orderNote: s.orderNote, toRoom: s.toRoom });
+      live.current.say(`上次没下单的 ${n} 份放回来了（${s.target.label}）`, '核对过还是这一位；不要了按两次 Esc 清空');
+    };
+    if (!urlMatches(s, urlAtOpen.current)) return drop('这次从别的页带了别的桌、客人进来');
+    const t = s.target;
+    if (t.kind === 'table') {
+      if (!c.tablesOn) return drop('桌台点单没有开启');
+      const x = c.openSession(t.sessionId);
+      return x ? put({ kind: 'table', ...x }) : drop('那一桌已经结账，或者不在用餐中了');
+    }
+    c.findGuest(t.tag, t.room).then(
+      (g) => (g.visitId === t.visitId ? put({ kind: 'guest', g }) : drop('这张手牌现在是别的客人了')),
+      () => drop('那位客人已经离店，或者没找到'),
+    );
+  }, [o.ready]);
+
+  const { target, cart, orderNote, toRoom } = o.state;
+  useEffect(() => {
+    if (deciding.current) return;
+    writeSaved(target && cart.length ? { staffId: live.current.staffId, at: Date.now(), target: savedTargetOf(target), lines: cart, orderNote, toRoom } : null);
+  }, [target, cart, orderNote, toRoom]);
+}
