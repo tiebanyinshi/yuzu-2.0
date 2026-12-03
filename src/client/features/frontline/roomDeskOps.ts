@@ -317,12 +317,12 @@ export function useRoomOps(c: RoomOpsCtx) {
     const pend = g.pending;
     if (!pend || g.registrationId === null) return no(`手牌 ${g.tagCode} 不是候排的客人`);
     const it = itemOf(pend.itemId);
-    if (!it) return no(`「${pend.itemName}」在价目表里找不到了`, '请刷新，或到旧版房态处理');
+    if (!it) return no(`「${pend.itemName}」在价目表里找不到了`, '项目在后台停用了，排不了技师：退房（F6）或撤房（cf）以后换个项目重新登记');
     const dualTier = isDual(it) ? (pend.tier ?? 'professional') : null;
     const pick = await askTech(`排技师 · 手牌 ${g.tagCode} · ${pend.itemName}`, it, dualTier, null, true);
     if (!pick) return;
     const p = priceFor(it, pick.tech, rules, pend.tier);
-    if (p.unit === null) return no('这个项目没有这一档价格', '请到旧版房态处理');
+    if (p.unit === null) return no('这个项目没有这一档价格', '换一位别的等级的技师，或请后台在价目表里补上这一档的价格');
     const total = p.unit * pend.quantity;
     const done = await c.bill.submit((key) => ({
       url: roomUrl(r.spaceId!, 'assign'),
@@ -359,7 +359,7 @@ export function useRoomOps(c: RoomOpsCtx) {
   const addItem = async (r: Room, guest?: RoomGuestView) => {
     if (!needBill()) return;
     const regs = r.guests.filter((g) => g.registrationId !== null);
-    if (!regs.length) return no(`${roomName(r)}没有登记的客人`, r.status === 'in_use' ? '这间的钟是钟房直接派进来的，加项目到旧版钟房' : '空房请刷手牌开始安排');
+    if (!regs.length) return no(`${roomName(r)}没有登记的客人`, r.status === 'in_use' ? '这间的钟不是在房态登记的：按 F8 同房加人、刷这位客人的手牌登记要加的项目' : '空房请刷手牌开始安排');
     const g = guest ?? (await pickGuest(r, regs, '加项目'));
     if (!g) return;
     const it = await askItem(`加项目 · 手牌 ${g.tagCode} · ${roomName(r)}`, null);
@@ -428,7 +428,7 @@ export function useRoomOps(c: RoomOpsCtx) {
         '客人坚持要换：先退这个项目（要「超时退技师」权限），再重新安排',
       );
     const it = itemOf(x.s.itemId);
-    if (!it) return no(`「${x.s.itemName}」在价目表里找不到了`, '请到旧版房态处理');
+    if (!it) return no(`「${x.s.itemName}」不能在房态换技师（项目停用了、不在房态的项目里或不用技师）`, '新版不做这种换技师：客人要换就先退这个项目，再重新安排');
     const pick = await askTech(`换技师 · 手牌 ${x.g.tagCode} · ${x.s.itemName}（现在是 ${x.s.techNo} 号 ${x.s.techName}）`, it, null, x.s.technicianId, true);
     if (!pick) return;
     const reason = await kit.askFor({ title: `换技师 · ${x.s.techNo} 号 → ${pick.tech.techNo} 号`, prompt: '写换技师的原因（至少 2 个字）', placeholder: '原因' });

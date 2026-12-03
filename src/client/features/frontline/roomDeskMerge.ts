@@ -1,7 +1,6 @@
 /**
  * 8.3.22 换到原地址之前补的（docs/FRONTLINE_MERGE.md 第 3 节「房态」，验收在 docs/FRONTLINE_ROOMS.md 第 2.10 节）：不带界面的小工具。
- * 规矩照柚子旧版房态：登记框的开始时间（room-center/RegisterDialog）、加钟框（room-center/RoomActions）、
- * 派对房开单（rooms/UsageDialogs）、点单面板与点单记录（room-center/RoomOrders），这里只做挑选与写法。
+ * 规矩照柚子旧版房态（8.3.22 删了）：登记框的开始时间、加钟框、派对房开单、点单面板与点单记录，这里只做挑选与写法。
  */
 import { tierPrice, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
@@ -78,7 +77,7 @@ export const canVoidOrder = (o: Pick<RoomOrderView, 'outlet'>, can: (p: Permissi
 export const voidableLines = (h: Pick<RoomOrderHistory, 'orders'>, can: (p: Permission) => boolean): { o: RoomOrderView; l: RoomOrderLineView }[] =>
   h.orders.filter((o) => o.visitOpen && canVoidOrder(o, can)).flatMap((o) => o.lines.filter((l) => l.status === 'posted').map((l) => ({ o, l })));
 
-// ── 地址上的筛选（R-13）：照柚子旧版房态（room-center/RoomCenterPage）认的那几样 ──
+// ── 地址上的筛选（R-13）：照柚子旧版房态（8.3.22 删了）认的那几样 ──
 
 /** 「全部」页签 */
 export const ALL_TABS = 'all';

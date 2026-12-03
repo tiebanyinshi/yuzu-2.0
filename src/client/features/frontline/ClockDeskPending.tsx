@@ -98,7 +98,7 @@ async function pickTech(c: Ctx, item: ServiceItem, tier: PriceTier | null, head:
 /** 补派一条待派钟（前台已经点了、挂过账，不另收费）；预约到店带进来的同时把这张预约记成已派钟 */
 export async function dispatchPending(line: PendingLine, c: Ctx, carry: BookingCarry | null = null) {
   const item = c.items.find((i) => i.id === line.itemId) ?? null;
-  if (!item) return c.toast({ tone: 'error', title: `「${line.itemName}」在价目表里找不到了`, body: '请到旧版钟房补派' });
+  if (!item) return c.toast({ tone: 'error', title: `「${line.itemName}」在价目表里找不到了`, body: '项目在后台停用了，补派不了：请后台恢复这个项目，或到收银台把这一项退掉（前台已挂账）' });
   const what = `手牌 ${line.tagCode} · ${line.itemName}${line.quantity > 1 ? ` × ${line.quantity}` : ''}`;
   const tip = '前台已经点了、挂过账，补派不另收费。按数字键选，或敲 #工号；「轮钟」是按排位自动定';
   const p = await pickTech(c, item, line.tier, carry ? { title: `按预约派钟 · ${what}`, prompt: `${carry.note}。${tip}` } : { title: `补派 · ${what}`, prompt: tip }, carry);

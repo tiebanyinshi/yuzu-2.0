@@ -1,7 +1,7 @@
 /**
  * 前端线第二波：房态新版里的包房（柚子叫派对房）与客房——需求方 2026-11-30 定「完全按 demo」：
- * 空闲的选中回车、刷手牌就开单 / 入住，F6 再确认一次就结束计费 / 退房。押金、续住、夜审、钟点房、撤单、改登记
- * 不放进新房态页（柚子的客房、派对房页面和旧版房态里还在）。计费、房价、预订占用的规矩照柚子。
+ * 空闲的选中回车、刷手牌就开单 / 入住，F6 再确认一次就结束计费 / 退房。客房的押金、续住、夜审、钟点房、改登记不做
+ * （店主 2026-12-03 定的不补，FRONTLINE_MERGE.md 第 3 节「房态」；8.3.22 旧版房态删了，以前收的押金在收银台退房时原路退）。计费、房价、预订占用的规矩照柚子。
  * 写操作照柚子的「结果待确认」：开单 usage_open（按空间）、结束 usage_end（按使用单）、入住 room_checkin（按客房）、退房 room_close（按入住单）。
  * 8.3.22 补（照柚子旧版派对房开单、撤单）：开单问人数、备注；开错了的输 cf 撤单（写原因，usage_cancel 按使用单）。
  * 第三批（照柚子旧版客房的改房态框、按预约入住）：客房改房态（ft、右键、F10、F11、待打扫的回车）与撤回上一次（ch），
@@ -162,7 +162,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     );
   };
   /**
-   * 空闲的客房回车：刷手牌就入住（1 人、房价照柚子的报价、不收押金、不填预离）；押金、续住在客房页。
+   * 空闲的客房回车：刷手牌就入住（1 人、房价照柚子的报价、不收押金、不填预离）；押金、续住、预离新版不做（店主定的不补）。
    * 按预约（bk）的：不问手牌，确认一下就入住，手牌、人数、称呼照预约（bookingCheckin），入住记到这张预约；别的房型的空房也能入住（照旧版，提示一句）
    */
   const checkIn = async (r: Room, bk: BookingDetail | null = null) => {
@@ -208,7 +208,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     if (!d) return;
     c.refresh();
     if (bk) c.bookingDone();
-    c.say(`${roomName(r)}入住，${formatYuan(q.rate)} 挂到手牌 ${tag}`, `${bk ? `记到预约 ${bk.bookingNo}；` : ''}押金、续住、预离在客房页；退房按 F6`, r.key);
+    c.say(`${roomName(r)}入住，${formatYuan(q.rate)} 挂到手牌 ${tag}`, `${bk ? `记到预约 ${bk.bookingNo}；` : ''}续住、收押金、预离新版不做；退房按 F6`, r.key);
   };
 
   /** 客房改房态、撤回出错：房态刚被别人改过的照柚子的话说；结果不确定的刷新以后看房态（改上了再提交柚子会拒绝，不会改两次） */
@@ -283,7 +283,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     c.refresh();
     c.say(`${roomName(r)}撤回到「${hotelStateText(last.from, !!h.stay)}」`, '撤回也记了一条房态记录', r.key);
   };
-  /** 客房 F6：退房（再确认一次）。有押金要退的到客房页退（要开班、原路退），这里不收不退押金 */
+  /** 客房 F6：退房（再确认一次）。有押金要退的到收银台退房（要开班、原路退；frontline/CloseStayDialog.tsx），这里不收不退押金 */
   const checkOut = async (r: Room) => {
     if (!guard()) return;
     if (!stay) return c.no(`${roomName(r)}没有在住的客人`);
@@ -293,7 +293,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     } catch (e) {
       return c.fail('退房预览没取到', e);
     }
-    if (p.depositBalance > 0) return c.no(`${roomName(r)}有押金 ${formatYuan(p.depositBalance)} 要退`, '押金要开班、原路退：到旧版房态（或客房页）退房');
+    if (p.depositBalance > 0) return c.no(`${roomName(r)}有押金 ${formatYuan(p.depositBalance)} 要退`, '押金要开班、原路退：到收银台刷这张手牌，在「结账前提醒」里按「退房」');
     const v = await c.kit.askFor({
       title: `退房 · ${roomName(r)}`,
       prompt: `手牌 ${stay.tagCode}${p.dueAmount > 0 ? `：要补房费 ${formatYuan(p.dueAmount)}，挂到手牌` : ''}；房间转待清，账离店时在收银台结`,

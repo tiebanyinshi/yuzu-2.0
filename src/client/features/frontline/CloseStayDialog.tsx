@@ -1,5 +1,5 @@
 // 退房（S7）：按此刻补齐房费（挂到住客的手牌账单上，随手牌在前台结账），押金全部原路退回，房间变待打扫。
-// 客房页的入住单与前台结账（客人还住着客房时）共用；退房有「结果待确认」。
+// 收银台结账前「客人还住着客房」时用（8.3.22 起旧版房态、客房页删了，从旧版 rooms/ 搬来）；退房有「结果待确认」。
 
 import { invalidateRevenue } from '../../lib/revenue';
 import { useEffect } from 'react';
@@ -18,10 +18,10 @@ import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/Shif
 import { dayText, roomsKey, stayKey, useStay, useStayClosePreview } from '../../lib/rooms';
 
 /** 房费的叫法：「11月1日 一晚」「11月2日 超时半天」「第 2 段」 */
-export const chargeText = (c: Pick<StayCharge, 'kind' | 'nightDate' | 'blockNo'>) =>
+const chargeText = (c: Pick<StayCharge, 'kind' | 'nightDate' | 'blockNo'>) =>
   c.kind === 'block' ? `第 ${c.blockNo} 段` : c.kind === 'half_day' ? `${dayText(c.nightDate!)} 超时半天` : `${dayText(c.nightDate!)} 一晚`;
 
-export function CloseStayDialog({ stay, onClose, onDone }: { stay: StayDetail; onClose: () => void; onDone: (d: StayDetail) => void }) {
+function CloseStayDialog({ stay, onClose, onDone }: { stay: StayDetail; onClose: () => void; onDone: (d: StayDetail) => void }) {
   const session = useSession();
   const qc = useQueryClient();
   const toast = useToast();
@@ -108,7 +108,7 @@ export function CloseStayDialog({ stay, onClose, onDone }: { stay: StayDetail; o
   );
 }
 
-/** 只知道入住单号时（前台结账里客人还住着客房）：先取入住单，再打开退房 */
+/** 只知道入住单号时（收银台结账前客人还住着客房）：先取入住单，再打开退房 */
 export function CloseStayById({ stayId, onClose, onDone }: { stayId: number; onClose: () => void; onDone: (d: StayDetail) => void }) {
   const stay = useStay(stayId);
   if (!stay.data) {
@@ -122,7 +122,7 @@ export function CloseStayById({ stayId, onClose, onDone }: { stayId: number; onC
 }
 
 /** 退房时要补挂的房费（没有时说明已经挂齐） */
-export function DuesList({ dues }: { dues: { name: string; amount: number }[] }) {
+function DuesList({ dues }: { dues: { name: string; amount: number }[] }) {
   if (dues.length === 0) return <p className="text-[13px] text-ink-3">房费已经挂齐，退房不用再补。</p>;
   return (
     <div data-testid="room-dues">

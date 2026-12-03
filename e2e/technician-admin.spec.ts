@@ -1,9 +1,10 @@
 // 8.1.16 浏览器验收：技师（《浴族系统需求汇总》技师 1–3，docs/TECHNICIANS_V8115.md）。
-//   ① 钟房：搜索（姓名、工号、花名、拼音首字母）、按类型与可做项目叠加筛选（写明现在生效的、能一项项去掉、一键清空）、按状态排；
+//   ① 钟房里没有播报条（8.3.22 起钟房是新版、旧版删了，店主 2026-12-03 QM9、QM10：旧版钟房的搜索、按类型与项目叠加筛、按状态排那两步删了，
+//      新版的在 frontline-clockroom.spec.ts，C-16、C-17）；
 //   ② 上钟播报（回测整改起是单独的页面）：另一台终端在播时本机不出声 → 由本机接管 → 音量、试音、静音（静音时写明、没念的条数）、取消静音以后手动叫号照常念、重播 →
 //      不由本机播报。语音换成浏览器里记录调用的假实现（不真的出声）；
 //   ③ 技师管理四个页签：名册（拼音首字母搜索、按类型看、新建、编辑、类型清单）、组别（新建、组长）、
-//      班次（新建班次、下周排班、临时调班要写原因、改动记录）、休假（申请 → 批准含今天的 → 钟房里是休假、不进排位 → 销假回到未上牌）。
+//      班次（新建班次、下周排班、临时调班要写原因、改动记录）、休假（申请 → 批准含今天的 → 是休假、不进排位 → 销假回到未上牌）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。
 // 用自己的三位技师（T1、T2、T3，没有就建、有就照下面的样子改回来）与「E2E 技师足疗」项目；每次新建的组别、班次、技师带这一次的后缀，
 // 结束时（含失败）停用；三位技师下牌；技师类型的清单、技师功能的开关、主播报终端都恢复成开始时的样子。可重复执行。
@@ -146,7 +147,7 @@ test.describe('8.1.16 技师：钟房搜索筛选、上钟播报、技师管理'
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改技师与规则的流程只在门店电脑尺寸执行一次');
   test.setTimeout(240_000);
 
-  test('钟房：搜索与叠加筛选、按状态排；上钟播报（接管、音量、试音、静音、手动叫号、重播）', async ({ page }) => {
+  test('钟房里没有播报条；上钟播报（接管、音量、试音、静音、手动叫号、重播）', async ({ page }) => {
     await fakeSpeech(page);
     await login(page, 'linlan');
     const before = await prepare(page);
@@ -155,60 +156,10 @@ test.describe('8.1.16 技师：钟房搜索筛选、上钟播报、技师管理'
       await send(page, 'post', '/api/clockroom/announcer', { action: 'claim', clientId: 'e2e-other-terminal', label: 'E2E 另一台' });
       await page.goto('/crm');
       await clickNav(page, '钟房');
-      // 回测整改 P03：钟房里没有播报条了（在「技师 → 上钟播报」），只有一条提示
+      // 回测整改 P03：钟房里没有播报条了（在「技师 → 上钟播报」），只有一条提示（8.3.22 起钟房是新版，旧版删了）
+      await expect(page.getByTestId('clock-desk')).toBeVisible();
       await expect(page.getByTestId('announcer-bar')).toHaveCount(0);
-
-      // ① 搜索：拼音首字母、花名、工号、姓名；有条件时列技师卡片，写明现在生效的
-      const search = page.getByTestId('clock-search');
-      const cards = page.getByTestId(/^clock-tech-T\d$/);
-      for (const [text, hit] of [
-        ['zxm', 'T1'],
-        ['小雅', 'T1'],
-        ['T3', 'T3'],
-        ['aq', 'T3'],
-        ['李芳', 'T2'],
-      ] as const) {
-        await search.fill(text);
-        await expect(page.getByTestId('clock-active-text')).toContainText(`搜索「${text}」`);
-        await expect(cards).toHaveCount(1);
-        await expect(page.getByTestId(`clock-tech-${hit}`)).toBeVisible();
-      }
-      await search.fill('');
-      await expect(page.getByTestId('clockroom')).toBeVisible();
-
-      // 类型、项目叠加：足浴（T1、T3）且能做「E2E 技师」（T1；T3 只做「E2E 修脚」）→ 只剩 T1；去掉类型 → T1、T2（T2 没设可做分类，算全都做）
-      await page.getByTestId('clock-more-filters').click();
-      await page.getByTestId('clock-kind-足浴').click();
-      await expect(page.getByTestId('clock-tech-T1')).toBeVisible();
-      await expect(page.getByTestId('clock-tech-T3')).toBeVisible();
-      await expect(page.getByTestId('clock-tech-T2')).toHaveCount(0);
-      await page.getByTestId(`clock-category-${CATEGORY}`).click();
-      const active = page.getByTestId('clock-active-filters');
-      await expect(active.getByTestId('clock-active-kind-足浴')).toContainText('类型：足浴');
-      await expect(active.getByTestId(`clock-active-category-${CATEGORY}`)).toContainText(`项目：${CATEGORY}`);
-      await expect(page.getByTestId('clock-tech-T1')).toBeVisible();
-      await expect(page.getByTestId('clock-tech-T3')).toHaveCount(0);
-      await active.getByTestId('clock-active-kind-足浴').click();
-      await expect(page.getByTestId('clock-tech-T2')).toBeVisible();
-      await expect(page.getByTestId('clock-tech-T3')).toHaveCount(0);
-      // 再叠一个状态：休息 → 只剩 T2
-      await page.getByTestId('clock-filter-rest').click();
-      await expect(cards).toHaveCount(1);
-      await expect(page.getByTestId('clock-tech-T2')).toHaveAttribute('data-status', 'rest');
-      await page.getByTestId('clock-filters-clear').click();
-      await expect(page.getByTestId('clock-active-filters')).toHaveCount(0);
-      await expect(page.getByTestId('clockroom')).toBeVisible();
-
-      // ② 按状态排：空闲（T1）在休息（T2）前面，休息在未上牌（T3）前面
-      await page.getByTestId('clock-sort-status').click();
-      await expect(page.getByTestId('clock-active-sort')).toContainText('按状态');
-      await expect(page.getByTestId('clock-tech-T3')).toBeVisible();
-      const order = (await cards.evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')!.replace('clock-tech-', '')))).filter((no) => MINE.includes(no));
-      expect(order).toEqual(['T1', 'T2', 'T3']);
-      await expect(page.getByTestId('clock-tech-T1')).toHaveAttribute('data-status', 'idle');
-      await expect(page.getByTestId('clock-tech-T3')).toHaveAttribute('data-status', 'off');
-      await page.getByTestId('clock-active-sort').click();
-      await expect(page.getByTestId('clockroom')).toBeVisible();
+      await expect(page.getByTestId('clock-announcer-moved')).toBeVisible();
 
       // ③ 上钟播报页（回测整改 P03 起单独一页）：另一台在播时本机不出声；手动叫号记下叫号，本机不出声
       await clickNav(page, '上钟播报');
@@ -366,15 +317,7 @@ test.describe('8.1.16 技师：钟房搜索筛选、上钟播报、技师管理'
       expect(t2).toMatchObject({ state: 'leave', position: null });
       expect(t2.approvedLeave?.id).toBe(leave.id);
 
-      await page.goto('/crm/clockroom');
-      await expect(page.getByTestId('clock-leave-T2')).toBeVisible();
-      await expect(page.getByTestId('clock-leave-approved-T2')).toBeVisible();
-      await expect(page.getByTestId('clock-queue-T2')).toHaveCount(0);
-      await expect(page.getByTestId('clock-queue-T1')).toBeVisible();
-      // 钟房里不能直接给休假单里的人上牌：按状态筛出来的卡片写明去销假
-      await page.getByTestId('clock-filter-leave').click();
-      await expect(page.getByTestId('clock-tech-leave-T2')).toContainText('到技师管理销假');
-      await expect(page.getByTestId('clock-tech-sign_in-T2')).toHaveCount(0);
+      // 8.3.22 起钟房是新版（旧版删了）：批过的休假单在新钟房里不能直接上牌、写「去销假」，在 frontline-clockroom.spec.ts（第二组）核对
 
       await page.goto('/crm/technicians/leaves');
       await page.getByTestId('tech-leaves-filter-all').click();
@@ -383,8 +326,6 @@ test.describe('8.1.16 技师：钟房搜索筛选、上钟播报、技师管理'
       await page.getByTestId('tech-leave-action-confirm').click();
       await expect(page.getByTestId(`tech-leave-status-${leave.id}`)).toHaveText('已取消');
       expect((await stateOf(page, 'T2')).state).toBe('off');
-      await page.goto('/crm/clockroom');
-      await expect(page.getByTestId('clock-sign-in-T2')).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     } finally {
       // 收尾：新建的技师、组别、班次停用；类型清单、技师功能的开关恢复

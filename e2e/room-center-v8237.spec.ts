@@ -1,13 +1,12 @@
 // 8.2.37 房态中心改造（店主 2026-11-30《房态中心改造》，docs/V8237_ROOM_CENTER.md）浏览器验收：
 //   第二项 休息大厅按分区筛选、删分区二次确认（床位转未分区 / 取消）；第三项 床位改编号（重复的拦下写明是哪张）；
-//   第五项 轮钟先开房候排 → 排技师 → 技师到房核对手牌（填错拦下、前台看到异常并标已处理；填对开始计时）；第六项 房型点单开关。
+//   第六项 房型点单开关。8.3.22 起旧版房态删了（店主 2026-12-03 QM9、QM10）：分区筛选改在新版房态（原地址）上看；
+//   第五项（轮钟先开房候排 → 排技师 → 到房核对手牌）的旧版那一条删了，新版在 frontline-rooms.spec.ts（完整流程、F9 补排），服务端见 tests/room-center-v8237.test.ts。
 // 只在独立演示库跑，数据自己备、可以重复跑：空间台账里没有专用的三个空间（三层的 Q371、Q372、Q373）就导入。
 // 账号：店主 linlan，密码 yuzu2026。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import type { BoardTag } from '../src/shared/frontdesk';
-import type { HallZonesAdmin, RoomCategoriesAdmin, RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
-import type { RoomCenterRules } from '../src/shared/room-center-rules';
+import type { HallZonesAdmin, RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { passPortal } from './portal';
 
@@ -19,8 +18,6 @@ const SPACES = [
   [SPA, 'SPA', '1', 'E2E 8237 SPA'],
 ] as const;
 const ZONE = 'E2E8237区';
-const ITEM = { name: 'E2E 8237 足疗', category: 'E2E 8237', price: 8800, durationMinutes: 60, technicianRequired: true };
-const TECH = { techNo: 'R95', name: 'E2E 8237 技师' };
 
 async function login(page: Page, username: string) {
   await page.goto('/login');
@@ -62,46 +59,6 @@ async function ensureSpaces(page: Page): Promise<Record<string, number>> {
   return ids;
 }
 
-/** 把这间房收拾成空闲：钟下掉 / 取消、退房、清洁完成 */
-async function clearRoom(page: Page, spaceId: number) {
-  let r = await cardBySpace(page, spaceId);
-  for (const s of r.guests.flatMap((g) => g.sessions)) {
-    if (s.status === 'serving') await send(page, 'post', `/api/clockroom/sessions/${s.id}/finish`);
-    if (s.status === 'waiting') await send(page, 'post', `/api/clockroom/sessions/${s.id}/void`, { reason: 'E2E：收掉上次留下的' });
-  }
-  r = await cardBySpace(page, spaceId);
-  if (r.guests.some((g) => g.registrationId !== null)) {
-    const p = await getJson<RoomCheckoutPreview>(page, `/api/room-center/rooms/${spaceId}/checkout-preview`);
-    await send(page, 'post', `/api/room-center/rooms/${spaceId}/checkout`, { clientKey: randomUUID(), expectedVersion: p.version, seenUnpaid: p.unpaidTotal, inHouse: true });
-  }
-  r = await cardBySpace(page, spaceId);
-  if (r.status === 'dirty') await send(page, 'post', `/api/room-center/rooms/${spaceId}/cleaned`, { clientKey: randomUUID(), expectedVersion: r.version });
-  if (r.status === 'maintenance') await send(page, 'post', `/api/room-center/rooms/${spaceId}/restore`, { clientKey: randomUUID(), expectedVersion: r.version, note: '' });
-}
-
-async function ensureService(page: Page) {
-  const items = (await getJson<{ items: { id: number; name: string; active: boolean }[] }>(page, '/api/catalog?all=1')).items;
-  const old = items.find((i) => i.name === ITEM.name);
-  if (!old) await send(page, 'post', '/api/items', ITEM);
-  else if (!old.active) await send(page, 'put', `/api/items/${old.id}`, { ...ITEM, active: true });
-  const admin = await getJson<{ rules: { enabled: boolean }; technicians: { id: number; techNo: string }[] }>(page, '/api/admin/technicians');
-  if (!admin.rules.enabled) await send(page, 'put', '/api/admin/technicians/rules', { enabled: true });
-  if (!admin.technicians.some((x) => x.techNo === TECH.techNo)) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'standard' });
-  const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(page, '/api/clockroom');
-  const t = clock.technicians.find((c) => c.techNo === TECH.techNo)!;
-  if (t.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'sign_in' });
-  const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
-  if (!rules.tagCheck) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, tagCheck: true });
-}
-
-async function checkin(page: Page, label: string) {
-  const board = await getJson<{ tags: (BoardTag & { id: number })[] }>(page, '/api/frontdesk/board');
-  const tag = board.tags.filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit).reverse()[0]!;
-  await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: 'male', guestLabel: label }] });
-  const after = await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board');
-  return { tag: tag.code, visitId: after.tags.find((x) => x.code === tag.code)!.visit!.id };
-}
-
 test.describe('8.2.37 房态中心改造', () => {
   test.beforeEach(({}, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会改后台设置与登记单据，只在门店电脑尺寸跑一次');
@@ -121,20 +78,18 @@ test.describe('8.2.37 房态中心改造', () => {
       ],
     });
 
-    // 房态中心：这一组的分区条，选分区只看那个分区的床位
-    await page.goto('/room-center');
-    await expect(page.getByTestId('rc-stats')).toHaveCount(0);
-    const zoneChip = page.getByTestId(`rc-zone-${ZONE}`).first();
-    await expect(zoneChip).toBeVisible();
-    await zoneChip.click();
+    // 房态（8.3.22 起新版在原地址，验收单 R-13）：休息大厅的分区条，选分区只看那个分区的床位
+    await page.goto('/crm/room-center');
+    const zoneBar = page.getByTestId('room-zones');
+    await zoneBar.getByRole('button', { name: new RegExp(`^${ZONE}`) }).click();
     await expect(page).toHaveURL(/zone=/);
-    await expect(page.getByTestId(`rc-room-${B1}`)).toBeVisible();
-    await expect(page.getByTestId(`rc-room-${B2}`)).toHaveCount(0);
-    await page.getByTestId('rc-zone-none').first().click();
-    await expect(page.getByTestId(`rc-room-${B2}`)).toBeVisible();
-    await expect(page.getByTestId(`rc-room-${B1}`)).toHaveCount(0);
-    await page.getByTestId('rc-zone-all').first().click();
-    await expect(page.getByTestId(`rc-room-${B1}`)).toBeVisible();
+    await expect(page.getByTestId(`room-${B1}`)).toBeVisible();
+    await expect(page.getByTestId(`room-${B2}`)).toHaveCount(0);
+    await zoneBar.getByRole('button', { name: /^未分区/ }).click();
+    await expect(page.getByTestId(`room-${B2}`)).toBeVisible();
+    await expect(page.getByTestId(`room-${B1}`)).toHaveCount(0);
+    await zoneBar.getByRole('button', { name: /^全部/ }).click();
+    await expect(page.getByTestId(`room-${B1}`)).toBeVisible();
 
     // 后台：床位二改编号——和床位一的编码重复拦下；换一个能保存，房态中心按新编号显示
     await page.goto('/admin/spaces/room-categories');
@@ -164,68 +119,6 @@ test.describe('8.2.37 房态中心改造', () => {
     expect(after.beds.find((b) => b.code === B1)).toMatchObject({ zoneId: null, active: true });
 
     await send(page, 'put', `/api/admin/hall-zones/beds/${ids[B2]}/no`, { bedNo: null });
-  });
-
-  test('第五项：轮钟先开房候排 → 排技师 → 技师到房核对手牌（填错拦下记异常，填对开始计时）', async ({ page }) => {
-    await login(page, 'linlan');
-    const ids = await ensureSpaces(page);
-    await ensureService(page);
-    await clearRoom(page, ids[SPA]!);
-    const g = await checkin(page, 'E2E 8237 候排');
-    try {
-      await page.goto('/room-center');
-      await page.getByTestId('rc-search').fill(SPA);
-      await page.getByTestId(`rc-open-${SPA}`).click();
-      await page.getByTestId('rc-act-register').click();
-      const reg = page.getByRole('dialog').filter({ hasText: `登记 · ${SPA}` });
-      await reg.getByTestId('rc-register-tag').fill(g.tag);
-      await expect(reg.getByTestId('rc-register-guest')).toContainText('E2E 8237 候排');
-      await reg.getByTestId('rc-register-categories').getByRole('button', { name: /^全部/ }).click();
-      await reg.getByTestId(`rc-register-item-${ITEM.name}`).click();
-      // 到房核对开着：不选开始时间
-      await expect(reg.getByTestId('rc-register-tagcheck')).toBeVisible();
-      await reg.getByTestId('rc-register-await').click();
-      await expect(reg.getByTestId('rc-register-await-hint')).toBeVisible();
-      await reg.getByTestId('rc-register-submit').click();
-      await expect(page.getByText(`${SPA} 已登记`)).toBeVisible();
-      const room = page.getByTestId(`rc-room-${SPA}`);
-      await expect(room).toHaveAttribute('data-status', 'in_use');
-      await expect(room.getByTestId('rc-await')).toContainText('待排钟');
-
-      // 排技师：改成点钟指定这位技师
-      await page.getByTestId(`rc-detail-${SPA}`).click();
-      await page.getByTestId('rc-room-dialog').getByTestId(`rc-assign-${g.tag}`).click();
-      const asg = page.getByTestId('rc-assign');
-      await asg.getByRole('radio', { name: /点钟/ }).click();
-      await asg.getByTestId(`rc-assign-tech-${TECH.techNo}`).click();
-      await expect(page.getByTestId('rc-assign-total')).toContainText('88.00');
-      await page.getByTestId('rc-assign-submit').click();
-      await expect(page.getByText(`${SPA} 已排技师`)).toBeVisible();
-      await expect(room.getByTestId('rc-elapsed')).toContainText('待技师到房核对');
-      const s = (await cardBySpace(page, ids[SPA]!)).guests[0]!.sessions[0]!;
-
-      // 到房核对：填错拦下、不开始，前台看到异常
-      await page.getByTestId(`rc-detail-${SPA}`).click();
-      await page.getByTestId('rc-room-dialog').getByTestId(`rc-arrive-${s.sessionNo}`).click();
-      await expect(page.getByTestId('rc-arrive-tag')).toHaveValue('');
-      await page.getByTestId('rc-arrive-tag').fill('Z999');
-      await page.getByTestId('rc-arrive-submit').click();
-      await expect(page.getByTestId('rc-arrive-mismatch')).toContainText('手牌号对不上');
-      expect((await cardBySpace(page, ids[SPA]!)).guests[0]!.sessions[0]!.status).toBe('waiting');
-      // 填对：开始计时
-      await page.getByTestId('rc-arrive-tag').fill(g.tag);
-      await page.getByTestId('rc-arrive-submit').click();
-      await expect(page.getByText(`${TECH.techNo} 号核对通过，开始计时`)).toBeVisible();
-      await expect(room.getByTestId('rc-elapsed')).toContainText('已用');
-      // 前台：异常列在顶上，核实后点「已处理」
-      const alerts = page.getByTestId('rc-tag-alerts');
-      await expect(alerts).toContainText('Z999');
-      const alert = (await boardOf(page)).tagAlerts.find((a) => a.enteredTag === 'Z999' && a.expectedTag === g.tag)!;
-      await page.getByTestId(`rc-tag-alert-handle-${alert.id}`).click();
-      await expect(page.getByTestId(`rc-tag-alert-${alert.id}`)).toHaveCount(0);
-    } finally {
-      await clearRoom(page, ids[SPA]!);
-    }
   });
 
   test('第六项：房型点单开关——单间关掉水吧，看板不再开放；改回跟房型', async ({ page }) => {

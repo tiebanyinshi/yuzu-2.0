@@ -273,7 +273,6 @@ export function filterBoardTechnicians<T extends QueryTech>(list: readonly T[], 
 
 export const TECH_SORTS = ['queue', 'status'] as const;
 export type TechSort = (typeof TECH_SORTS)[number];
-export const TECH_SORT_LABELS: Record<TechSort, string> = { queue: '按排位', status: '按状态' };
 
 /** 工号的先后：数字工号按数值（2 号在 10 号前面），其余按字母 */
 const byTechNo = (a: string, b: string) => {

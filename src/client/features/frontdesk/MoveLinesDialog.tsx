@@ -20,7 +20,7 @@ import { useServerNow } from './queries';
 export function moveBlock(line: BillLine): string | null {
   if (line.source === 'room') return '房费随入住单走';
   if (line.addonOf) return '加料跟着主菜一起转';
-  if (line.sessionId !== null) return '钟房派的钟，请在钟房处理';
+  if (line.sessionId !== null) return '技师的钟不能转：退项后在要转去的手牌上重新加';
   return null;
 }
 

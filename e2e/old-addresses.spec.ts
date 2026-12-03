@@ -1,7 +1,7 @@
 // 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与换过去的几页（8.3.18 客诉台账、柜况；8.3.19 休闲娱乐、泡池；8.3.20 餐厅入口、沽清、吧台、上菜）；
 // 旧版先能在「原地址-old」打开（以后换页时旧版搬去那里），侧栏的权限照原入口拦；餐饮认 <页签>-old，不带页签的落到第一个能用的页签。
-// 8.3.22 起旧版删了（店主 2026-12-03 QM9）：发卡台、收银台、柜况、客诉台账、休闲娱乐、泡池、餐厅入口、沽清的 -old 跳回原地址（查询参数照带），
-// 房态、钟房的 -old 照旧是旧版。
+// 8.3.22 起旧版删了（店主 2026-12-03 QM9、QM10）：发卡台、收银台、柜况、客诉台账、休闲娱乐、泡池、餐厅入口、沽清的 -old 跳回原地址（查询参数照带）；
+// 房态、钟房换到原地址、旧版也删了，/crm/new/* 与 -old 一样跳回原地址。
 // 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
@@ -23,22 +23,13 @@ const me = async (page: Page) => (await (await page.request.get('/api/auth/me'))
 test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
   test.beforeEach(({}, testInfo) => test.skip(testInfo.project.name !== '门店电脑', '地址与权限，与尺寸无关'));
 
-  test('店长打开合并页的 -old：房态、钟房留在 -old、是旧版页面；旧版删了的 6 页跳回原地址（查询参数照带）；发卡台、收银台侧栏只留图标', async ({ page }) => {
+  test('店长打开合并页的 -old：旧版删了的 8 页跳回原地址（查询参数照带）；发卡台、收银台侧栏只留图标', async ({ page }) => {
     await login(page, 'linlan');
     const m = await me(page);
-    type Root = (p: Page) => ReturnType<Page['getByTestId']>;
-    // 还没删旧版的：留在 -old、是旧版页面
-    const kept: { path: string; root: Root; needs?: keyof Me }[] = [
-      { path: '/crm/room-center-old', root: (p) => p.getByTestId('room-center') },
-      { path: '/crm/clockroom-old', root: (p) => p.getByTestId('clock-dispatch'), needs: 'technicians' },
-    ];
-    for (const { path, root, needs } of kept) {
-      await page.goto(path);
-      await expect(page, path).toHaveURL(new RegExp(`${path}$`));
-      if (!needs || m[needs]) await expect(root(page), path).toBeVisible();
-    }
-    // 8.3.22 删了旧版的（QM9）：-old 跳回原地址、查询参数照带，画的是新版
+    // 8.3.22 删了旧版的（QM9、QM10）：-old 跳回原地址、查询参数照带，画的是新版
     const deleted: { orig: string; root: string; needs?: keyof Me }[] = [
+      { orig: '/crm/room-center', root: 'room-desk' },
+      { orig: '/crm/clockroom', root: 'clock-desk', needs: 'technicians' },
       { orig: '/crm/lockers', root: 'locker-desk' },
       { orig: '/crm/leisure', root: 'leisure-desk' },
       { orig: '/crm/pool', root: 'pool-desk', needs: 'technicians' },
@@ -79,9 +70,19 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
     await page.goto('/crm/new/cashier');
     await expect(page).toHaveURL(/\/crm\/cashier$/);
     await expect(page.getByTestId('cashier-desk')).toBeVisible();
-    // 没换的原地址照旧是旧版
-    await page.goto('/crm/clockroom');
-    if (m.technicians) await expect(page.getByTestId('clock-dispatch')).toBeVisible();
+    // 8.3.22 换过去的两页：房态、钟房（一起换，旧版删了）；/crm/new/* 带着查询参数跳回原地址
+    await page.goto('/crm/room-center');
+    await expect(page.getByTestId('room-desk')).toBeVisible();
+    await page.goto('/crm/new/rooms?status=free');
+    await expect(page).toHaveURL(/\/crm\/room-center\?status=free$/);
+    await expect(page.getByTestId('room-desk')).toBeVisible();
+    await page.goto('/crm/new/clockroom?x=1');
+    await expect(page).toHaveURL(/\/crm\/clockroom\?x=1$/);
+    if (m.technicians) await expect(page.getByTestId('clock-desk')).toBeVisible();
+    // 原来的「客房」页（8.1.16 起并进房态中心）带着页签跳到新版房态
+    await page.goto('/crm/rooms');
+    await expect(page).toHaveURL(/\/crm\/room-center\?tab=/);
+    await expect(page.getByTestId('room-desk')).toBeVisible();
   });
 
   test('餐饮：不带页签落到第一个能用的页签；认 <页签>-old（旧版删了的跳回原地址）；没有旧版可搬的 -old 回到餐饮', async ({ page }) => {
@@ -161,11 +162,12 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
       ['frontdesk.read', 'technician.dispatch', 'frontdesk.complaints'].some((p) => perms.includes(p)),
       '演示账号 lixiao 的权限和预期的不一样（应该没有前台、技师、客诉）',
     );
-    for (const path of ['/crm/frontdesk-old', '/crm/cashier-old', '/crm/lockers-old', '/crm/complaints-old', '/crm/clockroom-old', '/crm/pool-old']) {
+    for (const path of ['/crm/frontdesk-old', '/crm/cashier-old', '/crm/lockers-old', '/crm/complaints-old', '/crm/clockroom-old', '/crm/pool-old', '/crm/clockroom', '/crm/new/clockroom']) {
       await page.goto(path);
-      await expect(page, path).not.toHaveURL(/\/crm\/(frontdesk|cashier|lockers|complaints|clockroom|pool)(-old)?(\?|$)/);
+      await expect(page, path).not.toHaveURL(/\/crm\/(new\/)?(frontdesk|cashier|lockers|complaints|clockroom|pool)(-old)?(\?|$)/);
     }
     await expect(page.getByTestId('locker-desk')).toHaveCount(0);
     await expect(page.getByTestId('issue-desk')).toHaveCount(0);
+    await expect(page.getByTestId('clock-desk')).toHaveCount(0);
   });
 });

@@ -60,7 +60,7 @@
   "deadExports": [],
   "conventions": {
     "module-internal": 253,
-    "polling": 58,
+    "polling": 57,
     "raw-dialog": 3,
     "raw-table": 36,
     "request-cast": 66,

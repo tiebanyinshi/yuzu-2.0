@@ -3,7 +3,7 @@
 
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { ActiveFloorplan } from '@shared/floorplans';
-import type { ClockSpace, FloorMapData } from '@shared/floormap';
+import type { FloorMapData } from '@shared/floormap';
 import type { LocationsCurrent, LocationTrackData } from '@shared/locations';
 import { api } from '../../lib/api';
 
@@ -26,10 +26,6 @@ export const useActiveFloorplan = (batchId: number | null | undefined, rev = 0) 
     staleTime: Infinity,
     placeholderData: keepPreviousData,
   });
-
-/** 钟房派钟、换房间时可选的技师房（带占用），对话框打开时每 10 秒刷新 */
-export const useClockSpaces = (enabled: boolean) =>
-  useQuery({ queryKey: ['clockroom', 'spaces'], queryFn: () => api.get<ClockSpace[]>('/api/clockroom/spaces'), enabled, refetchInterval: enabled ? 10_000 : false });
 
 /** 实时位置（v0.7.17）：现在谁在哪，与平面图一起每 5 秒刷新；没有「看实时位置」权限时不取 */
 export const useLocations = (enabled: boolean) =>

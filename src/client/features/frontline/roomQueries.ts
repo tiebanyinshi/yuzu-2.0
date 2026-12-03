@@ -1,9 +1,10 @@
-// 房态中心（8.1.15，docs/ROOM_CENTER_V8115.md）的取数与提交（8.3.22 从 room-center/queries.ts 挪到这里：新旧两版房态共用，旧版删掉时它留下）：看板 10 秒刷新一次（共用的 useLivePoll：页面在后台、连不上服务器时不取，
-// 回到页面、网络恢复时马上取），房间历史、退房前的预览点开时取。
+// 房态中心（8.1.15，docs/ROOM_CENTER_V8115.md）的取数与提交（8.3.22 从 room-center/queries.ts 挪到这里，旧版房态删了）：看板 10 秒刷新一次（共用的 useLivePoll：页面在后台、连不上服务器时不取，
+// 回到页面、网络恢复时马上取），房间历史点开时取。
 // 房间动作（换房、退房、并房、拆并、维修、恢复、标待清、清洁完成）8.1.16 起带操作编号，照前台的「结果待确认」（useRoomAction）。
 
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { RoomCard, RoomCenterBoard, RoomCheckoutPreview, RoomHistory } from '@shared/room-center';
+import type { ClockroomBoard } from '@shared/clockroom';
+import type { RoomCard, RoomCenterBoard, RoomHistory } from '@shared/room-center';
 import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
@@ -12,10 +13,15 @@ import { roomsKey } from '../../lib/rooms';
 
 export const roomCenterKey = ['room-center'] as const;
 /**
- * 钟房看板的缓存键（与钟房页的 clockKey 相同）：登记、续钟、换房以后让钟房跟着刷新，登记对话框按它取技师。
- * 不从钟房页引：那样打开房态中心就得连带下载整个钟房页
+ * 钟房看板的缓存键：登记、续钟、换房以后让钟房跟着刷新，登记对话框按它取技师（钟房、泡池、大屏、上钟播报共用）。
+ * 8.3.22 旧版钟房删了，原来在旧版钟房页里的 clockKey、useClockroom 并到这里
  */
 export const clockroomKey = ['clockroom'] as const;
+
+/** 钟房看板，10 秒刷新一次（钟房、泡池用） */
+export function useClockroom() {
+  return useQuery({ queryKey: clockroomKey, queryFn: () => api.get<ClockroomBoard>('/api/clockroom'), refetchInterval: 10_000 });
+}
 const historyKey = (spaceId: number | null) => ['room-center', 'history', spaceId] as const;
 
 /** 多台终端同时登记、退房、改房态：看板多久刷新一次 */
@@ -35,14 +41,6 @@ export function useRoomCenter() {
 
 export const useRoomHistory = (spaceId: number | null) =>
   useQuery({ queryKey: historyKey(spaceId), queryFn: () => api.get<RoomHistory>(`/api/room-center/rooms/${spaceId}/history`), enabled: spaceId !== null });
-
-export const useCheckoutPreview = (spaceId: number, version: number) =>
-  useQuery({
-    // 房态版本号变了（续了钟、加了人）重新取
-    queryKey: ['room-center', 'checkout-preview', spaceId, version],
-    queryFn: () => api.get<RoomCheckoutPreview>(`/api/room-center/rooms/${spaceId}/checkout-preview`),
-    staleTime: 0,
-  });
 
 /** 房态中心动过以后别的页面也要跟着变的几份数据：钟房看板、客房看板与平面图、派对房看板 */
 export function useRefreshRoomCenter() {

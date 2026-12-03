@@ -1,7 +1,8 @@
 // 重点观察：选房时读卡器首位停顿导致误选；到期 2027-01-16；来源 PR #115
-// 前端线第二波 · 房态（新版，docs/FRONTLINE_ROOMS.md）：新地址 /crm/new/rooms，旧版照旧在 /crm/room-center。
-//   ① 新地址能打开：三块（房型页签与卡片、右边一栏、底部整页唯一的输入框与一排 F 键）都在，F 键是 demo 的键位；页头「旧版房态」回原地址；
-//      侧栏「新版」一栏有「房态」；敲一样都对不上的有提示；jl（安排记录）提示「暂未开放」（只读）；
+// 前端线第二波 · 房态（新版，docs/FRONTLINE_ROOMS.md）：8.3.22 起换到原地址 /crm/room-center、旧版删了（店主 2026-12-03 QM9、QM10），
+//   /crm/new/rooms 与 /crm/room-center-old 跳回原地址。
+//   ① 原地址能打开：三块（房型页签与卡片、右边一栏、底部整页唯一的输入框与一排 F 键）都在，F 键是 demo 的键位；页头没有「旧版」按钮；
+//      侧栏「新版」一栏不再列；敲一样都对不上的有提示；jl（安排记录）提示「暂未开放」（只读）；
 //   ② 完整流程（会登记、派钟，只在门店电脑跑）：自己的空间、项目、技师 → 敲手牌 → 敲项目 → 选房间（敲房号）→ #工号点钟 → 回车派钟 →
 //      F5 到房核对（先填错：不开始、顶上出异常条，点「已处理」；再填对：开始计时）→ F5 下钟 → F6 退房（确认）→ 回车清洁完成；
 //   ③ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，只读）；
@@ -43,7 +44,8 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/rooms';
+// 8.3.22 起换到原地址、旧版删了
+const NEW_URL = '/crm/room-center';
 const ROOM = 'Q381';
 /** 项目名里没有空格（输入框按空格拆成几样）；敲「前端线房态」只对得上它 */
 const ITEM = { name: 'E2E前端线房态足疗', category: 'E2E 前端线', price: 9900, durationMinutes: 60, technicianRequired: true };
@@ -125,9 +127,14 @@ async function ensureItem(page: Page, def: { name: string }): Promise<number> {
 /** 专用项目、专用技师（上牌）、技师功能与到房核对打开；返回专用项目的编号 */
 async function ensureService(page: Page): Promise<number> {
   const itemId = await ensureItem(page, ITEM);
-  const admin = await getJson<{ rules: { enabled: boolean }; technicians: { id: number; techNo: string }[] }>(page, '/api/admin/technicians');
+  type AdminTech = { id: number; techNo: string; name: string; gender: string; grade: string; kind: string; active: boolean };
+  const admin = await getJson<{ rules: { enabled: boolean }; technicians: AdminTech[] }>(page, '/api/admin/technicians');
   if (!admin.rules.enabled) await send(page, 'put', '/api/admin/technicians/rules', { enabled: true });
-  if (!admin.technicians.some((x) => x.techNo === TECH.techNo)) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'standard' });
+  const old = admin.technicians.find((x) => x.techNo === TECH.techNo);
+  if (!old) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'standard' });
+  // R96 与 frontline-clockroom 共用（那边收尾时停用、改成专业技师）：停用了、等级不对的照这里要的改回来
+  else if (!old.active || old.grade !== 'standard' || old.kind !== '')
+    await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: 'standard', kind: '', active: true });
   const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(page, '/api/clockroom');
   const t = clock.technicians.find((c) => c.techNo === TECH.techNo)!;
   if (t.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'sign_in' });
@@ -203,7 +210,7 @@ async function typeEnter(page: Page, text: string) {
 }
 
 test.describe('前端线 · 房态（新版）', () => {
-  test('新地址能打开：三块都在、F 键是 demo 的键位、页头回旧版、侧栏有入口；对不上的有提示；安排记录暂未开放', async ({ page, isMobile }) => {
+  test('原地址能打开：三块都在、F 键是 demo 的键位、没有「旧版」按钮、侧栏「新版」不再列；对不上的有提示；安排记录暂未开放', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     const desk = page.getByTestId('room-desk');
@@ -216,8 +223,8 @@ test.describe('前端线 · 房态（新版）', () => {
       const fkeys = page.getByTestId('room-fkeys');
       for (const k of ['F2 加钟 / 选技师', 'F5 上钟 / 下钟', 'F6 退房', 'F9 排候排的技师', 'F12 按状态筛']) await expect(fkeys).toContainText(k);
     }
-    await expect(page.getByTestId('room-old')).toHaveAttribute('href', '/crm/room-center');
-    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-rooms')).toBeAttached();
+    await expect(page.getByTestId('room-old')).toHaveCount(0);
+    await expect(page.getByTestId('frontline-nav-rooms')).toHaveCount(0);
 
     await typeEnter(page, 'zzqqx');
     await expect(page.getByText('没有找到「zzqqx」')).toBeVisible();
@@ -226,10 +233,12 @@ test.describe('前端线 · 房态（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版原地址还是旧页面
-    await page.getByTestId('room-old').click();
-    await expect(page).toHaveURL(/\/crm\/room-center/);
-    await expect(page.getByTestId('room-desk')).toHaveCount(0);
+    // 8.3.22 起旧版删了：/crm/new/rooms 与 -old（书签、站内通知里还有）跳回原地址，查询参数照带
+    for (const from of ['/crm/new/rooms', `${NEW_URL}-old`]) {
+      await page.goto(`${from}?status=free`);
+      await expect(page, from).toHaveURL(new RegExp(`${NEW_URL}\\?status=free$`));
+      await expect(page.getByTestId('room-desk')).toBeVisible();
+    }
   });
 
   test('完整流程：敲手牌 → 项目 → 房间 → #工号点钟 → 派钟 → 到房核对（填错记异常、填对计时）→ 下钟 → 退房 → 清洁完成', async ({ page }, testInfo) => {

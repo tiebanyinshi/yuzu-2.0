@@ -1,6 +1,7 @@
-// 前端线第二波 · 钟房（新版，docs/FRONTLINE_CLOCKROOM.md）：新地址 /crm/new/clockroom，旧版照旧在 /crm/clockroom。
-//   ① 新地址能打开：五个页签（待派钟列前台点了没派的，另外三个写「暂未开放」）、整页唯一的输入框、demo 的 F 键；这一页不派新钟；
-//      页头「旧版钟房」回原地址；侧栏「新版」一栏有「钟房」；F8 提示「暂未开放」（只读）；
+// 前端线第二波 · 钟房（新版，docs/FRONTLINE_CLOCKROOM.md）：8.3.22 起换到原地址 /crm/clockroom、旧版删了（店主 2026-12-03 QM9、QM10），
+//   /crm/new/clockroom 与 /crm/clockroom-old 跳回原地址。
+//   ① 原地址能打开：五个页签（待派钟列前台点了没派的，另外三个写「暂未开放」）、整页唯一的输入框、demo 的 F 键；这一页不派新钟；
+//      页头没有「旧版」按钮；侧栏「新版」一栏不再列；F8 提示「暂未开放」（只读）；
 //   ② 管人（会改技师状态，只在门店电脑跑）：专用技师（R97）敲工号回车就地列出能做的事 → 上牌 → F3 暂离选原因 → F3 回来 → F2 下牌；
 //   ③ 三台目标设备的四个尺寸下不横向溢出（在门店电脑这一组里另开窗口，只读）；
 //   ④ 8.3.22 换到原地址之前照旧版补的（docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）：
@@ -23,7 +24,8 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/clockroom';
+// 8.3.22 起换到原地址、旧版删了
+const NEW_URL = '/crm/clockroom';
 const TECH = { techNo: 'R97', name: 'E2E 前端线钟房' };
 const DEVICES = [
   { width: 1920, height: 1080 },
@@ -52,7 +54,7 @@ async function techRestore(page: Page, was: boolean) {
 }
 
 test.describe('前端线 · 钟房（新版）', () => {
-  test('新地址能打开：五个页签、一个输入框、demo 的 F 键；不派钟；页头回旧版、侧栏有入口；F9 暂未开放', async ({ page, isMobile }) => {
+  test('原地址能打开：五个页签、一个输入框、demo 的 F 键；不派钟；没有「旧版」按钮、侧栏「新版」不再列、旧地址跳回来；F8 暂未开放', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     const was = await techOn(page);
     try {
@@ -68,8 +70,8 @@ test.describe('前端线 · 钟房（新版）', () => {
         const fkeys = page.getByTestId('clock-fkeys');
         for (const k of ['F2 上牌 / 下牌', 'F3 暂离 / 回来', 'F4 调排位', 'F5 叫号', 'F10 停牌 / 复牌']) await expect(fkeys).toContainText(k);
       }
-      await expect(page.getByTestId('clock-old')).toHaveAttribute('href', '/crm/clockroom');
-      await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-clockroom')).toBeAttached();
+      await expect(page.getByTestId('clock-old')).toHaveCount(0);
+      await expect(page.getByTestId('frontline-nav-clockroom')).toHaveCount(0);
 
       // 待派钟（需求方 2026-12-01）：列柚子现成的「前台点了没派的」；叫号记录等三个页签写「暂未开放」；F8 也是
       await page.getByRole('tab', { name: /待派钟/ }).click();
@@ -81,6 +83,13 @@ test.describe('前端线 · 钟房（新版）', () => {
       await expect(page.getByText('「今天的班」暂未开放')).toBeVisible();
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
       await expectFits(page);
+
+      // 8.3.22 起旧版删了：/crm/new/clockroom 与 -old（书签、站内通知里还有）跳回原地址，查询参数照带
+      for (const from of ['/crm/new/clockroom', `${NEW_URL}-old`]) {
+        await page.goto(`${from}?tab=x`);
+        await expect(page, from).toHaveURL(new RegExp(`${NEW_URL}\\?tab=x$`));
+        await expect(page.getByTestId('clock-desk')).toBeVisible();
+      }
     } finally {
       await techRestore(page, was);
     }

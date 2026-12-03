@@ -1,5 +1,6 @@
 /**
- * 前端线第二波（docs/FRONTLINE.md 第 8 节）：房态新版，放在 /crm/new/rooms，旧版 /crm/room-center 不动。
+ * 前端线第二波（docs/FRONTLINE.md 第 8 节）：房态新版。8.3.22 换到原地址 /crm/room-center、旧版删了（店主 2026-12-03 QM9、QM10），
+ * /crm/new/rooms 与 /crm/room-center-old 跳回原地址（查询参数照带）。
  * 照「收银员工作台」demo 的房态页整页重做：左边房间卡片，右边一栏常驻（这一单 / 选中这间房的详情、技师牌、今天的预约单），
  * 底部一个输入框走到底，需要追问时在右下就地问一句；除柚子的当场授权以外不弹窗。
  *
@@ -14,11 +15,11 @@
  * 第二批：各处选填的说明、备注，双价项目选资深价，搜客人姓名，右键改房态，「结果待确认」的「去处理」与地址上的筛选，房间历史看全部，
  * 到房核对异常点房号选中那间，预订一行的「去预约看板」。这一单在 roomDeskArrange.ts，筛选在 RoomDeskFilters.tsx。
  * 第三批：平面图视图（pm、?view=map，含人员位置，floormap/FloorMap.tsx）、房号倒序、客房改房态和撤回（ch）、按预约入住（?booking=）、
- * 客房详情的时间线（客房输 ls，RoomDeskTimeline.tsx）。这一页不再引旧版房态（room-center/、rooms/ 里的页面与对话框）的代码。
+ * 客房详情的时间线（客房输 ls，RoomDeskTimeline.tsx）。旧版房态的目录（room-center/、rooms/）8.3.22 删了。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import type { BookingDetail } from '@shared/bookings';
 import type { ClockroomBoard } from '@shared/clockroom';
 import type { ServiceItem } from '@shared/types';
@@ -42,7 +43,7 @@ import { TodayBookings } from './TodayBookings';
 import { AskPanel, useAsk } from './deskKit';
 import { defaultSwipeTarget, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
 import { FrontlineLinks, canSeeRooms } from './FrontlineNav';
-import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 import { FloorMapView, type MapAction } from '../floormap/FloorMap';
 import { AwaitLateBar, BookingBox, HotelPending, IdleBox, KeyButtons, OrderBox, RecentBox, ResumeBox, RoomDetailBox, RoomGrid, RoomHistoryBox, TagAlertsBar, TechBox } from './RoomDeskSide';
 import { RoomTimelineBox } from './RoomDeskTimeline';
@@ -536,7 +537,7 @@ export function RoomDeskPage() {
       const key = keyOf((r) => r.hotel?.stay?.id === a.stayId);
       if (a.action === 'close') return laterNow.current(key, 'checkout');
       if (!a.action) return openRoom(rooms.find((r) => r.key === key));
-      return no('客房的续住、押金、换房这一页不做', '续住、押金、换房在客房页；退房选中那间按 F6');
+      return no('客房的续住、押金、换房新版不做（店主定的不补）', '退房选中那间按 F6；以前收的押金到收银台退房时原路退');
     }
     const key = keyOf((r) => r.kind !== 'hotel' && r.spaceId === a.space.id);
     laterNow.current(key, a.kind === 'usage_open' ? 'open' : a.mode === 'end' ? 'end' : 'cancel');
@@ -602,7 +603,6 @@ export function RoomDeskPage() {
         : r.status === 'maintenance'
           ? '回车恢复使用，F11 改维修信息'
           : '回车打开客人的操作';
-  /** 点单（输 dd）：RM-11 按柚子。餐饮带着手牌、房号去点单页（新版）；水吧、果吧在旧版房态卡片上的「点单」里点 */
   /** 点单的餐饮：带着手牌、房号去新版点单页（几位客人先问挂到谁） */
   const goDining = async (r: Room) => {
     const picked =
@@ -651,7 +651,7 @@ export function RoomDeskPage() {
       const aw = awaitingOf(sel);
       if (aw.length && aw.length === sel.guests.length) return ops.assign(sel, aw[0]!);
       if (sel.usage) return no(`${roomName(sel)}在开单计时`, '结束按 F6；开错了输 cf 撤单');
-      if (sel.hotel) return no(`${roomName(sel)}有客人在住`, '退房按 F6；续住、押金在客房页');
+      if (sel.hotel) return no(`${roomName(sel)}有客人在住`, '退房按 F6；续住、押金、换房新版不做');
       return ops.guestMenu(sel);
     }
     if (sel.hotel) return hotel.checkIn(sel, forBooking);
@@ -791,7 +791,6 @@ export function RoomDeskPage() {
         if (e.key === 'F9') return void ops.assignNext();
         if (order) return arrange.fkey(e.key);
         if (k.st === 'wait') return no(`「${k.name}」暂未开放`);
-        if (k.st === 'todo') return no(`「${k.name.split(' / ')[0]}」新版还没接上`, '先用旧版房态（页头「旧版房态」）');
         if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');
         if (sel.status !== 'in_use' && ['F2', 'F3', 'F4', 'F6', 'F7'].includes(e.key)) return no(`${roomName(sel)}现在${ROOM_STATUS_LABELS[sel.status]}`, stateHint(sel));
         if (e.key === 'F2') return void ops.extend(sel);
@@ -854,7 +853,7 @@ export function RoomDeskPage() {
     gridRef.current?.querySelector(`[data-room="${sel?.key ?? ''}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [sel?.key]);
 
-  // 侧栏的导航表里没有这一页（docs/FRONTLINE.md 第 5 节：新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：规矩同旧版房态中心的入口
+  // 8.3.22 起在原地址，门店外壳照侧栏「房态中心」的入口拦；这里再拦一次（规矩同那个入口）
   if (!canSeeRooms(session, can)) return <Navigate to="/crm" replace />;
   if (boardQ.isError && !board) return <LoadFailed title="房态没取到" onRetry={() => void boardQ.refetch()} />;
   const fresh = recent && Date.now() - recent.at < 120_000 ? recent : null;
@@ -938,9 +937,6 @@ export function RoomDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to={LEGACY_PATHS.rooms} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="room-old">
-          旧版房态
-        </NavLink>
         <FrontlineLinks current="rooms" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">

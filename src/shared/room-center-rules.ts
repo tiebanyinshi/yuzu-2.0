@@ -111,12 +111,6 @@ export function roomTimeFee(startsAt: Date | null, at: Date, rule: Pick<RoomFeeR
   return { minutes, chargedMinutes: steps * rule.stepMinutes, amount: capped ? rule.capCents : raw, capped };
 }
 
-/** 时限还剩几分钟（换技师、撤房按钮上写）；过了为 0 */
-export function minutesLeft(since: string | null, limit: number, now: number): number {
-  if (!since || limit <= 0) return 0;
-  return Math.max(0, Math.ceil((new Date(since).getTime() + limit * 60_000 - now) / 60_000));
-}
-
 /** 现在是不是在某个清洁时段里（FT-18；HH:MM 按门店时区，跨零点的时段照算） */
 export function inCleanWindow(windows: readonly CleanWindow[], at: Date, timeZone: string): boolean {
   const now = minuteOfDay(at, timeZone);

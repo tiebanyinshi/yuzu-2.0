@@ -48,7 +48,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { ReaderStatusLine } from '../frontdesk/TagCardInput';
-import { clockKey, useClockroom } from '../clockroom/ClockroomPage';
+import { clockroomKey, useClockroom } from './roomQueries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
@@ -165,7 +165,7 @@ export function PoolDeskPage() {
   });
   const [pendHidden, setPendHidden] = useState(false);
   const refresh = (b?: ClockroomBoard | true | null) => {
-    if (b && b !== true) qc.setQueryData(clockKey, b);
+    if (b && b !== true) qc.setQueryData(clockroomKey, b);
     void boardQ.refetch();
   };
   useEffect(() => {
@@ -357,7 +357,7 @@ export function PoolDeskPage() {
     if (blocked()) return;
     const s = sessionOf(t);
     if (!t.busy || !s) return no(`${label(t)} 没有在做的`);
-    if (s.status === 'waiting') return no(`${label(t)} 的「${s.itemName}」还没上钟（派了没上）：到钟房或房态处理`);
+    if (s.status === 'waiting') return no(`${label(t)} 的「${s.itemName}」还没上钟（派了没上）：在房间里的到房态上钟；客人不做了到收银台退项`);
     // 下钟接口没有操作编号（同钟房），不走「结果待确认」：被服务端明确拒绝的写「没下钟」；回话没收到的（断网、超时、服务器出错）可能已经下了，重取看板以表里为准
     try {
       const b = await api.post<ClockroomBoard>(`/api/clockroom/sessions/${s.id}/finish`);

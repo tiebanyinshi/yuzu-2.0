@@ -1,9 +1,10 @@
 /**
- * 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房新版，放在 /crm/new/clockroom，旧版 /crm/clockroom 不动。
+ * 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房新版。8.3.22 换到原地址 /crm/clockroom、旧版删了（店主 2026-12-03 QM9、QM10），
+ * /crm/new/clockroom 与 /crm/clockroom-old 跳回原地址（查询参数照带）。
  * 照「收银员工作台」demo 的钟房页整页重做，不弹窗。
  *
  * 需求方 2026-11-30 定：新钟房只管人（上牌、下牌、暂离、调排位、休假、停牌）和盯叫号；
- * 派钟、上钟、下钟、加钟、退钟、换技师在房态新版（/crm/new/rooms）做，钟房和房态一起上。
+ * 派钟、上钟、下钟、加钟、退钟、换技师在房态新版（/crm/room-center）做，钟房和房态一起上。
  * 「待派钟」「叫号记录」「整班上班」「整班下班」四个页签位置留着，接口没有之前写「暂未开放」（清单在 docs/FRONTLINE_CLOCKROOM_API.md）。
  *
  * 版面：左边一张技师表（工种、排位、技师、会做、班次、状态、今日钟、叫号超时），右边「刚刚」、选中这位的详情和动作、各队下一位、钟房记录；
@@ -17,7 +18,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDownUp, ChevronDown } from 'lucide-react';
-import { Link, Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
 import type { BookingDetail } from '@shared/bookings';
 import {
   EVENT_KIND_LABELS,
@@ -75,8 +76,7 @@ import {
   type Refusal,
 } from './clockDeskModel';
 import { useCatalog } from '../../lib/queries';
-import { LEGACY_PATHS } from './frontlinePaths';
-import { clockKey, useClockroom } from '../clockroom/ClockroomPage';
+import { clockroomKey, useClockroom } from './roomQueries';
 
 type State = Exclude<TechFilter, 'all'>;
 type TabKey = 'techs' | 'serving' | 'waiting' | 'pending' | 'log' | 'calls' | 'shiftOn' | 'shiftOff';
@@ -266,7 +266,7 @@ export function ClockDeskPage() {
     await dispatchPending(l, pendCtx(carry, true), carry);
   };
   const op = useFrontdeskOp<ClockroomBoard | true>({ type: 'technician_state', visitId: null, technicianId: sel?.id ?? null, staffName: session.staff.displayName, pick: doneOnFound });
-  const setBoard = (b: ClockroomBoard) => qc.setQueryData(clockKey, b);
+  const setBoard = (b: ClockroomBoard) => qc.setQueryData(clockroomKey, b);
   const say = (t: BoardTechnician | null, title: string, body?: string) => {
     setRecent({ text: body ? `${title}。${body}` : title, techId: t?.id ?? null, at: Date.now() });
     toast({ tone: 'success', title, body });
@@ -746,7 +746,7 @@ export function ClockDeskPage() {
     document.querySelector(`[data-testid="clock-tab-${tab}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [tab]);
 
-  // 侧栏的导航表里没有这一页（docs/FRONTLINE.md 第 5 节：新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：规矩同旧版钟房的入口
+  // 8.3.22 起在原地址，门店外壳照侧栏「钟房」的入口拦；这里再拦一次（规矩同那个入口）
   if (!can('technician.dispatch')) return <Navigate to="/crm" replace />;
   if (!session.technicians) return <Notice tone="info" title="技师功能没有开启" className="m-6" />;
   if (boardQ.isError) return <LoadFailed title="钟房没取到" onRetry={() => void boardQ.refetch()} />;
@@ -806,7 +806,7 @@ export function ClockDeskPage() {
         {/* 左：页签、筛选小块、技师表 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card" data-testid="clock-main">
           {/*
-            页头两行（8.3.22）：上一行标题、今日统计、去别的新版页（一行，放不下的横着滑；连一小段都放不下时换到下一行）、旧版；
+            页头两行（8.3.22）：上一行标题、今日统计、去别的新版页（一行，放不下的横着滑；连一小段都放不下时换到下一行）；
             下一行页签（一行，放不下的横着滑）
           */}
           <div className="shrink-0 border-b border-line px-4 pt-2 pb-1.5" data-testid="clock-head">
@@ -821,9 +821,6 @@ export function ClockDeskPage() {
               <span className="scroll-thin flex min-w-0 flex-1 basis-48 overflow-x-auto [&>span]:ml-auto [&>span]:flex-nowrap">
                 <FrontlineLinks current="clockroom" />
               </span>
-              <NavLink to={LEGACY_PATHS.clockroom} className="shrink-0 text-[12.5px] font-semibold whitespace-nowrap text-ink-3 underline-offset-2 hover:underline" data-testid="clock-old">
-                旧版钟房
-              </NavLink>
             </div>
             <div className="mt-1.5 flex min-w-0 items-center gap-2">
               <div role="tablist" aria-label="钟房的页签" className="scroll-thin flex min-w-0 flex-1 gap-1 overflow-x-auto" data-testid="clock-tabs">

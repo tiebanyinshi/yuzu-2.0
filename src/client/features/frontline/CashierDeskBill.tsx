@@ -419,7 +419,7 @@ export function CashierDeskBill({
               <PendingPanel op={op} onResolved={finish} />
               {waitingNos.length > 0 && (
                 <Notice tone="warning" title={`还有 ${waitingNos.length} 张钟单没上钟：按已做完收费、记技师钟数`}>
-                  {unstartedOk === waitingNos.join(',') ? '已确认，再按一次回车收款。' : '客人确实做完了：在明细上面的提醒里勾上，或按回车先确认一次；客人没做的先到钟房取消派钟。'}
+                  {unstartedOk === waitingNos.join(',') ? '已确认，再按一次回车收款。' : '客人确实做完了：在明细上面的提醒里勾上，或按回车先确认一次；客人没做的先退项（选中那一行按 Del）。'}
                 </Notice>
               )}
               {(showRows || (pay.rows.length > 0 && !pay.ok)) && (

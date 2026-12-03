@@ -211,7 +211,7 @@ export function useRoomExtras(c: ExtrasCtx) {
     const allowed = config.outlets[outlet].categories;
     const simple = (d: MenuDish) => !(d.prices && d.prices.length > 1) && !d.methodGroups?.some((g) => g.required) && !(d.combo ?? []).some((p) => p.swaps?.length) && !d.priceMode && !d.offSale;
     const pool = menu.dishes.filter((d) => d.outlet === outlet && (allowed === null || allowed.includes(roomOrderCategoryOf(d))) && d.remaining !== 0 && simple(d));
-    if (!pool.length) return no(`${ROOM_ORDER_OUTLET_LABELS[outlet]}现在没有能点的`, '要选规格、做法的去旧版房态的点单面板');
+    if (!pool.length) return no(`${ROOM_ORDER_OUTLET_LABELS[outlet]}现在没有能点的`, '要选规格、做法的到「点单」页点（选水吧 / 果吧那一栏；要点单权限）');
     const cart = await buildCart(`${ROOM_ORDER_OUTLET_LABELS[outlet]} · ${roomName(r)} · 手牌 ${target.tagCode}`, pool, { notes: true });
     if (!cart || !cart.lines.length) return;
     const total = cart.lines.reduce((a, l) => a + l.price * l.qty, 0);

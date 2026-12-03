@@ -53,9 +53,9 @@ type PageKey =
   // 8.1.15 菜品管理：菜品表与新增 / 编辑、改价、导入三个弹窗；点单时选做法与加料的弹窗（合成的菜品）
   | 'dining-dishes'
   | 'dining-dish-options'
-  // 8.1.16 房态中心：总览、按房型的页签与各状态的数量、卡片（五种状态都有、客人名有长有短）、房间详情、登记对话框（合成的看板）
+  // 8.1.16 房态中心（8.3.22 起是新版房态）：卡片（五种状态都有、客人名有长有短）、右边一栏的详情（合成的看板）
   | 'room-center'
-  // 8.1.16 技师（块 E）：钟房（播报条、搜索与筛选、按状态排的技师卡片）、技师管理四个页签与它们的弹窗（合成的技师）
+  // 8.1.16 技师（块 E）：钟房（8.3.22 起是新版钟房：技师牌、上钟中、待上钟）、技师管理四个页签与它们的弹窗（合成的技师）
   | 'clockroom'
   | 'technician-admin'
   // 8.1.16 会员（块 F）：新建会员两步（先选卡类型）、会员详情（卡类型、推荐人、偏好项目、会员卡与押金、退卡弹窗）
@@ -1095,37 +1095,21 @@ const RC_HISTORY: RoomHistory = {
 };
 
 const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
-  // 8.1.16 房态中心（合成的看板）：总览、SPA 房页签（五种状态的卡片、各状态的数量）、在用房间的详情（两位客人、动作、历史）、空闲房间的登记对话框
+  // 8.1.16 房态中心（合成的看板）；8.3.22 起原地址是新版房态（旧版删了，店主 2026-12-03 QM9、QM10）：
+  // 卡片（五种状态都有、客人名有长有短）、右边一栏选中在用的房间看详情（两位客人）、底部输入框与 F 键
   'room-center': async (page) => {
     await page.route('**/api/room-center', (route) => route.fulfill({ json: RC_BOARD }));
     await page.route('**/api/room-center/rooms/*/history', (route) => route.fulfill({ json: RC_HISTORY }));
     try {
       await page.goto('/crm/room-center');
-      await expect(page.getByTestId('rc-counts')).toBeVisible();
-      await expect(page.getByTestId('rc-stats')).toHaveCount(0);
-      await expect(page.getByTestId('rc-today-bookings')).toContainText('待到店 1 张');
+      await expect(page.getByTestId('room-desk')).toBeVisible();
+      await expect(page.getByTestId('room-S9905')).toBeVisible();
       await expectFits(page);
-      await expectOnScreen(page, ['rc-booking-YY-SYN-8144-1', 'rc-booking-YY-SYN-8144-2']);
-      await page.getByTestId(`rc-tab-${RC_CAT.spa}`).click();
-      await expect(page.getByTestId('rc-room-S9905')).toHaveAttribute('data-status', 'booked');
+      await expectOnScreen(page, ['room-main', 'room-S9901', 'room-input']);
+      await page.getByTestId('room-S9902').click();
+      await expect(page.getByTestId('room-side')).toBeVisible();
       await expectFits(page);
-      await expectOnScreen(page, ['rc-count-total', 'rc-count-maintenance', 'rc-open-S9901', 'rc-detail-S9901']);
-      await page.getByTestId('rc-detail-S9902').click();
-      await expect(page.getByTestId('rc-history')).toBeVisible();
-      await expectFits(page);
-      await expectOnScreen(page, ['rc-act-checkout', 'rc-act-move', 'rc-act-join']);
-      await page.keyboard.press('Escape');
-      await expect(page.getByTestId('rc-room-dialog')).toHaveCount(0);
-      // 点卡片直接弹出「详情与动作」（福田店 FT-01），在里面点登记
-      await page.getByTestId('rc-open-S9901').click();
-      await expect(page.getByTestId('rc-room-dialog')).toBeVisible();
-      await expectFits(page);
-      await expectOnScreen(page, ['rc-act-register']);
-      await page.getByTestId('rc-act-register').click();
-      await expect(page.getByTestId('rc-register').or(page.getByText('技师没取回来'))).toBeVisible();
-      await expectFits(page);
-      await expectOnScreen(page, ['rc-register-submit']);
-      await page.keyboard.press('Escape');
+      await expectOnScreen(page, ['room-side', 'room-input']);
     } finally {
       await page.unroute('**/api/room-center');
       await page.unroute('**/api/room-center/rooms/*/history');
@@ -1356,26 +1340,23 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('dish-options')).toHaveCount(0);
   },
-  // 8.1.16 钟房：轮钟排队、在钟上与待上钟的钟单；展开类型、项目两排筛选；按状态排的技师卡片。
+  // 8.1.16 钟房（合成的技师）；8.3.22 起原地址是新版钟房（旧版删了，QM9、QM10）：技师牌、上钟中、待上钟三个页签与底部输入框。
   // 回测整改 P03：上钟播报移到了单独的页面（这台是主播报终端，播报条上按钮最多），最后看那一页
   clockroom: async (page) => {
     await page.evaluate((id) => localStorage.setItem('yuzu.clock.announcer.client', id), ANNOUNCER_CLIENT);
     await page.goto('/crm/clockroom');
     await expect(page.getByTestId('announcer-bar')).toHaveCount(0);
-    await expect(page.getByTestId('clock-queue')).toContainText('欧阳晓晓');
+    await expect(page.getByTestId('clock-table')).toContainText('欧阳晓晓');
     await expectFits(page);
-    await expectOnScreen(page, ['clock-dispatch', 'clock-search', 'clock-more-filters', 'clock-call-tech-15']);
-    await page.getByTestId('clock-more-filters').click();
-    await page.getByTestId('clock-kind-足浴').click();
-    await page.getByTestId('clock-category-采耳').click();
-    await expect(page.getByTestId('clock-active-filters')).toContainText('项目：采耳');
-    await expectFits(page);
-    await expectOnScreen(page, ['clock-filters-clear', 'clock-kind-SPA', 'clock-category-头疗']);
-    await page.getByTestId('clock-filters-clear').click();
-    await page.getByTestId('clock-sort-status').click();
-    await expect(page.getByTestId('clock-tech-30')).toHaveAttribute('data-status', 'suspended');
-    await expectFits(page);
-    await expectOnScreen(page, ['clock-tech-call-15', 'clock-tech-rest-15', 'clock-tech-suspend-15', 'clock-tech-back-21']);
+    await expectOnScreen(page, ['clock-tabs', 'clock-table', 'clock-input']);
+    for (const tab of ['上钟中', '待上钟']) {
+      await page
+        .getByTestId('clock-tabs')
+        .getByRole('tab', { name: new RegExp(tab) })
+        .click();
+      await expectFits(page);
+      await expectOnScreen(page, ['clock-tabs', 'clock-input']);
+    }
     await page.goto('/crm/announcer');
     await expect(page.getByTestId('announcer-bar')).toHaveAttribute('data-announcer', 'on');
     await expectFits(page);

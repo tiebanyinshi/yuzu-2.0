@@ -113,12 +113,10 @@ export interface RoomTimeline {
 
 export const STAY_STATUSES = ['open', 'checked_out', 'cancelled'] as const;
 export type StayStatus = (typeof STAY_STATUSES)[number];
-export const STAY_STATUS_LABELS: Record<StayStatus, string> = { open: '在住', checked_out: '已退房', cancelled: '已撤销' };
 
 /** 押金台账：收、退 */
 export const DEPOSIT_KINDS = ['receive', 'refund'] as const;
 export type DepositKind = (typeof DEPOSIT_KINDS)[number];
-export const DEPOSIT_KIND_LABELS: Record<DepositKind, string> = { receive: '收押金', refund: '退押金' };
 
 export const CHARGE_KINDS = ['night', 'half_day', 'block'] as const;
 export type ChargeKind = (typeof CHARGE_KINDS)[number];

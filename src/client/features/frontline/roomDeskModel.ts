@@ -15,8 +15,8 @@ import type { ServiceItem } from '@shared/types';
 import { SWIPE_SLOW_GAP_MS } from './deskCard';
 import type { Ask, useAsk } from './deskKit';
 
-/** 房态页的 F 键（照 demo 的键位）。st：ok 已接上；todo 柚子有现成接口、后面几批接；wait 还没有接口（暂未开放） */
-export type DeskKey = { key: string; name: string; st: 'ok' | 'todo' | 'wait' };
+/** 房态页的 F 键（照 demo 的键位）。st：ok 已接上；wait 还没有接口（暂未开放） */
+export type DeskKey = { key: string; name: string; st: 'ok' | 'wait' };
 export const ROOM_KEYS: DeskKey[] = [
   { key: 'F2', name: '加钟 / 选技师', st: 'ok' },
   { key: 'F3', name: '加项目', st: 'ok' },
