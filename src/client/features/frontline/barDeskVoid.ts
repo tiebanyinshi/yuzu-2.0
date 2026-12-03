@@ -184,9 +184,11 @@ export function useBarVoid(o: { kit: ReturnType<typeof useAsk>; say: VoidSay; bu
         return;
       }
     }
-    o.setBusy(false);
-    void qc.invalidateQueries({ queryKey: ['dining'] });
     void qc.invalidateQueries({ queryKey: ['frontdesk'] });
+    // 撤杯已经生效，制作屏须用新的出品单再推下一步。刷新失败或离线时清掉旧看板，避免继续操作已撤的杯。
+    await qc.invalidateQueries({ queryKey: ['dining'] });
+    if (qc.getQueryState(kitchenKey)?.isInvalidated) void qc.resetQueries({ queryKey: kitchenKey, exact: true });
+    o.setBusy(false);
     const tail = p.who.kind === 'guest' && p.outlet === 'water' && o.rules()?.firstCupFree ? '；要是这一杯是首杯赠的，这位客人同一小分类的下一杯算首杯' : '';
     say({
       tone: 'ok',

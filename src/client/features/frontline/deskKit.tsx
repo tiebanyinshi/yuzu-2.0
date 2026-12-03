@@ -8,7 +8,15 @@ import { cn } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 
 export type AskOpt = { label: string; sub?: string; value: string };
-export type Ask = { title: string; prompt: string; options?: AskOpt[]; placeholder?: string; /** 什么都没敲就回车时用的值 */ fallback?: string; resolve: (v: string | null) => void };
+export type Ask = {
+  title: string;
+  prompt: string;
+  options?: AskOpt[];
+  confirmDigit?: boolean;
+  placeholder?: string;
+  /** 什么都没敲就回车时用的值 */ fallback?: string;
+  resolve: (v: string | null) => void;
+};
 
 export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   const [ask, setAsk] = useState<Ask | null>(null);
@@ -39,7 +47,8 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
     const a = live.current;
     if (!a) return;
     const t = text.trim();
-    if (t) return done(t);
+    const shortcut = a.confirmDigit && /^[1-9]$/.test(t) ? a.options?.[Number(t) - 1] : undefined;
+    if (t) return done(shortcut?.value ?? t);
     const o = a.options?.[cur];
     if (o) done(o.value);
     else if (a.fallback !== undefined) done(a.fallback);
@@ -52,7 +61,7 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   const onInput = (value: string) => {
     const a = live.current;
     if (!a) return;
-    if (a.options?.length && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) return done(a.options[Number(value) - 1]!.value);
+    if (!a.confirmDigit && a.options?.length && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) return done(a.options[Number(value) - 1]!.value);
     setText(value.slice(0, 200));
   };
   /** 输入框里的按键；处理了返回 true */
@@ -76,7 +85,7 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
     else if (e.key === 'Enter') enter();
     else if (e.key === 'ArrowDown') move(1);
     else if (e.key === 'ArrowUp') move(-1);
-    else if (/^[1-9]$/.test(e.key) && a.options?.[Number(e.key) - 1]) done(a.options[Number(e.key) - 1]!.value);
+    else if (!a.confirmDigit && /^[1-9]$/.test(e.key) && a.options?.[Number(e.key) - 1]) done(a.options[Number(e.key) - 1]!.value);
     else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
       inputRef.current?.focus();
       setText((t) => (t + e.key).slice(0, 200));

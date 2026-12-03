@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, request, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import type { DiningAdmin, DiningMenu, MenuDish } from '../src/shared/dining';
 import { formatYuan } from '../src/shared/money';
+import { swipe } from './card-reader';
 import { expectFits } from './fits';
 import { navItem } from './nav';
 import { passPortal } from './portal';
@@ -454,8 +455,7 @@ test.describe('前端线 · 点单（新版）· 下单', () => {
 /** 键盘式读卡器：很快打出芯片号再回车（delay 8 是一般的读卡器，80 是慢的）。人手敲完字到滴卡之间总要停一会儿（拿卡、靠近读卡器） */
 async function swipeCard(page: Page, uid: string, delay: number) {
   await page.waitForTimeout(400);
-  await page.keyboard.type(uid, { delay });
-  await page.keyboard.press('Enter');
+  await swipe(page, uid, delay);
 }
 
 test.describe('前端线 · 点单（新版）· 刷卡', () => {

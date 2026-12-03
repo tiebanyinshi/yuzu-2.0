@@ -303,7 +303,8 @@ export function RoomDeskPage() {
     const it = items.find((i) => i.id === cur.itemId);
     const v = await kit.askFor({
       title: `选房间${it ? ` · ${it.name}` : ''}`,
-      prompt: '去哪间做？回车用第一间；也可以直接敲房号',
+      prompt: '输入序号或房号后回车；直接回车用选中的房间',
+      confirmDigit: true,
       options: list.slice(0, 9).map((r, i) => ({
         label: roomName(r),
         sub: [i === 0 ? (sel?.key === r.key ? '选中的这间（推荐）' : '按房号第一间（推荐）') : '', r.businessType, r.capacity ? `${r.capacity} 人间` : '', ROOM_STATUS_LABELS[r.status]]
@@ -891,6 +892,7 @@ export function RoomDeskPage() {
   };
   useDeskCardSwipe<{ text: string; askText: string; armed: string | null }>({
     active: !!board,
+    recognizer: { firstGapMs: 220, enterGapMs: 220 },
     paused: kit.ask && !tagAskOf(kit.ask) && tagOptionsOf(kit.ask, '') === undefined ? swipePaused(kit.ask.title) : op.busy ? '正在派钟，刷卡没有读；等一下再刷' : null,
     opKey: kit.ask ? `ask:${kit.ask.title}:${kit.ask.prompt}` : order ? `order:${order.guest.visitId}` : 'idle',
     // 这一单的客人再滴、大厅开单前面几行用过的再滴：不再读
@@ -902,7 +904,7 @@ export function RoomDeskPage() {
       askHeld.current = null;
       setText(x.text);
       setArmed(x.armed);
-      if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);
+      if (kit.ask && kit.text !== x.askText && (kit.ask.confirmDigit || !/^[1-9]$/.test(x.askText))) kit.onInput(x.askText);
     },
     onTag: swipeTag,
     onMessage: onReader,
@@ -914,7 +916,7 @@ export function RoomDeskPage() {
     digitHold.cancel();
     const value = held !== null && v !== '' ? held + v : v;
     const a = kit.ask;
-    if (a?.options?.length && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
+    if (!a?.confirmDigit && a?.options?.length && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
       askHeld.current = value;
       return digitHold.defer(() => {
         askHeld.current = null;
@@ -983,7 +985,8 @@ export function RoomDeskPage() {
         return;
       }
       // 就地问一句有选项、光标不在输入框里：数字键选哪一项也先等一下
-      const opt = kit.ask && e.target !== inputRef.current && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
+      const opt =
+        kit.ask && !kit.ask.confirmDigit && e.target !== inputRef.current && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
       if (opt) {
         e.preventDefault();
         return digitHold.defer(() => kit.done(opt.value));
