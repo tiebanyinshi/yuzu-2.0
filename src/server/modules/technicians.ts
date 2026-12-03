@@ -173,6 +173,8 @@ const ClockroomRulesInput = z.object({
   extensionAsDesignated: z.boolean(),
   changeItemMinutes: z.number('换项目的时限要写分钟数').int().min(0, '换项目的时限不能为负').max(120, '换项目的时限最多 120 分钟'),
   leaveAutoReturn: z.boolean(),
+  callLateMinutes: z.number('叫号到房的超时要写分钟数').int('叫号到房的超时要写整数分钟').min(1, '叫号到房的超时至少 1 分钟').max(60, '叫号到房的超时最多 60 分钟'),
+  overrunMinutes: z.number('下钟超时要写分钟数').int('下钟超时要写整数分钟').min(1, '下钟超时至少 1 分钟').max(120, '下钟超时最多 120 分钟'),
 });
 
 const ItemsInput = z.object({

@@ -1,5 +1,5 @@
 // 前端线第二波 · 钟房（新版，docs/FRONTLINE_CLOCKROOM.md）：新地址 /crm/new/clockroom，旧版照旧在 /crm/clockroom。
-//   ① 新地址能打开：五个页签（待派钟列前台点了没派的，另外三个写「暂未开放」）、整页唯一的输入框、demo 的 F 键；这一页不派新钟；
+//   ① 新地址能打开：五个页签（待派钟列前台点了没派的；叫号记录、整班上班、整班下班技师 12.02 接上了）、整页唯一的输入框、demo 的 F 键；这一页不派新钟；
 //      页头「旧版钟房」回原地址；侧栏「新版」一栏有「钟房」；F8 提示「暂未开放」（只读）；
 //   ② 管人（会改技师状态，只在门店电脑跑）：专用技师（R97）敲工号回车就地列出能做的事 → 上牌 → F3 暂离选原因 → F3 回来 → F2 下牌；
 //   ③ 三台目标设备的四个尺寸下不横向溢出（在门店电脑这一组里另开窗口，只读）。
@@ -59,11 +59,16 @@ test.describe('前端线 · 钟房（新版）', () => {
       await expect(page.getByTestId('clock-old')).toHaveAttribute('href', '/crm/clockroom');
       await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-clockroom')).toBeAttached();
 
-      // 待派钟（需求方 2026-12-01）：列柚子现成的「前台点了没派的」；叫号记录等三个页签写「暂未开放」；F8 也是
+      // 待派钟（需求方 2026-12-01）：列柚子现成的「前台点了没派的」；F8 写「暂未开放」
       await page.getByRole('tab', { name: /待派钟/ }).click();
       await expect(page.getByTestId('clock-pending')).toContainText('补派不另收费');
-      await page.getByRole('tab', { name: '叫号记录' }).click();
-      await expect(page.getByTestId('clock-wait')).toContainText('暂未开放');
+      // 技师 12.02：叫号记录（今天叫号几次、超时几次）；整班上班、整班下班按班次点到（只看不点）
+      await page.getByRole('tab', { name: /叫号记录/ }).click();
+      await expect(page.getByTestId('clock-calls-sum')).toContainText('今天叫号');
+      await page.getByRole('tab', { name: '整班上班' }).click();
+      await expect(page.getByTestId('roll-shifts')).toBeAttached();
+      await page.getByRole('tab', { name: '整班下班' }).click();
+      await expect(page.getByTestId('roll-shifts')).toBeAttached();
       await page.getByRole('tab', { name: /技师牌/ }).click();
       await page.keyboard.press('F8');
       await expect(page.getByText('「今天的班」暂未开放')).toBeVisible();

@@ -16,9 +16,10 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice } from '../../components/ui';
 import { techViewKey, useTechAdminRefresh } from './queries';
 import { TechnicianDialog } from './TechnicianDialog';
+import { PhoneReveal, StaffLinkDialog } from './StaffLink';
 
 /** 宽屏上排成表格的列：工号、名字、类型、等级、可做项目、组别、入职、状态、操作 */
-const COLUMNS = 'lg:grid lg:grid-cols-[56px_minmax(130px,1.1fr)_84px_64px_minmax(120px,1.4fr)_minmax(72px,0.7fr)_104px_minmax(132px,1fr)_72px] lg:items-center lg:gap-x-3';
+const COLUMNS = 'lg:grid lg:grid-cols-[56px_minmax(130px,1.1fr)_84px_64px_minmax(120px,1.4fr)_minmax(72px,0.7fr)_104px_minmax(132px,1fr)_minmax(72px,auto)] lg:items-center lg:gap-x-3';
 
 export function RosterTab({ view }: { view: TechnicianAdminView }) {
   const [text, setText] = useState('');
@@ -26,6 +27,7 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
   const [showInactive, setShowInactive] = useState(false);
   const [editing, setEditing] = useState<RosterTechnician | 'new' | null>(null);
   const [editingKinds, setEditingKinds] = useState(false);
+  const [linking, setLinking] = useState<RosterTechnician | null>(null);
   const query = normalizeQuery(text);
   const all = view.technicians;
   const inactive = all.filter((t) => !t.active).length;
@@ -116,6 +118,11 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
                   <span className="break-words">{t.name}</span>
                   {t.nickname && <span className="ml-1 text-[13px] font-semibold text-ink-3">「{t.nickname}」</span>}
                   <span className={cn('ml-1.5 text-[12px] font-semibold', t.gender === 'female' ? 'text-clay' : 'text-lake')}>{t.gender === 'female' ? '女' : '男'}</span>
+                  {/* 技师 12.02：打码的手机号（门店管理者点「看」看完整的，记审计）、绑的员工账号（员工端请假同步用） */}
+                  <span className="flex flex-wrap gap-x-2 text-[12.5px] font-normal">
+                    <PhoneReveal t={t} canPhone={view.canPhone} />
+                    {t.staff && <span className="text-lake">员工账号 {t.staff.displayName}</span>}
+                  </span>
                 </span>
                 <span>{t.kind ? <Badge tone="lake">{t.kind}</Badge> : <span className="text-[12.5px] text-ink-4">未设</span>}</span>
                 <span>
@@ -142,9 +149,16 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
                 </span>
                 <span className="ml-auto lg:ml-0 lg:justify-self-end">
                   {view.canManage && (
-                    <Button size="sm" variant="ghost" onClick={() => setEditing(t)} data-testid={`tech-roster-edit-${t.techNo}`}>
-                      编辑
-                    </Button>
+                    <>
+                      <Button size="sm" variant="ghost" onClick={() => setEditing(t)} data-testid={`tech-roster-edit-${t.techNo}`}>
+                        编辑
+                      </Button>
+                      {t.active && (
+                        <Button size="sm" variant="ghost" onClick={() => setLinking(t)} data-testid={`tech-roster-staff-${t.techNo}`}>
+                          账号
+                        </Button>
+                      )}
+                    </>
                   )}
                 </span>
               </li>
@@ -155,6 +169,7 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
       <p className="mt-3 text-[12.5px] text-ink-3">工号保存后不变；离职的停用（不删除，历史明细照常显示）。规则与提成在「后台 → 技师」。</p>
       <TechnicianDialog target={editing} categories={view.categories} kinds={view.kinds} onClose={() => setEditing(null)} />
       <KindsDialog open={editingKinds} kinds={view.kinds} onClose={() => setEditingKinds(false)} />
+      <StaffLinkDialog target={linking} onClose={() => setLinking(null)} />
     </Card>
   );
 }
