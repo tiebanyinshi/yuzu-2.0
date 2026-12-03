@@ -2,6 +2,7 @@
 // 一桌（或一位手牌客人）点过的菜，像一张点餐小票：抬头门店名、桌号与分区、人数、开台时间；上菜进度；
 // 按每次下单分段，每道菜标已上 / 未上 / 制作中 / 已出餐 / 已退；底下合计（只算有效的）。开着时 10 秒刷新一次，可以只看未上的。
 // 8.1.15（块 B3）：每次下单写整单备注、送到哪间房。
+// 8.3.24：内容（ReceiptBody）也给桌台新版的右栏用（docs/FRONTLINE_TABLES.md 第 7 节 T-M13）。
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -62,27 +63,34 @@ export function ReceiptDialog({ target, onClose }: { target: ReceiptTarget | nul
   const [onlyWaiting, setOnlyWaiting] = useState(false);
   return (
     <Dialog open={target !== null} onClose={onClose} title="点菜单" description="这桌（这位客人）点过的菜，每道菜写着上了没有；开着时 10 秒刷新一次" width="max-w-[460px]">
-      {q.isPending ? (
-        <Skeleton className="h-96" />
-      ) : q.isError && !q.data ? (
-        <LoadFailed title="点菜单加载失败" onRetry={() => void q.refetch()} retrying={q.isFetching} testId="dining-receipt-error">
-          {errorMessage(q.error)}
-        </LoadFailed>
-      ) : q.data ? (
-        <ReceiptPaper r={q.data} onlyWaiting={onlyWaiting} onToggle={() => setOnlyWaiting((v) => !v)} refreshing={q.isFetching} />
-      ) : null}
+      <ReceiptBody q={q} onlyWaiting={onlyWaiting} onToggle={() => setOnlyWaiting((v) => !v)} />
     </Dialog>
   );
 }
 
-function ReceiptPaper({ r, onlyWaiting, onToggle, refreshing }: { r: DiningReceipt; onlyWaiting: boolean; onToggle: () => void; refreshing: boolean }) {
+/**
+ * 点菜单的内容：取数中、没取到（重试）、小票。对话框里用，8.3.24 起桌台新版右栏也用（inline：放在一栏里，不贴对话框的边）
+ */
+export function ReceiptBody({ q, onlyWaiting, onToggle, inline = false }: { q: ReturnType<typeof useDiningReceipt>; onlyWaiting: boolean; onToggle: () => void; inline?: boolean }) {
+  return q.isPending ? (
+    <Skeleton className={inline ? 'h-60' : 'h-96'} />
+  ) : q.isError && !q.data ? (
+    <LoadFailed title="点菜单加载失败" onRetry={() => void q.refetch()} retrying={q.isFetching} testId="dining-receipt-error">
+      {errorMessage(q.error)}
+    </LoadFailed>
+  ) : q.data ? (
+    <ReceiptPaper r={q.data} onlyWaiting={onlyWaiting} onToggle={onToggle} refreshing={q.isFetching} inline={inline} />
+  ) : null;
+}
+
+function ReceiptPaper({ r, onlyWaiting, onToggle, refreshing, inline }: { r: DiningReceipt; onlyWaiting: boolean; onToggle: () => void; refreshing: boolean; inline: boolean }) {
   const session = useSession();
   const t = r.totals;
   const progress = t.quantity > 0 ? Math.round((t.served / t.quantity) * 100) : 0;
   const keep = (l: DiningReceiptLine) => !onlyWaiting || (l.state !== 'served' && l.state !== 'voided');
   const orders = r.orders.map((o) => ({ ...o, shown: o.lines.filter(keep) })).filter((o) => o.shown.length > 0);
   return (
-    <div className="-mx-6 -my-5 space-y-3 bg-paper-2/70 px-3 py-5 sm:px-6" data-testid="dining-receipt">
+    <div className={cn(inline ? 'rounded-[12px]' : '-mx-6 -my-5', 'space-y-3 bg-paper-2/70 px-3 py-5 sm:px-6')} data-testid="dining-receipt">
       {/* 小票纸：上下两道锯齿边，里面等宽的数字 */}
       <div className="receipt-paper relative mx-auto max-w-[400px] bg-[#fffdf8] px-5 pt-6 pb-7 text-ink shadow-card" data-testid="dining-receipt-paper">
         <header className="text-center">
@@ -218,10 +226,13 @@ function ReceiptPaper({ r, onlyWaiting, onToggle, refreshing }: { r: DiningRecei
         </footer>
       </div>
 
-      <label className="flex items-center justify-center gap-2 text-[13px] font-semibold text-ink-2">
-        <input type="checkbox" checked={onlyWaiting} onChange={onToggle} data-testid="dining-receipt-only-waiting" />
-        只看还没上的菜
-      </label>
+      {/* 右栏里（桌台新版整页只有一个输入框）换成栏头的按钮 */}
+      {!inline && (
+        <label className="flex items-center justify-center gap-2 text-[13px] font-semibold text-ink-2">
+          <input type="checkbox" checked={onlyWaiting} onChange={onToggle} data-testid="dining-receipt-only-waiting" />
+          只看还没上的菜
+        </label>
+      )}
     </div>
   );
 }

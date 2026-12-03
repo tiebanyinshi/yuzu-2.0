@@ -73,14 +73,22 @@ export interface ZoneStats {
   guests: number;
   pending: number;
   amount: number;
+  /** 8.3.24（照旧版分区卡片）：没在用餐的桌里空闲、待清台、维修中各几桌 */
+  free: number;
+  dirty: number;
+  fix: number;
 }
 export const zoneStats = (list: readonly Tile[]): ZoneStats => {
   const busy = list.filter((t) => t.session);
+  const idle = (state: string) => list.filter((t) => !t.session && t.state === state).length;
   return {
     busy: busy.length,
     guests: busy.reduce((n, t) => n + t.session!.guests, 0),
     pending: busy.reduce((n, t) => n + t.session!.pendingDishes, 0),
     amount: busy.reduce((n, t) => n + t.session!.amount, 0),
+    free: idle('available'),
+    dirty: idle('dirty'),
+    fix: idle('maintenance'),
   };
 };
 
@@ -194,6 +202,7 @@ export const CANCEL_WHY = ['开错台', '客人没点就走了', '换到别的�
 export const FIX_WHY = ['桌椅坏了', '漏水 / 空调', '灯坏了', '留给预订'] as const;
 export const NOTE_WORDS = ['生日', '不吃辣', '要儿童椅', '有老人，菜做软一点'] as const;
 export const PARK_WHY = ['低消没结清，客户经理跟进', '签单，月结'] as const;
+export const RETURN_WHY = ['客人还要点，补到低消', '低消没够，回桌继续点'] as const;
 
 // ───────────── 维修的预计恢复时间 ─────────────
 

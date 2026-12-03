@@ -1,0 +1,257 @@
+/**
+ * 8.3.24 桌台新版照旧版补的（docs/FRONTLINE_TABLES.md 第 7 节）：挂账中的单、拼台的另一张单、横幅「去处理」回到哪一桌、
+ * 这一页认哪几笔「结果待确认」、单道菜的标记、结账时每桌的服务费 / 房费 / 低消说明、合并结账敲的桌号、券。
+ * 纯逻辑（不依赖 React），tests/frontline-tables-merge.test.ts 直接测；接口、请求内容、金额都照旧版（TablesTab.tsx、TableParked.tsx、
+ * TableCheckoutDialog.tsx、DishFlags.tsx）。
+ */
+import type { CheckoutCouponOption } from '@shared/coupons';
+import { MAX_TABLES_PER_CHECKOUT, type PendingDish, type TableCheckoutPreview, type TableSessionBrief, type TableSessionDetail } from '@shared/dining';
+import { formatYuan } from '@shared/money';
+import { serviceFeeText } from '@shared/table-charges';
+import type { FrontdeskPendingOp } from '../frontdesk/pending';
+import { guestOf, matchTable, payModeOf, type Tile } from './tableDeskModel';
+
+/** 转挂账、还没结的单（GET /api/dining/tables/parked，旧版「挂账中」同一个接口） */
+export interface ParkedBill {
+  id: number;
+  sessionNo: string;
+  tableName: string;
+  guestLabel: string;
+  memberName: string | null;
+  amount: number;
+  parkedAt: string;
+  parkedByName: string;
+  reason: string;
+}
+export const PARKED_KEY = ['dining', 'tables-parked'] as const;
+
+/** 选中的是哪张单：桌上的主单（null）、同一张桌拼台的另一张（shared）、转挂账的（parked，桌台已经空出来了） */
+export type BillPick = { kind: 'shared' | 'parked'; sessionId: number } | null;
+
+/** 明细 → 看板上一桌的样子（有效明细几行、还没上几份、最早一道没出餐的菜几点下的） */
+export function briefOf(d: TableSessionDetail): TableSessionBrief {
+  const waiting = d.pending.filter((p) => !p.hold && (p.status === 'queued' || p.status === 'cooking')).map((p) => p.createdAt);
+  return {
+    id: d.id,
+    sessionNo: d.sessionNo,
+    tableId: d.tableId,
+    guests: d.guests,
+    guestLabel: d.guestLabel,
+    memberId: d.member?.id ?? null,
+    memberName: d.member?.name ?? null,
+    openedAt: d.openedAt,
+    openedByName: d.openedByName,
+    amount: d.amount,
+    lineCount: d.lines.filter((l) => l.status === 'active').length,
+    pendingDishes: d.pending.reduce((n, p) => n + p.quantity, 0),
+    mergedInto: d.mergedInto?.sessionId ?? null,
+    oldestWaitingAt: waiting.length ? waiting.sort()[0]! : null,
+  };
+}
+
+/** 明细还没取到时先用的：看板上拼台那一张、挂账列表那一行给的几样 */
+const roughBrief = (r: { id: number; sessionNo: string; guestLabel: string; amount: number }, tableId: number, more: Partial<TableSessionBrief> = {}): TableSessionBrief => ({
+  id: r.id,
+  sessionNo: r.sessionNo,
+  tableId,
+  guests: 0,
+  guestLabel: r.guestLabel,
+  memberId: null,
+  memberName: null,
+  openedAt: new Date(0).toISOString(),
+  openedByName: '',
+  amount: r.amount,
+  lineCount: r.amount > 0 ? 1 : 0,
+  pendingDishes: 0,
+  mergedInto: null,
+  oldestWaitingAt: null,
+  ...more,
+});
+
+/**
+ * 选中的那张单当成一张桌：主单就是看板上那一桌；拼台的另一张换上它的开台；挂账的照它原来那张桌（区域、座位）但桌台不算它的
+ * （d 是这张单的明细，取到了就按明细算）。选的单不在了：拼台的回到主单，挂账的为 null
+ */
+export function billTile(base: Tile | null, pick: BillPick, parked: readonly ParkedBill[], tables: readonly Tile[], d: TableSessionDetail | null): Tile | null {
+  if (!pick) return base;
+  const fresh = d && d.id === pick.sessionId ? briefOf(d) : null;
+  if (pick.kind === 'shared') {
+    const row = base?.shared?.find((x) => x.id === pick.sessionId);
+    if (!base || !row) return base;
+    return { ...base, session: fresh ?? roughBrief(row, base.id, { guests: row.guests }) };
+  }
+  const row = parked.find((x) => x.id === pick.sessionId);
+  if (!row) return null;
+  const at = tables.find((t) => (fresh ? t.id === fresh.tableId : t.name === row.tableName));
+  const table: Tile = at ?? {
+    id: fresh?.tableId ?? 0,
+    name: row.tableName,
+    area: d?.area ?? '',
+    seats: 0,
+    sortOrder: 0,
+    active: false,
+    state: 'available',
+    maintenanceReason: null,
+    maintenanceUntil: null,
+    stateSince: null,
+    session: null,
+  };
+  return { ...table, shared: [], session: fresh ?? roughBrief(row, table.id, { memberName: row.memberName }) };
+}
+
+/** 同一张桌上的几张单（拼台）：主单在前；只有一张的不用切 */
+export function sameTableBills(t: Tile | null): { id: number; label: string; amount: number; sessionNo: string; main: boolean }[] {
+  if (!t?.session) return [];
+  return [
+    { id: t.session.id, label: guestOf(t.session), amount: t.session.amount, sessionNo: t.session.sessionNo, main: true },
+    ...(t.shared ?? []).map((x) => ({ id: x.id, label: x.guestLabel || x.sessionNo, amount: x.amount, sessionNo: x.sessionNo, main: false })),
+  ];
+}
+
+/** 一次开台是哪张桌（看板上的主单、拼台的另一张、挂账的）：「结果待确认」写「桌 A01」 */
+export function sessionTableName(tables: readonly Tile[], parked: readonly ParkedBill[], sid: number): string | null {
+  return tables.find((t) => t.session?.id === sid || t.shared?.some((x) => x.id === sid))?.name ?? parked.find((p) => p.id === sid)?.tableName ?? null;
+}
+
+// ───────────── 结果待确认：这一页认哪几笔、横幅「去处理」回到哪 ─────────────
+
+/** 桌台页处理的五类（D5：横幅带 ?resume= 进来，新版都认得；桌台点单回点单页） */
+export const TABLE_RESUME_TYPES = ['table_open', 'table_checkout', 'table_state', 'table_merge', 'table_return'] as const;
+export type TableResumeType = (typeof TABLE_RESUME_TYPES)[number];
+/** 横幅「去处理」带来的：哪一类、桌台（开台、改状态）、开台（结账、并台、返台） */
+export type ResumeHint = { type: TableResumeType; t: number | null; s: number | null };
+
+export function resumeHintOf(params: URLSearchParams): ResumeHint | null {
+  const type = params.get('resume');
+  if (!type || !(TABLE_RESUME_TYPES as readonly string[]).includes(type)) return null;
+  return { type: type as TableResumeType, t: Number(params.get('t')) || null, s: Number(params.get('s')) || null };
+}
+
+const byTable = (type: string) => type === 'table_open' || type === 'table_state';
+/** 这一笔是不是横幅说的那一笔（同一类、同一张桌 / 同一次开台） */
+export const matchesHint = (p: FrontdeskPendingOp, h: ResumeHint) => p.type === h.type && (byTable(h.type) ? h.t !== null && p.tableId === h.t : h.s !== null && !!p.sessionIds?.includes(h.s));
+
+/**
+ * 这一页先处理哪一笔没收到结果的：横幅「去处理」点的那一笔（桌不在看板上也认，例如已结账的单返台）；
+ * 不然是看板上的桌、拼台的单、挂账的单上的开台、清台 / 维修 / 恢复、并台 / 拆台、结账、返台（按桌号「桌 A01」也认，旧版记的照样认）
+ */
+export function pendingOnPage(all: readonly FrontdeskPendingOp[], tables: readonly Tile[], parked: readonly ParkedBill[], hint: ResumeHint | null): FrontdeskPendingOp | null {
+  const hinted = hint ? all.find((p) => matchesHint(p, hint)) : undefined;
+  if (hinted) return hinted;
+  const ids = new Set(tables.map((t) => t.id));
+  const names = new Set(tables.map((t) => `桌 ${t.name}`));
+  const sids = new Set([...tables.flatMap((t) => (t.session ? [t.session.id, ...(t.shared ?? []).map((x) => x.id)] : [])), ...parked.map((p) => p.id)]);
+  return (
+    all.find((p) =>
+      byTable(p.type)
+        ? p.tableId != null && ids.has(p.tableId)
+        : (p.type === 'table_merge' || p.type === 'table_checkout' || p.type === 'table_return') && (!!p.sessionIds?.some((id) => sids.has(id)) || p.tagCodes.some((c) => names.has(c))),
+    ) ?? null
+  );
+}
+
+/** 横幅「去处理」进来选中哪一桌、哪张单（找不到为 null：照样打开右下的处理，只是不选桌） */
+export function resumeTarget(h: ResumeHint, tables: readonly Tile[], parked: readonly ParkedBill[], all: readonly FrontdeskPendingOp[]): { tableId: number | null; bill: BillPick } | null {
+  if (byTable(h.type)) return h.t && tables.some((x) => x.id === h.t) ? { tableId: h.t, bill: null } : null;
+  if (!h.s) return null;
+  const main = tables.find((x) => x.session?.id === h.s);
+  if (main) return { tableId: main.id, bill: null };
+  const host = tables.find((x) => x.shared?.some((y) => y.id === h.s));
+  if (host) return { tableId: host.id, bill: { kind: 'shared', sessionId: h.s } };
+  if (parked.some((p) => p.id === h.s)) return { tableId: null, bill: { kind: 'parked', sessionId: h.s } };
+  // 已结账的单返台（那张桌待清台、看板上没有这次开台）：按待确认记的「桌 A01」找
+  const op = all.find((p) => matchesHint(p, h));
+  const named = op ? tables.find((x) => op.tagCodes.includes(`桌 ${x.name}`)) : undefined;
+  return named ? { tableId: named.id, bill: null } : null;
+}
+
+// ───────────── 单道菜的标记（照旧版 DishFlags.tsx） ─────────────
+
+export type MarkPatch = { hold?: boolean; urgent?: boolean; takeaway?: boolean };
+export interface MarkOption {
+  label: string;
+  sub: string;
+  ids: number[];
+  patch: MarkPatch;
+  /** 改成了以后「刚刚」写的（照旧版的提示） */
+  done: string;
+}
+
+/**
+ * 选中这道菜能改的标记：还没开始做的能等叫 / 起菜，没出餐的能加急 / 取消加急，都能打包 / 不打包；
+ * 这张单还没开始做的有两道以上时，整单等叫（都在等叫时是整单起菜）。只是标记，不动金额
+ */
+export function markOptions(p: PendingDish | undefined, pending: readonly PendingDish[]): MarkOption[] {
+  const out: MarkOption[] = [];
+  if (p) {
+    if (p.status === 'queued')
+      out.push(
+        p.hold
+          ? { label: '起菜', sub: '去掉等叫，厨房开始做', ids: [p.id], patch: { hold: false }, done: `${p.name} 已起菜` }
+          : { label: '等叫', sub: '先不做，客人叫了再按 F2 起菜', ids: [p.id], patch: { hold: true }, done: `${p.name} 等叫` },
+      );
+    if (p.status !== 'done') out.push({ label: p.urgent ? '取消加急' : '加急', sub: '厨房屏上标出来', ids: [p.id], patch: { urgent: !p.urgent }, done: `${p.name} ${p.urgent ? '取消加急' : '加急'}` });
+    out.push({ label: p.takeaway ? '不打包' : '打包', sub: '出品时装打包盒', ids: [p.id], patch: { takeaway: !p.takeaway }, done: `${p.name} ${p.takeaway ? '不打包' : '打包'}` });
+  }
+  const queued = pending.filter((x) => x.status === 'queued');
+  if (queued.length >= 2) {
+    const allHeld = queued.every((x) => x.hold);
+    out.push({
+      label: allHeld ? '整单起菜' : '整单等叫',
+      sub: `这张单还没开始做的 ${queued.length} 道`,
+      ids: queued.map((x) => x.id),
+      patch: { hold: !allHeld },
+      done: allHeld ? '整单起菜' : '整单等叫',
+    });
+  }
+  return out;
+}
+
+// ───────────── 结账：每桌的服务费、房费、低消；合并结账；券 ─────────────
+
+/** 结账核对里每桌一行：菜钱、服务费 n%（按没赠送、没退的菜算）、房费（房型，只收房费）、低消 / 中消多少、还差多少（照旧版 TableReview） */
+export function chargeLines(pv: Pick<TableCheckoutPreview, 'sessions'>): string[] {
+  return pv.sessions.map((s) => {
+    const c = s.charge;
+    const parts = [`菜 ${formatYuan(s.amount)}`];
+    if (c.serviceFee > 0) parts.push(`${serviceFeeText(c.serviceFeeBp)}（按没赠送、没退的菜算）${formatYuan(c.serviceFee)}`);
+    if (c.roomFee > 0) parts.push(`房费${c.roomTypeName ? `（${c.roomTypeName}，只收房费）` : ''} ${formatYuan(c.roomFee)}`);
+    if (c.minSpend > 0)
+      parts.push(
+        `${c.roomTypeName ? `${c.roomTypeName} · ` : ''}${c.minSpendFrom === 'mid' ? '中消' : '低消'} ${formatYuan(c.minSpend)}${c.shortfall > 0 ? `，还差 ${formatYuan(c.shortfall)}` : '，已达到'}`,
+      );
+    return `${s.tableName}${s.mergedInto !== null ? '（并台）' : ''}：${parts.join(' · ')}`;
+  });
+}
+
+/**
+ * 合并结账敲的几张桌（空格、逗号、顿号、加号隔开）：要在用餐、结账方式和发起的那桌一样（同 F7 并台），连发起的那桌一次最多 10 桌；
+ * 并入别桌的附台照选（结账核对会把一组都带上）。返回要一起结的开台号，或第一处不对的
+ */
+export function pickTables(raw: string, tables: readonly Tile[], self: Tile): { ids: number[]; problem: string | null } {
+  const words = raw.split(/[\s,，、+＋]+/).filter(Boolean);
+  if (!words.length) return { ids: [], problem: '敲要一起结的桌号' };
+  const ids: number[] = [];
+  for (const w of words) {
+    const t = matchTable(w, tables);
+    if (!t) return { ids: [], problem: `没有「${w}」这张桌` };
+    if (t.id === self.id || (t.session && t.session.id === self.session?.id)) continue;
+    if (!t.session) return { ids: [], problem: `${t.name} 没有在用餐` };
+    if (payModeOf(t.area) !== payModeOf(self.area)) return { ids: [], problem: `${t.name} 的结账方式和 ${self.name} 不一样，不能一起结` };
+    if (!ids.includes(t.session.id)) ids.push(t.session.id);
+  }
+  if (!ids.length) return { ids: [], problem: `敲另外几桌（不用敲 ${self.name}）` };
+  if (ids.length + 1 > MAX_TABLES_PER_CHECKOUT) return { ids: [], problem: `一次最多结 ${MAX_TABLES_PER_CHECKOUT} 桌` };
+  return { ids, problem: null };
+}
+
+/** 用券那一问的一项：能用的在前；不能用的写原因（照柚子收款区的券） */
+export function couponChoices(list: readonly CheckoutCouponOption[]): { label: string; sub: string; value: string }[] {
+  return [...list]
+    .sort((a, b) => Number(b.usable) - Number(a.usable))
+    .map((c) => ({
+      label: c.templateName,
+      sub: c.usable ? `抵 ${formatYuan(c.amount)} · ${c.memberName ? `会员 ${c.memberName}` : '无记名'} · 到 ${c.validTo}` : `不能用：${c.reason ?? '这张券现在不能用'}`,
+      value: c.code,
+    }));
+}
