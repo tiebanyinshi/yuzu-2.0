@@ -45,7 +45,7 @@
 
 ## 5. 开发侧：提交前验证（`.claude/skills/yuzu-review`）
 
-1. `node scripts/review-tier.mjs` 看档位；`npm run test:plan` 照「本机照着跑」跑完，结果写进 PR 说明。
+1. `node scripts/review-tier.mjs` 看档位；本地跑秒级、`npm run test:quick` 和这次新写的用例（`docs/TESTING.md` 第 4 节，店主 2026-12-03），结果写进 PR 说明；整条门禁交给 CI。
 2. 不开子代理自审（店主 2026-12-03：Codex 已经有审查与安全审查，开发侧不再专门审一遍）。测试计划跑完、CI 绿了就改成待审，交给 Codex。
 3. 提 PR 时照 `.github/pull_request_template.md` 填「测试」「风险」「怎么回退」三项。
 4. 处理审查发现：P0/P1 修好，或回复写明为什么不是问题后关掉讨论；P2 与「原有问题」不在本 PR 修（记进第 8 节的台账或下一版排期）；**按类别修**：同一类问题在这次改动里别处也有的一起修，不要一条一条等审查器找。

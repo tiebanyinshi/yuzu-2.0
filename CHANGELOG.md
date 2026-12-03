@@ -10,6 +10,7 @@
 - 用例：旧版的 42 份浏览器用例改去 `-old`；`e2e/frontline-frontdesk.spec.ts`、`e2e/frontline-cashier.spec.ts` 按原地址打开，补了换页、权限与各补项的断言；`e2e/old-addresses.spec.ts`、`tests/old-addresses.test.ts` 加了这两页。
 - 触屏点按热区：带 `tap` 的元素外扩热区要自己是定位元素；收银台团队手牌的「这次结这张」勾选框、班次跨营业日提醒的关闭键没有，在平板与收银机触屏上盖住了整块（点明细行点到勾选框），这两处和别处同样的 9 处补上 `relative`。
 - 店主 2026-12-03：开发侧不再开子代理自审，审查交给 Codex 审查与安全审查（`docs/REVIEW.md` 第 3、5 节，`AGENTS.md`、`GEMINI.md`、`.claude/skills/yuzu-review` 跟着改）；新老页面合并剩下的分三次做完、旧版直接删不留 `-old`（`docs/PENDING_DECISIONS.md` QM9、QM10，`docs/FRONTLINE_MERGE.md`）。
+- 店主 2026-12-03：本地只跑秒级、快测和这次新写的用例，全量交给 CI，全仓都这样、高风险也一样（Z12，`docs/TESTING.md` 第 4 节，`AGENTS.md`、`docs/REVIEW.md` 跟着改）；收银台测试提需 I01–I24 排在 8.3.24 之后（QM11）。
 - 服务端、迁移、高风险目录：没有动。
 - v8.3.20 的发版记录：`docs/releases/v8.3.20.md`。
 
