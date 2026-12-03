@@ -1,10 +1,12 @@
 /**
  * 前端线 8.3.22：钟房新版换到原地址之前补的那几样（docs/FRONTLINE_MERGE.md 第 3 节「钟房」，验收单 docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）里
  * 不带界面的小工具。规矩都照旧版钟房（features/clockroom/ClockroomPage.tsx）：上钟中的倒计时、快到钟与超时，待上钟，页头今日统计，
- * 技师的性别、等级与连续被退次数，预约到店带入派钟，「结果待确认」带回处理，钟房日志里要标出来的几类。
+ * 技师的性别、等级与连续被退次数，预约到店带入派钟，「结果待确认」带回处理，钟房日志里要标出来的几类；
+ * 第二组：给空闲 / 在钟上的叫号，按项目分类与多个工种叠加筛、按状态排，取消休假，暂离中直接下牌、休假中停牌，休假自填原因与选不选「休完自动上牌」，休假单「去销假」。
  */
 import type { BookingDetail } from '@shared/bookings';
-import type { BoardSession, BoardTechnician, ClockEventKind, ClockroomBoard, PendingLine } from '@shared/clockroom';
+import { TECH_FILTER_LABELS, TECH_STATUS_ORDER, techFilterOf, type BoardSession, type BoardTechnician, type ClockEventKind, type ClockroomBoard, type PendingLine } from '@shared/clockroom';
+import { LEAVE_TYPE_LABELS, leaveRangeText, servesCategory, type LeaveType } from '@shared/technician-admin';
 
 /** 倒计时的写法：不到 1 小时写「分:秒」（5:09），1 小时以上写「时:分:秒」（1:05:09）；正负都按绝对值 */
 export function clockText(ms: number): string {
@@ -110,3 +112,111 @@ export function bookingPlan(
   if (line) return { kind: 'assign', line, carry };
   return { kind: 'dispatch', tagCode: b.arrivalTagCode, itemId: b.itemId, carry };
 }
+
+// ───────────────────────── 第二组（8.3.22）：管人的几样照旧版补齐 ─────────────────────────
+
+/** 做不了时说一句为什么（就地提示，不弹窗） */
+export type Refusal = { title: string; body?: string };
+type Who = Pick<BoardTechnician, 'techNo' | 'active' | 'suspendedAt' | 'suspendedReason' | 'state' | 'busy' | 'approvedLeave' | 'todayClocks'>;
+
+/** 工种（没填的算一队「未分工种」，同各队下一位） */
+export const kindOf = (t: Pick<BoardTechnician, 'kind'>) => t.kind.trim() || '未分工种';
+export const busyText = (t: Pick<BoardTechnician, 'busy'>) => (t.busy?.status === 'serving' ? '在钟上' : '叫了还没到房');
+/** 批过的休假单在技师管理「休假名册」里销假（同旧版钟房的链接；销假要「维护技师名册」权限） */
+export const LEAVES_PATH = '/crm/technicians/leaves';
+const leaveFix = '到「技师管理 → 休假名册」里销假（F6 或右边详情的「去销假」）';
+const stoppedText = (t: Who) => `${t.techNo} 号在停牌（${t.suspendedReason ?? '没写原因'}）`;
+
+/**
+ * F2 上牌还是下牌（照旧版钟房的按钮）：在牌上、暂离中（8.3.22 照旧版：暂离中直接下牌）的是下牌，
+ * 未上牌、今天休假（上牌即取消休假）的是上牌；停用、停牌、批过的休假单、在钟上或叫了没到的做不了
+ */
+export function signPlan(t: Who): 'sign_in' | 'sign_out' | Refusal {
+  if (!t.active) return { title: `${t.techNo} 号已经停用（离职）`, body: '要到技师管理启用' };
+  if (t.suspendedAt) return { title: stoppedText(t), body: '先按 F10 复牌再上牌' };
+  if (t.state === 'leave' && t.approvedLeave) return { title: `${t.techNo} 号的休假是批过的休假单，钟房不能取消`, body: leaveFix };
+  const inStore = t.state === 'on' || t.state === 'rest';
+  // 在钟上不能下牌：照 demo 在页面上先拦（柚子后端现在不拦，写进了 FRONTLINE_CLOCKROOM_API.md）
+  if (inStore && t.busy) return { title: `${t.techNo} 号${busyText(t)}，先下钟或在房态换技师，再下牌` };
+  return inStore ? 'sign_out' : 'sign_in';
+}
+
+/**
+ * F5 叫号（照旧版钟房 8.1.15 的「叫号」：空闲、已带、在钟上、派了还没到的都能叫）：
+ * 在钟上、派了钟的按那一张钟单叫（念它的房间），在牌上没钟的不带钟单；暂离、休假、停牌、未上牌的不叫（停牌、休假、未上牌服务端也拒）
+ */
+export function callCheck(t: Who): Refusal | null {
+  if (!t.active) return { title: `${t.techNo} 号已经停用（离职）` };
+  if (t.suspendedAt) return { title: `${stoppedText(t)}，不能叫号`, body: '先按 F10 复牌' };
+  if (t.busy || t.state === 'on') return null;
+  return { title: `${t.techNo} 号现在是「${TECH_FILTER_LABELS[techFilterOf(t, true)]}」，不能叫号`, body: '叫号叫在牌上的（空闲、已带）和在钟上、派了还没到的' };
+}
+
+/**
+ * F6 休假 / 取消休假（照旧版钟房）：没在休假的设休假；今天的休假（1 天的）取消，回到未上牌；
+ * 批过的休假单钟房不能取消，去技师管理销假（revoke）
+ */
+export function leavePlan(t: Who): 'set' | 'cancel' | 'revoke' | Refusal {
+  if (!t.active) return { title: `${t.techNo} 号已经停用（离职），不用设休假` };
+  if (t.suspendedAt) return { title: `${stoppedText(t)}，不用设休假`, body: '停牌一直停到复牌' };
+  if (t.state === 'leave') return t.approvedLeave ? 'revoke' : 'cancel';
+  if (t.busy) return { title: `${t.techNo} 号${busyText(t)}，先下钟或在房态换技师，再休假` };
+  return 'set';
+}
+
+/** F10 停牌 / 复牌（8.3.22 照旧版：休假中也能停牌，停了回到未上牌）；在钟上、叫了没到的不能停牌 */
+export function suspendPlan(t: Who): 'suspend' | 'resume' | Refusal {
+  if (!t.active) return { title: `${t.techNo} 号已经停用（离职）` };
+  if (t.suspendedAt) return 'resume';
+  if (t.busy) return { title: `${t.techNo} 号${busyText(t)}，先下钟或在房态换技师，再停牌` };
+  return 'suspend';
+}
+
+/** 批过的休假单：几号到几号、什么假（详情里与「去销假」一起写） */
+export const approvedLeaveText = (t: Pick<BoardTechnician, 'approvedLeave'>) => (t.approvedLeave ? `${leaveRangeText(t.approvedLeave)} · ${LEAVE_TYPE_LABELS[t.approvedLeave.leaveType]}` : '');
+
+/** 服务端存的休假原因最多 100 字 */
+const REASON_MAX = 100;
+
+/**
+ * 休假自填的原因（8.3.22 照旧版：选填）：空着就记假的类型；写了的至少 2 个字（休几天的服务端要求至少 2 个字）；
+ * 休 1 天的记成「类型：原因」，总共不超过 100 字
+ */
+export function leaveReasonProblem(reason: string, leaveType: LeaveType, days: number): string | null {
+  const r = reason.trim();
+  if (!r) return null;
+  if (r.length < 2) return '原因至少写 2 个字，或空着回车（记假的类型）';
+  const max = days > 1 ? REASON_MAX : REASON_MAX - LEAVE_TYPE_LABELS[leaveType].length - 1;
+  return r.length > max ? `原因最多 ${max} 字` : null;
+}
+
+/**
+ * 休假的请求（同旧版钟房的休假对话框，接口不变）：休 1 天只管今天（/state，action=leave）；
+ * 2 天以上记成休假单（/leave-days），带类型、原因（空着记类型）和选不选「休完自动上牌」。操作编号由调用的地方补上
+ */
+export function leaveRequest(technicianId: number, a: { days: number; leaveType: LeaveType; reason: string; autoReturn: boolean }) {
+  const typeName = LEAVE_TYPE_LABELS[a.leaveType];
+  const r = a.reason.trim();
+  const tail = r ? `：${r}` : '';
+  if (a.days > 1) {
+    return {
+      url: `/api/clockroom/technicians/${technicianId}/leave-days`,
+      body: { days: a.days, leaveType: a.leaveType, reason: r || typeName, autoReturn: a.autoReturn },
+      summary: `休假 ${a.days} 天（${typeName}，${a.autoReturn ? '休完自动上牌' : '休完不自动上牌'}）${tail}`,
+    };
+  }
+  return { url: `/api/clockroom/technicians/${technicianId}/state`, body: { action: 'leave', reason: `${typeName}${tail}` }, summary: `今天休假（${typeName}）${tail}` };
+}
+
+/** 筛选里的工种、项目分类（照旧版钟房：几样叠加，工种、项目各自可以多选，选中的任一样就算；没设可做分类的技师算全部都做） */
+export type TechScope = { kinds: readonly string[]; categories: readonly string[] };
+export const inScope = (t: Pick<BoardTechnician, 'kind' | 'skills'>, q: TechScope) =>
+  (!q.kinds.length || q.kinds.includes(kindOf(t))) && (!q.categories.length || q.categories.some((c) => servesCategory(t, c)));
+export const toggled = (list: readonly string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+/** 项目分类的选项：后台清单里的，加上名册里实际在用的（清单里去掉了、还有技师会做的也列出来），同旧版 */
+export const categoriesOf = (board: Pick<ClockroomBoard, 'categories' | 'technicians'> | undefined) => [
+  ...new Set([...(board?.categories ?? []), ...(board?.technicians ?? []).flatMap((t) => t.skills)]),
+];
+
+/** 按状态排（照旧版钟房「按状态」：空闲、已带、上钟、待中、暂离、休假、停牌、未上牌）；同一状态里保持原来的先后（各队排位） */
+export const byStatus = <T extends Who>(list: readonly T[]) => [...list].sort((a, b) => TECH_STATUS_ORDER.indexOf(techFilterOf(a, true)) - TECH_STATUS_ORDER.indexOf(techFilterOf(b, true)));

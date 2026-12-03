@@ -11,11 +11,13 @@
  *
  * 8.3.22 换到原地址之前照旧版补的（docs/FRONTLINE_MERGE.md 第 3 节「钟房」，验收单第 2.10 节）：「上钟中」「待上钟」「钟房日志」三个页签（ClockDeskBoard.tsx）、
  * 页头今日统计、技师的性别等级与连续被退次数、顶部「结果待确认」带回（?resume=technician_state&t=）、预约到店带入派钟（?booking=，ClockDeskPending.tsx）、
- * 上钟播报的提示和链接。
+ * 上钟播报的提示和链接；第二组：给空闲 / 在钟上的技师叫号、按项目分类与多个工种叠加筛、按状态排、取消休假、暂离中直接下牌与休假中停牌、
+ * 休假自填原因与选不选「休完自动上牌」、休假单「去销假」（规矩在 clockDeskModel.ts）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink, useSearchParams } from 'react-router';
+import { ArrowDownUp, ChevronDown } from 'lucide-react';
+import { Link, Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
 import type { BookingDetail } from '@shared/bookings';
 import {
   EVENT_KIND_LABELS,
@@ -31,7 +33,7 @@ import {
 } from '@shared/clockroom';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import { spaceLabel } from '@shared/spaces';
-import { LEAVE_TYPE_LABELS, leaveRangeText, shiftTimeText, type LeaveType } from '@shared/technician-admin';
+import { LEAVE_TYPE_LABELS, shiftTimeText, type LeaveType } from '@shared/technician-admin';
 import { CALL_TYPE_LABELS, gradeLabel, type CallType } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
@@ -47,7 +49,31 @@ import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/
 import { FrontlineLinks } from './FrontlineNav';
 import { ClockPendingTable, dispatchBooking, dispatchPending } from './ClockDeskPending';
 import { AnnouncerTip, ClockLogTable, ServingBoard, WaitingTable } from './ClockDeskBoard';
-import { bookingPlan, genderText, resumeTechOf, servingOf, streakText, todayText, waitingOf, type BookingCarry } from './clockDeskModel';
+import {
+  approvedLeaveText,
+  bookingPlan,
+  busyText,
+  byStatus,
+  callCheck,
+  categoriesOf,
+  genderText,
+  inScope,
+  kindOf,
+  leavePlan,
+  leaveReasonProblem,
+  leaveRequest,
+  LEAVES_PATH,
+  resumeTechOf,
+  servingOf,
+  signPlan,
+  streakText,
+  suspendPlan,
+  todayText,
+  toggled,
+  waitingOf,
+  type BookingCarry,
+  type Refusal,
+} from './clockDeskModel';
 import { useCatalog } from '../../lib/queries';
 import { LEGACY_PATHS } from './frontlinePaths';
 import { clockKey, useClockroom } from '../clockroom/ClockroomPage';
@@ -72,7 +98,7 @@ const KEYS: { key: string; name: string; st: 'ok' | 'wait' }[] = [
   { key: 'F3', name: '暂离 / 回来', st: 'ok' },
   { key: 'F4', name: '调排位', st: 'ok' },
   { key: 'F5', name: '叫号', st: 'ok' },
-  { key: 'F6', name: '休假', st: 'ok' },
+  { key: 'F6', name: '休假 / 取消休假', st: 'ok' },
   { key: 'F7', name: '排到队尾', st: 'ok' },
   { key: 'F8', name: '今天的班', st: 'wait' },
   { key: 'F9', name: '派待派钟', st: 'ok' },
@@ -101,13 +127,14 @@ const STATE_TONE: Record<State, string> = {
 };
 const doneOnFound = () => true as const;
 const label = (t: BoardTechnician) => `${t.techNo} 号 ${t.name}`;
-const kindOf = (t: BoardTechnician) => t.kind.trim() || '未分工种';
+const refused = (x: unknown): x is Refusal => typeof x === 'object' && x !== null;
 
 export function ClockDeskPage() {
   const session = useSession();
   const toast = useToast();
   const can = useCan();
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
   const kit = useAsk(inputRef);
   const boardQ = useClockroom();
@@ -128,9 +155,13 @@ export function ClockDeskPage() {
 
   const [tab, setTab] = useState<TabKey>('techs');
   const [text, setText] = useState('');
-  const [kind, setKind] = useState('');
+  // 筛选（8.3.22 照旧版钟房：工种、项目分类各自多选，与状态、快到钟、敲的字叠加）；按状态排
+  const [kindsPicked, setKindsPicked] = useState<string[]>([]);
+  const [cats, setCats] = useState<string[]>([]);
+  const [catsOpen, setCatsOpen] = useState(false);
   const [status, setStatus] = useState<State | null>(null);
   const [soonOnly, setSoonOnly] = useState(false);
+  const [byState, setByState] = useState(false);
   const [selId, setSelId] = useState<number | null>(null);
   const [recent, setRecent] = useState<{ text: string; techId: number | null; at: number } | null>(null);
   const [armed, setArmed] = useState<string | null>(null); // 要再按一次才做的：全部上牌（'qb'）、复牌（'resume-工号'）
@@ -186,17 +217,25 @@ export function ClockDeskPage() {
     t.shiftToday?.name ?? '',
     t.restToday ? '排休' : '',
   ];
-  const shown = sorted.filter(
-    (t) => (!kind || kindOf(t) === kind) && (!status || stateOf(t) === status) && (!soonOnly || soonOf(t)) && (typedAll || tokens.every((q) => matchesQuery(q, fieldsOf(t)))),
-  );
+  const scope = { kinds: kindsPicked, categories: cats };
+  const picked = sorted.filter((t) => inScope(t, scope) && (!status || stateOf(t) === status) && (!soonOnly || soonOf(t)) && (typedAll || tokens.every((q) => matchesQuery(q, fieldsOf(t)))));
+  const shown = byState ? byStatus(picked) : picked;
   const sel = shown.find((t) => t.id === selId) ?? shown[0] ?? null;
   const counts = useMemo(() => {
     const c = Object.fromEntries(TECH_STATUS_ORDER.map((s) => [s, 0])) as Record<State, number>;
-    for (const t of techs) if (!kind || kindOf(t) === kind) c[techFilterOf(t, true)] += 1;
+    for (const t of techs) if (inScope(t, { kinds: kindsPicked, categories: cats })) c[techFilterOf(t, true)] += 1;
     return c;
-  }, [techs, kind]);
-  const soonCount = techs.filter((t) => (!kind || kindOf(t) === kind) && soonOf(t)).length;
-  const filtering = !!kind || !!status || soonOnly;
+  }, [techs, kindsPicked, cats]);
+  const soonCount = techs.filter((t) => inScope(t, scope) && soonOf(t)).length;
+  const categories = useMemo(() => categoriesOf(board), [board]);
+  const filtering = kindsPicked.length > 0 || cats.length > 0 || !!status || soonOnly || byState;
+  const clearFilters = () => {
+    setKindsPicked([]);
+    setCats([]);
+    setStatus(null);
+    setSoonOnly(false);
+    setByState(false);
+  };
 
   // 待派钟：选中的那一行；补派按客人认「结果待确认」（提交时带 visitIds）
   const catalog = useCatalog();
@@ -249,26 +288,21 @@ export function ClockDeskPage() {
   };
   /** 暂离回来排哪由店里后台「钟房规则」定（需求方 2026-11-30 定：按 demo 保留原位，上线时把这个开关改成回原位） */
   const keepPlace = board ? !board.rules.backToEnd : true;
-  const busyText = (t: BoardTechnician) => (t.busy?.status === 'serving' ? '在钟上' : '叫了还没到房');
 
-  /** F2 上牌 / 下牌 */
+  /** F2 上牌 / 下牌（暂离中的直接下牌，同旧版） */
   const toggleSign = async (t: BoardTechnician) => {
-    if (!t.active) return no(`${t.techNo} 号已经停用（离职）`, '要到技师管理启用');
-    if (t.suspendedAt) return no(`${t.techNo} 号在停牌（${t.suspendedReason ?? '没写原因'}）`, '先按 F10 复牌再上牌');
-    if (t.state === 'rest') return no(`${t.techNo} 号在暂离`, '回来按 F3');
-    if (t.state === 'leave' && t.approvedLeave) return no(`${t.techNo} 号的休假是批过的休假单，钟房不能取消`, '要到技师管理「休假单」里销假');
-    // 在钟上不能下牌：照 demo 在页面上先拦（柚子后端现在不拦，写进了 FRONTLINE_CLOCKROOM_API.md）
-    if (t.state === 'on' && t.busy) return no(`${t.techNo} 号${busyText(t)}，先下钟或在房态换技师，再下牌`);
+    const plan = signPlan(t);
+    if (refused(plan)) return no(plan.title, plan.body);
     try {
-      if (t.state === 'on') {
+      if (plan === 'sign_out') {
         await post(t, 'sign_out');
-        say(t, `${label(t)}下牌了`, '轮钟不会派到他；上牌按 F2（排到队尾）');
+        say(t, `${label(t)}下牌了${t.state === 'rest' ? '（暂离中直接下牌）' : ''}`, '轮钟不会派到他；上牌按 F2（排到队尾）');
       } else {
         const b = await post(t, 'sign_in');
         say(t, `${label(t)}上牌了`, [placeOf(b, t.id) ? `排在${placeOf(b, t.id)}` : '', t.state === 'leave' ? '今天的休假取消了' : ''].filter(Boolean).join('；') || undefined);
       }
     } catch (e) {
-      fail(t.state === 'on' ? '没下牌' : '没上牌', e);
+      fail(plan === 'sign_out' ? '没下牌' : '没上牌', e);
     }
   };
   /** F3 暂离 / 回来 */
@@ -367,52 +401,91 @@ export function ClockDeskPage() {
       fail('没排成', e);
     }
   };
-  /** F5 叫号（重叫）：只能重叫派了钟还没到房的；「待上钟」页签里按选中的那一张钟单叫（手上还有在钟上的也能叫，同旧版） */
+  /**
+   * F5 叫号（同旧版钟房 8.1.15）：派了钟还没到房的是重叫（「待上钟」页签里按选中的那一张钟单叫，手上还有在钟上的也能叫）；
+   * 在钟上的按他这一钟叫（念那间房），在牌上空闲、已带的直接叫；暂离、休假、停牌、未上牌的不叫
+   */
   const call = async (t: BoardTechnician, s: BoardSession | null = sessionOf(t)) => {
-    if (s?.status !== 'waiting') return no(`${t.techNo} 号现在没有叫了没到的钟`, '派钟在房态做；这里只能重叫派了钟还没到房的');
+    const why = callCheck(t);
+    if (why) return no(why.title, why.body);
+    const room = s?.space ? spaceLabel(s.space.code, s.space.displayName) : null;
     try {
-      await api.post('/api/clockroom/calls', { technicianId: t.id, sessionId: s.id });
+      await api.post('/api/clockroom/calls', { technicianId: t.id, ...(s ? { sessionId: s.id } : {}) });
       await boardQ.refetch();
-      say(t, `已重叫：${label(t)}请到 ${s.space ? spaceLabel(s.space.code, s.space.displayName) : '房间'}`, `手牌 ${s.tagCode} ${s.itemName}；上钟播报会再念一次`);
+      if (s?.status === 'waiting') say(t, `已重叫：${label(t)}请到 ${room ?? '房间'}`, `手牌 ${s.tagCode} ${s.itemName}；上钟播报会再念一次`);
+      else if (s) say(t, `已叫：${label(t)}（在钟上${room ? `，${room}` : ''}）`, `手牌 ${s.tagCode} ${s.itemName}；上钟播报会念一次`);
+      else say(t, `已叫：${label(t)}`, `${t.position ? `${kindOf(t)}队第 ${t.position} 位；` : ''}上钟播报会念一次`);
     } catch (e) {
       fail('没叫成', e);
     }
   };
-  /** F6 休假：先问几天，再选类型。1 天只管今天；2 天以上记成休假单（有名册权限的直接批准，没有的待审批） */
+  /**
+   * F6 休假 / 取消休假（同旧版钟房的休假对话框，就地问）：没在休假的先问几天、再选类型、再写原因（选填，空着记类型）；休 2 天以上再问休完自不自动上牌。
+   * 1 天只管今天；2 天以上记成休假单（有名册权限的直接批准，没有的待审批）。今天的休假再按 F6 是取消（回到未上牌）；批过的休假单问一句去不去技师管理销假
+   */
   const leave = async (t: BoardTechnician) => {
-    if (!t.active || t.suspendedAt) return no(`${t.techNo} 号现在是「${t.active ? `停牌：${t.suspendedReason ?? ''}` : '停用'}」，不用设休假`);
-    if (t.state === 'leave')
-      return no(`${t.techNo} 号已经在休假${t.approvedLeave ? `（${leaveRangeText(t.approvedLeave)}）` : ''}`, '今天的休假上牌（F2）就取消；批过的休假单到技师管理「休假单」里销假');
-    if (t.busy) return no(`${t.techNo} 号${busyText(t)}，先下钟或在房态换技师，再休假`);
-    const d = await kit.askFor({ title: `休假 · ${label(t)} · 1/2 休几天`, prompt: '从今天起休几天？1 到 31；空着回车 = 1 天', placeholder: '天数', fallback: '1' });
+    const plan = leavePlan(t);
+    if (refused(plan)) return no(plan.title, plan.body);
+    if (plan === 'revoke') {
+      const go = await kit.askFor({
+        title: `去销假 · ${label(t)}`,
+        prompt: `批过的休假单（${approvedLeaveText(t)}），钟房不能取消，到「技师管理 → 休假名册」里销假${can('technician.manage') ? '' : '（销假要「维护技师名册」权限，没有的请店长销）'}`,
+        options: [{ label: '去技师管理销假', sub: '打开「休假名册」', value: 'go' }],
+      });
+      if (go === 'go') navigate(LEAVES_PATH);
+      return;
+    }
+    if (plan === 'cancel') {
+      try {
+        await post(t, 'sign_out');
+        return say(t, `${label(t)}取消了今天的休假`, '现在是未上牌；上牌按 F2（排到队尾）');
+      } catch (e) {
+        return fail('没取消休假', e);
+      }
+    }
+    const d = await kit.askFor({ title: `休假 · ${label(t)} · 休几天`, prompt: '从今天起休几天？1 到 31；空着回车 = 1 天', placeholder: '天数', fallback: '1' });
     if (d === null) return;
     const days = Number(d.trim() || '1');
     if (!Number.isInteger(days) || days < 1 || days > 31) return toast({ tone: 'error', title: '输 1 到 31 的天数' });
-    const picked = await kit.askFor({ title: `休假 · ${label(t)} · 2/2 类型（${days} 天）`, prompt: '哪一种假？', options: LEAVE_TYPES.map((x) => ({ label: LEAVE_TYPE_LABELS[x], value: x })) });
-    const leaveType = LEAVE_TYPES.find((x) => x === picked);
+    const pickedType = await kit.askFor({ title: `休假 · ${label(t)} · 哪一种假（${days} 天）`, prompt: '哪一种假？', options: LEAVE_TYPES.map((x) => ({ label: LEAVE_TYPE_LABELS[x], value: x })) });
+    const leaveType = LEAVE_TYPES.find((x) => x === pickedType);
     if (!leaveType) return;
     const typeName = LEAVE_TYPE_LABELS[leaveType];
-    const done = await op.submit((key) =>
-      days > 1
-        ? {
-            url: `/api/clockroom/technicians/${t.id}/leave-days`,
-            body: { clientKey: key, days, leaveType, reason: '钟房代申请', autoReturn: true },
-            tagCodes: [label(t)],
-            summary: `休假 ${days} 天（${typeName}）`,
-            amount: null,
-          }
-        : { url: `/api/clockroom/technicians/${t.id}/state`, body: { action: 'leave', reason: typeName, clientKey: key }, tagCodes: [label(t)], summary: `今天休假（${typeName}）`, amount: null },
-    );
+    const reason = await kit.askFor({
+      title: `休假 · ${label(t)} · 原因（${days} 天${typeName}）`,
+      prompt: `写原因（选填，至少 2 个字）；空着回车 = 记「${typeName}」`,
+      placeholder: '例如 家里有事',
+      fallback: '',
+    });
+    if (reason === null) return;
+    const problem = leaveReasonProblem(reason, leaveType, days);
+    if (problem) return toast({ tone: 'error', title: problem });
+    let autoReturn = true;
+    if (days > 1) {
+      const back = await kit.askFor({
+        title: `休假 · ${label(t)} · 休完以后`,
+        prompt: `休完以后自动上牌吗？（${days} 天${typeName}）`,
+        options: [
+          { label: '休完自动上牌', sub: '休完后的第一天排到队尾', value: 'yes' },
+          { label: '不自动上牌', sub: '回来时在钟房上牌', value: 'no' },
+        ],
+      });
+      if (back === null) return;
+      autoReturn = back !== 'no';
+    }
+    const r = leaveRequest(t.id, { days, leaveType, reason, autoReturn });
+    const done = await op.submit((key) => ({ url: r.url, body: { ...r.body, clientKey: key }, tagCodes: [label(t)], summary: r.summary, amount: null }));
     if (!done) return;
     if (done !== true) setBoard(done);
     else await boardQ.refetch();
-    if (days === 1) say(t, `${label(t)}今天休假（${typeName}）`, '不进排位、不能派钟；上牌（F2）就取消');
-    else say(t, `${label(t)}休假 ${days} 天（${typeName}）`, can('technician.manage') ? '已批准，今天起不进排位' : '记成待审批的休假单，要有名册权限的人批；今天照旧排位');
+    if (days === 1) say(t, `${label(t)}${r.summary}`, '不进排位、不能派钟；上牌（F2）或再按 F6 就取消');
+    else say(t, `${label(t)}${r.summary}`, can('technician.manage') ? '已批准，今天起不进排位' : '记成待审批的休假单，要有名册权限的人批；今天照旧排位');
   };
-  /** F10 停牌 / 复牌 */
+  /** F10 停牌 / 复牌（休假中也能停牌，同旧版：停了回到未上牌） */
   const suspend = async (t: BoardTechnician) => {
-    if (!t.active) return no(`${t.techNo} 号已经停用（离职）`);
-    if (t.suspendedAt) {
+    const plan = suspendPlan(t);
+    if (refused(plan)) return no(plan.title, plan.body);
+    if (plan === 'resume') {
       if (armed !== `resume-${t.id}`) {
         setArmed(`resume-${t.id}`);
         return no(`${label(t)}复牌（原来停牌：${t.suspendedReason ?? '没写原因'}）`, '再按一次 F10 确认');
@@ -424,9 +497,11 @@ export function ClockDeskPage() {
       else await boardQ.refetch();
       return say(t, `${label(t)}复牌了`, '现在是未上牌；上牌按 F2（排到队尾）');
     }
-    if (t.state === 'leave') return no(`${t.techNo} 号在休假，不用停牌`);
-    if (t.busy) return no(`${t.techNo} 号${busyText(t)}，先下钟或在房态换技师，再停牌`);
-    const reason = await kit.askFor({ title: `停牌 · ${label(t)}`, prompt: '写原因（至少 2 个字）。停牌后不进排位、不能派钟，一直停到复牌', placeholder: '例如 迟到' });
+    const reason = await kit.askFor({
+      title: `停牌 · ${label(t)}`,
+      prompt: `写原因（至少 2 个字）。停牌后不进排位、不能派钟，一直停到复牌${t.state === 'leave' ? '；他在休假，停牌后回到未上牌' : ''}`,
+      placeholder: '例如 迟到',
+    });
     if (reason === null) return;
     if (reason.trim().length < 2) return toast({ tone: 'error', title: '原因至少写 2 个字' });
     const done = await op.submit((key) => ({
@@ -467,33 +542,27 @@ export function ClockDeskPage() {
       fail('没上成', e);
     }
   };
-  /** F12 筛选：就地选只看哪一种状态 */
+  /** F12 筛选：就地选只看哪一种状态，或换成按状态排（同旧版钟房的「按状态」）；放得下时再给一项清空（Esc 也能清空） */
   const pickFilter = async () => {
     const options = [
       ...TECH_STATUS_ORDER.filter((s) => counts[s] > 0).map((s) => ({ label: TECH_FILTER_LABELS[s], sub: `${counts[s]} 位`, value: s as string })),
-      { label: '清空筛选', sub: '看全部', value: 'clear' },
+      byState ? { label: '按排位排', sub: '回到各队的排位', value: 'sort' } : { label: '按状态排', sub: '空闲、已带、上钟、待中……', value: 'sort' },
+      { label: '清空筛选', sub: '看全部、按排位排', value: 'clear' },
     ];
-    const v = await kit.askFor({ title: '筛选', prompt: '只看哪一种？（工种点顶上的小块，或直接敲「足疗」）', options: options.slice(0, 9) });
+    const v = await kit.askFor({ title: '筛选', prompt: '只看哪一种，或换个排法？（工种、项目点顶上的小块，可以多选；也可以直接敲「足疗」）', options: options.slice(0, 9) });
     if (v === null) return;
-    if (v === 'clear') {
-      setStatus(null);
-      setKind('');
-      setSoonOnly(false);
-    } else setStatus(v as State);
+    if (v === 'clear') clearFilters();
+    else if (v === 'sort') setByState((x) => !x);
+    else setStatus(v as State);
   };
   const ACTS: { key: string; name: (t: BoardTechnician) => string; on: (t: BoardTechnician) => boolean; run: (t: BoardTechnician) => unknown }[] = [
-    {
-      key: 'F2',
-      name: (t) => (t.state === 'on' ? '下牌' : '上牌'),
-      on: (t) => t.active && !t.suspendedAt && t.state !== 'rest' && !(t.state === 'leave' && !!t.approvedLeave) && !(t.state === 'on' && !!t.busy),
-      run: toggleSign,
-    },
+    { key: 'F2', name: (t) => (t.state === 'on' || t.state === 'rest' ? '下牌' : '上牌'), on: (t) => !refused(signPlan(t)), run: toggleSign },
     { key: 'F3', name: (t) => (t.state === 'rest' ? '回来' : '暂离'), on: (t) => t.state === 'rest' || (t.state === 'on' && !t.busy), run: toggleRest },
     { key: 'F4', name: () => '调排位', on: (t) => t.position !== null && queueOf(kindOf(t)).length > 1, run: move },
-    { key: 'F5', name: () => '叫号', on: (t) => t.busy?.status === 'waiting', run: call },
-    { key: 'F6', name: () => '休假', on: (t) => t.active && !t.suspendedAt && t.state !== 'leave' && !t.busy, run: leave },
+    { key: 'F5', name: (t) => (t.busy?.status === 'waiting' ? '重叫' : '叫号'), on: (t) => !callCheck(t), run: call },
+    { key: 'F6', name: (t) => (t.state !== 'leave' ? '休假' : t.approvedLeave ? '去销假' : '取消休假'), on: (t) => !refused(leavePlan(t)), run: leave },
     { key: 'F7', name: () => '排到队尾', on: (t) => t.position !== null, run: toEnd },
-    { key: 'F10', name: (t) => (t.suspendedAt ? '复牌' : '停牌'), on: (t) => t.active && (!!t.suspendedAt || (t.state !== 'leave' && !t.busy)), run: suspend },
+    { key: 'F10', name: (t) => (t.suspendedAt ? '复牌' : '停牌'), on: (t) => !refused(suspendPlan(t)), run: suspend },
   ];
   /**
    * 这位有一笔停牌、复牌、休假、调排位结果待确认（同旧版钟房）：先在右边查回或确认作废，才能做别的（叫号除外），
@@ -524,9 +593,7 @@ export function ClockDeskPage() {
   const showTech = (id: number) => {
     setTab('techs');
     setText('');
-    setKind('');
-    setStatus(null);
-    setSoonOnly(false);
+    clearFilters();
     setSelId(id);
   };
   // 上钟中、待上钟两个页签（8.3.22 照旧版）：↑ ↓ 选；上钟中回车看这位技师，待上钟回车或 F5 重叫
@@ -644,11 +711,7 @@ export function ClockDeskPage() {
       } else if (e.key === 'Escape') {
         if (text) setText('');
         else if (armed) setArmed(null);
-        else if (filtering) {
-          setKind('');
-          setStatus(null);
-          setSoonOnly(false);
-        }
+        else if (filtering) clearFilters();
       } else if (e.key === 'Tab') {
         e.preventDefault();
         turnTab(e.shiftKey ? -1 : 1);
@@ -678,6 +741,10 @@ export function ClockDeskPage() {
   useEffect(() => {
     document.querySelector(`[data-testid="tech-${sel?.id ?? 0}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [sel?.id]);
+  // 页签一行放不下时（平板竖屏），按 Tab 换到的那一个滑进来
+  useEffect(() => {
+    document.querySelector(`[data-testid="clock-tab-${tab}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tab]);
 
   // 侧栏的导航表里没有这一页（docs/FRONTLINE.md 第 5 节：新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：规矩同旧版钟房的入口
   if (!can('technician.dispatch')) return <Navigate to="/crm" replace />;
@@ -738,42 +805,54 @@ export function ClockDeskPage() {
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：页签、筛选小块、技师表 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card" data-testid="clock-main">
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
-            <h1 className="mr-1 text-[16px] font-bold">钟房</h1>
-            {/* 页头今日统计（8.3.22 照旧版钟房的页头） */}
-            {board && (
-              <span className="mr-1 text-[12.5px] text-ink-3" data-testid="clock-today">
-                {todayText(board)}
+          {/*
+            页头两行（8.3.22）：上一行标题、今日统计、去别的新版页（一行，放不下的横着滑；连一小段都放不下时换到下一行）、旧版；
+            下一行页签（一行，放不下的横着滑）
+          */}
+          <div className="shrink-0 border-b border-line px-4 pt-2 pb-1.5" data-testid="clock-head">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h1 className="shrink-0 text-[16px] font-bold">钟房</h1>
+              {/* 页头今日统计（8.3.22 照旧版钟房的页头）：写全，不截断 */}
+              {board && (
+                <span className="max-w-full shrink-0 text-[12.5px] text-ink-3" data-testid="clock-today">
+                  {todayText(board)}
+                </span>
+              )}
+              <span className="scroll-thin flex min-w-0 flex-1 basis-48 overflow-x-auto [&>span]:ml-auto [&>span]:flex-nowrap">
+                <FrontlineLinks current="clockroom" />
               </span>
-            )}
-            <div role="tablist" aria-label="钟房的页签" className="flex flex-wrap gap-1" data-testid="clock-tabs">
-              {TABS.map((x) => (
-                <button
-                  key={x.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={x.key === tab}
-                  onClick={() => setTab(x.key)}
-                  className={cn('h-9 rounded-full px-3.5 text-[14px] font-semibold', x.key === tab ? 'bg-pine text-paper' : x.wait ? 'text-ink-4 hover:bg-paper-3' : 'text-ink-2 hover:bg-paper-3')}
-                >
-                  {x.name}
-                  {x.key === 'techs' && <span className="num ml-1.5 opacity-80">{techs.length}</span>}
-                  {x.key === 'pending' && pendingLines.length > 0 && <span className="num ml-1.5 opacity-80">{pendingLines.length}</span>}
-                  {x.key === 'serving' && servingList.length > 0 && <span className="num ml-1.5 opacity-80">{servingList.length}</span>}
-                  {x.key === 'serving' && overCount > 0 && <span className="ml-1 text-[12px] font-bold text-clay">超时 {overCount}</span>}
-                  {x.key === 'waiting' && waitingList.length > 0 && <span className="num ml-1.5 opacity-80">{waitingList.length}</span>}
-                </button>
-              ))}
-            </div>
-            <span className="text-[12px] text-ink-3">
-              <Kbd>Tab</Kbd> 换页签
-            </span>
-            <span className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
-              <FrontlineLinks current="clockroom" />
-              <NavLink to={LEGACY_PATHS.clockroom} className="text-[12.5px] font-semibold whitespace-nowrap text-ink-3 underline-offset-2 hover:underline" data-testid="clock-old">
+              <NavLink to={LEGACY_PATHS.clockroom} className="shrink-0 text-[12.5px] font-semibold whitespace-nowrap text-ink-3 underline-offset-2 hover:underline" data-testid="clock-old">
                 旧版钟房
               </NavLink>
-            </span>
+            </div>
+            <div className="mt-1.5 flex min-w-0 items-center gap-2">
+              <div role="tablist" aria-label="钟房的页签" className="scroll-thin flex min-w-0 flex-1 gap-1 overflow-x-auto" data-testid="clock-tabs">
+                {TABS.map((x) => (
+                  <button
+                    key={x.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={x.key === tab}
+                    onClick={() => setTab(x.key)}
+                    className={cn(
+                      'h-9 shrink-0 rounded-full px-3 text-[14px] font-semibold whitespace-nowrap',
+                      x.key === tab ? 'bg-pine text-paper' : x.wait ? 'text-ink-4 hover:bg-paper-3' : 'text-ink-2 hover:bg-paper-3',
+                    )}
+                    data-testid={`clock-tab-${x.key}`}
+                  >
+                    {x.name}
+                    {x.key === 'techs' && <span className="num ml-1.5 opacity-80">{techs.length}</span>}
+                    {x.key === 'pending' && pendingLines.length > 0 && <span className="num ml-1.5 opacity-80">{pendingLines.length}</span>}
+                    {x.key === 'serving' && servingList.length > 0 && <span className="num ml-1.5 opacity-80">{servingList.length}</span>}
+                    {x.key === 'serving' && overCount > 0 && <span className="ml-1 text-[12px] font-bold text-clay">超时 {overCount}</span>}
+                    {x.key === 'waiting' && waitingList.length > 0 && <span className="num ml-1.5 opacity-80">{waitingList.length}</span>}
+                  </button>
+                ))}
+              </div>
+              <span className="hidden shrink-0 text-[12px] text-ink-3 xl:inline">
+                <Kbd>Tab</Kbd> 换页签
+              </span>
+            </div>
           </div>
           {tab === 'pending' ? (
             <>
@@ -810,14 +889,35 @@ export function ClockDeskPage() {
           ) : (
             <>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-4 py-2" data-testid="clock-chips">
-                <button type="button" onClick={() => setKind('')} aria-pressed={!kind} className={chip(!kind)}>
+                <button type="button" onClick={() => setKindsPicked([])} aria-pressed={!kindsPicked.length} className={chip(!kindsPicked.length)}>
                   全部工种 <span className="num opacity-70">{techs.length}</span>
                 </button>
+                {/* 工种可以多选（8.3.22 照旧版钟房）：选中的任一种都列出来 */}
                 {kinds.map((k) => (
-                  <button key={k} type="button" onClick={() => setKind(k === kind ? '' : k)} aria-pressed={k === kind} className={chip(k === kind)}>
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setKindsPicked((x) => toggled(x, k))}
+                    aria-pressed={kindsPicked.includes(k)}
+                    className={chip(kindsPicked.includes(k))}
+                    data-testid={`chip-kind-${k}`}
+                  >
                     {k} <span className="num opacity-70">{techs.filter((t) => kindOf(t) === k).length}</span>
                   </button>
                 ))}
+                {categories.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCatsOpen((x) => !x)}
+                    aria-expanded={catsOpen || cats.length > 0}
+                    disabled={cats.length > 0}
+                    className={chip(cats.length > 0)}
+                    data-testid="chip-cats"
+                  >
+                    按项目{cats.length ? <span className="num">{cats.length}</span> : null}
+                    <ChevronDown className={cn('size-3.5', (catsOpen || cats.length > 0) && 'rotate-180')} aria-hidden />
+                  </button>
+                )}
                 <span className="mx-1 h-5 w-px bg-line" />
                 {TECH_STATUS_ORDER.filter((s) => counts[s] > 0).map((s) => (
                   <button key={s} type="button" onClick={() => setStatus(s === status ? null : s)} aria-pressed={s === status} className={chip(s === status)} data-testid={`chip-${s}`}>
@@ -827,20 +927,27 @@ export function ClockDeskPage() {
                 <button type="button" onClick={() => setSoonOnly((x) => !x)} aria-pressed={soonOnly} className={chip(soonOnly)} data-testid="chip-soon">
                   快到钟（{board?.rules.remindMinutes ?? 5} 分钟内） <span className="num opacity-70">{soonCount}</span>
                 </button>
+                <button type="button" onClick={() => setByState((x) => !x)} aria-pressed={byState} className={chip(byState)} data-testid="chip-sort">
+                  <ArrowDownUp className="size-3.5" aria-hidden />
+                  按状态排
+                </button>
                 {filtering && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setKind('');
-                      setStatus(null);
-                      setSoonOnly(false);
-                    }}
-                    className="h-8 rounded-full px-2.5 text-[12.5px] font-semibold text-clay hover:bg-paper-3"
-                  >
+                  <button type="button" onClick={clearFilters} className="h-8 rounded-full px-2.5 text-[12.5px] font-semibold text-clay hover:bg-paper-3" data-testid="chip-clear">
                     清空筛选
                   </button>
                 )}
               </div>
+              {/* 按可做的项目分类筛（8.3.22 照旧版钟房）：可以多选，会做其中任一类的列出来；没设可做分类的技师算全部都做 */}
+              {(catsOpen || cats.length > 0) && (
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-4 py-2" role="group" aria-label="按可做的项目筛选" data-testid="clock-cats">
+                  <span className="mr-1 text-[12.5px] font-semibold text-ink-3">会做</span>
+                  {categories.map((c) => (
+                    <button key={c} type="button" onClick={() => setCats((x) => toggled(x, c))} aria-pressed={cats.includes(c)} className={chip(cats.includes(c))} data-testid={`chip-cat-${c}`}>
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="min-h-0 flex-1 overflow-auto" data-testid="clock-table">
                 <DataTable
                   columns={columns}
@@ -904,9 +1011,14 @@ export function ClockDeskPage() {
                     停牌：{sel.suspendedReason ?? '没写原因'}（{formatTime(sel.suspendedAt)} 起）
                   </li>
                 )}
+                {/* 批过的休假单：钟房不能取消，「去销假」到技师管理的休假名册（同旧版钟房的链接） */}
                 {sel.approvedLeave && (
-                  <li>
-                    休假单：{leaveRangeText(sel.approvedLeave)} · {LEAVE_TYPE_LABELS[sel.approvedLeave.leaveType]}
+                  <li data-testid="clock-detail-leave">
+                    休假单：{approvedLeaveText(sel)} ·{' '}
+                    <Link to={LEAVES_PATH} className="font-semibold text-pine underline-offset-2 hover:underline" data-testid="clock-leave-revoke">
+                      去销假
+                    </Link>
+                    {!can('technician.manage') && <span className="text-ink-3">（要「维护技师名册」权限）</span>}
                   </li>
                 )}
                 {sel.booking && (

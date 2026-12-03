@@ -8,11 +8,16 @@
 //      「待上钟」、「钟房日志」全天与筛选、上钟播报的提示和链接、「结果待确认」带回（?resume=）、预约不是已到店的技师预约（?booking=）；
 //      真的派一个钟（只在门店电脑跑）：专用技师（R96）、项目、在店客人，派钟不马上上钟 → 「待上钟」里 F5 重叫 → 上钟后「上钟中」倒计时在走 →
 //      预约到店带入派钟就地问（预约是假的：问到预约的技师先 Esc，再进来回车提交一次，服务端拒绝、不派不挂账）；钟下钟、项目作废、来访撤销、技师停用、项目停用。
+//   ⑤ 8.3.22 第二组（第 2.10 节 C-15 起）：只读（每个尺寸都跑，看板换成假数据、写的接口换成假的，只看发了什么）：多个工种与项目分类叠加筛、按状态排、
+//      给空闲 / 在钟上的叫号、暂离的不叫、暂离中直接下牌、取消休假、休假中停牌、批过的休假单「去销假」、休几天自填原因与「不自动上牌」、原因太短被拦；
+//      真的做一遍（只在门店电脑跑，专用技师 R97）：叫空闲的号 → 暂离中下牌 → 休 1 天写原因 → 休假中停牌 → 复牌 → 休 1 天再取消 → 休 2 天不自动上牌 → 去销假；
+//      结束时销假、复牌、下牌。
 // 依赖演示数据（seed-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。技师功能关着的临时打开，结束时恢复；专用技师结束时下牌，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { BoardSession, BoardTechnician, ClockEvent, ClockroomBoard } from '../src/shared/clockroom';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
+import type { TechLeave } from '../src/shared/technician-admin';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
 
@@ -198,8 +203,12 @@ function fakeSession(id: number, t: BoardTechnician, p: Partial<BoardSession>): 
     ...p,
   };
 }
-/** 看板换成「真的 + 三位假技师」：X91 超时（女、优选、连续被退 2 次）、X93 快到钟、X92 派了 6 分钟还没到；今日 7 钟 */
-async function fakeBoard(page: Page) {
+/**
+ * 看板换成「真的 + 三位假技师」：X91 超时（女、优选、连续被退 2 次）、X93 快到钟、X92 派了 6 分钟还没到；今日 7 钟。
+ * extra：再加的假技师（第二组用）；返回最近一次给页面的看板（假的写接口回它）
+ */
+async function fakeBoard(page: Page, extra: () => BoardTechnician[] = () => []) {
+  let last: ClockroomBoard | null = null;
   await page.route('**/api/clockroom', async (route) => {
     const res = await route.fetch();
     const b = (await res.json()) as ClockroomBoard;
@@ -207,7 +216,7 @@ async function fakeBoard(page: Page) {
     const over = fakeTech(990001, 'X91', { gender: 'female', grade: 'premium', rejectStreak: 2, busy: { sessionId: 990101, status: 'serving' } });
     const wait = fakeTech(990002, 'X92', { busy: { sessionId: 990102, status: 'waiting' } });
     const soon = fakeTech(990003, 'X93', { gender: 'female', grade: 'professional', busy: { sessionId: 990103, status: 'serving' } });
-    b.technicians = [...b.technicians, over, wait, soon];
+    b.technicians = [...b.technicians, over, wait, soon, ...extra()];
     b.sessions = [
       ...b.sessions,
       fakeSession(990103, soon, { startedAt: iso(now - 56 * 60_000), plannedEnd: iso(now + 4 * 60_000) }),
@@ -216,6 +225,7 @@ async function fakeBoard(page: Page) {
     ];
     b.today = { clocks: 7, designated: 3, rotation: 4, call: 0 };
     b.rules = { ...b.rules, remindMinutes: 5 };
+    last = b;
     await route.fulfill({ response: res, json: b });
   });
   await page.route('**/api/clockroom/events', (route) =>
@@ -235,6 +245,7 @@ async function fakeBoard(page: Page) {
       }),
     }),
   );
+  return () => last;
 }
 
 test.describe('前端线 · 钟房（新版）· 8.3.22 照旧版补的', () => {
@@ -423,6 +434,273 @@ test.describe('前端线 · 钟房（新版）· 8.3.22 照旧版补的', () => 
     }
   });
 });
+
+// ── 8.3.22 第二组 ──
+
+const G2 = { footKind: 'E2E足疗工', spaKind: 'E2E按摩工', footCat: 'E2E足疗类', spaCat: 'E2E推拿类' };
+/** 第二组的假技师：X98 已带、X94 空闲（足疗工，排第 1、2 位）、X95 暂离、X96 今天休假（按摩工）、X97 批过的休假单（足疗工） */
+const g2Techs = (): BoardTechnician[] => [
+  fakeTech(990008, 'X98', { kind: G2.footKind, skills: [G2.footCat], position: 1, todayClocks: 3 }),
+  fakeTech(990004, 'X94', { kind: G2.footKind, skills: [G2.footCat], position: 2 }),
+  fakeTech(990005, 'X95', { kind: G2.spaKind, skills: [G2.spaCat], state: 'rest', position: null }),
+  fakeTech(990006, 'X96', { kind: G2.spaKind, skills: [G2.spaCat], state: 'leave', position: null }),
+  fakeTech(990007, 'X97', {
+    kind: G2.footKind,
+    skills: [G2.footCat],
+    state: 'leave',
+    position: null,
+    approvedLeave: { id: 990400, fromDate: '2026-12-01', toDate: '2026-12-09', leaveType: 'annual' },
+  }),
+];
+/** 表里列出来的假技师（按表里的先后） */
+const fakeRows = (page: Page) =>
+  page
+    .getByTestId('clock-table')
+    .locator('[data-testid^="tech-99000"]')
+    .evaluateAll((rows) => rows.map((r) => r.getAttribute('data-testid')));
+/** 清掉敲的字、筛选，再敲工号选中这一位 */
+async function pickTech(page: Page, techNo: string, id: number) {
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.keyboard.type(techNo, { delay: 30 });
+  await expect(page.getByTestId(`tech-${id}`)).toBeVisible();
+  await expect(page.getByTestId('clock-detail')).toContainText(`${techNo} 号`);
+}
+
+test.describe('前端线 · 钟房（新版）· 8.3.22 第二组', () => {
+  test('只读：多个工种与项目分类叠加筛、按状态排、给空闲 / 在钟上的叫号、暂离中下牌、取消休假、休假中停牌、去销假、休几天自填原因与不自动上牌', async ({ page }) => {
+    await login(page, 'linlan');
+    const was = await techOn(page);
+    try {
+      const last = await fakeBoard(page, g2Techs);
+      // 写的接口都换成假的（只在页面里，不写库）：记下发了什么，回一张看板
+      const sent: { url: string; body: Record<string, unknown> }[] = [];
+      for (const url of ['**/api/clockroom/calls', '**/api/clockroom/technicians/*/state', '**/api/clockroom/technicians/*/leave-days']) {
+        await page.route(url, async (route) => {
+          sent.push({ url: new URL(route.request().url()).pathname, body: route.request().postDataJSON() as Record<string, unknown> });
+          await route.fulfill({ json: last() });
+        });
+      }
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('clock-desk')).toBeVisible();
+
+      // 工种可以多选、项目分类可以多选，与别的条件叠加（同旧版钟房）
+      await page.getByTestId(`chip-kind-${G2.footKind}`).click();
+      for (const id of [990008, 990004, 990007]) await expect(page.getByTestId(`tech-${id}`)).toBeVisible();
+      await expect(page.getByTestId('tech-990005')).toHaveCount(0);
+      await expect(page.getByTestId('tech-990001')).toHaveCount(0);
+      await page.getByTestId(`chip-kind-${G2.spaKind}`).click();
+      await expect(page.getByTestId('tech-990005')).toBeVisible();
+      await expect(page.getByTestId('tech-990001')).toHaveCount(0);
+      await page.getByTestId('chip-cats').click();
+      await page.getByTestId(`chip-cat-${G2.spaCat}`).click();
+      await expect(page.getByTestId('tech-990006')).toBeVisible();
+      await expect(page.getByTestId('tech-990004')).toHaveCount(0);
+      await page.getByTestId(`chip-cat-${G2.footCat}`).click();
+      await expect(page.getByTestId('tech-990004')).toBeVisible();
+      await page.getByTestId('chip-clear').click();
+      await expect(page.getByTestId('tech-990001')).toBeVisible();
+
+      // 按状态排：空闲在已带前面（按排位是已带的 X98 排第 1 位在前）；F12 里也能换；Esc 清掉
+      await page.getByTestId(`chip-kind-${G2.footKind}`).click();
+      expect(await fakeRows(page)).toEqual(['tech-990008', 'tech-990004', 'tech-990007']);
+      await page.getByTestId('chip-sort').click();
+      expect(await fakeRows(page)).toEqual(['tech-990004', 'tech-990008', 'tech-990007']);
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('chip-sort')).toHaveAttribute('aria-pressed', 'false');
+      const ask = page.getByTestId('clock-ask');
+      await page.keyboard.press('F12');
+      await expect(ask).toContainText('按状态排');
+      await page.keyboard.press('Escape');
+
+      // F5 叫号：空闲的直接叫（不带钟单）、在钟上的按他这一钟叫；暂离的不叫
+      await pickTech(page, 'X94', 990004);
+      await page.keyboard.press('F5');
+      await expect(page.getByTestId('clock-recent')).toContainText('已叫：X94 号');
+      expect(sent.at(-1)).toEqual({ url: '/api/clockroom/calls', body: { technicianId: 990004 } });
+      await pickTech(page, 'X91', 990001);
+      await page.keyboard.press('F5');
+      await expect(page.getByTestId('clock-recent')).toContainText('已叫：X91 号');
+      await expect(page.getByTestId('clock-recent')).toContainText('在钟上');
+      expect(sent.at(-1)).toEqual({ url: '/api/clockroom/calls', body: { technicianId: 990001, sessionId: 990101 } });
+      await pickTech(page, 'X95', 990005);
+      const before = sent.length;
+      await page.keyboard.press('F5');
+      await expect(page.getByText('X95 号现在是「暂离」，不能叫号')).toBeVisible();
+      // 暂离中直接下牌（同旧版）
+      await expect(page.getByTestId('clock-acts')).toContainText('下牌');
+      await page.keyboard.press('F2');
+      await expect(page.getByTestId('clock-recent')).toContainText('下牌了（暂离中直接下牌）');
+      expect(sent.slice(before)).toEqual([{ url: '/api/clockroom/technicians/990005/state', body: { action: 'sign_out' } }]);
+
+      // 今天的休假：F6 取消（回到未上牌）；F10 休假中也能停牌（问原因，Esc 不停）
+      await pickTech(page, 'X96', 990006);
+      await expect(page.getByTestId('clock-acts')).toContainText('取消休假');
+      await page.keyboard.press('F6');
+      await expect(page.getByTestId('clock-recent')).toContainText('取消了今天的休假');
+      expect(sent.at(-1)).toEqual({ url: '/api/clockroom/technicians/990006/state', body: { action: 'sign_out' } });
+      await page.keyboard.press('F10');
+      await expect(ask).toContainText('他在休假，停牌后回到未上牌');
+      await page.keyboard.press('Escape');
+
+      // 批过的休假单：钟房不能取消；详情里「去销假」、F6 问一句再去技师管理的休假名册
+      await pickTech(page, 'X97', 990007);
+      await expect(page.getByTestId('clock-detail-leave')).toContainText('2026-12-01 至 2026-12-09 · 年假');
+      await expect(page.getByTestId('clock-leave-revoke')).toHaveAttribute('href', '/crm/technicians/leaves');
+      await page.keyboard.press('F2');
+      await expect(page.getByText('X97 号的休假是批过的休假单，钟房不能取消')).toBeVisible();
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText('技师管理 → 休假名册');
+      await page.keyboard.press('Enter');
+      await expect(page).toHaveURL(/\/crm\/technicians\/leaves$/);
+      await expect(page.getByTestId('technician-admin')).toBeVisible();
+
+      // 休几天：自填原因、选不自动上牌（发的就是旧版的休假单接口）；休 1 天的原因太短被拦、写够了记成「类型：原因」
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('clock-desk')).toBeVisible();
+      await pickTech(page, 'X94', 990004);
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText('休几天');
+      await page.keyboard.type('3');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('哪一种假');
+      await page.keyboard.press('1');
+      await expect(ask).toContainText('原因');
+      await page.keyboard.insertText('回老家');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('休完以后自动上牌吗');
+      await page.keyboard.press('2');
+      await expect(page.getByTestId('clock-recent')).toContainText('休假 3 天（事假，休完不自动上牌）：回老家');
+      expect(sent.at(-1)).toMatchObject({ url: '/api/clockroom/technicians/990004/leave-days', body: { days: 3, leaveType: 'personal', reason: '回老家', autoReturn: false } });
+      expect(typeof sent.at(-1)!.body.clientKey).toBe('string');
+      await pickTech(page, 'X98', 990008);
+      const count = sent.length;
+      await page.keyboard.press('F6');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('2');
+      await page.keyboard.insertText('病');
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('原因至少写 2 个字')).toBeVisible();
+      expect(sent.length).toBe(count);
+      await page.keyboard.press('F6');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('2');
+      await page.keyboard.insertText('发烧');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('clock-recent')).toContainText('今天休假（病假）：发烧');
+      expect(sent.at(-1)).toMatchObject({ url: '/api/clockroom/technicians/990008/state', body: { action: 'leave', reason: '病假：发烧' } });
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      await expectFits(page);
+    } finally {
+      await techRestore(page, was);
+    }
+  });
+
+  test('真的做一遍：叫空闲的号 → 暂离中下牌 → 休 1 天写原因 → 休假中停牌、复牌 → 再休 1 天取消 → 休 2 天不自动上牌 → 去销假', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改技师状态，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    const was = await techOn(page);
+    const admin = await getJson<{ technicians: { techNo: string }[] }>(page, '/api/admin/technicians');
+    if (!admin.technicians.some((x) => x.techNo === TECH.techNo)) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'standard' });
+    const techOf = async () => (await getJson<ClockroomBoard>(page, '/api/clockroom')).technicians.find((t) => t.techNo === TECH.techNo)!;
+    const eventsOf = async () => (await getJson<ClockEvent[]>(page, '/api/clockroom/events')).filter((e) => e.techNo === TECH.techNo);
+    await r97Reset(page, await techOf());
+    const t0 = Date.now() - 5_000;
+    try {
+      const t = await techOf();
+      await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'sign_in' });
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('clock-desk')).toBeVisible();
+      const recent = page.getByTestId('clock-recent');
+      const ask = page.getByTestId('clock-ask');
+
+      // 叫空闲的号：记一条手动叫号（主播报终端念）
+      await pickTech(page, TECH.techNo, t.id);
+      await page.keyboard.press('F5');
+      await expect(recent).toContainText(`已叫：${TECH.techNo} 号`);
+      await expect.poll(async () => (await getJson<ClockroomBoard>(page, '/api/clockroom')).calls.some((c) => c.technicianId === t.id && c.kind === 'manual' && Date.parse(c.at) >= t0)).toBe(true);
+
+      // 暂离中直接下牌
+      await page.keyboard.press('F3');
+      await expect(ask).toContainText('为什么暂离');
+      await page.keyboard.press('Enter');
+      await expect.poll(async () => (await techOf()).state).toBe('rest');
+      await page.keyboard.press('F2');
+      await expect(recent).toContainText('下牌了（暂离中直接下牌）');
+      await expect.poll(async () => (await techOf()).state).toBe('off');
+
+      // 休 1 天、自填原因：记成「事假：原因」
+      await page.keyboard.press('F6');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('1');
+      await page.keyboard.insertText('E2E家里有事');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('今天休假（事假）：E2E家里有事');
+      await expect.poll(async () => (await techOf()).state).toBe('leave');
+      await expect.poll(async () => (await eventsOf()).some((e) => e.kind === 'leave' && e.text === '事假：E2E家里有事')).toBe(true);
+
+      // 休假中停牌（回到未上牌）、再按两次 F10 复牌
+      await page.keyboard.press('F10');
+      await expect(ask).toContainText('他在休假');
+      await page.keyboard.insertText('E2E休假中停牌');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('停牌了（E2E休假中停牌）');
+      await expect.poll(async () => (await techOf()).suspendedAt).not.toBeNull();
+      expect((await techOf()).state).toBe('off');
+      await page.keyboard.press('F10');
+      await expect(page.getByText('再按一次 F10 确认')).toBeVisible();
+      await page.keyboard.press('F10');
+      await expect(recent).toContainText('复牌了');
+      await expect.poll(async () => (await techOf()).suspendedAt).toBeNull();
+
+      // 再休 1 天（原因空着记类型），F6 取消休假：回到未上牌
+      await page.keyboard.press('F6');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('3');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('今天休假（调休）');
+      await expect.poll(async () => (await techOf()).state).toBe('leave');
+      await page.keyboard.press('F6');
+      await expect(recent).toContainText('取消了今天的休假');
+      await expect.poll(async () => (await techOf()).state).toBe('off');
+      await expect.poll(async () => (await eventsOf()).some((e) => e.kind === 'sign_out' && e.text.startsWith('取消休假'))).toBe(true);
+
+      // 休 2 天、自填原因、不自动上牌：记成休假单（店主有名册权限，直接批准）；F6 问一句、去技师管理销假
+      await page.keyboard.press('F6');
+      await page.keyboard.type('2');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('4');
+      await page.keyboard.insertText('E2E回老家');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('2');
+      await expect(recent).toContainText('休假 2 天（年假，休完不自动上牌）：E2E回老家');
+      await expect.poll(async () => (await techOf()).approvedLeave?.leaveType ?? null).toBe('annual');
+      const leaveId = (await techOf()).approvedLeave!.id;
+      const leave = (await getJson<TechLeave[]>(page, '/api/technician-admin/leaves?status=approved')).find((l) => l.id === leaveId)!;
+      expect([leave.days, leave.reason]).toEqual([2, 'E2E回老家']);
+      await expect(page.getByTestId('clock-leave-revoke')).toBeVisible();
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText('去技师管理销假');
+      await page.keyboard.press('Enter');
+      await expect(page).toHaveURL(/\/crm\/technicians\/leaves$/);
+      await page.getByTestId('tech-leaves-filter-approved').click();
+      await expect(page.getByTestId(`tech-leave-cancel-${leaveId}`)).toBeVisible();
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await r97Reset(page, await techOf());
+      await techRestore(page, was);
+    }
+  });
+});
+
+/** R97 收拾：批过的休假单销假、停牌的复牌，再下牌（未上牌） */
+async function r97Reset(page: Page, t: BoardTechnician) {
+  if (t.approvedLeave) await send(page, 'post', `/api/technician-admin/leaves/${t.approvedLeave.id}/cancel`, { reason: 'E2E 收拾' });
+  if (t.suspendedAt) await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'resume', clientKey: randomUUID() });
+  const now = (await getJson<ClockroomBoard>(page, '/api/clockroom')).technicians.find((x) => x.id === t.id)!;
+  if (now.state !== 'off') await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'sign_out' });
+}
 
 const CLOCK_ITEM = { name: 'E2E前端线钟房足疗', category: 'E2E前端线', price: 8800, durationMinutes: 60, technicianRequired: true };
 const CLOCK_TECH = { techNo: 'R96', name: 'E2E 前端线钟房乙', gender: 'male' as const };
