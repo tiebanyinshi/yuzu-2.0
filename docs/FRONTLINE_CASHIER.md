@@ -2,7 +2,8 @@
 
 这一页是前端线（规矩见 [`FRONTLINE.md`](FRONTLINE.md)）按「收银员工作台」demo 整页重做的收银台：左边是同组手牌，中间是消费明细，右边是预结小票；底部左边是命令栏和一排 F 键，右边是结账区。买单、收款、找零都在这一页就地做完，不弹对话框。只换页面：接口、结账、余额和规则照旧是柚子那一套。
 
-- **地址**：新版 `/crm/new/cashier`（侧栏最下面「新版」一栏的「收银台（新版）」）。旧版在原地址 `/crm/cashier`，一点没动；新版页头的「旧版收银台」点回去。
+- **8.3.21 起换到原地址**（[`FRONTLINE_MERGE.md`](FRONTLINE_MERGE.md)，发卡台与收银台一起换：发卡台去掉的在店改票种、收退押金、明细转手牌、F9 进收款由收银台做）：新版在 `/crm/cashier`（主导航「收银台」进，`/crm/new/cashier` 带着查询参数跳过来），旧版搬到 `/crm/cashier-old`（新版页头「旧版收银台」进），留两周；进入权限照原入口（「查看在店手牌与手牌账单」）。旧版的两页之间互跳只去对方的旧版（旧版收银台里点「去发卡台」还是旧版发卡台）。下面一条是换过去以前的样子。
+- **地址**（换过去以前）：新版 `/crm/new/cashier`（侧栏最下面「新版」一栏的「收银台（新版）」）。旧版在原地址 `/crm/cashier`，一点没动；新版页头的「旧版收银台」点回去。
 - **对照的版本**：8.3.0，基于 main@e0e23a33。
 - **页面代码**：`src/client/features/frontline/` 里的 `CashierDeskPage.tsx`、`CashierDeskBill.tsx`、`CashierDeskFooter.tsx`、`CashierDeskSide.tsx`、`CashierLineOps.tsx`、`cashierDeskActions.ts`、`cashierDeskModel.ts`；认刷卡的那一段在 `cashierDeskCard.ts`（共用部件是 `deskCard.ts`）。
 - **还没有接口的功能**：清单在 [`FRONTLINE_CASHIER_API.md`](FRONTLINE_CASHIER_API.md)。

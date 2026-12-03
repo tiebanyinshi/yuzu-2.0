@@ -1,6 +1,6 @@
-// 前端线 8.3.0 · 收银台（新版，docs/FRONTLINE.md）：新地址 /crm/new/cashier，旧版照旧在 /crm/cashier。
-//   ① 新地址能打开，三栏（团队手牌、消费明细、小票）、命令栏、结账区都在；侧栏最下面「新版」一栏的「收银台（新版）」能进，
-//      页头能跳去另外两页新版，「旧版收银台」回原地址、原地址还是旧页面；没有前台权限的账号进不去；
+// 前端线 8.3.0 · 收银台（新版，docs/FRONTLINE.md）：8.3.21 起新版换到原地址 /crm/cashier（/crm/new/cashier 跳过来），旧版在 /crm/cashier-old。
+//   ① 原地址能打开，三栏（团队手牌、消费明细、小票）、命令栏、结账区都在；侧栏「新版」一栏不再列，
+//      页头能跳去另外两页新版，「旧版收银台」去 -old、那里还是旧页面；没有前台权限的账号进不去；
 //   ② 只读的操作：敲牌号回车打开一张在店手牌，应收是关键金额（[data-money="key"]）；F4 / F3 就地问一句、Esc 一层层退；
 //      F2 促销还没有接口，提示「暂未开放」；「/」敲命令；没打开手牌按 F12、敲库里没有的牌号各有一句提示；
 //   ③ 完整流程（会结账，只在宽度 ≥ 1280 的项目里跑；扫码通道在这一页固定成开着）：自己发一张牌、挂一笔 → 敲牌号 → F12 → 人民币现金收刚好 → 已结清、手牌释放；
@@ -33,7 +33,8 @@ const PASSWORD = 'yuzu2026';
  * 原来按 40 毫秒敲牌号，页面画得快的时候会被当成刷卡（后两个字被拦下、回车读成一张卡），所以人手敲按 90 毫秒
  */
 const HAND_DELAY = 90;
-const NEW_URL = '/crm/new/cashier';
+// 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），旧版在 /crm/cashier-old
+const NEW_URL = '/crm/cashier';
 
 /** 三台目标设备的四个尺寸（docs/DEVICES.md） */
 const DEVICES = [
@@ -50,22 +51,6 @@ async function login(page: Page, username: string) {
   await page.getByRole('button', { name: '登录' }).click();
   await passPortal(page);
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-/**
- * 侧栏最下面「新版」一栏里的入口（前端线自己的部件，不在导航的入口表里、不带 data-nav-item，e2e/nav.ts 找不到，按 testid 点）。
- * 「新版」一栏按侧栏实际剩下的高度列几个（frontlineNavFit.ts），放不下从后面少起，可能一个都不列。看不到就先展开侧栏。
- */
-async function railEntry(page: Page, key: 'frontdesk' | 'cashier' | 'order') {
-  const rail = page.getByRole('navigation', { name: '主导航', exact: true });
-  const entry = rail.getByTestId(`frontline-nav-${key}`);
-  await expect(entry).toBeAttached();
-  if (!(await entry.isVisible())) {
-    await rail.getByTestId('nav-mode-toggle').click();
-    await expect(rail).toHaveAttribute('data-mode', 'expanded');
-  }
-  await expect(entry).toBeVisible();
-  return entry;
 }
 
 async function getJson<T>(page: Page, url: string): Promise<T> {
@@ -166,7 +151,7 @@ async function openDevice(browser: Browser, baseURL: string, d: (typeof DEVICES)
 }
 
 test.describe('前端线 · 收银台（新版）', () => {
-  test('新地址能打开：团队手牌、消费明细、小票三栏和底部的命令栏、结账区都在；没打开手牌时结账按钮是灰的', async ({ page }) => {
+  test('原地址能打开：团队手牌、消费明细、小票三栏和底部的命令栏、结账区都在；没打开手牌时结账按钮是灰的', async ({ page }) => {
     await login(page, 'linlan');
     await openDesk(page);
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
@@ -181,42 +166,45 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expectFits(page);
   });
 
-  test('侧栏最下面「新版」一栏的「收银台（新版）」能进；页头能跳去新版发卡台再跳回来；「旧版收银台」回到原地址，原地址还是旧页面', async ({ page }) => {
+  test('换到原地址：/crm/new/cashier 跳过来，侧栏「新版」一栏不再列；页头能跳去发卡台再跳回来；「旧版收银台」去 -old，那里还是旧页面', async ({ page }) => {
     await login(page, 'linlan');
-    const entry = await railEntry(page, 'cashier');
-    await expect(entry).toHaveAccessibleName('收银台（新版）');
-    await entry.click();
+    await page.goto('/crm/new/cashier');
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('cashier-desk')).toBeVisible();
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-cashier')).toHaveCount(0);
 
-    // 页头「新版」互跳：列的是另外几页（不含当前这一页），点了去新版发卡台，再从那边跳回来
+    // 页头「新版」互跳：列的是另外几页（不含当前这一页），点了去发卡台（也换到了原地址），再从那边跳回来
     const links = page.getByTestId('frontline-links');
     await expect(links.getByTestId('frontline-link-cashier')).toHaveCount(0);
     await links.getByTestId('frontline-link-frontdesk').click();
-    await expect(page).toHaveURL(/\/crm\/new\/frontdesk$/);
+    await expect(page).toHaveURL(/\/crm\/frontdesk$/);
     await expect(page.getByTestId('issue-desk')).toBeVisible();
     await page.getByTestId('frontline-links').getByTestId('frontline-link-cashier').click();
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('cashier-desk')).toBeVisible();
 
+    await expect(page.getByTestId('cashier-old')).toHaveAttribute('href', '/crm/cashier-old');
     await page.getByTestId('cashier-old').click();
-    await expect(page).toHaveURL(/\/crm\/cashier$/);
+    await expect(page).toHaveURL(/\/crm\/cashier-old$/);
     // 旧版收银台：「牌号快检」输入框与「待结账」清单的入口都在，没有新版的根节点
     await expect(page.getByRole('textbox', { name: '牌号快检' })).toBeVisible();
     await expect(page.getByTestId('open-queue')).toBeVisible();
     await expect(page.getByTestId('cashier-desk')).toHaveCount(0);
   });
 
-  test('没有前台权限的账号（物资经办）直接打开新地址：进不去，被带回去，侧栏也没有这个入口', async ({ page }) => {
+  test('没有前台权限的账号（物资经办）直接打开原地址、-old、/crm/new/cashier：都进不去，被带回去，侧栏也没有这个入口', async ({ page }) => {
     // 这个账号的首页不在门店导航里，直接用接口登录再开页面
     const res = await page.request.post('/api/auth/login', { data: { username: 'lixiao', password: PASSWORD } });
     expect(res.ok(), await res.text()).toBe(true);
     const me = (await res.json()) as { permissions: string[] };
     test.skip(me.permissions.includes('frontdesk.read'), '演示账号 lixiao 的权限和预期的不一样（应该没有前台权限）');
 
-    await page.goto(NEW_URL);
-    await expect(page).not.toHaveURL(/\/crm\/new\//);
+    for (const path of [NEW_URL, `${NEW_URL}-old`, '/crm/new/cashier']) {
+      await page.goto(path);
+      await expect(page, path).not.toHaveURL(/\/crm\/(new\/)?cashier(-old)?(\?|$)/);
+    }
     await expect(page.getByTestId('cashier-desk')).toHaveCount(0);
+    await expect(page.getByTestId('open-queue')).toHaveCount(0);
     await expect(page.getByTestId('frontline-nav-cashier')).toHaveCount(0);
   });
 
