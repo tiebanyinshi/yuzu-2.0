@@ -17,7 +17,9 @@
 import { randomUUID } from 'node:crypto';
 import { expect, request, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
 import { DEFAULT_OUTLET_GROUPS, type DiningAdmin, type DiningMenu, type MenuDish, type TableSessionDetail, type TablesAdmin, type TablesBoard } from '../src/shared/dining';
+import type { CheckoutDetail } from '../src/shared/checkout';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
+import { formatYuan } from '../src/shared/money';
 import { DEMO_PASSWORD } from '../src/server/seed';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
@@ -27,11 +29,14 @@ const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
 const NEW_URL = '/crm/new/tables';
 const T1 = 'E2E前端线T1';
 const C1 = 'E2E前端线C1';
+/** 照旧版补的（8.3.24）：合并结账要第二张同一结账方式的桌；低消补足、返台也用它 */
+const C2 = 'E2E前端线C2';
 /** 主流程专用的菜：不用选做法、规格，按价目计价，不设售卖时段、档口时段，挂专用档口、归餐厅 */
 const DISH = { name: 'E2E前端线桌台炒饭', category: 'E2E 前端线', price: 3800, station: 'E2E 前端线桌台档口' } as const;
 const DEF = [
   { name: T1, area: '散桌', seats: 4 },
   { name: C1, area: '休闲水吧区', seats: 2 },
+  { name: C2, area: '休闲水吧区', seats: 2 },
 ];
 const SIZES = [
   { width: 1920, height: 1080 },
@@ -156,9 +161,10 @@ async function setUp(page: Page, ctx: Ctx): Promise<string> {
   const have = (await getJson<TablesAdmin>(page, '/api/admin/dining/tables')).tables;
   for (const [i, d] of DEF.entries()) {
     const t = have.find((x) => x.name === d.name);
-    const body = { ...d, sortOrder: 9101 + i, active: true };
+    // 不设低消、不收服务费（8.3.24 起核对结账金额：上次没收拾干净的低消也在这里改回去）
+    const body = { ...d, sortOrder: 9101 + i, active: true, minSpend: 0, serviceFeeBp: 0 };
     if (!t) await send(page, 'post', '/api/admin/dining/tables', body);
-    else if (!t.active || t.area !== d.area || t.seats !== d.seats) await send(page, 'put', `/api/admin/dining/tables/${t.id}`, body);
+    else if (!t.active || t.area !== d.area || t.seats !== d.seats || (t.minSpend ?? 0) !== 0 || t.serviceFeeBp !== 0) await send(page, 'put', `/api/admin/dining/tables/${t.id}`, body);
   }
   await cleanTables(page);
   const board = await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board');
@@ -169,14 +175,30 @@ async function setUp(page: Page, ctx: Ctx): Promise<string> {
   return tag.code;
 }
 
+/**
+ * 专用桌上转了挂账的单（cleanTables 看不到，挂账的单又不能撤台）：返台回到原来的桌，再照常退菜、撤台。
+ * 返台要低消没够，所以在把低消改回 0 之前做
+ */
+async function unpark(page: Page) {
+  const { parked } = await getJson<{ parked: { id: number; tableName: string }[] }>(page, '/api/dining/tables/parked');
+  for (const p of parked.filter((x) => DEF.some((d) => d.name === x.tableName))) {
+    await cleanTables(page);
+    await send(page, 'post', `/api/dining/tables/sessions/${p.id}/return`, { clientKey: randomUUID(), reason: 'E2E 收拾' });
+  }
+}
+
 async function tearDown(page: Page, ctx: Ctx) {
+  await cleanTables(page);
+  await unpark(page);
   for (const id of ctx.checkouts) {
+    // 用例里已经反结账的（结账记录里反结账、返台补低消同一笔反结账）不再反结账
+    if ((await getJson<{ status: string }>(page, `/api/frontdesk/checkouts/${id}`)).status === 'voided') continue;
     await cleanTables(page);
     await send(page, 'post', `/api/frontdesk/checkouts/${id}/void`, { reason: 'E2E 收拾' });
   }
   await cleanTables(page);
   for (const t of (await getJson<TablesAdmin>(page, '/api/admin/dining/tables')).tables.filter((x) => x.active && DEF.some((d) => d.name === x.name))) {
-    await send(page, 'put', `/api/admin/dining/tables/${t.id}`, { name: t.name, area: t.area, seats: t.seats, sortOrder: t.sortOrder, active: false });
+    await send(page, 'put', `/api/admin/dining/tables/${t.id}`, { name: t.name, area: t.area, seats: t.seats, sortOrder: t.sortOrder, active: false, minSpend: 0 });
   }
   for (const id of ctx.visits) {
     const v = await getJson<VisitDetail>(page, `/api/frontdesk/visits/${id}`);
@@ -468,6 +490,370 @@ test.describe('前端线 · 桌台（新版）· 刷卡', () => {
     } finally {
       await unbindAll(page);
       await tearDown(page, ctx);
+    }
+  });
+});
+
+// ───────────── 8.3.24 照旧版补的（docs/FRONTLINE_TABLES.md 第 7 节） ─────────────
+
+/** 「结果待确认」本机记录（frontdesk/pending.tsx 的 STORAGE_KEY）：只读用例放一笔假的进去，看这一页认不认得 */
+const PENDING_KEY = 'yuzu.frontdeskPending.v1';
+/** 假的桌台、开台编号：库里没有，横幅「去处理」带过来照样认（只查回、不重提，查不到也不会动库） */
+const FAKE_TABLE = 987654301;
+const FAKE_SESSION = 987654302;
+/** 在用餐的桌（看板色标）：待点菜、用餐中、待催 */
+const BUSY = /^(open|eat|late)$/;
+
+/** 收款要在班次里（店里要求先开班时）：没开班就临时开一个；返回收尾时调的交班（只交自己临时开的，按应有现金交） */
+async function tempShift(page: Page) {
+  const res = await page.request.post('/api/shifts', { data: { openingCash: 0 } });
+  expect([200, 409], await res.text()).toContain(res.status());
+  const opened = res.status() === 200;
+  return async () => {
+    if (!opened) return;
+    const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
+    if (!shift) return;
+    const expected = shift.summary.cash.expected;
+    const closed = await page.request.post(`/api/shifts/${shift.id}/close`, { data: { countedCash: expected, expectedCash: expected, note: 'E2E：前端线桌台照旧版补的用例临时开的班' } });
+    expect(closed.ok(), await closed.text()).toBe(true);
+  };
+}
+
+const tableIdOf = async (page: Page, name: string) => (await getJson<TablesBoard>(page, '/api/dining/tables')).tables.find((t) => t.name === name)!.id;
+
+/** 接口开台（这几条核对的是 F8 之后的事，开台本身主流程已经核过） */
+async function openVia(page: Page, name: string, extra: { memberId?: number } = {}) {
+  return send<TableSessionDetail>(page, 'post', '/api/dining/tables/open', { clientKey: randomUUID(), tableId: await tableIdOf(page, name), guests: 2, guestLabel: 'E2E 照旧版', ...extra });
+}
+
+/** 接口点菜（照点单页下单） */
+async function orderVia(page: Page, sessionId: number, dish: MenuDish, quantity = 1) {
+  await send(page, 'post', `/api/dining/tables/sessions/${sessionId}/orders`, { clientKey: randomUUID(), lines: [{ itemId: dish.id, quantity }], expectedTotal: dish.price * quantity });
+}
+
+/** 结账成功的记下来（收尾反结账）；返回等下一笔结账的结果 */
+function watchCheckouts(page: Page, ctx: Ctx) {
+  page.on('response', async (r) => {
+    if (r.request().method() === 'POST' && r.url().endsWith('/api/dining/tables/checkout') && r.ok()) ctx.checkouts.push(((await r.json()) as { id: number }).id);
+  });
+}
+const nextCheckout = (page: Page) =>
+  page
+    .waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/dining/tables/checkout'))
+    .then(async (r) => {
+      expect(r.ok(), `结账 → ${r.status()} ${await r.text()}`).toBe(true);
+      return (await r.json()) as CheckoutDetail;
+    });
+
+/** F8 更多，点名字是 label 的那一项（按钮的名字是「序号 + 名称 + 说明」） */
+async function more(page: Page, label: RegExp) {
+  await page.keyboard.press('F8');
+  await page.getByTestId('ask-panel').getByRole('button', { name: label }).click();
+}
+const pick = (page: Page, label: RegExp) => page.getByTestId('ask-panel').getByRole('button', { name: label }).click();
+
+test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.24）', () => {
+  test('只读：页头「结账记录」、没选桌按 F8 有结账记录；横幅「去处理」带来的五类结果待确认都认得', async ({ page }) => {
+    await login(page, 'linlan');
+    await page.goto(NEW_URL);
+    await expect(page.getByTestId('tables-desk')).toBeVisible();
+    await expect(page.getByTestId('tables-title')).toHaveText(/^桌台(账单)?$/);
+    // 页头「结账记录」：柚子现成的结账记录（补打、反结账、退款单），Esc 关掉
+    await page.getByTestId('tables-records').click();
+    await expect(page.getByRole('dialog')).toContainText('结账记录');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    // 没选桌按 F8：挂账中的单（有的话）、结账记录
+    await page.getByTestId('tables-input').focus();
+    await page.keyboard.press('F8');
+    await expect(page.getByTestId('ask-panel')).toContainText('结账记录');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+
+    // 横幅「去处理」带过来、已经处理完的：说一句，参数去掉
+    await page.goto(`${NEW_URL}?resume=table_open&t=${FAKE_TABLE}`);
+    await expect(page.getByText('这一笔结果待确认已经处理完了').first()).toBeVisible();
+    await expect(page).toHaveURL(/\/crm\/new\/tables$/);
+
+    // 五类各放一笔假的（桌、开台都不在看板上）：带 ?resume= 进来，右下打开那一笔，参数去掉
+    const kinds = [
+      { type: 'table_open', q: `t=${FAKE_TABLE}`, rec: { tableId: FAKE_TABLE, url: '/api/dining/tables/open' } },
+      { type: 'table_state', q: `t=${FAKE_TABLE}`, rec: { tableId: FAKE_TABLE, url: `/api/dining/tables/${FAKE_TABLE}/clear` } },
+      { type: 'table_merge', q: `s=${FAKE_SESSION}`, rec: { sessionIds: [FAKE_SESSION], url: `/api/dining/tables/sessions/${FAKE_SESSION}/merge` } },
+      { type: 'table_checkout', q: `s=${FAKE_SESSION}`, rec: { sessionIds: [FAKE_SESSION], url: '/api/dining/tables/checkout' } },
+      { type: 'table_return', q: `s=${FAKE_SESSION}`, rec: { sessionIds: [FAKE_SESSION], url: `/api/dining/tables/sessions/${FAKE_SESSION}/return` } },
+    ] as const;
+    try {
+      for (const k of kinds) {
+        const summary = `E2E 假的一笔 ${k.type}`;
+        const op = { key: randomUUID(), type: k.type, body: {}, visitId: null, tagCodes: ['桌 E2E假桌'], summary, amount: null, staffName: 'E2E', createdAt: new Date().toISOString(), ...k.rec };
+        await page.evaluate(([key, v]) => localStorage.setItem(key, v), [PENDING_KEY, JSON.stringify([op])] as const);
+        await page.goto(`${NEW_URL}?resume=${k.type}&${k.q}`);
+        await expect(page.getByTestId('tables-pending'), k.type).toContainText(summary);
+        await expect(page).toHaveURL(/\/crm\/new\/tables$/);
+      }
+    } finally {
+      await page.evaluate((key) => localStorage.removeItem(key), PENDING_KEY);
+    }
+  });
+
+  test('结 ¥0、结账单反结账；桌台点单关着时页头写「桌台账单」', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台、结账、反结账，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    watchCheckouts(page, ctx);
+    const closeShift = await tempShift(page);
+    try {
+      await setUp(page, ctx);
+      // 桌台点单关着（照旧版的「桌台账单」）：页头跟着改
+      await send(page, 'put', '/api/admin/dining/rules', { tablesEnabled: false });
+      try {
+        await page.goto(NEW_URL);
+        await expect(page.getByTestId('tables-title')).toHaveText('桌台账单');
+        await expect(page.getByTestId('tables-off')).toBeVisible();
+      } finally {
+        await send(page, 'put', '/api/admin/dining/rules', { tablesEnabled: true });
+      }
+
+      await openVia(page, C2);
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`tables-tile-${C2}`)).toHaveAttribute('data-state', 'open');
+      await typeEnter(page, C2);
+      await more(page, /^1\s*结账/);
+      await expect(page.getByTestId('tables-ask')).toContainText('还没点菜');
+      const done = nextCheckout(page);
+      await pick(page, /结 ¥0\.00/);
+      const co = await done;
+      expect(co.totalAmount).toBe(0);
+      expect(co.payments).toHaveLength(0);
+      await expect(page.getByTestId('tables-recent')).toContainText(`${C2} 已结账 ¥0.00（不用收钱）`);
+
+      // 待清台的桌 F8「结账单」：打开刚结的那张，反结账
+      await expect(page.getByTestId(`tables-tile-${C2}`)).toHaveAttribute('data-state', 'dirty', { timeout: 15_000 });
+      await typeEnter(page, C2);
+      await more(page, /结账单（补打、反结账）/);
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText(co.checkoutNo);
+      await dialog.getByTestId('checkout-void').click();
+      await dialog.getByLabel('反结账原因').fill('E2E 照旧版补的');
+      await dialog.getByTestId('checkout-void-confirm').click();
+      await expect.poll(async () => (await getJson<CheckoutDetail>(page, `/api/frontdesk/checkouts/${co.id}`)).status, { timeout: 15_000 }).toBe('voided');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      await expect(page.getByTestId(`tables-tile-${C2}`)).toHaveAttribute('data-state', 'open', { timeout: 15_000 });
+    } finally {
+      await tearDown(page, ctx);
+      await closeShift();
+    }
+  });
+
+  test('合并结账两桌一张单；拼台的另一张单单独结；单道菜标记；看小票', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台、点单、结账，只在门店电脑尺寸跑一次');
+    test.setTimeout(150_000);
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    watchCheckouts(page, ctx);
+    const closeShift = await tempShift(page);
+    try {
+      await setUp(page, ctx);
+      const dish = await ensureDish(page, ctx);
+      const recent = page.getByTestId('tables-recent');
+
+      // 单道菜标记：两道还没做的，等叫、加急、打包，整单等叫（只是标记，不动金额）
+      const s1 = await openVia(page, C1);
+      await orderVia(page, s1.id, dish);
+      await orderVia(page, s1.id, dish);
+      await page.goto(NEW_URL);
+      await typeEnter(page, C1);
+      await expect(page.getByTestId(`tables-line-${dish.name}`)).toHaveCount(2, { timeout: 25_000 });
+      const flags = async () => (await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s1.id}`)).pending.map((p) => ({ hold: !!p.hold, urgent: !!p.urgent, takeaway: !!p.takeaway }));
+      await more(page, /这道菜的标记/);
+      await pick(page, /^\d\s*等叫/);
+      await expect(recent).toContainText(`${dish.name} 等叫`);
+      await expect.poll(async () => (await flags()).filter((f) => f.hold).length).toBe(1);
+      await more(page, /这道菜的标记/);
+      await pick(page, /^\d\s*加急/);
+      await expect.poll(async () => (await flags()).filter((f) => f.urgent).length).toBe(1);
+      await more(page, /这道菜的标记/);
+      await pick(page, /^\d\s*打包/);
+      await expect.poll(async () => (await flags()).filter((f) => f.takeaway).length).toBe(1);
+      await more(page, /这道菜的标记/);
+      await pick(page, /整单等叫/);
+      await expect(recent).toContainText('整单等叫');
+      await expect.poll(async () => (await flags()).every((f) => f.hold)).toBe(true);
+      expect((await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s1.id}`)).amount, '标记不动金额').toBe(dish.price * 2);
+
+      // 看小票：右栏的点菜单，Esc 关掉
+      await more(page, /看小票/);
+      await expect(page.getByTestId('tables-receipt')).toBeVisible();
+      await expect(page.getByTestId('tables-receipt')).toContainText(dish.name);
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('tables-receipt')).toHaveCount(0);
+
+      // 合并结账：C1（两道）+ C2（一道）一张结账单，人民币现金
+      const s2 = await openVia(page, C2);
+      await orderVia(page, s2.id, dish);
+      await expect(page.getByTestId(`tables-tile-${C2}`)).toHaveAttribute('data-state', BUSY, { timeout: 25_000 });
+      await typeEnter(page, C1);
+      await more(page, /合并结账/);
+      await expect(page.getByTestId('tables-ask')).toContainText(`合并结账 · ${C1}`);
+      await typeEnter(page, C2);
+      await expect(page.getByTestId('tables-ask')).toContainText(`结账 · ${C1} + ${C2}`);
+      const merged = nextCheckout(page);
+      await pick(page, /人民币现金/);
+      const m = await merged;
+      expect(m.totalAmount).toBe(dish.price * 3);
+      expect(m.bills.map((b) => b.tableSessionId).sort()).toEqual([s1.id, s2.id].sort());
+      expect(m.payments.map((p) => [p.method, p.amount])).toEqual([['cash', dish.price * 3]]);
+      await expect(recent).toContainText(`${C1} + ${C2} 已结账 ${formatYuan(dish.price * 3)}`);
+
+      // 拼台：两桌收拾好，C1 再开一桌、拼一张单，在拼的那张上点、单独结
+      await cleanTables(page);
+      const host = await openVia(page, C1);
+      await orderVia(page, host.id, dish);
+      await expect(page.getByTestId(`tables-tile-${C1}`)).toHaveAttribute('data-state', BUSY, { timeout: 25_000 });
+      await typeEnter(page, C1);
+      await more(page, /^\d\s*拼台/);
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText(`${C1} 已拼台`);
+      await expect(page.getByTestId('tables-bills')).toBeVisible();
+      const shared = (await getJson<TablesBoard>(page, '/api/dining/tables')).tables.find((t) => t.name === C1)!.shared![0]!;
+      await orderVia(page, shared.id, dish);
+      await expect(page.getByTestId('tables-detail').getByTestId(`tables-line-${dish.name}`)).toHaveCount(1, { timeout: 25_000 });
+      await more(page, /^1\s*结账/);
+      const one = nextCheckout(page);
+      await pick(page, /人民币现金/);
+      const c = await one;
+      expect(c.totalAmount).toBe(dish.price);
+      expect(c.bills.map((b) => b.tableSessionId)).toEqual([shared.id]);
+      // 主单照旧在用餐
+      expect((await sessionOf(page, C1))?.id).toBe(host.id);
+    } finally {
+      await tearDown(page, ctx);
+      await closeShift();
+    }
+  });
+
+  test('低消补足一起收 → 返台（同一笔反结账）→ 转挂账 → 从挂账中返台', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改低消、结账、返台，只在门店电脑尺寸跑一次');
+    test.setTimeout(150_000);
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    watchCheckouts(page, ctx);
+    const closeShift = await tempShift(page);
+    try {
+      await setUp(page, ctx);
+      const dish = await ensureDish(page, ctx);
+      const t = (await getJson<TablesAdmin>(page, '/api/admin/dining/tables')).tables.find((x) => x.name === C2)!;
+      await send(page, 'put', `/api/admin/dining/tables/${t.id}`, { name: t.name, area: t.area, seats: t.seats, sortOrder: t.sortOrder, active: true, minSpend: 10000 });
+      const s = await openVia(page, C2);
+      await orderVia(page, s.id, dish);
+      await page.goto(NEW_URL);
+      const ask = page.getByTestId('tables-ask');
+      const recent = page.getByTestId('tables-recent');
+      await typeEnter(page, C2);
+      await expect(page.getByTestId(`tables-line-${dish.name}`)).toBeVisible({ timeout: 25_000 });
+
+      // 低消 ¥100、点了 ¥38：问补足；补足一起收 ¥100
+      await more(page, /^1\s*结账/);
+      await expect(ask).toContainText(`没到低消，差 ${formatYuan(10000 - dish.price)}`);
+      await expect(ask).toContainText(`${C2}：菜 ${formatYuan(dish.price)} · 低消 ¥100.00，还差 ${formatYuan(10000 - dish.price)}`);
+      await pick(page, /补足低消一起收/);
+      await expect(ask).toContainText('含低消补足');
+      const done = nextCheckout(page);
+      await pick(page, /人民币现金/);
+      const co = await done;
+      expect(co.totalAmount).toBe(10000);
+      expect(co.payments.map((p) => [p.method, p.amount])).toEqual([['cash', 10000]]);
+      await expect(recent).toContainText(`${C2} 已结账 ¥100.00`);
+
+      // 待清台的桌返台：同一笔反结账那张结账单，桌回到用餐中
+      await expect(page.getByTestId(`tables-tile-${C2}`)).toHaveAttribute('data-state', 'dirty', { timeout: 15_000 });
+      await typeEnter(page, C2);
+      await more(page, /返台补低消/);
+      await expect(ask).toContainText(`结账单 ${co.checkoutNo}`);
+      await page.keyboard.press('1');
+      await expect(recent).toContainText(`${C2} 已返台`);
+      await expect(recent).toContainText(`结账单 ${co.checkoutNo} 已反结账`);
+      expect((await getJson<CheckoutDetail>(page, `/api/frontdesk/checkouts/${co.id}`)).status).toBe('voided');
+      const back = await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`);
+      expect(back.status).toBe('open');
+      expect(back.amount, '低消补足那一行随反结账作废').toBe(dish.price);
+
+      // 转挂账：桌台空出来，单子在右栏「挂账中」
+      await expect(page.getByTestId(`tables-tile-${C2}`)).toHaveAttribute('data-state', BUSY, { timeout: 15_000 });
+      await more(page, /转挂账/);
+      await page.keyboard.press('1');
+      await expect(recent).toContainText(`${C2} 已转挂账`);
+      const row = page.getByTestId(`tables-parked-${s.sessionNo}`);
+      await expect(row).toBeVisible({ timeout: 15_000 });
+      await expect(row).toContainText(formatYuan(dish.price));
+      expect(await sessionOf(page, C2)).toBeNull();
+
+      // 从挂账中选这张单，F8 返台补低消：回到 C2
+      await row.click();
+      await expect(page.getByTestId('tables-detail')).toContainText('挂账中');
+      await more(page, /返台补低消/);
+      await page.keyboard.press('1');
+      await expect(recent).toContainText(`${C2} 已返台`);
+      await expect(row).toHaveCount(0, { timeout: 15_000 });
+      expect((await sessionOf(page, C2))?.id).toBe(s.id);
+    } finally {
+      await tearDown(page, ctx);
+      await closeShift();
+    }
+  });
+
+  test('用券：会员的券抵 ¥20，余下现金收', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会建会员、发券、结账，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    watchCheckouts(page, ctx);
+    const closeShift = await tempShift(page);
+    let memberId: number | null = null;
+    try {
+      await setUp(page, ctx);
+      const dish = await ensureDish(page, ctx);
+      // 专用的券（代金券 ¥20，留在库里下次沿用）发给一位新会员
+      const name = 'E2E前端线桌台券';
+      type Template = { id: number; name: string; active: boolean };
+      const template =
+        (await getJson<Template[]>(page, '/api/coupons/templates')).find((x) => x.name === name && x.active) ??
+        (await send<Template>(page, 'post', '/api/coupons/templates', { clientKey: randomUUID(), name, kind: 'cash', faceValue: 2000, validity: 'days', validDays: 7 }));
+      const member = await send<{ id: number }>(page, 'post', '/api/members', { name: `E2E 桌台券${String(Date.now()).slice(-6)}`, phone: `193${String(Date.now()).slice(-8)}`, gender: 'male' });
+      memberId = member.id;
+      await send(page, 'post', `/api/members/${member.id}/coupons`, { clientKey: randomUUID(), templateId: template.id, quantity: 1, reason: 'E2E 桌台用券' });
+      const s = await openVia(page, C1, { memberId: member.id });
+      await orderVia(page, s.id, dish);
+      await page.goto(NEW_URL);
+      await typeEnter(page, C1);
+      await expect(page.getByTestId(`tables-line-${dish.name}`)).toBeVisible({ timeout: 25_000 });
+      await more(page, /^1\s*结账/);
+      await pick(page, /用券/);
+      await expect(page.getByTestId('tables-ask')).toContainText(name);
+      // 券码可能是数字开头：敲序号再回车
+      await typeEnter(page, '1');
+      await expect(page.getByTestId('tables-ask')).toContainText(`还差 ${formatYuan(dish.price - 2000)}`);
+      const done = nextCheckout(page);
+      await pick(page, /人民币现金/);
+      const co = await done;
+      expect(co.totalAmount).toBe(dish.price);
+      expect(co.payments.map((p) => [p.method, p.amount]).sort()).toEqual([
+        ['cash', dish.price - 2000],
+        ['store_coupon', 2000],
+      ]);
+      await expect(page.getByTestId('tables-recent')).toContainText(`券「${name}」抵 ¥20.00`);
+    } finally {
+      await tearDown(page, ctx);
+      // 反结账退回来的券作废（会员留在库里）
+      if (memberId !== null) {
+        const { coupons } = await getJson<{ coupons: { id: number; state: string }[] }>(page, `/api/members/${memberId}/coupons`);
+        for (const c of coupons.filter((x) => x.state === 'available')) await send(page, 'post', `/api/coupons/${c.id}/void`, { reason: 'E2E 收拾' });
+      }
+      await closeShift();
     }
   });
 });
