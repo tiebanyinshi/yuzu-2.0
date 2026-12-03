@@ -1,5 +1,6 @@
-// 前端线第三波 · 泡池（新版，docs/FRONTLINE_POOL.md）：8.3.19 起新版换到原地址 /crm/pool（/crm/new/pool 跳过来），旧版在 /crm/pool-old。
-//   ① 新地址能打开：左边队的页签与排位表、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版泡池」去 /crm/pool-old；侧栏「新版」一栏不再列；
+// 前端线第三波 · 泡池（新版，docs/FRONTLINE_POOL.md）：8.3.19 起新版换到原地址 /crm/pool（/crm/new/pool 跳过来）；
+// 8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/pool-old 跳回原地址。
+//   ① 新地址能打开：左边队的页签与排位表、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」按钮、-old 跳回原地址；侧栏「新版」一栏不再列；
 //      敲一样都对不上的有提示；F9（等候）提示暂未开放；F2 提示在这一页没有用；
 //   ② 完整流程（会派钟、下钟，只在门店电脑跑）：自己建的技师类型「E2E前端线·男汤」「E2E前端线·女汤」、技师、价目表「泡池」分类的项目 →
 //      敲手牌 → 输首字母 → 不刷工牌直接回车 = 轮钟派给轮到的 → 点「刚刚」选中他按 F5 下钟 → 再开一单输工号 = 点钟 → 回车下钟；
@@ -23,7 +24,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-// 8.3.19 起新版换到原地址（docs/FRONTLINE_MERGE.md），旧版在 /crm/pool-old
+// 8.3.19 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/pool';
 const KIND_M = 'E2E前端线·男汤';
 const KIND_F = 'E2E前端线·女汤';
@@ -225,7 +226,7 @@ async function openMale(page: Page) {
 }
 
 test.describe('前端线 · 泡池（新版）', () => {
-  test('新地址能打开：三块都在、一排键、页头回旧版、侧栏有入口；对不上的有提示；等候暂未开放', async ({ page, isMobile }) => {
+  test('新地址能打开：三块都在、一排键、页头没有旧版按钮、-old 跳回原地址、侧栏有入口；对不上的有提示；等候暂未开放', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     const desk = page.getByTestId('pool-desk');
@@ -252,7 +253,7 @@ test.describe('前端线 · 泡池（新版）', () => {
     await expect(page.getByTestId('pool-input')).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(page.getByTestId('pool-title')).toHaveText('泡池 · 男汤');
-    await expect(page.getByTestId('pool-old')).toHaveAttribute('href', '/crm/pool-old');
+    await expect(page.getByTestId('pool-old')).toHaveCount(0);
     // 换过去了：侧栏「新版」一栏不再列，由主导航的「泡池」进
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-pool')).toHaveCount(0);
 
@@ -266,11 +267,10 @@ test.describe('前端线 · 泡池（新版）', () => {
     await expect(desk.locator('input')).toHaveCount(1);
     await expectFits(page);
 
-    // 旧版在 -old
-    await page.getByTestId('pool-old').click();
-    await expect(page).toHaveURL(/\/crm\/pool-old$/);
-    await expect(page.getByTestId('pool-page')).toBeVisible();
-    await expect(page.getByTestId('pool-desk')).toHaveCount(0);
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    await page.goto(`${NEW_URL}-old`);
+    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
+    await expect(page.getByTestId('pool-desk')).toBeVisible();
   });
 
   test('完整流程：手牌 → 首字母 → 回车轮钟派给轮到的 → 下钟；输工号点钟；女宾手牌在男汤先问一句', async ({ page }, testInfo) => {

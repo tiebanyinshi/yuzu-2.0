@@ -2,6 +2,7 @@
 
 这一页是前端线（规矩见 [`FRONTLINE.md`](FRONTLINE.md)）按「收银员工作台」demo 的柜况页整页重做的柜况：左边男宾 / 女宾、分区页签、按状态筛和柜子卡片，右边「刚刚」「选中这个柜」「发卡器」「打扫」「这一页的规矩」，底部整页唯一的输入框和一排键，右下「就地问一句」。只换页面：锁牌、报修、暂停、开柜、发卡器、手机柜的接口和规则照旧是柚子那一套（8.1.49，[`LOCKERS_V8149.md`](LOCKERS_V8149.md)）。
 
+- 8.3.23 起旧版删了（店主 2026-12-03 QM9），`/crm/lockers-old` 跳回原地址。
 - **地址**：新版 `/crm/new/lockers`，入口在侧栏最下面「新版」一栏的「柜况」（有「查看在店手牌与手牌账单」`frontdesk.read` 才显示，同旧版入口）。直接打开新地址时，没有 `frontdesk.read` 的被带回 `/crm`。旧版在原地址 `/crm/lockers`，一点没动，新版页头的「旧版柜况」点回去。
 - **页面代码**：`src/client/features/frontline/LockerDeskPage.tsx`（页面与按键、锁定解锁报修暂停、认刷卡）、`lockerDeskSide.tsx`（柜子卡片和右栏几块、「结果待确认」那一块）、`lockerDeskModel.ts`（分区页签、认柜号与区名、写原因的回车、核对）、`lockerDeskAsk.tsx`（写原因那一问）、`lockerDeskHardware.ts`（开柜、发卡器、手机柜）、`lockerDeskPending.ts`（锁定、报修、暂停的「结果待确认」本机记录）；共用的「就地问一句」在 `deskKit.tsx`，共用的认刷卡在 `deskCard.ts`（第 2.9 节）。
 - **用到的接口**（都是现成的，服务端一行没动）：手牌板 `GET /api/frontdesk/board`（10 秒一次，同旧版）；谁锁的、谁标的读 `GET /api/frontdesk/tag-exceptions`（30 秒一次）；锁定 `POST /api/frontdesk/tags/:id/lock`（`frontdesk.operate`）、解锁 `POST /api/frontdesk/tags/:id/unlock`、报修 / 修好了 / 暂停 / 恢复 `POST /api/frontdesk/tags/:id/service`（这三个 `frontdesk.tags`）；柜锁 `GET /api/lockers/controller`、`POST /api/lockers/:id/open`、`POST /api/lockers/card/read`、`POST /api/lockers/:id/card/write`、`POST /api/lockers/card/clear`、`GET /api/lockers/select`、`POST /api/lockers/select/:no/open`、`POST /api/lockers/select/:no/release`（照旧版 `LockersPage.tsx`、`PhoneLockers.tsx`）；读卡器按芯片号查 `GET /api/frontdesk/tags/by-card`。
@@ -33,7 +34,7 @@
 | 编号 | 怎么操作 → 应该看到什么                                                                                                                                                                                                                 |
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | V-1  | 打开新地址 → 三块都在：左边男宾 / 女宾、分区页签、状态筛和柜子卡片；右边「刚刚」「选中这个柜」「发卡器」「打扫」「这一页的规矩」（收起）；底部整页唯一的输入框和一排键；光标在输入框里                                                  |
-| V-2  | 看页头 → 「柜况」、门店 · 当班的人、「旧版柜况」（回 `/crm/lockers`）、去别的新版页的链接、「通知」（点了写「通知（报修推给工程部、没打扫的柜子待办）：暂未开放」）                                                                     |
+| V-2  | 看页头 → 「柜况」、门店 · 当班的人、去别的新版页的链接、「通知」（点了写「通知（报修推给工程部、没打扫的柜子待办）：暂未开放」）                                                                                                        |
 | V-3  | 看底下一排键 → Enter 锁 / 解锁、F3 报修、F4 暂停、F5 开柜、F6 开空柜打扫、F7 打扫完、F8 看女宾、F9 读卡、F10 写卡、F12 按状态筛、Tab 换区、Esc 返回；1280×720 下折两行，每颗键的字不折断；按别的 F 键（例如 F2）→ 「F2 在这一页没有用」 |
 | V-4  | 整个过程 → 没有出现过弹窗；提示写在右下「就地问一句 · 提示」那一块（同时有一条右上的小提示）                                                                                                                                            |
 

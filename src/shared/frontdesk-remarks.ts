@@ -3,7 +3,6 @@
 
 export const REMARK_SCOPES = ['single', 'group'] as const;
 export type RemarkScope = (typeof REMARK_SCOPES)[number];
-export const REMARK_SCOPE_LABELS: Record<RemarkScope, string> = { single: '单人备注', group: '同组备注' };
 
 /** 备注正文最多几个字；标签最多几个字（与数据字典每一项的上限一致） */
 export const MAX_REMARK_LENGTH = 200;

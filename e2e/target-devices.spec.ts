@@ -30,17 +30,14 @@ interface Device {
   pages: PageKey[];
 }
 
+// 8.3.23 起旧版发卡台、收银台、沽清删了（店主 2026-12-03 QM9）：这三页的尺寸在 frontline-frontdesk / frontline-cashier / frontline-soldout.spec.ts
 type PageKey =
-  | 'frontdesk'
-  // 8.1.15：前台拆成发卡台（frontdesk）与收银台
-  | 'cashier'
   | 'shift'
   | 'workbench'
   | 'dining-order'
   | 'dining-receipt'
   | 'dining-tables'
   | 'dining-kitchen'
-  | 'dining-limits'
   | 'dining-ledger'
   | 'dining-voids'
   | 'admin-dining'
@@ -56,9 +53,9 @@ type PageKey =
   // 8.1.15 菜品管理：菜品表与新增 / 编辑、改价、导入三个弹窗；点单时选做法与加料的弹窗（合成的菜品）
   | 'dining-dishes'
   | 'dining-dish-options'
-  // 8.1.16 房态中心：总览、按房型的页签与各状态的数量、卡片（五种状态都有、客人名有长有短）、房间详情、登记对话框（合成的看板）
+  // 8.1.16 房态中心（8.3.23 起是新版房态）：卡片（五种状态都有、客人名有长有短）、右边一栏的详情（合成的看板）
   | 'room-center'
-  // 8.1.16 技师（块 E）：钟房（播报条、搜索与筛选、按状态排的技师卡片）、技师管理四个页签与它们的弹窗（合成的技师）
+  // 8.1.16 技师（块 E）：钟房（8.3.23 起是新版钟房：技师牌、上钟中、待上钟）、技师管理四个页签与它们的弹窗（合成的技师）
   | 'clockroom'
   | 'technician-admin'
   // 8.1.16 会员（块 F）：新建会员两步（先选卡类型）、会员详情（卡类型、推荐人、偏好项目、会员卡与押金、退卡弹窗）
@@ -70,8 +67,6 @@ const DEVICES: Device[] = [
     name: '商米 D3 Pro',
     viewport: { width: 1920, height: 1080 },
     pages: [
-      'frontdesk',
-      'cashier',
       'shift',
       'workbench',
       'dining-order',
@@ -99,8 +94,6 @@ const DEVICES: Device[] = [
     name: '商米 D3 Pro（系统缩放 1.5 倍）',
     viewport: { width: 1280, height: 720 },
     pages: [
-      'frontdesk',
-      'cashier',
       'dining-order',
       'dining-receipt',
       'dining-tables',
@@ -122,13 +115,10 @@ const DEVICES: Device[] = [
     viewport: { width: 360, height: 800 },
     mobile: true,
     pages: [
-      'frontdesk',
-      'cashier',
       'dining-order',
       'dining-receipt',
       'dining-tables',
       'dining-kitchen',
-      'dining-limits',
       'gift-ledger-concierge',
       'gift-ledger-customer',
       'requests-stock',
@@ -146,8 +136,6 @@ const DEVICES: Device[] = [
     name: '小米平板 6S Pro 12.4',
     viewport: { width: 1355, height: 903 },
     pages: [
-      'frontdesk',
-      'cashier',
       'dining-order',
       'dining-receipt',
       'dining-tables',
@@ -1111,37 +1099,21 @@ const RC_HISTORY: RoomHistory = {
 };
 
 const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
-  // 8.1.16 房态中心（合成的看板）：总览、SPA 房页签（五种状态的卡片、各状态的数量）、在用房间的详情（两位客人、动作、历史）、空闲房间的登记对话框
+  // 8.1.16 房态中心（合成的看板）；8.3.23 起原地址是新版房态（旧版删了，店主 2026-12-03 QM9、QM10）：
+  // 卡片（五种状态都有、客人名有长有短）、右边一栏选中在用的房间看详情（两位客人）、底部输入框与 F 键
   'room-center': async (page) => {
     await page.route('**/api/room-center', (route) => route.fulfill({ json: RC_BOARD }));
     await page.route('**/api/room-center/rooms/*/history', (route) => route.fulfill({ json: RC_HISTORY }));
     try {
       await page.goto('/crm/room-center');
-      await expect(page.getByTestId('rc-counts')).toBeVisible();
-      await expect(page.getByTestId('rc-stats')).toHaveCount(0);
-      await expect(page.getByTestId('rc-today-bookings')).toContainText('待到店 1 张');
+      await expect(page.getByTestId('room-desk')).toBeVisible();
+      await expect(page.getByTestId('room-S9905')).toBeVisible();
       await expectFits(page);
-      await expectOnScreen(page, ['rc-booking-YY-SYN-8144-1', 'rc-booking-YY-SYN-8144-2']);
-      await page.getByTestId(`rc-tab-${RC_CAT.spa}`).click();
-      await expect(page.getByTestId('rc-room-S9905')).toHaveAttribute('data-status', 'booked');
+      await expectOnScreen(page, ['room-main', 'room-S9901', 'room-input']);
+      await page.getByTestId('room-S9902').click();
+      await expect(page.getByTestId('room-side')).toBeVisible();
       await expectFits(page);
-      await expectOnScreen(page, ['rc-count-total', 'rc-count-maintenance', 'rc-open-S9901', 'rc-detail-S9901']);
-      await page.getByTestId('rc-detail-S9902').click();
-      await expect(page.getByTestId('rc-history')).toBeVisible();
-      await expectFits(page);
-      await expectOnScreen(page, ['rc-act-checkout', 'rc-act-move', 'rc-act-join']);
-      await page.keyboard.press('Escape');
-      await expect(page.getByTestId('rc-room-dialog')).toHaveCount(0);
-      // 点卡片直接弹出「详情与动作」（福田店 FT-01），在里面点登记
-      await page.getByTestId('rc-open-S9901').click();
-      await expect(page.getByTestId('rc-room-dialog')).toBeVisible();
-      await expectFits(page);
-      await expectOnScreen(page, ['rc-act-register']);
-      await page.getByTestId('rc-act-register').click();
-      await expect(page.getByTestId('rc-register').or(page.getByText('技师没取回来'))).toBeVisible();
-      await expectFits(page);
-      await expectOnScreen(page, ['rc-register-submit']);
-      await page.keyboard.press('Escape');
+      await expectOnScreen(page, ['room-side', 'room-input']);
     } finally {
       await page.unroute('**/api/room-center');
       await page.unroute('**/api/room-center/rooms/*/history');
@@ -1207,31 +1179,6 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await expect(page.getByTestId('gift-totals').or(page.getByTestId('gift-ledger-failed'))).toBeVisible();
     await expectFits(page);
     await expectOnScreen(page, ['gift-issue', 'gift-from', 'gift-to']);
-  },
-  // 发卡台（8.1.15，原「前台」）：手牌板；点一张在店的手牌，客人卡上的换牌、去收银台都在屏幕里（8.1.44 起加项目在收银台）
-  frontdesk: async (page) => {
-    await page.goto('/crm/frontdesk-old');
-    await expect(page.getByTestId('tag-board')).toBeVisible();
-    await expectFits(page);
-    await page.locator('[data-testid^="tag-"][data-state="in_use"]').first().click();
-    await expect(page.getByTestId('bill-panel')).toHaveAttribute('data-desk', 'issue');
-    await expectFits(page);
-    await expectOnScreen(page, ['action-swap', 'go-cashier']);
-  },
-  // 收银台（8.1.15）：查找框、在店清单（8.2.33 收进抽屉，里面有排序）；点第一张手牌，账单上的打单、预结账、买单、补单、买角在屏幕里（8.1.44）
-  cashier: async (page) => {
-    await page.goto('/crm/cashier-old');
-    await expect(page.getByTestId('cashier-empty')).toBeVisible();
-    await expectFits(page);
-    await expectOnScreen(page, ['tag-search', 'open-queue']);
-    await page.getByTestId('open-queue').click();
-    // 抽屉滑进来要一下，停稳了再量
-    await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'));
-    await expectOnScreen(page, ['queue-sort']);
-    await page.getByTestId('cashier-queue').locator('button[data-testid^="queue-"]').first().click();
-    await expect(page.getByTestId('bill-panel')).toHaveAttribute('data-desk', 'cashier');
-    await expectFits(page);
-    await expectOnScreen(page, ['action-print', 'action-preview', 'action-checkout', 'action-add', 'action-buy']);
   },
   shift: async (page) => {
     await page.goto('/crm/shift');
@@ -1304,15 +1251,6 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     // 8.1.17：套餐在水吧做的一样单独一张子项单；套餐那一张写着它做到哪了
     await expect(page.getByTestId(`kds-part-${COMBO_PART.id}`)).toContainText(`套餐「${COMBO_DISH.name}」里的`);
     await expect(page.getByTestId(`kds-part-tickets-${COMBO_TICKET.id}`)).toContainText('杨枝甘露×2');
-    await expectFits(page);
-  },
-  'dining-limits': async (page) => {
-    // 8.3.20 起沽清页签是新版：这里看旧版（-old）；新版沽清的尺寸在 frontline-soldout.spec.ts
-    await page.goto('/crm/dining/limits-old');
-    await expect(page.getByTestId('limits-group-餐厅 · 餐饮')).toBeVisible();
-    await expectFits(page);
-    await page.getByTestId('limits-outlet-water').click();
-    await expect(page.getByTestId('limits-group-水吧 · 调酒')).toBeVisible();
     await expectFits(page);
   },
   'dining-ledger': async (page) => {
@@ -1406,26 +1344,23 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('dish-options')).toHaveCount(0);
   },
-  // 8.1.16 钟房：轮钟排队、在钟上与待上钟的钟单；展开类型、项目两排筛选；按状态排的技师卡片。
+  // 8.1.16 钟房（合成的技师）；8.3.23 起原地址是新版钟房（旧版删了，QM9、QM10）：技师牌、上钟中、待上钟三个页签与底部输入框。
   // 回测整改 P03：上钟播报移到了单独的页面（这台是主播报终端，播报条上按钮最多），最后看那一页
   clockroom: async (page) => {
     await page.evaluate((id) => localStorage.setItem('yuzu.clock.announcer.client', id), ANNOUNCER_CLIENT);
     await page.goto('/crm/clockroom');
     await expect(page.getByTestId('announcer-bar')).toHaveCount(0);
-    await expect(page.getByTestId('clock-queue')).toContainText('欧阳晓晓');
+    await expect(page.getByTestId('clock-table')).toContainText('欧阳晓晓');
     await expectFits(page);
-    await expectOnScreen(page, ['clock-dispatch', 'clock-search', 'clock-more-filters', 'clock-call-tech-15']);
-    await page.getByTestId('clock-more-filters').click();
-    await page.getByTestId('clock-kind-足浴').click();
-    await page.getByTestId('clock-category-采耳').click();
-    await expect(page.getByTestId('clock-active-filters')).toContainText('项目：采耳');
-    await expectFits(page);
-    await expectOnScreen(page, ['clock-filters-clear', 'clock-kind-SPA', 'clock-category-头疗']);
-    await page.getByTestId('clock-filters-clear').click();
-    await page.getByTestId('clock-sort-status').click();
-    await expect(page.getByTestId('clock-tech-30')).toHaveAttribute('data-status', 'suspended');
-    await expectFits(page);
-    await expectOnScreen(page, ['clock-tech-call-15', 'clock-tech-rest-15', 'clock-tech-suspend-15', 'clock-tech-back-21']);
+    await expectOnScreen(page, ['clock-tabs', 'clock-table', 'clock-input']);
+    for (const tab of ['上钟中', '待上钟']) {
+      await page
+        .getByTestId('clock-tabs')
+        .getByRole('tab', { name: new RegExp(tab) })
+        .click();
+      await expectFits(page);
+      await expectOnScreen(page, ['clock-tabs', 'clock-input']);
+    }
     await page.goto('/crm/announcer');
     await expect(page.getByTestId('announcer-bar')).toHaveAttribute('data-announcer', 'on');
     await expectFits(page);

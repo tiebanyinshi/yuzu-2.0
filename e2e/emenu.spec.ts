@@ -396,7 +396,7 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
       await noScroll(pad);
       await pad.goto('/admin');
       await expect(pad).toHaveURL(/\/emenu$/);
-      await pad.goto('/crm/frontdesk-old');
+      await pad.goto('/crm/frontdesk');
       await expect(pad).toHaveURL(/\/emenu$/);
       expect((await pad.request.get('/api/members?q=1')).status()).toBe(403);
       expect((await pad.request.get('/api/frontdesk/board')).status()).toBe(403);
@@ -543,11 +543,7 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
         expect(k.postedByName).toBe(clerk.displayName);
         expect(k.tagCode).toBe(tag);
       }
-      // 前台账单页也看得到
-      await page.goto('/crm/frontdesk-old');
-      await page.getByTestId(`tag-${tag}`).click();
-      await expect(page.getByTestId('bill-panel')).toContainText(ITEMS[1].name);
-      await expect(page.getByTestId('bill-panel')).toContainText(ITEMS[2].name);
+      // （原来在旧版发卡台的账单上再看一眼，8.3.23 随旧版删了，店主 2026-12-03 QM9；账单明细上面已经按接口核对）
 
       // ⑩ 沽清：厨房把柠檬茶设成沽清，平板刷新后标「已售罄」、加号点不了；这一次点餐（手牌、桌号）刷新后还在
       await send(page, 'put', `/api/kitchen/limits/${teaItem}`, { remaining: 0 });

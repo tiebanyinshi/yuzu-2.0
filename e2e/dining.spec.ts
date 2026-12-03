@@ -1,10 +1,11 @@
-// S5 餐饮第一步浏览器验收：后台建出品档口、把菜挂到档口、开启餐饮 → 沽清页限量 → 点单页按手牌点菜（口味备注）
-// → 厨房屏开始做、出餐 → 点单页上菜 → 退菜（限量份数加回）→ 沽清后点单页不能点 → 前台账单显示出品状态 → 结账核对列出没上的菜。
+// S5 餐饮第一步浏览器验收：后台建出品档口、把菜挂到档口、开启餐饮 → 限量（接口设）→ 点单页按手牌点菜（口味备注）
+// → 厨房屏开始做、出餐 → 点单页上菜 → 退菜（限量份数加回）→ 沽清（接口设）后点单页不能点 → 账单里出品状态对。
+// 8.3.23 起旧版沽清、发卡台、收银台删了（店主 2026-12-03 QM9）：限量与沽清改用接口设，账单与结账核对不再在旧版页面上看。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
 // 专用菜品与档口（E2E 开头）留着下次沿用；结束时关闭餐饮功能、取消沽清，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import type { DiningAdmin, KitchenBoard } from '../src/shared/dining';
+import type { DiningAdmin, DiningMenu, KitchenBoard } from '../src/shared/dining';
 import { clickNav } from './nav';
 import { passPortal } from './portal';
 
@@ -73,24 +74,11 @@ async function prepareByApi(page: Page) {
   await send(page, 'put', '/api/admin/dining/rules', { enabled: true, trackServed: true, warnMinutes: 15 });
 }
 
-/**
- * 8.3.20 起沽清页签是新版，这里测的是旧版（/crm/dining/limits-old）：在页面里换地址过去（不整页重新加载），
- * 一直留着的点单页与选好的客人照旧在
- */
-async function openOldLimits(page: Page) {
-  await page.evaluate(() => {
-    window.history.pushState({}, '', '/crm/dining/limits-old');
-    window.dispatchEvent(new PopStateEvent('popstate'));
-  });
-  await expect(page).toHaveURL(/\/crm\/dining\/limits-old$/);
-  await expect(page.getByTestId('limits')).toBeVisible();
-}
-
 test.describe('S5 餐饮', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改规则的流程只在门店电脑尺寸执行一次');
   test.setTimeout(180_000);
 
-  test('后台建档口、挂菜、开启 → 限量 → 点单 → 厨房出餐 → 上菜 → 退菜 → 沽清 → 账单与结账核对', async ({ page }) => {
+  test('后台建档口、挂菜、开启 → 限量 → 点单 → 厨房出餐 → 上菜 → 退菜 → 沽清 → 账单', async ({ page }) => {
     await login(page, 'linlan');
     try {
       // ① 店主：专用菜品（没有就建）；后台「餐饮」里建档口、把菜挂到档口、开启餐饮（规则先恢复默认）
@@ -164,20 +152,12 @@ test.describe('S5 餐饮', () => {
         .reverse()[0]!;
       await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 点单客人' }] });
       const visitId = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
+      // ③ 柠檬茶今天限量 2 份（上一轮留下的先取消）。8.3.23 起旧版沽清删了（店主 2026-12-03 QM9）：限量用接口设，新版沽清页见 frontline-soldout.spec.ts
+      const teaId = (await getJson<DiningMenu>(page, '/api/dining/menu')).dishes.find((d) => d.name === TEA.name)!.id;
+      await send(page, 'put', `/api/kitchen/limits/${teaId}`, { remaining: null });
+      await send(page, 'put', `/api/kitchen/limits/${teaId}`, { remaining: 2 });
       await page.goto('/crm');
       await clickNav(page, '餐饮');
-
-      // ③ 沽清页：柠檬茶今天限量 2 份（上一轮留下的先取消）
-      await openOldLimits(page);
-      const teaLimit = page.getByTestId(`limit-${TEA.name}`);
-      if (await teaLimit.getByTestId(`limit-clear-${TEA.name}`).isVisible()) {
-        await teaLimit.getByTestId(`limit-clear-${TEA.name}`).click();
-        await expect(teaLimit).toContainText('不限量');
-      }
-      await teaLimit.getByTestId(`limit-set-${TEA.name}`).click();
-      await teaLimit.getByTestId(`limit-input-${TEA.name}`).fill('2');
-      await teaLimit.getByTestId(`limit-save-${TEA.name}`).click();
-      await expect(teaLimit).toContainText('剩 2 份');
 
       // ④ 点单：按手牌找客人，宫保鸡丁（少辣）+ 柠檬茶，下单就是挂账
       await page.getByTestId('dining-tab-order').click();
@@ -262,19 +242,15 @@ test.describe('S5 餐饮', () => {
         ].sort(),
       );
 
-      // ⑦ 沽清：柠檬茶卖完了，点单页不能点；取消后恢复
-      await openOldLimits(page);
-      await teaLimit.getByTestId(`limit-soldout-${TEA.name}`).click();
-      await expect(teaLimit).toContainText('已沽清');
-      await page.getByTestId('dining-tab-order').click();
+      // ⑦ 沽清（接口设，同 ③）：柠檬茶卖完了，点单页（每 10 秒取一次菜单）不能点；取消后恢复
+      await send(page, 'put', `/api/kitchen/limits/${teaId}`, { remaining: 0 });
       await openOutlet(page, TEA);
-      await expect(page.getByTestId(`dining-dish-${TEA.name}`)).toBeDisabled();
+      await expect(page.getByTestId(`dining-dish-${TEA.name}`)).toBeDisabled({ timeout: 20_000 });
       await expect(page.getByTestId(`dining-dish-${TEA.name}`)).toContainText('已沽清');
-      await openOldLimits(page);
-      await teaLimit.getByTestId(`limit-clear-${TEA.name}`).click();
-      await expect(teaLimit).toContainText('不限量');
+      await send(page, 'put', `/api/kitchen/limits/${teaId}`, { remaining: null });
+      await expect(page.getByTestId(`dining-dish-${TEA.name}`)).toBeEnabled({ timeout: 20_000 });
 
-      // ⑧ 再点一份柠檬茶（不上）；前台账单显示出品状态，结账核对列出还没上的菜
+      // ⑧ 再点一份柠檬茶（不上）
       await page.getByTestId('dining-tab-order').click();
       await openOutlet(page, TEA);
       await expect(page.getByTestId(`dining-dish-${TEA.name}`)).toBeEnabled();
@@ -282,16 +258,8 @@ test.describe('S5 餐饮', () => {
       await page.getByTestId('dining-submit').click();
       await expect(pending.getByTestId(`dining-pending-${TEA.name}`)).toContainText('待做');
       await noHorizontalScroll(page);
-      await page.goto('/crm/frontdesk-old');
-      await page.getByTestId(`tag-${tag}`).click();
-      const panel = page.getByTestId('bill-panel');
-      await expect(panel).toContainText('餐饮');
-      await expect(panel.getByTestId(/^line-\d+-kitchen$/).filter({ hasText: '少辣' })).toContainText('已上菜');
-      await expect(panel.getByTestId(/^line-\d+-kitchen$/).filter({ hasText: '待做' })).toHaveCount(1);
-      await panel.getByTestId('go-cashier').click();
-      await panel.getByTestId('action-checkout').click();
-      await expect(page.getByTestId('checkout-dishes')).toContainText(`${TEA.name} × 1 · 待做`);
-      await page.keyboard.press('Escape');
+      // 账单上的出品状态与结账核对原来在旧版发卡台、收银台上看，8.3.23 随旧版删了（店主 2026-12-03 QM9）；
+      // 收银台新版明细行写出菜、列出没上齐的菜见 frontline-cashier.spec.ts。这里按接口核对账单
       lines = (await getJson<{ lines: Line[] }>(page, `/api/frontdesk/visits/${visitId}`)).lines;
       expect(lines.filter((l) => l.source === 'dining').map((l) => [l.name, l.status])).toEqual([
         [HOT.name, 'active'],
@@ -351,17 +319,20 @@ test.describe('S5 餐饮', () => {
       await page.reload();
       const banner = page.getByTestId('frontdesk-pending-banner');
       await expect(banner).toContainText(tag);
+      // 8.3.23 起旧版收银台删了（店主 2026-12-03 QM9）：「去处理」到新版收银台（原地址），这张手牌上面就地列着「加项目」这一笔
       await banner.getByRole('button', { name: '去处理' }).click();
-      const dialog = page.getByTestId('supplement-desk');
-      await expect(dialog.getByTestId('pending-op')).toContainText(HOT.name);
-      await dialog.getByTestId('pending-retry').click();
-      await expect(page.getByText(`已挂到 ${tag}`)).toBeVisible();
+      await expect(page).toHaveURL(/\/crm\/cashier\?/);
+      const pendingBox = page.getByTestId('desk-pending-bill_post');
+      await expect(pendingBox.getByTestId('pending-op')).toContainText(HOT.name);
+      await pendingBox.getByTestId('pending-retry').click();
+      await expect(page.getByText('「加项目」处理好了')).toBeVisible();
+      await expect(pendingBox).toHaveCount(0);
       await expect(banner).toHaveCount(0);
       await page.unroute('**/api/frontdesk/ops/*');
       await page.unroute('**/api/dining/ops/*');
       const lines = (await getJson<{ lines: Line[] }>(page, `/api/frontdesk/visits/${visitId}`)).lines;
       expect(lines.map((l) => [l.name, l.source, l.status, l.kitchen?.status])).toEqual([[HOT.name, 'dining', 'active', 'queued']]);
-      await expect(page.getByTestId('bill-panel')).toContainText(HOT.name);
+      await expect(page.getByRole('main')).toContainText(HOT.name);
       // 收尾：退菜、撤销来访
       for (const l of lines) await send(page, 'post', `/api/frontdesk/lines/${l.id}/void`, { reason: 'E2E：收尾' });
       await send(page, 'post', `/api/frontdesk/visits/${visitId}/cancel`, { reason: 'E2E：餐饮流程收尾' });

@@ -151,7 +151,7 @@ test('系统忙（等锁超时）：页面原样自动重发，员工不用再�
 test('页面代码第一次没下载下来：再导入一次；浏览器记住了失败就在连得上时重新加载这一页，照常打开', async ({ page }) => {
   await login(page);
   let tries = 0;
-  await page.route('**/assets/ClockroomPage-*.js', async (route) => {
+  await page.route('**/assets/ClockDeskPage-*.js', async (route) => {
     tries += 1;
     if (tries === 1) await route.abort('connectionreset');
     else await route.continue();
@@ -170,7 +170,7 @@ test('页面代码一直下载不下来：只自动重新加载一次，之后�
   page.on('request', (r) => {
     if (r.isNavigationRequest() && r.frame() === page.mainFrame() && new URL(r.url()).pathname === '/crm/clockroom') loads += 1;
   });
-  await page.route('**/assets/ClockroomPage-*.js', async (route) => {
+  await page.route('**/assets/ClockDeskPage-*.js', async (route) => {
     tries += 1;
     await route.abort('connectionreset');
   });
@@ -189,8 +189,8 @@ test('页面代码一直下载不下来：只自动重新加载一次，之后�
 
 test('页面出错：只换掉这一块（导航还能用）、报给服务器；店主在「网络与同步」里看得到；换一页就好', async ({ page }) => {
   await login(page);
-  await page.route('**/assets/ClockroomPage-*.js', (route) =>
-    route.fulfill({ status: 200, contentType: 'text/javascript', body: "export function ClockroomPage() { throw new Error('e2e：故意让这一页出错'); }" }),
+  await page.route('**/assets/ClockDeskPage-*.js', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/javascript', body: "export function ClockDeskPage() { throw new Error('e2e：故意让这一页出错'); }" }),
   );
   const reported = page.waitForRequest((r) => r.url().endsWith('/api/client-errors') && r.method() === 'POST');
   await page.goto('/crm/clockroom');

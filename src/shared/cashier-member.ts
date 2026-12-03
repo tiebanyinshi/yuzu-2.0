@@ -21,10 +21,3 @@ export interface CashierMemberHit {
   openTagCode: string | null;
   openVisitId: number | null;
 }
-
-/** 给收银员看的一句话：有没有余额、充没充过值，提醒别漏用 */
-export function memberBalanceHint(m: Pick<CashierMemberHit, 'principalBalance' | 'bonusBalance' | 'rechargeCount'>): { tone: 'pine' | 'neutral'; text: string } {
-  const balance = m.principalBalance + m.bonusBalance;
-  if (balance > 0) return { tone: 'pine', text: m.rechargeCount > 0 ? `充过 ${m.rechargeCount} 次值，还有余额，记到手牌上就能用储值付` : '有余额（老卡迁移或调整来的），记到手牌上就能用储值付' };
-  return { tone: 'neutral', text: m.rechargeCount > 0 ? `充过 ${m.rechargeCount} 次值，余额已经用完` : '没充过值' };
-}

@@ -1,6 +1,7 @@
-// 前端线 8.3.0 · 发卡台（新版，docs/FRONTLINE.md）：8.3.21 起新版换到原地址 /crm/frontdesk（/crm/new/frontdesk 跳过来），旧版在 /crm/frontdesk-old。
+// 前端线 8.3.0 · 发卡台（新版，docs/FRONTLINE.md）：8.3.21 起新版换到原地址 /crm/frontdesk（/crm/new/frontdesk 跳过来）；
+//   8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/frontdesk-old 跳回原地址。
 //   ① 原地址能打开，四块（手牌区域、在店已登记、输入区与一排 F 键、接待单）都在；侧栏「新版」一栏不再列，
-//      页头能跳去另外两页新版，「旧版发卡台」去 -old、那里还是旧页面；没有前台权限的账号进不去；
+//      页头能跳去另外两页新版，没有「旧版」按钮、-old 跳回原地址；没有前台权限的账号进不去；
 //   ② 只读的操作：敲人数页面自动分牌、Tab 换女宾、Esc 清空（没有发牌）；F3 快记就地问一句、Esc 退回；F5 有预约、F6 验券还没有接口，
 //      提示「暂未开放」；F7 切手牌 / 区域视图；敲一张在店的牌号，右下就地打开客人卡；
 //   ③ 完整流程（会发牌，只在宽度 ≥ 1280 的项目里跑）：敲牌号进接待单 → F2 填称呼 → Enter 发牌 → 右边多出这一组 → F8 客人卡 → Delete 取消，手牌回到空闲；
@@ -16,7 +17,7 @@ import { expectFits } from './fits';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
-// 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），旧版在 /crm/frontdesk-old
+// 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/frontdesk';
 const GUEST = 'E2E 前端线发牌';
 
@@ -117,7 +118,7 @@ test.describe('前端线 · 发卡台（新版）', () => {
     await expectFits(page);
   });
 
-  test('换到原地址：/crm/new/frontdesk 跳过来，侧栏「新版」一栏不再列；页头能跳去收银台再跳回来；「旧版发卡台」去 -old，那里还是旧页面', async ({ page }) => {
+  test('换到原地址：/crm/new/frontdesk 跳过来，侧栏「新版」一栏不再列；页头能跳去收银台再跳回来；旧版删了，没有「旧版」按钮，-old 跳回原地址', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto('/crm/new/frontdesk');
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
@@ -134,12 +135,11 @@ test.describe('前端线 · 发卡台（新版）', () => {
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('issue-desk')).toBeVisible();
 
-    await expect(page.getByTestId('issue-old')).toHaveAttribute('href', '/crm/frontdesk-old');
-    await page.getByTestId('issue-old').click();
-    await expect(page).toHaveURL(/\/crm\/frontdesk-old$/);
-    // 旧版发卡台：手牌墙在，没有新版的根节点
-    await expect(page.getByTestId('tag-board')).toBeVisible();
-    await expect(page.getByTestId('issue-desk')).toHaveCount(0);
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    await expect(page.getByTestId('issue-old')).toHaveCount(0);
+    await page.goto(`${NEW_URL}-old`);
+    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
+    await expect(page.getByTestId('issue-desk')).toBeVisible();
   });
 
   test('没有前台权限的账号（物资经办）直接打开原地址、-old、/crm/new/frontdesk：都进不去，被带回去，侧栏也没有这个入口', async ({ page }) => {
@@ -154,7 +154,6 @@ test.describe('前端线 · 发卡台（新版）', () => {
       await expect(page, path).not.toHaveURL(/\/crm\/(new\/)?frontdesk(-old)?(\?|$)/);
     }
     await expect(page.getByTestId('issue-desk')).toHaveCount(0);
-    await expect(page.getByTestId('tag-board')).toHaveCount(0);
     await expect(page.getByTestId('frontline-nav-frontdesk')).toHaveCount(0);
   });
 

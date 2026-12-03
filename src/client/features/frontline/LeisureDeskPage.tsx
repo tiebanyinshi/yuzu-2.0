@@ -33,12 +33,11 @@ import { useToast } from '../../components/Toast';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { lookupCard, ReaderStatusLine } from '../frontdesk/TagCardInput';
-import { roomCenterKey, useRoomCenter } from '../room-center/queries';
-import { roomsKey } from '../rooms/queries';
+import { roomCenterKey, useRoomCenter } from './roomQueries';
+import { roomsKey } from '../../lib/rooms';
 import { useDeskCardSwipe, type CardMessage, type DeskCardSwipe } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
-import { LEGACY_PATHS } from './frontlinePaths';
 import {
   bookedSoon,
   endAsk,
@@ -708,9 +707,6 @@ export function LeisureDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!canOp && ' · 只能看'}
         </span>
-        <NavLink to={LEGACY_PATHS.leisure} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="leisure-old">
-          旧版休闲娱乐
-        </NavLink>
         <FrontlineLinks current="leisure" />
         {canSetup && (
           <button

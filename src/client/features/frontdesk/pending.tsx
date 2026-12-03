@@ -163,9 +163,9 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */
 export const isTableOp = (type: FrontdeskOpType) =>
   type === 'table_open' || type === 'table_post' || type === 'table_checkout' || type === 'table_state' || type === 'table_merge' || type === 'table_return';
-/** 客房的操作（S7）：对象是房间或入住单，在客房页处理 */
+/** 客房的操作（S7）：对象是房间或入住单，在房态处理 */
 export const isRoomOp = (type: FrontdeskOpType) => type.startsWith('room_');
-/** 派对房等的使用单（v0.7.19）：对象是空间或使用单，在客房页的平面图上处理 */
+/** 派对房等的使用单（v0.7.19）：对象是空间或使用单，在房态处理 */
 export const isUsageOp = (type: FrontdeskOpType) => type.startsWith('usage_');
 /** 预约（v0.7.28）：在「预约」页处理 */
 export const isBookingOp = (type: FrontdeskOpType) => type.startsWith('booking_');

@@ -20,7 +20,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink } from 'react-router';
+import { Navigate } from 'react-router';
 import { minuteOfDay } from '@shared/business-date';
 import { isSmallDishVoid, type DiningMenu } from '@shared/dining';
 import { MEAL_PERIOD_LABELS, mealPeriodRange, type MealEntryPreview, type MealEntryRow, type MealPeriod } from '@shared/dining-meals';
@@ -41,7 +41,6 @@ import { ReaderStatusLine } from '../frontdesk/TagCardInput';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
-import { LEGACY_PATHS } from './frontlinePaths';
 import {
   closedText,
   chargeText,
@@ -645,9 +644,6 @@ export function MealGateDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to={LEGACY_PATHS.mealgate} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="mealgate-old">
-          旧版餐厅入口
-        </NavLink>
         <FrontlineLinks current="mealgate" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">

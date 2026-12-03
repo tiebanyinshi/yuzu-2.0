@@ -96,6 +96,14 @@ export function FrontdeskPendingBanner() {
       navigate(`${diningResumePath('tables')}?${params}`);
       return;
     }
+    // 房态点单（回测整改 P08）到房态中心处理：打开那间房的点单面板。
+    // 8.3.23：放在客房的前面——room_order 也是 room_ 开头，原来先进了客房那一支、没带上房间（rk），到了房态认不出是哪一间
+    if (op.type === 'room_order') {
+      const m = /\/rooms\/([sr]\d+)\/orders$/.exec(op.url);
+      if (m) params.set('rk', m[1]!);
+      navigate(`${frontlineResumePath('rooms')}?${params}`);
+      return;
+    }
     // 客房的操作到房态中心处理（8.1.16 客房页并进了房态中心）：入住回到那间房的入住对话框，其余回到那张入住单
     if (isRoomOp(op.type)) {
       if (op.roomId) params.set('r', String(op.roomId));
@@ -110,13 +118,6 @@ export function FrontdeskPendingBanner() {
       navigate(`${frontlineResumePath('rooms')}?${params}`);
       return;
     }
-    // 房态点单（回测整改 P08）到房态中心处理：打开那间房的点单面板
-    if (op.type === 'room_order') {
-      const m = /\/rooms\/([sr]\d+)\/orders$/.exec(op.url);
-      if (m) params.set('rk', m[1]!);
-      navigate(`${frontlineResumePath('rooms')}?${params}`);
-      return;
-    }
     // 预约（v0.7.28）到「预约」页处理：改动回到那张预约单
     if (isBookingOp(op.type)) {
       if (op.bookingIds?.[0]) params.set('b', String(op.bookingIds[0]));
@@ -127,6 +128,11 @@ export function FrontdeskPendingBanner() {
     if (isTechOp(op.type)) {
       if (op.technicianIds?.[0]) params.set('t', String(op.technicianIds[0]));
       navigate(`${frontlineResumePath('clockroom')}?${params}`);
+      return;
+    }
+    // 登记进餐（餐厅入口、平板点的）到餐厅入口处理：那一页按原编号认得这一笔（8.3.23 以前去发卡台，发卡台接不住）
+    if (op.type === 'meal_entry') {
+      navigate(diningResumePath('entry'));
       return;
     }
     // 收银申请的批准（8.2.30）回到「收银申请」页，在那里查回、重提或作废

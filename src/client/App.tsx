@@ -19,7 +19,6 @@ import { NetworkPage } from './features/network/NetworkPage';
 import { ChangePasswordPage } from './features/auth/ChangePasswordPage';
 import { ChoosePositionPage } from './features/auth/ChoosePositionPage';
 import { WorkbenchPage } from './features/workbench/WorkbenchPage';
-import { FrontdeskPage } from './features/frontdesk/FrontdeskPage';
 import { DeskLayout } from './features/frontdesk/desk';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import { adminRoutes, erpBoardAdminRoutes } from './features/admin/AdminPage';
@@ -28,13 +27,12 @@ import { useCan, useOptionalSession } from './lib/session';
 import { useErpAccess } from './features/erp/access';
 import { lazyPage } from './lib/lazyPage';
 
-// 会员工作台与前台随首屏加载；其余页面第一次打开时再下载（v0.7.22：收银台首屏更轻）
-const CashierPage = lazyPage(() => import('./features/frontdesk/CashierPage').then((m) => m.CashierPage));
+// 会员工作台随首屏加载；其余页面第一次打开时再下载（v0.7.22：收银台首屏更轻）
 // 前端线 8.3.0（docs/FRONTLINE.md）：收银台、发卡台、点单整页换新的三页，先放 /crm/new/*
 const CashierDeskPage = lazyPage(() => import('./features/frontline/CashierDeskPage').then((m) => m.CashierDeskPage));
 const IssueDeskPage = lazyPage(() => import('./features/frontline/IssueDeskPage').then((m) => m.IssueDeskPage));
 const OrderDeskPage = lazyPage(() => import('./features/frontline/OrderDeskPage').then((m) => m.OrderDeskPage));
-// 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新，先放 /crm/new/*
+// 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新（8.3.23 换到原地址，旧版删了）
 const ClockDeskPage = lazyPage(() => import('./features/frontline/ClockDeskPage').then((m) => m.ClockDeskPage));
 const RoomDeskPage = lazyPage(() => import('./features/frontline/RoomDeskPage').then((m) => m.RoomDeskPage));
 // 前端线第三波第 1 组：休闲娱乐、沽清整页换新，先放 /crm/new/*
@@ -52,17 +50,11 @@ const PoolDeskPage = lazyPage(() => import('./features/frontline/PoolDeskPage').
 const ScreenDeskPage = lazyPage(() => import('./features/frontline/ScreenDeskPage').then((m) => m.ScreenDeskPage));
 const BarDeskPage = lazyPage(() => import('./features/frontline/BarDeskPage').then((m) => m.BarDeskPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
-const LockersPage = lazyPage(() => import('./features/frontdesk/LockersPage').then((m) => m.LockersPage));
-const ComplaintsPage = lazyPage(() => import('./features/frontdesk/ComplaintsPage').then((m) => m.ComplaintsPage));
 const ComplaintsPrintPage = lazyPage(() => import('./features/print/ComplaintsPrintPage').then((m) => m.ComplaintsPrintPage));
-const ClockroomPage = lazyPage(() => import('./features/clockroom/ClockroomPage').then((m) => m.ClockroomPage));
 const AnnouncerPage = lazyPage(() => import('./features/clockroom/AnnouncerPage').then((m) => m.AnnouncerPage));
 const TechnicianAdminPage = lazyPage(() => import('./features/technicians/TechnicianAdminPage').then((m) => m.TechnicianAdminPage));
 const DiningPage = lazyPage(() => import('./features/dining/DiningPage').then((m) => m.DiningPage));
 const TechBoardPage = lazyPage(() => import('./features/clockroom/TechBoardPage').then((m) => m.TechBoardPage));
-const PoolPage = lazyPage(() => import('./features/pool/PoolPage').then((m) => m.PoolPage));
-const LeisurePage = lazyPage(() => import('./features/leisure/LeisurePage').then((m) => m.LeisurePage));
-const RoomCenterPage = lazyPage(() => import('./features/room-center/RoomCenterPage').then((m) => m.RoomCenterPage));
 const BookingsPage = lazyPage(() => import('./features/bookings/BookingsPage').then((m) => m.BookingsPage));
 const ParkingLogPage = lazyPage(() => import('./features/membership/ParkingLogCard').then((m) => m.ParkingLogPage));
 const CouponIssuePage = lazyPage(() => import('./features/coupons/CouponIssuePage').then((m) => m.CouponIssuePage));
@@ -307,16 +299,16 @@ function KeepQueryNavigate({ to }: { to: string }) {
 }
 
 /**
- * 合并页的三个地址（docs/FRONTLINE_MERGE.md 第 1 节）：原地址（换了以后是新版）、「原地址-old」（一直是旧版）、
- * /crm/new/*（换了以后跳回原地址）。换页只改 frontlinePaths.ts 里那一格的 switched。
+ * 旧版删了的合并页（8.3.23 起，店主 2026-12-03 QM9；frontlinePaths.ts 里 oldDeleted）：原地址是新版，
+ * 「原地址-old」与 /crm/new/* 都跳回原地址（查询参数照带：书签、站内通知、「结果待确认」里还有旧地址）
  */
-function mergedRoutes(key: MergeKey, oldPage: ReactNode, newPage: ReactNode): RouteObject[] {
+function replacedRoutes(key: MergeKey, newPage: ReactNode): RouteObject[] {
   const p = MERGE_PAGES[key];
   const at = (path: string) => path.replace(/^\/crm\//, '');
   return [
-    { path: at(p.orig), element: p.switched ? newPage : oldPage },
-    { path: at(`${p.orig}-old`), element: oldPage },
-    { path: at(p.newAt), element: p.switched ? <KeepQueryNavigate to={p.orig} /> : newPage },
+    { path: at(p.orig), element: newPage },
+    { path: at(`${p.orig}-old`), element: <KeepQueryNavigate to={p.orig} /> },
+    { path: at(p.newAt), element: <KeepQueryNavigate to={p.orig} /> },
   ];
 }
 
@@ -542,29 +534,29 @@ const router = createBrowserRouter([
       {
         element: <DeskLayout />,
         children: [
-          // 前端线 8.3.0 的新版发卡台、收银台；合并以后旧版在 -old（两个台的 -old 也在这里面，共用补录纸质单的状态）
-          ...mergedRoutes('frontdesk', <FrontdeskPage />, <IssueDeskPage />),
-          ...mergedRoutes('cashier', <CashierPage />, <CashierDeskPage />),
+          // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.23 旧版删了，-old 跳回原地址
+          ...replacedRoutes('frontdesk', <IssueDeskPage />),
+          ...replacedRoutes('cashier', <CashierDeskPage />),
           { path: 'new/order', element: <OrderDeskPage /> },
         ],
       },
       // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态，只看；接了柜锁控制器的能远程开柜
-      ...mergedRoutes('locker', <LockersPage />, <LockerDeskPage />),
+      ...replacedRoutes('locker', <LockerDeskPage />),
       // 客诉台账（8.2.3，docs/V8223_FRONTDESK.md 第 3 条）
-      ...mergedRoutes('complaints', <ComplaintsPage />, <ComplaintDeskPage />),
+      ...replacedRoutes('complaints', <ComplaintDeskPage />),
       // 收银申请（8.2.30，docs/V8230_CASHIER.md 第 2 节）：没权限的收银员申请退款、反结账，值班经理批准或驳回
       { path: 'cashier-requests', element: <CashierRequestsPage /> },
-      // 前端线第二波：钟房、房态的新版（两页一起换）
-      ...mergedRoutes('clockroom', <ClockroomPage />, <ClockDeskPage />),
-      ...mergedRoutes('rooms', <RoomCenterPage />, <RoomDeskPage />),
-      // 前端线第三波第 1 组：休闲娱乐、沽清的新版（旧版的地址与页面不动）
-      ...mergedRoutes('leisure', <LeisurePage />, <LeisureDeskPage />),
+      // 前端线第二波：钟房、房态的新版（两页一起换；8.3.23 换到原地址、旧版删了，QM9、QM10）
+      ...replacedRoutes('clockroom', <ClockDeskPage />),
+      ...replacedRoutes('rooms', <RoomDeskPage />),
+      // 前端线第三波第 1 组：休闲娱乐、沽清的新版（8.3.23 旧版删了）
+      ...replacedRoutes('leisure', <LeisureDeskPage />),
       newAtRoute('soldout', <SoldoutDeskPage />),
       newAtRoute('mealgate', <MealGateDeskPage />),
       { path: 'new/tables', element: <TableDeskPage /> },
       newAtRoute('tablet', <TabletDeskPage />),
       { path: 'new/kitchen', element: <KitchenDeskPage /> },
-      ...mergedRoutes('pool', <PoolPage />, <PoolDeskPage />),
+      ...replacedRoutes('pool', <PoolDeskPage />),
       { path: 'new/screens', element: <ScreenDeskPage /> },
       newAtRoute('bar', <BarDeskPage />),
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了

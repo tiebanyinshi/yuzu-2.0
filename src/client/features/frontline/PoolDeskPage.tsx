@@ -30,7 +30,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink } from 'react-router';
+import { Navigate } from 'react-router';
 import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import { techFilterOf, type BoardTechnician, type ClockroomBoard } from '@shared/clockroom';
 import { normalizeTagCode, TAG_CODE_PATTERN, type VisitDetail } from '@shared/frontdesk';
@@ -48,11 +48,10 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { ReaderStatusLine } from '../frontdesk/TagCardInput';
-import { clockKey, useClockroom } from '../clockroom/ClockroomPage';
+import { clockroomKey, useClockroom } from './roomQueries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
-import { LEGACY_PATHS } from './frontlinePaths';
 import { bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, poolSwipePaused, swipeMessageFor } from './poolDeskCard';
 import {
   afterDispatchText,
@@ -166,7 +165,7 @@ export function PoolDeskPage() {
   });
   const [pendHidden, setPendHidden] = useState(false);
   const refresh = (b?: ClockroomBoard | true | null) => {
-    if (b && b !== true) qc.setQueryData(clockKey, b);
+    if (b && b !== true) qc.setQueryData(clockroomKey, b);
     void boardQ.refetch();
   };
   useEffect(() => {
@@ -358,7 +357,7 @@ export function PoolDeskPage() {
     if (blocked()) return;
     const s = sessionOf(t);
     if (!t.busy || !s) return no(`${label(t)} 没有在做的`);
-    if (s.status === 'waiting') return no(`${label(t)} 的「${s.itemName}」还没上钟（派了没上）：到钟房或房态处理`);
+    if (s.status === 'waiting') return no(`${label(t)} 的「${s.itemName}」还没上钟（派了没上）：在房间里的到房态上钟；客人不做了到收银台退项`);
     // 下钟接口没有操作编号（同钟房），不走「结果待确认」：被服务端明确拒绝的写「没下钟」；回话没收到的（断网、超时、服务器出错）可能已经下了，重取看板以表里为准
     try {
       const b = await api.post<ClockroomBoard>(`/api/clockroom/sessions/${s.id}/finish`);
@@ -741,9 +740,6 @@ export function PoolDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!canDispatch && ' · 只能看、下钟'}
         </span>
-        <NavLink to={LEGACY_PATHS.pool} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="pool-old">
-          旧版泡池
-        </NavLink>
         <FrontlineLinks current="pool" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-2 overflow-y-auto p-2 sm:gap-4 sm:p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">

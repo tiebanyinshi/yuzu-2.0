@@ -1,5 +1,5 @@
 // R1.3 打印：80mm 结账单与交班表。依赖 seed-frontdesk-demo + seed-billing-demo（仅独立演示库），预期见 src/server/demo/billing-expected.json。
-// 打印页直接打开（不带 ?auto=1，不调出打印）核对内容；切到打印样式后工具栏隐藏、纸宽 72mm 不溢出；入口按钮在新窗口打开打印页。
+// 打印页直接打开（不带 ?auto=1，不调出打印）核对内容；切到打印样式后工具栏隐藏、纸宽 72mm 不溢出；交班页、日结页的入口在新窗口打开打印页。
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { clickNav } from './nav';
@@ -175,23 +175,12 @@ test.describe('打印', () => {
     await popup.close().catch(() => {});
   });
 
-  test('入口：结账记录与交班页的「打印」在新窗口打开打印页', async ({ page }) => {
+  // 旧版收银台结账记录里的「打印」8.3.23 随旧版收银台删了（店主 2026-12-03 QM9）
+  test('入口：交班页的「打印」在新窗口打开打印页', async ({ page }) => {
     await login(page, 'chenyin');
     const found = await checkouts(page).catch(() => null);
-    test.skip(!found || found.date !== found.me.today, '演示单据落在前一个营业日，结账记录与交班页只列今天的');
-    const { list } = found!;
-    const wallet = demoCheckout(list, 'A8066', 'completed');
+    test.skip(!found || found.date !== found.me.today, '演示单据落在前一个营业日，交班页只列今天的');
 
-    // 8.3.21 起侧栏的收银台是新版，测旧版直接开 -old
-    await page.goto('/crm/cashier-old');
-    await page.getByTestId('open-checkouts').click();
-    const records = page.getByRole('dialog', { name: '结账记录' });
-    await records.getByText(wallet.checkoutNo).click();
-    const [popup] = await Promise.all([page.waitForEvent('popup'), records.getByTestId('checkout-reprint').click()]);
-    expect(popup.url()).toContain(`/print/checkout/${wallet.id}?auto=1`);
-    await popup.close().catch(() => {});
-
-    await page.keyboard.press('Escape');
     await clickNav(page, '交班');
     // 交班页只列本营业日的班次与仍未交班的班次：陈茵的演示班次落在前一个营业日时，用列表里的第一个班次。
     // 营业日切换后不久灌的数据，这个营业日可能还没有班次（列表为空）：没有可打印的交班表，只核对上面结账记录的入口（测试会话复测 v0.7.3）

@@ -14,8 +14,8 @@ import { KITCHEN_STATUS_LABELS } from '@shared/dining';
 import { formatYuan } from '@shared/money';
 import { useCan } from '../../lib/session';
 import { Button, Notice } from '../../components/ui';
-import { CloseStayById } from '../rooms/CloseStayDialog';
-import { EndUsageById } from '../rooms/UsageDialogs';
+import { CloseStayById } from './CloseStayDialog';
+import { EndUsageById } from './CloseUsageDialog';
 
 type Item = { key: string | number; text: ReactNode; action?: ReactNode };
 
@@ -89,7 +89,7 @@ export function CashierDeskNotices({
         <NoticeList
           testId="checkout-sessions"
           tone="warning"
-          title={waitingKey ? '有技师还没上钟：客人没做的项目，先到钟房取消派钟再结账' : '有技师还在钟上：结账时自动下钟'}
+          title={waitingKey ? '有技师还没上钟：客人没做的项目先退项（选中那一行按 Del，派钟随着取消）再结账' : '有技师还在钟上：结账时自动下钟'}
           items={sessions.map((s) => ({
             key: s.sessionNo,
             text: (

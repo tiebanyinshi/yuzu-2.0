@@ -1,5 +1,6 @@
-// 前端线第三波 · 柜况（新版，docs/FRONTLINE_LOCKER.md）：8.3.18 起新版换到原地址 /crm/lockers（/crm/new/lockers 跳过来），旧版在 /crm/lockers-old。
-//   ① 新地址能打开：左边分区页签与柜子、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版柜况」回原地址；侧栏「新版」一栏有「柜况」；
+// 前端线第三波 · 柜况（新版，docs/FRONTLINE_LOCKER.md）：8.3.18 起新版换到原地址 /crm/lockers（/crm/new/lockers 跳过来）；
+// 8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/lockers-old 跳回原地址。
+//   ① 新地址能打开：左边分区页签与柜子、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」按钮、-old 跳回原地址；侧栏「新版」一栏有「柜况」；
 //      敲一样都对不上的写「没有对得上」；F2 提示在这一页没有用；
 //   ② 主流程（会锁柜、报修、暂停，只在门店电脑跑）：自己按清单导入两张女宾柜 EZ96101、EZ96102（「EZ 区」）→ 只输数字找到它 →
 //      Enter 锁定（输 1 回车选常用原因）→ Enter 解锁（打字写原因）→ F3 报修 → F3 修好了 → F4 暂停 → F4 恢复；
@@ -21,7 +22,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-// 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），旧版在 /crm/lockers-old
+// 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/lockers';
 const CODES = ['EZ96101', 'EZ96102'] as const;
 const CARD = { a: 'E2ECB1001', unbound: 'E2ECB1009' } as const;
@@ -116,7 +117,7 @@ async function swipe(page: Page, uid: string, gapMs = 8) {
 }
 
 test.describe('前端线 · 柜况（新版）', () => {
-  test('新地址能打开：三块都在、一排键、页头回旧版、侧栏有入口；对不上的有提示', async ({ page, isMobile }) => {
+  test('新地址能打开：三块都在、一排键、页头没有旧版按钮、-old 跳回原地址、侧栏有入口；对不上的有提示', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     const desk = page.getByTestId('locker-desk');
@@ -130,7 +131,7 @@ test.describe('前端线 · 柜况（新版）', () => {
     await expect(desk.locator('input')).toHaveCount(1);
     await expect(page.getByTestId('locker-input')).toBeFocused();
     if (!isMobile) for (const k of ['锁 / 解锁', '报修', '暂停', '开柜', '开空柜打扫', '读卡', '写卡', '按状态筛', '换区']) await expect(page.getByTestId('locker-keys')).toContainText(k);
-    await expect(page.getByTestId('locker-old')).toHaveAttribute('href', '/crm/lockers-old');
+    await expect(page.getByTestId('locker-old')).toHaveCount(0);
     // 换过去了：侧栏「新版」一栏不再列，由主导航的「柜况」进
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-locker')).toHaveCount(0);
 
@@ -141,11 +142,10 @@ test.describe('前端线 · 柜况（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版在 -old
-    await page.getByTestId('locker-old').click();
-    await expect(page).toHaveURL(/\/crm\/lockers-old$/);
-    await expect(page.getByTestId('lockers-page')).toBeVisible();
-    await expect(page.getByTestId('locker-desk')).toHaveCount(0);
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    await page.goto(`${NEW_URL}-old`);
+    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
+    await expect(page.getByTestId('locker-desk')).toBeVisible();
   });
 
   test('主流程：找柜 → 锁定 → 解锁 → 报修 → 修好了 → 暂停 → 恢复，都写原因、「刚刚」写结果', async ({ page }, testInfo) => {

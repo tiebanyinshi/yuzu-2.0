@@ -19,7 +19,7 @@
  * 认刷卡用新版共用的 deskCard.ts：滴手牌 = 找到这张牌的柜（同敲柜号回车）；发卡器读卡（F9）是写卡清卡用的，走柜锁桥，不是找柜。
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Navigate, NavLink } from 'react-router';
+import { Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { TAG_ZONES, ZONE_LABELS, type BoardTag, type FrontdeskBoard, type TagException, type TagZone } from '@shared/frontdesk';
 import { lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
@@ -36,7 +36,6 @@ import { fk, useBoard } from '../frontdesk/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
-import { LEGACY_PATHS } from './frontlinePaths';
 import { LockerAskPanel, useReasonAsk } from './lockerDeskAsk';
 import { useLockerHardware, type ControllerView } from './lockerDeskHardware';
 import {
@@ -682,9 +681,6 @@ function LockerDesk() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to={LEGACY_PATHS.locker} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="locker-old">
-          旧版柜况
-        </NavLink>
         <FrontlineLinks current="locker" />
         <button
           type="button"

@@ -1,5 +1,6 @@
-// 前端线第三波 · 休闲娱乐（新版，docs/FRONTLINE_LEISURE.md）：8.3.19 起新版换到原地址 /crm/leisure（/crm/new/leisure 跳过来），旧版在 /crm/leisure-old。
-//   ① 新地址能打开：左边页签与台位、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版休闲娱乐」去 /crm/leisure-old；侧栏「新版」一栏不再列；
+// 前端线第三波 · 休闲娱乐（新版，docs/FRONTLINE_LEISURE.md）：8.3.19 起新版换到原地址 /crm/leisure（/crm/new/leisure 跳过来）；
+// 8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/leisure-old 跳回原地址。
+//   ① 新地址能打开：左边页签与台位、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」按钮、-old 跳回原地址；侧栏「新版」一栏不再列；
 //      敲一样都对不上的有提示；F2 提示在这一页没有用；
 //   ② 完整流程（会开台、结束，只在门店电脑跑）：自己的业态、台位、计费 → 刷手牌（敲牌号）→ 右下问开哪一台，回车开第一台 →
 //      问备注（选填）→ 再刷一次 → 问结束计时（写人数、收费项目、金额、备注）→ 选 1 结束 → 「今天结束的」有这一条；再开一台按 F8 撤单（写原因，不收费）；
@@ -24,7 +25,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-// 8.3.19 起新版换到原地址（docs/FRONTLINE_MERGE.md），旧版在 /crm/leisure-old
+// 8.3.19 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/leisure';
 const TYPE = 'E2E前端线网吧';
 const SPACES = ['V951', 'V952'];
@@ -158,7 +159,7 @@ async function swipe(page: Page, uid: string, gapMs = 8) {
 }
 
 test.describe('前端线 · 休闲娱乐（新版）', () => {
-  test('新地址能打开：三块都在、一排键、页头回旧版、侧栏有入口；对不上的有提示', async ({ page, isMobile }) => {
+  test('新地址能打开：三块都在、一排键、页头没有旧版按钮、-old 跳回原地址、侧栏有入口；对不上的有提示', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     const desk = page.getByTestId('leisure-desk');
@@ -173,7 +174,7 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
     await expect(page.getByTestId('reader-status')).toContainText('读卡器没连上');
     await expect(page.getByTestId('reader-line')).toContainText('请手输牌号');
     if (!isMobile) for (const k of ['开台 / 结束', 'F6 结束计时', 'F8 撤单', '选台', '换一类']) await expect(page.getByTestId('leisure-keys')).toContainText(k);
-    await expect(page.getByTestId('leisure-old')).toHaveAttribute('href', '/crm/leisure-old');
+    await expect(page.getByTestId('leisure-old')).toHaveCount(0);
     // 换过去了：侧栏「新版」一栏不再列，由主导航的「休闲娱乐」进
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-leisure')).toHaveCount(0);
 
@@ -184,11 +185,10 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版在 -old
-    await page.getByTestId('leisure-old').click();
-    await expect(page).toHaveURL(/\/crm\/leisure-old$/);
-    await expect(page.getByTestId('leisure-page')).toBeVisible();
-    await expect(page.getByTestId('leisure-desk')).toHaveCount(0);
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    await page.goto(`${NEW_URL}-old`);
+    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
+    await expect(page.getByTestId('leisure-desk')).toBeVisible();
   });
 
   test('完整流程：刷手牌 → 就地问开哪一台 → 回车开 → 再刷 → 确认金额结束 → 今天结束的；F8 撤单', async ({ page }, testInfo) => {
@@ -304,7 +304,7 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
 test.describe('前端线 · 休闲娱乐（新版）· 进入权限', () => {
   // 8.3.19 换到原地址以后照原入口的权限（「客房入住、退房」）：只有「客房打扫、维修」的后勤打开原地址、-old、/crm/new/leisure 都被带走。
   // 换过去以前新地址给后勤留的「只能看」进不来了，同柜况、客诉台账换过去时一样（进入权限照原来，FRONTLINE_MERGE.md 第 1 节）
-  test('后勤打开休闲娱乐被带走，不画新版也不画旧版', async ({ page }, testInfo) => {
+  test('后勤打开休闲娱乐被带走，不画新版', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '地址与权限，与尺寸无关');
     // 后勤的首页在 ERP、不在门店导航里：直接用接口登录再开页面（照 frontline-cashier.spec.ts）
     const res = await page.request.post('/api/auth/login', { data: { username: 'lixiao', password: PASSWORD } });
@@ -315,7 +315,6 @@ test.describe('前端线 · 休闲娱乐（新版）· 进入权限', () => {
       await page.goto(path);
       await expect(page, path).not.toHaveURL(/\/crm\/(new\/)?leisure(-old)?$/);
       await expect(page.getByTestId('leisure-desk'), path).toHaveCount(0);
-      await expect(page.getByTestId('leisure-page'), path).toHaveCount(0);
     }
   });
 });

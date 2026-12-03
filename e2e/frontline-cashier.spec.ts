@@ -1,6 +1,7 @@
-// 前端线 8.3.0 · 收银台（新版，docs/FRONTLINE.md）：8.3.21 起新版换到原地址 /crm/cashier（/crm/new/cashier 跳过来），旧版在 /crm/cashier-old。
+// 前端线 8.3.0 · 收银台（新版，docs/FRONTLINE.md）：8.3.21 起新版换到原地址 /crm/cashier（/crm/new/cashier 跳过来）；
+//   8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/cashier-old 跳回原地址。
 //   ① 原地址能打开，三栏（团队手牌、消费明细、小票）、命令栏、结账区都在；侧栏「新版」一栏不再列，
-//      页头能跳去另外两页新版，「旧版收银台」去 -old、那里还是旧页面；没有前台权限的账号进不去；
+//      页头能跳去另外两页新版，没有「旧版」按钮、-old 跳回原地址；没有前台权限的账号进不去；
 //   ② 只读的操作：敲牌号回车打开一张在店手牌，应收是关键金额（[data-money="key"]）；F4 / F3 就地问一句、Esc 一层层退；
 //      F2 促销还没有接口，提示「暂未开放」；「/」敲命令；没打开手牌按 F12、敲库里没有的牌号各有一句提示；
 //   ③ 完整流程（会结账，只在宽度 ≥ 1280 的项目里跑；扫码通道在这一页固定成开着）：自己发一张牌、挂一笔 → 敲牌号 → F12 → 人民币现金收刚好 → 已结清、手牌释放；
@@ -33,7 +34,7 @@ const PASSWORD = 'yuzu2026';
  * 原来按 40 毫秒敲牌号，页面画得快的时候会被当成刷卡（后两个字被拦下、回车读成一张卡），所以人手敲按 90 毫秒
  */
 const HAND_DELAY = 90;
-// 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），旧版在 /crm/cashier-old
+// 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/cashier';
 
 /** 三台目标设备的四个尺寸（docs/DEVICES.md） */
@@ -166,7 +167,7 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expectFits(page);
   });
 
-  test('换到原地址：/crm/new/cashier 跳过来，侧栏「新版」一栏不再列；页头能跳去发卡台再跳回来；「旧版收银台」去 -old，那里还是旧页面', async ({ page }) => {
+  test('换到原地址：/crm/new/cashier 跳过来，侧栏「新版」一栏不再列；页头能跳去发卡台再跳回来；旧版删了，没有「旧版」按钮，-old 跳回原地址', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto('/crm/new/cashier');
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
@@ -183,13 +184,11 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('cashier-desk')).toBeVisible();
 
-    await expect(page.getByTestId('cashier-old')).toHaveAttribute('href', '/crm/cashier-old');
-    await page.getByTestId('cashier-old').click();
-    await expect(page).toHaveURL(/\/crm\/cashier-old$/);
-    // 旧版收银台：「牌号快检」输入框与「待结账」清单的入口都在，没有新版的根节点
-    await expect(page.getByRole('textbox', { name: '牌号快检' })).toBeVisible();
-    await expect(page.getByTestId('open-queue')).toBeVisible();
-    await expect(page.getByTestId('cashier-desk')).toHaveCount(0);
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    await expect(page.getByTestId('cashier-old')).toHaveCount(0);
+    await page.goto(`${NEW_URL}-old`);
+    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
+    await expect(page.getByTestId('cashier-desk')).toBeVisible();
   });
 
   test('没有前台权限的账号（物资经办）直接打开原地址、-old、/crm/new/cashier：都进不去，被带回去，侧栏也没有这个入口', async ({ page }) => {
@@ -204,7 +203,6 @@ test.describe('前端线 · 收银台（新版）', () => {
       await expect(page, path).not.toHaveURL(/\/crm\/(new\/)?cashier(-old)?(\?|$)/);
     }
     await expect(page.getByTestId('cashier-desk')).toHaveCount(0);
-    await expect(page.getByTestId('open-queue')).toHaveCount(0);
     await expect(page.getByTestId('frontline-nav-cashier')).toHaveCount(0);
   });
 
@@ -1212,7 +1210,7 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       await page.keyboard.press('Enter');
       const bar = page.getByTestId('backfill-bar');
       await expect(bar).toContainText('请填写纸质单号');
-      await expect(page.getByTestId('cashier-backfill')).toContainText('旧版发卡台');
+      await expect(page.getByTestId('cashier-backfill')).toContainText('发卡台的接待不按纸质单时间登记');
       await expect(page.getByTestId('checkout-area')).toContainText('正在补录纸质单');
 
       // 填好单号与 2 小时前：命令栏直接加一项，按这个时间挂、明细写纸质单号

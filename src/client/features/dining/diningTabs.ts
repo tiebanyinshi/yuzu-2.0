@@ -1,6 +1,7 @@
 // 餐饮页签的登记表（新老页面合并第 0 步，docs/FRONTLINE_MERGE.md 第 4 节）：餐饮页的页签行、新版点单页头、
 // 「结果待确认」横幅都从这里取地址。换页的 PR 只改一格：把那个页签的 impl 改成 'new'（新版占 /crm/dining/<key>，
 // 旧版搬到 /crm/dining/<key>-old）；新版认得横幅带来的待确认以后再加 resumeOnNew。
+// 店主 2026-12-03（QM9）：旧版不留了。旧版删了的页签 oldDeleted 设 true——<key>-old 跳回 /crm/dining/<key>（查询参数照带）。
 // 纯 TS，不画东西、不引新版页面，侧栏（storeNav）、新版点单页也能引。
 import { DISH_PERMISSIONS } from '@shared/dishes';
 import type { Permission } from '@shared/permissions';
@@ -20,8 +21,8 @@ export interface DiningTab {
   readonly oldKey?: `${DiningTabKey}-old`;
   /** 「结果待确认」横幅去新版处理（D5：桌台换新以前必须是 true） */
   readonly resumeOnNew?: boolean;
-  /** 旧版（<页签>-old）的进入权限，跟新版不一样时才写：照换页那天旧版页签的权限，新版放宽了也不顺带放宽旧版 */
-  readonly oldPerms?: readonly Permission[];
+  /** 旧版删了（8.3.23 起，QM9）：<页签>-old 还认得，跳回原地址；旧版地址、横幅都是原地址 */
+  readonly oldDeleted?: boolean;
 }
 
 // 不写 as const：impl 要能在换页时改成 'new'
@@ -33,9 +34,10 @@ export const DINING_TABS: readonly DiningTab[] = [
     label: '餐厅入口',
     perms: ['dining.orderRestaurant'],
     subtitle: '刷手牌登记进餐：含餐的这一餐抵扣成 0，裸票按时段价记在手牌上；登记了的客人点餐厅的菜不另收，最后在前台结账',
-    // 8.3.20 换成新版（餐饮第 1 步，FRONTLINE_MERGE.md 第 4 节）
+    // 8.3.20 换成新版（餐饮第 1 步，FRONTLINE_MERGE.md 第 4 节）；8.3.23 旧版删了（QM9）
     impl: 'new',
     oldKey: 'entry-old',
+    oldDeleted: true,
   },
   {
     key: 'tables',
@@ -58,7 +60,7 @@ export const DINING_TABS: readonly DiningTab[] = [
     subtitle: '水吧今天制作中、请取餐的号（5 秒刷新），可以放在水吧门口的大屏上；客人扫小票二维码也能看自己的进度',
     impl: 'old',
   },
-  // 8.3.20 换成新版（餐饮第 1 步）：照新版的规矩（需求方 12-01 定）有点单权限的也能看，改要厨房出品；旧版照原来只给厨房出品
+  // 8.3.20 换成新版（餐饮第 1 步）：照新版的规矩（需求方 12-01 定）有点单权限的也能看，改要厨房出品；8.3.23 旧版删了（QM9）
   {
     key: 'limits',
     label: '沽清',
@@ -66,7 +68,7 @@ export const DINING_TABS: readonly DiningTab[] = [
     subtitle: '今天某道菜还剩几份；沽清（卖完）后点单页不能再点，退菜按原份数加回',
     impl: 'new',
     oldKey: 'limits-old',
-    oldPerms: ['dining.kitchen'],
+    oldDeleted: true,
   },
   {
     key: 'ledger',
@@ -87,10 +89,10 @@ export function diningTab(key: DiningTabKey, tabs: readonly DiningTab[] = DINING
 /** 页签的原地址（页签行、新版点单页头链的都是它：换了以后就是新版） */
 export const diningTabPath = (key: DiningTabKey) => `/crm/dining/${key}`;
 
-/** 这个页签的旧版现在在哪：换了的去 -old，没换的就是原地址 */
-export const oldImplPathOf = (t: DiningTab) => (t.impl === 'new' && t.oldKey ? `/crm/dining/${t.oldKey}` : diningTabPath(t.key));
+/** 这个页签的旧版现在在哪：换了的去 -old，没换的就是原地址；旧版删了的没有旧版，记原地址 */
+export const oldImplPathOf = (t: DiningTab) => (t.impl === 'new' && t.oldKey && !t.oldDeleted ? `/crm/dining/${t.oldKey}` : diningTabPath(t.key));
 
-/** 「结果待确认」横幅去哪处理：新版认得了（resumeOnNew）才去原地址，否则去旧版 */
+/** 「结果待确认」横幅去哪处理：新版认得了（resumeOnNew）才去原地址，否则去旧版（旧版删了的，旧版就记的原地址） */
 export const diningResumePath = (key: DiningTabKey, tabs: readonly DiningTab[] = DINING_TABS) => {
   const t = diningTab(key, tabs);
   return t.impl === 'new' && t.resumeOnNew ? diningTabPath(key) : oldImplPathOf(t);

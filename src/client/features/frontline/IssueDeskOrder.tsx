@@ -420,7 +420,7 @@ export function IssueDeskInput({
               'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
               k.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
             )}
-            title={k.st === 'wait' ? '暂未开放' : k.st === 'todo' ? '新版暂未开放，先用旧版' : undefined}
+            title={k.st === 'ok' ? undefined : '暂未开放'}
           >
             <Kbd>{k.key}</Kbd> {k.key === 'F7' ? (view === 'areas' ? '看手牌' : '看区域') : k.name}
           </button>

@@ -1,5 +1,6 @@
-// 前端线第三波 · 客诉台账（新版，docs/FRONTLINE_COMPLAINTS.md）：8.3.18 起新版换到原地址 /crm/complaints（/crm/new/complaints 跳过来），旧版在 /crm/complaints-old。
-//   ① 新地址能打开：台账、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版客诉台账」回原地址；侧栏「新版」一栏有「客诉台账」；
+// 前端线第三波 · 客诉台账（新版，docs/FRONTLINE_COMPLAINTS.md）：8.3.18 起新版换到原地址 /crm/complaints（/crm/new/complaints 跳过来）；
+// 8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/complaints-old 跳回原地址。
+//   ① 新地址能打开：台账、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」按钮、-old 跳回原地址；侧栏「新版」一栏有「客诉台账」；
 //      别的 F 键提示键位；全程没有弹窗（只读）；
 //   ② 主流程（会登记、处理，只在门店电脑跑）：自己登记一位客人 → F2 → 敲牌号 → 1 客诉 → 写内容回车 → 「刚刚」写清、台账多一行「待处理」→
 //      Enter 写处理结果 → 「刚刚」写「处理完了」、接口里这一条已处理；
@@ -20,7 +21,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = process.env.YUZU_DEMO_PASSWORD ?? DEMO_PASSWORD;
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-// 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），旧版在 /crm/complaints-old
+// 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 const NEW_URL = '/crm/complaints';
 const SIZES = [
   { name: '商米 D3 Pro', viewport: { width: 1920, height: 1080 } },
@@ -113,7 +114,7 @@ async function swipe(page: Page, uid: string, gapMs = 8) {
 }
 
 test.describe('前端线 · 客诉台账（新版）', () => {
-  test('新地址能打开：三块都在、一排键、页头回旧版、侧栏有入口；别的 F 键有提示', async ({ page, isMobile }) => {
+  test('新地址能打开：三块都在、一排键、页头没有旧版按钮、-old 跳回原地址、侧栏有入口；别的 F 键有提示', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     const desk = page.getByTestId('complaints-desk');
@@ -125,7 +126,7 @@ test.describe('前端线 · 客诉台账（新版）', () => {
     await expect(desk.locator('input')).toHaveCount(1);
     await expect(page.getByTestId('complaints-input')).toBeFocused();
     if (!isMobile) for (const k of ['处理', 'F2 登记', 'F9 打印台账', '选一条', 'Tab 换状态']) await expect(page.getByTestId('complaints-keys')).toContainText(k);
-    await expect(page.getByTestId('complaints-old')).toHaveAttribute('href', '/crm/complaints-old');
+    await expect(page.getByTestId('complaints-old')).toHaveCount(0);
     // 换过去了：侧栏「新版」一栏不再列，由主导航的「客诉台账」进
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-complaints')).toHaveCount(0);
     await page.keyboard.press('F4');
@@ -133,11 +134,10 @@ test.describe('前端线 · 客诉台账（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版在 -old
-    await page.getByTestId('complaints-old').click();
-    await expect(page).toHaveURL(/\/crm\/complaints-old$/);
-    await expect(page.getByTestId('complaints-print')).toBeVisible();
-    await expect(page.getByTestId('complaints-desk')).toHaveCount(0);
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    await page.goto(`${NEW_URL}-old`);
+    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
+    await expect(page.getByTestId('complaints-desk')).toBeVisible();
   });
 
   test('主流程：F2 → 牌号 → 客诉 → 内容回车 → 台账多一行「待处理」→ Enter 写处理结果 → 已处理', async ({ page }, testInfo) => {

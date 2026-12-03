@@ -52,7 +52,7 @@ describe('房态四色', () => {
   });
 
   it('只有房态的几个文件用 room-* 这四色（别的业务状态不复用）', () => {
-    const allowed = new Set(['src/client/styles.css', 'src/client/features/room-center/status.tsx', 'src/client/features/room-center/RoomCard.tsx']);
+    const allowed = new Set(['src/client/styles.css', 'src/client/features/frontline/roomStatus.tsx', 'src/client/features/frontline/RoomCard.tsx']);
     const hits: string[] = [];
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
