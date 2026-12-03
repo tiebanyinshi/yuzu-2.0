@@ -115,7 +115,7 @@ test.describe('本机存储写入失败时不提交', () => {
     const sent = await countLostRequests(page, '**/api/frontdesk/visits/*/charges');
 
     // 8.1.44 起加项目在收银台
-    await page.goto('/crm/cashier');
+    await page.goto('/crm/cashier-old');
     await page.getByTestId('open-queue').click();
     await page.getByTestId(`queue-${code}`).click();
     await expect(page.getByTestId('bill-tag')).toHaveText(code);

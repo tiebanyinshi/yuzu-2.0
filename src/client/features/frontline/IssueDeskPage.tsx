@@ -23,6 +23,7 @@ import {
   ZONE_LABELS,
   type BoardTag,
   type CheckinResult,
+  type FrontdeskBoard,
   type TagLockKind,
   type VisitDetail,
 } from '@shared/frontdesk';
@@ -33,7 +34,7 @@ import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { lazyPage } from '../../lib/lazyPage';
 import { useCan, useReasons, useSession } from '../../lib/session';
-import { isTypingTarget, uuid } from '../../lib/utils';
+import { cn, isTypingTarget, uuid } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { useToast } from '../../components/Toast';
 import { useAsk } from './deskKit';
@@ -42,8 +43,24 @@ import { ChecksDialog } from '../frontdesk/FrontdeskPage';
 import { IssueDeskGroups, IssueDeskGuestCard, IssueDeskTodos, guestCardActs } from './IssueDeskGuests';
 import { IssueDeskAreas, IssueDeskInput, IssueDeskOrder } from './IssueDeskOrder';
 import { FindGuestDialog } from '../frontdesk/ToolDialogs';
+import { RiskAlertsDialog } from '../frontdesk/guest';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
-import { byCode, createKeyGuard, groupTags, KEYS, MAX_GUESTS, planTags, SEXES, type AskTagFn, type IssueMember, type Sex, type TagAskKind, type View } from './issueDeskModel';
+import {
+  byCode,
+  createKeyGuard,
+  groupMates,
+  groupTags,
+  highRiskCount,
+  KEYS,
+  MAX_GUESTS,
+  planTags,
+  SEXES,
+  type AskTagFn,
+  type IssueMember,
+  type Sex,
+  type TagAskKind,
+  type View,
+} from './issueDeskModel';
 import { CASHIER_OPS, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
 import { stayMinutes, useBoard, useGuestRules, useIncidentTodos, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 
@@ -69,6 +86,31 @@ function samePaneProps<P extends { board: ReturnType<typeof useBoard> }>(a: P, b
 const AreasPane = memo(IssueDeskAreas, samePaneProps);
 const GroupsPane = memo(IssueDeskGroups, samePaneProps);
 const NO_TODOS: IncidentTodoList['todos'] = [];
+/** 页头的工具（店主 2026-12-02 补了异常待办、高风险两个和三个角标）：todos 不开框，同按 F9 */
+type IssueTool = { kind: 'todos' | 'risks' | 'exceptions' | 'find' | 'lock' | 'checks'; label: string; count?: number; urgent?: boolean; countId?: string };
+
+/** 页头一行统计：在店、空闲、锁定、暂停 / 维修（为 0 不写）、同行几组；停上去看男女各几位 */
+function IssueDeskStats({ stats }: { stats: FrontdeskBoard['stats'] }) {
+  const z = stats.inStoreByZone;
+  const items: [string, number, string?][] = [
+    ['在店', stats.inStore],
+    ['空闲', stats.free],
+    ...(stats.locked > 0 ? [['锁定', stats.locked] as [string, number]] : []),
+    ...(stats.outOfService > 0 ? [['暂停 / 维修', stats.outOfService] as [string, number]] : []),
+    ['同行', stats.groups, ' 组'],
+  ];
+  return (
+    <span className="inline-flex flex-wrap gap-x-1 text-[12.5px] text-ink-3" data-testid="desk-stats" title={`在店 男 ${z.male} · 女 ${z.female}${z.child > 0 ? ` · 童（旧）${z.child}` : ''}`}>
+      {items.map(([label, n, unit], i) => (
+        <span key={label} className="whitespace-nowrap">
+          {i > 0 && '· '}
+          {label} <b className="num text-ink">{n}</b>
+          {unit}
+        </span>
+      ))}
+    </span>
+  );
+}
 
 export function IssueDeskPage() {
   const session = useSession();
@@ -128,6 +170,15 @@ export function IssueDeskPage() {
   const cv = card.data && card.data.id === cardId ? card.data : null;
   const todos = useIncidentTodos(true);
   const todoList = todos.data?.todos ?? NO_TODOS;
+  // 角标按状态板（每 10 秒刷新）的全店待办数，同旧版发卡台：别的终端上报、到点的超时待办这里也跟着变；数一变就重取清单，F9 里看到的同一批
+  const openTodos = board.data?.risk.openTodos;
+  const todoCount = openTodos ?? todoList.length;
+  const seenTodos = useRef(openTodos);
+  useEffect(() => {
+    if (seenTodos.current !== undefined && openTodos !== undefined && openTodos !== seenTodos.current) void todos.refetch();
+    seenTodos.current = openTodos;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTodos]);
   const incidentOp = useFrontdeskOp<VisitDetail>({ type: 'visit_incident', visitId: cardId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   const swapOp = useFrontdeskOp<VisitDetail>({ type: 'tag_swap', visitId: cardId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   useEffect(() => {
@@ -190,7 +241,7 @@ export function IssueDeskPage() {
   const [ticketOf, setTicketOf] = useState<Record<string, number>>({});
   const [ticketAuth, setTicketAuth] = useState<null | { items: TicketGrantItem[]; reason: string; vip?: VipGrant }>(null);
   const [riskAuth, setRiskAuth] = useState<null | { memberIds: number[]; reason: string; lines: string[]; vip?: VipGrant; ticket?: TicketGrant }>(null);
-  const [tool, setTool] = useState<null | { kind: 'find' } | { kind: 'lock'; lockKind?: TagLockKind } | { kind: 'exceptions' } | { kind: 'checks' }>(null);
+  const [tool, setTool] = useState<null | { kind: 'find' } | { kind: 'lock'; lockKind?: TagLockKind } | { kind: 'exceptions' } | { kind: 'checks' } | { kind: 'risks' }>(null);
   const [join, setJoin] = useState<null | { visitId: number; lead: string }>(null);
   const [cancelling, setCancelling] = useState(false);
 
@@ -207,6 +258,19 @@ export function IssueDeskPage() {
 
   // ── 右边：在店已登记，一组一行；主牌 = 组里最早发的那张（柚子没有「主牌」，页面自己算） ──
   const groups = useMemo(() => groupTags(tags), [tags]);
+  // 「全部」手牌板上和客人卡那一位同组的；页头角标：高风险几位、锁着的牌几张（店主 2026-12-02 补，算法同旧版发卡台）
+  const companions = useMemo(() => groupMates(groups, cardId), [groups, cardId]);
+  const riskCount = useMemo(() => highRiskCount(tags, now, guestRules), [tags, now, guestRules]);
+  const lockedCount = useMemo(() => tags.filter((t) => t.locked).length, [tags]);
+  /** 从找客人、高风险提醒、找客人框里滴卡打开一位的客人卡（右边定位到他那一组） */
+  const openGuest = (id: number) => {
+    setTool(null);
+    const i = groups.findIndex((g) => g.tags.some((t) => t.visit?.id === id));
+    if (i >= 0) setGroupCur(i);
+    setTodoOpen(false);
+    setCardId(id);
+    if (serving) toast({ tone: 'info', title: '先把这一单发完，或按 Esc 清空，再看客人卡' });
+  };
 
   const op = useFrontdeskOp<CheckinResult>({ type: 'checkin', visitId: null, staffName: session.staff.displayName, pick: (found) => ('checkin' in found ? found.checkin : null) });
   /** 接待单这一块显不显示：正在接待，或者发牌有一笔没收到结果（处理面板在接待单里） */
@@ -955,11 +1019,7 @@ export function IssueDeskPage() {
       onSwipeMessage({ tone: 'error', text: `${hit.code} 不在店里：找客人只找在店的` });
       return false;
     }
-    setTool(null);
-    const i = groups.findIndex((g) => g.tags.some((x) => x.code === t.code));
-    if (i >= 0) setGroupCur(i);
-    setTodoOpen(false);
-    setCardId(t.visit.id);
+    openGuest(t.visit.id);
     return true;
   };
   const onSwipeMessage = (m: CardMessage) => {
@@ -1027,21 +1087,32 @@ export function IssueDeskPage() {
           旧版发卡台
         </NavLink>
         <FrontlineLinks current="frontdesk" />
-        {stats && (
-          <span className="text-[12.5px] text-ink-3">
-            在店 <b className="num text-ink">{stats.inStore}</b> · 同行 <b className="num text-ink">{stats.groups}</b> 组
-          </span>
-        )}
+        {stats && <IssueDeskStats stats={stats} />}
         <span className="ml-auto flex flex-wrap items-center gap-1.5" data-testid="issue-tools">
-          {([['exceptions', '异常手牌'], ['find', '找客人'], ...(can('frontdesk.tags') ? ([['lock', '锁牌 / 解锁']] as const) : []), ['checks', '自检']] as const).map(([kind, label]) => (
+          {(
+            [
+              // 异常待办同 F9（正在接待时一样先提示）；三个角标为 0 时不显示，同旧版发卡台
+              { kind: 'todos', label: '异常待办', count: todoCount, urgent: true, countId: 'incident-todo-count' },
+              { kind: 'risks', label: '高风险', count: riskCount, urgent: true, countId: 'risk-alert-count' },
+              { kind: 'exceptions', label: '异常手牌', count: lockedCount, countId: 'tag-exceptions-count' },
+              { kind: 'find', label: '找客人' },
+              ...(can('frontdesk.tags') ? [{ kind: 'lock' as const, label: '锁牌 / 解锁' }] : []),
+              { kind: 'checks', label: '自检' },
+            ] satisfies IssueTool[]
+          ).map((x: IssueTool) => (
             <button
-              key={kind}
+              key={x.kind}
               type="button"
-              onClick={() => setTool({ kind })}
-              className="h-8 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
-              data-testid={`tool-${kind}`}
+              onClick={() => (x.kind === 'todos' ? window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F9', bubbles: true })) : setTool({ kind: x.kind }))}
+              className="flex h-8 items-center rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
+              data-testid={`tool-${x.kind}`}
             >
-              {label}
+              {x.label}
+              {!!x.count && (
+                <span className={cn('num ml-1 rounded-full px-1.5 text-[12px] font-bold', x.urgent ? 'bg-clay text-white' : 'bg-yuzu text-ink')} data-testid={x.countId}>
+                  {x.count > 99 ? '99+' : x.count}
+                </span>
+              )}
             </button>
           ))}
         </span>
@@ -1067,6 +1138,8 @@ export function IssueDeskPage() {
           mine={mine}
           now={now}
           sense={stableSense}
+          cardId={cardId}
+          companions={companions}
         />
 
         {/* 右上：在店已登记（一组一行，主牌打头） */}
@@ -1074,7 +1147,7 @@ export function IssueDeskPage() {
           board={board}
           groups={groups}
           group={group}
-          todoList={todoList}
+          todoCount={todoCount}
           serving={serving}
           cats={cats}
           now={now}
@@ -1119,7 +1192,17 @@ export function IssueDeskPage() {
             </div>
           ) : !showOrder && cardId !== null ? (
             <div className="max-h-[46vh] overflow-y-auto rounded-[14px] border border-line-strong bg-card px-4 py-3" data-testid="guest-card">
-              <IssueDeskGuestCard cv={cv} card={card} cats={cats} now={now} acts={CARD_ACTS} incidentOp={incidentOp} swapOp={swapOp} after={after} />
+              <IssueDeskGuestCard
+                cv={cv}
+                bv={tags.find((t) => t.visit?.id === cardId)?.visit ?? null}
+                card={card}
+                cats={cats}
+                now={now}
+                acts={CARD_ACTS}
+                incidentOp={incidentOp}
+                swapOp={swapOp}
+                after={after}
+              />
             </div>
           ) : !showOrder ? (
             <div className="hidden rounded-[14px] border border-dashed border-line-strong px-4 py-3 text-[12.5px] text-ink-3 md:block">
@@ -1205,18 +1288,8 @@ export function IssueDeskPage() {
           }}
         />
       )}
-      <FindGuestDialog
-        open={tool?.kind === 'find'}
-        tags={tags}
-        onClose={() => setTool(null)}
-        onPick={(id) => {
-          setTool(null);
-          const i = groups.findIndex((g) => g.tags.some((t) => t.visit?.id === id));
-          if (i >= 0) setGroupCur(i);
-          setTodoOpen(false);
-          setCardId(id);
-        }}
-      />
+      <FindGuestDialog open={tool?.kind === 'find'} tags={tags} onClose={() => setTool(null)} onPick={openGuest} />
+      <RiskAlertsDialog open={tool?.kind === 'risks'} onClose={() => setTool(null)} onOpenVisit={openGuest} />
       {tool?.kind === 'lock' && (
         <TagLockDialog
           open

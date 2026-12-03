@@ -65,7 +65,7 @@ async function newGuest(page: Page) {
 }
 
 async function openBill(page: Page, code: string) {
-  await page.goto('/crm/frontdesk');
+  await page.goto('/crm/frontdesk-old');
   await expect(page.getByTestId('tag-board')).toBeVisible();
   await page.getByTestId(`tag-${code}`).click();
   await expect(page.getByTestId('bill-tag')).toHaveText(code);
@@ -124,7 +124,8 @@ test.describe('G-R1 页面回归', () => {
       const manager = await managerContext.newPage();
       await login(manager, 'zhangjl');
       await closeOpenShift(manager);
-      await clickNav(manager, '收银台');
+      // 8.3.21 起侧栏的收银台是新版，测旧版直接开 -old
+      await manager.goto('/crm/cashier-old');
       await manager.getByTestId('open-checkouts').click();
       const records = manager.getByRole('dialog', { name: '结账记录' });
 
@@ -179,7 +180,8 @@ test.describe('G-R1 页面回归', () => {
   test('R7 结账记录：值班经理可以切到前一晚，店员只看本营业日', async ({ page }) => {
     await login(page, 'zhangjl');
     const me = (await (await page.request.get('/api/auth/me')).json()) as { today: string };
-    await clickNav(page, '收银台');
+    // 8.3.21 起侧栏的收银台是新版，测旧版直接开 -old
+    await page.goto('/crm/cashier-old');
     await page.getByTestId('open-checkouts').click();
     const records = page.getByRole('dialog', { name: '结账记录' });
     await expect(records).toContainText(`营业日 ${me.today}`);
@@ -189,7 +191,8 @@ test.describe('G-R1 页面回归', () => {
 
     await page.request.post('/api/auth/logout');
     await login(page, 'xiaozhou');
-    await clickNav(page, '收银台');
+    // 8.3.21 起侧栏的收银台是新版，测旧版直接开 -old
+    await page.goto('/crm/cashier-old');
     await page.getByTestId('open-checkouts').click();
     const clerkRecords = page.getByRole('dialog', { name: '结账记录' });
     await expect(clerkRecords).toContainText(`营业日 ${me.today}`);

@@ -39,7 +39,7 @@ test('收银台：锁牌外出先收预售、锁到几点、客人回来解锁',
 
   // 收预售要开班（演示库开着「收款要先开班」）：没开的开一个，已经开着的照旧
   await page.request.post('/api/shifts', { data: { openingCash: 0 } });
-  await page.goto(`/crm/cashier?v=${visitId}`);
+  await page.goto(`/crm/cashier-old?v=${visitId}`);
   const block = page.getByTestId('away-lock-block');
   await expect(block).toBeVisible();
   await block.getByTestId('away-lock-open').click();

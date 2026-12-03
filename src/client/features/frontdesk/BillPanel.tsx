@@ -53,6 +53,8 @@ import { AwayLockBlock, AwayLockDialog } from './AwayLockPanel';
 import { hotkeyOf } from './hotkeys';
 import { rateLabel } from '@shared/line-discount';
 import { GroupMates } from './guest';
+// 旧版之间互相跳（8.3.21 起发卡台、收银台换成新版以后，旧版在 -old）：照旧去旧版
+import { LEGACY_PATHS } from '../frontline/frontlinePaths';
 import { AUTO_DISCOUNT_LABELS } from '@shared/dining-meals';
 
 /** incident：异常处置（8.1.15）；lost：手牌丢失（换牌对话框预先选好丢失）；buy：买角、print：打单（8.1.44，收银台） */
@@ -440,7 +442,7 @@ export function BillPanel({
           <span className="flex items-center gap-1 text-[12px] text-ink-3" data-testid="cashier-issue-hint">
             <Lock className="size-3.5 shrink-0" />
             换牌在
-            <button type="button" onClick={() => navigate(`/crm/frontdesk?v=${visit.id}`)} className="font-semibold text-pine hover:underline" data-testid="go-issue">
+            <button type="button" onClick={() => navigate(`${LEGACY_PATHS.frontdesk}?v=${visit.id}`)} className="font-semibold text-pine hover:underline" data-testid="go-issue">
               发卡台 →
             </button>
           </span>
@@ -702,7 +704,7 @@ export function BillPanel({
                     className="@min-[22rem]:ml-auto"
                     icon={<ArrowRight className="size-4" />}
                     // 按钮只带着手牌过去（到了可以先加项目、打折）；发卡台按 F9「买单」才到了直接打开结账
-                    onClick={() => navigate(`/crm/cashier?v=${visit.id}`)}
+                    onClick={() => navigate(`${LEGACY_PATHS.cashier}?v=${visit.id}`)}
                     data-testid="go-cashier"
                   >
                     {open ? '去收银台结账' : '去收银台看结账单'}
@@ -774,7 +776,7 @@ export function BillPanel({
                 <Lock className="size-3.5 shrink-0" />
                 换牌在发卡台。
                 {can('frontdesk.operate') && (
-                  <button type="button" onClick={() => navigate(`/crm/frontdesk?v=${visit.id}`)} className="font-semibold text-pine hover:underline" data-testid="go-issue">
+                  <button type="button" onClick={() => navigate(`${LEGACY_PATHS.frontdesk}?v=${visit.id}`)} className="font-semibold text-pine hover:underline" data-testid="go-issue">
                     去发卡台 →
                   </button>
                 )}

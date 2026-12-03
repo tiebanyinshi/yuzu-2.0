@@ -4,7 +4,9 @@
  */
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod, type CheckoutPreview, type CheckoutSummary, type CouponPlatform } from '@shared/checkout';
 import { allocateCountCards } from '@shared/count-cards';
-import { tagBlockedText, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag } from '@shared/frontdesk';
+import { tagBlockedText, TAG_SERVICE_LABELS, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
+import type { VisitRemark } from '@shared/frontdesk-remarks';
+import type { GiftMemberOption } from '@shared/gifts';
 import { overstayOf } from '@shared/frontdesk-risk';
 import type { ServiceItem } from '@shared/types';
 import { stayMinutes } from '../frontdesk/queries';
@@ -32,12 +34,18 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'void', name: '退项', key: 'Del', st: 'ok' },
   { id: 'undo', name: '操作记录', key: 'Ctrl Z', st: 'ok' },
   { id: 'history', name: '历史账单', key: '', st: 'ok' },
+  { id: 'records', name: '结账记录', key: '', st: 'ok' },
+  { id: 'trial', name: '价目试算', key: '', st: 'ok' },
+  { id: 'checks', name: '自检', key: '', st: 'ok' },
   { id: 'risk', name: '风险手牌', key: '', st: 'ok' },
+  { id: 'find', name: '找客人', key: '', st: 'ok' },
   { id: 'add', name: '补单', key: '', st: 'ok' },
   { id: 'buy', name: '买角', key: '', st: 'ok' },
+  { id: 'backfill', name: '补录纸质单', key: '', st: 'ok' },
   { id: 'merge', name: '并单', key: '', st: 'ok' },
   { id: 'remove', name: '移除手牌', key: '', st: 'ok' },
   { id: 'note', name: '备注', key: '', st: 'ok' },
+  { id: 'unnote', name: '撤下备注', key: '', st: 'ok' },
   { id: 'swap', name: '换手牌', key: '', st: 'ok' },
   { id: 'move', name: '转项', key: '', st: 'ok' },
   { id: 'ticket', name: '改票种', key: '', st: 'ok' },
@@ -45,6 +53,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'away', name: '锁牌外出', key: '', st: 'ok' },
   { id: 'stay', name: '买单不离场', key: '⇧空格', st: 'wait' },
   { id: 'benefit', name: '权益', key: '', st: 'ok' },
+  { id: 'gift', name: '发放签赠', key: '', st: 'ok' },
   { id: 'complain', name: '客诉', key: '', st: 'ok' },
   { id: 'care', name: '关照', key: '', st: 'ok' },
   { id: 'refund', name: '退预付 / 退押金', key: '', st: 'ok' },
@@ -329,3 +338,62 @@ export function lookupInfoOf(lookup: string | null, tags: BoardTag[], histRows: 
   };
 }
 export type LookupInfo = ReturnType<typeof lookupInfoOf>;
+
+/**
+ * 发放签赠（同旧版收银台账单上的「发放签赠」）：发给这张手牌上的会员，签赠框里不用再找人、也换不了人。
+ * 散客是 null；冻结的会员照样列出来，签赠框里写明不能发（usable = false）
+ */
+export function giftMemberOf(v: Pick<VisitDetail, 'member' | 'memberGrade'>): GiftMemberOption | null {
+  const m = v.member;
+  if (!m) return null;
+  return { id: m.id, memberNo: m.memberNo, name: m.name, phone: m.phone, grade: v.memberGrade?.grade ?? 0, usable: m.status === 'active' };
+}
+
+/** 签赠券的来历（同旧版收银台权益里那一行）：渠道 · 发放人 · 授权人 · 事由；缺的那一项不出空段 */
+export const giftOriginText = (g: { channel: string; issuerName?: string | null; authorizerName?: string | null; reason?: string | null }) =>
+  [g.channel, g.issuerName ? `发放 ${g.issuerName}` : '', g.authorizerName ? `授权 ${g.authorizerName}` : '', g.reason ?? ''].filter(Boolean).join(' · ');
+
+/**
+ * 这一行明细这个账号此刻能不能作废、转走（规矩同旧版的作废与转单，以服务端为准）：
+ * 有「前台更正」的随时可以；别的只能动自己在规定分钟内挂的（按服务器时间）
+ */
+export function lineFixable(line: Pick<BillLine, 'postedById' | 'postedAt'>, o: { staffId: number; now: number; selfMinutes: number; canCorrect: boolean }): boolean {
+  if (o.canCorrect) return true;
+  return line.postedById === o.staffId && (o.now - Date.parse(line.postedAt)) / 60_000 <= o.selfMinutes;
+}
+
+/** 转项转哪几行：选中的这一行，加上挂在它上面、还没退的加料（加料跟着主菜走，不能单独转） */
+export const moveSetOf = (line: BillLine, lines: readonly BillLine[]): BillLine[] => [line, ...lines.filter((l) => l.status === 'active' && l.addonOf === line.id)];
+
+/** 撤下备注：这个账号能撤哪几条（同旧版：没撤下的、自己写的，或有「前台更正」） */
+export const removableRemarks = (remarks: readonly VisitRemark[], staffId: number, canCorrect: boolean): VisitRemark[] =>
+  remarks.filter((r) => !r.removed && (canCorrect || r.createdById === staffId));
+
+/**
+ * 备注的操作编号（同旧版备注板）：没收到结果时原样再记一次（同一张牌、同范围、同标签、同内容）沿用上次的编号，服务端只记一条；
+ * 内容变了就换新编号。记成功以后由调用方清掉
+ */
+export function remarkKeyFor(prev: { sig: string; key: string } | null, sig: string, fresh: () => string): { sig: string; key: string } {
+  return prev && prev.sig === sig ? prev : { sig, key: fresh() };
+}
+
+/**
+ * 收、退押金之前先说明为什么办不了（同旧版押金框：要「前台挂账」权限，店里要求先开班时要先开班）；能办是 null。
+ * 只是事先说明，服务端照样核对
+ */
+export function depositBlock(canOperate: boolean, shift: { required: boolean; loading: boolean; ready: boolean }): { title: string; body?: string } | null {
+  if (!canOperate) return { title: '这个账号不能收、退押金', body: '要有「前台挂账」权限的同事办' };
+  if (!shift.required || shift.ready) return null;
+  if (shift.loading) return { title: '正在查班次，稍等再收、退押金' };
+  return { title: '还没开班', body: '收、退押金要先开班：按 F12 进收款时在中间开班，或敲 /交班 去交班页开班' };
+}
+
+/**
+ * 单项操作这一项此刻能不能做（同旧版账单行上的「作废」「打折」按钮：灰着并写明原因）；能做是 null。
+ * 退项：餐饮的菜另走退菜（不在这里拦）；别的要「前台更正」，或是自己在规定分钟内挂的（见 lineFixable）。
+ * 赠送、打折、改价、恢复原价：要有结账权限。只是事先说明，服务端照样核对
+ */
+export function lineOpBlock(kind: 'free' | 'rate' | 'price' | 'void' | 'restore', o: { dining: boolean; fixable: boolean; canDiscount: boolean; selfMinutes: number }): string | null {
+  if (kind === 'void') return o.dining || o.fixable ? null : `超过 ${o.selfMinutes} 分钟或不是你登记的：要有「前台更正」权限的值班经理退`;
+  return o.canDiscount ? null : '这个账号没有结账权限，不能赠送、打折、改价：请值班经理处理';
+}

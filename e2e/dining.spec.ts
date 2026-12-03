@@ -282,7 +282,7 @@ test.describe('S5 餐饮', () => {
       await page.getByTestId('dining-submit').click();
       await expect(pending.getByTestId(`dining-pending-${TEA.name}`)).toContainText('待做');
       await noHorizontalScroll(page);
-      await page.goto('/crm/frontdesk');
+      await page.goto('/crm/frontdesk-old');
       await page.getByTestId(`tag-${tag}`).click();
       const panel = page.getByTestId('bill-panel');
       await expect(panel).toContainText('餐饮');

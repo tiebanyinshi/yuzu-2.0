@@ -19,8 +19,8 @@ test('两个台的页头一行、工具是图标（停上去出全名）、导�
   await page.setViewportSize({ width: 1280, height: 800 });
   await login(page, 'linlan');
   for (const [url, title] of [
-    ['/crm/frontdesk', '发卡台'],
-    ['/crm/cashier', '收银台'],
+    ['/crm/frontdesk-old', '发卡台'],
+    ['/crm/cashier-old', '收银台'],
   ] as const) {
     await page.goto(url);
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
@@ -53,7 +53,7 @@ test('收银台：牌号框打开账单；在店清单在抽屉里；点选明�
   expect(checkin.ok(), await checkin.text()).toBe(true);
   const visitId = ((await checkin.json()) as { visits: { id: number }[] }).visits[0]!.id;
   try {
-    await page.goto('/crm/cashier');
+    await page.goto('/crm/cashier-old');
     await expect(page.getByTestId('cashier-empty')).toBeVisible();
     // 在店清单在抽屉里，点一行打开账单
     await page.getByTestId('open-queue').click();

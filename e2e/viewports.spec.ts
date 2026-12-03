@@ -360,7 +360,7 @@ test.describe('视口冒烟', () => {
     await login(page, 'linlan');
     await expectFits(page);
 
-    await page.goto('/crm/frontdesk');
+    await page.goto('/crm/frontdesk-old');
     await expect(page.getByTestId('tag-board')).toBeVisible();
     await page.getByTestId('tag-A8075').click();
     const panel = page.getByTestId('bill-panel');

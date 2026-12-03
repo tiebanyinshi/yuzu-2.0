@@ -3,7 +3,9 @@
  * 都不碰组件状态，要用的东西从参数传进来。
  */
 import { AREA_BUSY_WINDOW_MINUTES, AREA_STATE_LABELS, type AreaStatus } from '@shared/desk-areas';
-import { tagArea, tagIssuable, type BoardTag } from '@shared/frontdesk';
+import { tagArea, tagIssuable, TAG_ZONES, type BoardTag, type BoardVisit, type TagZone } from '@shared/frontdesk';
+import { overstayOf } from '@shared/frontdesk-risk';
+import { highRiskOf, type GuestRules } from '@shared/frontdesk-v8223';
 import type { Ask } from './deskKit';
 
 export type Sex = 'male' | 'female';
@@ -86,6 +88,46 @@ export const areaText = (a: AreaStatus, now: number) => {
           ? AREA_STATE_LABELS.normal
           : `${m} 分钟前发过`;
 };
+
+// ───────────── 超时 / 高风险标记、整页手牌板（店主 2026-12-02，docs/FRONTLINE_MERGE.md 第 3 节「补」的几条） ─────────────
+
+/** 在店客人身上有没有要标出来的状态（超时在店、高风险、外出、锁牌外出、异常待办）：在店已登记那一栏只给有标记的牌列色标 */
+export function visitMarked(v: Pick<BoardVisit, 'checkedInAt' | 'amountCents' | 'awaySince' | 'awayLockUntil' | 'openTodos'>, now: number, rules: Pick<GuestRules, 'risk'>): boolean {
+  const stay = minutesSince(v.checkedInAt, now) ?? 0;
+  return !!(v.awaySince || v.awayLockUntil || v.openTodos > 0 || overstayOf(stay) || highRiskOf(stay, v.amountCents, rules));
+}
+/** 页头「高风险」上的人数：在店超过、挂账超过后台阈值的（阈值为 0 = 那一条不算），和旧版发卡台的角标同一个算法 */
+export const highRiskCount = (tags: readonly BoardTag[], now: number, rules: Pick<GuestRules, 'risk'>) =>
+  tags.reduce((n, t) => (t.visit && highRiskOf(minutesSince(t.visit.checkedInAt, now) ?? 0, t.visit.amountCents, rules) ? n + 1 : n), 0);
+
+/** 整页手牌板（「手牌」视图的「全部」页签）按状态筛 */
+export type BoardStatus = 'all' | 'in' | 'free' | 'locked';
+export const BOARD_STATUSES: { value: BoardStatus; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'in', label: '在店' },
+  { value: 'free', label: '空闲' },
+  { value: 'locked', label: '锁定 / 暂停维修' },
+];
+/** 板上列哪几个分区：男宾、女宾；库里还有旧儿童区的牌才另列儿童区 */
+export const boardZones = (tags: readonly BoardTag[]): TagZone[] => TAG_ZONES.filter((z) => z !== 'child' || tags.some((t) => t.zone === 'child'));
+/** 这张牌在这个状态筛选下列不列：空闲 = 现在能发的；锁定一栏也列暂停使用、维修中的 */
+export function boardShows(t: BoardTag, status: BoardStatus): boolean {
+  switch (status) {
+    case 'in':
+      return t.visit !== null;
+    case 'free':
+      return tagIssuable(t);
+    case 'locked':
+      return t.locked || t.serviceStatus !== 'normal';
+    default:
+      return true;
+  }
+}
+/** 客人卡开着时，板上和它同一组的在店客人（描一圈边） */
+export function groupMates(groups: readonly IssueGroup[], visitId: number | null): ReadonlySet<number> {
+  const g = visitId === null ? undefined : groups.find((x) => x.tags.some((t) => t.visit?.id === visitId));
+  return new Set(g ? g.tags.map((t) => t.visit!.id) : []);
+}
 
 // ───────────── 认刷卡（需求方 2026-12-01，共用部件 deskCard.ts） ─────────────
 

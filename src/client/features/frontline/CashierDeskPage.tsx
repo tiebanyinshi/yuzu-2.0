@@ -30,11 +30,10 @@ import { useCan, useReasons, useSession } from '../../lib/session';
 import { isTypingTarget } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { loadPending, payKeys, UnsettledPayBanner, usePayTerminalStatus } from '../pay/ScanPay';
-import { UnusedVerificationsBanner } from '../pay/VoucherVerify';
+import { loadPending, payKeys, usePayTerminalStatus } from '../pay/ScanPay';
 import { useShiftReady } from '../shift/ShiftGate';
 import { backfillBody, backfillSummary, useBackfill } from '../frontdesk/backfill';
-import { GroupDialog, openPrebill } from '../frontdesk/hotkeys';
+import { openPrebill } from '../frontdesk/hotkeys';
 import { cashChange, useCashRules, usePayRows } from '../frontdesk/payments';
 import { pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
@@ -46,6 +45,7 @@ import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter'
 import {
   CMDS,
   countCardOf,
+  giftMemberOf,
   itemDirect,
   lookupInfoOf,
   payMethodsOf,
@@ -61,8 +61,8 @@ import {
 } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
 import { useAskPick, useCashierDeskCard } from './cashierDeskCard';
-import { CheckoutRecordsDialog, TicketDialog } from '../frontdesk/CheckoutDialog';
-import { SwapDialog } from '../frontdesk/VisitDialogs';
+import { CashierDeskDialogs } from './CashierDeskDialogs';
+import { CashierDeskBanners } from './CashierDeskBanners';
 
 export function CashierDeskPage() {
   const session = useSession();
@@ -91,7 +91,17 @@ export function CashierDeskPage() {
   const [paying, setPaying] = useState(false);
   const [result, setResult] = useState<CheckoutDetail | null>(null);
   const [supplement, setSupplement] = useState<null | 'add' | 'buy'>(null);
-  const [grouping, setGrouping] = useState(false);
+  /** 找客人（姓名、手机尾号）、发放签赠：柚子原来的两个对话框 */
+  const [finding, setFinding] = useState(false);
+  const [giftDlg, setGiftDlg] = useState(false);
+  const [moveDlg, setMoveDlg] = useState(false);
+  // 结账前提醒里的退房、结束使用框（框在 CashierDeskNotices 里）开着：同别的框，不认刷卡
+  const [roomDlg, setRoomDlg] = useState(false);
+  /** 价目试算、前台账务自检：柚子原来的两个只读框（同旧版收银台工具栏） */
+  const [tool, setTool] = useState<null | 'trial' | 'checks'>(null);
+  /** 备注上一次没收到结果时的操作编号：原样再记一次沿用它（cashierDeskModel 的 remarkKeyFor） */
+  const noteKey = useRef<{ sig: string; key: string } | null>(null);
+  const remarkRemoveReasons = useReasons('remarkRemoveReasons');
   const [ask, setAsk] = useState<Ask | null>(null);
   const [askCur, setAskCur] = useState(0);
   const [askText, setAskText] = useState('');
@@ -271,11 +281,14 @@ export function CashierDeskPage() {
     : payIds.length === 0
       ? '左边一张手牌都没勾，这次不买单'
       : needsTicket
-        ? '有手牌还没选票种，先到发卡台补上票种'
+        ? `有手牌还没选票种（${(p?.visits ?? [])
+            .filter((x) => x.needsTicket)
+            .map((x) => x.tagCode)
+            .join('、')}）：切到那张手牌，敲 /改票种 选上`
         : roomsOpen
-          ? '还住着客房，先退房再结账'
+          ? '还住着客房：先在明细上面的提醒里点「退房」，退完再结账'
           : usagesUncharged
-            ? '有计费的房间还没结束使用，先结束使用再结账'
+            ? '有计费的房间还没结束使用：先在明细上面的提醒里点「结束使用并挂房费」'
             : backfillBlocked
               ? '正在补录纸质单，先填好实际离店时间'
               : !can('frontdesk.checkout')
@@ -435,11 +448,13 @@ export function CashierDeskPage() {
       goTab('lines');
       return setSupplement('add');
     }
+    // 补录纸质单开着：按纸质单上的时间挂（同补单台）；单号、时间没填好先不挂
+    if (backfill.state.active && !backfill.request) return toast({ tone: 'error', title: `补录信息没填好：${backfill.problem ?? ''}`, body: '在顶上的补录条里填好再加' });
     const done = await chargeOp.submit((key) => ({
       url: `/api/frontdesk/visits/${v.id}/charges`,
-      body: { clientKey: key, lines: [{ itemId: i.id, quantity: 1, tier: i.prices[0]?.tier }], customLines: [], expectedTotal: i.price, noKitchen: true },
+      body: { clientKey: key, lines: [{ itemId: i.id, quantity: 1, tier: i.prices[0]?.tier }], customLines: [], expectedTotal: i.price, noKitchen: true, ...backfillBody(backfill) },
       tagCodes: [v.tag.code],
-      summary: `${i.name} ×1`,
+      summary: `${i.name} ×1${backfillSummary(backfill)}`,
       amount: i.price,
     }));
     if (done) {
@@ -506,6 +521,16 @@ export function CashierDeskPage() {
       setLookup(null);
       return select(null);
     }
+    // 结账记录：柚子的结账记录列表（换营业日、搜单、当天汇总、退款单），同旧版工具栏的「结账记录」；不用先打开手牌
+    if (id === 'records') return setRecordsId(0);
+    if (id === 'find') return setFinding(true);
+    if (id === 'trial' || id === 'checks') return setTool(id);
+    // 补录纸质单（同旧版收银台工具栏的开关）：开着时补单、加项目、结账按纸质单上的时间登记
+    if (id === 'backfill') {
+      if (!can('frontdesk.backfill')) return toast({ tone: 'error', title: '这个账号不能补录纸质单', body: '要值班经理及以上' });
+      return backfill.setState({ active: !backfill.state.active, slipNo: '', at: '' });
+    }
+    if (id === 'gift' && !can('gift.issue')) return toast({ tone: 'error', title: '这个账号没有发放签赠的权限' });
     if (!v) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
     if (id === 'undo') return goTab('trail');
     if (id === 'print') return printPrebill(v);
@@ -515,6 +540,10 @@ export function CashierDeskPage() {
     if (id === 'void') return lineCmd('void');
     if (!open) return toast({ tone: 'info', title: `${v.tag.code} 已经结过账了` });
     if (id === 'checkout') return startPay();
+    if (id === 'gift') {
+      if (!giftMember) return toast({ tone: 'info', title: `${v.tag.code} 上没有会员`, body: '签赠只发给会员：先按 F1 把会员记到手牌上' });
+      return setGiftDlg(true);
+    }
     if (id === 'single') return setSkip({ key: teamKey, ids: mates.filter((m) => m.visitId !== v.id).map((m) => m.visitId) });
     if (id === 'together') return setSkip({ key: teamKey, ids: [] });
     if (id === 'add' || id === 'buy') {
@@ -525,6 +554,7 @@ export function CashierDeskPage() {
     if (id === 'remove') return void cmdRemove(v);
     if (id === 'round') return cmdRound();
     if (id === 'note') return void cmdNote(v);
+    if (id === 'unnote') return void cmdUnnote(v);
     if (id === 'ticket') return void cmdTicket(v);
     if (id === 'move') return void cmdMove(v);
     if (id === 'proxy') return void cmdProxy(v);
@@ -642,6 +672,7 @@ export function CashierDeskPage() {
       pay.addPreset(m, payThis, {});
       autoSubmit.current = payThis >= payRemain;
     } else if (m === 'wallet') {
+      if (backfill.state.active) return toast({ tone: 'error', title: '补录的结账不能用会员储值', body: '按纸质单上的实际收款方式登记' });
       if (!(p?.members.length && can('consume.create'))) return toast({ tone: 'info', title: '这几张手牌上没有能用储值的会员', body: '先按 F1 把会员记到手牌上' });
       pay.addRow('wallet');
       autoSubmit.current = true;
@@ -746,6 +777,16 @@ export function CashierDeskPage() {
     setPaying(false);
     inputRef.current?.blur();
     toast({ tone: 'success', title: `手牌 ${t.code} 加入这次结账`, body: '只这一单一起结，不改同行分组；不要了在左栏取消勾选，或按两次 Esc 放下整组' });
+  };
+  /** 找客人选上一位：正在结一组时同滴牌（同组的切过去、别组的加进这次结账，不退出这一组），没在结账就打开这张手牌 */
+  const pickGuest = (visitId: number) => {
+    const t = tags.find((x) => x.visit?.id === visitId);
+    if (!t) return toast({ tone: 'error', title: '这位客人已经不在店了', body: '页面正在刷新，再找一次' });
+    if (v && open && !result) {
+      goTab('lines');
+      return addScanned(t);
+    }
+    openTag(t);
   };
   const openTag = (t: BoardTag) => {
     setLookup(null);
@@ -905,15 +946,19 @@ export function CashierDeskPage() {
       } else if (e.key === ' ' && v && mates.length > 1) {
         e.preventDefault();
         toggleMate(v.id);
+      } else if (e.key === 'Enter' && tab === 'lines' && viewCheckout) {
+        // 打开的是已结的手牌（从客房、房态带 ?v= 过来）：回车看这张结账单
+        e.preventDefault();
+        viewCheckout();
       } else if (tab !== 'lines' || !v || !open) {
         return;
       } else if (e.key === 'Enter') {
         e.preventDefault();
         startPay();
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && canEdit && (activeLines.length || v.ticket)) {
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && canEdit) {
         e.preventDefault();
-        // 门票排在最上面，和明细一起用 ↑↓ 选
-        const ids = [...(v.ticket ? [TICKET_LINE] : []), ...activeLines.map((l) => l.id)];
+        // 门票排在最上面（还没选票种的也有这一行，按 → 选），和明细一起用 ↑↓ 选
+        const ids = [TICKET_LINE, ...activeLines.map((l) => l.id)];
         const i = Math.max(0, ids.indexOf(ticketSel ? TICKET_LINE : (curLine?.id ?? ids[0]!)));
         const next = ids[Math.max(0, Math.min(ids.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]!;
         setLineId(next);
@@ -938,7 +983,7 @@ export function CashierDeskPage() {
   const canEdit = !!open && can('frontdesk.operate') && !paying;
   const heldDeposits = useMemo(() => (v?.deposits ?? []).filter((d) => d.status === 'held'), [v]);
   /** 选中的是门票那一行（门票按票种和在店时长算，不是明细；照 demo 能选中，但不能单项打折、赠送、改价、退） */
-  const ticketSel = lineId === TICKET_LINE && !!v?.ticket;
+  const ticketSel = lineId === TICKET_LINE && (!!v?.ticket || open);
   const curLine = ticketSel ? null : (activeLines.find((l) => l.id === lineId) ?? activeLines[0] ?? null);
   const pickLine = (id: number) => {
     setLineId(id);
@@ -955,6 +1000,15 @@ export function CashierDeskPage() {
     setHistId(null);
     setTab(k);
   };
+  /** 打开的手牌已结账（同旧版账单上的「结账单」）：去历史账单里看那张结账单，能补打、退款 / 反结账 */
+  const closedCheckout = v && !open ? v.checkout : null;
+  const viewCheckout = closedCheckout
+    ? () => {
+        goTab('hist');
+        setHistId(closedCheckout.id);
+      }
+    : null;
+  const giftMember = v ? giftMemberOf(v) : null;
   // 找零：现金那一笔敲了「客人实给」就按它算（港元按后台汇率折），小票和结账区都写出来
   const cashRules = useCashRules();
   const change = pay.rows.reduce((sum, r, i) => sum + (r.method === 'cash' && r.tendered.trim() ? (cashChange(r, pay.rowCents[i] ?? null, cashRules.hkdRatePpm)?.change ?? 0) : 0), 0);
@@ -1095,6 +1149,7 @@ export function CashierDeskPage() {
     refundDeposit,
     cmdCoupon,
     cmdNote,
+    cmdUnnote,
     cmdTicket,
     cmdMove,
     cmdMerge,
@@ -1149,12 +1204,17 @@ export function CashierDeskPage() {
     setPayBy,
     setSwapDlg,
     setTicketDlg,
+    setMoveDlg,
+    now,
+    noteKey,
+    remarkRemoveReasons,
+    shiftReady,
   });
 
   // 认刷卡（滴牌 = 敲这个牌号回车）：在 cashierDeskCard.ts
   useCashierDeskCard({
     desk: { ask, tags, v, open, result, histRows, mates, payIds, payByMap, codeOf, locked: op.locked, teamKey },
-    gate: { payStep, swapDlg, ticketDlg, grouping, recordsId, paying, lineOp: !!lineOp, supplement: !!supplement && !!open },
+    gate: { payStep, swapDlg, ticketDlg, toolDlg: finding || giftDlg || moveDlg || roomDlg || !!tool, recordsId, paying, lineOp: !!lineOp, supplement: !!supplement && !!open },
     snap: { q, cmd, itemQ, askText, payText, cursor, itemCur },
     set: { setQ, setCmd, setItemQ, setAskText, setPayText, setCursor, setItemCur },
     act: { askDone, askPick, toast, refresh, nextGuest, setLookup, setRiskOnly, goTab, inputRef, setLineId, select, addScanned, openTag },
@@ -1183,11 +1243,8 @@ export function CashierDeskPage() {
         <span className="ml-auto text-[12.5px] text-ink-3">{shiftReady.required ? (shiftReady.ready ? '已开班' : '还没开班，开班后才能收款') : ''}</span>
       </header>
 
-      <div className="shrink-0 px-4 empty:hidden lg:px-6">
-        <UnsettledPayBanner />
-        {/* 柚子原有：「N 张券验过没结账」的提醒，可以撤销核销 */}
-        <UnusedVerificationsBanner />
-      </div>
+      {/* 班次跨营业日、补录纸质单条、扫码收了钱没入账、验过券没结账（都是柚子原来的部件） */}
+      <CashierDeskBanners backfill={backfill} />
       {/* 这张手牌上没收到结果的操作（押金、锁牌外出、换牌、转项、加项目）：柚子现成的处理面板，处理完才能接着做同一种 */}
       <DeskPending
         items={[
@@ -1253,6 +1310,7 @@ export function CashierDeskPage() {
           setHistId={setHistId}
           histDetail={histDetail}
           setRecordsId={setRecordsId}
+          viewCheckout={viewCheckout}
           result={result}
           nextGuest={nextGuest}
           lookup={lookup}
@@ -1265,6 +1323,8 @@ export function CashierDeskPage() {
           finish={finish}
           waitingNos={waitingNos}
           unstartedOk={unstartedOk}
+          setUnstartedOk={setUnstartedOk}
+          refreshTeam={refreshTeam}
           showRows={showRows}
           pay={pay}
           backfill={backfill}
@@ -1301,6 +1361,7 @@ export function CashierDeskPage() {
           payByMap={payByMap}
           setPayBy={setPayBy}
           codeOf={codeOf}
+          setRoomDlg={setRoomDlg}
         />
 
         {/* 右：小票（勾选的手牌此刻计价） */}
@@ -1380,6 +1441,7 @@ export function CashierDeskPage() {
           nextGuest={nextGuest}
           cmdUnreturned={cmdUnreturned}
           setRecordsId={setRecordsId}
+          viewCheckout={viewCheckout}
           paying={paying}
           op={op}
           pay={pay}
@@ -1404,46 +1466,17 @@ export function CashierDeskPage() {
         />
       </footer>
 
-      {v && grouping && (
-        <GroupDialog
-          open
-          visit={v}
-          tags={tags}
-          onClose={() => setGrouping(false)}
-          onDone={(x, message) => {
-            setGrouping(false);
-            refresh([x.id]);
-            toast({ tone: 'success', title: message });
-          }}
-        />
-      )}
-      <CheckoutRecordsDialog open={recordsId !== null} focusId={recordsId || null} onClose={() => setRecordsId(null)} />
-      {v && swapDlg && (
-        <SwapDialog
-          open
-          visit={v}
-          tags={tags}
-          rules={board.data?.rules}
-          onClose={() => setSwapDlg(false)}
-          onDone={(x) => {
-            setSwapDlg(false);
-            refreshTeam([x.id]);
-            toast({ tone: 'success', title: `已换牌，现在是 ${x.tag.code}` });
-          }}
-        />
-      )}
-      {v && ticketDlg && (
-        <TicketDialog
-          open
-          visit={v}
-          onClose={() => setTicketDlg(false)}
-          onDone={(x) => {
-            setTicketDlg(false);
-            refreshTeam([x.id]);
-            toast({ tone: 'success', title: `${x.tag.code} 票种改为 ${x.ticket?.name ?? ''}` });
-          }}
-        />
-      )}
+      <CashierDeskDialogs
+        v={v}
+        tags={tags}
+        rules={board.data?.rules}
+        open={{ recordsId, finding, giftDlg, swapDlg, ticketDlg, moveDlg, tool }}
+        set={{ setRecordsId, setFinding, setGiftDlg, setSwapDlg, setTicketDlg, setMoveDlg, setTool }}
+        giftMember={giftMember}
+        pickGuest={pickGuest}
+        refreshTeam={refreshTeam}
+        toast={toast}
+      />
     </div>
   );
 }

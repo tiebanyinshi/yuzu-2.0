@@ -121,7 +121,8 @@ test.describe('完整收银', () => {
     expect(shift.openingCash).toBe(50000);
 
     // ② F2 接待：会员 + 同行女宾（自动建同行组）
-    await clickNav(page, '发卡台');
+    // 8.3.21 起侧栏的发卡台是新版，测旧版直接开 -old
+    await page.goto('/crm/frontdesk-old');
     await expect(page.getByTestId('tag-board')).toBeVisible();
     const tags = await boardTags(page);
     const member = await pickMember(page, tags);
@@ -220,7 +221,8 @@ test.describe('完整收银', () => {
       await login(manager, 'zhangjl');
       await ensureShift(manager);
       const managerBefore = (await currentShift(manager))!;
-      await clickNav(manager, '收银台');
+      // 8.3.21 起侧栏的收银台是新版，测旧版直接开 -old
+      await manager.goto('/crm/cashier-old');
       await manager.getByTestId('open-checkouts').click();
       const records = manager.getByRole('dialog', { name: '结账记录' });
       await records.getByText(first.checkoutNo).click();

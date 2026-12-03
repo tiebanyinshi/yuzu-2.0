@@ -118,7 +118,7 @@ test.describe('会员体系 v2 第三期', () => {
     const checkin = await postJson<{ visits: { id: number }[] }>(page, '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male', memberId: friend.id }] });
     const visitId = checkin.visits[0]!.id;
     try {
-      await page.goto(`/crm/frontdesk?v=${visitId}`);
+      await page.goto(`/crm/frontdesk-old?v=${visitId}`);
       await expect(page.getByTestId('bill-panel').getByTestId('bill-member-trial')).toContainText('体验 L3');
     } finally {
       await page.request.post(`/api/frontdesk/visits/${visitId}/cancel`, { data: { reason: 'E2E：收尾' } });
@@ -179,7 +179,7 @@ test.describe('会员体系 v2 第三期', () => {
       expect(d).toMatchObject({ code: 'QY-041', rate: 80 });
       expect(d.amount).toBeGreaterThan(0);
 
-      await page.goto(`/crm/frontdesk?v=${visitId}`);
+      await page.goto(`/crm/frontdesk-old?v=${visitId}`);
       await page.getByTestId('bill-panel').getByTestId('go-cashier').click();
       await page.getByTestId('bill-panel').getByTestId('action-checkout').click();
       await expect(page.getByTestId('checkout-total')).toBeVisible();

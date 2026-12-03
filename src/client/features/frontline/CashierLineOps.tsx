@@ -5,17 +5,18 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
-import type { BillLine, FrontdeskBoardRules, VisitDetail } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, type BillLine, type FrontdeskBoardRules, type VisitDetail } from '@shared/frontdesk';
 import { DEFAULT_LINE_DISCOUNT_FLOORS, discountedAmount, floorLabel, lineDiscountTierOf, LINE_DISCOUNT_TIER_LABELS, rateLabel, withinFloor, type LineDiscountScope } from '@shared/line-discount';
 import type { LineDiscountGrant } from '@shared/grants';
 import { formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
-import { useReasons, useSession } from '../../lib/session';
+import { useCan, useReasons, useSession } from '../../lib/session';
+import { useServerNow } from '../../lib/serverClock';
 import { cn, formatTime } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { Button, Input, Kbd, Notice } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
-import { createDeferredPick, type DeferredPick } from './cashierDeskModel';
+import { createDeferredPick, lineFixable, lineOpBlock, type DeferredPick } from './cashierDeskModel';
 
 export type LineOp = 'free' | 'rate' | 'price' | 'void' | 'restore';
 const OP_LABELS: Record<LineOp, string> = { free: '赠送', rate: '打折', price: '改价', void: '退项', restore: '恢复原价' };
@@ -45,6 +46,8 @@ export function LineOpStrip({
   onDone: (v: VisitDetail, message: string) => void;
 }) {
   const session = useSession();
+  const can = useCan();
+  const now = useServerNow(visit.serverTime);
   const voidReasons = useReasons('voidReasons');
   const [kind, setKind] = useState<LineOp | null>(start ?? null);
   const [text, setText] = useState('');
@@ -63,6 +66,11 @@ export function LineOpStrip({
 
   const dining = line.source === 'dining';
   const ops: LineOp[] = ['free', 'rate', 'price', 'void', ...(line.discount ? (['restore'] as const) : [])];
+  // 退项前的权限提示（同旧版账单行上灰着的「作废」）：不是自己挂的、超过规定分钟的要「前台更正」；赠送、打折、改价要结账权限
+  const selfMinutes = rules?.selfVoidMinutes ?? DEFAULT_FRONTDESK_RULES.selfVoidMinutes;
+  const fixable = lineFixable(line, { staffId: session.staff.id, now, selfMinutes, canCorrect: can('frontdesk.correct') });
+  const blockOf = (k: LineOp) => lineOpBlock(k, { dining, fixable, canDiscount: can('frontdesk.checkout'), selfMinutes });
+  const blocked = kind ? blockOf(kind) : null;
   const list = line.amount;
   const floors = rules?.lineDiscountFloors ?? DEFAULT_LINE_DISCOUNT_FLOORS;
   const tier = lineDiscountTierOf(session.staff);
@@ -78,7 +86,8 @@ export function LineOpStrip({
   const grantOk = !needsGrant || (!!grant && grant.scope.lineId === line.id && grant.scope.finalAmount === finalAmount && new Date(grant.expiresAt).getTime() > Date.now());
   const reasonOk = reason.trim().length >= 2;
   const busy = op.busy || voiding;
-  const ready = !busy && !op.locked && (kind === 'restore' ? true : kind === 'void' ? reasonOk && !dining : discounting ? finalAmount !== null && !problem && (kind !== 'free' || reasonOk) : false);
+  const ready =
+    !busy && !op.locked && !blocked && (kind === 'restore' ? true : kind === 'void' ? reasonOk && !dining : discounting ? finalAmount !== null && !problem && (kind !== 'free' || reasonOk) : false);
   const scope: LineDiscountScope | null = discounting && finalAmount !== null ? { lineId: line.id, name: line.name, listAmount: list, finalAmount, reason: reason.trim() } : null;
   const reasons = kind === 'void' ? voidReasons : DISCOUNT_REASONS;
 
@@ -200,10 +209,13 @@ export function LineOpStrip({
             key={k}
             type="button"
             onClick={() => pick(k)}
+            disabled={!!blockOf(k)}
+            title={blockOf(k) ?? undefined}
             aria-pressed={kind === k}
             className={cn(
               'flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold',
               kind === k ? 'border-pine bg-pine text-paper' : 'border-line bg-card text-ink-2 hover:border-line-strong',
+              'disabled:opacity-40 disabled:hover:border-line',
             )}
             data-testid={`line-op-${k}`}
           >
@@ -217,7 +229,9 @@ export function LineOpStrip({
 
       {kind && (
         <div className="mt-3 space-y-2">
-          {kind === 'void' && dining ? (
+          {blocked ? (
+            <Notice tone="warning" title={blocked} data-testid="line-op-blocked" />
+          ) : kind === 'void' && dining ? (
             <Notice tone="warning" title="餐饮的菜要走退菜">
               退菜要分已出菜、没出菜，新版收银台暂未开放，先到餐饮点单页退。
             </Notice>

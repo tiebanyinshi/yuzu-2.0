@@ -207,7 +207,9 @@ test.describe('前端线 · 点单（新版）', () => {
     // 侧栏：新版的入口排在分组下面单独一栏（店主三个都看得到），不在导航的入口表里——「餐饮」照旧是点一下直达的一个入口
     const nav = page.getByRole('navigation', { name: '主导航', exact: true });
     // 第二波加了房态、钟房两个入口（钟房跟着技师功能开关），这里只核对第一波的三个
-    for (const key of ['frontdesk', 'cashier', 'order']) await expect(nav.getByTestId(`frontline-nav-${key}`)).toHaveCount(1);
+    // 8.3.21 起发卡台、收银台换到了原地址，「新版」一栏只剩点单
+    await expect(nav.getByTestId('frontline-nav-order')).toHaveCount(1);
+    for (const key of ['frontdesk', 'cashier']) await expect(nav.getByTestId(`frontline-nav-${key}`)).toHaveCount(0);
     await expect(navItem(page, '点单（新版）')).toHaveCount(0);
     await expect(nav.getByRole('link', { name: '餐饮', exact: true })).toBeVisible();
     const side = await railEntry(page, 'order');
@@ -221,7 +223,7 @@ test.describe('前端线 · 点单（新版）', () => {
     await expect(links.getByTestId('frontline-link-order')).toHaveCount(0);
     await expect(links.getByTestId('frontline-link-frontdesk')).toBeVisible();
     await links.getByTestId('frontline-link-cashier').click();
-    await expect(page).toHaveURL(/\/crm\/new\/cashier$/);
+    await expect(page).toHaveURL(/\/crm\/cashier$/);
     await expect(page.getByTestId('cashier-desk')).toBeVisible();
     await expect(page.getByTestId('frontline-links').getByTestId('frontline-link-order')).toBeVisible();
 

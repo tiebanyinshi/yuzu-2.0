@@ -124,7 +124,7 @@ test.describe('8.1.9 签赠', () => {
       const tag = (await freeTags(page, zone))[4]!;
       const checkin = await postJson<{ visits: { id: number }[] }>(page, '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone, memberId: member!.id }] });
       visitId = checkin.visits[0]!.id;
-      await page.goto(`/crm/frontdesk?v=${visitId}`);
+      await page.goto(`/crm/frontdesk-old?v=${visitId}`);
       const bill = page.getByTestId('bill-panel');
       await expect(bill.getByTestId('bill-tag')).toHaveText(tag);
       await bill.getByTestId('go-cashier').click();

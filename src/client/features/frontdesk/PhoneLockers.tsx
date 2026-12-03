@@ -120,7 +120,7 @@ export function PhoneLockers({ canManage, reasons }: { canManage: boolean; reaso
           <ul className="space-y-1">
             {issues.map((s) => (
               <li key={s.no}>
-                <button type="button" className="tap text-left underline-offset-2 hover:underline" onClick={() => setPickedNo(s.no)}>
+                <button type="button" className="tap relative text-left underline-offset-2 hover:underline" onClick={() => setPickedNo(s.no)}>
                   手机柜 {s.no}：{LOCKER_SELECT_ISSUE_LABELS[s.issue!]}
                   {s.holder ? `（手牌 ${s.holder.code}）` : s.uid ? `（芯片号 ${s.uid}）` : ''}
                 </button>
@@ -139,7 +139,7 @@ export function PhoneLockers({ canManage, reasons }: { canManage: boolean; reaso
               data-state={!s.uid ? 'free' : (s.issue ?? 'in_use')}
               aria-label={`手机柜 ${s.no}，${!s.uid ? '空闲' : s.issue ? LOCKER_SELECT_ISSUE_LABELS[s.issue] : '占用'}`}
               onClick={() => setPickedNo(s.no)}
-              className={cn('tap num flex h-[42px] min-w-[74px] flex-col items-center justify-center rounded-[10px] border px-2 leading-tight font-bold active:scale-[0.98]', slotStyle(s))}
+              className={cn('tap relative num flex h-[42px] min-w-[74px] flex-col items-center justify-center rounded-[10px] border px-2 leading-tight font-bold active:scale-[0.98]', slotStyle(s))}
             >
               <span className="text-[14px]">{s.no}</span>
               {s.uid && <span className="text-[12px] font-normal">{s.holder?.code ?? '?'}</span>}
