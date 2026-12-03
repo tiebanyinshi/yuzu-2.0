@@ -566,7 +566,14 @@ export function LeisureDeskPage() {
         return false;
       }
       // 开不了台（待确认没处理完、只能看）：提示原因，不记作本次已刷，马上再刷照样提示原因（在用的照旧问结束）
-      if (!all.some((s) => s.usage?.tagCode === hit.code) && (blocked() || !guardOp())) return false;
+      const using = all.some((s) => s.usage?.tagCode === hit.code);
+      if (!using && (blocked() || !guardOp())) return false;
+      // 这一类没有空台：开不了，读卡器那一行不写成绿的（原因照旧在提示里），马上再刷照样提示
+      if (!using && !freeIn(spaces).length) {
+        setReaderMsg({ tone: 'warn', text: `读到手牌 ${hit.code}，没开台（${current}都在用）` });
+        void swipe(hit.code);
+        return false;
+      }
       setReaderMsg({ tone: 'ok', text: `读到手牌 ${hit.code}` });
       void swipe(hit.code);
       return true;
