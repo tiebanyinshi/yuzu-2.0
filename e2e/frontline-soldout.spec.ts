@@ -1,7 +1,8 @@
 // 前端线第三波 · 沽清（新版，docs/FRONTLINE_SOLDOUT.md）：新地址 /crm/new/soldout，旧版照旧在 /crm/dining/limits（点单页的「沽清」页签）。
-//   ① 新地址能打开：三块（菜品表、右边一栏、底部整页唯一的输入框与一排键）都在，键位照 demo（没有演示用的 F8）；页头「旧版沽清」回原地址；
+//   ① 新地址能打开：三块（按「出品口 · 小类」分组的菜品卡片、右边一栏、底部整页唯一的输入框与一排键）都在，键位照 demo（没有演示用的 F8）；页头「旧版沽清」回原地址；
 //      别的 F 键提示这一页的键位；敲一样都对不上的有提示；全程没有弹窗（只读）；
-//   ② 主流程（会改今天的沽清，只在门店电脑跑）：自己建一道专用菜挂到专用档口 → 敲「首字母 + 份数」回车一步改 → 只敲 0 回车沽清 → Del 改回不限量 →
+//   ② 主流程（会改今天的沽清，只在门店电脑跑）：自己建一道专用菜挂到专用档口 → 专用菜在「水吧 · 手作饮料」那张卡片里、
+//      卡片标题写几道，筛「水吧」只剩水吧的卡片，↑ ↓ 跟着看到的先后走（店主 2026-12-02 合并新旧版时定，列表改回分组卡片）→ 敲「首字母 + 份数」回车一步改 → 只敲 0 回车沽清 → Del 改回不限量 →
 //      敲着首字母按 Del 也改回不限量 → 服务器出错时写「改没改上不确定」和现在几份 → F9 先就地问一句（Esc 不恢复），再按一次 F9 全店恢复；
 //      结束时今天所有菜的份数原样改回去；
 //   ③ 只有点单权限的康美部：能打开、能看（表里有菜：自己把专用菜挂上档口，不靠库里现成的菜——CI 的演示库没有挂档口的菜），
@@ -10,7 +11,7 @@
 // 依赖演示数据（店主 linlan，演示密码取 src/server/seed.ts 的 DEMO_PASSWORD；仅独立演示库）。餐饮功能关着的临时打开，结束时恢复原样。
 // 专用菜、档口、康美部账号（E2E 前端线开头）留在库里下次沿用；结束时菜从档口拿下并下架、档口停用，可重复执行。
 import { expect, request, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import type { DiningAdmin, KitchenBoard } from '../src/shared/dining';
+import { slotKey, slotLabel, type DiningAdmin, type KitchenBoard } from '../src/shared/dining';
 import { DEMO_PASSWORD } from '../src/server/seed';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
@@ -78,6 +79,11 @@ async function dropDish(api: APIRequestContext, id: number | null) {
   const st = admin.ok() ? ((await admin.json()) as DiningAdmin).stations.find((s) => s.name === DISH.station) : undefined;
   if (st?.active) await api.put(`/api/admin/dining/stations/${st.id}`, { data: { name: st.name, sortOrder: st.sortOrder, active: false } });
 }
+
+/** 页面上的分组卡片标题（DOM 里的先后），和每道菜那一行的编号（看到的先后） */
+const groupLabels = (page: Page) => page.locator('[data-testid^="soldout-group-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')!.slice('soldout-group-'.length)));
+const rowIds = (page: Page) => page.locator('li[data-testid^="dish-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')!));
+const pressed = (page: Page, rowId: string) => page.getByTestId(rowId).locator('button[aria-pressed]').first();
 
 async function typeEnter(page: Page, text: string) {
   await page.keyboard.type(text);
@@ -147,6 +153,40 @@ test.describe('前端线 · 沽清（新版）', () => {
       await page.evaluate(() => localStorage.removeItem('yuzu.frontline.soldout.outlet'));
       await page.reload();
       await expect(page.getByTestId(`dish-${id}`)).toBeVisible();
+
+      // 列表按「出品口 · 小类」分组的卡片（店主 2026-12-02）：专用菜在自己那一类的卡片里，卡片标题写这一类几道
+      const board = await kitchen(owner);
+      const mine = board.dishes.find((d) => d.id === id)!;
+      const label = slotLabel(mine);
+      expect(label).toBe('水吧 · 手作饮料');
+      await expect(page.getByTestId(`soldout-group-${label}`).getByTestId(`dish-${id}`)).toBeVisible();
+      await expect(page.getByTestId(`soldout-count-${label}`)).toHaveText(`${board.dishes.filter((d) => slotKey(d) === slotKey(mine)).length} 道`);
+      // 卡片按出品口排：餐厅的在水吧前面、水吧的在果吧前面
+      const order = (l: string) => ['餐厅', '水吧', '果吧'].findIndex((o) => l.startsWith(o));
+      const labels = await groupLabels(page);
+      const ranks = labels.map(order);
+      expect(ranks).toEqual(labels.map(order).sort((a, b) => a - b));
+      // 没敲字时默认选中第一张卡片的第一道；↓ 选到看到的下一行（跨卡片也照看到的先后），↑ 回来
+      const rows = await rowIds(page);
+      await expect(pressed(page, rows[0]!)).toHaveAttribute('aria-pressed', 'true');
+      await page.keyboard.press('ArrowDown');
+      await expect(pressed(page, rows[1 % rows.length]!)).toHaveAttribute('aria-pressed', 'true');
+      await page.keyboard.press('ArrowUp');
+      await expect(pressed(page, rows[0]!)).toHaveAttribute('aria-pressed', 'true');
+      // 筛「水吧」：只剩水吧的卡片；回「全部」
+      await page.getByTestId('soldout-outlet-water').click();
+      await expect.poll(async () => (await groupLabels(page)).every((l) => l.startsWith('水吧'))).toBe(true);
+      await expect(page.getByTestId(`soldout-group-${label}`)).toBeVisible();
+      await page.getByTestId('soldout-outlet-all').click();
+      await expect.poll(async () => (await groupLabels(page)).length).toBe(labels.length);
+      // 敲首字母：对上的那道是第一张卡片的第一行，高亮的就是它
+      await page.getByTestId('soldout-input').focus();
+      await page.keyboard.type(DISH.word);
+      await expect.poll(async () => (await rowIds(page))[0]).toBe(`dish-${id}`);
+      expect((await groupLabels(page))[0]).toBe(label);
+      await expect(pressed(page, `dish-${id}`)).toHaveAttribute('aria-pressed', 'true');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('soldout-input')).toHaveValue('');
 
       // 首字母 + 份数：先提示回车要改成什么，回车一步改；「刚刚」写从几份到几份
       await page.keyboard.type(`${DISH.word}3`);
