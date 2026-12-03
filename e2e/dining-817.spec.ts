@@ -147,7 +147,9 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       await page.keyboard.press('Enter');
       await expect(page.getByTestId(`tables-tile-${BOX}`)).toHaveAttribute('data-selected', 'true');
       await page.keyboard.press('Enter');
-      await expect(page).toHaveURL(/\/crm\/dining\/order\?table=\d+/);
+      // 只认到点单页：点单页选好这一桌以后马上把 ?table= 从地址里拿掉（OrderDeskPage），带没带对桌看下一行
+      // （原来连 ?table= 一起认，菜单回得快就认不到；8.3.26 合并 main 以后 CI 上挂过一次）
+      await expect(page).toHaveURL(/\/crm\/dining\/order(\?|$)/);
       await expect(page.getByTestId('order-target')).toContainText(`桌 ${BOX}`);
       const outlets = page.getByTestId('order-outlets');
       await expect(outlets.getByRole('tab')).toHaveText(['餐厅', '水吧', '果吧']);
