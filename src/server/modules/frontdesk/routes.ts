@@ -22,6 +22,7 @@ import { collectDeposit, refundDeposit } from './tag-deposits';
 import { awayLockVisit, awayUnlockVisit } from './away-lock';
 import { lockBills, unlockBills } from './bill-lock';
 import { createAdjustment, revokeAdjustment } from './bill-adjustments';
+import { downgradeTicket, revokeTicketDowngrade } from './ticket-downgrade';
 import { prepayQuote } from './prepay';
 import { resolveReadableDate } from '../ledger';
 import { currentStoreId } from '../../lib/store-context';
@@ -123,6 +124,9 @@ const RulesInput = z.object({
   bigChangeCents: z.number('金额必须是整数（分）').int('金额必须是整数（分）').min(1, '金额要大于 0').max(10_000_00, '最多 ¥10,000'),
   // 8.2.30 交班盲点：开了以后交班先填实点、再显示应有与差额
   shiftBlind: z.boolean('请选开或关'),
+  // 8.3.31 D2：解开结账锁单、门票一键降档要不要经理当场授权（默认都不要；降档累计超过一档照样要）
+  billUnlockRequireAuth: z.boolean('请选开或关'),
+  ticketDowngradeRequireAuth: z.boolean('请选开或关'),
 });
 
 /** 买角的代号对到的项目要在售、有这一档价格（保存时核对；之后项目停用了，收银台敲到时照挂账的规矩拒绝） */
@@ -277,6 +281,15 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/frontdesk/bill-adjustments/:id/revoke', { preHandler: guard('frontdesk.checkout') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return getVisit(sql, await revokeAdjustment(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  // 门票一键降档、撤销最近的那一档（8.3.31 I16）
+  app.post('/api/frontdesk/visits/:id/ticket-downgrade', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await downgradeTicket(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  app.post('/api/frontdesk/ticket-downgrades/:id/revoke', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await revokeTicketDowngrade(deps, id, req.body, ctxOf(req)), deps.config.timezone);
   });
 
   // 转单（v0.7.6）：挂错手牌的明细转到另一位在店客人的手牌上（操作编号；权限与作废明细相同）

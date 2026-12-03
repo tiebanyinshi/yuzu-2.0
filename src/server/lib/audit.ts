@@ -143,6 +143,8 @@ export type AuditAction =
   | 'frontdesk_bill_unlocked'
   | 'frontdesk_bill_adjustment'
   | 'frontdesk_bill_adjustment_revoke'
+  | 'frontdesk_ticket_downgrade'
+  | 'frontdesk_ticket_downgrade_revoke'
   // 8.2.30 收银申请：提交、处理（批准 / 驳回 / 失效 / 撤回）
   | 'cashier_request_submit'
   | 'cashier_request_decide'

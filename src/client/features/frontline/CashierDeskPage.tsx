@@ -7,8 +7,7 @@
  * 接口、金额、收款规则、「结果待确认」都用现成的（useCheckoutPreview / usePayRows / useFrontdeskOp），服务端一行没动。
  *
  * 这个文件留状态、处理函数、按键和整体布局；别的原样搬到了同目录：cashierDeskModel.ts（类型、常量、纯函数）、
- * cashierDeskActions.ts（cmdXxx 命令、扫码支付）、CashierDeskSide.tsx（左栏手牌、右栏小票）、CashierDeskBill.tsx（中栏）、
- * CashierDeskFooter.tsx（命令栏、结账区）、cashierDeskCard.ts（认刷卡）。
+ * cashierDeskActions.ts（cmdXxx 命令、扫码支付）、CashierDeskSide.tsx（左栏手牌、右栏小票）、CashierDeskBill.tsx（中栏）、CashierDeskFooter.tsx（命令栏、结账区）、cashierDeskCard.ts（认刷卡）、cashierDeskTicket.tsx（门票降档）。
  *
  * 认刷卡（需求方 2026-12-01「新版里所有敲手牌号的地方都认刷卡」）：规矩写在 cashierDeskCard.ts 文件头，共用部件是 deskCard.ts。
  */
@@ -64,6 +63,7 @@ import { seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskRecharge, useStalePayRefresh } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
+import { useTicketDowngrade } from './cashierDeskTicket';
 import { useAskPick, useCashierDeskCard } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
 import { CashierDeskBanners } from './CashierDeskBanners';
@@ -1160,7 +1160,7 @@ export function CashierDeskPage() {
     cmdCoupon,
     cmdNote,
     cmdUnnote,
-    cmdTicket,
+    cmdTicket: changeTicketType,
     cmdMove,
     cmdMerge,
     cmdProxy,
@@ -1220,7 +1220,7 @@ export function CashierDeskPage() {
     remarkRemoveReasons,
     shiftReady,
   });
-
+  const { cmd: cmdTicket, ...ticketCmd } = useTicketDowngrade({ v, changeType: changeTicketType, askFor, refreshTeam }); // 门票一键降档（8.3.31 I16）
   // 认刷卡（滴牌 = 敲这个牌号回车）：在 cashierDeskCard.ts
   useCashierDeskCard({
     desk: { ask, tags, v, open, result, histRows, mates, payIds, payByMap, codeOf, locked: op.locked, teamKey },
@@ -1264,6 +1264,7 @@ export function CashierDeskPage() {
           { name: '加项目', op: chargeOp },
           ...billLock.pending,
           ...adjust.pending,
+          ...ticketCmd.pending,
         ]}
         hint={discountWaiting ? '有一笔赠送 / 打折 / 改价还没收到结果：在消费明细里选中那一行按 → 打开单项操作，在那里处理' : null}
         onResolved={(name) => {
@@ -1271,7 +1272,7 @@ export function CashierDeskPage() {
           toast({ tone: 'success', title: `「${name}」处理好了` });
         }}
       />
-      {adjust.dialog}
+      {adjust.dialog ?? billLock.dialog ?? ticketCmd.dialog /* 当场授权框：同一时刻只会开一个 */}
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：团队手牌 · 本次结账 */}
         <CashierDeskTeam
@@ -1330,7 +1331,7 @@ export function CashierDeskPage() {
           lookupInfo={lookupInfo}
           trail={trail}
           me={session.staff.id}
-          undo={(u, text) => (u.target === 'bill_adjustment' ? void adjust.revoke(u.id, text) : (goTab('lines'), setLineOp({ id: u.id, start: 'restore' })))}
+          undo={(u, t) => (u.target === 'line_discount' ? (goTab('lines'), setLineOp({ id: u.id, start: 'restore' })) : void (u.target === 'bill_adjustment' ? adjust : ticketCmd).revoke(u.id, t))}
           supplement={supplement}
           setSupplement={setSupplement}
           paying={paying}
@@ -1355,9 +1356,7 @@ export function CashierDeskPage() {
           curLine={curLine}
           pickLine={pickLine}
           ticketSel={ticketSel}
-          onTicket={() => {
-            if (v) void cmdTicket(v);
-          }}
+          onTicket={() => v && void cmdTicket(v)}
           lineOp={lineOp}
           setLineOp={setLineOp}
           linePick={askPick.current!}

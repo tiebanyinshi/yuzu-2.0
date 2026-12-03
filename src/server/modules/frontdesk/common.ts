@@ -92,6 +92,8 @@ export const FRONTDESK_OPS = [
   // 整单调整与撤销（8.3.30 I17，docs/CASHIER_V8326.md 第 13 节）：ref_id 是挂的那张来访（一起结的几张里最小的一张）
   'bill_adjustment',
   'bill_adjustment_revoke',
+  'ticket_downgrade',
+  'ticket_downgrade_revoke',
 ] as const;
 export type FrontdeskOp = (typeof FRONTDESK_OPS)[number];
 
@@ -143,6 +145,8 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   bill_unlock: ['frontdesk.checkout'],
   bill_adjustment: ['frontdesk.checkout'],
   bill_adjustment_revoke: ['frontdesk.checkout'],
+  ticket_downgrade: ['frontdesk.checkout'],
+  ticket_downgrade_revoke: ['frontdesk.checkout'],
 };
 
 export const abandonedError = () => conflict('OP_ABANDONED', '这笔操作已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新填写一笔');

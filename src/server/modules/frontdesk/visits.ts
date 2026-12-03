@@ -1196,7 +1196,7 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
   // 锁牌外出（8.2.7）：锁、解锁的编号记在那次来访上
   // 结账锁单、解锁（8.3.27）：编号记在一起锁的第一张来访上
   // 整单调整、撤销（8.3.30）：编号记在挂的那张来访上
-  const onVisit = ['tag_away_lock', 'tag_away_unlock', 'meal_entry', 'bill_lock', 'bill_unlock', 'bill_adjustment', 'bill_adjustment_revoke'] as const;
+  const onVisit = ['tag_away_lock', 'tag_away_unlock', 'meal_entry', 'bill_lock', 'bill_unlock', 'bill_adjustment', 'bill_adjustment_revoke', 'ticket_downgrade', 'ticket_downgrade_revoke'] as const;
   if ((onVisit as readonly string[]).includes(row.opType)) {
     return {
       found: true as const,

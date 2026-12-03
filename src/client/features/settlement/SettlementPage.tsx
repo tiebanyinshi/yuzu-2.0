@@ -446,6 +446,8 @@ const ANOMALY_META: Record<SettlementAnomaly['kind'], { label: string; tone: 'cl
   refund_void: { label: ANOMALY_LABELS.refund_void, tone: 'clay', icon: CircleSlash, iconClass: 'bg-clay-soft text-clay' },
   member_refund: { label: ANOMALY_LABELS.member_refund, tone: 'clay', icon: CircleSlash, iconClass: 'bg-clay-soft text-clay' },
   company_charge: { label: ANOMALY_LABELS.company_charge, tone: 'ember', icon: BadgePercent, iconClass: 'bg-ember-soft text-ember' },
+  ticket_downgrade: { label: ANOMALY_LABELS.ticket_downgrade, tone: 'yuzu', icon: Ticket, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
+  bill_unlock: { label: ANOMALY_LABELS.bill_unlock, tone: 'lake', icon: Undo2, iconClass: 'bg-lake-soft text-lake' },
 };
 
 function AnomalyItem({ a }: { a: SettlementAnomaly }) {

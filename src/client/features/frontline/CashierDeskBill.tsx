@@ -574,8 +574,12 @@ export function CashierDeskBill({
                       </span>
                     )}
                     {v.ticket.extension && <span className="text-lake" data-testid="bill-ticket-extension">{` · 会员浴票延迟 ${minutesText(v.ticket.extension.minutes)}`}</span>}
+                    {!!v.ticket.segmentsDelta && (
+                      // 门票降档（8.3.31 I16）：按在店时长该算几档、降了几档
+                      <span className="font-semibold text-ember" data-testid="bill-ticket-downgrade">{` · 已降 ${-v.ticket.segmentsDelta} 档（按时长 ${v.ticket.rawSegments} 档）`}</span>
+                    )}
                     {' · 按在店时长计，结账那一刻为准'}
-                    {ticketSel && canEdit ? ' · → 改票种（免票、换票种）；整单优惠按 F3 / F4' : ''}
+                    {ticketSel && canEdit ? ' · → 降一档、改票种（免票、换票种）；整单优惠按 F3 / F4' : ''}
                   </span>
                 </span>
                 <span className="num w-[44px] shrink-0 text-right text-[13.5px] text-ink-2">×1</span>

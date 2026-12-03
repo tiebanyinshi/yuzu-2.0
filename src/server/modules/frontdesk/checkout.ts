@@ -241,13 +241,16 @@ interface VisitRow {
   price24h: number | null;
   /** 反结账后重结：门票计到第一次结账的时刻 */
   ticketEndAt: string | null;
+  /** 门票一键降档（8.3.31 I16）：降了几档 */
+  ticketSegmentsDelta: number;
 }
 
 async function loadVisitRows(db: Db, ids: number[]): Promise<VisitRow[]> {
   return db<VisitRow[]>`
     SELECT v.id, v.visit_no, v.bill_id, b.bill_no, b.status AS bill_status, t.code AS tag_code, v.zone, v.member_id,
            m.name AS member_name, v.guest_label, v.checked_in_at, v.group_id, v.status, b.amount_cents AS lines_amount,
-           v.ticket_type_id, tt.name AS ticket_name, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, v.ticket_end_at
+           v.ticket_type_id, tt.name AS ticket_name, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, v.ticket_end_at,
+           v.ticket_segments_delta
     FROM visits v JOIN bills b ON b.id = v.bill_id JOIN hand_tags t ON t.id = v.tag_id
     LEFT JOIN members m ON m.id = v.member_id LEFT JOIN ticket_types tt ON tt.id = v.ticket_type_id
     WHERE v.id IN ${db(ids)} AND v.store_id = ${currentStoreId()} ORDER BY t.code`;
@@ -316,7 +319,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       const graceMinutes = rules.overtimeGraceMinutes + (extension?.minutes ?? 0);
       const fees = roomFees.filter((f) => f.visitId === Number(r.id));
       const feeAmount = fees.reduce((n, f) => n + f.quote.amount, 0);
-      const t = r.ticketTypeId !== null ? priceTicket({ price12h: r.price12h!, price24h: r.price24h! }, r.checkedInAt, ticketEnd(r, at), graceMinutes) : null;
+      const t = r.ticketTypeId !== null ? priceTicket({ price12h: r.price12h!, price24h: r.price24h! }, r.checkedInAt, ticketEnd(r, at), graceMinutes, r.ticketSegmentsDelta) : null;
       return {
         visitId: r.id,
         visitNo: r.visitNo,
@@ -341,6 +344,8 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
               nextJumpAt: t.nextJumpAt,
               nextAmount: t.nextAmount,
               endAt: r.ticketEndAt ? new Date(r.ticketEndAt).toISOString() : null,
+              segmentsDelta: t.segmentsDelta,
+              rawSegments: t.rawSegments,
             }
           : null,
         graceMinutes,
@@ -772,7 +777,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     );
     const priced = rows.map((r) => {
       const extension = r.memberId ? (extensions.get(Number(r.memberId)) ?? null) : null;
-      const t = priceTicket({ price12h: r.price12h!, price24h: r.price24h! }, r.checkedInAt, ticketEnd(r, at), rules.overtimeGraceMinutes + (extension?.minutes ?? 0));
+      const t = priceTicket({ price12h: r.price12h!, price24h: r.price24h! }, r.checkedInAt, ticketEnd(r, at), rules.overtimeGraceMinutes + (extension?.minutes ?? 0), r.ticketSegmentsDelta);
       return { ...r, ticket: t, extension, amount: r.linesAmount + t.amount };
     });
     // 房费（福田店：只在收银台收）：钟已在上面收尾，按结账这一刻算（与预览同一个算法），算进各自的应收
@@ -813,7 +818,8 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     // 门票作为明细挂到账单（免票不挂），与本次结账共用操作编号
     for (const r of priced) {
       if (r.ticket.amount > 0) {
-        const name = `门票 · ${r.ticketName}（${ticketTierLabel(r.ticket.segments)}）`.slice(0, 48);
+        // 8.3.31 一键降档的在名字上写明降了几档（结账单、日结看得到）
+        const name = `门票 · ${r.ticketName}（${ticketTierLabel(r.ticket.segments)}${r.ticket.segmentsDelta < 0 ? `，降 ${-r.ticket.segmentsDelta} 档` : ''}）`.slice(0, 48);
         await tx`
           INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at,
                                   ticket_type_id, ticket_segments)

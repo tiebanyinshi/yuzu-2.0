@@ -1,7 +1,7 @@
 // 收银台「操作记录」补齐（8.3.27，店主 2026-12-03《发卡台与收银台优化 PRD》I03；docs/CASHIER_V8326.md 第 7 节）：
 // 原来手牌的经办记录只有开牌、换牌、挂账、作废、打折、押金、改票种、结账与反结账、异常处置、改类别，
 // 这里补上：这张手牌结账单的退款单（开、作废）、收银申请（退款 / 反结账的申请与处理结果）、锁牌外出与解锁、结账锁单与解锁。
-// 只读：都从原表现查（退款单、收银申请、锁牌记录、审计），不另存。8.3.30 加整单调整（visit_bill_adjustments，能撤的带 undo）。
+// 只读：都从原表现查（退款单、收银申请、锁牌记录、审计），不另存。8.3.30 加整单调整（visit_bill_adjustments，能撤的带 undo）；8.3.31 加门票降档（visit_ticket_adjustments）。
 
 import { AWAY_LOCK_REASON } from '@shared/away-lock';
 import { CASHIER_REQUEST_KIND_LABELS, CASHIER_REQUEST_STATUS_LABELS, type CashierRequestKind, type CashierRequestStatus } from '@shared/cashier-v8230';
@@ -144,6 +144,47 @@ export async function extraHistory(db: Db, visitId: number, billId: number, time
       },
     });
     if (a.revokedAt) out.push({ at: a.revokedAt, kind: 'adjust', text: `撤销${what} ${formatYuan(Number(a.amountCents))}（${a.revokeReason}）`, operatorName: a.revokedByName ?? '' });
+  }
+  // 8.3.31 I16：门票降档（每降一档一条；只有最近的那一档、客人还在店、账单没锁的能撤）
+  const downgrades = await db<
+    {
+      id: number;
+      fromSegments: number;
+      toSegments: number;
+      segmentsDelta: number;
+      amountCents: number;
+      reason: string;
+      status: string;
+      operatorId: number;
+      createdAt: string;
+      operatorName: string;
+      approverName: string | null;
+      revokedAt: string | null;
+      revokedByName: string | null;
+      revokeReason: string | null;
+      visitDelta: number;
+      visitStatus: string;
+      billLocked: boolean;
+    }[]
+  >`
+    SELECT a.id, a.from_segments, a.to_segments, a.segments_delta, a.discount_amount_cents AS amount_cents, a.reason, a.status, a.operator_id, a.created_at,
+           o.display_name AS operator_name, p.display_name AS approver_name, a.revoked_at, r.display_name AS revoked_by_name, a.revoke_reason,
+           v.ticket_segments_delta AS visit_delta, v.status AS visit_status, v.bill_locked_at IS NOT NULL AS bill_locked
+    FROM visit_ticket_adjustments a JOIN visits v ON v.id = a.visit_id JOIN staff o ON o.id = a.operator_id
+    LEFT JOIN staff p ON p.id = a.approved_by LEFT JOIN staff r ON r.id = a.revoked_by
+    WHERE a.visit_id = ${visitId} AND a.kind = 'downgrade_tier' ORDER BY a.id`;
+  for (const d of downgrades) {
+    const what = `门票降档 ${d.fromSegments} → ${d.toSegments} 档，少收 ${formatYuan(Number(d.amountCents))}`;
+    const latest = Number(d.segmentsDelta) === Number(d.visitDelta);
+    const why = d.status !== 'active' ? '已撤销' : d.visitStatus !== 'open' ? '已结账，要改走反结账或退款单' : !latest ? '先撤销后面降的那一档' : d.billLocked ? '账单锁着，先解锁' : '';
+    out.push({
+      at: d.createdAt,
+      kind: 'adjust',
+      text: `${what}（${d.reason}${d.approverName ? `，${d.approverName}授权` : ''}）`,
+      operatorName: d.operatorName,
+      undo: { target: 'ticket_downgrade', id: Number(d.id), operatorId: Number(d.operatorId), revocable: why === '', why },
+    });
+    if (d.revokedAt) out.push({ at: d.revokedAt, kind: 'adjust', text: `撤销门票降档 ${d.fromSegments} → ${d.toSegments} 档（${d.revokeReason}）`, operatorName: d.revokedByName ?? '' });
   }
   return out;
 }

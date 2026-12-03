@@ -65,16 +65,25 @@ export function ticketChangeNeedsGrant(type: Pick<TicketType, 'price12h' | 'pric
   return current !== null && (type.price12h < current.price12h || type.price24h < current.price24h);
 }
 
-/** 按在店时长计算一位客人的门票 */
-export function priceTicket(t: Pick<TicketType, 'price12h' | 'price24h'>, checkedInAt: string | Date, at: Date, graceMinutes: number) {
+/** 门票降档以后按几档算（8.3.31 I16）：在店时长算出的档数加上降档数（0、-1、-2……），至少 1 档 */
+export const effectiveSegments = (rawSegments: number, segmentsDelta: number) => Math.max(1, rawSegments + Math.min(0, segmentsDelta));
+
+/**
+ * 按在店时长计算一位客人的门票。segmentsDelta：收银台一键降档（8.3.31 I16，来访的 ticket_segments_delta）——
+ * 在算出的档数上降几档，segments、amount 是降完的；下一次跳档的时刻照在店时长算，跳了以后照样降这几档
+ */
+export function priceTicket(t: Pick<TicketType, 'price12h' | 'price24h'>, checkedInAt: string | Date, at: Date, graceMinutes: number, segmentsDelta = 0) {
   const stayMs = Math.max(0, at.getTime() - new Date(checkedInAt).getTime());
-  const segments = ticketSegments(stayMs, graceMinutes);
+  const rawSegments = ticketSegments(stayMs, graceMinutes);
+  const segments = effectiveSegments(rawSegments, segmentsDelta);
   return {
     segments,
+    rawSegments,
+    segmentsDelta: Math.min(0, segmentsDelta),
     amount: ticketPrice(t, segments),
     stayMinutes: Math.floor(stayMs / 60_000),
-    nextJumpAt: nextTicketJumpAt(checkedInAt, segments, graceMinutes).toISOString(),
-    nextAmount: ticketPrice(t, segments + 1),
+    nextJumpAt: nextTicketJumpAt(checkedInAt, rawSegments, graceMinutes).toISOString(),
+    nextAmount: ticketPrice(t, effectiveSegments(rawSegments + 1, segmentsDelta)),
   };
 }
 
@@ -291,6 +300,9 @@ export interface CheckoutPreview {
       nextAmount: number;
       /** 反结账后重结：门票按第一次结账的时刻计算，不再随时间跳档；平时为 null */
       endAt: string | null;
+      /** 一键降档（8.3.31 I16）：降了几档（0、-1……）与按在店时长算出的档数；升级前的服务端没有这两项 */
+      segmentsDelta?: number;
+      rawSegments?: number;
     } | null;
     /** 这位客人跳档用的宽限（分钟）：「门票跳档宽限」+ 会员的浴票延迟（v0.7.25 续）；还没选票种时页面按它先算 */
     graceMinutes: number;
