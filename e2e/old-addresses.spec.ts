@@ -1,4 +1,4 @@
-// 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与换过去的几页（8.3.18 客诉台账、柜况；8.3.19 休闲娱乐、泡池）；
+// 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与换过去的几页（8.3.18 客诉台账、柜况；8.3.19 休闲娱乐、泡池；8.3.20 餐厅入口、沽清、吧台、上菜）；
 // 旧版先能在「原地址-old」打开（以后换页时旧版搬去那里），侧栏的权限照原入口拦；餐饮认 <页签>-old，不带页签的落到第一个能用的页签。
 // 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
 import { expect, test, type Page } from '@playwright/test';
@@ -94,6 +94,37 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
       await page.getByTestId('nav-domain-dining').locator('a[href="/crm/dining"]').first().click();
       await expect(page).toHaveURL(/\/crm\/dining\/order$/);
       await expect(page.getByTestId('dining-tag')).toHaveValue('E2E-KEEP-01');
+
+      // 8.3.20 餐饮第 1 步：餐厅入口、沽清换成新版（旧版在 -old）；吧台、上菜是新页签（没有 -old）；取餐叫号不动
+      const views: [string, RegExp, string][] = [
+        ['/crm/dining/entry', /\/crm\/dining\/entry$/, 'mealgate-desk'],
+        ['/crm/dining/entry-old', /\/crm\/dining\/entry-old$/, 'meal-entry'],
+        ['/crm/dining/limits', /\/crm\/dining\/limits$/, 'soldout-desk'],
+        ['/crm/dining/limits-old', /\/crm\/dining\/limits-old$/, 'limits'],
+        ['/crm/dining/bar', /\/crm\/dining\/bar$/, 'bar-desk'],
+        ['/crm/dining/serve', /\/crm\/dining\/serve$/, 'tablet-desk'],
+        // 原来的 /crm/new/* 跳到页签上（查询参数照带）
+        ['/crm/new/mealgate', /\/crm\/dining\/entry$/, 'mealgate-desk'],
+        ['/crm/new/soldout?x=1', /\/crm\/dining\/limits\?x=1$/, 'soldout-desk'],
+        ['/crm/new/bar', /\/crm\/dining\/bar$/, 'bar-desk'],
+        ['/crm/new/tablet', /\/crm\/dining\/serve$/, 'tablet-desk'],
+      ];
+      for (const [path, url, root] of views) {
+        await page.goto(path);
+        await expect(page, path).toHaveURL(url);
+        await expect(page.getByTestId(root), path).toBeVisible();
+      }
+      // 新版画在餐饮的页签行下面：页签行在、当前页签亮着；新版有自己的页头，餐饮的页头不画
+      await expect(page.getByTestId('dining-tab-serve')).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByTestId('dining-tab-bar')).toBeVisible();
+      await page.getByTestId('dining-tab-pickup').click();
+      await expect(page).toHaveURL(/\/crm\/dining\/pickup$/);
+      await expect(page.getByTestId('bar-desk')).toHaveCount(0);
+      // 吧台、上菜生来就是新版，没有 -old：回到餐饮
+      for (const path of ['/crm/dining/bar-old', '/crm/dining/serve-old']) {
+        await page.goto(path);
+        await expect(page, path).toHaveURL(/\/crm\/dining\/order$/);
+      }
     } finally {
       if (!before) await setDining(false);
     }

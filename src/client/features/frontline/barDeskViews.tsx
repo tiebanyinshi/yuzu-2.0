@@ -2,16 +2,17 @@
 // 点饮（菜单格子 + 这一单）、选规格面板、F8 点菜单。只画，不发请求；选中、动作都由页面给。
 import type { ReactNode } from 'react';
 import { BellRing, Zap } from 'lucide-react';
-import type { DiningReceipt, DiningReceiptLine, DiningReceiptOrder, MenuDish } from '@shared/dining';
-import { DINING_OUTLET_LABELS } from '@shared/dining';
+import type { DiningReceipt, DiningReceiptLine, DiningReceiptOrder, KitchenItem, KitchenStation, MenuDish } from '@shared/dining';
+import { DINING_OUTLET_LABELS, kitchenElapsed } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import { formatYuan } from '@shared/money';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Badge, Kbd } from '../../components/ui';
 import { methodOptionsOf } from '../dining/DishOptionsDialog';
-import { pickedMethods } from '@shared/dishes';
-import { CUP_STATE_LABELS, cupRows, STATE_LABELS, ticketClock, type BarTicket, type TicketState } from './barDeskModel';
+import { partsText, pickedMethods } from '@shared/dishes';
+import { PartTicketsLine } from '../dining/KitchenParts';
+import { CUP_STATE_LABELS, cupRows, STATE_LABELS, ticketClock, type BarPart, type BarTicket, type TicketState } from './barDeskModel';
 import { FLAG_LABELS, FLAGS, unitOf, whoOf, type BarOrder, type CartLine, type Picking } from './barDeskOrder';
 
 /** 一个动作按钮（卡片上、右栏、单下面）：键、名字；soon = 暂未开放（照样能点，点了提示）；off = 灰着写原因 */
@@ -70,12 +71,76 @@ export function CupFlags({ k }: { k: { hold?: boolean; urgent?: boolean; takeawa
   );
 }
 
-/** 制作屏上的一单：号（取餐号 / 果吧单）、给谁、状态；一杯一行（第几杯、名字、口味、标记）；整单备注；等了多久（超时标红）；一排触屏按钮 */
+/** 套餐（照旧版出品单）：下单当时含的几样，在别的档口做的几样各做到哪了 */
+export function ComboLines({ k }: { k: KitchenItem }) {
+  if (!k.parts.length && !k.partTickets?.length) return null;
+  return (
+    <span className="block basis-full">
+      {k.parts.length > 0 && (
+        <span className="block text-[12.5px] font-semibold text-lake" data-testid={`bar-parts-${k.id}`}>
+          {k.quantity > 1 ? '每份含 ' : '含 '}
+          {partsText(k.parts)}
+        </span>
+      )}
+      <PartTicketsLine k={k} />
+    </span>
+  );
+}
+
+/** 新单（下单 60 秒内，照旧版）：卡片套一圈黄，再写「新单」两个字（不只靠颜色） */
+const NewBadge = ({ on }: { on: boolean }) => (on ? <Badge tone="yuzu">新单</Badge> : null);
+
+/** 卡片的外框：点一下选中；选中、超时、新单、已撤各一种样子 */
+function CardBox({
+  k,
+  testId,
+  sel,
+  late,
+  fresh,
+  dim,
+  dashed,
+  onPick,
+  children,
+}: {
+  k: string;
+  testId: string;
+  sel: boolean;
+  late: boolean;
+  fresh: boolean;
+  dim?: boolean;
+  dashed?: boolean;
+  onPick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      role="button"
+      tabIndex={-1}
+      onClick={onPick}
+      data-sel-key={k}
+      data-testid={testId}
+      data-fresh={fresh ? '' : undefined}
+      className={cn(
+        'flex min-w-0 cursor-pointer flex-col gap-1 rounded-[14px] border-2 bg-card px-3 py-2.5 text-left',
+        dashed && 'border-dashed',
+        sel ? 'border-yuzu bg-yuzu-tint' : late ? 'border-clay/50' : dashed ? 'border-lake/60' : 'border-line',
+        fresh && !sel && 'ring-2 ring-yuzu/60',
+        dim && 'opacity-75',
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** 制作屏上的一单：号（取餐号 / 果吧单）、给谁、送到哪、状态；一杯一行（第几杯、名字、口味、标记、套餐含的）；整单备注；等了多久（超时标红）；一排触屏按钮 */
 export function TicketCard({
   t,
   label,
   sel,
   late,
+  fresh,
+  station,
   now,
   warnMinutes,
   onPick,
@@ -85,30 +150,32 @@ export function TicketCard({
   label: string;
   sel: boolean;
   late: boolean;
+  fresh: boolean;
+  /** 看全部档口、又有几个档口时写档口 */
+  station: boolean;
   now: number;
   warnMinutes: number;
   onPick: () => void;
   acts: BarAct[];
 }) {
+  const first = t.items[0]?.stationId;
   return (
-    <div
-      role="button"
-      tabIndex={-1}
-      onClick={onPick}
-      data-sel-key={t.key}
-      data-testid={`bar-ticket-${label}`}
-      className={cn(
-        'flex min-w-0 cursor-pointer flex-col gap-1 rounded-[14px] border-2 bg-card px-3 py-2.5 text-left',
-        sel ? 'border-yuzu bg-yuzu-tint' : late ? 'border-clay/50' : 'border-line',
-        t.state === 'gone' && 'opacity-75',
-      )}
-    >
+    <CardBox k={t.key} testId={`bar-ticket-${label}`} sel={sel} late={late} fresh={fresh} dim={t.state === 'gone'} onPick={onPick}>
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span className="num text-[22px] leading-none font-bold" data-testid="bar-ticket-no">
           {label}
         </span>
-        <span className="min-w-0 truncate text-[13px] text-ink-2">{t.where}</span>
-        <span className="ml-auto">
+        <span className="min-w-0 truncate text-[13px] text-ink-2">
+          {t.where}
+          {station && ` · ${t.items[0]?.stationName ?? ''}`}
+        </span>
+        {t.deliver && (
+          <span className="text-[13px] font-bold text-pine" data-testid="bar-ticket-deliver">
+            {t.deliver}
+          </span>
+        )}
+        <span className="ml-auto inline-flex gap-1">
+          <NewBadge on={fresh} />
           <StateBadge s={t.state} />
         </span>
       </div>
@@ -118,9 +185,11 @@ export function TicketCard({
             <span className="num mr-1.5 text-[12px] text-ink-3">{seq}</span>
             <span className="font-semibold">{k.name}</span>
             {k.quantity > 1 && <span className="num ml-1 text-ink-2">×{k.quantity}</span>}
+            {station && k.stationId !== first && <span className="ml-1 text-[12.5px] text-ink-3">· {k.stationName}</span>}
             <span className="ml-1 inline-flex flex-wrap gap-1 align-middle">
               <CupFlags k={k} />
             </span>
+            <ComboLines k={k} />
             {(k.note || k.status === 'cancelled' || k.status !== t.live[0]?.status) && (
               <span className="block text-[12.5px] text-ink-3">
                 {[k.note, k.status === 'cancelled' ? '已撤' : k.status !== t.live[0]?.status ? CUP_STATE_LABELS[k.status] : ''].filter(Boolean).join(' · ')}
@@ -136,6 +205,74 @@ export function TicketCard({
         {late && `（超过 ${warnMinutes} 分钟）`}
       </p>
       {acts.length > 0 && <ActRow acts={acts} where="card" small />}
+    </CardBox>
+  );
+}
+
+/** 子项单写到哪一步了：等了 N 分钟 / 做好 N 分钟（随套餐上，不叫号） */
+export const partClock = (x: BarPart, now: number) =>
+  x.p.status === 'done' ? `做好 ${kitchenElapsed(x.p.doneAt ?? x.createdAt, now)} 分钟 · 随套餐上，不叫号` : `等了 ${kitchenElapsed(x.createdAt, now)} 分钟`;
+
+/** 子项单这一样是哪个套餐里的（换过的写原来是哪一样）、口味、整单备注 */
+export function PartLines({ x }: { x: BarPart }) {
+  const { p } = x;
+  return (
+    <>
+      <p className="text-[13.5px]">
+        <span className="font-semibold">{p.name}</span>
+        <span className="num ml-1 text-ink-2">×{p.quantity}</span>
+        {p.hold && (
+          <span className="ml-1 align-middle">
+            <Badge tone="neutral">等叫</Badge>
+          </span>
+        )}
+      </p>
+      <p className="rounded-md bg-lake-soft px-2 py-0.5 text-[12.5px] font-semibold text-lake" data-testid={`bar-part-combo-${p.id}`}>
+        套餐「{p.comboName}」里的{p.swappedFrom ? `（原 ${p.swappedFrom}）` : ''}
+      </p>
+      {p.note && <p className="text-[12.5px] text-ink-3">{p.note}</p>}
+      {p.orderNote && <p className="rounded-md bg-paper-2 px-2 py-1 text-[12.5px] text-ink-2">整单：{p.orderNote}</p>}
+    </>
+  );
+}
+
+/** 制作屏上的一张子项单（套餐在水吧、果吧做的一样，虚线框，照旧版）：给谁、哪个套餐里的、等了多久；上菜在套餐那一张上点 */
+export function PartCard({ x, sel, late, fresh, now, onPick, acts }: { x: BarPart; sel: boolean; late: boolean; fresh: boolean; now: number; onPick: () => void; acts: BarAct[] }) {
+  return (
+    <CardBox k={x.key} testId={`bar-part-${x.p.id}`} sel={sel} late={late} fresh={fresh} dashed onPick={onPick}>
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span className="text-[15px] leading-none font-bold">套餐</span>
+        <span className="min-w-0 truncate text-[13px] text-ink-2">{x.where}</span>
+        <span className="ml-auto inline-flex gap-1">
+          <NewBadge on={fresh} />
+          <StateBadge s={x.state} />
+        </span>
+      </div>
+      <PartLines x={x} />
+      {x.p.visitClosed && <Badge tone="ember">{x.p.tableName !== null ? '这桌已结账' : '客人已结账'}</Badge>}
+      <p className={cn('num text-[13px] font-semibold', late ? 'text-clay' : 'text-ink-2')}>{partClock(x, now)}</p>
+      {acts.length > 0 && <ActRow acts={acts} where="card" small />}
+    </CardBox>
+  );
+}
+
+/** 按档口看（照旧版厨房屏）：一个出品口有几个档口时，「全部档口」和每个档口一排；F3 一个一个换 */
+export function StationChips({ stations, cur, onPick }: { stations: readonly KitchenStation[]; cur: number | 'all'; onPick: (v: number | 'all') => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="档口" data-testid="bar-stations">
+      {[{ id: 'all' as const, name: '全部档口' }, ...stations].map((s) => (
+        <button
+          key={s.id}
+          type="button"
+          role="radio"
+          aria-checked={cur === s.id}
+          onClick={() => onPick(s.id)}
+          className={cn('h-8 rounded-full border px-3 text-[13px] font-semibold', cur === s.id ? 'border-lake/60 bg-lake-soft text-lake' : 'border-line bg-card text-ink-2 hover:text-ink')}
+          data-testid={`bar-station-${s.name}`}
+        >
+          {s.name}
+        </button>
+      ))}
     </div>
   );
 }

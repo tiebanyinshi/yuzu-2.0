@@ -4,16 +4,33 @@ import type { PickupBoard } from '@shared/dining-meals';
 import { pickupLabel } from '@shared/dining-meals';
 import { cn, formatTime } from '../../lib/utils';
 import { PrintButton } from '../print/PrintButton';
-import { ActRow, CupFlags, StateBadge, type BarAct } from './barDeskViews';
-import { BAR_OUTLET_LABELS, CUP_STATE_LABELS, cupRows, ticketClock, type BarTicket } from './barDeskModel';
+import { ActRow, ComboLines, CupFlags, partClock, PartLines, StateBadge, type BarAct } from './barDeskViews';
+import { BAR_OUTLET_LABELS, CUP_STATE_LABELS, cupRows, ticketClock, type BarPart, type BarTicket } from './barDeskModel';
 
 export type { Recent as BarRecent } from './kitchenDeskSide';
 
 const card = 'rounded-[14px] border border-line bg-card px-4 py-3';
 const Soon = () => <span className="ml-1 rounded-full bg-paper-2 px-1.5 py-0.5 text-[12px] font-semibold text-ink-3">暂未开放</span>;
 
-/** 选中这一单：号和状态、给谁、下单（谁、几点）、一杯一行、整单备注、等了多久；一排按钮（空格、F2、Del、F7）；水吧的单能打杯贴（现成的打印页） */
-export function TicketDetail({ t, label, now, warnMinutes, late, acts }: { t: BarTicket; label: string; now: number; warnMinutes: number; late: boolean; acts: BarAct[] }) {
+/** 选中这一单：号和状态、给谁、送到哪、下单（谁、几点）、一杯一行（套餐含的、别的档口做到哪）、整单备注、等了多久；一排按钮；水吧的单能打杯贴（现成的打印页） */
+export function TicketDetail({
+  t,
+  label,
+  now,
+  warnMinutes,
+  late,
+  station,
+  acts,
+}: {
+  t: BarTicket;
+  label: string;
+  now: number;
+  warnMinutes: number;
+  late: boolean;
+  /** 看全部档口、又有几个档口时每一杯写档口 */
+  station: boolean;
+  acts: BarAct[];
+}) {
   return (
     <div className={card} data-testid="bar-detail">
       <h2 className="mb-1 text-[13px] font-bold">选中这一单</h2>
@@ -29,6 +46,14 @@ export function TicketDetail({ t, label, now, warnMinutes, late, acts }: { t: Ba
           {t.guest && t.tableName === null ? ` · ${t.guest}` : ''}
           {t.tableName !== null ? '（记在桌上）' : ''}
         </dd>
+        {t.deliver && (
+          <>
+            <dt className="text-ink-3">送到</dt>
+            <dd className="font-semibold text-pine" data-testid="bar-detail-deliver">
+              {t.deliver}
+            </dd>
+          </>
+        )}
         <dt className="text-ink-3">下单</dt>
         <dd>
           {formatTime(t.createdAt)} · {t.postedByName} · 单号 <span className="num">{t.orderNo}</span>
@@ -46,8 +71,12 @@ export function TicketDetail({ t, label, now, warnMinutes, late, acts }: { t: Ba
             <span className="font-semibold">{k.name}</span>
             {k.quantity > 1 && <span className="num">×{k.quantity}</span>}
             <CupFlags k={k} />
-            <span className="ml-auto text-[12px] text-ink-3">{CUP_STATE_LABELS[k.status]}</span>
+            <span className="ml-auto text-[12px] text-ink-3">
+              {station ? `${k.stationName} · ` : ''}
+              {CUP_STATE_LABELS[k.status]}
+            </span>
             {k.note && <span className="basis-full text-[12.5px] text-ink-3">{k.note}</span>}
+            <ComboLines k={k} />
           </li>
         ))}
       </ul>
@@ -64,6 +93,32 @@ export function TicketDetail({ t, label, now, warnMinutes, late, acts }: { t: Ba
         </div>
       )}
       <p className="mt-2 text-[12px] text-ink-3">撤饮品按这一杯的状态：排队中直接撤，制作中选责任方，做好的、已取的要经理授权（没超过小额退菜上限的柚子现在直接撤；提交审批暂未开放）</p>
+    </div>
+  );
+}
+
+/** 选中的是套餐在水吧果吧做的一样（子项单）：哪一单、哪个套餐、做到哪；上菜在套餐那一张上点，不叫号、不打杯贴、不单独撤 */
+export function PartDetail({ x, label, now, acts }: { x: BarPart; label: string; now: number; acts: BarAct[] }) {
+  return (
+    <div className={card} data-testid="bar-detail">
+      <h2 className="mb-1 text-[13px] font-bold">选中这一样（套餐里的）</h2>
+      <div className="flex flex-wrap items-baseline gap-2">
+        <span className="text-[17px] font-bold">{label}</span>
+        <StateBadge s={x.state} />
+        <span className="text-[12.5px] text-ink-3">
+          {BAR_OUTLET_LABELS[x.outlet]} · {x.p.stationName}
+        </span>
+      </div>
+      <div className="mt-2 grid gap-1">
+        <PartLines x={x} />
+        <p className="text-[12.5px] text-ink-3">
+          下单 {formatTime(x.createdAt)} · 单号 <span className="num">{x.p.orderNo}</span> · {partClock(x, now)}
+        </p>
+      </div>
+      <div className="mt-2.5">
+        <ActRow acts={acts} where="side" />
+      </div>
+      <p className="mt-2 text-[12px] text-ink-3">套餐是餐厅的单：上菜在套餐那一张上点（上菜页 / 后厨传菜口），不叫号、不打杯贴；要撤 F8 在点菜单里撤套餐那一行</p>
     </div>
   );
 }

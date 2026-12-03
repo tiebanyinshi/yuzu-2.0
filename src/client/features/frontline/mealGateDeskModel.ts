@@ -1,6 +1,6 @@
 /**
  * 前端线第三波：餐厅入口新版（MealGateDeskPage）用的纯函数——此刻是哪一餐、下一餐几点、这一位这一餐怎么收、
- * 刷到的牌为什么不能加进这一组、这一餐的统计、作废时找账单上的那一行餐费、读卡器在这一页怎么读。
+ * 刷到的牌为什么不能加进这一组、登上以后还剩几餐、这一餐的统计与今天共几条、作废时找账单上的那一行餐费、读卡器在这一页怎么读。
  * 收费规则照柚子（@shared/dining-meals 与服务端 dining-meals.ts），这里只拼给人看的话，不另算一套价。
  */
 import { TAG_CODE_PATTERN, normalizeTagCode, type BillLine } from '@shared/frontdesk';
@@ -36,6 +36,18 @@ export function chargeText(p: MealEntryPreview): string {
   return `照价 ${formatYuan(p.period.price)}（${p.allowance > 0 ? `含的 ${p.allowance} 餐已用完` : '票里不含餐'}）`;
 }
 
+/** 登记以后还剩几餐含餐（登记接口回的是登记以后的预览：used 已经算上刚登的这一餐；同旧版，不到 0） */
+export const mealsLeft = (after: Pick<MealEntryPreview, 'allowance' | 'used'>) => Math.max(0, after.allowance - after.used);
+
+/**
+ * 登上的这一位在「刚刚」里那一句：含餐的「A8061 含餐折 0（还剩 1 餐）」、照价的「A8061 照价 ¥299.00」。
+ * 含餐 / 照价看登记前的预览（服务端按它核对 expected.kind）；还剩几餐看登记接口回的（没拿到就不写）
+ */
+export function mealDoneText(code: string, before: MealEntryPreview, after: MealEntryPreview | null): string {
+  if (before.kind === 'included') return `${code} 含餐折 0${after ? `（还剩 ${mealsLeft(after)} 餐）` : ''}`;
+  return `${code} 照价 ${formatYuan(before.period?.price ?? 0)}`;
+}
+
 /** 这一组里的一位 */
 export interface Member {
   code: string;
@@ -68,6 +80,9 @@ export function periodStats(entries: readonly MealEntryRow[], period: MealPeriod
   const paid = list.filter((e) => e.kind === 'paid');
   return { count: list.length, included: list.length - paid.length, paid: paid.length, paidSum: paid.reduce((s, e) => s + e.price, 0) };
 }
+
+/** 今天一共登记了几条（同旧版「今天登记的（N）」：作废的也算，另写作废了几条） */
+export const todayTotal = (entries: readonly MealEntryRow[]) => ({ all: entries.length, voided: entries.filter((e) => e.voided).length });
 
 /** 今天登记的列表：没作废的在前（最新的在前），作废的划线排在后面 */
 export const sortEntries = (entries: readonly MealEntryRow[]) => [...entries].sort((a, b) => Number(a.voided) - Number(b.voided) || b.id - a.id);

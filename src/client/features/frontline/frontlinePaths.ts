@@ -7,7 +7,7 @@
  * 新版页面里互相跳转、转回旧版处理，都从这里取地址，不在页面里另写。
  */
 import type { Permission } from '@shared/permissions';
-import { DINING_TABS, oldImplPathOf, type DiningTab, type DiningTabKey } from '../dining/diningTabs';
+import { DINING_TABS, diningTabPath, oldImplPathOf, type DiningTab, type DiningTabKey } from '../dining/diningTabs';
 
 export type FrontlineKey =
   | 'frontdesk'
@@ -49,6 +49,8 @@ export interface StayPage {
   readonly kind: 'stay';
   readonly newAt: string;
   readonly legacy: string | { readonly sameAs: FrontlineKey };
+  /** 新版搬进了餐饮的这个页签（生来就是新版、没有 -old）：新版在 /crm/dining/<页签>，/crm/new/* 跳过去 */
+  readonly inTab?: DiningTabKey;
 }
 export type FrontlinePage = MergePage | DiningPageEntry | StayPage;
 export type MergeKey = 'frontdesk' | 'cashier' | 'rooms' | 'clockroom' | 'leisure' | 'complaints' | 'locker' | 'pool';
@@ -80,12 +82,12 @@ export const FRONTLINE_PAGES: Readonly<Record<FrontlineKey, FrontlinePage>> = {
   mealgate: { kind: 'dining', newAt: '/crm/new/mealgate', tab: 'entry' },
   tables: { kind: 'dining', newAt: '/crm/new/tables', tab: 'tables' },
   kitchen: { kind: 'dining', newAt: '/crm/new/kitchen', tab: 'kitchen' },
-  // 平板点餐与上菜：旧版是桌台、厨房出品两个页签里分着做的，回旧版先到厨房出品（上菜在那里）；D2 以后是餐饮新页签「上菜」
-  tablet: { kind: 'stay', newAt: '/crm/new/tablet', legacy: { sameAs: 'kitchen' } },
+  // 平板点餐与上菜：旧版是桌台、厨房出品两个页签里分着做的，回旧版先到厨房出品（上菜在那里）；8.3.20（D2）起是餐饮新页签「上菜」
+  tablet: { kind: 'stay', newAt: '/crm/new/tablet', legacy: { sameAs: 'kitchen' }, inTab: 'serve' },
   // 大屏：不合并（QM1）；旧版是上钟播报、上钟轮播、导览三页，回旧版先到上钟播报
   screens: { kind: 'stay', newAt: '/crm/new/screens', legacy: '/crm/announcer' },
-  // 吧台：旧版是餐饮页的取餐叫号页签（制作在厨房出品页签里按出品口看）；D1 以后是餐饮新页签「吧台」，叫号屏不动
-  bar: { kind: 'stay', newAt: '/crm/new/bar', legacy: '/crm/dining/pickup' },
+  // 吧台：旧版是餐饮页的取餐叫号页签（制作在厨房出品页签里按出品口看）；8.3.20（D1）起是餐饮新页签「吧台」，叫号屏不动
+  bar: { kind: 'stay', newAt: '/crm/new/bar', legacy: '/crm/dining/pickup', inTab: 'bar' },
 };
 
 export interface DerivedPaths {
@@ -118,7 +120,7 @@ export function derivePaths(pages: Readonly<Record<FrontlineKey, FrontlinePage>>
       const d = diningPaths(p.tab, dining);
       front[k] = d.now ?? p.newAt;
       legacy[k] = d.old;
-    } else front[k] = p.newAt;
+    } else front[k] = p.inTab ? diningTabPath(p.inTab) : p.newAt;
   }
   for (const k of keys) {
     const p = pages[k];
@@ -148,7 +150,7 @@ export function isSwitched(key: FrontlineKey, pages: Readonly<Record<FrontlineKe
   const p = pages[key];
   if (p.kind === 'merge') return p.switched;
   if (p.kind === 'dining') return dining.find((t) => t.key === p.tab)?.impl === 'new';
-  return false;
+  return !!p.inTab;
 }
 
 /** 「结果待确认」横幅去哪处理：换了而且新版认得了（resumeOnNew）才去原地址，否则去旧版 */

@@ -6,7 +6,9 @@
 // 8.1.15（块 B2）：「退菜记录」并进「台账」（按类型筛「退菜」），旧地址 /dining/voids 跳到台账的「退菜」。
 // 8.1.15：加「菜品管理」（docs/DISHES_V8115.md）——有任一项菜品权限（维护餐厅 / 水吧 / 果吧的菜品、定价与改价）的才看得到。
 
+import type { ComponentType } from 'react';
 import { Navigate, NavLink, useLocation, useParams } from 'react-router';
+import { lazyPage } from '../../lib/lazyPage';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
@@ -17,11 +19,19 @@ import { LedgerTab } from './LedgerTab';
 import { MealEntryTab } from './MealEntryTab';
 import { PickupBoardTab } from './PickupBoardTab';
 import { OrderTab } from './OrderTab';
-import { diningTab, diningTabPath, resolveDiningTab, usableDiningTabs } from './diningTabs';
+import { diningTab, diningTabPath, resolveDiningTab, usableDiningTabs, type DiningTabKey } from './diningTabs';
 import { useDiningMenu } from './queries';
 import { FRONTLINE_PATHS } from '../frontline/frontlinePaths';
 import { TablesTab } from './TablesTab';
 import { TablesTodoBadge } from './TableReminders';
+
+// 换成新版的页签（新老页面合并，docs/FRONTLINE_MERGE.md 第 4 节）：新版整页画在页签行下面，按需加载
+const NEW_TABS: Partial<Record<DiningTabKey, ComponentType>> = {
+  entry: lazyPage(() => import('../frontline/MealGateDeskPage').then((m) => m.MealGateDeskPage)),
+  limits: lazyPage(() => import('../frontline/SoldoutDeskPage').then((m) => m.SoldoutDeskPage)),
+  serve: lazyPage(() => import('../frontline/TabletDeskPage').then((m) => m.TabletDeskPage)),
+  bar: lazyPage(() => import('../frontline/BarDeskPage').then((m) => m.BarDeskPage)),
+};
 
 /** 桌台点单下架时（8.0.8，A05）「桌台」只结账、退菜 */
 const TABLES_OFF = { label: '桌台账单', subtitle: '桌台点单已下架：这里只把还开着的桌结账、退菜；新的消费请挂手牌点单（后台「餐饮」里可以重新打开桌台点单）' };
@@ -42,6 +52,8 @@ export function DiningPage() {
   const hit = tab ? resolveDiningTab(tab) : { tab: tabs[0]!, old: false };
   const current = hit ? tabs.find((t) => t.key === hit.tab.key) : undefined;
   if (!current) return <Navigate to="/crm/dining" replace />;
+  // 旧版另有权限的（沽清：旧版只给厨房出品）：没有的从 -old 回到新版
+  if (hit!.old && current.oldPerms && !current.oldPerms.some((p) => can(p))) return <Navigate to={diningTabPath(current.key)} replace />;
   // 这一页画旧版吗：没换的页签、或者换了以后的 <页签>-old（换页的 PR 在下面挂新版）
   const showOld = current.impl === 'old' || hit!.old;
   // 不带页签：地址补成第一个能用的页签（查询参数照带）。放在页面里跳、不提前 return——侧栏「餐饮」从厨房出品点回来时，
@@ -61,10 +73,12 @@ export function DiningPage() {
     );
   }
 
+  // 新版页签：新版有自己的页头（标题、「旧版」按钮），这里不再画餐饮的页头，只留页签行
+  const NewTab = showOld ? undefined : NEW_TABS[current.key];
   return (
     <>
       {canonical}
-      <PageHeader title="餐饮" subtitle={current.subtitle} />
+      {!NewTab && <PageHeader title="餐饮" subtitle={current.subtitle} />}
       {tabs.length > 1 && (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-5 md:px-7" role="tablist" aria-label="餐饮">
           {tabs.map((t) => (
@@ -90,7 +104,12 @@ export function DiningPage() {
           )}
         </div>
       )}
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      {NewTab && (
+        <div className="min-h-0 flex-1" data-testid={`dining-new-${current.key}`}>
+          <NewTab />
+        </div>
+      )}
+      <div className={NewTab ? 'contents' : 'scroll-thin min-h-0 flex-1 overflow-y-auto'}>
         {/* 点单页一直留着（只是隐藏）：去厨房屏、沽清看一眼再回来，客人与已点的菜还在 */}
         {tabs.some((t) => t.key === 'order' && t.impl === 'old') ? (
           <div hidden={current.key !== 'order'}>
