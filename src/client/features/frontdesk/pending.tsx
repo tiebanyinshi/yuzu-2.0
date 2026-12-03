@@ -67,7 +67,10 @@ export type FrontdeskOpType =
   /** 收银申请（8.2.30，对象是结账单，在收银台「结账记录」里提交） */
   | 'cashier_request'
   /** 批准反结账申请（8.2.30，对象是结账单，在「收银申请」页处理）；批准退款申请记作退款单（checkout_refund，地址是批准接口） */
-  | 'cashier_void_approve';
+  | 'cashier_void_approve'
+  /** 结账锁单、解锁（8.3.27 I04，对象是一起结账的来访，在收银台） */
+  | 'bill_lock'
+  | 'bill_unlock';
 
 export interface FrontdeskPendingOp {
   key: string;
@@ -120,6 +123,8 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'tag_deposit_refund',
   'tag_away_lock',
   'tag_away_unlock',
+  'bill_lock',
+  'bill_unlock',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -158,6 +163,8 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   tag_away_lock: '锁牌外出',
   tag_away_unlock: '锁牌解锁',
   meal_entry: '登记进餐',
+  bill_lock: '结账锁单',
+  bill_unlock: '结账解锁',
 };
 
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */

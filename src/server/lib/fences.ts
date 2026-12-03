@@ -177,6 +177,9 @@ export const FENCED_OPS = [
   // 8.2.7（迁移 590）：锁牌外出、客人回来解锁（编号记在 idempotency_keys，ref_id 是那次来访；锁的编号也记在 visit_tag_locks.client_key）
   'tag_away_lock',
   'tag_away_unlock',
+  // 8.3.27（迁移 800）：结账锁单、解锁（编号记在 idempotency_keys，ref_id 是一起锁的第一张来访）
+  'bill_lock',
+  'bill_unlock',
   // 8.2.8（迁移 600）：餐厅入口登记进餐（编号记在 idempotency_keys，ref_id 是那次来访，也记在 meal_entries.client_key）
   'meal_entry',
   // 8.2.30（迁移 760）：收银申请（编号记在 idempotency_keys，ref_id 是那张申请，也记在 cashier_requests.client_key）

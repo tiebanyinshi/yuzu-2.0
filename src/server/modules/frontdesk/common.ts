@@ -86,6 +86,9 @@ export const FRONTDESK_OPS = [
   'cashier_request',
   // 批准反结账申请（8.2.30 Codex 审查 06b2eee P1）：ref_id 是那张申请；批准退款申请用开退款单自己的编号（checkout_refund）
   'cashier_void_approve',
+  // 结账锁单、解锁（8.3.27 I04，docs/CASHIER_V8326.md 第 6 节）：对象是一起结账的来访（ref_id 是第一张），在收银台处理
+  'bill_lock',
+  'bill_unlock',
 ] as const;
 export type FrontdeskOp = (typeof FRONTDESK_OPS)[number];
 
@@ -133,6 +136,8 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   meal_entry: ['dining.orderRestaurant'],
   cashier_request: ['frontdesk.checkout'],
   cashier_void_approve: ['frontdesk.checkoutVoid'],
+  bill_lock: ['frontdesk.checkout'],
+  bill_unlock: ['frontdesk.checkout'],
 };
 
 export const abandonedError = () => conflict('OP_ABANDONED', '这笔操作已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新填写一笔');
@@ -285,17 +290,28 @@ export interface LockedVisit {
   status: 'open' | 'settled' | 'cancelled';
   checkedInAt: string;
   checkedInBy: number;
+  /** 结账锁单（8.3.27 I04）：锁着的时间；没锁为 null */
+  billLockedAt: Date | null;
 }
 
 export async function lockVisits(tx: Tx, ids: number[]): Promise<Map<number, LockedVisit>> {
   const unique = [...new Set(ids)].sort((a, b) => a - b);
   if (unique.length === 0) return new Map();
   const rows = await tx<LockedVisit[]>`
-    SELECT id, visit_no, bill_id, tag_id, zone, member_id, group_id, status, checked_in_at, checked_in_by
+    SELECT id, visit_no, bill_id, tag_id, zone, member_id, group_id, status, checked_in_at, checked_in_by, bill_locked_at
     FROM visits WHERE id IN ${tx(unique)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
   // 别家店的来访（8.0.22）：与不存在一样
   if (rows.length !== unique.length) throw unprocessable('VISIT_NOT_FOUND', '来访记录不存在，请刷新后重试');
   return new Map(rows.map((r) => [r.id, r]));
+}
+
+/**
+ * 结账锁单（8.3.27 I04）：锁着的手牌不能挂账、转单、作废、打折、改票种（调用方已锁来访）。要改先在收银台解锁；结账照常
+ */
+export function assertBillUnlocked(v: Pick<LockedVisit, 'billLockedAt' | 'visitNo'>, tagCode?: string) {
+  if (v.billLockedAt) {
+    throw conflict('BILL_LOCKED', `手牌${tagCode ? ` ${tagCode} ` : ''}的账单已锁单（客人核对过预打单），不能再改；要改先在收银台解锁`);
+  }
 }
 
 export function assertOpen(v: LockedVisit) {

@@ -138,6 +138,9 @@ export type AuditAction =
   | 'tag_deposit_received'
   | 'tag_away_locked'
   | 'tag_away_unlocked'
+  // 8.3.27 结账锁单、解锁（每张手牌一条，操作记录按来访读）
+  | 'frontdesk_bill_locked'
+  | 'frontdesk_bill_unlocked'
   // 8.2.30 收银申请：提交、处理（批准 / 驳回 / 失效 / 撤回）
   | 'cashier_request_submit'
   | 'cashier_request_decide'

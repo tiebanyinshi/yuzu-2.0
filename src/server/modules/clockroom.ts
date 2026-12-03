@@ -21,7 +21,7 @@ import { writeAudit } from '../lib/audit';
 import type { Actor, Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { parse, positiveCents } from '../lib/validate';
-import { assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './frontdesk/common';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './frontdesk/common';
 import { loadPricedItems } from './pricing';
 import { loadTechnicianKinds, loadTechnicianRules, loadTechnicians } from './technicians';
 import { announcerClaim, recentCalls, recordCall, spokenRoom } from './clock-calls';
@@ -756,6 +756,8 @@ export async function voidSession(deps: Deps, id: number, raw: unknown, ctx: OpC
     // 来访 → 账单 → 明细 → 技师队列 → 钟单
     const visit = (await lockVisits(tx, [peek.visitId])).get(peek.visitId)!;
     assertOpen(visit);
+    // 8.3.27 结账锁单：退钟要作废明细，锁着的先解锁
+    assertBillUnlocked(visit);
     await tx`SELECT id FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
     const [cur] = await tx<{ status: string; sessionNo: string }[]>`SELECT status, session_no FROM technician_sessions WHERE id = ${id}`;
     if (cur!.status !== 'waiting' && cur!.status !== 'serving') throw conflict('SESSION_CLOSED', `钟单 ${cur!.sessionNo} 已结束，不能再退钟`);
@@ -1005,6 +1007,8 @@ export async function transferSession(deps: Deps, sessionId: number, raw: unknow
     const at = ctx.at ?? new Date();
     const visit = (await lockVisits(tx, [peek.visitId])).get(peek.visitId)!;
     assertOpen(visit);
+    // 8.3.27 结账锁单：转钟作废原明细、挂新明细，锁着的先解锁
+    assertBillUnlocked(visit);
     const [bill] = await tx<{ status: string }[]>`SELECT status FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
     if (bill!.status !== 'open') throw conflict('BILL_CLOSED', '账单已结束，不能再转钟');
     const [cur] = await tx<{ status: string; sessionNo: string; technicianId: number }[]>`

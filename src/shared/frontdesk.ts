@@ -410,7 +410,8 @@ export interface GroupMate {
 
 export interface VisitHistoryEvent {
   at: string;
-  kind: 'checkin' | 'swap' | 'join' | 'leave' | 'post' | 'void' | 'close' | 'ticket' | 'reopen' | 'incident' | 'discount' | 'deposit' | 'guest';
+  /** 8.3.27 加 refund（退款单）、request（收银申请）、lock（锁牌外出、结账锁单） */
+  kind: 'checkin' | 'swap' | 'join' | 'leave' | 'post' | 'void' | 'close' | 'ticket' | 'reopen' | 'incident' | 'discount' | 'deposit' | 'guest' | 'refund' | 'request' | 'lock';
   text: string;
   operatorName: string;
 }
@@ -432,6 +433,13 @@ export interface MemberAvailable {
 export type VisitBatchItem = VisitDetail & { memberAvailable: MemberAvailable | null };
 /** 批量取手牌详情一次最多几张（与结账、核对一样） */
 export const MAX_BATCH_VISITS = 30;
+
+/** 结账锁单（8.3.27 I04）的状态 */
+export interface BillLock {
+  lockedAt: string;
+  lockedByName: string;
+  reason: string | null;
+}
 
 export interface VisitDetail {
   id: number;
@@ -487,6 +495,8 @@ export interface VisitDetail {
   deposits?: import('./tag-deposit').TagDeposit[];
   /** 锁牌外出（8.2.7）：此刻锁着的那一把（含锁之前收的预售）；没锁为 null */
   awayLock?: import('./away-lock').AwayLock | null;
+  /** 结账锁单（8.3.27 I04）：锁着的时间、谁锁的、原因；没锁为 null。锁着不能挂账、转单、作废、打折、改票种 */
+  billLock?: BillLock | null;
   lines: BillLine[];
   group: { id: number; groupNo: string; status: 'open' | 'closed'; mates: GroupMate[]; openAmountCents: number } | null;
   history: VisitHistoryEvent[];
@@ -499,7 +509,19 @@ export type FrontdeskOpLookup =
   | { found: true; type: 'checkin'; checkin: CheckinResult }
   | {
       found: true;
-      type: 'bill_post' | 'tag_swap' | 'line_move' | 'visit_incident' | 'line_discount' | 'tag_deposit' | 'tag_deposit_refund' | 'tag_away_lock' | 'tag_away_unlock' | 'meal_entry';
+      type:
+        | 'bill_post'
+        | 'tag_swap'
+        | 'line_move'
+        | 'visit_incident'
+        | 'line_discount'
+        | 'tag_deposit'
+        | 'tag_deposit_refund'
+        | 'tag_away_lock'
+        | 'tag_away_unlock'
+        | 'meal_entry'
+        | 'bill_lock'
+        | 'bill_unlock';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }
