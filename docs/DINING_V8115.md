@@ -2,28 +2,28 @@
 
 店主 2026-11-19 的《浴族系统需求汇总》餐饮第 2、3、5 条（对照与分块见 `docs/YUZU_REQ_V8115.md` 第 1 节、第 3 节「B. 餐饮」）。没写细的按第 7 节的默认做，记在 `docs/PENDING_DECISIONS.md`「8.1.15 追加：《浴族系统需求汇总》」的「块 B：餐饮（ZT）」，都待确认。
 
-| 条 | 需求 | 这一版 |
-| --- | --- | --- |
-| 餐饮 2 | 补齐桌台动作 | 清台、维修 / 恢复、并台 / 拆台、桌台历史（第 2 节） |
-| 餐饮 3 | 合并「台账」与「退菜记录」 | 退菜并进台账：类型筛选、原因、审批人、责任岗位、退菜率（第 3 节） |
-| 餐饮 5 | 水吧、果吧开放康美部权限并支持房号备注 | 按出品口的下单权限、康美部、房号与整单备注（第 4 节） |
+| 条     | 需求                                   | 这一版                                                            |
+| ------ | -------------------------------------- | ----------------------------------------------------------------- |
+| 餐饮 2 | 补齐桌台动作                           | 清台、维修 / 恢复、并台 / 拆台、桌台历史（第 2 节）               |
+| 餐饮 3 | 合并「台账」与「退菜记录」             | 退菜并进台账：类型筛选、原因、审批人、责任岗位、退菜率（第 3 节） |
+| 餐饮 5 | 水吧、果吧开放康美部权限并支持房号备注 | 按出品口的下单权限、康美部、房号与整单备注（第 4 节）             |
 
 ## 1. 数据（迁移 `188_dining_tables_v8115.sql`）
 
 只加列、加表、放宽约束；已有的桌台都是「可用」，开着的、结过的开台、账单、出品单照旧（`tests/upgrade-dining-v8115.test.ts`）。
 
-| 表 / 列 | 内容 |
-| --- | --- |
-| `dining_tables.state` | `available` 可用 / `dirty` 待清台 / `maintenance` 维修中；用餐中照旧看有没有开着的开台 |
-| `dining_tables.maintenance_reason`、`maintenance_until` | 维修的原因（2–100 字）与预计恢复时间；约束保证维修中两样都有、别的状态都没有 |
-| `dining_tables.state_since` | 现在这个状态从什么时候开始（升级前的桌为空） |
-| `table_sessions.merged_into` | 并台：附台的开台指向主台的开台，拆台清掉；不能指向自己。开台的保护触发器照旧：结账、撤台以后改不了 |
-| `table_events`（只追加） | 并台、拆台、清台、维修、恢复；并台、拆台两张桌各记一条（`role` 是 main / sub，带另一张桌与开台）；带原因、预计恢复时间、操作编号、经办人、营业日 |
-| `kitchen_items.order_note`、`deliver_room` | 整单备注（≤ 60 字）、送达房号（≤ 10 字）；老的出品单是空的 |
-| `staff_duties_check` | 职责加 `kangmei`（康美部），在当时的名单上追加 |
-| `idempotency_keys` / `op_fences` 的类型 | 加 `table_state`（清台、维修、恢复）、`table_merge`（并台、拆台），写法同 `162` |
-| `settings.role_permissions` | 后台给哪个岗位加了「餐饮点单」，也给它加上三个出品口的下单权限（再跑一次不重复加） |
-| `audit_logs_void_line_idx` | 台账查退菜的审批与责任岗位按明细查审计，给 `frontdesk_void` / `table_void` 的 `lineId` 建索引 |
+| 表 / 列                                                 | 内容                                                                                                                                             |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `dining_tables.state`                                   | `available` 可用 / `dirty` 待清台 / `maintenance` 维修中；用餐中照旧看有没有开着的开台                                                           |
+| `dining_tables.maintenance_reason`、`maintenance_until` | 维修的原因（2–100 字）与预计恢复时间；约束保证维修中两样都有、别的状态都没有                                                                     |
+| `dining_tables.state_since`                             | 现在这个状态从什么时候开始（升级前的桌为空）                                                                                                     |
+| `table_sessions.merged_into`                            | 并台：附台的开台指向主台的开台，拆台清掉；不能指向自己。开台的保护触发器照旧：结账、撤台以后改不了                                               |
+| `table_events`（只追加）                                | 并台、拆台、清台、维修、恢复；并台、拆台两张桌各记一条（`role` 是 main / sub，带另一张桌与开台）；带原因、预计恢复时间、操作编号、经办人、营业日 |
+| `kitchen_items.order_note`、`deliver_room`              | 整单备注（≤ 60 字）、送达房号（≤ 10 字）；老的出品单是空的                                                                                       |
+| `staff_duties_check`                                    | 职责加 `kangmei`（康美部），在当时的名单上追加                                                                                                   |
+| `idempotency_keys` / `op_fences` 的类型                 | 加 `table_state`（清台、维修、恢复）、`table_merge`（并台、拆台），写法同 `162`                                                                  |
+| `settings.role_permissions`                             | 后台给哪个岗位加了「餐饮点单」，也给它加上三个出品口的下单权限（再跑一次不重复加）                                                               |
+| `audit_logs_void_line_idx`                              | 台账查退菜的审批与责任岗位按明细查审计，给 `frontdesk_void` / `table_void` 的 `lineId` 建索引                                                    |
 
 ## 2. 桌台动作（B1，`src/server/modules/tables-v8115.ts`）
 
@@ -70,22 +70,22 @@
 
 ## 5. 接口
 
-| 接口 | 权限 | 说明 |
-| --- | --- | --- |
-| `POST /api/dining/tables/:id/clear` | 餐饮点单 + 前台挂账 | `{ clientKey }` |
-| `POST /api/dining/tables/:id/maintenance` | 同上 | `{ clientKey, reason, expectedBackAt }` |
-| `POST /api/dining/tables/:id/restore` | 同上 | `{ clientKey }` |
-| `POST /api/dining/tables/sessions/:id/merge` | 同上 | 主台的开台；`{ clientKey, subSessionIds }` |
-| `POST /api/dining/tables/sessions/:id/split` | 同上 | 附台的开台；`{ clientKey }` |
-| `GET /api/dining/tables/:id/history` | 餐饮点单或结账收款 | 桌台历史 |
-| `GET /api/dining/tables`、`/sessions/:id`、`/checkout-preview` | 原有 | 多状态、`mergedInto`、`merged`；核对把并台的一组带上 |
-| `GET /api/dining/ledger`、`/ledger/export` | 原有 | 多 `type`；行多 `kind`、`approvalText`、`blame`；多 `voidRate` |
-| `POST /api/frontdesk/lines/:id/void`、`/api/dining/tables/lines/:id/void` | 原有 | 多可选的 `blame` |
-| `GET /api/dining/guest` | 原有 | `tag`、`room` 至少一样；多 `deliverRoom` |
-| `POST /api/dining/orders` | 餐饮点单（+ 出品口） | 多 `deliverRoom`、`roomOnly`、`orderNote` |
-| `GET /api/dining/ops/:key`、`POST /api/dining/ops/:key/abandon` | 餐饮点单，或前台原来那一项（查回：查看在店手牌；作废：接待发牌、挂账、换牌） | 点单页下单「结果待确认」的查回、确认作废（Codex 审查 f6327a4）：只认挂账 `bill_post`；查回只答 `{ found: true, type: 'dining_order', visitId }`，不给整张账单；编号属于别的前台业务的答没查到、不作废 |
-| `POST /api/dining/tables/sessions/:id/orders` | 原有（+ 出品口） | 多 `orderNote` |
-| `PUT /api/admin/dining/rules` | 原有 | 多 `clearAfterCheckout` |
+| 接口                                                                      | 权限                                                                         | 说明                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/dining/tables/:id/clear`                                       | 餐饮点单 + 前台挂账                                                          | `{ clientKey }`                                                                                                                                                                                       |
+| `POST /api/dining/tables/:id/maintenance`                                 | 同上                                                                         | `{ clientKey, reason, expectedBackAt }`                                                                                                                                                               |
+| `POST /api/dining/tables/:id/restore`                                     | 同上                                                                         | `{ clientKey }`                                                                                                                                                                                       |
+| `POST /api/dining/tables/sessions/:id/merge`                              | 同上                                                                         | 主台的开台；`{ clientKey, subSessionIds }`                                                                                                                                                            |
+| `POST /api/dining/tables/sessions/:id/split`                              | 同上                                                                         | 附台的开台；`{ clientKey }`                                                                                                                                                                           |
+| `GET /api/dining/tables/:id/history`                                      | 餐饮点单或结账收款                                                           | 桌台历史                                                                                                                                                                                              |
+| `GET /api/dining/tables`、`/sessions/:id`、`/checkout-preview`            | 原有                                                                         | 多状态、`mergedInto`、`merged`；核对把并台的一组带上                                                                                                                                                  |
+| `GET /api/dining/ledger`、`/ledger/export`                                | 原有                                                                         | 多 `type`；行多 `kind`、`approvalText`、`blame`；多 `voidRate`                                                                                                                                        |
+| `POST /api/frontdesk/lines/:id/void`、`/api/dining/tables/lines/:id/void` | 原有                                                                         | 多可选的 `blame`                                                                                                                                                                                      |
+| `GET /api/dining/guest`                                                   | 原有                                                                         | `tag`、`room` 至少一样；多 `deliverRoom`                                                                                                                                                              |
+| `POST /api/dining/orders`                                                 | 餐饮点单（+ 出品口）                                                         | 多 `deliverRoom`、`roomOnly`、`orderNote`                                                                                                                                                             |
+| `GET /api/dining/ops/:key`、`POST /api/dining/ops/:key/abandon`           | 餐饮点单，或前台原来那一项（查回：查看在店手牌；作废：接待发牌、挂账、换牌） | 点单页下单「结果待确认」的查回、确认作废（Codex 审查 f6327a4）：只认挂账 `bill_post`；查回只答 `{ found: true, type: 'dining_order', visitId }`，不给整张账单；编号属于别的前台业务的答没查到、不作废 |
+| `POST /api/dining/tables/sessions/:id/orders`                             | 原有（+ 出品口）                                                             | 多 `orderNote`                                                                                                                                                                                        |
+| `PUT /api/admin/dining/rules`                                             | 原有                                                                         | 多 `clearAfterCheckout`                                                                                                                                                                               |
 
 审计动作：`table_clear`、`table_maintenance`、`table_restore`、`table_merge`、`table_split`（审计页有中文名）。
 
@@ -106,7 +106,7 @@
 
 ## 7. 页面
 
-- **桌台**（`TablesTab.tsx`、`TableActions.tsx`）：格子上待清台（柚黄、刷子图标）、维修中（陶土、扳手图标、原因与预计恢复时间）、空闲（松绿）、并入某桌 / 并着几桌（湖蓝、链子图标），都是颜色加文字加图标、16 像素。点没在用餐的桌（待清台、维修中，或者不能开台时）弹「桌 X」：清台 / 维修 / 恢复 / 历史 / 开台；空桌开台弹窗里多「维修 / 历史」。桌台详情多「并台」「拆台」「历史」，附台写明在主台结账、不显示「结账」，主台写并着哪几桌、结账金额含附台。顶上写待清台、维修几桌，分区详情的空闲不算这两种。
+- **桌台**（`TablesTab.tsx`、`TableActions.tsx`；8.3.25 起旧版删了，新版桌台见 `FRONTLINE_TABLES.md`）：格子上待清台（柚黄、刷子图标）、维修中（陶土、扳手图标、原因与预计恢复时间）、空闲（松绿）、并入某桌 / 并着几桌（湖蓝、链子图标），都是颜色加文字加图标、16 像素。点没在用餐的桌（待清台、维修中，或者不能开台时）弹「桌 X」：清台 / 维修 / 恢复 / 历史 / 开台；空桌开台弹窗里多「维修 / 历史」。桌台详情多「并台」「拆台」「历史」，附台写明在主台结账、不显示「结账」，主台写并着哪几桌、结账金额含附台。顶上写待清台、维修几桌，分区详情的空闲不算这两种。
 - **结账**（`TableCheckoutDialog.tsx`）：核对时把并台的一组勾上，附台写「并入桌 X」。
 - **台账**（`LedgerTab.tsx`）：类型一排（全部 / 正常 / 退菜 / 赠送 / 折扣，写进地址 `?type=`）；表格多「类型」与「退菜原因 · 怎么批的 · 责任岗位」两列；汇总写退菜率；取不回来用 `LoadFailed`，没有内容用 `EmptyState`。
 - **退菜弹窗**（`DishVoid.tsx`）：多「责任岗位」一排（44 像素高），必选。

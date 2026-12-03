@@ -1,6 +1,7 @@
 // 8.1.7 餐饮分区与点菜单浏览器验收（docs/DINING_V817.md、docs/HANDOFF_V817.md）：
-//   后台给菜选点单分类、建桌选分区 → 桌台页分区卡片与详情 → 从桌台进点单（8.3.23 起是新版：带着这一桌，上面一排餐厅 / 水吧 / 果吧与小分类；
-//   菜用接口点，键盘点菜见 frontline-order.spec.ts）→ 桌台详情的点菜单（每道菜已上 / 未上 / 制作中 / 已退，只看还没上的）
+//   后台给菜选点单分类、建桌选分区 → 桌台看板按分区分段 → 从桌台回车加菜进点单（8.3.23 起点单、8.3.25 起桌台是新版：带着这一桌，
+//   上面一排餐厅 / 水吧 / 果吧与小分类；开台、点菜用接口，键盘开台见 frontline-tables.spec.ts、键盘点菜见 frontline-order.spec.ts）
+//   → 桌台右栏的点菜单（每道菜已上 / 未上 / 制作中 / 已退，只看还没上的）；分区卡片、分区记在地址里是旧版桌台的，8.3.25 随旧版删了
 //   → 台账、退菜记录按果吧 / 水吧筛（沽清列表按出品口筛是在旧版沽清上测的，8.3.22 随旧版删了）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
 // 专用菜品、档口、桌台（E2E 817 开头）留着下次沿用；开始时收掉上次中断留下的开台，结束时退菜撤台、关闭餐饮功能，可重复执行。
@@ -127,32 +128,25 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       expect([saved.slot, saved.slotAssigned]).toEqual([{ outlet: 'water', group: '调酒' }, true]);
       await relogin(page, 'xiaozhou');
 
-      // ② 桌台：上面一排分区卡片；点「景观包厢」只看这个区、写出明细，选的区记在地址里
+      // ② 桌台（8.3.25 起是新版，店主 2026-12-03 QM9、QM10）：看板按分区分段，两张桌各在自己的区下面
       await page.goto('/crm/dining/tables');
-      await expect(page.getByTestId('table-zones')).toBeVisible();
-      for (const z of ['全部', '散桌', '景观包厢', '休闲水吧区', '休息果吧区']) await expect(page.getByTestId(`table-zone-${z === '全部' ? 'all' : z}`)).toBeVisible();
-      await page.getByTestId('table-zone-景观包厢').click();
-      await expect(page).toHaveURL(/zone=/);
-      await expect(page.getByTestId('table-zone-detail')).toContainText('景观包厢');
-      await expect(page.getByTestId(`table-tile-${BOX}`)).toBeVisible();
-      await expect(page.getByTestId(`table-tile-${BAR}`)).toHaveCount(0);
-      await page.getByTestId('table-zone-休闲水吧区').click();
-      await expect(page.getByTestId(`table-tile-${BAR}`)).toBeVisible();
-      await expect(page.getByTestId(`table-tile-${BOX}`)).toHaveCount(0);
-      // 刷新以后还在这个区
-      await page.reload();
-      await expect(page.getByTestId('table-zone-detail')).toContainText('休闲水吧区');
-      await page.getByTestId('table-zone-景观包厢').click();
+      await expect(page.getByTestId('tables-desk')).toBeVisible();
+      for (const z of ['景观包厢', '休闲水吧区']) await expect(page.getByTestId(`tables-zone-head-${z}`)).toBeVisible();
+      await expect(page.getByTestId(`tables-tile-${BOX}`)).toBeVisible();
+      await expect(page.getByTestId(`tables-tile-${BAR}`)).toBeVisible();
 
-      // ③ 开台 6 人 → 点单：先弹出三个入口，各写着小分类
-      await page.getByTestId(`table-tile-${BOX}`).click();
-      const openDialog = page.getByRole('dialog').filter({ hasText: `开台 · 桌 ${BOX}` });
-      await openDialog.getByTestId('table-guests').fill('6');
-      await openDialog.getByTestId('table-open-submit').click();
-      await expect(page.getByText(`桌 ${BOX} 已开台`)).toBeVisible();
-      // 8.3.23 起点单是新版（店主 2026-12-03 QM10）：桌台详情「点单」带着这一桌到点单页；三处在上面一排，水吧的小分类有糖水、调酒（莫吉托刚改的）。
+      // ③ 开台 6 人（景观包厢要感应主牌，新版的三步开台见 frontline-tables.spec.ts；这里用接口开）→ 敲桌号选中、回车加菜：
+      // 8.3.23 起点单是新版（QM10），带着这一桌到点单页；三处在上面一排，水吧的小分类有糖水、调酒（莫吉托刚改的）。
       // 换一处菜篮还在、搜菜加菜的键盘流程见 frontline-order.spec.ts；这里五道菜用接口点到这一桌
-      await page.getByTestId('table-order').click();
+      const boxId = (await getJson<TablesBoard>(page, '/api/dining/tables')).tables.find((t) => t.name === BOX)!.id;
+      await send(page, 'post', '/api/dining/tables/open', { clientKey: randomUUID(), tableId: boxId, guests: 6 });
+      await page.reload();
+      await expect(page.getByTestId(`tables-tile-${BOX}`)).toHaveAttribute('data-state', 'open');
+      await page.getByTestId('tables-input').focus();
+      await page.keyboard.type(BOX, { delay: 90 });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId(`tables-tile-${BOX}`)).toHaveAttribute('data-selected', 'true');
+      await page.keyboard.press('Enter');
       await expect(page).toHaveURL(/\/crm\/dining\/order\?table=\d+/);
       await expect(page.getByTestId('order-target')).toContainText(`桌 ${BOX}`);
       const outlets = page.getByTestId('order-outlets');
@@ -181,11 +175,16 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       // ⑤ 点菜单：抬头桌号与分区、人数；每道菜一个章；合计只算有效的
       const r = await getJson<DiningReceipt>(page, `/api/dining/receipt?session=${s.id}`);
       const lineId = (name: string) => r.orders.flatMap((o) => o.lines).find((l) => l.name === name)!.billLineId;
-      // 点单页旧版「还没上的菜」旁的点菜单 8.3.23 随旧版删了（新版的 F8 点菜单见 frontline-order.spec.ts）：在桌台详情里看
-      await page.goto('/crm/dining/tables?zone=景观包厢');
-      await page.getByTestId(`table-tile-${BOX}`).click();
-      await expect(page.getByTestId('table-session')).toBeVisible();
-      await page.getByTestId('table-receipt').click();
+      // 点菜单在桌台的右栏看（8.3.25 起是新版桌台：选中这一桌，F8「看小票」）
+      await page.goto('/crm/dining/tables');
+      await page.getByTestId(`tables-tile-${BOX}`).click();
+      await expect(page.getByTestId(`tables-tile-${BOX}`)).toHaveAttribute('data-selected', 'true');
+      await page.keyboard.press('F8');
+      await page
+        .getByTestId('ask-panel')
+        .getByRole('button', { name: /看小票/ })
+        .click();
+      const box = page.getByTestId('tables-receipt');
       const receipt = page.getByTestId('dining-receipt');
       await expect(receipt).toBeVisible();
       await expect(page.getByTestId('dining-receipt-title')).toContainText(BOX);
@@ -210,14 +209,14 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       await expect(page.getByTestId(`dining-receipt-state-${lineId(SAGO.name)}`)).toHaveText('已上', { timeout: 25_000 });
       await expect(page.getByTestId('dining-receipt-waiting')).toHaveText('2');
       await expect(page.getByTestId('dining-receipt-progress')).toContainText('已上 2 / 共 4 份');
-      // 只看还没上的：已上、已退的收起来
-      await page.getByTestId('dining-receipt-only-waiting').check();
+      // 只看还没上的（右栏栏头的按钮）：已上、已退的收起来；Esc 关掉
+      await box.getByRole('button', { name: '只看没上的' }).click();
       await expect(page.getByTestId(`dining-receipt-line-${lineId(KUNGPAO.name)}`)).toHaveCount(0);
       await expect(page.getByTestId(`dining-receipt-line-${lineId(FRUIT.name)}`)).toHaveCount(0);
       await expect(page.getByTestId(`dining-receipt-line-${lineId(MOJITO.name)}`)).toBeVisible();
+      await page.getByTestId('tables-input').focus();
       await page.keyboard.press('Escape');
       await expect(receipt).toHaveCount(0);
-      await page.keyboard.press('Escape');
 
       // ⑥ 沽清列表按出品口筛是在旧版沽清上测的，8.3.22 随旧版删了（店主 2026-12-03 QM9）；新版沽清按「出品口 · 小类」分组见 frontline-soldout.spec.ts
 

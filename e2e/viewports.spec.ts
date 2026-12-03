@@ -207,9 +207,9 @@ test.describe('视口冒烟', () => {
       await expect(page.getByTestId('kitchen-desk')).toBeVisible();
       await expectFits(page);
       // 沽清（8.3.20 起是新版，8.3.22 删了旧版）的尺寸在 frontline-soldout.spec.ts
-      // 第二步：桌台页（桌台格子）
+      // 第二步：桌台页（8.3.25 起是新版，QM9、QM10；五个尺寸另在 frontline-tables.spec.ts）
       await page.getByTestId('dining-tab-tables').click();
-      await expect(page.getByTestId('dining-tables-board')).toBeVisible();
+      await expect(page.getByTestId('tables-desk')).toBeVisible();
       await expectFits(page);
       await page.goto('/admin/dining');
       await expect(page.getByTestId('dining-rules-card')).toBeVisible();

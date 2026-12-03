@@ -1,5 +1,6 @@
 /**
- * 前端线第三波第 3 组：桌台新版，放在 /crm/new/tables，旧版 /crm/dining/tables（餐饮页的「桌台」页签）不动（docs/FRONTLINE.md 第 5、9 节）。
+ * 前端线第三波第 3 组：桌台新版（docs/FRONTLINE.md 第 5、9 节）。8.3.25 起换到餐饮的「桌台」页签 /crm/dining/tables、旧版删了
+ * （店主 2026-12-03 QM9、QM10），/crm/new/tables 与 /crm/dining/tables-old 跳过来（查询参数照带）。
  * 照「收银员工作台」demo 的桌台页整页重做，不弹窗（只有柚子的「当场授权」与「组合收款 / 优惠 / 免单」用柚子现成的对话框）；
  * 验收单 docs/FRONTLINE_TABLES.md，要主线补的 docs/FRONTLINE_TABLES_API.md。
  *
@@ -23,7 +24,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import type { CheckoutDetail } from '@shared/checkout';
 import { DEFAULT_DINING_RULES, type TableSessionDetail } from '@shared/dining';
 import type { TableActionResult } from '@shared/dining-v8115';
@@ -49,7 +50,7 @@ import { useShiftReady } from '../shift/ShiftGate';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
-import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 import { orderCardLookup } from './orderDeskCard';
 import { createDigitHold } from './roomDeskModel';
 import { TableAskPanel, useStrictAsk } from './tableDeskAsk';
@@ -976,7 +977,7 @@ export function TableDeskPage() {
   }, [sel?.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!session.dining) return <Notice tone="info" title="餐饮功能未开启" className="m-6" />;
-  // 侧栏的导航表里没有这一页（新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：能看旧版桌台的才进来
+  // 餐饮页按页签的权限拦过了（diningTabs.ts）；这里照样自己拦一道：能看桌台（点单或结账）的才进来
   if (!canRead) return <Navigate to="/crm" replace />;
 
   const counts = Object.fromEntries(TILE_STATES.map((k) => [k, 0])) as Record<TileState, number>;
@@ -1110,9 +1111,6 @@ export function TableDeskPage() {
             结账记录
           </button>
         )}
-        <NavLink to={LEGACY_PATHS.tables} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="tables-old">
-          旧版桌台
-        </NavLink>
         <FrontlineLinks current="tables" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">

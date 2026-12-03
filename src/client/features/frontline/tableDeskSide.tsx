@@ -7,8 +7,7 @@ import { formatYuan } from '@shared/money';
 import { cn, formatDateTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
-import { minutesLabel } from '../dining/TableReminders';
-import { guestOf, LINE_TONE_TEXT, mainTagOf, PAY_MODE_TEXT, payModeOf, TILE_META, waitedMinutes, type LineTone, type Tile, type TileState, type ZoneStats } from './tableDeskModel';
+import { guestOf, LINE_TONE_TEXT, mainTagOf, minutesLabel, PAY_MODE_TEXT, payModeOf, TILE_META, waitedMinutes, type LineTone, type Tile, type TileState, type ZoneStats } from './tableDeskModel';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
 /** 矮屏（1280×720 这种）把长句藏起来，给菜的明细留地方 */
@@ -217,8 +216,9 @@ export function DetailBox({
         {info}
       </p>
       {note}
+      {/* grid-cols-1（一列 minmax(0, 1fr)）：长菜名截断，不把右栏撑宽（商米 V3 上原来横向溢出，8.3.25 三台目标设备核出来的） */}
       {lines && (
-        <div className="mt-2 grid max-h-[40vh] min-h-0 gap-1 overflow-y-auto lg:max-h-none" role="listbox" aria-label="这一桌的菜" data-testid="tables-lines">
+        <div className="mt-2 grid max-h-[40vh] min-h-0 grid-cols-1 gap-1 overflow-y-auto lg:max-h-none" role="listbox" aria-label="这一桌的菜" data-testid="tables-lines">
           {lines.length === 0 && <p className="px-1 py-2 text-[12.5px] text-ink-3">{empty ?? '还没点菜，按回车加菜。'}</p>}
           {lines.map((l, i) => (
             <button
@@ -277,7 +277,7 @@ export interface WatchItem {
 export function WatchBox({ late, dirty, overdue, onGo }: { late: WatchItem[]; dirty: WatchItem[]; overdue: WatchItem[]; onGo: (tableId: number) => void }) {
   const list = (items: WatchItem[], testId: string) =>
     items.length ? (
-      <ul className="grid gap-0.5" data-testid={testId}>
+      <ul className="grid grid-cols-1 gap-0.5" data-testid={testId}>
         {items.map((x) => (
           <li key={x.tableId + x.text} className="flex items-baseline gap-2 text-[12.5px]">
             <button type="button" onClick={() => onGo(x.tableId)} className="tap relative min-w-0 flex-1 truncate text-left font-semibold hover:underline">

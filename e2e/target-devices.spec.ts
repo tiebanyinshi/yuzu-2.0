@@ -1154,32 +1154,37 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
       await expectFits(page);
     }
   },
-  // 桌台：分区卡片 → 景观包厢的详情 → 这一桌 → 点菜单
+  // 桌台（8.3.25 起是新版，店主 2026-12-03 QM9、QM10）：看板 → 维修中的桌 → 景观包厢的一桌 → F8 看小票（右栏的点菜单）；
+  // 输入框在屏幕里
   'dining-tables': async (page) => {
     await page.goto('/crm/dining/tables');
-    await expect(page.getByTestId('table-zones')).toBeVisible();
+    await expect(page.getByTestId('tables-desk')).toBeVisible();
     await expectFits(page);
-    // 8.1.15：维修中的桌——格子上写维修中，点开看得到「恢复」「历史」
-    await expect(page.getByTestId('table-tile-F1')).toContainText('维修中');
-    await page.getByTestId('table-tile-F1').click();
-    await expect(page.getByTestId('table-state')).toBeVisible();
+    await expectOnScreen(page, ['tables-input']);
+    // 8.1.15：维修中的桌——格子上写原因与预计时间，过了时间标出来
+    const fix = page.getByTestId('tables-tile-F1');
+    await expect(fix).toHaveAttribute('data-state', 'fix');
+    await expect(fix).toContainText('桌腿松了');
+    await fix.click();
+    await expect(fix).toHaveAttribute('data-selected', 'true');
     await expectFits(page);
-    await expectOnScreen(page, ['table-restore', 'table-history-open']);
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('table-state')).toHaveCount(0);
-    await page.getByTestId('table-zone-景观包厢').click();
-    await expect(page.getByTestId('table-zone-detail')).toContainText('景观包厢');
+    const room = page.getByTestId('tables-tile-观澜厅');
+    await room.click();
+    await expect(room).toHaveAttribute('data-selected', 'true');
+    await expect(page.getByTestId('tables-detail')).toContainText('观澜厅');
     await expectFits(page);
-    await expectOnScreen(page, ['table-tile-观澜厅']);
-    await page.getByTestId('table-tile-观澜厅').click();
-    await expect(page.getByTestId('table-session')).toBeVisible();
-    await expectFits(page);
-    await expectOnScreen(page, ['table-receipt', 'table-order', 'table-checkout']);
-    await page.getByTestId('table-receipt').click();
+    await page.keyboard.press('F8');
+    await page
+      .getByTestId('ask-panel')
+      .getByRole('button', { name: /看小票/ })
+      .click();
     await expect(page.getByTestId('dining-receipt-paper')).toBeVisible();
     await expect(page.getByTestId('dining-receipt-title')).toContainText('景观包厢');
     await expectFits(page);
-    await expectOnScreen(page, ['dining-receipt-only-waiting', ...RECEIPT.orders.flatMap((o) => o.lines.map((l) => `dining-receipt-state-${l.billLineId}`))]);
+    await expectOnScreen(
+      page,
+      RECEIPT.orders.flatMap((o) => o.lines.map((l) => `dining-receipt-state-${l.billLineId}`)),
+    );
     await expectReceiptNamesReadable(page);
   },
   'dining-ledger': async (page) => {

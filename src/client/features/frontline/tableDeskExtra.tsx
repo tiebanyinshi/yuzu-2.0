@@ -19,7 +19,7 @@ export function ParkedBox({ list, cur, onPick }: { list: readonly ParkedBill[]; 
       <h2 className="text-[13px] font-bold">
         挂账中 · {list.length} 张 <span className="font-normal text-ink-3">桌台已空出来；点一张看明细，F8 结账、返台</span>
       </h2>
-      <ul className="mt-1 grid gap-0.5">
+      <ul className="mt-1 grid grid-cols-1 gap-0.5">
         {list.map((p) => (
           <li key={p.id}>
             <button
@@ -57,7 +57,7 @@ export function ReceiptBox({ sessionId, title, onClose }: { sessionId: number; t
         </button>
       </div>
       <div className="mt-2">
-        <ReceiptBody q={q} onlyWaiting={onlyWaiting} onToggle={() => setOnlyWaiting((v) => !v)} inline />
+        <ReceiptBody q={q} onlyWaiting={onlyWaiting} />
       </div>
     </div>
   );

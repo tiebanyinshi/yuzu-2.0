@@ -1,5 +1,5 @@
 /**
- * 前端线第三波第 5–6 组：泡池新版；8.3.19 起换到原地址 /crm/pool，旧版在 /crm/pool-old（docs/FRONTLINE_MERGE.md，docs/FRONTLINE.md 第 9 节）。
+ * 前端线第三波第 5–6 组：泡池新版；8.3.19 起换到原地址 /crm/pool，8.3.22 旧版删了（docs/FRONTLINE_MERGE.md，docs/FRONTLINE.md 第 9 节）。
  * 照「收银员工作台」demo 的泡池页整页重做，不弹窗；验收单 docs/FRONTLINE_POOL.md，要主线补的 docs/FRONTLINE_POOL_API.md。
  *
  * 需求方 2026-12-01 定：

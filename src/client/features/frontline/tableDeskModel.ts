@@ -24,6 +24,9 @@ export const TILE_META: Record<TileState, { label: string; card: string; text: s
   fix: { label: '维修中', card: 'border-line-strong bg-paper-3', text: 'text-ink-2', dot: 'bg-ink-4' },
 };
 
+/** 「12 分钟」「1 小时 05 分」（待清台多久；8.3.25 从删掉的旧版 TableReminders.tsx 搬来） */
+export const minutesLabel = (m: number) => (m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时${m % 60 ? ` ${String(m % 60).padStart(2, '0')} 分` : ''}`);
+
 /** 一桌最早一道没出餐的菜等了几分钟（等叫的不算，服务端给的 oldestWaitingAt）；没有为 null */
 export const waitedMinutes = (t: Tile, now: number): number | null => (t.session?.oldestWaitingAt ? Math.max(0, Math.floor((now - new Date(t.session.oldestWaitingAt).getTime()) / 60_000)) : null);
 

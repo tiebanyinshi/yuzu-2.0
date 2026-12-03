@@ -1,5 +1,6 @@
-// 前端线第三波 · 桌台（新版，docs/FRONTLINE_TABLES.md）：新地址 /crm/new/tables，旧版照旧在 /crm/dining/tables（餐饮页的「桌台」页签）。
-//   ① 新地址能打开：左边桌台看板（色标、分区）、右边一栏、底部整页唯一的输入框与一排键（照 demo）都在；页头「旧版桌台」回原地址；
+// 前端线第三波 · 桌台（新版，docs/FRONTLINE_TABLES.md）：8.3.25 起换进餐饮的「桌台」页签 /crm/dining/tables、旧版删了
+// （店主 2026-12-03 QM9、QM10），/crm/new/tables 与 /crm/dining/tables-old 跳过来（查询参数照带）。
+//   ① 原地址能打开：左边桌台看板（色标、分区）、右边一栏、底部整页唯一的输入框与一排键（照 demo）都在；在餐饮页签行下面画、页头没有「旧版」；
 //      已去结账、待审批写「暂未开放」；别的 F 键提示没有用；敲一样都对不上的有提示；全程没有弹窗；
 //   ② 主流程（会开台、点单、结账，只在门店电脑跑）：散桌敲桌号 → 人数回车按座位数 → 问主牌、敲牌号 → 开台（称呼记「主牌 …」）→
 //      接口点两份菜 → F3 催菜 → 厨房出餐 → F4 划菜问上了几份、输 1 →「刚刚」写还差 1 份；休闲水吧区开台两步（不问主牌）→ 点菜 → F8 结账 →
@@ -9,7 +10,8 @@
 //      问人数时滴卡不读；没绑的写原因；人手 150 毫秒敲 8 位照旧是敲的字；
 //   ③' 原因与预计恢复时间（审稿后补，只在门店电脑跑）：点空桌格子直接开台（照 demo）；维修原因空着回车只提示、不默认选第 1 项；
 //      预计恢复时间空着回车只提示，人手每个字 0.2 秒敲「18:30」记成 18:30（头一个「1」不被当成快捷项）；
-//   ④ 五个尺寸（docs/DEVICES.md 三台目标设备 + 1024×768）下不横向溢出（另开窗口，只读）。
+//   ④ 五个尺寸（docs/DEVICES.md 三台目标设备 + 1024×768）下不横向溢出（另开窗口，只读）；
+//   ⑤ 8.3.25 换到原地址：开台响应丢失（原来测旧版的 dining-tables.spec.ts 改过来，只在门店电脑跑），横幅「去处理」回到原地址那一笔。
 // 依赖演示数据（店主 linlan，演示密码取 src/server/seed.ts 的 DEMO_PASSWORD；仅独立演示库）。桌台点单关着的临时打开，结束时恢复原样；
 // 专用的两张桌（E2E前端线T1、E2E前端线C1）用完停用（下次启用沿用）；菜退掉、开台撤掉、结过的反结账，来访撤销，芯片号解绑，可重复执行。
 // 主流程点的菜不靠库里现成的（CI 的演示库不灌场景块，没有挂档口的菜）：自己建一道专用菜挂到专用档口、归在餐厅（同 frontline-soldout.spec.ts），
@@ -26,7 +28,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = process.env.YUZU_DEMO_PASSWORD ?? DEMO_PASSWORD;
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/tables';
+const NEW_URL = '/crm/dining/tables';
 const T1 = 'E2E前端线T1';
 const C1 = 'E2E前端线C1';
 /** 照旧版补的（8.3.24）：合并结账要第二张同一结账方式的桌；低消补足、返台也用它 */
@@ -253,7 +255,7 @@ async function sessionOf(page: Page, name: string) {
 }
 
 test.describe('前端线 · 桌台（新版）', () => {
-  test('新地址能打开：看板、右栏、一排键、页头回旧版；暂未开放的写清楚；对不上的有提示', async ({ page, isMobile }) => {
+  test('原地址能打开：看板、右栏、一排键，在餐饮页签行下面、没有「旧版」；暂未开放的写清楚；对不上的有提示；新地址、-old 跳过来', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     const desk = page.getByTestId('tables-desk');
@@ -266,7 +268,10 @@ test.describe('前端线 · 桌台（新版）', () => {
     await expect(desk.locator('input')).toHaveCount(1);
     await expect(page.getByTestId('tables-input')).toBeFocused();
     if (!isMobile) for (const k of ['起菜', '催菜', '划菜', '退菜', '人数备注', '转台', '并台', '更多', '清台', '返回']) await expect(page.getByTestId('tables-keys')).toContainText(k);
-    await expect(page.getByTestId('tables-old')).toHaveAttribute('href', '/crm/dining/tables');
+    // 8.3.25 换进餐饮页签（QM10）：上面是餐饮的页签行、「桌台」亮着；页头没有「旧版桌台」（QM9 旧版删了）
+    await expect(page.getByTestId('dining-tab-tables')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('dining-new-tables')).toBeVisible();
+    await expect(page.getByTestId('tables-old')).toHaveCount(0);
     if (await page.getByTestId('tables-legend').count()) await expect(page.getByTestId('tables-legend')).toContainText('已去结账');
 
     await typeEnter(page, 'zz?');
@@ -276,10 +281,12 @@ test.describe('前端线 · 桌台（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版原地址还是旧页面
-    await page.getByTestId('tables-old').click();
-    await expect(page).toHaveURL(/\/crm\/dining\/tables$/);
-    await expect(page.getByTestId('tables-desk')).toHaveCount(0);
+    // 原来的新地址、旧版的 -old（书签、站内通知里还有）都跳回原地址，查询参数照带
+    for (const from of ['/crm/new/tables?x=1', `${NEW_URL}-old?x=1`]) {
+      await page.goto(from);
+      await expect(page, from).toHaveURL(new RegExp(`${NEW_URL}\\?x=1$`));
+      await expect(page.getByTestId('tables-desk')).toBeVisible();
+    }
   });
 
   test('主流程：挂手牌的区三步开台 → 催菜 → 出餐后划菜问几份；桌台结账的区两步开台 → F8 结账 → F9 清台', async ({ page }, testInfo) => {
@@ -573,9 +580,10 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.24）', (
     // 横幅「去处理」带过来、已经处理完的：说一句，参数去掉
     await page.goto(`${NEW_URL}?resume=table_open&t=${FAKE_TABLE}`);
     await expect(page.getByText('这一笔结果待确认已经处理完了').first()).toBeVisible();
-    await expect(page).toHaveURL(/\/crm\/new\/tables$/);
+    await expect(page).toHaveURL(/\/crm\/dining\/tables$/);
 
-    // 五类各放一笔假的（桌、开台都不在看板上）：带 ?resume= 进来，右下打开那一笔，参数去掉
+    // 五类各放一笔假的（桌、开台都不在看板上）：在别的页点横幅「去处理」，到原地址（8.3.25 起是新版，D5）带 ?resume= 进来，
+    // 右下打开那一笔，参数去掉
     const kinds = [
       { type: 'table_open', q: `t=${FAKE_TABLE}`, rec: { tableId: FAKE_TABLE, url: '/api/dining/tables/open' } },
       { type: 'table_state', q: `t=${FAKE_TABLE}`, rec: { tableId: FAKE_TABLE, url: `/api/dining/tables/${FAKE_TABLE}/clear` } },
@@ -588,9 +596,14 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.24）', (
         const summary = `E2E 假的一笔 ${k.type}`;
         const op = { key: randomUUID(), type: k.type, body: {}, visitId: null, tagCodes: ['桌 E2E假桌'], summary, amount: null, staffName: 'E2E', createdAt: new Date().toISOString(), ...k.rec };
         await page.evaluate(([key, v]) => localStorage.setItem(key, v), [PENDING_KEY, JSON.stringify([op])] as const);
-        await page.goto(`${NEW_URL}?resume=${k.type}&${k.q}`);
+        await page.goto('/crm/lockers');
+        const banner = page.getByTestId('frontdesk-pending-banner');
+        await expect(banner, k.type).toContainText('桌 E2E假桌');
+        const went = page.waitForURL(new RegExp(`${NEW_URL}\\?resume=${k.type}&${k.q}$`));
+        await banner.getByRole('button', { name: '去处理' }).click();
+        await went;
         await expect(page.getByTestId('tables-pending'), k.type).toContainText(summary);
-        await expect(page).toHaveURL(/\/crm\/new\/tables$/);
+        await expect(page).toHaveURL(/\/crm\/dining\/tables$/);
       }
     } finally {
       await page.evaluate((key) => localStorage.removeItem(key), PENDING_KEY);
@@ -916,6 +929,60 @@ test.describe('前端线 · 桌台（新版）· F5 会员那一问认会员码�
       expect((await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`)).member?.id).toBe(member.id);
     } finally {
       await page.unroute('**/api/mp-codes/*');
+      await tearDown(page, ctx);
+    }
+  });
+});
+
+// 8.3.25 换到原地址、旧版删了（QM9、QM10）：旧版 dining-tables.spec.ts 的「开台响应丢失」改到新版
+test.describe('前端线 · 桌台（新版）· 换到原地址（8.3.25）', () => {
+  test('开台响应丢失：右下记着待确认、刷新后横幅还在，在别的页「去处理」回到原地址那一笔；网络恢复查回已生效，只开了一次', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    try {
+      await setUp(page, ctx);
+      // 开台请求真实到达服务器并生效，但浏览器收不到响应；查回也先连不上
+      await page.route(
+        '**/api/dining/tables/open',
+        async (route) => {
+          await route.fetch();
+          await route.abort('connectionreset');
+        },
+        { times: 1 },
+      );
+      await page.route('**/api/frontdesk/ops/*', (route) => route.abort('connectionreset'));
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`tables-tile-${C1}`)).toHaveAttribute('data-state', 'free');
+      const ask = page.getByTestId('tables-ask');
+      await typeEnter(page, C1);
+      await expect(ask).toContainText('不用手牌，桌台结账');
+      await typeEnter(page, '2');
+      const pending = page.getByTestId('tables-pending');
+      await expect(pending).toContainText(`桌 ${C1}`);
+      await expect(pending.getByTestId('pending-op')).toBeVisible();
+
+      // 刷新后顶部横幅还在；在别的页点「去处理」回到桌台的原地址（新版），右下打开那一笔
+      await page.reload();
+      const banner = page.getByTestId('frontdesk-pending-banner');
+      await expect(banner).toContainText(`桌 ${C1}`);
+      await expect(banner).toContainText('开台');
+      await page.goto('/crm/lockers');
+      await banner.getByRole('button', { name: '去处理' }).click();
+      await expect(page).toHaveURL(/\/crm\/dining\/tables$/);
+      await expect(pending).toContainText(`桌 ${C1}`);
+
+      // 网络恢复：查回已生效，只开了一次
+      await page.unroute('**/api/frontdesk/ops/*');
+      await pending.getByTestId('pending-check').click();
+      await expect(page.getByTestId('tables-recent')).toContainText(`${C1} 那一笔核对过了：已经开台`);
+      await expect(pending).toHaveCount(0);
+      await expect(banner).toHaveCount(0);
+      const board = await getJson<TablesBoard>(page, '/api/dining/tables');
+      expect(board.tables.filter((t) => t.name === C1 && t.session).map((t) => t.session!.guests)).toEqual([2]);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
       await tearDown(page, ctx);
     }
   });
