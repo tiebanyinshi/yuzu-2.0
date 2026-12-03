@@ -59,6 +59,8 @@ import { locateGone, locateSessionEnd } from '../locations';
 import { closeUsagesOfVisits, openUsagesOf } from '../usages';
 import { unservedDishesOf } from '../dining';
 import { applyVisitTicket, resolveTicketType } from './tickets';
+import { applyTicketDiscount, reopenTicketDiscounts, ticketDiscountsAtCheckout, ticketDiscountsOf, ticketDiscountView } from './ticket-line-discount';
+import type { TicketDiscountView } from '@shared/ticket-discount';
 import { assertNoRefunds, listRefundsOf } from './refunds';
 import { CouponCodeInput, couponLines, couponMomentOf, memberCouponOptions, redeemCoupon, returnCheckoutCoupons, withTicketLines } from '../coupon-checkout';
 import { memberDiscountPreview, settleMemberDiscount, type MemberDiscountEntry } from '../member-discounts';
@@ -346,6 +348,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
               endAt: r.ticketEndAt ? new Date(r.ticketEndAt).toISOString() : null,
               segmentsDelta: t.segmentsDelta,
               rawSegments: t.rawSegments,
+              discount: null as TicketDiscountView | null,
             }
           : null,
         graceMinutes,
@@ -356,14 +359,24 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
         amount: r.linesAmount + (t?.amount ?? 0) + feeAmount,
       };
     });
-    // 会员的券（v0.7.20）：按已挂的明细加上此刻的门票算能抵多少
+    // 门票打折（8.3.32 I16）：按此刻的门票算，算进这位客人的单项打折（失效的改价按不打折算，页面提醒、结账时拒绝）
+    const ticketDiscounts = await ticketDiscountsOf(tx, ids);
+    let ticketDiscountTotal = 0;
+    for (const v of visits) {
+      const row = ticketDiscounts.get(Number(v.visitId));
+      if (!v.ticket || !row) continue;
+      v.ticket.discount = ticketDiscountView(row, v.ticket.amount);
+      v.lineDiscount += v.ticket.discount.discount;
+      ticketDiscountTotal += v.ticket.discount.discount;
+    }
+    // 会员的券（v0.7.20）：按已挂的明细加上此刻的门票算能抵多少（打过折的门票不再用券、次卡、会员折扣）
     const memberIds = members.map((m) => m.id);
     const couponBase = withTicketLines(
       await couponLines(
         tx,
         rows.map((r) => r.billId),
       ),
-      visits.flatMap((v) => (v.ticket ? [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }] : [])),
+      visits.flatMap((v) => (v.ticket && !v.ticket.discount ? [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }] : [])),
     );
     const storeCoupons = await memberCouponOptions(tx, memberIds, couponBase, date, couponMomentOf(date, at, deps.config.timezone));
     // 次卡（v0.7.28）：与券同一套明细（已挂的明细 + 此刻的门票）
@@ -380,7 +393,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
                 memberId: v.memberId,
                 memberName: v.memberName ?? '',
                 tagCode: v.tagCode,
-                ticket: v.ticket ? (withTicketLines([], [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }])[0] ?? null) : null,
+                ticket: v.ticket && !v.ticket.discount ? (withTicketLines([], [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }])[0] ?? null) : null,
               },
             ]
           : [],
@@ -394,7 +407,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
               {
                 billId: v.billId,
                 tagCode: v.tagCode,
-                ticket: v.ticket ? (withTicketLines([], [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }])[0] ?? null) : null,
+                ticket: v.ticket && !v.ticket.discount ? (withTicketLines([], [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }])[0] ?? null) : null,
               },
             ],
       ),
@@ -402,7 +415,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
     return {
       visits,
       totalAmount: visits.reduce((s, v) => s + v.amount, 0),
-      lineDiscountAmount: lineDiscounts.total,
+      lineDiscountAmount: lineDiscounts.total + ticketDiscountTotal,
       billAdjustments: await activeAdjustmentsOf(tx, ids),
       deposits,
       members,
@@ -792,10 +805,13 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     }
     // 单项打折（8.2.1）：这几张账单上有效的折扣合计，结账时记一笔「单项折扣」（不是收款）；收款只要收到 应收 − 单项折扣
     const lineDiscount = await lineDiscountsOf(tx, billIds);
-    if (input.expectedLineDiscount !== undefined && input.expectedLineDiscount !== lineDiscount.total) {
-      throw conflict('PRICE_CHANGED', `单项打折刚刚有变化（现在共折 ${formatYuan(lineDiscount.total)}），请核对后重新确认`, { total, lineDiscount: lineDiscount.total });
+    // 8.3.32 门票打折：按结账这一刻的门票算，与单项打折合在一起（门票挂上账单以后记成那一行的单项折扣）；改价失效的整笔拒绝
+    const ticketDiscounts = await ticketDiscountsAtCheckout(tx, priced);
+    const lineDiscountTotal = lineDiscount.total + [...ticketDiscounts.values()].reduce((n, d) => n + d.discount, 0);
+    if (input.expectedLineDiscount !== undefined && input.expectedLineDiscount !== lineDiscountTotal) {
+      throw conflict('PRICE_CHANGED', `单项打折刚刚有变化（现在共折 ${formatYuan(lineDiscountTotal)}），请核对后重新确认`, { total, lineDiscount: lineDiscountTotal });
     }
-    const paid = assertSettled(input.payments, total - lineDiscount.total) + lineDiscount.total;
+    const paid = assertSettled(input.payments, total - lineDiscountTotal) + lineDiscountTotal;
 
     // 优惠 / 免单：核销值班经理及以上的当场授权（这几张手牌、这个金额；业务回滚时核销一起回滚）；
     // 8.3.30 结账前记好的整单调整（记的时候已授权）：与这几张有交叉的有效调整必须正好是带的那一条，结账单建好后记上结账单
@@ -820,12 +836,19 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       if (r.ticket.amount > 0) {
         // 8.3.31 一键降档的在名字上写明降了几档（结账单、日结看得到）
         const name = `门票 · ${r.ticketName}（${ticketTierLabel(r.ticket.segments)}${r.ticket.segmentsDelta < 0 ? `，降 ${-r.ticket.segmentsDelta} 档` : ''}）`.slice(0, 48);
-        await tx`
+        const [line] = await tx<{ id: number }[]>`
           INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at,
                                   ticket_type_id, ticket_segments)
           VALUES (${r.billId}, 'bath', NULL, ${name}, ${r.ticket.amount}, 1, ${r.ticket.amount}, ${key}, ${date}, ${ctx.actor.id}, ${at},
-                  ${r.ticketTypeId}, ${r.ticket.segments})`;
+                  ${r.ticketTypeId}, ${r.ticket.segments})
+          RETURNING id`;
         await tx`UPDATE bills SET amount_cents = amount_cents + ${r.ticket.amount}, line_count = line_count + 1 WHERE id = ${r.billId}`;
+        // 8.3.32 门票打折记成这一行的单项折扣（会员折扣、券、次卡按单项打折的规矩不再用到这一行）
+        const td = ticketDiscounts.get(Number(r.id));
+        if (td) {
+          await applyTicketDiscount(tx, { lineId: line!.id, billId: r.billId, listAmount: r.ticket.amount, d: td, opKey: key, date, at });
+          lineDiscount.lineIds.add(line!.id);
+        }
       }
       await tx`
         INSERT INTO checkout_bills (checkout_id, bill_id, visit_id, amount, stay_minutes, ticket_type_id, ticket_name, ticket_segments, ticket_amount,
@@ -868,10 +891,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       memberDiscount,
       companyScope: { visitIds: ids, tableSessionIds: [] },
     });
-    if (lineDiscount.total > 0) {
+    if (lineDiscountTotal > 0) {
       await tx`
         INSERT INTO checkout_payments (checkout_id, method, amount, ref)
-        VALUES (${checkoutId}, 'line_discount', ${lineDiscount.total}, ${`单项打折 ${lineDiscount.lineIds.size} 行`})`;
+        VALUES (${checkoutId}, 'line_discount', ${lineDiscountTotal}, ${`单项打折 ${lineDiscount.lineIds.size} 行`})`;
     }
     await snapshotCheckoutItems(tx, checkoutId);
     // 扣库存（8.0.20）：不进厨房的明细按用料记「该扣多少」，只插入、不碰库存的锁；每分钟的任务再开耗用单
@@ -914,7 +937,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
         ...(usages.length ? { usages } : {}),
         ...(roomFees.length ? { roomFees: roomFees.map((f) => ({ room: f.label, tagCode: f.quote.tagCode, amount: f.quote.amount, chargedMinutes: f.quote.chargedMinutes })) } : {}),
         ...(unstarted.length ? { unstartedSessions: unstarted.map((u) => u.sessionNo) } : {}),
-        ...(lineDiscount.total ? { lineDiscount: { amount: lineDiscount.total, lineIds: [...lineDiscount.lineIds] } } : {}),
+        ...(lineDiscountTotal ? { lineDiscount: { amount: lineDiscountTotal, lineIds: [...lineDiscount.lineIds] } } : {}),
         ...(deposits.length ? { depositsRefunded: deposits } : {}),
         ...backfillDetail(backfill),
       },
@@ -1069,6 +1092,11 @@ export async function voidCheckout(deps: Deps, checkoutId: number, raw: unknown,
       await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${voidText}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${l.id}`;
       await tx`UPDATE bills SET amount_cents = amount_cents - ${l.amount}, line_count = line_count - 1 WHERE id = ${l.billId}`;
     }
+    // 8.3.32：门票上的打折回到有效（门票那一行作废了，重新结账时再记成单项折扣）
+    await reopenTicketDiscounts(
+      tx,
+      ticketLines.map((l) => l.id),
+    );
     // 储值消费按原单撤销（会员 id 升序）
     const walletPays = await tx<{ consumptionId: number; memberId: number }[]>`
       SELECT consumption_id, member_id FROM checkout_payments WHERE checkout_id = ${c.id} AND method = 'wallet' ORDER BY member_id`;

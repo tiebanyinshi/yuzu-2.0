@@ -429,7 +429,7 @@ export interface VisitHistoryEvent {
    * 能在操作记录里点「撤销」的（8.3.30 I17）：单项打折（按明细撤）、整单调整（按这一条撤）。
    * revocable 只看状态（还有效、账单没结）；是不是本人由页面按 operatorId 判断，服务端撤销时再核对（本人或有更正权限的人）
    */
-  undo?: { target: 'line_discount' | 'bill_adjustment' | 'ticket_downgrade'; id: number; operatorId: number; revocable: boolean; why: string };
+  undo?: { target: 'line_discount' | 'bill_adjustment' | 'ticket_downgrade' | 'ticket_discount'; id: number; operatorId: number; revocable: boolean; why: string };
 }
 
 /** 整单调整（8.3.30 I17，docs/CASHIER_V8326.md 第 13 节）：结账前的整单打折、整单减免（含抹零），记的时候已经授权；金额单位分 */
@@ -523,6 +523,8 @@ export interface VisitDetail {
     /** 一键降档（8.3.31 I16）：降了几档（0 不降、-1 降一档……）与按在店时长算出的档数（segments 是降完的）；升级前的服务端没有这两项 */
     segmentsDelta?: number;
     rawSegments?: number;
+    /** 门票打折 / 赠送 / 改价（8.3.32 I16）：在店客人门票上有效的那条，按此刻的门票算；没有为 null，升级前的服务端没有这一项 */
+    discount?: import('./ticket-discount').TicketDiscountView | null;
   } | null;
   /** 已结账离店时的结账单 */
   checkout: { id: number; checkoutNo: string; status: 'completed' | 'voided' } | null;
@@ -562,7 +564,9 @@ export type FrontdeskOpLookup =
         | 'bill_adjustment'
         | 'bill_adjustment_revoke'
         | 'ticket_downgrade'
-        | 'ticket_downgrade_revoke';
+        | 'ticket_downgrade_revoke'
+        | 'ticket_discount'
+        | 'ticket_discount_revoke';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

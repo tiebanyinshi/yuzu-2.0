@@ -186,6 +186,8 @@ export const FENCED_OPS = [
   // 8.3.31（迁移 808）：门票一键降档、撤销（编号记在 idempotency_keys，ref_id 是那位客人的来访；降档的编号也记在 visit_ticket_adjustments.client_key）
   'ticket_downgrade',
   'ticket_downgrade_revoke',
+  'ticket_discount',
+  'ticket_discount_revoke',
   // 8.2.8（迁移 600）：餐厅入口登记进餐（编号记在 idempotency_keys，ref_id 是那次来访，也记在 meal_entries.client_key）
   'meal_entry',
   // 8.2.30（迁移 760）：收银申请（编号记在 idempotency_keys，ref_id 是那张申请，也记在 cashier_requests.client_key）

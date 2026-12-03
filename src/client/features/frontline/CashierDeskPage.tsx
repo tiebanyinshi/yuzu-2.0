@@ -513,7 +513,7 @@ export function CashierDeskPage() {
   const lineCmd = (start: LineOp) => {
     if (!v || !open) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
     if (paying) return toast({ tone: 'info', title: '正在收款', body: '先按 Esc 退回账单再改明细' });
-    if (ticketSel) return toast({ tone: 'info', title: TICKET_GUARD, body: '要免票或换票种：在门票这一行按 →（改票种）；整单优惠按 F3 打折（按几折算整单）或 F4 减免' });
+    if (ticketSel) return start === 'void' ? toast({ tone: 'info', title: TICKET_GUARD, body: '要免票或换票种：在门票这一行按 →（改票种）' }) : void cmdTicket(v); // 8.3.32：门票打折、赠送、改价走门票的那一问
     if (!can('frontdesk.operate') || !curLine) return toast({ tone: 'info', title: '这张手牌没有可以操作的项目' });
     goTab('lines');
     setSupplement(null);

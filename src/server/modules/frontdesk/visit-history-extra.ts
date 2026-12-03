@@ -1,7 +1,7 @@
 // 收银台「操作记录」补齐（8.3.27，店主 2026-12-03《发卡台与收银台优化 PRD》I03；docs/CASHIER_V8326.md 第 7 节）：
 // 原来手牌的经办记录只有开牌、换牌、挂账、作废、打折、押金、改票种、结账与反结账、异常处置、改类别，
 // 这里补上：这张手牌结账单的退款单（开、作废）、收银申请（退款 / 反结账的申请与处理结果）、锁牌外出与解锁、结账锁单与解锁。
-// 只读：都从原表现查（退款单、收银申请、锁牌记录、审计），不另存。8.3.30 加整单调整（visit_bill_adjustments，能撤的带 undo）；8.3.31 加门票降档（visit_ticket_adjustments）。
+// 只读：都从原表现查（退款单、收银申请、锁牌记录、审计），不另存。8.3.30 加整单调整（visit_bill_adjustments，能撤的带 undo）；8.3.31 加门票降档（visit_ticket_adjustments）；8.3.32 加门票打折 / 赠送 / 改价（同一张表，能撤的带 undo）。
 
 import { AWAY_LOCK_REASON } from '@shared/away-lock';
 import { CASHIER_REQUEST_KIND_LABELS, CASHIER_REQUEST_STATUS_LABELS, type CashierRequestKind, type CashierRequestStatus } from '@shared/cashier-v8230';
@@ -185,6 +185,48 @@ export async function extraHistory(db: Db, visitId: number, billId: number, time
       undo: { target: 'ticket_downgrade', id: Number(d.id), operatorId: Number(d.operatorId), revocable: why === '', why },
     });
     if (d.revokedAt) out.push({ at: d.revokedAt, kind: 'adjust', text: `撤销门票降档 ${d.fromSegments} → ${d.toSegments} 档（${d.revokeReason}）`, operatorName: d.revokedByName ?? '' });
+  }
+  // 8.3.32 门票打折 / 赠送 / 改价：有效的、在店、没锁单的能恢复原价（撤销）
+  const discounts = await db<
+    {
+      id: number;
+      discountMode: string;
+      rateBp: number | null;
+      listAmountCents: number;
+      discountAmountCents: number;
+      reason: string;
+      status: string;
+      operatorId: number;
+      createdAt: string;
+      operatorName: string;
+      approverName: string | null;
+      revokedAt: string | null;
+      revokedByName: string | null;
+      revokeReason: string | null;
+      visitStatus: string;
+      billLocked: boolean;
+    }[]
+  >`
+    SELECT a.id, a.discount_mode, a.rate_bp, a.list_amount_cents, a.discount_amount_cents, a.reason, a.status, a.operator_id, a.created_at,
+           o.display_name AS operator_name, p.display_name AS approver_name, a.revoked_at, r.display_name AS revoked_by_name, a.revoke_reason,
+           v.status AS visit_status, v.bill_locked_at IS NOT NULL AS bill_locked
+    FROM visit_ticket_adjustments a JOIN visits v ON v.id = a.visit_id JOIN staff o ON o.id = a.operator_id
+    LEFT JOIN staff p ON p.id = a.approved_by LEFT JOIN staff r ON r.id = a.revoked_by
+    WHERE a.visit_id = ${visitId} AND a.kind <> 'downgrade_tier' ORDER BY a.id`;
+  for (const d of discounts) {
+    const list = Number(d.listAmountCents);
+    const off = Number(d.discountAmountCents);
+    const how = d.discountMode === 'free' ? '赠送' : d.discountMode === 'rate' ? `打 ${Number(d.rateBp) / 1000} 折` : `改价到 ${formatYuan(list - off)}`;
+    const what = `门票${how}（原价 ${formatYuan(list)}，少收 ${formatYuan(off)}）`;
+    const why = d.status === 'revoked' ? '已撤销' : d.status === 'applied' || d.visitStatus !== 'open' ? '已结账，要改走反结账或退款单' : d.billLocked ? '账单锁着，先解锁' : '';
+    out.push({
+      at: d.createdAt,
+      kind: 'adjust',
+      text: `${what}（${d.reason}${d.approverName ? `，${d.approverName}授权` : ''}）`,
+      operatorName: d.operatorName,
+      undo: { target: 'ticket_discount', id: Number(d.id), operatorId: Number(d.operatorId), revocable: why === '', why },
+    });
+    if (d.revokedAt) out.push({ at: d.revokedAt, kind: 'adjust', text: `门票恢复原价（${d.revokeReason}）`, operatorName: d.revokedByName ?? '' });
   }
   return out;
 }

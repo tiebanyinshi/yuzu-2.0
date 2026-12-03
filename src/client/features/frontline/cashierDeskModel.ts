@@ -207,8 +207,8 @@ export const TRAIL_LABELS: Record<string, string> = {
 export type Mate = { visitId: number; tagCode: string; label: string; amountCents: number; lineCount: number; merged?: boolean };
 /** 消费明细里门票那一行的「行号」（门票不是明细，没有真的行号；照 demo 能用 ↑↓ 选中） */
 export const TICKET_LINE = -1;
-/** 在门票那一行上按打折、赠送、改价、退项时的提示（照 demo） */
-export const TICKET_GUARD = '门票按票种和在店时长算，不能直接打折、赠送、改价或退';
+/** 在门票那一行上按退项时的提示（照 demo；8.3.32 起打折、赠送、改价走门票那一问） */
+export const TICKET_GUARD = '门票按票种和在店时长算，不能退项';
 /** 就地问一句（照 demo）：在命令栏上面出一块，选一项或敲一句，回车确定，Esc 取消 */
 type AskOpt = { label: string; sub?: string; value: string };
 export type Ask = {
