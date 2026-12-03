@@ -461,7 +461,9 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('gift-issue-dialog')).toHaveCount(0);
   });
 
-  test('8.3.21 补（第二批）：明细行写技师、出菜；明细上面列出钟单、没上齐的菜、客房、计费房间（能就地退房、结束使用、勾没上钟的）；备注写经办人、撤下的折起来；没选票种也有门票行（只读，接口用改过的固定）', async ({ page }) => {
+  test('8.3.21 补（第二批）：明细行写技师、出菜；明细上面列出钟单、没上齐的菜、客房、计费房间（能就地退房、结束使用、勾没上钟的）；备注写经办人、撤下的折起来；没选票种也有门票行（只读，接口用改过的固定）', async ({
+    page,
+  }) => {
     await login(page, 'linlan');
     const tag = await inStoreTag(page);
     test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
@@ -824,7 +826,6 @@ test.describe('前端线 · 收银台（新版）· 发放签赠（8.3.21 补）
     }
   });
 });
-
 
 test.describe('前端线 · 收银台（新版）· 备注、转项（8.3.21 补）', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、记备注、转项的流程只在门店电脑尺寸执行一次');

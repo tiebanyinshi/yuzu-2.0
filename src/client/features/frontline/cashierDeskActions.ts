@@ -520,11 +520,20 @@ export function cashierDeskCommands({
     const picked = await askFor({
       title: '撤下备注',
       prompt: '撤下哪一条？撤下的照旧留着（划掉显示）',
-      options: mine.map((r) => ({ label: `${r.tag ? `${r.tag} · ` : ''}${r.note.slice(0, 24)}`, sub: `${r.createdByName} ${formatTime(r.createdAt)}${r.scope === 'group' ? ' · 同组' : ''}`, value: String(r.id) })),
+      options: mine.map((r) => ({
+        label: `${r.tag ? `${r.tag} · ` : ''}${r.note.slice(0, 24)}`,
+        sub: `${r.createdByName} ${formatTime(r.createdAt)}${r.scope === 'group' ? ' · 同组' : ''}`,
+        value: String(r.id),
+      })),
     });
     const r = mine.find((y) => String(y.id) === picked);
     if (!r) return;
-    const reason = await askFor({ title: '撤下备注', prompt: `撤下「${r.note.slice(0, 20)}」，原因是？`, options: remarkRemoveReasons.map((y) => ({ label: y, value: y })), placeholder: '也可以直接敲原因' });
+    const reason = await askFor({
+      title: '撤下备注',
+      prompt: `撤下「${r.note.slice(0, 20)}」，原因是？`,
+      options: remarkRemoveReasons.map((y) => ({ label: y, value: y })),
+      placeholder: '也可以直接敲原因',
+    });
     if (!reason?.trim()) return;
     try {
       await api.post<VisitDetail>(`/api/frontdesk/remarks/${r.id}/remove`, { visitId: x.id, reason: reason.trim() });
