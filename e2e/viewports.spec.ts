@@ -205,7 +205,8 @@ test.describe('视口冒烟', () => {
       await page.getByTestId('dining-tab-kitchen').click();
       await expect(page.getByTestId('kitchen')).toBeVisible();
       await expectFits(page);
-      await page.getByTestId('dining-tab-limits').click();
+      // 8.3.20 起沽清页签是新版：这里看旧版（-old）的版式；新版沽清的尺寸在 frontline-soldout.spec.ts
+      await page.goto('/crm/dining/limits-old');
       await expect(page.getByTestId('limits')).toBeVisible();
       await expectFits(page);
       // 第二步：桌台页（桌台格子）

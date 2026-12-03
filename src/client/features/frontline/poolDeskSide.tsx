@@ -1,6 +1,6 @@
 /**
  * 前端线第三波：泡池新版的排位表与右栏几块（只管显示；动作都在 PoolDeskPage 里，按钮等于按对应的键）。
- * 右栏常驻（照 demo）：「刚刚」、选中的师傅、这一单、等候（暂未开放）。
+ * 右栏常驻（照 demo）：「刚刚」、选中的师傅、这一单（下面一排能点的项目，触屏不用打字，合并前补的）、等候（暂未开放）。
  */
 import type { ReactNode } from 'react';
 import { techFilterOf, type BoardSession, type BoardTechnician } from '@shared/clockroom';
@@ -135,6 +135,7 @@ export function RecentBox({ recent, onGo }: { recent: PoolRecent | null; onGo: (
       onClick={onGo}
       className={cn('tap relative rounded-[14px] border px-4 py-2.5 text-left', recent.tone === 'error' ? 'border-clay bg-clay-soft' : 'border-yuzu bg-yuzu-soft/40')}
       data-testid="pool-recent"
+      data-tone={recent.tone}
     >
       <span className="flex flex-wrap items-baseline gap-2">
         <span className={cn('text-[12px] font-semibold', recent.tone === 'error' ? 'text-clay' : 'text-yuzu-deep')}>刚刚 · {formatTime(new Date(recent.at).toISOString())}</span>
@@ -218,6 +219,7 @@ export function OrderBox({
   techLine,
   itemsHint,
   noItems,
+  children,
 }: {
   guest: PoolGuest | null;
   side: PoolSide;
@@ -227,6 +229,8 @@ export function OrderBox({
   techLine: string;
   itemsHint: string;
   noItems: boolean;
+  /** 「项目」一行下面放的东西（能点的项目，ItemChips） */
+  children?: ReactNode;
 }) {
   const mismatch = !!guest && guest.zone !== side;
   return (
@@ -266,6 +270,37 @@ export function OrderBox({
         <dt className="text-ink-3">拦</dt>
         <dd className="min-w-0 text-[12px] text-ink-3">不在店的手牌认不到；锁牌外出的刷手牌就拦下，写锁到几点（没有前台查看权限的岗位到派钟时拦）</dd>
       </dl>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * 能点的项目（触屏不用打字，合并前补的，同旧版泡池的项目按钮）：名字和第一档的价，选中的高亮；
+ * 还没刷手牌时画成灰的，点了由页面写「先刷客人手牌」。都是按钮，不是输入框（整页只有一个输入框）
+ */
+export function ItemChips({ items, selectedId, disabled, onPick }: { items: ServiceItem[]; selectedId: number | null; disabled: boolean; onPick: (item: ServiceItem) => void }) {
+  if (!items.length) return null;
+  return (
+    <div className="mt-2 flex max-h-[132px] flex-wrap gap-1.5 overflow-y-auto border-t border-line pt-2" role="group" aria-label="点选项目" data-testid="pool-items">
+      {items.map((i) => (
+        <button
+          key={i.id}
+          type="button"
+          aria-pressed={i.id === selectedId}
+          aria-disabled={disabled || undefined}
+          onClick={() => onPick(i)}
+          className={cn(
+            'tap relative flex h-9 max-w-full items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold',
+            i.id === selectedId ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-paper-2 text-ink hover:border-line-strong',
+            disabled && 'opacity-50',
+          )}
+          data-testid={`pool-item-${i.id}`}
+        >
+          <span className="truncate">{i.name}</span>
+          {i.prices[0] && <Money cents={i.prices[0].price} className="text-[12.5px] text-ink-2" />}
+        </button>
+      ))}
     </div>
   );
 }

@@ -1,8 +1,10 @@
-// 前端线第三波 · 休闲娱乐（新版，docs/FRONTLINE_LEISURE.md）：新地址 /crm/new/leisure，旧版照旧在 /crm/leisure。
-//   ① 新地址能打开：左边页签与台位、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版休闲娱乐」回原地址；侧栏「新版」一栏有「休闲娱乐」；
+// 前端线第三波 · 休闲娱乐（新版，docs/FRONTLINE_LEISURE.md）：8.3.19 起新版换到原地址 /crm/leisure（/crm/new/leisure 跳过来），旧版在 /crm/leisure-old。
+//   ① 新地址能打开：左边页签与台位、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版休闲娱乐」去 /crm/leisure-old；侧栏「新版」一栏不再列；
 //      敲一样都对不上的有提示；F2 提示在这一页没有用；
 //   ② 完整流程（会开台、结束，只在门店电脑跑）：自己的业态、台位、计费 → 刷手牌（敲牌号）→ 右下问开哪一台，回车开第一台 →
-//      再刷一次 → 问结束计时（写金额）→ 选 1 结束 → 「今天结束的」有这一条；再开一台按 F8 撤单（写原因，不收费）；
+//      问备注（选填）→ 再刷一次 → 问结束计时（写人数、收费项目、金额、备注）→ 选 1 结束 → 「今天结束的」有这一条；再开一台按 F8 撤单（写原因，不收费）；
+//      没设计费的一类：写去哪设（后台「客房 → 派对房等」），结束不收费、提醒场次费到收银台挂（新老页面合并补的，docs/FRONTLINE_MERGE.md）；
+//      底部常显读卡器连没连上（共用的 ReaderStatusLine）；
 //   ③ 只能看的岗位（后勤 lixiao：有「客房打扫、维修」，没有「客房入住、退房」）：输一张开在第二台上的手牌能选中那一台，
 //      开台、F6 都提示要权限（R-1，审稿抓到过按手牌定位不了）；
 //   ④ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，只读）；
@@ -22,7 +24,8 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/leisure';
+// 8.3.19 起新版换到原地址（docs/FRONTLINE_MERGE.md），旧版在 /crm/leisure-old
+const NEW_URL = '/crm/leisure';
 const TYPE = 'E2E前端线网吧';
 const SPACES = ['V951', 'V952'];
 const ITEM = { name: 'E2E前端线网吧计时', category: 'E2E 前端线', price: 3900 };
@@ -166,9 +169,13 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
     await expect(page.getByTestId('leisure-today')).toBeVisible();
     await expect(desk.locator('input')).toHaveCount(1);
     await expect(page.getByTestId('leisure-input')).toBeFocused();
+    // 读卡器连没连上常显在输入框下面（CI 上没有本机设备服务；店主有「看设备状态」）
+    await expect(page.getByTestId('reader-status')).toContainText('读卡器没连上');
+    await expect(page.getByTestId('reader-line')).toContainText('请手输牌号');
     if (!isMobile) for (const k of ['开台 / 结束', 'F6 结束计时', 'F8 撤单', '选台', '换一类']) await expect(page.getByTestId('leisure-keys')).toContainText(k);
-    await expect(page.getByTestId('leisure-old')).toHaveAttribute('href', '/crm/leisure');
-    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-leisure')).toBeAttached();
+    await expect(page.getByTestId('leisure-old')).toHaveAttribute('href', '/crm/leisure-old');
+    // 换过去了：侧栏「新版」一栏不再列，由主导航的「休闲娱乐」进
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-leisure')).toHaveCount(0);
 
     await typeEnter(page, 'zz?');
     await expect(page.getByText('没有找到「zz?」')).toBeVisible();
@@ -177,9 +184,9 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版原地址还是旧页面
+    // 旧版在 -old
     await page.getByTestId('leisure-old').click();
-    await expect(page).toHaveURL(/\/crm\/leisure$/);
+    await expect(page).toHaveURL(/\/crm\/leisure-old$/);
     await expect(page.getByTestId('leisure-page')).toBeVisible();
     await expect(page.getByTestId('leisure-desk')).toHaveCount(0);
   });
@@ -197,33 +204,43 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
       await expect(page.getByTestId('leisure-tabs')).toContainText(`${TYPE} 0/2`);
       await expect(page.getByTestId('leisure-info')).toContainText('2 小时 ¥39.00');
 
-      // 刷手牌：右下问开哪一台，第一项最近的空台；回车就开，不问人数、备注
+      // 刷手牌：右下问开哪一台，第一项最近的空台；回车再问备注（选填），写了回车就开；不问人数
       await typeEnter(page, tag);
       const ask = page.getByTestId('leisure-ask');
       await expect(ask).toContainText(`开台 · 手牌 ${tag}`);
       await expect(ask).toContainText('最近的空台（推荐）');
       await page.keyboard.press('Enter');
+      await expect(ask).toContainText('备注（选填');
+      await typeEnter(page, 'E2E 生日会');
       await expect(page.getByTestId('leisure-recent')).toContainText(`开台了：手牌 ${tag}`);
       const opened = (await getJson<UsageBoard>(page, '/api/usages/board')).spaces.find((s) => SPACES.includes(s.code) && s.usage?.tagCode === tag)!;
-      expect(opened.usage).toMatchObject({ guests: 1, note: '' });
+      expect(opened.usage).toMatchObject({ guests: 1, note: 'E2E 生日会' });
       const card = page.getByTestId(`leisure-space-${opened.code}`);
       await expect(card).toHaveAttribute('data-status', 'in_use');
       await expect(card).toContainText('刚刚');
+      await expect(page.getByTestId('leisure-detail')).toContainText('E2E 生日会');
 
-      // 再刷一次：问结束计时（写金额），选 1 结束；「今天结束的」有这一条
+      // 再刷一次：问结束计时（写人数、收费项目、金额、备注），选 1 结束；「今天结束的」有这一条
       await typeEnter(page, tag);
       await expect(ask).toContainText(`结束计时 · ${opened.code}`);
       await expect(ask).toContainText('结束，挂到手牌 ¥39.00');
+      await expect(ask).toContainText('1 人 · ');
+      await expect(ask).toContainText(ITEM.name);
+      await expect(ask).toContainText('备注 E2E 生日会');
       await page.keyboard.press('1');
       await expect(page.getByTestId('leisure-recent')).toContainText(`${opened.code} 结束了`);
       // 结束以后是空闲，「开单即占用」的业态房态随即记「待清」（照样能开台，卡片写「可开台 · 还没收拾」），两样都对
       await expect(card).toHaveAttribute('data-status', /^(free|dirty)$/);
       await expect(page.getByTestId('leisure-today')).toContainText(`${opened.code} · 手牌 ${tag}`);
 
-      // 再开一台，F8 撤单：写原因，不收费
+      // 再开一台（备注直接回车不写），F8 撤单：写原因，不收费
       await typeEnter(page, tag);
       await page.keyboard.press('Enter');
+      await expect(ask).toContainText('备注（选填');
+      await page.keyboard.press('Enter');
       await expect(page.getByTestId('leisure-recent')).toContainText('开台了');
+      const again = (await getJson<UsageBoard>(page, '/api/usages/board')).spaces.find((s) => SPACES.includes(s.code) && s.usage?.tagCode === tag)!;
+      expect(again.usage).toMatchObject({ guests: 1, note: '' });
       await page.keyboard.press('F8');
       await expect(ask).toContainText('撤单 ·');
       await typeEnter(page, 'E2E 开错了');
@@ -234,48 +251,71 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
       await tearDown(page, original, tag);
     }
   });
-});
 
-test.describe('前端线 · 休闲娱乐（新版）· 只能看', () => {
-  test('后勤输在用的手牌：选中开着的那一台；结束、开台都提示要权限', async ({ page, browser }, testInfo) => {
-    test.skip(testInfo.project.name !== '门店电脑', '会开台，只在门店电脑尺寸跑一次');
+  test('没设计费的一类：写去哪设；开台那一问也写；结束不收费、提醒场次费到收银台挂', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台、结束，只在门店电脑尺寸跑一次');
     await login(page, 'linlan');
     let original: UsageRules | null = null;
     let tag: string | null = null;
     try {
       original = await setUp(page);
       await tearDown(page, null, null);
-      tag = await checkin(page, 'E2E 前端线休闲只读');
-      // 店主先在第二台（不是默认选中的第一台）开上
-      const board = await getJson<UsageBoard>(page, '/api/usages/board');
-      const second = board.spaces.find((s) => s.code === SPACES[1])!;
-      await send(page, 'post', '/api/usages', { clientKey: randomUUID(), spaceId: second.id, tagCode: tag, guests: 1, note: '' });
+      // 专用业态去掉计费（tearDown 把规则放回原样）
+      await send(page, 'put', '/api/admin/usage-rules', {
+        businessTypes: [...original.businessTypes.filter((t) => t !== TYPE), TYPE],
+        pricing: Object.fromEntries(Object.entries(original.pricing).filter(([t]) => t !== TYPE)),
+        leisureTypes: [TYPE],
+      });
+      tag = await checkin(page, 'E2E 前端线休闲没计费');
+      await page.goto(NEW_URL);
+      const unpriced = page.getByTestId('leisure-unpriced');
+      await expect(unpriced).toContainText(`${TYPE}还没有设定计费`);
+      await expect(unpriced).toContainText('客房 → 派对房等');
+      // 店主另写「按价目表一键建」，并能点去后台
+      await expect(unpriced).toContainText('按价目表一键建');
+      await expect(page.getByTestId('leisure-unpriced-link')).toHaveAttribute('href', '/admin/rooms/rules');
 
-      const ctx = await browser.newContext({ baseURL: BASE, viewport: { width: 1280, height: 720 }, locale: 'zh-CN' });
-      const ro = await ctx.newPage();
-      try {
-        // 后勤的首页在 ERP、不在门店导航里：直接用接口登录再开页面（照 frontline-cashier.spec.ts）
-        const res = await ro.request.post('/api/auth/login', { data: { username: 'lixiao', password: PASSWORD } });
-        expect(res.ok(), await res.text()).toBe(true);
-        const me = (await res.json()) as { permissions: string[] };
-        test.skip(!me.permissions.includes('room.housekeep') || me.permissions.includes('room.operate'), '演示账号 lixiao 的权限和预期的不一样（应该只有「客房打扫、维修」）');
-        await ro.goto(NEW_URL);
-        await expect(ro.getByTestId('leisure-desk')).toContainText('只能看');
-        await expect(ro.getByTestId('leisure-detail')).toContainText(SPACES[0]!);
-        await typeEnter(ro, tag);
-        await expect(ro.getByTestId('leisure-detail')).toContainText(SPACES[1]!);
-        await expect(ro.getByTestId('leisure-detail')).toContainText(`手牌 ${tag}`);
-        await expect(ro.getByText('只能看：开台、结束、撤单要「客房入住、退房」权限').first()).toBeVisible();
-        await expect(ro.getByTestId('ask-panel')).toHaveCount(0);
-        await ro.keyboard.press('F6');
-        await expect(ro.getByTestId('ask-panel')).toHaveCount(0);
-        await expect(ro.getByTestId(`leisure-space-${SPACES[1]}`)).toHaveAttribute('data-status', 'in_use');
-        await expect(ro.locator('[role="dialog"]')).toHaveCount(0);
-      } finally {
-        await ctx.close();
-      }
+      await typeEnter(page, tag);
+      const ask = page.getByTestId('leisure-ask');
+      await expect(ask).toContainText(`开台 · 手牌 ${tag}`);
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('备注（选填');
+      await expect(ask).toContainText('还没有设定计费');
+      await expect(ask).toContainText('客房 → 派对房等');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('leisure-recent')).toContainText(`开台了：手牌 ${tag}`);
+
+      // 结束：不收费，提醒场次费另到收银台挂到这张手牌
+      await typeEnter(page, tag);
+      await expect(ask).toContainText('结束计时 ·');
+      await expect(ask).toContainText('场次费');
+      await expect(ask).toContainText(`手牌 ${tag}`);
+      await expect(ask).toContainText('结束（不收费）');
+      await page.keyboard.press('1');
+      await expect(page.getByTestId('leisure-recent')).toContainText('场次费');
+      await expect(page.getByTestId('leisure-today')).toContainText('结束，不收费');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     } finally {
       await tearDown(page, original, tag);
+    }
+  });
+});
+
+test.describe('前端线 · 休闲娱乐（新版）· 进入权限', () => {
+  // 8.3.19 换到原地址以后照原入口的权限（「客房入住、退房」）：只有「客房打扫、维修」的后勤打开原地址、-old、/crm/new/leisure 都被带走。
+  // 换过去以前新地址给后勤留的「只能看」进不来了，同柜况、客诉台账换过去时一样（进入权限照原来，FRONTLINE_MERGE.md 第 1 节）
+  test('后勤打开休闲娱乐被带走，不画新版也不画旧版', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '地址与权限，与尺寸无关');
+    // 后勤的首页在 ERP、不在门店导航里：直接用接口登录再开页面（照 frontline-cashier.spec.ts）
+    const res = await page.request.post('/api/auth/login', { data: { username: 'lixiao', password: PASSWORD } });
+    expect(res.ok(), await res.text()).toBe(true);
+    const me = (await res.json()) as { permissions: string[] };
+    test.skip(!me.permissions.includes('room.housekeep') || me.permissions.includes('room.operate'), '演示账号 lixiao 的权限和预期的不一样（应该只有「客房打扫、维修」）');
+    for (const path of [NEW_URL, `${NEW_URL}-old`, '/crm/new/leisure']) {
+      await page.goto(path);
+      await expect(page, path).not.toHaveURL(/\/crm\/(new\/)?leisure(-old)?$/);
+      await expect(page.getByTestId('leisure-desk'), path).toHaveCount(0);
+      await expect(page.getByTestId('leisure-page'), path).toHaveCount(0);
     }
   });
 });
@@ -329,13 +369,28 @@ test.describe('前端线 · 休闲娱乐（新版）· 刷卡', () => {
       // 同一次操作再滴：不再读
       await swipe(page, CARD.guest);
       await expect(page.getByText(`${tag} 本次已刷`).first()).toBeVisible();
+      await expect(page.getByTestId('reader-message')).toContainText('本次已刷');
+      await expect(page.getByTestId('reader-message')).toHaveAttribute('data-tone', 'warn');
       // 有选项的问句里滴一张以 1 开头的卡（第 3 位是 5）：不会把第 1 项按下去，框里没有字
       await swipe(page, '1357924680');
       await page.waitForTimeout(400);
       await expect(ask).toContainText(`开台 · 手牌 ${tag}`);
       await expect(input).toHaveValue('');
-      // 人手按 1：开第一台
+      // 人手按 1：选第一台，再问备注；问备注时滴这一张只提示「本次已刷」，卡号不进备注
       await page.keyboard.press('1');
+      await expect(ask).toContainText('备注（选填');
+      await swipe(page, CARD.guest);
+      await expect(page.getByTestId('reader-message')).toContainText('本次已刷');
+      await expect(input).toHaveValue('');
+      await expect(ask).toContainText('备注（选填');
+      // 比认得出的还慢的读卡器（同人手，每个字 150 毫秒）打进 8 位回车：不当备注，重新问
+      await page.keyboard.type('12345678', { delay: 150 });
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('这像是刷到的卡号，不是备注').first()).toBeVisible();
+      await expect(ask).toContainText('备注（选填');
+      await expect(input).toHaveValue('');
+      // 直接回车不写备注：开台
+      await page.keyboard.press('Enter');
       await expect(page.getByTestId('leisure-recent')).toContainText(`开台了：手牌 ${tag}`);
 
       // 慢的读卡器（字间隔 80 毫秒）滴在用的牌：问结束计时；Esc 不结束
@@ -350,6 +405,8 @@ test.describe('前端线 · 休闲娱乐（新版）· 刷卡', () => {
       await expect(page.getByText(`手牌 ${free} 没有在店的客人`).first()).toBeVisible();
       await swipe(page, CARD.unbound);
       await expect(page.getByText('这张卡没绑手牌').first()).toBeVisible();
+      await expect(page.getByTestId('reader-message')).toContainText('这张卡没绑手牌');
+      await expect(page.getByTestId('reader-message')).toHaveAttribute('data-tone', 'error');
       await expect(page.getByTestId('ask-panel')).toHaveCount(0);
       // 手输照旧：8 位数字按人手的速度（每个字 150 毫秒）敲再回车，走敲字的流程（「没有找到」），不当刷卡、框里的字不被抹掉
       await input.focus();

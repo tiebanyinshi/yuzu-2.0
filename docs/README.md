@@ -345,5 +345,7 @@
 - [`releases/v8.3.14.md`](releases/v8.3.14.md)：v8.3.14 · ERP V1.1 第三版：单价保密、物料批量导入
 - [`releases/v8.3.15.md`](releases/v8.3.15.md)：v8.3.15 · 前端线第三波第 5–6 组：柜况、泡池、大屏、吧台整页换新
 - [`releases/v8.3.16.md`](releases/v8.3.16.md)：v8.3.16 · ERP V1.1 第四版：库存预警按物料、保质期提前天数按物料
+- [`releases/v8.3.18.md`](releases/v8.3.18.md)：v8.3.18 · 新老页面合并：底座，客诉台账、柜况先换成新版
+- [`releases/v8.3.19.md`](releases/v8.3.19.md)：v8.3.19 · 新老页面合并第二步：休闲娱乐、泡池换成新版
 
 <!-- docs-index:end -->

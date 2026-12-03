@@ -147,6 +147,7 @@ E2E_BASE_URL=… E2E_CANTEEN_URL=… npx playwright test -c playwright.canteen.c
 E2E_BASE_URL=… npx playwright test e2e/concierge.spec.ts --project=门店电脑   # 管家部（8.0.12）：建档与余额、管家账号落地、拍一张合成小票在浏览器本机识别（要在构建产物上跑，开发模式测不出识别资源缺不缺）
 E2E_BASE_URL=… npx playwright test e2e/customer.spec.ts --project=门店电脑   # 客户部（PR #107 整合）：总览与小时下钻、手牌筛选、低余额、目标与原单明细、页签地址、权限受限时的提示；只读前台与会员数据，不做收款
 E2E_BASE_URL=… npx playwright test e2e/requests-1114.spec.ts --project=门店电脑   # 店主 2026-11-14 的七条需求里登记消费（数量直接输、项目取不回来有重试）与预约（选明天、弹窗里的日期、时段取不回来有重试、项目搜索）；点单换人确认在 dining.spec，平板下单后回起始页在 emenu.spec
+E2E_BASE_URL=… npx playwright test e2e/old-addresses.spec.ts --project=门店电脑   # 8.3.18 新老页面合并底座（docs/FRONTLINE_MERGE.md）：8 个合并页的「原地址-old」是旧版、照原入口的权限拦（只读，不改设置）；餐饮认 <页签>-old、不带页签落到第一个能用的页签
 E2E_MP_PORT=… E2E_MP_GATEWAY_KEY=… E2E_BASE_URL=… npx playwright test e2e/member-refund-online.spec.ts --project=门店电脑
                                            # 退储值「门店系统原路退回」（v0.7.29）：应用要用 MP_PORT、MP_GATEWAY_KEY、MP_PAY_MOCK=true 启动（只在 development、test）
 ```

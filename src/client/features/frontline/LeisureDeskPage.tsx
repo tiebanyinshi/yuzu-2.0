@@ -1,9 +1,11 @@
 /**
- * 前端线第三波第 1 组：休闲娱乐新版，放在 /crm/new/leisure，旧版 /crm/leisure 不动（docs/FRONTLINE.md 第 5 节）。
+ * 前端线第三波第 1 组：休闲娱乐新版；8.3.19 起换到原地址 /crm/leisure，旧版在 /crm/leisure-old（docs/FRONTLINE_MERGE.md）。
  * 照「收银员工作台」demo 的休闲娱乐页整页重做，不弹窗；验收单 docs/FRONTLINE_LEISURE.md，要主线补的 docs/FRONTLINE_LEISURE_API.md。
  *
  * 需求方 2026-12-01 定：
- *   1 A 刷手牌开台：刷牌（或敲牌号）后右下就地问「开哪一台」，回车开最近的空台；不填人数、备注（开单传 guests 1、note 空）。也可以先选台再刷手牌。
+ *   1 A 刷手牌开台：刷牌（或敲牌号）后右下就地问「开哪一台」，回车开最近的空台；不填人数（开单传 guests 1）。也可以先选台再刷手牌。
+ *     新老页面合并（docs/FRONTLINE_MERGE.md）补：开台前问一句备注（选填，直接回车不写）；结束那一问写人数、收费项目；没设计费的写去哪设、提醒场次费到收银台挂；
+ *     底部常显读卡器连没连上（共用的 ReaderStatusLine）。
  *   2 B 没结束计时就去结账：照柚子，收银台拦下、结账框里就地「结束使用并挂房费」——这一页只在规矩、详情里写清楚。
  *   3 B 开错了：保留柚子的撤单，F8，写原因，不收费（POST /api/usages/:id/cancel）。
  *   4 B 一小时内有预订的台：开台前就地问一句「确认占用？」，确认了带 useReserved（照旧版开单框）。
@@ -18,10 +20,9 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, NavLink } from 'react-router';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
-import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import { formatYuan } from '@shared/money';
 import type { RoomCard } from '@shared/room-center';
-import { durationText, pricingText, usageEstimate, usageMinutes, type UsageBoard, type UsageDetail } from '@shared/usages';
+import { pricingText, usageMinutes, type UsageBoard, type UsageDetail } from '@shared/usages';
 import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { serverNowMs, useServerNow } from '../../lib/serverClock';
@@ -31,14 +32,30 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
-import { lookupCard } from '../frontdesk/TagCardInput';
+import { lookupCard, ReaderStatusLine } from '../frontdesk/TagCardInput';
 import { roomCenterKey, useRoomCenter } from '../room-center/queries';
 import { roomsKey } from '../rooms/queries';
 import { useDeskCardSwipe, type CardMessage, type DeskCardSwipe } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
 import { LEGACY_PATHS } from './frontlinePaths';
-import { billLinesText, bookedSoon, formulaAt, JUST_MS, leisureCardLookup, leisureCardProblem, leisureSwipePaused, leisureSwipeRoute, matchSpace, type Space } from './leisureDeskModel';
+import {
+  bookedSoon,
+  endAsk,
+  endedSay,
+  JUST_MS,
+  leisureCardLookup,
+  leisureCardProblem,
+  leisureSwipePaused,
+  leisureSwipeRoute,
+  looksLikeScan,
+  matchSpace,
+  noFeeText,
+  noteAsk,
+  USAGE_RULES_PLACE,
+  usageNoteProblem,
+  type Space,
+} from './leisureDeskModel';
 import { useLeisureSetup } from './leisureDeskSetup';
 import { DetailBox, RecentBox, RulesBox, SpaceCard, statusOf, TodayBox } from './leisureDeskSide';
 import { createDigitHold } from './roomDeskModel';
@@ -53,11 +70,6 @@ const KEYS = [
   { key: 'Tab', name: '换一类' },
   { key: 'Escape', label: 'Esc', name: '返回' },
 ] as const;
-/** 撤单原因像不像读卡器打进来的（牌号或芯片号：只有字母数字、没有别的字） */
-const looksLikeScan = (raw: string) => {
-  const t = raw.trim();
-  return TAG_CODE_PATTERN.test(normalizeTagCode(t)) || (/^[0-9A-Za-z:\-\s]+$/.test(t) && /\d/.test(t) && CARD_UID_PATTERN.test(normalizeCardUid(t)));
-};
 type Recent = { title: string; body?: string; spaceId: number | null; code: string | null; tone: 'ok' | 'warn' | 'error'; at: number };
 type Focus = { spaceId: number | null; usageId: number | null };
 
@@ -304,7 +316,7 @@ export function LeisureDeskPage() {
     return null;
   };
 
-  /** 开台：没选台的先问开哪一台（第一项是最近的空台）；一小时内有预订的问一句确认占用；人数 1、不写备注 */
+  /** 开台：没选台的先问开哪一台（第一项是最近的空台）；一小时内有预订的问一句确认占用；再问备注（选填）；人数记 1 */
   const openFor = async (tag: string, preset: Space | null) => {
     if (blocked() || !guardOp()) return;
     return inFlow(tag, () => openTable(tag, preset));
@@ -356,12 +368,24 @@ export function LeisureDeskPage() {
       break;
     }
     const t: Space = target;
+    // 备注（选填，照旧版开单框）：问完再挂操作编号，Esc 不开；太长、像刷到的卡号的重新问
+    let note = '';
+    for (;;) {
+      const v = await kit.askFor(noteAsk(t, tag, canSetup));
+      if (v === null) return;
+      const why = usageNoteProblem(v);
+      if (!why) {
+        note = v.trim();
+        break;
+      }
+      toast({ tone: 'error', title: why, body: '还没开台：重新写备注，或直接回车不写' });
+    }
     await focusOn(t.id, null);
     const u = await live.current.open.submit((key) => ({
       url: '/api/usages',
-      body: { clientKey: key, spaceId: t.id, tagCode: tag, guests: 1, note: '', ...(useReserved ? { useReserved: true } : {}) },
+      body: { clientKey: key, spaceId: t.id, tagCode: tag, guests: 1, note, ...(useReserved ? { useReserved: true } : {}) },
       tagCodes: [`台 ${t.code}`],
-      summary: `开台（手牌 ${tag}）${useReserved ? '，占用已预订的台' : ''}`,
+      summary: `开台（手牌 ${tag}）${note ? `，备注 ${note}` : ''}${useReserved ? '，占用已预订的台' : ''}`,
       amount: null,
     }));
     if (!u) return;
@@ -370,7 +394,13 @@ export function LeisureDeskPage() {
     locate(t);
     say(
       `${u.spaceCode} 开台了：手牌 ${u.tagCode}，从 ${formatTime(u.openedAt)} 开始计时`,
-      [t.pricing ? pricingText(t.pricing, formatYuan) : '这一类没设计费，结束不收费', '再刷一次手牌结束', useReserved ? '占用了已预订的台（已记审计）' : '', `使用单 ${u.usageNo}`]
+      [
+        t.pricing ? pricingText(t.pricing, formatYuan) : noFeeText(t, canSetup),
+        note ? `备注 ${note}` : '',
+        '再刷一次手牌结束',
+        useReserved ? '占用了已预订的台（已记审计）' : '',
+        `使用单 ${u.usageNo}`,
+      ]
         .filter(Boolean)
         .join('；'),
       t.id,
@@ -400,14 +430,12 @@ export function LeisureDeskPage() {
     return inFlow(u.tagCode, () => endUsage(s, u));
   };
   const endUsage = async (s: Space, u: NonNullable<Space['usage']>) => {
-    const p = u.pricing ?? s.pricing;
-    const minutes = usageMinutes(u, serverNowMs());
-    const est = p ? usageEstimate(minutes, p) : null;
+    const a = endAsk(u, u.pricing ?? s.pricing ?? null, usageMinutes(u, serverNowMs()));
     const v = await kit.askFor({
       title: `结束计时 · ${s.code} · 手牌 ${u.tagCode}`,
-      prompt: p ? `${minutes} 分钟：${formulaAt(minutes, p)} = ${formatYuan(est!)}，挂到手牌，最后在收银台一起结` : `${durationText(minutes)}：这一类没设计费，结束不收费`,
+      prompt: a.prompt,
       options: [
-        { label: est !== null ? `结束，挂到手牌 ${formatYuan(est)}` : '结束', sub: `按确认那一刻计时；${billLinesText(p)}`, value: 'end' },
+        { label: a.label, sub: a.sub, value: 'end' },
         { label: '撤单（开错了）', sub: '写原因，不收费', value: 'cancel' },
         { label: '先不结束', value: 'no' },
       ],
@@ -418,12 +446,8 @@ export function LeisureDeskPage() {
     const d = await live.current.end.submit((key) => ({ url: `/api/usages/${u.id}/end`, body: { clientKey: key }, tagCodes: [`台 ${s.code}`], summary: `结束计时 ${u.usageNo}`, amount: null }));
     if (!d) return;
     refresh(d);
-    const fee = d.fee ? d.fee.amount + d.fee.openFee : 0;
-    say(
-      `${d.spaceCode} 结束了：${d.fee ? `${d.fee.chargedMinutes} 分钟 ${formatYuan(fee)}，挂到手牌 ${d.tagCode}` : `用了 ${durationText(usageMinutes(d, serverNowMs()))}，不收费`}`,
-      `收银台可以接着给手牌 ${d.tagCode} 结账了 · 使用单 ${d.usageNo}`,
-      s.id,
-    );
+    const said = endedSay(d, serverNowMs());
+    say(said.title, said.body, s.id, said.tone);
   };
 
   /** 撤单（F8，开错了）：写原因（至少 2 个字），不收费 */
@@ -503,7 +527,12 @@ export function LeisureDeskPage() {
   // 读卡器打进框里的字恢复成滴卡前的，它的回车不跑页面原来的回车动作。滴卡 = 敲了这个牌号：
   //   没在做别的时候同敲牌号回车（在用的问结束，没在用的问开哪一台）；问「刷客人的手牌」时填进去；
   //   这一次操作（flowTag）正在处理的这张再刷只提示「本次已刷」；问别的、正在提交时不读，只提示一句
-  const onReader = (m: CardMessage) => toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
+  // 读卡的结果另写在底部读卡器那一行（共用的 ReaderStatusLine，照旧版牌号框），框里敲字时清掉
+  const [readerMsg, setReaderMsg] = useState<CardMessage | null>(null);
+  const onReader = (m: CardMessage) => {
+    setReaderMsg(m);
+    toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
+  };
   cardSwipe.current = useDeskCardSwipe<{ text: string; askText: string }>({
     active: canRead && !!board,
     paused: kit.ask && !askingTag.current && !flowTag.current ? leisureSwipePaused(kit.ask.title) : null,
@@ -522,6 +551,7 @@ export function LeisureDeskPage() {
     onTag: (hit) => {
       const r = leisureSwipeRoute({ askTitle: kit.ask?.title ?? null, askingTag: askingTag.current, flowTag: flowTag.current });
       if (r.kind === 'fill') {
+        setReaderMsg({ tone: 'ok', text: `读到手牌 ${hit.code}` });
         kit.done(hit.code);
         return true;
       }
@@ -537,6 +567,7 @@ export function LeisureDeskPage() {
       }
       // 开不了台（待确认没处理完、只能看）：提示原因，不记作本次已刷，马上再刷照样提示原因（在用的照旧问结束）
       if (!all.some((s) => s.usage?.tagCode === hit.code) && (blocked() || !guardOp())) return false;
+      setReaderMsg({ tone: 'ok', text: `读到手牌 ${hit.code}` });
       void swipe(hit.code);
       return true;
     },
@@ -721,7 +752,18 @@ export function LeisureDeskPage() {
           </div>
           {spaces.length > 0 && (
             <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-1.5 text-[12.5px] text-ink-2" data-testid="leisure-info">
-              <span>{spaces[0]!.pricing ? `${current} ${pricingText(spaces[0]!.pricing, formatYuan)}，不足一个按一个` : `${current}还没有设定计费，结束不收费`}</span>
+              {spaces[0]!.pricing ? (
+                <span>{`${current} ${pricingText(spaces[0]!.pricing, formatYuan)}，不足一个按一个`}</span>
+              ) : (
+                <span className="font-semibold text-ember-deep" data-testid="leisure-unpriced">
+                  {noFeeText(spaces[0]!, canSetup)}
+                  {canSetup && (
+                    <NavLink to="/admin/rooms/rules" className="ml-2 text-pine underline-offset-2 hover:underline" data-testid="leisure-unpriced-link">
+                      去{USAGE_RULES_PLACE}
+                    </NavLink>
+                  )}
+                </span>
+              )}
               <span>
                 在用 <b className="num text-ink">{counts.inUse}</b> · 空闲 <b className="num text-ink">{counts.free}</b>
                 {counts.dirty > 0 && <span className="text-ink-3">（其中待清 {counts.dirty}）</span>}
@@ -781,7 +823,7 @@ export function LeisureDeskPage() {
               no(`选中了刚才那一台：${s.code}`);
             }}
           />
-          {sel && <DetailBox space={sel} room={roomOf.get(sel.id)} now={now} acts={acts} />}
+          {sel && <DetailBox space={sel} room={roomOf.get(sel.id)} now={now} acts={acts} canSetup={canSetup} />}
           <TodayBox list={today} />
           <RulesBox />
         </aside>
@@ -799,6 +841,7 @@ export function LeisureDeskPage() {
               autoFocus
               value={kit.ask ? kit.text : text}
               onChange={(e) => {
+                setReaderMsg(null);
                 if (kit.ask) return onAskInput(e.target.value);
                 setText(e.target.value.slice(0, 40));
               }}
@@ -810,6 +853,7 @@ export function LeisureDeskPage() {
               data-testid="leisure-input"
             />
           </div>
+          <ReaderStatusLine message={readerMsg} className="mt-2 py-1.5" />
           <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="leisure-keys">
             {KEYS.map((k) => (
               <button
@@ -836,6 +880,11 @@ export function LeisureDeskPage() {
                 onResolved={(u) => {
                   resolvedKey.current = waiting.key;
                   refresh(u);
+                  // 结束计时：照当场结束的说法（收了多少、没设计费的提醒挂场次费），只在前面写「核对过了」（#146 审查）
+                  if (waiting.type === 'usage_end' && u.status !== 'cancelled') {
+                    const said = endedSay(u, serverNowMs());
+                    return say(`核对过了：已经生效 · ${said.title}`, said.body, u.spaceId, said.tone);
+                  }
                   say(
                     `${u.spaceCode} 那一笔核对过了：已经生效`,
                     `${u.status === 'open' ? '在用' : u.status === 'cancelled' ? '已撤单' : '已结束'} · 手牌 ${u.tagCode} · 使用单 ${u.usageNo}`,

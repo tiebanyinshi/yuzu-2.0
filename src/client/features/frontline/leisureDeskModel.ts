@@ -3,11 +3,11 @@
  * 刷到的卡在这一页怎么读（共用部件 deskCard.ts 认出一张牌以后，交给哪一步）。
  * 计费照柚子（@shared/usages 的 usageEstimate / blockUsageFee / usageFee），这里只拼给人看的话，不另算一套价。
  */
-import { TAG_CODE_PATTERN } from '@shared/frontdesk';
-import { normalizeCardUid, type TagByCard, type TagCardFound } from '@shared/frontdesk-risk';
+import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
+import { CARD_UID_PATTERN, normalizeCardUid, type TagByCard, type TagCardFound } from '@shared/frontdesk-risk';
 import { formatYuan } from '@shared/money';
 import type { RoomCard } from '@shared/room-center';
-import { blockUsageFee, durationText, usageFee, type UsageBoardSpace, type UsageDetail } from '@shared/usages';
+import { blockUsageFee, durationText, MAX_USAGE_NOTE, usageEstimate, usageFee, usageMinutes, type UsageBoardSpace, type UsageDetail } from '@shared/usages';
 
 export type Space = UsageBoardSpace;
 export type Pricing = NonNullable<UsageDetail['pricing']>;
@@ -87,6 +87,97 @@ export function bookedSoon(room: RoomCard | undefined, now: number): boolean {
   const b = room?.booking;
   if (!b) return false;
   return new Date(b.startsAt).getTime() - now < BOOKED_SOON_MS && new Date(b.endsAt).getTime() > now;
+}
+
+// ───────────── 开台备注、结束那一问（新老页面合并补的，docs/FRONTLINE_MERGE.md：照旧版的开单框、结束框） ─────────────
+
+/** 计费在后台哪里设（照旧版开单框、服务端 USAGE_PRICE_ITEM 的说法） */
+export const USAGE_RULES_PLACE = '后台「客房 → 派对房等」';
+
+/**
+ * 这一类结束时不按时长收钱的原因和去哪设：没设计费的结束不收费；设了计费、但项目停用了或没有价格的（看板上 pricing 为空），
+ * 结束会被服务端拦下（USAGE_PRICE_ITEM），不能写成「不收费」。canSetup：店主（settings.manage）另写「按价目表一键建」
+ */
+export function noFeeText(s: { businessType: string; priced: boolean }, canSetup = false): string {
+  if (s.priced) return `${s.businessType}的计费项目停用了或没有价格，结束会被拦下：请店主到${USAGE_RULES_PLACE}改计费`;
+  return `${s.businessType}还没有设定计费，结束不收费；要按时长收，请店主在${USAGE_RULES_PLACE}设计费项目${canSetup ? '，或点页头「按价目表一键建」' : ''}`;
+}
+
+/** 撤单原因、备注像不像读卡器打进来的（牌号或芯片号：只有字母数字、没有别的字） */
+export const looksLikeScan = (raw: string) => {
+  const t = raw.trim();
+  return TAG_CODE_PATTERN.test(normalizeTagCode(t)) || (/^[0-9A-Za-z:\-\s]+$/.test(t) && /\d/.test(t) && CARD_UID_PATTERN.test(normalizeCardUid(t)));
+};
+
+/** 开台前问的那一句备注（选填，直接回车不写）；这一类结束不按时长收钱的，在这里写清楚去哪设（旧版开单框的提醒） */
+export function noteAsk(t: Space, tag: string, canSetup: boolean) {
+  return {
+    title: `开台 · ${t.code} · 手牌 ${tag}`,
+    prompt: `备注（选填，例如 生日会、等朋友），直接回车不写、开台${t.pricing ? '' : `\n${noFeeText(t, canSetup)}`}`,
+    placeholder: '备注，回车开台',
+    fallback: '',
+  };
+}
+
+/**
+ * 备注能不能用（能用为 null）：最多 MAX_USAGE_NOTE 个字（服务端同样拦）；像刷到的卡号的不当备注（问备注时键盘式读卡器慢慢打进来的）。
+ * 短的数字、时间、带空格的照样能写（「30」「18:30」「8888」「KTV 3」）
+ */
+export function usageNoteProblem(raw: string): string | null {
+  const t = raw.trim();
+  if (t.length > MAX_USAGE_NOTE) return `备注最多 ${MAX_USAGE_NOTE} 字`;
+  if (noteLooksLikeScan(t)) return '这像是刷到的卡号，不是备注';
+  return null;
+}
+
+/**
+ * 备注里只拦读卡器真打得出来的：带字母的牌号（A8071），或 8 位以上的芯片号（12345678、04:A1:B2:C3，可带冒号、横线隔开）。
+ * 撤单原因那种 looksLikeScan 对备注太严：「18:30」「8888」（手机尾号）「VIP2」「KTV 3」旧版都能写，这里也不拦（#146 审查）
+ */
+function noteLooksLikeScan(t: string): boolean {
+  if (/^[A-Za-z]{1,2}\d{1,5}$/.test(t)) return true;
+  if (!/^[0-9A-Za-z]+(?:[:-][0-9A-Za-z]+)*$/.test(t) || !/\d/.test(t)) return false;
+  const uid = normalizeCardUid(t);
+  return uid.length >= 8 && CARD_UID_PATTERN.test(uid);
+}
+
+type EndUsage = Pick<UsageDetail, 'guests' | 'note' | 'tagCode' | 'businessType' | 'priced'>;
+/**
+ * 结束计时那一问：几个人、收费项目、按现在结束怎么算（照旧版结束框）；没设计费的提醒场次费另到收银台挂；有备注的写上。
+ * 返回那一句和「结束」那一项的字
+ */
+export function endAsk(u: EndUsage, p: Pricing | null, minutes: number): { prompt: string; label: string; sub: string } {
+  const note = u.note ? `；备注 ${u.note}` : '';
+  if (p) {
+    const est = usageEstimate(minutes, p);
+    return {
+      prompt: `${u.guests} 人 · ${p.itemName}：${minutes} 分钟：${formulaAt(minutes, p)} = ${formatYuan(est)}，挂到手牌，最后在收银台一起结${note}`,
+      label: `结束，挂到手牌 ${formatYuan(est)}`,
+      sub: `按确认那一刻计时；${billLinesText(p)}`,
+    };
+  }
+  if (u.priced) return { prompt: `${u.guests} 人 · ${durationText(minutes)}：${noFeeText(u)}${note}`, label: '结束', sub: '计费改好以前结束会被拦下' };
+  return {
+    prompt: `${u.guests} 人 · ${durationText(minutes)}：这一类没设计费，结束不收费。场次费等请确认已在收银台挂到手牌 ${u.tagCode} 的账单上${note}`,
+    label: '结束（不收费）',
+    sub: '场次费另到收银台挂',
+  };
+}
+
+/** 结束以后「刚刚」写的：挂了多少；没设计费、没挂钱的提醒场次费到收银台挂（tone warn） */
+export function endedSay(d: UsageDetail, now: number): { title: string; body: string; tone: 'ok' | 'warn' } {
+  if (d.fee) {
+    return {
+      title: `${d.spaceCode} 结束了：${d.fee.chargedMinutes} 分钟 ${formatYuan(d.fee.amount + d.fee.openFee)}，挂到手牌 ${d.tagCode}`,
+      body: `收银台可以接着给手牌 ${d.tagCode} 结账了 · 使用单 ${d.usageNo}`,
+      tone: 'ok',
+    };
+  }
+  return {
+    title: `${d.spaceCode} 结束了：用了 ${durationText(usageMinutes(d, now))}，不收费`,
+    body: `没设计费，没挂钱：场次费等请到收银台挂到手牌 ${d.tagCode} · 使用单 ${d.usageNo}`,
+    tone: 'warn',
+  };
 }
 
 /** 使用单是怎么结束的（今天结束的那一栏） */

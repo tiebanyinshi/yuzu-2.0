@@ -1,5 +1,6 @@
-// 前端线第三波 · 餐厅入口（新版，docs/FRONTLINE_MEALGATE.md）：新地址 /crm/new/mealgate，旧版照旧在 /crm/dining/entry（点单页的「餐厅入口」页签）。
-//   ① 新地址能打开：左边餐段与今天登记的列表、右边一栏、底部整页唯一的输入框与一排键（照 demo）都在；页头「旧版餐厅入口」回原地址；
+// 前端线第三波 · 餐厅入口（新版，docs/FRONTLINE_MEALGATE.md）：8.3.20 起换进餐饮的「餐厅入口」页签 /crm/dining/entry（/crm/new/mealgate 跳过来），
+// 旧版在 /crm/dining/entry-old。
+//   ① 新地址能打开：左边餐段与今天登记的列表、右边一栏、底部整页唯一的输入框与一排键（照 demo）都在；页头「旧版餐厅入口」去 /crm/dining/entry-old；在餐饮页签行下面画、侧栏「新版」一栏不再列；
 //      空桌、排队、F9 写「暂未开放」；别的 F 键提示没有用；敲一样都对不上的有提示；全程没有弹窗；
 //   ② 主流程（会登记、作废，只在门店电脑跑）：两位走查客人连着敲牌号加进这一组 → Enter 一次登记整组 →「刚刚」写 2 位登记了、列表有这两行 →
 //      再敲一位已登记的写「已经登记过了」→ 选中一行 F8 写原因作废（店主有更正权限，直接作废）→ 选中作废的一行写原因、谁、几点；
@@ -20,7 +21,8 @@ import { passPortal } from './portal';
 
 const PASSWORD = process.env.YUZU_DEMO_PASSWORD ?? DEMO_PASSWORD;
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/mealgate';
+// 8.3.20 起换进原页签（docs/FRONTLINE_MERGE.md 第 4 节，餐饮第 1 步）
+const NEW_URL = '/crm/dining/entry';
 const TZ = 'Asia/Shanghai';
 
 const SIZES = [
@@ -169,8 +171,15 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
     if (!isMobile) for (const k of ['登记进餐', 'F8 作废登记', 'F9 叫下一组', '去掉最后一位', '选一行']) await expect(page.getByTestId('mealgate-keys')).toContainText(k);
     await expect(page.getByTestId('mealgate-free-tables')).toContainText('暂未开放');
     await expect(page.getByTestId('mealgate-queue')).toContainText('暂未开放');
-    await expect(page.getByTestId('mealgate-old')).toHaveAttribute('href', '/crm/dining/entry');
-    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-mealgate')).toBeAttached();
+    // 合并时照旧版补的：今天共几条（作废的也算）、读卡器连没连上（共用的 ReaderStatusLine；CI 没有设备服务，店主看得到设备）
+    await expect(page.getByTestId('mealgate-period')).not.toContainText('正在取');
+    await expect(page.getByTestId('mealgate-today-total')).toContainText('今天共');
+    await expect(page.getByTestId('reader-status')).toHaveText(/读卡器已连接|读卡器没连上|读卡器状态看不到/);
+    if ((await page.getByTestId('reader-status').textContent())?.includes('没连上')) await expect(page.getByTestId('reader-line')).toContainText('请手输牌号');
+    await expect(page.getByTestId('mealgate-old')).toHaveAttribute('href', '/crm/dining/entry-old');
+    // 换进了餐饮页签：页签行在、「餐厅入口」亮着；侧栏「新版」一栏不再列
+    await expect(page.getByTestId('dining-tab-entry')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-mealgate')).toHaveCount(0);
 
     await typeEnter(page, 'zz?');
     await expect(page.getByText('没有找到「zz?」')).toBeVisible();
@@ -181,9 +190,9 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版原地址还是旧页面
+    // 旧版在 -old
     await page.getByTestId('mealgate-old').click();
-    await expect(page).toHaveURL(/\/crm\/dining\/entry$/);
+    await expect(page).toHaveURL(/\/crm\/dining\/entry-old$/);
     await expect(page.getByTestId('meal-entry')).toBeVisible();
     await expect(page.getByTestId('mealgate-desk')).toHaveCount(0);
   });
@@ -213,6 +222,16 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
       const rows = await entriesOf(page, visits);
       expect(rows.filter((e) => !e.voided)).toHaveLength(2);
       await expect(page.getByTestId(`mealgate-row-${rows[0]!.id}`)).toContainText('刚刚');
+      // 一位一行写怎么收：含餐的写还剩几餐（演示票种含几餐不固定，只核写法）
+      for (const r of rows) await expect(page.getByTestId('mealgate-recent-lines')).toContainText(r.kind === 'included' ? `${r.tagCode} 含餐折 0（还剩` : `${r.tagCode} 照价 ¥`);
+      // 今天共几条、作废几条：照接口数（别的用例今天也可能登记、作废过，每次现取再比）
+      const totalMatches = async () => {
+        const { entries } = await getJson<{ entries: MealEntryRow[] }>(page, '/api/dining/meal-entries');
+        const v = entries.filter((e) => e.voided).length;
+        const t = (await page.getByTestId('mealgate-today-total').textContent()) ?? '';
+        return t.includes(`今天共 ${entries.length} 条`) && (v ? t.includes(`（作废 ${v}）`) : !t.includes('作废'));
+      };
+      await expect.poll(totalMatches).toBe(true);
 
       // 已登记的再敲：写已经登记过了，不加进这一组
       await typeEnter(page, a);
@@ -231,6 +250,8 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
       await typeEnter(page, 'E2E 刷错了');
       await expect(page.getByTestId('mealgate-recent')).toContainText('登记作废了');
       await expect.poll(async () => (await entriesOf(page, visits)).find((e) => e.id === rowA.id)?.voided).toBe(true);
+      // 作废的照样算在「今天共 n 条」里，另写作废了几条（这一条作废了，至少 1 条）
+      await expect.poll(totalMatches).toBe(true);
       // 选中作废的一行：写作废原因、谁、几点（照 demo）；「这一餐」不再写挂在手牌上
       await page.getByTestId(`mealgate-row-${rowA.id}`).click();
       await expect(page.getByTestId('mealgate-detail-void')).toContainText('E2E 刷错了 · ');
@@ -348,9 +369,14 @@ test.describe('前端线 · 餐厅入口（新版）· 刷卡', () => {
       await expect(group).toContainText(a);
       await expect(input).toHaveValue('');
       await expect(page.getByText(/没有找到「E2EC/)).toHaveCount(0);
+      await expect(page.getByTestId('reader-message')).toHaveText(new RegExp(`读到手牌 ${a}$`));
+      await expect(page.getByTestId('reader-message')).toHaveAttribute('data-tone', 'ok');
       // 同一组再滴：不再读
       await swipe(page, CARD.a);
       await expect(page.getByText(`${a} 本次已刷`).first()).toBeVisible();
+      // 读卡器那一行写最近一次读到的（同旧版牌号框）
+      await expect(page.getByTestId('reader-message')).toContainText('本次已刷');
+      await expect(page.getByTestId('reader-message')).toHaveAttribute('data-tone', 'warn');
       // 慢的读卡器（80 毫秒一个字）：照样加进来
       await swipe(page, CARD.b, 80);
       await expect(group).toContainText(b);
@@ -358,8 +384,12 @@ test.describe('前端线 · 餐厅入口（新版）· 刷卡', () => {
       // 空牌、没绑的：写原因，不加进来
       await swipe(page, CARD.free);
       await expect(page.getByText(`手牌 ${g.spare} 现在没有在店的客人`).first()).toBeVisible();
+      // 读卡器那一行不写成绿的：滴卡时先查牌的状态，空牌直接写原因（没加进这一组）
+      await expect(page.getByTestId('reader-message')).toContainText(`手牌 ${g.spare} 现在没有在店的客人`);
+      await expect(page.getByTestId('reader-message')).not.toHaveAttribute('data-tone', 'ok');
       await swipe(page, CARD.unbound);
       await expect(page.getByText('这张卡没绑手牌').first()).toBeVisible();
+      await expect(page.getByTestId('reader-message')).toContainText('这张卡没绑手牌');
       await expect(page.getByTestId('mealgate-input-label')).toHaveText('这一组 2 位');
       // 读卡器的回车不登记整组：Enter 才登记
       await page.keyboard.press('Enter');

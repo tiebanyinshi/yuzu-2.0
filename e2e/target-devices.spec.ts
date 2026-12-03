@@ -1303,7 +1303,8 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await expectFits(page);
   },
   'dining-limits': async (page) => {
-    await page.goto('/crm/dining/limits');
+    // 8.3.20 起沽清页签是新版：这里看旧版（-old）；新版沽清的尺寸在 frontline-soldout.spec.ts
+    await page.goto('/crm/dining/limits-old');
     await expect(page.getByTestId('limits-group-餐厅 · 餐饮')).toBeVisible();
     await expectFits(page);
     await page.getByTestId('limits-outlet-water').click();
