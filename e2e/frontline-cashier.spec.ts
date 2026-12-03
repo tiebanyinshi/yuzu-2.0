@@ -12,11 +12,14 @@
 //      自己发牌、开班，走完撤销来访、交班，不结账；
 //   ⑥ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，只读）。
 //   ⑦ 8.3.21 换到原地址之前补的（docs/FRONTLINE_MERGE.md）：会员余额与门票跳档、结账记录、找客人、没权限发签赠（只读）；
-//      已结的手牌直接看结账单（接在现金结账那条后面）；会员手牌上发放签赠（会建会员、签赠类型，只在宽度 ≥ 1280 的项目里跑）。
+//      已结的手牌直接看结账单（接在现金结账那条后面）；会员手牌上发放签赠（会建会员、签赠类型，只在宽度 ≥ 1280 的项目里跑）；
+//      第二批：明细行的技师与出菜、结账前提醒（钟单、出菜、客房、计费房间）、备注的经办人与已撤下、没选票种的门票行（只读，接口用改过的固定）；
+//      签赠券的来历（接在发放签赠那条后面）；备注选标签与撤下、转项一次转几项（自己发两张牌，只在宽度 ≥ 1280 的项目里跑）。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan、前台 xiaozhou，密码 yuzu2026；仅独立演示库）。
 // 只读的几条不发牌、不收款：挑一张此刻在店的手牌打开看。完整流程自己发牌、自己结掉；自己开的班结束时交掉，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { KITCHEN_STATUS_LABELS } from '../src/shared/dining';
 import { formatYuan } from '../src/shared/money';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
@@ -457,6 +460,103 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByText('这个账号没有发放签赠的权限')).toBeVisible();
     await expect(page.getByTestId('gift-issue-dialog')).toHaveCount(0);
   });
+
+  test('8.3.21 补（第二批）：明细行写技师、出菜；明细上面列出钟单、没上齐的菜、客房、计费房间（能就地退房、结束使用、勾没上钟的）；备注写经办人、撤下的折起来；没选票种也有门票行（只读，接口用改过的固定）', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    const id = tag!.visit!.id;
+    const code = tag!.code;
+    const at = new Date().toISOString();
+    const fakeLine = (over: Record<string, unknown>) => ({
+      source: 'other',
+      itemId: null,
+      tier: null,
+      unitPrice: 1000,
+      quantity: 1,
+      amount: 1000,
+      status: 'active',
+      postKey: 'e2e',
+      businessDate: at.slice(0, 10),
+      postedById: 1,
+      postedByName: 'E2E',
+      postedAt: at,
+      voidReason: null,
+      voidedByName: null,
+      voidedAt: null,
+      backfill: null,
+      technician: null,
+      kitchen: null,
+      sessionId: null,
+      addonOf: null,
+      ...over,
+    });
+    const remark = (over: Record<string, unknown>) => ({ scope: 'single', visitId: id, tagCode: code, groupNo: null, tag: '', createdById: 1, createdAt: at, removed: null, ...over });
+    // 只改这一页取到的这张手牌：多两行（一行有技师、一行是还在做的菜）、一条客诉备注和一条撤下的、票种去掉
+    await page.route(new RegExp(`/api/frontdesk/visits/${id}$`), async (route) => {
+      const res = await route.fetch();
+      const real = (await res.json()) as { lines: unknown[] } & Record<string, unknown>;
+      await route.fulfill({
+        response: res,
+        json: {
+          ...real,
+          ticket: null,
+          lines: [
+            ...real.lines,
+            fakeLine({ id: 990_101, source: 'therapist', name: 'E2E 推拿', technician: { id: 1, techNo: 'E2E1', name: '测试', callType: 'designated' } }),
+            fakeLine({ id: 990_102, source: 'dining', name: 'E2E 炒饭', kitchen: { status: 'cooking', note: '少辣', orderNo: 'E2E' } }),
+          ],
+          remarks: [
+            remark({ id: 990_201, tag: '客诉', note: 'E2E 嫌水温低', createdByName: 'E2E 前台' }),
+            remark({ id: 990_202, note: 'E2E 写错的一条', createdByName: 'E2E 前台', removed: { byName: 'E2E 经理', at, reason: '内容写错' } }),
+          ],
+        },
+      });
+    });
+    // 结账核对：这张牌要补票种；一张没上钟的钟单、一道还在做的菜、一间住着的客房、一间按时长收费的派对房
+    await page.route(/\/api\/frontdesk\/checkout-preview\?/, async (route) => {
+      const res = await route.fetch();
+      const real = (await res.json()) as { visits: { visitId: number }[] } & Record<string, unknown>;
+      await route.fulfill({
+        response: res,
+        json: {
+          ...real,
+          visits: real.visits.map((x) => (x.visitId === id ? { ...x, needsTicket: true } : x)),
+          sessions: [{ sessionNo: 'E2E-S1', tagCode: code, techNo: 'E2E1', techName: '测试', itemName: 'E2E 推拿', clocks: 1, status: 'waiting' }],
+          dishes: [{ tagCode: code, name: 'E2E 炒饭', quantity: 1, status: 'cooking' }],
+          rooms: [{ stayId: 990_301, tagCode: code, roomNo: 'E2E01', stayNo: 'E2E-ST1' }],
+          usages: [{ usageId: 990_401, usageNo: 'E2E-U1', tagCode: code, spaceCode: 'E2EP', spaceName: 'E2E 派对房', priced: true, minutes: 90, estimate: 12_000 }],
+        },
+      });
+    });
+    await openDesk(page);
+    await openTag(page, code);
+    // 明细行：技师号与点钟、出菜状态与口味备注
+    await expect(page.getByTestId('line-990101-technician')).toContainText('E2E1 号 测试 · 点钟');
+    await expect(page.getByTestId('line-990102-kitchen')).toContainText(`${KITCHEN_STATUS_LABELS.cooking}（少辣）`);
+    // 结账前的提醒：在明细上面，不用进收款也看得到
+    const notices = page.getByTestId('bill-notices');
+    await expect(notices.getByTestId('checkout-sessions')).toContainText('E2E1 号 测试 · E2E 推拿 × 1 · 还没上钟');
+    const confirm = notices.getByTestId('checkout-sessions-confirm');
+    await confirm.check();
+    await expect(confirm).toBeChecked();
+    await expect(notices.getByTestId('checkout-dishes')).toContainText(`E2E 炒饭 × 1 · ${KITCHEN_STATUS_LABELS.cooking}`);
+    await expect(notices.getByTestId('checkout-rooms')).toContainText('客房 E2E01（E2E-ST1）');
+    await expect(notices.getByTestId('checkout-room-close-E2E01')).toBeVisible();
+    await expect(notices.getByTestId('checkout-usages')).toContainText('E2E 派对房');
+    await expect(notices.getByTestId('checkout-usages')).toContainText('房费约 ¥120.00');
+    await expect(notices.getByTestId('checkout-usage-end-E2EP')).toBeVisible();
+    // 备注：标签、内容、谁写的；撤下的不和在用的混在一起，折起来写「已撤下 1 条」
+    const remarks = page.getByTestId('bill-remarks');
+    await expect(page.getByTestId('bill-remark-990201')).toContainText('客诉');
+    await expect(page.getByTestId('bill-remark-990201')).toContainText('E2E 嫌水温低');
+    await expect(page.getByTestId('bill-remark-990201')).toContainText('E2E 前台');
+    await expect(page.getByTestId('bill-remark-990202')).toHaveCount(0);
+    await expect(remarks.getByTestId('bill-remarks-removed')).toContainText('已撤下 1 条');
+    // 没选票种：也有门票这一行；结账区写明是哪张牌、去哪选
+    await expect(page.getByTestId('line-ticket')).toContainText('还没选票种');
+    await expect(page.getByTestId('checkout-area')).toContainText(`有手牌还没选票种（${code}`);
+  });
 });
 
 test.describe('前端线 · 收银台（新版）· 带着地址参数过来与结果待确认', () => {
@@ -709,6 +809,9 @@ test.describe('前端线 · 收银台（新版）· 发放签赠（8.3.21 补）
       await page.keyboard.press('Enter');
       const ask = page.getByTestId('ask-panel');
       await expect(ask).toContainText(`券 · ${giftName}（签赠）`);
+      // 第二批：签赠券的来历（渠道、谁发的、谁授权、事由），同旧版权益里那一行
+      await expect(ask).toContainText('前台 · 发放');
+      await expect(ask).toContainText('授权 张经理 · E2E：前端线收银台签赠');
       await page.keyboard.press('Escape');
       await expect(ask).toHaveCount(0);
     } finally {
@@ -717,6 +820,121 @@ test.describe('前端线 · 收银台（新版）· 发放签赠（8.3.21 补）
         const res = await page.request.get(`/api/frontdesk/visits/${visitId}`);
         const left = res.ok() ? ((await res.json()) as { status: string }) : null;
         if (left?.status === 'open') await page.request.post(`/api/frontdesk/visits/${visitId}/cancel`, { data: { reason: 'E2E：前端线收银台签赠收尾' } });
+      }
+    }
+  });
+});
+
+
+test.describe('前端线 · 收银台（新版）· 备注、转项（8.3.21 补）', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、记备注、转项的流程只在门店电脑尺寸执行一次');
+  test.setTimeout(120_000);
+
+  test('「/」敲 bz 记备注选「客诉」标签、「/」敲 cxbz 撤下（折起来写「已撤下 1 条」）；「/」敲 zx 选「一次转几项」打开转项框，勾两项转到另一张牌', async ({ page }) => {
+    await login(page, 'linlan');
+    const visitIds: number[] = [];
+    try {
+      // 准备（接口）：两张空牌（从八分之五处挑相邻的两张，和别的用例挑的都不撞）各发一位散客，A 挂两笔
+      const free = (await boardTags(page))
+        .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit)
+        .map((t) => t.code)
+        .sort();
+      const at = Math.floor((free.length * 5) / 8);
+      const [a, b] = [free[at], free[at + 1]];
+      expect(a && b, '有两张空闲的男宾普通柜').toBeTruthy();
+      const types = await getJson<{ id: number; isDefault: boolean; active: boolean }[]>(page, '/api/frontdesk/ticket-types');
+      const ticket = types.find((t) => t.isDefault && t.active);
+      const checkin = async (code: string, label: string) => {
+        const r = await postJson<{ visits: { id: number }[] }>(page, '/api/frontdesk/checkins', {
+          clientKey: randomUUID(),
+          guests: [{ tagCode: code, zone: 'male', guestLabel: label, ...(ticket ? { ticketTypeId: ticket.id } : {}) }],
+        });
+        visitIds.push(r.visits[0]!.id);
+        return r.visits[0]!.id;
+      };
+      const aId = await checkin(a!, 'E2E 前端线转项 A');
+      const bId = await checkin(b!, 'E2E 前端线转项 B');
+      await postJson(page, `/api/frontdesk/visits/${aId}/charges`, {
+        clientKey: randomUUID(),
+        customLines: [
+          { name: 'E2E 转项一', amount: 1000 },
+          { name: 'E2E 转项二', amount: 2000 },
+        ],
+        expectedTotal: 3000,
+      });
+
+      await openDesk(page);
+      await openTag(page, a!);
+      const ask = page.getByTestId('ask-panel');
+
+      // 备注：先问带什么标签（数据字典「前台备注的标签」），再敲内容回车
+      await page.keyboard.press('/');
+      await page.keyboard.type('bz', { delay: HAND_DELAY });
+      await expect(page.getByTestId('cmd-matches')).toContainText('备注');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('带什么标签');
+      await ask.getByRole('button', { name: /客诉/ }).click();
+      await expect(ask).toContainText('写一句备注');
+      await page.keyboard.type('E2E 嫌水温低', { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('bill-remarks')).toContainText('E2E 嫌水温低');
+      const withRemark = await getJson<{ remarks: { id: number; tag: string; note: string; removed: unknown }[] }>(page, `/api/frontdesk/visits/${aId}`);
+      const mine = withRemark.remarks.find((r) => r.note === 'E2E 嫌水温低');
+      expect(mine?.tag).toBe('客诉');
+      await expect(page.getByTestId(`bill-remark-${mine!.id}`)).toContainText('客诉');
+
+      // 撤下备注：选那一条 → 选原因；撤下的照旧留着，折起来
+      await page.keyboard.press('/');
+      await page.keyboard.type('cxbz', { delay: HAND_DELAY });
+      await expect(page.getByTestId('cmd-matches')).toContainText('撤下备注');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('撤下哪一条');
+      await ask.getByRole('button', { name: /E2E 嫌水温低/ }).click();
+      await expect(ask).toContainText('原因是');
+      await ask.getByRole('button', { name: /内容写错/ }).click();
+      await expect(page.getByTestId(`bill-remark-${mine!.id}`)).toHaveCount(0);
+      await expect(page.getByTestId('bill-remarks-removed')).toContainText('已撤下 1 条');
+      const removed = await getJson<{ remarks: { id: number; removed: { reason: string } | null }[] }>(page, `/api/frontdesk/visits/${aId}`);
+      expect(removed.remarks.find((r) => r.id === mine!.id)?.removed?.reason).toBe('内容写错');
+
+      // 转项：两项都能转，先问转几项；选「一次转几项」打开柚子原来的转项框，勾两项、填 B、选原因
+      await page.keyboard.press('/');
+      await page.keyboard.type('zx', { delay: HAND_DELAY });
+      await expect(page.getByTestId('cmd-matches')).toContainText('转项');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('转几项');
+      await ask.getByRole('button', { name: /一次转几项/ }).click();
+      const dialog = page.getByRole('dialog').filter({ has: page.getByTestId('move-lines') });
+      await expect(dialog).toBeVisible();
+      const lines = (await getJson<{ lines: { id: number; name: string; status: string }[] }>(page, `/api/frontdesk/visits/${aId}`)).lines.filter((l) => l.status === 'active');
+      expect(lines).toHaveLength(2);
+      for (const l of lines) await dialog.getByTestId(`move-line-${l.id}`).check();
+      await dialog.getByTestId('move-to-tag').fill(b!);
+      await expect(dialog.getByTestId('move-target')).toContainText('在店');
+      await dialog.getByRole('button', { name: '挂错手牌' }).click();
+      await expect(dialog.getByTestId('move-summary')).toContainText('转 2 项');
+      await dialog.getByTestId('move-submit').click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByText('转好了')).toBeVisible();
+
+      // 库里：A 上两项都退了，B 上有同样的两项
+      const after = await getJson<{ lines: { status: string }[] }>(page, `/api/frontdesk/visits/${aId}`);
+      expect(after.lines.every((l) => l.status === 'voided')).toBe(true);
+      const onB = await getJson<{ lines: { name: string; status: string }[] }>(page, `/api/frontdesk/visits/${bId}`);
+      expect(
+        onB.lines
+          .filter((l) => l.status === 'active')
+          .map((l) => l.name)
+          .sort(),
+      ).toEqual(['E2E 转项一', 'E2E 转项二']);
+    } finally {
+      // 收尾：退明细、撤销来访（不结账、不碰钱箱）
+      for (const id of visitIds) {
+        const res = await page.request.get(`/api/frontdesk/visits/${id}`);
+        const left = res.ok() ? ((await res.json()) as { status: string; lines: { id: number; status: string }[] }) : null;
+        if (left?.status !== 'open') continue;
+        for (const l of left.lines.filter((x) => x.status === 'active')) await page.request.post(`/api/frontdesk/lines/${l.id}/void`, { data: { reason: 'E2E：前端线转项收尾' } });
+        await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：前端线转项收尾' } });
       }
     }
   });

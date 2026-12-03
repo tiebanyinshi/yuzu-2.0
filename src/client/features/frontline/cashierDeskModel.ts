@@ -4,7 +4,8 @@
  */
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod, type CheckoutPreview, type CheckoutSummary, type CouponPlatform } from '@shared/checkout';
 import { allocateCountCards } from '@shared/count-cards';
-import { tagBlockedText, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
+import { tagBlockedText, TAG_SERVICE_LABELS, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
+import type { VisitRemark } from '@shared/frontdesk-remarks';
 import type { GiftMemberOption } from '@shared/gifts';
 import { overstayOf } from '@shared/frontdesk-risk';
 import type { ServiceItem } from '@shared/types';
@@ -41,6 +42,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'merge', name: '并单', key: '', st: 'ok' },
   { id: 'remove', name: '移除手牌', key: '', st: 'ok' },
   { id: 'note', name: '备注', key: '', st: 'ok' },
+  { id: 'unnote', name: '撤下备注', key: '', st: 'ok' },
   { id: 'swap', name: '换手牌', key: '', st: 'ok' },
   { id: 'move', name: '转项', key: '', st: 'ok' },
   { id: 'ticket', name: '改票种', key: '', st: 'ok' },
@@ -342,4 +344,32 @@ export function giftMemberOf(v: Pick<VisitDetail, 'member' | 'memberGrade'>): Gi
   const m = v.member;
   if (!m) return null;
   return { id: m.id, memberNo: m.memberNo, name: m.name, phone: m.phone, grade: v.memberGrade?.grade ?? 0, usable: m.status === 'active' };
+}
+
+/** 签赠券的来历（同旧版收银台权益里那一行）：渠道 · 发放人 · 授权人 · 事由；缺的那一项不出空段 */
+export const giftOriginText = (g: { channel: string; issuerName?: string | null; authorizerName?: string | null; reason?: string | null }) =>
+  [g.channel, g.issuerName ? `发放 ${g.issuerName}` : '', g.authorizerName ? `授权 ${g.authorizerName}` : '', g.reason ?? ''].filter(Boolean).join(' · ');
+
+/**
+ * 这一行明细这个账号此刻能不能作废、转走（规矩同旧版的作废与转单，以服务端为准）：
+ * 有「前台更正」的随时可以；别的只能动自己在规定分钟内挂的（按服务器时间）
+ */
+export function lineFixable(line: Pick<BillLine, 'postedById' | 'postedAt'>, o: { staffId: number; now: number; selfMinutes: number; canCorrect: boolean }): boolean {
+  if (o.canCorrect) return true;
+  return line.postedById === o.staffId && (o.now - Date.parse(line.postedAt)) / 60_000 <= o.selfMinutes;
+}
+
+/** 转项转哪几行：选中的这一行，加上挂在它上面、还没退的加料（加料跟着主菜走，不能单独转） */
+export const moveSetOf = (line: BillLine, lines: readonly BillLine[]): BillLine[] => [line, ...lines.filter((l) => l.status === 'active' && l.addonOf === line.id)];
+
+/** 撤下备注：这个账号能撤哪几条（同旧版：没撤下的、自己写的，或有「前台更正」） */
+export const removableRemarks = (remarks: readonly VisitRemark[], staffId: number, canCorrect: boolean): VisitRemark[] =>
+  remarks.filter((r) => !r.removed && (canCorrect || r.createdById === staffId));
+
+/**
+ * 备注的操作编号（同旧版备注板）：没收到结果时原样再记一次（同一张牌、同范围、同标签、同内容）沿用上次的编号，服务端只记一条；
+ * 内容变了就换新编号。记成功以后由调用方清掉
+ */
+export function remarkKeyFor(prev: { sig: string; key: string } | null, sig: string, fresh: () => string): { sig: string; key: string } {
+  return prev && prev.sig === sig ? prev : { sig, key: fresh() };
 }

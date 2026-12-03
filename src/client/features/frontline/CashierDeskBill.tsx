@@ -6,10 +6,13 @@ import { CircleCheck, ReceiptText, UserRound } from 'lucide-react';
 import { minutesText } from '@shared/benefits';
 import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutDetail, type CheckoutPreview, type CheckoutSummary, type MemberDiscountOption } from '@shared/checkout';
 import type { CheckoutCouponOption } from '@shared/coupons';
+import { backfillText } from '@shared/backfill';
+import { KITCHEN_STATUS_LABELS } from '@shared/dining';
 import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail } from '@shared/frontdesk';
 import { sortedVisitIds } from '@shared/grants';
 import { rateLabel } from '@shared/line-discount';
 import { maskPhone } from '@shared/labels';
+import { technicianText } from '@shared/technicians';
 import { formatYuan } from '@shared/money';
 import { TAG_DEPOSIT_METHOD_LABELS, type TagDeposit } from '@shared/tag-deposit';
 import { api } from '../../lib/api';
@@ -24,8 +27,10 @@ import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
 import type { useBackfill } from '../frontdesk/backfill';
 import { LineOpStrip, type LineOp } from './CashierLineOps';
-import { TICKET_LINE, TRAIL_LABELS, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
-import { CheckoutReceipt } from '../frontdesk/CheckoutReceipt';
+import { giftOriginText, TICKET_LINE, TRAIL_LABELS, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
+import { BillPerks } from '../frontdesk/desk';
+import { CashierDeskNotices } from './CashierDeskNotices';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
@@ -65,6 +70,8 @@ export function CashierDeskBill({
   finish,
   waitingNos,
   unstartedOk,
+  setUnstartedOk,
+  refreshTeam,
   showRows,
   pay,
   backfill,
@@ -133,6 +140,9 @@ export function CashierDeskBill({
   finish: (detail: CheckoutDetail) => void;
   waitingNos: string[];
   unstartedOk: string;
+  setUnstartedOk: (x: string) => void;
+  /** 刷新这一组的手牌并重新核对（退完房、结束使用以后） */
+  refreshTeam: (ids: number[]) => void;
   showRows: boolean;
   pay: ReturnType<typeof usePayRows>;
   backfill: ReturnType<typeof useBackfill>;
@@ -284,6 +294,14 @@ export function CashierDeskBill({
           <p className="text-[13px] text-ink-2">
             手牌 {result.bills.map((b) => b.tagCode ?? b.tableName).join('、')} 已释放，实收 <Money cents={result.totalAmount} size="key" />
           </p>
+          {result.perks.length > 0 && (
+            // 这一单用了的优惠与赠送（同旧版结账单上的那一块）
+            <div className="w-full max-w-[420px] space-y-1.5 rounded-[12px] border border-line bg-paper-2 px-4 py-2.5 text-left text-[13px]" data-testid="checkout-done-perks">
+              {result.perks.map((k) => (
+                <PerkRow key={k.paymentId} perk={k} />
+              ))}
+            </div>
+          )}
           <div className="mt-2 flex flex-wrap justify-center gap-2">
             <PrintButton path={`/print/checkout/${result.id}`} size="lg" testId="checkout-print">
               打印结账单
@@ -395,8 +413,8 @@ export function CashierDeskBill({
               <ShiftGate action="结账" />
               <PendingPanel op={op} onResolved={finish} />
               {waitingNos.length > 0 && (
-                <Notice tone="warning" title={`还有 ${waitingNos.length} 张钟单没上钟`}>
-                  {unstartedOk === waitingNos.join(',') ? '已确认，再按一次回车收款。' : '确认收款时会一起撤掉；按回车先确认一次。'}
+                <Notice tone="warning" title={`还有 ${waitingNos.length} 张钟单没上钟：按已做完收费、记技师钟数`}>
+                  {unstartedOk === waitingNos.join(',') ? '已确认，再按一次回车收款。' : '客人确实做完了：在明细上面的提醒里勾上，或按回车先确认一次；客人没做的先到钟房取消派钟。'}
                 </Notice>
               )}
               {(showRows || (pay.rows.length > 0 && !pay.ok)) && (
@@ -467,17 +485,67 @@ export function CashierDeskBill({
             )}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto" data-testid="bill-lines">
-            {v.remarks.some((r) => !r.removed) && (
-              <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line bg-paper-2 px-5 py-2 text-[12.5px]" data-testid="bill-remarks">
-                {v.remarks
-                  .filter((r) => !r.removed)
-                  .map((r) => (
-                    <span key={r.id}>
-                      <span className="font-bold text-ember-deep">{r.scope === 'group' ? '同组备注' : '备注'}</span>
-                      {r.tag && <span className="ml-1 rounded-sm bg-clay-soft px-1 font-bold text-clay">{r.tag}</span>} {r.note} <span className="text-ink-3">（{r.createdByName}）</span>
-                    </span>
-                  ))}
+            {/* 结账前的提醒：钟单、出菜、客房、房间使用单（能就地退房、结束使用、确认没上钟的） */}
+            {open && p && <CashierDeskNotices p={p} unstartedOk={unstartedOk} setUnstartedOk={setUnstartedOk} locked={op.locked} onRoomDone={() => refreshTeam([v.id])} />}
+            {/* 已结的手牌：这张结账单用了的优惠与赠送（柚子原来的那一块，没用就不画） */}
+            {!open && v.checkout && (
+              <div className="px-5 pb-3">
+                <BillPerks visit={v} preview={undefined} loading={false} />
               </div>
+            )}
+            {v.remarks.length > 0 && (
+              <div className="border-b border-line bg-paper-2 px-5 py-2 text-[12.5px]" data-testid="bill-remarks">
+                <div className="flex flex-wrap gap-x-4 gap-y-1">
+                  {v.remarks
+                    .filter((r) => !r.removed)
+                    .map((r) => (
+                      <span key={r.id} data-testid={`bill-remark-${r.id}`}>
+                        <span className="font-bold text-ember-deep">{r.scope === 'group' ? '同组备注' : '备注'}</span>
+                        {r.tag && <span className="ml-1 rounded-sm bg-clay-soft px-1 font-bold text-clay">{r.tag}</span>} {r.note}{' '}
+                        <span className="num text-ink-3">
+                          （{r.createdByName} {formatTime(r.createdAt)}）
+                        </span>
+                      </span>
+                    ))}
+                </div>
+                {v.remarks.some((r) => r.removed) && (
+                  // 撤下的照旧留着（同旧版备注板，折起来、划掉显示）
+                  <details className="mt-1 text-[12px] text-ink-3" data-testid="bill-remarks-removed">
+                    <summary className="cursor-pointer font-semibold">已撤下 {v.remarks.filter((r) => r.removed).length} 条（留痕）</summary>
+                    <ul className="mt-1 space-y-0.5">
+                      {v.remarks
+                        .filter((r) => r.removed)
+                        .map((r) => (
+                          <li key={r.id}>
+                            <span className="line-through">
+                              {r.tag ? `${r.tag} · ` : ''}
+                              {r.note}
+                            </span>{' '}
+                            · {r.createdByName} 写，{r.removed!.byName} {formatTime(r.removed!.at)} 撤下：{r.removed!.reason}
+                          </li>
+                        ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            )}
+            {!v.ticket && open && (
+              // 还没选票种（老牌、接待时没选）：也有门票这一行，选中按 → 选票种（改票种从发卡台挪到了这里）
+              <button
+                type="button"
+                disabled={!canEdit}
+                onClick={() => (ticketSel ? onTicket() : pickLine(TICKET_LINE))}
+                aria-pressed={ticketSel}
+                data-line-row
+                data-testid="line-ticket"
+                className={cn('flex w-full items-center gap-3 border-b border-line px-5 py-2.5 text-left', ticketSel && canEdit && 'bg-pine-tint')}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[14px] font-semibold text-clay">门票 · 还没选票种</span>
+                  <span className="block truncate text-[12px] text-ink-3">结账前要选上 · 选中按 → 选票种（或敲 /改票种）</span>
+                </span>
+                <span className="w-[104px] shrink-0 text-right text-[13.5px] text-ink-3">待选</span>
+              </button>
             )}
             {v.ticket && (
               // 门票（照 demo）：能用 ↑↓ 选中；选中再点或按 → 是改票种；打折、赠送、改价、退项会提示改用改票种或整单优惠
@@ -540,6 +608,10 @@ export function CashierDeskBill({
                           : l.discount
                             ? ` · ${l.discount.reason || '没写原因'}（${l.discount.approvedByName ?? l.discount.byName}）`
                             : ''}
+                        {/* 同旧版明细行：哪位技师（点钟 / 轮钟）、菜出到哪一步、按纸质单补录的 */}
+                        {l.technician && <span data-testid={`line-${l.id}-technician`}>{` · ${technicianText(l.technician)}`}</span>}
+                        {l.kitchen && <span data-testid={`line-${l.id}-kitchen`}>{` · ${KITCHEN_STATUS_LABELS[l.kitchen.status]}${l.kitchen.note ? `（${l.kitchen.note}）` : ''}`}</span>}
+                        {l.backfill && ` · ${backfillText(l.backfill)}`}
                       </span>
                     </span>
                     <span className="num w-[44px] shrink-0 text-right text-[13.5px]">×{l.quantity}</span>
@@ -607,7 +679,8 @@ export function CashierDeskBill({
               {perkCoupon && (
                 <div className="mt-1 flex items-center gap-3 text-[13.5px]">
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">券</span> · {perkCoupon.templateName} <span className="text-[12px] text-ink-3">用了券就不打会员折扣</span>
+                    <span className="font-semibold">券</span> · {perkCoupon.templateName}{' '}
+                    <span className="text-[12px] text-ink-3">{perkCoupon.gift ? `签赠 · ${giftOriginText(perkCoupon.gift)} · ` : ''}用了券就不打会员折扣</span>
                   </span>
                   <Money cents={-perkCoupon.amount} signed className="font-semibold" />
                   <Button variant="secondary" size="sm" disabled={paying} onClick={() => setPerk(null)}>
