@@ -193,9 +193,10 @@ test.describe('视口冒烟', () => {
     if (!tech.rules.enabled) expect((await page.request.put('/api/admin/technicians/rules', { data: { enabled: true } })).ok()).toBe(true);
     if (!dining.rules.enabled) expect((await page.request.put('/api/admin/dining/rules', { data: { enabled: true } })).ok()).toBe(true);
     try {
+      // 8.3.23 起点单、厨房出品是新版（店主 2026-12-03 QM10）
       await page.goto('/crm/dining');
-      await expect(page.getByTestId('dining-order')).toBeVisible();
-      await expect(page.getByTestId('dining-cart')).toBeVisible();
+      await expect(page.getByTestId('order-desk')).toBeVisible();
+      await expect(page.getByTestId('order-cart')).toBeVisible();
       await expectFits(page);
       if (!isMobile) {
         const nav = page.getByRole('navigation', { name: '主导航' });
@@ -203,7 +204,7 @@ test.describe('视口冒烟', () => {
         await expectNavRoomForTwoLineTag(nav);
       }
       await page.getByTestId('dining-tab-kitchen').click();
-      await expect(page.getByTestId('kitchen')).toBeVisible();
+      await expect(page.getByTestId('kitchen-desk')).toBeVisible();
       await expectFits(page);
       // 沽清（8.3.20 起是新版，8.3.22 删了旧版）的尺寸在 frontline-soldout.spec.ts
       // 第二步：桌台页（桌台格子）

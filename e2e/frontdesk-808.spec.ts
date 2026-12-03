@@ -1,6 +1,6 @@
 // 8.0.8 前台整改的浏览器验收（docs/FRONTDESK_V808.md）：
-//   · 餐饮（A05、B02、B06）：桌台点单下架时点单页只有手牌；服务员退小额的菜写原因直接退，大额的请值班经理当场授权（弹窗里看得到菜名、金额与原因）
-//     → 「退菜记录」写明怎么批的 →「台账」按分类筛；
+//   · 餐饮（B02、B06）：服务员退小额的菜写原因直接退，大额的请值班经理当场授权（接口）→ 「退菜记录」写明怎么批的 →「台账」按分类筛；
+//     旧版点单页上的那几步（桌台点单下架只剩手牌 A05、退菜与授权的对话框、改单的回复丢了）8.3.23 随旧版删了（店主 2026-12-03 QM10）；
 //   · 客房（B04、B07）：改房态先确认「从哪到哪」、可写备注 → 撤回上一次修改 →「房间详情」里有两条房态记录（撤回过的标出来）；
 //   · 后台新建项目（A01）：名称或分类含「护理」默认「需要技师」，手动改过的按选的保存（拦下保存请求，不写演示库）；
 //   · 钟房停牌（B01）：回复丢了以后对话框里「结果待确认」，查回是已停牌；复牌也在对话框里确认。
@@ -97,7 +97,7 @@ test.describe('8.0.8 前台整改', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改规则的流程只在门店电脑尺寸执行一次');
   test.setTimeout(240_000);
 
-  test('餐饮：桌台点单下架只剩手牌；小额直接退、大额请值班经理当场授权；退菜记录写明怎么批的；台账按分类筛（A05、B02、B06）', async ({ page }) => {
+  test('餐饮：小额直接退、大额请值班经理当场授权；退菜记录写明怎么批的；台账按分类筛（B02、B06）', async ({ page }) => {
     const JUICE = { name: 'E2E 808 鲜榨橙汁', category: 'E2E 808 饮品', price: 2800 };
     const SEAFOOD = { name: 'E2E 808 海鲜拼盘', category: 'E2E 808 热菜', price: 16800 };
     const STATION = 'E2E 808 厨房';
@@ -135,62 +135,22 @@ test.describe('8.0.8 前台整改', () => {
       });
       await relogin(page, 'xiaozhou');
 
-      // ① 点单页：桌台点单下架，只有手牌下单
-      await page.goto('/crm/dining/order');
-      await expect(page.getByTestId('dining-tag-only')).toBeVisible();
-      await page.getByTestId('dining-tag').fill(guest.tag);
-      await page.getByTestId('dining-find').click();
-      await expect(page.getByTestId('dining-guest')).toContainText(LABEL);
-      const pending = page.getByTestId('dining-pending');
-
-      // ② ¥28 的果汁：小额，写原因直接退
-      await pending.getByTestId(`dining-pending-${JUICE.name}`).getByRole('button', { name: '退菜' }).click();
-      const v1 = page.getByRole('dialog').filter({ hasText: `退菜 · ${JUICE.name}` });
-      await expect(v1.getByTestId('dish-void-tier')).toContainText('小额');
-      await v1.locator('#reason-text').fill('E2E 客人点错了');
-      // 8.1.15（块 B2）：退菜时选责任岗位
-      await v1.getByTestId('dish-void-blame-waiter').click();
-      await v1.getByTestId('dish-void-confirm').click();
-      await expect(page.getByText(`${JUICE.name} 已退`)).toBeVisible();
-
-      // ③ ¥168 的海鲜：要值班经理当场授权，授权弹窗里看得到菜名、金额与原因
-      await pending.getByTestId(`dining-pending-${SEAFOOD.name}`).getByRole('button', { name: '退菜' }).click();
-      const v2 = page.getByRole('dialog').filter({ hasText: `退菜 · ${SEAFOOD.name}` });
-      await expect(v2.getByTestId('dish-void-tier')).toContainText('请值班经理及以上当场授权');
-      await expect(v2.getByTestId('dish-void-confirm')).toHaveCount(0);
-      await v2.locator('#reason-text').fill('E2E 等太久不要了');
-      await v2.getByTestId('dish-void-blame-kitchen').click();
-      await v2.getByTestId('dish-void-authorize').click();
-      const auth = page.getByRole('dialog').filter({ hasText: '当场授权 · 退菜（超过小额上限）' });
-      await expect(auth).toContainText(SEAFOOD.name);
-      await expect(auth).toContainText('金额 ¥168.00');
-      await expect(auth).toContainText('原因：E2E 等太久不要了');
-      await auth.getByLabel('授权人手机号').fill('zhangjl');
-      await auth.getByLabel('授权人密码').fill(PASSWORD);
-      await auth.getByTestId('authorize-submit').click();
-      await expect(page.getByText(`${SEAFOOD.name} 已退`)).toBeVisible();
-      await expect(pending.locator(`[data-testid="dining-pending-${SEAFOOD.name}"]`)).toHaveCount(0);
-
-      // ③b 改单：服务端已经退掉、回复丢了（Codex 审查 b4a83d9）——再点一次就完成，菜放回购物车，不会卡在「已作废」
-      await send(page, 'post', '/api/dining/orders', { clientKey: randomUUID(), visitId: guest.visitId, lines: [{ itemId: juiceId, quantity: 1 }], expectedTotal: JUICE.price });
-      await page.getByTestId('dining-find').click();
-      const again = pending.getByTestId(`dining-pending-${JUICE.name}`);
-      await again.getByRole('button', { name: '改', exact: true }).click();
-      const v3 = page.getByRole('dialog').filter({ hasText: `改单 · ${JUICE.name}` });
-      await v3.getByTestId('dish-void-blame-guest').click();
-      await page.route(
-        '**/api/frontdesk/lines/*/void',
-        async (route) => {
-          await route.fetch();
-          await route.abort('failed');
-        },
-        { times: 1 },
-      );
-      await v3.getByTestId('dish-void-confirm').click();
-      await expect(v3).toContainText('可能已经生效');
-      await v3.getByTestId('dish-void-confirm').click();
-      await expect(page.getByText(`${JUICE.name} 已退，放回了购物车`)).toBeVisible();
-      await expect(page.getByTestId('dining-cart')).toContainText(JUICE.name);
+      // ①–③ 退菜的对话框、当场授权原来在旧版点单页上，8.3.23 随旧版删了（店主 2026-12-03 QM10）；新版点单、平板上菜的退菜见
+      //    frontline-order / frontline-tablet.spec.ts。这里服务员照同样的接口退：¥28 的果汁小额直接退；¥168 的海鲜不带授权退不了，
+      //    值班经理当场授权（授权写着这一行、金额与原因）以后退掉
+      const lines0 = (await getJson<{ lines: { id: number; name: string; amount: number; status: string }[] }>(page, `/api/frontdesk/visits/${guest.visitId}`)).lines;
+      const lineOf = (name: string) => lines0.find((l) => l.name === name && l.status === 'active')!;
+      await send(page, 'post', `/api/frontdesk/lines/${lineOf(JUICE.name).id}/void`, { reason: 'E2E 客人点错了', blame: 'waiter' });
+      const sea = lineOf(SEAFOOD.name);
+      const denied = await page.request.post(`/api/frontdesk/lines/${sea.id}/void`, { data: { reason: 'E2E 等太久不要了', blame: 'kitchen' } });
+      expect(denied.ok(), await denied.text()).toBe(false);
+      const grant = await send<{ grantId: string }>(page, 'post', '/api/auth/authorize', {
+        username: 'zhangjl',
+        password: PASSWORD,
+        purpose: 'line_void',
+        scope: { lineId: sea.id, amount: sea.amount, name: SEAFOOD.name, reason: 'E2E 等太久不要了' },
+      });
+      await send(page, 'post', `/api/frontdesk/lines/${sea.id}/void`, { reason: 'E2E 等太久不要了', blame: 'kitchen', grantId: grant.grantId });
 
       // ④ 退菜（8.1.15 起在台账里按「退菜」看）：两条，分别是「小额直接退」「当场授权（张经理）」
       //    （8.1.37：台账按部门收窄，店员看不到，换店主看）

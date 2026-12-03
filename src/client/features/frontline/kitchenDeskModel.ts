@@ -358,7 +358,7 @@ export function currentOf(board: KitchenBoard, kind: DeskRow['kind'], id: number
 
 // ───────────── 这台屏看哪个档口（照旧版：只记在这台设备上） ─────────────
 
-/** 与旧版厨房屏同一个键（KitchenTab.tsx）：新旧两版在同一台屏上看的是同一个档口；总控、「全部档口」不存这个键（旧版打开是它的「全部档口」） */
+/** 沿用旧版厨房屏的键（旧版 8.3.23 删了，QM9、QM10）：换版前这台屏选过的档口照旧打开；总控、「全部档口」不存这个键 */
 export const STATION_PREF = 'yuzu.kitchen.station';
 /** 新版的「全部档口」另记一个键（8.3.23）：记着的档口优先，没有档口时有它是「全部档口」，都没有是总控 */
 const EVERY_PREF = 'yuzu.frontline.kitchen.every';

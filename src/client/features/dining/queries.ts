@@ -5,7 +5,6 @@ import { useServerNow as useServerNowAt } from '../../lib/serverClock';
 
 export const menuKey = ['dining', 'menu'] as const;
 export const kitchenKey = ['dining', 'kitchen'] as const;
-export const guestKey = (tag: string | null) => ['dining', 'guest', tag?.toUpperCase() ?? null] as const;
 /** 桌台（第二步）：看板、开台详情与结账核对都在 ['dining', 'tables'] 下，下单、退菜、结账后一起刷新 */
 export const tablesKey = ['dining', 'tables'] as const;
 export const tableSessionKey = (id: number | null) => ['dining', 'tables', 'session', id] as const;

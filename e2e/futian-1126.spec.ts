@@ -1,8 +1,9 @@
 // 福田店整改（2026-11-26《福田店餐饮与房态中心整改需求文档》，docs/FUTIAN_1126.md）浏览器验收：
-//   批次 1：CY-03 点单页右侧边栏能滚、「下单」一直看得到；FT-01 点房间直接弹出「详情与动作」（没有右侧详情栏）；
+//   批次 1：FT-01 点房间直接弹出「详情与动作」（没有右侧详情栏）；
 //           FT-05 筛选类别（区域页签）在房态选项（统计卡）上面；FT-08 右键设置房态（待清 → 空闲），房间历史里有记录。
-//   CY-02（已点菜品）在 e2e/dining.spec.ts 里核对（那条用例自己建档口与菜）。
-//   批次 2：FT-02 输编号即选、默认不平铺；FT-07 括单；FT-06 限时换技师；FT-09 限时撤房（回空闲）；FT-19 补单；后台房态中心规则；CY-01 同组汇总。
+//   点单页的 CY-01 同组汇总、CY-02 已点菜品、CY-03 侧边栏能滚是在旧版点单上测的，8.3.23 随旧版删了（店主 2026-12-03 QM10；
+//   同组汇总的接口见 tests/futian-1126.test.ts，新版点单的下单按钮在屏幕里见 frontline-order.spec.ts 的三台目标设备）。
+//   批次 2：FT-02 输编号即选、默认不平铺；FT-07 括单；FT-06 限时换技师；FT-09 限时撤房（回空闲）；FT-19 补单；后台房态中心规则。
 //   批次 3：FT-03 过夜客人先开房、再在详情里拍照补传留宿确认单（待补传 → 已上传 1 张）；FT-04 退房后待清的卡片标「留宿」；
 //           FT-13 康美部员工登录只看房态与手牌号（没有项目、技师、金额，详情里没有历史与动作）。
 //   批次 4：FT-15 后台建分区、把床位归进去；FT-16 大厅开单两张床位一次提交（性别是客人性别）；FT-12 下钟床位即空；FT-14 同一间房加项目；
@@ -53,7 +54,7 @@ async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string
   return (await res.json()) as T;
 }
 
-/** CY-03 用的 8 道菜（都在一个水吧档口上，直接能点） */
+/** 批次 4 用的 8 道饮品（都在一个水吧档口上，直接能点；原来也给 CY-03 用） */
 const DRINKS = Array.from({ length: 8 }, (_, i) => ({ name: `E2E 福田饮品 ${i + 1}`, category: 'E2E 福田', price: 1000 + i * 100 }));
 const DRINK_STATION = 'E2E 福田水吧';
 
@@ -216,37 +217,6 @@ test.describe('福田店整改 2026-11-26', () => {
     expect(history.rows.some((r) => /待清/.test(r.label))).toBe(true);
   });
 
-  test('批次 1：CY-03 点单页选了很多菜，侧边栏能往下翻、「下单」一直在屏幕里', async ({ page }) => {
-    await login(page, 'linlan');
-    await ensureDrinks(page);
-    const board = await getJson<{ tags: (BoardTag & { id: number })[] }>(page, '/api/frontdesk/board');
-    const tag = board.tags.filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit).reverse()[0]!.code;
-    await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 福田点单' }] });
-    await page.goto('/crm/dining');
-    await page.getByTestId('dining-tag').fill(tag);
-    await page.getByTestId('dining-find').click();
-    await expect(page.getByTestId('dining-guest')).toContainText('E2E 福田点单');
-    await page.getByTestId('dining-outlet-water').click();
-    for (const d of DRINKS) await page.getByTestId(`dining-dish-${d.name}`).click();
-    const added = await page.locator('[data-testid^="dining-line-"]').count();
-    expect(added).toBe(DRINKS.length);
-    const submit = page.getByTestId('dining-submit');
-    const inView = async () => {
-      const b = await submit.boundingBox();
-      const vh = page.viewportSize()!.height;
-      return !!b && b.y >= 0 && b.y + b.height <= vh;
-    };
-    expect(await inView(), '选了很多菜，「下单」照样在屏幕里').toBe(true);
-    // 侧边栏自己能滚到底（最后一行菜看得到）
-    const sidebar = page.getByTestId('dining-sidebar');
-    expect(await sidebar.evaluate((el) => getComputedStyle(el).overflowY)).toBe('auto');
-    await page.locator('[data-testid^="dining-line-"]').last().scrollIntoViewIfNeeded();
-    await expect(page.locator('[data-testid^="dining-line-"]').last()).toBeInViewport();
-    expect(await inView(), '翻到最后一行，「下单」照样在屏幕里').toBe(true);
-    await page.getByTestId('dining-cart-clear').click();
-    await send(page, 'put', '/api/admin/dining/rules', { enabled: false });
-  });
-
   test('批次 2：FT-02 输编号即选；FT-07 括单；FT-06 换技师；FT-09 撤房；FT-19 补单；后台规则', async ({ page }) => {
     await login(page, 'linlan');
     await setTagCheck(page, false);
@@ -344,28 +314,6 @@ test.describe('福田店整改 2026-11-26', () => {
     const history = await getJson<{ rows: { kind: string | null; text: string }[] }>(page, `/api/room-center/rooms/${(await cardOf(page, R1)).spaceId}/history`);
     expect(history.rows.some((r) => r.kind === 'backfill' && r.text.includes('SG-1126'))).toBe(true);
     expect(history.rows.some((r) => r.kind === 'revoke')).toBe(true);
-  });
-
-  test('批次 2：CY-01 同组客人的点单一屏汇总（单价、份数、合计）', async ({ page }) => {
-    await login(page, 'linlan');
-    await ensureDrinks(page);
-    const [a, b] = await checkin(page, ['E2E 同组甲', 'E2E 同组乙']);
-    const menu = (await getJson<{ items: { id: number; name: string; price: number }[] }>(page, '/api/catalog')).items;
-    const d1 = menu.find((i) => i.name === DRINKS[0]!.name)!;
-    await send(page, 'post', '/api/dining/orders', { clientKey: randomUUID(), visitId: a!.visitId, lines: [{ itemId: d1.id, quantity: 2 }], expectedTotal: d1.price * 2 });
-    await send(page, 'post', '/api/dining/orders', { clientKey: randomUUID(), visitId: b!.visitId, lines: [{ itemId: d1.id, quantity: 1 }], expectedTotal: d1.price });
-    await page.goto('/crm/dining');
-    await page.getByTestId('dining-tag').fill(a!.tag);
-    await page.getByTestId('dining-find').click();
-    await expect(page.getByTestId('dining-guest')).toContainText('E2E 同组甲');
-    await page.getByTestId('dining-group-open').click();
-    const grp = page.getByTestId('dining-group');
-    await expect(grp.getByTestId(`dining-group-${a!.tag}`)).toContainText('×2');
-    await expect(grp.getByTestId(`dining-group-${b!.tag}`)).toContainText('×1');
-    await expect(grp.getByTestId('dining-group-total')).toContainText('3');
-    await expect(grp.getByTestId('dining-group-total')).toContainText(((d1.price * 3) / 100).toFixed(2));
-    await page.keyboard.press('Escape');
-    await send(page, 'put', '/api/admin/dining/rules', { enabled: false });
   });
 
   test('批次 3：FT-03 留宿确认单补传；FT-04 待清卡片标留宿；FT-13 康美部只看房态与手牌号', async ({ page }) => {

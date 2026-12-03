@@ -2,6 +2,8 @@
 
 这一页是前端线（规矩见 [`FRONTLINE.md`](FRONTLINE.md)）按「收银员工作台」demo 的「下单」页整页重做的点单：左上是菜单，右上是这一单，左下是整页唯一的输入框和一排 F 键，右下是「就地问一句」的位置。手牌号、桌号、房号、搜菜都在同一个框里敲，选做法、退菜、看点菜单都就地做，不弹对话框。只换页面：菜单、下单、退菜的接口和规则照旧是柚子那一套。
 
+- 8.3.23 起换到原地址、旧版删了（店主 2026-12-03 QM9、QM10），`/crm/dining/order-old` 跳回原地址。
+- **8.3.23 起在餐饮的「点单」页签**（`FRONTLINE_MERGE.md` 第 4 节，餐饮第 3 步）：新版在原地址 `/crm/dining/order`（餐饮的页签行下面画，侧栏点「餐饮」落到这里），`/crm/new/order` 跳过来，查询参数照带（`table`、`tag`、`room`）；侧栏「新版」一栏不再列，页头没有「旧版下单」和那一排去餐饮其他几页的按钮（用上面的页签行），餐饮页签行没有「点单（新版）」。顶部横幅桌台点单的「去处理」带 `?table=` 到原地址（登记表 `resumeOnNew`），挂账点单照旧在收银台处理、选到那位客人时这一页也接得住。没有点单权限的账号落到它能用的第一个页签（物资经办是厨房出品）。下面两条是换过去以前的样子。
 - **地址**：新版 `/crm/new/order`。入口有两处，都是有点单权限才显示：侧栏最下面「新版」一栏的「点单（新版）」；旧版餐饮页（`/crm/dining`）页签那一行最右边的「点单（新版）」。没有点单权限的账号直接打开新地址，会被带回 `/crm/dining`。
 - 旧版在原地址 `/crm/dining/order`（「餐饮」里的点单页签），一点没动；新版页头的「旧版下单」点回去。
 - **对照的版本**：8.3.0，基于 main@e0e23a33。
@@ -241,6 +243,8 @@
 
 ## 7. 换到原地址之前要核对的
 
+8.3.23 换了（店主 2026-12-03 QM9、QM10：不留旧版）。下面四条换的时候这样落：① 登记表 `diningTabs.ts` 的 `order` 标了 `impl: 'new'`、`oldDeleted`、`resumeOnNew`，横幅桌台点单的「去处理」到 `/crm/dining/order?table=`；② 入口就是餐饮的「点单」页签，侧栏「新版」一栏、餐饮页签行的「点单（新版）」都去掉了，侧栏「餐饮」标成当前；③ 没有点单权限的落到能用的第一个页签，不来回跳（浏览器用例 `frontline-order` 第 3 条）；④ `frontlinePaths.ts` 的 `FRONTLINE_PATHS.order` 是原地址，页头的「旧版下单」去掉了。旧版 `OrderTab.tsx` 和只给它用的部件（`OrderedDishes.tsx`、选做法弹窗、开价弹窗、三个大入口）删了；新版还在用的（做法、规格的取法，出品口与客人参数，`PartTicketsLine`）留着。下面是换以前写的。
+
 [`FRONTLINE.md`](FRONTLINE.md) 第 5 节第 2 步：新版换到 `/crm/dining/order` 之前，别的页面跳过来带的参数新版要认得。旧版认三个地址参数（`src/client/features/dining/OrderTab.tsx`；`DiningPage.tsx` 只从地址里取是哪个页签），新版三个都认（`OrderDeskPage.tsx`）：
 
 | 参数                | 旧版拿它做什么                    | 谁带着它跳过来                                                                                                           | 新版                                                          |
@@ -278,5 +282,7 @@
 | `bill_post`（挂账点单）                                                      | `dining/OrderTab.tsx:178`（`useFrontdeskOp`）、`:414`（下单）、`:702`（`PendingPanel`）                             | `frontline/OrderDeskPage.tsx:172`（`useFrontdeskOp`，同样按来访认）、`:733`（下单，地址和内容同旧版）、`:1353`（`PendingPanel`）                                       |
 | `table_post`（桌台点单）                                                     | `OrderTab.tsx:178`、`:187–210`（带 `table` 进来、桌台点单下架也处理那一笔）、`:225–228`（处理完回手牌点单）、`:702` | `OrderDeskPage.tsx:172`（按开台号认）、`:187–188`（`tablePending`，同一份本机记录）、`:953`（`recoverTable`：已结账、没开启也选好这一桌）、`:963`（地址参数）、`:1353` |
 | `table_open`、`table_state`、`table_merge`、`table_checkout`、`table_return` | `TablesTab.tsx:458`、`TableActions.tsx:39`、`TableCheckoutDialog.tsx:67`、`ReturnTableDialog.tsx:37`                | 留在桌台（第 4 步换）                                                                                                                                                  |
+
+8.3.23 起旧版 `OrderTab.tsx` 删了，上表「旧版在哪」一列是删以前的位置；本机记录照旧是同一份，换版以前留下的待确认照样接得上。
 
 没补的：常用口味的那一排不能在后台改（旧版也是写死的）；记着的菜篮只在这一个浏览器标签页里，换设备、换标签页不跟着走。

@@ -1,5 +1,7 @@
-// 前端线第三波 · 后厨出品（新版，docs/FRONTLINE_KITCHEN.md）：新地址 /crm/new/kitchen，旧版照旧在 /crm/dining/kitchen（厨房出品）。
-//   ① 新地址能打开：左边档口屏、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版厨房出品」回原地址；侧栏「新版」一栏有「后厨出品」；
+// 前端线第三波 · 后厨出品（新版，docs/FRONTLINE_KITCHEN.md）：8.3.23 起换进餐饮的「厨房出品」页签 /crm/dining/kitchen（/crm/new/kitchen 跳过来），
+// 旧版删了（店主 2026-12-03 QM9、QM10），/crm/dining/kitchen-old 跳回原地址。
+//   ① 原地址能打开：左边档口屏、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」、-old 与 /crm/new/kitchen 跳回原地址；
+//      在餐饮页签行下面画、侧栏「新版」一栏不再列；
 //      页签里没有只出水吧饮品的档口；敲对不上的有提示；F4 提示在这一页没有用；没有弹窗；
 //   ② 主流程（会下单、开始做、做好，只在门店电脑跑）：自己的档口与菜，接待一位客人点一道 → 进这个档口 → Enter 开始做 → Enter 做好 →
 //      F7 撤回最近一步（回到在做）→ F7 再撤（回到待做）→ Alt+2 传菜口里这张手牌一格（齐了 0 / 1）→ 要划菜时再做好、服务员划了菜，F7 不撤「已上」；
@@ -20,7 +22,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/kitchen';
+const NEW_URL = '/crm/dining/kitchen';
 const STATION = 'E2E前端线后厨档';
 const DISH = { name: 'E2E前端线后厨菜', category: 'E2E 前端线', price: 2600 };
 
@@ -170,7 +172,7 @@ async function openStation(page: Page, name: string) {
 }
 
 test.describe('前端线 · 后厨出品（新版）', () => {
-  test('新地址能打开：三块都在、一排键、页头回旧版、侧栏有入口；水吧不在档口屏；对不上的有提示', async ({ page }) => {
+  test('原地址能打开：三块都在、一排键、页头没有旧版、-old 跳回原地址；水吧不在档口屏；对不上的有提示', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     const desk = page.getByTestId('kitchen-desk');
@@ -180,8 +182,10 @@ test.describe('前端线 · 后厨出品（新版）', () => {
     await expect(page.getByTestId('kitchen-recent')).toContainText('还没有操作');
     await expect(desk.locator('input')).toHaveCount(1);
     await expect(page.getByTestId('kitchen-input')).toBeFocused();
-    await expect(page.getByTestId('kitchen-old')).toHaveAttribute('href', '/crm/dining/kitchen');
-    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-kitchen')).toBeAttached();
+    await expect(page.getByTestId('kitchen-old')).toHaveCount(0);
+    // 换进了餐饮页签：页签行在、「厨房出品」亮着；侧栏「新版」一栏不再列
+    await expect(page.getByTestId('dining-tab-kitchen')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-kitchen')).toHaveCount(0);
     // 演示数据里「演示水吧」只挂水吧的饮品：不在档口屏（需求方第 9 条 A）
     await expect(page.getByTestId('kitchen-tabs')).toContainText('总控');
     await expect(page.getByTestId('kitchen-tabs')).toContainText('设置');
@@ -198,11 +202,13 @@ test.describe('前端线 · 后厨出品（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版原地址还是旧页面
-    await page.getByTestId('kitchen-old').click();
-    await expect(page).toHaveURL(/\/crm\/dining\/kitchen$/);
-    await expect(page.getByTestId('kitchen')).toBeVisible();
-    await expect(page.getByTestId('kitchen-desk')).toHaveCount(0);
+    // 8.3.23 起旧版删了（QM10）：-old（书签、站内通知里还有）与原来的新地址都跳回原地址，查询参数照带
+    await page.goto(`${NEW_URL}-old?x=1`);
+    await expect(page).toHaveURL(new RegExp(`${NEW_URL}\\?x=1$`));
+    await expect(page.getByTestId('kitchen-desk')).toBeVisible();
+    await page.goto('/crm/new/kitchen');
+    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
+    await expect(page.getByTestId('kitchen-desk')).toBeVisible();
   });
 
   test('主流程：进档口 → Enter 开始做 → Enter 做好 → F7 撤回两步 → 传菜口一张手牌一格 → 服务员划了菜 F7 不撤', async ({ page }, testInfo) => {
