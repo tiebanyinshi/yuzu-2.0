@@ -1,5 +1,6 @@
-// 前端线第三波 · 餐厅入口（新版，docs/FRONTLINE_MEALGATE.md）：新地址 /crm/new/mealgate，旧版照旧在 /crm/dining/entry（点单页的「餐厅入口」页签）。
-//   ① 新地址能打开：左边餐段与今天登记的列表、右边一栏、底部整页唯一的输入框与一排键（照 demo）都在；页头「旧版餐厅入口」回原地址；
+// 前端线第三波 · 餐厅入口（新版，docs/FRONTLINE_MEALGATE.md）：8.3.20 起换进餐饮的「餐厅入口」页签 /crm/dining/entry（/crm/new/mealgate 跳过来），
+// 旧版在 /crm/dining/entry-old。
+//   ① 新地址能打开：左边餐段与今天登记的列表、右边一栏、底部整页唯一的输入框与一排键（照 demo）都在；页头「旧版餐厅入口」去 /crm/dining/entry-old；在餐饮页签行下面画、侧栏「新版」一栏不再列；
 //      空桌、排队、F9 写「暂未开放」；别的 F 键提示没有用；敲一样都对不上的有提示；全程没有弹窗；
 //   ② 主流程（会登记、作废，只在门店电脑跑）：两位走查客人连着敲牌号加进这一组 → Enter 一次登记整组 →「刚刚」写 2 位登记了、列表有这两行 →
 //      再敲一位已登记的写「已经登记过了」→ 选中一行 F8 写原因作废（店主有更正权限，直接作废）→ 选中作废的一行写原因、谁、几点；
@@ -20,7 +21,8 @@ import { passPortal } from './portal';
 
 const PASSWORD = process.env.YUZU_DEMO_PASSWORD ?? DEMO_PASSWORD;
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/mealgate';
+// 8.3.20 起换进原页签（docs/FRONTLINE_MERGE.md 第 4 节，餐饮第 1 步）
+const NEW_URL = '/crm/dining/entry';
 const TZ = 'Asia/Shanghai';
 
 const SIZES = [
@@ -174,8 +176,10 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
     await expect(page.getByTestId('mealgate-today-total')).toContainText('今天共');
     await expect(page.getByTestId('reader-status')).toHaveText(/读卡器已连接|读卡器没连上|读卡器状态看不到/);
     if ((await page.getByTestId('reader-status').textContent())?.includes('没连上')) await expect(page.getByTestId('reader-line')).toContainText('请手输牌号');
-    await expect(page.getByTestId('mealgate-old')).toHaveAttribute('href', '/crm/dining/entry');
-    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-mealgate')).toBeAttached();
+    await expect(page.getByTestId('mealgate-old')).toHaveAttribute('href', '/crm/dining/entry-old');
+    // 换进了餐饮页签：页签行在、「餐厅入口」亮着；侧栏「新版」一栏不再列
+    await expect(page.getByTestId('dining-tab-entry')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-mealgate')).toHaveCount(0);
 
     await typeEnter(page, 'zz?');
     await expect(page.getByText('没有找到「zz?」')).toBeVisible();
@@ -186,9 +190,9 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版原地址还是旧页面
+    // 旧版在 -old
     await page.getByTestId('mealgate-old').click();
-    await expect(page).toHaveURL(/\/crm\/dining\/entry$/);
+    await expect(page).toHaveURL(/\/crm\/dining\/entry-old$/);
     await expect(page.getByTestId('meal-entry')).toBeVisible();
     await expect(page.getByTestId('mealgate-desk')).toHaveCount(0);
   });

@@ -171,7 +171,7 @@ describe('吧台新单高亮、F5 直接做好、全店今日', () => {
     for (const state of ['done', 'served', 'gone'] as const) expect(ticketFresh({ state, createdAt: ago(1000) }, NOW)).toBe(false);
   });
 
-  it('F5：待制作的一单直接做好（等叫的不动）；制作中的照空格；做好了的照空格（已取餐）', () => {
+  it('F5：待制作的一单直接做好（等叫的不动）；制作中的照空格；做好了的不取餐，写原因', () => {
     const held = cup({ orderNo: 'F1', hold: true });
     const a = cup({ orderNo: 'F1' });
     const b = cup({ orderNo: 'F1' });
@@ -180,7 +180,8 @@ describe('吧台新单高亮、F5 直接做好、全店今日', () => {
     const d = cup({ orderNo: 'F2' });
     expect(finishPlan(one([c, d]))).toEqual({ action: 'done', cups: [c, d] });
     const e = cup({ orderNo: 'F3', status: 'done' });
-    expect(finishPlan(one([e]))).toEqual({ action: 'serve', cups: [e] });
+    expect(finishPlan(one([e]))).toEqual({ reason: '已经做好了；客人取走按空格（已取餐）' });
+    expect(finishPlan(one([cup({ orderNo: 'F5', hold: true }), cup({ orderNo: 'F5', status: 'done' })]))).toEqual({ reason: '已经做好了；客人取走按空格（已取餐）' });
     expect(finishPlan(one([cup({ orderNo: 'F4', hold: true })]))).toEqual({ reason: '都在等叫' });
   });
 

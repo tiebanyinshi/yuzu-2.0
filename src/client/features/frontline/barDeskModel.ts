@@ -250,10 +250,12 @@ export const ticketFresh = (t: { state: TicketState; createdAt: string }, now: n
 export const todayLine = (t: KitchenBoard['today']) =>
   `全店今日 ${t.orders} 单 · ${t.dishes} 份 · 已上 ${t.served} · 退 ${t.cancelled}${t.avgMinutes !== null ? ` · 平均 ${t.avgMinutes} 分钟出餐` : ''}`;
 
-/** F5 直接做好（照旧版「待做」栏的「出餐」）：待制作的一单跳过开始做，没等叫的几杯一起做好；别的照空格 */
+/** F5 直接做好（照旧版「待做」栏的「出餐」）：待制作的一单跳过开始做，没等叫的几杯一起做好；制作中的照空格；做好了的不取餐（那是空格） */
 export function finishPlan(t: BarTicket): ReturnType<typeof advancePlan> {
   const plan = advancePlan(t);
-  if (!('action' in plan) || plan.action !== 'start') return plan;
+  if (!('action' in plan)) return plan;
+  if (plan.action === 'serve') return { reason: '已经做好了；客人取走按空格（已取餐）' };
+  if (plan.action !== 'start') return plan;
   return { action: 'done', cups: t.live.filter((k) => (k.status === 'queued' && !k.hold) || k.status === 'cooking') };
 }
 
