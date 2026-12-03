@@ -1,5 +1,5 @@
 /**
- * 8.3.24 桌台新版照旧版补的右栏几块（docs/FRONTLINE_TABLES.md 第 7 节）：挂账中的单、点菜单小票、拼台的几张单。
+ * 8.3.25 桌台新版照旧版补的右栏几块（docs/FRONTLINE_TABLES.md 第 7 节）：挂账中的单、点菜单小票、拼台的几张单。
  * 只管显示；点一下等于选它（动作都在 TableDeskPage、tableDeskMore 里，按键做）。不弹窗：小票放在右栏，Esc 关掉。
  */
 import { useState } from 'react';

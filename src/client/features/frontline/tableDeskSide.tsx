@@ -96,7 +96,7 @@ export function TableTile({
   );
 }
 
-/** 分区标题：几桌在用、几人、待上几份、消费，空闲、待清台、维修各几桌（8.3.24 照旧版分区卡片），以及这一区怎么结账 */
+/** 分区标题：几桌在用、几人、待上几份、消费，空闲、待清台、维修各几桌（8.3.25 照旧版分区卡片），以及这一区怎么结账 */
 export function ZoneHead({ label, area, stats }: { label: string; area: string; stats: ZoneStats }) {
   return (
     <h3 className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[14px] font-bold" data-testid={`tables-zone-head-${label}`}>

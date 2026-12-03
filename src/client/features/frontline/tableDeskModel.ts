@@ -77,7 +77,7 @@ export interface ZoneStats {
   guests: number;
   pending: number;
   amount: number;
-  /** 8.3.24（照旧版分区卡片）：没在用餐的桌里空闲、待清台、维修中各几桌 */
+  /** 8.3.25（照旧版分区卡片）：没在用餐的桌里空闲、待清台、维修中各几桌 */
   free: number;
   dirty: number;
   fix: number;

@@ -1,5 +1,5 @@
 // 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与换过去的几页（8.3.18 客诉台账、柜况；8.3.19 休闲娱乐、泡池；8.3.20 餐厅入口、沽清、吧台、上菜；
-// 8.3.21 发卡台、收银台；8.3.23 点单、厨房出品；8.3.25 桌台）。换过去的旧版都删了（店主 2026-12-03 QM9、QM10），8.3.25 收掉「原地址-old」那一套：
+// 8.3.21 发卡台、收银台；8.3.24 点单、厨房出品；8.3.25 桌台）。换过去的旧版都删了（店主 2026-12-03 QM9、QM10），8.3.25 收掉「原地址-old」那一套：
 // 不管哪一页，「原地址-old」与 /crm/dining/<页签>-old 都跳回原地址（一条规则，查询参数照带）；房态、钟房还没换，原地址照旧是旧版。
 // /crm/new/* 跳回原地址（站内通知、书签里还有）；餐饮不带页签的落到第一个能用的页签。
 // 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
@@ -33,7 +33,7 @@ test.describe('新老页面合并 · 底座：-old 地址跳回原地址', () =>
       { orig: '/crm/complaints', root: 'complaints-desk' },
       { orig: '/crm/frontdesk', root: 'issue-desk' },
       { orig: '/crm/cashier', root: 'cashier-desk' },
-      // 还没换（原地址是旧版）：-old 也跳回原地址（8.3.24 以前是旧版留在 -old）
+      // 还没换（原地址是旧版）：-old 也跳回原地址（8.3.25 以前是旧版留在 -old）
       { orig: '/crm/room-center', root: 'room-center' },
       { orig: '/crm/clockroom', root: 'clock-dispatch', needs: 'technicians' },
     ];
@@ -105,7 +105,7 @@ test.describe('新老页面合并 · 底座：-old 地址跳回原地址', () =>
       await expect(page).toHaveURL(/\/crm\/dining\/order$/);
       await expect(page.getByTestId('order-desk')).toBeVisible();
 
-      // 8.3.20 餐厅入口、沽清，8.3.23 点单、厨房出品，8.3.25 桌台换成新版、旧版删了；吧台、上菜生来就是新版；取餐叫号不动
+      // 8.3.20 餐厅入口、沽清，8.3.24 点单、厨房出品，8.3.25 桌台换成新版、旧版删了；吧台、上菜生来就是新版；取餐叫号不动
       const views: [string, RegExp, string][] = [
         ['/crm/dining/order', /\/crm\/dining\/order$/, 'order-desk'],
         ['/crm/dining/order-old?x=1', /\/crm\/dining\/order\?x=1$/, 'order-desk'],

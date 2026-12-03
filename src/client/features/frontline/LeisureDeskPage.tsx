@@ -1,5 +1,5 @@
 /**
- * 前端线第三波第 1 组：休闲娱乐新版；8.3.19 起换到原地址 /crm/leisure，8.3.22 旧版删了（docs/FRONTLINE_MERGE.md）。
+ * 前端线第三波第 1 组：休闲娱乐新版；8.3.19 起换到原地址 /crm/leisure，8.3.23 旧版删了（docs/FRONTLINE_MERGE.md）。
  * 照「收银员工作台」demo 的休闲娱乐页整页重做，不弹窗；验收单 docs/FRONTLINE_LEISURE.md，要主线补的 docs/FRONTLINE_LEISURE_API.md。
  *
  * 需求方 2026-12-01 定：

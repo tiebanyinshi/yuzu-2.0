@@ -60,7 +60,7 @@ export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
   cashier: { kind: 'merge', newAt: '/crm/new/cashier', orig: '/crm/cashier', switched: true },
   rooms: { kind: 'merge', newAt: '/crm/new/rooms', orig: '/crm/room-center', switched: false },
   // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节）；
-  // 8.3.22 起新版认得横幅带来的技师「结果待确认」（停牌、复牌、休假、调排位，?resume=technician_state&t=），换过去以后横幅去原地址就是新版
+  // 8.3.23 起新版认得横幅带来的技师「结果待确认」（停牌、复牌、休假、调排位，?resume=technician_state&t=），换过去以后横幅去原地址就是新版
   clockroom: { kind: 'merge', newAt: '/crm/new/clockroom', orig: '/crm/clockroom', switched: false },
   // 8.3.19 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「休闲娱乐」「泡池」）；8.3.22 旧版删了（QM9）
   leisure: { kind: 'merge', newAt: '/crm/new/leisure', orig: '/crm/leisure', switched: true },

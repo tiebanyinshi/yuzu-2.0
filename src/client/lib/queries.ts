@@ -39,7 +39,7 @@ export const memberCodeOf = (q: string): string | null => {
 
 /**
  * 扫到的会员码是哪位会员：yuzu 校验（签名、时间、绑定、会员状态）通过后取这位会员；过期、解绑、没配会员码、冻结时是出错（写明原因）。
- * 查找框（useMembers）和桌台新版 F5 的会员那一问（8.3.24）都用这一个
+ * 查找框（useMembers）和桌台新版 F5 的会员那一问（8.3.25）都用这一个
  */
 export async function memberByCode(code: string): Promise<MemberDetail> {
   const found = await api.get<MpCodeLookup>(`/api/mp-codes/${code}`);

@@ -310,7 +310,7 @@ function mergedRoutes(key: MergeKey, oldPage: ReactNode, newPage: ReactNode): Ro
   ];
 }
 
-/** 换过去、旧版删了的合并页（8.3.22 起，店主 2026-12-03 QM9）：原地址是新版，/crm/new/* 跳回原地址（查询参数照带：站内通知、书签里还有） */
+/** 换过去、旧版删了的合并页（8.3.23 起，店主 2026-12-03 QM9）：原地址是新版，/crm/new/* 跳回原地址（查询参数照带：站内通知、书签里还有） */
 function replacedRoutes(key: MergeKey, newPage: ReactNode): RouteObject[] {
   return mergedRoutes(key, newPage, newPage);
 }
@@ -547,7 +547,7 @@ const router = createBrowserRouter([
       {
         element: <DeskLayout />,
         children: [
-          // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.21 换到原地址，8.3.22 旧版删了
+          // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.21 换到原地址，8.3.23 旧版删了
           ...replacedRoutes('frontdesk', <IssueDeskPage />),
           ...replacedRoutes('cashier', <CashierDeskPage />),
         ],
@@ -569,7 +569,7 @@ const router = createBrowserRouter([
       ...replacedRoutes('pool', <PoolDeskPage />),
       { path: 'new/screens', element: <ScreenDeskPage /> },
       newAtRoute('bar', <BarDeskPage />),
-      // 8.3.23 点单、厨房出品，8.3.25 桌台换进餐饮的原页签、旧版删了（QM9、QM10）：/crm/new/* 跳到页签上（查询参数照带），新版由餐饮页画
+      // 8.3.24 点单、厨房出品，8.3.25 桌台换进餐饮的原页签、旧版删了（QM9、QM10）：/crm/new/* 跳到页签上（查询参数照带），新版由餐饮页画
       { path: 'new/order', element: <KeepQueryNavigate to={FRONTLINE_PATHS.order} /> },
       { path: 'new/kitchen', element: <KeepQueryNavigate to={FRONTLINE_PATHS.kitchen} /> },
       { path: 'new/tables', element: <KeepQueryNavigate to={FRONTLINE_PATHS.tables} /> },

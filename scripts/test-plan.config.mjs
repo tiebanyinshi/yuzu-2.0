@@ -270,7 +270,7 @@ export const AREAS = [
     name: '新老页面合并的地址与权限',
     paths: ['src/client/features/frontline/frontlinePaths.ts', 'src/client/features/dining/diningTabs.ts', 'src/client/components/storeNav.ts', 'src/client/components/StoreRail.tsx'],
     tests: ['tests/old-addresses.test.ts', 'tests/store-nav.test.ts'],
-    // 8.3.23 起点单、后厨出品，8.3.25 起桌台换到餐饮页签下的原地址（QM10）：页签的登记也管着这三页
+    // 8.3.24 起点单、后厨出品，8.3.25 起桌台换到餐饮页签下的原地址（QM10）：页签的登记也管着这三页
     e2e: [
       'e2e/old-addresses.spec.ts',
       'e2e/frontline-frontdesk.spec.ts',
@@ -293,7 +293,7 @@ export const AREAS = [
       'src/shared/emenu.ts',
     ],
     tests: ['tests/dining*.test.ts', 'tests/dish*.test.ts', 'tests/emenu*.test.ts', 'tests/tables-*.test.ts', 'tests/upgrade-dining-*.test.ts', 'tests/upgrade-dishes.test.ts'],
-    // 8.3.23 起旧版点单、厨房出品删了，8.3.25 起旧版桌台删了（QM9、QM10）：餐饮页的点单、后厨出品、桌台是新版的三页
+    // 8.3.24 起旧版点单、厨房出品删了，8.3.25 起旧版桌台删了（QM9、QM10）：餐饮页的点单、后厨出品、桌台是新版的三页
     e2e: ['e2e/dining*.spec.ts', 'e2e/dishes*.spec.ts', 'e2e/emenu*.spec.ts', 'e2e/frontline-order.spec.ts', 'e2e/frontline-kitchen.spec.ts', 'e2e/frontline-tables.spec.ts'],
   },
   {

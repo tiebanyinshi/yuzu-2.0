@@ -1,6 +1,6 @@
 // 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md 第 4、5 节）：页面地址的登记与推导、餐饮页签的登记。把某一格翻过来，地址照规则走。
-// 8.3.22（店主 2026-12-03 QM9）：已在 -old 的 8 页旧版删了；房态、钟房照旧（没换、旧版还在）。
-// 8.3.23（QM10）：点单、厨房出品换进餐饮的原页签、旧版删了。
+// 8.3.23（店主 2026-12-03 QM9）：已在 -old 的 8 页旧版删了；房态、钟房照旧（没换、旧版还在）。
+// 8.3.24（QM10）：点单、厨房出品换进餐饮的原页签、旧版删了。
 // 8.3.25（QM10 第 3 步）：桌台换进原页签、旧版删了；「原地址-old」那一套收掉（oldPerm、oldDeleted、resumeOnNew、侧栏对 -old 的拦截），
 // -old 地址只剩一条规则：去掉 -old 跳回原地址（oldAddressTarget，App.tsx 在登录以前就跳，查询参数照带）。
 import { describe, expect, it } from 'vitest';
@@ -64,13 +64,13 @@ const flip = (key: FrontlineKey): Record<FrontlineKey, FrontlinePage> => {
   return { ...FRONTLINE_PAGES, [key]: { ...p, switched: true } };
 };
 
-describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台，8.3.23 点单、厨房出品，8.3.25 桌台）', () => {
+describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台，8.3.24 点单、厨房出品，8.3.25 桌台）', () => {
   it('推导出来的新版、旧版地址：没换的与原来逐项相同，换了的新版在原地址；旧版都删了，旧版地址记原地址', () => {
     expect(FRONTLINE_PATHS).toEqual(TODAY_FRONT);
     expect(LEGACY_PATHS).toEqual(TODAY_LEGACY);
     // 8.3.18 换过去的：客诉台账、柜况（不用补，QM2）；8.3.19：休闲娱乐、泡池（补齐以后换）；
     // 8.3.20（餐饮第 1 步）：餐厅入口、沽清换进原页签，吧台、平板上菜搬进餐饮的新页签；8.3.21：发卡台、收银台（一起换）；
-    // 8.3.23（餐饮第 2、3 步）：点单、厨房出品换进原页签；8.3.25（餐饮第 4 步）：桌台换进原页签
+    // 8.3.24（餐饮第 2、3 步）：点单、厨房出品换进原页签；8.3.25（餐饮第 4 步）：桌台换进原页签
     expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual([
       'frontdesk',
       'cashier',
@@ -167,7 +167,7 @@ describe('餐饮页签的登记', () => {
       ['ledger', ['dining.ledger', 'ledger.export', 'report.executive']],
       ['dishes', DINING_TABS.find((t) => t.key === 'dishes')!.perms.slice(0, 3)],
     ]);
-    // 新版的：餐厅入口、沽清（8.3.20）、点单、厨房出品（8.3.23）、桌台（8.3.25），上菜、吧台（生来就是新版）；
+    // 新版的：餐厅入口、沽清（8.3.20）、点单、厨房出品（8.3.24）、桌台（8.3.25），上菜、吧台（生来就是新版）；
     // 餐饮页自己画的只剩取餐叫号（D1 不动）、台账、菜品管理
     expect(DINING_TABS.filter((t) => t.impl === 'new').map((t) => t.key)).toEqual(['order', 'entry', 'tables', 'serve', 'kitchen', 'bar', 'limits']);
     expect(diningTabPath('tables')).toBe('/crm/dining/tables');

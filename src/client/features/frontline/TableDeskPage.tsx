@@ -17,7 +17,7 @@
  * 开台、清台、维修、恢复、并台、拆台、结账带操作编号走「结果待确认」（features/frontdesk/pending.tsx）。
  * 认刷卡用新版共用的 deskCard.ts（useDeskCardSwipe）：底部输入框（找手牌在哪桌）、开台「感应主牌」那一问都认，光标在不在框里都认。
  *
- * 8.3.24（餐饮第 4 步，店主 D4/D5、QM10）照旧版桌台页签补齐（docs/FRONTLINE_TABLES.md 第 7 节）：挂账中的单（结账、返台）、
+ * 8.3.25（餐饮第 4 步，店主 D4/D5、QM10）照旧版桌台页签补齐（docs/FRONTLINE_TABLES.md 第 7 节）：挂账中的单（结账、返台）、
  * 待清台的桌返台补低消、结账记录（补打、反结账，柚子的 CheckoutRecordsDialog）、拼台的另一张单、单道菜等叫 / 加急 / 打包、
  * 看小票、合并结账、用券、¥0 结账、低消补足和每桌的服务费 / 房费 / 低消说明、「桌台账单」、待办数；横幅「去处理」带 ?resume=
  * 的五类（开台、结账、改状态、并台、返台）都在右下「结果待确认」里处理（结账、转挂账、返台在 tableDeskPay.ts，F8 在 tableDeskMore.ts）。
@@ -130,7 +130,7 @@ export function TableDeskPage() {
   const shown = zone ? zones.filter((z) => z.key === zone) : zones;
   const visible = shown.flatMap((z) => z.tables);
   const [selId, setSelId] = useState<number | null>(null);
-  /** 选中的是哪张单（8.3.24 照旧版）：桌上的主单（null）、同一张桌拼台的另一张、转挂账的（桌台已空出来，这时不选桌） */
+  /** 选中的是哪张单（8.3.25 照旧版）：桌上的主单（null）、同一张桌拼台的另一张、转挂账的（桌台已空出来，这时不选桌） */
   const [bill, setBill] = useState<BillPick>(null);
   const choose = (id: number | null, b: BillPick = null) => {
     setSelId(id);
@@ -193,7 +193,7 @@ export function TableDeskPage() {
   );
   const [lineCur, setLineCur] = useState(0);
   const cur = lines[Math.min(lineCur, Math.max(0, lines.length - 1))];
-  /** 右栏看哪张单的点菜单小票（8.3.24）；换了桌、换了单就收起 */
+  /** 右栏看哪张单的点菜单小票（8.3.25）；换了桌、换了单就收起 */
   const [receiptFor, setReceiptFor] = useState<number | null>(null);
   useEffect(() => {
     setLineCur(0);
@@ -219,7 +219,7 @@ export function TableDeskPage() {
   };
 
   // ── 结果待确认：这一页桌上（含拼台、挂账的单）的开台、清台 / 维修 / 恢复、并台 / 拆台、结账、返台，有一笔没收到结果就先处理它
-  //    （别的写操作都先不做）；顶上横幅「去处理」带 ?resume= 来的那一笔先处理（D5，8.3.24） ──
+  //    （别的写操作都先不做）；顶上横幅「去处理」带 ?resume= 来的那一笔先处理（D5，8.3.25） ──
   const allPending = useFrontdeskPending();
   const [hint, setHint] = useState<ResumeHint | null>(null);
   const waiting = useMemo(() => pendingOnPage(allPending, tables, parked, hint), [allPending, tables, parked, hint]);
@@ -254,7 +254,7 @@ export function TableDeskPage() {
     staffName,
     pick: (f) => (f.type === 'table_checkout' ? f.checkout : null),
   });
-  // 返台补低消（8.3.24，照旧版 ReturnTableDialog.tsx：对象是那次开台）
+  // 返台补低消（8.3.25，照旧版 ReturnTableDialog.tsx：对象是那次开台）
   const returnOp = useFrontdeskOp<TableSessionDetail>({
     type: 'table_return',
     visitId: null,
@@ -667,7 +667,7 @@ export function TableDeskPage() {
     let memberId = detail?.member?.id ?? s.memberId ?? null;
     let who = '';
     if (payModeOf(t.area) === 'bill') {
-      // 会员码（8.3.24 照旧版 T-M27）：扫码盒扫进来很快，这一问不认刷卡（swipe: 'off'，同收银台记会员那一问），扫的字照常进框
+      // 会员码（8.3.25 照旧版 T-M27）：扫码盒扫进来很快，这一问不认刷卡（swipe: 'off'，同收银台记会员那一问），扫的字照常进框
       const v = await kit.askFor({
         title: `${t.name} · 称呼、会员`,
         prompt: `称呼（王先生）或会员手机号 / 会员号，或扫会员码（结账能用储值）；直接回车${s.memberName ? `保留会员 ${s.memberName}` : s.guestLabel ? `保留「${s.guestLabel}」` : '不登记'}`,
@@ -1026,7 +1026,7 @@ export function TableDeskPage() {
     voided: x.line.status === 'voided',
     gift: x.line.status === 'voided' && (x.line.voidReason ?? '').startsWith('赠送'),
   }));
-  // 拼台的另一张、挂账的单：明细取到以前只有几样（8.3.24）
+  // 拼台的另一张、挂账的单：明细取到以前只有几样（8.3.25）
   const billRough = !!bill && !detail;
   const isShared = !!s && !!host?.session && s.id !== host.session.id;
   const bills = sameTableBills(host);
@@ -1325,7 +1325,7 @@ export function TableDeskPage() {
           setAuth(null);
         }}
       />
-      {/* 结账记录（8.3.24 照旧版）：补打结账单、反结账、退款单，柚子现成的对话框（新版收银台同一个） */}
+      {/* 结账记录（8.3.25 照旧版）：补打结账单、反结账、退款单，柚子现成的对话框（新版收银台同一个） */}
       <CheckoutRecordsDialog
         open={recordsId !== null}
         focusId={recordsId || null}

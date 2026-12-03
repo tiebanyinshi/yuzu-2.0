@@ -2,7 +2,7 @@
  * 前端线第三波：桌台新版里几段长的就地问流程（退菜、赠送、F8 更多里的撤台、拼台、维修、历史）。
  * 页面（TableDeskPage）给上下文，这里只管问一句、调柚子现成的接口、在「刚刚」写结果；页面行数有上限，这一段单独放。
  * 规矩照柚子：退菜分级（小额直接退、经理当场授权）、撤台与维修的原因、预计恢复时间必填。
- * 结账、转挂账、返台补低消在 tableDeskPay.ts，F8 更多列哪几样在 tableDeskMore.ts（8.3.24 照旧版补的，docs/FRONTLINE_TABLES.md 第 7 节）。
+ * 结账、转挂账、返台补低消在 tableDeskPay.ts，F8 更多列哪几样在 tableDeskMore.ts（8.3.25 照旧版补的，docs/FRONTLINE_TABLES.md 第 7 节）。
  */
 import type { CheckoutDetail } from '@shared/checkout';
 import type { DeductionRule } from '@shared/deduction';
@@ -52,13 +52,13 @@ export interface FlowCtx {
   submitOpen: (tableId: number, body: Record<string, unknown>, summary: string) => Promise<TableSessionDetail | null>;
   /** 桌台结账（带操作编号）：tagCodes 是一起结的几桌「桌 A01」 */
   submitCheckout: (sessionId: number, body: Record<string, unknown>, summary: string, amount: number, tagCodes: string[]) => Promise<CheckoutDetail | null>;
-  /** 返台补低消（带操作编号，8.3.24）：那次开台、原来那张桌 */
+  /** 返台补低消（带操作编号，8.3.25）：那次开台、原来那张桌 */
   submitReturn: (sessionId: number, tableName: string, reason: string) => Promise<TableSessionDetail | null>;
   /** 请经理当场授权（柚子的 AuthorizeDialog，这一页唯一的对话框）：授权了给授权编号，取消为 null */
   askAuth: (request: LineVoidGrantRequest, lines: string[]) => Promise<string | null>;
   /** 打开柚子的桌台结账面板（组合收款、优惠、免单、扫码、先开班） */
   openPanel: (sessionId: number) => void;
-  /** 8.3.24：转挂账、还没结的单 */
+  /** 8.3.25：转挂账、还没结的单 */
   parked: readonly ParkedBill[];
   /** 打开柚子的结账记录（补打、反结账）：focusId 直接打开那一张，0 为当天的列表 */
   openRecords: (focusId: number) => void;

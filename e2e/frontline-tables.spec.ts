@@ -31,7 +31,7 @@ const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
 const NEW_URL = '/crm/dining/tables';
 const T1 = 'E2E前端线T1';
 const C1 = 'E2E前端线C1';
-/** 照旧版补的（8.3.24）：合并结账要第二张同一结账方式的桌；低消补足、返台也用它 */
+/** 照旧版补的（8.3.25）：合并结账要第二张同一结账方式的桌；低消补足、返台也用它 */
 const C2 = 'E2E前端线C2';
 /** 主流程专用的菜：不用选做法、规格，按价目计价，不设售卖时段、档口时段，挂专用档口、归餐厅 */
 const DISH = { name: 'E2E前端线桌台炒饭', category: 'E2E 前端线', price: 3800, station: 'E2E 前端线桌台档口' } as const;
@@ -163,7 +163,7 @@ async function setUp(page: Page, ctx: Ctx): Promise<string> {
   const have = (await getJson<TablesAdmin>(page, '/api/admin/dining/tables')).tables;
   for (const [i, d] of DEF.entries()) {
     const t = have.find((x) => x.name === d.name);
-    // 不设低消、不收服务费（8.3.24 起核对结账金额：上次没收拾干净的低消也在这里改回去）
+    // 不设低消、不收服务费（8.3.25 起核对结账金额：上次没收拾干净的低消也在这里改回去）
     const body = { ...d, sortOrder: 9101 + i, active: true, minSpend: 0, serviceFeeBp: 0 };
     if (!t) await send(page, 'post', '/api/admin/dining/tables', body);
     else if (!t.active || t.area !== d.area || t.seats !== d.seats || (t.minSpend ?? 0) !== 0 || t.serviceFeeBp !== 0) await send(page, 'put', `/api/admin/dining/tables/${t.id}`, body);
@@ -501,7 +501,7 @@ test.describe('前端线 · 桌台（新版）· 刷卡', () => {
   });
 });
 
-// ───────────── 8.3.24 照旧版补的（docs/FRONTLINE_TABLES.md 第 7 节） ─────────────
+// ───────────── 8.3.25 照旧版补的（docs/FRONTLINE_TABLES.md 第 7 节） ─────────────
 
 /** 「结果待确认」本机记录（frontdesk/pending.tsx 的 STORAGE_KEY）：只读用例放一笔假的进去，看这一页认不认得 */
 const PENDING_KEY = 'yuzu.frontdeskPending.v1';
@@ -559,7 +559,7 @@ async function more(page: Page, label: RegExp) {
 }
 const pick = (page: Page, label: RegExp) => page.getByTestId('ask-panel').getByRole('button', { name: label }).click();
 
-test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.24）', () => {
+test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.25）', () => {
   test('只读：页头「结账记录」、没选桌按 F8 有结账记录；横幅「去处理」带来的五类结果待确认都认得', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);

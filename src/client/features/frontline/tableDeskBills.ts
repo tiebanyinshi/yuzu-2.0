@@ -1,5 +1,5 @@
 /**
- * 8.3.24 桌台新版照旧版补的（docs/FRONTLINE_TABLES.md 第 7 节）：挂账中的单、拼台的另一张单、横幅「去处理」回到哪一桌、
+ * 8.3.25 桌台新版照旧版补的（docs/FRONTLINE_TABLES.md 第 7 节）：挂账中的单、拼台的另一张单、横幅「去处理」回到哪一桌、
  * 这一页认哪几笔「结果待确认」、单道菜的标记、结账时每桌的服务费 / 房费 / 低消说明、合并结账敲的桌号、券。
  * 纯逻辑（不依赖 React），tests/frontline-tables-merge.test.ts 直接测；接口、请求内容、金额都照旧版（TablesTab.tsx、TableParked.tsx、
  * TableCheckoutDialog.tsx、DishFlags.tsx）。
