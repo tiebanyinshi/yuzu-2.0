@@ -1,4 +1,4 @@
-// 前端线第三波 · 吧台（新版，docs/FRONTLINE_BAR.md）：新地址 /crm/new/bar，旧版照旧在 /crm/dining/pickup（取餐叫号）与厨房出品。
+// 前端线第三波 · 吧台（新版，docs/FRONTLINE_BAR.md）：8.3.20 起是餐饮页签「吧台」/crm/dining/bar（/crm/new/bar 跳过去），旧版照旧在 /crm/dining/pickup（取餐叫号）与厨房出品。
 //   ① 新地址能打开：制作、待取餐两栏、右栏、底部整页唯一的输入框与一排键都在；页头「旧版取餐叫号」回原地址；对不上的有提示；
 //      没选中单按 F7 提示先选；没有弹窗；
 //   ② 主流程（会下单、推进、撤单，只在门店电脑跑；店主自己是经理）：敲手牌号开始点饮 → 点三杯、加急、果吧一份 → 空着回车下单（一杯一行）→
@@ -20,7 +20,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/bar';
+const NEW_URL = '/crm/dining/bar';
 const STATION = 'E2E前端线吧台档';
 const DRINK = { name: 'E2E前端线吧台橙子', slot: 'water:手作饮料', price: 1800 };
 const FRUIT = { name: 'E2E前端线吧台西瓜', slot: 'fruit', price: 2800 };
@@ -231,7 +231,7 @@ async function pickOption(page: Page, text: string) {
 }
 
 test.describe('前端线 · 吧台（新版）', () => {
-  test('新地址能打开：两栏、右栏、一排键、页头回旧版、侧栏有入口；对不上的有提示；没选中按 F7 提示先选', async ({ page }) => {
+  test('新地址能打开：两栏、右栏、一排键、页头回旧版、在餐饮页签行里；对不上的有提示；没选中按 F7 提示先选', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     await expect(page.getByTestId('bar-desk')).toBeVisible();
@@ -244,7 +244,9 @@ test.describe('前端线 · 吧台（新版）', () => {
     await expect(page.getByTestId('bar-keys')).toContainText('打杯贴');
     await expect(page.getByTestId('bar-key-F7')).not.toContainText('暂未开放');
     await expect(page.getByTestId('bar-old')).toHaveAttribute('href', '/crm/dining/pickup');
-    await expect(page.locator('a[href="/crm/new/bar"]').first()).toBeAttached();
+    // 8.3.20 起在餐饮页签行里，侧栏「新版」一栏不再列
+    await expect(page.getByTestId('dining-tab-bar')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-bar')).toHaveCount(0);
     await typeEnter(page, 'zzq');
     await expect(page.getByTestId('bar-list-make')).toContainText('没有对得上「zzq」的单');
     await expect(page.getByText('没有对得上「zzq」的单或饮品').first()).toBeVisible();
