@@ -1,4 +1,4 @@
-// 审查档位（店主 2026-12-02，docs/REVIEW.md 第 3 节）：按这次改了什么、改了多少，定 Codex 审查的轮数上限与开发侧自审的力度。
+// 审查档位（店主 2026-12-02，docs/REVIEW.md 第 3 节）：按这次改了什么、改了多少，定 Codex 审查的轮数上限（店主 2026-12-03 起开发侧不再开子代理自审）。
 // 档位看改动本身，不看是谁写的；只能往严里调（PR 加 review:deep 标签或提交信息写 [review deep]），不能往松里调。
 //
 //   node scripts/review-tier.mjs                       本机：相对 origin/main 的改动（交 PR 前看）

@@ -24,7 +24,7 @@
 
 - 写事务、加锁、新的写入路径 → [`docs/LOCKING.md`](docs/LOCKING.md)：总则 + 自己模块那一节
 - 分工、需求来源、分支与 PR、合并、版本标签、评论与报告格式 → [`docs/COLLAB.md`](docs/COLLAB.md)
-- 审查档位与名额、提交前自审、测试瘦身 → [`docs/REVIEW.md`](docs/REVIEW.md)
+- 审查档位与名额、提交前验证、测试瘦身 → [`docs/REVIEW.md`](docs/REVIEW.md)
 - 找命令（演示数据、备份回滚、导入、硬件模拟、每个浏览器用例）→ [`docs/COMMANDS.md`](docs/COMMANDS.md)
 - 功能开关、多门店、公共小工具、页面部件、目标设备、后台与 ERP 的登记处 → [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md)
 - 改了什么先跑哪些用例、CI 怎么排 → [`docs/TESTING.md`](docs/TESTING.md)
@@ -64,7 +64,7 @@
 
 ## Review guidelines
 
-Codex 审查与开发侧自审都照这一节；档位、名额、提交前自审、测试瘦身见 [`docs/REVIEW.md`](docs/REVIEW.md)（店主 2026-12-02）。
+Codex 审查照这一节；开发侧不另开子代理自审（店主 2026-12-03）。档位、名额、提交前验证、测试瘦身见 [`docs/REVIEW.md`](docs/REVIEW.md)（店主 2026-12-02）。
 
 - 每个 PR 的 Codex 审查（含开 PR 时那一次）按档位最多 1 / 2 / 3 轮（快审 / 标准 / 深审），**硬上限 3**；新提交、转草稿、重开都不清零。PR 上的「审查名额」评论写明档位与剩余；复审由作者照它申请，用完不再申请。
 - 只报 P0/P1：账错、串单、越权、数据丢失、重复扣款、违反本文件红线与开发约定（引原文）、编译或类型错误、必错的逻辑。每条写文件与行号、类别、同类还可能在哪。不报风格、lint 能查的、主观建议、没改到的行。

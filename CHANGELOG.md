@@ -8,6 +8,8 @@
 - 收银台换以前补的（`docs/FRONTLINE_CASHIER.md` 第 2.15 节 M-1～M-21）：会员余额与门票跳档提示、结账记录、已结手牌看结账单、找客人、发放签赠、钟房与出菜提醒、就地退房与结束计费房间、明细行的技师与出菜、签赠来历、已结单用了的优惠、一次转几项、备注标签与撤下、押金单号与已退押金、班次跨营业日提醒、退项前的权限提示、补录纸质单、价目试算、前台账务自检。
 - 休闲娱乐：读卡器那一行照餐厅入口改，加进去了才写绿的，被拦下的写原因。
 - 用例：旧版的 42 份浏览器用例改去 `-old`；`e2e/frontline-frontdesk.spec.ts`、`e2e/frontline-cashier.spec.ts` 按原地址打开，补了换页、权限与各补项的断言；`e2e/old-addresses.spec.ts`、`tests/old-addresses.test.ts` 加了这两页。
+- 触屏点按热区：带 `tap` 的元素外扩热区要自己是定位元素；收银台团队手牌的「这次结这张」勾选框、班次跨营业日提醒的关闭键没有，在平板与收银机触屏上盖住了整块（点明细行点到勾选框），这两处和别处同样的 9 处补上 `relative`。
+- 店主 2026-12-03：开发侧不再开子代理自审，审查交给 Codex 审查与安全审查（`docs/REVIEW.md` 第 3、5 节，`AGENTS.md`、`GEMINI.md`、`.claude/skills/yuzu-review` 跟着改）；新老页面合并剩下的分三次做完、旧版直接删不留 `-old`（`docs/PENDING_DECISIONS.md` QM9、QM10，`docs/FRONTLINE_MERGE.md`）。
 - 服务端、迁移、高风险目录：没有动。
 - v8.3.20 的发版记录：`docs/releases/v8.3.20.md`。
 
