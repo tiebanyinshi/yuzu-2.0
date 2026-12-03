@@ -17,7 +17,7 @@
 | CI | GitHub Actions | 静态检查每次跑；运行时用例按改动与风险挑，main 每次合并全量（`docs/TESTING.md` 第 6 节） |
 | Codex 审查 | Codex | 按档位 1 / 2 / 3 轮，只报 P0/P1（第 3、4 节） |
 | 安全审查 | Codex（自动触发） | 不占审查名额；有未决发现不合并，等店主定 |
-| 合并 | 开发会话 / 店主 | 谁合并谁负责：合并后看 main 的全量 CI，弄坏了马上修；`bug修复线` 由主线开发会话或店主合并（不自写自合，见 [`docs/COLLAB.md`](COLLAB.md) 第 4 节） |
+| 合并 | 开发会话 / Codex（bug修复线）/ 店主 | 谁合并谁负责：合并后看 main 的全量 CI，弄坏了马上修；`bug修复线` 由 Codex 自己全流程合并（见 [`docs/COLLAB.md`](COLLAB.md) 第 4 节） |
 | 验收与回退 | 测试会话、Codex 总协调 | 在版本标签上按测试计划验收；部署只用版本标签，出事按 `docs/RELEASE_V800.md` 回滚 |
 
 ## 3. 审查档位（`node scripts/review-tier.mjs`）
