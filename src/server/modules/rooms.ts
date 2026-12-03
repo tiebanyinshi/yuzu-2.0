@@ -48,7 +48,7 @@ import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
-import { assertCanFix, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './frontdesk/common';
+import { assertBillUnlocked, assertCanFix, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './frontdesk/common';
 import { assertVisitWritable } from './frontdesk/index';
 import { loadSettings } from './settings';
 import { lockPaymentShift, openShiftOf } from './shifts';
@@ -1126,6 +1126,8 @@ export async function closeStay(deps: Deps, id: number, raw: unknown, ctx: OpCon
     if (dueAmount !== input.expectedDue) {
       throw conflict('ROOM_DUE_CHANGED', `要补的房费刚刚变为 ${formatYuan(dueAmount)}（可能刚过了退房时间），请核对后重新确认`, { dueAmount });
     }
+    // 8.3.27 结账锁单：要补房费的退房得挂账，锁着的先解锁；不用补的照常退
+    if (dueAmount > 0) assertBillUnlocked(visit);
     // 收、退押金都要锁入住单，锁好后余额不会再变：与员工看到的逐项核对，退的就是员工交给客人的
     const balances = (await depositBalances(tx, [id])).get(id) ?? new Map<PaymentMethod, number>();
     const methods = new Set([...balances.keys(), ...expected.keys()]);

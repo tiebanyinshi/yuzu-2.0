@@ -31,6 +31,7 @@ import { fenceKey, isFenced } from '../../lib/fences';
 import { AppError, badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
 import {
+  assertBillUnlocked,
   assertCanFix,
   assertOpen,
   assertTagIssuable,
@@ -486,6 +487,8 @@ export async function swapTag(deps: Deps, visitId: number, raw: SwapInputData, c
       assertVipAllowed(shortfalls, levels, await loadVipLockerRules(tx), input.vipGrantId);
     }
     if (input.lostFee !== null) {
+      // 8.3.27 结账锁单：丢牌赔偿要挂账，锁着的先解锁（不收赔偿的换牌不改账，照常）
+      assertBillUnlocked(visit, peek.code);
       if (rules.lostTagFeeCents <= 0) throw unprocessable('LOST_FEE_DISABLED', '当前规则不收丢牌赔偿，请取消「收取丢牌赔偿」后重试');
       if (input.lostFee !== rules.lostTagFeeCents) {
         throw conflict('PRICE_CHANGED', `丢牌赔偿刚刚调整为 ${formatYuan(rules.lostTagFeeCents)}，请核对后重新确认`, { fee: rules.lostTagFeeCents });

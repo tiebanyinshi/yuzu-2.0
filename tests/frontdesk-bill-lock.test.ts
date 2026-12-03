@@ -155,6 +155,61 @@ describe('结账锁单', () => {
   });
 });
 
+describe('锁单也拦直接写账的入口（Codex 第 1 轮 P1）', () => {
+  it('退钟、转钟、丢牌赔偿锁着都拒；解锁后照常；不收赔偿的换牌不改账，锁着也能换', async () => {
+    const add = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '锁单足疗', category: '足疗', durationMinutes: 90, price: 12800, technicianRequired: true });
+    const gua = add.body.items.find((i: { name: string }) => i.name === '锁单足疗').id as number;
+    const techs: number[] = [];
+    for (const no of ['71', '72']) {
+      const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'standard' });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      techs.push(r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id);
+    }
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
+    expect((await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/sign-in-all')).status).toBe(200);
+    const a = await enter();
+    const d = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', {
+      clientKey: randomUUID(),
+      visitId: a.id,
+      itemId: gua,
+      technicianId: techs[0],
+      callType: 'designated',
+      quantity: 1,
+      startNow: true,
+      expectedTotal: 12800,
+    });
+    expect(d.status, JSON.stringify(d.body)).toBe(200);
+    const board = (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body as { sessions: { id: number; visitId: number }[] };
+    const sessionId = board.sessions.find((s) => s.visitId === a.id)!.id;
+    expect((await lock([a.id])).status).toBe(200);
+
+    const voided = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${sessionId}/void`, { reason: '客人不做了' });
+    expect(voided.status).toBe(409);
+    expect(code(voided)).toBe('BILL_LOCKED');
+    const moved = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${sessionId}/transfer`, {
+      clientKey: randomUUID(),
+      technicianId: techs[1],
+      callType: 'designated',
+      reason: '客人要换人',
+    });
+    expect(moved.status).toBe(409);
+    expect(code(moved)).toBe('BILL_LOCKED');
+    // 丢牌赔偿要挂账：拒；不收赔偿的换牌照常
+    const fee = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${a.id}/swap`, { clientKey: randomUUID(), toTagCode: 'K030', reason: '手牌丢失', lostFee: 20000, lockOld: true });
+    expect(fee.status).toBe(409);
+    expect(code(fee)).toBe('BILL_LOCKED');
+    expect((await detail(a.id)).bill.amountCents).toBe(12800);
+    const plain = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${a.id}/swap`, { clientKey: randomUUID(), toTagCode: 'K029', reason: '顾客要求换柜' });
+    expect(plain.status, JSON.stringify(plain.body)).toBe(200);
+    expect((await detail(a.id)).billLock).not.toBeNull();
+
+    expect((await unlock([a.id], '客人不做了')).status).toBe(200);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${sessionId}/void`, { reason: '客人不做了' })).status).toBe(200);
+    expect((await detail(a.id)).bill.amountCents).toBe(0);
+    await checks();
+  });
+});
+
 describe('操作记录补齐', () => {
   it('锁牌外出与解锁、收银申请都记进这张手牌的操作记录（按时间排）', async () => {
     const a = await enter();

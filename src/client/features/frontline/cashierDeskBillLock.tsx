@@ -9,7 +9,7 @@ import { Lock } from 'lucide-react';
 import type { BillLock, FrontdeskOpLookup, VisitDetail } from '@shared/frontdesk';
 import { formatTime } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
-import { openPrebill } from '../frontdesk/hotkeys';
+import { prebillUrl, reservePrintWindow } from '../frontdesk/hotkeys';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { useVisitsBatch } from '../frontdesk/queries';
 import type { Ask, Mate } from './cashierDeskModel';
@@ -48,14 +48,28 @@ export function useBillLock(o: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unlockOp.state]);
 
-  /** 锁这几张（已经锁着的跳过）；print = 先打这几张的预打单（F9 打单并锁单） */
+  /**
+   * 锁这几张（已经锁着的跳过）；print = 同时打这几张的预打单（F9 打单并锁单）：
+   * 按键当下先占一个空白打印窗口，锁单成功后才让它读账单、打印；没锁成（被拒、结果待确认）的关掉不打，免得客人拿到一张没锁住的单
+   */
   const lock = async (mates: Mate[], print: boolean) => {
     const ids = mates.map((m) => m.visitId);
-    if (!ids.length || !o.v) return toast({ tone: 'info', title: '这次一张手牌都没勾' });
-    if (print && !openPrebill(o.v, ids)) toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口，再按一次' });
+    const v = o.v;
+    if (!ids.length || !v) return toast({ tone: 'info', title: '这次一张手牌都没勾' });
+    const win = print ? reservePrintWindow() : null;
+    if (print && !win) return toast({ tone: 'error', title: '打印窗口被浏览器拦下了，没锁单', body: '请在地址栏右侧允许本站弹出窗口，再按一次' });
+    const printNow = () => {
+      if (win) win.location.href = prebillUrl(v, ids);
+    };
     const todo = mates.filter((m) => !locked(m.visitId));
-    if (!todo.length) return print ? undefined : toast({ tone: 'info', title: '这几张手牌已经锁着了' });
-    if (!o.canLock) return print ? undefined : toast({ tone: 'error', title: '这个账号不能锁单', body: '要有结账权限' });
+    if (!todo.length) {
+      printNow();
+      return print ? undefined : toast({ tone: 'info', title: '这几张手牌已经锁着了' });
+    }
+    if (!o.canLock) {
+      win?.close();
+      return toast({ tone: 'error', title: '这个账号不能锁单', body: print ? '要有结账权限；只打单请用「仅打单」' : '要有结账权限' });
+    }
     const codes = todo.map((m) => m.tagCode);
     const done = await lockOp.submit((key) => ({
       url: '/api/frontdesk/visits/bill-lock',
@@ -65,10 +79,13 @@ export function useBillLock(o: {
       summary: `结账锁单 ${codes.join('、')}`,
       amount: null,
     }));
-    if (done) {
-      o.refreshTeam(ids);
-      toast({ tone: 'success', title: `已锁单 ${codes.join('、')}`, body: '锁着期间不能再挂账、转单、退项、打折；要改先解锁' });
+    if (!done) {
+      win?.close();
+      return;
     }
+    printNow();
+    o.refreshTeam(ids);
+    toast({ tone: 'success', title: `已锁单 ${codes.join('、')}`, body: '锁着期间不能再挂账、转单、退项、打折；要改先解锁' });
   };
 
   /** 解锁这几张里锁着的（要写原因） */
