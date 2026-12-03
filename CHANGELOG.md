@@ -1,5 +1,10 @@
 # 变更记录
 
+## v8.3.22 · 新老页面合并第五步：房态、钟房换新，旧版直接删（进行中）
+
+- 房态、钟房补齐 `docs/FRONTLINE_MERGE.md` 第 3 节勾选的项后一起换成新版，旧版直接删、不留 `-old`（店主 2026-12-03 QM9、QM10）；8.3.18–8.3.21 已搬去 `-old` 的 8 页（发卡台、收银台、柜况、客诉台账、休闲娱乐、泡池、餐厅入口、沽清）一起删。
+- v8.3.21 的发版记录：`docs/releases/v8.3.21.md`。
+
 ## v8.3.21 · 新老页面合并第四步：发卡台、收银台换新
 
 - **发卡台** `/crm/frontdesk`、**收银台** `/crm/cashier` 换成新版（`frontlinePaths.ts` 两格 `switched: true`），旧版搬到 `/crm/frontdesk-old`、`/crm/cashier-old` 留两周；`/crm/new/frontdesk`、`/crm/new/cashier` 带着查询参数跳过来；进入权限照原入口（「查看在店手牌与手牌账单」）。两页一起换：发卡台去掉的在店改票种、收退押金、明细转手牌、F9 进收款由收银台做（`docs/FRONTLINE_MERGE.md` 第 3、5 节）。
