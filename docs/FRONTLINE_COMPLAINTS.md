@@ -2,6 +2,7 @@
 
 这一页是前端线（规矩见 [`FRONTLINE.md`](FRONTLINE.md)）按「收银员工作台」demo 的客诉台账页整页重做的客诉台账：左边台账（统计、状态 / 范围 / 标签筛、表），右边「刚刚」「选中这一条」「别的地方也能记」，底部整页唯一的输入框和一排键，右下「就地问一句」。只换页面：台账、前台备注、标已处理的接口和规则照旧是柚子那一套（8.2.3，[`V8223_FRONTDESK.md`](V8223_FRONTDESK.md) 第 3 条；前台备注 8.1.44，[`V8144_CASHIER.md`](V8144_CASHIER.md)）。
 
+- 8.3.22 起旧版删了（店主 2026-12-03 QM9），`/crm/complaints-old` 跳回原地址。
 - **地址**：新版 `/crm/new/complaints`，入口在侧栏最下面「新版」一栏的「客诉台账」（有「客诉台账」权限 `frontdesk.complaints` 才显示，同旧版入口）。直接打开新地址时：有「客诉台账」权限的（店主、店总、值班经理）看、登记、处理、打印都行；没有、但能写前台备注的（「查看在店手牌」加「前台接待」或「前台结账」，例如收银员）能进来登记，看台账、处理、打印提示要值班经理（需求方第 1 条选 B，要主线拆权限，接口清单第 1 项）；两样都没有的被带回 `/crm`。旧版在原地址 `/crm/complaints`，一点没动，新版页头的「旧版客诉台账」点回去。
 - **页面代码**：`src/client/features/frontline/ComplaintDeskPage.tsx`（页面、按键、登记与处理的流程、认刷卡）、`complaintDeskSide.tsx`（右栏几块）、`complaintDeskModel.ts`（营业日范围与自选起止、状态字眼、超时、筛、认牌号、谁能做什么）、`complaintDeskPending.ts`（这一页的「结果待确认」）；共用的「就地问一句」在 `deskKit.tsx`，共用的认刷卡在 `deskCard.ts`（第 2.11 节）。单元用例 `tests/frontline-complaints.test.ts`。
 - **用到的接口**（都是现成的，服务端一行没动）：台账 `GET /api/frontdesk/complaints?from&to&status&tag`（20 秒取一次；三个状态各几条、统计另取同一范围的 `status=all`）；登记时找客人：在店的读 `GET /api/frontdesk/board`，不在店的读今天的 `GET /api/frontdesk/checkouts?date=营业日`（每张带牌号）再读 `GET /api/frontdesk/checkouts/:id`（每张账单带来访）；进台账的标签读 `GET /api/frontdesk/guest-rules`；登记 `POST /api/frontdesk/visits/:id/remarks`（`scope: 'single'`，带操作编号，与新版发卡台 F3 快记、新版收银台 `/客诉` `/关照` 同一个接口）；处理 `POST /api/frontdesk/complaints/:id/resolve`；撤下的原因读 `GET /api/frontdesk/visits/:id` 的备注，登记完也读它的营业日（新记的那条不在现在的范围里就换范围，R-14）；打印开旧版的 A4 打印页 `/print/complaints/:from/:to/:status`。登记、处理两个写操作不在柚子 `frontdesk/pending.tsx` 的操作类型里，「结果待确认」照同样的规矩在 `complaintDeskPending.ts` 记（第 2.8 节）。
@@ -36,7 +37,7 @@
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | V-1  | 打开新地址 → 三块都在：左边台账；右边「刚刚」「选中这一条」「别的地方也能记」；底部整页唯一的输入框（光标已经在里面）和一排键，右下「就地问一句」的说明 |
 | V-2  | 看底下一排键 → Enter 处理、F2 登记、F9 打印台账、↑↓ 选一条（点了提示用法）、Tab 换状态、Esc 清空 / 返回                                                 |
-| V-3  | 看页头 → 「客诉台账」、门店 · 当班的人、「旧版客诉台账」（回 `/crm/complaints`）和去别的新版页面的链接                                                  |
+| V-3  | 看页头 → 「客诉台账」、门店 · 当班的人和去别的新版页面的链接                                                                                            |
 | V-4  | 按别的 F 键（例如 F4）→ 提示「F4 在这一页没有用」和这一页的键位                                                                                         |
 | V-5  | 整个过程 → 没有出现过弹窗（登记、处理、选来访、自选日期、结果待确认都在右下就地问）                                                                     |
 

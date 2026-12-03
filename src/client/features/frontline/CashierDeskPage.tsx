@@ -13,10 +13,10 @@
  * 认刷卡（需求方 2026-12-01「新版里所有敲手牌号的地方都认刷卡」）：规矩写在 cashierDeskCard.ts 文件头，共用部件是 deskCard.ts。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { DeskPending } from './DeskPending';
 import { FrontlineLinks } from './FrontlineNav';
-import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 import { useQueryClient } from '@tanstack/react-query';
 import { matchTags, normalizeTagCode, uniqueTagMatch, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import type { CheckoutDetail } from '@shared/checkout';
@@ -508,8 +508,8 @@ export function CashierDeskPage() {
     setMoreOpen(false);
     const c = CMDS.find((x) => x.id === id);
     if (!c) return;
-    if (c.st === 'wait') return toast({ tone: 'info', title: `「${c.name}」暂未开放` });
-    if (c.st === 'todo') return toast({ tone: 'info', title: `「${c.name}」新版暂未开放`, body: '先点页头的「旧版收银台」去做' });
+    // 8.3.22 起旧版删了（QM9）：没接上的只说暂未开放，不再叫去旧版
+    if (c.st !== 'ok') return toast({ tone: 'info', title: `「${c.name}」暂未开放` });
     if (id === 'layout') {
       setBarEdit((x) => !x);
       return setMoreOpen(true);
@@ -1230,9 +1230,6 @@ export function CashierDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · 收银 {session.staff.displayName}
         </span>
-        <NavLink to={LEGACY_PATHS.cashier} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="cashier-old">
-          旧版收银台
-        </NavLink>
         <FrontlineLinks current="cashier" />
         {stats && (
           <span className="text-[12.5px] text-ink-3" data-testid="desk-stats">

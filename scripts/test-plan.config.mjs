@@ -187,7 +187,7 @@ export const AREAS = [
       'src/client/features/membership/MemberProfileExtras.tsx',
     ],
     tests: ['tests/member-card*.test.ts', 'tests/recon.test.ts', 'tests/upgrade-shift.test.ts'],
-    e2e: ['e2e/member-card*.spec.ts', 'e2e/dialog-input.spec.ts', 'e2e/admin-v060.spec.ts', 'e2e/target-devices.spec.ts'],
+    e2e: ['e2e/member-card*.spec.ts', 'e2e/admin-v060.spec.ts', 'e2e/target-devices.spec.ts'],
   },
   {
     name: '退储值原路退回',
@@ -250,11 +250,10 @@ export const AREAS = [
     ],
     e2e: [
       'e2e/frontdesk*.spec.ts',
-      'e2e/cashier.spec.ts',
-      'e2e/desk-layout-v8233.spec.ts',
-      'e2e/r1-funds.spec.ts',
+      // 8.3.22 起旧版发卡台、收银台删了（QM9）：两个台的浏览器用例是新版的
+      'e2e/frontline-frontdesk.spec.ts',
+      'e2e/frontline-cashier.spec.ts',
       'e2e/backfill.spec.ts',
-      'e2e/line-move.spec.ts',
       'e2e/print.spec.ts',
       'e2e/regression/**',
       'e2e/shift-drawers.spec.ts',
@@ -264,14 +263,14 @@ export const AREAS = [
     name: '发卡台与收银台',
     paths: ['src/client/features/frontdesk/desks*', 'src/shared/frontdesk-risk.ts'],
     tests: ['tests/desks*.test.ts', 'tests/frontdesk-risk.test.ts'],
-    e2e: ['e2e/desks.spec.ts', 'e2e/frontdesk-risk.spec.ts', 'e2e/cashier.spec.ts', 'e2e/admin-ia.spec.ts', 'e2e/desk-layout-v8233.spec.ts'],
+    e2e: ['e2e/frontline-frontdesk.spec.ts', 'e2e/frontline-cashier.spec.ts', 'e2e/admin-ia.spec.ts'],
   },
   {
     // 新老页面合并（docs/FRONTLINE_MERGE.md）：页面地址的登记、「原地址-old」、侧栏的权限拦截、餐饮页签的登记
     name: '新老页面合并的地址与权限',
     paths: ['src/client/features/frontline/frontlinePaths.ts', 'src/client/features/dining/diningTabs.ts', 'src/client/components/storeNav.ts', 'src/client/components/StoreRail.tsx'],
     tests: ['tests/old-addresses.test.ts', 'tests/store-nav.test.ts'],
-    e2e: ['e2e/old-addresses.spec.ts', 'e2e/desk-layout-v8233.spec.ts'],
+    e2e: ['e2e/old-addresses.spec.ts', 'e2e/frontline-frontdesk.spec.ts', 'e2e/frontline-cashier.spec.ts'],
   },
   {
     name: '餐饮与桌台',
@@ -393,7 +392,7 @@ export const AREAS = [
     name: '请求层、连接状态、页面不白屏、服务端防护',
     paths: ['src/client/lib/**', 'src/client/components/**', 'src/server/lib/protect*', 'src/shared/resilience.ts'],
     tests: ['tests/client-*.test.ts', 'tests/protection.test.ts', 'tests/check-code.test.ts'],
-    e2e: ['e2e/resilience.spec.ts', 'e2e/flows.spec.ts', 'e2e/frontdesk-recovery.spec.ts', 'e2e/storage-failure.spec.ts', 'e2e/viewports.spec.ts', 'e2e/target-devices.spec.ts'],
+    e2e: ['e2e/resilience.spec.ts', 'e2e/flows.spec.ts', 'e2e/storage-failure.spec.ts', 'e2e/viewports.spec.ts', 'e2e/target-devices.spec.ts'],
   },
   {
     name: '页面样式与视口',

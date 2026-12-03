@@ -4,6 +4,8 @@
  * 每页一格登记，两张路径表、-old 地址、「只留图标」名单都由它推导。换页的 PR 只改一格：
  *   · 前台、技师这几页：switched 改成 true——新版占原地址，旧版搬到「原地址-old」，/crm/new/* 跳回原地址；
  *   · 餐饮几页：改 diningTabs.ts 里那个页签的 impl。
+ * 店主 2026-12-03（QM9）：旧版不留了。旧版删了的页 oldDeleted 设 true——「原地址-old」跳回原地址（查询参数照带），
+ * 「结果待确认」横幅去原地址，侧栏不再拦 -old。
  * 新版页面里互相跳转、转回旧版处理，都从这里取地址，不在页面里另写。
  */
 import type { Permission } from '@shared/permissions';
@@ -37,6 +39,8 @@ export interface MergePage {
   readonly oldPerm: readonly Permission[];
   /** 「结果待确认」横幅去新版处理（新版认得横幅带来的 resume 以后才设） */
   readonly resumeOnNew?: boolean;
+  /** 旧版删了（8.3.22 起，QM9）：「原地址-old」跳回原地址，横幅去原地址，不再算旧版地址 */
+  readonly oldDeleted?: boolean;
 }
 /** 餐饮几页：换没换看 diningTabs.ts */
 export interface DiningPageEntry {
@@ -56,9 +60,9 @@ export type FrontlinePage = MergePage | DiningPageEntry | StayPage;
 export type MergeKey = 'frontdesk' | 'cashier' | 'rooms' | 'clockroom' | 'leisure' | 'complaints' | 'locker' | 'pool';
 
 export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
-  // 8.3.21 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「发卡台」「收银台」；两页一起换：发卡台去掉的由收银台做）
-  frontdesk: { kind: 'merge', newAt: '/crm/new/frontdesk', orig: '/crm/frontdesk', switched: true, oldPerm: ['frontdesk.read'] },
-  cashier: { kind: 'merge', newAt: '/crm/new/cashier', orig: '/crm/cashier', switched: true, oldPerm: ['frontdesk.read'] },
+  // 8.3.21 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「发卡台」「收银台」；两页一起换：发卡台去掉的由收银台做）；8.3.22 旧版删了（QM9）
+  frontdesk: { kind: 'merge', newAt: '/crm/new/frontdesk', orig: '/crm/frontdesk', switched: true, oldPerm: ['frontdesk.read'], oldDeleted: true },
+  cashier: { kind: 'merge', newAt: '/crm/new/cashier', orig: '/crm/cashier', switched: true, oldPerm: ['frontdesk.read'], oldDeleted: true },
   rooms: {
     kind: 'merge',
     newAt: '/crm/new/rooms',
@@ -66,14 +70,15 @@ export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
     switched: false,
     oldPerm: ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
   },
-  // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节）
-  clockroom: { kind: 'merge', newAt: '/crm/new/clockroom', orig: '/crm/clockroom', switched: false, oldPerm: ['technician.dispatch'] },
-  // 8.3.19 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「休闲娱乐」「泡池」）
-  leisure: { kind: 'merge', newAt: '/crm/new/leisure', orig: '/crm/leisure', switched: true, oldPerm: ['room.operate'] },
-  // 8.3.18 换过去（店主 2026-12-02：这两页不用补，QM2）
-  complaints: { kind: 'merge', newAt: '/crm/new/complaints', orig: '/crm/complaints', switched: true, oldPerm: ['frontdesk.complaints'] },
-  locker: { kind: 'merge', newAt: '/crm/new/lockers', orig: '/crm/lockers', switched: true, oldPerm: ['frontdesk.read'] },
-  pool: { kind: 'merge', newAt: '/crm/new/pool', orig: '/crm/pool', switched: true, oldPerm: ['technician.dispatch'] },
+  // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节）；
+  // 8.3.22 起新版认得横幅带来的技师「结果待确认」（停牌、复牌、休假、调排位，?resume=technician_state&t=），换过去以后横幅去新版处理
+  clockroom: { kind: 'merge', newAt: '/crm/new/clockroom', orig: '/crm/clockroom', switched: false, oldPerm: ['technician.dispatch'], resumeOnNew: true },
+  // 8.3.19 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「休闲娱乐」「泡池」）；8.3.22 旧版删了（QM9）
+  leisure: { kind: 'merge', newAt: '/crm/new/leisure', orig: '/crm/leisure', switched: true, oldPerm: ['room.operate'], oldDeleted: true },
+  // 8.3.18 换过去（店主 2026-12-02：这两页不用补，QM2）；8.3.22 旧版删了（QM9）
+  complaints: { kind: 'merge', newAt: '/crm/new/complaints', orig: '/crm/complaints', switched: true, oldPerm: ['frontdesk.complaints'], oldDeleted: true },
+  locker: { kind: 'merge', newAt: '/crm/new/lockers', orig: '/crm/lockers', switched: true, oldPerm: ['frontdesk.read'], oldDeleted: true },
+  pool: { kind: 'merge', newAt: '/crm/new/pool', orig: '/crm/pool', switched: true, oldPerm: ['technician.dispatch'], oldDeleted: true },
 };
 
 export const FRONTLINE_PAGES: Readonly<Record<FrontlineKey, FrontlinePage>> = {
@@ -94,11 +99,11 @@ export const FRONTLINE_PAGES: Readonly<Record<FrontlineKey, FrontlinePage>> = {
 export interface DerivedPaths {
   /** 新版在哪：换了的是原地址，没换的是 /crm/new/* */
   readonly FRONTLINE_PATHS: Readonly<Record<FrontlineKey, string>>;
-  /** 旧版在哪：换了的是 -old，没换的是原地址 */
+  /** 旧版在哪：换了的是 -old，没换的是原地址；旧版删了的没有旧版，记原地址 */
   readonly LEGACY_PATHS: Readonly<Record<FrontlineKey, string>>;
-  /** 合并页「原地址 → 原地址-old」（不管换没换都在，侧栏的权限拦截认它） */
+  /** 合并页「原地址 → 原地址-old」（不管换没换都在，侧栏的权限拦截认它）；旧版删了的不在（-old 只是跳回原地址） */
   readonly OLD_ADDRESSES: ReadonlyMap<string, MergePage>;
-  /** 侧栏只留图标的页（发卡台、收银台、点单那几个地址，新旧都算） */
+  /** 侧栏只留图标的页（发卡台、收银台、点单那几个地址；没换的新旧都算） */
   readonly ICON_ONLY_PAGES: readonly string[];
 }
 
@@ -116,7 +121,7 @@ export function derivePaths(pages: Readonly<Record<FrontlineKey, FrontlinePage>>
     const p = pages[k];
     if (p.kind === 'merge') {
       front[k] = p.switched ? p.orig : p.newAt;
-      legacy[k] = p.switched ? `${p.orig}-old` : p.orig;
+      legacy[k] = p.switched && !p.oldDeleted ? `${p.orig}-old` : p.orig;
     } else if (p.kind === 'dining') {
       const d = diningPaths(p.tab, dining);
       front[k] = d.now ?? p.newAt;
@@ -130,7 +135,7 @@ export function derivePaths(pages: Readonly<Record<FrontlineKey, FrontlinePage>>
   const old = new Map<string, MergePage>();
   for (const k of keys) {
     const p = pages[k];
-    if (p.kind === 'merge') old.set(p.orig, p);
+    if (p.kind === 'merge' && !p.oldDeleted) old.set(p.orig, p);
   }
   const icon = new Set<string>();
   for (const k of ['frontdesk', 'cashier', 'order'] as const) icon.add(front[k]);
@@ -138,7 +143,7 @@ export function derivePaths(pages: Readonly<Record<FrontlineKey, FrontlinePage>>
     const p = pages[k];
     if (p.kind === 'merge') {
       icon.add(p.orig);
-      icon.add(`${p.orig}-old`);
+      if (!p.oldDeleted) icon.add(`${p.orig}-old`);
     }
   }
   return { FRONTLINE_PATHS: front, LEGACY_PATHS: legacy, OLD_ADDRESSES: old, ICON_ONLY_PAGES: [...icon] };
@@ -154,10 +159,10 @@ export function isSwitched(key: FrontlineKey, pages: Readonly<Record<FrontlineKe
   return !!p.inTab;
 }
 
-/** 「结果待确认」横幅去哪处理：换了而且新版认得了（resumeOnNew）才去原地址，否则去旧版 */
+/** 「结果待确认」横幅去哪处理：换了而且新版认得了（resumeOnNew）才去原地址，否则去旧版；旧版删了的去原地址（新版） */
 export function frontlineResumePath(key: 'frontdesk' | 'cashier' | 'rooms' | 'clockroom', pages: Readonly<Record<MergeKey, MergePage>> = MERGE_PAGES): string {
   const p = pages[key];
-  return p.switched && !p.resumeOnNew ? `${p.orig}-old` : p.orig;
+  return p.switched && !p.resumeOnNew && !p.oldDeleted ? `${p.orig}-old` : p.orig;
 }
 
 /** 旧版地址「原地址-old」对应的合并页（侧栏的权限拦截用）；不是 -old 的为 null */

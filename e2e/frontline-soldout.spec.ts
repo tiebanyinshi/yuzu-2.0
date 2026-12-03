@@ -1,6 +1,6 @@
 // 前端线第三波 · 沽清（新版，docs/FRONTLINE_SOLDOUT.md）：8.3.20 起换进餐饮的「沽清」页签 /crm/dining/limits（/crm/new/soldout 跳过来），
-// 旧版在 /crm/dining/limits-old（只给厨房出品）。
-//   ① 新地址能打开：三块（按「出品口 · 小类」分组的菜品卡片、右边一栏、底部整页唯一的输入框与一排键）都在，键位照 demo（没有演示用的 F8）；页头「旧版沽清」去 /crm/dining/limits-old；在餐饮页签行下面画、侧栏「新版」一栏不再列；
+// 8.3.22 起旧版删了（店主 2026-12-03 QM9），/crm/dining/limits-old 跳回原地址。
+//   ① 新地址能打开：三块（按「出品口 · 小类」分组的菜品卡片、右边一栏、底部整页唯一的输入框与一排键）都在，键位照 demo（没有演示用的 F8）；页头没有「旧版」按钮、-old 跳回原地址；在餐饮页签行下面画、侧栏「新版」一栏不再列；
 //      别的 F 键提示这一页的键位；敲一样都对不上的有提示；全程没有弹窗（只读）；
 //   ② 主流程（会改今天的沽清，只在门店电脑跑）：自己建一道专用菜挂到专用档口 → 专用菜在「水吧 · 手作饮料」那张卡片里、
 //      卡片标题写几道，筛「水吧」只剩水吧的卡片，↑ ↓ 跟着看到的先后走（店主 2026-12-02 合并新旧版时定，列表改回分组卡片）→ 敲「首字母 + 份数」回车一步改 → 只敲 0 回车沽清 → Del 改回不限量 →
@@ -108,7 +108,7 @@ test.afterAll(async () => {
 });
 
 test.describe('前端线 · 沽清（新版）', () => {
-  test('新地址能打开：三块都在、键位照 demo、页头回旧版；别的 F 键提示键位、对不上的有提示；没有弹窗', async ({ page }) => {
+  test('新地址能打开：三块都在、键位照 demo、页头没有旧版按钮、-old 跳回原地址；别的 F 键提示键位、对不上的有提示；没有弹窗', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     const desk = page.getByTestId('soldout-desk');
@@ -125,7 +125,7 @@ test.describe('前端线 · 沽清（新版）', () => {
     await expect(keys).toBeVisible();
     for (const k of ['Enter 改剩几份', 'Del 改回不限量', 'F9 全部恢复', 'Esc 清空 / 返回']) await expect(keys).toContainText(k);
     await expect(keys).not.toContainText('F8');
-    await expect(page.getByTestId('soldout-old')).toHaveAttribute('href', '/crm/dining/limits-old');
+    await expect(page.getByTestId('soldout-old')).toHaveCount(0);
     // 换进了餐饮页签：页签行在、「沽清」亮着；侧栏「新版」一栏不再列
     await expect(page.getByTestId('dining-tab-limits')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-soldout')).toHaveCount(0);
@@ -138,11 +138,10 @@ test.describe('前端线 · 沽清（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版在 -old
-    await page.getByTestId('soldout-old').click();
-    await expect(page).toHaveURL(/\/crm\/dining\/limits-old$/);
-    await expect(page.getByTestId('limits')).toBeVisible();
-    await expect(page.getByTestId('soldout-desk')).toHaveCount(0);
+    // 8.3.22 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    await page.goto(`${NEW_URL}-old`);
+    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
+    await expect(page.getByTestId('soldout-desk')).toBeVisible();
   });
 
   test('主流程：首字母 + 份数一步改 → 只敲 0 沽清 → Del 不限量 → F9 两步全店恢复', async ({ page }, testInfo) => {
@@ -291,7 +290,7 @@ test.describe('前端线 · 沽清（新版）', () => {
       await expect(page.getByTestId('ask-panel')).toHaveCount(0);
       const after = (await send<KitchenBoard>(page.request, 'get', '/api/kitchen')).dishes.map((d) => [d.id, d.remaining]);
       expect(after).toEqual(before);
-      // 旧版照原来只给厨房出品：只有点单的打开 -old 回到新版
+      // -old 跳回原地址（8.3.22 起旧版删了，QM9）：只有点单的照样回到新版
       await page.goto('/crm/dining/limits-old');
       await expect(page).toHaveURL(/\/crm\/dining\/limits$/);
       await expect(page.getByTestId('soldout-desk')).toBeVisible();

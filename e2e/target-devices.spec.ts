@@ -30,17 +30,14 @@ interface Device {
   pages: PageKey[];
 }
 
+// 8.3.22 起旧版发卡台、收银台、沽清删了（店主 2026-12-03 QM9）：这三页的尺寸在 frontline-frontdesk / frontline-cashier / frontline-soldout.spec.ts
 type PageKey =
-  | 'frontdesk'
-  // 8.1.15：前台拆成发卡台（frontdesk）与收银台
-  | 'cashier'
   | 'shift'
   | 'workbench'
   | 'dining-order'
   | 'dining-receipt'
   | 'dining-tables'
   | 'dining-kitchen'
-  | 'dining-limits'
   | 'dining-ledger'
   | 'dining-voids'
   | 'admin-dining'
@@ -70,8 +67,6 @@ const DEVICES: Device[] = [
     name: '商米 D3 Pro',
     viewport: { width: 1920, height: 1080 },
     pages: [
-      'frontdesk',
-      'cashier',
       'shift',
       'workbench',
       'dining-order',
@@ -99,8 +94,6 @@ const DEVICES: Device[] = [
     name: '商米 D3 Pro（系统缩放 1.5 倍）',
     viewport: { width: 1280, height: 720 },
     pages: [
-      'frontdesk',
-      'cashier',
       'dining-order',
       'dining-receipt',
       'dining-tables',
@@ -122,13 +115,10 @@ const DEVICES: Device[] = [
     viewport: { width: 360, height: 800 },
     mobile: true,
     pages: [
-      'frontdesk',
-      'cashier',
       'dining-order',
       'dining-receipt',
       'dining-tables',
       'dining-kitchen',
-      'dining-limits',
       'gift-ledger-concierge',
       'gift-ledger-customer',
       'requests-stock',
@@ -146,8 +136,6 @@ const DEVICES: Device[] = [
     name: '小米平板 6S Pro 12.4',
     viewport: { width: 1355, height: 903 },
     pages: [
-      'frontdesk',
-      'cashier',
       'dining-order',
       'dining-receipt',
       'dining-tables',
@@ -1204,31 +1192,6 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await expectFits(page);
     await expectOnScreen(page, ['gift-issue', 'gift-from', 'gift-to']);
   },
-  // 发卡台（8.1.15，原「前台」）：手牌板；点一张在店的手牌，客人卡上的换牌、去收银台都在屏幕里（8.1.44 起加项目在收银台）
-  frontdesk: async (page) => {
-    await page.goto('/crm/frontdesk-old');
-    await expect(page.getByTestId('tag-board')).toBeVisible();
-    await expectFits(page);
-    await page.locator('[data-testid^="tag-"][data-state="in_use"]').first().click();
-    await expect(page.getByTestId('bill-panel')).toHaveAttribute('data-desk', 'issue');
-    await expectFits(page);
-    await expectOnScreen(page, ['action-swap', 'go-cashier']);
-  },
-  // 收银台（8.1.15）：查找框、在店清单（8.2.33 收进抽屉，里面有排序）；点第一张手牌，账单上的打单、预结账、买单、补单、买角在屏幕里（8.1.44）
-  cashier: async (page) => {
-    await page.goto('/crm/cashier-old');
-    await expect(page.getByTestId('cashier-empty')).toBeVisible();
-    await expectFits(page);
-    await expectOnScreen(page, ['tag-search', 'open-queue']);
-    await page.getByTestId('open-queue').click();
-    // 抽屉滑进来要一下，停稳了再量
-    await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'));
-    await expectOnScreen(page, ['queue-sort']);
-    await page.getByTestId('cashier-queue').locator('button[data-testid^="queue-"]').first().click();
-    await expect(page.getByTestId('bill-panel')).toHaveAttribute('data-desk', 'cashier');
-    await expectFits(page);
-    await expectOnScreen(page, ['action-print', 'action-preview', 'action-checkout', 'action-add', 'action-buy']);
-  },
   shift: async (page) => {
     await page.goto('/crm/shift');
     await expect(page.getByRole('heading', { name: '交班', exact: true })).toBeVisible();
@@ -1300,15 +1263,6 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     // 8.1.17：套餐在水吧做的一样单独一张子项单；套餐那一张写着它做到哪了
     await expect(page.getByTestId(`kds-part-${COMBO_PART.id}`)).toContainText(`套餐「${COMBO_DISH.name}」里的`);
     await expect(page.getByTestId(`kds-part-tickets-${COMBO_TICKET.id}`)).toContainText('杨枝甘露×2');
-    await expectFits(page);
-  },
-  'dining-limits': async (page) => {
-    // 8.3.20 起沽清页签是新版：这里看旧版（-old）；新版沽清的尺寸在 frontline-soldout.spec.ts
-    await page.goto('/crm/dining/limits-old');
-    await expect(page.getByTestId('limits-group-餐厅 · 餐饮')).toBeVisible();
-    await expectFits(page);
-    await page.getByTestId('limits-outlet-water').click();
-    await expect(page.getByTestId('limits-group-水吧 · 调酒')).toBeVisible();
     await expectFits(page);
   },
   'dining-ledger': async (page) => {

@@ -5,14 +5,12 @@
 
 import { useState } from 'react';
 import { Outlet } from 'react-router';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Crown, Gift, Signature, Ticket } from 'lucide-react';
-import { minutesText, rateText, type MemberBenefits } from '@shared/benefits';
+import { useQueryClient } from '@tanstack/react-query';
+import { Gift, Signature, Ticket } from 'lucide-react';
+import { rateText } from '@shared/benefits';
 import type { CheckoutPreview } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
-import type { MemberGradeBadge } from '@shared/membership';
 import { formatStoreCouponCode } from '@shared/coupons';
-import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { Money } from '../../components/Money';
@@ -28,48 +26,6 @@ export function DeskLayout() {
     <BackfillProvider>
       <Outlet />
     </BackfillProvider>
-  );
-}
-
-/** 档阶的短写：「L3 观澜 · 初」→「L3」，放在手牌卡片与清单的窄位置 */
-export const gradeShort = (label: string) => label.split(/[\s·]/)[0] ?? label;
-
-/**
- * 发卡台 · 会员等级识别（FS6）：档阶能用几级 VIP 柜、哪几项打几折、浴票延迟、本月可享的服务几项、手上能用的券。
- * 权益清单要「查找与查看会员」；没有这项权限的账号只显示档阶与券（都在手牌板的数据里）。
- */
-export function MemberEntitlements({ memberId, grade, coupons, gifts }: { memberId: number; grade: MemberGradeBadge | null; coupons: number; gifts: number }) {
-  const can = useCan();
-  const benefits = useQuery({
-    queryKey: ['members', memberId, 'benefits'],
-    queryFn: () => api.get<MemberBenefits>(`/api/members/${memberId}/benefits`),
-    enabled: can('member.read'),
-    staleTime: 60_000,
-  });
-  const items = benefits.data?.items ?? [];
-  // 折扣写清是哪一项的（「派对房及包房折扣 5.5 折」）：折扣各有适用的范围，不能只写一个「结账几折」
-  const discounts = items.flatMap((i) => (i.discount ? [{ id: i.benefitId, text: `${i.name} ${rateText(i.discount.rate)}`, title: i.discount.text }] : []));
-  const extension = Math.max(0, ...items.map((i) => i.extension?.minutes ?? 0));
-  const services = items.filter((i) => i.category === 'service').length;
-  const chips: { key: string; text: string; title?: string; tone: 'yuzu' | 'pine' | 'lake' | 'neutral' | 'ember' }[] = [];
-  if (grade && grade.lockerLevel > 0) chips.push({ key: 'locker', text: `VIP 柜 ${grade.lockerLevel} 级及以下`, tone: 'yuzu' });
-  if (grade?.graceUntil) chips.push({ key: 'grace', text: `补充期至 ${grade.graceUntil}`, tone: 'ember' });
-  for (const d of discounts.slice(0, 2)) chips.push({ key: `discount-${d.id}`, text: d.text, title: d.title, tone: 'pine' });
-  if (discounts.length > 2) chips.push({ key: 'discount-more', text: `另有 ${discounts.length - 2} 项折扣`, tone: 'pine' });
-  if (extension > 0) chips.push({ key: 'extension', text: `浴票延迟 ${minutesText(extension)}`, tone: 'lake' });
-  if (services > 0) chips.push({ key: 'service', text: `本月可享服务 ${services} 项`, tone: 'neutral' });
-  if (coupons > 0) chips.push({ key: 'coupons', text: gifts > 0 ? `券 ${coupons} 张（签赠 ${gifts}）` : `券 ${coupons} 张`, tone: 'pine' });
-  if (benefits.isPending && can('member.read') && chips.length === 0) return <Skeleton className="mt-2 h-6" />;
-  if (chips.length === 0) return null;
-  return (
-    <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1" data-testid="member-entitlements" aria-label="会员基础权益">
-      <Crown className="size-3.5 shrink-0 text-yuzu-deep" />
-      {chips.map((c) => (
-        <span key={c.key} title={c.title}>
-          <Badge tone={c.tone}>{c.text}</Badge>
-        </span>
-      ))}
-    </div>
   );
 }
 

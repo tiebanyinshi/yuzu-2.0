@@ -14,9 +14,8 @@ import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { Notice } from '../../components/ui';
 import { DishesTab } from './DishesTab';
-import { KitchenTab, LimitsTab } from './KitchenTab';
+import { KitchenTab } from './KitchenTab';
 import { LedgerTab } from './LedgerTab';
-import { MealEntryTab } from './MealEntryTab';
 import { PickupBoardTab } from './PickupBoardTab';
 import { OrderTab } from './OrderTab';
 import { diningTab, diningTabPath, resolveDiningTab, usableDiningTabs, type DiningTabKey } from './diningTabs';
@@ -52,8 +51,8 @@ export function DiningPage() {
   const hit = tab ? resolveDiningTab(tab) : { tab: tabs[0]!, old: false };
   const current = hit ? tabs.find((t) => t.key === hit.tab.key) : undefined;
   if (!current) return <Navigate to="/crm/dining" replace />;
-  // 旧版另有权限的（沽清：旧版只给厨房出品）：没有的从 -old 回到新版
-  if (hit!.old && current.oldPerms && !current.oldPerms.some((p) => can(p))) return <Navigate to={diningTabPath(current.key)} replace />;
+  // 旧版删了的（8.3.22 起餐厅入口、沽清，QM9）：<页签>-old 跳回原地址，查询参数照带（书签、站内通知里还有）
+  if (hit!.old && current.oldDeleted) return <Navigate to={{ pathname: diningTabPath(current.key), search, hash }} replace />;
   // 这一页画旧版吗：没换的页签、或者换了以后的 <页签>-old（换页的 PR 在下面挂新版）
   const showOld = current.impl === 'old' || hit!.old;
   // 不带页签：地址补成第一个能用的页签（查询参数照带）。放在页面里跳、不提前 return——侧栏「餐饮」从厨房出品点回来时，
@@ -118,16 +117,12 @@ export function DiningPage() {
         ) : current.key === 'order' && showOld ? (
           <OrderTab />
         ) : null}
-        {!showOld ? null : current.key === 'entry' ? (
-          <MealEntryTab />
-        ) : current.key === 'tables' ? (
+        {!showOld ? null : current.key === 'tables' ? (
           <TablesTab />
         ) : current.key === 'kitchen' ? (
           <KitchenTab />
         ) : current.key === 'pickup' ? (
           <PickupBoardTab />
-        ) : current.key === 'limits' ? (
-          <LimitsTab />
         ) : current.key === 'ledger' ? (
           <LedgerTab />
         ) : current.key === 'dishes' ? (
