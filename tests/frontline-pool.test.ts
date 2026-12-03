@@ -14,8 +14,8 @@ vi.mock('../src/client/lib/api', async (orig) => ({ ...(await orig<typeof import
 
 const { ApiError } = await import('../src/client/lib/api');
 const { SWIPE_TEXT } = await import('../src/client/features/frontline/deskCard');
-const { badgeCode, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, swipeMessageFor } = await import('../src/client/features/frontline/poolDeskCard');
-const { afterDispatchText, afterFinishText, matchItems, needsTier, poolItems, poolPrice, poolQueues, queueTechs, rotationPick, sideOfKind, techNoOf } =
+const { badgeCode, bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, swipeMessageFor } = await import('../src/client/features/frontline/poolDeskCard');
+const { afterDispatchText, afterFinishText, matchItems, needsTier, nextStop, poolItems, poolPrice, poolQueues, poolStops, queueTechs, rotationPick, sideOfKind, techNoOf } =
   await import('../src/client/features/frontline/poolDeskModel');
 
 type T = Pick<BoardTechnician, 'id' | 'techNo' | 'kind' | 'active' | 'position' | 'state' | 'busy' | 'suspendedAt' | 'booking' | 'skills' | 'grade'>;
@@ -79,6 +79,40 @@ describe('泡池 · 按技师类型分队（需求方 1 A）', () => {
   });
 });
 
+describe('泡池 · 男汤 / 女汤两个按钮不靠技师类型（合并前补的）：Tab 轮着走的一串', () => {
+  it('两边各一队：男汤 ↔ 女汤', () => {
+    const stops = poolStops([
+      { kind: '搓背·男汤', side: 'male' },
+      { kind: '搓背·女汤', side: 'female' },
+    ]);
+    expect(stops).toEqual([
+      { side: 'male', kind: '搓背·男汤' },
+      { side: 'female', kind: '搓背·女汤' },
+    ]);
+    expect(nextStop(stops, stops[0]!, 1)).toEqual(stops[1]);
+    expect(nextStop(stops, stops[1]!, 1)).toEqual(stops[0]);
+    expect(nextStop(stops, stops[0]!, -1)).toEqual(stops[1]);
+  });
+  it('没建泡池的类型：两站就是两边本身，Tab 照样能换边', () => {
+    const stops = poolStops([]);
+    expect(stops).toEqual([
+      { side: 'male', kind: null },
+      { side: 'female', kind: null },
+    ]);
+    expect(nextStop(stops, { side: 'male', kind: null }, 1)).toEqual({ side: 'female', kind: null });
+  });
+  it('一边几队、另一边没有：先走完这一边的几队，再到另一边本身', () => {
+    const stops = poolStops([
+      { kind: 'A·男汤', side: 'male' },
+      { kind: 'B·男汤', side: 'male' },
+    ]);
+    expect(stops.map((x) => x.kind ?? x.side)).toEqual(['A·男汤', 'B·男汤', 'female']);
+    expect(nextStop(stops, { side: 'male', kind: 'B·男汤' }, 1)).toEqual({ side: 'female', kind: null });
+    // 对不上的（刚换边还没取到队）当第一站
+    expect(nextStop(stops, { side: 'male', kind: 'X' }, 1)).toEqual({ side: 'male', kind: 'B·男汤' });
+  });
+});
+
 describe('泡池 · 轮到谁（需求方 2 A：不刷工牌直接回车）', () => {
   it('排位里第一位空闲的；在钟上、暂离、停牌、有约、不会做的跳过', () => {
     const list = [
@@ -99,18 +133,24 @@ describe('泡池 · 轮到谁（需求方 2 A：不刷工牌直接回车）', ()
   });
 });
 
-describe('泡池 · 项目与价钱（需求方 5 C）', () => {
+describe('泡池 · 项目与价钱（需求方 5 C；合并前改成「需要技师」的都能下）', () => {
   const list = [
+    item({ id: 4, name: '足疗', category: '足浴' }),
     item({ id: 1, name: '搓背' }),
     item({ id: 2, name: '盐浴' }),
     item({ id: 3, name: '牛奶浴', gender: 'female' }),
-    item({ id: 4, name: '足疗', category: '足浴' }),
     item({ id: 5, name: '旧搓背', active: false }),
     item({ id: 6, name: '泡池搓澡', category: '洗浴', catalogCategory: { code: 'P', name: '泡池', group: '技师', sort: 1 } }),
+    item({ id: 7, name: '泡池门票', technicianRequired: false }),
+    item({ id: 8, name: '女宾推拿', category: '推拿', gender: 'female' }),
   ];
-  it('只列「泡池」分类（项目分类或价目表分类）、在用、同性别或不限的', () => {
-    expect(poolItems(list, 'male').map((i) => i.id)).toEqual([1, 2, 6]);
-    expect(poolItems(list, 'female').map((i) => i.id)).toEqual([1, 2, 3, 6]);
+  it('列在用、需要技师、同性别或不限的（同旧版，不看分类）；「泡池」分类（项目分类或价目表分类）排在前面，其余照原来的先后', () => {
+    expect(poolItems(list, 'male').map((i) => i.id)).toEqual([1, 2, 6, 4]);
+    expect(poolItems(list, 'female').map((i) => i.id)).toEqual([1, 2, 3, 6, 4, 8]);
+  });
+  it('不需要技师的不列，哪怕是「泡池」分类（服务端派钟会拒绝 TECHNICIAN_NOT_NEEDED）', () => {
+    expect(poolItems(list, 'male').some((i) => i.id === 7)).toBe(false);
+    expect(poolItems(list, 'female').some((i) => i.id === 7)).toBe(false);
   });
   it('输首字母选：cb → 搓背；名字完全一样的优先；对不上为空', () => {
     const pool = poolItems(list, 'female');
@@ -226,5 +266,34 @@ describe('泡池 · 认刷卡：第三步先认工牌，不把工牌当手牌去
     expect(swipeMessageFor(unbound, 'tech').text).toBe(POOL_SWIPE_TEXT.badgeUnbound);
     expect(swipeMessageFor(unbound, 'guest').text).toBe(SWIPE_TEXT.unbound);
     expect(POOL_SWIPE_TEXT.notBadge('A8061')).toContain('这是手牌 A8061，不是工牌');
+    // 工牌在这一页绑（F6）：提示语不再指去旧版
+    expect(POOL_SWIPE_TEXT.badgeUnbound).toContain('F6');
+    expect(POOL_SWIPE_TEXT.badgeUnbound).not.toContain('旧版');
+  });
+});
+
+describe('泡池 · 绑工牌（F6，合并前补的）', () => {
+  beforeEach(() => {
+    get.mockReset();
+  });
+  it('等刷卡时 lookup 不查手牌、工牌：原样的芯片号交给页面填进框里，交回「没绑」', async () => {
+    const got: string[] = [];
+    const r = await bindCardLookup((uid) => got.push(uid))('e2ecc0101');
+    expect(got).toEqual(['e2ecc0101']);
+    expect(r).toEqual({ found: false, cardUid: 'e2ecc0101' });
+    expect(get).not.toHaveBeenCalled();
+  });
+  it('那一句「没绑手牌」改成「刷到芯片号，回车绑上」，不是报错', () => {
+    const m = swipeMessageFor({ tone: 'error', text: SWIPE_TEXT.unbound }, 'bind');
+    expect(m).toEqual({ tone: 'ok', text: POOL_SWIPE_TEXT.bindRead });
+    const other = { tone: 'error' as const, text: SWIPE_TEXT.unreadable };
+    expect(swipeMessageFor(other, 'bind')).toBe(other);
+  });
+  it('芯片号去分隔符、转大写，4–32 位数字或字母才收（同服务端）', () => {
+    expect(bindUidOf(' e2e-cc:0101 ')).toBe('E2ECC0101');
+    expect(bindUidOf('04:A1:B2:C3')).toBe('04A1B2C3');
+    expect(bindUidOf('abc')).toBeNull();
+    expect(bindUidOf('#P72')).toBeNull();
+    expect(bindUidOf('A'.repeat(33))).toBeNull();
   });
 });

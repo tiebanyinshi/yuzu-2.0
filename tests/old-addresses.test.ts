@@ -25,7 +25,7 @@ const TODAY_FRONT = {
   order: '/crm/new/order',
   rooms: '/crm/new/rooms',
   clockroom: '/crm/new/clockroom',
-  leisure: '/crm/new/leisure',
+  leisure: '/crm/leisure',
   soldout: '/crm/new/soldout',
   complaints: '/crm/complaints',
   mealgate: '/crm/new/mealgate',
@@ -33,7 +33,7 @@ const TODAY_FRONT = {
   tablet: '/crm/new/tablet',
   kitchen: '/crm/new/kitchen',
   locker: '/crm/lockers',
-  pool: '/crm/new/pool',
+  pool: '/crm/pool',
   screens: '/crm/new/screens',
   bar: '/crm/new/bar',
 };
@@ -43,7 +43,7 @@ const TODAY_LEGACY = {
   order: '/crm/dining/order',
   rooms: '/crm/room-center',
   clockroom: '/crm/clockroom',
-  leisure: '/crm/leisure',
+  leisure: '/crm/leisure-old',
   soldout: '/crm/dining/limits',
   complaints: '/crm/complaints-old',
   mealgate: '/crm/dining/entry',
@@ -51,7 +51,7 @@ const TODAY_LEGACY = {
   tablet: '/crm/dining/kitchen',
   kitchen: '/crm/dining/kitchen',
   locker: '/crm/lockers-old',
-  pool: '/crm/pool',
+  pool: '/crm/pool-old',
   screens: '/crm/announcer',
   bar: '/crm/dining/pickup',
 };
@@ -63,12 +63,12 @@ const flip = (key: FrontlineKey): Record<FrontlineKey, FrontlinePage> => {
 };
 const flipDining = (key: DiningTab['key'], extra: Partial<DiningTab> = {}): DiningTab[] => DINING_TABS.map((t) => (t.key === key ? { ...t, impl: 'new' as const, ...extra } : t));
 
-describe('页面地址的登记（底座；8.3.18 先换过去客诉台账、柜况）', () => {
+describe('页面地址的登记（底座；8.3.18 换过去客诉台账、柜况，8.3.19 换过去休闲娱乐、泡池）', () => {
   it('推导出来的新版、旧版地址：没换的与原来逐项相同，换了的新版在原地址、旧版在 -old', () => {
     expect(FRONTLINE_PATHS).toEqual(TODAY_FRONT);
     expect(LEGACY_PATHS).toEqual(TODAY_LEGACY);
-    // 8.3.18 换过去的：客诉台账、柜况（不用补，QM2）
-    expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual(['complaints', 'locker']);
+    // 8.3.18 换过去的：客诉台账、柜况（不用补，QM2）；8.3.19：休闲娱乐、泡池（补齐以后换）
+    expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual(['leisure', 'complaints', 'locker', 'pool']);
   });
 
   it('-old 地址只给合并的 8 页（大屏不合并、餐饮按页签）；只留图标的页多了发卡台、收银台的 -old', () => {

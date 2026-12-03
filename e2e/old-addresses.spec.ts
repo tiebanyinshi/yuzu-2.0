@@ -1,4 +1,4 @@
-// 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与第一批换过去的两页（客诉台账、柜况）；
+// 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与换过去的几页（8.3.18 客诉台账、柜况；8.3.19 休闲娱乐、泡池）；
 // 旧版先能在「原地址-old」打开（以后换页时旧版搬去那里），侧栏的权限照原入口拦；餐饮认 <页签>-old，不带页签的落到第一个能用的页签。
 // 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
 import { expect, test, type Page } from '@playwright/test';
@@ -51,8 +51,16 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
     await page.goto('/crm/new/complaints');
     await expect(page).toHaveURL(/\/crm\/complaints$/);
     await expect(page.getByTestId('complaints-desk')).toBeVisible();
-    await page.goto('/crm/leisure');
-    await expect(page.getByTestId('leisure-page')).toBeVisible();
+    // 8.3.19 换过去的两页：休闲娱乐、泡池（泡池要开技师）
+    await page.goto('/crm/new/leisure');
+    await expect(page).toHaveURL(/\/crm\/leisure$/);
+    await expect(page.getByTestId('leisure-desk')).toBeVisible();
+    await page.goto('/crm/new/pool');
+    await expect(page).toHaveURL(/\/crm\/pool$/);
+    if (m.technicians) await expect(page.getByTestId('pool-desk')).toBeVisible();
+    // 没换的原地址照旧是旧版
+    await page.goto('/crm/clockroom');
+    if (m.technicians) await expect(page.getByTestId('clock-dispatch')).toBeVisible();
   });
 
   test('餐饮：不带页签落到第一个能用的页签；认 <页签>-old；没有旧版可搬的 -old 回到餐饮', async ({ page }) => {
