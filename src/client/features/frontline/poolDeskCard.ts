@@ -3,8 +3,9 @@
  *
  * 这一页有两种卡：
  *   · 第一步刷客人的手牌：照 deskCard 的规矩，按芯片号查手牌（前台的 /api/frontdesk/tags/by-card），等于敲了这个牌号；
- *   · 第三步（选好项目以后）刷技师工牌：工牌绑在技师身上（technicians.card_uid；需求方 7 A 定在「技师管理」里绑，那边还没有入口，
- *     现在照旧在旧版泡池右上「绑工牌」），按工牌芯片号认技师，一律算点钟。
+ *   · 第三步（选好项目以后）刷技师工牌：工牌绑在技师身上（technicians.card_uid），按工牌芯片号认技师，一律算点钟。
+ *     工牌在这一页绑（店主 2026-12-02 新老页面合并补的，改掉了需求方 7 A）：选中师傅按 F6，刷卡时 lookup 换成 bindCardLookup——
+ *     不查手牌也不查工牌，原样的芯片号填进问句的框里，回车才绑（同旧版「先填、再点绑上」）。
  *
  * 第三步怎么和手牌分开（lookup / onTag，不把工牌当手牌去查）：
  *   · lookup：手上有一单（mode = 'tech'）时，先按工牌芯片号查技师（GET /api/pool/technician?uid=）。查到了，交回一张「工牌」
@@ -14,7 +15,7 @@
  * 共用部件的「本次已刷」照常管手牌（同一单再刷这张手牌不读）；没绑手牌也没绑工牌的卡在第二、三步写「工牌没绑」（swipeMessageFor）。
  */
 import { TAG_CODE_PATTERN } from '@shared/frontdesk';
-import { normalizeCardUid, type TagByCard, type TagCardFound } from '@shared/frontdesk-risk';
+import { CARD_UID_PATTERN, normalizeCardUid, type TagByCard, type TagCardFound } from '@shared/frontdesk-risk';
 import type { PoolGuest, PoolTechnician } from '@shared/pool';
 import { api, ApiError } from '../../lib/api';
 import { SWIPE_TEXT, type CardMessage } from './deskCard';
@@ -25,7 +26,8 @@ export const badgeCode = (t: Pick<PoolTechnician, 'techNo'>) => `${BADGE_PREFIX}
 export const isBadgeCode = (code: string) => code.startsWith(BADGE_PREFIX);
 
 export const POOL_SWIPE_TEXT = {
-  badgeUnbound: '这张卡没绑技师工牌（也不是手牌）：工牌要店长绑（现在在旧版泡池右上「绑工牌」）；这一次可以输工号，或直接回车按轮钟派',
+  badgeUnbound: '这张卡没绑技师工牌（也不是手牌）：工牌要店长绑（在这一页选中师傅按 F6）；这一次可以输工号，或直接回车按轮钟派',
+  bindRead: '刷到芯片号，回车绑上',
   notBadge: (code: string) => `这是手牌 ${code}，不是工牌：第三步刷技师工牌（点钟），或直接回车按轮钟派`,
   badgeTooEarly: (label: string) => `刷到工牌（${label}）：先输项目首字母，第三步再刷工牌`,
   noGuest: (code: string) => `手牌 ${code} 没有在店的客人（还没发出去、已经结账，或已离店），不能在泡池下单`,
@@ -96,10 +98,31 @@ export function poolCardProblem(f: TagCardFound): string | null {
   return POOL_SWIPE_TEXT.noGuest(code);
 }
 
-/** 共用部件给的那句话，按这一步改写：手上有单时「没绑手牌」改成「没绑工牌」（第二、三步认的是工牌） */
-export function swipeMessageFor(m: CardMessage, mode: 'guest' | 'tech'): CardMessage {
+/**
+ * 共用部件给的那句话，按这一步改写：手上有单时「没绑手牌」改成「没绑工牌」（第二、三步认的是工牌）；
+ * 正在绑工牌（bind）时那一句是 bindCardLookup 故意交回的「没绑」，改成「刷到芯片号，回车绑上」
+ */
+export function swipeMessageFor(m: CardMessage, mode: 'guest' | 'tech' | 'bind'): CardMessage {
+  if (mode === 'bind' && m.text === SWIPE_TEXT.unbound) return { tone: 'ok', text: POOL_SWIPE_TEXT.bindRead };
   if (mode === 'tech' && m.text === SWIPE_TEXT.unbound) return { tone: 'error', text: POOL_SWIPE_TEXT.badgeUnbound };
   return m;
+}
+
+/**
+ * 绑工牌时认刷卡的 lookup：不查手牌、不查工牌，把读卡器给的原样芯片号交给 onUid（页面填进问句的框里，回车才绑），
+ * 交回「没绑」让共用部件不把它当一张牌（页面另传 isTagCode 为 false，像牌号的芯片号也不当手牌）
+ */
+export function bindCardLookup(onUid: (uid: string) => void) {
+  return async (uid: string): Promise<TagByCard> => {
+    onUid(uid);
+    return { found: false, cardUid: uid };
+  };
+}
+
+/** 绑工牌时敲进来 / 刷进来的芯片号：去分隔符、转大写，4–32 位数字或字母才收（同服务端的 CARD_UID_PATTERN）；不对的为 null */
+export function bindUidOf(raw: string): string | null {
+  const uid = normalizeCardUid(raw);
+  return CARD_UID_PATTERN.test(uid) ? uid : null;
 }
 
 /** 问的不是手牌（男女不对、选项目、选价格档）时滴卡：不读，只提示这一句 */

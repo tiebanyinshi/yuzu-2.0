@@ -50,7 +50,7 @@ import { useLoneKey, useOrderCardSwipe } from './orderDeskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { GuestNoteStrip } from '../frontdesk/guest';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
-import { DINING_TABS } from '../dining/DiningPage';
+import { DINING_TABS, diningTabPath } from '../dining/diningTabs';
 import { methodOptionsOf, needsOptions, swappableOf, tierPriceOf } from '../dining/DishOptionsDialog';
 import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
@@ -971,7 +971,7 @@ export function OrderDeskPage() {
           {DINING_TABS.filter((t) => t.key !== 'order' && t.perms.some((p) => can(p))).map((t) => (
             <NavLink
               key={t.key}
-              to={`/crm/dining/${t.key}`}
+              to={diningTabPath(t.key)}
               className="flex h-8 items-center rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
             >
               {t.label}

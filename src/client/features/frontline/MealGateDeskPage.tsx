@@ -10,6 +10,7 @@
  *   4 B 排队跨了餐段按排队时的餐段收：柚子没有排队，F9 叫下一组写「暂未开放」。
  * 刷卡是这一页的核心：一组人连着滴卡，每滴一张加进这一组（重复的只提示「本次已刷」），一次 Enter 登记整组；
  * 预览里锁牌外出、不在店、这一餐已登记的写原因，不加进来。
+ * 合并时照旧版补的（docs/FRONTLINE_MERGE.md 第 3 节）：底部读卡器连没连上（共用的 ReaderStatusLine）、登上以后含餐的写还剩几餐、统计里今天共几条（作废的也算）。
  *
  * 版面：左边此刻的餐段、这一餐的统计、今天登记的列表；右边「刚刚」「这一组」「选中的这一行」「这一页的规矩」；
  * 底部左是整页唯一的输入框和一排键，右是「就地问一句」「结果待确认」与「登记进餐」。
@@ -36,6 +37,7 @@ import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { menuKey } from '../dining/queries';
 import { PENDING_STORE_FAILED, PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
+import { ReaderStatusLine } from '../frontdesk/TagCardInput';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
@@ -49,12 +51,14 @@ import {
   JUST_MS,
   looksLikeScan,
   mealCardProblem,
+  mealDoneText,
   mealSwipePaused,
   periodAt,
   periodStats,
   previewProblem,
   rejectText,
   sortEntries,
+  todayTotal,
   toTagCode,
   voidedText,
   type Member,
@@ -112,6 +116,7 @@ export function MealGateDeskPage() {
   const period = periodAt(periods, minute);
   const entries = useMemo(() => sortEntries(listQ.data?.entries ?? []), [listQ.data]);
   const stats = periodStats(entries, period?.key ?? null);
+  const total = todayTotal(entries);
 
   const [text, setText] = useState('');
   const [group, setGroupState] = useState<Member[]>([]);
@@ -296,7 +301,8 @@ export function MealGateDeskPage() {
     busy.current = 'register';
     late.current = [];
     setRegistering(true);
-    const ok: Member[] = [];
+    /** 登上的：这一位与登记接口回的登记以后的预览（写还剩几餐） */
+    const ok: { m: Member; after: MealEntryPreview | null }[] = [];
     const bad: { m: Member; why: string }[] = [];
     let stuck: Member | null = null;
     let unsent: Member | null = null;
@@ -327,7 +333,7 @@ export function MealGateDeskPage() {
         });
         if (r) {
           keys.current.set(`${p.visitId}:${p.period.key}`, key);
-          ok.push(m);
+          ok.push({ m, after: typeof r === 'number' ? null : r });
           setGroup(groupRef.current.filter((x) => x.code !== m.code));
           continue;
         }
@@ -363,9 +369,9 @@ export function MealGateDeskPage() {
     if (!groupRef.current.length) setGroupSeq((s) => s + 1);
     refresh();
     const label = MEAL_PERIOD_LABELS[period.key];
-    const paid = ok.reduce((s, m) => s + (m.preview.kind === 'paid' ? (m.preview.period?.price ?? 0) : 0), 0);
-    const doneText = ok.map((m) => `${m.code} ${m.preview.kind === 'included' ? '含餐折 0' : `照价 ${formatYuan(m.preview.period?.price ?? 0)}`}`);
-    const marks = ok.map((m) => ({ visitId: m.preview.visitId, period: m.preview.period!.key as string }));
+    const paid = groupPaid(ok.map((x) => x.m));
+    const doneText = ok.map((x) => mealDoneText(x.m.code, x.m.preview, x.after));
+    const marks = ok.map(({ m }) => ({ visitId: m.preview.visitId, period: m.preview.period!.key as string }));
     const go = marks[0] ?? null;
     lastGo.current = go;
     const missed = [...late.current.map((why) => ({ why })), ...bad];
@@ -385,7 +391,8 @@ export function MealGateDeskPage() {
     say({
       title,
       body: ok.length ? `${paid ? `照价的 ${formatYuan(paid)} 已挂到各自手牌；` : '都含餐，不另收；'}请客人入座，在桌上的平板输一次手牌开台点菜` : undefined,
-      lines: ok.length + notOk > 1 || notOk ? lines : undefined,
+      // 登上的一位位写怎么收、含餐的还剩几餐（只登上一位也写，同旧版登记后的那一句）
+      lines: lines.length ? lines : undefined,
       tone: notOk ? (ok.length ? 'warn' : 'error') : 'ok',
       go,
       marks,
@@ -538,7 +545,12 @@ export function MealGateDeskPage() {
   // 认刷卡（共用部件 deskCard.ts，需求方 2026-12-01）：键盘式读卡器光标在不在输入框里都认，本机设备服务报的读卡也收；
   // 读卡器打进框里的字恢复成滴卡前的，它的回车不跑页面原来的回车动作（不会把这一组登记掉）。滴卡 = 敲了这个牌号：加进这一组；
   // 同一组里再滴只提示「本次已刷」；问作废原因、正在登记、正在作废时不读，只提示一句
-  const onReader = (m: CardMessage) => toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
+  // 读卡的结果另写在底部读卡器那一行（共用的 ReaderStatusLine，照旧版牌号框；连没连上也常显在那里），框里敲字时清掉
+  const [readerMsg, setReaderMsg] = useState<CardMessage | null>(null);
+  const onReader = (m: CardMessage) => {
+    setReaderMsg(m);
+    toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
+  };
   const cardSwipe = useDeskCardSwipe<{ text: string; askText: string }>({
     active: canUse && !!listQ.data && !voidAuth,
     paused: mealSwipePaused({ askTitle: kit.ask?.title ?? null, registering, voiding }),
@@ -551,7 +563,15 @@ export function MealGateDeskPage() {
       setText(x.text);
       if (kit.ask && kit.text !== x.askText) kit.onInput(x.askText);
     },
-    onTag: (hit) => add(hit.code),
+    // 读卡器那一行照 add 的结果写：加进这一组才写绿的「读到手牌」，被拦下的（已登记、不在店、锁牌外出、不在饭点、结果待确认…）写没加进，原因看提示
+    onTag: async (hit) => {
+      const checking: CardMessage = { tone: 'warn', text: `读到手牌 ${hit.code}，正在查` };
+      setReaderMsg(checking);
+      const ok = await add(hit.code);
+      // 查的时候又滴了别的卡、或者框里敲了字，这一行已经换掉了，就不再写回这一张
+      setReaderMsg((cur) => (cur !== checking ? cur : ok ? { tone: 'ok', text: `读到手牌 ${hit.code}` } : { tone: 'warn', text: `读到手牌 ${hit.code}，没加进这一组（原因看提示）` }));
+      return ok;
+    },
     onMessage: onReader,
   });
 
@@ -663,6 +683,12 @@ export function MealGateDeskPage() {
                   {stats.paid} 位 <Money cents={stats.paidSum} />
                 </b>
               </span>
+              {listQ.data && (
+                <span className="rounded-full bg-paper-3 px-2.5 py-0.5" data-testid="mealgate-today-total">
+                  今天共 <b className="num">{total.all} 条</b>
+                  {total.voided ? `（作废 ${total.voided}）` : ''}
+                </span>
+              )}
               <span className="rounded-full bg-paper-3 px-2.5 py-0.5 text-ink-3" data-testid="mealgate-free-tables">
                 空桌 暂未开放
               </span>
@@ -712,6 +738,7 @@ export function MealGateDeskPage() {
               value={kit.ask ? kit.text : text}
               onChange={(e) => {
                 if (kit.ask) return kit.onInput(e.target.value);
+                setReaderMsg(null);
                 setText(e.target.value.slice(0, 40));
               }}
               onKeyDown={onInputKey}
@@ -722,6 +749,7 @@ export function MealGateDeskPage() {
               data-testid="mealgate-input"
             />
           </div>
+          <ReaderStatusLine message={readerMsg} className="mt-1.5 py-1" />
           <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="mealgate-keys">
             {KEYS.map((k) => (
               <button
@@ -759,6 +787,8 @@ export function MealGateDeskPage() {
                   say({
                     title: `那一笔核对过了：手牌 ${m?.code ?? waiting.tagCodes.join('、')} 已经登记上`,
                     body: groupRef.current.length ? `这一组还剩 ${groupRef.current.length} 位，按 Enter 接着登记` : '这一组都登记完了',
+                    // 按原内容重新提交回的是登记以后的预览：写还剩几餐；查回只回来访编号，不写
+                    lines: m ? [{ text: mealDoneText(m.code, m.preview, typeof r === 'number' ? null : r), ok: true }] : undefined,
                     tone: 'ok',
                     go,
                     marks: go ? [go] : [],

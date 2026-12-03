@@ -6,7 +6,8 @@
  * ② 只有点单权限（dining.order）、没有「厨房出品」（dining.kitchen）的能打开、能看，改的时候提示要权限；
  * ③ 0 份叫「已沽清」；④ 只列进厨房（有出品档口）的菜（接口本来就只给这些）；⑤ F9 全店恢复，两步确认。
  *
- * 版面：左边一张表（菜名、出品口 · 小类、档口、价格、今天）；右边「刚刚」、选中这道、今天已沽清和限量的；
+ * 版面：左边按「出品口 · 小类」分组的卡片（店主 2026-12-02 合并新旧版时定：改回旧版的分组卡片，每行不放三个按钮，
+ * 改在选中这道 / 底部输入框里改；docs/FRONTLINE_MERGE.md 第 3 节），每道一行（菜名、档口、价格、今天）；右边「刚刚」、选中这道、今天已沽清和限量的；
  * 底部左是整页唯一的输入框和一排键，右是「就地问一句」。接口都是旧版沽清在用的：
  * GET /api/kitchen（读）、PUT /api/kitchen/limits/:id（改份数）、POST /api/kitchen/limits/restore-all（全店恢复），服务端一行没动。
  */
@@ -20,17 +21,16 @@ import { toHalfWidth } from '@shared/halfwidth';
 import { api, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime, isTypingTarget } from '../../lib/utils';
-import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Badge, Kbd, Notice } from '../../components/ui';
+import { Badge, Card, Kbd, Notice, SectionTitle, Skeleton } from '../../components/ui';
 import { kitchenKey, menuKey, useDiningOutlets, useKitchenBoard } from '../dining/queries';
 import { OutletFilter } from '../dining/slots';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
 import { LEGACY_PATHS } from './frontlinePaths';
-import { effectText, findDishes, loadOutlet, MAX_REMAINING, orderDishes, parseInput, qtyProblem, remainingText, restoreSummary, saveOutlet, slotText } from './soldoutDeskModel';
+import { effectText, findDishes, groupBySlot, loadOutlet, MAX_REMAINING, orderDishes, parseInput, qtyProblem, remainingText, restoreSummary, saveOutlet, slotText } from './soldoutDeskModel';
 
 /** 底部那一排键（照 demo；demo 的 F8「演示：换营业日」是演示用的，不做：营业日到点自动换） */
 const KEYS: { key: string; name: string }[] = [
@@ -79,11 +79,13 @@ export function SoldoutDeskPage() {
   const base = useMemo(() => (outlet ? all.filter((d) => d.outlet === outlet) : all), [all, outlet]);
   const parsed = parseInput(text);
   const word = parsed.kind === 'find' ? parsed.word : '';
-  const hits = useMemo(() => (word ? findDishes(base, word) : base), [base, word]);
+  // 分组卡片（出品口 · 小类）；↑ ↓ 跟着看到的先后走，所以 hits 是卡片摊平后的顺序（第一道仍是找菜对上的第一道）
+  const groups = useMemo(() => groupBySlot(word ? findDishes(base, word) : base), [base, word]);
+  const hits = useMemo(() => groups.flatMap((g) => g.list), [groups]);
   const hitsAll = useMemo(() => (word && outlet ? findDishes(all, word) : hits), [all, hits, word, outlet]);
   useEffect(() => setHitCur(0), [word]);
   const searching = !!word;
-  const sel: MenuDish | null = searching ? (hits[Math.min(hitCur, hits.length - 1)] ?? null) : (base.find((d) => d.id === selId) ?? base[0] ?? null);
+  const sel: MenuDish | null = searching ? (hits[Math.min(hitCur, hits.length - 1)] ?? null) : (hits.find((d) => d.id === selId) ?? hits[0] ?? null);
   const typedQty = parsed.kind === 'qty' ? parsed.qty : parsed.kind === 'find' ? parsed.qty : null;
   const counts = useMemo(() => {
     const c: Partial<Record<DiningOutlet | 'all', number>> = { all: all.length };
@@ -225,9 +227,9 @@ export function SoldoutDeskPage() {
   };
   const moveSel = (delta: number) => {
     if (searching) return setHitCur((c) => (hits.length ? (c + delta + hits.length) % hits.length : 0));
-    if (!base.length) return;
-    const i = base.findIndex((d) => d.id === sel?.id);
-    setSelId(base[(i + delta + base.length) % base.length]!.id);
+    if (!hits.length) return;
+    const i = hits.findIndex((d) => d.id === sel?.id);
+    setSelId(hits[(i + delta + hits.length) % hits.length]!.id);
   };
 
   // 全页按键（照 demo）：直接敲字找菜；Enter 改；↑ ↓ 选；← → 换出品口；Del 不限量；F9 全部恢复；Esc 一层层退
@@ -335,34 +337,6 @@ export function SoldoutDeskPage() {
     </div>
   );
 
-  const columns: DataColumn<MenuDish>[] = [
-    {
-      key: 'name',
-      header: '菜名',
-      className: 'pl-4',
-      cell: (d) => (
-        <>
-          <span className="font-bold">{d.name}</span>
-          {d.offSale && <span className="block text-[12px] text-ink-3">不在售卖时段 · {windowsText(d.saleWindows)} 供应</span>}
-          <span className="block text-[12px] text-ink-3 sm:hidden">
-            {slotText(d)} · {d.stationName} · <Money cents={d.price} />
-          </span>
-          {sel?.id === d.id && <div className="mt-2 md:hidden">{acts(d, 'row')}</div>}
-        </>
-      ),
-    },
-    { key: 'slot', header: '出品口 · 小类', className: 'hidden sm:table-cell', cellClassName: 'text-ink-2', cell: (d) => slotText(d) },
-    { key: 'station', header: '档口', className: 'hidden md:table-cell', cellClassName: 'text-ink-2', cell: (d) => d.stationName },
-    { key: 'price', header: '价格', numeric: true, className: 'hidden sm:table-cell', cell: (d) => <Money cents={d.price} /> },
-    {
-      key: 'today',
-      header: '今天',
-      align: 'right',
-      className: 'pr-4 last:pr-4',
-      cellTestId: (d) => `dish-today-${d.id}`,
-      cell: (d) => <Badge tone={badgeTone(d.remaining)}>{remainingText(d.remaining)}</Badge>,
-    },
-  ];
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="soldout-desk">
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
@@ -400,20 +374,61 @@ export function SoldoutDeskPage() {
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-auto" data-testid="soldout-table">
-            <DataTable
-              columns={columns}
-              rows={boardQ.isLoading ? undefined : hits}
-              rowKey={(d) => d.id}
-              variant="plain"
-              stickyHeader
-              onRowClick={(d) => (searching ? setHitCur(hits.indexOf(d)) : setSelId(d.id))}
-              rowLabel={(d) => `${d.name}，${remainingText(d.remaining)}`}
-              rowClassName={(d) => (d.id === sel?.id ? 'bg-yuzu-soft/40 outline outline-1 -outline-offset-1 outline-yuzu' : undefined)}
-              rowTestId={(d) => `dish-${d.id}`}
-              empty={searching ? notFoundText() : all.length ? `「${outlet ? outletLabel(outlet) : '全部'}」下面没有进厨房的菜；← → 换出品口` : '还没有进厨房的菜（店主在后台给菜选出品档口）'}
-              caption="今天的菜品沽清"
-              tableClassName="w-full"
-            />
+            {boardQ.isLoading ? (
+              <div className="space-y-2 p-3" aria-busy="true">
+                {[0, 1, 2].map((i) => (
+                  <Skeleton key={i} className="h-12" />
+                ))}
+              </div>
+            ) : groups.length ? (
+              <div className="space-y-3 p-3">
+                {groups.map((g) => (
+                  <Card key={g.key} data-testid={`soldout-group-${g.label}`}>
+                    {/* 卡片标题粘在顶上（约 37px），行留 scroll-mt-10：↑ 选到上面那行时滚进来不被标题盖住 */}
+                    <SectionTitle
+                      className="sticky top-0 z-[1] rounded-t-lg border-b border-line bg-card px-4 py-2"
+                      aside={
+                        <span className="num text-[12px] text-ink-3" data-testid={`soldout-count-${g.label}`}>
+                          {g.list.length} 道
+                        </span>
+                      }
+                    >
+                      {g.label}
+                    </SectionTitle>
+                    <ul aria-label={g.label} className="divide-y divide-line/70">
+                      {g.list.map((d) => (
+                        <li key={d.id} className={cn('scroll-mt-10', d.id === sel?.id && 'bg-yuzu-soft/40 outline outline-1 -outline-offset-1 outline-yuzu')} data-testid={`dish-${d.id}`}>
+                          <button
+                            type="button"
+                            aria-pressed={d.id === sel?.id}
+                            aria-label={`${d.name}，${remainingText(d.remaining)}`}
+                            onClick={() => (searching ? setHitCur(hits.indexOf(d)) : setSelId(d.id))}
+                            className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2 text-left"
+                          >
+                            <span className="min-w-0 flex-1 basis-[160px] break-words">
+                              <span className="font-bold">{d.name}</span>
+                              <span className="ml-2 text-[12px] text-ink-4">{d.stationName}</span>
+                              {d.offSale && <span className="block text-[12px] text-ink-3">不在售卖时段 · {windowsText(d.saleWindows)} 供应</span>}
+                            </span>
+                            <span className="ml-auto flex shrink-0 items-center gap-3">
+                              <Money cents={d.price} className="text-[13px] text-ink-2" />
+                              <Badge tone={badgeTone(d.remaining)}>
+                                <span data-testid={`dish-today-${d.id}`}>{remainingText(d.remaining)}</span>
+                              </Badge>
+                            </span>
+                          </button>
+                          {d.id === sel?.id && <div className="px-4 pb-2 md:hidden">{acts(d, 'row')}</div>}
+                        </li>
+                      ))}
+                    </ul>
+                  </Card>
+                ))}
+              </div>
+            ) : (
+              <p className="p-4 text-[13px] text-ink-3" data-testid="soldout-empty">
+                {searching ? notFoundText() : all.length ? `「${outlet ? outletLabel(outlet) : '全部'}」下面没有进厨房的菜；← → 换出品口` : '还没有进厨房的菜（店主在后台给菜选出品档口）'}
+              </p>
+            )}
           </div>
         </section>
 

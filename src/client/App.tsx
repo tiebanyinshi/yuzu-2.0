@@ -1,5 +1,6 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams } from 'react-router';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, type RouteObject } from 'react-router';
+import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, MERGE_PAGES, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ApiError, onAuthError, queryRetryDelay, shouldRetryQuery } from './lib/api';
 import { qk, useSessionQuery } from './lib/queries';
@@ -299,6 +300,34 @@ function Home() {
  * 原来的「客房」页（/rooms）8.1.16 起并进了房态中心（docs/ROOM_CENTER_V8115.md 第 7 节）：带上查询参数跳过去——
  * 房态看板 → 「客房」页签，派对房看板 → 派对房的页签，平面图 → 「视图 → 平面图」；预约到店（booking）、结果待确认（resume）照旧
  */
+/** 跳到别的地址，查询参数与 # 照带（换过去的 /crm/new/* 跳回原地址用） */
+function KeepQueryNavigate({ to }: { to: string }) {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: to, search, hash }} replace />;
+}
+
+/**
+ * 合并页的三个地址（docs/FRONTLINE_MERGE.md 第 1 节）：原地址（换了以后是新版）、「原地址-old」（一直是旧版）、
+ * /crm/new/*（换了以后跳回原地址）。换页只改 frontlinePaths.ts 里那一格的 switched。
+ */
+function mergedRoutes(key: MergeKey, oldPage: ReactNode, newPage: ReactNode): RouteObject[] {
+  const p = MERGE_PAGES[key];
+  const at = (path: string) => path.replace(/^\/crm\//, '');
+  return [
+    { path: at(p.orig), element: p.switched ? newPage : oldPage },
+    { path: at(`${p.orig}-old`), element: oldPage },
+    { path: at(p.newAt), element: p.switched ? <KeepQueryNavigate to={p.orig} /> : newPage },
+  ];
+}
+
+/**
+ * 餐饮几页、吧台、平板上菜的 /crm/new/*：换进餐饮页签以后跳到那个页签（查询参数照带），没换的照旧画新版。
+ * 换进页签以后新版由餐饮页（DiningPage）在页签下面画。
+ */
+function newAtRoute(key: Exclude<FrontlineKey, MergeKey>, newPage: ReactNode): RouteObject {
+  return { path: FRONTLINE_PAGES[key].newAt.replace(/^\/crm\//, ''), element: isSwitched(key) ? <KeepQueryNavigate to={FRONTLINE_PATHS[key]} /> : newPage };
+}
+
 function RoomsMoved() {
   const { search } = useLocation();
   const next = new URLSearchParams(search);
@@ -513,44 +542,36 @@ const router = createBrowserRouter([
       {
         element: <DeskLayout />,
         children: [
-          { path: 'frontdesk', element: <FrontdeskPage /> },
-          { path: 'cashier', element: <CashierPage /> },
-          // 前端线 8.3.0：新版三页的新地址（旧版的地址与页面不动；店主说「换」以后由主线换到原地址）
-          { path: 'new/frontdesk', element: <IssueDeskPage /> },
-          { path: 'new/cashier', element: <CashierDeskPage /> },
+          // 前端线 8.3.0 的新版发卡台、收银台；合并以后旧版在 -old（两个台的 -old 也在这里面，共用补录纸质单的状态）
+          ...mergedRoutes('frontdesk', <FrontdeskPage />, <IssueDeskPage />),
+          ...mergedRoutes('cashier', <CashierPage />, <CashierDeskPage />),
           { path: 'new/order', element: <OrderDeskPage /> },
         ],
       },
       // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态，只看；接了柜锁控制器的能远程开柜
-      { path: 'lockers', element: <LockersPage /> },
+      ...mergedRoutes('locker', <LockersPage />, <LockerDeskPage />),
       // 客诉台账（8.2.3，docs/V8223_FRONTDESK.md 第 3 条）
-      { path: 'complaints', element: <ComplaintsPage /> },
+      ...mergedRoutes('complaints', <ComplaintsPage />, <ComplaintDeskPage />),
       // 收银申请（8.2.30，docs/V8230_CASHIER.md 第 2 节）：没权限的收银员申请退款、反结账，值班经理批准或驳回
       { path: 'cashier-requests', element: <CashierRequestsPage /> },
-      { path: 'clockroom', element: <ClockroomPage /> },
-      // 前端线第二波：钟房、房态的新版（旧版的地址与页面不动）
-      { path: 'new/clockroom', element: <ClockDeskPage /> },
-      { path: 'new/rooms', element: <RoomDeskPage /> },
+      // 前端线第二波：钟房、房态的新版（两页一起换）
+      ...mergedRoutes('clockroom', <ClockroomPage />, <ClockDeskPage />),
+      ...mergedRoutes('rooms', <RoomCenterPage />, <RoomDeskPage />),
       // 前端线第三波第 1 组：休闲娱乐、沽清的新版（旧版的地址与页面不动）
-      { path: 'new/leisure', element: <LeisureDeskPage /> },
-      { path: 'new/soldout', element: <SoldoutDeskPage /> },
-      { path: 'new/complaints', element: <ComplaintDeskPage /> },
-      { path: 'new/mealgate', element: <MealGateDeskPage /> },
+      ...mergedRoutes('leisure', <LeisurePage />, <LeisureDeskPage />),
+      newAtRoute('soldout', <SoldoutDeskPage />),
+      newAtRoute('mealgate', <MealGateDeskPage />),
       { path: 'new/tables', element: <TableDeskPage /> },
-      { path: 'new/tablet', element: <TabletDeskPage /> },
+      newAtRoute('tablet', <TabletDeskPage />),
       { path: 'new/kitchen', element: <KitchenDeskPage /> },
-      { path: 'new/lockers', element: <LockerDeskPage /> },
-      { path: 'new/pool', element: <PoolDeskPage /> },
+      ...mergedRoutes('pool', <PoolPage />, <PoolDeskPage />),
       { path: 'new/screens', element: <ScreenDeskPage /> },
-      { path: 'new/bar', element: <BarDeskPage /> },
+      newAtRoute('bar', <BarDeskPage />),
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了
       { path: 'announcer', element: <AnnouncerPage /> },
       { path: 'tech-board', element: <TechBoardPage /> },
       { path: 'clockroom/announcer', element: <Navigate to="/crm/announcer?moved=1" replace /> },
       { path: 'dining/:tab?', element: <DiningPage /> },
-      { path: 'room-center', element: <RoomCenterPage /> },
-      { path: 'leisure', element: <LeisurePage /> },
-      { path: 'pool', element: <PoolPage /> },
       { path: 'rooms', element: <RoomsMoved /> },
       { path: 'bookings', element: <BookingsPage /> },
       // 发券（8.0.19，IA4）：批量发券、无记名券从后台「券」挪到门店，会员工作台右上角进

@@ -35,6 +35,7 @@ import { AddItemsDialog } from './AddItemsDialog';
 import { MoveLinesDialog } from './MoveLinesDialog';
 import { focusRemark, GroupDialog, openPrebill, useDeskHotkeys } from './hotkeys';
 import { lazyPage } from '../../lib/lazyPage';
+import { frontlineResumePath } from '../frontline/frontlinePaths';
 
 // 改票种的对话框在结账那份代码里（结账对话框本来就在这一页）
 const TicketDialog = lazyPage(() => import('./CheckoutDialog').then((m) => m.TicketDialog));
@@ -107,7 +108,7 @@ export function CashierPage() {
     const inBill = resume === 'line_discount' || resume === 'tag_deposit' || resume === 'tag_deposit_refund' || resume === 'tag_away_lock' || resume === 'tag_away_unlock';
     const records = resume === 'checkout_refund' || resume === 'cashier_request';
     if (resume !== 'checkout' && !records && resume !== 'bill_post' && !inBill) {
-      navigate(`/crm/frontdesk?${params}`, { replace: true });
+      navigate(`${frontlineResumePath('frontdesk')}?${params}`, { replace: true });
       return;
     }
     if (!board.data) return;

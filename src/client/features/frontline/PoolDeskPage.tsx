@@ -1,5 +1,5 @@
 /**
- * 前端线第三波第 5–6 组：泡池新版，放在 /crm/new/pool，旧版 /crm/pool 不动（docs/FRONTLINE.md 第 5、9 节）。
+ * 前端线第三波第 5–6 组：泡池新版；8.3.19 起换到原地址 /crm/pool，旧版在 /crm/pool-old（docs/FRONTLINE_MERGE.md，docs/FRONTLINE.md 第 9 节）。
  * 照「收银员工作台」demo 的泡池页整页重做，不弹窗；验收单 docs/FRONTLINE_POOL.md，要主线补的 docs/FRONTLINE_POOL_API.md。
  *
  * 需求方 2026-12-01 定：
@@ -7,16 +7,25 @@
  *   2 A 照原型：第三步不刷工牌直接回车 = 轮钟派给轮到的；刷了工牌（或输工号）一律算点钟；
  *   3 C 「点钟不动牌」是全店钟房规则的一项设置，要店主确认，这一页不改设置：照服务端现在的规则排位，规则写在表头上面；
  *   4 A 照原型：选中在做的师傅回车或 F5 下钟；
- *   5 C 价目表「泡池」分类，每项一个价，输首字母选；没有这个分类时提示去价目表建；
+ *   5 C 价目表「泡池」分类，每项一个价，输首字母选（合并时改了：见下）；
  *   6 A 客人不是这一边的（男汤刷到女宾手牌）：右下问一句，回车确认才继续；
- *   7 A 这一页不放「绑工牌」，到技师管理绑（技师管理那边还没有绑工牌的入口，现在照旧在旧版泡池绑，接口清单第 3 项）；
+ *   7 A 这一页不放「绑工牌」（合并时改了：见下）；
  *   8 A 泡池自己的等候（派了才挂账）：柚子没有这个接口，入口留着（F9、右栏「等候」），写「暂未开放」。
+ *
+ * 店主 2026-12-02 新老页面合并（docs/FRONTLINE_MERGE.md 第 3 节「泡池」），换到原地址之前补的（都只改页面，服务端照旧）：
+ *   · 点选项目：「这一单」下面一排项目按钮，触屏不用打字（点了照 pickItem，几档价的照样问档）；
+ *   · 项目：价目表里「需要技师」的都能下（同旧版），「泡池」分类排前面（poolItems）；
+ *   · 男汤 / 女汤两个常驻按钮，不靠技师类型推：这一边没有泡池的队时轮钟派不了，点钟照样能派给任何在岗技师；
+ *   · 绑工牌 / 解绑：选中师傅按 F6（「维护技师名册」权限），就地问一句，刷卡或手输芯片号回车绑上（PUT /api/technicians/:id/card）；
+ *   · 点钟派给别队、别类型的技师：问一句确认（只能点钟，不能轮钟：刷工牌 = 点钟，需求方 2 A）；
+ *   · 读卡器连接状态那一行（共用的 ReaderStatusLine）。
  *
  * 版面：左边几队的页签、空闲 / 在做、规则一句、排位表；右边「刚刚」「选中的师傅」「这一单」「等候」；
  * 底部左是步骤（1 手牌 → 2 项目 → 3 技师）、整页唯一的输入框、提示一句和一排键，右是「就地问一句」与「结果待确认」。
  * 接口都是柚子现成的：看板 GET /api/clockroom（10 秒刷新）、认客人 GET /api/pool/guest、认工牌 GET /api/pool/technician、
  * 锁牌外出 GET /api/frontdesk/visits/:id 的 awayLock（有 frontdesk.read 的第一步就拦）、派钟 POST /api/clockroom/dispatch（马上上钟、挂到手牌，带操作编号走「结果待确认」）、
- * 下钟 POST /api/clockroom/sessions/:id/finish（没有操作编号，不走结果待确认；回话没收到的重取看板以表里为准）。
+ * 下钟 POST /api/clockroom/sessions/:id/finish（没有操作编号，不走结果待确认；回话没收到的重取看板以表里为准）、
+ * 绑工牌 PUT /api/technicians/:id/card（写绝对值，原样重做不出错；回话没收到的按芯片号读回核对）。
  * 认刷卡用新版共用的 deskCard.ts（useDeskCardSwipe），第一步认手牌、第三步认工牌，怎么分开见 poolDeskCard.ts。
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
@@ -27,7 +36,7 @@ import { techFilterOf, type BoardTechnician, type ClockroomBoard } from '@shared
 import { normalizeTagCode, TAG_CODE_PATTERN, type VisitDetail } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { pinyinInitials } from '@shared/pinyin-initials';
-import { POOL_SIDE_LABELS, type PoolGuest, type PoolTechnician } from '@shared/pool';
+import { POOL_SIDE_LABELS, type PoolGuest, type PoolSide, type PoolTechnician } from '@shared/pool';
 import { CALL_TYPE_LABELS, canServe, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { api, errorMessage, isRejected } from '../../lib/api';
@@ -38,29 +47,32 @@ import { cn, formatTime, isTypingTarget } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
+import { ReaderStatusLine } from '../frontdesk/TagCardInput';
 import { clockKey, useClockroom } from '../clockroom/ClockroomPage';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
 import { LEGACY_PATHS } from './frontlinePaths';
-import { isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, poolSwipePaused, swipeMessageFor } from './poolDeskCard';
+import { bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, poolSwipePaused, swipeMessageFor } from './poolDeskCard';
 import {
   afterDispatchText,
   afterFinishText,
   JUST_MS,
-  type PoolQueue,
   matchItems,
   needsTier,
+  nextStop,
   POOL_CATEGORY,
   poolItems,
   poolPrice,
   poolQueues,
+  poolStops,
+  type PoolStop,
   queueTechs,
   rotationPick,
   ruleText,
   techNoOf,
 } from './poolDeskModel';
-import { OrderBox, QueueTable, RecentBox, TechBox, WaitBox, type DeskAct, type PoolRecent } from './poolDeskSide';
+import { ItemChips, OrderBox, QueueTable, RecentBox, TechBox, WaitBox, type DeskAct, type PoolRecent } from './poolDeskSide';
 import { createDigitHold } from './roomDeskModel';
 
 const DISPATCH_URL = '/api/clockroom/dispatch';
@@ -68,6 +80,8 @@ const DISPATCH_URL = '/api/clockroom/dispatch';
 type Order = { guest: PoolGuest; zoneOk: PoolGuest['zone'] | null; itemId: number | null; tier: PriceTier | null };
 type Hint = { text: string; tone: 'ok' | 'warn' | 'error' };
 const label = (t: Pick<BoardTechnician, 'techNo' | 'name' | 'nickname'>) => `${t.techNo} ${t.nickname || t.name}`;
+const noItemsText = (side: PoolSide) => `价目表里还没有需要技师、${POOL_SIDE_LABELS[side]}能做的项目：请在价目表把项目勾上「需要技师」`;
+const BIND_PERM = '绑工牌要「维护技师名册」权限（店长）';
 const itemsLine = (list: ServiceItem[]) =>
   list
     .slice(0, 6)
@@ -90,13 +104,18 @@ export function PoolDeskPage() {
   const now = useServerNow(board?.serverTime, 15_000);
   const tierByGrade = board?.techRules.tierByGrade ?? false;
 
-  const queues = useMemo(() => (board ? poolQueues(board.kinds, board.technicians) : []), [board]);
+  // 男汤 / 女汤是两个常驻的按钮（合并前补的，不靠技师类型推）；每一边下面是这一边的几队（技师类型名带「男汤」「女汤」）
+  const allQueues = useMemo(() => (board ? poolQueues(board.kinds, board.technicians) : []), [board]);
+  const [side, setSide] = useState<PoolSide>('male');
+  const queues = allQueues.filter((q) => q.side === side);
   const [kind, setKind] = useState('');
   const cur = queues.find((q) => q.kind === kind) ?? queues[0] ?? null;
-  const side = cur?.side ?? 'male';
+  const stops = poolStops(allQueues);
+  const here: PoolStop = { side, kind: cur?.kind ?? null };
   const rows = useMemo(() => (board && cur ? queueTechs(board.technicians, cur.kind) : []), [board, cur]);
   const [selId, setSelId] = useState<number | null>(null);
-  const sel = rows.find((t) => t.id === selId) ?? rows[0] ?? null;
+  // 选中的可以是别队、别类型的师傅（点钟派给了他、点了「刚刚」）：不在这一队的表里，右栏照样看得到、能下钟
+  const sel = rows.find((t) => t.id === selId) ?? board?.technicians.find((t) => t.id === selId && t.active) ?? rows[0] ?? null;
   const sessionOf = (t: BoardTechnician) => (t.busy ? (board?.sessions.find((s) => s.id === t.busy!.sessionId) ?? null) : null);
 
   const [order, setOrder] = useState<Order | null>(null);
@@ -183,7 +202,8 @@ export function PoolDeskPage() {
 
   const stepHint = (o: Order | null, it: ServiceItem | null): string => {
     if (!o) return '刷客人手牌或输牌号，回车';
-    if (!it) return items.length ? `手牌 ${o.guest.tagCode}：输项目首字母（${itemsLine(items)}）` : `价目表里还没有「${POOL_CATEGORY}」分类的项目：请在价目表建「${POOL_CATEGORY}」分类，每项一个价`;
+    if (!it) return items.length ? `手牌 ${o.guest.tagCode}：输项目首字母或点「这一单」下面的项目（${itemsLine(items)}）` : noItemsText(side);
+    if (!cur) return `${it.name}：刷技师工牌或输工号点钟（${POOL_SIDE_LABELS[side]}这一边还没有泡池的技师队，轮钟派不了）`;
     const n = rotationPick(rows, it, tierByGrade);
     return `${it.name}：刷技师工牌点钟，或直接回车按轮钟派${n ? `（轮到 ${label(n)}）` : '（现在没有空闲的师傅）'}`;
   };
@@ -262,7 +282,7 @@ export function PoolDeskPage() {
   // ── 第三步：派钟（tech 为 null = 不刷工牌直接回车，轮钟派给轮到的；刷了工牌、输了工号 = 点钟） ──
   const dispatch = async (tech: BoardTechnician | null) => {
     const o = orderRef.current;
-    if (!o || !item || !board || !cur) return;
+    if (!o || !item || !board) return;
     if (blocked()) return;
     if (!canDispatch) return no('只能看、下钟：派钟要前台「接待、挂账」权限');
     if (o.guest.zone !== side && o.zoneOk !== side) {
@@ -280,14 +300,26 @@ export function PoolDeskPage() {
     let t = tech;
     let call: CallType = 'designated';
     if (!t) {
+      if (!cur) return no(`${POOL_SIDE_LABELS[side]}这一边还没有泡池的技师队，轮钟派不了：刷工牌或输工号点钟`);
       t = rotationPick(rows, item, tierByGrade);
       call = 'rotation';
       if (!t) return no(`现在没有空闲、会做「${item.name}」的师傅。等候（派了才挂账）暂未开放：先请客人稍等，有人下钟再派；客人点名的刷那位师傅的工牌`);
     } else {
-      if (t.kind.trim() !== cur.kind) return no(`${label(t)} 是「${t.kind.trim() || '没设类型'}」的，不在这一队（${cur.kind}）`);
       if (t.busy) return no(`${label(t)} 在做，做完才能接；直接回车按轮钟派别人`);
       const why = canServe(t, item, tierByGrade);
       if (why) return no(`${label(t)} ${why}，换一位`);
+      // 别队、别类型的师傅（合并前补的）：问一句，只按点钟派（服务端点钟不看类型；轮钟只按自己那一类排位，这里不提供）
+      if (t.kind.trim() !== cur?.kind) {
+        const v = await kit.askFor({
+          title: `${label(t)} 是「${t.kind.trim() || '没设类型'}」的，不在这一队（${cur?.kind ?? POOL_SIDE_LABELS[side]}）`,
+          prompt: '客人点名要他？回车按点钟派给他；Esc 不派',
+          options: [
+            { label: '是，点钟派给他', sub: '回车', value: 'yes' },
+            { label: '不派了', sub: 'Esc', value: 'no' },
+          ],
+        });
+        if (v !== 'yes') return;
+      }
     }
     const p = poolPrice(item, t, tierByGrade, o.tier);
     if (p.unit === null) return no(`「${item.name}」没有这一档的价格，请到价目表核对`);
@@ -322,7 +354,7 @@ export function PoolDeskPage() {
 
   // ── 下钟（选中在做的回车，或 F5） ──
   const finish = async (t: BoardTechnician | null) => {
-    if (!t) return no('这一队还没有技师');
+    if (!t) return no('这一队还没有技师：输 #工号 选一位师傅');
     if (blocked()) return;
     const s = sessionOf(t);
     if (!t.busy || !s) return no(`${label(t)} 没有在做的`);
@@ -341,20 +373,97 @@ export function PoolDeskPage() {
     }
   };
 
+  // ── 绑工牌 / 解绑（F6，合并前补的；同旧版右上「绑工牌」，要「维护技师名册」权限）──
+  // 不跟着「结果待确认」拦：这不是挂账的写操作。接口写绝对值（PUT），同一张卡给同一位原样重做不出错；
+  // 回话没收到（断网、服务器出错）的按芯片号读回核对，读不到不能断定没绑，只说可以原样再绑一次
+  /** 正在等刷卡 / 手输芯片号的那一位（刷卡这时不认手牌、工牌，原样的芯片号填进问句的框里） */
+  const bindRef = useRef<number | null>(null);
+  const bindCard = async (first: BoardTechnician | null) => {
+    if (!can('technician.manage')) return no(BIND_PERM);
+    if (!first) return no('先 ↑↓ 选中或输 #工号 选一位师傅，再按 F6');
+    let t = first;
+    let what: string | null = null;
+    while (what === null) {
+      const v = await kit.askFor({
+        title: `工牌 · ${label(t)}`,
+        prompt: '绑上新工牌，还是解绑他现在的工牌？',
+        placeholder: '按数字键选；或输 #工号 换一位师傅',
+        options: [
+          { label: '绑上新工牌', sub: '刷卡或手输芯片号', value: 'bind' },
+          { label: '解绑他的工牌', sub: '清空，不再认这张卡', value: 'unbind' },
+        ],
+      });
+      if (v === null) return no('没动工牌', 'warn');
+      if (v === 'bind' || v === 'unbind') what = v;
+      else {
+        const other = techNoOf(v) ? techByNo(techNoOf(v)!) : null;
+        if (other) t = other;
+        else no(`没有工号 ${v.replace(/^#/, '')} 的在职技师`);
+      }
+    }
+    let uid: string | null = null;
+    if (what === 'bind') {
+      bindRef.current = t.id;
+      try {
+        while (uid === null) {
+          const v = await kit.askFor({ title: `刷 ${label(t)} 的工牌`, prompt: '把工牌放到读卡器上，或手输芯片号；回车绑上', placeholder: '刷工牌，或手输芯片号' });
+          if (v === null) return no('没绑工牌', 'warn');
+          uid = bindUidOf(v);
+          if (uid === null) no('芯片号要是 4–32 位数字或字母，再刷一次或重新输');
+        }
+      } finally {
+        bindRef.current = null;
+      }
+    } else {
+      const v = await kit.askFor({
+        title: `确认解绑 ${label(t)} 的工牌？`,
+        prompt: '解绑以后刷这张卡不再认他；回车解绑，Esc 不解绑',
+        options: [
+          { label: '确认解绑', sub: '回车', value: 'yes' },
+          { label: '不解绑', sub: 'Esc', value: 'no' },
+        ],
+      });
+      if (v !== 'yes') return no('没动工牌', 'warn');
+    }
+    try {
+      await api.put<PoolTechnician>(`/api/technicians/${t.id}/card`, { uid });
+      if (uid) say(`${label(t)} 的工牌已绑上`, '第三步刷这张卡就是点钟派给他', t);
+      else say(`${label(t)} 的工牌已解绑`, '刷他原来那张卡不再认他', t);
+    } catch (e) {
+      if (isRejected(e)) return say(uid ? `${label(t)} 的工牌没绑上` : `${label(t)} 的工牌没解绑`, errorMessage(e), t, 'error');
+      if (!uid) return say(`${label(t)} 解绑结果没收到`, `${errorMessage(e)}；再按 F6 → 2 原样解绑（清空工牌，重复做不出错）`, t, 'warn');
+      const back = await api.get<PoolTechnician>(`/api/pool/technician?uid=${encodeURIComponent(uid)}`).catch(() => null);
+      if (back?.id === t.id) say(`核对过了：${label(t)} 的工牌已绑上`, '第三步刷这张卡就是点钟派给他', t);
+      else say(`${label(t)} 的工牌没确认绑上`, `${errorMessage(e)}；同一张卡可以原样再绑一次（重做不出错）`, t, 'warn');
+    }
+  };
+
   /** 敲了工号：在全部技师里找（不只这一队，找到别队的提示不在这一队） */
   const techByNo = (no: string) => board?.technicians.find((t) => t.active && t.techNo.toUpperCase() === no) ?? null;
-  /** 换到一队；选好的项目不在新一边能做的里（例如只限女宾的换到男汤）就清掉，返回要提示的那一句 */
-  const switchQueue = (q: PoolQueue): string | null => {
-    setKind(q.kind);
+  /** 换到一边的一队（kind 为 null：那一边本身，或那一边的第一队）；选好的项目不在新一边能做的里（例如只限女宾的换到男汤）就清掉，返回要提示的那一句 */
+  const switchTo = (to: PoolStop): string | null => {
+    setSide(to.side);
+    setKind(to.kind ?? '');
     const o = orderRef.current;
-    if (!o?.itemId || poolItems(catalog.data?.items ?? [], q.side).some((x) => x.id === o.itemId)) return null;
+    if (!o?.itemId || poolItems(catalog.data?.items ?? [], to.side).some((x) => x.id === o.itemId)) return null;
     setOrder({ ...o, itemId: null, tier: null });
-    return `「${item?.name ?? '刚才那一项'}」不在${POOL_SIDE_LABELS[q.side]}这一边，重新输项目（手牌 ${o.guest.tagCode} 还在）`;
+    return `「${item?.name ?? '刚才那一项'}」不在${POOL_SIDE_LABELS[to.side]}这一边，重新选项目（手牌 ${o.guest.tagCode} 还在）`;
   };
+  const stopName = (to: PoolStop) => to.kind ?? POOL_SIDE_LABELS[to.side];
+  /** 点男汤 / 女汤按钮、点页签、按 Tab：换过去并写一句 */
+  const goStop = (to: PoolStop) => {
+    // 右下正问着一句（选档、问技师、绑工牌）时不换边换队：问完再落的单会落到换过去的那一队（#146 审查）
+    if (kit.ask) return no('先完成右下这一步，或按 Esc 返回', 'warn');
+    setSelId(null);
+    const cleared = switchTo(to);
+    if (cleared) return no(`换到 ${stopName(to)}：${cleared}`, 'warn');
+    no(`换到 ${stopName(to)}${order ? `（手上这一单还在：手牌 ${order.guest.tagCode}）` : ''}`, 'ok');
+  };
+  /** 选中一位师傅：他是泡池某一队的就换到那一队；别类型的只选中，不换队 */
   const locate = (t: BoardTechnician): string | null => {
-    const q = queues.find((x) => x.kind === t.kind.trim());
+    const q = allQueues.find((x) => x.kind === t.kind.trim());
     setSelId(t.id);
-    return q ? switchQueue(q) : null;
+    return q ? switchTo(q) : null;
   };
 
   const enter = async () => {
@@ -379,7 +488,7 @@ export function PoolDeskPage() {
       if (!item) {
         if (await takeItem(o, raw)) return;
         if (asTag) return takeTag(tag);
-        return no(items.length ? `没有对得上「${raw}」的项目：输项目首字母（${itemsLine(items)}）` : stepHint(o, null));
+        return no(items.length ? `没有对得上「${raw}」的项目：输项目首字母或点「这一单」下面的项目（${itemsLine(items)}）` : stepHint(o, null));
       }
       const no_ = techNoOf(raw);
       const t = no_ ? techByNo(no_) : null;
@@ -406,31 +515,35 @@ export function PoolDeskPage() {
     }
     no('没有要退回的', 'warn');
   };
-  const turnQueue = (delta: number) => {
-    if (queues.length < 2 || !cur) return;
-    const i = queues.findIndex((q) => q.kind === cur.kind);
-    const q = queues[(i + delta + queues.length) % queues.length]!;
-    setSelId(null);
-    const cleared = switchQueue(q);
-    if (cleared) return no(`换到 ${q.kind}：${cleared}`, 'warn');
-    no(`换到 ${q.kind}${order ? `（手上这一单还在：手牌 ${order.guest.tagCode}）` : ''}`, 'ok');
+  /** Tab：在「每一边 + 它的队」排平的一串里轮着走（两边各一队时就是男汤 ↔ 女汤；没建类型时也能换边） */
+  const turnQueue = (delta: number) => goStop(nextStop(stops, here, delta));
+  /** 点「这一单」下面的项目（触屏）：同输首字母选中，几档价的照样问档；已经选了的换成这一项 */
+  const clickItem = (it: ServiceItem) => {
+    inputRef.current?.focus();
+    if (kit.ask) return no('先完成右下这一步，或按 Esc 返回', 'warn');
+    if (!order) return no('先刷客人手牌，再选项目', 'warn');
+    void pickItem(order, it);
   };
   const moveSel = (delta: number) => {
     if (!rows.length) return;
-    const i = Math.max(
-      0,
-      rows.findIndex((t) => t.id === sel?.id),
-    );
+    const i = rows.findIndex((t) => t.id === sel?.id);
+    // 没选中（或选中的不在这一队里）：↓ 从第一位、↑ 从最后一位开始（#146 审查）
+    if (i < 0) return setSelId(rows[delta > 0 ? 0 : rows.length - 1]!.id);
     setSelId(rows[Math.max(0, Math.min(rows.length - 1, i + delta))]!.id);
   };
 
   // 认刷卡（共用部件 deskCard.ts）：第一步认手牌；手上有单时先认工牌（poolDeskCard.ts 的 lookup），刷到工牌算点钟
   const badges = useRef(new Map<string, PoolTechnician>()).current;
-  const mode = () => (orderRef.current ? 'tech' : 'guest');
+  const mode = () => (bindRef.current !== null ? 'bind' : orderRef.current ? 'tech' : 'guest');
+  const cardLookup = poolCardLookup({ mode: () => (orderRef.current ? 'tech' : 'guest'), canFrontdesk: can('frontdesk.read'), badges });
+  // 绑工牌等刷卡时（bindRef）：不查手牌、工牌，原样的芯片号填进问句的框里，回车才绑（同旧版「先填、再点绑上」）
+  const bindLookup = bindCardLookup((uid) => kit.onInput(uid));
   useDeskCardSwipe<{ text: string; askText: string }>({
     active: canRead && !!board,
-    paused: kit.ask ? poolSwipePaused(kit.ask.title) : null,
-    lookup: poolCardLookup({ mode, canFrontdesk: can('frontdesk.read'), badges }),
+    paused: kit.ask && bindRef.current === null ? poolSwipePaused(kit.ask.title) : null,
+    lookup: (uid) => (bindRef.current !== null ? bindLookup(uid) : cardLookup(uid)),
+    // 绑工牌时像牌号的芯片号也不当手牌
+    isTagCode: (c) => bindRef.current === null && TAG_CODE_PATTERN.test(c),
     opKey: order ? `order:${order.guest.tagCode}` : 'idle',
     // 同一单（这张手牌）再刷不读：「A8061 本次已刷」
     isDuplicate: (c) => orderRef.current?.guest.tagCode === c,
@@ -471,7 +584,11 @@ export function PoolDeskPage() {
       void takeTag(hit.code);
       return true;
     },
-    onMessage: (m: CardMessage) => no(swipeMessageFor(m, mode()).text, m.tone),
+    onMessage: (m: CardMessage) => {
+      // 语气也照换过的说法：绑工牌时读到没绑的卡是「读到了」（ok），不是出错（#146 审查）
+      const r = swipeMessageFor(m, mode());
+      no(r.text, r.tone);
+    },
   });
 
   /** 问一句的输入框：有选项时敲了单个数字先等一下（卡号以 1–9 开头时不能把选项按下去）；接着又敲了字就连起来当一串 */
@@ -511,8 +628,9 @@ export function PoolDeskPage() {
         e.preventDefault();
         if (kit.ask) return no('先完成右下这一步，或按 Esc 返回', 'warn');
         if (e.key === 'F5') return void finish(sel);
+        if (e.key === 'F6') return void bindCard(sel);
         if (e.key === 'F9') return no('等候（没有空闲师傅时排队，派了才挂账）暂未开放：有人下钟再派', 'warn');
-        return no(`${e.key} 在这一页没有用：F5 下钟；这一页不绑工牌（店长在旧版泡池右上绑）`, 'warn');
+        return no(`${e.key} 在这一页没有用：F5 下钟，F6 绑工牌`, 'warn');
       }
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       if (kit.ask && digitHeld.current !== null && e.target !== inputRef.current) {
@@ -576,24 +694,28 @@ export function PoolDeskPage() {
   const price = item ? poolPrice(item, null, tierByGrade, order?.tier ?? null) : null;
   const shownNext = ready ? next : rotationPick(rows, null, tierByGrade);
   const step = !order ? 0 : !item ? 1 : 2;
-  const otherSide = queues.find((q) => q.side !== side);
+  const tabTo = nextStop(stops, here, 1);
+  const canBind = can('technician.manage');
   const keys = [
     { key: 'Enter', name: ready ? '派钟上钟' : !order && sel?.busy ? '下钟' : '确定', on: true },
     { key: 'F5', name: '下钟', on: !!sel?.busy },
+    { key: 'F6', name: '绑工牌', on: canBind },
     { key: 'F9', name: '派等候（暂未开放）', on: false },
     { key: 'Escape', label: 'Esc', name: '退一步', on: true },
-    { key: 'Tab', name: queues.length > 1 ? `换${otherSide ? POOL_SIDE_LABELS[otherSide.side] : '一队'}` : '换一队', on: queues.length > 1 },
+    { key: 'Tab', name: tabTo.side !== side ? `换${POOL_SIDE_LABELS[tabTo.side]}` : '换一队', on: true },
     { key: 'ArrowDown', label: '↑↓', name: '选师傅', on: rows.length > 1 },
   ];
   const acts: DeskAct[] = sel
     ? [
         { key: 'Enter', name: ready ? '派钟上钟' : sel.busy ? '下钟' : '刷手牌开单', on: ready || !!sel.busy || !order },
         { key: 'F5', name: '下钟', on: !!sel.busy, why: '没有在做的' },
+        { key: 'F6', name: '绑工牌 / 解绑', on: canBind, why: BIND_PERM },
         { key: 'F9', name: '派等候的第一位（暂未开放）', on: false, why: '暂未开放' },
       ]
     : [];
-  const techLine =
-    !order || !item
+  const techLine = !cur
+    ? '这一边没有泡池的队：刷工牌或输工号点钟'
+    : !order || !item
       ? shownNext
         ? `轮钟 · 轮到 ${label(shownNext)}`
         : '现在没有空闲的师傅'
@@ -605,7 +727,7 @@ export function PoolDeskPage() {
     : step === 0
       ? '刷客人手牌或输牌号（例如 A8061）'
       : step === 1
-        ? `项目首字母：${itemsLine(items) || `价目表还没有「${POOL_CATEGORY}」分类`}`
+        ? `项目首字母：${itemsLine(items) || '价目表还没有需要技师的项目'}`
         : '刷技师工牌或输工号（点钟）；直接回车按轮钟派';
   const shownHint = hint ?? { text: stepHint(order, item), tone: 'ok' as const };
 
@@ -628,6 +750,25 @@ export function PoolDeskPage() {
         {/* 左：几队的页签、空闲 / 在做、规则、排位表 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="pool-main">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
+            {/* 男汤 / 女汤两个常驻按钮（合并前补的，同旧版）：不靠技师类型，没建泡池的队也能换边 */}
+            <div role="radiogroup" aria-label="男汤 / 女汤" className="flex rounded-full border border-line bg-paper-2 p-0.5" data-testid="pool-sides">
+              {(['male', 'female'] as const).map((x) => (
+                <button
+                  key={x}
+                  type="button"
+                  role="radio"
+                  aria-checked={x === side}
+                  onClick={() => {
+                    if (x !== side) goStop({ side: x, kind: null });
+                    inputRef.current?.focus();
+                  }}
+                  className={cn('tap relative h-8 rounded-full px-3.5 text-[14px] font-bold', x === side ? 'bg-ink text-paper' : 'text-ink-2 hover:bg-paper-3')}
+                  data-testid={`pool-side-${x}`}
+                >
+                  {POOL_SIDE_LABELS[x]}
+                </button>
+              ))}
+            </div>
             <div role="tablist" aria-label="泡池的队" className="flex flex-wrap gap-1" data-testid="pool-tabs">
               {queues.map((q) => {
                 const list = board ? queueTechs(board.technicians, q.kind) : [];
@@ -638,9 +779,7 @@ export function PoolDeskPage() {
                     role="tab"
                     aria-selected={q.kind === cur?.kind}
                     onClick={() => {
-                      setSelId(null);
-                      const cleared = switchQueue(q);
-                      if (cleared) no(`换到 ${q.kind}：${cleared}`, 'warn');
+                      if (q.kind !== cur?.kind) goStop(q);
                       inputRef.current?.focus();
                     }}
                     className={cn('tap relative h-9 rounded-full px-3.5 text-[14px] font-semibold', q.kind === cur?.kind ? 'bg-pine text-paper' : 'text-ink-2 hover:bg-paper-3')}
@@ -662,11 +801,9 @@ export function PoolDeskPage() {
                 <span className="rounded-full bg-paper-3 px-2.5 py-0.5 font-semibold text-ink-3 max-sm:hidden">等候 暂未开放</span>
               </span>
             )}
-            {queues.length > 1 && (
-              <span className="text-[12px] text-ink-3 max-sm:hidden">
-                <Kbd>Tab</Kbd> 换一队
-              </span>
-            )}
+            <span className="text-[12px] text-ink-3 max-sm:hidden">
+              <Kbd>Tab</Kbd> {tabTo.side !== side ? `换${POOL_SIDE_LABELS[tabTo.side]}` : '换一队'}
+            </span>
           </div>
           {cur && board && (
             // 窄屏（商米 V3）收成一行，点开看全句；宽屏照常折行
@@ -685,8 +822,8 @@ export function PoolDeskPage() {
             ) : boardQ.isPending ? (
               <Skeleton className="h-40" />
             ) : !cur ? (
-              <Notice tone="info" title="还没有泡池的技师队" data-testid="pool-empty">
-                请在「技师管理」建「搓背·男汤」「搓背·女汤」两个技师类型，把搓背师傅设成这个类型（类型名里带「男汤」「女汤」的就是泡池的队，各排各的）。
+              <Notice tone="info" title="这一边还没有泡池的技师队" data-testid="pool-empty">
+                {`轮钟派不了；刷工牌或输 #工号 点钟可以派给任何在岗技师。要排轮钟，先在「技师管理」建「搓背·${POOL_SIDE_LABELS[side]}」这样的技师类型，把搓背师傅设成这个类型（类型名里带「男汤」「女汤」的就是泡池的队，各排各的）。`}
               </Notice>
             ) : rows.length === 0 ? (
               <Notice tone="info" title={`「${cur.kind}」这一队还没有技师`} data-testid="pool-empty">
@@ -719,7 +856,7 @@ export function PoolDeskPage() {
               inputRef.current?.focus();
             }}
           />
-          {sel && cur && <TechBox t={sel} s={sessionOf(sel)} queue={cur.kind} isNext={sel.id === shownNext?.id} now={now} acts={acts} />}
+          {sel && <TechBox t={sel} s={sessionOf(sel)} queue={sel.kind.trim() || '没设类型'} isNext={sel.id === shownNext?.id} now={now} acts={acts} />}
           <OrderBox
             guest={order?.guest ?? null}
             side={side}
@@ -727,9 +864,11 @@ export function PoolDeskPage() {
             unit={price?.unit ?? null}
             tierLabel={item && order?.tier && needsTier(item, tierByGrade) ? PRICE_TIER_LABELS[order.tier] : null}
             techLine={techLine}
-            itemsHint={items.length ? `${itemsLine(items)}（价目表「${POOL_CATEGORY}」分类，一项一个价）` : `价目表还没有「${POOL_CATEGORY}」分类的项目：请在价目表建「${POOL_CATEGORY}」分类`}
+            itemsHint={items.length ? `输首字母或点下面的项目（价目表里需要技师的，「${POOL_CATEGORY}」分类在前）` : noItemsText(side)}
             noItems={!items.length && !!catalog.data}
-          />
+          >
+            <ItemChips items={items} selectedId={item?.id ?? null} disabled={!order} onPick={clickItem} />
+          </OrderBox>
           <WaitBox freeCount={freeCount} />
         </aside>
       </main>
@@ -781,6 +920,8 @@ export function PoolDeskPage() {
           >
             {shownHint.text}
           </p>
+          {/* 读卡器连没连上（共用的那一行，合并前补的）；刷卡的结果照旧写在上面那一句 */}
+          <ReaderStatusLine className="mt-1.5 py-1" />
           {/* 窄屏（商米 V3）一排键排成一行、横着滑，让排位表多露出几行 */}
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 max-sm:flex-nowrap max-sm:overflow-x-auto sm:mt-2" data-testid="pool-keys">
             {keys.map((k) => (

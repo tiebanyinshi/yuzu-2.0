@@ -14,6 +14,8 @@ import {
   groupPaid,
   looksLikeScan,
   mealCardProblem,
+  mealDoneText,
+  mealsLeft,
   mealSwipePaused,
   nextPeriod,
   periodAt,
@@ -21,6 +23,7 @@ import {
   previewProblem,
   rejectText,
   sortEntries,
+  todayTotal,
   toTagCode,
   voidedText,
 } from '../src/client/features/frontline/mealGateDeskModel';
@@ -131,6 +134,13 @@ describe('餐厅入口 · 这一位怎么收、能不能加进这一组', () => 
     expect(mealCardProblem(f('inactive'))).toContain('已停用');
     expect(mealCardProblem(f('locked'))).toContain('已锁定（丢失）');
   });
+  it('登上以后那一句：含餐的写还剩几餐（按登记接口回的，不到 0）；照价的写价钱；没拿到登记以后的不写还剩', () => {
+    expect(mealDoneText('A8061', preview(), preview({ used: 1 }))).toBe('A8061 含餐折 0（还剩 1 餐）');
+    expect(mealDoneText('A8061', preview(), preview({ used: 2 }))).toBe('A8061 含餐折 0（还剩 0 餐）');
+    expect(mealsLeft({ allowance: 2, used: 3 })).toBe(0);
+    expect(mealDoneText('A8061', preview({ kind: 'paid' }), preview({ kind: 'paid', used: 2 }))).toBe('A8061 照价 ¥299.00');
+    expect(mealDoneText('A8061', preview(), null)).toBe('A8061 含餐折 0');
+  });
   it('牌号认法、服务端原因加牌号', () => {
     expect(toTagCode(' a8061 ')).toBe('A8061');
     expect(toTagCode('zz?')).toBeNull();
@@ -145,6 +155,10 @@ describe('餐厅入口 · 列表与统计', () => {
     expect(periodStats(list, 'dinner')).toEqual({ count: 2, included: 1, paid: 1, paidSum: 29900 });
     // 不在供餐时间：算今天全部没作废的（统计标签换成「今天登记」）
     expect(periodStats(list, null)).toEqual({ count: 3, included: 1, paid: 2, paidSum: 59800 });
+  });
+  it('今天共几条：作废的也算（同旧版「今天登记的（N）」），另数作废了几条', () => {
+    expect(todayTotal([row(), row({ id: 2, voided: true }), row({ id: 3, period: 'lunch' })])).toEqual({ all: 3, voided: 1 });
+    expect(todayTotal([])).toEqual({ all: 0, voided: 0 });
   });
   it('选中作废的一行写「原因 · 作废人 时间」（照 demo）', () => {
     const hm = (iso: string) => iso.slice(11, 16);
