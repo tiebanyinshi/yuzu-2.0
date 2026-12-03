@@ -26,16 +26,16 @@ const TODAY_FRONT = {
   rooms: '/crm/new/rooms',
   clockroom: '/crm/new/clockroom',
   leisure: '/crm/leisure',
-  soldout: '/crm/new/soldout',
+  soldout: '/crm/dining/limits',
   complaints: '/crm/complaints',
-  mealgate: '/crm/new/mealgate',
+  mealgate: '/crm/dining/entry',
   tables: '/crm/new/tables',
-  tablet: '/crm/new/tablet',
+  tablet: '/crm/dining/serve',
   kitchen: '/crm/new/kitchen',
   locker: '/crm/lockers',
   pool: '/crm/pool',
   screens: '/crm/new/screens',
-  bar: '/crm/new/bar',
+  bar: '/crm/dining/bar',
 };
 const TODAY_LEGACY = {
   frontdesk: '/crm/frontdesk',
@@ -44,9 +44,9 @@ const TODAY_LEGACY = {
   rooms: '/crm/room-center',
   clockroom: '/crm/clockroom',
   leisure: '/crm/leisure-old',
-  soldout: '/crm/dining/limits',
+  soldout: '/crm/dining/limits-old',
   complaints: '/crm/complaints-old',
-  mealgate: '/crm/dining/entry',
+  mealgate: '/crm/dining/entry-old',
   tables: '/crm/dining/tables',
   tablet: '/crm/dining/kitchen',
   kitchen: '/crm/dining/kitchen',
@@ -63,12 +63,13 @@ const flip = (key: FrontlineKey): Record<FrontlineKey, FrontlinePage> => {
 };
 const flipDining = (key: DiningTab['key'], extra: Partial<DiningTab> = {}): DiningTab[] => DINING_TABS.map((t) => (t.key === key ? { ...t, impl: 'new' as const, ...extra } : t));
 
-describe('页面地址的登记（底座；8.3.18 换过去客诉台账、柜况，8.3.19 换过去休闲娱乐、泡池）', () => {
+describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜）', () => {
   it('推导出来的新版、旧版地址：没换的与原来逐项相同，换了的新版在原地址、旧版在 -old', () => {
     expect(FRONTLINE_PATHS).toEqual(TODAY_FRONT);
     expect(LEGACY_PATHS).toEqual(TODAY_LEGACY);
-    // 8.3.18 换过去的：客诉台账、柜况（不用补，QM2）；8.3.19：休闲娱乐、泡池（补齐以后换）
-    expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual(['leisure', 'complaints', 'locker', 'pool']);
+    // 8.3.18 换过去的：客诉台账、柜况（不用补，QM2）；8.3.19：休闲娱乐、泡池（补齐以后换）；
+    // 8.3.20（餐饮第 1 步）：餐厅入口、沽清换进原页签，吧台、平板上菜搬进餐饮的新页签
+    expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual(['leisure', 'complaints', 'locker', 'pool', 'soldout', 'mealgate', 'tablet', 'bar']);
   });
 
   it('-old 地址只给合并的 8 页（大屏不合并、餐饮按页签）；只留图标的页多了发卡台、收银台的 -old', () => {
@@ -95,7 +96,7 @@ describe('页面地址的登记（底座；8.3.18 换过去客诉台账、柜况
     expect(isSwitched('frontdesk', flip('frontdesk'))).toBe(true);
   });
 
-  it('翻一格：餐饮的页签换新——点单在原地址、旧版在 order-old；厨房出品换了，平板上菜的「回旧版」跟着去 kitchen-old；吧台、大屏不动', () => {
+  it('翻一格：餐饮的页签换新——点单在原地址、旧版在 order-old；厨房出品换了，平板上菜的「回旧版」跟着去 kitchen-old；吧台（回取餐叫号）、大屏不动', () => {
     const order = derivePaths(FRONTLINE_PAGES, flipDining('order'));
     expect(order.FRONTLINE_PATHS.order).toBe('/crm/dining/order');
     expect(order.LEGACY_PATHS.order).toBe('/crm/dining/order-old');
@@ -105,6 +106,9 @@ describe('页面地址的登记（底座；8.3.18 换过去客诉台账、柜况
     expect(kitchen.LEGACY_PATHS.kitchen).toBe('/crm/dining/kitchen-old');
     expect(kitchen.LEGACY_PATHS.bar).toBe('/crm/dining/pickup');
     expect(kitchen.LEGACY_PATHS.screens).toBe('/crm/announcer');
+    // 吧台、平板上菜搬进了页签（inTab）：新版在页签上，跟厨房出品换没换无关
+    expect(kitchen.FRONTLINE_PATHS.bar).toBe('/crm/dining/bar');
+    expect(kitchen.FRONTLINE_PATHS.tablet).toBe('/crm/dining/serve');
   });
 
   it('「结果待确认」横幅：没换去原地址；换了但新版还不认得的去 -old；认得了（resumeOnNew）才去原地址', () => {
@@ -148,18 +152,21 @@ describe('「原地址-old」的侧栏权限：照合并那天原入口的权限
 });
 
 describe('餐饮页签的登记', () => {
-  it('8 个页签的先后与权限照原来（防止顺手改了权限）', () => {
+  it('页签的先后与权限照原来（防止顺手改了权限）；8.3.20 加了「上菜」（只给点单）、「吧台」（同取餐叫号）', () => {
     expect(DINING_TABS.map((t) => [t.key, t.perms.slice(0, 3)])).toEqual([
       ['order', ['dining.order']],
       ['entry', ['dining.orderRestaurant']],
       ['tables', ['dining.order', 'frontdesk.checkout']],
+      ['serve', ['dining.order']],
       ['kitchen', ['dining.kitchen', 'dining.order']],
+      ['bar', ['dining.kitchen', 'dining.order']],
       ['pickup', ['dining.kitchen', 'dining.order']],
       ['limits', ['dining.kitchen']],
       ['ledger', ['dining.ledger', 'ledger.export', 'report.executive']],
       ['dishes', DINING_TABS.find((t) => t.key === 'dishes')!.perms.slice(0, 3)],
     ]);
-    expect(DINING_TABS.every((t) => t.impl === 'old')).toBe(true);
+    // 换成新版的：餐厅入口、沽清（换进原页签），上菜、吧台（生来就是新版）
+    expect(DINING_TABS.filter((t) => t.impl === 'new').map((t) => t.key)).toEqual(['entry', 'serve', 'bar', 'limits']);
   });
 
   it('有旧版要搬的正好是点单、餐厅入口、桌台、厨房出品、沽清；取餐叫号（D1 不动）、台账、菜品管理没有', () => {
@@ -172,7 +179,7 @@ describe('餐饮页签的登记', () => {
     ]);
     expect(resolveDiningTab('limits')).toMatchObject({ old: false, tab: { key: 'limits' } });
     expect(resolveDiningTab('limits-old')).toMatchObject({ old: true, tab: { key: 'limits' } });
-    for (const p of ['pickup-old', 'dishes-old', 'ledger-old', 'voids', 'nope']) expect(resolveDiningTab(p), p).toBeNull();
+    for (const p of ['pickup-old', 'dishes-old', 'ledger-old', 'bar-old', 'serve-old', 'voids', 'nope']) expect(resolveDiningTab(p), p).toBeNull();
     expect(diningTabPath('kitchen')).toBe('/crm/dining/kitchen');
   });
 

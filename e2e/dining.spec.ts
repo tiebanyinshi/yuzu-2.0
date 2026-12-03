@@ -73,6 +73,20 @@ async function prepareByApi(page: Page) {
   await send(page, 'put', '/api/admin/dining/rules', { enabled: true, trackServed: true, warnMinutes: 15 });
 }
 
+
+/**
+ * 8.3.20 起沽清页签是新版，这里测的是旧版（/crm/dining/limits-old）：在页面里换地址过去（不整页重新加载），
+ * 一直留着的点单页与选好的客人照旧在
+ */
+async function openOldLimits(page: Page) {
+  await page.evaluate(() => {
+    window.history.pushState({}, '', '/crm/dining/limits-old');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await expect(page).toHaveURL(/\/crm\/dining\/limits-old$/);
+  await expect(page.getByTestId('limits')).toBeVisible();
+}
+
 test.describe('S5 餐饮', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改规则的流程只在门店电脑尺寸执行一次');
   test.setTimeout(180_000);
@@ -155,7 +169,7 @@ test.describe('S5 餐饮', () => {
       await clickNav(page, '餐饮');
 
       // ③ 沽清页：柠檬茶今天限量 2 份（上一轮留下的先取消）
-      await page.getByTestId('dining-tab-limits').click();
+      await openOldLimits(page);
       const teaLimit = page.getByTestId(`limit-${TEA.name}`);
       if (await teaLimit.getByTestId(`limit-clear-${TEA.name}`).isVisible()) {
         await teaLimit.getByTestId(`limit-clear-${TEA.name}`).click();
@@ -250,14 +264,14 @@ test.describe('S5 餐饮', () => {
       );
 
       // ⑦ 沽清：柠檬茶卖完了，点单页不能点；取消后恢复
-      await page.getByTestId('dining-tab-limits').click();
+      await openOldLimits(page);
       await teaLimit.getByTestId(`limit-soldout-${TEA.name}`).click();
       await expect(teaLimit).toContainText('已沽清');
       await page.getByTestId('dining-tab-order').click();
       await openOutlet(page, TEA);
       await expect(page.getByTestId(`dining-dish-${TEA.name}`)).toBeDisabled();
       await expect(page.getByTestId(`dining-dish-${TEA.name}`)).toContainText('已沽清');
-      await page.getByTestId('dining-tab-limits').click();
+      await openOldLimits(page);
       await teaLimit.getByTestId(`limit-clear-${TEA.name}`).click();
       await expect(teaLimit).toContainText('不限量');
 

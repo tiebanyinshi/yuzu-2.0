@@ -96,7 +96,8 @@ test('演示场景：前台、客房与平面图、钟房、厨房、旧账都�
   await test.step('厨房：果汁待出、演示果汁沽清', async () => {
     await page.goto('/crm/dining/kitchen');
     await expect(page.getByTestId('kds-col-queued')).toContainText('演示果汁');
-    await page.goto('/crm/dining/limits');
+    // 8.3.20 起沽清页签是新版：演示数据在旧版（-old）上核对
+    await page.goto('/crm/dining/limits-old');
     await expect(page.getByTestId('limit-演示果汁')).toContainText('沽清');
   });
 

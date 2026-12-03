@@ -243,7 +243,8 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       await page.keyboard.press('Escape');
 
       // ⑥ 沽清列表：只看果吧
-      await page.goto('/crm/dining/limits');
+      // 8.3.20 起沽清页签是新版：这里测旧版（-old）
+      await page.goto('/crm/dining/limits-old');
       await page.getByTestId('limits-outlet-fruit').click();
       await expect(page.getByTestId('limits-group-果吧')).toContainText(FRUIT.name);
       await expect(page.getByTestId(`limit-${KUNGPAO.name}`)).toHaveCount(0);

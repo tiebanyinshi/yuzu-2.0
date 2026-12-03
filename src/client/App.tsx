@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, type RouteObject } from 'react-router';
-import { MERGE_PAGES, type MergeKey } from './features/frontline/frontlinePaths';
+import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, MERGE_PAGES, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ApiError, onAuthError, queryRetryDelay, shouldRetryQuery } from './lib/api';
 import { qk, useSessionQuery } from './lib/queries';
@@ -320,6 +320,14 @@ function mergedRoutes(key: MergeKey, oldPage: ReactNode, newPage: ReactNode): Ro
   ];
 }
 
+/**
+ * 餐饮几页、吧台、平板上菜的 /crm/new/*：换进餐饮页签以后跳到那个页签（查询参数照带），没换的照旧画新版。
+ * 换进页签以后新版由餐饮页（DiningPage）在页签下面画。
+ */
+function newAtRoute(key: Exclude<FrontlineKey, MergeKey>, newPage: ReactNode): RouteObject {
+  return { path: FRONTLINE_PAGES[key].newAt.replace(/^\/crm\//, ''), element: isSwitched(key) ? <KeepQueryNavigate to={FRONTLINE_PATHS[key]} /> : newPage };
+}
+
 function RoomsMoved() {
   const { search } = useLocation();
   const next = new URLSearchParams(search);
@@ -551,14 +559,14 @@ const router = createBrowserRouter([
       ...mergedRoutes('rooms', <RoomCenterPage />, <RoomDeskPage />),
       // 前端线第三波第 1 组：休闲娱乐、沽清的新版（旧版的地址与页面不动）
       ...mergedRoutes('leisure', <LeisurePage />, <LeisureDeskPage />),
-      { path: 'new/soldout', element: <SoldoutDeskPage /> },
-      { path: 'new/mealgate', element: <MealGateDeskPage /> },
+      newAtRoute('soldout', <SoldoutDeskPage />),
+      newAtRoute('mealgate', <MealGateDeskPage />),
       { path: 'new/tables', element: <TableDeskPage /> },
-      { path: 'new/tablet', element: <TabletDeskPage /> },
+      newAtRoute('tablet', <TabletDeskPage />),
       { path: 'new/kitchen', element: <KitchenDeskPage /> },
       ...mergedRoutes('pool', <PoolPage />, <PoolDeskPage />),
       { path: 'new/screens', element: <ScreenDeskPage /> },
-      { path: 'new/bar', element: <BarDeskPage /> },
+      newAtRoute('bar', <BarDeskPage />),
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了
       { path: 'announcer', element: <AnnouncerPage /> },
       { path: 'tech-board', element: <TechBoardPage /> },
