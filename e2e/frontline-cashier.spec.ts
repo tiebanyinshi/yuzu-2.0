@@ -1245,8 +1245,14 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       await expect(page.getByTestId('pay-methods').locator('[aria-pressed="true"]')).toContainText('人民币现金');
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
-      const list = await getJson<{ tagCodes: string[]; status: string; backfillSlipNo: string | null }[]>(page, '/api/frontdesk/checkouts');
-      expect(list.find((c) => c.status === 'completed' && c.tagCodes.includes(tag!))?.backfillSlipNo).toBe(slip);
+      // 结账单按纸质单 1 小时前离店记营业日：营业日切换后一小时内跑，它记在上一个营业日，所以今天、上一天两天都查
+      const slips: (string | null)[] = [];
+      for (const n of [0, 1]) {
+        const date = new Date(Date.parse(`${me.today}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+        for (const c of await getJson<{ tagCodes: string[]; status: string; backfillSlipNo: string | null }[]>(page, `/api/frontdesk/checkouts?date=${date}`))
+          if (c.status === 'completed' && c.tagCodes.includes(tag!)) slips.push(c.backfillSlipNo);
+      }
+      expect(slips).toContain(slip);
 
       // 退出补录
       await bar.getByTestId('backfill-exit').click();
