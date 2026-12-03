@@ -1,4 +1,4 @@
--- 回滚 800_bill_lock.sql 与 801_bill_lock_validate.sql（8.3.27 结账锁单）。先停服务、先备份；只在回到这一版以前的版本时执行。
+-- 回滚 800_bill_lock.sql（8.3.27 结账锁单；先执行 801_bill_lock_validate.down.sql，单独执行这一份也一并撤掉 801）。先停服务、先备份；只在回到这一版以前的版本时执行。
 -- 会丢掉：哪些手牌锁着单（锁着的回滚后就是没锁）与结账锁单的「确认作废」登记；锁、解锁的审计记录照旧留着。
 BEGIN;
 DROP INDEX IF EXISTS audit_logs_bill_lock_idx;

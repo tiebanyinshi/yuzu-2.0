@@ -129,7 +129,7 @@ test.describe('8.1.9 签赠', () => {
     await dialog.getByTestId('gift-authorizer').selectOption({ label: '张经理' });
     await dialog.getByTestId('gift-reason').fill('E2E：结果待确认');
     await page.getByTestId('gift-issue-save').click();
-    await expect(dialog.getByText('结果待确认')).toBeVisible();
+    await expect(dialog.getByText('结果待确认', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: /先关掉/ }).click();
     await page.unroute('**/api/gifts/issues');
     // 不能另起一笔：按钮挡住，上面列着那一笔
