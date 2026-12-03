@@ -204,6 +204,11 @@ export function usePayRows(opts: {
     r.member && cents && cents > 0 ? splitDeduction(cents, { principal: r.member.principalBalance, bonus: r.member.bonusBalance }, session.rules.deductionRule) : null;
   const rowProblem = (r: PayRow, i: number): string | null => {
     const c = rowCents[i];
+    // 8.3.26 I15 Bug 3：储值这一笔填的是 0、会员停用或余额 / 额度扣不了时，先说真实原因（原来只报「请填写金额」）
+    if (r.method === 'wallet' && r.member && (c === null || c === undefined || c <= 0)) {
+      if (r.member.status !== 'active') return '会员已停用';
+      if (walletCap(r.member) <= 0) return r.member.spendQuota && r.member.principalBalance + r.member.bonusBalance > 0 ? '今日充值可用额度已用完，请用别的方式付' : '储值余额为 ¥0，请用别的方式付';
+    }
     if (c === null || c === undefined || c <= 0) return '请填写金额';
     if (r.method === 'wallet') {
       if (opts.backfill) return '补录的结账不能用会员储值，请按纸质单上的实际收款方式登记';
@@ -283,7 +288,9 @@ export function usePayRows(opts: {
       // 券抵扣的金额等选了券再定
       const row = newRow(method, method === 'store_coupon' ? 0 : Math.max(0, remaining ?? 0));
       if (method === 'wallet') {
-        const m = opts.members?.find((x) => !rows.some((r) => r.member?.id === x.id));
+        // 8.3.26 I15：先挑还能扣的会员（停用、余额 ¥0、额度用完的排后面，选上了 rowProblem 会说原因）
+        const unused = opts.members?.filter((x) => !rows.some((r) => r.member?.id === x.id)) ?? [];
+        const m = unused.find((x) => x.status === 'active' && walletCap(x) > 0) ?? unused[0];
         if (m) {
           row.member = m;
           // 混合支付（8.1.44）：储值默认扣到余额（与当天的储值额度）为止，剩下的再点别的方式补，默认就是还差的部分
@@ -297,7 +304,21 @@ export function usePayRows(opts: {
   const update = (id: number, patch: Partial<PayRow>) => edit(() => setRows((list) => list.map((r) => (r.id === id ? { ...r, ...patch } : r))));
   const remove = (id: number) => edit(() => setRows((list) => list.filter((x) => x.id !== id)));
   /** 这一笔补齐到应收（8.1.44 混合支付）：把还差的加到这一笔上，或把多收的从这一笔里减掉 */
-  const fill = (id: number) => edit(() => setRows((list) => list.map((r, i) => (r.id === id && remaining !== null ? { ...r, amount: centsToInput(Math.max(0, (rowCents[i] ?? 0) + remaining)) } : r))));
+  const fill = (id: number) =>
+    edit(() =>
+      setRows((list) =>
+        list.map((r, i) => {
+          if (r.id !== id || remaining === null) return r;
+          let cents = Math.max(0, (rowCents[i] ?? 0) + remaining);
+          // 8.3.26 I15 Bug 5：储值补齐也不超过这位会员这次能扣的（余额与当天额度，同一会员别的储值行已用的扣掉）
+          if (r.method === 'wallet' && r.member) {
+            const others = list.reduce((sum, x, j) => (j !== i && x.method === 'wallet' && x.member?.id === r.member!.id ? sum + Math.max(0, rowCents[j] ?? 0) : sum), 0);
+            cents = Math.min(cents, Math.max(0, walletCap(r.member) - others));
+          }
+          return { ...r, amount: centsToInput(cents) };
+        }),
+      ),
+    );
   /** 授权弹窗签发后记到那一笔上（不经过 edit：授权时表单没有锁） */
   const setGrant = (id: number, grant: DiscountGrant | CompanyChargeGrant) => setRows((list) => list.map((r) => (r.id === id ? { ...r, grant } : r)));
 
