@@ -97,6 +97,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   auth_pin_cleared: { label: '收回授权密码', tone: 'neutral' },
   auth_card_bound: { label: '绑权限卡', tone: 'ember' },
   auth_card_unbound: { label: '解绑权限卡', tone: 'neutral' },
+  auth_quick_abandoned: { label: '作废没回音的授权设置', tone: 'neutral' },
   order_pin_cleared: { label: '收回点单密码', tone: 'ember' },
   order_pin_failed: { label: '点单密码不对', tone: 'clay' },
   frontdesk_void: { label: '作废明细', tone: 'clay' },

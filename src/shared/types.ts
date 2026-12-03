@@ -552,6 +552,8 @@ export interface StaffRecord {
   authPinSetAt: string | null;
   /** 绑了当场授权的权限卡（8.3.29，I17）；不给芯片号 */
   hasAuthCard: boolean;
+  /** 授权密码、权限卡的版本号：改的时候原样带回，对不上（别人刚改过、晚到的旧请求）就拒绝 */
+  authQuickVersion: number;
   /** 员工档案的手机号、工号（8.2.41：组织里的账号用手机号当登录账号；没建过档案的为 null） */
   phone: string | null;
   empNo: string | null;

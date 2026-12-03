@@ -5,6 +5,7 @@ BEGIN;
 DROP INDEX IF EXISTS staff_auth_card_uid_uq;
 ALTER TABLE staff DROP CONSTRAINT IF EXISTS staff_auth_pin_pair_chk;
 ALTER TABLE staff DROP CONSTRAINT IF EXISTS staff_auth_card_uid_chk;
+ALTER TABLE staff DROP COLUMN IF EXISTS auth_quick_version;
 ALTER TABLE staff DROP COLUMN IF EXISTS auth_pin_updated_at;
 ALTER TABLE staff DROP COLUMN IF EXISTS auth_pin_hash;
 ALTER TABLE staff DROP COLUMN IF EXISTS auth_card_uid;

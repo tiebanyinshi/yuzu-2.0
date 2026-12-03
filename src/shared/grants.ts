@@ -67,6 +67,8 @@ export interface AuthQuickStatus {
   hasPin: boolean;
   pinSetAt: string | null;
   hasCard: boolean;
+  /** 版本号（staff.auth_quick_version）：生成、收回、绑、解绑都原样带回，对不上就拒绝 */
+  version: number;
 }
 
 /** VIP 柜授权的对象：哪位客人（会员编号；散客为 null）用哪张柜 */

@@ -60,8 +60,9 @@ import { floorLabel, lineDiscountTierOf, LINE_DISCOUNT_TIER_LABELS, withinFloor,
 import type { PositionKey } from '@shared/positions';
 import { currentStoreId } from '../lib/store-context';
 import { guard } from './guard';
-import { ApproverCredentials, authenticateApprover, authQuickStatus, bindAuthCard, clearAuthPin, listApprovers, setAuthPin } from './auth-quick';
+import { abandonAuthQuick, ApproverCredentials, authenticateApprover, authQuickStatus, bindAuthCard, clearAuthPin, listApprovers, setAuthPin } from './auth-quick';
 import { subjectOf } from './role-permissions';
+import { assertStaffManageTarget } from '../modules/staff';
 
 const tagCode = z.string('请输入牌号').transform(normalizeTagCode).pipe(z.string().regex(TAG_CODE_PATTERN, '牌号格式不正确'));
 
@@ -321,14 +322,17 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
     const excludeSelf = selfDiscount(purpose, req.actor.id, { id: req.actor.id, role: req.actor.role });
     return listApprovers(sql, PURPOSE_RULES[purpose].approver, excludeSelf ? req.actor.id : null);
   });
-  // 店主给一位员工生成 / 重置授权密码（当场显示一次）、收回；绑 / 解绑权限卡
+  // 店主给一位员工生成 / 重置授权密码（当场显示一次）、收回；绑 / 解绑权限卡；作废没回音的那一次。
+  // 都带读到的版本号；目标账号与门店范围与重置登录密码同一套（Codex 审查 43ecd49，auth-quick.ts 开头）
   const staffId = (req: { params: unknown }) => parse(StaffIdParam, req.params).id;
-  app.post('/api/staff/:id/auth-pin', { preHandler: guard('staff.manage') }, async (req) => setAuthPin(deps, staffId(req), ctxOf(req)));
-  app.post('/api/staff/:id/auth-pin/clear', { preHandler: guard('staff.manage') }, async (req) => {
-    await clearAuthPin(deps, staffId(req), ctxOf(req));
-    return { ok: true };
+  app.get('/api/staff/:id/auth-quick', { preHandler: guard('staff.manage') }, async (req) => {
+    await assertStaffManageTarget(sql, req.actor, staffId(req));
+    return authQuickStatus(sql, staffId(req));
   });
+  app.post('/api/staff/:id/auth-pin', { preHandler: guard('staff.manage') }, async (req) => setAuthPin(deps, staffId(req), req.body, ctxOf(req), 'manager'));
+  app.post('/api/staff/:id/auth-pin/clear', { preHandler: guard('staff.manage') }, async (req) => clearAuthPin(deps, staffId(req), req.body, ctxOf(req)));
   app.post('/api/staff/:id/auth-card', { preHandler: guard('staff.manage') }, async (req) => bindAuthCard(deps, staffId(req), req.body, ctxOf(req)));
+  app.post('/api/staff/:id/auth-quick/abandon', { preHandler: guard('staff.manage') }, async (req) => abandonAuthQuick(deps, staffId(req), req.body, ctxOf(req), 'manager'));
   // 本人：看有没有、自己重新生成（岗位能授权至少一项的人才用得上）
   const approverSelf = async (req: { actor: Actor }) => {
     if (!GRANT_APPROVER_PERMISSIONS.some((p) => can(req.actor, p))) throw forbidden();
@@ -339,7 +343,11 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
   });
   app.post('/api/auth/auth-pin', { preHandler: guard() }, async (req) => {
     await approverSelf(req);
-    return setAuthPin(deps, req.actor.id, ctxOf(req));
+    return setAuthPin(deps, req.actor.id, req.body, ctxOf(req), 'self');
+  });
+  app.post('/api/auth/auth-pin/abandon', { preHandler: guard() }, async (req) => {
+    await approverSelf(req);
+    return abandonAuthQuick(deps, req.actor.id, req.body, ctxOf(req), 'self');
   });
 }
 

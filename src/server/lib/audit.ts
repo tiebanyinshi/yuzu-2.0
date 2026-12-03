@@ -198,6 +198,7 @@ export type AuditAction =
   | 'auth_pin_cleared'
   | 'auth_card_bound'
   | 'auth_card_unbound'
+  | 'auth_quick_abandoned'
   // 客房（S7，v0.7.4）
   | 'room_type_saved'
   | 'room_saved'

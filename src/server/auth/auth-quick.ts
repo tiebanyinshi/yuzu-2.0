@@ -8,6 +8,10 @@
 //   · 手机号 + 登录密码（原来的写法）照旧：不带 mode 的请求按它；
 //   · 三种都要授权人在职、岗位能授权这项（grants.ts 核对），失败记审计（卡号只记后四位）。
 // 加锁：生成、收回授权密码锁这位员工一行；绑卡：芯片号绑定锁（每家门店）→ 这位员工一行。
+// 版本号（Codex 审查 43ecd49）：生成、收回、绑、解绑都带上读到的 staff.auth_quick_version，锁住这一行后核对，对不上就拒绝
+// （AUTH_QUICK_STALE），成了加 1。超时、断网后：原样重提（之前那次生效了，重提就对不上被拒；没生效就这一次生效），
+// 或者「作废那一次」（abandonAuthQuick：版本号还是原来的就加 1，还在路上的那次再到也对不上）。所以晚到的旧请求不会覆盖后来的改动。
+// 给别人管（不是本人）的，锁住目标后再核对目标账号与门店范围（modules/staff.ts 的 assertStaffManageTarget，与重置登录密码同一套）。
 
 import { z } from 'zod';
 import { AUTH_PIN_LENGTH, type Approver, type AuthQuickStatus, type GrantPurpose } from '@shared/grants';
@@ -17,6 +21,7 @@ import { can, type Duty, type Permission, type Role } from '@shared/permissions'
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
+import { assertStaffManageTarget } from '../modules/staff';
 import { AppError, badRequest, conflict, notFound } from '../lib/errors';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { parse } from '../lib/validate';
@@ -159,52 +164,96 @@ export async function listApprovers(db: Db, permission: Permission, excludeId: n
 }
 
 export async function authQuickStatus(db: Db, staffId: number): Promise<AuthQuickStatus> {
-  const [row] = await db<{ pinSetAt: string | null; hasCard: boolean }[]>`
-    SELECT auth_pin_updated_at AS pin_set_at, auth_card_uid IS NOT NULL AS has_card FROM staff WHERE id = ${staffId}`;
-  return { hasPin: !!row?.pinSetAt, pinSetAt: row?.pinSetAt ? new Date(row.pinSetAt).toISOString() : null, hasCard: row?.hasCard ?? false };
+  const [row] = await db<{ pinSetAt: string | null; hasCard: boolean; version: number }[]>`
+    SELECT auth_pin_updated_at AS pin_set_at, auth_card_uid IS NOT NULL AS has_card, auth_quick_version AS version FROM staff WHERE id = ${staffId}`;
+  return { hasPin: !!row?.pinSetAt, pinSetAt: row?.pinSetAt ? new Date(row.pinSetAt).toISOString() : null, hasCard: row?.hasCard ?? false, version: row?.version ?? 0 };
 }
 
-/** 锁这位员工（生成授权密码、绑卡都先锁；停用的、系统账号、点餐平板不发） */
-async function lockStaff(tx: Tx, staffId: number, what: string) {
-  const [s] = await tx<{ active: boolean; system: boolean; role: Role; displayName: string; authCardUid: string | null }[]>`
-    SELECT active, system, role, display_name, auth_card_uid FROM staff WHERE id = ${staffId} FOR UPDATE`;
+/** 谁在改：本人改自己的（「修改密码」页）不核对目标；给别人管的要核对目标账号与门店范围 */
+export type AuthQuickBy = 'self' | 'manager';
+
+const VersionInput = z.object({ version: z.number('请刷新后再试（缺版本号）').int().min(0) });
+type LockedStaff = { active: boolean; system: boolean; role: Role; displayName: string; authCardUid: string | null; hasPin: boolean; version: number };
+
+/** 锁这位员工一行，核对版本号与（给别人管的）目标；不核对在职（解绑、收回、作废对停用的也能做） */
+async function lockAuthQuick(tx: Tx, staffId: number, version: number, ctx: OpContext, by: AuthQuickBy): Promise<LockedStaff> {
+  const [s] = await tx<LockedStaff[]>`
+    SELECT active, system, role, display_name, auth_card_uid, auth_pin_hash IS NOT NULL AS has_pin, auth_quick_version AS version
+    FROM staff WHERE id = ${staffId} FOR UPDATE`;
   if (!s || s.system) throw notFound('员工不存在');
-  if (!s.active) throw new AppError(422, 'STAFF_INACTIVE', `这位员工已停用，不能${what}`);
-  if (s.role === 'tablet') throw new AppError(422, 'NOT_FOR_TABLET', `「点餐平板」是设备账号，不能${what}`);
+  if (by === 'manager') await assertStaffManageTarget(tx, ctx.actor, staffId);
+  if (s.version !== version) {
+    throw conflict('AUTH_QUICK_STALE', `${s.displayName}的授权密码、权限卡刚刚改过（也可能是之前那次已经生效），已经是新的状态；请看清现在的情况再操作`);
+  }
   return s;
 }
 
+/** 生成授权密码、绑卡还要：在职、不是点餐平板 */
+function assertIssuable(s: LockedStaff, what: string) {
+  if (!s.active) throw new AppError(422, 'STAFF_INACTIVE', `这位员工已停用，不能${what}`);
+  if (s.role === 'tablet') throw new AppError(422, 'NOT_FOR_TABLET', `「点餐平板」是设备账号，不能${what}`);
+}
+
 /** 给一位员工生成（或重置）授权密码，返回这一次的密码（只在这里出现一次，库里只有摘要）；旧密码马上失效 */
-export async function setAuthPin(deps: Deps, staffId: number, ctx: OpContext): Promise<{ pin: string; setAt: string }> {
+export async function setAuthPin(deps: Deps, staffId: number, raw: unknown, ctx: OpContext, by: AuthQuickBy): Promise<{ pin: string; setAt: string; version: number }> {
+  const { version } = parse(VersionInput, raw ?? {});
   const pin = randomPin();
   const hash = await hashPassword(pin);
-  const setAt = await deps.sql.begin(async (tx) => {
-    const s = await lockStaff(tx, staffId, '生成授权密码');
-    const [row] = await tx<{ setAt: string }[]>`
-      UPDATE staff SET auth_pin_hash = ${hash}, auth_pin_updated_at = now(), updated_at = now() WHERE id = ${staffId} RETURNING auth_pin_updated_at AS set_at`;
+  const done = await deps.sql.begin(async (tx) => {
+    const s = await lockAuthQuick(tx, staffId, version, ctx, by);
+    assertIssuable(s, '生成授权密码');
+    const [row] = await tx<{ setAt: string; version: number }[]>`
+      UPDATE staff SET auth_pin_hash = ${hash}, auth_pin_updated_at = now(), auth_quick_version = auth_quick_version + 1, updated_at = now()
+      WHERE id = ${staffId} RETURNING auth_pin_updated_at AS set_at, auth_quick_version AS version`;
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'auth_pin_set',
       targetType: 'staff',
       targetId: staffId,
-      detail: { summary: `${ctx.actor.id === staffId ? '自己重新生成' : `给${s.displayName}生成`}授权密码` },
+      detail: { summary: `${by === 'self' ? '自己重新生成' : `给${s.displayName}生成`}授权密码` },
       ip: ctx.ip,
     });
-    return new Date(row!.setAt).toISOString();
+    return { setAt: new Date(row!.setAt).toISOString(), version: row!.version };
   });
-  return { pin, setAt };
+  return { pin, ...done };
 }
 
-/** 收回一位员工的授权密码（之后不能再点选他输密码授权）；本来就没有的照样算成功 */
-export async function clearAuthPin(deps: Deps, staffId: number, ctx: OpContext): Promise<void> {
+/** 收回一位员工的授权密码（之后不能再点选他输密码授权）；本来就没有的照样算成功（版本号不变） */
+export async function clearAuthPin(deps: Deps, staffId: number, raw: unknown, ctx: OpContext): Promise<AuthQuickStatus> {
+  const { version } = parse(VersionInput, raw ?? {});
   await deps.sql.begin(async (tx) => {
-    const [s] = await tx<{ system: boolean; displayName: string; hasPin: boolean }[]>`
-      SELECT system, display_name, auth_pin_hash IS NOT NULL AS has_pin FROM staff WHERE id = ${staffId} FOR UPDATE`;
-    if (!s || s.system) throw notFound('员工不存在');
+    const s = await lockAuthQuick(tx, staffId, version, ctx, 'manager');
     if (!s.hasPin) return;
-    await tx`UPDATE staff SET auth_pin_hash = NULL, auth_pin_updated_at = NULL, updated_at = now() WHERE id = ${staffId}`;
+    await tx`UPDATE staff SET auth_pin_hash = NULL, auth_pin_updated_at = NULL, auth_quick_version = auth_quick_version + 1, updated_at = now() WHERE id = ${staffId}`;
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'auth_pin_cleared', targetType: 'staff', targetId: staffId, detail: { summary: `收回${s.displayName}的授权密码` }, ip: ctx.ip });
   });
+  return authQuickStatus(deps.sql, staffId);
+}
+
+/**
+ * 作废还没回音的那一次（超时、断网后不想原样重提时）：版本号还是那次带的，就加 1——那次请求晚到也对不上、不会生效；
+ * 已经变了（那次生效了，或者别人改过）就不动。都返回现在的状态，页面按它显示。
+ */
+export async function abandonAuthQuick(deps: Deps, staffId: number, raw: unknown, ctx: OpContext, by: AuthQuickBy): Promise<AuthQuickStatus & { voided: boolean }> {
+  const { version } = parse(VersionInput, raw ?? {});
+  const voided = await deps.sql.begin(async (tx) => {
+    const [s] = await tx<{ system: boolean; displayName: string; version: number }[]>`
+      SELECT system, display_name, auth_quick_version AS version FROM staff WHERE id = ${staffId} FOR UPDATE`;
+    if (!s || s.system) throw notFound('员工不存在');
+    if (by === 'manager') await assertStaffManageTarget(tx, ctx.actor, staffId);
+    if (s.version !== version) return false;
+    await tx`UPDATE staff SET auth_quick_version = auth_quick_version + 1, updated_at = now() WHERE id = ${staffId}`;
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'auth_quick_abandoned',
+      targetType: 'staff',
+      targetId: staffId,
+      detail: { summary: `作废${by === 'self' ? '自己' : s.displayName}授权密码 / 权限卡没回音的那一次操作`, version },
+      ip: ctx.ip,
+    });
+    return true;
+  });
+  return { ...(await authQuickStatus(deps.sql, staffId)), voided };
 }
 
 /**
@@ -224,25 +273,26 @@ export async function cardTakenElsewhere(db: Db, uid: string): Promise<string | 
   return tech ? `技师 ${tech.techNo} 号 ${tech.name} 的工牌` : null;
 }
 
-const CardInput = z.object({ cardUid: z.string('请刷卡或输入芯片号').trim().max(64, '芯片号太长').nullable() });
+const CardInput = VersionInput.extend({ cardUid: z.string('请刷卡或输入芯片号').trim().max(64, '芯片号太长').nullable() });
 
-/** 给一位员工绑 / 解绑（cardUid 为 null）权限卡；一张卡只绑一个人，不能是手牌或技师工牌 */
-export async function bindAuthCard(deps: Deps, staffId: number, raw: unknown, ctx: OpContext): Promise<{ hasCard: boolean }> {
+/** 给一位员工绑 / 解绑（cardUid 为 null）权限卡；一张卡只绑一个人，不能是手牌或技师工牌。解绑停用的员工也能解（卡收回来给别人用） */
+export async function bindAuthCard(deps: Deps, staffId: number, raw: unknown, ctx: OpContext): Promise<AuthQuickStatus> {
   const input = parse(CardInput, raw);
   const uid = input.cardUid ? normalizeCardUid(input.cardUid) : null;
   if (uid !== null && !CARD_UID_PATTERN.test(uid)) throw badRequest('芯片号要是 4–32 位数字或字母');
   try {
-    return await deps.sql.begin(async (tx) => {
+    await deps.sql.begin(async (tx) => {
       await lockAllCardBindings(tx);
-      const s = uid ? await lockStaff(tx, staffId, '绑权限卡') : await lockStaffForUnbind(tx, staffId);
-      if (s.authCardUid === uid) return { hasCard: uid !== null };
+      const s = await lockAuthQuick(tx, staffId, input.version, ctx, 'manager');
+      if (uid) assertIssuable(s, '绑权限卡');
+      if (s.authCardUid === uid) return;
       if (uid) {
         const taken = await cardTakenElsewhere(tx, uid);
         if (taken) throw conflict('CARD_TAKEN', `这张卡是${taken}，不能当权限卡`);
         const [other] = await tx<{ displayName: string }[]>`SELECT display_name FROM staff WHERE auth_card_uid = ${uid} AND id <> ${staffId}`;
         if (other) throw conflict('AUTH_CARD_TAKEN', `这张卡已经是${other.displayName}的权限卡，先在那位员工上解绑`);
       }
-      await tx`UPDATE staff SET auth_card_uid = ${uid}, updated_at = now() WHERE id = ${staffId}`;
+      await tx`UPDATE staff SET auth_card_uid = ${uid}, auth_quick_version = auth_quick_version + 1, updated_at = now() WHERE id = ${staffId}`;
       await writeAudit(tx, {
         staffId: ctx.actor.id,
         action: uid ? 'auth_card_bound' : 'auth_card_unbound',
@@ -251,18 +301,10 @@ export async function bindAuthCard(deps: Deps, staffId: number, raw: unknown, ct
         detail: { summary: `${uid ? '给' : '解绑'}${s.displayName}${uid ? `绑权限卡（尾号 ${uid.slice(-4)}）` : '的权限卡'}` },
         ip: ctx.ip,
       });
-      return { hasCard: uid !== null };
     });
   } catch (e) {
     if (isUniqueViolation(e, 'staff_auth_card_uid_uq')) throw conflict('AUTH_CARD_TAKEN', '这张卡已经是别人的权限卡，先在那位员工上解绑');
     throw e;
   }
-}
-
-/** 解绑：停用的员工也能解（卡收回来给别人用） */
-async function lockStaffForUnbind(tx: Tx, staffId: number) {
-  const [s] = await tx<{ system: boolean; displayName: string; authCardUid: string | null }[]>`
-    SELECT system, display_name, auth_card_uid FROM staff WHERE id = ${staffId} FOR UPDATE`;
-  if (!s || s.system) throw notFound('员工不存在');
-  return s;
+  return authQuickStatus(deps.sql, staffId);
 }

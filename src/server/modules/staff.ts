@@ -99,7 +99,7 @@ export async function listStaff(db: Db, filter: StaffListFilter = {}): Promise<S
            -- 点单密码（8.0.10）：只给有没有、哪天生成的，不含密码
            (SELECT p.set_at FROM staff_order_pins p WHERE p.staff_id = s.id) AS order_pin_set_at,
            -- 当场授权（8.3.29）：授权密码哪天生成的、有没有权限卡，不含密码与芯片号
-           s.auth_pin_updated_at AS auth_pin_set_at, s.auth_card_uid IS NOT NULL AS has_auth_card,
+           s.auth_pin_updated_at AS auth_pin_set_at, s.auth_card_uid IS NOT NULL AS has_auth_card, s.auth_quick_version,
            -- 员工档案的手机号、工号（8.2.41：员工账号里也能改）
            pf.phone, pf.emp_no, coalesce(pf.version, 0) AS profile_version
     FROM staff s LEFT JOIN departments d ON d.id = s.department_id LEFT JOIN staff_profiles pf ON pf.staff_id = s.id
@@ -225,6 +225,19 @@ const inScope = (scope: StaffScope, position: PositionKey | null | undefined) =>
 function assertTopAccount(actor: Actor, ...accounts: { role: string; position: string | null | undefined }[]) {
   if (isTopAccount(actor.role, actor.position)) return;
   if (accounts.some((a) => isTopAccount(a.role, a.position))) throw forbidden('总裁、技术支持部的账号只有总裁能开、能改');
+}
+
+/**
+ * 给别人管授权密码、权限卡（8.3.29，Codex 审查 43ecd49）前的目标核对，写的时候在锁住这位员工以后、同一事务里调（读状态也查一遍）：
+ * 与重置登录密码同一套——总裁、技术支持部的只有最高权限的人能管，人事只管挂的门店都在自己能进的门店里的员工。
+ */
+export async function assertStaffManageTarget(tx: Db, actor: Actor, staffId: number): Promise<void> {
+  const scope = await staffScope(tx, actor);
+  const [target] = await tx<{ role: string; position: string | null }[]>`SELECT role, position FROM staff WHERE id = ${staffId}`;
+  if (!target) throw notFound('员工不存在');
+  assertTopAccount(actor, target);
+  const rows = await tx`SELECT 1 FROM staff s WHERE s.id = ${staffId} AND NOT s.system AND ${scopeCond(tx, scope)}`;
+  if (rows.length === 0) throw forbidden(scope.all ? '只能管理自己能进的门店的员工' : '负责人只能管理本部门「员工」岗位、本门店的账号');
 }
 
 /** 负责人给员工配的领料小仓：只能是自己的那个或不配 */

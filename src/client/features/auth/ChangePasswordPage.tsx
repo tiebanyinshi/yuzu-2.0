@@ -5,7 +5,7 @@ import { KeyRound, ShieldCheck, UtensilsCrossed } from 'lucide-react';
 import type { OrderPinStatus } from '@shared/emenu';
 import { GRANT_APPROVER_PERMISSIONS, type AuthQuickStatus } from '@shared/grants';
 import type { SessionInfo } from '@shared/types';
-import { api, ApiError, errorMessage } from '../../lib/api';
+import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
 import { relativeTime } from '../../lib/utils';
@@ -130,7 +130,12 @@ function AuthPinCard() {
     <SelfPinCard
       show={GRANT_APPROVER_PERMISSIONS.some((p) => can(p))}
       url="/api/auth/auth-pin"
-      read={(d: AuthQuickStatus) => ({ has: d.hasPin, setAt: d.pinSetAt, extra: d.hasCard ? '你也绑了权限卡，刷卡同样能授权。' : '还没有绑权限卡（店主在后台「员工账号」里绑）。' })}
+      read={(d: AuthQuickStatus) => ({
+        has: d.hasPin,
+        setAt: d.pinSetAt,
+        version: d.version,
+        extra: d.hasCard ? '你也绑了权限卡，刷卡同样能授权。' : '还没有绑权限卡（店主在后台「员工账号」里绑）。',
+      })}
       icon={<KeyRound className="size-5" />}
       name="授权密码"
       intro="同事要你当场授权（优惠、免单、退菜、超上限……）时，在他的弹窗里点选你，输这 6 位数字。"
@@ -151,7 +156,8 @@ function SelfPinCard<T>({
 }: {
   show: boolean;
   url: string;
-  read: (data: T) => { has: boolean; setAt: string | null; extra?: string };
+  /** version：带版本号的（授权密码，8.3.29）生成时原样带回，没回音时作废那一次（Codex 审查 43ecd49） */
+  read: (data: T) => { has: boolean; setAt: string | null; version?: number; extra?: string };
   icon: ReactNode;
   name: string;
   intro: string;
@@ -168,15 +174,23 @@ function SelfPinCard<T>({
 
   const make = async () => {
     setBusy(true);
+    const version = info?.version;
     try {
-      const r = await api.post<{ pin: string }>(url);
+      const r = await api.post<{ pin: string }>(url, version === undefined ? undefined : { version });
       setPin(r.pin);
       setConfirming(false);
-      void qc.invalidateQueries({ queryKey: ['auth', testId] });
     } catch (err) {
-      toast({ tone: 'error', title: errorMessage(err) });
+      // 没回音的：那一次可能已经生效（新密码没显示出来）。带版本号的先作废那一次（晚到也不会生效），再按现在的状态显示
+      if (err instanceof UncertainError && version !== undefined) {
+        const r = await api.post<{ voided: boolean }>(`${url}/abandon`, { version }).catch(() => null);
+        toast({
+          tone: 'error',
+          title: !r ? `${errorMessage(err)}；那一次可能稍后才生效，稍后刷新再看` : r.voided ? '服务器没有回音，那一次已作废，请再点一次' : `那一次已经生效但新${name}没显示出来，请再「重新生成」一次`,
+        });
+      } else toast({ tone: 'error', title: errorMessage(err) });
     } finally {
       setBusy(false);
+      void qc.invalidateQueries({ queryKey: ['auth', testId] });
     }
   };
 
