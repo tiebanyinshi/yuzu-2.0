@@ -15,6 +15,11 @@ export type Ask = {
   confirmDigit?: boolean;
   placeholder?: string;
   /** 什么都没敲就回车时用的值 */ fallback?: string;
+  /**
+   * off = 这一句可能要扫别的码（会员码），页面认刷卡（deskCard.ts）这时不收，扫码盒打的字照常进框（同收银台 cashierDeskModel 的 Ask.swipe）；
+   * 不写照页面平时的规矩
+   */
+  swipe?: 'off';
   resolve: (v: string | null) => void;
 };
 

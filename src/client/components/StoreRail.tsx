@@ -16,7 +16,7 @@ import { useSlidingIndicator } from '../lib/motion';
 import { useSession } from '../lib/session';
 import { cn } from '../lib/utils';
 import { FrontlineNav } from '../features/frontline/FrontlineNav';
-import { ICON_ONLY_PAGES, mergePageOfOld } from '../features/frontline/frontlinePaths';
+import { ICON_ONLY_PAGES } from '../features/frontline/frontlinePaths';
 import { LogoMark } from './Brand';
 import { Tip, type TipChildProps } from './Tip';
 import { storeDomainOf, useStoreNav, type StoreNavDomain, type StoreNavDomainKey, type StoreNavItem } from './storeNav';
@@ -37,12 +37,6 @@ const DOCKED = '(min-width: 1024px)';
 const HOVER = '(hover: hover) and (pointer: fine)';
 // 8.2.33（docs/V8233_DESK_LAYOUT.md）：发卡台、收银台上导航只留图标（宽 64），名字停上去或 Tab 聚焦时在右边提示；
 // 名单由前端线的地址登记推导（新旧都算，换页时跟着走，frontlinePaths.ts）
-
-/** 在合并页的旧版（「原地址-old」）上，侧栏照样亮原入口（docs/FRONTLINE_MERGE.md） */
-function useOnOldOf(to: string) {
-  const { pathname } = useLocation();
-  return mergePageOfOld(pathname)?.orig === to;
-}
 
 function loadPrefs(): NavPrefs {
   try {
@@ -353,15 +347,12 @@ function Domain({ domain, ctx }: { domain: StoreNavDomain; ctx: DomainCtx }) {
 
 /** 弹出的二级入口一行 */
 function FlyoutLink({ item }: { item: StoreNavItem }) {
-  const onOld = useOnOldOf(item.to);
   return (
     <NavLink
       to={item.to}
       end={item.end}
       data-nav-item={item.label}
-      className={({ isActive }) =>
-        cn('flex h-11 items-center gap-2.5 rounded-md px-3 text-[14px] font-semibold', isActive || onOld ? 'bg-pine-tint text-pine' : 'text-ink-2 hover:bg-paper-2 hover:text-ink')
-      }
+      className={({ isActive }) => cn('flex h-11 items-center gap-2.5 rounded-md px-3 text-[14px] font-semibold', isActive ? 'bg-pine-tint text-pine' : 'text-ink-2 hover:bg-paper-2 hover:text-ink')}
     >
       <item.icon className="size-4 shrink-0" />
       {item.label}
@@ -372,7 +363,6 @@ function FlyoutLink({ item }: { item: StoreNavItem }) {
 /** 一个页面入口：展开时是一行（二级的往里缩），收起时是图标加字 */
 function ItemLink({ item, ctx, level, title }: { item: StoreNavItem; ctx: DomainCtx; level: 'top' | 'sub'; title?: string }) {
   const Icon = item.icon;
-  const onOld = useOnOldOf(item.to);
   return (
     <MaybeTip ctx={ctx} label={title ?? item.label}>
       <NavLink
@@ -392,23 +382,20 @@ function ItemLink({ item, ctx, level, title }: { item: StoreNavItem; ctx: Domain
                     'flex flex-col items-center gap-0.5 rounded-[14px] font-semibold short:gap-0 short:rounded-[12px]',
                     level === 'sub' ? 'w-[60px] py-1.5 text-[12px] short:py-1 tiny:py-[3px]' : 'w-[64px] py-2 text-[12px] short:py-1 tiny:py-[3px]',
                   ),
-            isActive || onOld ? cn('nav-on text-paper', !ctx.pillDrawn && 'bg-white/12') : 'text-paper/60 hover:bg-white/6 hover:text-paper',
+            isActive ? cn('nav-on text-paper', !ctx.pillDrawn && 'bg-white/12') : 'text-paper/60 hover:bg-white/6 hover:text-paper',
           )
         }
       >
-        {({ isActive: on }) => {
-          const isActive = on || onOld;
-          return (
-            <>
-              {isActive && !ctx.pillDrawn && <span className={cn('absolute top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-yuzu', ctx.expanded ? '-left-2' : '-left-[10px]')} />}
-              <Icon
-                className={cn('shrink-0', ctx.expanded ? 'size-[18px]' : level === 'sub' ? 'size-[17px] short:size-4' : 'size-[21px] short:size-[18px]', ctx.expanded && level === 'sub' && 'size-4')}
-                strokeWidth={isActive ? 2.2 : 1.8}
-              />
-              <span className={cn(ctx.iconOnly && 'sr-only')}>{item.label}</span>
-            </>
-          );
-        }}
+        {({ isActive }) => (
+          <>
+            {isActive && !ctx.pillDrawn && <span className={cn('absolute top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-yuzu', ctx.expanded ? '-left-2' : '-left-[10px]')} />}
+            <Icon
+              className={cn('shrink-0', ctx.expanded ? 'size-[18px]' : level === 'sub' ? 'size-[17px] short:size-4' : 'size-[21px] short:size-[18px]', ctx.expanded && level === 'sub' && 'size-4')}
+              strokeWidth={isActive ? 2.2 : 1.8}
+            />
+            <span className={cn(ctx.iconOnly && 'sr-only')}>{item.label}</span>
+          </>
+        )}
       </NavLink>
     </MaybeTip>
   );

@@ -30,7 +30,7 @@ import {
   waitingLook,
   waitingOf,
 } from '../src/client/features/frontline/clockDeskModel';
-import { frontlineResumePath, MERGE_PAGES } from '../src/client/features/frontline/frontlinePaths';
+import { MERGE_PAGES } from '../src/client/features/frontline/frontlinePaths';
 
 const NOW = new Date('2026-12-03T15:00:00+08:00').getTime();
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
@@ -108,10 +108,8 @@ describe('「结果待确认」带回处理', () => {
     expect(resumeTechOf(new URLSearchParams('resume=technician_state'))).toBeNull();
     expect(resumeTechOf(new URLSearchParams('resume=bill_post&t=12'))).toBeNull();
   });
-  it('新版认得了（resumeOnNew）：换过去以后横幅去原地址（新版），没换之前照旧去原地址（旧版）', () => {
-    expect(MERGE_PAGES.clockroom.resumeOnNew).toBe(true);
-    expect(frontlineResumePath('clockroom')).toBe('/crm/clockroom');
-    expect(frontlineResumePath('clockroom', { ...MERGE_PAGES, clockroom: { ...MERGE_PAGES.clockroom, switched: true } })).toBe('/crm/clockroom');
+  it('横幅去钟房的原地址（PendingBanner）：没换之前是旧版，换过去以后是新版（8.3.25 起不再分 resumeOnNew：换了的旧版都删了）', () => {
+    expect(MERGE_PAGES.clockroom.orig).toBe('/crm/clockroom');
   });
 });
 

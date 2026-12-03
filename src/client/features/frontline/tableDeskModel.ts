@@ -5,6 +5,7 @@
 import { TABLE_ZONES, type DiningRules, type PendingDish, type TableSessionDetail, type TablesBoard } from '@shared/dining';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { toHalfWidth } from '@shared/halfwidth';
+import { MP_CODE } from '@shared/mp';
 
 export type Tile = TablesBoard['tables'][number];
 export type Line = TableSessionDetail['lines'][number];
@@ -22,6 +23,9 @@ export const TILE_META: Record<TileState, { label: string; card: string; text: s
   dirty: { label: '待清台', card: 'border-ember/60 bg-ember-soft', text: 'text-ember-deep', dot: 'bg-ember' },
   fix: { label: '维修中', card: 'border-line-strong bg-paper-3', text: 'text-ink-2', dot: 'bg-ink-4' },
 };
+
+/** 「12 分钟」「1 小时 05 分」（待清台多久；8.3.25 从删掉的旧版 TableReminders.tsx 搬来） */
+export const minutesLabel = (m: number) => (m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时${m % 60 ? ` ${String(m % 60).padStart(2, '0')} 分` : ''}`);
 
 /** 一桌最早一道没出餐的菜等了几分钟（等叫的不算，服务端给的 oldestWaitingAt）；没有为 null */
 export const waitedMinutes = (t: Tile, now: number): number | null => (t.session?.oldestWaitingAt ? Math.max(0, Math.floor((now - new Date(t.session.oldestWaitingAt).getTime()) / 60_000)) : null);
@@ -73,14 +77,22 @@ export interface ZoneStats {
   guests: number;
   pending: number;
   amount: number;
+  /** 8.3.25（照旧版分区卡片）：没在用餐的桌里空闲、待清台、维修中各几桌 */
+  free: number;
+  dirty: number;
+  fix: number;
 }
 export const zoneStats = (list: readonly Tile[]): ZoneStats => {
   const busy = list.filter((t) => t.session);
+  const idle = (state: string) => list.filter((t) => !t.session && t.state === state).length;
   return {
     busy: busy.length,
     guests: busy.reduce((n, t) => n + t.session!.guests, 0),
     pending: busy.reduce((n, t) => n + t.session!.pendingDishes, 0),
     amount: busy.reduce((n, t) => n + t.session!.amount, 0),
+    free: idle('available'),
+    dirty: idle('dirty'),
+    fix: idle('maintenance'),
   };
 };
 
@@ -194,6 +206,7 @@ export const CANCEL_WHY = ['开错台', '客人没点就走了', '换到别的�
 export const FIX_WHY = ['桌椅坏了', '漏水 / 空调', '灯坏了', '留给预订'] as const;
 export const NOTE_WORDS = ['生日', '不吃辣', '要儿童椅', '有老人，菜做软一点'] as const;
 export const PARK_WHY = ['低消没结清，客户经理跟进', '签单，月结'] as const;
+export const RETURN_WHY = ['客人还要点，补到低消', '低消没够，回桌继续点'] as const;
 
 // ───────────── 维修的预计恢复时间 ─────────────
 
@@ -260,6 +273,20 @@ export const reasonProblem = (v: string): string | null => {
 
 /** 就地问一句在问别的（人数、桌号、原因……）时刷卡不读，提示这一句 */
 export const tableSwipePaused = (title: string) => `正在「${title}」，刷卡没有读；先回车或 Esc 结束这一步`;
+
+/**
+ * F5 第三步「称呼、会员」敲的（扫的）是什么：会员码（扫码盒扫的小程序会员码，16 或 19 位、8 或 9 开头，空格横线不算，同柚子查找框的 memberCodeOf）、
+ * 手机号 / 会员号（查会员）、别的当称呼（最多 16 字）；空的为 null（不改）
+ */
+export type MemberTerm = { kind: 'code'; code: string } | { kind: 'search'; q: string } | { kind: 'label'; label: string };
+export function memberTermOf(raw: string): MemberTerm | null {
+  const w = raw.trim();
+  if (!w) return null;
+  const code = w.replace(/[\s-]/g, '');
+  if (MP_CODE.test(code)) return { kind: 'code', code };
+  if (/^(\d{4,11}|[A-Za-z]{1,2}\d{3,})$/.test(w)) return { kind: 'search', q: w };
+  return { kind: 'label', label: w.slice(0, 16) };
+}
 
 /** 星POS 的交易参考号：6–20 位字母数字（照 demo、新版收银台） */
 export const POS_REF_RE = /^[0-9A-Za-z]{6,20}$/;
