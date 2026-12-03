@@ -1,9 +1,14 @@
 # 变更记录
 
-## v8.3.24 · 新老页面合并第六步：后厨出品、点单换新，旧版直接删（进行中）
+## v8.3.24 · 新老页面合并第六步：后厨出品、点单换新，旧版直接删
 
-- 后厨出品、点单补齐 `docs/FRONTLINE_MERGE.md` 第 4 节第 2、3 步的项后换成新版，旧版直接删（店主 2026-12-03 QM9、QM10）。
-- v8.3.23 的发版记录：`docs/releases/v8.3.23.md`。
+- **后厨出品** `/crm/dining/kitchen`、**点单** `/crm/dining/order` 换成新版（`diningTabs.ts` 两格 `impl: 'new'`、`oldDeleted`），在餐饮的页签行下面画，旧版直接删、不留 `-old`（店主 2026-12-03 QM9、QM10）；`/crm/new/kitchen`、`/crm/new/order` 和 `-old` 带着查询参数（`table`、`tag`、`room`）跳回原地址。侧栏「新版」一栏不再列这两页；侧栏点「餐饮」落到点单，没有点单权限的落到能用的第一个页签。版本号原排 8.3.23，顺延一位（QM10）。
+- 旧版 `KitchenTab.tsx`、`OrderTab.tsx` 和只给它们用的部件（`OrderedDishes.tsx`、选做法弹窗、开价弹窗、三个大入口）删了；新版还在用的（做法、规格的取法，出品口与客人参数，`PartTicketsLine`）留着。测旧版的浏览器用例删了或改到新版（`dining`、`dining-817`、`dining-v8115`、`dishes`、`dishes-v8117`、`frontdesk-808`、`target-devices` 等），删掉的步骤由谁接着测写在 `docs/FRONTLINE_KITCHEN.md`、`docs/FRONTLINE_ORDER.md`。
+- 后厨出品换以前补的五项（`docs/FRONTLINE_KITCHEN.md` 第 7 节）：传菜口 F6 上菜（只有点单权限的也能按，几道的就地问上哪几道；别人刚划过被拒 `DISH_CHANGED`）、V3 上能上菜、两个档口以上有「全部档口」页签、新单高亮、水吧果吧的档口提示去吧台。撤回上菜、分次上几份照旧在上菜页，杯贴在吧台页。
+- 点单换以前补的六项（`docs/FRONTLINE_ORDER.md` 第 8 节）：点菜单（F8）里触屏退菜、催菜、上菜；窄屏看小票与整单备注、底部 F 键横着滚；触屏清空菜篮；常用口味备注；离开再回来菜篮还在；旧版本机记着的「结果待确认」新版接得住（桌台点单关着或这一桌已结账时只处理那一笔）。页面拆出 `orderDeskCart.ts`、`orderDeskSheet.tsx`、`orderDeskPick.tsx`，不超过 1500 行。
+- 顶部「结果待确认」：桌台点单的「去处理」带 `?table=` 到原地址（`resumeOnNew`）；挂账点单照旧在收银台处理。
+- 服务端、迁移：没有动；接口、规则、权限照旧版那一套。
+- v8.3.23 的发版记录：`docs/releases/v8.3.23.md`（标签 `v8.3.23` 已由 CI 打上）。
 
 ## v8.3.23 · 新老页面合并第五步：房态、钟房换新，旧版直接删
 
