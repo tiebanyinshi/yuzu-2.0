@@ -51,14 +51,16 @@ export function useRoomFilters(c: {
 }) {
   const { board, rooms, params, setParams, no } = c;
   const cats = useMemo(() => board?.categories ?? [], [board]);
+  // 不用看板就认得的（状态、只看过夜、视图）打开页面就照地址摆好：看板还没取到时点了「平面图」、状态，不能等看板到了又被地址改回去
+  const [first] = useState(() => filtersFromUrl(params, [], []));
   const [tab, setTab] = useState(ALL_TABS);
-  const [status, setStatus] = useState<RoomStatus | null>(null);
-  const [extra, setExtra] = useState<Extra>(null);
+  const [status, setStatus] = useState<RoomStatus | null>(first.status);
+  const [extra, setExtra] = useState<Extra>(first.overnight ? 'overnight' : null);
   const [spend, setSpend] = useState<Spend | null>(null);
   const [zone, setZone] = useState<number | 'none' | null>(null);
-  const [view, setView] = useState<RoomView>('cards');
+  const [view, setView] = useState<RoomView>(first.view);
   const [order, setOrderState] = useState<RoomOrder>(readRoomOrder);
-  /** 看板第一次取到时照地址上的筛选摆好；摆好以前不往地址里写（免得把地址上的筛选先抹掉） */
+  /** 房型页签、大厅区域要看板才认得：看板第一次取到时照地址摆好；摆好以前不往地址里写（免得把地址上的筛选先抹掉） */
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (ready || !board) return;
@@ -68,10 +70,7 @@ export function useRoomFilters(c: {
       board.hallZones.map((z) => z.id),
     );
     setTab(f.tab);
-    setStatus(f.status);
-    setExtra(f.overnight ? 'overnight' : null);
     setZone(f.zone);
-    setView(f.view);
     setReady(true);
   }, [ready, board, params]);
   useEffect(() => {

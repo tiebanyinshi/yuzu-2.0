@@ -671,8 +671,9 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
     await login(page, 'linlan');
     const board = await boardOf(page);
     const side = page.getByTestId('room-side');
-    // R-12：横幅送到房态的 11 类；假的编号都对不上房间（右栏顶上单独列），space_state 用一间真的房间（选中它，详情里列着，不重复列）
-    const real = board.rooms.find((r) => r.kind !== 'hotel' && r.spaceId !== null)!;
+    // R-12：横幅送到房态的 11 类；假的编号都对不上房间（右栏顶上单独列），space_state 用一间真的房间（选中它，详情里列着，不重复列）。
+    // 这个库里还没有房间时（CI 上平板那几组只跑只读的，没人建房间）space_state 那一类不查，别的 10 类照查
+    const real = board.rooms.find((r) => r.kind !== 'hotel' && r.spaceId !== null);
     const ops: FakeOp[] = [
       { type: 'room_checkin', query: 'r=990001', summary: 'E2E 去处理 入住', extra: { roomId: 990001 } },
       { type: 'room_extend', query: 's=990002', summary: 'E2E 去处理 续住', extra: { stayIds: [990002] } },
@@ -684,7 +685,7 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
       { type: 'usage_cancel', query: 'sp=990006&u=990008', summary: 'E2E 去处理 撤单', extra: { usageIds: [990008] } },
       { type: 'space_dispatch', query: 'sp=990010', summary: 'E2E 去处理 换房', extra: { spaceId: 990010, spaceIds: [990010, 990011] } },
       { type: 'room_order', query: 'rk=s990012', summary: 'E2E 去处理 点单', extra: { url: '/api/room-center/rooms/s990012/orders', body: { outlet: 'water' } } },
-      { type: 'space_state', query: `sp=${real.spaceId}`, summary: 'E2E 去处理 改房态', extra: { spaceId: real.spaceId } },
+      ...(real ? [{ type: 'space_state' as const, query: `sp=${real.spaceId}`, summary: 'E2E 去处理 改房态', extra: { spaceId: real.spaceId } }] : []),
     ];
     try {
       for (const op of ops) {
@@ -897,6 +898,22 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
     await login(page, 'linlan');
     const grid = page.getByTestId('room-grid');
     const map = page.getByTestId('room-map');
+    // 看板还没取到就点「平面图」：看板到了不能又照地址改回房间卡片（CI 上服务器刚起来、看板取得慢，点了被冲掉过）
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    await page.route('**/api/room-center', async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(NEW_URL);
+    await page.getByTestId('room-view-map').click();
+    await expect(page.getByTestId('room-view-map')).toHaveAttribute('aria-pressed', 'true');
+    release();
+    await expect(page).toHaveURL(/view=map/);
+    await page.unroute('**/api/room-center');
+    await expect(map).toBeVisible();
+    await expect(page.getByTestId('room-view-map')).toHaveAttribute('aria-pressed', 'true');
+
     // R-17：?view=map 进来是平面图，地址上留着 view=map；pm 回到房间卡片（整页一个输入框），地址上去掉；点「平面图」「房间卡片」也来回换
     await page.goto(`${NEW_URL}?view=map`);
     await expect(map).toBeVisible();
@@ -919,7 +936,9 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
     const codes = () => grid.locator('[data-testid^="rc-room-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
     const toggle = page.getByTestId('room-order-toggle');
     try {
-      await expect(grid.locator('[data-testid^="rc-room-"]').first()).toBeVisible();
+      // 房间卡片画出来了再取顺序（这个库里还没有房间时等「还没有房间」那一句：照样核对倒序记在这台设备上）
+      if ((await boardOf(page)).rooms.length) await expect(grid.locator('[data-testid^="rc-room-"]').first()).toBeVisible();
+      else await expect(page.getByText('这一类里还没有房间')).toBeVisible();
       const asc = await codes();
       await toggle.click();
       await expect(toggle).toHaveAttribute('aria-pressed', 'true');
@@ -950,15 +969,18 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
     const tags = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags;
     const near = tags.find((t) => t.visit && t.kind === 'normal')?.code ?? '8001';
     const uid = `${near}7F3E9C1D`.slice(0, Math.max(8, near.length + 3));
-    const pick = (await boardOf(page)).rooms.find((r) => r.kind !== 'hotel')!;
+    // 选中一间、滴卡以后还是那一间；这个库里还没有房间时（CI 上平板那几组只跑只读的，没人建房间）不选，照样核对不开单、不留卡号
+    const pick = (await boardOf(page)).rooms.find((r) => r.kind !== 'hotel');
     const input = page.getByTestId('room-input');
     const message = page.getByTestId('reader-message');
     const h2 = page.getByTestId('room-detail').locator('h2');
     // 每一下都从头来（刷新、选中同一间），读卡器那一行是这一下的
     const prep = async (view: 'cards' | 'map') => {
       await page.goto(NEW_URL);
-      await page.getByTestId(`room-${pick.code}`).click();
-      await expect(h2).toContainText(pick.code);
+      if (pick) {
+        await page.getByTestId(`room-${pick.code}`).click();
+        await expect(h2).toContainText(pick.code);
+      } else await expect(page.getByText('这一类里还没有房间')).toBeVisible();
       if (view === 'map') {
         await typeEnter(page, 'pm');
         await expect(page.getByTestId('room-map')).toBeVisible();
@@ -969,7 +991,7 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
       await expect(input, where).toHaveValue('');
       await expect(page.getByTestId('room-order'), where).toHaveCount(0);
       await expect(page.getByTestId('ask-panel'), where).toHaveCount(0);
-      await expect(h2, where).toContainText(pick.code);
+      if (pick) await expect(h2, where).toContainText(pick.code);
       await expect(page.getByText(`刷到手牌 ${near}`), where).toHaveCount(0);
     };
     for (const view of ['cards', 'map'] as const)
