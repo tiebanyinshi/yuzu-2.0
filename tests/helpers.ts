@@ -499,6 +499,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '791_material_import.sql',
   '792_stock_alerts.sql',
   '793_technicians_v1202.sql',
+  '800_bill_lock.sql',
+  '801_bill_lock_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

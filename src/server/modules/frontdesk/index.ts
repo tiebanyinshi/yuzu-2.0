@@ -2,9 +2,9 @@
 // 8.2.2 起新写的跨领域引用从这里取；原来直接引用内部文件的照旧，改到时再挪过来。
 // 不静态导出 bills.ts、checkout.ts（它们引钟房、桌台，钟房又引这里，静态导出会绕成环、模块初始化时报错）；要用的按需加载。
 
-export { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
+export { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
 export { sweepRiskAlerts } from './guest';
-export { assertNotAwayLocked, sweepAwayLocks } from './away-lock';
+export { assertVisitWritable, sweepAwayLocks } from './away-lock';
 export { registerCashierRequestRoutes, sweepCashierRequests } from './cashier-requests';
 export { insertAutoDiscount } from './line-discounts';
 export { visitTicket } from './tickets';

@@ -31,7 +31,7 @@ import { parse, positiveCents } from '../lib/validate';
 import { lockQueue, syncSessionAfterVoid, transferSession } from './clockroom';
 import { PostInput, postChargesTx } from './frontdesk/bills';
 import { checkBackfillAt, recordBackfill } from './frontdesk/backfill';
-import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent } from './frontdesk/common';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockVisits, runIdempotent } from './frontdesk/common';
 import { assertRoomVersion, bumpRoomVersion, loadRoomFacts, logRoomEvent, roomLabel } from './room-center-core';
 import { loadRoomCenterRules } from './room-center-fees';
 import { findSeller, HOTEL_ELSEWHERE, openRooms, roomOf, runRoomOp } from './room-center-ops';
@@ -139,7 +139,11 @@ export async function revokeRoom(deps: Deps, spaceId: number, raw: unknown, ctx:
       tx,
       guests.map((g) => Number(g.visit.id)),
     );
-    for (const v of visits.values()) assertOpen(v);
+    for (const v of visits.values()) {
+      assertOpen(v);
+      // 8.3.27 结账锁单：撤房作废明细，锁着的先解锁
+      assertBillUnlocked(v);
+    }
     const billIds = [...visits.values()].map((v) => Number(v.billId)).sort((a, b) => a - b);
     await tx`SELECT id FROM bills WHERE id IN ${tx(billIds)} ORDER BY id FOR UPDATE`;
     const lines = sessionIds.length

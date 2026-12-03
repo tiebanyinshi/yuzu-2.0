@@ -850,7 +850,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
 
     // 结清：账单与来访结束，手牌释放；同行组没有在店客人时关闭
     await tx`UPDATE bills SET status = 'settled', closed_at = ${at} WHERE id IN ${tx(billIds)}`;
-    await tx`UPDATE visits SET status = 'settled', closed_at = ${at}, closed_by = ${ctx.actor.id} WHERE id IN ${tx(ids)}`;
+    // 结账锁单（8.3.27 I04）在这里一并解开（同一个事务，已锁来访）；反结账恢复在店时就是没锁
+    await tx`
+      UPDATE visits SET status = 'settled', closed_at = ${at}, closed_by = ${ctx.actor.id}, bill_locked_at = NULL, bill_locked_by = NULL, bill_lock_reason = NULL
+      WHERE id IN ${tx(ids)}`;
     for (const g of new Set(priced.map((r) => r.groupId))) await closeGroupIfEmpty(tx, g, at);
     // 派对房等的使用单（v0.7.19）：使用人结账时一起结束（在结账已有的锁之后，按 id 升序锁）
     const usages = await closeUsagesOfVisits(tx, ids, 'checkout', { at, staffId: ctx.actor.id });

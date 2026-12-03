@@ -21,7 +21,7 @@ import type { Actor, Deps, OpContext } from '../lib/context';
 import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
 import { parse, positiveCents } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
-import { assertOpen, businessDate, hashRequest, loadBills, lockVisits, runIdempotent } from './frontdesk';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, lockVisits, runIdempotent } from './frontdesk';
 import { clockroomBoard, loadClockroomRules, lockQueue, logEvent, offStatus, signOutIfDone, statusMap, writeStatus, type SessionLine } from './clockroom';
 import { locateSessionEnd, locateSignOut } from './locations';
 import { writeAudit } from '../lib/audit';
@@ -94,6 +94,8 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
     const at = ctx.at ?? new Date();
     const visit = (await lockVisits(tx, [Number(peek.visitId)])).get(Number(peek.visitId))!;
     assertOpen(visit);
+    // 8.3.27 结账锁单：换项目作废原明细、挂新明细，锁着的先解锁
+    assertBillUnlocked(visit);
     const [bill] = await tx<{ status: string }[]>`SELECT status FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
     if (bill!.status !== 'open') throw conflict('BILL_CLOSED', '账单已结束，不能再换项目');
     const lines = await tx<{ id: number; name: string; quantity: number; amount: number }[]>`

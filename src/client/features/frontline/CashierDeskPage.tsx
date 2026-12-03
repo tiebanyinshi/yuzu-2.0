@@ -63,6 +63,7 @@ import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
 import { seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskRecharge, useStalePayRefresh } from './cashierDeskWallet';
+import { useBillLock } from './cashierDeskBillLock';
 import { useAskPick, useCashierDeskCard } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
 import { CashierDeskBanners } from './CashierDeskBanners';
@@ -550,7 +551,9 @@ export function CashierDeskPage() {
     if (id === 'gift' && !can('gift.issue')) return toast({ tone: 'error', title: '这个账号没有发放签赠的权限' });
     if (!v) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
     if (id === 'undo') return goTab('trail');
-    if (id === 'print') return printPrebill(v);
+    if (id === 'printonly' || (id === 'print' && !open)) return printPrebill(v);
+    if (id === 'print' || id === 'lock') return void billLock.lock(payMates, id === 'print');
+    if (id === 'unlock') return void billLock.unlock(payMates);
     if (id === 'discount') return void cmdDiscount();
     if (id === 'comp') return lineCmd('free');
     if (id === 'price') return lineCmd('price');
@@ -619,6 +622,9 @@ export function CashierDeskPage() {
     refresh([...new Set([...mates.map((m) => m.visitId), ...ids])]);
     void preview.refetch();
   };
+  // 结账锁单（8.3.27 I04）：F9 打单并锁单、仅打单、锁单、解锁；按这次勾了结的几张（cashierDeskBillLock.tsx）
+  const billLock = useBillLock({ v, open, mates, staffName: session.staff.displayName, askFor, refreshTeam, canLock: can('frontdesk.checkout') });
+  const payMates = mates.filter((m) => payIds.includes(m.visitId));
 
   /** 这一笔收多少：输入框里敲了就按敲的（不超过还差的），没敲就是还差的全部 */
   const payRemain = Math.max(0, pay.remaining ?? 0);
@@ -984,7 +990,7 @@ export function CashierDeskPage() {
   const riskTags = inStore.filter((t) => riskOf(t, now).length > 0);
   const stats = board.data?.stats;
   const activeLines = useMemo(() => (v ? v.lines.filter((l) => l.status === 'active') : []), [v]);
-  const canEdit = !!open && can('frontdesk.operate') && !paying;
+  const canEdit = !!open && can('frontdesk.operate') && !paying && !v?.billLock; // 锁单（8.3.27 I04）后明细不能再选中改
   const heldDeposits = useMemo(() => (v?.deposits ?? []).filter((d) => d.status === 'held'), [v]);
   /** 选中的是门票那一行（门票按票种和在店时长算，不是明细；照 demo 能选中，但不能单项打折、赠送、改价、退） */
   const ticketSel = lineId === TICKET_LINE && (!!v?.ticket || open);
@@ -1256,6 +1262,7 @@ export function CashierDeskPage() {
           { name: '换手牌', op: swapOp },
           { name: '转项', op: moveOp },
           { name: '加项目', op: chargeOp },
+          ...billLock.pending,
         ]}
         hint={discountWaiting ? '有一笔赠送 / 打折 / 改价还没收到结果：在消费明细里选中那一行按 → 打开单项操作，在那里处理' : null}
         onResolved={(name) => {
@@ -1366,7 +1373,7 @@ export function CashierDeskPage() {
           setPayBy={setPayBy}
           codeOf={codeOf}
           setRoomDlg={setRoomDlg}
-          stream={{ select, payIds, dueShown, recharge: setRechargeId }}
+          stream={{ select, payIds, dueShown, recharge: setRechargeId, unlock: () => void billLock.unlock(payMates) }}
         />
 
         {/* 右：小票（勾选的手牌此刻计价） */}

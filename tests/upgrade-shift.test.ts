@@ -120,6 +120,8 @@ beforeAll(async () => {
   await sql`ALTER TABLE visits ADD COLUMN risk_approved_by bigint, ADD COLUMN risk_approved_at timestamptz, ADD COLUMN risk_reason text`;
   // 现版本发牌时记客人类别（8.2.3，550 才有）：写入期间临时加列，迁移前删掉
   await sql`ALTER TABLE visits ADD COLUMN guest_category text`;
+  // 现版本结账时解开结账锁单（8.3.27，800 才有这三列）：写入期间临时加列，迁移前删掉
+  await sql`ALTER TABLE visits ADD COLUMN bill_locked_at timestamptz, ADD COLUMN bill_locked_by bigint, ADD COLUMN bill_lock_reason text`;
   // 现版本结账读单项折扣（8.2.1，530 才有）：写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE bill_line_discounts (id bigint, line_id bigint, bill_id bigint, list_amount bigint, final_amount bigint, rate smallint, reason text, staff_id bigint, approved_by bigint, status text, created_at timestamptz, revoked_at timestamptz)`;
   // 手牌押金（8.2.1，530 才有）：结账核对押金，写入期间临时建最小的空表，迁移前删掉
@@ -183,6 +185,7 @@ beforeAll(async () => {
   for (const t of ['hand_tags', 'visits', 'shifts', 'checkouts']) await sql.unsafe(`ALTER TABLE ${t} DROP COLUMN store_id`);
   await sql`ALTER TABLE visits DROP COLUMN risk_approved_by, DROP COLUMN risk_approved_at, DROP COLUMN risk_reason`;
   await sql`ALTER TABLE visits DROP COLUMN guest_category`;
+  await sql`ALTER TABLE visits DROP COLUMN bill_locked_at, DROP COLUMN bill_locked_by, DROP COLUMN bill_lock_reason`;
   await sql`DROP TABLE bill_line_discounts`;
   await sql`DROP TABLE visit_tag_locks`;
   await sql`DROP TABLE meal_entries`;
