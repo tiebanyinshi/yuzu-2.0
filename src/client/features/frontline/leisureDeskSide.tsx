@@ -10,7 +10,7 @@ import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
 import { STATUS_META, StatusChip } from '../room-center/status';
-import { bookedSoon, closedFormula, closeKindText, extraSteps, formulaAt, type DeskStatus, type Space } from './leisureDeskModel';
+import { bookedSoon, closedFormula, closeKindText, extraSteps, formulaAt, noFeeText, type DeskStatus, type Space } from './leisureDeskModel';
 
 /** 矮屏（1280×720 这种）把「选中的这一台」收紧：使用单号、算式、长句藏起来，给「今天结束的」留地方（照 demo） */
 const TALL_ONLY = '[@media(max-height:820px)]:hidden';
@@ -125,18 +125,21 @@ function Row({ k, children }: { k: string; children: ReactNode }) {
   );
 }
 
-/** 选中的这一台：在用的写开始、已用、现在结（含加钟几次）和算式；空闲的写价钱、预订；维修的写原因 */
+/** 选中的这一台：在用的写开始、几个人、备注、已用、现在结（含加钟几次）和收费项目、算式；空闲的写价钱（没设计费的写去哪设）、预订；维修的写原因 */
 export function DetailBox({
   space: s,
   room,
   now,
   acts,
+  canSetup = false,
   children,
 }: {
   space: Space;
   room: RoomCard | undefined;
   now: number;
   acts: { key: string; name: string; on: boolean; why: string }[];
+  /** 店主：没设计费的另写「按价目表一键建」 */
+  canSetup?: boolean;
   children?: ReactNode;
 }) {
   const st = statusOf(s, room);
@@ -161,18 +164,19 @@ export function DetailBox({
         {u ? (
           <>
             <Row k="开始">
-              {formatTime(u.openedAt)} · 已用 {minutes} 分钟 · {u.openedByName}开的
+              {formatTime(u.openedAt)} · 已用 {minutes} 分钟 · {u.guests} 人 · {u.openedByName}开的
             </Row>
+            {u.note && <Row k="备注">{u.note}</Row>}
             {p ? (
               <Row k="现在结">
                 <Money cents={usageEstimate(minutes, p)} size="key" />
                 {p.extraPrice != null && (extraSteps(minutes, p) > 0 ? `（含加钟 ${extraSteps(minutes, p)} 次）` : '（基础）')}
                 <span className={cn('block text-ink-3', TALL_ONLY)} data-testid="leisure-detail-formula">
-                  {formulaAt(minutes, p)}
+                  {p.itemName}：{formulaAt(minutes, p)}
                 </span>
               </Row>
             ) : (
-              <Row k="收费">这一类没设计费，结束不收费</Row>
+              <Row k="收费">{noFeeText({ businessType: s.businessType, priced: u.priced }, canSetup)}</Row>
             )}
             <dt className={cn('text-ink-3', TALL_ONLY)}>使用单</dt>
             <dd className={cn('min-w-0 text-ink', TALL_ONLY)}>{u.usageNo}</dd>
@@ -183,7 +187,7 @@ export function DetailBox({
           </>
         ) : (
           <>
-            <Row k="价格">{p ? pricingText(p, formatYuan) : '这一类没设计费，结束不收费'}</Row>
+            <Row k="价格">{p ? pricingText(p, formatYuan) : noFeeText(s, canSetup)}</Row>
             {st === 'dirty' && <Row k="房态">待清：上一位用完还没收拾（能开台；收拾完在房态点「清洁完成」）</Row>}
             {st === 'maintenance' && room?.maintenance && (
               <Row k="维修">
@@ -254,12 +258,13 @@ export function TodayBox({ list }: { list: UsageDetail[] }) {
 }
 
 const RULES = [
-  '刷手牌：没在用的手牌右下问开哪一台，回车开最近的空台（人数记 1 位，不写备注）；在用的手牌直接问结束计时。也可以先选台、回车，再刷手牌。',
+  '刷手牌：没在用的手牌右下问开哪一台，回车开最近的空台，再问一句备注（选填，直接回车不写；人数记 1 位）；在用的手牌直接问结束计时。也可以先选台、回车，再刷手牌。',
   '读卡器刷卡等于敲了这个牌号，光标在不在输入框里都认；同一次操作（开台、结束、撤单）里再刷这一张只提示「本次已刷」；卡没绑手牌的到后台「手牌与前台 → 手牌池」绑定，这一次先手输牌号。',
   '同一张手牌只能开一台：已经在用一台的，先结束那一台。',
   '锁牌外出的手牌、没有在店客人的手牌不能开台；维修中的台不能开。',
   '一小时内有预订的台：开台前问一句「确认占用」，确认的记进操作日志；是预订的客人到了，请从「预约」点到店开单。',
   '结束时按时长算钱，挂到手牌（有加钟价的分基础一行、加钟一行，按单位计费的一行），最后在收银台一起结。没结束就去结账，收银台会拦下：结账框里点「结束使用并挂房费」就能接着结，或者先在这一页按 F6 结束。',
+  '没设计费的一类结束不收费，场次费等请到收银台挂到手牌；要按时长收，请店主在后台「客房 → 派对房等」设计费项目。',
   '开错了按 F8 撤单：写原因（至少 2 个字），不收费，台位空出来。',
 ];
 

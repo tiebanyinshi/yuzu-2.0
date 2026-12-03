@@ -1,4 +1,4 @@
-// 前端线第三波 · 客诉台账（新版，docs/FRONTLINE_COMPLAINTS.md）：新地址 /crm/new/complaints，旧版照旧在 /crm/complaints。
+// 前端线第三波 · 客诉台账（新版，docs/FRONTLINE_COMPLAINTS.md）：8.3.18 起新版换到原地址 /crm/complaints（/crm/new/complaints 跳过来），旧版在 /crm/complaints-old。
 //   ① 新地址能打开：台账、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版客诉台账」回原地址；侧栏「新版」一栏有「客诉台账」；
 //      别的 F 键提示键位；全程没有弹窗（只读）；
 //   ② 主流程（会登记、处理，只在门店电脑跑）：自己登记一位客人 → F2 → 敲牌号 → 1 客诉 → 写内容回车 → 「刚刚」写清、台账多一行「待处理」→
@@ -20,7 +20,8 @@ import { passPortal } from './portal';
 
 const PASSWORD = process.env.YUZU_DEMO_PASSWORD ?? DEMO_PASSWORD;
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/complaints';
+// 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），旧版在 /crm/complaints-old
+const NEW_URL = '/crm/complaints';
 const SIZES = [
   { name: '商米 D3 Pro', viewport: { width: 1920, height: 1080 } },
   { name: '商米 D3 Pro（系统缩放 1.5 倍）', viewport: { width: 1280, height: 720 } },
@@ -124,16 +125,17 @@ test.describe('前端线 · 客诉台账（新版）', () => {
     await expect(desk.locator('input')).toHaveCount(1);
     await expect(page.getByTestId('complaints-input')).toBeFocused();
     if (!isMobile) for (const k of ['处理', 'F2 登记', 'F9 打印台账', '选一条', 'Tab 换状态']) await expect(page.getByTestId('complaints-keys')).toContainText(k);
-    await expect(page.getByTestId('complaints-old')).toHaveAttribute('href', '/crm/complaints');
-    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-complaints')).toBeAttached();
+    await expect(page.getByTestId('complaints-old')).toHaveAttribute('href', '/crm/complaints-old');
+    // 换过去了：侧栏「新版」一栏不再列，由主导航的「客诉台账」进
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-complaints')).toHaveCount(0);
     await page.keyboard.press('F4');
     await expect(page.getByText('F4 在这一页没有用')).toBeVisible();
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版原地址还是旧页面
+    // 旧版在 -old
     await page.getByTestId('complaints-old').click();
-    await expect(page).toHaveURL(/\/crm\/complaints$/);
+    await expect(page).toHaveURL(/\/crm\/complaints-old$/);
     await expect(page.getByTestId('complaints-print')).toBeVisible();
     await expect(page.getByTestId('complaints-desk')).toHaveCount(0);
   });

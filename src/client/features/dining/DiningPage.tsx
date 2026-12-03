@@ -6,9 +6,7 @@
 // 8.1.15（块 B2）：「退菜记录」并进「台账」（按类型筛「退菜」），旧地址 /dining/voids 跳到台账的「退菜」。
 // 8.1.15：加「菜品管理」（docs/DISHES_V8115.md）——有任一项菜品权限（维护餐厅 / 水吧 / 果吧的菜品、定价与改价）的才看得到。
 
-import { Navigate, NavLink, useParams } from 'react-router';
-import { DISH_PERMISSIONS } from '@shared/dishes';
-import type { Permission } from '@shared/permissions';
+import { Navigate, NavLink, useLocation, useParams } from 'react-router';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
@@ -19,24 +17,11 @@ import { LedgerTab } from './LedgerTab';
 import { MealEntryTab } from './MealEntryTab';
 import { PickupBoardTab } from './PickupBoardTab';
 import { OrderTab } from './OrderTab';
+import { diningTab, diningTabPath, resolveDiningTab, usableDiningTabs } from './diningTabs';
 import { useDiningMenu } from './queries';
+import { FRONTLINE_PATHS } from '../frontline/frontlinePaths';
 import { TablesTab } from './TablesTab';
 import { TablesTodoBadge } from './TableReminders';
-
-const TABS = [
-  { key: 'order', label: '点单', perms: ['dining.order'], subtitle: '找到手牌客人或用餐中的桌，点的菜记在客人或这桌的账上（结账时一起结），同时送到厨房' },
-  // 8.2.8：所有进餐厅的人刷手牌登记进餐（含餐抵扣、裸票时段价）
-  { key: 'entry', label: '餐厅入口', perms: ['dining.orderRestaurant'], subtitle: '刷手牌登记进餐：含餐的这一餐抵扣成 0，裸票按时段价记在手牌上；登记了的客人点餐厅的菜不另收，最后在前台结账' },
-  { key: 'tables', label: '桌台', perms: ['dining.order', 'frontdesk.checkout'], subtitle: '不洗浴的客人在桌台上用餐：点空闲的桌开台，点用餐中的桌看明细、点单、结账' },
-  { key: 'kitchen', label: '厨房出品', perms: ['dining.kitchen', 'dining.order'], subtitle: '待做 → 制作中 → 已出餐 → 上菜，5 秒刷新；点错了可以撤回一步' },
-  // 8.2.19：水吧取餐叫号屏（制作中 / 请取餐）
-  { key: 'pickup', label: '取餐叫号', perms: ['dining.kitchen', 'dining.order'], subtitle: '水吧今天制作中、请取餐的号（5 秒刷新），可以放在水吧门口的大屏上；客人扫小票二维码也能看自己的进度' },
-  { key: 'limits', label: '沽清', perms: ['dining.kitchen'], subtitle: '今天某道菜还剩几份；沽清（卖完）后点单页不能再点，退菜按原份数加回' },
-  { key: 'ledger', label: '台账', perms: ['dining.ledger', 'ledger.export', 'report.executive'], subtitle: '按营业日、分类、状态列出每道菜（手牌、桌台、小程序扫码点餐），合计只算有效的，可导出' },
-  { key: 'dishes', label: '菜品管理', perms: DISH_PERMISSIONS, subtitle: '全部菜品在一张表里：新增、编辑、上下架、做法、加料、套餐、改价（留改价记录），Excel 导出与导入' },
-] as const satisfies readonly { key: string; label: string; perms: readonly Permission[]; subtitle: string }[];
-/** 前端线 8.3.0：新版点单页（features/frontline/OrderDeskPage）的页头用同一份清单列出餐饮的其他几页 */
-export const DINING_TABS = TABS;
 
 /** 桌台点单下架时（8.0.8，A05）「桌台」只结账、退菜 */
 const TABLES_OFF = { label: '桌台账单', subtitle: '桌台点单已下架：这里只把还开着的桌结账、退菜；新的消费请挂手牌点单（后台「餐饮」里可以重新打开桌台点单）' };
@@ -45,13 +30,23 @@ export function DiningPage() {
   const session = useSession();
   const can = useCan();
   const { tab } = useParams();
+  const { pathname, search, hash } = useLocation();
   const menu = useDiningMenu();
   // 8.1.15：退菜记录并进台账，旧地址（书签、交接说明里的链接）跳到台账的「退菜」
   if (tab === 'voids') return <Navigate to="/crm/dining/ledger?type=voided" replace />;
   const tablesOff = menu.data ? !menu.data.rules.tablesEnabled : false;
-  const tabs = TABS.filter((t) => t.perms.some((p) => can(p))).map((t) => (t.key === 'tables' && tablesOff ? { ...t, ...TABLES_OFF } : t));
-  const current = tabs.find((t) => t.key === tab) ?? (tab ? undefined : tabs[0]);
-  if (!current) return <Navigate to={tabs.length ? '/crm/dining' : '/'} replace />;
+  // 页签都从登记表来（diningTabs.ts，新老页面合并第 0 步）
+  const tabs = usableDiningTabs(can).map((t) => (t.key === 'tables' && tablesOff ? { ...t, ...TABLES_OFF } : t));
+  if (!tabs.length) return <Navigate to="/" replace />;
+  // 认 <页签> 与换页以后旧版搬去的 <页签>-old；权限按这个页签自己的查。不带页签的照旧画第一个能用的页签
+  const hit = tab ? resolveDiningTab(tab) : { tab: tabs[0]!, old: false };
+  const current = hit ? tabs.find((t) => t.key === hit.tab.key) : undefined;
+  if (!current) return <Navigate to="/crm/dining" replace />;
+  // 这一页画旧版吗：没换的页签、或者换了以后的 <页签>-old（换页的 PR 在下面挂新版）
+  const showOld = current.impl === 'old' || hit!.old;
+  // 不带页签：地址补成第一个能用的页签（查询参数照带）。放在页面里跳、不提前 return——侧栏「餐饮」从厨房出品点回来时，
+  // 一直留着的点单页（OrderTab）不被卸掉，没下单的菜与选好的客人还在（Codex 在 #141 指出）
+  const canonical = tab ? null : <Navigate to={{ pathname: diningTabPath(current.key), search, hash }} replace />;
 
   if (!session.dining) {
     return (
@@ -68,13 +63,14 @@ export function DiningPage() {
 
   return (
     <>
+      {canonical}
       <PageHeader title="餐饮" subtitle={current.subtitle} />
       {tabs.length > 1 && (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-5 md:px-7" role="tablist" aria-label="餐饮">
           {tabs.map((t) => (
             <NavLink
               key={t.key}
-              to={`/crm/dining/${t.key}`}
+              to={t.key === current.key ? pathname : diningTabPath(t.key)}
               role="tab"
               aria-selected={t.key === current.key}
               className={cn('relative flex h-11 items-center px-3.5 text-[14px] font-semibold whitespace-nowrap', t.key === current.key ? 'text-ink' : 'text-ink-3 hover:text-ink')}
@@ -87,8 +83,8 @@ export function DiningPage() {
             </NavLink>
           ))}
           {/* 前端线 8.3.0（docs/FRONTLINE.md 第 5 节）：整页换新的点单先放新地址，这里给一个入口；旧版点单页签不动 */}
-          {can('dining.order') && (
-            <NavLink to="/crm/new/order" className="ml-auto flex h-11 items-center px-3.5 text-[14px] font-semibold whitespace-nowrap text-ink-3 hover:text-ink" data-testid="dining-new-order">
+          {can('dining.order') && diningTab('order').impl === 'old' && (
+            <NavLink to={FRONTLINE_PATHS.order} className="ml-auto flex h-11 items-center px-3.5 text-[14px] font-semibold whitespace-nowrap text-ink-3 hover:text-ink" data-testid="dining-new-order">
               点单（新版）
             </NavLink>
           )}
@@ -96,12 +92,14 @@ export function DiningPage() {
       )}
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         {/* 点单页一直留着（只是隐藏）：去厨房屏、沽清看一眼再回来，客人与已点的菜还在 */}
-        {tabs.some((t) => t.key === 'order') && (
+        {tabs.some((t) => t.key === 'order' && t.impl === 'old') ? (
           <div hidden={current.key !== 'order'}>
             <OrderTab />
           </div>
-        )}
-        {current.key === 'entry' ? (
+        ) : current.key === 'order' && showOld ? (
+          <OrderTab />
+        ) : null}
+        {!showOld ? null : current.key === 'entry' ? (
           <MealEntryTab />
         ) : current.key === 'tables' ? (
           <TablesTab />
