@@ -41,28 +41,14 @@ import type { LineOp } from './CashierLineOps';
 import { cashierDeskCommands, useCashierDeskPayKeys, useCashierDeskScan } from './cashierDeskActions';
 import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
-import {
-  CMDS,
-  countCardOf,
-  giftMemberOf,
-  itemDirect,
-  lookupInfoOf,
-  payMethodsOf,
-  riskOf,
-  TICKET_GUARD,
-  TICKET_LINE,
-  type Ask,
-  type Mate,
-  type MidTab,
-  type PayStep,
-  type StagedCoupon,
-} from './cashierDeskModel';
+import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, riskOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
 import { seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskRecharge, useStalePayRefresh } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
+import { stagedHolds, useGroupBuy } from './cashierDeskGroupBuy';
 import { useTicketDowngrade } from './cashierDeskTicket';
 import { useAskPick, useCashierDeskCard } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
@@ -121,7 +107,6 @@ export function CashierDeskPage() {
   const scanOn = !!terminal.data && terminal.data.enabled && terminal.data.mode !== 'off' && terminal.data.mode !== 'live';
   /** 能用的收款方式：通道没开（还在查、没查到也算）时「扫码支付」不能选，加上微信、支付宝手动登记（cashierDeskModel 的 payMethodsOf） */
   const payMs = payMethodsOf(scanOn ? 'on' : terminal.isLoading ? 'loading' : terminal.isError ? 'error' : 'off');
-  const [coupons, setCoupons] = useState<{ key: string; list: StagedCoupon[] }>({ key: '', list: [] });
   /** 权益里选中的那张会员券：收款时变成一笔「券抵扣」（柚子的规矩：一单一张，和整单减免二选一，用了券就不打会员折扣） */
   const [perk, setPerk] = useState<null | { key: string; code: string }>(null);
   const remarkTags = useReasons('remarkTags');
@@ -204,7 +189,7 @@ export function CashierDeskPage() {
   const countCard = useMemo(() => countCardOf(p, activeUses), [p, activeUses]);
   const reduce = reduceOf(p?.billAdjustments, visitIds, teamKey);
   const activeReduce = reduce && reduce.key === teamKey && due !== null && reduce.amount < due ? reduce : null;
-  const activeCoupons = useMemo(() => (coupons.key === teamKey ? coupons.list : []), [coupons, teamKey]);
+  const activeCoupons = useMemo(() => stagedHolds(p), [p]); // 登记在账单上的团购券（8.3.34 I19，服务端记着）
   // 现金类的押金结账时自动抵（储值扣的押金退回原卡，不抵）
   const depositOffset = (p?.deposits ?? []).filter((d) => d.method !== 'wallet').reduce((a, d) => a + d.amount, 0);
   const perkCoupon = (perk && perk.key === teamKey ? p?.storeCoupons?.find((c) => c.code === perk.code && c.usable) : null) ?? null;
@@ -411,7 +396,6 @@ export function CashierDeskPage() {
     setUnstartedOk('');
     setExtra({ key: '', tags: [] });
     setPayBy({ key: '', map: {} });
-    setCoupons({ key: '', list: [] });
     setPerk(null);
     setCardUses({ key: '', uses: {} });
     select(next);
@@ -582,7 +566,7 @@ export function CashierDeskPage() {
     if (id === 'member') return void cmdMember(v);
     if (id === 'deposit' || id === 'prepay') return void (id === 'prepay' ? cmdPrepay : cmdDeposit)(v);
     if (id === 'refund') return void cmdRefundDeposit(v);
-    if (id === 'coupon') return void cmdCoupon();
+    if (id === 'coupon') return void groupBuy.add();
     if (id === 'swap') return void cmdSwap(v);
     if (id === 'away') return void cmdAway(v);
     if (id === 'benefit') return void cmdBenefit();
@@ -623,7 +607,8 @@ export function CashierDeskPage() {
   };
   // 结账锁单（8.3.27 I04）：F9 打单并锁单、仅打单、锁单、解锁；按这次勾了结的几张（cashierDeskBillLock.tsx）
   const billLock = useBillLock({ v, open, mates, staffName: session.staff.displayName, askFor, refreshTeam, canLock: can('frontdesk.checkout') });
-  const adjust = useBillAdjust({ v, p, visitIds, base: due, active: activeReduce, askFor, refreshTeam });
+  const adjust = useBillAdjust({ v, p, visitIds, base: p?.discountBase ?? due, active: activeReduce, askFor, refreshTeam });
+  const groupBuy = useGroupBuy({ v, p, askFor, refreshTeam }); // F11 团购券登记、撤掉（8.3.34 I19）
   const payMates = mates.filter((m) => payIds.includes(m.visitId));
 
   /** 这一笔收多少：输入框里敲了就按敲的（不超过还差的），没敲就是还差的全部 */
@@ -745,7 +730,6 @@ export function CashierDeskPage() {
     setExtra({ key: '', tags: [] });
     setSkip({ key: '', ids: [] });
     setPayBy({ key: '', map: {} });
-    setCoupons({ key: '', list: [] });
     setPerk(null);
     setCardUses({ key: '', uses: {} });
     setLineId(null);
@@ -1157,7 +1141,6 @@ export function CashierDeskPage() {
     cmdDeposit,
     cmdRefundDeposit,
     refundDeposit,
-    cmdCoupon,
     cmdNote,
     cmdUnnote,
     cmdTicket: changeTicketType,
@@ -1188,7 +1171,6 @@ export function CashierDeskPage() {
     perkCoupon,
     countCard,
     activeUses,
-    activeCoupons,
     extra,
     payByMap,
     codeOf,
@@ -1208,7 +1190,6 @@ export function CashierDeskPage() {
     moveOp,
     setCardUses,
     setPerk,
-    setCoupons,
     setReduce: adjust.setReduce,
     setExtra,
     setPayBy,
@@ -1272,7 +1253,7 @@ export function CashierDeskPage() {
           toast({ tone: 'success', title: `「${name}」处理好了` });
         }}
       />
-      {adjust.dialog ?? billLock.dialog ?? ticketCmd.dialog /* 当场授权框：同一时刻只会开一个 */}
+      {adjust.dialog ?? billLock.dialog ?? ticketCmd.dialog ?? groupBuy.node /* 当场授权框、验券框：同一时刻只会开一个 */}
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：团队手牌 · 本次结账 */}
         <CashierDeskTeam
@@ -1368,7 +1349,7 @@ export function CashierDeskPage() {
           perkCoupon={perkCoupon}
           setPerk={setPerk}
           activeCoupons={activeCoupons}
-          setCoupons={setCoupons}
+          removeCoupon={(c) => void groupBuy.remove(c)}
           heldDeposits={heldDeposits}
           refundOp={refundOp}
           refundDeposit={refundDeposit}

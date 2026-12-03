@@ -566,7 +566,9 @@ export type FrontdeskOpLookup =
         | 'ticket_downgrade'
         | 'ticket_downgrade_revoke'
         | 'ticket_discount'
-        | 'ticket_discount_revoke';
+        | 'ticket_discount_revoke'
+        | 'group_buy_hold'
+        | 'group_buy_hold_remove';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

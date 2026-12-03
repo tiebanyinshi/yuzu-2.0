@@ -72,6 +72,8 @@ import { MAX_COUNT_CARD_USES, MAX_COUNT_CARDS_PER_CHECKOUT } from '@shared/count
 import { recordSaleUsage, reverseSaleUsage } from '../stock-usage';
 import { lockPayTxForUse, markPayTxUsed, releasePayTxs } from '../pay-terminal';
 import { assertNotVerified, lockVerificationForUse, markVerificationUsed, releaseVerifications } from '../platform-verify';
+import { applyGroupBuys } from '@shared/group-buy';
+import { assertHoldPayments, assertNotHeld, groupBuyHoldsOf, lineNetsOf, reopenGroupBuyHolds, settleGroupBuyHolds } from './group-buy-holds';
 import { otaPrepaidHints } from '../ota';
 import { currentStoreId } from '../../lib/store-context';
 import { lineDiscountsOf } from './line-discount-read';
@@ -116,6 +118,8 @@ const CouponPayment = z.object({
   amount: positiveCents('抵扣金额'),
   /** 平台验券（8.0.21）：验过的那一次；入账时核对平台、券码、金额 = 面值。不带时不进入请求摘要 */
   verificationId: z.number().int().positive().optional(),
+  /** 收款前登记的团购券（8.3.34 I19）：登记的编号；金额是结账核对里算的抵扣（面值与能抵的较小的那个）。不带时不进入请求摘要 */
+  holdId: z.number().int().positive().optional(),
 });
 /**
  * 优惠 / 免单：值班经理及以上当场授权（授权编号）；原因随授权填写。
@@ -369,14 +373,28 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       v.lineDiscount += v.ticket.discount.discount;
       ticketDiscountTotal += v.ticket.discount.discount;
     }
-    // 会员的券（v0.7.20）：按已挂的明细加上此刻的门票算能抵多少（打过折的门票不再用券、次卡、会员折扣）
+    // 团购券收款前登记（8.3.34 I19）：按此刻的明细算每张抵多少；抵掉的明细由 couponLines 排除，抵掉的门票在下面排除
+    const holds = await groupBuyHoldsOf(tx, ids);
+    const lineNet = await lineNetsOf(
+      tx,
+      rows.map((r) => Number(r.billId)),
+      holds.flatMap((h) => h.lineIds ?? []),
+    );
+    const ticketNet = new Map(visits.map((v) => [Number(v.visitId), v.ticket ? v.ticket.amount - (v.ticket.discount?.discount ?? 0) : 0]));
+    const dueNow = visits.reduce((s, v) => s + v.amount, 0) - lineDiscounts.total - ticketDiscountTotal;
+    const groupBuys = applyGroupBuys(holds, { lineNet, ticketNet, due: dueNow });
+    const couponTicket = (v: (typeof visits)[number]) => (v.ticket && !v.ticket.discount && !holds.some((h) => h.coverTicket && h.visitId === Number(v.visitId)) ? v.ticket : null);
+    // 会员的券（v0.7.20）：按已挂的明细加上此刻的门票算能抵多少（打过折的门票、团购券抵掉的门票不再用券、次卡、会员折扣）
     const memberIds = members.map((m) => m.id);
     const couponBase = withTicketLines(
       await couponLines(
         tx,
         rows.map((r) => r.billId),
       ),
-      visits.flatMap((v) => (v.ticket && !v.ticket.discount ? [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }] : [])),
+      visits.flatMap((v) => {
+        const t = couponTicket(v);
+        return t ? [{ visitId: v.visitId, typeId: t.typeId, name: t.name, amount: t.amount }] : [];
+      }),
     );
     const storeCoupons = await memberCouponOptions(tx, memberIds, couponBase, date, couponMomentOf(date, at, deps.config.timezone));
     // 次卡（v0.7.28）：与券同一套明细（已挂的明细 + 此刻的门票）
@@ -393,7 +411,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
                 memberId: v.memberId,
                 memberName: v.memberName ?? '',
                 tagCode: v.tagCode,
-                ticket: v.ticket && !v.ticket.discount ? (withTicketLines([], [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }])[0] ?? null) : null,
+                ticket: couponTicket(v) ? (withTicketLines([], [{ visitId: v.visitId, typeId: v.ticket!.typeId, name: v.ticket!.name, amount: v.ticket!.amount }])[0] ?? null) : null,
               },
             ]
           : [],
@@ -407,7 +425,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
               {
                 billId: v.billId,
                 tagCode: v.tagCode,
-                ticket: v.ticket && !v.ticket.discount ? (withTicketLines([], [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }])[0] ?? null) : null,
+                ticket: couponTicket(v) ? (withTicketLines([], [{ visitId: v.visitId, typeId: v.ticket!.typeId, name: v.ticket!.name, amount: v.ticket!.amount }])[0] ?? null) : null,
               },
             ],
       ),
@@ -417,6 +435,9 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       totalAmount: visits.reduce((s, v) => s + v.amount, 0),
       lineDiscountAmount: lineDiscounts.total + ticketDiscountTotal,
       billAdjustments: await activeAdjustmentsOf(tx, ids),
+      groupBuys: groupBuys.items,
+      groupBuyAmount: groupBuys.total,
+      discountBase: Math.max(0, dueNow - groupBuys.total),
       deposits,
       members,
       storeCoupons,
@@ -534,6 +555,8 @@ export async function recordCheckoutPayments(
     memberDiscount?: MemberDiscountEntry | null;
     /** 公司承担（8.2.4）的授权对象：这次结账的手牌或桌台 */
     companyScope?: { visitIds: number[]; tableSessionIds: number[] };
+    /** 收款前登记的团购券（8.3.34，手牌结账已写成团购券记录）：登记 → 团购券记录；桌台结账没有 */
+    heldCoupons?: ReadonlyMap<number, number>;
   },
 ) {
   const wallets = a.payments.filter((p) => p.method === 'wallet');
@@ -559,7 +582,17 @@ export async function recordCheckoutPayments(
   }
   // 团购券：同一平台同一券码只能有一笔有效登记；也不能是已在平台核销补登记过的（v0.7.28，先取「平台 + 券码」的咨询锁，与补登记串行）
   for (const cp of coupons) {
+    // 收款前登记的（8.3.34）：结账已按登记写好团购券记录，这里只记收款
+    if (cp.holdId !== undefined) {
+      const couponId = a.heldCoupons?.get(cp.holdId);
+      if (couponId === undefined) throw conflict('GROUP_BUY_CHANGED', '收款里有团购券的登记不在这次结账里，请刷新后重新核对');
+      await tx`
+        INSERT INTO checkout_payments (checkout_id, method, amount, ref, coupon_id)
+        VALUES (${a.checkoutId}, 'coupon', ${cp.amount}, (SELECT deal_name FROM group_buy_coupons WHERE id = ${couponId}), ${couponId})`;
+      continue;
+    }
     await lockPlatformCode(tx, cp.platform, cp.code);
+    await assertNotHeld(tx, cp.platform, cp.code);
     const registered = await redemptionOfCode(tx, cp.platform, cp.code);
     if (registered) {
       throw conflict('COUPON_USED', `${COUPON_PLATFORM_LABELS[cp.platform]}券码 ${cp.code} 已在平台核销补登记过（${registered}），同一张券不能重复使用`, { platform: cp.platform, code: cp.code });
@@ -812,11 +845,34 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       throw conflict('PRICE_CHANGED', `单项打折刚刚有变化（现在共折 ${formatYuan(lineDiscountTotal)}），请核对后重新确认`, { total, lineDiscount: lineDiscountTotal });
     }
     const paid = assertSettled(input.payments, total - lineDiscountTotal) + lineDiscountTotal;
+    // 团购券收款前登记（8.3.34 I19）：按结账这一刻算每张抵多少（与核对同一个算法），收款里要一张不落、金额一致
+    const holds = await groupBuyHoldsOf(tx, ids);
+    const holdLines = await lineNetsOf(
+      tx,
+      billIds,
+      holds.flatMap((h) => h.lineIds ?? []),
+    );
+    const groupBuys = applyGroupBuys(holds, {
+      lineNet: holdLines,
+      ticketNet: new Map(priced.map((r) => [Number(r.id), r.ticket.amount - (ticketDiscounts.get(Number(r.id))?.discount ?? 0)])),
+      due: total - lineDiscountTotal,
+    });
+    assertHoldPayments(
+      groupBuys.items,
+      input.payments.flatMap((p) => (p.method === 'coupon' ? [p] : [])),
+    );
 
     // 优惠 / 免单：核销值班经理及以上的当场授权（这几张手牌、这个金额；业务回滚时核销一起回滚）；
     // 8.3.30 结账前记好的整单调整（记的时候已授权）：与这几张有交叉的有效调整必须正好是带的那一条，结账单建好后记上结账单
     const d0 = discounts[0];
     const adjustment = await takeAdjustment(tx, { visitIds: ids, adjustmentId: d0?.adjustmentId ?? null, amount: d0?.amount ?? null });
+    // 8.3.34：整单打折的基数不能含团购券抵掉的（团购券抵过的不再打折）；登了券以后照旧按原来的基数打的，撤销重新打
+    if (adjustment && adjustment.rateBp !== null && groupBuys.total > 0 && adjustment.base > total - lineDiscountTotal - groupBuys.total) {
+      throw conflict(
+        'ADJUSTMENT_BASE',
+        `整单打折是按 ${formatYuan(adjustment.base)} 打的；团购券抵掉 ${formatYuan(groupBuys.total)} 以后能打折的只剩 ${formatYuan(Math.max(0, total - lineDiscountTotal - groupBuys.total))}（团购券抵过的不再打折）：请撤销整单打折，按现在的重新打`,
+      );
+    }
     const discount = adjustment
       ? { approverId: adjustment.approverId, approverName: adjustment.approverName, reason: adjustment.reason, grantId: adjustment.grantId }
       : d0?.grantId
@@ -832,6 +888,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     if (adjustment) await markAdjustmentApplied(tx, adjustment.adjustmentId, checkoutId);
 
     // 门票作为明细挂到账单（免票不挂），与本次结账共用操作编号
+    const ticketLineOf = new Map<number, number>();
     for (const r of priced) {
       if (r.ticket.amount > 0) {
         // 8.3.31 一键降档的在名字上写明降了几档（结账单、日结看得到）
@@ -842,6 +899,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
           VALUES (${r.billId}, 'bath', NULL, ${name}, ${r.ticket.amount}, 1, ${r.ticket.amount}, ${key}, ${date}, ${ctx.actor.id}, ${at},
                   ${r.ticketTypeId}, ${r.ticket.segments})
           RETURNING id`;
+        ticketLineOf.set(Number(r.id), line!.id);
         await tx`UPDATE bills SET amount_cents = amount_cents + ${r.ticket.amount}, line_count = line_count + 1 WHERE id = ${r.billId}`;
         // 8.3.32 门票打折记成这一行的单项折扣（会员折扣、券、次卡按单项打折的规矩不再用到这一行）
         const td = ticketDiscounts.get(Number(r.id));
@@ -856,6 +914,9 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
         VALUES (${checkoutId}, ${r.billId}, ${r.id}, ${r.amount}, ${r.ticket.stayMinutes}, ${r.ticketTypeId}, ${r.ticketName}, ${r.ticket.segments},
                 ${r.ticket.amount}, ${r.extension?.minutes ?? 0}, ${r.extension?.benefitId ?? null})`;
     }
+
+    // 团购券收款前登记（8.3.34）：门票挂上以后、会员折扣之前写成团购券记录、记上抵的明细（会员折扣、券、次卡按它排除这几行）
+    const heldCoupons = await settleGroupBuyHolds(tx, { items: groupBuys.items, ticketLineOf, activeLineIds: new Set(holdLines.keys()), checkoutId, date, at, staffId: ctx.actor.id });
 
     const tagCodes = priced.map((r) => r.tagCode);
     const memberIds = [...guests].filter((m): m is number => m !== null);
@@ -890,6 +951,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       ctx,
       memberDiscount,
       companyScope: { visitIds: ids, tableSessionIds: [] },
+      heldCoupons,
     });
     if (lineDiscountTotal > 0) {
       await tx`
@@ -1107,6 +1169,8 @@ export async function voidCheckout(deps: Deps, checkoutId: number, raw: unknown,
       WHERE checkout_id = ${c.id} AND status = 'active'`;
     // 平台验券（8.0.21）：团购券作废以后，验过的券回到「没用」（挂到重新结账，或撤销核销）
     await releaseVerifications(tx, c.id);
+    // 收款前登记的团购券（8.3.34）回到登记着，重新结账时再一起结
+    await reopenGroupBuyHolds(tx, c.id);
     // 用掉的券退回（v0.7.20；在会员之后锁券）
     await returnCheckoutCoupons(tx, { checkoutId: c.id, reason: voidText, date, at, staffId: ctx.actor.id });
     // 用掉的次卡次数退回（v0.7.28；在券之后按卡的 id 升序锁卡）

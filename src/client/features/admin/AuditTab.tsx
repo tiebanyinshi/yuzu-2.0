@@ -86,6 +86,8 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   frontdesk_bill_adjustment_revoke: { label: '撤销整单调整', tone: 'lake' },
   frontdesk_ticket_downgrade: { label: '门票降档', tone: 'yuzu' },
   frontdesk_ticket_downgrade_revoke: { label: '撤销门票降档', tone: 'lake' },
+  frontdesk_group_buy_hold: { label: '登记团购券', tone: 'yuzu' },
+  frontdesk_group_buy_hold_remove: { label: '撤掉团购券', tone: 'lake' },
   frontdesk_ticket_discount: { label: '门票打折', tone: 'yuzu' },
   frontdesk_ticket_discount_revoke: { label: '门票恢复原价', tone: 'lake' },
   cashier_request_submit: { label: '提交收银申请', tone: 'ember' },

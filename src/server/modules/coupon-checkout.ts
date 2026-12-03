@@ -51,6 +51,9 @@ export async function couponLines(db: Db, billIds: number[]): Promise<CouponLine
     WHERE l.bill_id IN ${db(billIds)} AND l.status = 'active'
       -- 单项打过折的明细（8.2.1）不再用券、次卡、会员折扣（不打折上折，docs/V8221_CASHIER.md 第 1.3 节）
       AND NOT EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active')
+      -- 团购券抵掉的明细（8.3.34 I19）也不再用：收款前登记着的，和结账时记成团购券记录的（门票那一行结账时才有，记在记录上）
+      AND NOT EXISTS (SELECT 1 FROM visit_group_buys h WHERE h.status = 'active' AND h.line_ids @> ARRAY[l.id]::bigint[])
+      AND NOT EXISTS (SELECT 1 FROM group_buy_coupons g WHERE g.status = 'active' AND g.bound_line_ids IS NOT NULL AND g.bound_line_ids @> ARRAY[l.id]::bigint[])
     ORDER BY l.id`;
 }
 

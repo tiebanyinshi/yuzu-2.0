@@ -139,6 +139,8 @@ beforeAll(async () => {
   await sql`ALTER TABLE visits ADD COLUMN ticket_segments_delta smallint NOT NULL DEFAULT 0`;
   // 现版本结账读门票打折、赠送、改价（8.3.32，808 / 810 才有）：写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE visit_ticket_adjustments (id bigint, visit_id bigint, kind text, discount_mode text, rate_bp integer, list_amount_cents bigint, discount_amount_cents bigint, reason text, tier text, floor_pct smallint, status text, operator_id bigint, approved_by bigint, grant_id uuid, client_key uuid, created_at timestamptz)`;
+  // 现版本结账核对收款前登记的团购券（8.3.34，814 才有）：写入期间临时建最小的空表，迁移前删掉
+  await sql`CREATE TABLE visit_group_buys (id bigint, store_id bigint, visit_id bigint, platform text, code text, deal_name text, face_cents bigint, cover_ticket boolean, line_ids bigint[], verification_id bigint, status text, checkout_id bigint, group_buy_coupon_id bigint, client_key uuid, business_date date, created_by bigint, created_at timestamptz)`;
   await sql`CREATE TABLE visit_tag_locks (id bigint, visit_id bigint, lock_until timestamptz, released_at timestamptz, released_by bigint, release_kind text, tag_deposit_id bigint)`;
   await sql`CREATE TABLE bookings (id bigint, booking_no text, status text, arrival_visit_id bigint, arrived_at timestamptz)`;
   // 现版本结账时一起结束这几位客人在房态中心的登记单（190 才有）：写入期间临时建空表，迁移前删掉
@@ -197,6 +199,7 @@ beforeAll(async () => {
   await sql`DROP TABLE visit_bill_adjustments`;
   await sql`ALTER TABLE visits DROP COLUMN ticket_segments_delta`;
   await sql`DROP TABLE visit_ticket_adjustments`;
+  await sql`DROP TABLE visit_group_buys`;
   await sql`DROP TABLE meal_entries`;
   await sql`ALTER TABLE ticket_types DROP COLUMN meals_12h, DROP COLUMN meals_24h`;
   await sql`DROP TABLE tag_deposits`;

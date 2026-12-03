@@ -4,7 +4,8 @@
 //   · …0000 券不存在或已使用；
 //   · …2222 两份（面值 ¥199 × 2）；其余一份：美团面值 ¥99.00、应结 ¥92.00，抖音面值 ¥88.00、应结 ¥82.00；
 //   · …9999 已过了能撤销的时间（撤销失败）；
-//   · …7777 平台对账单上没有这一张（模拟「系统有、平台没有」）。
+//   · …7777 平台对账单上没有这一张（模拟「系统有、平台没有」）；
+//   · DY 开头的美团不认得（8.3.34 自动认平台用）。
 // 对账单（bill）是模拟在这个进程里核销过的（重启就没了）。
 
 import { modeOf, type IntegrationsConfig } from './config';
@@ -47,6 +48,8 @@ const mockCancelTimedOut = new Set<string>();
 
 function mockInfo(platform: VoucherPlatform, code: string): VoucherInfo | null {
   if (code.endsWith('0000')) return null;
+  // 8.3.34 自动认平台：DY 开头的美团不认得（只有抖音认得）；别的两个平台都认得，收银员在列出来的里面点一个
+  if (platform === 'meituan' && code.startsWith('DY')) return null;
   if (code.endsWith('2222')) return { dealName: '双人浴资（模拟）', faceCents: 39_800, settleCents: 36_600, quantity: 2 };
   return platform === 'meituan'
     ? { dealName: '单人浴资（模拟）', faceCents: 9_900, settleCents: 9_200, quantity: 1 }

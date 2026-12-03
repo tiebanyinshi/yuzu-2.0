@@ -7,17 +7,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import { AUTH_CODE_PATTERN, type PayProvider, type PayTxView } from '@shared/integrations';
-import {
-  CHECKOUT_METHOD_LABELS,
-  COUPON_CODE_PATTERN,
-  COUPON_PLATFORM_LABELS,
-  COUPON_PLATFORMS,
-  normalizeCouponCode,
-  ticketChangeNeedsGrant,
-  type CheckoutDetail,
-  type CheckoutPreview,
-  type CouponPlatform,
-} from '@shared/checkout';
+import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, type CheckoutDetail, type CheckoutPreview } from '@shared/checkout';
 import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_MINUTE_OPTIONS, AWAY_OVERDUE_HOURS, awayUntilText } from '@shared/away-lock';
 import { splitDeduction } from '@shared/deduction';
 import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_REASONS, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
@@ -45,7 +35,6 @@ import {
   type Mate,
   type PayMethods,
   type PayStep,
-  type StagedCoupon,
   type StagedReduce,
 } from './cashierDeskModel';
 import { discountAmountOf, type ReduceDraft } from './cashierDeskAdjust';
@@ -81,7 +70,6 @@ export function cashierDeskCommands({
   perkCoupon,
   countCard,
   activeUses,
-  activeCoupons,
   extra,
   payByMap,
   codeOf,
@@ -101,7 +89,6 @@ export function cashierDeskCommands({
   moveOp,
   setCardUses,
   setPerk,
-  setCoupons,
   setReduce,
   setExtra,
   setPayBy,
@@ -131,7 +118,6 @@ export function cashierDeskCommands({
   perkCoupon: CheckoutCouponOption | null;
   countCard: CountCardPick;
   activeUses: Record<number, number>;
-  activeCoupons: StagedCoupon[];
   extra: { key: string; tags: Mate[] };
   payByMap: Record<number, number>;
   codeOf: (id: number) => string;
@@ -151,7 +137,6 @@ export function cashierDeskCommands({
   moveOp: VisitOp;
   setCardUses: (x: { key: string; uses: Record<number, number> }) => void;
   setPerk: (x: null | { key: string; code: string }) => void;
-  setCoupons: (x: { key: string; list: StagedCoupon[] }) => void;
   /** 记一条整单调整（先授权，8.3.30 记到服务端）；null = 撤销现在这一条 */
   setReduce: (x: ReduceDraft | null) => void;
   setExtra: (x: { key: string; tags: Mate[] }) => void;
@@ -523,25 +508,6 @@ export function cashierDeskCommands({
       toast({ tone: 'success', title: d.method === 'wallet' ? `押金 ${formatYuan(d.amount)} 已退回会员储值` : `押金 ${formatYuan(d.amount)} 已退（${TAG_DEPOSIT_METHOD_LABELS[d.method]}）` });
     }
   };
-  /** 团购券（F11）：平台 → 券码 → 抵多少；先记在这一单上，收款时变成一笔「团购券」（柚子的团购券本来就是结账时的一笔） */
-  const cmdCoupon = async () => {
-    if (due === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
-    const platform = (await askFor({ title: '团购券', prompt: '哪个平台的券？', options: COUPON_PLATFORMS.map((k) => ({ label: COUPON_PLATFORM_LABELS[k], value: k })) })) as CouponPlatform | null;
-    if (!platform || !COUPON_PLATFORMS.includes(platform)) return;
-    const raw = await askFor({ title: '团购券', prompt: `${COUPON_PLATFORM_LABELS[platform]}：扫券码，或手敲再回车`, placeholder: '券码', swipe: 'off' });
-    if (!raw) return;
-    const code = normalizeCouponCode(raw);
-    if (!COUPON_CODE_PATTERN.test(code)) return toast({ tone: 'error', title: '券码不对', body: '券码是 6–64 位数字或字母' });
-    if (activeCoupons.some((c) => c.code === code)) return toast({ tone: 'info', title: '这张券已经记过了' });
-    const a = await askFor({ title: '团购券', prompt: `券 ${code.slice(-4).padStart(code.length > 4 ? 6 : 4, '…')} 抵多少钱？`, placeholder: '例如 128' });
-    if (!a) return;
-    const amount = parseYuan(a);
-    if (amount === null || amount <= 0) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 128' });
-    const deal = await askFor({ title: '团购券', prompt: '券上的套餐名？没有就直接回车', placeholder: '例如 双人汤泉套餐', fallback: '' });
-    if (deal === null) return;
-    setCoupons({ key: teamKey, list: [...activeCoupons, { platform, code, dealName: deal.slice(0, 48), amount }] });
-    toast({ tone: 'success', title: `${COUPON_PLATFORM_LABELS[platform]}券记下了，抵 ${formatYuan(amount)}`, body: '收款时自动带上' });
-  };
   /** 备注：记到这位客人或同组（接口同发卡台客人卡上的备注） */
   const cmdNote = async (x: VisitDetail) => {
     const scope = x.group
@@ -828,7 +794,6 @@ export function cashierDeskCommands({
     cmdDeposit,
     cmdRefundDeposit,
     refundDeposit,
-    cmdCoupon,
     cmdNote,
     cmdUnnote,
     cmdTicket,

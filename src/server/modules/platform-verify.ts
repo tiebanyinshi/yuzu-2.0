@@ -96,6 +96,27 @@ export async function prepareVoucher(deps: Deps, raw: unknown, actor: Actor): Pr
   return { platform: input.platform, code: input.code, ...r.info };
 }
 
+/**
+ * 自动认平台（8.3.34 I19）：不问「在哪买的」，拿券码挨个问接了的平台（只读）；认得的都列出来——正式接口一张券只有一个平台认得，
+ * 两个都认得（模拟时）由收银员在列出来的里面点一个。都不认得的报各平台说的原因
+ */
+export async function autoPrepareVoucher(deps: Deps, raw: unknown, actor: Actor): Promise<{ candidates: VoucherPreview[] }> {
+  const { code } = parse(z.object({ code: Code }), raw);
+  await adapterOrThrow(deps);
+  const candidates: VoucherPreview[] = [];
+  const errors: string[] = [];
+  for (const platform of VOUCHER_PLATFORMS) {
+    try {
+      candidates.push(await prepareVoucher(deps, { platform, code }, actor));
+    } catch (e) {
+      if (e instanceof AppError) errors.push(e.message);
+      else throw e;
+    }
+  }
+  if (candidates.length === 0) throw unprocessable('VOUCHER_INVALID', errors.join('；') || '平台都不认得这张券');
+  return { candidates };
+}
+
 const VerifyInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   platform: Platform,
@@ -117,6 +138,11 @@ async function assertCodeFree(tx: Tx, platform: VoucherPlatform, code: string) {
   if (dup) throw conflict('COUPON_USED', `${label} 已经补登记过（${dup}）`);
   const [live] = await tx<{ id: number }[]>`SELECT id FROM platform_verifications WHERE platform = ${platform} AND code = ${code} AND status IN ('verifying', 'verified')`;
   if (live) throw conflict('COUPON_VERIFIED', `${label} 已经验过券（还没用的在前台「已验券没结账」里，可以直接挂到这次结账）`);
+  // 8.3.34：手输登记在账单上的（没验券），要验先撤掉那张登记
+  const [held] = await tx<{ tagCode: string }[]>`
+    SELECT t.code AS tag_code FROM visit_group_buys h JOIN visits v ON v.id = h.visit_id JOIN hand_tags t ON t.id = v.tag_id
+    WHERE h.platform = ${platform} AND h.code = ${code} AND h.status = 'active'`;
+  if (held) throw conflict('COUPON_HELD', `${label} 已经手输登记在手牌 ${held.tagCode} 的账单上；要验券先在那张手牌上撤掉它`);
 }
 
 export async function verifyVoucher(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ verification: VerificationView; replayed: boolean }> {
@@ -497,6 +523,7 @@ export function registerPlatformVerifyRoutes(app: FastifyInstance, deps: Deps) {
   const anyone = guardAny('frontdesk.checkout', 'platform.redeem', 'platform.settle');
   app.get('/api/platform/verify/status', { preHandler: anyone }, async () => voucherStatus(deps));
   app.post('/api/platform/verify/prepare', { preHandler: guard('frontdesk.checkout') }, async (req) => prepareVoucher(deps, req.body, req.actor));
+  app.post('/api/platform/verify/auto-prepare', { preHandler: guard('frontdesk.checkout') }, async (req) => autoPrepareVoucher(deps, req.body, req.actor));
   app.post('/api/platform/verify', { preHandler: guard('frontdesk.checkout') }, async (req, reply) => {
     const r = await verifyVoucher(deps, req.body, req.actor, req.ip);
     reply.code(r.replayed ? 200 : 201);

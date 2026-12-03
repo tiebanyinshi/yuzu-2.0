@@ -23,6 +23,7 @@ import { awayLockVisit, awayUnlockVisit } from './away-lock';
 import { lockBills, unlockBills } from './bill-lock';
 import { createAdjustment, revokeAdjustment } from './bill-adjustments';
 import { downgradeTicket, revokeTicketDowngrade } from './ticket-downgrade';
+import { holdGroupBuy, removeGroupBuyHold } from './group-buy-holds';
 import { discountTicket, revokeTicketDiscount } from './ticket-line-discount';
 import { prepayQuote } from './prepay';
 import { resolveReadableDate } from '../ledger';
@@ -300,6 +301,15 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/frontdesk/visits/:id/ticket-discount/revoke', { preHandler: guard('frontdesk.checkout') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return getVisit(sql, await revokeTicketDiscount(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  // 团购券收款前登记、撤掉（8.3.34 I19）
+  app.post('/api/frontdesk/visits/:id/group-buys', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await holdGroupBuy(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  app.post('/api/frontdesk/group-buys/:id/remove', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await removeGroupBuyHold(deps, id, req.body, ctxOf(req)), deps.config.timezone);
   });
 
   // 转单（v0.7.6）：挂错手牌的明细转到另一位在店客人的手牌上（操作编号；权限与作废明细相同）
