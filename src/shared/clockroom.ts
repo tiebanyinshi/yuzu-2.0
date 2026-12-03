@@ -37,6 +37,10 @@ export interface ClockroomRules {
   changeItemMinutes: number;
   /** 长假休完自动上牌、排到队尾（8.2.2，默认是；休假单上也可以单独关） */
   leaveAutoReturn: boolean;
+  /** 叫号到房（服务准备）超过几分钟算超时（技师 12.02，默认 5）：从派钟（叫号）起，到到房核对通过或上钟为止 */
+  callLateMinutes: number;
+  /** 超过计划下钟几分钟还没下钟算下钟超时（技师 12.02，默认 10） */
+  overrunMinutes: number;
 }
 
 export const DEFAULT_CLOCKROOM_RULES: ClockroomRules = {
@@ -51,6 +55,8 @@ export const DEFAULT_CLOCKROOM_RULES: ClockroomRules = {
   extensionAsDesignated: true,
   changeItemMinutes: 15,
   leaveAutoReturn: true,
+  callLateMinutes: 5,
+  overrunMinutes: 10,
 };
 
 export const AFTER_ROTATION_LABELS: Record<ClockroomRules['afterRotation'], string> = {
@@ -88,6 +94,8 @@ export const EVENT_KINDS = [
   'resume',
   'transfer',
   'change',
+  'roll',
+  'call',
 ] as const;
 export type ClockEventKind = (typeof EVENT_KINDS)[number];
 export const EVENT_KIND_LABELS: Record<ClockEventKind, string> = {
@@ -110,6 +118,8 @@ export const EVENT_KIND_LABELS: Record<ClockEventKind, string> = {
   resume: '复牌',
   transfer: '转钟',
   change: '换项目',
+  roll: '整班点到',
+  call: '叫号',
 };
 
 /** 钟房看板上的技师 */
@@ -133,6 +143,10 @@ export interface BoardTechnician extends Technician {
   restToday: boolean;
   /** 今天在已批准的休假里（8.1.15）：state 一定是 leave，上牌、取消休假都要先在技师管理里销假 */
   approvedLeave: { id: number; fromDate: string; toDate: string; leaveType: LeaveType } | null;
+  /** 整班下班时还在钟上、派了没上的（技师 12.02）：手上的钟都结束后自动下牌 */
+  offAfterSession: boolean;
+  /** 整班下班时记了加班、留在牌上（技师 12.02，只管今天） */
+  overtime: boolean;
 }
 
 export interface BoardSession {
@@ -295,11 +309,15 @@ export interface ClockEvent {
   id: number;
   at: string;
   kind: ClockEventKind;
+  /** 记在哪位技师上（技师 12.02：撤销调位时「结果待确认」按这位技师认） */
+  technicianId: number | null;
   techNo: string | null;
   techName: string | null;
   sessionNo: string | null;
   staffName: string;
   text: string;
+  /** 能撤销的调排位（技师 12.02）：今天的调位、排到队尾，之后这位技师的排位没再动过（没派钟、没再调、没上下牌） */
+  undoable?: boolean;
 }
 
 // ───────────────────────── 提成 ─────────────────────────

@@ -89,9 +89,86 @@ export async function moveBefore(deps: Deps, technicianId: number, raw: unknown,
     // 已经就在他前面：不改、不记日志
     if (order.every((id, i) => id === current[i])) return;
     const keys = new Map(order.map((id) => [id, statuses.get(id)!.queueKey!.getTime()]));
+    const moves: QueueMove[] = [];
     for (const [id, key] of moveBeforeKeys(order, keys, me.id)) {
+      moves.push({ id, from: new Date(keys.get(id)!).toISOString(), to: new Date(key).toISOString() });
       await writeStatus(tx, id, today, { ...statuses.get(id)!, queueKey: new Date(key) }, ctx.actor.id, at);
     }
-    await logEvent(tx, { technicianId: me.id, kind: 'queue', detail: { reason, before: target.techNo }, staffId: ctx.actor.id, businessDate: today, at });
+    // 技师 12.02：记下这次动了谁、从哪到哪（撤销时照着改回去），以及调之前、之后排第几
+    const from = current.indexOf(me.id) + 1;
+    const to = order.indexOf(me.id) + 1;
+    await logEvent(tx, { technicianId: me.id, kind: 'queue', detail: { reason, before: target.techNo, fromPosition: from, toPosition: to, moves }, staffId: ctx.actor.id, businessDate: today, at });
+  }
+}
+
+// ───────────────────────── 撤销调位（技师 12.02） ─────────────────────────
+
+/** 一次调位动了谁：排位值从哪到哪（ISO 时刻，毫秒） */
+interface QueueMove {
+  id: number;
+  from: string;
+  to: string;
+}
+
+const UndoQueueInput = z.object({
+  clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
+  /** 撤销哪一条钟房日志（调排位、排到队尾） */
+  eventId: z.number('请选要撤销的调位').int().positive('请选要撤销的调位'),
+});
+
+/**
+ * 撤销一次调位（技师 12.02：误把 1337 号从第 2 位拖到第 10 位，撤不回来）。只撤今天的调排位、排到队尾（记了 moves 的），
+ * 而且调完以后这几位的排位都没再动过——派了钟、又调过、下了牌的不能撤（不然会把之后的顺序打乱），请用「调排位」手动调回。
+ * 一次调位只能撤一次；撤销本身记一条「调整排位」（不带 moves，不能再撤）。锁与调位相同：技师队列锁 → 技师状态。
+ * 带操作编号（technician_state）：原样重提返回当前看板，确认作废的迟到也不生效。
+ */
+export async function undoQueueMove(deps: Deps, raw: unknown, ctx: OpContext) {
+  const { clientKey, eventId } = parse(UndoQueueInput, raw);
+  const requestHash = hashRequest({ undoQueue: eventId });
+  await runIdempotent(deps, { key: clientKey, opType: 'technician_state', requestHash }, async (tx) => {
+    // 编号记在被调的那位技师上（查回时按技师认，同调排位）
+    const technicianId = await apply(tx);
+    await saveKey(tx, clientKey, 'technician_state', requestHash, technicianId, ctx.actor.id);
+    return technicianId;
+  });
+  return clockroomBoard(deps.sql, deps);
+
+  async function apply(tx: Tx): Promise<number> {
+    await setTxTimeouts(tx);
+    const at = ctx.at ?? new Date();
+    await lockQueue(tx);
+    const [e] = await tx<{ id: number; kind: string; technicianId: number; businessDate: string; detail: Record<string, unknown>; techNo: string }[]>`
+      SELECT e.id, e.kind, e.technician_id, e.business_date::text AS business_date, e.detail, t.tech_no
+      FROM technician_events e JOIN technicians t ON t.id = e.technician_id
+      WHERE e.id = ${eventId} AND t.store_id = ${currentStoreId()}`;
+    if (!e) throw notFound('这条钟房记录不存在，请刷新');
+    const moves = Array.isArray(e.detail.moves) ? (e.detail.moves as QueueMove[]) : null;
+    if ((e.kind !== 'queue' && e.kind !== 'to_end') || !moves) throw unprocessable('UNDO_NOT_SUPPORTED', '这一条不能撤销：只有调排位、排到队尾能撤销');
+    const today = await businessDate(tx, deps, at);
+    if (e.businessDate !== today) throw conflict('UNDO_STALE', '这是之前营业日的调位，不能撤销');
+    const [done] = await tx<{ id: number }[]>`
+      SELECT id FROM technician_events WHERE business_date = ${today} AND kind = 'queue' AND detail->>'undo' = ${String(eventId)} LIMIT 1`;
+    if (done) throw conflict('UNDO_DONE', '这一次调位已经撤销过了');
+    const techs = await loadTechnicians(tx);
+    const statuses = await statusMap(tx, today);
+    const changed = moves.filter((m) => {
+      const s = statuses.get(m.id);
+      return !s || s.state !== 'on' || s.queueKey?.getTime() !== Date.parse(m.to);
+    });
+    if (changed.length) {
+      const names = changed.map((m) => (techs.get(m.id) ? `${techs.get(m.id)!.techNo} 号` : '有一位技师')).join('、');
+      throw conflict('UNDO_CHANGED', `调完以后${names}的排位又变过（派了钟、又调过、暂离或下了牌），撤销会打乱之后的顺序；请用「调排位」手动调回`);
+    }
+    for (const m of moves) await writeStatus(tx, m.id, today, { ...statuses.get(m.id)!, queueKey: new Date(m.from) }, ctx.actor.id, at);
+    const undone = e.kind === 'to_end' ? `${e.techNo} 号排到队尾` : `${e.techNo} 号调到 ${typeof e.detail.before === 'string' ? e.detail.before : '?'} 号前面`;
+    await logEvent(tx, {
+      technicianId: e.technicianId,
+      kind: 'queue',
+      detail: { undo: eventId, undone, restored: moves.map((m) => m.id) },
+      staffId: ctx.actor.id,
+      businessDate: today,
+      at,
+    });
+    return Number(e.technicianId);
   }
 }

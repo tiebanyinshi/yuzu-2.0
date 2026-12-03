@@ -20,6 +20,8 @@ import { lockStaffAttendance } from './schedule-overlap';
 export interface LinkEnv {
   timeZone: string;
   at: Date;
+  /** 这一下是谁点的（通过时是最后一位审批人；没有审批人、提交即通过的是发起人）：技师 12.02 同步技师休假单记「谁批的」 */
+  actorId?: number;
 }
 type Approved = { id: number; applicantId: number; title: string; form: ApprovalForm };
 

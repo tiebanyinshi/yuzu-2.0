@@ -321,6 +321,11 @@ export const PERMISSIONS = {
    */
   'technician.voidLate': { roles: ['owner', 'store_manager', 'duty_manager'] },
   /**
+   * 看技师电话（技师 12.02：门店管理者出了问题要直接联系技师，未当班的也要查得到）：技师管理、钟房里看完整手机号，每次查看记审计。
+   * 待确认：默认当班管理层（值班经理及以上）与前厅、娱乐、康养负责人、总经办
+   */
+  'technician.phone': { roles: ['owner', 'store_manager', 'duty_manager'] },
+  /**
    * 上钟播报（回测整改 P03，回测 4-1）：「技师 → 上钟播报」页——看排位、手动叫号、由本机播报（音量、静音、重播、播报记录）。
    * 与钟房分开授：排位员可以只有这一项；默认有钟房的岗位都有
    */
@@ -684,6 +689,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'technician.manage': '维护技师名册',
   'technician.dispatch': '钟房派钟、上下钟、加钟、退钟、上牌',
   'technician.voidLate': '超时退技师：退钟、取消派钟超过本人更正时限也能直接退',
+  'technician.phone': '看技师电话：技师管理、钟房里看技师的完整手机号（每次查看记审计）',
   'technician.announce': '上钟播报：看排位、手动叫号、由本机播报',
   'technician.board': '技师上钟轮播：只读大屏，看谁在上钟、上什么、排在哪',
   'dining.order': '餐饮点单、催单、上菜',
@@ -772,6 +778,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'frontdesk.complaints',
       'technician.dispatch',
       'technician.voidLate',
+      'technician.phone',
       'technician.announce',
       'technician.board',
       'dining.order',

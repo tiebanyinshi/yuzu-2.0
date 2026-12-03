@@ -189,7 +189,7 @@ async function submit(tx: Tx, actor: Actor, input: z.infer<typeof SubmitInput>, 
     { type: 'oa_approval', id },
   );
   // 发起人就是最上级、一级都不剩的：直接通过（OA12）
-  if (!chain.steps.length) await finish(tx, env, { id, title, applicantId: actor.id, templateCode: template.code, form }, 'approved');
+  if (!chain.steps.length) await finish(tx, { ...env, actorId: actor.id }, { id, title, applicantId: actor.id, templateCode: template.code, form }, 'approved');
   return id;
 }
 
@@ -242,7 +242,7 @@ async function act(tx: Tx, actor: Actor, id: number, input: z.infer<typeof ActIn
     const [next] = await tx<{ id: number; approverId: number }[]>`
       SELECT id, approver_id FROM oa_approval_steps WHERE approval_id = ${id} AND status = 'waiting' AND seq > ${step.seq} ORDER BY seq, id LIMIT 1`;
     if (next) await activate(tx, approval, Number(next.id), Number(next.approverId));
-    else await finish(tx, env, approval, 'approved');
+    else await finish(tx, { ...env, actorId: actor.id }, approval, 'approved');
     return;
   }
   if (input.action === 'reject') {
