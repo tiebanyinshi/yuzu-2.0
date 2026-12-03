@@ -1,5 +1,10 @@
 # 变更记录
 
+## v8.3.24 · 新老页面合并第六步：后厨出品、点单换新，旧版直接删（进行中）
+
+- 后厨出品、点单补齐 `docs/FRONTLINE_MERGE.md` 第 4 节第 2、3 步的项后换成新版，旧版直接删（店主 2026-12-03 QM9、QM10）。
+- v8.3.23 的发版记录：`docs/releases/v8.3.23.md`。
+
 ## v8.3.23 · 新老页面合并第五步：房态、钟房换新，旧版直接删
 
 - **房态** `/crm/room-center`、**钟房** `/crm/clockroom` 换成新版（`frontlinePaths.ts` 两格 `switched`、`oldDeleted`），旧版直接删、不留 `-old`（店主 2026-12-03 QM9、QM10）；`/crm/new/rooms`、`/crm/new/clockroom` 和 `-old` 带着查询参数跳回原地址。版本号原排 8.3.22，那个号给了先合并的技师 12.02，这一次和后面两次都顺延一位（QM10）。
