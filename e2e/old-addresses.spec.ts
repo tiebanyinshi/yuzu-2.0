@@ -58,6 +58,15 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
     await page.goto('/crm/new/pool');
     await expect(page).toHaveURL(/\/crm\/pool$/);
     if (m.technicians) await expect(page.getByTestId('pool-desk')).toBeVisible();
+    // 8.3.21 换过去的两页：发卡台、收银台（一起换）；/crm/new/* 带着 v 跳回原地址
+    await page.goto('/crm/frontdesk');
+    await expect(page.getByTestId('issue-desk')).toBeVisible();
+    await page.goto('/crm/new/frontdesk?v=1');
+    await expect(page).toHaveURL(/\/crm\/frontdesk(\?|$)/);
+    await expect(page.getByTestId('issue-desk')).toBeVisible();
+    await page.goto('/crm/new/cashier');
+    await expect(page).toHaveURL(/\/crm\/cashier$/);
+    await expect(page.getByTestId('cashier-desk')).toBeVisible();
     // 没换的原地址照旧是旧版
     await page.goto('/crm/clockroom');
     if (m.technicians) await expect(page.getByTestId('clock-dispatch')).toBeVisible();

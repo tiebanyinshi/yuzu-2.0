@@ -16,7 +16,7 @@ async function login(page: Page, username: string) {
 test('按人数发牌、结账记录搜索', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== '门店电脑', '会登记单据，只在门店电脑尺寸执行一次');
   await login(page, 'xiaozhou');
-  await page.goto('/crm/frontdesk');
+  await page.goto('/crm/frontdesk-old');
   await page.getByTestId('open-checkin').click();
   // 只填男几位，回车：按推荐区分两张男宾牌
   await page.getByTestId('checkin-count-male').fill('２');
@@ -32,7 +32,7 @@ test('按人数发牌、结账记录搜索', async ({ page }, testInfo) => {
   await page.keyboard.press('Escape');
 
   // 结账记录搜索：搜一个对不上的，列表说没有
-  await page.goto('/crm/cashier');
+  await page.goto('/crm/cashier-old');
   await page.getByTestId('open-checkouts').click();
   const find = page.getByTestId('checkout-records-find');
   if (await find.count()) {

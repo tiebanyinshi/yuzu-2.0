@@ -56,8 +56,9 @@ export type FrontlinePage = MergePage | DiningPageEntry | StayPage;
 export type MergeKey = 'frontdesk' | 'cashier' | 'rooms' | 'clockroom' | 'leisure' | 'complaints' | 'locker' | 'pool';
 
 export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
-  frontdesk: { kind: 'merge', newAt: '/crm/new/frontdesk', orig: '/crm/frontdesk', switched: false, oldPerm: ['frontdesk.read'] },
-  cashier: { kind: 'merge', newAt: '/crm/new/cashier', orig: '/crm/cashier', switched: false, oldPerm: ['frontdesk.read'] },
+  // 8.3.21 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「发卡台」「收银台」；两页一起换：发卡台去掉的由收银台做）
+  frontdesk: { kind: 'merge', newAt: '/crm/new/frontdesk', orig: '/crm/frontdesk', switched: true, oldPerm: ['frontdesk.read'] },
+  cashier: { kind: 'merge', newAt: '/crm/new/cashier', orig: '/crm/cashier', switched: true, oldPerm: ['frontdesk.read'] },
   rooms: {
     kind: 'merge',
     newAt: '/crm/new/rooms',

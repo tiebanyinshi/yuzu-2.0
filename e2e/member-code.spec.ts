@@ -144,7 +144,7 @@ test.describe('会员码', () => {
     const calls = await mockCode(page, code, qiao);
     const expiredCalls = await mockCode(page, expiredFirst, null);
     try {
-      await page.goto('/crm/frontdesk');
+      await page.goto('/crm/frontdesk-old');
       await expect(page.getByTestId('tag-board')).toBeVisible();
       await page.keyboard.press('F2');
       const dialog = page.getByRole('dialog', { name: '接待发牌' });

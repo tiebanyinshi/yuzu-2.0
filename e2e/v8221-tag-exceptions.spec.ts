@@ -44,7 +44,7 @@ test('异常手牌：登记未交回、清单里看到客人、回车找回', as
   });
   expect(done.ok(), await done.text()).toBe(true);
 
-  await page.goto('/crm/frontdesk');
+  await page.goto('/crm/frontdesk-old');
   await page.getByTestId('open-tag-exceptions').click();
   await expect(page.getByTestId('tag-exceptions')).toBeVisible();
   await page.getByTestId('tag-exceptions-register').click();

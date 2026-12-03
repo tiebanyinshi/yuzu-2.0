@@ -201,7 +201,7 @@ test.describe('8.1.17 前台、桌台、退菜（会登记单据）', () => {
     await login(page, 'zhangjl');
     const { code, visitId } = await checkinAgo(page.request, 14.5);
     try {
-      await page.goto(`/crm/frontdesk?v=${visitId}`);
+      await page.goto(`/crm/frontdesk-old?v=${visitId}`);
       await expect(page.getByTestId('bill-tag')).toHaveText(code);
       await page.getByTestId('action-incident').click();
       await expect(page.getByRole('heading', { name: `异常处置 · ${code}` })).toBeVisible();
@@ -228,7 +228,7 @@ test.describe('8.1.17 前台、桌台、退菜（会登记单据）', () => {
           { timeout: 120_000, intervals: [5_000] },
         )
         .toBe(true);
-      await page.goto('/crm/frontdesk');
+      await page.goto('/crm/frontdesk-old');
       await page.getByTestId('open-incident-todos').click();
       const todo = page.locator('[data-testid^="todo-"][data-kind="overtime"]').filter({ hasText: code });
       await expect(todo).toHaveCount(1);
@@ -260,7 +260,7 @@ test.describe('8.1.17 前台、桌台、退菜（会登记单据）', () => {
     try {
       await login(page, 'xiaozhou');
       // 收银台「加项目」（8.1.44 起）：水吧的菜标「不能在水吧下单」、不能点
-      await page.goto(`/crm/cashier?v=${visitId}`);
+      await page.goto(`/crm/cashier-old?v=${visitId}`);
       await expect(page.getByTestId('bill-tag')).toHaveText(code);
       await page.getByTestId('action-add').click();
       const card = page.getByTestId(`item-${water}`);

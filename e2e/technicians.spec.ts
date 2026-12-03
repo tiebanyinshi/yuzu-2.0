@@ -105,7 +105,7 @@ test.describe('v0.7.0 技师', () => {
       const checkin = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'female', guestLabel: 'E2E 技师客人' }] } });
       expect(checkin.ok(), await checkin.text()).toBe(true);
       // 8.1.44 起加项目在收银台
-      await page.goto('/crm/cashier');
+      await page.goto('/crm/cashier-old');
       await page.getByTestId('open-queue').click();
       await page.getByTestId(`queue-${tag}`).click();
       const panel = page.getByTestId('bill-panel');

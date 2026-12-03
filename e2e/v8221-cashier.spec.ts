@@ -37,7 +37,7 @@ test('收银台：F9 先选手牌再结账、单项打折、快捷键一览', as
   const post = await page.request.post(`/api/frontdesk/visits/${visitId}/charges`, { data: { clientKey: randomUUID(), customLines: [{ name: '开瓶费', amount: 10000 }], expectedTotal: 10000 } });
   expect(post.ok(), await post.text()).toBe(true);
 
-  await page.goto('/crm/cashier');
+  await page.goto('/crm/cashier-old');
   // 页面挂好（快捷键在页面挂好以后才接管键盘）再按
   await expect(page.getByRole('textbox', { name: '牌号快检' })).toBeVisible();
   await page.keyboard.press('?');

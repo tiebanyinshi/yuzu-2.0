@@ -37,7 +37,7 @@ test.describe('8.0.21 数据字典与自定义字段', () => {
       await card.getByTestId('dict-lockReasons-save').click();
       await expect(page.getByText('锁牌的原因已保存')).toBeVisible();
       // 前台：新会话里带着新的字典
-      await page.goto('/crm/frontdesk');
+      await page.goto('/crm/frontdesk-old');
       await page.getByTestId('open-tag-lock').click();
       const dialog = page.getByRole('dialog', { name: '锁牌 / 解锁' });
       // 快捷原因在填了一张空闲的牌以后出现

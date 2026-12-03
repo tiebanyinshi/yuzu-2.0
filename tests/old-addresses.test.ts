@@ -20,8 +20,8 @@ import {
 } from '../src/client/features/frontline/frontlinePaths';
 
 const TODAY_FRONT = {
-  frontdesk: '/crm/new/frontdesk',
-  cashier: '/crm/new/cashier',
+  frontdesk: '/crm/frontdesk',
+  cashier: '/crm/cashier',
   order: '/crm/new/order',
   rooms: '/crm/new/rooms',
   clockroom: '/crm/new/clockroom',
@@ -38,8 +38,8 @@ const TODAY_FRONT = {
   bar: '/crm/dining/bar',
 };
 const TODAY_LEGACY = {
-  frontdesk: '/crm/frontdesk',
-  cashier: '/crm/cashier',
+  frontdesk: '/crm/frontdesk-old',
+  cashier: '/crm/cashier-old',
   order: '/crm/dining/order',
   rooms: '/crm/room-center',
   clockroom: '/crm/clockroom',
@@ -63,18 +63,29 @@ const flip = (key: FrontlineKey): Record<FrontlineKey, FrontlinePage> => {
 };
 const flipDining = (key: DiningTab['key'], extra: Partial<DiningTab> = {}): DiningTab[] => DINING_TABS.map((t) => (t.key === key ? { ...t, impl: 'new' as const, ...extra } : t));
 
-describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜）', () => {
+describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台）', () => {
   it('推导出来的新版、旧版地址：没换的与原来逐项相同，换了的新版在原地址、旧版在 -old', () => {
     expect(FRONTLINE_PATHS).toEqual(TODAY_FRONT);
     expect(LEGACY_PATHS).toEqual(TODAY_LEGACY);
     // 8.3.18 换过去的：客诉台账、柜况（不用补，QM2）；8.3.19：休闲娱乐、泡池（补齐以后换）；
-    // 8.3.20（餐饮第 1 步）：餐厅入口、沽清换进原页签，吧台、平板上菜搬进餐饮的新页签
-    expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual(['leisure', 'complaints', 'locker', 'pool', 'soldout', 'mealgate', 'tablet', 'bar']);
+    // 8.3.20（餐饮第 1 步）：餐厅入口、沽清换进原页签，吧台、平板上菜搬进餐饮的新页签；8.3.21：发卡台、收银台（一起换）
+    expect((Object.keys(FRONTLINE_PAGES) as FrontlineKey[]).filter((k) => isSwitched(k))).toEqual([
+      'frontdesk',
+      'cashier',
+      'leisure',
+      'complaints',
+      'locker',
+      'pool',
+      'soldout',
+      'mealgate',
+      'tablet',
+      'bar',
+    ]);
   });
 
-  it('-old 地址只给合并的 8 页（大屏不合并、餐饮按页签）；只留图标的页多了发卡台、收银台的 -old', () => {
+  it('-old 地址只给合并的 8 页（大屏不合并、餐饮按页签）；只留图标的页：发卡台、收银台的原地址与 -old，点单', () => {
     expect([...OLD_ADDRESSES.keys()].sort()).toEqual(['/crm/cashier', '/crm/clockroom', '/crm/complaints', '/crm/frontdesk', '/crm/leisure', '/crm/lockers', '/crm/pool', '/crm/room-center'].sort());
-    expect(new Set(ICON_ONLY_PAGES)).toEqual(new Set(['/crm/frontdesk', '/crm/cashier', '/crm/new/frontdesk', '/crm/new/cashier', '/crm/new/order', '/crm/frontdesk-old', '/crm/cashier-old']));
+    expect(new Set(ICON_ONLY_PAGES)).toEqual(new Set(['/crm/frontdesk', '/crm/cashier', '/crm/new/order', '/crm/frontdesk-old', '/crm/cashier-old']));
     expect(mergePageOfOld('/crm/clockroom-old')?.orig).toBe('/crm/clockroom');
     expect(mergePageOfOld('/crm/clockroom')).toBeNull();
     expect(mergePageOfOld('/crm/cashier-requests')).toBeNull();
@@ -86,14 +97,18 @@ describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19
     expect(MERGE_PAGES.rooms.switched).toBe(MERGE_PAGES.clockroom.switched);
   });
 
-  it('翻一格：发卡台换过去——新版在原地址、旧版在 -old，只留图标的跟着走；别的页不动', () => {
-    const d = derivePaths(flip('frontdesk'));
-    expect(d.FRONTLINE_PATHS.frontdesk).toBe('/crm/frontdesk');
-    expect(d.LEGACY_PATHS.frontdesk).toBe('/crm/frontdesk-old');
-    expect(d.ICON_ONLY_PAGES).toContain('/crm/frontdesk-old');
-    expect(d.ICON_ONLY_PAGES).not.toContain('/crm/new/frontdesk');
-    expect(d.FRONTLINE_PATHS.cashier).toBe('/crm/new/cashier');
-    expect(isSwitched('frontdesk', flip('frontdesk'))).toBe(true);
+  it('翻一格：房态换过去——新版在原地址、旧版在 -old；别的页（钟房）不动，只留图标的不变', () => {
+    const d = derivePaths(flip('rooms'));
+    expect(d.FRONTLINE_PATHS.rooms).toBe('/crm/room-center');
+    expect(d.LEGACY_PATHS.rooms).toBe('/crm/room-center-old');
+    expect(d.FRONTLINE_PATHS.clockroom).toBe('/crm/new/clockroom');
+    expect(d.ICON_ONLY_PAGES).toEqual(ICON_ONLY_PAGES);
+    expect(isSwitched('rooms', flip('rooms'))).toBe(true);
+  });
+
+  it('发卡台、收银台换过去（8.3.21）：「结果待确认」横幅照旧去 -old（新版还没设 resumeOnNew）', () => {
+    expect(frontlineResumePath('frontdesk')).toBe('/crm/frontdesk-old');
+    expect(frontlineResumePath('cashier')).toBe('/crm/cashier-old');
   });
 
   it('翻一格：餐饮的页签换新——点单在原地址、旧版在 order-old；厨房出品换了，平板上菜的「回旧版」跟着去 kitchen-old；吧台（回取餐叫号）、大屏不动', () => {

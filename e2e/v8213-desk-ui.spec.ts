@@ -26,7 +26,7 @@ test('发卡台区域状态与最近发牌；收银台应收大字', async ({ pa
   expect(checkin.ok(), await checkin.text()).toBe(true);
   const visitId = ((await checkin.json()) as { visits: { id: number }[] }).visits[0]!.id;
 
-  await page.goto('/crm/frontdesk');
+  await page.goto('/crm/frontdesk-old');
   const overview = page.getByTestId('desk-overview');
   await expect(overview).toBeVisible();
   // 每个有普通柜的分区推荐一个区
@@ -39,7 +39,7 @@ test('发卡台区域状态与最近发牌；收银台应收大字', async ({ pa
   await expect(overview).toHaveCount(0);
 
   // 收银台：此刻应收（含门票）是大字
-  await page.goto(`/crm/cashier?v=${visitId}`);
+  await page.goto(`/crm/cashier-old?v=${visitId}`);
   await expect(page.getByTestId('bill-due')).toBeVisible();
   await expect(page.getByTestId('bill-total')).toBeVisible();
 });

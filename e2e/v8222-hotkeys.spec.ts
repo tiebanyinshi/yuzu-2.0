@@ -45,7 +45,7 @@ test('前台快捷键：⌥0 跳页、F9 买单、⌥数字加现金、找零大
   expect(checkin.ok(), await checkin.text()).toBe(true);
   const visitId = ((await checkin.json()) as { visits: { id: number }[] }).visits[0]!.id;
   await page.request.post('/api/shifts', { data: { openingCash: 0 } });
-  await page.goto(`/crm/cashier?v=${visitId}`);
+  await page.goto(`/crm/cashier-old?v=${visitId}`);
   await expect(page.getByTestId('receipt')).toBeVisible();
 
   // F9 买单

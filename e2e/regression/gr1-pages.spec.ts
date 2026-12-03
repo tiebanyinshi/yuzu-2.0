@@ -65,7 +65,7 @@ async function newGuest(page: Page) {
 }
 
 async function openBill(page: Page, code: string) {
-  await page.goto('/crm/frontdesk');
+  await page.goto('/crm/frontdesk-old');
   await expect(page.getByTestId('tag-board')).toBeVisible();
   await page.getByTestId(`tag-${code}`).click();
   await expect(page.getByTestId('bill-tag')).toHaveText(code);

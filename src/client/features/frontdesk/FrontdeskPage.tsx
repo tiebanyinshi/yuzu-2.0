@@ -43,7 +43,7 @@ import { JoinGroupDialog, SwapDialog } from './VisitDialogs';
 import { MoveLinesDialog } from './MoveLinesDialog';
 import { focusRemark, GroupDialog, openPrebill, useDeskHotkeys } from './hotkeys';
 import { lazyPage } from '../../lib/lazyPage';
-import { frontlineResumePath } from '../frontline/frontlinePaths';
+import { frontlineResumePath, LEGACY_PATHS } from '../frontline/frontlinePaths';
 
 // 改票种的对话框在结账那份代码里（很大）：发卡台首屏不用它，点到才下载（8.1.37：首屏主包超过上限）
 const TicketDialog = lazyPage(() => import('./CheckoutDialog').then((m) => m.TicketDialog));
@@ -162,7 +162,7 @@ export function FrontdeskPage() {
     perform: (a, v) => {
       if (a === 'checkin') return setDialog({ kind: 'checkin', prefill: {} });
       if (!v) return;
-      if (a === 'checkout') navigate(`/crm/cashier?v=${v.id}&resume=checkout`);
+      if (a === 'checkout') navigate(`${LEGACY_PATHS.cashier}?v=${v.id}&resume=checkout`);
       else if (a === 'print') {
         if (!openPrebill(v)) toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口，再按一次打单' });
       } else if (a === 'remark') {

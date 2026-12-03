@@ -122,7 +122,7 @@ test.describe('8.0.8 前台整改', () => {
       await relogin(page, 'xiaozhou');
 
       // ① 收银台补单（8.1.44 起；8.2.33 改名「补单」、做成补单台）：点护理项目 → 选技师那一步点「交给钟房派钟」→ 挂账
-      await page.goto(`/crm/cashier?v=${guest.visitId}`);
+      await page.goto(`/crm/cashier-old?v=${guest.visitId}`);
       const panel = page.getByTestId('bill-panel');
       await expect(panel.getByTestId('bill-tag')).toHaveText(guest.tag);
       await panel.getByTestId('action-add').click();

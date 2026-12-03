@@ -74,7 +74,7 @@ test.describe('8.2.3 前台', () => {
         expect(on.ok(), await on.text()).toBe(true);
       }
       await login(page, 'xiaozhou');
-      await page.goto(`/crm/frontdesk?v=${visits[0]!.id}`);
+      await page.goto(`/crm/frontdesk-old?v=${visits[0]!.id}`);
       await expect(page.getByTestId(`tag-${a}-category`)).toHaveText(/港客/);
       await page.getByTestId('guest-prefs-edit').click();
       await page.getByTestId('guest-pref-input-diet').fill('E2E8223 不吃香菜');

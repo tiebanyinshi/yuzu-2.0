@@ -36,7 +36,7 @@ test('演示场景：前台、客房与平面图、钟房、厨房、旧账都�
   expect(Object.keys(tagOf).sort()).toEqual([...expected.guests].sort());
 
   await test.step('前台：四位演示客人的手牌在用', async () => {
-    await page.goto('/crm/frontdesk');
+    await page.goto('/crm/frontdesk-old');
     for (const code of Object.values(tagOf)) await expect(page.getByTestId(`tag-${code}`)).toHaveAttribute('data-state', 'in_use');
   });
 

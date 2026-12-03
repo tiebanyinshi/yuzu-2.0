@@ -230,7 +230,7 @@ test.describe('S7 客房', () => {
       await expect(card(page, R2)).toHaveAttribute('data-status', 'in_use');
 
       // ⑤ 前台结账：客人还住着客房，不能确认结清；在结账对话框里直接退房（押金 ¥250 原路退回），房费随门票一起结
-      await page.goto(`/crm/frontdesk?v=${g.visitId}`);
+      await page.goto(`/crm/frontdesk-old?v=${g.visitId}`);
       const panel = page.getByTestId('bill-panel');
       await expect(panel.getByTestId('bill-tag')).toHaveText(g.tag);
       await expect(panel).toContainText(`房费 ${R1}`);
