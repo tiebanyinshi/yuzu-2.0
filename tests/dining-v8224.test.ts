@@ -271,6 +271,9 @@ describe('包房房型：低消、中消、只收房费；服务费门店默认'
     expect((await preview([four])).sessions[0].charge).toMatchObject({ serviceFeeBp: 0, serviceFeeFrom: 'table' });
     table.two = two;
     table.four = four;
+    // 自检：结账自动记的服务费、房费没有出品单，不算「出品单与餐饮明细不符」
+    const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; detail: string }[];
+    expect(checks.filter((c) => !c.ok)).toEqual([]);
   });
 });
 
@@ -343,6 +346,9 @@ describe('返台补低消', () => {
     // 低消够了结的账不能返台；清了台的也不能
     expect((await back(s, { clientKey: randomUUID(), reason: '再来' })).body.error.code).toBe('RETURN_NOT_NEEDED');
     expect((await ctx.sql`SELECT 1 FROM checkouts WHERE status = 'completed' AND id IN (SELECT checkout_id FROM checkout_bills WHERE table_session_id = ${s})`).length).toBe(1);
+    // 自检：返台时作废的「低消补足」那一行也没有出品单，不算不符（8.3.25 CI 上撞上的就是这一行）
+    const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; detail: string }[];
+    expect(checks.filter((c) => !c.ok)).toEqual([]);
   });
 
   it('清了台（客人走了）的已结账单不能返台，整笔不反结账', async () => {
