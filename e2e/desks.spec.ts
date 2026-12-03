@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import type { CheckoutPreview } from '../src/shared/checkout';
 import type { PreviewBill } from '../src/shared/frontdesk';
-import { clickNav, navItem } from './nav';
+import { navItem } from './nav';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
@@ -235,7 +235,8 @@ test.describe('8.1.15 发卡台与收银台', () => {
       // 签赠正好一张；券至少一张——演示库（demo-prepare）开着按档自动发的会员权益券，L4 会员建档当场还会多几张
       expect(onBoard).toMatchObject({ memberGradeLabel: 'L4 望岳 · 初', gifts: 1 });
       expect(onBoard.coupons).toBeGreaterThanOrEqual(1);
-      await clickNav(page, '发卡台');
+      // 8.3.21 起侧栏的发卡台是新版，测旧版直接开 -old
+      await page.goto('/crm/frontdesk-old');
       await expect(page.getByRole('heading', { name: '发卡台', exact: true })).toBeVisible();
       await expect(page.getByTestId(`tag-${tag}-grade`)).toHaveText('L4');
       await page.getByTestId(`tag-${tag}`).click();

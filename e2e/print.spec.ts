@@ -182,7 +182,8 @@ test.describe('打印', () => {
     const { list } = found!;
     const wallet = demoCheckout(list, 'A8066', 'completed');
 
-    await clickNav(page, '收银台');
+    // 8.3.21 起侧栏的收银台是新版，测旧版直接开 -old
+    await page.goto('/crm/cashier-old');
     await page.getByTestId('open-checkouts').click();
     const records = page.getByRole('dialog', { name: '结账记录' });
     await records.getByText(wallet.checkoutNo).click();

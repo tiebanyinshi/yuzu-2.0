@@ -2,7 +2,6 @@
 // 账号：店主 linlan / 前台 xiaozhou / 值班经理 zhangjl，密码 yuzu2026。手牌池为店主 2026-10-27 的真实柜号清单（747 个）。
 // 会改数据的业务流程只在门店电脑尺寸跑（每次自动挑空闲手牌，可重复执行）；三种尺寸都检查双栏布局与金额不截断。
 import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { clickNav } from './nav';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
@@ -62,7 +61,8 @@ test.describe('前台流程', () => {
 
   test('接待同行、男女牌防呆、换牌（发卡台），挂账、作废、预结账（收银台），全程不扣会员余额', async ({ page }) => {
     await login(page, 'xiaozhou');
-    await clickNav(page, '发卡台');
+    // 8.3.21 起侧栏的发卡台是新版，测旧版直接开 -old
+    await page.goto('/crm/frontdesk-old');
     await expect(page.getByRole('heading', { name: '发卡台', exact: true })).toBeVisible();
     const balanceBefore = await memberBalance(page, '韩松');
     const [maleTag, maleTag2] = await freeTags(page, 'male');
