@@ -335,9 +335,9 @@ export function PassRuleCard({ trackServed }: { trackServed: boolean }) {
       <h2 className="text-[13px] font-bold">送出以后</h2>
       <p className="mt-1 text-[12.5px] text-ink-2">
         后台「出餐即算上菜」：<b className="text-ink">{trackServed ? '关' : '开'}</b>
-        {trackServed ? '（默认）：做好的菜端到桌上以后，服务员在上菜页（平板上菜）点「已上」划掉' : '：做好就算已上，不用划菜'}
+        {trackServed ? '（默认）：做好的菜端到桌上以后，在这里选那一格按 F6 上菜（整道划掉），或服务员在上菜页点「已上」；有点单权限的就能上' : '：做好就算已上，不用划菜'}
       </p>
-      <p className="mt-1 text-[12.5px] text-ink-3">传菜口「送出」「同区一趟送」「撤回上一趟」暂未开放；有点单权限的就能送（照需求方定的）</p>
+      <p className="mt-1 text-[12.5px] text-ink-3">传菜口「送出」「同区一趟送」「撤回上一趟」暂未开放；有点单权限的就能送（照需求方定的）。上错了到上菜页撤回</p>
     </div>
   );
 }

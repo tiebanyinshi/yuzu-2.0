@@ -5,7 +5,10 @@
 //      F7 撤回最近一步（回到在做）→ F7 再撤（回到待做）→ Alt+2 传菜口里这张手牌一格（齐了 0 / 1）→ 要划菜时再做好、服务员划了菜，F7 不撤「已上」；
 //   ③ 刷卡（需求方 2026-12-01，共用部件 deskCard.ts，只在门店电脑跑）：给客人的牌绑专用芯片号（E2ECA1 开头），传菜口滴卡 = 敲了这个牌号、
 //      筛到那一格；同一张再滴「本次已刷」；档口里慢的读卡器也认；没绑的写原因；就地问一句开着时不读；人手 150 毫秒一个字敲 8 位照旧是敲的字。走完解绑；
-//   ④ 三台目标设备与平板横屏下不横向溢出（在门店电脑这一组里另开窗口，只读）。
+//   ④ 三台目标设备与平板横屏下不横向溢出（在门店电脑这一组里另开窗口，只读）；
+//   ⑤ 8.3.23 照旧版补的（docs/FRONTLINE_KITCHEN.md 第 7 节）：页签「全部档口」、只出饮品的档口「去吧台」、这台屏记着看水吧的提示去吧台（只读，每个尺寸）；
+//      新单写「新单」、「全部档口」里有这道菜和它的档口、传菜口 F6 上菜（店主按键）、只有点单权限的收银员在商米 V3 360×800 上点按钮上菜（只在门店电脑跑；
+//      收银员默认也有「厨房出品」，临时从岗位上拿掉，走完恢复）。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
 // 专用档口、菜留在库里（用完从档口拿下、下架、档口停用，下次再启用）；来访撤销、明细作废、芯片号解绑，可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -344,6 +347,151 @@ test.describe('前端线 · 后厨出品（新版）· 刷卡', () => {
     }
   });
 });
+
+const BAR_URL = '/crm/dining/bar';
+
+test.describe('前端线 · 后厨出品（新版）· 照旧版补的（8.3.23）', () => {
+  test('「全部档口」页签、只出饮品的档口写「去吧台」、这台屏记着看水吧的提示去吧台（只读）', async ({ page }) => {
+    await login(page, 'linlan');
+    const board = await getJson<KitchenBoard>(page, '/api/kitchen');
+    const writes: string[] = [];
+    page.on('request', (r) => {
+      if (r.method() !== 'GET' && new URL(r.url()).pathname.startsWith('/api/')) writes.push(`${r.method()} ${new URL(r.url()).pathname}`);
+    });
+    await page.goto(NEW_URL);
+    await page.getByTestId('kitchen-screen-station').click();
+    const tabs = page.getByTestId('kitchen-tabs');
+    await expect(tabs).toContainText('总控');
+    // 演示数据里「演示水吧」只挂水吧的饮品：不在页签里，页签下面写「去吧台」，点了去吧台页
+    const water = board.stations.find((x) => x.name === '演示水吧' && x.active);
+    if (water) {
+      await expect(tabs).not.toContainText('演示水吧');
+      const link = page.getByTestId(`kitchen-to-bar-${water.name}`);
+      await expect(link).toContainText('去吧台');
+      await expect(link).toHaveAttribute('href', BAR_URL);
+    }
+    await expect(page.getByTestId('kitchen-side-bar')).toHaveAttribute('href', BAR_URL);
+    // 两个档口以上有「全部档口」：进去以后标题、输入框左边写「全部档口」
+    if ((await tabs.getByRole('tab').count()) > 3) {
+      await page.getByTestId('kitchen-tab-every').click();
+      await expect(page.getByTestId('kitchen-title')).toHaveText('档口屏 · 全部档口');
+      await expect(page.getByTestId('kitchen-input-label')).toHaveText('全部档口');
+      await expect(page.getByTestId('kitchen-note')).toContainText('新单');
+      // 这台屏记住：刷新还在「全部档口」；旧版的键不动
+      await page.reload();
+      await expect(page.getByTestId('kitchen-title')).toHaveText('档口屏 · 全部档口');
+      expect(await page.evaluate(() => localStorage.getItem('yuzu.kitchen.station'))).toBeNull();
+    }
+    // 旧版那台屏记着看「演示水吧」：新版落到总控，提示去吧台
+    if (water) {
+      await page.evaluate((id) => localStorage.setItem('yuzu.kitchen.station', String(id)), water.id);
+      await page.reload();
+      await expect(page.getByTestId('kitchen-title')).toHaveText('档口 · 厨师长总控');
+      await expect(page.getByTestId('kitchen-bar-pref')).toContainText('演示水吧');
+      await expect(page.getByTestId('kitchen-bar-pref').getByRole('link', { name: '吧台页' })).toHaveAttribute('href', BAR_URL);
+      await page.evaluate(() => localStorage.removeItem('yuzu.kitchen.station'));
+    }
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    await expectFits(page);
+    expect(writes).toEqual([]);
+  });
+
+  test('新单、「全部档口」、传菜口 F6 上菜；只有点单权限的在商米 V3 360×800 上点按钮上菜', async ({ page, browser }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、出餐、上菜，只在门店电脑跑一次');
+    test.setTimeout(150_000);
+    await login(page, 'linlan');
+    test.skip(!(await getJson<KitchenBoard>(page, '/api/kitchen')).rules.trackServed, '后台开着「出餐即算上菜」：做好就算已上，没有上菜这一步');
+    let ids: { stationId: number; dishId: number } | null = null;
+    let second: number | null = null;
+    const visits: number[] = [];
+    try {
+      ids = await setUp(page);
+      // 「全部档口」要两个档口以上：另启用一个专用的空档口（走完停用）
+      second = await stationOn(page, STATION_B, true);
+      const a = await guestWithDish(page, ids.dishId, 'E2E 前端线后厨上菜甲');
+      visits.push(a.visitId);
+      const b = await guestWithDish(page, ids.dishId, 'E2E 前端线后厨上菜乙');
+      visits.push(b.visitId);
+      await page.goto(NEW_URL);
+      // 新单：下单 1 分钟以内的写「新单」
+      await openStation(page, STATION);
+      await expect(page.getByTestId(`kitchen-row-i${a.itemId}`).getByTestId('kitchen-fresh')).toHaveText('新单');
+      // 全部档口：这道菜在，写着在哪个档口
+      await page.getByTestId('kitchen-tab-every').click();
+      await expect(page.getByTestId(`kitchen-row-i${a.itemId}`)).toContainText(STATION);
+      // 两道都做好（接口），传菜口亮
+      for (const id of [a.itemId, b.itemId]) {
+        await send(page, 'post', `/api/kitchen/items/${id}/start`, { from: 'queued' });
+        await send(page, 'post', `/api/kitchen/items/${id}/done`, { from: 'cooking' });
+      }
+      // 店主：传菜口选甲那一格，F6 上菜（一道直接上，整道 2 份）
+      await page.keyboard.press('Alt+2');
+      const cellA = page.getByTestId(`kitchen-cell-手牌 ${a.code}`);
+      await expect(cellA).toContainText('齐了 1 / 1', { timeout: 15_000 });
+      await cellA.click();
+      await expect(page.getByTestId('kitchen-key-F6')).toContainText('上菜');
+      await page.keyboard.press('F6');
+      await expect(page.getByTestId('kitchen-recent')).toContainText(`上菜 ${DISH.name} ×2`);
+      await expect(cellA).toHaveCount(0);
+      expect((await getJson<KitchenBoard>(page, '/api/kitchen')).items.find((x) => x.id === a.itemId)!.status).toBe('served');
+
+      // 只有点单权限的收银员，商米 V3（360×800、触屏）：点传菜口、点乙那一格，格子下面点「上菜」
+      await withoutClerkKitchen(page, async () => {
+        const ctx = await browser.newContext({ baseURL: BASE, viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true, locale: 'zh-CN' });
+        try {
+          const v3 = await ctx.newPage();
+          const r = await v3.request.post('/api/auth/login', { data: { username: 'xiaozhou', password: PASSWORD } });
+          expect(r.ok(), `xiaozhou 登录 → ${r.status()}`).toBe(true);
+          const me = (await r.json()) as { permissions: string[] };
+          test.skip(me.permissions.includes('dining.kitchen') || !me.permissions.includes('dining.order'), '演示账号 xiaozhou 拿掉「厨房出品」以后权限和预期的不一样（应该只有餐饮点单）');
+          await v3.goto(NEW_URL);
+          await expect(v3.getByTestId('kitchen-who')).toContainText('只能看');
+          await v3.getByTestId('kitchen-screen-pass').tap();
+          const cellB = v3.getByTestId(`kitchen-cell-手牌 ${b.code}`);
+          await cellB.tap();
+          const act = v3.getByTestId('kitchen-act-cell-F6');
+          await expect(act).toBeVisible();
+          await act.scrollIntoViewIfNeeded();
+          await expect(act).toBeInViewport();
+          await act.tap();
+          await expect(v3.getByTestId('kitchen-recent')).toContainText(`上菜 ${DISH.name} ×2`);
+          await expect(cellB).toHaveCount(0);
+          await expectFits(v3);
+          await expect(v3.locator('[role="dialog"]')).toHaveCount(0);
+        } finally {
+          await ctx.close();
+        }
+      });
+      expect((await getJson<KitchenBoard>(page, '/api/kitchen')).items.find((x) => x.id === b.itemId)!.status).toBe('served');
+    } finally {
+      await tearDown(page, visits, ids);
+      if (second !== null) await stationOn(page, STATION_B, false);
+    }
+  });
+});
+
+const STATION_B = 'E2E前端线后厨乙档';
+/** 专用的空档口：没有就建；启用 / 停用；返回编号 */
+async function stationOn(page: Page, name: string, active: boolean): Promise<number> {
+  let st = (await getJson<DiningAdmin>(page, '/api/admin/dining')).stations.find((x) => x.name === name);
+  if (!st) {
+    await send(page, 'post', '/api/admin/dining/stations', { name, sortOrder: 96, active });
+    st = (await getJson<DiningAdmin>(page, '/api/admin/dining')).stations.find((x) => x.name === name)!;
+  } else if (st.active !== active) await send(page, 'put', `/api/admin/dining/stations/${st.id}`, { name, sortOrder: 96, active });
+  return st.id;
+}
+
+/** 收银员（clerk）默认也有「厨房出品」（src/shared/permissions.ts）：要「只有点单」的，临时从这个岗位拿掉，走完恢复（同 frontline-bar.spec.ts；改完重新登录才生效） */
+async function withoutClerkKitchen<T>(page: Page, run: () => Promise<T>): Promise<T> {
+  const clerk = (await getJson<{ effective: Record<string, string[]> }>(page, '/api/admin/permissions')).effective.clerk!;
+  const had = clerk.includes('dining.kitchen');
+  if (had) await send(page, 'put', '/api/admin/permissions', { roles: { clerk: clerk.filter((p) => p !== 'dining.kitchen') } });
+  try {
+    return await run();
+  } finally {
+    if (had) await send(page, 'put', '/api/admin/permissions', { roles: { clerk } });
+  }
+}
 
 test.describe('前端线 · 后厨出品（新版）· 三台目标设备', () => {
   test('五个尺寸下不横向溢出，输入框看得到', async ({ browser }, testInfo) => {
