@@ -267,7 +267,13 @@ describe('吧台按档口看', () => {
     expect(pickStation({ water: 4 }, 'water', water)).toBe('all');
     expect(pickStation({ water: 3 }, 'fruit', barStations(b, 'fruit'))).toBe('all');
     // 只剩记的那一个档口（别的停用了）：那排档口不显示、F3 不让换，看全部（停用档口没做完的单照样列）
-    expect(pickStation({ water: 3 }, 'water', water.filter((s) => s.id === 3))).toBe('all');
+    expect(
+      pickStation(
+        { water: 3 },
+        'water',
+        water.filter((s) => s.id === 3),
+      ),
+    ).toBe('all');
     expect(nextStation('all', water)).toBe(3);
     expect(nextStation(3, water)).toBe(2);
     expect(nextStation(6, water)).toBe('all');

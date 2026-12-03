@@ -532,6 +532,39 @@ const order = (page: Page, visitId: number, itemId: number, price: number) =>
 const statusOf = async (page: Page, id: number) => (await getJson<KitchenBoard>(page, '/api/kitchen')).items.find((k) => k.id === id)?.status;
 const partStatus = async (page: Page, id: number) => (await getJson<KitchenBoard>(page, '/api/kitchen')).parts?.find((p) => p.id === id)?.status;
 
+/**
+ * 按一下键，等服务端到了这一步、页面自己的请求也回来了（不再「正在提交」）再按下一下：服务端先提交、后组回给页面的看板，
+ * 只等服务端的话，页面那一笔可能还没回来，这时再按会被「上一笔正在提交」挡掉
+ */
+async function stepTo(page: Page, key: string, id: number, status: string, of: (page: Page, id: number) => Promise<string | undefined> = statusOf) {
+  await page.keyboard.press(key);
+  await expect.poll(() => of(page, id)).toBe(status);
+  await expect(page.getByTestId('bar-desk')).not.toHaveAttribute('data-busy');
+}
+
+/** 收银员（clerk）默认也有「厨房出品」（src/shared/permissions.ts）：要「只有点单」的，临时从这个岗位拿掉，走完恢复（改完要重新登录才生效） */
+async function withoutClerkKitchen<T>(page: Page, run: () => Promise<T>): Promise<T> {
+  const clerk = (await getJson<{ effective: Record<string, string[]> }>(page, '/api/admin/permissions')).effective.clerk!;
+  const had = clerk.includes('dining.kitchen');
+  if (had) await send(page, 'put', '/api/admin/permissions', { roles: { clerk: clerk.filter((p) => p !== 'dining.kitchen') } });
+  try {
+    return await run();
+  } finally {
+    if (had) await send(page, 'put', '/api/admin/permissions', { roles: { clerk } });
+  }
+}
+
+/** 收银员 xiaozhou 另开一个窗口：只有「餐饮点单」、没有「厨房出品」（岗位上另加了的跳过这条用例） */
+async function orderOnly(browser: Browser) {
+  const c = await pageAs(browser, 'xiaozhou');
+  const me = await getJson<{ permissions: string[] }>(c.page, '/api/auth/me');
+  if (me.permissions.includes('dining.kitchen') || !me.permissions.includes('dining.order')) {
+    await c.ctx.close();
+    test.skip(true, '演示账号 xiaozhou 拿掉收银员的「厨房出品」以后权限和预期的不一样（应该只有餐饮点单）');
+  }
+  return c;
+}
+
 /** 后台「出餐即算上菜」关着（要划菜）：已取的才能撤回；走完恢复 */
 async function withTrackServed<T>(page: Page, run: () => Promise<T>): Promise<T> {
   const was = (await getJson<{ rules: { trackServed: boolean } }>(page, '/api/admin/dining')).rules.trackServed;
@@ -584,42 +617,45 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
         await expect.poll(() => statusOf(page, k.id)).toBe('done');
         await expect(page.getByTestId('bar-list-ready')).toContainText(no);
         await expect(page.getByTestId('bar-pickups-ready')).toContainText(no);
+        await expect(page.getByTestId('bar-desk')).not.toHaveAttribute('data-busy');
         // F4：没开始过就做好的 → 回待制作
-        await page.keyboard.press('F4');
+        await stepTo(page, 'F4', k.id, 'queued');
         await expect(page.getByTestId('bar-recent')).toContainText(`${no} 撤回了一步`);
-        await expect.poll(() => statusOf(page, k.id)).toBe('queued');
         await expect(page.getByTestId('bar-list-make')).toContainText(no);
         // 空格开始做 → F4 回待制作
-        await page.keyboard.press(' ');
-        await expect.poll(() => statusOf(page, k.id)).toBe('cooking');
-        await page.keyboard.press('F4');
-        await expect.poll(() => statusOf(page, k.id)).toBe('queued');
+        await stepTo(page, ' ', k.id, 'cooking');
+        await stepTo(page, 'F4', k.id, 'queued');
         await expect(card).toContainText('待制作');
         // 空格两下（开始做、做好了）→ F4 回制作中
-        await page.keyboard.press(' ');
-        await expect.poll(() => statusOf(page, k.id)).toBe('cooking');
-        await page.keyboard.press(' ');
-        await expect.poll(() => statusOf(page, k.id)).toBe('done');
-        await page.keyboard.press('F4');
-        await expect.poll(() => statusOf(page, k.id)).toBe('cooking');
+        await stepTo(page, ' ', k.id, 'cooking');
+        await stepTo(page, ' ', k.id, 'done');
+        await stepTo(page, 'F4', k.id, 'cooking');
         await expect(card).toContainText('制作中');
         // 做好了 → 已取；在「已取」里 F4 撤回已取 → 回待取餐，叫号屏又写「请取餐」
-        await page.keyboard.press(' ');
-        await expect.poll(() => statusOf(page, k.id)).toBe('done');
-        await page.keyboard.press(' ');
-        await expect.poll(() => statusOf(page, k.id)).toBe('served');
+        await stepTo(page, ' ', k.id, 'done');
+        await stepTo(page, ' ', k.id, 'served');
         await page.getByTestId('bar-tab-served').click();
         await card.click();
         await input.focus();
-        await page.keyboard.press('F4');
-        await expect.poll(() => statusOf(page, k.id)).toBe('done');
+        await stepTo(page, 'F4', k.id, 'done');
         await expect(page.getByTestId('bar-list-ready')).toContainText(no);
         await expect(page.getByTestId('bar-pickups-ready')).toContainText(no);
-        // 连按两下 F4：只撤一步（第二下「上一笔正在提交」，或服务端按看到的状态拒绝）
+        // 连按两下 F4：只撤一步。把第一下的撤回放慢 800 毫秒（同上面连按两次回车），第二下一定落在它回来之前：
+        // 「上一笔正在提交」，只发一下（不放慢的话第一下可能已经回来、屏上成了制作中，第二下是正当的再撤一步）
+        const undos: string[] = [];
+        const slowUndo = '**/api/kitchen/items/*/undo';
+        await page.route(slowUndo, async (r) => {
+          undos.push(new URL(r.request().url()).pathname);
+          await new Promise((ok) => setTimeout(ok, 800));
+          await r.continue();
+        });
         await page.keyboard.press('F4');
         await page.keyboard.press('F4');
+        await expect(page.getByText('上一笔正在提交').first()).toBeVisible();
         await expect.poll(() => statusOf(page, k.id)).toBe('cooking');
-        await page.waitForTimeout(1500);
+        await expect(page.getByTestId('bar-desk')).not.toHaveAttribute('data-busy');
+        await page.unroute(slowUndo);
+        expect(undos).toEqual([`/api/kitchen/items/${k.id}/undo`]);
         expect(await statusOf(page, k.id)).toBe('cooking');
         await expect(page.locator('[role="dialog"]')).toHaveCount(0);
       });
@@ -629,69 +665,71 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
   });
 
   test('只有点单权限的：F5、F4 撤回开始做都不让按（不发请求），撤回已取能按；只有厨房出品的 F5 能按', async ({ page, browser }, testInfo) => {
-    test.skip(testInfo.project.name !== '门店电脑', '会下单、推进、撤回，只在门店电脑尺寸跑一次');
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、推进、撤回、临时改收银员的权限，只在门店电脑尺寸跑一次');
     test.setTimeout(150_000);
     await login(page, 'linlan');
     let ids: Awaited<ReturnType<typeof setUp>> | null = null;
     const visits: number[] = [];
     const others: { ctx: { close: () => Promise<void> } }[] = [];
     try {
-      await withTrackServed(page, async () => {
-        ids = await setUp(page);
-        const [g] = await checkin(page, ['E2E 前端线吧台撤回岗位']);
-        visits.push(g!.visitId);
-        await order(page, g!.visitId, ids.drink, DRINK.price);
-        const k = (await cupsOf(page, g!.visitId)).find((x) => x.name === DRINK.name)!;
-        const no = await lastPickup(page, g!.visitId);
+      await withTrackServed(page, () =>
+        withoutClerkKitchen(page, async () => {
+          ids = await setUp(page);
+          const [g] = await checkin(page, ['E2E 前端线吧台撤回岗位']);
+          visits.push(g!.visitId);
+          await order(page, g!.visitId, ids.drink, DRINK.price);
+          const k = (await cupsOf(page, g!.visitId)).find((x) => x.name === DRINK.name)!;
+          const no = await lastPickup(page, g!.visitId);
 
-        // 收银员 xiaozhou（只有「餐饮点单」）
-        const c = await pageAs(browser, 'xiaozhou');
-        others.push(c);
-        const posts: string[] = [];
-        c.page.on('request', (r) => {
-          if (r.method() === 'POST' && r.url().includes('/api/kitchen/')) posts.push(new URL(r.url()).pathname);
-        });
-        await c.page.goto(NEW_URL);
-        const card = c.page.getByTestId(`bar-ticket-${no}`);
-        await expect(card).toBeVisible();
-        await expect(card.getByTestId('bar-act-card-F5')).toHaveAttribute('aria-disabled', 'true');
-        await card.click();
-        await c.page.getByTestId('bar-input').focus();
-        await c.page.keyboard.press('F5');
-        await expect(c.page.getByText('开始做、做好了要「厨房出品」权限').first()).toBeVisible();
-        // 开始做了（店主在接口上按）：F4 撤回开始做不让按
-        await send(page, 'post', `/api/kitchen/items/${k.id}/start`, { from: 'queued' });
-        await expect(card).toContainText('制作中');
-        await expect(card.getByTestId('bar-act-card-F4')).toHaveAttribute('aria-disabled', 'true');
-        await c.page.keyboard.press('F4');
-        await expect(c.page.getByText('撤回开始做、做好了要「厨房出品」权限').first()).toBeVisible();
-        expect(await statusOf(page, k.id)).toBe('cooking');
-        expect(posts, '不能按的不发请求').toEqual([]);
-        // 做好了、取走了：撤回已取能按（回待取餐）
-        await send(page, 'post', `/api/kitchen/items/${k.id}/done`, { from: 'cooking' });
-        await send(page, 'post', `/api/kitchen/items/${k.id}/serve`, { from: 'done' });
-        await c.page.getByTestId('bar-tab-served').click();
-        await expect(card).toBeVisible();
-        await card.click();
-        await c.page.getByTestId('bar-input').focus();
-        await c.page.keyboard.press('F4');
-        await expect.poll(() => statusOf(page, k.id)).toBe('done');
-        await expect(c.page.getByTestId('bar-recent')).toContainText(`${no} 撤回了一步`);
-        expect(posts).toEqual([`/api/kitchen/items/${k.id}/undo`]);
+          // 收银员 xiaozhou：收银员默认也有厨房出品，这条用例临时拿掉，只剩「餐饮点单」
+          const c = await orderOnly(browser);
+          others.push(c);
+          const posts: string[] = [];
+          c.page.on('request', (r) => {
+            if (r.method() === 'POST' && r.url().includes('/api/kitchen/')) posts.push(new URL(r.url()).pathname);
+          });
+          await c.page.goto(NEW_URL);
+          const card = c.page.getByTestId(`bar-ticket-${no}`);
+          await expect(card).toBeVisible();
+          await expect(card.getByTestId('bar-act-card-F5')).toHaveAttribute('aria-disabled', 'true');
+          await card.click();
+          await c.page.getByTestId('bar-input').focus();
+          await c.page.keyboard.press('F5');
+          await expect(c.page.getByText('开始做、做好了要「厨房出品」权限').first()).toBeVisible();
+          // 开始做了（店主在接口上按）：F4 撤回开始做不让按
+          await send(page, 'post', `/api/kitchen/items/${k.id}/start`, { from: 'queued' });
+          await expect(card).toContainText('制作中');
+          await expect(card.getByTestId('bar-act-card-F4')).toHaveAttribute('aria-disabled', 'true');
+          await c.page.keyboard.press('F4');
+          await expect(c.page.getByText('撤回开始做、做好了要「厨房出品」权限').first()).toBeVisible();
+          expect(await statusOf(page, k.id)).toBe('cooking');
+          expect(posts, '不能按的不发请求').toEqual([]);
+          // 做好了、取走了：撤回已取能按（回待取餐）
+          await send(page, 'post', `/api/kitchen/items/${k.id}/done`, { from: 'cooking' });
+          await send(page, 'post', `/api/kitchen/items/${k.id}/serve`, { from: 'done' });
+          await c.page.getByTestId('bar-tab-served').click();
+          await expect(card).toBeVisible();
+          await card.click();
+          await c.page.getByTestId('bar-input').focus();
+          await c.page.keyboard.press('F4');
+          await expect.poll(() => statusOf(page, k.id)).toBe('done');
+          await expect(c.page.getByTestId('bar-recent')).toContainText(`${no} 撤回了一步`);
+          expect(posts).toEqual([`/api/kitchen/items/${k.id}/undo`]);
 
-        // 只有厨房出品（lixiao）：另一杯 F5 直接做好
-        await order(page, g!.visitId, ids.drink, DRINK.price);
-        const k2 = (await cupsOf(page, g!.visitId)).find((x) => x.name === DRINK.name && x.id !== k.id)!;
-        const no2 = await lastPickup(page, g!.visitId);
-        const l = await pageAs(browser, 'lixiao');
-        others.push(l);
-        await l.page.goto(NEW_URL);
-        await l.page.getByTestId(`bar-ticket-${no2}`).click();
-        await l.page.getByTestId('bar-input').focus();
-        await l.page.keyboard.press('F5');
-        await expect.poll(() => statusOf(page, k2.id)).toBe('done');
-        await expect(l.page.getByTestId('bar-list-ready')).toContainText(no2);
-      });
+          // 只有厨房出品（lixiao）：另一杯 F5 直接做好
+          await order(page, g!.visitId, ids.drink, DRINK.price);
+          const k2 = (await cupsOf(page, g!.visitId)).find((x) => x.name === DRINK.name && x.id !== k.id)!;
+          const no2 = await lastPickup(page, g!.visitId);
+          const l = await pageAs(browser, 'lixiao');
+          others.push(l);
+          await l.page.goto(NEW_URL);
+          await l.page.getByTestId(`bar-ticket-${no2}`).click();
+          await l.page.getByTestId('bar-input').focus();
+          await l.page.keyboard.press('F5');
+          await expect.poll(() => statusOf(page, k2.id)).toBe('done');
+          await expect(l.page.getByTestId('bar-list-ready')).toContainText(no2);
+        }),
+      );
     } finally {
       for (const o of others) await o.ctx.close();
       await tearDown(page, visits, ids);
@@ -727,14 +765,11 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
       // 空格开始做 → 空格做好了（随套餐上、不叫号）→ F4 撤回到制作中
       await part.click();
       await page.getByTestId('bar-input').focus();
-      await page.keyboard.press(' ');
-      await expect.poll(() => partStatus(page, drinkPart.id)).toBe('cooking');
+      await stepTo(page, ' ', drinkPart.id, 'cooking', partStatus);
       await expect(part).toContainText('制作中');
-      await page.keyboard.press(' ');
-      await expect.poll(() => partStatus(page, drinkPart.id)).toBe('done');
+      await stepTo(page, ' ', drinkPart.id, 'done', partStatus);
       await expect(page.getByTestId('bar-list-ready').getByTestId(`bar-part-${drinkPart.id}`)).toContainText('随套餐上');
-      await page.keyboard.press('F4');
-      await expect.poll(() => partStatus(page, drinkPart.id)).toBe('cooking');
+      await stepTo(page, 'F4', drinkPart.id, 'cooking', partStatus);
       // 子项单不打杯贴、不单独撤
       await page.keyboard.press('F7');
       await expect(page.getByText('子项单不打杯贴').first()).toBeVisible();
@@ -751,13 +786,15 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
       await send(page, 'post', `/api/kitchen/parts/${ricePart.id}/done`, { from: 'cooking' });
       await expect(tickets).toContainText('已出餐', { timeout: 15_000 });
 
-      // 只有点单权限的：子项单的按钮灰着（接口只给厨房出品）
-      const c = await pageAs(browser, 'xiaozhou');
-      others.push(c);
-      await c.page.goto(NEW_URL);
-      await c.page.getByTestId('bar-outlet-water').click();
-      await expect(c.page.getByTestId(`bar-part-${drinkPart.id}`).getByTestId('bar-act-card-F4')).toHaveAttribute('aria-disabled', 'true');
-      await expect(c.page.getByTestId(`bar-part-${drinkPart.id}`).getByTestId('bar-act-card-空格')).toHaveAttribute('aria-disabled', 'true');
+      // 只有点单权限的（收银员默认也有厨房出品，临时拿掉）：子项单的按钮灰着（接口只给厨房出品）
+      await withoutClerkKitchen(page, async () => {
+        const c = await orderOnly(browser);
+        others.push(c);
+        await c.page.goto(NEW_URL);
+        await c.page.getByTestId('bar-outlet-water').click();
+        await expect(c.page.getByTestId(`bar-part-${drinkPart.id}`).getByTestId('bar-act-card-F4')).toHaveAttribute('aria-disabled', 'true');
+        await expect(c.page.getByTestId(`bar-part-${drinkPart.id}`).getByTestId('bar-act-card-空格')).toHaveAttribute('aria-disabled', 'true');
+      });
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     } finally {
       for (const o of others) await o.ctx.close();
