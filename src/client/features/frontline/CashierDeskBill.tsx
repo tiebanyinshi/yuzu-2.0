@@ -9,7 +9,7 @@ import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutDetail, ty
 import type { CheckoutCouponOption } from '@shared/coupons';
 import { backfillText } from '@shared/backfill';
 import { KITCHEN_STATUS_LABELS } from '@shared/dining';
-import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail } from '@shared/frontdesk';
+import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail, type VisitHistoryEvent } from '@shared/frontdesk';
 import { sortedVisitIds } from '@shared/grants';
 import { rateLabel } from '@shared/line-discount';
 import { maskPhone } from '@shared/labels';
@@ -28,12 +28,13 @@ import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
 import { BackfillNotice, type useBackfill } from '../frontdesk/backfill';
 import { LineOpStrip, type LineOp } from './CashierLineOps';
-import { giftOriginText, TICKET_LINE, TRAIL_LABELS, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import { giftOriginText, TICKET_LINE, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
 import { BillPerks } from '../frontdesk/desk';
 import { CashierDeskNotices } from './CashierDeskNotices';
 import { MemberPayStrip, useMateStream, type MateStream } from './CashierDeskMates';
 import { BillLockStrip } from './cashierDeskBillLock';
+import { CashierTrail, type ReduceDraft } from './cashierDeskAdjust';
 import { openPrepayReceipt } from './cashierDeskPrepay';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
@@ -67,6 +68,8 @@ export function CashierDeskBill({
   lookup,
   lookupInfo,
   trail,
+  me,
+  undo,
   supplement,
   setSupplement,
   paying,
@@ -139,6 +142,9 @@ export function CashierDeskBill({
   lookup: string | null;
   lookupInfo: LookupInfo;
   trail: VisitDetail['history'];
+  /** 操作记录里的撤销（8.3.30 I17）：我是谁、点了哪一条 */
+  me: number;
+  undo: (u: NonNullable<VisitHistoryEvent['undo']>, text: string) => void;
   supplement: null | 'add' | 'buy';
   setSupplement: (x: null | 'add' | 'buy') => void;
   paying: boolean;
@@ -173,7 +179,8 @@ export function CashierDeskBill({
   /** 单项操作数字键「等一下再选」用页面的那一个（读卡器在打时页面能作废，见 LineOpStrip 的 picker） */
   linePick: DeferredPick;
   activeReduce: StagedReduce | null;
-  setReduce: (x: StagedReduce | null) => void;
+  /** 记一条整单调整（要授权）；null = 撤销现在这一条（8.3.30） */
+  setReduce: (x: ReduceDraft | null) => void;
   autoDiscount: MemberDiscountOption | null;
   countCard: CountCardPick;
   setCardUses: (x: { key: string; uses: Record<number, number> }) => void;
@@ -379,29 +386,7 @@ export function CashierDeskBill({
       ) : visit.isError && !v ? (
         <LoadFailed title="这张手牌的账单没有取回来" onRetry={() => void visit.refetch()} />
       ) : !v ? null : tab === 'trail' ? (
-        <div className="flex min-h-0 flex-1 flex-col" data-testid="bill-trail">
-          <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-5 py-2.5 text-[12.5px] text-ink-3">
-            <span className="font-semibold text-ink-2">
-              手牌 <span className="num">{v.tag.code}</span> 这一单的操作记录，最新的在上面
-            </span>
-            <span className="ml-auto">
-              <Kbd>Esc</Kbd> 回到明细
-            </span>
-          </div>
-          <ul className="min-h-0 flex-1 overflow-y-auto">
-            {trail.map((h, i) => (
-              <li key={i} className="flex items-baseline gap-3 border-b border-line px-5 py-2.5 text-[13.5px]">
-                <span className="num w-[48px] shrink-0 text-[12.5px] text-ink-3">{formatTime(h.at)}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="font-semibold">{TRAIL_LABELS[h.kind] ?? '操作'}</span> · {h.text}
-                </span>
-                <span className="shrink-0 text-[12px] text-ink-3">{h.operatorName}</span>
-              </li>
-            ))}
-            {trail.length === 0 && <li className="px-5 py-10 text-center text-[13px] text-ink-3">这一单还没有操作。加单、退项、打折每一步都会记在这里。</li>}
-          </ul>
-          <p className="shrink-0 border-t border-line px-5 py-2 text-[12px] text-ink-3">要撤掉某一步：赠送、打折、改价在明细行上按 → 选「恢复原价」；退掉的项目敲 /bd（补单）重新补。</p>
-        </div>
+        <CashierTrail v={v} trail={trail} me={me} canCorrect={can('frontdesk.correct')} onUndo={undo} />
       ) : supplement && open ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <AddItemsDialog
@@ -669,7 +654,7 @@ export function CashierDeskBill({
               {activeReduce && (
                 <div className="mt-1 flex items-center gap-3 text-[13.5px]">
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">整单减免</span> · {activeReduce.reason} <span className="text-[12px] text-ink-3">收款时要经理授权</span>
+                    <span className="font-semibold">整单减免</span> · {activeReduce.reason} <span className="text-[12px] text-ink-3">{activeReduce.approverName}已授权，收款时自动带上</span>
                   </span>
                   <Money cents={-activeReduce.amount} signed className="font-semibold" />
                   <Button variant="secondary" size="sm" onClick={() => setReduce(null)} disabled={paying}>

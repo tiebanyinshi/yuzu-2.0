@@ -983,10 +983,14 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       revokedAt: string | null;
       revokedByName: string | null;
       revokeReason: string | null;
+      lineId: number;
+      staffId: number;
+      status: 'active' | 'revoked';
+      tier: string;
     }[]
   >`
     SELECT d.created_at, l.name, d.list_amount, d.final_amount, d.rate, s.display_name AS by_name, a.display_name AS approved_by_name,
-           d.revoked_at, r.display_name AS revoked_by_name, d.revoke_reason
+           d.revoked_at, r.display_name AS revoked_by_name, d.revoke_reason, d.line_id, d.staff_id, d.status, d.tier
     FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id JOIN staff s ON s.id = d.staff_id
     LEFT JOIN staff a ON a.id = d.approved_by LEFT JOIN staff r ON r.id = d.revoked_by
     WHERE d.bill_id = ${v.billId} ORDER BY d.id`;
@@ -997,6 +1001,17 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       kind: 'discount',
       text: `单项打折 ${d.name}（${how}，${formatYuan(Number(d.listAmount))} → ${formatYuan(Number(d.finalAmount))}${d.approvedByName ? `，${d.approvedByName}授权` : ''}）`,
       operatorName: d.byName,
+      // 8.3.30 I17：结账前本人能在操作记录里撤（按明细撤下折扣）；系统自动打的（含餐、首杯赠）不在这里撤
+      undo:
+        d.tier === 'auto'
+          ? undefined
+          : {
+              target: 'line_discount',
+              id: Number(d.lineId),
+              operatorId: Number(d.staffId),
+              revocable: d.status === 'active' && v.status === 'open',
+              why: d.status !== 'active' ? '已撤下' : v.status !== 'open' ? '已结账，要改走反结账或退款单' : '',
+            },
     });
     if (d.revokedAt) history.push({ at: d.revokedAt, kind: 'discount', text: `撤下 ${d.name} 的单项折扣（${d.revokeReason}）`, operatorName: d.revokedByName ?? '' });
   }
@@ -1180,10 +1195,12 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
   if (row.opType === 'line_discount') return { found: true as const, type: 'line_discount' as const, visit: await getVisit(db, row.refId, timezone) };
   // 锁牌外出（8.2.7）：锁、解锁的编号记在那次来访上
   // 结账锁单、解锁（8.3.27）：编号记在一起锁的第一张来访上
-  if (row.opType === 'tag_away_lock' || row.opType === 'tag_away_unlock' || row.opType === 'meal_entry' || row.opType === 'bill_lock' || row.opType === 'bill_unlock') {
+  // 整单调整、撤销（8.3.30）：编号记在挂的那张来访上
+  const onVisit = ['tag_away_lock', 'tag_away_unlock', 'meal_entry', 'bill_lock', 'bill_unlock', 'bill_adjustment', 'bill_adjustment_revoke'] as const;
+  if ((onVisit as readonly string[]).includes(row.opType)) {
     return {
       found: true as const,
-      type: row.opType as 'tag_away_lock' | 'tag_away_unlock' | 'meal_entry' | 'bill_lock' | 'bill_unlock',
+      type: row.opType as (typeof onVisit)[number],
       visit: await getVisit(db, row.refId, timezone),
     };
   }

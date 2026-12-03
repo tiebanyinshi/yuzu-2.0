@@ -415,10 +415,33 @@ export interface GroupMate {
 
 export interface VisitHistoryEvent {
   at: string;
-  /** 8.3.27 加 refund（退款单）、request（收银申请）、lock（锁牌外出、结账锁单） */
-  kind: 'checkin' | 'swap' | 'join' | 'leave' | 'post' | 'void' | 'close' | 'ticket' | 'reopen' | 'incident' | 'discount' | 'deposit' | 'guest' | 'refund' | 'request' | 'lock';
+  /** 8.3.27 加 refund（退款单）、request（收银申请）、lock（锁牌外出、结账锁单）；8.3.30 加 adjust（整单调整） */
+  kind: 'checkin' | 'swap' | 'join' | 'leave' | 'post' | 'void' | 'close' | 'ticket' | 'reopen' | 'incident' | 'discount' | 'deposit' | 'guest' | 'refund' | 'request' | 'lock' | 'adjust';
   text: string;
   operatorName: string;
+  /**
+   * 能在操作记录里点「撤销」的（8.3.30 I17）：单项打折（按明细撤）、整单调整（按这一条撤）。
+   * revocable 只看状态（还有效、账单没结）；是不是本人由页面按 operatorId 判断，服务端撤销时再核对（本人或有更正权限的人）
+   */
+  undo?: { target: 'line_discount' | 'bill_adjustment'; id: number; operatorId: number; revocable: boolean; why: string };
+}
+
+/** 整单调整（8.3.30 I17，docs/CASHIER_V8326.md 第 13 节）：结账前的整单打折、整单减免（含抹零），记的时候已经授权；金额单位分 */
+export interface BillAdjustmentView {
+  id: number;
+  /** 一起结的几张手牌（来访编号升序）；结账时要结的必须正好是这几张 */
+  visitIds: number[];
+  kind: 'bill_discount' | 'bill_waiver';
+  /** 整单打折：收原价的万分之几（9000 = 九折） */
+  rateBp: number | null;
+  /** 记的时候的应收（已扣单项打折） */
+  base: number;
+  amount: number;
+  reason: string;
+  operatorId: number;
+  operatorName: string;
+  approverName: string;
+  createdAt: string;
 }
 
 /**
@@ -526,7 +549,9 @@ export type FrontdeskOpLookup =
         | 'tag_away_unlock'
         | 'meal_entry'
         | 'bill_lock'
-        | 'bill_unlock';
+        | 'bill_unlock'
+        | 'bill_adjustment'
+        | 'bill_adjustment_revoke';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

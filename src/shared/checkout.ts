@@ -8,7 +8,7 @@
 import { parseYuan } from './money';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from './labels';
 import type { BackfillMark } from './backfill';
-import { normalizeTagCode, type TagZone } from './frontdesk';
+import { normalizeTagCode, type BillAdjustmentView, type TagZone } from './frontdesk';
 import type { SpendQuota } from './spend-quota';
 
 export const TICKET_SEGMENT_MS = 12 * 3_600_000;
@@ -310,6 +310,11 @@ export interface CheckoutPreview {
    * 升级前的服务端没有这一项（按 0）
    */
   lineDiscountAmount?: number;
+  /**
+   * 与这几张手牌有交叉的有效整单调整（8.3.30 I17）：覆盖的正好是这几张的那一条，收款时自动带成一笔「优惠」（已授权）；
+   * 覆盖的不一样的要先撤销才能结账。升级前的服务端没有这一项（按空）
+   */
+  billAdjustments?: BillAdjustmentView[];
   /**
    * 这几张手牌上押着的押金（8.2.1）：结账时一起退掉（会员储值扣的退回原卡，其余按原方式退）；
    * 页面按现金类押金先填好同样方式的收款（抵扣），members 的余额已经算上了储值押金退回的钱

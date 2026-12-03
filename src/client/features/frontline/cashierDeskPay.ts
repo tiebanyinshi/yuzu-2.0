@@ -90,7 +90,7 @@ export function seedPresets(
     out.push([method, amount, patch]);
     left -= amount;
   };
-  if (reduce) take('discount', reduce.amount, { reason: reduce.reason });
+  if (reduce) take('discount', reduce.amount, { reason: reduce.reason, adjustmentId: reduce.adjustmentId });
   if (perkCoupon && !reduce) take('store_coupon', perkCoupon.amount, { coupon: perkCoupon });
   for (const c of coupons) {
     const amount = Math.min(c.amount, left);

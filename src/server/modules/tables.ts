@@ -795,9 +795,13 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     }
     const paid = assertSettled(input.payments, total);
     // 优惠 / 免单：核销值班经理及以上的当场授权（这几桌、这个金额）
-    const discount = discounts[0]
-      ? await consumeDiscountGrant(tx, { grantId: discounts[0].grantId, actor: ctx.actor, visitIds: [], tableSessionIds: ids, amount: discounts[0].amount, usedRef: `checkout:${key}` })
-      : null;
+    const d0 = discounts[0];
+    // 整单调整（8.3.30）只挂在手牌上，桌台结账照旧当场授权
+    if (d0 && !d0.grantId) throw badRequest('桌台结账的优惠 / 免单要当场授权');
+    const discount =
+      d0 && d0.grantId
+        ? { ...(await consumeDiscountGrant(tx, { grantId: d0.grantId, actor: ctx.actor, visitIds: [], tableSessionIds: ids, amount: d0.amount, usedRef: `checkout:${key}` })), grantId: d0.grantId }
+        : null;
     const date = await businessDate(tx, deps, at);
     const checkoutNo = await nextDocNo(tx, 'checkout', 'JZ', date);
     const [c] = await tx<{ id: number }[]>`

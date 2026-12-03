@@ -73,6 +73,7 @@ import { assertNotVerified, lockVerificationForUse, markVerificationUsed, releas
 import { otaPrepaidHints } from '../ota';
 import { currentStoreId } from '../../lib/store-context';
 import { lineDiscountsOf } from './line-discount-read';
+import { activeAdjustmentsOf, markAdjustmentApplied, takeAdjustment } from './bill-adjustments';
 import { depositsOf } from './tag-deposit-read';
 import { settleDepositsAtCheckout } from './tag-deposits';
 import { releaseAwayLocksAtCheckout } from './away-lock';
@@ -114,12 +115,18 @@ const CouponPayment = z.object({
   /** 平台验券（8.0.21）：验过的那一次；入账时核对平台、券码、金额 = 面值。不带时不进入请求摘要 */
   verificationId: z.number().int().positive().optional(),
 });
-/** 优惠 / 免单：值班经理及以上当场授权（授权编号）；原因随授权填写 */
-const DiscountPayment = z.object({
-  method: z.literal('discount'),
-  amount: positiveCents('优惠金额'),
-  grantId: z.uuid('优惠 / 免单需要值班经理、店总或店主当场授权'),
-});
+/**
+ * 优惠 / 免单：值班经理及以上当场授权（授权编号）；原因随授权填写。
+ * 8.3.30（I17）：结账前记好的整单调整带 adjustmentId（记的时候已经授权，这里不再要授权编号），两样只能带一样
+ */
+const DiscountPayment = z
+  .object({
+    method: z.literal('discount'),
+    amount: positiveCents('优惠金额'),
+    grantId: z.uuid('优惠 / 免单需要值班经理、店总或店主当场授权').optional(),
+    adjustmentId: z.number().int().positive().optional(),
+  })
+  .refine((p) => (p.grantId === undefined) !== (p.adjustmentId === undefined), '优惠 / 免单需要值班经理、店总或店主当场授权');
 /** 券抵扣（v0.7.20）：会员的券或无记名券的券码；amount 是员工确认时看到的抵扣，与服务端此刻算的不一致时拒绝 */
 const StoreCouponPayment = z.object({
   method: z.literal('store_coupon'),
@@ -391,6 +398,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       visits,
       totalAmount: visits.reduce((s, v) => s + v.amount, 0),
       lineDiscountAmount: lineDiscounts.total,
+      billAdjustments: await activeAdjustmentsOf(tx, ids),
       deposits,
       members,
       storeCoupons,
@@ -494,7 +502,7 @@ export async function recordCheckoutPayments(
     checkoutId: number;
     checkoutNo: string;
     payments: CheckoutPaymentInput[];
-    discount: { reason: string; approverId: number } | null;
+    discount: { reason: string; approverId: number; grantId: string } | null;
     /** 储值消费单备注里的手牌号；桌台结账时为桌号（tables） */
     tagCodes: string[];
     tables?: string[];
@@ -660,7 +668,7 @@ export async function recordCheckoutPayments(
   if (a.discount && discounts[0]) {
     await tx`
       INSERT INTO checkout_payments (checkout_id, method, amount, ref, approved_by, grant_id)
-      VALUES (${a.checkoutId}, 'discount', ${discounts[0].amount}, ${a.discount.reason}, ${a.discount.approverId}, ${discounts[0].grantId})`;
+      VALUES (${a.checkoutId}, 'discount', ${discounts[0].amount}, ${a.discount.reason}, ${a.discount.approverId}, ${a.discount.grantId})`;
   }
 }
 
@@ -784,8 +792,15 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     }
     const paid = assertSettled(input.payments, total - lineDiscount.total) + lineDiscount.total;
 
-    // 优惠 / 免单：核销值班经理及以上的当场授权（这几张手牌、这个金额；业务回滚时核销一起回滚）
-    const discount = discounts[0] ? await consumeDiscountGrant(tx, { grantId: discounts[0].grantId, actor: ctx.actor, visitIds: ids, amount: discounts[0].amount, usedRef: `checkout:${key}` }) : null;
+    // 优惠 / 免单：核销值班经理及以上的当场授权（这几张手牌、这个金额；业务回滚时核销一起回滚）；
+    // 8.3.30 结账前记好的整单调整（记的时候已授权）：与这几张有交叉的有效调整必须正好是带的那一条，结账单建好后记上结账单
+    const d0 = discounts[0];
+    const adjustment = await takeAdjustment(tx, { visitIds: ids, adjustmentId: d0?.adjustmentId ?? null, amount: d0?.amount ?? null });
+    const discount = adjustment
+      ? { approverId: adjustment.approverId, approverName: adjustment.approverName, reason: adjustment.reason, grantId: adjustment.grantId }
+      : d0?.grantId
+        ? { ...(await consumeDiscountGrant(tx, { grantId: d0.grantId, actor: ctx.actor, visitIds: ids, amount: d0.amount, usedRef: `checkout:${key}` })), grantId: d0.grantId }
+        : null;
 
     const checkoutNo = await nextDocNo(tx, 'checkout', 'JZ', date);
     const [c] = await tx<{ id: number }[]>`
@@ -793,6 +808,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       VALUES (${checkoutNo}, ${key}, ${total}, ${paid}, ${input.note}, ${date}, ${ctx.actor.id}, ${at}, ${shiftId})
       RETURNING id`;
     const checkoutId = c!.id;
+    if (adjustment) await markAdjustmentApplied(tx, adjustment.adjustmentId, checkoutId);
 
     // 门票作为明细挂到账单（免票不挂），与本次结账共用操作编号
     for (const r of priced) {

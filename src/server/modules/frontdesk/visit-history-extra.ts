@@ -1,7 +1,7 @@
 // 收银台「操作记录」补齐（8.3.27，店主 2026-12-03《发卡台与收银台优化 PRD》I03；docs/CASHIER_V8326.md 第 7 节）：
 // 原来手牌的经办记录只有开牌、换牌、挂账、作废、打折、押金、改票种、结账与反结账、异常处置、改类别，
 // 这里补上：这张手牌结账单的退款单（开、作废）、收银申请（退款 / 反结账的申请与处理结果）、锁牌外出与解锁、结账锁单与解锁。
-// 只读：都从原表现查（退款单、收银申请、锁牌记录、审计），不另存。
+// 只读：都从原表现查（退款单、收银申请、锁牌记录、审计），不另存。8.3.30 加整单调整（visit_bill_adjustments，能撤的带 undo）。
 
 import { AWAY_LOCK_REASON } from '@shared/away-lock';
 import { CASHIER_REQUEST_KIND_LABELS, CASHIER_REQUEST_STATUS_LABELS, type CashierRequestKind, type CashierRequestStatus } from '@shared/cashier-v8230';
@@ -106,6 +106,44 @@ export async function extraHistory(db: Db, visitId: number, billId: number, time
   for (const b of billLocks) {
     const locked = b.action === 'frontdesk_bill_locked';
     out.push({ at: b.createdAt, kind: 'lock', text: `${locked ? '结账锁单' : '结账解锁'}${b.reason ? `（${b.reason}）` : ''}`, operatorName: b.operatorName });
+  }
+  // 8.3.30 I17：整单调整（记、撤销；挂在一起结的几张里最小的那张上，几张都看得到）
+  const adjustments = await db<
+    {
+      id: number;
+      kind: 'bill_discount' | 'bill_waiver';
+      amountCents: number;
+      reason: string;
+      status: 'active' | 'revoked' | 'applied';
+      operatorId: number;
+      createdAt: string;
+      operatorName: string;
+      approverName: string;
+      revokedAt: string | null;
+      revokedByName: string | null;
+      revokeReason: string | null;
+    }[]
+  >`
+    SELECT a.id, a.kind, a.amount_cents, a.reason, a.status, a.operator_id, a.created_at, o.display_name AS operator_name, p.display_name AS approver_name,
+           a.revoked_at, r.display_name AS revoked_by_name, a.revoke_reason
+    FROM visit_bill_adjustments a JOIN staff o ON o.id = a.operator_id JOIN staff p ON p.id = a.approved_by LEFT JOIN staff r ON r.id = a.revoked_by
+    WHERE a.visit_ids @> ARRAY[${visitId}]::bigint[] ORDER BY a.id`;
+  for (const a of adjustments) {
+    const what = a.kind === 'bill_discount' ? '整单打折' : '整单减免';
+    out.push({
+      at: a.createdAt,
+      kind: 'adjust',
+      text: `${what} ${formatYuan(Number(a.amountCents))}（${a.reason}，${a.approverName}授权）`,
+      operatorName: a.operatorName,
+      undo: {
+        target: 'bill_adjustment',
+        id: Number(a.id),
+        operatorId: Number(a.operatorId),
+        revocable: a.status === 'active',
+        why: a.status === 'applied' ? '已结账，要改走反结账或退款单' : a.status === 'revoked' ? '已撤销' : '',
+      },
+    });
+    if (a.revokedAt) out.push({ at: a.revokedAt, kind: 'adjust', text: `撤销${what} ${formatYuan(Number(a.amountCents))}（${a.revokeReason}）`, operatorName: a.revokedByName ?? '' });
   }
   return out;
 }

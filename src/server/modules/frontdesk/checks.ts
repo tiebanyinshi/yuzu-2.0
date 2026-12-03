@@ -83,9 +83,13 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
   const discountDiff = await db<{ checkoutNo: string }[]>`
     SELECT c.checkout_no FROM checkout_payments p JOIN checkouts c ON c.id = p.checkout_id
     LEFT JOIN auth_grants g ON g.id = p.grant_id
+    -- 8.3.30 结账前记好的整单调整：授权在记调整时核销（用途记成那一条的操作编号、申请人是记的人），调整记上了这张结账单
+    LEFT JOIN visit_bill_adjustments a ON a.grant_id = p.grant_id AND a.checkout_id = c.id AND a.status = 'applied'
     WHERE p.method = 'discount'
-      AND (g.id IS NULL OR g.purpose <> 'checkout_discount' OR g.used_ref IS DISTINCT FROM 'checkout:' || c.client_key
-           OR g.approved_by <> p.approved_by OR g.requested_by <> c.operator_id OR (g.scope->>'amount')::bigint <> p.amount
+      AND (g.id IS NULL OR g.purpose <> 'checkout_discount'
+           OR g.used_ref IS DISTINCT FROM (CASE WHEN a.id IS NULL THEN 'checkout:' || c.client_key ELSE 'adjustment:' || a.client_key END)
+           OR g.approved_by <> p.approved_by OR g.requested_by <> coalesce(a.operator_id, c.operator_id) OR (g.scope->>'amount')::bigint <> p.amount
+           OR (a.id IS NOT NULL AND a.amount_cents <> p.amount)
            OR char_length(btrim(p.ref)) < 2)`;
   const [discounts] = await db<{ n: number; amount: number }[]>`
     SELECT count(*)::int AS n, coalesce(sum(amount), 0) AS amount FROM checkout_payments WHERE method = 'discount'`;
