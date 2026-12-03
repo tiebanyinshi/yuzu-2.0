@@ -7,8 +7,7 @@ import { formatYuan } from '@shared/money';
 import { cn, formatDateTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
-import { minutesLabel } from '../dining/TableReminders';
-import { guestOf, LINE_TONE_TEXT, mainTagOf, PAY_MODE_TEXT, payModeOf, TILE_META, waitedMinutes, type LineTone, type Tile, type TileState, type ZoneStats } from './tableDeskModel';
+import { guestOf, LINE_TONE_TEXT, mainTagOf, minutesLabel, PAY_MODE_TEXT, payModeOf, TILE_META, waitedMinutes, type LineTone, type Tile, type TileState, type ZoneStats } from './tableDeskModel';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
 /** 矮屏（1280×720 这种）把长句藏起来，给菜的明细留地方 */
@@ -97,13 +96,21 @@ export function TableTile({
   );
 }
 
-/** 分区标题：几桌在用、几人、待上几份、消费，以及这一区怎么结账 */
+/** 分区标题：几桌在用、几人、待上几份、消费，空闲、待清台、维修各几桌（8.3.25 照旧版分区卡片），以及这一区怎么结账 */
 export function ZoneHead({ label, area, stats }: { label: string; area: string; stats: ZoneStats }) {
   return (
     <h3 className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[14px] font-bold" data-testid={`tables-zone-head-${label}`}>
       {label}
       <span className="text-[12.5px] font-normal text-ink-2">
-        {stats.busy ? `${stats.busy} 桌在用 · ${stats.guests} 人 · 待上 ${stats.pending} 份 · 消费 ${formatYuan(stats.amount)}` : '都空着'} · {PAY_MODE_TEXT[payModeOf(area)]}
+        {[
+          stats.busy ? `${stats.busy} 桌在用 · ${stats.guests} 人 · 待上 ${stats.pending} 份 · 消费 ${formatYuan(stats.amount)}` : '',
+          stats.free ? `空闲 ${stats.free}` : '',
+          stats.dirty ? `待清台 ${stats.dirty}` : '',
+          stats.fix ? `维修 ${stats.fix}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || '都空着'}{' '}
+        · {PAY_MODE_TEXT[payModeOf(area)]}
       </span>
     </h3>
   );
@@ -209,8 +216,9 @@ export function DetailBox({
         {info}
       </p>
       {note}
+      {/* grid-cols-1（一列 minmax(0, 1fr)）：长菜名截断，不把右栏撑宽（商米 V3 上原来横向溢出，8.3.25 三台目标设备核出来的） */}
       {lines && (
-        <div className="mt-2 grid max-h-[40vh] min-h-0 gap-1 overflow-y-auto lg:max-h-none" role="listbox" aria-label="这一桌的菜" data-testid="tables-lines">
+        <div className="mt-2 grid max-h-[40vh] min-h-0 grid-cols-1 gap-1 overflow-y-auto lg:max-h-none" role="listbox" aria-label="这一桌的菜" data-testid="tables-lines">
           {lines.length === 0 && <p className="px-1 py-2 text-[12.5px] text-ink-3">{empty ?? '还没点菜，按回车加菜。'}</p>}
           {lines.map((l, i) => (
             <button
@@ -269,7 +277,7 @@ export interface WatchItem {
 export function WatchBox({ late, dirty, overdue, onGo }: { late: WatchItem[]; dirty: WatchItem[]; overdue: WatchItem[]; onGo: (tableId: number) => void }) {
   const list = (items: WatchItem[], testId: string) =>
     items.length ? (
-      <ul className="grid gap-0.5" data-testid={testId}>
+      <ul className="grid grid-cols-1 gap-0.5" data-testid={testId}>
         {items.map((x) => (
           <li key={x.tableId + x.text} className="flex items-baseline gap-2 text-[12.5px]">
             <button type="button" onClick={() => onGo(x.tableId)} className="tap relative min-w-0 flex-1 truncate text-left font-semibold hover:underline">
@@ -311,10 +319,12 @@ const RULES = [
   'F2 起菜：这一桌（含并进来的桌）等叫的菜一起起。F3 催菜：催选中的这道。F4 划菜：厨房出餐以后才能划，几份的问上了几份，一次输完。',
   'Del 退菜：照柚子选责任岗位、写原因；不超过小额上限直接退，超过的经理当场授权（经理输自己的账号密码）。按出品状态分（没出品直接撤、水吧制作中撤单）、只退其中几份、提交审批、退菜单暂未开放。没有那个出品口退菜权限的退不了。',
   'F5 人数备注：人数 → 桌台备注（暂未开放）→ 称呼、会员（只对桌台结账的桌）。F6 转台：只能转到空闲桌、结账方式要一样，原因必填（数字键选）。F7 并台：一组最多 10 桌，结账时在主台一起结。',
-  'F8 更多：结账、赠送选中的这道、拆台、撤台（还没点菜时，原因必填）、转挂账、拼台、点菜单、设为维修（原因、预计恢复时间都必填）、恢复使用、桌台历史。没有结账收款权限的「结账」是灰的。',
+  'F8 更多：结账、合并结账（敲另外几桌的桌号，一张结账单）、赠送选中的这道、这道菜的标记（等叫 / 起菜、加急、打包、整单等叫）、拆台、撤台（还没点菜时，原因必填）、转挂账、拼台、换到同桌另一张单、看小票、设为维修（原因、预计恢复时间都必填）、恢复使用、桌台历史；待清台的桌有返台补低消、结账单（补打、反结账）。没选桌时按 F8 看挂账中的单、结账记录。',
+  '结账：每桌写服务费、房费、低消；低消不够的选「补足低消」一起收，或转挂账；收款可以人民币现金、星POS、会员储值、用券（会员的券或敲券码，一单 1 张，余下的再选）；没点菜、菜都退了的能结 ¥0。组合收款、优惠、免单、扫码打开柚子的结账面板。补打结账单、反结账在页头「结账记录」。',
+  '挂账中（右栏）：转了挂账的单桌台已经空出来，只能结账、退菜、催菜、划菜、改标记；低消没够的可以返台补低消（要「返台」权限）。待清台的桌刚补了低消结账的，返台同时反结账那张结账单（还要「反结账」权限）。',
   'F9 清台：结了账的桌（待清台）收拾好清台。挂手牌的桌不等结账直接清暂未开放。',
   '读卡器刷卡等于敲了这个牌号，光标在不在输入框里都认；开台问主牌时刷卡就填进去；同一次开台再刷这一张只提示「本次已刷」；问人数、桌号、原因时刷卡不读。卡没绑手牌的到后台「手牌与前台 → 手牌池」绑定，这一次先手输牌号。',
-  '开台、清台、维修、恢复、并台、拆台、结账带操作编号：网络断了没收到结果的，右下「结果待确认」查回、按原内容重提或确认作废，处理完之前不能做别的写操作。',
+  '开台、清台、维修、恢复、并台、拆台、结账、返台带操作编号：网络断了没收到结果的，右下「结果待确认」查回、按原内容重提或确认作废，处理完之前不能做别的写操作；顶上提醒的「去处理」也回到这里。',
 ];
 
 /** 这一页的规矩：收起来，点开看 */
