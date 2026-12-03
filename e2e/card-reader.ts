@@ -1,12 +1,7 @@
 import type { Page } from '@playwright/test';
 
-/** 慢刷按读卡器的时间戳发键（同 frontline-tables），避免浏览器繁忙时把 80 毫秒拉长到识别范围外。 */
+/** 快刷和慢刷都按读卡器的时间戳发键（同 frontline-locker），避免浏览器繁忙时把按键间隔拉长到识别范围外。 */
 export async function swipe(page: Page, uid: string, gapMs = 8, first?: { gapMs: number; beforeSecondKey: () => Promise<void> }) {
-  if (!first && gapMs <= 20) {
-    await page.keyboard.type(uid, { delay: gapMs });
-    await page.keyboard.press('Enter');
-    return;
-  }
   const cdp = await page.context().newCDPSession(page);
   try {
     const t0 = Date.now() + 20;
