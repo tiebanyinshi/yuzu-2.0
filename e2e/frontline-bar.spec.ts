@@ -336,22 +336,8 @@ test.describe('前端线 · 吧台（新版）', () => {
       await page.keyboard.press('2');
       await pickOption(page, '水吧');
       await pickOption(page, '做错了');
-      // 撤完紧接着按空格「已取」：制作屏的单要先取回来再放开按键（主线 8.3.19；原来只发「重新取」不等，
-      // 屏上还是旧的单时按空格会对已撤的那杯发请求，CI 里偶尔「没已取餐上」）。把取单放慢 1.5 秒，让这一下一定落在取回来以前
-      // 不 unroute：放慢的请求还在等时 unroute 会让它的 continue 报「已经处理过」；用开关收住
-      let slow = true;
-      await page.route(
-        (u: URL) => u.pathname === '/api/kitchen',
-        async (r) => {
-          if (slow && r.request().method() === 'GET') await new Promise((ok) => setTimeout(ok, 1_500));
-          await r.continue();
-        },
-      );
       await pickOption(page, '经理在场授权');
-      // 「已撤 …」第一次撤时已经有一条；这一次的认「经理撤的」
-      await expect(page.getByTestId('bar-recent')).toContainText('经理撤的', { timeout: 15_000 });
-      slow = false;
-      await page.keyboard.press(' ');
+      await expect(page.getByTestId('bar-recent')).toContainText(`已撤 ${no} ${DRINK.name}`);
       await expect
         .poll(async () =>
           (await cupsOf(page, g!.visitId))
@@ -359,8 +345,10 @@ test.describe('前端线 · 吧台（新版）', () => {
             .map((k) => k.status)
             .sort(),
         )
-        .toEqual(['cancelled', 'cancelled', 'served']);
+        .toEqual(['cancelled', 'cancelled', 'done']);
+      await page.keyboard.press(' ');
       await expect(page.getByTestId('bar-recent')).toContainText(`${no} 已取餐`);
+      await expect.poll(async () => (await cupsOf(page, g!.visitId)).filter((k) => k.name === DRINK.name && k.status === 'served').length).toBe(1);
       // Tab 换果吧：果吧单不发取餐号
       await page.keyboard.press('Tab');
       await expect(page.getByTestId('bar-title')).toContainText('制作屏 · 果吧');

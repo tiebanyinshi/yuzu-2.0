@@ -184,13 +184,6 @@ export function useBarVoid(o: { kit: ReturnType<typeof useAsk>; say: VoidSay; bu
         return;
       }
     }
-    // 撤掉以后先把制作屏的单取回来再放开按键：只发「重新取」不等它回来，紧接着按空格「已取」会照旧的单对已撤的那杯发请求
-    // （服务端拒绝「这道菜已经退了，请刷新」；主线 8.3.19 修 CI 里吧台主流程用例的竞态）
-    try {
-      qc.setQueryData(kitchenKey, await api.get<KitchenBoard>('/api/kitchen'));
-    } catch {
-      // 取不到就照旧等屏 5 秒自己刷新
-    }
     o.setBusy(false);
     void qc.invalidateQueries({ queryKey: ['dining'] });
     void qc.invalidateQueries({ queryKey: ['frontdesk'] });
