@@ -8,23 +8,13 @@ import { ROOM_STATUS_LABELS, type RoomCard } from '@shared/room-center';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
-import { useRoomAction } from './queries';
+import { useRoomAction } from '../frontline/roomQueries';
+import { stateTargets } from '../frontline/roomDeskMerge';
 
 export interface MenuAt {
   room: RoomCard;
   x: number;
   y: number;
-}
-
-/** 右键菜单里能选的目标房态（按这间房现在的状态给）；空的说明为什么不能改 */
-export function stateTargets(room: RoomCard): { key: 'cleaned' | 'restore' | 'dirty' | 'maintenance'; label: string }[] {
-  if (room.kind === 'hotel' || room.status === 'in_use') return [];
-  const out: { key: 'cleaned' | 'restore' | 'dirty' | 'maintenance'; label: string }[] = [];
-  if (room.status === 'dirty') out.push({ key: 'cleaned', label: '空闲（清洁完成）' });
-  if (room.status === 'maintenance') out.push({ key: 'restore', label: '恢复使用（结束维修）' });
-  if (room.status === 'free' || room.status === 'booked') out.push({ key: 'dirty', label: '待清' });
-  out.push({ key: 'maintenance', label: room.status === 'maintenance' ? '改维修信息' : '维修…' });
-  return out;
 }
 
 export function RoomStateMenu({ at, onClose, onMaintenance }: { at: MenuAt; onClose: () => void; onMaintenance: (room: RoomCard) => void }) {

@@ -68,6 +68,8 @@ export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
     newAt: '/crm/new/rooms',
     orig: '/crm/room-center',
     switched: false,
+    // 8.3.22：新版认得横幅带来的房间、使用单、房间动作、房态点单（docs/FRONTLINE_ROOMS.md 第 2.10 节 R-12）
+    resumeOnNew: true,
     oldPerm: ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
   },
   // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节）；

@@ -3,9 +3,6 @@ import { parseYuan } from '@shared/money';
 import { ROOM_KIND_LABELS, type RoomKind } from '@shared/rooms';
 import { Input, MoneyInput, Select } from '../../components/ui';
 
-/** 住客的叫法：手牌上登记的会员、入住时的称呼，都没有时写手牌号 */
-export const guestOf = (s: { memberName: string | null; guestLabel: string; tagCode?: string | null }) => s.memberName ?? (s.guestLabel || (s.tagCode ? `手牌 ${s.tagCode}` : '散客'));
-
 /** 「¥288 / 晚」「¥60 / 小时」「¥98 / 段（3 小时）」 */
 export function rateText(kind: RoomKind, price: number, blockMinutes: number | null) {
   const yuan = `¥${(price / 100).toFixed(2).replace(/\.00$/, '')}`;

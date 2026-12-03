@@ -21,8 +21,8 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { Button, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
-import { clockroomKey, roomUrl } from './queries';
-import { DUAL_LABELS, foundPosted } from './RegisterDialog';
+import { clockroomKey, foundPosted, roomUrl } from '../frontline/roomQueries';
+import { DUAL_LABELS } from './RegisterDialog';
 
 /** 客人性别（店主 2026-11-26 定）：只列这位客人能做的项目（价目里限定了男宾 / 女宾的） */
 type GuestGender = '' | 'male' | 'female';

@@ -148,7 +148,7 @@ describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19
 
   it('「结果待确认」横幅：没换去原地址；换了但新版还不认得的去 -old；认得了（resumeOnNew）才去原地址', () => {
     expect(frontlineResumePath('rooms')).toBe('/crm/room-center');
-    const switched = { ...MERGE_PAGES, rooms: { ...MERGE_PAGES.rooms, switched: true } };
+    const switched = { ...MERGE_PAGES, rooms: { ...MERGE_PAGES.rooms, switched: true, resumeOnNew: false } };
     expect(frontlineResumePath('rooms', switched)).toBe('/crm/room-center-old');
     expect(frontlineResumePath('rooms', { ...switched, rooms: { ...switched.rooms, resumeOnNew: true } })).toBe('/crm/room-center');
     expect(diningResumePath('tables')).toBe('/crm/dining/tables');

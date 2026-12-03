@@ -96,6 +96,14 @@ export function FrontdeskPendingBanner() {
       navigate(`${diningResumePath('tables')}?${params}`);
       return;
     }
+    // 房态点单（回测整改 P08）到房态中心处理：打开那间房的点单面板。
+    // 8.3.22：放在客房的前面——room_order 也是 room_ 开头，原来先进了客房那一支、没带上房间（rk），到了房态认不出是哪一间
+    if (op.type === 'room_order') {
+      const m = /\/rooms\/([sr]\d+)\/orders$/.exec(op.url);
+      if (m) params.set('rk', m[1]!);
+      navigate(`${frontlineResumePath('rooms')}?${params}`);
+      return;
+    }
     // 客房的操作到房态中心处理（8.1.16 客房页并进了房态中心）：入住回到那间房的入住对话框，其余回到那张入住单
     if (isRoomOp(op.type)) {
       if (op.roomId) params.set('r', String(op.roomId));
@@ -107,13 +115,6 @@ export function FrontdeskPendingBanner() {
     if (isUsageOp(op.type) || isSpaceOp(op.type)) {
       if (op.spaceId) params.set('sp', String(op.spaceId));
       if (op.usageIds?.[0]) params.set('u', String(op.usageIds[0]));
-      navigate(`${frontlineResumePath('rooms')}?${params}`);
-      return;
-    }
-    // 房态点单（回测整改 P08）到房态中心处理：打开那间房的点单面板
-    if (op.type === 'room_order') {
-      const m = /\/rooms\/([sr]\d+)\/orders$/.exec(op.url);
-      if (m) params.set('rk', m[1]!);
       navigate(`${frontlineResumePath('rooms')}?${params}`);
       return;
     }

@@ -24,8 +24,8 @@ import { useToast } from '../../components/Toast';
 import { Button, Field, Input, MoneyInput, Notice, Segmented, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { ItemPicker } from './ItemPicker';
-import { clockroomKey, roomUrl, useRoomAction } from './queries';
-import { DUAL_LABELS, foundPosted } from './RegisterDialog';
+import { clockroomKey, foundPosted, roomUrl, useRoomAction } from '../frontline/roomQueries';
+import { DUAL_LABELS } from './RegisterDialog';
 import { RoomActionStatus } from './RoomActions';
 import { TagField } from './TagField';
 

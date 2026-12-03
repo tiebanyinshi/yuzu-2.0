@@ -25,9 +25,9 @@ import { useToast } from '../../components/Toast';
 import { Button, ConfirmCheck, Field, Input, Notice, Segmented, Skeleton } from '../../components/ui';
 import { FRONTDESK_OP_LABELS, PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { durationText, ItemPicker } from './ItemPicker';
-import { clockroomKey, roomUrl, useCheckoutPreview, useRefreshRoomCenter, useRoomAction } from './queries';
-import { DUAL_LABELS, foundPosted } from './RegisterDialog';
-import { STATUS_META } from './status';
+import { clockroomKey, foundPosted, roomUrl, useCheckoutPreview, useRefreshRoomCenter, useRoomAction } from '../frontline/roomQueries';
+import { DUAL_LABELS } from './RegisterDialog';
+import { STATUS_META } from '../frontline/roomStatus';
 
 const nameOf = (room: Pick<RoomCard, 'code' | 'name'>) => spaceLabel(room.code, room.name);
 

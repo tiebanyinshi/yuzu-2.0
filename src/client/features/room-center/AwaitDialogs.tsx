@@ -21,8 +21,8 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { Button, Field, Input, Notice, Segmented, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
-import { clockroomKey, roomUrl } from './queries';
-import { DUAL_LABELS, foundPosted } from './RegisterDialog';
+import { clockroomKey, foundPosted, roomUrl } from '../frontline/roomQueries';
+import { DUAL_LABELS } from './RegisterDialog';
 
 const dispatchable = (t: BoardTechnician) => t.active && !t.suspendedAt && (t.state === 'on' || t.state === 'rest');
 const byTechNo = (a: BoardTechnician, b: BoardTechnician) => Number(a.techNo) - Number(b.techNo) || a.techNo.localeCompare(b.techNo);

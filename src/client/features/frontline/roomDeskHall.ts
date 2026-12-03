@@ -4,7 +4,7 @@
  * 全部填完一起提交，逐行各自成单（每行一次房态登记：挂账 + 派钟 + 占床位），没成的那一行写明原因，后面的可以接着提交。
  * 操作方式照 demo：输 dt 回车，右下就地一步步问，不弹窗。
  */
-import { PRICE_TIER_LABELS, tierPrice, type PriceTier } from '@shared/catalog';
+import { tierPrice, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
@@ -14,9 +14,9 @@ import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import type { useFrontdeskOp } from '../frontdesk/pending';
-import { roomUrl } from '../room-center/queries';
+import { roomUrl } from './roomQueries';
 import type { useAsk } from './deskKit';
-import { askTag, byTechNo, canHost, cantServe, dispatchable, isDual, isServiceRoom, priceFor, rotationQueue, roomName, techLabel } from './roomDeskModel';
+import { askTag, askTier, byTechNo, canHost, cantServe, dispatchable, isDual, isServiceRoom, priceFor, rotationQueue, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';
 
 export interface HallCtx {
   kit: ReturnType<typeof useAsk>;
@@ -120,18 +120,8 @@ export async function hallOrder(c: HallCtx, preferBed: Room | null) {
     return hit;
   };
 
-  /** 双价项目、或价格不跟技师等级的多档项目：问做哪一档（照柚子大厅开单） */
-  const pickTier = async (item: ServiceItem): Promise<PriceTier | null | 'cancel'> => {
-    const byGrade = rules.tierByGrade && item.prices.length > 1 && !isDual(item);
-    if (item.prices.length < 2 || byGrade) return null;
-    const v = await kit.askFor({
-      title: `${item.name} · 哪一档`,
-      prompt: '回车用第一档',
-      options: item.prices.map((p) => ({ label: PRICE_TIER_LABELS[p.tier], sub: formatYuan(p.price), value: p.tier })),
-    });
-    if (v === null) return 'cancel';
-    return item.prices.find((p) => p.tier === v)?.tier ?? item.prices[0]!.tier;
-  };
+  /** 双价项目、或价格不跟技师等级的多档项目：问做哪一档（照柚子大厅开单；问法同登记、加项目，R-9） */
+  const pickTier = async (item: ServiceItem): Promise<PriceTier | null | 'cancel'> => (tierAsked(item, rules) ? ((await askTier(kit, item, item.name)) ?? 'cancel') : null);
 
   const pickTech = async (item: ServiceItem, tier: PriceTier | null): Promise<{ tech: BoardTechnician; call: CallType } | null> => {
     const dualTier = isDual(item) ? (tier ?? 'professional') : null;
@@ -190,7 +180,7 @@ export async function hallOrder(c: HallCtx, preferBed: Room | null) {
     if (!who) return rows.length ? 'menu' : null;
     const p = priceFor(item, who.tech, rules, tier);
     if (p.unit === null || tierPrice(item.prices, p.tier) === null) {
-      no(`${item.name}没有${PRICE_TIER_LABELS[p.tier]}的价格`, '这一行没加上');
+      no(`${item.name}没有${tierLabel(item, p.tier)}的价格`, '这一行没加上');
       return rows.length ? 'menu' : null;
     }
     rows.push({ bed, guest: g, item, tech: who.tech, call: who.call, unit: p.unit, sendTier: p.sendTier });
