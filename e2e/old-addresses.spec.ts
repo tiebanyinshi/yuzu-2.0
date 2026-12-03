@@ -1,0 +1,109 @@
+// 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与第一批换过去的两页（客诉台账、柜况）；
+// 旧版先能在「原地址-old」打开（以后换页时旧版搬去那里），侧栏的权限照原入口拦；餐饮认 <页签>-old，不带页签的落到第一个能用的页签。
+// 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
+import { expect, test, type Page } from '@playwright/test';
+import { passPortal } from './portal';
+
+const PASSWORD = 'yuzu2026';
+
+async function login(page: Page, username: string) {
+  await page.goto('/login');
+  await page.fill('#username', username);
+  await page.fill('#password', PASSWORD);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await passPortal(page);
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
+}
+
+type Me = { permissions: string[]; dining: boolean; technicians: boolean };
+const me = async (page: Page) => (await (await page.request.get('/api/auth/me')).json()) as Me;
+
+test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
+  test.beforeEach(({}, testInfo) => test.skip(testInfo.project.name !== '门店电脑', '地址与权限，与尺寸无关'));
+
+  test('店长打开 8 个合并页的 -old：留在 -old、是旧版页面；发卡台、收银台的 -old 侧栏也只留图标', async ({ page }) => {
+    await login(page, 'linlan');
+    const m = await me(page);
+    const pages: { path: string; root: (p: Page) => ReturnType<Page['getByTestId']>; needs?: keyof Me }[] = [
+      { path: '/crm/lockers-old', root: (p) => p.getByTestId('lockers-page') },
+      { path: '/crm/room-center-old', root: (p) => p.getByTestId('room-center') },
+      { path: '/crm/leisure-old', root: (p) => p.getByTestId('leisure-page') },
+      { path: '/crm/pool-old', root: (p) => p.getByTestId('pool-page'), needs: 'technicians' },
+      { path: '/crm/clockroom-old', root: (p) => p.getByTestId('clock-dispatch'), needs: 'technicians' },
+      { path: '/crm/complaints-old', root: (p) => p.getByRole('heading', { name: '客诉台账', exact: true }) },
+      { path: '/crm/frontdesk-old', root: (p) => p.getByRole('heading', { name: '发卡台', exact: true }) },
+      { path: '/crm/cashier-old', root: (p) => p.getByRole('heading', { name: '收银台', exact: true }) },
+    ];
+    for (const { path, root, needs } of pages) {
+      await page.goto(path);
+      await expect(page, path).toHaveURL(new RegExp(`${path}$`));
+      if (!needs || m[needs]) await expect(root(page), path).toBeVisible();
+    }
+    for (const path of ['/crm/frontdesk-old', '/crm/cashier-old']) {
+      await page.goto(path);
+      await expect(page.getByTestId('store-rail'), path).toHaveAttribute('data-icon-only', 'true');
+    }
+    // 8.3.18 换过去的两页：原地址是新版，/crm/new/* 跳回原地址（查询参数照带）；没换的原地址照旧是旧版
+    await page.goto('/crm/lockers');
+    await expect(page.getByTestId('locker-desk')).toBeVisible();
+    await page.goto('/crm/new/lockers?x=1');
+    await expect(page).toHaveURL(/\/crm\/lockers\?x=1$/);
+    await page.goto('/crm/new/complaints');
+    await expect(page).toHaveURL(/\/crm\/complaints$/);
+    await expect(page.getByTestId('complaints-desk')).toBeVisible();
+    await page.goto('/crm/leisure');
+    await expect(page.getByTestId('leisure-page')).toBeVisible();
+  });
+
+  test('餐饮：不带页签落到第一个能用的页签；认 <页签>-old；没有旧版可搬的 -old 回到餐饮', async ({ page }) => {
+    await login(page, 'linlan');
+    // 演示库默认没开餐饮：没开就先开，结束时恢复成开始时的样子
+    const before = ((await (await page.request.get('/api/admin/dining')).json()) as { rules: { enabled: boolean } }).rules.enabled;
+    const setDining = async (enabled: boolean) => {
+      const res = await page.request.put('/api/admin/dining/rules', { data: { enabled } });
+      expect(res.ok(), await res.text()).toBe(true);
+    };
+    if (!before) await setDining(true);
+    try {
+      await page.goto('/crm/dining');
+      await expect(page).toHaveURL(/\/crm\/dining\/order$/);
+      await expect(page.getByTestId('dining-order')).toBeVisible();
+      await page.goto('/crm/dining/limits-old');
+      await expect(page).toHaveURL(/\/crm\/dining\/limits-old$/);
+      await expect(page.getByTestId('dining-tab-limits')).toHaveAttribute('aria-selected', 'true');
+      // 在 -old 上点别的页签去那个页签的原地址
+      await page.getByTestId('dining-tab-kitchen').click();
+      await expect(page).toHaveURL(/\/crm\/dining\/kitchen$/);
+      await page.goto('/crm/dining/order-old');
+      await expect(page).toHaveURL(/\/crm\/dining\/order-old$/);
+      await expect(page.getByTestId('dining-order')).toBeVisible();
+      await page.goto('/crm/dining/pickup-old');
+      await expect(page).toHaveURL(/\/crm\/dining\/order$/);
+      // 补地址不卸掉一直留着的点单页：点单页上填了手牌，去厨房出品，再点侧栏「餐饮」回来，填的还在（#141 Codex）
+      await page.getByTestId('dining-tag').fill('E2E-KEEP-01');
+      await page.getByTestId('dining-tab-kitchen').click();
+      await expect(page).toHaveURL(/\/crm\/dining\/kitchen$/);
+      await page.getByTestId('nav-domain-dining').locator('a[href="/crm/dining"]').first().click();
+      await expect(page).toHaveURL(/\/crm\/dining\/order$/);
+      await expect(page.getByTestId('dining-tag')).toHaveValue('E2E-KEEP-01');
+    } finally {
+      if (!before) await setDining(false);
+    }
+  });
+
+  test('没有权限的账号打开 -old 被挡回去（照原入口的权限）', async ({ page }) => {
+    // 物资经办：没有前台、技师、客诉的权限
+    const res = await page.request.post('/api/auth/login', { data: { username: 'lixiao', password: PASSWORD } });
+    expect(res.ok(), await res.text()).toBe(true);
+    const perms = ((await res.json()) as { permissions: string[] }).permissions;
+    test.skip(
+      ['frontdesk.read', 'technician.dispatch', 'frontdesk.complaints'].some((p) => perms.includes(p)),
+      '演示账号 lixiao 的权限和预期的不一样（应该没有前台、技师、客诉）',
+    );
+    for (const path of ['/crm/frontdesk-old', '/crm/cashier-old', '/crm/lockers-old', '/crm/complaints-old', '/crm/clockroom-old', '/crm/pool-old']) {
+      await page.goto(path);
+      await expect(page, path).not.toHaveURL(/-old/);
+    }
+    await expect(page.getByTestId('lockers-page')).toHaveCount(0);
+  });
+});

@@ -20,6 +20,8 @@ import {
   type FrontdeskPendingOp,
 } from './pending';
 import { onReconnect } from '../../lib/connection';
+import { diningResumePath } from '../dining/diningTabs';
+import { frontlineResumePath } from '../frontline/frontlinePaths';
 
 /**
  * 页面顶部的前台「结果待确认」提醒（刷新、重新登录后仍在）。
@@ -81,37 +83,38 @@ export function FrontdeskPendingBanner() {
 
   const open = (op: FrontdeskPendingOp) => {
     const params = new URLSearchParams({ resume: op.type });
+    // 去哪处理从登记表取（docs/FRONTLINE_MERGE.md）：新版认得这类待确认以前，换了页也照旧去旧版
     // 桌台的操作到餐饮页处理：桌台点单回到点单页的那一桌；开台、桌台结账回到「桌台」页（开台带桌台，结账带开台）
     if (isTableOp(op.type)) {
       const s = op.sessionIds?.[0];
       if (op.type === 'table_post' && s) {
-        navigate(`/crm/dining/order?table=${s}`);
+        navigate(`${diningResumePath('order')}?table=${s}`);
         return;
       }
       if (op.tableId) params.set('t', String(op.tableId));
       if (s) params.set('s', String(s));
-      navigate(`/crm/dining/tables?${params}`);
+      navigate(`${diningResumePath('tables')}?${params}`);
       return;
     }
     // 客房的操作到房态中心处理（8.1.16 客房页并进了房态中心）：入住回到那间房的入住对话框，其余回到那张入住单
     if (isRoomOp(op.type)) {
       if (op.roomId) params.set('r', String(op.roomId));
       if (op.stayIds?.[0]) params.set('s', String(op.stayIds[0]));
-      navigate(`/crm/room-center?${params}`);
+      navigate(`${frontlineResumePath('rooms')}?${params}`);
       return;
     }
     // 派对房等的使用单（v0.7.19）、房态中心的房间动作（8.1.16）到房态中心处理：开单、房间动作回到那间房，结束、撤单回到那张使用单
     if (isUsageOp(op.type) || isSpaceOp(op.type)) {
       if (op.spaceId) params.set('sp', String(op.spaceId));
       if (op.usageIds?.[0]) params.set('u', String(op.usageIds[0]));
-      navigate(`/crm/room-center?${params}`);
+      navigate(`${frontlineResumePath('rooms')}?${params}`);
       return;
     }
     // 房态点单（回测整改 P08）到房态中心处理：打开那间房的点单面板
     if (op.type === 'room_order') {
       const m = /\/rooms\/([sr]\d+)\/orders$/.exec(op.url);
       if (m) params.set('rk', m[1]!);
-      navigate(`/crm/room-center?${params}`);
+      navigate(`${frontlineResumePath('rooms')}?${params}`);
       return;
     }
     // 预约（v0.7.28）到「预约」页处理：改动回到那张预约单
@@ -123,7 +126,7 @@ export function FrontdeskPendingBanner() {
     // 技师停牌、复牌、休假（8.0.8）到钟房处理：打开那位技师的对话框
     if (isTechOp(op.type)) {
       if (op.technicianIds?.[0]) params.set('t', String(op.technicianIds[0]));
-      navigate(`/crm/clockroom?${params}`);
+      navigate(`${frontlineResumePath('clockroom')}?${params}`);
       return;
     }
     // 收银申请的批准（8.2.30）回到「收银申请」页，在那里查回、重提或作废
@@ -135,7 +138,7 @@ export function FrontdeskPendingBanner() {
     if ((op.type === 'checkout_refund' || op.type === 'cashier_request') && op.checkoutIds?.[0]) params.set('c', String(op.checkoutIds[0]));
     if (op.visitId) params.set('v', String(op.visitId));
     // 8.1.15：结账、退款单在收银台处理，发牌、换牌、转明细在发卡台；8.1.44 起挂账（加项目）也在收银台
-    navigate(`${CASHIER_OPS.includes(op.type) ? '/crm/cashier' : '/crm/frontdesk'}?${params}`);
+    navigate(`${frontlineResumePath(CASHIER_OPS.includes(op.type) ? 'cashier' : 'frontdesk')}?${params}`);
   };
   const anyTable = ops.some((op) => isTableOp(op.type));
   const anyRoom = ops.some((op) => isRoomOp(op.type) || isUsageOp(op.type) || isSpaceOp(op.type) || op.type === 'room_order');

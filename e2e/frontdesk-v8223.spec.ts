@@ -96,7 +96,8 @@ test.describe('8.2.3 前台', () => {
       await expect(page.getByTestId('guest-notes')).toContainText('E2E8223 小林');
       // 客诉台账（值班经理）
       await login(page, 'zhangjl');
-      await page.goto('/crm/complaints');
+      // 8.3.18 起旧版客诉台账在 -old（docs/FRONTLINE_MERGE.md）
+      await page.goto('/crm/complaints-old');
       const row = page.getByTestId('complaints').getByText(note);
       await expect(row).toBeVisible();
     } finally {

@@ -1,46 +1,166 @@
 /**
- * 前端线各页现在的地址（docs/FRONTLINE.md 第 5 节；第二波加了房态、钟房，第 8 节）。
+ * 前端线各页的地址（docs/FRONTLINE.md 第 5 节；新老页面合并：docs/FRONTLINE_MERGE.md）。
  *
- * 第一步：新版在 /crm/new/*，旧版在原地址。店主说「换」以后，主线把新版换到原地址、旧版移到 -old，
- * 这里的两张表跟着改（另外要改的只有 App.tsx 的路由与 StoreRail.tsx 的「默认收起侧栏」名单）。
+ * 每页一格登记，两张路径表、-old 地址、「只留图标」名单都由它推导。换页的 PR 只改一格：
+ *   · 前台、技师这几页：switched 改成 true——新版占原地址，旧版搬到「原地址-old」，/crm/new/* 跳回原地址；
+ *   · 餐饮几页：改 diningTabs.ts 里那个页签的 impl。
  * 新版页面里互相跳转、转回旧版处理，都从这里取地址，不在页面里另写。
  */
-export const FRONTLINE_PATHS = {
-  frontdesk: '/crm/new/frontdesk',
-  cashier: '/crm/new/cashier',
-  order: '/crm/new/order',
-  rooms: '/crm/new/rooms',
-  clockroom: '/crm/new/clockroom',
-  leisure: '/crm/new/leisure',
-  soldout: '/crm/new/soldout',
-  complaints: '/crm/new/complaints',
-  mealgate: '/crm/new/mealgate',
-  tables: '/crm/new/tables',
-  tablet: '/crm/new/tablet',
-  kitchen: '/crm/new/kitchen',
-  locker: '/crm/new/lockers',
-  pool: '/crm/new/pool',
-  screens: '/crm/new/screens',
-  bar: '/crm/new/bar',
-} as const;
-export const LEGACY_PATHS = {
-  frontdesk: '/crm/frontdesk',
-  cashier: '/crm/cashier',
-  order: '/crm/dining/order',
-  rooms: '/crm/room-center',
-  clockroom: '/crm/clockroom',
-  leisure: '/crm/leisure',
-  soldout: '/crm/dining/limits',
-  complaints: '/crm/complaints',
-  mealgate: '/crm/dining/entry',
-  tables: '/crm/dining/tables',
-  // 平板点餐与上菜：旧版是桌台、厨房出品两个页签里分着做的，回旧版先到厨房出品（上菜在那里）
-  tablet: '/crm/dining/kitchen',
-  kitchen: '/crm/dining/kitchen',
-  locker: '/crm/lockers',
-  pool: '/crm/pool',
-  // 大屏：旧版是上钟播报、上钟轮播、导览三页，回旧版先到上钟播报
-  screens: '/crm/announcer',
-  // 吧台：旧版是餐饮页的取餐叫号页签（制作在厨房出品页签里按出品口看）
-  bar: '/crm/dining/pickup',
-} as const;
+import type { Permission } from '@shared/permissions';
+import { DINING_TABS, oldImplPathOf, type DiningTab, type DiningTabKey } from '../dining/diningTabs';
+
+export type FrontlineKey =
+  | 'frontdesk'
+  | 'cashier'
+  | 'order'
+  | 'rooms'
+  | 'clockroom'
+  | 'leisure'
+  | 'soldout'
+  | 'complaints'
+  | 'mealgate'
+  | 'tables'
+  | 'tablet'
+  | 'kitchen'
+  | 'locker'
+  | 'pool'
+  | 'screens'
+  | 'bar';
+
+/** 前台、技师这几页：合并（店主 2026-12-02，QM1） */
+export interface MergePage {
+  readonly kind: 'merge';
+  readonly newAt: string;
+  readonly orig: string;
+  readonly switched: boolean;
+  /** 旧版（「原地址-old」）的进入权限：照合并那天侧栏原入口的权限记下来，以后放宽新版的入口不会顺带放宽旧版 */
+  readonly oldPerm: readonly Permission[];
+  /** 「结果待确认」横幅去新版处理（新版认得横幅带来的 resume 以后才设） */
+  readonly resumeOnNew?: boolean;
+}
+/** 餐饮几页：换没换看 diningTabs.ts */
+export interface DiningPageEntry {
+  readonly kind: 'dining';
+  readonly newAt: string;
+  readonly tab: DiningTabKey;
+}
+/** 不合并（大屏）或新版另开页签（吧台 D1、平板上菜 D2）：legacy 是「回旧版」去哪，可以跟着另一页走 */
+export interface StayPage {
+  readonly kind: 'stay';
+  readonly newAt: string;
+  readonly legacy: string | { readonly sameAs: FrontlineKey };
+}
+export type FrontlinePage = MergePage | DiningPageEntry | StayPage;
+export type MergeKey = 'frontdesk' | 'cashier' | 'rooms' | 'clockroom' | 'leisure' | 'complaints' | 'locker' | 'pool';
+
+export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
+  frontdesk: { kind: 'merge', newAt: '/crm/new/frontdesk', orig: '/crm/frontdesk', switched: false, oldPerm: ['frontdesk.read'] },
+  cashier: { kind: 'merge', newAt: '/crm/new/cashier', orig: '/crm/cashier', switched: false, oldPerm: ['frontdesk.read'] },
+  rooms: {
+    kind: 'merge',
+    newAt: '/crm/new/rooms',
+    orig: '/crm/room-center',
+    switched: false,
+    oldPerm: ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
+  },
+  // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节）
+  clockroom: { kind: 'merge', newAt: '/crm/new/clockroom', orig: '/crm/clockroom', switched: false, oldPerm: ['technician.dispatch'] },
+  leisure: { kind: 'merge', newAt: '/crm/new/leisure', orig: '/crm/leisure', switched: false, oldPerm: ['room.operate'] },
+  // 8.3.18 换过去（店主 2026-12-02：这两页不用补，QM2）
+  complaints: { kind: 'merge', newAt: '/crm/new/complaints', orig: '/crm/complaints', switched: true, oldPerm: ['frontdesk.complaints'] },
+  locker: { kind: 'merge', newAt: '/crm/new/lockers', orig: '/crm/lockers', switched: true, oldPerm: ['frontdesk.read'] },
+  pool: { kind: 'merge', newAt: '/crm/new/pool', orig: '/crm/pool', switched: false, oldPerm: ['technician.dispatch'] },
+};
+
+export const FRONTLINE_PAGES: Readonly<Record<FrontlineKey, FrontlinePage>> = {
+  ...MERGE_PAGES,
+  order: { kind: 'dining', newAt: '/crm/new/order', tab: 'order' },
+  soldout: { kind: 'dining', newAt: '/crm/new/soldout', tab: 'limits' },
+  mealgate: { kind: 'dining', newAt: '/crm/new/mealgate', tab: 'entry' },
+  tables: { kind: 'dining', newAt: '/crm/new/tables', tab: 'tables' },
+  kitchen: { kind: 'dining', newAt: '/crm/new/kitchen', tab: 'kitchen' },
+  // 平板点餐与上菜：旧版是桌台、厨房出品两个页签里分着做的，回旧版先到厨房出品（上菜在那里）；D2 以后是餐饮新页签「上菜」
+  tablet: { kind: 'stay', newAt: '/crm/new/tablet', legacy: { sameAs: 'kitchen' } },
+  // 大屏：不合并（QM1）；旧版是上钟播报、上钟轮播、导览三页，回旧版先到上钟播报
+  screens: { kind: 'stay', newAt: '/crm/new/screens', legacy: '/crm/announcer' },
+  // 吧台：旧版是餐饮页的取餐叫号页签（制作在厨房出品页签里按出品口看）；D1 以后是餐饮新页签「吧台」，叫号屏不动
+  bar: { kind: 'stay', newAt: '/crm/new/bar', legacy: '/crm/dining/pickup' },
+};
+
+export interface DerivedPaths {
+  /** 新版在哪：换了的是原地址，没换的是 /crm/new/* */
+  readonly FRONTLINE_PATHS: Readonly<Record<FrontlineKey, string>>;
+  /** 旧版在哪：换了的是 -old，没换的是原地址 */
+  readonly LEGACY_PATHS: Readonly<Record<FrontlineKey, string>>;
+  /** 合并页「原地址 → 原地址-old」（不管换没换都在，侧栏的权限拦截认它） */
+  readonly OLD_ADDRESSES: ReadonlyMap<string, MergePage>;
+  /** 侧栏只留图标的页（发卡台、收银台、点单那几个地址，新旧都算） */
+  readonly ICON_ONLY_PAGES: readonly string[];
+}
+
+const diningPaths = (tab: DiningTabKey, dining: readonly DiningTab[]) => {
+  const t = dining.find((x) => x.key === tab)!;
+  return { now: t.impl === 'new' ? `/crm/dining/${t.key}` : null, old: oldImplPathOf(t) };
+};
+
+/** 纯函数：给一份登记（用例里把某一格翻过来核对）推导出地址表 */
+export function derivePaths(pages: Readonly<Record<FrontlineKey, FrontlinePage>>, dining: readonly DiningTab[] = DINING_TABS): DerivedPaths {
+  const keys = Object.keys(pages) as FrontlineKey[];
+  const front = {} as Record<FrontlineKey, string>;
+  const legacy = {} as Record<FrontlineKey, string>;
+  for (const k of keys) {
+    const p = pages[k];
+    if (p.kind === 'merge') {
+      front[k] = p.switched ? p.orig : p.newAt;
+      legacy[k] = p.switched ? `${p.orig}-old` : p.orig;
+    } else if (p.kind === 'dining') {
+      const d = diningPaths(p.tab, dining);
+      front[k] = d.now ?? p.newAt;
+      legacy[k] = d.old;
+    } else front[k] = p.newAt;
+  }
+  for (const k of keys) {
+    const p = pages[k];
+    if (p.kind === 'stay') legacy[k] = typeof p.legacy === 'string' ? p.legacy : legacy[p.legacy.sameAs];
+  }
+  const old = new Map<string, MergePage>();
+  for (const k of keys) {
+    const p = pages[k];
+    if (p.kind === 'merge') old.set(p.orig, p);
+  }
+  const icon = new Set<string>();
+  for (const k of ['frontdesk', 'cashier', 'order'] as const) icon.add(front[k]);
+  for (const k of ['frontdesk', 'cashier'] as const) {
+    const p = pages[k];
+    if (p.kind === 'merge') {
+      icon.add(p.orig);
+      icon.add(`${p.orig}-old`);
+    }
+  }
+  return { FRONTLINE_PATHS: front, LEGACY_PATHS: legacy, OLD_ADDRESSES: old, ICON_ONLY_PAGES: [...icon] };
+}
+
+export const { FRONTLINE_PATHS, LEGACY_PATHS, OLD_ADDRESSES, ICON_ONLY_PAGES } = derivePaths(FRONTLINE_PAGES);
+
+/** 这一页换到原地址了没有（侧栏「新版」一栏不再列换过去的页） */
+export function isSwitched(key: FrontlineKey, pages: Readonly<Record<FrontlineKey, FrontlinePage>> = FRONTLINE_PAGES, dining: readonly DiningTab[] = DINING_TABS): boolean {
+  const p = pages[key];
+  if (p.kind === 'merge') return p.switched;
+  if (p.kind === 'dining') return dining.find((t) => t.key === p.tab)?.impl === 'new';
+  return false;
+}
+
+/** 「结果待确认」横幅去哪处理：换了而且新版认得了（resumeOnNew）才去原地址，否则去旧版 */
+export function frontlineResumePath(key: 'frontdesk' | 'cashier' | 'rooms' | 'clockroom', pages: Readonly<Record<MergeKey, MergePage>> = MERGE_PAGES): string {
+  const p = pages[key];
+  return p.switched && !p.resumeOnNew ? `${p.orig}-old` : p.orig;
+}
+
+/** 旧版地址「原地址-old」对应的合并页（侧栏的权限拦截用）；不是 -old 的为 null */
+export function mergePageOfOld(pathname: string): MergePage | null {
+  for (const [orig, page] of OLD_ADDRESSES) {
+    const old = `${orig}-old`;
+    if (pathname === old || pathname.startsWith(`${old}/`)) return page;
+  }
+  return null;
+}

@@ -386,6 +386,7 @@
   - `791`（`791_material_import.sql`）：`erp_imports.kind` 加 `materials`（CHECK 先 `NOT VALID` 再 `VALIDATE`）、加 `result`（物料导入的成功、跳过、失败行）；`materials` 加 `import_id`（外键先 `NOT VALID` 再 `VALIDATE`，带索引）。不改旧数据。回滚 `docs/rollback/791_material_import.down.sql`。
 - **8.3.16 ERP V1.1 预警（`792`，店主 2026-12-02，`docs/ERP_V11.md` 第 5 节）**：
   - `792`（`792_stock_alerts.sql`）：`materials` 加 `low_stock_remind_at`（低库存提醒时间，空 = 实时）、`expiry_remind_days`（保质期提前天数，空 = 全店默认），两条 CHECK 先 `NOT VALID` 再 `VALIDATE`；新表 `stock_alerts`（预警记录，同一物料只有一条没解除的）。不改旧数据。回滚 `docs/rollback/792_stock_alerts.down.sql`。下一个迁移号从 `793` 起。
+- **8.3.18 新老页面合并：底座与第一批（店主 2026-12-02，QM1–QM8，`docs/FRONTLINE_MERGE.md` 第 4、5 节；不加迁移）**：页面地址每页一格登记、「原地址-old」与侧栏权限、餐饮页签登记表与 `<页签>-old`；客诉台账、柜况换成新版（旧版在 -old）。之后换页一步一个 PR：休闲娱乐、泡池、餐厅入口、沽清、吧台 → 收银台、发卡台、房态与钟房 → 后厨、点单、桌台。
 - **8.2.30 收银合并（`760`–`769`，店主 2026-11-27 评审 PR #68 后定，设计见 `docs/V8230_CASHIER.md`）**：同事的收银员工作台原型里柚子缺的部分（对照见 `docs/CASHIER_MERGE.md`）——港元现金收款、大额找零确认、没权限的收银员申请退款 / 反结账、交班盲点与交接清单、餐饮的等叫 / 加急 / 打包、沽清一键恢复、待催、分次上菜、杯贴。键盘优先、发卡台界面、速查归主线 8.2.21–8.2.23，手牌没收回归 8.2.24，这里不做。一个 PR；main 到 8.2.25 以后才合并。
   - `760`（`760_cashier_v8230.sql`）：结账收款的港元列（`checkout_payments.fx_*`）、班次的港元应有 / 实点（`shifts.expected_hkd`、`counted_hkd`）、收银申请 `cashier_requests`；操作编号与「确认作废」追加 `cashier_request`。回滚 `docs/rollback/760_cashier_v8230.down.sql`。
   - `761`（`761_dining_v8230.sql`）：出品单的等叫、加急、打包与已上份数（`kitchen_items.hold`、`urgent`、`takeaway`、`served_qty`）。回滚 `docs/rollback/761_dining_v8230.down.sql`。
