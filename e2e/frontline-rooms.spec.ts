@@ -9,13 +9,19 @@
 //      开一单、卡号不留在框里、没有「没有找到」；同一单再滴「本次已刷」；问房间时滴卡不读（以 1 开头的卡号慢滴也不按下选项）；
 //      空牌写「没有在店的客人」；没绑的提示去手牌池绑；8 位数字按人手的速度敲照旧走敲字的流程；
 //      派钟后 F5 到房核对时滴客人的牌（快的读卡器）= 填对牌号，开始计时；走完解绑、房间收拾成空闲、这位客人撤销来访，可重复执行。
+//   ⑤ 8.3.22 换到原地址之前补的（docs/FRONTLINE_ROOMS.md 第 2.10 节，只在门店电脑跑；这条用例里先关到房核对，走完恢复）：
+//      这一单里看得到客人的前台备注；F6「已经开始了 · 5 分钟前」带着开始时刻提交（客人刚入场，柚子按「比入场还早」拒绝）、
+//      F6「现在开始」派钟即计时；F2 加钟敲别的项目、问过夜；候排（接口登记、带登记备注）的详情写备注，回车排技师敲 #工号 = 点钟；
+//   ⑥ 同上：专用派对房（三层 Q396）回车开单填人数、备注；dd 点水吧写每样备注与整单备注；dj 点单记录、cd 撤这一行；cf 撤单回到空闲。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
 // 专用的空间（三层 Q381）、项目、技师（R96）留在库里下次沿用；这间房结束时收拾成空闲，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import type { DiningAdmin } from '../src/shared/dining';
 import type { BoardTag } from '../src/shared/frontdesk';
-import type { RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
+import type { RoomCenterBoard, RoomCheckoutPreview, RoomSellerLookup } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
+import type { RoomOrderHistory } from '../src/shared/room-orders';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { swipe } from './card-reader';
 import { expectFits } from './fits';
@@ -28,6 +34,11 @@ const ROOM = 'Q381';
 /** 项目名里没有空格（输入框按空格拆成几样）；敲「前端线房态」只对得上它 */
 const ITEM = { name: 'E2E前端线房态足疗', category: 'E2E 前端线', price: 9900, durationMinutes: 60, technicianRequired: true };
 const TECH = { techNo: 'R96', name: 'E2E 前端线技师' };
+/** 8.3.22：加钟换别的项目用的第二个专用项目（名字里没有「前端线房态」，敲「前端线房态」照旧只对上 ITEM） */
+const ITEM2 = { name: 'E2E前端线加钟刮痧', category: 'E2E 前端线', price: 6600, durationMinutes: 30, technicianRequired: true };
+/** 8.3.22：派对房开单、房内点单用的专用派对房与水吧饮品（名字里没有「房态奶茶」，旧版点单用例搜它只对上自己的） */
+const PARTY = 'Q396';
+const DRINK = { name: 'E2E前端线柠檬茶', category: '手作饮料', price: 1800 };
 
 const DEVICES = [
   { name: '商米 D3 Pro', viewport: { width: 1920, height: 1080 } },
@@ -88,12 +99,18 @@ async function clearRoom(page: Page, spaceId: number) {
   if (r.status === 'maintenance') await send(page, 'post', `/api/room-center/rooms/${spaceId}/restore`, { clientKey: randomUUID(), expectedVersion: r.version, note: '' });
 }
 
-/** 专用项目、专用技师（上牌）、技师功能与到房核对打开 */
-async function ensureService(page: Page) {
-  const items = (await getJson<{ items: { id: number; name: string; active: boolean }[] }>(page, '/api/catalog?all=1')).items;
-  const old = items.find((i) => i.name === ITEM.name);
-  if (!old) await send(page, 'post', '/api/items', ITEM);
-  else if (!old.active) await send(page, 'put', `/api/items/${old.id}`, { ...ITEM, active: true });
+/** 专用的项目（价目表里没有就建、停用了就启用），返回它的编号 */
+async function ensureItem(page: Page, def: { name: string }): Promise<number> {
+  const list = async () => (await getJson<{ items: { id: number; name: string; active: boolean }[] }>(page, '/api/catalog?all=1')).items;
+  const old = (await list()).find((i) => i.name === def.name);
+  if (!old) await send(page, 'post', '/api/items', def);
+  else if (!old.active) await send(page, 'put', `/api/items/${old.id}`, { ...def, active: true });
+  return (await list()).find((i) => i.name === def.name)!.id;
+}
+
+/** 专用项目、专用技师（上牌）、技师功能与到房核对打开；返回专用项目的编号 */
+async function ensureService(page: Page): Promise<number> {
+  const itemId = await ensureItem(page, ITEM);
   const admin = await getJson<{ rules: { enabled: boolean }; technicians: { id: number; techNo: string }[] }>(page, '/api/admin/technicians');
   if (!admin.rules.enabled) await send(page, 'put', '/api/admin/technicians/rules', { enabled: true });
   if (!admin.technicians.some((x) => x.techNo === TECH.techNo)) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'standard' });
@@ -102,6 +119,53 @@ async function ensureService(page: Page) {
   if (t.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'sign_in' });
   const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
   if (!rules.tagCheck) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, tagCheck: true });
+  return itemId;
+}
+
+/** 开着、关上到房核对（后台「房态中心规则」） */
+async function setTagCheck(page: Page, on: boolean) {
+  const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
+  if (rules.tagCheck !== on) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, tagCheck: on });
+}
+
+/** 这张手牌这次来访的编号 */
+const visitOf = async (page: Page, tag: string) => (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)?.visit?.id ?? null;
+
+/** 用例的客人不留在店里：退掉挂的项目、撤销这次来访 */
+async function releaseGuest(page: Page, tag: string) {
+  const id = await visitOf(page, tag);
+  if (!id) return;
+  const v = await getJson<{ status: string; lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${id}`);
+  if (v.status !== 'open') return;
+  for (const l of v.lines.filter((x) => x.status === 'active')) await send(page, 'post', `/api/frontdesk/lines/${l.id}/void`, { reason: 'E2E 收尾' });
+  await send(page, 'post', `/api/frontdesk/visits/${id}/cancel`, { reason: 'E2E 收尾' });
+}
+
+/** 专用的派对房（空间台账里没有就导入）、水吧档口与专用饮品；上次中断留下的单撤掉、清洁完成。返回空间编号 */
+async function ensureParty(page: Page): Promise<number> {
+  let ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+  if (!ledger.spaces.some((s) => s.code === PARTY)) {
+    const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', `L3,Q,${PARTY},派对房,,E2E 前端线派对房,,E2E 前端线派对房,E2E`].join('\r\n');
+    await send(page, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-frontline-rooms-party.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
+    ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+  }
+  const spaceId = ledger.spaces.find((s) => s.code === PARTY)!.id;
+  let admin = await getJson<DiningAdmin>(page, '/api/admin/dining');
+  if (!admin.rules.enabled) await send(page, 'put', '/api/admin/dining/rules', { enabled: true });
+  let station = admin.stations.find((s) => s.name.includes('水吧'));
+  if (!station) {
+    admin = await send<DiningAdmin>(page, 'post', '/api/admin/dining/stations', { name: '水吧' });
+    station = admin.stations.find((s) => s.name === '水吧')!;
+  }
+  await send(page, 'put', '/api/admin/dining/items', { items: [{ id: await ensureItem(page, DRINK), stationId: station.id }] });
+  const config = await getJson<{ outlets: Record<'water' | 'fruit', { categories: string[] | null }> }>(page, '/api/admin/room-order-config');
+  if (config.outlets.water.categories !== null && !config.outlets.water.categories.includes(DRINK.category))
+    await send(page, 'put', '/api/admin/room-order-config', { outlets: { ...config.outlets, water: { categories: null } } });
+  let r = await cardBySpace(page, spaceId);
+  if (r.usage) await send(page, 'post', `/api/usages/${r.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E：收掉上次留下的' });
+  r = await cardBySpace(page, spaceId);
+  if (r.status === 'dirty') await send(page, 'post', `/api/room-center/rooms/${spaceId}/cleaned`, { clientKey: randomUUID(), expectedVersion: r.version });
+  return spaceId;
 }
 
 /** 发一张男宾牌（不结账，留在店里） */
@@ -332,14 +396,201 @@ test.describe('前端线 · 房态（新版）· 刷卡', () => {
       await unbindAll(page);
       await clearRoom(page, spaceId);
       // 这条用例的客人不留在店里：退掉挂的项目、撤销这次来访
-      const visit = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)?.visit;
-      if (visit) {
-        const v = await getJson<{ status: string; lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${visit.id}`);
-        if (v.status === 'open') {
-          for (const l of v.lines.filter((x) => x.status === 'active')) await send(page, 'post', `/api/frontdesk/lines/${l.id}/void`, { reason: 'E2E 收尾' });
-          await send(page, 'post', `/api/frontdesk/visits/${visit.id}/cancel`, { reason: 'E2E 收尾' });
-        }
+      await releaseGuest(page, tag);
+    }
+  });
+});
+
+test.describe('前端线 · 房态（新版）· 8.3.22 换到原地址之前补的', () => {
+  test.setTimeout(150_000);
+
+  test('F6 开始时间、F2 加钟换别的项目并问过夜、客人的前台备注与登记备注、候排补排时敲 #工号点钟', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟、加钟，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureRoom(page);
+    const itemId = await ensureService(page);
+    await ensureItem(page, ITEM2);
+    // 「现在开始」「已经开始了」只在没开到房核对时能选：这条用例里先关掉，走完恢复
+    await setTagCheck(page, false);
+    await clearRoom(page, spaceId);
+    const tag = await checkin(page, 'E2E 前端线房态补');
+    try {
+      await send(page, 'post', `/api/frontdesk/visits/${await visitOf(page, tag)}/remarks`, { clientKey: randomUUID(), scope: 'single', note: 'E2E 前端线：力度轻' });
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`room-${ROOM}`)).toBeVisible();
+      const ask = page.getByTestId('room-ask');
+      const recent = page.getByTestId('room-recent');
+      // R-2：这一单里看得到客人的前台备注
+      await typeEnter(page, tag);
+      const order = page.getByTestId('room-order');
+      await expect(order.getByTestId('guest-notes')).toContainText('E2E 前端线：力度轻');
+      await typeEnter(page, '前端线房态');
+      await expect(ask).toContainText('选房间');
+      await typeEnter(page, ROOM);
+      await typeEnter(page, `#${TECH.techNo}`);
+      const startRow = page.getByTestId('room-order-开始');
+      await expect(startRow).toContainText('稍后上钟');
+
+      // R-3：F6「已经开始了 · 5 分钟前」带着开始时刻提交；客人刚入场，柚子核对「比入场还早」拒绝（开始时刻送到了）
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText('开始时间');
+      // 数字键选项先等一下（读卡器打的头一个字不能把选项按下去）：等下一句问出来再按下一个数字
+      await page.keyboard.press('3');
+      await expect(ask).toContainText('已经开始了 · 几分钟前');
+      await page.keyboard.press('1');
+      await expect(startRow).toContainText('5 分钟前');
+      await page.keyboard.press('Enter');
+      await expect(order).toContainText('开始时间比这位客人入场还早');
+      // F6「现在开始」：派钟同时开始计时，不用再按 F5
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText('开始时间');
+      await page.keyboard.press('2');
+      await expect(startRow).toContainText('现在开始');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('已经开始计时');
+      const detail = page.getByTestId('room-detail');
+      await expect(detail).toContainText(/剩 \d+ 分钟/);
+      await expect(page.getByTestId(`room-detail-guest-${tag}`).getByTestId('guest-notes')).toContainText('E2E 前端线：力度轻');
+
+      // R-4：F2 加钟敲别的项目（只有一档，不问档次）；SPA 房问过不过夜，选「改成过夜」
+      await page.keyboard.press('F2');
+      await expect(ask).toContainText('再加一钟');
+      await typeEnter(page, '前端线加钟');
+      await expect(ask).toContainText('过不过夜');
+      await page.keyboard.press('2');
+      await expect(recent).toContainText(`加钟：${ITEM2.name}`);
+      await expect(recent).toContainText('记为过夜');
+      const g = (await cardBySpace(page, spaceId)).guests.find((x) => x.tagCode === tag)!;
+      expect(g.overnight).toBe(true);
+      expect(g.amount).toBe(ITEM.price + ITEM2.price);
+      await expect(detail).toContainText('· 过夜');
+
+      // 下钟、退房、清洁完成
+      await page.keyboard.press('F5');
+      await expect(detail).toContainText('已下钟');
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText(`退房 · ${ROOM}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('待清');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
+
+      // R-5：候排（接口先开房、暂不指定技师，带登记备注）→ 详情写备注 → 回车排技师，敲 #工号 = 点钟
+      const seller = await getJson<RoomSellerLookup>(page, '/api/room-center/seller?no=linlan');
+      await send(page, 'post', `/api/room-center/rooms/${spaceId}/register`, {
+        clientKey: randomUUID(),
+        tagCode: tag,
+        itemId,
+        callType: 'rotation',
+        awaitTech: true,
+        sellerNo: seller.no,
+        note: 'E2E 候排备注',
+        start: 'later',
+        expectedTotal: ITEM.price,
+      });
+      await page.reload();
+      await expect(page.getByTestId(`room-${ROOM}`)).toBeVisible();
+      await typeEnter(page, ROOM);
+      await expect(page.getByTestId(`room-detail-guest-${tag}`)).toContainText('备注：E2E 候排备注');
+      await expect(page.getByTestId('room-detail-await')).toBeVisible();
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('排技师');
+      await expect(ask).toContainText('轮钟');
+      await typeEnter(page, `#${TECH.techNo}`);
+      await expect(recent).toContainText(`已排技师：${TECH.techNo} 号`);
+      await expect(recent).toContainText('点钟');
+      const after = (await cardBySpace(page, spaceId)).guests.find((x) => x.tagCode === tag)!;
+      expect(after.pending).toBeNull();
+      expect(after.sessions.some((s) => s.callType === 'designated' && s.techNo === TECH.techNo)).toBe(true);
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await setTagCheck(page, true);
+      await clearRoom(page, spaceId);
+      await releaseGuest(page, tag);
+    }
+  });
+
+  test('派对房开单填人数、备注；点单写每样备注与整单备注；dj 点单记录、cd 逐行撤单；cf 撤单', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开单、点单、撤单，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureParty(page);
+    const card = await cardBySpace(page, spaceId);
+    expect(card.status, `${PARTY} 收拾好了`).toBe('free');
+    test.skip(!card.orderOutlets.includes('water'), `${PARTY} 这一类房间没开水吧点单`);
+    const tag = await checkin(page, 'E2E 前端线派对房');
+    try {
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`room-${PARTY}`)).toBeVisible();
+      const ask = page.getByTestId('room-ask');
+      const recent = page.getByTestId('room-recent');
+      // R-6：空闲的派对房回车开单：手牌 → 几位 → 备注
+      await typeEnter(page, PARTY);
+      await expect(page.getByTestId('room-detail').locator('h2')).toContainText(PARTY);
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText(`开单 · ${PARTY}`);
+      await typeEnter(page, tag);
+      await expect(ask).toContainText('几位');
+      await typeEnter(page, '2');
+      await expect(ask).toContainText('生日会');
+      await typeEnter(page, 'E2E生日会');
+      await expect(recent).toContainText(`手牌 ${tag} · 2 位`);
+      const usage = page.getByTestId('room-detail-usage');
+      await expect(usage).toContainText('2 人');
+      await expect(usage).toContainText('备注：E2E生日会');
+
+      // R-1：dd 点水吧：敲名字加数量，写这一样的备注、整单备注，空着回车下单
+      await typeEnter(page, 'dd');
+      await expect(ask).toContainText(/点哪一处|敲名字或首字母/);
+      if ((await ask.getByText('点哪一处').count()) > 0) {
+        const labels = await ask.getByRole('button').allTextContents();
+        await page.keyboard.press(String(labels.findIndex((l) => l.includes('水吧')) + 1));
       }
+      await expect(ask).toContainText('敲名字或首字母');
+      await typeEnter(page, '前端线柠檬茶 2');
+      await expect(ask).toContainText('写备注');
+      await page.keyboard.press('2');
+      await expect(ask).toContainText(`备注 · ${DRINK.name}`);
+      await typeEnter(page, '少冰');
+      await expect(ask).toContainText(`${DRINK.name}×2（少冰）`);
+      await page.keyboard.press('3');
+      await expect(ask).toContainText('整单备注 ·');
+      await typeEnter(page, 'E2E整单');
+      await expect(ask).toContainText('整单备注：E2E整单');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('已下单');
+      const placed = (await getJson<RoomOrderHistory>(page, `/api/room-center/rooms/${card.key}/orders`)).orders[0]!;
+      expect(placed.tagCode).toBe(tag);
+      expect(placed.note).toBe('E2E整单');
+      expect(placed.lines.map((l) => [l.name, l.quantity, l.note])).toEqual([[DRINK.name, 2, '少冰']]);
+
+      // R-7：dj 点单记录（写着备注）；cd 撤这一行（要原因），记录里写已退
+      await typeEnter(page, 'dj');
+      const box = page.getByTestId('room-orders-box');
+      await expect(box).toContainText('整单备注：E2E整单');
+      await expect(box).toContainText('（少冰）');
+      await expect(box.getByTestId(`room-orders-void-${placed.lines[0]!.lineId}`)).toBeVisible();
+      await typeEnter(page, 'cd');
+      await expect(ask).toContainText(`撤点单 · ${DRINK.name} × 2`);
+      await typeEnter(page, 'E2E撤单');
+      await expect(recent).toContainText(`已撤单：${DRINK.name} × 2`);
+      await expect(box).toContainText('已退：E2E撤单');
+      await expect(box.getByTestId(`room-orders-void-${placed.lines[0]!.lineId}`)).toHaveCount(0);
+      const voided = (await getJson<RoomOrderHistory>(page, `/api/room-center/rooms/${card.key}/orders`)).orders.find((o) => o.id === placed.id)!;
+      expect(voided.lines[0]!.status).toBe('voided');
+      expect(voided.lines[0]!.voidReason).toBe('E2E撤单');
+
+      // R-6：cf 撤单（要原因）：房间回到空闲
+      await typeEnter(page, 'cf');
+      await expect(ask).toContainText(`撤单 · ${PARTY}`);
+      await typeEnter(page, 'E2E开错了');
+      await expect(recent).toContainText('撤单了，回到空闲');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
+      expect((await cardBySpace(page, spaceId)).usage).toBeNull();
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      const r = await cardBySpace(page, spaceId);
+      if (r.usage) await send(page, 'post', `/api/usages/${r.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E 收尾' });
+      await releaseGuest(page, tag);
     }
   });
 });

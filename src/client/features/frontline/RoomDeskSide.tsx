@@ -1,6 +1,7 @@
 /**
  * 前端线第二波：房态新版右栏的几块（只管显示；动作都在 RoomDeskPage 里，按钮等于按对应的键）。
  * 需求方 2026-11-30 定：点房间以后详情在右栏常驻，不弹窗。
+ * 8.3.22 补（照柚子旧版房间详情）：每位客人的会员档阶、登记备注、客人偏好与前台备注；派对房的人数、备注；房内点单几单多少钱。
  */
 import { memo, type ReactNode } from 'react';
 import type { BoardTechnician } from '@shared/clockroom';
@@ -8,7 +9,8 @@ import { ROOM_STATUS_LABELS, elapsedText, type RoomCard as Room, type RoomTagAle
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
-import { Kbd } from '../../components/ui';
+import { Badge, Kbd } from '../../components/ui';
+import { GuestNoteStrip } from '../frontdesk/guest';
 import { useRoomHistory } from '../room-center/queries';
 import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, overdueOf, roomName, sessionText, sessionsOf, techLabel, type DeskKey } from './roomDeskModel';
 
@@ -25,7 +27,20 @@ export function RecentBox({ text, onClick }: { text: string; onClick: () => void
 }
 
 /** 「这一单 · 安排项目」：手牌、项目、房间、技师、出单几行，现在缺哪一样那一行亮着 */
-export function OrderBox({ rows, need, note, children }: { rows: { k: string; v: string; ok: boolean }[]; need: string | null; note?: ReactNode; children?: ReactNode }) {
+export function OrderBox({
+  rows,
+  need,
+  note,
+  visitId,
+  children,
+}: {
+  rows: { k: string; v: string; ok: boolean }[];
+  need: string | null;
+  note?: ReactNode;
+  /** 这一单的客人：客人的类别、偏好与前台备注（8.3.22，柚子旧版派钟框也显示） */
+  visitId?: number;
+  children?: ReactNode;
+}) {
   return (
     <div className="rounded-[14px] border border-pine bg-card px-4 py-3" data-testid="room-order">
       <h2 className="text-[15px] font-bold">这一单 · 安排项目</h2>
@@ -37,6 +52,7 @@ export function OrderBox({ rows, need, note, children }: { rows: { k: string; v:
           </li>
         ))}
       </ul>
+      <GuestNoteStrip visitId={visitId} className="mt-2" />
       {note && <p className="mt-2 text-[12px] text-ink-3">{note}</p>}
       {children}
     </div>
@@ -90,8 +106,25 @@ export function RoomDetailBox({
             预订：{formatTime(room.booking.startsAt)}–{formatTime(room.booking.endsAt)} · {room.booking.guest} · {room.booking.guests} 位
           </li>
         )}
-        {room.usage && <li>开单计时：{room.guestText ?? ''}</li>}
+        {room.usage && (
+          <li data-testid="room-detail-usage">
+            开单计时：手牌 {room.usage.tagCode} · {room.usage.guests} 人 · {formatTime(room.usage.openedAt)} 开单，已用 {elapsedText(room.usage.openedAt, now)} · {room.usage.usageNo}
+            {room.usage.note ? ` · 备注：${room.usage.note}` : ''}
+          </li>
+        )}
         {room.hotel && room.status === 'in_use' && <li>入住：{room.guestText ?? ''}</li>}
+        {room.guests.map((g) => (
+          <li key={`guest-${g.visitId}`} data-testid={`room-detail-guest-${g.tagCode}`}>
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-semibold text-ink">
+                手牌 {g.tagCode} · {g.guest}
+              </span>
+              {g.memberGradeLabel && <Badge tone="yuzu">{g.memberGradeLabel}</Badge>}
+              {g.note && <span>备注：{g.note}</span>}
+            </span>
+            <GuestNoteStrip visitId={g.visitId} className="mt-1" />
+          </li>
+        ))}
         {awaitingOf(room).map((g) => (
           <li key={`await-${g.visitId}`} className="rounded-md bg-paper-2 px-2 py-1.5" data-testid="room-detail-await">
             <span className="font-semibold text-ink">
@@ -124,6 +157,18 @@ export function RoomDetailBox({
             </li>
           );
         })}
+        {room.status === 'in_use' && room.orders && (
+          <li data-testid="room-detail-orders">
+            房内点单：{room.orders.count} 单
+            {showMoney ? (
+              <>
+                {' · '}
+                <Money cents={room.orders.amount} />
+              </>
+            ) : null}
+            （输 dj 看记录）
+          </li>
+        )}
         {showMoney && room.amount !== null && room.amount > 0 && (
           <li>
             这间房现在的消费 <Money cents={room.amount} />
