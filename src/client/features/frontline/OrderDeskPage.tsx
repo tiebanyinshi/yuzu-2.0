@@ -59,7 +59,7 @@ import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { afterPlaced, orderNosOf } from './placedOrder';
 import { useSubmitLatch } from './submitLatch';
-import { FLAG_LABELS, FLAGS, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
+import { FLAG_LABELS, FLAGS, forgetKeptCart, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
 import { OrderSheet, sheetRowsOf, STATE_LABELS, type Sheet } from './orderDeskSheet';
 import { PickPanel, type Picking, type Step } from './orderDeskPick';
 
@@ -199,6 +199,8 @@ export function OrderDeskPage() {
     findGuest: (tag, room) => api.get<DiningGuest>(`/api/dining/guest?${guestParams(tag, room)}`),
     state: { target, cart, orderNote, toRoom },
     started: () => cartNow.current.length > 0,
+    hold: latch.busy || op.busy || !!op.pending,
+    pendingAt: (t) => (t.kind === 'table' ? tablePending(t.sessionId) : allPending.some((p) => p.type === 'bill_post' && p.visitId === t.g.visitId)),
     apply: (x) => {
       setTarget(x.target);
       setCart(x.cart);
@@ -700,7 +702,15 @@ export function OrderDeskPage() {
           : kit.ask
             ? '先完成右下角这一步'
             : lineProblem;
-  const submit = async () => void (op.locked || (await latch.run(submitNow)));
+  // 抢到锁就先删掉记着的菜篮（forgetKeptCart，Codex 审查 b2fdde2）：下单途中换了页签、点单页卸下了，回来也不会把下过的菜当成没下单放回
+  const submit = async () =>
+    void (
+      op.locked ||
+      (await latch.run(async () => {
+        forgetKeptCart();
+        await submitNow();
+      }))
+    );
   const submitNow = async () => {
     if (problem) return toast({ tone: 'info', title: problem, body: !target ? '感应手牌，或敲手牌号、桌号、房号再回车' : !cart.length ? '敲菜名首字母，回车加入' : undefined });
     const t = target!;
