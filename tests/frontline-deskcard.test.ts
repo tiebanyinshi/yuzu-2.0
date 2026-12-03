@@ -36,6 +36,15 @@ const tag = (code: string, over: Partial<TagCardFound> = {}): TagCardFound => ({
   ...over,
 });
 
+it('房态的长卡允许首位和结束回车停顿，仍按原速度区分人手输入', () => {
+  const reader = () => createSwipeRecognizer({ firstGapMs: 220, enterGapMs: 220 });
+  const events = keys('1357924680', 95, { enterGap: 140 });
+  for (const event of events.slice(1)) event.at += 85;
+  expect(run(events, reader()).at(-1)?.code).toBe('1357924680');
+  expect(run(keys('1357924680', 150), reader()).at(-1)?.code).toBeNull();
+  expect(run(keys('Q381', 40, { enterGap: 180 }), reader()).at(-1)?.code).toBeNull();
+});
+
 describe('认键盘式读卡器', () => {
   it('快的读卡器（每字 8 毫秒，带回车）认作一次刷卡', () => {
     expect(codeOf(keys('0007779411', 8))).toBe('0007779411');
