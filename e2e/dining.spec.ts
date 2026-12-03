@@ -73,7 +73,6 @@ async function prepareByApi(page: Page) {
   await send(page, 'put', '/api/admin/dining/rules', { enabled: true, trackServed: true, warnMinutes: 15 });
 }
 
-
 /**
  * 8.3.20 起沽清页签是新版，这里测的是旧版（/crm/dining/limits-old）：在页面里换地址过去（不整页重新加载），
  * 一直留着的点单页与选好的客人照旧在
