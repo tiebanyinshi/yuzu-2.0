@@ -503,6 +503,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '801_bill_lock_validate.sql',
   '802_away_prepay.sql',
   '803_away_prepay_validate.sql',
+  '804_staff_auth_quick.sql',
+  '805_staff_auth_quick_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

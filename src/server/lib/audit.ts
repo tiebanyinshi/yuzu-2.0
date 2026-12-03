@@ -193,6 +193,12 @@ export type AuditAction =
   | 'order_pin_set'
   | 'order_pin_cleared'
   | 'order_pin_failed'
+  // 当场授权的快捷方式（8.3.29，I17）
+  | 'auth_pin_set'
+  | 'auth_pin_cleared'
+  | 'auth_card_bound'
+  | 'auth_card_unbound'
+  | 'auth_quick_abandoned'
   // 客房（S7，v0.7.4）
   | 'room_type_saved'
   | 'room_saved'

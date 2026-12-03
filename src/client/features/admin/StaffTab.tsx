@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { StoreBrief } from '@shared/stores';
-import { KeyRound, Search, TabletSmartphone, UserPlus, UtensilsCrossed, X } from 'lucide-react';
+import { KeyRound, Search, ShieldCheck, TabletSmartphone, UserPlus, UtensilsCrossed, X } from 'lucide-react';
 import { DUTY_LABELS, ROLE_HINTS, ROLE_LABELS } from '@shared/labels';
 import { ALL_PERMISSIONS, PERMISSION_LABELS, dutyConflict, type Permission, type Role } from '@shared/permissions';
 import {
@@ -31,6 +31,7 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { useDepartments } from '../inventory/queries';
+import { StaffAuthDialog } from './StaffAuthDialog';
 import { useDebounced } from '../../lib/useDebounced';
 
 /** 专用账号（8.1.18，GW3）：不是组织里的岗位，照旧按旧岗位建 */
@@ -151,6 +152,8 @@ export function StaffTab() {
   // 点单密码（8.0.10，docs/EMENU.md）：服务员在点餐平板上确认下单用的 6 位数字，系统生成、只显示一次
   const [pinTarget, setPinTarget] = useState<StaffRecord | null>(null);
   const [pinBusy, setPinBusy] = useState(false);
+  // 当场授权的授权密码与权限卡（8.3.29，I17）
+  const [authTarget, setAuthTarget] = useState<StaffRecord | null>(null);
 
   const reset = async (s: StaffRecord) => {
     try {
@@ -295,10 +298,20 @@ export function StaffTab() {
                       <Badge tone="moss">有点单密码</Badge>
                     </span>
                   )}
+                  {(s.authPinSetAt || s.hasAuthCard) && s.active && (
+                    <span data-testid={`staff-auth-badge-${s.username}`}>
+                      <Badge tone="moss">{s.authPinSetAt && s.hasAuthCard ? '有授权密码与权限卡' : s.authPinSetAt ? '有授权密码' : '有权限卡'}</Badge>
+                    </span>
+                  )}
                   <div className="flex gap-1.5">
                     {manageAll && s.active && s.role !== 'tablet' && (
                       <Button size="sm" variant="ghost" icon={<UtensilsCrossed className="size-3.5" />} onClick={() => setPinTarget(s)} data-testid={`staff-pin-${s.username}`}>
                         点单密码
+                      </Button>
+                    )}
+                    {manageAll && s.role !== 'tablet' && (s.active || s.hasAuthCard) && (
+                      <Button size="sm" variant="ghost" icon={<ShieldCheck className="size-3.5" />} onClick={() => setAuthTarget(s)} data-testid={`staff-auth-${s.username}`}>
+                        授权
                       </Button>
                     )}
                     <Button size="sm" variant="ghost" icon={<KeyRound className="size-3.5" />} onClick={() => setResetting(s)}>
@@ -374,6 +387,8 @@ export function StaffTab() {
           <p className="text-[12.5px] text-ink-3">岗位要有「餐饮点单」和「前台挂账」两项权限，点单密码才用得上（见「岗位权限」）。</p>
         </div>
       </Dialog>
+
+      <StaffAuthDialog target={authTarget} onClose={() => setAuthTarget(null)} />
 
       <Dialog
         open={!!secret}

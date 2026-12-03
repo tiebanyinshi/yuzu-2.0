@@ -8,7 +8,6 @@
 //   · 6 位数字只有一百万种，库泄露后怎么存都能很快试出来，防护在线上：要先登录平板账号、输错限次、每次确认都记审计。
 // 加锁：生成、重置、收回先取这位员工的点单密码咨询锁（同一位员工的几次串行）；前三位撞了靠唯一约束兜底、换一个再试。
 
-import { randomInt } from 'node:crypto';
 import { EMENU_PIN_LENGTH, type OrderPinStatus } from '@shared/emenu';
 import { can, type Duty, type Role } from '@shared/permissions';
 import { isUniqueViolation, type Db } from '../../db';
@@ -18,22 +17,9 @@ import { subjectOf } from '../../auth/role-permissions';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps, OpContext } from '../../lib/context';
 import { AppError, notFound } from '../../lib/errors';
+import { randomPin } from '../../lib/pins';
 
 const PIN_PATTERN = new RegExp(`^[0-9]{${EMENU_PIN_LENGTH}}$`);
-
-/** 太好猜的不发：六位一样（000000）、连着的（123456、654321、012345……） */
-function trivial(pin: string): boolean {
-  if (/^(\d)\1+$/.test(pin)) return true;
-  const steps = [...pin].slice(1).map((c, i) => (Number(c) - Number(pin[i]) + 10) % 10);
-  return steps.every((s) => s === 1) || steps.every((s) => s === 9);
-}
-
-function randomPin(): string {
-  for (;;) {
-    const pin = String(randomInt(0, 10 ** EMENU_PIN_LENGTH)).padStart(EMENU_PIN_LENGTH, '0');
-    if (!trivial(pin)) return pin;
-  }
-}
 
 export async function orderPinStatus(db: Db, staffId: number): Promise<OrderPinStatus> {
   const [row] = await db<{ setAt: string }[]>`SELECT set_at FROM staff_order_pins WHERE staff_id = ${staffId}`;

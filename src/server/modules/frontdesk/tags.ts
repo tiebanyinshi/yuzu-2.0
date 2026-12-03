@@ -430,6 +430,9 @@ export async function importHandTags(
     const techCards = await tx<{ cardUid: string; techNo: string }[]>`
       SELECT card_uid, tech_no FROM technicians WHERE store_id = ${currentStoreId()} AND card_uid IS NOT NULL`;
     for (const t of techCards) uidOwner.set(t.cardUid, `技师 ${t.techNo} 号的工牌`);
+    // 8.3.29：员工的权限卡也不导到手牌上（牌照常导）
+    const authCards = await tx<{ authCardUid: string; displayName: string }[]>`SELECT auth_card_uid, display_name FROM staff WHERE auth_card_uid IS NOT NULL`;
+    for (const a of authCards) uidOwner.set(a.authCardUid, `${a.displayName}的权限卡`);
     const uidOf = (r: (typeof input.rows)[number]) => {
       if (!r.cardUid) return undefined;
       const owner = uidOwner.get(r.cardUid);
@@ -608,6 +611,9 @@ export async function setTagCard(deps: Deps, id: number, raw: unknown, ctx: OpCo
         const [tech] = await tx<{ techNo: string; name: string }[]>`
           SELECT tech_no, name FROM technicians WHERE store_id = ${currentStoreId()} AND card_uid = ${input.cardUid}`;
         if (tech) throw conflict('CARD_IS_TECH', `这张卡是技师 ${tech.techNo} 号 ${tech.name} 的工牌，不能当手牌`);
+        // 8.3.29：员工当场授权的权限卡也不能当手牌（权限卡不分门店）
+        const [auth] = await tx<{ displayName: string }[]>`SELECT display_name FROM staff WHERE auth_card_uid = ${input.cardUid}`;
+        if (auth) throw conflict('CARD_IS_AUTH', `这张卡是${auth.displayName}的权限卡，不能当手牌`);
       }
       await tx`UPDATE hand_tags SET card_uid = ${input.cardUid}, updated_at = now() WHERE id = ${id}`;
       await writeAudit(tx, {
