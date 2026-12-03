@@ -1,6 +1,8 @@
 // 吧台新版（BarDeskPage）的纯逻辑：出品单按「一单 · 一个出品口」合成一张卡、这一单到哪一步了、在哪一栏、先后、超时、
-// 空格推进一步要动哪几杯、撤一杯按什么规矩、敲的字对不对得上。不发请求、不依赖 React，单元用例 tests/frontline-bar.test.ts。
-import { kitchenElapsed, type KitchenBoard, type KitchenItem, type KitchenStatus } from '@shared/dining';
+// 空格推进一步要动哪几杯、撤一杯按什么规矩、敲的字对不对得上；餐饮第 1 步（docs/FRONTLINE_MERGE.md 第 3 节）照旧版补的：
+// F4 撤回一步、新单高亮、F5 待做直接做好、全店今日、套餐在水吧果吧做的子项单、按档口看、送到哪张桌。
+// 不发请求、不依赖 React，单元用例 tests/frontline-bar.test.ts。
+import { kitchenElapsed, type KitchenBoard, type KitchenItem, type KitchenPartItem, type KitchenStation, type KitchenStatus } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import { toHalfWidth } from '@shared/halfwidth';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
@@ -25,6 +27,7 @@ export const TAB_OF: Record<TicketState, BarTab> = { queued: 'make', cooking: 'm
 
 /** 一张卡：同一单（出品单号）里同一个出品口的饮品 */
 export interface BarTicket {
+  kind: 'ticket';
   key: string;
   orderNo: string;
   outlet: BarOutlet;
@@ -38,6 +41,8 @@ export interface BarTicket {
   doneAt: string | null;
   servedAt: string | null;
   where: string;
+  /** 送到哪（小程序扫了桌码的「送 A3 桌」、送达房号「送到房 8201」）；where 已经写了的为空 */
+  deliver: string;
   tagCode: string | null;
   tableName: string | null;
   guest: string;
@@ -81,6 +86,7 @@ export function barTickets(board: Pick<KitchenBoard, 'items'>, outlet: BarOutlet
     const live = items.filter((k) => k.status !== 'cancelled');
     const first = items[0]!;
     return {
+      kind: 'ticket' as const,
       key: `${outlet}:${orderNo}`,
       orderNo,
       outlet,
@@ -91,6 +97,7 @@ export function barTickets(board: Pick<KitchenBoard, 'items'>, outlet: BarOutlet
       doneAt: latest(items.map((k) => k.doneAt)),
       servedAt: latest(items.map((k) => k.servedAt)),
       where: whereOf(first),
+      deliver: deliverNote(live.find((k) => k.deliverRoom || k.deliverTo) ?? first),
       tagCode: first.tagCode,
       tableName: first.tableName,
       guest: first.guest,
@@ -103,6 +110,15 @@ export function barTickets(board: Pick<KitchenBoard, 'items'>, outlet: BarOutlet
       postedByName: first.postedByName,
     };
   });
+}
+
+/** 送到哪（照旧版出品单）：送达房号写「送到房 8201」，小程序扫了桌码的写「送 A3 桌」（「客房 …」照原文）；卡上的 where 已经是这个地方的不重复 */
+export function deliverNote(k: Pick<KitchenItem, 'tableName' | 'tagCode' | 'deliverRoom' | 'deliverTo'>): string {
+  const where = whereOf(k);
+  if (k.deliverRoom) return where === `房 ${k.deliverRoom}` ? '' : `送到房 ${k.deliverRoom}`;
+  if (!k.deliverTo) return '';
+  const to = k.deliverTo.startsWith('客房') ? k.deliverTo : `${k.deliverTo} 桌`;
+  return where === to ? '' : `送 ${to}`;
 }
 
 /** 一栏里的卡：制作栏加急的在前、再按下单先后；待取餐按下单先后；已取、已撤最近的在前 */
@@ -222,4 +238,155 @@ export function withCups<T extends { key: string; quantity: number; addonOf?: st
   const from = cart.find((x) => x.key === key)?.quantity ?? 0;
   if (from <= 0) return [...cart];
   return cart.map((x) => (x.key === key ? { ...x, quantity: cups } : x.addonOf === key ? { ...x, quantity: Math.max(1, Math.round((x.quantity * cups) / from)) } : x));
+}
+
+// ───────────── 照旧版补的（餐饮第 1 步，docs/FRONTLINE_MERGE.md 第 3 节） ─────────────
+
+/** 新单高亮（照旧版：下单 60 秒内的套一圈黄）：还在制作栏的才亮 */
+export const FRESH_MS = 60_000;
+export const ticketFresh = (t: { state: TicketState; createdAt: string }, now: number) => (t.state === 'queued' || t.state === 'cooking') && now - new Date(t.createdAt).getTime() < FRESH_MS;
+
+/** 全店今日（照旧版厨房屏一行；服务端的数是全店的，不分出品口、档口） */
+export const todayLine = (t: KitchenBoard['today']) =>
+  `全店今日 ${t.orders} 单 · ${t.dishes} 份 · 已上 ${t.served} · 退 ${t.cancelled}${t.avgMinutes !== null ? ` · 平均 ${t.avgMinutes} 分钟出餐` : ''}`;
+
+/** F5 直接做好（照旧版「待做」栏的「出餐」）：待制作的一单跳过开始做，没等叫的几杯一起做好；别的照空格 */
+export function finishPlan(t: BarTicket): ReturnType<typeof advancePlan> {
+  const plan = advancePlan(t);
+  if (!('action' in plan) || plan.action !== 'start') return plan;
+  return { action: 'done', cups: t.live.filter((k) => (k.status === 'queued' && !k.hold) || k.status === 'cooking') };
+}
+
+/** F4 撤回一步的一杯：现在是什么样、撤回到什么样（服务端带着看到的状态核对，连按两下不会撤两步） */
+export type UndoCup = { k: KitchenItem; seq: string; from: KitchenStatus; servedQty: number; to: KitchenStatus };
+
+/** 这一杯撤回一步到哪（照服务端 kitchenAction undo）：制作中 → 待制作；做好了 → 制作中（没开始过的回待制作；先取了几份的只清掉取了的）；已取 → 做好了 */
+export function undoTo(k: Pick<KitchenItem, 'status' | 'startedAt' | 'servedQty'>): KitchenStatus | null {
+  if (k.status === 'cooking') return 'queued';
+  if (k.status === 'done') return (k.servedQty ?? 0) > 0 ? 'done' : k.startedAt ? 'cooking' : 'queued';
+  if (k.status === 'served') return 'done';
+  return null;
+}
+
+/** 撤回以后这一杯算撤上了没有（重新取看板时核对）：到了该到的状态，做好了的还要取了的清零 */
+export const undoReached = (c: Pick<UndoCup, 'to'>, now: { status: KitchenStatus; servedQty?: number }) => now.status === c.to && (c.to !== 'done' || (now.servedQty ?? 0) === 0);
+
+/**
+ * F4 撤回这一单一步（照旧版每道菜的「撤回」「撤回上菜」）：能撤的是没撤的、在做的、做好的；已取的只有后台要划菜时
+ * （没开「出餐即算上菜」）能撤——开着时已取是做好时自动记的，旧版也不给撤。group 是这一单自己那一步的几杯（默认一起撤），all 是能撤的每一杯
+ */
+export function undoPlanOf(t: BarTicket, trackServed: boolean): { group: UndoCup[]; all: UndoCup[] } | { reason: string } {
+  if (t.state === 'gone') return { reason: '已经撤了' };
+  if (t.state === 'served' && !trackServed) return { reason: '后台开着「出餐即算上菜」：已取是做好时自动记的，不在这里撤' };
+  const all: UndoCup[] = [];
+  for (const { k, seq } of cupRows(t)) {
+    const to = undoTo(k);
+    if (!to || (k.status === 'served' && !trackServed)) continue;
+    all.push({ k, seq, from: k.status, servedQty: k.servedQty ?? 0, to });
+  }
+  if (!all.length) return { reason: t.state === 'queued' ? '还没开始做，没有可以撤回的' : '没有可以撤回的' };
+  const own = all.filter((c) => c.from === t.state);
+  return { group: own.length ? own : all.filter((c) => c.from === all[0]!.from), all };
+}
+
+/** 撤回这几杯以后这一单到哪一步（撤完换到那一栏） */
+export const stateAfter = (t: Pick<BarTicket, 'items'>, cups: readonly Pick<UndoCup, 'k' | 'to'>[]): TicketState =>
+  ticketState(t.items.map((k) => ({ status: cups.find((c) => c.k.id === k.id)?.to ?? k.status })));
+
+// ───────────── 套餐在水吧、果吧做的子项单（8.1.17 BW7） ─────────────
+
+/**
+ * 子项单是哪个出品口的：看板的子项单不带出品口，按菜品找——同名、同档口的那道菜的出品口；找不到的按档口：
+ * 这个档口挂的菜全是水吧（或全是果吧）的就算那个出品口。都不是的不在吧台（在后厨档口屏）
+ */
+export function partOutlet(board: Pick<KitchenBoard, 'dishes'>, p: Pick<KitchenPartItem, 'name' | 'stationId'>): BarOutlet | null {
+  const named = board.dishes.find((d) => d.name === p.name && d.stationId === p.stationId);
+  if (named) return isBarOutlet(named.outlet) ? named.outlet : null;
+  const here = board.dishes.filter((d) => d.stationId === p.stationId);
+  const o = here[0]?.outlet;
+  return isBarOutlet(o) && here.every((d) => d.outlet === o) ? o : null;
+}
+
+/** 吧台上的一张子项单：在制作栏（待做、制作中）或待取餐栏（做好了，随套餐上、不叫号） */
+export interface BarPart {
+  kind: 'part';
+  key: string;
+  p: KitchenPartItem;
+  outlet: BarOutlet;
+  state: TicketState;
+  createdAt: string;
+  where: string;
+  tagCode: string | null;
+  tableName: string | null;
+}
+/** 制作屏上的一张卡：一单饮品，或套餐里的一样 */
+export type BarCard = BarTicket | BarPart;
+
+/** 这个出品口（选了档口的只要这个档口）的子项单；退了的不列 */
+export function barParts(board: Pick<KitchenBoard, 'dishes' | 'parts'>, outlet: BarOutlet, station: number | 'all'): BarPart[] {
+  return (board.parts ?? [])
+    .filter((p) => p.status !== 'cancelled' && (station === 'all' || p.stationId === station) && partOutlet(board, p) === outlet)
+    .map((p) => ({
+      kind: 'part',
+      key: `part:${p.id}`,
+      p,
+      outlet,
+      state: p.status === 'cancelled' ? 'gone' : p.status,
+      createdAt: p.createdAt,
+      where: whereOf(p),
+      tagCode: p.tagCode,
+      tableName: p.tableName,
+    }));
+}
+
+/** 一栏里的卡（饮品 + 子项单）：子项单只在制作、待取餐两栏，和饮品一起按下单先后（加急的饮品照样在前） */
+export function tabCards(tickets: readonly BarTicket[], parts: readonly BarPart[], tab: BarTab): BarCard[] {
+  const list = tabList(tickets, tab);
+  const mine = parts.filter((x) => TAB_OF[x.state] === tab);
+  if (!mine.length) return list;
+  const urgent = (c: BarCard) => Number(c.kind === 'ticket' && tab === 'make' && c.urgent);
+  return [...list, ...mine].sort((a, b) => urgent(b) - urgent(a) || a.createdAt.localeCompare(b.createdAt) || a.key.localeCompare(b.key));
+}
+
+/** 敲的字对不对得上这一样子项单：名字、套餐名、手牌号、桌号 */
+export const partMatches = (x: BarPart, query: string) => matchesQuery(normalizeQuery(toHalfWidth(query)), [x.p.name, x.p.comboName, x.p.tagCode ?? '', x.p.tableName ?? '']);
+
+// ───────────── 按档口看（照旧版厨房屏的档口，一个出品口几个档口的一台屏看一个） ─────────────
+
+/** 这个出品口的档口：启用的、挂着这个出品口的菜，或今天有这个出品口的单、子项单的；按后台的先后 */
+export function barStations(board: Pick<KitchenBoard, 'stations' | 'dishes' | 'items' | 'parts'>, outlet: BarOutlet): KitchenStation[] {
+  const ids = new Set<number>([
+    ...board.dishes.filter((d) => d.outlet === outlet).map((d) => d.stationId),
+    ...board.items.filter((k) => k.outlet === outlet).map((k) => k.stationId),
+    ...(board.parts ?? []).filter((p) => partOutlet(board, p) === outlet).map((p) => p.stationId),
+  ]);
+  return board.stations.filter((s) => s.active && ids.has(s.id)).sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+}
+
+/** 这台屏每个出品口看哪个档口（只记在这台设备上）；没记、记坏了的看全部 */
+export type StationPref = Partial<Record<BarOutlet, number>>;
+export function parseStationPref(raw: string | null): StationPref {
+  try {
+    const v: unknown = raw ? JSON.parse(raw) : null;
+    if (!v || typeof v !== 'object') return {};
+    const out: StationPref = {};
+    for (const o of BAR_OUTLETS) {
+      const id = (v as Record<string, unknown>)[o];
+      if (typeof id === 'number' && Number.isInteger(id) && id > 0) out[o] = id;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+/** 现在看的档口：记的那个还在这个出品口的档口里才算，否则看全部 */
+export const pickStation = (pref: StationPref, outlet: BarOutlet, stations: readonly Pick<KitchenStation, 'id'>[]): number | 'all' => {
+  const id = pref[outlet];
+  return id !== undefined && stations.some((s) => s.id === id) ? id : 'all';
+};
+/** F3 换档口：全部 → 第一个 → … → 最后一个 → 全部 */
+export function nextStation(cur: number | 'all', stations: readonly Pick<KitchenStation, 'id'>[]): number | 'all' {
+  if (!stations.length) return 'all';
+  const i = cur === 'all' ? -1 : stations.findIndex((s) => s.id === cur);
+  return i + 1 >= stations.length ? 'all' : stations[i + 1]!.id;
 }
