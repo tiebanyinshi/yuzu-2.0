@@ -2,7 +2,7 @@
  * 前端线第三波第 1 组 · 新沽清（docs/FRONTLINE_SOLDOUT.md）的纯逻辑：输入框里敲的字怎么认、表里的先后、份数的叫法、
  * 全店恢复那一句怎么写、这台机器记住的出品口。页面在 SoldoutDeskPage.tsx。
  */
-import { DINING_OUTLET_LABELS, type DiningOutlet, type DiningOutletDef, type MenuDish } from '@shared/dining';
+import { slotKey, slotLabel, type DiningOutlet, type DiningOutletDef, type MenuDish } from '@shared/dining';
 import { toHalfWidth } from '@shared/halfwidth';
 import { matchesQuery, normalizeQuery, pinyinInitials } from '@shared/pinyin-initials';
 
@@ -60,8 +60,25 @@ export const remainingText = (r: number | null) => (r === null ? '不限量' : r
 /** 改完以后点单页会怎样（写进「刚刚」） */
 export const effectText = (r: number | null) => (r === null ? '点单页照常能点' : r === 0 ? '点单页马上停售' : `点单页还能点 ${r} 份，点完自动停售`);
 
-/** 出品口 · 小类（果吧不分小类） */
-export const slotText = (d: MenuDish) => (d.group ? `${DINING_OUTLET_LABELS[d.outlet]} · ${d.group}` : DINING_OUTLET_LABELS[d.outlet]);
+/** 出品口 · 小类（果吧不分小类）：就是 @shared/dining 的 slotLabel */
+export const slotText = (d: MenuDish) => slotLabel(d);
+
+export type SlotGroup = { key: string; label: string; list: MenuDish[] };
+/**
+ * 按「出品口 · 小类」分成几张卡片（店主 2026-12-02：列表版式改回旧版的分组卡片）。照传进来的先后：
+ * 先出现的那一类先出卡片，卡片里照原顺序。传 orderDishes 排过的就是出品口 → 小类的先后；传 findDishes 的结果，
+ * 开头对上的那道所在的卡片在最前。后台没登记的小类不像旧版那样丢掉，单独一张卡片（orderDishes 已排在最后）。
+ */
+export function groupBySlot(list: readonly MenuDish[]): SlotGroup[] {
+  const m = new Map<string, SlotGroup>();
+  for (const d of list) {
+    const k = slotKey(d);
+    const g = m.get(k);
+    if (g) g.list.push(d);
+    else m.set(k, { key: k, label: slotLabel(d), list: [d] });
+  }
+  return [...m.values()];
+}
 
 /** F9 全店恢复要恢复的：各出品口几道、沽清几道、限量几道 */
 export function restoreSummary(list: readonly MenuDish[], outlets: readonly DiningOutletDef[]) {

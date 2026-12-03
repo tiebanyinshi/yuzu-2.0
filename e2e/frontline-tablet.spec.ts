@@ -1,5 +1,6 @@
-// 前端线第三波 · 平板点餐与上菜（新版，docs/FRONTLINE_TABLET.md）：新地址 /crm/new/tablet，旧版照旧在 /crm/dining/kitchen（厨房出品）与桌台。
-//   ① 新地址能打开：左边「每桌还差几道」、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版厨房出品」回原地址；侧栏「新版」一栏有「平板上菜」；
+// 前端线第三波 · 平板点餐与上菜（新版，docs/FRONTLINE_TABLET.md）：8.3.20（D2）起是餐饮的「上菜」页签 /crm/dining/serve（/crm/new/tablet 跳过来），
+// 旧版照旧在 /crm/dining/kitchen（厨房出品）与桌台。
+//   ① 新地址能打开：左边「每桌还差几道」、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版厨房出品」回原地址；在餐饮的「上菜」页签下面画、页签行常在；侧栏「新版」一栏不再列；
 //      敲对不上的有提示；F1 提示在这一页没有用；没有弹窗；
 //   ② 主流程（会下单、划菜、退菜，只在门店电脑跑）：接待一位客人、点两份简餐一杯奶茶，厨房把简餐出餐 →
 //      敲手牌找到这一行 → Enter 划菜，选简餐、上了 1 份 →「刚刚」写还差 1 份；F7 分次上的撤回暂未开放；再 Enter 空着回车上齐；
@@ -19,7 +20,8 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/tablet';
+// 8.3.20 起是餐饮的「上菜」页签（docs/FRONTLINE_MERGE.md 第 4 节 D2）
+const NEW_URL = '/crm/dining/serve';
 const MEAL = '演示简餐';
 const TEA = '演示奶茶';
 
@@ -155,7 +157,9 @@ test.describe('前端线 · 平板点餐与上菜（新版）', () => {
     await expect(page.getByTestId('tablet-input')).toBeFocused();
     if (!isMobile) for (const k of ['划菜', '平板开台', '起菜', '催菜', '加急', '撤回划菜', '退菜', '点单密码']) await expect(page.getByTestId('tablet-keys')).toContainText(k);
     await expect(page.getByTestId('tablet-old')).toHaveAttribute('href', '/crm/dining/kitchen');
-    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-tablet')).toBeAttached();
+    // 搬进了餐饮页签：侧栏「新版」一栏不再列；餐饮的页签行在上面，「上菜」是当前页签；旧地址跳过来
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-tablet')).toHaveCount(0);
+    await expect(page.getByTestId('dining-tab-serve')).toHaveAttribute('aria-selected', 'true');
 
     await page.keyboard.type('zzz', { delay: HAND_DELAY });
     await expect(page.getByTestId('tablet-rows')).toContainText('没有对得上「zzz」的桌');

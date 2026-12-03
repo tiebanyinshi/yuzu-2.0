@@ -5,7 +5,7 @@
 import { DISH_PERMISSIONS } from '@shared/dishes';
 import type { Permission } from '@shared/permissions';
 
-export type DiningTabKey = 'order' | 'entry' | 'tables' | 'kitchen' | 'pickup' | 'limits' | 'ledger' | 'dishes';
+export type DiningTabKey = 'order' | 'entry' | 'tables' | 'serve' | 'kitchen' | 'bar' | 'pickup' | 'limits' | 'ledger' | 'dishes';
 /** 原地址上现在是哪一版 */
 export type DiningImpl = 'old' | 'new';
 
@@ -15,10 +15,13 @@ export interface DiningTab {
   readonly subtitle: string;
   readonly perms: readonly Permission[];
   readonly impl: DiningImpl;
-  /** 旧版搬去的页签：只有会换新的五个（点单、餐厅入口、桌台、厨房出品、沽清）有；取餐叫号（D1 不动）、台账、菜品管理没有 */
+  /** 旧版搬去的页签：只有会换新的五个（点单、餐厅入口、桌台、厨房出品、沽清）有；取餐叫号（D1 不动）、台账、菜品管理，
+   * 和第 1 步新开的「上菜」「吧台」（D1、D2：生来就是新版，没有旧版可搬）没有 */
   readonly oldKey?: `${DiningTabKey}-old`;
   /** 「结果待确认」横幅去新版处理（D5：桌台换新以前必须是 true） */
   readonly resumeOnNew?: boolean;
+  /** 旧版（<页签>-old）的进入权限，跟新版不一样时才写：照换页那天旧版页签的权限，新版放宽了也不顺带放宽旧版 */
+  readonly oldPerms?: readonly Permission[];
 }
 
 // 不写 as const：impl 要能在换页时改成 'new'
@@ -30,7 +33,8 @@ export const DINING_TABS: readonly DiningTab[] = [
     label: '餐厅入口',
     perms: ['dining.orderRestaurant'],
     subtitle: '刷手牌登记进餐：含餐的这一餐抵扣成 0，裸票按时段价记在手牌上；登记了的客人点餐厅的菜不另收，最后在前台结账',
-    impl: 'old',
+    // 8.3.20 换成新版（餐饮第 1 步，FRONTLINE_MERGE.md 第 4 节）
+    impl: 'new',
     oldKey: 'entry-old',
   },
   {
@@ -41,7 +45,11 @@ export const DINING_TABS: readonly DiningTab[] = [
     impl: 'old',
     oldKey: 'tables-old',
   },
+  // 8.3.20（D2）：平板点餐与上菜的新版，只给有点单权限的；生来就是新版，「旧版」去厨房出品（上菜在那里）
+  { key: 'serve', label: '上菜', perms: ['dining.order'], subtitle: '平板上看这一桌、这位客人的菜做到哪了，做好的上菜', impl: 'new' },
   { key: 'kitchen', label: '厨房出品', perms: ['dining.kitchen', 'dining.order'], subtitle: '待做 → 制作中 → 已出餐 → 上菜，5 秒刷新；点错了可以撤回一步', impl: 'old', oldKey: 'kitchen-old' },
+  // 8.3.20（D1）：水吧、果吧的制作与取餐（新版吧台）；取餐叫号屏照旧在下一个页签，水吧门口的电视不动
+  { key: 'bar', label: '吧台', perms: ['dining.kitchen', 'dining.order'], subtitle: '水吧、果吧的单：做好出餐、按取餐号取走，撤回一步', impl: 'new' },
   // 8.2.19：水吧取餐叫号屏（制作中 / 请取餐）；D1：水吧门口的电视照旧开这里，不换
   {
     key: 'pickup',
@@ -50,7 +58,16 @@ export const DINING_TABS: readonly DiningTab[] = [
     subtitle: '水吧今天制作中、请取餐的号（5 秒刷新），可以放在水吧门口的大屏上；客人扫小票二维码也能看自己的进度',
     impl: 'old',
   },
-  { key: 'limits', label: '沽清', perms: ['dining.kitchen'], subtitle: '今天某道菜还剩几份；沽清（卖完）后点单页不能再点，退菜按原份数加回', impl: 'old', oldKey: 'limits-old' },
+  // 8.3.20 换成新版（餐饮第 1 步）：照新版的规矩（需求方 12-01 定）有点单权限的也能看，改要厨房出品；旧版照原来只给厨房出品
+  {
+    key: 'limits',
+    label: '沽清',
+    perms: ['dining.kitchen', 'dining.order'],
+    subtitle: '今天某道菜还剩几份；沽清（卖完）后点单页不能再点，退菜按原份数加回',
+    impl: 'new',
+    oldKey: 'limits-old',
+    oldPerms: ['dining.kitchen'],
+  },
   {
     key: 'ledger',
     label: '台账',
