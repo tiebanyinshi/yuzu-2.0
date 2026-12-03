@@ -129,6 +129,11 @@ export function FrontdeskPendingBanner() {
       navigate(`${frontlineResumePath('clockroom')}?${params}`);
       return;
     }
+    // 登记进餐（餐厅入口、平板点的）到餐厅入口处理：那一页按原编号认得这一笔（8.3.22 以前去发卡台，发卡台接不住）
+    if (op.type === 'meal_entry') {
+      navigate(diningResumePath('entry'));
+      return;
+    }
     // 收银申请的批准（8.2.30）回到「收银申请」页，在那里查回、重提或作废
     if (isCashierApproval(op)) {
       navigate('/crm/cashier-requests');

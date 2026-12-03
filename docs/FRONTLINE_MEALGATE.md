@@ -177,5 +177,5 @@
 
 ## 6. 换到原地址之前要核对的
 
-- 页顶「结果待确认」横幅（`PendingBanner.tsx`）的 `meal_entry` 带到哪里处理，换地址时核对一遍：新版这一页自己认得出这类待确认（同一个操作编号），打开就显示在右下。
+- 页顶「结果待确认」横幅（`PendingBanner.tsx`）的 `meal_entry`：8.3.22 起「去处理」到餐厅入口 `/crm/dining/entry`（以前去发卡台，那里接不住），这一页按原编号认得，打开就显示在右下（`e2e/frontline-mealgate.spec.ts`「登记响应丢失」）。
 - 旧版在点单页的页签里（`DiningPage.tsx` 的 `entry`），换过去时点单页的「餐厅入口」页签要指到新版。

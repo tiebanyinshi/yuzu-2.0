@@ -262,6 +262,53 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
     }
   });
 
+  // 8.3.22：顶部横幅里「登记进餐」的「去处理」以前去发卡台（接不住），改去餐厅入口
+  test('登记响应丢失：别的页顶部横幅「去处理」回到餐厅入口，按原编号查回只登记一次', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    let periods: MealPeriod[] | null = null;
+    let visits: number[] = [];
+    try {
+      periods = await ensureServing(page);
+      const g = await checkin(page, ['E2E前端线餐厅横幅']);
+      visits = g.visits;
+      const [a] = g.codes as [string];
+      // 登记真的到了服务器并入账，浏览器收不到响应；查回也先连不上
+      let dropped = false;
+      await page.route('**/api/dining/meal-entries', async (route) => {
+        if (dropped || route.request().method() !== 'POST') return route.fallback();
+        dropped = true;
+        await route.fetch();
+        await route.abort('connectionreset');
+      });
+      await page.route('**/api/dining/meal-entry-ops/*', (route) => route.abort('connectionreset'));
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('mealgate-period')).not.toContainText('正在取');
+      await typeEnter(page, a);
+      await expect(page.getByTestId('mealgate-group')).toContainText(a);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('mealgate-pending')).toBeVisible();
+
+      // 到发卡台：横幅还在，点「去处理」回到餐厅入口（不是留在发卡台）
+      await page.goto('/crm/frontdesk');
+      const banner = page.getByTestId('frontdesk-pending-banner');
+      await expect(banner).toContainText('登记进餐');
+      await banner.getByRole('button', { name: '去处理' }).first().click();
+      await expect(page).toHaveURL(/\/crm\/dining\/entry(\?|$)/);
+      await expect(page.getByTestId('mealgate-pending')).toBeVisible();
+
+      // 查回连上了：已生效，待确认消失，只登记了一次
+      await page.unroute('**/api/dining/meal-entry-ops/*');
+      await page.getByTestId('pending-check').click();
+      await expect(page.getByTestId('mealgate-pending')).toHaveCount(0);
+      await expect(page.getByTestId('frontdesk-pending-banner')).toHaveCount(0);
+      expect((await entriesOf(page, visits)).filter((e) => !e.voided)).toHaveLength(1);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page, visits, periods);
+    }
+  });
+
   test('连按两下 Enter 只登记一遍；刷完马上按 Enter 等还在查的那一位一起登记', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会登记、作废，只在门店电脑尺寸跑一次');
     await login(page, 'linlan');
