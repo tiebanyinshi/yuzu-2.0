@@ -1788,7 +1788,11 @@ function ReceiptCells({
               disabled={locked || off}
               title={off ? `库存单位「${m.inventoryUnit}」不是重量单位，只能按数量` : undefined}
               onClick={() => onPatch({ measure: k })}
-              className={cn('tap h-8 rounded-full px-3 text-[12.5px] font-semibold', current === k ? 'bg-ink text-paper' : 'border border-line-strong bg-card text-ink-2', off && 'opacity-40')}
+              className={cn(
+                'tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold',
+                current === k ? 'bg-ink text-paper' : 'border border-line-strong bg-card text-ink-2',
+                off && 'opacity-40',
+              )}
               data-testid={`receipt-measure-${k}`}
             >
               {RECEIPT_MEASURE_LABELS[k]}

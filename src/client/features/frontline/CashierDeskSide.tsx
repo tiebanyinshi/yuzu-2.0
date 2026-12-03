@@ -96,7 +96,7 @@ export function CashierDeskTeam({
               const current = m.visitId === v.id;
               return (
                 <li key={m.visitId} className={cn('flex items-stretch rounded-[10px] border', current ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2', !on && 'opacity-60')}>
-                  <label className="tap flex w-11 shrink-0 cursor-pointer items-center justify-center" title={on ? '这次结这张；点一下改成不结' : '这次不结这张；点一下改成结'}>
+                  <label className="tap relative flex w-11 shrink-0 cursor-pointer items-center justify-center" title={on ? '这次结这张；点一下改成不结' : '这次不结这张；点一下改成结'}>
                     <input type="checkbox" className="size-[18px]" checked={on} onChange={() => toggleMate(m.visitId)} aria-label={`${m.tagCode} 这次结账`} data-testid={`team-check-${m.tagCode}`} />
                   </label>
                   <button

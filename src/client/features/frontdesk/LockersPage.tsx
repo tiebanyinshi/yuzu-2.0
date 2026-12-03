@@ -139,7 +139,10 @@ function LockersView({ canOpen }: { canOpen: boolean }) {
                             data-state={s}
                             aria-label={`柜 ${t.code}，${LOCKER_STATE_LABELS[s]}`}
                             onClick={() => setPicked(t)}
-                            className={cn('tap num flex h-[34px] min-w-[74px] items-center justify-center gap-1 rounded-[10px] border px-2 text-[14px] font-bold active:scale-[0.98]', STATE_STYLE[s])}
+                            className={cn(
+                              'tap relative num flex h-[34px] min-w-[74px] items-center justify-center gap-1 rounded-[10px] border px-2 text-[14px] font-bold active:scale-[0.98]',
+                              STATE_STYLE[s],
+                            )}
                           >
                             {s === 'locked' && <Lock className="size-3" />}
                             {(s === 'repair' || s === 'paused') && <TriangleAlert className="size-3" />}
