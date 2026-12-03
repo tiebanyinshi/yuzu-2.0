@@ -66,8 +66,9 @@ export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
     switched: false,
     oldPerm: ['room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
   },
-  // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节）
-  clockroom: { kind: 'merge', newAt: '/crm/new/clockroom', orig: '/crm/clockroom', switched: false, oldPerm: ['technician.dispatch'] },
+  // 钟房与房态一起换（派钟、上下钟、加钟在新版房态里，FRONTLINE_MERGE.md 第 2 节）；
+  // 8.3.22 起新版认得横幅带来的技师「结果待确认」（停牌、复牌、休假、调排位，?resume=technician_state&t=），换过去以后横幅去新版处理
+  clockroom: { kind: 'merge', newAt: '/crm/new/clockroom', orig: '/crm/clockroom', switched: false, oldPerm: ['technician.dispatch'], resumeOnNew: true },
   // 8.3.19 换过去（补齐的见 FRONTLINE_MERGE.md 第 3 节「休闲娱乐」「泡池」）
   leisure: { kind: 'merge', newAt: '/crm/new/leisure', orig: '/crm/leisure', switched: true, oldPerm: ['room.operate'] },
   // 8.3.18 换过去（店主 2026-12-02：这两页不用补，QM2）

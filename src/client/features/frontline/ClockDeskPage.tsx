@@ -8,15 +8,21 @@
  *
  * 版面：左边一张技师表（工种、排位、技师、会做、班次、状态、今日钟、叫号超时），右边「刚刚」、选中这位的详情和动作、各队下一位、钟房记录；
  * 底部左是整页唯一的输入框和一排 F 键，右是「就地问一句」。接口都用现成的（/api/clockroom 及其动作），服务端一行没动。
+ *
+ * 8.3.22 换到原地址之前照旧版补的（docs/FRONTLINE_MERGE.md 第 3 节「钟房」，验收单第 2.10 节）：「上钟中」「待上钟」「钟房日志」三个页签（ClockDeskBoard.tsx）、
+ * 页头今日统计、技师的性别等级与连续被退次数、顶部「结果待确认」带回（?resume=technician_state&t=）、预约到店带入派钟（?booking=，ClockDeskPending.tsx）、
+ * 上钟播报的提示和链接。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink } from 'react-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Navigate, NavLink, useSearchParams } from 'react-router';
+import type { BookingDetail } from '@shared/bookings';
 import {
   EVENT_KIND_LABELS,
   TECH_FILTER_LABELS,
   TECH_STATUS_ORDER,
   techFilterOf,
+  type BoardSession,
   type BoardTechnician,
   type ClockEvent,
   type ClockroomBoard,
@@ -26,8 +32,10 @@ import {
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import { spaceLabel } from '@shared/spaces';
 import { LEAVE_TYPE_LABELS, leaveRangeText, shiftTimeText, type LeaveType } from '@shared/technician-admin';
+import { CALL_TYPE_LABELS, gradeLabel, type CallType } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
+import { useServerNow } from '../../lib/serverClock';
 import { useCan, useReasons, useSession } from '../../lib/session';
 import { cn, formatTime, isTypingTarget } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
@@ -35,20 +43,25 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { AskPanel, useAsk } from './deskKit';
-import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
+import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { FrontlineLinks } from './FrontlineNav';
-import { ClockPendingTable, dispatchPending } from './ClockDeskPending';
+import { ClockPendingTable, dispatchBooking, dispatchPending } from './ClockDeskPending';
+import { AnnouncerTip, ClockLogTable, ServingBoard, WaitingTable } from './ClockDeskBoard';
+import { bookingPlan, genderText, resumeTechOf, servingOf, streakText, todayText, waitingOf, type BookingCarry } from './clockDeskModel';
 import { useCatalog } from '../../lib/queries';
 import { LEGACY_PATHS } from './frontlinePaths';
 import { clockKey, useClockroom } from '../clockroom/ClockroomPage';
 
 type State = Exclude<TechFilter, 'all'>;
-type TabKey = 'techs' | 'pending' | 'calls' | 'shiftOn' | 'shiftOff';
-/** 五个页签（照 demo）。后四个还没有接口：位置留着，点进去写「暂未开放」和以后这里做什么 */
+type TabKey = 'techs' | 'serving' | 'waiting' | 'pending' | 'log' | 'calls' | 'shiftOn' | 'shiftOff';
+/** 页签（照 demo 的五个，8.3.22 照旧版加了上钟中、待上钟、钟房日志）。叫号记录、整班上班、整班下班还没有接口：位置留着，点进去写「暂未开放」和以后这里做什么 */
 const TABS: { key: TabKey; name: string; wait?: string }[] = [
   { key: 'techs', name: '技师牌' },
+  { key: 'serving', name: '上钟中' },
+  { key: 'waiting', name: '待上钟' },
   // 待派钟（需求方 2026-12-01）：先放柚子现成的「前台点了没派的」，等候名单以后再说
   { key: 'pending', name: '待派钟' },
+  { key: 'log', name: '钟房日志' },
   { key: 'calls', name: '叫号记录', wait: '这里列今天每一次叫号：几点叫的、去哪间、用了几分钟到房，超过 5 分钟标红、记一笔。暂未开放。' },
   { key: 'shiftOn', name: '整班上班', wait: '这里按班组一次点到：上班、休假、推迟。柚子现在只有不分班的「全部上牌」（在技师牌页签里输 qb），按班组点到暂未开放。' },
   { key: 'shiftOff', name: '整班下班', wait: '这里按班组一次下班，还要接着做的记加班。暂未开放。' },
@@ -66,6 +79,13 @@ const KEYS: { key: string; name: string; st: 'ok' | 'wait' }[] = [
   { key: 'F10', name: '停牌 / 复牌', st: 'ok' },
   { key: 'F12', name: '筛选', st: 'ok' },
 ];
+/** 不在技师牌时按 F 键的提示 */
+const TAB_KEYS_HINT: Partial<Record<TabKey, string>> = {
+  pending: '待派钟页签里：回车或 F9 补派',
+  serving: '上钟中页签里：回车看这位技师；下钟、加钟在房态做',
+  waiting: '待上钟页签里：回车或 F5 重叫',
+  log: '钟房日志只能看；敲字筛记录',
+};
 /** 暂离的原因（照 demo 的三个） */
 const REST_REASONS = ['用餐', '抽烟 / 休息', '临时有事'];
 const LEAVE_TYPES: readonly LeaveType[] = ['personal', 'sick', 'rest', 'annual'];
@@ -120,17 +140,23 @@ export function ClockDeskPage() {
     return () => window.clearInterval(timer);
   }, []);
 
+  // 快到钟、超时、待上钟等了几分钟按服务器时间算（前台电脑的钟不准也不影响，同旧版钟房）
+  const srvNow = useServerNow(board?.serverTime, 20_000);
   const techs = useMemo(() => board?.technicians ?? [], [board]);
   const kinds = useMemo(() => [...new Set([...(board?.kinds ?? []), ...techs.map(kindOf)])].filter((k) => techs.some((t) => kindOf(t) === k)), [board, techs]);
   const stateOf = (t: BoardTechnician): State => techFilterOf(t, true);
   const sessionOf = (t: BoardTechnician) => (t.busy ? (board?.sessions.find((x) => x.id === t.busy!.sessionId) ?? null) : null);
   /** 快到钟：在钟上、离预计下钟不到提醒的分钟数（后台设的，默认 5 分钟） */
-  const soonOf = (t: BoardTechnician) => {
+  const leftOf = (t: BoardTechnician) => {
     const end = t.busy?.status === 'serving' ? sessionOf(t)?.plannedEnd : null;
-    if (!end) return false;
-    const left = new Date(end).getTime() - now;
-    return left > 0 && left <= (board?.rules.remindMinutes ?? 5) * 60_000;
+    return end ? new Date(end).getTime() - srvNow : null;
   };
+  const soonOf = (t: BoardTechnician) => {
+    const left = leftOf(t);
+    return left !== null && left > 0 && left <= (board?.rules.remindMinutes ?? 5) * 60_000;
+  };
+  /** 超时：在钟上、过了预计下钟（同旧版钟房标红） */
+  const overOf = (t: BoardTechnician) => (leftOf(t) ?? 0) < 0;
   /** 各队在牌上的，按排位 */
   const queueOf = (k: string) => techs.filter((t) => kindOf(t) === k && t.position !== null).sort((a, b) => a.position! - b.position!);
   const nextIds = useMemo(() => new Set(kinds.map((k) => queueOf(k).find((t) => !t.busy && t.state === 'on')?.id).filter((x): x is number => x !== undefined)), [kinds, techs]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -155,6 +181,8 @@ export function ClockDeskPage() {
     kindOf(t),
     ...(t.skills.length ? t.skills : ['全部']),
     TECH_FILTER_LABELS[stateOf(t)],
+    genderText(t),
+    gradeLabel(t.grade),
     t.shiftToday?.name ?? '',
     t.restToday ? '排休' : '',
   ];
@@ -175,21 +203,28 @@ export function ClockDeskPage() {
   const pendingLines = useMemo(() => board?.pending ?? [], [board]);
   const [pendCur, setPendCur] = useState(0);
   const pendOp = useFrontdeskOp<ClockroomBoard | true>({ type: 'bill_post', visitId: null, staffName: session.staff.displayName, pick: doneOnFound });
-  const runPending = async (line?: PendingLine) => {
+  /** 补派、按预约派钟共用的：就地问、提交（「结果待确认」记在 pendOp）、做完写进「刚刚」；fromLine：前台已经点了（不另收费） */
+  const pendCtx = (carry: BookingCarry | null, fromLine: boolean) => ({
+    board,
+    items: catalog.data?.items ?? [],
+    kit,
+    toast,
+    op: pendOp,
+    onDone: (x: Pick<PendingLine, 'tagCode' | 'itemName'>, t: BoardTechnician, how: CallType) => {
+      void boardQ.refetch();
+      if (carry) void qc.invalidateQueries({ queryKey: ['bookings'] });
+      say(
+        t,
+        `${carry ? `已按预约 ${carry.no} 派钟` : '已补派'}：${label(t)}做手牌 ${x.tagCode} 的${x.itemName}`,
+        `${CALL_TYPE_LABELS[how]}，${fromLine ? '前台已点、不另收费' : '挂到手牌上，结账时一起结'}${t.busy ? '；他还在忙，要等钟' : ''}`,
+      );
+    },
+  });
+  const runPending = async (line?: PendingLine, carry: BookingCarry | null = null) => {
     const l = line ?? pendingLines[Math.min(pendCur, pendingLines.length - 1)];
     if (!l) return no('没有待派的钟', '前台点的要技师的项目都派出去了');
     if (pendOp.locked) return no('上一笔补派结果待确认', '先在右边处理完');
-    await dispatchPending(l, {
-      board,
-      items: catalog.data?.items ?? [],
-      kit,
-      toast,
-      op: pendOp,
-      onDone: (x, t, call) => {
-        void boardQ.refetch();
-        say(t, `已补派：${label(t)}做手牌 ${x.tagCode} 的${x.itemName}`, `${call === 'designated' ? '点钟' : '轮钟'}，前台已点、不另收费${t.busy ? '；他还在忙，要等钟' : ''}`);
-      },
-    });
+    await dispatchPending(l, pendCtx(carry, true), carry);
   };
   const op = useFrontdeskOp<ClockroomBoard | true>({ type: 'technician_state', visitId: null, technicianId: sel?.id ?? null, staffName: session.staff.displayName, pick: doneOnFound });
   const setBoard = (b: ClockroomBoard) => qc.setQueryData(clockKey, b);
@@ -332,10 +367,9 @@ export function ClockDeskPage() {
       fail('没排成', e);
     }
   };
-  /** F5 叫号（重叫）：只能重叫派了钟还没到房的 */
-  const call = async (t: BoardTechnician) => {
-    const s = sessionOf(t);
-    if (t.busy?.status !== 'waiting' || !s) return no(`${t.techNo} 号现在没有叫了没到的钟`, '派钟在房态做；这里只能重叫派了钟还没到房的');
+  /** F5 叫号（重叫）：只能重叫派了钟还没到房的；「待上钟」页签里按选中的那一张钟单叫（手上还有在钟上的也能叫，同旧版） */
+  const call = async (t: BoardTechnician, s: BoardSession | null = sessionOf(t)) => {
+    if (s?.status !== 'waiting') return no(`${t.techNo} 号现在没有叫了没到的钟`, '派钟在房态做；这里只能重叫派了钟还没到房的');
     try {
       await api.post('/api/clockroom/calls', { technicianId: t.id, sessionId: s.id });
       await boardQ.refetch();
@@ -461,8 +495,21 @@ export function ClockDeskPage() {
     { key: 'F7', name: () => '排到队尾', on: (t) => t.position !== null, run: toEnd },
     { key: 'F10', name: (t) => (t.suspendedAt ? '复牌' : '停牌'), on: (t) => t.active && (!!t.suspendedAt || (t.state !== 'leave' && !t.busy)), run: suspend },
   ];
+  /**
+   * 这位有一笔停牌、复牌、休假、调排位结果待确认（同旧版钟房）：先在右边查回或确认作废，才能做别的（叫号除外），
+   * 免得超时的那一笔迟到生效、盖掉之后的操作
+   */
+  const blocked = (t: BoardTechnician) => {
+    if (!op.pending || t.id !== sel?.id) return false;
+    no(`${t.techNo} 号有一笔停牌 / 复牌 / 休假 / 调排位结果待确认`, '先在右边查回或确认作废，再做别的操作');
+    return true;
+  };
+  const act = (a: (typeof ACTS)[number], t: BoardTechnician) => {
+    if (a.key === 'F5' || !blocked(t)) void a.run(t);
+  };
   /** 回车：列出选中这位现在能做的事 */
   const listActs = async (t: BoardTechnician) => {
+    if (blocked(t)) return;
     const able = ACTS.filter((a) => a.on(t));
     if (!able.length) return no(`${label(t)}现在没有能做的`, `状态是「${TECH_FILTER_LABELS[stateOf(t)]}」`);
     const v = await kit.askFor({
@@ -470,12 +517,96 @@ export function ClockDeskPage() {
       prompt: `${TECH_FILTER_LABELS[stateOf(t)]}${t.position ? ` · ${kindOf(t)}队第 ${t.position} 位` : ''}：做哪一件？`,
       options: able.map((a) => ({ label: a.name(t), sub: a.key, value: a.key })),
     });
-    const act = able.find((a) => a.key === v);
-    if (act) void act.run(t);
+    const picked = able.find((a) => a.key === v);
+    if (picked) act(picked, t);
   };
+  /** 在技师牌上选中这位（清掉筛选，免得他被筛掉） */
+  const showTech = (id: number) => {
+    setTab('techs');
+    setText('');
+    setKind('');
+    setStatus(null);
+    setSoonOnly(false);
+    setSelId(id);
+  };
+  // 上钟中、待上钟两个页签（8.3.22 照旧版）：↑ ↓ 选；上钟中回车看这位技师，待上钟回车或 F5 重叫
+  const servingList = useMemo(() => servingOf(board), [board]);
+  const waitingList = useMemo(() => waitingOf(board), [board]);
+  const [servCur, setServCur] = useState(0);
+  const [waitCur, setWaitCur] = useState(0);
+  const overCount = servingList.filter((x) => x.plannedEnd && new Date(x.plannedEnd).getTime() < srvNow).length;
+  const callWaiting = async (s: BoardSession | undefined = waitingList[Math.min(waitCur, waitingList.length - 1)]) => {
+    if (!s) return no('没有待上钟的', '派钟在房态做');
+    const t = techs.find((x) => x.id === s.technicianId);
+    if (t) await call(t, s);
+  };
+  const openServing = () => {
+    const s = servingList[Math.min(servCur, servingList.length - 1)];
+    if (!s) return no('现在没有技师在钟上');
+    showTech(s.technicianId);
+  };
+  // 钟房日志（8.3.22 照旧版的「钟房日志」，不弹窗）：整页的输入框里敲的字筛记录
+  const logShown = events.filter((ev) => tokens.every((q) => matchesQuery(q, [ev.techNo ?? '', ev.techName ?? '', EVENT_KIND_LABELS[ev.kind], ev.text, ev.staffName])));
+
+  // 顶部「结果待确认」点「去处理」过来（?resume=technician_state&t=技师，同旧版钟房）：回到技师牌、选中这位，他那一笔在右边详情里查回、原样重提或确认作废
+  // 预约到店（?booking=，同旧版 8.0.8 A04）：带着手牌、项目、技师就地派钟——前台已经点了的补派那一条，没点的按预约派钟（默认记扩钟）
+  const [params, setParams] = useSearchParams();
+  const resumeTech = resumeTechOf(params);
+  const bookingId = Number(params.get('booking')) || null;
+  const bookingQ = useQuery({
+    queryKey: ['bookings', 'one', bookingId],
+    queryFn: () => api.get<BookingDetail>(`/api/bookings/${bookingId}`),
+    enabled: !!bookingId && can('technician.dispatch'),
+  });
+  const allPending = useFrontdeskPending();
+  const dropParams = (...keys: string[]) =>
+    setParams(
+      (p) => {
+        for (const k of keys) p.delete(k);
+        return p;
+      },
+      { replace: true },
+    );
+  useEffect(() => {
+    if (!resumeTech || !board) return;
+    dropParams('resume', 't');
+    const t = board.technicians.find((x) => x.id === resumeTech);
+    if (!t) return void no('要处理的这位技师不在钟房的名单里了', '可能已经停用；到技师管理看');
+    showTech(t.id);
+    if (allPending.some((p) => p.type === 'technician_state' && p.technicianIds?.includes(t.id))) no(`${label(t)}有一笔结果待确认`, '在右边详情里查回、按原内容重新提交或确认作废');
+    else no(`${label(t)}的那一笔已经处理过了`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumeTech, board]);
+  const bookingSeen = useRef<number | null>(null);
+  useEffect(() => {
+    if (!bookingId || bookingSeen.current === bookingId) return;
+    const b = bookingQ.data;
+    if (bookingQ.isError && !b) {
+      bookingSeen.current = bookingId;
+      dropParams('booking');
+      return void fail('预约没取到', bookingQ.error);
+    }
+    if (!b || b.id !== bookingId || !board || !catalog.data) return;
+    bookingSeen.current = bookingId;
+    dropParams('booking');
+    const plan = bookingPlan(b, board);
+    if (plan.kind === 'bad') return void toast({ tone: 'error', title: plan.title, body: plan.body });
+    if (plan.kind === 'done') return void no(plan.title);
+    // 权限同旧版钟房的「派钟」：要前台操作（挂账）
+    if (!can('frontdesk.operate')) return void no('按预约派钟要「前台操作」权限', '请有前台权限的同事派');
+    setTab('pending');
+    if (plan.kind === 'assign') {
+      setPendCur(Math.max(0, pendingLines.indexOf(plan.line)));
+      void runPending(plan.line, plan.carry);
+    } else if (pendOp.locked) no('上一笔派钟结果待确认', '先在「待派钟」里处理完');
+    else void dispatchBooking(plan, pendCtx(plan.carry, false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookingId, bookingQ.data, bookingQ.isError, board, catalog.data]);
   const enter = async () => {
     if (kit.ask) return kit.enter();
     if (tab === 'pending') return void runPending();
+    if (tab === 'serving') return openServing();
+    if (tab === 'waiting') return void callWaiting();
     if (tab !== 'techs') return;
     if (typedAll) return signInAll();
     if (!sel) return no(text.trim() ? `没有找到「${text.trim()}」` : '表里没有技师');
@@ -496,11 +627,13 @@ export function ClockDeskPage() {
         if (!k) return no('这个键在钟房没有用', KEYS.map((x) => `${x.key} ${x.name}`).join('　'));
         if (k.st === 'wait') return no(`「${k.name}」暂未开放`);
         if (e.key === 'F9') return void runPending();
-        if (tab !== 'techs') return no(tab === 'pending' ? '待派钟页签里：回车或 F9 补派' : '这个页签暂未开放', '技师的事先按 Tab 回到「技师牌」');
+        if (e.key === 'F5' && tab === 'waiting') return void callWaiting();
+        if (tab !== 'techs') return no(TAB_KEYS_HINT[tab] ?? '这个页签暂未开放', '技师的事先按 Tab 回到「技师牌」');
         if (e.key === 'F12') return void pickFilter();
         if (e.key !== 'F10') setArmed(null);
         if (!sel) return no('先选中一位技师', '↑ ↓ 选，或敲工号、名字');
-        return void ACTS.find((a) => a.key === e.key)?.run(sel);
+        const a = ACTS.find((x) => x.key === e.key);
+        return a ? act(a, sel) : undefined;
       }
       if (kit.onWindowKey(e)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -519,9 +652,11 @@ export function ClockDeskPage() {
       } else if (e.key === 'Tab') {
         e.preventDefault();
         turnTab(e.shiftKey ? -1 : 1);
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && tab === 'pending') {
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && (tab === 'pending' || tab === 'serving' || tab === 'waiting')) {
         e.preventDefault();
-        setPendCur((c) => Math.max(0, Math.min(pendingLines.length - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
+        const n = tab === 'pending' ? pendingLines.length : tab === 'serving' ? servingList.length : waitingList.length;
+        const setCur = tab === 'pending' ? setPendCur : tab === 'serving' ? setServCur : setWaitCur;
+        setCur((c) => Math.max(0, Math.min(n - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && tab === 'techs') {
         e.preventDefault();
         const i = shown.findIndex((t) => t.id === sel?.id);
@@ -573,6 +708,10 @@ export function ClockDeskPage() {
         <>
           <span className="num font-bold">{t.techNo}</span> <span className="font-semibold">{t.name}</span>
           {t.nickname && <span className="text-ink-3">「{t.nickname}」</span>}
+          {/* 性别、等级、连续被退几次（8.3.22 照旧版钟房的技师卡片） */}
+          <span className={cn('ml-1.5 text-[12px] font-semibold', t.gender === 'female' ? 'text-clay' : 'text-lake')}>{genderText(t)}</span>
+          <span className="ml-1.5 text-[12px] text-ink-3">{gradeLabel(t.grade)}</span>
+          {t.rejectStreak > 0 && <span className="ml-1.5 text-[12px] font-semibold text-clay">{streakText(t)}</span>}
         </>
       ),
     },
@@ -586,6 +725,7 @@ export function ClockDeskPage() {
         <>
           {TECH_FILTER_LABELS[stateOf(t)]}
           {soonOf(t) && <span className="ml-1.5 text-[12px] text-ember-deep">快到钟</span>}
+          {overOf(t) && <span className="ml-1.5 text-[12px] text-clay">超时</span>}
         </>
       ),
     },
@@ -600,6 +740,12 @@ export function ClockDeskPage() {
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card" data-testid="clock-main">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
             <h1 className="mr-1 text-[16px] font-bold">钟房</h1>
+            {/* 页头今日统计（8.3.22 照旧版钟房的页头） */}
+            {board && (
+              <span className="mr-1 text-[12.5px] text-ink-3" data-testid="clock-today">
+                {todayText(board)}
+              </span>
+            )}
             <div role="tablist" aria-label="钟房的页签" className="flex flex-wrap gap-1" data-testid="clock-tabs">
               {TABS.map((x) => (
                 <button
@@ -613,6 +759,9 @@ export function ClockDeskPage() {
                   {x.name}
                   {x.key === 'techs' && <span className="num ml-1.5 opacity-80">{techs.length}</span>}
                   {x.key === 'pending' && pendingLines.length > 0 && <span className="num ml-1.5 opacity-80">{pendingLines.length}</span>}
+                  {x.key === 'serving' && servingList.length > 0 && <span className="num ml-1.5 opacity-80">{servingList.length}</span>}
+                  {x.key === 'serving' && overCount > 0 && <span className="ml-1 text-[12px] font-bold text-clay">超时 {overCount}</span>}
+                  {x.key === 'waiting' && waitingList.length > 0 && <span className="num ml-1.5 opacity-80">{waitingList.length}</span>}
                 </button>
               ))}
             </div>
@@ -634,6 +783,24 @@ export function ClockDeskPage() {
                 {pendOp.state.phase === 'error' && <Notice tone="error" title={pendOp.state.message} className="mt-2" />}
               </div>
             </>
+          ) : tab === 'serving' ? (
+            board && <ServingBoard board={board} list={servingList} cur={servCur} onOpen={(x) => showTech(x.technicianId)} />
+          ) : tab === 'waiting' ? (
+            board && (
+              <WaitingTable
+                board={board}
+                list={waitingList}
+                cur={waitCur}
+                now={srvNow}
+                onPick={setWaitCur}
+                onCall={(x) => {
+                  setWaitCur(waitingList.indexOf(x));
+                  void callWaiting(x);
+                }}
+              />
+            )
+          ) : tab === 'log' ? (
+            <ClockLogTable events={logShown} total={events.length} />
           ) : tab !== 'techs' ? (
             <div className="p-4" data-testid="clock-wait">
               <Notice tone="info" title={`「${tabNow.name}」暂未开放`}>
@@ -720,6 +887,10 @@ export function ClockDeskPage() {
                 <li>
                   今天的班：{sel.restToday ? '排休' : sel.shiftToday ? `${sel.shiftToday.name}（${shiftTimeText(sel.shiftToday)}）` : '没排'} · 今日钟 {sel.todayClocks}
                 </li>
+                <li data-testid="clock-detail-traits">
+                  {genderText(sel)} · {gradeLabel(sel.grade)}
+                  {sel.rejectStreak ? <span className="font-semibold text-clay"> · {streakText(sel)}</span> : ''}
+                </li>
                 <li>会做：{sel.skills.length ? sel.skills.join('、') : '全部'}</li>
                 {selSession && (
                   <li className="font-semibold text-ink">
@@ -750,7 +921,7 @@ export function ClockDeskPage() {
                   <button
                     key={a.key}
                     type="button"
-                    onClick={() => void a.run(sel)}
+                    onClick={() => act(a, sel)}
                     className={cn(
                       'flex h-8 items-center gap-1.5 rounded-full border border-line bg-paper-2 px-2.5 text-[12.5px] font-semibold',
                       a.on(sel) ? 'text-ink-2 hover:border-line-strong' : 'text-ink-4',
@@ -770,6 +941,7 @@ export function ClockDeskPage() {
               {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-2" />}
             </div>
           )}
+          <AnnouncerTip />
           <div className="rounded-[14px] border border-line bg-card px-4 py-3" data-testid="clock-next">
             <h2 className="text-[13px] font-bold">各队下一位</h2>
             <ul className="mt-1 grid gap-0.5 text-[12.5px] text-ink-2">
@@ -786,7 +958,14 @@ export function ClockDeskPage() {
             </ul>
           </div>
           <div className="min-h-[120px] rounded-[14px] border border-line bg-card px-4 py-3" data-testid="clock-log">
-            <h2 className="text-[13px] font-bold">钟房记录</h2>
+            <h2 className="flex items-baseline text-[13px] font-bold">
+              钟房记录
+              {events.length > 10 && (
+                <button type="button" onClick={() => setTab('log')} className="tap relative ml-auto text-[12.5px] font-semibold text-pine hover:underline" data-testid="clock-log-more">
+                  看全天 {events.length} 条
+                </button>
+              )}
+            </h2>
             <ul className="mt-1 grid gap-1 text-[12.5px] text-ink-2">
               {events.slice(0, 10).map((ev) => (
                 <li key={ev.id} className="flex gap-2">
@@ -827,7 +1006,13 @@ export function ClockDeskPage() {
                     ? '敲工号、名字、首字母、工种、状态找技师（空格隔开是叠加）；回车列出能做的事；qb = 全部上牌'
                     : tab === 'pending'
                       ? '↑ ↓ 选一条待派的钟，回车或 F9 补派；按 Tab 回到技师牌'
-                      : '这个页签暂未开放；按 Tab 回到技师牌'
+                      : tab === 'serving'
+                        ? '↑ ↓ 选一个钟，回车看这位技师；按 Tab 换页签'
+                        : tab === 'waiting'
+                          ? '↑ ↓ 选一个钟，回车或 F5 重叫；按 Tab 换页签'
+                          : tab === 'log'
+                            ? '敲工号、名字或字筛钟房日志；Esc 清掉'
+                            : '这个页签暂未开放；按 Tab 回到技师牌'
               }
               aria-label={kit.ask ? kit.ask.title : '找技师'}
               autoComplete="off"
