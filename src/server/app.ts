@@ -185,6 +185,8 @@ import { registerGuideRoutes } from './modules/guide';
 import { registerLocationRoutes } from './modules/locations';
 import { registerCommissionRoutes } from './modules/commission';
 import { registerTechnicianStatsRoutes } from './modules/technician-stats';
+import { registerTechnicianTimeoutRoutes } from './modules/technician-timeouts';
+import { registerTechnicianStaffRoutes } from './modules/technician-staff-leave';
 import { registerTechnicianWebImportRoutes } from './modules/technician-import-web';
 import { registerWalletRoutes } from './modules/wallet';
 import { registerMemberRefundRoutes } from './modules/member-refunds';
@@ -569,6 +571,8 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerCommissionRoutes(app, deps);
   // 8.2.2 技师：扩钟与十天业绩统计、每月任务；网页导入技师
   registerTechnicianStatsRoutes(app, deps);
+  registerTechnicianTimeoutRoutes(app, deps);
+  registerTechnicianStaffRoutes(app, deps);
   registerTechnicianWebImportRoutes(app, deps);
   registerErpRoutes(app, deps);
   // 微信小程序（小程序线）：前台用会员码查会员、解绑会员的微信、后台「小程序」

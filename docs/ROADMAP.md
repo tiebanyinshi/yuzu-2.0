@@ -385,7 +385,9 @@
 - **8.3.14 ERP V1.1 单价与导入（`791`，店主 2026-12-02，`docs/ERP_V11.md` 第 4 节）**：
   - `791`（`791_material_import.sql`）：`erp_imports.kind` 加 `materials`（CHECK 先 `NOT VALID` 再 `VALIDATE`）、加 `result`（物料导入的成功、跳过、失败行）；`materials` 加 `import_id`（外键先 `NOT VALID` 再 `VALIDATE`，带索引）。不改旧数据。回滚 `docs/rollback/791_material_import.down.sql`。
 - **8.3.16 ERP V1.1 预警（`792`，店主 2026-12-02，`docs/ERP_V11.md` 第 5 节）**：
-  - `792`（`792_stock_alerts.sql`）：`materials` 加 `low_stock_remind_at`（低库存提醒时间，空 = 实时）、`expiry_remind_days`（保质期提前天数，空 = 全店默认），两条 CHECK 先 `NOT VALID` 再 `VALIDATE`；新表 `stock_alerts`（预警记录，同一物料只有一条没解除的）。不改旧数据。回滚 `docs/rollback/792_stock_alerts.down.sql`。下一个迁移号从 `793` 起。
+  - `792`（`792_stock_alerts.sql`）：`materials` 加 `low_stock_remind_at`（低库存提醒时间，空 = 实时）、`expiry_remind_days`（保质期提前天数，空 = 全店默认），两条 CHECK 先 `NOT VALID` 再 `VALIDATE`；新表 `stock_alerts`（预警记录，同一物料只有一条没解除的）。不改旧数据。回滚 `docs/rollback/792_stock_alerts.down.sql`。
+- **8.3.22 技师 12.02（`793`，店主 2026-12-03《技师排班系统需求沟通会》「12.02 日对接汇总」第 3、4、6、7 条，`docs/TECH_V1202.md`；版本号先合先用，QM10 排的新老页面合并顺延）**：钟房整班上班 / 整班下班（下钟后自动下牌、加班）、调排位的确认与撤销、看技师电话、叫号记录与超时统计、技师绑员工账号后员工端请假审批通过同步成技师休假单。
+  - `793`（`793_technicians_v1202.sql`）：`technician_status` 加 `off_after_session`、`overtime`；钟房日志类型约束追加 `roll`、`call`（在当时的约束上 `OR`，先 `NOT VALID` 再 `VALIDATE`）与按批读点到记录的部分索引；`technicians.staff_id`（外键先 `NOT VALID` 再 `VALIDATE`，部分唯一索引）；`technician.phone` 的岗位建议权限与配置日志。只加列、加行，不改旧数据。回滚 `docs/rollback/793_technicians_v1202.down.sql`。下一个迁移号从 `794` 起。
 - **8.3.18 新老页面合并：底座与第一批（店主 2026-12-02，QM1–QM8，`docs/FRONTLINE_MERGE.md` 第 4、5 节；不加迁移）**：页面地址每页一格登记、「原地址-old」与侧栏权限、餐饮页签登记表与 `<页签>-old`；客诉台账、柜况换成新版（旧版在 -old）。之后换页一步一个 PR：休闲娱乐、泡池、餐厅入口、沽清、吧台 → 收银台、发卡台、房态与钟房 → 后厨、点单、桌台。
 - **8.3.19 新老页面合并第二步（`docs/FRONTLINE_MERGE.md` 第 3、5 节；不加迁移）**：休闲娱乐、泡池补齐勾选的缺项后换成新版（旧版在 `/crm/leisure-old`、`/crm/pool-old`，从合并那天算两周）（吧台撤杯后马上「已取」的竞态由 bug 修复线 #145 修）。餐厅入口、沽清、吧台与「上菜」页签是下一步（餐饮第 1 步，D9 一个 PR）。
 - **8.3.20 新老页面合并第三步：餐饮第 1 步（`docs/FRONTLINE_MERGE.md` 第 4 节；不加迁移）**：餐厅入口、沽清换成新版，餐饮加「吧台」`/crm/dining/bar`、「上菜」`/crm/dining/serve` 页签；叫号屏照旧 `/crm/dining/pickup`。

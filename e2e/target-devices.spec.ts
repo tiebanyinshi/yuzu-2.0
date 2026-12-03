@@ -541,6 +541,8 @@ const tech = (id: number, techNo: string, name: string, extra: Partial<BoardTech
   shiftToday: null,
   restToday: false,
   approvedLeave: null,
+  offAfterSession: false,
+  overtime: false,
   ...extra,
 });
 const EARLY = { id: 990_401, name: '早班（含午休）', startMinute: 600, endMinute: 1080 };
@@ -637,10 +639,12 @@ const ROSTER: RosterTechnician[] = BOARD_TECHS.map(({ state: _s, position: _p, b
   photoVersion: 0,
   leaveToday: approvedLeave,
   phoneMasked: '',
+  staff: null,
 }));
 const TECH_VIEW: TechnicianAdminView = {
   businessDate: TODAY,
   canManage: true,
+  canPhone: true,
   kinds: CLOCK_BOARD.kinds,
   categories: CLOCK_BOARD.categories,
   technicians: ROSTER,

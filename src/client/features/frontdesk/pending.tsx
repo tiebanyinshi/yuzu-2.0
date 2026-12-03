@@ -557,6 +557,8 @@ export function useFrontdeskOp<T>(opts: {
         sessionIds?: number[];
         stayIds?: number[];
         spaceIds?: number[];
+        /** 一笔动到几位技师（整班点到、撤销调位，技师 12.02）：哪位技师上都认这一笔；不给就是 technicianId 那一位 */
+        technicianIds?: number[];
       },
     ) => {
       if (pending) return null;
