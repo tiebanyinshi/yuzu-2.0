@@ -10,9 +10,9 @@
 
 ## 2. 提交、PR 与评论
 
-- Claude 只在指定的 `claude/*` 分支开发并推送，Gemini 只在 `gemini/*` 分支（店主 2026-11-15）；PR 由店主决定是否合并，AI 不打标签。**主线的 PR 由 Claude 主线开发会话自己合并（店主 2026-11-18）**：PR 最后一个提交（完整 SHA）上 CI 的检查全部通过，Codex 报的 P0/P1 讨论都已解决（修好并写明提交，或写明理由；复审与名额见「Review guidelines」），最近一次安全审查没有未决项（有的等店主定），就用合并提交（merge commit）合进 `main`；分支落后 `main` 的先把 `main` 合进来，再等 CI 与审查。PR 上的 CI 按改动与风险挑（最后一个 job「CI 结论」写明全量还是挑选），main 上每次合并全量；main 的全量没过时先修 main，别的 PR 先不合并（`docs/TESTING.md` 第 6.3 节）。小程序线的 PR 仍由店主合并，Gemini 不合并。
+- Claude 只在指定的 `claude/*` 分支开发并推送，Gemini 只在 `gemini/*` 分支（店主 2026-11-15），Codex 本机测试复现的小缺陷修复只在 `codex/bugfix/*` 分支（第 4 节）；PR 由店主决定是否合并，AI 不打标签。**主线的 PR 由 Claude 主线开发会话自己合并（店主 2026-11-18）**：PR 最后一个提交（完整 SHA）上 CI 的检查全部通过，Codex 报的 P0/P1 讨论都已解决（修好并写明提交，或写明理由；复审与名额见「Review guidelines」），最近一次安全审查没有未决项（有的等店主定），就用合并提交（merge commit）合进 `main`；分支落后 `main` 的先把 `main` 合进来，再等 CI 与审查。PR 上的 CI 按改动与风险挑（最后一个 job「CI 结论」写明全量还是挑选），main 上每次合并全量；main 的全量没过时先修 main，别的 PR 先不合并（`docs/TESTING.md` 第 6.3 节）。小程序线的 PR 仍由店主合并，Gemini 不合并；`bug修复线` PR 由主线开发会话或店主合并，Codex 不自己合并。
 - **开发会话的 PR 合并后，开发会话马上从最新 `main` 重开分支、推送第一个提交（通常是排期或设计文档）并建草稿 PR**（店主 2026-10-31），方便测试会话、Codex 等往里提交报告和评论；做完、CI 全绿后改成待审，主线在 CI 与 Codex 审查都没有问题后由开发会话合并（店主 2026-11-18；此前交店主合并），小程序线交店主合并。
-- 业务代码只由开发会话改（店主 2026-11-03 起分两条线：主线管 yuzu 本体，会员、钱包、券、结账、前台的核心只由主线改；小程序线只写 `miniprogram/`、`src/gateway/`、`src/server/modules/mp/`、`src/client/features/mp/`、`src/shared/mp.ts`，登记处只加挂接的几行，不改 yuzu 的版本号；见 ROADMAP 第 7 节与 `docs/MINIPROGRAM.md` 第 8 节。8.1.0 起小程序线的 PR 由 CI「线范围」检查兜底：改了范围外的文件检查不通过，规则见 `docs/RELEASE_V810.md` 第 3 节）；测试会话只改 `tests/`、`e2e/`、`miniprogram/tests/`、`miniprogram/e2e/`、CI 的测试步骤、演示数据（`src/server/seed*.ts`、`src/server/demo/`）与测试文档，评论开头写「测试会话」。
+- 业务代码只由开发会话改（**本机实测复现的独立小缺陷走第 4 节「bug 修复线」除外**；店主 2026-11-03 起分两条线：主线管 yuzu 本体，会员、钱包、券、结账、前台的核心只由主线改；小程序线只写 `miniprogram/`、`src/gateway/`、`src/server/modules/mp/`、`src/client/features/mp/`、`src/shared/mp.ts`，登记处只加挂接的几行，不改 yuzu 的版本号；见 ROADMAP 第 7 节与 `docs/MINIPROGRAM.md` 第 8 节。8.1.0 起小程序线的 PR 由 CI「线范围」检查兜底：改了范围外的文件检查不通过，规则见 `docs/RELEASE_V810.md` 第 3 节）；测试会话只改 `tests/`、`e2e/`、`miniprogram/tests/`、`miniprogram/e2e/`、CI 的测试步骤、演示数据（`src/server/seed*.ts`、`src/server/demo/`）与测试文档，评论开头写「测试会话」。
 - **四个 AI 按线协作（店主 2026-11-03）**：主线 = Claude 主线开发会话 + Codex「yuzu测试开发助手」（总协调与主线验收）；小程序线 = Gemini（店主 2026-11-15 起接手，原来是 Claude 小程序开发会话；交接见 `docs/HANDOFF_MP_GEMINI.md`）+ Codex「小程序助手」（小程序专项测试）。为了报告与评论不发错地方：
   - **一条线一个 PR**：每条线同时只开一个 PR，标题以【主线】/【小程序线】开头、带同名标签；PR 说明开头写这条线管哪些目录、报告第一行怎么写。
   - **报告第一行**：`【主线·测试】→ 主线 · PR #<号> · <完整 SHA>`（小程序线写 `【小程序线·测试】→ 小程序线 · PR #<号> · <完整 SHA>`）；测的是 `main` 时写 `→ 主线 · main <版本标签> · <完整 SHA>`，发在那条线当前开着的 PR 上（草稿也算）。测 PR 的提交时，发之前核对这个 SHA 在该 PR 的提交列表里。
@@ -33,3 +33,16 @@
 ## 3. Codex 审查轮次
 
 店主 2026-12-02 起按档位 1 / 2 / 3 轮（硬上限 3），规则在 `AGENTS.md`「Review guidelines」（Codex 读那一节）与 [`REVIEW.md`](REVIEW.md)；原来「累计最多 5 次、由总协调预留名额」的做法不再用。
+
+## 4. bug 修复线（店主 2026-12-03 确认）
+
+为了加快测试与修复闭环，Codex「yuzu测试开发助手」在本机隔离测试中复现并确认根因的缺陷，可直接从最新 `main` 建独立工作树与 `codex/bugfix/*` 分支提小 PR，标题以 `【bug修复线】` 开头、加 `bug修复线` 标签，附复现条件、受影响版本与修复前后实测结果。必须遵守以下五条边界：
+
+1. **谁审查、谁合并（不自写自合）**：Codex 不直接推 `main`、不自己合并、不打版本标签；`bug修复线` PR 由**主线开发会话**（核对与在途业务/登记处不冲突、CI 与审查均无未决项后合并）或**店主**合并，形成跨模型交叉把关。合并后照 `docs/releases/README.md` 写飞书「主线合并记录」。
+2. **能自修（绿灯）与必须转交（红灯）**：
+   - **绿灯**：本机已复现、根因单一、不改经营口径的小修（UI 竞态、演示/初始化边界、脚本、校验漏项、偶发波动用例等）。
+   - **红灯（只留复现证据，不自己改）**：涉及**资金 / 账本 / 结算 / 权限模型变更**、需要**新增数据库迁移（`src/server/migrations/`）**、或涉及**未定经营规则 / 产品取舍**的问题，一律交主线或店主处理。
+   - **不改版本号**：`bug修复线` 一律不改 `package.json` / `package-lock.json` 的版本号，合进 `main` 后随主线下一版本发（线上紧急 P0 需要单独升末位发版的由主线或店主操作），避免撞号。
+3. **动工前先查在途开放 PR，避免撞文件返工**：建分支前先查当前开放 PR 的改动文件列表（`gh pr list --state open --json number,title,files`）；目标文件正被主线、前端线或小程序线开放 PR 大改时，不在同一处另开冲突修复，先在对应 PR 留复现证据或等其合入后再基于最新 `main` 提 PR。
+4. **纳入审查与测试瘦身规则**：照 [`REVIEW.md`](REVIEW.md) 跑 `npm run review:tier` 与 `npm run test:plan`（小修自动进快审 1 轮 + 精选 CI）；补的短期回归用例文件头写 `// 重点观察：<要拦什么>；到期 YYYY-MM-DD；来源 PR #号`（30–60 天到期）；同一模块同类缺陷反复出现不再堆补丁，记入 `docs/REVIEW.md` 第 8 节台账转主线重设计。
+5. **并发上限**：同时最多并存 **2 个** 开放的 `bug修复线` PR，修完合并后再开新的，避免占用 GitHub Actions 并发配额与额外巡检 token。
