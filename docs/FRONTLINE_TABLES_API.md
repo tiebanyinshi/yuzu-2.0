@@ -1,6 +1,6 @@
 # 前端线：桌台要主线补的接口（第三波第 3 组，12 项）
 
-新版桌台（`/crm/new/tables`，验收单 [`FRONTLINE_TABLES.md`](FRONTLINE_TABLES.md)）照「收银员工作台」demo 的桌台页（原型「餐厅」页）做。demo 里有、柚子现在没有后端接口或规则不一样的，列在这里。前端线不改服务端（[`FRONTLINE.md`](FRONTLINE.md) 第 2 节），这些交主线。
+新版桌台（`/crm/new/tables`，8.3.25 起在原地址 `/crm/dining/tables`；验收单 [`FRONTLINE_TABLES.md`](FRONTLINE_TABLES.md)）照「收银员工作台」demo 的桌台页（原型「餐厅」页）做。demo 里有、柚子现在没有后端接口或规则不一样的，列在这里。前端线不改服务端（[`FRONTLINE.md`](FRONTLINE.md) 第 2 节），这些交主线。
 
 - **对照的版本**：2026-12-01 按 main@26267a9（v8.3.5，demo 代理读取）整理，同日在 `wave3-g234`（v8.3.7）上逐条核对 `src/server/modules/tables.ts`、`tables-v8115.ts`、`table-charges.ts`、`dining.ts`、`dining-808.ts`、`dining-v8117.ts` 与 `src/shared/dining.ts`、`dining-v8115.ts`。
 - **demo 里「柚子现成」、不用补的**（demo 代理与前端线都核过）：桌台看板与分区（`GET /api/dining/tables`）；待清台、维修、恢复、并台、拆台、桌台历史（`tables-v8115.ts`）；待催（`oldestWaitingAt` 与一个 `warnMinutes`）；起菜（`POST /api/dining/items/flags` `hold:false`）；催菜；分次上菜（`/api/kitchen/items/:id/serve` 本来就收 `quantity`、`servedQty`）；退菜按出品口（`assertLineVoidPermission`）；退菜分级与当场授权（`authorizeLineVoid`、授权单 `line_void`）；赠送（退菜接口带 `gift: true`）；改人数、称呼、会员（`PUT …/sessions/:id`）；转台（原因必填）；撤台（原因必填）；维修（原因、预计恢复时间必填）；拼台（`open` 带 `share: true`）；转挂账（`…/park`）；桌台结账（收款行与手牌结账同一套，星POS 记 `bank_card` 带交易参考号）；菜品备注、整单备注（出品单的 `note`）。

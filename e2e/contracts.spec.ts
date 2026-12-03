@@ -24,7 +24,11 @@ async function login(page: Page, username: string, password = PASSWORD) {
   await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
 }
 
+// 先离开页面再退出：留在原页面的话，它晚到的请求吃到 401 会跳到 /login 并记下「登录后回到原页」，
+// 接着 goto('/login') 是同一个地址，Chromium 留着那份记录，下一个账号登录后就回到上一个账号的页面、不经过门户页
+// （main 4d3ecc1 的全量 CI 上出现过一次）。
 async function logout(page: Page) {
+  await page.goto('about:blank');
   await page.request.post('/api/auth/logout');
   await page.context().clearCookies();
 }

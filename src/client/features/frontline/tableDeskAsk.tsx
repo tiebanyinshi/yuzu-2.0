@@ -38,8 +38,8 @@ export function useStrictAsk(kit: Kit, hint: (text: string) => void) {
       if (seq.current === id) setStrict(null);
     });
   };
-  /** 敲一个数字就选上的那几项：预计恢复时间那一问没有（数字留在框里，回车才算） */
-  const digitOptions = (): AskOpt[] | undefined => (live ? (live.mode === 'until' ? undefined : live.options) : kit.ask?.options);
+  /** 敲一个数字就选上的那几项：预计恢复时间那一问、敲序号再回车的（confirmDigit，例如敲券码）没有（数字留在框里，回车才算） */
+  const digitOptions = (): AskOpt[] | undefined => (live ? (live.mode === 'until' ? undefined : live.options) : kit.ask?.confirmDigit ? undefined : kit.ask?.options);
   /** 数字键选上（读卡器的头几个字等过 0.15 秒以后才到这里） */
   const pickDigit = (d: string) => {
     if (!live) return kit.onInput(d);

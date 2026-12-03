@@ -279,7 +279,8 @@ export function CashierDeskBill({
                           <span className="num">No.{h.checkoutNo}</span> · {[...h.tagCodes, ...h.tableNames.map((t) => `桌 ${t}`)].join('、')}
                         </span>
                         <span className="block truncate text-[12px] text-ink-3">
-                          {h.methods.map((m) => CHECKOUT_METHOD_LABELS[m]).join(' + ') || '免收'} · {h.operatorName} ·{' '}
+                          {/* 没收款的单（结 ¥0）接口给的收款方式是 null（同柚子结账记录 CheckoutDialog 的写法） */}
+                          {(h.methods ?? []).map((m) => CHECKOUT_METHOD_LABELS[m]).join(' + ') || '免收'} · {h.operatorName} ·{' '}
                           <span className={cn('font-semibold', h.status === 'voided' || h.refundedAmount > 0 ? 'text-clay' : 'text-pine')}>
                             {h.status === 'voided' ? '已反结账' : h.refundedAmount > 0 ? `已退款 ${formatYuan(h.refundedAmount)}` : '已结清'}
                           </span>
@@ -346,7 +347,7 @@ export function CashierDeskBill({
               <div key={h.id} className="mt-1.5 flex items-center gap-3 rounded-[10px] border border-line bg-paper-2 px-3 py-2 text-[13px]">
                 <span className="num w-[48px] shrink-0 text-ink-3">{formatTime(h.createdAt)}</span>
                 <span className="min-w-0 flex-1 truncate">
-                  <span className="num font-semibold">No.{h.checkoutNo}</span> · {h.tagCodes.join('、')} · {h.methods.map((m) => CHECKOUT_METHOD_LABELS[m]).join(' + ') || '免收'} ·{' '}
+                  <span className="num font-semibold">No.{h.checkoutNo}</span> · {h.tagCodes.join('、')} · {(h.methods ?? []).map((m) => CHECKOUT_METHOD_LABELS[m]).join(' + ') || '免收'} ·{' '}
                   {h.status === 'voided' ? '已反结账' : h.refundedAmount > 0 ? `已退款 ${formatYuan(h.refundedAmount)}` : '已结清'}
                 </span>
                 <Money cents={h.totalAmount} className="shrink-0 font-semibold" />

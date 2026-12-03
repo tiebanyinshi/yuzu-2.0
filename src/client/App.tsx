@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, type RouteObject } from 'react-router';
-import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, MERGE_PAGES, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
+import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, MERGE_PAGES, oldAddressTarget, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ApiError, onAuthError, queryRetryDelay, shouldRetryQuery } from './lib/api';
 import { qk, useSessionQuery } from './lib/queries';
@@ -40,7 +40,6 @@ const SoldoutDeskPage = lazyPage(() => import('./features/frontline/SoldoutDeskP
 // 前端线第三波第 2–4 组：客诉台账、餐厅入口、桌台、平板点餐与上菜、后厨出品整页换新，先放 /crm/new/*
 const ComplaintDeskPage = lazyPage(() => import('./features/frontline/ComplaintDeskPage').then((m) => m.ComplaintDeskPage));
 const MealGateDeskPage = lazyPage(() => import('./features/frontline/MealGateDeskPage').then((m) => m.MealGateDeskPage));
-const TableDeskPage = lazyPage(() => import('./features/frontline/TableDeskPage').then((m) => m.TableDeskPage));
 const TabletDeskPage = lazyPage(() => import('./features/frontline/TabletDeskPage').then((m) => m.TabletDeskPage));
 // 前端线第三波第 5–6 组：柜况、泡池、大屏（上钟播报、上钟轮播、导览）、吧台整页换新，先放 /crm/new/*
 const LockerDeskPage = lazyPage(() => import('./features/frontline/LockerDeskPage').then((m) => m.LockerDeskPage));
@@ -297,17 +296,26 @@ function KeepQueryNavigate({ to }: { to: string }) {
 }
 
 /**
- * 旧版删了的合并页（8.3.23 起，店主 2026-12-03 QM9；frontlinePaths.ts 里 oldDeleted）：原地址是新版，
- * 「原地址-old」与 /crm/new/* 都跳回原地址（查询参数照带：书签、站内通知、「结果待确认」里还有旧地址）
+ * 合并页的两个地址（docs/FRONTLINE_MERGE.md 第 1 节）。8.3.25 起都换过去、旧版都删了（店主 2026-12-03 QM9、QM10）：
+ * 原地址是新版，/crm/new/* 跳回原地址（查询参数照带：站内通知、书签里还有）。
  */
 function replacedRoutes(key: MergeKey, newPage: ReactNode): RouteObject[] {
   const p = MERGE_PAGES[key];
   const at = (path: string) => path.replace(/^\/crm\//, '');
   return [
     { path: at(p.orig), element: newPage },
-    { path: at(`${p.orig}-old`), element: <KeepQueryNavigate to={p.orig} /> },
     { path: at(p.newAt), element: <KeepQueryNavigate to={p.orig} /> },
   ];
+}
+
+/**
+ * 「原地址-old」（8.3.18–8.3.24 旧版的地址；8.3.25 起旧版都删了，店主 2026-12-03 QM9、QM10）：书签、站内通知里还有，
+ * 去掉 -old 跳回原地址，查询参数与 # 照带。只这一条，不按页登记（frontlinePaths.ts 的 oldAddressTarget）；登录以前就跳，登录后回到原地址
+ */
+function CrmGate() {
+  const { pathname, search, hash } = useLocation();
+  const orig = oldAddressTarget(pathname);
+  return orig ? <Navigate to={{ pathname: orig, search, hash }} replace /> : <AuthGate />;
 }
 
 /**
@@ -525,14 +533,14 @@ const router = createBrowserRouter([
   },
   {
     path: '/crm',
-    element: <AuthGate />,
+    element: <CrmGate />,
     children: [
       { index: true, element: <Home /> },
       // 8.1.15：原「前台」拆成发卡台（/frontdesk，地址沿用）与收银台（/cashier）；两个台共用一个补录纸质单的状态
       {
         element: <DeskLayout />,
         children: [
-          // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.23 旧版删了，-old 跳回原地址
+          // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.21 换到原地址，8.3.23 旧版删了
           ...replacedRoutes('frontdesk', <IssueDeskPage />),
           ...replacedRoutes('cashier', <CashierDeskPage />),
         ],
@@ -550,14 +558,14 @@ const router = createBrowserRouter([
       ...replacedRoutes('leisure', <LeisureDeskPage />),
       newAtRoute('soldout', <SoldoutDeskPage />),
       newAtRoute('mealgate', <MealGateDeskPage />),
-      { path: 'new/tables', element: <TableDeskPage /> },
       newAtRoute('tablet', <TabletDeskPage />),
       ...replacedRoutes('pool', <PoolDeskPage />),
       { path: 'new/screens', element: <ScreenDeskPage /> },
       newAtRoute('bar', <BarDeskPage />),
-      // 8.3.24 点单、厨房出品换进餐饮的原页签、旧版删了（QM9、QM10）：/crm/new/* 跳到页签上（查询参数照带），新版由餐饮页画
+      // 8.3.24 点单、厨房出品，8.3.25 桌台换进餐饮的原页签、旧版删了（QM9、QM10）：/crm/new/* 跳到页签上（查询参数照带），新版由餐饮页画
       { path: 'new/order', element: <KeepQueryNavigate to={FRONTLINE_PATHS.order} /> },
       { path: 'new/kitchen', element: <KeepQueryNavigate to={FRONTLINE_PATHS.kitchen} /> },
+      { path: 'new/tables', element: <KeepQueryNavigate to={FRONTLINE_PATHS.tables} /> },
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了
       { path: 'announcer', element: <AnnouncerPage /> },
       { path: 'tech-board', element: <TechBoardPage /> },

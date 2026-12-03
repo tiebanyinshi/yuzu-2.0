@@ -1,6 +1,6 @@
 // 8.1.17 前台、桌台、退菜、本店价、流水（docs/FRONTDESK_V8117.md）的浏览器验收：
 //   ① BW-12「流水」的订单详情用结账单的同一个部件：「优惠与赠送」写经办人、券抵到的行标「券」、收银写明；三种屏幕都放得下；
-//   ④ BW-2 桌台提醒：维修过了预计恢复时间，格子上写「已过预计恢复时间」，「桌台」页签与页顶写待办；后台「餐饮规则」两项；
+//   ④ BW-2 桌台提醒：维修过了预计恢复时间，格子上写「已过时间」（8.3.25 起是新版桌台），「桌台」页签与页顶写待办；后台「餐饮规则」两项；
 //   ⑤ 后台「前台规则」的超时加收一项。
 // 8.3.23 起旧版发卡台、收银台删了（店主 2026-12-03 QM9）：在旧版上测的 ② 超时加收与「超时提醒」、③ 按出品口加项目随之删掉
 // （服务端规则见 tests/frontdesk-v8117.test.ts、tests/line-scope.test.ts）。
@@ -166,7 +166,7 @@ test.describe('8.1.17 前台、桌台、退菜（会登记单据）', () => {
     test.skip(testInfo.project.name !== '门店电脑', '会登记单据、改规则，只在门店电脑尺寸执行一次');
   });
 
-  test('桌台提醒：维修过了预计恢复时间，格子上写「已过预计恢复时间」，「桌台」页签与页顶写待办；后台规则两项与前台规则的超时加收', async ({ page, browser, baseURL }, testInfo) => {
+  test('桌台提醒：维修过了预计恢复时间，格子上写「已过时间」、「要常看的」列出来，「桌台」页签与页顶写待办；后台规则两项与前台规则的超时加收', async ({ page, browser, baseURL }, testInfo) => {
     test.setTimeout(240_000);
     const owner = await apiAs(browser, baseURL, 'linlan');
     const restoreDining = await diningOn(owner, true);
@@ -178,18 +178,20 @@ test.describe('8.1.17 前台、桌台、退菜（会登记单据）', () => {
     await send(owner, 'post', `/api/dining/tables/${tableId}/maintenance`, { clientKey: randomUUID(), reason: '浏览器用例：桌腿松了', expectedBackAt: new Date(Date.now() + 70_000).toISOString() });
     try {
       await login(page, 'linlan');
+      // 8.3.25 起桌台是新版（店主 2026-12-03 QM9、QM10）：格子第二行写预计时间、过了加「已过时间」，右栏「要常看的」列出来
       await page.goto('/crm/dining/tables');
-      const tile = page.getByTestId(`table-tile-${name}`);
-      await expect(tile).toHaveAttribute('data-state', 'maintenance');
-      await expect(page.getByTestId(`table-reminder-${name}`)).toHaveCount(0);
-      // 过了预计恢复时间（看板 10 秒刷一次、页面上的钟 30 秒走一次）
-      await expect(page.getByTestId(`table-reminder-${name}`)).toHaveText('已过预计恢复时间', { timeout: 150_000 });
-      await expect(tile).toHaveAttribute('data-reminder', 'overdue');
-      expect(await page.getByTestId(`table-reminder-${name}`).evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
+      const tile = page.getByTestId(`tables-tile-${name}`);
+      await expect(tile).toHaveAttribute('data-state', 'fix');
+      await expect(tile).toContainText('预计');
+      await expect(tile).not.toContainText('已过时间');
+      await expect(page.getByTestId('tables-watch')).not.toContainText(name);
+      // 过了预计恢复时间（看板 10 秒刷一次、页面上的钟 15 秒走一次）
+      await expect(tile).toContainText('已过时间', { timeout: 150_000 });
+      await expect(page.getByTestId('tables-watch-overdue')).toContainText(name);
       await expect(page.getByTestId('tables-todo')).toContainText('已过预计恢复时间');
       await expect(page.getByTestId('tables-todo-badge')).toContainText('待办');
       await expectFits(page);
-      await fitsOnTargets(page, testInfo, () => expect(page.getByTestId(`table-reminder-${name}`)).toBeVisible());
+      await fitsOnTargets(page, testInfo, () => expect(tile).toBeVisible());
       // 后台「餐饮规则」：到点自动恢复（默认等人恢复）、待清台多久算久了
       await page.goto('/admin/dining');
       const card = page.getByTestId('dining-rules-card');
