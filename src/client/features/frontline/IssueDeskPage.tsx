@@ -100,10 +100,10 @@ function IssueDeskStats({ stats }: { stats: FrontdeskBoard['stats'] }) {
     ['同行', stats.groups, ' 组'],
   ];
   return (
-    <span className="text-[12.5px] whitespace-nowrap text-ink-3" data-testid="desk-stats" title={`在店 男 ${z.male} · 女 ${z.female}${z.child > 0 ? ` · 童（旧）${z.child}` : ''}`}>
+    <span className="inline-flex flex-wrap gap-x-1 text-[12.5px] text-ink-3" data-testid="desk-stats" title={`在店 男 ${z.male} · 女 ${z.female}${z.child > 0 ? ` · 童（旧）${z.child}` : ''}`}>
       {items.map(([label, n, unit], i) => (
-        <span key={label}>
-          {i > 0 && ' · '}
+        <span key={label} className="whitespace-nowrap">
+          {i > 0 && '· '}
           {label} <b className="num text-ink">{n}</b>
           {unit}
         </span>
@@ -170,6 +170,15 @@ export function IssueDeskPage() {
   const cv = card.data && card.data.id === cardId ? card.data : null;
   const todos = useIncidentTodos(true);
   const todoList = todos.data?.todos ?? NO_TODOS;
+  // 角标按状态板（每 10 秒刷新）的全店待办数，同旧版发卡台：别的终端上报、到点的超时待办这里也跟着变；数一变就重取清单，F9 里看到的同一批
+  const openTodos = board.data?.risk.openTodos;
+  const todoCount = openTodos ?? todoList.length;
+  const seenTodos = useRef(openTodos);
+  useEffect(() => {
+    if (seenTodos.current !== undefined && openTodos !== undefined && openTodos !== seenTodos.current) void todos.refetch();
+    seenTodos.current = openTodos;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTodos]);
   const incidentOp = useFrontdeskOp<VisitDetail>({ type: 'visit_incident', visitId: cardId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   const swapOp = useFrontdeskOp<VisitDetail>({ type: 'tag_swap', visitId: cardId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   useEffect(() => {
@@ -1083,7 +1092,7 @@ export function IssueDeskPage() {
           {(
             [
               // 异常待办同 F9（正在接待时一样先提示）；三个角标为 0 时不显示，同旧版发卡台
-              { kind: 'todos', label: '异常待办', count: todoList.length, urgent: true, countId: 'incident-todo-count' },
+              { kind: 'todos', label: '异常待办', count: todoCount, urgent: true, countId: 'incident-todo-count' },
               { kind: 'risks', label: '高风险', count: riskCount, urgent: true, countId: 'risk-alert-count' },
               { kind: 'exceptions', label: '异常手牌', count: lockedCount, countId: 'tag-exceptions-count' },
               { kind: 'find', label: '找客人' },
@@ -1138,7 +1147,7 @@ export function IssueDeskPage() {
           board={board}
           groups={groups}
           group={group}
-          todoList={todoList}
+          todoCount={todoCount}
           serving={serving}
           cats={cats}
           now={now}

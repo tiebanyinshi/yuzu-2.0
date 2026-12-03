@@ -5,7 +5,7 @@
  * 点一张等于敲了它的牌号（页面的 sense）：在店的打开客人卡，空闲的进这一单，锁着、停用的只写原因。
  * 旧版点锁定的牌会直接打开解锁框，这一条店主定了不补（解锁在页头「锁牌 / 解锁」）。
  */
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { tagIssuable, ZONE_LABELS, type BoardTag, type FrontdeskBoard, type TagZone } from '@shared/frontdesk';
 import { Segmented } from '../../components/ui';
 import { groupTags as byKind, TagCard, TagChip, VipChip, ZoneChip } from '../frontdesk/parts';
@@ -71,7 +71,7 @@ export function IssueDeskBoard({
                   在店 {inStoreOf(g.whole)} · 空闲 {g.whole.filter(tagIssuable).length} / {g.whole.length}
                 </span>
               </p>
-              <BoardGroup list={g.tags} now={now} mine={mine} cardId={cardId} companions={companions} sense={sense} />
+              <BoardGroup list={g.tags} now={now} matched={matchedIn(g.tags, mine)} cardId={cardId} companions={companions} sense={sense} />
             </div>
           ))}
         </section>
@@ -80,22 +80,37 @@ export function IssueDeskBoard({
   );
 }
 
-/** 一组牌：在店的排成卡片在前，其余的小标签跟在后面 */
-function BoardGroup({
+/** 这一组里进了这一单的牌号，拼成一串：一单里的牌变了，只有牌号串变了的那几组重画 */
+const matchedIn = (list: readonly BoardTag[], mine: Set<string>) =>
+  mine.size === 0
+    ? ''
+    : list
+        .filter((t) => mine.has(t.code))
+        .map((t) => t.code)
+        .join('\n');
+
+/**
+ * 一组牌：在店的排成卡片在前，其余的小标签跟在后面。
+ * 用 memo 包着、只收这一组的牌号串（不收整个 mine）：敲人数、读卡器前几个字每一下都会换一份 mine，
+ * 整板七百多张牌每一下都重画会把读卡器字与字的间隔拖长到认不出是刷卡（同 IssueDeskPage 的 AreasPane）
+ */
+const BoardGroup = memo(function BoardGroup({
   list,
   now,
-  mine,
+  matched,
   cardId,
   companions,
   sense,
 }: {
   list: BoardTag[];
   now: number;
-  mine: Set<string>;
+  /** 这一组里进了这一单的牌号（matchedIn） */
+  matched: string;
   cardId: number | null;
   companions: ReadonlySet<number>;
   sense: (raw: string) => Promise<unknown>;
 }) {
+  const mine = new Set(matched ? matched.split('\n') : []);
   const inUse = list.filter((t) => t.visit);
   const rest = list.filter((t) => !t.visit);
   return (
@@ -125,4 +140,4 @@ function BoardGroup({
       )}
     </>
   );
-}
+});

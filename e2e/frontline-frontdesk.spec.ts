@@ -68,7 +68,7 @@ interface BoardTag {
   visit: { id: number; guestLabel: string } | null;
 }
 
-const boardOf = (page: Page) => getJson<{ tags: BoardTag[]; stats: { inStore: number; free: number; locked: number; groups: number } }>(page, '/api/frontdesk/board');
+const boardOf = (page: Page) => getJson<{ tags: BoardTag[]; stats: { inStore: number; free: number; locked: number; groups: number }; risk: { openTodos: number } }>(page, '/api/frontdesk/board');
 
 const digitsOf = (code: string) => code.replace(/[^0-9]/g, '');
 /** 数字部分全库只此一张的牌：敲牌号时页面按数字找牌（「敲末几位也行」），数字和别的牌一样的会先问是哪一张 */
@@ -274,7 +274,11 @@ test.describe('前端线 · 发卡台（新版）· 换到原地址前补的（�
           const locked = b.tags.filter((t) => t.locked).length;
           const badge = page.getByTestId('tag-exceptions-count');
           const badgeOk = locked === 0 ? (await badge.count()) === 0 : (await badge.textContent()) === String(locked > 99 ? '99+' : locked);
-          return text.includes(`在店 ${b.stats.inStore}`) && text.includes(`空闲 ${b.stats.free}`) && (b.stats.locked === 0 || text.includes(`锁定 ${b.stats.locked}`)) && badgeOk;
+          // 「异常待办」角标取状态板的全店待办数（同旧版），别的终端上报的也跟着变
+          const todo = page.getByTestId('incident-todo-count');
+          const n = b.risk.openTodos;
+          const todoOk = n === 0 ? (await todo.count()) === 0 : (await todo.textContent()) === String(n > 99 ? '99+' : n);
+          return todoOk && text.includes(`在店 ${b.stats.inStore}`) && text.includes(`空闲 ${b.stats.free}`) && (b.stats.locked === 0 || text.includes(`锁定 ${b.stats.locked}`)) && badgeOk;
         },
         { timeout: 30_000 },
       )

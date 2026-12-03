@@ -711,9 +711,25 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await expect(page.getByTestId('lookup-card')).toHaveCount(0);
 
       // 8.3.21 补：带着已结的来访过来（客房、房态的「去收银台看结账单」）：抬头是「结账单」按钮，结账区「看结账单」，回车直接看这张结账单
+      // 第二批：已结的手牌在明细上面列这张结账单用了的优惠（这一单没用，只把这一页取到的结账单改成多一笔「优惠 / 免单」）
+      await page.route(new RegExp(`/api/frontdesk/checkouts/${mine!.id}$`), async (route) => {
+        const res = await route.fetch();
+        const real = (await res.json()) as Record<string, unknown>;
+        await route.fulfill({
+          response: res,
+          json: {
+            ...real,
+            perks: [{ paymentId: 990_501, kind: 'discount', name: '', amount: 500, detail: 'E2E 老客户抹零', channel: '', operators: [{ role: '授权', name: '张经理' }], lineIds: [] }],
+          },
+        });
+      });
       await page.goto(`${NEW_URL}?v=${visitId}`);
       await expect(page.getByTestId('bill-tag')).toHaveText(tag!);
       await expect(page.getByTestId('bill-checkout')).toContainText(mine!.checkoutNo);
+      const perks = page.getByTestId('bill-perks');
+      await expect(perks).toContainText('这张结账单用了的优惠与赠送');
+      await expect(perks.getByTestId('checkout-perk-discount')).toContainText('E2E 老客户抹零');
+      await expect(perks.getByTestId('checkout-perk-discount')).toContainText('授权 张经理');
       await expect(page.getByTestId('checkout-start')).toHaveCount(0);
       await expect(page.getByTestId('checkout-view')).toBeVisible();
       await expect(page.getByTestId('cashier-command-bar')).toContainText('这张手牌已结账');

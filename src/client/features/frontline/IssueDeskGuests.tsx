@@ -26,7 +26,7 @@ export function IssueDeskGroups({
   board,
   groups,
   group,
-  todoList,
+  todoCount,
   serving,
   cats,
   now,
@@ -39,7 +39,8 @@ export function IssueDeskGroups({
   groups: IssueGroup[];
   /** 光标所在的那一组 */
   group: IssueGroup | undefined;
-  todoList: IncidentTodo[];
+  /** 全店没处理完的异常待办几条（页头同一个数，来自状态板） */
+  todoCount: number;
   serving: boolean;
   cats: string[];
   now: number;
@@ -53,14 +54,14 @@ export function IssueDeskGroups({
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[440px]" data-testid="issue-groups">
       <div className="flex shrink-0 flex-wrap items-baseline gap-x-3 border-b border-line px-4 py-3">
         <h2 className="text-[14px] font-bold">在店已登记</h2>
-        {todoList.length > 0 && (
+        {todoCount > 0 && (
           <button
             type="button"
             onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F9', bubbles: true }))}
             className="rounded-full bg-clay-soft px-2 text-[12px] font-bold text-clay"
             data-testid="todo-badge"
           >
-            异常待办 {todoList.length} 条 F9
+            异常待办 {todoCount} 条 F9
           </button>
         )}
         <span className="num text-[12px] text-ink-3">
