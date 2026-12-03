@@ -1,5 +1,6 @@
 // G2 第 2 轮复测意见 1 的回归（门店电脑尺寸）：本机存储「读正常、写失败」时，待确认记录保存不了，
 // 页面必须拦下这笔、不发请求；否则响应一旦丢失，关闭或刷新后找不到原编号，就会重复充值 / 重复挂账。
+// 8.3.22 起旧版收银台删了（店主 2026-12-03 QM9）：在旧版上测的前台挂账随之删掉（新版收银台的「结果待确认」见 frontline-cashier.spec.ts）。
 // 依赖 seed-demo 与 seed-frontdesk-demo（仅独立演示库）；可重复执行。
 import { expect, test, type Page } from '@playwright/test';
 import { ensureShift } from './shift';
@@ -98,38 +99,5 @@ test.describe('本机存储写入失败时不提交', () => {
     await recharge();
     await expect(page.getByText('充值已入账')).toBeVisible();
     expect(await recharges()).toBe(countBefore + 1);
-  });
-
-  test('前台挂账：保存不了待确认记录就不发请求；关闭重开、刷新后账单不会多出明细', async ({ page }) => {
-    await failPendingWrites(page);
-    await login(page);
-    // 先开一张新牌（直接调接口，不经过本机待确认记录）
-    const tags = ((await (await page.request.get('/api/frontdesk/board')).json()) as { tags: { code: string; zone: string; kind: string; active: boolean; locked: boolean; visit: unknown }[] }).tags;
-    const code = tags.filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit).reverse()[2]!.code;
-    expect((await page.request.post('/api/frontdesk/checkins', { data: { clientKey: crypto.randomUUID(), guests: [{ tagCode: code, zone: 'male' }] } })).status()).toBe(201);
-    const bill = async () => {
-      const t = ((await (await page.request.get('/api/frontdesk/board')).json()) as { tags: { code: string; visit: { id: number } | null }[] }).tags.find((x) => x.code === code)!;
-      const v = (await (await page.request.get(`/api/frontdesk/visits/${t.visit!.id}`)).json()) as { bill: { amountCents: number }; lines: unknown[] };
-      return { amountCents: v.bill.amountCents, lines: v.lines.length };
-    };
-    const sent = await countLostRequests(page, '**/api/frontdesk/visits/*/charges');
-
-    // 8.1.44 起加项目在收银台
-    await page.goto('/crm/cashier-old');
-    await page.getByTestId('open-queue').click();
-    await page.getByTestId(`queue-${code}`).click();
-    await expect(page.getByTestId('bill-tag')).toHaveText(code);
-    await page.keyboard.press('F4');
-    const add = page.getByTestId('supplement-desk');
-    await add.getByTestId('item-搓背').click();
-    await add.getByTestId('add-items-submit').click();
-    await expect(add).toContainText('本机浏览器无法保存「结果待确认」记录');
-    expect(sent.n).toBe(0);
-
-    await add.getByRole('button', { name: '返回账单' }).click();
-    await page.reload();
-    await expect(page.getByTestId('frontdesk-pending-banner')).toHaveCount(0);
-    expect(sent.n).toBe(0);
-    expect(await bill()).toEqual({ amountCents: 0, lines: 0 });
   });
 });

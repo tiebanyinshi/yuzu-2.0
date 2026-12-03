@@ -1,5 +1,7 @@
 // 新老页面合并第 0 步（底座，docs/FRONTLINE_MERGE.md）与换过去的几页（8.3.18 客诉台账、柜况；8.3.19 休闲娱乐、泡池；8.3.20 餐厅入口、沽清、吧台、上菜）；
 // 旧版先能在「原地址-old」打开（以后换页时旧版搬去那里），侧栏的权限照原入口拦；餐饮认 <页签>-old，不带页签的落到第一个能用的页签。
+// 8.3.22 起旧版删了（店主 2026-12-03 QM9）：发卡台、收银台、柜况、客诉台账、休闲娱乐、泡池、餐厅入口、沽清的 -old 跳回原地址（查询参数照带），
+// 房态、钟房的 -old 照旧是旧版。
 // 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
@@ -21,25 +23,35 @@ const me = async (page: Page) => (await (await page.request.get('/api/auth/me'))
 test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
   test.beforeEach(({}, testInfo) => test.skip(testInfo.project.name !== '门店电脑', '地址与权限，与尺寸无关'));
 
-  test('店长打开 8 个合并页的 -old：留在 -old、是旧版页面；发卡台、收银台的 -old 侧栏也只留图标', async ({ page }) => {
+  test('店长打开合并页的 -old：房态、钟房留在 -old、是旧版页面；旧版删了的 6 页跳回原地址（查询参数照带）；发卡台、收银台侧栏只留图标', async ({ page }) => {
     await login(page, 'linlan');
     const m = await me(page);
-    const pages: { path: string; root: (p: Page) => ReturnType<Page['getByTestId']>; needs?: keyof Me }[] = [
-      { path: '/crm/lockers-old', root: (p) => p.getByTestId('lockers-page') },
+    type Root = (p: Page) => ReturnType<Page['getByTestId']>;
+    // 还没删旧版的：留在 -old、是旧版页面
+    const kept: { path: string; root: Root; needs?: keyof Me }[] = [
       { path: '/crm/room-center-old', root: (p) => p.getByTestId('room-center') },
-      { path: '/crm/leisure-old', root: (p) => p.getByTestId('leisure-page') },
-      { path: '/crm/pool-old', root: (p) => p.getByTestId('pool-page'), needs: 'technicians' },
       { path: '/crm/clockroom-old', root: (p) => p.getByTestId('clock-dispatch'), needs: 'technicians' },
-      { path: '/crm/complaints-old', root: (p) => p.getByRole('heading', { name: '客诉台账', exact: true }) },
-      { path: '/crm/frontdesk-old', root: (p) => p.getByRole('heading', { name: '发卡台', exact: true }) },
-      { path: '/crm/cashier-old', root: (p) => p.getByRole('heading', { name: '收银台', exact: true }) },
     ];
-    for (const { path, root, needs } of pages) {
+    for (const { path, root, needs } of kept) {
       await page.goto(path);
       await expect(page, path).toHaveURL(new RegExp(`${path}$`));
       if (!needs || m[needs]) await expect(root(page), path).toBeVisible();
     }
-    for (const path of ['/crm/frontdesk-old', '/crm/cashier-old']) {
+    // 8.3.22 删了旧版的（QM9）：-old 跳回原地址、查询参数照带，画的是新版
+    const deleted: { orig: string; root: string; needs?: keyof Me }[] = [
+      { orig: '/crm/lockers', root: 'locker-desk' },
+      { orig: '/crm/leisure', root: 'leisure-desk' },
+      { orig: '/crm/pool', root: 'pool-desk', needs: 'technicians' },
+      { orig: '/crm/complaints', root: 'complaints-desk' },
+      { orig: '/crm/frontdesk', root: 'issue-desk' },
+      { orig: '/crm/cashier', root: 'cashier-desk' },
+    ];
+    for (const { orig, root, needs } of deleted) {
+      await page.goto(`${orig}-old?x=1`);
+      await expect(page, orig).toHaveURL(new RegExp(`${orig}\\?x=1$`));
+      if (!needs || m[needs]) await expect(page.getByTestId(root), orig).toBeVisible();
+    }
+    for (const path of ['/crm/frontdesk', '/crm/cashier']) {
       await page.goto(path);
       await expect(page.getByTestId('store-rail'), path).toHaveAttribute('data-icon-only', 'true');
     }
@@ -72,7 +84,7 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
     if (m.technicians) await expect(page.getByTestId('clock-dispatch')).toBeVisible();
   });
 
-  test('餐饮：不带页签落到第一个能用的页签；认 <页签>-old；没有旧版可搬的 -old 回到餐饮', async ({ page }) => {
+  test('餐饮：不带页签落到第一个能用的页签；认 <页签>-old（旧版删了的跳回原地址）；没有旧版可搬的 -old 回到餐饮', async ({ page }) => {
     await login(page, 'linlan');
     // 演示库默认没开餐饮：没开就先开，结束时恢复成开始时的样子
     const before = ((await (await page.request.get('/api/admin/dining')).json()) as { rules: { enabled: boolean } }).rules.enabled;
@@ -85,10 +97,11 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
       await page.goto('/crm/dining');
       await expect(page).toHaveURL(/\/crm\/dining\/order$/);
       await expect(page.getByTestId('dining-order')).toBeVisible();
-      await page.goto('/crm/dining/limits-old');
-      await expect(page).toHaveURL(/\/crm\/dining\/limits-old$/);
+      // 8.3.22 起沽清的旧版删了（QM9）：-old 跳回原地址，查询参数照带
+      await page.goto('/crm/dining/limits-old?x=1');
+      await expect(page).toHaveURL(/\/crm\/dining\/limits\?x=1$/);
       await expect(page.getByTestId('dining-tab-limits')).toHaveAttribute('aria-selected', 'true');
-      // 在 -old 上点别的页签去那个页签的原地址
+      // 点别的页签去那个页签的原地址
       await page.getByTestId('dining-tab-kitchen').click();
       await expect(page).toHaveURL(/\/crm\/dining\/kitchen$/);
       await page.goto('/crm/dining/order-old');
@@ -104,12 +117,12 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
       await expect(page).toHaveURL(/\/crm\/dining\/order$/);
       await expect(page.getByTestId('dining-tag')).toHaveValue('E2E-KEEP-01');
 
-      // 8.3.20 餐饮第 1 步：餐厅入口、沽清换成新版（旧版在 -old）；吧台、上菜是新页签（没有 -old）；取餐叫号不动
+      // 8.3.20 餐饮第 1 步：餐厅入口、沽清换成新版（8.3.22 起旧版删了，-old 跳回原地址）；吧台、上菜是新页签（没有 -old）；取餐叫号不动
       const views: [string, RegExp, string][] = [
         ['/crm/dining/entry', /\/crm\/dining\/entry$/, 'mealgate-desk'],
-        ['/crm/dining/entry-old', /\/crm\/dining\/entry-old$/, 'meal-entry'],
+        ['/crm/dining/entry-old', /\/crm\/dining\/entry$/, 'mealgate-desk'],
         ['/crm/dining/limits', /\/crm\/dining\/limits$/, 'soldout-desk'],
-        ['/crm/dining/limits-old', /\/crm\/dining\/limits-old$/, 'limits'],
+        ['/crm/dining/limits-old', /\/crm\/dining\/limits$/, 'soldout-desk'],
         ['/crm/dining/bar', /\/crm\/dining\/bar$/, 'bar-desk'],
         ['/crm/dining/serve', /\/crm\/dining\/serve$/, 'tablet-desk'],
         // 原来的 /crm/new/* 跳到页签上（查询参数照带）
@@ -139,7 +152,7 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
     }
   });
 
-  test('没有权限的账号打开 -old 被挡回去（照原入口的权限）', async ({ page }) => {
+  test('没有权限的账号打开 -old 被挡回去（照原入口的权限；旧版删了的先跳回原地址，在原地址被挡）', async ({ page }) => {
     // 物资经办：没有前台、技师、客诉的权限
     const res = await page.request.post('/api/auth/login', { data: { username: 'lixiao', password: PASSWORD } });
     expect(res.ok(), await res.text()).toBe(true);
@@ -150,8 +163,9 @@ test.describe('新老页面合并 · 底座：旧版的 -old 地址', () => {
     );
     for (const path of ['/crm/frontdesk-old', '/crm/cashier-old', '/crm/lockers-old', '/crm/complaints-old', '/crm/clockroom-old', '/crm/pool-old']) {
       await page.goto(path);
-      await expect(page, path).not.toHaveURL(/-old/);
+      await expect(page, path).not.toHaveURL(/\/crm\/(frontdesk|cashier|lockers|complaints|clockroom|pool)(-old)?(\?|$)/);
     }
-    await expect(page.getByTestId('lockers-page')).toHaveCount(0);
+    await expect(page.getByTestId('locker-desk')).toHaveCount(0);
+    await expect(page.getByTestId('issue-desk')).toHaveCount(0);
   });
 });

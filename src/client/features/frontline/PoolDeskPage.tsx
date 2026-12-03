@@ -30,7 +30,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink } from 'react-router';
+import { Navigate } from 'react-router';
 import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import { techFilterOf, type BoardTechnician, type ClockroomBoard } from '@shared/clockroom';
 import { normalizeTagCode, TAG_CODE_PATTERN, type VisitDetail } from '@shared/frontdesk';
@@ -52,7 +52,6 @@ import { clockKey, useClockroom } from '../clockroom/ClockroomPage';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
-import { LEGACY_PATHS } from './frontlinePaths';
 import { bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, poolSwipePaused, swipeMessageFor } from './poolDeskCard';
 import {
   afterDispatchText,
@@ -741,9 +740,6 @@ export function PoolDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!canDispatch && ' · 只能看、下钟'}
         </span>
-        <NavLink to={LEGACY_PATHS.pool} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="pool-old">
-          旧版泡池
-        </NavLink>
         <FrontlineLinks current="pool" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-2 overflow-y-auto p-2 sm:gap-4 sm:p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">

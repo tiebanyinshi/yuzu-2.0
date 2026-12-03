@@ -17,12 +17,6 @@ import { cn } from './utils';
 export const PANEL_SHEETS = ['手牌账单', '客人卡'];
 export const openDialog = (): HTMLElement | null => [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find((d) => !PANEL_SHEETS.includes(d.getAttribute('aria-label') ?? '')) ?? null;
 
-/** 对话框里写着这个 F 键的按钮（能点的） */
-export function dialogFkeyButton(dialog: HTMLElement, key: string): HTMLButtonElement | null {
-  const b = dialog.querySelector<HTMLButtonElement>(`button[data-fkey="${key}"]`);
-  return b && !b.disabled ? b : null;
-}
-
 /** 组字中（中文输入法正在拼）的按键不算 */
 export const composing = (e: KeyboardEvent | ReactKeyboardEvent) => ('isComposing' in e && e.isComposing) || e.keyCode === 229;
 

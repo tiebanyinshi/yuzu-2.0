@@ -20,7 +20,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink } from 'react-router';
+import { Navigate } from 'react-router';
 import type { CheckoutDetail, CheckoutSummary } from '@shared/checkout';
 import { normalizeTagCode, TAG_CODE_PATTERN, type FrontdeskBoard, type VisitDetail } from '@shared/frontdesk';
 import { COMPLAINT_STATUS_LABELS, complaintsPath, DEFAULT_GUEST_RULES, type ComplaintLedger, type ComplaintRow, type ComplaintStatus, type GuestRules } from '@shared/frontdesk-v8223';
@@ -62,7 +62,6 @@ import {
 import { readComplaintPending, useComplaintPending, type ComplaintOutcome } from './complaintDeskPending';
 import { DetailBox, ElsewhereBox, RecentBox, type Recent } from './complaintDeskSide';
 import { FrontlineLinks } from './FrontlineNav';
-import { LEGACY_PATHS } from './frontlinePaths';
 import { createDigitHold } from './roomDeskModel';
 
 /** 底部一排键（照 demo） */
@@ -819,9 +818,6 @@ export function ComplaintDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!access.see && ' · 只能登记'}
         </span>
-        <NavLink to={LEGACY_PATHS.complaints} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="complaints-old">
-          旧版客诉台账
-        </NavLink>
         <FrontlineLinks current="complaints" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">

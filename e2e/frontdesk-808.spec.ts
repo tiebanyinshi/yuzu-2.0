@@ -1,10 +1,10 @@
 // 8.0.8 前台整改的浏览器验收（docs/FRONTDESK_V808.md）：
-//   · 钟房（A01、B01）：前台加项目时把护理项目「交给钟房派钟」→ 钟房「待派钟」→ 补派给点钟技师（不另挂一笔）→ 按状态筛出上钟中的技师；
 //   · 餐饮（A05、B02、B06）：桌台点单下架时点单页只有手牌；服务员退小额的菜写原因直接退，大额的请值班经理当场授权（弹窗里看得到菜名、金额与原因）
 //     → 「退菜记录」写明怎么批的 →「台账」按分类筛；
 //   · 客房（B04、B07）：改房态先确认「从哪到哪」、可写备注 → 撤回上一次修改 →「房间详情」里有两条房态记录（撤回过的标出来）；
 //   · 后台新建项目（A01）：名称或分类含「护理」默认「需要技师」，手动改过的按选的保存（拦下保存请求，不写演示库）；
 //   · 钟房停牌（B01）：回复丢了以后对话框里「结果待确认」，查回是已停牌；复牌也在对话框里确认。
+// 8.3.22 起旧版收银台删了（店主 2026-12-03 QM9）：从旧版补单台「交给钟房派钟」的那一条随之删掉（服务端规则见 tests/clockroom-808.test.ts）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou、值班经理 zhangjl，密码 yuzu2026。
 // 专用项目、技师、房型、房间（E2E 808 开头）留着下次沿用；开始时收掉上次中断留下的，结束时把技师、餐饮、客房功能恢复关闭，可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -96,76 +96,6 @@ async function ensureItem(page: Page, body: { name: string; category: string; pr
 test.describe('8.0.8 前台整改', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改规则的流程只在门店电脑尺寸执行一次');
   test.setTimeout(240_000);
-
-  test('钟房：前台把护理项目交给钟房 → 待派钟补派点钟技师（不另挂一笔）→ 按状态筛出上钟中的技师（A01、B01）', async ({ page }) => {
-    const ITEM = { name: 'E2E 808 护理', category: 'E2E 808 护理', price: 12800 };
-    // E7、E8、E9 别的用例在用
-    const TECH = { techNo: 'E6', name: 'E2E 小陈', gender: 'female', grade: 'standard' } as const;
-    const LABEL = 'E2E 808 护理客人';
-    await login(page, 'linlan');
-    try {
-      const itemId = await ensureItem(page, ITEM);
-      await send(page, 'put', '/api/admin/technicians/items', { items: [{ id: itemId, required: true }] });
-      const roster = (await getJson<{ technicians: { id: number; techNo: string; name: string; gender: string; grade: string; skills: string[]; active: boolean }[] }>(page, '/api/admin/technicians'))
-        .technicians;
-      const old = roster.find((x) => x.techNo === TECH.techNo);
-      if (!old) await send(page, 'post', '/api/admin/technicians', TECH);
-      else if (!old.active || old.skills.length > 0) await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: old.grade, skills: [], active: true });
-      // 不强制选技师：前台能「交给钟房派钟」
-      await send(page, 'put', '/api/admin/technicians/rules', { enabled: true, requireTechnician: false });
-      await clearGuests(page, LABEL);
-      const tech = (await getJson<ClockroomBoard>(page, '/api/clockroom')).technicians.find((t) => t.techNo === TECH.techNo)!;
-      if (tech.suspendedAt) await send(page, 'post', `/api/clockroom/technicians/${tech.id}/state`, { action: 'resume', clientKey: randomUUID() });
-      if (tech.state === 'off' || tech.state === 'leave') await send(page, 'post', `/api/clockroom/technicians/${tech.id}/state`, { action: 'sign_in' });
-      if (tech.state === 'rest') await send(page, 'post', `/api/clockroom/technicians/${tech.id}/state`, { action: 'back' });
-      const guest = await checkinGuest(page, 'female', LABEL);
-      await relogin(page, 'xiaozhou');
-
-      // ① 收银台补单（8.1.44 起；8.2.33 改名「补单」、做成补单台）：点护理项目 → 选技师那一步点「交给钟房派钟」→ 挂账
-      await page.goto(`/crm/cashier-old?v=${guest.visitId}`);
-      const panel = page.getByTestId('bill-panel');
-      await expect(panel.getByTestId('bill-tag')).toHaveText(guest.tag);
-      await panel.getByTestId('action-add').click();
-      const add = page.getByTestId('supplement-desk');
-      await expect(add).toHaveAttribute('aria-label', `补单台 · ${guest.tag}`);
-      await add.getByTestId(`item-${ITEM.name}`).click();
-      await add.getByTestId('tech-none').click();
-      await add.getByTestId('add-items-submit').click();
-      await expect(add).toBeHidden();
-
-      // ② 钟房：待派钟里有这一条；补派点钟给 E6、立即上钟
-      await page.goto('/crm/clockroom');
-      const pending = page.getByTestId('clock-pending').locator('[data-testid^="clock-pending-"]').filter({ hasText: guest.tag });
-      await expect(pending).toContainText(ITEM.name);
-      await pending.getByRole('button', { name: '派钟' }).click();
-      const dispatch = page.getByRole('dialog', { name: '派钟 · 前台已点' });
-      await dispatch.getByRole('radiogroup', { name: '上钟方式' }).getByRole('radio', { name: '点钟' }).click();
-      await dispatch.getByTestId(`dispatch-tech-${TECH.techNo}`).click();
-      await dispatch.getByTestId('dispatch-submit').click();
-      await expect(dispatch).toBeHidden();
-      await expect(page.getByTestId(/^clock-serving-/).filter({ hasText: guest.tag })).toContainText(TECH.techNo);
-      await expect(page.getByTestId('clock-pending').locator('[data-testid^="clock-pending-"]').filter({ hasText: guest.tag })).toHaveCount(0);
-      // 账单上还是一笔护理（补派不另挂），记上了技师
-      const bill = await getJson<{ lines: { name: string; status: string; technician: { techNo: string } | null }[] }>(page, `/api/frontdesk/visits/${guest.visitId}`);
-      expect(bill.lines.filter((l) => l.status === 'active' && l.name.startsWith(ITEM.name)).map((l) => l.technician?.techNo)).toEqual([TECH.techNo]);
-
-      // ③ 按状态筛：上钟中有 E6，空闲待钟里没有
-      await page.getByTestId('clock-filter-serving').click();
-      await expect(page.getByTestId('clock-filtered-serving')).toContainText(TECH.name);
-      await page.getByTestId('clock-filter-idle').click();
-      await expect(page.getByTestId('clock-filtered-idle')).not.toContainText(TECH.name);
-      await page.getByTestId('clock-filter-all').click();
-      await expect(page.getByTestId('clock-queue')).toBeVisible();
-
-      await relogin(page, 'linlan');
-      await clearVisit(page, guest.visitId, 'E2E：收尾');
-    } finally {
-      await page.request.post('/api/auth/logout');
-      await login(page, 'linlan');
-      const res = await page.request.put('/api/admin/technicians/rules', { data: { enabled: false, requireTechnician: true } });
-      expect(res.ok(), await res.text()).toBe(true);
-    }
-  });
 
   test('餐饮：桌台点单下架只剩手牌；小额直接退、大额请值班经理当场授权；退菜记录写明怎么批的；台账按分类筛（A05、B02、B06）', async ({ page }) => {
     const JUICE = { name: 'E2E 808 鲜榨橙汁', category: 'E2E 808 饮品', price: 2800 };

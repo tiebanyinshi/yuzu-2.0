@@ -1,6 +1,6 @@
 // 前端线第三波 · 餐厅入口（新版，docs/FRONTLINE_MEALGATE.md）：8.3.20 起换进餐饮的「餐厅入口」页签 /crm/dining/entry（/crm/new/mealgate 跳过来），
-// 旧版在 /crm/dining/entry-old。
-//   ① 新地址能打开：左边餐段与今天登记的列表、右边一栏、底部整页唯一的输入框与一排键（照 demo）都在；页头「旧版餐厅入口」去 /crm/dining/entry-old；在餐饮页签行下面画、侧栏「新版」一栏不再列；
+// 8.3.22 起旧版删了（店主 2026-12-03 QM9），/crm/dining/entry-old 跳回原地址。
+//   ① 新地址能打开：左边餐段与今天登记的列表、右边一栏、底部整页唯一的输入框与一排键（照 demo）都在；页头没有「旧版」按钮、-old 跳回原地址；在餐饮页签行下面画、侧栏「新版」一栏不再列；
 //      空桌、排队、F9 写「暂未开放」；别的 F 键提示没有用；敲一样都对不上的有提示；全程没有弹窗；
 //   ② 主流程（会登记、作废，只在门店电脑跑）：两位走查客人连着敲牌号加进这一组 → Enter 一次登记整组 →「刚刚」写 2 位登记了、列表有这两行 →
 //      再敲一位已登记的写「已经登记过了」→ 选中一行 F8 写原因作废（店主有更正权限，直接作废）→ 选中作废的一行写原因、谁、几点；
@@ -157,7 +157,7 @@ async function swipe(page: Page, uid: string, gapMs = 8) {
 test.use({ timezoneId: TZ });
 
 test.describe('前端线 · 餐厅入口（新版）', () => {
-  test('新地址能打开：三块都在、一排键、页头回旧版；空桌、排队、F9 暂未开放；对不上的有提示', async ({ page, isMobile }) => {
+  test('新地址能打开：三块都在、一排键、页头没有旧版按钮、-old 跳回原地址；空桌、排队、F9 暂未开放；对不上的有提示', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     const desk = page.getByTestId('mealgate-desk');
@@ -176,7 +176,7 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
     await expect(page.getByTestId('mealgate-today-total')).toContainText('今天共');
     await expect(page.getByTestId('reader-status')).toHaveText(/读卡器已连接|读卡器没连上|读卡器状态看不到/);
     if ((await page.getByTestId('reader-status').textContent())?.includes('没连上')) await expect(page.getByTestId('reader-line')).toContainText('请手输牌号');
-    await expect(page.getByTestId('mealgate-old')).toHaveAttribute('href', '/crm/dining/entry-old');
+    await expect(page.getByTestId('mealgate-old')).toHaveCount(0);
     // 换进了餐饮页签：页签行在、「餐厅入口」亮着；侧栏「新版」一栏不再列
     await expect(page.getByTestId('dining-tab-entry')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-mealgate')).toHaveCount(0);
@@ -190,11 +190,10 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版在 -old
-    await page.getByTestId('mealgate-old').click();
-    await expect(page).toHaveURL(/\/crm\/dining\/entry-old$/);
-    await expect(page.getByTestId('meal-entry')).toBeVisible();
-    await expect(page.getByTestId('mealgate-desk')).toHaveCount(0);
+    // 8.3.22 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
+    await page.goto(`${NEW_URL}-old`);
+    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
+    await expect(page.getByTestId('mealgate-desk')).toBeVisible();
   });
 
   test('主流程：两位连着敲牌号 → Enter 登记整组 → 已登记的再敲写原因 → F8 写原因作废', async ({ page }, testInfo) => {

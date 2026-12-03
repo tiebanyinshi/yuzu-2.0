@@ -205,10 +205,7 @@ test.describe('视口冒烟', () => {
       await page.getByTestId('dining-tab-kitchen').click();
       await expect(page.getByTestId('kitchen')).toBeVisible();
       await expectFits(page);
-      // 8.3.20 起沽清页签是新版：这里看旧版（-old）的版式；新版沽清的尺寸在 frontline-soldout.spec.ts
-      await page.goto('/crm/dining/limits-old');
-      await expect(page.getByTestId('limits')).toBeVisible();
-      await expectFits(page);
+      // 沽清（8.3.20 起是新版，8.3.22 删了旧版）的尺寸在 frontline-soldout.spec.ts
       // 第二步：桌台页（桌台格子）
       await page.getByTestId('dining-tab-tables').click();
       await expect(page.getByTestId('dining-tables-board')).toBeVisible();
@@ -355,33 +352,10 @@ test.describe('视口冒烟', () => {
     await expectFits(page);
   });
 
-  test('前台、交班、会员工作台（电脑与平板）', async ({ page, isMobile }) => {
-    test.skip(!!isMobile, '前台、交班、会员工作台只在电脑与平板上用');
+  // 8.3.22 起旧版发卡台、收银台删了（店主 2026-12-03 QM9）：两个台的尺寸在 frontline-frontdesk.spec.ts、frontline-cashier.spec.ts
+  test('交班、会员工作台（电脑与平板）', async ({ page, isMobile }) => {
+    test.skip(!!isMobile, '交班、会员工作台只在电脑与平板上用');
     await login(page, 'linlan');
-    await expectFits(page);
-
-    await page.goto('/crm/frontdesk-old');
-    await expect(page.getByTestId('tag-board')).toBeVisible();
-    await page.getByTestId('tag-A8075').click();
-    const panel = page.getByTestId('bill-panel');
-    await expect(panel.getByTestId('bill-tag')).toHaveText('A8075');
-    const viewport = page.viewportSize()!;
-    const inScreen = async (ids: string[]) => {
-      for (const id of ids) {
-        const box = (await panel.getByTestId(id).boundingBox())!;
-        expect(box.x + box.width, id).toBeLessThanOrEqual(viewport.width);
-        expect(box.y + box.height, id).toBeLessThanOrEqual(viewport.height);
-      }
-    };
-    // 发卡台（8.1.15）：已挂合计、换牌、去收银台都在一屏之内，不用滚动（8.1.44 起加项目在收银台）
-    await inScreen(['bill-total', 'action-swap', 'go-cashier']);
-    await expectFits(page);
-
-    // 收银台：带着这张手牌过去；应收、买单与加项目按钮在一屏之内
-    await panel.getByTestId('go-cashier').click();
-    await expect(page.getByTestId('cashier-layout')).toBeVisible();
-    await expect(panel.getByTestId('bill-tag')).toHaveText('A8075');
-    await inScreen(['bill-total', 'action-preview', 'action-checkout', 'action-add', 'action-buy']);
     await expectFits(page);
 
     await page.goto('/crm/shift');

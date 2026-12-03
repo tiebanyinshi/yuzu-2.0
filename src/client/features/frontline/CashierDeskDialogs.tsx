@@ -8,10 +8,9 @@ import type { BoardTag, FrontdeskBoardRules, VisitDetail } from '@shared/frontde
 import type { GiftMemberOption } from '@shared/gifts';
 import type { useToast } from '../../components/Toast';
 import { CheckoutRecordsDialog, TicketDialog } from '../frontdesk/CheckoutDialog';
-import { ChecksDialog } from '../frontdesk/FrontdeskPage';
 import { MoveLinesDialog } from '../frontdesk/MoveLinesDialog';
 import { PriceTrialDialog } from '../frontdesk/PriceTrialDialog';
-import { FindGuestDialog } from '../frontdesk/ToolDialogs';
+import { ChecksDialog, FindGuestDialog } from '../frontdesk/ToolDialogs';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
 import { GiftIssueDialog } from '../gifts/GiftIssueDialog';
 

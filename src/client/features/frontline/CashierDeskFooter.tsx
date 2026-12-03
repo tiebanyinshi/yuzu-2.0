@@ -207,7 +207,7 @@ export function CashierDeskCommandBar({
                 'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
                 c.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
               )}
-              title={c.st === 'wait' ? '暂未开放' : c.st === 'todo' ? '新版暂未开放，先用旧版' : undefined}
+              title={c.st === 'ok' ? undefined : '暂未开放'}
             >
               {c.key && <Kbd>{c.key}</Kbd>} {c.name}
             </button>
@@ -264,7 +264,7 @@ export function CashierDeskCommandBar({
                   'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
                   c.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
                 )}
-                title={c.st === 'wait' ? '暂未开放' : c.st === 'todo' ? '新版暂未开放，先用旧版' : undefined}
+                title={c.st === 'ok' ? undefined : '暂未开放'}
               >
                 {c.key && <Kbd>{c.key}</Kbd>} {c.name}
               </button>
