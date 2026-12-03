@@ -270,7 +270,8 @@ export const AREAS = [
     name: '新老页面合并的地址与权限',
     paths: ['src/client/features/frontline/frontlinePaths.ts', 'src/client/features/dining/diningTabs.ts', 'src/client/components/storeNav.ts', 'src/client/components/StoreRail.tsx'],
     tests: ['tests/old-addresses.test.ts', 'tests/store-nav.test.ts'],
-    e2e: ['e2e/old-addresses.spec.ts', 'e2e/frontline-frontdesk.spec.ts', 'e2e/frontline-cashier.spec.ts'],
+    // 8.3.23 起点单、后厨出品换到餐饮页签下的原地址（QM10）：页签的登记也管着这两页
+    e2e: ['e2e/old-addresses.spec.ts', 'e2e/frontline-frontdesk.spec.ts', 'e2e/frontline-cashier.spec.ts', 'e2e/frontline-order.spec.ts', 'e2e/frontline-kitchen.spec.ts'],
   },
   {
     name: '餐饮与桌台',
@@ -285,7 +286,8 @@ export const AREAS = [
       'src/shared/emenu.ts',
     ],
     tests: ['tests/dining*.test.ts', 'tests/dish*.test.ts', 'tests/emenu*.test.ts', 'tests/tables-*.test.ts', 'tests/upgrade-dining-*.test.ts', 'tests/upgrade-dishes.test.ts'],
-    e2e: ['e2e/dining*.spec.ts', 'e2e/dishes*.spec.ts', 'e2e/emenu*.spec.ts'],
+    // 8.3.23 起旧版点单、厨房出品删了（QM9、QM10）：餐饮页的点单、后厨出品是新版的两页
+    e2e: ['e2e/dining*.spec.ts', 'e2e/dishes*.spec.ts', 'e2e/emenu*.spec.ts', 'e2e/frontline-order.spec.ts', 'e2e/frontline-kitchen.spec.ts'],
   },
   {
     name: '客房与房态中心',

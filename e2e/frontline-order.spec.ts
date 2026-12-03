@@ -1,7 +1,8 @@
-// 前端线 8.3.0 · 点单（新版，docs/FRONTLINE.md）：新地址 /crm/new/order，旧版照旧在 /crm/dining/order。
-//   ① 新地址能打开，四块（菜单、这一单、整页唯一的输入框与一排 F 键、右下「就地问一句」的位置）都在；
-//      入口两处：侧栏最下面「新版」一栏的「点单（新版）」（不在导航的入口表里，「餐饮」照旧点一下直达）、旧版餐饮页页签行最右边的「点单（新版）」；
-//      页头能跳去另外两页新版，「旧版下单」回原地址、原地址还是旧页面；没有点单权限的账号看不到这两个入口，直接打开新地址会回到餐饮页；
+// 前端线 8.3.0 · 点单（新版，docs/FRONTLINE.md、docs/FRONTLINE_ORDER.md）：8.3.23 起换进餐饮的「点单」页签 /crm/dining/order（/crm/new/order 跳过来），
+// 旧版删了（店主 2026-12-03 QM9、QM10），/crm/dining/order-old 跳回原地址。
+//   ① 原地址能打开，四块（菜单、这一单、整页唯一的输入框与一排 F 键、右下「就地问一句」的位置）都在；在餐饮页签行下面画；
+//      入口：侧栏「餐饮」点一下落到点单（侧栏「新版」一栏不再列），页头能跳去另外两页新版；页头没有「旧版下单」，-old 与 /crm/new/order 跳回原地址、查询参数照带；
+//      没有点单权限的账号（只有厨房出品）打开点单：落到厨房出品；
 //   ② 只读的操作：敲手牌号回车选中在店客人，对不上的号有提示；F8 点菜单就地问一句、Esc 退回；F6 临时项目还没有接口，提示「暂未开放」；
 //      敲菜名首字母搜菜、回车加进这一单、加减份数、F5 口味备注，Esc 按两次才清空（菜单用合成的菜，全程不下单）；
 //   ③ 完整流程（会点单，只在宽度 ≥ 1280 的项目里跑）：自己发一张牌、自己建一道专用菜 → 敲牌号 → 敲首字母加菜 → 回车下单 → F8 在点菜单里看到；
@@ -26,7 +27,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/order';
+const NEW_URL = '/crm/dining/order';
 /** 完整流程的专用菜：拼音首字母里的 qdxsc（前端线试菜）只对得上它 */
 const DISH = { name: 'E2E 前端线试菜', initials: 'qdxsc', category: 'E2E 前端线', price: 3600, station: 'E2E 前端线档口', slot: 'restaurant:餐饮' } as const;
 /** 只读用例的合成菜（不进库）：首字母 hccym */
@@ -48,22 +49,6 @@ async function login(page: Page, username: string) {
   await page.getByRole('button', { name: '登录' }).click();
   await passPortal(page);
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-/**
- * 侧栏最下面「新版」一栏里的入口（前端线自己的部件，不在导航的入口表里、不带 data-nav-item，e2e/nav.ts 找不到，按 testid 点）。
- * 「新版」一栏按侧栏实际剩下的高度列几个（frontlineNavFit.ts），放不下从后面少起，可能一个都不列。看不到就先展开侧栏。
- */
-async function railEntry(page: Page, key: 'frontdesk' | 'cashier' | 'order') {
-  const rail = page.getByRole('navigation', { name: '主导航', exact: true });
-  const entry = rail.getByTestId(`frontline-nav-${key}`);
-  await expect(entry).toBeAttached();
-  if (!(await entry.isVisible())) {
-    await rail.getByTestId('nav-mode-toggle').click();
-    await expect(rail).toHaveAttribute('data-mode', 'expanded');
-  }
-  await expect(entry).toBeVisible();
-  return entry;
 }
 
 async function getJson<T>(page: Page, url: string): Promise<T> {
@@ -188,78 +173,70 @@ test.afterAll(async () => {
 });
 
 test.describe('前端线 · 点单（新版）', () => {
-  test('新地址能打开：菜单、这一单、输入框与一排 F 键、右下问一句的位置都在；整页只有一个输入框，还没选客人时下单按钮是灰的', async ({ page }) => {
+  test('原地址能打开：菜单、这一单、输入框与一排 F 键、右下问一句的位置都在；整页只有一个输入框，还没选客人时下单按钮是灰的', async ({ page }) => {
     await login(page, 'linlan');
     await openDesk(page);
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByRole('heading', { name: '下单', exact: true })).toBeVisible();
-    for (const id of ['order-menu', 'order-cart', 'order-bar', 'order-input', 'order-tabs']) await expect(page.getByTestId(id), id).toBeVisible();
+    for (const id of ['order-menu', 'order-cart', 'order-bar', 'order-input']) await expect(page.getByTestId(id), id).toBeVisible();
     await expect(page.getByTestId('order-ask')).toBeAttached();
     await expect(page.locator('input:visible')).toHaveCount(1);
     await expect(page.getByTestId('order-cart')).toContainText('在底部输入框感应手牌');
     await expect(page.getByTestId('order-go')).toBeDisabled();
     await expect(page.getByTestId('order-go')).toContainText('先感应手牌');
-    // 页头有去餐饮其他几页的按钮；一排 F 键照 demo 的键位（768 宽以上才排出来；这里的三个尺寸都有）
-    await expect(page.getByTestId('order-tabs')).toContainText('厨房出品');
+    // 换进了餐饮页签（8.3.23）：上面是餐饮的页签行、「点单」亮着，去厨房出品等几页点页签；一排 F 键照 demo 的键位（768 宽以上才排出来；这里的三个尺寸都有）
+    await expect(page.getByTestId('dining-tab-order')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('dining-tab-kitchen')).toBeVisible();
     const fkeys = page.getByTestId('order-fkeys');
     for (const key of ['F6 临时项目', 'F7 整单等叫', 'F8 点菜单', 'F9 整单备注']) await expect(fkeys).toContainText(key);
     await expectFits(page);
   });
 
-  test('入口两处：侧栏最下面「新版」一栏、旧版餐饮页页签行最右边的「点单（新版）」；页头能跳去新版收银台；「旧版下单」回到原地址，原地址还是旧页面', async ({ page }) => {
+  test('入口：侧栏「餐饮」落到点单、「新版」一栏不再列；页头能跳去新版收银台；没有「旧版下单」，-old 与 /crm/new/order 跳回原地址', async ({ page }) => {
     await login(page, 'linlan');
-    // 侧栏：新版的入口排在分组下面单独一栏（店主三个都看得到），不在导航的入口表里——「餐饮」照旧是点一下直达的一个入口
+    // 8.3.21 起发卡台、收银台，8.3.23 起点单换到了原地址：侧栏「新版」一栏不再列这三个，「餐饮」点一下落到点单
     const nav = page.getByRole('navigation', { name: '主导航', exact: true });
-    // 第二波加了房态、钟房两个入口（钟房跟着技师功能开关），这里只核对第一波的三个
-    // 8.3.21 起发卡台、收银台换到了原地址，「新版」一栏只剩点单
-    await expect(nav.getByTestId('frontline-nav-order')).toHaveCount(1);
-    for (const key of ['frontdesk', 'cashier']) await expect(nav.getByTestId(`frontline-nav-${key}`)).toHaveCount(0);
+    for (const key of ['frontdesk', 'cashier', 'order']) await expect(nav.getByTestId(`frontline-nav-${key}`)).toHaveCount(0);
     await expect(navItem(page, '点单（新版）')).toHaveCount(0);
-    await expect(nav.getByRole('link', { name: '餐饮', exact: true })).toBeVisible();
-    const side = await railEntry(page, 'order');
-    await expect(side).toHaveAccessibleName('点单（新版）');
-    await side.click();
+    await nav.getByRole('link', { name: '餐饮', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('order-desk')).toBeVisible();
+    await expect(page.getByTestId('order-old')).toHaveCount(0);
+    // 新版画在餐饮页签行下面（dining-new-order 是那一块），页签行最右边原来的「点单（新版）」链接没有了
+    await expect(page.getByTestId('dining-new-order')).toBeVisible();
+    await expect(page.getByRole('link', { name: '点单（新版）' })).toHaveCount(0);
 
-    // 页头「新版」互跳：列的是另外两页（不含当前这一页），点了去新版收银台
+    // 页头「新版」互跳：列的是另外两页（不含当前这一页），点了去新版收银台；收银台上的「点单」去原地址
     const links = page.getByTestId('frontline-links');
     await expect(links.getByTestId('frontline-link-order')).toHaveCount(0);
     await expect(links.getByTestId('frontline-link-frontdesk')).toBeVisible();
     await links.getByTestId('frontline-link-cashier').click();
     await expect(page).toHaveURL(/\/crm\/cashier$/);
     await expect(page.getByTestId('cashier-desk')).toBeVisible();
-    await expect(page.getByTestId('frontline-links').getByTestId('frontline-link-order')).toBeVisible();
+    await expect(page.getByTestId('frontline-links').getByTestId('frontline-link-order')).toHaveAttribute('href', NEW_URL);
 
-    // 旧版餐饮页：页签行最右边也有一个
-    await page.goto('/crm/dining');
-    await expect(page.getByTestId('dining-order')).toBeVisible();
-    const entry = page.getByTestId('dining-new-order');
-    await expect(entry).toHaveText('点单（新版）');
-    await entry.click();
-    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
-    await expect(page.getByTestId('order-desk')).toBeVisible();
-
-    await page.getByTestId('order-old').click();
-    await expect(page).toHaveURL(/\/crm\/dining\/order$/);
-    // 旧版点单页：点单区与菜篮在，没有新版的根节点
-    await expect(page.getByTestId('dining-order')).toBeVisible();
-    await expect(page.getByTestId('dining-cart')).toBeVisible();
-    await expect(page.getByTestId('order-desk')).toHaveCount(0);
+    // 8.3.23 起旧版删了（QM10）：-old（书签、站内通知里还有）与原来的新地址都跳回原地址，查询参数照带
+    for (const from of [`${NEW_URL}-old?x=1`, '/crm/new/order?x=1']) {
+      await page.goto(from);
+      await expect(page, from).toHaveURL(new RegExp(`${NEW_URL}\\?x=1$`));
+      await expect(page.getByTestId('order-desk')).toBeVisible();
+    }
   });
 
-  test('没有点单权限的账号（物资经办，只有厨房出品）打开新地址：回到餐饮页，侧栏和餐饮页上都没有新版点单的入口', async ({ page }) => {
+  test('没有点单权限的账号（物资经办，只有厨房出品）打开点单：落到厨房出品，侧栏和页签行上都没有点单', async ({ page }) => {
     // 这个账号的首页不在门店导航里，直接用接口登录再开页面
     const res = await page.request.post('/api/auth/login', { data: { username: 'lixiao', password: PASSWORD } });
     expect(res.ok(), await res.text()).toBe(true);
     const me = (await res.json()) as { permissions: string[] };
     test.skip(me.permissions.includes('dining.order') || !me.permissions.includes('dining.kitchen'), '演示账号 lixiao 的权限和预期的不一样（应该只有厨房出品）');
 
-    await page.goto(NEW_URL);
-    await expect(page).toHaveURL(/\/crm\/dining(\/kitchen)?$/);
-    await expect(page.getByTestId('kitchen')).toBeVisible();
-    await expect(page.getByTestId('order-desk')).toHaveCount(0);
-    await expect(page.getByTestId('dining-new-order')).toHaveCount(0);
+    for (const from of [NEW_URL, '/crm/new/order']) {
+      await page.goto(from);
+      await expect(page, from).toHaveURL(/\/crm\/dining\/kitchen$/);
+      await expect(page.getByTestId('kitchen-desk')).toBeVisible();
+      await expect(page.getByTestId('order-desk')).toHaveCount(0);
+      await expect(page.getByTestId('dining-tab-order')).toHaveCount(0);
+    }
     await expect(page.getByRole('navigation', { name: '主导航', exact: true })).toBeVisible();
     await expect(page.getByTestId('frontline-nav-order')).toHaveCount(0);
   });
@@ -612,10 +589,12 @@ test.describe('前端线 · 点单（新版）· 照旧版补的（8.3.23）', (
     await expect(line).not.toContainText('少辣');
     await expect(line).toContainText('不要葱');
 
-    // 离开再回来：去旧版厨房出品再回来，菜篮、点给谁都放回来（核对过还是这位客人）；刷新也一样
-    await page.goto('/crm/dining/kitchen');
-    await expect(page.getByTestId('kitchen')).toBeVisible();
-    await openDesk(page);
+    // 离开再回来：点页签去厨房出品再点回来（点单页卸下了），菜篮、点给谁都放回来（核对过还是这位客人）；刷新也一样
+    await page.getByTestId('dining-tab-kitchen').click();
+    await expect(page.getByTestId('kitchen-desk')).toBeVisible();
+    await expect(page.getByTestId('order-desk')).toHaveCount(0);
+    await page.getByTestId('dining-tab-order').click();
+    await expect(page.getByTestId('order-desk')).toBeVisible();
     await expect(page.getByText(`上次没下单的 1 份放回来了（手牌 ${tag!.code}）`).first()).toBeVisible();
     await expect(page.getByTestId('order-target')).toContainText(`手牌 ${tag!.code}`);
     await expect(line).toContainText('不要葱');

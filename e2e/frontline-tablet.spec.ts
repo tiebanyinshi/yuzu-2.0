@@ -1,6 +1,6 @@
 // 前端线第三波 · 平板点餐与上菜（新版，docs/FRONTLINE_TABLET.md）：8.3.20（D2）起是餐饮的「上菜」页签 /crm/dining/serve（/crm/new/tablet 跳过来），
-// 旧版照旧在 /crm/dining/kitchen（厨房出品）与桌台。
-//   ① 新地址能打开：左边「每桌还差几道」、右边一栏、底部整页唯一的输入框与一排键都在；页头「旧版厨房出品」回原地址；在餐饮的「上菜」页签下面画、页签行常在；侧栏「新版」一栏不再列；
+// 生来就是新版；原来页头的「旧版厨房出品」8.3.23 随旧版厨房出品删了（店主 2026-12-03 QM9、QM10）。
+//   ① 新地址能打开：左边「每桌还差几道」、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」；在餐饮的「上菜」页签下面画、页签行常在；侧栏「新版」一栏不再列；
 //      敲对不上的有提示；F1 提示在这一页没有用；没有弹窗；
 //   ② 主流程（会下单、划菜、退菜，只在门店电脑跑）：接待一位客人、点两份简餐一杯奶茶，厨房把简餐出餐 →
 //      敲手牌找到这一行 → Enter 划菜，选简餐、上了 1 份 →「刚刚」写还差 1 份；F7 分次上的撤回暂未开放；再 Enter 空着回车上齐；
@@ -144,7 +144,7 @@ async function pickOption(page: Page, text: string) {
 }
 
 test.describe('前端线 · 平板点餐与上菜（新版）', () => {
-  test('新地址能打开：三块都在、一排键、页头回旧版、侧栏有入口；对不上的有提示', async ({ page, isMobile }) => {
+  test('新地址能打开：三块都在、一排键、页头没有旧版、在餐饮页签下面；对不上的有提示', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     await page.goto(NEW_URL);
     const desk = page.getByTestId('tablet-desk');
@@ -156,7 +156,7 @@ test.describe('前端线 · 平板点餐与上菜（新版）', () => {
     await expect(desk.locator('input')).toHaveCount(1);
     await expect(page.getByTestId('tablet-input')).toBeFocused();
     if (!isMobile) for (const k of ['划菜', '平板开台', '起菜', '催菜', '加急', '撤回划菜', '退菜', '点单密码']) await expect(page.getByTestId('tablet-keys')).toContainText(k);
-    await expect(page.getByTestId('tablet-old')).toHaveAttribute('href', '/crm/dining/kitchen');
+    await expect(page.getByTestId('tablet-old')).toHaveCount(0);
     // 搬进了餐饮页签：侧栏「新版」一栏不再列；餐饮的页签行在上面，「上菜」是当前页签；旧地址跳过来
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-tablet')).toHaveCount(0);
     await expect(page.getByTestId('dining-tab-serve')).toHaveAttribute('aria-selected', 'true');
@@ -169,12 +169,6 @@ test.describe('前端线 · 平板点餐与上菜（新版）', () => {
     await expect(page.getByText('F1 在这一页没有用')).toBeVisible();
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
-
-    // 旧版原地址还是旧页面
-    await page.getByTestId('tablet-old').click();
-    await expect(page).toHaveURL(/\/crm\/dining\/kitchen$/);
-    await expect(page.getByTestId('kitchen')).toBeVisible();
-    await expect(page.getByTestId('tablet-desk')).toHaveCount(0);
   });
 
   test('主流程：敲手牌找到这一行 → Enter 划菜（上了几份）→ F7 撤回 → F4 催菜、F5 加急 → F8 退菜', async ({ page }, testInfo) => {

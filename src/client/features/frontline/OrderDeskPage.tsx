@@ -12,12 +12,12 @@
  * 窄屏也排出 F6–F9（看点菜单、写整单备注）；菜篮标题行点两下清空；选中的菜下面一排常用口味；离开再回来菜篮还在（orderDeskCart.ts）；
  * 旧版记着的「结果待确认」接得住：同一个 useFrontdeskOp（类型、手牌、开台号都一样），处理完之前这一单锁着（照旧版）；
  * 横幅带来的桌（?table=）已经结账、桌台点单关了也进来，只为处理那一笔。
+ * 8.3.23 起换到原地址 /crm/dining/order（在餐饮的页签行下面画）、旧版删了（店主 2026-12-03 QM9、QM10），/crm/new/order 跳过来。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink, useSearchParams } from 'react-router';
+import { Navigate, useSearchParams } from 'react-router';
 import { FrontlineLinks } from './FrontlineNav';
-import { LEGACY_PATHS } from './frontlinePaths';
 import { defaultTier, itemCategoryKey, itemCategoryTabs, PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import {
   DINING_OUTLET_LABELS,
@@ -54,7 +54,6 @@ import { useLoneKey, useOrderCardSwipe } from './orderDeskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { GuestNoteStrip } from '../frontdesk/guest';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
-import { DINING_TABS, diningTabPath } from '../dining/diningTabs';
 import { methodOptionsOf, needsOptions, swappableOf, tierPriceOf } from '../dining/DishOptionsDialog';
 import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
@@ -183,7 +182,7 @@ export function OrderDeskPage() {
     latch.held()
       ? (toast({ tone: 'info', title: '正在下单', body: '等这一单回来再改' }), true)
       : !!op.pending && (toast({ tone: 'info', title: '上一笔点单结果待确认', body: '先在右边查回结果、按原内容重新提交，或确认作废' }), true);
-  /** 这一桌（横幅带来的）还有没处理的桌台点单（旧版 OrderTab 的 tablePending，同一份本机记录） */
+  /** 这一桌（横幅带来的）还有没处理的桌台点单（与原来旧版点单的 tablePending 同一份本机记录，换版前留下的照样接得上） */
   const allPending = useFrontdeskPending();
   const tablePending = (sid: number) => allPending.some((p) => p.type === 'table_post' && !!p.sessionIds?.includes(sid));
   const openSession = (sid: number) => {
@@ -849,11 +848,8 @@ export function OrderDeskPage() {
         if (e.key === 'F9') return void wholeNote();
         const k = KEYS.find((x) => x.key === e.key);
         if (!k) return toast({ tone: 'info', title: '下单页的快捷键', body: KEYS.map((x) => `${x.key} ${x.name}`).join('　') });
-        return toast({
-          tone: 'info',
-          title: k.st === 'wait' ? `「${k.name}」暂未开放` : `「${k.name}」新版暂未开放`,
-          body: k.st === 'wait' ? undefined : '先点页头的「旧版下单」去做',
-        });
+        // 8.3.23 起旧版删了（QM9、QM10）：没接上的键只说暂未开放，不再叫去旧版
+        return toast({ tone: 'info', title: `「${k.name}」暂未开放` });
       }
       // 就地问一句里焦点不在输入框时按数字选一项：先等一下，看是不是读卡器的头一个字（LONE_MS）
       if (kit.ask?.options?.length && e.target !== inputRef.current && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -947,7 +943,7 @@ export function OrderDeskPage() {
   );
 
   /**
-   * 这一桌还有一笔「结果待确认」的桌台点单，可桌台点单关了、或者这一桌已经结账（照旧版 OrderTab：照样进来，只为查回、原样重提或确认作废那一笔）：
+   * 这一桌还有一笔「结果待确认」的桌台点单，可桌台点单关了、或者这一桌已经结账（照原来的旧版点单：照样进来，只为查回、原样重提或确认作废那一笔）：
    * 点给这一桌、标上「不能再点」，处理完不能另下新单
    */
   const recoverTable = (sid: number) => {
@@ -1007,21 +1003,7 @@ export function OrderDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to={LEGACY_PATHS.order} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="order-old">
-          旧版下单
-        </NavLink>
         <FrontlineLinks current="order" />
-        <nav className="ml-auto flex flex-wrap items-center gap-1.5" aria-label="餐饮的其他页" data-testid="order-tabs">
-          {DINING_TABS.filter((t) => t.key !== 'order' && t.perms.some((p) => can(p))).map((t) => (
-            <NavLink
-              key={t.key}
-              to={diningTabPath(t.key)}
-              className="flex h-8 items-center rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
-            >
-              {t.label}
-            </NavLink>
-          ))}
-        </nav>
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左上：菜单 */}
@@ -1421,7 +1403,7 @@ export function OrderDeskPage() {
                   'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
                   k.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
                 )}
-                title={k.st === 'wait' ? '暂未开放' : k.st === 'todo' ? '新版暂未开放，先用旧版' : undefined}
+                title={k.st === 'ok' ? undefined : '暂未开放'}
               >
                 <Kbd>{k.key}</Kbd> {k.name}
               </button>

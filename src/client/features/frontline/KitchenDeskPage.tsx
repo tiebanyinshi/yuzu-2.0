@@ -1,5 +1,6 @@
 /**
- * 前端线第三波（docs/FRONTLINE.md 第 9 节）：后厨出品新版，放在 /crm/new/kitchen，旧版（餐饮页的「厨房出品」页签 /crm/dining/kitchen）不动。
+ * 前端线第三波（docs/FRONTLINE.md 第 9 节）：后厨出品新版。8.3.23 起换到餐饮的「厨房出品」页签 /crm/dining/kitchen、旧版删了
+ * （店主 2026-12-03 QM9、QM10），/crm/new/kitchen 跳过来。
  * 照「收银员工作台」demo 的后厨出品（原型「档口屏」「传菜口」两页）整页重做，不弹窗。验收单 docs/FRONTLINE_KITCHEN.md，
  * 要主线补的接口 docs/FRONTLINE_KITCHEN_API.md。
  *
@@ -37,7 +38,7 @@ import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk, type AskOpt } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
-import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 import {
   barStations,
   CANCELLED_KEEP_MINUTES,
@@ -291,7 +292,7 @@ export function KitchenDeskPage() {
     if (!canCook) return deny(NEED_KITCHEN);
     if (blocked()) return;
     const step = undo.current.filter((s) => s.stationId === undoScreen).at(-1);
-    if (!step) return no('这块屏还没有可以撤回的', '只撤这一页里按过的开始做、做好（刷新以后就没了）；更早的在旧版厨房出品里一道一道撤');
+    if (!step) return no('这块屏还没有可以撤回的', '只撤这一页里按过的开始做、做好（刷新以后就没了）；更早的、别的屏按的撤回暂未开放');
     undo.current = undo.current.filter((s) => s !== step);
     const what = `${step.action === 'start' ? '开始做' : '做好'} ${step.name} ×${step.qty}`;
     const plan = board ? undoPlan(step, currentOf(board, step.kind, step.id), board.rules.trackServed) : { reason: '屏还没取到' };
@@ -791,9 +792,6 @@ export function KitchenDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!canCook && ' · 只能看（传菜口能上菜）'}
         </span>
-        <NavLink to={LEGACY_PATHS.kitchen} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="kitchen-old">
-          旧版厨房出品
-        </NavLink>
         <div className="flex overflow-hidden rounded-full border border-line-strong" role="tablist" aria-label="哪块屏" data-testid="kitchen-screens">
           {(
             [

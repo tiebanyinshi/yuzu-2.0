@@ -104,7 +104,7 @@ export function SoldoutDeskPage() {
     setText('');
   };
   /**
-   * 写：直接调用，跟旧版沽清（KitchenTab LimitsTab）、前两波「不用留待确认的动作」一样。两个写接口没有操作编号，
+   * 写：直接调用，跟旧版沽清（8.3.23 随旧版厨房出品删了）、前两波「不用留待确认的动作」一样。两个写接口没有操作编号，
    * 柚子的「结果待确认」（frontdesk/pending.tsx）接不上，整套查回 / 重提 / 作废交主线（FRONTLINE_SOLDOUT_API.md 第 3 项），这一页不另写一套。
    */
   const run = async (w: Write) => {
