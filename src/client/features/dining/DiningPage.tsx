@@ -52,6 +52,8 @@ export function DiningPage() {
   const hit = tab ? resolveDiningTab(tab) : { tab: tabs[0]!, old: false };
   const current = hit ? tabs.find((t) => t.key === hit.tab.key) : undefined;
   if (!current) return <Navigate to="/crm/dining" replace />;
+  // 旧版另有权限的（沽清：旧版只给厨房出品）：没有的从 -old 回到新版
+  if (hit!.old && current.oldPerms && !current.oldPerms.some((p) => can(p))) return <Navigate to={diningTabPath(current.key)} replace />;
   // 这一页画旧版吗：没换的页签、或者换了以后的 <页签>-old（换页的 PR 在下面挂新版）
   const showOld = current.impl === 'old' || hit!.old;
   // 不带页签：地址补成第一个能用的页签（查询参数照带）。放在页面里跳、不提前 return——侧栏「餐饮」从厨房出品点回来时，

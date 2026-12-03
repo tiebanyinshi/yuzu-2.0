@@ -20,6 +20,8 @@ export interface DiningTab {
   readonly oldKey?: `${DiningTabKey}-old`;
   /** 「结果待确认」横幅去新版处理（D5：桌台换新以前必须是 true） */
   readonly resumeOnNew?: boolean;
+  /** 旧版（<页签>-old）的进入权限，跟新版不一样时才写：照换页那天旧版页签的权限，新版放宽了也不顺带放宽旧版 */
+  readonly oldPerms?: readonly Permission[];
 }
 
 // 不写 as const：impl 要能在换页时改成 'new'
@@ -56,8 +58,16 @@ export const DINING_TABS: readonly DiningTab[] = [
     subtitle: '水吧今天制作中、请取餐的号（5 秒刷新），可以放在水吧门口的大屏上；客人扫小票二维码也能看自己的进度',
     impl: 'old',
   },
-  // 8.3.20 换成新版（餐饮第 1 步）；进入权限照原来，只给厨房出品
-  { key: 'limits', label: '沽清', perms: ['dining.kitchen'], subtitle: '今天某道菜还剩几份；沽清（卖完）后点单页不能再点，退菜按原份数加回', impl: 'new', oldKey: 'limits-old' },
+  // 8.3.20 换成新版（餐饮第 1 步）：照新版的规矩（需求方 12-01 定）有点单权限的也能看，改要厨房出品；旧版照原来只给厨房出品
+  {
+    key: 'limits',
+    label: '沽清',
+    perms: ['dining.kitchen', 'dining.order'],
+    subtitle: '今天某道菜还剩几份；沽清（卖完）后点单页不能再点，退菜按原份数加回',
+    impl: 'new',
+    oldKey: 'limits-old',
+    oldPerms: ['dining.kitchen'],
+  },
   {
     key: 'ledger',
     label: '台账',

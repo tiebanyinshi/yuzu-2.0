@@ -161,12 +161,14 @@ describe('餐饮页签的登记', () => {
       ['kitchen', ['dining.kitchen', 'dining.order']],
       ['bar', ['dining.kitchen', 'dining.order']],
       ['pickup', ['dining.kitchen', 'dining.order']],
-      ['limits', ['dining.kitchen']],
+      // 8.3.20 换成新版：照新版的规矩点单也能看（需求方 12-01）；旧版另记只给厨房出品
+      ['limits', ['dining.kitchen', 'dining.order']],
       ['ledger', ['dining.ledger', 'ledger.export', 'report.executive']],
       ['dishes', DINING_TABS.find((t) => t.key === 'dishes')!.perms.slice(0, 3)],
     ]);
     // 换成新版的：餐厅入口、沽清（换进原页签），上菜、吧台（生来就是新版）
     expect(DINING_TABS.filter((t) => t.impl === 'new').map((t) => t.key)).toEqual(['entry', 'serve', 'bar', 'limits']);
+    expect(DINING_TABS.filter((t) => t.oldPerms).map((t) => [t.key, t.oldPerms])).toEqual([['limits', ['dining.kitchen']]]);
   });
 
   it('有旧版要搬的正好是点单、餐厅入口、桌台、厨房出品、沽清；取餐叫号（D1 不动）、台账、菜品管理没有', () => {
