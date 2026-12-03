@@ -3,6 +3,7 @@
  * 右栏常驻：「刚刚」、选中这个柜（手机柜页签是选中这个手机柜）、发卡器、打扫、这一页的规矩（照 demo，不弹窗）。
  */
 import type { ReactNode } from 'react';
+import { awayUntilText } from '@shared/away-lock';
 import { TAG_EXCEPTION_LABELS, type BoardTag, type TagException } from '@shared/frontdesk';
 import {
   LOCKER_LOCK_KIND_LABELS,
@@ -205,7 +206,7 @@ export function LockerDetail({
                 <span className="font-semibold text-yuzu-deep">{formatTime(v.awaySince)} 出去，还没回来（牌照旧占着）</span>
               </Row>
             )}
-            {v.awayLockUntil && <Row k="锁牌外出">锁到 {formatTime(v.awayLockUntil)}</Row>}
+            {(v.awayLocked || v.awayLockUntil) && <Row k="锁牌外出">{awayUntilText(v.awayLockUntil, formatTime)}</Row>}
             {phone !== undefined && <Row k="手机柜">{phone ?? '没占'}</Row>}
           </>
         ) : s === 'locked' ? (

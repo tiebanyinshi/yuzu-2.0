@@ -728,6 +728,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       lineCount: number | null;
       awaySince: string | null;
       awayLockUntil: Date | null;
+      awayLocked: boolean | null;
       openTodos: number | null;
       remarkTags: string[] | null;
       guestCategory: string | null;
@@ -741,6 +742,8 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            b.amount_cents, b.line_count, v.away_since,
            -- 锁牌外出（8.2.7）：锁到几点
            (SELECT l.lock_until FROM visit_tag_locks l WHERE l.visit_id = v.id AND l.released_at IS NULL) AS away_lock_until,
+           -- 8.3.28 起有不限时外出（锁着但没有到期时刻）
+           EXISTS (SELECT 1 FROM visit_tag_locks l WHERE l.visit_id = v.id AND l.released_at IS NULL) AS away_locked,
            -- 这次来访上没处理完的异常待办（上报、未结离店；8.1.17 起还有超时提醒）几条（8.1.15）
            (SELECT count(*)::int FROM visit_incidents i WHERE i.visit_id = v.id AND ${openTodoWhere(db)}) AS open_todos,
            -- 前台备注的标签（8.1.44）：收银台清单上标「客诉」等
@@ -787,6 +790,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
           gifts: 0,
           awaySince: r.awaySince,
           awayLockUntil: r.awayLockUntil ? new Date(r.awayLockUntil).toISOString() : null,
+          awayLocked: !!r.awayLocked,
           openTodos: r.openTodos ?? 0,
           remarkTags: r.remarkTags ?? [],
           // 客人类别（8.2.3）：空的（升级前的来访）按默认类别
@@ -997,7 +1001,13 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     if (d.revokedAt) history.push({ at: d.revokedAt, kind: 'discount', text: `撤下 ${d.name} 的单项折扣（${d.revokeReason}）`, operatorName: d.revokedByName ?? '' });
   }
   for (const d of deposits) {
-    history.push({ at: d.createdAt, kind: 'deposit', text: `收押金 ${d.depositNo} ${formatYuan(d.amount)}（${TAG_DEPOSIT_METHOD_LABELS[d.method]}，${d.reason}）`, operatorName: d.staffName });
+    const what = d.kind === 'current_bill_prepay' ? '收预付当前消费' : d.kind === 'group_master_prepay' ? '收团队主牌预付' : '收押金';
+    history.push({
+      at: d.createdAt,
+      kind: 'deposit',
+      text: `${what} ${d.depositNo} ${formatYuan(d.amount)}（${TAG_DEPOSIT_METHOD_LABELS[d.method]}，${d.reason}${d.payerNote ? `，${d.payerNote}` : ''}）`,
+      operatorName: d.staffName,
+    });
     if (d.status === 'refunded' && d.refundedAt) {
       history.push({ at: d.refundedAt, kind: 'deposit', text: `${TAG_DEPOSIT_REFUND_LABELS[d.refundKind ?? 'manual']} ${d.depositNo} ${formatYuan(d.amount)}`, operatorName: d.refundedByName ?? '' });
     }

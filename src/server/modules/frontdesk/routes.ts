@@ -21,6 +21,7 @@ import { discountLine, revokeLineDiscount } from './line-discounts';
 import { collectDeposit, refundDeposit } from './tag-deposits';
 import { awayLockVisit, awayUnlockVisit } from './away-lock';
 import { lockBills, unlockBills } from './bill-lock';
+import { prepayQuote } from './prepay';
 import { resolveReadableDate } from '../ledger';
 import { currentStoreId } from '../../lib/store-context';
 import { refundShiftOptions } from '../shifts';
@@ -104,6 +105,12 @@ const RulesInput = z.object({
     .int('金额必须是整数（分）')
     .min(0, '金额不能为负')
     .max(MAX_TAG_DEPOSIT, `押金最多 ¥${MAX_TAG_DEPOSIT / 100}`),
+  // 8.3.28 I05：一笔押金 / 预付最多多少（分），不超过硬上限
+  tagDepositMaxCents: z
+    .number('金额必须是整数（分）')
+    .int('金额必须是整数（分）')
+    .min(100, '上限至少 ¥1')
+    .max(MAX_TAG_DEPOSIT, `上限最多 ¥${MAX_TAG_DEPOSIT / 100}`),
   // 8.2.30 港元现金：每 1 港元折多少人民币（百万分之一）；null = 不收港元
   hkdRatePpm: z
     .number('汇率不正确')
@@ -247,7 +254,12 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     return refundDeposit(deps, id, req.body, ctxOf(req));
   });
-  // 锁牌外出（8.2.7）：先收预售再锁（最多 4 小时）、客人回来解锁；在收银台办
+  // 预付当前消费的建议金额（8.3.28 I05）：口径同结账核对的这一张手牌，减去已押着的押金 / 预付
+  app.get('/api/frontdesk/visits/:id/prepay-quote', { preHandler: guard('frontdesk.read') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return prepayQuote(deps, id);
+  });
+  // 锁牌外出（8.2.7）：先收预售再锁（限时最多 4 小时；8.3.28 起可以不限时、当前消费 ¥0 可以不收）、客人回来解锁；在收银台办
   app.post('/api/frontdesk/visits/:id/away-lock', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return getVisit(sql, await awayLockVisit(deps, id, req.body, ctxOf(req)), deps.config.timezone);

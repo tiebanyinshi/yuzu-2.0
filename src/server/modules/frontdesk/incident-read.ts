@@ -15,7 +15,7 @@ type IncidentRow = Omit<VisitIncident, 'resolved'> & { resolvedNote: string | nu
 const INCIDENT_COLUMNS = (db: Db) => db`
   i.id, i.visit_id, i.kind, i.note, i.amount_cents, ap.display_name AS approved_by_name, cs.display_name AS created_by_name, i.created_at,
   a.assignee_id, asg.display_name AS assignee_name, r.note AS resolved_note, rs.display_name AS resolved_by_name, r.created_at AS resolved_at,
-  i.overtime_hours`;
+  i.overtime_hours, i.away_lock_id, i.away_hours`;
 
 /**
  * 「没处理完的待办」（i 是异常，v 是它的来访；8.1.17 起手牌板、发卡台顶上的条数与「异常待办」清单都用这一句）：
@@ -23,10 +23,12 @@ const INCIDENT_COLUMNS = (db: Db) => db`
  * 页面上同一个口径是 @shared/frontdesk-risk 的 isOpenTodo
  */
 export const openTodoWhere = (db: Db) => db`
-  i.kind IN ('report', 'unsettled', 'overtime')
+  i.kind IN ('report', 'unsettled', 'overtime', 'away_overdue')
   AND NOT EXISTS (SELECT 1 FROM visit_incident_events e WHERE e.incident_id = i.id AND e.action = 'resolve')
   AND (i.kind <> 'overtime' OR (v.status = 'open' AND NOT EXISTS (
-    SELECT 1 FROM visit_incidents h WHERE h.visit_id = i.visit_id AND h.kind = 'overtime' AND h.overtime_hours > i.overtime_hours)))`;
+    SELECT 1 FROM visit_incidents h WHERE h.visit_id = i.visit_id AND h.kind = 'overtime' AND h.overtime_hours > i.overtime_hours)))
+  AND (i.kind <> 'away_overdue' OR (v.status = 'open' AND NOT EXISTS (
+    SELECT 1 FROM visit_incidents h WHERE h.away_lock_id = i.away_lock_id AND h.kind = 'away_overdue' AND h.away_hours > i.away_hours)))`;
 /** 现在的责任人 = 最后一次指派的那位，没指派过的是登记时指的 */
 const INCIDENT_FROM = (db: Db) => db`
   visit_incidents i JOIN staff cs ON cs.id = i.created_by LEFT JOIN staff ap ON ap.id = i.approved_by
@@ -45,6 +47,8 @@ const toIncident = <T extends IncidentRow>({ resolvedNote, resolvedByName, resol
   assigneeId: r.assigneeId === null ? null : Number(r.assigneeId),
   resolved: resolvedAt ? { note: resolvedNote ?? '', byName: resolvedByName ?? '', at: resolvedAt } : null,
   overtimeHours: r.overtimeHours === null ? null : Number(r.overtimeHours),
+  awayLockId: r.awayLockId == null ? null : Number(r.awayLockId),
+  awayHours: r.awayHours == null ? null : Number(r.awayHours),
 });
 
 /** 一次来访上登记的异常，按时间先后 */

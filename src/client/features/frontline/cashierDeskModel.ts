@@ -24,7 +24,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'comp', name: '赠送', key: 'F5', st: 'ok' },
   { id: 'price', name: '改价', key: 'F6', st: 'ok' },
   { id: 'proxy', name: '代付', key: 'F7', st: 'ok' },
-  { id: 'prepay', name: '预付 / 押金', key: 'F8', st: 'ok' },
+  { id: 'prepay', name: '预付当前消费', key: 'F8', st: 'ok' },
   { id: 'print', name: '打单并锁单', key: 'F9', st: 'ok' },
   { id: 'layout', name: '布局', key: 'F10', st: 'ok' },
   { id: 'coupon', name: '团购券', key: 'F11', st: 'ok' },
@@ -315,7 +315,7 @@ export const riskOf = (t: BoardTag, now: number): string[] => {
   const over = overstayOf(stayMinutes(x.checkedInAt, now));
   return [
     ...(over ? [over.label] : []),
-    ...(x.awayLockUntil ? ['锁牌外出'] : x.awaySince ? ['外出中'] : []),
+    ...(x.awayLocked || x.awayLockUntil ? ['锁牌外出'] : x.awaySince ? ['外出中'] : []),
     ...(x.openTodos > 0 ? [`异常待办 ${x.openTodos}`] : []),
     ...(x.amountCents >= RISK_AMOUNT_CENTS ? ['挂账多'] : []),
   ];

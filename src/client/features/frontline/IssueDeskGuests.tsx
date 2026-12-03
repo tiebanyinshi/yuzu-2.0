@@ -3,6 +3,7 @@
  * 画面只管画，状态都在 IssueDeskPage 里，全靠 props；动作要用的东西（就地问一句、提示、接口的收尾）也由页面传进来。
  */
 import type { NavigateFunction } from 'react-router';
+import { awayUntilText } from '@shared/away-lock';
 import { areaLabel } from '@shared/desk-areas';
 import { normalizeTagCode, tagArea, tagBlockedText, ZONE_LABELS, type BoardTag, type BoardVisit, type VisitDetail } from '@shared/frontdesk';
 import { INCIDENT_KIND_LABELS, type IncidentKind, type IncidentTodo } from '@shared/frontdesk-risk';
@@ -421,7 +422,7 @@ export function IssueDeskGuestCard({
         {cv.group ? ` · 同行 ${cv.group.mates.filter((m) => m.status === 'open').length} 人` : ''}
         {cv.tag.kind === 'vip' ? ` · VIP 柜 ${cv.tag.vipLevel ?? ''} 级${cv.vipOverrideByName ? `（${cv.vipOverrideByName}授权）` : ''}` : ''}
         {cv.awaySince ? ` · 外出中（${formatTime(cv.awaySince)} 起）` : ''}
-        {cv.awayLock && !bv ? ` · 锁牌外出到 ${formatTime(cv.awayLock.lockUntil)}` : ''}
+        {cv.awayLock && !bv ? ` · 锁牌外出（${awayUntilText(cv.awayLock.lockUntil, formatTime)}）` : ''}
       </p>
       {bv && (
         <div className="mt-1.5 flex flex-wrap gap-1.5 empty:hidden" data-testid="card-marks">

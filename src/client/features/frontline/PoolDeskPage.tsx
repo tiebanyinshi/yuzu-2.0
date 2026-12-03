@@ -31,6 +31,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Navigate } from 'react-router';
+import { awayUntilText } from '@shared/away-lock';
 import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import { techFilterOf, type BoardTechnician, type ClockroomBoard } from '@shared/clockroom';
 import { normalizeTagCode, TAG_CODE_PATTERN, type VisitDetail } from '@shared/frontdesk';
@@ -222,7 +223,7 @@ export function PoolDeskPage() {
             () => null,
           )
         : null;
-      if (lock) return no(`手牌 ${g.tagCode} 锁牌外出中（锁到 ${formatTime(lock.lockUntil)}），不能下单；客人回来先到收银台解锁`);
+      if (lock) return no(`手牌 ${g.tagCode} 锁牌外出中（${awayUntilText(lock.lockUntil, formatTime)}），不能下单；客人回来先到收银台解锁`);
     } catch (e) {
       return no(errorMessage(e));
     } finally {

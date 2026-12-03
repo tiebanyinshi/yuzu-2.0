@@ -1,5 +1,6 @@
 // 收银台规则（8.2.1，docs/V8221_CASHIER.md）：单项打折每一档的下限、手牌押金先填好的金额。存在前台规则里（frontdesk_rules），
-// 只改这几项（服务端在规则锁里合并）。下限的具体数值待店主定（docs/PENDING_DECISIONS.md 8.2.1-1），默认九折 / 七折 / 五折 / 能免单。
+// 只改这几项（服务端在规则锁里合并）。8.3.28（I05）：一笔押金 / 预付当前消费最多多少，默认 ¥100,000（不能超过它）。
+//下限的具体数值待店主定（docs/PENDING_DECISIONS.md 8.2.1-1），默认九折 / 七折 / 五折 / 能免单。
 import { useEffect, useState } from 'react';
 import type { FrontdeskRules } from '@shared/frontdesk';
 import { DEFAULT_LINE_DISCOUNT_FLOORS, floorLabel, LINE_DISCOUNT_TIER_LABELS, LINE_DISCOUNT_TIERS, type LineDiscountFloors } from '@shared/line-discount';
@@ -12,6 +13,7 @@ import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTi
 export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSaved: () => void }) {
   const [floors, setFloors] = useState<Record<keyof LineDiscountFloors, string>>({ cashier: '', duty: '', lead: '', owner: '' });
   const [deposit, setDeposit] = useState('');
+  const [depositMax, setDepositMax] = useState('');
   // 8.2.30：港元汇率（空 = 不收港元）、大额找零门槛、交班盲点
   const [rate, setRate] = useState('');
   const [bigChange, setBigChange] = useState('');
@@ -23,6 +25,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
     const f = rules.lineDiscountFloors ?? DEFAULT_LINE_DISCOUNT_FLOORS;
     setFloors({ cashier: String(f.cashier), duty: String(f.duty), lead: String(f.lead), owner: String(f.owner) });
     setDeposit(centsToInput(rules.tagDepositDefaultCents ?? 0));
+    setDepositMax(centsToInput(rules.tagDepositMaxCents ?? MAX_TAG_DEPOSIT));
     setRate(rules.hkdRatePpm ? rateText(rules.hkdRatePpm) : '');
     setBigChange(centsToInput(rules.bigChangeCents ?? 50000));
     setBlind(rules.shiftBlind ?? false);
@@ -30,6 +33,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
 
   const parsed = Object.fromEntries(LINE_DISCOUNT_TIERS.map((t) => [t, Number(floors[t])])) as LineDiscountFloors;
   const depositCents = deposit.trim() === '' ? 0 : parseYuan(deposit);
+  const depositMaxCents = parseYuan(depositMax);
   const ratePpm = rate.trim() === '' ? null : parseRate(rate);
   const bigChangeCents = parseYuan(bigChange);
   const problem = LINE_DISCOUNT_TIERS.some((t) => floors[t].trim() === '' || !Number.isInteger(parsed[t]) || parsed[t] < 0 || parsed[t] > 100)
@@ -38,17 +42,26 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
       ? '高一档的下限不能比低一档还高（前台收银 ≥ 值班经理 ≥ 部门负责人 ≥ 店主）'
       : depositCents === null || depositCents < 0 || depositCents > MAX_TAG_DEPOSIT
         ? '押金金额不正确'
-        : rate.trim() !== '' && ratePpm === null
-          ? '港元汇率填 0.5–1.5 之间的数，例如 0.92；不收港元就空着'
-          : bigChangeCents === null || bigChangeCents <= 0
-            ? '大额找零的门槛要大于 0'
-            : null;
+        : depositMaxCents === null || depositMaxCents < 100 || depositMaxCents > MAX_TAG_DEPOSIT || (depositCents !== null && depositCents > depositMaxCents)
+          ? `一笔押金 / 预付的上限填 1 – ${centsToInput(MAX_TAG_DEPOSIT)} 元，不能小于先填好的押金`
+          : rate.trim() !== '' && ratePpm === null
+            ? '港元汇率填 0.5–1.5 之间的数，例如 0.92；不收港元就空着'
+            : bigChangeCents === null || bigChangeCents <= 0
+              ? '大额找零的门槛要大于 0'
+              : null;
 
   const save = async () => {
     setBusy(true);
     setError(null);
     try {
-      await api.put('/api/frontdesk/rules', { lineDiscountFloors: parsed, tagDepositDefaultCents: depositCents, hkdRatePpm: ratePpm, bigChangeCents, shiftBlind: blind });
+      await api.put('/api/frontdesk/rules', {
+        lineDiscountFloors: parsed,
+        tagDepositDefaultCents: depositCents,
+        tagDepositMaxCents: depositMaxCents,
+        hkdRatePpm: ratePpm,
+        bigChangeCents,
+        shiftBlind: blind,
+      });
       onSaved();
     } catch (e) {
       setError(errorMessage(e));
@@ -80,6 +93,9 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         ))}
         <Field label="手牌押金先填好的金额（元）" hint="收押金时先填好，可以改；填 0 不预填">
           <MoneyInput value={deposit} onChange={(e) => setDeposit(e.target.value)} aria-label="手牌押金默认金额" data-testid="rules-tag-deposit" />
+        </Field>
+        <Field label="一笔押金 / 预付最多多少（元）" hint={`预付当前消费按此刻应收收，大团队可能很多；最多 ${centsToInput(MAX_TAG_DEPOSIT)} 元`}>
+          <MoneyInput value={depositMax} onChange={(e) => setDepositMax(e.target.value)} aria-label="一笔押金上限" data-testid="rules-tag-deposit-max" />
         </Field>
         <Field label="港元汇率（1 港元折多少人民币）" hint="例如 0.92；空着 = 不收港元。结账时记下当时的汇率，以后改不影响已结的单">
           <Input value={rate} onChange={(e) => setRate(e.target.value)} inputMode="decimal" className="num" aria-label="港元汇率" data-testid="rules-hkd-rate" />

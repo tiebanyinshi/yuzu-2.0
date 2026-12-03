@@ -3,6 +3,7 @@
  * 刷到的牌为什么不能加进这一组、登上以后还剩几餐、这一餐的统计与今天共几条、作废时找账单上的那一行餐费、读卡器在这一页怎么读。
  * 收费规则照柚子（@shared/dining-meals 与服务端 dining-meals.ts），这里只拼给人看的话，不另算一套价。
  */
+import { awayUntilText } from '@shared/away-lock';
 import { TAG_CODE_PATTERN, normalizeTagCode, type BillLine } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid, type TagCardFound } from '@shared/frontdesk-risk';
 import { MEAL_PERIOD_LABELS, mealPeriodAt, mealPeriodRange, type MealEntryPreview, type MealEntryRow, type MealPeriod, type MealPeriodKey } from '@shared/dining-meals';
@@ -64,13 +65,13 @@ export const enteredRow = (entries: readonly MealEntryRow[], visitId: number, pe
  * 预览看完、加进这一组之前：这张牌为什么不能登记（能登记返回 null）。
  * 不在供餐时间、这一餐已经登记过（写几点、谁登的）、锁牌外出（有前台读的权限才查得到，awayUntil 由页面取）
  */
-export function previewProblem(p: MealEntryPreview, entries: readonly MealEntryRow[], awayUntil: string | null, hm: (iso: string) => string): string | null {
+export function previewProblem(p: MealEntryPreview, entries: readonly MealEntryRow[], away: { lockUntil: string | null } | null, hm: (iso: string) => string): string | null {
   if (!p.period) return `手牌 ${p.tagCode}：现在不是供餐时间，不能登记`;
   if (p.entered) {
     const row = enteredRow(entries, p.visitId, p.period.key);
     return `手牌 ${p.tagCode} 今天的${p.period.label}已经登记过了${row ? `（${hm(row.at)} · ${row.staffName}）` : ''}，不再登记`;
   }
-  if (awayUntil) return `手牌 ${p.tagCode} 的客人锁牌外出（锁到 ${hm(awayUntil)}），不能登记；客人回来先在收银台解锁`;
+  if (away) return `手牌 ${p.tagCode} 的客人锁牌外出（${awayUntilText(away.lockUntil, hm)}），不能登记；客人回来先在收银台解锁`;
   return null;
 }
 
