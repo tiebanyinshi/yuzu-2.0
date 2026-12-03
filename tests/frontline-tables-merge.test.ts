@@ -321,7 +321,12 @@ describe('结账：服务费、房费、低消说明（T-M18）；合并结账�
 
 describe('分区写空闲、待清台、维修各几桌（T-M24，照旧版分区卡片）', () => {
   it('没在用餐的按桌台状态数', () => {
-    const z = zoneStats([table(1, 'A', { session: brief(1, { guests: 3, pendingDishes: 2, amount: 3800 }) }), table(2, 'B'), table(3, 'C', { state: 'dirty' }), table(4, 'D', { state: 'maintenance' })]);
+    const z = zoneStats([
+      table(1, 'A', { session: brief(1, { guests: 3, pendingDishes: 2, amount: 3800 }) }),
+      table(2, 'B'),
+      table(3, 'C', { state: 'dirty' }),
+      table(4, 'D', { state: 'maintenance' }),
+    ]);
     expect(z).toEqual({ busy: 1, guests: 3, pending: 2, amount: 3800, free: 1, dirty: 1, fix: 1 });
   });
 });
