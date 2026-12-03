@@ -29,7 +29,6 @@ export function CashierDeskTeam({
   payIds,
   mates,
   toggleMate,
-  toast,
   select,
   payByMap,
   codeOf,
@@ -42,6 +41,9 @@ export function CashierDeskTeam({
   cursor,
   now,
   onDrop,
+  checkAll,
+  remaining,
+  nextGuest,
 }: {
   v: VisitDetail | null;
   open: boolean;
@@ -59,6 +61,11 @@ export function CashierDeskTeam({
   nowAmount: (id: number) => number | null;
   /** 放下这一组（这次不买单），和按两次 Esc 一样 */
   onDrop: () => void;
+  /** 全选 / 全不选（I06） */
+  checkAll: (on: boolean) => void;
+  /** 结清以后同组还没结的手牌（I06）：有就留在同组，点一张接着结 */
+  remaining: Mate[];
+  nextGuest: (to?: number) => void;
   board: ReturnType<typeof useBoard>;
   matches: BoardTag[];
   inStore: BoardTag[];
@@ -70,8 +77,13 @@ export function CashierDeskTeam({
   return (
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[280px]" data-testid="team-tags">
       <div className="flex items-baseline justify-between gap-2 border-b border-line px-4 py-3">
-        <h2 className="text-[14px] font-bold">{v && open ? '团队手牌 · 本次结账' : q ? '对上的手牌' : riskOnly ? '风险手牌' : '在店手牌'}</h2>
-        {!(v && open) && !q && (
+        <h2 className="text-[14px] font-bold">{v && open ? '团队手牌 · 本次结账' : remaining.length ? '同组还没结' : q ? '对上的手牌' : riskOnly ? '风险手牌' : '在店手牌'}</h2>
+        {remaining.length > 0 && !(v && open) && (
+          <span className="num text-[12px] text-ink-3" data-testid="team-remaining-count">
+            {remaining.length} 张
+          </span>
+        )}
+        {!(v && open) && !q && !remaining.length && (
           <button
             type="button"
             onClick={() => setRiskOnly((x) => !x)}
@@ -83,8 +95,33 @@ export function CashierDeskTeam({
           </button>
         )}
         {v && open && (
-          <span className="num text-[12px] text-ink-3">
-            勾了 {payIds.length} / {mates.length}
+          <span className="flex items-center gap-1.5">
+            {mates.length > 1 && (
+              // 全选 / 全不选（I06，Ctrl+A 在两者之间切）
+              <>
+                <button
+                  type="button"
+                  onClick={() => checkAll(true)}
+                  disabled={payIds.length === mates.length}
+                  className="h-7 rounded-full border border-line px-2 text-[12px] font-semibold text-ink-2 disabled:opacity-40"
+                  data-testid="team-all"
+                >
+                  全选
+                </button>
+                <button
+                  type="button"
+                  onClick={() => checkAll(false)}
+                  disabled={payIds.length === 0}
+                  className="h-7 rounded-full border border-line px-2 text-[12px] font-semibold text-ink-2 disabled:opacity-40"
+                  data-testid="team-none"
+                >
+                  全不选
+                </button>
+              </>
+            )}
+            <span className="num text-[12px] text-ink-3" data-testid="team-count" data-checked={payIds.length} data-total={mates.length}>
+              勾了 {payIds.length} / {mates.length}
+            </span>
           </span>
         )}
       </div>
@@ -101,7 +138,7 @@ export function CashierDeskTeam({
                   </label>
                   <button
                     type="button"
-                    onClick={() => (m.merged ? toast({ tone: 'info', title: `${m.tagCode} 是加进这次结账的`, body: '这里只一起结；要单独看它的明细，先放下这组再敲牌号' }) : select(m.visitId))}
+                    onClick={() => select(m.visitId)}
                     aria-pressed={current}
                     className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-3 text-left"
                     data-testid={`team-tag-${m.tagCode}`}
@@ -133,6 +170,24 @@ export function CashierDeskTeam({
               </li>
             )}
           </ul>
+        ) : remaining.length > 0 ? (
+          // 结清以后（I06）：留在同组，只列还没结的；回车或点一张接着结（默认全勾）
+          <ul className="space-y-1.5" data-testid="team-remaining">
+            {remaining.map((m, i) => (
+              <li key={m.visitId}>
+                <button
+                  type="button"
+                  onClick={() => nextGuest(m.visitId)}
+                  className={cn('flex w-full items-center gap-2 rounded-[10px] border px-3 py-2 text-left', i === 0 ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2')}
+                  data-testid={`team-remaining-${m.tagCode}`}
+                >
+                  <span className="num w-[58px] shrink-0 text-[16px] font-bold">{m.tagCode}</span>
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">{m.label}</span>
+                  <Money cents={m.amountCents} className="shrink-0 text-[13px] font-semibold" />
+                </button>
+              </li>
+            ))}
+          </ul>
         ) : board.isPending ? (
           <Skeleton className="h-40" />
         ) : board.isError && !board.data ? (
@@ -153,7 +208,15 @@ export function CashierDeskTeam({
                 >
                   <span className="num w-[58px] shrink-0 text-[16px] font-bold">{t.code}</span>
                   <span className="min-w-0 flex-1 text-[12.5px] text-ink-2">
-                    <span className="block truncate">{t.visit!.memberName ?? (t.visit!.guestLabel || '散客')}</span>
+                    <span className="flex items-center gap-1 truncate">
+                      {/* 会员一眼看出来（I14）：等级徽章 + 「会员」，散客淡色 */}
+                      {t.visit!.memberName ? (
+                        <span className="shrink-0 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid={`queue-member-${t.code}`}>
+                          {t.visit!.memberGradeLabel ?? '会员'}
+                        </span>
+                      ) : null}
+                      <span className={cn('truncate', !t.visit!.memberName && 'text-ink-3')}>{t.visit!.memberName ?? (t.visit!.guestLabel || '散客')}</span>
+                    </span>
                     {riskOf(t, now).length > 0 && (
                       <span className="mt-0.5 flex flex-wrap gap-1">
                         {riskOf(t, now).map((r) => (
@@ -219,7 +282,6 @@ export function CashierDeskReceipt({
   pay,
   change,
   dueShown,
-  due,
   depositSurplus,
 }: {
   session: ReturnType<typeof useSession>;
@@ -242,7 +304,6 @@ export function CashierDeskReceipt({
   pay: ReturnType<typeof usePayRows>;
   change: number;
   dueShown: number | null;
-  due: number | null;
   depositSurplus: number;
 }) {
   return (
@@ -268,7 +329,7 @@ export function CashierDeskReceipt({
               <div key={x.visitId} className="mb-3 border-b border-dashed border-line-strong pb-3" data-testid={`receipt-${x.tagCode}`}>
                 <div className="flex items-baseline justify-between gap-2 font-bold">
                   <span>
-                    <span className="num">{x.tagCode}</span>{' '}
+                    <span className="num">{x.tagCode}</span> {x.memberName && <span className="rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep">会员</span>}{' '}
                     <span className="text-[12px] font-semibold text-ink-3">
                       {x.memberName ?? (x.guestLabel || '散客')}
                       {payByMap[x.visitId] ? `（由 ${codeOf(payByMap[x.visitId]!)} 代付）` : ''}
@@ -383,7 +444,8 @@ export function CashierDeskReceipt({
             <span className="text-[13px] font-semibold text-ink-2">{paying ? (pay.remaining === 0 && change > 0 ? '找零' : '还差') : '应收'}</span>
             <Money cents={paying ? (pay.remaining === 0 && change > 0 ? change : Math.max(0, pay.remaining ?? 0)) : (dueShown ?? 0)} size="key" className="text-[22px]" />
           </div>
-          {paying && <p className="mt-0.5 text-right text-[12px] text-ink-3">应收 {due !== null ? formatYuan(due) : '—'}</p>}
+          {/* 收款前后都写扣掉减免、券、会员折扣以后的应收（I15 Bug 6：原来收款时换成没扣的数，看着跳了一下） */}
+          {paying && <p className="mt-0.5 text-right text-[12px] text-ink-3">应收 {dueShown !== null ? formatYuan(dueShown) : '—'}</p>}
           {!paying && depositOffset > 0 && (
             <p className="mt-0.5 text-right text-[12px] text-ink-3" data-testid="receipt-deposit">
               押金 {formatYuan(depositOffset)} 结账时抵{depositSurplus > 0 ? `，多 ${formatYuan(depositSurplus)} 退给客人` : `，还要收 ${formatYuan(Math.max(0, (dueShown ?? 0) - depositOffset))}`}

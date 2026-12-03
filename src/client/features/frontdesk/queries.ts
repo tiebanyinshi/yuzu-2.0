@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { REVENUE_REFRESH_MS } from '../../lib/revenue';
 import type { CheckoutDaySummary } from '@shared/types';
 import type { CheckoutDetail, CheckoutPreview, CheckoutSummary, TicketType } from '@shared/checkout';
-import type { FrontdeskBoard, FrontdeskCheck, VisitDetail } from '@shared/frontdesk';
+import type { FrontdeskBoard, FrontdeskCheck, VisitBatchItem, VisitDetail } from '@shared/frontdesk';
 import type { IncidentTodoList } from '@shared/frontdesk-risk';
 import { DEFAULT_GUEST_RULES, type GuestRules } from '@shared/frontdesk-v8223';
 import type { FrontdeskTechnicians } from '@shared/technicians';
@@ -12,6 +12,7 @@ import { useServerNow as useServerNowAt } from '../../lib/serverClock';
 export const fk = {
   board: ['frontdesk', 'board'] as const,
   visit: (id: number) => ['frontdesk', 'visit', id] as const,
+  visitsBatch: (ids: number[]) => ['frontdesk', 'visit', 'batch', ids.join(',')] as const,
   tags: ['frontdesk', 'tags'] as const,
   checks: ['frontdesk', 'checks'] as const,
   ticketTypes: (all: boolean) => ['frontdesk', 'ticket-types', all] as const,
@@ -78,6 +79,20 @@ export const useVisit = (id: number | null) =>
     refetchInterval: 15_000,
   });
 
+/**
+ * 一次取同组几张手牌的详情（8.3.26 I22 收银台中栏连续账单，I14 / I15 会员条）：不带操作记录；不另开定时取（这台写了以后跟着重取）。
+ * 键在 ['frontdesk', 'visit'] 下面：写操作刷新手牌账单时跟着重取
+ */
+export const useVisitsBatch = (ids: number[], enabled = true) =>
+  useQuery({
+    queryKey: fk.visitsBatch(ids),
+    queryFn: () => api.get<VisitBatchItem[]>(`/api/frontdesk/visits/batch?ids=${ids.join(',')}&includeHistory=0`),
+    enabled: enabled && ids.length > 0,
+    placeholderData: keepPreviousData,
+    // 不另开定时取：这台写了以后 useRefreshFrontdesk 让它重取；焦点手牌自己的详情照旧定时取
+    staleTime: 5_000,
+  });
+
 /** 异常待办（8.1.15）：没处理完的上报、未结离店，与能指派给谁；打开「异常待办」或要选责任人时才取，改动后由写操作刷新 */
 export const useIncidentTodos = (enabled: boolean) => useQuery({ queryKey: fk.todos, queryFn: () => api.get<IncidentTodoList>('/api/frontdesk/incidents/todos'), enabled, staleTime: 5_000 });
 
@@ -96,6 +111,7 @@ export function useRefreshFrontdesk() {
     void qc.invalidateQueries({ queryKey: fk.checks });
     void qc.invalidateQueries({ queryKey: fk.todos });
     for (const id of visitIds) void qc.invalidateQueries({ queryKey: fk.visit(id) });
+    if (visitIds.length) void qc.invalidateQueries({ queryKey: ['frontdesk', 'visit', 'batch'] });
     if (visitIds.length === 0) void qc.invalidateQueries({ queryKey: ['frontdesk', 'visit'] });
   };
 }

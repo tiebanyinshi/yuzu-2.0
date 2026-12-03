@@ -60,6 +60,7 @@ import {
   type TagAskKind,
   type View,
 } from './issueDeskModel';
+import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, setAllCat, setCatCount, type CatState } from './issueDeskCats';
 import { CASHIER_OPS, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
 import { stayMinutes, useBoard, useGuestRules, useIncidentTodos, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 
@@ -226,13 +227,12 @@ export function IssueDeskPage() {
   // 客人类型（柚子叫「类别」，清单在后台）：整单一个默认的，个别的牌单独改；会员：每张牌可以各记一位；加人：发出后并进选中的那一组
   const guestRules = useGuestRules();
   const cats = guestRules.categories;
-  const [defCat, setDefCat] = useState(0);
-  const [catOf, setCatOf] = useState<Record<string, string>>({});
+  // 客人类型只有一份数据（8.3.26 I08，issueDeskCats.ts）：每一类几位 + 单独改过的牌；每张牌的类型由 assignCats 一次算出，显示和提交都读它
+  const [catSt, setCatSt] = useState<CatState>(EMPTY_CATS);
   const [memberOf, setMemberOf] = useState<Record<string, IssueMember>>({});
   // 按类型分人数（Tab 进类型格）：除了默认类型，每一类几位；VIP 柜等级不够、要当场授权的那几张
   const [catMode, setCatMode] = useState(false);
   const [catCur, setCatCur] = useState(0);
-  const [catCount, setCatCount] = useState<Record<string, number>>({});
   const [vipAuth, setVipAuth] = useState<VipGrantTag[] | null>(null);
   // 柚子原有：每位客人的称呼、票种（不选就是默认票种）；免票要当场授权；页头的工具框
   const can = useCan();
@@ -281,13 +281,11 @@ export function IssueDeskPage() {
     setPref({ male: null, female: null });
     setManual({ male: [], female: [] });
     setFocus('male');
-    setDefCat(0);
-    setCatOf({});
+    setCatSt(EMPTY_CATS);
     setLabelOf({});
     setTicketOf({});
     setCatMode(false);
     setCatCur(0);
-    setCatCount({});
     setMemberOf({});
     setJoin(null);
     setOrderSeq((n) => n + 1);
@@ -296,26 +294,37 @@ export function IssueDeskPage() {
     op.clearError();
     if (say) toast({ tone: 'info', title: '已清空这一单，没有发牌' });
   };
-  /** 每张牌的类型：单独点过的最优先；其余按「按类型分人数」填的数从前往后分；没分到的算整单默认的 */
-  const otherCats = cats.filter((_, i) => i !== defCat);
-  const catMap = (() => {
-    const m: Record<string, string> = {};
-    const rest = allCodes.filter((c) => !catOf[c]);
-    let i = 0;
-    for (const c of otherCats) for (let k = 0; k < (catCount[c] ?? 0) && i < rest.length; k++) m[rest[i++]!] = c;
-    return m;
-  })();
-  const catFor = (code: string) => catOf[code] ?? catMap[code] ?? cats[defCat] ?? cats[0] ?? '';
-  const inCat = catMode && allCodes.length > 0 && otherCats.length > 0;
-  const curCat = otherCats[catCur % Math.max(1, otherCats.length)] ?? null;
-  /** 类型格里敲数字：这一类几位；填多了就停在最多能填的数上并提示 */
-  const typeCat = (digit: string) => {
+  /** 每张牌的类型（显示与提交同一份）；左边「按类型」列全部类型，当前是哪一类 */
+  const catOfCode = assignCats(allCodes, cats, catSt);
+  const catFor = (code: string) => catOfCode[code] ?? cats[0] ?? '';
+  const inCat = catMode && allCodes.length > 0 && cats.length > 1;
+  const curCat = cats.length > 1 ? (cats[catCur % cats.length] ?? null) : null;
+  /** 类型格里敲数字：这一类几位（别的类型已填的照留）；填多了就停在最多能填的数上并提示。第一类是剩下的人，不能直接填 */
+  const typeCat = (digit: string | null) => {
     if (!curCat) return;
-    const room = allCodes.filter((c) => !catOf[c]).length - otherCats.reduce((sum, c) => sum + (c === curCat ? 0 : Math.min(catCount[c] ?? 0, allCodes.length)), 0);
-    const joined = Number(`${catCount[curCat] ?? 0}${digit}`);
-    const want = joined <= Math.max(room, 0) ? joined : Number(digit);
-    if (want > room) toast({ tone: 'info', title: `这一单只剩 ${Math.max(room, 0)} 位${cats[defCat] ?? ''}可以改成${curCat}` });
-    setCatCount({ ...catCount, [curCat]: Math.max(0, Math.min(want, room)) });
+    if (curCat === cats[0]) return toast({ tone: 'info', title: `「${cats[0]}」是没分到别的类型的人`, body: '← → 换到别的类型再敲人数' });
+    const had = catTally(allCodes, cats, catSt)[curCat] ?? 0;
+    const room = catRoom(allCodes, cats, catSt, curCat);
+    const joined = digit === null ? Math.floor(had / 10) : Number(`${had}${digit}`);
+    const want = digit === null || joined <= room ? joined : Number(digit);
+    const r = setCatCount(allCodes, cats, catSt, curCat, want);
+    if (r.clamped) toast({ tone: 'info', title: `这一单只剩 ${r.room} 位可以改成${curCat}` });
+    setCatSt(r.state);
+  };
+  /** 点右边某一类：左边「按类型」跳到这一类、进类型格，接着敲数字就是这一类几位（不再跑进男宾格） */
+  const pickCat = (i: number) => {
+    if (!allCodes.length) return toast({ tone: 'info', title: '先输入人数或感应手牌，再按类型分人数' });
+    setCatCur(i);
+    setCatMode(true);
+  };
+  /** ↑ ↓ 整单换类型：全部牌换成下一类，单独改过的也放开 */
+  const shiftAllCat = (dir: 1 | -1) => {
+    if (cats.length < 2 || !allCodes.length) return;
+    const tally = catTally(allCodes, cats, catSt);
+    const now = cats.find((c) => tally[c] === allCodes.length) ?? null;
+    const next = now === null ? (dir === 1 ? cats[1]! : cats[0]!) : cats[(cats.indexOf(now) + dir + cats.length) % cats.length]!;
+    setCatSt(setAllCat(allCodes, cats, next));
+    setCatCur(cats.indexOf(next));
   };
   /** F2 称呼 / 票种（柚子原有）：这一单的某张牌填称呼、换票种；选了免票的发牌时要值班经理及以上授权 */
   const cmdGuest = async () => {
@@ -568,7 +577,7 @@ export function IssueDeskPage() {
   /** VIP 柜换成普通柜：换一张推荐区的普通空牌，这张牌上的类型、会员带过去 */
   const vipToNormal = (codes: string[]) => {
     const nextManual: Record<Sex, string[]> = { male: [...manual.male], female: [...manual.female] };
-    const nextCat = { ...catOf };
+    const nextPinned = { ...catSt.pinned };
     const nextMem = { ...memberOf };
     const nextLabel = { ...labelOf };
     const nextTicket = { ...ticketOf };
@@ -591,10 +600,9 @@ export function IssueDeskPage() {
       }
       used.add(to);
       nextManual[s] = nextManual[s].map((c) => (c === code ? to : c));
-      if (nextCat[code]) {
-        nextCat[to] = nextCat[code]!;
-        delete nextCat[code];
-      }
+      // 类型跟着牌走：换过去的那张单独记成原来那张的类型（一类的总人数不变）
+      if (catFor(code) !== cats[0] || nextPinned[code]) nextPinned[to] = catFor(code);
+      delete nextPinned[code];
       if (nextMem[code]) {
         nextMem[to] = nextMem[code]!;
         delete nextMem[code];
@@ -612,7 +620,7 @@ export function IssueDeskPage() {
     setManual(nextManual);
     setLabelOf(nextLabel);
     setTicketOf(nextTicket);
-    setCatOf(nextCat);
+    setCatSt({ counts: catSt.counts, pinned: nextPinned });
     setMemberOf(nextMem);
     if (moved.length) toast({ tone: 'success', title: `已换成普通柜：${moved.join('、')}`, body: '类型、会员、称呼、票种都带过去了；Enter 发牌' });
   };
@@ -740,8 +748,7 @@ export function IssueDeskPage() {
     const rest: Record<Sex, string[]> = { male: plan.male.codes.filter((c) => !got.has(c)), female: plan.female.codes.filter((c) => !got.has(c)) };
     const keep: Record<string, string> = {};
     for (const c of [...rest.male, ...rest.female]) keep[c] = catFor(c);
-    setCatOf(keep);
-    setCatCount({});
+    setCatSt({ counts: {}, pinned: keep });
     setCatMode(false);
     setManual(rest);
     setBuf({ male: rest.male.length ? String(rest.male.length) : '', female: rest.female.length ? String(rest.female.length) : '' });
@@ -893,8 +900,8 @@ export function IssueDeskPage() {
       if (inCat && (/^[0-9]$/.test(e.key) || e.key === 'Backspace' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault();
         if (e.key === 'Backspace') {
-          if (curCat) setCatCount({ ...catCount, [curCat]: Math.floor((catCount[curCat] ?? 0) / 10) });
-        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') setCatCur((c) => (c + (e.key === 'ArrowRight' ? 1 : otherCats.length - 1)) % otherCats.length);
+          typeCat(null);
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') setCatCur((c) => (c + (e.key === 'ArrowRight' ? 1 : cats.length - 1)) % cats.length);
         else typeCat(e.key);
         return;
       }
@@ -916,8 +923,11 @@ export function IssueDeskPage() {
         if (next !== 'cat') {
           setCatMode(false);
           setFocus(next);
-        } else if (allCodes.length) setCatMode(true);
-        else {
+        } else if (allCodes.length) {
+          setCatMode(true);
+          // 第一类（普通）是剩下的人：进类型格时先落在第二类
+          if (catCur % cats.length === 0) setCatCur(1);
+        } else {
           toast({ tone: 'info', title: '先输入人数或感应手牌，再按类型分人数' });
           setFocus(e.shiftKey ? 'female' : 'male');
         }
@@ -926,10 +936,7 @@ export function IssueDeskPage() {
         rotate(e.key === 'ArrowRight' ? 1 : -1);
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && serving) {
         e.preventDefault();
-        if (cats.length > 1) {
-          setDefCat((c) => (c + (e.key === 'ArrowDown' ? 1 : cats.length - 1)) % cats.length);
-          setCatCur(0);
-        }
+        shiftAllCat(e.key === 'ArrowDown' ? 1 : -1);
       } else if (e.key === 'Delete' && !serving && !join && group) {
         e.preventDefault();
         void cmdCancel(group);
@@ -1024,7 +1031,7 @@ export function IssueDeskPage() {
   };
   const inTool = tool?.kind === 'find' || tool?.kind === 'lock';
   // 一个读卡器：男 / 女数量框里滴卡只记张数、接待单列出牌号（就是 sense：按刷到的牌的分区记男或女、顶替自动分的牌）
-  useDeskCardSwipe<{ buf: Record<Sex, string>; catCount: Record<string, number>; askText: string }>({
+  useDeskCardSwipe<{ buf: Record<Sex, string>; catSt: CatState; askText: string }>({
     // 授权框、换牌框（里面有柚子现成的刷卡框）、自检、异常手牌开着时不收
     active: !vipAuth && !ticketAuth && !riskAuth && !swapDlg && (!tool || inTool),
     paused: op.locked ? '这一单正在发牌（或在等结果），刷卡没有读；处理完再刷' : kit.ask && !tagAskNow() ? `正在「${kit.ask.title}」这一步，刷卡没有读；先回车或 Esc 结束这一步` : null,
@@ -1042,12 +1049,12 @@ export function IssueDeskPage() {
       if (f.tag.zone !== 'male' && f.tag.zone !== 'female') return `手牌 ${f.tag.code} 是${ZONE_LABELS[f.tag.zone].title}牌，这一页只发男宾、女宾的牌`;
       return null;
     },
-    snapshot: () => ({ buf, catCount, askText: kit.text }),
+    snapshot: () => ({ buf, catSt, askText: kit.text }),
     restore: (x) => {
       guard.cancel();
       askHeld.current = null;
       setBuf(x.buf);
-      setCatCount(x.catCount);
+      setCatSt(x.catSt);
       if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);
     },
     accept: (t) => defaultSwipeTarget(t) || (t instanceof Element && !!t.closest(TOOL_INPUTS)),
@@ -1167,7 +1174,6 @@ export function IssueDeskPage() {
           buf={buf}
           plan={plan}
           cats={cats}
-          defCat={defCat}
           allCodes={allCodes}
           curCat={curCat}
           catFor={catFor}
@@ -1218,12 +1224,10 @@ export function IssueDeskPage() {
                 join={join}
                 cats={cats}
                 catFor={catFor}
-                defCat={defCat}
-                setDefCat={setDefCat}
+                pickCat={pickCat}
                 inCat={inCat}
                 curCat={curCat}
-                catOf={catOf}
-                setCatOf={setCatOf}
+                cycleCat={(code) => setCatSt(cycleTagCat(allCodes, cats, catSt, code))}
                 memberOf={memberOf}
                 labelOf={labelOf}
                 ticketOf={ticketOf}
