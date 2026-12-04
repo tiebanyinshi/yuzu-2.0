@@ -5,7 +5,7 @@
 //   · 「挂到哪张手牌」「看谁的点菜单」这两句就地问里滴卡 = 答了这个牌号；
 //   · 同一单（点给的就是这张牌）再滴只提示「本次已刷」；
 //   · 别的就地问（份数、金额、原因、换人……）、做法面板、点菜单开着、正在找人、正在下单时不读，只提示一句，读卡器打的字恢复成滴卡前的；
-//   · 点单的人不一定有前台权限：查芯片号先用餐厅的接口（「在餐厅下单」），没有再用前台的（「查看在店手牌」）。
+//   · 点单的人不一定有前台权限：查芯片号先用餐厅的接口（任一出品口的点单权限或「厨房出品」），没有再用前台的（「查看在店手牌」）。
 import { useEffect, useRef } from 'react';
 import { TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { normalizeCardUid, type TagByCard, type TagCardFound } from '@shared/frontdesk-risk';
@@ -32,16 +32,25 @@ export function cardProblemForOrder(f: TagCardFound): string | null {
 }
 
 /**
- * 按芯片号查手牌：有「在餐厅下单」用餐厅的接口（返回和前台的一样，只是不给来访编号），没有就用前台的（要「查看在店手牌」）；
- * 都没有（只能在水吧、果吧下单的岗位）查不了芯片号：像牌号的（扫了印着牌号的码）照样当牌号，其余写明是权限的事
+ * 餐厅的按芯片号查手牌（/api/dining/tags/by-card）认这几样权限的任一样（8.3.45：点单清单第 14 项、后厨第 12 项、吧台第 11 项）：
+ * 任一出品口的点单权限，或「厨房出品」——吧台员、康美部、出品部厨师滴卡都能查
+ */
+export const DINING_CARD_PERMS: readonly Permission[] = ['dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit', 'dining.kitchen'];
+
+/** 这个账号滴卡能不能按芯片号查到牌号 */
+export const canLookupCard = (can: (perm: Permission) => boolean) => DINING_CARD_PERMS.some(can) || can('frontdesk.read');
+
+/**
+ * 按芯片号查手牌：有点单或「厨房出品」的权限用餐厅的接口（返回和前台的一样，只是不给来访编号），没有就用前台的（要「查看在店手牌」）；
+ * 都没有的查不了芯片号：像牌号的（扫了印着牌号的码）照样当牌号，其余写明是权限的事。点单、吧台、后厨出品几页共用这一个
  */
 export function orderCardLookup(can: (perm: Permission) => boolean) {
   return (uid: string): Promise<TagByCard> => {
     const q = encodeURIComponent(uid);
-    if (can('dining.orderRestaurant')) return api.get<TagByCard>(`/api/dining/tags/by-card?uid=${q}`);
+    if (DINING_CARD_PERMS.some(can)) return api.get<TagByCard>(`/api/dining/tags/by-card?uid=${q}`);
     if (can('frontdesk.read')) return api.get<TagByCard>(`/api/frontdesk/tags/by-card?uid=${q}`);
     if (TAG_CODE_PATTERN.test(normalizeCardUid(uid))) return Promise.resolve({ found: false, cardUid: uid });
-    return Promise.reject(new Error('你的岗位查不了芯片号：要「点单：在餐厅下单」或前台「查看在店手牌」的权限'));
+    return Promise.reject(new Error('你的岗位查不了芯片号：要点单或「厨房出品」的权限，或前台「查看在店手牌」'));
   };
 }
 

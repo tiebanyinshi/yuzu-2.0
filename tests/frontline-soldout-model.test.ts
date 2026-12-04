@@ -1,7 +1,7 @@
 // 前端线 · 沽清新版（docs/FRONTLINE_SOLDOUT.md）的纯逻辑：合并新旧版时（店主 2026-12-02，docs/FRONTLINE_MERGE.md 第 3 节）
 // 列表改回旧版按「出品口 · 小类」分组的卡片——groupBySlot 怎么分、先后怎么排，找菜时第一道还是找菜对上的第一道。
 import { describe, expect, it } from 'vitest';
-import { findDishes, groupBySlot, orderDishes, slotText } from '../src/client/features/frontline/soldoutDeskModel';
+import { findDishes, groupBySlot, lastChangeText, orderDishes, slotText } from '../src/client/features/frontline/soldoutDeskModel';
 import { diningOutletsOf, slotLabel, type DiningOutlet, type MenuDish } from '../src/shared/dining';
 
 let seq = 0;
@@ -64,5 +64,18 @@ describe('沽清 · 按出品口 · 小类分组', () => {
   it('空列表没有卡片；slotText 与 slotLabel 一样', () => {
     expect(groupBySlot([])).toEqual([]);
     for (const d of raw) expect(slotText(d)).toBe(slotLabel(d));
+  });
+});
+
+describe('选中这道的最后一次（8.3.45 沽1）', () => {
+  const t = (iso: string) => iso.slice(11, 16);
+  const at = '2026-12-04T10:12:00.000Z';
+  it('改成几份、沽清、改回不限量、一键恢复各写一句；今天没改过；升级前的服务端不带', () => {
+    expect(lastChangeText({ at, staffName: '林兰', remaining: 2, restoreAll: false }, t)).toBe('10:12 林兰 改成剩 2 份');
+    expect(lastChangeText({ at, staffName: '林兰', remaining: 0, restoreAll: false }, t)).toBe('10:12 林兰 改成已沽清');
+    expect(lastChangeText({ at, staffName: '林兰', remaining: null, restoreAll: false }, t)).toBe('10:12 林兰 改回不限量');
+    expect(lastChangeText({ at, staffName: null, remaining: null, restoreAll: true }, t)).toBe('10:12 （账号已删） 全部恢复（改回不限量）');
+    expect(lastChangeText(null, t)).toBe('今天没改过');
+    expect(lastChangeText(undefined, t)).toBeNull();
   });
 });

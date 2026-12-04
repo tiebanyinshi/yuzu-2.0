@@ -43,6 +43,35 @@ export const DishLineFields = {
     .optional(),
 };
 
+/**
+ * 8.3.45（点单接口清单第 3 项、吧台第 8 项）：下单时一起标等叫、加急、打包（只给进厨房的菜，同 POST /api/dining/items/flags 的三样）。
+ * 没标（false、空）当没带：不带时与升级前的请求完全相同（幂等摘要不变）
+ */
+const flag = z
+  .boolean('标记不对，请刷新后重试')
+  .nullish()
+  .transform((v) => v || undefined)
+  .optional();
+export const KitchenFlagFields = { hold: flag, urgent: flag, takeaway: flag };
+
+export interface KitchenFlags {
+  hold: boolean;
+  urgent: boolean;
+  takeaway: boolean;
+}
+
+/**
+ * 每一行下单时标的等叫、加急、打包：加料（配 主菜）跟着它的主菜一起等叫、一起加急、一起打包，自己标了的也算。
+ * addonOf 是 planDishLines 给的主菜下标（同一次下单里）
+ */
+export function kitchenFlagsOf(lines: readonly { hold?: boolean | undefined; urgent?: boolean | undefined; takeaway?: boolean | undefined }[], addonOf: readonly (number | null)[]): KitchenFlags[] {
+  return lines.map((l, i) => {
+    const a = addonOf[i];
+    const main = a === null || a === undefined ? undefined : lines[a];
+    return { hold: !!(l.hold || main?.hold), urgent: !!(l.urgent || main?.urgent), takeaway: !!(l.takeaway || main?.takeaway) };
+  });
+}
+
 export interface DishLineInput {
   itemId: number;
   methods?: string[];

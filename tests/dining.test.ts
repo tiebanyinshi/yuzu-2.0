@@ -25,7 +25,7 @@ const enter = async () => {
 const order = (visitId: number, lines: { itemId: number; quantity: number; note?: string }[], expectedTotal: number, cookie = ctx.clerk, clientKey = randomUUID()) =>
   api(ctx.app, cookie, 'POST', '/api/dining/orders', { clientKey, visitId, lines, expectedTotal });
 const board = async (cookie = cook) => (await api(ctx.app, cookie, 'GET', '/api/kitchen')).body;
-type KItem = { id: number; orderNo: string; visitId: number; name: string; quantity: number; note: string; status: string; rushCount: number; visitClosed: boolean };
+type KItem = { id: number; orderNo: string; visitId: number; name: string; quantity: number; note: string; status: string; rushCount: number; visitClosed: boolean; cancelledAt?: string | null };
 const itemsOf = async (visitId: number) => ((await board()).items as KItem[]).filter((k) => k.visitId === visitId);
 const act = (id: number, action: string, cookie = cook, from?: string) => api(ctx.app, cookie, 'POST', `/api/kitchen/items/${id}/${action}`, from ? { from } : undefined);
 const limit = (itemId: number, remaining: number | null, cookie = cook) => api(ctx.app, cookie, 'PUT', `/api/kitchen/limits/${itemId}`, { remaining });
@@ -250,6 +250,8 @@ describe('沽清与退菜', () => {
     expect(await remainingOf(dish)).toBe(3);
     const cancelled = ((await board()).items as KItem[]).find((k) => k.visitId === v.id && k.name === '宫保鸡丁');
     expect(cancelled!.status).toBe('cancelled');
+    // 8.3.45（后厨接口清单第 11 项）：带退菜时间
+    expect(Math.abs(Date.parse(cancelled!.cancelledAt!) - Date.now())).toBeLessThan(60_000);
     // 沽清：0 份不能点；取消沽清后不限量
     expect((await limit(dish, 0)).status).toBe(200);
     expect((await order(v.id, [{ itemId: dish, quantity: 1 }], 4800)).body.error.message).toContain('已沽清');
@@ -361,6 +363,57 @@ describe('结账与补录', () => {
     expect(await ctx.sql`SELECT id FROM kitchen_items WHERE visit_id = ${u.id}`).toHaveLength(0);
     expect(await remainingOf(dish)).toBe(4);
     expect((await limit(dish, null)).status).toBe(200);
+  });
+});
+
+describe('下单时一起标等叫、加急、打包（8.3.45 点3、吧8）', () => {
+  it('手牌下单带标记：出品单上就有，不用补标；标 false 的与不带一样（摘要不变）；不进厨房的拒绝；补单的不记等叫', async () => {
+    const v = await enter();
+    const key = randomUUID();
+    const body = (cucumber: Record<string, unknown>) => ({
+      clientKey: key,
+      visitId: v.id,
+      lines: [
+        { itemId: item['宫保鸡丁'], quantity: 1, hold: true, urgent: true },
+        { itemId: item['拍黄瓜'], quantity: 1, ...cucumber },
+      ],
+      expectedTotal: 4800 + 1800,
+    });
+    const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', body({ takeaway: true, hold: false }));
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const flagsOf = async (visitId: number) =>
+      (
+        await ctx.sql<{ name: string; hold: boolean; urgent: boolean; takeaway: boolean; status: string }[]>`
+          SELECT bl.name, k.hold, k.urgent, k.takeaway, k.status FROM kitchen_items k JOIN bill_lines bl ON bl.id = k.bill_line_id WHERE k.visit_id = ${visitId} ORDER BY k.id`
+      ).map((k) => [k.name, k.hold, k.urgent, k.takeaway, k.status]);
+    expect(await flagsOf(v.id)).toEqual([
+      ['宫保鸡丁', true, true, false, 'queued'],
+      ['拍黄瓜', false, false, true, 'queued'],
+    ]);
+    // 等叫的厨房不能开始做
+    const held = (await itemsOf(v.id)).find((k) => k.name === '宫保鸡丁')!;
+    expect((await act(held.id, 'start')).body.error.code).toBe('DISH_HELD');
+    // 标 false 的当没带：同一个编号去掉 hold: false 重提，照原样返回、不多下一单
+    const again = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', body({ takeaway: true }));
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(await flagsOf(v.id)).toHaveLength(2);
+    // 不进厨房的项目不能标
+    const slipper = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/charges`, {
+      clientKey: randomUUID(),
+      lines: [{ itemId: item['一次性拖鞋'], quantity: 1, urgent: true }],
+      expectedTotal: 500,
+    });
+    expect(slipper.body.error.code).toBe('DISH_FLAG_NOT_ALLOWED');
+    // 收银台补单（noKitchen）：菜一建就是已上菜，等叫不记（打包照记）
+    const w = await enter();
+    const back = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${w.id}/charges`, {
+      clientKey: randomUUID(),
+      lines: [{ itemId: item['宫保鸡丁'], quantity: 1, hold: true, takeaway: true }],
+      expectedTotal: 4800,
+      noKitchen: true,
+    });
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+    expect(await flagsOf(w.id)).toEqual([['宫保鸡丁', false, false, true, 'served']]);
   });
 });
 

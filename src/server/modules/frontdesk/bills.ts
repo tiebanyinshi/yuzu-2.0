@@ -20,7 +20,7 @@ import { attachSessions, lockQueue, syncSessionAfterVoid, type SessionPostOption
 import { cancelKitchenItem, createKitchenItems, kitchenStationsOf, loadDiningRules, takeDishLimits } from '../dining';
 import { authorizeLineVoid } from '../dining-808';
 import { assertOrderOutlets, assertStationOutlets, DeliverRoomField, OrderNoteField, VoidBlameField } from '../dining-order-v8115';
-import { DishLineFields, kitchenPartsOf, limitLinesOf, planDishLines, type ComboPartPlan } from '../dish-lines';
+import { DishLineFields, KitchenFlagFields, kitchenFlagsOf, kitchenPartsOf, limitLinesOf, planDishLines, type ComboPartPlan } from '../dish-lines';
 import { applyPriceMode, PriceModeFields } from '../dish-price-mode';
 import { lockAddonLines, voidAddonLines, WithAddonsField } from '../dish-addon-void';
 import { assertAfterVisits, backfillDetail, BackfillInput, recordBackfill, resolveBackfill, type Backfill } from './backfill';
@@ -64,6 +64,8 @@ export const PostInput = z
             ...DishLineFields,
             /** 8.1.39：时价 / 杂项填的价、称重的斤数与每斤单价（docs/V8139.md 第 2 节）；不带时与升级前的请求完全相同 */
             ...PriceModeFields,
+            /** 8.3.45：下单时一起标等叫、加急、打包（只给进厨房的菜）；没标的不带，与升级前的请求完全相同 */
+            ...KitchenFlagFields,
           })
           .refine((l) => (l.technicianId === undefined) === (l.callType === undefined), '选了技师时请同时选择点钟或轮钟'),
       )
@@ -290,6 +292,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       throw unprocessable('DISH_NOT_KITCHEN', `「${item!.name}」不是点单的菜，请到前台登记`);
     }
     if (l.note && stationId === null) throw unprocessable('DISH_NOTE_NOT_ALLOWED', `「${item!.name}」不进厨房，不用写口味备注`);
+    if ((l.hold || l.urgent || l.takeaway) && stationId === null) throw unprocessable('DISH_FLAG_NOT_ALLOWED', `「${item!.name}」不进厨房，不用标等叫、加急、打包`);
     // 8.1.39：时价 / 杂项、称重的菜按点的时候填的价、斤数计（小程序扫码点餐、平板电子菜单点不了，请服务员点）
     const mode = applyPriceMode(item!.priceMode, listed, l, { channel: !!channel || meta.deliverTo !== undefined });
     const priced = mode.line;
@@ -405,6 +408,12 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       RETURNING id`;
     lineIds.set(l, row!.id);
   }
+  // 8.3.45：下单时标的等叫、加急、打包（前几行是 input.lines 的那几行，临时项目在后面、都不标）；加料跟着主菜
+  const flags = kitchenFlagsOf(
+    input.lines,
+    lines.slice(0, input.lines.length).map((l) => l.addonOf),
+  );
+  const flagOf = new Map(flags.map((f, i) => [lines[i]!, f]));
   const orderNo = await createKitchenItems(tx, {
     visitId: visit.id,
     tableSessionId: null,
@@ -417,6 +426,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       note: l.note,
       limitTaken: l.itemId !== null && limited.has(l.itemId),
       ...kitchenPartsOf(l.parts, limited),
+      ...(flagOf.has(l) ? { flags: flagOf.get(l)! } : {}),
     })),
     date,
     at,

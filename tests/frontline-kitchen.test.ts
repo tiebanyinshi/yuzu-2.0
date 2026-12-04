@@ -21,7 +21,7 @@ import {
   type DeskRow,
   type UndoStep,
 } from '../src/client/features/frontline/kitchenDeskModel';
-import { canLookupCard, KITCHEN_CARD_SOON, kitchenCardLookup, kitchenCardMessage } from '../src/client/features/frontline/kitchenDeskCard';
+import { canLookupCard, orderCardLookup } from '../src/client/features/frontline/orderDeskCard';
 import { DEFAULT_DINING_RULES, type KitchenBoard, type KitchenItem, type MenuDish } from '../src/shared/dining';
 
 const NOW = new Date('2026-12-01T12:00:00+08:00').getTime();
@@ -263,20 +263,15 @@ describe('换档口、筛、送到哪里', () => {
   });
 });
 
-describe('认刷卡：只有「厨房出品」的岗位（出品部厨师）', () => {
+describe('认刷卡：出品部厨师、吧台员也能按芯片号查（8.3.45）', () => {
   const only = (perms: string[]) => (p: string) => perms.includes(p);
-  it('有点单或前台权限的才按芯片号查', () => {
-    expect(canLookupCard(only(['dining.kitchen']))).toBe(false);
-    expect(canLookupCard(only(['dining.kitchen', 'dining.orderRestaurant']))).toBe(true);
-    expect(canLookupCard(only(['frontdesk.read']))).toBe(true);
+  it('任一出品口的点单权限、「厨房出品」或前台权限都能查', () => {
+    for (const p of ['dining.kitchen', 'dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit', 'frontdesk.read']) expect(canLookupCard(only([p]))).toBe(true);
+    expect(canLookupCard(only(['dining.ledger']))).toBe(false);
   });
-  it('只有厨房出品：芯片号提示暂未开放；扫了印着牌号的码照样当牌号', async () => {
-    const lookup = kitchenCardLookup(only(['dining.kitchen']));
-    await expect(lookup('E2ECA901')).rejects.toThrow(KITCHEN_CARD_SOON);
+  it('都没有的：扫了印着牌号的码照样当牌号，芯片号写明是权限的事', async () => {
+    const lookup = orderCardLookup(only([]));
     await expect(lookup('A8001')).resolves.toEqual({ found: false, cardUid: 'A8001' });
-  });
-  it('共用部件的「查不到这张卡（…）」换成暂未开放那一句，别的原样', () => {
-    expect(kitchenCardMessage({ tone: 'error', text: `查不到这张卡（${KITCHEN_CARD_SOON}），请手输牌号` })).toEqual({ tone: 'warn', text: KITCHEN_CARD_SOON });
-    expect(kitchenCardMessage({ tone: 'warn', text: 'A8001 本次已刷' })).toEqual({ tone: 'warn', text: 'A8001 本次已刷' });
+    await expect(lookup('E2ECA901')).rejects.toThrow('你的岗位查不了芯片号');
   });
 });

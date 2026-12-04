@@ -47,7 +47,7 @@ import { recordSaleUsage } from './stock-usage';
 import { currentStoreId } from '../lib/store-context';
 import { assertMergeGroupsComplete, assertNotMerged, assertSessionsStayed, assertTableUsable, lockTablesOfSessions, markTablesDirty, mergeInfoOf, withMergeGroups } from './tables-v8115';
 import { assertOrderOutlets, OrderNoteField, VoidBlameField } from './dining-order-v8115';
-import { DishLineFields, kitchenPartsOf, limitLinesOf, planDishLines } from './dish-lines';
+import { DishLineFields, KitchenFlagFields, kitchenFlagsOf, kitchenPartsOf, limitLinesOf, planDishLines } from './dish-lines';
 import { applyPriceMode, PriceModeFields } from './dish-price-mode';
 import { applyTableCharges, tableChargesOf } from './table-charges';
 import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
@@ -446,6 +446,8 @@ export const TablePostInput = z.object({
         ...DishLineFields,
         /** 8.1.39：时价 / 杂项填的价、称重的斤数与每斤单价；不带时与升级前的请求完全相同 */
         ...PriceModeFields,
+        /** 8.3.45：下单时一起标等叫、加急、打包；没标的不带，与升级前的请求完全相同 */
+        ...KitchenFlagFields,
       }),
     )
     .min(1, '请至少点一道菜')
@@ -520,8 +522,13 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
     const date = await businessDate(tx, deps, at);
     // 沽清（明细之前）：今天还剩的份数不够整笔拒绝；套餐的子项各扣各的（8.1.17 BW7）
     const limited = await takeDishLimits(tx, limitLinesOf(lines), date, clock);
+    // 8.3.45：下单时标的等叫、加急、打包（加料跟着主菜）
+    const flags = kitchenFlagsOf(
+      input.lines,
+      lines.map((l) => l.addonOf),
+    );
     const kitchen: KitchenLine[] = [];
-    for (const l of lines) {
+    for (const [i, l] of lines.entries()) {
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, addon_of)
         VALUES (${s.billId}, 'dining', ${l.itemId}, ${l.tier}, ${l.name}, ${l.unitPrice}, ${l.quantity}, ${l.amount}, ${key}, ${date},
@@ -535,6 +542,7 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
         note: l.note,
         limitTaken: limited.has(l.itemId),
         ...kitchenPartsOf(l.parts, limited),
+        flags: flags[i]!,
       });
     }
     await createKitchenItems(tx, { visitId: null, tableSessionId: s.id, lines: kitchen, date, at, actor: ctx.actor, backfill: false, orderNote: input.orderNote });
