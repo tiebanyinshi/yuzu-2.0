@@ -6,6 +6,7 @@ import { BACKFILL_KIND_LABELS, type BackfillKind } from '@shared/backfill';
 import { businessDateOf } from '@shared/business-date';
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
 import { formatAmount, formatYuan } from '@shared/money';
+import { sensitiveOpsOf } from '@shared/sensitive-ops';
 import { businessBreakdown, CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS } from '@shared/checkout';
 import type { BusinessTotals, CheckoutDaySummary, SettlementAnomaly, SettlementCheck, SettlementDeposits, SettlementSummary, SettlementTotals } from '@shared/types';
 import { readSnapshot, type Db } from '../db';
@@ -272,6 +273,7 @@ const ANOMALY_LABELS: Record<SettlementAnomaly['kind'], string> = {
   ticket_downgrade: '门票降档',
   bill_unlock: '解开锁单',
   ticket_discount: '门票打折',
+  line_discount: '单项打折',
 };
 const pairText = (p: Pair) => `本金 ${formatYuan(p.principal)} / 赠金 ${formatYuan(p.bonus)}`;
 /** 补录隔了多久：90 → 1.5 小时 */
@@ -584,14 +586,17 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
     });
   }
   const { selfVoidMinutes } = await loadFrontdeskRules(db);
-  const frontEvents = await db<{ action: string; createdAt: string; detail: Record<string, unknown>; staffName: string | null; late: boolean | null }[]>`
+  const frontEvents = await db<{ action: string; createdAt: string; detail: Record<string, unknown>; staffName: string | null; late: boolean | null; revokedDiscount: number | null }[]>`
     SELECT a.action, a.created_at, a.detail, s.display_name AS staff_name,
            CASE WHEN a.action = 'frontdesk_cancel'
-                THEN (SELECT v.closed_at - v.checked_in_at > make_interval(mins => ${selfVoidMinutes}) FROM visits v WHERE v.id::text = a.target_id) END AS late
+                THEN (SELECT v.closed_at - v.checked_in_at > make_interval(mins => ${selfVoidMinutes}) FROM visits v WHERE v.id::text = a.target_id) END AS late,
+           -- 8.3.33：恢复原价的审计里没写少收多少，按那一条单项折扣补上
+           CASE WHEN a.action = 'frontdesk_line_discount_revoke'
+                THEN (SELECT d.list_amount - d.final_amount FROM bill_line_discounts d WHERE d.id::text = a.detail->>'discountId') END AS revoked_discount
     FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
     WHERE a.business_date = ${date}
       AND (a.action IN ('frontdesk_cancel', 'frontdesk_void', 'table_void', 'frontdesk_ticket_downgrade', 'frontdesk_ticket_downgrade_revoke',
-                         'frontdesk_ticket_discount', 'frontdesk_ticket_discount_revoke')
+                         'frontdesk_ticket_discount', 'frontdesk_ticket_discount_revoke', 'frontdesk_line_discount', 'frontdesk_line_discount_revoke')
            OR (a.action = 'frontdesk_bill_unlocked' AND a.detail->>'kind' = 'manual')
            OR (a.action = 'frontdesk_ticket' AND a.detail ? 'approval')
            OR (a.action = 'frontdesk_checkin' AND a.detail ? 'freeTickets'))
@@ -635,8 +640,10 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       });
     } else if (e.action === 'frontdesk_ticket_discount' || e.action === 'frontdesk_ticket_discount_revoke') {
       // 8.3.32 I16：门票打折 / 赠送 / 改价（恢复原价另一行，金额记负的）；改成另一个折扣的，前一条在新的那一行里写明
+      // 8.3.33：改成另一个折扣的那一行记两次之差（前一条没有单独的恢复原价），一天的合计才是净少收的
       const revoke = e.action === 'frontdesk_ticket_discount_revoke';
       const amount = (d.amount as number | undefined) ?? null;
+      const replaced = (d.replaced as { amount?: number } | undefined)?.amount;
       const approver = text('approverName');
       const how = text('mode') === 'free' ? '赠送' : text('mode') === 'rate' ? `打${text('rateText')}` : '改价';
       anomalies.push({
@@ -644,8 +651,26 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
         at: e.createdAt,
         docNo: text('visitNo') || null,
         memberName: null,
-        amount: revoke && amount !== null ? -amount : amount,
-        description: `${revoke ? '门票恢复原价' : `门票${how}`}（手牌 ${text('tagCode')}${revoke ? '' : `，原价 ${formatYuan((d.listAmount as number | undefined) ?? 0)}`}）· ${text('reason')} · 经办 ${staff}${approver ? `，${approver}当场授权` : ''}`,
+        amount: amount === null ? null : revoke ? -amount : amount - (replaced ?? 0),
+        description: `${revoke ? '门票恢复原价' : `门票${how}${replaced !== undefined ? `（改掉原来少收 ${formatYuan(replaced)} 的那条）` : ''}`}（手牌 ${text('tagCode')}${revoke ? '' : `，原价 ${formatYuan((d.listAmount as number | undefined) ?? 0)}`}）· ${text('reason')} · 经办 ${staff}${approver ? `，${approver}当场授权` : ''}`,
+      });
+    } else if (e.action === 'frontdesk_line_discount' || e.action === 'frontdesk_line_discount_revoke') {
+      // 8.3.33（I16 敏感操作日报）：收银台的单项打折 / 赠送（恢复原价另一行，金额记负的）；改成另一个折扣的，前一条在新的那一行里写明
+      const revoke = e.action === 'frontdesk_line_discount_revoke';
+      const approver = text('approverName');
+      const finalAmount = (d.finalAmount as number | undefined) ?? 0;
+      const how = finalAmount === 0 ? '赠送' : text('rateText') ? `打${text('rateText')}` : `改价到 ${formatYuan(finalAmount)}`;
+      const listAmount = (d.listAmount as number | undefined) ?? 0;
+      const replaced = (d.replaced as { finalAmount?: number } | undefined)?.finalAmount;
+      const discount = (d.discount as number | undefined) ?? null;
+      const amount = revoke ? (e.revokedDiscount === null ? null : -Number(e.revokedDiscount)) : discount === null ? null : discount - (replaced === undefined ? 0 : listAmount - replaced);
+      anomalies.push({
+        kind: 'line_discount',
+        at: e.createdAt,
+        docNo: text('visitNo') || null,
+        memberName: null,
+        amount,
+        description: `${revoke ? `${text('name')} 恢复原价` : `${text('name')} ${how}（原价 ${formatYuan(listAmount)}${replaced !== undefined ? `，改掉原来收 ${formatYuan(replaced)} 的那条` : ''}）`} · ${text('reason')} · 经办 ${staff}${approver ? `，${approver}当场授权` : ''}`,
       });
     } else if (e.action === 'frontdesk_bill_unlocked') {
       // 8.3.31 D2：收银员手动解开结账锁单（结账自动解开的不算）
@@ -887,6 +912,15 @@ export function registerSettlementRoutes(app: FastifyInstance, deps: Deps) {
     if (await blindRestricted(sql, req.actor)) throw shiftBlindError();
     const today = await todayNow();
     return readSnapshot(sql, (tx) => computeSettlement(tx, target, today));
+  });
+
+  // 8.3.33（PRD I16 敏感操作日报）：某个营业日的敏感操作汇总（与日结「敏感操作汇总」、每天推企业微信的同一份；权限、交班盲点同日结）
+  app.get('/api/reports/sensitive-ops', { preHandler: guard('ledger.readToday') }, async (req) => {
+    const { date } = parse(DateParam, req.query);
+    const target = await resolveReadableDate(deps, req, date);
+    if (await blindRestricted(sql, req.actor)) throw shiftBlindError();
+    const today = await todayNow();
+    return readSnapshot(sql, async (tx) => sensitiveOpsOf(target, (await computeSettlement(tx, target, today)).anomalies));
   });
 
   app.post('/api/settlements/:date/close', { preHandler: guard('settlement.close') }, async (req) => {

@@ -141,7 +141,7 @@ describe('门票打折 / 赠送 / 改价', () => {
 
     const day = (await ctx.sql<{ day: string }[]>`SELECT business_date::text AS day FROM visit_ticket_adjustments WHERE id = ${adj[1]!.id}`)[0]!.day;
     const s = (await api(ctx.app, ctx.owner, 'GET', `/api/settlements/${day}`)).body as { anomalies: { kind: string; amount: number | null; description: string }[] };
-    expect(s.anomalies.some((a) => a.kind === 'ticket_discount' && a.amount === 21960 && a.description.includes('张经理当场授权'))).toBe(true);
+    expect(s.anomalies.some((a) => a.kind === 'ticket_discount' && a.amount === 10980 && a.description.includes('张经理当场授权') && a.description.includes('改掉原来少收 ¥109.80 的那条'))).toBe(true);
     const audit = (await api(ctx.app, ctx.owner, 'GET', '/api/audit?actions=sensitive&limit=80')).body as { action: string }[];
     expect(audit.some((a) => a.action === 'frontdesk_ticket_discount')).toBe(true);
     await checks();

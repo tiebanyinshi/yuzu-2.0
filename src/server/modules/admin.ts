@@ -1332,6 +1332,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
   tun('ar_overdue_days', 'erp', '应收提醒', (v: number) => `超过 ${v} 天没回`, 'V14；协议单位挂账、平台回款');
   tun('expiry_remind_days', 'inventory', '批次临期提醒', (v: number) => `到期前 ${v} 天`, 'V18');
   tun('wecom_weekly_push', 'erp', '每周一推企业微信', (v: boolean) => (v ? '推送（机器人地址在服务器 .env）' : '不推'), 'V19、V20；每周一 9:00');
+  tun('wecom_daily_sensitive', 'erp', '每日敏感操作汇总推企业微信', (v: boolean) => (v ? '推送（同一个群机器人）' : '不推'), '8.3.33 PRD I16；营业日切换 30 分钟以后推上一个营业日的');
   // ── 岗位与权限 ──
   const changed = overrideCount(overrides.roles) + overrideCount(overrides.positions);
   add({

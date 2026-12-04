@@ -270,6 +270,12 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
             (v) => set({ wecomWeeklyPush: v }),
             'tun-wecomWeeklyPush',
           )}
+          {toggle(
+            '每天营业日切换 30 分钟以后，把上一个营业日的门票降档、打折、优惠 / 免单、反结账、退项等敏感操作汇总推到同一个企业微信群（8.3.33，内容同日结「敏感操作汇总」）',
+            draft.wecomDailySensitive,
+            (v) => set({ wecomDailySensitive: v }),
+            'tun-wecomDailySensitive',
+          )}
           <WecomRow />
           <Field label="部门耗用的用途（每行一个，最多 12 个字）" htmlFor="tun-consumptionPurposes" hint="部门小仓登记耗用时从这里选（V6）" className="max-w-md">
             <Textarea id="tun-consumptionPurposes" rows={6} value={draft.consumptionPurposes} onChange={(e) => set({ consumptionPurposes: e.target.value })} data-testid="tun-consumptionPurposes" />
@@ -326,11 +332,12 @@ function WecomRow() {
           <span className="font-semibold text-ink-2">没配置（服务器 .env 的 ERP_WECOM_WEBHOOK，配好以后重启应用；地址相当于密码，不发到群里、不进 Git）</span>
         )}
         {s.configured && !s.enabled && '；开关关着，每周一不推'}
+        {s.configured && !s.dailySensitive && '；每日敏感操作汇总的开关关着，不推'}
       </p>
       {last && (
         <p data-testid="wecom-last">
-          最近一次：{last.kind === 'test' ? `试发（${last.createdByName ?? ''}）` : `每周一推（${last.periodKey}）`} · {formatDateTime(last.finishedAt ?? last.createdAt)} ·{' '}
-          {last.status === 'sent' ? '已发出' : last.status === 'sending' ? '正在发' : `没发出去${last.error ? `：${last.error}` : ''}`}
+          最近一次：{last.kind === 'test' ? `试发（${last.createdByName ?? ''}）` : last.kind === 'daily_sensitive' ? `每日敏感操作汇总（${last.periodKey}）` : `每周一推（${last.periodKey}）`} ·{' '}
+          {formatDateTime(last.finishedAt ?? last.createdAt)} · {last.status === 'sent' ? '已发出' : last.status === 'sending' ? '正在发' : `没发出去${last.error ? `：${last.error}` : ''}`}
         </p>
       )}
       <Button size="sm" variant="secondary" disabled={!s.configured} loading={sending} onClick={() => void test()} data-testid="wecom-test">

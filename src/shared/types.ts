@@ -391,7 +391,9 @@ export interface SettlementAnomaly {
     | 'ticket_downgrade'
     | 'bill_unlock'
     // 8.3.32（I16）：门票打折 / 赠送 / 改价（含恢复原价）
-    | 'ticket_discount';
+    | 'ticket_discount'
+    // 8.3.33（I16 敏感操作日报）：收银台的单项打折 / 赠送（含恢复原价）
+    | 'line_discount';
   at: string | null;
   docNo: string | null;
   memberName: string | null;

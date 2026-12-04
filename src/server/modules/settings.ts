@@ -69,6 +69,7 @@ const KEY_MAP = {
   ar_overdue_days: 'arOverdueDays',
   expiry_remind_days: 'expiryRemindDays',
   wecom_weekly_push: 'wecomWeeklyPush',
+  wecom_daily_sensitive: 'wecomDailySensitive',
   // 8.0.21 数据字典（快捷原因，docs/FINANCE_V8021.md 第 1 节）
   dictionaries: 'dictionaries',
   // 8.1.15 建档表单的字段显隐、必填与实体卡押金（按门店，docs/MEMBERS_V8115.md）
@@ -181,6 +182,7 @@ const SettingsInput = z
     supplierApprovedOnly: z.boolean('请选择没准入的供应商能不能下采购单'),
     acceptanceHoldsPayment: z.boolean('请选择验收不合格时挂不挂起付款'),
     wecomWeeklyPush: z.boolean('请选择是否推送到企业微信'),
+    wecomDailySensitive: z.boolean('请选择是否每天推送敏感操作汇总'),
     consumptionPurposes: z
       .array(z.string().trim().min(1, '耗用用途不能为空').max(12, '每个耗用用途最多 12 个字'), '耗用用途要是一组文字')
       .min(1, '至少要有一个耗用用途')

@@ -23,6 +23,7 @@ export const ANOMALY_LABELS: Record<SettlementAnomaly['kind'], string> = {
   ticket_downgrade: '门票降档',
   bill_unlock: '解开锁单',
   ticket_discount: '门票打折',
+  line_discount: '单项打折',
 };
 
 /**

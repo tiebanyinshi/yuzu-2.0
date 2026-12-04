@@ -22,7 +22,7 @@ import { sweepStockChecks } from './modules/request-stock';
 import { sendPendingSms } from './modules/sms';
 import { issueBirthdayCoupons } from './modules/coupons';
 import { runMembershipDaily } from './modules/membership';
-import { runWecomWeekly } from './modules/wecom';
+import { runWecomDailySensitive, runWecomWeekly } from './modules/wecom';
 import { WECOM_MAX_ATTEMPTS } from '@shared/wecom';
 import { sweepPaying, sweepRefunds } from './modules/pay-terminal';
 import { runVoucherReconcile, sweepVerifying } from './modules/platform-verify';
@@ -252,6 +252,12 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const r = await runWecomWeekly({ sql, config }, now);
     if (r?.ok) log.info('企业微信：这一周的 ERP 提醒已推送');
     else if (r) log.error(`企业微信每周一推没发出去（隔 5 分钟再试，最多 ${WECOM_MAX_ATTEMPTS} 次）：${r.error}`);
+  });
+  // 每日敏感操作汇总（8.3.33）：营业日切换 30 分钟以后、开关打开、.env 配了机器人地址时推上一个营业日的（同一个营业日只推一次）
+  await step('企业微信每日敏感操作汇总', '企业微信每日敏感操作汇总失败，下一分钟重试', async () => {
+    const r = await runWecomDailySensitive({ sql, config }, now);
+    if (r?.ok) log.info('企业微信：上一个营业日的敏感操作汇总已推送');
+    else if (r) log.error(`企业微信每日敏感操作汇总没发出去（隔 5 分钟再试，最多 ${WECOM_MAX_ATTEMPTS} 次）：${r.error}`);
   });
   // 扫码收款（8.0.21）：还在支付中的去支付方查，超过 5 分钟没结果的撤单（没配置扫码收款时什么都不做）
   await step('扫码收款的查询', '扫码收款的查询失败，下一分钟重试', async () => {
