@@ -155,3 +155,37 @@ describe('刷手牌计时', () => {
     expect((await linesOf(h.billId)).map((l) => [l.name, l.amount])).toEqual([['桌球 ZQ01 1 小时', 4900]]);
   });
 });
+
+describe('一张手牌只开一台（8.3.47 休1，店主按原型）', () => {
+  it('开着一台的再开别的台被拒（写那一台）；两台电脑同时开只成一张；结束了能开下一台；不在休闲娱乐业态里的不管', async () => {
+    const board = (await api(ctx.app, ctx.clerk, 'GET', '/api/usages/board')).body as UsageBoard;
+    const sid = (code: string) => board.spaces.find((s) => s.code === code)!.id;
+    const openOn = (code: string, tagCode: string) => api<UsageDetail>(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: sid(code), tagCode });
+    const g = await enter();
+    const first = await openOn('NB03', g.tagCode);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    const again = await openOn('NB04', g.tagCode);
+    expect(again.status).toBe(409);
+    expect(again.body).toMatchObject({ error: { code: 'TAG_USAGE_OPEN', details: { spaceCode: 'NB03', usageNo: first.body.usageNo } } });
+    expect((again.body as unknown as { error: { message: string } }).error.message).toContain('NB03');
+    // 桌球也是休闲娱乐的业态：一样拦
+    expect((await openOn('ZQ02', g.tagCode)).body).toMatchObject({ error: { code: 'TAG_USAGE_OPEN' } });
+    // 两台电脑同时给同一张牌开两台：只成一张
+    const h = await enter();
+    const both = await Promise.all([openOn('NB05', h.tagCode), openOn('NB06', h.tagCode)]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(both.find((r) => r.status === 409)!.body).toMatchObject({ error: { code: 'TAG_USAGE_OPEN' } });
+    expect((await ctx.sql`SELECT 1 FROM space_usages WHERE visit_id = ${h.visitId} AND status = 'open'`).length).toBe(1);
+    // 结束了那一台就能开下一台
+    await endAfter(first.body, 30);
+    expect((await openOn('NB04', g.tagCode)).status).toBe(200);
+    // 后台只把网吧放在休闲娱乐页上：桌球不算，开着网吧的照样能开桌球
+    const rules = (await api<UsageRules>(ctx.app, ctx.owner, 'GET', '/api/admin/usage-rules')).body;
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/usage-rules', { ...rules, leisureTypes: ['网吧'] })).status).toBe(200);
+    try {
+      expect((await openOn('ZQ02', g.tagCode)).status).toBe(200);
+    } finally {
+      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/usage-rules', rules)).status).toBe(200);
+    }
+  });
+});

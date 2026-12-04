@@ -1,5 +1,7 @@
 // 8.2.8 餐厅入口、含餐与裸票时段价（docs/V8228_DINING_MEALS.md）：前后端共用。
 
+import type { AwayLockBrief } from './away-lock';
+
 export const MEAL_PERIOD_KEYS = ['breakfast', 'lunch', 'dinner', 'supper'] as const;
 export type MealPeriodKey = (typeof MEAL_PERIOD_KEYS)[number];
 export const MEAL_PERIOD_LABELS: Record<MealPeriodKey, string> = { breakfast: '早餐', lunch: '午餐', dinner: '晚餐', supper: '夜宵' };
@@ -57,12 +59,16 @@ export interface MealEntryPreview {
   entered: boolean;
   /** 登记会怎么收：含餐抵扣（0 元）还是裸票照价 */
   kind: 'included' | 'paid' | null;
+  /** 8.3.47（入2）：客人锁牌外出时锁到几点（lockUntil 为 null = 不限时）；没锁为 null。只是提示，登记时照旧由挂账拦（TAG_AWAY_LOCKED） */
+  awayLock: AwayLockBrief | null;
 }
 
 /** 当天登记过的一条 */
 export interface MealEntryRow {
   id: number;
   visitId: number;
+  /** 8.3.47（入1）：那一行餐费的明细编号（bill_lines.id），作废登记按它作废，不再按名字、金额去账单里对 */
+  lineId: number;
   tagCode: string;
   guest: string;
   period: MealPeriodKey;

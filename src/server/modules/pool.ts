@@ -17,6 +17,7 @@ import { badRequest, conflict, notFound } from '../lib/errors';
 import { lockCardBindings } from '../lib/card-bindings';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
+import { awayLockBriefOf } from './frontdesk/index';
 
 const Lookup = z.object({ code: z.string().trim().max(32).optional(), uid: z.string().trim().max(64).optional() }).refine((q) => !!q.code || !!q.uid, '请刷卡或输入号码');
 
@@ -31,7 +32,9 @@ export async function poolGuest(db: Db, q: { code?: string; uid?: string }): Pro
     WHERE t.store_id = ${currentStoreId()} AND ${uid ? db`t.card_uid = ${uid}` : db`t.code = ${code}`}
     ORDER BY v.id DESC LIMIT 1`;
   if (!r) throw notFound(uid ? '这张卡不是在店客人的手牌（技师工牌请在下一步刷）' : `手牌 ${code} 没有在店客人，请核对牌号`);
-  return { visitId: Number(r.visitId), tagCode: r.tagCode, zone: r.zone, ticketName: r.ticketName };
+  // 8.3.47（池4）：刷手牌那一步就说锁牌外出（与餐厅入口的预览同一个查询）；派钟时照旧在挂账里拦
+  const awayLock = await awayLockBriefOf(db, Number(r.visitId));
+  return { visitId: Number(r.visitId), tagCode: r.tagCode, zone: r.zone, ticketName: r.ticketName, awayLock };
 }
 
 /** 刷到 / 输入的技师：芯片号按工牌查，手输的按工号；停用的不认 */

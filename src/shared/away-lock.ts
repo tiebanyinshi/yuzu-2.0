@@ -6,6 +6,8 @@ export const AWAY_LOCK_MAX_HOURS = 4;
 export const awayUntilText = (lockUntil: string | null, hm: (iso: string) => string) => (lockUntil ? `锁到 ${hm(lockUntil)}` : '不限时');
 /** 页面上能选的时长（分钟）：半小时一档，最多 4 小时 */
 export const AWAY_LOCK_MINUTE_OPTIONS = [30, 60, 90, 120, 150, 180, 210, 240] as const;
+/** 刷牌预览里带的锁牌外出（8.3.47，餐厅入口 入2、泡池 池4）：只说锁到几点；没锁为 null，lockUntil 为 null = 不限时外出 */
+export type AwayLockBrief = Pick<AwayLock, 'lockUntil'>;
 /** 锁牌前收的预售记成手牌押金，原因写这个（结账时照押金抵扣）。预售至少预填门店设的默认押金金额（后台「前台规则」可改） */
 export const AWAY_LOCK_REASON = '锁牌外出预收';
 
