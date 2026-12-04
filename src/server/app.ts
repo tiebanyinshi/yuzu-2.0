@@ -13,6 +13,8 @@ import { registerGrantRoutes } from './auth/grants';
 import { registerAuthRoutes } from './auth/routes';
 import { SESSION_COOKIE, resolveSession } from './auth/session';
 import { AppError } from './lib/errors';
+import { initBlobStore } from './lib/blob-store';
+import { blobHealthOf, blobOffloadMode } from './modules/blobs';
 import { createProtection } from './lib/protect';
 import { decodedPath, isApiRequest, routePath } from './lib/paths';
 import type { Deps } from './lib/context';
@@ -246,6 +248,8 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
     trustProxy: config.trustProxy.length ? config.trustProxy : false,
   });
   const deps: Deps = { sql, config };
+  // 附件存到库外（QM14 S1）：设了 YUZU_BLOB_DIR 就打开专用卷——目录不在、没有读写权限启动报错；卷的标记、空间不对只拒绝写、健康检查报出来
+  await initBlobStore(config);
   // 自建部门的名字（岗位名用，8.2.41）：启动时读一次，组织架构改了以后再读（lib/org-names.ts）。只用来显示，读不到不耽误启动
   app.addHook('onReady', async () => {
     await refreshDepartmentNames(sql).catch((error: unknown) => app.log.warn({ err: error }, '读自建部门的名字失败'));
@@ -357,12 +361,15 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
       memoryMb: { rss: Math.round(mem.rss / 1048576), heapUsed: Math.round(mem.heapUsed / 1048576) },
       protection: protection.stats(),
       jobs: jobStatuses(),
+      blobStore: { mode: await blobOffloadMode(sql), health: await blobHealthOf(config) },
     };
   });
 
   app.get('/api/health', async () => {
     await sql`SELECT 1`;
-    return { ok: true, version: config.version, commit: config.commit, instance: config.instance, time: new Date().toISOString() };
+    // 附件存储（QM14 S1）：没配为 null；配了报卷能不能写（只报代号）。卷不对不算应用不健康（库里的附件照旧能读，重启也修不好卷）
+    const blobStore = await blobHealthOf(config);
+    return { ok: true, version: config.version, commit: config.commit, instance: config.instance, blobStore, time: new Date().toISOString() };
   });
 
   // 页面问「连不连得上」（8.1.3 WL3）：不查数据库、不读会话、不受过载保护与频率限制；顺带告诉页面服务器上这一版页面的入口文件，

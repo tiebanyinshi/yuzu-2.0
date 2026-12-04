@@ -170,6 +170,43 @@ interface BlobStore {
 | `YUZU_BLOB_DIR` 指错目录、权限不对                           | 启动时报错                                       |
 | 开关 `off` 时                                                | 行为与现在完全一样（现有培训用例全过）           |
 
+### 4.5 S1 做到了哪（8.3.48）
+
+代码：
+
+- `src/server/lib/blob-store.ts`：接口 `BlobStore`、`local` 与 `sim` 两个后端（同一个 `FsBlobStore`，`local` 多核对卷，`sim` 可以注入写不进去、写到一半写满、慢）；
+  key、写的顺序、读的核对照第 4.1 节。启动时打开（`initBlobStore`），各模块按 `deps.config` 取（`blobStoreOf`）。
+- `src/server/modules/blobs.ts`：开关 `blob_offload`（`settings` 一项 `{ mode }`，没设过是 `off`）、对象登记 `registerBlobObject`（`ON CONFLICT (key)`，同一安全域同一份内容一行）、
+  后台核对 `verifyBlobObjects`、健康状况。
+- `src/server/modules/training-blobs.ts`：培训文件的读（从 `training.ts` 搬出来），按 `training_blobs.storage` 分开读；开关关着也读库外（兼容读）。
+- 迁移 `794`、`795`（第 3 节），回滚 `docs/rollback/795_blob_offload_validate.down.sql`、`docs/rollback/794_blob_offload.down.sql`（有放在库外的培训内容时 794 的回滚拒绝执行）。
+
+这一版**不写库外**：没有任何业务写入会调 `put`。开关只能换成 `off` 或 `read`（`write` 回 `BLOB_WRITE_NOT_READY`，S2 开放）；`read` 每 6 小时核对一轮登记过的对象（S1 没有登记，核对什么也不做），换成 `read` 先核对卷能用。
+
+健康与运维：
+
+- `/api/health` 多一项 `blobStore`：没配 `YUZU_BLOB_DIR` 为 `null`；配了是 `{ ok, problem }`，`problem` 只报代号（`unwritable` 没有读写权限、`marker_missing` 标记文件不在、`marker_mismatch` 标记对不上这个实例、`same_device` 和根目录同一个设备、`low_space` 空间不够）。卷不对 HTTP 照旧 200（库里的附件照旧能读，重启也修不好卷），看门狗不会因此重启应用。
+- `/api/admin/runtime`（店主）多一项 `blobStore: { mode, health }`。
+- 读库外对象丢了、摘要不对：回 `500 BLOB_MISSING` / `BLOB_CORRUPT`（JSON，不是半截文件），记审计 `blob_read_failed`（「附件读取失败」）；没配专用卷却有库外的行：回 `503 BLOB_STORE_UNAVAILABLE`。
+- 运维命令（`docs/COMMANDS.md`）：`blob-check [--verify]` 看开关、卷、培训内容放在哪、登记的对象，`--verify` 逐个核对；`blob-mode <off|read> --operator <店主账号>` 换开关（记在店主名下）。
+
+专用卷怎么准备（服务器管理助手；S2 开 `write` 之前做好，S1 不要求）：
+
+1. 给这台机器挂一块单独的盘或独立卷（门店 Mac mini 外接盘、阿里云数据盘），不和系统盘同一个设备。
+2. 卷的根目录放标记文件 `.yuzu-blob-volume`，内容 `{"instance":"<这台的 YUZU_INSTANCE>","volume":"<自己起的卷编号，如 macmini-blob-1>"}`；应用的运行账号能读写这个目录。
+3. Docker 部署在 `compose.yaml` 旁边建 `compose.override.yaml`（不进 Git），把卷挂进 `app` 容器并设 `YUZU_BLOB_DIR`：
+
+   ```yaml
+   services:
+     app:
+       environment:
+         YUZU_BLOB_DIR: /var/lib/yuzu-blob
+       volumes:
+         - /Volumes/yuzu-blob:/var/lib/yuzu-blob
+   ```
+
+4. 更新以后在容器里跑 `node dist/server/cli.js blob-check`：卷「能写」才算准备好；`YUZU_BLOB_DIR` 指的目录不在、没有读写权限时应用起不来（日志里写明）。
+
 ## 5. 读的权限与短链（B10）
 
 - 所有读照旧走应用接口，**逐次鉴权**；对象存储不对外开端口。

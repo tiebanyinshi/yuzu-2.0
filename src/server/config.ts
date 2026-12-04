@@ -61,6 +61,11 @@ export interface AppConfig {
   mallApiKey: string | null;
   /** 热表归档的保留天数（数据库评估，docs/DB_REVIEW_V8147.md 第 5 节）：超过的由每小时的归档任务挪进 archived_* 表 */
   archive: ArchiveConfig;
+  /**
+   * 附件存到库外（QM14 S1，docs/BLOB_OFFLOAD.md 第 4 节）：专用卷的挂载点 YUZU_BLOB_DIR；没设为空——照旧全部存在库里，
+   * 库外的内容读不了（回「附件存储不可用」）。开关 blob_offload 默认关
+   */
+  blobDir: string | null;
   /** 智能柜锁（docs/LOCKERS_V8149.md）：控制器到货前是 none */
   lockers: LockerConfig;
   /**
@@ -438,6 +443,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     geo: overrides.geo ?? loadGeoConfig(process.env, env),
     mallApiKey: loadMallApiKey(process.env),
     archive: overrides.archive ?? loadArchiveConfig(process.env),
+    blobDir: process.env.YUZU_BLOB_DIR?.trim() ? resolvePath(process.env.YUZU_BLOB_DIR.trim()) : null,
     lockers: overrides.lockers ?? loadLockerConfig(process.env),
     previousKeys: overrides.previousKeys ?? loadPreviousKeys(process.env),
     ...overrides,

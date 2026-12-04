@@ -57,6 +57,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   operation_abandoned: { label: '作废待确认记账', tone: 'ember' },
   settlement_closed: { label: '确认日结', tone: 'pine' },
   settings_updated: { label: '修改规则', tone: 'ember' },
+  blob_read_failed: { label: '附件读取失败', tone: 'clay' },
   store_saved: { label: '门店档案', tone: 'ember' },
   entity_saved: { label: '公司主体', tone: 'ember' },
   staff_stores_saved: { label: '员工挂门店', tone: 'ember' },

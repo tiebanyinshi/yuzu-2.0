@@ -8,7 +8,6 @@
 
 import { every } from '../lib/throttle';
 import { createHash, randomUUID } from 'node:crypto';
-import { Readable } from 'node:stream';
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
 import { can } from '@shared/permissions';
@@ -53,6 +52,7 @@ import { createStreamSlots } from '../lib/stream-slots';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { readXlsx, XlsxReadError } from '../lib/xlsx-read';
+import { trainingBlobBuffer, trainingBlobStream } from './training-blobs';
 
 const MANAGE = 'training.manage' as const;
 /** 时间列读出来是字符串（库的类型解析），统一成 ISO */
@@ -810,24 +810,6 @@ function parseRange(header: string | undefined, size: number): { start: number; 
   return { start, end };
 }
 
-/** 按块读出 [start, end]（每块只取需要的那一段） */
-function streamBlob(db: Db, sha256: string, start: number, end: number): Readable {
-  const first = Math.floor(start / TRAINING_CHUNK_BYTES);
-  const last = Math.floor(end / TRAINING_CHUNK_BYTES);
-  async function* chunks() {
-    for (let seq = first; seq <= last; seq++) {
-      const base = seq * TRAINING_CHUNK_BYTES;
-      const from = Math.max(start, base) - base;
-      const to = Math.min(end, base + TRAINING_CHUNK_BYTES - 1) - base;
-      const [c] = await db<{ part: Buffer }[]>`
-        SELECT substring(data FROM ${from + 1} FOR ${to - from + 1}) AS part FROM training_blob_chunks WHERE sha256 = ${sha256} AND seq = ${seq}`;
-      if (!c) throw new Error(`培训文件内容缺块 ${sha256}#${seq}`);
-      yield c.part;
-    }
-  }
-  return Readable.from(chunks());
-}
-
 /** Excel 在页面里看：服务端读成表格（每张表最多 500 行、40 列；文件超过 20 MB 不在页面里显示，下载看） */
 const SHEET_MAX_BYTES = 20 * 1024 * 1024;
 const SHEET_MAX_ROWS = 500;
@@ -842,11 +824,6 @@ const SHEET_MAX_CELL_CHARS = 2000;
 /** 整份预览：所有表加起来最多 6 万格、50 万个字（Codex 安全审查 e9daa1c：40 万格的预览一份 3 MB） */
 const SHEET_MAX_TOTAL_CHARS = 500_000;
 const SHEET_MAX_TOTAL_CELLS = 60_000;
-
-async function readBlob(db: Db, sha256: string): Promise<Buffer> {
-  const parts = await db<{ data: Buffer }[]>`SELECT data FROM training_blob_chunks WHERE sha256 = ${sha256} ORDER BY seq`;
-  return Buffer.concat(parts.map((p) => p.data));
-}
 
 /**
  * 读成表格的结果按内容摘要缓存（同一个文件只解析一次；解析不了的也记下，不反复解析）；
@@ -866,7 +843,7 @@ const sheetParseSlots = createStreamSlots({
   message: '正在打开的 Excel 太多，稍后再试',
 });
 
-async function sheetOf(db: Db, actor: Actor, id: number, versionId?: number, beforeParse?: () => Promise<void>): Promise<TrainingSheetBook> {
+async function sheetOf(db: Db, config: object, actor: Actor, id: number, versionId?: number, beforeParse?: () => Promise<void>): Promise<TrainingSheetBook> {
   const f = await assertFileVisible(db, actor, id);
   // 同读内容：带了版本就读那一版，员工带的不是当前版本拒绝（Codex 审查 a3f5310）
   if (versionId && versionId !== f.currentVersionId && !can(actor, MANAGE)) throw conflict('TRAINING_VERSION_CHANGED', '这份文件刚换了新版本，请重新打开');
@@ -884,7 +861,7 @@ async function sheetOf(db: Db, actor: Actor, id: number, versionId?: number, bef
   }
   const running = sheetParsing.get(v.sha256);
   if (running) return running;
-  const job = parseSheetBook(db, v.sha256);
+  const job = parseSheetBook(db, config, v.sha256, actor.id);
   sheetParsing.set(v.sha256, job);
   try {
     return await job;
@@ -893,14 +870,14 @@ async function sheetOf(db: Db, actor: Actor, id: number, versionId?: number, bef
   }
 }
 
-async function parseSheetBook(db: Db, sha256: string): Promise<TrainingSheetBook> {
+async function parseSheetBook(db: Db, config: object, sha256: string, staffId: number): Promise<TrainingSheetBook> {
   const v = { sha256 };
   const remember = (value: TrainingSheetBook | { error: string }) => {
     sheetCache.set(v.sha256, value);
     while (sheetCache.size > SHEET_CACHE_MAX) sheetCache.delete(sheetCache.keys().next().value!);
   };
-  // 读内容出错（数据库）不算文件坏了，不记下来，下次再试
-  const bytes = await readBlob(db, v.sha256);
+  // 读内容出错（数据库、库外的对象存储）不算文件坏了，不记下来，下次再试
+  const bytes = await trainingBlobBuffer(db, config, v.sha256, staffId);
   let book;
   try {
     // maxNodes 限住整份 XML 的结构规模（空行、无关属性也算），免得几 KB 的文件解析出几十万个节点（Codex 审查 e1d8be3，同工资表的读法）
@@ -1123,6 +1100,9 @@ export function registerTrainingRoutes(app: FastifyInstance, deps: Deps) {
       if (range === 'invalid') return reply.code(416).header('content-range', `bytes */${size}`).send();
       // 真正往外送以前拿占位（核对了权限与版本才占，排队的不读内容）
       await contentSlots.take(req, reply, req.actor.id);
+      const { start, end } = range ?? { start: 0, end: size - 1 };
+      // 先拿到内容（库外的整份读先核对摘要；出错在设响应头之前抛，错误照常回 JSON），QM14 S1
+      const body = await trainingBlobStream(sql, deps.config, { sha256: v.sha256, start, end, whole: !range, staffId: req.actor.id });
       const inline = !q.download && INLINE.has(v.mime);
       reply
         .header('content-type', v.mime)
@@ -1130,17 +1110,16 @@ export function registerTrainingRoutes(app: FastifyInstance, deps: Deps) {
         .header('x-content-type-options', 'nosniff')
         .header('cache-control', 'private, no-store')
         .header('accept-ranges', 'bytes');
-      const { start, end } = range ?? { start: 0, end: size - 1 };
       if (range) reply.code(206).header('content-range', `bytes ${start}-${end}/${size}`);
       reply.header('content-length', String(end - start + 1));
-      return reply.send(streamBlob(sql, v.sha256, start, end));
+      return reply.send(body);
     },
   );
 
   app.get(
     '/api/training/files/:id/sheet',
     { preHandler: loggedIn, onResponse: async (req) => sheetParseSlots.release(req), onRequestAbort: async (req) => sheetParseSlots.release(req) },
-    async (req, reply) => sheetOf(sql, req.actor, parse(idParam, req.params).id, parse(ContentQuery, req.query ?? {}).v, () => sheetParseSlots.take(req, reply, req.actor.id)),
+    async (req, reply) => sheetOf(sql, deps.config, req.actor, parse(idParam, req.params).id, parse(ContentQuery, req.query ?? {}).v, () => sheetParseSlots.take(req, reply, req.actor.id)),
   );
 
   app.post('/api/training/files/:id/viewed', { preHandler: loggedIn }, async (req) => {
