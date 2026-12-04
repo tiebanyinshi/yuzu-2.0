@@ -53,6 +53,7 @@ import { ClockPendingTable, dispatchBooking, dispatchPending } from './ClockDesk
 import { AnnouncerTip, ClockLogTable, ServingBoard, WaitingTable } from './ClockDeskBoard';
 import {
   approvedLeaveText,
+  awayText,
   bookingPlan,
   busyText,
   byStatus,
@@ -466,17 +467,17 @@ export function ClockDeskPage() {
   };
   /**
    * F5 叫号（同旧版钟房 8.1.15）：派了钟还没到房的是重叫（「待上钟」页签里按选中的那一张钟单叫，手上还有在钟上的也能叫）；
-   * 在钟上的按他这一钟叫（念那间房），在牌上空闲、已带的直接叫；暂离、休假、停牌、未上牌的不叫
+   * 在牌上空闲、已带的直接叫；8.3.44 起只在钟上的不叫（手上还有等着的钟的叫等着的那一张）；暂离、休假、停牌、未上牌的不叫
    */
-  const call = async (t: BoardTechnician, s: BoardSession | null = sessionOf(t)) => {
+  const call = async (t: BoardTechnician, picked: BoardSession | null = sessionOf(t)) => {
     const why = callCheck(t);
     if (why) return no(why.title, why.body);
+    const s = picked?.status === 'serving' ? (board?.sessions.find((x) => x.technicianId === t.id && x.status === 'waiting') ?? null) : picked;
     const room = s?.space ? spaceLabel(s.space.code, s.space.displayName) : null;
     try {
       await api.post('/api/clockroom/calls', { technicianId: t.id, ...(s ? { sessionId: s.id } : {}) });
       await boardQ.refetch();
-      if (s?.status === 'waiting') say(t, `已重叫：${label(t)}请到 ${room ?? '房间'}`, `手牌 ${s.tagCode} ${s.itemName}；上钟播报会再念一次`);
-      else if (s) say(t, `已叫：${label(t)}（在钟上${room ? `，${room}` : ''}）`, `手牌 ${s.tagCode} ${s.itemName}；上钟播报会念一次`);
+      if (s) say(t, `已重叫：${label(t)}请到 ${room ?? '房间'}`, `手牌 ${s.tagCode} ${s.itemName}；上钟播报会再念一次`);
       else say(t, `已叫：${label(t)}`, `${t.position ? `${kindOf(t)}队第 ${t.position} 位；` : ''}上钟播报会念一次`);
     } catch (e) {
       fail('没叫成', e);
@@ -622,7 +623,7 @@ export function ClockDeskPage() {
     { key: 'F2', name: (t) => (t.state === 'on' || t.state === 'rest' ? '下牌' : '上牌'), on: (t) => !refused(signPlan(t)), run: toggleSign },
     { key: 'F3', name: (t) => (t.state === 'rest' ? '回来' : '暂离'), on: (t) => t.state === 'rest' || (t.state === 'on' && !t.busy), run: toggleRest },
     { key: 'F4', name: () => '调排位', on: (t) => t.position !== null && queueOf(kindOf(t)).length > 1, run: move },
-    { key: 'F5', name: (t) => (t.busy?.status === 'waiting' ? '重叫' : '叫号'), on: (t) => !callCheck(t), run: call },
+    { key: 'F5', name: (t) => (t.busy?.status === 'waiting' || t.waiting ? '重叫' : '叫号'), on: (t) => !callCheck(t), run: call },
     { key: 'F6', name: (t) => (t.state !== 'leave' ? '休假' : t.approvedLeave ? '去销假' : '取消休假'), on: (t) => !refused(leavePlan(t)), run: leave },
     { key: 'F7', name: () => '排到队尾', on: (t) => t.position !== null, run: toEnd },
     { key: 'F10', name: (t) => (t.suspendedAt ? '复牌' : '停牌'), on: (t) => !refused(suspendPlan(t)), run: suspend },
@@ -842,7 +843,15 @@ export function ClockDeskPage() {
       cellClassName: 'num font-bold',
       cell: (t) => (
         <>
-          {t.position ?? '—'}
+          {/* 8.3.44（钟房接口第 7 项）：暂离中的写回来排第几位（后台设保留原位就是原来的位置），淡一点 */}
+          {t.position ??
+            (t.away?.position != null ? (
+              <span className="text-ink-3" title={`暂离中，回来排第 ${t.away.position} 位`}>
+                {t.away.position}
+              </span>
+            ) : (
+              '—'
+            ))}
           {nextIds.has(t.id) && <span className="ml-1.5 text-[12px] font-semibold text-pine">下一位</span>}
         </>
       ),
@@ -870,6 +879,7 @@ export function ClockDeskPage() {
       cell: (t) => (
         <>
           {TECH_FILTER_LABELS[stateOf(t)]}
+          {t.away && stateOf(t) === 'rest' && <span className="font-normal">{awayText(t.away)}</span>}
           {soonOf(t) && <span className="ml-1.5 text-[12px] text-ember-deep">快到钟</span>}
           {overOf(t) && <span className="ml-1.5 text-[12px] text-clay">超时</span>}
           {t.offAfterSession && <span className="ml-1.5 text-[12px] font-normal text-ink-3">下钟后下牌</span>}
@@ -1112,6 +1122,12 @@ export function ClockDeskPage() {
                   <li>
                     有预约：{formatTime(sel.booking.startsAt)}
                     {sel.booking.locked ? '（已锁定，轮钟跳过）' : ''}
+                  </li>
+                )}
+                {sel.away && sel.state === 'rest' && (
+                  <li data-testid="clock-away">
+                    暂离{awayText(sel.away)}
+                    {sel.away.position !== null ? `；回来排第 ${sel.away.position} 位` : ''}
                   </li>
                 )}
                 {sel.offAfterSession && <li className="font-semibold text-ink">整班下班时还在钟上：下钟以后自动下牌</li>}

@@ -47,6 +47,24 @@ export interface TechBoardSession {
   plannedEnd: string | null;
   minutes: number;
   clocks: number;
+  /** 第一次叫号的时刻（8.3.44，大屏第 7 项）：待上钟的格子写「叫了 n 分钟没到」；没有叫号记录的为派钟时刻 */
+  calledAt: string;
+}
+
+/**
+ * 休息区屏顶上的最新叫号（8.3.44，大屏第 5、6 项）：今天最近叫过、钟单还在等技师到房的那一张。
+ * text 是最近那一次念的那一句；firstCalledAt 是第一次叫的时刻（已叫几分钟从这里算）；recalled 为最近那一次是重叫
+ */
+export interface TechBoardCall {
+  sessionId: number;
+  text: string;
+  at: string;
+  firstCalledAt: string;
+  recalled: boolean;
+  itemName: string;
+  /** 客人的手牌号（大屏只在这一行写手牌） */
+  tagCode: string;
+  room: string | null;
 }
 
 export interface TechBoardView {
@@ -57,6 +75,8 @@ export interface TechBoardView {
   sessions: TechBoardSession[];
   /** 下一位排钟：队列里最靠前的空闲技师；没有为 null */
   next: { techNo: string; name: string } | null;
+  /** 最新叫号（8.3.44）：没有在等到房的叫号为 null */
+  latestCall: TechBoardCall | null;
   /** 筛选用：技师类型、项目、区域的清单 */
   kinds: string[];
   items: string[];
