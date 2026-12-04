@@ -21,6 +21,7 @@ import {
 } from '@shared/positions';
 import type { EditablePosition, RolePermissionMatrix } from '@shared/admin';
 import { EMP_NO_PATTERN, flattenOrgTree, PHONE_PATTERN, type OrgDepartmentBrief } from '@shared/oa';
+import { QUICK_AUTH_ENABLED } from '@shared/grants';
 import type { StaffRecord } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { qk, useStaff } from '../../lib/queries';
@@ -309,7 +310,8 @@ export function StaffTab() {
                         点单密码
                       </Button>
                     )}
-                    {manageAll && s.role !== 'tablet' && (s.active || s.hasAuthCard) && (
+                    {/* 快捷授权关着（CQ4，8.3.50）时只给还有授权密码、权限卡的人留入口（收回、解绑） */}
+                    {manageAll && s.role !== 'tablet' && (QUICK_AUTH_ENABLED ? s.active || s.hasAuthCard : !!s.authPinSetAt || s.hasAuthCard) && (
                       <Button size="sm" variant="ghost" icon={<ShieldCheck className="size-3.5" />} onClick={() => setAuthTarget(s)} data-testid={`staff-auth-${s.username}`}>
                         授权
                       </Button>

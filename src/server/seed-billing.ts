@@ -1,6 +1,6 @@
 // 结账与交班（S3 / Batch 3）合成演示数据，建在前台演示数据（seed-frontdesk-demo）之上：
 //   ① 散客现金结账（12 小时档）；② 会员与朋友同行合并结账（24 小时档）：会员储值 + 美团券 + 微信；
-//   ③ 亲子：成人 + 1 米以下儿童免票（值班经理当场授权），支付宝；④ 过夜 26 小时（24 小时档 + 12 小时档），银行卡；
+//   ③ 亲子：成人 + 1 米以下儿童免票（8.3.50 起不用授权；开关打开时值班经理当场授权），支付宝；④ 过夜 26 小时（24 小时档 + 12 小时档），银行卡；
 //   ⑤ 现金结账后发现收款方式记错：值班经理反结账，改为微信重新结账（门票按第一次结账的时刻计算）；
 //   ⑥ 抹零：值班经理当场授权优惠 21 元，其余现金（R1.2「优惠 / 免单」）；
 //   ⑦ 收银员陈茵开班（备用金 500 元）并交班（实点短款 10 元）；值班经理张经理当班中。
@@ -15,6 +15,7 @@
 import { randomUUID } from 'node:crypto';
 import { businessDateOf, businessDayStart } from '@shared/business-date';
 import { splitDeduction } from '@shared/deduction';
+import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import type { Zone } from '@shared/frontdesk';
 import type { AppConfig } from './config';
 import type { Sql } from './db';
@@ -158,14 +159,15 @@ async function seedBilling(sql: Sql, config: AppConfig, options: { now?: Date })
     as(cashier, 15),
   );
 
-  // ③ 亲子：爸爸不含餐 499 + 孩子（1 米以下）免票（接待时选免票，值班经理当场授权），支付宝
+  // ③ 亲子：爸爸不含餐 499 + 孩子（1 米以下）免票，支付宝。接待时选免票：店主 2026-12-04「免票和降档也放开」，
+  //    8.3.50 起（TICKET_AUTH_ENABLED 关着）不用授权；开关打开时值班经理当场授权
   const family = await open(
     [
       { tagCode: 'A8068', zone: 'male', ticket: '不含餐', guestLabel: '爸爸' },
       { tagCode: 'A8069', zone: 'male', ticket: '儿童免票（1 米以下）', guestLabel: '孩子' },
     ],
     as(clerk, 150),
-    await grant('ticket_discount', clerk, { items: [{ tagCode: 'A8069', ticketTypeId: ticket.get('儿童免票（1 米以下）')! }], reason: '1 米以下儿童，与爸爸同行' }),
+    TICKET_AUTH_ENABLED ? await grant('ticket_discount', clerk, { items: [{ tagCode: 'A8069', ticketTypeId: ticket.get('儿童免票（1 米以下）')! }], reason: '1 米以下儿童，与爸爸同行' }) : null,
   );
   await pay(family, [{ method: 'alipay', amount: 0 }], as(cashier, 10));
 
