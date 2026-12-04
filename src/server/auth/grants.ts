@@ -29,6 +29,7 @@ import {
   GRANT_TTL_MINUTES,
   QUICK_AUTH_ENABLED,
   sortedVisitIds,
+  TICKET_AUTH_ENABLED,
   ticketGrantCovers,
   type DiscountScope,
   type GrantPurpose,
@@ -253,6 +254,8 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       scope = { visitIds: sortedVisitIds(d.visitIds), tableSessionIds: sortedVisitIds(d.tableSessionIds), amount: d.amount, reason: d.reason, note: d.note };
     } else if (input.purpose === 'ticket_discount') {
       if (!can(req.actor, 'frontdesk.operate')) throw forbidden();
+      // 店主 2026-12-04「免票和降档也放开」：8.3.46 起改便宜的票种、免票不用授权，这项授权不再签发（不看授权人的手机号与密码）
+      if (!TICKET_AUTH_ENABLED) throw conflict('GRANT_NOT_NEEDED', '改便宜的票种、免票不用授权（店主 2026-12-04 放开），直接改');
       scope = parse(TicketScopeInput, rawScope);
     } else if (input.purpose === 'member_refund') {
       if (!can(req.actor, 'member.refund')) throw forbidden();
@@ -323,6 +326,8 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
     } else if (input.purpose === 'ticket_downgrade') {
       // 门票一键降档（8.3.31 I16、D2）：后台打开「每次都要授权」，或降完累计超过一档才要；值班经理以上自己就能降
       if (!can(req.actor, 'frontdesk.checkout')) throw forbidden();
+      // 店主 2026-12-04「免票和降档也放开」：8.3.46 起降档写原因就降，这项授权不再签发
+      if (!TICKET_AUTH_ENABLED) throw conflict('GRANT_NOT_NEEDED', '门票降档不用授权（店主 2026-12-04 放开），写原因直接降');
       const v = parse(TicketDowngradeScopeInput, rawScope);
       const [visit] = await sql<{ status: string; delta: number; ticketTypeId: number | null; tagCode: string }[]>`
         SELECT v.status, v.ticket_segments_delta AS delta, v.ticket_type_id, t.code AS tag_code

@@ -10,6 +10,7 @@ import { centsToInput, parseYuan } from '@shared/money';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
 import { parseRate, rateText } from '@shared/cashier-v8230';
 import { INVOICE_QR_BASE_URL } from '@shared/sales-invoices';
+import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { api, errorMessage } from '../../lib/api';
 import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle } from '../../components/ui';
 
@@ -130,12 +131,15 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
             <span className="font-semibold">解开结账锁单要经理授权</span>：关着时收银员写原因就能解；打开以后要值班经理、店总或店主当场授权
           </span>
         </label>
-        <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
-          <input type="checkbox" checked={downgradeAuth} onChange={(e) => setDowngradeAuth(e.target.checked)} className="mt-0.5" data-testid="rules-downgrade-auth" />
-          <span>
-            <span className="font-semibold">门票一键降档每次都要经理授权</span>：关着时降一档写原因就行（记进敏感操作），累计降超过一档才要授权；打开以后每降一档都要
-          </span>
-        </label>
+        {/* 店主 2026-12-04「免票和降档也放开」：8.3.46 起（TICKET_AUTH_ENABLED 关着）降档不用授权，这一项不显示（存的值不动） */}
+        {TICKET_AUTH_ENABLED && (
+          <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
+            <input type="checkbox" checked={downgradeAuth} onChange={(e) => setDowngradeAuth(e.target.checked)} className="mt-0.5" data-testid="rules-downgrade-auth" />
+            <span>
+              <span className="font-semibold">门票一键降档每次都要经理授权</span>：关着时降一档写原因就行（记进敏感操作），累计降超过一档才要授权；打开以后每降一档都要
+            </span>
+          </label>
+        )}
         <Field
           label="结账单开票码的对外地址"
           hint="客人手机能打开的柚子地址，例如 https://yuzu.example.com；填了以后结清的结账单（能开票的金额大于 0）在签字栏下面打一个开票码，客人扫码填抬头申请开票。空着不打"

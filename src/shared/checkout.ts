@@ -10,6 +10,7 @@ import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from './la
 import type { BackfillMark } from './backfill';
 import { normalizeTagCode, type BillAdjustmentView, type TagZone } from './frontdesk';
 import type { SpendQuota } from './spend-quota';
+import { TICKET_AUTH_ENABLED } from './grants';
 
 export const TICKET_SEGMENT_MS = 12 * 3_600_000;
 
@@ -57,12 +58,21 @@ export function nextTicketJumpAt(checkedInAt: string | Date, segments: number, g
 export const isFreeTicket = (t: Pick<TicketType, 'price12h' | 'price24h'>) => t.price12h === 0 && t.price24h === 0;
 
 /**
- * 选这个票种是否需要值班经理及以上当场授权（R1.2，店主 2026-10-29 签认）：免票（接待时直接选也算），
+ * 这次选票种算不算「往便宜改」（R1.2，店主 2026-10-29 签认）：免票（接待时直接选也算），
  * 或比客人现在留存的票价便宜（任一档更低）。current 为 null 表示客人还没有票种（接待时）。
+ * 不管要不要授权，这一类都进日结异常与每日敏感操作汇总（8.3.46）。
  */
-export function ticketChangeNeedsGrant(type: Pick<TicketType, 'price12h' | 'price24h'>, current: Pick<TicketType, 'price12h' | 'price24h'> | null): boolean {
+export function isTicketCut(type: Pick<TicketType, 'price12h' | 'price24h'>, current: Pick<TicketType, 'price12h' | 'price24h'> | null): boolean {
   if (isFreeTicket(type)) return true;
   return current !== null && (type.price12h < current.price12h || type.price24h < current.price24h);
+}
+
+/**
+ * 选这个票种是否需要值班经理及以上当场授权：往便宜改（isTicketCut）就要。
+ * 店主 2026-12-04「免票和降档也放开」：8.3.46 起 TICKET_AUTH_ENABLED 关着，一律不用授权（照旧进日结异常）。
+ */
+export function ticketChangeNeedsGrant(type: Pick<TicketType, 'price12h' | 'price24h'>, current: Pick<TicketType, 'price12h' | 'price24h'> | null): boolean {
+  return TICKET_AUTH_ENABLED && isTicketCut(type, current);
 }
 
 /** 门票降档以后按几档算（8.3.31 I16）：在店时长算出的档数加上降档数（0、-1、-2……），至少 1 档 */

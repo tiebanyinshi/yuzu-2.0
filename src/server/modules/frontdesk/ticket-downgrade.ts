@@ -10,6 +10,7 @@
 import { z } from 'zod';
 import { can } from '@shared/permissions';
 import { ticketPrice } from '@shared/checkout';
+import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { consumeTicketDowngradeGrant } from '../../auth/grants';
 import type { Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -63,10 +64,11 @@ export async function downgradeTicket(deps: Deps, visitId: number, raw: unknown,
     const listAmount = ticket.amount;
     const saved = listAmount - ticketPrice(prices, ticket.segments - 1);
     if (saved <= 0) throw conflict('TICKET_NO_SAVING', `手牌 ${tagCode} 的门票降一档价钱不变，不用降`);
-    // 授权（D2）：开关打开，或降完累计超过一档；值班经理以上自己就能降
+    // 授权（D2）：开关打开，或降完累计超过一档；值班经理以上自己就能降。
+    // 店主 2026-12-04「免票和降档也放开」：8.3.46 起（TICKET_AUTH_ENABLED 关着）一律写原因就降，带来的授权编号也不核销
     const rules = await loadFrontdeskRules(tx);
     let approval: { approverId: number; approverName: string } | null = null;
-    if ((rules.ticketDowngradeRequireAuth || delta < -1) && !can(ctx.actor, 'auth.discount')) {
+    if (TICKET_AUTH_ENABLED && (rules.ticketDowngradeRequireAuth || delta < -1) && !can(ctx.actor, 'auth.discount')) {
       if (!input.grantId) {
         throw unprocessable('TICKET_DOWNGRADE_AUTH_REQUIRED', delta < -1 ? '这位客人已经降过档，再降要值班经理、店总或店主当场授权' : '门票降档要值班经理、店总或店主当场授权');
       }

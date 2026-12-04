@@ -1,6 +1,7 @@
 // 收银台「门票一键降档」（8.3.31，店主 2026-12-03《发卡台与收银台优化 PRD》I16、D2；docs/CASHIER_V8326.md 第 15 节）：
 //   · 门票这一行选中按 →（或敲 /改票种）：门票按两档以上算时先问「降一档 / 改票种」，降一档写原因就降；
-//     后台打开「门票降档每次都要授权」，或这位客人已经降过档，值班经理以下的先请经理当场授权；
+//     后台打开「门票降档每次都要授权」，或这位客人已经降过档，值班经理以下的先请经理当场授权（店主 2026-12-04「免票和降档也放开」，
+//     8.3.46 起 TICKET_AUTH_ENABLED 关着，一律写原因就降）；
 //   · 结账前能撤销最近降的那一档（操作记录里点「撤销」，降的人自己或有更正权限的人），要写原因；
 //   · 降、撤都带操作编号，没收到结果的照前台的「结果待确认」处理（页面上的 DeskPending）。
 // 8.3.32（I16）门票打折 / 赠送 / 改价 / 恢复原价也在这一问里，要写原因；店主 2026-12-04 CQ7：下限不按岗位设，8.3.45 起写原因就打、不用当场授权；
@@ -9,7 +10,7 @@
 import { useEffect, useState } from 'react';
 import { ticketPrice, ticketTierLabel } from '@shared/checkout';
 import type { FrontdeskOpLookup, VisitDetail } from '@shared/frontdesk';
-import type { TicketDowngradeGrantRequest } from '@shared/grants';
+import { TICKET_AUTH_ENABLED, type TicketDowngradeGrantRequest } from '@shared/grants';
 import { discountedAmount, rateLabel } from '@shared/line-discount';
 import { formatYuan, parseYuan } from '@shared/money';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
@@ -203,7 +204,8 @@ export function useTicketDowngrade(o: {
     if (reason.length < 2) return toast({ tone: 'error', title: '原因写清楚一点', body: '至少 2 个字' });
     const delta = (t.segmentsDelta ?? 0) - 1;
     const d: Draft = { visitId: x.id, tagCode: x.tag.code, from: t.segments, delta, reason: reason.slice(0, 100), saved: t.amount - lower };
-    if ((alwaysAuth || delta < -1) && !can('auth.discount')) return setDraft(d);
+    // 店主 2026-12-04「免票和降档也放开」：8.3.46 起（TICKET_AUTH_ENABLED 关着）写原因就降
+    if (TICKET_AUTH_ENABLED && (alwaysAuth || delta < -1) && !can('auth.discount')) return setDraft(d);
     await submit(d, null);
   };
 

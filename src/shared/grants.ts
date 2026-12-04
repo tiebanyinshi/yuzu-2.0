@@ -66,6 +66,12 @@ export const AUTH_PIN_LENGTH = 6;
  * 已有的照旧能收回、解绑。库里的授权密码摘要、权限卡芯片号不动，以后要用改回 true。
  */
 export const QUICK_AUTH_ENABLED = false as boolean;
+/**
+ * 门票改便宜的票种、免票（R1.2）与门票一键降档（8.3.31 D2）要不要当场授权：店主 2026-12-04「免票和降档也放开」，8.3.46 起关
+ * （docs/CASHIER_V8326.md 第 35 节）。关着时接待选免票、在店改便宜的票种或免票、结账时补选免票、降档（降过的再降也一样）都直接办，
+ * 这两项授权（ticket_discount、ticket_downgrade）不再签发；后台「门票一键降档每次都要经理授权」不起作用、不显示。以后要用改回 true。
+ */
+export const TICKET_AUTH_ENABLED = false as boolean;
 /** 授权人怎么证明是自己：刷权限卡 / 点选 + 6 位授权密码 / 手机号 + 登录密码（不带 mode 的旧请求按 password） */
 export type AuthorizeCredentials = { mode: 'card'; cardUid: string } | { mode: 'pin'; staffId: number; pin: string } | { mode: 'password'; username: string; password: string };
 /** 授权弹窗里点选的授权人（GET /api/auth/approvers?purpose=）：本店在职、岗位能授权这项的人；不能由本人授权的用途不列本人 */

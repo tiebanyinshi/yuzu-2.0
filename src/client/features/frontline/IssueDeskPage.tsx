@@ -29,7 +29,16 @@ import {
   type VisitDetail,
 } from '@shared/frontdesk';
 import { cardProblem, INCIDENT_KIND_LABELS, type IncidentTodoList, type MemberRisk } from '@shared/frontdesk-risk';
-import type { CheckinRiskGrant, CheckinRiskGrantRequest, TicketGrant, TicketGrantItem, TicketGrantRequest, VipGrant, VipGrantTag } from '@shared/grants';
+import {
+  TICKET_AUTH_ENABLED,
+  type CheckinRiskGrant,
+  type CheckinRiskGrantRequest,
+  type TicketGrant,
+  type TicketGrantItem,
+  type TicketGrantRequest,
+  type VipGrant,
+  type VipGrantTag,
+} from '@shared/grants';
 import type { MemberGradeBadge } from '@shared/membership';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
@@ -364,12 +373,16 @@ export function IssueDeskPage() {
       const v = await kit.askFor({
         title: '票种',
         prompt: `手牌 ${code}：选票种`,
-        options: types.map((t) => ({ label: t.name, sub: isFreeTicket(t) ? '免票 · 发牌时要经理授权' : `12 小时 ${formatYuan(t.price12h)} · 24 小时 ${formatYuan(t.price24h)}`, value: String(t.id) })),
+        options: types.map((t) => ({
+          label: t.name,
+          sub: isFreeTicket(t) ? (TICKET_AUTH_ENABLED ? '免票 · 发牌时要经理授权' : '免票') : `12 小时 ${formatYuan(t.price12h)} · 24 小时 ${formatYuan(t.price24h)}`,
+          value: String(t.id),
+        })),
       });
       const t = types.find((x) => String(x.id) === v);
       if (!t) return;
       setTicketOf({ ...ticketOf, [code]: t.id });
-      toast({ tone: 'success', title: `手牌 ${code} 票种「${t.name}」`, body: isFreeTicket(t) ? '免票：发牌时要值班经理及以上当场授权' : undefined });
+      toast({ tone: 'success', title: `手牌 ${code} 票种「${t.name}」`, body: TICKET_AUTH_ENABLED && isFreeTicket(t) ? '免票：发牌时要值班经理及以上当场授权' : undefined });
     }
   };
   /** F4 会员：这一单的某张牌记会员（多张先问哪张）；敲手机尾号、手机号、姓名或会员号查 */
@@ -650,8 +663,9 @@ export function IssueDeskPage() {
       else if (pick === 'normal') vipToNormal(needs.map((x) => x.code));
       return;
     }
-    // 免票（柚子的规矩）：选了免票的牌，同一次接待请值班经理及以上授权一次，要写原因
-    const freeItems: TicketGrantItem[] = allCodes.flatMap((code) => {
+    // 免票（柚子的规矩）：选了免票的牌，同一次接待请值班经理及以上授权一次，要写原因。
+    // 店主 2026-12-04「免票和降档也放开」：8.3.46 起（TICKET_AUTH_ENABLED 关着）不用授权
+    const freeItems: TicketGrantItem[] = (TICKET_AUTH_ENABLED ? allCodes : []).flatMap((code) => {
       const t = (ticketTypes.data ?? []).find((x) => x.id === (ticketOf[code] ?? defaultTicket));
       return t && isFreeTicket(t) ? [{ tagCode: code, ticketTypeId: t.id }] : [];
     });

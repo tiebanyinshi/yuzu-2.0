@@ -34,6 +34,7 @@ import {
   type CheckoutSummary,
   type CouponPlatform,
 } from '@shared/checkout';
+import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { rateText } from '@shared/benefits';
 import { COUPON_ISSUE_KIND_LABELS, formatStoreCouponCode, type CouponIssueKind } from '@shared/coupons';
 import { describeHours, PAYMENT_METHODS } from '@shared/labels';
@@ -823,16 +824,19 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     // 钟房（v0.7.1，账单之后、会员之前加锁）：还没结束的钟单一起收尾，在钟上的按结账时刻下钟
     const endedSessions = await settleSessionsAtCheckout(tx, deps, ids, ctx.actor, at);
 
-    // 补选票种（来访已锁）；免票要当场授权，请先在手牌详情里改票种并授权
+    const freePicks: { visitId: number; type: { id: number; name: string } }[] = [];
+    // 补选票种（来访已锁）；免票要当场授权，请先在手牌详情里改票种并授权（8.3.46 起 TICKET_AUTH_ENABLED 关着，补选免票也直接选）
     for (const t of input.tickets) {
       const [cur] = await tx<{ ticketTypeId: number | null }[]>`SELECT ticket_type_id FROM visits WHERE id = ${t.visitId}`;
       if (cur!.ticketTypeId === t.ticketTypeId) continue;
       if (cur!.ticketTypeId !== null) throw conflict('TICKET_CHANGED', '这位客人的票种刚刚已选定，请刷新后重新核对');
       const type = (await resolveTicketType(tx, t.ticketTypeId))!;
-      if (isFreeTicket(type)) {
+      if (TICKET_AUTH_ENABLED && isFreeTicket(type)) {
         throw unprocessable('TICKET_AUTH_REQUIRED', `「${type.name}」是免票，需要当场授权：请先在手牌详情里改票种并请值班经理授权，再结账`);
       }
       await applyVisitTicket(tx, t.visitId, null, type, ctx.actor.id, at);
+      // 8.3.46：结账时补选免票照样记一条改票种，进日结异常与每日敏感操作汇总
+      if (isFreeTicket(type)) freePicks.push({ visitId: t.visitId, type });
     }
     const rows = await loadVisitRows(tx, ids);
     const missing = rows.filter((r) => r.ticketTypeId === null);
@@ -842,6 +846,18 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       });
     }
     const date = await businessDate(tx, deps, at);
+    for (const p of freePicks) {
+      const row = rows.find((r) => r.id === p.visitId);
+      await writeAudit(tx, {
+        staffId: ctx.actor.id,
+        action: 'frontdesk_ticket',
+        targetType: 'visit',
+        targetId: p.visitId,
+        detail: { visitNo: row?.visitNo, from: null, to: p.type.id, name: p.type.name, cut: true, atCheckout: true },
+        ip: ctx.ip,
+        businessDate: date,
+      });
+    }
     // 浴票延迟（v0.7.25 续）：会员此刻的档阶多给几分钟不跳档（只读、不加锁；会员一行仍在下面的会员折扣里按 id 升序锁）
     const extensions = await memberTicketExtensions(
       tx,
