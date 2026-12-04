@@ -63,7 +63,7 @@ const walletCap = (m: PayMember) => Math.min(m.principalBalance + m.bonusBalance
 
 /** 能「补齐到应收」的一笔：金额能改（券、扫码到账、验过的券、优惠的金额不能随手改），补完以后大于 0 */
 const fillable = (r: PayRow, cents: number | null, remaining: number | null) =>
-  remaining !== null && remaining !== 0 && !['store_coupon', 'discount', 'company'].includes(r.method) && !r.payTx && !r.verification && (cents ?? 0) + remaining > 0;
+  remaining !== null && remaining !== 0 && !['store_coupon', 'discount', 'company'].includes(r.method) && !r.payTx && !r.verification && !r.holdId && (cents ?? 0) + remaining > 0;
 
 export interface PayRow {
   id: number;
@@ -96,6 +96,8 @@ export interface PayRow {
   verification: VerificationView | null;
   /** 优惠 / 免单（8.3.30 I17）：结账前记好的整单调整（记的时候已经授权）；有了以后金额锁定、不再要授权 */
   adjustmentId?: number | null;
+  /** 团购券（8.3.34 I19）：收款前登记在账单上的那一张；平台、券码、项目、金额都锁定（抵多少由服务端按此刻的账单算） */
+  holdId?: number | null;
 }
 
 let paySeq = 1;
@@ -133,7 +135,7 @@ export interface CouponSource {
 /** 提交给服务端的一笔收款 */
 export type PaymentBody =
   | { method: 'wallet'; memberId: number; amount: number; expectedSplit: { principal: number; bonus: number } }
-  | { method: 'coupon'; platform: CouponPlatform; code: string; dealName: string; amount: number; verificationId?: number }
+  | { method: 'coupon'; platform: CouponPlatform; code: string; dealName: string; amount: number; verificationId?: number; holdId?: number }
   | { method: 'discount'; amount: number; grantId: string }
   | { method: 'discount'; amount: number; adjustmentId: number }
   | { method: 'store_coupon'; code: string; amount: number }
@@ -336,6 +338,7 @@ export function usePayRows(opts: {
         return { method: 'wallet' as const, memberId: r.member!.id, amount, expectedSplit: s && s.ok ? { principal: s.principal, bonus: s.bonus } : { principal: amount, bonus: 0 } };
       }
       if (r.method === 'coupon') {
+        if (r.holdId) return { method: 'coupon' as const, platform: r.platform, code: r.code, dealName: r.dealName, amount, holdId: r.holdId };
         if (r.verification)
           return { method: 'coupon' as const, platform: r.verification.platform, code: r.verification.code, dealName: r.verification.dealName, amount, verificationId: r.verification.id };
         return { method: 'coupon' as const, platform: r.platform, code: normalizeCouponCode(r.code), dealName: r.dealName.trim(), amount };
@@ -612,7 +615,7 @@ export function PayRowEditor({
             value={row.amount}
             onChange={(e) => onChange({ amount: e.target.value })}
             // 券抵扣的金额由服务端按此刻的明细算好，不能改；扫码到账、验过券的金额也不能改
-            disabled={locked || row.method === 'store_coupon' || !!row.payTx || !!row.verification || !!row.adjustmentId}
+            disabled={locked || row.method === 'store_coupon' || !!row.payTx || !!row.verification || !!row.adjustmentId || !!row.holdId}
             aria-label={`${CHECKOUT_METHOD_LABELS[row.method]}金额`}
             className="h-10"
           />
@@ -658,7 +661,7 @@ export function PayRowEditor({
               fullWidth={false}
               value={row.platform}
               onChange={(e) => onChange({ platform: e.target.value as CouponPlatform })}
-              disabled={locked || !!row.verification}
+              disabled={locked || !!row.verification || !!row.holdId}
               className="h-10 w-[120px]"
               aria-label="团购平台"
             >
@@ -674,13 +677,15 @@ export function PayRowEditor({
               onChange={(e) => onChange({ code: e.target.value.toUpperCase() })}
               onBlur={() => onChange({ code: normalizeCouponCode(row.code) })}
               placeholder="完整券码"
-              disabled={locked || !!row.verification}
+              disabled={locked || !!row.verification || !!row.holdId}
               className="num h-10 min-w-0 flex-1 basis-40 font-semibold tracking-wide"
               aria-label="完整券码"
               data-testid="coupon-code"
             />
             {/* 平台验券（8.0.21）：美团、抖音验券即核销；没配置时不显示，照旧手输 */}
-            {row.verification ? (
+            {row.holdId ? (
+              <Badge tone="pine">已登记</Badge>
+            ) : row.verification ? (
               <span className="flex items-center gap-1" data-testid="voucher-attached">
                 <Badge tone="pine">已验券</Badge>
                 {!locked && (
@@ -709,7 +714,8 @@ export function PayRowEditor({
           type="button"
           aria-label="移除这笔收款"
           onClick={onRemove}
-          disabled={locked}
+          disabled={locked || !!row.holdId}
+          title={row.holdId ? '登记在账单上的团购券，要不用先在账单上撤掉它' : undefined}
           className="tap relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-clay-soft hover:text-clay disabled:opacity-40"
         >
           <Trash2 className="size-4" />
@@ -722,7 +728,7 @@ export function PayRowEditor({
           onChange={(e) => onChange({ dealName: e.target.value })}
           placeholder="团购项目（选填，例如「不含餐 12 小时」）"
           maxLength={48}
-          disabled={locked || !!row.verification}
+          disabled={locked || !!row.verification || !!row.holdId}
           className="mt-2 h-9 text-[13px]"
           aria-label="团购项目"
         />

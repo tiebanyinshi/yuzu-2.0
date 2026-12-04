@@ -412,7 +412,7 @@ export function CashierDeskReceipt({
               )}
               {!paying &&
                 activeCoupons.map((c) => (
-                  <div key={c.code} className="flex justify-between gap-2">
+                  <div key={c.holdId} className="flex justify-between gap-2">
                     <dt className="text-ink-3">团购券 · {COUPON_PLATFORM_LABELS[c.platform]}</dt>
                     <dd>
                       <Money cents={-c.amount} signed />

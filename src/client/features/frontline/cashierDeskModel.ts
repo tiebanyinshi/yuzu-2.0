@@ -281,7 +281,21 @@ export function swipePausedText(s: { ask: Ask | null; paying: boolean; lineOp: b
 
 /** 问的是几张手牌（ask.swipe = option）时，滴到的牌对上哪一项（选项的 label 是牌号） */
 export const swipeOption = (ask: Ask, code: string) => ask.options?.find((o) => o.label === code) ?? null;
-export type StagedCoupon = { platform: CouponPlatform; code: string; dealName: string; amount: number };
+/** 登记在账单上的团购券（8.3.34 I19，cashierDeskGroupBuy.tsx）：amount 是此刻抵的（服务端按账单算），problem 有值的要先撤掉才能结账 */
+export type StagedCoupon = {
+  holdId: number;
+  visitId: number;
+  tagCode: string;
+  platform: CouponPlatform;
+  code: string;
+  dealName: string;
+  amount: number;
+  faceCents: number;
+  coverText: string;
+  problem: string | null;
+  /** 在平台验过券、核销了的 */
+  verified: boolean;
+};
 /** 整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
 /** 整单调整（8.3.30 I17）：服务端记好的那一条（记的时候已授权），收款时自动带成一笔优惠 */
 export type StagedReduce = { key: string; amount: number; reason: string; adjustmentId: number; approverName: string };

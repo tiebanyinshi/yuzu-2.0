@@ -330,6 +330,15 @@ export interface CheckoutPreview {
    */
   billAdjustments?: BillAdjustmentView[];
   /**
+   * 收款前登记着的团购券（8.3.34 I19，@shared/group-buy）：每张此刻抵多少；结账时要一张不落地带上（holdId、金额一致）。
+   * 它抵的门票、项目已经不在会员折扣、券、次卡的明细里。升级前的服务端没有这一项（按空）
+   */
+  groupBuys?: import('./group-buy').GroupBuyHoldView[];
+  /** 登记的团购券一共抵多少 */
+  groupBuyAmount?: number;
+  /** 整单打折、减免的基数：应收 − 单项打折 − 团购券抵掉的（团购券抵过的不再打折、减免） */
+  discountBase?: number;
+  /**
    * 这几张手牌上押着的押金（8.2.1）：结账时一起退掉（会员储值扣的退回原卡，其余按原方式退）；
    * 页面按现金类押金先填好同样方式的收款（抵扣），members 的余额已经算上了储值押金退回的钱
    */

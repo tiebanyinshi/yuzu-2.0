@@ -1,13 +1,15 @@
 // 收银台「操作记录」补齐（8.3.27，店主 2026-12-03《发卡台与收银台优化 PRD》I03；docs/CASHIER_V8326.md 第 7 节）：
 // 原来手牌的经办记录只有开牌、换牌、挂账、作废、打折、押金、改票种、结账与反结账、异常处置、改类别，
 // 这里补上：这张手牌结账单的退款单（开、作废）、收银申请（退款 / 反结账的申请与处理结果）、锁牌外出与解锁、结账锁单与解锁。
-// 只读：都从原表现查（退款单、收银申请、锁牌记录、审计），不另存。8.3.30 加整单调整（visit_bill_adjustments，能撤的带 undo）；8.3.31 加门票降档（visit_ticket_adjustments）；8.3.32 加门票打折 / 赠送 / 改价（同一张表，能撤的带 undo）。
+// 只读：都从原表现查（退款单、收银申请、锁牌记录、审计），不另存。8.3.30 加整单调整（visit_bill_adjustments，能撤的带 undo）；8.3.31 加门票降档（visit_ticket_adjustments）；8.3.32 加门票打折 / 赠送 / 改价（同一张表，能撤的带 undo）；8.3.34 加团购券收款前登记与撤掉（visit_group_buys）。
 
 import { AWAY_LOCK_REASON } from '@shared/away-lock';
 import { CASHIER_REQUEST_KIND_LABELS, CASHIER_REQUEST_STATUS_LABELS, type CashierRequestKind, type CashierRequestStatus } from '@shared/cashier-v8230';
 import { minuteOfDay } from '@shared/business-date';
 import type { VisitHistoryEvent } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
+import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
+import { groupBuyCoverText } from '@shared/group-buy';
 import type { Db } from '../../db';
 
 /** 门店时区里的「时:分」 */
@@ -227,6 +229,33 @@ export async function extraHistory(db: Db, visitId: number, billId: number, time
       undo: { target: 'ticket_discount', id: Number(d.id), operatorId: Number(d.operatorId), revocable: why === '', why },
     });
     if (d.revokedAt) out.push({ at: d.revokedAt, kind: 'adjust', text: `门票恢复原价（${d.revokeReason}）`, operatorName: d.revokedByName ?? '' });
+  }
+  // 8.3.34 团购券收款前登记、撤掉（撤掉在收银台账单上的那一行点，这里只记）
+  const holds = await db<
+    {
+      platform: CouponPlatform;
+      code: string;
+      dealName: string;
+      faceCents: number;
+      coverTicket: boolean;
+      lineIds: string[] | null;
+      verified: boolean;
+      createdAt: string;
+      createdByName: string;
+      removedAt: string | null;
+      removedByName: string | null;
+      removeReason: string | null;
+    }[]
+  >`
+    SELECT h.platform, h.code, h.deal_name, h.face_cents, h.cover_ticket, h.line_ids, h.verification_id IS NOT NULL AS verified, h.created_at,
+           c.display_name AS created_by_name, h.removed_at, r.display_name AS removed_by_name, h.remove_reason
+    FROM visit_group_buys h JOIN staff c ON c.id = h.created_by LEFT JOIN staff r ON r.id = h.removed_by
+    WHERE h.visit_id = ${visitId} ORDER BY h.id`;
+  for (const h of holds) {
+    const what = `${COUPON_PLATFORM_LABELS[h.platform]}团购券 尾号 ${h.code.slice(-4)}${h.dealName ? ` · ${h.dealName}` : ''}`;
+    const cover = groupBuyCoverText({ coverTicket: h.coverTicket, lineIds: h.lineIds?.map(Number) ?? null });
+    out.push({ at: h.createdAt, kind: 'adjust', text: `登记${what}（面值 ${formatYuan(Number(h.faceCents))}，${cover}${h.verified ? '，已验券核销' : ''}）`, operatorName: h.createdByName });
+    if (h.removedAt) out.push({ at: h.removedAt, kind: 'adjust', text: `撤掉${what}（${h.removeReason}）`, operatorName: h.removedByName ?? '' });
   }
   return out;
 }

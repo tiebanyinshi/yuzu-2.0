@@ -147,6 +147,9 @@ export type AuditAction =
   | 'frontdesk_ticket_downgrade_revoke'
   | 'frontdesk_ticket_discount'
   | 'frontdesk_ticket_discount_revoke'
+  // 8.3.34 团购券收款前登记、撤掉
+  | 'frontdesk_group_buy_hold'
+  | 'frontdesk_group_buy_hold_remove'
   // 8.2.30 收银申请：提交、处理（批准 / 驳回 / 失效 / 撤回）
   | 'cashier_request_submit'
   | 'cashier_request_decide'

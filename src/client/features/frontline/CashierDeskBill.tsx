@@ -107,7 +107,7 @@ export function CashierDeskBill({
   perkCoupon,
   setPerk,
   activeCoupons,
-  setCoupons,
+  removeCoupon,
   heldDeposits,
   refundOp,
   refundDeposit,
@@ -188,7 +188,8 @@ export function CashierDeskBill({
   perkCoupon: CheckoutCouponOption | null;
   setPerk: (x: null | { key: string; code: string }) => void;
   activeCoupons: StagedCoupon[];
-  setCoupons: (x: { key: string; list: StagedCoupon[] }) => void;
+  /** 撤掉登记在账单上的团购券（8.3.34，写原因） */
+  removeCoupon: (c: StagedCoupon) => void;
   heldDeposits: TagDeposit[];
   refundOp: ReturnType<typeof useFrontdeskOp<VisitDetail>>;
   refundDeposit: (x: VisitDetail, d: TagDeposit) => Promise<void>;
@@ -718,14 +719,18 @@ export function CashierDeskBill({
                 </div>
               )}
               {activeCoupons.map((c) => (
-                <div key={c.code} className="mt-1 flex items-center gap-3 text-[13.5px]">
+                <div key={c.holdId} className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid={`group-buy-${c.holdId}`}>
                   <span className="min-w-0 flex-1 truncate">
                     <span className="font-semibold">团购券</span> · {COUPON_PLATFORM_LABELS[c.platform]} 尾号 {c.code.slice(-4)}
-                    {c.dealName ? ` · ${c.dealName}` : ''} <span className="text-[12px] text-ink-3">收款时自动带上</span>
+                    {c.dealName ? ` · ${c.dealName}` : ''} · {c.coverText}
+                    {activeCoupons.some((y) => y.visitId !== c.visitId) ? ` · 手牌 ${c.tagCode}` : ''}{' '}
+                    <span className={c.problem ? 'text-[12px] text-clay' : 'text-[12px] text-ink-3'}>
+                      {c.problem ?? (c.amount < c.faceCents ? `面值 ${formatYuan(c.faceCents)}，多的不找零` : '收款时自动带上')}
+                    </span>
                   </span>
                   <Money cents={-c.amount} signed className="font-semibold" />
-                  <Button variant="secondary" size="sm" disabled={paying} onClick={() => setCoupons({ key: teamKey, list: activeCoupons.filter((y) => y.code !== c.code) })}>
-                    撤销
+                  <Button variant="secondary" size="sm" disabled={paying} onClick={() => removeCoupon(c)}>
+                    撤掉
                   </Button>
                 </div>
               ))}

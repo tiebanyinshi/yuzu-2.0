@@ -158,7 +158,7 @@ export async function activeAdjustmentsOf(db: Db, visitIds: number[]): Promise<B
 export async function takeAdjustment(
   tx: Tx,
   a: { visitIds: number[]; adjustmentId: number | null; amount: number | null },
-): Promise<{ adjustmentId: number; approverId: number; approverName: string; reason: string; grantId: string } | null> {
+): Promise<{ adjustmentId: number; approverId: number; approverName: string; reason: string; grantId: string; rateBp: number | null; base: number } | null> {
   const ids = sortedVisitIds(a.visitIds);
   const rows = await tx<(Row & { approverName: string })[]>`
     SELECT a.*, p.display_name AS approver_name FROM visit_bill_adjustments a JOIN staff p ON p.id = a.approved_by
@@ -175,7 +175,15 @@ export async function takeAdjustment(
     throw conflict('ADJUSTMENT_SCOPE', '整单调整是按另外几张手牌一起记的，这次结的不一样；请先撤销它，按这次要结的重新记');
   }
   if (Number(used.amountCents) !== a.amount) throw conflict('ADJUSTMENT_SCOPE', `整单调整是 ${formatYuan(Number(used.amountCents))}，与这次收款的优惠不一致，请刷新后重新核对`);
-  return { adjustmentId: Number(used.id), approverId: Number(used.approvedBy), approverName: used.approverName, reason: used.reason, grantId: used.grantId };
+  return {
+    adjustmentId: Number(used.id),
+    approverId: Number(used.approvedBy),
+    approverName: used.approverName,
+    reason: used.reason,
+    grantId: used.grantId,
+    rateBp: used.rateBp === null ? null : Number(used.rateBp),
+    base: Number(used.baseCents),
+  };
 }
 
 export async function markAdjustmentApplied(tx: Tx, adjustmentId: number, checkoutId: number): Promise<void> {

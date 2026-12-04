@@ -513,6 +513,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '811_ticket_line_discount_validate.sql',
   '812_wecom_daily_sensitive.sql',
   '813_wecom_daily_sensitive_validate.sql',
+  '814_group_buy_holds.sql',
+  '815_group_buy_holds_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

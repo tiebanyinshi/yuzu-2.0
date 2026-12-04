@@ -54,7 +54,7 @@ export function VerifyButton({ platform, code, disabled, onVerified }: { platfor
       <Button size="sm" variant="secondary" icon={<BadgeCheck className="size-3.5" />} disabled={disabled} onClick={() => setOpen(true)} data-testid="voucher-verify">
         验券
       </Button>
-      <VerifyDialog
+      <VoucherVerifyDialog
         open={open}
         onClose={() => setOpen(false)}
         platform={platform}
@@ -96,7 +96,19 @@ function loadPending(): PendingVerify | null {
   }
 }
 
-function VerifyDialog({ open, onClose, platform, code, onVerified }: { open: boolean; onClose: () => void; platform: VoucherPlatform; code: string; onVerified: (v: VerificationView) => void }) {
+export function VoucherVerifyDialog({
+  open,
+  onClose,
+  platform,
+  code,
+  onVerified,
+}: {
+  open: boolean;
+  onClose: () => void;
+  platform: VoucherPlatform;
+  code: string;
+  onVerified: (v: VerificationView) => void;
+}) {
   const qc = useQueryClient();
   const [preview, setPreview] = useState<VoucherPreview | null>(null);
   const [busy, setBusy] = useState(false);

@@ -74,8 +74,8 @@ export function walletLeftOf(members: readonly PayMember[] | null | undefined, r
 }
 
 /**
- * 收款开始时自动带上的几笔（从 CashierDeskPage 搬来，做法不变）：整单减免（优惠 / 免单，要授权）、记下的券、团购券、
- * 预付的渠道订单、现金类押金抵扣（后两样和柚子结账弹窗里的做法一样）。每笔不超过还差的
+ * 收款开始时自动带上的几笔（从 CashierDeskPage 搬来）：登记在账单上的团购券（8.3.34 起排第一、整笔带）、整单减免（优惠 / 免单，要授权）、
+ * 记下的券、预付的渠道订单、现金类押金抵扣（后两样和柚子结账弹窗里的做法一样）。渠道订单、押金每笔不超过还差的
  */
 export function seedPresets(
   p: Pick<CheckoutPreview, 'otaPrepaid'> & { deposits?: TagDeposit[] },
@@ -90,13 +90,10 @@ export function seedPresets(
     out.push([method, amount, patch]);
     left -= amount;
   };
+  // 登记在账单上的团购券（8.3.34 I19）先带上、按服务端算好的抵扣整笔带（不截断，金额对不上结账会拒）；整单调整的基数已经扣掉了它们
+  for (const c of coupons) if (c.amount > 0) take('coupon', c.amount, { platform: c.platform, code: c.code, dealName: c.dealName, holdId: c.holdId });
   if (reduce) take('discount', reduce.amount, { reason: reduce.reason, adjustmentId: reduce.adjustmentId });
   if (perkCoupon && !reduce) take('store_coupon', perkCoupon.amount, { coupon: perkCoupon });
-  for (const c of coupons) {
-    const amount = Math.min(c.amount, left);
-    if (amount <= 0) break;
-    take('coupon', amount, { platform: c.platform, code: c.code, dealName: c.dealName });
-  }
   for (const h of p.otaPrepaid ?? []) {
     const amount = Math.min(h.amountCents, left);
     if (amount <= 0) break;
