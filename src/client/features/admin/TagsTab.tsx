@@ -12,6 +12,12 @@ import {
   TAG_ZONES,
   ZONE_LABELS,
   ZONES,
+  CABINET_PARITIES,
+  CABINET_PARITY_LABELS,
+  CABINET_TIER_LABELS,
+  CABINET_TIERS,
+  type CabinetParity,
+  type CabinetTier,
   type FrontdeskRules,
   type HandTag,
   type TagKind,
@@ -40,7 +46,7 @@ import { BuyCodesCard } from './BuyCodesCard';
 import { CashierRulesCard } from './CashierRulesCard';
 import { GuestRulesCard } from './GuestRulesCard';
 
-type AdminTag = HandTag & { inUse: boolean; lockedByName: string | null; lockedAt: string | null; cardUid: string | null };
+type AdminTag = HandTag & { cabinetTier: CabinetTier | null; inUse: boolean; lockedByName: string | null; lockedAt: string | null; cardUid: string | null };
 
 const LEVELS = Array.from({ length: MAX_VIP_LEVEL }, (_, i) => i + 1);
 
@@ -554,6 +560,8 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
   const [grace, setGrace] = useState('0');
   /** 超时加收：每超 1 小时多少（元，8.1.17 BW-1）；0 = 不算价 */
   const [hourly, setHourly] = useState('0');
+  /** 上下柜提示（8.3.36 I10）：没设上柜 / 下柜的牌按单双号提示 */
+  const [parity, setParity] = useState<CabinetParity>('none');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -562,6 +570,7 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
     setFee(yuan(rules.lostTagFeeCents));
     setGrace(String(rules.overtimeGraceMinutes ?? 0));
     setHourly(yuan(rules.overtimeSurchargeHourlyCents ?? 0));
+    setParity(rules.cabinetParity ?? 'none');
   }, [rules]);
 
   const n = Number(minutes);
@@ -588,6 +597,7 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
         lostTagFeeCents: feeCents,
         overtimeGraceMinutes: g,
         overtimeSurchargeHourlyCents: hourlyCents,
+        cabinetParity: parity,
       });
       onSaved();
     } catch (e) {
@@ -627,6 +637,22 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
         >
           <MoneyInput value={hourly} onChange={(e) => setHourly(e.target.value)} aria-label="超时加收每小时" data-testid="rules-overtime-hourly" />
         </Field>
+        <Field
+          label={
+            <span className="flex items-center gap-1.5">
+              上下柜提示 <PendingBadge title="8.3.36 I10：默认不提示；单双号对应哪层以门店柜子为准，待确认（PENDING_DECISIONS CQ11）" />
+            </span>
+          }
+          hint="发卡台柜况上给没单独设上柜 / 下柜的牌按牌号末位单双号标出上柜、下柜，只做提示，发牌不按它自动分；单张牌在下面「手牌」里点开设"
+        >
+          <Select value={parity} onChange={(e) => setParity(e.target.value as CabinetParity)} aria-label="上下柜提示" data-testid="rules-cabinet-parity">
+            {CABINET_PARITIES.map((p) => (
+              <option key={p} value={p}>
+                {CABINET_PARITY_LABELS[p]}
+              </option>
+            ))}
+          </Select>
+        </Field>
       </div>
 
       {/* VIP 柜（8.0.4 起归「会员权益」，docs/MEMBERSHIP_V804.md 第 2 节）：原来这里的当场授权开关搬过去了，这里只留跳转 */}
@@ -663,11 +689,13 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
   const [vipLevel, setVipLevel] = useState(tag.vipLevel ?? 1);
   const [active, setActive] = useState(tag.active);
   const [code, setCode] = useState(tag.code);
+  const [tier, setTier] = useState<CabinetTier | null>(tag.cabinetTier);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const codeOk = TAG_CODE_PATTERN.test(code.trim().toUpperCase());
-  const changed = legacy || code.trim().toUpperCase() !== tag.code || zone !== tag.zone || active !== tag.active || kind !== tag.kind || (kind === 'vip' && vipLevel !== tag.vipLevel);
+  const changed =
+    legacy || code.trim().toUpperCase() !== tag.code || zone !== tag.zone || active !== tag.active || kind !== tag.kind || (kind === 'vip' && vipLevel !== tag.vipLevel) || tier !== tag.cabinetTier;
   const run = async (fn: () => Promise<unknown>, message: string) => {
     setBusy(true);
     setError(null);
@@ -707,7 +735,7 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
             data-testid="tag-save"
             onClick={() =>
               run(
-                () => api.put(`/api/frontdesk/tags/${tag.id}`, { code: code.trim().toUpperCase(), zone, active, kind, vipLevel: kind === 'vip' ? vipLevel : null }),
+                () => api.put(`/api/frontdesk/tags/${tag.id}`, { code: code.trim().toUpperCase(), zone, active, kind, vipLevel: kind === 'vip' ? vipLevel : null, cabinetTier: tier }),
                 `${code.trim().toUpperCase()} 已更新`,
               )
             }
@@ -749,6 +777,13 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
               </Select>
             )}
           </div>
+        </Field>
+        <Field label="上柜 / 下柜" hint="发卡台柜况上标出来，只做提示；不设的按「前台规则」里的单双号提示（那里选了「不提示」就不标）">
+          <Segmented
+            value={tier ?? 'none'}
+            onChange={(v) => setTier(v === 'none' ? null : v)}
+            options={[{ value: 'none' as const, label: '不设' }, ...CABINET_TIERS.map((t) => ({ value: t, label: CABINET_TIER_LABELS[t] }))]}
+          />
         </Field>
         <Field label="启用">
           <Segmented

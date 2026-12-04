@@ -9,6 +9,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { FrontlineLinks } from './FrontlineNav';
+import { FrontdeskTabs } from './FrontdeskTabs';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { areaLabel, areaStatuses } from '@shared/desk-areas';
 import type { CashierMemberHit } from '@shared/cashier-member';
@@ -1083,6 +1084,7 @@ export function IssueDeskPage() {
     <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="issue-desk">
       <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-6 py-2.5">
         <h1 className="text-[16px] font-bold">发卡台</h1>
+        <FrontdeskTabs current="issue" />
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>

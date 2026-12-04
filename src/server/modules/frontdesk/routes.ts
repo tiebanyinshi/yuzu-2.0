@@ -6,7 +6,7 @@ import { can } from '@shared/permissions';
 import { guard, guardAny } from '../../auth/guard';
 import { MAX_OVERTIME_HOURLY_CENTS, VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import { readSnapshot, type Tx } from '../../db';
-import { BUY_CODE_PATTERN, MAX_BATCH_VISITS, MAX_BUY_CODES, type BuyCode } from '@shared/frontdesk';
+import { BUY_CODE_PATTERN, CABINET_PARITIES, MAX_BATCH_VISITS, MAX_BUY_CODES, type BuyCode } from '@shared/frontdesk';
 import { INVOICE_QR_BASE_URL, INVOICE_QR_BASE_URL_MAX } from '@shared/sales-invoices';
 import { getVisitsBatch } from './visits-batch';
 import { HKD_RATE_MAX_PPM, HKD_RATE_MIN_PPM } from '@shared/cashier-v8230';
@@ -137,6 +137,8 @@ const RulesInput = z.object({
     .max(INVOICE_QR_BASE_URL_MAX, `对外地址最多 ${INVOICE_QR_BASE_URL_MAX} 个字符`)
     .refine((s) => s === '' || INVOICE_QR_BASE_URL.test(s), '对外地址要以 http:// 或 https:// 开头，不带问号、井号，例如 https://yuzu.example.com')
     .transform((s) => s.replace(/\/+$/, '')),
+  // 8.3.36 I10：没设上柜 / 下柜的手牌按单双号提示（none 不提示）
+  cabinetParity: z.enum(CABINET_PARITIES, '请选上下柜的提示规则'),
 });
 
 /** 买角的代号对到的项目要在售、有这一档价格（保存时核对；之后项目停用了，收银台敲到时照挂账的规矩拒绝） */
