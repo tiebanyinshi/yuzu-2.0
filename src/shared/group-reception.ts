@@ -149,3 +149,68 @@ export function signatureTerms(b: Pick<GroupBookingSummary, 'bookingNo' | 'teamN
   ];
   return lines.join('\n');
 }
+
+/**
+ * 团队成员先离场的分账（8.3.39 I09，docs/CASHIER_V8326.md 第 31 节）：这张手牌此刻的账单哪些由主手牌付、哪些自付。
+ * 全部挂主的都由主手牌付；主手牌自己的都算主手牌的。金额都是单项打折以后的（分）；团购券、整单调整在最后一起结账时照常算
+ */
+export interface TeamSplitLine {
+  /** 账单明细编号；门票（按此刻计的那一张）为 null */
+  lineId: number | null;
+  name: string;
+  /** 折后金额 */
+  amount: number;
+  payer: 'master' | 'self';
+}
+
+export interface TeamSplitMember {
+  visitId: number;
+  tagCode: string;
+  guestLabel: string;
+  master: boolean;
+  /** 先离场了（还在团里等最后一起结账） */
+  left: boolean;
+}
+
+export interface TeamSplit {
+  visitId: number;
+  tagCode: string;
+  groupId: number;
+  bookingNo: string;
+  teamName: string;
+  payMode: GroupPayMode;
+  /** 这张是主手牌 */
+  master: boolean;
+  masterTagCode: string | null;
+  /** 已经离场的时刻（没离场为 null） */
+  leftAt: string | null;
+  lines: TeamSplitLine[];
+  /** 主手牌付的、自付的合计（折后） */
+  masterAmount: number;
+  selfAmount: number;
+  /** 这张牌上押着的预付（现金类；储值扣的结账时退回原卡，不算） */
+  prepaid: number;
+  /** 主手牌先离场：全团此刻应收（在店的牌一起算，单项打折、团购券扣过）与全团押着的预付 */
+  teamDue: number | null;
+  teamPrepaid: number | null;
+  /** 离场前还要收的预付（部分自付：自付减已预付；主手牌：全团应收减全团已预付）；0 = 可以直接离场 */
+  needPrepay: number;
+  /** 收预付时用的种类：成员收「预付当前消费」，主手牌收「团队主牌预付」 */
+  prepayKind: 'current_bill_prepay' | 'group_master_prepay';
+  /** 不能离场的原因（有就不能办，按顺序说第一条） */
+  blockers: string[];
+  members: TeamSplitMember[];
+}
+
+/** 收银台「团队待结」：有人先离场、还没一起结账的团 */
+export interface TeamPendingItem {
+  groupId: number;
+  bookingNo: string;
+  teamName: string;
+  leftCount: number;
+  openCount: number;
+  masterVisitId: number | null;
+  masterTagCode: string | null;
+  /** 还在店（没离场）的第一张，点了打开它 */
+  firstStayingVisitId: number | null;
+}

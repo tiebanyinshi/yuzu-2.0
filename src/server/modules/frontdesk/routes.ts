@@ -57,6 +57,7 @@ import { registerRiskRoutes } from './risk';
 import { registerGuestRoutes } from './guest';
 import { registerRemarkRoutes } from './remarks';
 import { registerGroupRoutes } from './group-reception';
+import { registerTeamLeaveRoutes } from './team-leave';
 import { bindVisitMember, lookupCashierMembers, MemberLookupQuery } from './cashier-member';
 import { memberLockerGrades } from './vip';
 import {
@@ -559,6 +560,8 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   registerRemarkRoutes(app, deps);
   // 团队接待（8.3.38 I09）：管家套餐、团队预订、签字；按预订发牌走接待发牌（/api/frontdesk/checkins 带 groupBookingId）
   registerGroupRoutes(app, deps);
+  // 团队成员先离场（8.3.39 I09）：分账、离场、收银台「团队待结」
+  registerTeamLeaveRoutes(app, deps);
   // 8.2.3：客人类别与偏好、全店刷手牌看的那一条、客诉台账、高风险提示、补单的出单员
   registerGuestRoutes(app, deps);
 }

@@ -99,6 +99,8 @@ export const FRONTDESK_OPS = [
   // 团购券收款前登记、撤掉（8.3.34 I19，docs/CASHIER_V8326.md 第 21 节）：ref_id 是那位客人的来访
   'group_buy_hold',
   'group_buy_hold_remove',
+  // 团队成员先离场（8.3.39 I09，docs/CASHIER_V8326.md 第 31 节）：ref_id 是离场的那张来访，在收银台处理
+  'team_leave',
 ] as const;
 export type FrontdeskOp = (typeof FRONTDESK_OPS)[number];
 
@@ -156,6 +158,7 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   ticket_discount_revoke: ['frontdesk.checkout'],
   group_buy_hold: ['frontdesk.checkout'],
   group_buy_hold_remove: ['frontdesk.checkout'],
+  team_leave: ['frontdesk.checkout'],
 };
 
 export const abandonedError = () => conflict('OP_ABANDONED', '这笔操作已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新填写一笔');

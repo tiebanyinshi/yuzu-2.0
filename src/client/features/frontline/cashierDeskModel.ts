@@ -31,6 +31,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'checkout', name: '结账', key: 'F12', st: 'ok' },
   { id: 'single', name: '单独结账', key: '', st: 'ok' },
   { id: 'together', name: '合并结账', key: '', st: 'ok' },
+  { id: 'leave', name: '本人买单（团队先离场）', key: '', st: 'ok' },
   { id: 'printonly', name: '仅打单', key: '', st: 'ok' },
   { id: 'void', name: '退项', key: 'Del', st: 'ok' },
   { id: 'undo', name: '操作记录', key: 'Ctrl Z', st: 'ok' },

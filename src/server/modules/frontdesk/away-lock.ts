@@ -19,7 +19,7 @@ import { can } from '@shared/permissions';
 import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
-import { conflict, forbidden, notFound } from '../../lib/errors';
+import { badRequest, conflict, forbidden, notFound } from '../../lib/errors';
 import { currentStoreId, forEachStore } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { notify } from '../oa/index';
@@ -109,6 +109,8 @@ export async function awayLockVisit(deps: Deps, visitId: number, raw: unknown, c
   const prepay = (input.deposit?.kind ?? 'deposit') === 'current_bill_prepay';
   const deposit = input.deposit ? parse(CollectDepositInput, { ...input.deposit, clientKey: input.clientKey, reason: prepay ? PREPAY_REASON : AWAY_LOCK_REASON }) : null;
   if (deposit?.method === 'wallet' && !can(ctx.actor, 'consume.create')) throw forbidden('当前岗位不能用会员储值收预售');
+  // 团队主牌预付（8.3.39）只在收银台给主手牌单独收，不跟着锁牌外出收
+  if (deposit?.kind === 'group_master_prepay') throw badRequest('锁牌外出不收团队主牌预付；主手牌先离场请在收银台办');
   // 摘要：原来的字段照旧（升级前没收到结果的那一笔原样重提对得上）；不限时、免收、种类、付款人备注不是默认值时才进
   const requestHash = hashRequest({
     op: 'tag_away_lock',

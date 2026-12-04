@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/server/app';
 import { loadConfig, type AppConfig } from '../src/server/config';
 import { createSql, type Sql } from '../src/server/db';
-import { migrate } from '../src/server/migrate';
+import { migrate, NO_TRANSACTION_MARK, splitSimpleStatements } from '../src/server/migrate';
 import { createStaff } from '../src/server/modules/staff';
 import { demoSeedWindow } from '../src/server/ops/demo-time';
 
-import { dropPublicSchema, recreateFromTemplate, testDbUrl } from './test-db';
+import { dropPublicSchema, recreateFromTemplate, resetPublicSchema, testDbUrl } from './test-db';
 
 /** 测试库：并行跑时每个进程一个库（见 tests/test-db.ts、vitest.config.ts） */
 export const TEST_DB = testDbUrl();
@@ -521,6 +522,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '819_cabinet_tier_validate.sql',
   '820_group_reception.sql',
   '821_group_reception_validate.sql',
+  '822_team_leave.sql',
+  '823_team_leave_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
@@ -528,6 +531,33 @@ export function migrationsFrom(first: string): string[] {
   const i = ALL_MIGRATIONS.indexOf(first);
   if (i < 0) throw new Error(`迁移清单里没有 ${first}`);
   return ALL_MIGRATIONS.slice(i);
+}
+
+/**
+ * 某个迁移之前的旧库（8.3.40，测试会话提议合并各升级用例各写一份的建库准备）：清空 public 模式，执行 first 之前的全部迁移并记进
+ * schema_migrations；之后用 migrate 升级，first 起的迁移照旧按生产的方式逐个跑（升级的边界不变）。
+ * 和 migrate 一样，相邻的普通迁移合成一次执行（一个事务，少几百次来回），带「不在事务里」标记的逐句执行。
+ */
+export async function schemaBefore(sql: Sql, first: string): Promise<void> {
+  const i = ALL_MIGRATIONS.indexOf(first);
+  if (i < 0) throw new Error(`迁移清单里没有 ${first}`);
+  const files = ALL_MIGRATIONS.slice(0, i);
+  await resetPublicSchema(sql);
+  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
+  let batch: string[] = [];
+  const flush = async () => {
+    if (batch.length) await sql.unsafe(batch.join('\n;\n'));
+    batch = [];
+  };
+  for (const f of files) {
+    const text = await readFile(new URL(`../src/server/migrations/${f}`, import.meta.url), 'utf8');
+    if (NO_TRANSACTION_MARK.test(text)) {
+      await flush();
+      for (const statement of splitSimpleStatements(text)) await sql.unsafe(statement);
+    } else batch.push(text);
+  }
+  await flush();
+  if (files.length) await sql`INSERT INTO schema_migrations (version) SELECT unnest(${files}::text[])`;
 }
 
 /**

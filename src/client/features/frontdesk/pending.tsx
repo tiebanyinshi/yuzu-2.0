@@ -80,7 +80,9 @@ export type FrontdeskOpType =
   | 'ticket_discount_revoke'
   /** 团购券收款前登记、撤掉（8.3.34 I19，对象是那位客人的来访，在收银台） */
   | 'group_buy_hold'
-  | 'group_buy_hold_remove';
+  | 'group_buy_hold_remove'
+  /** 团队成员先离场（8.3.39 I09，对象是离场的那张来访，在收银台） */
+  | 'team_leave';
 
 export interface FrontdeskPendingOp {
   key: string;
@@ -143,6 +145,7 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'ticket_discount_revoke',
   'group_buy_hold',
   'group_buy_hold_remove',
+  'team_leave',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -191,6 +194,7 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   ticket_discount_revoke: '门票恢复原价',
   group_buy_hold: '登记团购券',
   group_buy_hold_remove: '撤掉团购券',
+  team_leave: '团队成员离场',
 };
 
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */

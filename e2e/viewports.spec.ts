@@ -193,6 +193,10 @@ test.describe('视口冒烟', () => {
       await page.goto('/crm/dining');
       await expect(page.getByTestId('order-desk')).toBeVisible();
       await expect(page.getByTestId('order-cart')).toBeVisible();
+      // 不带页签的地址要换成第一个页签（/crm/dining/order）侧栏才收成一列图标，当前项的底块跟着缩；等收好再量，
+      // 不然会量到缩到一半的底块（8.3.40 CI：「nav-list 192 > 64」，页面上点单已经显示、侧栏还是展开的）
+      await expect(page).toHaveURL(/\/crm\/dining\/order$/);
+      await expect(page.getByTestId('store-rail')).toHaveAttribute('data-icon-only', 'true');
       await expectFits(page);
       if (!isMobile) {
         const nav = page.getByRole('navigation', { name: '主导航' });
