@@ -3,8 +3,12 @@
 //   migrate                               执行数据库迁移
 //   db-report                             数据库体检报告：最耗时的查询、没用过的索引、最大的表（只读，8.1.54）
 //   blob-check [--verify]                 附件存到库外（QM14）：开关、专用卷能不能写、培训内容放在哪；--verify 逐个核对库外对象（只改核对状态）
-//   blob-mode <off|read> --operator <店主账号>
-//                                         换附件存到库外的开关（店主定了才换；write 在 S2 才开放；换成 read 先核对专用卷）
+//   blob-mode <off|read|write> --operator <店主账号>
+//                                         换附件存到库外的开关（店主定了才换；换成 read、write 先核对专用卷）
+//   blob-backfill --domain training --operator <店主账号> [--limit N]
+//                                         把还在库里的培训内容回填到库外（开关要是 write；断点续传，搬完全量核对，QM14 S2）
+//   blob-pull-back --domain training --operator <店主账号> [--limit N]
+//                                         把库外的培训内容搬回库里（切回 8.3.49 以前的版本前用；开关不能是 write；搬完逐个核对摘要）
 //   create-owner <账号> [--name 姓名] [--password 密码]
 //                                         创建店主账号（不填密码则生成临时密码，首次登录需修改）
 //   reset-password <账号>                 重置密码为临时密码
@@ -140,7 +144,8 @@ import { startConversion } from './floorplan/run';
 import { FLOORPLAN_TIMEOUT_MS } from './modules/floorplans';
 import { DEFAULT_STORE_ID, runInStore } from './lib/store-context';
 import { initBlobStore } from './lib/blob-store';
-import { BLOB_OFFLOAD_MODES, blobSummary, setBlobOffloadMode, verifyBlobObjects, type BlobOffloadMode } from './modules/blobs';
+import { BLOB_OFFLOAD_MODES, blobSummary, setBlobOffloadMode, verifyAllBlobObjects, type BlobOffloadMode } from './modules/blobs';
+import { backfillTrainingBlobs, pullBackTrainingBlobs, type BlobMoveReport } from './modules/training-blob-moves';
 
 /** --control 人数,本金,赠金,累计充值（金额单位元），例如 1234,567890.12,12345,987654 */
 function parseControl(text: string | undefined) {
@@ -842,32 +847,57 @@ async function main() {
           console.log(`培训内容：库里 ${sum.training.db} 份，库外 ${sum.training.external} 份`);
           for (const o of sum.objects) console.log(`库外对象 ${o.status}：${o.n} 个，${o.bytes} 字节`);
           if (args.includes('--verify') && store) {
-            const count = sum.objects.reduce((n, o) => n + o.n, 0);
-            let total = 0;
-            const problems: string[] = [];
-            for (;;) {
-              const r = await verifyBlobObjects(sql, store, { limit: 500 });
-              total += r.checked;
-              problems.push(...r.problems.map((p) => `${p.key}（${p.status}）`));
-              if (r.unavailable) throw new Error(`核对停在半路：附件存储不可用（${r.unavailable}）`);
-              if (r.checked < 500 || total >= count) break;
-            }
-            console.log(`核对了 ${total} 个库外对象，对不上 ${problems.length} 个${problems.length ? `：${problems.join('、')}` : ''}`);
+            const r = await verifyAllBlobObjects(sql, store);
+            const problems = r.problems.map((p) => `${p.key}（${p.status}）`);
+            if (r.unavailable) throw new Error(`核对停在半路：附件存储不可用（${r.unavailable}）`);
+            console.log(`核对了 ${r.checked} 个库外对象，对不上 ${problems.length} 个${problems.length ? `：${problems.join('、')}` : ''}`);
             if (problems.length) process.exitCode = 1;
           }
           if (store && !sum.health!.ok) process.exitCode = 1;
           break;
         }
         case 'blob-mode': {
-          // 换附件存到库外的开关（QM14 S1：只能 off / read；write 在 S2）。店主定了才换，记在店主账号名下
+          // 换附件存到库外的开关（QM14；write 在 S2 开放）。店主定了才换，记在店主账号名下
           const mode = args[0] as BlobOffloadMode;
           const operatorName = flag(args, 'operator')?.toLowerCase();
-          if (!(BLOB_OFFLOAD_MODES as readonly string[]).includes(mode) || !operatorName) throw new Error('用法：blob-mode <off|read> --operator <店主账号>');
+          if (!(BLOB_OFFLOAD_MODES as readonly string[]).includes(mode) || !operatorName) throw new Error('用法：blob-mode <off|read|write> --operator <店主账号>');
           await prepareDb(sql, config);
           const [operator] = await sql<{ id: number; role: string; active: boolean }[]>`SELECT id, role, active FROM staff WHERE username = ${operatorName}`;
           if (!operator?.active || operator.role !== 'owner') throw new Error(`「${operatorName}」不是在职的店主账号：换开关要记在店主名下`);
           const r = await setBlobOffloadMode(sql, await initBlobStore(config), mode, Number(operator.id));
           console.log(`✓ 开关 blob_offload：${r.before} → ${r.after}`);
+          break;
+        }
+        case 'blob-backfill':
+        case 'blob-pull-back': {
+          // 培训内容回填到库外 / 搬回库里（QM14 S2，docs/BLOB_OFFLOAD.md 第 4.6 节）：一份一条审计，记在店主名下；中途停了再跑接着来
+          const usage = `用法：${command} --domain training --operator <店主账号> [--limit N]`;
+          const username = flag(args, 'operator')?.toLowerCase();
+          const limitText = flag(args, 'limit');
+          const limit = limitText === undefined ? undefined : Number(limitText);
+          if (flag(args, 'domain') !== 'training' || !username || (limit !== undefined && (!Number.isInteger(limit) || limit < 1))) throw new Error(usage);
+          await prepareDb(sql, config);
+          const actor = await ownerOperator(sql, username, command === 'blob-backfill' ? '回填到库外' : '搬回库里');
+          const store = await initBlobStore(config);
+          const log = (line: string) => console.log(line);
+          let r: BlobMoveReport;
+          if (command === 'blob-backfill') {
+            if (!store) throw new Error('没有配置附件存储（YUZU_BLOB_DIR），回填不了');
+            r = await backfillTrainingBlobs(sql, store, { staffId: actor.id, limit, log });
+          } else {
+            r = await pullBackTrainingBlobs(sql, store, { staffId: actor.id, limit, log });
+          }
+          const where = command === 'blob-backfill' ? '库里' : '库外';
+          console.log(`这一次搬了 ${r.moved} 份，没搬成 ${r.failed.length} 份；${where}还剩 ${r.remaining} 份`);
+          if (r.unavailable) console.log(`停在半路：附件存储不可用（${r.unavailable}），卷修好以后再跑一遍接着来`);
+          if (r.verify) {
+            const bad = r.verify.problems.map((p) => `${p.key}（${p.status}）`);
+            console.log(
+              `全量核对：读回 ${r.verify.checked} 个培训的库外对象，对不上 ${bad.length} 个${bad.length ? `：${bad.join('、')}` : ''}${r.verify.unavailable ? `；核对停在半路（${r.verify.unavailable}）` : ''}`,
+            );
+            if (bad.length || r.verify.unavailable) process.exitCode = 1;
+          }
+          if (r.failed.length || r.unavailable) process.exitCode = 1;
           break;
         }
         case 'db-report': {

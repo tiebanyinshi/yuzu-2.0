@@ -4,17 +4,14 @@
 //   · 升级后权益清单是空的（不自动导入、不自动发券）；导入后发布、发放、登记都能用；种类「会员权益」的发券记录不挂规则、可以没有经办人；
 //   · 自检全 ✓。
 
-import { readdir, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { benefitChecks } from '../src/server/modules/benefits';
-import { PASSWORD, TEST_DB, migrationsFrom } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 let sql: Sql;
 
 beforeAll(() => {
@@ -26,12 +23,7 @@ afterAll(async () => {
 
 /** 新建一个迁移到 040 的库 */
 async function schemaAt040() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '041').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaBefore(sql, '041_benefits.sql');
 }
 
 describe('迁移 041 · 会员体系 v2 第二期', () => {

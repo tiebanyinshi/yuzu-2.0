@@ -2,7 +2,6 @@
 // 升级前已有的底图批次：登记信息为空、没保存原图纸；启用、换下补成在用历史（换回要写原因，旧数据没有换回）；
 // 区域都按「公共」、没有单独的颜色；没有使用单、图标、补画轮廓；原有的来访、批次守护照常；批次表收 pdf；自检全 ✓。
 
-import { readdir, readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
 import { createSql, type Sql } from '../src/server/db';
@@ -10,10 +9,8 @@ import { migrate } from '../src/server/migrate';
 import { floorplanChecks } from '../src/server/modules/floorplans';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { spaceChecks } from '../src/server/modules/spaces';
-import { PASSWORD, TEST_DB, migrationsFrom } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 let sql: Sql;
 
 beforeAll(() => {
@@ -25,12 +22,7 @@ afterAll(async () => {
 
 /** 新建一个迁移到 035 的库 */
 async function schemaAt035() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '036').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaBefore(sql, '036_floorplan_finish.sql');
 }
 
 describe('迁移 036 · 升级前已有的底图批次、区域与来访', () => {

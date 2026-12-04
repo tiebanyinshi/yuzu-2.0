@@ -1,7 +1,7 @@
 // 附件存到库外（QM14 S1，docs/BLOB_OFFLOAD.md 第 4 节）的库里那一半：开关 blob_offload、库外对象的登记、后台核对、健康状况。
 // 对象怎么写、怎么读在 lib/blob-store.ts（不碰数据库）。
 //   · 开关 blob_offload：off（默认）/ read / write。这个开关默认关，与「功能开关默认开」不同（改的是数据放在哪，店主定了才开）；
-//     S1 只开放 off 与 read（read：照旧写库，另外跑后台核对）；write（新写放库外）在 S2。
+//     read：照旧写库，另外跑后台核对；write（S2 起开放）：新写放库外（培训，第 4.6 节）。
 //   · 登记：事务外先 put 写好对象并读回核对，再在事务里登记（B7）；同一安全域同一份内容只有一行（并发登记也是一行）。
 //   · 后台核对：开关 read / write 时每 6 小时一轮、每轮最多 200 个（最久没核对的先），对象丢了、摘要不对的改状态并记审计；
 //     运维命令 blob-check --verify 一次核对全部。
@@ -25,11 +25,10 @@ export async function blobOffloadMode(db: Db): Promise<BlobOffloadMode> {
 }
 
 /**
- * 换档（运维命令 blob-mode，店主定了才换）：S1 只能换成 off 或 read；换成 read 先核对卷能用（没配 YUZU_BLOB_DIR、卷不对都拒绝）。
+ * 换档（运维命令 blob-mode，店主定了才换）：换成 read、write 先核对卷能用（没配 YUZU_BLOB_DIR、卷不对都拒绝）；换成 off 不核对。
  * 取规则锁、记审计（照 saveRuleSetting 的写法）
  */
 export async function setBlobOffloadMode(sql: Sql, store: BlobStore | null, mode: BlobOffloadMode, staffId: number): Promise<{ before: BlobOffloadMode; after: BlobOffloadMode }> {
-  if (mode === 'write') throw new AppError(422, 'BLOB_WRITE_NOT_READY', '新写放库外（write）在下一阶段（S2）才开放，这一版只能换成 off 或 read');
   if (mode !== 'off') {
     if (!store) throw new AppError(422, 'BLOB_STORE_NOT_CONFIGURED', '没有配置附件存储（YUZU_BLOB_DIR），只能是 off');
     const h = await store.health();
@@ -67,10 +66,11 @@ export interface BlobVerifyReport {
   unavailable: string | null;
 }
 
-/** 后台核对：按「最久没核对」取 limit 个，对上的记核对时刻，丢了、不对的改状态并记审计；卷用不了就停下 */
-export async function verifyBlobObjects(sql: Sql, store: BlobStore, opts: { limit?: number } = {}): Promise<BlobVerifyReport> {
+/** 后台核对：按「最久没核对」取 limit 个（可以只核对一个安全域），对上的记核对时刻，丢了、不对的改状态并记审计；卷用不了就停下 */
+export async function verifyBlobObjects(sql: Sql, store: BlobStore, opts: { limit?: number; domain?: BlobDomain } = {}): Promise<BlobVerifyReport> {
   const rows = await sql<{ id: number; key: string; domain: string; sizeBytes: string | number; status: string }[]>`
-    SELECT id, key, domain, size_bytes, status FROM blob_objects ORDER BY verified_at NULLS FIRST, id LIMIT ${opts.limit ?? 200}`;
+    SELECT id, key, domain, size_bytes, status FROM blob_objects WHERE ${opts.domain ?? null}::text IS NULL OR domain = ${opts.domain ?? null}
+    ORDER BY verified_at NULLS FIRST, id LIMIT ${opts.limit ?? 200}`;
   const report: BlobVerifyReport = { checked: 0, problems: [], unavailable: null };
   for (const r of rows) {
     let status: 'stored' | 'missing' | 'corrupt';
@@ -97,6 +97,23 @@ export async function verifyBlobObjects(sql: Sql, store: BlobStore, opts: { limi
     if (changed.count) await auditBlobReadFailure(sql, { key: r.key, code: status === 'missing' ? 'BLOB_MISSING' : 'BLOB_CORRUPT', staffId: null, via: 'verify' });
   }
   return report;
+}
+
+/** 全部核对一遍（运维命令 blob-check --verify、回填完以后）：每批 500 个，核对数到了登记数就停；卷用不了停在半路 */
+export async function verifyAllBlobObjects(sql: Sql, store: BlobStore, opts: { domain?: BlobDomain } = {}): Promise<BlobVerifyReport> {
+  const [c] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM blob_objects WHERE ${opts.domain ?? null}::text IS NULL OR domain = ${opts.domain ?? null}`;
+  const all: BlobVerifyReport = { checked: 0, problems: [], unavailable: null };
+  while (all.checked < c!.n) {
+    const r = await verifyBlobObjects(sql, store, { limit: Math.min(500, c!.n - all.checked), domain: opts.domain });
+    all.checked += r.checked;
+    all.problems.push(...r.problems);
+    if (r.unavailable) {
+      all.unavailable = r.unavailable;
+      break;
+    }
+    if (!r.checked) break;
+  }
+  return all;
 }
 
 /** 每分钟任务里调：开关 read / write 时才核对（隔多久由调用方的 every 管） */

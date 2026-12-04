@@ -3,13 +3,12 @@
 //   · 125：部门都没有主管；原来的需求单都是「不用主管确认」，状态不动（含已结束审核、守护不许改的）；
 //     等主管确认的需求单不能是已通过（约束兜底）。
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { loadPurchaseRules } from '../src/server/modules/inventory/purchase-rules';
-import { TEST_DB } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { oldSchema, schemaWhere, TEST_DB } from './helpers';
 
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const NEW = ['124_quote_threshold_default.sql', '125_dept_head_confirm.sql'];
@@ -22,14 +21,9 @@ afterAll(async () => {
   await sql.end({ timeout: 5 });
 });
 
-/** 8.0.16 的库：除了这次新加的两个迁移都执行过 */
+/** 8.0.16 的库：除了这次新加的两个迁移都执行过。两条用例共用一份：第一次建好存成快照、以后整库复制（测试瘦身） */
 async function schemaAt8016() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && !NEW.includes(x)).sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  sql = await oldSchema(sql, '8.0.16', (s) => schemaWhere(s, (x) => !NEW.includes(x)));
 }
 const threshold = async () => (await sql<{ value: { quoteThresholdCents?: number } }[]>`SELECT value FROM settings WHERE key = 'purchase_rules'`)[0]?.value.quoteThresholdCents;
 

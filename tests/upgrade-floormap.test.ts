@@ -2,17 +2,14 @@
 // 状态、钟数、时长不变；035 只加表、加列——升级后没有任何位置数据、项目没有区域、实时位置开关关着；房态图、位置的自检全 ✓。
 // （main v0.7.16 定时测试报告的测试缺口 7：原来是手工插入验证的）
 
-import { readdir, readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { loadLocationRules, locationChecks } from '../src/server/modules/locations';
 import { spaceChecks } from '../src/server/modules/spaces';
-import { PASSWORD, TEST_DB, migrationsFrom } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 let sql: Sql;
 
 beforeAll(() => {
@@ -24,12 +21,7 @@ afterAll(async () => {
 
 /** 新建一个迁移到 033 的库 */
 async function schemaAt033() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '034').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaBefore(sql, '034_floormap.sql');
 }
 
 describe('迁移 034、035 · 迁移前已有的钟单与项目', () => {

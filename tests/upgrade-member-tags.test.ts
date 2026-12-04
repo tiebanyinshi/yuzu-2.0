@@ -4,15 +4,12 @@
 //   · VIP 柜设置从会员规则、手牌与前台搬到 vip_locker_rules（值原样），原来两份设置里不再有；
 //   · 次卡停售（count_card_sales = false）。
 
-import { readdir, readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { PASSWORD, TEST_DB } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { oldSchema, PASSWORD, schemaWhere, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 /** 8.0.4 新加的迁移：8.0.3 的库里没有（090–093 在 8.0.3 之前已发布） */
 const NEW_IN_804 = ['088_member_tags_vip.sql', '089_coupon_campaigns.sql', '094_coupon_campaign_ops.sql', '095_sms_outbox_lease.sql'];
 let sql: Sql;
@@ -25,16 +22,11 @@ afterAll(async () => {
 });
 
 /**
- * 新建一个 8.0.3 的库：8.0.3 发布时有的迁移（`093` 及以前，除了 8.0.4 新加的）都执行过；`096` 起是之后几版的，
+ * 8.0.3 的库（两条用例共用一份，第一次建好存成快照、以后整库复制）：8.0.3 发布时有的迁移（`093` 及以前，除了 8.0.4 新加的）都执行过；`096` 起是之后几版的，
  * 由下面的 migrate 按顺序补上（8.0.7 的 `105` 改 8.0.4 建的表，原来把以后的迁移也算进 8.0.3 的库就建不起来）
  */
 async function schemaAt803() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && !NEW_IN_804.includes(x) && x < '094_').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  sql = await oldSchema(sql, '8.0.3', (s) => schemaWhere(s, (x) => !NEW_IN_804.includes(x) && x < '094_'));
 }
 
 const FIELDS = [

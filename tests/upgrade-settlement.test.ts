@@ -1,7 +1,6 @@
 // 迁移 030（v0.7.12 供应商结算）升级：迁移前已生效的退货按「付款优先」补记抵了原收货单多少——
 // 原收货单已经付清的，超出的部分记为退货余额；现付供应商的退货记为已了结；没生效的退货不动。不改金额、不改流水。
 
-import { readdir, readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/server/app';
@@ -11,10 +10,8 @@ import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { inventoryChecks } from '../src/server/modules/inventory/reports';
-import { api, login, PASSWORD, TEST_DB, migrationsFrom, skipPositionPrompt } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { api, login, migrationsFrom, PASSWORD, schemaBefore, skipPositionPrompt, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 let sql: Sql;
 let app: FastifyInstance | undefined;
 
@@ -28,12 +25,7 @@ afterAll(async () => {
 
 /** 新建一个迁移到 029 的库 */
 async function schemaAt029() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '030').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaBefore(sql, '030_supplier_settlement.sql');
 }
 
 describe('迁移 030 · 迁移前已生效的退货', () => {

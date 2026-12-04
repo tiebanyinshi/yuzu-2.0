@@ -1,4 +1,4 @@
-// 8.3.52 敏感操作日报加上技术支持部、给员工小程序的只读接口（店主 2026-12-04「目前只有总经办及以上还有技术支持部能看」，
+// 8.3.53 敏感操作日报加上技术支持部、给员工小程序的只读接口（店主 2026-12-04「目前只有总经办及以上还有技术支持部能看」，
 // docs/CASHIER_V8326.md 第 35 节）：
 //   · 收日报通知的人加上技术支持部（负责人与成员）；部门负责人、店总照旧收不到、看不到；
 //   · GET /api/oa/daily-sensitive：不带日期是上一个营业日，与日结「敏感操作汇总」同一份，说明里的手机号打码；今天、未来、92 天以前回 400；
@@ -62,7 +62,7 @@ beforeAll(async () => {
 afterEach(() => vi.useRealTimers());
 afterAll(async () => ctx?.close());
 
-describe('敏感操作日报 · 技术支持部（8.3.52）', () => {
+describe('敏感操作日报 · 技术支持部（8.3.53）', () => {
   it('日报通知发给总裁 / 总经办 / 技术支持部 / 店主，部门负责人与停用的不收', async () => {
     const r = await runDailySensitiveNotice({ sql: ctx.sql, config: ctx.config }, at(addDays(day, 1), '06:30'));
     expect(r?.date).toBe(day);

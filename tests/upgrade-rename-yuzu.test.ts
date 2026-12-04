@@ -3,14 +3,12 @@
 //   · 另一间分店、另一个公司主体（或两处同时）已经叫「柚子 · 城市汤泉」：升级照样完成，撞名的那一行留旧名，ID、关联、已有那家的名字都不动；
 //   · 店里自己改过名字的不动；再跑一次迁移什么都不做；回滚脚本撞名时不动店里自己那家。
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { TEST_DB } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { oldSchema, schemaBefore, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const MINE = '262_rename_yuzu.sql';
 const OLD = '浴族 · 城市汤泉';
 const NEW = '柚子 · 城市汤泉';
@@ -23,13 +21,9 @@ afterAll(async () => {
   await sql.end({ timeout: 5 });
 });
 
+/** 8.1.29 的库：262 之前的迁移都执行过。八条用例共用一份：第一次建好存成快照，以后整库复制（测试瘦身，helpers 的 oldSchema） */
 async function schemaBefore262() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < MINE).sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  sql = await oldSchema(sql, MINE, (s) => schemaBefore(s, MINE));
 }
 
 async function snapshot() {

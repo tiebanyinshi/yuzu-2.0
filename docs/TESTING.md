@@ -60,7 +60,7 @@
 
 **测试数据库要给够内存**（main v8.1.1 独立回归的首轮报告）：几个进程同时复制模板库、跑用例，数据库容器限在 768 MiB 时首轮出现数据库「进入恢复状态」、随后连接被拒，用例一片 500 或连不上（多半是某个数据库进程到了内存上限被系统杀掉，数据库自己重启恢复；被杀的不是容器的主进程，所以容器不一定记 OOM）；同一份代码给到 1.5–2.25 GiB 全量都过。给测试数据库 2 GiB 以上；内存紧的机器用 `TEST_WORKERS=2`（或 1）少开几个进程。
 
-交 PR 前另跑 `npm run check:code`（没用到的导入与变量、事务里没等结果的查询、类型导入写法）与 `npm run format:check`（8.1.3 起 CI 都查；改了就 `npm run format`）。工程治理一期起 CI 还查 `npm run check:docs`（`AGENTS.md` 的体积预算、死链、文档索引；加了文档跑 `npm run check:docs -- --fix`）与 `npm run check:gov`（治理基线：分层、依赖声明、页面里的颜色与字号、大文件、没人引用的导出、重复率，只许持平或下降，见 `docs/GOVERNANCE.md` 第 8 节）；二期起还有 `npm run lint`（oxlint，一秒内，写代码途中随时跑）与构建之后的 `npm run check:bundle`（首屏主包上限）。三期起 CI 不再单独跑 `npm run typecheck`，类型检查由 `check:code` 带着做（同一次编译，多开「没用到的」两个开关）；编译器没跑完——内存不够被系统杀掉、退出码不是 0 却没有诊断——`check:code` 算不过并写出信号或退出码，不当成没查出问题（编译器的堆上限是 4 GB，机器或容器给的内存不够时先看这里）。单条用例的时限默认 30 秒；**升级用例（`tests/upgrade-*.test.ts`）是 2 分钟**：它们在一条用例里把迁移从某一份一路跑到最新一份，迁移每加一份就慢一点，CI 的机器快慢又差一倍多（同一份代码 `npm test` 快的 4 分半、慢的 10 分钟），30 秒在慢的那种上不够。按文件名自动放宽（`tests/setup-timeouts.ts`，两份 vitest 配置的 `setupFiles`），新写的升级用例文件名照 `upgrade-…` 起就行，不用自己写时限。建旧库用 `tests/helpers.ts` 的 `schemaBefore(sql, '<第一份要升级的迁移>')`（8.3.40），不在用例里另写一份逐个执行旧迁移的循环。服务端的频率限制、过载保护在用例里照默认值开着（每个会话每分钟 600 次、同时 256 个请求）；测试环境不看事件循环卡顿（`OVERLOAD_MAX_LAG_MS` 默认 0，跑用例的机器忙起来会误判），要测它在用例里自己设。
+交 PR 前另跑 `npm run check:code`（没用到的导入与变量、事务里没等结果的查询、类型导入写法）与 `npm run format:check`（8.1.3 起 CI 都查；改了就 `npm run format`）。工程治理一期起 CI 还查 `npm run check:docs`（`AGENTS.md` 的体积预算、死链、文档索引；加了文档跑 `npm run check:docs -- --fix`）与 `npm run check:gov`（治理基线：分层、依赖声明、页面里的颜色与字号、大文件、没人引用的导出、重复率，只许持平或下降，见 `docs/GOVERNANCE.md` 第 8 节）；二期起还有 `npm run lint`（oxlint，一秒内，写代码途中随时跑）与构建之后的 `npm run check:bundle`（首屏主包上限）。三期起 CI 不再单独跑 `npm run typecheck`，类型检查由 `check:code` 带着做（同一次编译，多开「没用到的」两个开关）；编译器没跑完——内存不够被系统杀掉、退出码不是 0 却没有诊断——`check:code` 算不过并写出信号或退出码，不当成没查出问题（编译器的堆上限是 4 GB，机器或容器给的内存不够时先看这里）。单条用例的时限默认 30 秒；**升级用例（`tests/upgrade-*.test.ts`）是 2 分钟**：它们在一条用例里把迁移从某一份一路跑到最新一份，迁移每加一份就慢一点，CI 的机器快慢又差一倍多（同一份代码 `npm test` 快的 4 分半、慢的 10 分钟），30 秒在慢的那种上不够。按文件名自动放宽（`tests/setup-timeouts.ts`，两份 vitest 配置的 `setupFiles`），新写的升级用例文件名照 `upgrade-…` 起就行，不用自己写时限。建旧库用 `tests/helpers.ts` 的 `schemaBefore(sql, '<第一份要升级的迁移>')`（8.3.40）或 `schemaWhere(sql, keep)`（「除了这几个都执行过」）；同一个文件里几条用例都从同一个旧库开始时套一层 `oldSchema`（第一次建好存成快照，以后整库复制，见第 8 节），不在用例里另写一份逐个执行旧迁移的循环。服务端的频率限制、过载保护在用例里照默认值开着（每个会话每分钟 600 次、同时 256 个请求）；测试环境不看事件循环卡顿（`OVERLOAD_MAX_LAG_MS` 默认 0，跑用例的机器忙起来会误判），要测它在用例里自己设。
 
 ```bash
 npx vitest run tests/locations.test.ts                          # 一个或几个集成测试文件
@@ -296,5 +296,13 @@ DATABASE_URL=postgres://yuzu:<密码>@127.0.0.1:5432/yuzu_e2e APP_ENV=developmen
 - 测试计划 job 同时算**审查档位**（`scripts/review-tier.mjs`：快审 / 标准 / 深审），写进摘要；PR 上的「审查名额」评论由 `.github/workflows/review-budget.yml` 维护（只读接口、脚本从 main 取、只报告不拦）。
 - **员工小程序包**（`staff-miniprogram/`）与顾客小程序包一样只跑自己的 job（原来认不出归属，按全量跑）；`.claude/`、`.gemini/` 的 AI 说明与 PR 模板按文档处理；两个小程序 job 只在改到自己的包或共用类型（`src/shared/`）时跑，全量时照跑（`scripts/test-plan.config.mjs` 的 `PACKAGE_JOBS`）。
 - 归类规则（`classifyFile`、`hasDataWrite`）搬到不要依赖的 `scripts/plan-rules.mjs`，测试计划与审查档位共用；`scripts/test-plan.mjs` 照旧导出。
-- 静态检查 job 末尾跑 `npm run test:health`（`scripts/test-health.mjs`）：最慢的用例、到期的「重点观察」、以版本号命名的用例、用时表该更新的文件，**只报告不拦**；测试会话每次发版后看一眼，可删可并的在下一版做。
+- 静态检查 job 末尾跑 `npm run test:health`（`scripts/test-health.mjs`）：最慢的用例、到期的「重点观察」、以版本号命名的用例、用时表该更新的文件，**只报告不拦**；测试会话每次发版后看一眼，可删可并的在下一版做。要设开关才收的浏览器用例（演示数据场景块、原路退回，`playwright.config.ts` 的 `testIgnore`）不进平时的浏览器验收，不算「没有用时记录」。
 - 规则与脚本的用例：`tests/review-tier.test.ts`、`tests/test-health.test.ts`（不要数据库）。
+
+### 8.1 升级用例的旧库快照（测试瘦身，测试会话建议「先看 upgrade-v8017 的夹具能否复用」）
+
+- 升级用例（`tests/upgrade-*.test.ts`）每条都要先建一个旧版本的库（执行几十到三百个旧迁移，本机 1–3.5 秒，CI 上几个进程同时建会慢几倍），再用 `migrate` 升到最新。原来有 17 个文件各写一份「逐个执行、逐个登记」的循环，现在都用 `tests/helpers.ts` 的 `schemaBefore` / `schemaWhere`（相邻的普通迁移合成一次执行，和 `migrate` 一样）；执行哪些迁移、顺序都和原来一样（逐个文件核对过）。
+- 同一个文件里两条以上用例从同一个旧库开始时（8 个文件：`rename-yuzu` 8 次、`ticket-extension-defaults` 6 次，其余各 2 次），套 `oldSchema(sql, key, build)`（`tests/test-db.ts` 的 `restoreOldSchema`）：第一次在快照库（进程的库名加 `_old`）里建，以后每条用例把进程的库换成快照的整库复制（`CREATE DATABASE … TEMPLATE`，本机约 0.2 秒）。复制出来的库和重新建的一样，之后照旧用 `migrate` 按生产的方式升级，升级的边界和断言都没变。换库要断开连接：`oldSchema` 关掉传进来的 `sql`、返回新连上的，调用方换成它；只建一次的文件不套（多建一个快照反而慢）。不并行（`TEST_WORKERS=1`）时照旧每次重建。
+- 本机实测（4 进程，28 个升级用例文件 63 条）：墙钟 86 → 67 秒，各文件用时合计 253 → 172 秒；`rename-yuzu` 42.5 → 16.2、`ticket-extension-defaults` 36.7 → 21.0、`v8017` 9.7 → 3.4。剩下的大头是 `migrate` 本身（从很早的版本一路升到最新），那是升级用例要验的，不省。
+- 用时表照第 6.7 节从 `main` 最近一次全量 CI 的结果更新（缺用时的 5 个文件补上）。
+- CI 上（tiebanyinshi/yuzu-2.0#192 的全量，4 进程共用一个数据库、互相抢）：升级用例合计 556 → 436 秒，比本机省得少；`rename-yuzu` 第一条要建快照，20 秒，其中有一段是清空模式时排队等别的进程删表。快照库是新建的空库，清空时不用排队（`resetPublicSchema` 先看模式里有没有东西，空的直接删）。各组墙钟没怎么变（最慢一组 5:25 → 5:22），因为分组用的用时表是改之前的；`main` 下一次全量以后按新用时重分。
