@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ArrangementRecord, RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
+import { shiftDate } from '../src/shared/labels';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { sweepQueuedClocks } from '../src/server/modules/room-center-queue';
 import { api, setup, type TestContext } from './helpers';
@@ -259,6 +260,10 @@ describe('房2（FL3）排队的钟', () => {
     expect(held.status).toBe('queued');
     expect(held.holdReason).toContain('停牌');
     expect((await guestIn('S401', g.tagCode)).queued[0]!.holdReason).toContain('停牌');
+    // 还排着的不让退房：到点要派进这间房
+    const blocked = await act('S401', 'checkout', { seenUnpaid: (await preview('S401')).unpaidTotal, inHouse: true });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error.code).toBe('QUEUE_PENDING');
     await ctx.sql`UPDATE technicians SET suspended_at = NULL, suspended_reason = NULL, suspended_by = NULL WHERE id = ${tech['03']!}`;
     expect(await sweepQueuedClocks({ sql: ctx.sql, config: ctx.config })).toBe(1);
     const sent = await queuedRow(g.visitId);
@@ -304,6 +309,13 @@ describe('房5（FL4）改已做完的安排、安排记录（房4）', () => {
     // 还没做完的不在这里改
     expect((await recordOf(s0.id)).allowed).toEqual([]);
     expect((await amend(s0.id, { kind: 'free', expectedTotal: 0 })).body.error.code).toBe('AMEND_NOT_ALLOWED');
+    // 能按营业日查以前的（需求方 2026-12-01）：默认今天；前一天没有这一张；日期写错 400
+    const today = (await api(ctx.app, ctx.clerk, 'GET', '/api/room-center/records')).body.date as string;
+    const before = await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/records?date=${shiftDate(today, -1)}`);
+    expect(before.status).toBe(200);
+    expect((before.body.records as ArrangementRecord[]).some((r) => r.sessionId === s0.id)).toBe(false);
+    expect((await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/records?date=${today}`)).body.records.some((r: ArrangementRecord) => r.sessionId === s0.id)).toBe(true);
+    expect((await api(ctx.app, ctx.clerk, 'GET', '/api/room-center/records?date=12-03')).status).toBe(400);
     expect((await finish(s0.id)).status).toBe(200);
     const r0 = await recordOf(s0.id);
     expect(r0).toEqual(expect.objectContaining({ status: 'done', amount: 19800, allowed: ['technician', 'item', 'clocks', 'free'], blocked: null, tagCode: g.tagCode }));

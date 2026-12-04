@@ -19,7 +19,7 @@ import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
-import { idParam, parse } from '../lib/validate';
+import { dateSchema, idParam, parse } from '../lib/validate';
 import { checkTechnicianForLine, loadClockroomRules } from './clockroom';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, lockVisits, nextDocNo, runIdempotent } from './frontdesk';
 import { logRoomEvent } from './room-center-core';
@@ -95,10 +95,10 @@ function allowedKinds(s: Pick<SessionRow, 'status'>, activeAmount: number, voide
 const notAllowedText = (status: SessionRow['status']) =>
   status === 'waiting' || status === 'serving' ? '还没做完：在房态里换技师、换项目、退项目' : status === 'cancelled' ? '取消了的派钟没有做，不用改' : '这张没有挂账，没什么可改';
 
-/** 安排记录（房态 jl）：今天营业日的钟单（最近的在前，最多 300 张），连同改过的记录与现在能做的修改 */
-export async function arrangementRecords(deps: Deps): Promise<ArrangementRecord[]> {
+/** 安排记录（房态 jl）：一个营业日的钟单（默认今天，需求方 2026-12-01 定能按营业日查以前的；最近的在前，最多 300 张），连同改过的记录与现在能做的修改 */
+export async function arrangementRecords(deps: Deps, date?: string): Promise<ArrangementRecord[]> {
   const db = deps.sql;
-  const today = await businessDate(db, deps, new Date());
+  const day = date ?? (await businessDate(db, deps, new Date()));
   const rows = await db<
     (Omit<ArrangementRecord, 'room' | 'replacedBy' | 'allowed' | 'blocked' | 'amendments' | 'amount' | 'tier' | 'restoreAmount'> & {
       restoreAmount: number;
@@ -123,7 +123,7 @@ export async function arrangementRecords(deps: Deps): Promise<ArrangementRecord[
            (SELECT n.session_no FROM session_amendments a JOIN technician_sessions n ON n.id = a.new_session_id WHERE a.session_id = s.id LIMIT 1) AS replaced_no
     FROM technician_sessions s JOIN visits v ON v.id = s.visit_id JOIN hand_tags h ON h.id = v.tag_id
     JOIN technicians t ON t.id = s.technician_id JOIN service_items i ON i.id = s.item_id LEFT JOIN spaces sp ON sp.id = s.space_id
-    WHERE s.store_id = ${currentStoreId()} AND s.business_date = ${today}
+    WHERE s.store_id = ${currentStoreId()} AND s.business_date = ${day}
     ORDER BY s.id DESC LIMIT 300`;
   const ids = rows.map((r) => Number(r.sessionId));
   const amends = ids.length
@@ -325,8 +325,13 @@ function amendSummary(
 }
 
 /** 路由：看安排记录要能派钟；改要当班管理层（「作废他人或超时明细」或「超时退技师」，待确认） */
+const RecordsQuery = z.object({ date: dateSchema('营业日').optional() });
+
 export function registerAmendRoutes(app: FastifyInstance, deps: Deps) {
-  app.get('/api/room-center/records', { preHandler: guard('technician.dispatch') }, async () => ({ records: await arrangementRecords(deps) }));
+  app.get('/api/room-center/records', { preHandler: guard('technician.dispatch') }, async (req) => {
+    const date = parse(RecordsQuery, req.query).date ?? (await businessDate(deps.sql, deps, new Date()));
+    return { date, records: await arrangementRecords(deps, date) };
+  });
   app.post('/api/room-center/sessions/:id/amend', { preHandler: [guard('technician.dispatch'), guardAny('frontdesk.correct', 'technician.voidLate')] }, async (req) => {
     await amendSession(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
     return { records: await arrangementRecords(deps) };

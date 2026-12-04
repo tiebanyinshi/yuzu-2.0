@@ -687,6 +687,12 @@ export async function checkoutRoom(deps: Deps, spaceId: number, raw: unknown, ct
         sessionIds: running.map((s) => s.sessionId),
       });
     }
+    // 排队的钟（8.3.54 FL3，房2）还排着的：到点要派进这间房，先派或退掉再退房（排进去也先锁房态行，与这里排队）
+    const [queued] = await tx<{ tagCode: string; itemName: string }[]>`
+      SELECT t.code AS tag_code, l.name AS item_name FROM queued_clocks q
+      JOIN room_registrations r ON r.visit_id = q.visit_id JOIN visits v ON v.id = q.visit_id JOIN hand_tags t ON t.id = v.tag_id JOIN bill_lines l ON l.id = q.line_id
+      WHERE r.id IN ${tx(guests.map((g) => g.registrationId))} AND q.status = 'queued' ORDER BY q.id LIMIT 1`;
+    if (queued) throw conflict('QUEUE_PENDING', `手牌 ${queued.tagCode} 还有排着的钟（${queued.itemName}）：先在「排队的钟」里现在就派或退掉，再退房`);
     const billed = guests.reduce((n, g) => n + g.billAmount, 0);
     if (billed !== input.seenUnpaid) throw conflict('BILL_CHANGED', `账单在你看过预览以后有变化（现在 ${formatYuan(billed)}），请重新看一遍再退房`, { unpaid: billed });
     // 房费（福田店 FT-10 / FT-17，店主 2026-11-26 定）：只在收银台结账时收（按退房这一刻截止），这里不记

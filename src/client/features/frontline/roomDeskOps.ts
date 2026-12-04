@@ -7,6 +7,7 @@
 import type { PriceTier } from '@shared/catalog';
 import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
+import { shiftDate } from '@shared/labels';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import {
   AMEND_KIND_LABELS,
@@ -447,7 +448,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       title: `${it.name} · 做完${after.s.itemName}接着做`,
       prompt: '谁来做？',
       options: [
-        { label: '同一位技师接着做', sub: `${after.s.techNo} 号 ${after.s.techName}：前一个下钟时派给他、叫号（记点钟）`, value: 'same' },
+        { label: '同一位技师接着做', sub: `${after.s.techNo} 号 ${after.s.techName}：前一个下钟时派钟、叫号（记点钟）`, value: 'same' },
         { label: '到时候按轮钟派', sub: '前一个下钟时交给钟房，按当时的轮钟派', value: 'rotation' },
       ],
     });
@@ -513,33 +514,47 @@ export function useRoomOps(c: RoomOpsCtx) {
    * jl 安排记录（8.3.54 FL4，房4 / 房5）：今天营业日的钟单、改过的记录。做完的能改技师、项目、钟数、改为不收费，
    * 退掉的（改为不收费、退钟）能恢复收费；都写原因、留修改记录。改要当班管理层（「作废他人或超时明细」或「超时退技师」）
    */
-  const records = async () => {
+  const records = async (day?: string): Promise<void> => {
     let list: ArrangementRecord[];
+    let date: string;
     try {
-      list = (await api.get<{ records: ArrangementRecord[] }>('/api/room-center/records')).records;
+      ({ date, records: list } = await api.get<{ date: string; records: ArrangementRecord[] }>(`/api/room-center/records${day ? `?date=${day}` : ''}`));
     } catch (e) {
       return fail('安排记录没取到', e);
     }
-    if (!list.length) return no('今天还没有安排', '登记、派了钟以后这里按时间倒排列出来');
+    const dayText = day ? `营业日 ${date}` : '今天';
     const STATUS: Record<ArrangementRecord['status'], string> = { waiting: '已派', serving: '在钟上', done: '做完了', cancelled: '取消了', rejected: '退钟' };
+    // 需求方 2026-12-01：默认看今天，能按营业日查以前的；不做导出
+    const OTHER_DAY = 'other-day';
     const v = await kit.askFor({
-      title: `安排记录 · 今天 ${list.length} 张`,
-      prompt: '选一张看改过的记录、改做完的安排（数字或 ↑↓）',
-      options: list.map((r) => ({
-        label: `${r.sessionNo} · 手牌 ${r.tagCode} · ${r.itemName}${r.clocks > 1 ? ` × ${r.clocks}` : ''}`,
-        sub: [
-          `${r.techNo} 号 ${r.techName}`,
-          STATUS[r.status],
-          formatYuan(r.amount),
-          r.room ?? '',
-          r.replacedBy ? `已改成 ${r.replacedBy}` : '',
-          r.amendments.length ? `改过 ${r.amendments.length} 次` : '',
-        ]
-          .filter(Boolean)
-          .join(' · '),
-        value: String(r.sessionId),
-      })),
+      title: `安排记录 · ${dayText} ${list.length} 张`,
+      prompt: list.length ? '选一张看改过的记录、改做完的安排（数字或 ↑↓）' : `${dayText}没有安排：登记、派了钟以后这里按时间倒排列出来`,
+      options: [
+        { label: '看别的营业日', sub: `现在是${dayText}`, value: OTHER_DAY },
+        ...list.map((r) => ({
+          label: `${r.sessionNo} · 手牌 ${r.tagCode} · ${r.itemName}${r.clocks > 1 ? ` × ${r.clocks}` : ''}`,
+          sub: [
+            `${r.techNo} 号 ${r.techName}`,
+            STATUS[r.status],
+            formatYuan(r.amount),
+            r.room ?? '',
+            r.replacedBy ? `已改成 ${r.replacedBy}` : '',
+            r.amendments.length ? `改过 ${r.amendments.length} 次` : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          value: String(r.sessionId),
+        })),
+      ],
     });
+    if (v === OTHER_DAY) {
+      const yesterday = shiftDate(date, -1);
+      const d = await kit.askFor({ title: '安排记录 · 看哪一个营业日', prompt: `营业日（例如 ${yesterday}；直接回车 = 前一天）`, placeholder: 'YYYY-MM-DD', fallback: yesterday });
+      if (d === null) return;
+      const iso = d.trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return no('营业日照 YYYY-MM-DD 写', `例如 ${yesterday}`);
+      return records(iso);
+    }
     const r = list.find((x) => String(x.sessionId) === v);
     if (!r) return;
     const history = r.amendments.map((a) => `${AMEND_KIND_LABELS[a.kind]}（${a.byName}：${a.reason}）`).join('；');
@@ -615,7 +630,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     say(`${r.sessionNo} ${AMEND_KIND_LABELS[kind]}了`, `${what}；${formatYuan(r.amount)} → ${formatYuan(total)}，修改记录在安排记录里`, null);
   };
 
-  /** F4 换技师：时限按柚子后台「房态中心规则」（默认 15 分钟），原因必填（柚子）；在钟上的换过去马上接着计时（柚子） */
+  /** F4 换技师：时限按柚子后台「房态中心规则」（默认 15 分钟）；时限内原因选填、换完回到「已派」，新技师上钟重新计时（8.3.54 FL6，房12） */
   const swapTech = async (r: Room, only?: GuestSession) => {
     if (!needBill()) return;
     const list = openSessionsOf(r);

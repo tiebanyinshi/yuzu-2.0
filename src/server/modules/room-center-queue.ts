@@ -288,6 +288,8 @@ export async function actOnQueued(deps: Deps, id: number, action: 'cancel' | 'di
     const locked = await lockVisitBill(tx, Number(peek.visitId));
     if (!locked) throw conflict('VISIT_CLOSED', '客人已经结账离店了，请刷新');
     assertOpen(locked.visit);
+    // 与派出（dispatchLocked）同一顺序：明细 → 排队行（line_id 建了就不变，先不加锁读出来）
+    await tx`SELECT id FROM bill_lines WHERE id = (SELECT line_id FROM queued_clocks WHERE id = ${id}) FOR UPDATE`;
     const q = await lockQueued(tx, id);
     if (!q || q.status !== 'queued') throw conflict('QUEUE_ENDED', '这个排队的钟已经派出去或退掉了，请刷新');
     if (action === 'dispatch') {
