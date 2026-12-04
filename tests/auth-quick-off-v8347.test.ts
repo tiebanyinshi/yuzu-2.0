@@ -1,4 +1,4 @@
-// 8.3.46 快捷授权先去掉（店主 2026-12-04 CQ4「这个功能先去除，暂时不用」，docs/CASHIER_V8326.md 第 35 节）：
+// 8.3.47 快捷授权先去掉（店主 2026-12-04 CQ4「这个功能先去除，暂时不用」，docs/CASHIER_V8326.md 第 35 节）：
 //   · 开关（QUICK_AUTH_ENABLED）默认关；刷权限卡、点选 + 授权密码两种方式一律拒（QUICK_AUTH_OFF），不记失败、不占输错次数；
 //     升级前就有的授权密码、权限卡也不认；
 //   · 不能再生成授权密码（店主给人生成、本人自己生成都不行）、不能再绑权限卡；已有的照旧能收回、解绑；
@@ -28,7 +28,7 @@ beforeAll(async () => {
   ctx = await setup();
   dutyId = await createStaff(ctx.sql, { username: 'duty', displayName: '张经理', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
   duty = await login(ctx.app, 'duty');
-  // 升级前就有的授权密码与权限卡（8.3.29–8.3.45 生成、绑的）
+  // 升级前就有的授权密码与权限卡（8.3.29–8.3.46 生成、绑的）
   await ctx.sql`UPDATE staff SET auth_pin_hash = ${await hashPassword('246810')}, auth_pin_updated_at = now(), auth_card_uid = '04A1B2C3' WHERE id = ${dutyId}`;
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'Q', from: 1, to: 3, width: 3, zone: 'male' })).status).toBe(200);
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'Q001', zone: 'male' }] });

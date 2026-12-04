@@ -131,7 +131,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
             <span className="font-semibold">解开结账锁单要经理授权</span>：关着时收银员写原因就能解；打开以后要值班经理、店总或店主当场授权
           </span>
         </label>
-        {/* 店主 2026-12-04「免票和降档也放开」：8.3.46 起（TICKET_AUTH_ENABLED 关着）降档不用授权，这一项不显示（存的值不动） */}
+        {/* 店主 2026-12-04「免票和降档也放开」：8.3.47 起（TICKET_AUTH_ENABLED 关着）降档不用授权，这一项不显示（存的值不动） */}
         {TICKET_AUTH_ENABLED && (
           <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
             <input type="checkbox" checked={downgradeAuth} onChange={(e) => setDowngradeAuth(e.target.checked)} className="mt-0.5" data-testid="rules-downgrade-auth" />

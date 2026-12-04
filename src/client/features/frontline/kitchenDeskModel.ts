@@ -52,6 +52,20 @@ export const rowWhere = (r: DeskRow) => (r.kind === 'item' ? whereOf(r.k) : `${w
 
 /** 水吧、果吧的饮品（需求方第 9 条 A：不在档口屏，用吧台页）；手工的临时项目没有点单分类，算后厨 */
 export const isBarItem = (k: Pick<KitchenItem, 'outlet'>) => k.outlet === 'water' || k.outlet === 'fruit';
+
+/** 「刚退的（别做了）」一条：哪一道、几点退的（毫秒） */
+export type Gone = { k: KitchenItem; at: number };
+
+/**
+ * 刚退的（别做了）：8.3.46 起看板带退菜时间（后厨接口清单第 11 项）——还没做好就退了的（没出餐）按退菜时间留 10 分钟，刷新以后照样在；
+ * 这一页开着时看到从待做、在做变成已退的也算（看板只带今天最近上过、退过的 30 道，忙的时候早退的那几道会挤出去）。吧台的饮品不算。新退的在上面
+ */
+export function goneList(seen: readonly Gone[], items: readonly KitchenItem[], now: number): Gone[] {
+  const out = new Map<number, Gone>();
+  for (const k of items) if (k.status === 'cancelled' && k.cancelledAt && !k.doneAt && !isBarItem(k)) out.set(k.id, { k, at: new Date(k.cancelledAt).getTime() });
+  for (const g of seen) if (!out.has(g.k.id)) out.set(g.k.id, g);
+  return [...out.values()].filter((g) => now - g.at < CANCELLED_KEEP_MINUTES * 60_000).sort((a, b) => b.at - a.at);
+}
 const isBarDish = (d: Pick<MenuDish, 'outlet'>) => d.outlet === 'water' || d.outlet === 'fruit';
 /** 只出水吧、果吧饮品的档口：挂着菜，而且全是水吧果吧的（一道菜都没挂的新档口不算） */
 const barOnlyStation = (board: KitchenBoard, stationId: number) => {

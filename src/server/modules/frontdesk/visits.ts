@@ -241,7 +241,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
     const guestRules = await loadGuestRules(tx);
     const categories = input.guests.map((g) => checkinCategory(g.category, guestRules));
     // 票种：留存选定时的票价，结账时按在店时长计算门票；选免票的客人要当场授权（同一次接待一次授权）。
-    // 店主 2026-12-04「免票和降档也放开」：8.3.46 起（TICKET_AUTH_ENABLED 关着）选免票不用授权，带来的授权编号也不核销
+    // 店主 2026-12-04「免票和降档也放开」：8.3.47 起（TICKET_AUTH_ENABLED 关着）选免票不用授权，带来的授权编号也不核销
     const tickets = await Promise.all(input.guests.map((g) => resolveTicketType(tx, g.ticketTypeId)));
     const allFree = input.guests.flatMap((g, i) => {
       const t = tickets[i];
@@ -414,7 +414,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
                 grantId: input.ticketGrantId,
               },
             }
-          : // 8.3.46：不用授权时选免票照样记下手牌，进日结异常与每日敏感操作汇总
+          : // 8.3.47：不用授权时选免票照样记下手牌，进日结异常与每日敏感操作汇总
             allFree.length
             ? { freeTickets: { tags: allFree.map((g) => g.tagCode) } }
             : {}),

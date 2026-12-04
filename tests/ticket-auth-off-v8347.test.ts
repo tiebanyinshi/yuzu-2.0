@@ -1,4 +1,4 @@
-// 8.3.46 免票和降档也放开（店主 2026-12-04「免票和降档也放开」，docs/CASHIER_V8326.md 第 35 节）：
+// 8.3.47 免票和降档也放开（店主 2026-12-04「免票和降档也放开」，docs/CASHIER_V8326.md 第 35 节）：
 //   · 开关（TICKET_AUTH_ENABLED）默认关；接待时选免票、在店改便宜的票种或免票、结账时补选免票都直接办，不用当场授权；
 //   · 门票一键降档写原因就降：降第二档、后台打开「门票降档每次都要授权」也一样；
 //   · 这两项授权（ticket_discount、ticket_downgrade）不再签发（GRANT_NOT_NEEDED）；
@@ -38,7 +38,7 @@ beforeAll(async () => {
 });
 afterAll(async () => ctx?.close());
 
-describe('免票和降档也放开（8.3.46）', () => {
+describe('免票和降档也放开（8.3.47）', () => {
   it('开关默认关：往便宜改照样算得出来，但不用授权', () => {
     expect(TICKET_AUTH_ENABLED).toBe(false);
     const free = { price12h: 0, price24h: 0 };

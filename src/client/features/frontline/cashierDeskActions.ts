@@ -582,7 +582,7 @@ export function cashierDeskCommands({
       fail(e, '撤下没有成功');
     }
   };
-  /** 改票种：涨价或平价直接改；改便宜的要经理授权，走柚子现有的授权框（8.3.46 起开关关着，改便宜的也直接改） */
+  /** 改票种：涨价或平价直接改；改便宜的要经理授权，走柚子现有的授权框（8.3.47 起开关关着，改便宜的也直接改） */
   const cmdTicket = async (x: VisitDetail) => {
     if (!can('frontdesk.operate')) return toast({ tone: 'error', title: '这个账号不能改票种' });
     const types = (ticketTypes.data ?? []).filter((t) => t.active);

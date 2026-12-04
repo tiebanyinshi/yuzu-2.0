@@ -112,6 +112,16 @@ export function barTickets(board: Pick<KitchenBoard, 'items'>, outlet: BarOutlet
   });
 }
 
+/**
+ * 每一单的取餐号（单号 → 号）：8.3.46 起看板的每一杯带 pickupNo（吧台接口清单第 1 项），一单的几杯同一个号；
+ * 桌台的、果吧的、没有水吧饮品的单为 null
+ */
+export function pickupNosOf(board: Pick<KitchenBoard, 'items'> | null | undefined): Map<string, number | null> {
+  const map = new Map<string, number | null>();
+  for (const k of board?.items ?? []) if (k.pickupNo != null || !map.has(k.orderNo)) map.set(k.orderNo, k.pickupNo ?? null);
+  return map;
+}
+
 /** 送到哪（照旧版出品单）：送达房号写「送到房 8201」，小程序扫了桌码的写「送 A3 桌」（「客房 …」照原文）；卡上的 where 已经是这个地方的不重复 */
 export function deliverNote(k: Pick<KitchenItem, 'tableName' | 'tagCode' | 'deliverRoom' | 'deliverTo'>): string {
   const where = whereOf(k);

@@ -281,7 +281,7 @@ export function GoneCard({ list }: { list: { k: KitchenItem; at: number }[] }) {
             <span className="ml-1.5 text-ink-2">{k.tableName !== null ? `桌 ${k.tableName}` : k.deliverRoom ? `房 ${k.deliverRoom}` : (k.tagCode ?? '')}</span>
           </li>
         ))}
-        {!list.length && <li className="text-ink-3">这个档口这会儿没有退的；这一页开着时退的菜在这里留 {CANCELLED_KEEP_MINUTES} 分钟</li>}
+        {!list.length && <li className="text-ink-3">这个档口这会儿没有退的；还没做好就退了的菜在这里留 {CANCELLED_KEEP_MINUTES} 分钟</li>}
       </ul>
     </div>
   );

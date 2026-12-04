@@ -65,7 +65,7 @@ export async function downgradeTicket(deps: Deps, visitId: number, raw: unknown,
     const saved = listAmount - ticketPrice(prices, ticket.segments - 1);
     if (saved <= 0) throw conflict('TICKET_NO_SAVING', `手牌 ${tagCode} 的门票降一档价钱不变，不用降`);
     // 授权（D2）：开关打开，或降完累计超过一档；值班经理以上自己就能降。
-    // 店主 2026-12-04「免票和降档也放开」：8.3.46 起（TICKET_AUTH_ENABLED 关着）一律写原因就降，带来的授权编号也不核销
+    // 店主 2026-12-04「免票和降档也放开」：8.3.47 起（TICKET_AUTH_ENABLED 关着）一律写原因就降，带来的授权编号也不核销
     const rules = await loadFrontdeskRules(tx);
     let approval: { approverId: number; approverName: string } | null = null;
     if (TICKET_AUTH_ENABLED && (rules.ticketDowngradeRequireAuth || delta < -1) && !can(ctx.actor, 'auth.discount')) {

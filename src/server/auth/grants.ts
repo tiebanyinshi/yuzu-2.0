@@ -254,7 +254,7 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       scope = { visitIds: sortedVisitIds(d.visitIds), tableSessionIds: sortedVisitIds(d.tableSessionIds), amount: d.amount, reason: d.reason, note: d.note };
     } else if (input.purpose === 'ticket_discount') {
       if (!can(req.actor, 'frontdesk.operate')) throw forbidden();
-      // 店主 2026-12-04「免票和降档也放开」：8.3.46 起改便宜的票种、免票不用授权，这项授权不再签发（不看授权人的手机号与密码）
+      // 店主 2026-12-04「免票和降档也放开」：8.3.47 起改便宜的票种、免票不用授权，这项授权不再签发（不看授权人的手机号与密码）
       if (!TICKET_AUTH_ENABLED) throw conflict('GRANT_NOT_NEEDED', '改便宜的票种、免票不用授权（店主 2026-12-04 放开），直接改');
       scope = parse(TicketScopeInput, rawScope);
     } else if (input.purpose === 'member_refund') {
@@ -326,7 +326,7 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
     } else if (input.purpose === 'ticket_downgrade') {
       // 门票一键降档（8.3.31 I16、D2）：后台打开「每次都要授权」，或降完累计超过一档才要；值班经理以上自己就能降
       if (!can(req.actor, 'frontdesk.checkout')) throw forbidden();
-      // 店主 2026-12-04「免票和降档也放开」：8.3.46 起降档写原因就降，这项授权不再签发
+      // 店主 2026-12-04「免票和降档也放开」：8.3.47 起降档写原因就降，这项授权不再签发
       if (!TICKET_AUTH_ENABLED) throw conflict('GRANT_NOT_NEEDED', '门票降档不用授权（店主 2026-12-04 放开），写原因直接降');
       const v = parse(TicketDowngradeScopeInput, rawScope);
       const [visit] = await sql<{ status: string; delta: number; ticketTypeId: number | null; tagCode: string }[]>`
@@ -391,7 +391,7 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
   // 授权弹窗里点选的授权人：本店在职、岗位能授权这项的人；优惠 / 免单、公司承担不能由收银的本人授权（店主除外），不列本人
   app.get('/api/auth/approvers', { preHandler: guard() }, async (req) => {
     const { purpose } = parse(Purpose, req.query);
-    if (!QUICK_AUTH_ENABLED) return []; // 快捷授权关着（CQ4，8.3.46）：没有可点选的人
+    if (!QUICK_AUTH_ENABLED) return []; // 快捷授权关着（CQ4，8.3.47）：没有可点选的人
     const excludeSelf = selfDiscount(purpose, req.actor.id, { id: req.actor.id, role: req.actor.role });
     return listApprovers(sql, PURPOSE_RULES[purpose].approver, excludeSelf ? req.actor.id : null);
   });
