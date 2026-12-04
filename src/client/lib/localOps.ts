@@ -35,11 +35,18 @@ const sameRequest = (a: Pick<LocalOp, 'method' | 'url' | 'body'>, b: Pick<LocalO
 export interface LocalOpsOptions {
   /** 重提时服务端说「还在做」的错误码（如 AI 出题还没出完）：不能断定结果，记录留着（Codex 审查 6dffa29） */
   stillRunning?: readonly string[];
+  /**
+   * 这套记录只认哪些请求（Codex 安全审查 a03730e）：本机存储谁都能改，共用电脑上有人伪造一条、写上别人的员工编号，
+   * 那人登录后点「原样重提」就会用他的登录发出去。给了这个的，不认的记录不列、不发（新的也不发）；
+   * 判断按方法、地址与内容的封闭格式写，列表上显示的说明也照内容重新生成，不用存着的 summary。
+   */
+  accept?: (op: Pick<LocalOp, 'key' | 'method' | 'url' | 'body'>) => boolean;
 }
 
 /** 一个本机存储键一套记录（各模块分开放，列表里只列自己的） */
 export function createLocalOps(store: string, options: LocalOpsOptions = {}) {
   const stillRunning = new Set(options.stillRunning ?? []);
+  const accept = options.accept ?? (() => true);
   const listeners = new Set<() => void>();
   let cachedRaw: string | null | undefined;
   let cachedList: LocalOp[] = [];
@@ -87,7 +94,7 @@ export function createLocalOps(store: string, options: LocalOpsOptions = {}) {
     if (all !== shownFrom || flightVersion !== shownVersion) {
       shownFrom = all;
       shownVersion = flightVersion;
-      shown = inFlight.size ? all.filter((x) => !inFlight.has(x.key)) : all;
+      shown = all.filter((x) => !inFlight.has(x.key) && accept(x));
     }
     return shown;
   }
@@ -123,6 +130,7 @@ export function createLocalOps(store: string, options: LocalOpsOptions = {}) {
      * 原来那次到底生效没有就再也核对不了。原来那份照旧留着，页面上方原样重提。
      */
     async send<T>(op: Omit<LocalOp, 'createdAt'> & { createdAt?: string }): Promise<T> {
+      if (!accept(op)) throw new Error('这条记录不是本页的操作，没有发出。');
       const list = readAll();
       const prior = list.find((x) => x.key === op.key);
       const retry = !!prior;

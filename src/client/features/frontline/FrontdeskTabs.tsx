@@ -1,18 +1,20 @@
 /**
- * 发卡台的两个页签（8.3.36 I10，docs/CASHIER_V8326.md 第 25 节）：发牌（/crm/frontdesk）与柜况（/crm/frontdesk?tab=tags，原来独立的柜况页）。
+ * 发卡台的页签（8.3.36 I10，docs/CASHIER_V8326.md 第 25 节）：发牌（/crm/frontdesk）与柜况（/crm/frontdesk?tab=tags，原来独立的柜况页）；
+ * 8.3.38（I09，第 29 节）加「团队」（/crm/frontdesk?tab=groups，团队接待按预订分批发牌）。
  * 看不到发卡台的（只收银的）只有柜况，不画页签：他们由主导航的「柜况」进来。
  */
 import { Link } from 'react-router';
 import { deskEntries } from '@shared/frontdesk';
 import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
-import { FRONTLINE_PATHS, LOCKER_TAB_PATH } from './frontlinePaths';
+import { FRONTLINE_PATHS, GROUP_TAB_PATH, LOCKER_TAB_PATH } from './frontlinePaths';
 
-export function FrontdeskTabs({ current }: { current: 'issue' | 'tags' }) {
+export function FrontdeskTabs({ current }: { current: 'issue' | 'tags' | 'groups' }) {
   const session = useSession();
   if (!deskEntries(session.permissions).issue) return null;
   const items = [
     { key: 'issue', label: '发牌', to: FRONTLINE_PATHS.frontdesk },
+    { key: 'groups', label: '团队', to: GROUP_TAB_PATH },
     { key: 'tags', label: '柜况', to: LOCKER_TAB_PATH },
   ] as const;
   return (

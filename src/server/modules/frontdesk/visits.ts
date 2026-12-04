@@ -75,6 +75,15 @@ import { checkinCategory, derivedKey, GuestCheckinFields, recordBookedTechnician
 import { arriveBookingsTx, blacklistedError, blacklistHits, loadRiskRules, lockArrivableBookings, unsettledDebts, visitsToday, type LockedRiskBooking } from './risk';
 import { awayLockOf } from './away-lock';
 import { withTicketDiscount } from './ticket-line-discount';
+import { assertGroupIssuable, groupJoinTarget, linkGroupIssue, lockGroupBooking } from './group-reception';
+
+/** 团队的同行组（8.3.38 I09）不在发卡台的「同行」里加人、退出、并组：人数、主手牌、买单方式跟着团队预订（已锁住这一组以后调用） */
+async function assertNotTeamGroup(tx: Tx, groupId: number | null, what: string) {
+  if (groupId === null) return;
+  const [g] = await tx<{ teamName: string | null }[]>`
+    SELECT b.team_name FROM visit_groups g JOIN group_bookings b ON b.id = g.group_booking_id WHERE g.id = ${groupId}`;
+  if (g) throw conflict('TEAM_GROUP', `这是团队「${g.teamName}」的同行组，不能在这里${what}；续发请到发卡台「团队」页签按预订发，单独结账在收银台只选那张牌`);
+}
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const tagCode = z.string('请输入牌号').transform(normalizeTagCode).pipe(z.string().regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）'));
@@ -108,6 +117,11 @@ export const CheckinInput = z.object({
   riskGrantId: z.uuid('授权编号格式不正确').nullable().default(null),
   /** 按实际时间补录纸质单（R1.9）：纸质单号与实际时间；平时不带 */
   backfill: BackfillInput,
+  /**
+   * 按团队预订发牌（8.3.38 I09，docs/CASHIER_V8326.md 第 29 节）：这一批是哪个团的；续发时自动并进这个团的同行组（不带 joinVisitId），
+   * 第一批的第一位是主手牌。不带时不进入请求摘要
+   */
+  groupBookingId: z.number().int().positive().nullable().default(null),
 });
 export type CheckinInputData = z.input<typeof CheckinInput>;
 
@@ -146,11 +160,17 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
   if (new Set(memberIds).size !== memberIds.length) throw badRequest('同一位会员只能持一张手牌');
 
   const { clientKey: key, ...payload } = input;
-  const requestHash = hashRequest(hashedPayload(payload, ['vipGrantId', 'ticketGrantId', 'riskGrantId']));
+  const requestHash = hashRequest(hashedPayload(payload, ['vipGrantId', 'ticketGrantId', 'riskGrantId', 'groupBookingId']));
   // 补录纸质单：按纸质单上的实际时间办理（门票从实际时间起计，营业日按实际时间归属）
+  if (input.groupBookingId !== null && input.backfill) throw badRequest('团队按预订发牌不能补录纸质单；补录请在发卡台按散客补');
   const backfill = resolveBackfill(input.backfill, ctx.actor);
+  if (input.groupBookingId !== null && input.joinVisitId !== null) throw badRequest('按团队预订发牌会自动并进这个团，不用再选同行');
   const body = async (tx: Tx) => {
     const at = backfill?.at ?? ctx.at ?? new Date();
+    // ⓪' 团队预订（8.3.38 I09）：最先锁预订一行，同一个团的几批发牌排队，按来访现数核对不超人数；续发并进这个团在店的人
+    const team = input.groupBookingId !== null ? await lockGroupBooking(tx, input.groupBookingId) : null;
+    if (team) await assertGroupIssuable(tx, team, input.guests.length, await businessDate(tx, deps, at));
+    const joinVisitId = team ? await groupJoinTarget(tx, team) : input.joinVisitId;
     // 发牌前风控（8.1.15，docs/FRONTDESK_RISK_V8115.md 第 3 节）：开着、不是补录纸质单、有会员时才核对——
     // 页面预先看到的不算数，这里在同一个事务里再核对一遍。补录的客人早已按纸质单进过店，不再拦
     const riskOn = !backfill && memberIds.length > 0 && (await loadRiskRules(tx)).enabled;
@@ -256,20 +276,22 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
     // ② 同行组 → ③ 来访
     let groupId: number | null = null;
     let target: { id: number; groupId: number | null } | null = null;
-    if (input.joinVisitId) {
-      const [peek] = await tx<{ groupId: number | null }[]>`SELECT group_id FROM visits WHERE id = ${input.joinVisitId}`;
+    if (joinVisitId) {
+      const [peek] = await tx<{ groupId: number | null }[]>`SELECT group_id FROM visits WHERE id = ${joinVisitId}`;
       if (!peek) throw notFound('要同行的客人不存在，请刷新状态板');
       await lockGroups(tx, [peek.groupId]);
-      const v = (await lockVisits(tx, [input.joinVisitId])).get(input.joinVisitId)!;
+      const v = (await lockVisits(tx, [joinVisitId])).get(joinVisitId)!;
       assertOpen(v);
       if (v.groupId !== peek.groupId) throw conflict('VISIT_CHANGED', '同行组刚刚有变化，请刷新后重试');
+      // 团队的同行组（8.3.38）：只能按那张预订续发（人数要对得上）；按预订续发的并进的就是这个团
+      if (!team) await assertNotTeamGroup(tx, peek.groupId, '加人');
       target = { id: v.id, groupId: v.groupId };
       groupId = v.groupId;
       if (backfill) await assertAfterVisits(tx, at, [v.id], 'checkin', deps.config.timezone);
     }
 
     const date = await businessDate(tx, deps, at);
-    if (!groupId && (input.guests.length > 1 || target)) {
+    if (!groupId && (input.guests.length > 1 || target || team)) {
       const groupNo = await nextDocNo(tx, 'visit_group', 'TX', date);
       const [g] = await tx<{ id: number }[]>`
         INSERT INTO visit_groups (group_no, business_date, created_by, created_at)
@@ -360,6 +382,8 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
       }
       if (backfill) await recordBackfill(tx, backfill, { kind: 'checkin', opKey: key, visitId: visit!.id, businessDate: date, actor: ctx.actor });
     }
+    // 团队（8.3.38）：来访记上预订；新组记上预订、主手牌（这一批的第一位）、买单方式；预订改成接待中
+    if (team) await linkGroupIssue(tx, team, { groupId: groupId!, visitIds: created, at, staffId: ctx.actor.id });
     // 实时位置（v0.7.17）：发手牌后客人在接待区（后台没选接待区、补录的不记）
     await locateCheckin(tx, created, { at, staffId: ctx.actor.id, backfill: !!backfill });
     // 预约带出并核销：开头锁住的预约标「已到店」、挂上这位会员刚发的牌（同一个事务，发牌不成这里也不生效）
@@ -373,8 +397,9 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
       detail: {
         tags: codes,
         members: memberIds,
-        joinVisitId: input.joinVisitId,
+        joinVisitId,
         groupId,
+        ...(team ? { groupBooking: { id: team.id, bookingNo: team.bookingNo, teamName: team.teamName } } : {}),
         ...(override ? { vipOverride: { tags: [...overrideCodes], approverId: override.approverId, approverName: override.approverName, grantId: input.vipGrantId } } : {}),
         ...(ticketApproval
           ? {
@@ -568,6 +593,8 @@ export async function changeGroup(deps: Deps, visitId: number, raw: GroupInputDa
     }
     const me = visits.get(visitId)!;
     assertOpen(me);
+    // 团队的同行组（8.3.38 I09）：不在这里拆合（人数、主手牌、买单方式跟着预订）；只给一位结账时在收银台单选他的牌
+    for (const p of peek) await assertNotTeamGroup(tx, p.groupId, input.action === 'leave' ? '退出' : '并组');
     const date = await businessDate(tx, deps, at);
 
     const leave = async (v: { id: number; groupId: number | null }) => {
