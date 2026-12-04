@@ -6,10 +6,11 @@
  * 接口、分牌算法、区域状态都用现成的（/api/frontdesk/checkins、shared/desk-areas、useBoard），服务端一行没动。
  * 文件分工：这一页留状态、处理函数、全页按键和整体布局；纯数据和纯函数在 issueDeskModel，「这一单」的画面在 IssueDeskOrder，「在店客人」的画面和客人卡上的动作在 IssueDeskGuests。
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, NavLink, useNavigate, useSearchParams } from 'react-router';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { FrontlineLinks } from './FrontlineNav';
-import { FRONTLINE_PATHS, LEGACY_PATHS } from './frontlinePaths';
+import { FrontdeskTabs } from './FrontdeskTabs';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 import { areaLabel, areaStatuses } from '@shared/desk-areas';
 import type { CashierMemberHit } from '@shared/cashier-member';
 import { isFreeTicket } from '@shared/checkout';
@@ -23,26 +24,44 @@ import {
   ZONE_LABELS,
   type BoardTag,
   type CheckinResult,
+  type FrontdeskBoard,
   type TagLockKind,
   type VisitDetail,
 } from '@shared/frontdesk';
-import { INCIDENT_KIND_LABELS, type IncidentTodoList, type MemberRisk } from '@shared/frontdesk-risk';
+import { cardProblem, INCIDENT_KIND_LABELS, type IncidentTodoList, type MemberRisk } from '@shared/frontdesk-risk';
 import type { CheckinRiskGrant, CheckinRiskGrantRequest, TicketGrant, TicketGrantItem, TicketGrantRequest, VipGrant, VipGrantTag } from '@shared/grants';
 import type { MemberGradeBadge } from '@shared/membership';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { lazyPage } from '../../lib/lazyPage';
 import { useCan, useReasons, useSession } from '../../lib/session';
-import { isTypingTarget, uuid } from '../../lib/utils';
+import { cn, isTypingTarget, uuid } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { useToast } from '../../components/Toast';
 import { useAsk } from './deskKit';
-import { ChecksDialog } from '../frontdesk/FrontdeskPage';
+import { defaultSwipeTarget, restoreField, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
 import { IssueDeskGroups, IssueDeskGuestCard, IssueDeskTodos, guestCardActs } from './IssueDeskGuests';
 import { IssueDeskAreas, IssueDeskInput, IssueDeskOrder } from './IssueDeskOrder';
-import { FindGuestDialog } from '../frontdesk/ToolDialogs';
+import { ChecksDialog, FindGuestDialog } from '../frontdesk/ToolDialogs';
+import { RiskAlertsDialog } from '../frontdesk/guest';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
-import { byCode, groupTags, KEYS, MAX_GUESTS, planTags, SEXES, type IssueMember, type Sex, type View } from './issueDeskModel';
+import {
+  byCode,
+  createKeyGuard,
+  groupMates,
+  groupTags,
+  highRiskCount,
+  KEYS,
+  MAX_GUESTS,
+  planTags,
+  SEXES,
+  type AskTagFn,
+  type IssueMember,
+  type Sex,
+  type TagAskKind,
+  type View,
+} from './issueDeskModel';
+import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, setAllCat, setCatCount, type CatState } from './issueDeskCats';
 import { CASHIER_OPS, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
 import { stayMinutes, useBoard, useGuestRules, useIncidentTodos, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 
@@ -50,15 +69,95 @@ import { stayMinutes, useBoard, useGuestRules, useIncidentTodos, useRefreshFront
 const TagLockDialog = lazyPage(() => import('../frontdesk/TagLockDialog').then((m) => m.TagLockDialog));
 const TagExceptionsDialog = lazyPage(() => import('../frontdesk/TagExceptionsDialog').then((m) => m.TagExceptionsDialog));
 
+/** 回调的引用不变、调用时用最新的那一份（给下面两块 memo 用） */
+function useStableFn<A extends unknown[], R>(fn: (...a: A) => R): (...a: A) => R {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback((...a: A) => ref.current(...a), []);
+}
+/** 看板的查询结果每次渲染都是新的对象：只比它用到的几样 */
+function samePaneProps<P extends { board: ReturnType<typeof useBoard> }>(a: P, b: P): boolean {
+  for (const k of Object.keys(b) as (keyof P)[]) if (k !== 'board' && !Object.is(a[k], b[k])) return false;
+  return a.board.isPending === b.board.isPending && a.board.isError === b.board.isError && a.board.data === b.board.data;
+}
+/**
+ * 上面两块（手牌区域、在店已登记）不跟着每一个按键重画：读卡器打卡号时每个字都会先进页面，整页重画一次要几十毫秒（开发环境），
+ * 慢的读卡器字与字的间隔被拖长到认不出是刷卡。只在它们用到的东西变了时才重画
+ */
+const AreasPane = memo(IssueDeskAreas, samePaneProps);
+const GroupsPane = memo(IssueDeskGroups, samePaneProps);
+const NO_TODOS: IncidentTodoList['todos'] = [];
+/** 页头的工具（店主 2026-12-02 补了异常待办、高风险两个和三个角标）：todos 不开框，同按 F9 */
+type IssueTool = { kind: 'todos' | 'risks' | 'exceptions' | 'find' | 'lock' | 'checks'; label: string; count?: number; urgent?: boolean; countId?: string };
+
+/** 页头一行统计：在店、空闲、锁定、暂停 / 维修（为 0 不写）、同行几组；停上去看男女各几位 */
+function IssueDeskStats({ stats }: { stats: FrontdeskBoard['stats'] }) {
+  const z = stats.inStoreByZone;
+  const items: [string, number, string?][] = [
+    ['在店', stats.inStore],
+    ['空闲', stats.free],
+    ...(stats.locked > 0 ? [['锁定', stats.locked] as [string, number]] : []),
+    ...(stats.outOfService > 0 ? [['暂停 / 维修', stats.outOfService] as [string, number]] : []),
+    ['同行', stats.groups, ' 组'],
+  ];
+  return (
+    <span className="inline-flex flex-wrap gap-x-1 text-[12.5px] text-ink-3" data-testid="desk-stats" title={`在店 男 ${z.male} · 女 ${z.female}${z.child > 0 ? ` · 童（旧）${z.child}` : ''}`}>
+      {items.map(([label, n, unit], i) => (
+        <span key={label} className="whitespace-nowrap">
+          {i > 0 && '· '}
+          {label} <b className="num text-ink">{n}</b>
+          {unit}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function IssueDeskPage() {
   const session = useSession();
   const toast = useToast();
   const board = useBoard();
   const refresh = useRefreshFrontdesk();
-  const now = useServerNow(board.data?.serverTime);
+  // 取整到 10 秒：useServerNow 每次渲染都是新的毫秒数，区域状态、上面两块会跟着每一个按键重算重画（见 AreasPane）。在场几分钟、可取消剩几分照样准到分
+  const rawNow = useServerNow(board.data?.serverTime);
+  const now = Math.floor(rawNow / 10_000) * 10_000;
   const ticketTypes = useTicketTypes();
   const inputRef = useRef<HTMLInputElement>(null);
   const kit = useAsk(inputRef);
+  // ── 认刷卡（需求方 2026-12-01，docs/FRONTLINE.md 第 6 节）：问牌号的那几句记下问的是哪一种牌号，滴卡时照它填 ──
+  const tagAsk = useRef<{ kind: TagAskKind; title: string; prompt: string; codes?: readonly string[] } | null>(null);
+  const askTag: AskTagFn = (kind, a, codes) => {
+    const mark = { kind, title: a.title, prompt: a.prompt, codes };
+    tagAsk.current = mark;
+    return kit.askFor(a).finally(() => {
+      if (tagAsk.current === mark) tagAsk.current = null;
+    });
+  };
+  /** 现在问的是不是牌号（是哪一种） */
+  const tagAskNow = () => {
+    const a = kit.ask;
+    const t = tagAsk.current;
+    return a && t && a.title === t.title && a.prompt === t.prompt ? t : null;
+  };
+  /** 数字键动作先等一下（issueDeskModel 的 createKeyGuard）；问一句的输入框里先压着的那个数字 */
+  const guard = useRef(createKeyGuard()).current;
+  const askHeld = useRef<string | null>(null);
+  // 又来了一个字，等着的那一下数字键就不算。要在 window 捕获阶段、抢在 deskCard 之前看：deskCard 从一串的第 4 个字起就拦下（stopPropagation），
+  // 页面下面那个监听收不到；读卡器 17–50 毫秒一个字时回车要在第 3 个字后约 200 毫秒才来，等着的那一下早就做了（审稿 2026-12-01，例如 1270000001 的 7 带到收银台）。
+  // 这个 effect 写在 useDeskCardSwipe 前面、只注册一次，所以总是排在 deskCard 的捕获监听前面
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (guard.pending() && e.key.length === 1) guard.cancel();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [guard]);
+  /** 读卡器状态那一行：最近一次刷卡的结果 */
+  const [swipeMsg, setSwipeMsg] = useState<CardMessage | null>(null);
+  /** 第几张接待单：清空、发完都换一张（滴卡的「本次已刷」按这一张算） */
+  const [orderSeq, setOrderSeq] = useState(0);
+  /** sense 上一次为什么没收下（滴卡时写进读卡器状态那一行） */
+  const senseWhy = useRef<CardMessage | null>(null);
   const navigate = useNavigate();
   const swapReasons = useReasons('swapReasons');
   const remarkTags = useReasons('remarkTags');
@@ -71,7 +170,16 @@ export function IssueDeskPage() {
   const card = useVisit(cardId);
   const cv = card.data && card.data.id === cardId ? card.data : null;
   const todos = useIncidentTodos(true);
-  const todoList = todos.data?.todos ?? [];
+  const todoList = todos.data?.todos ?? NO_TODOS;
+  // 角标按状态板（每 10 秒刷新）的全店待办数，同旧版发卡台：别的终端上报、到点的超时待办这里也跟着变；数一变就重取清单，F9 里看到的同一批
+  const openTodos = board.data?.risk.openTodos;
+  const todoCount = openTodos ?? todoList.length;
+  const seenTodos = useRef(openTodos);
+  useEffect(() => {
+    if (seenTodos.current !== undefined && openTodos !== undefined && openTodos !== seenTodos.current) void todos.refetch();
+    seenTodos.current = openTodos;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTodos]);
   const incidentOp = useFrontdeskOp<VisitDetail>({ type: 'visit_incident', visitId: cardId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   const swapOp = useFrontdeskOp<VisitDetail>({ type: 'tag_swap', visitId: cardId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   useEffect(() => {
@@ -120,13 +228,12 @@ export function IssueDeskPage() {
   // 客人类型（柚子叫「类别」，清单在后台）：整单一个默认的，个别的牌单独改；会员：每张牌可以各记一位；加人：发出后并进选中的那一组
   const guestRules = useGuestRules();
   const cats = guestRules.categories;
-  const [defCat, setDefCat] = useState(0);
-  const [catOf, setCatOf] = useState<Record<string, string>>({});
+  // 客人类型只有一份数据（8.3.26 I08，issueDeskCats.ts）：每一类几位 + 单独改过的牌；每张牌的类型由 assignCats 一次算出，显示和提交都读它
+  const [catSt, setCatSt] = useState<CatState>(EMPTY_CATS);
   const [memberOf, setMemberOf] = useState<Record<string, IssueMember>>({});
   // 按类型分人数（Tab 进类型格）：除了默认类型，每一类几位；VIP 柜等级不够、要当场授权的那几张
   const [catMode, setCatMode] = useState(false);
   const [catCur, setCatCur] = useState(0);
-  const [catCount, setCatCount] = useState<Record<string, number>>({});
   const [vipAuth, setVipAuth] = useState<VipGrantTag[] | null>(null);
   // 柚子原有：每位客人的称呼、票种（不选就是默认票种）；免票要当场授权；页头的工具框
   const can = useCan();
@@ -134,21 +241,36 @@ export function IssueDeskPage() {
   const [ticketOf, setTicketOf] = useState<Record<string, number>>({});
   const [ticketAuth, setTicketAuth] = useState<null | { items: TicketGrantItem[]; reason: string; vip?: VipGrant }>(null);
   const [riskAuth, setRiskAuth] = useState<null | { memberIds: number[]; reason: string; lines: string[]; vip?: VipGrant; ticket?: TicketGrant }>(null);
-  const [tool, setTool] = useState<null | { kind: 'find' } | { kind: 'lock'; lockKind?: TagLockKind } | { kind: 'exceptions' } | { kind: 'checks' }>(null);
+  const [tool, setTool] = useState<null | { kind: 'find' } | { kind: 'lock'; lockKind?: TagLockKind } | { kind: 'exceptions' } | { kind: 'checks' } | { kind: 'risks' }>(null);
   const [join, setJoin] = useState<null | { visitId: number; lead: string }>(null);
   const [cancelling, setCancelling] = useState(false);
 
   const typedCount = (s: Sex) => (/^\d{1,2}$/.test(buf[s]) ? Number(buf[s]) : 0);
   // 敲满三位、或者以字母开头（A8001、V12 这种带字母的牌号）就当牌号
   const codeMode = buf[focus].length >= 3 || /^[A-Za-z]/.test(buf[focus]);
+  // 只跟着两格的人数重算（敲牌号、读卡器打进来的字不改人数，不用每个字都重新分一遍牌）
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const plan = useMemo(() => planTags(tags, areas, typedCount, pref, manual), [tags, areas, buf, pref, manual]);
+  const plan = useMemo(() => planTags(tags, areas, typedCount, pref, manual), [tags, areas, typedCount('male'), typedCount('female'), pref, manual]);
   const allCodes = [...plan.male.codes, ...plan.female.codes];
   const serving = allCodes.length > 0 || typedCount('male') > 0 || typedCount('female') > 0;
-  const mine = new Set(allCodes);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const mine = useMemo(() => new Set(allCodes), [plan]);
 
   // ── 右边：在店已登记，一组一行；主牌 = 组里最早发的那张（柚子没有「主牌」，页面自己算） ──
   const groups = useMemo(() => groupTags(tags), [tags]);
+  // 「全部」手牌板上和客人卡那一位同组的；页头角标：高风险几位、锁着的牌几张（店主 2026-12-02 补，算法同旧版发卡台）
+  const companions = useMemo(() => groupMates(groups, cardId), [groups, cardId]);
+  const riskCount = useMemo(() => highRiskCount(tags, now, guestRules), [tags, now, guestRules]);
+  const lockedCount = useMemo(() => tags.filter((t) => t.locked).length, [tags]);
+  /** 从找客人、高风险提醒、找客人框里滴卡打开一位的客人卡（右边定位到他那一组） */
+  const openGuest = (id: number) => {
+    setTool(null);
+    const i = groups.findIndex((g) => g.tags.some((t) => t.visit?.id === id));
+    if (i >= 0) setGroupCur(i);
+    setTodoOpen(false);
+    setCardId(id);
+    if (serving) toast({ tone: 'info', title: '先把这一单发完，或按 Esc 清空，再看客人卡' });
+  };
 
   const op = useFrontdeskOp<CheckinResult>({ type: 'checkin', visitId: null, staffName: session.staff.displayName, pick: (found) => ('checkin' in found ? found.checkin : null) });
   /** 接待单这一块显不显示：正在接待，或者发牌有一笔没收到结果（处理面板在接待单里） */
@@ -160,38 +282,50 @@ export function IssueDeskPage() {
     setPref({ male: null, female: null });
     setManual({ male: [], female: [] });
     setFocus('male');
-    setDefCat(0);
-    setCatOf({});
+    setCatSt(EMPTY_CATS);
     setLabelOf({});
     setTicketOf({});
     setCatMode(false);
     setCatCur(0);
-    setCatCount({});
     setMemberOf({});
     setJoin(null);
+    setOrderSeq((n) => n + 1);
+    // 读卡器状态那一行跟着这一张接待单：上一单的「本次已刷」「没绑手牌」不挂到新一单下面
+    setSwipeMsg(null);
     op.clearError();
     if (say) toast({ tone: 'info', title: '已清空这一单，没有发牌' });
   };
-  /** 每张牌的类型：单独点过的最优先；其余按「按类型分人数」填的数从前往后分；没分到的算整单默认的 */
-  const otherCats = cats.filter((_, i) => i !== defCat);
-  const catMap = (() => {
-    const m: Record<string, string> = {};
-    const rest = allCodes.filter((c) => !catOf[c]);
-    let i = 0;
-    for (const c of otherCats) for (let k = 0; k < (catCount[c] ?? 0) && i < rest.length; k++) m[rest[i++]!] = c;
-    return m;
-  })();
-  const catFor = (code: string) => catOf[code] ?? catMap[code] ?? cats[defCat] ?? cats[0] ?? '';
-  const inCat = catMode && allCodes.length > 0 && otherCats.length > 0;
-  const curCat = otherCats[catCur % Math.max(1, otherCats.length)] ?? null;
-  /** 类型格里敲数字：这一类几位；填多了就停在最多能填的数上并提示 */
-  const typeCat = (digit: string) => {
+  /** 每张牌的类型（显示与提交同一份）；左边「按类型」列全部类型，当前是哪一类 */
+  const catOfCode = assignCats(allCodes, cats, catSt);
+  const catFor = (code: string) => catOfCode[code] ?? cats[0] ?? '';
+  const inCat = catMode && allCodes.length > 0 && cats.length > 1;
+  const curCat = cats.length > 1 ? (cats[catCur % cats.length] ?? null) : null;
+  /** 类型格里敲数字：这一类几位（别的类型已填的照留）；填多了就停在最多能填的数上并提示。第一类是剩下的人，不能直接填 */
+  const typeCat = (digit: string | null) => {
     if (!curCat) return;
-    const room = allCodes.filter((c) => !catOf[c]).length - otherCats.reduce((sum, c) => sum + (c === curCat ? 0 : Math.min(catCount[c] ?? 0, allCodes.length)), 0);
-    const joined = Number(`${catCount[curCat] ?? 0}${digit}`);
-    const want = joined <= Math.max(room, 0) ? joined : Number(digit);
-    if (want > room) toast({ tone: 'info', title: `这一单只剩 ${Math.max(room, 0)} 位${cats[defCat] ?? ''}可以改成${curCat}` });
-    setCatCount({ ...catCount, [curCat]: Math.max(0, Math.min(want, room)) });
+    if (curCat === cats[0]) return toast({ tone: 'info', title: `「${cats[0]}」是没分到别的类型的人`, body: '← → 换到别的类型再敲人数' });
+    const had = catTally(allCodes, cats, catSt)[curCat] ?? 0;
+    const room = catRoom(allCodes, cats, catSt, curCat);
+    const joined = digit === null ? Math.floor(had / 10) : Number(`${had}${digit}`);
+    const want = digit === null || joined <= room ? joined : Number(digit);
+    const r = setCatCount(allCodes, cats, catSt, curCat, want);
+    if (r.clamped) toast({ tone: 'info', title: `这一单只剩 ${r.room} 位可以改成${curCat}` });
+    setCatSt(r.state);
+  };
+  /** 点右边某一类：左边「按类型」跳到这一类、进类型格，接着敲数字就是这一类几位（不再跑进男宾格） */
+  const pickCat = (i: number) => {
+    if (!allCodes.length) return toast({ tone: 'info', title: '先输入人数或感应手牌，再按类型分人数' });
+    setCatCur(i);
+    setCatMode(true);
+  };
+  /** ↑ ↓ 整单换类型：全部牌换成下一类，单独改过的也放开 */
+  const shiftAllCat = (dir: 1 | -1) => {
+    if (cats.length < 2 || !allCodes.length) return;
+    const tally = catTally(allCodes, cats, catSt);
+    const now = cats.find((c) => tally[c] === allCodes.length) ?? null;
+    const next = now === null ? (dir === 1 ? cats[1]! : cats[0]!) : cats[(cats.indexOf(now) + dir + cats.length) % cats.length]!;
+    setCatSt(setAllCat(allCodes, cats, next));
+    setCatCur(cats.indexOf(next));
   };
   /** F2 称呼 / 票种（柚子原有）：这一单的某张牌填称呼、换票种；选了免票的发牌时要值班经理及以上授权 */
   const cmdGuest = async () => {
@@ -201,9 +335,9 @@ export function IssueDeskPage() {
     const picked =
       allCodes.length === 1
         ? allCodes[0]!
-        : await kit.askFor({
+        : await askTag('order', {
             title: '称呼 / 票种',
-            prompt: '是哪一张手牌的客人？（超过 9 张的直接敲牌号）',
+            prompt: '是哪一张手牌的客人？（超过 9 张的直接敲牌号，或刷这张牌）',
             options: allCodes.map((c) => ({ label: c, sub: [labelOf[c], nameOf(c)].filter(Boolean).join(' · ') || undefined, value: c })),
           });
     if (!picked) return;
@@ -244,7 +378,11 @@ export function IssueDeskPage() {
     const code =
       allCodes.length === 1
         ? allCodes[0]!
-        : await kit.askFor({ title: '会员', prompt: '是哪一张手牌的客人？', options: allCodes.map((c) => ({ label: c, sub: memberOf[c] ? `已记：${memberOf[c]!.name}` : undefined, value: c })) });
+        : await askTag('order', {
+            title: '会员',
+            prompt: '是哪一张手牌的客人？（也可以刷这张牌）',
+            options: allCodes.map((c) => ({ label: c, sub: memberOf[c] ? `已记：${memberOf[c]!.name}` : undefined, value: c })),
+          });
     if (!code) return;
     const had = memberOf[code];
     const q = await kit.askFor({
@@ -378,21 +516,30 @@ export function IssueDeskPage() {
     const code =
       group.tags.length === 1
         ? group.tags[0]!.code
-        : await kit.askFor({
-            title: '客人卡',
-            prompt: `主牌 ${group.lead.code} 这一组，看哪一张？`,
-            options: group.tags.map((t) => ({ label: t.code, sub: t.visit!.memberName ?? (t.visit!.guestLabel || ZONE_LABELS[t.zone].title), value: t.code })),
-          });
+        : await askTag(
+            'group',
+            {
+              title: '客人卡',
+              prompt: `主牌 ${group.lead.code} 这一组，看哪一张？（也可以刷这张牌）`,
+              options: group.tags.map((t) => ({ label: t.code, sub: t.visit!.memberName ?? (t.visit!.guestLabel || ZONE_LABELS[t.zone].title), value: t.code })),
+            },
+            group.tags.map((t) => t.code),
+          );
     const t = group.tags.find((y) => y.code === code);
     if (!t?.visit) return;
     setTodoOpen(false);
     setCardId(t.visit.id);
   };
   /** 客人卡上的动作：数字键 1–9（登记异常、备注、改类型、换牌、同行调整……都在 IssueDeskGuests） */
-  const CARD_ACTS = guestCardActs({ kit, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg });
+  const CARD_ACTS = guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg });
   /** F3 快记客诉 / 特殊关照：牌号（空着回车 = 右边选中的那一组的主牌）→ 哪一种 → 内容 */
   const quickNote = async () => {
-    const raw = await kit.askFor({ title: '快记', prompt: `哪张手牌？${group ? `空着回车 = ${group.lead.code}` : ''}`, placeholder: '牌号', fallback: group ? group.lead.code : undefined });
+    const raw = await askTag('inStore', {
+      title: '快记',
+      prompt: `哪张手牌？敲牌号或刷卡${group ? `；空着回车 = ${group.lead.code}` : ''}`,
+      placeholder: '牌号',
+      fallback: group ? group.lead.code : undefined,
+    });
     if (!raw) return;
     const t = tags.find((y) => y.code === normalizeTagCode(raw));
     if (!t?.visit) return toast({ tone: 'error', title: `在店的手牌里没有「${normalizeTagCode(raw)}」`, body: '牌不在场的补记暂未开放' });
@@ -431,7 +578,7 @@ export function IssueDeskPage() {
   /** VIP 柜换成普通柜：换一张推荐区的普通空牌，这张牌上的类型、会员带过去 */
   const vipToNormal = (codes: string[]) => {
     const nextManual: Record<Sex, string[]> = { male: [...manual.male], female: [...manual.female] };
-    const nextCat = { ...catOf };
+    const nextPinned = { ...catSt.pinned };
     const nextMem = { ...memberOf };
     const nextLabel = { ...labelOf };
     const nextTicket = { ...ticketOf };
@@ -454,10 +601,9 @@ export function IssueDeskPage() {
       }
       used.add(to);
       nextManual[s] = nextManual[s].map((c) => (c === code ? to : c));
-      if (nextCat[code]) {
-        nextCat[to] = nextCat[code]!;
-        delete nextCat[code];
-      }
+      // 类型跟着牌走：换过去的那张单独记成原来那张的类型（一类的总人数不变）
+      if (catFor(code) !== cats[0] || nextPinned[code]) nextPinned[to] = catFor(code);
+      delete nextPinned[code];
       if (nextMem[code]) {
         nextMem[to] = nextMem[code]!;
         delete nextMem[code];
@@ -475,7 +621,7 @@ export function IssueDeskPage() {
     setManual(nextManual);
     setLabelOf(nextLabel);
     setTicketOf(nextTicket);
-    setCatOf(nextCat);
+    setCatSt({ counts: catSt.counts, pinned: nextPinned });
     setMemberOf(nextMem);
     if (moved.length) toast({ tone: 'success', title: `已换成普通柜：${moved.join('、')}`, body: '类型、会员、称呼、票种都带过去了；Enter 发牌' });
   };
@@ -603,8 +749,7 @@ export function IssueDeskPage() {
     const rest: Record<Sex, string[]> = { male: plan.male.codes.filter((c) => !got.has(c)), female: plan.female.codes.filter((c) => !got.has(c)) };
     const keep: Record<string, string> = {};
     for (const c of [...rest.male, ...rest.female]) keep[c] = catFor(c);
-    setCatOf(keep);
-    setCatCount({});
+    setCatSt({ counts: {}, pinned: keep });
     setCatMode(false);
     setManual(rest);
     setBuf({ male: rest.male.length ? String(rest.male.length) : '', female: rest.female.length ? String(rest.female.length) : '' });
@@ -613,8 +758,12 @@ export function IssueDeskPage() {
     setGroupCur(0);
     toast({ tone: 'error', title: `已发 ${codes.length} 张，还有 ${rest.male.length + rest.female.length} 张没发出去`, body: '没发的还在接待单里；看清原因后再按 Enter 接着发，会并进同一组' });
   };
-  /** 点一张空牌、或手输牌号：算进这一单（等于感应）；替掉一张自动分的，没有可替的就多一位 */
-  const sense = async (raw: string) => {
+  /**
+   * 点一张空牌、手输牌号、滴卡：算进这一单（等于感应）；替掉一张自动分的，没有可替的就多一位。
+   * 没在接待时是一张在店的牌：打开它的客人卡。收下了（进了这一单、或打开了客人卡）返回 true；不能发、找不到的写原因，返回 false
+   */
+  const sense = async (raw: string): Promise<boolean> => {
+    senseWhy.current = null;
     const typed = normalizeTagCode(raw);
     let t = tags.find((x) => x.code === typed);
     if (!t) {
@@ -623,7 +772,7 @@ export function IssueDeskPage() {
       const one = uniqueTagMatch(tags, raw);
       if (one) t = one;
       else if (hits.length > 1) {
-        const picked = await kit.askFor({
+        const picked = await askTag('any', {
           title: '找牌',
           prompt: `「${typed}」对上 ${hits.length} 张${hits.length > 9 ? '（只列前 9 张，多敲一位更准）' : ''}，是哪一张？`,
           options: hits.slice(0, 9).map((x) => ({
@@ -632,11 +781,16 @@ export function IssueDeskPage() {
             value: x.code,
           })),
         });
-        if (!picked) return;
+        if (!picked) return false;
         t = tags.find((x) => x.code === picked);
       }
     }
-    if (!t) return toast({ tone: 'error', title: `没有牌号 ${typed}`, body: '不在号段里' });
+    const no = (n: Parameters<typeof toast>[0]) => {
+      senseWhy.current = { tone: n.tone === 'info' ? 'warn' : 'error', text: n.body ? `${n.title}：${n.body}` : n.title };
+      toast(n);
+      return false;
+    };
+    if (!t) return no({ tone: 'error', title: `没有牌号 ${typed}`, body: '不在号段里' });
     const code = t.code;
     if (t.visit) {
       const i = groups.findIndex((g) => g.tags.some((x) => x.code === code));
@@ -644,20 +798,22 @@ export function IssueDeskPage() {
         setGroupCur(i);
         setBuf({ male: '', female: '' });
         setTodoOpen(false);
-        return setCardId(t.visit.id);
+        setCardId(t.visit.id);
+        return true;
       }
-      return toast({ tone: 'error', title: `${code} 正在使用，不能再发` });
+      return no({ tone: 'error', title: `${code} 正在使用，不能再发` });
     }
     const blocked = tagBlockedText(t);
-    if (blocked || !tagIssuable(t)) return toast({ tone: 'error', title: `${code} 现在不能发`, body: blocked ?? '换一张' });
-    if (t.zone !== 'male' && t.zone !== 'female') return toast({ tone: 'error', title: `${code} 是${ZONE_LABELS[t.zone].title}的牌`, body: '这一页只发男宾、女宾的牌' });
+    if (blocked || !tagIssuable(t)) return no({ tone: 'error', title: `${code} 现在不能发`, body: blocked ?? '换一张' });
+    if (t.zone !== 'male' && t.zone !== 'female') return no({ tone: 'error', title: `${code} 是${ZONE_LABELS[t.zone].title}的牌`, body: '这一页只发男宾、女宾的牌' });
     const s: Sex = t.zone;
-    if (manual[s].includes(code)) return toast({ tone: 'info', title: `${code} 已经在这一单里了` });
+    if (manual[s].includes(code)) return no({ tone: 'info', title: `${code} 已经在这一单里了` });
     const next = [...manual[s], code];
     setManual({ ...manual, [s]: next });
     if (next.length > typedCount(s)) setBuf((b) => ({ ...b, [s]: String(next.length) }));
     else setBuf((b) => ({ ...b, [focus]: b[focus].length >= 3 ? '' : b[focus] }));
     setFocus(s);
+    return true;
   };
   const rotate = (delta: number) => {
     const s = focus;
@@ -682,7 +838,21 @@ export function IssueDeskPage() {
   // 全页按键（照 demo）：数字输人数；Tab 换男 / 女；← → 换区；Enter 发牌；Esc 清空；F7 切视图；没在接待时 ↑↓ 选右边的组
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // 先等着的那一下数字键（见 createKeyGuard）：又来了字 = 读卡器在打，那一下不算（上面捕获阶段已经取消了）；人按了回车等别的键，先把那一下做了
+      if (guard.pending() && e.target !== inputRef.current) {
+        if (e.key.length === 1 || e.key === 'Escape') guard.cancel();
+        else if (e.key !== 'Shift') {
+          guard.flush();
+          if (e.key === 'Enter') return e.preventDefault();
+        }
+      }
       if (document.querySelector('[role="dialog"]')) return;
+      // 就地问一句有选项、光标不在输入框里：数字键选哪一项也先等一下
+      const opt = kit.ask && e.target !== inputRef.current && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
+      if (opt) {
+        e.preventDefault();
+        return guard.defer(() => kit.done(opt.value));
+      }
       if (kit.onWindowKey(e)) return;
       if (/^F([1-9]|1[0-2])$/.test(e.key)) {
         e.preventDefault();
@@ -699,11 +869,8 @@ export function IssueDeskPage() {
           return setTodoOpen((x) => !x);
         }
         if (!k) return toast({ tone: 'info', title: '这一页的快捷键', body: KEYS.map((x) => `${x.key} ${x.name}`).join('　') });
-        return toast({
-          tone: 'info',
-          title: k.st === 'wait' ? `「${k.name}」暂未开放` : `「${k.name}」新版暂未开放`,
-          body: k.st === 'wait' ? undefined : '先点页头的「旧版发卡台」去做',
-        });
+        // 8.3.23 起旧版删了（QM9）：没接上的键只说暂未开放，不再叫去旧版
+        return toast({ tone: 'info', title: `「${k.name}」暂未开放` });
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
@@ -716,7 +883,9 @@ export function IssueDeskPage() {
         }
         if (cardId !== null && cv && /^[1-9]$/.test(e.key) && CARD_ACTS[Number(e.key) - 1]) {
           e.preventDefault();
-          return CARD_ACTS[Number(e.key) - 1]!.run(cv);
+          const act = CARD_ACTS[Number(e.key) - 1]!;
+          // 卡号里的数字不能把卡上的动作按下去（例如 7 带到收银台）：先等一下，后面没跟着字才做
+          return guard.defer(() => act.run(cv));
         }
         if (todoOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
           e.preventDefault();
@@ -732,8 +901,8 @@ export function IssueDeskPage() {
       if (inCat && (/^[0-9]$/.test(e.key) || e.key === 'Backspace' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault();
         if (e.key === 'Backspace') {
-          if (curCat) setCatCount({ ...catCount, [curCat]: Math.floor((catCount[curCat] ?? 0) / 10) });
-        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') setCatCur((c) => (c + (e.key === 'ArrowRight' ? 1 : otherCats.length - 1)) % otherCats.length);
+          typeCat(null);
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') setCatCur((c) => (c + (e.key === 'ArrowRight' ? 1 : cats.length - 1)) % cats.length);
         else typeCat(e.key);
         return;
       }
@@ -755,8 +924,11 @@ export function IssueDeskPage() {
         if (next !== 'cat') {
           setCatMode(false);
           setFocus(next);
-        } else if (allCodes.length) setCatMode(true);
-        else {
+        } else if (allCodes.length) {
+          setCatMode(true);
+          // 第一类（普通）是剩下的人：进类型格时先落在第二类
+          if (catCur % cats.length === 0) setCatCur(1);
+        } else {
           toast({ tone: 'info', title: '先输入人数或感应手牌，再按类型分人数' });
           setFocus(e.shiftKey ? 'female' : 'male');
         }
@@ -765,10 +937,7 @@ export function IssueDeskPage() {
         rotate(e.key === 'ArrowRight' ? 1 : -1);
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && serving) {
         e.preventDefault();
-        if (cats.length > 1) {
-          setDefCat((c) => (c + (e.key === 'ArrowDown' ? 1 : cats.length - 1)) % cats.length);
-          setCatCur(0);
-        }
+        shiftAllCat(e.key === 'ArrowDown' ? 1 : -1);
       } else if (e.key === 'Delete' && !serving && !join && group) {
         e.preventDefault();
         void cmdCancel(group);
@@ -795,6 +964,117 @@ export function IssueDeskPage() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  /** 问一句的输入框：有选项时敲了单个数字先等一下（读卡器的卡号以 1–9 开头时不能把选项按下去）；接着又敲了字就连起来当一串 */
+  const onAskInput = (v: string) => {
+    const held = askHeld.current;
+    askHeld.current = null;
+    guard.cancel();
+    const value = held !== null && v !== '' ? held + v : v;
+    const a = kit.ask;
+    if (a?.options?.length && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
+      askHeld.current = value;
+      return guard.defer(() => {
+        askHeld.current = null;
+        kit.onInput(value);
+      });
+    }
+    kit.onInput(value);
+  };
+  const onAskKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (askHeld.current !== null && e.key === 'Enter') {
+      // 人敲了数字马上回车：就是选这一项
+      e.preventDefault();
+      e.stopPropagation();
+      return guard.flush();
+    }
+    if (askHeld.current !== null && e.key === 'Escape') {
+      askHeld.current = null;
+      guard.cancel();
+    }
+    kit.onInputKey(e);
+  };
+
+  /** 找客人、锁牌框开着时，牌号框（找客人的查找框）里的读卡也收：找客人 = 打开这张牌的客人卡，锁牌 = 填进牌号框 */
+  const TOOL_INPUTS = '[data-testid="find-guest-input"], [data-testid="tag-lock-code"]';
+  /** 滴卡在就地问一句里：照问的是哪一种牌号填进去 */
+  const swipeIntoAsk = (hit: DeskCardHit): boolean => {
+    const ta = tagAskNow();
+    if (!ta) return false;
+    const t = tags.find((x) => x.code === hit.code);
+    const say = (text: string) => {
+      onSwipeMessage({ tone: 'error', text });
+      return false;
+    };
+    if (ta.kind === 'order' && !allCodes.includes(hit.code)) return say(`${hit.code} 不在这一单里；刷这一单里的牌，或按数字键选`);
+    if (ta.kind === 'inStore' && !t?.visit && hit.found?.state !== 'in_use') return say(`${hit.code} 不在店里；刷在店客人的牌`);
+    if (ta.kind === 'group' && !ta.codes?.includes(hit.code)) return say(`${hit.code} 不在这一组里；刷这一组里的牌，或按数字键选`);
+    kit.done(hit.code);
+    return true;
+  };
+  const swipeIntoTool = (hit: DeskCardHit): boolean => {
+    if (tool?.kind === 'lock') {
+      const el = document.querySelector<HTMLInputElement>('[data-testid="tag-lock-code"]');
+      if (!el) return false;
+      restoreField({ el, value: hit.code, selStart: null, selEnd: null });
+      return true;
+    }
+    const t = tags.find((x) => x.code === hit.code);
+    if (!t?.visit) {
+      onSwipeMessage({ tone: 'error', text: `${hit.code} 不在店里：找客人只找在店的` });
+      return false;
+    }
+    openGuest(t.visit.id);
+    return true;
+  };
+  const onSwipeMessage = (m: CardMessage) => {
+    setSwipeMsg(m);
+    toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
+  };
+  const inTool = tool?.kind === 'find' || tool?.kind === 'lock';
+  // 一个读卡器：男 / 女数量框里滴卡只记张数、接待单列出牌号（就是 sense：按刷到的牌的分区记男或女、顶替自动分的牌）
+  useDeskCardSwipe<{ buf: Record<Sex, string>; catSt: CatState; askText: string }>({
+    // 授权框、换牌框（里面有柚子现成的刷卡框）、自检、异常手牌开着时不收
+    active: !vipAuth && !ticketAuth && !riskAuth && !swapDlg && (!tool || inTool),
+    paused: op.locked ? '这一单正在发牌（或在等结果），刷卡没有读；处理完再刷' : kit.ask && !tagAskNow() ? `正在「${kit.ask.title}」这一步，刷卡没有读；先回车或 Esc 结束这一步` : null,
+    opKey: tagAskNow() ? `ask:${kit.ask?.title}:${kit.ask?.prompt}` : inTool ? `tool:${tool?.kind}` : `order:${orderSeq}`,
+    isTagCode: (c) => tags.some((t) => t.code === c),
+    // 同一张接待单里刷过的（已在单里的）不再读
+    isDuplicate: (c) => !kit.ask && !inTool && (manual.male.includes(c) || manual.female.includes(c)),
+    check: (f) => {
+      if (kit.ask || inTool) return null;
+      // 接待单空着时刷一张在店的牌：等于敲在店牌号，打开客人卡
+      if (f.state === 'in_use' && !serving) return null;
+      const p = cardProblem(f, null, (z) => ZONE_LABELS[z].title);
+      // cardProblem 的话有的已经带「请换一张」：接着说「再刷，或手输牌号」，不再重复一遍「换一张牌」
+      if (p) return { tone: 'error', text: p.endsWith('请换一张') ? `${p}再刷，或手输牌号` : `${p}；可以换一张牌再刷，或手输牌号` };
+      if (f.tag.zone !== 'male' && f.tag.zone !== 'female') return `手牌 ${f.tag.code} 是${ZONE_LABELS[f.tag.zone].title}牌，这一页只发男宾、女宾的牌`;
+      return null;
+    },
+    snapshot: () => ({ buf, catSt, askText: kit.text }),
+    restore: (x) => {
+      guard.cancel();
+      askHeld.current = null;
+      setBuf(x.buf);
+      setCatSt(x.catSt);
+      if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);
+    },
+    accept: (t) => defaultSwipeTarget(t) || (t instanceof Element && !!t.closest(TOOL_INPUTS)),
+    onTag: async (hit) => {
+      if (kit.ask) return swipeIntoAsk(hit);
+      if (inTool) return swipeIntoTool(hit);
+      const ok = await sense(hit.code);
+      setSwipeMsg(ok ? { tone: 'ok', text: `刷到 ${hit.code}` } : (senseWhy.current ?? null));
+      return ok;
+    },
+    onMessage: onSwipeMessage,
+  });
+
+  // 上面两块的回调（见 AreasPane）：typedCount 变了 plan 一定跟着变，两块照样重画
+  const stableTypedCount = useStableFn(typedCount);
+  const stableSense = useStableFn(sense);
+  const stableCancel = useStableFn(cmdCancel);
+  const stableJoin = useStableFn(cmdJoin);
+
   const stats = board.data?.stats;
   const group = groups[Math.min(groupCur, Math.max(0, groups.length - 1))];
 
@@ -804,28 +1084,37 @@ export function IssueDeskPage() {
     <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="issue-desk">
       <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-6 py-2.5">
         <h1 className="text-[16px] font-bold">发卡台</h1>
+        <FrontdeskTabs current="issue" />
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <NavLink to={LEGACY_PATHS.frontdesk} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid="issue-old">
-          旧版发卡台
-        </NavLink>
         <FrontlineLinks current="frontdesk" />
-        {stats && (
-          <span className="text-[12.5px] text-ink-3">
-            在店 <b className="num text-ink">{stats.inStore}</b> · 同行 <b className="num text-ink">{stats.groups}</b> 组
-          </span>
-        )}
+        {stats && <IssueDeskStats stats={stats} />}
         <span className="ml-auto flex flex-wrap items-center gap-1.5" data-testid="issue-tools">
-          {([['exceptions', '异常手牌'], ['find', '找客人'], ...(can('frontdesk.tags') ? ([['lock', '锁牌 / 解锁']] as const) : []), ['checks', '自检']] as const).map(([kind, label]) => (
+          {(
+            [
+              // 异常待办同 F9（正在接待时一样先提示）；三个角标为 0 时不显示，同旧版发卡台
+              { kind: 'todos', label: '异常待办', count: todoCount, urgent: true, countId: 'incident-todo-count' },
+              { kind: 'risks', label: '高风险', count: riskCount, urgent: true, countId: 'risk-alert-count' },
+              { kind: 'exceptions', label: '异常手牌', count: lockedCount, countId: 'tag-exceptions-count' },
+              { kind: 'find', label: '找客人' },
+              ...(can('frontdesk.tags') ? [{ kind: 'lock' as const, label: '锁牌 / 解锁' }] : []),
+              { kind: 'checks', label: '自检' },
+            ] satisfies IssueTool[]
+          ).map((x: IssueTool) => (
             <button
-              key={kind}
+              key={x.kind}
               type="button"
-              onClick={() => setTool({ kind })}
-              className="h-8 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
-              data-testid={`tool-${kind}`}
+              onClick={() => (x.kind === 'todos' ? window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F9', bubbles: true })) : setTool({ kind: x.kind }))}
+              className="flex h-8 items-center rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
+              data-testid={`tool-${x.kind}`}
             >
-              {label}
+              {x.label}
+              {!!x.count && (
+                <span className={cn('num ml-1 rounded-full px-1.5 text-[12px] font-bold', x.urgent ? 'bg-clay text-white' : 'bg-yuzu text-ink')} data-testid={x.countId}>
+                  {x.count > 99 ? '99+' : x.count}
+                </span>
+              )}
             </button>
           ))}
         </span>
@@ -833,7 +1122,7 @@ export function IssueDeskPage() {
 
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左上：手牌区域（区域 / 手牌两个视图） */}
-        <IssueDeskAreas
+        <AreasPane
           board={board}
           tags={tags}
           areas={areas}
@@ -844,28 +1133,30 @@ export function IssueDeskPage() {
           areaTab={areaTab}
           setAreaTab={setAreaTab}
           serving={serving}
-          typedCount={typedCount}
+          typedCount={stableTypedCount}
           manual={manual}
           pref={pref}
           setPref={setPref}
           mine={mine}
           now={now}
-          sense={sense}
+          sense={stableSense}
+          cardId={cardId}
+          companions={companions}
         />
 
         {/* 右上：在店已登记（一组一行，主牌打头） */}
-        <IssueDeskGroups
+        <GroupsPane
           board={board}
           groups={groups}
           group={group}
-          todoList={todoList}
+          todoCount={todoCount}
           serving={serving}
           cats={cats}
           now={now}
           cancelling={cancelling}
           setGroupCur={setGroupCur}
-          cmdCancel={cmdCancel}
-          cmdJoin={cmdJoin}
+          cmdCancel={stableCancel}
+          cmdJoin={stableJoin}
         />
       </main>
 
@@ -885,11 +1176,13 @@ export function IssueDeskPage() {
           buf={buf}
           plan={plan}
           cats={cats}
-          defCat={defCat}
           allCodes={allCodes}
           curCat={curCat}
           catFor={catFor}
           view={view}
+          onAskInput={onAskInput}
+          onAskKey={onAskKey}
+          swipeMsg={swipeMsg}
         />
 
         <div className="w-full min-w-0 lg:w-[520px]" data-testid="issue-order" aria-label="接待单">
@@ -900,12 +1193,22 @@ export function IssueDeskPage() {
             </div>
           ) : !showOrder && cardId !== null ? (
             <div className="max-h-[46vh] overflow-y-auto rounded-[14px] border border-line-strong bg-card px-4 py-3" data-testid="guest-card">
-              <IssueDeskGuestCard cv={cv} card={card} cats={cats} now={now} acts={CARD_ACTS} incidentOp={incidentOp} swapOp={swapOp} after={after} />
+              <IssueDeskGuestCard
+                cv={cv}
+                bv={tags.find((t) => t.visit?.id === cardId)?.visit ?? null}
+                card={card}
+                cats={cats}
+                now={now}
+                acts={CARD_ACTS}
+                incidentOp={incidentOp}
+                swapOp={swapOp}
+                after={after}
+              />
             </div>
           ) : !showOrder ? (
             <div className="hidden rounded-[14px] border border-dashed border-line-strong px-4 py-3 text-[12.5px] text-ink-3 md:block">
               <p className="font-semibold text-ink-2">接待单是空的</p>
-              <p className="mt-1">敲男宾人数，Tab 到女宾再敲；页面按推荐的区自动分牌。手里拿的不是页面分的那张：到「手牌」视图点手里这张。Enter 发牌，Esc 清空。</p>
+              <p className="mt-1">敲男宾人数，Tab 到女宾再敲；页面按推荐的区自动分牌。手里拿的不是页面分的那张：直接刷这张牌（或到「手牌」视图点它），刷到的牌顶替页面分的。Enter 发牌，Esc 清空。</p>
             </div>
           ) : (
             <div className="rounded-[14px] border border-line-strong bg-card px-4 py-3">
@@ -923,12 +1226,10 @@ export function IssueDeskPage() {
                 join={join}
                 cats={cats}
                 catFor={catFor}
-                defCat={defCat}
-                setDefCat={setDefCat}
+                pickCat={pickCat}
                 inCat={inCat}
                 curCat={curCat}
-                catOf={catOf}
-                setCatOf={setCatOf}
+                cycleCat={(code) => setCatSt(cycleTagCat(allCodes, cats, catSt, code))}
                 memberOf={memberOf}
                 labelOf={labelOf}
                 ticketOf={ticketOf}
@@ -986,18 +1287,8 @@ export function IssueDeskPage() {
           }}
         />
       )}
-      <FindGuestDialog
-        open={tool?.kind === 'find'}
-        tags={tags}
-        onClose={() => setTool(null)}
-        onPick={(id) => {
-          setTool(null);
-          const i = groups.findIndex((g) => g.tags.some((t) => t.visit?.id === id));
-          if (i >= 0) setGroupCur(i);
-          setTodoOpen(false);
-          setCardId(id);
-        }}
-      />
+      <FindGuestDialog open={tool?.kind === 'find'} tags={tags} onClose={() => setTool(null)} onPick={openGuest} />
+      <RiskAlertsDialog open={tool?.kind === 'risks'} onClose={() => setTool(null)} onOpenVisit={openGuest} />
       {tool?.kind === 'lock' && (
         <TagLockDialog
           open

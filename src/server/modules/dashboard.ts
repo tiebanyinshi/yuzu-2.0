@@ -33,8 +33,8 @@ export async function dashboard(db: Db, today: string, days: number, opts: { inS
     FROM visits v JOIN bills b ON b.id = v.bill_id WHERE v.status = 'open' AND ${storeIn(db, 'v.store_id')}`;
   // 在店客人的门票按此刻（反结账后重结的按第一次结账的时刻）估算，与结账前核对同一算法（含会员的浴票延迟，v0.7.25 续）；没选票种的不计入
   const { overtimeGraceMinutes } = await loadFrontdeskRules(db);
-  const open = await db<{ checkedInAt: string; price12h: number | null; price24h: number | null; ticketEndAt: string | null; memberId: number | null; now: string }[]>`
-    SELECT checked_in_at, ticket_price_12h AS price12h, ticket_price_24h AS price24h, ticket_end_at, member_id, now() AS now
+  const open = await db<{ checkedInAt: string; price12h: number | null; price24h: number | null; ticketEndAt: string | null; memberId: number | null; segmentsDelta: number; now: string }[]>`
+    SELECT checked_in_at, ticket_price_12h AS price12h, ticket_price_24h AS price24h, ticket_end_at, member_id, ticket_segments_delta AS segments_delta, now() AS now
     FROM visits WHERE status = 'open' AND ${storeIn(db, 'store_id')}`;
   const extensions = await memberTicketExtensions(
     db,
@@ -46,7 +46,7 @@ export async function dashboard(db: Db, today: string, days: number, opts: { inS
     if (v.price12h === null || v.price24h === null) continue;
     const end = new Date(v.ticketEndAt ?? v.now);
     const extra = v.memberId ? (extensions.get(Number(v.memberId))?.minutes ?? 0) : 0;
-    ticketEstimate += priceTicket({ price12h: v.price12h, price24h: v.price24h }, v.checkedInAt, end, overtimeGraceMinutes + extra).amount;
+    ticketEstimate += priceTicket({ price12h: v.price12h, price24h: v.price24h }, v.checkedInAt, end, overtimeGraceMinutes + extra, v.segmentsDelta).amount;
   }
   const noTicket = open.filter((v) => v.price12h === null).length;
   const t = await dayNet(db, today);

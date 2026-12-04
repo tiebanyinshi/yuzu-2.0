@@ -38,6 +38,15 @@ export const memberCodeOf = (q: string): string | null => {
 };
 
 /**
+ * 扫到的会员码是哪位会员：yuzu 校验（签名、时间、绑定、会员状态）通过后取这位会员；过期、解绑、没配会员码、冻结时是出错（写明原因）。
+ * 查找框（useMembers）和桌台新版 F5 的会员那一问（8.3.25）都用这一个
+ */
+export async function memberByCode(code: string): Promise<MemberDetail> {
+  const found = await api.get<MpCodeLookup>(`/api/mp-codes/${code}`);
+  return api.get<MemberDetail>(`/api/members/${found.memberId}`);
+}
+
+/**
  * 查找会员：手机号、后四位、姓名、会员号；扫到会员码时由 yuzu 校验（签名、时间、绑定、会员状态），查到就是那一位
  * （过期、解绑、没配会员码时是出错，页面写明原因，让客人刷新或报手机号）。
  * 会员码每扫进查找框一次就重新校验一次：查询键带上「第几次扫」、不留缓存，校验完成之前没有结果。
@@ -54,8 +63,7 @@ export const useMembers = (q: string, tagId: number | null = null) => {
     queryKey: code ? (['members', 'code', code, n] as const) : qk.members(q, tagId),
     queryFn: async () => {
       if (!code) return api.get<MemberSummary[]>(`/api/members?q=${encodeURIComponent(q)}${tagId ? `&tagId=${tagId}` : ''}`);
-      const found = await api.get<MpCodeLookup>(`/api/mp-codes/${code}`);
-      return [await api.get<MemberDetail>(`/api/members/${found.memberId}`)] as MemberSummary[];
+      return [await memberByCode(code)] as MemberSummary[];
     },
     placeholderData: code ? undefined : keepPreviousData,
     staleTime: code ? 0 : 10_000,

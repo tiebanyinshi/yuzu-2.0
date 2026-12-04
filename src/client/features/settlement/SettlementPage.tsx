@@ -25,6 +25,7 @@ import { businessBreakdown, CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS } fro
 import { describeDate, PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import type { SettlementAnomaly, SettlementSummary } from '@shared/types';
+import { sensitiveGroupText, sensitiveOpsOf, SENSITIVE_NO_AMOUNT } from '@shared/sensitive-ops';
 import { api, errorMessage } from '../../lib/api';
 import { qk, useSettlement } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
@@ -343,6 +344,7 @@ function Summary({ s, dayLabel }: { s: SettlementSummary; dayLabel: string }) {
         </Card>
 
         <div className="space-y-4">
+          <SensitiveOpsCard s={s} />
           {/* 异常与提醒 */}
           <Card className="p-5">
             <SectionTitle aside={<span className="text-[12px] text-ink-3">{s.anomalies.length} 条</span>}>异常与提醒</SectionTitle>
@@ -446,7 +448,38 @@ const ANOMALY_META: Record<SettlementAnomaly['kind'], { label: string; tone: 'cl
   refund_void: { label: ANOMALY_LABELS.refund_void, tone: 'clay', icon: CircleSlash, iconClass: 'bg-clay-soft text-clay' },
   member_refund: { label: ANOMALY_LABELS.member_refund, tone: 'clay', icon: CircleSlash, iconClass: 'bg-clay-soft text-clay' },
   company_charge: { label: ANOMALY_LABELS.company_charge, tone: 'ember', icon: BadgePercent, iconClass: 'bg-ember-soft text-ember' },
+  ticket_downgrade: { label: ANOMALY_LABELS.ticket_downgrade, tone: 'yuzu', icon: Ticket, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
+  bill_unlock: { label: ANOMALY_LABELS.bill_unlock, tone: 'lake', icon: Undo2, iconClass: 'bg-lake-soft text-lake' },
+  ticket_discount: { label: ANOMALY_LABELS.ticket_discount, tone: 'yuzu', icon: Ticket, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
+  line_discount: { label: ANOMALY_LABELS.line_discount, tone: 'yuzu', icon: BadgePercent, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
 };
+
+/**
+ * 每日敏感操作汇总（8.3.33，PRD I16）：从下面的「异常与提醒」里挑出门票降档、打折、优惠、反结账、退项等，按类数笔数与金额（撤销记负、净额相抵）；
+ * 每天营业日切换以后推到企业微信的就是这一份（后台「可调的数值」能关）
+ */
+function SensitiveOpsCard({ s }: { s: SettlementSummary }) {
+  const r = sensitiveOpsOf(s.businessDate, s.anomalies);
+  return (
+    <Card className="p-5" data-testid="sensitive-ops">
+      <SectionTitle aside={<span className="text-[12px] text-ink-3">{r.count} 笔</span>}>敏感操作汇总</SectionTitle>
+      {r.groups.length === 0 ? (
+        <p className="mt-2 text-[13px] text-ink-3">没有门票降档、打折、优惠、反结账、退项这类操作。</p>
+      ) : (
+        <ul className="mt-3 divide-y divide-line/70">
+          {r.groups.map((g) => (
+            <li key={g.kind} className="flex items-baseline justify-between gap-3 py-1.5 text-[13.5px]" title={sensitiveGroupText(g)}>
+              <span className="font-bold text-ink">{g.label}</span>
+              <span className="text-ink-3 tabular-nums">
+                {g.count} 笔{SENSITIVE_NO_AMOUNT.has(g.kind) ? '' : <Money cents={g.amount} className="ml-2 font-bold text-ink" />}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
 
 function AnomalyItem({ a }: { a: SettlementAnomaly }) {
   const meta = ANOMALY_META[a.kind];

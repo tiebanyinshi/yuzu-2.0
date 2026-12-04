@@ -11,7 +11,7 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 
-/** 已经统一过的页面（8.1.16 合并以后加上房态中心、钟房、技师，与 8.1.17 的前台、收银、餐饮、菜品） */
+/** 已经统一过的页面（8.1.16 合并以后加上房态中心、钟房、技师，与 8.1.17 的前台、收银、餐饮、菜品；8.3.23 起旧版前台、收银、房态、钟房删了，新版的尺寸在 frontline-*.spec.ts） */
 const PAGES = [
   '/crm/settlement',
   '/crm/shift',
@@ -24,12 +24,8 @@ const PAGES = [
   '/admin/catalog',
   '/inventory',
   '/payables',
-  '/crm/frontdesk',
-  '/crm/cashier',
   '/crm/dining',
   '/crm/dishes',
-  '/crm/room-center',
-  '/crm/clockroom',
   '/crm/technicians',
 ];
 

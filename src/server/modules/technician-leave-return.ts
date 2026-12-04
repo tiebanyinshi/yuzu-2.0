@@ -59,7 +59,7 @@ export async function setLeaveDays(deps: Deps, technicianId: number, raw: unknow
       RETURNING id`;
     const leaveId = Number(row!.id);
     // 直接批准的：今天起就是休假（在钟上、有派了没上的钟的拒绝，先下钟或转钟）
-    if (approve) await syncLeaveToday(tx, deps, { id: t.id, label }, 'on', leaveId, ctx, at);
+    if (approve) await syncLeaveToday(tx, today, { id: t.id, label }, 'on', leaveId, ctx.actor.id, at);
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'technician_leave',

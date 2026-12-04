@@ -1,10 +1,9 @@
 // 8.1.17 前台、桌台、退菜、本店价、流水（docs/FRONTDESK_V8117.md）的浏览器验收：
 //   ① BW-12「流水」的订单详情用结账单的同一个部件：「优惠与赠送」写经办人、券抵到的行标「券」、收银写明；三种屏幕都放得下；
-//   ② BW-1 超时加收按小时先填好（前台规则「每超 1 小时」）；到点的「超时提醒」由每分钟的任务记进「异常待办」，经办人「系统」；
-//   ③ BW-3 / BW-4 按出品口：临时去掉店员「在水吧下单」「退菜：水吧的菜」，发卡台加项目里水吧的菜标「不能在水吧下单」，
-//      点单页水吧的菜没有「改」「退菜」、写明能退哪几处；用完改回去；
-//   ④ BW-2 桌台提醒：维修过了预计恢复时间，格子上写「已过预计恢复时间」，「桌台」页签与页顶写待办；后台「餐饮规则」两项；
+//   ④ BW-2 桌台提醒：维修过了预计恢复时间，格子上写「已过时间」（8.3.25 起是新版桌台），「桌台」页签与页顶写待办；后台「餐饮规则」两项；
 //   ⑤ 后台「前台规则」的超时加收一项。
+// 8.3.23 起旧版发卡台、收银台删了（店主 2026-12-03 QM9）：在旧版上测的 ② 超时加收与「超时提醒」、③ 按出品口加项目随之删掉
+// （服务端规则见 tests/frontdesk-v8117.test.ts、tests/line-scope.test.ts）。
 // 依赖演示数据（店主 linlan、值班经理 zhangjl、收银 xiaozhou，密码 yuzu2026）。用到的项目、会员、券、桌台每次新建（名字带「E2E8117」），
 // 来访做完撤销，规则与岗位权限改了的改回去；不动演示数据里已有的档案。只有 ① 在三种屏幕上跑，别的会登记单据、只在门店电脑跑一次。
 import { randomUUID } from 'node:crypto';
@@ -50,11 +49,6 @@ interface BoardTag {
   locked: boolean;
   visit: { id: number } | null;
 }
-interface Visit {
-  id: number;
-  status: string;
-  lines: { id: number; name: string; status: string }[];
-}
 
 /** 三台目标设备的四个尺寸（docs/DEVICES.md）：商米 D3 Pro 1920×1080 与系统缩放 1.5 倍的 1280×720、商米 V3 360×800、小米平板 1355×903 */
 const TARGET_SIZES = [
@@ -91,27 +85,6 @@ async function checkin(req: APIRequestContext, memberId: number | null = null): 
     if (res.status() === 201) return { code: t.code, visitId: ((await res.json()) as { visits: { id: number }[] }).visits[0]!.id };
   }
   throw new Error('没有空闲的手牌');
-}
-/** 按纸质单补录一位 hours 小时前进店的客人（值班经理能补录）：那段时间用过的牌服务端拒绝，换下一张 */
-async function checkinAgo(req: APIRequestContext, hours: number): Promise<{ code: string; visitId: number }> {
-  for (const t of await freeTags(req)) {
-    const res = await req.post('/api/frontdesk/checkins', {
-      data: {
-        clientKey: randomUUID(),
-        guests: [{ tagCode: t.code, zone: 'male' }],
-        backfill: { slipNo: `E2E8117-${Date.now()}`, at: new Date(Date.now() - hours * 3_600_000).toISOString() },
-      },
-    });
-    if (res.status() === 201) return { code: t.code, visitId: ((await res.json()) as { visits: { id: number }[] }).visits[0]!.id };
-  }
-  throw new Error('没有那段时间空着的手牌');
-}
-/** 撤销一次来访（先把挂着的明细作废），手牌空出来 */
-async function cleanup(req: APIRequestContext, visitId: number) {
-  const v = await getJson<Visit>(req, `/api/frontdesk/visits/${visitId}`);
-  if (v.status !== 'open') return;
-  for (const l of v.lines.filter((x) => x.status === 'active')) await send(req, 'post', `/api/frontdesk/lines/${l.id}/void`, { reason: '浏览器用例收尾' });
-  await send(req, 'post', `/api/frontdesk/visits/${visitId}/cancel`, { reason: '浏览器用例收尾' });
 }
 const newItem = async (req: APIRequestContext, name: string, category: string, price: number) =>
   (await send<{ items: { id: number; name: string }[] }>(req, 'post', '/api/items', { name, category, price })).items.find((i) => i.name === name)!.id;
@@ -193,109 +166,7 @@ test.describe('8.1.17 前台、桌台、退菜（会登记单据）', () => {
     test.skip(testInfo.project.name !== '门店电脑', '会登记单据、改规则，只在门店电脑尺寸执行一次');
   });
 
-  test('超时加收按小时先填好；到点的「超时提醒」进「异常待办」，经办人「系统」', async ({ page, browser, baseURL }, testInfo) => {
-    test.setTimeout(180_000);
-    const owner = await apiAs(browser, baseURL, 'linlan');
-    const rules = await getJson<{ overtimeSurchargeHourlyCents: number }>(owner, '/api/frontdesk/rules');
-    await send(owner, 'put', '/api/frontdesk/rules', { overtimeSurchargeHourlyCents: 2000 });
-    await login(page, 'zhangjl');
-    const { code, visitId } = await checkinAgo(page.request, 14.5);
-    try {
-      await page.goto(`/crm/frontdesk?v=${visitId}`);
-      await expect(page.getByTestId('bill-tag')).toHaveText(code);
-      await page.getByTestId('action-incident').click();
-      await expect(page.getByRole('heading', { name: `异常处置 · ${code}` })).toBeVisible();
-      await page.getByTestId('incident-action-surcharge').click();
-      // 14.5 小时：超过 12 小时以后 2.5 小时，不足 1 小时按 1 小时 → 3 小时 × ¥20
-      await expect(page.getByTestId('incident-amount')).toHaveValue('60.00');
-      await expect(page.getByTestId('incident-note')).toHaveValue('超时 3 小时');
-      await expect(page.getByTestId('incident-surcharge-prefill')).toContainText('3');
-      await expect(page.getByTestId('incident-surcharge-prefill')).toContainText('¥60.00');
-      await expectFits(page);
-      await fitsOnTargets(page, testInfo, () => expect(page.getByTestId('incident-surcharge-prefill')).toBeVisible());
-      // 照旧要人确认：不点「确认加收」什么都不挂
-      await page.keyboard.press('Escape');
-      await expect(page.getByRole('heading', { name: `异常处置 · ${code}` })).toHaveCount(0);
-      expect((await getJson<Visit>(page.request, `/api/frontdesk/visits/${visitId}`)).lines.filter((l) => l.status === 'active')).toEqual([]);
-
-      // 超时提醒：每分钟的任务记一条（最多等一分多钟）
-      await expect
-        .poll(
-          async () =>
-            (await getJson<{ todos: { visitId: number; kind: string; createdByName: string }[] }>(page.request, '/api/frontdesk/incidents/todos')).todos.some(
-              (t) => t.visitId === visitId && t.kind === 'overtime' && t.createdByName === '系统',
-            ),
-          { timeout: 120_000, intervals: [5_000] },
-        )
-        .toBe(true);
-      await page.goto('/crm/frontdesk');
-      await page.getByTestId('open-incident-todos').click();
-      const todo = page.locator('[data-testid^="todo-"][data-kind="overtime"]').filter({ hasText: code });
-      await expect(todo).toHaveCount(1);
-      await expect(todo).toContainText('超时提醒');
-      await expect(todo).toContainText('系统');
-      await expectFits(page);
-    } finally {
-      await cleanup(page.request, visitId);
-      await send(owner, 'put', '/api/frontdesk/rules', { overtimeSurchargeHourlyCents: rules.overtimeSurchargeHourlyCents });
-    }
-  });
-
-  test('按出品口：去掉店员「在水吧下单」「退菜：水吧的菜」，加项目里水吧的菜不能点，点单页水吧的菜没有退菜；改回去照常', async ({ page, browser, baseURL }) => {
-    test.setTimeout(180_000);
-    const owner = await apiAs(browser, baseURL, 'linlan');
-    const restoreDining = await diningOn(owner, false);
-    const s = suffix();
-    const st = await send<{ stations: { id: number; name: string }[] }>(owner, 'post', '/api/admin/dining/stations', { name: `E2E8117水吧${s}` });
-    const stationId = st.stations.find((x) => x.name === `E2E8117水吧${s}`)!.id;
-    const water = `E2E8117柠檬水${s}`;
-    const waterId = await newItem(owner, water, 'E2E8117饮品', 1800);
-    await send(owner, 'put', '/api/admin/dining/items', { items: [{ id: waterId, stationId, slot: 'water:手作饮料' }] });
-    const { code, visitId } = await checkin(owner);
-    await send(owner, 'post', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines: [{ itemId: waterId, quantity: 1 }], expectedTotal: 1800 });
-    const matrix = await getJson<{ effective: Record<string, string[]> }>(owner, '/api/admin/permissions');
-    const clerk = matrix.effective.clerk!;
-    expect(clerk).toEqual(expect.arrayContaining(['dining.orderWater', 'dining.voidWater']));
-    await send(owner, 'put', '/api/admin/permissions', { roles: { clerk: clerk.filter((p) => p !== 'dining.orderWater' && p !== 'dining.voidWater') } });
-    try {
-      await login(page, 'xiaozhou');
-      // 收银台「加项目」（8.1.44 起）：水吧的菜标「不能在水吧下单」、不能点
-      await page.goto(`/crm/cashier?v=${visitId}`);
-      await expect(page.getByTestId('bill-tag')).toHaveText(code);
-      await page.getByTestId('action-add').click();
-      const card = page.getByTestId(`item-${water}`);
-      await expect(card).toContainText('不能在水吧下单');
-      await expectFits(page);
-      await page.keyboard.press('Escape');
-      // 点单页：这道水吧的菜没有「改」「退菜」，写明能退哪几处
-      await page.goto('/crm/dining/order');
-      await page.getByTestId('dining-tag').fill(code);
-      await page.getByTestId('dining-find').click();
-      await expect(page.getByTestId('dining-guest')).toBeVisible();
-      const pending = page.getByTestId(`dining-pending-${water}`);
-      await expect(pending).toBeVisible();
-      await expect(pending.getByRole('button', { name: '退菜' })).toHaveCount(0);
-      await expect(page.getByTestId('dining-void-no-permission')).toContainText('餐厅、果吧');
-      // 服务端同样拒绝
-      const line = (await getJson<Visit>(owner, `/api/frontdesk/visits/${visitId}`)).lines.find((l) => l.name === water && l.status === 'active')!;
-      const denied = await page.request.post(`/api/frontdesk/lines/${line.id}/void`, { data: { reason: '用例试退', blame: 'guest' } });
-      expect(denied.status()).toBe(403);
-      expect(((await denied.json()) as { error: { code: string } }).error.code).toBe('OUTLET_VOID_FORBIDDEN');
-    } finally {
-      await send(owner, 'put', '/api/admin/permissions', { roles: { clerk } });
-    }
-    // 改回去：退菜按钮回来了
-    await page.request.post('/api/auth/logout');
-    await login(page, 'xiaozhou');
-    await page.goto('/crm/dining/order');
-    await page.getByTestId('dining-tag').fill(code);
-    await page.getByTestId('dining-find').click();
-    await expect(page.getByTestId(`dining-pending-${water}`).getByRole('button', { name: '退菜' })).toBeVisible();
-    await cleanup(owner, visitId);
-    await restoreDining();
-  });
-
-  test('桌台提醒：维修过了预计恢复时间，格子上写「已过预计恢复时间」，「桌台」页签与页顶写待办；后台规则两项与前台规则的超时加收', async ({ page, browser, baseURL }, testInfo) => {
+  test('桌台提醒：维修过了预计恢复时间，格子上写「已过时间」、「要常看的」列出来，「桌台」页签与页顶写待办；后台规则两项与前台规则的超时加收', async ({ page, browser, baseURL }, testInfo) => {
     test.setTimeout(240_000);
     const owner = await apiAs(browser, baseURL, 'linlan');
     const restoreDining = await diningOn(owner, true);
@@ -307,18 +178,20 @@ test.describe('8.1.17 前台、桌台、退菜（会登记单据）', () => {
     await send(owner, 'post', `/api/dining/tables/${tableId}/maintenance`, { clientKey: randomUUID(), reason: '浏览器用例：桌腿松了', expectedBackAt: new Date(Date.now() + 70_000).toISOString() });
     try {
       await login(page, 'linlan');
+      // 8.3.25 起桌台是新版（店主 2026-12-03 QM9、QM10）：格子第二行写预计时间、过了加「已过时间」，右栏「要常看的」列出来
       await page.goto('/crm/dining/tables');
-      const tile = page.getByTestId(`table-tile-${name}`);
-      await expect(tile).toHaveAttribute('data-state', 'maintenance');
-      await expect(page.getByTestId(`table-reminder-${name}`)).toHaveCount(0);
-      // 过了预计恢复时间（看板 10 秒刷一次、页面上的钟 30 秒走一次）
-      await expect(page.getByTestId(`table-reminder-${name}`)).toHaveText('已过预计恢复时间', { timeout: 150_000 });
-      await expect(tile).toHaveAttribute('data-reminder', 'overdue');
-      expect(await page.getByTestId(`table-reminder-${name}`).evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
+      const tile = page.getByTestId(`tables-tile-${name}`);
+      await expect(tile).toHaveAttribute('data-state', 'fix');
+      await expect(tile).toContainText('预计');
+      await expect(tile).not.toContainText('已过时间');
+      await expect(page.getByTestId('tables-watch')).not.toContainText(name);
+      // 过了预计恢复时间（看板 10 秒刷一次、页面上的钟 15 秒走一次）
+      await expect(tile).toContainText('已过时间', { timeout: 150_000 });
+      await expect(page.getByTestId('tables-watch-overdue')).toContainText(name);
       await expect(page.getByTestId('tables-todo')).toContainText('已过预计恢复时间');
       await expect(page.getByTestId('tables-todo-badge')).toContainText('待办');
       await expectFits(page);
-      await fitsOnTargets(page, testInfo, () => expect(page.getByTestId(`table-reminder-${name}`)).toBeVisible());
+      await fitsOnTargets(page, testInfo, () => expect(tile).toBeVisible());
       // 后台「餐饮规则」：到点自动恢复（默认等人恢复）、待清台多久算久了
       await page.goto('/admin/dining');
       const card = page.getByTestId('dining-rules-card');

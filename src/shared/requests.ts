@@ -209,13 +209,29 @@ export interface RequestDeptConfirm {
   confirmedAt: string | null;
 }
 
-/** 列表、详情上显示的状态：待审核的需求单还在等主管确认时写「待主管确认」 */
-export const requestStatusLabel = (r: { status: RequestStatus; deptConfirm: Pick<RequestDeptConfirm, 'state'>; stockCheck?: StockCheckState }): string =>
+/**
+ * 已通过的需求单都转成了采购单（8.3.8，店主 2026-12-02）：要买的行都在有效的采购单里（整行领用的不用买），至少一行下了单。
+ * 还在询价单里的行不算转完（Codex 审查 b4ab05b）。只是显示上的状态（库里仍是 approved，到货、退货照旧按采购单回写）；
+ * 还有没下单的行时照旧写「已通过」。
+ */
+export const requestConverted = (r: { status: RequestStatus; unorderedLines?: number; orderedLines?: number }): boolean =>
+  r.status === 'approved' && r.unorderedLines === 0 && (r.orderedLines ?? 0) > 0;
+
+/** 列表、详情上显示的状态：待审核的需求单还在等主管确认时写「待主管确认」；已通过、都转了采购单的写「已转采购单」 */
+export const requestStatusLabel = (r: {
+  status: RequestStatus;
+  deptConfirm: Pick<RequestDeptConfirm, 'state'>;
+  stockCheck?: StockCheckState;
+  unorderedLines?: number;
+  orderedLines?: number;
+}): string =>
   r.status === 'submitted' && r.deptConfirm.state === 'pending'
     ? '待主管确认'
     : r.status === 'submitted' && r.stockCheck && stockCheckOpen(r.stockCheck)
       ? STOCK_CHECK_LABELS[r.stockCheck]
-      : REQUEST_STATUS_LABELS[r.status];
+      : requestConverted(r)
+        ? '已转采购单'
+        : REQUEST_STATUS_LABELS[r.status];
 
 export interface PurchaseRequestSummary {
   id: number;
@@ -250,6 +266,10 @@ export interface PurchaseRequestSummary {
   summary: string;
   /** 已下单的行数 */
   orderedLines: number;
+  /** 已通过、还没下单（也没在询价单里、没整行领用）的行（8.3.8）：列表行与详情上的「转采购单」带这些行去新建采购单；别的状态为空 */
+  openLineIds: number[];
+  /** 还要买、还没在有效的采购单里的行数（询价中的也算，8.3.8）：为 0 且下过单的显示「已转采购单」 */
+  unorderedLines: number;
   /** 已到货的行数 */
   receivedLines: number;
 }

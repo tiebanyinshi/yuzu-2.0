@@ -384,7 +384,7 @@ function PickDialog({ slot, onClose, onPick }: { slot: DesignSlotState; onClose:
             <li key={a.id}>
               <button
                 type="button"
-                className={cn('tap block w-full overflow-hidden rounded-lg border-2 text-left hover:border-pine', slot.current?.assetId === a.id ? 'border-pine' : 'border-line')}
+                className={cn('tap relative block w-full overflow-hidden rounded-lg border-2 text-left hover:border-pine', slot.current?.assetId === a.id ? 'border-pine' : 'border-line')}
                 onClick={() => onPick(a.latest.id)}
                 data-testid={`design-pick-${a.id}`}
               >
@@ -411,7 +411,7 @@ function OlderVersions({ asset, currentVersionId, onPick }: { asset: DesignAsset
   const q = useQuery({ queryKey: ['design', 'asset', asset.id], queryFn: () => api.get<DesignAssetDetail>(`/api/design/assets/${asset.id}`), enabled: open });
   if (!open) {
     return (
-      <button type="button" className="tap mt-1 text-[12.5px] text-pine underline" onClick={() => setOpen(true)} data-testid={`design-pick-older-${asset.id}`}>
+      <button type="button" className="tap relative mt-1 text-[12.5px] text-pine underline" onClick={() => setOpen(true)} data-testid={`design-pick-older-${asset.id}`}>
         选更早的版本（共 {asset.versionCount} 版）
       </button>
     );
@@ -426,7 +426,7 @@ function OlderVersions({ asset, currentVersionId, onPick }: { asset: DesignAsset
           <li key={v.id}>
             <button
               type="button"
-              className={cn('tap w-full rounded border px-2 py-1 text-left hover:border-pine', currentVersionId === v.id ? 'border-pine' : 'border-line')}
+              className={cn('tap relative w-full rounded border px-2 py-1 text-left hover:border-pine', currentVersionId === v.id ? 'border-pine' : 'border-line')}
               onClick={() => onPick(v.id)}
               data-testid={`design-pick-version-${v.id}`}
             >
@@ -549,7 +549,7 @@ function AssetsPane() {
             <li key={a.id}>
               <button
                 type="button"
-                className="tap mo-lift block w-full overflow-hidden rounded-xl border border-line bg-card text-left shadow-card hover:border-pine/50"
+                className="tap relative mo-lift block w-full overflow-hidden rounded-xl border border-line bg-card text-left shadow-card hover:border-pine/50"
                 onClick={() => setOpen(a.id)}
                 data-testid={`design-asset-${a.id}`}
               >

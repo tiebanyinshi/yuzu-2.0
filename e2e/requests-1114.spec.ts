@@ -125,7 +125,7 @@ test.describe('店主 2026-11-14 的需求：登记消费与预约', () => {
   });
 
   test('预约：能翻到明天、最远到规则里的那一天；新建弹窗写明并能改预约日期；时段取不回来有重试、已填的不丢；项目能搜；看历史的页面照旧只到今天', async ({ page }) => {
-    // 准备：需要技师的专用项目与 E8 号技师（与 bookings.spec、clockroom.spec 共用）
+    // 准备：需要技师的专用项目与 E8 号技师（与 bookings.spec 共用）
     await login(page, 'linlan');
     const itemBody = { name: ITEM, category: 'E2E 技师', prices: { standard: 19800, professional: 23800, premium: 29800 } };
     const catalog = () => getJson<{ items: { id: number; name: string; active: boolean }[] }>(page, '/api/catalog?all=1');

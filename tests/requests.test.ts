@@ -85,7 +85,8 @@ describe('图片', () => {
     expect(bad.body.error.code).toBe('IMAGE_INVALID');
     const big = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(1024 * 1024 + 10, 1)]).toString('base64');
     expect((await api(ctx.app, reqA, 'POST', '/api/erp/images', { mime: 'image/jpeg', data: big })).status).toBeGreaterThanOrEqual(400);
-    expect((await api(ctx.app, keeper, 'POST', '/api/erp/images', { mime: 'image/jpeg', data: jpeg('k') })).status).toBe(403);
+    // 8.3.13 FR-07 起库管也能传（收货的验收照片）
+    expect((await api(ctx.app, keeper, 'POST', '/api/erp/images', { mime: 'image/jpeg', data: jpeg('k') })).status).toBe(201);
     const res = await ctx.app.inject({ method: 'GET', url: a.url, headers: { cookie: keeper } });
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('image/jpeg');

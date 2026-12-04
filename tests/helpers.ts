@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/server/app';
 import { loadConfig, type AppConfig } from '../src/server/config';
 import { createSql, type Sql } from '../src/server/db';
-import { migrate } from '../src/server/migrate';
+import { migrate, NO_TRANSACTION_MARK, splitSimpleStatements } from '../src/server/migrate';
 import { createStaff } from '../src/server/modules/staff';
 import { demoSeedWindow } from '../src/server/ops/demo-time';
 
-import { dropPublicSchema, recreateFromTemplate, testDbUrl } from './test-db';
+import { dropPublicSchema, recreateFromTemplate, resetPublicSchema, testDbUrl } from './test-db';
 
 /** 测试库：并行跑时每个进程一个库（见 tests/test-db.ts、vitest.config.ts） */
 export const TEST_DB = testDbUrl();
@@ -61,6 +62,9 @@ export async function setup(options: { keepDefaultSwitches?: boolean } = {}): Pr
   // 「收款前必须先开班」（R1.2）默认开启；之前的用例按开班可选的口径编写，这里关闭，
   // 开启时的行为由 tests/r1-funds.test.ts 单独验证（openShiftRequired(ctx) 重新开启）
   await sql`INSERT INTO settings (key, value) VALUES ('require_open_shift', 'false'::jsonb)`;
+  // 确认收货至少几张验收照片（8.3.13 ERP V1.1 FR-07）默认 1；之前的用例收货不拍照，这里设成 0（免拍），
+  // 要照片时的行为由 tests/erp-v8313.test.ts 单独验证（设回 1）
+  await sql`INSERT INTO settings (key, value) VALUES ('receipt_photos_min', '0'::jsonb)`;
   // 会员体系 v2（v0.7.23）的首充 / 续充最低默认 5,000 元；之前的用例按小额充值编写，这里设成不限，
   // 最低充值的行为由 tests/membership.test.ts 单独验证（那里按需改回）
   await sql`INSERT INTO settings (key, value) VALUES ('membership_rules', ${sql.json({ firstRechargeMinCents: 0, topUpMinCents: 0 })})`;
@@ -490,6 +494,36 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '785_academy_humanities.sql',
   '786_academy_qtypes.sql',
   '787_academy_review_shown_answer.sql',
+  '788_room_category_code_prefix.sql',
+  '789_erp_barcode_arrival.sql',
+  '790_receipt_measure.sql',
+  '791_material_import.sql',
+  '792_stock_alerts.sql',
+  '793_technicians_v1202.sql',
+  '800_bill_lock.sql',
+  '801_bill_lock_validate.sql',
+  '802_away_prepay.sql',
+  '803_away_prepay_validate.sql',
+  '804_staff_auth_quick.sql',
+  '805_staff_auth_quick_validate.sql',
+  '806_bill_adjustments.sql',
+  '807_bill_adjustments_validate.sql',
+  '808_ticket_downgrade.sql',
+  '809_ticket_downgrade_validate.sql',
+  '810_ticket_line_discount.sql',
+  '811_ticket_line_discount_validate.sql',
+  '812_wecom_daily_sensitive.sql',
+  '813_wecom_daily_sensitive_validate.sql',
+  '814_group_buy_holds.sql',
+  '815_group_buy_holds_validate.sql',
+  '816_invoice_qr.sql',
+  '817_invoice_qr_validate.sql',
+  '818_cabinet_tier.sql',
+  '819_cabinet_tier_validate.sql',
+  '820_group_reception.sql',
+  '821_group_reception_validate.sql',
+  '822_team_leave.sql',
+  '823_team_leave_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
@@ -497,6 +531,33 @@ export function migrationsFrom(first: string): string[] {
   const i = ALL_MIGRATIONS.indexOf(first);
   if (i < 0) throw new Error(`迁移清单里没有 ${first}`);
   return ALL_MIGRATIONS.slice(i);
+}
+
+/**
+ * 某个迁移之前的旧库（8.3.40，测试会话提议合并各升级用例各写一份的建库准备）：清空 public 模式，执行 first 之前的全部迁移并记进
+ * schema_migrations；之后用 migrate 升级，first 起的迁移照旧按生产的方式逐个跑（升级的边界不变）。
+ * 和 migrate 一样，相邻的普通迁移合成一次执行（一个事务，少几百次来回），带「不在事务里」标记的逐句执行。
+ */
+export async function schemaBefore(sql: Sql, first: string): Promise<void> {
+  const i = ALL_MIGRATIONS.indexOf(first);
+  if (i < 0) throw new Error(`迁移清单里没有 ${first}`);
+  const files = ALL_MIGRATIONS.slice(0, i);
+  await resetPublicSchema(sql);
+  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
+  let batch: string[] = [];
+  const flush = async () => {
+    if (batch.length) await sql.unsafe(batch.join('\n;\n'));
+    batch = [];
+  };
+  for (const f of files) {
+    const text = await readFile(new URL(`../src/server/migrations/${f}`, import.meta.url), 'utf8');
+    if (NO_TRANSACTION_MARK.test(text)) {
+      await flush();
+      for (const statement of splitSimpleStatements(text)) await sql.unsafe(statement);
+    } else batch.push(text);
+  }
+  await flush();
+  if (files.length) await sql`INSERT INTO schema_migrations (version) SELECT unnest(${files}::text[])`;
 }
 
 /**

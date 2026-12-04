@@ -8,12 +8,17 @@ import {
   DEFAULT_COUNT_BIG_PCT,
   INV_DOC_META,
   isBigVariance,
+  isWeightUnit,
+  measureOf,
+  RECEIPT_MEASURE_LABELS,
+  RECEIPT_MEASURES,
   type CountReason,
   type DeptStockMeta,
   type InvDoc,
   type InvDocSummary,
   type InvDocType,
   type Material,
+  type ReceiptMeasure,
   type WarehouseStockRow,
 } from '@shared/inventory';
 import { centsToInput, parseYuan } from '@shared/money';
@@ -24,7 +29,8 @@ import { ReasonChips } from '../../components/ReasonChips';
 import { cn, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
-import { ImageThumbs } from '../../components/Images';
+import { ImagePicker, ImageThumbs } from '../../components/Images';
+import type { ImageRef } from '@shared/requests';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, IconButton, Input, MoneyInput, Notice, Select, Skeleton, Spinner } from '../../components/ui';
@@ -59,6 +65,8 @@ interface LineDraft {
   batchNo?: string;
   producedOn?: string;
   expiresOn?: string;
+  /** 收货的计量方式（8.3.13 FR-02）：不选按物料推断 */
+  measure?: ReceiptMeasure;
   /** 每采购单位价格（元） */
   price: string;
   sourceLineId: number | null;
@@ -76,6 +84,10 @@ interface LineDraft {
 interface FormState {
   clientKey: string;
   docDate: string;
+  /** 到货日期（8.3.12 FR-06，收货单选填） */
+  arrivedOn: string;
+  /** 验收照片（8.3.13 FR-07）：已经传好的图片，随收货单一起交 */
+  photos?: ImageRef[];
   supplierId: number | null;
   departmentId: number | null;
   sourceDocId: number | null;
@@ -117,6 +129,8 @@ const blankLine = (materialId: number, over: Partial<LineDraft> = {}): LineDraft
 const blankForm = (date: string): FormState => ({
   clientKey: uuid(),
   docDate: date,
+  arrivedOn: '',
+  photos: [],
   supplierId: null,
   departmentId: null,
   sourceDocId: null,
@@ -194,6 +208,8 @@ function deptMaterial(m: DeptStockMeta['materials'][number], row: WarehouseStock
   return {
     ...m,
     refPriceCents: null,
+    lowStockRemindAt: null,
+    expiryRemindDays: null,
     defaultSupplierId: null,
     defaultSupplierName: null,
     lowStockMilli: null,
@@ -210,6 +226,8 @@ function deptMaterial(m: DeptStockMeta['materials'][number], row: WarehouseStock
     lastMoveAt: row?.lastMoveAt ?? null,
     note: '',
     location: '',
+    barcode: null,
+    coverImageId: null,
     isSynthetic: false,
     // 部门小仓不分批（V17）
     expiryTracked: false,
@@ -279,6 +297,8 @@ function formFromDoc(doc: InvDoc, materials: Map<number, Material>): FormState {
   return {
     clientKey: uuid(),
     docDate: doc.docDate,
+    arrivedOn: doc.arrivedOn ?? '',
+    photos: [],
     supplierId: doc.supplier?.id ?? null,
     departmentId: doc.department?.id ?? null,
     sourceDocId: doc.sourceDoc?.id ?? null,
@@ -310,6 +330,8 @@ function formFromDoc(doc: InvDoc, materials: Map<number, Material>): FormState {
         note: l.note,
         diffReason: l.diffReason && l.diffReason !== 'pending' ? l.diffReason : '',
         diffNote: l.diffNote ?? '',
+        // 收货登记过的计量方式（8.3.13 FR-02）照原样带回，不按物料重新推断（Codex 审查 b0dc8e4）
+        ...(l.measure ? { measure: l.measure } : {}),
       });
     }),
   };
@@ -497,6 +519,7 @@ function DocForm({
   const departments = useDepartments(false, (central && type === 'issue') || urgent);
   // 按采购单收货：一起验收的采购经办（#17）
   const [form, setForm] = useState<FormState>(initial);
+  const [photoUploading, setPhotoUploading] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: 'edit' });
   const [error, setError] = useState<ApiError | null>(null);
   const [approveNow, setApproveNow] = useState(false);
@@ -595,7 +618,7 @@ function DocForm({
       .map((l) => {
         const m = materials.get(l.materialId) ?? { purchaseFactorMilli: l.factorMilli };
         const remaining = qtyEntryFromMilli(l.baseQtyMilli - l.receivedMilli, m, 'pack');
-        return blankLine(l.materialId, { poLineId: l.id, delivered: remaining, accepted: remaining, price: centsToInput(l.priceCents) });
+        return blankLine(l.materialId, { poLineId: l.id, delivered: remaining, accepted: remaining, price: l.priceCents == null ? '' : centsToInput(l.priceCents) });
       });
     if (lines.length) patch({ lines });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -670,7 +693,7 @@ function DocForm({
         const pl = l.poLineId ? poLines.get(l.poLineId) : undefined;
         delivered = resolveQty(l.delivered, m);
         accepted = l.acceptedTouched ? resolveQty(l.accepted, m) : delivered;
-        price = pl ? pl.priceCents : parseYuan(l.price);
+        price = pl ? (pl.priceCents ?? null) : parseYuan(l.price);
         errorText = delivered.error ?? accepted.error;
         if (pl) {
           // 称重物料按实际称重收货，可以比订购数量多出容差（v0.7.13）
@@ -692,12 +715,16 @@ function DocForm({
           else if (l.redeliver.trim() && (parseQty(l.redeliver) === null || parseQty(l.redeliver)! > rejected)) errorText = errorText ?? '待补不能多于拒收数量';
           // 管效期的物料（8.0.7 3.3）：到期日必填，填了生产日期、有保质期的可以不填
           else if (m.expiryTracked && !l.expiresOn && !(l.producedOn && m.shelfLifeDays)) errorText = errorText ?? `「${m.name}」管效期，请填到期日`;
+          // 按数量登记要整数（8.3.13 FR-02）
+          else if ((l.measure ?? measureOf({ inventoryUnit: m.inventoryUnit }, m.weighed)) === 'count' && (delivered.milli % 1000 !== 0 || accepted.milli % 1000 !== 0))
+            errorText = errorText ?? `按数量登记要填整数（${m.inventoryUnit}）；有小数的请选按重量`;
           after = m.stockMilli + accepted.milli;
         }
         if (!pl && l.price.trim() && price === null) errorText = errorText ?? '单价格式不正确';
         if (!pl && !l.price.trim()) errorText = errorText ?? `请填写单价（元/${m.purchaseUnit}）`;
         if (accepted.milli !== null && price !== null) amount = lineAmountCents(accepted.milli, price, pl ? pl.factorMilli : m.purchaseFactorMilli);
-        ready = delivered.milli !== null && delivered.milli > 0 && accepted.milli !== null && price !== null && !errorText;
+        // 按采购单收货的单价由采购单定（服务端取）：看不到单价的人（8.3.14 FR-08）这里是空的，照样能收
+        ready = delivered.milli !== null && delivered.milli > 0 && accepted.milli !== null && (price !== null || !!pl) && !errorText;
         break;
       }
     }
@@ -783,8 +810,12 @@ function DocForm({
                         ? '单据日期不能晚于今天'
                         : null;
   const noLines = activeRows.length === 0;
+  // 验收照片（8.3.13 FR-07）：新登记的收货单按门店规则至少几张；修改已有的单由服务端按已挂的附件核对
+  const photosMin = session.rules.receiptPhotosMin;
+  const photosShort = type === 'receipt' && !editing && (form.photos ?? []).length < photosMin;
   const blocking =
     headerError ??
+    (photoUploading ? '照片还在上传' : null) ??
     (noLines
       ? isReturn
         ? '请至少填写一行退回数量'
@@ -795,7 +826,9 @@ function DocForm({
           ? type === 'count'
             ? `还有 ${unfilled.length} 项没填实盘数`
             : `还有 ${unfilled.length} 行没填完整`
-          : null);
+          : photosShort
+            ? `请拍至少 ${photosMin} 张验收照片`
+            : null);
 
   const buildBody = (action: 'save' | 'submit') => {
     // 部门小仓的期初、耗用、报损、盘点记在本部门小仓（v0.7.11）
@@ -847,6 +880,8 @@ function DocForm({
           coAcceptorId: urgent ? null : form.coAcceptorId,
           ...(urgent ? { urgent: true, departmentId: form.departmentId } : {}),
           ...(direct ? { direct: true } : {}),
+          arrivedOn: form.arrivedOn || null,
+          photoImageIds: (form.photos ?? []).map((p) => p.id),
           handler: form.handler.trim(),
           lines: lines.map((r) => ({
             materialId: r.line.materialId,
@@ -860,6 +895,7 @@ function DocForm({
             batchNo: r.line.batchNo?.trim() || null,
             producedOn: r.line.producedOn || null,
             expiresOn: r.line.expiresOn || null,
+            measure: r.line.measure ?? measureOf({ inventoryUnit: r.m!.inventoryUnit }, r.m!.weighed),
             note: r.line.note,
           })),
         };
@@ -999,9 +1035,40 @@ function DocForm({
 
           {/* ── 表头 ── */}
           <section className="grid gap-4 rounded-lg border border-line bg-card p-5 shadow-card sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="单据日期" htmlFor="docDate">
+            <Field label={type === 'receipt' ? '入库日期' : '单据日期'} htmlFor="docDate">
               <Input id="docDate" type="date" value={form.docDate} max={session.calendarToday} disabled={locked} onChange={(e) => patch({ docDate: e.target.value })} className="h-10" />
             </Field>
+            {type === 'receipt' && (
+              <Field
+                label={photosMin > 0 ? `验收照片（至少 ${photosMin} 张）` : '验收照片（选填）'}
+                className="sm:col-span-2 lg:col-span-4"
+                hint="货物、送货单、小票都可以拍；手机上点了直接打开相机，也能从相册选。确认收货以后还能在单据里补传，不能删"
+              >
+                <ImagePicker
+                  value={form.photos ?? []}
+                  onChange={(photos) => patch({ photos })}
+                  max={session.rules.receiptAttachmentsMax}
+                  disabled={locked}
+                  onBusyChange={setPhotoUploading}
+                  uploadUrl="/api/inventory/receipt-photos"
+                  testId="receipt-photos"
+                />
+              </Field>
+            )}
+            {type === 'receipt' && (
+              <Field label="到货日期（选填）" htmlFor="arrivedOn" hint="不能晚于入库日期">
+                <Input
+                  id="arrivedOn"
+                  type="date"
+                  value={form.arrivedOn ?? ''}
+                  max={form.docDate}
+                  disabled={locked}
+                  onChange={(e) => patch({ arrivedOn: e.target.value })}
+                  className="h-10"
+                  data-testid="receipt-arrived-on"
+                />
+              </Field>
+            )}
 
             {type === 'receipt' && (
               <>
@@ -1312,7 +1379,13 @@ function DocForm({
             </label>
           )}
           {(type === 'count' || editing || type === 'opening') && (
-            <Button variant="secondary" disabled={locked || noLines || !!headerError} loading={phase.kind === 'submitting'} onClick={() => submit('save')}>
+            <Button
+              variant="secondary"
+              // 照片还在上传时不能存（Codex 审查 b0dc8e4）：照片传完才进表单，这时存会漏掉它们
+              disabled={locked || noLines || !!headerError || photoUploading}
+              loading={phase.kind === 'submitting'}
+              onClick={() => submit('save')}
+            >
               存草稿
             </Button>
           )}
@@ -1686,7 +1759,7 @@ function ReceiptCells({
       <div className="min-w-0">
         {caption(`单价（元/${row.poLine?.purchaseUnit ?? m.purchaseUnit}）`)}
         <MoneyInput
-          value={row.poLine ? centsToInput(row.poLine.priceCents) : line.price}
+          value={row.poLine ? (row.poLine.priceCents == null ? '' : centsToInput(row.poLine.priceCents)) : line.price}
           disabled={locked || !!row.poLine}
           onChange={(e) => onPatch({ price: e.target.value })}
           aria-label={`单价（元/${row.poLine?.purchaseUnit ?? m.purchaseUnit}）`}
@@ -1699,47 +1772,74 @@ function ReceiptCells({
         {row.amount != null ? <Money cents={row.amount} className="text-[15px] font-bold text-pine @5xl:pt-2" /> : <span className="text-ink-4 @5xl:block @5xl:pt-2.5">—</span>}
       </div>
       <span className="hidden justify-self-end @5xl:block">{remove}</span>
-      {m.expiryTracked && (
-        <div className="flex flex-wrap items-center gap-2 @lg:col-span-3 @5xl:col-span-full" data-testid="receipt-expiry">
-          <span className="text-[12px] font-semibold text-ink-3">效期</span>
+      {/* 有效期（8.3.12 FR-01）：每行都能填；管效期的物料必填，其余选填 */}
+      {/* 计量方式（8.3.13 FR-02）：按数量（整数）或按重量（库存单位是重量单位才能选），同一条不混用 */}
+      <div className="flex flex-wrap items-center gap-2 @lg:col-span-3 @5xl:col-span-full" data-testid="receipt-measure">
+        <span className="text-[12px] font-semibold text-ink-3">计量方式</span>
+        {RECEIPT_MEASURES.map((k) => {
+          const current = line.measure ?? measureOf({ inventoryUnit: m.inventoryUnit }, m.weighed);
+          const weightOk = m.weighed || isWeightUnit(m.inventoryUnit);
+          const off = k === 'weight' && !weightOk;
+          return (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={current === k}
+              disabled={locked || off}
+              title={off ? `库存单位「${m.inventoryUnit}」不是重量单位，只能按数量` : undefined}
+              onClick={() => onPatch({ measure: k })}
+              className={cn(
+                'tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold',
+                current === k ? 'bg-ink text-paper' : 'border border-line-strong bg-card text-ink-2',
+                off && 'opacity-40',
+              )}
+              data-testid={`receipt-measure-${k}`}
+            >
+              {RECEIPT_MEASURE_LABELS[k]}
+              {k === 'weight' && weightOk ? `（${m.inventoryUnit}）` : ''}
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 @lg:col-span-3 @5xl:col-span-full" data-testid="receipt-expiry">
+        <span className="text-[12px] font-semibold text-ink-3">{m.expiryTracked ? '效期（必填）' : '有效期（选填）'}</span>
+        <Input
+          fullWidth={false}
+          value={line.batchNo ?? ''}
+          disabled={locked}
+          onChange={(e) => onPatch({ batchNo: e.target.value })}
+          placeholder="批号（选填）"
+          maxLength={40}
+          className="h-9 w-36 text-[13px]"
+          aria-label="批号"
+        />
+        <label className="flex items-center gap-1 text-[12px] text-ink-3">
+          生产日期
           <Input
             fullWidth={false}
-            value={line.batchNo ?? ''}
+            type="date"
+            value={line.producedOn ?? ''}
             disabled={locked}
-            onChange={(e) => onPatch({ batchNo: e.target.value })}
-            placeholder="批号（选填）"
-            maxLength={40}
+            onChange={(e) => onPatch({ producedOn: e.target.value })}
             className="h-9 w-36 text-[13px]"
-            aria-label="批号"
+            aria-label="生产日期"
           />
-          <label className="flex items-center gap-1 text-[12px] text-ink-3">
-            生产日期
-            <Input
-              fullWidth={false}
-              type="date"
-              value={line.producedOn ?? ''}
-              disabled={locked}
-              onChange={(e) => onPatch({ producedOn: e.target.value })}
-              className="h-9 w-36 text-[13px]"
-              aria-label="生产日期"
-            />
-          </label>
-          <label className="flex items-center gap-1 text-[12px] text-ink-3">
-            到期日
-            <Input
-              fullWidth={false}
-              type="date"
-              value={line.expiresOn ?? ''}
-              disabled={locked}
-              onChange={(e) => onPatch({ expiresOn: e.target.value })}
-              className="h-9 w-36 text-[13px]"
-              aria-label="到期日"
-              data-testid="receipt-expires-on"
-            />
-          </label>
-          {m.shelfLifeDays && <span className="text-[12px] text-ink-3">保质期 {m.shelfLifeDays} 天（只填生产日期的按它算）</span>}
-        </div>
-      )}
+        </label>
+        <label className="flex items-center gap-1 text-[12px] text-ink-3">
+          {m.expiryTracked ? '到期日' : '有效期至'}
+          <Input
+            fullWidth={false}
+            type="date"
+            value={line.expiresOn ?? ''}
+            disabled={locked}
+            onChange={(e) => onPatch({ expiresOn: e.target.value })}
+            className="h-9 w-36 text-[13px]"
+            aria-label="到期日"
+            data-testid="receipt-expires-on"
+          />
+        </label>
+        {m.shelfLifeDays && <span className="text-[12px] text-ink-3">保质期 {m.shelfLifeDays} 天（只填生产日期的按它算）</span>}
+      </div>
       {row.error && (line.delivered.text || line.price) && <p className="text-[12px] font-semibold text-clay @lg:col-span-3 @5xl:col-span-full">{row.error}</p>}
     </>
   );

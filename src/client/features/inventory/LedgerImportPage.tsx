@@ -247,11 +247,15 @@ export function LedgerImportPage() {
               ) : preview.docs.length === 0 ? (
                 <Notice tone="warning" title="这份台账里没有入库也没有出库，没有要导入的" />
               ) : (
-                <Notice tone="success" title={`${preview.rows.length} 行都能导入：${receipts} 张库管入库（合计 ¥${formatAmount(preview.amountCents)}）、${issues} 张部门领料`}>
+                <Notice
+                  tone="success"
+                  title={`${preview.rows.length} 行都能导入：${receipts} 张库管入库${preview.amountCents !== null ? `（合计 ¥${formatAmount(preview.amountCents)}）` : ''}、${issues} 张部门领料`}
+                >
                   {preview.docs.map((d, i) => (
                     <span key={i} className="mr-3 inline-block">
                       {d.docDate} · {d.kind === 'receipt' ? '入库' : '领料'} · {d.party}
-                      {d.kind === 'issue' && d.receiver && d.receiver !== d.party ? ` ${d.receiver}` : ''} · {d.lines} 行{d.kind === 'receipt' ? ` · ¥${formatAmount(d.amountCents)}` : ''}
+                      {d.kind === 'issue' && d.receiver && d.receiver !== d.party ? ` ${d.receiver}` : ''} · {d.lines} 行
+                      {d.kind === 'receipt' && d.amountCents !== null ? ` · ¥${formatAmount(d.amountCents)}` : ''}
                     </span>
                   ))}
                 </Notice>
@@ -337,7 +341,8 @@ export function LedgerImportPage() {
           {result && (
             <section className="space-y-2 rounded-lg border border-pine/30 bg-pine-tint/40 p-5" data-testid="ledger-import-done">
               <p className="text-[14px] font-bold">
-                已导入 {result.import.rowCount} 行：{result.import.receiptCount} 张库管入库（合计 ¥{formatAmount(result.import.amountCents)}）、{result.import.issueCount} 张部门领料，都已生效
+                已导入 {result.import.rowCount} 行：{result.import.receiptCount} 张库管入库{result.import.amountCents !== null && `（合计 ¥${formatAmount(result.import.amountCents)}）`}、
+                {result.import.issueCount} 张部门领料，都已生效
               </p>
               <ul className="flex flex-wrap gap-2">
                 {result.docs.map((d) => (

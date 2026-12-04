@@ -1,0 +1,1112 @@
+/**
+ * 前端线第二波（docs/FRONTLINE.md 第 8 节）：房态新版。8.3.23 换到原地址 /crm/room-center、旧版删了（店主 2026-12-03 QM9、QM10），
+ * /crm/new/rooms 与 /crm/room-center-old 跳回原地址（查询参数照带）。
+ * 照「收银员工作台」demo 的房态页整页重做：左边房间卡片，右边一栏常驻（这一单 / 选中这间房的详情、技师牌、今天的预约单），
+ * 底部一个输入框走到底，需要追问时在右下就地问一句；除柚子的当场授权以外不弹窗。
+ *
+ * 需求方 2026-11-30 定：详情在右栏常驻；输入框把手牌、房号、技师、项目都查一遍，对上不止一个就地问；
+ * 派钟、上钟、下钟、加钟、退钟、换技师从钟房搬到这一页；一次登记几个项目、等候名单、批量安排、安排记录暂未开放（清单在 docs/FRONTLINE_ROOMS_API.md）。
+ * 没有空闲技师时：有空房就先开房候排（柚子 8.2.37），有技师了按 F9 补排；没有空房要排队（等候名单）暂未开放。
+ * 选了排第一以外的技师，就地问是客人点名（点钟）还是轮钟改派（写原因），照柚子。
+ * 技师到房核对手牌（柚子 8.2.37，店主定的固定环节）：F5 对要核对的钟先问客人的手牌号（技师自己填），对上了才开始计时。
+ *
+ * 接口都用柚子现有的（/api/room-center、/api/clockroom 及其动作），写操作走「结果待确认」（frontdesk/pending.tsx）。
+ * 8.3.23 换到原地址之前补的（docs/FRONTLINE_ROOMS.md 第 2.10 节）：登记时 F6 选开始时间、房内点单记录（dj）与撤点单（cd）、派对房撤单（cf）；
+ * 第二批：各处选填的说明、备注，双价项目选资深价，搜客人姓名，右键改房态，「结果待确认」的「去处理」与地址上的筛选，房间历史看全部，
+ * 到房核对异常点房号选中那间，预订一行的「去预约看板」。这一单在 roomDeskArrange.ts，筛选在 RoomDeskFilters.tsx。
+ * 第三批：平面图视图（pm、?view=map，含人员位置，floormap/FloorMap.tsx）、房号倒序、客房改房态和撤回（ch）、按预约入住（?booking=）、
+ * 客房详情的时间线（客房输 ls，RoomDeskTimeline.tsx）。旧版房态的目录（room-center/、rooms/）8.3.23 删了。
+ * 8.3.42（QM13）：没有房间的钟列在房间卡片上方，选房间、上钟、下钟，输 wf 也行（roomDeskLoose.tsx，docs/FRONTLINE_ROOMS.md 第 2.11 节）。
+ */
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
+import type { BookingDetail } from '@shared/bookings';
+import type { ClockroomBoard } from '@shared/clockroom';
+import type { ServiceItem } from '@shared/types';
+import { formatYuan } from '@shared/money';
+import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
+import type { RoomOrderOutlet } from '@shared/room-orders';
+import { ROOM_STATUS_LABELS, type RoomCard as Room, type RoomCenterBoard, type RoomGuestLookup, type RoomSellerLookup, type RoomTagAlert } from '@shared/room-center';
+import { normalizeTagCode } from '@shared/frontdesk';
+import { MAX_ROOM_TIMELINE_DAYS } from '@shared/rooms';
+import { api, ApiError, errorMessage } from '../../lib/api';
+import { useCatalog } from '../../lib/queries';
+import { useLivePoll } from '../../lib/livePoll';
+import { useServerNow } from '../../lib/serverClock';
+import { useCan, useSession } from '../../lib/session';
+import { cn, isTypingTarget } from '../../lib/utils';
+import { LoadFailed } from '../../components/LoadFailed';
+import { useToast } from '../../components/Toast';
+import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
+import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
+import { clockroomKey, foundPosted, useRefreshRoomCenter, useRoomAction, useRoomCenter } from './roomQueries';
+import { TodayBookings } from './TodayBookings';
+import { AskPanel, useAsk } from './deskKit';
+import { defaultSwipeTarget, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
+import { FrontlineLinks, canSeeRooms } from './FrontlineNav';
+import { FRONTLINE_PATHS } from './frontlinePaths';
+import { FloorMapView, type MapAction } from '../floormap/FloorMap';
+import { AwaitLateBar, BookingBox, HotelPending, IdleBox, KeyButtons, OrderBox, RecentBox, ResumeBox, RoomDetailBox, RoomGrid, RoomHistoryBox, TagAlertsBar, TechBox } from './RoomDeskSide';
+import { RoomTimelineBox } from './RoomDeskTimeline';
+import { RoomFilterBars, useRoomFilters } from './RoomDeskFilters';
+import { bookingProblem, parseDateRange, parseResume, resumeRoomOf, roomsByGuestName, type ResumeAt } from './roomDeskMerge';
+import { useHotelOps } from './roomDeskHotel';
+import { useRoomOps } from './roomDeskOps';
+import { useRoomExtras } from './roomDeskExtras';
+import { newOrder, useArrange } from './roomDeskArrange';
+import { hallOrder } from './roomDeskHall';
+import { RoomOrdersBox, useOrderVoid } from './roomDeskOrders';
+import { LooseClocksBar, useLooseClocks } from './roomDeskLoose';
+import { roomOrderTarget, useRoomOrderOutlets } from './roomOutlets';
+import {
+  askNote,
+  askTag,
+  awaitingOf,
+  canHost,
+  createDigitHold,
+  isServiceRoom,
+  openSessionsOf,
+  roomCardProblem,
+  ROOM_COMMANDS,
+  ROOM_KEYS,
+  roomItemsFor,
+  roomName,
+  splitTokens,
+  swipePaused,
+  tagAskOf,
+  tagLike,
+  tagOptionsOf,
+  techLabel,
+  type RoomCommand,
+} from './roomDeskModel';
+
+/** 价目还没取到时（「这一单」的项目表跟着它算，给同一个空表免得每次重算） */
+const NO_ITEMS: ServiceItem[] = [];
+/** 选中一间以后再做的（右键改房态，平面图上点的开房、退房、改房态、开单、结束、撤单） */
+type Later = 'menu' | 'checkin' | 'checkout' | 'housekeep' | 'open' | 'end' | 'cancel';
+/** 客房详情「换日子」那一问：敲的是日期（「2026-11-01 2026-11-30」至少 8 个字，手快时像慢的读卡器），这一问里不认刷卡 */
+const RANGE_ASK = '客房详情 · 换日子';
+
+export function RoomDeskPage() {
+  const session = useSession();
+  const toast = useToast();
+  const can = useCan();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const kit = useAsk(inputRef);
+  const navigate = useNavigate();
+  const boardQ = useRoomCenter();
+  const board = boardQ.data;
+  const dispatcher = can('technician.dispatch');
+  const clockOn = dispatcher && session.technicians;
+  const clock = useQuery({ queryKey: clockroomKey, queryFn: () => api.get<ClockroomBoard>('/api/clockroom'), enabled: clockOn });
+  // 20 秒取一次（QM13）：收银台、钟房派的没有房间的钟要列出来；房间里的钟跟着房态看板走
+  useLivePoll(
+    async (isLive) => {
+      if (clockOn && isLive()) await clock.refetch({ cancelRefetch: false });
+    },
+    [clockOn],
+    { intervalMs: 20_000 },
+  );
+  const catalog = useCatalog();
+  const refresh = useRefreshRoomCenter();
+  const now = useServerNow(board?.serverTime, 20_000);
+  /** 房间卡片那一片用的「现在」：取到 10 秒，敲字重画页面时不变（useServerNow 每次重画都是新的毫秒数），RoomGrid 才不跟着重画 */
+  const gridNow = Math.floor(now / 10_000) * 10_000;
+  // 出单员默认是自己（照 demo）；柚子登记要核对出单员的工号
+  const seller = useQuery({
+    queryKey: ['room-center', 'seller', session.staff.username],
+    queryFn: () => api.get<RoomSellerLookup>(`/api/room-center/seller?no=${encodeURIComponent(session.staff.username)}`),
+    enabled: dispatcher && can('frontdesk.operate'),
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const [selKey, setSelKey] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [recent, setRecent] = useState<{ text: string; roomKey: string | null; at: number } | null>(null);
+  const [alertBusy, setAlertBusy] = useState<number | null>(null);
+  const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
+  const fail = (title: string, e: unknown) => toast({ tone: 'error', title, body: errorMessage(e) });
+
+  const rooms = useMemo(() => board?.rooms ?? [], [board]);
+  const showMoney = !board?.statusOnly;
+  // 筛选（RoomDeskFilters.tsx）：地址上的 ?tab= ?status= ?overnight=1 ?zone= 照旧版认，改了写回地址（R-13）
+  const [params, setParams] = useSearchParams();
+  const f = useRoomFilters({ board, rooms, now, gridNow, showMoney, params, setParams, no });
+  const { shown, cats } = f;
+  const sel = shown.find((r) => r.key === selKey) ?? rooms.find((r) => r.key === selKey) ?? null;
+  /** 点房间卡片：选中（open 时光标回到输入框）。不随敲字变，房间卡片那一片敲字时不重画（RoomGrid） */
+  const pickCard = useCallback((key: string, open: boolean) => {
+    setSelKey(key);
+    if (open) inputRef.current?.focus();
+  }, []);
+
+  // ── 技师、项目（这一单的算法在 roomDeskArrange.ts，照柚子的登记框） ──
+  const techs = useMemo(() => clock.data?.technicians ?? [], [clock.data]);
+  const sessionInfo = useMemo(() => new Map((clock.data?.sessions ?? []).map((s) => [s.id, s])), [clock.data]);
+  const dispatchedAt = (id: number) => sessionInfo.get(id)?.createdAt ?? null;
+  const plannedEndOf = useCallback((id: number) => sessionInfo.get(id)?.plannedEnd ?? null, [sessionInfo]);
+  const itemsFor = (zone: RoomGuestLookup['zone'] | null) => roomItemsFor(catalog.data?.items ?? [], zone);
+
+  const state = useRoomAction(sel ?? { spaceId: null, code: '' }, 'space_state');
+  const moves = useRoomAction(sel ?? { spaceId: null, code: '' }, 'space_dispatch');
+  /** 房里客人的记账动作（加钟、加项目、换技师、换项目）：按客人认「结果待确认」，提交时带 visitIds */
+  const guestOp = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: null, staffName: session.staff.displayName, pick: foundPosted });
+  /** 同房加人：按了 F8、还没刷第 2 位客人的手牌时记着是哪一间 */
+  const [joinRoom, setJoinRoom] = useState<string | null>(null);
+  const say = (title: string, body: string | undefined, roomKey: string | null) => {
+    setRecent({ text: body ? `${title}。${body}` : title, roomKey, at: Date.now() });
+    toast({ tone: 'success', title, body });
+    if (roomKey) {
+      setSelKey(roomKey);
+      // 派到的房间被页签、状态筛选挡住时放开，让它看得见（照 demo）
+      f.reveal(
+        rooms.find((x) => x.key === roomKey),
+        true,
+      );
+    }
+  };
+  const arrange = useArrange({
+    kit,
+    board,
+    rooms,
+    sel,
+    techs,
+    clock: clock.data,
+    catalogItems: catalog.data?.items ?? NO_ITEMS,
+    seller,
+    staffName: session.staff.displayName,
+    now,
+    say,
+    no,
+    bad: (title, body) => toast({ tone: 'error', title, body }),
+    fail,
+    refresh,
+    cleared: () => setText(''),
+  });
+  const { order, setOrder, item, op } = arrange;
+
+  // 按预约入住（R-20，照旧版房态）：预约页「去开房」带 ?booking=；认过就从地址上去掉（筛选写回地址时），到第一个客房页签、标出同房型的空房
+  const qc = useQueryClient();
+  const bookingSig = params.get('booking');
+  const [bookingId, setBookingId] = useState<number | null>(null);
+  const [forBooking, setForBooking] = useState<BookingDetail | null>(null);
+  useEffect(() => {
+    const n = Number(bookingSig);
+    if (bookingSig && Number.isSafeInteger(n) && n > 0) setBookingId(n);
+  }, [bookingSig]);
+  const bookingQ = useQuery({ queryKey: ['bookings', 'one', bookingId], queryFn: () => api.get<BookingDetail>(`/api/bookings/${bookingId}`), enabled: bookingId !== null, retry: false });
+  useEffect(() => {
+    if (bookingId === null) return;
+    if (bookingQ.error) {
+      setBookingId(null);
+      return fail('预约没取到', bookingQ.error);
+    }
+    const bk = bookingQ.data;
+    if (!bk || bk.id !== bookingId || !board) return;
+    setBookingId(null);
+    const why = bookingProblem(bk);
+    if (why) return toast({ tone: bk.service ? 'info' : 'error', title: why });
+    setForBooking(bk);
+    f.goHotel();
+    no(`预约 ${bk.bookingNo} 到店`, '选中一间空闲的客房回车入住（同房型的空房已标出）');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookingId, bookingQ.data, bookingQ.error, board]);
+  const hotel = useHotelOps(sel, {
+    kit,
+    staffName: session.staff.displayName,
+    canOperate: can('room.operate'),
+    canHousekeep: can('room.housekeep'),
+    now,
+    say,
+    no,
+    fail,
+    refresh: () => refresh(),
+    bookingDone: () => {
+      setForBooking(null);
+      void qc.invalidateQueries({ queryKey: ['bookings'] });
+    },
+  });
+
+  /**
+   * 敲了（或刷到）一位在店客人的手牌：已经登记在房里的选中那间、说一句；没登记的开一单（按了 F8 同房加人的，房间就是那一间）。
+   * 正在给别的客人安排时不换人，返回 false
+   */
+  const openGuest = (g: RoomGuestLookup): boolean => {
+    if (order && order.guest.visitId !== g.visitId) {
+      no(`正在给手牌 ${order.guest.tagCode} 安排`, '一次排一位：先回车派掉这一单，或 Esc 退回');
+      return false;
+    }
+    if (g.registeredIn) {
+      const at = rooms.find((r) => r.guests.some((x) => x.visitId === g.visitId));
+      if (at) setSelKey(at.key);
+      const open = at ? openSessionsOf(at).filter((x) => x.g.visitId === g.visitId) : [];
+      no(`手牌 ${g.tagCode} 在 ${g.registeredIn}${open.length ? `：${open.map((x) => x.s.itemName).join('、')}` : ''}`, '已经选中那间房；同一位客人同时只登记在一间房（要去别的房先退房或换房）');
+      return true;
+    }
+    if (joinRoom) {
+      setOrder(newOrder(g, joinRoom, true));
+      setJoinRoom(null);
+    } else setOrder(newOrder(g, order?.roomKey ?? null));
+    void clock.refetch();
+    return true;
+  };
+  const openGuestNow = useRef(openGuest);
+  openGuestNow.current = openGuest;
+
+  /** 输入框里的一样东西：手牌、房号、技师、项目都查一遍；只对上一个直接用，对上不止一个就地问（需求方 2026-11-30 定） */
+  const take = async (tok: string): Promise<boolean> => {
+    const q = normalizeQuery(tok);
+    const up = tok.toUpperCase();
+    type Hit = { kind: '手牌' | '房间' | '客人' | '技师' | '项目'; label: string; sub?: string; run: () => void | Promise<void> };
+    const hits: Hit[] = [];
+    /** 像手牌、但不是在店的手牌：别的（房号、技师、项目）也都没对上时才把原因说出来 */
+    let tagErr: unknown = null;
+    if (tagLike(tok) && dispatcher) {
+      try {
+        const g = await api.get<RoomGuestLookup>(`/api/room-center/guest?tag=${encodeURIComponent(normalizeTagCode(tok))}`);
+        hits.push({
+          kind: '手牌',
+          label: `手牌 ${g.tagCode}`,
+          sub: g.registeredIn ? `在 ${g.registeredIn}` : g.guest,
+          run: () => void openGuest(g),
+        });
+      } catch (e) {
+        // 不是在店的手牌：接着当房号、技师、项目查；只像手牌、别的都没对上时把原因说出来
+        tagErr = e;
+      }
+    }
+    const exact = (x: Room) => x.code.toUpperCase() === up || x.name === tok;
+    for (const r of rooms.filter(exact))
+      hits.push({
+        kind: '房间',
+        label: roomName(r),
+        sub: ROOM_STATUS_LABELS[r.status],
+        run: () => {
+          if (order && canHost(r)) setOrder({ ...order, roomKey: r.key });
+          else if (order) no(`${roomName(r)}现在是「${ROOM_STATUS_LABELS[r.status]}」，不能安排`, r.status === 'dirty' ? '先清洁完成再用' : '换一间空着的技师房或床位');
+          setSelKey(r.key);
+          f.reveal(r, false);
+        },
+      });
+    // 客人姓名（照旧版房态的搜索，R-10）：没在安排时按客人的称呼、会员名、客房的入住人找房间
+    if (!order)
+      for (const r of roomsByGuestName(rooms, tok)
+        .filter((x) => !exact(x))
+        .slice(0, 9))
+        hits.push({
+          kind: '客人',
+          label: roomName(r),
+          sub: r.guestText ?? ROOM_STATUS_LABELS[r.status],
+          run: () => {
+            setSelKey(r.key);
+            f.reveal(r, false);
+          },
+        });
+    const techNo = tok.replace(/^[#＃jJ]/, '').toUpperCase();
+    for (const t of techs.filter((x) => x.techNo.toUpperCase() === techNo && (/^[#＃jJ]/.test(tok) || !!order)))
+      hits.push({
+        kind: '技师',
+        label: techLabel(t),
+        sub: order ? '点钟' : t.busy ? '在忙' : t.state === 'on' ? '空闲' : '不在牌上',
+        run: () => {
+          if (!order)
+            return no(
+              `${techLabel(t)}：${t.busy ? (t.busy.status === 'serving' ? '在钟上' : '派了还没到房') : t.state === 'on' ? '空闲' : t.state === 'rest' ? '暂离' : '不在牌上'}`,
+              '先刷手牌、定项目再点钟',
+            );
+          if (!item) return no('先定项目，再点技师');
+          return arrange.chooseTech(t.id, true);
+        },
+      });
+    if (!/^[#＃]/.test(tok))
+      for (const i of itemsFor(order?.guest.zone ?? null)
+        .filter((x) => matchesQuery(q, [x.name, x.catalogCode ?? '']))
+        .slice(0, 9))
+        hits.push({
+          kind: '项目',
+          label: i.name,
+          sub: `${i.durationMinutes ?? '—'} 分钟 · ${formatYuan(i.price)}`,
+          run: () => arrange.pickItem(i),
+        });
+    if (!hits.length) {
+      if (tagErr) {
+        fail(`手牌 ${normalizeTagCode(tok)}`, tagErr);
+        return false;
+      }
+      toast({ tone: 'error', title: `没有找到「${tok}」`, body: '可以输手牌号、房号、客人姓名、#工号（点钟），或项目名、首字母' });
+      return false;
+    }
+    let hit = hits[0]!;
+    if (hits.length > 1) {
+      const v = await kit.askFor({
+        title: `「${tok}」对上 ${hits.length} 个`,
+        prompt: '是哪一个？',
+        options: hits.slice(0, 9).map((h, k) => ({ label: `${h.kind} · ${h.label}`, sub: h.sub, value: String(k) })),
+      });
+      if (v === null) return false;
+      hit = hits[Number(v)] ?? hit;
+    }
+    await hit.run();
+    return true;
+  };
+
+  /** F5 上钟 / 下钟：要到房核对的先问客人的手牌号（技师自己填，不带入）；几个钟先问是哪一个 */
+  const toggleClock = async (r: Room) => {
+    const list = openSessionsOf(r);
+    if (!list.length) return no(`${roomName(r)}没有可以上钟、下钟的项目`, awaitingOf(r).length ? '候排的客人还没排技师：按 F9 或回车排技师' : undefined);
+    let one = list[0]!;
+    if (list.length > 1) {
+      const v = await kit.askFor({
+        title: `上钟 / 下钟 · ${roomName(r)}`,
+        prompt: '哪一个钟？',
+        options: list.map((x, k) => ({
+          // 手牌放在最前面：滴客人的手牌就选这一个钟（tagOptionsOf）
+          label: `手牌 ${x.g.tagCode} · ${x.s.techNo} 号 ${x.s.techName} · ${x.s.itemName}`,
+          sub: x.s.status === 'waiting' ? (x.s.needsTagCheck ? '等到房核对' : '待上钟') : '在钟上',
+          value: `clock:${k}`,
+        })),
+      });
+      if (v === null) return;
+      // 选的、滴的是选项（值带前缀）；敲的是手牌号时按手牌找，找不到不做（以前敲的对不上时默认第一个钟，Codex 审查 9ece91c 同类）
+      const hit = list.find((_, k) => `clock:${k}` === v) ?? list.find((x) => x.g.tagCode === normalizeTagCode(v));
+      if (!hit) return no(`${roomName(r)}没有手牌「${v.trim()}」的钟`, '按序号选，或敲客人的手牌号');
+      one = hit;
+    }
+    const { s } = one;
+    if (s.status === 'waiting' && s.needsTagCheck) {
+      // 滴客人的手牌也行（认刷卡）：等于技师敲了这个牌号，照样由柚子核对
+      const tag = await askTag(kit, {
+        title: `到房核对 · ${s.techNo} 号 ${s.techName}`,
+        prompt: `${roomName(r)} · ${s.itemName}：技师到客人跟前当面核对手牌，自己填客人的手牌号；对上了这一刻开始计时`,
+        placeholder: '客人的手牌号（技师填）',
+      });
+      if (!tag?.trim()) return;
+      try {
+        await api.post(`/api/clockroom/sessions/${s.id}/arrive`, { tagCode: tag.trim() });
+        refresh();
+        void clock.refetch();
+        return say(`${s.techNo} 号到房核对通过，开始计时`, `${roomName(r)} · ${s.itemName} · ${s.minutes} 分钟`, r.key);
+      } catch (e) {
+        refresh();
+        if (e instanceof ApiError && e.code === 'TAG_MISMATCH') return toast({ tone: 'error', title: '手牌号对不上，没有开始计时', body: `${errorMessage(e)}（已记一条异常，前台在页面顶上核实）` });
+        return fail('没核对上', e);
+      }
+    }
+    const start = s.status === 'waiting';
+    try {
+      await api.post(`/api/clockroom/sessions/${s.id}/${start ? 'start' : 'finish'}`);
+      refresh();
+      void clock.refetch();
+      say(
+        start ? `${s.techNo} 号 ${s.techName}上钟，开始计时` : `${s.techNo} 号 ${s.techName}下钟`,
+        start ? `${roomName(r)} · ${s.itemName} · ${s.minutes} 分钟` : `${roomName(r)} · ${s.itemName}；技师按店里的规则回排位`,
+        r.key,
+      );
+    } catch (e) {
+      fail(start ? '没上钟' : '没下钟', e);
+    }
+  };
+  /**
+   * 房态动作（柚子现成的）：清洁完成、标待清、恢复使用。标待清、恢复使用照旧版先问一句选填的说明（R-8；恢复使用回车两下 = 不写说明、确认）；
+   * note 给了就不问（右键改房态照旧版写「右键设置房态」）。客房走客房自己的改房态（R-19：已打扫、待打扫，改错了能撤回一次）
+   */
+  const roomState = async (r: Room, action: 'cleaned' | 'dirty' | 'restore', note?: string) => {
+    if (r.hotel) return hotel.housekeep(r, action === 'dirty' ? 'dirty' : 'clean', note !== undefined ? 'menu' : action === 'cleaned' ? 'quick' : 'ask');
+    if (!can('room.housekeep')) return no(`${roomName(r)}：${{ cleaned: '清洁完成', dirty: '标待清', restore: '恢复使用' }[action]}要「客房打扫、维修」权限`);
+    const why =
+      action === 'cleaned' || note !== undefined
+        ? (note ?? '')
+        : await askNote(
+            kit,
+            `${action === 'dirty' ? '标待清' : '恢复使用'} · ${roomName(r)}`,
+            action === 'dirty' ? '说明，例如 客人打翻了茶' : `${r.maintenance ? `「${r.maintenance.reason}」修好了？` : ''}说明，例如 配件换好了`,
+          );
+    if (why === null) return;
+    const name = { cleaned: '清洁完成', dirty: '标了待清', restore: '恢复使用' }[action];
+    const okDone = await state.run(action, { expectedVersion: r.version, ...(action === 'cleaned' ? {} : { note: why }) }, `${name} ${roomName(r)}`);
+    if (okDone) say(`${roomName(r)}${name}`, action === 'cleaned' ? '可以排房了' : action === 'dirty' ? '保洁那边会看到；清洁完成后选中它按回车' : '回到维修以前的样子', r.key);
+  };
+  const handleAlert = async (a: RoomTagAlert) => {
+    setAlertBusy(a.id);
+    try {
+      await api.post(`/api/room-center/tag-alerts/${a.id}/handle`);
+      refresh();
+      no(`${a.room} 的到房核对异常标了已处理`);
+    } catch (e) {
+      fail('没标上', e);
+    } finally {
+      setAlertBusy(null);
+    }
+  };
+
+  // 没有房间的钟（QM13）：房间卡片上方列出来，选房间、上钟、下钟；输 wf 也行
+  const loose = useLooseClocks({ kit, rooms, clock: clock.data, now, say, no, fail, refresh: () => refresh() });
+
+  const ops = useRoomOps({
+    kit,
+    board,
+    rooms,
+    techs,
+    clock: clock.data,
+    itemsFor,
+    bill: guestOp,
+    dispatchAct: moves,
+    stateAct: state,
+    can,
+    now,
+    say,
+    no,
+    fail,
+    refresh,
+    refetchClock: () => void clock.refetch(),
+    startJoin: (r) => {
+      if (r.status === 'free' || r.status === 'booked') {
+        setJoinRoom(r.key);
+        return no(`给 ${roomName(r)} 安排项目`, '刷手牌或输牌号，再输项目首字母');
+      }
+      setJoinRoom(r.key);
+      no(`同房加人 · ${roomName(r)}`, `刷第 ${r.guests.length + 1} 位客人的手牌，再输项目${r.capacity ? `（${r.capacity} 人间；柚子现在不按人数拦）` : ''}`);
+    },
+    toggleClock,
+    hotelState: (r, to, how) => hotel.housekeep(r, to, how),
+  });
+  // 房里点水吧果吧（按房间认「结果待确认」）、房间历史开没开
+  const orderTarget = sel ? roomOrderTarget(sel) : null;
+  const orderOp = useFrontdeskOp<unknown>({ type: 'room_order', visitId: orderTarget?.visitId ?? null, roomKey: sel?.key ?? null, staffName: session.staff.displayName, pick: () => true });
+  const panelOutlets = useRoomOrderOutlets();
+  const [showHist, setShowHist] = useState(false);
+  const [showOrders, setShowOrders] = useState(false);
+  useEffect(() => {
+    setShowHist(false);
+    setShowOrders(false);
+  }, [sel?.key]);
+  const orderVoid = useOrderVoid({ kit, can, say, no, fail, refresh: () => refresh() });
+  const extras = useRoomExtras({
+    kit,
+    board,
+    clock: clock.data,
+    catalogItems: catalog.data?.items ?? [],
+    can,
+    outletsAllowed: panelOutlets.filter((o): o is RoomOrderOutlet => o !== 'restaurant'),
+    seller: arrange.sellerNow,
+    bill: guestOp,
+    order: orderOp,
+    say,
+    no,
+    fail,
+    refresh: () => refresh(),
+    goDining: (r) => void goDining(r),
+  });
+  /** 选中一间房，被筛选挡住的放开（到房核对异常、候排超时的房号，照旧版房态点了打开那间） */
+  const openRoom = (r: Room | null | undefined) => {
+    if (!r) return no('这间房现在不在房态上', '可能刚改过房号或停用了；刷新一下再看');
+    setSelKey(r.key);
+    f.reveal(r, false);
+  };
+  const openAlertRoom = (spaceId: number | null) => openRoom(spaceId === null ? null : rooms.find((r) => r.spaceId === spaceId && r.kind !== 'hotel'));
+  /**
+   * 在房间卡片上点右键：选中那间、就地问改成什么（照旧版房态的右键菜单，选了马上生效，R-11）；RoomGrid 要不变的回调。
+   * 平面图上点的开房、退房、改房态、开单、结束、撤单（R-17）同样先选中那间。选中以后下一次画页面时才做：房间动作（useRoomAction、useHotelOps）
+   * 认的是画页面时选中的那间，同一下里直接做会提交到原来选中的那间
+   */
+  const [later, setLater] = useState<{ key: string; act: Later } | null>(null);
+  const laterNow = useRef<(key: string | undefined, act: Later) => void>(() => undefined);
+  laterNow.current = (key, act) => {
+    if (!key || !rooms.some((x) => x.key === key)) return no('这间房现在不在房态上', '可能刚改过房号或停用了；刷新一下再看');
+    setSelKey(key);
+    if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
+    if (order) return no(`正在给手牌 ${order.guest.tagCode} 安排`, '先回车派掉这一单，或 Esc 退回，再做别的');
+    setLater({ key, act });
+  };
+  const menuCard = useCallback((key: string) => laterNow.current(key, 'menu'), []);
+  useEffect(() => {
+    if (!later || !sel || sel.key !== later.key) return;
+    setLater(null);
+    const run: Record<Later, () => Promise<void>> = {
+      menu: () => ops.changeState(sel, roomState, true),
+      checkin: () => hotel.checkIn(sel, forBooking),
+      checkout: () => hotel.checkOut(sel),
+      housekeep: () => hotel.housekeep(sel),
+      open: () => hotel.openUsage(sel),
+      end: () => hotel.endUsage(sel),
+      cancel: () => hotel.cancelUsage(sel),
+    };
+    void run[later.act]();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [later, sel?.key]);
+  /** 平面图（R-17，照旧版房态的「视图 → 平面图」）：客房的颜色按房态上的客房；图上点的动作在这一页就地做，在住客房的续住、押金、换房不做 */
+  const hotelBoard = useMemo(() => ({ rooms: rooms.flatMap((r) => (r.hotel ? [r.hotel] : [])) }), [rooms]);
+  const keyOf = (pred: (r: Room) => boolean) => rooms.find(pred)?.key;
+  const mapAction = (a: MapAction) => {
+    if (a.kind === 'checkin')
+      return laterNow.current(
+        keyOf((r) => r.hotel?.id === a.roomId),
+        'checkin',
+      );
+    if (a.kind === 'housekeep')
+      return laterNow.current(
+        keyOf((r) => r.hotel?.id === a.room.id),
+        'housekeep',
+      );
+    if (a.kind === 'stay') {
+      const key = keyOf((r) => r.hotel?.stay?.id === a.stayId);
+      if (a.action === 'close') return laterNow.current(key, 'checkout');
+      if (!a.action) return openRoom(rooms.find((r) => r.key === key));
+      return no('客房的续住、押金、换房新版不做（店主定的不补）', '退房选中那间按 F6；以前收的押金到收银台退房时原路退');
+    }
+    const key = keyOf((r) => r.kind !== 'hotel' && r.spaceId === a.space.id);
+    laterNow.current(key, a.kind === 'usage_open' ? 'open' : a.mode === 'end' ? 'end' : 'cancel');
+  };
+  /** 图上点开一间：右栏跟着选中那间（客房按挂接的空间认） */
+  const mapPick = (spaceId: number | null) => {
+    const r = spaceId === null ? null : (rooms.find((x) => x.spaceId === spaceId && x.kind === 'hotel') ?? rooms.find((x) => x.spaceId === spaceId));
+    if (r) setSelKey(r.key);
+  };
+  /** 客房详情「换日子」（R-21）：右下敲起止日期 */
+  const askRange = async (today: string) => {
+    const v = await kit.askFor({
+      title: RANGE_ASK,
+      prompt: `起止日期，例如 ${today.slice(5)} 或 11-01 11-30；不写年份按今年，止日不晚于今天，一次最多 ${MAX_ROOM_TIMELINE_DAYS} 天`,
+      placeholder: '开始 结束',
+    });
+    if (v === null || !v.trim()) return null;
+    const r = parseDateRange(v, today);
+    if ('error' in r) {
+      no(r.error);
+      return null;
+    }
+    return r;
+  };
+
+  // 顶部「结果待确认」的「去处理」（PendingBanner 带 ?resume=，R-12）：认出是哪一笔、选中那间房，在右栏处理（ResumeBox）；
+  // 地址上的那几样由筛选写回地址时去掉（RoomDeskFilters.tsx）
+  const resumeSig = params.get('resume') ? params.toString() : null;
+  const [resume, setResume] = useState<(ResumeAt & { sig: string }) | null>(null);
+  useEffect(() => {
+    if (!resumeSig) return;
+    const at = parseResume(new URLSearchParams(resumeSig));
+    if (at) setResume({ ...at, sig: resumeSig });
+    else no('顶上「结果待确认」带来的这一笔房态认不出来', '在顶上的提醒里再点一次「去处理」');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumeSig]);
+  const resumeOpened = useRef<string | null>(null);
+  useEffect(() => {
+    if (!resume || !board || resumeOpened.current === resume.sig) return;
+    resumeOpened.current = resume.sig;
+    const r = resumeRoomOf(board.rooms, resume);
+    if (r) {
+      setSelKey(r.key);
+      f.reveal(r, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resume, board]);
+  const resumeDone = (seen: boolean) => {
+    setResume(null);
+    refresh();
+    if (!seen) no('这一笔已经处理过了', '顶上的「结果待确认」里已经没有这一笔');
+  };
+  /** 选中这间房的详情里已经列着的「结果待确认」（ResumeBox 不重复列） */
+  const detailKeys =
+    sel && !order ? [state.op, moves.op, hotel.ops.open, hotel.ops.end, hotel.ops.cancel, hotel.ops.checkin, hotel.ops.close, orderOp].flatMap((o) => (o.pending ? [o.pending.key] : [])) : [];
+
+  /** 这间房的状态用不上这个键时，说一句能用哪几个 */
+  const stateHint = (r: Room) =>
+    r.status === 'free' || r.status === 'booked'
+      ? '刷手牌安排项目，F8 指定这间，F10 标待清，F11 维修'
+      : r.status === 'dirty'
+        ? '回车清洁完成，F11 报修'
+        : r.status === 'maintenance'
+          ? '回车恢复使用，F11 改维修信息'
+          : '回车打开客人的操作';
+  /** 点单的餐饮：带着手牌、房号去新版点单页（几位客人先问挂到谁） */
+  const goDining = async (r: Room) => {
+    const picked =
+      r.guests.length <= 1
+        ? String(r.guests[0]?.visitId ?? '')
+        : await kit.askFor({
+            title: `点餐 · ${roomName(r)}`,
+            prompt: '挂到哪位客人的手牌上',
+            options: r.guests.map((x) => ({ label: `手牌 ${x.tagCode}`, sub: showMoney ? `账上 ${formatYuan(x.billAmount)}` : x.guest, value: String(x.visitId) })),
+          });
+    const g = r.guests.find((x) => String(x.visitId) === picked);
+    if (!g) return;
+    navigate(`${FRONTLINE_PATHS.order}?tag=${encodeURIComponent(g.tagCode)}&room=${encodeURIComponent(r.code)}`);
+  };
+  /** 两个字母的命令 */
+  const runCommand = async (cmd: RoomCommand) => {
+    if (cmd === 'jl') return no('安排记录暂未开放', '每间房的历史选中那间输 ls；技师的钟在钟房记录里');
+    if (cmd === 'pm') {
+      f.setView(f.view === 'map' ? 'cards' : 'map');
+      return f.view === 'map' ? no('回到房间卡片') : no('平面图', '点图上的房间，右边看这间房；回车做选中这间的主操作；再输 pm 回到房间卡片');
+    }
+    if (cmd === 'fx') return can('settings.manage') || can('catalog.manage') ? void navigate('/admin/spaces/room-categories') : no('房型页签在后台配', '要「系统设置」权限：请楼面主管或店长来改');
+    if (cmd === 'dt') {
+      if (!dispatcher || !can('frontdesk.operate') || !session.technicians) return no('大厅开单要「钟房派钟」和「前台操作」权限');
+      return hallOrder({ kit, board, clock: clock.data, itemsFor, seller: seller.data ?? null, bill: guestOp, say, no, refresh }, sel && sel.kind === 'hall' && canHost(sel) ? sel : null);
+    }
+    if (cmd === 'wf') return dispatcher && session.technicians ? loose.command() : no('没有房间的钟要「钟房派钟」权限');
+    if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');
+    if (cmd === 'dd') return extras.roomOrder(sel);
+    if (cmd === 'zx') return extras.goods(sel);
+    if (cmd === 'bd') return extras.backfill(sel);
+    if (cmd === 'ls') return void setShowHist((x) => !x);
+    if (cmd === 'dj') return sel.status === 'in_use' ? void setShowOrders((x) => !x) : no(`${roomName(sel)}现在没有客人`, '点单记录看的是房里现在的客人');
+    if (cmd === 'cd') return sel.status === 'in_use' ? orderVoid.voidLine(sel) : no(`${roomName(sel)}现在没有客人`, '撤的是房里现在的客人点的');
+    if (cmd === 'cf') return sel.usage ? hotel.cancelUsage(sel) : ops.revoke(sel);
+    if (cmd === 'ft') return ops.changeState(sel, roomState);
+    if (cmd === 'ch') return hotel.revertState(sel);
+  };
+  /** 回车（输入框空着）：正在安排就往下走一步；没在安排就做选中这间房的主操作 */
+  const mainAct = async () => {
+    if (order) return arrange.step();
+    if (!sel) return no('刷手牌开始安排，或选中一间房');
+    if (sel.status === 'dirty') return roomState(sel, 'cleaned');
+    if (sel.status === 'maintenance') return roomState(sel, 'restore');
+    if (sel.status === 'in_use') {
+      // 整间都在候排：回车就是排技师；有别的客人在做项目时回车打开客人的操作（候排的那位在里面「排技师」）
+      const aw = awaitingOf(sel);
+      if (aw.length && aw.length === sel.guests.length) return ops.assign(sel, aw[0]!);
+      if (sel.usage) return no(`${roomName(sel)}在开单计时`, '结束按 F6；开错了输 cf 撤单');
+      if (sel.hotel) return no(`${roomName(sel)}有客人在住`, '退房按 F6；续住、押金、换房新版不做');
+      return ops.guestMenu(sel);
+    }
+    if (sel.hotel) return hotel.checkIn(sel, forBooking);
+    if (sel.kind === 'party' && sel.spaceId !== null) return hotel.openUsage(sel);
+    no(`${roomName(sel)}空着`, canHost(sel) ? '刷手牌开始安排，会优先排到这间' : undefined);
+  };
+  const enter = async () => {
+    if (kit.ask) return kit.enter();
+    const raw = text.trim();
+    if (!raw) return mainAct();
+    setText('');
+    // 两个字母的命令（照 demo；只在没在安排时认）
+    const cmd = !order ? ROOM_COMMANDS[raw.toLowerCase()] : undefined;
+    if (cmd) return runCommand(cmd);
+    if (!order && f.trySpend(raw)) return;
+    for (const tok of splitTokens(raw)) if (!(await take(tok))) break;
+  };
+  /** 方向键在房间之间移动：左右前后一间；上下按现在一行几间跳 */
+  const move = (key: string) => {
+    const i = shown.findIndex((r) => r.key === sel?.key);
+    const first = gridRef.current?.querySelector('[data-room]') as HTMLElement | null;
+    const cols = first && gridRef.current ? Math.max(1, Math.round(gridRef.current.clientWidth / (first.offsetWidth + 10))) : 1;
+    const step = key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : key === 'ArrowUp' ? -cols : cols;
+    const next = shown[Math.max(0, Math.min(shown.length - 1, (i < 0 ? 0 : i) + step))];
+    if (next) setSelKey(next.key);
+  };
+
+  // ── 认刷卡（需求方 2026-12-01，共用部件 deskCard.ts）：滴卡 = 敲了这张手牌的牌号 ──
+  // 底部输入框（没在问的时候）：开一单 / 选中客人在的那间（同敲牌号回车）；这一单的客人再滴是「本次已刷」。
+  // 就地问手牌的（大厅开单一行、包房开单、客房入住、补单、到房核对）：填进去，大厅开单前面几行用过的「本次已刷」；
+  // 几位客人先问是哪一位的：滴谁的牌就选谁。别的问句（项目、房号、原因、金额……）不读，只提示一句
+  const [reader, setReader] = useState<(CardMessage & { at: number }) | null>(null);
+  const onReader = (m: CardMessage) => setReader({ ...m, at: Date.now() });
+  /** 就地问一句有选项时敲的单个数字先等一下（createDigitHold）；问一句的输入框里先压着的那个数字 */
+  const digitHold = useRef(createDigitHold()).current;
+  const askHeld = useRef<string | null>(null);
+  const swipeTag = async (hit: DeskCardHit): Promise<boolean> => {
+    const bad = (text: string) => {
+      onReader({ tone: 'error', text });
+      return false;
+    };
+    if (kit.ask) {
+      if (tagAskOf(kit.ask)) {
+        onReader({ tone: 'ok', text: `刷到手牌 ${hit.code}` });
+        kit.done(hit.code);
+        return true;
+      }
+      const os = tagOptionsOf(kit.ask, hit.code) ?? [];
+      if (!os.length) return bad(`手牌 ${hit.code} 不是这里列的客人：刷列出来的客人的手牌，或按数字键选`);
+      if (os.length > 1) {
+        onReader({ tone: 'warn', text: `手牌 ${hit.code} 在这里有 ${os.length} 项：按数字键选是哪一项` });
+        return false;
+      }
+      onReader({ tone: 'ok', text: `刷到手牌 ${hit.code}` });
+      kit.done(os[0]!.value);
+      return true;
+    }
+    if (!dispatcher) return bad('刷手牌安排项目要「钟房派钟」权限');
+    let g: RoomGuestLookup;
+    try {
+      g = await api.get<RoomGuestLookup>(`/api/room-center/guest?tag=${encodeURIComponent(hit.code)}`);
+    } catch (e) {
+      return bad(`手牌 ${hit.code}：${errorMessage(e)}；可以换一张牌再刷，或手输牌号`);
+    }
+    // 查的时候页面可能已经变了（开了一单、问了一句）：按最新的走
+    const ok = openGuestNow.current(g);
+    if (ok) onReader({ tone: 'ok', text: `刷到手牌 ${g.tagCode}` });
+    return ok;
+  };
+  useDeskCardSwipe<{ text: string; askText: string }>({
+    active: !!board,
+    recognizer: { firstGapMs: 220, enterGapMs: 220 },
+    paused: kit.ask && !tagAskOf(kit.ask) && tagOptionsOf(kit.ask, '') === undefined ? swipePaused(kit.ask.title) : op.busy ? '正在派钟，刷卡没有读；等一下再刷' : null,
+    opKey: kit.ask ? `ask:${kit.ask.title}:${kit.ask.prompt}` : order ? `order:${order.guest.visitId}` : 'idle',
+    // 这一单的客人再滴、大厅开单前面几行用过的再滴：不再读
+    isDuplicate: (c) => (kit.ask ? (tagAskOf(kit.ask)?.used.includes(c) ?? false) : order?.guest.tagCode === c),
+    check: roomCardProblem,
+    snapshot: () => ({ text, askText: kit.text }),
+    restore: (x) => {
+      digitHold.cancel();
+      askHeld.current = null;
+      setText(x.text);
+      if (kit.ask && kit.text !== x.askText && (kit.ask.confirmDigit || !/^[1-9]$/.test(x.askText))) kit.onInput(x.askText);
+    },
+    onTag: swipeTag,
+    onMessage: onReader,
+    accept: (t) => kit.ask?.title !== RANGE_ASK && defaultSwipeTarget(t),
+  });
+  /** 问一句的输入框：有选项时敲了单个数字先等一下（卡号以 1–9 开头时不能把选项按下去）；接着又敲了字就连起来当一串 */
+  const onAskInput = (v: string) => {
+    const held = askHeld.current;
+    askHeld.current = null;
+    digitHold.cancel();
+    const value = held !== null && v !== '' ? held + v : v;
+    const a = kit.ask;
+    if (!a?.confirmDigit && a?.options?.length && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
+      askHeld.current = value;
+      return digitHold.defer(() => {
+        askHeld.current = null;
+        kit.onInput(value);
+      });
+    }
+    kit.onInput(value);
+  };
+  const onAskKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (askHeld.current !== null && e.key === 'Enter') {
+      // 人敲了数字马上回车：就是选这一项
+      e.preventDefault();
+      e.stopPropagation();
+      return digitHold.flush();
+    }
+    if (askHeld.current !== null && e.key === 'Escape') {
+      askHeld.current = null;
+      digitHold.cancel();
+    }
+    kit.onInputKey(e);
+  };
+
+  // 全页按键（照 demo）：直接敲字进输入框；Enter 确认 / 往下走；Esc 一层层退；方向键选房；Tab 换房型；F 键做动作。
+  // 每次渲染换上新的（读的是这一次的选中、输入）；用 useLayoutEffect 和页面同步换：刚选中一间马上回车，不能还按选中之前的那一份走
+  useLayoutEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // 先等着的那一下数字键（createDigitHold）：又来了字 = 读卡器在打，那一下不算；人按了回车等别的键，先把那一下做了
+      if (digitHold.pending() && e.target !== inputRef.current) {
+        if (e.key.length === 1 || e.key === 'Escape') digitHold.cancel();
+        else if (e.key !== 'Shift') {
+          digitHold.flush();
+          if (e.key === 'Enter') return e.preventDefault();
+        }
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
+        e.preventDefault();
+        if (kit.ask && e.key !== 'F12') return toast({ tone: 'info', title: '先完成右下这一步，或按 Esc 返回' });
+        const k = ROOM_KEYS.find((x) => x.key === e.key);
+        if (!k) return no('这个键在房态页没有用', ROOM_KEYS.map((x) => `${x.key} ${x.name}`).join('　'));
+        if (e.key === 'F12') return f.turnStatus();
+        if (e.key === 'F9') return void ops.assignNext();
+        if (order) return arrange.fkey(e.key);
+        if (k.st === 'wait') return no(`「${k.name}」暂未开放`);
+        if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');
+        if (sel.status !== 'in_use' && ['F2', 'F3', 'F4', 'F6', 'F7'].includes(e.key)) return no(`${roomName(sel)}现在${ROOM_STATUS_LABELS[sel.status]}`, stateHint(sel));
+        if (e.key === 'F2') return void ops.extend(sel);
+        if (e.key === 'F3') return void ops.addItem(sel);
+        if (e.key === 'F4') return void ops.swapTech(sel);
+        if (e.key === 'F6') return void (sel.usage ? hotel.endUsage(sel) : sel.hotel ? hotel.checkOut(sel) : ops.checkout(sel));
+        if (e.key === 'F7') return void ops.move(sel);
+        if (e.key === 'F8') return ops.join(sel);
+        if (e.key === 'F11') return void ops.maintenance(sel);
+        if (e.key === 'F5') return void toggleClock(sel);
+        if (e.key === 'F10')
+          return sel.status === 'free' || sel.status === 'booked'
+            ? void roomState(sel, 'dirty')
+            : no(`${roomName(sel)}现在${ROOM_STATUS_LABELS[sel.status]}`, sel.status === 'in_use' ? '不用标待清，退房以后自动转待清' : '只有空闲、已预订的房间能标待清');
+        return;
+      }
+      // 就地问一句有选项、光标不在输入框里：数字键选哪一项也先等一下
+      const opt =
+        kit.ask && !kit.ask.confirmDigit && e.target !== inputRef.current && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
+      if (opt) {
+        e.preventDefault();
+        return digitHold.defer(() => kit.done(opt.value));
+      }
+      if (kit.onWindowKey(e)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void enter();
+      } else if (e.key === 'Escape') {
+        if (op.locked) return;
+        if (text) setText('');
+        else if (order) arrange.back();
+        else if (joinRoom) {
+          setJoinRoom(null);
+          no('不加人了');
+        } else if (forBooking) {
+          setForBooking(null);
+          no('不按预约开房了');
+        } else if (f.any) f.clear();
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        f.turnTab(e.shiftKey ? -1 : 1);
+      } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key) && !text) {
+        e.preventDefault();
+        move(e.key);
+      } else if (e.key.length === 1 && e.target !== inputRef.current) {
+        e.preventDefault();
+        inputRef.current?.focus();
+        setText((x) => (x + e.key).slice(0, 40));
+      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
+        e.preventDefault();
+        setText((x) => x.slice(0, -1));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+  useEffect(() => {
+    gridRef.current?.querySelector(`[data-room="${sel?.key ?? ''}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [sel?.key]);
+
+  // 8.3.23 起在原地址，门店外壳照侧栏「房态中心」的入口拦；这里再拦一次（规矩同那个入口）
+  if (!canSeeRooms(session, can)) return <Navigate to="/crm" replace />;
+  if (boardQ.isError && !board) return <LoadFailed title="房态没取到" onRetry={() => void boardQ.refetch()} />;
+  const fresh = recent && Date.now() - recent.at < 120_000 ? recent : null;
+  const { need, mainText } = arrange;
+  const label = kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : !order ? '房号 / 手牌' : (need ?? '确认');
+  const placeholder = kit.ask
+    ? (kit.ask.placeholder ?? '按数字键选，或 ↑ ↓ 再回车')
+    : !order
+      ? '刷手牌（或敲牌号）开始安排；敲房号选中一间；#工号查技师；空着回车 = 做选中这间房的主操作'
+      : !item
+        ? '敲项目名或首字母回车（可以连着敲：项目 房号 #工号，空格隔开）'
+        : need
+          ? '回车往下走；敲房号换房间，敲 #工号点钟'
+          : '回车派钟；Esc 一步步退回';
+  const awaitLate = rooms.filter((r) => awaitingOf(r).some((g) => board && board.awaitTechAlertMinutes > 0 && now - new Date(g.since).getTime() >= board.awaitTechAlertMinutes * 60_000));
+  const acts = sel
+    ? [
+        { key: 'F2', name: '加钟', on: openSessionsOf(sel).some((x) => x.s.status === 'serving'), why: '只有在钟上的能加钟' },
+        { key: 'F3', name: '加项目', on: sel.guests.some((g) => g.registrationId !== null), why: '房里没有登记的客人' },
+        { key: 'F4', name: '换技师', on: openSessionsOf(sel).some((x) => ops.swapLeft(x.s) > 0), why: '没有能换技师的项目（超过时限的不能换）' },
+        { key: 'F5', name: '上钟 / 下钟', on: openSessionsOf(sel).length > 0 && dispatcher, why: '房里没有待上钟、在钟上的项目' },
+        {
+          key: 'F6',
+          name: sel.usage ? '结束计费' : '退房',
+          on: sel.status === 'in_use' && (!!sel.usage || !!sel.hotel?.stay || (isServiceRoom(sel) && openSessionsOf(sel).length === 0)),
+          why: '房里的项目都下钟了才能退房',
+        },
+        { key: 'F7', name: '换房', on: sel.status === 'in_use' && isServiceRoom(sel), why: '有客人的技师房才能换房' },
+        { key: 'F8', name: '同房加人', on: isServiceRoom(sel) && sel.kind !== 'hall' && (sel.status === 'in_use' || sel.status === 'free' || sel.status === 'booked'), why: '有位置的技师房才能加人' },
+        { key: 'F9', name: '排候排的技师', on: awaitingOf(sel).length > 0, why: '这间没有候排的客人' },
+        { key: 'F10', name: '标待清', on: (sel.status === 'free' || sel.status === 'booked') && can('room.housekeep'), why: '空闲、已预订的才能标；要「客房打扫、维修」权限' },
+        {
+          key: 'F11',
+          name: sel.status === 'maintenance' && !sel.hotel ? '改维修信息' : '维修',
+          on: sel.status !== 'in_use' && can('room.housekeep') && !(sel.hotel && sel.status === 'maintenance'),
+          why: '有客人在用的不能设维修（维修中的客房先恢复）；要「客房打扫、维修」权限',
+        },
+        sel.usage
+          ? { key: 'cf', name: '撤单', on: can('room.operate'), why: '要「客房入住、退房」权限', run: () => void runCommand('cf') }
+          : { key: 'cf', name: '撤房', on: ops.revokeLeft(sel) > 0, why: '开房超过撤房时限、或已经有钟下过', run: () => void runCommand('cf') },
+        {
+          key: 'ft',
+          name: '改房态',
+          on: can('room.housekeep') && (sel.hotel ? !sel.hotel.stay : sel.status !== 'in_use'),
+          why: '有客人在用、在住的不能改房态；要「客房打扫、维修」权限',
+          run: () => void runCommand('ft'),
+        },
+        ...(sel.hotel
+          ? [
+              {
+                key: 'ch',
+                name: '撤回房态',
+                on: !!sel.hotel.lastChange?.canRevert && can('room.housekeep'),
+                why: '只有手动改的、之后房态没再变过的能撤回一次',
+                run: () => void runCommand('ch'),
+              },
+            ]
+          : []),
+        { key: 'dd', name: '点单', on: sel.status === 'in_use' && sel.orderOutlets.length > 0, why: '有客人、开了点单的房间才能点', run: () => void runCommand('dd') },
+        { key: 'dj', name: showOrders ? '收起点单记录' : '点单记录', on: sel.status === 'in_use', why: '有客人的房间才有点单记录', run: () => void runCommand('dj') },
+        { key: 'cd', name: '撤点单', on: sel.status === 'in_use' && !!sel.orders, why: '房里现在的客人还没点过单', run: () => void runCommand('cd') },
+        { key: 'zx', name: '零售 / 杂项', on: sel.status === 'in_use' && sel.guests.length > 0 && can('frontdesk.operate'), why: '房里有客人才能挂', run: () => void runCommand('zx') },
+        { key: 'bd', name: '补单', on: isServiceRoom(sel) && can('frontdesk.backfill'), why: '技师房、有「按实际时间补录纸质单」权限才能补', run: () => void runCommand('bd') },
+        {
+          key: 'ls',
+          name: showHist ? (sel.hotel ? '收起客房详情' : '收起历史') : sel.hotel ? '客房详情' : '房间历史',
+          on: !!sel.hotel || sel.spaceId !== null,
+          why: '这间没有房间历史',
+          run: () => void runCommand('ls'),
+        },
+        ...(sel.kind === 'hall' && isServiceRoom(sel)
+          ? [{ key: 'dt', name: '大厅开单', on: canHost(sel) && dispatcher && can('frontdesk.operate'), why: '空着的大厅床位才能开单', run: () => void runCommand('dt') }]
+          : []),
+      ]
+    : [];
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="room-desk">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-6 py-2.5">
+        <h1 className="text-[16px] font-bold">房态</h1>
+        <span className="text-[12.5px] text-ink-3">
+          {session.storeName} · {session.staff.displayName}
+        </span>
+        <FrontlineLinks current="rooms" />
+      </header>
+      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+        {/* 左：房型页签、状态小块、房间卡片 */}
+        <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="room-main">
+          <RoomFilterBars f={f} board={board} total={rooms.length} showMoney={showMoney} />
+          {f.view === 'map' ? (
+            <div className="min-h-0 flex-1 overflow-y-auto p-3" data-testid="room-map">
+              <FloorMapView board={hotelBoard} onAction={mapAction} onSelect={mapPick} simpleStay />
+            </div>
+          ) : (
+            <>
+              {board && <TagAlertsBar alerts={board.tagAlerts} onOpen={openAlertRoom} onHandle={(a) => void handleAlert(a)} busyId={alertBusy} />}
+              <AwaitLateBar rooms={awaitLate} minutes={board?.awaitTechAlertMinutes ?? 0} onOpen={(key) => openRoom(rooms.find((r) => r.key === key))} />
+              <LooseClocksBar loose={loose} now={now} />
+              <div className="min-h-0 flex-1 overflow-y-auto p-3" ref={gridRef} data-testid="room-grid">
+                {boardQ.isPending ? (
+                  <Skeleton className="h-40" />
+                ) : (
+                  <RoomGrid
+                    rooms={shown}
+                    now={gridNow}
+                    orderRoom={order?.roomKey ?? null}
+                    recentRoom={recent && Date.now() - recent.at < 120_000 ? recent.roomKey : null}
+                    cats={cats}
+                    selKey={sel?.key ?? null}
+                    awaitAlert={board?.awaitTechAlertMinutes ?? 0}
+                    bookingType={forBooking ? forBooking.roomTypeName : null}
+                    onPick={pickCard}
+                    onMenu={menuCard}
+                  />
+                )}
+                {!boardQ.isPending && !shown.length && (
+                  <p className="px-1 py-6 text-center text-[13px] text-ink-3">
+                    {f.any ? `这一类里没有${f.status ? `「${ROOM_STATUS_LABELS[f.status]}」的` : '这样的'}房间；按 Esc 清掉筛选` : '这一类里还没有房间'}
+                  </p>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* 右：刚刚、这一单 / 选中这间房的详情、技师牌、今天的预约单 */}
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[420px] lg:shrink-0" data-testid="room-side">
+          {fresh && <RecentBox text={fresh.text} onClick={() => fresh.roomKey && setSelKey(fresh.roomKey)} />}
+          {resume && <ResumeBox key={resume.sig} at={resume} staffName={session.staff.displayName} hidden={(k) => detailKeys.includes(k)} onDone={resumeDone} />}
+          {forBooking && <BookingBox bk={forBooking} onCancel={() => setForBooking(null)} />}
+          {order ? (
+            <OrderBox need={need} rows={arrange.rows} visitId={order.guest.visitId} note="一次登记一个项目；一次几个项目、排在后面做的暂未开放，要别的项目派完以后再加。">
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void arrange.pickTech()}
+                  className="tap relative flex h-8 items-center gap-1.5 rounded-full border border-line bg-paper-2 px-2.5 text-[12.5px] font-semibold text-ink-2"
+                  data-testid="room-order-f2"
+                >
+                  <Kbd>F2</Kbd> 选技师
+                </button>
+                {(['F3 出单员', 'F4 档次', 'F5 过夜', 'F6 开始', 'F7 备注'] as const).map((x) => (
+                  <button
+                    key={x}
+                    type="button"
+                    onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: x.split(' ')[0]!, bubbles: true }))}
+                    className="tap relative flex h-8 items-center gap-1.5 rounded-full border border-line bg-paper-2 px-2.5 text-[12.5px] font-semibold text-ink-2"
+                  >
+                    <Kbd>{x.split(' ')[0]}</Kbd> {x.split(' ')[1]}
+                  </button>
+                ))}
+              </div>
+              <PendingPanel
+                op={op}
+                onResolved={() => {
+                  refresh();
+                  setOrder(null);
+                  say('这一单核对过了', undefined, order.roomKey);
+                }}
+              />
+              {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-2" />}
+              <Button variant="primary" size="lg" className="mt-3 h-14 w-full gap-2 px-3 text-[15px]" onClick={() => void mainAct()} disabled={op.busy || op.locked} data-testid="room-go">
+                <span className="min-w-0 truncate">{op.busy ? '正在派钟…' : mainText}</span>
+                {!need && <Kbd className="shrink-0">Enter</Kbd>}
+              </Button>
+            </OrderBox>
+          ) : sel ? (
+            <>
+              <RoomDetailBox room={sel} now={now} dispatchedAt={dispatchedAt} acts={acts} showMoney={showMoney} canBook={can('booking.manage')}>
+                <PendingPanel op={state.op} onResolved={() => state.resolved()} />
+                <HotelPending op={hotel.ops.open} onResolved={() => refresh()} />
+                <HotelPending op={hotel.ops.end} onResolved={() => refresh()} />
+                <HotelPending op={hotel.ops.cancel} onResolved={() => refresh()} />
+                <HotelPending op={hotel.ops.checkin} onResolved={() => refresh()} />
+                <HotelPending op={hotel.ops.close} onResolved={() => refresh()} />
+                {state.op.state.phase === 'error' && <Notice tone="error" title={state.op.state.message} className="mt-2" />}
+                {op.pending && <PendingPanel op={op} onResolved={() => refresh()} />}
+                <HotelPending op={guestOp} onResolved={() => refresh()} />
+                <HotelPending op={moves.op} onResolved={() => moves.resolved()} />
+                <HotelPending op={orderOp} onResolved={() => refresh()} />
+              </RoomDetailBox>
+              {showOrders && sel.status === 'in_use' && <RoomOrdersBox room={sel} can={can} onVoid={(x) => void orderVoid.voidLine(sel, x)} onClose={() => setShowOrders(false)} />}
+              {showHist && sel.hotel && <RoomTimelineBox key={sel.hotel.id} roomId={sel.hotel.id} name={roomName(sel)} askRange={askRange} onClose={() => setShowHist(false)} />}
+              {showHist && !sel.hotel && sel.spaceId !== null && <RoomHistoryBox spaceId={sel.spaceId} name={roomName(sel)} onClose={() => setShowHist(false)} />}
+            </>
+          ) : (
+            <IdleBox />
+          )}
+          {dispatcher && session.technicians && <TechBox techs={techs} now={gridNow} plannedEnd={plannedEndOf} />}
+          {!!board?.todayBookings.length && <TodayBookings bookings={board.todayBookings} />}
+        </aside>
+      </main>
+
+      {/* 撤点单超过小额退菜上限：柚子的当场授权（这一页唯一自己弹的对话框） */}
+      {orderVoid.dialog}
+      {/* 底部：左输入框 + F 键，右「就地问一句」 */}
+      <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="room-bar">
+        <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
+          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask || order ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
+            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="room-input-label">
+              {label}
+            </span>
+            <input
+              ref={inputRef}
+              autoFocus
+              value={kit.ask ? kit.text : text}
+              onChange={(e) => {
+                if (kit.ask) return onAskInput(e.target.value);
+                setText(e.target.value.slice(0, 40));
+              }}
+              onKeyDown={onAskKey}
+              placeholder={placeholder}
+              aria-label={kit.ask ? kit.ask.title : '手牌号、房号、技师工号或项目'}
+              autoComplete="off"
+              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
+              data-testid="room-input"
+            />
+          </div>
+          {reader && Date.now() - reader.at < 120_000 && (
+            <p
+              role="status"
+              className={cn('mt-1.5 text-[12.5px] font-semibold', reader.tone === 'ok' ? 'text-pine' : reader.tone === 'warn' ? 'text-ember-deep' : 'text-clay')}
+              data-testid="reader-message"
+            >
+              {reader.text}
+            </p>
+          )}
+          <KeyButtons keys={ROOM_KEYS} />
+        </div>
+        <div className="w-full min-w-0 lg:w-[420px]" data-testid="room-ask">
+          <AskPanel kit={kit} />
+        </div>
+      </footer>
+    </div>
+  );
+}

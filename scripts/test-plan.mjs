@@ -20,42 +20,14 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { estimate, loadTimings, pack, shardCount } from './ci/shards.mjs';
-import { AFFECT_DEPTH, ALWAYS, AREAS, BROAD_KEYWORDS, BROAD_SHARE, CANTEEN, DATA_WRITE_PATTERNS, DATA_WRITE_TESTS, DOCS_ONLY, HIGH_RISK, HUBS, MP_PACKAGE } from './test-plan.config.mjs';
+import { AFFECT_DEPTH, ALWAYS, AREAS, BROAD_KEYWORDS, BROAD_SHARE, CANTEEN, DATA_WRITE_TESTS, HUBS, PACKAGE_JOBS } from './test-plan.config.mjs';
+import { classifyFile, hasDataWrite, matchAny } from './plan-rules.mjs';
+
+// 归类与匹配的规则放在 plan-rules.mjs（不要依赖，审查名额的工作流不装依赖也能用），这里照旧导出给用例与别的脚本
+export { classifyFile, globToRegExp, hasDataWrite, matchGlob } from './plan-rules.mjs';
 import { matchesKeyword, needsDatabase, resolveImport, runtimeImports } from './test-tiers.mjs';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
-
-/** glob → 正则：** 跨目录，* 与 ? 不跨目录 */
-export function globToRegExp(glob) {
-  let re = '';
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === '*' && glob[i + 1] === '*') {
-      re += glob[i + 2] === '/' ? '(?:.*/)?' : '.*';
-      i += glob[i + 2] === '/' ? 2 : 1;
-    } else if (c === '*') re += '[^/]*';
-    else if (c === '?') re += '[^/]';
-    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  }
-  return new RegExp(`^${re}$`);
-}
-
-const globCache = new Map();
-export function matchGlob(file, glob) {
-  if (!globCache.has(glob)) globCache.set(glob, globToRegExp(glob));
-  return globCache.get(glob).test(file);
-}
-const matchAny = (file, globs) => globs.some((g) => matchGlob(file, g));
-
-/** 一个改动文件的风险：high（全量）/ docs（不跑运行时用例）/ mp（只跑小程序 job）/ code（按影响挑） */
-export function classifyFile(file) {
-  for (const rule of HIGH_RISK) if (matchGlob(file, rule.glob) && !(rule.unless && rule.unless.test(file))) return { level: 'high', why: rule.why };
-  if (matchAny(file, MP_PACKAGE)) return { level: 'mp', why: '小程序包（只跑小程序 job）' };
-  if (matchAny(file, DOCS_ONLY)) return { level: 'docs', why: '文档' };
-  if (/^(src|tests|e2e|e2e-canteen|scripts)\//.test(file)) return { level: 'code', why: '代码' };
-  // 认不出来的（根目录的新文件等）：拿不准就全量
-  return { level: 'high', why: '认不出归属（拿不准按全量）' };
-}
 
 /**
  * 改到的文件 → 模块名（找沾边的用例用）：目录下的文件给目录名和文件名两个；
@@ -139,12 +111,6 @@ export function affectedBy(changed, graph, hubs = HUBS, depth = AFFECT_DEPTH) {
   return seen;
 }
 
-/** 这段改动（增删的行）里有没有写数据的语句 */
-export function hasDataWrite(diffText) {
-  const lines = diffText.split('\n').filter((l) => /^[+-](?![+-])/.test(l));
-  return lines.some((l) => DATA_WRITE_PATTERNS.some((p) => p.test(l)));
-}
-
 /**
  * 计划（纯函数，方便单测）。
  * input: { changed: string[], diffs: { [file]: string }, tests: string[], unitTests: string[], specs: string[],
@@ -160,7 +126,7 @@ export function makePlan(input) {
   const canteen = changed.some((f) => matchAny(f, CANTEEN));
 
   let risk = 'docs';
-  if (perFile.length && perFile.every((f) => f.level === 'mp')) risk = 'mp';
+  if (perFile.length && perFile.every((f) => f.level === 'mp' || f.level === 'staffmp')) risk = 'mp';
   if (code.length) risk = dataWrites.length ? 'data' : 'code';
   if (high.length) risk = 'high';
 
@@ -263,48 +229,73 @@ export function makePlan(input) {
   return plan;
 }
 
+/** 两个小程序 job 跑不跑（docs/REVIEW.md 第 6 节）：全量时都跑；否则改到自己的包或共用类型才跑 */
+export function packageJobs(changed, full) {
+  const out = {};
+  for (const [job, globs] of Object.entries(PACKAGE_JOBS)) out[job] = Boolean(full) || changed.some((f) => matchAny(f, globs));
+  return out;
+}
+
 /** 文件名与尺寸名会拼进 CI 的命令行：只认字母、数字、中文与 ./_-，别的一律拒绝 */
 const SAFE = /^[\w./\-\u4e00-\u9fff]+$/;
 function assertSafe(values) {
   for (const v of values) if (!SAFE.test(v)) throw new Error(`名字里有不能放进命令行的字符：${JSON.stringify(v)}`);
 }
 
-/** 计划 → CI 的分组（矩阵）：集成测试每组约 900 秒的单进程用时（组内 4 个进程并行，约 4 分钟）、至多 4 组；浏览器验收门店电脑每组约 6 分钟、至多 6 组，其余尺寸每组约 6 分钟、至多 2 组 */
+/**
+ * 浏览器验收怎么分（8.3.6，docs/TESTING.md 第 7 节）：先分成「通道」（每条一个库、一个应用、按顺序跑一份用例），再把通道放上机器（CI 的 job），
+ * 一台机器同时跑 lanesPerJob 条。每条通道约 laneSeconds 秒（按用时表），门店电脑至多 storeLanes 条，其余每个尺寸至多 otherLanes 条。
+ * 每台 2 条是本机实测定的（4 核，与 GitHub 的运行机一样）：2 条同时跑每条慢约 15%，3 条慢约 38%（用例里等页面的超时只有 10 秒，不往上加）。
+ */
+export const E2E_LAYOUT = { laneSeconds: 240, storeLanes: 12, otherLanes: 2, lanesPerJob: 2 };
+
+/**
+ * 通道 → 机器：至少 ceil(通道数 / lanesPerJob) 台；按用时从长到短轮流放（第 1 条进第 1 台、第 2 条进第 2 台……），
+ * 每台的通道数相差不超过 1、最长的几条分在不同的机器上。同样的输入一定得到同样的分法。
+ */
+export function laneJobs(lanes, lanesPerJob = E2E_LAYOUT.lanesPerJob) {
+  if (!lanes.length) return [];
+  const sorted = [...lanes].sort((a, b) => b.seconds - a.seconds || a.id.localeCompare(b.id));
+  const n = Math.ceil(sorted.length / Math.max(1, lanesPerJob));
+  const jobs = Array.from({ length: n }, () => []);
+  sorted.forEach((lane, i) => jobs[i % n].push(lane));
+  return jobs.map((ls, j) => ({
+    id: `b${j + 1}`,
+    name: `${j + 1}/${n}：${ls.map((l) => l.name).join('、')}`,
+    lanes: ls.map((l) => l.id),
+    seconds: Math.max(...ls.map((l) => l.seconds)),
+  }));
+}
+
+/** 计划 → CI 的分组（矩阵）：集成测试每组约 900 秒的单进程用时（组内 4 个进程并行，约 4 分钟）、至多 4 组；浏览器验收见 E2E_LAYOUT */
 export function shardPlan(plan, timings) {
   assertSafe([...plan.integration.files, ...plan.e2e.units.flatMap((u) => [u.project, u.file])]);
   const integrationItems = estimate(plan.integration.files, timings.vitest);
   const iGroups = pack(integrationItems, shardCount(integrationItems, 900, 4));
   const integration = iGroups.map((g, i) => ({ id: `i${i + 1}`, name: `${i + 1}/${iGroups.length}`, files: g.keys.join(' '), seconds: Math.round(g.seconds) }));
 
+  // 一条通道只跑一个尺寸（参数是「尺寸 × 文件」的交叉，混着写会多跑）：每个尺寸按用时分成几条，门店电脑在前（编号 s1…），其余尺寸按名字（o1…）。
+  // 一个尺寸只有一条通道、又是全量时只写尺寸不列文件（新加的用例文件一定跑到）；分成几条时逐个列文件，汇总 job 核对合起来 = 不拆分时的总数
   const e2e = [];
   const STORE = '门店电脑';
-  const storeUnits = plan.e2e.units.filter((u) => u.project === STORE);
-  const storeItems = estimate(
-    storeUnits.map((u) => `${u.project}|${u.file}`),
-    timings.e2e,
-  );
-  const sGroups = pack(storeItems, shardCount(storeItems, 360, 6));
-  sGroups.forEach((g, i) => {
-    const files = g.keys.map((k) => k.split('|')[1]);
-    e2e.push({ id: `s${i + 1}`, name: `门店电脑 ${i + 1}/${sGroups.length}`, projects: [STORE], files, args: playwrightArgs([STORE], files), seconds: Math.round(g.seconds) });
-  });
-  // 其余尺寸：按尺寸成组（同一尺寸的用例在一起），尺寸之间按用时分
-  const others = plan.e2e.units.filter((u) => u.project !== STORE);
   const byProject = new Map();
-  for (const u of others) (byProject.get(u.project) ?? byProject.set(u.project, []).get(u.project)).push(u);
-  const projectItems = [...byProject].map(([project, units]) => ({
-    key: project,
-    seconds: estimate(
-      units.map((u) => `${u.project}|${u.file}`),
+  for (const u of plan.e2e.units) (byProject.get(u.project) ?? byProject.set(u.project, []).get(u.project)).push(u);
+  const projects = [...byProject.keys()].sort((a, b) => (a === STORE ? -1 : b === STORE ? 1 : a.localeCompare(b)));
+  let others = 0;
+  for (const project of projects) {
+    const items = estimate(
+      byProject.get(project).map((u) => `${u.project}|${u.file}`),
       timings.e2e,
-    ).reduce((s, x) => s + x.seconds, 0),
-  }));
-  const oGroups = pack(projectItems, shardCount(projectItems, 360, 2));
-  oGroups.forEach((g, i) => {
-    const files = plan.e2e.all ? [] : [...new Set(others.filter((u) => g.keys.includes(u.project)).map((u) => u.file))].sort();
-    e2e.push({ id: `o${i + 1}`, name: `${g.keys.join('、')}`, projects: g.keys, files, args: playwrightArgs(g.keys, files), seconds: Math.round(g.seconds) });
-  });
-  return { integration, e2e };
+    );
+    const groups = pack(items, shardCount(items, E2E_LAYOUT.laneSeconds, project === STORE ? E2E_LAYOUT.storeLanes : E2E_LAYOUT.otherLanes));
+    groups.forEach((g, i) => {
+      const files = groups.length === 1 && plan.e2e.all ? [] : g.keys.map((k) => k.split('|')[1]);
+      const id = project === STORE ? `s${i + 1}` : `o${++others}`;
+      const name = groups.length === 1 ? project : `${project} ${i + 1}/${groups.length}`;
+      e2e.push({ id, name, projects: [project], files, args: playwrightArgs([project], files), seconds: Math.round(g.seconds) });
+    });
+  }
+  return { integration, e2e, e2eJobs: laneJobs(e2e) };
 }
 
 /** Playwright 的参数：尺寸 + 文件（文件按正则匹配，转义后锚在结尾，不会把 erp.spec.ts 对到 erp-807.spec.ts） */
@@ -410,7 +401,7 @@ export function collectRepo({ base, head }) {
 
 // ───────────────────────── 输出 ─────────────────────────
 
-const RISK_LABEL = { docs: '只改文档', mp: '只改小程序包', code: '一般代码', data: '数据写入', high: '高风险（全量）' };
+const RISK_LABEL = { docs: '只改文档', mp: '只改小程序包（顾客或员工小程序）', code: '一般代码', data: '数据写入', high: '高风险（全量）' };
 
 export function describePlan(plan, shards) {
   const lines = [];
@@ -425,7 +416,7 @@ export function describePlan(plan, shards) {
   lines.push(`另外几个 job：升级 ${plan.jobs.upgrade ? '跑' : '不跑'}，演示数据 ${plan.jobs.demo ? '跑' : '不跑'}，员工食堂 ${plan.jobs.canteen ? '跑' : '不跑'}`);
   if (shards) {
     lines.push(
-      `CI 分组：集成测试 ${shards.integration.length} 组（${shards.integration.map((s) => `${s.seconds}s`).join(' / ') || '—'}），浏览器验收 ${shards.e2e.length} 组（${shards.e2e.map((s) => `${s.seconds}s`).join(' / ') || '—'}）`,
+      `CI 分组：集成测试 ${shards.integration.length} 组（${shards.integration.map((s) => `${s.seconds}s`).join(' / ') || '—'}），浏览器验收 ${shards.e2e.length} 条通道（${shards.e2e.map((s) => `${s.seconds}s`).join(' / ') || '—'}），放在 ${shards.e2eJobs.length} 台机器上、每台同时跑 ${E2E_LAYOUT.lanesPerJob} 条`,
     );
   }
   return lines.join('\n');
@@ -483,11 +474,19 @@ function main() {
     set('risk', plan.risk);
     set('integration', JSON.stringify(shards.integration));
     set('integration_count', String(shards.integration.length));
-    set('e2e', JSON.stringify(shards.e2e));
+    // 矩阵按机器排（每台几条通道）；e2e_count 是通道数（0 = 不跑浏览器验收）
+    set('e2e', JSON.stringify(shards.e2eJobs));
     set('e2e_count', String(shards.e2e.length));
     set('upgrade', String(plan.jobs.upgrade));
     set('demo', String(plan.jobs.demo));
     set('canteen', String(plan.jobs.canteen));
+    // 两个小程序 job（docs/REVIEW.md 第 6 节）：没改到自己的包与共用类型就不跑
+    const pkg = packageJobs(
+      plan.changed.map((f) => f.file),
+      plan.full,
+    );
+    set('miniprogram', String(pkg.miniprogram));
+    set('staffmp', String(pkg.staffmp));
   }
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### 测试计划\n\n\`\`\`\n${text}\n\`\`\`\n`);
 }

@@ -104,10 +104,11 @@ test.describe('8.0.20 进销存做深与客房', () => {
     if ((await pending.count()) > 0) {
       await expect(pending).toContainText('该扣 0.42 千克');
       await expect(pending).toContainText('配方耗用');
+      await page.getByTestId('usage-run').click();
+      // 每分钟的扣料任务可能刚好抢先扣掉（8.1.0 CI 上撞上过一次）：那时这一次是 0 张、写「没有待扣的了」；两种都对，下面核对结果
+      await expect(page.getByText(/开了 \d+ 张耗用单|没有待扣的了/)).toBeVisible();
     }
-    await page.getByTestId('usage-run').click();
-    // 每分钟的扣料任务可能刚好抢先扣掉（8.1.0 CI 上撞上过一次）：那时这一次是 0 张、写「没有待扣的了」；两种都对，下面核对结果
-    await expect(page.getByText(/开了 \d+ 张耗用单|没有待扣的了/)).toBeVisible();
+    // 刷新前就被扣料任务扣掉了的，页面上没有「待扣料」这一块，「现在扣一次」也就不在（8.3.25 CI 上撞上过一次），直接核对结果
     await expect(page.getByTestId(`usage-pending-${code}`)).toHaveCount(0);
     await expect(page.getByTestId('usage-batches')).toContainText('配方耗用');
     const mat = await get<{ stockMilli: number }>(page.request, `/api/inventory/materials/${material.id}`);
@@ -270,10 +271,8 @@ test.describe('8.0.20 进销存做深与客房', () => {
     await page.keyboard.press('Escape');
     // 停用这个验收房型（不留在房型清单里碍事）
     await send(page.request, 'put', `/api/admin/rooms/types/${typeId}`, { name: typeName, kind: 'daily', price: 30000, active: false });
-    // 点餐页
+    // 点餐页（8.1.15 块 B3：手牌号、房号至少一样；8.3.24 起是新版，店主 2026-12-03 QM10：一个输入框敲手牌号、桌号或房号）
     await page.goto('/crm/dining');
-    // 8.1.15（块 B3）：手牌号、房号两个框，至少填一样
-    await expect(page.getByLabel('手牌号', { exact: true })).toBeVisible();
-    await expect(page.getByLabel('房号', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('order-input')).toHaveAttribute('aria-label', /手牌号.*房号/);
   });
 });

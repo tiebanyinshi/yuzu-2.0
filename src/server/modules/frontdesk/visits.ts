@@ -31,6 +31,7 @@ import { fenceKey, isFenced } from '../../lib/fences';
 import { AppError, badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
 import {
+  assertBillUnlocked,
   assertCanFix,
   assertOpen,
   assertTagIssuable,
@@ -69,9 +70,20 @@ import { rateLabel } from '@shared/line-discount';
 import { TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_REFUND_LABELS } from '@shared/tag-deposit';
 import { remarkTagsSql, visitRemarks } from './remark-read';
 import { categoryChanges, categoryOf, guestProfile, loadGuestRules } from './guest-read';
+import { extraHistory } from './visit-history-extra';
 import { checkinCategory, derivedKey, GuestCheckinFields, recordBookedTechnician } from './guest-tx';
 import { arriveBookingsTx, blacklistedError, blacklistHits, loadRiskRules, lockArrivableBookings, unsettledDebts, visitsToday, type LockedRiskBooking } from './risk';
 import { awayLockOf } from './away-lock';
+import { withTicketDiscount } from './ticket-line-discount';
+import { assertGroupIssuable, groupJoinTarget, linkGroupIssue, lockGroupBooking } from './group-reception';
+
+/** 团队的同行组（8.3.38 I09）不在发卡台的「同行」里加人、退出、并组：人数、主手牌、买单方式跟着团队预订（已锁住这一组以后调用） */
+async function assertNotTeamGroup(tx: Tx, groupId: number | null, what: string) {
+  if (groupId === null) return;
+  const [g] = await tx<{ teamName: string | null }[]>`
+    SELECT b.team_name FROM visit_groups g JOIN group_bookings b ON b.id = g.group_booking_id WHERE g.id = ${groupId}`;
+  if (g) throw conflict('TEAM_GROUP', `这是团队「${g.teamName}」的同行组，不能在这里${what}；续发请到发卡台「团队」页签按预订发，单独结账在收银台只选那张牌`);
+}
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const tagCode = z.string('请输入牌号').transform(normalizeTagCode).pipe(z.string().regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）'));
@@ -105,6 +117,11 @@ export const CheckinInput = z.object({
   riskGrantId: z.uuid('授权编号格式不正确').nullable().default(null),
   /** 按实际时间补录纸质单（R1.9）：纸质单号与实际时间；平时不带 */
   backfill: BackfillInput,
+  /**
+   * 按团队预订发牌（8.3.38 I09，docs/CASHIER_V8326.md 第 29 节）：这一批是哪个团的；续发时自动并进这个团的同行组（不带 joinVisitId），
+   * 第一批的第一位是主手牌。不带时不进入请求摘要
+   */
+  groupBookingId: z.number().int().positive().nullable().default(null),
 });
 export type CheckinInputData = z.input<typeof CheckinInput>;
 
@@ -143,11 +160,17 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
   if (new Set(memberIds).size !== memberIds.length) throw badRequest('同一位会员只能持一张手牌');
 
   const { clientKey: key, ...payload } = input;
-  const requestHash = hashRequest(hashedPayload(payload, ['vipGrantId', 'ticketGrantId', 'riskGrantId']));
+  const requestHash = hashRequest(hashedPayload(payload, ['vipGrantId', 'ticketGrantId', 'riskGrantId', 'groupBookingId']));
   // 补录纸质单：按纸质单上的实际时间办理（门票从实际时间起计，营业日按实际时间归属）
+  if (input.groupBookingId !== null && input.backfill) throw badRequest('团队按预订发牌不能补录纸质单；补录请在发卡台按散客补');
   const backfill = resolveBackfill(input.backfill, ctx.actor);
+  if (input.groupBookingId !== null && input.joinVisitId !== null) throw badRequest('按团队预订发牌会自动并进这个团，不用再选同行');
   const body = async (tx: Tx) => {
     const at = backfill?.at ?? ctx.at ?? new Date();
+    // ⓪' 团队预订（8.3.38 I09）：最先锁预订一行，同一个团的几批发牌排队，按来访现数核对不超人数；续发并进这个团在店的人
+    const team = input.groupBookingId !== null ? await lockGroupBooking(tx, input.groupBookingId) : null;
+    if (team) await assertGroupIssuable(tx, team, input.guests.length, await businessDate(tx, deps, at));
+    const joinVisitId = team ? await groupJoinTarget(tx, team) : input.joinVisitId;
     // 发牌前风控（8.1.15，docs/FRONTDESK_RISK_V8115.md 第 3 节）：开着、不是补录纸质单、有会员时才核对——
     // 页面预先看到的不算数，这里在同一个事务里再核对一遍。补录的客人早已按纸质单进过店，不再拦
     const riskOn = !backfill && memberIds.length > 0 && (await loadRiskRules(tx)).enabled;
@@ -253,20 +276,22 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
     // ② 同行组 → ③ 来访
     let groupId: number | null = null;
     let target: { id: number; groupId: number | null } | null = null;
-    if (input.joinVisitId) {
-      const [peek] = await tx<{ groupId: number | null }[]>`SELECT group_id FROM visits WHERE id = ${input.joinVisitId}`;
+    if (joinVisitId) {
+      const [peek] = await tx<{ groupId: number | null }[]>`SELECT group_id FROM visits WHERE id = ${joinVisitId}`;
       if (!peek) throw notFound('要同行的客人不存在，请刷新状态板');
       await lockGroups(tx, [peek.groupId]);
-      const v = (await lockVisits(tx, [input.joinVisitId])).get(input.joinVisitId)!;
+      const v = (await lockVisits(tx, [joinVisitId])).get(joinVisitId)!;
       assertOpen(v);
       if (v.groupId !== peek.groupId) throw conflict('VISIT_CHANGED', '同行组刚刚有变化，请刷新后重试');
+      // 团队的同行组（8.3.38）：只能按那张预订续发（人数要对得上）；按预订续发的并进的就是这个团
+      if (!team) await assertNotTeamGroup(tx, peek.groupId, '加人');
       target = { id: v.id, groupId: v.groupId };
       groupId = v.groupId;
       if (backfill) await assertAfterVisits(tx, at, [v.id], 'checkin', deps.config.timezone);
     }
 
     const date = await businessDate(tx, deps, at);
-    if (!groupId && (input.guests.length > 1 || target)) {
+    if (!groupId && (input.guests.length > 1 || target || team)) {
       const groupNo = await nextDocNo(tx, 'visit_group', 'TX', date);
       const [g] = await tx<{ id: number }[]>`
         INSERT INTO visit_groups (group_no, business_date, created_by, created_at)
@@ -357,6 +382,8 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
       }
       if (backfill) await recordBackfill(tx, backfill, { kind: 'checkin', opKey: key, visitId: visit!.id, businessDate: date, actor: ctx.actor });
     }
+    // 团队（8.3.38）：来访记上预订；新组记上预订、主手牌（这一批的第一位）、买单方式；预订改成接待中
+    if (team) await linkGroupIssue(tx, team, { groupId: groupId!, visitIds: created, at, staffId: ctx.actor.id });
     // 实时位置（v0.7.17）：发手牌后客人在接待区（后台没选接待区、补录的不记）
     await locateCheckin(tx, created, { at, staffId: ctx.actor.id, backfill: !!backfill });
     // 预约带出并核销：开头锁住的预约标「已到店」、挂上这位会员刚发的牌（同一个事务，发牌不成这里也不生效）
@@ -370,8 +397,9 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
       detail: {
         tags: codes,
         members: memberIds,
-        joinVisitId: input.joinVisitId,
+        joinVisitId,
         groupId,
+        ...(team ? { groupBooking: { id: team.id, bookingNo: team.bookingNo, teamName: team.teamName } } : {}),
         ...(override ? { vipOverride: { tags: [...overrideCodes], approverId: override.approverId, approverName: override.approverName, grantId: input.vipGrantId } } : {}),
         ...(ticketApproval
           ? {
@@ -485,6 +513,8 @@ export async function swapTag(deps: Deps, visitId: number, raw: SwapInputData, c
       assertVipAllowed(shortfalls, levels, await loadVipLockerRules(tx), input.vipGrantId);
     }
     if (input.lostFee !== null) {
+      // 8.3.27 结账锁单：丢牌赔偿要挂账，锁着的先解锁（不收赔偿的换牌不改账，照常）
+      assertBillUnlocked(visit, peek.code);
       if (rules.lostTagFeeCents <= 0) throw unprocessable('LOST_FEE_DISABLED', '当前规则不收丢牌赔偿，请取消「收取丢牌赔偿」后重试');
       if (input.lostFee !== rules.lostTagFeeCents) {
         throw conflict('PRICE_CHANGED', `丢牌赔偿刚刚调整为 ${formatYuan(rules.lostTagFeeCents)}，请核对后重新确认`, { fee: rules.lostTagFeeCents });
@@ -563,6 +593,8 @@ export async function changeGroup(deps: Deps, visitId: number, raw: GroupInputDa
     }
     const me = visits.get(visitId)!;
     assertOpen(me);
+    // 团队的同行组（8.3.38 I09）：不在这里拆合（人数、主手牌、买单方式跟着预订）；只给一位结账时在收银台单选他的牌
+    for (const p of peek) await assertNotTeamGroup(tx, p.groupId, input.action === 'leave' ? '退出' : '并组');
     const date = await businessDate(tx, deps, at);
 
     const leave = async (v: { id: number; groupId: number | null }) => {
@@ -654,6 +686,10 @@ export async function cancelVisit(deps: Deps, visitId: number, raw: unknown, ctx
     const [held] = await tx<{ n: number; amount: number }[]>`
       SELECT count(*)::int AS n, coalesce(sum(amount), 0)::bigint AS amount FROM tag_deposits WHERE visit_id = ${visit.id} AND status = 'held'`;
     if (held!.n > 0) throw conflict('DEPOSIT_HELD', `这张手牌还押着 ${held!.n} 笔押金（${formatYuan(Number(held!.amount))}），请先退押金再撤销`);
+    // 团购券收款前登记（8.3.34）：登记着的先在收银台撤掉（写原因），不然撤销以后那张券一直被这次来访占着、别处登记不了
+    // （登记、撤掉都先锁来访，这里已经锁着，读到的就是准的）
+    const [gb] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM visit_group_buys WHERE visit_id = ${visit.id} AND status = 'active'`;
+    if (gb!.n > 0) throw conflict('GROUP_BUY_HELD', `这位客人还登记着 ${gb!.n} 张团购券，请先在收银台撤掉再撤销`);
     assertCanFix(ctx.actor, visit.checkedInBy, visit.checkedInAt, await loadFrontdeskRules(tx), at, '这张手牌');
     await tx`UPDATE bills SET status = 'cancelled', closed_at = ${at} WHERE id = ${visit.billId}`;
     await tx`
@@ -724,12 +760,19 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       lineCount: number | null;
       awaySince: string | null;
       awayLockUntil: Date | null;
+      awayLocked: boolean | null;
       openTodos: number | null;
       remarkTags: string[] | null;
       guestCategory: string | null;
+      lastReleasedAt: Date | null;
     })[]
   >`
     SELECT t.id, t.code, t.zone, t.kind, t.vip_level, t.locked, t.lock_reason, t.active, t.is_synthetic, t.service_status, t.service_note,
+           t.cabinet_tier,
+           -- 空闲的牌最后一次空出来（8.3.36 I10）：这张牌上来访离场的最晚时刻、从这张牌换走的最晚时刻（索引 visits_tag_closed_idx）
+           CASE WHEN v.id IS NULL THEN greatest(
+             (SELECT pv.closed_at FROM visits pv WHERE pv.tag_id = t.id AND pv.closed_at IS NOT NULL ORDER BY pv.closed_at DESC LIMIT 1),
+             (SELECT max(tc.created_at) FROM visit_tag_changes tc WHERE tc.from_tag_id = t.id)) END AS last_released_at,
            v.id AS visit_id, v.visit_no, v.bill_id, v.checked_in_at, v.member_id, m.name AS member_name, right(m.phone, 4) AS member_phone_tail,
            v.guest_label,
            v.group_id, g.group_no,
@@ -737,6 +780,8 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            b.amount_cents, b.line_count, v.away_since,
            -- 锁牌外出（8.2.7）：锁到几点
            (SELECT l.lock_until FROM visit_tag_locks l WHERE l.visit_id = v.id AND l.released_at IS NULL) AS away_lock_until,
+           -- 8.3.28 起有不限时外出（锁着但没有到期时刻）
+           EXISTS (SELECT 1 FROM visit_tag_locks l WHERE l.visit_id = v.id AND l.released_at IS NULL) AS away_locked,
            -- 这次来访上没处理完的异常待办（上报、未结离店；8.1.17 起还有超时提醒）几条（8.1.15）
            (SELECT count(*)::int FROM visit_incidents i WHERE i.visit_id = v.id AND ${openTodoWhere(db)}) AS open_todos,
            -- 前台备注的标签（8.1.44）：收银台清单上标「客诉」等
@@ -762,6 +807,8 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
     isSynthetic: r.isSynthetic,
     serviceStatus: r.serviceStatus,
     serviceNote: r.serviceNote,
+    cabinetTier: r.cabinetTier,
+    lastReleasedAt: r.lastReleasedAt ? new Date(r.lastReleasedAt).toISOString() : null,
     visit: r.visitId
       ? {
           id: r.visitId,
@@ -783,6 +830,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
           gifts: 0,
           awaySince: r.awaySince,
           awayLockUntil: r.awayLockUntil ? new Date(r.awayLockUntil).toISOString() : null,
+          awayLocked: !!r.awayLocked,
           openTodos: r.openTodos ?? 0,
           remarkTags: r.remarkTags ?? [],
           // 客人类别（8.2.3）：空的（升级前的来访）按默认类别
@@ -852,6 +900,9 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       riskApprovedAt: string | null;
       riskReason: string | null;
       guestCategory: string;
+      billLockedAt: string | null;
+      billLockedByName: string | null;
+      billLockReason: string | null;
     }[]
   >`
     SELECT v.id, v.visit_no, v.status, v.zone, v.guest_label, v.guest_category, v.business_date, v.checked_in_at, ${backfillMarkSql(db, 'v.checkin_key')} AS backfill,
@@ -862,10 +913,11 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
            t.locked AS tag_locked, t.lock_reason AS tag_lock_reason, t.active AS tag_active, t.is_synthetic AS tag_synthetic,
            t.service_status AS tag_service_status, t.service_note AS tag_service_note,
            os.display_name AS vip_override_by_name,
-           v.away_since, rk.display_name AS risk_approved_by_name, v.risk_approved_at, v.risk_reason
+           v.away_since, rk.display_name AS risk_approved_by_name, v.risk_approved_at, v.risk_reason,
+           v.bill_locked_at, bl.display_name AS bill_locked_by_name, v.bill_lock_reason
     FROM visits v JOIN bills b ON b.id = v.bill_id JOIN hand_tags t ON t.id = v.tag_id
     JOIN staff s ON s.id = v.checked_in_by LEFT JOIN staff cs ON cs.id = v.closed_by LEFT JOIN staff os ON os.id = v.vip_override_by
-    LEFT JOIN staff rk ON rk.id = v.risk_approved_by
+    LEFT JOIN staff rk ON rk.id = v.risk_approved_by LEFT JOIN staff bl ON bl.id = v.bill_locked_by
     WHERE v.id = ${id} AND v.store_id = ${currentStoreId()}`;
   if (!v) throw notFound('来访记录不存在');
 
@@ -971,10 +1023,14 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       revokedAt: string | null;
       revokedByName: string | null;
       revokeReason: string | null;
+      lineId: number;
+      staffId: number;
+      status: 'active' | 'revoked';
+      tier: string;
     }[]
   >`
     SELECT d.created_at, l.name, d.list_amount, d.final_amount, d.rate, s.display_name AS by_name, a.display_name AS approved_by_name,
-           d.revoked_at, r.display_name AS revoked_by_name, d.revoke_reason
+           d.revoked_at, r.display_name AS revoked_by_name, d.revoke_reason, d.line_id, d.staff_id, d.status, d.tier
     FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id JOIN staff s ON s.id = d.staff_id
     LEFT JOIN staff a ON a.id = d.approved_by LEFT JOIN staff r ON r.id = d.revoked_by
     WHERE d.bill_id = ${v.billId} ORDER BY d.id`;
@@ -985,11 +1041,28 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       kind: 'discount',
       text: `单项打折 ${d.name}（${how}，${formatYuan(Number(d.listAmount))} → ${formatYuan(Number(d.finalAmount))}${d.approvedByName ? `，${d.approvedByName}授权` : ''}）`,
       operatorName: d.byName,
+      // 8.3.30 I17：结账前本人能在操作记录里撤（按明细撤下折扣）；系统自动打的（含餐、首杯赠）不在这里撤
+      undo:
+        d.tier === 'auto'
+          ? undefined
+          : {
+              target: 'line_discount',
+              id: Number(d.lineId),
+              operatorId: Number(d.staffId),
+              revocable: d.status === 'active' && v.status === 'open',
+              why: d.status !== 'active' ? '已撤下' : v.status !== 'open' ? '已结账，要改走反结账或退款单' : '',
+            },
     });
     if (d.revokedAt) history.push({ at: d.revokedAt, kind: 'discount', text: `撤下 ${d.name} 的单项折扣（${d.revokeReason}）`, operatorName: d.revokedByName ?? '' });
   }
   for (const d of deposits) {
-    history.push({ at: d.createdAt, kind: 'deposit', text: `收押金 ${d.depositNo} ${formatYuan(d.amount)}（${TAG_DEPOSIT_METHOD_LABELS[d.method]}，${d.reason}）`, operatorName: d.staffName });
+    const what = d.kind === 'current_bill_prepay' ? '收预付当前消费' : d.kind === 'group_master_prepay' ? '收团队主牌预付' : '收押金';
+    history.push({
+      at: d.createdAt,
+      kind: 'deposit',
+      text: `${what} ${d.depositNo} ${formatYuan(d.amount)}（${TAG_DEPOSIT_METHOD_LABELS[d.method]}，${d.reason}${d.payerNote ? `，${d.payerNote}` : ''}）`,
+      operatorName: d.staffName,
+    });
     if (d.status === 'refunded' && d.refundedAt) {
       history.push({ at: d.refundedAt, kind: 'deposit', text: `${TAG_DEPOSIT_REFUND_LABELS[d.refundKind ?? 'manual']} ${d.depositNo} ${formatYuan(d.amount)}`, operatorName: d.refundedByName ?? '' });
     }
@@ -1043,6 +1116,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   for (const c of await categoryChanges(db, id)) {
     history.push({ at: c.createdAt, kind: 'guest', text: `客人类别 ${categoryOf(c.fromCategory, guestRules)} → ${categoryOf(c.toCategory, guestRules)}`, operatorName: c.operatorName });
   }
+  // 8.3.27 I03：退款单、收银申请、锁牌外出、结账锁单（visit-history-extra.ts）
+  history.push(...(await extraHistory(db, id, v.billId, timezone)));
   history.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
@@ -1082,12 +1157,14 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     incidents,
     remarks: await visitRemarks(db, v.id, v.groupId),
     guest: await guestProfile(db, v, guestRules),
-    ticket: await visitTicket(db, v.id, v.closedAt ? new Date(v.closedAt) : new Date(now!.now), today),
+    // 8.3.32 门票打折：在店的客人带上门票上有效的那条（按此刻的门票算）
+    ticket: await withTicketDiscount(db, v.id, v.status === 'open', await visitTicket(db, v.id, v.closedAt ? new Date(v.closedAt) : new Date(now!.now), today)),
     checkout: lastCheckout ? { id: lastCheckout.id, checkoutNo: lastCheckout.checkoutNo, status: lastCheckout.status } : null,
     bill: { id: v.billId, billNo: v.billNo, status: v.billStatus, amountCents: v.amountCents, lineCount: v.lineCount, discountCents },
     lines,
     deposits,
     awayLock,
+    billLock: v.billLockedAt ? { lockedAt: new Date(v.billLockedAt).toISOString(), lockedByName: v.billLockedByName ?? '', reason: v.billLockReason } : null,
     group,
     history,
     serverTime: now!.now,
@@ -1158,8 +1235,30 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
   // 单项打折（8.2.1）：编号记在那次来访上；手牌押金的收、退：编号记在那一笔押金上，查回这位客人
   if (row.opType === 'line_discount') return { found: true as const, type: 'line_discount' as const, visit: await getVisit(db, row.refId, timezone) };
   // 锁牌外出（8.2.7）：锁、解锁的编号记在那次来访上
-  if (row.opType === 'tag_away_lock' || row.opType === 'tag_away_unlock' || row.opType === 'meal_entry') {
-    return { found: true as const, type: row.opType as 'tag_away_lock' | 'tag_away_unlock' | 'meal_entry', visit: await getVisit(db, row.refId, timezone) };
+  // 结账锁单、解锁（8.3.27）：编号记在一起锁的第一张来访上
+  // 整单调整、撤销（8.3.30）：编号记在挂的那张来访上
+  const onVisit = [
+    'tag_away_lock',
+    'tag_away_unlock',
+    'meal_entry',
+    'bill_lock',
+    'bill_unlock',
+    'bill_adjustment',
+    'bill_adjustment_revoke',
+    'ticket_downgrade',
+    'ticket_downgrade_revoke',
+    'ticket_discount',
+    'ticket_discount_revoke',
+    'group_buy_hold',
+    'group_buy_hold_remove',
+    'team_leave',
+  ] as const;
+  if ((onVisit as readonly string[]).includes(row.opType)) {
+    return {
+      found: true as const,
+      type: row.opType as (typeof onVisit)[number],
+      visit: await getVisit(db, row.refId, timezone),
+    };
   }
   if (row.opType === 'tag_deposit' || row.opType === 'tag_deposit_refund') {
     const [d] = await db<{ visitId: number }[]>`SELECT visit_id FROM tag_deposits WHERE id = ${row.refId}`;

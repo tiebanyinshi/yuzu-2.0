@@ -1,12 +1,13 @@
 // 8.1.7 餐饮分区与点菜单浏览器验收（docs/DINING_V817.md、docs/HANDOFF_V817.md）：
-//   后台给菜选点单分类、建桌选分区 → 桌台页分区卡片与详情 → 从桌台进点单：先弹出餐厅 / 水吧 / 果吧，选了按小分类点，
-//   换一处菜篮还在，下单后回到三个入口 → 点菜单（每道菜已上 / 未上 / 制作中 / 已退，只看还没上的）
-//   → 沽清列表、台账、退菜记录按果吧 / 水吧筛。
+//   后台给菜选点单分类、建桌选分区 → 桌台看板按分区分段 → 从桌台回车加菜进点单（8.3.24 起点单、8.3.25 起桌台是新版：带着这一桌，
+//   上面一排餐厅 / 水吧 / 果吧与小分类；开台、点菜用接口，键盘开台见 frontline-tables.spec.ts、键盘点菜见 frontline-order.spec.ts）
+//   → 桌台右栏的点菜单（每道菜已上 / 未上 / 制作中 / 已退，只看还没上的）；分区卡片、分区记在地址里是旧版桌台的，8.3.25 随旧版删了
+//   → 台账、退菜记录按果吧 / 水吧筛（沽清列表按出品口筛是在旧版沽清上测的，8.3.23 随旧版删了）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
 // 专用菜品、档口、桌台（E2E 817 开头）留着下次沿用；开始时收掉上次中断留下的开台，结束时退菜撤台、关闭餐饮功能，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import type { DiningAdmin, DiningReceipt, KitchenBoard, TableSessionDetail, TablesAdmin, TablesBoard } from '../src/shared/dining';
+import type { DiningAdmin, DiningMenu, DiningReceipt, KitchenBoard, TableSessionDetail, TablesAdmin, TablesBoard } from '../src/shared/dining';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
@@ -109,7 +110,7 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改规则、写数据的流程只在门店电脑尺寸执行一次');
   test.setTimeout(240_000);
 
-  test('后台选点单分类与分区 → 桌台分区详情 → 先选餐厅 / 水吧 / 果吧再点 → 点菜单标已上未上 → 沽清、台账、退菜记录按分类筛', async ({ page }) => {
+  test('后台选点单分类与分区 → 桌台分区详情 → 先选餐厅 / 水吧 / 果吧再点 → 点菜单标已上未上 → 台账、退菜记录按分类筛', async ({ page }) => {
     await login(page, 'linlan');
     try {
       await prepare(page);
@@ -127,68 +128,44 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       expect([saved.slot, saved.slotAssigned]).toEqual([{ outlet: 'water', group: '调酒' }, true]);
       await relogin(page, 'xiaozhou');
 
-      // ② 桌台：上面一排分区卡片；点「景观包厢」只看这个区、写出明细，选的区记在地址里
+      // ② 桌台（8.3.25 起是新版，店主 2026-12-03 QM9、QM10）：看板按分区分段，两张桌各在自己的区下面
       await page.goto('/crm/dining/tables');
-      await expect(page.getByTestId('table-zones')).toBeVisible();
-      for (const z of ['全部', '散桌', '景观包厢', '休闲水吧区', '休息果吧区']) await expect(page.getByTestId(`table-zone-${z === '全部' ? 'all' : z}`)).toBeVisible();
-      await page.getByTestId('table-zone-景观包厢').click();
-      await expect(page).toHaveURL(/zone=/);
-      await expect(page.getByTestId('table-zone-detail')).toContainText('景观包厢');
-      await expect(page.getByTestId(`table-tile-${BOX}`)).toBeVisible();
-      await expect(page.getByTestId(`table-tile-${BAR}`)).toHaveCount(0);
-      await page.getByTestId('table-zone-休闲水吧区').click();
-      await expect(page.getByTestId(`table-tile-${BAR}`)).toBeVisible();
-      await expect(page.getByTestId(`table-tile-${BOX}`)).toHaveCount(0);
-      // 刷新以后还在这个区
+      await expect(page.getByTestId('tables-desk')).toBeVisible();
+      for (const z of ['景观包厢', '休闲水吧区']) await expect(page.getByTestId(`tables-zone-head-${z}`)).toBeVisible();
+      await expect(page.getByTestId(`tables-tile-${BOX}`)).toBeVisible();
+      await expect(page.getByTestId(`tables-tile-${BAR}`)).toBeVisible();
+
+      // ③ 开台 6 人（景观包厢要感应主牌，新版的三步开台见 frontline-tables.spec.ts；这里用接口开）→ 敲桌号选中、回车加菜：
+      // 8.3.24 起点单是新版（QM10），带着这一桌到点单页；三处在上面一排，水吧的小分类有糖水、调酒（莫吉托刚改的）。
+      // 换一处菜篮还在、搜菜加菜的键盘流程见 frontline-order.spec.ts；这里五道菜用接口点到这一桌
+      const boxId = (await getJson<TablesBoard>(page, '/api/dining/tables')).tables.find((t) => t.name === BOX)!.id;
+      await send(page, 'post', '/api/dining/tables/open', { clientKey: randomUUID(), tableId: boxId, guests: 6 });
       await page.reload();
-      await expect(page.getByTestId('table-zone-detail')).toContainText('休闲水吧区');
-      await page.getByTestId('table-zone-景观包厢').click();
-
-      // ③ 开台 6 人 → 点单：先弹出三个入口，各写着小分类
-      await page.getByTestId(`table-tile-${BOX}`).click();
-      const openDialog = page.getByRole('dialog').filter({ hasText: `开台 · 桌 ${BOX}` });
-      await openDialog.getByTestId('table-guests').fill('6');
-      await openDialog.getByTestId('table-open-submit').click();
-      await expect(page.getByText(`桌 ${BOX} 已开台`)).toBeVisible();
-      await page.getByTestId('table-order').click();
-      await expect(page.getByTestId('dining-table-selected')).toContainText(`桌 ${BOX}`);
-      const entries = page.getByTestId('dining-outlets');
-      await expect(entries).toBeVisible();
-      await expect(page.getByTestId('dining-outlet-restaurant')).toContainText('餐饮 · 酒水');
-      await expect(page.getByTestId('dining-outlet-water')).toContainText('手作饮料 · 糖水 · 调酒');
-      await expect(page.getByTestId('dining-outlet-fruit')).toContainText('不再细分');
-
-      // 餐厅：「全部」按小分类分段；选「酒水」只剩酒水
-      await page.getByTestId('dining-outlet-restaurant').click();
-      await expect(entries).toHaveCount(0);
-      await expect(page.getByTestId('dining-menu-group-餐饮')).toContainText(KUNGPAO.name);
-      await expect(page.getByTestId('dining-menu-group-酒水')).toContainText(BEER.name);
-      await page.getByTestId('dining-group-酒水').click();
-      await expect(page.getByTestId(`dining-dish-${KUNGPAO.name}`)).toHaveCount(0);
-      await page.getByTestId(`dining-dish-${BEER.name}`).click();
-      await page.getByTestId('dining-group-all').click();
-      await page.getByTestId(`dining-dish-${KUNGPAO.name}`).click();
-      // 水吧：糖水、调酒；换一处菜篮还在
-      await page.getByTestId('dining-outlet-water').click();
-      await expect(page.getByTestId(`dining-dish-${BEER.name}`)).toHaveCount(0);
-      await page.getByTestId('dining-group-糖水').click();
-      await page.getByTestId(`dining-dish-${SAGO.name}`).click();
-      await page.getByTestId('dining-group-调酒').click();
-      await page.getByTestId(`dining-dish-${MOJITO.name}`).click();
-      // 果吧：不分小类
-      await page.getByTestId('dining-outlet-fruit').click();
-      await expect(page.getByTestId('dining-group-all')).toHaveCount(0);
-      await page.getByTestId(`dining-dish-${FRUIT.name}`).click();
-      const cart = page.getByTestId('dining-cart');
-      for (const d of DISHES) await expect(cart).toContainText(d.name);
-      await expect(cart).toContainText('已点 5 份');
-      await page.getByTestId('dining-submit').click();
-      await expect(page.getByText(`桌 ${BOX} 已下单`)).toBeVisible();
-      // 下单成功回到三个入口
-      await expect(entries).toBeVisible();
+      await expect(page.getByTestId(`tables-tile-${BOX}`)).toHaveAttribute('data-state', 'open');
+      await page.getByTestId('tables-input').focus();
+      await page.keyboard.type(BOX, { delay: 90 });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId(`tables-tile-${BOX}`)).toHaveAttribute('data-selected', 'true');
+      await page.keyboard.press('Enter');
+      // 只认到点单页：点单页选好这一桌以后马上把 ?table= 从地址里拿掉（OrderDeskPage），带没带对桌看下一行
+      // （原来连 ?table= 一起认，菜单回得快就认不到；8.3.26 合并 main 以后 CI 上挂过一次）
+      await expect(page).toHaveURL(/\/crm\/dining\/order(\?|$)/);
+      await expect(page.getByTestId('order-target')).toContainText(`桌 ${BOX}`);
+      const outlets = page.getByTestId('order-outlets');
+      await expect(outlets.getByRole('tab')).toHaveText(['餐厅', '水吧', '果吧']);
+      await outlets.getByRole('tab', { name: '水吧' }).click();
+      await expect(page.getByTestId('order-groups')).toContainText('糖水');
+      await expect(page.getByTestId('order-groups')).toContainText('调酒');
+      const menu = await getJson<DiningMenu>(page, '/api/dining/menu');
+      const dishId = (name: string) => menu.dishes.find((d) => d.name === name)!.id;
+      const s = (await sessionOf(page, BOX))!;
+      await send(page, 'post', `/api/dining/tables/sessions/${s.id}/orders`, {
+        clientKey: randomUUID(),
+        lines: DISHES.map((d) => ({ itemId: dishId(d.name), quantity: 1 })),
+        expectedTotal: DISHES.reduce((sum, d) => sum + d.price, 0),
+      });
 
       // ④ 出品：宫保鸡丁上了，啤酒出餐了没上，甘露在做，莫吉托待做；果盘退掉（小额直接退）
-      const s = (await sessionOf(page, BOX))!;
       const kitchen = (await getJson<KitchenBoard>(page, '/api/kitchen')).items.filter((k) => k.tableSessionId === s.id);
       const kid = (name: string) => kitchen.find((k) => k.name === name)!.id;
       for (const action of ['start', 'done', 'serve']) await send(page, 'post', `/api/kitchen/items/${kid(KUNGPAO.name)}/${action}`);
@@ -197,10 +174,19 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       const detail = await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`);
       await send(page, 'post', `/api/dining/tables/lines/${detail.lines.find((l) => l.name === FRUIT.name)!.id}/void`, { reason: 'E2E 客人不要了' });
 
-      // ⑤ 点菜单（点单页「还没上的菜」旁）：抬头桌号与分区、人数；每道菜一个章；合计只算有效的
+      // ⑤ 点菜单：抬头桌号与分区、人数；每道菜一个章；合计只算有效的
       const r = await getJson<DiningReceipt>(page, `/api/dining/receipt?session=${s.id}`);
       const lineId = (name: string) => r.orders.flatMap((o) => o.lines).find((l) => l.name === name)!.billLineId;
-      await page.getByTestId('dining-receipt-open').click();
+      // 点菜单在桌台的右栏看（8.3.25 起是新版桌台：选中这一桌，F8「看小票」）
+      await page.goto('/crm/dining/tables');
+      await page.getByTestId(`tables-tile-${BOX}`).click();
+      await expect(page.getByTestId(`tables-tile-${BOX}`)).toHaveAttribute('data-selected', 'true');
+      await page.keyboard.press('F8');
+      await page
+        .getByTestId('ask-panel')
+        .getByRole('button', { name: /看小票/ })
+        .click();
+      const box = page.getByTestId('tables-receipt');
       const receipt = page.getByTestId('dining-receipt');
       await expect(receipt).toBeVisible();
       await expect(page.getByTestId('dining-receipt-title')).toContainText(BOX);
@@ -225,30 +211,16 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       await expect(page.getByTestId(`dining-receipt-state-${lineId(SAGO.name)}`)).toHaveText('已上', { timeout: 25_000 });
       await expect(page.getByTestId('dining-receipt-waiting')).toHaveText('2');
       await expect(page.getByTestId('dining-receipt-progress')).toContainText('已上 2 / 共 4 份');
-      // 只看还没上的：已上、已退的收起来
-      await page.getByTestId('dining-receipt-only-waiting').check();
+      // 只看还没上的（右栏栏头的按钮）：已上、已退的收起来；Esc 关掉
+      await box.getByRole('button', { name: '只看没上的' }).click();
       await expect(page.getByTestId(`dining-receipt-line-${lineId(KUNGPAO.name)}`)).toHaveCount(0);
       await expect(page.getByTestId(`dining-receipt-line-${lineId(FRUIT.name)}`)).toHaveCount(0);
       await expect(page.getByTestId(`dining-receipt-line-${lineId(MOJITO.name)}`)).toBeVisible();
+      await page.getByTestId('tables-input').focus();
       await page.keyboard.press('Escape');
       await expect(receipt).toHaveCount(0);
 
-      // 桌台详情里也能看点菜单
-      await page.goto('/crm/dining/tables?zone=景观包厢');
-      await page.getByTestId(`table-tile-${BOX}`).click();
-      await expect(page.getByTestId('table-session')).toBeVisible();
-      await page.getByTestId('table-receipt').click();
-      await expect(page.getByTestId(`dining-receipt-line-${lineId(SAGO.name)}`)).toHaveAttribute('data-state', 'served');
-      await page.keyboard.press('Escape');
-      await page.keyboard.press('Escape');
-
-      // ⑥ 沽清列表：只看果吧
-      await page.goto('/crm/dining/limits');
-      await page.getByTestId('limits-outlet-fruit').click();
-      await expect(page.getByTestId('limits-group-果吧')).toContainText(FRUIT.name);
-      await expect(page.getByTestId(`limit-${KUNGPAO.name}`)).toHaveCount(0);
-      await page.getByTestId('limits-outlet-water').click();
-      await expect(page.getByTestId('limits-group-水吧 · 调酒')).toContainText(MOJITO.name);
+      // ⑥ 沽清列表按出品口筛是在旧版沽清上测的，8.3.23 随旧版删了（店主 2026-12-03 QM9）；新版沽清按「出品口 · 小类」分组见 frontline-soldout.spec.ts
 
       // ⑦ 台账：水吧 · 糖水只有甘露；导出带「价目分类」一列（8.1.37：台账按部门收窄，店员看不到，换店主看）
       await relogin(page, 'linlan');
@@ -276,44 +248,6 @@ test.describe('8.1.7 餐饮分区与点菜单', () => {
       const admin = await getJson<DiningAdmin>(page, '/api/admin/dining');
       const mojito = admin.items.find((i) => i.name === MOJITO.name);
       if (mojito) await send(page, 'put', '/api/admin/dining/items', { items: [{ id: mojito.id, slot: null }] });
-      const res = await page.request.put('/api/admin/dining/rules', { data: { enabled: false, tablesEnabled: false } });
-      expect(res.ok(), await res.text()).toBe(true);
-    }
-  });
-
-  test('手牌客人的点菜单：前台找到客人，点完单在点单页看', async ({ page }) => {
-    await login(page, 'linlan');
-    let visitId: number | null = null;
-    try {
-      await prepare(page);
-      await relogin(page, 'xiaozhou');
-      const board = await getJson<{ tags: { code: string; zone: string; kind: string; active: boolean; locked: boolean; visit: { id: number } | null }[] }>(page, '/api/frontdesk/board');
-      const tag = board.tags
-        .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit)
-        .map((t) => t.code)
-        .reverse()[0]!;
-      await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 817 客人' }] });
-      visitId = (await getJson<typeof board>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
-      await page.goto('/crm/dining/order');
-      await page.getByTestId('dining-tag').fill(tag);
-      await page.getByTestId('dining-find').click();
-      await expect(page.getByTestId('dining-guest')).toContainText('E2E 817 客人');
-      await page.getByTestId('dining-outlet-fruit').click();
-      await page.getByTestId(`dining-dish-${FRUIT.name}`).click();
-      await page.getByTestId('dining-submit').click();
-      await expect(page.getByText(`${tag} 已下单`)).toBeVisible();
-      await page.getByTestId('dining-receipt-open').click();
-      await expect(page.getByTestId('dining-receipt-title')).toContainText(tag);
-      await expect(page.getByTestId('dining-receipt-waiting')).toHaveText('1');
-      await expect(page.getByTestId('dining-receipt')).toContainText(FRUIT.name);
-      await page.keyboard.press('Escape');
-    } finally {
-      await relogin(page, 'linlan');
-      if (visitId !== null) {
-        const lines = (await getJson<{ lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${visitId}`)).lines;
-        for (const l of lines.filter((x) => x.status === 'active')) await send(page, 'post', `/api/frontdesk/lines/${l.id}/void`, { reason: 'E2E：收尾' });
-        await send(page, 'post', `/api/frontdesk/visits/${visitId}/cancel`, { reason: 'E2E：点菜单收尾' });
-      }
       const res = await page.request.put('/api/admin/dining/rules', { data: { enabled: false, tablesEnabled: false } });
       expect(res.ok(), await res.text()).toBe(true);
     }

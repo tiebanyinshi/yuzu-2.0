@@ -172,6 +172,9 @@ describe('包房的低消与服务费、赠送（R6、R14）', () => {
     const after = await ctx.sql<{ status: string }[]>`
       SELECT l.status FROM bill_lines l JOIN table_sessions ts ON ts.bill_id = l.bill_id WHERE ts.id = ${s} AND l.charge_kind IS NOT NULL ORDER BY l.id`;
     expect(after.map((l) => l.status)).toEqual(['voided', 'voided', 'active', 'active']);
+    // 自检：服务费、低消补足这几行（结账自动记的、记在「餐饮」）不是菜，没有出品单，不算「出品单与餐饮明细不符」（8.3.25 CI 上撞上过）
+    const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; detail: string }[];
+    expect(checks.filter((c) => !c.ok)).toEqual([]);
   });
 });
 

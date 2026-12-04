@@ -17,7 +17,9 @@
 - [`LOCKING.md`](LOCKING.md)：加锁顺序（按模块）
 - [`COMMANDS.md`](COMMANDS.md)：常用命令
 - [`CONVENTIONS.md`](CONVENTIONS.md)：开发约定（专题）
-- [`TESTING.md`](TESTING.md)：测试与 CI（飞书需求 RQ-008，v0.7.18 定稿；2026-11-20 改成按改动与风险挑选，见第 6 节）
+- [`TESTING.md`](TESTING.md)：测试与 CI（飞书需求 RQ-008，v0.7.18 定稿；2026-11-20 改成按改动与风险挑选，见第 6 节；8.3.6 瘦身提速，见第 7 节）
+- [`REVIEW.md`](REVIEW.md)：代码审查（店主 2026-12-02：灵活、快速、自适应，以瘦身为主，省 token）
+- [`COLLAB.md`](COLLAB.md)：协作约定（专题）：分工、需求来源、分支与 PR、合并、版本标签、评论
 - [`ROADMAP.md`](ROADMAP.md)：柚子 yuzu 推进路线（ROADMAP）
 - [`PENDING_DECISIONS.md`](PENDING_DECISIONS.md)：待确认经营事项
 - [`GOVERNANCE.md`](GOVERNANCE.md)：工程治理 · 让 AI 能长期开发 yuzu（三期）
@@ -36,11 +38,13 @@
 - [`APPROVAL_V4.md`](APPROVAL_V4.md)：业财法审批流（V4.0，P01–P07）
 - [`BACKEND_REVIEW_V8148.md`](BACKEND_REVIEW_V8148.md)：后端评估与加固（8.1.48）
 - [`BENEFITS.md`](BENEFITS.md)：会员体系 v2 第二期：本店权益自动发放（v0.7.24 设计稿）
+- [`BLOB_OFFLOAD.md`](BLOB_OFFLOAD.md)：附件存到库外、备份减负：设计（#157，QM14）
 - [`BOARDS.md`](BOARDS.md)：四个板块：CRM、ERP、WCP、Design（店主 2026-11-24）
 - [`BUDGET_INVOICES.md`](BUDGET_INVOICES.md)：费用预算与进项发票台账（8.0.3）· 设计稿
 - [`CANTEEN.md`](CANTEEN.md)：员工食堂 · 柚子饭堂
 - [`CASHIER.md`](CASHIER.md)：收银完善（v0.7.6 起）
 - [`CASHIER_MERGE.md`](CASHIER_MERGE.md)：收银合并：把同事做的收银员工作台对照进柚子
+- [`CASHIER_V8326.md`](CASHIER_V8326.md)：发卡台与收银台优化（8.3.26 起，收银台测试提需 I01–I24）
 - [`CONCIERGE.md`](CONCIERGE.md)：管家部 · 8.0.12
 - [`CONCIERGE_LINKS.md`](CONCIERGE_LINKS.md)：管家部与会员、资源系统联动
 - [`CONTRACTS.md`](CONTRACTS.md)：合同与法务审查（v0.7.31）
@@ -56,6 +60,7 @@
 - [`ERP.md`](ERP.md)：ERP 独立工作区（含 SCM）
 - [`ERP_PURCHASING.md`](ERP_PURCHASING.md)：ERP 采购五项（v0.7.29）· 设计稿
 - [`ERP_ROUND2.md`](ERP_ROUND2.md)：供应链二次整改：草稿箱、部门表格导入、集采模板最终版
+- [`ERP_V11.md`](ERP_V11.md)：ERP V1.1 物品档案、收货、单价保密与预警（8.3.12 起）
 - [`ERP_V8020.md`](ERP_V8020.md)：8.0.20 设计 · 进销存做深 + 客房点餐、会员联动房价
 - [`ERP_V807.md`](ERP_V807.md)：8.0.7 · 剩下的开发一版做完（A1–A4）
 - [`ERP_V8110.md`](ERP_V8110.md)：8.1.10 ERP 采购：核库转领用、急采后补合同
@@ -71,12 +76,41 @@
 - [`FRONTDESK_V808.md`](FRONTDESK_V808.md)：8.0.8 前台整改（钟房、收银、派对房、预约、餐饮、客房）
 - [`FRONTDESK_V8117.md`](FRONTDESK_V8117.md)：8.1.17 · 前台、桌台、退菜、本店价、流水（BW-1、BW-2、BW-3 发卡台、BW-4、BW-11、BW-12）
 - [`FRONTLINE.md`](FRONTLINE.md)：前端线：前台一线三页整页换新（店主 2026-12-01 立项）
+- [`FRONTLINE_API_PRIORITY.md`](FRONTLINE_API_PRIORITY.md)：前端线 157 项服务端补项 · 优先级草案（待需求方、店主定）
+- [`FRONTLINE_BAR.md`](FRONTLINE_BAR.md)：前端线：吧台验收单（第三波第 5–6 组）
+- [`FRONTLINE_BAR_API.md`](FRONTLINE_BAR_API.md)：前端线：吧台要主线补的接口（第三波第 5–6 组，11 项）
+- [`FRONTLINE_CARD_TEST.md`](FRONTLINE_CARD_TEST.md)：新版一线页面 · 门店真读卡器滴卡清单
 - [`FRONTLINE_CASHIER.md`](FRONTLINE_CASHIER.md)：前端线：收银台验收单（8.3.0）
-- [`FRONTLINE_CASHIER_API.md`](FRONTLINE_CASHIER_API.md)：前端线：收银台要主线补的接口（8.3.0，17 项）
+- [`FRONTLINE_CASHIER_API.md`](FRONTLINE_CASHIER_API.md)：前端线：收银台要主线补的接口（8.3.0 起，18 项）
+- [`FRONTLINE_CLOCKROOM.md`](FRONTLINE_CLOCKROOM.md)：前端线：钟房验收单（第二波）
+- [`FRONTLINE_CLOCKROOM_API.md`](FRONTLINE_CLOCKROOM_API.md)：前端线：钟房要主线补的接口（第二波，8 项）
+- [`FRONTLINE_COMPLAINTS.md`](FRONTLINE_COMPLAINTS.md)：前端线：客诉台账验收单（第三波第 2 组）
+- [`FRONTLINE_COMPLAINTS_API.md`](FRONTLINE_COMPLAINTS_API.md)：前端线：客诉台账要主线补的接口（第三波第 2 组，9 项）
 - [`FRONTLINE_FRONTDESK.md`](FRONTLINE_FRONTDESK.md)：前端线：发卡台验收单（8.3.0）
 - [`FRONTLINE_FRONTDESK_API.md`](FRONTLINE_FRONTDESK_API.md)：前端线：发卡台要主线补的接口（8.3.0，12 项）
+- [`FRONTLINE_KITCHEN.md`](FRONTLINE_KITCHEN.md)：前端线：后厨出品验收单（第三波第 2–4 组）
+- [`FRONTLINE_KITCHEN_API.md`](FRONTLINE_KITCHEN_API.md)：前端线：后厨出品要主线补的接口（第三波第 2–4 组，13 项）
+- [`FRONTLINE_LEISURE.md`](FRONTLINE_LEISURE.md)：前端线：休闲娱乐验收单（第三波第 1 组）
+- [`FRONTLINE_LEISURE_API.md`](FRONTLINE_LEISURE_API.md)：前端线：休闲娱乐要主线补的接口（第三波第 1 组，3 项）
+- [`FRONTLINE_LOCKER.md`](FRONTLINE_LOCKER.md)：前端线：柜况验收单（第三波第 5–6 组）
+- [`FRONTLINE_LOCKER_API.md`](FRONTLINE_LOCKER_API.md)：前端线：柜况要主线补的接口（第三波第 5–6 组，7 项）
+- [`FRONTLINE_MEALGATE.md`](FRONTLINE_MEALGATE.md)：前端线：餐厅入口验收单（第三波）
+- [`FRONTLINE_MEALGATE_API.md`](FRONTLINE_MEALGATE_API.md)：前端线：餐厅入口要主线补的接口（第三波，6 项）
+- [`FRONTLINE_MERGE.md`](FRONTLINE_MERGE.md)：新老页面合并：店主 2026-12-02 定的
 - [`FRONTLINE_ORDER.md`](FRONTLINE_ORDER.md)：前端线：点单验收单（8.3.0）
 - [`FRONTLINE_ORDER_API.md`](FRONTLINE_ORDER_API.md)：前端线：点单要主线补的接口（8.3.0，14 项）
+- [`FRONTLINE_POOL.md`](FRONTLINE_POOL.md)：前端线：泡池验收单（第三波第 5–6 组）
+- [`FRONTLINE_POOL_API.md`](FRONTLINE_POOL_API.md)：前端线：泡池要主线补的接口（第三波第 5–6 组，6 项）
+- [`FRONTLINE_ROOMS.md`](FRONTLINE_ROOMS.md)：前端线：房态验收单（第二波）
+- [`FRONTLINE_ROOMS_API.md`](FRONTLINE_ROOMS_API.md)：前端线：房态要主线补的接口（第二波，13 项）
+- [`FRONTLINE_SCREENS.md`](FRONTLINE_SCREENS.md)：前端线：大屏验收单（第三波第 5–6 组）
+- [`FRONTLINE_SCREENS_API.md`](FRONTLINE_SCREENS_API.md)：前端线：大屏要主线补的接口（第三波第 5–6 组，10 项）
+- [`FRONTLINE_SOLDOUT.md`](FRONTLINE_SOLDOUT.md)：前端线：沽清验收单（第三波第 1 组）
+- [`FRONTLINE_SOLDOUT_API.md`](FRONTLINE_SOLDOUT_API.md)：前端线：沽清要主线补的接口（第三波第 1 组，4 项）
+- [`FRONTLINE_TABLES.md`](FRONTLINE_TABLES.md)：前端线：桌台验收单（第三波第 3 组）
+- [`FRONTLINE_TABLES_API.md`](FRONTLINE_TABLES_API.md)：前端线：桌台要主线补的接口（第三波第 3 组，12 项）
+- [`FRONTLINE_TABLET.md`](FRONTLINE_TABLET.md)：前端线：平板点餐与上菜验收单（第三波第 2–4 组）
+- [`FRONTLINE_TABLET_API.md`](FRONTLINE_TABLET_API.md)：前端线：平板点餐与上菜要主线补的接口（第三波第 2–4 组，11 项）
 - [`FUTIAN_1126.md`](FUTIAN_1126.md)：福田店餐饮与房态中心整改（2026-11-26）
 - [`FUTIAN_MIGRATION.md`](FUTIAN_MIGRATION.md)：福田店老数据迁移：核对、配置与导入步骤
 - [`GIFTS_V819.md`](GIFTS_V819.md)：8.1.9 · 全局签赠（签赠券、授权人、签赠台账）
@@ -120,6 +154,7 @@
 - [`SUPPLIER_SETTLEMENT.md`](SUPPLIER_SETTLEMENT.md)：供应商结算与库存采购收尾（v0.7.12，RQ-002 第二步）
 - [`TECHNICIANS_V8115.md`](TECHNICIANS_V8115.md)：8.1.16 技师：钟房搜索与筛选、排位播报、技师管理
 - [`TECH_RANKING.md`](TECH_RANKING.md)：技师榜单（店主 2026-11-24《技师榜单模块需求说明》）
+- [`TECH_V1202.md`](TECH_V1202.md)：技师 12.02：整班上下班、撤销调位、看技师电话、超时统计、员工端请假
 - [`TEST_AUDIT.md`](TEST_AUDIT.md)：用例体检（2026-11-18，工程治理三期）
 - [`TRAINING.md`](TRAINING.md)：员工培训（店主 2026-11-25，8.1.36）
 - [`V8138.md`](V8138.md)：8.1.38–8.1.41：店主 2026-11-25 的三份需求
@@ -205,6 +240,8 @@
 - [`HANDOFF_CONCIERGE_MEMBER_CARE.md`](HANDOFF_CONCIERGE_MEMBER_CARE.md)：管家部会员情况与好评中心交接
 - [`HANDOFF_CUSTOMER_LOCAL.md`](HANDOFF_CUSTOMER_LOCAL.md)：客户部接入 Yuzu · 独立 PR 交接
 - [`HANDOFF_FRONTLINE_V830.md`](HANDOFF_FRONTLINE_V830.md)：v8.3.0 交接说明 · 前端线：收银台、发卡台、点单三页整页换新
+- [`HANDOFF_FRONTLINE_WAVE2.md`](HANDOFF_FRONTLINE_WAVE2.md)：前端线第二波交接说明 · 房态、钟房整页换新，收银台第一波收尾
+- [`HANDOFF_FRONTLINE_WAVE3.md`](HANDOFF_FRONTLINE_WAVE3.md)：前端线第三波交接说明 · 一线页面全部做完，剩下的交主线
 - [`HANDOFF_G2.md`](HANDOFF_G2.md)：G2 提测交接 · S2 到店与未结手牌
 - [`HANDOFF_G2_BATCH2.md`](HANDOFF_G2_BATCH2.md)：G2 · Batch 2 收口提测交接（2.1 – 2.4d）
 - [`HANDOFF_G3.md`](HANDOFF_G3.md)：G3 提测交接 · S3 收银结账、门票跳档、团购防重、交班与双口径日结（G3A / G3B）
@@ -304,5 +341,36 @@
 - [`changelog/CHANGELOG-0.x.md`](changelog/CHANGELOG-0.x.md)：变更记录 · v0.x（v0.1.0 – v0.7.33 与首版之前）
 - [`changelog/CHANGELOG-8.0.md`](changelog/CHANGELOG-8.0.md)：变更记录 · v8.0.x（v8.0.0 – v8.0.22）
 - [`changelog/README-0.x.md`](changelog/README-0.x.md)：首版时期的 README（v0.x，2026-10 – 2026-11 初）
+
+## 发版记录（每次发版一份 PR 记录，发版当时的快照）
+
+- [`releases/README.md`](releases/README.md)：发版记录（每次发版一份 PR 记录）
+- [`releases/v8.3.14.md`](releases/v8.3.14.md)：v8.3.14 · ERP V1.1 第三版：单价保密、物料批量导入
+- [`releases/v8.3.15.md`](releases/v8.3.15.md)：v8.3.15 · 前端线第三波第 5–6 组：柜况、泡池、大屏、吧台整页换新
+- [`releases/v8.3.16.md`](releases/v8.3.16.md)：v8.3.16 · ERP V1.1 第四版：库存预警按物料、保质期提前天数按物料
+- [`releases/v8.3.18.md`](releases/v8.3.18.md)：v8.3.18 · 新老页面合并：底座，客诉台账、柜况先换成新版
+- [`releases/v8.3.19.md`](releases/v8.3.19.md)：v8.3.19 · 新老页面合并第二步：休闲娱乐、泡池换成新版
+- [`releases/v8.3.20.md`](releases/v8.3.20.md)：v8.3.20 · 新老页面合并第三步：餐饮第 1 步（餐厅入口、沽清换新，加吧台、上菜页签）
+- [`releases/v8.3.21.md`](releases/v8.3.21.md)：v8.3.21 · 新老页面合并第四步：发卡台、收银台换新
+- [`releases/v8.3.22.md`](releases/v8.3.22.md)：v8.3.22 · 技师 12.02：整班上下班、撤销调位、看技师电话、超时统计、员工端请假
+- [`releases/v8.3.23.md`](releases/v8.3.23.md)：v8.3.23 · 新老页面合并第五步：房态、钟房换新，旧版直接删
+- [`releases/v8.3.24.md`](releases/v8.3.24.md)：v8.3.24 · 新老页面合并第六步：后厨出品、点单换新，旧版直接删
+- [`releases/v8.3.25.md`](releases/v8.3.25.md)：v8.3.25 · 新老页面合并收尾：桌台换新，旧版直接删，收掉 `-old` 那一套
+- [`releases/v8.3.26.md`](releases/v8.3.26.md)：v8.3.26 · 发卡台与收银台优化第一包：客人类型、团队续结、中栏连续账单、会员余额不足
+- [`releases/v8.3.27.md`](releases/v8.3.27.md)：v8.3.27 · 发卡台与收银台优化第二包（上）：结账锁单、操作记录补齐
+- [`releases/v8.3.28.md`](releases/v8.3.28.md)：v8.3.28 · 发卡台与收银台优化第二包（中）：预付当前消费、不限时外出
+- [`releases/v8.3.29.md`](releases/v8.3.29.md)：v8.3.29 · 发卡台与收银台优化第二包：当场授权刷权限卡、点选授权人输 6 位授权密码
+- [`releases/v8.3.30.md`](releases/v8.3.30.md)：v8.3.30 · 发卡台与收银台优化第二包（完）：整单打折、减免记到服务端，结账前本人撤销
+- [`releases/v8.3.31.md`](releases/v8.3.31.md)：v8.3.31 · 发卡台与收银台优化第三包（上）：门票一键降档、解锁与降档的授权开关
+- [`releases/v8.3.32.md`](releases/v8.3.32.md)：v8.3.32 · 发卡台与收银台优化第三包（中）：门票打折、赠送、改价
+- [`releases/v8.3.33.md`](releases/v8.3.33.md)：v8.3.33 · 发卡台与收银台优化第三包（下）：每日敏感操作汇总与企业微信推送；806 回滚保留授权证据
+- [`releases/v8.3.34.md`](releases/v8.3.34.md)：v8.3.34 · 发卡台与收银台优化第三包（收尾）：团购券收款前登记
+- [`releases/v8.3.35.md`](releases/v8.3.35.md)：v8.3.35 · 发卡台与收银台优化第四包（上）：结账单开票二维码；CI 只重跑失败时汇总读这一次的结果
+- [`releases/v8.3.36.md`](releases/v8.3.36.md)：v8.3.36 · 发卡台与收银台优化第四包（下）：柜况并进发卡台
+- [`releases/v8.3.37.md`](releases/v8.3.37.md)：v8.3.37 · 发卡台与收银台优化第五包：结账页现场办卡与最低充值推荐
+- [`releases/v8.3.38.md`](releases/v8.3.38.md)：v8.3.38 · 发卡台与收银台优化：团队接待（上）——管家套餐、团队预订、按预订分批发牌、负责人签字
+- [`releases/v8.3.39.md`](releases/v8.3.39.md)：v8.3.39 · 发卡台与收银台优化：团队接待（下）——成员先离场、部分自付分账、主手牌先离场收预付
+- [`releases/v8.3.40.md`](releases/v8.3.40.md)：v8.3.40 · 照测试会话的提议补测试与回退说明：带单回退断言、充值推荐边界、柜况用例等卡片就绪、升级用例提速
+- [`releases/v8.3.42.md`](releases/v8.3.42.md)：v8.3.42 · 房态里没有房间的钟：选房间、上钟、下钟（QM13）
 
 <!-- docs-index:end -->

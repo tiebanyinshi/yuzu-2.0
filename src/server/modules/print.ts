@@ -12,6 +12,7 @@ import { isDocJobKind, PRINT_PAYLOAD_MAX_BYTES, type DeviceJob, type DeviceJobKi
 import { INSTANCE_LABELS } from '@shared/instance';
 import { can } from '@shared/permissions';
 import type { CheckoutPrint, CheckoutPrintLine, PrintDoc, PrintPrinter } from '@shared/print';
+import { invoiceQrUrl, type CheckoutInvoiceQr } from '@shared/sales-invoices';
 import { guard } from '../auth/guard';
 import { readSnapshot, type Db } from '../db';
 import { buildCheckoutSlip, buildRefundSlip, buildSettlementSlip, buildShiftSlip, type SlipMeta } from '../devices/slips';
@@ -20,6 +21,8 @@ import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { idParam, parse } from '../lib/validate';
 import { cancelJob, createDocJob, getStoreJob, listJobs } from './devices';
 import { getCheckout } from './frontdesk/checkout';
+import { loadFrontdeskRules } from './frontdesk';
+import { checkoutInvoiceable } from './sales-invoices';
 import { getRefund } from './frontdesk/refunds';
 import { resolveReadableDate } from './ledger';
 import { loadSettings } from './settings';
@@ -27,6 +30,17 @@ import { computeSettlement } from './settlement';
 import { blindRestricted, blindView, getShift, shiftBlindError } from './shifts';
 import { technicianTextSql } from './technicians';
 import { currentStoreId } from '../lib/store-context';
+
+/** 结账单的开票码（8.3.35 I20）：已结清、能开票的金额大于 0、后台填了对外地址、结账单有令牌（8.3.35 起结的）才给 */
+async function invoiceQrOf(db: Db, id: number, status: string): Promise<CheckoutInvoiceQr | null> {
+  if (status !== 'completed') return null;
+  const base = (await loadFrontdeskRules(db)).invoiceQrBaseUrl;
+  if (!base) return null;
+  const [row] = await db<{ token: string | null }[]>`SELECT invoice_qr_token AS token FROM checkouts WHERE id = ${id}`;
+  if (!row?.token) return null;
+  const { invoiceableCents } = await checkoutInvoiceable(db, id);
+  return invoiceableCents > 0 ? { url: invoiceQrUrl(base, row.token), invoiceableCents } : null;
+}
 
 export async function checkoutForPrint(db: Db, id: number): Promise<CheckoutPrint> {
   const detail = await getCheckout(db, id);
@@ -50,8 +64,10 @@ export async function checkoutForPrint(db: Db, id: number): Promise<CheckoutPrin
         SELECT consumption_id, principal_delta, bonus_delta, principal_after, bonus_after FROM ledger_entries
         WHERE consumption_id IN ${db(consumptionIds)} AND entry_type = 'consume'`
     : [];
+  const invoiceQr = await invoiceQrOf(db, id, detail.status);
   return {
     ...detail,
+    invoiceQr,
     bills: detail.bills.map((b) => {
       // 这一行被哪几类权益抵到了（8.1.15）：结账单的「优惠与赠送」里记了适用明细的（签赠、券、会员折扣）
       const own = lines

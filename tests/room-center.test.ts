@@ -215,6 +215,27 @@ describe('房型与数量', () => {
     const [audit] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'room_category'`;
     expect(audit!.n).toBe(3);
   });
+
+  it('房间编号开头字母（8.3.11）：1–4 个字母、转大写；不是字母的拒绝；修改时不带这个字段保留原来的，传空清掉', async () => {
+    const list = async () => ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body as RoomCategoriesAdmin).categories;
+    const made = await api(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories', { name: '棋牌室', source: 'hall', businessTypes: ['棋牌'], sortOrder: 90, codePrefix: ' qp ' });
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    let c = (await list()).find((x) => x.name === '棋牌室')!;
+    expect(c.codePrefix).toBe('QP');
+    const put = (body: Record<string, unknown>) =>
+      api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${c.id}`, { name: '棋牌室', source: 'hall', businessTypes: ['棋牌'], sortOrder: 90, active: true, version: c.version, ...body });
+    for (const bad of ['Q1', 'ABCDE', '棋']) expect((await put({ codePrefix: bad })).status, bad).toBe(400);
+    expect((await put({})).status).toBe(200);
+    c = (await list()).find((x) => x.name === '棋牌室')!;
+    expect(c.codePrefix).toBe('QP');
+    expect((await put({ codePrefix: 'k' })).status).toBe(200);
+    c = (await list()).find((x) => x.name === '棋牌室')!;
+    expect(c.codePrefix).toBe('K');
+    expect((await put({ codePrefix: '' })).status).toBe(200);
+    expect((await list()).find((x) => x.name === '棋牌室')!.codePrefix).toBeNull();
+    // 默认建的房型没有开头字母
+    expect((await list()).filter((x) => x.name !== '棋牌室').every((x) => x.codePrefix === null)).toBe(true);
+  });
 });
 
 describe('卡片式登记', () => {
@@ -1024,5 +1045,28 @@ describe('房型设数量（店主 2026-11-24：比如休息大厅设成 101 个
     // 后台的操作记录有一条
     const [audit] = await ctx.sql<{ detail: { summary: string } }[]>`SELECT detail FROM audit_logs WHERE action = 'space_saved' AND detail->>'businessType' = '休息大厅' ORDER BY id DESC LIMIT 1`;
     expect(audit!.detail.summary).toContain('新建 100 间');
+  });
+
+  it('按「新建几间」（8.3.11 批量建房间）：设成几间由服务端按现有数算；页面上的现有数过时了也照样按填的间数预览，保存时现有数变了照旧拒绝', async () => {
+    const ledger = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger;
+    const lobby = ledger.spaces.find((s) => s.code === 'H201')!;
+    const batch = (b: object) => api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/batch', b);
+    const body = { businessType: '休息大厅', floorId: lobby.floorId, zoneId: null, prefix: 'nap', namePrefix: '躺位 ', capacity: 1 };
+    // target 与 add 二选一
+    expect((await batch({ ...body, preview: true })).status).toBe(400);
+    expect((await batch({ ...body, target: 200, add: 1, preview: true })).status).toBe(400);
+    const pv = await batch({ ...body, add: 2, preview: true });
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    const now = pv.body.current as number;
+    expect(pv.body).toMatchObject({ target: now + 2, create: 2, codesFirst: ['NAP001', 'NAP002'] });
+    // 别人这时又加了 1 间：按新建几间预览不会因为「设成几间比现有少」失败，照样新建 2 间
+    expect((await batch({ ...body, add: 1, prefix: 'oth', start: 1, current: now, clientKey: randomUUID() })).status).toBe(200);
+    const again = await batch({ ...body, add: 2, preview: true });
+    expect(again.body).toMatchObject({ current: now + 1, target: now + 3, create: 2 });
+    // 拿旧的现有数保存：拒绝，一间不建
+    expect((await batch({ ...body, add: 2, start: 1, current: now, clientKey: randomUUID() })).body.error.code).toBe('SPACE_BATCH_CHANGED');
+    const ok = await batch({ ...body, add: 2, start: 1, current: now + 1, clientKey: randomUUID() });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body).toMatchObject({ created: 2, target: now + 3 });
   });
 });

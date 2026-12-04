@@ -19,7 +19,7 @@ import { useErpImports, useInvalidateAll } from '../purchasing/queries';
 
 // 供应商与期初未付批量导入（#16，v0.7.12）：下载模板 → 选 CSV 或 Excel → 预览（逐行校验）→ 写入；同一个文件只能写入一次
 
-const TEMPLATES: Record<ErpImportKind, { columns: readonly string[]; sample: string[][]; hint: string }> = {
+const TEMPLATES: Record<Exclude<ErpImportKind, 'materials'>, { columns: readonly string[]; sample: string[][]; hint: string }> = {
   suppliers: {
     columns: SUPPLIER_IMPORT_COLUMNS,
     sample: [['S101', '示例供应商（请替换）', '张三', '13800000000', '挂账', '']],
@@ -32,7 +32,7 @@ const TEMPLATES: Record<ErpImportKind, { columns: readonly string[]; sample: str
   },
 };
 
-function downloadTemplate(kind: ErpImportKind) {
+function downloadTemplate(kind: Exclude<ErpImportKind, 'materials'>) {
   const t = TEMPLATES[kind];
   downloadCsvRows([t.columns, ...t.sample], `${ERP_IMPORT_LABELS[kind]}导入模板.csv`);
 }
@@ -43,7 +43,7 @@ export function ImportPage() {
   const toast = useToast();
   const invalidate = useInvalidateAll();
   const kinds = (['suppliers', 'opening_payables'] as const).filter((k) => (k === 'suppliers' ? can('inventory.master') : can('payable.manage')));
-  const [kind, setKind] = useState<ErpImportKind>(kinds[0] ?? 'suppliers');
+  const [kind, setKind] = useState<Exclude<ErpImportKind, 'materials'>>(kinds[0] ?? 'suppliers');
   const [file, setFile] = useState<LoadedTable | null>(null);
   const [preview, setPreview] = useState<ErpImportPreview | null>(null);
   // 每换一次文件或导入类型就加一：晚回来的预览、文件读取对不上现在选的文件，丢掉（不能让 A 的预览配着 B 写入）
@@ -153,7 +153,7 @@ export function ImportPage() {
           ) : (
             <section className="space-y-3 rounded-lg border border-line bg-card p-5 shadow-card">
               <div className="flex flex-wrap items-center gap-3">
-                <Segmented<ErpImportKind>
+                <Segmented<Exclude<ErpImportKind, 'materials'>>
                   size="sm"
                   value={kind}
                   onChange={(k) => {

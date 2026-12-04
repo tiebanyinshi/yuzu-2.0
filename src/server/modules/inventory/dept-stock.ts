@@ -22,6 +22,7 @@ import { actorDepartmentId, deptBalances, docDateSchema, loadInventorySettings }
 import { assertCanOperate, cancelDoc, createDoc, getDoc, listDocs, refreshCountBook, signIssue, submitDoc, updateDoc, warehouseRef, type CreateDocInput, type DocBodyInput } from './docs';
 import { deptStocktakeReminder } from './cycles';
 import { warehouseStock } from './reports';
+import { priceGuard } from './price-guard';
 
 const anyDept = guardAny('deptStock.operate', 'deptStock.audit');
 
@@ -211,7 +212,8 @@ export function registerDeptStockRoutes(app: FastifyInstance, deps: Deps) {
     return csvReply(reply, `耗用记录_${d.name}.csv`, csv);
   });
 
-  app.get('/api/erp/dept-stock/:id/docs', { preHandler: anyDept }, async (req) => {
+  // 单价保密（8.3.14 FR-08，Codex 审查 3da61dd）：部门小仓的单据接口同样按权限藏单价与金额
+  app.get('/api/erp/dept-stock/:id/docs', { preSerialization: priceGuard, preHandler: anyDept }, async (req) => {
     const d = await assertVisibleDept(sql, req.actor, parse(idParam, req.params).id);
     const q = parse(DocsQuery, req.query);
     return listDocs(sql, {
@@ -223,34 +225,42 @@ export function registerDeptStockRoutes(app: FastifyInstance, deps: Deps) {
     });
   });
 
-  app.get('/api/erp/dept-stock/docs/by-key/:key', { preHandler: anyDept }, async (req) => {
+  app.get('/api/erp/dept-stock/docs/by-key/:key', { preSerialization: priceGuard, preHandler: anyDept }, async (req) => {
     const { key } = parse(z.object({ key: z.uuid() }), req.params);
     const [row] = await sql<{ id: number }[]>`SELECT id FROM inv_docs WHERE client_key = ${key}`;
     if (!row) return { found: false };
     await assertVisibleDoc(sql, req.actor, row.id);
     return { found: true, doc: await deptSafeDoc(sql, await getDoc(sql, row.id, deps.config.timezone)) };
   });
-  app.get('/api/erp/dept-stock/docs/:id', { preHandler: anyDept }, async (req): Promise<InvDoc> => deptSafeDoc(sql, await getDoc(sql, await visibleDoc(req), deps.config.timezone)));
+  app.get(
+    '/api/erp/dept-stock/docs/:id',
+    { preSerialization: priceGuard, preHandler: anyDept },
+    async (req): Promise<InvDoc> => deptSafeDoc(sql, await getDoc(sql, await visibleDoc(req), deps.config.timezone)),
+  );
 
-  app.post('/api/erp/dept-stock/docs', { preHandler: anyDept }, async (req, reply) => {
+  app.post('/api/erp/dept-stock/docs', { preSerialization: priceGuard, preHandler: anyDept }, async (req, reply) => {
     await assertDeptBody(sql, req.actor, req.body);
     const result = await createDoc(deps, req.body as CreateDocInput, req.actor, req.ip);
     reply.code(result.replayed ? 200 : 201);
     return { ...result, doc: await deptSafeDoc(sql, result.doc) };
   });
-  app.put('/api/erp/dept-stock/docs/:id', { preHandler: anyDept }, async (req) => {
+  app.put('/api/erp/dept-stock/docs/:id', { preSerialization: priceGuard, preHandler: anyDept }, async (req) => {
     const id = await visibleDoc(req);
     await assertDeptBody(sql, req.actor, req.body);
     return deptSafeDoc(sql, await updateDoc(deps, id, req.body as DocBodyInput, req.actor));
   });
-  app.post('/api/erp/dept-stock/docs/:id/submit', { preHandler: anyDept }, async (req) => deptSafeDoc(sql, await submitDoc(deps, await visibleDoc(req), req.actor)));
-  app.post('/api/erp/dept-stock/docs/:id/cancel', { preHandler: anyDept }, async (req) => {
+  app.post('/api/erp/dept-stock/docs/:id/submit', { preSerialization: priceGuard, preHandler: anyDept }, async (req) => deptSafeDoc(sql, await submitDoc(deps, await visibleDoc(req), req.actor)));
+  app.post('/api/erp/dept-stock/docs/:id/cancel', { preSerialization: priceGuard, preHandler: anyDept }, async (req) => {
     const id = await visibleDoc(req);
     const [row] = await sql<{ docType: InvDoc['docType']; warehouseId: number | null }[]>`SELECT doc_type, warehouse_id FROM inv_docs WHERE id = ${id}`;
     await assertCanOperate(sql, req.actor, row!.docType, await warehouseRef(sql, row!.warehouseId));
     return deptSafeDoc(sql, await cancelDoc(deps, id, req.body, req.actor));
   });
-  app.post('/api/erp/dept-stock/docs/:id/refresh-book', { preHandler: anyDept }, async (req) => deptSafeDoc(sql, await refreshCountBook(deps, await visibleDoc(req), req.actor)));
+  app.post('/api/erp/dept-stock/docs/:id/refresh-book', { preSerialization: priceGuard, preHandler: anyDept }, async (req) =>
+    deptSafeDoc(sql, await refreshCountBook(deps, await visibleDoc(req), req.actor)),
+  );
   // #17 第二次验收：部门签收仓库登记的领料
-  app.post('/api/erp/dept-stock/docs/:id/sign', { preHandler: anyDept }, async (req) => deptSafeDoc(sql, await signIssue(deps, await visibleDoc(req), req.body, req.actor)));
+  app.post('/api/erp/dept-stock/docs/:id/sign', { preSerialization: priceGuard, preHandler: anyDept }, async (req) =>
+    deptSafeDoc(sql, await signIssue(deps, await visibleDoc(req), req.body, req.actor)),
+  );
 }

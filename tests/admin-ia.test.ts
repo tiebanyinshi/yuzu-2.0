@@ -122,9 +122,11 @@ describe('二级页签', () => {
   });
 
   it('有页签的分区，路由写成 `<分区>/:tab?`（页签写进地址）', () => {
-    for (const section of ['rules', 'catalog', 'tags', 'technicians', 'dining', 'rooms', 'devices', 'opening']) {
+    for (const section of ['rules', 'catalog', 'tags', 'technicians', 'dining', 'rooms', 'devices']) {
       expect(routes, section).toContain(`path: '${section}/:tab?'`);
     }
+    // 归 ERP 的分区挂在 ERP 外壳那一组里，路径写全（8.3.7，店主 2026-12-02）
+    expect(routes).toContain(`path: 'admin/opening/:tab?'`);
   });
 
   it('规则类的页签排在最前面（规则 → 清单 → 导入与工具）', () => {

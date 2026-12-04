@@ -96,6 +96,27 @@ export async function prepareVoucher(deps: Deps, raw: unknown, actor: Actor): Pr
   return { platform: input.platform, code: input.code, ...r.info };
 }
 
+/**
+ * 自动认平台（8.3.34 I19）：不问「在哪买的」，拿券码挨个问接了的平台（只读）；认得的都列出来——正式接口一张券只有一个平台认得，
+ * 两个都认得（模拟时）由收银员在列出来的里面点一个。都不认得的报各平台说的原因
+ */
+export async function autoPrepareVoucher(deps: Deps, raw: unknown, actor: Actor): Promise<{ candidates: VoucherPreview[] }> {
+  const { code } = parse(z.object({ code: Code }), raw);
+  await adapterOrThrow(deps);
+  const candidates: VoucherPreview[] = [];
+  const errors: string[] = [];
+  for (const platform of VOUCHER_PLATFORMS) {
+    try {
+      candidates.push(await prepareVoucher(deps, { platform, code }, actor));
+    } catch (e) {
+      if (e instanceof AppError) errors.push(e.message);
+      else throw e;
+    }
+  }
+  if (candidates.length === 0) throw unprocessable('VOUCHER_INVALID', errors.join('；') || '平台都不认得这张券');
+  return { candidates };
+}
+
 const VerifyInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   platform: Platform,
@@ -117,6 +138,11 @@ async function assertCodeFree(tx: Tx, platform: VoucherPlatform, code: string) {
   if (dup) throw conflict('COUPON_USED', `${label} 已经补登记过（${dup}）`);
   const [live] = await tx<{ id: number }[]>`SELECT id FROM platform_verifications WHERE platform = ${platform} AND code = ${code} AND status IN ('verifying', 'verified')`;
   if (live) throw conflict('COUPON_VERIFIED', `${label} 已经验过券（还没用的在前台「已验券没结账」里，可以直接挂到这次结账）`);
+  // 8.3.34：手输登记在账单上的（没验券），要验先撤掉那张登记
+  const [held] = await tx<{ tagCode: string }[]>`
+    SELECT t.code AS tag_code FROM visit_group_buys h JOIN visits v ON v.id = h.visit_id JOIN hand_tags t ON t.id = v.tag_id
+    WHERE h.platform = ${platform} AND h.code = ${code} AND h.status = 'active'`;
+  if (held) throw conflict('COUPON_HELD', `${label} 已经手输登记在手牌 ${held.tagCode} 的账单上；要验券先在那张手牌上撤掉它`);
 }
 
 export async function verifyVoucher(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ verification: VerificationView; replayed: boolean }> {
@@ -413,9 +439,12 @@ export async function reconcileDay(deps: Deps, platform: VoucherPlatform, date: 
   }
   // 系统一侧：经过「验券」的那张按验券那天算（平台的核销明细就记在那天），没验过的按结账 / 补录那天；
   // 营收照旧按结账日（Codex 审查 92fc629 后补：原来今天验、明天结账的券，两天各对出一处假差异，怎么重跑都消不掉）
+  // 和平台比的是面值（8.3.34，Codex #169）：收款前登记的团购券结账时只记抵掉的（面值比抵的项目多、多的不找零），
+  // 平台的核销明细记的是整张的面值；验过的按验券的面值，没验过的按登记的面值，都没有的（手输的）按记的金额（以前就要和面值一样）
   const system = await deps.sql<{ code: string; cents: number; ref: string; dealName: string }[]>`
-    SELECT g.code, g.amount AS cents, c.checkout_no AS ref, g.deal_name
+    SELECT g.code, coalesce(v.face_cents, h.face_cents, g.amount) AS cents, c.checkout_no AS ref, g.deal_name
     FROM group_buy_coupons g JOIN checkouts c ON c.id = g.checkout_id LEFT JOIN platform_verifications v ON v.id = g.verification_id
+    LEFT JOIN visit_group_buys h ON h.group_buy_coupon_id = g.id
     WHERE g.platform = ${platform} AND coalesce(v.business_date, g.business_date) = ${date} AND g.status = 'active'
     UNION ALL
     SELECT r.code, r.face_value AS cents, r.redemption_no AS ref, r.deal_name
@@ -497,6 +526,7 @@ export function registerPlatformVerifyRoutes(app: FastifyInstance, deps: Deps) {
   const anyone = guardAny('frontdesk.checkout', 'platform.redeem', 'platform.settle');
   app.get('/api/platform/verify/status', { preHandler: anyone }, async () => voucherStatus(deps));
   app.post('/api/platform/verify/prepare', { preHandler: guard('frontdesk.checkout') }, async (req) => prepareVoucher(deps, req.body, req.actor));
+  app.post('/api/platform/verify/auto-prepare', { preHandler: guard('frontdesk.checkout') }, async (req) => autoPrepareVoucher(deps, req.body, req.actor));
   app.post('/api/platform/verify', { preHandler: guard('frontdesk.checkout') }, async (req, reply) => {
     const r = await verifyVoucher(deps, req.body, req.actor, req.ip);
     reply.code(r.replayed ? 200 : 201);

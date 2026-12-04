@@ -14,7 +14,7 @@ import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { cents, parse } from '../../lib/validate';
-import { assertOpen, businessDate, loadFrontdeskRules, lockVisits, setTxTimeouts } from './common';
+import { assertBillUnlocked, assertOpen, businessDate, loadFrontdeskRules, lockVisits, setTxTimeouts } from './common';
 import { memberTicketExtensions } from '../ticket-extensions';
 
 export async function listTicketTypes(db: Db, all = false): Promise<TicketType[]> {
@@ -119,6 +119,7 @@ export async function setVisitTicket(deps: Deps, visitId: number, raw: unknown, 
     const at = ctx.at ?? new Date();
     const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
     assertOpen(visit);
+    assertBillUnlocked(visit);
     const [cur] = await tx<{ ticketTypeId: number | null; price12h: number | null; price24h: number | null; tagCode: string }[]>`
       SELECT v.ticket_type_id, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, t.code AS tag_code
       FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE v.id = ${visitId}`;
@@ -183,17 +184,18 @@ export async function visitTicket(db: Db, visitId: number, at: Date, today: stri
       ticketEndAt: string | null;
       memberId: number | null;
       status: string;
+      segmentsDelta: number;
     }[]
   >`
     SELECT v.ticket_type_id AS type_id, t.name, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, v.checked_in_at, v.ticket_end_at,
-           v.member_id, v.status
+           v.member_id, v.status, v.ticket_segments_delta AS segments_delta
     FROM visits v LEFT JOIN ticket_types t ON t.id = v.ticket_type_id WHERE v.id = ${visitId}`;
   if (!v || v.typeId === null) return null;
   const rules = await loadFrontdeskRules(db);
   const prices = { price12h: v.price12h!, price24h: v.price24h! };
   const extension = v.status === 'open' ? await currentExtension(db, v.memberId, today) : await checkoutExtension(db, visitId);
   // 反结账后重结：门票计到第一次结账的时刻
-  const p = priceTicket(prices, v.checkedInAt, v.ticketEndAt ? new Date(v.ticketEndAt) : at, rules.overtimeGraceMinutes + (extension?.minutes ?? 0));
+  const p = priceTicket(prices, v.checkedInAt, v.ticketEndAt ? new Date(v.ticketEndAt) : at, rules.overtimeGraceMinutes + (extension?.minutes ?? 0), v.segmentsDelta);
   return {
     typeId: v.typeId,
     name: v.name!,
@@ -205,6 +207,8 @@ export async function visitTicket(db: Db, visitId: number, at: Date, today: stri
     nextAmount: p.nextAmount,
     endAt: v.ticketEndAt ? new Date(v.ticketEndAt).toISOString() : null,
     extension,
+    segmentsDelta: p.segmentsDelta,
+    rawSegments: p.rawSegments,
   };
 }
 

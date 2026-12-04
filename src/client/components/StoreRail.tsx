@@ -16,6 +16,7 @@ import { useSlidingIndicator } from '../lib/motion';
 import { useSession } from '../lib/session';
 import { cn } from '../lib/utils';
 import { FrontlineNav } from '../features/frontline/FrontlineNav';
+import { ICON_ONLY_PAGES } from '../features/frontline/frontlinePaths';
 import { LogoMark } from './Brand';
 import { Tip, type TipChildProps } from './Tip';
 import { storeDomainOf, useStoreNav, type StoreNavDomain, type StoreNavDomainKey, type StoreNavItem } from './storeNav';
@@ -34,8 +35,8 @@ const WIDE = '(min-width: 1440px)';
 const DOCKED = '(min-width: 1024px)';
 /** 能悬停的指针（鼠标、触控板）：收起时停在业务域上就弹出二级入口 */
 const HOVER = '(hover: hover) and (pointer: fine)';
-/** 8.2.33（docs/V8233_DESK_LAYOUT.md）：发卡台、收银台上导航只留图标（宽 64），名字停上去或 Tab 聚焦时在右边提示 */
-const ICON_ONLY_PAGES = ['/crm/frontdesk', '/crm/cashier', '/crm/new/frontdesk', '/crm/new/cashier', '/crm/new/order'];
+// 8.2.33（docs/V8233_DESK_LAYOUT.md）：发卡台、收银台上导航只留图标（宽 64），名字停上去或 Tab 聚焦时在右边提示；
+// 名单由前端线的地址登记推导（新旧都算，换页时跟着走，frontlinePaths.ts）
 
 function loadPrefs(): NavPrefs {
   try {
@@ -336,22 +337,26 @@ function Domain({ domain, ctx }: { domain: StoreNavDomain; ctx: DomainCtx }) {
         >
           <p className="px-3 pt-1 pb-1.5 text-[12px] font-bold tracking-wide text-ink-3">{domain.label}</p>
           {domain.items.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              data-nav-item={item.label}
-              className={({ isActive }) =>
-                cn('flex h-11 items-center gap-2.5 rounded-md px-3 text-[14px] font-semibold', isActive ? 'bg-pine-tint text-pine' : 'text-ink-2 hover:bg-paper-2 hover:text-ink')
-              }
-            >
-              <item.icon className="size-4 shrink-0" />
-              {item.label}
-            </NavLink>
+            <FlyoutLink key={item.to} item={item} />
           ))}
         </div>
       )}
     </div>
+  );
+}
+
+/** 弹出的二级入口一行 */
+function FlyoutLink({ item }: { item: StoreNavItem }) {
+  return (
+    <NavLink
+      to={item.to}
+      end={item.end}
+      data-nav-item={item.label}
+      className={({ isActive }) => cn('flex h-11 items-center gap-2.5 rounded-md px-3 text-[14px] font-semibold', isActive ? 'bg-pine-tint text-pine' : 'text-ink-2 hover:bg-paper-2 hover:text-ink')}
+    >
+      <item.icon className="size-4 shrink-0" />
+      {item.label}
+    </NavLink>
   );
 }
 

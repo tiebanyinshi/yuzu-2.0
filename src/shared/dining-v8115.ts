@@ -11,7 +11,6 @@ import type { Permission } from './permissions';
 /** 桌台的状态：可用、待清台（结账以后，点「清台」回到可用）、维修中（要原因与预计恢复时间）。用餐中看有没有开着的开台 */
 export const TABLE_STATES = ['available', 'dirty', 'maintenance'] as const;
 export type TableState = (typeof TABLE_STATES)[number];
-export const TABLE_STATE_LABELS: Record<TableState, string> = { available: '可用', dirty: '待清台', maintenance: '维修中' };
 
 /** 维修的原因最多几个字；预计恢复时间最远几天以后 */
 export const MAX_TABLE_ACTION_REASON = 100;

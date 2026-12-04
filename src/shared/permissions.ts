@@ -157,6 +157,8 @@ export const PERMISSIONS = {
   'frontdesk.supplement': { roles: ['owner', 'store_manager', 'duty_manager'] },
   /** 客诉台账（8.2.3，第 3 条）：看「客诉」「特殊关照」备注的台账、标已处理、打印，默认值班经理及以上 */
   'frontdesk.complaints': { roles: ['owner', 'store_manager', 'duty_manager'] },
+  /** 团队预订（8.3.38 I09，docs/CASHIER_V8326.md 第 29 节，GR01 待确认）：管家套餐与团队预订的新建、修改、导入、取消；默认值班经理及以上与管家部 */
+  'group.manage': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['concierge', 'concierge_manager'] },
   // ── 券与会员权益（v0.7.20，飞书 RQ-006；docs/COUPONS.md，默认值待确认）──
   /** 维护券模板、发券规则（开卡礼、升级礼、生日礼、充值赠券），生成与导出无记名纸质券、按批次作废没用的 */
   'coupon.manage': { roles: ['owner', 'store_manager'] },
@@ -320,6 +322,11 @@ export const PERMISSIONS = {
    * 待确认：默认当班管理层（值班经理及以上）；没有的超时后提示改走退项
    */
   'technician.voidLate': { roles: ['owner', 'store_manager', 'duty_manager'] },
+  /**
+   * 看技师电话（技师 12.02：门店管理者出了问题要直接联系技师，未当班的也要查得到）：技师管理、钟房里看完整手机号，每次查看记审计。
+   * 待确认：默认当班管理层（值班经理及以上）与前厅、娱乐、康养负责人、总经办
+   */
+  'technician.phone': { roles: ['owner', 'store_manager', 'duty_manager'] },
   /**
    * 上钟播报（回测整改 P03，回测 4-1）：「技师 → 上钟播报」页——看排位、手动叫号、由本机播报（音量、静音、重播、播报记录）。
    * 与钟房分开授：排位员可以只有这一项；默认有钟房的岗位都有
@@ -684,6 +691,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'technician.manage': '维护技师名册',
   'technician.dispatch': '钟房派钟、上下钟、加钟、退钟、上牌',
   'technician.voidLate': '超时退技师：退钟、取消派钟超过本人更正时限也能直接退',
+  'technician.phone': '看技师电话：技师管理、钟房里看技师的完整手机号（每次查看记审计）',
   'technician.announce': '上钟播报：看排位、手动叫号、由本机播报',
   'technician.board': '技师上钟轮播：只读大屏，看谁在上钟、上什么、排在哪',
   'dining.order': '餐饮点单、催单、上菜',
@@ -721,6 +729,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'studio.edit': 'UI 工作台：改版面草稿、传素材、预览',
   'studio.publish': 'UI 工作台：发布、回滚版面（平板马上换成新样子）',
   'frontdesk.blacklist': '维护黑名单（加入、解除、看清单）',
+  'group.manage': '团队预订：管家套餐与团队预订的新建、修改、导入、取消（发卡台按预订发牌用「接待发牌」）',
   'auth.checkinRisk': '当场授权未结离店的会员发牌、超时加收；处理未结离店的待办',
   'dining.returnTable': '包房返台补低消（已结账的返台还要「反结账」）',
   'auth.companyCharge': '当场授权结账时「公司承担」（客人身体不适、招待等）',
@@ -770,8 +779,10 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'frontdesk.backfill',
       'frontdesk.supplement',
       'frontdesk.complaints',
+      'group.manage',
       'technician.dispatch',
       'technician.voidLate',
+      'technician.phone',
       'technician.announce',
       'technician.board',
       'dining.order',

@@ -33,6 +33,7 @@ import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
 import { loadSettings } from './settings';
 import { withSpendQuota } from './spend-quota';
+import { spendRuleOf } from '@shared/spend-quota';
 import { expireMemberBonus } from './bonus';
 import { cancelKitchenItem, createKitchenItems, kitchenStationsOf, loadDiningRules, takeDishLimits, type KitchenLine } from './dining';
 import { authorizeLineVoid } from './dining-808';
@@ -682,7 +683,7 @@ export async function previewTableCheckout(deps: Deps, sessionIds: number[], at 
           WHERE id IN ${tx(rows.flatMap((r) => (r.memberId ? [r.memberId] : [])))} ORDER BY id`
       : [];
     // 充值当日的储值额度（8.0.4 需求表 04）
-    const members = await withSpendQuota(tx, memberRows, await businessDate(tx, deps, at), (await loadSettings(tx)).rechargeSpendPct);
+    const members = await withSpendQuota(tx, memberRows, await businessDate(tx, deps, at), spendRuleOf(await loadSettings(tx)));
     const dishes = await tx<TableCheckoutPreview['dishes']>`
       SELECT t.name AS table_name, i.name, k.quantity, k.status
       FROM kitchen_items k JOIN bill_lines i ON i.id = k.bill_line_id JOIN table_sessions s ON s.id = k.table_session_id JOIN dining_tables t ON t.id = s.table_id
@@ -795,9 +796,13 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     }
     const paid = assertSettled(input.payments, total);
     // 优惠 / 免单：核销值班经理及以上的当场授权（这几桌、这个金额）
-    const discount = discounts[0]
-      ? await consumeDiscountGrant(tx, { grantId: discounts[0].grantId, actor: ctx.actor, visitIds: [], tableSessionIds: ids, amount: discounts[0].amount, usedRef: `checkout:${key}` })
-      : null;
+    const d0 = discounts[0];
+    // 整单调整（8.3.30）只挂在手牌上，桌台结账照旧当场授权
+    if (d0 && !d0.grantId) throw badRequest('桌台结账的优惠 / 免单要当场授权');
+    const discount =
+      d0 && d0.grantId
+        ? { ...(await consumeDiscountGrant(tx, { grantId: d0.grantId, actor: ctx.actor, visitIds: [], tableSessionIds: ids, amount: d0.amount, usedRef: `checkout:${key}` })), grantId: d0.grantId }
+        : null;
     const date = await businessDate(tx, deps, at);
     const checkoutNo = await nextDocNo(tx, 'checkout', 'JZ', date);
     const [c] = await tx<{ id: number }[]>`

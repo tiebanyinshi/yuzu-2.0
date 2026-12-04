@@ -1,0 +1,204 @@
+/**
+ * 收银台中栏「消费明细」连续排（8.3.26，I22）与会员条（I14 / I15）。
+ *
+ * 一组几张手牌时，中栏一张接一张往下排：每张一个区块（区块头吸顶：牌号、这次结不结、会员、本牌小计），下面是门票和明细；
+ * 当前手牌（焦点）照原来的样子画、能 ↑↓ 选行和就地操作，别的手牌的行点一下就切过去并选中那一行。Tab / Shift+Tab 照旧换焦点，
+ * 中栏滚到那一张。会员条：总可用储值（已扣到期赠金、加回这张手牌押着的储值押金）、今天的储值额度，首屏写明够不够这一单。
+ */
+import { useEffect, useRef, type ReactNode } from 'react';
+import type { VisitBatchItem, VisitDetail } from '@shared/frontdesk';
+import { formatYuan } from '@shared/money';
+import { cn } from '../../lib/utils';
+import { Money } from '../../components/Money';
+import { useVisitsBatch } from '../frontdesk/queries';
+import { TICKET_LINE, type Mate } from './cashierDeskModel';
+import { memberPayState } from './cashierDeskPay';
+
+/** 中栏连续排要的东西（页面一个对象传进来） */
+export type MateStream = {
+  select: (id: number | null) => void;
+  payIds: number[];
+  dueShown: number | null;
+  recharge?: (memberId: number) => void;
+  /** 解开这次勾了结的几张的锁单（8.3.27 I04，要写原因） */
+  unlock?: () => void;
+};
+
+/** 会员条（I14 / I15）：可用储值、当天额度，与够不够这一单（「可一次扣清」/「储值不足，还差 ¥x」） */
+export function MemberPayStrip({
+  d,
+  due,
+  testId = 'bill-member-pay',
+  onRecharge,
+}: {
+  d: Pick<VisitBatchItem, 'member' | 'memberAvailable'>;
+  due: number | null;
+  testId?: string;
+  /** 余额不足时的「去充值」（I15）：不强制，不充也能组合支付结清 */
+  onRecharge?: (memberId: number) => void;
+}) {
+  if (!d.member || !d.memberAvailable) return null;
+  const a = d.memberAvailable;
+  const s = memberPayState(a, d.member.status !== 'active', due);
+  return (
+    <span className="num flex flex-wrap items-center gap-x-2 text-[12.5px]" data-testid={testId} data-state={s.state} data-cap={a.cap} data-short={s.short}>
+      <span className="text-ink-3">
+        可用储值 <Money cents={a.total} className="font-semibold text-ink" />
+      </span>
+      {a.spendQuota && (
+        <span className="text-ink-3">
+          今日储值额度剩 <Money cents={a.spendQuota.remaining} className="font-semibold text-ink" />
+        </span>
+      )}
+      <span className={cn('rounded-sm px-1.5 font-bold', s.state === 'enough' ? 'bg-pine-tint text-pine' : 'bg-clay-soft text-clay')}>
+        {s.state === 'frozen'
+          ? '会员已停用'
+          : s.state === 'empty'
+            ? a.spendQuota && a.total > 0
+              ? '今日储值额度已用完'
+              : '储值余额为 ¥0'
+            : s.state === 'enough'
+              ? '可一次扣清'
+              : s.state === 'short'
+                ? `储值不足，还差 ${formatYuan(s.short)}`
+                : `最多可扣 ${formatYuan(a.cap)}`}
+      </span>
+      {onRecharge && (s.state === 'short' || s.state === 'empty') && (
+        <button type="button" onClick={() => onRecharge(d.member!.id)} className="font-semibold text-pine underline-offset-2 hover:underline" data-testid={`${testId}-recharge`}>
+          去充值
+        </button>
+      )}
+    </span>
+  );
+}
+
+/** 一个区块的头（吸顶）：牌号、会员、这次结不结、本牌小计；点一下切到这张 */
+function BlockHead({
+  d,
+  mate,
+  on,
+  focused,
+  onClick,
+  headRef,
+}: {
+  d: VisitDetail | undefined;
+  mate: Mate;
+  on: boolean;
+  focused: boolean;
+  onClick: () => void;
+  headRef?: (el: HTMLButtonElement | null) => void;
+}) {
+  const subtotal = d ? d.bill.amountCents + (d.ticket?.amount ?? 0) - (d.bill.discountCents ?? 0) : mate.amountCents;
+  return (
+    <button
+      ref={headRef}
+      type="button"
+      onClick={onClick}
+      className={cn('sticky top-0 z-[1] flex w-full items-center gap-2 border-y border-line px-5 py-1.5 text-left', focused ? 'bg-pine-tint' : 'bg-paper-2')}
+      data-testid={`mate-head-${mate.tagCode}`}
+      data-focused={focused}
+      data-checked={on}
+    >
+      <span className="num text-[16px] font-bold">{mate.tagCode}</span>
+      {d?.memberGrade && <span className="rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep">{d.memberGrade.label}</span>}
+      {d?.billLock && (
+        <span className="rounded-sm bg-ember-soft px-1 text-[12px] font-bold text-ember" data-testid={`mate-locked-${mate.tagCode}`}>
+          已锁单
+        </span>
+      )}
+      <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">{d?.member ? d.member.name : mate.label}</span>
+      <span className={cn('text-[12px] font-semibold', on ? 'text-pine' : 'text-ink-3')}>{on ? '这次结' : '本次不结'}</span>
+      <Money cents={subtotal} className={cn('text-[13.5px] font-semibold', !on && 'text-ink-3')} />
+    </button>
+  );
+}
+
+/** 别的手牌的区块：只读的门票与明细，点一行切过去并选中它 */
+function MateBlock({ d, mate, on, onPick }: { d: VisitBatchItem | undefined; mate: Mate; on: boolean; onPick: (lineId: number | null) => void }) {
+  return (
+    <div className={cn(!on && 'opacity-70')} data-testid={`mate-block-${mate.tagCode}`} data-checked={on}>
+      <BlockHead d={d} mate={mate} on={on} focused={false} onClick={() => onPick(null)} />
+      {!d ? (
+        <p className="px-5 py-2 text-[12.5px] text-ink-3">正在取这张手牌的明细…</p>
+      ) : (
+        <>
+          {d.member && d.memberAvailable && (
+            <div className="px-5 pt-1.5">
+              <MemberPayStrip d={d} due={null} testId={`mate-member-${mate.tagCode}`} />
+            </div>
+          )}
+          {d.ticket && (
+            <button type="button" onClick={() => onPick(TICKET_LINE)} className="flex w-full items-center gap-3 border-b border-line px-5 py-2 text-left text-[13.5px]">
+              <span className="min-w-0 flex-1 truncate">门票 · {d.ticket.name}</span>
+              <Money cents={d.ticket.amount} className="w-[104px] shrink-0 justify-end" />
+            </button>
+          )}
+          {d.lines
+            .filter((l) => l.status === 'active')
+            .map((l) => (
+              <button
+                key={l.id}
+                type="button"
+                onClick={() => onPick(l.id)}
+                className="flex w-full items-center gap-3 border-b border-line px-5 py-2 text-left text-[13.5px]"
+                data-testid={`mate-line-${l.id}`}
+              >
+                <span className="min-w-0 flex-1 truncate">{l.name}</span>
+                <span className="num w-[44px] shrink-0 text-right">×{l.quantity}</span>
+                <Money cents={l.discount ? l.discount.finalAmount : l.amount} className="w-[104px] shrink-0 justify-end" />
+              </button>
+            ))}
+          {!d.ticket && d.lines.every((l) => l.status !== 'active') && <p className="px-5 py-2 text-[12.5px] text-ink-3">还没有挂消费</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 中栏连续排：返回焦点手牌前面的区块、焦点手牌的区块头、后面的区块，与焦点手牌的批量详情（会员条用）。
+ * 一张手牌（没有同组）时不画区块头，和原来一样
+ */
+export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[], s: MateStream, pickLine: (id: number) => void) {
+  const ids = mates.map((m) => m.visitId);
+  const batch = useVisitsBatch(ids, !!v && open);
+  const byId = new Map((batch.data ?? []).map((d) => [d.id, d]));
+  const headEl = useRef<HTMLButtonElement | null>(null);
+  const multi = !!v && open && mates.length > 1;
+  // Tab / Shift+Tab 换了焦点：中栏滚到那一张（I22）
+  useEffect(() => {
+    if (multi) headEl.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  }, [multi, v?.id]);
+  const at = v ? mates.findIndex((m) => m.visitId === v.id) : -1;
+  const block = (m: Mate): ReactNode => (
+    <MateBlock
+      key={m.visitId}
+      d={byId.get(m.visitId)}
+      mate={m}
+      on={s.payIds.includes(m.visitId)}
+      onPick={(lineId) => {
+        s.select(m.visitId);
+        if (lineId !== null) pickLine(lineId);
+      }}
+    />
+  );
+  const me = v ? mates[at] : undefined;
+  return {
+    before: multi && at > 0 ? mates.slice(0, at).map(block) : null,
+    head:
+      multi && v && me ? (
+        <BlockHead
+          d={v}
+          mate={me}
+          on={s.payIds.includes(v.id)}
+          focused
+          onClick={() => undefined}
+          headRef={(el) => {
+            headEl.current = el;
+          }}
+        />
+      ) : null,
+    after: multi && at >= 0 ? mates.slice(at + 1).map(block) : null,
+    mine: v ? byId.get(v.id) : undefined,
+  };
+}

@@ -2,7 +2,7 @@
  * 发卡台（IssueDeskPage）「这一单」的三块画面：左上手牌区域、底部输入区和 F 键、右下接待单。
  * 只管画：状态、处理函数、按键都在 IssueDeskPage 里，这里全靠 props。
  */
-import type { RefObject } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 import { areaLabel, AREA_BUSY_WINDOW_MINUTES, type AreaStatus } from '@shared/desk-areas';
 import { normalizeTagCode, tagArea, tagBlockedText, tagIssuable, ZONE_LABELS, type BoardTag, type CheckinResult } from '@shared/frontdesk';
 import { crowdAdvice, type GuestRules } from '@shared/frontdesk-v8223';
@@ -13,6 +13,8 @@ import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { AskPanel, type useAsk } from './deskKit';
 import { areaKey, areaText, byCode, KEYS, SEXES, type IssueMember, type IssuePlan, type Sex, type View } from './issueDeskModel';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
+import { ReaderStatusLine, type CardMessage } from '../frontdesk/TagCardInput';
+import { IssueDeskBoard } from './IssueDeskBoard';
 import type { useBoard, useTicketTypes } from '../frontdesk/queries';
 
 /** 左上：手牌区域（区域 / 手牌两个视图） */
@@ -34,6 +36,8 @@ export function IssueDeskAreas({
   mine,
   now,
   sense,
+  cardId,
+  companions,
 }: {
   board: ReturnType<typeof useBoard>;
   tags: BoardTag[];
@@ -52,6 +56,9 @@ export function IssueDeskAreas({
   mine: Set<string>;
   now: number;
   sense: (raw: string) => Promise<unknown>;
+  /** 客人卡开着的那一位、和他同一组的：「全部」页签的手牌板上描边 */
+  cardId: number | null;
+  companions: ReadonlySet<number>;
 }) {
   // 男宾的区排前面（和区域视图、人数格的顺序一样）；每个分区里照推荐顺序
   const shownAreas = [...areas.filter((a) => a.zone === 'male'), ...areas.filter((a) => a.zone === 'female')];
@@ -61,8 +68,9 @@ export function IssueDeskAreas({
     const list = tags.filter((t) => t.zone === z && t.kind === 'vip' && !shownAreas.some((a) => a.zone === z && a.area === tagArea(t.code))).sort((a, b) => byCode(a.code, b.code));
     return list.length ? [{ zone: z, key: `${z}:vip-only`, list }] : [];
   });
+  // 「全部」（key all）：整页手牌板与筛选（店主 2026-12-02，IssueDeskBoard）
   const tabKey =
-    areaTab && (shownAreas.some((a) => areaKey(a.zone, a.area) === areaTab) || vipTabs.some((v) => v.key === areaTab))
+    areaTab === 'all' || (areaTab && (shownAreas.some((a) => areaKey(a.zone, a.area) === areaTab) || vipTabs.some((v) => v.key === areaTab)))
       ? areaTab
       : (orderArea ?? (shownAreas[0] ? areaKey(shownAreas[0].zone, shownAreas[0].area) : null));
   const tabArea = shownAreas.find((a) => areaKey(a.zone, a.area) === tabKey);
@@ -190,6 +198,15 @@ export function IssueDeskAreas({
         ) : (
           <>
             <div className="mb-3 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAreaTab('all')}
+                aria-pressed={tabKey === 'all'}
+                className={cn('h-8 rounded-full border px-3 text-[12.5px] font-semibold', tabKey === 'all' ? 'border-pine bg-pine text-paper' : 'border-line bg-paper-2 text-ink-2')}
+                data-testid="area-tab-all"
+              >
+                全部 <span className="num opacity-80">空 {board.data?.stats.free ?? ''}</span>
+              </button>
               {shownAreas.map((a) => (
                 <button
                   key={areaKey(a.zone, a.area)}
@@ -230,41 +247,45 @@ export function IssueDeskAreas({
                 {tabTags.some((t) => !t.visit && !tagIssuable(t)) ? ` · ${tabTags.filter((t) => !t.visit && !tagIssuable(t)).length} 个现在不能发` : ''}
               </p>
             )}
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1.5" data-testid="tag-grid">
-              {tabTags.map((t) => {
-                const blocked = !t.visit && !tagIssuable(t);
-                return (
-                  <button
-                    key={t.code}
-                    type="button"
-                    onClick={() => void sense(t.code)}
-                    title={
-                      t.visit
-                        ? `在用：${t.visit.memberName ?? (t.visit.guestLabel || '散客')}`
-                        : blocked
-                          ? (tagBlockedText(t) ?? '现在不能发')
-                          : t.kind === 'vip'
-                            ? `VIP 柜（${t.vipLevel ?? ''} 级），自动分牌不分`
-                            : '空闲，点一下发这张'
-                    }
-                    data-testid={`tag-${t.code}`}
-                    className={cn(
-                      'num h-9 rounded-md border text-[12.5px] font-semibold',
-                      mine.has(t.code)
-                        ? 'border-yuzu bg-yuzu-soft text-yuzu-deep'
-                        : t.visit
-                          ? 'border-ink-3 bg-ink-3 text-paper'
+            {tabKey === 'all' ? (
+              <IssueDeskBoard tags={tags} stats={board.data?.stats} now={now} mine={mine} cardId={cardId} companions={companions} sense={sense} />
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1.5" data-testid="tag-grid">
+                {tabTags.map((t) => {
+                  const blocked = !t.visit && !tagIssuable(t);
+                  return (
+                    <button
+                      key={t.code}
+                      type="button"
+                      onClick={() => void sense(t.code)}
+                      title={
+                        t.visit
+                          ? `在用：${t.visit.memberName ?? (t.visit.guestLabel || '散客')}`
                           : blocked
-                            ? 'border-line text-ink-4 line-through'
-                            : 'border-line-strong bg-paper-2 text-ink-2 hover:border-pine',
-                      t.kind === 'vip' && !t.visit && 'border-dashed',
-                    )}
-                  >
-                    {t.code}
-                  </button>
-                );
-              })}
-            </div>
+                            ? (tagBlockedText(t) ?? '现在不能发')
+                            : t.kind === 'vip'
+                              ? `VIP 柜（${t.vipLevel ?? ''} 级），自动分牌不分`
+                              : '空闲，点一下发这张'
+                      }
+                      data-testid={`tag-${t.code}`}
+                      className={cn(
+                        'num h-9 rounded-md border text-[12.5px] font-semibold',
+                        mine.has(t.code)
+                          ? 'border-yuzu bg-yuzu-soft text-yuzu-deep'
+                          : t.visit
+                            ? 'border-ink-3 bg-ink-3 text-paper'
+                            : blocked
+                              ? 'border-line text-ink-4 line-through'
+                              : 'border-line-strong bg-paper-2 text-ink-2 hover:border-pine',
+                        t.kind === 'vip' && !t.visit && 'border-dashed',
+                      )}
+                    >
+                      {t.code}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </>
         )}
       </div>
@@ -287,11 +308,13 @@ export function IssueDeskInput({
   buf,
   plan,
   cats,
-  defCat,
   allCodes,
   curCat,
   catFor,
   view,
+  onAskInput,
+  onAskKey,
+  swipeMsg,
 }: {
   kit: ReturnType<typeof useAsk>;
   inputRef: RefObject<HTMLInputElement | null>;
@@ -306,21 +329,27 @@ export function IssueDeskInput({
   buf: Record<Sex, string>;
   plan: IssuePlan;
   cats: string[];
-  defCat: number;
   allCodes: string[];
   curCat: string | null;
   catFor: (code: string) => string;
   view: View;
+  /** 问一句的输入框里敲字、按键（页面包了一层：有选项时单个数字先等一下，免得读卡器打的卡号把选项按下去） */
+  onAskInput: (value: string) => void;
+  onAskKey: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
+  /** 最近一次刷卡的结果（读卡器状态那一行） */
+  swipeMsg: CardMessage | null;
 }) {
   const hint = codeMode
     ? `回车找这张手牌：${normalizeTagCode(buf[focus])}（敲末几位也行）`
     : inCat
-      ? `← → 换类型 · 敲数字 =「${curCat ?? ''}」几位 · 没填的都算「${cats[defCat] ?? ''}」（↑ ↓ 换）· Tab 回男宾 · Enter 发牌`
+      ? curCat === cats[0]
+        ? `「${cats[0] ?? ''}」是没分到别的类型的人 · ← → 换类型 · Tab 回男宾 · Enter 发牌`
+        : `← → 换类型 · 敲数字 =「${curCat ?? ''}」几位 · 没分的都是「${cats[0] ?? ''}」· Tab 回男宾 · Enter 发牌`
       : serving
-        ? `Enter 发牌 · ← → 换区 · ↑ ↓ 换客人类型 · Tab 换男 / 女 / 按类型 · Esc 清空`
+        ? `Enter 发牌 · ← → 换区 · ↑ ↓ 整单换客人类型 · Tab 换男 / 女 / 按类型 · Esc 清空`
         : join
           ? `给主牌 ${join.lead} 这一组加人：输入人数，或点一张空牌`
-          : '输入人数，或直接点一张空牌 · ↑ ↓ 选右边的组，Delete 取消，+ 加人';
+          : '输入人数、刷卡，或直接点一张空牌 · ↑ ↓ 选右边的组，Delete 取消，+ 加人';
   return (
     <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
       <AskPanel kit={kit} className="mb-2" />
@@ -328,8 +357,8 @@ export function IssueDeskInput({
         <input
           ref={inputRef}
           value={kit.text}
-          onChange={(e) => kit.onInput(e.target.value)}
-          onKeyDown={(e) => void kit.onInputKey(e)}
+          onChange={(e) => onAskInput(e.target.value)}
+          onKeyDown={onAskKey}
           placeholder={kit.ask.placeholder ?? '按数字键选，或 ↑ ↓ 再回车'}
           aria-label={kit.ask.title}
           autoComplete="off"
@@ -380,6 +409,7 @@ export function IssueDeskInput({
       <p className="mt-2 text-[12.5px] text-ink-2" data-testid="issue-hint">
         {hint}
       </p>
+      <ReaderStatusLine message={swipeMsg} className="mt-2 py-1.5" />
       <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="issue-fkeys">
         {KEYS.map((k) => (
           <button
@@ -390,7 +420,7 @@ export function IssueDeskInput({
               'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
               k.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
             )}
-            title={k.st === 'wait' ? '暂未开放' : k.st === 'todo' ? '新版暂未开放，先用旧版' : undefined}
+            title={k.st === 'ok' ? undefined : '暂未开放'}
           >
             <Kbd>{k.key}</Kbd> {k.key === 'F7' ? (view === 'areas' ? '看手牌' : '看区域') : k.name}
           </button>
@@ -415,12 +445,10 @@ export function IssueDeskOrder({
   join,
   cats,
   catFor,
-  defCat,
-  setDefCat,
+  pickCat,
   inCat,
   curCat,
-  catOf,
-  setCatOf,
+  cycleCat,
   memberOf,
   labelOf,
   ticketOf,
@@ -443,12 +471,12 @@ export function IssueDeskOrder({
   join: null | { visitId: number; lead: string };
   cats: string[];
   catFor: (code: string) => string;
-  defCat: number;
-  setDefCat: (i: number) => void;
+  /** 点右边某一类：左边按类型跳到这一类、进类型格 */
+  pickCat: (i: number) => void;
   inCat: boolean;
   curCat: string | null;
-  catOf: Record<string, string>;
-  setCatOf: (m: Record<string, string>) => void;
+  /** 点一张牌：这一张单独换到下一类 */
+  cycleCat: (code: string) => void;
   memberOf: Record<string, IssueMember>;
   labelOf: Record<string, string>;
   ticketOf: Record<string, number>;
@@ -475,14 +503,16 @@ export function IssueDeskOrder({
               <button
                 key={c}
                 type="button"
-                onClick={() => setDefCat(i)}
-                aria-pressed={i === defCat}
+                onClick={() => pickCat(i)}
+                aria-pressed={inCat && c === curCat}
+                data-testid={`order-cat-${i}`}
+                data-count={n}
                 className={cn(
                   'h-8 rounded-full border px-2.5 text-[12.5px] font-semibold',
-                  i === defCat ? 'border-pine bg-pine text-paper' : inCat && c === curCat ? 'border-pine bg-pine-tint text-ink' : 'border-line bg-paper-2 text-ink-2',
+                  inCat && c === curCat ? 'border-pine bg-pine text-paper' : n > 0 && i > 0 ? 'border-pine bg-pine-tint text-ink' : 'border-line bg-paper-2 text-ink-2',
                 )}
               >
-                {c} <span className="num opacity-80">{i === defCat ? `其余 ${n}` : n}</span>
+                {c} <span className="num opacity-80">{n}</span>
               </button>
             );
           })}
@@ -532,11 +562,8 @@ export function IssueDeskOrder({
                 <button
                   key={c}
                   type="button"
-                  onClick={() => {
-                    if (cats.length < 2) return;
-                    const next = cats[(cats.indexOf(catFor(c)) + 1) % cats.length]!;
-                    setCatOf({ ...catOf, [c]: next });
-                  }}
+                  onClick={() => cycleCat(c)}
+                  data-cat={catFor(c)}
                   className={cn('rounded-md border px-2 py-1 text-left text-[13px]', manual[s].includes(c) ? 'border-yuzu bg-yuzu text-on-bright' : 'border-yuzu bg-yuzu-soft text-yuzu-deep')}
                   title={`${manual[s].includes(c) ? '手点 / 手输的牌' : '自动分的牌'}；点一下单独换这一位的类型`}
                   data-testid={`order-tag-${c}`}
@@ -546,7 +573,8 @@ export function IssueDeskOrder({
                     const t = tags.find((x) => x.code === c);
                     const parts = [
                       labelOf[c] ?? '',
-                      catFor(c) !== (cats[defCat] ?? '') ? catFor(c) : '',
+                      // 与提交一致：不是第一类（普通）就写上类型
+                      catFor(c) !== (cats[0] ?? '') ? catFor(c) : '',
                       ticketOf[c] && ticketOf[c] !== defaultTicket ? ((ticketTypes.data ?? []).find((x) => x.id === ticketOf[c])?.name ?? '') : '',
                       memberOf[c] ? `会员 ${memberOf[c]!.name}${memberOf[c]!.owing ? '（上次未结，要授权）' : ''}` : '',
                       t?.kind === 'vip' ? `VIP ${t.vipLevel ?? ''} 级柜${(memberOf[c]?.level ?? 0) < (t.vipLevel ?? 0) ? '（要授权）' : ''}` : '',

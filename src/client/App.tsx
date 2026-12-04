@@ -1,5 +1,6 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams } from 'react-router';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, useSearchParams, type RouteObject } from 'react-router';
+import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, GROUP_TAB, LOCKER_TAB, MERGE_PAGES, oldAddressTarget, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ApiError, onAuthError, queryRetryDelay, shouldRetryQuery } from './lib/api';
 import { qk, useSessionQuery } from './lib/queries';
@@ -18,33 +19,41 @@ import { NetworkPage } from './features/network/NetworkPage';
 import { ChangePasswordPage } from './features/auth/ChangePasswordPage';
 import { ChoosePositionPage } from './features/auth/ChoosePositionPage';
 import { WorkbenchPage } from './features/workbench/WorkbenchPage';
-import { FrontdeskPage } from './features/frontdesk/FrontdeskPage';
 import { DeskLayout } from './features/frontdesk/desk';
 import { ADMIN_SECTIONS } from '@shared/admin';
-import { adminRoutes } from './features/admin/AdminPage';
+import { adminRoutes, erpBoardAdminRoutes } from './features/admin/AdminPage';
 import { homeIsEmenu } from './lib/landing';
 import { useCan, useOptionalSession } from './lib/session';
 import { useErpAccess } from './features/erp/access';
 import { lazyPage } from './lib/lazyPage';
 
-// 会员工作台与前台随首屏加载；其余页面第一次打开时再下载（v0.7.22：收银台首屏更轻）
-const CashierPage = lazyPage(() => import('./features/frontdesk/CashierPage').then((m) => m.CashierPage));
+// 会员工作台随首屏加载；其余页面第一次打开时再下载（v0.7.22：收银台首屏更轻）
 // 前端线 8.3.0（docs/FRONTLINE.md）：收银台、发卡台、点单整页换新的三页，先放 /crm/new/*
 const CashierDeskPage = lazyPage(() => import('./features/frontline/CashierDeskPage').then((m) => m.CashierDeskPage));
 const IssueDeskPage = lazyPage(() => import('./features/frontline/IssueDeskPage').then((m) => m.IssueDeskPage));
-const OrderDeskPage = lazyPage(() => import('./features/frontline/OrderDeskPage').then((m) => m.OrderDeskPage));
+// 前端线第二波（docs/FRONTLINE.md 第 8 节）：钟房、房态整页换新（8.3.23 换到原地址，旧版删了）
+const ClockDeskPage = lazyPage(() => import('./features/frontline/ClockDeskPage').then((m) => m.ClockDeskPage));
+const RoomDeskPage = lazyPage(() => import('./features/frontline/RoomDeskPage').then((m) => m.RoomDeskPage));
+// 前端线第三波第 1 组：休闲娱乐、沽清整页换新，先放 /crm/new/*
+const LeisureDeskPage = lazyPage(() => import('./features/frontline/LeisureDeskPage').then((m) => m.LeisureDeskPage));
+const SoldoutDeskPage = lazyPage(() => import('./features/frontline/SoldoutDeskPage').then((m) => m.SoldoutDeskPage));
+// 前端线第三波第 2–4 组：客诉台账、餐厅入口、桌台、平板点餐与上菜、后厨出品整页换新，先放 /crm/new/*
+const ComplaintDeskPage = lazyPage(() => import('./features/frontline/ComplaintDeskPage').then((m) => m.ComplaintDeskPage));
+const MealGateDeskPage = lazyPage(() => import('./features/frontline/MealGateDeskPage').then((m) => m.MealGateDeskPage));
+const TabletDeskPage = lazyPage(() => import('./features/frontline/TabletDeskPage').then((m) => m.TabletDeskPage));
+// 前端线第三波第 5–6 组：柜况、泡池、大屏（上钟播报、上钟轮播、导览）、吧台整页换新，先放 /crm/new/*
+const LockerDeskPage = lazyPage(() => import('./features/frontline/LockerDeskPage').then((m) => m.LockerDeskPage));
+const GroupDeskPage = lazyPage(() => import('./features/frontline/GroupDeskPage').then((m) => m.GroupDeskPage));
+const GroupBookingsPage = lazyPage(() => import('./features/frontdesk/GroupBookingsPage').then((m) => m.GroupBookingsPage));
+const PoolDeskPage = lazyPage(() => import('./features/frontline/PoolDeskPage').then((m) => m.PoolDeskPage));
+const ScreenDeskPage = lazyPage(() => import('./features/frontline/ScreenDeskPage').then((m) => m.ScreenDeskPage));
+const BarDeskPage = lazyPage(() => import('./features/frontline/BarDeskPage').then((m) => m.BarDeskPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
-const LockersPage = lazyPage(() => import('./features/frontdesk/LockersPage').then((m) => m.LockersPage));
-const ComplaintsPage = lazyPage(() => import('./features/frontdesk/ComplaintsPage').then((m) => m.ComplaintsPage));
 const ComplaintsPrintPage = lazyPage(() => import('./features/print/ComplaintsPrintPage').then((m) => m.ComplaintsPrintPage));
-const ClockroomPage = lazyPage(() => import('./features/clockroom/ClockroomPage').then((m) => m.ClockroomPage));
 const AnnouncerPage = lazyPage(() => import('./features/clockroom/AnnouncerPage').then((m) => m.AnnouncerPage));
 const TechnicianAdminPage = lazyPage(() => import('./features/technicians/TechnicianAdminPage').then((m) => m.TechnicianAdminPage));
 const DiningPage = lazyPage(() => import('./features/dining/DiningPage').then((m) => m.DiningPage));
 const TechBoardPage = lazyPage(() => import('./features/clockroom/TechBoardPage').then((m) => m.TechBoardPage));
-const PoolPage = lazyPage(() => import('./features/pool/PoolPage').then((m) => m.PoolPage));
-const LeisurePage = lazyPage(() => import('./features/leisure/LeisurePage').then((m) => m.LeisurePage));
-const RoomCenterPage = lazyPage(() => import('./features/room-center/RoomCenterPage').then((m) => m.RoomCenterPage));
 const BookingsPage = lazyPage(() => import('./features/bookings/BookingsPage').then((m) => m.BookingsPage));
 const ParkingLogPage = lazyPage(() => import('./features/membership/ParkingLogCard').then((m) => m.ParkingLogPage));
 const CouponIssuePage = lazyPage(() => import('./features/coupons/CouponIssuePage').then((m) => m.CouponIssuePage));
@@ -72,12 +81,14 @@ const ContractPrintPage = lazyPage(() => import('./features/print/ContractPrintP
 const RefundPrintPage = lazyPage(() => import('./features/print/RefundPrintPage').then((m) => m.RefundPrintPage));
 const CupLabelsPrintPage = lazyPage(() => import('./features/print/CupLabelsPrintPage').then((m) => m.CupLabelsPrintPage));
 const PrebillPrintPage = lazyPage(() => import('./features/print/PrebillPrintPage').then((m) => m.PrebillPrintPage));
+const PrepayPrintPage = lazyPage(() => import('./features/print/PrepayPrintPage').then((m) => m.PrepayPrintPage));
 const SettlementPrintPage = lazyPage(() => import('./features/print/SettlementPrintPage').then((m) => m.SettlementPrintPage));
 const PatrolCodesPrintPage = lazyPage(() => import('./features/patrol/CodesPrintPage').then((m) => m.PatrolCodesPrintPage));
 const ShiftPrintPage = lazyPage(() => import('./features/print/ShiftPrintPage').then((m) => m.ShiftPrintPage));
 // ERP 工作区
 // 供应商在线对账确认（8.0.7 2.6）：供应商打开链接，不用登录
 const ReconPublicPage = lazyPage(() => import('./features/payables/ReconPublicPage').then((m) => m.ReconPublicPage));
+const InvoiceQrPublicPage = lazyPage(() => import('./features/sales-invoices/InvoiceQrPublicPage').then((m) => m.InvoiceQrPublicPage));
 const SupplierPublicPage = lazyPage(() => import('./features/purchasing/SupplierPublicPage').then((m) => m.SupplierPublicPage));
 // 8.2.19：客人扫水吧小票二维码看取餐进度（不登录）
 const PickupPublicPage = lazyPage(() => import('./features/dining/PickupPublicPage').then((m) => m.PickupPublicPage));
@@ -135,6 +146,7 @@ const FlowPage = lazyPage(() => import('./features/purchasing/FlowPage').then((m
 const UrgentDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.UrgentDocFormPage));
 const DirectDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.DirectDocFormPage));
 const LedgerImportPage = lazyPage(() => import('./features/inventory/LedgerImportPage').then((m) => m.LedgerImportPage));
+const MaterialImportPage = lazyPage(() => import('./features/inventory/MaterialImportPage').then((m) => m.MaterialImportPage));
 const PayablesPage = lazyPage(() => import('./features/payables/PayablesPage').then((m) => m.PayablesPage));
 const PaymentFormPage = lazyPage(() => import('./features/payables/PaymentFormPage').then((m) => m.PaymentFormPage));
 const ImportPage = lazyPage(() => import('./features/payables/ImportPage').then((m) => m.ImportPage));
@@ -281,6 +293,58 @@ function Home() {
  * 原来的「客房」页（/rooms）8.1.16 起并进了房态中心（docs/ROOM_CENTER_V8115.md 第 7 节）：带上查询参数跳过去——
  * 房态看板 → 「客房」页签，派对房看板 → 派对房的页签，平面图 → 「视图 → 平面图」；预约到店（booking）、结果待确认（resume）照旧
  */
+/** 跳到别的地址，查询参数与 # 照带（换过去的 /crm/new/* 跳回原地址用） */
+function KeepQueryNavigate({ to }: { to: string }) {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: to, search, hash }} replace />;
+}
+
+/** 发卡台（8.3.36 I10）：?tab=tags 是「柜况」页签（原来独立的柜况页），别的是发牌 */
+function FrontdeskEntry() {
+  const [params] = useSearchParams();
+  const tab = params.get('tab');
+  return tab === LOCKER_TAB ? <LockerDeskPage /> : tab === GROUP_TAB ? <GroupDeskPage /> : <IssueDeskPage />;
+}
+
+/** 原柜况地址跳到发卡台的「柜况」页签：别的查询参数与 # 照带 */
+function LockerTabNavigate() {
+  const { search, hash } = useLocation();
+  const params = new URLSearchParams(search);
+  params.set('tab', LOCKER_TAB);
+  return <Navigate to={{ pathname: FRONTLINE_PATHS.frontdesk, search: `?${params}`, hash }} replace />;
+}
+
+/**
+ * 合并页的两个地址（docs/FRONTLINE_MERGE.md 第 1 节）。8.3.25 起都换过去、旧版都删了（店主 2026-12-03 QM9、QM10）：
+ * 原地址是新版，/crm/new/* 跳回原地址（查询参数照带：站内通知、书签里还有）。
+ */
+function replacedRoutes(key: MergeKey, newPage: ReactNode): RouteObject[] {
+  const p = MERGE_PAGES[key];
+  const at = (path: string) => path.replace(/^\/crm\//, '');
+  return [
+    { path: at(p.orig), element: newPage },
+    { path: at(p.newAt), element: <KeepQueryNavigate to={p.orig} /> },
+  ];
+}
+
+/**
+ * 「原地址-old」（8.3.18–8.3.24 旧版的地址；8.3.25 起旧版都删了，店主 2026-12-03 QM9、QM10）：书签、站内通知里还有，
+ * 去掉 -old 跳回原地址，查询参数与 # 照带。只这一条，不按页登记（frontlinePaths.ts 的 oldAddressTarget）；登录以前就跳，登录后回到原地址
+ */
+function CrmGate() {
+  const { pathname, search, hash } = useLocation();
+  const orig = oldAddressTarget(pathname);
+  return orig ? <Navigate to={{ pathname: orig, search, hash }} replace /> : <AuthGate />;
+}
+
+/**
+ * 餐饮几页、吧台、平板上菜的 /crm/new/*：换进餐饮页签以后跳到那个页签（查询参数照带），没换的照旧画新版。
+ * 换进页签以后新版由餐饮页（DiningPage）在页签下面画。
+ */
+function newAtRoute(key: Exclude<FrontlineKey, MergeKey>, newPage: ReactNode): RouteObject {
+  return { path: FRONTLINE_PAGES[key].newAt.replace(/^\/crm\//, ''), element: isSwitched(key) ? <KeepQueryNavigate to={FRONTLINE_PATHS[key]} /> : newPage };
+}
+
 function RoomsMoved() {
   const { search } = useLocation();
   const next = new URLSearchParams(search);
@@ -338,6 +402,8 @@ const router = createBrowserRouter([
   // 网络与同步（8.1.3 WL12）：不用登录也能打开——断网、登录页出问题时也要看得到
   { path: '/network', element: <NetworkPage /> },
   { path: '/r/:token', element: <ReconPublicPage /> },
+  // 8.3.35 I20：结账单上的开票码（客人扫码，不用登录）
+  { path: '/p/invoice/:token', element: <InvoiceQrPublicPage /> },
   // 8.0.21 供应商门户：报价、订单确认、发货预告（不用登录）
   { path: '/s/:token', element: <SupplierPublicPage /> },
   { path: '/q/:token', element: <PickupPublicPage /> },
@@ -351,6 +417,8 @@ const router = createBrowserRouter([
       { path: 'cup-labels/:orderNo', element: <CupLabelsPrintPage /> },
       // 收银台「打单」（8.1.44）：几张手牌的预结单
       { path: 'prebill/:ids', element: <PrebillPrintPage /> },
+      // 收银台「预付当前消费」的确认单（8.3.28 I05）：明细、这笔预付、客人签字
+      { path: 'prepay/:visitId/:depositId', element: <PrepayPrintPage /> },
       // 客诉台账（8.2.3，A4）
       { path: 'complaints/:from/:to/:status', element: <ComplaintsPrintPage /> },
       { path: 'shift/:id', element: <ShiftPrintPage /> },
@@ -391,66 +459,70 @@ const router = createBrowserRouter([
   { path: '/admin', element: <AuthGate shell="admin" />, children: adminRoutes },
   // ERP 工作区（v0.7.3）：首页、模块设置、营业数据，以及库存、采购、货款、待办（原来的地址不变，门店主导航里不再有）。
   // 页面属于哪个模块按注册表（@shared/erp）里的页面前缀认，模块关着时 ERP 外壳提示没有开启
-  {
-    path: '/erp',
-    element: <AuthGate shell="erp" />,
-    children: [
-      { index: true, element: <ErpHome /> },
-      // 8.0.18：ERP 的规则收成「ERP 设置」；模块设置、营业数据、员工食堂、安保巡场的旧地址跳到新位置（docs/IA_V8017.md 第 3.3 节）
-      { path: 'settings/:tab?', element: <ErpSettingsPage /> },
-      { path: 'modules', element: <ErpModulesMoved /> },
-      { path: 'revenue', element: <Navigate to="/admin/dashboard/revenue" replace /> },
-      { path: 'expenses', element: <ExpensesPage /> },
-      { path: 'expenses/new', element: <ClaimFormPage /> },
-      // 费用预算与进项发票台账（8.0.3）
-      { path: 'expenses/budgets', element: <BudgetsPage /> },
-      { path: 'invoices', element: <InvoicesPage /> },
-      { path: 'sales-invoices', element: <SalesInvoicesPage /> },
-      { path: 'bank', element: <BankPage /> },
-      { path: 'receivables', element: <ReceivablesPage /> },
-      { path: 'assets', element: <AssetsPage /> },
-      // 布草洗涤（8.0.20）
-      { path: 'linen', element: <LinenPage /> },
-      { path: 'petty', element: <PettyPage /> },
-      { path: 'petty/accounts', element: <PettyAccountsPage /> },
-      // 备用金申用（8.1.42 并进备用金，docs/V8142_PETTY.md）；/erp/pool 是 8.1.9–8.1.41 的旧地址，收藏的链接转过来
-      { path: 'petty/uses', element: <PettyUsesPage /> },
-      { path: 'pool', element: <Navigate to="/erp/petty/uses" replace /> },
-      { path: 'requests', element: <RequestsPage /> },
-      // 采购商城（8.1.32，docs/MALL_V8132.md）：选品比价、清单、自主申请、我的需求、需求池、SKU 维护
-      { path: 'shop/*', element: <ShopPage /> },
-      { path: 'dept-stock', element: <DeptStockPage /> },
-      { path: 'dept-stock/new/:type', element: <DeptDocFormPage /> },
-      { path: 'dept-stock/docs/:id/edit', element: <DeptDocFormPage /> },
-      { path: 'requests/new', element: <RequestFormPage mode="new" /> },
-      { path: 'requests/import', element: <RequestSheetImportPage /> },
-      { path: 'requests/:id/edit', element: <RequestFormPage mode="edit" /> },
-      { path: 'ledger', element: <PurchaseLedgerPage /> },
-      { path: 'audit', element: <AuditPage /> },
-      { path: 'legacy', element: <LegacyPage /> },
-      // 合同与法务审查（v0.7.31）
-      { path: 'contracts', element: <ContractsPage /> },
-      { path: 'contracts/new', element: <ContractFormPage mode="new" /> },
-      { path: 'contracts/:id', element: <ContractDetailPage /> },
-      { path: 'contracts/:id/edit', element: <ContractFormPage mode="edit" /> },
-      { path: 'contracts/:id/change', element: <ContractFormPage mode="change" /> },
-      { path: 'contracts/:id/changes/:changeId/edit', element: <ContractFormPage mode="change-edit" /> },
-      // 付款流（v0.7.32）
-      { path: 'payments', element: <PaymentsPage /> },
-      { path: 'payments/requests/new', element: <PaymentRequestFormPage /> },
-      { path: 'payments/requests/:id', element: <PaymentRequestPage /> },
-      // 员工食堂 · 柚子饭堂（docs/CANTEEN.md）
-      { path: 'canteen', element: <Navigate to="/admin/canteen" replace /> },
-      { path: 'patrol', element: <Navigate to="/admin/patrol" replace /> },
-      { path: '*', element: <Navigate to="/erp" replace /> },
-    ],
-  },
+  // 8.3.7（店主 2026-12-02）：ERP 的页面挂在同一个外壳下（一个不带地址的父路由），换页时左边的侧栏不重新挂载、只换右边的内容区；
+  // 归 ERP 的四个后台分区（/admin/stores、/admin/integrations、/admin/opening、/admin/audit）也在这一组里
   {
     element: <AuthGate shell="erp" />,
     children: [
+      {
+        path: '/erp',
+        children: [
+          { index: true, element: <ErpHome /> },
+          // 8.0.18：ERP 的规则收成「ERP 设置」；模块设置、营业数据、员工食堂、安保巡场的旧地址跳到新位置（docs/IA_V8017.md 第 3.3 节）
+          { path: 'settings/:tab?', element: <ErpSettingsPage /> },
+          { path: 'modules', element: <ErpModulesMoved /> },
+          { path: 'revenue', element: <Navigate to="/admin/dashboard/revenue" replace /> },
+          { path: 'expenses', element: <ExpensesPage /> },
+          { path: 'expenses/new', element: <ClaimFormPage /> },
+          // 费用预算与进项发票台账（8.0.3）
+          { path: 'expenses/budgets', element: <BudgetsPage /> },
+          { path: 'invoices', element: <InvoicesPage /> },
+          { path: 'sales-invoices', element: <SalesInvoicesPage /> },
+          { path: 'bank', element: <BankPage /> },
+          { path: 'receivables', element: <ReceivablesPage /> },
+          { path: 'assets', element: <AssetsPage /> },
+          // 布草洗涤（8.0.20）
+          { path: 'linen', element: <LinenPage /> },
+          { path: 'petty', element: <PettyPage /> },
+          { path: 'petty/accounts', element: <PettyAccountsPage /> },
+          // 备用金申用（8.1.42 并进备用金，docs/V8142_PETTY.md）；/erp/pool 是 8.1.9–8.1.41 的旧地址，收藏的链接转过来
+          { path: 'petty/uses', element: <PettyUsesPage /> },
+          { path: 'pool', element: <Navigate to="/erp/petty/uses" replace /> },
+          { path: 'requests', element: <RequestsPage /> },
+          // 采购商城（8.1.32，docs/MALL_V8132.md）：选品比价、清单、自主申请、我的需求、需求池、SKU 维护
+          { path: 'shop/*', element: <ShopPage /> },
+          { path: 'dept-stock', element: <DeptStockPage /> },
+          { path: 'dept-stock/new/:type', element: <DeptDocFormPage /> },
+          { path: 'dept-stock/docs/:id/edit', element: <DeptDocFormPage /> },
+          { path: 'requests/new', element: <RequestFormPage mode="new" /> },
+          { path: 'requests/import', element: <RequestSheetImportPage /> },
+          { path: 'requests/:id/edit', element: <RequestFormPage mode="edit" /> },
+          { path: 'ledger', element: <PurchaseLedgerPage /> },
+          { path: 'audit', element: <AuditPage /> },
+          { path: 'legacy', element: <LegacyPage /> },
+          // 合同与法务审查（v0.7.31）
+          { path: 'contracts', element: <ContractsPage /> },
+          { path: 'contracts/new', element: <ContractFormPage mode="new" /> },
+          { path: 'contracts/:id', element: <ContractDetailPage /> },
+          { path: 'contracts/:id/edit', element: <ContractFormPage mode="edit" /> },
+          { path: 'contracts/:id/change', element: <ContractFormPage mode="change" /> },
+          { path: 'contracts/:id/changes/:changeId/edit', element: <ContractFormPage mode="change-edit" /> },
+          // 付款流（v0.7.32）
+          { path: 'payments', element: <PaymentsPage /> },
+          { path: 'payments/requests/new', element: <PaymentRequestFormPage /> },
+          { path: 'payments/requests/:id', element: <PaymentRequestPage /> },
+          // 员工食堂 · 柚子饭堂（docs/CANTEEN.md）
+          { path: 'canteen', element: <Navigate to="/admin/canteen" replace /> },
+          { path: 'patrol', element: <Navigate to="/admin/patrol" replace /> },
+          { path: '*', element: <Navigate to="/erp" replace /> },
+        ],
+      },
+      ...erpBoardAdminRoutes,
       // 库管入库与台账导入（8.1.9）
       { path: 'inventory/direct/new', element: <DirectDocFormPage /> },
       { path: 'inventory/direct/import', element: <LedgerImportPage /> },
+      // 物料批量导入（8.3.14 FR-04）
+      { path: 'inventory/materials/import', element: <MaterialImportPage /> },
       { path: 'inventory/direct/:id/edit', element: <DirectDocFormPage /> },
       { path: 'inventory/new/:type', element: <DocFormPage /> },
       { path: 'inventory/docs/:id/edit', element: <DocFormPage /> },
@@ -484,36 +556,48 @@ const router = createBrowserRouter([
   },
   {
     path: '/crm',
-    element: <AuthGate />,
+    element: <CrmGate />,
     children: [
       { index: true, element: <Home /> },
       // 8.1.15：原「前台」拆成发卡台（/frontdesk，地址沿用）与收银台（/cashier）；两个台共用一个补录纸质单的状态
       {
         element: <DeskLayout />,
         children: [
-          { path: 'frontdesk', element: <FrontdeskPage /> },
-          { path: 'cashier', element: <CashierPage /> },
-          // 前端线 8.3.0：新版三页的新地址（旧版的地址与页面不动；店主说「换」以后由主线换到原地址）
-          { path: 'new/frontdesk', element: <IssueDeskPage /> },
-          { path: 'new/cashier', element: <CashierDeskPage /> },
-          { path: 'new/order', element: <OrderDeskPage /> },
+          // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.21 换到原地址，8.3.23 旧版删了
+          ...replacedRoutes('frontdesk', <FrontdeskEntry />),
+          ...replacedRoutes('cashier', <CashierDeskPage />),
         ],
       },
-      // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态，只看；接了柜锁控制器的能远程开柜
-      { path: 'lockers', element: <LockersPage /> },
+      // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态，只看；接了柜锁控制器的能远程开柜。
+      // 8.3.36（I10）起并进发卡台的「柜况」页签（/crm/frontdesk?tab=tags）：原地址与 /crm/new/lockers 跳过去，查询参数与 # 照带
+      { path: 'lockers', element: <LockerTabNavigate /> },
+      { path: 'new/lockers', element: <LockerTabNavigate /> },
       // 客诉台账（8.2.3，docs/V8223_FRONTDESK.md 第 3 条）
-      { path: 'complaints', element: <ComplaintsPage /> },
+      ...replacedRoutes('complaints', <ComplaintDeskPage />),
       // 收银申请（8.2.30，docs/V8230_CASHIER.md 第 2 节）：没权限的收银员申请退款、反结账，值班经理批准或驳回
       { path: 'cashier-requests', element: <CashierRequestsPage /> },
-      { path: 'clockroom', element: <ClockroomPage /> },
+      // 团队预订（8.3.38 I09）：管家套餐与团队预订；按预订发牌在发卡台的「团队」页签（/crm/frontdesk?tab=groups）
+      { path: 'group-bookings', element: <GroupBookingsPage /> },
+      // 前端线第二波：钟房、房态的新版（两页一起换；8.3.23 换到原地址、旧版删了，QM9、QM10）
+      ...replacedRoutes('clockroom', <ClockDeskPage />),
+      ...replacedRoutes('rooms', <RoomDeskPage />),
+      // 前端线第三波第 1 组：休闲娱乐、沽清的新版（8.3.23 旧版删了）
+      ...replacedRoutes('leisure', <LeisureDeskPage />),
+      newAtRoute('soldout', <SoldoutDeskPage />),
+      newAtRoute('mealgate', <MealGateDeskPage />),
+      newAtRoute('tablet', <TabletDeskPage />),
+      ...replacedRoutes('pool', <PoolDeskPage />),
+      { path: 'new/screens', element: <ScreenDeskPage /> },
+      newAtRoute('bar', <BarDeskPage />),
+      // 8.3.24 点单、厨房出品，8.3.25 桌台换进餐饮的原页签、旧版删了（QM9、QM10）：/crm/new/* 跳到页签上（查询参数照带），新版由餐饮页画
+      { path: 'new/order', element: <KeepQueryNavigate to={FRONTLINE_PATHS.order} /> },
+      { path: 'new/kitchen', element: <KeepQueryNavigate to={FRONTLINE_PATHS.kitchen} /> },
+      { path: 'new/tables', element: <KeepQueryNavigate to={FRONTLINE_PATHS.tables} /> },
       // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了
       { path: 'announcer', element: <AnnouncerPage /> },
       { path: 'tech-board', element: <TechBoardPage /> },
       { path: 'clockroom/announcer', element: <Navigate to="/crm/announcer?moved=1" replace /> },
       { path: 'dining/:tab?', element: <DiningPage /> },
-      { path: 'room-center', element: <RoomCenterPage /> },
-      { path: 'leisure', element: <LeisurePage /> },
-      { path: 'pool', element: <PoolPage /> },
       { path: 'rooms', element: <RoomsMoved /> },
       { path: 'bookings', element: <BookingsPage /> },
       // 发券（8.0.19，IA4）：批量发券、无记名券从后台「券」挪到门店，会员工作台右上角进

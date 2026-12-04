@@ -83,9 +83,13 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
   const discountDiff = await db<{ checkoutNo: string }[]>`
     SELECT c.checkout_no FROM checkout_payments p JOIN checkouts c ON c.id = p.checkout_id
     LEFT JOIN auth_grants g ON g.id = p.grant_id
+    -- 8.3.30 结账前记好的整单调整：授权在记调整时核销（用途记成那一条的操作编号、申请人是记的人），调整记上了这张结账单
+    LEFT JOIN visit_bill_adjustments a ON a.grant_id = p.grant_id AND a.checkout_id = c.id AND a.status = 'applied'
     WHERE p.method = 'discount'
-      AND (g.id IS NULL OR g.purpose <> 'checkout_discount' OR g.used_ref IS DISTINCT FROM 'checkout:' || c.client_key
-           OR g.approved_by <> p.approved_by OR g.requested_by <> c.operator_id OR (g.scope->>'amount')::bigint <> p.amount
+      AND (g.id IS NULL OR g.purpose <> 'checkout_discount'
+           OR g.used_ref IS DISTINCT FROM (CASE WHEN a.id IS NULL THEN 'checkout:' || c.client_key ELSE 'adjustment:' || a.client_key END)
+           OR g.approved_by <> p.approved_by OR g.requested_by <> coalesce(a.operator_id, c.operator_id) OR (g.scope->>'amount')::bigint <> p.amount
+           OR (a.id IS NOT NULL AND a.amount_cents <> p.amount)
            OR char_length(btrim(p.ref)) < 2)`;
   const [discounts] = await db<{ n: number; amount: number }[]>`
     SELECT count(*)::int AS n, coalesce(sum(amount), 0) AS amount FROM checkout_payments WHERE method = 'discount'`;
@@ -135,17 +139,23 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
     LIMIT 5`;
 
   // ⑪ 餐饮（S5）：每张出品单对应同一位客人（或同一桌）的一条餐饮明细（菜品、份数一致），明细作废的出品单已退、没作废的没退；
-  //    每条餐饮明细都有出品单（钱只在明细里，出品单只记出品状态）
+  //    每条餐饮明细都有出品单（钱只在明细里，出品单只记出品状态）；例外：退菜时选「赠送」的（菜照出）、餐厅入口的餐费、结账自动记的几行
   const kitchenDiff = await db<{ ref: string }[]>`
     SELECT k.order_no AS ref FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
     LEFT JOIN visits v ON v.id = k.visit_id LEFT JOIN table_sessions ts ON ts.id = k.table_session_id
     WHERE l.bill_id IS DISTINCT FROM coalesce(v.bill_id, ts.bill_id) OR l.source <> 'dining' OR l.item_id IS DISTINCT FROM k.item_id
-       OR l.quantity <> k.quantity OR (l.status = 'voided') <> (k.status = 'cancelled')
+       OR l.quantity <> k.quantity
+       OR ((l.status = 'voided') <> (k.status = 'cancelled')
+           -- 退菜时选「赠送」（8.1.39）：这一行不收钱、菜照出，出品单不退；赠送只记在退菜的审计里（与餐饮台账认赠送同一个依据）
+           AND NOT (l.status = 'voided' AND EXISTS (
+             SELECT 1 FROM audit_logs a WHERE a.action IN ('frontdesk_void', 'table_void') AND a.detail ->> 'lineId' = l.id::text AND a.detail ->> 'gift' = 'true')))
     UNION ALL
     SELECT '明细 ' || l.id FROM bill_lines l
     WHERE l.source = 'dining' AND NOT EXISTS (SELECT 1 FROM kitchen_items k WHERE k.bill_line_id = l.id)
       -- 餐厅入口登记的餐费（8.2.8）不进厨房
       AND NOT EXISTS (SELECT 1 FROM meal_entries e WHERE e.line_id = l.id)
+      -- 结账时自动记的服务费、低消补足、房费（charge_kind，8.1.39、8.2.4）不是菜，不进厨房
+      AND l.charge_kind IS NULL
     LIMIT 5`;
   const [kitchen] = await db<{ n: number; open: number }[]>`
     SELECT count(*)::int AS n, count(*) FILTER (WHERE status IN ('queued', 'cooking', 'done'))::int AS open FROM kitchen_items`;

@@ -28,6 +28,7 @@ import { todayIn } from '../lib/dates';
 import { dateSchema, idParam, parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
 import { readFile, storePdf } from './inventory/files';
+import { systemStaffId } from './system-staff';
 
 const yuan = (cents: number) => `¥${Math.trunc(cents / 100)}.${String(Math.abs(cents) % 100).padStart(2, '0')}`;
 
@@ -103,6 +104,12 @@ async function loadSource(db: Db, type: InvoiceSourceType, id: number, lock: boo
   return { no: a.no, date: a.date, voided: a.voided, invoiceableCents: a.voided ? 0 : Number(a.amount), basis: [`回款 ${yuan(Number(a.amount))}`], partyName: a.accountName };
 }
 
+/** 结账单此刻能开多少（打印开票码、客人扫码页用；与申请同一个口径：现金类实收 − 已完成的退款，反结账的为 0） */
+export async function checkoutInvoiceable(db: Db, checkoutId: number): Promise<{ invoiceableCents: number; voided: boolean }> {
+  const s = await loadSource(db, 'checkout', checkoutId, false);
+  return { invoiceableCents: s.invoiceableCents, voided: s.voided };
+}
+
 // ───────────────────────── 读 ─────────────────────────
 
 interface Raw extends Omit<SalesInvoice, 'id' | 'sourceId' | 'amountCents' | 'hasFile' | 'sourceVoided'> {
@@ -132,7 +139,7 @@ const SOURCE_REDUCED = (db: Db) => db`
 const COLUMNS = (db: Db) => db`
   i.id, i.request_no, i.source_type, i.source_id, i.source_no, i.amount_cents::text AS amount_cents, i.title_type, i.title, i.tax_no, i.email, i.phone,
   i.invoice_kind, i.note, i.status, i.invoice_no, i.invoice_date::text AS invoice_date, i.file_id, i.issued_via, i.provider_ref, i.reject_reason, i.void_reason,
-  i.version, rq.display_name AS requested_by_name, i.requested_at, hd.display_name AS handled_by_name, i.handled_at, vd.display_name AS voided_by_name, i.voided_at,
+  i.version, i.requested_via, rq.display_name AS requested_by_name, i.requested_at, hd.display_name AS handled_by_name, i.handled_at, vd.display_name AS voided_by_name, i.voided_at,
   ${SOURCE_VOIDED(db)} AS source_voided, ${SOURCE_REDUCED(db)} AS source_reduced`;
 const FROM = (db: Db) => db`
   invoice_requests i JOIN staff rq ON rq.id = i.requested_by LEFT JOIN staff hd ON hd.id = i.handled_by LEFT JOIN staff vd ON vd.id = i.voided_by`;
@@ -227,8 +234,24 @@ const RequestInput = z
   .refine((v) => v.titleType === 'company' || v.invoiceKind === 'normal', { message: '个人抬头只能开普通发票', path: ['invoiceKind'] })
   .refine((v) => v.invoiceKind === 'normal' || v.taxNo !== '', { message: '专票要填税号', path: ['taxNo'] });
 
+/** 客人扫码申请：开好的发票只能发邮箱（客人不来前台取），邮箱必填 */
+const QrRequestInput = RequestInput.refine((v) => v.email !== '', { message: '请填写接收发票的邮箱', path: ['email'] });
+
+type RequestInputValue = z.infer<typeof RequestInput>;
+/** 谁申请的：前台、财务（经办人是自己）；客人扫结账单上的开票码（8.3.35 I20：经办人记系统账号） */
+type Requester = { via: 'staff'; staffId: number; ip?: string } | { via: 'qr'; ip?: string };
+
 export async function requestInvoice(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ request: SalesInvoice; replayed: boolean }> {
-  const input = parse(RequestInput, raw);
+  return createRequest(deps, parse(RequestInput, raw), { via: 'staff', staffId: ctx.actor.id, ip: ctx.ip });
+}
+
+/** 客人扫开票码申请（8.3.35 I20）：来源固定是这张结账单，其余的核对与前台申请完全一样 */
+export async function requestInvoiceByQr(deps: Deps, checkoutId: number, raw: unknown, ip?: string): Promise<{ request: SalesInvoice; replayed: boolean }> {
+  const body = typeof raw === 'object' && raw !== null ? raw : {};
+  return createRequest(deps, parse(QrRequestInput, { ...body, sourceType: 'checkout', sourceId: checkoutId }), { via: 'qr', ip });
+}
+
+async function createRequest(deps: Deps, input: RequestInputValue, by: Requester): Promise<{ request: SalesInvoice; replayed: boolean }> {
   const requestHash = hashRequest({ ...input, clientKey: undefined });
   const find = async (db: Db) => {
     const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM invoice_requests WHERE client_key = ${input.clientKey}`;
@@ -253,11 +276,12 @@ export async function requestInvoice(deps: Deps, raw: unknown, ctx: OpContext): 
       if (active) throw conflict('INVOICE_REQUEST_EXISTS', `这一笔已经有开票申请 ${active.requestNo}（同一笔只能开一次；要重开先作废原来那张）`);
       const today = todayIn(deps.config.timezone);
       const requestNo = await nextDocNo(tx, 'invoice_request', 'KP', today);
+      const staffId = by.via === 'staff' ? by.staffId : await systemStaffId(tx);
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO invoice_requests (request_no, source_type, source_id, source_no, amount_cents, title_type, title, tax_no, email, phone,
-                                      invoice_kind, note, client_key, request_hash, requested_by, entity_id)
+                                      invoice_kind, note, client_key, request_hash, requested_by, requested_via, entity_id)
         VALUES (${requestNo}, ${input.sourceType}, ${input.sourceId}, ${src.no}, ${input.amountCents}, ${input.titleType}, ${input.title}, ${input.taxNo},
-                ${input.email}, ${input.phone}, ${input.invoiceKind}, ${input.note}, ${input.clientKey}, ${requestHash}, ${ctx.actor.id},
+                ${input.email}, ${input.phone}, ${input.invoiceKind}, ${input.note}, ${input.clientKey}, ${requestHash}, ${staffId}, ${by.via},
                 -- 销售方（8.0.22）：结账、充值发生在哪家店就是那家店的主体；回款是当前门店的主体
                 coalesce((SELECT entity_id FROM stores WHERE id = ${
                   input.sourceType === 'checkout'
@@ -268,12 +292,12 @@ export async function requestInvoice(deps: Deps, raw: unknown, ctx: OpContext): 
                 }), yuzu_entity()))
         RETURNING id`;
       await writeAudit(tx, {
-        staffId: ctx.actor.id,
+        staffId,
         action: 'invoice_request',
         targetType: 'invoice_request',
         targetId: row!.id,
-        detail: { op: 'request', requestNo, source: `${INVOICE_SOURCE_LABELS[input.sourceType]} ${src.no}`, amountCents: input.amountCents, title: input.title },
-        ip: ctx.ip,
+        detail: { op: 'request', requestNo, source: `${INVOICE_SOURCE_LABELS[input.sourceType]} ${src.no}`, amountCents: input.amountCents, title: input.title, via: by.via },
+        ip: by.ip,
       });
       return { id: Number(row!.id), replayed: false };
     });

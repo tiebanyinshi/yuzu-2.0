@@ -39,7 +39,9 @@ export function StockTab() {
   const warehouseId = Number(params.get('wh')) || CENTRAL_WAREHOUSE_ID;
   const dept = warehouseId !== CENTRAL_WAREHOUSE_ID;
   const [q, setQ] = useState('');
-  const [filter, setFilter] = useState<string>('all');
+  // 库存筛选（8.3.12 FR-03）：全部 → 现有（结存 > 0）→ 数量为 0，另有低库存、未建期初；分类单独选，与它们叠加，再叠关键字
+  const [filter, setFilter] = useState<'all' | 'has' | 'zero' | 'low' | 'empty'>('all');
+  const [category, setCategory] = useState<string | null>(null);
   const materials = useMaterials();
   const overview = useOverview();
   const warehouses = useWarehouses();
@@ -62,13 +64,16 @@ export function StockTab() {
   const list = useMemo(() => {
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return tracked.filter((m) => {
+      if (filter === 'has' && !(m.stockMilli > 0)) return false;
+      if (filter === 'zero' && m.stockMilli !== 0) return false;
       if (filter === 'low' && !m.isLow) return false;
       if (filter === 'empty' && m.hasMoves) return false;
-      if (filter.startsWith('c:') && (m.category || '未分类') !== filter.slice(2)) return false;
-      const text = `${m.code} ${m.name} ${m.specification} ${m.category}`.toLowerCase();
+      if (category !== null && (m.category || '未分类') !== category) return false;
+      const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase();
       return words.every((w) => text.includes(w));
     });
-  }, [tracked, q, filter]);
+  }, [tracked, q, filter, category]);
+  const inCategory = category === null ? tracked : tracked.filter((m) => (m.category || '未分类') === category);
   const noOpening = tracked.filter((m) => !m.hasMoves).length;
 
   const select = (id: number | null) => {
@@ -216,21 +221,28 @@ export function StockTab() {
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="编码 / 名称 / 规格"
+              placeholder="编码 / 条形码 / 名称 / 规格 / 库位"
               aria-label="搜索物料"
               className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
             />
           </div>
           {!dept && (
             <>
-              <FilterChip active={filter === 'all'} onClick={() => setFilter('all')}>
-                全部 {tracked.length}
+              <FilterChip active={filter === 'all'} onClick={() => setFilter('all')} testId="stock-filter-all">
+                全部 {inCategory.length}
               </FilterChip>
-              <FilterChip active={filter === 'low'} onClick={() => setFilter('low')} tone="clay">
-                低库存 {tracked.filter((m) => m.isLow).length}
+              <FilterChip active={filter === 'has'} onClick={() => setFilter('has')} testId="stock-filter-has">
+                现有 {inCategory.filter((m) => m.stockMilli > 0).length}
               </FilterChip>
+              <FilterChip active={filter === 'zero'} onClick={() => setFilter('zero')} testId="stock-filter-zero">
+                数量为0 {inCategory.filter((m) => m.stockMilli === 0).length}
+              </FilterChip>
+              <FilterChip active={filter === 'low'} onClick={() => setFilter('low')} tone="clay" testId="stock-filter-low">
+                低库存 {inCategory.filter((m) => m.isLow).length}
+              </FilterChip>
+              <span className="mx-1 h-5 w-px bg-line" aria-hidden />
               {categories.map((c) => (
-                <FilterChip key={c} active={filter === `c:${c}`} onClick={() => setFilter(`c:${c}`)}>
+                <FilterChip key={c} active={category === c} onClick={() => setCategory(category === c ? null : c)} testId={`stock-category-${c}`}>
                   {c}
                 </FilterChip>
               ))}
@@ -323,11 +335,12 @@ function Tile({ label, value, sub, tone, onClick }: { label: string; value: numb
   );
 }
 
-function FilterChip({ active, onClick, children, tone }: { active: boolean; onClick: () => void; children: ReactNode; tone?: 'clay' }) {
+function FilterChip({ active, onClick, children, tone, testId }: { active: boolean; onClick: () => void; children: ReactNode; tone?: 'clay'; testId?: string }) {
   return (
     <button
       type="button"
       aria-pressed={active}
+      data-testid={testId}
       onClick={onClick}
       className={cn(
         'tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold whitespace-nowrap transition-colors',
@@ -448,7 +461,21 @@ function MaterialDetail({ id, warehouseId: initialWarehouse, onClose, closable }
             </p>
             <h2 className="text-[18px] leading-snug font-bold">{m.name}</h2>
             <p className="text-[12.5px] text-ink-3">{m.specification || '未填写规格'}</p>
+            {/* 物品档案（8.3.12 FR-05、FR-06）：条形码、库位 */}
+            <p className="mt-0.5 flex flex-wrap gap-x-3 text-[12.5px] text-ink-3" data-testid="stock-card-meta">
+              <span>库位 {m.location || '未填写'}</span>
+              <span className="num">条形码 {m.barcode ?? '未填写'}</span>
+            </p>
           </div>
+          {m.coverImageId !== null && (
+            <img
+              src={`/api/inventory/material-images/${m.coverImageId}`}
+              alt={m.name}
+              loading="lazy"
+              className="size-16 shrink-0 rounded-md border border-line object-cover"
+              data-testid="stock-card-image"
+            />
+          )}
           {closable && (
             <IconButton label="关闭" onClick={onClose} className="-mt-1 -mr-2">
               <X className="size-[18px]" />
@@ -496,6 +523,24 @@ function MaterialDetail({ id, warehouseId: initialWarehouse, onClose, closable }
             )}
           </div>
         </div>
+        {central && card.data.expiryLots.length > 0 && (
+          <div className="mt-2 rounded-lg border border-line px-3 py-2 text-[12.5px]" data-testid="stock-card-expiry">
+            <p className="font-semibold text-ink-2">剩下的批次与有效期（先进先出推算）</p>
+            <ul className="mt-1 space-y-0.5">
+              {card.data.expiryLots.slice(0, 5).map((l) => (
+                <li key={`${l.docId}-${l.expiresOn}`} className={cn('num flex flex-wrap gap-x-3', l.daysLeft < 0 ? 'text-clay' : 'text-ink-3')}>
+                  <span>有效期至 {l.expiresOn}</span>
+                  <span>{l.daysLeft < 0 ? `已过期 ${-l.daysLeft} 天` : `还剩 ${l.daysLeft} 天`}</span>
+                  <Qty milli={l.remainingMilli} unit={m.inventoryUnit} />
+                  <span>
+                    {l.docNo}
+                    {l.batchNo ? ` · 批号 ${l.batchNo}` : ''}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {central && m.isLow && (
           <p className="mt-2 flex items-center gap-1.5 text-[12.5px] font-semibold text-clay">
             <TriangleAlert className="size-4" />

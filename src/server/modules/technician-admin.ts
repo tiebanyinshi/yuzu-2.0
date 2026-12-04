@@ -84,7 +84,7 @@ const loadShifts = (db: Db) =>
   db<TechShift[]>`
     SELECT id, name, start_minute, end_minute, sort_order, active FROM technician_shifts WHERE store_id = ${currentStoreId()} ORDER BY active DESC, sort_order, start_minute, id`;
 
-async function adminView(db: Db, deps: Deps, canManage: boolean): Promise<TechnicianAdminView> {
+async function adminView(db: Db, deps: Deps, canManage: boolean, canPhone = false): Promise<TechnicianAdminView> {
   const today = await todayOf(db, deps);
   const names = await groupNames(db);
   const schedule = await scheduleOn(db, today);
@@ -92,10 +92,18 @@ async function adminView(db: Db, deps: Deps, canManage: boolean): Promise<Techni
   const photos = await db<{ id: number; photoId: number | null; photoVersion: number }[]>`
     SELECT id, photo_id, photo_version FROM technicians WHERE store_id = ${currentStoreId()} AND (photo_id IS NOT NULL OR photo_version > 0)`;
   const photoOf = new Map(photos.map((p) => [Number(p.id), p]));
-  // 8.2.2：手机号只给打码的，而且只给能改名册的
-  const phones = canManage
-    ? new Map((await db<{ id: number; phone: string }[]>`SELECT id, phone FROM technicians WHERE store_id = ${currentStoreId()} AND phone <> ''`).map((p) => [Number(p.id), maskPhone(p.phone)]))
-    : new Map<number, string>();
+  // 8.2.2：手机号只给打码的，而且只给能改名册的；技师 12.02 起有「看技师电话」的也给（完整的逐个取，记审计）
+  const phones =
+    canManage || canPhone
+      ? new Map((await db<{ id: number; phone: string }[]>`SELECT id, phone FROM technicians WHERE store_id = ${currentStoreId()} AND phone <> ''`).map((p) => [Number(p.id), maskPhone(p.phone)]))
+      : new Map<number, string>();
+  // 技师 12.02：绑定的员工账号
+  const linked = new Map(
+    (
+      await db<{ id: number; staffId: number; displayName: string }[]>`
+      SELECT t.id, t.staff_id, s.display_name FROM technicians t JOIN staff s ON s.id = t.staff_id WHERE t.store_id = ${currentStoreId()}`
+    ).map((r) => [Number(r.id), { id: Number(r.staffId), displayName: r.displayName }]),
+  );
   const technicians: RosterTechnician[] = [...(await loadTechnicians(db)).values()].map((t) => {
     const leave = leaves.get(t.id);
     return {
@@ -107,6 +115,7 @@ async function adminView(db: Db, deps: Deps, canManage: boolean): Promise<Techni
       restToday: schedule.get(t.id)?.rest ?? false,
       leaveToday: leave ? { id: leave.id, fromDate: leave.fromDate, toDate: leave.toDate, leaveType: leave.leaveType } : null,
       phoneMasked: phones.get(t.id) ?? '',
+      staff: linked.get(t.id) ?? null,
     };
   });
   const categories = await db<{ category: string }[]>`
@@ -115,6 +124,7 @@ async function adminView(db: Db, deps: Deps, canManage: boolean): Promise<Techni
   return {
     businessDate: today,
     canManage,
+    canPhone,
     kinds: await loadTechnicianKinds(db),
     categories: categories.map((c) => c.category),
     technicians,
@@ -559,7 +569,7 @@ function decideLeave(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
     if (l.status !== 'pending') throw conflict('LEAVE_DECIDED', `这张休假单${LEAVE_STATUS_LABELS[l.status]}了，请刷新`);
     if (d.action === 'approve') {
       if (l.toDate < today) throw unprocessable('LEAVE_PAST', `休假的日子（${leaveRangeText(l)}）已经过了，不能再批准；请驳回`);
-      if (l.fromDate <= today) await syncLeaveToday(tx, deps, t, 'on', l.id, ctx, at);
+      if (l.fromDate <= today) await syncLeaveToday(tx, today, t, 'on', l.id, ctx.actor.id, at);
     }
     await tx`UPDATE technician_leaves SET status = ${target}, decided_by = ${ctx.actor.id}, decided_at = ${at}, decision_note = ${d.note} WHERE id = ${l.id}`;
     await auditLeave(tx, ctx, l.id, d.action, `${d.action === 'approve' ? '批准' : '驳回'} ${t.label}的${LEAVE_TYPE_LABELS[l.leaveType]} ${leaveRangeText(l)}${d.note ? `：${d.note}` : ''}`);
@@ -581,7 +591,7 @@ function cancelLeave(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
       if (!can(ctx.actor, 'technician.manage')) throw forbidden('已批准的休假要有「维护技师名册」权限的人来销假');
       if (reason.length < 2) throw badRequest('销假请写原因（至少 2 个字）');
       if (l.toDate < today) throw unprocessable('LEAVE_PAST', `这张休假单（${leaveRangeText(l)}）已经休完，不能再销假`);
-      if (l.fromDate <= today) await syncLeaveToday(tx, deps, t, 'off', l.id, ctx, at);
+      if (l.fromDate <= today) await syncLeaveToday(tx, today, t, 'off', l.id, ctx.actor.id, at);
     }
     await tx`UPDATE technician_leaves SET status = 'cancelled', cancelled_by = ${ctx.actor.id}, cancelled_at = ${at}, cancel_reason = ${reason} WHERE id = ${l.id}`;
     await auditLeave(
@@ -604,9 +614,24 @@ export function registerTechnicianAdminRoutes(app: FastifyInstance, deps: Deps) 
   // 看：维护技师名册的、钟房的岗位都能看；改名册、组别、班次、排班与审批休假要「维护技师名册」；申请、撤回休假钟房的岗位就能做
   const read = { preHandler: guardAny('technician.manage', 'technician.dispatch') };
   const manage = { preHandler: guard('technician.manage') };
-  const view = (req: { actor: OpContext['actor'] }) => adminView(sql, deps, can(req.actor, 'technician.manage'));
+  const view = (req: { actor: OpContext['actor'] }) => adminView(sql, deps, can(req.actor, 'technician.manage'), can(req.actor, 'technician.phone'));
 
   app.get('/api/technician-admin', read, async (req) => view(req));
+  // 技师 12.02：看完整手机号（门店管理者出了问题直接联系技师，未当班的也查得到）；每次查看记一条审计
+  app.get('/api/technician-admin/technicians/:id/phone', { preHandler: guard('technician.phone') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const [t] = await sql<{ techNo: string; name: string; phone: string }[]>`SELECT tech_no, name, phone FROM technicians WHERE id = ${id} AND store_id = ${currentStoreId()}`;
+    if (!t) throw notFound('技师不存在');
+    await writeAudit(sql, {
+      staffId: req.actor.id,
+      action: 'technician_phone_viewed',
+      targetType: 'technician',
+      targetId: String(id),
+      detail: { summary: `看 ${t.techNo} 号 ${t.name}的手机号` },
+      ip: req.ip,
+    });
+    return { phone: t.phone };
+  });
 
   app.put('/api/technician-admin/kinds', manage, async (req) => {
     await saveRuleSetting(sql, 'technician_kinds', loadTechnicianKinds, () => parse(KindsInput, req.body).kinds, ctxOf(req));

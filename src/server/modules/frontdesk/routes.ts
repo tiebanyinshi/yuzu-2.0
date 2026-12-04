@@ -6,7 +6,9 @@ import { can } from '@shared/permissions';
 import { guard, guardAny } from '../../auth/guard';
 import { MAX_OVERTIME_HOURLY_CENTS, VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import { readSnapshot, type Tx } from '../../db';
-import { BUY_CODE_PATTERN, MAX_BUY_CODES, type BuyCode } from '@shared/frontdesk';
+import { BUY_CODE_PATTERN, CABINET_PARITIES, MAX_BATCH_VISITS, MAX_BUY_CODES, type BuyCode } from '@shared/frontdesk';
+import { INVOICE_QR_BASE_URL, INVOICE_QR_BASE_URL_MAX } from '@shared/sales-invoices';
+import { getVisitsBatch } from './visits-batch';
 import { HKD_RATE_MAX_PPM, HKD_RATE_MIN_PPM } from '@shared/cashier-v8230';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
 import { PRICE_TIERS } from '@shared/catalog';
@@ -19,6 +21,12 @@ import { moveLines, postCharges, voidLine, type PostInputData } from './bills';
 import { discountLine, revokeLineDiscount } from './line-discounts';
 import { collectDeposit, refundDeposit } from './tag-deposits';
 import { awayLockVisit, awayUnlockVisit } from './away-lock';
+import { lockBills, unlockBills } from './bill-lock';
+import { createAdjustment, revokeAdjustment } from './bill-adjustments';
+import { downgradeTicket, revokeTicketDowngrade } from './ticket-downgrade';
+import { holdGroupBuy, removeGroupBuyHold } from './group-buy-holds';
+import { discountTicket, revokeTicketDiscount } from './ticket-line-discount';
+import { prepayQuote } from './prepay';
 import { resolveReadableDate } from '../ledger';
 import { currentStoreId } from '../../lib/store-context';
 import { refundShiftOptions } from '../shifts';
@@ -48,6 +56,8 @@ import { registerIncidentRoutes } from './incidents';
 import { registerRiskRoutes } from './risk';
 import { registerGuestRoutes } from './guest';
 import { registerRemarkRoutes } from './remarks';
+import { registerGroupRoutes } from './group-reception';
+import { registerTeamLeaveRoutes } from './team-leave';
 import { bindVisitMember, lookupCashierMembers, MemberLookupQuery } from './cashier-member';
 import { memberLockerGrades } from './vip';
 import {
@@ -102,6 +112,12 @@ const RulesInput = z.object({
     .int('金额必须是整数（分）')
     .min(0, '金额不能为负')
     .max(MAX_TAG_DEPOSIT, `押金最多 ¥${MAX_TAG_DEPOSIT / 100}`),
+  // 8.3.28 I05：一笔押金 / 预付最多多少（分），不超过硬上限
+  tagDepositMaxCents: z
+    .number('金额必须是整数（分）')
+    .int('金额必须是整数（分）')
+    .min(100, '上限至少 ¥1')
+    .max(MAX_TAG_DEPOSIT, `上限最多 ¥${MAX_TAG_DEPOSIT / 100}`),
   // 8.2.30 港元现金：每 1 港元折多少人民币（百万分之一）；null = 不收港元
   hkdRatePpm: z
     .number('汇率不正确')
@@ -113,6 +129,18 @@ const RulesInput = z.object({
   bigChangeCents: z.number('金额必须是整数（分）').int('金额必须是整数（分）').min(1, '金额要大于 0').max(10_000_00, '最多 ¥10,000'),
   // 8.2.30 交班盲点：开了以后交班先填实点、再显示应有与差额
   shiftBlind: z.boolean('请选开或关'),
+  // 8.3.31 D2：解开结账锁单、门票一键降档要不要经理当场授权（默认都不要；降档累计超过一档照样要）
+  billUnlockRequireAuth: z.boolean('请选开或关'),
+  ticketDowngradeRequireAuth: z.boolean('请选开或关'),
+  // 8.3.35 I20：结账单开票码的对外地址（客人手机能打开的柚子地址）；空 = 不打开票码。去掉结尾的斜杠
+  invoiceQrBaseUrl: z
+    .string('对外地址要填网址')
+    .trim()
+    .max(INVOICE_QR_BASE_URL_MAX, `对外地址最多 ${INVOICE_QR_BASE_URL_MAX} 个字符`)
+    .refine((s) => s === '' || INVOICE_QR_BASE_URL.test(s), '对外地址要以 http:// 或 https:// 开头，不带问号、井号，例如 https://yuzu.example.com')
+    .transform((s) => s.replace(/\/+$/, '')),
+  // 8.3.36 I10：没设上柜 / 下柜的手牌按单双号提示（none 不提示）
+  cabinetParity: z.enum(CABINET_PARITIES, '请选上下柜的提示规则'),
 });
 
 /** 买角的代号对到的项目要在售、有这一档价格（保存时核对；之后项目停用了，收银台敲到时照挂账的规矩拒绝） */
@@ -134,6 +162,22 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/frontdesk/board', { preHandler: guard('frontdesk.read') }, async () =>
     readSnapshot(sql, async (tx) => withMemberMarks(tx, await getBoard(tx), await businessDate(tx, deps, new Date()))),
   );
+
+  // 收银台中栏连续账单（8.3.26 I22）：一次取同组几张手牌的详情（按入参顺序），带会员此刻能用的储值（I14 / I15）；
+  // includeHistory=0 时不给操作记录（切到「操作记录」页签再按单张取）
+  app.get('/api/frontdesk/visits/batch', { preHandler: guard('frontdesk.read') }, async (req) => {
+    const { ids, includeHistory } = parse(
+      z.object({
+        ids: z
+          .string('请选择手牌')
+          .transform((s) => [...new Set(s.split(',').map(Number))])
+          .pipe(z.array(z.number().int().positive('手牌编号不正确')).min(1, '请选择手牌').max(MAX_BATCH_VISITS, `一次最多 ${MAX_BATCH_VISITS} 张手牌`)),
+        includeHistory: z.enum(['0', '1']).default('0'),
+      }),
+      req.query,
+    );
+    return readSnapshot(sql, (tx) => getVisitsBatch(tx, deps, ids, includeHistory === '1'));
+  });
 
   app.get('/api/frontdesk/visits/:id', { preHandler: guard('frontdesk.read') }, async (req) => {
     const { id } = parse(idParam, req.params);
@@ -229,7 +273,12 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     return refundDeposit(deps, id, req.body, ctxOf(req));
   });
-  // 锁牌外出（8.2.7）：先收预售再锁（最多 4 小时）、客人回来解锁；在收银台办
+  // 预付当前消费的建议金额（8.3.28 I05）：口径同结账核对的这一张手牌，减去已押着的押金 / 预付
+  app.get('/api/frontdesk/visits/:id/prepay-quote', { preHandler: guard('frontdesk.read') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return prepayQuote(deps, id);
+  });
+  // 锁牌外出（8.2.7）：先收预售再锁（限时最多 4 小时；8.3.28 起可以不限时、当前消费 ¥0 可以不收）、客人回来解锁；在收银台办
   app.post('/api/frontdesk/visits/:id/away-lock', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return getVisit(sql, await awayLockVisit(deps, id, req.body, ctxOf(req)), deps.config.timezone);
@@ -237,6 +286,42 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/frontdesk/visits/:id/away-unlock', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return getVisit(sql, await awayUnlockVisit(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  // 结账锁单（8.3.27 I04）：客人核对过预打单后锁住这次要结的几张手牌，锁着不能挂账、转单、作废、打折、改票种；结账自动解开
+  app.post('/api/frontdesk/visits/bill-lock', { preHandler: guard('frontdesk.checkout') }, async (req) => getVisit(sql, await lockBills(deps, req.body, ctxOf(req)), deps.config.timezone));
+  app.post('/api/frontdesk/visits/bill-unlock', { preHandler: guard('frontdesk.checkout') }, async (req) => getVisit(sql, await unlockBills(deps, req.body, ctxOf(req)), deps.config.timezone));
+  // 整单调整（8.3.30 I17）：记（当场授权）、撤销（本人或有更正权限的人）；都返回挂的那张手牌的详情
+  app.post('/api/frontdesk/bill-adjustments', { preHandler: guard('frontdesk.checkout') }, async (req) => getVisit(sql, await createAdjustment(deps, req.body, ctxOf(req)), deps.config.timezone));
+  app.post('/api/frontdesk/bill-adjustments/:id/revoke', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await revokeAdjustment(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  // 门票一键降档、撤销最近的那一档（8.3.31 I16）
+  app.post('/api/frontdesk/visits/:id/ticket-downgrade', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await downgradeTicket(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  app.post('/api/frontdesk/ticket-downgrades/:id/revoke', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await revokeTicketDowngrade(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  // 门票打折 / 赠送 / 改价、恢复原价（8.3.32 I16）
+  app.post('/api/frontdesk/visits/:id/ticket-discount', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await discountTicket(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  app.post('/api/frontdesk/visits/:id/ticket-discount/revoke', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await revokeTicketDiscount(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  // 团购券收款前登记、撤掉（8.3.34 I19）
+  app.post('/api/frontdesk/visits/:id/group-buys', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await holdGroupBuy(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  app.post('/api/frontdesk/group-buys/:id/remove', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await removeGroupBuyHold(deps, id, req.body, ctxOf(req)), deps.config.timezone);
   });
 
   // 转单（v0.7.6）：挂错手牌的明细转到另一位在店客人的手牌上（操作编号；权限与作废明细相同）
@@ -297,7 +382,8 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
       memberIds = pre.members.map((m) => m.id);
       lines = withTicketLines(
         await couponLines(sql, billIds),
-        pre.visits.flatMap((v) => (v.ticket ? [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }] : [])),
+        // 打过折的门票（8.3.32）不再用券
+        pre.visits.flatMap((v) => (v.ticket && !v.ticket.discount ? [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }] : [])),
       );
     } else {
       const pre = await previewTableCheckout(deps, input.tableSessionIds, at);
@@ -472,6 +558,10 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   registerIncidentRoutes(app, deps);
   // 8.1.44：前台备注（同组 / 单人，记经办人与时间）
   registerRemarkRoutes(app, deps);
+  // 团队接待（8.3.38 I09）：管家套餐、团队预订、签字；按预订发牌走接待发牌（/api/frontdesk/checkins 带 groupBookingId）
+  registerGroupRoutes(app, deps);
+  // 团队成员先离场（8.3.39 I09）：分账、离场、收银台「团队待结」
+  registerTeamLeaveRoutes(app, deps);
   // 8.2.3：客人类别与偏好、全店刷手牌看的那一条、客诉台账、高风险提示、补单的出单员
   registerGuestRoutes(app, deps);
 }

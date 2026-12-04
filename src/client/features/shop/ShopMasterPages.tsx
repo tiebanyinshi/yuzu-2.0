@@ -661,7 +661,7 @@ export function ShopMaterialsPage({ catalog }: { catalog: ShopCatalog }) {
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 items-start gap-2.5">
                       {catalog.me.canEditMaster && (
-                        <label className="tap -m-2 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center">
+                        <label className="tap relative -m-2 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center">
                           <input
                             type="checkbox"
                             className="size-5 accent-pine"

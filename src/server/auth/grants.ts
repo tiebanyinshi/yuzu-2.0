@@ -22,6 +22,8 @@ import { z } from 'zod';
 import { MANUAL_CONSUME_SELF_LIMIT_CENTS } from '@shared/deduction';
 import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, TAG_CODE_PATTERN, type FrontdeskRules } from '@shared/frontdesk';
 import {
+  GRANT_APPROVER_PERMISSION,
+  GRANT_APPROVER_PERMISSIONS,
   GRANT_PURPOSES,
   grantCovers,
   GRANT_TTL_MINUTES,
@@ -38,6 +40,9 @@ import {
   type VipGrantTag,
   type VipTagScope,
   type LineVoidScope,
+  type BillUnlockScope,
+  type TicketDowngradeScope,
+  type TicketLineDiscountScope,
 } from '@shared/grants';
 import { MAX_SURCHARGE_CENTS, riskGrantCovers, type CheckinRiskScope } from '@shared/frontdesk-risk';
 import { COMPANY_REASONS, MAX_COMPANY_NOTE, type CompanyChargeScope } from '@shared/dining-v8224';
@@ -45,7 +50,7 @@ import { formatYuan } from '@shared/money';
 import { can, type Duty, type Permission, type Role } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
-import type { Actor, Deps } from '../lib/context';
+import { ctxOf, type Actor, type Deps } from '../lib/context';
 import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { parse, positiveCents } from '../lib/validate';
 import { loadVipLockerRules } from '../modules/vip-lockers';
@@ -53,24 +58,20 @@ import { loadSettings } from '../modules/settings';
 import { loadDiningRules } from '../modules/dining';
 import { assertLineVoidPermission, canEnterLineVoid } from '../modules/dining-v8117';
 import { loadRiskRules, unsettledDebts } from '../modules/frontdesk/risk';
+import { businessDate, visitTicket } from '../modules/frontdesk';
 import { settingRow } from '../lib/store-settings';
 import { floorLabel, lineDiscountTierOf, LINE_DISCOUNT_TIER_LABELS, withinFloor, type LineDiscountScope } from '@shared/line-discount';
 import type { PositionKey } from '@shared/positions';
 import { currentStoreId } from '../lib/store-context';
 import { guard } from './guard';
-import { checkLock, clearFailures, recordFailure } from './lockout';
-import { loginForAudit, resolveLogin } from './login-lookup';
-import { verifyPassword } from './password';
+import { abandonAuthQuick, ApproverCredentials, authenticateApprover, authQuickStatus, bindAuthCard, clearAuthPin, listApprovers, setAuthPin } from './auth-quick';
 import { subjectOf } from './role-permissions';
+import { assertStaffManageTarget } from '../modules/staff';
 
 const tagCode = z.string('请输入牌号').transform(normalizeTagCode).pipe(z.string().regex(TAG_CODE_PATTERN, '牌号格式不正确'));
 
-const Credentials = z.object({
-  // 8.2.41 起写「授权人手机号」：手机号与原来的账号名都认（login-lookup.ts）
-  username: z.string().trim().toLowerCase().min(1, '请输入授权人手机号'),
-  password: z.string().min(1, '请输入授权人密码'),
-  purpose: z.enum(GRANT_PURPOSES, '暂不支持该授权用途'),
-});
+const Purpose = z.object({ purpose: z.enum(GRANT_PURPOSES, '暂不支持该授权用途') });
+const StaffIdParam = z.object({ id: z.coerce.number().int().positive() });
 
 const VipScope = z.object({
   tags: z
@@ -159,24 +160,54 @@ const CheckinRiskScopeInput = z.discriminatedUnion(
   '请说明授权的是发牌还是加收',
 );
 
+/** 解开结账锁单（8.3.31 D2）：这几张手牌与原因 */
+const BillUnlockScopeInput = z.object({
+  visitIds: z.array(z.number().int().positive(), '请说明解开哪几张手牌').min(1, '请说明解开哪几张手牌').max(30, '一次最多 30 张手牌'),
+  reason: z.string('请填写解锁的原因').trim().min(2, '请填写解锁的原因（至少 2 个字）').max(60, '原因最多 60 个字'),
+});
+
+/** 门票一键降档（8.3.31 I16）：哪位客人、降完以后一共降几档、从几档降到几档（给授权人看）、原因 */
+const TicketDowngradeScopeInput = z.object({
+  visitId: z.number().int().positive('请说明哪位客人的门票'),
+  segmentsDelta: z.number().int().min(-20, '最多降 20 档').max(-1, '降档数不正确'),
+  fromSegments: z.number().int().min(2, '门票还在第一档，不用降'),
+  reason: z.string('请填写降档的原因').trim().min(2, '请填写降档的原因（至少 2 个字）').max(100, '原因最多 100 字'),
+});
+
+/** 门票打折 / 赠送 / 改价（8.3.32 I16）：哪位客人、要收多少（原价按服务端此刻算）、原因 */
+const TicketLineDiscountScopeInput = z.object({
+  visitId: z.number().int().positive('请说明哪位客人的门票'),
+  finalAmount: z.number('折后价不正确').int('折后价要以分为单位的整数').min(0, '折后价不能为负'),
+  reason: z.string('请填写打折的原因').trim().min(2, '请填写打折的原因（至少 2 个字）').max(64, '原因最多 64 字'),
+});
+
 /** 各用途：申请人需要的权限、授权人需要的权限，以及授权人岗位不够时的提示 */
 const PURPOSE_RULES: Record<GrantPurpose, { approver: Permission; approverText: string }> = {
-  vip_tag: { approver: 'auth.vipOverride', approverText: '使用 VIP 柜，请值班经理、店总或店主授权' },
-  over_limit: { approver: 'auth.overLimit', approverText: '超过单笔上限，请店总或店主授权' },
-  checkout_discount: { approver: 'auth.discount', approverText: '优惠 / 免单，请值班经理、店总或店主授权' },
-  ticket_discount: { approver: 'auth.discount', approverText: '降低票种或免票，请值班经理、店总或店主授权' },
-  member_refund: { approver: 'auth.memberRefund', approverText: '退储值，请店总或店主授权' },
-  member_phone: { approver: 'auth.memberPhone', approverText: '改会员手机号，请值班经理、店总或店主授权' },
-  line_void: { approver: 'frontdesk.correct', approverText: '退超过小额上限的菜，请值班经理、店总或店主授权' },
-  checkin_risk: { approver: 'auth.checkinRisk', approverText: '未结离店的会员发牌、超时加收，请值班经理、店总或店主授权' },
-  line_discount: { approver: 'auth.discount', approverText: '单项打折超过你的下限，请值班经理、店总或店主授权' },
-  company_charge: { approver: 'auth.companyCharge', approverText: '公司承担，请值班经理、店总或店主授权' },
+  vip_tag: { approver: GRANT_APPROVER_PERMISSION.vip_tag, approverText: '使用 VIP 柜，请值班经理、店总或店主授权' },
+  over_limit: { approver: GRANT_APPROVER_PERMISSION.over_limit, approverText: '超过单笔上限，请店总或店主授权' },
+  checkout_discount: { approver: GRANT_APPROVER_PERMISSION.checkout_discount, approverText: '优惠 / 免单，请值班经理、店总或店主授权' },
+  ticket_discount: { approver: GRANT_APPROVER_PERMISSION.ticket_discount, approverText: '降低票种或免票，请值班经理、店总或店主授权' },
+  member_refund: { approver: GRANT_APPROVER_PERMISSION.member_refund, approverText: '退储值，请店总或店主授权' },
+  member_phone: { approver: GRANT_APPROVER_PERMISSION.member_phone, approverText: '改会员手机号，请值班经理、店总或店主授权' },
+  line_void: { approver: GRANT_APPROVER_PERMISSION.line_void, approverText: '退超过小额上限的菜，请值班经理、店总或店主授权' },
+  checkin_risk: { approver: GRANT_APPROVER_PERMISSION.checkin_risk, approverText: '未结离店的会员发牌、超时加收，请值班经理、店总或店主授权' },
+  line_discount: { approver: GRANT_APPROVER_PERMISSION.line_discount, approverText: '单项打折超过你的下限，请值班经理、店总或店主授权' },
+  company_charge: { approver: GRANT_APPROVER_PERMISSION.company_charge, approverText: '公司承担，请值班经理、店总或店主授权' },
+  bill_unlock: { approver: GRANT_APPROVER_PERMISSION.bill_unlock, approverText: '解开结账锁单，请值班经理、店总或店主授权' },
+  ticket_downgrade: { approver: GRANT_APPROVER_PERMISSION.ticket_downgrade, approverText: '门票降档，请值班经理、店总或店主授权' },
+  ticket_line_discount: { approver: GRANT_APPROVER_PERMISSION.ticket_line_discount, approverText: '门票打折超过你的下限，请值班经理、店总或店主授权' },
 };
 
 /** 单项打折各档的下限（前台规则里的 lineDiscountFloors，与 frontdesk/common 的 loadFrontdeskRules 同一份） */
 async function lineDiscountFloors(db: Db) {
   const row = await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules');
   return { ...DEFAULT_FRONTDESK_RULES.lineDiscountFloors, ...row?.value?.lineDiscountFloors };
+}
+
+/** 收银台的两个授权开关（8.3.31 D2；前台规则里的，默认都关） */
+async function cashierAuthSwitches(db: Db) {
+  const v = (await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules'))?.value;
+  return { billUnlock: v?.billUnlockRequireAuth ?? false, ticketDowngrade: v?.ticketDowngradeRequireAuth ?? false };
 }
 
 /** 单项打折：这位员工那一档的下限够不够打到这个价（授权人签发时、核销时都核对） */
@@ -187,18 +218,36 @@ async function assertLineDiscountApprover(db: Db, approver: { displayName: strin
     throw new AppError(403, 'AUTH_NOT_ALLOWED', `「${approver.displayName}」是${LINE_DISCOUNT_TIER_LABELS[tier]}，单项打折${floorLabel(floor)}，授权不了这个价；请岗位更高的人授权`);
   }
 }
+/** 这位客人此刻的门票（按服务端此刻算；门票打折的授权按它的原价） */
+async function ticketNow(db: Db, deps: Deps, visitId: number) {
+  const at = new Date();
+  return visitTicket(db, visitId, at, await businessDate(db, deps, at));
+}
 const KIND_PERMISSION: Record<OverLimitScope['kind'], Permission> = { recharge: 'recharge.create', consume: 'consume.create' };
 const KIND_LABEL: Record<OverLimitScope['kind'], string> = { recharge: '充值', consume: '消费' };
-
-const authFailed = () => new AppError(403, 'AUTH_FAILED', '授权人手机号或密码不正确');
 
 export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
 
   app.post('/api/auth/authorize', { preHandler: guard() }, async (req): Promise<IssuedGrant> => {
-    const input = parse(Credentials, req.body);
+    const input = parse(Purpose, req.body);
+    // 授权人怎么证明是自己（8.3.29：刷权限卡 / 点选 + 授权密码 / 手机号 + 登录密码）；先核对格式，密码等核对完申请人再核对
+    const credentials = parse(ApproverCredentials, req.body);
     // 先核对申请人能不能办这项业务、这项授权现在需不需要，再核对授权人的密码
-    let scope: VipTagScope | OverLimitScope | DiscountScope | TicketDiscountScope | MemberRefundScope | MemberPhoneScope | LineVoidScope | CheckinRiskScope | LineDiscountScope | CompanyChargeScope;
+    let scope:
+      | VipTagScope
+      | OverLimitScope
+      | DiscountScope
+      | TicketDiscountScope
+      | MemberRefundScope
+      | MemberPhoneScope
+      | LineVoidScope
+      | CheckinRiskScope
+      | LineDiscountScope
+      | CompanyChargeScope
+      | BillUnlockScope
+      | TicketDowngradeScope
+      | TicketLineDiscountScope;
     const rawScope = (req.body as { scope?: unknown }).scope;
     if (input.purpose === 'vip_tag') {
       if (!can(req.actor, 'frontdesk.operate')) throw forbidden();
@@ -274,6 +323,46 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       const floor = (await lineDiscountFloors(sql))[tier];
       if (withinFloor(listAmount, v.finalAmount, floor)) throw conflict('GRANT_NOT_NEEDED', `没有超过你的下限（${floorLabel(floor)}），可以直接打`);
       scope = { lineId: v.lineId, name: line.name, listAmount, finalAmount: v.finalAmount, reason: v.reason };
+    } else if (input.purpose === 'bill_unlock') {
+      // 解开结账锁单（8.3.31 D2）：后台打开开关以后才要；值班经理以上自己就能解
+      if (!can(req.actor, 'frontdesk.checkout')) throw forbidden();
+      const v = parse(BillUnlockScopeInput, rawScope);
+      if (!(await cashierAuthSwitches(sql)).billUnlock) throw conflict('GRANT_NOT_NEEDED', '解开结账锁单不需要授权（后台没有打开），写原因就能解');
+      if (can(req.actor, 'auth.discount')) throw conflict('GRANT_NOT_NEEDED', '你的岗位可以直接解锁，不需要授权');
+      const ids = sortedVisitIds(v.visitIds);
+      const rows = await sql<{ id: number }[]>`
+        SELECT id FROM visits WHERE id IN ${sql(ids)} AND store_id = ${currentStoreId()} AND status = 'open' AND bill_locked_at IS NOT NULL`;
+      if (rows.length === 0) throw conflict('NOT_BILL_LOCKED', '这几张手牌都没有锁单，请刷新');
+      scope = { visitIds: ids, reason: v.reason };
+    } else if (input.purpose === 'ticket_downgrade') {
+      // 门票一键降档（8.3.31 I16、D2）：后台打开「每次都要授权」，或降完累计超过一档才要；值班经理以上自己就能降
+      if (!can(req.actor, 'frontdesk.checkout')) throw forbidden();
+      const v = parse(TicketDowngradeScopeInput, rawScope);
+      const [visit] = await sql<{ status: string; delta: number; ticketTypeId: number | null; tagCode: string }[]>`
+        SELECT v.status, v.ticket_segments_delta AS delta, v.ticket_type_id, t.code AS tag_code
+        FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE v.id = ${v.visitId} AND v.store_id = ${currentStoreId()}`;
+      if (!visit) throw notFound('来访记录不存在');
+      if (visit.status !== 'open') throw conflict('VISIT_CLOSED', '这位客人已经离店，不能再降档');
+      if (visit.ticketTypeId === null) throw conflict('TICKET_REQUIRED', '这位客人还没选票种');
+      if (v.segmentsDelta !== Number(visit.delta) - 1) throw conflict('TICKET_CHANGED', '这位客人的门票刚刚降过档，请刷新后重试');
+      if (!(await cashierAuthSwitches(sql)).ticketDowngrade && v.segmentsDelta >= -1) throw conflict('GRANT_NOT_NEEDED', '只降一档不需要授权，写原因就能降');
+      if (can(req.actor, 'auth.discount')) throw conflict('GRANT_NOT_NEEDED', '你的岗位可以直接降档，不需要授权');
+      scope = { visitId: v.visitId, tagCode: visit.tagCode, segmentsDelta: v.segmentsDelta, fromSegments: v.fromSegments, toSegments: v.fromSegments - 1, reason: v.reason };
+    } else if (input.purpose === 'ticket_line_discount') {
+      // 门票打折 / 赠送 / 改价（8.3.32 I16）：申请与打折同一套权限（收银）；自己那一档够的不用授权。原价按服务端此刻的门票算
+      if (!can(req.actor, 'frontdesk.checkout')) throw forbidden();
+      const v = parse(TicketLineDiscountScopeInput, rawScope);
+      const [visit] = await sql<{ status: string; tagCode: string }[]>`
+        SELECT v.status, t.code AS tag_code FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE v.id = ${v.visitId} AND v.store_id = ${currentStoreId()}`;
+      if (!visit) throw notFound('来访记录不存在');
+      if (visit.status !== 'open') throw conflict('VISIT_CLOSED', '这位客人已经离店，不能再给门票打折');
+      const ticket = await ticketNow(sql, deps, v.visitId);
+      if (!ticket || ticket.amount <= 0) throw conflict('TICKET_REQUIRED', '这位客人的门票不收钱（或还没选票种），不用打折');
+      if (v.finalAmount >= ticket.amount) throw badRequest(`折后价要比门票原价 ${formatYuan(ticket.amount)} 低`);
+      const tier = lineDiscountTierOf(req.actor);
+      const floor = (await lineDiscountFloors(sql))[tier];
+      if (withinFloor(ticket.amount, v.finalAmount, floor)) throw conflict('GRANT_NOT_NEEDED', `没有超过你的下限（${floorLabel(floor)}），可以直接打`);
+      scope = { visitId: v.visitId, tagCode: visit.tagCode, name: ticket.name, listAmount: ticket.amount, finalAmount: v.finalAmount, reason: v.reason };
     } else if (input.purpose === 'member_phone') {
       if (!can(req.actor, 'member.write')) throw forbidden();
       // 自己能改手机号的不用授权
@@ -296,33 +385,13 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       }
       scope = { kind: s.kind, memberId: s.memberId, amount: s.amount, ...(manualNeeds ? { manual: s.manual } : {}) };
     }
-    // 授权人的手机号或原来的账号名；输错限次按认出来的账号记（与登录共用一份计数）
-    const target = await resolveLogin(sql, input.username);
-    const lockKey = target?.username ?? input.username;
-    checkLock(lockKey, req.ip);
-    const [approver] = target
-      ? await sql<{ id: number; displayName: string; role: Role; duties: Duty[] | null; position: unknown; permissionAdjust: unknown; active: boolean; passwordHash: string }[]>`
-          SELECT id, display_name, role, duties, position, permission_adjust, active, password_hash FROM staff WHERE id = ${target.id}`
-      : [];
-    const ok = approver ? await verifyPassword(input.password, approver.passwordHash) : false;
-    if (!approver || !ok || !approver.active) {
-      recordFailure(lockKey, req.ip);
-      await writeAudit(sql, {
-        staffId: req.actor.id,
-        action: 'auth_failed',
-        detail: { purpose: input.purpose, username: loginForAudit(input.username), reason: !approver ? 'unknown_user' : !ok ? 'bad_password' : 'inactive' },
-        ip: req.ip,
-      });
-      if (approver && ok && !approver.active) throw new AppError(403, 'AUTH_FAILED', '授权人账号已停用');
-      throw authFailed();
-    }
-    clearFailures(lockKey, req.ip);
+    const approver = await authenticateApprover(sql, credentials, { actorId: req.actor.id, ip: req.ip, purpose: input.purpose });
     const rule = PURPOSE_RULES[input.purpose];
     if (!can(await subjectOf(sql, approver), rule.approver)) {
       throw new AppError(403, 'AUTH_NOT_ALLOWED', `「${approver.displayName}」的岗位不能授权${rule.approverText}`);
     }
     if (selfDiscount(input.purpose, req.actor.id, approver)) throw selfDiscountError();
-    if (input.purpose === 'line_discount') await assertLineDiscountApprover(sql, approver, scope as LineDiscountScope);
+    if (input.purpose === 'line_discount' || input.purpose === 'ticket_line_discount') await assertLineDiscountApprover(sql, approver, scope as LineDiscountScope | TicketLineDiscountScope);
     const grant = await sql.begin(async (tx) => {
       const row = await insertGrant(tx, { purpose: input.purpose, requestedBy: req.actor.id, approvedBy: approver.id, scope });
       await writeAudit(tx, {
@@ -330,12 +399,47 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
         action: 'auth_granted',
         targetType: 'auth_grant',
         targetId: row.id,
-        detail: { purpose: input.purpose, approverId: approver.id, approverName: approver.displayName, scope },
+        detail: { purpose: input.purpose, mode: credentials.mode, approverId: approver.id, approverName: approver.displayName, scope },
         ip: req.ip,
       });
       return row;
     });
     return { grantId: grant.id, purpose: input.purpose, approverName: approver.displayName, expiresAt: grant.expiresAt, scope } as IssuedGrant;
+  });
+
+  // ── 快捷授权（8.3.29，I17，D4；auth-quick.ts）──
+  // 授权弹窗里点选的授权人：本店在职、岗位能授权这项的人；优惠 / 免单、公司承担不能由收银的本人授权（店主除外），不列本人
+  app.get('/api/auth/approvers', { preHandler: guard() }, async (req) => {
+    const { purpose } = parse(Purpose, req.query);
+    const excludeSelf = selfDiscount(purpose, req.actor.id, { id: req.actor.id, role: req.actor.role });
+    return listApprovers(sql, PURPOSE_RULES[purpose].approver, excludeSelf ? req.actor.id : null);
+  });
+  // 店主给一位员工生成 / 重置授权密码（当场显示一次）、收回；绑 / 解绑权限卡；作废没回音的那一次。
+  // 都带读到的版本号；目标账号与门店范围与重置登录密码同一套（Codex 审查 43ecd49，auth-quick.ts 开头）
+  const staffId = (req: { params: unknown }) => parse(StaffIdParam, req.params).id;
+  app.get('/api/staff/:id/auth-quick', { preHandler: guard('staff.manage') }, async (req) => {
+    await assertStaffManageTarget(sql, req.actor, staffId(req));
+    return authQuickStatus(sql, staffId(req));
+  });
+  app.post('/api/staff/:id/auth-pin', { preHandler: guard('staff.manage') }, async (req) => setAuthPin(deps, staffId(req), req.body, ctxOf(req), 'manager'));
+  app.post('/api/staff/:id/auth-pin/clear', { preHandler: guard('staff.manage') }, async (req) => clearAuthPin(deps, staffId(req), req.body, ctxOf(req)));
+  app.post('/api/staff/:id/auth-card', { preHandler: guard('staff.manage') }, async (req) => bindAuthCard(deps, staffId(req), req.body, ctxOf(req)));
+  app.post('/api/staff/:id/auth-quick/abandon', { preHandler: guard('staff.manage') }, async (req) => abandonAuthQuick(deps, staffId(req), req.body, ctxOf(req), 'manager'));
+  // 本人：看有没有、自己重新生成（岗位能授权至少一项的人才用得上）
+  const approverSelf = async (req: { actor: Actor }) => {
+    if (!GRANT_APPROVER_PERMISSIONS.some((p) => can(req.actor, p))) throw forbidden();
+  };
+  app.get('/api/auth/auth-pin', { preHandler: guard() }, async (req) => {
+    await approverSelf(req);
+    return authQuickStatus(sql, req.actor.id);
+  });
+  app.post('/api/auth/auth-pin', { preHandler: guard() }, async (req) => {
+    await approverSelf(req);
+    return setAuthPin(deps, req.actor.id, req.body, ctxOf(req), 'self');
+  });
+  app.post('/api/auth/auth-pin/abandon', { preHandler: guard() }, async (req) => {
+    await approverSelf(req);
+    return abandonAuthQuick(deps, req.actor.id, req.body, ctxOf(req), 'self');
   });
 }
 
@@ -498,6 +602,52 @@ export async function consumeCompanyGrant(
   if (s.amount !== opts.amount || s.reason !== opts.reason || s.note !== opts.note || !same(s.visitIds, opts.visitIds) || !same(s.tableSessionIds, opts.tableSessionIds)) {
     throw unprocessable('GRANT_SCOPE', `授权的是公司承担 ${formatYuan(s.amount)}，与这次结账（金额、原因或结账的手牌、桌台）不一致，请按当前内容重新授权`);
   }
+  await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
+  return { approverId: g.approvedBy, approverName: g.approverName };
+}
+
+/** 在解锁的事务里核销一次「解开结账锁单」授权（8.3.31；来访锁之后加锁）：授权必须是这几张手牌；返回授权人与授权时的原因 */
+export async function consumeBillUnlockGrant(
+  tx: Tx,
+  opts: { grantId: string; actor: Actor; visitIds: number[]; usedRef: string },
+): Promise<{ approverId: number; approverName: string; reason: string }> {
+  const g = await lockGrant(tx, opts.grantId, 'bill_unlock', opts.actor);
+  const s = g.scope as BillUnlockScope;
+  const want = sortedVisitIds(opts.visitIds);
+  if (s.visitIds.length !== want.length || s.visitIds.some((id, i) => id !== want[i])) {
+    throw unprocessable('GRANT_SCOPE', '授权解开的手牌与这一次不一致，请按当前内容重新授权');
+  }
+  await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
+  return { approverId: g.approvedBy, approverName: g.approverName, reason: s.reason };
+}
+
+/** 在降档的事务里核销一次门票降档授权（8.3.31；来访、账单锁之后加锁）：授权必须是这位客人、降完以后同样的降档数；返回授权人与授权时的原因 */
+export async function consumeTicketDowngradeGrant(
+  tx: Tx,
+  opts: { grantId: string; actor: Actor; visitId: number; segmentsDelta: number; usedRef: string },
+): Promise<{ approverId: number; approverName: string; reason: string }> {
+  const g = await lockGrant(tx, opts.grantId, 'ticket_downgrade', opts.actor);
+  const s = g.scope as TicketDowngradeScope;
+  if (s.visitId !== opts.visitId || s.segmentsDelta !== opts.segmentsDelta) {
+    throw unprocessable('GRANT_SCOPE', `授权的是手牌 ${s.tagCode} 一共降 ${-s.segmentsDelta} 档，与这一次不一致，请按当前内容重新授权`);
+  }
+  await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
+  return { approverId: g.approvedBy, approverName: g.approverName, reason: s.reason };
+}
+
+/** 在门票打折的事务里核销一次授权（8.3.32 I16；来访与原来那条打折之后加锁）：这位客人、此刻的门票原价与折后价都要与授权时一致 */
+export async function consumeTicketLineDiscountGrant(
+  tx: Tx,
+  opts: { grantId: string; actor: Actor; visitId: number; listAmount: number; finalAmount: number; usedRef: string },
+): Promise<{ approverId: number; approverName: string }> {
+  const g = await lockGrant(tx, opts.grantId, 'ticket_line_discount', opts.actor);
+  const s = g.scope as TicketLineDiscountScope;
+  if (s.visitId !== opts.visitId || s.listAmount !== opts.listAmount || s.finalAmount !== opts.finalAmount) {
+    throw unprocessable('GRANT_SCOPE', `授权的是手牌 ${s.tagCode} 的门票 ${formatYuan(s.listAmount)} 收 ${formatYuan(s.finalAmount)}，与这一次不一致（门票可能刚跳档），请按当前内容重新授权`);
+  }
+  await assertLineDiscountApprover(tx, { displayName: g.approverName, role: g.role, position: g.position }, s).catch((e: unknown) => {
+    throw e instanceof AppError ? unprocessable('GRANT_INVALID', `${e.message}（授权以后下限改了），请重新授权`) : e;
+  });
   await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
   return { approverId: g.approvedBy, approverName: g.approverName };
 }

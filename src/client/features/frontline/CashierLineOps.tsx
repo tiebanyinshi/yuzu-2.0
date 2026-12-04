@@ -5,16 +5,18 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
-import type { BillLine, FrontdeskBoardRules, VisitDetail } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, type BillLine, type FrontdeskBoardRules, type VisitDetail } from '@shared/frontdesk';
 import { DEFAULT_LINE_DISCOUNT_FLOORS, discountedAmount, floorLabel, lineDiscountTierOf, LINE_DISCOUNT_TIER_LABELS, rateLabel, withinFloor, type LineDiscountScope } from '@shared/line-discount';
 import type { LineDiscountGrant } from '@shared/grants';
 import { formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
-import { useReasons, useSession } from '../../lib/session';
+import { useCan, useReasons, useSession } from '../../lib/session';
+import { useServerNow } from '../../lib/serverClock';
 import { cn, formatTime } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { Button, Input, Kbd, Notice } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
+import { createDeferredPick, lineFixable, lineOpBlock, type DeferredPick } from './cashierDeskModel';
 
 export type LineOp = 'free' | 'rate' | 'price' | 'void' | 'restore';
 const OP_LABELS: Record<LineOp, string> = { free: '赠送', rate: '打折', price: '改价', void: '退项', restore: '恢复原价' };
@@ -26,6 +28,7 @@ export function LineOpStrip({
   line,
   rules,
   start,
+  picker,
   onClose,
   onDone,
 }: {
@@ -34,10 +37,17 @@ export function LineOpStrip({
   rules: FrontdeskBoardRules | undefined;
   /** 直接进哪一项（按 Del 进来的是退项） */
   start?: LineOp | null;
+  /**
+   * 数字键「等一下再选」用哪一个（页面给它自己的那个）：读卡器这一串被 deskCard 拦下、认出来时，页面要能把这里等着的也作废
+   * ——拦下的字和读卡器的回车都到不了这里（见下面按键监听的说明）。不给就自己建一个
+   */
+  picker?: DeferredPick;
   onClose: () => void;
   onDone: (v: VisitDetail, message: string) => void;
 }) {
   const session = useSession();
+  const can = useCan();
+  const now = useServerNow(visit.serverTime);
   const voidReasons = useReasons('voidReasons');
   const [kind, setKind] = useState<LineOp | null>(start ?? null);
   const [text, setText] = useState('');
@@ -48,10 +58,19 @@ export function LineOpStrip({
   const [voidError, setVoidError] = useState('');
   const numRef = useRef<HTMLInputElement>(null);
   const reasonRef = useRef<HTMLInputElement>(null);
+  /** 数字键选操作 / 原因先等一下再选：读卡器打卡号时前几个字会先到这里（cashierDeskModel 的 PICK_DELAY_MS） */
+  const later = useRef<DeferredPick | null>(null);
+  later.current ??= picker ?? createDeferredPick();
+  useEffect(() => () => later.current?.cancel(), []);
   const op = useFrontdeskOp<VisitDetail>({ type: 'line_discount', visitId: visit.id, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
 
   const dining = line.source === 'dining';
   const ops: LineOp[] = ['free', 'rate', 'price', 'void', ...(line.discount ? (['restore'] as const) : [])];
+  // 退项前的权限提示（同旧版账单行上灰着的「作废」）：不是自己挂的、超过规定分钟的要「前台更正」；赠送、打折、改价要结账权限
+  const selfMinutes = rules?.selfVoidMinutes ?? DEFAULT_FRONTDESK_RULES.selfVoidMinutes;
+  const fixable = lineFixable(line, { staffId: session.staff.id, now, selfMinutes, canCorrect: can('frontdesk.correct') });
+  const blockOf = (k: LineOp) => lineOpBlock(k, { dining, fixable, canDiscount: can('frontdesk.checkout'), selfMinutes });
+  const blocked = kind ? blockOf(kind) : null;
   const list = line.amount;
   const floors = rules?.lineDiscountFloors ?? DEFAULT_LINE_DISCOUNT_FLOORS;
   const tier = lineDiscountTierOf(session.staff);
@@ -67,7 +86,8 @@ export function LineOpStrip({
   const grantOk = !needsGrant || (!!grant && grant.scope.lineId === line.id && grant.scope.finalAmount === finalAmount && new Date(grant.expiresAt).getTime() > Date.now());
   const reasonOk = reason.trim().length >= 2;
   const busy = op.busy || voiding;
-  const ready = !busy && !op.locked && (kind === 'restore' ? true : kind === 'void' ? reasonOk && !dining : discounting ? finalAmount !== null && !problem && (kind !== 'free' || reasonOk) : false);
+  const ready =
+    !busy && !op.locked && !blocked && (kind === 'restore' ? true : kind === 'void' ? reasonOk && !dining : discounting ? finalAmount !== null && !problem && (kind !== 'free' || reasonOk) : false);
   const scope: LineDiscountScope | null = discounting && finalAmount !== null ? { lineId: line.id, name: line.name, listAmount: list, finalAmount, reason: reason.trim() } : null;
   const reasons = kind === 'void' ? voidReasons : DISCOUNT_REASONS;
 
@@ -125,10 +145,22 @@ export function LineOpStrip({
     if (v) onDone(v, kind === 'free' ? `「${line.name}」已赠送` : `「${line.name}」现在收 ${formatYuan(finalAmount!)}`);
   };
 
-  // 这一条展开时按键归它：数字选操作 / 选原因，回车确认，Esc 退一步
+  // 这一条展开时按键归它：数字选操作 / 选原因，回车确认，Esc 退一步。
+  // 挂在 document 的捕获阶段（不是 window）：页面的认刷卡（deskCard.ts）在 window 的捕获阶段先收，
+  // 认出是读卡器在打时它拦下的字和读卡器的回车就到不了这里，不会把这一步确认掉。
+  // 也因为到不了这里，读卡器先漏进来的数字排上的「等一下再选」这里作废不了：由页面作废（window 捕获阶段见到别的键、
+  // 读卡器的回车 restore 时都调 picker.cancel）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || authOpen) return;
+      const deferred = later.current!;
+      // 数字键等着选的时候：回车马上选（这一下回车不再确认），别的键作废（多半是读卡器在打卡号）
+      if (e.key === 'Enter' && deferred.flush()) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      deferred.cancel();
       const t = e.target as HTMLElement | null;
       const inNum = t === numRef.current;
       const inReason = t === reasonRef.current;
@@ -145,7 +177,7 @@ export function LineOpStrip({
         if (k) {
           e.preventDefault();
           e.stopPropagation();
-          pick(k);
+          deferred.schedule(() => pick(k));
         }
         return;
       }
@@ -156,15 +188,16 @@ export function LineOpStrip({
       } else if (/^[1-9]$/.test(e.key) && !inNum && (!inReason || reason === '') && reasons[Number(e.key) - 1]) {
         e.preventDefault();
         e.stopPropagation();
-        setReason(reasons[Number(e.key) - 1]!);
+        const r = reasons[Number(e.key) - 1]!;
+        deferred.schedule(() => setReason(r));
       }
     };
     const pick0 = () => {
       op.clearError();
       setKind(null);
     };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
   });
 
   return (
@@ -176,10 +209,13 @@ export function LineOpStrip({
             key={k}
             type="button"
             onClick={() => pick(k)}
+            disabled={!!blockOf(k)}
+            title={blockOf(k) ?? undefined}
             aria-pressed={kind === k}
             className={cn(
               'flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold',
               kind === k ? 'border-pine bg-pine text-paper' : 'border-line bg-card text-ink-2 hover:border-line-strong',
+              'disabled:opacity-40 disabled:hover:border-line',
             )}
             data-testid={`line-op-${k}`}
           >
@@ -193,7 +229,9 @@ export function LineOpStrip({
 
       {kind && (
         <div className="mt-3 space-y-2">
-          {kind === 'void' && dining ? (
+          {blocked ? (
+            <Notice tone="warning" title={blocked} data-testid="line-op-blocked" />
+          ) : kind === 'void' && dining ? (
             <Notice tone="warning" title="餐饮的菜要走退菜">
               退菜要分已出菜、没出菜，新版收银台暂未开放，先到餐饮点单页退。
             </Notice>

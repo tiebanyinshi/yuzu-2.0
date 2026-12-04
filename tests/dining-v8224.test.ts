@@ -3,6 +3,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { createStaff } from '../src/server/modules/staff';
 import { tableRuleOf, usesMidSpend } from '../src/shared/dining-v8224';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
@@ -271,6 +272,9 @@ describe('包房房型：低消、中消、只收房费；服务费门店默认'
     expect((await preview([four])).sessions[0].charge).toMatchObject({ serviceFeeBp: 0, serviceFeeFrom: 'table' });
     table.two = two;
     table.four = four;
+    // 自检：结账自动记的服务费、房费没有出品单，不算「出品单与餐饮明细不符」
+    const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; detail: string }[];
+    expect(checks.filter((c) => !c.ok)).toEqual([]);
   });
 });
 
@@ -334,6 +338,24 @@ describe('返台补低消', () => {
     expect(t!.state).toBe('available');
     expect((await back(s, { clientKey: key, reason: '客人还要点，补到低消' })).status).toBe(200);
 
+    // 对照（8.3.25 验收建议）：作废的低消补足不报，普通的菜缺出品单照样报——在一个事务里补一行没有出品单的菜，核对后回滚
+    const rollback = new Error('rollback');
+    await expect(
+      ctx.sql.begin(async (tx) => {
+        const [extra] = await tx<{ id: number }[]>`
+          INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by)
+          SELECT l.bill_id, l.source, l.item_id, l.name, l.unit_price, l.quantity, l.amount, ${randomUUID()}, l.business_date, l.posted_by
+          FROM bill_lines l JOIN table_sessions ts ON ts.bill_id = l.bill_id
+          WHERE ts.id = ${s} AND l.status = 'active' AND l.source = 'dining' AND l.charge_kind IS NULL
+          LIMIT 1
+          RETURNING id`;
+        const bad = (await frontdeskChecks(tx)).find((c) => c.key === 'kitchen_items')!;
+        expect(bad.ok).toBe(false);
+        expect(bad.detail).toBe(`1 张出品单与餐饮明细不符（如 明细 ${extra!.id}）`);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+
     // 补点到低消，再结账不用补足
     expect((await order(s, [{ itemId: item['小炒肉'], quantity: 2 }], 11600)).status).toBe(200);
     const p2 = await preview([s]);
@@ -343,6 +365,9 @@ describe('返台补低消', () => {
     // 低消够了结的账不能返台；清了台的也不能
     expect((await back(s, { clientKey: randomUUID(), reason: '再来' })).body.error.code).toBe('RETURN_NOT_NEEDED');
     expect((await ctx.sql`SELECT 1 FROM checkouts WHERE status = 'completed' AND id IN (SELECT checkout_id FROM checkout_bills WHERE table_session_id = ${s})`).length).toBe(1);
+    // 自检：返台时作废的「低消补足」那一行也没有出品单，不算不符（8.3.25 CI 上撞上的就是这一行）
+    const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; detail: string }[];
+    expect(checks.filter((c) => !c.ok)).toEqual([]);
   });
 
   it('清了台（客人走了）的已结账单不能返台，整笔不反结账', async () => {

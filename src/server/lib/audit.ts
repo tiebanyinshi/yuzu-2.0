@@ -127,6 +127,8 @@ export type AuditAction =
   | 'clock_transfer'
   | 'clock_change'
   | 'technician_targets_saved'
+  // 技师 12.02：看技师完整手机号（每次记一条）
+  | 'technician_phone_viewed'
   | 'technicians_imported_web'
   | 'clock_session_room'
   | 'frontdesk_move'
@@ -136,6 +138,29 @@ export type AuditAction =
   | 'tag_deposit_received'
   | 'tag_away_locked'
   | 'tag_away_unlocked'
+  // 8.3.27 结账锁单、解锁（每张手牌一条，操作记录按来访读）
+  | 'frontdesk_bill_locked'
+  | 'frontdesk_bill_unlocked'
+  | 'frontdesk_bill_adjustment'
+  | 'frontdesk_bill_adjustment_revoke'
+  | 'frontdesk_ticket_downgrade'
+  | 'frontdesk_ticket_downgrade_revoke'
+  | 'frontdesk_ticket_discount'
+  | 'frontdesk_ticket_discount_revoke'
+  // 8.3.34 团购券收款前登记、撤掉
+  | 'frontdesk_group_buy_hold'
+  | 'frontdesk_group_buy_hold_remove'
+  // 8.3.38 团队接待：管家套餐、团队预订（新建、改、调人数、结束、取消、签字、导入）
+  | 'group_package_saved'
+  | 'group_booking_created'
+  | 'group_booking_updated'
+  | 'group_booking_count'
+  | 'group_booking_completed'
+  | 'group_booking_cancelled'
+  | 'group_booking_signed'
+  | 'group_booking_imported'
+  // 8.3.39 团队成员先离场（挂主走 / 自付部分收了预付 / 主手牌收了全团预付）
+  | 'frontdesk_team_leave'
   // 8.2.30 收银申请：提交、处理（批准 / 驳回 / 失效 / 撤回）
   | 'cashier_request_submit'
   | 'cashier_request_decide'
@@ -188,6 +213,12 @@ export type AuditAction =
   | 'order_pin_set'
   | 'order_pin_cleared'
   | 'order_pin_failed'
+  // 当场授权的快捷方式（8.3.29，I17）
+  | 'auth_pin_set'
+  | 'auth_pin_cleared'
+  | 'auth_card_bound'
+  | 'auth_card_unbound'
+  | 'auth_quick_abandoned'
   // 客房（S7，v0.7.4）
   | 'room_type_saved'
   | 'room_saved'

@@ -18,7 +18,7 @@ import { PageHeader } from '../../components/AppShell';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Notice, Skeleton } from '../../components/ui';
 import { AnnouncerBar } from './Announcer';
-import { clockKey } from './ClockroomPage';
+import { clockroomKey } from '../frontline/roomQueries';
 
 /** 播报页念得要及时：比钟房的 10 秒刷得勤一点 */
 const ANNOUNCER_REFRESH_MS = 5_000;
@@ -32,12 +32,12 @@ export function AnnouncerPage() {
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const moved = params.get('moved') === '1';
-  const q = useQuery({ queryKey: clockKey, queryFn: () => api.get<ClockroomBoard>('/api/clockroom') });
+  const q = useQuery({ queryKey: clockroomKey, queryFn: () => api.get<ClockroomBoard>('/api/clockroom') });
   // 比钟房刷得勤一点；页面在后台、断网时不取，回来马上取（lib/livePoll）
   useLivePoll(
     async (isLive) => {
       const next = await api.get<ClockroomBoard>('/api/clockroom');
-      if (isLive()) qc.setQueryData(clockKey, next);
+      if (isLive()) qc.setQueryData(clockroomKey, next);
     },
     [qc],
     { intervalMs: ANNOUNCER_REFRESH_MS },
@@ -59,7 +59,7 @@ export function AnnouncerPage() {
     setBusy(t.id);
     try {
       const sessionId = t.busy?.sessionId;
-      qc.setQueryData(clockKey, await api.post<ClockroomBoard>('/api/clockroom/calls', { technicianId: t.id, ...(sessionId ? { sessionId } : {}) }));
+      qc.setQueryData(clockroomKey, await api.post<ClockroomBoard>('/api/clockroom/calls', { technicianId: t.id, ...(sessionId ? { sessionId } : {}) }));
       toast({ tone: 'success', title: `已叫 ${t.techNo} 号` });
     } catch (e) {
       toast({ tone: 'error', title: errorMessage(e) });
@@ -96,7 +96,7 @@ export function AnnouncerPage() {
             )
           ) : (
             <>
-              <AnnouncerBar board={d} onBoard={(b) => qc.setQueryData(clockKey, b)} />
+              <AnnouncerBar board={d} onBoard={(b) => qc.setQueryData(clockroomKey, b)} />
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
                 <Card className="min-w-0 p-0" data-testid="announcer-queue">
                   <div className="flex flex-wrap items-baseline gap-x-2 border-b border-line px-4 py-3">

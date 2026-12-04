@@ -98,6 +98,8 @@ export interface RoomCategory {
   version: number;
   /** 房间点单能力开关（8.2.37）：这个房型开放的；null 为默认（水吧果吧开，餐饮只足浴房开） */
   orderOutlets: OrderSwitch[] | null;
+  /** 房间编号开头字母（8.3.11）：后台「批量建房间」默认的编码前缀；null = 按业态的默认 */
+  codePrefix: string | null;
 }
 
 export interface RoomCategoriesAdmin {
@@ -374,7 +376,6 @@ export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
 /** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单） */
 export const REGISTRATION_KINDS = ['normal', 'bracket', 'backfill'] as const;
 export type RegistrationKind = (typeof REGISTRATION_KINDS)[number];
-export const REGISTRATION_KIND_LABELS: Record<RegistrationKind, string> = { normal: '普通', bracket: '括单', backfill: '补单' };
 
 /**
  * 房间动作（换房、退房、并房、拆并、维修、恢复、标待清、清洁完成）带的操作编号记下的那一条房间事件（8.1.16）：
@@ -497,7 +498,6 @@ export function matchesRoomSearch(r: Pick<RoomCard, 'code' | 'name' | 'guests' |
  * 「从小到大」就是原来的顺序（楼层、房号）；「从大到小」按房号倒排（数字按数值比，A102 在 A99 前面）。
  */
 export type RoomOrder = 'asc' | 'desc';
-export const ROOM_ORDERS: readonly RoomOrder[] = ['asc', 'desc'];
 export const ROOM_ORDER_LABELS: Record<RoomOrder, string> = { asc: '房号从小到大', desc: '房号从大到小' };
 
 /** 这间房里有过夜的客人 */

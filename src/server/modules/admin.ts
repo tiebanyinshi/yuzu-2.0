@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { ADMIN_PERMISSIONS, type AdminOverview, type EditablePosition, type RolePermissionMatrix, type RuleEntry, type RuleGroup } from '@shared/admin';
 import { PRINT_MODE_LABELS, type PrintMode } from '@shared/tunables';
 import { describeBusinessHours } from '@shared/business-date';
+import { RECHARGE_SPEND_BASE_LABELS } from '@shared/spend-quota';
 import { SHIFT_MODE_LABELS } from '@shared/checkout';
 import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
 import { APPROVAL_RULE_LABELS, type ApprovalRules } from '@shared/inventory';
@@ -223,7 +224,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     metaKey: sk('maxConsumeCents'),
   });
   // 充值当日的储值消费比例（8.0.4 需求表 04，HY01）
-  const spendPct = (p: number | null) => (p === null ? '不限' : `当天第一笔充值前的余额 + 当天充值实收 × ${p}%`);
+  const spendPct = (p: number | null) => (p === null ? '不限' : `当天第一笔充值前的余额 + 当天充值 × ${p}%`);
   add({
     key: 'recharge_spend_pct',
     group: 'wallet',
@@ -236,6 +237,20 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     current: s.rechargeSpendPct,
     dflt: d.rechargeSpendPct,
     metaKey: sk('rechargeSpendPct'),
+  });
+  // 8.3.37（PRD D3）：当天充值按什么算
+  add({
+    key: 'recharge_spend_base',
+    group: 'wallet',
+    label: '充值当日的消费上限按什么算',
+    value: RECHARGE_SPEND_BASE_LABELS[s.rechargeSpendBase],
+    defaultValue: RECHARGE_SPEND_BASE_LABELS[d.rechargeSpendBase],
+    pending: false,
+    section: 'rules',
+    hint: '「当天充值」算实收加赠金（店主定版默认），或只算实收；收银台推荐最低充值用同一个算法',
+    current: s.rechargeSpendBase,
+    dflt: d.rechargeSpendBase,
+    metaKey: sk('rechargeSpendBase'),
   });
   add({
     key: 'reversal_window_hours',
@@ -1310,6 +1325,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
   tun('contract_remind_days', 'erp', '合同到期提醒', (v: number) => `结束日前 ${v} 天`, 'C11');
   tun('pdf_max_mb', 'inventory', 'PDF 每份最大', n('MB'), 'CG08；签约供应商合同、收货附件、发票附件');
   tun('receipt_attachments_max', 'inventory', '每张收货单最多附件', n('份'), 'CG11');
+  tun('receipt_photos_min', 'inventory', '确认收货至少验收照片', (v: number) => (v === 0 ? '可以免拍' : `${v} 张`), 'ERP V1.1 FR-07；0 = 可以免拍');
   tun('mp_food_max_quantity', 'dining', '扫码点餐一单最多', n('份'), 'N1');
   tun('mp_food_max_total_cents', 'dining', '扫码点餐一单最多金额', (v: number) => formatYuan(v), 'N1');
   tun('platform_backfill_days', 'frontdesk', '平台核销最早补到', (v: number) => `${v} 天前`, 'N6');
@@ -1331,6 +1347,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
   tun('ar_overdue_days', 'erp', '应收提醒', (v: number) => `超过 ${v} 天没回`, 'V14；协议单位挂账、平台回款');
   tun('expiry_remind_days', 'inventory', '批次临期提醒', (v: number) => `到期前 ${v} 天`, 'V18');
   tun('wecom_weekly_push', 'erp', '每周一推企业微信', (v: boolean) => (v ? '推送（机器人地址在服务器 .env）' : '不推'), 'V19、V20；每周一 9:00');
+  tun('wecom_daily_sensitive', 'erp', '每日敏感操作汇总推企业微信', (v: boolean) => (v ? '推送（同一个群机器人）' : '不推'), '8.3.33 PRD I16；营业日切换 30 分钟以后推上一个营业日的');
   // ── 岗位与权限 ──
   const changed = overrideCount(overrides.roles) + overrideCount(overrides.positions);
   add({
@@ -1417,6 +1434,7 @@ const SETTING_LABELS: Record<string, string> = {
   maxRechargeCents: '单笔充值上限',
   maxConsumeCents: '单笔消费上限',
   rechargeSpendPct: '充值当日的储值消费上限',
+  rechargeSpendBase: '充值当日的消费上限按什么算',
   countCardSales: '次卡售卖',
   reversalWindowHours: '撤销与反结账时限',
   businessHours: '营业时间',

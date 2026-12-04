@@ -1,6 +1,7 @@
 import { SUPPLIER_SETTLEMENT_LABELS, type SupplierSettlement } from '@shared/expenses';
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router';
 import { FileText, Plus, Search, Upload } from 'lucide-react';
 import {
   RECONCILE_CYCLE_LABELS,
@@ -69,7 +70,9 @@ function Materials({ editable }: { editable: boolean }) {
   const materials = useMaterials(true);
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState<Material | 'new' | null>(null);
-  const list = (materials.data ?? []).filter((m) => !q.trim() || `${m.code} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const list = (materials.data ?? []).filter(
+    (m) => !q.trim() || `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase()),
+  );
   const custom = useCustomListValues(
     'material',
     list.map((m) => m.id),
@@ -88,6 +91,16 @@ function Materials({ editable }: { editable: boolean }) {
           />
         </div>
         <span className="flex-1" />
+        {editable && (
+          <Link
+            to="/inventory/materials/import"
+            className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
+            data-testid="material-import-link"
+          >
+            <Upload className="size-4" />
+            批量导入
+          </Link>
+        )}
         {editable && (
           <Button size="sm" variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>
             新增物料
@@ -118,6 +131,7 @@ function Materials({ editable }: { editable: boolean }) {
                 <p className="text-[12px] text-ink-3">
                   {m.specification || '—'}
                   {m.location && <span className="ml-2">库位 {m.location}</span>}
+                  {m.barcode && <span className="num ml-2">条码 {m.barcode}</span>}
                 </p>
                 <CustomFieldInline data={custom.data} id={m.id} />
               </>
@@ -220,6 +234,8 @@ export function MaterialDialog({
     const coverDays = form.coverDays.trim() ? Number(form.coverDays) : null;
     if (coverDays !== null && (!Number.isInteger(coverDays) || coverDays < 1 || coverDays > 90)) return setError('提醒天数要是 1 到 90 的整数');
     if (form.price.trim() && price === null) return setError('参考价格式不正确');
+    const expiryRemindDays = form.expiryRemindDays.trim() ? Number(form.expiryRemindDays) : null;
+    if (expiryRemindDays !== null && (!Number.isInteger(expiryRemindDays) || expiryRemindDays < 1 || expiryRemindDays > 365)) return setError('保质期提前提醒天数要是 1 到 365 的整数');
     if (form.weighed && decimals < 1) return setError('称重的物料按实际重量记，小数位至少 1 位（例如斤保留 2 位）');
     const body = {
       code: form.code.trim(),
@@ -227,6 +243,7 @@ export function MaterialDialog({
       category: form.category.trim(),
       specification: form.specification.trim(),
       location: form.location.trim(),
+      barcode: form.barcode.trim(),
       inventoryUnit: form.inventoryUnit.trim(),
       decimals,
       purchaseUnit: form.purchaseUnit.trim(),
@@ -239,6 +256,8 @@ export function MaterialDialog({
       weighed: form.weighed,
       expiryTracked: form.expiryTracked,
       shelfLifeDays: form.shelfLifeDays.trim() ? Number(form.shelfLifeDays) : null,
+      lowStockRemindAt: form.remindAt,
+      expiryRemindDays,
       replenishMode: form.replenishMode,
       tracked: form.tracked,
       active: form.active,
@@ -295,6 +314,22 @@ export function MaterialDialog({
         </Field>
         <Field label="库位" htmlFor="m-loc" className="sm:col-span-3" hint="放在仓库哪个架位，出入库台账导入时也会写">
           <Input id="m-loc" value={form.location} maxLength={20} onChange={(e) => set({ location: e.target.value })} placeholder="如 J-2" data-testid="material-location" />
+        </Field>
+        <Field label="对外条形码（选填）" htmlFor="m-barcode" className="sm:col-span-3" hint="商城等外部渠道用的条码，扫码枪对准这里扫一下即可；与上面的内部编码指同一样物料，两个都能搜">
+          <Input
+            id="m-barcode"
+            value={form.barcode}
+            maxLength={32}
+            inputMode="text"
+            onChange={(e) => set({ barcode: e.target.value.replace(/\s/g, '') })}
+            onKeyDown={(e) => {
+              // 扫码枪扫完会带一个回车：别把整张表单提交了
+              if (e.key === 'Enter') e.preventDefault();
+            }}
+            placeholder="如 6901234567892"
+            className="num"
+            data-testid="material-barcode"
+          />
         </Field>
 
         <div className="rounded-lg border border-line bg-paper-2/50 p-4 sm:col-span-6">
@@ -375,6 +410,33 @@ export function MaterialDialog({
         >
           <Input id="m-low" value={form.low} inputMode="decimal" disabled={onDemand} onChange={(e) => set({ low: e.target.value })} className="num text-right" />
         </Field>
+        <Field label="低库存提醒时间" htmlFor="m-remind-at" className="sm:col-span-3" hint="低于提醒线时什么时候提醒（8.3.16）：实时 = 一低就提醒；也可以每天固定一个时间。预警记录在「库存 → 预警」里">
+          <span className="flex items-center gap-2">
+            <Select
+              id="m-remind-mode"
+              value={form.remindAt ? 'daily' : 'realtime'}
+              disabled={onDemand}
+              onChange={(e) => set({ remindAt: e.target.value === 'daily' ? '09:00' : '' })}
+              aria-label="提醒方式"
+              data-testid="m-remind-mode"
+            >
+              <option value="realtime">实时</option>
+              <option value="daily">每天固定时间</option>
+            </Select>
+            {form.remindAt && (
+              <Input
+                id="m-remind-at"
+                type="time"
+                fullWidth={false}
+                value={form.remindAt}
+                disabled={onDemand}
+                onChange={(e) => set({ remindAt: e.target.value })}
+                className="h-10 w-28"
+                data-testid="m-remind-at"
+              />
+            )}
+          </span>
+        </Field>
 
         <div className="space-y-2.5 rounded-lg border border-line bg-paper-2/50 p-4 sm:col-span-6">
           <label className="flex items-start gap-2.5 text-[13px]">
@@ -416,6 +478,20 @@ export function MaterialDialog({
                   天（选填：填了的收货时只填生产日期也行）
                 </span>
               )}
+              <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                到期前
+                <Input
+                  fullWidth={false}
+                  inputMode="numeric"
+                  value={form.expiryRemindDays}
+                  onChange={(e) => set({ expiryRemindDays: e.target.value })}
+                  className="h-8 w-20"
+                  aria-label="保质期提前提醒天数"
+                  placeholder="默认"
+                  data-testid="m-expiry-remind-days"
+                />
+                天提醒（选填，空着按全店默认；没填有效期的批次不提醒）
+              </span>
             </span>
           </label>
         </div>
@@ -460,6 +536,7 @@ function toForm(m: Material | null) {
     category: m?.category ?? '',
     specification: m?.specification ?? '',
     location: m?.location ?? '',
+    barcode: m?.barcode ?? '',
     inventoryUnit: m?.inventoryUnit ?? '',
     decimals: String(m?.decimals ?? 0),
     purchaseUnit: m?.purchaseUnit ?? '',
@@ -472,6 +549,8 @@ function toForm(m: Material | null) {
     weighed: m?.weighed ?? false,
     expiryTracked: m?.expiryTracked ?? false,
     shelfLifeDays: m?.shelfLifeDays != null ? String(m.shelfLifeDays) : '',
+    remindAt: m?.lowStockRemindAt ?? '',
+    expiryRemindDays: m?.expiryRemindDays != null ? String(m.expiryRemindDays) : '',
     replenishMode: (m?.replenishMode ?? 'auto') as ReplenishMode,
     tracked: m?.tracked ?? true,
     active: m?.active ?? true,

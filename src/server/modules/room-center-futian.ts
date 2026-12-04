@@ -17,6 +17,7 @@ import { PRICE_TIERS } from '@shared/catalog';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { can } from '@shared/permissions';
 import { isRoomStatusOnly, MAX_ROOM_NOTE, MAX_SELLER_NO, type RoomGuestView } from '@shared/room-center';
+import { supplementSlipNo } from '@shared/backfill';
 import { HHMM } from '@shared/business-date';
 import { MAX_CLEAN_WINDOWS, MAX_ROOM_FEE_MIN_MINUTES, MAX_RULE_MINUTES, normalizeRoomCenterRules, ROOM_CENTER_RULES_KEY, ROOM_FEE_STEP_OPTIONS, type RoomCenterRules } from '@shared/room-center-rules';
 import { CALL_TYPES } from '@shared/technicians';
@@ -30,8 +31,8 @@ import { currentStoreId } from '../lib/store-context';
 import { parse, positiveCents } from '../lib/validate';
 import { lockQueue, syncSessionAfterVoid, transferSession } from './clockroom';
 import { PostInput, postChargesTx } from './frontdesk/bills';
-import { checkBackfillAt, recordBackfill } from './frontdesk/backfill';
-import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent } from './frontdesk/common';
+import { checkBackfillAt } from './frontdesk/backfill';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockVisits, runIdempotent } from './frontdesk/common';
 import { assertRoomVersion, bumpRoomVersion, loadRoomFacts, logRoomEvent, roomLabel } from './room-center-core';
 import { loadRoomCenterRules } from './room-center-fees';
 import { findSeller, HOTEL_ELSEWHERE, openRooms, roomOf, runRoomOp } from './room-center-ops';
@@ -139,7 +140,11 @@ export async function revokeRoom(deps: Deps, spaceId: number, raw: unknown, ctx:
       tx,
       guests.map((g) => Number(g.visit.id)),
     );
-    for (const v of visits.values()) assertOpen(v);
+    for (const v of visits.values()) {
+      assertOpen(v);
+      // 8.3.27 结账锁单：撤房作废明细，锁着的先解锁
+      assertBillUnlocked(v);
+    }
     const billIds = [...visits.values()].map((v) => Number(v.billId)).sort((a, b) => a - b);
     await tx`SELECT id FROM bills WHERE id IN ${tx(billIds)} ORDER BY id FOR UPDATE`;
     const lines = sessionIds.length
@@ -270,7 +275,10 @@ export async function backfillRoom(deps: Deps, spaceId: number, raw: unknown, ct
   const { clientKey: key, ...payload } = input;
   const requestHash = hashRequest({ op: 'room_backfill', spaceId, ...payload });
   const actual = checkBackfillAt(new Date(input.startedAt), ctx.actor);
-  const backfill = { slipNo: input.slipNo || '补单', at: actual };
+  // 没填手工单号：记 BD-月日-时分（按实际开始时间、门店时区；同一请求重提得到同一个号）。
+  // 8.3.43 以前记「补单」两个汉字，补单表的单号只许字母、数字、短横线，一保存就被数据库拒（docs/FRONTLINE_ROOMS_API.md 第 2 节）
+  const slipAuto = !input.slipNo;
+  const backfill = { slipNo: input.slipNo || supplementSlipNo(actual, deps.config.timezone), at: actual };
   await runIdempotent(deps, { key, opType: 'bill_post', requestHash }, async (tx) => {
     const at = ctx.at ?? new Date();
     const today = await businessDate(tx, deps, at);
@@ -306,7 +314,7 @@ export async function backfillRoom(deps: Deps, spaceId: number, raw: unknown, ct
       VALUES (${spaceId}, ${visitId}, ${s.id}, ${seller.no}, ${seller.name}, ${input.note}, ${s.startedAt}, ${ctx.actor.id}, ${key}, 'backfill',
               'closed', ${s.endedAt}, ${ctx.actor.id}, 'backfill', 0)
       RETURNING id`;
-    await recordBackfill(tx, backfill, { kind: 'charges', opKey: key, visitId, businessDate: await businessDate(tx, deps, actual), actor: ctx.actor });
+    // 补录记录（backfill_entries）由 postChargesTx 带着 backfill 记一条；8.3.43 以前这里又记一条，日结的「补录」数、清单里一次补单算两次
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const detail = {
       room: x.label,
@@ -318,6 +326,7 @@ export async function backfillRoom(deps: Deps, spaceId: number, raw: unknown, ct
       endedAt: new Date(s.endedAt).toISOString(),
       seller: `${seller.no} ${seller.name}`,
       slipNo: backfill.slipNo,
+      ...(slipAuto ? { slipAuto: true } : {}),
       ...(input.note ? { note: input.note } : {}),
     };
     await logRoomEvent(tx, { spaceId, kind: 'backfill', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });

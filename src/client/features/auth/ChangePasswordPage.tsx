@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ShieldCheck, UtensilsCrossed } from 'lucide-react';
+import { KeyRound, ShieldCheck, UtensilsCrossed } from 'lucide-react';
 import type { OrderPinStatus } from '@shared/emenu';
+import { GRANT_APPROVER_PERMISSIONS, type AuthQuickStatus } from '@shared/grants';
 import type { SessionInfo } from '@shared/types';
-import { api, ApiError, errorMessage } from '../../lib/api';
+import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
 import { relativeTime } from '../../lib/utils';
@@ -93,6 +94,7 @@ export function ChangePasswordPage({ forced = false }: { forced?: boolean }) {
           {form}
         </Card>
         <OrderPinCard />
+        <AuthPinCard />
       </div>
     </>
   );
@@ -105,44 +107,106 @@ export function ChangePasswordPage({ forced = false }: { forced?: boolean }) {
 function OrderPinCard() {
   const session = useSession();
   const can = useCan();
+  return (
+    <SelfPinCard
+      show={!!session.emenu && can('dining.order') && can('frontdesk.operate')}
+      url="/api/auth/order-pin"
+      read={(d: OrderPinStatus) => ({ has: d.has, setAt: d.setAt })}
+      icon={<UtensilsCrossed className="size-5" />}
+      name="点单密码"
+      intro="客人在餐桌的平板上选好菜，你输这 6 位数字确认下单，这一单记在你名下。"
+      testId="order-pin"
+    />
+  );
+}
+
+/**
+ * 本人的授权密码（8.3.29，I17，D4）：当场授权时，收银员在弹窗里点选你、你输这 6 位数字授权（也可以刷你的权限卡）。
+ * 系统生成、只显示一次；岗位能授权至少一项的人才显示这一块。权限卡由店主在后台「员工账号」里绑。
+ */
+function AuthPinCard() {
+  const can = useCan();
+  return (
+    <SelfPinCard
+      show={GRANT_APPROVER_PERMISSIONS.some((p) => can(p))}
+      url="/api/auth/auth-pin"
+      read={(d: AuthQuickStatus) => ({
+        has: d.hasPin,
+        setAt: d.pinSetAt,
+        version: d.version,
+        extra: d.hasCard ? '你也绑了权限卡，刷卡同样能授权。' : '还没有绑权限卡（店主在后台「员工账号」里绑）。',
+      })}
+      icon={<KeyRound className="size-5" />}
+      name="授权密码"
+      intro="同事要你当场授权（优惠、免单、退菜、超上限……）时，在他的弹窗里点选你，输这 6 位数字。"
+      testId="auth-pin"
+    />
+  );
+}
+
+/** 本人的一种 6 位数字密码：看有没有、生成 / 重新生成（只显示这一次） */
+function SelfPinCard<T>({
+  show,
+  url,
+  read,
+  icon,
+  name,
+  intro,
+  testId,
+}: {
+  show: boolean;
+  url: string;
+  /** version：带版本号的（授权密码，8.3.29）生成时原样带回，没回音时作废那一次（Codex 审查 43ecd49） */
+  read: (data: T) => { has: boolean; setAt: string | null; version?: number; extra?: string };
+  icon: ReactNode;
+  name: string;
+  intro: string;
+  testId: string;
+}) {
   const toast = useToast();
   const qc = useQueryClient();
-  const show = session.emenu && can('dining.order') && can('frontdesk.operate');
-  const status = useQuery({ queryKey: ['auth', 'order-pin'], queryFn: () => api.get<OrderPinStatus>('/api/auth/order-pin'), enabled: show });
+  const status = useQuery({ queryKey: ['auth', testId], queryFn: () => api.get<T>(url), enabled: show });
   const [pin, setPin] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   if (!show) return null;
+  const info = status.data ? read(status.data) : null;
 
   const make = async () => {
     setBusy(true);
+    const version = info?.version;
     try {
-      const r = await api.post<{ pin: string }>('/api/auth/order-pin');
+      const r = await api.post<{ pin: string }>(url, version === undefined ? undefined : { version });
       setPin(r.pin);
       setConfirming(false);
-      void qc.invalidateQueries({ queryKey: ['auth', 'order-pin'] });
     } catch (err) {
-      toast({ tone: 'error', title: errorMessage(err) });
+      // 没回音的：那一次可能已经生效（新密码没显示出来）。带版本号的先作废那一次（晚到也不会生效），再按现在的状态显示
+      if (err instanceof UncertainError && version !== undefined) {
+        const r = await api.post<{ voided: boolean }>(`${url}/abandon`, { version }).catch(() => null);
+        toast({
+          tone: 'error',
+          title: !r ? `${errorMessage(err)}；那一次可能稍后才生效，稍后刷新再看` : r.voided ? '服务器没有回音，那一次已作废，请再点一次' : `那一次已经生效但新${name}没显示出来，请再「重新生成」一次`,
+        });
+      } else toast({ tone: 'error', title: errorMessage(err) });
     } finally {
       setBusy(false);
+      void qc.invalidateQueries({ queryKey: ['auth', testId] });
     }
   };
 
   return (
-    <Card className="mx-auto mt-5 max-w-md p-6" data-testid="order-pin-card">
+    <Card className="mx-auto mt-5 max-w-md p-6" data-testid={`${testId}-card`}>
       <div className="mb-4 flex items-center gap-3">
-        <span className="flex size-10 items-center justify-center rounded-full bg-yuzu-soft text-yuzu-deep">
-          <UtensilsCrossed className="size-5" />
-        </span>
+        <span className="flex size-10 items-center justify-center rounded-full bg-yuzu-soft text-yuzu-deep">{icon}</span>
         <div>
-          <p className="text-[15px] font-bold">点单密码</p>
-          <p className="text-[13px] text-ink-2">客人在餐桌的平板上选好菜，你输这 6 位数字确认下单，这一单记在你名下。</p>
+          <p className="text-[15px] font-bold">{name}</p>
+          <p className="text-[13px] text-ink-2">{intro}</p>
         </div>
       </div>
       {pin ? (
         <div className="rounded-lg border border-dashed border-pine/40 bg-pine-tint px-4 py-5 text-center">
-          <p className="text-[13px] text-ink-2">你的新点单密码（只显示这一次，请记住）</p>
-          <p className="num mt-2 text-[26px] font-bold tracking-wider text-pine select-all" data-testid="order-pin-value">
+          <p className="text-[13px] text-ink-2">你的新{name}（只显示这一次，请记住）</p>
+          <p className="num mt-2 text-[26px] font-bold tracking-wider text-pine select-all" data-testid={`${testId}-value`}>
             {pin}
           </p>
           <Button className="mt-4" variant="secondary" size="sm" onClick={() => setPin(null)}>
@@ -151,19 +215,14 @@ function OrderPinCard() {
         </div>
       ) : (
         <>
-          <p className="text-[13.5px] text-ink-2" data-testid="order-pin-status">
-            {status.isPending
-              ? '正在查…'
-              : status.isError
-                ? '没查到，稍后再试。'
-                : status.data.has
-                  ? `已有点单密码（${relativeTime(status.data.setAt)}生成）。忘了可以重新生成，旧的马上失效。`
-                  : '还没有点单密码。'}
+          <p className="text-[13.5px] text-ink-2" data-testid={`${testId}-status`}>
+            {status.isPending ? '正在查…' : !info ? '没查到，稍后再试。' : info.has ? `已有${name}（${relativeTime(info.setAt!)}生成）。忘了可以重新生成，旧的马上失效。` : `还没有${name}。`}
+            {info?.extra && ` ${info.extra}`}
           </p>
           {confirming ? (
             <div className="mt-4 flex items-center gap-2">
               <span className="text-[13px] text-ink-2">重新生成后旧密码马上失效，确定吗？</span>
-              <Button variant="primary" size="sm" loading={busy} onClick={make} data-testid="order-pin-confirm">
+              <Button variant="primary" size="sm" loading={busy} onClick={make} data-testid={`${testId}-confirm`}>
                 确定
               </Button>
               <Button variant="secondary" size="sm" onClick={() => setConfirming(false)}>
@@ -171,8 +230,8 @@ function OrderPinCard() {
               </Button>
             </div>
           ) : (
-            <Button className="mt-4" variant="secondary" loading={busy} disabled={status.isPending} onClick={() => (status.data?.has ? setConfirming(true) : void make())} data-testid="order-pin-make">
-              {status.data?.has ? '重新生成' : '生成点单密码'}
+            <Button className="mt-4" variant="secondary" loading={busy} disabled={status.isPending} onClick={() => (info?.has ? setConfirming(true) : void make())} data-testid={`${testId}-make`}>
+              {info?.has ? '重新生成' : `生成${name}`}
             </Button>
           )}
         </>

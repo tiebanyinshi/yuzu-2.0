@@ -8,7 +8,7 @@
 import { parseYuan } from './money';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from './labels';
 import type { BackfillMark } from './backfill';
-import { normalizeTagCode, type TagZone } from './frontdesk';
+import { normalizeTagCode, type BillAdjustmentView, type TagZone } from './frontdesk';
 import type { SpendQuota } from './spend-quota';
 
 export const TICKET_SEGMENT_MS = 12 * 3_600_000;
@@ -65,16 +65,25 @@ export function ticketChangeNeedsGrant(type: Pick<TicketType, 'price12h' | 'pric
   return current !== null && (type.price12h < current.price12h || type.price24h < current.price24h);
 }
 
-/** 按在店时长计算一位客人的门票 */
-export function priceTicket(t: Pick<TicketType, 'price12h' | 'price24h'>, checkedInAt: string | Date, at: Date, graceMinutes: number) {
+/** 门票降档以后按几档算（8.3.31 I16）：在店时长算出的档数加上降档数（0、-1、-2……），至少 1 档 */
+export const effectiveSegments = (rawSegments: number, segmentsDelta: number) => Math.max(1, rawSegments + Math.min(0, segmentsDelta));
+
+/**
+ * 按在店时长计算一位客人的门票。segmentsDelta：收银台一键降档（8.3.31 I16，来访的 ticket_segments_delta）——
+ * 在算出的档数上降几档，segments、amount 是降完的；下一次跳档的时刻照在店时长算，跳了以后照样降这几档
+ */
+export function priceTicket(t: Pick<TicketType, 'price12h' | 'price24h'>, checkedInAt: string | Date, at: Date, graceMinutes: number, segmentsDelta = 0) {
   const stayMs = Math.max(0, at.getTime() - new Date(checkedInAt).getTime());
-  const segments = ticketSegments(stayMs, graceMinutes);
+  const rawSegments = ticketSegments(stayMs, graceMinutes);
+  const segments = effectiveSegments(rawSegments, segmentsDelta);
   return {
     segments,
+    rawSegments,
+    segmentsDelta: Math.min(0, segmentsDelta),
     amount: ticketPrice(t, segments),
     stayMinutes: Math.floor(stayMs / 60_000),
-    nextJumpAt: nextTicketJumpAt(checkedInAt, segments, graceMinutes).toISOString(),
-    nextAmount: ticketPrice(t, segments + 1),
+    nextJumpAt: nextTicketJumpAt(checkedInAt, rawSegments, graceMinutes).toISOString(),
+    nextAmount: ticketPrice(t, effectiveSegments(rawSegments + 1, segmentsDelta)),
   };
 }
 
@@ -291,6 +300,11 @@ export interface CheckoutPreview {
       nextAmount: number;
       /** 反结账后重结：门票按第一次结账的时刻计算，不再随时间跳档；平时为 null */
       endAt: string | null;
+      /** 一键降档（8.3.31 I16）：降了几档（0、-1……）与按在店时长算出的档数；升级前的服务端没有这两项 */
+      segmentsDelta?: number;
+      rawSegments?: number;
+      /** 门票打折 / 赠送 / 改价（8.3.32 I16）：按此刻的门票算，少收的已算进 lineDiscount；失效的改价 stale 为真、按不打折算 */
+      discount?: import('./ticket-discount').TicketDiscountView | null;
     } | null;
     /** 这位客人跳档用的宽限（分钟）：「门票跳档宽限」+ 会员的浴票延迟（v0.7.25 续）；还没选票种时页面按它先算 */
     graceMinutes: number;
@@ -310,6 +324,20 @@ export interface CheckoutPreview {
    * 升级前的服务端没有这一项（按 0）
    */
   lineDiscountAmount?: number;
+  /**
+   * 与这几张手牌有交叉的有效整单调整（8.3.30 I17）：覆盖的正好是这几张的那一条，收款时自动带成一笔「优惠」（已授权）；
+   * 覆盖的不一样的要先撤销才能结账。升级前的服务端没有这一项（按空）
+   */
+  billAdjustments?: BillAdjustmentView[];
+  /**
+   * 收款前登记着的团购券（8.3.34 I19，@shared/group-buy）：每张此刻抵多少；结账时要一张不落地带上（holdId、金额一致）。
+   * 它抵的门票、项目已经不在会员折扣、券、次卡的明细里。升级前的服务端没有这一项（按空）
+   */
+  groupBuys?: import('./group-buy').GroupBuyHoldView[];
+  /** 登记的团购券一共抵多少 */
+  groupBuyAmount?: number;
+  /** 整单打折、减免的基数：应收 − 单项打折 − 团购券抵掉的（团购券抵过的不再打折、减免） */
+  discountBase?: number;
   /**
    * 这几张手牌上押着的押金（8.2.1）：结账时一起退掉（会员储值扣的退回原卡，其余按原方式退）；
    * 页面按现金类押金先填好同样方式的收款（抵扣），members 的余额已经算上了储值押金退回的钱

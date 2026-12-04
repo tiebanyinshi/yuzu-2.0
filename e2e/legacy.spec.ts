@@ -1,7 +1,8 @@
 // v0.7.10 浏览器验收（8–10 月旧账只读对照，见 docs/LEGACY_LEDGER.md）：
 //   旧账合成样例（seed-legacy-demo）导入后，ERP「费用与备用金 → 旧账对照」常显「不进正式账」；核验的数与
 //   src/server/demo/legacy-expected.json 一致；点开第 3 条里不平的日子跳到付款台账并高亮那一行；已下单物料显示原图；
-//   品牌清单的链接只放行 http(s)（超链接或格里写的网址；只写了名称的算没有链接）。另：班次从前一个营业日开到现在时，交班页与收银台提醒先交班（接口返回模拟的跨日班次）。
+//   品牌清单的链接只放行 http(s)（超链接或格里写的网址；只写了名称的算没有链接）。
+//   8.3.23 起旧版收银台删了（店主 2026-12-03 QM9）：在旧版上测的跨日班次提醒随之删掉（收银台新版的跨日提醒见 frontline-cashier.spec.ts）。
 // 依赖五套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。数据流程只在门店电脑尺寸执行。
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
@@ -115,55 +116,5 @@ test.describe('旧账对照（8–10 月）', () => {
     const ordered = page.getByTestId('legacy-row-r-10月:6');
     await expect(ordered).toHaveClass(/bg-yuzu-soft/);
     await expect(ordered).toBeInViewport();
-  });
-
-  test('班次从前一个营业日开到现在：交班页与收银台提醒先交班（只提醒、不拦截）', async ({ page }) => {
-    await login(page, 'linlan');
-    const me = (await (await page.request.get('/api/auth/me')).json()) as { today: string; staff: { id: number; displayName: string } };
-    const yesterday = new Date(Date.parse(`${me.today}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-    const shift = {
-      id: 999_001,
-      shiftNo: 'BC-E2E-0001',
-      staffId: me.staff.id,
-      staffName: me.staff.displayName,
-      status: 'open',
-      businessDate: yesterday,
-      startedAt: `${yesterday}T10:00:00.000Z`,
-      openingCash: 50_000,
-      endedAt: null,
-      expectedCash: null,
-      countedCash: null,
-      note: '',
-      handedToName: null,
-      closedByName: null,
-      summary: { byMethod: [], checkouts: 0, checkoutTotal: 0, recharges: 0, rechargePaid: 0, refunds: [], expectedCash: 50_000, deposits: [] },
-    };
-    await page.route('**/api/shifts/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ shift }) }));
-    const [, m, d] = yesterday.split('-');
-    const title = `这个班次从 ${Number(m)} 月 ${Number(d)} 日开到现在，请先交班`;
-    // 8.1.15：班次是收款的事，提醒在收银台顶上（发卡台不收款，不显示）
-    await page.goto('/crm/cashier');
-    await expect(page.getByTestId('shift-cross-day')).toContainText(title);
-    await page.unroute('**/api/shifts/current');
-
-    // 当天开的班不提醒
-    await page.route('**/api/shifts/current', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ shift: { ...shift, businessDate: me.today } }) }));
-    await page.goto('/crm/cashier');
-    await expect(page.getByRole('heading', { name: /收银台/ })).toBeVisible();
-    await expect(page.getByTestId('shift-cross-day')).toHaveCount(0);
-    await page.unroute('**/api/shifts/current');
-
-    // 页面一直开着、过了营业日切换时间：登录时记下的营业日过时了，按当班接口（每 30 秒轮询）带回的营业日提醒
-    const tomorrow = new Date(Date.parse(`${me.today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
-    await page.route('**/api/shifts/current', (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ shift: { ...shift, businessDate: me.today }, today: tomorrow }) }),
-    );
-    const [, tm, td] = me.today.split('-');
-    await page.goto('/crm/cashier');
-    await expect(page.getByTestId('shift-cross-day')).toContainText(`这个班次从 ${Number(tm)} 月 ${Number(td)} 日开到现在，请先交班`);
-    // 8.2.33：收银台上是一行提示条，点开才是详情
-    await page.getByTestId('shift-cross-day-toggle').click();
-    await expect(page.getByTestId('shift-cross-day')).toContainText(`今天是 ${tomorrow}`);
-    await page.unroute('**/api/shifts/current');
   });
 });

@@ -35,9 +35,10 @@ export const HIGH_RISK = [
   { glob: 'src/client/main.tsx', why: '前端入口' },
   { glob: 'scripts/*.sh', why: '运维脚本' },
   { glob: 'scripts/lib/**', why: '运维脚本' },
-  { glob: '.github/**', why: 'CI 本身' },
+  { glob: '.github/**', why: 'CI 本身', unless: /^\.github\/pull_request_template\.md$/ },
   { glob: 'scripts/ci/**', why: 'CI 本身' },
   { glob: 'scripts/test-plan*.mjs', why: '测试计划本身' },
+  { glob: 'scripts/plan-rules.mjs', why: '测试计划本身' },
   { glob: 'scripts/test-tiers.mjs', why: '测试分档本身' },
   { glob: 'tests/helpers.ts', why: '集成测试的公共准备' },
   { glob: 'tests/test-db.ts', why: '集成测试的公共准备' },
@@ -55,10 +56,22 @@ export const HIGH_RISK = [
 ];
 
 /** 只改这些不跑集成测试与浏览器验收（静态检查照跑：文档检查、排版、治理基线都在里面） */
-export const DOCS_ONLY = ['docs/**', 'brand/**', '*.md', 'CHANGELOG*', '.env.example', 'LICENSE'];
+export const DOCS_ONLY = ['docs/**', 'brand/**', '*.md', 'CHANGELOG*', '.env.example', 'LICENSE', '.claude/**', '.gemini/**', '.github/pull_request_template.md'];
 
 /** 小程序线自己的包：只跑「小程序」那个 job（它每次都跑），主线的用例不受影响 */
 export const MP_PACKAGE = ['miniprogram/**'];
+
+/**
+ * 员工小程序线自己的包（店主 2026-12-02，docs/REVIEW.md 第 6 节）：只跑「员工小程序」那个 job。
+ * 原来认不出归属、每次都按全量跑（一个员工小程序 PR 跑满 9 台浏览器验收机器），改成与小程序包一样。
+ */
+export const STAFFMP_PACKAGE = ['staff-miniprogram/**'];
+
+/** 两个小程序 job 什么时候跑：改到自己的包或它们引用的共用类型（src/shared/）时；全量时照跑 */
+export const PACKAGE_JOBS = {
+  miniprogram: ['miniprogram/**', 'src/shared/**'],
+  staffmp: ['staff-miniprogram/**', 'src/shared/**'],
+};
 
 /** 员工食堂另有一套浏览器验收（e2e-canteen/ 的门口终端、staff 域名提示页）：改到这些才跑那个 job（全量时照跑） */
 export const CANTEEN = [
@@ -174,7 +187,7 @@ export const AREAS = [
       'src/client/features/membership/MemberProfileExtras.tsx',
     ],
     tests: ['tests/member-card*.test.ts', 'tests/recon.test.ts', 'tests/upgrade-shift.test.ts'],
-    e2e: ['e2e/member-card*.spec.ts', 'e2e/dialog-input.spec.ts', 'e2e/admin-v060.spec.ts', 'e2e/target-devices.spec.ts'],
+    e2e: ['e2e/member-card*.spec.ts', 'e2e/admin-v060.spec.ts', 'e2e/target-devices.spec.ts'],
   },
   {
     name: '退储值原路退回',
@@ -196,12 +209,15 @@ export const AREAS = [
       'src/server/modules/commission.ts',
       'src/client/features/technicians/**',
       'src/client/features/clockroom/**',
+      // 8.3.23 起钟房是新版（旧版删了，QM9、QM10）
+      'src/client/features/frontline/ClockDesk*',
+      'src/client/features/frontline/clockDesk*',
       'src/shared/technician*.ts',
       'src/shared/clockroom.ts',
       'src/shared/pinyin-initials.ts',
     ],
     tests: ['tests/technician*.test.ts', 'tests/clockroom*.test.ts', 'tests/catalog-tiers.test.ts', 'tests/review-v071.test.ts', 'tests/pinyin-initials.test.ts'],
-    e2e: ['e2e/technician*.spec.ts', 'e2e/clockroom.spec.ts', 'e2e/target-devices.spec.ts'],
+    e2e: ['e2e/technician*.spec.ts', 'e2e/frontline-clockroom.spec.ts', 'e2e/announcer-820.spec.ts', 'e2e/target-devices.spec.ts'],
   },
   {
     name: '客户部',
@@ -237,11 +253,10 @@ export const AREAS = [
     ],
     e2e: [
       'e2e/frontdesk*.spec.ts',
-      'e2e/cashier.spec.ts',
-      'e2e/desk-layout-v8233.spec.ts',
-      'e2e/r1-funds.spec.ts',
+      // 8.3.23 起旧版发卡台、收银台删了（QM9）：两个台的浏览器用例是新版的
+      'e2e/frontline-frontdesk.spec.ts',
+      'e2e/frontline-cashier.spec.ts',
       'e2e/backfill.spec.ts',
-      'e2e/line-move.spec.ts',
       'e2e/print.spec.ts',
       'e2e/regression/**',
       'e2e/shift-drawers.spec.ts',
@@ -251,7 +266,24 @@ export const AREAS = [
     name: '发卡台与收银台',
     paths: ['src/client/features/frontdesk/desks*', 'src/shared/frontdesk-risk.ts'],
     tests: ['tests/desks*.test.ts', 'tests/frontdesk-risk.test.ts'],
-    e2e: ['e2e/desks.spec.ts', 'e2e/frontdesk-risk.spec.ts', 'e2e/cashier.spec.ts', 'e2e/admin-ia.spec.ts', 'e2e/desk-layout-v8233.spec.ts'],
+    e2e: ['e2e/frontline-frontdesk.spec.ts', 'e2e/frontline-cashier.spec.ts', 'e2e/admin-ia.spec.ts'],
+  },
+  {
+    // 新老页面合并（docs/FRONTLINE_MERGE.md）：页面地址的登记、「原地址-old」跳回原地址（8.3.25 起只剩这一条规则）、侧栏的权限拦截、餐饮页签的登记
+    name: '新老页面合并的地址与权限',
+    paths: ['src/client/features/frontline/frontlinePaths.ts', 'src/client/features/dining/diningTabs.ts', 'src/client/components/storeNav.ts', 'src/client/components/StoreRail.tsx'],
+    tests: ['tests/old-addresses.test.ts', 'tests/store-nav.test.ts'],
+    // 8.3.23 起房态、钟房换到原地址；8.3.24 起点单、后厨出品，8.3.25 起桌台换到餐饮页签下的原地址（QM10）：页签的登记也管着这三页
+    e2e: [
+      'e2e/old-addresses.spec.ts',
+      'e2e/frontline-frontdesk.spec.ts',
+      'e2e/frontline-cashier.spec.ts',
+      'e2e/frontline-rooms.spec.ts',
+      'e2e/frontline-clockroom.spec.ts',
+      'e2e/frontline-order.spec.ts',
+      'e2e/frontline-kitchen.spec.ts',
+      'e2e/frontline-tables.spec.ts',
+    ],
   },
   {
     name: '餐饮与桌台',
@@ -266,11 +298,20 @@ export const AREAS = [
       'src/shared/emenu.ts',
     ],
     tests: ['tests/dining*.test.ts', 'tests/dish*.test.ts', 'tests/emenu*.test.ts', 'tests/tables-*.test.ts', 'tests/upgrade-dining-*.test.ts', 'tests/upgrade-dishes.test.ts'],
-    e2e: ['e2e/dining*.spec.ts', 'e2e/dishes*.spec.ts', 'e2e/emenu*.spec.ts'],
+    // 8.3.24 起旧版点单、厨房出品删了，8.3.25 起旧版桌台删了（QM9、QM10）：餐饮页的点单、后厨出品、桌台是新版的三页
+    e2e: ['e2e/dining*.spec.ts', 'e2e/dishes*.spec.ts', 'e2e/emenu*.spec.ts', 'e2e/frontline-order.spec.ts', 'e2e/frontline-kitchen.spec.ts', 'e2e/frontline-tables.spec.ts'],
   },
   {
     name: '客房与房态中心',
-    paths: ['src/server/modules/room*', 'src/client/features/rooms/**', 'src/client/features/room-center/**', 'src/shared/room*.ts'],
+    // 8.3.23 起房态是新版（旧版 rooms/、room-center/ 删了，QM9、QM10）；收银台退房、结束使用的两个框也在这里
+    paths: [
+      'src/server/modules/room*',
+      'src/client/features/frontline/Room*',
+      'src/client/features/frontline/room*',
+      'src/client/features/frontline/Close*',
+      'src/client/lib/rooms.ts',
+      'src/shared/room*.ts',
+    ],
     tests: [
       'tests/rooms*.test.ts',
       'tests/room-center.test.ts',
@@ -280,7 +321,16 @@ export const AREAS = [
       'tests/tag-scan.test.ts',
       'tests/store-nav.test.ts',
     ],
-    e2e: ['e2e/rooms.spec.ts', 'e2e/room-center.spec.ts', 'e2e/room-center-v8237.spec.ts', 'e2e/futian-1126.spec.ts', 'e2e/frontdesk-808.spec.ts', 'e2e/floormap.spec.ts', 'e2e/locations.spec.ts'],
+    e2e: [
+      'e2e/frontline-rooms.spec.ts',
+      'e2e/frontline-cashier.spec.ts',
+      'e2e/room-center-v8237.spec.ts',
+      'e2e/room-orders-820.spec.ts',
+      'e2e/futian-1126.spec.ts',
+      'e2e/frontdesk-808.spec.ts',
+      'e2e/floormap.spec.ts',
+      'e2e/locations.spec.ts',
+    ],
   },
   {
     name: '空间、底图、房态图、实时位置',
@@ -373,7 +423,7 @@ export const AREAS = [
     name: '请求层、连接状态、页面不白屏、服务端防护',
     paths: ['src/client/lib/**', 'src/client/components/**', 'src/server/lib/protect*', 'src/shared/resilience.ts'],
     tests: ['tests/client-*.test.ts', 'tests/protection.test.ts', 'tests/check-code.test.ts'],
-    e2e: ['e2e/resilience.spec.ts', 'e2e/flows.spec.ts', 'e2e/frontdesk-recovery.spec.ts', 'e2e/storage-failure.spec.ts', 'e2e/viewports.spec.ts', 'e2e/target-devices.spec.ts'],
+    e2e: ['e2e/resilience.spec.ts', 'e2e/flows.spec.ts', 'e2e/storage-failure.spec.ts', 'e2e/viewports.spec.ts', 'e2e/target-devices.spec.ts'],
   },
   {
     name: '页面样式与视口',

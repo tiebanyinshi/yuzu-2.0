@@ -1,0 +1,109 @@
+/**
+ * 收银台「会员卡」收款（8.3.26，I15）与收款开始时自动带上的几笔：纯函数，页面与秒级用例共用。
+ *
+ * 原来选会员卡直接调 addRow('wallet')：手输的部分金额被忽略（Bug 4）、余额不够时悄悄扣到上限不展开明细（Bug 1）、
+ * 同一会员已扣满再按回车插进一行没会员的坏行（Bug 2）、余额 ¥0 / 额度用完 / 会员停用时插进一行 ¥0 卡住结账（Bug 3）。
+ * 现在先用 walletPick 算好这一笔扣谁、扣多少、还差多少，扣不了就直接说真实原因，不插行。
+ */
+import type { CheckoutCouponOption } from '@shared/coupons';
+import type { CheckoutMethod, CheckoutPreview } from '@shared/checkout';
+import type { MemberAvailable } from '@shared/frontdesk';
+import type { TagDeposit } from '@shared/tag-deposit';
+import type { PayMember, PayRow } from '../frontdesk/payments';
+import type { StagedCoupon, StagedReduce } from './cashierDeskModel';
+
+/** 会员够不够这一单（会员条，I14）：cap 是这次最多能用储值付的（余额与当天额度取小）；due 是这次要收的 */
+export function memberPayState(a: MemberAvailable, frozen: boolean, due: number | null): { state: 'frozen' | 'empty' | 'enough' | 'short' | 'unknown'; short: number } {
+  if (frozen) return { state: 'frozen', short: 0 };
+  if (a.cap <= 0) return { state: 'empty', short: due ?? 0 };
+  if (due === null) return { state: 'unknown', short: 0 };
+  const short = Math.max(0, due - a.cap);
+  return { state: short > 0 ? 'short' : 'enough', short };
+}
+
+/** 这位会员这次最多能用储值付多少：可用余额（本金 + 赠金），当天充过值的再按储值额度封顶（与 payments.tsx 同一口径） */
+const walletCapOf = (m: PayMember) => Math.min(m.principalBalance + m.bonusBalance, m.spendQuota ? m.spendQuota.remaining : Number.MAX_SAFE_INTEGER);
+
+/** 已登记的储值里这位会员用了多少 */
+const walletUsedOf = (rows: readonly PayRow[], rowCents: readonly (number | null)[], memberId: number) =>
+  rows.reduce((s, r, i) => (r.method === 'wallet' && r.member?.id === memberId ? s + Math.max(0, rowCents[i] ?? 0) : s), 0);
+
+/** 会员卡扣不了的真实原因（Bug 3）：停用 / 额度用完 / 余额 ¥0 */
+export function walletBlockReason(m: PayMember): string | null {
+  if (m.status !== 'active') return '会员已停用';
+  if (walletCapOf(m) > 0) return null;
+  return m.spendQuota && m.principalBalance + m.bonusBalance > 0 ? '今日充值可用额度已用完' : '储值余额为 ¥0';
+}
+
+type WalletPick = { kind: 'error'; title: string; body: string } | { kind: 'add'; member: PayMember; amount: number; short: number };
+
+/**
+ * 选「会员卡」收这一笔：按顺序找还能扣的会员；扣多少 = min(手输的金额（没输就是还差的）, 这位会员还能扣的, 还差的)；
+ * short = 扣完还差多少（> 0 时页面展开明细、提示补差、换到下一种方式）
+ */
+export function walletPick(o: { members: readonly PayMember[]; rows: readonly PayRow[]; rowCents: readonly (number | null)[]; remaining: number; typed: number | null }): WalletPick {
+  if (o.remaining <= 0) return { kind: 'error', title: '已经收齐了', body: '按回车确认结账' };
+  let reason: string | null = null;
+  for (const m of o.members) {
+    const why = walletBlockReason(m);
+    if (why) {
+      reason ??= why;
+      continue;
+    }
+    const left = walletCapOf(m) - walletUsedOf(o.rows, o.rowCents, m.id);
+    if (left <= 0) {
+      reason = '该会员已达本次可扣上限';
+      continue;
+    }
+    const want = o.typed !== null && o.typed > 0 ? Math.min(o.typed, o.remaining) : o.remaining;
+    const amount = Math.min(want, left);
+    return { kind: 'add', member: m, amount, short: o.remaining - amount };
+  }
+  const title = reason ?? '这几张手牌上没有能用储值的会员';
+  return {
+    kind: 'error',
+    title: `会员卡扣不了：${title}`,
+    body: title === '该会员已达本次可扣上限' ? '还差的用扫码、现金补齐，或给会员续充' : '换扫码、现金收；要用储值先给会员充值（不强制充值）',
+  };
+}
+
+/** 底栏「会员卡」按钮上标的可扣金额（I14）：本次几位会员还能扣的合计；没会员时为 null */
+export function walletLeftOf(members: readonly PayMember[] | null | undefined, rows: readonly PayRow[], rowCents: readonly (number | null)[]): number | null {
+  if (!members?.length) return null;
+  return members.reduce((s, m) => (walletBlockReason(m) ? s : s + Math.max(0, walletCapOf(m) - walletUsedOf(rows, rowCents, m.id))), 0);
+}
+
+/**
+ * 收款开始时自动带上的几笔（从 CashierDeskPage 搬来）：登记在账单上的团购券（8.3.34 起排第一、整笔带）、整单减免（优惠 / 免单，要授权）、
+ * 记下的券、预付的渠道订单、现金类押金抵扣（后两样和柚子结账弹窗里的做法一样）。渠道订单、押金每笔不超过还差的
+ */
+export function seedPresets(
+  p: Pick<CheckoutPreview, 'otaPrepaid'> & { deposits?: TagDeposit[] },
+  due: number,
+  reduce: StagedReduce | null,
+  perkCoupon: CheckoutCouponOption | null,
+  coupons: readonly StagedCoupon[],
+): [CheckoutMethod, number, Partial<PayRow>][] {
+  const out: [CheckoutMethod, number, Partial<PayRow>][] = [];
+  let left = due;
+  const take = (method: CheckoutMethod, amount: number, patch: Partial<PayRow>) => {
+    out.push([method, amount, patch]);
+    left -= amount;
+  };
+  // 登记在账单上的团购券（8.3.34 I19）先带上、按服务端算好的抵扣整笔带（不截断，金额对不上结账会拒）；整单调整的基数已经扣掉了它们
+  for (const c of coupons) if (c.amount > 0) take('coupon', c.amount, { platform: c.platform, code: c.code, dealName: c.dealName, holdId: c.holdId });
+  if (reduce) take('discount', reduce.amount, { reason: reduce.reason, adjustmentId: reduce.adjustmentId });
+  if (perkCoupon && !reduce) take('store_coupon', perkCoupon.amount, { coupon: perkCoupon });
+  for (const h of p.otaPrepaid ?? []) {
+    const amount = Math.min(h.amountCents, left);
+    if (amount <= 0) break;
+    take('coupon', amount, { platform: 'other', code: h.couponCode, dealName: `${h.channelName}${h.roomTypeName ? ` · ${h.roomTypeName}` : ''}`.slice(0, 48) });
+  }
+  for (const d of p.deposits ?? []) {
+    if (d.method === 'wallet') continue;
+    const amount = Math.min(d.amount, left);
+    if (amount <= 0) break;
+    take(d.method, amount, { ref: `押金 ${d.depositNo} 抵扣` });
+  }
+  return out;
+}

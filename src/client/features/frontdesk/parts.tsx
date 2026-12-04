@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { AlarmClock, Crown, DoorOpen, Link2, Lock, LockKeyhole, ShieldAlert, Sparkles, TriangleAlert, UserRound } from 'lucide-react';
+import { awayUntilText } from '@shared/away-lock';
 import { tagArea, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag, type HandTag, type TagKind, type TagServiceStatus, type TagZone } from '@shared/frontdesk';
 import { overstayOf } from '@shared/frontdesk-risk';
 import { categoryMark, highRiskOf } from '@shared/frontdesk-v8223';
@@ -134,7 +135,7 @@ export function VisitStatusChips({
   chipClass,
   testId,
 }: {
-  visit: { checkedInAt: string; awaySince: string | null; awayLockUntil?: string | null; openTodos: number; guestCategory?: string; amountCents?: number };
+  visit: { checkedInAt: string; awaySince: string | null; awayLockUntil?: string | null; awayLocked?: boolean; openTodos: number; guestCategory?: string; amountCents?: number };
   now: number;
   /** 每个小标另加的样式（手牌卡片底下排成整行的色带） */
   chipClass?: string;
@@ -168,16 +169,16 @@ export function VisitStatusChips({
           {over.label}
         </StatusChip>
       )}
-      {visit.awayLockUntil ? (
-        // 锁牌外出（8.2.7）：锁着期间不能挂账，到点自动解锁
+      {visit.awayLocked || visit.awayLockUntil ? (
+        // 锁牌外出（8.2.7）：锁着期间不能挂账，到点自动解锁；8.3.28 起另有不限时外出（只能人工解锁）
         <StatusChip
           tone="clay"
           icon={<LockKeyhole className="size-4 shrink-0" />}
           className={chipClass}
-          title={`锁牌外出，锁到 ${formatTime(visit.awayLockUntil)}；锁着不能挂账，客人回来在收银台解锁`}
+          title={`锁牌外出，${awayUntilText(visit.awayLockUntil ?? null, formatTime)}；锁着不能挂账，客人回来在收银台解锁`}
           testId={testId && `${testId}-away-lock`}
         >
-          锁牌 {formatTime(visit.awayLockUntil)}
+          锁牌 {visit.awayLockUntil ? formatTime(visit.awayLockUntil) : '不限时'}
         </StatusChip>
       ) : (
         visit.awaySince && (

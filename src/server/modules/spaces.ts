@@ -371,28 +371,36 @@ async function createSpace(deps: Deps, raw: unknown, ctx: OpContext) {
 // 缺几间就按「前缀 + 补零序号」一次建好（显示名 = 名称前缀 + 序号）；比现在少的不在这里减（停用要过空间台账的各项检查）。
 // 保存带着预览时看到的「现有几间」：锁里重数对不上就拒绝。保存带操作编号（借空间台账导入的 space_import，记成一次导入）：
 // 没收到结果时在页面上方查回、原样重提或确认作废，确认前不能改了设置再提（Codex 审查 868db91）。客房不在这里设。
-const SpaceBatchInput = z.object({
-  businessType: text('业态', MAX_BUSINESS_TYPE),
-  target: z.number('请填数量').int('数量要是整数').min(1, '数量至少 1').max(MAX_CAPACITY, `数量最多 ${MAX_CAPACITY}`),
-  floorId: z.number('请选择楼层').int().positive('请选择楼层'),
-  zoneId: z.number('区域不正确').int().positive('区域不正确').nullable().default(null),
-  prefix: z.string('请填编码前缀').trim().toUpperCase().regex(SPACE_BATCH_PREFIX_RE, '编码前缀是 1 到 4 个大写字母，例如 D'),
-  /** 不填：接着这个前缀已有的最大序号 */
-  start: z.number('起始序号不正确').int('起始序号要是整数').min(0, '起始序号不能小于 0').nullable().default(null),
-  width: z.number().int().min(1).max(4).default(3),
-  // 名称前缀末尾的空格保留（「床位 」+ 001 = 「床位 001」）
-  namePrefix: z
-    .string()
-    .max(MAX_DISPLAY_NAME - 4, `名称前缀最多 ${MAX_DISPLAY_NAME - 4} 个字`)
-    .transform((v) => v.trimStart())
-    .default(''),
-  capacity: z.number('容量不正确').int('容量要是整数').min(1, '容量至少 1 人').max(MAX_CAPACITY, `容量最多 ${MAX_CAPACITY} 人`).nullable().default(null),
-  preview: z.boolean().default(false),
-  /** 保存时要：预览时看到的现有间数 */
-  current: z.number().int().min(0).optional(),
-  /** 保存时要：操作编号（与空间台账导入同一个类型 space_import，结果待确认时查回、原样重提或作废） */
-  clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试').optional(),
-});
+const SpaceBatchInput = z
+  .object({
+    businessType: text('业态', MAX_BUSINESS_TYPE),
+    /** 设成几间（原来的填法）；与 add 二选一 */
+    target: z.number('请填数量').int('数量要是整数').min(1, '数量至少 1').max(MAX_CAPACITY, `数量最多 ${MAX_CAPACITY}`).optional(),
+    /**
+     * 新建几间（8.3.11 批量建房间，Codex 审查 1fd308e）：设成几间 = 服务端读到的现有 + 新建，不靠页面上可能过时的现有数，
+     * 别人在这期间加了或停了同业态的房间也不会算错、不会因为「设成几间」比现有少而预览失败
+     */
+    add: z.number('请填新建几间').int('数量要是整数').min(1, '至少新建 1 间').max(SPACE_BATCH_MAX, `一次最多新建 ${SPACE_BATCH_MAX} 间`).optional(),
+    floorId: z.number('请选择楼层').int().positive('请选择楼层'),
+    zoneId: z.number('区域不正确').int().positive('区域不正确').nullable().default(null),
+    prefix: z.string('请填编码前缀').trim().toUpperCase().regex(SPACE_BATCH_PREFIX_RE, '编码前缀是 1 到 4 个大写字母，例如 D'),
+    /** 不填：接着这个前缀已有的最大序号 */
+    start: z.number('起始序号不正确').int('起始序号要是整数').min(0, '起始序号不能小于 0').nullable().default(null),
+    width: z.number().int().min(1).max(4).default(3),
+    // 名称前缀末尾的空格保留（「床位 」+ 001 = 「床位 001」）
+    namePrefix: z
+      .string()
+      .max(MAX_DISPLAY_NAME - 4, `名称前缀最多 ${MAX_DISPLAY_NAME - 4} 个字`)
+      .transform((v) => v.trimStart())
+      .default(''),
+    capacity: z.number('容量不正确').int('容量要是整数').min(1, '容量至少 1 人').max(MAX_CAPACITY, `容量最多 ${MAX_CAPACITY} 人`).nullable().default(null),
+    preview: z.boolean().default(false),
+    /** 保存时要：预览时看到的现有间数 */
+    current: z.number().int().min(0).optional(),
+    /** 保存时要：操作编号（与空间台账导入同一个类型 space_import，结果待确认时查回、原样重提或作废） */
+    clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试').optional(),
+  })
+  .refine((s) => (s.target === undefined) !== (s.add === undefined), { message: '请填数量', path: ['target'] });
 
 async function planSpaceBatch(db: Db, s: z.infer<typeof SpaceBatchInput>): Promise<SpaceBatchPlan & { codes: string[] }> {
   const store = currentStoreId();
@@ -401,10 +409,11 @@ async function planSpaceBatch(db: Db, s: z.infer<typeof SpaceBatchInput>): Promi
   const [row] = await db<{ current: number }[]>`
     SELECT count(*)::int AS current FROM spaces WHERE store_id = ${store} AND active AND business_type = ${s.businessType}`;
   const current = row!.current;
-  if (s.target < current) {
-    throw unprocessable('SPACE_BATCH_SHRINK', `「${s.businessType}」现在已有 ${current} 间在用，比 ${s.target} 多；要减少请在空间台账里停用多出来的（停用前会检查有没有客人）`);
+  const target = s.add !== undefined ? current + s.add : s.target!;
+  if (target < current) {
+    throw unprocessable('SPACE_BATCH_SHRINK', `「${s.businessType}」现在已有 ${current} 间在用，比 ${target} 多；要减少请在空间台账里停用多出来的（停用前会检查有没有客人）`);
   }
-  const create = s.target - current;
+  const create = target - current;
   if (create > SPACE_BATCH_MAX) throw unprocessable('SPACE_BATCH_TOO_MANY', `一次最多新建 ${SPACE_BATCH_MAX} 间，这次要建 ${create} 间：请分几次设（先设小一点的数量）`);
   let start = s.start;
   if (start === null) {
@@ -422,7 +431,7 @@ async function planSpaceBatch(db: Db, s: z.infer<typeof SpaceBatchInput>): Promi
   if (bad) throw unprocessable('SPACE_BATCH_CODE', `编码 ${bad} 不合规（大写字母开头、2 到 8 位，序号不能超过 ${s.width} 位）：换短一点的前缀、加大位数或改起始序号`);
   // 与已有空间编码重复的（指定了起始序号时可能）照旧列出来、不让保存
   const taken = codes.length ? (await db<{ code: string }[]>`SELECT code FROM spaces WHERE store_id = ${store} AND code IN ${db(codes)} ORDER BY 1`).map((r) => r.code) : [];
-  return { businessType: s.businessType, current, target: s.target, create, start, codes, codesFirst: codes.slice(0, 5), codesLast: codes.length > 5 ? codes.slice(-3) : [], taken };
+  return { businessType: s.businessType, current, target, create, start, codes, codesFirst: codes.slice(0, 5), codesLast: codes.length > 5 ? codes.slice(-3) : [], taken };
 }
 
 async function createSpaceBatch(deps: Deps, raw: unknown, ctx: OpContext): Promise<SpaceBatchResult> {
@@ -445,7 +454,7 @@ async function createSpaceBatch(deps: Deps, raw: unknown, ctx: OpContext): Promi
       return {
         businessType: s.businessType,
         current: s.current!,
-        target: s.target,
+        target: s.target ?? s.current! + s.add!,
         create: created,
         start: s.start!,
         codesFirst: [],
@@ -466,7 +475,7 @@ async function createSpaceBatch(deps: Deps, raw: unknown, ctx: OpContext): Promi
     // 记成一次「导入」（导入记录里看得到，新建的空间带着它）：操作编号的 ref 就是它
     const [imp] = await tx<{ id: number }[]>`
       INSERT INTO space_imports (kind, file_name, file_sha256, row_count, created_count, skipped_count, created_by)
-      VALUES ('spaces', ${`按数量新建：${s.businessType} ${plan.current} → ${s.target} 间`.slice(0, 200)}, ${hashRequest({ key, requestHash })},
+      VALUES ('spaces', ${`按数量新建：${s.businessType} ${plan.current} → ${plan.target} 间`.slice(0, 200)}, ${hashRequest({ key, requestHash })},
               ${plan.create}, ${plan.create}, 0, ${ctx.actor.id})
       RETURNING id`;
     const importId = imp!.id;
@@ -497,10 +506,10 @@ async function createSpaceBatch(deps: Deps, raw: unknown, ctx: OpContext): Promi
       targetType: 'space_import',
       targetId: importId,
       detail: {
-        summary: `按数量新建 ${plan.create} 间「${s.businessType}」（${floor.code}，${plan.codes[0]}～${plan.codes.at(-1)}），现在共 ${s.target} 间`,
+        summary: `按数量新建 ${plan.create} 间「${s.businessType}」（${floor.code}，${plan.codes[0]}～${plan.codes.at(-1)}），现在共 ${plan.target} 间`,
         businessType: s.businessType,
         from: plan.current,
-        to: s.target,
+        to: plan.target,
         codes: [plan.codes[0], plan.codes.at(-1)],
       },
       ip: ctx.ip,

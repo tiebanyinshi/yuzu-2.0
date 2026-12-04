@@ -156,8 +156,8 @@ describe('跨营业日晚到的入账', () => {
     expect(Date.parse(String(o!.paidAt))).toBe(shopTime(today, '05:50').getTime());
     expect(o!.businessDate).toBe(yesterday);
     // 付款那天（前一个营业日）只算那天到账的 800；今天算晚到的 1,000，充值前的余额是前一天的 800
-    expect(await spendQuotaOf(ctx.sql, b.memberId, yesterday, 70)).toMatchObject({ recharged: yuan(800), priorBalance: 0, cap: yuan(560) });
-    expect(await spendQuotaOf(ctx.sql, b.memberId, today, 70)).toMatchObject({ recharged: yuan(1000), priorBalance: yuan(800), cap: yuan(1500), spent: 0 });
+    expect(await spendQuotaOf(ctx.sql, b.memberId, yesterday, { pct: 70, base: 'paid_plus_bonus' })).toMatchObject({ recharged: yuan(800), priorBalance: 0, cap: yuan(560) });
+    expect(await spendQuotaOf(ctx.sql, b.memberId, today, { pct: 70, base: 'paid_plus_bonus' })).toMatchObject({ recharged: yuan(1000), priorBalance: yuan(800), cap: yuan(1500), spent: 0 });
     expect(await quotaOf(b.memberId)).toMatchObject({ recharged: yuan(1000), priorBalance: yuan(800), cap: yuan(1500), remaining: yuan(1500) });
     expect((await api(ctx.app, ctx.clerk, 'POST', '/api/consumptions', consumeBody(b.memberId, yuan(1500) + 1))).body.error.code).toBe('RECHARGE_SPEND_CAP');
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/consumptions', consumeBody(b.memberId, yuan(1500)))).status).toBe(200);

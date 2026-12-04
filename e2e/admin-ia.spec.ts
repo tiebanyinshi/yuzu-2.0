@@ -46,16 +46,31 @@ test.describe('8.0.17 后台的信息架构', () => {
     await groups.getByRole('link', { name: /门店基本规则/ }).click();
     await expect(page).toHaveURL(/\/admin\/rules$/);
 
-    // ERP：期初与旧账、操作审计……在 ERP 设置里，「返回 ERP」回 /erp
+    // ERP：门店与主体、对外接口、期初与旧账、操作审计在 ERP 的外壳里（8.3.7，店主 2026-12-02：跟「ERP 设置」一样只换右边的内容区）
     await page.goto('/admin/opening');
-    await expect(page.getByTestId('admin-board')).toHaveText('ERP 设置');
-    await expect(nav.locator('p')).toHaveText(['主体、接口与审计']);
-    await expect(page.getByTestId('admin-nav-opening')).toHaveText('期初与旧账');
-    await expect(page.getByTestId('admin-exit')).toHaveText('返回 ERP');
-    await page.getByTestId('admin-exit').click();
+    await expect(page.getByTestId('erp-shell')).toBeVisible();
+    await expect(page.getByTestId('admin-board')).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1, name: '期初与旧账' })).toBeVisible();
+    const erpNav = page.getByRole('navigation', { name: 'ERP 导航' });
+    await expect(page.getByTestId('erp-nav-admin-opening')).toHaveClass(/nav-on/);
+    // 同一个侧栏：点「门店与主体」只换内容区，侧栏不重新挂载（侧栏上做的记号还在）
+    await erpNav.evaluate((el) => el.setAttribute('data-kept', '1'));
+    for (const [key, heading] of [
+      ['stores', '门店与主体'],
+      ['integrations', '对外接口'],
+      ['audit', '操作审计'],
+      ['opening', '期初与旧账'],
+    ] as const) {
+      await page.getByTestId(`erp-nav-admin-${key}`).click();
+      await expect(page).toHaveURL(new RegExp(`/admin/${key}(/|$)`));
+      await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+      await expect(page.getByTestId(`erp-nav-admin-${key}`)).toHaveClass(/nav-on/);
+    }
+    await page.getByTestId('erp-nav-settings').click();
+    await expect(page).toHaveURL(/\/erp\/settings/);
+    await page.getByTestId('erp-nav-home').click();
     await expect(page).toHaveURL(/\/erp$/);
-    await page.getByTestId('erp-nav-admin-stores').click();
-    await expect(page).toHaveURL(/\/admin\/stores$/);
+    await expect(erpNav).toHaveAttribute('data-kept', '1');
     // WCP：人员与行政
     await page.goto('/admin/staff');
     await expect(page.getByTestId('admin-board')).toHaveText('WCP 设置');

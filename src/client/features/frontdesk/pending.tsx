@@ -67,7 +67,22 @@ export type FrontdeskOpType =
   /** 收银申请（8.2.30，对象是结账单，在收银台「结账记录」里提交） */
   | 'cashier_request'
   /** 批准反结账申请（8.2.30，对象是结账单，在「收银申请」页处理）；批准退款申请记作退款单（checkout_refund，地址是批准接口） */
-  | 'cashier_void_approve';
+  | 'cashier_void_approve'
+  /** 结账锁单、解锁（8.3.27 I04，对象是一起结账的来访，在收银台） */
+  | 'bill_lock'
+  | 'bill_unlock'
+  /** 整单调整与撤销（8.3.30 I17，对象是一起结账的来访，在收银台） */
+  | 'bill_adjustment'
+  | 'bill_adjustment_revoke'
+  | 'ticket_downgrade'
+  | 'ticket_downgrade_revoke'
+  | 'ticket_discount'
+  | 'ticket_discount_revoke'
+  /** 团购券收款前登记、撤掉（8.3.34 I19，对象是那位客人的来访，在收银台） */
+  | 'group_buy_hold'
+  | 'group_buy_hold_remove'
+  /** 团队成员先离场（8.3.39 I09，对象是离场的那张来访，在收银台） */
+  | 'team_leave';
 
 export interface FrontdeskPendingOp {
   key: string;
@@ -120,6 +135,17 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'tag_deposit_refund',
   'tag_away_lock',
   'tag_away_unlock',
+  'bill_lock',
+  'bill_unlock',
+  'bill_adjustment',
+  'bill_adjustment_revoke',
+  'ticket_downgrade',
+  'ticket_downgrade_revoke',
+  'ticket_discount',
+  'ticket_discount_revoke',
+  'group_buy_hold',
+  'group_buy_hold_remove',
+  'team_leave',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -158,14 +184,25 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   tag_away_lock: '锁牌外出',
   tag_away_unlock: '锁牌解锁',
   meal_entry: '登记进餐',
+  bill_lock: '结账锁单',
+  bill_unlock: '结账解锁',
+  bill_adjustment: '整单调整',
+  bill_adjustment_revoke: '撤销整单调整',
+  ticket_downgrade: '门票降档',
+  ticket_downgrade_revoke: '撤销门票降档',
+  ticket_discount: '门票打折',
+  ticket_discount_revoke: '门票恢复原价',
+  group_buy_hold: '登记团购券',
+  group_buy_hold_remove: '撤掉团购券',
+  team_leave: '团队成员离场',
 };
 
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */
 export const isTableOp = (type: FrontdeskOpType) =>
   type === 'table_open' || type === 'table_post' || type === 'table_checkout' || type === 'table_state' || type === 'table_merge' || type === 'table_return';
-/** 客房的操作（S7）：对象是房间或入住单，在客房页处理 */
+/** 客房的操作（S7）：对象是房间或入住单，在房态处理 */
 export const isRoomOp = (type: FrontdeskOpType) => type.startsWith('room_');
-/** 派对房等的使用单（v0.7.19）：对象是空间或使用单，在客房页的平面图上处理 */
+/** 派对房等的使用单（v0.7.19）：对象是空间或使用单，在房态处理 */
 export const isUsageOp = (type: FrontdeskOpType) => type.startsWith('usage_');
 /** 预约（v0.7.28）：在「预约」页处理 */
 export const isBookingOp = (type: FrontdeskOpType) => type.startsWith('booking_');
@@ -557,6 +594,8 @@ export function useFrontdeskOp<T>(opts: {
         sessionIds?: number[];
         stayIds?: number[];
         spaceIds?: number[];
+        /** 一笔动到几位技师（整班点到、撤销调位，技师 12.02）：哪位技师上都认这一笔；不给就是 technicianId 那一位 */
+        technicianIds?: number[];
       },
     ) => {
       if (pending) return null;

@@ -63,7 +63,7 @@ const walletCap = (m: PayMember) => Math.min(m.principalBalance + m.bonusBalance
 
 /** 能「补齐到应收」的一笔：金额能改（券、扫码到账、验过的券、优惠的金额不能随手改），补完以后大于 0 */
 const fillable = (r: PayRow, cents: number | null, remaining: number | null) =>
-  remaining !== null && remaining !== 0 && !['store_coupon', 'discount', 'company'].includes(r.method) && !r.payTx && !r.verification && (cents ?? 0) + remaining > 0;
+  remaining !== null && remaining !== 0 && !['store_coupon', 'discount', 'company'].includes(r.method) && !r.payTx && !r.verification && !r.holdId && (cents ?? 0) + remaining > 0;
 
 export interface PayRow {
   id: number;
@@ -94,6 +94,10 @@ export interface PayRow {
   payTx: PayTxView | null;
   /** 平台验券（8.0.21）：验过的那一次；有了以后平台、券码、项目、金额锁定 */
   verification: VerificationView | null;
+  /** 优惠 / 免单（8.3.30 I17）：结账前记好的整单调整（记的时候已经授权）；有了以后金额锁定、不再要授权 */
+  adjustmentId?: number | null;
+  /** 团购券（8.3.34 I19）：收款前登记在账单上的那一张；平台、券码、项目、金额都锁定（抵多少由服务端按此刻的账单算） */
+  holdId?: number | null;
 }
 
 let paySeq = 1;
@@ -131,8 +135,9 @@ export interface CouponSource {
 /** 提交给服务端的一笔收款 */
 export type PaymentBody =
   | { method: 'wallet'; memberId: number; amount: number; expectedSplit: { principal: number; bonus: number } }
-  | { method: 'coupon'; platform: CouponPlatform; code: string; dealName: string; amount: number; verificationId?: number }
+  | { method: 'coupon'; platform: CouponPlatform; code: string; dealName: string; amount: number; verificationId?: number; holdId?: number }
   | { method: 'discount'; amount: number; grantId: string }
+  | { method: 'discount'; amount: number; adjustmentId: number }
   | { method: 'store_coupon'; code: string; amount: number }
   | { method: 'member_discount'; memberId: number; benefitId: number; amount: number }
   | { method: 'count_card'; cardId: number; uses: number; amount: number }
@@ -204,6 +209,11 @@ export function usePayRows(opts: {
     r.member && cents && cents > 0 ? splitDeduction(cents, { principal: r.member.principalBalance, bonus: r.member.bonusBalance }, session.rules.deductionRule) : null;
   const rowProblem = (r: PayRow, i: number): string | null => {
     const c = rowCents[i];
+    // 8.3.26 I15 Bug 3：储值这一笔填的是 0、会员停用或余额 / 额度扣不了时，先说真实原因（原来只报「请填写金额」）
+    if (r.method === 'wallet' && r.member && (c === null || c === undefined || c <= 0)) {
+      if (r.member.status !== 'active') return '会员已停用';
+      if (walletCap(r.member) <= 0) return r.member.spendQuota && r.member.principalBalance + r.member.bonusBalance > 0 ? '今日充值可用额度已用完，请用别的方式付' : '储值余额为 ¥0，请用别的方式付';
+    }
     if (c === null || c === undefined || c <= 0) return '请填写金额';
     if (r.method === 'wallet') {
       if (opts.backfill) return '补录的结账不能用会员储值，请按纸质单上的实际收款方式登记';
@@ -251,7 +261,7 @@ export function usePayRows(opts: {
     }
     if (r.method === 'discount') {
       if (r.reason.trim().length < 2) return '请填写优惠原因（至少 2 个字），例如：抹零、投诉补偿';
-      if (!opts.grantFits(r.grant as DiscountGrant | null, c)) return r.grant ? `${opts.scopeName}或金额改了，请按当前内容重新授权` : '请值班经理、店总或店主当场授权';
+      if (!r.adjustmentId && !opts.grantFits(r.grant as DiscountGrant | null, c)) return r.grant ? `${opts.scopeName}或金额改了，请按当前内容重新授权` : '请值班经理、店总或店主当场授权';
       if (rows.some((x) => x.method === 'store_coupon')) return '券不能和优惠 / 免单同时用，请二选一';
       if (countCard) return '次卡不能和优惠 / 免单同时用，请二选一';
     }
@@ -283,7 +293,9 @@ export function usePayRows(opts: {
       // 券抵扣的金额等选了券再定
       const row = newRow(method, method === 'store_coupon' ? 0 : Math.max(0, remaining ?? 0));
       if (method === 'wallet') {
-        const m = opts.members?.find((x) => !rows.some((r) => r.member?.id === x.id));
+        // 8.3.26 I15：先挑还能扣的会员（停用、余额 ¥0、额度用完的排后面，选上了 rowProblem 会说原因）
+        const unused = opts.members?.filter((x) => !rows.some((r) => r.member?.id === x.id)) ?? [];
+        const m = unused.find((x) => x.status === 'active' && walletCap(x) > 0) ?? unused[0];
         if (m) {
           row.member = m;
           // 混合支付（8.1.44）：储值默认扣到余额（与当天的储值额度）为止，剩下的再点别的方式补，默认就是还差的部分
@@ -297,7 +309,21 @@ export function usePayRows(opts: {
   const update = (id: number, patch: Partial<PayRow>) => edit(() => setRows((list) => list.map((r) => (r.id === id ? { ...r, ...patch } : r))));
   const remove = (id: number) => edit(() => setRows((list) => list.filter((x) => x.id !== id)));
   /** 这一笔补齐到应收（8.1.44 混合支付）：把还差的加到这一笔上，或把多收的从这一笔里减掉 */
-  const fill = (id: number) => edit(() => setRows((list) => list.map((r, i) => (r.id === id && remaining !== null ? { ...r, amount: centsToInput(Math.max(0, (rowCents[i] ?? 0) + remaining)) } : r))));
+  const fill = (id: number) =>
+    edit(() =>
+      setRows((list) =>
+        list.map((r, i) => {
+          if (r.id !== id || remaining === null) return r;
+          let cents = Math.max(0, (rowCents[i] ?? 0) + remaining);
+          // 8.3.26 I15 Bug 5：储值补齐也不超过这位会员这次能扣的（余额与当天额度，同一会员别的储值行已用的扣掉）
+          if (r.method === 'wallet' && r.member) {
+            const others = list.reduce((sum, x, j) => (j !== i && x.method === 'wallet' && x.member?.id === r.member!.id ? sum + Math.max(0, rowCents[j] ?? 0) : sum), 0);
+            cents = Math.min(cents, Math.max(0, walletCap(r.member) - others));
+          }
+          return { ...r, amount: centsToInput(cents) };
+        }),
+      ),
+    );
   /** 授权弹窗签发后记到那一笔上（不经过 edit：授权时表单没有锁） */
   const setGrant = (id: number, grant: DiscountGrant | CompanyChargeGrant) => setRows((list) => list.map((r) => (r.id === id ? { ...r, grant } : r)));
 
@@ -312,11 +338,12 @@ export function usePayRows(opts: {
         return { method: 'wallet' as const, memberId: r.member!.id, amount, expectedSplit: s && s.ok ? { principal: s.principal, bonus: s.bonus } : { principal: amount, bonus: 0 } };
       }
       if (r.method === 'coupon') {
+        if (r.holdId) return { method: 'coupon' as const, platform: r.platform, code: r.code, dealName: r.dealName, amount, holdId: r.holdId };
         if (r.verification)
           return { method: 'coupon' as const, platform: r.verification.platform, code: r.verification.code, dealName: r.verification.dealName, amount, verificationId: r.verification.id };
         return { method: 'coupon' as const, platform: r.platform, code: normalizeCouponCode(r.code), dealName: r.dealName.trim(), amount };
       }
-      if (r.method === 'discount') return { method: 'discount' as const, amount, grantId: r.grant!.grantId };
+      if (r.method === 'discount') return r.adjustmentId ? { method: 'discount' as const, amount, adjustmentId: r.adjustmentId } : { method: 'discount' as const, amount, grantId: r.grant!.grantId };
       if (r.method === 'company') return { method: 'company' as const, amount, reason: r.companyReason, note: r.reason.trim(), grantId: r.grant!.grantId };
       if (r.method === 'store_coupon') return { method: 'store_coupon' as const, code: r.coupon!.code, amount };
       if (r.method === 'on_account') return { method: 'on_account' as const, accountId: r.accountId!, signer: r.signer.trim(), amount };
@@ -588,7 +615,7 @@ export function PayRowEditor({
             value={row.amount}
             onChange={(e) => onChange({ amount: e.target.value })}
             // 券抵扣的金额由服务端按此刻的明细算好，不能改；扫码到账、验过券的金额也不能改
-            disabled={locked || row.method === 'store_coupon' || !!row.payTx || !!row.verification}
+            disabled={locked || row.method === 'store_coupon' || !!row.payTx || !!row.verification || !!row.adjustmentId || !!row.holdId}
             aria-label={`${CHECKOUT_METHOD_LABELS[row.method]}金额`}
             className="h-10"
           />
@@ -634,7 +661,7 @@ export function PayRowEditor({
               fullWidth={false}
               value={row.platform}
               onChange={(e) => onChange({ platform: e.target.value as CouponPlatform })}
-              disabled={locked || !!row.verification}
+              disabled={locked || !!row.verification || !!row.holdId}
               className="h-10 w-[120px]"
               aria-label="团购平台"
             >
@@ -650,13 +677,15 @@ export function PayRowEditor({
               onChange={(e) => onChange({ code: e.target.value.toUpperCase() })}
               onBlur={() => onChange({ code: normalizeCouponCode(row.code) })}
               placeholder="完整券码"
-              disabled={locked || !!row.verification}
+              disabled={locked || !!row.verification || !!row.holdId}
               className="num h-10 min-w-0 flex-1 basis-40 font-semibold tracking-wide"
               aria-label="完整券码"
               data-testid="coupon-code"
             />
             {/* 平台验券（8.0.21）：美团、抖音验券即核销；没配置时不显示，照旧手输 */}
-            {row.verification ? (
+            {row.holdId ? (
+              <Badge tone="pine">已登记</Badge>
+            ) : row.verification ? (
               <span className="flex items-center gap-1" data-testid="voucher-attached">
                 <Badge tone="pine">已验券</Badge>
                 {!locked && (
@@ -685,7 +714,8 @@ export function PayRowEditor({
           type="button"
           aria-label="移除这笔收款"
           onClick={onRemove}
-          disabled={locked}
+          disabled={locked || !!row.holdId}
+          title={row.holdId ? '登记在账单上的团购券，要不用先在账单上撤掉它' : undefined}
           className="tap relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-clay-soft hover:text-clay disabled:opacity-40"
         >
           <Trash2 className="size-4" />
@@ -698,7 +728,7 @@ export function PayRowEditor({
           onChange={(e) => onChange({ dealName: e.target.value })}
           placeholder="团购项目（选填，例如「不含餐 12 小时」）"
           maxLength={48}
-          disabled={locked || !!row.verification}
+          disabled={locked || !!row.verification || !!row.holdId}
           className="mt-2 h-9 text-[13px]"
           aria-label="团购项目"
         />
@@ -779,11 +809,18 @@ export function PayRowEditor({
             onChange={(e) => onChange({ reason: e.target.value, grant: null })}
             placeholder="优惠原因（必填），例如：抹零、投诉补偿"
             maxLength={64}
-            disabled={locked}
+            disabled={locked || !!row.adjustmentId}
             className="h-9 min-w-0 flex-1 basis-48 text-[13px]"
             aria-label="优惠原因"
           />
-          {granted && row.grant ? (
+          {row.adjustmentId ? (
+            // 8.3.30 结账前记好的整单调整：记的时候已经授权
+            <span data-testid="discount-granted">
+              <Badge tone="pine" className="h-8 px-3 text-[12.5px]">
+                <ShieldCheck className="size-3.5" /> 整单调整已授权
+              </Badge>
+            </span>
+          ) : granted && row.grant ? (
             <span data-testid="discount-granted">
               <Badge tone="pine" className="h-8 px-3 text-[12.5px]">
                 <ShieldCheck className="size-3.5" /> {row.grant.approverName}已授权

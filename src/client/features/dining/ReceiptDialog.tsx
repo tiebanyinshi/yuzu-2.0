@@ -2,8 +2,9 @@
 // 一桌（或一位手牌客人）点过的菜，像一张点餐小票：抬头门店名、桌号与分区、人数、开台时间；上菜进度；
 // 按每次下单分段，每道菜标已上 / 未上 / 制作中 / 已出餐 / 已退；底下合计（只算有效的）。开着时 10 秒刷新一次，可以只看未上的。
 // 8.1.15（块 B3）：每次下单写整单备注、送到哪间房。
+// 8.3.25：内容（ReceiptBody）也给桌台新版的右栏用（docs/FRONTLINE_TABLES.md 第 7 节 T-M13）；
+// 8.3.25 旧版桌台删了，点菜单只在桌台新版的右栏里看（对话框跟着删了，「只看还没上的」是栏头的按钮）。
 
-import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Check, Clock3, Flame, RotateCcw, Soup } from 'lucide-react';
 import { RECEIPT_STATE_LABELS, slotLabel, type DiningReceipt, type DiningReceiptLine, type ReceiptLineState } from '@shared/dining';
@@ -16,7 +17,6 @@ import { useSession } from '../../lib/session';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { QrCode } from '../../components/QrCode';
-import { Dialog } from '../../components/Overlay';
 import { Skeleton } from '../../components/ui';
 
 /** 看谁的点菜单：一桌（开台 id）或一位手牌客人（来访 id） */
@@ -57,32 +57,27 @@ const STAMP: Record<ReceiptLineState, { cls: string; icon: React.ReactNode }> = 
   voided: { cls: 'border-line-strong text-ink-4 bg-paper-2', icon: <RotateCcw className="size-3.5" /> },
 };
 
-export function ReceiptDialog({ target, onClose }: { target: ReceiptTarget | null; onClose: () => void }) {
-  const q = useDiningReceipt(target);
-  const [onlyWaiting, setOnlyWaiting] = useState(false);
-  return (
-    <Dialog open={target !== null} onClose={onClose} title="点菜单" description="这桌（这位客人）点过的菜，每道菜写着上了没有；开着时 10 秒刷新一次" width="max-w-[460px]">
-      {q.isPending ? (
-        <Skeleton className="h-96" />
-      ) : q.isError && !q.data ? (
-        <LoadFailed title="点菜单加载失败" onRetry={() => void q.refetch()} retrying={q.isFetching} testId="dining-receipt-error">
-          {errorMessage(q.error)}
-        </LoadFailed>
-      ) : q.data ? (
-        <ReceiptPaper r={q.data} onlyWaiting={onlyWaiting} onToggle={() => setOnlyWaiting((v) => !v)} refreshing={q.isFetching} />
-      ) : null}
-    </Dialog>
-  );
+/** 点菜单的内容：取数中、没取到（重试）、小票（放在桌台新版的右栏里） */
+export function ReceiptBody({ q, onlyWaiting }: { q: ReturnType<typeof useDiningReceipt>; onlyWaiting: boolean }) {
+  return q.isPending ? (
+    <Skeleton className="h-60" />
+  ) : q.isError && !q.data ? (
+    <LoadFailed title="点菜单加载失败" onRetry={() => void q.refetch()} retrying={q.isFetching} testId="dining-receipt-error">
+      {errorMessage(q.error)}
+    </LoadFailed>
+  ) : q.data ? (
+    <ReceiptPaper r={q.data} onlyWaiting={onlyWaiting} refreshing={q.isFetching} />
+  ) : null;
 }
 
-function ReceiptPaper({ r, onlyWaiting, onToggle, refreshing }: { r: DiningReceipt; onlyWaiting: boolean; onToggle: () => void; refreshing: boolean }) {
+function ReceiptPaper({ r, onlyWaiting, refreshing }: { r: DiningReceipt; onlyWaiting: boolean; refreshing: boolean }) {
   const session = useSession();
   const t = r.totals;
   const progress = t.quantity > 0 ? Math.round((t.served / t.quantity) * 100) : 0;
   const keep = (l: DiningReceiptLine) => !onlyWaiting || (l.state !== 'served' && l.state !== 'voided');
   const orders = r.orders.map((o) => ({ ...o, shown: o.lines.filter(keep) })).filter((o) => o.shown.length > 0);
   return (
-    <div className="-mx-6 -my-5 space-y-3 bg-paper-2/70 px-3 py-5 sm:px-6" data-testid="dining-receipt">
+    <div className="space-y-3 rounded-[12px] bg-paper-2/70 px-3 py-5 sm:px-6" data-testid="dining-receipt">
       {/* 小票纸：上下两道锯齿边，里面等宽的数字 */}
       <div className="receipt-paper relative mx-auto max-w-[400px] bg-[#fffdf8] px-5 pt-6 pb-7 text-ink shadow-card" data-testid="dining-receipt-paper">
         <header className="text-center">
@@ -163,10 +158,10 @@ function ReceiptPaper({ r, onlyWaiting, onToggle, refreshing }: { r: DiningRecei
                   </div>
                 </div>
               )}
-              <ul className="mt-1.5 space-y-2">
+              <ul className="@container mt-1.5 space-y-2">
                 {o.shown.map((l) => (
-                  <li key={l.billLineId} className="flex items-start gap-2.5" data-testid={`dining-receipt-line-${l.billLineId}`} data-state={l.state}>
-                    <div className="min-w-0 flex-1">
+                  <li key={l.billLineId} className="flex flex-wrap items-start gap-x-2.5 gap-y-1" data-testid={`dining-receipt-line-${l.billLineId}`} data-state={l.state}>
+                    <div className="min-w-0 flex-1 basis-[7.5rem]">
                       <p className={cn('text-[14.5px] leading-snug font-bold', l.state === 'voided' && 'text-ink-4 line-through')}>{l.name}</p>
                       <p className="mt-0.5 text-[12px] text-ink-4">
                         {slotLabel(l)}
@@ -175,18 +170,19 @@ function ReceiptPaper({ r, onlyWaiting, onToggle, refreshing }: { r: DiningRecei
                       {/* 套餐（8.1.15 菜品管理）：下单当时含的几样 */}
                       {l.parts.length > 0 && <p className="mt-0.5 text-[12px] text-ink-3">含 {partsText(l.parts)}</p>}
                     </div>
-                    {/* 手持点单机（商米 V3，窄屏）上状态章在上、份数与金额在下，菜名留得宽；平板、收银机上一行排开 */}
-                    <div className="flex shrink-0 flex-col items-end gap-1 min-[420px]:flex-row min-[420px]:items-start min-[420px]:gap-2.5">
-                      <span className="order-2 flex items-baseline gap-2 min-[420px]:order-1 min-[420px]:pt-0.5">
+                    {/* 窄的时候（桌台右栏）状态章在上、份数与金额在下，菜名留得宽；宽的一行排开；再窄（商米 V3 上的右栏）菜名放不下 7.5rem 时这一块换到菜名下面。
+                        8.3.25 起小票只在桌台右栏里看：按这张小票有多宽排，不按屏幕宽（原来按屏幕宽，右栏里菜名被挤成一个字宽） */}
+                    <div className="ml-auto flex shrink-0 flex-col items-end gap-1 @min-[340px]:flex-row @min-[340px]:items-start @min-[340px]:gap-2.5">
+                      <span className="order-2 flex items-baseline gap-2 @min-[340px]:order-1 @min-[340px]:pt-0.5">
                         {/* 8.1.39（R12）：每一行标单价——「¥38 × 2」，后面是这一行的金额 */}
-                        <span className="num text-right text-[13px] text-ink-3 min-[420px]:min-w-[5.5rem]" data-testid={`dining-receipt-unit-${l.billLineId}`}>
+                        <span className="num text-right text-[13px] text-ink-3 @min-[340px]:min-w-[5.5rem]" data-testid={`dining-receipt-unit-${l.billLineId}`}>
                           {formatYuan(l.unitPrice)} × {l.quantity}
                         </span>
-                        <span className={cn('num text-right text-[13.5px] font-semibold min-[420px]:w-[4.5rem]', l.state === 'voided' && 'text-ink-4 line-through')}>{formatYuan(l.amount)}</span>
+                        <span className={cn('num text-right text-[13.5px] font-semibold @min-[340px]:w-[4.5rem]', l.state === 'voided' && 'text-ink-4 line-through')}>{formatYuan(l.amount)}</span>
                       </span>
                       <span
                         className={cn(
-                          'order-1 inline-flex h-6 w-[4.6rem] shrink-0 -rotate-3 items-center justify-center gap-0.5 rounded border-[1.5px] text-[12px] font-bold min-[420px]:order-2 min-[420px]:mt-0.5',
+                          'order-1 inline-flex h-6 w-[4.6rem] shrink-0 -rotate-3 items-center justify-center gap-0.5 rounded border-[1.5px] text-[12px] font-bold @min-[340px]:order-2 @min-[340px]:mt-0.5',
                           STAMP[l.state].cls,
                         )}
                         data-testid={`dining-receipt-state-${l.billLineId}`}
@@ -217,11 +213,6 @@ function ReceiptPaper({ r, onlyWaiting, onToggle, refreshing }: { r: DiningRecei
           </p>
         </footer>
       </div>
-
-      <label className="flex items-center justify-center gap-2 text-[13px] font-semibold text-ink-2">
-        <input type="checkbox" checked={onlyWaiting} onChange={onToggle} data-testid="dining-receipt-only-waiting" />
-        只看还没上的菜
-      </label>
     </div>
   );
 }

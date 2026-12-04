@@ -30,6 +30,8 @@ export interface CheckoutPrint extends Omit<CheckoutDetail, 'bills' | 'payments'
   bills: (CheckoutDetail['bills'][number] & { lines: CheckoutPrintLine[]; linesTotal: number })[];
   /** 储值支付带上这笔消费前后的会员余额 */
   payments: (CheckoutPayment & { balance: { before: WalletBalance; after: WalletBalance } | null })[];
+  /** 开票二维码（8.3.35 I20）：结账单已完成、能开票的金额大于 0、后台填了对外地址才有；预打单（结账核对）没有 */
+  invoiceQr: import('./sales-invoices').CheckoutInvoiceQr | null;
 }
 
 // ── 业务单据打到小票机（v0.7.28 ⑥，docs/SCHEDULE_FINISH.md 第 7 节，N7）──

@@ -43,8 +43,8 @@ import type { Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { idParam, parse } from '../lib/validate';
 import { docDateSchema } from './inventory/common';
-import { assertCanFix, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey } from './frontdesk/common';
-import { assertNotAwayLocked } from './frontdesk/index';
+import { assertBillUnlocked, assertCanFix, businessDate, hashRequest, type LockedVisit, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey } from './frontdesk/common';
+import { assertVisitWritable } from './frontdesk/index';
 import { loadPricedItems } from './pricing';
 import { leaveUsages, locateUsage } from './locations';
 import { ctxOf } from '../lib/context';
@@ -284,7 +284,7 @@ export async function openUsageTx(
     SELECT id, visit_no, bill_id, status FROM visits WHERE id = ${peek.id} FOR SHARE`;
   if (visit!.status !== 'open') throw conflict('VISIT_CLOSED', `来访 ${visit!.visitNo} 已${visit!.status === 'settled' ? '结账离店' : '撤销'}，不能开单`);
   // 8.2.7：锁牌外出的客人不能开单（来访已加共享锁，与锁牌串行）
-  await assertNotAwayLocked(tx, visit!.id, input.tagCode);
+  await assertVisitWritable(tx, visit!.id, input.tagCode);
   // ② 空间一行（与空间台账的停用、改业态串行；不挡外键检查）
   const [space] = await tx<{ id: number; code: string; displayName: string; businessType: string; active: boolean; sellable: boolean }[]>`
     SELECT id, code, display_name, business_type, active, sellable FROM spaces WHERE id = ${input.spaceId} AND store_id = ${currentStoreId()} FOR NO KEY UPDATE`;
@@ -383,8 +383,9 @@ export async function endUsage(deps: Deps, id: number, raw: unknown, ctx: OpCont
     if (!peek) throw notFound('使用单不存在');
     const pricing = pricingOf(await loadUsageRules(tx), peek.businessType);
     let billId: number | null = null;
+    let visit: LockedVisit | null = null;
     if (pricing) {
-      const visit = (await lockVisits(tx, [Number(peek.visitId)])).get(Number(peek.visitId))!;
+      visit = (await lockVisits(tx, [Number(peek.visitId)])).get(Number(peek.visitId))!;
       const [bill] = await tx<{ id: number; status: string }[]>`SELECT id, status FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
       if (bill!.status !== 'open') throw conflict('BILL_CLOSED', '使用人的账单已结束，不能再挂房费，请刷新');
       billId = Number(bill!.id);
@@ -394,7 +395,7 @@ export async function endUsage(deps: Deps, id: number, raw: unknown, ctx: OpCont
     await tx`
       UPDATE space_usages SET status = 'closed', closed_at = greatest(opened_at, ${at}), closed_by = ${ctx.actor.id}, close_kind = 'end'
       WHERE id = ${id}`;
-    const fee = pricing && billId !== null ? await chargeUsage(tx, { usage: u, pricing, billId, at, date, key: input.clientKey, actor: ctx.actor }) : null;
+    const fee = pricing && billId !== null ? await chargeUsage(tx, { usage: u, pricing, billId, visit, at, date, key: input.clientKey, actor: ctx.actor }) : null;
     await leaveUsages(tx, [{ id, visitId: u.visitId, spaceId: u.spaceId }], { at, staffId: ctx.actor.id });
     await saveKey(tx, input.clientKey, 'usage_end', requestHash, id, ctx.actor.id);
     await writeAudit(tx, {
@@ -418,7 +419,17 @@ export async function endUsage(deps: Deps, id: number, raw: unknown, ctx: OpCont
  */
 async function chargeUsage(
   tx: Tx,
-  a: { usage: LockedUsage; pricing: UsagePricing; billId: number; at: Date; date: string; key: string; actor: { id: number } },
+  a: {
+    usage: LockedUsage;
+    pricing: UsagePricing;
+    billId: number;
+    /** 结账锁单（8.3.27）：要挂房费时按来访核对，锁着的先解锁；不收费的照常结束 */
+    visit: Pick<LockedVisit, 'billLockedAt' | 'visitNo'> | null;
+    at: Date;
+    date: string;
+    key: string;
+    actor: { id: number };
+  },
 ): Promise<{ minutes: number; chargedMinutes: number; amount: number; openFee: number }> {
   const { usage, pricing } = a;
   const minutes = Math.max(0, Math.floor((a.at.getTime() - new Date(usage.openedAt).getTime()) / 60_000));
@@ -495,6 +506,7 @@ async function chargeUsage(
       });
     }
   }
+  if (lines.length > 0 && a.visit) assertBillUnlocked(a.visit);
   for (const l of lines) {
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at)

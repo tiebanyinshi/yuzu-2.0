@@ -1,13 +1,15 @@
-// 前台小工具（v0.5.0）：按姓名、称呼或手机尾号找在店客人。锁牌 / 解锁在 TagLockDialog.tsx（按需加载）。
+// 前台小工具（v0.5.0）：按姓名、称呼或手机尾号找在店客人；前台账务自检（8.3.23 从旧版发卡台搬来，两个台都用）。
+// 锁牌 / 解锁在 TagLockDialog.tsx（按需加载）。
 
 import { useMemo, useState } from 'react';
 import type { BoardTag } from '@shared/frontdesk';
-import { formatTime } from '../../lib/utils';
+import { cn, formatTime } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
-import { Input } from '../../components/ui';
+import { Input, Notice, Skeleton } from '../../components/ui';
 import { ZoneChip } from './parts';
+import { useFrontdeskChecks } from './queries';
 
 /** 找在店客人：姓名、称呼按包含匹配；纯数字按会员手机尾号匹配 */
 export function FindGuestDialog({ open, tags, onClose, onPick }: { open: boolean; tags: BoardTag[]; onClose: () => void; onPick: (visitId: number) => void }) {
@@ -70,6 +72,31 @@ export function FindGuestDialog({ open, tags, onClose, onPick }: { open: boolean
         </ul>
       )}
       {results.length > 1 && <p className="mt-2 text-[12.5px] text-ink-3">对上 {results.length} 位，请点选</p>}
+    </Dialog>
+  );
+}
+
+/** 前台账务自检：手牌、来访、账单与明细之间的一致性（只读） */
+export function ChecksDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const checks = useFrontdeskChecks(open);
+  return (
+    <Dialog open={open} onClose={onClose} title="前台账务自检" description="手牌、来访、账单与明细之间的一致性；会员钱包与日结另有自检">
+      {checks.isPending ? (
+        <Skeleton className="h-32" />
+      ) : checks.error ? (
+        <Notice tone="error" title={checks.error.message} />
+      ) : (
+        <ul className="space-y-2.5">
+          {checks.data.map((c) => (
+            <li key={c.key} className={cn('rounded-lg border px-4 py-3', c.ok ? 'border-pine/20 bg-pine-tint' : 'border-clay/30 bg-clay-soft/50')}>
+              <p className={cn('text-[14px] font-bold', c.ok ? 'text-pine' : 'text-clay')}>
+                {c.ok ? '✓ 通过' : '✗ 异常'} · {c.label}
+              </p>
+              <p className="mt-0.5 text-[12.5px] text-ink-2">{c.detail}</p>
+            </li>
+          ))}
+        </ul>
+      )}
     </Dialog>
   );
 }

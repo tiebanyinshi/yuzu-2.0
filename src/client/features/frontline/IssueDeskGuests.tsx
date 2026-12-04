@@ -3,8 +3,9 @@
  * 画面只管画，状态都在 IssueDeskPage 里，全靠 props；动作要用的东西（就地问一句、提示、接口的收尾）也由页面传进来。
  */
 import type { NavigateFunction } from 'react-router';
+import { awayUntilText } from '@shared/away-lock';
 import { areaLabel } from '@shared/desk-areas';
-import { normalizeTagCode, tagArea, tagBlockedText, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
+import { normalizeTagCode, tagArea, tagBlockedText, ZONE_LABELS, type BoardTag, type BoardVisit, type VisitDetail } from '@shared/frontdesk';
 import { INCIDENT_KIND_LABELS, type IncidentKind, type IncidentTodo } from '@shared/frontdesk-risk';
 import { formatYuan, parseYuan } from '@shared/money';
 import { api } from '../../lib/api';
@@ -15,17 +16,18 @@ import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Skeleton } from '../../components/ui';
 import type { useAsk } from './deskKit';
 import { openPrebill } from '../frontdesk/hotkeys';
-import type { IssueGroup } from './issueDeskModel';
+import { visitMarked, type AskTagFn, type IssueGroup } from './issueDeskModel';
+import { VisitStatusChips } from '../frontdesk/parts';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { FRONTLINE_PATHS } from './frontlinePaths';
-import { stayMinutes, stayText, type useBoard, type useIncidentTodos, type useVisit } from '../frontdesk/queries';
+import { stayMinutes, stayText, useGuestRules, type useBoard, type useIncidentTodos, type useVisit } from '../frontdesk/queries';
 
 /** 右上：在店已登记（一组一行，主牌打头） */
 export function IssueDeskGroups({
   board,
   groups,
   group,
-  todoList,
+  todoCount,
   serving,
   cats,
   now,
@@ -38,7 +40,8 @@ export function IssueDeskGroups({
   groups: IssueGroup[];
   /** 光标所在的那一组 */
   group: IssueGroup | undefined;
-  todoList: IncidentTodo[];
+  /** 全店没处理完的异常待办几条（页头同一个数，来自状态板） */
+  todoCount: number;
   serving: boolean;
   cats: string[];
   now: number;
@@ -47,18 +50,19 @@ export function IssueDeskGroups({
   cmdCancel: (g: IssueGroup, only?: BoardTag) => Promise<unknown>;
   cmdJoin: (g: IssueGroup) => void;
 }) {
+  const rules = useGuestRules();
   return (
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[440px]" data-testid="issue-groups">
       <div className="flex shrink-0 flex-wrap items-baseline gap-x-3 border-b border-line px-4 py-3">
         <h2 className="text-[14px] font-bold">在店已登记</h2>
-        {todoList.length > 0 && (
+        {todoCount > 0 && (
           <button
             type="button"
             onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F9', bubbles: true }))}
             className="rounded-full bg-clay-soft px-2 text-[12px] font-bold text-clay"
             data-testid="todo-badge"
           >
-            异常待办 {todoList.length} 条 F9
+            异常待办 {todoCount} 条 F9
           </button>
         )}
         <span className="num text-[12px] text-ink-3">
@@ -74,6 +78,8 @@ export function IssueDeskGroups({
           const on = !serving && g.key === group?.key;
           const male = g.tags.filter((t) => t.zone === 'male').length;
           const female = g.tags.filter((t) => t.zone === 'female').length;
+          // 超时在店、高风险、外出、异常待办（店主 2026-12-02 补）：有标记的牌列出色标，几张牌的组在色标前写牌号；类型上一行已经写了，不再标
+          const marked = g.tags.filter((t) => visitMarked(t.visit!, now, rules));
           return (
             <div key={g.key} className={cn('mb-1.5 rounded-[10px] border', on ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2')}>
               <button type="button" onClick={() => setGroupCur(i)} aria-pressed={on} className="flex w-full items-center gap-3 px-3 py-2 text-left" data-testid={`group-${g.lead.code}`}>
@@ -90,6 +96,16 @@ export function IssueDeskGroups({
                   <span className="block truncate text-[12px] text-ink-3">
                     {formatTime(g.latest)} · {[...new Set(g.tags.map((t) => `${ZONE_LABELS[t.zone].short}${t.kind === 'vip' ? ' VIP 柜' : areaLabel(tagArea(t.code))}`))].join('、')}
                   </span>
+                  {marked.length > 0 && (
+                    <span className="mt-1 flex flex-wrap items-center gap-1">
+                      {marked.map((t) => (
+                        <span key={t.code} className="inline-flex flex-wrap items-center gap-1">
+                          {g.tags.length > 1 && <span className="num text-[12px] font-bold text-ink-2">{t.code}</span>}
+                          <VisitStatusChips visit={{ ...t.visit!, guestCategory: undefined }} now={now} testId={`group-tag-${t.code}`} />
+                        </span>
+                      ))}
+                    </span>
+                  )}
                 </span>
               </button>
               {on && (
@@ -187,6 +203,8 @@ type GuestCardAct = { name: string; run: (x: VisitDetail) => void };
 /** 客人卡上的动作要用的东西：都是页面这一次渲染时的值 */
 type GuestCardActsCtx = {
   kit: ReturnType<typeof useAsk>;
+  /** 问牌号的那几句（滴卡填进去） */
+  askTag: AskTagFn;
   toast: ReturnType<typeof useToast>;
   navigate: NavigateFunction;
   board: ReturnType<typeof useBoard>;
@@ -202,7 +220,7 @@ type GuestCardActsCtx = {
 };
 
 /** 客人卡上的动作：数字键 1–9 */
-export function guestCardActs({ kit, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg }: GuestCardActsCtx): GuestCardAct[] {
+export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg }: GuestCardActsCtx): GuestCardAct[] {
   /** 登记一条异常（提醒、加收、上报、外出、返回、未结离店），接口同柚子发卡台的异常处置 */
   const incident = async (x: VisitDetail, kind: IncidentKind, body: Record<string, unknown>, summary: string, amount: number | null = null) => {
     const done = await incidentOp.submit((key) => ({ url: `/api/frontdesk/visits/${x.id}/incidents`, body: { clientKey: key, kind, ...body }, tagCodes: [x.tag.code], summary, amount }));
@@ -241,7 +259,7 @@ export function guestCardActs({ kit, toast, navigate, board, tags, cats, now, sw
   };
   /** 换牌（两个台都能换，规矩一样）：新牌号 → 原因 → 原牌怎么处理 */
   const cardSwap = async (x: VisitDetail) => {
-    const raw = await kit.askFor({ title: '换手牌', prompt: `手牌 ${x.tag.code} 换成哪一张？敲新牌号回车`, placeholder: '新牌号' });
+    const raw = await askTag('any', { title: '换手牌', prompt: `手牌 ${x.tag.code} 换成哪一张？敲新牌号回车，或刷新牌`, placeholder: '新牌号' });
     if (!raw) return;
     const c = normalizeTagCode(raw);
     const target = tags.find((t) => t.code === c);
@@ -295,7 +313,7 @@ export function guestCardActs({ kit, toast, navigate, board, tags, cats, now, sw
         await api.post<VisitDetail>(`/api/frontdesk/visits/${x.id}/group`, { action: 'leave' });
         return after(x, `手牌 ${x.tag.code} 退出同行，单独一组`);
       }
-      const raw = await kit.askFor({ title: '同行调整', prompt: '对方的手牌号？', placeholder: '牌号' });
+      const raw = await askTag('inStore', { title: '同行调整', prompt: '对方的手牌号？敲牌号回车，或刷对方的牌', placeholder: '牌号' });
       if (!raw) return;
       const t = tags.find((y) => y.code === normalizeTagCode(raw));
       if (!t?.visit) return toast({ tone: 'error', title: `在店的手牌里没有「${normalizeTagCode(raw)}」` });
@@ -358,6 +376,7 @@ export function guestCardActs({ kit, toast, navigate, board, tags, cats, now, sw
 /** 右下：客人卡（F8）里面的内容；外面那层框留在页面里 */
 export function IssueDeskGuestCard({
   cv,
+  bv,
   card,
   cats,
   now,
@@ -367,6 +386,8 @@ export function IssueDeskGuestCard({
   after,
 }: {
   cv: VisitDetail | null;
+  /** 手牌板上的这一位（超时 / 高风险 / 外出 / 待办的色标照它算）；不在板上为 null */
+  bv: BoardVisit | null;
   card: ReturnType<typeof useVisit>;
   cats: string[];
   now: number;
@@ -401,8 +422,13 @@ export function IssueDeskGuestCard({
         {cv.group ? ` · 同行 ${cv.group.mates.filter((m) => m.status === 'open').length} 人` : ''}
         {cv.tag.kind === 'vip' ? ` · VIP 柜 ${cv.tag.vipLevel ?? ''} 级${cv.vipOverrideByName ? `（${cv.vipOverrideByName}授权）` : ''}` : ''}
         {cv.awaySince ? ` · 外出中（${formatTime(cv.awaySince)} 起）` : ''}
-        {cv.awayLock ? ` · 锁牌外出到 ${formatTime(cv.awayLock.lockUntil)}` : ''}
+        {cv.awayLock && !bv ? ` · 锁牌外出（${awayUntilText(cv.awayLock.lockUntil, formatTime)}）` : ''}
       </p>
+      {bv && (
+        <div className="mt-1.5 flex flex-wrap gap-1.5 empty:hidden" data-testid="card-marks">
+          <VisitStatusChips visit={bv} now={now} testId="card" />
+        </div>
+      )}
       {cv.remarks.some((r) => !r.removed) && (
         <p className="mt-1 text-[12.5px]">
           {cv.remarks
@@ -439,6 +465,10 @@ export function IssueDeskGuestCard({
           </button>
         ))}
       </div>
+      {/* 店主 2026-12-02：在店改票种、收退押金、明细转手牌、直接收款都在收银台做，发卡台不放 */}
+      <p className="mt-1.5 text-[12px] text-ink-3" data-testid="card-cashier-hint">
+        改票种、收退押金、明细转手牌、结账在收银台：按 7 带过去
+      </p>
       <PendingPanel op={incidentOp} onResolved={(x) => after(x, '已记下')} />
       <PendingPanel op={swapOp} onResolved={(x) => after(x, `已换牌，现在是 ${x.tag.code}`)} />
     </>

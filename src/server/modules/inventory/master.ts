@@ -17,11 +17,13 @@ import { isPositionKey, positionLabel } from '@shared/positions';
 import { coverFor, loadInventorySettings, setTxTimeouts, todayIn, usageByMaterial, usageSince } from './common';
 import { assertChannelKey, ChannelKey } from './purchase-rules';
 import { lockSettings } from '../../lib/rule-settings';
+import { canSeePrices, priceGuard } from './price-guard';
 
 const MATERIAL_COLUMNS = (db: Db) => db`
   m.id, m.code, m.name, m.category, m.specification, m.inventory_unit, m.decimals, m.purchase_unit,
   m.purchase_factor_milli, m.ref_price_cents, m.default_supplier_id, s.name AS default_supplier_name,
-  m.low_stock_milli, m.cover_days, m.counter_use, m.weighed, m.expiry_tracked, m.shelf_life_days, m.replenish_mode, m.replenish_rev, m.tracked, m.active, m.stock_milli, m.location,
+  m.low_stock_milli, m.cover_days, m.counter_use, m.weighed, m.expiry_tracked, m.shelf_life_days, m.replenish_mode, m.replenish_rev, m.tracked, m.active, m.stock_milli, m.location, m.barcode, m.low_stock_remind_at, m.expiry_remind_days,
+  (SELECT mi.image_id FROM material_images mi WHERE mi.material_id = m.id AND mi.sort_no = 1) AS cover_image_id,
   (SELECT coalesce(sum(ws.stock_milli), 0) FROM warehouse_stock ws WHERE ws.material_id = m.id) AS dept_stock_milli,
   (m.low_stock_milli IS NOT NULL AND m.tracked AND m.replenish_mode <> 'on_demand' AND m.stock_milli < m.low_stock_milli) AS is_low,
   (m.last_move_id IS NOT NULL) AS has_moves,
@@ -117,6 +119,24 @@ export const MaterialInput = z
     note: text(200, '备注').default(''),
     /** 库位（8.1.20，迁移 200）：新建不填为空，修改不填保持原样（出入库台账导入也会写） */
     location: text(20, '库位').optional(),
+    /** 低库存提醒时间（8.3.16 FR-09，迁移 792）：'HH:MM' 每天这个时间提醒，空 = 实时；修改不带这个字段保持原样 */
+    lowStockRemindAt: z
+      .string('提醒时间不正确')
+      .trim()
+      .refine((v) => v === '' || /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(v), '提醒时间写成 HH:MM（如 09:00），空着 = 实时')
+      .transform((v) => (v === '' ? null : v))
+      .nullable()
+      .optional(),
+    /** 保质期提前几天提醒（8.3.16 FR-10）：空 = 按全店默认；修改不带这个字段保持原样 */
+    expiryRemindDays: z.number('提前天数要是数字').int('提前天数要是整数').min(1, '提前天数至少 1 天').max(365, '提前天数最多 365 天').nullable().optional(),
+    /** 对外条形码（8.3.12 FR-05，迁移 789）：扫码或手填，4–32 位字母、数字或横线；空字符串 = 不填；修改不带这个字段保持原样 */
+    barcode: z
+      .string('条形码不正确')
+      .trim()
+      .refine((v) => v === '' || /^[0-9A-Za-z-]{4,32}$/.test(v), '条形码是 4–32 位字母、数字或横线')
+      .transform((v) => (v === '' ? null : v))
+      .nullable()
+      .optional(),
   })
   .refine((m) => fitsDecimals(m.purchaseFactorMilli, m.decimals), {
     message: '换算数量的小数位超过了库存单位允许的精度',
@@ -216,17 +236,17 @@ async function assertDeptWarehouseEmpty(tx: Tx, departmentId: number) {
   if (pending) throw unprocessable('DEPT_DOCS_PENDING', `这个部门的小仓还有待确认的单据 ${pending.docNo}，请先确认或退回再停用`);
 }
 
-export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInputData, extra: { isSynthetic?: boolean } = {}): Promise<number> {
+export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInputData, extra: { isSynthetic?: boolean; keepRefPrice?: boolean } = {}): Promise<number> {
   const m = parse(MaterialInput, raw);
   try {
     if (id === null) {
       const [row] = await db<{ id: number }[]>`
         INSERT INTO materials (code, name, category, specification, inventory_unit, decimals, purchase_unit, purchase_factor_milli,
                                ref_price_cents, default_supplier_id, low_stock_milli, cover_days, counter_use, weighed, expiry_tracked, shelf_life_days,
-                               replenish_mode, tracked, active, note, is_synthetic, location)
+                               replenish_mode, tracked, active, note, is_synthetic, location, barcode, low_stock_remind_at, expiry_remind_days)
         VALUES (${m.code}, ${m.name}, ${m.category}, ${m.specification}, ${m.inventoryUnit}, ${m.decimals}, ${m.purchaseUnit},
                 ${m.purchaseFactorMilli}, ${m.refPriceCents}, ${m.defaultSupplierId}, ${m.lowStockMilli}, ${m.coverDays}, ${m.counterUse}, ${m.weighed},
-                ${m.expiryTracked}, ${m.shelfLifeDays}, ${m.replenishMode ?? 'auto'}, ${m.tracked}, ${m.active}, ${m.note}, ${extra.isSynthetic ?? false}, ${m.location ?? ''})
+                ${m.expiryTracked}, ${m.shelfLifeDays}, ${m.replenishMode ?? 'auto'}, ${m.tracked}, ${m.active}, ${m.note}, ${extra.isSynthetic ?? false}, ${m.location ?? ''}, ${m.barcode ?? null}, ${m.lowStockRemindAt ?? null}, ${m.expiryRemindDays ?? null})
         RETURNING id`;
       return row!.id;
     }
@@ -263,18 +283,22 @@ export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInpu
       await tx`
         UPDATE materials SET code = ${m.code}, name = ${m.name}, category = ${m.category}, specification = ${m.specification},
                inventory_unit = ${m.inventoryUnit}, decimals = ${m.decimals}, purchase_unit = ${m.purchaseUnit},
-               purchase_factor_milli = ${m.purchaseFactorMilli}, ref_price_cents = ${m.refPriceCents},
+               purchase_factor_milli = ${m.purchaseFactorMilli}, ref_price_cents = ${extra.keepRefPrice ? tx`ref_price_cents` : m.refPriceCents},
                default_supplier_id = ${m.defaultSupplierId}, low_stock_milli = ${m.lowStockMilli}, cover_days = ${m.coverDays},
                counter_use = ${m.counterUse}, weighed = ${m.weighed}, expiry_tracked = ${m.expiryTracked}, shelf_life_days = ${m.shelfLifeDays}, tracked = ${m.tracked},
                replenish_mode = coalesce(${m.replenishMode ?? null}, replenish_mode),
                -- 补货方式变了就把它的版本号加一（迁移 161）：补货建议页上没等到回音的旧请求晚到时会被拒绝
                replenish_rev = replenish_rev + ${m.replenishMode !== undefined && before && m.replenishMode !== before.replenishMode ? 1 : 0},
-               active = ${m.active}, note = ${m.note}, location = coalesce(${m.location ?? null}, location), updated_at = now()
+               active = ${m.active}, note = ${m.note}, location = coalesce(${m.location ?? null}, location),
+               barcode = ${m.barcode === undefined ? tx`barcode` : m.barcode},
+               low_stock_remind_at = ${m.lowStockRemindAt === undefined ? tx`low_stock_remind_at` : m.lowStockRemindAt},
+               expiry_remind_days = ${m.expiryRemindDays === undefined ? tx`expiry_remind_days` : m.expiryRemindDays}, updated_at = now()
         WHERE id = ${id}`;
       return id;
     });
   } catch (error) {
     if (isUniqueViolation(error, 'materials_code_key')) throw conflict('CODE_EXISTS', '物料编码已存在');
+    if (isUniqueViolation(error, 'materials_barcode_uq')) throw conflict('BARCODE_EXISTS', '这个条形码已经用在别的物料上了');
     throw error;
   }
 }
@@ -448,21 +472,24 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
     return loadInventorySettings(sql);
   });
 
-  app.get('/api/inventory/materials', { preHandler: guard('inventory.read') }, async (req) => listMaterials(sql, { includeInactive: all(req.query), timeZone: config.timezone }));
-  app.get('/api/inventory/materials/:id', { preHandler: guard('inventory.read') }, async (req) => {
+  // 单价保密（8.3.14 FR-08）：看不到单价的人，物料的参考价返回为空（priceGuard）；改物料时参考价保持原样，不会被空值盖掉
+  app.get('/api/inventory/materials', { preHandler: guard('inventory.read'), preSerialization: priceGuard }, async (req) =>
+    listMaterials(sql, { includeInactive: all(req.query), timeZone: config.timezone }),
+  );
+  app.get('/api/inventory/materials/:id', { preHandler: guard('inventory.read'), preSerialization: priceGuard }, async (req) => {
     const { id } = parse(idParam, req.params);
     return getMaterial(sql, id, config.timezone);
   });
   // 审计记校验过的内容（8.1.52 后端评估：不把原样的请求体写进审计，多带的字段丢掉）
-  app.post('/api/inventory/materials', { preHandler: guard('inventory.master') }, async (req, reply) => {
+  app.post('/api/inventory/materials', { preHandler: guard('inventory.master'), preSerialization: priceGuard }, async (req, reply) => {
     const id = await saveMaterial(sql, null, req.body as MaterialInputData);
     await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'material', targetId: id, detail: parse(MaterialInput, req.body), ip: req.ip });
     reply.code(201);
     return getMaterial(sql, id, config.timezone);
   });
-  app.put('/api/inventory/materials/:id', { preHandler: guard('inventory.master') }, async (req) => {
+  app.put('/api/inventory/materials/:id', { preHandler: guard('inventory.master'), preSerialization: priceGuard }, async (req) => {
     const { id } = parse(idParam, req.params);
-    await saveMaterial(sql, id, req.body as MaterialInputData);
+    await saveMaterial(sql, id, req.body as MaterialInputData, { keepRefPrice: !canSeePrices(req.actor) });
     await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'material', targetId: id, detail: parse(MaterialInput, req.body), ip: req.ip });
     return getMaterial(sql, id, config.timezone);
   });

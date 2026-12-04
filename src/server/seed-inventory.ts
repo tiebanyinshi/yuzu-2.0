@@ -32,13 +32,31 @@ export async function seedInventoryDemo(sql: Sql, config: AppConfig) {
   if (config.env === 'production' || config.env === 'trial') {
     throw new Error(`当前是${config.env === 'trial' ? '试用' : '正式'}环境，禁止写入库存演示数据。请另建独立的演示库（APP_ENV=development）再执行。`);
   }
-  const [real] = await sql<{ n: number }[]>`
-    SELECT (SELECT count(*) FROM materials WHERE NOT is_synthetic) + (SELECT count(*) FROM suppliers WHERE NOT is_synthetic)
-         + (SELECT count(*) FROM inv_docs WHERE NOT is_synthetic) + (SELECT count(*) FROM purchase_orders WHERE NOT is_synthetic) AS n`;
-  if (real!.n > 0) throw new Error('库里已有非演示的物料、供应商或单据，为避免混入真实数据，已停止。请使用独立的演示库。');
-  const [done] = await sql<{ n: number }[]>`SELECT count(*) AS n FROM materials WHERE is_synthetic`;
-  if (done!.n > 0) return { skipped: true as const };
+  return sql.begin(async (tx) => {
+    // 并发重试要在前一轮提交或回滚后，再检查是否已经完成。
+    await tx`SELECT pg_advisory_xact_lock(hashtext('yuzu.seedInventoryDemo'))`;
+    const [real] = await tx<{ n: number }[]>`
+      SELECT (SELECT count(*) FROM materials WHERE NOT is_synthetic) + (SELECT count(*) FROM suppliers WHERE NOT is_synthetic)
+           + (SELECT count(*) FROM inv_docs WHERE NOT is_synthetic) + (SELECT count(*) FROM purchase_orders WHERE NOT is_synthetic) AS n`;
+    if (real!.n > 0) throw new Error('库里已有非演示的物料、供应商或单据，为避免混入真实数据，已停止。请使用独立的演示库。');
+    const [done] = await tx<{ n: number }[]>`SELECT count(*) AS n FROM materials WHERE is_synthetic`;
+    if (done!.n > 0) return { skipped: true as const };
 
+    // 合成单据没有照片。免拍只在本事务内可见，进程中断时数据库会连同半批单据一起回滚。
+    const inserted = await tx`INSERT INTO settings (key, value) VALUES ('receipt_photos_min', '0'::jsonb) ON CONFLICT DO NOTHING RETURNING key`;
+    const [rule] = await tx<{ value: number }[]>`SELECT value FROM settings WHERE key = 'receipt_photos_min' FOR UPDATE`;
+    if (!inserted.length) await tx`UPDATE settings SET value = '0'::jsonb WHERE key = 'receipt_photos_min'`;
+
+    // 建单服务使用 begin(callback) 划定单据事务；在这次初始化中用同一连接的保存点承接。
+    const scoped = Object.assign(tx, { begin: tx.savepoint.bind(tx) });
+    const result = await seedDocs(scoped as unknown as Sql, config);
+    if (inserted.length) await tx`DELETE FROM settings WHERE key = 'receipt_photos_min'`;
+    else await tx`UPDATE settings SET value = ${tx.json(rule!.value)} WHERE key = 'receipt_photos_min'`;
+    return result;
+  });
+}
+
+async function seedDocs(sql: Sql, config: AppConfig) {
   const deps: Deps = { sql, config };
   // 演示库统一使用默认的模拟审批规则；免确认门槛设为 0（全部要负责人确认），固定预期里的待确认单据才会停在待确认（v0.7.12）。
   // 验收 #18 时在 后台「规则总表 → 库存与采购」把门槛改回 2000 元。

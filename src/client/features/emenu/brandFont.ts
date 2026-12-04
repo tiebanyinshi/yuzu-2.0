@@ -107,5 +107,5 @@ let warmed = false;
 export function warmEmenuFonts(): void {
   if (warmed || typeof document === 'undefined' || !document.fonts?.load) return;
   warmed = true;
-  for (const spec of ["16px 'Average Sans'", "16px 'Playfair Display'", "16px 'Em Box En'", "16px 'Em Box Zh'"]) void document.fonts.load(spec, 'Ab0').catch(() => undefined);
+  for (const spec of ["16px 'Average Sans'", "16px 'Lusitana'", "16px 'Playfair Display'", "16px 'Em Box En'", "16px 'Em Box Zh'"]) void document.fonts.load(spec, 'Ab0').catch(() => undefined);
 }

@@ -13,6 +13,7 @@ import type { Actor } from '../../lib/context';
 import { unprocessable } from '../../lib/errors';
 import { formatYuan } from '@shared/money';
 import { checkMakeup, checkOvertimeKind, leaveDays, onLeaveApproved, onMakeupApproved, onTripApproved, type LinkEnv } from './attendance-link';
+import { syncTechnicianLeave } from '../technician-staff-leave';
 import { lockBalance, lockLeaveType } from './leave';
 
 export interface PrepareContext {
@@ -63,7 +64,11 @@ export const TEMPLATE_HOOKS: Record<string, ApprovalHooks> = {
       }
       return { form: { ...form, durationHalves: halves }, title: `请假 · ${t.name} ${halves / 2} 天` };
     },
-    onApproved: onLeaveApproved,
+    // 技师 12.02：绑了技师的员工，请假通过后同时同步成技师已批准的休假单（钟房按它排除）
+    async onApproved(tx, a, env) {
+      await onLeaveApproved(tx, a, env);
+      await syncTechnicianLeave(tx, a, env);
+    },
   },
   overtime: {
     async prepare(tx, { form }) {

@@ -1,0 +1,81 @@
+/**
+ * 收银台会员卡收款的页面部件（8.3.26，I15）：余额不足时就地续充，与结账因余额、额度、价格、班次变了被拒后马上重取；
+ * 8.3.37 I13 加结账页现场办卡（建档 → 记到手牌 → 充值，充值框里按这一单应收推荐最低充值档）。
+ * 扣谁、扣多少的算法在 cashierDeskPay.ts。
+ */
+import { useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import type { MemberSummary } from '@shared/types';
+import { Sheet } from '../../components/Overlay';
+import { useToast } from '../../components/Toast';
+import { RechargeFlow } from '../flows/RechargeFlow';
+import { MemberFormDialog } from '../workbench/MemberFormDialog';
+import { api, errorMessage } from '../../lib/api';
+import { useMember } from '../../lib/queries';
+import { shiftKeys } from '../shift/ShiftGate';
+import type { OpState } from '../frontdesk/pending';
+
+/** 余额不足时的「去充值」（I15）：在收银台上直接打开会员充值，充完刷新结账核对与余额，回到这一单；不充也能组合支付结清 */
+export function CashierDeskRecharge({ memberId, due, onClose }: { memberId: number | null; due?: { cents: number; label: string }; onClose: () => void }) {
+  const qc = useQueryClient();
+  const member = useMember(memberId);
+  const close = () => {
+    void qc.invalidateQueries({ queryKey: ['frontdesk'] });
+    void qc.invalidateQueries({ queryKey: shiftKeys.all });
+    onClose();
+  };
+  return (
+    <Sheet open={memberId !== null && !!member.data} onClose={close} label="会员充值">
+      {member.data && <RechargeFlow key={`r-${member.data.id}`} member={member.data} due={due} onClose={close} onSwitchToConsume={close} />}
+    </Sheet>
+  );
+}
+
+/** 结账页现场办卡要记到哪张手牌上（8.3.37 I13）；term 是收银员敲的、没查到的手机号或姓名，带进建档框 */
+export interface NewCard {
+  visitId: number;
+  code: string;
+  term: string;
+}
+
+/**
+ * 结账页现场办卡（8.3.37 I13）：会员工作台同一个建档框（建档的规矩、手机号查重、实体卡都照旧）；
+ * 建好或认出已有的会员 → 记到这张手牌上（同 F1 记会员）→ 交给 onBound 接着打开充值。
+ * 三步各是柚子现成的操作，各自的操作编号与「结果待确认」照旧；没有一次做完三步的新接口（docs/CASHIER_V8326.md 第 27 节）。
+ */
+export function CashierDeskNewCard({ card, onClose, onBound }: { card: NewCard | null; onClose: () => void; onBound: (visitId: number, memberId: number) => void }) {
+  const toast = useToast();
+  const bind = async (m: { id: number; name: string }) => {
+    if (!card) return;
+    onClose();
+    try {
+      await api.post(`/api/frontdesk/visits/${card.visitId}/member`, { memberId: m.id });
+      toast({ tone: 'success', title: `会员「${m.name}」已记到手牌 ${card.code}`, body: '接着充值；储值、会员折扣、券按会员重新算' });
+      onBound(card.visitId, m.id);
+    } catch (e) {
+      // 会员已经建好了：记不上手牌时照旧可以按 F1 查到再记
+      toast({ tone: 'error', title: '会员建好了，但没记到手牌上', body: `${errorMessage(e)}；按 F1 敲手机号再记一次` });
+    }
+  };
+  return (
+    <MemberFormDialog
+      open={card !== null}
+      prefill={card?.term}
+      onClose={onClose}
+      onSaved={(m: MemberSummary) => void bind(m)}
+      // 手机号已经有档：不另建，直接记这一位（与会员工作台「打开已有」同一个意思）
+      onOpenExisting={(id) => void api.get<MemberSummary>(`/api/members/${id}`).then(bind, (e: unknown) => toast({ tone: 'error', title: '已有的会员没打开', body: errorMessage(e) }))}
+    />
+  );
+}
+
+/** 结账被拒是因为余额、额度、扣款构成、价格或班次变了（I15 Bug 6）：马上重取结账核对、手牌与班次，不等定时刷新 */
+const STALE_PAY_CODES = new Set(['INSUFFICIENT_BALANCE', 'RECHARGE_SPEND_CAP', 'SPLIT_CHANGED', 'PRICE_CHANGED', 'SHIFT_CLOSED']);
+export function useStalePayRefresh(state: OpState) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (state.phase !== 'error' || !state.code || !STALE_PAY_CODES.has(state.code)) return;
+    void qc.invalidateQueries({ queryKey: ['frontdesk'] });
+    void qc.invalidateQueries({ queryKey: shiftKeys.all });
+  }, [state, qc]);
+}

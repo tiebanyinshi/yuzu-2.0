@@ -39,6 +39,7 @@ import { loadSettings } from './settings';
 import { lockPaymentShift, openShiftOf } from './shifts';
 import { memberTagsOf, setMemberTags, TagIdsField } from './member-tags';
 import { spendQuotaOf } from './spend-quota';
+import { spendRuleOf } from '@shared/spend-quota';
 
 const MEMBER_COLUMNS = (db: Db) => db`
   m.id, m.member_no, m.name, m.phone, m.card_type, m.gender, m.birthday::text AS birthday, m.note,
@@ -226,7 +227,7 @@ export async function getMemberDetail(db: Db, id: number, today: string): Promis
     // 会员标签（8.0.4 需求表 05）
     tags: (await memberTagsOf(db, [id])).get(id) ?? [],
     // 充值当日的储值额度（8.0.4 需求表 04）
-    spendQuota: await spendQuotaOf(db, id, today, (await loadSettings(db)).rechargeSpendPct),
+    spendQuota: await spendQuotaOf(db, id, today, spendRuleOf(await loadSettings(db))),
   };
 }
 

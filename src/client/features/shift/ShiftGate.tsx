@@ -82,7 +82,7 @@ export function CrossDayShiftNotice({ className, slim }: { className?: string; s
         <button
           type="button"
           aria-label="关闭班次提醒"
-          className="tap rounded-sm p-1 text-ink-3 hover:bg-paper-2 hover:text-ink"
+          className="tap relative rounded-sm p-1 text-ink-3 hover:bg-paper-2 hover:text-ink"
           onClick={() => {
             setClosedFor(shift.shiftNo);
             try {

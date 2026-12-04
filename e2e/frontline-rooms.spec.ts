@@ -1,0 +1,1266 @@
+// 重点观察：选房时读卡器首位停顿导致误选；到期 2027-01-16；来源 PR #115
+// 前端线第二波 · 房态（新版，docs/FRONTLINE_ROOMS.md）：8.3.23 起换到原地址 /crm/room-center、旧版删了（店主 2026-12-03 QM9、QM10），
+//   /crm/new/rooms 与 /crm/room-center-old 跳回原地址。
+//   ① 原地址能打开：三块（房型页签与卡片、右边一栏、底部整页唯一的输入框与一排 F 键）都在，F 键是 demo 的键位；页头没有「旧版」按钮；
+//      侧栏「新版」一栏不再列；敲一样都对不上的有提示；jl（安排记录）提示「暂未开放」（只读）；
+//   ② 完整流程（会登记、派钟，只在门店电脑跑）：自己的空间、项目、技师 → 敲手牌 → 敲项目 → 选房间（敲房号）→ #工号点钟 → 回车派钟 →
+//      F5 到房核对（先填错：不开始、顶上出异常条，点「已处理」；再填对：开始计时）→ F5 下钟 → F6 退房（确认）→ 回车清洁完成；
+//   ③ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，只读）；
+//   ④ 刷卡（需求方 2026-12-01，只在门店电脑跑）：自己发一张男宾牌、给它和一张空牌绑这条用例专用的芯片号，键盘式读卡器（快、慢）滴卡 = 敲牌号：
+//      开一单、卡号不留在框里、没有「没有找到」；同一单再滴「本次已刷」；问房间时滴卡不读（以 1 开头的卡号慢滴也不按下选项）；
+//      空牌写「没有在店的客人」；没绑的提示去手牌池绑；8 位数字按人手的速度敲照旧走敲字的流程；
+//      派钟后 F5 到房核对时滴客人的牌（快的读卡器）= 填对牌号，开始计时；走完解绑、房间收拾成空闲、这位客人撤销来访，可重复执行。
+//   ⑤ 8.3.23 换到原地址之前补的（docs/FRONTLINE_ROOMS.md 第 2.10 节，只在门店电脑跑；这条用例里先关到房核对，走完恢复）：
+//      这一单里看得到客人的前台备注；F6「已经开始了 · 5 分钟前」带着开始时刻提交（客人刚入场，柚子按「比入场还早」拒绝）、
+//      F6「现在开始」派钟即计时；F2 加钟敲别的项目、问过夜；候排（接口登记、带登记备注）的详情写备注，回车排技师敲 #工号 = 点钟；
+//   ⑥ 同上：专用派对房（三层 Q396）回车开单填人数、备注；dd 点水吧写每样备注与整单备注；dj 点单记录、cd 撤这一行；cf 撤单回到空闲。
+//   ⑦ 8.3.23 第二批（第 2.10 节 R-8 起）：只读的每个尺寸都跑——「去处理」：本机放 11 类待确认记录（假的编号，只查回不提交），带横幅的参数进来，
+//      右栏列出这一笔、地址上的参数去掉，选中那间房的详情里已经列着的不重复列，进来时已经没有这一笔的提示一句；地址上的 ?status= ?tab=party 照旧版认、
+//      点掉写回地址；房间历史带日期、「看全部」；有预订的房间详情里有「去预约看板」（库里此刻有才查）。
+//      改数据的只在门店电脑跑：右键改房态（选了马上生效、说明写「右键设置房态」）、ft 清洁完成、F10 标待清写说明、F11 维修后回车恢复使用写说明，
+//      房间历史里有这两句说明；专用派对房今天订一场看「去预约看板」（走完取消）；「去处理」里确认作废（会在库里记一条作废的编号）。完整流程里到房核对异常的房号点了选中那间（被状态筛选挡住的放开）。
+//   ⑧ 8.3.23 第三批（第 2.10 节 R-17 起）：只读的每个尺寸都跑——?view=map 是平面图、写回地址、pm 与「房间卡片 / 平面图」来回换（卡片视图整页一个输入框）；
+//      房号倒序记在这台设备上（刷新还是倒序，点回恢复）；地址上的 ?booking= 对不上的提示并从地址上去掉；
+//      刷卡不按半截卡号误选（v8.3.21 体检）：卡号前几位正好是一张在店客人的牌号，快的（8 毫秒）、慢的（80 毫秒）读卡器在房间卡片、平面图（含平面图的搜索框）
+//      各滴一次，都只说「这张卡没绑手牌」：不开单、不问、选中的房间不变、框里没有字。④ 里另在平面图上用快、慢的读卡器滴绑好的卡 = 这张牌的一单。
+//      改数据的只在门店电脑跑：专用客房（E8322，没有就建）ft 改待打扫写备注、ch 撤回、F11 维修写原因、ft 改回已打扫；没到店的预约 ?booking= 提示不能入住，
+//      点到店以后 ?booking= 标出预约、回车按预约入住（入住记到预约）；ls 客房详情列入住、房费、房态记录，按类别筛、近 30 天、换日子（看不懂的写原因）。
+//      走完作废房费、撤销入住与来访、房间打扫好，客房功能原来关着的关回去。
+//   ⑨ 没有房间的钟（QM13，第 2.11 节，只在门店电脑跑）：接口派一个不选房间的钟 → 房间卡片上方列出来 → 点「上钟」不选房间开始计时 →
+//      输 wf（库里还有别的没房间的钟时先敲手牌号选这一个）→ 选房间、敲房号 → 钟出现在那间房里 → F5 下钟、待清、回车清洁完成；走完撤销来访。
+//   ⑩ 补单不填手工单号（8.3.43，只在门店电脑跑）：选中技师房输 bd → 手牌、项目、技师、点钟、0 分钟前 → 手工单号空着回车 → 补上，
+//      房间历史写「单号 BD-月日-时分（没填手工单号）」；走完作废这一笔、撤销来访。
+// 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
+// 专用的空间（三层 Q381）、项目、技师（R96）、客房（E8322）留在库里下次沿用；这间房结束时收拾成空闲，可重复执行。
+import { randomUUID } from 'node:crypto';
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import type { DiningAdmin } from '../src/shared/dining';
+import type { BookingDetail } from '../src/shared/bookings';
+import type { BoardTag } from '../src/shared/frontdesk';
+import type { RoomCenterBoard, RoomCheckoutPreview, RoomSellerLookup } from '../src/shared/room-center';
+import type { RoomCenterRules } from '../src/shared/room-center-rules';
+import type { RoomOrderHistory } from '../src/shared/room-orders';
+import type { RoomBoard, RoomRules, RoomsAdmin, StayDetail } from '../src/shared/rooms';
+import type { SpaceLedger } from '../src/shared/spaces';
+import { swipe } from './card-reader';
+import { expectFits } from './fits';
+import { passPortal } from './portal';
+
+const PASSWORD = 'yuzu2026';
+const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
+// 8.3.23 起换到原地址、旧版删了
+const NEW_URL = '/crm/room-center';
+const ROOM = 'Q381';
+/** 项目名里没有空格（输入框按空格拆成几样）；敲「前端线房态」只对得上它 */
+const ITEM = { name: 'E2E前端线房态足疗', category: 'E2E 前端线', price: 9900, durationMinutes: 60, technicianRequired: true };
+const TECH = { techNo: 'R96', name: 'E2E 前端线技师' };
+/** 8.3.23：加钟换别的项目用的第二个专用项目（名字里没有「前端线房态」，敲「前端线房态」照旧只对上 ITEM） */
+const ITEM2 = { name: 'E2E前端线加钟刮痧', category: 'E2E 前端线', price: 6600, durationMinutes: 30, technicianRequired: true };
+/** 8.3.23：派对房开单、房内点单用的专用派对房与水吧饮品（名字里没有「房态奶茶」，旧版点单用例搜它只对上自己的） */
+const PARTY = 'Q396';
+const DRINK = { name: 'E2E前端线柠檬茶', category: '手作饮料', price: 1800 };
+
+const DEVICES = [
+  { name: '商米 D3 Pro', viewport: { width: 1920, height: 1080 } },
+  { name: '商米 D3 Pro（系统缩放 1.5 倍）', viewport: { width: 1280, height: 720 } },
+  { name: '小米平板 6S Pro 12.4', viewport: { width: 1355, height: 903 } },
+  { name: '商米 V3', viewport: { width: 360, height: 800 } },
+] as const;
+
+async function login(page: Page, username: string) {
+  await page.goto('/login');
+  await page.fill('#username', username);
+  await page.fill('#password', PASSWORD);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await passPortal(page);
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
+}
+
+async function getJson<T>(page: Page, url: string): Promise<T> {
+  const res = await page.request.get(url);
+  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
+  return (await res.json()) as T;
+}
+
+async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
+  const res = await page.request[method](url, data === undefined ? {} : { data });
+  expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);
+  return (await res.json()) as T;
+}
+
+const boardOf = (page: Page) => getJson<RoomCenterBoard>(page, '/api/room-center');
+const cardBySpace = async (page: Page, spaceId: number) => (await boardOf(page)).rooms.find((r) => r.spaceId === spaceId)!;
+
+/** 专用的技师房：空间台账里没有就导入 */
+async function ensureRoom(page: Page): Promise<number> {
+  let ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+  if (!ledger.spaces.some((s) => s.code === ROOM)) {
+    const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', `L3,Q,${ROOM},SPA,1,E2E 前端线房态,,E2E 前端线房态,E2E`].join('\r\n');
+    await send(page, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-frontline-rooms.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
+    ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+  }
+  return ledger.spaces.find((s) => s.code === ROOM)!.id;
+}
+
+/** 把这间房收拾成空闲：钟下掉 / 取消、退房、清洁完成、恢复使用 */
+async function clearRoom(page: Page, spaceId: number) {
+  let r = await cardBySpace(page, spaceId);
+  for (const s of r.guests.flatMap((g) => g.sessions)) {
+    if (s.status === 'serving') await send(page, 'post', `/api/clockroom/sessions/${s.id}/finish`);
+    if (s.status === 'waiting') await send(page, 'post', `/api/clockroom/sessions/${s.id}/void`, { reason: 'E2E：收掉上次留下的' });
+  }
+  r = await cardBySpace(page, spaceId);
+  if (r.guests.some((g) => g.registrationId !== null)) {
+    const p = await getJson<RoomCheckoutPreview>(page, `/api/room-center/rooms/${spaceId}/checkout-preview`);
+    await send(page, 'post', `/api/room-center/rooms/${spaceId}/checkout`, { clientKey: randomUUID(), expectedVersion: p.version, seenUnpaid: p.unpaidTotal, inHouse: true });
+  }
+  r = await cardBySpace(page, spaceId);
+  if (r.status === 'dirty') await send(page, 'post', `/api/room-center/rooms/${spaceId}/cleaned`, { clientKey: randomUUID(), expectedVersion: r.version });
+  if (r.status === 'maintenance') await send(page, 'post', `/api/room-center/rooms/${spaceId}/restore`, { clientKey: randomUUID(), expectedVersion: r.version, note: '' });
+}
+
+/** 专用的项目（价目表里没有就建、停用了就启用），返回它的编号 */
+async function ensureItem(page: Page, def: { name: string }): Promise<number> {
+  const list = async () => (await getJson<{ items: { id: number; name: string; active: boolean }[] }>(page, '/api/catalog?all=1')).items;
+  const old = (await list()).find((i) => i.name === def.name);
+  if (!old) await send(page, 'post', '/api/items', def);
+  else if (!old.active) await send(page, 'put', `/api/items/${old.id}`, { ...def, active: true });
+  return (await list()).find((i) => i.name === def.name)!.id;
+}
+
+/** 专用项目、专用技师（上牌）、技师功能与到房核对打开；返回专用项目的编号 */
+async function ensureService(page: Page): Promise<number> {
+  const itemId = await ensureItem(page, ITEM);
+  type AdminTech = { id: number; techNo: string; name: string; gender: string; grade: string; kind: string; active: boolean };
+  const admin = await getJson<{ rules: { enabled: boolean }; technicians: AdminTech[] }>(page, '/api/admin/technicians');
+  if (!admin.rules.enabled) await send(page, 'put', '/api/admin/technicians/rules', { enabled: true });
+  const old = admin.technicians.find((x) => x.techNo === TECH.techNo);
+  if (!old) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'standard' });
+  // R96 与 frontline-clockroom 共用（那边收尾时停用、改成专业技师）：停用了、等级不对的照这里要的改回来
+  else if (!old.active || old.grade !== 'standard' || old.kind !== '')
+    await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: 'standard', kind: '', active: true });
+  const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(page, '/api/clockroom');
+  const t = clock.technicians.find((c) => c.techNo === TECH.techNo)!;
+  if (t.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'sign_in' });
+  const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
+  if (!rules.tagCheck) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, tagCheck: true });
+  return itemId;
+}
+
+/** 开着、关上到房核对（后台「房态中心规则」） */
+async function setTagCheck(page: Page, on: boolean) {
+  const rules = await getJson<RoomCenterRules>(page, '/api/admin/room-center-rules');
+  if (rules.tagCheck !== on) await send(page, 'put', '/api/admin/room-center-rules', { ...rules, tagCheck: on });
+}
+
+/** 这张手牌这次来访的编号 */
+const visitOf = async (page: Page, tag: string) => (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)?.visit?.id ?? null;
+
+/** 用例的客人不留在店里：退掉挂的项目、撤销这次来访 */
+async function releaseGuest(page: Page, tag: string) {
+  const id = await visitOf(page, tag);
+  if (!id) return;
+  const v = await getJson<{ status: string; lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${id}`);
+  if (v.status !== 'open') return;
+  for (const l of v.lines.filter((x) => x.status === 'active')) await send(page, 'post', `/api/frontdesk/lines/${l.id}/void`, { reason: 'E2E 收尾' });
+  await send(page, 'post', `/api/frontdesk/visits/${id}/cancel`, { reason: 'E2E 收尾' });
+}
+
+/** 专用的派对房（空间台账里没有就导入）、水吧档口与专用饮品；上次中断留下的单撤掉、清洁完成。返回空间编号 */
+async function ensureParty(page: Page): Promise<number> {
+  let ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+  if (!ledger.spaces.some((s) => s.code === PARTY)) {
+    const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', `L3,Q,${PARTY},派对房,,E2E 前端线派对房,,E2E 前端线派对房,E2E`].join('\r\n');
+    await send(page, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-frontline-rooms-party.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
+    ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+  }
+  const spaceId = ledger.spaces.find((s) => s.code === PARTY)!.id;
+  let admin = await getJson<DiningAdmin>(page, '/api/admin/dining');
+  if (!admin.rules.enabled) await send(page, 'put', '/api/admin/dining/rules', { enabled: true });
+  let station = admin.stations.find((s) => s.name.includes('水吧'));
+  if (!station) {
+    admin = await send<DiningAdmin>(page, 'post', '/api/admin/dining/stations', { name: '水吧' });
+    station = admin.stations.find((s) => s.name === '水吧')!;
+  }
+  await send(page, 'put', '/api/admin/dining/items', { items: [{ id: await ensureItem(page, DRINK), stationId: station.id }] });
+  const config = await getJson<{ outlets: Record<'water' | 'fruit', { categories: string[] | null }> }>(page, '/api/admin/room-order-config');
+  if (config.outlets.water.categories !== null && !config.outlets.water.categories.includes(DRINK.category))
+    await send(page, 'put', '/api/admin/room-order-config', { outlets: { ...config.outlets, water: { categories: null } } });
+  let r = await cardBySpace(page, spaceId);
+  if (r.usage) await send(page, 'post', `/api/usages/${r.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E：收掉上次留下的' });
+  r = await cardBySpace(page, spaceId);
+  if (r.status === 'dirty') await send(page, 'post', `/api/room-center/rooms/${spaceId}/cleaned`, { clientKey: randomUUID(), expectedVersion: r.version });
+  return spaceId;
+}
+
+/** 发一张男宾牌（不结账，留在店里） */
+async function checkin(page: Page, label: string) {
+  const board = await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board');
+  const tag = board.tags.filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit).reverse()[0]!;
+  await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: 'male', guestLabel: label }] });
+  return tag.code;
+}
+
+/**
+ * 人手敲字的间隔（毫秒）。新版认刷卡（deskCard.ts）把字间隔 50 毫秒以内、至少 4 位、回车结束的一串认作键盘式读卡器，
+ * 至少 8 位的一串间隔放宽到 120 毫秒；这里敲的都不到 8 位，按 90 毫秒一个字
+ */
+const HAND_DELAY = 90;
+
+/** 在页面上敲字再回车（焦点不在输入框也行：页面全局监听按键） */
+async function typeEnter(page: Page, text: string) {
+  await page.keyboard.type(text, { delay: HAND_DELAY });
+  await page.keyboard.press('Enter');
+}
+
+test.describe('前端线 · 房态（新版）', () => {
+  test('原地址能打开：三块都在、F 键是 demo 的键位、没有「旧版」按钮、侧栏「新版」不再列；对不上的有提示；安排记录暂未开放', async ({ page, isMobile }) => {
+    await login(page, 'linlan');
+    await page.goto(NEW_URL);
+    const desk = page.getByTestId('room-desk');
+    await expect(desk).toBeVisible();
+    await expect(page.getByTestId('room-main')).toBeVisible();
+    await expect(page.getByTestId('room-side')).toBeVisible();
+    await expect(desk.locator('input')).toHaveCount(1);
+    await expect(page.getByTestId('room-input')).toBeFocused();
+    if (!isMobile) {
+      const fkeys = page.getByTestId('room-fkeys');
+      for (const k of ['F2 加钟 / 选技师', 'F5 上钟 / 下钟', 'F6 退房', 'F9 排候排的技师', 'F12 按状态筛']) await expect(fkeys).toContainText(k);
+    }
+    await expect(page.getByTestId('room-old')).toHaveCount(0);
+    await expect(page.getByTestId('frontline-nav-rooms')).toHaveCount(0);
+
+    await typeEnter(page, 'zzqqx');
+    await expect(page.getByText('没有找到「zzqqx」')).toBeVisible();
+    await typeEnter(page, 'jl');
+    await expect(page.getByText('安排记录暂未开放')).toBeVisible();
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    await expectFits(page);
+
+    // 8.3.23 起旧版删了：/crm/new/rooms 与 -old（书签、站内通知里还有）跳回原地址，查询参数照带
+    for (const from of ['/crm/new/rooms', `${NEW_URL}-old`]) {
+      await page.goto(`${from}?status=free`);
+      await expect(page, from).toHaveURL(new RegExp(`${NEW_URL}\\?status=free$`));
+      await expect(page.getByTestId('room-desk')).toBeVisible();
+    }
+  });
+
+  test('完整流程：敲手牌 → 项目 → 房间 → #工号点钟 → 派钟 → 到房核对（填错记异常、填对计时）→ 下钟 → 退房 → 清洁完成', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureRoom(page);
+    await ensureService(page);
+    await clearRoom(page, spaceId);
+    const tag = await checkin(page, 'E2E 前端线房态');
+    try {
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('room-desk')).toBeVisible();
+      await typeEnter(page, tag);
+      const order = page.getByTestId('room-order');
+      await expect(order).toContainText(tag);
+      await typeEnter(page, '前端线房态');
+      await expect(page.getByTestId('room-ask')).toContainText('选房间');
+      await typeEnter(page, ROOM);
+      await expect(page.getByTestId('room-order-房间')).toContainText(ROOM);
+      await typeEnter(page, `#${TECH.techNo}`);
+      await expect(page.getByTestId('room-order-技师')).toContainText(`${TECH.techNo} 号`);
+      await expect(page.getByTestId('room-order-技师')).toContainText('点钟');
+      await expect(page.getByTestId('room-go')).toContainText(`派钟 · 通知 ${TECH.techNo} 号到 ${ROOM}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText('已派钟');
+      await expect(page.getByTestId('room-detail')).toContainText('还没到房核对');
+
+      // 到房核对：先填错，不开始计时，顶上出异常条，点「已处理」
+      await page.keyboard.press('F5');
+      await expect(page.getByTestId('room-ask')).toContainText('到房核对');
+      await expect(page.getByTestId('room-input')).toHaveValue('');
+      await typeEnter(page, 'Z998');
+      await expect(page.getByText('手牌号对不上，没有开始计时', { exact: true })).toBeVisible();
+      const alerts = page.getByTestId('room-tag-alerts');
+      await expect(alerts).toContainText('Z998');
+      const alert = (await boardOf(page)).tagAlerts.find((a) => a.enteredTag === 'Z998' && a.expectedTag === tag)!;
+      // R-15：异常的房号点了选中那间（只看空闲时这间被挡住，点了放开）
+      await page.getByTestId('chip-free').click();
+      await expect(page.getByTestId(`room-${ROOM}`)).toHaveCount(0);
+      await page.getByTestId(`room-tag-alert-room-${alert.id}`).click();
+      await expect(page.getByTestId(`room-${ROOM}`)).toBeVisible();
+      await expect(page.getByTestId('chip-free')).toHaveAttribute('aria-pressed', 'false');
+      await expect(page.getByTestId('room-detail').locator('h2')).toContainText(ROOM);
+      await page.getByTestId(`room-tag-alert-${alert.id}`).click();
+      await expect(page.getByTestId(`room-tag-alert-${alert.id}`)).toHaveCount(0);
+      // 再填对：开始计时
+      await typeEnter(page, ROOM);
+      await page.keyboard.press('F5');
+      await typeEnter(page, tag);
+      await expect(page.getByTestId('room-recent')).toContainText('到房核对通过，开始计时');
+      await expect(page.getByTestId('room-detail')).toContainText(/剩 \d+ 分钟/);
+
+      // 下钟、退房（再确认一次）、清洁完成
+      await page.keyboard.press('F5');
+      await expect(page.getByTestId('room-detail')).toContainText('已下钟');
+      await page.keyboard.press('F6');
+      await expect(page.getByTestId('room-ask')).toContainText(`退房 · ${ROOM}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('待清');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await clearRoom(page, spaceId);
+    }
+  });
+});
+
+type ClockView = { technicians: { id: number; techNo: string; name: string }[]; sessions: { id: number; visitId: number; status: string }[] };
+
+test.describe('前端线 · 房态（新版）· 没有房间的钟（QM13）', () => {
+  test('派的时候没选房间的钟列在房间卡片上方：不选房间上钟；wf 选房间以后在那间房里 F5 下钟、清洁完成', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会派钟、上钟，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureRoom(page);
+    const itemId = await ensureService(page);
+    await clearRoom(page, spaceId);
+    const tag = await checkin(page, 'E2E 前端线没房间');
+    const visitId = (await visitOf(page, tag))!;
+    const clockOf = () => getJson<ClockView>(page, '/api/clockroom');
+    const sessionOf = async () => (await clockOf()).sessions.find((s) => s.visitId === visitId) ?? null;
+    // R96 与 frontline-clockroom 共用，那边会改名字：名字照看板上的
+    const { id: techId, name: techName } = (await clockOf()).technicians.find((t) => t.techNo === TECH.techNo)!;
+    // 收银台加项目带技师、钟房派钟时没选房间（不带 spaceId）
+    await send(page, 'post', '/api/clockroom/dispatch', {
+      clientKey: randomUUID(),
+      visitId,
+      itemId,
+      quantity: 1,
+      technicianId: techId,
+      callType: 'designated',
+      startNow: false,
+      expectedTotal: ITEM.price,
+    });
+    const id = (await sessionOf())!.id;
+    try {
+      await page.goto(NEW_URL);
+      const row = page.getByTestId(`room-loose-${id}`);
+      await expect(row).toContainText(`手牌 ${tag} · ${TECH.techNo} 号 ${techName} · ${ITEM.name}`);
+      await expect(row).toContainText('还没上钟');
+      // 不选房间直接上钟
+      await page.getByTestId(`room-loose-clock-${id}`).click();
+      const recent = page.getByTestId('room-recent');
+      await expect(recent).toContainText(`${TECH.techNo} 号 ${techName}上钟，开始计时`);
+      await expect(row).toContainText(/剩 \d+ 分钟/);
+      await expect(page.getByTestId(`room-loose-clock-${id}`)).toHaveText('下钟');
+      expect((await sessionOf())!.status).toBe('serving');
+
+      // 输 wf：库里还有别的没房间的钟时先问哪一个（敲手牌号选这一个），再选「选房间」、敲房号
+      await page.getByTestId('room-input').focus();
+      await typeEnter(page, 'wf');
+      const ask = page.getByTestId('room-ask');
+      await expect(ask).toContainText('没有房间的钟');
+      if ((await ask.textContent())?.includes('哪一个钟')) await typeEnter(page, tag);
+      await expect(ask).toContainText(`没有房间的钟 · ${TECH.techNo} 号`);
+      await expect(ask).toContainText('选房间');
+      await page.keyboard.press('1');
+      await expect(ask).toContainText(`选房间 · ${TECH.techNo} 号`);
+      await typeEnter(page, ROOM);
+      await expect(recent).toContainText(`的钟排进 ${ROOM}`);
+      await expect(row).toHaveCount(0);
+      await expect(page.getByTestId('room-detail').locator('h2')).toContainText(ROOM);
+      await expect(page.getByTestId('room-detail')).toContainText(/剩 \d+ 分钟/);
+      expect((await cardBySpace(page, spaceId)).guests.flatMap((g) => g.sessions).map((s) => s.id)).toEqual([id]);
+
+      // 排进房间以后就是那间房里的钟：F5 下钟，房间待清，回车清洁完成
+      await page.keyboard.press('F5');
+      await expect(recent).toContainText(`${TECH.techNo} 号 ${techName}下钟`);
+      await expect(page.getByTestId('room-detail-status')).toHaveText('待清');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
+      expect(await sessionOf()).toBeNull();
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      const left = await sessionOf();
+      if (left?.status === 'serving') await send(page, 'post', `/api/clockroom/sessions/${left.id}/finish`);
+      if (left?.status === 'waiting') await send(page, 'post', `/api/clockroom/sessions/${left.id}/void`, { reason: 'E2E：收掉没房间的钟' });
+      await clearRoom(page, spaceId);
+      await releaseGuest(page, tag);
+    }
+  });
+});
+
+test.describe('前端线 · 房态（新版）· 补单不填手工单号（8.3.43）', () => {
+  test('选中技师房输 bd：手牌 → 项目 → 技师 → 点钟 → 0 分钟前 → 手工单号空着回车 → 备注空着回车，补上；房间历史写「没填手工单号」', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会挂账，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureRoom(page);
+    await ensureService(page);
+    await clearRoom(page, spaceId);
+    const tag = await checkin(page, 'E2E 前端线补单');
+    try {
+      await page.goto(NEW_URL);
+      await page.getByTestId(`room-${ROOM}`).click();
+      await expect(page.getByTestId('room-detail').locator('h2')).toContainText(ROOM);
+      await page.getByTestId('room-input').focus();
+      await typeEnter(page, 'bd');
+      const ask = page.getByTestId('room-ask');
+      await expect(ask).toContainText('补的是哪张手牌');
+      await typeEnter(page, tag);
+      await expect(ask).toContainText('做的什么项目');
+      await typeEnter(page, '前端线房态');
+      if ((await ask.textContent())?.includes('选项目')) await page.keyboard.press('1');
+      await expect(ask).toContainText('哪位技师做的');
+      await typeEnter(page, TECH.techNo);
+      await expect(ask).toContainText('轮钟还是点钟');
+      await page.keyboard.press('2');
+      await expect(ask).toContainText('实际几点开始的');
+      // 客人刚入场：开始时间不能比入场早，记「0 分钟前」
+      await typeEnter(page, '0');
+      await expect(ask).toContainText('手工单号');
+      await expect(ask).toContainText('没有纸质单直接回车');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('备注');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText(`已补单：手牌 ${tag}`);
+      // 补单不占房：房间还是空闲；房间历史这一条写自动的单号
+      expect((await cardBySpace(page, spaceId)).status).toBe('free');
+      const h = await getJson<{ rows: { text: string }[] }>(page, `/api/room-center/rooms/${spaceId}/history`);
+      expect(h.rows.some((x) => x.text.includes(`补单 · 手牌 ${tag}`) && /单号 BD-\d{4}-\d{4}（没填手工单号）/.test(x.text))).toBe(true);
+    } finally {
+      await clearRoom(page, spaceId);
+      await releaseGuest(page, tag);
+    }
+  });
+});
+
+test.describe('前端线 · 房态（新版）· 刷卡', () => {
+  test.setTimeout(120_000);
+  // 这条用例专用的芯片号，走完解绑
+  const CARD = { guest: 'E2EC30001', free: 'E2EC30002', unbound: 'E2EC30009' } as const;
+  interface PoolTag {
+    id: number;
+    code: string;
+    cardUid: string | null;
+    zone: string;
+    active: boolean;
+    locked: boolean;
+  }
+  const poolOf = (page: Page) => getJson<PoolTag[]>(page, '/api/frontdesk/tags');
+  const bindCard = async (page: Page, id: number, cardUid: string | null) => {
+    const res = await page.request.put(`/api/frontdesk/tags/${id}/card`, { data: { cardUid } });
+    expect(res.ok(), `绑卡 ${id} ${cardUid} → ${res.status()} ${await res.text()}`).toBe(true);
+  };
+  const unbindAll = async (page: Page) => {
+    for (const t of (await poolOf(page)).filter((x) => x.cardUid && Object.values(CARD).includes(x.cardUid as (typeof CARD)[keyof typeof CARD]))) await bindCard(page, t.id, null);
+  };
+
+  test('滴卡 = 敲牌号：开一单、卡号不留在框里；重复「本次已刷」；问房间时不读；空牌、没绑的写原因；手敲 8 位照旧；到房核对滴客人的牌开始计时', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟、绑卡，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    await unbindAll(page);
+    const spaceId = await ensureRoom(page);
+    await ensureService(page);
+    await clearRoom(page, spaceId);
+    const tag = await checkin(page, 'E2E 前端线房态刷卡');
+    const board = await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board');
+    const pool = await poolOf(page);
+    const free = board.tags.find((t) => t.kind === 'normal' && t.active && !t.locked && !t.visit && !pool.find((x) => x.code === t.code)?.cardUid)?.code;
+    test.skip(!free, '库里此刻挑不出一张没绑卡的空牌');
+    const idOf = (code: string) => pool.find((x) => x.code === code)!.id;
+    try {
+      await bindCard(page, idOf(tag), CARD.guest);
+      await bindCard(page, idOf(free!), CARD.free);
+      await page.goto(NEW_URL);
+      // 看板取到以后才收读卡（还没取到时读卡器打的字照常进框）
+      await expect(page.getByTestId(`room-${ROOM}`)).toBeVisible();
+      const input = page.getByTestId('room-input');
+      const message = page.getByTestId('reader-message');
+      const order = page.getByTestId('room-order');
+      await typeEnter(page, ROOM); // 明确推荐哪间，其他演示房间的数量与排序不固定
+
+      // 平面图（R-17）也认刷卡：快、慢的读卡器各滴一次，都是这张牌的一单，卡号不留在框里；选中的房间不变（不按半截卡号选别的房、别的牌）
+      await typeEnter(page, 'pm');
+      await expect(page.getByTestId('room-map')).toBeVisible();
+      for (const gap of [8, 80]) {
+        await swipe(page, CARD.guest, gap);
+        await expect(order, `平面图 ${gap} 毫秒`).toContainText(tag);
+        await expect(message).toHaveText(`刷到手牌 ${tag}`);
+        await expect(input).toHaveValue('');
+        await expect(page.getByTestId('room-map')).toBeVisible();
+        // 同一单再滴「本次已刷」（Esc 以后 3 秒内再滴同一张也当读卡器报了两遍，所以先在这一单里滴一次）
+        await swipe(page, CARD.guest);
+        await expect(message).toHaveText(`${tag} 本次已刷`);
+        await page.keyboard.press('Escape');
+        await expect(order).toHaveCount(0);
+        await expect(page.getByTestId('room-detail').locator('h2')).toContainText(ROOM);
+      }
+      await typeEnter(page, 'pm');
+      await expect(page.getByTestId('room-grid')).toBeVisible();
+
+      // 快的读卡器：开一单（= 敲了这个牌号），卡号没留在框里，也没跑「没有找到」
+      await swipe(page, CARD.guest);
+      await expect(order).toContainText(tag);
+      await expect(message).toHaveText(`刷到手牌 ${tag}`);
+      await expect(input).toHaveValue('');
+      // 同一单再滴：不再读
+      await swipe(page, CARD.guest);
+      await expect(message).toHaveText(`${tag} 本次已刷`);
+      // Esc 退掉这一单；慢的读卡器（字间隔 80 毫秒）再滴一次：照样开一单
+      await page.keyboard.press('Escape');
+      await expect(order).toHaveCount(0);
+      await swipe(page, CARD.guest, 80);
+      await expect(order).toContainText(tag);
+      await expect(input).toHaveValue('');
+      // 空牌（没发出去）：不开单，写原因；没绑手牌的卡：提示去手牌池绑
+      await swipe(page, CARD.free);
+      await expect(message).toContainText(`手牌 ${free} 没有在店的客人`);
+      await swipe(page, CARD.unbound);
+      await expect(message).toContainText('这张卡没绑手牌');
+      await expect(order).toContainText(tag);
+      await expect(page.getByText(/没有找到「/)).toHaveCount(0);
+      // 手输照旧：8 位数字按人手的速度（每个字 150 毫秒）敲再回车，走敲字的流程（「没有找到」），不当刷卡、框里的字不被抹掉
+      await page.keyboard.type('12345678', { delay: 150 });
+      await expect(input).toHaveValue('12345678');
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('没有找到「12345678」')).toBeVisible();
+      await expect(message).toContainText('这张卡没绑手牌');
+
+      // 敲项目 → 问房间（不是问手牌）：滴卡不读，框里也没有卡号
+      await typeEnter(page, '前端线房态');
+      await expect(page.getByTestId('room-ask')).toContainText('选房间');
+      await swipe(page, CARD.guest);
+      await expect(message).toContainText('刷卡没有读');
+      await expect(input).toHaveValue('');
+      await expect(page.getByTestId('room-ask')).toContainText('选房间');
+      // 以 1 开头的卡号、慢的读卡器（字间隔 80 毫秒，刚好在认得出的范围里）：数字键不会把第 1 项按下去
+      await swipe(page, '1357924680', 80);
+      await expect(input).toHaveValue('');
+      await page.waitForTimeout(400);
+      await expect(page.getByTestId('room-ask')).toContainText('选房间');
+      // 第一位后停顿，焦点起初在输入框外。慢刷仍须留在选房，不留下卡号。
+      await input.evaluate((el: HTMLInputElement) => el.blur());
+      await swipe(page, '1357924680', 60, {
+        gapMs: 180,
+        beforeSecondKey: () => expect(page.getByTestId('room-ask')).toContainText('选房间'),
+      });
+      await expect(input).toHaveValue('');
+      await expect(page.getByTestId('room-ask')).toContainText('选房间');
+
+      // 这次人为选择推荐的专用房间，完整流程用例另测直接输入房号。
+      const options = page.getByTestId('room-ask').getByRole('button');
+      const index = (await options.allTextContents()).findIndex((label) => label.includes(ROOM));
+      expect(index).toBeGreaterThanOrEqual(0);
+      await page.keyboard.press(String(index + 1));
+      await expect(page.getByTestId('room-ask')).toContainText('选房间');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-order-房间')).toContainText(ROOM);
+      await typeEnter(page, `#${TECH.techNo}`);
+      await expect(page.getByTestId('room-go')).toContainText(`派钟 · 通知 ${TECH.techNo} 号到 ${ROOM}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText('已派钟');
+
+      // 到房核对：滴客人的手牌 = 填了对的牌号，开始计时。这里用快的读卡器：派钟以后看板、钟房陆续刷新，本机开发服务（React 开发版）
+      // 数据一到整页重画要几十毫秒，Playwright 的按键时间跟着被拉长，慢读卡器（delay 80）偶尔超过 120 毫秒认不出；真读卡器的按键时间由系统记，
+      // 不受重画影响。慢的读卡器在上面输入框空着、问房间时各滴过（本机走查脚本另在这一步慢滴过）
+      await page.keyboard.press('F5');
+      await expect(page.getByTestId('room-ask')).toContainText('到房核对');
+      await swipe(page, CARD.guest);
+      await expect(page.getByTestId('room-recent')).toContainText('到房核对通过，开始计时');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await unbindAll(page);
+      await clearRoom(page, spaceId);
+      // 这条用例的客人不留在店里：退掉挂的项目、撤销这次来访
+      await releaseGuest(page, tag);
+    }
+  });
+});
+
+test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补的', () => {
+  test.setTimeout(150_000);
+
+  test('F6 开始时间、F2 加钟换别的项目并问过夜、客人的前台备注与登记备注、候排补排时敲 #工号点钟', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟、加钟，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureRoom(page);
+    const itemId = await ensureService(page);
+    await ensureItem(page, ITEM2);
+    // 「现在开始」「已经开始了」只在没开到房核对时能选：这条用例里先关掉，走完恢复
+    await setTagCheck(page, false);
+    await clearRoom(page, spaceId);
+    const tag = await checkin(page, 'E2E 前端线房态补');
+    try {
+      await send(page, 'post', `/api/frontdesk/visits/${await visitOf(page, tag)}/remarks`, { clientKey: randomUUID(), scope: 'single', note: 'E2E 前端线：力度轻' });
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`room-${ROOM}`)).toBeVisible();
+      const ask = page.getByTestId('room-ask');
+      const recent = page.getByTestId('room-recent');
+      // R-2：这一单里看得到客人的前台备注
+      await typeEnter(page, tag);
+      const order = page.getByTestId('room-order');
+      await expect(order.getByTestId('guest-notes')).toContainText('E2E 前端线：力度轻');
+      await typeEnter(page, '前端线房态');
+      await expect(ask).toContainText('选房间');
+      await typeEnter(page, ROOM);
+      await typeEnter(page, `#${TECH.techNo}`);
+      const startRow = page.getByTestId('room-order-开始');
+      await expect(startRow).toContainText('稍后上钟');
+
+      // R-3：F6「已经开始了 · 5 分钟前」带着开始时刻提交；客人刚入场，柚子核对「比入场还早」拒绝（开始时刻送到了）
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText('开始时间');
+      // 数字键选项先等一下（读卡器打的头一个字不能把选项按下去）：等下一句问出来再按下一个数字
+      await page.keyboard.press('3');
+      await expect(ask).toContainText('已经开始了 · 几分钟前');
+      await page.keyboard.press('1');
+      await expect(startRow).toContainText('5 分钟前');
+      await page.keyboard.press('Enter');
+      await expect(order).toContainText('开始时间比这位客人入场还早');
+      // F6「现在开始」：派钟同时开始计时，不用再按 F5
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText('开始时间');
+      await page.keyboard.press('2');
+      await expect(startRow).toContainText('现在开始');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('已经开始计时');
+      const detail = page.getByTestId('room-detail');
+      await expect(detail).toContainText(/剩 \d+ 分钟/);
+      await expect(page.getByTestId(`room-detail-guest-${tag}`).getByTestId('guest-notes')).toContainText('E2E 前端线：力度轻');
+
+      // R-4：F2 加钟敲别的项目（只有一档，不问档次）；SPA 房问过不过夜，选「改成过夜」
+      await page.keyboard.press('F2');
+      await expect(ask).toContainText('再加一钟');
+      await typeEnter(page, '前端线加钟');
+      await expect(ask).toContainText('过不过夜');
+      await page.keyboard.press('2');
+      await expect(recent).toContainText(`加钟：${ITEM2.name}`);
+      await expect(recent).toContainText('记为过夜');
+      const g = (await cardBySpace(page, spaceId)).guests.find((x) => x.tagCode === tag)!;
+      expect(g.overnight).toBe(true);
+      expect(g.amount).toBe(ITEM.price + ITEM2.price);
+      await expect(detail).toContainText('· 过夜');
+
+      // 下钟、退房、清洁完成
+      await page.keyboard.press('F5');
+      await expect(detail).toContainText('已下钟');
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText(`退房 · ${ROOM}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('待清');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
+
+      // R-5：候排（接口先开房、暂不指定技师，带登记备注）→ 详情写备注 → 回车排技师，敲 #工号 = 点钟
+      const seller = await getJson<RoomSellerLookup>(page, '/api/room-center/seller?no=linlan');
+      await send(page, 'post', `/api/room-center/rooms/${spaceId}/register`, {
+        clientKey: randomUUID(),
+        tagCode: tag,
+        itemId,
+        callType: 'rotation',
+        awaitTech: true,
+        sellerNo: seller.no,
+        note: 'E2E 候排备注',
+        start: 'later',
+        expectedTotal: ITEM.price,
+      });
+      await page.reload();
+      await expect(page.getByTestId(`room-${ROOM}`)).toBeVisible();
+      await typeEnter(page, ROOM);
+      await expect(page.getByTestId(`room-detail-guest-${tag}`)).toContainText('备注：E2E 候排备注');
+      await expect(page.getByTestId('room-detail-await')).toBeVisible();
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('排技师');
+      await expect(ask).toContainText('轮钟');
+      await typeEnter(page, `#${TECH.techNo}`);
+      await expect(recent).toContainText(`已排技师：${TECH.techNo} 号`);
+      await expect(recent).toContainText('点钟');
+      const after = (await cardBySpace(page, spaceId)).guests.find((x) => x.tagCode === tag)!;
+      expect(after.pending).toBeNull();
+      expect(after.sessions.some((s) => s.callType === 'designated' && s.techNo === TECH.techNo)).toBe(true);
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await setTagCheck(page, true);
+      await clearRoom(page, spaceId);
+      await releaseGuest(page, tag);
+    }
+  });
+
+  test('派对房开单填人数、备注；点单写每样备注与整单备注；dj 点单记录、cd 逐行撤单；cf 撤单', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开单、点单、撤单，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureParty(page);
+    const card = await cardBySpace(page, spaceId);
+    expect(card.status, `${PARTY} 收拾好了`).toBe('free');
+    test.skip(!card.orderOutlets.includes('water'), `${PARTY} 这一类房间没开水吧点单`);
+    const tag = await checkin(page, 'E2E 前端线派对房');
+    try {
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`room-${PARTY}`)).toBeVisible();
+      const ask = page.getByTestId('room-ask');
+      const recent = page.getByTestId('room-recent');
+      // R-6：空闲的派对房回车开单：手牌 → 几位 → 备注
+      await typeEnter(page, PARTY);
+      await expect(page.getByTestId('room-detail').locator('h2')).toContainText(PARTY);
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText(`开单 · ${PARTY}`);
+      await typeEnter(page, tag);
+      await expect(ask).toContainText('几位');
+      await typeEnter(page, '2');
+      await expect(ask).toContainText('生日会');
+      await typeEnter(page, 'E2E生日会');
+      await expect(recent).toContainText(`手牌 ${tag} · 2 位`);
+      const usage = page.getByTestId('room-detail-usage');
+      await expect(usage).toContainText('2 人');
+      await expect(usage).toContainText('备注：E2E生日会');
+
+      // R-1：dd 点水吧：敲名字加数量，写这一样的备注、整单备注，空着回车下单
+      await typeEnter(page, 'dd');
+      await expect(ask).toContainText(/点哪一处|敲名字或首字母/);
+      if ((await ask.getByText('点哪一处').count()) > 0) {
+        const labels = await ask.getByRole('button').allTextContents();
+        await page.keyboard.press(String(labels.findIndex((l) => l.includes('水吧')) + 1));
+      }
+      await expect(ask).toContainText('敲名字或首字母');
+      await typeEnter(page, '前端线柠檬茶 2');
+      await expect(ask).toContainText('写备注');
+      await page.keyboard.press('2');
+      await expect(ask).toContainText(`备注 · ${DRINK.name}`);
+      await typeEnter(page, '少冰');
+      await expect(ask).toContainText(`${DRINK.name}×2（少冰）`);
+      await page.keyboard.press('3');
+      await expect(ask).toContainText('整单备注 ·');
+      await typeEnter(page, 'E2E整单');
+      await expect(ask).toContainText('整单备注：E2E整单');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('已下单');
+      const placed = (await getJson<RoomOrderHistory>(page, `/api/room-center/rooms/${card.key}/orders`)).orders[0]!;
+      expect(placed.tagCode).toBe(tag);
+      expect(placed.note).toBe('E2E整单');
+      expect(placed.lines.map((l) => [l.name, l.quantity, l.note])).toEqual([[DRINK.name, 2, '少冰']]);
+
+      // R-7：dj 点单记录（写着备注）；cd 撤这一行（要原因），记录里写已退
+      await typeEnter(page, 'dj');
+      const box = page.getByTestId('room-orders-box');
+      await expect(box).toContainText('整单备注：E2E整单');
+      await expect(box).toContainText('（少冰）');
+      await expect(box.getByTestId(`room-orders-void-${placed.lines[0]!.lineId}`)).toBeVisible();
+      await typeEnter(page, 'cd');
+      await expect(ask).toContainText(`撤点单 · ${DRINK.name} × 2`);
+      await typeEnter(page, 'E2E撤单');
+      await expect(recent).toContainText(`已撤单：${DRINK.name} × 2`);
+      await expect(box).toContainText('已退：E2E撤单');
+      await expect(box.getByTestId(`room-orders-void-${placed.lines[0]!.lineId}`)).toHaveCount(0);
+      const voided = (await getJson<RoomOrderHistory>(page, `/api/room-center/rooms/${card.key}/orders`)).orders.find((o) => o.id === placed.id)!;
+      expect(voided.lines[0]!.status).toBe('voided');
+      expect(voided.lines[0]!.voidReason).toBe('E2E撤单');
+
+      // R-6：cf 撤单（要原因）：房间回到空闲
+      await typeEnter(page, 'cf');
+      await expect(ask).toContainText(`撤单 · ${PARTY}`);
+      await typeEnter(page, 'E2E开错了');
+      await expect(recent).toContainText('撤单了，回到空闲');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
+      expect((await cardBySpace(page, spaceId)).usage).toBeNull();
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      const r = await cardBySpace(page, spaceId);
+      if (r.usage) await send(page, 'post', `/api/usages/${r.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E 收尾' });
+      await releaseGuest(page, tag);
+    }
+  });
+});
+
+/** 本机「结果待确认」记录（frontdesk/pending.tsx）；用例里放假的编号，只查回、不提交 */
+const PENDING_KEY = 'yuzu.frontdeskPending.v1';
+type FakeOp = { type: string; query: string; summary: string; extra: Record<string, unknown> };
+const fakeRecord = (op: FakeOp, key: string) => ({
+  key,
+  type: op.type,
+  url: typeof op.extra.url === 'string' ? op.extra.url : '/api/e2e/never-sent',
+  body: op.extra.body ?? {},
+  visitId: null,
+  tagCodes: ['E2E'],
+  summary: op.summary,
+  amount: null,
+  staffName: 'E2E',
+  createdAt: new Date().toISOString(),
+  ...Object.fromEntries(Object.entries(op.extra).filter(([k]) => k !== 'url' && k !== 'body')),
+});
+async function putPending(page: Page, list: unknown[]) {
+  await page.evaluate(([k, v]) => (v ? localStorage.setItem(k!, v) : localStorage.removeItem(k!)), [PENDING_KEY, list.length ? JSON.stringify(list) : ''] as const);
+}
+
+test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
+  test.setTimeout(180_000);
+
+  test('「去处理」11 类都列出这一笔、参数去掉；地址上的筛选照旧版认、改了写回；房间历史带日期、看全部；预订的「去预约看板」（只读）', async ({ page }) => {
+    await login(page, 'linlan');
+    const board = await boardOf(page);
+    const side = page.getByTestId('room-side');
+    // R-12：横幅送到房态的 11 类；假的编号都对不上房间（右栏顶上单独列），space_state 用一间真的房间（选中它，详情里列着，不重复列）。
+    // 这个库里还没有房间时（CI 上平板那几组只跑只读的，没人建房间）space_state 那一类不查，别的 10 类照查
+    const real = board.rooms.find((r) => r.kind !== 'hotel' && r.spaceId !== null);
+    const ops: FakeOp[] = [
+      { type: 'room_checkin', query: 'r=990001', summary: 'E2E 去处理 入住', extra: { roomId: 990001 } },
+      { type: 'room_extend', query: 's=990002', summary: 'E2E 去处理 续住', extra: { stayIds: [990002] } },
+      { type: 'room_deposit', query: 's=990003', summary: 'E2E 去处理 押金', extra: { stayIds: [990003] } },
+      { type: 'room_refund', query: 's=990004', summary: 'E2E 去处理 退押金', extra: { stayIds: [990004] } },
+      { type: 'room_close', query: 's=990005', summary: 'E2E 去处理 退房', extra: { stayIds: [990005] } },
+      { type: 'usage_open', query: 'sp=990006', summary: 'E2E 去处理 开单', extra: { spaceId: 990006 } },
+      { type: 'usage_end', query: 'sp=990006&u=990007', summary: 'E2E 去处理 结束', extra: { usageIds: [990007] } },
+      { type: 'usage_cancel', query: 'sp=990006&u=990008', summary: 'E2E 去处理 撤单', extra: { usageIds: [990008] } },
+      { type: 'space_dispatch', query: 'sp=990010', summary: 'E2E 去处理 换房', extra: { spaceId: 990010, spaceIds: [990010, 990011] } },
+      { type: 'room_order', query: 'rk=s990012', summary: 'E2E 去处理 点单', extra: { url: '/api/room-center/rooms/s990012/orders', body: { outlet: 'water' } } },
+      ...(real ? [{ type: 'space_state' as const, query: `sp=${real.spaceId}`, summary: 'E2E 去处理 改房态', extra: { spaceId: real.spaceId } }] : []),
+    ];
+    try {
+      for (const op of ops) {
+        await putPending(page, [fakeRecord(op, randomUUID())]);
+        await page.goto(`${NEW_URL}?resume=${op.type}&${op.query}`);
+        // 看板取到以前右栏顶上先列着，选中那间以后挪到详情里：先等出来，再等只剩一处
+        await expect(side.getByTestId('pending-op').filter({ hasText: op.summary }).first(), op.type).toBeVisible();
+        await expect(side.getByTestId('pending-op').filter({ hasText: op.summary })).toHaveCount(1);
+        await expect(page).not.toHaveURL(/resume=/);
+        if (op.type === 'space_state') {
+          await expect(page.getByTestId('room-detail').getByTestId('pending-op')).toContainText(op.summary);
+          await expect(page.getByTestId('room-resume')).toHaveCount(0);
+        } else await expect(page.getByTestId('room-resume')).toContainText(op.summary);
+      }
+      // 进来时这一笔已经没有了：提示一句
+      await putPending(page, []);
+      await page.goto(`${NEW_URL}?resume=room_close&s=990099`);
+      await expect(page.getByText('这一笔已经处理过了')).toBeVisible();
+      await expect(page.getByTestId('room-resume')).toHaveCount(0);
+    } finally {
+      await putPending(page, []);
+    }
+
+    // R-13：地址上的筛选照旧版认；点掉写回地址
+    await page.goto(`${NEW_URL}?status=free`);
+    await expect(page.getByTestId('chip-free')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page).toHaveURL(/status=free/);
+    await page.getByTestId('chip-free').click();
+    await expect(page).not.toHaveURL(/status=/);
+    const party = board.categories.find((c) => c.source === 'party');
+    if (party) {
+      await page.goto(`${NEW_URL}?tab=party`);
+      await expect(page.getByTestId('room-tabs').getByRole('tab', { selected: true })).toContainText(party.name);
+      await expect(page).toHaveURL(new RegExp(`tab=${party.key}`));
+    }
+
+    // R-14：房间历史带日期；多于 8 条的先列 8 条，「看全部」列出取到的全部
+    await page.goto(NEW_URL);
+    await expect(page.getByTestId('room-desk')).toBeVisible();
+    let pick: { code: string; n: number } | null = null;
+    for (const r of board.rooms.filter((x) => x.kind !== 'hotel' && x.spaceId !== null).slice(0, 20)) {
+      const n = (await getJson<{ rows: unknown[] }>(page, `/api/room-center/rooms/${r.spaceId}/history`)).rows.length;
+      if (n > (pick?.n ?? 0)) pick = { code: r.code, n };
+      if (n > 8) break;
+    }
+    if (pick) {
+      await page.getByTestId(`room-${pick.code}`).click();
+      await expect(page.getByTestId('room-detail').locator('h2')).toContainText(pick.code);
+      await typeEnter(page, 'ls');
+      const rows = page.getByTestId('room-history').getByTestId('room-history-row');
+      await expect(rows.first()).toContainText(/\d{1,2}\/\d{1,2} \d{2}:\d{2}/);
+      await expect(rows).toHaveCount(Math.min(pick.n, 8));
+      if (pick.n > 8) {
+        await page.getByTestId('room-history-more').click();
+        await expect(rows).toHaveCount(pick.n);
+      }
+    }
+
+    // R-16：今天有预订的房间（库里此刻有才查）：详情里写预约号，「去预约看板」去预约页
+    const booked = board.rooms.find((r) => r.booking && r.kind !== 'hotel');
+    if (booked) {
+      await page.getByTestId(`room-${booked.code}`).click();
+      await expect(page.getByTestId('room-detail-booking')).toContainText(booked.booking!.bookingNo);
+      await expect(page.getByTestId('room-detail-booking-go')).toHaveAttribute('href', '/crm/bookings');
+    }
+  });
+
+  test('右键改房态、ft 清洁完成、F10 标待清与回车恢复使用写说明；预订的「去预约看板」；「去处理」确认作废', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改房态、作废编号，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureRoom(page);
+    await clearRoom(page, spaceId);
+    try {
+      await page.goto(NEW_URL);
+      const card = page.getByTestId(`room-${ROOM}`);
+      await expect(card).toBeVisible();
+      const ask = page.getByTestId('room-ask');
+      const status = page.getByTestId('room-detail-status');
+      const detail = page.getByTestId('room-detail');
+
+      // R-11：右键 = 选中那间、问改成什么；选了马上生效，说明写「右键设置房态」
+      await card.locator(`[data-testid="rc-room-${ROOM}"]`).click({ button: 'right' });
+      await expect(ask).toContainText(`改房态 · ${ROOM}`);
+      await expect(ask).toContainText('选了马上生效');
+      await expect(ask).toContainText('维修…');
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('待清');
+      await expect(detail).toContainText('右键设置房态');
+      // ft：待清的选项是清洁完成、维修；清洁完成不问说明
+      await typeEnter(page, 'ft');
+      await expect(ask).toContainText('空闲（清洁完成）');
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('空闲');
+
+      // R-8：F10 标待清先问一句说明
+      await page.keyboard.press('F10');
+      await expect(ask).toContainText(`标待清 · ${ROOM}`);
+      await typeEnter(page, 'E2E打翻了茶');
+      await expect(status).toHaveText('待清');
+      await expect(detail).toContainText('E2E打翻了茶');
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('空闲');
+      // F11 维修，再回车恢复使用：先问一句说明（S-4）
+      await page.keyboard.press('F11');
+      await typeEnter(page, 'E2E空调不凉');
+      await expect(ask).toContainText('预计多久修好');
+      await page.keyboard.press('Enter');
+      await expect(status).toContainText('维修');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText(`恢复使用 · ${ROOM}`);
+      await expect(ask).toContainText('E2E空调不凉');
+      await typeEnter(page, 'E2E配件换好了');
+      await expect(status).toHaveText('空闲');
+      // 房间历史里有这两句说明
+      await typeEnter(page, 'ls');
+      const hist = page.getByTestId('room-history');
+      if (await page.getByTestId('room-history-more').isVisible()) await page.getByTestId('room-history-more').click();
+      await expect(hist).toContainText('E2E打翻了茶');
+      await expect(hist).toContainText('E2E配件换好了');
+
+      // R-16：专用派对房今天订一场（库里有这间才做，走完取消）：详情里写预约号，「去预约看板」去预约页
+      const party = (await getJson<SpaceLedger>(page, '/api/admin/spaces')).spaces.find((x) => x.code === PARTY);
+      // 按营业日订（房态列的是营业日的预约；凌晨还没换营业日时日历日期已经是第二天，不能按日历取）
+      const today = (await getJson<{ businessDate: string }>(page, '/api/room-center')).businessDate;
+      const slot = party
+        ? (await getJson<{ startsAt: string; free: number }[]>(page, `/api/bookings/slots?kind=space&date=${today}&spaceId=${party.id}&durationMinutes=60`)).find(
+            (x) => x.free > 0 && new Date(x.startsAt).getTime() > Date.now() + 10 * 60_000,
+          )
+        : undefined;
+      if (party && slot && !(await cardBySpace(page, party.id)).usage) {
+        const bk = await send<{ id: number; bookingNo: string }>(page, 'post', '/api/bookings', {
+          clientKey: randomUUID(),
+          kind: 'space',
+          spaceId: party.id,
+          startsAt: slot.startsAt,
+          durationMinutes: 60,
+          guests: 2,
+          guestName: 'E2E 前端线预订',
+          guestPhone: '13900000096',
+        });
+        try {
+          await page.reload();
+          await page.getByTestId(`room-${PARTY}`).click();
+          await expect(page.getByTestId('room-detail-booking')).toContainText(bk.bookingNo);
+          await expect(page.getByTestId('room-detail-booking-go')).toHaveAttribute('href', '/crm/bookings');
+        } finally {
+          await send(page, 'post', `/api/bookings/${bk.id}/change`, { clientKey: randomUUID(), action: 'cancel', reason: 'E2E 收尾' });
+        }
+      }
+
+      // R-12：「去处理」里确认作废：这一笔没有了，右栏收起
+      const op: FakeOp = { type: 'room_extend', query: 's=990021', summary: 'E2E 去处理 作废', extra: { stayIds: [990021] } };
+      await putPending(page, [fakeRecord(op, randomUUID())]);
+      await page.goto(`${NEW_URL}?resume=${op.type}&${op.query}`);
+      const box = page.getByTestId('room-resume');
+      await expect(box).toContainText(op.summary);
+      await box.getByTestId('pending-abandon').click();
+      await expect(box).toHaveCount(0);
+      expect(await page.evaluate((k) => localStorage.getItem(k), PENDING_KEY)).toBeNull();
+    } finally {
+      await putPending(page, []);
+      await clearRoom(page, spaceId);
+    }
+  });
+});
+
+/** 8.3.23 第三批：这条用例专用的客房（房型、房间都以「E2E 前端线」开头，留在库里下次沿用） */
+const HOTEL_TYPE = { name: 'E2E 前端线大床房', kind: 'daily', price: 18800, blockMinutes: null, sortOrder: 9810, active: true } as const;
+const HOTEL_NO = 'E8322';
+
+/** 专用客房：没有就建（客房功能关着的先打开，返回原来的规则好关回去）；上次中断留下的入住撤掉，打扫好 */
+async function ensureHotel(page: Page): Promise<{ roomId: number; typeId: number; rules: RoomRules | null }> {
+  let admin = await getJson<RoomsAdmin>(page, '/api/admin/rooms');
+  const rules = admin.rules.enabled ? null : admin.rules;
+  if (rules) await send(page, 'put', '/api/admin/rooms/rules', { ...rules, enabled: true });
+  if (!admin.rooms.some((r) => r.roomNo === HOTEL_NO)) {
+    test.skip(admin.spaceRequired, '台账里有客房空间的库新建客房要选空间，这条用例不借别的房');
+    let typeId = admin.types.find((t) => t.name === HOTEL_TYPE.name)?.id;
+    if (!typeId) typeId = (await send<RoomsAdmin>(page, 'post', '/api/admin/rooms/types', HOTEL_TYPE)).types.find((t) => t.name === HOTEL_TYPE.name)!.id;
+    await send(page, 'post', '/api/admin/rooms/rooms', { roomNo: HOTEL_NO, floor: 'E2E', roomTypeId: typeId, sortOrder: 9810, active: true });
+    admin = await getJson<RoomsAdmin>(page, '/api/admin/rooms');
+  }
+  const room = admin.rooms.find((r) => r.roomNo === HOTEL_NO)!;
+  await clearHotel(page, room.id);
+  return { roomId: room.id, typeId: room.roomTypeId, rules };
+}
+
+/** 收拾专用客房：在住的作废房费、撤销入住与来访；打扫好 */
+async function clearHotel(page: Page, roomId: number) {
+  const reason = 'E2E 收尾';
+  const r = (await getJson<RoomBoard>(page, '/api/rooms')).rooms.find((x) => x.id === roomId);
+  if (r?.stay) {
+    const s = await getJson<StayDetail>(page, `/api/rooms/stays/${r.stay.id}`);
+    for (const c of s.charges.filter((x) => x.lineStatus === 'active')) await send(page, 'post', `/api/frontdesk/lines/${c.lineId}/void`, { reason });
+    await send(page, 'post', `/api/rooms/stays/${s.id}/cancel`, { reason });
+    const v = await getJson<{ status: string; lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${s.visitId}`);
+    if (v.status === 'open') {
+      for (const l of v.lines.filter((x) => x.status === 'active')) await send(page, 'post', `/api/frontdesk/lines/${l.id}/void`, { reason, blame: 'other' });
+      await send(page, 'post', `/api/frontdesk/visits/${s.visitId}/cancel`, { reason });
+    }
+  }
+  const now = (await getJson<RoomBoard>(page, '/api/rooms')).rooms.find((x) => x.id === roomId);
+  if (now && now.housekeeping !== 'clean') await send(page, 'put', `/api/rooms/${roomId}/housekeeping`, { status: 'clean' });
+}
+
+test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
+  test.setTimeout(180_000);
+
+  test('平面图 ?view=map 与 pm、房号倒序记在这台设备上、?booking= 对不上的提示并去掉（只读）', async ({ page }) => {
+    await login(page, 'linlan');
+    const grid = page.getByTestId('room-grid');
+    const map = page.getByTestId('room-map');
+    // 看板还没取到就点「平面图」：看板到了不能又照地址改回房间卡片（CI 上服务器刚起来、看板取得慢，点了被冲掉过）
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    await page.route('**/api/room-center', async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(NEW_URL);
+    await page.getByTestId('room-view-map').click();
+    await expect(page.getByTestId('room-view-map')).toHaveAttribute('aria-pressed', 'true');
+    release();
+    await expect(page).toHaveURL(/view=map/);
+    await page.unroute('**/api/room-center');
+    await expect(map).toBeVisible();
+    await expect(page.getByTestId('room-view-map')).toHaveAttribute('aria-pressed', 'true');
+
+    // R-17：?view=map 进来是平面图，地址上留着 view=map；pm 回到房间卡片（整页一个输入框），地址上去掉；点「平面图」「房间卡片」也来回换
+    await page.goto(`${NEW_URL}?view=map`);
+    await expect(map).toBeVisible();
+    await expect(map.getByTestId('floormap').or(map.getByTestId('floormap-empty'))).toBeVisible();
+    await expect(grid).toHaveCount(0);
+    await expect(page.getByTestId('room-view-map')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page).toHaveURL(/view=map/);
+    await typeEnter(page, 'pm');
+    await expect(grid).toBeVisible();
+    await expect(page).not.toHaveURL(/view=/);
+    await expect(page.getByTestId('room-desk').locator('input')).toHaveCount(1);
+    await page.getByTestId('room-view-map').click();
+    await expect(map).toBeVisible();
+    await expect(page).toHaveURL(/view=map/);
+    await page.getByTestId('room-view-cards').click();
+    await expect(grid).toBeVisible();
+    await expect(page).not.toHaveURL(/view=/);
+
+    // R-18：房号倒序（与旧版房态同一个键，记在这台设备上）：刷新还是倒序；点回从小到大，记的删掉
+    const codes = () => grid.locator('[data-testid^="rc-room-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+    const toggle = page.getByTestId('room-order-toggle');
+    try {
+      // 房间卡片画出来了再取顺序（这个库里还没有房间时等「还没有房间」那一句：照样核对倒序记在这台设备上）
+      if ((await boardOf(page)).rooms.length) await expect(grid.locator('[data-testid^="rc-room-"]').first()).toBeVisible();
+      else await expect(page.getByText('这一类里还没有房间')).toBeVisible();
+      const asc = await codes();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      if (asc.length > 1) await expect.poll(codes).not.toEqual(asc);
+      const desc = await codes();
+      expect(await page.evaluate(() => localStorage.getItem('yuzu.roomCenter.order'))).toBe('desc');
+      await page.reload();
+      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      await expect.poll(codes).toEqual(desc);
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+      await expect.poll(codes).toEqual(asc);
+      expect(await page.evaluate(() => localStorage.getItem('yuzu.roomCenter.order'))).toBeNull();
+    } finally {
+      await page.evaluate(() => localStorage.removeItem('yuzu.roomCenter.order'));
+    }
+
+    // R-20：地址上的预约对不上：提示一句，从地址上去掉，不标预约
+    await page.goto(`${NEW_URL}?booking=990322`);
+    await expect(page.getByText('预约没取到').first()).toBeVisible();
+    await expect(page).not.toHaveURL(/booking=/);
+    await expect(page.getByTestId('room-for-booking')).toHaveCount(0);
+  });
+
+  test('刷卡不按半截卡号误选：快、慢的读卡器在房间卡片、平面图上滴没绑的卡，只说没绑手牌（只读）', async ({ page }) => {
+    await login(page, 'linlan');
+    // 卡号的前几位正好是一张在店客人的牌号：半截认成牌号就会给那位客人开一单（v8.3.21 体检要一直查）
+    const tags = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags;
+    const near = tags.find((t) => t.visit && t.kind === 'normal')?.code ?? '8001';
+    const uid = `${near}7F3E9C1D`.slice(0, Math.max(8, near.length + 3));
+    // 选中一间、滴卡以后还是那一间；这个库里还没有房间时（CI 上平板那几组只跑只读的，没人建房间）不选，照样核对不开单、不留卡号
+    const pick = (await boardOf(page)).rooms.find((r) => r.kind !== 'hotel');
+    const input = page.getByTestId('room-input');
+    const message = page.getByTestId('reader-message');
+    const h2 = page.getByTestId('room-detail').locator('h2');
+    // 每一下都从头来（刷新、选中同一间），读卡器那一行是这一下的
+    const prep = async (view: 'cards' | 'map') => {
+      await page.goto(NEW_URL);
+      if (pick) {
+        await page.getByTestId(`room-${pick.code}`).click();
+        await expect(h2).toContainText(pick.code);
+      } else await expect(page.getByText('这一类里还没有房间')).toBeVisible();
+      if (view === 'map') {
+        await typeEnter(page, 'pm');
+        await expect(page.getByTestId('room-map')).toBeVisible();
+      }
+    };
+    const unmoved = async (where: string) => {
+      await expect(message, where).toContainText('这张卡没绑手牌');
+      await expect(input, where).toHaveValue('');
+      await expect(page.getByTestId('room-order'), where).toHaveCount(0);
+      await expect(page.getByTestId('ask-panel'), where).toHaveCount(0);
+      if (pick) await expect(h2, where).toContainText(pick.code);
+      await expect(page.getByText(`刷到手牌 ${near}`), where).toHaveCount(0);
+    };
+    for (const view of ['cards', 'map'] as const)
+      for (const gap of [8, 80]) {
+        await prep(view);
+        await swipe(page, uid, gap);
+        await unmoved(`${view} ${gap} 毫秒`);
+      }
+    // 平面图的搜索框里有光标时慢的读卡器滴：搜索框里不留卡号（有平面图的库才有这个框）
+    const search = page.getByTestId('floormap-search');
+    if (await search.isVisible()) {
+      await prep('map');
+      await search.focus();
+      await swipe(page, uid, 80);
+      await expect(search).toHaveValue('');
+      await unmoved('平面图搜索框');
+    }
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+  });
+
+  test('客房：ft 改房态、ch 撤回、F11 维修；按预约入住（?booking=）；ls 客房详情时间线与换日子', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会建专用客房、改房态、入住，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const h = await ensureHotel(page);
+    let tag: string | null = null;
+    let booking: BookingDetail | null = null;
+    try {
+      await page.goto(NEW_URL);
+      const ask = page.getByTestId('room-ask');
+      const recent = page.getByTestId('room-recent');
+      const detail = page.getByTestId('room-detail');
+      const status = page.getByTestId('room-detail-status');
+      // 看板取到以后再敲房号（还没取到时敲的对不上房间）
+      await expect(page.getByTestId(`room-${HOTEL_NO}`)).toBeVisible();
+      await typeEnter(page, HOTEL_NO);
+      await expect(detail.locator('h2')).toContainText(HOTEL_NO);
+      await expect(status).toHaveText('空闲');
+
+      // R-19：ft 问改成什么（已打扫的：待打扫、维修…）；选待打扫写一句备注
+      await typeEnter(page, 'ft');
+      await expect(ask).toContainText(`改房态 · `);
+      await expect(ask).toContainText('维修…');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('待打扫 · ');
+      await typeEnter(page, 'E2E前端线换床品');
+      await expect(status).toHaveText('待清');
+      await expect(recent).toContainText('改为待打扫');
+      // ch 撤回上一次（确认一次）：回到已打扫
+      await typeEnter(page, 'ch');
+      await expect(ask).toContainText('撤回房态 · ');
+      await expect(ask).toContainText('撤回到「已打扫（空闲）」');
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('空闲');
+      await expect(recent).toContainText('撤回到「已打扫（空闲）」');
+      // F11 维修：要写原因；ft 改回已打扫（备注选填，直接回车）
+      await page.keyboard.press('F11');
+      await expect(ask).toContainText('维修 · ');
+      await typeEnter(page, 'E2E空调不凉');
+      await expect(status).toContainText('维修');
+      await typeEnter(page, 'ft');
+      await expect(ask).toContainText('已打扫（空闲）');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('已打扫（空闲） · ');
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('空闲');
+
+      // R-20：没到店的预约提示不能入住；点到店以后 ?booking= 标出预约，回车按预约入住
+      tag = await checkin(page, 'E2E 前端线订房');
+      booking = await send<BookingDetail>(page, 'post', '/api/bookings', {
+        clientKey: randomUUID(),
+        kind: 'room',
+        roomTypeId: h.typeId,
+        startsAt: new Date(Date.now() + 20 * 60_000).toISOString(),
+        guests: 2,
+        guestName: 'E2E 前端线订房',
+        guestPhone: '13900000322',
+      });
+      await page.goto(`${NEW_URL}?booking=${booking.id}`);
+      await expect(page.getByText(`预约 ${booking.bookingNo} 不是已到店的客房预约`).first()).toBeVisible();
+      await expect(page).not.toHaveURL(/booking=/);
+      booking = await send<BookingDetail>(page, 'post', `/api/bookings/${booking.id}/change`, { clientKey: randomUUID(), action: 'arrive', tagCode: tag });
+      await page.goto(`${NEW_URL}?booking=${booking.id}`);
+      const box = page.getByTestId('room-for-booking');
+      await expect(box).toContainText(booking.bookingNo);
+      await expect(page).not.toHaveURL(/booking=/);
+      await typeEnter(page, HOTEL_NO);
+      await expect(detail.locator('h2')).toContainText(HOTEL_NO);
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('按预约入住 · ');
+      await expect(ask).toContainText(`预约 ${booking.bookingNo}：手牌 ${tag} · 2 人`);
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText(`挂到手牌 ${tag}`);
+      await expect(box).toHaveCount(0);
+      expect((await getJson<BookingDetail>(page, `/api/bookings/${booking.id}`)).service?.kind).toBe('stay');
+
+      // R-21：ls 客房详情：入住、房费、房态记录；按类别筛；近 30 天；换日子（看不懂的写原因）
+      await typeEnter(page, 'ls');
+      const tl = page.getByTestId('room-timeline');
+      await expect(tl).toContainText(`客房详情 · `);
+      await expect(page.getByTestId('room-timeline-totals')).toContainText('188');
+      await expect(page.getByTestId('room-timeline-entry').filter({ hasText: '入住' }).first()).toBeVisible();
+      await page.getByTestId('room-timeline-kind-housekeeping').click();
+      await expect(tl).toContainText('E2E空调不凉');
+      await expect(page.getByTestId('room-timeline-entry').filter({ hasText: '房费' })).toHaveCount(0);
+      await page.getByTestId('room-timeline-kind-all').click();
+      const range = page.getByTestId('room-timeline-range');
+      const to = (await range.textContent())!.match(/\d{4}-\d{2}-\d{2}/g)![1]!;
+      await page.getByTestId('room-timeline-days-30').click();
+      await expect(range).not.toContainText(`${to} 至 ${to}`);
+      await page.getByTestId('room-timeline-pick').click();
+      await expect(ask).toContainText('客房详情 · 换日子');
+      await typeEnter(page, 'abc');
+      await expect(page.getByText('日期看不懂').first()).toBeVisible();
+      // 这一问里不认刷卡：10 个字的日期按 90 毫秒一个字敲（像慢的读卡器）照样是敲的日期
+      await page.getByTestId('room-timeline-pick').click();
+      await typeEnter(page, to);
+      await expect(range).toContainText(`${to} 至 ${to}`);
+      await expect(page.getByTestId('room-timeline-entry').filter({ hasText: '入住' }).first()).toBeVisible();
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await clearHotel(page, h.roomId);
+      if (tag) await releaseGuest(page, tag);
+      if (booking && (booking.status === 'pending' || booking.status === 'confirmed'))
+        await send(page, 'post', `/api/bookings/${booking.id}/change`, { clientKey: randomUUID(), action: 'cancel', reason: 'E2E 收尾' });
+      if (h.rules) await send(page, 'put', '/api/admin/rooms/rules', h.rules);
+    }
+  });
+});
+
+test.describe('前端线 · 房态（新版）· 三台目标设备', () => {
+  test('四个尺寸下不横向溢出，输入框看得到', async ({ browser }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '另开窗口量四个尺寸，只在门店电脑这一组跑一次');
+    for (const d of DEVICES) await checkSize(browser, d.viewport);
+  });
+});
+
+async function checkSize(browser: Browser, viewport: { width: number; height: number }) {
+  const ctx = await browser.newContext({ baseURL: BASE, viewport, locale: 'zh-CN' });
+  const page = await ctx.newPage();
+  try {
+    await login(page, 'linlan');
+    await page.goto(NEW_URL);
+    await expect(page.getByTestId('room-desk')).toBeVisible();
+    await expect(page.getByTestId('room-input')).toBeVisible();
+    await expectFits(page);
+  } finally {
+    await ctx.close();
+  }
+}

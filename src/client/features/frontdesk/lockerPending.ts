@@ -4,44 +4,11 @@
 // 手机柜的等列表刷新核对（settleLockerSelectPending），有结论再删。
 // 这几样都没有操作编号：再做一次对卡、对柜子没坏处，核对靠看卡上、锁上现在的样子，不靠重提。
 
-import { useSyncExternalStore } from 'react';
 import type { LockerPending } from '@shared/lockers';
+import { createLocalList } from '../../lib/localList';
 
-const KEY = 'yuzu.lockers.cardPending';
-const listeners = new Set<() => void>();
-let cachedRaw: string | null | undefined;
-let cached: LockerPending[] = [];
-
-function readAll(): LockerPending[] {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(KEY);
-  } catch {
-    raw = null;
-  }
-  if (raw === cachedRaw) return cached;
-  cachedRaw = raw;
-  try {
-    const parsed = raw ? (JSON.parse(raw) as LockerPending[]) : [];
-    cached = Array.isArray(parsed) ? parsed : [];
-  } catch {
-    cached = [];
-  }
-  return cached;
-}
-
-function persist(list: LockerPending[]): boolean {
-  const raw = list.length ? JSON.stringify(list) : null;
-  try {
-    if (raw === null) localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, raw);
-    return localStorage.getItem(KEY) === raw;
-  } catch {
-    return false;
-  } finally {
-    listeners.forEach((l) => l());
-  }
-}
+const isObject = (v: unknown): v is LockerPending => !!v && typeof v === 'object';
+const { readAll, persist, useAll } = createLocalList<LockerPending>('yuzu.lockers.cardPending', isObject);
 
 export const lockerPending = {
   /**
@@ -61,21 +28,7 @@ export const lockerPending = {
   },
 };
 
-function subscribe(fn: () => void) {
-  listeners.add(fn);
-  // 同一台电脑开着两个柜况页：另一页记的、删的这里也跟着变
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === KEY) fn();
-  };
-  window.addEventListener('storage', onStorage);
-  return () => {
-    listeners.delete(fn);
-    window.removeEventListener('storage', onStorage);
-  };
-}
-
 /** 这家店没核对的写卡、清卡（换店登录只列本店的） */
 export function useLockerPending(storeId: number): LockerPending[] {
-  const all = useSyncExternalStore(subscribe, readAll, readAll);
-  return all.filter((p) => p.storeId === storeId);
+  return useAll().filter((p) => p.storeId === storeId);
 }

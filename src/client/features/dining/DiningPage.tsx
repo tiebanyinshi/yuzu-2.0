@@ -1,4 +1,6 @@
 // 餐饮（S5）：点单（挂到客人的手牌账单上，或点到桌台上）、桌台（不洗浴客人开台、单独结账）、厨房出品屏、沽清。
+// 8.3.20 起餐厅入口、沽清、吧台、上菜，8.3.24 起点单、厨房出品，8.3.25 起桌台是新版（frontline/*DeskPage，在页签行下面画；
+// docs/FRONTLINE_MERGE.md 第 4 节）；餐饮页自己画的只剩取餐叫号、台账、菜品管理。
 // 功能关闭时（默认）主导航没有「餐饮」；直接打开地址时提示店主到后台开启。
 // 店员默认四页都有；后勤（厨房）只有厨房出品与沽清；只有点单权限的服务员在出品屏上只能「上菜」；
 // 收银（结账收款）能看桌台并结账。
@@ -6,52 +8,75 @@
 // 8.1.15（块 B2）：「退菜记录」并进「台账」（按类型筛「退菜」），旧地址 /dining/voids 跳到台账的「退菜」。
 // 8.1.15：加「菜品管理」（docs/DISHES_V8115.md）——有任一项菜品权限（维护餐厅 / 水吧 / 果吧的菜品、定价与改价）的才看得到。
 
-import { Navigate, NavLink, useParams } from 'react-router';
-import { DISH_PERMISSIONS } from '@shared/dishes';
-import type { Permission } from '@shared/permissions';
+import type { ComponentType } from 'react';
+import { Navigate, NavLink, useLocation, useParams } from 'react-router';
+import { DEFAULT_DINING_RULES } from '@shared/dining';
+import { tableTodos } from '@shared/frontdesk-v8117';
+import { lazyPage } from '../../lib/lazyPage';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { Notice } from '../../components/ui';
 import { DishesTab } from './DishesTab';
-import { KitchenTab, LimitsTab } from './KitchenTab';
 import { LedgerTab } from './LedgerTab';
-import { MealEntryTab } from './MealEntryTab';
 import { PickupBoardTab } from './PickupBoardTab';
-import { OrderTab } from './OrderTab';
-import { useDiningMenu } from './queries';
-import { TablesTab } from './TablesTab';
-import { TablesTodoBadge } from './TableReminders';
+import { diningTabPath, usableDiningTabs, type DiningTabKey } from './diningTabs';
+import { useDiningMenu, useServerNow, useTablesBoard } from './queries';
 
-const TABS = [
-  { key: 'order', label: '点单', perms: ['dining.order'], subtitle: '找到手牌客人或用餐中的桌，点的菜记在客人或这桌的账上（结账时一起结），同时送到厨房' },
-  // 8.2.8：所有进餐厅的人刷手牌登记进餐（含餐抵扣、裸票时段价）
-  { key: 'entry', label: '餐厅入口', perms: ['dining.orderRestaurant'], subtitle: '刷手牌登记进餐：含餐的这一餐抵扣成 0，裸票按时段价记在手牌上；登记了的客人点餐厅的菜不另收，最后在前台结账' },
-  { key: 'tables', label: '桌台', perms: ['dining.order', 'frontdesk.checkout'], subtitle: '不洗浴的客人在桌台上用餐：点空闲的桌开台，点用餐中的桌看明细、点单、结账' },
-  { key: 'kitchen', label: '厨房出品', perms: ['dining.kitchen', 'dining.order'], subtitle: '待做 → 制作中 → 已出餐 → 上菜，5 秒刷新；点错了可以撤回一步' },
-  // 8.2.19：水吧取餐叫号屏（制作中 / 请取餐）
-  { key: 'pickup', label: '取餐叫号', perms: ['dining.kitchen', 'dining.order'], subtitle: '水吧今天制作中、请取餐的号（5 秒刷新），可以放在水吧门口的大屏上；客人扫小票二维码也能看自己的进度' },
-  { key: 'limits', label: '沽清', perms: ['dining.kitchen'], subtitle: '今天某道菜还剩几份；沽清（卖完）后点单页不能再点，退菜按原份数加回' },
-  { key: 'ledger', label: '台账', perms: ['dining.ledger', 'ledger.export', 'report.executive'], subtitle: '按营业日、分类、状态列出每道菜（手牌、桌台、小程序扫码点餐），合计只算有效的，可导出' },
-  { key: 'dishes', label: '菜品管理', perms: DISH_PERMISSIONS, subtitle: '全部菜品在一张表里：新增、编辑、上下架、做法、加料、套餐、改价（留改价记录），Excel 导出与导入' },
-] as const satisfies readonly { key: string; label: string; perms: readonly Permission[]; subtitle: string }[];
-/** 前端线 8.3.0：新版点单页（features/frontline/OrderDeskPage）的页头用同一份清单列出餐饮的其他几页 */
-export const DINING_TABS = TABS;
+// 换成新版的页签（新老页面合并，docs/FRONTLINE_MERGE.md 第 4 节）：新版整页画在页签行下面，按需加载
+const NEW_TABS: Partial<Record<DiningTabKey, ComponentType>> = {
+  order: lazyPage(() => import('../frontline/OrderDeskPage').then((m) => m.OrderDeskPage)),
+  tables: lazyPage(() => import('../frontline/TableDeskPage').then((m) => m.TableDeskPage)),
+  entry: lazyPage(() => import('../frontline/MealGateDeskPage').then((m) => m.MealGateDeskPage)),
+  limits: lazyPage(() => import('../frontline/SoldoutDeskPage').then((m) => m.SoldoutDeskPage)),
+  serve: lazyPage(() => import('../frontline/TabletDeskPage').then((m) => m.TabletDeskPage)),
+  kitchen: lazyPage(() => import('../frontline/KitchenDeskPage').then((m) => m.KitchenDeskPage)),
+  bar: lazyPage(() => import('../frontline/BarDeskPage').then((m) => m.BarDeskPage)),
+};
 
-/** 桌台点单下架时（8.0.8，A05）「桌台」只结账、退菜 */
-const TABLES_OFF = { label: '桌台账单', subtitle: '桌台点单已下架：这里只把还开着的桌结账、退菜；新的消费请挂手牌点单（后台「餐饮」里可以重新打开桌台点单）' };
+/** 桌台点单下架时（8.0.8，A05）「桌台」只结账、退菜：页签叫「桌台账单」（新版页头跟着叫） */
+const TABLES_OFF = { label: '桌台账单' };
+
+/**
+ * 「桌台」页签上的待办数（8.1.17 BW-2，餐饮的待办数）：没在用餐的桌里维修过了预计恢复时间、待清台超过 N 分钟（餐饮规则，默认 15）的几桌；
+ * 没有时不显示。按看板上的状态与时刻算（服务器的钟），不另存
+ */
+function TablesTodoBadge() {
+  const board = useTablesBoard();
+  const minutes = useDiningMenu().data?.rules.dirtyAlertMinutes ?? DEFAULT_DINING_RULES.dirtyAlertMinutes;
+  const now = useServerNow(board.data?.serverTime, 30_000);
+  if (!board.data) return null;
+  const todo = tableTodos(board.data.tables, now, minutes);
+  if (todo.total === 0) return null;
+  return (
+    <span
+      className="ml-1.5 inline-flex h-[22px] items-center rounded-full bg-clay-soft px-2 text-[12px] font-bold text-clay"
+      title={`已过预计恢复时间 ${todo.overdue} 桌，待清台超过 ${minutes} 分钟 ${todo.dirtyLong} 桌`}
+      data-testid="tables-todo-badge"
+    >
+      待办 {todo.total}
+    </span>
+  );
+}
 
 export function DiningPage() {
   const session = useSession();
   const can = useCan();
   const { tab } = useParams();
+  const { pathname, search, hash } = useLocation();
   const menu = useDiningMenu();
   // 8.1.15：退菜记录并进台账，旧地址（书签、交接说明里的链接）跳到台账的「退菜」
   if (tab === 'voids') return <Navigate to="/crm/dining/ledger?type=voided" replace />;
   const tablesOff = menu.data ? !menu.data.rules.tablesEnabled : false;
-  const tabs = TABS.filter((t) => t.perms.some((p) => can(p))).map((t) => (t.key === 'tables' && tablesOff ? { ...t, ...TABLES_OFF } : t));
-  const current = tabs.find((t) => t.key === tab) ?? (tab ? undefined : tabs[0]);
-  if (!current) return <Navigate to={tabs.length ? '/crm/dining' : '/'} replace />;
+  // 页签都从登记表来（diningTabs.ts，新老页面合并第 0 步）
+  const tabs = usableDiningTabs(can).map((t) => (t.key === 'tables' && tablesOff ? { ...t, ...TABLES_OFF } : t));
+  if (!tabs.length) return <Navigate to="/" replace />;
+  // 权限按这个页签自己的查；不带页签的照旧画第一个能用的页签。<页签>-old 到不了这里：App.tsx 一条规则跳回原地址（8.3.25 起）
+  const current = tab ? tabs.find((t) => t.key === tab) : tabs[0];
+  if (!current) return <Navigate to="/crm/dining" replace />;
+  // 不带页签：地址补成第一个能用的页签（查询参数照带；点单的落到点单，只有厨房出品的落到厨房出品）。
+  // 8.3.24 起点单是新版、页签一换就卸下，没下单的菜篮记在本标签页里，回来放回（orderDeskCart.ts）
+  const canonical = tab ? null : <Navigate to={{ pathname: diningTabPath(current.key), search, hash }} replace />;
 
   if (!session.dining) {
     return (
@@ -66,15 +91,18 @@ export function DiningPage() {
     );
   }
 
+  // 新版页签：新版有自己的页头，这里不再画餐饮的页头，只留页签行
+  const NewTab = NEW_TABS[current.key];
   return (
     <>
-      <PageHeader title="餐饮" subtitle={current.subtitle} />
+      {canonical}
+      {!NewTab && <PageHeader title="餐饮" subtitle={current.subtitle} />}
       {tabs.length > 1 && (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-5 md:px-7" role="tablist" aria-label="餐饮">
           {tabs.map((t) => (
             <NavLink
               key={t.key}
-              to={`/crm/dining/${t.key}`}
+              to={t.key === current.key ? pathname : diningTabPath(t.key)}
               role="tab"
               aria-selected={t.key === current.key}
               className={cn('relative flex h-11 items-center px-3.5 text-[14px] font-semibold whitespace-nowrap', t.key === current.key ? 'text-ink' : 'text-ink-3 hover:text-ink')}
@@ -82,40 +110,19 @@ export function DiningPage() {
             >
               {t.label}
               {/* 8.1.17（BW-2）：餐饮的待办数——维修过了预计恢复时间、待清台太久的桌 */}
-              {t.key === 'tables' && <TablesTodoBadge enabled />}
+              {t.key === 'tables' && <TablesTodoBadge />}
               {t.key === current.key && <span className="absolute inset-x-2 bottom-0 h-[3px] rounded-t-full bg-pine" />}
             </NavLink>
           ))}
-          {/* 前端线 8.3.0（docs/FRONTLINE.md 第 5 节）：整页换新的点单先放新地址，这里给一个入口；旧版点单页签不动 */}
-          {can('dining.order') && (
-            <NavLink to="/crm/new/order" className="ml-auto flex h-11 items-center px-3.5 text-[14px] font-semibold whitespace-nowrap text-ink-3 hover:text-ink" data-testid="dining-new-order">
-              点单（新版）
-            </NavLink>
-          )}
         </div>
       )}
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-        {/* 点单页一直留着（只是隐藏）：去厨房屏、沽清看一眼再回来，客人与已点的菜还在 */}
-        {tabs.some((t) => t.key === 'order') && (
-          <div hidden={current.key !== 'order'}>
-            <OrderTab />
-          </div>
-        )}
-        {current.key === 'entry' ? (
-          <MealEntryTab />
-        ) : current.key === 'tables' ? (
-          <TablesTab />
-        ) : current.key === 'kitchen' ? (
-          <KitchenTab />
-        ) : current.key === 'pickup' ? (
-          <PickupBoardTab />
-        ) : current.key === 'limits' ? (
-          <LimitsTab />
-        ) : current.key === 'ledger' ? (
-          <LedgerTab />
-        ) : current.key === 'dishes' ? (
-          <DishesTab />
-        ) : null}
+      {NewTab && (
+        <div className="min-h-0 flex-1" data-testid={`dining-new-${current.key}`}>
+          <NewTab />
+        </div>
+      )}
+      <div className={NewTab ? 'contents' : 'scroll-thin min-h-0 flex-1 overflow-y-auto'}>
+        {NewTab ? null : current.key === 'pickup' ? <PickupBoardTab /> : current.key === 'ledger' ? <LedgerTab /> : current.key === 'dishes' ? <DishesTab /> : null}
       </div>
     </>
   );
