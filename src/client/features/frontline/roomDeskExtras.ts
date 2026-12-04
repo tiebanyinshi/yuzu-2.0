@@ -9,7 +9,7 @@ import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { formatYuan, parseYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import type { Permission } from '@shared/permissions';
-import { BACKFILL_WINDOW_HOURS as MAX_BACKFILL_HOURS } from '@shared/backfill';
+import { BACKFILL_WINDOW_HOURS as MAX_BACKFILL_HOURS, SLIP_NO_PATTERN } from '@shared/backfill';
 import type { RoomCard as Room, RoomCenterBoard, RoomGuestLookup, RoomGuestView, RoomSellerLookup } from '@shared/room-center';
 import { ROOM_ORDER_OUTLET_LABELS, roomOrderCategoryOf, type RoomOrderConfig, type RoomOrderOutlet } from '@shared/room-orders';
 import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
@@ -296,10 +296,15 @@ export function useRoomExtras(c: ExtrasCtx) {
       if (startedAt.getTime() > Date.now()) startedAt.setDate(startedAt.getDate() - 1);
     } else if (/^\d{1,4}$/.test(sv.trim())) startedAt = new Date(Date.now() - Number(sv.trim()) * 60_000);
     if (!startedAt || Date.now() - startedAt.getTime() > MAX_BACKFILL_HOURS * 3_600_000) return no('开始时间没看懂或太早', `输「14:30」或分钟数；只能补 ${MAX_BACKFILL_HOURS} 小时以内的`);
-    // 手工单号：柚子的规矩是选填，但现在不填会被数据库拒（服务端不填时记「补单」，库里只许字母、数字、短横线），主线修好之前先要求填
-    const slip = await kit.askFor({ title: '补单 · 手工单号', prompt: '纸质手工单上的编号（字母、数字、短横线）；没有纸质单就写个编号，如 BD1', placeholder: '手工单号' });
+    // 手工单号选填（8.3.43 起；以前服务端不填时记「补单」被数据库拒，页面先要求填）：空着回车 = 柚子记 BD-月日-时分
+    const slip = await kit.askFor({
+      title: '补单 · 手工单号',
+      prompt: '纸质手工单上的编号（字母、数字、短横线）；没有纸质单直接回车，柚子记成 BD-月日-时分',
+      placeholder: '手工单号（选填）',
+      fallback: '',
+    });
     if (slip === null) return;
-    if (!/^[0-9A-Za-z-]{1,32}$/.test(slip.trim())) return no('手工单号要填：字母、数字或短横线，最多 32 位', '没有纸质单就写个编号，如 BD1');
+    if (slip.trim() && !SLIP_NO_PATTERN.test(slip.trim())) return no('手工单号只能是字母、数字或短横线，最多 32 位', '没有纸质单就空着回车');
     // 选填的备注（照旧版补单框，R-8）
     const note = await askNote(kit, `补单 · 手牌 ${guest.tagCode} · ${item.name}`, '备注，例如漏开的原因');
     if (note === null) return;

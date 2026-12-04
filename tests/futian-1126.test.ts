@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DiningGroupSummary } from '../src/shared/dining';
 import type { RoomCenterBoard, RoomCheckoutPreview, RoomHistory } from '../src/shared/room-center';
+import { supplementSlipNo } from '../src/shared/backfill';
 import { DEFAULT_ROOM_CENTER_RULES, roomTimeFee, type RoomCenterRules } from '../src/shared/room-center-rules';
 import type { SpaceLedger } from '../src/shared/spaces';
 import type { TechnicianReport } from '../src/shared/technicians';
@@ -430,6 +431,32 @@ describe('FT-19 补单', () => {
     expect(after.amount - (before?.amount ?? 0)).toBe(19800);
     const gone = await api(ctx.app, ctx.owner, 'POST', on('S304', 'backfill'), { clientKey: randomUUID(), ...body });
     expect(gone.body.error.code).toBe('TAG_NOT_IN_STORE');
+  });
+
+  it('手工单号选填（8.3.43）：不填记 BD-月日-时分（按实际开始时间、门店时区），只记一条补录记录（以前记两条），房间历史写「没填手工单号」；以前记「补单」被数据库拒', async () => {
+    tagNo += 1;
+    const code = `F${String(tagNo).padStart(3, '0')}`;
+    const ci = await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/checkins', {
+      clientKey: randomUUID(),
+      guests: [{ tagCode: code, zone: 'female' }],
+      backfill: { slipNo: 'CI-2', at: new Date(Date.now() - 3 * 3_600_000).toISOString() },
+    });
+    expect(ci.status, JSON.stringify(ci.body)).toBe(201);
+    const visitId = ci.body.visits[0].id as number;
+    const startedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const body = { tagCode: code, itemId: foot, tier: 'standard', technicianId: tech['03'], callType: 'designated', sellerNo: 'clerk', startedAt, expectedTotal: 19800 };
+    const clientKey = randomUUID();
+    const r = await api(ctx.app, ctx.owner, 'POST', on('S304', 'backfill'), { clientKey, ...body });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    // 原样重提：同一个号、不多挂一笔
+    expect((await api(ctx.app, ctx.owner, 'POST', on('S304', 'backfill'), { clientKey, ...body })).status).toBe(200);
+    const slip = supplementSlipNo(new Date(startedAt), ctx.config.timezone);
+    expect(slip).toMatch(/^BD-\d{4}-\d{4}$/);
+    const rows = await ctx.sql<{ slipNo: string }[]>`SELECT slip_no FROM backfill_entries WHERE visit_id = ${visitId} AND kind = 'charges'`;
+    expect(rows).toEqual([{ slipNo: slip }]);
+    const h = await history('S304');
+    expect(h.rows.some((x) => x.kind === 'backfill' && x.text.includes(`单号 ${slip}（没填手工单号）`) && !x.text.includes('手工单 BD'))).toBe(true);
+    await pay(visitId);
   });
 });
 

@@ -447,7 +447,7 @@ export function useDeskCardSwipe<S = unknown>(opts: DeskCardSwipeOptions<S>): De
 
   // 本机设备服务（桥）报的读卡：只认打开之后的新事件（照 TagCardInput 的 useCardReader）。
   // 只在这台机器选了终端时才连桥（和门店外壳的 TerminalBridgeRunner 一样）：没选终端的机器（含验收用的浏览器）
-  // 不去连 ws://127.0.0.1，免得页面的 CSP（connect-src 'self'）每开一次就报一条违规；键盘模式的读卡器不受影响
+  // 不去连 ws://127.0.0.1（没有桥的机器连不上，每开一次白连一次；8.3.43 起页面的 CSP 放行了默认的桥地址）；键盘模式的读卡器不受影响
   const terminalState = useTerminalState();
   useTerminalBridge(opts.active && !!terminalState.terminal);
   const events = terminalState.events;
