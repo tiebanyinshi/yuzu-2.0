@@ -79,8 +79,9 @@ const STORE_NAV: StoreNavDomain[] = [
       // 两项都没有、只有查看的两个都看得到（进去只能看）。规则在 @shared/frontdesk 的 deskEntries
       { to: '/crm/frontdesk', label: '发卡台', icon: ConciergeBell, perm: 'frontdesk.read', when: (s) => deskEntries(s.permissions).issue },
       { to: '/crm/cashier', label: '收银台', icon: Banknote, perm: 'frontdesk.read', when: (s) => deskEntries(s.permissions).cashier },
-      // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态（空闲、在用、锁定、维修），能看在店手牌的都有
-      { to: '/crm/lockers', label: '柜况', icon: LayoutGrid, perm: 'frontdesk.read' },
+      // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态（空闲、在用、锁定、维修），能看在店手牌的都有。
+      // 8.3.36（I10）起并进发卡台的「柜况」页签：看得到发卡台的由发卡台页头进，这里只给看不到发卡台的（只收银的）留一个入口
+      { to: '/crm/frontdesk?tab=tags', label: '柜况', icon: LayoutGrid, perm: 'frontdesk.read', when: (s) => !deskEntries(s.permissions).issue },
       // 预约（v0.7.28 ③）：技师、派对房等、客房电话预订的预约看板；小程序的预约在这里确认
       // 8.2.3：技师预约单独一项权限，有两项之一就有入口（页里只列能做的那几种）
       { to: '/crm/bookings', label: '预约', icon: CalendarClock, perm: ['booking.manage', 'booking.technician'] },
@@ -228,7 +229,7 @@ export function useStoreNav(): StoreNavDomain[] {
 const LEGACY_ORDER = [
   '/crm/frontdesk',
   '/crm/cashier',
-  '/crm/lockers',
+  '/crm/frontdesk?tab=tags',
   '/crm/clockroom',
   '/crm/pool',
   '/crm/announcer',

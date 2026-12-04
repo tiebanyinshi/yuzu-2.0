@@ -95,6 +95,35 @@ export interface FrontdeskRules {
    * 空 = 不打开票码（默认：门店电脑用的局域网地址客人手机打不开，要店长在后台「手牌与前台 → 收银台」填对外的地址）
    */
   invoiceQrBaseUrl: string;
+  /**
+   * 上下柜提示（8.3.36 I10）：手牌没设上柜 / 下柜的，发卡台按牌号末位的单双号提示（odd_upper 单号上柜 / even_upper 双号上柜），none 不提示（默认）。
+   * 只做提示，发牌不按它自动分
+   */
+  cabinetParity: CabinetParity;
+}
+
+// ───────── 上下柜与空闲时长（8.3.36 I10，docs/CASHIER_V8326.md 第 25 节）─────────
+export const CABINET_TIERS = ['upper', 'lower'] as const;
+export type CabinetTier = (typeof CABINET_TIERS)[number];
+export const CABINET_TIER_LABELS: Record<CabinetTier, string> = { upper: '上柜', lower: '下柜' };
+export const CABINET_PARITIES = ['none', 'odd_upper', 'even_upper'] as const;
+export type CabinetParity = (typeof CABINET_PARITIES)[number];
+export const CABINET_PARITY_LABELS: Record<CabinetParity, string> = { none: '不提示', odd_upper: '单号上柜、双号下柜', even_upper: '双号上柜、单号下柜' };
+
+/** 这张牌是上柜还是下柜：设了的照设的；没设的按单双号规则（牌号末位数字）；都没有为 null */
+export function cabinetTierOf(t: { code: string; cabinetTier: CabinetTier | null }, parity: CabinetParity): CabinetTier | null {
+  if (t.cabinetTier) return t.cabinetTier;
+  if (parity === 'none') return null;
+  const last = Number(t.code.slice(-1));
+  if (!Number.isInteger(last)) return null;
+  const odd = last % 2 === 1;
+  return odd === (parity === 'odd_upper') ? 'upper' : 'lower';
+}
+
+/** 空了多少分钟（空闲的牌；在用的、从没发过的为 null） */
+export function idleMinutesOf(t: { visit: unknown; lastReleasedAt: string | null }, nowMs: number): number | null {
+  if (t.visit || !t.lastReleasedAt) return null;
+  return Math.max(0, Math.floor((nowMs - new Date(t.lastReleasedAt).getTime()) / 60_000));
 }
 
 /** 买角的一条数字代号：1–4 位数字 → 价目项目（与价格档）；价格照挂账时项目的当前价 */
@@ -129,6 +158,7 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   bigChangeCents: 50000,
   shiftBlind: false,
   invoiceQrBaseUrl: '',
+  cabinetParity: 'none',
 };
 
 /** 牌号：0–2 位大写字母前缀 + 1–5 位数字 */
@@ -302,6 +332,10 @@ export interface HandTag {
 /** 在店手牌状态板上的一张卡片 */
 export interface BoardTag extends HandTag {
   visit: BoardVisit | null;
+  /** 上柜还是下柜（8.3.36 I10）：后台设的，没设为 null（页面按规则的单双号提示，见 cabinetTierOf） */
+  cabinetTier: CabinetTier | null;
+  /** 最后一次空出来的时刻（8.3.36 I10，空闲的牌才有）：客人离场、取消来访、换走的最晚那一次；在用的、从没发过的为 null */
+  lastReleasedAt: string | null;
 }
 
 export interface BoardVisit {

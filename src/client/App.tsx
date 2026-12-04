@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
-import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, type RouteObject } from 'react-router';
-import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, MERGE_PAGES, oldAddressTarget, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
+import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, useSearchParams, type RouteObject } from 'react-router';
+import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, LOCKER_TAB, MERGE_PAGES, oldAddressTarget, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ApiError, onAuthError, queryRetryDelay, shouldRetryQuery } from './lib/api';
 import { qk, useSessionQuery } from './lib/queries';
@@ -297,6 +297,20 @@ function KeepQueryNavigate({ to }: { to: string }) {
   return <Navigate to={{ pathname: to, search, hash }} replace />;
 }
 
+/** 发卡台（8.3.36 I10）：?tab=tags 是「柜况」页签（原来独立的柜况页），别的是发牌 */
+function FrontdeskEntry() {
+  const [params] = useSearchParams();
+  return params.get('tab') === LOCKER_TAB ? <LockerDeskPage /> : <IssueDeskPage />;
+}
+
+/** 原柜况地址跳到发卡台的「柜况」页签：别的查询参数与 # 照带 */
+function LockerTabNavigate() {
+  const { search, hash } = useLocation();
+  const params = new URLSearchParams(search);
+  params.set('tab', LOCKER_TAB);
+  return <Navigate to={{ pathname: FRONTLINE_PATHS.frontdesk, search: `?${params}`, hash }} replace />;
+}
+
 /**
  * 合并页的两个地址（docs/FRONTLINE_MERGE.md 第 1 节）。8.3.25 起都换过去、旧版都删了（店主 2026-12-03 QM9、QM10）：
  * 原地址是新版，/crm/new/* 跳回原地址（查询参数照带：站内通知、书签里还有）。
@@ -547,12 +561,14 @@ const router = createBrowserRouter([
         element: <DeskLayout />,
         children: [
           // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.21 换到原地址，8.3.23 旧版删了
-          ...replacedRoutes('frontdesk', <IssueDeskPage />),
+          ...replacedRoutes('frontdesk', <FrontdeskEntry />),
           ...replacedRoutes('cashier', <CashierDeskPage />),
         ],
       },
-      // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态，只看；接了柜锁控制器的能远程开柜
-      ...replacedRoutes('locker', <LockerDeskPage />),
+      // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态，只看；接了柜锁控制器的能远程开柜。
+      // 8.3.36（I10）起并进发卡台的「柜况」页签（/crm/frontdesk?tab=tags）：原地址与 /crm/new/lockers 跳过去，查询参数与 # 照带
+      { path: 'lockers', element: <LockerTabNavigate /> },
+      { path: 'new/lockers', element: <LockerTabNavigate /> },
       // 客诉台账（8.2.3，docs/V8223_FRONTDESK.md 第 3 条）
       ...replacedRoutes('complaints', <ComplaintDeskPage />),
       // 收银申请（8.2.30，docs/V8230_CASHIER.md 第 2 节）：没权限的收银员申请退款、反结账，值班经理批准或驳回

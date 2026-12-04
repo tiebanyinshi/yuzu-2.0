@@ -270,3 +270,22 @@ PRD 的 I20：结账单上打一个二维码，客人扫码自己填抬头申请
 - **已执行验证**：`npm run lint`、`typecheck`、`check:code`、`check:docs`、`check:gov`、`format:check`、`node scripts/check-migrations.mjs`、`npm run test:unit`；接口用例 `tests/invoice-qr-v8335.test.ts`（对外地址的校验；出码的条件：没填地址、储值全额、反结账、没有令牌都不出；小票机打出的二维码内容；扫码页不给会员信息、邮箱必填、超额拒绝、来源固定、原样重提只记一张、财务看到「客人扫码」、开好能下载；驳回后看到原因能重申、反结账不能申请；令牌不对 404、试错满 30 次拦下），以及 `sales-invoices`、`print`、`print-documents`、`desks`、`orders`、`frontdesk-vip`、`shift-slip-hkd`、`ticket-downgrade-v8331`。全量与浏览器用例交 CI。
 - **验收要点**（演示库）：① 后台「收银台」填对外地址（演示库填测试机的局域网地址即可，手机连同一个网）；② 微信付一张结账单、打印：签字栏下面有二维码和「可开票 ¥X」；全用储值付的、反结账的没有；③ 手机扫码：看到门店、单号、金额，没有会员名和消费明细；填单位抬头、邮箱申请；④ ERP「财务 → 开票」看到这一张、标「客人扫码」；登记已开并传 PDF；⑤ 手机刷新：显示发票号、能下载；⑥ 把对外地址清空：再打印没有二维码。
 - **未测项**：门店小票机实打二维码、各家手机扫码：受阻未测（演示环境没有小票机）；扫码页的浏览器用例没写（交测试会话补）。
+
+## 25. I10 柜况并进发卡台（8.3.36，迁移 `818` / `819`）
+
+PRD 的 I10：柜况不再单独一页，做成发卡台的一个页签；每张空闲牌标出上下柜、空了多久，能按闲置最久的排、推荐先发哪张。
+
+- **地址**：柜况在 `/crm/frontdesk?tab=tags`（发卡台页头「发牌 / 柜况」两个页签，`features/frontline/FrontdeskTabs.tsx`；页里照旧是原来柜况的整页，功能、快捷键一样）。原地址 `/crm/lockers`、`/crm/lockers-old`、`/crm/new/lockers` 都跳过来，别的查询参数与 `#` 照带（`App.tsx` 的 `LockerTabNavigate`）。权限照旧：能看在店手牌（`frontdesk.read`）的进得来。
+- **入口**：主导航与页头「新版」链接里的「柜况」只留给看不到发卡台的（只收银的，`deskEntries(...).issue` 为假），点进去是这个页签；看得到发卡台的由发卡台页头的页签进。
+- **上柜 / 下柜**：手牌加 `hand_tags.cabinet_tier`（`upper` 上柜 / `lower` 下柜 / 空 = 没设），后台「手牌与前台 → 手牌」点开一张牌设；接口 `PUT /api/frontdesk/tags/:id` 加 `cabinetTier`（不带不改、`null` 清掉，操作记录写改前改后）。没设的按前台规则 `cabinetParity` 的单双号提示（`none` 不提示 / `odd_upper` 单号上柜 / `even_upper` 双号上柜，看牌号末位数字），默认不提示（CQ11）。只做提示：发牌不按它自动分，在用的牌也能改。
+- **空了多久**：手牌板的空闲牌带 `lastReleasedAt`（这张牌上来访离场、撤销的最晚 `closed_at`，与从这张牌换走的最晚时刻取较晚的；在用的、从没发过的为空），卡片写「空 35 分钟 / 空 2.5 小时 / 空 3 天」，从没发过的写「还没发过」。按牌找离场时刻用新索引 `visits_tag_closed_idx`，换牌用原有的 `visit_tag_changes (from_tag_id)` 索引。
+- **闲置最久优先**：状态筛选那一排右边的开关（本机记着），开了以后空闲的按空了多久从长到短排（从没发过的最前），别的状态排在后面，一样久的照牌号。
+- **和 PRD 不一样的地方**：① PRD 写在 `hand_tags` 上记释放时刻；这里不加列，从来访与换牌记录算出来：离场、撤销、换牌都先锁来访再动别的，回头去改手牌会把加锁顺序（手牌 → 同行组 → 来访）倒过来（`docs/LOCKING.md`），算出来的不用动这几条写入路径；② 「所属区域」照旧是柜况左边的分区页签，卡片上不重复写。
+
+## 26. 8.3.36 交接
+
+- **范围**：第 25 节。
+- **迁移**：`818_cabinet_tier.sql`（手牌加 `cabinet_tier` 与约束，约束先 `NOT VALID`）、`819_cabinet_tier_validate.sql`（不开事务：核对约束、建 `visits_tag_closed_idx`）；回滚先 `docs/rollback/819_cabinet_tier_validate.down.sql`、再 `docs/rollback/818_cabinet_tier.down.sql`。数据字典已重新生成。
+- **已执行验证**：`npm run lint`、`typecheck`、`check:code`、`check:docs`、`check:gov`、`format:check`、`node scripts/check-migrations.mjs`、`npm run test:unit`；用例 `tests/cabinet-tier-v8336.test.ts`（单双号提示、空了多久的写法、闲置最久的排法；后台设上下柜、不带不改、清掉、操作记录、库约束；前台规则只收三种；换牌、撤销以后空出来的时刻），以及 `store-nav`、`frontline-locker`、`old-addresses`。浏览器用例 `e2e/frontline-locker.spec.ts`、`e2e/old-addresses.spec.ts` 改了地址与页签，交 CI。
+- **验收要点**（演示库）：① 店长登录：主导航没有「柜况」，发卡台页头有「发牌 / 柜况」，点柜况看到原来的柜况页；② 打开 `/crm/lockers`、`/crm/lockers?x=1`：跳到 `/crm/frontdesk?tab=tags`（带着 `x=1`）；③ 只有查看与结账权限的账号：主导航有「柜况」，进去是同一页；④ 后台给一张牌设「下柜」、前台规则选「单号上柜」：柜况上那张标下柜，别的按单双号标；⑤ 一张牌结账离场：柜况上那张写「空 N 分钟」；打开「闲置最久优先」，从没发过的在最前、刚空出来的在后面。
+- **未测项**：三台目标设备真机（受阻未测，交测试会话）。

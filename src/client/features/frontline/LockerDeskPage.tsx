@@ -36,12 +36,14 @@ import { fk, useBoard } from '../frontdesk/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
+import { FrontdeskTabs } from './FrontdeskTabs';
 import { LockerAskPanel, useReasonAsk } from './lockerDeskAsk';
 import { useLockerHardware, type ControllerView } from './lockerDeskHardware';
 import {
   afterText,
   countStates,
   filterLabel,
+  idleFirst,
   JUST_MS,
   LOCKER_FILTERS,
   lockerSwipePaused,
@@ -71,6 +73,21 @@ const exKey = ['frontdesk', 'tag-exceptions'] as const;
 const NEED_TAGS = '要「维护手牌池」权限（店长、值班经理）';
 const NOT_SAVED = '本机记不下待核对记录，没有发：浏览器存不了数据（隐私窗口或存满了），换个普通窗口再试';
 const sexText = (z: TagZone) => ZONE_LABELS[z].title;
+const IDLE_SORT_PREF = 'yuzu.lockers.idleSort';
+const readIdleSort = () => {
+  try {
+    return localStorage.getItem(IDLE_SORT_PREF) === '1';
+  } catch {
+    return false;
+  }
+};
+const writeIdleSort = (on: boolean) => {
+  try {
+    localStorage.setItem(IDLE_SORT_PREF, on ? '1' : '0');
+  } catch {
+    // 存不了就算了：下次打开照牌号排
+  }
+};
 
 export function LockerDeskPage() {
   const can = useCan();
@@ -124,7 +141,13 @@ function LockerDesk() {
   const [filter, setFilter] = useState<LockerFilter>('all');
   const [pfilter, setPfilter] = useState<PhoneFilter>('all');
   const inZone = useMemo(() => (!cur || isPhone ? [] : zoneTags(tags, cur)), [tags, cur, isPhone]);
-  const list = useMemo(() => (filter === 'all' ? inZone : inZone.filter((t) => lockerState(t) === filter)), [inZone, filter]);
+  // 8.3.36 I10：闲置最久的排前面（推荐先发空得最久的）；本机记着，下次打开照旧
+  const [idleSort, setIdleSort] = useState(() => readIdleSort());
+  const parity = boardQ.data?.rules.cabinetParity ?? 'none';
+  const list = useMemo(() => {
+    const l = filter === 'all' ? inZone : inZone.filter((t) => lockerState(t) === filter);
+    return idleSort ? idleFirst(l, now) : l;
+  }, [inZone, filter, idleSort, now]);
   const [selCode, setSelCode] = useState<string | null>(null);
   const sel = list.find((t) => t.code === selCode) ?? list[0] ?? null;
   const [selNo, setSelNo] = useState<string | null>(null);
@@ -678,6 +701,7 @@ function LockerDesk() {
     <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="locker-desk">
       <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-4 py-2.5 lg:px-6">
         <h1 className="text-[16px] font-bold">柜况</h1>
+        <FrontdeskTabs current="tags" />
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
@@ -781,6 +805,22 @@ function LockerDesk() {
               <span className="text-[12px] text-ink-3">
                 <Kbd>F12</Kbd> 按状态筛
               </span>
+              {!isPhone && (
+                <button
+                  type="button"
+                  aria-pressed={idleSort}
+                  onClick={() => {
+                    setIdleSort(!idleSort);
+                    writeIdleSort(!idleSort);
+                    setSelCode(null);
+                    inputRef.current?.focus();
+                  }}
+                  className={cn('tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold lg:ml-auto', idleSort ? 'border-pine bg-pine-soft text-pine' : 'border-line text-ink-2')}
+                  data-testid="locker-sort-idle"
+                >
+                  闲置最久优先
+                </button>
+              )}
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -821,6 +861,7 @@ function LockerDesk() {
                     key={t.id}
                     tag={t}
                     now={now}
+                    parity={parity}
                     selected={t.code === sel?.code}
                     just={justCodes.has(t.code)}
                     onPick={() => {
