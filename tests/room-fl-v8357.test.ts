@@ -1,3 +1,4 @@
+// 重点观察：只登记休息、没有钟单时不能误报已下钟；到期 2027-01-18；来源 PR #204
 // 8.3.57 一线几条按需求方（店主 2026-12-04，docs/PENDING_DECISIONS.md FL3–FL5，设计见 docs/ROOM_FL_V8357.md）的服务端用例：
 //   房11（FL5）休息大厅床位显示休息客人；房2（FL3）排队的钟；房5（FL4）改已做完的安排与安排记录（房4）。
 // 全部是合成数据。
@@ -93,6 +94,7 @@ describe('房11（FL5）休息大厅床位显示休息客人', () => {
     expect((await rest('H401', g.tagCode, key)).status).toBe(200);
     const bed = await room('H401');
     expect(bed.status).toBe('in_use');
+    expect(bed.phase).toBeNull();
     expect(bed.guests).toEqual([expect.objectContaining({ tagCode: g.tagCode, kind: 'rest', sessions: [], pending: null })]);
     expect(await ctx.sql`SELECT 1 FROM room_registrations WHERE visit_id = ${g.visitId}`).toHaveLength(1);
     // 用着的床位不能再安排别人
@@ -122,7 +124,7 @@ describe('房11（FL5）休息大厅床位显示休息客人', () => {
     expect(reg).toEqual({ sessionId: bed.guests[0]!.sessions[0]!.id, kind: 'rest' });
     expect((await finish(bed.guests[0]!.sessions[0]!.id)).status).toBe(200);
     // 钟下了还在床位上
-    expect((await room('H402')).status).toBe('in_use');
+    expect(await room('H402')).toMatchObject({ status: 'in_use', phase: 'done' });
     expect((await room('H402')).guests[0]!.tagCode).toBe(g.tagCode);
     await leave('H402');
     expect((await room('H402')).status).toBe('dirty');
