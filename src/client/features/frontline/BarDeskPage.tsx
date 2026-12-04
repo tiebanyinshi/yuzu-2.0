@@ -20,7 +20,7 @@
  * 没有就给他点饮）；点饮时滴别的牌是换人；「挂到哪张手牌」「看谁的点菜单」里滴卡 = 答了这个牌号；同一张再滴「本次已刷」。
  *
  * 接口都是现成的，服务端一行没动：GET /api/kitchen（5 秒）、POST /api/kitchen/items/:id/(start|done|serve)（带看到的状态 from）、
- * POST /api/dining/items/flags（起做 = 把等叫关掉）、GET /api/dining/pickups、GET /api/dining/cup-labels/:orderNo（取餐号）、
+ * POST /api/dining/items/flags（起做 = 把等叫关掉）、GET /api/dining/pickups、GET /api/kitchen 每一杯的取餐号（8.3.46）、
  * GET /api/dining/receipt（点菜单）、点饮与撤饮品的接口见那两个文件。出品的写没有操作编号，接不上「结果待确认」：
  * 照后厨出品新版，断网、超时时马上重新取一次，写清现在是什么样。下单走「结果待确认」（useFrontdeskOp）。
  */
@@ -45,8 +45,7 @@ import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
 import { LEGACY_PATHS } from './frontlinePaths';
-import { kitchenCardLookup, kitchenCardMessage } from './kitchenDeskCard';
-import { cardProblemForOrder } from './orderDeskCard';
+import { cardProblemForOrder, orderCardLookup } from './orderDeskCard';
 import { createDigitHold } from './roomDeskModel';
 import {
   ADVANCE_LABELS,
@@ -68,6 +67,7 @@ import {
   parseStationPref,
   partMatches,
   pickStation,
+  pickupNosOf,
   STATE_LABELS,
   TAB_LABELS,
   TAB_OF,
@@ -86,7 +86,7 @@ import {
 } from './barDeskModel';
 import { NEED_KITCHEN, useBarSteps } from './barDeskSteps';
 import { useBarOrder, whoOf, type BarTarget, type Flag, type Placed } from './barDeskOrder';
-import { usePickupBoard, usePickupNos } from './barDeskQueries';
+import { usePickupBoard } from './barDeskQueries';
 import { CupLabelCard, GuestDrinks, HintCard, PartDetail, PickupPreview, SideNote, TicketDetail, type BarRecent } from './barDeskSide';
 import { RecentCard } from './kitchenDeskSide';
 import { lineOfCup, useBarVoid, type VoidReq, type VoidWho } from './barDeskVoid';
@@ -224,16 +224,7 @@ function BarDesk() {
   const station = pickStation(stationPref, outlet, stations);
   const tickets = useMemo(() => (board ? barTickets({ items: station === 'all' ? board.items : board.items.filter((k) => k.stationId === station) }, outlet) : []), [board, outlet, station]);
   const parts = useMemo(() => (board ? barParts(board, outlet, station) : []), [board, outlet, station]);
-  const waterNos = useMemo(
-    () =>
-      board
-        ? barTickets(board, 'water')
-            .filter((t) => t.state !== 'gone' && t.visitId !== null)
-            .map((t) => t.orderNo)
-        : [],
-    [board],
-  );
-  const pickupNos = usePickupNos(waterNos, canSee && !!session.dining);
+  const pickupNos = useMemo(() => pickupNosOf(board), [board]);
   const noOf = (t: BarTicket) => (t.outlet === 'water' ? pickupNos.get(t.orderNo) : null);
   // 子项单没有取餐号（套餐是餐厅的单，随套餐上）
   const labelOf = (t: BarCard) => (t.kind === 'part' ? `套餐 · ${t.where}` : ticketLabel(t, noOf(t)));
@@ -737,8 +728,7 @@ function BarDesk() {
     digitHold.cancel();
   }, [kit.ask, digitHold]);
   const tagAsk = !!kit.ask && TAG_ASKS.includes(kit.ask.title);
-  const onReader = (raw: CardMessage) => {
-    const m = kitchenCardMessage(raw);
+  const onReader = (m: CardMessage) => {
     toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
   };
   const swipe = useDeskCardSwipe<{ text: string; askText: string }>({
@@ -755,7 +745,7 @@ function BarDesk() {
               : sheet
                 ? '点菜单开着：刷卡没有读；按 Esc 关掉再刷'
                 : null,
-    lookup: kitchenCardLookup(can),
+    lookup: orderCardLookup(can),
     opKey: mode === 'order' && ord.target ? (ord.target.kind === 'guest' ? `v${ord.target.g.visitId}` : `t${ord.target.sessionId}`) : `idle:${outlet}`,
     // 同一次：点饮时点给的就是这张牌；制作屏上正筛着这张牌
     isDuplicate: (c) => !tagAsk && (mode === 'order' ? ord.target?.kind === 'guest' && ord.target.g.tagCode.toUpperCase() === c : normTag(text) === c),

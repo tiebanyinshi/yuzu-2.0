@@ -29,7 +29,21 @@ import { kitchenKey, menuKey, useDiningOutlets, useKitchenBoard } from '../dinin
 import { OutletFilter } from '../dining/slots';
 import { AskPanel, useAsk } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
-import { effectText, findDishes, groupBySlot, loadOutlet, MAX_REMAINING, orderDishes, parseInput, qtyProblem, remainingText, restoreSummary, saveOutlet, slotText } from './soldoutDeskModel';
+import {
+  effectText,
+  findDishes,
+  groupBySlot,
+  lastChangeText,
+  loadOutlet,
+  MAX_REMAINING,
+  orderDishes,
+  parseInput,
+  qtyProblem,
+  remainingText,
+  restoreSummary,
+  saveOutlet,
+  slotText,
+} from './soldoutDeskModel';
 
 /** 底部那一排键（照 demo；demo 的 F8「演示：换营业日」是演示用的，不做：营业日到点自动换） */
 const KEYS: { key: string; name: string }[] = [
@@ -482,8 +496,8 @@ export function SoldoutDeskPage() {
                   {sel.offSale && <span className="text-ink-3">（现在不在时段里）</span>}
                 </dd>
                 <dt className="text-ink-3">最后一次</dt>
-                <dd className="text-ink-4" title="暂未开放">
-                  谁改的、几点改的暂未开放（审计里有记录）
+                <dd className={sel.limitChange === undefined ? 'text-ink-4' : undefined} data-testid="soldout-detail-last">
+                  {lastChangeText(sel.limitChange, formatTime) ?? '谁改的、几点改的暂未开放（审计里有记录）'}
                 </dd>
               </dl>
               <ul className="mt-2 grid gap-1 border-t border-dashed border-line pt-2 text-[12.5px] text-ink-2">

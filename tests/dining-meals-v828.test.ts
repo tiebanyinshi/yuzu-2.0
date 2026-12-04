@@ -179,6 +179,15 @@ describe('餐厅入口', () => {
     await ctx.sql`UPDATE hand_tags SET card_uid = 'CAFE0001' WHERE code = ${other.tagCode}`;
     expect((await api(ctx.app, pad, 'GET', '/api/frontdesk/tags/by-card?uid=CAFE0001')).status).toBe(403);
     expect((await api(ctx.app, pad, 'GET', '/api/dining/tags/by-card?uid=cafe0001')).body).toMatchObject({ found: true, tag: { code: other.tagCode }, visit: null });
+    // 8.3.46（后厨第 12 项、吧台第 11 项）：出品部厨师（只有「厨房出品」）、康美部（只有水吧、果吧的点单）也能查；只能看台账的不能
+    await createStaff(ctx.sql, { username: 'cook', displayName: '出品部厨师', role: 'backoffice', position: 'kitchen.staff', password: PASSWORD, mustChangePassword: false });
+    await createStaff(ctx.sql, { username: 'kmbar', displayName: '康美吧台', role: 'backoffice', duties: ['kangmei'], password: PASSWORD, mustChangePassword: false });
+    for (const who of ['cook', 'kmbar']) {
+      const c = await login(ctx.app, who);
+      expect((await api(ctx.app, c, 'GET', '/api/dining/tags/by-card?uid=CAFE0001')).body, who).toMatchObject({ found: true, tag: { code: other.tagCode }, visit: null });
+    }
+    await createStaff(ctx.sql, { username: 'hr1', displayName: '人事', role: 'backoffice', position: 'hr.staff', password: PASSWORD, mustChangePassword: false });
+    expect((await api(ctx.app, await login(ctx.app, 'hr1'), 'GET', '/api/dining/tags/by-card?uid=CAFE0001')).status).toBe(403);
     // 预览以后收费变了（后台改了价）：要求重新刷牌
     const g3 = await checkin();
     const stale = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/meal-entries', {

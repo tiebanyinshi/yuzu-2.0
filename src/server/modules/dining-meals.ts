@@ -240,8 +240,10 @@ export function registerMealEntryRoutes(app: FastifyInstance, deps: Deps) {
     const { abandonFrontdeskOp } = await loadVisitOps();
     return mealOpResult((await abandonFrontdeskOp(deps, key, 'meal_entry', ctxOf(req))) as FrontdeskOpLookup);
   });
-  // 餐厅入口刷卡（Codex 审查第二轮）：平板没有前台权限，前台的「按芯片号查手牌」会 403；这里按餐厅的权限查，只给牌号与在不在店
-  app.get('/api/dining/tags/by-card', restaurant, async (req) => {
+  // 餐厅入口刷卡（Codex 审查第二轮）：平板没有前台权限，前台的「按芯片号查手牌」会 403；这里按餐厅的权限查，只给牌号与在不在店。
+  // 8.3.46（点单清单第 14 项、后厨第 12 项、吧台第 11 项）：有任一出品口的点单权限（餐厅、水吧、果吧）或「厨房出品」都能查——
+  // 吧台员、康美部只有水吧 / 果吧的点单权限，出品部只有厨房出品，以前滴卡都被拒。给的东西照旧只有牌号与在不在店
+  app.get('/api/dining/tags/by-card', { preHandler: guardAny('dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit', 'dining.kitchen') }, async (req) => {
     const { uid } = parse(z.object({ uid: z.string('请刷卡或填写芯片号').max(64, '芯片号不正确') }), req.query ?? {});
     const { tagByCard } = await loadTags();
     const r = await tagByCard(deps.sql, uid);
