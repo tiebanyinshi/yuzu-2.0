@@ -151,7 +151,7 @@ describe('全部挂主', () => {
 });
 
 describe('部分自付', () => {
-  it('套餐里的挂主、套餐外的自付；自付部分收够现金类预付才能离场；一起结账时预付照押金抵扣', async () => {
+  it('套餐里的挂主、套餐外的自付；自付部分收够现金类预付才能离场（差 1 分也拦）；离场后不能单独结；一起结账时预付照押金抵扣', async () => {
     const pk = await api<GroupPackage[]>(ctx.app, ctx.owner, 'POST', '/api/group-packages', {
       code: 'BF-1',
       name: '洗浴挂主',
@@ -172,10 +172,11 @@ describe('部分自付', () => {
 
     expect(code(await leave(v.T012!))).toBe('PREPAY_REQUIRED');
     // 储值扣的不算（结账时退回原卡）；押着的现金押金（不是预付）先退
-    expect((await deposit(v.T012!, { amount: 8000, kind: 'current_bill_prepay' })).status).toBe(200);
-    expect((await split(v.T012!))!.needPrepay).toBe(800);
+    // 差 1 分也拦下（8.3.39 验收：自付 22 元差 1 分时被拦，补齐后离场）
+    expect((await deposit(v.T012!, { amount: 8799, kind: 'current_bill_prepay' })).status).toBe(200);
+    expect((await split(v.T012!))!.needPrepay).toBe(1);
     expect(code(await leave(v.T012!))).toBe('PREPAY_REQUIRED');
-    expect((await deposit(v.T012!, { amount: 800, kind: 'current_bill_prepay' })).status).toBe(200);
+    expect((await deposit(v.T012!, { amount: 1, kind: 'current_bill_prepay' })).status).toBe(200);
     const cash = await deposit(v.T012!, { amount: 10000, kind: 'deposit', reason: '外出押金' });
     expect(cash.status, JSON.stringify(cash.body)).toBe(200);
     expect((await split(v.T012!))!.blockers.join()).toContain('押着押金');
@@ -183,6 +184,9 @@ describe('部分自付', () => {
     const dep = cash.body.deposits!.find((d) => d.kind === 'deposit' && d.status === 'held')!;
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${dep.id}/refund`, { clientKey: randomUUID() })).status).toBe(200);
     expect((await leave(v.T012!)).status).toBe(200);
+    // 离场以后只能整团一起结：单独结这一张、单独结还在的那一张都拦下
+    expect(code(await checkoutOnly([v.T012!]))).toBe('TEAM_SETTLE_TOGETHER');
+    expect(code(await checkoutOnly([v.T011!]))).toBe('TEAM_SETTLE_TOGETHER');
 
     await settleAll([v.T011!, v.T012!]);
     const refunded = await ctx.sql<{ status: string; refundKind: string }[]>`
@@ -229,6 +233,33 @@ describe('主手牌先离场', () => {
     expect(code(await leave(v.T023!))).toBe('TEAM_LEAVE_BLOCKED');
     expect((await pending())[0]).toMatchObject({ teamName: '主牌先走', leftCount: 2, openCount: 3, firstStayingVisitId: v.T023 });
     await settleAll([v.T021!, v.T022!, v.T023!]);
+    const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[];
+    for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
+  });
+
+  // 8.3.39 验收：挂主团先走一位成员以后，主手牌收足团队主牌预付再离场，最后一位被拦
+  it('先走一位成员、再主牌走：全团应收算上先走那位锁住的账单，差 1 分拦下、收足放行；最后一位不办离场；只能整团一起结', async () => {
+    const v = await team({ teamName: '成员先走', expectedCount: 3 }, ['T024', 'T025', 'T026']);
+    expect((await post(v.T025!, fruit, 8800)).status).toBe(200);
+    expect((await leave(v.T025!)).status).toBe(200);
+    expect((await post(v.T024!, scrub, 5000)).status).toBe(200);
+    const s = (await split(v.T024!))!;
+    expect(s).toMatchObject({ master: true, prepayKind: 'group_master_prepay', teamPrepaid: 0 });
+    // 先走那位还在团里（门票计到离场、账单锁着），全团此刻应收照样算上
+    expect(s.teamDue).toBe((await preview([v.T024!, v.T025!, v.T026!])).discountBase);
+    expect(s.teamDue).toBeGreaterThan(8800 + 5000);
+    expect(s.needPrepay).toBe(s.teamDue);
+    expect((await deposit(v.T024!, { amount: s.needPrepay - 1, kind: 'group_master_prepay', reason: '团队主牌预付' })).status).toBe(200);
+    expect((await split(v.T024!))!.needPrepay).toBe(1);
+    expect(code(await leave(v.T024!))).toBe('PREPAY_REQUIRED');
+    expect((await deposit(v.T024!, { amount: 1, kind: 'group_master_prepay', reason: '团队主牌预付' })).status).toBe(200);
+    expect((await leave(v.T024!)).status).toBe(200);
+    // 最后一位还在的不办离场，请团队一起买单
+    expect(code(await leave(v.T026!))).toBe('TEAM_LEAVE_BLOCKED');
+    expect((await pending()).find((t) => t.teamName === '成员先走')).toMatchObject({ leftCount: 2, openCount: 3, firstStayingVisitId: v.T026 });
+    expect(code(await checkoutOnly([v.T024!, v.T025!]))).toBe('TEAM_SETTLE_TOGETHER');
+    await settleAll([v.T024!, v.T025!, v.T026!]);
+    expect((await ctx.sql<{ status: string }[]>`SELECT status FROM visits WHERE id IN ${ctx.sql([v.T024!, v.T025!, v.T026!])}`).every((x) => x.status === 'settled')).toBe(true);
     const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[];
     for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
   });
