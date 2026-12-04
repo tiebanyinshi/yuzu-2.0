@@ -23,6 +23,7 @@ import { sendPendingSms } from './modules/sms';
 import { issueBirthdayCoupons } from './modules/coupons';
 import { runMembershipDaily } from './modules/membership';
 import { runWecomDailySensitive, runWecomWeekly } from './modules/wecom';
+import { runDailySensitiveNotice } from './modules/daily-sensitive-notice';
 import { WECOM_MAX_ATTEMPTS } from '@shared/wecom';
 import { sweepPaying, sweepRefunds } from './modules/pay-terminal';
 import { runVoucherReconcile, sweepVerifying } from './modules/platform-verify';
@@ -264,6 +265,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const r = await runWecomDailySensitive({ sql, config }, now);
     if (r?.ok) log.info('企业微信：上一个营业日的敏感操作汇总已推送');
     else if (r) log.error(`企业微信每日敏感操作汇总没发出去（隔 5 分钟再试，最多 ${WECOM_MAX_ATTEMPTS} 次）：${r.error}`);
+  });
+  // 敏感操作日报（8.3.51，店主 2026-12-04 CQ8）：营业日切换 30 分钟以后、开关打开时，给总裁、总经办、店主每人发一条上一个营业日的站内通知（同一个营业日只发一次）
+  await step('敏感操作日报', '敏感操作日报没发出去，下一分钟重试', async () => {
+    const r = await runDailySensitiveNotice({ sql, config }, now);
+    if (r) log.info(`敏感操作日报：${r.date} 的已发给 ${r.recipients} 人`);
   });
   // 扫码收款（8.0.21）：还在支付中的去支付方查，超过 5 分钟没结果的撤单（没配置扫码收款时什么都不做）
   await step('扫码收款的查询', '扫码收款的查询失败，下一分钟重试', async () => {
