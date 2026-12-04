@@ -4,14 +4,11 @@
 //   · 已有的报销单不超预算、没有预算核对、不关联台账；报销单的内容照旧不能改，待确认的能改「要不要审批」；
 //   · 审批规则能写「超预算报销」，文件能存「发票」用途。
 
-import { readdir, readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, TEST_DB } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { migrationsFrom, schemaWhere, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const NEW = ['086_expense_budgets.sql', '087_input_invoices.sql'];
 /** 8.1.47 数据库评估起的迁移（480 起）给全部表补索引、注释，用到 086、087 建的表：8.0.2 的库里也没有，升级时按文件名一起补上 */
 const LATER = migrationsFrom('480_fk_indexes.sql');
@@ -25,12 +22,7 @@ afterAll(async () => {
 });
 
 async function schemaAt802() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && !NEW.includes(x) && !LATER.includes(x)).sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaWhere(sql, (x) => !NEW.includes(x) && !LATER.includes(x));
 }
 
 describe('8.0.2 → 8.0.3 · 费用预算与进项发票台账', () => {

@@ -20,6 +20,8 @@ export default async function setup() {
       const name = workerDbName(base, i);
       const [found] = await admin<{ hit: number }[]>`SELECT 1 AS hit FROM pg_database WHERE datname = ${name}`;
       if (!found) await admin.unsafe(`CREATE DATABASE "${name}"`);
+      // 上一轮升级用例留下的旧库快照（tests/test-db.ts 的 restoreOldSchema）：这一轮用到时会重建，先删掉不占地方
+      await dropDatabase(admin, `${name}_old`);
     }
     await dropDatabase(admin, tpl);
     await admin.unsafe(`CREATE DATABASE "${tpl}"`);

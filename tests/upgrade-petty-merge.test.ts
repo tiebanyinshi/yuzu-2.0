@@ -4,17 +4,15 @@
 //   · 总额并进归属部门的定额；pool 两项权限换成「备用金申用」（岗位建议、后台岗位权限、个人微调），每个岗位一条配置日志；
 //   · 「钱从哪来」再也写不进 pool；申用的部门登记后不能改；自检都过。
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { expenseChecks } from '../src/server/modules/expenses';
 import { pettyAccountChecks } from '../src/server/modules/petty-accounts';
 import { pettyBalances, pettyOccupied, pettyUseCheck, useSummary } from '../src/server/modules/petty-uses';
-import { TEST_DB } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { oldSchema, schemaBefore, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const MINE = '340_petty_merge.sql';
 let sql: Sql;
 
@@ -25,13 +23,9 @@ afterAll(async () => {
   await sql.end({ timeout: 5 });
 });
 
+/** 340 之前的库：两条用例共用一份，第一次建好存成快照、以后整库复制（测试瘦身） */
 async function schemaBefore340() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < MINE).sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  sql = await oldSchema(sql, MINE, (s) => schemaBefore(s, MINE));
 }
 
 const one = async <T>(q: Promise<T[]>) => (await q)[0]!;

@@ -16,8 +16,7 @@ import { nextDocNo } from '../src/server/lib/tx';
 import { migrate } from '../src/server/migrate';
 import { batchRowKey, bookingChecks } from '../src/server/modules/bookings';
 import { createStaff } from '../src/server/modules/staff';
-import { ALL_MIGRATIONS, api, migrationsFrom, PASSWORD, login, setup, TEST_DB, type TestContext } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { ALL_MIGRATIONS, api, login, migrationsFrom, oldSchema, PASSWORD, schemaBefore, setup, TEST_DB, type TestContext } from './helpers';
 
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const M740 = '740_booking_batch_overlap.sql';
@@ -123,14 +122,9 @@ const diagnose = async (db: Db) => {
 
 let sql: Sql;
 
-/** 按真的迁移文件建库：until 以前（不含）的全部执行并登记 */
-async function schemaBefore(until: string) {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < until).sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+/** 8.2.4 的库：按真的迁移文件建，570 以前（不含）的全部执行并登记。a、b 两组共用一份：第一次建好存成快照，以后整库复制（测试瘦身） */
+async function schemaBefore570() {
+  sql = await oldSchema(sql, '570', (s) => schemaBefore(s, '570_review_v825.sql'));
 }
 
 /** 8.2.4 的库里的合成主数据：一位经办人、一个 60 分钟要技师的项目、三位技师 */
@@ -155,7 +149,7 @@ afterAll(async () => {
 
 describe('a）8.2.4 的库直接升级到最新', () => {
   it('8.2.4 一报多建的同一技师同一时段几位：8.2.4 的自检报重叠，升级到最新以后自检通过；只改了标记', async () => {
-    await schemaBefore('570');
+    await schemaBefore570();
     const s = await seed824();
     const key = randomUUID();
     const at = '2026-11-21T02:00:00.000Z';
@@ -191,7 +185,7 @@ describe('b）已经跑过 570 的库（8.2.5–8.2.17）', () => {
   const nos: Record<string, string> = {};
 
   it('570 以后旧一报多还是 false，自检误报；跑 740 以后通过；对不上的不标、照旧报，核对脚本逐对列出', async () => {
-    await schemaBefore('570');
+    await schemaBefore570();
     s = await seed824();
     // 8.2.4 时建的：
     //   · 正常的一报多（T1 两位同一时段 + 一行不指定）——要标；

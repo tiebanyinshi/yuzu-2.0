@@ -5,7 +5,6 @@
 //   · 再跑一次迁移什么都不做。
 
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
 import { buildApp } from '../src/server/app';
@@ -14,10 +13,8 @@ import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { loadRiskRules } from '../src/server/modules/frontdesk/risk';
-import { api, login, PASSWORD, TEST_DB } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { api, login, PASSWORD, schemaBefore, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 let sql: Sql;
 
 beforeAll(() => {
@@ -29,12 +26,7 @@ afterAll(async () => {
 
 /** 8.1.14 的库：186 及以前的迁移都执行过（187 起是这一版的，由 migrate 补上） */
 async function schemaAt186() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '187_').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaBefore(sql, '187_frontdesk_risk.sql');
 }
 
 /** 模拟另一条开发线的迁移先跑：在当时的约束上各追加一个类型（写法与 162、187 一样） */
