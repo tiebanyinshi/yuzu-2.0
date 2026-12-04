@@ -592,16 +592,20 @@ export function CashierDeskPage() {
 
   /** 就地问一句时数字键选第几项：等一下再选，又来了别的键就作废（读卡器打的卡号里的数字不能当成选项；在 cashierDeskCard.ts） */
   const askPick = useAskPick();
+  /** 弹出后稍等一下再聚焦输入框的定时器：刚弹出就按 Esc 关掉的要取消，不然焦点落回输入框，接着按的 Del、⇧空格都被它吞掉（同 deskKit） */
+  const askFocusTimer = useRef(0);
   const askFor = (a: Omit<Ask, 'resolve'>) =>
     new Promise<string | null>((resolve) => {
       askPick.current?.cancel();
       setAskCur(0);
       setAskText('');
       setAsk({ ...a, resolve });
-      window.setTimeout(() => inputRef.current?.focus(), 30);
+      window.clearTimeout(askFocusTimer.current);
+      askFocusTimer.current = window.setTimeout(() => inputRef.current?.focus(), 30);
     });
   const askDone = (value: string | null) => {
     askPick.current?.cancel();
+    window.clearTimeout(askFocusTimer.current);
     const a = ask;
     setAsk(null);
     setAskText('');
