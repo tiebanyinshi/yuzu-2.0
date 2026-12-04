@@ -8,6 +8,7 @@ export const CLIENT_ERROR_CODES = {
   IDEMPOTENCY_CONFLICT: '这个操作编号已用于内容不同的另一笔操作（页面换一个编号再提交）',
   OP_ABANDONED: '这次操作已在页面上确认作废，服务端拒绝晚到的同一编号',
   OVERLOADED: '服务器正忙，这次没处理；页面稍后自动重试',
+  BLOB_STORE_UNAVAILABLE: '附件存储不可用（QM14，只在登记以前写库外时回）：确定没登记，不自动重发；卷修好以后再提交',
   VERSION_CONFLICT: '记录在打开页面以后被别人改过（按版本号核对）',
   PASSWORD_CHANGE_REQUIRED: '首次登录要先改密码',
   POSITION_REQUIRED: '要先选好岗位',
