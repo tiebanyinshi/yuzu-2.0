@@ -232,10 +232,16 @@ async function readDay(tx: Tx, date: string, today: string, from: Date, to: Date
       price24h: number;
       approverName: string | null;
       reason: string | null;
+      cut: boolean;
     }[]
   >`
     SELECT c.created_at AS at, v.visit_no, t.code AS tag, coalesce(m.name, nullif(v.guest_label, ''), '散客') AS guest, s.display_name AS staff,
-           ft.name AS from_name, tt.name AS to_name, c.price_12h, c.price_24h, ap.display_name AS approver_name, c.reason
+           ft.name AS from_name, tt.name AS to_name, c.price_12h, c.price_24h, ap.display_name AS approver_name, c.reason,
+           -- 8.3.46：改便宜的不用授权以后，按改之前那一次留存的票价（之前没改过的按原票种此刻的票价）看是不是往便宜改
+           coalesce(
+             (SELECT p.price_12h > c.price_12h OR p.price_24h > c.price_24h FROM visit_ticket_changes p
+              WHERE p.visit_id = c.visit_id AND (p.created_at, p.id) < (c.created_at, c.id) ORDER BY p.created_at DESC, p.id DESC LIMIT 1),
+             ft.price_12h > c.price_12h OR ft.price_24h > c.price_24h) AS cut
     FROM visit_ticket_changes c JOIN visits v ON v.id = c.visit_id JOIN hand_tags t ON t.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id
     JOIN staff s ON s.id = c.operator_id JOIN ticket_types ft ON ft.id = c.from_type_id JOIN ticket_types tt ON tt.id = c.to_type_id
     LEFT JOIN staff ap ON ap.id = c.approved_by
@@ -537,6 +543,8 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
 
   // 04 异常清单
   const authText = (approver: string | null, reason: string | null) => (approver ? `；${reason ?? ''}，${approver}当场授权` : '');
+  // 8.3.46 起免票、改便宜的票种不用授权（店主 2026-12-04「免票和降档也放开」）：没有授权人的写明「不用授权」
+  const cutText = (approver: string | null, reason: string | null) => (approver ? authText(approver, reason) : '；不用授权');
   const exceptions: ExceptionRow[] = [
     ...day.checkouts
       .filter((c) => c.voidBusinessDate === date)
@@ -575,15 +583,15 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
       };
     }),
     ...day.ticketChanges.map((c) => ({
-      // 降低票种、改成免票要当场授权（R1.2 起），改贵的不用
-      kind: c.price12h === 0 && c.price24h === 0 ? '改票种（改为免票）' : c.approverName ? '改票种（降档）' : '改票种',
+      // 降低票种、改成免票要当场授权（R1.2 起；8.3.46 起开关关着，不用授权），改贵的不用
+      kind: c.price12h === 0 && c.price24h === 0 ? '改票种（改为免票）' : c.approverName || c.cut ? '改票种（降档）' : '改票种',
       at: c.at,
       docNo: c.visitNo,
       tag: c.tag,
       guest: c.guest,
       staff: c.staff,
       amount: null,
-      description: `${c.fromName} → ${c.toName}（12 小时档 ${formatYuan(c.price12h)} / 24 小时档 ${formatYuan(c.price24h)}）${authText(c.approverName, c.reason)}`,
+      description: `${c.fromName} → ${c.toName}（12 小时档 ${formatYuan(c.price12h)} / 24 小时档 ${formatYuan(c.price24h)}）${c.cut || (c.price12h === 0 && c.price24h === 0) ? cutText(c.approverName, c.reason) : authText(c.approverName, c.reason)}`,
     })),
     ...day.freeEntries.map((v) => ({
       kind: '免票入场',
@@ -593,7 +601,7 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
       guest: v.guest,
       staff: v.staff,
       amount: null,
-      description: `票种：${v.ticketName}${authText(v.approverName, v.reason)}`,
+      description: `票种：${v.ticketName}${cutText(v.approverName, v.reason)}`,
     })),
     ...s.anomalies
       .filter((a) => !COVERED.has(a.kind))

@@ -13,6 +13,7 @@ import { sensitiveOpsOf } from '../src/shared/sensitive-ops';
 import type { SettlementAnomaly } from '../src/shared/types';
 import type { Actor } from '../src/server/lib/context';
 import { checkin } from '../src/server/modules/frontdesk/visits';
+import { buildDailyRecon } from '../src/server/ops/recon';
 import { createStaff } from '../src/server/modules/staff';
 import { api, PASSWORD, setup, type TestContext } from './helpers';
 
@@ -135,6 +136,14 @@ describe('免票和降档也放开（8.3.46）', () => {
     const downs = list.filter((a) => a.kind === 'ticket_downgrade');
     expect(downs.length).toBe(2);
     expect(downs.every((a) => !a.description.includes('当场授权'))).toBe(true);
+    // 每日对账包的异常清单：往便宜改的记「改票种（降档）」、改免票与免票入场都写「不用授权」，改贵的照旧是「改票种」
+    const recon = await buildDailyRecon(ctx.sql, ctx.config, today);
+    const csv = recon.files.find((f) => f.name === '04-异常清单.csv')!.content;
+    expect(csv).toContain('改票种（降档）');
+    expect(csv).toContain('全日自助餐 → 不含餐');
+    expect(csv).toMatch(/改票种（改为免票）[^\n]*不用授权/);
+    expect(csv).toMatch(/免票入场[^\n]*F002[^\n]*不用授权/);
+    expect(csv).not.toMatch(/改票种（降档）[^\n]*含餐门票（/);
     const report = sensitiveOpsOf(today, list);
     expect(report.groups.find((g) => g.kind === 'ticket_override')?.count).toBe(4);
     expect(report.groups.find((g) => g.kind === 'ticket_downgrade')?.count).toBe(2);
