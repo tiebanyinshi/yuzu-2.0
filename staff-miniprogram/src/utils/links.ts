@@ -41,5 +41,8 @@ export function pageOfLink(link: string | null): string | null {
   m = /^\/oa\/academy\/paths\/(\d+)$/.exec(path);
   if (m) return `/pages/academy-path/index?id=${m[1]}`;
   if (/^\/oa\/(?:training|academy)(?:\/|$)/.test(path)) return '/pages/learn/index';
+  // 敏感操作日报（1.11.0）：日报通知给的是日结页 /settlement/2026-12-03，小程序里去日报页的那一天
+  m = /^\/settlement\/(\d{4}-\d{2}-\d{2})$/.exec(path);
+  if (m) return `/pages/daily-sensitive/index?date=${m[1]}`;
   return null;
 }
