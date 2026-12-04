@@ -12,7 +12,7 @@
 // （AUTH_QUICK_STALE），成了加 1。超时、断网后：原样重提（之前那次生效了，重提就对不上被拒；没生效就这一次生效），
 // 或者「作废那一次」（abandonAuthQuick：版本号还是原来的就加 1，还在路上的那次再到也对不上）。所以晚到的旧请求不会覆盖后来的改动。
 // 给别人管（不是本人）的，锁住目标后再核对目标账号与门店范围（modules/staff.ts 的 assertStaffManageTarget，与重置登录密码同一套）。
-// 店主 2026-12-04 CQ4「这个功能先去除，暂时不用」：8.3.49 起关（@shared/grants 的 QUICK_AUTH_ENABLED）。关着时刷卡、授权密码两种方式
+// 店主 2026-12-04 CQ4「这个功能先去除，暂时不用」：8.3.50 起关（@shared/grants 的 QUICK_AUTH_ENABLED）。关着时刷卡、授权密码两种方式
 // 一律拒（QUICK_AUTH_OFF，不碰库、不记失败次数），不能再生成授权密码、绑权限卡；收回、解绑、作废、看状态照旧（把已有的收回来）。
 
 import { z } from 'zod';
@@ -70,7 +70,7 @@ export const ApproverCredentials = z.preprocess(
 );
 export type ApproverCredentialsInput = z.infer<typeof ApproverCredentials>;
 
-/** 快捷授权关着（CQ4，8.3.49）时的拒绝 */
+/** 快捷授权关着（CQ4，8.3.50）时的拒绝 */
 const quickAuthOff = (message: string) => new AppError(422, 'QUICK_AUTH_OFF', `快捷授权暂时不用了（店主 2026-12-04），${message}`);
 
 // 没有这个人、没有授权密码时也算一次摘要，响应时间与「密码不对」差不多

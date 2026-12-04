@@ -15,6 +15,8 @@ export const APP_ONLY_ENV: readonly string[] = [
   'RATE_LIMIT_IP_PER_MIN',
   'OVERLOAD_MAX_INFLIGHT',
   'OVERLOAD_MAX_LAG_MS',
+  // 附件存到库外的专用卷（QM14 S1）：设在终端里时每个用例的应用都会去核对那个目录；要库外的用例自己换上模拟后端
+  'YUZU_BLOB_DIR',
 ];
 
 /** 从环境变量里去掉只给应用用的那些（全量 vitest.config.ts 与秒级 vitest.unit.config.ts 都在加载配置时调用） */

@@ -111,7 +111,7 @@ export function ticketAuthRequired(items: { tagCode: string; ticketTypeId: numbe
   );
 }
 
-/** 改票种（在店期间）：留存新票种当前的票价，记一条改票种记录；改成更便宜的票种或免票要当场授权（8.3.49 起开关关着，不用授权、照旧进日结异常） */
+/** 改票种（在店期间）：留存新票种当前的票价，记一条改票种记录；改成更便宜的票种或免票要当场授权（8.3.50 起开关关着，不用授权、照旧进日结异常） */
 export async function setVisitTicket(deps: Deps, visitId: number, raw: unknown, ctx: OpContext) {
   const input = parse(VisitTicketInput, raw);
   await deps.sql.begin(async (tx) => {
@@ -149,7 +149,7 @@ export async function setVisitTicket(deps: Deps, visitId: number, raw: unknown, 
         to: type.id,
         name: type.name,
         ...(approval ? { approval: { approverId: approval.approverId, approverName: approval.approverName, reason: approval.reason, grantId: input.grantId } } : {}),
-        // 8.3.49：不用授权时往便宜改（免票或更便宜的票种）照样记下，进日结异常与每日敏感操作汇总
+        // 8.3.50：不用授权时往便宜改（免票或更便宜的票种）照样记下，进日结异常与每日敏感操作汇总
         ...(!approval && isTicketCut(type, current) ? { cut: true } : {}),
       },
       ip: ctx.ip,

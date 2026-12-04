@@ -34,6 +34,7 @@ import { runAttendanceSettlement } from './modules/oa/attendance-daily';
 import { runAnnualLeaveGrant } from './modules/oa/leave';
 import { purgeStaleAttachments } from './modules/oa/attachments';
 import { sweepTrainingUploads } from './modules/training';
+import { runBlobVerify } from './modules/blobs';
 import { sweepReturnedPhoneLockers } from './modules/lockers';
 import { sweepLeaveReturns } from './modules/technician-leave-return';
 
@@ -43,6 +44,8 @@ export interface JobLog {
 }
 
 const sessionPurgeDue = every(60 * 60 * 1000);
+/** 库外对象的后台核对（QM14 S1）：开关 read / write 时每 6 小时一轮 */
+const blobVerifyDue = every(6 * 60 * 60 * 1000);
 
 /** 每项任务最近一次的情况（8.1.53 后端评估：运行状态接口 /api/admin/runtime 给店主看哪项在出错；按进程记，重启清零） */
 export interface JobStatus {
@@ -123,6 +126,13 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('清理没传完的培训上传', '清理没传完的培训上传失败，一小时后重试', async () => {
     const n = await sweepTrainingUploads(sql);
     if (n > 0) log.info(`清掉没传完的培训上传：${n} 个`);
+  });
+  // 附件存到库外（QM14 S1）：开关 read / write 时核对库外对象都在、摘要对（每轮最多 200 个），丢了、不对的改状态并记审计
+  await step('核对库外附件', '核对库外附件失败，6 小时后重试', async () => {
+    if (!blobVerifyDue(now.getTime())) return;
+    const r = await runBlobVerify(deps);
+    if (r?.problems.length) log.error(`库外附件有 ${r.problems.length} 个对不上：${r.problems.map((p) => `${p.key}（${p.status}）`).join('、')}`);
+    if (r?.unavailable) log.error(`库外附件核对停在半路：附件存储不可用（${r.unavailable}）`);
   });
   // 过期的登录（8.1.48 后端评估第 6 节）：原来只在启动时清，长期不重启的门店机 sessions 表一直长；改为每小时清一次
   await step('清理过期登录', '清理过期登录失败，一小时后重试', async () => {

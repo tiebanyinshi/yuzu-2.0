@@ -664,7 +664,7 @@ export function IssueDeskPage() {
       return;
     }
     // 免票（柚子的规矩）：选了免票的牌，同一次接待请值班经理及以上授权一次，要写原因。
-    // 店主 2026-12-04「免票和降档也放开」：8.3.49 起（TICKET_AUTH_ENABLED 关着）不用授权
+    // 店主 2026-12-04「免票和降档也放开」：8.3.50 起（TICKET_AUTH_ENABLED 关着）不用授权
     const freeItems: TicketGrantItem[] = (TICKET_AUTH_ENABLED ? allCodes : []).flatMap((code) => {
       const t = (ticketTypes.data ?? []).find((x) => x.id === (ticketOf[code] ?? defaultTicket));
       return t && isFreeTicket(t) ? [{ tagCode: code, ticketTypeId: t.id }] : [];

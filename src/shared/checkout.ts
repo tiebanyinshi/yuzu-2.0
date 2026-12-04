@@ -60,7 +60,7 @@ export const isFreeTicket = (t: Pick<TicketType, 'price12h' | 'price24h'>) => t.
 /**
  * 这次选票种算不算「往便宜改」（R1.2，店主 2026-10-29 签认）：免票（接待时直接选也算），
  * 或比客人现在留存的票价便宜（任一档更低）。current 为 null 表示客人还没有票种（接待时）。
- * 不管要不要授权，这一类都进日结异常与每日敏感操作汇总（8.3.49）。
+ * 不管要不要授权，这一类都进日结异常与每日敏感操作汇总（8.3.50）。
  */
 export function isTicketCut(type: Pick<TicketType, 'price12h' | 'price24h'>, current: Pick<TicketType, 'price12h' | 'price24h'> | null): boolean {
   if (isFreeTicket(type)) return true;
@@ -69,7 +69,7 @@ export function isTicketCut(type: Pick<TicketType, 'price12h' | 'price24h'>, cur
 
 /**
  * 选这个票种是否需要值班经理及以上当场授权：往便宜改（isTicketCut）就要。
- * 店主 2026-12-04「免票和降档也放开」：8.3.49 起 TICKET_AUTH_ENABLED 关着，一律不用授权（照旧进日结异常）。
+ * 店主 2026-12-04「免票和降档也放开」：8.3.50 起 TICKET_AUTH_ENABLED 关着，一律不用授权（照旧进日结异常）。
  */
 export function ticketChangeNeedsGrant(type: Pick<TicketType, 'price12h' | 'price24h'>, current: Pick<TicketType, 'price12h' | 'price24h'> | null): boolean {
   return TICKET_AUTH_ENABLED && isTicketCut(type, current);

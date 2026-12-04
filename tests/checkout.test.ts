@@ -12,7 +12,7 @@ import { checkout, type CheckoutInputData } from '../src/server/modules/frontdes
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { api, consumeBody, createMember, rechargeBody, setup, type TestContext } from './helpers';
 
-// 店主 2026-12-04「免票和降档也放开」：8.3.49 起免票、改便宜的票种、门票降档不用授权（TICKET_AUTH_ENABLED 关着，见 tests/ticket-auth-off-v8349.test.ts）；
+// 店主 2026-12-04「免票和降档也放开」：8.3.50 起免票、改便宜的票种、门票降档不用授权（TICKET_AUTH_ENABLED 关着，见 tests/ticket-auth-off-v8350.test.ts）；
 // 这里核对的是开关打开时的老规矩（以后要用改回 true），所以在这个文件里打开
 vi.mock('../src/shared/grants', async (orig) => ({ ...(await orig<typeof import('../src/shared/grants')>()), TICKET_AUTH_ENABLED: true }));
 

@@ -2,6 +2,9 @@
 //
 //   migrate                               执行数据库迁移
 //   db-report                             数据库体检报告：最耗时的查询、没用过的索引、最大的表（只读，8.1.54）
+//   blob-check [--verify]                 附件存到库外（QM14）：开关、专用卷能不能写、培训内容放在哪；--verify 逐个核对库外对象（只改核对状态）
+//   blob-mode <off|read> --operator <店主账号>
+//                                         换附件存到库外的开关（店主定了才换；write 在 S2 才开放；换成 read 先核对专用卷）
 //   create-owner <账号> [--name 姓名] [--password 密码]
 //                                         创建店主账号（不填密码则生成临时密码，首次登录需修改）
 //   reset-password <账号>                 重置密码为临时密码
@@ -136,6 +139,8 @@ import { MAX_PDF_SCALE } from './floorplan/read-pdf';
 import { startConversion } from './floorplan/run';
 import { FLOORPLAN_TIMEOUT_MS } from './modules/floorplans';
 import { DEFAULT_STORE_ID, runInStore } from './lib/store-context';
+import { initBlobStore } from './lib/blob-store';
+import { BLOB_OFFLOAD_MODES, blobSummary, setBlobOffloadMode, verifyBlobObjects, type BlobOffloadMode } from './modules/blobs';
 
 /** --control 人数,本金,赠金,累计充值（金额单位元），例如 1234,567890.12,12345,987654 */
 function parseControl(text: string | undefined) {
@@ -825,6 +830,44 @@ async function main() {
           const r = await demoReset(sql, config, { confirm: flag(args, 'confirm'), backupDir: dir, log: (l) => console.log(l) });
           printPrepare(r.prepare, startedAt);
           if (!r.prepare.check.ok) process.exitCode = 1;
+          break;
+        }
+        case 'blob-check': {
+          // 附件存到库外（QM14 S1，docs/BLOB_OFFLOAD.md）：开关、专用卷、培训内容放在哪、登记的对象；--verify 逐个核对库外对象（只改核对状态）
+          await prepareDb(sql, config);
+          const store = await initBlobStore(config);
+          const sum = await blobSummary(sql, config);
+          console.log(`开关 blob_offload：${sum.mode}`);
+          console.log(store ? `专用卷：${config.blobDir}（${sum.health!.ok ? '能写' : `不能写：${sum.health!.problem}`}）` : '专用卷：没配 YUZU_BLOB_DIR（全部在库里）');
+          console.log(`培训内容：库里 ${sum.training.db} 份，库外 ${sum.training.external} 份`);
+          for (const o of sum.objects) console.log(`库外对象 ${o.status}：${o.n} 个，${o.bytes} 字节`);
+          if (args.includes('--verify') && store) {
+            const count = sum.objects.reduce((n, o) => n + o.n, 0);
+            let total = 0;
+            const problems: string[] = [];
+            for (;;) {
+              const r = await verifyBlobObjects(sql, store, { limit: 500 });
+              total += r.checked;
+              problems.push(...r.problems.map((p) => `${p.key}（${p.status}）`));
+              if (r.unavailable) throw new Error(`核对停在半路：附件存储不可用（${r.unavailable}）`);
+              if (r.checked < 500 || total >= count) break;
+            }
+            console.log(`核对了 ${total} 个库外对象，对不上 ${problems.length} 个${problems.length ? `：${problems.join('、')}` : ''}`);
+            if (problems.length) process.exitCode = 1;
+          }
+          if (store && !sum.health!.ok) process.exitCode = 1;
+          break;
+        }
+        case 'blob-mode': {
+          // 换附件存到库外的开关（QM14 S1：只能 off / read；write 在 S2）。店主定了才换，记在店主账号名下
+          const mode = args[0] as BlobOffloadMode;
+          const operatorName = flag(args, 'operator')?.toLowerCase();
+          if (!(BLOB_OFFLOAD_MODES as readonly string[]).includes(mode) || !operatorName) throw new Error('用法：blob-mode <off|read> --operator <店主账号>');
+          await prepareDb(sql, config);
+          const [operator] = await sql<{ id: number; role: string; active: boolean }[]>`SELECT id, role, active FROM staff WHERE username = ${operatorName}`;
+          if (!operator?.active || operator.role !== 'owner') throw new Error(`「${operatorName}」不是在职的店主账号：换开关要记在店主名下`);
+          const r = await setBlobOffloadMode(sql, await initBlobStore(config), mode, Number(operator.id));
+          console.log(`✓ 开关 blob_offload：${r.before} → ${r.after}`);
           break;
         }
         case 'db-report': {

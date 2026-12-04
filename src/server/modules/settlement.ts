@@ -684,7 +684,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
         description: `解开结账锁单 · ${text('reason')} · 经办 ${staff}${approver ? `，${approver}当场授权` : ''}`,
       });
     } else if (e.action === 'frontdesk_ticket') {
-      // 8.3.49 起改便宜的票种、免票不用授权（店主 2026-12-04），没有授权人与原因的照样列出
+      // 8.3.50 起改便宜的票种、免票不用授权（店主 2026-12-04），没有授权人与原因的照样列出
       const a = d.approval as { approverName: string; reason: string } | undefined;
       anomalies.push({
         kind: 'ticket_override',
