@@ -20,7 +20,8 @@ import { currentStoreId, forEachStore } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, NO_REASON, optionalReason, parse, positiveCents } from '../lib/validate';
 import { attachSessions, checkTechnicianForLine } from './clockroom';
-import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, lockVisits, runIdempotent, saveKey } from './frontdesk';
+import { assertCanVoidSession } from './clockroom-change';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './frontdesk';
 import { bumpRoomVersion, logRoomEvent } from './room-center-core';
 import { HOTEL_ELSEWHERE, openRooms, roomOf } from './room-center-ops';
 
@@ -276,7 +277,7 @@ async function creatorActor(tx: Tx, staffId: number): Promise<Actor> {
 
 export const QueuedActInput = z.object({ clientKey, reason: optionalReason(100) });
 
-/** 排队的钟：退掉（明细作废，还没做不限时；原因选填）或现在就派。都记成挂账一类的操作编号，原样重提得到同一个结果 */
+/** 排队的钟：退掉（明细作废，还没做不限时，只能退自己排的；原因选填）或现在就派。都记成挂账一类的操作编号，原样重提得到同一个结果 */
 export async function actOnQueued(deps: Deps, id: number, action: 'cancel' | 'dispatch', raw: unknown, ctx: OpContext): Promise<void> {
   const input = parse(QueuedActInput, raw);
   const { clientKey: key, ...payload } = input;
@@ -298,9 +299,11 @@ export async function actOnQueued(deps: Deps, id: number, action: 'cancel' | 'di
     } else {
       // 8.3.27 结账锁单：作废明细前先解锁
       assertBillUnlocked(locked.visit, locked.tagCode);
-      const [l] = await tx<{ id: number; status: string; name: string; quantity: number; amount: number; technicianId: number | null }[]>`
-        SELECT id, status, name, quantity, amount, technician_id FROM bill_lines WHERE id = ${q.lineId} FOR UPDATE`;
+      const [l] = await tx<{ id: number; status: string; name: string; quantity: number; amount: number; technicianId: number | null; postedBy: number }[]>`
+        SELECT id, status, name, quantity, amount, technician_id, posted_by FROM bill_lines WHERE id = ${q.lineId} FOR UPDATE`;
       if (l!.technicianId !== null) throw conflict('QUEUE_ENDED', '这个排队的钟刚刚派出去了：到钟单上退');
+      // 与取消派钟同一条：还没做不限时，但只能退自己排的；别人排的要当班管理层（Codex 安全审查 21cc63d）
+      if (l!.status === 'active') assertCanVoidSession(ctx.actor, [l!], null, await loadFrontdeskRules(tx), at);
       const text = `退排队的钟：${input.reason || NO_REASON}`;
       if (l!.status === 'active') {
         await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${text}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${l!.id}`;

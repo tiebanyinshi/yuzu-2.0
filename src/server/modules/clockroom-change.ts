@@ -32,13 +32,15 @@ import { writeAudit } from '../lib/audit';
 export const VOID_LATE_HINT = '请当班管理层（值班经理及以上）在钟房退钟；或者走退项：在收银台打开这张手牌的账单，把这一项作废并写原因（要值班经理及以上确认），已经结账的开退款单';
 
 /**
- * 退钟 / 取消派钟能不能做：有「超时退技师」或「作废与撤销」的随时可以；其他人在上钟后规定分钟内可以退（与前台更正同一个时限），
- * 还没上过钟的随时可以取消。店主 2026-12-04「按需求方」（FL6，房12）：时限从上钟算，不再按「这一笔挂了多久、是不是本人挂的」。
+ * 退钟 / 取消派钟能不能做：有「超时退技师」或「作废与撤销」的随时可以；其他人只能退自己挂的，上钟后规定分钟内（与前台更正同一个时限），
+ * 自己挂的还没上过钟的随时可以取消。店主 2026-12-04「按需求方」（FL6，房12）：时限从上钟算，不再按「这一笔挂了多久」；
+ * 「只能退自己挂的」照旧（Codex 安全审查 21cc63d：别人挂的也能退等于绕过管理层更正，可以反复少收）。
  * firstStartedAt 是这张钟单连同它转来、换来的那几张里最早的上钟时刻（voidAnchor）：换技师、转钟以后回到「已派」重新计时，
- * 退的时限仍照客人最早上钟那一刻算，不能借转钟绕过超时退钟
+ * 退的时限仍照客人最早上钟那一刻算，不能借转钟绕过超时退钟；转钟、换技师挂的明细照原来的挂账人，也不能借转钟退别人挂的
  */
-export function assertCanVoidSession(actor: Actor, firstStartedAt: string | null, rules: FrontdeskRules, now: Date) {
+export function assertCanVoidSession(actor: Actor, lines: { postedBy: number }[], firstStartedAt: string | null, rules: FrontdeskRules, now: Date) {
   if (can(actor, 'technician.voidLate') || can(actor, 'frontdesk.correct')) return;
+  if (lines.some((l) => Number(l.postedBy) !== actor.id)) throw new AppError(403, 'VOID_LATE', `这张钟单不是你挂的账，不能直接退：${VOID_LATE_HINT}`);
   if (!firstStartedAt) return;
   const minutes = (now.getTime() - new Date(firstStartedAt).getTime()) / 60_000;
   if (minutes <= rules.selfVoidMinutes) return;

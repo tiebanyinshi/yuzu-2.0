@@ -205,10 +205,26 @@ describe('房2（FL3）排队的钟', () => {
     expect((await act('S401', 'cleaned')).status).toBe(200);
   });
 
-  it('按轮钟的前一个下钟时交给钟房（进待派钟）；退掉不用写原因、明细作废；现在就派不等前一个下钟', async () => {
+  it('按轮钟的前一个下钟时交给钟房（进待派钟）；退掉不用写原因、明细作废，只能退自己排的；现在就派不等前一个下钟', async () => {
     const g = await enter();
     expect((await register('S402', { tagCode: g.tagCode, technicianId: tech['02'] })).status).toBe(200);
     const first = (await guestIn('S402', g.tagCode)).sessions[0]!;
+    // 别人排的：店员退不了，要当班管理层（与取消派钟同一条，Codex 安全审查 21cc63d）
+    const byOwner = await api(ctx.app, ctx.owner, 'POST', on('S402', 'queue-item'), {
+      clientKey: randomUUID(),
+      itemId: ear,
+      quantity: 1,
+      expectedTotal: 8800,
+      visitId: g.visitId,
+      afterSessionId: first.id,
+      mode: 'rotation',
+    });
+    expect(byOwner.status, JSON.stringify(byOwner.body)).toBe(200);
+    const q0 = await queuedRow(g.visitId);
+    const denied = await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/queued/${q0.id}/cancel`, { clientKey: randomUUID(), reason: '' });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.code).toBe('VOID_LATE');
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/room-center/queued/${q0.id}/cancel`, { clientKey: randomUUID(), reason: '' })).status).toBe(200);
     // 退掉：明细作废、账单减回去，原样重提同一个结果
     expect((await queue('S402', { visitId: g.visitId, afterSessionId: first.id, mode: 'rotation' })).status).toBe(200);
     const q1 = await queuedRow(g.visitId);

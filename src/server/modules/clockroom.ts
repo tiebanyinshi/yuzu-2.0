@@ -770,11 +770,11 @@ export async function voidSession(deps: Deps, id: number, raw: unknown, ctx: OpC
     if (cur!.status === 'serving' && !written) throw unprocessable('REASON_REQUIRED', '已经上钟的退钟请写原因（至少 2 个字）');
     const reason = written || NO_REASON;
     const text = `${cur!.status === 'serving' ? '退钟' : '取消派钟'}：${reason}`;
-    const lines = await tx<{ id: number; name: string; quantity: number; amount: number }[]>`
-      SELECT id, name, quantity, amount FROM bill_lines WHERE session_id = ${id} AND status = 'active' ORDER BY id FOR UPDATE`;
+    const lines = await tx<{ id: number; name: string; quantity: number; amount: number; postedBy: number }[]>`
+      SELECT id, name, quantity, amount, posted_by FROM bill_lines WHERE session_id = ${id} AND status = 'active' ORDER BY id FOR UPDATE`;
     const rules = await loadFrontdeskRules(tx);
-    // 8.2.2：超过时限的，当班管理层（「超时退技师」权限）可以直接退；没有的提示走退项。时限从上钟算（店主 2026-12-04 FL6）
-    assertCanVoidSession(ctx.actor, await voidAnchor(tx, id), rules, at);
+    // 8.2.2：别人挂的、超过时限的，当班管理层（「超时退技师」权限）可以直接退；没有的提示走退项。时限从上钟算（店主 2026-12-04 FL6）
+    assertCanVoidSession(ctx.actor, lines, await voidAnchor(tx, id), rules, at);
     for (const l of lines) {
       await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${text}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${l.id}`;
     }

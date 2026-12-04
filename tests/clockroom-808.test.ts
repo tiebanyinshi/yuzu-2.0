@@ -391,40 +391,46 @@ describe('转钟（B05）', () => {
     expect((await api(ctx.app, ctx.owner, 'POST', `/api/clockroom/sessions/${moved.id}/void`, { reason: '客人不做了' })).status).toBe(200);
   });
 
-  it('退项目的时限从上钟算（FL6）：还没上钟的随时能取消、不用写原因；上钟 15 分钟内店员能退（要写原因），别人挂的也能退；超过的要「超时退技师」', async () => {
+  it('退项目的时限从上钟算（FL6）：自己挂的还没上钟随时能取消、不用写原因；上钟 15 分钟内能退（要写原因）；别人挂的、超过时限的要「超时退技师」', async () => {
     const v = await enter();
     const [x] = await idleQueue();
-    // 店主派的、还没上钟：店员取消不用写原因
-    const d = await api(ctx.app, ctx.owner, 'POST', '/api/clockroom/dispatch', {
-      clientKey: randomUUID(),
-      quantity: 1,
-      startNow: false,
-      visitId: v,
-      itemId: foot,
-      technicianId: x!.id,
-      callType: 'designated',
-      expectedTotal: 12800,
-    });
+    const dispatchBy = (who: string, startNow: boolean) =>
+      api(ctx.app, who, 'POST', '/api/clockroom/dispatch', {
+        clientKey: randomUUID(),
+        quantity: 1,
+        startNow,
+        visitId: v,
+        itemId: foot,
+        technicianId: x!.id,
+        callType: 'designated',
+        expectedTotal: 12800,
+      });
+    // 店主派的、还没上钟：店员取消拒绝（不是自己挂的，Codex 安全审查 21cc63d：不能借此绕过管理层更正）
+    const d0 = await dispatchBy(ctx.owner, false);
+    expect(d0.status, JSON.stringify(d0.body)).toBe(200);
+    const s0 = (d0.body.sessions as BoardSession[]).find((z) => z.visitId === v)!;
+    const other = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s0.id}/void`, {});
+    expect(other.status).toBe(403);
+    expect(other.body.error.code).toBe('VOID_LATE');
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/clockroom/sessions/${s0.id}/void`, {})).status).toBe(200);
+
+    // 店员自己派的、还没上钟：挂账超过 15 分钟也能取消（时限从上钟算），不用写原因
+    const d = await dispatchBy(ctx.clerk, false);
     expect(d.status, JSON.stringify(d.body)).toBe(200);
-    const s = (d.body.sessions as BoardSession[]).find((z) => z.visitId === v)!;
-    // 旧规则只有挂账的本人才能退：店主挂的，店员还没上钟照样能取消
+    const s = (d.body.sessions as BoardSession[]).find((z) => z.visitId === v && z.status === 'waiting')!;
+    await ctx.sql.begin(async (tx) => {
+      await tx`ALTER TABLE bill_lines DISABLE TRIGGER bill_lines_guard`;
+      await tx`UPDATE bill_lines SET posted_at = posted_at - interval '30 minutes' WHERE session_id = ${s.id}`;
+      await tx`ALTER TABLE bill_lines ENABLE TRIGGER bill_lines_guard`;
+    });
     const cancel = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s.id}/void`, {});
     expect(cancel.status, JSON.stringify(cancel.body)).toBe(200);
     const [c] = await ctx.sql<{ status: string; voidReason: string }[]>`SELECT status, void_reason FROM technician_sessions WHERE id = ${s.id}`;
     expect(c).toEqual({ status: 'cancelled', voidReason: '未写原因' });
     expect((await ctx.sql<{ voidReason: string }[]>`SELECT void_reason FROM bill_lines WHERE session_id = ${s.id}`)[0]!.voidReason).toBe('取消派钟：未写原因');
 
-    // 店主派的、上了钟：店员退钟要写原因；上钟 10 分钟能退，别人挂的也行
-    const d2 = await api(ctx.app, ctx.owner, 'POST', '/api/clockroom/dispatch', {
-      clientKey: randomUUID(),
-      quantity: 1,
-      startNow: true,
-      visitId: v,
-      itemId: foot,
-      technicianId: x!.id,
-      callType: 'designated',
-      expectedTotal: 12800,
-    });
+    // 店员自己派的、上了钟：退钟要写原因；上钟 16 分钟拒绝，10 分钟能退
+    const d2 = await dispatchBy(ctx.clerk, true);
     expect(d2.status, JSON.stringify(d2.body)).toBe(200);
     const s2 = (d2.body.sessions as BoardSession[]).find((z) => z.visitId === v && z.status === 'serving')!;
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s2.id}/void`, {})).body.error.code).toBe('REASON_REQUIRED');
