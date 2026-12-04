@@ -2,10 +2,12 @@
 //   · 授权密码：6 位数字，系统生成、只显示一次（当面告诉本人）；收银员在授权弹窗里点选他、他输这 6 位就授权。可以重新生成、收回；
 //   · 权限卡：把卡放到读卡器上（或手输芯片号）绑上，授权弹窗里一刷就授权；一张卡只绑一个人，不能是手牌或技师工牌。可以解绑。
 // 只有店主（管理员工账号）能用；岗位能不能授权、能授权哪几项照「岗位权限」，这里不改。
+// 店主 2026-12-04 CQ4「这个功能先去除，暂时不用」：8.3.46 起快捷授权关着（QUICK_AUTH_ENABLED），这里只能收回已有的授权密码、解绑权限卡，
+// 不能再生成、绑（员工名单上也只给还有的人留入口）。
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Nfc } from 'lucide-react';
-import type { AuthQuickStatus } from '@shared/grants';
+import { QUICK_AUTH_ENABLED, type AuthQuickStatus } from '@shared/grants';
 import type { StaffRecord } from '@shared/types';
 import { api, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
 import { qk } from '../../lib/queries';
@@ -43,7 +45,7 @@ export function StaffAuthDialog({ target, onClose }: { target: StaffRecord | nul
     setPending(null);
   });
   // 读卡器刷进来的芯片号直接填进框里（光标在框里时键盘式读卡器本来就打进框里）
-  useCardReader(open && !busy && !pin && !pending, { onCard: (uid) => setCard(uid), onReadError: (message) => setError(message) });
+  useCardReader(open && !busy && !pin && !pending && QUICK_AUTH_ENABLED, { onCard: (uid) => setCard(uid), onReadError: (message) => setError(message) });
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: qk.staff });
@@ -128,29 +130,40 @@ export function StaffAuthDialog({ target, onClose }: { target: StaffRecord | nul
         </div>
       ) : (
         <div className="space-y-5 text-[14px] text-ink-2">
+          {!QUICK_AUTH_ENABLED && (
+            <Notice tone="info" title="快捷授权暂时不用（店主 2026-12-04）" data-testid="staff-auth-off">
+              授权弹窗只认授权人手机号 + 登录密码；这里只能把已有的授权密码收回、权限卡解绑。
+            </Notice>
+          )}
           <section className="space-y-2">
             <p className="font-bold text-ink">授权密码（6 位数字）</p>
-            <p>同事要当场授权（优惠、免单、退菜、超上限……）时，在弹窗里点选{s.displayName}、输这 6 位就授权；不用再输手机号和登录密码。</p>
+            {QUICK_AUTH_ENABLED && <p>同事要当场授权（优惠、免单、退菜、超上限……）时，在弹窗里点选{s.displayName}、输这 6 位就授权；不用再输手机号和登录密码。</p>}
             <p data-testid="staff-auth-pin-status">
               {!st
                 ? status.isError
                   ? '没查到，关掉再打开试试。'
                   : '正在查…'
-                : st.pinSetAt
-                  ? `现在的密码是 ${relativeTime(st.pinSetAt)}生成的。重新生成后旧的马上失效；收回后不能再点选他输密码授权。`
-                  : '还没有授权密码。系统生成、只显示一次；本人登录后也能在「修改密码」页自己重新生成。'}
+                : !QUICK_AUTH_ENABLED
+                  ? st.pinSetAt
+                    ? `还留着一份 ${relativeTime(st.pinSetAt)}生成的授权密码（现在用不上），可以收回。`
+                    : '没有授权密码。'
+                  : st.pinSetAt
+                    ? `现在的密码是 ${relativeTime(st.pinSetAt)}生成的。重新生成后旧的马上失效；收回后不能再点选他输密码授权。`
+                    : '还没有授权密码。系统生成、只显示一次；本人登录后也能在「修改密码」页自己重新生成。'}
             </p>
             <div className="flex gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                loading={busy}
-                disabled={!ready}
-                onClick={() => run({ url: `/api/staff/${s.id}/auth-pin`, body: {}, label: '生成授权密码', done: '' })}
-                data-testid="staff-auth-pin-make"
-              >
-                {st?.hasPin ? '重新生成' : '生成授权密码'}
-              </Button>
+              {QUICK_AUTH_ENABLED && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={busy}
+                  disabled={!ready}
+                  onClick={() => run({ url: `/api/staff/${s.id}/auth-pin`, body: {}, label: '生成授权密码', done: '' })}
+                  data-testid="staff-auth-pin-make"
+                >
+                  {st?.hasPin ? '重新生成' : '生成授权密码'}
+                </Button>
+              )}
               {st?.hasPin && (
                 <Button
                   variant="secondary"
@@ -169,7 +182,15 @@ export function StaffAuthDialog({ target, onClose }: { target: StaffRecord | nul
             <p className="flex items-center gap-1.5 font-bold text-ink">
               <Nfc className="size-4" /> 权限卡
             </p>
-            <p>{st?.hasCard ? '已经绑了权限卡：授权弹窗里一刷就授权。卡丢了先解绑。' : '把卡放到读卡器上（或手输芯片号）再点「绑上」。一张卡只绑一个人，不能是手牌或技师工牌。'}</p>
+            <p>
+              {!QUICK_AUTH_ENABLED
+                ? st?.hasCard
+                  ? '还绑着一张权限卡（现在刷了不认），可以解绑，卡收回来能另作他用。'
+                  : '没有绑权限卡。'
+                : st?.hasCard
+                  ? '已经绑了权限卡：授权弹窗里一刷就授权。卡丢了先解绑。'
+                  : '把卡放到读卡器上（或手输芯片号）再点「绑上」。一张卡只绑一个人，不能是手牌或技师工牌。'}
+            </p>
             {st?.hasCard ? (
               <Button
                 variant="secondary"
@@ -182,24 +203,26 @@ export function StaffAuthDialog({ target, onClose }: { target: StaffRecord | nul
                 解绑
               </Button>
             ) : (
-              <div className="flex items-end gap-2">
-                <Field label="芯片号" htmlFor="staff-auth-card" className="flex-1">
-                  <Input id="staff-auth-card" value={card} onChange={(e) => setCard(e.target.value)} autoComplete="off" className="num" data-testid="staff-auth-card-uid" />
-                </Field>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  loading={busy}
-                  disabled={!ready || !card.trim()}
-                  onClick={() => run({ url: `/api/staff/${s.id}/auth-card`, body: { cardUid: card.trim() }, label: '绑权限卡', done: `已给 ${s.displayName} 绑上权限卡` })}
-                  data-testid="staff-auth-card-bind"
-                >
-                  绑上
-                </Button>
-              </div>
+              QUICK_AUTH_ENABLED && (
+                <div className="flex items-end gap-2">
+                  <Field label="芯片号" htmlFor="staff-auth-card" className="flex-1">
+                    <Input id="staff-auth-card" value={card} onChange={(e) => setCard(e.target.value)} autoComplete="off" className="num" data-testid="staff-auth-card-uid" />
+                  </Field>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={busy}
+                    disabled={!ready || !card.trim()}
+                    onClick={() => run({ url: `/api/staff/${s.id}/auth-card`, body: { cardUid: card.trim() }, label: '绑权限卡', done: `已给 ${s.displayName} 绑上权限卡` })}
+                    data-testid="staff-auth-card-bind"
+                  >
+                    绑上
+                  </Button>
+                </div>
+              )
             )}
           </section>
-          <p className="text-[12.5px] text-ink-3">能授权哪几项照「岗位权限」（例如优惠 / 免单要「当场授权优惠」）；岗位不够的人有授权密码、权限卡也授权不了。</p>
+          {QUICK_AUTH_ENABLED && <p className="text-[12.5px] text-ink-3">能授权哪几项照「岗位权限」（例如优惠 / 免单要「当场授权优惠」）；岗位不够的人有授权密码、权限卡也授权不了。</p>}
         </div>
       )}
       {pending && (

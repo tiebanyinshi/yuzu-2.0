@@ -12,9 +12,11 @@
 // （AUTH_QUICK_STALE），成了加 1。超时、断网后：原样重提（之前那次生效了，重提就对不上被拒；没生效就这一次生效），
 // 或者「作废那一次」（abandonAuthQuick：版本号还是原来的就加 1，还在路上的那次再到也对不上）。所以晚到的旧请求不会覆盖后来的改动。
 // 给别人管（不是本人）的，锁住目标后再核对目标账号与门店范围（modules/staff.ts 的 assertStaffManageTarget，与重置登录密码同一套）。
+// 店主 2026-12-04 CQ4「这个功能先去除，暂时不用」：8.3.46 起关（@shared/grants 的 QUICK_AUTH_ENABLED）。关着时刷卡、授权密码两种方式
+// 一律拒（QUICK_AUTH_OFF，不碰库、不记失败次数），不能再生成授权密码、绑权限卡；收回、解绑、作废、看状态照旧（把已有的收回来）。
 
 import { z } from 'zod';
-import { AUTH_PIN_LENGTH, type Approver, type AuthQuickStatus, type GrantPurpose } from '@shared/grants';
+import { AUTH_PIN_LENGTH, QUICK_AUTH_ENABLED, type Approver, type AuthQuickStatus, type GrantPurpose } from '@shared/grants';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import { ROLE_LABELS } from '@shared/labels';
 import { can, type Duty, type Permission, type Role } from '@shared/permissions';
@@ -68,6 +70,9 @@ export const ApproverCredentials = z.preprocess(
 );
 export type ApproverCredentialsInput = z.infer<typeof ApproverCredentials>;
 
+/** 快捷授权关着（CQ4，8.3.46）时的拒绝 */
+const quickAuthOff = (message: string) => new AppError(422, 'QUICK_AUTH_OFF', `快捷授权暂时不用了（店主 2026-12-04），${message}`);
+
 // 没有这个人、没有授权密码时也算一次摘要，响应时间与「密码不对」差不多
 let dummyHash: Promise<string> | null = null;
 const dummyVerify = async (pin: string) => {
@@ -87,6 +92,7 @@ export async function authenticateApprover(db: Db, input: ApproverCredentialsInp
   };
   const failed = (message: string) => new AppError(403, 'AUTH_FAILED', message);
   const inactive = () => failed('授权人账号已停用');
+  if (input.mode !== 'password' && !QUICK_AUTH_ENABLED) throw quickAuthOff('请输授权人手机号与登录密码');
 
   if (input.mode === 'password') {
     // 授权人的手机号或原来的账号名；输错限次按认出来的账号记（与登录共用一份计数）
@@ -196,6 +202,7 @@ function assertIssuable(s: LockedStaff, what: string) {
 
 /** 给一位员工生成（或重置）授权密码，返回这一次的密码（只在这里出现一次，库里只有摘要）；旧密码马上失效 */
 export async function setAuthPin(deps: Deps, staffId: number, raw: unknown, ctx: OpContext, by: AuthQuickBy): Promise<{ pin: string; setAt: string; version: number }> {
+  if (!QUICK_AUTH_ENABLED) throw quickAuthOff('不能再生成授权密码（已有的可以收回）');
   const { version } = parse(VersionInput, raw ?? {});
   const pin = randomPin();
   const hash = await hashPassword(pin);
@@ -280,6 +287,7 @@ export async function bindAuthCard(deps: Deps, staffId: number, raw: unknown, ct
   const input = parse(CardInput, raw);
   const uid = input.cardUid ? normalizeCardUid(input.cardUid) : null;
   if (uid !== null && !CARD_UID_PATTERN.test(uid)) throw badRequest('芯片号要是 4–32 位数字或字母');
+  if (uid !== null && !QUICK_AUTH_ENABLED) throw quickAuthOff('不能再绑权限卡（已绑的可以解绑）');
   try {
     await deps.sql.begin(async (tx) => {
       await lockAllCardBindings(tx);

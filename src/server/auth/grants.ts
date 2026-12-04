@@ -27,6 +27,7 @@ import {
   GRANT_PURPOSES,
   grantCovers,
   GRANT_TTL_MINUTES,
+  QUICK_AUTH_ENABLED,
   sortedVisitIds,
   ticketGrantCovers,
   type DiscountScope,
@@ -385,6 +386,7 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
   // 授权弹窗里点选的授权人：本店在职、岗位能授权这项的人；优惠 / 免单、公司承担不能由收银的本人授权（店主除外），不列本人
   app.get('/api/auth/approvers', { preHandler: guard() }, async (req) => {
     const { purpose } = parse(Purpose, req.query);
+    if (!QUICK_AUTH_ENABLED) return []; // 快捷授权关着（CQ4，8.3.46）：没有可点选的人
     const excludeSelf = selfDiscount(purpose, req.actor.id, { id: req.actor.id, role: req.actor.role });
     return listApprovers(sql, PURPOSE_RULES[purpose].approver, excludeSelf ? req.actor.id : null);
   });

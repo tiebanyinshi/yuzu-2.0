@@ -60,6 +60,12 @@ export const GRANT_APPROVER_PERMISSIONS: readonly Permission[] = [...new Set(Obj
 // 授权人不用再输手机号与登录密码：刷自己的权限卡，或在弹窗里点选自己、输 6 位授权密码；手机号 + 登录密码收在「其他方式」里照旧能用。
 /** 授权密码几位（系统生成、只显示一次，同点单密码） */
 export const AUTH_PIN_LENGTH = 6;
+/**
+ * 快捷授权开不开：店主 2026-12-04 CQ4「这个功能先去除，暂时不用」，8.3.46 起关（docs/CASHIER_V8326.md 第 35 节）。
+ * 关着时授权弹窗只有授权人手机号 + 登录密码，服务端不认刷权限卡、授权密码（QUICK_AUTH_OFF），不能再生成授权密码、绑权限卡；
+ * 已有的照旧能收回、解绑。库里的授权密码摘要、权限卡芯片号不动，以后要用改回 true。
+ */
+export const QUICK_AUTH_ENABLED = false as boolean;
 /** 授权人怎么证明是自己：刷权限卡 / 点选 + 6 位授权密码 / 手机号 + 登录密码（不带 mode 的旧请求按 password） */
 export type AuthorizeCredentials = { mode: 'card'; cardUid: string } | { mode: 'pin'; staffId: number; pin: string } | { mode: 'password'; username: string; password: string };
 /** 授权弹窗里点选的授权人（GET /api/auth/approvers?purpose=）：本店在职、岗位能授权这项的人；不能由本人授权的用途不列本人 */

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, ShieldCheck, UtensilsCrossed } from 'lucide-react';
 import type { OrderPinStatus } from '@shared/emenu';
-import { GRANT_APPROVER_PERMISSIONS, type AuthQuickStatus } from '@shared/grants';
+import { GRANT_APPROVER_PERMISSIONS, QUICK_AUTH_ENABLED, type AuthQuickStatus } from '@shared/grants';
 import type { SessionInfo } from '@shared/types';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { qk } from '../../lib/queries';
@@ -123,12 +123,13 @@ function OrderPinCard() {
 /**
  * 本人的授权密码（8.3.29，I17，D4）：当场授权时，收银员在弹窗里点选你、你输这 6 位数字授权（也可以刷你的权限卡）。
  * 系统生成、只显示一次；岗位能授权至少一项的人才显示这一块。权限卡由店主在后台「员工账号」里绑。
+ * 店主 2026-12-04 CQ4：8.3.46 起快捷授权关着（QUICK_AUTH_ENABLED），这一块不显示。
  */
 function AuthPinCard() {
   const can = useCan();
   return (
     <SelfPinCard
-      show={GRANT_APPROVER_PERMISSIONS.some((p) => can(p))}
+      show={QUICK_AUTH_ENABLED && GRANT_APPROVER_PERMISSIONS.some((p) => can(p))}
       url="/api/auth/auth-pin"
       read={(d: AuthQuickStatus) => ({
         has: d.hasPin,
