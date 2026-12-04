@@ -1,6 +1,5 @@
 // 8.3.32 门票打折 / 赠送 / 改价（I16，docs/CASHIER_V8326.md 第 17 节）：
-//   · 店主 2026-12-04 CQ7：下限不按岗位设——有结账权限的写原因就打折、改价，不用当场授权（8.3.45 起）；
-//     只有赠送（收 0 元）与免票一样：没有「当场授权优惠」的要值班经理及以上当场授权，授权绑定这位客人、此刻的门票原价（安全审查 2eaac4b）；
+//   · 店主 2026-12-04 CQ7：下限不按岗位设——有结账权限的写原因就打折、赠送、改价，不用当场授权（8.3.45 起；这项授权不再签发）；
 //   · 详情、结账预览按此刻的门票算；打折算进单项打折，结账时门票挂上账单以后记成那一行的单项折扣，这条打折记成已结账；
 //   · 按折扣打的跟着门票跳档；改价绑定改价时的原价，门票价钱变了结账拒绝（要恢复原价再改）；
 //   · 恢复原价要写原因；锁单时不能打、不能撤；结账以后不能再撤；反结账以后打折回到有效，重新结账再记一次；
@@ -95,7 +94,7 @@ describe('门票打折 / 赠送 / 改价', () => {
     expect(p1.visits[0]).toMatchObject({ lineDiscount: 10980, ticket: { amount: 109800, discount: { finalAmount: 98820 } } });
     expect(code(await disc(id, { expectedAmount: 109800, rate: 90 }))).toBe('SAME_DISCOUNT');
 
-    // 八折、五折都不按岗位设下限：收银员写原因就打（CQ7）；不到 0 元的不签发授权（连授权人的手机号、密码都不看）
+    // 八折、五折都不按岗位设下限：收银员写原因就打（CQ7）；这项授权不再签发（连授权人的手机号、密码都不看）
     expect(code(await authorize({ visitId: id, finalAmount: 54900, reason: '老客' }))).toBe('GRANT_NOT_NEEDED');
     expect(code(await authorize({ visitId: id, finalAmount: 87840, reason: '老客' }, 'nobody'))).toBe('GRANT_NOT_NEEDED');
     const r2 = await disc(id, { expectedAmount: 109800, rate: 80, reason: '经理招待' });
@@ -177,27 +176,12 @@ describe('门票打折 / 赠送 / 改价', () => {
     await checks();
   });
 
-  it('赠送（收 0 元）与免票一样：收银员要值班经理及以上当场授权、店主直接送；锁单时不能打、不能恢复；打过折的门票不再用会员折扣、券', async () => {
+  it('赠送：收银员写原因就能送（CQ7）；锁单时不能打、不能恢复；打过折的门票不再用会员折扣、券', async () => {
     const { id } = await enter();
-    const other = await enter();
-    // 收银员按折扣 0、改价 0 都送不了，要当场授权（安全审查 2eaac4b）；另一位收银员授权不了
-    expect(code(await disc(id, { expectedAmount: 109800, rate: 0, reason: '客诉补偿' }))).toBe('TICKET_DISCOUNT_AUTH_REQUIRED');
-    expect(code(await disc(id, { expectedAmount: 109800, finalAmount: 0, reason: '客诉补偿' }))).toBe('TICKET_DISCOUNT_AUTH_REQUIRED');
-    expect(await adjustmentsOf(id)).toEqual([]);
-    expect((await authorize({ visitId: id, finalAmount: 0, reason: '客诉补偿' }, 'clerk2')).status).toBe(403);
-    const g = await authorize({ visitId: id, finalAmount: 0, reason: '客诉补偿' });
-    expect(g.status, JSON.stringify(g.body)).toBe(200);
-    // 授权绑定这位客人：拿去送别人的不行
-    expect(code(await disc(other.id, { expectedAmount: 109800, rate: 0, reason: '客诉补偿', grantId: g.body.grantId }))).toBe('GRANT_SCOPE');
-    const r = await disc(id, { expectedAmount: 109800, rate: 0, reason: '客诉补偿', grantId: g.body.grantId });
+    const r = await disc(id, { expectedAmount: 109800, rate: 0, reason: '客诉补偿' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body.ticket!.discount).toMatchObject({ mode: 'free', finalAmount: 0, discount: 109800, approvedByName: '张经理' });
-    expect(await adjustmentsOf(id)).toMatchObject([{ kind: 'comp', tier: 'cashier' }]);
-    expect((await adjustmentsOf(id))[0]!.approvedBy).not.toBeNull();
-    // 店主有「当场授权优惠」，自己直接送
-    const o = await disc(other.id, { expectedAmount: 109800, finalAmount: 0, reason: '店主招待' }, ctx.owner);
-    expect(o.status, JSON.stringify(o.body)).toBe(200);
-    expect(await adjustmentsOf(other.id)).toMatchObject([{ kind: 'comp', tier: 'owner', approvedBy: null }]);
+    expect(r.body.ticket!.discount).toMatchObject({ mode: 'free', finalAmount: 0, discount: 109800 });
+    expect(await adjustmentsOf(id)).toMatchObject([{ kind: 'comp', tier: 'cashier', approvedBy: null }]);
     const p = await preview(id);
     expect(p.totalAmount - (p.lineDiscountAmount ?? 0)).toBe(0);
     expect((p.countCardLines ?? []).some((l) => l.ticketTypeId !== null)).toBe(false);
@@ -211,7 +195,6 @@ describe('门票打折 / 赠送 / 改价', () => {
     const c = await pay(id, 109800, 109800, ctx.owner);
     expect(c.status, JSON.stringify(c.body)).toBe(200);
     expect(await ticketLineDiscounts(id)).toMatchObject([{ listAmount: 109800, finalAmount: 0, rate: 0 }]);
-    expect((await ticketLineDiscounts(id))[0]!.approvedBy).not.toBeNull();
     await checks();
   });
 });

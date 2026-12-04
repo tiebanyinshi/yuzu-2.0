@@ -22,7 +22,7 @@ const TEXT: Record<GrantPurpose, { title: string; who: string }> = {
   company_charge: { title: '公司承担', who: '请值班经理、店总或店主看过金额与原因后授权（不能由收银的本人授权）' },
   bill_unlock: { title: '解开结账锁单', who: '请值班经理、店总或店主看过手牌与原因后授权' },
   ticket_downgrade: { title: '门票降档', who: '请值班经理、店总或店主看过手牌、档数与原因后授权' },
-  ticket_line_discount: { title: '门票赠送（收 0 元）', who: '与免票一样，请值班经理、店总或店主看过手牌、门票与原因后授权' },
+  ticket_line_discount: { title: '门票打折', who: '请岗位够打到这个价的人看过手牌、门票与原因后授权' },
 };
 
 /**

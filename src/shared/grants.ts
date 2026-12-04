@@ -16,7 +16,6 @@
 //   · ticket_downgrade：门票一键降档——后台打开「每次都要授权」，或累计降超过一档（值班经理、店总、店主可授权，8.3.31 I16、D2），
 //     绑定这位客人与降完以后一共降几档、原因。
 //   · ticket_line_discount：门票打折 / 赠送 / 改价超过打折人那一档的下限（8.3.32 I16，授权人那一档要够打到这个价），绑定这位客人、此刻的门票原价与折后价、原因。
-//     8.3.45 起（店主 2026-12-04 CQ7 不按岗位设下限）只有赠送（收 0 元，与免票一样）要授权，授权人要有「当场授权优惠」。
 import type { Permission } from './permissions';
 
 export const GRANT_PURPOSES = [
@@ -156,7 +155,7 @@ export interface TicketDowngradeScope {
   reason: string;
 }
 
-/** 门票打折 / 赠送 / 改价的授权对象（8.3.32 I16；8.3.45 起只签发赠送的）：哪位客人、此刻的门票原价、要收多少、原因 */
+/** 门票打折 / 赠送 / 改价的授权对象（8.3.32 I16）：哪位客人、此刻的门票原价、要收多少、原因 */
 export interface TicketLineDiscountScope {
   visitId: number;
   tagCode: string;
