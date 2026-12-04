@@ -11,7 +11,7 @@
 // 结账在锁来访以后解锁（同一个事务）；到期扫描先锁来访再锁锁牌记录，与锁、解锁同一个方向。
 
 import { z } from 'zod';
-import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_REASON, type AwayLock, type AwayLockReleaseKind } from '@shared/away-lock';
+import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_REASON, type AwayLock, type AwayLockBrief, type AwayLockReleaseKind } from '@shared/away-lock';
 import { PREPAY_REASON, type TagDepositMethod } from '@shared/tag-deposit';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
@@ -81,6 +81,12 @@ export async function awayLockOf(db: Db, visitId: number): Promise<AwayLock | nu
     lockedByName: r.lockedByName,
     deposit: r.depositId && r.depositNo && r.method ? { id: Number(r.depositId), depositNo: r.depositNo, method: r.method, amount: Number(r.amount) } : null,
   };
+}
+
+/** 刷牌预览用（8.3.47 餐厅入口 入2、泡池 池4）：此刻锁着的那一把锁到几点；只读、不加锁，提交时照旧由挂账、派钟在锁里拦 */
+export async function awayLockBriefOf(db: Db, visitId: number): Promise<AwayLockBrief | null> {
+  const [l] = await db<{ lockUntil: Date | string | null }[]>`SELECT lock_until FROM visit_tag_locks WHERE visit_id = ${visitId} AND released_at IS NULL`;
+  return l ? { lockUntil: l.lockUntil ? new Date(l.lockUntil).toISOString() : null } : null;
 }
 
 /** 锁着的来访不能再挂账（postChargesTx 在锁住来访以后调用）；发牌后的异常处置（加收）不拦 */

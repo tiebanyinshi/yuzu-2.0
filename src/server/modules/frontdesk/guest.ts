@@ -3,7 +3,7 @@
 // 锁（docs/LOCKING.md 第 1 节「前台」）：
 //   · 改类别：来访（FOR UPDATE，与换牌、结账对来访的锁串行；结了账的不能改）→ 改 visits.guest_category → 插入改类别记录；
 //   · 改偏好：来访（FOR SHARE）→ 按格 upsert / 删除 guest_preferences（会员的记在会员上，一位会员同时只有一次在店来访，所以不另锁会员）；
-//   · 客诉标已处理：备注一行（FOR SHARE）→ 插入处理记录，一条只能标一次靠 remark_id 唯一兜底；
+//   · 客诉标已处理：备注一行（FOR NO KEY UPDATE，8.3.47 起：与撤下的共享锁互斥，锁住以后再查有没有撤下）→ 插入处理记录，一条只能标一次靠 remark_id 唯一兜底；
 //   · 高风险推送（每分钟的任务）：不锁业务行，只插入推送记录（visit_id + reason 唯一），插进去了才在同一个事务里写站内通知。
 // 这几样都不动钱、不动账单，不带操作编号：改类别、改偏好是「改成这个值」，重提结果一样；标已处理重提被唯一约束挡下、返回「已经标过」。
 
@@ -170,10 +170,13 @@ export async function resolveComplaint(deps: Deps, remarkId: number, raw: unknow
     await setTxTimeouts(tx);
     const [r] = await tx<{ id: number; tag: string; note: string; visitId: number; visitNo: string }[]>`
       SELECT r.id, r.tag, r.note, r.visit_id, v.visit_no FROM visit_remarks r JOIN visits v ON v.id = r.visit_id
-      WHERE r.id = ${remarkId} AND ${storeIn(tx, 'v.store_id')} FOR SHARE OF r`;
+      WHERE r.id = ${remarkId} AND ${storeIn(tx, 'v.store_id')} FOR NO KEY UPDATE OF r`;
     if (!r) throw unprocessable('REMARK_NOT_FOUND', '这条备注不存在，请刷新后重试');
     const rules = await loadGuestRules(tx);
     if (!rules.complaintTags.includes(r.tag)) throw unprocessable('NOT_COMPLAINT', '这条备注不是客诉台账里的，请刷新');
+    // 8.3.47（诉9）：撤下了的不能再标已处理。锁住备注以后另查一次（撤下拿的是共享锁，同时在撤的等它提交了才查得到）
+    const [removed] = await tx`SELECT 1 FROM visit_remark_removals WHERE remark_id = ${r.id}`;
+    if (removed) throw conflict('REMARK_REMOVED', '这条已经撤下了，请刷新');
     try {
       await tx`INSERT INTO visit_remark_resolutions (remark_id, note, created_by) VALUES (${r.id}, ${input.note}, ${ctx.actor.id})`;
     } catch (e) {

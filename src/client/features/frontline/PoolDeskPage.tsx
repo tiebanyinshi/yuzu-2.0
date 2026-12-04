@@ -34,7 +34,7 @@ import { Navigate } from 'react-router';
 import { awayUntilText } from '@shared/away-lock';
 import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import { techFilterOf, type BoardTechnician, type ClockroomBoard } from '@shared/clockroom';
-import { normalizeTagCode, TAG_CODE_PATTERN, type VisitDetail } from '@shared/frontdesk';
+import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { pinyinInitials } from '@shared/pinyin-initials';
 import { POOL_SIDE_LABELS, type PoolGuest, type PoolSide, type PoolTechnician } from '@shared/pool';
@@ -215,14 +215,8 @@ export function PoolDeskPage() {
     let g: PoolGuest;
     try {
       g = await api.get<PoolGuest>(`/api/pool/guest?code=${encodeURIComponent(code)}`);
-      // 锁牌外出：PoolGuest 不带锁牌状态，有前台查看权限的读一次这次来访（同收银台、餐厅入口），锁着就不开单；
-      // 没有这个权限的（或读不到的）照旧到派钟时由服务端拦（TAG_AWAY_LOCKED，写原话）
-      const lock = can('frontdesk.read')
-        ? await api.get<VisitDetail>(`/api/frontdesk/visits/${g.visitId}`).then(
-            (v) => v.awayLock ?? null,
-            () => null,
-          )
-        : null;
+      // 锁牌外出：8.3.47 起 PoolGuest 带着（池4），只有派钟权限的岗位也看得到，锁着就不开单；刷完以后才锁的照旧到派钟时由服务端拦（TAG_AWAY_LOCKED，写原话）
+      const lock = g.awayLock;
       if (lock) return no(`手牌 ${g.tagCode} 锁牌外出中（${awayUntilText(lock.lockUntil, formatTime)}），不能下单；客人回来先到收银台解锁`);
     } catch (e) {
       return no(errorMessage(e));

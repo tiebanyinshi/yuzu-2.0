@@ -63,15 +63,15 @@ export const enteredRow = (entries: readonly MealEntryRow[], visitId: number, pe
 
 /**
  * 预览看完、加进这一组之前：这张牌为什么不能登记（能登记返回 null）。
- * 不在供餐时间、这一餐已经登记过（写几点、谁登的）、锁牌外出（有前台读的权限才查得到，awayUntil 由页面取）
+ * 不在供餐时间、这一餐已经登记过（写几点、谁登的）、锁牌外出（8.3.47 起预览带着，平板也看得到）
  */
-export function previewProblem(p: MealEntryPreview, entries: readonly MealEntryRow[], away: { lockUntil: string | null } | null, hm: (iso: string) => string): string | null {
+export function previewProblem(p: MealEntryPreview, entries: readonly MealEntryRow[], hm: (iso: string) => string): string | null {
   if (!p.period) return `手牌 ${p.tagCode}：现在不是供餐时间，不能登记`;
   if (p.entered) {
     const row = enteredRow(entries, p.visitId, p.period.key);
     return `手牌 ${p.tagCode} 今天的${p.period.label}已经登记过了${row ? `（${hm(row.at)} · ${row.staffName}）` : ''}，不再登记`;
   }
-  if (away) return `手牌 ${p.tagCode} 的客人锁牌外出（${awayUntilText(away.lockUntil, hm)}），不能登记；客人回来先在收银台解锁`;
+  if (p.awayLock) return `手牌 ${p.tagCode} 的客人锁牌外出（${awayUntilText(p.awayLock.lockUntil, hm)}），不能登记；客人回来先在收银台解锁`;
   return null;
 }
 
@@ -88,36 +88,8 @@ export const todayTotal = (entries: readonly MealEntryRow[]) => ({ all: entries.
 /** 今天登记的列表：没作废的在前（最新的在前），作废的划线排在后面 */
 export const sortEntries = (entries: readonly MealEntryRow[]) => [...entries].sort((a, b) => Number(a.voided) - Number(b.voided) || b.id - a.id);
 
-/** 餐费那一行的名字（服务端 createMealEntry：「午餐自助」） */
-export const mealLineName = (period: MealPeriodKey) => `${MEAL_PERIOD_LABELS[period]}自助`;
-
-/** 账单上那一行和登记时间最多差几秒（登记、挂账在同一个事务里，各取一次时间） */
-const LINE_AT_SLACK_MS = 10_000;
-
-/**
- * 作废登记：在这位客人的账单明细里找出这一次登记的那一行餐费。
- * 入口列表（GET /api/dining/meal-entries）不回明细编号；这一页刚登记的知道操作编号，账单明细的 postKey 就是它（准）；
- * 别的入口、更早登记的按「名字（午餐自助）、餐饮、不是菜单上的菜、金额、营业日、经办、时间差不超过 10 秒」对，只认刚好对上一行的。
- * 对不上或对上不止一行返回 null（页面提示去收银台作废，不猜）
- */
-export function findMealLine(lines: readonly BillLine[], e: MealEntryRow, date: string, key: string | null): BillLine | null {
-  if (key) {
-    const byKey = lines.filter((l) => l.postKey === key && l.source === 'dining');
-    if (byKey.length === 1) return byKey[0]!;
-  }
-  const at = Date.parse(e.at);
-  const hits = lines.filter(
-    (l) =>
-      l.source === 'dining' &&
-      l.itemId === null &&
-      l.name === mealLineName(e.period) &&
-      l.amount === e.price &&
-      l.businessDate === date &&
-      l.postedByName === e.staffName &&
-      Math.abs(Date.parse(l.postedAt) - at) <= LINE_AT_SLACK_MS,
-  );
-  return hits.length === 1 ? hits[0]! : null;
-}
+/** 作废登记：入口列表带着那一行餐费的明细编号（8.3.47 入1），在这位客人的账单里按编号找那一行（找不到返回 null，不再按名字、金额去对） */
+export const mealLineOf = (lines: readonly BillLine[], e: Pick<MealEntryRow, 'lineId'>): BillLine | null => lines.find((l) => l.id === e.lineId) ?? null;
 
 /** 选中作废的一行时写「原因 · 作废人 时间」（照 demo）；账单那一行没带作废人、时间的就少写那一段 */
 export function voidedText(line: Pick<BillLine, 'voidReason' | 'voidedByName' | 'voidedAt'>, hm: (iso: string) => string): string {
