@@ -2,7 +2,7 @@
  * 前端线第三波第 5–6 组：柜况新版的纯逻辑（不依赖 React），页面在 LockerDeskPage.tsx。
  * 分区页签、认柜号与区名、按状态筛、写原因那一问的回车、锁牌报修暂停「结果待确认」的核对，都在这里，单测 tests/frontline-locker.test.ts。
  */
-import { normalizeTagCode, tagArea, TAG_CODE_PATTERN, ZONE_LABELS, type BoardTag, type TagZone } from '@shared/frontdesk';
+import { CABINET_TIERS, cabinetTierOf, normalizeTagCode, tagArea, TAG_CODE_PATTERN, ZONE_LABELS, type BoardTag, type CabinetParity, type CabinetTier, type TagZone } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import { toHalfWidth } from '@shared/halfwidth';
 import { lockerState, LOCKER_SELECT_ISSUE_LABELS, LOCKER_STATE_LABELS, type LockerSelectView, type LockerState } from '@shared/lockers';
@@ -65,6 +65,18 @@ export type LockerFilter = 'all' | LockerState;
 /** 照 demo 的顺序：全部、在用、空闲、锁定、维修中、暂停使用、停用（demo 的「待打扫」柚子没有这个状态，见接口清单） */
 export const LOCKER_FILTERS: readonly LockerFilter[] = ['all', 'in_use', 'free', 'locked', 'repair', 'paused', 'inactive'];
 export const filterLabel = (f: LockerFilter) => (f === 'all' ? '全部' : LOCKER_STATE_LABELS[f]);
+
+/** 按柜子类型筛（店主 2026-12-04：上柜 / 下柜 / 通柜） */
+export type LockerTierFilter = 'all' | CabinetTier;
+export const LOCKER_TIER_FILTERS: readonly LockerTierFilter[] = ['all', ...CABINET_TIERS];
+export function countTiers(list: readonly BoardTag[], parity: CabinetParity): Record<CabinetTier, number> {
+  const c: Record<CabinetTier, number> = { upper: 0, lower: 0, full: 0 };
+  for (const t of list) {
+    const tier = cabinetTierOf(t, parity);
+    if (tier) c[tier] += 1;
+  }
+  return c;
+}
 
 export type PhoneFilter = 'all' | 'held' | 'free' | 'issue';
 export const PHONE_FILTERS: readonly PhoneFilter[] = ['all', 'held', 'free', 'issue'];

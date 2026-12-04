@@ -21,7 +21,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { TAG_ZONES, ZONE_LABELS, type BoardTag, type FrontdeskBoard, type TagException, type TagZone } from '@shared/frontdesk';
+import { CABINET_TIER_LABELS, cabinetTierOf, TAG_ZONES, ZONE_LABELS, type BoardTag, type FrontdeskBoard, type TagException, type TagZone } from '@shared/frontdesk';
 import { lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
@@ -42,10 +42,12 @@ import { useLockerHardware, type ControllerView } from './lockerDeskHardware';
 import {
   afterText,
   countStates,
+  countTiers,
   filterLabel,
   idleFirst,
   JUST_MS,
   LOCKER_FILTERS,
+  LOCKER_TIER_FILTERS,
   lockerSwipePaused,
   PHONE_FILTER_LABELS,
   PHONE_FILTERS,
@@ -61,6 +63,7 @@ import {
   zoneTags,
   zoneTitle,
   type LockerFilter,
+  type LockerTierFilter,
   type PhoneFilter,
   type TagOp,
   type ZoneKey,
@@ -139,14 +142,19 @@ function LockerDesk() {
   const cur = noLockers ? null : zone && zones.includes(zone) ? zone : zones[0]!;
   const isPhone = cur === PHONE_ZONE;
   const [filter, setFilter] = useState<LockerFilter>('all');
+  const [tierFilter, setTierFilter] = useState<LockerTierFilter>('all');
   const [pfilter, setPfilter] = useState<PhoneFilter>('all');
   const inZone = useMemo(() => (!cur || isPhone ? [] : zoneTags(tags, cur)), [tags, cur, isPhone]);
   // 8.3.36 I10：闲置最久的排前面（推荐先发空得最久的）；本机记着，下次打开照旧
   const [idleSort, setIdleSort] = useState(() => readIdleSort());
+  const parity = boardQ.data?.rules.cabinetParity ?? 'none';
+  const zoneTierCounts = useMemo(() => countTiers(inZone, parity), [inZone, parity]);
+  const hasTierChips = zoneTierCounts.upper + zoneTierCounts.lower + zoneTierCounts.full > 0;
   const list = useMemo(() => {
-    const l = filter === 'all' ? inZone : inZone.filter((t) => lockerState(t) === filter);
-    return idleSort ? idleFirst(l, now) : l;
-  }, [inZone, filter, idleSort, now]);
+    const byState = filter === 'all' ? inZone : inZone.filter((t) => lockerState(t) === filter);
+    const byTier = tierFilter === 'all' ? byState : byState.filter((t) => cabinetTierOf(t, parity) === tierFilter);
+    return idleSort ? idleFirst(byTier, now) : byTier;
+  }, [inZone, filter, tierFilter, parity, idleSort, now]);
   const [selCode, setSelCode] = useState<string | null>(null);
   const sel = list.find((t) => t.code === selCode) ?? list[0] ?? null;
   const [selNo, setSelNo] = useState<string | null>(null);
@@ -313,12 +321,14 @@ function LockerDesk() {
     setSex(t.zone);
     setZone(zoneKeyOf(t));
     setFilter('all');
+    setTierFilter('all');
     setSelCode(t.code);
   };
   const turnZone = (d: number) => {
     const i = cur ? zones.indexOf(cur) : -1;
     setZone(zones[(i + d + zones.length) % zones.length]!);
     setFilter('all');
+    setTierFilter('all');
     setPfilter('all');
     setSelCode(null);
     setSelNo(null);
@@ -334,6 +344,7 @@ function LockerDesk() {
     setSex(next);
     setZone(null);
     setFilter('all');
+    setTierFilter('all');
     setSelCode(null);
     setMsg({ tone: 'ok', text: `换到${sexText(next)}柜` });
   };
@@ -356,6 +367,7 @@ function LockerDesk() {
       setSex(r.sex);
       setZone(r.zone);
       setFilter('all');
+      setTierFilter('all');
       setSelCode(null);
       return setMsg({ tone: 'ok', text: `换到${zoneTitle(r.zone)}` });
     }
@@ -607,8 +619,9 @@ function LockerDesk() {
       } else if (e.key === 'Escape') {
         if (pend.length && !pendHidden) setPendHidden(true);
         else if (text) setText('');
-        else if (filter !== 'all' || pfilter !== 'all') {
+        else if (filter !== 'all' || tierFilter !== 'all' || pfilter !== 'all') {
           setFilter('all');
+          setTierFilter('all');
           setPfilter('all');
         } else setMsg(null);
       } else if (e.key === 'Tab') {
@@ -751,6 +764,7 @@ function LockerDesk() {
                       onClick={() => {
                         setZone(z);
                         setFilter('all');
+                        setTierFilter('all');
                         setPfilter('all');
                         setSelCode(null);
                         setSelNo(null);
@@ -821,6 +835,29 @@ function LockerDesk() {
                 </button>
               )}
             </div>
+            {!isPhone && hasTierChips && (
+              <div className="flex flex-wrap items-center gap-1.5" data-testid="locker-tier-filters">
+                <span className="text-[12px] font-semibold text-ink-3">柜子类型</span>
+                {LOCKER_TIER_FILTERS.map((tf) => {
+                  const cnt = tf === 'all' ? inZone.length : zoneTierCounts[tf];
+                  if (tf !== 'all' && cnt === 0) return null;
+                  return (
+                    <button
+                      key={tf}
+                      type="button"
+                      onClick={() => {
+                        setTierFilter(tf);
+                        setSelCode(null);
+                      }}
+                      className={cn('tap relative h-7 rounded-full px-2.5 text-[12px] font-semibold', tf === tierFilter ? 'bg-pine text-paper' : 'bg-paper-3 text-ink-2')}
+                      data-testid={`locker-tier-filter-${tf}`}
+                    >
+                      {tf === 'all' ? '全部' : CABINET_TIER_LABELS[tf]} <span className="num">{cnt}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
             {boardQ.isError && !boardQ.data ? (
@@ -851,7 +888,8 @@ function LockerDesk() {
               )
             ) : list.length === 0 || !cur ? (
               <p className="py-6 text-center text-[13px] text-ink-3" data-testid="locker-empty">
-                {cur ? zoneTitle(cur) : ''}没有「{filterLabel(filter)}」的柜子；按 F12 或 Esc 看全部
+                {cur ? zoneTitle(cur) : ''}没有「{filterLabel(filter)}
+                {tierFilter === 'all' ? '' : ` · ${CABINET_TIER_LABELS[tierFilter]}`}」的柜子；按 F12 或 Esc 看全部
               </p>
             ) : (
               <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2" data-testid="locker-grid">
@@ -860,6 +898,7 @@ function LockerDesk() {
                     key={t.id}
                     tag={t}
                     now={now}
+                    parity={parity}
                     selected={t.code === sel?.code}
                     just={justCodes.has(t.code)}
                     onPick={() => {
@@ -884,7 +923,17 @@ function LockerDesk() {
           />
           {isPhone
             ? selPhone && <PhoneDetail slot={selPhone} acts={phoneActs(selPhone)} onAct={press} />
-            : sel && <LockerDetail tag={sel} ex={exOf.get(sel.id)} phone={ctl?.canSelect && hw.phones ? (holding.get(sel.code) ?? null) : undefined} now={now} acts={tagActs(sel)} onAct={press} />}
+            : sel && (
+                <LockerDetail
+                  tag={sel}
+                  ex={exOf.get(sel.id)}
+                  phone={ctl?.canSelect && hw.phones ? (holding.get(sel.code) ?? null) : undefined}
+                  parity={parity}
+                  now={now}
+                  acts={tagActs(sel)}
+                  onAct={press}
+                />
+              )}
           <EncoderBox
             canCard={!!ctl?.canCard}
             card={hw.card}
