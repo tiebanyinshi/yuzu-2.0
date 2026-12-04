@@ -206,6 +206,7 @@ E2E_MP_PORT=<小程序端口> E2E_MP_GATEWAY_KEY=<网关密钥> E2E_BASE_URL=htt
 ### 6.7 维护
 
 - **用时表**：从 main 最近一次全量 CI 的 Artifacts 下载 `vitest-results-*`、`e2e-results-*`，解压到一个目录，`node scripts/ci/shards.mjs update <目录>`，提交 `scripts/ci/timings.json`。不更新也照样全跑，只是分得不够匀。
+- **只重跑失败的任务**（8.3.35 起）：各组交回的结果（`vitest-results-*`、`e2e-results-*`、`e2e-failure-*`）上传时先删掉这次运行里同名的旧件（`overwrite: true`），汇总读到的是重跑那一次的；之前重跑会留下两份同名的，汇总把旧的（失败的）盖到新的上面（v8.3.33 `main` 重跑，测试会话报）。同一个提交照旧只重跑一次。用时表从这样的运行里取时，每组取最后一次的。
 - **补映射**：某个模块总被扩成全量，或挑漏了（main 全量才发现），在 `scripts/test-plan.config.mjs` 的 `AREAS` 里补一条；只许把规则加严或补全，不许为了快把高风险的挪出去。
 - **新加用例**：照模块名起文件名（`tests/<模块>-….test.ts`、`e2e/<模块>-….spec.ts`）就会被挑上；新写纯计算的用例不要引 `tests/helpers.ts`，它就进秒级一档。
 - 规则与脚本的用例：`tests/test-plan.test.ts`（不要数据库）。
