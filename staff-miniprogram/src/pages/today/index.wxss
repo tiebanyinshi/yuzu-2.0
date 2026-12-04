@@ -37,7 +37,34 @@
   text-align: center;
 }
 .hello {
+  display: flex;
+  align-items: flex-start;
   padding-top: 8rpx;
+}
+.hello-main {
+  flex: 1;
+  min-width: 0;
+}
+/* 跟柚子说（1.10.0，店主 2026-12-04：放在问候的右边） */
+.say {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  margin-left: 24rpx;
+  margin-top: 4rpx;
+  padding: 14rpx 24rpx;
+  border: 1px solid var(--line-strong);
+  border-radius: 999rpx;
+  background-color: var(--surface);
+}
+.say-icon {
+  width: 36rpx;
+  height: 36rpx;
+  margin-right: 10rpx;
+}
+.say-label {
+  font-size: var(--fs-body);
+  white-space: nowrap;
 }
 .hello .t-body {
   margin-top: 8rpx;

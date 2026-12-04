@@ -1,0 +1,39 @@
+.counts {
+  padding: 8rpx 0;
+}
+.tr {
+  display: flex;
+  align-items: center;
+  padding: 18rpx 24rpx;
+  font-size: var(--fs-body);
+}
+.tr + .tr {
+  border-top: 1px solid var(--line);
+}
+.th,
+.tf {
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+}
+.tf {
+  font-weight: 600;
+  color: var(--ink);
+}
+.tr.today {
+  background-color: var(--wood-soft);
+}
+.td {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+}
+.td.day {
+  flex: 1.8;
+  text-align: left;
+}
+.td.total {
+  font-weight: 600;
+}
+.td.zero {
+  color: var(--ink-3);
+}

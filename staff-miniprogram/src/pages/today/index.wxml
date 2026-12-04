@@ -11,9 +11,15 @@
   <state-view wx:if="{{!ready}}" state="loading" rows="3" />
   <view wx:else class="gutter">
     <view class="hello fade-in">
-      <view class="t-title">{{hello}}</view>
-      <view class="t-body muted num">{{sub}}</view>
-      <view wx:if="{{stale}}" class="t-caption stale">之前的信息：现在连不上门店系统</view>
+      <view class="hello-main">
+        <view class="t-title">{{hello}}</view>
+        <view class="t-body muted num">{{sub}}</view>
+        <view wx:if="{{stale}}" class="t-caption stale">之前的信息：现在连不上门店系统</view>
+      </view>
+      <view wx:if="{{hasFeedback}}" class="say" hover-class="pressed" hover-stay-time="120" data-page="/pages/feedback/index" bindtap="onGo" aria-role="button" aria-label="跟柚子说">
+        <image class="say-icon" src="/assets/icons/feedback.png" />
+        <view class="say-label">跟柚子说</view>
+      </view>
     </view>
 
     <view wx:if="{{card}}" class="now card card-pad {{card.tone}}" hover-class="row-pressed" hover-stay-time="120" data-page="{{card.page}}" bindtap="onGo" aria-role="button">

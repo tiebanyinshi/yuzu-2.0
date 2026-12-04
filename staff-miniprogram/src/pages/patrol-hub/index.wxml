@@ -1,0 +1,21 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="安保巡场" />
+  <view wx:if="{{state === 'locked'}}" class="gutter">
+    <view class="notice info section">{{locked}}</view>
+  </view>
+  <state-view wx:elif="{{state === 'loading'}}" state="loading" rows="2" />
+  <view wx:else class="gutter">
+    <view wx:if="{{noCard}}" class="notice info section">先在「今天」点「饭卡码」开通饭卡（以前在柚子饭堂登记过的请人事在后台对上），才能扫码巡场、看巡场记录。</view>
+    <view wx:elif="{{!rows.length}}" class="notice info section">你的岗位还没有巡场的权限：扫码巡场要保安部的岗位，看巡场记录要「安保巡场：看巡场清单」。要用请找人事安排。</view>
+    <view wx:if="{{rows.length}}" class="card list section">
+      <view wx:for="{{rows}}" wx:key="key" class="row" hover-class="row-pressed" hover-stay-time="120" data-page="{{item.page}}" bindtap="onRow" aria-role="button">
+        <image class="row-icon" src="/assets/icons/{{item.icon}}.png" />
+        <view class="row-main">
+          <view class="row-title">{{item.label}}</view>
+          <view class="row-sub">{{item.sub}}</view>
+        </view>
+        <image class="chevron" src="/assets/icons/chevron.png" />
+      </view>
+    </view>
+  </view>
+</view>

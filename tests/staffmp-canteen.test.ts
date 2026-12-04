@@ -312,19 +312,74 @@ describe('对上以后：菜单、负责人扫码、巡场', () => {
     expect(old.body.canViewHistory).toBe(true);
     const scanned = await s('POST', '/api/staffmp/canteen/patrol/checkins', tech.token, { clientKey: randomUUID(), code: point.token, employeeId: techEmp, scannedAt: new Date(lunch).toISOString() });
     expect(scanned.status, JSON.stringify(scanned.body)).toBe(200);
-    // 人力行政部负责人：默认有 patrol.read、没有 patrol.manage —— 能看任何一天，不能扫
+    // 1.10.0（店主 2026-12-04）：安保巡场只给保安部与高级权限部门（总裁、技术支持部、总经办）。
+    // 人力行政部负责人默认有 patrol.read（后台网页照旧能看），小程序里模块打不开：格子锁着，接口 403
     const hrEmp = await canteenEmployee('A602', '人事老陈', { password: 'Fan-tang-2026' });
     const hr = await staffLogin('hr6', '人事老陈');
     await ctx.sql`UPDATE staff SET position = 'hr.lead' WHERE id = ${hr.id}`;
     await adminLink(hr.id, hrEmp);
     const hrEntries = (await s('GET', '/api/staffmp/me', hr.token)).body.entries;
-    expect(hrEntries).toContain('patrolLog');
+    expect(hrEntries).toContain('patrolHubLocked');
+    expect(hrEntries).not.toContain('patrolLog');
     expect(hrEntries).not.toContain('patrol');
-    expect((await s('GET', `/api/staffmp/canteen/patrol/day?date=${yesterday}`, hr.token)).status).toBe(200);
-    const hrScan = await s('POST', '/api/staffmp/canteen/patrol/checkins', hr.token, { clientKey: randomUUID(), code: point.token, employeeId: hrEmp });
-    expect(hrScan.status).toBe(403);
+    const hrDay = await s('GET', `/api/staffmp/canteen/patrol/day?date=${yesterday}`, hr.token);
+    expect([hrDay.status, hrDay.body.error?.message]).toEqual([403, expect.stringContaining('保安部')]);
+    expect((await s('POST', '/api/staffmp/canteen/patrol/checkins', hr.token, { clientKey: randomUUID(), code: point.token, employeeId: hrEmp })).status).toBe(403);
+    // 总经办（高级权限部门）：模块打得开；默认有 patrol.read、没有 patrol.manage —— 能看任何一天，不能扫
+    const gmoEmp = await canteenEmployee('A603', '总经办小周', { password: 'Fan-tang-2026' });
+    const gmo = await staffLogin('gmo6', '总经办小周');
+    await ctx.sql`UPDATE staff SET position = 'gmo' WHERE id = ${gmo.id}`;
+    await adminLink(gmo.id, gmoEmp);
+    const gmoEntries = (await s('GET', '/api/staffmp/me', gmo.token)).body.entries;
+    expect(gmoEntries).toEqual(expect.arrayContaining(['patrolHub', 'patrolLog']));
+    expect(gmoEntries).not.toContain('patrol');
+    expect((await s('GET', `/api/staffmp/canteen/patrol/day?date=${yesterday}`, gmo.token)).status).toBe(200);
+    expect((await s('POST', '/api/staffmp/canteen/patrol/checkins', gmo.token, { clientKey: randomUUID(), code: point.token, employeeId: gmoEmp })).status).toBe(403);
+    expect((await s('GET', '/api/staffmp/me', tech.token)).body.entries).toContain('patrolHub');
     // 普通员工：入口锁着，看、扫都不行
     expect((await s('GET', '/api/staffmp/me', eater.token)).body.entries).toContain('patrolLocked');
     expect((await s('GET', '/api/staffmp/canteen/patrol/day', eater.token)).status).toBe(403);
+  });
+
+  it('1.10.0 员工食堂（店主 2026-12-04）：只有出品部与高级权限部门打得开；里面看一星期的用餐人数，改菜单、核餐照旧要各自的权限', async () => {
+    // 出品部员工：模块打得开，扫码核餐、改菜单都有
+    const cookEmp = await canteenEmployee('A701', '出品小吴', { password: 'Fan-tang-2026' });
+    const cook = await staffLogin('cook7', '出品小吴');
+    await ctx.sql`UPDATE staff SET position = 'kitchen.staff' WHERE id = ${cook.id}`;
+    await adminLink(cook.id, cookEmp);
+    expect((await s('GET', '/api/staffmp/me', cook.token)).body.entries).toEqual(expect.arrayContaining(['canteenHub', 'canteenScan', 'canteenMenuEdit', 'patrolHubLocked']));
+    const counts = await s('GET', '/api/staffmp/canteen/counts', cook.token);
+    expect(counts.status, JSON.stringify(counts.body)).toBe(200);
+    expect(counts.body.today).toBe(today);
+    expect(counts.body.days).toHaveLength(7);
+    expect(counts.body.days[0].date).toBe(today);
+    const dates: string[] = counts.body.days.map((d: { date: string }) => d.date);
+    expect(dates).toEqual(dates.slice().sort().reverse());
+    const [lunchToday] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM canteen_checkins WHERE meal_date = ${today} AND meal = 'lunch' AND voided_at IS NULL`;
+    expect(counts.body.days[0].counts.lunch).toBe(lunchToday!.n);
+    expect(counts.body.meals.length).toBeGreaterThan(0);
+    // 人力行政部负责人：柚子信箱有（在人事），员工食堂锁着、用餐人数 403
+    const hrEmp = await canteenEmployee('A702', '人事小钱', { password: 'Fan-tang-2026' });
+    const hr = await staffLogin('hr7', '人事小钱');
+    await ctx.sql`UPDATE staff SET position = 'hr.lead' WHERE id = ${hr.id}`;
+    await adminLink(hr.id, hrEmp);
+    const hrEntries = (await s('GET', '/api/staffmp/me', hr.token)).body.entries;
+    expect(hrEntries).toEqual(expect.arrayContaining(['canteenHubLocked', 'canteenMailbox']));
+    expect(hrEntries).not.toContain('canteenHub');
+    const hrCounts = await s('GET', '/api/staffmp/canteen/counts', hr.token);
+    expect([hrCounts.status, hrCounts.body.error?.message]).toEqual([403, expect.stringContaining('出品部')]);
+    // 别的部门在岗位权限里另外给了核餐：模块打不开，核餐的接口照样 403
+    await ctx.sql`UPDATE staff SET permission_adjust = '{"add":["canteen.checkin","canteen.menu"],"remove":[]}'::jsonb WHERE id = ${hr.id}`;
+    const hr2 = await s('POST', '/api/staffmp/auth/login', null, { username: 'hr7', password: PASSWORD });
+    const tok = hr2.body.token ?? hr.token;
+    expect((await s('GET', '/api/staffmp/me', tok)).body.entries).not.toContain('canteenScan');
+    expect((await s('GET', '/api/staffmp/canteen/today', tok)).status).toBe(403);
+    // 总经办（高级权限部门）：员工食堂也打得开
+    const gmoEmp = await canteenEmployee('A703', '总经办小孙', { password: 'Fan-tang-2026' });
+    const gmo = await staffLogin('gmo7', '总经办小孙');
+    await ctx.sql`UPDATE staff SET position = 'gmo' WHERE id = ${gmo.id}`;
+    await adminLink(gmo.id, gmoEmp);
+    expect((await s('GET', '/api/staffmp/me', gmo.token)).body.entries).toContain('canteenHub');
+    expect((await s('GET', '/api/staffmp/canteen/counts', gmo.token)).status).toBe(200);
   });
 });

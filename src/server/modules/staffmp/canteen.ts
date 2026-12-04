@@ -13,7 +13,8 @@ import { businessDateOf } from '@shared/business-date';
 import type { CanteenMe } from '@shared/canteen';
 import { canteenDutiesOf, mealAt } from '@shared/canteen';
 import { can } from '@shared/permissions';
-import type { StaffMpCanteenStatus } from '@shared/staffmp';
+import { isPositionKey, positionOf } from '@shared/positions';
+import type { StaffMpCanteenCounts, StaffMpCanteenStatus } from '@shared/staffmp';
 import type { Db, Sql, Tx } from '../../db';
 import { isUniqueViolation } from '../../db';
 import type { Actor, Deps } from '../../lib/context';
@@ -25,6 +26,7 @@ import { idParam, parse } from '../../lib/validate';
 import type { CanteenSessionEmployee } from '../canteen';
 import {
   canteenToday,
+  dailyCounts,
   createEmployee,
   employeeCodeKey,
   likeDish,
@@ -61,7 +63,41 @@ export async function linkedEmployee(db: Db, staffId: number): Promise<CanteenSe
   return row ? { ...row, id: Number(row.id), departmentId: row.departmentId == null ? null : Number(row.departmentId) } : null;
 }
 
-type CanteenEntry = 'canteen' | 'canteenFeedback' | 'canteenMenuEdit' | 'canteenScan' | 'canteenMailbox' | 'patrol' | 'patrolLog' | 'patrolLocked';
+type CanteenEntry =
+  | 'canteen'
+  | 'canteenFeedback'
+  | 'canteenMenuEdit'
+  | 'canteenScan'
+  | 'canteenMailbox'
+  | 'patrol'
+  | 'patrolLog'
+  | 'patrolLocked'
+  | 'canteenHub'
+  | 'canteenHubLocked'
+  | 'patrolHub'
+  | 'patrolHubLocked';
+
+/** 员工小程序工作台里的两个部门模块（员工小程序 1.10.0） */
+export type StaffMpModule = 'canteen' | 'patrol';
+const MODULE_DEPARTMENT: Record<StaffMpModule, string> = { canteen: 'kitchen', patrol: 'security' };
+/** 高级权限部门：总裁（公司）、技术支持部、总经办（店主 2026-12-04） */
+const SENIOR_DEPARTMENTS: readonly string[] = ['company', 'tech', 'gmo'];
+const MODULE_LOCKED: Record<StaffMpModule, string> = {
+  canteen: '员工食堂只有出品部能用（总裁、技术支持部、总经办也能打开）',
+  patrol: '安保巡场只有保安部能用（总裁、技术支持部、总经办也能打开）',
+};
+
+/**
+ * 员工食堂、安保巡场两个模块谁能打开（店主 2026-12-04「这两个功能模块，都只有对应的部门能打开，除了高级权限部门」）：
+ * 员工食堂只给出品部，安保巡场只给保安部，总裁、技术支持部、总经办两个都能打开。按岗位所在的部门认，岗位权限里另外给了别的部门的
+ * 不算（人力行政部负责人默认有「安保巡场：看巡场清单」，后台网页照旧能看，小程序里打不开）。模块里的每一样照旧还要各自的权限：
+ * 改菜单 canteen.menu、核餐 canteen.checkin、看巡场 patrol.read、扫码巡场 patrol.manage（或保安部）
+ */
+export function moduleOpen(actor: Pick<Actor, 'role' | 'position'>, module: StaffMpModule): boolean {
+  if (!actor.position || !isPositionKey(actor.position)) return actor.role === 'owner';
+  const department: string = positionOf(actor.position).department;
+  return SENIOR_DEPARTMENTS.includes(department) || department === MODULE_DEPARTMENT[module];
+}
 
 /** 柚子饭堂的三样职责：改菜单、核餐（扫饭卡码、手动登记、撤销）、柚子信箱（看、标看过、回信） */
 export interface CanteenDutyFlags {
@@ -81,7 +117,15 @@ const DUTY_PERMISSIONS = ['canteen.menu', 'canteen.checkin', 'canteen.mailbox'] 
  */
 export function dutiesOf(actor: Actor, e: CanteenSessionEmployee | null): CanteenDutyFlags {
   const d = canteenDutiesOf(DUTY_PERMISSIONS.filter((p) => can(actor, p)));
-  return { menu: !!e && d.menu, checkin: !!e && d.checkin, mailbox: d.mailbox };
+  // 改菜单、核餐在「员工食堂」模块里：还要模块打得开（出品部与高级权限部门，1.10.0）；柚子信箱在人事，不看模块
+  const hub = moduleOpen(actor, 'canteen');
+  return { menu: !!e && hub && d.menu, checkin: !!e && hub && d.checkin, mailbox: d.mailbox };
+}
+
+/** 巡场能做什么：要「安保巡场」模块打得开（保安部与高级权限部门，1.10.0），再按巡场模块自己的规矩（岗位 + 权限） */
+async function patrolOf(db: Db, employeeId: number, actor: Actor): Promise<{ scan: boolean; view: boolean }> {
+  if (!moduleOpen(actor, 'patrol')) return { scan: false, view: false };
+  return patrolAccess(db, employeeId, patrolPermsOf(actor));
 }
 
 /** 「我是谁」里吃饭、巡场的入口（工作台按它显示；每个接口照旧当场核对） */
@@ -97,17 +141,20 @@ export async function canteenEntries(db: Db, config: Deps['config'], actor: Acto
 export async function canteenEntriesFor(db: Db, config: Deps['config'], e: CanteenSessionEmployee | null, actor: Actor): Promise<CanteenEntry[]> {
   if (!(await canteenReady(db, config))) return [];
   const duties = dutiesOf(actor, e);
-  const out: CanteenEntry[] = ['canteen'];
+  // 两个模块的格子人人有（店主 2026-11-30「入口照样显示，点开提示看不了」），打不开的给 *Locked（1.10.0）
+  const out: CanteenEntry[] = ['canteen', moduleOpen(actor, 'canteen') ? 'canteenHub' : 'canteenHubLocked'];
+  const patrolOn = (await enabledErpModules(db)).has('patrol');
+  if (patrolOn) out.push(moduleOpen(actor, 'patrol') ? 'patrolHub' : 'patrolHubLocked');
   if (duties.mailbox) out.push('canteenMailbox');
   if (!e) return out;
   out.push('canteenFeedback');
   if (duties.menu) out.push('canteenMenuEdit');
   if (duties.checkin) out.push('canteenScan');
-  if ((await enabledErpModules(db)).has('patrol')) {
-    const a = await patrolAccess(db, e.id, patrolPermsOf(actor));
+  if (patrolOn) {
+    const a = await patrolOf(db, e.id, actor);
     if (a.scan) out.push('patrol');
     if (a.view) out.push('patrolLog');
-    // 店主 2026-11-30：巡场的应用除了保安部，别的部门点开提示看不了——入口照样显示，点开写「巡场只有保安部能用」
+    // 1.9.0 以前的版本按它显示锁着的「扫码巡场」（店主 2026-11-30）
     if (!a.scan && !a.view) out.push('patrolLocked');
   }
   return out;
@@ -190,16 +237,20 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
     if (!e) throw conflict('CANTEEN_NOT_LINKED', '还没对上饭卡：先说一下你以前有没有在柚子饭堂登记过');
     return e;
   };
+  /** 安保巡场模块（1.10.0）：保安部与高级权限部门才打得开；里面扫码、看记录照旧按巡场模块自己的规矩 */
+  const patrolModule = (req: FastifyRequest) => {
+    if (!moduleOpen(signedIn(req), 'patrol')) throw new AppError(403, 'FORBIDDEN', MODULE_LOCKED.patrol);
+  };
   /** 核餐：要有饭卡、有核餐的职责 */
   const manager = async (req: FastifyRequest) => {
     const e = await mine(req);
-    if (!dutiesOf(signedIn(req), e).checkin) throw new AppError(403, 'FORBIDDEN', '只有管核餐的同事能扫码登记');
+    if (!dutiesOf(signedIn(req), e).checkin) throw new AppError(403, 'FORBIDDEN', moduleOpen(signedIn(req), 'canteen') ? '只有管核餐的同事能扫码登记' : MODULE_LOCKED.canteen);
     return e;
   };
   /** 改菜单：要有饭卡、有改菜单的职责 */
   const menuEditor = async (req: FastifyRequest) => {
     const e = await mine(req);
-    if (!dutiesOf(signedIn(req), e).menu) throw new AppError(403, 'FORBIDDEN', '只有管菜单的同事能改菜单');
+    if (!dutiesOf(signedIn(req), e).menu) throw new AppError(403, 'FORBIDDEN', moduleOpen(signedIn(req), 'canteen') ? '只有管菜单的同事能改菜单' : MODULE_LOCKED.canteen);
     return e;
   };
   /** 柚子信箱：WCP 账号、有柚子信箱的职责（不看饭卡） */
@@ -259,7 +310,7 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
     const at = new Date(now());
     const today = businessDateOf(at, config.timezone, 0);
     const [d] = await sql<{ department: string }[]>`SELECT coalesce(name, '') AS department FROM departments WHERE id = ${e.departmentId ?? 0}`;
-    const apps = (await enabledErpModules(sql)).has('patrol') ? await patrolAccess(sql, e.id, patrolPermsOf(signedIn(req))) : { scan: false, view: false };
+    const apps = (await enabledErpModules(sql)).has('patrol') ? await patrolOf(sql, e.id, signedIn(req)) : { scan: false, view: false };
     return {
       employee: { id: e.id, empNo: e.empNo, name: e.name, department: d?.department ?? '', role: e.role, avatar: e.avatar, username: null, source: 'admin' },
       codeKey: employeeCodeKey(config.canteen.codeSecret!, e.id, e.codeEpoch).toString('base64url'),
@@ -329,12 +380,26 @@ export function registerStaffMpCanteenRoutes(app: FastifyInstance, deps: Deps, n
   app.get('/api/staffmp/canteen/patrol/day', ready, async (req) => {
     const e = await mine(req);
     await patrolOpen();
+    patrolModule(req);
     return patrolDayPortal(sql, config, e, patrolPermsOf(signedIn(req)), parse(PatrolDayQuery, req.query ?? {}), now());
   });
   app.post('/api/staffmp/canteen/patrol/checkins', ready, async (req) => {
     const e = await mine(req);
     await patrolOpen();
+    patrolModule(req);
     return recordPatrolCheckin({ sql, config }, e, patrolPermsOf(signedIn(req)), req.body, now());
+  });
+
+  /** 员工食堂：今天往前 7 天每一餐核过餐的人数（撤销的不算；店主 2026-12-04「能直接看一个星期的」）。不要饭卡，只看模块打不打得开 */
+  app.get('/api/staffmp/canteen/counts', ready, async (req): Promise<StaffMpCanteenCounts> => {
+    const actor = signedIn(req);
+    await open();
+    if (!moduleOpen(actor, 'canteen')) throw new AppError(403, 'FORBIDDEN', MODULE_LOCKED.canteen);
+    const t = await canteenToday(sql, config, now());
+    const from = new Date(`${t.today}T00:00:00Z`);
+    from.setUTCDate(from.getUTCDate() - 6);
+    const days = await dailyCounts(sql, from.toISOString().slice(0, 10), t.today);
+    return { today: t.today, meals: t.meals.map((m) => m.meal), days: days.reverse() };
   });
 }
 
