@@ -387,6 +387,6 @@
 - [`releases/v8.3.52.md`](releases/v8.3.52.md)：v8.3.52 · 附件存到库外 S2（QM14）：培训内容写库外、回填、搬回库里，开关照旧默认关
 - [`releases/v8.3.53.md`](releases/v8.3.53.md)：v8.3.53 · 敏感操作日报加上技术支持部，员工小程序可按营业日查
 - [`releases/v8.3.56.md`](releases/v8.3.56.md)：v8.3.56 · 收银需求清单 12-04 整份、前台各页适配不同屏幕、收进 5 套 UI skill
-- [`releases/v8.3.58.md`](releases/v8.3.58.md)：v8.3.58 · 界面手艺的检查并进 check:gov（随这一版发出的 #200）
+- [`releases/v8.3.57-pr200.md`](releases/v8.3.57-pr200.md)：v8.3.57（#200）· 界面手艺的检查并进 check:gov
 
 <!-- docs-index:end -->
