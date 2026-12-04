@@ -3,6 +3,7 @@
 // 8.3.24（QM10）：点单、厨房出品换进餐饮的原页签、旧版删了。
 // 8.3.25（QM10 第 3 步）：桌台换进原页签、旧版删了；「原地址-old」那一套收掉（oldPerm、oldDeleted、resumeOnNew、侧栏对 -old 的拦截），
 // -old 地址只剩一条规则：去掉 -old 跳回原地址（oldAddressTarget，App.tsx 在登录以前就跳，查询参数照带）。
+// 8.3.55（店主 2026-12-04 QM15，改 QM1「大屏不合并」）：大屏换到旧版三页的原地址、旧版删了，每块屏一个原地址（SCREEN_PATHS、screenAt）。
 import { describe, expect, it } from 'vitest';
 import type { Permission } from '../src/shared/permissions';
 import { storeDomainOf, storePageOf } from '../src/client/components/storeNav';
@@ -16,6 +17,8 @@ import {
   LEGACY_PATHS,
   MERGE_PAGES,
   oldAddressTarget,
+  SCREEN_PATHS,
+  screenAt,
   type FrontlineKey,
   type FrontlinePage,
 } from '../src/client/features/frontline/frontlinePaths';
@@ -38,7 +41,7 @@ const TODAY_FRONT = {
   screens: '/crm/new/screens',
   bar: '/crm/dining/bar',
 };
-// 换过去的旧版都删了（QM9）：旧版地址记原地址；平板上菜的「回旧版」跟着厨房出品，吧台回取餐叫号，大屏回上钟播报
+// 换过去的旧版都删了（QM9）：旧版地址记原地址（大屏记上钟播报的）；平板上菜的「回旧版」跟着厨房出品，吧台回取餐叫号
 const TODAY_LEGACY = {
   frontdesk: '/crm/frontdesk',
   cashier: '/crm/cashier',
@@ -65,7 +68,7 @@ const unflip = (key: FrontlineKey): Record<FrontlineKey, FrontlinePage> => {
   return { ...FRONTLINE_PAGES, [key]: { ...p, switched: false } };
 };
 
-describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台，8.3.23 房态、钟房，8.3.24 点单、厨房出品，8.3.25 桌台）', () => {
+describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19 休闲娱乐、泡池，8.3.20 餐厅入口、沽清、吧台、上菜，8.3.21 发卡台、收银台，8.3.23 房态、钟房，8.3.24 点单、厨房出品，8.3.25 桌台，8.3.55 大屏）', () => {
   it('推导出来的新版、旧版地址：没换的与原来逐项相同，换了的新版在原地址；旧版都删了，旧版地址记原地址', () => {
     expect(FRONTLINE_PATHS).toEqual(TODAY_FRONT);
     expect(LEGACY_PATHS).toEqual(TODAY_LEGACY);
@@ -87,6 +90,7 @@ describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19
       'tables',
       'kitchen',
       'tablet',
+      'screens',
       'bar',
     ]);
   });
@@ -110,11 +114,23 @@ describe('页面地址的登记（底座；8.3.18 客诉台账、柜况，8.3.19
     expect(LEGACY_PATHS.rooms).toBe('/crm/room-center');
   });
 
-  it('吧台、平板上菜搬进了页签（inTab）：新版在页签上；吧台的「回旧版」是取餐叫号，大屏不合并', () => {
+  it('吧台、平板上菜搬进了页签（inTab）：新版在页签上；吧台的「回旧版」是取餐叫号', () => {
     expect(FRONTLINE_PATHS.bar).toBe('/crm/dining/bar');
     expect(FRONTLINE_PATHS.tablet).toBe('/crm/dining/serve');
     expect(LEGACY_PATHS.bar).toBe('/crm/dining/pickup');
-    expect(LEGACY_PATHS.screens).toBe('/crm/announcer');
+  });
+
+  it('大屏（8.3.55，QM15）：三块屏各占旧版一页的原地址，选哪块看地址；/crm/new/screens 不是哪一块（页面跳到这台电脑上次看的）', () => {
+    expect(SCREEN_PATHS).toEqual({ call: '/crm/announcer', rest: '/crm/tech-board', guide: '/crm/guide' });
+    expect(screenAt('/crm/announcer')).toBe('call');
+    expect(screenAt('/crm/tech-board/')).toBe('rest');
+    expect(screenAt('/crm/guide')).toBe('guide');
+    for (const p of ['/crm/new/screens', '/guide/screen', '/crm/announcer-old', '/crm/guide/x', '/crm/clockroom']) expect(screenAt(p), p).toBeNull();
+    // 三个原地址都在侧栏的导航表里：门店外壳照旧按入口的权限拦（上钟播报、上钟轮播、导览）
+    expect(storePageOf('/crm/announcer')?.label).toBe('上钟播报');
+    expect(storePageOf('/crm/tech-board')?.label).toBe('上钟轮播');
+    expect(storePageOf('/crm/guide')?.label).toBe('导览');
+    expect(LEGACY_PATHS.screens).toBe(SCREEN_PATHS.call);
   });
 });
 

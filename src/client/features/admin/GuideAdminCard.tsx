@@ -25,7 +25,7 @@ import { useCan } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
-import { GUIDE_ICONS, GuideMap, useGuide } from '../guide/GuidePage';
+import { GUIDE_ICONS, GuideMap, useGuide } from '../guide/GuideMap';
 
 const adminKey = ['admin', 'guide'] as const;
 const useGuideAdmin = () => useQuery({ queryKey: adminKey, queryFn: () => api.get<GuideAdmin>('/api/admin/guide') });
@@ -77,15 +77,12 @@ export function GuideAdminCard() {
           <SectionTitle>对客导览</SectionTitle>
           <span className="flex-1" />
           <Link to="/crm/guide" className="inline-flex items-center gap-1 text-[13px] font-semibold text-pine hover:underline" data-testid="guide-admin-preview">
-            <MapPinned className="size-4" /> 打开导览页
-          </Link>
-          <Link to="/guide/screen" className="text-[13px] font-semibold text-pine hover:underline">
-            大屏模式 →
+            <MapPinned className="size-4" /> 打开导览屏
           </Link>
         </div>
         <p className="text-[13px] leading-relaxed text-ink-2">
           导览图按在用的底图画：同一区域的空间轮廓填同一种颜色，写区域的中文名、英文名（区域的英文名在「楼层与区域」里填），画设施图标。不显示房号、房态与人员；「后场」的区域不显示。
-          所有岗位默认能看（「岗位权限」里的「看对客导览」）；门店大屏用一个只用来看导览的账号登录，打开大屏模式。
+          所有岗位默认能看（「岗位权限」里的「看对客导览」）；门店大屏用一个只用来看导览的账号登录，登录后就是大屏的「对客导览」那块屏，按 F10 全屏投屏。
         </p>
         {d.batchId === null && <Notice tone="warning">还没有在用的底图：在「底图」里上传图纸、启用一批后，导览图才有内容。</Notice>}
         {error && <Notice tone="error">{error}</Notice>}
