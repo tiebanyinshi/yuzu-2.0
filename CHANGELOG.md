@@ -36,6 +36,7 @@
 - **收款**：登记着的团购券排第一笔、整笔带上、锁着不能删；结账核对每张都要带上、金额要对。要不用在账单上「撤掉」、写原因；反结账以后登记回到账单上。
 - 新接口 `POST /api/frontdesk/visits/:id/group-buys`、`POST /api/frontdesk/group-buys/:id/remove`（带操作编号、「确认作废」）、`POST /api/platform/verify/auto-prepare`。
 - 迁移 `814`（团购券登记表、团购券加抵的项、结账明细快照、操作编号类型）、`815`（不开事务：核对约束）；回滚 `docs/rollback/815_group_buy_holds_validate.down.sql`、`docs/rollback/814_group_buy_holds.down.sql`。设计与交接见 `docs/CASHIER_V8326.md` 第 21、22 节。
+- **修复：钟房暂离以后马上按 F2，提示少了「暂离中直接下牌」**（`main` `f6aec15` 的浏览器用例）：看板每 10 秒自动刷新，在动作之前发出、之后才回来的那一份是旧的，会把技师盖回动作之前的状态，接着按的 F 键照旧状态做；现在写进动作回来的看板之前先取消还在路上的刷新。用例也改成先等页面写出「暂离」再按 F2
 
 ## v8.3.33 · 发卡台与收银台优化第三包（下）：每日敏感操作汇总
 
