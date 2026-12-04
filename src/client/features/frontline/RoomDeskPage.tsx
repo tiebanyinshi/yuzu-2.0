@@ -16,6 +16,7 @@
  * 到房核对异常点房号选中那间，预订一行的「去预约看板」。这一单在 roomDeskArrange.ts，筛选在 RoomDeskFilters.tsx。
  * 第三批：平面图视图（pm、?view=map，含人员位置，floormap/FloorMap.tsx）、房号倒序、客房改房态和撤回（ch）、按预约入住（?booking=）、
  * 客房详情的时间线（客房输 ls，RoomDeskTimeline.tsx）。旧版房态的目录（room-center/、rooms/）8.3.23 删了。
+ * 8.3.40（QM13）：没有房间的钟列在房间卡片上方，选房间、上钟、下钟，输 wf 也行（roomDeskLoose.tsx，docs/FRONTLINE_ROOMS.md 第 2.11 节）。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -31,6 +32,7 @@ import { normalizeTagCode } from '@shared/frontdesk';
 import { MAX_ROOM_TIMELINE_DAYS } from '@shared/rooms';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
+import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
 import { cn, isTypingTarget } from '../../lib/utils';
@@ -55,6 +57,7 @@ import { useRoomExtras } from './roomDeskExtras';
 import { newOrder, useArrange } from './roomDeskArrange';
 import { hallOrder } from './roomDeskHall';
 import { RoomOrdersBox, useOrderVoid } from './roomDeskOrders';
+import { LooseClocksBar, useLooseClocks } from './roomDeskLoose';
 import { roomOrderTarget, useRoomOrderOutlets } from './roomOutlets';
 import {
   askNote,
@@ -96,7 +99,16 @@ export function RoomDeskPage() {
   const boardQ = useRoomCenter();
   const board = boardQ.data;
   const dispatcher = can('technician.dispatch');
-  const clock = useQuery({ queryKey: clockroomKey, queryFn: () => api.get<ClockroomBoard>('/api/clockroom'), enabled: dispatcher && session.technicians });
+  const clockOn = dispatcher && session.technicians;
+  const clock = useQuery({ queryKey: clockroomKey, queryFn: () => api.get<ClockroomBoard>('/api/clockroom'), enabled: clockOn });
+  // 20 秒取一次（QM13）：收银台、钟房派的没有房间的钟要列出来；房间里的钟跟着房态看板走
+  useLivePoll(
+    async (isLive) => {
+      if (clockOn && isLive()) await clock.refetch({ cancelRefetch: false });
+    },
+    [clockOn],
+    { intervalMs: 20_000 },
+  );
   const catalog = useCatalog();
   const refresh = useRefreshRoomCenter();
   const now = useServerNow(board?.serverTime, 20_000);
@@ -427,6 +439,9 @@ export function RoomDeskPage() {
     }
   };
 
+  // 没有房间的钟（QM13）：房间卡片上方列出来，选房间、上钟、下钟；输 wf 也行
+  const loose = useLooseClocks({ kit, rooms, clock: clock.data, now, say, no, fail, refresh: () => refresh() });
+
   const ops = useRoomOps({
     kit,
     board,
@@ -629,6 +644,7 @@ export function RoomDeskPage() {
       if (!dispatcher || !can('frontdesk.operate') || !session.technicians) return no('大厅开单要「钟房派钟」和「前台操作」权限');
       return hallOrder({ kit, board, clock: clock.data, itemsFor, seller: seller.data ?? null, bill: guestOp, say, no, refresh }, sel && sel.kind === 'hall' && canHost(sel) ? sel : null);
     }
+    if (cmd === 'wf') return dispatcher && session.technicians ? loose.command() : no('没有房间的钟要「钟房派钟」权限');
     if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');
     if (cmd === 'dd') return extras.roomOrder(sel);
     if (cmd === 'zx') return extras.goods(sel);
@@ -952,6 +968,7 @@ export function RoomDeskPage() {
             <>
               {board && <TagAlertsBar alerts={board.tagAlerts} onOpen={openAlertRoom} onHandle={(a) => void handleAlert(a)} busyId={alertBusy} />}
               <AwaitLateBar rooms={awaitLate} minutes={board?.awaitTechAlertMinutes ?? 0} onOpen={(key) => openRoom(rooms.find((r) => r.key === key))} />
+              <LooseClocksBar loose={loose} now={now} />
               <div className="min-h-0 flex-1 overflow-y-auto p-3" ref={gridRef} data-testid="room-grid">
                 {boardQ.isPending ? (
                   <Skeleton className="h-40" />

@@ -26,6 +26,8 @@
 //      改数据的只在门店电脑跑：专用客房（E8322，没有就建）ft 改待打扫写备注、ch 撤回、F11 维修写原因、ft 改回已打扫；没到店的预约 ?booking= 提示不能入住，
 //      点到店以后 ?booking= 标出预约、回车按预约入住（入住记到预约）；ls 客房详情列入住、房费、房态记录，按类别筛、近 30 天、换日子（看不懂的写原因）。
 //      走完作废房费、撤销入住与来访、房间打扫好，客房功能原来关着的关回去。
+//   ⑨ 没有房间的钟（QM13，第 2.11 节，只在门店电脑跑）：接口派一个不选房间的钟 → 房间卡片上方列出来 → 点「上钟」不选房间开始计时 →
+//      输 wf（库里还有别的没房间的钟时先敲手牌号选这一个）→ 选房间、敲房号 → 钟出现在那间房里 → F5 下钟、待清、回车清洁完成；走完撤销来访。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
 // 专用的空间（三层 Q381）、项目、技师（R96）、客房（E8322）留在库里下次沿用；这间房结束时收拾成空闲，可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -303,6 +305,81 @@ test.describe('前端线 · 房态（新版）', () => {
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     } finally {
       await clearRoom(page, spaceId);
+    }
+  });
+});
+
+type ClockView = { technicians: { id: number; techNo: string; name: string }[]; sessions: { id: number; visitId: number; status: string }[] };
+
+test.describe('前端线 · 房态（新版）· 没有房间的钟（QM13）', () => {
+  test('派的时候没选房间的钟列在房间卡片上方：不选房间上钟；wf 选房间以后在那间房里 F5 下钟、清洁完成', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会派钟、上钟，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureRoom(page);
+    const itemId = await ensureService(page);
+    await clearRoom(page, spaceId);
+    const tag = await checkin(page, 'E2E 前端线没房间');
+    const visitId = (await visitOf(page, tag))!;
+    const clockOf = () => getJson<ClockView>(page, '/api/clockroom');
+    const sessionOf = async () => (await clockOf()).sessions.find((s) => s.visitId === visitId) ?? null;
+    // R96 与 frontline-clockroom 共用，那边会改名字：名字照看板上的
+    const { id: techId, name: techName } = (await clockOf()).technicians.find((t) => t.techNo === TECH.techNo)!;
+    // 收银台加项目带技师、钟房派钟时没选房间（不带 spaceId）
+    await send(page, 'post', '/api/clockroom/dispatch', {
+      clientKey: randomUUID(),
+      visitId,
+      itemId,
+      quantity: 1,
+      technicianId: techId,
+      callType: 'designated',
+      startNow: false,
+      expectedTotal: ITEM.price,
+    });
+    const id = (await sessionOf())!.id;
+    try {
+      await page.goto(NEW_URL);
+      const row = page.getByTestId(`room-loose-${id}`);
+      await expect(row).toContainText(`手牌 ${tag} · ${TECH.techNo} 号 ${techName} · ${ITEM.name}`);
+      await expect(row).toContainText('还没上钟');
+      // 不选房间直接上钟
+      await page.getByTestId(`room-loose-clock-${id}`).click();
+      const recent = page.getByTestId('room-recent');
+      await expect(recent).toContainText(`${TECH.techNo} 号 ${techName}上钟，开始计时`);
+      await expect(row).toContainText(/剩 \d+ 分钟/);
+      await expect(page.getByTestId(`room-loose-clock-${id}`)).toHaveText('下钟');
+      expect((await sessionOf())!.status).toBe('serving');
+
+      // 输 wf：库里还有别的没房间的钟时先问哪一个（敲手牌号选这一个），再选「选房间」、敲房号
+      await page.getByTestId('room-input').focus();
+      await typeEnter(page, 'wf');
+      const ask = page.getByTestId('room-ask');
+      await expect(ask).toContainText('没有房间的钟');
+      if ((await ask.textContent())?.includes('哪一个钟')) await typeEnter(page, tag);
+      await expect(ask).toContainText(`没有房间的钟 · ${TECH.techNo} 号`);
+      await expect(ask).toContainText('选房间');
+      await page.keyboard.press('1');
+      await expect(ask).toContainText(`选房间 · ${TECH.techNo} 号`);
+      await typeEnter(page, ROOM);
+      await expect(recent).toContainText(`的钟排进 ${ROOM}`);
+      await expect(row).toHaveCount(0);
+      await expect(page.getByTestId('room-detail').locator('h2')).toContainText(ROOM);
+      await expect(page.getByTestId('room-detail')).toContainText(/剩 \d+ 分钟/);
+      expect((await cardBySpace(page, spaceId)).guests.flatMap((g) => g.sessions).map((s) => s.id)).toEqual([id]);
+
+      // 排进房间以后就是那间房里的钟：F5 下钟，房间待清，回车清洁完成
+      await page.keyboard.press('F5');
+      await expect(recent).toContainText(`${TECH.techNo} 号 ${techName}下钟`);
+      await expect(page.getByTestId('room-detail-status')).toHaveText('待清');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
+      expect(await sessionOf()).toBeNull();
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      const left = await sessionOf();
+      if (left?.status === 'serving') await send(page, 'post', `/api/clockroom/sessions/${left.id}/finish`);
+      if (left?.status === 'waiting') await send(page, 'post', `/api/clockroom/sessions/${left.id}/void`, { reason: 'E2E：收掉没房间的钟' });
+      await clearRoom(page, spaceId);
+      await releaseGuest(page, tag);
     }
   });
 });

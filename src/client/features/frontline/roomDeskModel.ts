@@ -31,7 +31,7 @@ export const ROOM_KEYS: DeskKey[] = [
   { key: 'F12', name: '按状态筛', st: 'ok' },
 ];
 /** 两个字母的命令（F 键用完了，照 demo；也认汉字） */
-export type RoomCommand = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx' | 'zx' | 'bd' | 'ls' | 'dt' | 'dj' | 'cd';
+export type RoomCommand = 'jl' | 'pm' | 'dd' | 'cf' | 'ft' | 'ch' | 'fx' | 'zx' | 'bd' | 'ls' | 'dt' | 'dj' | 'cd' | 'wf';
 export const ROOM_COMMANDS: Record<string, RoomCommand> = {
   jl: 'jl',
   记录: 'jl',
@@ -64,6 +64,10 @@ export const ROOM_COMMANDS: Record<string, RoomCommand> = {
   点单记录: 'dj',
   cd: 'cd',
   撤点单: 'cd',
+  // 没有房间的钟（QM13，店主 2026-12-04 定 A）：选房间、上钟、下钟
+  wf: 'wf',
+  没房间: 'wf',
+  无房: 'wf',
 };
 
 /** 派了钟多久还没到房算超时（分钟）：跟钟房统一（店主 2026-11-28 给钟房定的 5 分钟；需求方 2026-11-30 同意按默认做） */
@@ -94,7 +98,7 @@ export const awaitingOf = (r: RoomCard) => r.guests.filter((g) => !!g.pending &&
 export const minutesSince = (iso: string, now: number) => Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60_000));
 
 /** 一张钟单的写法（照 demo：「07 号 · 剩 25 分钟」「07 号 · 下钟超时 5 分钟」「已派 07 号，3 分钟还没上钟」） */
-export function sessionText(s: RoomSessionView, now: number, dispatchedAt: string | null): { text: string; late: boolean } {
+export function sessionText(s: Pick<RoomSessionView, 'status' | 'plannedEnd' | 'techNo' | 'needsTagCheck'>, now: number, dispatchedAt: string | null): { text: string; late: boolean } {
   if (s.status === 'done') return { text: `${s.techNo} 号 · 已下钟`, late: false };
   if (s.status === 'serving') {
     if (!s.plannedEnd) return { text: `${s.techNo} 号 · 在钟上`, late: false };
