@@ -379,4 +379,64 @@ describe('房5（FL4）改已做完的安排、安排记录（房4）', () => {
     expect((await recordOf(s3.sessionId)).blocked).toContain('结账');
     expect((await amend(s3.sessionId, { kind: 'free', expectedTotal: 0 })).body.error.code).toBe('VISIT_CLOSED');
   });
+
+  // Codex 审查 21cc63d 的三条 P1
+  it('改技师照原来逐条的上钟方式与加钟标记；改为不收费也写编号（重提同结果、确认作废过的拒绝）；转钟、换掉的原钟单不能恢复收费', async () => {
+    const g = await enter();
+    expect((await register('S401', { tagCode: g.tagCode, technicianId: tech['03'], callType: 'call' })).status).toBe(200);
+    const s0 = (await room('S401')).guests[0]!.sessions[0]!;
+    // 续钟一钟：续钟的明细记点钟（店里默认），钟单照旧扩钟
+    const ext = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s0.id}/extend`, { clientKey: randomUUID(), quantity: 1, expectedTotal: 19800 });
+    expect(ext.status, JSON.stringify(ext.body)).toBe(200);
+    expect((await finish(s0.id)).status).toBe(200);
+    const lineFlags = (sessionId: number) =>
+      ctx.sql<{ callType: string; clockExtension: boolean }[]>`
+        SELECT call_type, clock_extension FROM bill_lines WHERE session_id = ${sessionId} AND status = 'active' ORDER BY id`;
+    const was = await lineFlags(s0.id);
+    expect(was).toEqual([
+      { callType: 'call', clockExtension: false },
+      { callType: 'designated', clockExtension: true },
+    ]);
+    expect((await amend(s0.id, { kind: 'technician', technicianId: tech['04'], expectedTotal: 39600 })).status).toBe(200);
+    const to1 = (await recordOf(s0.id)).replacedBy;
+    const s1 = (await records()).find((r) => r.sessionNo === to1)!;
+    expect(await lineFlags(s1.sessionId)).toEqual(was);
+
+    // 改为不收费：同一编号重提得到同一个结果；查回查得到
+    const key = randomUUID();
+    const free = () => api(ctx.app, ctx.owner, 'POST', `/api/room-center/sessions/${s1.sessionId}/amend`, { clientKey: key, kind: 'free', reason: '客人投诉', expectedTotal: 0 });
+    expect((await free()).status).toBe(200);
+    const again = await free();
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(await ctx.sql`SELECT 1 FROM session_amendments WHERE session_id = ${s1.sessionId}`).toHaveLength(1);
+    expect((await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/ops/${key}?type=bill_post`)).body).toMatchObject({ found: true });
+    // 恢复收费照原来逐条的上钟方式与加钟标记
+    expect((await amend(s1.sessionId, { kind: 'restore', expectedTotal: 39600 })).status).toBe(200);
+    expect(await lineFlags(s1.sessionId)).toEqual(was);
+    // 确认作废过的编号：原请求再到整笔回滚，不改
+    const fenced = randomUUID();
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/ops/${fenced}/abandon`, { type: 'bill_post' })).status).toBe(200);
+    const late = await api(ctx.app, ctx.owner, 'POST', `/api/room-center/sessions/${s1.sessionId}/amend`, { clientKey: fenced, kind: 'free', reason: '客人投诉', expectedTotal: 0 });
+    expect(late.body.error.code).toBe('OP_ABANDONED');
+    expect(await ctx.sql`SELECT 1 FROM session_amendments WHERE session_id = ${s1.sessionId}`).toHaveLength(2);
+
+    // 转钟：原钟单退钟、明细作废，费用在接替的那张上；原钟单不能恢复收费，指向接替的那张
+    const g2 = await enter();
+    expect((await register('S402', { tagCode: g2.tagCode, technicianId: tech['01'] })).status).toBe(200);
+    const t0 = (await room('S402')).guests[0]!.sessions[0]!;
+    const moved = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${t0.id}/transfer`, {
+      clientKey: randomUUID(),
+      technicianId: tech['02'],
+      callType: 'designated',
+      reason: '客人要换技师',
+    });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    const [next] = await ctx.sql<{ id: number; sessionNo: string }[]>`SELECT id, session_no FROM technician_sessions WHERE transferred_from = ${t0.id}`;
+    const old = await recordOf(t0.id);
+    expect(old).toEqual(expect.objectContaining({ status: 'rejected', amount: 0, allowed: [], replacedBy: next!.sessionNo }));
+    const restore = await amend(t0.id, { kind: 'restore', expectedTotal: 19800 });
+    expect(restore.body.error.code).toBe('AMEND_NOT_ALLOWED');
+    expect(await billOf(g2.visitId)).toBe(19800);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${next!.id}/void`, { reason: '合成：收尾' })).status).toBe(200);
+  });
 });

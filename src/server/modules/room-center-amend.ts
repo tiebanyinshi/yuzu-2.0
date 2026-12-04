@@ -21,7 +21,7 @@ import { conflict, notFound, unprocessable } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
 import { dateSchema, idParam, parse } from '../lib/validate';
 import { checkTechnicianForLine, loadClockroomRules } from './clockroom';
-import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, lockVisits, nextDocNo, runIdempotent } from './frontdesk';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, lockVisits, nextDocNo, runIdempotent, saveKey } from './frontdesk';
 import { logRoomEvent } from './room-center-core';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
@@ -73,13 +73,32 @@ interface LineRow {
   status: string;
   technicianId: number | null;
   callType: CallType | null;
+  clockExtension: boolean;
   voidedAt: string | null;
 }
 
-/** 这张钟单改成了哪张（改技师、项目、钟数）；没改过为 null */
-async function replacedBy(db: Db, sessionId: number): Promise<number | null> {
-  const [r] = await db<{ newSessionId: number }[]>`SELECT new_session_id FROM session_amendments WHERE session_id = ${sessionId} AND new_session_id IS NOT NULL LIMIT 1`;
-  return r ? Number(r.newSessionId) : null;
+/** 另挂的一条：项目、档次、钟数，以及补记到钟单上时的上钟方式、是不是加钟（改技师、恢复收费照原来逐条的，Codex 审查 21cc63d P1） */
+interface PlanLine {
+  itemId: number;
+  tier: PriceTier | undefined;
+  quantity: number;
+  callType: CallType;
+  clockExtension: boolean;
+}
+
+/**
+ * 接替这张钟单的那张的单号：改安排另建的（改技师、项目、钟数），或钟房、房态转钟（transferred_from）、换工种另建的（technician_session_changes）。
+ * 被接替的不能再改、不能恢复收费：费用与提成已经在接替的那张上（Codex 审查 21cc63d P1：转钟以后原钟单是退钟、明细作废，恢复收费会重复收）
+ */
+/** 列名只用代码里写死的 s.id（不是外来的值），拼进查询 */
+const REPLACED_NO = (col: 's.id') => `
+  coalesce((SELECT n.session_no FROM session_amendments a JOIN technician_sessions n ON n.id = a.new_session_id WHERE a.session_id = ${col} ORDER BY a.id LIMIT 1),
+           (SELECT n.session_no FROM technician_sessions n WHERE n.transferred_from = ${col} LIMIT 1),
+           (SELECT n.session_no FROM technician_session_changes c JOIN technician_sessions n ON n.id = c.new_session_id WHERE c.session_id = ${col} ORDER BY c.id LIMIT 1))`;
+
+async function replacedBy(db: Db, sessionId: number): Promise<string | null> {
+  const [r] = await db<{ no: string | null }[]>`SELECT ${db.unsafe(REPLACED_NO('s.id'))} AS no FROM technician_sessions s WHERE s.id = ${sessionId}`;
+  return r?.no ?? null;
 }
 
 /**
@@ -120,7 +139,7 @@ export async function arrangementRecords(deps: Deps, date?: string): Promise<Arr
               AND l.voided_at = (SELECT max(x.voided_at) FROM bill_lines x WHERE x.session_id = s.id AND x.status = 'voided')) AS restore_amount,
            (SELECT l.tier FROM bill_lines l WHERE l.session_id = s.id ORDER BY l.id LIMIT 1) AS tier,
            v.status AS visit_status, v.bill_locked_at,
-           (SELECT n.session_no FROM session_amendments a JOIN technician_sessions n ON n.id = a.new_session_id WHERE a.session_id = s.id LIMIT 1) AS replaced_no
+           ${db.unsafe(REPLACED_NO('s.id'))} AS replaced_no
     FROM technician_sessions s JOIN visits v ON v.id = s.visit_id JOIN hand_tags h ON h.id = v.tag_id
     JOIN technicians t ON t.id = s.technician_id JOIN service_items i ON i.id = s.item_id LEFT JOIN spaces sp ON sp.id = s.space_id
     WHERE s.store_id = ${currentStoreId()} AND s.business_date = ${day}
@@ -140,7 +159,7 @@ export async function arrangementRecords(deps: Deps, date?: string): Promise<Arr
         : r.billLockedAt
           ? '手牌账单锁了单：先在收银台解锁'
           : replaced
-            ? `已经改成 ${r.replacedNo}，改那一张`
+            ? `已经转成或改成了 ${r.replacedNo}，改那一张`
             : kinds.length === 0
               ? notAllowedText(r.status)
               : null;
@@ -177,25 +196,25 @@ export async function amendSession(deps: Deps, sessionId: number, raw: unknown, 
     assertBillUnlocked(visit);
     await tx`SELECT id FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
     const lines = await tx<LineRow[]>`
-      SELECT id, item_id, name, tier, quantity, amount, status, technician_id, call_type, voided_at FROM bill_lines WHERE session_id = ${sessionId} ORDER BY id FOR UPDATE`;
+      SELECT id, item_id, name, tier, quantity, amount, status, technician_id, call_type, clock_extension, voided_at FROM bill_lines WHERE session_id = ${sessionId} ORDER BY id FOR UPDATE`;
     const [s] = await tx<SessionRow[]>`
       SELECT id, session_no, visit_id, technician_id, item_id, call_type, clocks, minutes, status, business_date::text AS business_date,
              started_by, started_at, ended_by, ended_at, space_id
       FROM technician_sessions WHERE id = ${sessionId} FOR UPDATE`;
     const active = lines.filter((l) => l.status === 'active');
     const before = active.reduce((n, l) => n + l.amount, 0);
-    const replaced = (await replacedBy(tx, sessionId)) !== null;
+    const replacedNo = await replacedBy(tx, sessionId);
     const kinds = allowedKinds(
       s!,
       before,
       lines.some((l) => l.status === 'voided'),
-      replaced,
+      replacedNo !== null,
     );
     if (!kinds.includes(input.kind)) {
       throw conflict(
         'AMEND_NOT_ALLOWED',
-        replaced
-          ? `钟单 ${s!.sessionNo} 已经改过了，请改改完的那一张`
+        replacedNo !== null
+          ? `钟单 ${s!.sessionNo} 已经转成或改成了 ${replacedNo}：请改那一张`
           : kinds.length === 0
             ? `钟单 ${s!.sessionNo} ${notAllowedText(s!.status)}`
             : `钟单 ${s!.sessionNo} 现在不能「${AMEND_KIND_LABELS[input.kind]}」，请刷新`,
@@ -209,27 +228,37 @@ export async function amendSession(deps: Deps, sessionId: number, raw: unknown, 
     }
     if (active.length) await tx`UPDATE bills SET amount_cents = amount_cents - ${before}, line_count = line_count - ${active.length} WHERE id = ${visit.billId}`;
     // 2. 另挂一笔：照价目（与挂账同一条路），先不带技师，下面补记到钟单上
-    const plan: { itemId: number; tier: PriceTier | undefined; quantity: number }[] =
+    const plan: PlanLine[] =
       input.kind === 'free'
         ? []
         : input.kind === 'technician'
-          ? active.map((l) => ({ itemId: Number(l.itemId), tier: l.tier ?? undefined, quantity: l.quantity }))
+          ? active.map((l) => planOf(l, s!.callType))
           : input.kind === 'restore'
-            ? restorePlan(lines)
+            ? restorePlan(lines, s!.callType)
             : [
                 {
                   itemId: input.kind === 'item' ? input.itemId! : Number(s!.itemId),
                   tier: input.kind === 'item' ? input.tier : (active[0]?.tier ?? undefined),
                   quantity: input.kind === 'clocks' ? input.quantity! : s!.clocks,
+                  callType: s!.callType,
+                  clockExtension: false,
                 },
               ];
     let after = 0;
     let newSessionId: number | null = null;
     const technicianId = input.kind === 'technician' ? input.technicianId! : Number(s!.technicianId);
     if (plan.length) {
-      const posted = await postChargesTx(tx, deps, visit.id, parse(PostInput, { clientKey: key, lines: plan, expectedTotal: input.expectedTotal }), { key, requestHash, backfill: null }, ctx, {
-        queued: true,
-      });
+      const posted = await postChargesTx(
+        tx,
+        deps,
+        visit.id,
+        parse(PostInput, { clientKey: key, lines: plan.map((p) => ({ itemId: p.itemId, tier: p.tier, quantity: p.quantity })), expectedTotal: input.expectedTotal }),
+        { key, requestHash, backfill: null },
+        ctx,
+        {
+          queued: true,
+        },
+      );
       after = posted.total;
       let star: number | null = null;
       for (const p of posted.lines) {
@@ -254,8 +283,11 @@ export async function amendSession(deps: Deps, sessionId: number, raw: unknown, 
         target = Number(row!.id);
         newSessionId = target;
       }
-      for (const p of posted.lines) {
-        await tx`UPDATE bill_lines SET technician_id = ${technicianId}, call_type = ${s!.callType}, session_id = ${target}, tech_star = ${star} WHERE id = ${p.lineId}`;
+      for (const [i, p] of posted.lines.entries()) {
+        const { callType, clockExtension } = plan[i]!;
+        await tx`
+          UPDATE bill_lines SET technician_id = ${technicianId}, call_type = ${callType}, session_id = ${target}, tech_star = ${star}, clock_extension = ${clockExtension}
+          WHERE id = ${p.lineId}`;
       }
     } else if (input.expectedTotal !== 0) {
       throw conflict('PRICE_CHANGED', '改完的金额与确认时不同，请刷新后重新确认', { total: 0 });
@@ -290,16 +322,27 @@ export async function amendSession(deps: Deps, sessionId: number, raw: unknown, 
       ip: ctx.ip,
       businessDate: today,
     });
+    // 改为不收费不挂账（postChargesTx 写编号的那一步没走到）：最后一步自己写编号，写之前在编号的咨询锁里核对「确认作废」（Codex 审查 21cc63d P1）
+    if (!plan.length) await saveKey(tx, key, 'bill_post', requestHash, visit.id, ctx.actor.id);
     return visit.id;
   });
 }
 
+/** 照原来的一条明细另挂：项目、档次、钟数，补记时照它的上钟方式（续钟可能记点钟）与加钟标记 */
+const planOf = (l: LineRow, sessionCallType: CallType): PlanLine => ({
+  itemId: Number(l.itemId),
+  tier: l.tier ?? undefined,
+  quantity: l.quantity,
+  callType: l.callType ?? sessionCallType,
+  clockExtension: l.clockExtension,
+});
+
 /** 恢复收费：照最近一次作废的那几条明细（同一时刻、一起作废的）再挂 */
-function restorePlan(lines: LineRow[]): { itemId: number; tier: PriceTier | undefined; quantity: number }[] {
+function restorePlan(lines: LineRow[], sessionCallType: CallType): PlanLine[] {
   const time = (l: LineRow) => (l.voidedAt ? new Date(l.voidedAt).getTime() : 0);
   const voided = lines.filter((l) => l.status === 'voided');
   const last = Math.max(0, ...voided.map(time));
-  return voided.filter((l) => time(l) === last).map((l) => ({ itemId: Number(l.itemId), tier: l.tier ?? undefined, quantity: l.quantity }));
+  return voided.filter((l) => time(l) === last).map((l) => planOf(l, sessionCallType));
 }
 
 const yuan = (cents: number) => `¥${(cents / 100).toFixed(2).replace(/\.00$/, '')}`;
