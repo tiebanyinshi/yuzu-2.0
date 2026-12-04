@@ -90,7 +90,15 @@ export type StaffMpEntryKey =
   | 'patrol'
   | 'patrolLog'
   /** 巡场开着、不在巡场名单里（员工小程序 1.8.0，店主「除了保安部，别的部门点开提示看不了」）：入口照样显示，点开写「巡场只有保安部能用」 */
-  | 'patrolLocked';
+  | 'patrolLocked'
+  /**
+   * 员工食堂、安保巡场两个模块（员工小程序 1.10.0，店主 2026-12-04）：工作台里各一格，点进去是扫码核餐、改菜单、一星期用餐人数 /
+   * 扫码巡场、巡场记录。只有出品部 / 保安部与高级权限部门（总裁、技术支持部、总经办）能打开；别的部门给 *Locked，格子照样有，点开写清楚
+   */
+  | 'canteenHub'
+  | 'canteenHubLocked'
+  | 'patrolHub'
+  | 'patrolHubLocked';
 
 /** 不用登录：登录页显示的门店名、版本、实例标识；开没开；是不是模拟微信 */
 export interface StaffMpInfo {
@@ -157,6 +165,16 @@ export interface StaffMpCanteenStatus {
   employee: { name: string; empNo: string; role: CanteenRole } | null;
   /** 现在是哪一餐的开饭时间、我这一餐打过卡没有（不在开饭时间、没对上为 null；首页此刻卡用） */
   currentMeal: { meal: Meal; date: string; checkedIn: boolean } | null;
+}
+
+/** 员工食堂模块的用餐人数（员工小程序 1.10.0，店主 2026-12-04「能直接看一个星期的」）：今天往前 7 天每一餐核过餐的人数，撤销的不算 */
+export interface StaffMpCanteenCounts {
+  /** 饭堂的「今天」（按开饭时间算的营业日） */
+  today: string;
+  /** 门店设了开饭时间的那几餐（按开饭时间先后） */
+  meals: Meal[];
+  /** 新的在前：今天、昨天……一共 7 天 */
+  days: { date: string; counts: Record<Meal, number> }[];
 }
 
 /** 后台「员工小程序 → 饭卡对上」：一行是一位员工（对上了的写饭卡，没对上的给按手机号找到的候选） */

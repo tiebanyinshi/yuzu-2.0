@@ -5,7 +5,7 @@
 export type { CanteenSessionEmployee } from './types';
 export { createEmployee } from './employees';
 export { employeeCodeKey } from './code';
-export { canteenToday, mealsThisMonth, recordCheckin, searchPeople, voidCheckin } from './checkins';
+export { canteenToday, dailyCounts, mealsThisMonth, recordCheckin, searchPeople, voidCheckin } from './checkins';
 export { likeDish, listMenus, saveMenu } from './menus';
 export { listFeedback, MAILBOX_PAGE_LIMIT, markFeedbackRead, myFeedback, replyFeedback, submitFeedback, unreadFeedbackCount } from './feedback';
 export { loadCanteenSettings } from './settings';
