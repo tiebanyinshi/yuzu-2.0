@@ -7,6 +7,7 @@ interface Report {
   integration: { files: number; seconds: number; slowest: { file: string; seconds: number }[] };
   e2e: { files: number; seconds: number };
   staleTimings: string[];
+  unit: { files: number };
   untimed: string[];
   focus: { active: { file: string }[]; expired: { file: string; what: string; due: string; source: string }[] };
   versioned: { files: number; seconds: number; list: string[] };
@@ -16,6 +17,7 @@ const h = healthModule as {
   healthReport: (input: {
     tests: string[];
     specs: string[];
+    unit?: string[];
     timings: { vitest: Record<string, number>; e2e: Record<string, number> };
     markers?: Record<string, { what: string; due: string; source: string }>;
     today: string;
@@ -33,7 +35,8 @@ describe('测试体检', () => {
 
   it('报告：到期的重点观察、版本号命名的用例、用时表该更新的与没记录的', () => {
     const r = h.healthReport({
-      tests: ['tests/dishes.test.ts', 'tests/admin-v060.test.ts', 'tests/upgrade-r1.test.ts', 'tests/new.test.ts'],
+      tests: ['tests/dishes.test.ts', 'tests/admin-v060.test.ts', 'tests/upgrade-r1.test.ts', 'tests/new.test.ts', 'tests/money.test.ts'],
+      unit: ['tests/money.test.ts'],
       specs: ['e2e/flows.spec.ts', 'e2e/frontdesk-v8117.spec.ts'],
       timings: {
         vitest: { 'tests/dishes.test.ts': 10, 'tests/admin-v060.test.ts': 5, 'tests/upgrade-r1.test.ts': 60, 'tests/gone.test.ts': 3 },
@@ -50,7 +53,9 @@ describe('测试体检', () => {
     expect(r.versioned.list).toEqual(['tests/admin-v060.test.ts', 'tests/upgrade-r1.test.ts', 'e2e/frontdesk-v8117.spec.ts']);
     expect(r.versioned.seconds).toBe(165);
     expect(r.staleTimings).toEqual(['tests/gone.test.ts']);
+    // 秒级用例不进集成分组、本来就没有用时，不算「没有用时记录」（8.3.40）
     expect(r.untimed).toEqual(['tests/new.test.ts']);
+    expect(r.unit.files).toBe(1);
     expect(r.focus.expired.map((f) => f.file)).toEqual(['tests/dishes.test.ts']);
     expect(r.focus.active.map((f) => f.file)).toEqual(['tests/new.test.ts']);
     expect(h.describeHealth(r)).toContain('到期的重点观察 1 个');

@@ -1,10 +1,12 @@
 // 前端线第三波 · 柜况（新版，docs/FRONTLINE_LOCKER.md）：8.3.18 起新版换到原地址 /crm/lockers（/crm/new/lockers 跳过来）；
 // 8.3.23 起旧版删了（店主 2026-12-03 QM9），/crm/lockers-old 跳回原地址。
-//   ① 新地址能打开：左边分区页签与柜子、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」按钮、-old 跳回原地址；侧栏「新版」一栏有「柜况」；
+//   ① 新地址能打开：左边分区页签与柜子、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」按钮（-old 与原地址跳过来由 old-addresses.spec.ts 验）；
 //      敲一样都对不上的写「没有对得上」；F2 提示在这一页没有用；
 //   ② 主流程（会锁柜、报修、暂停，只在门店电脑跑）：自己按清单导入两张女宾柜 EZ96101、EZ96102（「EZ 区」）→ 只输数字找到它 →
 //      Enter 锁定（输 1 回车选常用原因）→ Enter 解锁（打字写原因）→ F3 报修 → F3 修好了 → F4 暂停 → F4 恢复；
 //      没接柜锁控制器的库上 F5 写「还没有接智能柜锁控制器」，F6 写暂未开放；
+//   ②b 上柜 / 下柜（8.3.36 I10，8.3.40 补；只在门店电脑跑）：单号上柜的规则下，双号牌单牌设成上柜就标上柜，清掉标下柜，不提示时不标；
+//      先等找到的柜子卡片出来、选中了再看（测试会话 8.3.36 验收的提议），规则与单牌设置用完改回去；
 //   ③ 刷卡（需求方 2026-12-01，共用部件 deskCard.ts，只在门店电脑跑）：给 EZ96101 绑专用芯片号（E2ECB 开头），
 //      快的、慢的读卡器滴卡 = 找到这张牌的柜；再滴「本次已刷」；没绑的卡写去手牌池绑；问原因时滴卡不读、原因框里没有卡号；
 //      人手 150 毫秒一个字敲 8 位回车照旧是敲的字；
@@ -89,6 +91,16 @@ async function tearDown(page: Page) {
   }
 }
 
+/**
+ * 打开柜况、等柜子卡片出来、输入框拿到焦点（8.3.40，测试会话 8.3.36 验收的提议：按卡片就绪判断）。
+ * 页面没就绪就敲柜号，前几个字会丢（只剩后面的，「没有对得上」）。
+ */
+async function openLockers(page: Page) {
+  await page.goto(NEW_URL);
+  await expect(page.getByTestId('locker-grid').locator('[data-testid^="locker-card-"]').first()).toBeVisible();
+  await expect(page.getByTestId('locker-input')).toBeFocused();
+}
+
 async function typeEnter(page: Page, text: string) {
   await page.keyboard.type(text, { delay: HAND_DELAY });
   await page.keyboard.press('Enter');
@@ -145,10 +157,8 @@ test.describe('前端线 · 柜况（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
-    await page.goto('/crm/lockers-old');
-    await expect(page).toHaveURL(/\/crm\/frontdesk\?tab=tags$/);
-    await expect(page.getByTestId('locker-desk')).toBeVisible();
+    // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：-old 与原地址（书签、站内通知里还有）跳过来、参数与页签照带，
+    // 由 e2e/old-addresses.spec.ts 在同一次登录里一起验（8.3.40 测试会话提议：柜况入口与旧书签复用同一登录准备，这里不再另开一次）
     // 两个页签来回切：发牌 ↔ 柜况
     await page.getByTestId('frontdesk-tab-issue').click();
     await expect(page.getByTestId('issue-desk')).toBeVisible();
@@ -163,8 +173,7 @@ test.describe('前端线 · 柜况（新版）', () => {
     await login(page, 'linlan');
     try {
       await setUp(page);
-      await page.goto(NEW_URL);
-      await expect(page.getByTestId('locker-grid')).toBeVisible();
+      await openLockers(page);
       const recent = page.getByTestId('locker-recent');
       const ask = page.getByTestId('locker-ask');
 
@@ -228,14 +237,52 @@ test.describe('前端线 · 柜况（新版）', () => {
     }
   });
 
+  test('上柜 / 下柜（8.3.36 I10）：单牌设的优先于单双号提示，清掉回到提示；等柜子卡片出来再看', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '改前台规则与手牌，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const before = (await getJson<{ cabinetParity: string }>(page, '/api/frontdesk/rules')).cabinetParity;
+    let ids: Record<(typeof CODES)[number], number> | null = null;
+    const tier = (id: number, code: string, cabinetTier: 'upper' | 'lower' | null) => send(page, 'put', `/api/frontdesk/tags/${id}`, { code, zone: 'female', active: true, cabinetTier });
+    try {
+      ids = await setUp(page);
+      // 单号上柜、双号下柜；EZ96102（双号）单牌设成上柜
+      await send(page, 'put', '/api/frontdesk/rules', { cabinetParity: 'odd_upper' });
+      await tier(ids.EZ96102, 'EZ96102', 'upper');
+      // 8.3.36 验收时脚本在卡片出来以前取数落空（测试会话提议）：先等柜子卡片出来再敲柜号，找到的选中了再看上下柜
+      await openLockers(page);
+      await typeEnter(page, '96101');
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-selected', 'true');
+      await expect(page.getByTestId('locker-tier-EZ96101')).toHaveText('上柜');
+      await expect(page.getByTestId('locker-tier-EZ96102')).toHaveText('上柜');
+      // 单牌清掉：回到单双号提示（双号下柜）
+      await tier(ids.EZ96102, 'EZ96102', null);
+      await openLockers(page);
+      await typeEnter(page, '96102');
+      await expect(page.getByTestId('locker-card-EZ96102')).toHaveAttribute('data-selected', 'true');
+      await expect(page.getByTestId('locker-tier-EZ96102')).toHaveText('下柜');
+      await expect(page.getByTestId('locker-tier-EZ96101')).toHaveText('上柜');
+      // 不提示：没设的不标
+      await send(page, 'put', '/api/frontdesk/rules', { cabinetParity: 'none' });
+      await openLockers(page);
+      await typeEnter(page, '96101');
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-selected', 'true');
+      await expect(page.getByTestId('locker-tier-EZ96101')).toHaveCount(0);
+      await expect(page.getByTestId('locker-tier-EZ96102')).toHaveCount(0);
+    } finally {
+      await send(page, 'put', '/api/frontdesk/rules', { cabinetParity: before });
+      // 删了的牌按清单导入会恢复，上下柜一起恢复：先清掉再收拾
+      if (ids) await tier(ids.EZ96102, 'EZ96102', null);
+      await tearDown(page);
+    }
+  });
+
   test('结果待确认：重提被明确拒绝、柜子还没变时这一笔留着（不能断定上一笔没生效），点「已核对」才去掉', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会锁柜，只在门店电脑尺寸跑一次');
     test.setTimeout(90_000);
     await login(page, 'linlan');
     try {
       await setUp(page);
-      await page.goto(NEW_URL);
-      await expect(page.getByTestId('locker-grid')).toBeVisible();
+      await openLockers(page);
       const recent = page.getByTestId('locker-recent');
       await typeEnter(page, '96101');
       await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-selected', 'true');
@@ -289,9 +336,8 @@ test.describe('前端线 · 柜况（新版）', () => {
     try {
       const ids = await setUp(page);
       await send(page, 'put', `/api/frontdesk/tags/${ids.EZ96101}/card`, { cardUid: CARD.a });
-      await page.goto(NEW_URL);
-      // 手牌板取到以后才收读卡
-      await expect(page.getByTestId('locker-grid')).toBeVisible();
+      await openLockers(page);
+      // 手牌板取到以后才收读卡（卡片出来了）
       const input = page.getByTestId('locker-input');
 
       // 快的读卡器：换到女宾 EZ 区、选中 EZ96101；卡号不留在框里，也没跑「没有对得上」
@@ -390,8 +436,7 @@ test.describe('前端线 · 柜况（新版）· 确认问句', () => {
               } as unknown as NonNullable<BoardTag['visit']>;
         await r.fulfill({ response: res, json });
       });
-      await page.goto(NEW_URL);
-      await expect(page.getByTestId('locker-grid')).toBeVisible();
+      await openLockers(page);
       await typeEnter(page, '96101');
       await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-state', 'in_use');
 

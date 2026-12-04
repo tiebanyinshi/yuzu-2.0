@@ -4,13 +4,12 @@
 //   · 后台给哪个岗位加了「餐饮点单」，也给它加上三个出品口的下单权限（没加的不动，再跑一次不变）；
 //   · 出品单多了整单备注、送达房号两列（老的出品单是空的）；退菜审计按明细查的索引建好了。
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { TEST_DB } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { schemaBefore, TEST_DB } from './helpers';
 
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const MINE = '188_dining_tables_v8115.sql';
@@ -23,15 +22,8 @@ afterAll(async () => {
   await sql.end({ timeout: 5 });
 });
 
-/** 188 之前的库：编号小于 188 的迁移都执行过 */
-async function schemaBefore188() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < MINE).sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
-}
+/** 188 之前的库：编号小于 188 的迁移都执行过（8.3.40 起用 helpers 的 schemaBefore，和别的升级用例同一份建库准备） */
+const schemaBefore188 = () => schemaBefore(sql, MINE);
 
 describe('迁移 188：桌台动作、出品口下单权限与康美部', () => {
   it('老的桌台、开台、账单照旧；约束追加；岗位权限补上出品口；再跑一次不变', async () => {
