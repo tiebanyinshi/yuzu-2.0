@@ -408,6 +408,7 @@
   - 8.3.34 用 `814_group_buy_holds.sql`（团购券收款前登记 `visit_group_buys`、团购券加 `bound_line_ids`、换掉结账明细快照函数、操作编号与「确认作废」加 `group_buy_hold`、`group_buy_hold_remove`）、`815_group_buy_holds_validate.sql`（不开事务：核对三条约束）；回滚先 `docs/rollback/815_group_buy_holds_validate.down.sql`、再 `docs/rollback/814_group_buy_holds.down.sql`。
   - 8.3.35 用 `816_invoice_qr.sql`（结账单加开票码令牌 `invoice_qr_token` 与默认值、格式约束，开票申请加 `requested_via`）、`817_invoice_qr_validate.sql`（不开事务：核对两条约束、建令牌唯一索引）；回滚先 `docs/rollback/817_invoice_qr_validate.down.sql`、再 `docs/rollback/816_invoice_qr.down.sql`。
   - 8.3.36 用 `818_cabinet_tier.sql`（手牌加上柜 / 下柜 `cabinet_tier` 与约束）、`819_cabinet_tier_validate.sql`（不开事务：核对约束、建 `visits_tag_closed_idx`）；回滚先 `docs/rollback/819_cabinet_tier_validate.down.sql`、再 `docs/rollback/818_cabinet_tier.down.sql`。`810`–`819` 用完，之后的包从 `820` 起（用之前照样先在这里登记）。
+  - 8.3.37（I13 现场办卡与最低充值推荐、D3 当天充值的基数）不用迁移：新设置项 `recharge_spend_base` 按默认值读。
 - **8.2.30 收银合并（`760`–`769`，店主 2026-11-27 评审 PR #68 后定，设计见 `docs/V8230_CASHIER.md`）**：同事的收银员工作台原型里柚子缺的部分（对照见 `docs/CASHIER_MERGE.md`）——港元现金收款、大额找零确认、没权限的收银员申请退款 / 反结账、交班盲点与交接清单、餐饮的等叫 / 加急 / 打包、沽清一键恢复、待催、分次上菜、杯贴。键盘优先、发卡台界面、速查归主线 8.2.21–8.2.23，手牌没收回归 8.2.24，这里不做。一个 PR；main 到 8.2.25 以后才合并。
   - `760`（`760_cashier_v8230.sql`）：结账收款的港元列（`checkout_payments.fx_*`）、班次的港元应有 / 实点（`shifts.expected_hkd`、`counted_hkd`）、收银申请 `cashier_requests`；操作编号与「确认作废」追加 `cashier_request`。回滚 `docs/rollback/760_cashier_v8230.down.sql`。
   - `761`（`761_dining_v8230.sql`）：出品单的等叫、加急、打包与已上份数（`kitchen_items.hold`、`urgent`、`takeaway`、`served_qty`）。回滚 `docs/rollback/761_dining_v8230.down.sql`。

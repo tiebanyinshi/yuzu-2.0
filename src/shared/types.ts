@@ -2,7 +2,7 @@
 
 import type { Dictionaries } from './custom-fields';
 import type { BusinessHours } from './business-date';
-import type { SpendQuota } from './spend-quota';
+import type { RechargeSpendBase, SpendQuota } from './spend-quota';
 import type { PriceTier, Strength, TierPrice } from './catalog';
 import type { CashDrawer, CheckoutMethod, CouponPlatform, ShiftMode } from './checkout';
 import type { DeductionRule, WalletBalance } from './deduction';
@@ -45,9 +45,11 @@ export interface StoreRules extends Tunables {
   maxConsumeCents: number;
   /**
    * 充值当日的储值消费比例（8.0.4 需求表 04，HY01）：会员在某个营业日充了值，这一天用储值付的钱不超过
-   * 「当天第一笔充值前的余额 + 当天充值实收 × 这个百分比」；null 为不限（默认 70）
+   * 「当天第一笔充值前的余额 + 当天充值 × 这个百分比」（当天充值按 rechargeSpendBase 算）；null 为不限（默认 70）
    */
   rechargeSpendPct: number | null;
+  /** 当天充值按什么算（8.3.37 PRD D3）：实收加赠金（默认）或只算实收；与比例一起管储值消费的上限与收银台的最低充值推荐 */
+  rechargeSpendBase: RechargeSpendBase;
   /** 次卡售卖（8.0.4 需求表 03，HY05）：默认停售，已售的照常用、退、打印；8.0.7 起在「门店基本规则 → 可调的数值」里开关 */
   countCardSales: boolean;
   /** 撤销与反结账时限（#10，2026-10-29 签认默认 48 小时）：消费 / 结账后多少小时内可以撤销、反结账，超过后只有店主可以；null 为不限 */

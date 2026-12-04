@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { ADMIN_PERMISSIONS, type AdminOverview, type EditablePosition, type RolePermissionMatrix, type RuleEntry, type RuleGroup } from '@shared/admin';
 import { PRINT_MODE_LABELS, type PrintMode } from '@shared/tunables';
 import { describeBusinessHours } from '@shared/business-date';
+import { RECHARGE_SPEND_BASE_LABELS } from '@shared/spend-quota';
 import { SHIFT_MODE_LABELS } from '@shared/checkout';
 import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
 import { APPROVAL_RULE_LABELS, type ApprovalRules } from '@shared/inventory';
@@ -223,7 +224,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     metaKey: sk('maxConsumeCents'),
   });
   // 充值当日的储值消费比例（8.0.4 需求表 04，HY01）
-  const spendPct = (p: number | null) => (p === null ? '不限' : `当天第一笔充值前的余额 + 当天充值实收 × ${p}%`);
+  const spendPct = (p: number | null) => (p === null ? '不限' : `当天第一笔充值前的余额 + 当天充值 × ${p}%`);
   add({
     key: 'recharge_spend_pct',
     group: 'wallet',
@@ -236,6 +237,20 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     current: s.rechargeSpendPct,
     dflt: d.rechargeSpendPct,
     metaKey: sk('rechargeSpendPct'),
+  });
+  // 8.3.37（PRD D3）：当天充值按什么算
+  add({
+    key: 'recharge_spend_base',
+    group: 'wallet',
+    label: '充值当日的消费上限按什么算',
+    value: RECHARGE_SPEND_BASE_LABELS[s.rechargeSpendBase],
+    defaultValue: RECHARGE_SPEND_BASE_LABELS[d.rechargeSpendBase],
+    pending: false,
+    section: 'rules',
+    hint: '「当天充值」算实收加赠金（店主定版默认），或只算实收；收银台推荐最低充值用同一个算法',
+    current: s.rechargeSpendBase,
+    dflt: d.rechargeSpendBase,
+    metaKey: sk('rechargeSpendBase'),
   });
   add({
     key: 'reversal_window_hours',
@@ -1419,6 +1434,7 @@ const SETTING_LABELS: Record<string, string> = {
   maxRechargeCents: '单笔充值上限',
   maxConsumeCents: '单笔消费上限',
   rechargeSpendPct: '充值当日的储值消费上限',
+  rechargeSpendBase: '充值当日的消费上限按什么算',
   countCardSales: '次卡售卖',
   reversalWindowHours: '撤销与反结账时限',
   businessHours: '营业时间',

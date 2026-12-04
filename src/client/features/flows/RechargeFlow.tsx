@@ -4,7 +4,8 @@ import { ArrowLeft, Banknote, CreditCard, Ellipsis, Gift, Smartphone, Ticket, Wa
 import { overLimitGrantFits, type OverLimitGrant } from '@shared/grants';
 import { lastUsableDate } from '@shared/business-date';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, shiftDate, type PaymentMethod } from '@shared/labels';
-import { formatYuan, parseYuan } from '@shared/money';
+import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { spendRuleOf, type RechargeContext } from '@shared/spend-quota';
 import type { MemberDetail, OperationResult } from '@shared/types';
 import { findPending } from '../../lib/pendingOps';
 import { qk, useCatalog } from '../../lib/queries';
@@ -20,6 +21,7 @@ import { gradeLabel, rechargeMinimum, rechargeOutcome } from '@shared/membership
 import { membershipKeys, useMemberGrade, useMembershipRules } from '../membership/queries';
 import type { PayTxView } from '@shared/integrations';
 import { ScanPayButton } from '../pay/ScanPay';
+import { RechargeSuggest } from './RechargeSuggest';
 
 const METHOD_ICONS: Record<PaymentMethod, typeof Smartphone> = {
   wechat: Smartphone,
@@ -29,7 +31,18 @@ const METHOD_ICONS: Record<PaymentMethod, typeof Smartphone> = {
   other: Ellipsis,
 };
 
-export function RechargeFlow({ member, onClose, onSwitchToConsume }: { member: MemberDetail; onClose: () => void; onSwitchToConsume: () => void }) {
+export function RechargeFlow({
+  member,
+  onClose,
+  onSwitchToConsume,
+  due,
+}: {
+  member: MemberDetail;
+  onClose: () => void;
+  onSwitchToConsume: () => void;
+  /** 从收银台来的（8.3.37 I13）：这一单要付多少，表单上方推荐至少充多少 */
+  due?: { cents: number; label: string };
+}) {
   const can = useCan();
   const session = useSession();
   const qc = useQueryClient();
@@ -83,6 +96,20 @@ export function RechargeFlow({ member, onClose, onSwitchToConsume }: { member: M
   const overLimit = paid != null && paid > limit;
   const grantScope = { kind: 'recharge' as const, memberId: member.id, amount: paid ?? 0 };
   const grantOk = !overLimit || overLimitGrantFits(grant, grantScope);
+  // 至少充多少（8.3.37 I13）：与服务端的储值额度同一个算法
+  const suggestCtx: RechargeContext | null =
+    due && rules && g
+      ? {
+          rules,
+          grade: g.state.grade,
+          rollingCents: g.rollingRechargeCents,
+          first: g.firstRecharge,
+          dueCents: due.cents,
+          rule: spendRuleOf(session.rules),
+          quota: member.spendQuota,
+          balance: member.principalBalance + member.bonusBalance,
+        }
+      : null;
 
   useEffect(() => {
     if (payTx && (payTx.provider !== method || payTx.amountCents !== paid)) setPayTx(null);
@@ -336,6 +363,20 @@ export function RechargeFlow({ member, onClose, onSwitchToConsume }: { member: M
       <div className="mb-4 empty:hidden">
         <ShiftGate action="充值" />
       </div>
+      {suggestCtx && due && (
+        <RechargeSuggest
+          ctx={suggestCtx}
+          label={due.label}
+          plans={plans}
+          paid={paid ?? null}
+          limit={limit}
+          onAdoptAmount={(cents) => {
+            setPlanId('custom');
+            setPaidText(centsToInput(cents));
+          }}
+          onAdoptPlan={setPlanId}
+        />
+      )}
       <div className="flex items-center justify-between">
         <p className="text-[13px] font-bold text-ink-2">充值方案</p>
         <PendingBadge title="赠金按会员体系 v2 充值后所在档的比例自动算；门槛、比例与最低充值待店主确认（后台「会员规则」可改）" />
