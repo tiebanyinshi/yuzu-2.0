@@ -204,7 +204,8 @@ describe('换项目 / 换工种', () => {
     const before = await queue();
     const [s] = await sessionsOf(v);
     const key = randomUUID();
-    const body = { clientKey: key, itemId: deepId, quantity: 1, reason: '客人要深一点的', expectedTotal: 25800 };
+    // 店主 2026-12-04「按需求方」（FL6，房12）：时限内换项目不用写原因，记「未写原因」
+    const body = { clientKey: key, itemId: deepId, quantity: 1, expectedTotal: 25800 };
     const r = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s!.id}/change`, body);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     // 同一个编号原样重提：不再挂一笔
@@ -225,7 +226,7 @@ describe('换项目 / 换工种', () => {
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { changeItemMinutes: 15 })).status).toBe(200);
   });
 
-  it('换到原技师做不了的项目（换工种）：原技师回到派钟以前的排位，不算被退钟；新技师上钟', async () => {
+  it('换到原技师做不了的项目（换工种）：原技师回到派钟以前的排位，不算被退钟；新技师回到待上钟（上钟重新计时，FL6）', async () => {
     await voidAll();
     await lineUp(['01', '02', '03']);
     const v = await enter();
@@ -250,7 +251,7 @@ describe('换项目 / 换工种', () => {
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(await queue()).toEqual(['01', '02', '03']);
     const now = await sessionsOf(v);
-    expect(now).toEqual([expect.objectContaining({ techNo: '09', itemId: ear, status: 'serving', changed: true })]);
+    expect(now).toEqual([expect.objectContaining({ techNo: '09', itemId: ear, status: 'waiting', changed: true })]);
     const [old] = await ctx.sql<{ status: string; voidReason: string }[]>`SELECT status, void_reason FROM technician_sessions WHERE id = ${s!.id}`;
     expect(old).toEqual({ status: 'rejected', voidReason: '换工种：改做采耳' });
     expect(await streak()).toBe(streakBefore);

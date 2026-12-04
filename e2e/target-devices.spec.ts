@@ -910,6 +910,7 @@ const rcGuest = (visitId: number, tagCode: string, guest: string, techNo: string
   amount: 39600,
   billAmount: 52800,
   pending: null,
+  queued: [],
 });
 const rcRoom = (spaceId: number, code: string, categoryKey: string, kind: RoomCard['kind'], status: RoomCard['status'], extra: Partial<RoomCard> = {}): RoomCard => ({
   key: `s${spaceId}`,

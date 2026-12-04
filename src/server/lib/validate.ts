@@ -24,6 +24,17 @@ export const dateSchema = (label = '日期') => z.string(`请填写${label}（YY
 export const cents = (label: string) => z.number(`${label}必须是数字`).int(`${label}必须精确到分`).nonnegative(`${label}不能为负数`).max(1_000_000_000, `${label}过大`);
 export const positiveCents = (label: string) => cents(label).positive(`${label}必须大于 0`);
 
+/** 时限内不写原因时记的原因（店主 2026-12-04「按需求方」，PENDING_DECISIONS FL6，房12：换技师、换项目、取消派钟） */
+export const NO_REASON = '未写原因';
+/** 选填的原因：不写是空串（调用方记成 NO_REASON）；写了的至少 2 个字 */
+export const optionalReason = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max, `原因最多 ${max} 字`)
+    .refine((v) => v.length !== 1, '原因至少写 2 个字（时限内可以不写）')
+    .default('');
+
 /**
  * 受邀人手机号（体验邀请、小程序邀请都用）：去掉空格与横线后要 11 位。
  * 放在这里而不放在 member-trials.ts：mp-entries.ts 在模块顶层用它建校验，两者互相引用，
