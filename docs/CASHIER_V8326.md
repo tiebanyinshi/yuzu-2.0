@@ -398,6 +398,8 @@ PRD 的 I09 拆三版：8.3.38 做套餐、预订、发牌与签字；8.3.39 做
 - **免票和降档也放开（8.3.50）**：店主 2026-12-04「免票和降档也放开」，改的是 R1.2 签认的「改低票种、免票要当场授权」与 D2 的降档授权（第 15 节）。开关 `TICKET_AUTH_ENABLED`（`src/shared/grants.ts`）关着：接待时选免票、在店改成更便宜的票种或免票、结账时补选免票都直接办；门票一键降档写原因就降，降过的再降、后台打开「门票一键降档每次都要经理授权」也一样（这一项在后台不显示，存的值不动）。这两个用途（`ticket_discount`、`ticket_downgrade`）不再签发授权（`GRANT_NOT_NEEDED`）；升级前没收到结果、带着授权编号的那一笔原样重提照样认，授权编号不核销。改票种不用写原因（降档照旧要写）。**每一笔照旧进日结「异常与提醒」与每日敏感操作汇总**（「改票种 / 免票」「门票降档」两类，没有授权人，写「不用授权」）：在店往便宜改的审计里记 `cut`，接待时选免票的记下哪几张手牌（`freeTickets.tags`），结账时补选免票另记一条改票种（`atCheckout`）；改贵的、平价的不算。以后要用改回开关。
 - **CQ8 每日敏感操作汇总只发给总经办及以上（8.3.51，迁移 `824` / `825`）**：「只给总经办及以上的人发送提醒，在 WCP 里专门的通知，同时小程序的提醒要能看到」。推哪些、几点推照第 19 节；每天营业日切换 30 分钟以后给在职的总裁、总经办成员每人发一条站内通知，种类是专门的「敏感操作日报」（`daily_sensitive`，站内通知的种类约束追加这一项）；员工小程序读的是同一个通知接口，小程序那一侧把这一类显示出来交员工小程序线。推管理群机器人改成默认关（群里有总经办以下的人），后台开关还在。
 
+- **日报加上技术支持部、员工小程序里能查（8.3.53）**：店主 2026-12-04「小程序做一个吧……日报也你注意下权限，目前只有总经办及以上还有技术支持部能看」。收日报通知、看日报通知的人改成在职、非系统账号的总裁、总经办成员、技术支持部（负责人与成员）与店主账号，口径只写一份（`src/shared/daily-sensitive.ts` 的 `canSeeDailySensitive`）；店总、其他部门负责人与成员照旧收不到、看不到。另给员工小程序两个只读接口（`GET /api/oa/daily-sensitive`、`/api/oa/daily-sensitive/days`，同一口径守卫），页面交员工小程序线。
+
 ### 8.3.45 交接
 
 - **范围**：CQ2、CQ7、CQ11 三条，不加迁移；第 1 节的表、`PENDING_DECISIONS.md` CQ1–CQ15、`docs/ROADMAP.md` 第 7 节、`docs/LOCKING.md` 跟着改。
@@ -420,3 +422,13 @@ PRD 的 I09 拆三版：8.3.38 做套餐、预订、发牌与签字；8.3.39 做
 - **用例**：`tests/daily-sensitive-notice-v8351.test.ts`（默认开关；06:29 不发、06:30 发给三个人、部门负责人与停用的不收；读了以后不再发；没有敏感操作的那天也发；换岗以后看不到）；`tests/sensitive-ops-v8333.test.ts`（推群照旧，用例里先打开开关）。
 - **验收要点**：总裁、总经办、店主账号次日早上在 WCP 网页与员工小程序的通知里看到「敏感操作日报 · 几月几日 · 共 N 笔」，内容与日结「敏感操作汇总」一致；部门负责人、店员收不到；群里不再收到（除非后台开着）。
 - **回退**：先执行 `docs/rollback/825_notification_daily_sensitive_validate.down.sql`、再执行 `824_notification_daily_sensitive.down.sql`（删掉已经发出去的日报通知、去掉种类），再部署上一版标签；推群的开关回退以后默认又是开。
+
+### 8.3.53 交接
+
+- **范围**：不加迁移。`src/shared/daily-sensitive.ts`：`canSeeDailySensitive(role, position)`（店主账号，或岗位是 `president` / `gmo` / `tech.lead` / `tech.staff`）、说明里的手机号打码 `maskPhonesInText`。`modules/daily-sensitive-notice.ts`：收的人与通知可见性按新口径（SQL 里另看在职、非系统账号）；新接口（主程序端口注册，员工小程序端口由那条线挂）：
+  - `GET /api/oa/daily-sensitive?date=YYYY-MM-DD` → `SensitiveOpsReport`（`{ date, count, groups: [{ kind, label, count, amount, items: [{ at, docNo, amount, description }] }] }`，金额是分），与日结「敏感操作汇总」、日报通知同一份，只读快照；不带 date 是上一个营业日；今天及以后、92 天以前回 400；说明里的 11 位手机号打码。
+  - `GET /api/oa/daily-sensitive/days?before=YYYY-MM-DD&limit=7` → `{ days: [{ date, count, amount }] }`：before（默认今天）之前最近几天（limit 1–14，默认 7），从近到远，不早于 92 天前。
+  - 两个接口：没登录 401，不在口径里的 403（「敏感操作日报只有总经办及以上、技术支持部能看」），按库里现在的岗位与在职看。通知的 `link` 照旧 `/settlement/YYYY-MM-DD`。
+- **用例**：`tests/daily-sensitive-rule-v8353.test.ts`（逐个部门岗位核对口径、手机号打码）、`tests/daily-sensitive-api-v8353.test.ts`（技术支持部收到通知、部门负责人不收；单天接口与日结一致、打码；日期范围；按天列；403、换岗以后 403）。
+- **验收要点**：技术支持部的账号次日早上收到「敏感操作日报」；前厅部负责人收不到；技术支持部账号请求两个接口能看到，前厅部负责人 403。
+- **回退**：直接部署上一版标签（没有迁移）；技术支持部这一版里收到的日报回退以后在列表里不再显示。
