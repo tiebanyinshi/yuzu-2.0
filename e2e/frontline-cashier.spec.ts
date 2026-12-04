@@ -1524,6 +1524,11 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(page.getByText(/应收变了：/).first()).toBeVisible({ timeout: 45_000 });
       await expect(page.getByTestId('pay-dock')).toHaveCount(0);
       await expect(page.getByTestId('checkout-done')).toHaveCount(0);
+      // 收银需求 15：右边预结小票上，打了折的那一行标「优惠」、原价划掉、写折后价
+      const row = page.getByTestId(`receipt-line-${line.id}`);
+      await expect(row.getByTestId('receipt-line-discount')).toHaveText('优惠');
+      await expect(row).toContainText('¥90.00');
+      await expect(row.locator('s')).toContainText('¥100.00');
     } finally {
       await prep.cleanup();
     }

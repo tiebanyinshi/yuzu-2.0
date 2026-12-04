@@ -8,15 +8,17 @@ import type { Db } from '../../db';
  * 这几张账单上有效的单项折扣（有效的明细上、没撤下的）：每张账单折掉多少、每一行的折扣。只读；结账、预览在来访、账单的锁里调用。
  * 与部门营业额快照（迁移 530 的 yuzu_snapshot_checkout_items）同一口径
  */
-export async function lineDiscountsOf(db: Db, billIds: number[]): Promise<{ byBill: Map<number, number>; lineIds: Set<number>; total: number }> {
-  if (billIds.length === 0) return { byBill: new Map(), lineIds: new Set(), total: 0 };
+export async function lineDiscountsOf(db: Db, billIds: number[]): Promise<{ byBill: Map<number, number>; byLine: Map<number, number>; lineIds: Set<number>; total: number }> {
+  if (billIds.length === 0) return { byBill: new Map(), byLine: new Map(), lineIds: new Set(), total: 0 };
   const rows = await db<{ billId: number; lineId: number; amount: number }[]>`
     SELECT d.bill_id, d.line_id, (d.list_amount - d.final_amount)::bigint AS amount
     FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id
     WHERE d.bill_id IN ${db(billIds)} AND d.status = 'active' AND l.status = 'active'`;
   const byBill = new Map<number, number>();
   for (const r of rows) byBill.set(Number(r.billId), (byBill.get(Number(r.billId)) ?? 0) + Number(r.amount));
-  return { byBill, lineIds: new Set(rows.map((r) => Number(r.lineId))), total: rows.reduce((s, r) => s + Number(r.amount), 0) };
+  // 每一行折掉多少（结账核对的小票上标在那一行上，2026-12-04 收银需求 15）
+  const byLine = new Map(rows.map((r) => [Number(r.lineId), Number(r.amount)]));
+  return { byBill, byLine, lineIds: new Set(rows.map((r) => Number(r.lineId))), total: rows.reduce((s, r) => s + Number(r.amount), 0) };
 }
 
 /** 账单详情里每一行的折扣（有效的那一条），按明细编号 */

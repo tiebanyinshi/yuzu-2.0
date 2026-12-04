@@ -17,6 +17,7 @@ import { riskOf, rowLabel, type CountCardPick, type Mate, type StagedCoupon, typ
 import { GroupMark } from '../frontdesk/parts';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useBoard, useCheckoutPreview } from '../frontdesk/queries';
+import { ticketDiscountTag } from '@shared/ticket-discount';
 
 /** 左：团队手牌 · 本次结账（同组在店的手牌，勾上的这次结）；没打开手牌时列在店的、对上的或有风险的手牌 */
 export function CashierDeskTeam({
@@ -341,8 +342,22 @@ export function CashierDeskReceipt({
                   <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2">
                     <span>
                       门票 · {x.ticket.name}（{x.ticket.tierLabel}）
+                      {x.ticket.discount && x.ticket.discount.discount > 0 && (
+                        <span className="ml-1 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid="receipt-ticket-discount">
+                          {ticketDiscountTag(x.ticket.discount)}
+                        </span>
+                      )}
                     </span>
-                    <Money cents={x.ticket.amount} />
+                    {x.ticket.discount && x.ticket.discount.discount > 0 ? (
+                      <span className="flex shrink-0 items-baseline gap-1.5">
+                        <s className="num text-[12px] text-ink-4">
+                          <Money cents={x.ticket.amount} />
+                        </s>
+                        <Money cents={x.ticket.discount.finalAmount} />
+                      </span>
+                    ) : (
+                      <Money cents={x.ticket.amount} />
+                    )}
                   </div>
                 )}
                 {x.roomFees.map((f) => (
@@ -354,11 +369,26 @@ export function CashierDeskReceipt({
                   </div>
                 ))}
                 {x.lines.map((l) => (
-                  <div key={l.id} className="mt-1 flex items-baseline justify-between gap-2 text-ink-2">
+                  <div key={l.id} className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid={`receipt-line-${l.id}`}>
                     <span className="min-w-0 truncate">
                       {l.name} <span className="num text-ink-3">×{l.quantity}</span>
+                      {/* 2026-12-04 收银需求 15：赠送、打折标在这一行上，客人看得出折扣对的是哪一项 */}
+                      {l.discount > 0 && (
+                        <span className="ml-1 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid="receipt-line-discount">
+                          {l.discount >= l.amount ? '赠送' : '优惠'}
+                        </span>
+                      )}
                     </span>
-                    <Money cents={l.amount} />
+                    {l.discount > 0 ? (
+                      <span className="flex shrink-0 items-baseline gap-1.5">
+                        <s className="num text-[12px] text-ink-4">
+                          <Money cents={l.amount} />
+                        </s>
+                        <Money cents={l.amount - l.discount} />
+                      </span>
+                    ) : (
+                      <Money cents={l.amount} />
+                    )}
                   </div>
                 ))}
               </div>
