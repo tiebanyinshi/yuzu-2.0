@@ -724,12 +724,16 @@ export async function recordCheckoutPayments(
   }
 }
 
-/** 团里有人先离场的团只能整团一起结账：这次结账里有这样的团，团里在店的手牌都要勾上（调用方已锁同行组与这几位的来访） */
-async function assertTeamSettlesTogether(tx: Tx, ids: number[]) {
+/**
+ * 团里有人先离场的团只能整团一起结账：这次结账里有这样的团，团里在店的手牌都要勾上（调用方已锁同行组与这几位的来访）。
+ * 这几位都不在同行组里的（多数结账）不用查
+ */
+async function assertTeamSettlesTogether(tx: Tx, ids: number[], groupIds: (number | null)[]) {
+  const groups = [...new Set(groupIds.filter((g): g is number => g !== null))];
+  if (groups.length === 0) return;
   const missing = await tx<{ tagCode: string }[]>`
     SELECT h.code AS tag_code FROM visits v JOIN hand_tags h ON h.id = v.tag_id
-    WHERE v.status = 'open' AND v.id NOT IN ${tx(ids)}
-      AND v.group_id IN (SELECT DISTINCT s.group_id FROM visits s WHERE s.id IN ${tx(ids)} AND s.group_id IS NOT NULL)
+    WHERE v.status = 'open' AND v.id NOT IN ${tx(ids)} AND v.group_id IN ${tx(groups)}
       AND EXISTS (SELECT 1 FROM visits l WHERE l.group_id = v.group_id AND l.status = 'open' AND l.team_left_at IS NOT NULL)
     ORDER BY h.code`;
   if (missing.length) {
@@ -778,7 +782,11 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     }
     // 团队先离场（8.3.39，Codex 安全审查 0fc9eca）：团里有人先离场了，这个团的手牌只能整团一起结（同行组已锁）——
     // 离场时收的预付是放行用的，单独结掉会把多的退出去，团里剩下的账就没了着落
-    await assertTeamSettlesTogether(tx, ids);
+    await assertTeamSettlesTogether(
+      tx,
+      ids,
+      [...locked.values()].map((v) => v.groupId),
+    );
     // 客房（S7）：还住着客房的先退房（补齐房费、退押金）；客房入住、退房也先锁这位客人的来访，两边不会交错
     const [room] = await openRoomsOf(tx, ids);
     if (room) throw conflict('ROOM_OPEN', `手牌 ${room.tagCode} 还住着客房 ${room.roomNo}，请先退房（补齐房费、退押金），再结账`);
