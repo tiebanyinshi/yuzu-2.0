@@ -507,6 +507,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '805_staff_auth_quick_validate.sql',
   '806_bill_adjustments.sql',
   '807_bill_adjustments_validate.sql',
+  '808_ticket_downgrade.sql',
+  '809_ticket_downgrade_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

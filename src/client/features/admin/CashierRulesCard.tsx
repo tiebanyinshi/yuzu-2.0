@@ -1,5 +1,6 @@
 // 收银台规则（8.2.1，docs/V8221_CASHIER.md）：单项打折每一档的下限、手牌押金先填好的金额。存在前台规则里（frontdesk_rules），
 // 只改这几项（服务端在规则锁里合并）。8.3.28（I05）：一笔押金 / 预付当前消费最多多少，默认 ¥100,000（不能超过它）。
+// 8.3.31（D2）：解开结账锁单、门票一键降档要不要经理当场授权，默认都不要。
 //下限的具体数值待店主定（docs/PENDING_DECISIONS.md 8.2.1-1），默认九折 / 七折 / 五折 / 能免单。
 import { useEffect, useState } from 'react';
 import type { FrontdeskRules } from '@shared/frontdesk';
@@ -18,6 +19,9 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
   const [rate, setRate] = useState('');
   const [bigChange, setBigChange] = useState('');
   const [blind, setBlind] = useState(false);
+  // 8.3.31 D2：解锁结账锁单、门票一键降档要不要经理授权
+  const [unlockAuth, setUnlockAuth] = useState(false);
+  const [downgradeAuth, setDowngradeAuth] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -29,6 +33,8 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
     setRate(rules.hkdRatePpm ? rateText(rules.hkdRatePpm) : '');
     setBigChange(centsToInput(rules.bigChangeCents ?? 50000));
     setBlind(rules.shiftBlind ?? false);
+    setUnlockAuth(rules.billUnlockRequireAuth ?? false);
+    setDowngradeAuth(rules.ticketDowngradeRequireAuth ?? false);
   }, [rules]);
 
   const parsed = Object.fromEntries(LINE_DISCOUNT_TIERS.map((t) => [t, Number(floors[t])])) as LineDiscountFloors;
@@ -61,6 +67,8 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         hkdRatePpm: ratePpm,
         bigChangeCents,
         shiftBlind: blind,
+        billUnlockRequireAuth: unlockAuth,
+        ticketDowngradeRequireAuth: downgradeAuth,
       });
       onSaved();
     } catch (e) {
@@ -107,6 +115,18 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
           <input type="checkbox" checked={blind} onChange={(e) => setBlind(e.target.checked)} className="mt-0.5" data-testid="rules-shift-blind" />
           <span>
             <span className="font-semibold">交班盲点</span>：交班时先点钱、填实点，提交以后才显示应有现金和长短款
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
+          <input type="checkbox" checked={unlockAuth} onChange={(e) => setUnlockAuth(e.target.checked)} className="mt-0.5" data-testid="rules-unlock-auth" />
+          <span>
+            <span className="font-semibold">解开结账锁单要经理授权</span>：关着时收银员写原因就能解；打开以后要值班经理、店总或店主当场授权
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
+          <input type="checkbox" checked={downgradeAuth} onChange={(e) => setDowngradeAuth(e.target.checked)} className="mt-0.5" data-testid="rules-downgrade-auth" />
+          <span>
+            <span className="font-semibold">门票一键降档每次都要经理授权</span>：关着时降一档写原因就行（记进敏感操作），累计降超过一档才要授权；打开以后每降一档都要
           </span>
         </label>
       </div>

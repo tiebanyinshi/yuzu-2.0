@@ -1,17 +1,20 @@
 // 收银台「结账锁单」（8.3.27，店主 2026-12-03《发卡台与收银台优化 PRD》I04、D2；docs/CASHIER_V8326.md 第 6 节）：
 //   · F9 打单并锁单：打这次要结的几张手牌的预打单，同时把它们的账单锁住（客人核对过，锁着期间不能挂账、转单、作废、打折、改票种）；
 //     「仅打单」只打不锁；「锁单」「解锁」两条命令单独做；
-//   · 解锁要写原因（D2）；结账以后自动解开；
+//   · 解锁要写原因（D2）；8.3.31 后台打开「解开结账锁单要经理授权」以后，值班经理以下的先请经理当场授权；结账以后自动解开；
 //   · 锁、解锁都带操作编号，没收到结果的照前台的「结果待确认」处理（页面上的 DeskPending）。
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Lock } from 'lucide-react';
 import type { BillLock, FrontdeskOpLookup, VisitDetail } from '@shared/frontdesk';
+import type { BillUnlockGrantRequest } from '@shared/grants';
+import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { formatTime } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { prebillUrl, reservePrintWindow } from '../frontdesk/hotkeys';
 import { useFrontdeskOp } from '../frontdesk/pending';
-import { useVisitsBatch } from '../frontdesk/queries';
+import { useBoard, useVisitsBatch } from '../frontdesk/queries';
+import { useCan } from '../../lib/session';
 import type { Ask, Mate } from './cashierDeskModel';
 
 /** 解锁原因的常用几条（也可以直接敲） */
@@ -29,10 +32,14 @@ export function useBillLock(o: {
   canLock: boolean;
 }) {
   const toast = useToast();
+  const can = useCan();
+  /** 解锁要当场授权（8.3.31 D2：后台开关打开、本人不是值班经理以上） */
+  const unlockAuth = !!useBoard().data?.rules.billUnlockRequireAuth && !can('auth.discount');
   const visitId = o.v?.id ?? null;
   const pick = (found: Extract<FrontdeskOpLookup, { found: true }>) => ('visit' in found ? found.visit : null);
   const lockOp = useFrontdeskOp<VisitDetail>({ type: 'bill_lock', visitId, staffName: o.staffName, pick });
   const unlockOp = useFrontdeskOp<VisitDetail>({ type: 'bill_unlock', visitId, staffName: o.staffName, pick });
+  const [grantFor, setGrantFor] = useState<{ mates: Mate[]; reason: string } | null>(null);
   const batch = useVisitsBatch(
     o.mates.map((m) => m.visitId),
     !!o.v && o.open,
@@ -103,12 +110,18 @@ export function useBillLock(o: {
     const r = reason?.trim() ?? '';
     if (!r) return;
     if (r.length < 2) return toast({ tone: 'error', title: '原因写清楚一点', body: '至少 2 个字' });
+    if (unlockAuth) return setGrantFor({ mates: todo, reason: r.slice(0, 60) });
+    await submitUnlock(todo, r.slice(0, 60), null);
+  };
+  const submitUnlock = async (todo: Mate[], r: string, grantId: string | null) => {
+    setGrantFor(null);
+    const codes = todo.map((m) => m.tagCode);
     const done = await unlockOp.submit((key) => ({
       url: '/api/frontdesk/visits/bill-unlock',
-      body: { clientKey: key, visitIds: todo.map((m) => m.visitId), reason: r.slice(0, 60) },
+      body: { clientKey: key, visitIds: todo.map((m) => m.visitId), reason: r, ...(grantId ? { grantId } : {}) },
       tagCodes: codes,
       visitIds: todo.map((m) => m.visitId),
-      summary: `结账解锁 ${codes.join('、')}（${r.slice(0, 60)}）`,
+      summary: `结账解锁 ${codes.join('、')}（${r}）`,
       amount: null,
     }));
     if (done) {
@@ -116,10 +129,21 @@ export function useBillLock(o: {
       toast({ tone: 'success', title: `已解锁 ${codes.join('、')}` });
     }
   };
+  const ids = grantFor ? grantFor.mates.map((m) => m.visitId).sort((a, b) => a - b) : [];
+  const dialog = grantFor && (
+    <AuthorizeDialog<BillUnlockGrantRequest>
+      open
+      request={{ purpose: 'bill_unlock', scope: { visitIds: ids, reason: grantFor.reason } }}
+      lines={[`解开 ${grantFor.mates.map((m) => m.tagCode).join('、')} 的锁单`, `原因：${grantFor.reason}`]}
+      onClose={() => setGrantFor(null)}
+      onGranted={(g) => void submitUnlock(grantFor.mates, grantFor.reason, g.grantId)}
+    />
+  );
   return {
     locked,
     lock,
     unlock,
+    dialog,
     pending: [
       { name: '锁单', op: lockOp },
       { name: '结账解锁', op: unlockOp },

@@ -77,6 +77,10 @@ export interface FrontdeskRules {
   tagDepositDefaultCents: number;
   /** 一笔押金 / 预付最多多少（分，8.3.28 I05）：默认 ¥100,000，不能超过 MAX_TAG_DEPOSIT */
   tagDepositMaxCents: number;
+  /** 解开结账锁单要不要经理当场授权（8.3.31 D2，billUnlockRequireAuth）：默认不要，只要写原因 */
+  billUnlockRequireAuth: boolean;
+  /** 门票一键降档要不要经理当场授权（8.3.31 D2）：默认只有累计降超过一档才要；打开以后每降一档都要 */
+  ticketDowngradeRequireAuth: boolean;
   /**
    * 港元现金（8.2.30，CM-2、CM-3）：每 1 港元折多少人民币（百万分之一，920000 = 0.92）；null = 不收港元（默认）。
    * 店长在后台「手牌与前台 → 收银台」改；结账时记下当时的汇率，以后改不影响已结的单
@@ -114,6 +118,8 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   lineDiscountFloors: { cashier: 90, duty: 70, lead: 50, owner: 0 },
   tagDepositDefaultCents: 10000,
   tagDepositMaxCents: 10_000_000,
+  billUnlockRequireAuth: false,
+  ticketDowngradeRequireAuth: false,
   hkdRatePpm: null,
   bigChangeCents: 50000,
   shiftBlind: false,
@@ -423,7 +429,7 @@ export interface VisitHistoryEvent {
    * 能在操作记录里点「撤销」的（8.3.30 I17）：单项打折（按明细撤）、整单调整（按这一条撤）。
    * revocable 只看状态（还有效、账单没结）；是不是本人由页面按 operatorId 判断，服务端撤销时再核对（本人或有更正权限的人）
    */
-  undo?: { target: 'line_discount' | 'bill_adjustment'; id: number; operatorId: number; revocable: boolean; why: string };
+  undo?: { target: 'line_discount' | 'bill_adjustment' | 'ticket_downgrade'; id: number; operatorId: number; revocable: boolean; why: string };
 }
 
 /** 整单调整（8.3.30 I17，docs/CASHIER_V8326.md 第 13 节）：结账前的整单打折、整单减免（含抹零），记的时候已经授权；金额单位分 */
@@ -514,6 +520,9 @@ export interface VisitDetail {
     endAt: string | null;
     /** 会员的浴票延迟（v0.7.25 续）：多给几分钟不跳档（在店的按门店当前营业日，已结账的按结账单记下的）；没有为 null */
     extension: Omit<import('./checkout').TicketExtension, 'version'> | null;
+    /** 一键降档（8.3.31 I16）：降了几档（0 不降、-1 降一档……）与按在店时长算出的档数（segments 是降完的）；升级前的服务端没有这两项 */
+    segmentsDelta?: number;
+    rawSegments?: number;
   } | null;
   /** 已结账离店时的结账单 */
   checkout: { id: number; checkoutNo: string; status: 'completed' | 'voided' } | null;
@@ -551,7 +560,9 @@ export type FrontdeskOpLookup =
         | 'bill_lock'
         | 'bill_unlock'
         | 'bill_adjustment'
-        | 'bill_adjustment_revoke';
+        | 'bill_adjustment_revoke'
+        | 'ticket_downgrade'
+        | 'ticket_downgrade_revoke';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

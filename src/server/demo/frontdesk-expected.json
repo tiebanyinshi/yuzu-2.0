@@ -56,6 +56,8 @@
     "lineDiscountFloors": { "cashier": 90, "duty": 70, "lead": 50, "owner": 0 },
     "tagDepositDefaultCents": 10000,
     "tagDepositMaxCents": 10000000,
+    "billUnlockRequireAuth": false,
+    "ticketDowngradeRequireAuth": false,
     "hkdRatePpm": null,
     "bigChangeCents": 50000,
     "shiftBlind": false

@@ -73,7 +73,9 @@ export type FrontdeskOpType =
   | 'bill_unlock'
   /** 整单调整与撤销（8.3.30 I17，对象是一起结账的来访，在收银台） */
   | 'bill_adjustment'
-  | 'bill_adjustment_revoke';
+  | 'bill_adjustment_revoke'
+  | 'ticket_downgrade'
+  | 'ticket_downgrade_revoke';
 
 export interface FrontdeskPendingOp {
   key: string;
@@ -130,6 +132,8 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'bill_unlock',
   'bill_adjustment',
   'bill_adjustment_revoke',
+  'ticket_downgrade',
+  'ticket_downgrade_revoke',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -172,6 +176,8 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   bill_unlock: '结账解锁',
   bill_adjustment: '整单调整',
   bill_adjustment_revoke: '撤销整单调整',
+  ticket_downgrade: '门票降档',
+  ticket_downgrade_revoke: '撤销门票降档',
 };
 
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */

@@ -386,7 +386,10 @@ export interface SettlementAnomaly {
     // 储值退回（v0.7.26）
     | 'member_refund'
     // 8.2.4：结账时公司承担（客人身体不适、招待……，当场授权）
-    | 'company_charge';
+    | 'company_charge'
+    // 8.3.31（I16、D2）：门票一键降档（含撤销）、解开结账锁单
+    | 'ticket_downgrade'
+    | 'bill_unlock';
   at: string | null;
   docNo: string | null;
   memberName: string | null;

@@ -269,6 +269,8 @@ const ANOMALY_LABELS: Record<SettlementAnomaly['kind'], string> = {
   refund_void: '作废退款单',
   member_refund: '储值退回',
   company_charge: '公司承担',
+  ticket_downgrade: '门票降档',
+  bill_unlock: '解开锁单',
 };
 const pairText = (p: Pair) => `本金 ${formatYuan(p.principal)} / 赠金 ${formatYuan(p.bonus)}`;
 /** 补录隔了多久：90 → 1.5 小时 */
@@ -587,7 +589,8 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
                 THEN (SELECT v.closed_at - v.checked_in_at > make_interval(mins => ${selfVoidMinutes}) FROM visits v WHERE v.id::text = a.target_id) END AS late
     FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
     WHERE a.business_date = ${date}
-      AND (a.action IN ('frontdesk_cancel', 'frontdesk_void', 'table_void')
+      AND (a.action IN ('frontdesk_cancel', 'frontdesk_void', 'table_void', 'frontdesk_ticket_downgrade', 'frontdesk_ticket_downgrade_revoke')
+           OR (a.action = 'frontdesk_bill_unlocked' AND a.detail->>'kind' = 'manual')
            OR (a.action = 'frontdesk_ticket' AND a.detail ? 'approval')
            OR (a.action = 'frontdesk_checkin' AND a.detail ? 'freeTickets'))
     ORDER BY a.id`;
@@ -614,6 +617,30 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
         memberName: null,
         amount: (d.amount as number | undefined) ?? null,
         description: `作废明细 ${text('name')} × ${(d.quantity as number | undefined) ?? ''} · ${text('reason')} · ${staff}`,
+      });
+    } else if (e.action === 'frontdesk_ticket_downgrade' || e.action === 'frontdesk_ticket_downgrade_revoke') {
+      // 8.3.31 I16：门票降档（每降一档一行；撤销另一行，金额记负的那一档的差价）
+      const revoke = e.action === 'frontdesk_ticket_downgrade_revoke';
+      const amount = (d.amount as number | undefined) ?? null;
+      const approver = text('approverName');
+      anomalies.push({
+        kind: 'ticket_downgrade',
+        at: e.createdAt,
+        docNo: text('visitNo') || null,
+        memberName: null,
+        amount: revoke && amount !== null ? -amount : amount,
+        description: `${revoke ? '撤销门票降档' : '门票降档'}（手牌 ${text('tagCode')}，${(d.fromSegments as number | undefined) ?? ''} → ${(d.toSegments as number | undefined) ?? ''} 档）· ${text('reason')} · 经办 ${staff}${approver ? `，${approver}当场授权` : ''}`,
+      });
+    } else if (e.action === 'frontdesk_bill_unlocked') {
+      // 8.3.31 D2：收银员手动解开结账锁单（结账自动解开的不算）
+      const approver = text('approverName');
+      anomalies.push({
+        kind: 'bill_unlock',
+        at: e.createdAt,
+        docNo: text('visitNo') || null,
+        memberName: null,
+        amount: null,
+        description: `解开结账锁单 · ${text('reason')} · 经办 ${staff}${approver ? `，${approver}当场授权` : ''}`,
       });
     } else if (e.action === 'frontdesk_ticket') {
       const a = d.approval as { approverName: string; reason: string };

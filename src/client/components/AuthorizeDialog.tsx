@@ -20,6 +20,8 @@ const TEXT: Record<GrantPurpose, { title: string; who: string }> = {
   checkin_risk: { title: '前台风控（未结离店发牌 / 超时加收）', who: '请值班经理、店总或店主看过下面的内容后授权' },
   line_discount: { title: '单项打折（超过你的下限）', who: '请岗位下限够的值班经理、店总或店主看过项目与折后价后授权' },
   company_charge: { title: '公司承担', who: '请值班经理、店总或店主看过金额与原因后授权（不能由收银的本人授权）' },
+  bill_unlock: { title: '解开结账锁单', who: '请值班经理、店总或店主看过手牌与原因后授权' },
+  ticket_downgrade: { title: '门票降档', who: '请值班经理、店总或店主看过手牌、档数与原因后授权' },
 };
 
 /**
