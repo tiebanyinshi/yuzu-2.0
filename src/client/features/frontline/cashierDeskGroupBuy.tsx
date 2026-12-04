@@ -9,7 +9,7 @@
 import { useEffect, useState } from 'react';
 import { COUPON_CODE_PATTERN, COUPON_PLATFORM_LABELS, COUPON_PLATFORMS, normalizeCouponCode, type CheckoutPreview, type CouponPlatform } from '@shared/checkout';
 import type { FrontdeskOpLookup, VisitDetail } from '@shared/frontdesk';
-import { GROUP_BUY_MAX_LINES, GROUP_BUY_MAX_PER_VISIT } from '@shared/group-buy';
+import { GROUP_BUY_MAX_LINES, GROUP_BUY_MAX_PER_VISIT, withBenefit } from '@shared/group-buy';
 import type { VerificationView, VoucherPreview } from '@shared/integrations';
 import { formatYuan, parseYuan } from '@shared/money';
 import { useToast } from '../../components/Toast';
@@ -22,9 +22,12 @@ import type { Ask, StagedCoupon } from './cashierDeskModel';
 /** 撤掉的常用原因（也可以直接敲） */
 const REMOVE_REASONS = ['客人不用这张券了', '登记错了，重新登记', '抵的项目选错了'] as const;
 
-/** 结账核对里登记着的团购券 → 账单与收款用的样子（金额是此刻抵的） */
-export const stagedHolds = (p: CheckoutPreview | undefined): StagedCoupon[] =>
-  (p?.groupBuys ?? []).map((h) => ({
+/**
+ * 结账核对里登记着的团购券 → 账单与收款用的样子（金额是此刻抵的）。给了 due（应收减单项打折）的，通用代金券按这次用的
+ * 会员折扣、店内券、次卡（benefit）重算：它们先抵，通用的抵剩下的（Codex #169；结账时服务端按收款里的同样算）
+ */
+export const stagedHolds = (p: CheckoutPreview | undefined, due?: number | null, benefit = 0): StagedCoupon[] =>
+  (due === undefined || due === null ? (p?.groupBuys ?? []) : withBenefit(p?.groupBuys ?? [], due, benefit).items).map((h) => ({
     holdId: h.id,
     visitId: h.visitId,
     tagCode: h.tagCode,
@@ -219,5 +222,15 @@ export function useGroupBuy(o: { v: VisitDetail | null; p: CheckoutPreview | und
       }}
     />
   ) : null;
-  return { holds, add, remove, node };
+  return {
+    holds,
+    add,
+    remove,
+    node,
+    // 登记、撤掉没收到结果的（超时、断网、5xx）：放进收银台的「结果待确认」处理区（Codex #169）
+    pending: [
+      { name: '登记团购券', op: holdOp },
+      { name: '撤掉团购券', op: removeOp },
+    ],
+  };
 }
