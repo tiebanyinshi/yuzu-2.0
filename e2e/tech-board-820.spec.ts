@@ -1,7 +1,7 @@
 // 回测整改 P09（docs/YUZU_REQ_V820.md 第 10 节，回测 4-2）：技师上钟轮播——技师组里有入口；按项目 / 按区域切换；
 // 筛选生效的条件写成小标签、能逐个去掉、能一键重置；暂停与继续、轮播间隔本机记住；全屏投屏只留看板，Esc 退出。只读，没有改钟的按钮。
 // 只在独立演示库跑（CI 的五套 seed 或 demo-prepare 都行），数据自己备、可以重复跑：技师功能关着的打开，专用的技师项目（E2E 轮播足疗）、
-// 技师（R96）没有就建；开始时技师上牌、接待一位客人点钟上钟，结束时下钟、下牌、客人结账离店。只在门店电脑跑。
+// 技师（R96，与 frontline-clockroom、frontline-rooms 共用）没有就建、停用了就启用；开始时技师上牌、接待一位客人点钟上钟，结束时下钟、下牌、客人结账离店。只在门店电脑跑。
 // 账号：店主 linlan，密码 yuzu2026。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
@@ -49,9 +49,15 @@ async function prepare(page: Page): Promise<{ wasEnabled: boolean; visitIds: num
   if (!item) await send(page, 'post', '/api/items', ITEM);
   else if (!item.active) await send(page, 'put', `/api/items/${item.id}`, { ...ITEM, active: true });
   const itemId = (await getJson<{ items: { id: number; name: string }[] }>(page, '/api/catalog?all=1')).items.find((i) => i.name === ITEM.name)!.id;
-  const admin = await getJson<{ rules: { enabled: boolean }; technicians: { techNo: string }[] }>(page, '/api/admin/technicians');
+  type AdminTech = { id: number; techNo: string; name: string; gender: string; grade: string; kind: string; active: boolean };
+  const admin = await getJson<{ rules: { enabled: boolean }; technicians: AdminTech[] }>(page, '/api/admin/technicians');
   if (!admin.rules.enabled) await send(page, 'put', '/api/admin/technicians/rules', { enabled: true });
-  if (!admin.technicians.some((t) => t.techNo === TECH.techNo)) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'standard' });
+  const old = admin.technicians.find((t) => t.techNo === TECH.techNo);
+  if (!old) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'standard' });
+  // R96 与 frontline-clockroom、frontline-rooms 共用（frontline-clockroom 收尾时停用、改成专业技师；同 frontline-rooms 的做法）：
+  // 停用了的不上看板，先照这里要的改回来（CI 分组换了以后两个用例排在一组，后跑的这一个找不到技师）
+  else if (!old.active || old.grade !== 'standard' || old.kind !== '')
+    await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: 'standard', kind: '', active: true });
   // 上次中断留下的：下钟
   for (const s of (await techOf(page)).sessions) {
     if (s.status === 'serving') await send(page, 'post', `/api/clockroom/sessions/${s.id}/finish`);
