@@ -598,7 +598,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       AND (a.action IN ('frontdesk_cancel', 'frontdesk_void', 'table_void', 'frontdesk_ticket_downgrade', 'frontdesk_ticket_downgrade_revoke',
                          'frontdesk_ticket_discount', 'frontdesk_ticket_discount_revoke', 'frontdesk_line_discount', 'frontdesk_line_discount_revoke')
            OR (a.action = 'frontdesk_bill_unlocked' AND a.detail->>'kind' = 'manual')
-           OR (a.action = 'frontdesk_ticket' AND a.detail ? 'approval')
+           OR (a.action = 'frontdesk_ticket' AND (a.detail ? 'approval' OR a.detail ? 'cut'))
            OR (a.action = 'frontdesk_checkin' AND a.detail ? 'freeTickets'))
     ORDER BY a.id`;
   for (const e of frontEvents) {
@@ -684,24 +684,29 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
         description: `解开结账锁单 · ${text('reason')} · 经办 ${staff}${approver ? `，${approver}当场授权` : ''}`,
       });
     } else if (e.action === 'frontdesk_ticket') {
-      const a = d.approval as { approverName: string; reason: string };
+      // 8.3.50 起改便宜的票种、免票不用授权（店主 2026-12-04），没有授权人与原因的照样列出
+      const a = d.approval as { approverName: string; reason: string } | undefined;
       anomalies.push({
         kind: 'ticket_override',
         at: e.createdAt,
         docNo: text('visitNo') || null,
         memberName: null,
         amount: null,
-        description: `改票种为「${text('name')}」· ${a.reason} · 经办 ${staff}，${a.approverName}当场授权`,
+        description: a
+          ? `改票种为「${text('name')}」· ${a.reason} · 经办 ${staff}，${a.approverName}当场授权`
+          : `${d.atCheckout ? '结账时补选' : '改票种为'}「${text('name')}」（${d.atCheckout ? '免票' : '往便宜改，不用授权'}）· 经办 ${staff}`,
       });
     } else {
-      const f = d.freeTickets as { tags: string[]; approverName: string; reason: string };
+      const f = d.freeTickets as { tags: string[]; approverName?: string; reason?: string };
       anomalies.push({
         kind: 'ticket_override',
         at: e.createdAt,
         docNo: null,
         memberName: null,
         amount: null,
-        description: `接待时选免票（手牌 ${f.tags.join('、')}）· ${f.reason} · 经办 ${staff}，${f.approverName}当场授权`,
+        description: f.approverName
+          ? `接待时选免票（手牌 ${f.tags.join('、')}）· ${f.reason} · 经办 ${staff}，${f.approverName}当场授权`
+          : `接待时选免票（手牌 ${f.tags.join('、')}，不用授权）· 经办 ${staff}`,
       });
     }
   }

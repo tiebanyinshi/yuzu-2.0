@@ -5,12 +5,16 @@
 //   · 授权人列表：只列本店能授权这一项的人，优惠 / 免单不列收银的本人；有没有授权密码、权限卡；不给芯片号；
 //   · 不带 mode 的旧请求照旧按手机号 + 登录密码；审计记下用的哪种方式；
 //   · Codex 审查 43ecd49：人事（管理员工账号）管不了总裁的、别的门店的；改的时候带版本号，晚到的旧请求被拒，作废那一次以后也不会生效。
+// 店主 2026-12-04 CQ4「这个功能先去除，暂时不用」：8.3.50 起开关（QUICK_AUTH_ENABLED）关着；这里把开关打开，照旧测这一套，
+// 以后要用改回开关就能用。关着时的样子在 tests/auth-quick-off-v8350.test.ts。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetLoginThrottle } from '../src/server/auth/lockout';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+
+vi.mock('../src/shared/grants', async (orig) => ({ ...(await orig<typeof import('../src/shared/grants')>()), QUICK_AUTH_ENABLED: true }));
 
 let ctx: TestContext;
 let duty: string;

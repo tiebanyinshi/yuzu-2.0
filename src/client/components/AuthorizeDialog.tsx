@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Nfc, ShieldCheck } from 'lucide-react';
-import { AUTH_PIN_LENGTH, GRANT_TTL_MINUTES, type Approver, type AuthorizeCredentials, type GrantPurpose, type GrantRequest, type Granted } from '@shared/grants';
+import { AUTH_PIN_LENGTH, GRANT_TTL_MINUTES, QUICK_AUTH_ENABLED, type Approver, type AuthorizeCredentials, type GrantPurpose, type GrantRequest, type Granted } from '@shared/grants';
 import { api, errorMessage } from '../lib/api';
 import { useResetOnOpen } from '../lib/useResetOnOpen';
 import { cn } from '../lib/utils';
@@ -29,6 +29,7 @@ const TEXT: Record<GrantPurpose, { title: string; who: string }> = {
  * 当场授权：服务端核对授权人后签发 5 分钟内一次有效的授权，业务请求只带授权编号。
  * 授权人怎么证明是自己（8.3.29，I17，D4）：刷自己的权限卡，或点选自己、输 6 位授权密码；手机号 + 登录密码收在「其他方式」里。
  * 本店能授权这一项的人都还没有授权密码、权限卡时，直接显示手机号 + 登录密码（与 8.3.29 以前一样）。
+ * 店主 2026-12-04 CQ4「这个功能先去除，暂时不用」：8.3.50 起快捷授权关着（QUICK_AUTH_ENABLED），不查授权人、不听读卡器，只有手机号 + 登录密码。
  * 卡号、密码只随这一次授权请求发出，不保存、不进入「结果待确认」记录。
  * 用于 VIP 柜（散客或等级不够的会员）、超过单笔上限的充值 / 消费、结账的优惠 / 免单与降低票种 / 免票（R1.2）等。
  */
@@ -66,11 +67,11 @@ export function AuthorizeDialog<R extends GrantRequest>({
   const approvers = useQuery({
     queryKey: ['auth', 'approvers', request.purpose],
     queryFn: () => api.get<Approver[]>(`/api/auth/approvers?purpose=${request.purpose}`),
-    enabled: open,
+    enabled: open && QUICK_AUTH_ENABLED,
     staleTime: 30_000,
   });
   const list = approvers.data ?? [];
-  const quickReady = list.some((a) => a.hasPin || a.hasCard);
+  const quickReady = QUICK_AUTH_ENABLED && list.some((a) => a.hasPin || a.hasCard);
   const shown = mode ?? (quickReady ? 'quick' : 'password');
 
   const submit = async (credentials: AuthorizeCredentials) => {
@@ -89,7 +90,7 @@ export function AuthorizeDialog<R extends GrantRequest>({
     }
   };
   // 刷权限卡：哪一种方式下都认（光标在输入框里时键盘式读卡器打进框里，不当刷卡）
-  useCardReader(open && !busy, {
+  useCardReader(open && !busy && QUICK_AUTH_ENABLED, {
     onCard: (uid) => void submit({ mode: 'card', cardUid: uid }),
     onReadError: (message) => setError(message),
   });

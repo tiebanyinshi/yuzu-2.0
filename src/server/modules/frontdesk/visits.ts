@@ -20,6 +20,7 @@ import {
 import { businessDateOf } from '@shared/business-date';
 import { backfillText, type BackfillMark } from '@shared/backfill';
 import { isFreeTicket } from '@shared/checkout';
+import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import { INCIDENT_KIND_LABELS } from '@shared/frontdesk-risk';
 import { technicianText } from '@shared/technicians';
@@ -239,12 +240,14 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
     // 客人类别（8.2.3）：要在后台的清单里；没选的记空（= 默认类别）
     const guestRules = await loadGuestRules(tx);
     const categories = input.guests.map((g) => checkinCategory(g.category, guestRules));
-    // 票种：留存选定时的票价，结账时按在店时长计算门票；选免票的客人要当场授权（同一次接待一次授权）
+    // 票种：留存选定时的票价，结账时按在店时长计算门票；选免票的客人要当场授权（同一次接待一次授权）。
+    // 店主 2026-12-04「免票和降档也放开」：8.3.50 起（TICKET_AUTH_ENABLED 关着）选免票不用授权，带来的授权编号也不核销
     const tickets = await Promise.all(input.guests.map((g) => resolveTicketType(tx, g.ticketTypeId)));
-    const freeGuests = input.guests.flatMap((g, i) => {
+    const allFree = input.guests.flatMap((g, i) => {
       const t = tickets[i];
       return t && isFreeTicket(t) ? [{ tagCode: g.tagCode, ticketTypeId: t.id, name: t.name, free: true }] : [];
     });
+    const freeGuests = TICKET_AUTH_ENABLED ? allFree : [];
     if (freeGuests.length && !input.ticketGrantId) throw ticketAuthRequired(freeGuests);
 
     // 未结离店：名下有没处理完的待办的会员，要值班经理及以上当场授权才发（没带授权的先在这里拒绝，不做无用功）
@@ -411,7 +414,10 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
                 grantId: input.ticketGrantId,
               },
             }
-          : {}),
+          : // 8.3.50：不用授权时选免票照样记下手牌，进日结异常与每日敏感操作汇总
+            allFree.length
+            ? { freeTickets: { tags: allFree.map((g) => g.tagCode) } }
+            : {}),
         // 发牌前风控命中留痕：未结离店的放行授权、今天第几次到店、带出并标到店的预约
         ...(riskApproval || repeats.length || bookings.length
           ? {

@@ -3,7 +3,7 @@
 // 用 ctx.at 指定业务发生时间来模拟「在店 N 小时」。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { splitDeduction } from '../src/shared/deduction';
 import { ticketPrice, ticketSegments, ticketTierLabel } from '../src/shared/checkout';
 import type { Actor } from '../src/server/lib/context';
@@ -11,6 +11,10 @@ import { insertGrant } from '../src/server/auth/grants';
 import { checkout, type CheckoutInputData } from '../src/server/modules/frontdesk/checkout';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { api, consumeBody, createMember, rechargeBody, setup, type TestContext } from './helpers';
+
+// 店主 2026-12-04「免票和降档也放开」：8.3.50 起免票、改便宜的票种、门票降档不用授权（TICKET_AUTH_ENABLED 关着，见 tests/ticket-auth-off-v8350.test.ts）；
+// 这里核对的是开关打开时的老规矩（以后要用改回 true），所以在这个文件里打开
+vi.mock('../src/shared/grants', async (orig) => ({ ...(await orig<typeof import('../src/shared/grants')>()), TICKET_AUTH_ENABLED: true }));
 
 const H = 3_600_000;
 let ctx: TestContext;
