@@ -7,6 +7,7 @@ import { guard, guardAny } from '../../auth/guard';
 import { MAX_OVERTIME_HOURLY_CENTS, VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import { readSnapshot, type Tx } from '../../db';
 import { BUY_CODE_PATTERN, MAX_BATCH_VISITS, MAX_BUY_CODES, type BuyCode } from '@shared/frontdesk';
+import { INVOICE_QR_BASE_URL, INVOICE_QR_BASE_URL_MAX } from '@shared/sales-invoices';
 import { getVisitsBatch } from './visits-batch';
 import { HKD_RATE_MAX_PPM, HKD_RATE_MIN_PPM } from '@shared/cashier-v8230';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
@@ -129,6 +130,13 @@ const RulesInput = z.object({
   // 8.3.31 D2：解开结账锁单、门票一键降档要不要经理当场授权（默认都不要；降档累计超过一档照样要）
   billUnlockRequireAuth: z.boolean('请选开或关'),
   ticketDowngradeRequireAuth: z.boolean('请选开或关'),
+  // 8.3.35 I20：结账单开票码的对外地址（客人手机能打开的柚子地址）；空 = 不打开票码。去掉结尾的斜杠
+  invoiceQrBaseUrl: z
+    .string('对外地址要填网址')
+    .trim()
+    .max(INVOICE_QR_BASE_URL_MAX, `对外地址最多 ${INVOICE_QR_BASE_URL_MAX} 个字符`)
+    .refine((s) => s === '' || INVOICE_QR_BASE_URL.test(s), '对外地址要以 http:// 或 https:// 开头，不带问号、井号，例如 https://yuzu.example.com')
+    .transform((s) => s.replace(/\/+$/, '')),
 });
 
 /** 买角的代号对到的项目要在售、有这一档价格（保存时核对；之后项目停用了，收银台敲到时照挂账的规矩拒绝） */

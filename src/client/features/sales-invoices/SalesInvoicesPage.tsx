@@ -6,7 +6,7 @@ import { useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileOutput, Send } from 'lucide-react';
 import { formatAmount } from '@shared/money';
-import { INVOICE_SOURCE_LABELS, INVOICE_TITLE_TYPE_LABELS, SALES_INVOICE_KIND_LABELS, type SalesInvoice, type SalesInvoiceList } from '@shared/sales-invoices';
+import { INVOICE_REQUESTED_VIA_LABELS, INVOICE_SOURCE_LABELS, INVOICE_TITLE_TYPE_LABELS, SALES_INVOICE_KIND_LABELS, type SalesInvoice, type SalesInvoiceList } from '@shared/sales-invoices';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
@@ -211,7 +211,7 @@ function SalesInvoiceSheet({ id, providerMode, onClose }: { id: number | null; p
             )}
             <dt className="text-ink-3">申请</dt>
             <dd>
-              {r.requestedByName} · {formatDateTime(r.requestedAt)}
+              {r.requestedVia === 'qr' ? INVOICE_REQUESTED_VIA_LABELS.qr : r.requestedByName} · {formatDateTime(r.requestedAt)}
             </dd>
             {r.status === 'issued' && (
               <>

@@ -24,6 +24,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
+import { NetPrintButton } from '../print/NetPrintButton';
 import { PrintButton } from '../print/PrintButton';
 import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
@@ -328,6 +329,8 @@ export function CashierDeskBill({
             <PrintButton path={`/print/checkout/${result.id}`} size="lg" testId="checkout-print">
               打印结账单
             </PrintButton>
+            {/* 8.3.35 I20：结清以后直接打到小票机（带开票码）；打印方式是「本机打印」或没有网口打印权限的不显示 */}
+            <NetPrintButton doc={{ type: 'checkout', id: result.id }} size="lg" testId="checkout-netprint" />
             <Button variant="primary" size="lg" onClick={() => nextGuest()} data-testid="checkout-next">
               下一位 <Kbd>Enter</Kbd>
             </Button>

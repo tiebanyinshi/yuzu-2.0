@@ -90,6 +90,11 @@ export interface FrontdeskRules {
   bigChangeCents: number;
   /** 交班盲点（8.2.30，CM-9）：开了以后交班页先填实点、提交前不显示应有现金与差额；默认关 */
   shiftBlind: boolean;
+  /**
+   * 结账单开票二维码（8.3.35 I20、D5）：客人手机能打开的柚子地址（例如 https://yuzu.example.com），扫码页是「地址 + /p/invoice/令牌」；
+   * 空 = 不打开票码（默认：门店电脑用的局域网地址客人手机打不开，要店长在后台「手牌与前台 → 收银台」填对外的地址）
+   */
+  invoiceQrBaseUrl: string;
 }
 
 /** 买角的一条数字代号：1–4 位数字 → 价目项目（与价格档）；价格照挂账时项目的当前价 */
@@ -123,6 +128,7 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   hkdRatePpm: null,
   bigChangeCents: 50000,
   shiftBlind: false,
+  invoiceQrBaseUrl: '',
 };
 
 /** 牌号：0–2 位大写字母前缀 + 1–5 位数字 */

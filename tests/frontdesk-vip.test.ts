@@ -116,6 +116,8 @@ describe('会员档级与 VIP 柜（会员体系 v2，v0.7.23）', () => {
       // 8.3.31：解开锁单、门票降档要不要经理授权（默认不要）
       billUnlockRequireAuth: false,
       ticketDowngradeRequireAuth: false,
+      // 8.3.35 I20：结账单开票码的对外地址（默认空 = 不出码）
+      invoiceQrBaseUrl: '',
       // 8.2.30：港元汇率（不收）、大额找零门槛、交班盲点
       hkdRatePpm: null,
       bigChangeCents: 50000,

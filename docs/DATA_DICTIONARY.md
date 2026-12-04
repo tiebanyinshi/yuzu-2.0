@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 506 张表、6031 列。
+共 506 张表、6033 列。
 
 ## 目录
 
@@ -1254,6 +1254,7 @@ v0.7.28 ③（主线）：预约（设计见 docs/SCHEDULE_FINISH.md 第 4 节�
 | shift_id | bigint |  | 是 |  | shifts |  |
 | void_shift_id | bigint |  | 是 |  | shifts |  |
 | store_id | bigint |  |  | yuzu_store() | stores |  |
+| invoice_qr_token | text |  | 是 | replace((gen_random_uuid())::text, '-'::text, ''::text) |  | 开票二维码的令牌（8.3.35 I20）：32 位十六进制，结账时生成；打在结账小票上，客人扫码申请开票。8.3.35 以前的结账单为空（不出开票码） |
 
 ### commission_rule_versions
 
@@ -3126,6 +3127,7 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 | voided_by | bigint |  | 是 |  | staff |  |
 | voided_at | timestamp with time zone |  | 是 |  |  |  |
 | entity_id | bigint |  |  | yuzu_entity() | legal_entities |  |
+| requested_via | text |  |  | 'staff'::text |  | 谁申请的（8.3.35 I20）：staff 前台、财务在系统里申请 / qr 客人扫结账单上的开票码自己申请（requested_by 记系统账号） |
 
 ### item_recipe_lines
 

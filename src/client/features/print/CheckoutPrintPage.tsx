@@ -4,6 +4,7 @@ import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, PERK_MARKS, perkOperato
 import { minutesText } from '@shared/benefits';
 import type { CheckoutPrint } from '@shared/print';
 import { api, errorMessage } from '../../lib/api';
+import { QrCode } from '../../components/QrCode';
 import { useSession } from '../../lib/session';
 import { PrintedAt, PrintFrame, Row, Rule, SignLine, SlipHeader, stamp, yuan } from './PrintFrame';
 
@@ -157,6 +158,14 @@ function CheckoutSlip({ d }: { d: CheckoutPrint }) {
       {d.status === 'completed' && d.remainingMates.length > 0 && <p className="mt-1">同行仍在店：{d.remainingMates.join('、')}（另行结账）</p>}
       <Rule />
       <SignLine label="客人签字" />
+      {/* 开票码（8.3.35 I20）：已结清、能开票的金额大于 0、后台填了对外地址才有；预打单不出 */}
+      {d.invoiceQr && (
+        <div className="mt-2 flex flex-col items-center text-center" data-testid="print-invoice-qr">
+          <p className="font-bold">扫码开具电子发票</p>
+          <QrCode text={d.invoiceQr.url} className="my-1 size-32" />
+          <p className="text-[11px]">可开票 {yuan(d.invoiceQr.invoiceableCents)}（现金、微信、支付宝、银行卡的实收；储值在充值时开）</p>
+        </div>
+      )}
       <PrintedAt />
     </div>
   );
