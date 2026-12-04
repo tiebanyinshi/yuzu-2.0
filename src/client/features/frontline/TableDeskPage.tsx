@@ -1111,7 +1111,7 @@ export function TableDeskPage() {
           </button>
         )}
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：桌台看板 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="tables-main">
           <div className="shrink-0 space-y-1.5 border-b border-line px-4 py-2.5">
@@ -1191,7 +1191,7 @@ export function TableDeskPage() {
         </section>
 
         {/* 右：刚刚、选中这桌、要常看的、这一页的规矩 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[400px] lg:shrink-0 [&>*]:shrink-0" data-testid="tables-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0 [&>*]:shrink-0" data-testid="tables-side">
           <RecentBox
             list={recent}
             onGo={(r) => {

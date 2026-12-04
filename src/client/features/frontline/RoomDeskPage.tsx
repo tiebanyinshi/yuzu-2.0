@@ -958,7 +958,7 @@ export function RoomDeskPage() {
           {session.storeName} · {session.staff.displayName}
         </span>
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：房型页签、状态小块、房间卡片 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="room-main">
           <RoomFilterBars f={f} board={board} total={rooms.length} showMoney={showMoney} />
@@ -999,7 +999,7 @@ export function RoomDeskPage() {
         </section>
 
         {/* 右：刚刚、这一单 / 选中这间房的详情、技师牌、今天的预约单 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[420px] lg:shrink-0" data-testid="room-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(290px,34cqw,420px)] lg:shrink-0" data-testid="room-side">
           {fresh && <RecentBox text={fresh.text} onClick={() => fresh.roomKey && setSelKey(fresh.roomKey)} />}
           {resume && <ResumeBox key={resume.sig} at={resume} staffName={session.staff.displayName} hidden={(k) => detailKeys.includes(k)} onDone={resumeDone} />}
           {forBooking && <BookingBox bk={forBooking} onCancel={() => setForBooking(null)} />}

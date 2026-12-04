@@ -63,8 +63,8 @@ export function GroupDeskPage() {
         </span>
       </header>
       <GroupOpsPanel className="mx-4 mt-3 shrink-0 lg:mx-6" />
-      <main className="flex min-h-0 flex-1 flex-wrap content-start gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
-        <section className="flex min-h-[320px] w-full flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:w-[340px] lg:shrink-0" aria-label="今天的团队预订">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+        <section className="flex min-h-[320px] w-full flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:w-[clamp(230px,27cqw,340px)] lg:shrink-0" aria-label="今天的团队预订">
           <div className="grid gap-2 border-b border-line px-4 py-3">
             <div className="flex items-center gap-2">
               <span className="text-[15px] font-bold">今天的团队</span>

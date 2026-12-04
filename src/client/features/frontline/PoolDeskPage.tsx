@@ -735,7 +735,7 @@ export function PoolDeskPage() {
           {!canDispatch && ' · 只能看、下钟'}
         </span>
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-2 overflow-y-auto p-2 sm:gap-4 sm:p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-2 overflow-y-auto p-2 sm:gap-4 sm:p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：几队的页签、空闲 / 在做、规则、排位表 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="pool-main">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
@@ -833,7 +833,7 @@ export function PoolDeskPage() {
         </section>
 
         {/* 右：刚刚、选中的师傅、这一单、等候 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[400px] lg:shrink-0" data-testid="pool-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0" data-testid="pool-side">
           <RecentBox
             recent={recent}
             onGo={() => {

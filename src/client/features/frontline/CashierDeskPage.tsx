@@ -1265,7 +1265,7 @@ export function CashierDeskPage() {
         }}
       />
       {adjust.dialog ?? billLock.dialog ?? ticketCmd.dialog ?? groupBuy.node /* 当场授权框、验券框：同一时刻只会开一个 */}
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：团队手牌 · 本次结账 */}
         <CashierDeskTeam
           v={v}

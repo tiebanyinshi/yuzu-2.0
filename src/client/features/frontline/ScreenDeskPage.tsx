@@ -923,7 +923,7 @@ export function ScreenDeskPage() {
         </button>
       </header>
       {/* 矮屏（平板横屏 1024×768、1280×720）上「这块屏现在放的」至少留够看几行，整块竖着滚，不把屏挤成一条缝 */}
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:p-6">
         {/* 左：三张屏卡片、这块屏现在放的 */}
         <section className="flex min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card lg:min-h-[540px]" data-testid="screens-main">
           <div className="grid shrink-0 grid-cols-1 gap-2 p-3 sm:grid-cols-3" role="tablist" aria-label="选一块屏" data-testid="screens-tabs">
@@ -992,7 +992,7 @@ export function ScreenDeskPage() {
         </section>
 
         {/* 右：刚刚、这块屏、操作记录 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[380px] lg:shrink-0 lg:overflow-y-auto" data-testid="screens-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[clamp(260px,30cqw,380px)] lg:shrink-0 lg:overflow-y-auto" data-testid="screens-side">
           <RecentCard recent={recent} />
           <ScreenCard
             name={meta.name}

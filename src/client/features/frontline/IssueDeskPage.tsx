@@ -1132,7 +1132,7 @@ export function IssueDeskPage() {
         </span>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左上：手牌区域（区域 / 手牌两个视图） */}
         <AreasPane
           board={board}

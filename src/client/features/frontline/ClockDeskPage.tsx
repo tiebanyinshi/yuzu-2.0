@@ -898,7 +898,7 @@ export function ClockDeskPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="clock-desk">
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：页签、筛选小块、技师表 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card" data-testid="clock-main">
           {/*
@@ -1062,7 +1062,7 @@ export function ClockDeskPage() {
         </section>
 
         {/* 右：刚刚、详情、各队下一位、钟房记录 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[420px] lg:shrink-0" data-testid="clock-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(290px,34cqw,420px)] lg:shrink-0" data-testid="clock-side">
           {fresh && (
             <button type="button" onClick={() => fresh.techId && setSelId(fresh.techId)} className="rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-4 py-2.5 text-left" data-testid="clock-recent">
               <span className="text-[12px] font-semibold text-yuzu-deep">刚刚</span>

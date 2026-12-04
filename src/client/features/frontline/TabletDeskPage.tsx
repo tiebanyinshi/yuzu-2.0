@@ -510,7 +510,7 @@ export function TabletDeskPage() {
           {session.storeName} · {session.staff.displayName}
         </span>
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：每桌还差几道 */}
         <section className="@container flex min-h-[320px] min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="tablet-main">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
@@ -588,7 +588,7 @@ export function TabletDeskPage() {
         </section>
 
         {/* 右：刚刚、通知、卡住了、选中这一桌、规矩 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[340px] lg:shrink-0 xl:w-[400px]" data-testid="tablet-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(230px,27cqw,340px)] lg:shrink-0 xl:w-[400px]" data-testid="tablet-side">
           <RecentBox
             recent={recent}
             onGo={() => {

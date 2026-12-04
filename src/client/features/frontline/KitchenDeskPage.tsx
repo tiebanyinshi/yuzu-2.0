@@ -816,7 +816,7 @@ export function KitchenDeskPage() {
           ))}
         </div>
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：标题行、说明、页签、表或格子 */}
         <section className="flex min-h-[320px] min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="kitchen-main">
           <div className="shrink-0 space-y-1.5 border-b border-line px-4 py-2.5">
@@ -930,7 +930,7 @@ export function KitchenDeskPage() {
         </section>
 
         {/* 右：刚刚、选中的、这一页常看的 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[400px] lg:shrink-0 lg:overflow-y-auto" data-testid="kitchen-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0 lg:overflow-y-auto" data-testid="kitchen-side">
           <RecentCard recent={recent} empty="还没有操作；开始做、做好、撤回、沽清、改档口、上菜以后，这里写清做了什么。" />
           {board && selRow && <RowDetail r={selRow} now={now} board={board} acts={rowActs(selRow)} />}
           {selSum && <StationDetail s={selSum} dishes={dishes} acts={sumActs(selSum)} />}

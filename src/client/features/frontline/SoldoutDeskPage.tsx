@@ -351,7 +351,7 @@ export function SoldoutDeskPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="soldout-desk">
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：统计、说明、出品口筛选、菜品表 */}
         <section className="flex min-h-[320px] min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="soldout-main">
           <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2">
@@ -437,7 +437,7 @@ export function SoldoutDeskPage() {
         </section>
 
         {/* 右：刚刚、选中这道、今天已沽清和限量的 */}
-        <aside ref={sideRef} className="flex min-h-0 w-full flex-col gap-3 lg:w-[400px] lg:shrink-0 lg:overflow-y-auto" data-testid="soldout-side">
+        <aside ref={sideRef} className="flex min-h-0 w-full flex-col gap-3 lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0 lg:overflow-y-auto" data-testid="soldout-side">
           <div className="rounded-[14px] border border-line bg-card px-4 py-3" data-testid="soldout-recent">
             <h2 className="mb-1 text-[13px] font-bold">刚刚</h2>
             {recent.length ? (

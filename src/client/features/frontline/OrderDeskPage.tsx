@@ -1013,7 +1013,7 @@ export function OrderDeskPage() {
           {session.storeName} · {session.staff.displayName}
         </span>
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左上：菜单 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[480px] flex-col rounded-[14px] border border-line bg-card" data-testid="order-menu">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
@@ -1207,7 +1207,7 @@ export function OrderDeskPage() {
         </section>
 
         {/* 右上：这一单 */}
-        <section className="flex min-h-0 w-full flex-col rounded-[14px] border border-line bg-card lg:w-[440px] lg:shrink-0" data-testid="order-cart">
+        <section className="flex min-h-0 w-full flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(300px,35cqw,440px)] lg:shrink-0" data-testid="order-cart">
           {!target ? (
             <div className="px-4 py-4 text-[13px] text-ink-2">
               <h2 className="text-[15px] font-bold text-ink">这一单</h2>
