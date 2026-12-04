@@ -1,7 +1,8 @@
-// 8.3.36 I10 柜况并进发卡台：上柜 / 下柜、空闲时长、闲置最久优先（docs/CASHIER_V8326.md 第 25 节；迁移 818 / 819）
+// 8.3.36 I10 柜况并进发卡台：空闲时长、闲置最久优先（docs/CASHIER_V8326.md 第 25 节；迁移 818 / 819）。
+// 上柜 / 下柜店主 2026-12-04 CQ11「暂时不管，去除需求」，8.3.42 拿掉（库里的列留着不用，第 35 节）
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { cabinetTierOf, idleMinutesOf, type BoardTag, type FrontdeskBoard } from '@shared/frontdesk';
+import { idleMinutesOf, type BoardTag, type FrontdeskBoard } from '@shared/frontdesk';
 import { idleFirst, idleText } from '../src/client/features/frontline/lockerDeskModel';
 import type { Actor } from '../src/server/lib/context';
 import { cancelVisit, checkin, swapTag } from '../src/server/modules/frontdesk/visits';
@@ -9,16 +10,7 @@ import { api, setup, type TestContext } from './helpers';
 
 const MIN = 60_000;
 
-describe('上柜 / 下柜与空闲时长（纯函数）', () => {
-  it('设了的照设的；没设的按单双号规则（牌号末位），不提示或末位不是数字的为 null', () => {
-    expect(cabinetTierOf({ code: 'A101', cabinetTier: 'lower' }, 'odd_upper')).toBe('lower');
-    expect(cabinetTierOf({ code: 'A101', cabinetTier: null }, 'none')).toBeNull();
-    expect(cabinetTierOf({ code: 'A101', cabinetTier: null }, 'odd_upper')).toBe('upper');
-    expect(cabinetTierOf({ code: 'A102', cabinetTier: null }, 'odd_upper')).toBe('lower');
-    expect(cabinetTierOf({ code: 'A101', cabinetTier: null }, 'even_upper')).toBe('lower');
-    expect(cabinetTierOf({ code: 'A100', cabinetTier: null }, 'even_upper')).toBe('upper');
-  });
-
+describe('空闲时长（纯函数）', () => {
   it('空了多久：在用的、从没发过的为 null；写法分钟、小时、天', () => {
     const now = Date.parse('2026-12-04T10:00:00Z');
     expect(idleMinutesOf({ visit: {}, lastReleasedAt: '2026-12-04T09:00:00Z' }, now)).toBeNull();
@@ -45,7 +37,6 @@ describe('上柜 / 下柜与空闲时长（纯函数）', () => {
         serviceStatus: 'normal',
         serviceNote: null,
         visit: null,
-        cabinetTier: null,
         lastReleasedAt: null,
         ...over,
       }) as BoardTag;
@@ -79,34 +70,28 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => ctx.close());
 
-describe('手牌的上柜 / 下柜（后台设）与手牌板', () => {
-  it('后台改手牌可设上柜 / 下柜、清掉；不带就不改；记进操作记录；手牌板带出来', async () => {
+describe('上柜 / 下柜去掉了（店主 2026-12-04 CQ11）与手牌板', () => {
+  it('手牌板、后台手牌不再带上柜 / 下柜；旧页面带上来的不认、不改库里的值；前台规则不再有上下柜提示', async () => {
     const k1 = await tagOf('K001');
-    expect(k1.cabinetTier).toBeNull();
-    const put = (body: object) => api(ctx.app, ctx.owner, 'PUT', `/api/frontdesk/tags/${k1.id}`, { zone: 'male', active: true, ...body });
-    expect((await put({ cabinetTier: 'middle' })).status).toBe(400);
-    expect((await put({ cabinetTier: 'upper' })).status).toBe(200);
-    expect((await tagOf('K001')).cabinetTier).toBe('upper');
-    // 旧页面不带这一项：不改
-    expect((await put({})).status).toBe(200);
-    expect((await tagOf('K001')).cabinetTier).toBe('upper');
-    const [log] = await ctx.sql<{ detail: { before: { cabinetTier: string | null }; after: { cabinetTier: string | null } } }[]>`
-      SELECT detail FROM audit_logs WHERE action = 'hand_tag_updated' AND target_id = ${String(k1.id)} ORDER BY id ASC LIMIT 1`;
-    expect(log?.detail.before.cabinetTier ?? null).toBeNull();
-    expect(log?.detail.after.cabinetTier).toBe('upper');
-    expect((await put({ cabinetTier: null })).status).toBe(200);
-    expect((await tagOf('K001')).cabinetTier).toBeNull();
-    // 数据库也拦：只能是上柜、下柜或不设
-    await expect(ctx.sql`UPDATE hand_tags SET cabinet_tier = 'middle' WHERE id = ${k1.id}`).rejects.toThrow();
-  });
-
-  it('前台规则：上下柜提示默认不提示，只收三种', async () => {
-    expect((await board()).rules.cabinetParity).toBe('none');
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'all_upper' })).status).toBe(400);
-    const ok = await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'odd_upper' });
-    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
-    expect((await board()).rules.cabinetParity).toBe('odd_upper');
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'none' })).status).toBe(200);
+    expect(k1).not.toHaveProperty('cabinetTier');
+    const rules = (await board()).rules;
+    expect(rules).not.toHaveProperty('cabinetParity');
+    // 升级前设过的值留在库里不动（列留着不用）
+    await ctx.sql`UPDATE hand_tags SET cabinet_tier = 'upper' WHERE id = ${k1.id}`;
+    const put = await api(ctx.app, ctx.owner, 'PUT', `/api/frontdesk/tags/${k1.id}`, { zone: 'male', active: true, cabinetTier: 'lower' });
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    expect((await ctx.sql<{ cabinetTier: string | null }[]>`SELECT cabinet_tier FROM hand_tags WHERE id = ${k1.id}`)[0]!.cabinetTier).toBe('upper');
+    const [log] = await ctx.sql<{ detail: { before: object; after: object } }[]>`
+      SELECT detail FROM audit_logs WHERE action = 'hand_tag_updated' AND target_id = ${String(k1.id)} ORDER BY id DESC LIMIT 1`;
+    expect(log?.detail.before).not.toHaveProperty('cabinetTier');
+    expect(log?.detail.after).not.toHaveProperty('cabinetTier');
+    const admin = await api<{ code: string }[]>(ctx.app, ctx.owner, 'GET', '/api/frontdesk/tags');
+    expect(admin.status).toBe(200);
+    expect(admin.body.find((t) => t.code === 'K001')).not.toHaveProperty('cabinetTier');
+    // 旧页面带上下柜提示保存规则：不认，存下来的规则里没有
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'odd_upper' })).status).toBe(200);
+    expect((await board()).rules).not.toHaveProperty('cabinetParity');
+    await ctx.sql`UPDATE hand_tags SET cabinet_tier = NULL WHERE id = ${k1.id}`;
   });
 
   it('空出来的时刻：从没发过为空；在用的为空；离场（撤销来访）、换走以后是最晚那一次', async () => {

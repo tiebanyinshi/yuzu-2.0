@@ -2,13 +2,14 @@
 //   · 建议金额（prepay-quote）照结账核对的口径：已挂 − 单项打折 + 门票 + 房费 − 已押着的；
 //   · 预付记成手牌押金，种类「预付当前消费」，可写谁付的；一笔的上限在后台「收银台」设（不超过 ¥100,000）；
 //   · 锁牌外出可以不限时（只能人工解锁或结账时解锁，到点扫描不碰），此刻应收为 ¥0 的可以不收钱只锁牌（服务端核对）；
-//   · 不限时外出满 4 / 20 / 24 小时各记一条「外出逾期」异常待办、推给值班经理，同一级只记一次。
+//   · 不限时外出不做逾期提醒（店主 2026-12-04 CQ2：时长从入场算，不用提醒；8.3.42 去掉 8.3.28 的「外出逾期」待办与通知）。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import type { PrepayQuote } from '../src/shared/tag-deposit';
-import { sweepAwayLocks, sweepAwayOverdue } from '../src/server/modules/frontdesk/away-lock';
+import { jobStatuses, runMinuteJobs } from '../src/server/jobs';
+import { sweepAwayLocks } from '../src/server/modules/frontdesk/away-lock';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -184,44 +185,20 @@ describe('不限时外出', () => {
     expect((await ctx.sql`SELECT 1 FROM visit_tag_locks WHERE visit_id = ${w.id}`).length).toBe(0);
   });
 
-  it('满 4 / 20 / 24 小时各记一条「外出逾期」、推给值班经理；同一级只记一次；待办只算最高一级；结账以后不再记', async () => {
+  it('不做逾期提醒（店主 2026-12-04 CQ2）：每分钟的任务跑到 25 小时以后也不记「外出逾期」、不推通知；牌照旧锁着；在店超时提醒照旧从入场算', async () => {
     const v = await enter();
     expect((await post(v.id)).status).toBe(200);
     const due = (await quote(v.id)).currentDueCents;
     expect((await lock(v.id, { deposit: { amount: due, method: 'cash', kind: 'current_bill_prepay' } })).status).toBe(200);
-    const t0 = Date.now();
-    const incidents = () =>
-      ctx.sql<{ awayHours: number; kind: string; note: string }[]>`SELECT away_hours, kind, note FROM visit_incidents WHERE visit_id = ${v.id} AND kind = 'away_overdue' ORDER BY away_hours`;
-
-    expect(await sweepAwayOverdue(deps(), new Date(t0 + 3.9 * HOUR))).toBe(0);
-    expect(await sweepAwayOverdue(deps(), new Date(t0 + 4 * HOUR + 60_000))).toBe(1);
-    expect(await sweepAwayOverdue(deps(), new Date(t0 + 5 * HOUR))).toBe(0);
-    expect((await incidents()).map((i) => i.awayHours)).toEqual([4]);
-    expect((await boardVisit(v.tagCode)).openTodos).toBe(1);
-
-    expect(await sweepAwayOverdue(deps(), new Date(t0 + 20 * HOUR + 60_000))).toBe(1);
-    expect(await sweepAwayOverdue(deps(), new Date(t0 + 24 * HOUR + 60_000))).toBe(1);
-    expect(await sweepAwayOverdue(deps(), new Date(t0 + 30 * HOUR))).toBe(0);
-    const rows = await incidents();
-    expect(rows.map((i) => i.awayHours)).toEqual([4, 20, 24]);
-    expect(rows[2]!.note).toContain('人工核销结账');
-    // 待办只算最高一级（同一把锁）
-    expect((await boardVisit(v.tagCode)).openTodos).toBe(1);
-    const notes = await ctx.sql<{ title: string }[]>`SELECT title FROM oa_notifications WHERE ref_type = 'visit_away_overdue' AND title LIKE ${`%${v.tagCode}%`} ORDER BY id`;
-    expect(notes.length).toBeGreaterThanOrEqual(3);
-    expect(notes.some((n) => n.title.startsWith('【要核销】'))).toBe(true);
-    // 数据库兜底：同一把锁同一级只有一条
-    await expect(
-      ctx.sql`INSERT INTO visit_incidents (visit_id, kind, note, away_lock_id, away_hours, business_date, created_by)
-              SELECT ${v.id}, 'away_overdue', '重复', away_lock_id, 4, business_date, created_by FROM visit_incidents WHERE visit_id = ${v.id} AND away_hours = 4`,
-    ).rejects.toThrow();
-  });
-
-  it('停机后跨了几级的只记到了的最高一级', async () => {
-    const v = await enter();
-    expect((await lock(v.id, { deposit: { amount: 100, method: 'cash', kind: 'current_bill_prepay' } })).status).toBe(200);
-    expect(await sweepAwayOverdue(deps(), new Date(Date.now() + 21 * HOUR))).toBe(1);
-    const rows = await ctx.sql<{ awayHours: number }[]>`SELECT away_hours FROM visit_incidents WHERE visit_id = ${v.id} AND kind = 'away_overdue'`;
-    expect(rows.map((r) => r.awayHours)).toEqual([20]);
+    const log = { info: () => {}, error: () => {} };
+    await runMinuteJobs({ sql: ctx.sql, config: ctx.config }, log, { now: new Date(Date.now() + 25 * HOUR) });
+    expect(jobStatuses().map((j) => j.name)).not.toContain('外出逾期提醒');
+    expect((await ctx.sql`SELECT count(*)::int AS n FROM visit_incidents WHERE visit_id = ${v.id} AND kind = 'away_overdue'`)[0]!.n).toBe(0);
+    expect((await ctx.sql`SELECT count(*)::int AS n FROM oa_notifications WHERE ref_type = 'visit_away_overdue'`)[0]!.n).toBe(0);
+    expect((await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v.id}`)).body.awayLock).toMatchObject({ lockUntil: null });
+    // 在店时长从入场算：在店超时提醒（8.1.17，12 / 24 / 72 小时）照旧记，外出不另记
+    const kinds = await ctx.sql<{ kind: string }[]>`SELECT DISTINCT kind FROM visit_incidents WHERE visit_id = ${v.id}`;
+    expect(kinds.map((k) => k.kind)).toEqual(['overtime']);
+    await checks();
   });
 });

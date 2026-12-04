@@ -4,7 +4,7 @@
  */
 import type { ReactNode } from 'react';
 import { awayUntilText } from '@shared/away-lock';
-import { CABINET_TIER_LABELS, cabinetTierOf, idleMinutesOf, TAG_EXCEPTION_LABELS, type BoardTag, type CabinetParity, type TagException } from '@shared/frontdesk';
+import { idleMinutesOf, TAG_EXCEPTION_LABELS, type BoardTag, type TagException } from '@shared/frontdesk';
 import {
   LOCKER_LOCK_KIND_LABELS,
   LOCKER_STATE_LABELS,
@@ -34,12 +34,11 @@ const PHONE_STYLE = (s: LockerSelectView) => (!s.uid ? STATE_STYLE.free : s.issu
 
 /**
  * 一个柜子的卡片：柜号、状态；在用的写在场多久或外出，锁定写原因，维修、暂停写说明，空闲的写空了多久（8.3.36 I10）；
- * VIP 柜标等级，上柜 / 下柜标出来（后台设的，没设的按规则的单双号提示）
+ * VIP 柜标等级（上柜 / 下柜店主 2026-12-04 CQ11 去除，8.3.42 拿掉）
  */
-export function LockerCard({ tag: t, now, parity, selected, just, onPick }: { tag: BoardTag; now: number; parity: CabinetParity; selected: boolean; just: boolean; onPick: () => void }) {
+export function LockerCard({ tag: t, now, selected, just, onPick }: { tag: BoardTag; now: number; selected: boolean; just: boolean; onPick: () => void }) {
   const s = lockerState(t);
   const v = t.visit;
-  const tier = cabinetTierOf(t, parity);
   const idle = s === 'free' ? idleMinutesOf(t, now) : null;
   const line = v
     ? v.awaySince
@@ -67,11 +66,6 @@ export function LockerCard({ tag: t, now, parity, selected, just, onPick }: { ta
       <span className="flex w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
         <b className={cn('num text-[17px] leading-tight', s === 'inactive' && 'line-through')}>{t.code}</b>
         {t.kind === 'vip' && <span className="shrink-0 rounded-full border whitespace-nowrap border-current px-1.5 text-[12px] leading-[18px] font-semibold">VIP {t.vipLevel}</span>}
-        {tier && (
-          <span className="shrink-0 rounded-full whitespace-nowrap bg-paper-3 px-1.5 text-[12px] leading-[18px] font-semibold text-ink-2" data-testid={`locker-tier-${t.code}`}>
-            {CABINET_TIER_LABELS[tier]}
-          </span>
-        )}
         {just && <span className="ml-auto shrink-0 rounded-full whitespace-nowrap bg-yuzu px-1.5 text-[12px] leading-[18px] font-bold text-ink">刚刚</span>}
       </span>
       <span className="text-[12.5px] font-semibold">{LOCKER_STATE_LABELS[s]}</span>
