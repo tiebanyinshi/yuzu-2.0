@@ -278,7 +278,7 @@ describe('休假、停牌与按状态筛选（B01）', () => {
 });
 
 describe('转钟（B05）', () => {
-  it('上钟中的转给另一位：原明细作废、新技师同项目同金额、马上上钟、房间照旧；原技师按退钟算；同一编号重提不重复；同一张不能转两次', async () => {
+  it('上钟中的转给另一位：原明细作废、新技师同项目同金额、回到待上钟（上钟重新计时，FL6）、房间照旧；原技师按退钟算；同一编号重提不重复；同一张不能转两次', async () => {
     const v = await enter();
     const d = await dispatch({ visitId: v, itemId: foot, technicianId: tech['11'], callType: 'designated', expectedTotal: 12800 });
     expect(d.status).toBe(200);
@@ -291,7 +291,8 @@ describe('转钟（B05）', () => {
     const r = await transfer(s.id, { technicianId: tech['12'], callType: 'designated' }, key);
     expect(r.status).toBe(200);
     const mine = (r.body.sessions as BoardSession[]).filter((x) => x.visitId === v);
-    expect(mine).toEqual([expect.objectContaining({ techNo: '12', status: 'serving', clocks: 1 })]);
+    // 店主 2026-12-04「按需求方」（FL6，房12；与店主 11-28「从新技师上钟重新计时」一致）：换完回到待上钟
+    expect(mine).toEqual([expect.objectContaining({ techNo: '12', status: 'waiting', clocks: 1, startedAt: null })]);
     const lines = await visitLines(v);
     expect(lines.map((l) => [l.status, l.amount, l.technician?.techNo])).toEqual([
       ['voided', 12800, '11'],
@@ -311,6 +312,7 @@ describe('转钟（B05）', () => {
     // 原钟单已经转出（结束）了，再转拒绝
     expect((await transfer(s.id, { technicianId: tech['13'], callType: 'designated' })).body.error.code).toBe('SESSION_CLOSED');
     const s2 = mine[0]!.id;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s2}/start`)).status).toBe(200);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s2}/finish`)).status).toBe(200);
   });
 
@@ -344,12 +346,13 @@ describe('转钟（B05）', () => {
     const r = await transfer(s.id, { technicianId: b!.id, callType: 'rotation' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const mine = (r.body.sessions as BoardSession[]).filter((x) => x.visitId === v);
-    expect(mine).toEqual([expect.objectContaining({ techNo: b!.techNo, status: 'serving' })]);
+    expect(mine).toEqual([expect.objectContaining({ techNo: b!.techNo, status: 'waiting' })]);
     expect((await events()).filter((e) => e.kind === 'skip' && e.techNo === a!.techNo && e.text.includes(b!.techNo))).toHaveLength(0);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${mine[0]!.id}/start`)).status).toBe(200);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${mine[0]!.id}/finish`)).status).toBe(200);
   });
 
-  it('转过去的明细照原来的挂账人、时间与营业日：店员不能借转钟作废别人挂的（Codex 审查 9470097）', async () => {
+  it('转过去的明细照原来的挂账人、时间与营业日；退的时限照最早那一次上钟算：店员不能借转钟绕过超时退钟（Codex 审查 9470097；FL6）', async () => {
     const v = await enter();
     const [x, y] = await idleQueue();
     // 店主派的点钟：挂账人是店主
@@ -369,17 +372,65 @@ describe('转钟（B05）', () => {
       ctx.sql<{ postedBy: number; postedAt: string; businessDate: string }[]>`
         SELECT posted_by, posted_at, business_date::text AS business_date FROM bill_lines WHERE session_id = ${sessionId}`;
     const [orig] = await provenance(s.id);
-    // 店员转钟可以（转钟不受「本人 15 分钟内」的限制）
+    // 已经上钟 30 分钟（超过前台更正时限 15 分钟）
+    await ctx.sql`UPDATE technician_sessions SET started_at = started_at - interval '30 minutes' WHERE id = ${s.id}`;
+    // 店员直接退钟：超时拒绝
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s.id}/void`, { reason: '客人不做了' })).body.error.code).toBe('VOID_LATE');
+    // 店员转钟可以（转钟没有时限）；转过去的回到待上钟
     const r = await transfer(s.id, { technicianId: y!.id, callType: 'designated' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const moved = (r.body.sessions as BoardSession[]).find((z) => z.visitId === v)!;
+    expect(moved.status).toBe('waiting');
     const [now] = await provenance(moved.id);
     expect(now).toEqual(orig);
     expect(now!.postedBy).toBe(ctx.ownerId);
-    // 店员作废新钟单、新明细都拒绝（不是自己挂的）；店主能
-    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${moved.id}/void`, { reason: '客人不做了' })).status).toBe(403);
+    // 新钟单还没上钟，但退的时限照最早那一次上钟（30 分钟前）算：店员取消拒绝，不能借转钟绕过；店主能
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${moved.id}/void`, { reason: '' })).body.error.code).toBe('VOID_LATE');
     const line = (await visitLines(v)).find((l) => l.status === 'active' && l.source === 'therapist')!;
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${line.id}/void`, { reason: '客人不做了' })).status).toBe(403);
     expect((await api(ctx.app, ctx.owner, 'POST', `/api/clockroom/sessions/${moved.id}/void`, { reason: '客人不做了' })).status).toBe(200);
+  });
+
+  it('退项目的时限从上钟算（FL6）：还没上钟的随时能取消、不用写原因；上钟 15 分钟内店员能退（要写原因），别人挂的也能退；超过的要「超时退技师」', async () => {
+    const v = await enter();
+    const [x] = await idleQueue();
+    // 店主派的、还没上钟：店员取消不用写原因
+    const d = await api(ctx.app, ctx.owner, 'POST', '/api/clockroom/dispatch', {
+      clientKey: randomUUID(),
+      quantity: 1,
+      startNow: false,
+      visitId: v,
+      itemId: foot,
+      technicianId: x!.id,
+      callType: 'designated',
+      expectedTotal: 12800,
+    });
+    expect(d.status, JSON.stringify(d.body)).toBe(200);
+    const s = (d.body.sessions as BoardSession[]).find((z) => z.visitId === v)!;
+    // 旧规则只有挂账的本人才能退：店主挂的，店员还没上钟照样能取消
+    const cancel = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s.id}/void`, {});
+    expect(cancel.status, JSON.stringify(cancel.body)).toBe(200);
+    const [c] = await ctx.sql<{ status: string; voidReason: string }[]>`SELECT status, void_reason FROM technician_sessions WHERE id = ${s.id}`;
+    expect(c).toEqual({ status: 'cancelled', voidReason: '未写原因' });
+    expect((await ctx.sql<{ voidReason: string }[]>`SELECT void_reason FROM bill_lines WHERE session_id = ${s.id}`)[0]!.voidReason).toBe('取消派钟：未写原因');
+
+    // 店主派的、上了钟：店员退钟要写原因；上钟 10 分钟能退，别人挂的也行
+    const d2 = await api(ctx.app, ctx.owner, 'POST', '/api/clockroom/dispatch', {
+      clientKey: randomUUID(),
+      quantity: 1,
+      startNow: true,
+      visitId: v,
+      itemId: foot,
+      technicianId: x!.id,
+      callType: 'designated',
+      expectedTotal: 12800,
+    });
+    expect(d2.status, JSON.stringify(d2.body)).toBe(200);
+    const s2 = (d2.body.sessions as BoardSession[]).find((z) => z.visitId === v && z.status === 'serving')!;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s2.id}/void`, {})).body.error.code).toBe('REASON_REQUIRED');
+    await ctx.sql`UPDATE technician_sessions SET started_at = started_at - interval '16 minutes' WHERE id = ${s2.id}`;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s2.id}/void`, { reason: '客人不满意' })).body.error.code).toBe('VOID_LATE');
+    await ctx.sql`UPDATE technician_sessions SET started_at = now() - interval '10 minutes' WHERE id = ${s2.id}`;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s2.id}/void`, { reason: '客人不满意' })).status).toBe(200);
   });
 });

@@ -20,7 +20,7 @@ import { isUniqueViolation, type Db, type Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
-import { parse, positiveCents } from '../lib/validate';
+import { NO_REASON, optionalReason, parse, positiveCents } from '../lib/validate';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './frontdesk/common';
 import { loadPricedItems } from './pricing';
 import { loadTechnicianKinds, loadTechnicianRules, loadTechnicians } from './technicians';
@@ -31,7 +31,7 @@ import { locateSession, locateSessionEnd, locateSignIn, locateSignOut } from './
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { assertSpaceNotInMaintenance } from './room-state';
-import { applyItemChange, assertCanVoidSession } from './clockroom-change';
+import { applyItemChange, assertCanVoidSession, voidAnchor } from './clockroom-change';
 import { awayInfo } from './clockroom-away';
 
 export async function loadClockroomRules(db: Db): Promise<ClockroomRules> {
@@ -743,12 +743,13 @@ export async function settleSessionsAtCheckout(
 }
 
 export const VoidSessionInput = z.object({
-  reason: z.string().trim().min(2, '请填写原因（至少 2 个字）').max(180, '原因最多 180 字'),
+  /** 还没上钟的（取消派钟）选填，不写记「未写原因」；上了钟的（退钟）照旧要写（店主 2026-12-04 FL6，房12） */
+  reason: optionalReason(180),
 });
 
 /** 退钟（上了钟、客人不满意换人）/ 取消派钟（还没上钟）：作废这张钟单的全部明细，技师按规则回到原位 */
 export async function voidSession(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
-  const { reason } = parse(VoidSessionInput, raw);
+  const { reason: written } = parse(VoidSessionInput, raw);
   const [peek] = await deps.sql<{ visitId: number }[]>`SELECT visit_id FROM technician_sessions WHERE id = ${id}`;
   if (!peek) throw notFound('钟单不存在');
   await deps.sql.begin(async (tx) => {
@@ -762,12 +763,14 @@ export async function voidSession(deps: Deps, id: number, raw: unknown, ctx: OpC
     await tx`SELECT id FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
     const [cur] = await tx<{ status: string; sessionNo: string }[]>`SELECT status, session_no FROM technician_sessions WHERE id = ${id}`;
     if (cur!.status !== 'waiting' && cur!.status !== 'serving') throw conflict('SESSION_CLOSED', `钟单 ${cur!.sessionNo} 已结束，不能再退钟`);
+    if (cur!.status === 'serving' && !written) throw unprocessable('REASON_REQUIRED', '已经上钟的退钟请写原因（至少 2 个字）');
+    const reason = written || NO_REASON;
     const text = `${cur!.status === 'serving' ? '退钟' : '取消派钟'}：${reason}`;
-    const lines = await tx<{ id: number; name: string; quantity: number; amount: number; postedBy: number; postedAt: string }[]>`
-      SELECT id, name, quantity, amount, posted_by, posted_at FROM bill_lines WHERE session_id = ${id} AND status = 'active' ORDER BY id FOR UPDATE`;
+    const lines = await tx<{ id: number; name: string; quantity: number; amount: number }[]>`
+      SELECT id, name, quantity, amount FROM bill_lines WHERE session_id = ${id} AND status = 'active' ORDER BY id FOR UPDATE`;
     const rules = await loadFrontdeskRules(tx);
-    // 8.2.2：超过本人更正时限的，当班管理层（「超时退技师」权限）可以直接退；没有的提示走退项
-    assertCanVoidSession(ctx.actor, lines, rules, at);
+    // 8.2.2：超过时限的，当班管理层（「超时退技师」权限）可以直接退；没有的提示走退项。时限从上钟算（店主 2026-12-04 FL6）
+    assertCanVoidSession(ctx.actor, await voidAnchor(tx, id), rules, at);
     for (const l of lines) {
       await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${text}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${l.id}`;
     }
@@ -994,7 +997,7 @@ export const TransferInput = z.object({
 
 /**
  * 转钟（8.0.8，B05）：待上钟、上钟中的钟单转给另一位技师，一个事务里：原钟单的明细作废（原因「转钟：…」）、
- * 给新技师挂同项目同价格档同钟数的明细（金额不变）、建新钟单（原来在钟上的马上上钟，房间照旧），原技师按退钟 / 取消派钟的规则回到原位。
+ * 给新技师挂同项目同价格档同钟数的明细（金额不变）、建新钟单（回到「已派」、房间照旧，新技师上钟时重新计时：店主 2026-12-04 FL6），原技师按退钟 / 取消派钟的规则回到原位。
  * 带操作编号（新明细的挂账编号），超时重提返回原结果；同一张钟单只能转出一次（部分唯一索引兜底）。
  * 锁：来访 → 账单 → 原明细（id 升序）→ 技师队列 → 原钟单 → 房间（共享锁）→ 技师状态 → 技师预约咨询锁。
  */
@@ -1061,14 +1064,16 @@ export async function transferSession(deps: Deps, sessionId: number, raw: unknow
       actor: ctx.actor,
       options: {
         dispatch: {
-          startNow: old.status === 'serving',
+          // 店主 2026-12-04「按需求方」（FL6，房12；与店主 11-28「从新技师上钟重新计时」一致）：换完回到「已派」，
+          // 新技师到房（房态派的要核对手牌）或钟房点上钟时重新计时，不再接着原来的计时
+          startNow: false,
           skipReason: input.skipReason,
           spaceId: old.spaceId ?? undefined,
           bookingId: old.bookingId ?? undefined,
           fixedTier: lineTier(lines[0]!.tier),
           excludeId: Number(old.technicianId),
-          // 8.2.37：还没核对就换了技师的，新技师到房照样要核对（已经在钟上的换技师接着做，不再核对）
-          ...(old.tagCheck && old.status !== 'serving' ? { tagCheck: true } : {}),
+          // 8.2.37：房态派的钟（要到房核对），换了技师的新技师到房照样要核对，核对通过才开始计时
+          ...(old.tagCheck ? { tagCheck: true } : {}),
           ...(mixedMinutes !== null ? { minutes: mixedMinutes } : {}),
         },
       },

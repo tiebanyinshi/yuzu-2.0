@@ -19,7 +19,7 @@ import type { FrontdeskRules } from '@shared/frontdesk';
 import type { Tx } from '../db';
 import type { Actor, Deps, OpContext } from '../lib/context';
 import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
-import { parse, positiveCents } from '../lib/validate';
+import { NO_REASON, optionalReason, parse, positiveCents } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, lockVisits, runIdempotent } from './frontdesk';
 import { clockroomBoard, loadClockroomRules, lockQueue, logEvent, offStatus, signOutIfDone, statusMap, writeStatus, type SessionLine } from './clockroom';
@@ -32,16 +32,35 @@ import { writeAudit } from '../lib/audit';
 export const VOID_LATE_HINT = '请当班管理层（值班经理及以上）在钟房退钟；或者走退项：在收银台打开这张手牌的账单，把这一项作废并写原因（要值班经理及以上确认），已经结账的开退款单';
 
 /**
- * 退钟 / 取消派钟能不能做：有「超时退技师」或「作废与撤销」的随时可以；其他人只能退自己挂的、规定分钟内的（与前台更正同一个时限）
+ * 退钟 / 取消派钟能不能做：有「超时退技师」或「作废与撤销」的随时可以；其他人在上钟后规定分钟内可以退（与前台更正同一个时限），
+ * 还没上过钟的随时可以取消。店主 2026-12-04「按需求方」（FL6，房12）：时限从上钟算，不再按「这一笔挂了多久、是不是本人挂的」。
+ * firstStartedAt 是这张钟单连同它转来、换来的那几张里最早的上钟时刻（voidAnchor）：换技师、转钟以后回到「已派」重新计时，
+ * 退的时限仍照客人最早上钟那一刻算，不能借转钟绕过超时退钟
  */
-export function assertCanVoidSession(actor: Actor, lines: { postedBy: number; postedAt: string }[], rules: FrontdeskRules, now: Date) {
+export function assertCanVoidSession(actor: Actor, firstStartedAt: string | null, rules: FrontdeskRules, now: Date) {
   if (can(actor, 'technician.voidLate') || can(actor, 'frontdesk.correct')) return;
-  for (const l of lines) {
-    const minutes = (now.getTime() - new Date(l.postedAt).getTime()) / 60_000;
-    if (Number(l.postedBy) === actor.id && minutes <= rules.selfVoidMinutes) continue;
-    const why = Number(l.postedBy) === actor.id ? `这张钟单挂账已超过 ${rules.selfVoidMinutes} 分钟` : '这张钟单不是你挂的账';
-    throw new AppError(403, 'VOID_LATE', `${why}，不能直接退：${VOID_LATE_HINT}`);
-  }
+  if (!firstStartedAt) return;
+  const minutes = (now.getTime() - new Date(firstStartedAt).getTime()) / 60_000;
+  if (minutes <= rules.selfVoidMinutes) return;
+  throw new AppError(403, 'VOID_LATE', `这张钟单上钟已超过 ${rules.selfVoidMinutes} 分钟，不能直接退：${VOID_LATE_HINT}`);
+}
+
+/** 这张钟单连同转钟（transferred_from）、换工种（technician_session_changes）转来的前几张里，最早的上钟时刻；都没上过钟为 null */
+export async function voidAnchor(tx: Tx, sessionId: number): Promise<string | null> {
+  const [r] = await tx<{ startedAt: string | null }[]>`
+    WITH RECURSIVE chain (id, started_at, depth) AS (
+      SELECT id, started_at, 0 FROM technician_sessions WHERE id = ${sessionId}
+      UNION ALL
+      SELECT p.id, p.started_at, ch.depth + 1
+      FROM chain ch
+      JOIN technician_sessions cur ON cur.id = ch.id
+      JOIN technician_sessions p ON p.id = coalesce(
+        cur.transferred_from,
+        (SELECT c.session_id FROM technician_session_changes c WHERE c.new_session_id = ch.id ORDER BY c.id LIMIT 1))
+      WHERE ch.depth < 50
+    )
+    SELECT min(started_at) AS started_at FROM chain`;
+  return r?.startedAt ?? null;
 }
 
 // ───────────────────────── 换项目：挂账时改钟单（attachSessions 调用） ─────────────────────────
@@ -78,14 +97,16 @@ export const ChangeItemInput = z.object({
   /** 换给的技师：不带是原技师（同一位技师换项目）；带了别人就是换工种 */
   technicianId: z.number().int().positive().optional(),
   callType: z.enum(CALL_TYPES, '上钟方式应为轮钟、点钟或扩钟').optional(),
-  reason: z.string().trim().min(2, '请写换项目的原因（至少 2 个字）').max(100, '原因最多 100 字'),
+  /** 选填（店主 2026-12-04 FL6）：能换的都在时限内（上钟满时限的拒绝），不写记「未写原因」 */
+  reason: optionalReason(100),
   skipReason: z.string().trim().max(100, '原因最多 100 字').optional(),
   expectedTotal: positiveCents('本次合计'),
 });
 
 export async function changeSessionItem(deps: Deps, sessionId: number, raw: unknown, ctx: OpContext) {
-  const input = parse(ChangeItemInput, raw);
-  const { clientKey: key, ...payload } = input;
+  const parsed = parse(ChangeItemInput, raw);
+  const input = { ...parsed, reason: parsed.reason || NO_REASON };
+  const { clientKey: key, ...payload } = parsed;
   const requestHash = hashRequest({ op: 'session_change', sessionId, ...payload });
   const [peek] = await deps.sql<{ visitId: number }[]>`SELECT visit_id FROM technician_sessions WHERE id = ${sessionId} AND store_id = ${currentStoreId()}`;
   if (!peek) throw notFound('钟单不存在');
@@ -181,13 +202,14 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
         ? { changeId: old!.id }
         : {
             dispatch: {
-              startNow: old!.status === 'serving',
+              // 店主 2026-12-04「按需求方」（FL6，房12）：换了技师的回到「已派」，新技师到房（或钟房点上钟）重新计时
+              startNow: false,
               skipReason: input.skipReason,
               spaceId: old!.spaceId ?? undefined,
               bookingId: old!.bookingId ?? undefined,
               excludeId: oldTech,
-              // 8.2.37：还没到房核对就换了技师的，新技师照样要核对
-              ...(old!.tagCheck && !old!.tagCheckedAt ? { tagCheck: true } : {}),
+              // 8.2.37：房态派的钟（要到房核对），换了技师的新技师到房照样要核对，核对通过才开始计时
+              ...(old!.tagCheck ? { tagCheck: true } : {}),
             },
           },
     });

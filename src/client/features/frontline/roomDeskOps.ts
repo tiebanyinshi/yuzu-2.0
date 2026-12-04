@@ -100,6 +100,15 @@ export function useRoomOps(c: RoomOpsCtx) {
     }
     return true;
   };
+  /** 时限内可以不写的原因（店主 2026-12-04 FL6，房12）：直接回车是空（服务端记「未写原因」）；写了的至少 2 个字 */
+  const optReasonOk = (v: string | null): v is string => {
+    if (v === null) return false;
+    if (v.trim().length === 1) {
+      no('原因至少写 2 个字，或者不写直接确定');
+      return false;
+    }
+    return true;
+  };
   const sessionLabel = (x: GuestSession) => `手牌 ${x.g.tagCode} · ${x.s.itemName} · ${x.s.techNo} 号 ${x.s.techName}`;
   const sessionSub = (s: RoomSessionView) => (s.status === 'waiting' ? (s.needsTagCheck ? '已派，等到房核对' : '已派，还没上钟') : s.status === 'serving' ? '在钟上' : '已下钟');
 
@@ -431,8 +440,8 @@ export function useRoomOps(c: RoomOpsCtx) {
     if (!it) return no(`「${x.s.itemName}」不能在房态换技师（项目停用了、不在房态的项目里或不用技师）`, '新版不做这种换技师：客人要换就先退这个项目，再重新安排');
     const pick = await askTech(`换技师 · 手牌 ${x.g.tagCode} · ${x.s.itemName}（现在是 ${x.s.techNo} 号 ${x.s.techName}）`, it, null, x.s.technicianId, true);
     if (!pick) return;
-    const reason = await kit.askFor({ title: `换技师 · ${x.s.techNo} 号 → ${pick.tech.techNo} 号`, prompt: '写换技师的原因（至少 2 个字）', placeholder: '原因' });
-    if (!reasonOk(reason)) return;
+    const reason = await kit.askFor({ title: `换技师 · ${x.s.techNo} 号 → ${pick.tech.techNo} 号`, prompt: '原因（时限内可以不写，直接回车）', placeholder: '原因（选填）', fallback: '' });
+    if (!optReasonOk(reason)) return;
     const done = await c.bill.submit((key) => ({
       url: `/api/room-center/rooms/${r.spaceId}/swap-tech`,
       body: { clientKey: key, sessionId: x.s.id, technicianId: pick.tech.id, callType: pick.call, reason: reason.trim(), skipReason: pick.skipReason },
@@ -446,7 +455,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     c.refetchClock();
     say(
       `手牌 ${x.g.tagCode} 的${x.s.itemName}换成 ${techLabel(pick.tech)}`,
-      x.s.status === 'serving' ? '新技师马上接着计时（柚子的规矩），金额不变' : `金额不变；已通知到房，${c.board?.tagCheck ? '到房核对手牌后开始计时' : '到房后上钟'}`,
+      `金额不变；回到「已派」，已通知到房，${c.board?.tagCheck ? '新技师到房核对手牌后重新计时' : '新技师到房上钟后重新计时'}`,
       r.key,
     );
   };
@@ -473,10 +482,11 @@ export function useRoomOps(c: RoomOpsCtx) {
     if (p.unit === null) return no('这个项目没有这一档价格');
     const reason = await kit.askFor({
       title: `换项目 · ${x.s.itemName} → ${it.name}`,
-      prompt: `写换项目的原因（至少 2 个字）；${tech && tech.id !== x.s.technicianId ? `${x.s.techNo} 号不做${it.name}，轮钟另派 ${techLabel(tech)}` : `${x.s.techNo} 号接着做`}`,
-      placeholder: '原因',
+      prompt: `原因（时限内可以不写，直接回车）；${tech && tech.id !== x.s.technicianId ? `${x.s.techNo} 号不做${it.name}，轮钟另派 ${techLabel(tech)}` : `${x.s.techNo} 号接着做`}`,
+      placeholder: '原因（选填）',
+      fallback: '',
     });
-    if (!reasonOk(reason)) return;
+    if (!optReasonOk(reason)) return;
     const done = await c.bill.submit((key) => ({
       url: `/api/clockroom/sessions/${x.s.id}/change`,
       body: {
@@ -499,20 +509,25 @@ export function useRoomOps(c: RoomOpsCtx) {
     say(`手牌 ${x.g.tagCode}：${x.s.itemName}换成${it.name}（${formatYuan(p.unit)}）`, tech && tech.id !== x.s.technicianId ? `${techLabel(tech)}接着做` : `${x.s.techNo} 号接着做`, r.key);
   };
 
-  /** 退项目：没上钟的记取消派钟，上了钟的记退钟；挂账全部作废（不收费）。原因、时限、权限照柚子 */
+  /**
+   * 退项目：没上钟的记取消派钟，上了钟的记退钟；挂账全部作废（不收费）。店主 2026-12-04 FL6（房12）：没上钟的不用写原因；
+   * 上了钟的要写，上钟后规定分钟内（前台更正时限，默认 15 分钟）可以直接退，超过的要「超时退技师」权限
+   */
   const voidItem = async (r: Room, only?: GuestSession) => {
     if (!needBill()) return;
     const list = openSessionsOf(r);
     if (!list.length) return no(`${roomName(r)}没有可以退的项目`, '做完的走退房；改账走收银台');
     const x = only ?? (await pickSession(r, list, '退项目'));
     if (!x) return;
-    const served = x.s.status === 'serving' && x.s.startedAt ? minutesSince(x.s.startedAt, c.now) : 0;
+    const serving = x.s.status === 'serving';
+    const served = serving && x.s.startedAt ? minutesSince(x.s.startedAt, c.now) : 0;
     const reason = await kit.askFor({
       title: `退项目 · 手牌 ${x.g.tagCode} · ${x.s.itemName}`,
-      prompt: `${x.s.status === 'serving' ? `已经上钟 ${served} 分钟` : '还没上钟'}：${formatYuan(x.s.amount)} 从手牌上去掉、不收费。写原因（至少 2 个字）`,
-      placeholder: '原因',
+      prompt: `${serving ? `已经上钟 ${served} 分钟` : '还没上钟'}：${formatYuan(x.s.amount)} 从手牌上去掉、不收费。${serving ? '写原因（至少 2 个字）' : '原因可以不写，直接回车'}`,
+      placeholder: serving ? '原因' : '原因（选填）',
+      ...(serving ? {} : { fallback: '' }),
     });
-    if (!reasonOk(reason)) return;
+    if (!(serving ? reasonOk(reason) : optReasonOk(reason))) return;
     try {
       await api.post(`/api/clockroom/sessions/${x.s.id}/void`, { reason: reason.trim() });
       c.refresh();
