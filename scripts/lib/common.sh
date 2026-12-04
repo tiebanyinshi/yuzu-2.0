@@ -54,16 +54,45 @@ restore_database() {
   docker compose exec -T db pg_restore -U yuzu -d yuzu --no-owner --exit-on-error < "$file"
 }
 
+# 恢复前核对库外对象清单与内容（QM14 S3）：清单里每个对象在备份目录（或线上专用卷）里长度与摘要都对，才动数据库；
+# 没有 .blobs.json 且 .json 未记录对象清单的旧版备份直接放行（按无库外对象处理）
+verify_backup_blobs() {
+  local file=$1 manifest_name="" dir name
+  if [[ -f "${file}.json" ]]; then
+    manifest_name=$(json_str blobsManifest "${file}.json")
+  fi
+  if [[ ! -f "${file}.blobs.json" && -z "$manifest_name" ]]; then
+    return 0
+  fi
+  dir=$(cd "$(dirname "$file")" && pwd)
+  name=$(basename "$file")
+  docker compose run --rm -T --no-deps -v "${dir}:/verify:ro" app node dist/server/cli.js verify-blobs "/verify/${name}" --allow-online --check-dest
+}
+
+# 恢复数据库后把清单里的对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过），并核对恢复库的对象清单 digest（QM14 S3）
+restore_backup_blobs() {
+  local file=$1 dir name
+  dir=$(cd "$(dirname "$file")" && pwd)
+  name=$(basename "$file")
+  docker compose run --rm -T --no-deps -v "${dir}:/verify:ro" app node dist/server/cli.js restore-blobs "/verify/${name}" --check-db
+}
+
 # 导入后、启动应用前比对数据指纹（应用启动后会执行迁移、写入登录会话，数据就不再与备份完全相同）
 expect_fingerprint() {
-  local file=$1 expected
-  expected=""
-  [[ -f "$file.json" ]] && expected=$(json_hex fingerprintDigest "$file.json")
+  local file=$1 expected="" algo=""
+  if [[ -f "${file}.json" ]]; then
+    expected=$(json_hex fingerprintDigest "${file}.json")
+    algo=$(json_str algorithm "${file}.json")
+  fi
   if [[ -z "$expected" ]]; then
     echo "· 备份旁没有 .json 说明（旧版备份），跳过指纹比对"
     return 0
   fi
-  docker compose run --rm -T --no-deps backup node dist/server/cli.js fingerprint --expect "$expected"
+  if [[ -n "$algo" ]]; then
+    docker compose run --rm -T --no-deps backup node dist/server/cli.js fingerprint --expect "$expected" --algorithm "$algo"
+  else
+    docker compose run --rm -T --no-deps backup node dist/server/cli.js fingerprint --expect "$expected"
+  fi
 }
 
 # 等应用健康检查通过（最多约 60 秒）

@@ -33,15 +33,16 @@ describe.skipIf(!hasCompose && !process.env.CI)('compose.yaml：已有实例的 
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  const app = (vars: Record<string, string>): App => {
+  const services = (vars: Record<string, string>) => {
     const r = spawnSync('docker', ['compose', '-f', COMPOSE, '--env-file', envFile, '-p', 'yuzu-compose-check', 'config', '--format', 'json'], {
       env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? dir, POSTGRES_PASSWORD: 'compose-check', ...vars },
       encoding: 'utf8',
       timeout: 30_000,
     });
     expect(r.status, `docker compose config 失败：${r.stderr || String(r.error)}`).toBe(0);
-    return JSON.parse(r.stdout).services.app as App;
+    return JSON.parse(r.stdout).services as { app: App; backup: App };
   };
+  const app = (vars: Record<string, string>): App => services(vars).app;
   const ports = (vars: Record<string, string>) => app(vars).ports.map((p) => ({ host: p.host_ip ?? '', published: String(p.published), target: Number(p.target) }));
 
   it('APP_PORT 不设或只写端口：开在所有网卡上（门店局域网）', () => {
@@ -104,5 +105,15 @@ describe.skipIf(!hasCompose && !process.env.CI)('compose.yaml：已有实例的 
     expect(byDefault).toMatchObject({ type: 'bind', read_only: true });
     expect(byDefault.source).toMatch(/[/\\]brand-fonts$/);
     expect(mount({ BRAND_FONT_DIR: '/srv/yuzu-fonts' })).toMatchObject({ source: '/srv/yuzu-fonts', read_only: true });
+  });
+
+  it('附件存到库外（QM14 S3）：app 与 backup 的 YUZU_BLOB_DIR 默认为空、不额外挂载卷，配了就传进两个容器', () => {
+    const off = services({});
+    expect(off.app.environment.YUZU_BLOB_DIR ?? '').toBe('');
+    expect(off.backup.environment.YUZU_BLOB_DIR ?? '').toBe('');
+    expect(off.backup.volumes?.map((v) => v.target)).toEqual(['/backups']);
+    const on = services({ YUZU_BLOB_DIR: '/var/lib/yuzu-blob' });
+    expect(on.app.environment.YUZU_BLOB_DIR).toBe('/var/lib/yuzu-blob');
+    expect(on.backup.environment.YUZU_BLOB_DIR).toBe('/var/lib/yuzu-blob');
   });
 });

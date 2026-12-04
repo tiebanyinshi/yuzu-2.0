@@ -10,8 +10,10 @@ import { basename, join } from 'node:path';
 import type { AppConfig } from '../config';
 import { createSql } from '../db';
 import { migrate } from '../migrate';
+import { buildBlobManifest, computeBlobManifestDigest, queryBlobManifestObjects, withBlobGcSharedLock, type BlobManifestFile } from '../modules/blobs';
+import { blobManifestFilePath, pruneBackupBlobs, syncBackupBlobs, verifyBackupBlobs, withBackupDirLock, type MissingBlob } from './backup-blobs';
 import { consistencyChecks, type CheckLine } from './consistency';
-import { computeFingerprint, diffFingerprints, type Fingerprint } from './fingerprint';
+import { computeFingerprint, diffFingerprints, FINGERPRINT_ALGORITHM, isSupportedFingerprintAlgorithm, type Fingerprint, type FingerprintAlgorithm } from './fingerprint';
 
 /** 外置盘上的哨兵文件：要求哨兵时，备份目录里没有它就不写（外置盘没挂载时不往内置盘写） */
 export const SENTINEL = '.yuzu-backup-target';
@@ -25,13 +27,23 @@ export interface BackupManifest {
   bytes: number;
   sha256: string;
   app: { version: string; commit: string; instance: string };
-  /** 在临时库里恢复成功并算出了指纹 */
+  /** 在临时库里恢复成功、算出了指纹，且清单里的库外对象全部拷进备份目标并校验通过 */
   verified: boolean;
   verifyError?: string;
   /** 数据指纹的总摘要（restore.sh 直接读这一项比对） */
   fingerprintDigest: string | null;
   fingerprint?: Fingerprint;
   checks?: { total: number; failed: CheckLine[] };
+  /** S3：旁边的对象清单文件名（<备份文件名>.blobs.json） */
+  blobsManifest?: string;
+  /** S3：清单中引用的库外对象个数 */
+  blobCount?: number;
+  /** S3：清单中引用的库外对象总字节数 */
+  blobBytes?: number;
+  /** S3：对象清单的总摘要（与 .blobs.json 的 digest 一致） */
+  blobDigest?: string;
+  /** S3：拷进备份目标时缺失或校验失败的对象 */
+  missingBlobs?: MissingBlob[];
 }
 
 export interface BackupPolicy {
@@ -138,11 +150,11 @@ function localStamp(now: Date, timezone: string) {
 const scratchPrefix = (databaseUrl: string) => `${databaseOf(databaseUrl).slice(0, 30)}_v_`;
 
 /**
- * 把备份恢复到一个临时库，算数据指纹、跑自检，然后删掉临时库。不碰当前数据库。
- * 指纹在恢复后立即算（与备份时的数据比对）；之后补跑本版本的迁移再自检，旧版本的备份也能用新版本核验。
+ * 把备份恢复到一个临时库，算数据指纹、生成库外对象清单、跑自检，然后删掉临时库。不碰当前数据库。
+ * 指纹与对象清单都在恢复后、补跑迁移之前算（内容就是这份备份本身，不在活库上开长事务）；之后补跑本版本的迁移再自检，旧版本的备份也能用新版本核验。
  * 临时库名带时间与随机数，手动备份和定时备份同时进行也互不影响。
  */
-export async function restoreAndInspect(file: string, databaseUrl: string, timezone: string) {
+export async function restoreAndInspect(file: string, databaseUrl: string, timezone: string, fingerprintAlgorithm: FingerprintAlgorithm = FINGERPRINT_ALGORITHM) {
   const scratch = `${scratchPrefix(databaseUrl)}${Date.now()}_${randomBytes(3).toString('hex')}`;
   const adminUrl = withDatabase(databaseUrl, 'postgres');
   const admin = createSql(adminUrl, { max: 1 });
@@ -155,9 +167,10 @@ export async function restoreAndInspect(file: string, databaseUrl: string, timez
     await run('pg_restore', ['--no-owner', '--exit-on-error', '-d', scratch, file], pgEnv(databaseUrl, scratch));
     const db = createSql(withDatabase(databaseUrl, scratch), { max: 2 });
     try {
-      const fingerprint = await computeFingerprint(db);
+      const fingerprint = await computeFingerprint(db, fingerprintAlgorithm);
+      const blobObjects = await queryBlobManifestObjects(db);
       const migrated = await migrate(db);
-      return { fingerprint, migrated, checks: await consistencyChecks(db, timezone) };
+      return { fingerprint, blobObjects, migrated, checks: await consistencyChecks(db, timezone) };
     } finally {
       await db.end({ timeout: 5 });
     }
@@ -203,38 +216,101 @@ async function databaseReady(databaseUrl: string): Promise<boolean> {
   }
 }
 
-/** 备份一次：导出 → 临时库试恢复 → 指纹与自检 → 写文件与说明。恢复失败也保留文件，说明里 verified=false */
-export async function createBackup(config: AppConfig, dir: string, label: string, now = new Date()): Promise<BackupManifest> {
+/**
+ * 备份一次：持 blob_gc 共享锁 → 导出 → 临时库试恢复、算指纹与对象清单、自检 → 增量把清单里的库外对象拷进备份目标 blobs/ →
+ * 写 .blobs.json 与 .json → 改名 .dump → 登记活库 blob_manifests 并回写 blob_objects.backed_up_at。
+ * 试恢复或对象拷贝失败也保留文件，说明里 verified=false 并列出原因 / 缺哪些对象。
+ */
+export async function createBackup(
+  config: AppConfig,
+  dir: string,
+  label: string,
+  now = new Date(),
+  policy: Pick<BackupPolicy, 'hourlyKeepHours' | 'keepDays'> = backupPolicyFromEnv(),
+): Promise<BackupManifest> {
   if (!/^[a-z0-9-]{1,32}$/.test(label)) throw new Error('备份备注只能用小写字母、数字和短横线（最多 32 个字符）');
   await mkdir(dir, { recursive: true });
   const stamp = localStamp(now, config.timezone);
   const file = `yuzu-${stamp.date}-${stamp.time}-${label}.dump`;
   const target = join(dir, file);
   const partial = `${target}.partial`;
-  await run('pg_dump', ['-Fc', '-f', partial], pgEnv(config.databaseUrl));
-  const manifest: BackupManifest = {
-    file,
-    label,
-    createdAt: now.toISOString(),
-    bytes: (await stat(partial)).size,
-    sha256: await sha256File(partial),
-    app: { version: config.version, commit: config.commit, instance: config.instance },
-    verified: false,
-    fingerprintDigest: null,
-  };
+
+  const liveSql = createSql(config.databaseUrl, { max: 1 });
   try {
-    const { fingerprint, checks } = await restoreAndInspect(partial, config.databaseUrl, config.timezone);
-    manifest.verified = true;
-    manifest.fingerprintDigest = fingerprint.digest;
-    manifest.fingerprint = fingerprint;
-    manifest.checks = { total: checks.length, failed: checks.filter((c) => !c.ok) };
-  } catch (e) {
-    manifest.verifyError = message(e);
+    return await withBlobGcSharedLock(liveSql, async (conn) => {
+      await run('pg_dump', ['-Fc', '-f', partial], pgEnv(config.databaseUrl));
+      const manifest: BackupManifest = {
+        file,
+        label,
+        createdAt: now.toISOString(),
+        bytes: (await stat(partial)).size,
+        sha256: await sha256File(partial),
+        app: { version: config.version, commit: config.commit, instance: config.instance },
+        verified: false,
+        fingerprintDigest: null,
+      };
+      let blobManifest: BlobManifestFile | null = null;
+      let backedUpKeys: string[] = [];
+      let blobBytes = 0;
+
+      try {
+        const { fingerprint, blobObjects, checks } = await restoreAndInspect(partial, config.databaseUrl, config.timezone);
+        manifest.fingerprintDigest = fingerprint.digest;
+        manifest.fingerprint = fingerprint;
+        manifest.checks = { total: checks.length, failed: checks.filter((c) => !c.ok) };
+
+        blobManifest = buildBlobManifest(file, now.toISOString(), blobObjects);
+        blobBytes = blobManifest.objects.reduce((sum, o) => sum + o.size, 0);
+      } catch (e) {
+        manifest.verifyError = message(e);
+      }
+
+      // 持有备份目录锁串行化「对象复用/拷入 + 清单与 .dump 发布」与并发 pruneBackups，避免清理按旧清单误删刚复用的对象
+      await withBackupDirLock(dir, async () => {
+        if (blobManifest) {
+          const sync = await syncBackupBlobs(config, dir, blobManifest.objects);
+          backedUpKeys = [...sync.copied, ...sync.reused];
+
+          manifest.blobsManifest = `${file}.blobs.json`;
+          manifest.blobCount = blobManifest.objects.length;
+          manifest.blobBytes = blobBytes;
+          manifest.blobDigest = blobManifest.digest;
+
+          if (sync.missing.length > 0) {
+            manifest.verified = false;
+            manifest.missingBlobs = sync.missing;
+            manifest.verifyError = `库外对象缺失或校验失败（${sync.missing.length} 个）：${sync.missing.map((m) => `${m.key}（${m.reason}）`).join('、')}`;
+          } else {
+            manifest.verified = true;
+          }
+          // 先写对象清单与说明再改名：看到 .dump 时三份文件都已写完（上传脚本按 .dump 判断备份完整）
+          await writeFile(blobManifestFilePath(target), `${JSON.stringify(blobManifest, null, 2)}\n`);
+        }
+        await writeFile(`${target}.json`, `${JSON.stringify(manifest, null, 2)}\n`);
+        await rename(partial, target);
+      });
+
+      if (blobManifest) {
+        const [hasManifestTable] = await conn<{ ok: boolean }[]>`SELECT to_regclass('public.blob_manifests') IS NOT NULL AS ok`;
+        if (hasManifestTable?.ok) {
+          const keepMs = label === 'hourly' ? policy.hourlyKeepHours * 3600_000 : policy.keepDays * 86400_000;
+          const expiresAt = new Date(now.getTime() + keepMs);
+          const objectsJson = blobManifest.objects.map((o) => ({ domain: o.domain, key: o.key, size: o.size, sha256: o.sha256 }));
+          await conn`
+            INSERT INTO blob_manifests (backup, algorithm, object_count, total_bytes, objects, digest, verified, created_at, expires_at)
+            VALUES (${file}, ${blobManifest.algorithm}, ${blobManifest.objects.length}, ${blobBytes}, ${liveSql.json(objectsJson)}, ${blobManifest.digest}, ${manifest.verified}, ${now}, ${expiresAt})
+            ON CONFLICT (backup) DO NOTHING`;
+          if (backedUpKeys.length > 0) {
+            await conn`UPDATE blob_objects SET backed_up_at = now(), updated_at = now() WHERE key = ANY(${backedUpKeys})`;
+          }
+        }
+      }
+
+      return manifest;
+    });
+  } finally {
+    await liveSql.end({ timeout: 5 });
   }
-  // 先写说明再改名：看到 .dump 时说明已经写完（上传脚本按 .dump 判断备份完整）
-  await writeFile(`${target}.json`, `${JSON.stringify(manifest, null, 2)}\n`);
-  await rename(partial, target);
-  return manifest;
 }
 
 export interface VerifyResult {
@@ -242,7 +318,7 @@ export interface VerifyResult {
   lines: string[];
 }
 
-/** 演练：把一份备份恢复到临时库，核对文件摘要、数据指纹与自检。不碰当前数据库 */
+/** 演练：核对备份文件摘要、对象清单与 blobs/ 内容，再恢复到临时库核对数据指纹、清单 digest 与自检。不碰当前数据库 */
 export async function verifyBackup(config: AppConfig, file: string): Promise<VerifyResult> {
   const lines: string[] = [];
   let ok = true;
@@ -256,14 +332,23 @@ export async function verifyBackup(config: AppConfig, file: string): Promise<Ver
   } else {
     lines.push('· 没有找到备份旁的 .json 说明，只做恢复与自检，不比对指纹');
   }
+
+  // 先核对对象清单与备份目标 blobs/ 里的每个对象（不借用线上卷，确保这份备份自己能完整恢复）
+  const blobCheck = await verifyBackupBlobs(file, { dumpManifest: manifest });
+  lines.push(...blobCheck.lines);
+  ok &&= blobCheck.ok;
+
+  const expectedAlgo = manifest?.fingerprint?.algorithm;
+  const inspectAlgo: FingerprintAlgorithm = expectedAlgo && isSupportedFingerprintAlgorithm(expectedAlgo) ? expectedAlgo : FINGERPRINT_ALGORITHM;
+
   let inspected: Awaited<ReturnType<typeof restoreAndInspect>>;
   try {
-    inspected = await restoreAndInspect(file, config.databaseUrl, config.timezone);
+    inspected = await restoreAndInspect(file, config.databaseUrl, config.timezone, inspectAlgo);
   } catch (e) {
     lines.push(`✗ 在临时库恢复失败：${message(e)}`);
     return { ok: false, lines };
   }
-  const { fingerprint, migrated, checks } = inspected;
+  const { fingerprint, blobObjects, migrated, checks } = inspected;
   lines.push(`✓ 已在临时库恢复：${fingerprint.tables.length} 张表，指纹 ${fingerprint.digest.slice(0, 12)}…`);
   if (manifest?.fingerprint && manifest.fingerprint.algorithm !== fingerprint.algorithm) {
     ok = false;
@@ -273,6 +358,21 @@ export async function verifyBackup(config: AppConfig, file: string): Promise<Ver
     ok &&= diff.length === 0;
     lines.push(diff.length === 0 ? '✓ 数据指纹与备份时一致' : `✗ 数据指纹与备份时不同：${diff.join('、')}`);
   }
+
+  const dbBlobDigest = computeBlobManifestDigest(blobObjects);
+  if (blobCheck.manifest) {
+    const sameManifest = dbBlobDigest === blobCheck.manifest.digest && blobObjects.length === blobCheck.manifest.objects.length;
+    ok &&= sameManifest;
+    lines.push(
+      sameManifest
+        ? `✓ 临时库的对象清单摘要与备份一致（${blobObjects.length} 个，${dbBlobDigest.slice(0, 12)}…）`
+        : `✗ 临时库的对象清单摘要与 .blobs.json 不一致（清单 ${blobCheck.manifest.digest.slice(0, 12)}…/${blobCheck.manifest.objects.length} 个，临时库 ${dbBlobDigest.slice(0, 12)}…/${blobObjects.length} 个）`,
+    );
+  } else if (blobCheck.ok && blobObjects.length > 0) {
+    ok = false;
+    lines.push(`✗ 备份库中存在 ${blobObjects.length} 个库外对象引用，但备份旁缺少 .blobs.json 清单`);
+  }
+
   if (migrated.length) lines.push(`· 备份来自旧版本，临时库已补跑迁移 ${migrated.join('、')} 后再自检`);
   for (const c of checks) lines.push(`${c.ok ? '✓' : '✗'} ${c.label}：${c.detail}`);
   ok &&= checks.every((c) => c.ok);
@@ -304,19 +404,37 @@ export function planPrune(entries: BackupEntry[], now: number, policy: Pick<Back
   return entries.filter((e) => now - e.mtimeMs > (e.label === 'hourly' ? policy.hourlyKeepHours * 3600_000 : policy.keepDays * 86400_000)).map((e) => e.name);
 }
 
-async function prune(dir: string, policy: BackupPolicy, now: number): Promise<string[]> {
-  const doomed = planPrune(await listBackups(dir), now, policy);
-  for (const name of doomed) {
-    await rm(join(dir, name), { force: true });
-    await rm(join(dir, `${name}.json`), { force: true });
-  }
-  // 中途失败留下的半截文件，以及没有对应备份的说明
-  const names = await readdir(dir).catch(() => [] as string[]);
-  for (const name of names) {
-    const orphan = name.endsWith('.dump.json') && !names.includes(name.slice(0, -'.json'.length));
-    if ((name.endsWith('.partial') || orphan) && now - (await stat(join(dir, name))).mtimeMs > 86400_000) await rm(join(dir, name), { force: true });
-  }
-  return doomed;
+/** 清理过期备份（连同 .json 与 .blobs.json）、超时残余，以及所有保留清单都不再引用的备份目标 blobs/ 对象 */
+export async function pruneBackups(
+  dir: string,
+  policy: Pick<BackupPolicy, 'hourlyKeepHours' | 'keepDays'>,
+  now: number,
+  opts: { blobMinAgeMs?: number } = {},
+): Promise<{ backups: string[]; blobs: string[] }> {
+  if (!(await exists(dir))) return { backups: [], blobs: [] };
+  return withBackupDirLock(dir, async () => {
+    const entries = await listBackups(dir);
+    const doomed = planPrune(entries, now, policy);
+    for (const name of doomed) {
+      await rm(join(dir, name), { force: true });
+      await rm(join(dir, `${name}.json`), { force: true });
+      await rm(blobManifestFilePath(join(dir, name)), { force: true });
+    }
+    // 中途失败留下的半截文件、锁暂存目录，以及没有对应备份的说明或对象清单
+    const names = await readdir(dir).catch(() => [] as string[]);
+    for (const name of names) {
+      const orphanJson = name.endsWith('.dump.json') && !names.includes(name.slice(0, -'.json'.length));
+      const orphanBlobs = name.endsWith('.dump.blobs.json') && !names.includes(name.slice(0, -'.blobs.json'.length));
+      const staleLockStage = name.startsWith('.yuzu-backup-blobs.lock.stage.');
+      if ((name.endsWith('.partial') || orphanJson || orphanBlobs || staleLockStage) && now - (await stat(join(dir, name))).mtimeMs > 86400_000) {
+        await rm(join(dir, name), { recursive: true, force: true });
+      }
+    }
+    // 在目录锁内按当前现存 .dump 重新构造保留清单集合，确保不遗漏任何保留备份
+    const remaining = (await listBackups(dir)).map((e) => e.name);
+    const blobs = await pruneBackupBlobs(dir, remaining, now, { minAgeMs: opts.blobMinAgeMs });
+    return { backups: doomed, blobs };
+  });
 }
 
 /** 这一刻该不该做自动备份、记为哪一类（纯函数，便于测试） */
@@ -357,13 +475,17 @@ export async function backupLoop(config: AppConfig, dir: string, policy: BackupP
         } else if (label) {
           const dropped = await dropStaleScratch(config.databaseUrl, now.getTime());
           if (dropped.length) console.log(`[backup] 已清理中途中断留下的临时库 ${dropped.length} 个`);
-          const m = await createBackup(config, dir, label, now);
+          const m = await createBackup(config, dir, label, now, policy);
           const failed = m.checks?.failed.length ?? 0;
-          if (!m.verified) console.error(`[backup] ✗ ${m.file} 已导出，但在临时库恢复失败：${m.verifyError}`);
-          else console.log(`[backup] ✓ ${m.file}（${(m.bytes / 1024 / 1024).toFixed(1)} MB，指纹 ${m.fingerprintDigest!.slice(0, 12)}…，自检 ${m.checks!.total - failed}/${m.checks!.total}）`);
+          const blobInfo = m.blobCount ? `，库外对象 ${m.blobCount} 个` : '';
+          if (!m.verified) console.error(`[backup] ✗ ${m.file} 已导出，但核验未通过：${m.verifyError}`);
+          else
+            console.log(`[backup] ✓ ${m.file}（${(m.bytes / 1024 / 1024).toFixed(1)} MB${blobInfo}，指纹 ${m.fingerprintDigest!.slice(0, 12)}…，自检 ${m.checks!.total - failed}/${m.checks!.total}）`);
           if (failed) console.error(`[backup] ✗ 自检有 ${failed} 项不一致：${m.checks!.failed.map((c) => c.label).join('、')}`);
-          const removed = await prune(dir, policy, Date.now());
-          if (removed.length) console.log(`[backup] 已清理过期备份 ${removed.length} 份`);
+          const removed = await pruneBackups(dir, policy, Date.now());
+          if (removed.backups.length || removed.blobs.length) {
+            console.log(`[backup] 已清理过期备份 ${removed.backups.length} 份${removed.blobs.length ? `，无引用库外对象 ${removed.blobs.length} 个` : ''}`);
+          }
         }
       }
     } catch (e) {
