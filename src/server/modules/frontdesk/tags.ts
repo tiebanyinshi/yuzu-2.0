@@ -17,6 +17,8 @@ import {
   TAG_SERVICE_LABELS,
   TAG_SERVICE_STATUSES,
   ZONES,
+  CABINET_TIERS,
+  type CabinetTier,
   type HandTag,
   type TagException,
   type TagLockKind,
@@ -39,6 +41,7 @@ import { currentStoreId } from '../../lib/store-context';
 
 export async function listTags(db: Db): Promise<
   (HandTag & {
+    cabinetTier: CabinetTier | null;
     inUse: boolean;
     lockedByName: string | null;
     lockedAt: string | null;
@@ -49,7 +52,7 @@ export async function listTags(db: Db): Promise<
 > {
   return db`
     SELECT t.id, t.code, t.zone, t.kind, t.vip_level, t.locked, t.lock_reason, t.active, t.is_synthetic, t.locked_at, t.card_uid,
-           t.service_status, t.service_note, t.service_at,
+           t.service_status, t.service_note, t.service_at, t.cabinet_tier,
            s.display_name AS locked_by_name, ss.display_name AS service_by_name,
            EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_use
     FROM hand_tags t LEFT JOIN staff s ON s.id = t.locked_by LEFT JOIN staff ss ON ss.id = t.service_by
@@ -122,9 +125,10 @@ async function lockTag(tx: Db, id: number) {
       active: boolean;
       serviceStatus: string;
       serviceNote: string | null;
+      cabinetTier: CabinetTier | null;
     }[]
   >`
-    SELECT id, code, zone, kind, vip_level, locked, active, service_status, service_note FROM hand_tags
+    SELECT id, code, zone, kind, vip_level, locked, active, service_status, service_note, cabinet_tier FROM hand_tags
     WHERE id = ${id} AND store_id = ${currentStoreId()} AND deleted_at IS NULL FOR UPDATE`;
   if (!tag) throw notFound('手牌不存在（可能刚被删除），请刷新');
   const [use] = await tx<{ inUse: boolean }[]>`
@@ -198,6 +202,8 @@ export const UpdateInput = z
     // 旧版本页面不带柜型时保持原样
     kind: z.enum(TAG_KINDS, '请选择柜型').optional(),
     vipLevel: vipLevel.optional(),
+    // 8.3.36 I10，店主 2026-12-04 扩为三种：上柜 / 下柜 / 通柜（null 清掉；不带就不改）
+    cabinetTier: z.enum(CABINET_TIERS, '请选上柜、下柜或通柜').nullable().optional(),
   })
   .refine((v) => v.kind === undefined || kindLevelOk({ kind: v.kind, vipLevel: v.vipLevel ?? null }), KIND_LEVEL_MESSAGE);
 
@@ -209,6 +215,7 @@ export async function updateHandTag(deps: Deps, id: number, raw: unknown, ctx: O
     const kind = input.kind ?? tag.kind;
     const level = input.kind === undefined ? tag.vipLevel : (input.vipLevel ?? null);
     const code = input.code ?? tag.code;
+    const tier = input.cabinetTier === undefined ? tag.cabinetTier : input.cabinetTier;
     if (tag.inUse && (code !== tag.code || tag.zone !== input.zone || !input.active || tag.kind !== kind || tag.vipLevel !== level)) {
       throw conflict('TAG_IN_USE', `手牌 ${tag.code} 上有在店客人，不能改牌号、分区、柜型或停用`);
     }
@@ -223,7 +230,7 @@ export async function updateHandTag(deps: Deps, id: number, raw: unknown, ctx: O
     }
     try {
       await tx`
-        UPDATE hand_tags SET code = ${code}, zone = ${input.zone}, active = ${input.active}, kind = ${kind}, vip_level = ${level}, updated_at = now()
+        UPDATE hand_tags SET code = ${code}, zone = ${input.zone}, active = ${input.active}, kind = ${kind}, vip_level = ${level}, cabinet_tier = ${tier}, updated_at = now()
         WHERE id = ${id}`;
     } catch (e) {
       if (isUniqueViolation(e)) throw conflict('TAG_CODE_TAKEN', `牌号 ${code} 刚被别人建了，换一个`);
@@ -237,8 +244,8 @@ export async function updateHandTag(deps: Deps, id: number, raw: unknown, ctx: O
       detail: {
         code: tag.code,
         summary: code !== tag.code ? `手牌 ${tag.code} 改成 ${code}` : `修改了手牌 ${tag.code}`,
-        before: { code: tag.code, zone: tag.zone, active: tag.active, kind: tag.kind, vipLevel: tag.vipLevel },
-        after: { code, zone: input.zone, active: input.active, kind, vipLevel: level },
+        before: { code: tag.code, zone: tag.zone, active: tag.active, kind: tag.kind, vipLevel: tag.vipLevel, cabinetTier: tag.cabinetTier },
+        after: { code, zone: input.zone, active: input.active, kind, vipLevel: level, cabinetTier: tier },
       },
       ip: ctx.ip,
     });
@@ -260,6 +267,8 @@ export const GenerateInput = z
     zone: z.enum(ZONES, '请选择男宾或女宾'),
     kind: z.enum(TAG_KINDS, '请选择柜型').default('normal'),
     vipLevel,
+    /** 柜子类型（上柜 / 下柜 / 通柜）；不带或 null 则不设，按前台规则提示 */
+    cabinetTier: z.enum(CABINET_TIERS, '请选上柜、下柜或通柜').nullable().optional(),
     skipEndDigits: z.array(z.number().int().min(0).max(9)).max(10).default([]),
     skipAnyDigits: z.array(z.number().int().min(0).max(9)).max(10).default([]),
     /** 只预览，不建 */
@@ -304,7 +313,8 @@ export async function generateTags(deps: Deps, raw: unknown, ctx: OpContext) {
     const p = await plan(tx);
     try {
       await tx`
-        INSERT INTO hand_tags (code, zone, kind, vip_level) SELECT unnest(${p.codes}::text[]), ${input.zone}, ${input.kind}, ${input.vipLevel}`;
+        INSERT INTO hand_tags (code, zone, kind, vip_level, cabinet_tier)
+        SELECT unnest(${p.codes}::text[]), ${input.zone}, ${input.kind}, ${input.vipLevel}, ${input.cabinetTier ?? null}`;
     } catch (e) {
       if (isUniqueViolation(e)) throw conflict('TAG_CODE_TAKEN', '有牌号刚被别人建了，请重新预览后再生成');
       throw e;
@@ -322,6 +332,7 @@ export async function generateTags(deps: Deps, raw: unknown, ctx: OpContext) {
         zone: input.zone,
         kind: input.kind,
         vipLevel: input.vipLevel,
+        cabinetTier: input.cabinetTier ?? null,
         created: p.codes.length,
         first: p.codes[0],
         last: p.codes.at(-1),
@@ -407,6 +418,8 @@ export const ImportInput = z.object({
           vipLevel,
           /** 8.1.35：芯片号；不带 = 不动已有的，null = 清单里这一格是空的（也不动，不解绑） */
           cardUid: z.string().transform(normalizeCardUid).pipe(z.string().regex(CARD_UID_PATTERN, '芯片号应为 4–32 位数字或字母')).nullable().optional(),
+          /** 柜子类型（上柜 / 下柜 / 通柜）；不带或 null = 新建不设、已有不动 */
+          cabinetTier: z.enum(CABINET_TIERS, '柜子类型应为 upper / lower / full').nullable().optional(),
         })
         .refine(kindLevelOk, KIND_LEVEL_MESSAGE),
     )
@@ -440,9 +453,20 @@ export async function importHandTags(
     // 8.2.27：芯片号绑定锁在前（与手牌绑卡、技师绑工牌同一把），再锁手牌
     if (!input.dryRun) await lockCardBindings(tx);
     const existing = await tx<
-      { id: number; code: string; zone: string; kind: string; vipLevel: number | null; active: boolean; cardUid: string | null; serviceStatus: string; serviceNote: string | null }[]
+      {
+        id: number;
+        code: string;
+        zone: string;
+        kind: string;
+        vipLevel: number | null;
+        active: boolean;
+        cardUid: string | null;
+        cabinetTier: CabinetTier | null;
+        serviceStatus: string;
+        serviceNote: string | null;
+      }[]
     >`
-      SELECT id, code, zone, kind, vip_level, active, card_uid, service_status, service_note FROM hand_tags WHERE store_id = ${currentStoreId()} ORDER BY id ${input.dryRun ? tx`` : tx`FOR UPDATE`}`;
+      SELECT id, code, zone, kind, vip_level, active, card_uid, cabinet_tier, service_status, service_note FROM hand_tags WHERE store_id = ${currentStoreId()} ORDER BY id ${input.dryRun ? tx`` : tx`FOR UPDATE`}`;
     // 芯片号（8.1.35）：清单里的芯片号已经绑在本店另一张手牌上的，这一行的芯片号不导（报出来，牌照常导）
     const uidOwner = new Map(existing.filter((t) => t.cardUid).map((t) => [t.cardUid!, t.code]));
     // 8.2.27（Codex 审查）：技师工牌的芯片号不导到手牌上（牌照常导）
@@ -462,7 +486,7 @@ export async function importHandTags(
     const listed = new Set(input.rows.map((r) => r.code));
 
     const create: typeof input.rows = [];
-    const update: { id: number; code: string; zone: string; kind: string; vipLevel: number | null; cardUid: string | null }[] = [];
+    const update: { id: number; code: string; zone: string; kind: string; vipLevel: number | null; cardUid: string | null; cabinetTier: CabinetTier | null }[] = [];
     const blocked: HandTagImportReport['blocked'] = [];
     let unchanged = 0;
     for (const r of input.rows) {
@@ -475,7 +499,9 @@ export async function importHandTags(
         continue;
       }
       const uid = uidOf(r) ?? t.cardUid;
-      const same = t.zone === r.zone && t.kind === r.kind && t.vipLevel === r.vipLevel && uid === t.cardUid;
+      const tier = r.cabinetTier ?? t.cabinetTier;
+      const coreSame = t.zone === r.zone && t.kind === r.kind && t.vipLevel === r.vipLevel && uid === t.cardUid;
+      const same = coreSame && tier === t.cabinetTier;
       if (uid !== t.cardUid && isLockerReleaseReserved(t)) {
         // 正在自动释放手机柜：芯片号不改（docs/LOCKERS_V8149.md 第 7.4 节，Codex 审查 a116c5f）
         blocked.push({ code: r.code, reason: '正在自动释放手机柜，核对清楚以前芯片号不改（这一行没导，核对完再导入）' });
@@ -483,10 +509,10 @@ export async function importHandTags(
       }
       if (same && t.active) {
         unchanged += 1;
-      } else if (!same && inUse.has(t.id)) {
+      } else if (!coreSame && inUse.has(t.id)) {
         blocked.push({ code: r.code, reason: '在店，分区或柜型未修改（客人换牌后再导入）' });
       } else {
-        update.push({ id: t.id, code: r.code, zone: r.zone, kind: r.kind, vipLevel: r.vipLevel, cardUid: uid });
+        update.push({ id: t.id, code: r.code, zone: r.zone, kind: r.kind, vipLevel: r.vipLevel, cardUid: uid, cabinetTier: tier });
       }
     }
     const deactivate: { id: number; code: string }[] = [];
@@ -510,18 +536,20 @@ export async function importHandTags(
     if (!input.dryRun) {
       if (create.length) {
         const rows = await tx<{ code: string }[]>`
-          INSERT INTO hand_tags (code, zone, kind, vip_level, is_synthetic, card_uid)
-          SELECT u.code, u.zone, u.kind, u.vip_level, ${options.synthetic ?? false}, u.card_uid
+          INSERT INTO hand_tags (code, zone, kind, vip_level, is_synthetic, card_uid, cabinet_tier)
+          SELECT u.code, u.zone, u.kind, u.vip_level, ${options.synthetic ?? false}, u.card_uid, u.cabinet_tier
           FROM unnest(${create.map((r) => r.code)}::text[], ${create.map((r) => r.zone)}::text[], ${create.map((r) => r.kind)}::text[],
-                      ${create.map((r) => r.vipLevel) as never}::smallint[], ${create.map((r) => uidOf(r) ?? null) as never}::text[]) AS u(code, zone, kind, vip_level, card_uid)
+                      ${create.map((r) => r.vipLevel) as never}::smallint[], ${create.map((r) => uidOf(r) ?? null) as never}::text[],
+                      ${create.map((r) => r.cabinetTier ?? null) as never}::text[]) AS u(code, zone, kind, vip_level, card_uid, cabinet_tier)
           ON CONFLICT (store_id, code) DO NOTHING RETURNING code`;
         if (rows.length !== create.length) throw conflict('TAGS_CHANGED', '手牌池刚刚有其他人新建了手牌，请重新预览后再导入');
       }
       if (update.length) {
         await tx`
-          UPDATE hand_tags t SET zone = u.zone, kind = u.kind, vip_level = u.vip_level, card_uid = u.card_uid, active = true, deleted_at = NULL, deleted_by = NULL, updated_at = now()
+          UPDATE hand_tags t SET zone = u.zone, kind = u.kind, vip_level = u.vip_level, card_uid = u.card_uid, cabinet_tier = u.cabinet_tier, active = true, deleted_at = NULL, deleted_by = NULL, updated_at = now()
           FROM unnest(${update.map((u) => u.id)}::bigint[], ${update.map((u) => u.zone)}::text[], ${update.map((u) => u.kind)}::text[],
-                      ${update.map((u) => u.vipLevel) as never}::smallint[], ${update.map((u) => u.cardUid) as never}::text[]) AS u(id, zone, kind, vip_level, card_uid)
+                      ${update.map((u) => u.vipLevel) as never}::smallint[], ${update.map((u) => u.cardUid) as never}::text[],
+                      ${update.map((u) => u.cabinetTier) as never}::text[]) AS u(id, zone, kind, vip_level, card_uid, cabinet_tier)
           WHERE t.id = u.id`;
       }
       if (deactivate.length) {

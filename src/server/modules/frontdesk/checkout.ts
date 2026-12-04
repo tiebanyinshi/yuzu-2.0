@@ -825,7 +825,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const endedSessions = await settleSessionsAtCheckout(tx, deps, ids, ctx.actor, at);
 
     const freePicks: { visitId: number; type: { id: number; name: string } }[] = [];
-    // 补选票种（来访已锁）；免票要当场授权，请先在手牌详情里改票种并授权（8.3.48 起 TICKET_AUTH_ENABLED 关着，补选免票也直接选）
+    // 补选票种（来访已锁）；免票要当场授权，请先在手牌详情里改票种并授权（8.3.49 起 TICKET_AUTH_ENABLED 关着，补选免票也直接选）
     for (const t of input.tickets) {
       const [cur] = await tx<{ ticketTypeId: number | null }[]>`SELECT ticket_type_id FROM visits WHERE id = ${t.visitId}`;
       if (cur!.ticketTypeId === t.ticketTypeId) continue;
@@ -835,7 +835,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
         throw unprocessable('TICKET_AUTH_REQUIRED', `「${type.name}」是免票，需要当场授权：请先在手牌详情里改票种并请值班经理授权，再结账`);
       }
       await applyVisitTicket(tx, t.visitId, null, type, ctx.actor.id, at);
-      // 8.3.48：结账时补选免票照样记一条改票种，进日结异常与每日敏感操作汇总
+      // 8.3.49：结账时补选免票照样记一条改票种，进日结异常与每日敏感操作汇总
       if (isFreeTicket(type)) freePicks.push({ visitId: t.visitId, type });
     }
     const rows = await loadVisitRows(tx, ids);

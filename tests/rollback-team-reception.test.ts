@@ -12,7 +12,7 @@ import type { CheckoutPreview } from '@shared/checkout';
 import type { GroupBookingDetail } from '@shared/group-reception';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { api, migrationsFrom, setup, TEST_DB, type TestContext } from './helpers';
+import { api, setup, TEST_DB, type TestContext } from './helpers';
 import { UPGRADE_TEST_TIMEOUT } from './upgrade-timeout';
 
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
@@ -124,7 +124,7 @@ describe('团队接待带单回退到 8.3.37', () => {
       expect(await leaveKeys()).toBe(0);
 
       // 再升级回来：迁移照常、自检全过；团队关联不恢复（团队预订、签字、主手牌、离场记录都没了），原字段照旧
-      expect(await migrate(ctx.sql)).toEqual(migrationsFrom('820_group_reception.sql'));
+      expect(await migrate(ctx.sql)).toEqual([...DOWN].reverse().map((m) => `${m}.sql`));
       await checks();
       expect(await snapshot()).toEqual(before);
       const [g] = await ctx.sql<{ bookings: number; signatures: number; linked: number; left: number }[]>`

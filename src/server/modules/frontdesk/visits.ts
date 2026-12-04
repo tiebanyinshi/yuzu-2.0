@@ -241,7 +241,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
     const guestRules = await loadGuestRules(tx);
     const categories = input.guests.map((g) => checkinCategory(g.category, guestRules));
     // 票种：留存选定时的票价，结账时按在店时长计算门票；选免票的客人要当场授权（同一次接待一次授权）。
-    // 店主 2026-12-04「免票和降档也放开」：8.3.48 起（TICKET_AUTH_ENABLED 关着）选免票不用授权，带来的授权编号也不核销
+    // 店主 2026-12-04「免票和降档也放开」：8.3.49 起（TICKET_AUTH_ENABLED 关着）选免票不用授权，带来的授权编号也不核销
     const tickets = await Promise.all(input.guests.map((g) => resolveTicketType(tx, g.ticketTypeId)));
     const allFree = input.guests.flatMap((g, i) => {
       const t = tickets[i];
@@ -414,7 +414,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
                 grantId: input.ticketGrantId,
               },
             }
-          : // 8.3.48：不用授权时选免票照样记下手牌，进日结异常与每日敏感操作汇总
+          : // 8.3.49：不用授权时选免票照样记下手牌，进日结异常与每日敏感操作汇总
             allFree.length
             ? { freeTickets: { tags: allFree.map((g) => g.tagCode) } }
             : {}),
@@ -774,6 +774,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
     })[]
   >`
     SELECT t.id, t.code, t.zone, t.kind, t.vip_level, t.locked, t.lock_reason, t.active, t.is_synthetic, t.service_status, t.service_note,
+           t.cabinet_tier,
            -- 空闲的牌最后一次空出来（8.3.36 I10）：这张牌上来访离场的最晚时刻、从这张牌换走的最晚时刻（索引 visits_tag_closed_idx）
            CASE WHEN v.id IS NULL THEN greatest(
              (SELECT pv.closed_at FROM visits pv WHERE pv.tag_id = t.id AND pv.closed_at IS NOT NULL ORDER BY pv.closed_at DESC LIMIT 1),
@@ -812,6 +813,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
     isSynthetic: r.isSynthetic,
     serviceStatus: r.serviceStatus,
     serviceNote: r.serviceNote,
+    cabinetTier: r.cabinetTier,
     lastReleasedAt: r.lastReleasedAt ? new Date(r.lastReleasedAt).toISOString() : null,
     visit: r.visitId
       ? {
