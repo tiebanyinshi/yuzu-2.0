@@ -174,7 +174,7 @@ const TicketDowngradeScopeInput = z.object({
   reason: z.string('请填写降档的原因').trim().min(2, '请填写降档的原因（至少 2 个字）').max(100, '原因最多 100 字'),
 });
 
-/** 门票赠送（打到 0 元，8.3.44 起只有这一种要授权）：哪位客人、要收多少（原价按服务端此刻算）、原因 */
+/** 门票赠送（打到 0 元，8.3.45 起只有这一种要授权）：哪位客人、要收多少（原价按服务端此刻算）、原因 */
 const TicketLineDiscountScopeInput = z.object({
   visitId: z.number().int().positive('请说明哪位客人的门票'),
   finalAmount: z.number('折后价不正确').int('折后价要以分为单位的整数').min(0, '折后价不能为负'),
@@ -349,7 +349,7 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       if (can(req.actor, 'auth.discount')) throw conflict('GRANT_NOT_NEEDED', '你的岗位可以直接降档，不需要授权');
       scope = { visitId: v.visitId, tagCode: visit.tagCode, segmentsDelta: v.segmentsDelta, fromSegments: v.fromSegments, toSegments: v.fromSegments - 1, reason: v.reason };
     } else if (input.purpose === 'ticket_line_discount') {
-      // 门票打折 / 赠送 / 改价（8.3.32 I16）：店主 2026-12-04 CQ7 下限不按岗位设，8.3.44 起有结账权限的写原因就打，不再签发这项授权
+      // 门票打折 / 赠送 / 改价（8.3.32 I16）：店主 2026-12-04 CQ7 下限不按岗位设，8.3.45 起有结账权限的写原因就打，不再签发这项授权
       // 门票打折 / 赠送 / 改价（8.3.32 I16）：店主 2026-12-04 CQ7 下限不按岗位设，打折、改价写原因直接打；
       // 只有打到 0 元（赠送）与免票一样，没有「当场授权优惠」的要值班经理、店总或店主当场授权（安全审查 2eaac4b，待店主确认）
       if (!can(req.actor, 'frontdesk.checkout')) throw forbidden();
@@ -636,7 +636,7 @@ export async function consumeTicketDowngradeGrant(
 }
 
 /**
- * 在门票打折的事务里核销一次门票赠送的授权（8.3.44；来访与原来那条打折之后加锁）：这位客人、此刻的门票原价与折后价（0）都要与授权时一致。
+ * 在门票打折的事务里核销一次门票赠送的授权（8.3.45；来访与原来那条打折之后加锁）：这位客人、此刻的门票原价与折后价（0）都要与授权时一致。
  * 授权人要有「当场授权优惠」（与免票一样，lockGrant 核对），不再按岗位下限核对（店主 2026-12-04 CQ7）
  */
 export async function consumeTicketLineDiscountGrant(

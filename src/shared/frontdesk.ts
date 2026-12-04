@@ -97,7 +97,7 @@ export interface FrontdeskRules {
   invoiceQrBaseUrl: string;
 }
 
-// ───────── 空闲时长（8.3.36 I10，docs/CASHIER_V8326.md 第 25 节；上柜 / 下柜店主 2026-12-04 CQ11 去除，8.3.44 拿掉）─────────
+// ───────── 空闲时长（8.3.36 I10，docs/CASHIER_V8326.md 第 25 节；上柜 / 下柜店主 2026-12-04 CQ11 去除，8.3.45 拿掉）─────────
 /** 空了多少分钟（空闲的牌；在用的、从没发过的为 null） */
 export function idleMinutesOf(t: { visit: unknown; lastReleasedAt: string | null }, nowMs: number): number | null {
   if (t.visit || !t.lastReleasedAt) return null;

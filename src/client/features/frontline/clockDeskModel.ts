@@ -7,6 +7,7 @@
 import type { BookingDetail } from '@shared/bookings';
 import { TECH_FILTER_LABELS, TECH_STATUS_ORDER, techFilterOf, type BoardSession, type BoardTechnician, type ClockEventKind, type ClockroomBoard, type PendingLine } from '@shared/clockroom';
 import { LEAVE_TYPE_LABELS, leaveRangeText, servesCategory, type LeaveType } from '@shared/technician-admin';
+import { formatTime } from '../../lib/utils';
 
 /** 倒计时的写法：不到 1 小时写「分:秒」（5:09），1 小时以上写「时:分:秒」（1:05:09）；正负都按绝对值 */
 export function clockText(ms: number): string {
@@ -117,7 +118,10 @@ export function bookingPlan(
 
 /** 做不了时说一句为什么（就地提示，不弹窗） */
 export type Refusal = { title: string; body?: string };
-type Who = Pick<BoardTechnician, 'techNo' | 'active' | 'suspendedAt' | 'suspendedReason' | 'state' | 'busy' | 'approvedLeave' | 'todayClocks'>;
+type Who = Pick<BoardTechnician, 'techNo' | 'active' | 'suspendedAt' | 'suspendedReason' | 'state' | 'busy' | 'approvedLeave' | 'todayClocks'> & Partial<Pick<BoardTechnician, 'waiting'>>;
+
+/** 暂离写在「暂离」后面的（8.3.44，钟房接口第 7 项）：「（用餐）12:30 起」，没写原因的只写几点起 */
+export const awayText = (a: NonNullable<BoardTechnician['away']>) => `${a.reason ? `（${a.reason}）` : ''}${a.since ? ` ${formatTime(a.since)} 起` : ''}`;
 
 /** 工种（没填的算一队「未分工种」，同各队下一位） */
 export const kindOf = (t: Pick<BoardTechnician, 'kind'>) => t.kind.trim() || '未分工种';
@@ -136,18 +140,20 @@ export function signPlan(t: Who): 'sign_in' | 'sign_out' | Refusal {
   if (t.suspendedAt) return { title: stoppedText(t), body: '先按 F10 复牌再上牌' };
   if (t.state === 'leave' && t.approvedLeave) return { title: `${t.techNo} 号的休假是批过的休假单，钟房不能取消`, body: leaveFix };
   const inStore = t.state === 'on' || t.state === 'rest';
-  // 在钟上不能下牌：照 demo 在页面上先拦（柚子后端现在不拦，写进了 FRONTLINE_CLOCKROOM_API.md）
+  // 在钟上、叫了没到的不能下牌：照 demo 在页面上先拦；8.3.44 起服务端也拦（TECHNICIAN_BUSY，钟房接口第 6 项），两台电脑同时点也拦得住
   if (inStore && t.busy) return { title: `${t.techNo} 号${busyText(t)}，先下钟或在房态换技师，再下牌` };
   return inStore ? 'sign_out' : 'sign_in';
 }
 
 /**
- * F5 叫号（照旧版钟房 8.1.15 的「叫号」：空闲、已带、在钟上、派了还没到的都能叫）：
- * 在钟上、派了钟的按那一张钟单叫（念它的房间），在牌上没钟的不带钟单；暂离、休假、停牌、未上牌的不叫（停牌、休假、未上牌服务端也拒）
+ * F5 叫号（照旧版钟房 8.1.15 的「叫号」）：在牌上没钟的（空闲、已带）不带钟单叫，派了钟还没到房的按那一张钟单重叫（念它的房间）；
+ * 8.3.44 起只在钟上、手上没有等着的钟的不叫（需求方：钟房、大屏都只重叫派了钟还没到房的，服务端也拒，CALL_NOT_WAITING）；
+ * 暂离、休假、停牌、未上牌的不叫（服务端也拒）
  */
 export function callCheck(t: Who): Refusal | null {
   if (!t.active) return { title: `${t.techNo} 号已经停用（离职）` };
   if (t.suspendedAt) return { title: `${stoppedText(t)}，不能叫号`, body: '先按 F10 复牌' };
+  if (t.busy?.status === 'serving' && !t.waiting) return { title: `${t.techNo} 号在钟上（已经到房），不用重叫`, body: '重叫只叫派了钟还没到房的；在牌上空闲、已带的也能叫' };
   if (t.busy || t.state === 'on') return null;
   return { title: `${t.techNo} 号现在是「${TECH_FILTER_LABELS[techFilterOf(t, true)]}」，不能叫号`, body: '叫号叫在牌上的（空闲、已带）和在钟上、派了还没到的' };
 }

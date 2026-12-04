@@ -10,6 +10,7 @@ import { ctxOf } from '../lib/context';
 import { idParam, parse } from '../lib/validate';
 import { businessDate, hashRequest, loadBills, runIdempotent } from './frontdesk';
 import { setAnnouncer } from './clock-calls';
+import { callTechnician } from './clockroom-call';
 import { dispatchBatch } from './clockroom-batch';
 import { moveBefore, undoQueueMove } from './clockroom-queue';
 import { parseRollMode, shiftRoll, shiftRollView, signInAll } from './clockroom-roll';
@@ -18,7 +19,6 @@ import { changeSessionItem } from './clockroom-change';
 import { setLeaveDays } from './technician-leave-return';
 import {
   assignLine,
-  callTechnician,
   changeState,
   clockroomBoard,
   clockSpaces,

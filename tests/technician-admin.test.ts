@@ -433,23 +433,37 @@ describe('上钟播报：叫号记录与主播报终端', () => {
     await expect(ctx.sql`DELETE FROM technician_calls`).rejects.toThrow();
   });
 
-  it('手动叫号：再叫一次（念这位技师手上那一张的房间）；没上牌的不能叫；没有钟房权限的不能叫', async () => {
+  it('手动叫号：再叫一次派了没到房的（念那一张的房间）；8.3.44 起已经上钟的拒绝；没上牌的不能叫；没有钟房权限的不能叫', async () => {
     const b0 = await board();
     const s = b0.sessions.find((x) => x.space?.id === roomId)!;
-    const n = b0.calls.length;
-    const r = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/calls', { technicianId: s.technicianId, sessionId: s.id });
+    const w = b0.sessions.find((x) => x.status === 'waiting')!;
+    // 已经上钟的那一张不用重叫（大屏接口第 2 项）：两台电脑同时、或从旧版播报页带着钟单叫也拒，不记叫号
+    expect(s.status).toBe('serving');
+    const no = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/calls', { technicianId: s.technicianId, sessionId: s.id });
+    expect(no.status, JSON.stringify(no.body)).toBe(409);
+    expect(no.body.error.code).toBe('CALL_NOT_WAITING');
+    expect((await board()).calls).toHaveLength(b0.calls.length);
+    // 派了没到房的那一张：给它排上房间，重叫念那间房
+    const moved = await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${w.id}/space`, { spaceId: roomId, expectedVersion: w.spaceVersion });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    const n = (await board()).calls.length;
+    const r = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/calls', { technicianId: w.technicianId, sessionId: w.id });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const b = r.body as ClockroomBoard;
     expect(b.calls).toHaveLength(n + 1);
-    expect(b.calls.at(-1)).toMatchObject({ kind: 'manual', technicianId: s.technicianId, sessionId: s.id });
+    expect(b.calls.at(-1)).toMatchObject({ kind: 'manual', technicianId: w.technicianId, sessionId: w.id, sessionStatus: 'waiting', arrivedAt: null });
     expect(b.calls.at(-1)!.text).toContain('到 F312 合成足浴间');
     // 空闲的技师也能叫（只念排位）
     const idle = b.technicians.find((t) => t.position !== null && !t.busy)!;
     const r2 = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/calls', { technicianId: idle.id });
     expect((r2.body as ClockroomBoard).calls.at(-1)!.text).toBe(`请 ${idle.techNo} 号 ${idle.nickname || idle.name}，准备上钟`);
     expect((await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/calls', { technicianId: s.technicianId, sessionId: 999_999 })).body.error.code).toBe('SESSION_CLOSED');
-    expect((await state('14', 'sign_out')).status).toBe(200);
-    expect((await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/calls', { technicianId: tech['14'] })).body.error.code).toBe('TECHNICIAN_NOT_ON');
+    // 8.3.44（钟房接口第 6 项）：手上有钟的不能下牌；没上牌的不能叫
+    expect(b.technicians.find((t) => t.techNo === '14')!.busy).not.toBeNull();
+    expect((await state('14', 'sign_out')).body.error.code).toBe('TECHNICIAN_BUSY');
+    expect((await state(idle.techNo, 'sign_out')).status).toBe(200);
+    expect((await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/calls', { technicianId: idle.id })).body.error.code).toBe('TECHNICIAN_NOT_ON');
+    expect((await state(idle.techNo, 'sign_in')).status).toBe(200);
     expect((await api(ctx.app, backoffice, 'POST', '/api/clockroom/calls', { technicianId: idle.id })).status).toBe(403);
   });
 

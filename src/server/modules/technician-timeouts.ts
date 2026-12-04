@@ -8,7 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ISO_DATE } from '@shared/business-date';
 import { MAX_CALL_STAT_DAYS } from '@shared/technician-stats';
-import type { CallLog, CallLogRow, CallLogTech, TimeoutReport, TimeoutSession, TimeoutTechRow } from '@shared/technician-timeouts';
+import { arrivalOf, type CallLog, type CallLogRow, type CallLogTech, type TimeoutReport, type TimeoutSession, type TimeoutTechRow } from '@shared/technician-timeouts';
 import { readSnapshot, type Db } from '../db';
 import { guard } from '../auth/guard';
 import type { Deps } from '../lib/context';
@@ -22,14 +22,6 @@ import { withReportScope } from './stores';
 
 const minutesBetween = (a: Date, b: Date) => Math.max(0, Math.round((b.getTime() - a.getTime()) / 60_000));
 const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((s, x) => s + x, 0) / xs.length) : null);
-
-/** 到房的时刻：要核对手牌的按核对通过，其余按上钟；结账时一起收尾、从没上过钟的不算 */
-const arrivalOf = (r: { tagCheckedAt: string | null; startedAt: string | null; endedAt: string | null }) => {
-  if (r.tagCheckedAt) return new Date(r.tagCheckedAt);
-  if (!r.startedAt) return null;
-  if (r.endedAt && new Date(r.endedAt).getTime() === new Date(r.startedAt).getTime()) return null;
-  return new Date(r.startedAt);
-};
 
 export async function callLog(db: Db, date: string): Promise<CallLog> {
   const [now] = await db<{ now: string }[]>`SELECT now() AS now`;

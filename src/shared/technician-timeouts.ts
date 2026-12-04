@@ -5,6 +5,17 @@
 
 import type { CallType } from './technicians';
 
+/**
+ * 到房的时刻：要核对手牌的按核对通过（8.2.37），其余按上钟；结账时一起收尾、从没上过钟的（上钟、下钟记在同一刻）不算到房。
+ * 叫号记录页签与播报记录（8.3.44，ClockCall.arrivedAt）同一个口径
+ */
+export const arrivalOf = (r: { tagCheckedAt: string | Date | null; startedAt: string | Date | null; endedAt: string | Date | null }): Date | null => {
+  if (r.tagCheckedAt) return new Date(r.tagCheckedAt);
+  if (!r.startedAt) return null;
+  if (r.endedAt && new Date(r.endedAt).getTime() === new Date(r.startedAt).getTime()) return null;
+  return new Date(r.startedAt);
+};
+
 /** 今天的一次叫号（派钟）：叫号记录页签的一行 */
 export interface CallLogRow {
   sessionId: number;

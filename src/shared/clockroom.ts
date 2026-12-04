@@ -147,6 +147,15 @@ export interface BoardTechnician extends Technician {
   offAfterSession: boolean;
   /** 整班下班时记了加班、留在牌上（技师 12.02，只管今天） */
   overtime: boolean;
+  /** 暂离中（8.3.44）：回来排第几位、暂离的原因与开始时间；不在暂离为 null */
+  away: BoardAway | null;
+}
+
+/** 暂离中的技师（8.3.44）：position 按后台「暂离回来排哪」算（保留原位就是原来的位置）；since 取今天最后一条暂离的钟房日志，查不到为 null */
+export interface BoardAway {
+  position: number | null;
+  reason: string;
+  since: string | null;
 }
 
 export interface BoardSession {
