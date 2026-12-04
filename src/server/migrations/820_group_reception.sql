@@ -72,6 +72,7 @@ CREATE TABLE group_bookings (
   visit_group_id       bigint REFERENCES visit_groups (id),
   butler_id            bigint REFERENCES staff (id),
   client_key           uuid NOT NULL UNIQUE,
+  request_hash         text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
   created_by           bigint NOT NULL REFERENCES staff (id),
   created_at           timestamptz NOT NULL DEFAULT now(),
   updated_by           bigint NOT NULL REFERENCES staff (id),
@@ -100,6 +101,7 @@ COMMENT ON COLUMN group_bookings.status IS 'reserved 预订着 / in_progress 发
 COMMENT ON COLUMN group_bookings.visit_group_id IS '这个团的同行组（发第一批时建，续发并进这一组）';
 COMMENT ON COLUMN group_bookings.butler_id IS '对接的管家（可空）';
 COMMENT ON COLUMN group_bookings.client_key IS '新建的操作编号（同一编号重提返回同一张预订）';
+COMMENT ON COLUMN group_bookings.request_hash IS '新建时原请求的摘要（SHA-256；导入的一批共用整批的摘要）：同一编号重提时内容不同的拒绝';
 COMMENT ON COLUMN group_bookings.created_by IS '建的人';
 COMMENT ON COLUMN group_bookings.updated_by IS '最后改的人';
 COMMENT ON COLUMN group_bookings.closed_by IS '结束接待或取消的人';
@@ -129,6 +131,7 @@ CREATE TABLE visit_signatures (
   height         integer NOT NULL CHECK (height BETWEEN 30 AND 1000),
   terms_snapshot text NOT NULL CHECK (char_length(terms_snapshot) BETWEEN 1 AND 2000),
   client_key     uuid NOT NULL UNIQUE,
+  request_hash   text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
   operator_id    bigint NOT NULL REFERENCES staff (id),
   signed_at      timestamptz NOT NULL DEFAULT now()
 );
@@ -143,6 +146,7 @@ COMMENT ON COLUMN visit_signatures.width IS '签字板宽（像素）';
 COMMENT ON COLUMN visit_signatures.height IS '签字板高（像素）';
 COMMENT ON COLUMN visit_signatures.terms_snapshot IS '签字时给客人看的确认内容（服务端按当时的预订生成）';
 COMMENT ON COLUMN visit_signatures.client_key IS '操作编号（同一编号重提返回同一条）';
+COMMENT ON COLUMN visit_signatures.request_hash IS '原请求的摘要（SHA-256）：同一编号重提时内容不同的拒绝';
 COMMENT ON COLUMN visit_signatures.operator_id IS '经办的员工';
 COMMENT ON COLUMN visit_signatures.signed_at IS '签字时刻';
 CREATE INDEX visit_signatures_target_idx ON visit_signatures (target_type, target_id);

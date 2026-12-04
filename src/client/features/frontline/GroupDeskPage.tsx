@@ -5,6 +5,8 @@
  *     已发的牌（主手牌标出来）；调人数、结束接待。
  * 发牌走接待发牌（/api/frontdesk/checkins 带 groupBookingId），「结果待确认」与散客发牌是同一套（类型 checkin）：没收到结果的那一笔先在这里处理完。
  * 子手牌挂主离场、部分自付分账在收银台（8.3.39）。
+ * 右边的详情按预订 id 换一个（key）：扫了一半的牌、签字与调人数的对话框都跟着那个团，换团清空，不会把 A 团扫的牌按 B 团发出去（Codex 审查 c9f0843）。
+ * 现场新建、签字没收到结果的在页头下面列出来原样重提（groupOps.ts）。
  */
 import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -19,7 +21,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Input, Notice, Segmented, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
-import { BookingDialog, CountDialog, groupKeys, SignatureView, SignDialog } from '../frontdesk/groupKit';
+import { BookingDialog, CountDialog, GroupOpsPanel, groupKeys, SignatureView, SignDialog } from '../frontdesk/groupKit';
 import { FrontdeskTabs } from './FrontdeskTabs';
 import { FrontlineLinks } from './FrontlineNav';
 
@@ -61,6 +63,7 @@ export function GroupDeskPage() {
         </span>
         <FrontlineLinks current="frontdesk" />
       </header>
+      <GroupOpsPanel className="mx-4 mt-3 shrink-0 lg:mx-6" />
       <main className="flex min-h-0 flex-1 flex-wrap content-start gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         <section className="flex min-h-[320px] w-full flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:w-[340px] lg:shrink-0" aria-label="今天的团队预订">
           <div className="grid gap-2 border-b border-line px-4 py-3">
@@ -106,7 +109,7 @@ export function GroupDeskPage() {
           </div>
         </section>
         <section className="min-h-[320px] min-w-0 flex-1 overflow-y-auto rounded-[14px] border border-line bg-card" aria-label="团队详情">
-          {current === null ? <p className="p-6 text-[13px] text-ink-3">选一个团队，按实到的人发牌</p> : <GroupDetail id={current} onChanged={refresh} />}
+          {current === null ? <p className="p-6 text-[13px] text-ink-3">选一个团队，按实到的人发牌</p> : <GroupDetail key={current} id={current} onChanged={refresh} />}
         </section>
       </main>
       <BookingDialog

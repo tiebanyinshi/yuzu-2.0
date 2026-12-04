@@ -2829,6 +2829,7 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 | visit_group_id | bigint |  | 是 |  | visit_groups | 这个团的同行组（发第一批时建，续发并进这一组） |
 | butler_id | bigint |  | 是 |  | staff | 对接的管家（可空） |
 | client_key | uuid |  |  |  |  | 新建的操作编号（同一编号重提返回同一张预订） |
+| request_hash | text |  |  |  |  | 新建时原请求的摘要（SHA-256；导入的一批共用整批的摘要）：同一编号重提时内容不同的拒绝 |
 | created_by | bigint |  |  |  | staff | 建的人 |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | updated_by | bigint |  |  |  | staff | 最后改的人 |
@@ -6994,6 +6995,7 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | height | integer |  |  |  |  | 签字板高（像素） |
 | terms_snapshot | text |  |  |  |  | 签字时给客人看的确认内容（服务端按当时的预订生成） |
 | client_key | uuid |  |  |  |  | 操作编号（同一编号重提返回同一条） |
+| request_hash | text |  |  |  |  | 原请求的摘要（SHA-256）：同一编号重提时内容不同的拒绝 |
 | operator_id | bigint |  |  |  | staff | 经办的员工 |
 | signed_at | timestamp with time zone |  |  | now() |  | 签字时刻 |
 

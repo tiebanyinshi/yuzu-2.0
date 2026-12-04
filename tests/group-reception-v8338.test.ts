@@ -81,6 +81,13 @@ describe('团队预订', () => {
       packageId: pkg.id,
     });
     expect(again.body.id).toBe(r.body.id);
+    // 同一编号换了内容（只改负责人、人数）或换了经办人：拒绝，不悄悄返回原来那张（Codex 审查 c9f0843）
+    const same = { clientKey: key, businessDate: today, teamName: '柚子科技', leaderName: '王总', expectedCount: 3, packageId: pkg.id };
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/group-bookings', { ...same, leaderName: '王经理' })).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/group-bookings', { ...same, expectedCount: 4 })).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    const wbody = { clientKey: randomUUID(), source: 'walkin', businessDate: today, teamName: '换人团', leaderName: '甲', expectedCount: 2 };
+    expect((await api(ctx.app, ctx.clerk, 'POST', '/api/group-bookings', wbody)).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/group-bookings', wbody)).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
     const walk = await booking(ctx.clerk, { source: 'walkin', businessDate: today, teamName: '现场团', leaderName: '李', expectedCount: 2 });
     expect(walk.status, JSON.stringify(walk.body)).toBe(200);
     expect(walk.body).toMatchObject({ source: 'walkin', payMode: 'all_master' });
@@ -166,6 +173,10 @@ describe('团队预订', () => {
     expect(ok.body.signatures[0]!.terms).toContain('团队「签字团」');
     expect(ok.body.signatures[0]!.terms).toContain('两间包房');
     expect((await sign({ clientKey: key, path: 'M10 10 L20 20 L30 25.5' })).body.signatures).toHaveLength(1);
+    // 同一编号换了签名或签字人：拒绝（Codex 审查 c9f0843）
+    const resign = (body: object) => api(ctx.app, ctx.clerk, 'POST', `/api/group-bookings/${b.id}/signatures`, { clientKey: key, signerName: '吴', width: 600, height: 200, ...body });
+    expect((await resign({ path: 'M10 10 L40 40' })).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    expect((await resign({ signerName: '吴总', path: 'M10 10 L20 20 L30 25.5' })).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
     await expect(ctx.sql`UPDATE visit_signatures SET signer_name = '改' WHERE id = ${ok.body.signatures[0]!.id}`).rejects.toThrow();
   });
 
@@ -191,5 +202,12 @@ describe('团队预订', () => {
     const again = await api<{ replayed: boolean; bookings: unknown[] }>(ctx.app, ctx.owner, 'POST', '/api/group-bookings/import', { clientKey: key, rows: good });
     expect(again.body.replayed).toBe(true);
     expect(again.body.bookings).toHaveLength(2);
+    // 同一编号换了内容、少了一行、多了一行：拒绝，一张也不多写（Codex 审查 c9f0843）
+    const imp = (rows: unknown[]) => api(ctx.app, ctx.owner, 'POST', '/api/group-bookings/import', { clientKey: key, rows });
+    expect((await imp([rows[0], { ...rows[1], packageCode: '', expectedCount: 7 }])).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    expect((await imp([rows[0]])).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    expect((await imp([...good, { businessDate: today, teamName: '导入三', leaderName: '陈', expectedCount: 2 }])).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    const [after] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM group_bookings WHERE team_name LIKE '导入%'`;
+    expect(after!.n).toBe(2);
   });
 });

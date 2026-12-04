@@ -6,7 +6,8 @@
 //   · 按预订发牌：团队预订 FOR UPDATE 最先，再照接待发牌的顺序（预约 → 手牌 → 同行组 → 来访 → 会员）；
 //     发了几张按来访现数（visits.group_booking_id，撤销的不算），同一张预订的发牌都先锁预订一行，不会两边一起超发。
 //   · 套餐：改的时候锁那一行；新建靠 (store_id, code) 唯一兜底。
-// 新建预订、导入、签字带操作编号（client_key 唯一）：同一编号重提返回第一次的结果；改、调人数、结束、取消是设成某个值，重提结果一样。
+// 新建预订、导入、签字带操作编号（client_key 唯一）：同一编号原样重提返回第一次的结果，内容不同（按原请求的摘要 request_hash 比）或换了经办人的拒绝；
+// 改、调人数、结束、取消是设成某个值，重提结果一样。
 
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
@@ -39,6 +40,7 @@ import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { idParam, parse } from '../../lib/validate';
+import { hashRequest } from '../../lib/idempotency';
 import { businessDate, nextDocNo, setTxTimeouts } from './common';
 import { derivedKey } from './guest-tx';
 
@@ -477,6 +479,8 @@ async function assertButler(tx: Tx, id: number | null) {
 
 interface NewBooking {
   key: string;
+  /** 原请求的摘要（导入的一批共用整批的） */
+  requestHash: string;
   source: 'butler' | 'walkin';
   businessDate: string;
   teamName: string;
@@ -503,9 +507,9 @@ async function insertBooking(tx: Tx, b: NewBooking, ctx: OpContext, at: Date): P
   const bookingNo = await nextDocNo(tx, 'group_booking', 'TD', b.businessDate);
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO group_bookings (booking_no, business_date, team_name, leader_name, leader_phone, expected_count, package_id, ticket_type_id, pay_mode,
-                                master_cover_rules, special_requirements, source, butler_id, client_key, created_by, created_at, updated_by, updated_at)
+                                master_cover_rules, special_requirements, source, butler_id, client_key, request_hash, created_by, created_at, updated_by, updated_at)
     VALUES (${bookingNo}, ${b.businessDate}, ${b.teamName}, ${b.leaderName}, ${b.leaderPhone}, ${b.expectedCount}, ${b.packageId}, ${ticketTypeId}, ${payMode},
-            ${tx.json(rules as never)}, ${b.specialRequirements}, ${b.source}, ${b.butlerId}, ${b.key}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
+            ${tx.json(rules as never)}, ${b.specialRequirements}, ${b.source}, ${b.butlerId}, ${b.key}, ${b.requestHash}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
     RETURNING id`;
   return Number(row!.id);
 }
@@ -516,12 +520,14 @@ export async function createBooking(deps: Deps, raw: unknown, ctx: OpContext): P
   const manage = can(ctx.actor, 'group.manage');
   if (input.source === 'butler' && !manage) throw forbidden('录入团队预订要「团队预订」权限；现场来的团队请在发卡台「团队」页签现场新建');
   if (input.source === 'walkin' && !manage && !can(ctx.actor, 'frontdesk.operate')) throw forbidden('现场新建团队要「接待发牌」权限');
+  // 同一编号只认原样重提：按整份原请求的摘要比（Codex 审查 c9f0843：只比团队名，改了别的再提会悄悄返回原来那张）
+  const requestHash = hashRequest({ ...input, clientKey: undefined });
   const id = await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
-    const [prior] = await tx<{ id: number; teamName: string; createdBy: number }[]>`
-      SELECT id, team_name, created_by FROM group_bookings WHERE client_key = ${input.clientKey}`;
+    const [prior] = await tx<{ id: number; requestHash: string; createdBy: number }[]>`
+      SELECT id, request_hash, created_by FROM group_bookings WHERE client_key = ${input.clientKey}`;
     if (prior) {
-      if (prior.teamName !== input.teamName || Number(prior.createdBy) !== ctx.actor.id) throw conflict('IDEMPOTENCY_MISMATCH', '这个操作编号已用于另一张预订，请刷新后重新填写');
+      if (prior.requestHash !== requestHash || Number(prior.createdBy) !== ctx.actor.id) throw conflict('IDEMPOTENCY_MISMATCH', '这个操作编号已用于另一张预订，请刷新后重新填写');
       return Number(prior.id);
     }
     const at = ctx.at ?? new Date();
@@ -530,7 +536,7 @@ export async function createBooking(deps: Deps, raw: unknown, ctx: OpContext): P
     if (input.businessDate < today) throw badRequest('不能建今天以前的预订');
     let id: number;
     try {
-      id = await insertBooking(tx, { ...input, key: input.clientKey, ...(input.rules ? { rules: normRules(input.rules) } : { rules: undefined }) }, ctx, at);
+      id = await insertBooking(tx, { ...input, key: input.clientKey, requestHash, ...(input.rules ? { rules: normRules(input.rules) } : { rules: undefined }) }, ctx, at);
     } catch (e) {
       if (isUniqueViolation(e, 'group_bookings_client_key_key')) throw conflict('IN_PROGRESS', '这张预订正在保存，请稍后刷新');
       throw e;
@@ -655,12 +661,15 @@ export async function closeBooking(deps: Deps, id: number, raw: unknown, ctx: Op
 /** 负责人签字：确认内容由服务端按此刻的预订生成；同一编号重提返回第一次的结果 */
 export async function signBooking(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<GroupBookingDetail> {
   const input = parse(SignInput, raw);
+  const requestHash = hashRequest({ ...input, clientKey: undefined, bookingId: id });
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const b = await lockGroupBooking(tx, id);
-    const [prior] = await tx<{ targetId: number; operatorId: number }[]>`SELECT target_id, operator_id FROM visit_signatures WHERE client_key = ${input.clientKey}`;
+    const [prior] = await tx<{ targetId: number; operatorId: number; requestHash: string }[]>`
+      SELECT target_id, operator_id, request_hash FROM visit_signatures WHERE client_key = ${input.clientKey}`;
     if (prior) {
-      if (Number(prior.targetId) !== id || Number(prior.operatorId) !== ctx.actor.id) throw conflict('IDEMPOTENCY_MISMATCH', '这个操作编号已用于另一次签字，请清掉重签');
+      if (Number(prior.targetId) !== id || Number(prior.operatorId) !== ctx.actor.id || prior.requestHash !== requestHash)
+        throw conflict('IDEMPOTENCY_MISMATCH', '这个操作编号已用于另一次签字，请清掉重签');
       return;
     }
     if (b.status === 'cancelled') throw conflict('GROUP_BOOKING_CLOSED', '这张预订已取消，不能再签字');
@@ -670,8 +679,8 @@ export async function signBooking(deps: Deps, id: number, raw: unknown, ctx: OpC
     let sigId: number;
     try {
       const [row] = await tx<{ id: number }[]>`
-        INSERT INTO visit_signatures (target_type, target_id, signer_role, signer_name, signature_path, width, height, terms_snapshot, client_key, operator_id, signed_at)
-        VALUES ('group_booking', ${id}, 'team_leader', ${input.signerName}, ${input.path}, ${input.width}, ${input.height}, ${terms}, ${input.clientKey}, ${ctx.actor.id}, ${at})
+        INSERT INTO visit_signatures (target_type, target_id, signer_role, signer_name, signature_path, width, height, terms_snapshot, client_key, request_hash, operator_id, signed_at)
+        VALUES ('group_booking', ${id}, 'team_leader', ${input.signerName}, ${input.path}, ${input.width}, ${input.height}, ${terms}, ${input.clientKey}, ${requestHash}, ${ctx.actor.id}, ${at})
         RETURNING id`;
       sigId = Number(row!.id);
     } catch (e) {
@@ -700,10 +709,17 @@ export async function importBookings(deps: Deps, raw: unknown, ctx: OpContext): 
     return got.data;
   });
   const keys = rows.map((_, i) => derivedKey(input.clientKey, `import:${i}`));
+  // 整批的摘要：每张都记它，重提时这批的张数、内容、经办人都要和第一次一样（Codex 审查 c9f0843）
+  const requestHash = hashRequest({ import: rows });
   const out = await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
-    const prior = await tx<{ id: number }[]>`SELECT id FROM group_bookings WHERE client_key IN ${tx(keys)} ORDER BY id`;
-    if (prior.length) return { replayed: true, ids: prior.map((p) => Number(p.id)) };
+    const prior = await tx<{ id: number; requestHash: string; createdBy: number }[]>`
+      SELECT id, request_hash, created_by FROM group_bookings WHERE client_key IN ${tx(keys)} ORDER BY id`;
+    if (prior.length) {
+      if (prior.length !== keys.length || prior.some((p) => p.requestHash !== requestHash || Number(p.createdBy) !== ctx.actor.id))
+        throw conflict('IDEMPOTENCY_MISMATCH', '这个操作编号已用于另一批导入，请刷新后重新导入');
+      return { replayed: true, ids: prior.map((p) => Number(p.id)) };
+    }
     const at = ctx.at ?? new Date();
     const today = await businessDate(tx, deps, at);
     const codes = [...new Set(rows.map((r) => r.packageCode).filter(Boolean))];
@@ -722,6 +738,7 @@ export async function importBookings(deps: Deps, raw: unknown, ctx: OpContext): 
           tx,
           {
             key: keys[i]!,
+            requestHash,
             source: 'butler',
             businessDate: r.businessDate,
             teamName: r.teamName,
