@@ -55,10 +55,10 @@
 //   backup [--label 备注]                 立即备份一次：导出 → 临时库试恢复 → 自检、数据指纹与对象清单 → 增量拷库外对象，写到 BACKUP_PATH
 //   backup-loop                           备份服务：按 BACKUP_INTERVAL_MINUTES 定时备份并清理过期文件（compose 的 backup 服务）
 //   verify-backup <备份文件.dump>         演练：核对文件摘要、对象清单与 blobs/ 内容，在临时库恢复并核对数据指纹、清单 digest 与自检（不碰当前数据库）
-//   verify-blobs <备份文件.dump> [--allow-online]
-//                                         核对备份旁的 .blobs.json 清单与对象完整性（不连数据库；--allow-online 时允许线上 YUZU_BLOB_DIR 补齐）
+//   verify-blobs <备份文件.dump> [--allow-online] [--check-dest]
+//                                         核对备份旁的 .blobs.json 清单与对象完整性（不连数据库；--allow-online 允许线上 YUZU_BLOB_DIR 补齐；--check-dest 同时核对恢复目标专用卷满足 B9 安全防护）
 //   restore-blobs <备份文件.dump> [--check-db]
-//                                         把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单摘要
+//                                         经 B9 专用卷防护校验后把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单摘要
 //   daily-recon [--date YYYY-MM-DD] [--out 目录] [--store 门店代码]
 //                                         每日对账包（只读）：日结汇总、结账单、部门参考表、异常清单、交班、技师业绩、客房与押金，写到 <目录>/<营业日>/
 //   balance-changes --since "YYYY-MM-DD HH:MM" [--include-opening] [--out 文件.csv]
@@ -88,7 +88,7 @@
 import { importOpeningCountCards, OPENING_COUNT_CARD_HEADER, parseOpeningCountCardsCsv } from './modules/count-cards';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { businessDateOf, ISO_DATE } from '@shared/business-date';
 import { ZONE_LABELS } from '@shared/frontdesk';
 import { parseHandTagCsv, parseHandTagTable } from '@shared/hand-tag-import';
@@ -103,7 +103,7 @@ import { runDeviceSelftest } from './devices/selftest';
 import { importDevices, importPreview } from './modules/devices';
 import { checkPasswordStrength, generateTempPassword, hashPassword } from './auth/password';
 import { destroyStaffSessions } from './auth/session';
-import { loadConfig, type AppConfig } from './config';
+import { loadConfig, resolveInstance, type AppConfig, type AppEnv } from './config';
 import { createSql, type Sql } from './db';
 import { writeAudit } from './lib/audit';
 import { migrate } from './migrate';
@@ -424,12 +424,17 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
     }
     case 'verify-blobs': {
       const file = args.find((a) => !a.startsWith('--'));
-      if (!file) throw new Error('用法：verify-blobs <备份文件.dump> [--allow-online]');
+      if (!file) throw new Error('用法：verify-blobs <备份文件.dump> [--allow-online] [--check-dest]');
       const allowOnline = args.includes('--allow-online');
-      const blobDir = process.env.YUZU_BLOB_DIR?.trim() || null;
-      const instance = (process.env.YUZU_INSTANCE?.trim() || '') as 'prod' | 'shadow' | 'test' | 'demo' | '';
+      const checkDest = args.includes('--check-dest');
+      const rawEnv = process.env.APP_ENV?.trim();
+      const appEnv: AppEnv = rawEnv === 'production' || rawEnv === 'trial' ? rawEnv : 'development';
+      const blobDir = process.env.YUZU_BLOB_DIR?.trim() ? resolve(process.env.YUZU_BLOB_DIR.trim()) : null;
+      const instance = resolveInstance(appEnv, process.env.YUZU_INSTANCE);
+      const localCfg = { blobDir, instance };
       const result = await verifyBackupBlobs(file, {
-        allowOnlineConfig: allowOnline ? { blobDir, instance: instance as never } : null,
+        allowOnlineConfig: allowOnline ? localCfg : null,
+        checkDestConfig: checkDest ? localCfg : null,
       });
       for (const line of result.lines) console.log(line);
       if (!result.ok) process.exitCode = 1;

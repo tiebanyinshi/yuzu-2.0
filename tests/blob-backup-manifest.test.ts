@@ -13,10 +13,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newTrainingUploadKey, TRAINING_CHUNK_BYTES } from '../src/shared/training';
 import { buildApp } from '../src/server/app';
 import { createSql } from '../src/server/db';
-import { blobKey, FsBlobStore, setBlobStoreForTest } from '../src/server/lib/blob-store';
+import { BLOB_VOLUME_MARKER, blobKey, FsBlobStore, setBlobStoreForTest, type VolumeProbe } from '../src/server/lib/blob-store';
 import { BLOB_MANIFEST_ALGORITHM, blobObjectRefTables, computeBlobManifestDigest, parseBlobManifest, setBlobOffloadMode, type BlobManifestFile } from '../src/server/modules/blobs';
 import { createBackup, pruneBackups, verifyBackup, type BackupManifest } from '../src/server/ops/backup';
-import { blobBackupObjectPath, blobManifestFilePath, restoreBackupBlobs, verifyBackupBlobs } from '../src/server/ops/backup-blobs';
+import { blobBackupObjectPath, blobManifestFilePath, restoreBackupBlobs, verifyBackupBlobs, withBackupDirLock } from '../src/server/ops/backup-blobs';
 import { computeFingerprint } from '../src/server/ops/fingerprint';
 import { api, login, setup, type TestContext } from './helpers';
 
@@ -295,14 +295,59 @@ describe('S3 备份清单、增量拷贝、失败标记与不可变约束', () =
 
     try {
       await execFileAsync('pg_restore', ['--no-owner', '--exit-on-error', '-d', u.toString(), dumpPath]);
-      // 先测直接按 targetDir 写入空目录（不走 sim 注入，验证真实本地目录拷贝与读回校验）
+      // 先验证 B9 专用卷防护：空目录未放标记 / 错实例标记 / 与系统盘同设备 / 空间不足全部拒绝，绝不往系统盘拷文件
       const plainConfig = { ...ctx.config, databaseUrl: u.toString(), blobDir: emptyBlobDir };
-      const res1 = await restoreBackupBlobs(dumpPath, plainConfig, { sql: restoredSql });
+      const separateProbe: VolumeProbe = {
+        device: async (p) => (p === '/' ? 1 : 2),
+        space: async () => ({ free: 20 * 1024 ** 3, total: 100 * 1024 ** 3 }),
+      };
+      const lowSpaceProbe: VolumeProbe = {
+        device: async (p) => (p === '/' ? 1 : 2),
+        space: async () => ({ free: 100 * 1024 ** 2, total: 100 * 1024 ** 3 }),
+      };
+
+      // 1) 未挂卷 / 无标记文件：verify-blobs --check-dest 与 restore-blobs 均拒绝，不写任何对象
+      const preNoMarker = await verifyBackupBlobs(dumpPath, { allowOnlineConfig: plainConfig, checkDestConfig: plainConfig });
+      expect(preNoMarker.ok).toBe(false);
+      expect(preNoMarker.lines.join('\n')).toContain('marker_missing');
+      const resNoMarker = await restoreBackupBlobs(dumpPath, plainConfig, { sql: restoredSql });
+      expect(resNoMarker.ok).toBe(false);
+      expect(resNoMarker.copied).toEqual([]);
+      expect(resNoMarker.missing.every((m) => m.reason === 'marker_missing')).toBe(true);
+      expect(await readdir(emptyBlobDir)).toEqual([]);
+
+      // 2) 错实例标记：拒绝
+      await writeFile(join(emptyBlobDir, BLOB_VOLUME_MARKER), JSON.stringify({ instance: 'prod', volume: 'wrong-vol' }));
+      const resWrongInst = await restoreBackupBlobs(dumpPath, plainConfig, { sql: restoredSql, volume: { probe: separateProbe } });
+      expect(resWrongInst.ok).toBe(false);
+      expect(resWrongInst.copied).toEqual([]);
+      expect(resWrongInst.missing.every((m) => m.reason === 'marker_mismatch')).toBe(true);
+
+      // 3) 正确标记但在同一设备（模拟挂载点在系统盘、专用卷没挂上）：必须拒绝 same_device
+      await writeFile(join(emptyBlobDir, BLOB_VOLUME_MARKER), JSON.stringify({ instance: plainConfig.instance, volume: 'test-vol-restore' }));
+      const resSameDev = await restoreBackupBlobs(dumpPath, plainConfig, {
+        sql: restoredSql,
+        volume: { probe: { device: async () => 1, space: separateProbe.space } },
+      });
+      expect(resSameDev.ok).toBe(false);
+      expect(resSameDev.copied).toEqual([]);
+      expect(resSameDev.missing.every((m) => m.reason === 'same_device')).toBe(true);
+
+      // 4) 剩余空间不足：必须拒绝 low_space
+      const resLowSpace = await restoreBackupBlobs(dumpPath, plainConfig, { sql: restoredSql, volume: { probe: lowSpaceProbe } });
+      expect(resLowSpace.ok).toBe(false);
+      expect(resLowSpace.copied).toEqual([]);
+      expect(resLowSpace.missing.every((m) => m.reason === 'low_space')).toBe(true);
+
+      // 5) 专用卷满足全部 B9 防护：verify-blobs --check-dest 与 restore-blobs 均通过，通过 FsBlobStore.put 原子拷入并读回校验
+      const preOk = await verifyBackupBlobs(dumpPath, { allowOnlineConfig: plainConfig, checkDestConfig: plainConfig, volume: { probe: separateProbe } });
+      expect(preOk.ok, preOk.lines.join('\n')).toBe(true);
+      const res1 = await restoreBackupBlobs(dumpPath, plainConfig, { sql: restoredSql, volume: { probe: separateProbe } });
       expect(res1.ok, res1.lines.join('\n')).toBe(true);
       expect(res1.copied.sort()).toEqual([keyA, keyB].sort());
       expect(res1.skipped).toEqual([]);
       // 再次执行：已有且对得上的全部跳过
-      const res2 = await restoreBackupBlobs(dumpPath, plainConfig, { sql: restoredSql });
+      const res2 = await restoreBackupBlobs(dumpPath, plainConfig, { sql: restoredSql, volume: { probe: separateProbe } });
       expect(res2.ok).toBe(true);
       expect(res2.copied).toEqual([]);
       expect(res2.skipped.sort()).toEqual([keyA, keyB].sort());
@@ -381,6 +426,58 @@ describe('S3 备份清单、增量拷贝、失败标记与不可变约束', () =
     const safePrune = await pruneBackups(pruneDir, { hourlyKeepHours: 48, keepDays: 30 }, Date.parse('2026-12-05T10:00:00Z'));
     expect(safePrune.blobs).toEqual([]);
     expect(sha(await readFile(blobBackupObjectPath(pruneDir, keyA)))).toBe(shaA);
+  }, 120_000);
+
+  it('并发串行：手动备份复用旧对象并发布时，与并发 pruneBackups 通过备份目录锁串行化，绝不误删新备份刚复用的对象', async () => {
+    const raceDir = join(workDir, 'backups-prune-race');
+    await mkdir(raceDir, { recursive: true });
+    const oldHourly = 'yuzu-20261201-010000-hourly.dump';
+    const newManual = 'yuzu-20261204-090000-manual.dump';
+    await copyFile(join(backupDir, backupWithAB.file), join(raceDir, oldHourly));
+    await copyFile(join(backupDir, `${backupWithAB.file}.json`), join(raceDir, `${oldHourly}.json`));
+    await copyFile(blobManifestFilePath(join(backupDir, backupWithAB.file)), blobManifestFilePath(join(raceDir, oldHourly)));
+    for (const k of [keyA, keyB]) {
+      const dst = blobBackupObjectPath(raceDir, k);
+      await mkdir(join(dst, '..'), { recursive: true });
+      await copyFile(blobBackupObjectPath(backupDir, k), dst);
+    }
+    const oldTs = new Date('2026-12-01T01:00:00Z');
+    await utimes(join(raceDir, oldHourly), oldTs, oldTs);
+    await utimes(blobBackupObjectPath(raceDir, keyA), oldTs, oldTs);
+    await utimes(blobBackupObjectPath(raceDir, keyB), oldTs, oldTs);
+
+    const onlyADir = join(workDir, 'backups-only-a');
+    let pruneStarted = false;
+    let pruneFinishedDuringPublish = false;
+    let prunePromise: Promise<{ backups: string[]; blobs: string[] }> | null = null;
+
+    await withBackupDirLock(raceDir, async () => {
+      // 在备份发布持锁期间启动并发 pruneBackups：它必须阻塞等待锁释放，不能提前按旧目录列表删掉 keyA
+      pruneStarted = true;
+      prunePromise = pruneBackups(raceDir, { hourlyKeepHours: 48, keepDays: 30 }, Date.parse('2026-12-04T10:00:00Z')).then((res) => {
+        pruneFinishedDuringPublish = true;
+        return res;
+      });
+      await new Promise((r) => setTimeout(r, 150));
+      expect(pruneFinishedDuringPublish).toBe(false);
+
+      // 锁内发布复用 keyA 的新手动备份（.blobs.json + .json + .dump），mtime 为当前
+      const newTs = new Date('2026-12-04T09:00:00Z');
+      await copyFile(blobManifestFilePath(join(onlyADir, backupWithOnlyA.file)), blobManifestFilePath(join(raceDir, newManual)));
+      await copyFile(join(onlyADir, `${backupWithOnlyA.file}.json`), join(raceDir, `${newManual}.json`));
+      await copyFile(join(onlyADir, backupWithOnlyA.file), join(raceDir, newManual));
+      await utimes(join(raceDir, newManual), newTs, newTs);
+    });
+
+    expect(pruneStarted).toBe(true);
+    const pruned = await prunePromise!;
+    expect(pruned.backups).toEqual([oldHourly]);
+    expect(pruned.blobs).toEqual([keyB]);
+    // keyA 被新手动备份复用，必须完好保留；keyB 不再被任何保留清单引用，被清理
+    expect(sha(await readFile(blobBackupObjectPath(raceDir, keyA)))).toBe(shaA);
+    await expect(stat(blobBackupObjectPath(raceDir, keyB))).rejects.toThrow();
+    const verifyNew = await verifyBackupBlobs(join(raceDir, newManual));
+    expect(verifyNew.ok, verifyNew.lines.join('\n')).toBe(true);
   }, 120_000);
 
   it('旧备份（没有 .blobs.json）照旧能核验与恢复；但 .json 声明了清单却缺 .blobs.json 时拒绝', async () => {

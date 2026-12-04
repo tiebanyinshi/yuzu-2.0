@@ -66,7 +66,7 @@ verify_backup_blobs() {
   fi
   dir=$(cd "$(dirname "$file")" && pwd)
   name=$(basename "$file")
-  docker compose run --rm -T --no-deps -v "${dir}:/verify:ro" app node dist/server/cli.js verify-blobs "/verify/${name}" --allow-online
+  docker compose run --rm -T --no-deps -v "${dir}:/verify:ro" app node dist/server/cli.js verify-blobs "/verify/${name}" --allow-online --check-dest
 }
 
 # 恢复数据库后把清单里的对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过），并核对恢复库的对象清单 digest（QM14 S3）

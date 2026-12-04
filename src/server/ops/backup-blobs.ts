@@ -6,18 +6,23 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsc, createReadStream } from 'node:fs';
-import { access, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
+import { access, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { AppConfig } from '../config';
 import type { Sql } from '../db';
-import { BLOB_DOMAINS, BLOB_VOLUME_MARKER, blobStoreOf, parseBlobKey, type BlobStore } from '../lib/blob-store';
+import { BLOB_DOMAINS, BLOB_VOLUME_MARKER, blobStoreOf, openLocalBlobStore, parseBlobKey, type BlobStore, type VolumeCheckOptions } from '../lib/blob-store';
 import { AppError } from '../lib/errors';
 import { computeBlobManifestDigest, parseBlobManifest, queryBlobManifestObjects, type BlobManifestFile, type BlobManifestObject } from '../modules/blobs';
 
 export const BLOBS_DIR = 'blobs';
 const BLOBS_TMP_DIR = '.tmp';
+const BACKUP_DIR_LOCK = '.yuzu-backup-blobs.lock';
 const DEFAULT_PRUNE_MIN_AGE_MS = 3600_000;
 const STALE_TMP_AGE_MS = 86400_000;
+const LOCK_HEARTBEAT_MS = 15_000;
+const DEFAULT_LOCK_STALE_MS = 10 * 60_000;
+const DEFAULT_LOCK_TIMEOUT_MS = 5 * 60_000;
+const DEFAULT_LOCK_POLL_MS = 50;
 
 export interface MissingBlob {
   key: string;
@@ -142,15 +147,77 @@ async function writeStreamAtomicVerified(stream: AsyncIterable<Buffer | Uint8Arr
   }
 }
 
-/** 核对专用卷目录的标记文件（若存在）：如果标记属于别的实例，拒绝读或写，避免挂错卷 */
-async function checkVolumeMarkerIfPresent(dir: string, instance: string | undefined): Promise<'ok' | 'marker_mismatch'> {
-  if (!instance) return 'ok';
+/**
+ * 备份目录独占锁（.yuzu-backup-blobs.lock）：串行化「备份对象复用/落盘发布」与「过期备份及 blobs/ 清理」，
+ * 防止手动备份与定时清理并发时，清理按旧清单误删新备份刚复用的对象。
+ * 使用跨进程/跨容器原子 mkdir + 租约心跳 + 过期锁原子改名回收，退出时按 owner 令牌安全释放。
+ */
+export async function withBackupDirLock<T>(backupDir: string, fn: () => Promise<T>, opts: { timeoutMs?: number; staleMs?: number; pollMs?: number } = {}): Promise<T> {
+  const lockDir = join(backupDir, BACKUP_DIR_LOCK);
+  const ownerFile = join(lockDir, 'owner');
+  const token = randomUUID();
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+  const staleMs = opts.staleMs ?? DEFAULT_LOCK_STALE_MS;
+  const basePollMs = opts.pollMs ?? DEFAULT_LOCK_POLL_MS;
+  const deadline = Date.now() + timeoutMs;
+
+  let acquired = false;
+  let attempt = 0;
+  while (!acquired) {
+    try {
+      await mkdir(lockDir);
+      try {
+        await writeFile(ownerFile, `${token}\n${Date.now()}\n`);
+      } catch (writeErr) {
+        await rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
+        throw writeErr;
+      }
+      acquired = true;
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'EEXIST') throw error;
+      const st = await stat(lockDir).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > staleMs) {
+        const staleTarget = `${lockDir}.stale.${randomUUID()}`;
+        await rename(lockDir, staleTarget)
+          .then(() => rm(staleTarget, { recursive: true, force: true }))
+          .catch(() => undefined);
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`等待备份目录锁超时（${BACKUP_DIR_LOCK}）：另一项备份或清理任务仍在进行`);
+      }
+      attempt++;
+      const waitMs = Math.min(250, basePollMs * Math.min(attempt, 5));
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+  }
+
+  const heartbeat = setInterval(() => {
+    const t = new Date();
+    void utimes(lockDir, t, t).catch(() => undefined);
+  }, LOCK_HEARTBEAT_MS);
+  heartbeat.unref?.();
+
+  try {
+    return await fn();
+  } finally {
+    clearInterval(heartbeat);
+    const current = await readFile(ownerFile, 'utf8').catch(() => '');
+    if (current.startsWith(`${token}\n`)) {
+      await rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+}
+
+/** 核对专用卷目录的标记文件（必须存在且与当前实例一致，防止读到未挂卷的空目录或错卷） */
+async function checkVolumeMarkerRequired(dir: string, instance: string | undefined): Promise<'ok' | 'marker_missing' | 'marker_mismatch'> {
+  if (!instance) return 'marker_mismatch';
   const markerPath = join(dir, BLOB_VOLUME_MARKER);
   let raw: string;
   try {
     raw = await readFile(markerPath, 'utf8');
   } catch (error) {
-    return (error as { code?: string }).code === 'ENOENT' ? 'ok' : 'marker_mismatch';
+    return (error as { code?: string }).code === 'ENOENT' ? 'marker_missing' : 'marker_mismatch';
   }
   try {
     const parsed = JSON.parse(raw) as { instance?: unknown; volume?: unknown };
@@ -163,7 +230,7 @@ async function checkVolumeMarkerIfPresent(dir: string, instance: string | undefi
   }
 }
 
-/** 只读检查源目录（backup 容器挂载的 YUZU_BLOB_DIR 可以是 :ro） */
+/** 只读检查源目录（backup 容器挂载的 YUZU_BLOB_DIR 可以是 :ro，但仍须有本实例标记文件） */
 async function checkReadableBlobDir(dir: string, instance: string | undefined): Promise<string | null> {
   try {
     const st = await stat(dir);
@@ -172,8 +239,36 @@ async function checkReadableBlobDir(dir: string, instance: string | undefined): 
   } catch {
     return 'unmounted';
   }
-  const marker = await checkVolumeMarkerIfPresent(dir, instance);
+  const marker = await checkVolumeMarkerRequired(dir, instance);
   return marker === 'ok' ? null : marker;
+}
+
+/** 打开并按 B9 专用卷防护（标记、独立挂载、剩余空间、可写权限）校验恢复目标对象存储 */
+async function openValidatedDestStore(
+  config: Pick<AppConfig, 'blobDir' | 'instance'>,
+  opts: { store?: BlobStore | null; volume?: Omit<VolumeCheckOptions, 'instance'> } = {},
+): Promise<{ ok: true; store: BlobStore } | { ok: false; reason: string; message: string }> {
+  let store: BlobStore | null = opts.store !== undefined ? opts.store : blobStoreOf(config);
+  if (!store) {
+    if (!config.blobDir) {
+      return { ok: false, reason: 'not_configured', message: '未配置 YUZU_BLOB_DIR，无法恢复库外对象' };
+    }
+    try {
+      store = await openLocalBlobStore(config.blobDir, { instance: config.instance, ...opts.volume });
+    } catch (error) {
+      return { ok: false, reason: 'unwritable', message: `专用卷目录校验未通过：${errorMessage(error)}` };
+    }
+  }
+  const health = await store.health();
+  if (!health.ok) {
+    const problem = health.problem ?? 'unavailable';
+    return {
+      ok: false,
+      reason: problem,
+      message: `专用卷安全校验未通过（${problem}）：拒绝写入库外对象，避免落入系统盘、错卷或空间不足`,
+    };
+  }
+  return { ok: true, store };
 }
 
 /**
@@ -310,11 +405,17 @@ async function readDumpHints(dumpFile: string): Promise<BackupManifestBlobHints 
 /**
  * 核对备份的对象清单与对象完整性：
  *   · verify-backup：只核对备份目录自己的 blobs/（allowOnlineConfig 留空），确保备份本身完整；
- *   · restore.sh / rollback.sh 恢复前：传 allowOnlineConfig，清单中每个对象在备份目录或线上专用卷里长度与摘要都对才放行。
+ *   · restore.sh / rollback.sh 恢复前：传 allowOnlineConfig 与 checkDestConfig，清单中每个对象完好且目标专用卷满足 B9 防护才放行。
  */
 export async function verifyBackupBlobs(
   dumpFile: string,
-  opts: { dumpManifest?: BackupManifestBlobHints | null; allowOnlineConfig?: Pick<AppConfig, 'blobDir' | 'instance'> | null } = {},
+  opts: {
+    dumpManifest?: BackupManifestBlobHints | null;
+    allowOnlineConfig?: Pick<AppConfig, 'blobDir' | 'instance'> | null;
+    checkDestConfig?: Pick<AppConfig, 'blobDir' | 'instance'> | null;
+    destStore?: BlobStore | null;
+    volume?: Omit<VolumeCheckOptions, 'instance'>;
+  } = {},
 ): Promise<VerifyBlobsResult> {
   const hints = opts.dumpManifest !== undefined ? opts.dumpManifest : await readDumpHints(dumpFile);
   const loaded = await loadAndCheckManifest(dumpFile, hints);
@@ -330,6 +431,17 @@ export async function verifyBackupBlobs(
   const missing: MissingBlob[] = [];
   let fromBackup = 0;
   let fromOnline = 0;
+
+  if (manifest.objects.length > 0 && (opts.checkDestConfig || opts.destStore !== undefined)) {
+    const destCheck = await openValidatedDestStore(opts.checkDestConfig ?? { blobDir: null, instance: 'unset' }, {
+      store: opts.destStore,
+      volume: opts.volume,
+    });
+    if (!destCheck.ok) {
+      lines.push(`✗ ${destCheck.message}`);
+      return { ok: false, manifest, missing: [], fromBackup: 0, fromOnline: 0, lines };
+    }
+  }
 
   for (const obj of manifest.objects) {
     const inBackup = await fileIntact(blobBackupObjectPath(backupDir, obj.key), obj.sha256, obj.size).catch((e) => reasonOf(e));
@@ -358,10 +470,14 @@ export async function verifyBackupBlobs(
 }
 
 /**
- * 恢复数据库后把清单里的对象拷进 YUZU_BLOB_DIR（已有且长度与摘要对得上的跳过），
+ * 恢复数据库后把清单里的对象经 BlobStore（强制执行 B9 专用卷标记、独立挂载与剩余空间防护）拷进 YUZU_BLOB_DIR（已有且对得上的跳过），
  * 并可传 sql 核对恢复后库内引用的对象清单 digest 与 .blobs.json 一致（两个都对上才启动应用）。
  */
-export async function restoreBackupBlobs(dumpFile: string, config: Pick<AppConfig, 'blobDir' | 'instance'>, opts: { sql?: Sql | null; store?: BlobStore | null } = {}): Promise<RestoreBlobsResult> {
+export async function restoreBackupBlobs(
+  dumpFile: string,
+  config: Pick<AppConfig, 'blobDir' | 'instance'>,
+  opts: { sql?: Sql | null; store?: BlobStore | null; volume?: Omit<VolumeCheckOptions, 'instance'> } = {},
+): Promise<RestoreBlobsResult> {
   const hints = await readDumpHints(dumpFile);
   const loaded = await loadAndCheckManifest(dumpFile, hints);
   if (!loaded.ok) {
@@ -375,77 +491,29 @@ export async function restoreBackupBlobs(dumpFile: string, config: Pick<AppConfi
   let ok = true;
 
   if (manifest && manifest.objects.length > 0) {
-    const store = opts.store !== undefined ? opts.store : blobStoreOf(config);
-    const targetDir = config.blobDir;
-    if (!store && !targetDir) {
+    const dest = await openValidatedDestStore(config, { store: opts.store, volume: opts.volume });
+    if (!dest.ok) {
       return {
         ok: false,
         manifest,
         copied,
         skipped,
-        missing: manifest.objects.map((o) => ({ key: o.key, reason: 'not_configured' })),
-        lines: [`✗ 备份包含 ${manifest.objects.length} 个库外对象，但未配置 YUZU_BLOB_DIR，无法恢复对象`],
+        missing: manifest.objects.map((o) => ({ key: o.key, reason: dest.reason })),
+        lines: [`✗ ${dest.message}（共 ${manifest.objects.length} 个对象未写入）`],
       };
     }
-    if (!store && targetDir) {
-      try {
-        const st = await stat(targetDir);
-        if (!st.isDirectory()) throw new Error('不是目录');
-        await access(targetDir, fsc.R_OK | fsc.W_OK | fsc.X_OK);
-      } catch (error) {
-        return {
-          ok: false,
-          manifest,
-          copied,
-          skipped,
-          missing: manifest.objects.map((o) => ({ key: o.key, reason: 'unwritable' })),
-          lines: [`✗ 专用卷目录 ${targetDir} 不可写：${errorMessage(error)}`],
-        };
-      }
-      if ((await checkVolumeMarkerIfPresent(targetDir, config.instance)) !== 'ok') {
-        return {
-          ok: false,
-          manifest,
-          copied,
-          skipped,
-          missing: manifest.objects.map((o) => ({ key: o.key, reason: 'marker_mismatch' })),
-          lines: [`✗ 专用卷目录 ${targetDir} 的标记文件与当前实例（${config.instance}）不符，拒绝写入`],
-        };
-      }
-    }
-
+    const store = dest.store;
     const backupDir = dirname(dumpFile);
     for (const obj of manifest.objects) {
-      if (store) {
-        let already = false;
-        try {
-          const s = await store.get(obj.key, obj.size);
-          s.destroy();
-          already = true;
-        } catch {
-          already = false;
-        }
-        if (already) {
-          skipped.push(obj.key);
-          continue;
-        }
-        const src = blobBackupObjectPath(backupDir, obj.key);
-        const state = await fileIntact(src, obj.sha256, obj.size).catch((e) => reasonOf(e));
-        if (state !== 'ok') {
-          missing.push({ key: obj.key, reason: state });
-          continue;
-        }
-        try {
-          await store.put(obj.domain, obj.sha256, createReadStream(src), obj.size);
-          copied.push(obj.key);
-        } catch (error) {
-          missing.push({ key: obj.key, reason: reasonOf(error) });
-        }
-        continue;
+      let already = false;
+      try {
+        const s = await store.get(obj.key, obj.size);
+        s.destroy();
+        already = true;
+      } catch {
+        already = false;
       }
-
-      const dest = blobDirObjectPath(targetDir!, obj.key);
-      if ((await fileIntact(dest, obj.sha256, obj.size).catch(() => 'corrupt' as const)) === 'ok') {
+      if (already) {
         skipped.push(obj.key);
         continue;
       }
@@ -456,7 +524,7 @@ export async function restoreBackupBlobs(dumpFile: string, config: Pick<AppConfi
         continue;
       }
       try {
-        await writeStreamAtomicVerified(createReadStream(src), dest, join(targetDir!, BLOBS_TMP_DIR), obj.sha256, obj.size, 0o640);
+        await store.put(obj.domain, obj.sha256, createReadStream(src), obj.size);
         copied.push(obj.key);
       } catch (error) {
         missing.push({ key: obj.key, reason: reasonOf(error) });

@@ -11,7 +11,7 @@ import type { AppConfig } from '../config';
 import { createSql } from '../db';
 import { migrate } from '../migrate';
 import { buildBlobManifest, computeBlobManifestDigest, queryBlobManifestObjects, withBlobGcSharedLock, type BlobManifestFile } from '../modules/blobs';
-import { blobManifestFilePath, pruneBackupBlobs, syncBackupBlobs, verifyBackupBlobs, type MissingBlob } from './backup-blobs';
+import { blobManifestFilePath, pruneBackupBlobs, syncBackupBlobs, verifyBackupBlobs, withBackupDirLock, type MissingBlob } from './backup-blobs';
 import { consistencyChecks, type CheckLine } from './consistency';
 import { computeFingerprint, diffFingerprints, FINGERPRINT_ALGORITHM, isSupportedFingerprintAlgorithm, type Fingerprint, type FingerprintAlgorithm } from './fingerprint';
 
@@ -261,29 +261,34 @@ export async function createBackup(
 
         blobManifest = buildBlobManifest(file, now.toISOString(), blobObjects);
         blobBytes = blobManifest.objects.reduce((sum, o) => sum + o.size, 0);
-        const sync = await syncBackupBlobs(config, dir, blobManifest.objects);
-        backedUpKeys = [...sync.copied, ...sync.reused];
-
-        manifest.blobsManifest = `${file}.blobs.json`;
-        manifest.blobCount = blobManifest.objects.length;
-        manifest.blobBytes = blobBytes;
-        manifest.blobDigest = blobManifest.digest;
-
-        if (sync.missing.length > 0) {
-          manifest.verified = false;
-          manifest.missingBlobs = sync.missing;
-          manifest.verifyError = `库外对象缺失或校验失败（${sync.missing.length} 个）：${sync.missing.map((m) => `${m.key}（${m.reason}）`).join('、')}`;
-        } else {
-          manifest.verified = true;
-        }
       } catch (e) {
         manifest.verifyError = message(e);
       }
 
-      // 先写对象清单与说明再改名：看到 .dump 时三份文件都已写完（上传脚本按 .dump 判断备份完整）
-      if (blobManifest) await writeFile(blobManifestFilePath(target), `${JSON.stringify(blobManifest, null, 2)}\n`);
-      await writeFile(`${target}.json`, `${JSON.stringify(manifest, null, 2)}\n`);
-      await rename(partial, target);
+      // 持有备份目录锁串行化「对象复用/拷入 + 清单与 .dump 发布」与并发 pruneBackups，避免清理按旧清单误删刚复用的对象
+      await withBackupDirLock(dir, async () => {
+        if (blobManifest) {
+          const sync = await syncBackupBlobs(config, dir, blobManifest.objects);
+          backedUpKeys = [...sync.copied, ...sync.reused];
+
+          manifest.blobsManifest = `${file}.blobs.json`;
+          manifest.blobCount = blobManifest.objects.length;
+          manifest.blobBytes = blobBytes;
+          manifest.blobDigest = blobManifest.digest;
+
+          if (sync.missing.length > 0) {
+            manifest.verified = false;
+            manifest.missingBlobs = sync.missing;
+            manifest.verifyError = `库外对象缺失或校验失败（${sync.missing.length} 个）：${sync.missing.map((m) => `${m.key}（${m.reason}）`).join('、')}`;
+          } else {
+            manifest.verified = true;
+          }
+          // 先写对象清单与说明再改名：看到 .dump 时三份文件都已写完（上传脚本按 .dump 判断备份完整）
+          await writeFile(blobManifestFilePath(target), `${JSON.stringify(blobManifest, null, 2)}\n`);
+        }
+        await writeFile(`${target}.json`, `${JSON.stringify(manifest, null, 2)}\n`);
+        await rename(partial, target);
+      });
 
       if (blobManifest) {
         const [hasManifestTable] = await conn<{ ok: boolean }[]>`SELECT to_regclass('public.blob_manifests') IS NOT NULL AS ok`;
@@ -406,26 +411,29 @@ export async function pruneBackups(
   now: number,
   opts: { blobMinAgeMs?: number } = {},
 ): Promise<{ backups: string[]; blobs: string[] }> {
-  const entries = await listBackups(dir);
-  const doomed = planPrune(entries, now, policy);
-  const doomedSet = new Set(doomed);
-  for (const name of doomed) {
-    await rm(join(dir, name), { force: true });
-    await rm(join(dir, `${name}.json`), { force: true });
-    await rm(blobManifestFilePath(join(dir, name)), { force: true });
-  }
-  // 中途失败留下的半截文件，以及没有对应备份的说明或对象清单
-  const names = await readdir(dir).catch(() => [] as string[]);
-  for (const name of names) {
-    const orphanJson = name.endsWith('.dump.json') && !names.includes(name.slice(0, -'.json'.length));
-    const orphanBlobs = name.endsWith('.dump.blobs.json') && !names.includes(name.slice(0, -'.blobs.json'.length));
-    if ((name.endsWith('.partial') || orphanJson || orphanBlobs) && now - (await stat(join(dir, name))).mtimeMs > 86400_000) {
+  if (!(await exists(dir))) return { backups: [], blobs: [] };
+  return withBackupDirLock(dir, async () => {
+    const entries = await listBackups(dir);
+    const doomed = planPrune(entries, now, policy);
+    for (const name of doomed) {
       await rm(join(dir, name), { force: true });
+      await rm(join(dir, `${name}.json`), { force: true });
+      await rm(blobManifestFilePath(join(dir, name)), { force: true });
     }
-  }
-  const remaining = entries.filter((e) => !doomedSet.has(e.name)).map((e) => e.name);
-  const blobs = await pruneBackupBlobs(dir, remaining, now, { minAgeMs: opts.blobMinAgeMs });
-  return { backups: doomed, blobs };
+    // 中途失败留下的半截文件，以及没有对应备份的说明或对象清单
+    const names = await readdir(dir).catch(() => [] as string[]);
+    for (const name of names) {
+      const orphanJson = name.endsWith('.dump.json') && !names.includes(name.slice(0, -'.json'.length));
+      const orphanBlobs = name.endsWith('.dump.blobs.json') && !names.includes(name.slice(0, -'.blobs.json'.length));
+      if ((name.endsWith('.partial') || orphanJson || orphanBlobs) && now - (await stat(join(dir, name))).mtimeMs > 86400_000) {
+        await rm(join(dir, name), { force: true });
+      }
+    }
+    // 在目录锁内按当前现存 .dump 重新构造保留清单集合，确保不遗漏任何保留备份
+    const remaining = (await listBackups(dir)).map((e) => e.name);
+    const blobs = await pruneBackupBlobs(dir, remaining, now, { minAgeMs: opts.blobMinAgeMs });
+    return { backups: doomed, blobs };
+  });
 }
 
 /** 这一刻该不该做自动备份、记为哪一类（纯函数，便于测试） */

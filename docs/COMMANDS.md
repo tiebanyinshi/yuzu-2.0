@@ -42,8 +42,8 @@ node dist/server/cli.js blob-check [--verify]   # 附件存到库外（QM14）�
 node dist/server/cli.js blob-mode <off|read|write> --operator <店主账号>   # 换附件存到库外的开关（店主定了才换；换成 read、write 先核对专用卷）
 node dist/server/cli.js blob-backfill --domain training --operator <店主账号> [--limit N]   # 还在库里的培训内容回填到库外（开关要是 write；断点续传，搬完全量核对；docs/BLOB_OFFLOAD.md 第 4.6 节）
 node dist/server/cli.js blob-pull-back --domain training --operator <店主账号> [--limit N]   # 库外的培训内容搬回库里（切回 8.3.49 以前的版本前用；开关不能是 write；搬完逐个核对摘要）
-node dist/server/cli.js verify-blobs <备份文件.dump> [--allow-online]   # 核对备份旁的 .blobs.json 清单与对象完整性（QM14 S3，不连数据库；--allow-online 时允许线上 YUZU_BLOB_DIR 补齐）
-node dist/server/cli.js restore-blobs <备份文件.dump> [--check-db]   # 把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单 digest
+node dist/server/cli.js verify-blobs <备份文件.dump> [--allow-online] [--check-dest]   # 核对备份旁的 .blobs.json 清单与对象完整性（QM14 S3，不连数据库；--allow-online 允许线上 YUZU_BLOB_DIR 补齐；--check-dest 同时核对恢复目标专用卷 B9 防护）
+node dist/server/cli.js restore-blobs <备份文件.dump> [--check-db]   # 经 B9 专用卷防护校验后把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单 digest
 PGOPTIONS='-c default_transaction_read_only=on' psql "$DATABASE_URL" -f scripts/diagnose-booking-overlap.sql   # 前台自检报的技师预约重叠逐对列出出处（只读，迁移 740 起；docs/V8222_TECHNICIANS.md 第 11 节）
 ADMIN_URL=postgres://…:5432 scripts/verify-batch-overlap-upgrade.sh ../yuzu-v824   # 手工核对：v8.2.4 的真代码建一报多、本仓库升级（新建 yuzu_verify_824a/b/c；v8.2.4 工作区与用法见同一节）
 E2E_DEMO_SHOWCASE=1 E2E_BASE_URL=… npx playwright test e2e/demo-showcase.spec.ts --project=门店电脑   # demo-prepare 准备好的库上核对演示场景
