@@ -128,6 +128,7 @@ import { registerStoreRoutes } from './modules/stores';
 import { registerWecomRoutes } from './modules/wecom';
 import { registerAiRoutes } from './modules/ai';
 import { registerSettlementRoutes } from './modules/settlement';
+import { registerDailySensitiveRoutes } from './modules/daily-sensitive-notice';
 import { registerStaffRoutes } from './modules/staff';
 import { refreshDepartmentNames } from './lib/org-names';
 import { registerOaOrgRoutes } from './modules/oa/org';
@@ -424,6 +425,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerLedgerRoutes(app, deps);
   registerOrderRoutes(app, deps);
   registerSettlementRoutes(app, deps);
+  registerDailySensitiveRoutes(app, deps);
   registerStaffRoutes(app, deps);
   // OA 办公（docs/OA.md）：OA-01 组织架构与员工档案
   registerOaOrgRoutes(app, deps);

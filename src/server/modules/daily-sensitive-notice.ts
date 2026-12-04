@@ -6,14 +6,31 @@
 //   · 只给现在还是总裁、总经办、店主的人看：换了岗位、停用以后，以前收到的日报在通知列表与未读数里都不再出现（通知里有金额）。
 //   · 同一个营业日只发一次：通知挂在 ref（business_day，营业日写成 20261203 这样的数），发过（读没读都算）就不再发。
 //     先在事务外看一眼有没有发过、算好汇总，再在一个短事务里拿这一天的咨询锁、再看一次、写通知（几个进程同时跑也只发一份）。
+//   · 8.3.52（店主 2026-12-04「目前只有总经办及以上还有技术支持部能看」）：收的人、看的人加上技术支持部（tech.lead / tech.staff），
+//     口径在 @shared/daily-sensitive 的 canSeeDailySensitive；另给员工小程序两个只读接口（GET /api/oa/daily-sensitive、/days），守卫同一口径。
 //   · 开关在「可调的数值」（dailySensitiveNotice，默认开）；推企业微信群（8.3.33）改成默认关（群里有总经办以下的人）。
 //   · 没有收的人时什么都不发，下一分钟再看；应用停了一整天没发的不补。只读业务数据，不锁业务行。
 
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
+import {
+  canSeeDailySensitive,
+  DAILY_SENSITIVE_DAYS_LIMIT,
+  DAILY_SENSITIVE_FORBIDDEN,
+  DAILY_SENSITIVE_MAX_DAYS,
+  DAILY_SENSITIVE_POSITIONS,
+  maskPhonesInText,
+  type DailySensitiveDay,
+} from '@shared/daily-sensitive';
 import { sensitiveGroupText, sensitiveOpsOf, type SensitiveOpsReport } from '@shared/sensitive-ops';
 import { WECOM_DAILY_SENSITIVE_DELAY_MINUTES } from '@shared/wecom';
+import { guard } from '../auth/guard';
 import type { AppConfig } from '../config';
 import { readSnapshot, type Db, type Sql } from '../db';
+import type { Deps } from '../lib/context';
+import { badRequest, forbidden } from '../lib/errors';
+import { dateSchema, parse } from '../lib/validate';
 import { notify, registerNotificationVisibility } from './oa';
 import { loadSettings } from './settings';
 import { computeSettlement } from './settlement';
@@ -22,15 +39,17 @@ import { computeSettlement } from './settlement';
 const REF_TYPE = 'business_day';
 const refIdOf = (day: string) => Number(day.replaceAll('-', ''));
 
-/** 能收日报的人：在职、不是系统账号，岗位是总裁或总经办，或者是店主账号 */
-const qualifies = (db: Db, staffId: number) => db`EXISTS (SELECT 1 FROM staff q WHERE q.id = ${staffId} AND q.active AND NOT q.system AND (q.position IN ('president', 'gmo') OR q.role = 'owner'))`;
+const POSITIONS = [...DAILY_SENSITIVE_POSITIONS];
+/** 能收、能看日报的人：在职、不是系统账号，岗位是总裁、总经办、技术支持部，或者是店主账号（与 canSeeDailySensitive 同一口径） */
+const qualifies = (db: Db, staffId: number) =>
+  db`EXISTS (SELECT 1 FROM staff q WHERE q.id = ${staffId} AND q.active AND NOT q.system AND (q.position = ANY(${POSITIONS}::text[]) OR q.role = 'owner'))`;
 
 registerNotificationVisibility('daily_sensitive', (db, staffId) => qualifies(db, staffId));
 
 /** 收日报的人（按编号） */
 export async function dailySensitiveRecipients(db: Db): Promise<number[]> {
   const rows = await db<{ id: number }[]>`
-    SELECT id FROM staff WHERE active AND NOT system AND (position IN ('president', 'gmo') OR role = 'owner') ORDER BY id`;
+    SELECT id FROM staff WHERE active AND NOT system AND (position = ANY(${POSITIONS}::text[]) OR role = 'owner') ORDER BY id`;
   return rows.map((r) => Number(r.id));
 }
 
@@ -69,4 +88,61 @@ export async function runDailySensitiveNotice(deps: { sql: Sql; config: AppConfi
     return true;
   });
   return done ? { date: day, recipients: staffIds.length } : null;
+}
+
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+/** 小程序在手机上看：说明里手写的原因可能带手机号，打码 */
+const masked = (r: SensitiveOpsReport): SensitiveOpsReport => ({
+  ...r,
+  groups: r.groups.map((g) => ({ ...g, items: g.items.map((i) => ({ ...i, description: maskPhonesInText(i.description) })) })),
+});
+
+const DayQuery = z.object({ date: dateSchema().optional() });
+const DaysQuery = z.object({ before: dateSchema().optional(), limit: z.coerce.number().int().min(1).max(DAILY_SENSITIVE_DAYS_LIMIT).default(7) });
+
+/**
+ * 员工小程序的「敏感操作日报」页（8.3.52）：只读，与日结「敏感操作汇总」、日报通知同一份。
+ *   GET /api/oa/daily-sensitive?date=YYYY-MM-DD   那一个营业日的汇总（不带 date 是上一个营业日）
+ *   GET /api/oa/daily-sensitive/days?before=&limit=  before 之前（不含）最近几天每天的笔数与净额（不带 before 是今天）
+ * 只许今天以前、往前不超过 92 天；只有总裁、总经办、技术支持部与店主账号（在职、非系统账号）能查，其他人 403。
+ */
+export function registerDailySensitiveRoutes(app: FastifyInstance, deps: Pick<Deps, 'sql' | 'config'>) {
+  const { sql, config } = deps;
+  const today = async () => businessDateOf(new Date(), config.timezone, (await loadSettings(sql)).businessDayStartHour);
+  const check = async (actor: { id: number; role: string; position?: string | null }) => {
+    if (!canSeeDailySensitive(actor.role, actor.position)) throw forbidden(DAILY_SENSITIVE_FORBIDDEN);
+    const [row] = await sql<{ ok: boolean }[]>`SELECT ${qualifies(sql, actor.id)} AS ok`;
+    if (!row?.ok) throw forbidden(DAILY_SENSITIVE_FORBIDDEN);
+  };
+  const inRange = (day: string, now: string) => {
+    if (day >= now) throw badRequest('只能查今天以前的营业日');
+    if (day < addDays(now, -DAILY_SENSITIVE_MAX_DAYS)) throw badRequest(`只能查最近 ${DAILY_SENSITIVE_MAX_DAYS} 天`);
+  };
+  const reportOf = (day: string, now: string) => readSnapshot(sql, async (tx) => sensitiveOpsOf(day, (await computeSettlement(tx, day, now)).anomalies));
+
+  app.get('/api/oa/daily-sensitive', { preHandler: guard() }, async (req): Promise<SensitiveOpsReport> => {
+    await check(req.actor);
+    const { date } = parse(DayQuery, req.query);
+    const now = await today();
+    const day = date ?? addDays(now, -1);
+    inRange(day, now);
+    return masked(await reportOf(day, now));
+  });
+
+  app.get('/api/oa/daily-sensitive/days', { preHandler: guard() }, async (req): Promise<{ days: DailySensitiveDay[] }> => {
+    await check(req.actor);
+    const { before, limit } = parse(DaysQuery, req.query);
+    const now = await today();
+    const end = before && before < now ? before : now;
+    const oldest = addDays(now, -DAILY_SENSITIVE_MAX_DAYS);
+    const days: DailySensitiveDay[] = [];
+    for (let i = 1; i <= limit; i++) {
+      const day = addDays(end, -i);
+      if (day < oldest) break;
+      const r = await reportOf(day, now);
+      days.push({ date: day, count: r.count, amount: r.groups.reduce((n, g) => n + g.amount, 0) });
+    }
+    return { days };
+  });
 }
