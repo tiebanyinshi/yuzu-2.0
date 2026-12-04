@@ -1,11 +1,20 @@
 # 变更记录
 
-## v8.3.54 · 附件存到库外 S3（QM14）：备份对象清单、增量拷贝、恢复核对与异地副本增量上传
+## v8.3.56 · 附件存到库外 S3（QM14）：备份对象清单、增量拷贝、恢复核对与异地副本增量上传
 
 - **备份对象清单与增量拷贝（`docs/BLOB_OFFLOAD.md` 第 4.7、6 节）**：`createBackup` 在试恢复临时库（补跑迁移前）生成 `blob-manifest-v1` 对象清单（改掉原设计的活库 `pg_dump --snapshot` 长事务，避免撞上 2 分钟空闲事务超时），并在导出到对象拷完期间持有会话级共享咨询锁 `blob_gc`。库外对象按内容寻址增量拷入 `<BACKUP_PATH>/blobs/<key>`（已在且长度与 SHA-256 相符跳过，新拷经临时文件、fsync、改名、读回核对）；备份旁写 `<备份文件名>.blobs.json`，`.json` 说明追加清单摘要与计数，活库按保留期登记 `blob_manifests` 并回写 `blob_objects.backed_up_at`。对象缺失、损坏或专用卷未挂时保留备份文件但标 `verified: false` 并列出缺失项。无库外对象时清单为空、不建 `blobs/`、不要求配置专用卷，现网默认行为不变。
-- **清理策略与指纹算法兼容**：`pruneBackups` 删旧备份时一并删除 `.blobs.json`，且仅在所有保留清单均不再引用、没有活跃 `.partial`、保留清单全部完好时清理备份目标 `blobs/` 中的孤立对象。数据指纹默认升级为 `rows-md5-sorted-v2`（排除 `blob_manifests` 与 `blob_objects` 运维状态/时间列），同时保留 `rows-md5-sorted-v1` 分支继续核对旧备份。
-- **核验、恢复与异地副本**：`compose.yaml` 的 `app` 与 `backup` 服务透传 `YUZU_BLOB_DIR`（默认空不挂卷）。新增 `cli.js verify-blobs` 与 `restore-blobs`；`verify-backup.sh` 同步核对清单、备份目录 `blobs/` 及临时库重算摘要；`restore.sh` 与 `rollback.sh` 恢复前先核对清单（缺对象列出并拒绝动库，正式环境当面确认不可绕过），恢复数据库后把缺失对象原子拷进 `YUZU_BLOB_DIR` 并核对指纹与清单 `digest` 后才启动应用；无 `.blobs.json` 的旧备份照旧兼容。`offsite-copy.sh`（方案 a）支持按 `key` 增量加密上传 `blobs/<key>.age` 与 `.blobs.json.age`（无库外对象时不传任何对象）。
+- **并发目录锁、清理策略与指纹算法兼容**：备份目录通过原子目录锁 `<BACKUP_PATH>/.yuzu-backup-blobs.lock` 串行化 `createBackup` 发布/复用阶段与 `pruneBackups` 清理；`pruneBackups` 删旧备份时一并删除 `.blobs.json`，在锁内重新扫描现存 `.dump` 后仅清理所有保留清单均不再引用的孤立对象（活跃 `.partial` 或保留清单损坏时中止不误删）。数据指纹默认升级为 `rows-md5-sorted-v2`（排除 `blob_manifests` 与 `blob_objects` 运维状态/时间列），同时保留 `rows-md5-sorted-v1` 分支继续核对旧备份。
+- **核验、恢复（强制 B9 专用卷防护）与异地副本**：`compose.yaml` 的 `app` 与 `backup` 服务透传 `YUZU_BLOB_DIR`（默认空不挂卷）。新增 `cli.js verify-blobs [--allow-online] [--check-dest]` 与 `restore-blobs [--check-db]`；`verify-backup.sh` 同步核对清单、备份目录 `blobs/` 及临时库重算摘要；`restore.sh` 与 `rollback.sh` 恢复前先核对清单与目标专用卷 B9 防护（标记、独立挂载 `same_device`、剩余空间 `low_space`，缺对象或未挂卷拒绝动库，正式环境当面确认不可绕过），恢复数据库后经 `openLocalBlobStore` + `FsBlobStore.put` 把缺失对象原子拷进 `YUZU_BLOB_DIR` 并核对指纹与清单 `digest` 后才启动应用；无 `.blobs.json` 的旧备份照旧兼容。`offsite-copy.sh`（方案 a）支持按 `key` 增量加密上传 `blobs/<key>.age` 与 `.blobs.json.age`（先核对清单与本地对象 SHA-256，无库外对象时不传任何对象）。
 - 不加迁移。`docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md` 同步更新。
+
+## v8.3.55 · 大屏换到原地址、旧版删了（QM15）
+
+- **三块屏各占旧版一页的原地址（店主 2026-12-04 改 QM1「大屏不合并」）**：主导航「上钟播报」`/crm/announcer`、「上钟轮播」`/crm/tech-board`、「导览」`/crm/guide` 进的都是新版大屏，分别选中那一块屏；在页面里换屏（↑↓、Tab、点屏卡片、Alt+1–3）地址跟着换，不添浏览记录，页面不重新画、整页不淡入，播报终端与全屏投屏照旧。
+- **老地址**：`/crm/new/screens` 跳到这台电脑上次看的那块屏；大屏模式 `/guide/screen` 跳到 `/crm/guide`；只有导览权限的账号（导览屏那头）登录后直接进 `/crm/guide`。
+- **电视、导览屏那头**：开新版按 F10 全屏投屏（电视开 `/crm/tech-board`，导览屏开 `/crm/guide`）；后台「对客导览」卡片的「打开导览屏」到同一个地址。
+- **旧版删了**：旧版上钟播报、上钟轮播、对客导览与大屏模式的页面；导览图与图例留在 `guide/GuideMap.tsx`。这台电脑记住的播报终端、音量与静音、轮播翻页间隔照旧，不用重设。
+- **不补手动叫没派钟的技师**（门店不需要）：大屏照旧只重叫派了钟还没到的。
+- 到这一版新版全都在原地址，侧栏「新版」一栏不再出现。不加迁移、不改服务端；验收见 `docs/FRONTLINE_SCREENS.md` 第 7 节。
 
 ## v8.3.52 · 附件存到库外 S2（QM14）：培训内容写库外、回填、搬回库里，开关照旧默认关
 

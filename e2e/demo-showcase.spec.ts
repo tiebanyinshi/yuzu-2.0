@@ -73,12 +73,19 @@ test('演示场景：前台、客房与平面图、钟房、厨房、旧账都�
   });
 
   await test.step('对客导览：区域色块（派对区是动区）、设施图标，不显示房号', async () => {
+    // 8.3.55 起 /crm/guide 是新版大屏的「对客导览」那块屏（旧版删了，店主 2026-12-04 QM15）：F7 停住轮播，输 L2 换到二层
     await page.goto('/crm/guide');
+    const stage = page.getByTestId('screens-guide');
+    await expect(stage).toBeVisible();
+    await page.keyboard.press('F7');
+    await page.keyboard.type('L2', { delay: 90 });
+    await page.keyboard.press('Enter');
+    await expect(stage).toHaveAttribute('data-floor', 'L2');
     const l2 = page.getByTestId('guide-map-L2');
     await expect(l2.locator('[data-kind="active"]')).toHaveCount(1);
     for (const k of ['reception', 'entrance', 'elevator']) await expect(l2.getByTestId(`guide-marker-${k}`)).toHaveCount(1);
     await expect(page.getByTestId('guide-legend')).toContainText('样例派对区');
-    await expect(page.getByTestId('guide-page')).not.toContainText('X201');
+    await expect(stage).not.toContainText('X201');
   });
 
   await test.step('钟房：乙的钟服务中、丙的钟待上钟', async () => {
