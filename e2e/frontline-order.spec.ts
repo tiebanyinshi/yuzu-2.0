@@ -206,14 +206,8 @@ test.describe('前端线 · 点单（新版）', () => {
     await expect(page.getByTestId('dining-new-order')).toBeVisible();
     await expect(page.getByRole('link', { name: '点单（新版）' })).toHaveCount(0);
 
-    // 页头「新版」互跳：列的是另外两页（不含当前这一页），点了去新版收银台；收银台上的「点单」去原地址
-    const links = page.getByTestId('frontline-links');
-    await expect(links.getByTestId('frontline-link-order')).toHaveCount(0);
-    await expect(links.getByTestId('frontline-link-frontdesk')).toBeVisible();
-    await links.getByTestId('frontline-link-cashier').click();
-    await expect(page).toHaveURL(/\/crm\/cashier$/);
-    await expect(page.getByTestId('cashier-desk')).toBeVisible();
-    await expect(page.getByTestId('frontline-links').getByTestId('frontline-link-order')).toHaveAttribute('href', NEW_URL);
+    // 2026-12-04 收银需求 05：页头「新版 收银台 点单 ……」那一行去掉了，各页由侧栏原入口进
+    await expect(page.getByTestId('frontline-links')).toHaveCount(0);
 
     // 8.3.24 起旧版删了（QM10）：-old（书签、站内通知里还有）与原来的新地址都跳回原地址，查询参数照带
     for (const from of [`${NEW_URL}-old?x=1`, '/crm/new/order?x=1']) {

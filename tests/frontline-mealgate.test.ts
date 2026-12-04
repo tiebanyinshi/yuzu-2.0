@@ -106,7 +106,9 @@ describe('餐厅入口 · 这一位怎么收、能不能加进这一组', () => 
   it('含餐写第几餐折 0；照价写价钱和为什么', () => {
     expect(chargeText(preview({ used: 1 }))).toBe('含餐（含 2 餐，这是第 2 餐），折 0');
     expect(chargeText(preview({ kind: 'paid', used: 2 }))).toBe('照价 ¥299.00（含的 2 餐已用完）');
-    expect(chargeText(preview({ kind: 'paid', allowance: 0 }))).toBe('照价 ¥299.00（票里不含餐）');
+    // 2026-12-04 收银需求 11：票种没设含餐的写明票种、去哪设（「全日自助餐」升级时没填含几餐）
+    expect(chargeText(preview({ kind: 'paid', allowance: 0, ticketName: '全日自助餐' }))).toBe('照价 ¥299.00（票种「全日自助餐」没设含餐：后台「门票票种」里设 12 / 24 小时档含几餐）');
+    expect(chargeText(preview({ kind: 'paid', allowance: 0, ticketName: null }))).toBe('照价 ¥299.00（票里不含餐）');
   });
   it('照价合计只算照价的', () => {
     expect(

@@ -48,7 +48,6 @@ import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { AskPanel, useAsk } from './deskKit';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
-import { FrontlineLinks } from './FrontlineNav';
 import { ClockPendingTable, dispatchBooking, dispatchPending } from './ClockDeskPending';
 import { AnnouncerTip, ClockLogTable, ServingBoard, WaitingTable } from './ClockDeskBoard';
 import {
@@ -899,7 +898,7 @@ export function ClockDeskPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="clock-desk">
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：页签、筛选小块、技师表 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card" data-testid="clock-main">
           {/*
@@ -915,9 +914,6 @@ export function ClockDeskPage() {
                   {todayText(board)}
                 </span>
               )}
-              <span className="scroll-thin flex min-w-0 flex-1 basis-48 overflow-x-auto [&>span]:ml-auto [&>span]:flex-nowrap">
-                <FrontlineLinks current="clockroom" />
-              </span>
             </div>
             <div className="mt-1.5 flex min-w-0 items-center gap-2">
               <div role="tablist" aria-label="钟房的页签" className="scroll-thin flex min-w-0 flex-1 gap-1 overflow-x-auto" data-testid="clock-tabs">
@@ -1066,7 +1062,7 @@ export function ClockDeskPage() {
         </section>
 
         {/* 右：刚刚、详情、各队下一位、钟房记录 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[420px] lg:shrink-0" data-testid="clock-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(290px,34cqw,420px)] lg:shrink-0" data-testid="clock-side">
           {fresh && (
             <button type="button" onClick={() => fresh.techId && setSelId(fresh.techId)} className="rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-4 py-2.5 text-left" data-testid="clock-recent">
               <span className="text-[12px] font-semibold text-yuzu-deep">刚刚</span>

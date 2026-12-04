@@ -179,7 +179,7 @@ export function CashierDeskCommandBar({
                 : payStep
                   ? payStep.kind === 'scan'
                     ? '等待扫码：扫客人的付款码'
-                    : '收完照 POS 小票输交易参考号，回车'
+                    : '收完直接回车；要记参考号的照 POS 小票输（6–20 位）'
                   : payRemain <= 0
                     ? '已收齐，回车结清'
                     : payMethod.id === 'cash'
@@ -391,7 +391,7 @@ export function CashierDeskCheckout({
                 <Money cents={payStep.amount} className="text-[22px] leading-none font-bold" />
               </div>
               {payStep.kind === 'pos' ? (
-                <p className="mt-1.5 text-[12.5px] text-ink-2">在 POS 机上刷卡或扫码。收完照 POS 小票，在左边输入框输参考号（6–20 位）再按 Enter</p>
+                <p className="mt-1.5 text-[12.5px] text-ink-2">在 POS 机上刷卡或扫码。收完直接按 Enter；要记参考号的照 POS 小票在左边输入框输（6–20 位）再按 Enter</p>
               ) : scan.uncertain ? (
                 <p className="mt-1.5 text-[12.5px] font-semibold text-clay" data-testid="scan-uncertain">
                   这一笔{scan.uncertain.amountCents !== payStep.amount ? `（${formatYuan(scan.uncertain.amountCents)}）` : ''}
@@ -423,7 +423,7 @@ export function CashierDeskCheckout({
                   </>
                 ) : (
                   <>
-                    <Button variant="primary" className="min-w-0 flex-1" onClick={payGo} disabled={payStep.kind === 'scan' && scan.busy}>
+                    <Button variant="primary" className="min-w-0 flex-1" onClick={payGo} disabled={payStep.kind === 'scan' && scan.busy} data-pay-confirm>
                       {payStep.kind === 'pos' ? '记下交易号' : scan.tx ? '再查一次' : '确认付款码'} <Kbd>Enter</Kbd>
                     </Button>
                     <Button variant="secondary" onClick={payEsc} disabled={payStep.kind === 'scan' && scanWaiting}>
@@ -437,7 +437,8 @@ export function CashierDeskCheckout({
             <>
               <div className="mb-2 flex items-end justify-between gap-3">
                 <span className="text-[12.5px] text-ink-3">
-                  {payRemain <= 0 && pay.rows.length > 0 ? (change > 0 ? `已收齐 · 找零 ${formatYuan(change)}` : '已收齐') : '待收'} · <Kbd>↑</Kbd> <Kbd>↓</Kbd> 或 <Kbd>⌥</Kbd> 数字换方式
+                  {payRemain <= 0 && (pay.rows.length > 0 || due === 0) ? (change > 0 ? `已收齐 · 找零 ${formatYuan(change)}` : '已收齐') : '待收'} · <Kbd>↑</Kbd> <Kbd>↓</Kbd> 或 <Kbd>⌥</Kbd>{' '}
+                  数字换方式
                 </span>
                 <span data-testid="checkout-due">
                   <Money cents={payRemain} className="text-[26px] leading-none font-bold" />
@@ -490,7 +491,7 @@ export function CashierDeskCheckout({
               <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={payGo} disabled={op.busy} data-testid="pay-go">
                 {op.busy
                   ? '正在结账…'
-                  : payRemain <= 0 && pay.rows.length > 0
+                  : payRemain <= 0 && (pay.rows.length > 0 || due === 0)
                     ? `确认结账 ${due !== null ? formatYuan(due) : ''}`
                     : payMethod.id === 'cash' && payTyped !== null && payTyped > payRemain
                       ? `人民币现金 收 ${formatYuan(payTyped)} · 找零 ${formatYuan(payTyped - payRemain)}`

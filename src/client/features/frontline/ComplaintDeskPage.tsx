@@ -61,7 +61,6 @@ import {
 } from './complaintDeskModel';
 import { readComplaintPending, useComplaintPending, type ComplaintOutcome } from './complaintDeskPending';
 import { DetailBox, ElsewhereBox, RecentBox, type Recent } from './complaintDeskSide';
-import { FrontlineLinks } from './FrontlineNav';
 import { createDigitHold } from './roomDeskModel';
 
 /** 底部一排键（照 demo） */
@@ -818,9 +817,8 @@ export function ComplaintDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!access.see && ' · 只能登记'}
         </span>
-        <FrontlineLinks current="complaints" />
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：统计、筛选、台账 */}
         <section className="flex min-h-[320px] min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="complaints-main">
           <div className="shrink-0 space-y-1.5 border-b border-line px-4 py-2">
@@ -905,7 +903,7 @@ export function ComplaintDeskPage() {
         </section>
 
         {/* 右：刚刚、选中这一条、别的地方也能记 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[400px] lg:shrink-0 lg:overflow-y-auto" data-testid="complaints-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0 lg:overflow-y-auto" data-testid="complaints-side">
           <RecentBox
             list={recent}
             pending={pend.pending?.summary ?? null}

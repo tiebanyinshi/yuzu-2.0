@@ -28,7 +28,6 @@ import { Badge, Card, Kbd, Notice, SectionTitle, Skeleton } from '../../componen
 import { kitchenKey, menuKey, useDiningOutlets, useKitchenBoard } from '../dining/queries';
 import { OutletFilter } from '../dining/slots';
 import { AskPanel, useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import {
   effectText,
   findDishes,
@@ -352,7 +351,7 @@ export function SoldoutDeskPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="soldout-desk">
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：统计、说明、出品口筛选、菜品表 */}
         <section className="flex min-h-[320px] min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="soldout-main">
           <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2">
@@ -362,11 +361,6 @@ export function SoldoutDeskPage() {
             </span>
             <span className="text-[13px] text-ink-2" data-testid="soldout-stats">
               营业日 <b className="num text-ink">{board?.businessDate.slice(5) ?? '—'}</b> · 已沽清 <b className="num text-ink">{soldOut}</b> 道 · 限量 <b className="num text-ink">{limited}</b> 道
-            </span>
-            <span className="ml-auto flex flex-wrap items-center gap-3">
-              <span className="hidden sm:contents">
-                <FrontlineLinks current="soldout" />
-              </span>
             </span>
           </div>
           <div className="shrink-0 space-y-2 border-b border-line px-4 py-2">
@@ -443,7 +437,7 @@ export function SoldoutDeskPage() {
         </section>
 
         {/* 右：刚刚、选中这道、今天已沽清和限量的 */}
-        <aside ref={sideRef} className="flex min-h-0 w-full flex-col gap-3 lg:w-[400px] lg:shrink-0 lg:overflow-y-auto" data-testid="soldout-side">
+        <aside ref={sideRef} className="flex min-h-0 w-full flex-col gap-3 lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0 lg:overflow-y-auto" data-testid="soldout-side">
           <div className="rounded-[14px] border border-line bg-card px-4 py-3" data-testid="soldout-recent">
             <h2 className="mb-1 text-[13px] font-bold">刚刚</h2>
             {recent.length ? (

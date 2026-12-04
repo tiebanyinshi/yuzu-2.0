@@ -128,7 +128,8 @@ export interface GroupBookingDetail extends GroupBookingSummary {
 
 /** 选项：项目与分类（编辑套餐的「主手牌付哪些」用） */
 export interface GroupPackageOptions {
-  items: { id: number; name: string; category: string }[];
+  /** price：项目单价（分；2026-12-04 收银需求 04 按价位区分按摩等项目） */
+  items: { id: number; name: string; category: string; price: number }[];
   categories: string[];
   ticketTypes: { id: number; name: string }[];
 }
@@ -213,4 +214,60 @@ export interface TeamPendingItem {
   masterTagCode: string | null;
   /** 还在店（没离场）的第一张，点了打开它 */
   firstStayingVisitId: number | null;
+}
+
+/**
+ * 团队手牌的套餐与备注（2026-12-04 收银需求 10：团队手牌入场后，下单、买单的地方都看得到完整的团队套餐和备注）。
+ * GET /api/frontdesk/visits/:id/team；不是按团队预订发的牌为 null
+ */
+export interface VisitTeamCard {
+  bookingId: number;
+  bookingNo: string;
+  teamName: string;
+  leaderName: string;
+  leaderPhone: string;
+  packageName: string | null;
+  /** 套餐的说明（套餐里写的） */
+  packageNote: string;
+  /** 套餐每人参考价（分；只给报价参考，结账照单算） */
+  perPersonPriceCents: number | null;
+  ticketTypeName: string | null;
+  payMode: GroupPayMode;
+  /** 部分挂主时主手牌付哪些：门票、分类、单个项目；自付的单个项目 */
+  coverTicket: boolean;
+  coveredCategories: string[];
+  coveredItems: string[];
+  selfPayItems: string[];
+  /** 预订的特殊要求（备注） */
+  specialRequirements: string;
+  masterTagCode: string | null;
+  /** 这张就是主手牌 */
+  isMaster: boolean;
+}
+
+/** 一句话说清谁付什么（收银台、点单页的团队卡片用） */
+export function teamPayText(t: Pick<VisitTeamCard, 'payMode' | 'coverTicket' | 'coveredCategories' | 'coveredItems' | 'selfPayItems' | 'masterTagCode'>): string {
+  const master = t.masterTagCode ? `主手牌 ${t.masterTagCode}` : '主手牌';
+  if (t.payMode === 'all_master') return `全部挂${master}`;
+  const covered = [...(t.coverTicket ? ['门票'] : []), ...t.coveredCategories, ...t.coveredItems];
+  return `${covered.length ? `${covered.join('、')}挂${master}` : `没有挂${master}的`}；${t.selfPayItems.length ? `${t.selfPayItems.join('、')}与` : ''}其余自付`;
+}
+
+/**
+ * 按分类、单价分档（2026-12-04 收银需求 04：门店按摩分专业、普通几个档位，价格不一样，套餐要按价格区分并固定）：
+ * 同一分类里同一个单价的算一档，分类内按价格从低到高
+ */
+export function priceTiers<T extends { category: string; price: number }>(items: readonly T[]): { category: string; price: number; items: T[] }[] {
+  const tiers: { category: string; price: number; items: T[] }[] = [];
+  for (const i of [...items].sort((a, b) => a.category.localeCompare(b.category, 'zh') || a.price - b.price)) {
+    const last = tiers[tiers.length - 1];
+    if (last && last.category === i.category && last.price === i.price) last.items.push(i);
+    else tiers.push({ category: i.category, price: i.price, items: [i] });
+  }
+  return tiers;
+}
+
+/** 选了整个分类挂主、分类里却有几个价位的：按分类挂主会把贵的那一档也挂上（套餐金额会有误差），提醒改成按价位挑项目 */
+export function mixedPriceCategories(items: readonly { category: string; price: number }[], categories: readonly string[]): { category: string; prices: number[] }[] {
+  return categories.map((c) => ({ category: c, prices: [...new Set(items.filter((i) => i.category === c).map((i) => i.price))].sort((a, b) => a - b) })).filter((x) => x.prices.length > 1);
 }

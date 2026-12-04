@@ -167,22 +167,15 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expectFits(page);
   });
 
-  test('换到原地址：/crm/new/cashier 跳过来，侧栏「新版」一栏不再列；页头能跳去发卡台再跳回来；旧版删了，没有「旧版」按钮，-old 跳回原地址', async ({ page }) => {
+  test('换到原地址：/crm/new/cashier 跳过来，侧栏「新版」一栏不再列；页头没有新版互跳；旧版删了，没有「旧版」按钮，-old 跳回原地址', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto('/crm/new/cashier');
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('cashier-desk')).toBeVisible();
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-cashier')).toHaveCount(0);
 
-    // 页头「新版」互跳：列的是另外几页（不含当前这一页），点了去发卡台（也换到了原地址），再从那边跳回来
-    const links = page.getByTestId('frontline-links');
-    await expect(links.getByTestId('frontline-link-cashier')).toHaveCount(0);
-    await links.getByTestId('frontline-link-frontdesk').click();
-    await expect(page).toHaveURL(/\/crm\/frontdesk$/);
-    await expect(page.getByTestId('issue-desk')).toBeVisible();
-    await page.getByTestId('frontline-links').getByTestId('frontline-link-cashier').click();
-    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
-    await expect(page.getByTestId('cashier-desk')).toBeVisible();
+    // 2026-12-04 收银需求 05：页头「新版 收银台 点单 ……」那一行去掉了，各页由侧栏原入口进
+    await expect(page.getByTestId('frontline-links')).toHaveCount(0);
 
     // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
     await expect(page.getByTestId('cashier-old')).toHaveCount(0);
@@ -1311,7 +1304,7 @@ async function preparePayKeys(page: Page) {
     visitId = r.visits[0]!.id;
     await postJson(page, `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), customLines: [{ name: 'E2E 收款键开瓶费', amount: 10000 }], expectedTotal: 10000 });
   };
-  return { tag: tag!, ready, cleanup };
+  return { tag: tag!, ready, cleanup, visitId: () => visitId };
 }
 
 /** 结账区里选着的收款方式 */
@@ -1350,14 +1343,14 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await page.keyboard.press('Alt+Digit1');
       await expect(pickedPay(page)).toContainText('扫码支付');
       await page.keyboard.press('Alt+Digit5');
-      await expect(pickedPay(page)).toContainText('星POS');
+      await expect(pickedPay(page)).toContainText('POS机');
       await expect(page.getByTestId('pay-dock')).toBeVisible();
       await expect(page.getByTestId('pay-got')).toContainText('现金 ¥1.00');
       await expect(page).toHaveURL(new RegExp(NEW_URL));
       // 没有第 9 种：提示一句，不跳页
       await page.keyboard.press('Alt+Digit9');
       await expect(page.getByText('收款方式只有 7 种').first()).toBeVisible();
-      await expect(pickedPay(page)).toContainText('星POS');
+      await expect(pickedPay(page)).toContainText('POS机');
       // ⌥0、⌥N：不打开全部功能、不去通知页
       await page.keyboard.press('Alt+Digit0');
       await expect(page.getByText('正在收款：⌥0 先不打开全部功能').first()).toBeVisible();
@@ -1369,12 +1362,12 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
 
       // 等 POS 收款时 ⌥数字 不换方式
       await page.keyboard.press('Enter');
-      await expect(page.getByTestId('pay-wait')).toContainText('等待 星POS 收款');
+      await expect(page.getByTestId('pay-wait')).toContainText('等待 POS机 收款');
       await page.keyboard.press('Alt+Digit2');
-      await expect(page.getByText('正在等 星POS 收款，没有换方式').first()).toBeVisible();
+      await expect(page.getByText('正在等 POS机 收款，没有换方式').first()).toBeVisible();
       await expect(page.getByTestId('pay-wait')).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(pickedPay(page)).toContainText('星POS');
+      await expect(pickedPay(page)).toContainText('POS机');
 
       // 退出收款（没结账）：⌥0 照全局规矩打开「全部功能」
       await page.keyboard.press('Escape');
@@ -1383,6 +1376,172 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(page.getByTestId('command-palette')).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('command-palette')).toHaveCount(0);
+    } finally {
+      await prep.cleanup();
+    }
+  });
+
+  test('2026-12-04 收银需求 01：POS机收完不输参考号直接回车就记下、收齐结清；输了不对的参考号照旧拦', async ({ page }) => {
+    await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'mock', enabled: true } }));
+    await login(page, 'xiaozhou');
+    const prep = await preparePayKeys(page);
+    try {
+      await prep.ready();
+      await openDesk(page);
+      await openTag(page, prep.tag);
+      await page.keyboard.press('F12');
+      await expect(page.getByTestId('pay-dock')).toBeVisible();
+      // 改了名：POS机、第三方支付（原来叫星POS、建行支付）
+      const methods = page.getByTestId('pay-methods');
+      await expect(methods.locator('[data-pay="pos1"]')).toContainText('POS机');
+      await expect(methods.locator('[data-pay="pos2"]')).toContainText('第三方支付');
+      await expect(methods).not.toContainText('星POS');
+      await expect(methods).not.toContainText('建行');
+      // 点了「第三方支付」（焦点停在按钮上）→ 回车进等待 → 敲个不对的参考号回车：拦下
+      await methods.locator('[data-pay="pos2"]').click();
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pay-wait')).toContainText('等待 第三方支付 收款');
+      // 焦点在「改金额」上按回车：是改金额（退回选方式），不是记下这一笔（Codex 审查）
+      await page
+        .getByTestId('pay-wait')
+        .getByRole('button', { name: /改金额/ })
+        .focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pay-wait')).toHaveCount(0);
+      await expect(page.getByTestId('pay-got')).toHaveCount(0);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pay-wait')).toContainText('等待 第三方支付 收款');
+      await page.keyboard.type('12', { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('交易参考号要 6–20 位').first()).toBeVisible();
+      await expect(page.getByTestId('pay-wait')).toBeVisible();
+      // 清空，不输参考号直接回车：记下这一笔，收齐了直接结清
+      await page.keyboard.press('Backspace');
+      await page.keyboard.press('Backspace');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
+    } finally {
+      await prep.cleanup();
+    }
+  });
+
+  test('2026-12-04 收银需求 08：应收 ¥0（门票赠送、没有消费）F12 后回车直接结清，不加一笔 ¥0 的现金', async ({ page }) => {
+    await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'off', enabled: false } }));
+    await login(page, 'xiaozhou');
+    const prep = await preparePayKeys(page);
+    try {
+      await prep.ready();
+      // 把那一笔开瓶费作废、门票赠送：应收 ¥0
+      const visit = await getJson<{ id: number; lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${prep.visitId()}`);
+      for (const l of visit.lines.filter((x) => x.status === 'active')) await postJson(page, `/api/frontdesk/lines/${l.id}/void`, { reason: 'E2E：应收 ¥0' });
+      const pv = await getJson<{ totalAmount: number }>(page, `/api/frontdesk/checkout-preview?ids=${visit.id}`);
+      if (pv.totalAmount > 0)
+        await postJson(page, `/api/frontdesk/visits/${visit.id}/ticket-discount`, { clientKey: randomUUID(), expectedAmount: pv.totalAmount, finalAmount: 0, reason: 'E2E 应收零' });
+      await openDesk(page);
+      await openTag(page, prep.tag);
+      await page.keyboard.press('F12');
+      await expect(page.getByTestId('pay-dock')).toBeVisible();
+      await expect(page.getByTestId('pay-go')).toContainText('确认结账 ¥0.00');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
+      await expect(page.getByTestId('pay-row-cash')).toHaveCount(0);
+    } finally {
+      await prep.cleanup();
+    }
+  });
+
+  test('2026-12-04 收银需求 06：选挂账，挂账那一笔旁边能就地新建协议单位，建好自动选上', async ({ page }) => {
+    await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'mock', enabled: true } }));
+    await login(page, 'linlan');
+    const prep = await preparePayKeys(page);
+    try {
+      await prep.ready();
+      await openDesk(page);
+      await openTag(page, prep.tag);
+      await page.keyboard.press('F12');
+      await expect(page.getByTestId('pay-dock')).toBeVisible();
+      await page.keyboard.press('Alt+Digit7');
+      await expect(pickedPay(page)).toContainText('挂账');
+      await page.keyboard.press('Enter');
+      const row = page.getByTestId('on-account-row');
+      await expect(row).toBeVisible();
+      await row.getByTestId('on-account-new').click();
+      const code = `E${Date.now().toString().slice(-7)}`;
+      await page.getByTestId('ar-code').fill(code);
+      await page.getByTestId('ar-name').fill(`E2E 挂账单位 ${code}`);
+      await page.getByTestId('ar-account-save').click();
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      await expect(row.getByTestId('on-account-unit').locator('option:checked')).toContainText(code);
+      // 不结账：退出收款
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+    } finally {
+      await prep.cleanup();
+    }
+  });
+
+  test('2026-12-04 收银需求 07：同行两张手牌都勾了结，F8 预付当前消费按两张此刻应收的合计', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    const free = (await boardTags(page))
+      .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit)
+      .map((t) => t.code)
+      .sort();
+    const pair = free.slice(Math.floor(free.length / 3), Math.floor(free.length / 3) + 2);
+    expect(pair.length, '有两张空闲的男宾普通柜').toBe(2);
+    const r = await postJson<{ visits: { id: number }[] }>(page, '/api/frontdesk/checkins', {
+      clientKey: randomUUID(),
+      guests: pair.map((tagCode) => ({ tagCode, zone: 'male', guestLabel: 'E2E 预付两张' })),
+    });
+    const ids = r.visits.map((v) => v.id);
+    const closeShift = await tempShift(page, 'E2E：预付两张临时开的班');
+    try {
+      const dues = await Promise.all(ids.map((id) => getJson<{ currentDueCents: number }>(page, `/api/frontdesk/visits/${id}/prepay-quote`)));
+      const sum = dues.reduce((n, d) => n + d.currentDueCents, 0);
+      await openDesk(page);
+      await openTag(page, pair[0]!);
+      const ask = page.getByTestId('ask-panel');
+      await page.keyboard.press('F8');
+      await expect(ask).toContainText('这次结账 2 张手牌');
+      await expect(ask).toContainText(pair[1]!);
+      await expect(ask).toContainText(`此刻应收 ¥${(sum / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`);
+      await page.keyboard.press('Escape');
+      await expect(ask).toHaveCount(0);
+    } finally {
+      for (const id of ids) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：预付两张收尾' } });
+      await closeShift();
+    }
+  });
+
+  test('2026-12-04 收银需求 09：收款中账单变了（那一笔打了折，赠送同理）：提示应收变了、已收的留着，不会自动结账', async ({ page }) => {
+    await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'mock', enabled: true } }));
+    await login(page, 'xiaozhou');
+    const prep = await preparePayKeys(page);
+    try {
+      await prep.ready();
+      await openDesk(page);
+      await openTag(page, prep.tag);
+      await page.keyboard.press('F12');
+      await expect(page.getByTestId('pay-dock')).toBeVisible();
+      await page.keyboard.press('Alt+Digit2');
+      await page.keyboard.type('1', { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pay-got')).toContainText('现金 ¥1.00');
+      // 别处（或这台在单项操作里）给开瓶费打了九折：应收变了（赠送、恢复原价、退项都一样）
+      const visit = await getJson<{ lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${prep.visitId()}`);
+      const line = visit.lines.find((x) => x.status === 'active')!;
+      await postJson(page, `/api/frontdesk/lines/${line.id}/discount`, { clientKey: randomUUID(), rate: 90, reason: 'E2E 收款中打折' });
+      // 结账核对每 30 秒刷新一次：刷到以后退出收款
+      await expect(page.getByText(/应收变了：/).first()).toBeVisible({ timeout: 45_000 });
+      // 停在收款里、已收的那 ¥1 留着（扫码已扣、现金已收的不能清掉重收，Codex 审查），不会自动结账
+      await expect(page.getByTestId('pay-dock')).toBeVisible();
+      await expect(page.getByTestId('pay-got')).toContainText('现金 ¥1.00');
+      await page.waitForTimeout(1500);
+      await expect(page.getByTestId('checkout-done')).toHaveCount(0);
+      // 收银需求 15：右边预结小票上，打了折的那一行标「优惠」、原价划掉、写折后价
+      const row = page.getByTestId(`receipt-line-${line.id}`);
+      await expect(row.getByTestId('receipt-line-discount')).toHaveText('优惠');
+      await expect(row).toContainText('¥90.00');
+      await expect(row.locator('s')).toContainText('¥100.00');
     } finally {
       await prep.cleanup();
     }
