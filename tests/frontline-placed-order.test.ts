@@ -1,12 +1,13 @@
-// 下单以后认出「这一次」下的出品单（Codex 审查 e758adc）：只多一张就是它；多了几张按主菜的组成认；认不出不标、不报取餐号，
-// 不去改别的终端同时下的单。新版点单、吧台共用 src/client/features/frontline/placedOrder.ts。
+// 下单以后认出「这一次」下的出品单（Codex 审查 e758adc）：只多一张就是它；多了几张按主菜的组成认；认不出不报取餐号。
+// 8.3.46 起等叫 / 加急 / 打包随下单一起发（sentFlags），下单以后不再补标（不再调 /api/dining/items/flags）。
+// 新版点单、吧台共用 src/client/features/frontline/placedOrder.ts。
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiningReceipt, DiningReceiptOrder, PendingDish } from '../src/shared/dining';
 
 const { post } = vi.hoisted(() => ({ post: vi.fn<(url: string, body: unknown) => Promise<unknown>>() }));
 vi.mock('../src/client/lib/api', async (orig) => ({ ...(await orig<typeof import('../src/client/lib/api')>()), api: { post: (url: string, body: unknown) => post(url, body) } }));
 
-const { afterPlaced, flagTargets, orderNosOf, ownOrder } = await import('../src/client/features/frontline/placedOrder');
+const { afterPlaced, marksText, orderNosOf, ownOrder, sentFlags } = await import('../src/client/features/frontline/placedOrder');
 
 const order = (orderNo: string, billLineIds: number[], pickup: number | null = null): DiningReceiptOrder => ({
   seq: 1,
@@ -85,31 +86,36 @@ describe('认出这一次下的出品单', () => {
   });
 });
 
-describe('逐行对上标过的行', () => {
-  it('同一道菜、同样份数按先后对上；对不上的列出来', () => {
-    const plan = flagTargets(
-      [dish(41, 8, 7), dish(42, 9, 7, 2)],
-      [
-        { dishId: 7, quantity: 2, urgent: true },
-        { dishId: 7, quantity: 1, hold: true, takeaway: true },
-        { dishId: 5, quantity: 1, hold: true },
-      ],
-    );
-    expect(plan.ids).toEqual({ hold: [41], urgent: [42], takeaway: [41] });
-    expect(plan.lost.map((l) => l.dishId)).toEqual([5]);
+describe('标记随下单一起发', () => {
+  it('只带标了的；加料不带（服务端让它跟着主菜）', () => {
+    expect(sentFlags({ dishId: 7, quantity: 1, hold: true, urgent: false })).toEqual({ hold: true });
+    expect(sentFlags({ dishId: 7, quantity: 1 })).toEqual({});
+    expect(sentFlags({ dishId: 8, quantity: 1, addonOf: 'k1', takeaway: true })).toEqual({});
+  });
+  it('给店员看的一句按份数数，加料不算', () => {
+    expect(
+      marksText(
+        [
+          { dishId: 7, quantity: 2, urgent: true },
+          { dishId: 7, quantity: 1, hold: true, takeaway: true },
+          { dishId: 8, quantity: 1, addonOf: 'k1', hold: true },
+        ],
+        '杯',
+      ),
+    ).toBe('等叫 1 杯、加急 2 杯、打包 1 杯，下单时一起标上了');
+    expect(marksText([{ dishId: 7, quantity: 1 }], '道')).toBe('');
   });
 });
 
-describe('下单以后：补标记、报这一单', () => {
+describe('下单以后：报这一单', () => {
   beforeEach(() => post.mockReset());
-  const base = { pending: async () => [dish(51, 10, 7)], nameOf: () => '拿铁', unit: '杯', fix: '请在制作屏上补标', check: '请在制作屏上核对' };
+  const base = { pending: async () => [dish(51, 10, 7)], unit: '杯', check: '请在制作屏上核对' };
 
-  it('认出来：只标这一单的那一杯，交回这一单（取餐号）', async () => {
-    post.mockResolvedValue({});
+  it('认出来：交回这一单（取餐号），说一句标了什么；不再补标', async () => {
     const r = await afterPlaced({ ...base, before, receipt: async () => receipt([OLD, order('K2', [10], 21)]), sent: [{ dishId: 7, quantity: 1, hold: true }] });
-    expect(post).toHaveBeenCalledWith('/api/dining/items/flags', { ids: [51], hold: true });
+    expect(post).not.toHaveBeenCalled();
     expect(r.order?.pickup?.no).toBe(21);
-    expect(r.marks).toBe('等叫 1 杯已标上');
+    expect(r.marks).toBe('等叫 1 杯，下单时一起标上了');
   });
 
   it('认不出：不标、不报取餐号，请店员核对', async () => {
@@ -123,6 +129,7 @@ describe('下单以后：补标记、报这一单', () => {
     expect(post).not.toHaveBeenCalled();
     expect(r.order).toBeNull();
     expect(r.marks).toContain('分不出哪一单是这一次的');
+    expect(r.marks).toContain('等叫 1 杯，下单时一起标上了');
   });
 
   it('认不出也没有标记：照样说一句，取餐号请店员核对（不悄悄不报）', async () => {
@@ -143,10 +150,10 @@ describe('下单以后：补标记、报这一单', () => {
     expect(r.marks).not.toContain('别的单');
   });
 
-  it('下单前没取到点菜单：取餐号照报最后一单（一台终端就是这一单），有标记的不标、说清楚', async () => {
+  it('下单前没取到点菜单：取餐号照报最后一单（一台终端就是这一单），标记随下单已经标上', async () => {
     const r = await afterPlaced({ ...base, before: null, receipt: async () => receipt([OLD, order('K2', [10], 31)]), sent: [{ dishId: 7, quantity: 1, urgent: true }] });
     expect(r.order?.pickup?.no).toBe(31);
-    expect(r.marks).toContain('下单前没取到点菜单');
+    expect(r.marks).toBe('加急 1 杯，下单时一起标上了');
     const quiet = await afterPlaced({ ...base, before: null, receipt: async () => receipt([OLD, order('K2', [10], 31)]), sent: [{ dishId: 7, quantity: 1 }] });
     expect(quiet.marks).toBe('');
     expect(quiet.order?.orderNo).toBe('K2');

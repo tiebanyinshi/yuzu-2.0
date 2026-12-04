@@ -2,7 +2,7 @@
  * 前端线第三波第 1 组 · 新沽清（docs/FRONTLINE_SOLDOUT.md）的纯逻辑：输入框里敲的字怎么认、表里的先后、份数的叫法、
  * 全店恢复那一句怎么写、这台机器记住的出品口。页面在 SoldoutDeskPage.tsx。
  */
-import { slotKey, slotLabel, type DiningOutlet, type DiningOutletDef, type MenuDish } from '@shared/dining';
+import { slotKey, slotLabel, type DiningOutlet, type DiningOutletDef, type DishLimitChange, type MenuDish } from '@shared/dining';
 import { toHalfWidth } from '@shared/halfwidth';
 import { matchesQuery, normalizeQuery, pinyinInitials } from '@shared/pinyin-initials';
 
@@ -62,6 +62,18 @@ export const effectText = (r: number | null) => (r === null ? '点单页照常�
 
 /** 出品口 · 小类（果吧不分小类）：就是 @shared/dining 的 slotLabel */
 export const slotText = (d: MenuDish) => slotLabel(d);
+
+/**
+ * 「选中这道」的最后一次（8.3.46 沽1，看板带 limitChange）：「10:12 店员 某某 改成剩 2 份」「11:05 店长 某某 全部恢复（改回不限量）」；
+ * 今天没改过的写「今天没改过」；升级前的服务端不带（undefined），写 null 让页面照旧提示
+ */
+export function lastChangeText(c: DishLimitChange | null | undefined, timeOf: (iso: string) => string): string | null {
+  if (c === undefined) return null;
+  if (c === null) return '今天没改过';
+  const who = c.staffName ?? '（账号已删）';
+  const what = c.restoreAll ? '全部恢复（改回不限量）' : c.remaining === null ? '改回不限量' : c.remaining === 0 ? '改成已沽清' : `改成剩 ${c.remaining} 份`;
+  return `${timeOf(c.at)} ${who} ${what}`;
+}
 
 export type SlotGroup = { key: string; label: string; list: MenuDish[] };
 /**

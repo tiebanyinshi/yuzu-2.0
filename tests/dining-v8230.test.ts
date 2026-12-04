@@ -67,6 +67,23 @@ describe('等叫、起菜、加急、打包', () => {
     expect(again.body.error.code).toBe('DISH_STARTED');
   });
 
+  it('桌台下单时一起标（8.3.46）：出品单上就有，不用补标', async () => {
+    const r = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${session}/orders`, {
+      clientKey: randomUUID(),
+      lines: [
+        { itemId: dish, quantity: 1, hold: true, takeaway: true },
+        { itemId: dish, quantity: 1, urgent: true },
+      ],
+      expectedTotal: 3800 * 2,
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const [a, b] = (await pending()).slice(-2);
+    expect(a).toMatchObject({ hold: true, urgent: false, takeaway: true });
+    expect(b).toMatchObject({ hold: false, urgent: true, takeaway: false });
+    expect((await kitchen(a!.id, 'start')).body.error.code).toBe('DISH_HELD');
+    expect((await flags([a!.id], { hold: false })).status).toBe(200);
+  });
+
   it('整单等叫、加急、打包；空的标记拒绝；没有点单权限的不能标', async () => {
     const a = await order(1);
     const b = await order(2);
@@ -176,6 +193,25 @@ describe('待催与沽清一键恢复', () => {
     expect(r.body.restored).toBe(1);
     expect(r.body.board.dishes.find((d: { id: number }) => d.id === dish).remaining).toBeNull();
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/kitchen/limits/restore-all', {})).body.restored).toBe(0);
+  });
+
+  it('每道菜带今天最后一次改沽清：谁、几点、改成多少；一键恢复清掉的算一键恢复（8.3.46 沽1）', async () => {
+    const dishOf = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/kitchen')).body.dishes.find((d: { id: number }) => d.id === dish);
+    expect((await api(ctx.app, ctx.clerk, 'PUT', `/api/kitchen/limits/${dish}`, { remaining: 2 })).status).toBe(200);
+    const set = (await dishOf()).limitChange;
+    expect(set).toMatchObject({ staffName: '测试店员', remaining: 2, restoreAll: false });
+    expect(Math.abs(Date.parse(set.at) - Date.now())).toBeLessThan(60_000);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/kitchen/limits/restore-all', {})).body.restored).toBe(1);
+    const owner = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body.staff.displayName;
+    expect((await dishOf()).limitChange).toMatchObject({ staffName: owner, remaining: null, restoreAll: true });
+    // 改回不限量（取消）以后再一键恢复：这一道没被清（本来就不限量），还是那一次取消
+    expect((await api(ctx.app, ctx.clerk, 'PUT', `/api/kitchen/limits/${dish}`, { remaining: 0 })).status).toBe(200);
+    expect((await api(ctx.app, ctx.clerk, 'PUT', `/api/kitchen/limits/${dish}`, { remaining: null })).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/kitchen/limits/restore-all', {})).body.restored).toBe(0);
+    expect((await dishOf()).limitChange).toMatchObject({ staffName: '测试店员', remaining: null, restoreAll: false });
+    // 点单页的菜单不带
+    const menu = (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/menu')).body;
+    expect(menu.dishes.find((d: { id: number }) => d.id === dish)).not.toHaveProperty('limitChange');
   });
 });
 

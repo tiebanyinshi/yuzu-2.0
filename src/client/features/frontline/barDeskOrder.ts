@@ -26,7 +26,7 @@ import { methodOptionsOf, swappableOf, tierPriceOf } from '../dining/DishOptions
 import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, withCups, type BarOutlet } from './barDeskModel';
-import { afterPlaced, orderNosOf } from './placedOrder';
+import { afterPlaced, orderNosOf, sentFlags } from './placedOrder';
 import type { useAsk } from './deskKit';
 import { useSubmitLatch } from './submitLatch';
 
@@ -414,6 +414,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       ...(l.tier ? { tier: l.tier } : {}),
       ...(l.methods?.length ? { methods: l.methods } : {}),
       ...(l.addonOf ? { addonOf: sent.findIndex((x) => x.key === l.addonOf) } : {}),
+      ...sentFlags(l),
       ...(l.note ? { note: l.note } : {}),
     }));
     // 下单前记下已有的出品单号：下单后认出这一次的那一张（补标记、报取餐号），不认别的终端同时下的（placedOrder.ts）
@@ -447,9 +448,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       receipt: () => receiptOf(t),
       pending: () => pendingOf(t),
       sent,
-      nameOf: (id) => dishOf(id)?.name ?? '一杯',
       unit: '杯',
-      fix: '请在制作屏上核对',
       check: '请在制作屏上核对',
     });
     await after(t, placed.marks, placed.order);

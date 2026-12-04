@@ -16,7 +16,7 @@
  *   下单 60 秒内的写「新单」、整行浅亮；传菜口 F6 上菜（照旧版「待上菜」的「上菜」：整道上，只有点单权限的也能上，服务端本来就让）；
  *   窄屏（商米 V3 360×800）选中那一格下面就有上菜的按钮；只出水吧、果吧饮品的档口在页签下面写「去吧台」，这台屏记着看它的也提示去吧台。
  * 认刷卡（docs/FRONTLINE.md 第 6 节，共用部件 deskCard.ts）：档口里、传菜口敲手牌号筛的地方滴卡 = 敲了这个牌号；同一张再滴「本次已刷」。
- * 只有「厨房出品」的岗位（出品部厨师）查不了芯片号，滴卡提示暂未开放（kitchenDeskCard.ts，接口清单第 12 项）。
+ * 按芯片号查手牌用点单页的 orderCardLookup：8.3.46 起只有「厨房出品」的岗位（出品部厨师）也能查（接口清单第 12 项）。
  *
  * 接口都是旧版在用的，服务端一行没动：GET /api/kitchen（5 秒刷新）、POST /api/kitchen/items/:id/(start|done|serve|undo)、
  * POST /api/kitchen/parts/:id/(start|done|undo)（套餐在别的档口出的一样）、PUT /api/kitchen/limits/:id（沽清）、
@@ -35,13 +35,13 @@ import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { kitchenKey, menuKey, tablesKey, useKitchenBoard, useServerNow } from '../dining/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
+import { orderCardLookup } from './orderDeskCard';
 import { AskPanel, useAsk, type AskOpt } from './deskKit';
 import { FrontlineLinks } from './FrontlineNav';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import {
   barStations,
-  CANCELLED_KEEP_MINUTES,
   cellMatches,
   cookReached,
   currentOf,
@@ -49,6 +49,7 @@ import {
   deskStations,
   deskTabs,
   everyRows,
+  goneList,
   isBarItem,
   loadScreen,
   loadTab,
@@ -82,6 +83,7 @@ import {
   type Screen,
   type StationSummary,
   type UndoStep,
+  type Gone,
 } from './kitchenDeskModel';
 import {
   ActButtons,
@@ -100,7 +102,6 @@ import {
   type Recent,
 } from './kitchenDeskSide';
 import { CfgTable, PassGrid, StationTable, SummaryTable } from './kitchenDeskViews';
-import { kitchenCardLookup, kitchenCardMessage } from './kitchenDeskCard';
 import { createDigitHold } from './roomDeskModel';
 
 const NEED_KITCHEN = '开始做、做好、撤回、沽清要「厨房出品」权限';
@@ -132,9 +133,9 @@ export function KitchenDeskPage() {
   const busyRef = useRef(false);
   /** F7 撤回：这一页做过的开始做、做好（每个档口的屏各撤各的，最近 30 步，刷新就没了） */
   const undo = useRef<UndoStep[]>([]);
-  /** 刚退的（别做了）：这一页开着时看到从待做、在做变成已退的，留 10 分钟 */
+  /** 刚退的（别做了）：看板带退菜时间（8.3.46），这一页开着时看到从待做、在做变成已退的也记下（goneList） */
   const openIds = useRef<Set<number> | null>(null);
-  const [gone, setGone] = useState<{ k: KitchenItem; at: number }[]>([]);
+  const [gone, setGone] = useState<Gone[]>([]);
 
   const stations = useMemo(() => (board ? deskStations(board) : []), [board]);
   const toBar = useMemo(() => (board ? barStations(board) : []), [board]);
@@ -184,11 +185,12 @@ export function KitchenDeskPage() {
     const prev = openIds.current;
     if (prev) {
       const fresh = board.items.filter((k) => k.status === 'cancelled' && prev.has(k.id) && !isBarItem(k));
-      if (fresh.length) setGone((g) => [...fresh.map((k) => ({ k, at: Date.now() })), ...g.filter((x) => !fresh.some((f) => f.id === x.k.id))].slice(0, 30));
+      if (fresh.length)
+        setGone((g) => [...fresh.map((k) => ({ k, at: k.cancelledAt ? new Date(k.cancelledAt).getTime() : Date.now() })), ...g.filter((x) => !fresh.some((f) => f.id === x.k.id))].slice(0, 30));
     }
     openIds.current = new Set(board.items.filter((k) => k.status === 'queued' || k.status === 'cooking').map((k) => k.id));
   }, [board]);
-  const goneHere = gone.filter((g) => (every || g.k.stationId === station?.id) && Date.now() - g.at < CANCELLED_KEEP_MINUTES * 60_000);
+  const goneHere = goneList(gone, board?.items ?? [], Date.now()).filter((g) => every || g.k.stationId === station?.id);
 
   const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
   const say = (r: Omit<Recent, 'id' | 'at'>) => setRecent((list) => [{ ...r, id: Date.now() + Math.random(), at: Date.now() }, ...list].slice(0, 6));
@@ -575,8 +577,7 @@ export function KitchenDeskPage() {
     digitHold.cancel();
   }, [kit.ask, digitHold]);
 
-  const onReader = (raw: CardMessage) => {
-    const m = kitchenCardMessage(raw);
+  const onReader = (m: CardMessage) => {
     toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
   };
   // 档口里、传菜口「敲手牌号筛」的地方：滴卡 = 敲了这个牌号（筛出这张手牌的菜 / 那一格）；同一张再滴「本次已刷」；
@@ -584,7 +585,7 @@ export function KitchenDeskPage() {
   useDeskCardSwipe<{ text: string; askText: string }>({
     active: canSee && !!board,
     paused: kit.ask ? `正在「${kit.ask.title}」，刷卡没有读；先回车或 Esc 结束这一步` : null,
-    lookup: kitchenCardLookup(can),
+    lookup: orderCardLookup(can),
     opKey: `${screen}:${tab}`,
     isDuplicate: (c) => normTag(text) === c,
     snapshot: () => ({ text, askText: kit.text }),

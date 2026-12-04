@@ -61,8 +61,9 @@ import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { DeliverRoomField, findGuestByRoom, findGuestByTag, prepareDiningOrder } from './dining-order-v8115';
 import { comboPartsOf, withDishOptions } from './dish-options';
-import type { ComboPartPlan } from './dish-lines';
+import type { ComboPartPlan, KitchenFlags } from './dish-lines';
 import { pendingAddonsColumn } from './dish-addon-void';
+import { dishLimitChanges } from './dining-limit-log';
 import { MEAL_PERIOD_KEYS } from '@shared/dining-meals';
 
 export async function loadDiningRules(db: Db): Promise<DiningRules> {
@@ -165,6 +166,8 @@ export interface KitchenLine {
    * 不带的照 8.1.15 只在出品单上记下含哪几样
    */
   parts?: (ComboPartPlan & { limitTaken: boolean })[];
+  /** 8.3.46：下单时标的等叫、加急、打包（不带为都没标）；补录、补单的菜一建就是已上菜，等叫不记（库里只许待做的等叫） */
+  flags?: KitchenFlags;
 }
 
 /**
@@ -207,11 +210,13 @@ export async function createKitchenItems(
         : (combos.get(l.itemId) ?? []);
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO kitchen_items (order_no, bill_line_id, visit_id, table_session_id, item_id, station_id, quantity, note, status, business_date,
-                                 limit_taken, created_by, created_at, done_by, done_at, served_by, served_at, deliver_to, parts, order_note, deliver_room)
+                                 limit_taken, created_by, created_at, done_by, done_at, served_by, served_at, deliver_to, parts, order_note, deliver_room,
+                                 hold, urgent, takeaway)
       VALUES (${orderNo}, ${l.billLineId}, ${args.visitId}, ${args.tableSessionId ?? null}, ${l.itemId}, ${l.stationId}, ${l.quantity}, ${l.note},
               ${args.backfill ? 'served' : 'queued'}, ${args.date}, ${l.limitTaken}, ${args.actor.id}, ${args.at},
               ${done ? args.actor.id : null}, ${done}, ${done ? args.actor.id : null}, ${done}, ${deliverTo},
-              ${tx.json(snapshot as never)}, ${args.orderNote ?? ''}, ${args.deliverRoom ?? ''})
+              ${tx.json(snapshot as never)}, ${args.orderNote ?? ''}, ${args.deliverRoom ?? ''},
+              ${!args.backfill && !!l.flags?.hold}, ${!!l.flags?.urgent}, ${!!l.flags?.takeaway})
       RETURNING id`;
     made.push(Number(row!.id));
     // 套餐按子项出品（8.1.17 BW7）：每一样一行子项单；档口与套餐的不一样的在那个档口单独出（split），一样的跟着套餐那一张
@@ -365,13 +370,13 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
   });
 }
 
-// 手牌客人的菜显示牌号；桌台的菜（第二步）显示桌号
+// 手牌客人的菜显示牌号；桌台的菜（第二步）显示桌号。8.3.46：带取餐号（单号在 pickup_tickets 里唯一，一单最多一行，不会多出行）与退菜时间
 const ITEM_COLUMNS = (db: Db) => db`
   k.id, k.bill_line_id, k.order_no, k.visit_id, h.code AS tag_code, v.zone, k.table_session_id, dt.name AS table_name,
   coalesce(m.name, nullif(v.guest_label, ''), tm.name, nullif(ts.guest_label, ''), '散客') AS guest, k.item_id, bl.name,
   k.quantity, k.note, k.deliver_to, k.parts, k.status, k.station_id, s.name AS station_name, k.rush_count, k.created_at, k.started_at, k.done_at, k.served_at,
   p.display_name AS posted_by_name, coalesce(v.status, ts.status) <> 'open' AS visit_closed, k.order_note, k.deliver_room,
-  k.hold, k.urgent, k.takeaway, k.served_qty,
+  k.hold, k.urgent, k.takeaway, k.served_qty, k.cancelled_at, pt.pickup_no,
   si.dining_outlet AS item_outlet, si.dining_group AS item_group, si.category AS item_category, iss.name AS item_station`;
 const ITEM_FROM = (db: Db) => db`
   kitchen_items k JOIN kitchen_stations s ON s.id = k.station_id
@@ -380,6 +385,7 @@ const ITEM_FROM = (db: Db) => db`
   LEFT JOIN visits v ON v.id = k.visit_id LEFT JOIN hand_tags h ON h.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id
   LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id
   LEFT JOIN members tm ON tm.id = ts.member_id
+  LEFT JOIN pickup_tickets pt ON pt.order_no = k.order_no
   JOIN staff p ON p.id = k.created_by`;
 
 /** 出品单查出来的菜品信息（点单分类没设的按分类、档口推断，见 diningSlotOf） */
@@ -406,7 +412,7 @@ export async function kitchenBoard(db: Db, deps: Deps): Promise<KitchenBoard> {
   const now = new Date();
   const today = await businessDate(db as Tx, deps, now);
   const rules = await loadDiningRules(db);
-  const [stations, dishes] = await Promise.all([stationsWithCount(db), kitchenDishes(db, today, { at: now, timeZone: deps.config.timezone })]);
+  const [stations, dishes, changes] = await Promise.all([stationsWithCount(db), kitchenDishes(db, today, { at: now, timeZone: deps.config.timezone }), dishLimitChanges(db, today)]);
   // 今天还在做的、出了餐还没上的，以及最近上过 / 退过的 30 道（核对用）
   const outlets = diningOutletsOf(rules);
   const open = withOutlet(
@@ -454,7 +460,7 @@ export async function kitchenBoard(db: Db, deps: Deps): Promise<KitchenBoard> {
     rules,
     stations,
     items: items.map(withTickets),
-    dishes,
+    dishes: dishes.map((d) => ({ ...d, limitChange: changes.get(d.id) ?? null })),
     today: t!,
     parts: parts.filter((p) => p.status === 'queued' || p.status === 'cooking' || (p.status === 'done' && openMain.has(p.kitchenItemId))),
   };

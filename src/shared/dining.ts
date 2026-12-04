@@ -285,6 +285,10 @@ export interface KitchenItem {
   /** 整单备注、送达房号（8.1.15 块 B3；没有的为空） */
   orderNote: string;
   deliverRoom: string;
+  /** 8.3.46（吧台接口清单第 1 项）：这一单的取餐号（有水吧饮品的手牌客人的单才有；桌台的、果吧的、老的为空），一单的几杯同一个号 */
+  pickupNo?: number | null;
+  /** 8.3.46（后厨接口清单第 11 项）：退菜时间（没退的为空）；屏上「刚退的（别做了）」按它留 10 分钟 */
+  cancelledAt?: string | null;
   /** 套餐在别的档口做的子项单（8.1.17 BW7）：主档口看得到各自做到哪了；不是套餐、老的出品单没有 */
   partTickets?: KitchenPartTicket[];
 }
@@ -378,6 +382,17 @@ export interface MenuDish {
    */
   saleWindows?: DishWindow[];
   offSale?: boolean;
+  /** 8.3.46（沽清接口清单第 1 项）：今天最后一次改沽清（谁、几点、改成多少）；只有厨房看板（GET /api/kitchen）带，今天没改过的为 null */
+  limitChange?: DishLimitChange | null;
+}
+
+/** 今天最后一次改这道菜的沽清（审计 dish_limit_set）：remaining 为 null 是改回不限量（restoreAll 为真是一键恢复清掉的），0 是沽清 */
+export interface DishLimitChange {
+  at: string;
+  /** 谁改的（账号显示名；账号删了的为空） */
+  staffName: string | null;
+  remaining: number | null;
+  restoreAll: boolean;
 }
 
 export interface DiningMenu {
@@ -698,6 +713,10 @@ export interface DiningReceiptOrder {
   /** 整单备注、送达房号（8.1.15 块 B3；没有的为空） */
   orderNote: string;
   deliverRoom: string;
+  /** 8.3.46（吧台接口清单第 1 项）：这一单的取餐号（有水吧饮品的手牌客人的单才有；桌台的、果吧的、老的为空），一单的几杯同一个号 */
+  pickupNo?: number | null;
+  /** 8.3.46（后厨接口清单第 11 项）：退菜时间（没退的为空）；屏上「刚退的（别做了）」按它留 10 分钟 */
+  cancelledAt?: string | null;
   /** 水吧取餐号（8.2.19）：这一单有水吧饮品的才有；token 是小票二维码里查进度的编号 */
   pickup?: { no: number; token: string } | null;
 }

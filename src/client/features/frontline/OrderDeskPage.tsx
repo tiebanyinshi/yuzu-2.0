@@ -57,7 +57,7 @@ import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/
 import { methodOptionsOf, needsOptions, swappableOf, tierPriceOf } from '../dining/DishOptionsDialog';
 import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
-import { afterPlaced, orderNosOf } from './placedOrder';
+import { afterPlaced, orderNosOf, sentFlags } from './placedOrder';
 import { useSubmitLatch } from './submitLatch';
 import { FLAG_LABELS, FLAGS, forgetKeptCart, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
 import { OrderSheet, sheetRowsOf, STATE_LABELS, type Sheet } from './orderDeskSheet';
@@ -727,6 +727,7 @@ export function OrderDeskPage() {
       ...(l.tier ? { tier: l.tier } : {}),
       ...(l.methods?.length ? { methods: l.methods } : {}),
       ...(l.addonOf ? { addonOf: sent.findIndex((x) => x.key === l.addonOf) } : {}),
+      ...sentFlags(l),
       ...(l.swaps?.length ? { swaps: l.swaps } : {}),
       ...(l.note ? { note: l.note } : {}),
       ...(l.customPrice ? { customPrice: l.customPrice } : {}),
@@ -762,9 +763,7 @@ export function OrderDeskPage() {
       receipt: () => receiptOf(t),
       pending: () => pendingOf(t),
       sent,
-      nameOf: (id) => dishOf(id)?.name ?? '一道菜',
       unit: '道',
-      fix: '请按 F8 到点菜单里补标',
       check: '（有的话）请按 F8 看点菜单',
     });
     await after(t, cart.length, total, placed.marks, placed.order);
