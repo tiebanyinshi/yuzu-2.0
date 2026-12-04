@@ -218,3 +218,90 @@ describe('主手牌先离场', () => {
     for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
   });
 });
+
+// Codex 审查 0fc9eca：房态中心的房费（只在收银台结账时挂账）要进分账；还登记着的房间不办离场（房费按结账那一刻算，离场后会接着涨）；
+// 放行用的预付离场以后不能单独退
+describe('房态中心的房费与放行预付', () => {
+  it('还登记着拦下；退了房的房费按挂主规则进分账（套餐外算自付）；收够预付离场以后不能单独退那笔预付', async () => {
+    const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', 'L3,S,S391,SPA,1,合成SPA 团队,,合成 S391,'].join('\r\n');
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() })).status).toBe(201);
+    const space = ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as { spaces: { id: number; code: string }[] }).spaces.find((s) => s.code === 'S391')!.id;
+    const foot = (await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '团队足疗', category: '足疗', durationMinutes: 90, technicianRequired: true, price: 19800 })).body.items.find(
+      (i: { name: string }) => i.name === '团队足疗',
+    ).id;
+    const feeItem = (await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '团队 SPA 房费', category: '房费', price: 6000 })).body.items.find(
+      (i: { name: string }) => i.name === '团队 SPA 房费',
+    ).id;
+    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '91', name: '技师91', gender: 'female', grade: 'standard' });
+    const techId = t.body.technicians.find((x: { techNo: string }) => x.techNo === '91').id;
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${techId}/state`, { action: 'sign_in' })).status).toBe(200);
+    const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
+    const put = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', {
+      ...rc,
+      tagCheck: false,
+      roomFees: [{ businessType: 'SPA', enabled: true, feeItemId: feeItem, minMinutes: 60, stepMinutes: 30, capCents: 0 }],
+    });
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    const on = (action: string) => `/api/room-center/rooms/${space}/${action}`;
+    const room = async () =>
+      ((await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as { rooms: { code: string; version: number; guests: { sessions: { id: number }[] }[] }[] }).rooms.find(
+        (r) => r.code === 'S391',
+      )!;
+
+    const pk = await api<GroupPackage[]>(ctx.app, ctx.owner, 'POST', '/api/group-packages', {
+      code: 'BF-2',
+      name: '足疗挂主',
+      defaultPayMode: 'partial_self',
+      rules: { coverTicket: true, includedCategories: ['足疗'] },
+    });
+    expect(pk.status, JSON.stringify(pk.body)).toBe(200);
+    const v = await team({ teamName: '房费团', expectedCount: 2, packageId: pk.body.find((p) => p.code === 'BF-2')!.id }, ['T031', 'T032']);
+    const reg = await api(ctx.app, ctx.clerk, 'POST', on('register'), {
+      clientKey: randomUUID(),
+      tagCode: 'T032',
+      itemId: foot,
+      tier: 'standard',
+      quantity: 1,
+      technicianId: techId,
+      callType: 'designated',
+      sellerNo: 'clerk',
+      note: '',
+      start: 'now',
+      expectedTotal: 19800,
+    });
+    expect(reg.status, JSON.stringify(reg.body)).toBe(200);
+    for (const g of (await room()).guests) for (const s of g.sessions) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s.id}/finish`)).status).toBe(200);
+    // 下钟 40 分钟：过了免费 15 分钟，按起步 60 分钟 = 60 元
+    await ctx.sql`UPDATE technician_sessions SET ended_at = ended_at - interval '40 minutes', started_at = started_at - interval '40 minutes' WHERE space_id = ${space} AND status = 'done'`;
+    // 还登记着：拦下
+    expect((await split(v.T032!))!.blockers.join()).toContain('房态中心');
+    expect(code(await leave(v.T032!))).toBe('TEAM_LEAVE_BLOCKED');
+
+    const rp = (await api(ctx.app, ctx.clerk, 'GET', on('checkout-preview'))).body as { unpaidTotal: number };
+    const out = await api(ctx.app, ctx.clerk, 'POST', on('checkout'), { clientKey: randomUUID(), expectedVersion: (await room()).version, seenUnpaid: rp.unpaidTotal, inHouse: true });
+    expect(out.status, JSON.stringify(out.body)).toBe(200);
+    const s = (await split(v.T032!))!;
+    expect(s.blockers).toEqual([]);
+    const fee = s.lines.find((l) => l.name.includes('房费'))!;
+    expect(fee).toMatchObject({ lineId: null, amount: 6000, payer: 'self' });
+    expect(s.lines.find((l) => l.name.includes('团队足疗'))!.payer).toBe('master');
+    // 分账合计与结账核对的应收一致
+    const p = await preview([v.T032!]);
+    expect(s.masterAmount + s.selfAmount).toBe(p.discountBase ?? p.totalAmount - (p.lineDiscountAmount ?? 0));
+    expect(s).toMatchObject({ selfAmount: 6000, needPrepay: 6000 });
+    expect(code(await leave(v.T032!))).toBe('PREPAY_REQUIRED');
+
+    const paid = await deposit(v.T032!, { amount: 6000, kind: 'current_bill_prepay' });
+    expect(paid.status, JSON.stringify(paid.body)).toBe(200);
+    const prepay = paid.body.deposits!.find((d) => d.kind === 'current_bill_prepay' && d.status === 'held')!;
+    expect((await leave(v.T032!)).status).toBe(200);
+    // 离场以后：放行用的预付不能单独退（结账时照押金抵扣）
+    expect(code(await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${prepay.id}/refund`, { clientKey: randomUUID() }))).toBe('TEAM_LEFT');
+    expect((await ctx.sql<{ status: string }[]>`SELECT status FROM tag_deposits WHERE id = ${prepay.id}`)[0]!.status).toBe('held');
+
+    await settleAll([v.T031!, v.T032!]);
+    expect((await ctx.sql<{ status: string; refundKind: string }[]>`SELECT status, refund_kind FROM tag_deposits WHERE id = ${prepay.id}`)[0]).toEqual({ status: 'refunded', refundKind: 'checkout' });
+    expect((await ctx.sql<{ amount: number }[]>`SELECT c.amount FROM room_fee_charges c JOIN room_registrations r ON r.id = c.registration_id WHERE r.visit_id = ${v.T032!}`)[0]!.amount).toBe(6000);
+  });
+});

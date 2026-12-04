@@ -148,9 +148,15 @@ export async function refundDeposit(deps: Deps, depositId: number, raw: unknown,
     const at = ctx.at ?? new Date();
     const visit = (await lockVisits(tx, [peek.visitId])).get(peek.visitId)!;
     assertOpen(visit);
-    const [d] = await tx<DepositRow[]>`
-      SELECT id, deposit_no, visit_id, method, amount, member_id, consumption_id, status FROM tag_deposits WHERE id = ${depositId} FOR UPDATE`;
+    const [d] = await tx<(DepositRow & { kind: string })[]>`
+      SELECT id, deposit_no, visit_id, method, amount, member_id, consumption_id, status, kind FROM tag_deposits WHERE id = ${depositId} FOR UPDATE`;
     if (d!.status !== 'held') throw conflict('DEPOSIT_REFUNDED', `押金 ${d!.depositNo} 已经退过了，不会重复退`);
+    // 团队先离场（8.3.39，Codex 审查 0fc9eca）：放行用的现金类预付（来访已锁，离场写在同一行）离场以后不能单独退，
+    // 最后一起结账时照押金抵扣（结账的自动退照常）；储值扣的不算放行的钱，照常退
+    if (d!.method !== 'wallet' && (d!.kind === 'current_bill_prepay' || d!.kind === 'group_master_prepay')) {
+      const [left] = await tx<{ leftAt: string | null }[]>`SELECT team_left_at AS left_at FROM visits WHERE id = ${d!.visitId}`;
+      if (left?.leftAt) throw conflict('TEAM_LEFT', `这张手牌已团队先离场，预付 ${d!.depositNo} 是放行时收的，等团队一起结账时抵扣，不能单独退`);
+    }
     // 锁牌外出的预售（8.2.7）：牌还锁着不能单独退
     await assertDepositNotLocking(tx, d!.id, d!.depositNo);
     const date = await businessDate(tx, deps, at);

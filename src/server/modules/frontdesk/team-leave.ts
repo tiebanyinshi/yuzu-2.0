@@ -9,7 +9,8 @@
 //       - 主手牌先走：收一笔「团队主牌预付」，连同团里押着的现金类预付够全团此刻应收才能离场；
 //     离场写来访的 team_left_at / team_left_by，门票计到这一刻（ticket_end_at，来访保护函数只许在这里写一次），账单锁住（不能再挂账、改票种、
 //     打折、转单；解锁也拒绝），手牌照旧挂在团里，最后一起结账时一并结清（预付照押金抵扣），结账自动解锁；
-//     还有在钟的钟单、住着的客房、开着的使用单、押着的现金类押金（是押金不是预付：要当面退给客人）、没选票种、反结账重结的，都不能离场；
+//     还有在钟的钟单、住着的客房、房态中心还登记着的房间、开着的使用单、押着的现金类押金（是押金不是预付：要当面退给客人）、没选票种、
+//     反结账重结的，都不能离场；放行用的预付离场以后不能单独退（tag-deposits.ts），最后一起结账时照押金抵扣；
 //     团里最后一位没离场的不办离场——请团队一起买单；
 //   · 收银台「团队待结」（GET /api/frontdesk/team-leaves）：有人先离场、还没一起结账的团。
 // 加锁顺序（docs/LOCKING.md 第 1 节「团队接待」）：同行组 → 这个团在店的来访（id 升序 FOR UPDATE）；不碰账单、手牌、会员、班次（离场不收钱，
@@ -27,6 +28,7 @@ import { conflict, notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { idParam, parse } from '../../lib/validate';
 import { openSessionsOf } from '../clockroom';
+import { cashierRoomFees } from '../room-center-fees';
 import { openUsagesOf } from '../usages';
 import { previewCheckout } from './checkout';
 import { assertOpen, businessDate, hashRequest, lockGroups, lockVisits, runIdempotent, saveKey } from './common';
@@ -119,6 +121,16 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
   if (v.ticket) {
     lines.push({ lineId: null, name: `门票（${v.ticket.name}）`, amount: v.ticket.amount - (v.ticket.discount?.discount ?? 0), payer: payerOf({ ticket: true, itemId: null, category: null }) });
   }
+  // 房态中心的房费（福田店：只在收银台结账时挂账，Codex 审查 0fc9eca）：与结账核对同一个算法，按房费项目的挂主规则分；
+  // 还登记着的房间下面拦下（离场后房费不能接着涨），在房态中心退了房的到退房那一刻为止，以后不再变
+  const fees = await cashierRoomFees(tx, [visitId], at);
+  if (fees.length) {
+    const cats = await tx<{ id: number; category: string | null }[]>`SELECT id, category FROM service_items WHERE id IN ${tx(fees.map((f) => f.quote.itemId))}`;
+    for (const f of fees) {
+      const category = cats.find((c) => Number(c.id) === f.quote.itemId)?.category || null;
+      lines.push({ lineId: null, name: `${f.label} 房费`, amount: f.quote.amount, payer: payerOf({ ticket: false, itemId: f.quote.itemId, category }) });
+    }
+  }
   const sum = (who: TeamSplitLine['payer']) => lines.filter((l) => l.payer === who).reduce((n, l) => n + l.amount, 0);
   const masterAmount = sum('master');
   const selfAmount = sum('self');
@@ -134,6 +146,10 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
   if (session) blockers.push(`手牌 ${team.tagCode} 还有钟单 ${session.sessionNo}（${session.techNo} 号 ${session.techName}）没下钟，先到钟房处理`);
   const [room] = await tx<{ roomNo: string }[]>`SELECT r.room_no FROM room_stays s JOIN rooms r ON r.id = s.room_id WHERE s.visit_id = ${visitId} AND s.status = 'open' LIMIT 1`;
   if (room) blockers.push(`手牌 ${team.tagCode} 还住着客房 ${room.roomNo}，先退房`);
+  // 房态中心还登记着的房间：房费按结账那一刻算，离场以后会接着涨（Codex 审查 0fc9eca），先在房态中心退房
+  const [reg] = await tx<{ code: string }[]>`
+    SELECT sp.code FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id WHERE r.visit_id = ${visitId} AND r.status = 'open' ORDER BY r.id LIMIT 1`;
+  if (reg) blockers.push(`手牌 ${team.tagCode} 还登记在房间 ${reg.code}（房态中心），先在房态中心退房`);
   const [usage] = await openUsagesOf(tx, [visitId], at);
   if (usage) blockers.push(`手牌 ${team.tagCode} 还开着 ${usage.spaceName} 的使用单，先结束使用`);
 
