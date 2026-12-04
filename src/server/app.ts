@@ -23,6 +23,7 @@ import { registerRoomOrderRoutes } from './modules/room-orders';
 import { registerPriceCatalogRoutes } from './modules/price-catalog';
 import { registerTechBoardRoutes } from './modules/tech-board';
 import type { PingReply } from '@shared/resilience';
+import { DEFAULT_BRIDGE_PORT } from '@shared/devices';
 import { registerAuditRoutes } from './modules/audit';
 import { registerClientErrorRoutes } from './modules/client-errors';
 import { registerCatalogRoutes } from './modules/catalog';
@@ -214,14 +215,18 @@ function originHost(origin: string): string | null {
   }
 }
 
-/** 页面的内容安全策略（先 Report-Only）：页面、脚本、样式、图片都从本机来；本机 OCR 的识别库要 wasm 与 blob 工人 */
+/**
+ * 页面的内容安全策略（先 Report-Only）：页面、脚本、样式、图片都从本机来；本机 OCR 的识别库要 wasm 与 blob 工人。
+ * 门店电脑上的本机设备服务（桥，默认 ws://127.0.0.1:17890，DEFAULT_BRIDGE_PORT）也放行（8.3.43）：改成生效以后读卡、扫码、称重照常报得上来；
+ * 哪台电脑在设备页把桥地址改成别的端口，改成生效之前把那个地址加到这里
+ */
 const PAGE_CSP = [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self'",
+  `connect-src 'self' ws://127.0.0.1:${DEFAULT_BRIDGE_PORT} ws://localhost:${DEFAULT_BRIDGE_PORT}`,
   "media-src 'self' blob:",
   "worker-src 'self' blob:",
   "manifest-src 'self'",

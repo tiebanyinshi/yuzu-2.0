@@ -30,8 +30,16 @@ export interface BackfillMark {
 /** 单据、历史里的一句补录说明：补录 · 纸质单 P0012（补录人 林岚） */
 export const backfillText = (m: BackfillMark) => (m.issuerName ? `补单 · 出单员 ${m.issuerName}，${m.enteredByName}录入` : `补录 · 纸质单 ${m.slipNo}，${m.enteredByName}补录`);
 
-/** 补单（8.2.3）没填单号时记的单号：BD-月日-时分（backfill_entries 的单号只许字母、数字、短横线） */
-export function supplementSlipNo(at: Date): string {
+/**
+ * 补单（8.2.3）没填单号时记的单号：BD-月日-时分（backfill_entries 的单号只许字母、数字、短横线）。
+ * 页面上按这台电脑的时间；服务端（8.3.43 房态补单）传门店时区，不看服务器进程的时区
+ */
+export function supplementSlipNo(at: Date, timeZone?: string): string {
+  if (timeZone) {
+    const parts = new Intl.DateTimeFormat('en-GB', { timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at);
+    const get = (t: string) => parts.find((x) => x.type === t)?.value ?? '00';
+    return `BD-${get('month')}${get('day')}-${get('hour')}${get('minute')}`;
+  }
   const p = (n: number) => String(n).padStart(2, '0');
   return `BD-${p(at.getMonth() + 1)}${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}`;
 }

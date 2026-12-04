@@ -738,7 +738,8 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
         typeof d.startedAt === 'string' ? `${monthDayTime(new Date(d.startedAt), tz)}–${typeof d.endedAt === 'string' ? monthDayTime(new Date(d.endedAt), tz) : ''}` : '',
         formatYuan(n('amount')),
         `出单员 ${s('seller')}`,
-        s('slipNo') && s('slipNo') !== '补单' ? `手工单 ${s('slipNo')}` : '',
+        // 没填手工单号的（8.3.43 起记 BD-月日-时分）写「单号」，不写「手工单」
+        s('slipNo') ? (d.slipAuto === true ? `单号 ${s('slipNo')}（没填手工单号）` : `手工单 ${s('slipNo')}`) : '',
         s('note'),
       ]);
     case 'room_fee':

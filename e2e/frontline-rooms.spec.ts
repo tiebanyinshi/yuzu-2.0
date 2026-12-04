@@ -28,6 +28,8 @@
 //      走完作废房费、撤销入住与来访、房间打扫好，客房功能原来关着的关回去。
 //   ⑨ 没有房间的钟（QM13，第 2.11 节，只在门店电脑跑）：接口派一个不选房间的钟 → 房间卡片上方列出来 → 点「上钟」不选房间开始计时 →
 //      输 wf（库里还有别的没房间的钟时先敲手牌号选这一个）→ 选房间、敲房号 → 钟出现在那间房里 → F5 下钟、待清、回车清洁完成；走完撤销来访。
+//   ⑩ 补单不填手工单号（8.3.43，只在门店电脑跑）：选中技师房输 bd → 手牌、项目、技师、点钟、0 分钟前 → 手工单号空着回车 → 补上，
+//      房间历史写「单号 BD-月日-时分（没填手工单号）」；走完作废这一笔、撤销来访。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
 // 专用的空间（三层 Q381）、项目、技师（R96）、客房（E8322）留在库里下次沿用；这间房结束时收拾成空闲，可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -378,6 +380,50 @@ test.describe('前端线 · 房态（新版）· 没有房间的钟（QM13）', 
       const left = await sessionOf();
       if (left?.status === 'serving') await send(page, 'post', `/api/clockroom/sessions/${left.id}/finish`);
       if (left?.status === 'waiting') await send(page, 'post', `/api/clockroom/sessions/${left.id}/void`, { reason: 'E2E：收掉没房间的钟' });
+      await clearRoom(page, spaceId);
+      await releaseGuest(page, tag);
+    }
+  });
+});
+
+test.describe('前端线 · 房态（新版）· 补单不填手工单号（8.3.43）', () => {
+  test('选中技师房输 bd：手牌 → 项目 → 技师 → 点钟 → 0 分钟前 → 手工单号空着回车 → 备注空着回车，补上；房间历史写「没填手工单号」', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会挂账，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureRoom(page);
+    await ensureService(page);
+    await clearRoom(page, spaceId);
+    const tag = await checkin(page, 'E2E 前端线补单');
+    try {
+      await page.goto(NEW_URL);
+      await page.getByTestId(`room-${ROOM}`).click();
+      await expect(page.getByTestId('room-detail').locator('h2')).toContainText(ROOM);
+      await page.getByTestId('room-input').focus();
+      await typeEnter(page, 'bd');
+      const ask = page.getByTestId('room-ask');
+      await expect(ask).toContainText('补的是哪张手牌');
+      await typeEnter(page, tag);
+      await expect(ask).toContainText('做的什么项目');
+      await typeEnter(page, '前端线房态');
+      if ((await ask.textContent())?.includes('选项目')) await page.keyboard.press('1');
+      await expect(ask).toContainText('哪位技师做的');
+      await typeEnter(page, TECH.techNo);
+      await expect(ask).toContainText('轮钟还是点钟');
+      await page.keyboard.press('2');
+      await expect(ask).toContainText('实际几点开始的');
+      // 客人刚入场：开始时间不能比入场早，记「0 分钟前」
+      await typeEnter(page, '0');
+      await expect(ask).toContainText('手工单号');
+      await expect(ask).toContainText('没有纸质单直接回车');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('备注');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText(`已补单：手牌 ${tag}`);
+      // 补单不占房：房间还是空闲；房间历史这一条写自动的单号
+      expect((await cardBySpace(page, spaceId)).status).toBe('free');
+      const h = await getJson<{ rows: { text: string }[] }>(page, `/api/room-center/rooms/${spaceId}/history`);
+      expect(h.rows.some((x) => x.text.includes(`补单 · 手牌 ${tag}`) && /单号 BD-\d{4}-\d{4}（没填手工单号）/.test(x.text))).toBe(true);
+    } finally {
       await clearRoom(page, spaceId);
       await releaseGuest(page, tag);
     }
