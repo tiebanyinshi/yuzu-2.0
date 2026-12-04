@@ -6,11 +6,12 @@
 //   · kind：normal / vip（也接受 普通、普通柜、VIP、VIP柜）；
 //   · area：普通柜的区号，可留空；填写时必须与牌号的字母前缀一致；
 //   · vip_level：VIP 柜的等级（1–9），普通柜留空；
-//   · card_uid：芯片号（8.1.35，可选；刷卡带出牌号用，4–32 位数字或字母，同一份清单里不能重复）。
+//   · card_uid：芯片号（8.1.35，可选；刷卡带出牌号用，4–32 位数字或字母，同一份清单里不能重复）；
+//   · cabinet_tier：柜子类型（可选；upper/上柜、lower/下柜、full/通柜，留空则不设/按规则推导）。
 // 8.1.35（福田迁移，docs/FUTIAN_MIGRATION.md 第 2.8 节）：也认旧收银系统「手牌管理导入模板」的表头——手牌号、手牌ID、性别、手牌类型；
 // 旧的手牌类型（散客 / 儿童 / 便衣客 / 公司内部 / 虚拟）本系统没有，一律当普通柜；手牌区域（T 区、共用柜……）与牌号前缀对不上，不导。
 
-import { MAX_VIP_LEVEL, normalizeTagCode, tagArea, TAG_CODE_PATTERN, type TagKind, type Zone } from './frontdesk';
+import { MAX_VIP_LEVEL, normalizeTagCode, tagArea, TAG_CODE_PATTERN, type CabinetTier, type TagKind, type Zone } from './frontdesk';
 import { readCsvTable, unclosedQuoteMessage } from './csv-read';
 import { CARD_UID_PATTERN, normalizeCardUid } from './frontdesk-risk';
 
@@ -21,6 +22,8 @@ export interface HandTagImportRow {
   vipLevel: number | null;
   /** 芯片号；清单没有这一列为 undefined（不动已有的），空为 null */
   cardUid?: string | null;
+  /** 柜子类型（上柜 / 下柜 / 通柜）；清单没有这一列为 undefined（不动已有的），空为 null */
+  cabinetTier?: CabinetTier | null;
 }
 
 export interface HandTagCsvResult {
@@ -38,9 +41,22 @@ const HEADER_ALIASES: Record<string, string[]> = {
   area: ['area', '区', '区号'],
   vip_level: ['vip_level', 'level', '等级', 'vip等级'],
   card_uid: ['card_uid', '芯片号', '手牌id'],
+  cabinet_tier: ['cabinet_tier', 'cabinettier', 'tier', '柜子类型', '柜位', '柜位类型', '上下柜'],
 };
 
 const ZONE_VALUES: Record<string, Zone> = { male: 'male', female: 'female', 男: 'male', 女: 'female', 男宾: 'male', 女宾: 'female' };
+const TIER_VALUES: Record<string, CabinetTier> = {
+  upper: 'upper',
+  上柜: 'upper',
+  上: 'upper',
+  lower: 'lower',
+  下柜: 'lower',
+  下: 'lower',
+  full: 'full',
+  通柜: 'full',
+  通: 'full',
+  全高: 'full',
+};
 const KIND_VALUES: Record<string, TagKind> = {
   normal: 'normal',
   vip: 'vip',
@@ -117,13 +133,27 @@ function parseHandTagRecords(headerRecord: { line: number; cells: string[] }, re
       if (cardUid && !CARD_UID_PATTERN.test(cardUid)) problems.push(`芯片号「${cell('card_uid')}」应为 4–32 位数字或字母`);
       else if (cardUid && seenUid.has(cardUid)) problems.push(`芯片号 ${cardUid} 与第 ${seenUid.get(cardUid)} 行重复`);
     }
+    let cabinetTier: CabinetTier | null | undefined;
+    if (col.cabinet_tier !== undefined) {
+      const rawTier = cell('cabinet_tier').trim().toLowerCase().replace(/\s+/g, '');
+      if (rawTier === '') {
+        cabinetTier = null;
+      } else {
+        const parsedTier = TIER_VALUES[rawTier];
+        if (!parsedTier) problems.push(`柜子类型「${cell('cabinet_tier')}」应为 upper（上柜）/ lower（下柜）/ full（通柜）`);
+        else cabinetTier = parsedTier;
+      }
+    }
     if (problems.length) {
       errors.push({ line, message: problems.join('；') });
       continue;
     }
     seen.set(code, line);
     if (cardUid) seenUid.set(cardUid, line);
-    rows.push(cardUid === undefined ? { code, zone: zone!, kind: kind!, vipLevel } : { code, zone: zone!, kind: kind!, vipLevel, cardUid });
+    const row: HandTagImportRow = { code, zone: zone!, kind: kind!, vipLevel };
+    if (cardUid !== undefined) row.cardUid = cardUid;
+    if (cabinetTier !== undefined) row.cabinetTier = cabinetTier;
+    rows.push(row);
   }
   if (rows.length === 0 && errors.length === 0) errors.push({ line: headerLine, message: '文件里没有柜号' });
   if (rows.length > HAND_TAG_IMPORT_MAX_ROWS) errors.push({ line: 1, message: `一次最多导入 ${HAND_TAG_IMPORT_MAX_ROWS} 个柜号` });

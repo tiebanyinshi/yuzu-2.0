@@ -139,8 +139,8 @@ const RulesInput = z.object({
     .max(INVOICE_QR_BASE_URL_MAX, `对外地址最多 ${INVOICE_QR_BASE_URL_MAX} 个字符`)
     .refine((s) => s === '' || INVOICE_QR_BASE_URL.test(s), '对外地址要以 http:// 或 https:// 开头，不带问号、井号，例如 https://yuzu.example.com')
     .transform((s) => s.replace(/\/+$/, '')),
-  // 8.3.36 I10：没设上柜 / 下柜的手牌按单双号提示（none 不提示）
-  cabinetParity: z.enum(CABINET_PARITIES, '请选上下柜的提示规则'),
+  // 8.3.36 I10，店主 2026-12-04 扩为三种：没设柜子类型的手牌按规则提示（VIP 柜为通柜，普通柜按单双号；none 不提示）
+  cabinetParity: z.enum(CABINET_PARITIES, '请选柜子类型的提示规则'),
 });
 
 /** 买角的代号对到的项目要在售、有这一档价格（保存时核对；之后项目停用了，收银台敲到时照挂账的规矩拒绝） */

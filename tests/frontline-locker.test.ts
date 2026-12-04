@@ -6,6 +6,7 @@ import { canResend, isPending, lockerDeskPending, ofStore, resendable } from '..
 import {
   afterText,
   countStates,
+  countTiers,
   findLocker,
   looksLikeScan,
   PHONE_ZONE,
@@ -64,6 +65,11 @@ describe('分区页签', () => {
     expect(c.locked).toBe(1);
     expect(c.repair).toBe(1);
     expect(c.free).toBe(5);
+  });
+  it('柜子三类型计数（单号下柜、双号上柜、VIP 柜默认通柜）', () => {
+    const male = TAGS.filter((t) => t.zone === 'male');
+    expect(countTiers(male, 'even_upper')).toEqual({ upper: 2, lower: 1, full: 2 });
+    expect(countTiers(male, 'none')).toEqual({ upper: 0, lower: 0, full: 0 });
   });
 });
 

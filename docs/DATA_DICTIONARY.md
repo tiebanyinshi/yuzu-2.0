@@ -2994,7 +2994,7 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 | deleted_by | bigint |  | 是 |  | staff |  |
 | lock_kind | text |  | 是 |  |  | 8.2.27 锁定的原因类别：lost 挂失（客人弄丢）、unreturned 未交回（结了账没还牌）；手动锁的为空。解锁时清掉 |
 | lock_visit_id | bigint |  | 是 |  | visits | 8.2.27 挂失 / 未交回的是哪一次来访（找当时的客人）；解锁时清掉 |
-| cabinet_tier | text |  | 是 |  |  | 上柜还是下柜（8.3.36 I10）：upper 上柜 / lower 下柜；空 = 没设（发卡台按前台规则的单双号提示，或不提示）。只做提示，发牌不按它自动分 |
+| cabinet_tier | text |  | 是 |  |  | 柜子类型（8.3.36 I10，店主 2026-12-04 扩为三种）：upper 上柜 / lower 下柜 / full 通柜；空 = 未单独指定（发卡台与手牌池按前台规则提示：VIP 柜默认为通柜，普通柜按牌号末位单双号提示，或不提示）。只做提示，发牌不按它自动分 |
 
 ### idempotency_keys
 

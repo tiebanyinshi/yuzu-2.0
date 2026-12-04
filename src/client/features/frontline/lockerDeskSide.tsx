@@ -34,7 +34,7 @@ const PHONE_STYLE = (s: LockerSelectView) => (!s.uid ? STATE_STYLE.free : s.issu
 
 /**
  * 一个柜子的卡片：柜号、状态；在用的写在场多久或外出，锁定写原因，维修、暂停写说明，空闲的写空了多久（8.3.36 I10）；
- * VIP 柜标等级，上柜 / 下柜标出来（后台设的，没设的按规则的单双号提示）
+ * VIP 柜标等级，柜子类型标上柜 / 下柜 / 通柜（后台设的，没设的按规则提示：VIP 柜为通柜，普通柜按单双号）
  */
 export function LockerCard({ tag: t, now, parity, selected, just, onPick }: { tag: BoardTag; now: number; parity: CabinetParity; selected: boolean; just: boolean; onPick: () => void }) {
   const s = lockerState(t);
@@ -68,7 +68,10 @@ export function LockerCard({ tag: t, now, parity, selected, just, onPick }: { ta
         <b className={cn('num text-[17px] leading-tight', s === 'inactive' && 'line-through')}>{t.code}</b>
         {t.kind === 'vip' && <span className="shrink-0 rounded-full border whitespace-nowrap border-current px-1.5 text-[12px] leading-[18px] font-semibold">VIP {t.vipLevel}</span>}
         {tier && (
-          <span className="shrink-0 rounded-full whitespace-nowrap bg-paper-3 px-1.5 text-[12px] leading-[18px] font-semibold text-ink-2" data-testid={`locker-tier-${t.code}`}>
+          <span
+            className={cn('shrink-0 rounded-full whitespace-nowrap px-1.5 text-[12px] leading-[18px] font-semibold', tier === 'full' ? 'bg-yuzu-soft text-yuzu-deep' : 'bg-paper-3 text-ink-2')}
+            data-testid={`locker-tier-${t.code}`}
+          >
             {CABINET_TIER_LABELS[tier]}
           </span>
         )}
@@ -176,6 +179,7 @@ export function LockerDetail({
   tag: t,
   ex,
   phone,
+  parity,
   now,
   acts,
   onAct,
@@ -183,12 +187,14 @@ export function LockerDetail({
   tag: BoardTag;
   ex: TagException | undefined;
   phone: string | null | undefined;
+  parity: CabinetParity;
   now: number;
   acts: Act[];
   onAct: (key: string) => void;
 }) {
   const s = lockerState(t);
   const v = t.visit;
+  const tier = cabinetTierOf(t, parity);
   return (
     <section className={box} data-testid="locker-detail">
       <h2 className="text-[13px] font-bold text-ink-3">选中这个柜</h2>
@@ -203,6 +209,14 @@ export function LockerDetail({
         {LOCKER_STATE_LABELS[s]}
       </span>
       <dl className="mt-2 space-y-1">
+        {tier && (
+          <Row k="柜子类型">
+            <span data-testid="locker-detail-tier">
+              {CABINET_TIER_LABELS[tier]}
+              <span className="ml-1 text-[12px] text-ink-3">{t.cabinetTier ? '（单张指定）' : t.kind === 'vip' ? '（VIP 默认）' : '（按单双号）'}</span>
+            </span>
+          </Row>
+        )}
         {v ? (
           <>
             <Row k="来访单">

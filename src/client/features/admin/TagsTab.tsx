@@ -16,6 +16,7 @@ import {
   CABINET_PARITY_LABELS,
   CABINET_TIER_LABELS,
   CABINET_TIERS,
+  cabinetTierOf,
   type CabinetParity,
   type CabinetTier,
   type FrontdeskRules,
@@ -49,6 +50,7 @@ import { GuestRulesCard } from './GuestRulesCard';
 type AdminTag = HandTag & { cabinetTier: CabinetTier | null; inUse: boolean; lockedByName: string | null; lockedAt: string | null; cardUid: string | null };
 
 const LEVELS = Array.from({ length: MAX_VIP_LEVEL }, (_, i) => i + 1);
+const CABINET_TIER_SHORT: Record<CabinetTier, string> = { upper: '上', lower: '下', full: '通' };
 
 /**
  * 手牌池：按清单导入、按规则批量添加（2026-11-24）、改牌号与删除、暂停 / 维修、锁定 / 解锁、改分区与柜型、停用；前台规则（更正时限、丢牌赔偿、VIP 等级）。
@@ -143,6 +145,7 @@ export function TagsTab() {
           ) : (
             TAG_ZONES.map((z) => {
               const list = tags.data?.filter((t) => t.zone === z) ?? [];
+              const parity = rules.data?.cabinetParity ?? 'none';
               if (list.length === 0) return null;
               return (
                 <div key={z} className="mt-5" data-testid={`admin-zone-${z}`}>
@@ -159,34 +162,43 @@ export function TagsTab() {
                         <span className="num">{g.tags.length} 张</span>
                       </p>
                       <div className="flex flex-wrap gap-1.5">
-                        {g.tags.map((t) => (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => setEditing(t)}
-                            title={`${t.locked ? `锁定：${t.lockReason}` : t.inUse ? '在店' : !t.active ? '已停用' : t.serviceStatus !== 'normal' ? `${TAG_SERVICE_LABELS[t.serviceStatus]}${t.serviceNote ? `：${t.serviceNote}` : ''}` : '空闲'}${t.cardUid ? ` · 芯片号 ${t.cardUid}` : ' · 没绑芯片号'}`}
-                            data-testid={`admin-tag-${t.code}`}
-                            data-card={t.cardUid ?? ''}
-                            data-service={t.serviceStatus}
-                            className={cn(
-                              'num flex h-8 items-center gap-1 rounded-md border px-2.5 text-[13px] font-bold',
-                              !t.active
-                                ? 'border-line bg-paper-2 text-ink-4 line-through'
-                                : t.locked
-                                  ? 'border-clay/40 bg-clay-soft/60 text-clay'
-                                  : t.serviceStatus !== 'normal'
-                                    ? TAG_SERVICE_STYLE[t.serviceStatus]
-                                    : t.inUse
-                                      ? cn('border-transparent', ZONE_STYLE[t.zone].chip)
-                                      : 'border-line bg-card text-ink-2 hover:border-line-strong',
-                            )}
-                          >
-                            {t.locked && <Lock className="size-3" />}
-                            {!t.locked && t.serviceStatus === 'repair' && <Wrench className="size-3" />}
-                            {t.code}
-                            {t.cardUid && <Nfc className="size-3 opacity-70" aria-label="已绑芯片号" />}
-                          </button>
-                        ))}
+                        {g.tags.map((t) => {
+                          const tier = cabinetTierOf(t, parity);
+                          return (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => setEditing(t)}
+                              title={`${t.locked ? `锁定：${t.lockReason}` : t.inUse ? '在店' : !t.active ? '已停用' : t.serviceStatus !== 'normal' ? `${TAG_SERVICE_LABELS[t.serviceStatus]}${t.serviceNote ? `：${t.serviceNote}` : ''}` : '空闲'}${tier ? ` · ${CABINET_TIER_LABELS[tier]}` : ''}${t.cardUid ? ` · 芯片号 ${t.cardUid}` : ' · 没绑芯片号'}`}
+                              data-testid={`admin-tag-${t.code}`}
+                              data-card={t.cardUid ?? ''}
+                              data-service={t.serviceStatus}
+                              data-tier={tier ?? ''}
+                              className={cn(
+                                'num flex h-8 items-center gap-1 rounded-md border px-2.5 text-[13px] font-bold',
+                                !t.active
+                                  ? 'border-line bg-paper-2 text-ink-4 line-through'
+                                  : t.locked
+                                    ? 'border-clay/40 bg-clay-soft/60 text-clay'
+                                    : t.serviceStatus !== 'normal'
+                                      ? TAG_SERVICE_STYLE[t.serviceStatus]
+                                      : t.inUse
+                                        ? cn('border-transparent', ZONE_STYLE[t.zone].chip)
+                                        : 'border-line bg-card text-ink-2 hover:border-line-strong',
+                              )}
+                            >
+                              {t.locked && <Lock className="size-3" />}
+                              {!t.locked && t.serviceStatus === 'repair' && <Wrench className="size-3" />}
+                              {t.code}
+                              {tier && (
+                                <span className={cn('rounded px-1 text-[12px] leading-tight font-semibold', tier === 'full' ? 'bg-yuzu-soft text-yuzu-deep' : 'bg-paper-3 text-ink-2')}>
+                                  {CABINET_TIER_SHORT[tier]}
+                                </span>
+                              )}
+                              {t.cardUid && <Nfc className="size-3 opacity-70" aria-label="已绑芯片号" />}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   ))}
@@ -274,8 +286,8 @@ function ImportCard({ onImported }: { onImported: () => void }) {
         <span className="flex items-center gap-2">按清单导入柜号</span>
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
-        CSV 列为 <code className="num">code,gender,kind,area,vip_level</code>（与 docs/data/hand-tags-2026-10-27.csv
-        相同）。先预览再导入；已有牌号以清单为准更新分区、柜型与等级，锁定状态不变，在店的手牌不改。
+        CSV 列为 <code className="num">code,gender,kind,area,vip_level</code>（可选 <code className="num">card_uid,cabinet_tier</code>，柜子类型填 上柜 / 下柜 /
+        通柜，留空按规则）。先预览再导入；已有牌号以清单为准更新分区、柜型与等级，锁定状态不变，在店的手牌不改分区与柜型。
       </p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => void onFile(e.target.files?.[0])} data-testid="tag-import-file" />
@@ -387,6 +399,7 @@ function GenerateCard({ onCreated }: { onCreated: () => void }) {
   const [zone, setZone] = useState<Zone>('male');
   const [kind, setKind] = useState<TagKind>('normal');
   const [vipLevel, setVipLevel] = useState(1);
+  const [cabinetTier, setCabinetTier] = useState<CabinetTier | null>(null);
   const [prefix, setPrefix] = useState('A');
   const [start, setStart] = useState('1');
   const [count, setCount] = useState('50');
@@ -412,7 +425,18 @@ function GenerateCard({ onCreated }: { onCreated: () => void }) {
             : new Set([...skipEnd, ...skipAny]).size >= 10
               ? '排除的数字不能把 0–9 都排除了'
               : null;
-  const body = { prefix, start: s, count: c, width: w, zone, kind, vipLevel: kind === 'vip' ? vipLevel : null, skipEndDigits: skipEnd, skipAnyDigits: skipAny };
+  const body = {
+    prefix,
+    start: s,
+    count: c,
+    width: w,
+    zone,
+    kind,
+    vipLevel: kind === 'vip' ? vipLevel : null,
+    ...(cabinetTier ? { cabinetTier } : {}),
+    skipEndDigits: skipEnd,
+    skipAnyDigits: skipAny,
+  };
   const key = JSON.stringify(body);
   const current = plan?.key === key ? plan.result : null;
 
@@ -483,6 +507,14 @@ function GenerateCard({ onCreated }: { onCreated: () => void }) {
             </Select>
           )}
         </div>
+        <Field label="柜子类型" hint="默认「不设」按前台规则提示（VIP 柜为通柜，普通柜按单双号）；也可直接指定上柜 / 下柜 / 通柜">
+          <Segmented
+            value={cabinetTier ?? 'none'}
+            onChange={(v) => setCabinetTier(v === 'none' ? null : v)}
+            ariaLabel="柜子类型"
+            options={[{ value: 'none' as const, label: '不设（按规则）' }, ...CABINET_TIERS.map((t) => ({ value: t, label: CABINET_TIER_LABELS[t] }))]}
+          />
+        </Field>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Field label="数量" hint={`一次最多 ${TAG_GENERATE_MAX} 张`}>
             <Input value={count} onChange={(e) => setCount(e.target.value)} inputMode="numeric" className="num" data-testid="gen-count" />
@@ -638,14 +670,10 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
           <MoneyInput value={hourly} onChange={(e) => setHourly(e.target.value)} aria-label="超时加收每小时" data-testid="rules-overtime-hourly" />
         </Field>
         <Field
-          label={
-            <span className="flex items-center gap-1.5">
-              上下柜提示 <PendingBadge title="8.3.36 I10：默认不提示；单双号对应哪层以门店柜子为准，待确认（PENDING_DECISIONS CQ11）" />
-            </span>
-          }
-          hint="发卡台柜况上给没单独设上柜 / 下柜的牌按牌号末位单双号标出上柜、下柜，只做提示，发牌不按它自动分；单张牌在下面「手牌」里点开设"
+          label="柜子类型提示"
+          hint="发卡台柜况与手牌池上给没单独设类型的牌按规则标出：VIP 柜为通柜，普通柜按牌号末位单双号分上柜 / 下柜（只做提示，发牌不按它自动分）；单张牌在「手牌池」里点开可单独指定"
         >
-          <Select value={parity} onChange={(e) => setParity(e.target.value as CabinetParity)} aria-label="上下柜提示" data-testid="rules-cabinet-parity">
+          <Select value={parity} onChange={(e) => setParity(e.target.value as CabinetParity)} aria-label="柜子类型提示" data-testid="rules-cabinet-parity">
             {CABINET_PARITIES.map((p) => (
               <option key={p} value={p}>
                 {CABINET_PARITY_LABELS[p]}
@@ -778,7 +806,7 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
             )}
           </div>
         </Field>
-        <Field label="上柜 / 下柜" hint="发卡台柜况上标出来，只做提示；不设的按「前台规则」里的单双号提示（那里选了「不提示」就不标）">
+        <Field label="柜子类型" hint="发卡台柜况与手牌池上标出来，只做提示；不设时按「前台规则」提示（VIP 柜为通柜，普通柜按单双号；那里选「不提示」就不标）">
           <Segmented
             value={tier ?? 'none'}
             onChange={(v) => setTier(v === 'none' ? null : v)}

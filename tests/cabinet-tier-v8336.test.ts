@@ -1,7 +1,8 @@
-// 8.3.36 I10 柜况并进发卡台：上柜 / 下柜、空闲时长、闲置最久优先（docs/CASHIER_V8326.md 第 25 节；迁移 818 / 819）
+// 8.3.36 I10 柜况并进发卡台 + 店主 2026-12-04 柜子三类型（上柜 / 下柜 / 通柜，VIP 默认通柜；docs/CASHIER_V8326.md 第 25 节；迁移 818 / 819 / 826 / 827）
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { cabinetTierOf, idleMinutesOf, type BoardTag, type FrontdeskBoard } from '@shared/frontdesk';
+import { parseHandTagCsv } from '@shared/hand-tag-import';
 import { idleFirst, idleText } from '../src/client/features/frontline/lockerDeskModel';
 import type { Actor } from '../src/server/lib/context';
 import { cancelVisit, checkin, swapTag } from '../src/server/modules/frontdesk/visits';
@@ -9,14 +10,38 @@ import { api, setup, type TestContext } from './helpers';
 
 const MIN = 60_000;
 
-describe('上柜 / 下柜与空闲时长（纯函数）', () => {
-  it('设了的照设的；没设的按单双号规则（牌号末位），不提示或末位不是数字的为 null', () => {
+describe('柜子三类型（上柜 / 下柜 / 通柜）与空闲时长（纯函数）', () => {
+  it('单张设了的照设的；没设的按规则：VIP 柜为通柜、普通柜按末位单双号；不提示或末位非数字为 null', () => {
     expect(cabinetTierOf({ code: 'A101', cabinetTier: 'lower' }, 'odd_upper')).toBe('lower');
+    expect(cabinetTierOf({ code: 'A101', cabinetTier: 'full' }, 'none')).toBe('full');
     expect(cabinetTierOf({ code: 'A101', cabinetTier: null }, 'none')).toBeNull();
-    expect(cabinetTierOf({ code: 'A101', cabinetTier: null }, 'odd_upper')).toBe('upper');
-    expect(cabinetTierOf({ code: 'A102', cabinetTier: null }, 'odd_upper')).toBe('lower');
-    expect(cabinetTierOf({ code: 'A101', cabinetTier: null }, 'even_upper')).toBe('lower');
-    expect(cabinetTierOf({ code: 'A100', cabinetTier: null }, 'even_upper')).toBe('upper');
+    expect(cabinetTierOf({ code: 'A101', kind: 'normal', cabinetTier: null }, 'odd_upper')).toBe('upper');
+    expect(cabinetTierOf({ code: 'A102', kind: 'normal', cabinetTier: null }, 'odd_upper')).toBe('lower');
+    expect(cabinetTierOf({ code: 'A8061', kind: 'normal', cabinetTier: null }, 'even_upper')).toBe('lower');
+    expect(cabinetTierOf({ code: 'A8060', kind: 'normal', cabinetTier: null }, 'even_upper')).toBe('upper');
+    // VIP 柜：开启单双号规则时无论单双号均为通柜；不提示时为 null；单张覆盖照设的
+    expect(cabinetTierOf({ code: '9111', kind: 'vip', cabinetTier: null }, 'even_upper')).toBe('full');
+    expect(cabinetTierOf({ code: '9070', kind: 'vip', cabinetTier: null }, 'even_upper')).toBe('full');
+    expect(cabinetTierOf({ code: '9070', kind: 'vip', cabinetTier: null }, 'odd_upper')).toBe('full');
+    expect(cabinetTierOf({ code: '9111', kind: 'vip', cabinetTier: null }, 'none')).toBeNull();
+    expect(cabinetTierOf({ code: '9111', kind: 'vip', cabinetTier: 'upper' }, 'even_upper')).toBe('upper');
+  });
+
+  it('CSV 清单解析支持可选 cabinet_tier 列（上柜 / 下柜 / 通柜）且向后兼容旧 5 列', () => {
+    const ok = parseHandTagCsv('code,gender,kind,area,vip_level,cabinet_tier\nA8060,male,normal,A,,上柜\nA8061,male,normal,A,,lower\n9111,male,vip,,5,通柜\nA8062,male,normal,A,,\n');
+    expect(ok.errors).toEqual([]);
+    expect(ok.rows.map((r) => [r.code, r.cabinetTier])).toEqual([
+      ['A8060', 'upper'],
+      ['A8061', 'lower'],
+      ['9111', 'full'],
+      ['A8062', null],
+    ]);
+    const legacy = parseHandTagCsv('code,gender,kind,area,vip_level\nA8060,male,normal,A,\n');
+    expect(legacy.errors).toEqual([]);
+    expect(legacy.rows[0]!.cabinetTier).toBeUndefined();
+    const bad = parseHandTagCsv('code,gender,kind,cabinet_tier\nA8060,male,normal,中柜\n');
+    expect(bad.errors).toHaveLength(1);
+    expect(bad.errors[0]!.message).toContain('柜子类型');
   });
 
   it('空了多久：在用的、从没发过的为 null；写法分钟、小时、天', () => {
@@ -79,28 +104,76 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => ctx.close());
 
-describe('手牌的上柜 / 下柜（后台设）与手牌板', () => {
-  it('后台改手牌可设上柜 / 下柜、清掉；不带就不改；记进操作记录；手牌板带出来', async () => {
+describe('手牌的三类型（上柜 / 下柜 / 通柜）与手牌板', () => {
+  it('后台改手牌可设上柜 / 下柜 / 通柜、清掉；不带就不改；记进操作记录；手牌板带出来', async () => {
     const k1 = await tagOf('K001');
     expect(k1.cabinetTier).toBeNull();
     const put = (body: object) => api(ctx.app, ctx.owner, 'PUT', `/api/frontdesk/tags/${k1.id}`, { zone: 'male', active: true, ...body });
     expect((await put({ cabinetTier: 'middle' })).status).toBe(400);
     expect((await put({ cabinetTier: 'upper' })).status).toBe(200);
     expect((await tagOf('K001')).cabinetTier).toBe('upper');
+    // 通柜（full）
+    expect((await put({ cabinetTier: 'full' })).status).toBe(200);
+    expect((await tagOf('K001')).cabinetTier).toBe('full');
     // 旧页面不带这一项：不改
     expect((await put({})).status).toBe(200);
-    expect((await tagOf('K001')).cabinetTier).toBe('upper');
+    expect((await tagOf('K001')).cabinetTier).toBe('full');
     const [log] = await ctx.sql<{ detail: { before: { cabinetTier: string | null }; after: { cabinetTier: string | null } } }[]>`
       SELECT detail FROM audit_logs WHERE action = 'hand_tag_updated' AND target_id = ${String(k1.id)} ORDER BY id ASC LIMIT 1`;
     expect(log?.detail.before.cabinetTier ?? null).toBeNull();
     expect(log?.detail.after.cabinetTier).toBe('upper');
     expect((await put({ cabinetTier: null })).status).toBe(200);
     expect((await tagOf('K001')).cabinetTier).toBeNull();
-    // 数据库也拦：只能是上柜、下柜或不设
+    // 数据库约束：允许 upper / lower / full，拦截其他值
     await expect(ctx.sql`UPDATE hand_tags SET cabinet_tier = 'middle' WHERE id = ${k1.id}`).rejects.toThrow();
   });
 
-  it('前台规则：上下柜提示默认不提示，只收三种', async () => {
+  it('按清单导入与按规则批量添加均支持柜子类型（上柜 / 下柜 / 通柜）', async () => {
+    const imp = await api<{ created: number; updated: number; blocked: { code: string; reason: string }[] }>(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/import', {
+      dryRun: false,
+      rows: [
+        { code: 'T1001', zone: 'male', kind: 'normal', vipLevel: null, cabinetTier: 'lower' },
+        { code: 'T1002', zone: 'male', kind: 'normal', vipLevel: null, cabinetTier: 'upper' },
+        { code: '9901', zone: 'male', kind: 'vip', vipLevel: 2, cabinetTier: 'full' },
+      ],
+    });
+    expect(imp.status, JSON.stringify(imp.body)).toBe(200);
+    expect(imp.body.created).toBe(3);
+    expect((await tagOf('T1001')).cabinetTier).toBe('lower');
+    expect((await tagOf('T1002')).cabinetTier).toBe('upper');
+    expect((await tagOf('9901')).cabinetTier).toBe('full');
+
+    // 不带 cabinetTier 再次导入：保留已有柜子类型不变
+    const impKeep = await api<{ unchanged: number }>(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/import', {
+      dryRun: false,
+      rows: [{ code: '9901', zone: 'male', kind: 'vip', vipLevel: 2 }],
+    });
+    expect(impKeep.status).toBe(200);
+    expect(impKeep.body.unchanged).toBe(1);
+    expect((await tagOf('9901')).cabinetTier).toBe('full');
+
+    // 按规则批量添加指定通柜
+    const gen = await api<{ created: number; codes: string[] }>(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/generate', {
+      prefix: '',
+      start: 9911,
+      count: 2,
+      width: 4,
+      zone: 'female',
+      kind: 'vip',
+      vipLevel: 3,
+      cabinetTier: 'full',
+      skipEndDigits: [4],
+      skipAnyDigits: [],
+      clientKey: randomUUID(),
+      storeId: 1,
+    });
+    expect(gen.status, JSON.stringify(gen.body)).toBe(200);
+    expect(gen.body.created).toBe(2);
+    expect((await tagOf('9911')).cabinetTier).toBe('full');
+    expect((await tagOf('9912')).cabinetTier).toBe('full');
+  });
+
+  it('前台规则：柜子类型提示默认不提示，只收三种', async () => {
     expect((await board()).rules.cabinetParity).toBe('none');
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'all_upper' })).status).toBe(400);
     const ok = await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'odd_upper' });
