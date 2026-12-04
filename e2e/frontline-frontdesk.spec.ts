@@ -689,3 +689,65 @@ test.describe('前端线 · 发卡台（新版）· 三台目标设备', () => {
     }
   });
 });
+
+test.describe('团队接待 · 滴手牌（2026-12-04 收银需求 02）', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会建团队、绑芯片号、发牌，只在门店电脑尺寸执行一次');
+
+  test('连续滴两张卡：按芯片号查到牌号加进这一批，读卡器的卡号不留在框里；再滴同一张不重复；发牌发出去；收银台看得到团队与备注（收银需求 10）', async ({ page }) => {
+    await login(page, 'linlan');
+    const today = (await getJson<{ today: string }>(page, '/api/auth/me')).today;
+    const free = uniqueByDigits((await boardOf(page)).tags)
+      .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit)
+      .map((t) => t.code)
+      .sort();
+    const at = Math.floor((free.length * 2) / 3);
+    const pair = free.slice(at, at + 2);
+    expect(pair.length, '有两张空闲的男宾普通柜').toBe(2);
+    const pool = await getJson<{ id: number; code: string }[]>(page, '/api/frontdesk/tags');
+    const idOf = (code: string) => pool.find((t) => t.code === code)!.id;
+    const uids = pair.map(() => `E2EG${randomUUID().replace(/-/g, '').slice(0, 6).toUpperCase()}`);
+    const created = await page.request.post('/api/group-bookings', {
+      data: { clientKey: randomUUID(), source: 'walkin', businessDate: today, teamName: `E2E 滴牌团 ${uids[0]}`, leaderName: '测试', leaderPhone: '', expectedCount: 5, specialRequirements: 'E2E 备注' },
+    });
+    expect(created.ok(), await created.text()).toBe(true);
+    const booking = (await created.json()) as { id: number; bookingNo: string };
+    try {
+      for (let i = 0; i < 2; i++) {
+        const r = await page.request.put(`/api/frontdesk/tags/${idOf(pair[i]!)}/card`, { data: { cardUid: uids[i] } });
+        expect(r.ok(), await r.text()).toBe(true);
+      }
+      await page.goto(`${NEW_URL}?tab=groups`);
+      await page.getByTestId(`group-item-${booking.bookingNo}`).click();
+      const input = page.getByTestId('group-tag-input');
+      await input.click();
+      // 读卡器：很快地打一串卡号再回车
+      for (const uid of [uids[0]!, uids[1]!, uids[0]!]) {
+        await page.keyboard.type(uid, { delay: 8 });
+        await page.keyboard.press('Enter');
+        await expect(input).toHaveValue('');
+      }
+      const batch = page.getByTestId('group-batch');
+      await expect(batch).toContainText(pair[0]!);
+      await expect(batch).toContainText(pair[1]!);
+      await expect(batch.locator('button')).toHaveCount(2);
+      await page.getByTestId('group-issue').click();
+      await expect(page.getByTestId('group-counts')).toContainText('已发 2 张');
+
+      // 收银需求 10：收银台打开团队的牌，看得到团队与备注
+      await page.goto('/crm/cashier');
+      await expect(page.getByTestId('cashier-desk')).toBeVisible();
+      await page.keyboard.type(pair[1]!, { delay: 40 });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('bill-tag')).toHaveText(pair[1]!);
+      const card = page.getByTestId('team-card');
+      await expect(card).toContainText(`E2E 滴牌团 ${uids[0]}`);
+      await expect(card).toContainText(`主手牌 ${pair[0]}`);
+      await expect(page.getByTestId('team-card-note')).toContainText('E2E 备注');
+    } finally {
+      for (let i = 0; i < 2; i++) await page.request.put(`/api/frontdesk/tags/${idOf(pair[i]!)}/card`, { data: { cardUid: null } });
+      const visits = (await boardOf(page)).tags.filter((t) => pair.includes(t.code) && t.visit).map((t) => t.visit!.id);
+      for (const id of visits) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：团队滴牌收尾' } });
+      await page.request.post(`/api/group-bookings/${booking.id}/close`, { data: { action: 'complete' } });
+    }
+  });
+});

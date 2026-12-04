@@ -23,6 +23,7 @@ import { Badge, Button, Input, Notice, Segmented, Skeleton } from '../../compone
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { BookingDialog, CountDialog, GroupOpsPanel, groupKeys, SignatureView, SignDialog } from '../frontdesk/groupKit';
 import { FrontdeskTabs } from './FrontdeskTabs';
+import { useDeskCardSwipe } from './deskCard';
 
 /** 一次接待最多 12 位（服务端同样的上限） */
 const MAX_BATCH = 12;
@@ -143,6 +144,24 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
   const remaining = b ? remainingOf(b) : 0;
   const open = b ? b.status === 'reserved' || b.status === 'in_progress' : false;
   const latestSig = useMemo(() => (b?.signatures.length ? b.signatures[b.signatures.length - 1]! : null), [b]);
+  /** 加进这一批（敲的牌号、滴卡查到的都走这里）；没加进去回 false */
+  const tryAdd = (code: string): boolean => {
+    if (!TAG_CODE_PATTERN.test(code)) return (toast({ tone: 'error', title: '牌号格式不对', body: '例如 A023、1088；滴卡的照常滴' }), false);
+    if (codes.some((c) => c.code === code)) return (setInput(''), false);
+    if (codes.length >= Math.min(MAX_BATCH, remaining)) return (toast({ tone: 'error', title: remaining <= codes.length ? `还能发 ${remaining} 张` : `一次最多 ${MAX_BATCH} 张，先发这一批` }), false);
+    setCodes((x) => (x.some((y) => y.code === code) ? x : [...x, { code, zone: sex }]));
+    setInput('');
+    return true;
+  };
+  // 2026-12-04 收银需求 02：团队接待滴手牌（M1 卡）按芯片号查到牌号加进这一批，可以连续滴；读卡器打进框里的那串卡号不留在框里
+  const swipe = useDeskCardSwipe({
+    active: open && remaining > 0 && !op.pending,
+    // 发完一批换一批：已滴过的清掉
+    opKey: `${id}:${b?.issuedCount ?? 0}`,
+    isDuplicate: (code) => codes.some((c) => c.code === code),
+    onTag: (hit) => tryAdd(hit.code),
+    onMessage: (m) => toast({ tone: m.tone === 'error' ? 'error' : 'info', title: m.text }),
+  });
 
   if (detail.isPending) return <Skeleton className="m-4 h-40" />;
   if (detail.isError && !b) return <LoadFailed className="m-4" title="这个团队没取回来" onRetry={() => void detail.refetch()} retrying={detail.isFetching} />;
@@ -150,11 +169,12 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
 
   const add = () => {
     const code = normalizeTagCode(input);
-    if (!TAG_CODE_PATTERN.test(code)) return toast({ tone: 'error', title: '牌号格式不对', body: '例如 A023、1088' });
-    if (codes.some((c) => c.code === code)) return setInput('');
-    if (codes.length >= Math.min(MAX_BATCH, remaining)) return toast({ tone: 'error', title: remaining <= codes.length ? `还能发 ${remaining} 张` : `一次最多 ${MAX_BATCH} 张，先发这一批` });
-    setCodes((x) => [...x, { code, zone: sex }]);
-    setInput('');
+    // 慢的读卡器、手敲进来的一长串芯片号：当刷卡查一次
+    if (!TAG_CODE_PATTERN.test(code) && code.length >= 8) {
+      setInput('');
+      return swipe.read(code);
+    }
+    tryAdd(code);
   };
   const onKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -297,7 +317,10 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
                 <button
                   key={c.code}
                   type="button"
-                  onClick={() => setCodes((x) => x.filter((y) => y.code !== c.code))}
+                  onClick={() => {
+                    setCodes((x) => x.filter((y) => y.code !== c.code));
+                    swipe.forget(c.code);
+                  }}
                   className="tap rounded-full border border-line bg-paper-2 px-2.5 py-1 text-[12.5px] font-semibold"
                   title="点一下拿掉"
                 >

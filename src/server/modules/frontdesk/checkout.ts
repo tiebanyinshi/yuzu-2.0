@@ -742,6 +742,22 @@ async function assertTeamSettlesTogether(tx: Tx, ids: number[], groupIds: (numbe
       tagCodes: missing.map((m) => m.tagCode),
     });
   }
+  // 2026-12-04 收银需求 12（默认做法，待店主确认）：团队的主手牌不能撇下团里还在店的人单独结——团员挂主的消费要算在主手牌上，
+  // 单独结了主手牌就只结了它自己的（原来「主手牌结账却只有自己的消费」）。团员要先走的办「本人先离场」，主手牌要先走的办「主手牌先离场」
+  const left = await tx<{ tagCode: string }[]>`
+    SELECT h.code AS tag_code FROM visits v JOIN hand_tags h ON h.id = v.tag_id JOIN visit_groups g ON g.id = v.group_id
+    WHERE v.status = 'open' AND v.id NOT IN ${tx(ids)} AND v.group_id IN ${tx(groups)}
+      AND g.group_booking_id IS NOT NULL AND g.master_visit_id IN ${tx(ids)}
+    ORDER BY h.code`;
+  if (left.length) {
+    throw conflict(
+      'TEAM_MASTER_LAST',
+      `主手牌要和团里还在店的人一起结（团员挂主的消费算在主手牌上）：把 ${left.map((m) => m.tagCode).join('、')} 一起勾上；主手牌要先走的按「本人买单」办主手牌先离场`,
+      {
+        tagCodes: left.map((m) => m.tagCode),
+      },
+    );
+  }
 }
 
 export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContext): Promise<CheckoutDetail> {

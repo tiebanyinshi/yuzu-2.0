@@ -61,6 +61,7 @@ import { useSubmitLatch } from './submitLatch';
 import { FLAG_LABELS, FLAGS, forgetKeptCart, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
 import { OrderSheet, sheetRowsOf, STATE_LABELS, type Sheet } from './orderDeskSheet';
 import { PickPanel, type Picking, type Step } from './orderDeskPick';
+import { TeamCard } from './TeamCard';
 
 /** 一次退菜：退哪一行、留几份（只退其中几份时）、责任岗位、原因 */
 type Voiding = { t: Target; line: DiningReceiptLine; p: PendingDish | null; keep: number; blame: VoidBlame; reason: string };
@@ -1240,6 +1241,8 @@ export function OrderDeskPage() {
           {target?.kind === 'guest' && (
             <div className="shrink-0 px-3 pt-2">
               <GuestNoteStrip visitId={target.g.visitId} />
+              {/* 2026-12-04 收银需求 10：团队手牌的套餐与备注 */}
+              <TeamCard visitId={target.g.visitId} className="mt-1.5" />
               {target.g.roomNo && !target.g.deliverRoom && (
                 <button
                   type="button"
