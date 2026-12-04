@@ -161,7 +161,8 @@ export function overstayOf(minutes: number): { level: 1 | 2 | 3; label: string; 
 }
 
 /** overtime 超时提醒（8.1.17 BW-1）：到 12 / 24 / 72 小时由每分钟的任务记一条（经办人「系统」），不能在页面上登记 */
-export const INCIDENT_KINDS = ['remind', 'surcharge', 'report', 'away', 'return', 'unsettled', 'overtime'] as const;
+/** away_overdue 外出逾期（8.3.28 I05）：不限时外出满 4 / 20 / 24 小时由每分钟的任务记一条（经办人「系统」），不能在页面上登记 */
+export const INCIDENT_KINDS = ['remind', 'surcharge', 'report', 'away', 'return', 'unsettled', 'overtime', 'away_overdue'] as const;
 export type IncidentKind = (typeof INCIDENT_KINDS)[number];
 export const INCIDENT_KIND_LABELS: Record<IncidentKind, string> = {
   remind: '已提醒',
@@ -171,12 +172,13 @@ export const INCIDENT_KIND_LABELS: Record<IncidentKind, string> = {
   return: '返回',
   unsettled: '未结离店',
   overtime: '超时提醒',
+  away_overdue: '外出逾期',
 };
 /**
  * 要有人跟进、写处理结果的（进「异常待办」）：上报、未结离店，与超时提醒（8.1.17）——超时提醒在客人离店以后、
  * 有了更高一级的提醒以后不再算待办（openTodoOf）
  */
-export const TODO_KINDS: readonly IncidentKind[] = ['report', 'unsettled', 'overtime'];
+export const TODO_KINDS: readonly IncidentKind[] = ['report', 'unsettled', 'overtime', 'away_overdue'];
 
 /** 加收挂到账单上的明细名称 */
 export const SURCHARGE_LINE_NAME = '超时加收';
@@ -199,14 +201,23 @@ export interface VisitIncident {
   resolved: { note: string; byName: string; at: string } | null;
   /** 超时提醒是哪一级（12 / 24 / 72 小时，8.1.17）；别的种类为 null */
   overtimeHours: number | null;
+  /** 外出逾期（8.3.28 I05）：哪一把外出锁、满几小时的那一级（4 / 20 / 24）；别的种类为 null */
+  awayLockId?: number | null;
+  awayHours?: number | null;
 }
 
 /**
  * 这一条异常现在还算不算待办（8.1.17）：上报、未结离店写了处理结果就不算；超时提醒另外在客人离店以后、
  * 这次来访有了更高一级的超时提醒以后也不算（服务端「异常待办」、手牌板的待办数是同一个口径，见 incident-read.ts 的 OPEN_TODO）
  */
-export function isOpenTodo(i: Pick<VisitIncident, 'kind' | 'resolved' | 'overtimeHours'>, all: readonly Pick<VisitIncident, 'kind' | 'overtimeHours'>[], visitOpen: boolean): boolean {
+export function isOpenTodo(
+  i: Pick<VisitIncident, 'kind' | 'resolved' | 'overtimeHours' | 'awayLockId' | 'awayHours'>,
+  all: readonly Pick<VisitIncident, 'kind' | 'overtimeHours' | 'awayLockId' | 'awayHours'>[],
+  visitOpen: boolean,
+): boolean {
   if (!TODO_KINDS.includes(i.kind) || i.resolved) return false;
+  // 外出逾期（8.3.28）：同一把锁有了更高一级的、客人离店以后不再算
+  if (i.kind === 'away_overdue') return visitOpen && !all.some((x) => x.kind === 'away_overdue' && x.awayLockId === i.awayLockId && (x.awayHours ?? 0) > (i.awayHours ?? 0));
   if (i.kind !== 'overtime') return true;
   return visitOpen && !all.some((x) => x.kind === 'overtime' && (x.overtimeHours ?? 0) > (i.overtimeHours ?? 0));
 }

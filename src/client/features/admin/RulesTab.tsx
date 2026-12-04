@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RECHARGE_SPEND_BASE_LABELS, RECHARGE_SPEND_BASES, type RechargeSpendBase } from '@shared/spend-quota';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check } from 'lucide-react';
 import { describeBusinessHours, HHMM } from '@shared/business-date';
@@ -30,6 +31,8 @@ interface Draft {
   maxConsume: string;
   /** 充值当日的储值消费比例（%，8.0.4）；空为不限 */
   spendPct: string;
+  /** 当天充值按什么算（8.3.37 D3） */
+  spendBase: RechargeSpendBase;
   reversalWindowHours: number | null;
   /** 全天营业时为 null */
   businessHours: { open: string; close: string } | null;
@@ -57,6 +60,7 @@ export function RulesTab() {
       maxRecharge: centsToInput(settings.data.maxRechargeCents),
       maxConsume: centsToInput(settings.data.maxConsumeCents),
       spendPct: settings.data.rechargeSpendPct === null ? '' : String(settings.data.rechargeSpendPct),
+      spendBase: settings.data.rechargeSpendBase,
       reversalWindowHours: settings.data.reversalWindowHours,
       businessHours: settings.data.businessHours,
       customBonusValidDays: settings.data.customBonusValidDays ? String(settings.data.customBonusValidDays) : '',
@@ -90,6 +94,7 @@ export function RulesTab() {
         maxRechargeCents,
         maxConsumeCents,
         rechargeSpendPct: spendPct,
+        rechargeSpendBase: draft.spendBase,
         reversalWindowHours: draft.reversalWindowHours,
         businessHours: draft.businessHours,
         customBonusValidDays: customDays,
@@ -203,13 +208,26 @@ export function RulesTab() {
           <Field
             label={
               <span className="inline-flex items-center gap-2">
-                充值当日的储值消费比例（%） <PendingBadge title="HY01：会员充了值的那一天，储值支付不超过「当天第一笔充值前的余额 + 当天充值实收 × 这个比例」；默认 70，待店主确认" />
+                充值当日的储值消费比例（%） <PendingBadge title="HY01：会员充了值的那一天，储值支付不超过「当天第一笔充值前的余额 + 当天充值 × 这个比例」；默认 70，待店主确认" />
               </span>
             }
             htmlFor="r-spend-pct"
-            hint="会员充了值的那一天，用储值付的钱不超过「充值前的余额 + 当天充值实收 × 这个比例」；例：新会员充 10 万、比例 70，当天最多用 7 万储值。超过的直接拒绝并显示剩余额度；留空不限"
+            hint="会员充了值的那一天，用储值付的钱不超过「充值前的余额 + 当天充值 × 这个比例」（当天充值按下一项算）；例：新会员充 10 万、不送赠金、比例 70，当天最多用 7 万储值。超过的直接拒绝并显示剩余额度；留空不限"
           >
             <Input id="r-spend-pct" value={draft.spendPct} inputMode="numeric" placeholder="不限" data-testid="rules-spend-pct" onChange={(e) => setDraft({ ...draft, spendPct: e.target.value })} />
+          </Field>
+          <Field
+            label="当天充值按什么算"
+            htmlFor="r-spend-base"
+            hint="上面那个比例乘的「当天充值」：实收加赠金（店主 2026-12 定版默认，例：充 1 万赠 1 千、比例 70，当天最多用 7,700 储值），或只算实收（以前的算法）；收银台现场办卡推荐的最低充值也按这里算"
+          >
+            <Select id="r-spend-base" value={draft.spendBase} onChange={(e) => setDraft({ ...draft, spendBase: e.target.value as RechargeSpendBase })} data-testid="rules-spend-base">
+              {RECHARGE_SPEND_BASES.map((b) => (
+                <option key={b} value={b}>
+                  {RECHARGE_SPEND_BASE_LABELS[b]}
+                </option>
+              ))}
+            </Select>
           </Field>
           <Field label="撤销与反结账时限" htmlFor="r-window" hint="消费或结账后多长时间内，值班经理及以上可以撤销消费、反结账；超过后只有店主可以（店主 2026-10-29 签认默认 48 小时）">
             <Select id="r-window" value={draft.reversalWindowHours ?? ''} onChange={(e) => setDraft({ ...draft, reversalWindowHours: e.target.value ? Number(e.target.value) : null })}>

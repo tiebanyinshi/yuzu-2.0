@@ -62,6 +62,9 @@ export async function bindTechnicianCard(deps: Deps, id: number, raw: unknown, c
     if (uid) {
       const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE store_id = ${currentStoreId()} AND card_uid = ${uid}`;
       if (tag) throw conflict('CARD_IS_TAG', `这张卡是手牌 ${tag.code} 的芯片，不能当技师工牌`);
+      // 8.3.29：员工当场授权的权限卡也不能当工牌
+      const [auth] = await tx<{ displayName: string }[]>`SELECT display_name FROM staff WHERE auth_card_uid = ${uid}`;
+      if (auth) throw conflict('CARD_IS_AUTH', `这张卡是${auth.displayName}的权限卡，不能当技师工牌`);
     }
     try {
       await tx`UPDATE technicians SET card_uid = ${uid}, updated_at = now() WHERE id = ${id}`;

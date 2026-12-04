@@ -34,7 +34,7 @@ import { NavLink } from 'react-router';
 import { deskEntries } from '@shared/frontdesk';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
-import { FRONTLINE_PATHS, isSwitched } from './frontlinePaths';
+import { FRONTLINE_PATHS, isSwitched, LOCKER_TAB_PATH } from './frontlinePaths';
 import { useFrontlineFit } from './frontlineNavFit';
 // 新版页面的 ⌥ 键要排在全局快捷键前面看（收银台收款时 ⌥数字 不跳页）：这个模块加载时就挂上监听，
 // 侧栏不是按需加载的，所以从这里引用，见 frontlineAltKeys.ts 开头
@@ -72,7 +72,8 @@ function useFrontlinePages() {
     { to: FRONTLINE_PATHS.tablet, key: 'tablet' as PageKey, name: '平板上菜', icon: Tablet, show: session.dining && can('dining.order') },
     { to: FRONTLINE_PATHS.kitchen, key: 'kitchen' as PageKey, name: '后厨出品', icon: ChefHat, show: session.dining && (can('dining.kitchen') || can('dining.order')) },
     // 第三波第 5–6 组（谁看得到照旧版的入口：柜况 frontdesk.read；泡池 technician.dispatch；大屏是上钟播报、上钟轮播、导览三页合一，有其中一页的就能进；吧台照取餐叫号页签）
-    { to: FRONTLINE_PATHS.locker, key: 'locker' as PageKey, name: '柜况', icon: Archive, show: can('frontdesk.read') },
+    // 8.3.36（I10）：柜况是发卡台的页签，看得到发卡台的由发卡台页头的页签进；看不到发卡台的（只收银的）照旧有这个入口
+    { to: LOCKER_TAB_PATH, key: 'locker' as PageKey, name: '柜况', icon: Archive, show: can('frontdesk.read') && !desks.issue },
     { to: FRONTLINE_PATHS.pool, key: 'pool' as PageKey, name: '泡池', icon: Bath, show: session.technicians && can('technician.dispatch') },
     {
       to: FRONTLINE_PATHS.screens,

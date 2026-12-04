@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
-import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, type RouteObject } from 'react-router';
-import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, MERGE_PAGES, oldAddressTarget, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
+import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, useSearchParams, type RouteObject } from 'react-router';
+import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, GROUP_TAB, LOCKER_TAB, MERGE_PAGES, oldAddressTarget, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ApiError, onAuthError, queryRetryDelay, shouldRetryQuery } from './lib/api';
 import { qk, useSessionQuery } from './lib/queries';
@@ -43,6 +43,8 @@ const MealGateDeskPage = lazyPage(() => import('./features/frontline/MealGateDes
 const TabletDeskPage = lazyPage(() => import('./features/frontline/TabletDeskPage').then((m) => m.TabletDeskPage));
 // 前端线第三波第 5–6 组：柜况、泡池、大屏（上钟播报、上钟轮播、导览）、吧台整页换新，先放 /crm/new/*
 const LockerDeskPage = lazyPage(() => import('./features/frontline/LockerDeskPage').then((m) => m.LockerDeskPage));
+const GroupDeskPage = lazyPage(() => import('./features/frontline/GroupDeskPage').then((m) => m.GroupDeskPage));
+const GroupBookingsPage = lazyPage(() => import('./features/frontdesk/GroupBookingsPage').then((m) => m.GroupBookingsPage));
 const PoolDeskPage = lazyPage(() => import('./features/frontline/PoolDeskPage').then((m) => m.PoolDeskPage));
 const ScreenDeskPage = lazyPage(() => import('./features/frontline/ScreenDeskPage').then((m) => m.ScreenDeskPage));
 const BarDeskPage = lazyPage(() => import('./features/frontline/BarDeskPage').then((m) => m.BarDeskPage));
@@ -79,12 +81,14 @@ const ContractPrintPage = lazyPage(() => import('./features/print/ContractPrintP
 const RefundPrintPage = lazyPage(() => import('./features/print/RefundPrintPage').then((m) => m.RefundPrintPage));
 const CupLabelsPrintPage = lazyPage(() => import('./features/print/CupLabelsPrintPage').then((m) => m.CupLabelsPrintPage));
 const PrebillPrintPage = lazyPage(() => import('./features/print/PrebillPrintPage').then((m) => m.PrebillPrintPage));
+const PrepayPrintPage = lazyPage(() => import('./features/print/PrepayPrintPage').then((m) => m.PrepayPrintPage));
 const SettlementPrintPage = lazyPage(() => import('./features/print/SettlementPrintPage').then((m) => m.SettlementPrintPage));
 const PatrolCodesPrintPage = lazyPage(() => import('./features/patrol/CodesPrintPage').then((m) => m.PatrolCodesPrintPage));
 const ShiftPrintPage = lazyPage(() => import('./features/print/ShiftPrintPage').then((m) => m.ShiftPrintPage));
 // ERP 工作区
 // 供应商在线对账确认（8.0.7 2.6）：供应商打开链接，不用登录
 const ReconPublicPage = lazyPage(() => import('./features/payables/ReconPublicPage').then((m) => m.ReconPublicPage));
+const InvoiceQrPublicPage = lazyPage(() => import('./features/sales-invoices/InvoiceQrPublicPage').then((m) => m.InvoiceQrPublicPage));
 const SupplierPublicPage = lazyPage(() => import('./features/purchasing/SupplierPublicPage').then((m) => m.SupplierPublicPage));
 // 8.2.19：客人扫水吧小票二维码看取餐进度（不登录）
 const PickupPublicPage = lazyPage(() => import('./features/dining/PickupPublicPage').then((m) => m.PickupPublicPage));
@@ -295,6 +299,21 @@ function KeepQueryNavigate({ to }: { to: string }) {
   return <Navigate to={{ pathname: to, search, hash }} replace />;
 }
 
+/** 发卡台（8.3.36 I10）：?tab=tags 是「柜况」页签（原来独立的柜况页），别的是发牌 */
+function FrontdeskEntry() {
+  const [params] = useSearchParams();
+  const tab = params.get('tab');
+  return tab === LOCKER_TAB ? <LockerDeskPage /> : tab === GROUP_TAB ? <GroupDeskPage /> : <IssueDeskPage />;
+}
+
+/** 原柜况地址跳到发卡台的「柜况」页签：别的查询参数与 # 照带 */
+function LockerTabNavigate() {
+  const { search, hash } = useLocation();
+  const params = new URLSearchParams(search);
+  params.set('tab', LOCKER_TAB);
+  return <Navigate to={{ pathname: FRONTLINE_PATHS.frontdesk, search: `?${params}`, hash }} replace />;
+}
+
 /**
  * 合并页的两个地址（docs/FRONTLINE_MERGE.md 第 1 节）。8.3.25 起都换过去、旧版都删了（店主 2026-12-03 QM9、QM10）：
  * 原地址是新版，/crm/new/* 跳回原地址（查询参数照带：站内通知、书签里还有）。
@@ -383,6 +402,8 @@ const router = createBrowserRouter([
   // 网络与同步（8.1.3 WL12）：不用登录也能打开——断网、登录页出问题时也要看得到
   { path: '/network', element: <NetworkPage /> },
   { path: '/r/:token', element: <ReconPublicPage /> },
+  // 8.3.35 I20：结账单上的开票码（客人扫码，不用登录）
+  { path: '/p/invoice/:token', element: <InvoiceQrPublicPage /> },
   // 8.0.21 供应商门户：报价、订单确认、发货预告（不用登录）
   { path: '/s/:token', element: <SupplierPublicPage /> },
   { path: '/q/:token', element: <PickupPublicPage /> },
@@ -396,6 +417,8 @@ const router = createBrowserRouter([
       { path: 'cup-labels/:orderNo', element: <CupLabelsPrintPage /> },
       // 收银台「打单」（8.1.44）：几张手牌的预结单
       { path: 'prebill/:ids', element: <PrebillPrintPage /> },
+      // 收银台「预付当前消费」的确认单（8.3.28 I05）：明细、这笔预付、客人签字
+      { path: 'prepay/:visitId/:depositId', element: <PrepayPrintPage /> },
       // 客诉台账（8.2.3，A4）
       { path: 'complaints/:from/:to/:status', element: <ComplaintsPrintPage /> },
       { path: 'shift/:id', element: <ShiftPrintPage /> },
@@ -541,16 +564,20 @@ const router = createBrowserRouter([
         element: <DeskLayout />,
         children: [
           // 前端线 8.3.0 的新版发卡台、收银台（共用补录纸质单的状态）；8.3.21 换到原地址，8.3.23 旧版删了
-          ...replacedRoutes('frontdesk', <IssueDeskPage />),
+          ...replacedRoutes('frontdesk', <FrontdeskEntry />),
           ...replacedRoutes('cashier', <CashierDeskPage />),
         ],
       },
-      // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态，只看；接了柜锁控制器的能远程开柜
-      ...replacedRoutes('locker', <LockerDeskPage />),
+      // 柜况（8.1.49，docs/LOCKERS_V8149.md）：全店手牌柜此刻的状态，只看；接了柜锁控制器的能远程开柜。
+      // 8.3.36（I10）起并进发卡台的「柜况」页签（/crm/frontdesk?tab=tags）：原地址与 /crm/new/lockers 跳过去，查询参数与 # 照带
+      { path: 'lockers', element: <LockerTabNavigate /> },
+      { path: 'new/lockers', element: <LockerTabNavigate /> },
       // 客诉台账（8.2.3，docs/V8223_FRONTDESK.md 第 3 条）
       ...replacedRoutes('complaints', <ComplaintDeskPage />),
       // 收银申请（8.2.30，docs/V8230_CASHIER.md 第 2 节）：没权限的收银员申请退款、反结账，值班经理批准或驳回
       { path: 'cashier-requests', element: <CashierRequestsPage /> },
+      // 团队预订（8.3.38 I09）：管家套餐与团队预订；按预订发牌在发卡台的「团队」页签（/crm/frontdesk?tab=groups）
+      { path: 'group-bookings', element: <GroupBookingsPage /> },
       // 前端线第二波：钟房、房态的新版（两页一起换；8.3.23 换到原地址、旧版删了，QM9、QM10）
       ...replacedRoutes('clockroom', <ClockDeskPage />),
       ...replacedRoutes('rooms', <RoomDeskPage />),

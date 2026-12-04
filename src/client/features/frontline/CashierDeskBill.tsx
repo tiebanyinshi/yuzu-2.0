@@ -3,18 +3,20 @@
  * 只管画：状态、处理函数、按键都在 CashierDeskPage 里，这里全靠 props。
  */
 import { CircleCheck, ReceiptText, UserRound } from 'lucide-react';
+import { awayUntilText } from '@shared/away-lock';
 import { minutesText } from '@shared/benefits';
 import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutDetail, type CheckoutPreview, type CheckoutSummary, type MemberDiscountOption } from '@shared/checkout';
 import type { CheckoutCouponOption } from '@shared/coupons';
 import { backfillText } from '@shared/backfill';
 import { KITCHEN_STATUS_LABELS } from '@shared/dining';
-import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail } from '@shared/frontdesk';
+import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail, type VisitHistoryEvent } from '@shared/frontdesk';
 import { sortedVisitIds } from '@shared/grants';
 import { rateLabel } from '@shared/line-discount';
+import { ticketDiscountTag } from '@shared/ticket-discount';
 import { maskPhone } from '@shared/labels';
 import { technicianText } from '@shared/technicians';
 import { formatYuan } from '@shared/money';
-import { TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_REFUND_LABELS, type TagDeposit } from '@shared/tag-deposit';
+import { TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_REFUND_LABELS, type TagDeposit } from '@shared/tag-deposit';
 import { api } from '../../lib/api';
 import type { useCan } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
@@ -22,17 +24,20 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
+import { NetPrintButton } from '../print/NetPrintButton';
 import { PrintButton } from '../print/PrintButton';
 import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
 import { BackfillNotice, type useBackfill } from '../frontdesk/backfill';
 import { LineOpStrip, type LineOp } from './CashierLineOps';
-import { giftOriginText, TICKET_LINE, TRAIL_LABELS, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import { giftOriginText, TICKET_LINE, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
 import { BillPerks } from '../frontdesk/desk';
 import { CashierDeskNotices } from './CashierDeskNotices';
 import { MemberPayStrip, useMateStream, type MateStream } from './CashierDeskMates';
 import { BillLockStrip } from './cashierDeskBillLock';
+import { CashierTrail, type ReduceDraft } from './cashierDeskAdjust';
+import { openPrepayReceipt } from './cashierDeskPrepay';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
@@ -65,6 +70,8 @@ export function CashierDeskBill({
   lookup,
   lookupInfo,
   trail,
+  me,
+  undo,
   supplement,
   setSupplement,
   paying,
@@ -101,7 +108,7 @@ export function CashierDeskBill({
   perkCoupon,
   setPerk,
   activeCoupons,
-  setCoupons,
+  removeCoupon,
   heldDeposits,
   refundOp,
   refundDeposit,
@@ -137,6 +144,9 @@ export function CashierDeskBill({
   lookup: string | null;
   lookupInfo: LookupInfo;
   trail: VisitDetail['history'];
+  /** 操作记录里的撤销（8.3.30 I17）：我是谁、点了哪一条 */
+  me: number;
+  undo: (u: NonNullable<VisitHistoryEvent['undo']>, text: string) => void;
   supplement: null | 'add' | 'buy';
   setSupplement: (x: null | 'add' | 'buy') => void;
   paying: boolean;
@@ -171,14 +181,16 @@ export function CashierDeskBill({
   /** 单项操作数字键「等一下再选」用页面的那一个（读卡器在打时页面能作废，见 LineOpStrip 的 picker） */
   linePick: DeferredPick;
   activeReduce: StagedReduce | null;
-  setReduce: (x: StagedReduce | null) => void;
+  /** 记一条整单调整（要授权）；null = 撤销现在这一条（8.3.30） */
+  setReduce: (x: ReduceDraft | null) => void;
   autoDiscount: MemberDiscountOption | null;
   countCard: CountCardPick;
   setCardUses: (x: { key: string; uses: Record<number, number> }) => void;
   perkCoupon: CheckoutCouponOption | null;
   setPerk: (x: null | { key: string; code: string }) => void;
   activeCoupons: StagedCoupon[];
-  setCoupons: (x: { key: string; list: StagedCoupon[] }) => void;
+  /** 撤掉登记在账单上的团购券（8.3.34，写原因） */
+  removeCoupon: (c: StagedCoupon) => void;
   heldDeposits: TagDeposit[];
   refundOp: ReturnType<typeof useFrontdeskOp<VisitDetail>>;
   refundDeposit: (x: VisitDetail, d: TagDeposit) => Promise<void>;
@@ -317,6 +329,8 @@ export function CashierDeskBill({
             <PrintButton path={`/print/checkout/${result.id}`} size="lg" testId="checkout-print">
               打印结账单
             </PrintButton>
+            {/* 8.3.35 I20：结清以后直接打到小票机（带开票码）；打印方式是「本机打印」或没有网口打印权限的不显示 */}
+            <NetPrintButton doc={{ type: 'checkout', id: result.id }} size="lg" testId="checkout-netprint" />
             <Button variant="primary" size="lg" onClick={() => nextGuest()} data-testid="checkout-next">
               下一位 <Kbd>Enter</Kbd>
             </Button>
@@ -377,29 +391,7 @@ export function CashierDeskBill({
       ) : visit.isError && !v ? (
         <LoadFailed title="这张手牌的账单没有取回来" onRetry={() => void visit.refetch()} />
       ) : !v ? null : tab === 'trail' ? (
-        <div className="flex min-h-0 flex-1 flex-col" data-testid="bill-trail">
-          <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-5 py-2.5 text-[12.5px] text-ink-3">
-            <span className="font-semibold text-ink-2">
-              手牌 <span className="num">{v.tag.code}</span> 这一单的操作记录，最新的在上面
-            </span>
-            <span className="ml-auto">
-              <Kbd>Esc</Kbd> 回到明细
-            </span>
-          </div>
-          <ul className="min-h-0 flex-1 overflow-y-auto">
-            {trail.map((h, i) => (
-              <li key={i} className="flex items-baseline gap-3 border-b border-line px-5 py-2.5 text-[13.5px]">
-                <span className="num w-[48px] shrink-0 text-[12.5px] text-ink-3">{formatTime(h.at)}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="font-semibold">{TRAIL_LABELS[h.kind] ?? '操作'}</span> · {h.text}
-                </span>
-                <span className="shrink-0 text-[12px] text-ink-3">{h.operatorName}</span>
-              </li>
-            ))}
-            {trail.length === 0 && <li className="px-5 py-10 text-center text-[13px] text-ink-3">这一单还没有操作。加单、退项、打折每一步都会记在这里。</li>}
-          </ul>
-          <p className="shrink-0 border-t border-line px-5 py-2 text-[12px] text-ink-3">要撤掉某一步：赠送、打折、改价在明细行上按 → 选「恢复原价」；退掉的项目敲 /bd（补单）重新补。</p>
-        </div>
+        <CashierTrail v={v} trail={trail} me={me} canCorrect={can('frontdesk.correct')} onUndo={undo} />
       ) : supplement && open ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <AddItemsDialog
@@ -491,7 +483,7 @@ export function CashierDeskBill({
               ) : (
                 <span className="rounded-sm bg-paper-3 px-1.5 text-[12px] font-bold text-ink-2">{v.status === 'cancelled' ? '已撤销' : '已结账'}</span>
               ))}
-            {v.awayLock && <span className="rounded-sm bg-clay-soft px-1.5 text-[12px] font-bold text-clay">锁牌外出，到 {formatTime(v.awayLock.lockUntil)}</span>}
+            {v.awayLock && <span className="rounded-sm bg-clay-soft px-1.5 text-[12px] font-bold text-clay">锁牌外出，{awayUntilText(v.awayLock.lockUntil, formatTime)}</span>}
             {/* 结账锁单（8.3.27 I04）：客人核对过预打单，锁着不能再挂账、转单、退项、打折 */}
             {open && v.billLock && <BillLockStrip lock={v.billLock} onUnlock={stream.unlock} />}
             {canEdit && (
@@ -566,7 +558,7 @@ export function CashierDeskBill({
               </button>
             )}
             {v.ticket && (
-              // 门票（照 demo）：能用 ↑↓ 选中；选中再点或按 → 是改票种；打折、赠送、改价、退项会提示改用改票种或整单优惠
+              // 门票（照 demo）：能用 ↑↓ 选中；选中再点或按 → 问降一档、打折、赠送、改价、恢复原价或改票种（8.3.31 / 8.3.32）
               <button
                 type="button"
                 disabled={!canEdit}
@@ -577,7 +569,18 @@ export function CashierDeskBill({
                 className={cn('flex w-full items-center gap-3 border-b border-line px-5 py-2.5 text-left', ticketSel && canEdit && 'bg-pine-tint')}
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14px] font-semibold">门票 · {v.ticket.name}</span>
+                  <span className="block truncate text-[14px] font-semibold">
+                    门票 · {v.ticket.name}
+                    {v.ticket.discount && (
+                      // 门票打折（8.3.32 I16）：赠送 / 几折 / 改价；改价失效（门票价钱变了）标红
+                      <span
+                        className={cn('ml-2 rounded-sm px-1 text-[12px] font-bold', v.ticket.discount.stale ? 'bg-ember-soft text-ember' : 'bg-yuzu-soft text-yuzu-deep')}
+                        data-testid="bill-ticket-discount"
+                      >
+                        {v.ticket.discount.stale ? '改价已失效' : ticketDiscountTag(v.ticket.discount)}
+                      </span>
+                    )}
+                  </span>
                   <span className="block truncate text-[12px] text-ink-3">
                     门票 · {v.ticket.tierLabel}
                     {open && (
@@ -587,12 +590,23 @@ export function CashierDeskBill({
                       </span>
                     )}
                     {v.ticket.extension && <span className="text-lake" data-testid="bill-ticket-extension">{` · 会员浴票延迟 ${minutesText(v.ticket.extension.minutes)}`}</span>}
+                    {!!v.ticket.segmentsDelta && (
+                      // 门票降档（8.3.31 I16）：按在店时长该算几档、降了几档
+                      <span className="font-semibold text-ember" data-testid="bill-ticket-downgrade">{` · 已降 ${-v.ticket.segmentsDelta} 档（按时长 ${v.ticket.rawSegments} 档）`}</span>
+                    )}
+                    {v.ticket.discount &&
+                      (v.ticket.discount.stale
+                        ? ` · 按 ${formatYuan(v.ticket.discount.listAmount)} 改的价，门票价钱变了，结账前恢复原价再改`
+                        : ` · ${v.ticket.discount.reason}（${v.ticket.discount.approvedByName ?? v.ticket.discount.byName}）`)}
                     {' · 按在店时长计，结账那一刻为准'}
-                    {ticketSel && canEdit ? ' · → 改票种（免票、换票种）；整单优惠按 F3 / F4' : ''}
+                    {ticketSel && canEdit ? ' · → 降一档、打折、赠送、改价、改票种；整单优惠按 F3 / F4' : ''}
                   </span>
                 </span>
                 <span className="num w-[44px] shrink-0 text-right text-[13.5px] text-ink-2">×1</span>
-                <Money cents={v.ticket.amount} className="w-[104px] shrink-0 justify-end text-[14px] font-semibold" />
+                <span className="flex w-[104px] shrink-0 flex-col items-end">
+                  <Money cents={v.ticket.amount - (v.ticket.discount?.discount ?? 0)} className="text-[14px] font-semibold" />
+                  {!!v.ticket.discount?.discount && <Money cents={v.ticket.amount} className="text-[12px] text-ink-4 line-through" />}
+                </span>
               </button>
             )}
             {v.lines.map((l) => {
@@ -667,7 +681,7 @@ export function CashierDeskBill({
               {activeReduce && (
                 <div className="mt-1 flex items-center gap-3 text-[13.5px]">
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">整单减免</span> · {activeReduce.reason} <span className="text-[12px] text-ink-3">收款时要经理授权</span>
+                    <span className="font-semibold">整单减免</span> · {activeReduce.reason} <span className="text-[12px] text-ink-3">{activeReduce.approverName}已授权，收款时自动带上</span>
                   </span>
                   <Money cents={-activeReduce.amount} signed className="font-semibold" />
                   <Button variant="secondary" size="sm" onClick={() => setReduce(null)} disabled={paying}>
@@ -708,26 +722,37 @@ export function CashierDeskBill({
                 </div>
               )}
               {activeCoupons.map((c) => (
-                <div key={c.code} className="mt-1 flex items-center gap-3 text-[13.5px]">
+                <div key={c.holdId} className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid={`group-buy-${c.holdId}`}>
                   <span className="min-w-0 flex-1 truncate">
                     <span className="font-semibold">团购券</span> · {COUPON_PLATFORM_LABELS[c.platform]} 尾号 {c.code.slice(-4)}
-                    {c.dealName ? ` · ${c.dealName}` : ''} <span className="text-[12px] text-ink-3">收款时自动带上</span>
+                    {c.dealName ? ` · ${c.dealName}` : ''} · {c.coverText}
+                    {activeCoupons.some((y) => y.visitId !== c.visitId) ? ` · 手牌 ${c.tagCode}` : ''}{' '}
+                    <span className={c.problem ? 'text-[12px] text-clay' : 'text-[12px] text-ink-3'}>
+                      {c.problem ?? (c.amount < c.faceCents ? `面值 ${formatYuan(c.faceCents)}，多的不找零` : '收款时自动带上')}
+                    </span>
                   </span>
                   <Money cents={-c.amount} signed className="font-semibold" />
-                  <Button variant="secondary" size="sm" disabled={paying} onClick={() => setCoupons({ key: teamKey, list: activeCoupons.filter((y) => y.code !== c.code) })}>
-                    撤销
+                  <Button variant="secondary" size="sm" disabled={paying} onClick={() => removeCoupon(c)}>
+                    撤掉
                   </Button>
                 </div>
               ))}
               {heldDeposits.map((d) => (
                 <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid={`deposit-held-${d.id}`}>
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">押金</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
-                    {d.ref && <span className="num"> · {d.ref}</span>} <span className="text-[12px] text-ink-3">{d.method === 'wallet' ? '结账时退回会员储值' : '结账时自动抵'}</span>
+                    <span className="font-semibold">{TAG_DEPOSIT_KIND_LABELS[d.kind ?? 'deposit']}</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
+                    {d.ref && <span className="num"> · {d.ref}</span>}
+                    {d.payerNote && ` · ${d.payerNote}`} <span className="text-[12px] text-ink-3">{d.method === 'wallet' ? '结账时退回会员储值' : '结账时自动抵'}</span>
                   </span>
                   <Money cents={d.amount} className="font-semibold" />
+                  {/* 预付当前消费（8.3.28 I05）：补打确认单给客人签字 */}
+                  {d.kind === 'current_bill_prepay' && (
+                    <Button variant="secondary" size="sm" onClick={() => openPrepayReceipt(v.id, d.id)} data-testid={`prepay-receipt-${d.id}`}>
+                      确认单
+                    </Button>
+                  )}
                   <Button variant="secondary" size="sm" disabled={paying || refundOp.busy} onClick={() => void refundDeposit(v, d)}>
-                    退押金
+                    {d.kind && d.kind !== 'deposit' ? '退预付' : '退押金'}
                   </Button>
                 </div>
               ))}
@@ -735,7 +760,7 @@ export function CashierDeskBill({
               {refundedDeposits.map((d) => (
                 <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px] text-ink-3" data-testid={`deposit-refunded-${d.id}`}>
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">押金</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
+                    <span className="font-semibold">{TAG_DEPOSIT_KIND_LABELS[d.kind ?? 'deposit']}</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
                     {d.ref && <span className="num"> · {d.ref}</span>} · 已退 · {TAG_DEPOSIT_REFUND_LABELS[d.refundKind ?? 'manual']} · {d.refundedByName ?? ''}{' '}
                     {d.refundedAt ? formatTime(d.refundedAt) : ''}
                   </span>
@@ -768,7 +793,7 @@ export function CashierDeskBill({
               本手牌 <span className="num">{activeLines.length}</span> 项{v.ticket ? ' + 门票' : ''}
             </span>
             <span>
-              小计 <Money cents={v.bill.amountCents + (v.ticket?.amount ?? 0) - (v.bill.discountCents ?? 0)} className="text-[15px] font-bold text-ink" />
+              小计 <Money cents={v.bill.amountCents + (v.ticket?.amount ?? 0) - (v.ticket?.discount?.discount ?? 0) - (v.bill.discountCents ?? 0)} className="text-[15px] font-bold text-ink" />
             </span>
           </div>
         </>

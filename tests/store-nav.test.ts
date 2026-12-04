@@ -36,8 +36,6 @@ describe('主导航的业务域', () => {
     expect(where).toMatchObject({
       发卡台: '前台',
       收银台: '前台',
-      // 柜况（8.1.49）：能看在店手牌的都有
-      柜况: '前台',
       预约: '前台',
       餐饮: '餐饮',
       房态中心: '房态',
@@ -109,9 +107,18 @@ describe('主导航的业务域', () => {
     const cashierItems = visibleStoreNav(canOf(cashierOnly), session({ permissions: cashierOnly })).flatMap((d) => d.items.map((i) => i.label));
     expect(cashierItems).toContain('收银台');
     expect(cashierItems).not.toContain('发卡台');
-    // 只有查看的：两个台都看得到（进去只能看），还有只看的柜况（8.1.49）
+    // 8.3.36（I10）：柜况是发卡台的页签；看不到发卡台的（只收银的）主导航照旧有「柜况」，进的是那个页签，归前台这一组
+    const cashierNav = visibleStoreNav(canOf(cashierOnly), session({ permissions: cashierOnly }));
+    const locker = cashierNav.flatMap((d) => d.items).find((i) => i.label === '柜况');
+    expect(locker?.to).toBe('/crm/frontdesk?tab=tags');
+    expect(cashierNav.find((d) => d.items.includes(locker!))?.label).toBe('前台');
+    // 只有查看的：两个台都看得到（进去只能看）；柜况在发卡台的页签里，主导航不再单列（8.3.36 I10）
     const readOnly: Permission[] = ['frontdesk.read'];
-    expect(visibleStoreNav(canOf(readOnly), session({ permissions: readOnly })).flatMap((d) => d.items.map((i) => i.label))).toEqual(['发卡台', '收银台', '柜况']);
+    expect(visibleStoreNav(canOf(readOnly), session({ permissions: readOnly })).flatMap((d) => d.items.map((i) => i.label))).toEqual(['发卡台', '收银台']);
+    // 店长（看得到发卡台）也没有单列的柜况
+    expect(visibleStoreNav(canOf(OWNER), session({ permissions: OWNER })).flatMap((d) => d.items.map((i) => i.label))).not.toContain('柜况');
+    // 柜况页签的地址归发卡台：没权限的门店外壳照发卡台的权限拦
+    expect(storePageOf('/crm/frontdesk')?.label).toBe('发卡台');
     const dishesOnly: Permission[] = ['dish.water'];
     const nav = visibleStoreNav(canOf(dishesOnly), session({ permissions: dishesOnly }));
     expect(nav.map((d) => [d.label, d.items.map((i) => i.label)])).toEqual([['餐饮', ['菜品']]]);

@@ -6,6 +6,7 @@ import type { Db } from '../../db';
 import type { Deps } from '../../lib/context';
 import { loadSettings } from '../settings';
 import { spendQuotaOf } from '../spend-quota';
+import { spendRuleOf, type SpendRule } from '@shared/spend-quota';
 import { businessDate } from './common';
 import { depositsOf } from './tag-deposit-read';
 import { getVisit } from './visits';
@@ -20,7 +21,7 @@ async function expiredBonusOf(db: Db, memberIds: readonly number[], at: Date): P
 }
 
 /** 某张手牌上的会员此刻能用多少储值（没有会员为 null） */
-async function memberAvailableOf(db: Db, visit: Pick<VisitBatchItem, 'id' | 'member'>, at: Date, pct: number | null, date: string): Promise<MemberAvailable | null> {
+async function memberAvailableOf(db: Db, visit: Pick<VisitBatchItem, 'id' | 'member'>, at: Date, rule: SpendRule, date: string): Promise<MemberAvailable | null> {
   const m = visit.member;
   if (!m) return null;
   const expired = (await expiredBonusOf(db, [m.id], at)).get(m.id) ?? 0;
@@ -31,7 +32,7 @@ async function memberAvailableOf(db: Db, visit: Pick<VisitBatchItem, 'id' | 'mem
   ).map((r) => Number(r.consumptionId));
   const principal = Number(m.principalBalance) + held.reduce((s, d) => s + d.split!.principal, 0);
   const bonus = Math.max(0, Number(m.bonusBalance) - expired) + held.reduce((s, d) => s + d.split!.bonus, 0);
-  const spendQuota = await spendQuotaOf(db, m.id, date, pct, reversing);
+  const spendQuota = await spendQuotaOf(db, m.id, date, rule, reversing);
   const total = principal + bonus;
   return { principal, bonus, total, spendQuota, cap: Math.max(0, Math.min(total, spendQuota ? spendQuota.remaining : total)) };
 }
@@ -40,11 +41,11 @@ async function memberAvailableOf(db: Db, visit: Pick<VisitBatchItem, 'id' | 'mem
 export async function getVisitsBatch(db: Db, deps: Deps, ids: readonly number[], includeHistory: boolean): Promise<VisitBatchItem[]> {
   const at = new Date();
   const date = await businessDate(db, deps, at);
-  const pct = (await loadSettings(db)).rechargeSpendPct;
+  const rule = spendRuleOf(await loadSettings(db));
   const out: VisitBatchItem[] = [];
   for (const id of new Set(ids)) {
     const v = await getVisit(db, id, deps.config.timezone);
-    out.push({ ...v, history: includeHistory ? v.history : [], memberAvailable: await memberAvailableOf(db, v, at, pct, date) });
+    out.push({ ...v, history: includeHistory ? v.history : [], memberAvailable: await memberAvailableOf(db, v, at, rule, date) });
   }
   return out;
 }

@@ -75,6 +75,12 @@ export interface FrontdeskRules {
   lineDiscountFloors: import('./line-discount').LineDiscountFloors;
   /** 手牌押金（8.2.1）：收押金时先填好的金额（分），可以改；0 = 不预填 */
   tagDepositDefaultCents: number;
+  /** 一笔押金 / 预付最多多少（分，8.3.28 I05）：默认 ¥100,000，不能超过 MAX_TAG_DEPOSIT */
+  tagDepositMaxCents: number;
+  /** 解开结账锁单要不要经理当场授权（8.3.31 D2，billUnlockRequireAuth）：默认不要，只要写原因 */
+  billUnlockRequireAuth: boolean;
+  /** 门票一键降档要不要经理当场授权（8.3.31 D2）：默认只有累计降超过一档才要；打开以后每降一档都要 */
+  ticketDowngradeRequireAuth: boolean;
   /**
    * 港元现金（8.2.30，CM-2、CM-3）：每 1 港元折多少人民币（百万分之一，920000 = 0.92）；null = 不收港元（默认）。
    * 店长在后台「手牌与前台 → 收银台」改；结账时记下当时的汇率，以后改不影响已结的单
@@ -84,6 +90,40 @@ export interface FrontdeskRules {
   bigChangeCents: number;
   /** 交班盲点（8.2.30，CM-9）：开了以后交班页先填实点、提交前不显示应有现金与差额；默认关 */
   shiftBlind: boolean;
+  /**
+   * 结账单开票二维码（8.3.35 I20、D5）：客人手机能打开的柚子地址（例如 https://yuzu.example.com），扫码页是「地址 + /p/invoice/令牌」；
+   * 空 = 不打开票码（默认：门店电脑用的局域网地址客人手机打不开，要店长在后台「手牌与前台 → 收银台」填对外的地址）
+   */
+  invoiceQrBaseUrl: string;
+  /**
+   * 上下柜提示（8.3.36 I10）：手牌没设上柜 / 下柜的，发卡台按牌号末位的单双号提示（odd_upper 单号上柜 / even_upper 双号上柜），none 不提示（默认）。
+   * 只做提示，发牌不按它自动分
+   */
+  cabinetParity: CabinetParity;
+}
+
+// ───────── 上下柜与空闲时长（8.3.36 I10，docs/CASHIER_V8326.md 第 25 节）─────────
+export const CABINET_TIERS = ['upper', 'lower'] as const;
+export type CabinetTier = (typeof CABINET_TIERS)[number];
+export const CABINET_TIER_LABELS: Record<CabinetTier, string> = { upper: '上柜', lower: '下柜' };
+export const CABINET_PARITIES = ['none', 'odd_upper', 'even_upper'] as const;
+export type CabinetParity = (typeof CABINET_PARITIES)[number];
+export const CABINET_PARITY_LABELS: Record<CabinetParity, string> = { none: '不提示', odd_upper: '单号上柜、双号下柜', even_upper: '双号上柜、单号下柜' };
+
+/** 这张牌是上柜还是下柜：设了的照设的；没设的按单双号规则（牌号末位数字）；都没有为 null */
+export function cabinetTierOf(t: { code: string; cabinetTier: CabinetTier | null }, parity: CabinetParity): CabinetTier | null {
+  if (t.cabinetTier) return t.cabinetTier;
+  if (parity === 'none') return null;
+  const last = Number(t.code.slice(-1));
+  if (!Number.isInteger(last)) return null;
+  const odd = last % 2 === 1;
+  return odd === (parity === 'odd_upper') ? 'upper' : 'lower';
+}
+
+/** 空了多少分钟（空闲的牌；在用的、从没发过的为 null） */
+export function idleMinutesOf(t: { visit: unknown; lastReleasedAt: string | null }, nowMs: number): number | null {
+  if (t.visit || !t.lastReleasedAt) return null;
+  return Math.max(0, Math.floor((nowMs - new Date(t.lastReleasedAt).getTime()) / 60_000));
 }
 
 /** 买角的一条数字代号：1–4 位数字 → 价目项目（与价格档）；价格照挂账时项目的当前价 */
@@ -111,9 +151,14 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   buyCodes: [],
   lineDiscountFloors: { cashier: 90, duty: 70, lead: 50, owner: 0 },
   tagDepositDefaultCents: 10000,
+  tagDepositMaxCents: 10_000_000,
+  billUnlockRequireAuth: false,
+  ticketDowngradeRequireAuth: false,
   hkdRatePpm: null,
   bigChangeCents: 50000,
   shiftBlind: false,
+  invoiceQrBaseUrl: '',
+  cabinetParity: 'none',
 };
 
 /** 牌号：0–2 位大写字母前缀 + 1–5 位数字 */
@@ -287,6 +332,10 @@ export interface HandTag {
 /** 在店手牌状态板上的一张卡片 */
 export interface BoardTag extends HandTag {
   visit: BoardVisit | null;
+  /** 上柜还是下柜（8.3.36 I10）：后台设的，没设为 null（页面按规则的单双号提示，见 cabinetTierOf） */
+  cabinetTier: CabinetTier | null;
+  /** 最后一次空出来的时刻（8.3.36 I10，空闲的牌才有）：客人离场、取消来访、换走的最晚那一次；在用的、从没发过的为 null */
+  lastReleasedAt: string | null;
 }
 
 export interface BoardVisit {
@@ -314,8 +363,10 @@ export interface BoardVisit {
   gifts: number;
   /** 临时外出（8.1.15，docs/FRONTDESK_RISK_V8115.md）：从几点起；牌照旧占着，不能发给别人。没外出为 null */
   awaySince: string | null;
-  /** 锁牌外出（8.2.7）：锁到几点；没锁为 null */
+  /** 锁牌外出（8.2.7）：锁到几点；没锁、不限时外出为 null（看 awayLocked） */
   awayLockUntil: string | null;
+  /** 锁牌外出锁着（8.3.28 起有不限时外出，锁着不一定有到期时刻） */
+  awayLocked?: boolean;
   /** 这次来访上没处理完的异常待办（上报、未结离店）几条 */
   openTodos: number;
   /** 前台备注（8.1.44）：这位客人与他所在同行组上没撤下的备注带的标签（去重，如「客诉」），收银台清单上标出来 */
@@ -410,10 +461,33 @@ export interface GroupMate {
 
 export interface VisitHistoryEvent {
   at: string;
-  /** 8.3.27 加 refund（退款单）、request（收银申请）、lock（锁牌外出、结账锁单） */
-  kind: 'checkin' | 'swap' | 'join' | 'leave' | 'post' | 'void' | 'close' | 'ticket' | 'reopen' | 'incident' | 'discount' | 'deposit' | 'guest' | 'refund' | 'request' | 'lock';
+  /** 8.3.27 加 refund（退款单）、request（收银申请）、lock（锁牌外出、结账锁单）；8.3.30 加 adjust（整单调整） */
+  kind: 'checkin' | 'swap' | 'join' | 'leave' | 'post' | 'void' | 'close' | 'ticket' | 'reopen' | 'incident' | 'discount' | 'deposit' | 'guest' | 'refund' | 'request' | 'lock' | 'adjust';
   text: string;
   operatorName: string;
+  /**
+   * 能在操作记录里点「撤销」的（8.3.30 I17）：单项打折（按明细撤）、整单调整（按这一条撤）。
+   * revocable 只看状态（还有效、账单没结）；是不是本人由页面按 operatorId 判断，服务端撤销时再核对（本人或有更正权限的人）
+   */
+  undo?: { target: 'line_discount' | 'bill_adjustment' | 'ticket_downgrade' | 'ticket_discount'; id: number; operatorId: number; revocable: boolean; why: string };
+}
+
+/** 整单调整（8.3.30 I17，docs/CASHIER_V8326.md 第 13 节）：结账前的整单打折、整单减免（含抹零），记的时候已经授权；金额单位分 */
+export interface BillAdjustmentView {
+  id: number;
+  /** 一起结的几张手牌（来访编号升序）；结账时要结的必须正好是这几张 */
+  visitIds: number[];
+  kind: 'bill_discount' | 'bill_waiver';
+  /** 整单打折：收原价的万分之几（9000 = 九折） */
+  rateBp: number | null;
+  /** 记的时候的应收（已扣单项打折） */
+  base: number;
+  amount: number;
+  reason: string;
+  operatorId: number;
+  operatorName: string;
+  approverName: string;
+  createdAt: string;
 }
 
 /**
@@ -486,6 +560,11 @@ export interface VisitDetail {
     endAt: string | null;
     /** 会员的浴票延迟（v0.7.25 续）：多给几分钟不跳档（在店的按门店当前营业日，已结账的按结账单记下的）；没有为 null */
     extension: Omit<import('./checkout').TicketExtension, 'version'> | null;
+    /** 一键降档（8.3.31 I16）：降了几档（0 不降、-1 降一档……）与按在店时长算出的档数（segments 是降完的）；升级前的服务端没有这两项 */
+    segmentsDelta?: number;
+    rawSegments?: number;
+    /** 门票打折 / 赠送 / 改价（8.3.32 I16）：在店客人门票上有效的那条，按此刻的门票算；没有为 null，升级前的服务端没有这一项 */
+    discount?: import('./ticket-discount').TicketDiscountView | null;
   } | null;
   /** 已结账离店时的结账单 */
   checkout: { id: number; checkoutNo: string; status: 'completed' | 'voided' } | null;
@@ -521,7 +600,15 @@ export type FrontdeskOpLookup =
         | 'tag_away_unlock'
         | 'meal_entry'
         | 'bill_lock'
-        | 'bill_unlock';
+        | 'bill_unlock'
+        | 'bill_adjustment'
+        | 'bill_adjustment_revoke'
+        | 'ticket_downgrade'
+        | 'ticket_downgrade_revoke'
+        | 'ticket_discount'
+        | 'ticket_discount_revoke'
+        | 'group_buy_hold'
+        | 'group_buy_hold_remove';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

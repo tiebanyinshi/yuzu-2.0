@@ -1,28 +1,36 @@
 import { useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
-import { GRANT_TTL_MINUTES, type GrantPurpose, type GrantRequest, type Granted } from '@shared/grants';
+import { useQuery } from '@tanstack/react-query';
+import { Nfc, ShieldCheck } from 'lucide-react';
+import { AUTH_PIN_LENGTH, GRANT_TTL_MINUTES, type Approver, type AuthorizeCredentials, type GrantPurpose, type GrantRequest, type Granted } from '@shared/grants';
 import { api, errorMessage } from '../lib/api';
 import { useResetOnOpen } from '../lib/useResetOnOpen';
+import { cn } from '../lib/utils';
+import { useCardReader } from '../features/frontdesk/TagCardInput';
 import { Dialog } from './Overlay';
 import { Button, Field, Input, Notice } from './ui';
 
 const TEXT: Record<GrantPurpose, { title: string; who: string }> = {
-  vip_tag: { title: '使用 VIP 柜', who: '请值班经理、店总或店主输入自己的账号密码' },
-  over_limit: { title: '超过单笔上限', who: '请店总或店主输入自己的账号密码' },
-  checkout_discount: { title: '优惠 / 免单', who: '请值班经理、店总或店主输入自己的账号密码' },
-  ticket_discount: { title: '降低票种 / 免票', who: '请值班经理、店总或店主输入自己的账号密码' },
-  member_refund: { title: '退储值', who: '请店总或店主输入自己的账号密码' },
-  member_phone: { title: '改会员手机号', who: '请值班经理、店总或店主输入自己的账号密码' },
-  line_void: { title: '退菜（超过小额上限）', who: '请值班经理、店总或店主看过菜名、金额与原因后输入自己的账号密码' },
-  checkin_risk: { title: '前台风控（未结离店发牌 / 超时加收）', who: '请值班经理、店总或店主看过下面的内容后输入自己的账号密码' },
-  line_discount: { title: '单项打折（超过你的下限）', who: '请岗位下限够的值班经理、店总或店主看过项目与折后价后输入自己的账号密码' },
-  company_charge: { title: '公司承担', who: '请值班经理、店总或店主看过金额与原因后输入自己的账号密码（不能由收银的本人授权）' },
+  vip_tag: { title: '使用 VIP 柜', who: '请值班经理、店总或店主授权' },
+  over_limit: { title: '超过单笔上限', who: '请店总或店主授权' },
+  checkout_discount: { title: '优惠 / 免单', who: '请值班经理、店总或店主授权' },
+  ticket_discount: { title: '降低票种 / 免票', who: '请值班经理、店总或店主授权' },
+  member_refund: { title: '退储值', who: '请店总或店主授权' },
+  member_phone: { title: '改会员手机号', who: '请值班经理、店总或店主授权' },
+  line_void: { title: '退菜（超过小额上限）', who: '请值班经理、店总或店主看过菜名、金额与原因后授权' },
+  checkin_risk: { title: '前台风控（未结离店发牌 / 超时加收）', who: '请值班经理、店总或店主看过下面的内容后授权' },
+  line_discount: { title: '单项打折（超过你的下限）', who: '请岗位下限够的值班经理、店总或店主看过项目与折后价后授权' },
+  company_charge: { title: '公司承担', who: '请值班经理、店总或店主看过金额与原因后授权（不能由收银的本人授权）' },
+  bill_unlock: { title: '解开结账锁单', who: '请值班经理、店总或店主看过手牌与原因后授权' },
+  ticket_downgrade: { title: '门票降档', who: '请值班经理、店总或店主看过手牌、档数与原因后授权' },
+  ticket_line_discount: { title: '门票打折', who: '请岗位够打到这个价的人看过手牌、门票与原因后授权' },
 };
 
 /**
- * 当场授权：授权人在这里输入自己的账号密码，服务端签发 5 分钟内一次有效的授权。
- * 密码只随这一次授权请求发出，不保存、不进入「结果待确认」记录；业务请求只带授权编号。
- * 用于 VIP 柜（散客或等级不够的会员）、超过单笔上限的充值 / 消费、结账的优惠 / 免单与降低票种 / 免票（R1.2）。
+ * 当场授权：服务端核对授权人后签发 5 分钟内一次有效的授权，业务请求只带授权编号。
+ * 授权人怎么证明是自己（8.3.29，I17，D4）：刷自己的权限卡，或点选自己、输 6 位授权密码；手机号 + 登录密码收在「其他方式」里。
+ * 本店能授权这一项的人都还没有授权密码、权限卡时，直接显示手机号 + 登录密码（与 8.3.29 以前一样）。
+ * 卡号、密码只随这一次授权请求发出，不保存、不进入「结果待确认」记录。
+ * 用于 VIP 柜（散客或等级不够的会员）、超过单笔上限的充值 / 消费、结账的优惠 / 免单与降低票种 / 免票（R1.2）等。
  */
 export function AuthorizeDialog<R extends GrantRequest>({
   open,
@@ -39,29 +47,59 @@ export function AuthorizeDialog<R extends GrantRequest>({
   onClose: () => void;
   onGranted: (grant: Granted<R>) => void;
 }) {
+  const [mode, setMode] = useState<'quick' | 'password' | null>(null);
+  const [picked, setPicked] = useState<number | null>(null);
+  const [pin, setPin] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useResetOnOpen(open, () => {
+    setMode(null);
+    setPicked(null);
+    setPin('');
     setUsername('');
     setPassword('');
     setError(null);
   });
+  // 本店能授权这一项的人（点选用）；取不回来就只给手机号 + 登录密码
+  const approvers = useQuery({
+    queryKey: ['auth', 'approvers', request.purpose],
+    queryFn: () => api.get<Approver[]>(`/api/auth/approvers?purpose=${request.purpose}`),
+    enabled: open,
+    staleTime: 30_000,
+  });
+  const list = approvers.data ?? [];
+  const quickReady = list.some((a) => a.hasPin || a.hasCard);
+  const shown = mode ?? (quickReady ? 'quick' : 'password');
 
-  const submit = async () => {
+  const submit = async (credentials: AuthorizeCredentials) => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      const grant = await api.post<Granted<R>>('/api/auth/authorize', { username: username.trim(), password, ...request });
-      setPassword('');
+      const grant = await api.post<Granted<R>>('/api/auth/authorize', { ...credentials, ...request });
       onGranted(grant);
     } catch (e) {
-      setPassword('');
       setError(errorMessage(e));
     } finally {
+      setPin('');
+      setPassword('');
       setBusy(false);
     }
+  };
+  // 刷权限卡：哪一种方式下都认（光标在输入框里时键盘式读卡器打进框里，不当刷卡）
+  useCardReader(open && !busy, {
+    onCard: (uid) => void submit({ mode: 'card', cardUid: uid }),
+    onReadError: (message) => setError(message),
+  });
+
+  const pinReady = picked !== null && pin.length === AUTH_PIN_LENGTH;
+  const passwordReady = !!username.trim() && !!password;
+  const go = () => {
+    if (shown === 'quick') {
+      if (pinReady) void submit({ mode: 'pin', staffId: picked, pin });
+    } else if (passwordReady) void submit({ mode: 'password', username: username.trim(), password });
   };
 
   return (
@@ -79,7 +117,7 @@ export function AuthorizeDialog<R extends GrantRequest>({
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             取消
           </Button>
-          <Button variant="primary" loading={busy} disabled={!username.trim() || !password} onClick={submit} data-testid="authorize-submit">
+          <Button variant="primary" loading={busy} disabled={shown === 'quick' ? !pinReady : !passwordReady} onClick={go} data-testid="authorize-submit">
             授权
           </Button>
         </>
@@ -90,7 +128,7 @@ export function AuthorizeDialog<R extends GrantRequest>({
         autoComplete="off"
         onSubmit={(e) => {
           e.preventDefault();
-          if (username.trim() && password) void submit();
+          go();
         }}
       >
         <ul className="space-y-1 rounded-lg border border-yuzu-deep/25 bg-yuzu-tint px-4 py-3 text-[13.5px] font-semibold text-ink">
@@ -98,14 +136,80 @@ export function AuthorizeDialog<R extends GrantRequest>({
             <li key={l}>{l}</li>
           ))}
         </ul>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="授权人手机号" htmlFor="authorize-username">
-            <Input id="authorize-username" data-autofocus value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" autoCapitalize="off" />
-          </Field>
-          <Field label="授权人密码" htmlFor="authorize-password">
-            <Input id="authorize-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
-          </Field>
-        </div>
+        {shown === 'quick' ? (
+          <div className="space-y-3" data-testid="authorize-quick">
+            <p className="flex items-center gap-2 rounded-lg border border-pine/30 bg-pine-tint px-3 py-2 text-[13.5px] font-semibold text-pine">
+              <Nfc className="size-4 shrink-0" /> 授权人把自己的权限卡放到读卡器上，一刷就授权
+            </p>
+            <div>
+              <p className="mb-1.5 text-[12.5px] text-ink-3">或者点选授权人，输他的 {AUTH_PIN_LENGTH} 位授权密码：</p>
+              <div className="flex flex-wrap gap-2">
+                {list.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    disabled={!a.hasPin || busy}
+                    aria-pressed={picked === a.id}
+                    title={a.hasPin ? undefined : '还没有授权密码（店主在后台「员工账号」里生成，或本人在「修改密码」里生成）'}
+                    onClick={() => {
+                      setPicked(a.id);
+                      setPin('');
+                      setError(null);
+                    }}
+                    className={cn(
+                      'flex min-h-11 flex-col items-start rounded-lg border px-3 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-45',
+                      picked === a.id ? 'border-pine bg-pine-tint' : 'border-line-strong bg-card hover:border-pine/60',
+                    )}
+                    data-testid={`approver-${a.id}`}
+                  >
+                    <span className="text-[14px] font-bold text-ink">{a.name}</span>
+                    <span className="text-[12px] text-ink-3">{a.hasPin ? a.roleLabel : `${a.roleLabel} · 没有授权密码`}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            {picked !== null && (
+              <Field label={`${list.find((a) => a.id === picked)?.name ?? ''}的授权密码（${AUTH_PIN_LENGTH} 位数字）`} htmlFor="authorize-pin">
+                <Input
+                  id="authorize-pin"
+                  type="password"
+                  inputMode="numeric"
+                  autoFocus
+                  maxLength={AUTH_PIN_LENGTH}
+                  value={pin}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/\D/g, '').slice(0, AUTH_PIN_LENGTH);
+                    setPin(next);
+                    // 输满 6 位直接授权
+                    if (next.length === AUTH_PIN_LENGTH && picked !== null) void submit({ mode: 'pin', staffId: picked, pin: next });
+                  }}
+                  autoComplete="new-password"
+                  className="num tracking-[0.4em]"
+                  data-testid="authorize-pin"
+                />
+              </Field>
+            )}
+            <button type="button" className="text-[12.5px] font-semibold text-ink-3 underline underline-offset-2" onClick={() => setMode('password')} data-testid="authorize-other">
+              其他方式：授权人手机号 + 登录密码
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="授权人手机号" htmlFor="authorize-username">
+                <Input id="authorize-username" data-autofocus value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" autoCapitalize="off" />
+              </Field>
+              <Field label="授权人密码" htmlFor="authorize-password">
+                <Input id="authorize-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
+              </Field>
+            </div>
+            {quickReady && (
+              <button type="button" className="text-[12.5px] font-semibold text-ink-3 underline underline-offset-2" onClick={() => setMode('quick')} data-testid="authorize-quick-back">
+                刷权限卡，或点选授权人输授权密码
+              </button>
+            )}
+          </div>
+        )}
         {/* 回车提交 */}
         <button type="submit" hidden aria-hidden tabIndex={-1} />
         {error && <Notice tone="error" title={error} />}

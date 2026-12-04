@@ -275,7 +275,14 @@ export function ClockDeskPage() {
     await dispatchPending(l, pendCtx(carry, true), carry);
   };
   const op = useFrontdeskOp<ClockroomBoard | true>({ type: 'technician_state', visitId: null, technicianId: sel?.id ?? null, staffName: session.staff.displayName, pick: doneOnFound });
-  const setBoard = (b: ClockroomBoard) => qc.setQueryData(clockroomKey, b);
+  /**
+   * 写进接口回来的新看板。先取消还在路上的定时刷新：在动作之前发出、之后才回来的那一份是旧的，会把技师盖回动作之前的状态，
+   * 接着按的 F 键就照旧状态做（暂离以后马上按 F2，提示少了「暂离中直接下牌」；main f6aec15 的浏览器用例）
+   */
+  const setBoard = async (b: ClockroomBoard) => {
+    await qc.cancelQueries({ queryKey: clockroomKey });
+    qc.setQueryData(clockroomKey, b);
+  };
   const say = (t: BoardTechnician | null, title: string, body?: string) => {
     setRecent({ text: body ? `${title}。${body}` : title, techId: t?.id ?? null, at: Date.now() });
     toast({ tone: 'success', title, body });
@@ -309,7 +316,7 @@ export function ClockDeskPage() {
       ...(ev.technicianId ? { technicianIds: [ev.technicianId] } : {}),
     }));
     if (!done) return;
-    if (done !== true) setBoard(done);
+    if (done !== true) await setBoard(done);
     else await boardQ.refetch();
     say(techs.find((x) => x.id === ev.technicianId) ?? null, `撤销了：${who}${ev.text}`, '回到了调之前的位置');
   };
@@ -337,7 +344,7 @@ export function ClockDeskPage() {
   /** 不用留「待确认」的动作：上牌、下牌、暂离、回来、排到队尾 */
   const post = async (t: BoardTechnician, action: string, reason?: string) => {
     const b = await api.post<ClockroomBoard>(`/api/clockroom/technicians/${t.id}/state`, { action, ...(reason ? { reason } : {}) });
-    setBoard(b);
+    await setBoard(b);
     return b;
   };
   /** 暂离回来排哪由店里后台「钟房规则」定（需求方 2026-11-30 定：按 demo 保留原位，上线时把这个开关改成回原位） */
@@ -437,7 +444,7 @@ export function ClockDeskPage() {
         amount: null,
       }));
       if (!done) return;
-      if (done !== true) setBoard(done);
+      if (done !== true) await setBoard(done);
       else await boardQ.refetch();
       say(t, `${label(t)}调到了 ${target!.techNo} 号前面（第 ${to} 位）`, `原因：${reason.trim()}；调错了按 Ctrl+Z 撤销`);
     } catch (e) {
@@ -532,7 +539,7 @@ export function ClockDeskPage() {
     const r = leaveRequest(t.id, { days, leaveType, reason, autoReturn });
     const done = await op.submit((key) => ({ url: r.url, body: { ...r.body, clientKey: key }, tagCodes: [label(t)], summary: r.summary, amount: null }));
     if (!done) return;
-    if (done !== true) setBoard(done);
+    if (done !== true) await setBoard(done);
     else await boardQ.refetch();
     if (days === 1) say(t, `${label(t)}${r.summary}`, '不进排位、不能派钟；上牌（F2）或再按 F6 就取消');
     else say(t, `${label(t)}${r.summary}`, can('technician.manage') ? '已批准，今天起不进排位' : '记成待审批的休假单，要有名册权限的人批；今天照旧排位');
@@ -549,7 +556,7 @@ export function ClockDeskPage() {
       setArmed(null);
       const done = await op.submit((key) => ({ url: `/api/clockroom/technicians/${t.id}/state`, body: { action: 'resume', clientKey: key }, tagCodes: [label(t)], summary: '复牌', amount: null }));
       if (!done) return;
-      if (done !== true) setBoard(done);
+      if (done !== true) await setBoard(done);
       else await boardQ.refetch();
       return say(t, `${label(t)}复牌了`, '现在是未上牌；上牌按 F2（排到队尾）');
     }
@@ -568,7 +575,7 @@ export function ClockDeskPage() {
       amount: null,
     }));
     if (!done) return;
-    if (done !== true) setBoard(done);
+    if (done !== true) await setBoard(done);
     else await boardQ.refetch();
     say(t, `${label(t)}停牌了（${reason.trim()}）`, '不进排位、不能派钟，明天也一直停，直到按 F10 复牌');
   };
@@ -591,7 +598,7 @@ export function ClockDeskPage() {
     }
     setArmed(null);
     try {
-      setBoard(await api.post<ClockroomBoard>('/api/clockroom/sign-in-all'));
+      await setBoard(await api.post<ClockroomBoard>('/api/clockroom/sign-in-all'));
       setText('');
       say(null, `上牌 ${todo.length} 位（${who}）`, `都排在各自工种的队尾${skipped ? `；跳过 ${skipped}` : ''}`);
     } catch (e) {

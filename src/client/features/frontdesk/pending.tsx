@@ -70,7 +70,17 @@ export type FrontdeskOpType =
   | 'cashier_void_approve'
   /** 结账锁单、解锁（8.3.27 I04，对象是一起结账的来访，在收银台） */
   | 'bill_lock'
-  | 'bill_unlock';
+  | 'bill_unlock'
+  /** 整单调整与撤销（8.3.30 I17，对象是一起结账的来访，在收银台） */
+  | 'bill_adjustment'
+  | 'bill_adjustment_revoke'
+  | 'ticket_downgrade'
+  | 'ticket_downgrade_revoke'
+  | 'ticket_discount'
+  | 'ticket_discount_revoke'
+  /** 团购券收款前登记、撤掉（8.3.34 I19，对象是那位客人的来访，在收银台） */
+  | 'group_buy_hold'
+  | 'group_buy_hold_remove';
 
 export interface FrontdeskPendingOp {
   key: string;
@@ -125,6 +135,14 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'tag_away_unlock',
   'bill_lock',
   'bill_unlock',
+  'bill_adjustment',
+  'bill_adjustment_revoke',
+  'ticket_downgrade',
+  'ticket_downgrade_revoke',
+  'ticket_discount',
+  'ticket_discount_revoke',
+  'group_buy_hold',
+  'group_buy_hold_remove',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -165,6 +183,14 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   meal_entry: '登记进餐',
   bill_lock: '结账锁单',
   bill_unlock: '结账解锁',
+  bill_adjustment: '整单调整',
+  bill_adjustment_revoke: '撤销整单调整',
+  ticket_downgrade: '门票降档',
+  ticket_downgrade_revoke: '撤销门票降档',
+  ticket_discount: '门票打折',
+  ticket_discount_revoke: '门票恢复原价',
+  group_buy_hold: '登记团购券',
+  group_buy_hold_remove: '撤掉团购券',
 };
 
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */

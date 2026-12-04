@@ -92,9 +92,9 @@ export const areaText = (a: AreaStatus, now: number) => {
 // ───────────── 超时 / 高风险标记、整页手牌板（店主 2026-12-02，docs/FRONTLINE_MERGE.md 第 3 节「补」的几条） ─────────────
 
 /** 在店客人身上有没有要标出来的状态（超时在店、高风险、外出、锁牌外出、异常待办）：在店已登记那一栏只给有标记的牌列色标 */
-export function visitMarked(v: Pick<BoardVisit, 'checkedInAt' | 'amountCents' | 'awaySince' | 'awayLockUntil' | 'openTodos'>, now: number, rules: Pick<GuestRules, 'risk'>): boolean {
+export function visitMarked(v: Pick<BoardVisit, 'checkedInAt' | 'amountCents' | 'awaySince' | 'awayLockUntil' | 'awayLocked' | 'openTodos'>, now: number, rules: Pick<GuestRules, 'risk'>): boolean {
   const stay = minutesSince(v.checkedInAt, now) ?? 0;
-  return !!(v.awaySince || v.awayLockUntil || v.openTodos > 0 || overstayOf(stay) || highRiskOf(stay, v.amountCents, rules));
+  return !!(v.awaySince || v.awayLockUntil || v.awayLocked || v.openTodos > 0 || overstayOf(stay) || highRiskOf(stay, v.amountCents, rules));
 }
 /** 页头「高风险」上的人数：在店超过、挂账超过后台阈值的（阈值为 0 = 那一条不算），和旧版发卡台的角标同一个算法 */
 export const highRiskCount = (tags: readonly BoardTag[], now: number, rules: Pick<GuestRules, 'risk'>) =>

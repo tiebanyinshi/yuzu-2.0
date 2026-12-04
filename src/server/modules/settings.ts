@@ -7,6 +7,7 @@ import { DEFAULT_MEMBER_CHANNELS, MAX_MEMBER_CHANNELS, MEMBER_CHANNEL_KEY, type 
 import { DEFAULT_MEMBER_FORM_RULES, MAX_CARD_DEPOSIT, MEMBER_FORM_FIELDS, normalizeMemberFormRules } from '@shared/member-form';
 import { DEFAULT_TUNABLES, PRINT_MODES, TUNABLE_LIMITS } from '@shared/tunables';
 import { MAX_CONSUMPTION_PURPOSES } from '@shared/supply';
+import { RECHARGE_SPEND_BASES } from '@shared/spend-quota';
 import { DEFAULT_DICTIONARIES, DICTIONARY_KEYS, MAX_DICTIONARY_ITEM_LENGTH, MAX_DICTIONARY_ITEMS, mergeDictionaries } from '@shared/custom-fields';
 import type { StoreRules } from '@shared/types';
 import type { Db } from '../db';
@@ -38,6 +39,7 @@ const KEY_MAP = {
   shift_mode: 'shiftMode',
   cash_drawers: 'cashDrawers',
   recharge_spend_pct: 'rechargeSpendPct',
+  recharge_spend_base: 'rechargeSpendBase',
   count_card_sales: 'countCardSales',
   // 8.0.7 A1：原来写死、标「待确认」的数值（@shared/tunables）
   approval_batch_max_cents: 'approvalBatchMaxCents',
@@ -69,6 +71,7 @@ const KEY_MAP = {
   ar_overdue_days: 'arOverdueDays',
   expiry_remind_days: 'expiryRemindDays',
   wecom_weekly_push: 'wecomWeeklyPush',
+  wecom_daily_sensitive: 'wecomDailySensitive',
   // 8.0.21 数据字典（快捷原因，docs/FINANCE_V8021.md 第 1 节）
   dictionaries: 'dictionaries',
   // 8.1.15 建档表单的字段显隐、必填与实体卡押金（按门店，docs/MEMBERS_V8115.md）
@@ -98,6 +101,8 @@ const DEFAULTS: StoreSettings = {
   cashDrawers: DEFAULT_CASH_DRAWERS,
   // 8.0.4：充值当日的储值消费不超过「充值前余额 + 当天充值 × 70%」（HY01）；次卡停售（HY05，迁移 088 也写入「关」）
   rechargeSpendPct: 70,
+  // 8.3.37（PRD D3）：当天充值按实收加赠金算（店主定版默认）；只算实收是 8.3.36 以前的算法
+  rechargeSpendBase: 'paid_plus_bonus',
   countCardSales: false,
   // 8.0.7 A1：与原来写死的一样（打印方式按店主 2026-11-10：默认本机打印）
   ...DEFAULT_TUNABLES,
@@ -175,12 +180,14 @@ const SettingsInput = z
       .max(MAX_MEMBER_CHANNELS, `渠道最多 ${MAX_MEMBER_CHANNELS} 个`),
     shiftMode: z.enum(SHIFT_MODES, '交班方式不正确'),
     rechargeSpendPct: z.number('充值当日的消费比例请填整数').int('充值当日的消费比例请填整数').min(1, '比例至少 1%').max(100, '比例最多 100%').nullable(),
+    rechargeSpendBase: z.enum(RECHARGE_SPEND_BASES, '请选择当天充值按什么算'),
     countCardSales: z.boolean('请选择是否售次卡'),
     printMode: z.enum(PRINT_MODES, '打印方式不正确'),
     financeHidesMarketingCost: z.boolean('请选择财务账号能不能看营销成本'),
     supplierApprovedOnly: z.boolean('请选择没准入的供应商能不能下采购单'),
     acceptanceHoldsPayment: z.boolean('请选择验收不合格时挂不挂起付款'),
     wecomWeeklyPush: z.boolean('请选择是否推送到企业微信'),
+    wecomDailySensitive: z.boolean('请选择是否每天推送敏感操作汇总'),
     consumptionPurposes: z
       .array(z.string().trim().min(1, '耗用用途不能为空').max(12, '每个耗用用途最多 12 个字'), '耗用用途要是一组文字')
       .min(1, '至少要有一个耗用用途')

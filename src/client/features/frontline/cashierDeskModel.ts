@@ -24,7 +24,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'comp', name: '赠送', key: 'F5', st: 'ok' },
   { id: 'price', name: '改价', key: 'F6', st: 'ok' },
   { id: 'proxy', name: '代付', key: 'F7', st: 'ok' },
-  { id: 'prepay', name: '预付 / 押金', key: 'F8', st: 'ok' },
+  { id: 'prepay', name: '预付当前消费', key: 'F8', st: 'ok' },
   { id: 'print', name: '打单并锁单', key: 'F9', st: 'ok' },
   { id: 'layout', name: '布局', key: 'F10', st: 'ok' },
   { id: 'coupon', name: '团购券', key: 'F11', st: 'ok' },
@@ -199,12 +199,16 @@ export const TRAIL_LABELS: Record<string, string> = {
   discount: '打折',
   deposit: '押金',
   guest: '客人',
+  refund: '退款',
+  request: '申请',
+  lock: '锁',
+  adjust: '整单调整',
 };
 export type Mate = { visitId: number; tagCode: string; label: string; amountCents: number; lineCount: number; merged?: boolean };
 /** 消费明细里门票那一行的「行号」（门票不是明细，没有真的行号；照 demo 能用 ↑↓ 选中） */
 export const TICKET_LINE = -1;
-/** 在门票那一行上按打折、赠送、改价、退项时的提示（照 demo） */
-export const TICKET_GUARD = '门票按票种和在店时长算，不能直接打折、赠送、改价或退';
+/** 在门票那一行上按退项时的提示（照 demo；8.3.32 起打折、赠送、改价走门票那一问） */
+export const TICKET_GUARD = '门票按票种和在店时长算，不能退项';
 /** 就地问一句（照 demo）：在命令栏上面出一块，选一项或敲一句，回车确定，Esc 取消 */
 type AskOpt = { label: string; sub?: string; value: string };
 export type Ask = {
@@ -277,9 +281,24 @@ export function swipePausedText(s: { ask: Ask | null; paying: boolean; lineOp: b
 
 /** 问的是几张手牌（ask.swipe = option）时，滴到的牌对上哪一项（选项的 label 是牌号） */
 export const swipeOption = (ask: Ask, code: string) => ask.options?.find((o) => o.label === code) ?? null;
-export type StagedCoupon = { platform: CouponPlatform; code: string; dealName: string; amount: number };
+/** 登记在账单上的团购券（8.3.34 I19，cashierDeskGroupBuy.tsx）：amount 是此刻抵的（服务端按账单算），problem 有值的要先撤掉才能结账 */
+export type StagedCoupon = {
+  holdId: number;
+  visitId: number;
+  tagCode: string;
+  platform: CouponPlatform;
+  code: string;
+  dealName: string;
+  amount: number;
+  faceCents: number;
+  coverText: string;
+  problem: string | null;
+  /** 在平台验过券、核销了的 */
+  verified: boolean;
+};
 /** 整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
-export type StagedReduce = { key: string; amount: number; reason: string };
+/** 整单调整（8.3.30 I17）：服务端记好的那一条（记的时候已授权），收款时自动带成一笔优惠 */
+export type StagedReduce = { key: string; amount: number; reason: string; adjustmentId: number; approverName: string };
 /** 收款时等扫码或等 POS 的那一步 */
 export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number };
 
@@ -315,7 +334,7 @@ export const riskOf = (t: BoardTag, now: number): string[] => {
   const over = overstayOf(stayMinutes(x.checkedInAt, now));
   return [
     ...(over ? [over.label] : []),
-    ...(x.awayLockUntil ? ['锁牌外出'] : x.awaySince ? ['外出中'] : []),
+    ...(x.awayLocked || x.awayLockUntil ? ['锁牌外出'] : x.awaySince ? ['外出中'] : []),
     ...(x.openTodos > 0 ? [`异常待办 ${x.openTodos}`] : []),
     ...(x.amountCents >= RISK_AMOUNT_CENTS ? ['挂账多'] : []),
   ];

@@ -36,7 +36,7 @@ const ID_WITHOUT_FK_ALLOWED = new Set(
   oa_notifications.ref_id oa_payroll_files.key_id pay_transactions.consumed_id pay_tx_events.target_id payment_batch_items.payment_id
   price_catalog_set_ops.from_set_id price_catalog_set_ops.to_set_id stock_usage_batches.warehouse_id stock_usage_events.bill_line_id
   stock_usage_events.item_id stock_usage_events.material_id stock_usage_events.warehouse_id studio_comments.node_id technician_announcer.client_id
-  warehouse_stock.last_move_id`.split(/\s+/),
+  visit_signatures.target_id warehouse_stock.last_move_id`.split(/\s+/),
 );
 
 let ctx: TestContext;

@@ -209,6 +209,25 @@ export function stayText(checkedInAt: string, now: number): string {
   return min < 60 ? `在场 ${min} 分钟` : `在场 ${(min / 60).toFixed(1)} 小时`;
 }
 
+/** 空了多久（8.3.36 I10）：「空 35 分钟」「空 2.5 小时」，两天以上写天 */
+export function idleText(min: number): string {
+  if (min < 60) return `空 ${min} 分钟`;
+  if (min < 48 * 60) return `空 ${(min / 60).toFixed(1)} 小时`;
+  return `空 ${Math.floor(min / 1440)} 天`;
+}
+
+/**
+ * 闲置最久的排前面（8.3.36 I10：推荐先发空得最久的，柜子轮着用）：空闲的按空了多久从长到短，从没发过的算最久；
+ * 不是空闲的排在后面；一样久的照原来的先后（牌号）
+ */
+export function idleFirst(list: readonly BoardTag[], now: number): BoardTag[] {
+  const rank = (t: BoardTag) => (lockerState(t) !== 'free' ? -1 : t.lastReleasedAt ? now - Date.parse(t.lastReleasedAt) : Number.POSITIVE_INFINITY);
+  return list
+    .map((t, i) => ({ t, i, r: rank(t) }))
+    .sort((a, b) => (a.r === b.r ? a.i - b.i : b.r - a.r))
+    .map((x) => x.t);
+}
+
 /** 一个柜子做完一笔以后还发不发得出去：还有别的原因挡着的写出来 */
 export function afterText(t: BoardTag): string {
   if (t.visit) return '客人还在用';

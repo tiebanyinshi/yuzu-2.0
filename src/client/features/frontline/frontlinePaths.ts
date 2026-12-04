@@ -68,6 +68,7 @@ export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
   leisure: { kind: 'merge', newAt: '/crm/new/leisure', orig: '/crm/leisure', switched: true },
   // 8.3.18 换过去（店主 2026-12-02：这两页不用补，QM2）；8.3.23 旧版删了（QM9）
   complaints: { kind: 'merge', newAt: '/crm/new/complaints', orig: '/crm/complaints', switched: true },
+  // 8.3.36（I10）起柜况并进发卡台的「柜况」页签：原地址照登记（-old、/crm/new/lockers 都先到这里），再跳到 LOCKER_TAB_PATH
   locker: { kind: 'merge', newAt: '/crm/new/lockers', orig: '/crm/lockers', switched: true },
   pool: { kind: 'merge', newAt: '/crm/new/pool', orig: '/crm/pool', switched: true },
 };
@@ -125,6 +126,13 @@ export function derivePaths(pages: Readonly<Record<FrontlineKey, FrontlinePage>>
 }
 
 export const { FRONTLINE_PATHS, LEGACY_PATHS, ICON_ONLY_PAGES } = derivePaths(FRONTLINE_PAGES);
+
+/** 发卡台的「柜况」页签（8.3.36 I10，PRD I10：柜况不再单独一页）：/crm/frontdesk?tab=tags */
+export const LOCKER_TAB = 'tags';
+export const LOCKER_TAB_PATH = `${FRONTLINE_PATHS.frontdesk}?tab=${LOCKER_TAB}`;
+/** 发卡台的「团队」页签（8.3.38 I09，团队接待与散客发牌分开）：/crm/frontdesk?tab=groups */
+export const GROUP_TAB = 'groups';
+export const GROUP_TAB_PATH = `${FRONTLINE_PATHS.frontdesk}?tab=${GROUP_TAB}`;
 
 /** 这一页换到原地址了没有（侧栏「新版」一栏不再列换过去的页） */
 export function isSwitched(key: FrontlineKey, pages: Readonly<Record<FrontlineKey, FrontlinePage>> = FRONTLINE_PAGES, dining: readonly DiningTab[] = DINING_TABS): boolean {

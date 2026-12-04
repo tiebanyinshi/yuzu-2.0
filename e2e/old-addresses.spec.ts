@@ -27,7 +27,6 @@ test.describe('新老页面合并 · 底座：-old 地址跳回原地址', () =>
     await login(page, 'linlan');
     const m = await me(page);
     const pages: { orig: string; root: string; needs?: keyof Me }[] = [
-      { orig: '/crm/lockers', root: 'locker-desk' },
       { orig: '/crm/leisure', root: 'leisure-desk' },
       { orig: '/crm/pool', root: 'pool-desk', needs: 'technicians' },
       { orig: '/crm/complaints', root: 'complaints-desk' },
@@ -49,11 +48,16 @@ test.describe('新老页面合并 · 底座：-old 地址跳回原地址', () =>
     // 不是 -old 的照常：收银申请不被当成收银台的旧版
     await page.goto('/crm/cashier-requests');
     await expect(page).toHaveURL(/\/crm\/cashier-requests$/);
-    // 8.3.18 换过去的两页：原地址是新版，/crm/new/* 跳回原地址（查询参数照带）
+    // 柜况 8.3.36（I10）起是发卡台的「柜况」页签：原地址、-old、/crm/new/lockers 都跳过去（别的查询参数与 # 照带）
     await page.goto('/crm/lockers');
+    await expect(page).toHaveURL(/\/crm\/frontdesk\?tab=tags$/);
     await expect(page.getByTestId('locker-desk')).toBeVisible();
     await page.goto('/crm/new/lockers?x=1');
-    await expect(page).toHaveURL(/\/crm\/lockers\?x=1$/);
+    await expect(page).toHaveURL(/\/crm\/frontdesk\?x=1&tab=tags$/);
+    await page.goto('/crm/lockers-old?x=1#a');
+    await expect(page).toHaveURL(/\/crm\/frontdesk\?x=1&tab=tags#a$/);
+    await expect(page.getByTestId('locker-desk')).toBeVisible();
+    // 8.3.18 换过去的另一页：原地址是新版，/crm/new/* 跳回原地址（查询参数照带）
     await page.goto('/crm/new/complaints');
     await expect(page).toHaveURL(/\/crm\/complaints$/);
     await expect(page.getByTestId('complaints-desk')).toBeVisible();

@@ -31,6 +31,26 @@ export function useAskPick() {
   return askPick;
 }
 
+/**
+ * 问一句弹出后稍等一下再聚焦输入框（等问答那一块画出来）。问答先一步关掉（刚弹出就按 Esc）就取消：
+ * 不然焦点落回输入框，接着按的 Del、⇧空格都被它吞掉（同 deskKit 的 focusTimer）。
+ */
+export function useLaterFocus(target: RefObject<HTMLInputElement | null>) {
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return {
+    later: () => {
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => target.current?.focus(), 30);
+    },
+    /** 问答关掉：取消等着的聚焦，输入框失焦 */
+    drop: () => {
+      window.clearTimeout(timer.current);
+      target.current?.blur();
+    },
+  };
+}
+
 type Toast = (t: { tone: 'success' | 'error' | 'info'; title: string; body?: string }) => void;
 
 /** 读卡器打的字恢复成滴卡前的：输入框、命令栏的几样状态 */

@@ -7,8 +7,7 @@
  * 接口、金额、收款规则、「结果待确认」都用现成的（useCheckoutPreview / usePayRows / useFrontdeskOp），服务端一行没动。
  *
  * 这个文件留状态、处理函数、按键和整体布局；别的原样搬到了同目录：cashierDeskModel.ts（类型、常量、纯函数）、
- * cashierDeskActions.ts（cmdXxx 命令、扫码支付）、CashierDeskSide.tsx（左栏手牌、右栏小票）、CashierDeskBill.tsx（中栏）、
- * CashierDeskFooter.tsx（命令栏、结账区）、cashierDeskCard.ts（认刷卡）。
+ * cashierDeskActions.ts（cmdXxx 命令、扫码支付）、CashierDeskSide.tsx（左栏手牌、右栏小票）、CashierDeskBill.tsx（中栏）、CashierDeskFooter.tsx（命令栏、结账区）、cashierDeskCard.ts（认刷卡）、cashierDeskTicket.tsx（门票降档）。
  *
  * 认刷卡（需求方 2026-12-01「新版里所有敲手牌号的地方都认刷卡」）：规矩写在 cashierDeskCard.ts 文件头，共用部件是 deskCard.ts。
  */
@@ -42,29 +41,16 @@ import type { LineOp } from './CashierLineOps';
 import { cashierDeskCommands, useCashierDeskPayKeys, useCashierDeskScan } from './cashierDeskActions';
 import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
-import {
-  CMDS,
-  countCardOf,
-  giftMemberOf,
-  itemDirect,
-  lookupInfoOf,
-  payMethodsOf,
-  riskOf,
-  TICKET_GUARD,
-  TICKET_LINE,
-  type Ask,
-  type Mate,
-  type MidTab,
-  type PayStep,
-  type StagedCoupon,
-  type StagedReduce,
-} from './cashierDeskModel';
+import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, riskOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
 import { seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
-import { CashierDeskRecharge, useStalePayRefresh } from './cashierDeskWallet';
+import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
-import { useAskPick, useCashierDeskCard } from './cashierDeskCard';
+import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
+import { stagedHolds, useGroupBuy } from './cashierDeskGroupBuy';
+import { useTicketDowngrade } from './cashierDeskTicket';
+import { useAskPick, useCashierDeskCard, useLaterFocus } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
 import { CashierDeskBanners } from './CashierDeskBanners';
 
@@ -111,7 +97,6 @@ export function CashierDeskPage() {
   const [askText, setAskText] = useState('');
   /** 代付：别的手牌的账这次一起付；整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
   const [extra, setExtra] = useState<{ key: string; tags: Mate[] }>({ key: '', tags: [] });
-  const [reduce, setReduce] = useState<null | StagedReduce>(null);
   const [payBy, setPayBy] = useState<{ key: string; map: Record<number, number> }>({ key: '', map: {} });
   const [ticketDlg, setTicketDlg] = useState(false);
   const [swapDlg, setSwapDlg] = useState(false);
@@ -122,7 +107,6 @@ export function CashierDeskPage() {
   const scanOn = !!terminal.data && terminal.data.enabled && terminal.data.mode !== 'off' && terminal.data.mode !== 'live';
   /** 能用的收款方式：通道没开（还在查、没查到也算）时「扫码支付」不能选，加上微信、支付宝手动登记（cashierDeskModel 的 payMethodsOf） */
   const payMs = payMethodsOf(scanOn ? 'on' : terminal.isLoading ? 'loading' : terminal.isError ? 'error' : 'off');
-  const [coupons, setCoupons] = useState<{ key: string; list: StagedCoupon[] }>({ key: '', list: [] });
   /** 权益里选中的那张会员券：收款时变成一笔「券抵扣」（柚子的规矩：一单一张，和整单减免二选一，用了券就不打会员折扣） */
   const [perk, setPerk] = useState<null | { key: string; code: string }>(null);
   const remarkTags = useReasons('remarkTags');
@@ -203,13 +187,15 @@ export function CashierDeskPage() {
   const visitIds = p ? p.visits.map((x) => x.visitId) : payIds;
   const activeUses = useMemo(() => (cardUses.key === teamKey ? cardUses.uses : {}), [cardUses, teamKey]);
   const countCard = useMemo(() => countCardOf(p, activeUses), [p, activeUses]);
+  const reduce = reduceOf(p?.billAdjustments, visitIds, teamKey);
   const activeReduce = reduce && reduce.key === teamKey && due !== null && reduce.amount < due ? reduce : null;
-  const activeCoupons = useMemo(() => (coupons.key === teamKey ? coupons.list : []), [coupons, teamKey]);
   // 现金类的押金结账时自动抵（储值扣的押金退回原卡，不抵）
   const depositOffset = (p?.deposits ?? []).filter((d) => d.method !== 'wallet').reduce((a, d) => a + d.amount, 0);
   const perkCoupon = (perk && perk.key === teamKey ? p?.storeCoupons?.find((c) => c.code === perk.code && c.usable) : null) ?? null;
   // 会员折扣：没用减免、没用券时收款会自动带上，所以收款前的应收里先减掉，免得客人看到的数比实际收的多
   const autoDiscount = !activeReduce && !perkCoupon && !countCard ? (p?.memberDiscounts?.[0] ?? null) : null;
+  // 登记在账单上的团购券（8.3.34 I19，服务端记着）：通用代金券抵会员折扣、券、次卡抵完剩下的（Codex #169，与结账同一个算法）
+  const activeCoupons = useMemo(() => stagedHolds(p, due, (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0)), [p, due, perkCoupon, countCard, autoDiscount]);
   // 应收不扣押金（需求方 2026-12-01：收押金不等于结清）；押金在小票上另写「结账时抵」，收款时照旧自动抵
   const offsets = (activeReduce?.amount ?? 0) + (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0) + activeCoupons.reduce((a, c) => a + c.amount, 0);
   const dueShown = due === null ? null : Math.max(0, due - offsets);
@@ -225,6 +211,7 @@ export function CashierDeskPage() {
   });
   useStalePayRefresh(op.state);
   const [rechargeId, setRechargeId] = useState<number | null>(null);
+  const [newCard, setNewCard] = useState<NewCard | null>(null); // 结账页现场办卡（8.3.37 I13）
   // 单项打折的待确认在那一行的单项操作里处理（CashierLineOps 自己有面板），这里只用来提醒去哪处理
   const discountWaiting = !!pendingFor(useFrontdeskPending(), 'line_discount', selectedId);
   const depositOp = useFrontdeskOp<VisitDetail>({ type: 'tag_deposit', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
@@ -409,10 +396,8 @@ export function CashierDeskPage() {
     // 原来漏清：重开同组时上一次没勾的还记着，剩下的手牌默认不勾
     setSkip({ key: '', ids: [] });
     setUnstartedOk('');
-    setReduce(null);
     setExtra({ key: '', tags: [] });
     setPayBy({ key: '', map: {} });
-    setCoupons({ key: '', list: [] });
     setPerk(null);
     setCardUses({ key: '', uses: {} });
     select(next);
@@ -514,7 +499,7 @@ export function CashierDeskPage() {
   const lineCmd = (start: LineOp) => {
     if (!v || !open) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
     if (paying) return toast({ tone: 'info', title: '正在收款', body: '先按 Esc 退回账单再改明细' });
-    if (ticketSel) return toast({ tone: 'info', title: TICKET_GUARD, body: '要免票或换票种：在门票这一行按 →（改票种）；整单优惠按 F3 打折（按几折算整单）或 F4 减免' });
+    if (ticketSel) return start === 'void' ? toast({ tone: 'info', title: TICKET_GUARD, body: '要免票或换票种：在门票这一行按 →（改票种）' }) : void cmdTicket(v); // 8.3.32：门票打折、赠送、改价走门票的那一问
     if (!can('frontdesk.operate') || !curLine) return toast({ tone: 'info', title: '这张手牌没有可以操作的项目' });
     goTab('lines');
     setSupplement(null);
@@ -581,9 +566,9 @@ export function CashierDeskPage() {
     if (id === 'merge') return void cmdMerge();
     if (id === 'reduce') return void cmdReduce();
     if (id === 'member') return void cmdMember(v);
-    if (id === 'deposit' || id === 'prepay') return void cmdDeposit(v);
+    if (id === 'deposit' || id === 'prepay') return void (id === 'prepay' ? cmdPrepay : cmdDeposit)(v);
     if (id === 'refund') return void cmdRefundDeposit(v);
-    if (id === 'coupon') return void cmdCoupon();
+    if (id === 'coupon') return void groupBuy.add();
     if (id === 'swap') return void cmdSwap(v);
     if (id === 'away') return void cmdAway(v);
     if (id === 'benefit') return void cmdBenefit();
@@ -593,20 +578,21 @@ export function CashierDeskPage() {
 
   /** 就地问一句时数字键选第几项：等一下再选，又来了别的键就作废（读卡器打的卡号里的数字不能当成选项；在 cashierDeskCard.ts） */
   const askPick = useAskPick();
+  const askFocus = useLaterFocus(inputRef);
   const askFor = (a: Omit<Ask, 'resolve'>) =>
     new Promise<string | null>((resolve) => {
       askPick.current?.cancel();
       setAskCur(0);
       setAskText('');
       setAsk({ ...a, resolve });
-      window.setTimeout(() => inputRef.current?.focus(), 30);
+      askFocus.later();
     });
   const askDone = (value: string | null) => {
     askPick.current?.cancel();
     const a = ask;
     setAsk(null);
     setAskText('');
-    inputRef.current?.blur();
+    askFocus.drop();
     a?.resolve(value);
   };
   /** 回车：敲了字就用敲的；没敲就用选中的那一项 */
@@ -624,6 +610,8 @@ export function CashierDeskPage() {
   };
   // 结账锁单（8.3.27 I04）：F9 打单并锁单、仅打单、锁单、解锁；按这次勾了结的几张（cashierDeskBillLock.tsx）
   const billLock = useBillLock({ v, open, mates, staffName: session.staff.displayName, askFor, refreshTeam, canLock: can('frontdesk.checkout') });
+  const adjust = useBillAdjust({ v, p, visitIds, base: p?.discountBase ?? due, active: activeReduce, askFor, refreshTeam });
+  const groupBuy = useGroupBuy({ v, p, askFor, refreshTeam }); // F11 团购券登记、撤掉（8.3.34 I19）
   const payMates = mates.filter((m) => payIds.includes(m.visitId));
 
   /** 这一笔收多少：输入框里敲了就按敲的（不超过还差的），没敲就是还差的全部 */
@@ -745,8 +733,6 @@ export function CashierDeskPage() {
     setExtra({ key: '', tags: [] });
     setSkip({ key: '', ids: [] });
     setPayBy({ key: '', map: {} });
-    setReduce(null);
-    setCoupons({ key: '', list: [] });
     setPerk(null);
     setCardUses({ key: '', uses: {} });
     setLineId(null);
@@ -1150,6 +1136,7 @@ export function CashierDeskPage() {
   // 命令（cmdXxx，在 cashierDeskActions.ts）：每次渲染拿此刻的状态现做一份。放在最后调，是因为它要用的状态这时都声明完了
   const {
     cmdAway,
+    cmdPrepay,
     cmdBenefit,
     cmdTagNote,
     cmdSwap,
@@ -1157,10 +1144,9 @@ export function CashierDeskPage() {
     cmdDeposit,
     cmdRefundDeposit,
     refundDeposit,
-    cmdCoupon,
     cmdNote,
     cmdUnnote,
-    cmdTicket,
+    cmdTicket: changeTicketType,
     cmdMove,
     cmdMerge,
     cmdProxy,
@@ -1188,7 +1174,6 @@ export function CashierDeskPage() {
     perkCoupon,
     countCard,
     activeUses,
-    activeCoupons,
     extra,
     payByMap,
     codeOf,
@@ -1208,19 +1193,19 @@ export function CashierDeskPage() {
     moveOp,
     setCardUses,
     setPerk,
-    setCoupons,
-    setReduce,
+    setReduce: adjust.setReduce,
     setExtra,
     setPayBy,
     setSwapDlg,
     setTicketDlg,
     setMoveDlg,
+    setNewCard,
     now,
     noteKey,
     remarkRemoveReasons,
     shiftReady,
   });
-
+  const { cmd: cmdTicket, ...ticketCmd } = useTicketDowngrade({ v, changeType: changeTicketType, askFor, refreshTeam }); // 门票一键降档（8.3.31 I16）
   // 认刷卡（滴牌 = 敲这个牌号回车）：在 cashierDeskCard.ts
   useCashierDeskCard({
     desk: { ask, tags, v, open, result, histRows, mates, payIds, payByMap, codeOf, locked: op.locked, teamKey },
@@ -1263,6 +1248,9 @@ export function CashierDeskPage() {
           { name: '转项', op: moveOp },
           { name: '加项目', op: chargeOp },
           ...billLock.pending,
+          ...adjust.pending,
+          ...ticketCmd.pending,
+          ...groupBuy.pending,
         ]}
         hint={discountWaiting ? '有一笔赠送 / 打折 / 改价还没收到结果：在消费明细里选中那一行按 → 打开单项操作，在那里处理' : null}
         onResolved={(name) => {
@@ -1270,6 +1258,7 @@ export function CashierDeskPage() {
           toast({ tone: 'success', title: `「${name}」处理好了` });
         }}
       />
+      {adjust.dialog ?? billLock.dialog ?? ticketCmd.dialog ?? groupBuy.node /* 当场授权框、验券框：同一时刻只会开一个 */}
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：团队手牌 · 本次结账 */}
         <CashierDeskTeam
@@ -1327,6 +1316,8 @@ export function CashierDeskPage() {
           lookup={lookup}
           lookupInfo={lookupInfo}
           trail={trail}
+          me={session.staff.id}
+          undo={(u, t) => (u.target === 'line_discount' ? (goTab('lines'), setLineOp({ id: u.id, start: 'restore' })) : void (u.target === 'bill_adjustment' ? adjust : ticketCmd).revoke(u.id, t))}
           supplement={supplement}
           setSupplement={setSupplement}
           paying={paying}
@@ -1351,21 +1342,19 @@ export function CashierDeskPage() {
           curLine={curLine}
           pickLine={pickLine}
           ticketSel={ticketSel}
-          onTicket={() => {
-            if (v) void cmdTicket(v);
-          }}
+          onTicket={() => v && void cmdTicket(v)}
           lineOp={lineOp}
           setLineOp={setLineOp}
           linePick={askPick.current!}
           activeReduce={activeReduce}
-          setReduce={setReduce}
+          setReduce={adjust.setReduce}
           autoDiscount={autoDiscount}
           countCard={countCard}
           setCardUses={setCardUses}
           perkCoupon={perkCoupon}
           setPerk={setPerk}
           activeCoupons={activeCoupons}
-          setCoupons={setCoupons}
+          removeCoupon={(c) => void groupBuy.remove(c)}
           heldDeposits={heldDeposits}
           refundOp={refundOp}
           refundDeposit={refundDeposit}
@@ -1489,7 +1478,16 @@ export function CashierDeskPage() {
         refreshTeam={refreshTeam}
         toast={toast}
       />
-      <CashierDeskRecharge memberId={rechargeId} onClose={() => setRechargeId(null)} />
+      <CashierDeskNewCard
+        card={newCard}
+        onClose={() => setNewCard(null)}
+        onBound={(id, memberId) => {
+          refreshTeam([id]);
+          setRechargeId(memberId);
+        }}
+      />
+      {/* 8.3.37 I13：充值框按这一单的应收推荐最低充值档（充多少、这一单就能全用储值结） */}
+      <CashierDeskRecharge memberId={rechargeId} due={dueShown !== null && dueShown > 0 ? { cents: dueShown, label: '这一单应收' } : undefined} onClose={() => setRechargeId(null)} />
     </div>
   );
 }

@@ -119,9 +119,39 @@ export class EscPos {
     const gap = Math.max(1, columns - textWidth(left) - textWidth(right));
     return this.line(`${left}${' '.repeat(gap)}${right}`);
   }
+  /**
+   * 二维码（8.3.35 I20）：GS ( k，Model 2——选型号、模块点数（1–16）、纠错级别、存数据、打印。内容按 UTF-8（网址只有半角字符）。
+   * 爱普生、芯烨等 80mm / 58mm 热敏机都认；不认的机器跳过这一段，照常打后面的文字
+   */
+  qr(data: string, opts: { size?: number; ecc?: 'L' | 'M' | 'Q' | 'H' } = {}) {
+    const bytes = Buffer.from(data, 'utf8');
+    if (bytes.length === 0 || bytes.length > 700) throw new Error('二维码的内容要在 1–700 字节之间');
+    const size = Math.min(16, Math.max(1, Math.round(opts.size ?? 6)));
+    const ecc = { L: 0x30, M: 0x31, Q: 0x32, H: 0x33 }[opts.ecc ?? 'M'];
+    const len = bytes.length + 3;
+    this.out.push(0x1d, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00);
+    this.out.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, size);
+    this.out.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, ecc);
+    this.out.push(0x1d, 0x28, 0x6b, len & 0xff, (len >> 8) & 0xff, 0x31, 0x50, 0x30, ...bytes);
+    this.out.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30);
+    return this;
+  }
   bytes(): Buffer {
     return Buffer.from(this.out);
   }
+}
+
+/** 字节里的二维码内容（GS ( k 存数据那一段；模拟打印机、测试核对用） */
+export function decodePrintedQrCodes(buf: Buffer): string[] {
+  const out: string[] = [];
+  for (let i = 0; i + 7 < buf.length; i++) {
+    if (buf[i] === 0x1d && buf[i + 1] === 0x28 && buf[i + 2] === 0x6b && buf[i + 5] === 0x31 && buf[i + 6] === 0x50 && buf[i + 7] === 0x30) {
+      const len = buf[i + 3]! + buf[i + 4]! * 256;
+      out.push(buf.subarray(i + 8, i + 5 + len).toString('utf8'));
+      i += 4 + len;
+    }
+  }
+  return out;
 }
 
 /** 纸宽对应的每行半角字数（Font A 12×24） */
@@ -225,7 +255,7 @@ export function parseTsplStatus(reply: Buffer): DeviceErrorCode | null {
 
 /**
  * 把收到的 ESC/POS（或 TSPL）字节还原成文字（模拟打印机、测试核对用）：去掉控制指令，按 GB18030 解码。
- * 认识的指令：ESC @、ESC a n、ESC E n、ESC d n、GS ! n、GS V m [n]、FS &、FS ! n、DLE EOT n。
+ * 认识的指令：ESC @、ESC a n、ESC E n、ESC d n、GS ! n、GS V m [n]、GS ( k（二维码，整段跳过；内容用 decodePrintedQrCodes 取）、FS &、FS ! n、DLE EOT n。
  */
 export function decodePrintedText(buf: Buffer): string {
   const text: number[] = [];
@@ -242,6 +272,7 @@ export function decodePrintedText(buf: Buffer): string {
       const c = buf[i + 1];
       if (c === 0x21) i += 2;
       else if (c === 0x56) i += buf[i + 2] === 0x41 || buf[i + 2] === 0x42 ? 3 : 2;
+      else if (c === 0x28 && buf[i + 2] === 0x6b) i += 4 + (buf[i + 3] ?? 0) + (buf[i + 4] ?? 0) * 256;
       else i += 1;
       continue;
     }

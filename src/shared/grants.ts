@@ -12,6 +12,12 @@
 // 优惠与降档的原因由申请的员工在弹窗里填写，随授权一起签发、核销后记到单据上。
 
 //   · company_charge：结账时「公司承担」（值班经理、店总、店主可授权，8.2.4，docs/V8224_DINING.md 第 5 节），绑定一起结账的来访或开台、金额、原因与说明。
+//   · bill_unlock：后台打开「解开结账锁单要经理授权」以后解锁（值班经理、店总、店主可授权，8.3.31 D2），绑定这几张手牌与原因；
+//   · ticket_downgrade：门票一键降档——后台打开「每次都要授权」，或累计降超过一档（值班经理、店总、店主可授权，8.3.31 I16、D2），
+//     绑定这位客人与降完以后一共降几档、原因。
+//   · ticket_line_discount：门票打折 / 赠送 / 改价超过打折人那一档的下限（8.3.32 I16，授权人那一档要够打到这个价），绑定这位客人、此刻的门票原价与折后价、原因。
+import type { Permission } from './permissions';
+
 export const GRANT_PURPOSES = [
   'vip_tag',
   'over_limit',
@@ -23,10 +29,57 @@ export const GRANT_PURPOSES = [
   'checkin_risk',
   'line_discount',
   'company_charge',
+  'bill_unlock',
+  'ticket_downgrade',
+  'ticket_line_discount',
 ] as const;
 export type GrantPurpose = (typeof GRANT_PURPOSES)[number];
 
 export const GRANT_TTL_MINUTES = 5;
+
+/** 各用途的授权人要有哪项权限（服务端签发、核销时都核对；本人改密码页据此决定显示不显示「授权密码」） */
+export const GRANT_APPROVER_PERMISSION: Record<GrantPurpose, Permission> = {
+  vip_tag: 'auth.vipOverride',
+  over_limit: 'auth.overLimit',
+  checkout_discount: 'auth.discount',
+  ticket_discount: 'auth.discount',
+  member_refund: 'auth.memberRefund',
+  member_phone: 'auth.memberPhone',
+  line_void: 'frontdesk.correct',
+  checkin_risk: 'auth.checkinRisk',
+  line_discount: 'auth.discount',
+  company_charge: 'auth.companyCharge',
+  bill_unlock: 'auth.discount',
+  ticket_downgrade: 'auth.discount',
+  ticket_line_discount: 'auth.discount',
+};
+/** 能授权至少一种用途的权限（有其中一项的人才用得上授权密码、权限卡） */
+export const GRANT_APPROVER_PERMISSIONS: readonly Permission[] = [...new Set(Object.values(GRANT_APPROVER_PERMISSION))];
+
+// ── 快捷授权（8.3.29，I17，D4；docs/CASHIER_V8326.md 第 11 节）──
+// 授权人不用再输手机号与登录密码：刷自己的权限卡，或在弹窗里点选自己、输 6 位授权密码；手机号 + 登录密码收在「其他方式」里照旧能用。
+/** 授权密码几位（系统生成、只显示一次，同点单密码） */
+export const AUTH_PIN_LENGTH = 6;
+/** 授权人怎么证明是自己：刷权限卡 / 点选 + 6 位授权密码 / 手机号 + 登录密码（不带 mode 的旧请求按 password） */
+export type AuthorizeCredentials = { mode: 'card'; cardUid: string } | { mode: 'pin'; staffId: number; pin: string } | { mode: 'password'; username: string; password: string };
+/** 授权弹窗里点选的授权人（GET /api/auth/approvers?purpose=）：本店在职、岗位能授权这项的人；不能由本人授权的用途不列本人 */
+export interface Approver {
+  id: number;
+  name: string;
+  roleLabel: string;
+  /** 有授权密码（没有的点了也输不了，灰掉） */
+  hasPin: boolean;
+  /** 绑了权限卡 */
+  hasCard: boolean;
+}
+/** 本人的授权密码、权限卡（本人改密码页） */
+export interface AuthQuickStatus {
+  hasPin: boolean;
+  pinSetAt: string | null;
+  hasCard: boolean;
+  /** 版本号（staff.auth_quick_version）：生成、收回、绑、解绑都原样带回，对不上就拒绝 */
+  version: number;
+}
 
 /** VIP 柜授权的对象：哪位客人（会员编号；散客为 null）用哪张柜 */
 export interface VipGrantTag {
@@ -86,6 +139,32 @@ export interface LineVoidScope {
   reason: string;
 }
 
+/** 解开结账锁单的授权对象（8.3.31 D2）：这几张手牌（来访升序）与原因 */
+export interface BillUnlockScope {
+  visitIds: number[];
+  reason: string;
+}
+
+/** 门票一键降档的授权对象（8.3.31 I16）：哪位客人、降完以后一共降几档（-1、-2……）、从几档降到几档、原因 */
+export interface TicketDowngradeScope {
+  visitId: number;
+  tagCode: string;
+  segmentsDelta: number;
+  fromSegments: number;
+  toSegments: number;
+  reason: string;
+}
+
+/** 门票打折 / 赠送 / 改价的授权对象（8.3.32 I16）：哪位客人、此刻的门票原价、要收多少、原因 */
+export interface TicketLineDiscountScope {
+  visitId: number;
+  tagCode: string;
+  name: string;
+  listAmount: number;
+  finalAmount: number;
+  reason: string;
+}
+
 export type VipGrantRequest = { purpose: 'vip_tag'; scope: VipTagScope };
 export type OverLimitGrantRequest = { purpose: 'over_limit'; scope: OverLimitScope };
 export type DiscountGrantRequest = { purpose: 'checkout_discount'; scope: DiscountScope };
@@ -97,6 +176,9 @@ export type CheckinRiskGrantRequest = { purpose: 'checkin_risk'; scope: import('
 /** 单项打折超过自己那一档的下限（8.2.1） */
 export type LineDiscountGrantRequest = { purpose: 'line_discount'; scope: import('./line-discount').LineDiscountScope };
 export type CompanyChargeGrantRequest = { purpose: 'company_charge'; scope: import('./dining-v8224').CompanyChargeScope };
+export type BillUnlockGrantRequest = { purpose: 'bill_unlock'; scope: BillUnlockScope };
+export type TicketDowngradeGrantRequest = { purpose: 'ticket_downgrade'; scope: TicketDowngradeScope };
+export type TicketLineDiscountGrantRequest = { purpose: 'ticket_line_discount'; scope: TicketLineDiscountScope };
 export type GrantRequest =
   | VipGrantRequest
   | OverLimitGrantRequest
@@ -107,7 +189,10 @@ export type GrantRequest =
   | LineVoidGrantRequest
   | CheckinRiskGrantRequest
   | LineDiscountGrantRequest
-  | CompanyChargeGrantRequest;
+  | CompanyChargeGrantRequest
+  | BillUnlockGrantRequest
+  | TicketDowngradeGrantRequest
+  | TicketLineDiscountGrantRequest;
 
 /** 签发的授权：授权编号、授权人与有效期，连同申请时的用途与对象 */
 export type Granted<R extends GrantRequest = GrantRequest> = R & {

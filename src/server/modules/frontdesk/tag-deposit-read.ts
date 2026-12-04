@@ -9,7 +9,7 @@ export async function depositsOf(db: Db, visitIds: number[], onlyHeld = false): 
   if (visitIds.length === 0) return [];
   const rows = await db<(Omit<TagDeposit, 'split'> & { principal: number | null; bonus: number | null })[]>`
     SELECT d.id, d.deposit_no, d.visit_id, d.method, d.amount, d.member_id, m.name AS member_name, c.principal_amount AS principal, c.bonus_amount AS bonus,
-           d.reason, d.ref, s.display_name AS staff_name, d.created_at, d.status, d.refund_kind, r.display_name AS refunded_by_name, d.refunded_at
+           d.reason, d.ref, d.kind, d.payer_note, s.display_name AS staff_name, d.created_at, d.status, d.refund_kind, r.display_name AS refunded_by_name, d.refunded_at
     FROM tag_deposits d JOIN staff s ON s.id = d.staff_id LEFT JOIN staff r ON r.id = d.refunded_by
     LEFT JOIN members m ON m.id = d.member_id LEFT JOIN consumptions c ON c.id = d.consumption_id
     WHERE d.visit_id IN ${db(visitIds)} ${onlyHeld ? db`AND d.status = 'held'` : db``} ORDER BY d.id`;

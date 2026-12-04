@@ -66,7 +66,8 @@ test.describe('两级库存：总仓 + 部门小仓', () => {
     expect(book).toBeGreaterThanOrEqual(5);
     await page.goto(`/erp/dept-stock/new/count?dept=${bar.id}`);
     await expect(page.getByText('水吧小仓 · 新建盘点')).toBeVisible();
-    await page.getByLabel('添加物料').fill('拖鞋');
+    // 搜全名：同一组里先跑的 procurement-v8232 会建「E2E 拒收拖鞋…」，只搜「拖鞋」回车会选到它
+    await page.getByLabel('添加物料').fill('宾客一次性拖鞋');
     await page.keyboard.press('Enter');
     await page.keyboard.type(String(book - 1));
     const reason = page.getByTestId(`count-reason-${slipper.id}`);

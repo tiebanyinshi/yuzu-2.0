@@ -2,7 +2,7 @@
 
 import type { Dictionaries } from './custom-fields';
 import type { BusinessHours } from './business-date';
-import type { SpendQuota } from './spend-quota';
+import type { RechargeSpendBase, SpendQuota } from './spend-quota';
 import type { PriceTier, Strength, TierPrice } from './catalog';
 import type { CashDrawer, CheckoutMethod, CouponPlatform, ShiftMode } from './checkout';
 import type { DeductionRule, WalletBalance } from './deduction';
@@ -45,9 +45,11 @@ export interface StoreRules extends Tunables {
   maxConsumeCents: number;
   /**
    * 充值当日的储值消费比例（8.0.4 需求表 04，HY01）：会员在某个营业日充了值，这一天用储值付的钱不超过
-   * 「当天第一笔充值前的余额 + 当天充值实收 × 这个百分比」；null 为不限（默认 70）
+   * 「当天第一笔充值前的余额 + 当天充值 × 这个百分比」（当天充值按 rechargeSpendBase 算）；null 为不限（默认 70）
    */
   rechargeSpendPct: number | null;
+  /** 当天充值按什么算（8.3.37 PRD D3）：实收加赠金（默认）或只算实收；与比例一起管储值消费的上限与收银台的最低充值推荐 */
+  rechargeSpendBase: RechargeSpendBase;
   /** 次卡售卖（8.0.4 需求表 03，HY05）：默认停售，已售的照常用、退、打印；8.0.7 起在「门店基本规则 → 可调的数值」里开关 */
   countCardSales: boolean;
   /** 撤销与反结账时限（#10，2026-10-29 签认默认 48 小时）：消费 / 结账后多少小时内可以撤销、反结账，超过后只有店主可以；null 为不限 */
@@ -386,7 +388,14 @@ export interface SettlementAnomaly {
     // 储值退回（v0.7.26）
     | 'member_refund'
     // 8.2.4：结账时公司承担（客人身体不适、招待……，当场授权）
-    | 'company_charge';
+    | 'company_charge'
+    // 8.3.31（I16、D2）：门票一键降档（含撤销）、解开结账锁单
+    | 'ticket_downgrade'
+    | 'bill_unlock'
+    // 8.3.32（I16）：门票打折 / 赠送 / 改价（含恢复原价）
+    | 'ticket_discount'
+    // 8.3.33（I16 敏感操作日报）：收银台的单项打折 / 赠送（含恢复原价）
+    | 'line_discount';
   at: string | null;
   docNo: string | null;
   memberName: string | null;
@@ -548,6 +557,12 @@ export interface StaffRecord {
   createdAt: string;
   /** 点单密码哪天生成的（8.0.10，平板点餐确认下单用）；没有为 null。不含密码本身 */
   orderPinSetAt: string | null;
+  /** 当场授权的授权密码哪天生成的（8.3.29，I17）；没有为 null。不含密码本身 */
+  authPinSetAt: string | null;
+  /** 绑了当场授权的权限卡（8.3.29，I17）；不给芯片号 */
+  hasAuthCard: boolean;
+  /** 授权密码、权限卡的版本号：改的时候原样带回，对不上（别人刚改过、晚到的旧请求）就拒绝 */
+  authQuickVersion: number;
   /** 员工档案的手机号、工号（8.2.41：组织里的账号用手机号当登录账号；没建过档案的为 null） */
   phone: string | null;
   empNo: string | null;

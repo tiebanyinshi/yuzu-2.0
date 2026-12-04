@@ -3,7 +3,8 @@
  * 右栏常驻：「刚刚」、选中这个柜（手机柜页签是选中这个手机柜）、发卡器、打扫、这一页的规矩（照 demo，不弹窗）。
  */
 import type { ReactNode } from 'react';
-import { TAG_EXCEPTION_LABELS, type BoardTag, type TagException } from '@shared/frontdesk';
+import { awayUntilText } from '@shared/away-lock';
+import { CABINET_TIER_LABELS, cabinetTierOf, idleMinutesOf, TAG_EXCEPTION_LABELS, type BoardTag, type CabinetParity, type TagException } from '@shared/frontdesk';
 import {
   LOCKER_LOCK_KIND_LABELS,
   LOCKER_STATE_LABELS,
@@ -16,7 +17,7 @@ import {
 } from '@shared/lockers';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
-import { phoneStateText, stayText, TAG_OP_LABELS, zoneTitle, zoneKeyOf } from './lockerDeskModel';
+import { idleText, phoneStateText, stayText, TAG_OP_LABELS, zoneTitle, zoneKeyOf } from './lockerDeskModel';
 import type { LockerDeskPending } from './lockerDeskPending';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
@@ -31,10 +32,15 @@ export const STATE_STYLE: Record<LockerState, string> = {
 };
 const PHONE_STYLE = (s: LockerSelectView) => (!s.uid ? STATE_STYLE.free : s.issue ? 'border-clay/40 bg-clay-soft text-clay' : STATE_STYLE.in_use);
 
-/** 一个柜子的卡片：柜号、状态；在用的写在场多久或外出，锁定写原因，维修、暂停写说明；VIP 柜标等级 */
-export function LockerCard({ tag: t, now, selected, just, onPick }: { tag: BoardTag; now: number; selected: boolean; just: boolean; onPick: () => void }) {
+/**
+ * 一个柜子的卡片：柜号、状态；在用的写在场多久或外出，锁定写原因，维修、暂停写说明，空闲的写空了多久（8.3.36 I10）；
+ * VIP 柜标等级，上柜 / 下柜标出来（后台设的，没设的按规则的单双号提示）
+ */
+export function LockerCard({ tag: t, now, parity, selected, just, onPick }: { tag: BoardTag; now: number; parity: CabinetParity; selected: boolean; just: boolean; onPick: () => void }) {
   const s = lockerState(t);
   const v = t.visit;
+  const tier = cabinetTierOf(t, parity);
+  const idle = s === 'free' ? idleMinutesOf(t, now) : null;
   const line = v
     ? v.awaySince
       ? `外出 ${formatTime(v.awaySince)} 出去`
@@ -43,7 +49,11 @@ export function LockerCard({ tag: t, now, selected, just, onPick }: { tag: Board
       ? (t.lockReason ?? '')
       : s === 'repair' || s === 'paused'
         ? (t.serviceNote ?? '')
-        : '';
+        : idle !== null
+          ? idleText(idle)
+          : s === 'free'
+            ? '还没发过'
+            : '';
   return (
     <button
       type="button"
@@ -57,10 +67,19 @@ export function LockerCard({ tag: t, now, selected, just, onPick }: { tag: Board
       <span className="flex w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
         <b className={cn('num text-[17px] leading-tight', s === 'inactive' && 'line-through')}>{t.code}</b>
         {t.kind === 'vip' && <span className="shrink-0 rounded-full border whitespace-nowrap border-current px-1.5 text-[12px] leading-[18px] font-semibold">VIP {t.vipLevel}</span>}
+        {tier && (
+          <span className="shrink-0 rounded-full whitespace-nowrap bg-paper-3 px-1.5 text-[12px] leading-[18px] font-semibold text-ink-2" data-testid={`locker-tier-${t.code}`}>
+            {CABINET_TIER_LABELS[tier]}
+          </span>
+        )}
         {just && <span className="ml-auto shrink-0 rounded-full whitespace-nowrap bg-yuzu px-1.5 text-[12px] leading-[18px] font-bold text-ink">刚刚</span>}
       </span>
       <span className="text-[12.5px] font-semibold">{LOCKER_STATE_LABELS[s]}</span>
-      {line && <span className={cn('truncate text-[12px]', v?.awaySince ? 'font-semibold text-yuzu-deep' : 'opacity-80')}>{line}</span>}
+      {line && (
+        <span className={cn('truncate text-[12px]', v?.awaySince ? 'font-semibold text-yuzu-deep' : 'opacity-80')} data-testid={s === 'free' ? `locker-idle-${t.code}` : undefined}>
+          {line}
+        </span>
+      )}
     </button>
   );
 }
@@ -205,7 +224,7 @@ export function LockerDetail({
                 <span className="font-semibold text-yuzu-deep">{formatTime(v.awaySince)} 出去，还没回来（牌照旧占着）</span>
               </Row>
             )}
-            {v.awayLockUntil && <Row k="锁牌外出">锁到 {formatTime(v.awayLockUntil)}</Row>}
+            {(v.awayLocked || v.awayLockUntil) && <Row k="锁牌外出">{awayUntilText(v.awayLockUntil, formatTime)}</Row>}
             {phone !== undefined && <Row k="手机柜">{phone ?? '没占'}</Row>}
           </>
         ) : s === 'locked' ? (

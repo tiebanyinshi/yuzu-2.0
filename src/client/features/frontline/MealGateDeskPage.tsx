@@ -267,10 +267,10 @@ export function MealGateDeskPage() {
       return miss(`手牌 ${code} 加不进这一组：${errorMessage(e)}`);
     }
     // 锁牌外出：预览不回，有前台读的权限的读一次这位客人的账单（没有的到登记时由服务端拦，写原因）
-    let away: string | null = null;
+    let away: { lockUntil: string | null } | null = null;
     if (canRead)
       away = await api.get<VisitDetail>(`/api/frontdesk/visits/${p.visitId}`).then(
-        (v) => v.awayLock?.lockUntil ?? null,
+        (v) => v.awayLock ?? null,
         () => null,
       );
     const problem = previewProblem(p, entries, away, formatTime);

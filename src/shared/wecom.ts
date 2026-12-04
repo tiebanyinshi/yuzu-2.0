@@ -5,13 +5,16 @@ export const WECOM_WEEKLY_AT = '09:00';
 /** 发不出去最多试几次（每次隔 5 分钟） */
 export const WECOM_MAX_ATTEMPTS = 3;
 
-export type WecomPushKind = 'weekly' | 'test';
+/** 每日敏感操作汇总（8.3.33）：营业日切换以后等几分钟再推上一个营业日的 */
+export const WECOM_DAILY_SENSITIVE_DELAY_MINUTES = 30;
+
+export type WecomPushKind = 'weekly' | 'test' | 'daily_sensitive';
 export type WecomPushStatus = 'sending' | 'sent' | 'failed';
 
 export interface WecomPushView {
   id: number;
   kind: WecomPushKind;
-  /** 每周一推：那一周的周一 */
+  /** 每周一推：那一周的周一；每日敏感操作汇总：那个营业日 */
   periodKey: string | null;
   status: WecomPushStatus;
   content: string;
@@ -29,6 +32,8 @@ export interface WecomStatus {
   invalid: boolean;
   /** 「门店基本规则 → 可调的数值」里的开关（V20） */
   enabled: boolean;
+  /** 每日敏感操作汇总的开关（8.3.33，同在「可调的数值」） */
+  dailySensitive: boolean;
   /** 最近几次（新的在前） */
   recent: WecomPushView[];
 }

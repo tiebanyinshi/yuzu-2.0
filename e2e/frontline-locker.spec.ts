@@ -23,7 +23,8 @@ import { passPortal } from './portal';
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
 // 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
-const NEW_URL = '/crm/lockers';
+// 8.3.36（I10）起柜况是发卡台的「柜况」页签，原地址 /crm/lockers 跳过来
+const NEW_URL = '/crm/frontdesk?tab=tags';
 const CODES = ['EZ96101', 'EZ96102'] as const;
 const CARD = { a: 'E2ECB1001', unbound: 'E2ECB1009' } as const;
 
@@ -132,8 +133,10 @@ test.describe('前端线 · 柜况（新版）', () => {
     await expect(page.getByTestId('locker-input')).toBeFocused();
     if (!isMobile) for (const k of ['锁 / 解锁', '报修', '暂停', '开柜', '开空柜打扫', '读卡', '写卡', '按状态筛', '换区']) await expect(page.getByTestId('locker-keys')).toContainText(k);
     await expect(page.getByTestId('locker-old')).toHaveCount(0);
-    // 换过去了：侧栏「新版」一栏不再列，由主导航的「柜况」进
+    // 换过去了：侧栏「新版」一栏不再列；8.3.36（I10）起店长由发卡台页头的「柜况」页签进，主导航不再单列
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-locker')).toHaveCount(0);
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('link', { name: '柜况', exact: true })).toHaveCount(0);
+    await expect(page.getByTestId('frontdesk-tab-tags')).toHaveAttribute('aria-selected', 'true');
 
     await typeEnter(page, 'zz?');
     await expect(page.getByTestId('locker-hint')).toContainText('没有对得上「zz?」');
@@ -143,8 +146,14 @@ test.describe('前端线 · 柜况（新版）', () => {
     await expectFits(page);
 
     // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
-    await page.goto(`${NEW_URL}-old`);
-    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
+    await page.goto('/crm/lockers-old');
+    await expect(page).toHaveURL(/\/crm\/frontdesk\?tab=tags$/);
+    await expect(page.getByTestId('locker-desk')).toBeVisible();
+    // 两个页签来回切：发牌 ↔ 柜况
+    await page.getByTestId('frontdesk-tab-issue').click();
+    await expect(page.getByTestId('issue-desk')).toBeVisible();
+    await expect(page).toHaveURL(/\/crm\/frontdesk$/);
+    await page.getByTestId('frontdesk-tab-tags').click();
     await expect(page.getByTestId('locker-desk')).toBeVisible();
   });
 

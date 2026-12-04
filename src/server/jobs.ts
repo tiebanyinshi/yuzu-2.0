@@ -22,13 +22,13 @@ import { sweepStockChecks } from './modules/request-stock';
 import { sendPendingSms } from './modules/sms';
 import { issueBirthdayCoupons } from './modules/coupons';
 import { runMembershipDaily } from './modules/membership';
-import { runWecomWeekly } from './modules/wecom';
+import { runWecomDailySensitive, runWecomWeekly } from './modules/wecom';
 import { WECOM_MAX_ATTEMPTS } from '@shared/wecom';
 import { sweepPaying, sweepRefunds } from './modules/pay-terminal';
 import { runVoucherReconcile, sweepVerifying } from './modules/platform-verify';
 import { runAiSummaries } from './modules/ai';
 import { sweepOvertimeReminders } from './modules/frontdesk/overtime';
-import { sweepAwayLocks, sweepCashierRequests, sweepRiskAlerts } from './modules/frontdesk/index';
+import { sweepAwayLocks, sweepAwayOverdue, sweepCashierRequests, sweepRiskAlerts } from './modules/frontdesk/index';
 import { sweepTableRestores } from './modules/tables-v8117';
 import { runAttendanceSettlement } from './modules/oa/attendance-daily';
 import { runAnnualLeaveGrant } from './modules/oa/leave';
@@ -166,6 +166,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const n = await sweepAwayLocks({ sql, config }, now);
     if (n > 0) log.info(`锁牌外出到时间：自动解锁 ${n} 张`);
   });
+  // 不限时外出逾期（8.3.28 I05）：满 4 / 20 / 24 小时还没回来的记一条「外出逾期」待办、推给值班经理一级（不解锁、不结账）
+  await step('外出逾期提醒', '外出逾期提醒没记完，下一分钟重试', async () => {
+    const n = await sweepAwayOverdue({ sql, config }, now);
+    if (n > 0) log.info(`外出逾期提醒：记了 ${n} 条`);
+  });
   // 收银申请（8.2.30）：24 小时没人处理的记失效并通知申请人
   await step('收银申请到时间', '收银申请到时间的失效没记完，下一分钟重试', async () => {
     const n = await sweepCashierRequests({ sql, config }, now);
@@ -247,6 +252,12 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const r = await runWecomWeekly({ sql, config }, now);
     if (r?.ok) log.info('企业微信：这一周的 ERP 提醒已推送');
     else if (r) log.error(`企业微信每周一推没发出去（隔 5 分钟再试，最多 ${WECOM_MAX_ATTEMPTS} 次）：${r.error}`);
+  });
+  // 每日敏感操作汇总（8.3.33）：营业日切换 30 分钟以后、开关打开、.env 配了机器人地址时推上一个营业日的（同一个营业日只推一次）
+  await step('企业微信每日敏感操作汇总', '企业微信每日敏感操作汇总失败，下一分钟重试', async () => {
+    const r = await runWecomDailySensitive({ sql, config }, now);
+    if (r?.ok) log.info('企业微信：上一个营业日的敏感操作汇总已推送');
+    else if (r) log.error(`企业微信每日敏感操作汇总没发出去（隔 5 分钟再试，最多 ${WECOM_MAX_ATTEMPTS} 次）：${r.error}`);
   });
   // 扫码收款（8.0.21）：还在支付中的去支付方查，超过 5 分钟没结果的撤单（没配置扫码收款时什么都不做）
   await step('扫码收款的查询', '扫码收款的查询失败，下一分钟重试', async () => {

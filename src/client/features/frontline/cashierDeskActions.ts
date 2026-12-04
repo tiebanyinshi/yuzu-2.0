@@ -7,20 +7,10 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import { AUTH_CODE_PATTERN, type PayProvider, type PayTxView } from '@shared/integrations';
-import {
-  CHECKOUT_METHOD_LABELS,
-  COUPON_CODE_PATTERN,
-  COUPON_PLATFORM_LABELS,
-  COUPON_PLATFORMS,
-  normalizeCouponCode,
-  ticketChangeNeedsGrant,
-  type CheckoutDetail,
-  type CheckoutPreview,
-  type CouponPlatform,
-} from '@shared/checkout';
-import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_MINUTE_OPTIONS, awayLockPrefill } from '@shared/away-lock';
+import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, type CheckoutDetail, type CheckoutPreview } from '@shared/checkout';
+import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_MINUTE_OPTIONS, AWAY_OVERDUE_HOURS, awayUntilText } from '@shared/away-lock';
 import { splitDeduction } from '@shared/deduction';
-import { MAX_TAG_DEPOSIT, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_REASONS, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
+import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_REASONS, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
 import type { MemberSummary } from '@shared/types';
 import type { CheckoutCouponOption } from '@shared/coupons';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
@@ -45,11 +35,13 @@ import {
   type Mate,
   type PayMethods,
   type PayStep,
-  type StagedCoupon,
   type StagedReduce,
 } from './cashierDeskModel';
+import { discountAmountOf, type ReduceDraft } from './cashierDeskAdjust';
 import { moveBlock } from '../frontdesk/MoveLinesDialog';
+import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
+import type { NewCard } from './cashierDeskWallet';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import type { useBoard, useRefreshFrontdesk, useTicketTypes } from '../frontdesk/queries';
@@ -79,7 +71,6 @@ export function cashierDeskCommands({
   perkCoupon,
   countCard,
   activeUses,
-  activeCoupons,
   extra,
   payByMap,
   codeOf,
@@ -99,13 +90,13 @@ export function cashierDeskCommands({
   moveOp,
   setCardUses,
   setPerk,
-  setCoupons,
   setReduce,
   setExtra,
   setPayBy,
   setSwapDlg,
   setTicketDlg,
   setMoveDlg,
+  setNewCard,
   now,
   noteKey,
   remarkRemoveReasons,
@@ -129,7 +120,6 @@ export function cashierDeskCommands({
   perkCoupon: CheckoutCouponOption | null;
   countCard: CountCardPick;
   activeUses: Record<number, number>;
-  activeCoupons: StagedCoupon[];
   extra: { key: string; tags: Mate[] };
   payByMap: Record<number, number>;
   codeOf: (id: number) => string;
@@ -149,14 +139,16 @@ export function cashierDeskCommands({
   moveOp: VisitOp;
   setCardUses: (x: { key: string; uses: Record<number, number> }) => void;
   setPerk: (x: null | { key: string; code: string }) => void;
-  setCoupons: (x: { key: string; list: StagedCoupon[] }) => void;
-  setReduce: (x: StagedReduce | null) => void;
+  /** 记一条整单调整（先授权，8.3.30 记到服务端）；null = 撤销现在这一条 */
+  setReduce: (x: ReduceDraft | null) => void;
   setExtra: (x: { key: string; tags: Mate[] }) => void;
   setPayBy: (x: { key: string; map: Record<number, number> }) => void;
   setSwapDlg: (x: boolean) => void;
   setTicketDlg: (x: boolean) => void;
   /** 转项一次转几项：打开柚子原来的转项框 */
   setMoveDlg: (x: boolean) => void;
+  /** 结账页现场办卡（8.3.37 I13）：打开会员工作台同一个建档框，建好记到这张手牌上、接着打开充值 */
+  setNewCard: (x: NewCard | null) => void;
   /** 服务器时间（毫秒）：判断明细是不是在自己能改的分钟内挂的 */
   now: number;
   /** 备注上一次没收到结果时用的操作编号（页面的 ref，跨渲染留着；见 remarkKeyFor） */
@@ -168,15 +160,16 @@ export function cashierDeskCommands({
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
 
   /**
-   * 锁牌外出（接口同柚子收银台的锁牌外出）：锁多久 → 预收多少 → 怎么收；已经锁着的，再按一次就是解锁。
-   * 柚子的规矩是最多 4 小时、锁之前先收预售；demo 的「不限时」要主线改。
+   * 锁牌外出（接口同柚子收银台的锁牌外出）：锁多久（默认不限时）→ 预付当前消费（回车 = 此刻应收）→ 怎么收；已经锁着的，再按一次就是解锁。
+   * 8.3.28 I05：默认「不限时外出 + 预付当前消费」，只能人工解锁或结账时解锁，满 4、20、24 小时提醒值班经理；限时的最多 4 小时、到点自动解锁。
+   * 此刻应收为 ¥0 的可以只锁牌不收钱
    */
   const cmdAway = async (x: VisitDetail) => {
     if (x.awayLock) {
       const r = await askFor({
         title: '锁牌外出',
-        prompt: `手牌 ${x.tag.code} 锁到 ${formatTime(x.awayLock.lockUntil)}，客人回来了？`,
-        options: [{ label: '解锁', sub: '可以接着消费；预收的钱留着结账时抵', value: 'unlock' }],
+        prompt: `手牌 ${x.tag.code} 锁牌外出（${awayUntilText(x.awayLock.lockUntil, formatTime)}），客人回来了？`,
+        options: [{ label: '解锁', sub: '可以接着消费；预付的钱留着结账时抵', value: 'unlock' }],
       });
       if (r !== 'unlock') return;
       const done = await backOp.submit((key) => ({
@@ -192,49 +185,82 @@ export function cashierDeskCommands({
       }
       return;
     }
-    const label = (m: number) => (m % 60 === 0 ? `${m / 60} 小时` : m > 60 ? `${Math.floor(m / 60)} 小时半` : `${m} 分钟`);
+    if (depositStop()) return;
+    const label = (m: number | null) => (m === null ? '不限时' : m % 60 === 0 ? `${m / 60} 小时` : m > 60 ? `${Math.floor(m / 60)} 小时半` : `${m} 分钟`);
     const mins = await askFor({
       title: '锁牌外出',
-      prompt: `手牌 ${x.tag.code} 锁多久？最多 ${AWAY_LOCK_MAX_HOURS} 小时，到点自动解锁`,
-      options: [...AWAY_LOCK_MINUTE_OPTIONS].reverse().map((m) => ({ label: label(m), value: String(m) })),
+      prompt: `手牌 ${x.tag.code} 锁多久？不限时的只能人工解锁或结账时解锁；限时的最多 ${AWAY_LOCK_MAX_HOURS} 小时，到点自动解锁`,
+      options: [
+        { label: '不限时外出 + 预付当前消费', sub: `满 ${AWAY_OVERDUE_HOURS.join('、')} 小时提醒值班经理`, value: 'unlimited' },
+        ...[...AWAY_LOCK_MINUTE_OPTIONS].reverse().map((m) => ({ label: label(m), value: String(m) })),
+      ],
     });
-    const minutes = Number(mins);
-    if (!mins || !AWAY_LOCK_MINUTE_OPTIONS.some((m) => m === minutes)) return;
-    const prefill = awayLockPrefill({
-      billCents: x.bill.amountCents,
-      discountCents: x.bill.discountCents ?? 0,
-      ticketCents: x.ticket?.amount ?? 0,
-      heldDepositCents: (x.deposits ?? []).filter((d) => d.status === 'held').reduce((a, d) => a + d.amount, 0),
-      minimumCents: board.data?.rules.tagDepositDefaultCents ?? 10000,
-    });
-    const a = await askFor({ title: '锁牌外出', prompt: `锁之前先收预售。收多少？直接回车 = ${formatYuan(prefill)}（此刻应收）`, placeholder: '预收金额', fallback: centsToInput(prefill) });
-    if (!a) return;
-    const amount = parseYuan(a);
-    if (amount === null || amount <= 0) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 500' });
-    const walletOk = !!x.member && x.member.status === 'active' && can('consume.create');
-    const method = (await askFor({
+    if (!mins) return;
+    const minutes = mins === 'unlimited' ? null : Number(mins);
+    if (minutes !== null && !AWAY_LOCK_MINUTE_OPTIONS.some((m) => m === minutes)) return;
+    const pay = await askPrepay({
+      x,
       title: '锁牌外出',
-      prompt: `预收 ${formatYuan(amount)}，怎么收？`,
-      options: TAG_DEPOSIT_METHODS.filter((k) => k !== 'wallet' || walletOk).map((k) => ({ label: TAG_DEPOSIT_METHOD_LABELS[k], value: k })),
-    })) as TagDepositMethod | null;
-    if (!method || !TAG_DEPOSIT_METHODS.includes(method)) return;
-    let expectedSplit: { principal: number; bonus: number } | undefined;
-    if (method === 'wallet' && x.member) {
-      const sp = splitDeduction(amount, { principal: x.member.principalBalance, bonus: x.member.bonusBalance }, session.rules.deductionRule);
-      if (!sp.ok) return toast({ tone: 'error', title: '储值余额不够预收这么多', body: '换一种方式收' });
-      expectedSplit = { principal: sp.principal, bonus: sp.bonus };
-    }
+      askFor,
+      toast,
+      walletOk: !!x.member && x.member.status === 'active' && can('consume.create'),
+      deductionRule: session.rules.deductionRule,
+      maxCents: board.data?.rules.tagDepositMaxCents,
+      allowNone: true,
+    });
+    if (!pay) return;
+    const deposit = pay === 'none' ? null : { amount: pay.amount, method: pay.method, ref: '', kind: 'current_bill_prepay', ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}) };
+    const paid = pay === 'none' ? '当前消费 ¥0，没收钱' : `预付 ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`;
     const done = await awayOp.submit((key) => ({
       url: `/api/frontdesk/visits/${x.id}/away-lock`,
-      body: { clientKey: key, minutes, deposit: { amount, method, ref: '', ...(expectedSplit ? { expectedSplit } : {}) } },
+      body: { clientKey: key, minutes, deposit },
       tagCodes: [x.tag.code],
-      summary: `锁牌外出 ${label(minutes)}，预收 ${formatYuan(amount)}（${TAG_DEPOSIT_METHOD_LABELS[method]}）`,
-      amount,
+      summary: `锁牌外出 ${label(minutes)}，${paid}`,
+      amount: pay === 'none' ? null : pay.amount,
     }));
     if (done) {
       refreshTeam([x.id]);
-      toast({ tone: 'success', title: `手牌 ${x.tag.code} 已锁 ${label(minutes)}`, body: `预收 ${formatYuan(amount)}；锁着期间这张牌不能再挂账` });
+      toast({ tone: 'success', title: `手牌 ${x.tag.code} 已锁牌外出（${label(minutes)}）`, body: `${paid}；锁着期间这张牌不能再挂账` });
     }
+  };
+  /** F8 预付当前消费（8.3.28 I05）：按此刻应收收一笔预付（结账时照押金抵扣），可写谁付的；收完问要不要打确认单 */
+  const cmdPrepay = async (x: VisitDetail) => {
+    if (depositStop()) return;
+    const pay = await askPrepay({
+      x,
+      title: '预付当前消费',
+      askFor,
+      toast,
+      walletOk: !!x.member && x.member.status === 'active' && can('consume.create'),
+      deductionRule: session.rules.deductionRule,
+      maxCents: board.data?.rules.tagDepositMaxCents,
+      askPayer: true,
+    });
+    if (!pay || pay === 'none') return;
+    const done = await depositOp.submit((key) => ({
+      url: `/api/frontdesk/visits/${x.id}/deposits`,
+      body: {
+        clientKey: key,
+        amount: pay.amount,
+        method: pay.method,
+        reason: PREPAY_REASON,
+        ref: '',
+        kind: 'current_bill_prepay',
+        payerNote: pay.payerNote,
+        ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}),
+      },
+      tagCodes: [x.tag.code],
+      summary: `预付当前消费 ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}${pay.payerNote ? ` · ${pay.payerNote}` : ''}）`,
+      amount: pay.amount,
+    }));
+    if (!done) return;
+    refreshTeam([x.id]);
+    // 刚收的那一笔：这张手牌上最新的一笔预付当前消费
+    const dep = [...(done.deposits ?? [])].reverse().find((d) => d.status === 'held' && d.kind === 'current_bill_prepay' && d.amount === pay.amount);
+    toast({ tone: 'success', title: `预付 ${formatYuan(pay.amount)} 收下了（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`, body: '结账时照押金抵扣，多退少补' });
+    if (!dep) return;
+    const r = await askFor({ title: '预付当前消费', prompt: '打一张确认单给客人签字？', options: [{ label: '打确认单', sub: '80mm：明细、这笔预付、客人签字', value: 'print' }] });
+    if (r === 'print' && !openPrepayReceipt(x.id, dep.id)) toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口' });
   };
   /** 权益：这几张手牌上的会员此刻能用的折扣、券、次卡，各写能抵多少或为什么不能用；选一张券就记到这一单上 */
   const cmdBenefit = async () => {
@@ -386,7 +412,21 @@ export function cashierDeskCommands({
     } catch (e) {
       return fail(e, '会员没查到');
     }
-    if (!list.length) return toast({ tone: 'error', title: `没有找到「${term}」`, body: '换手机号或卡号再查；没办卡的先到会员工作台办卡' });
+    if (!list.length) {
+      // 8.3.37 I13：查不到的就地办卡（同会员工作台的建档框，建好记到这张手牌上、接着充值），不再让客人去会员工作台
+      if (!can('member.write')) return toast({ tone: 'error', title: `没有找到「${term}」`, body: '换手机号或卡号再查；办卡请找有建档权限的同事' });
+      const next = await askFor({
+        title: '会员',
+        prompt: `没有找到「${term}」`,
+        options: [
+          { label: '现场办卡', sub: '建档后记到这张手牌上，接着充值', value: 'new' },
+          { label: '换个号再查', value: 'again' },
+        ],
+      });
+      if (next === 'new') setNewCard({ visitId: x.id, code: x.tag.code, term });
+      else if (next === 'again') void cmdMember(x);
+      return;
+    }
     let m = list[0]!;
     if (list.length > 1) {
       const picked = await askFor({
@@ -478,32 +518,13 @@ export function cashierDeskCommands({
       url: `/api/frontdesk/deposits/${d.id}/refund`,
       body: { clientKey: key },
       tagCodes: [x.tag.code],
-      summary: `退押金 ${d.depositNo} ${formatYuan(d.amount)}（${TAG_DEPOSIT_METHOD_LABELS[d.method]}）`,
+      summary: `退${d.kind && d.kind !== 'deposit' ? '预付' : '押金'} ${d.depositNo} ${formatYuan(d.amount)}（${TAG_DEPOSIT_METHOD_LABELS[d.method]}）`,
       amount: d.amount,
     }));
     if (done) {
       refreshTeam([x.id]);
       toast({ tone: 'success', title: d.method === 'wallet' ? `押金 ${formatYuan(d.amount)} 已退回会员储值` : `押金 ${formatYuan(d.amount)} 已退（${TAG_DEPOSIT_METHOD_LABELS[d.method]}）` });
     }
-  };
-  /** 团购券（F11）：平台 → 券码 → 抵多少；先记在这一单上，收款时变成一笔「团购券」（柚子的团购券本来就是结账时的一笔） */
-  const cmdCoupon = async () => {
-    if (due === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
-    const platform = (await askFor({ title: '团购券', prompt: '哪个平台的券？', options: COUPON_PLATFORMS.map((k) => ({ label: COUPON_PLATFORM_LABELS[k], value: k })) })) as CouponPlatform | null;
-    if (!platform || !COUPON_PLATFORMS.includes(platform)) return;
-    const raw = await askFor({ title: '团购券', prompt: `${COUPON_PLATFORM_LABELS[platform]}：扫券码，或手敲再回车`, placeholder: '券码', swipe: 'off' });
-    if (!raw) return;
-    const code = normalizeCouponCode(raw);
-    if (!COUPON_CODE_PATTERN.test(code)) return toast({ tone: 'error', title: '券码不对', body: '券码是 6–64 位数字或字母' });
-    if (activeCoupons.some((c) => c.code === code)) return toast({ tone: 'info', title: '这张券已经记过了' });
-    const a = await askFor({ title: '团购券', prompt: `券 ${code.slice(-4).padStart(code.length > 4 ? 6 : 4, '…')} 抵多少钱？`, placeholder: '例如 128' });
-    if (!a) return;
-    const amount = parseYuan(a);
-    if (amount === null || amount <= 0) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 128' });
-    const deal = await askFor({ title: '团购券', prompt: '券上的套餐名？没有就直接回车', placeholder: '例如 双人汤泉套餐', fallback: '' });
-    if (deal === null) return;
-    setCoupons({ key: teamKey, list: [...activeCoupons, { platform, code, dealName: deal.slice(0, 48), amount }] });
-    toast({ tone: 'success', title: `${COUPON_PLATFORM_LABELS[platform]}券记下了，抵 ${formatYuan(amount)}`, body: '收款时自动带上' });
   };
   /** 备注：记到这位客人或同组（接口同发卡台客人卡上的备注） */
   const cmdNote = async (x: VisitDetail) => {
@@ -684,6 +705,9 @@ export function cashierDeskCommands({
     setPayBy({ key: teamKey, map });
     toast({ tone: 'success', title: r === 'none' ? `${x.tag.code} 改回自己结` : `手牌 ${x.tag.code} 由 ${codeOf(map[x.id]!)} 代付`, body: r === 'none' ? undefined : '结那张牌时这张自动一起结' });
   };
+  // 整单打折、减免的基数（8.3.34，Codex #169）：扣掉登记着的团购券抵掉的（结账核对的 discountBase，记整单调整时也按它），不是应收
+  const baseOf = (d: number) => p?.discountBase ?? d;
+  const baseNote = (d: number) => (baseOf(d) < d ? `，团购券抵掉以后能打折、减免的 ${formatYuan(baseOf(d))}` : '');
   /** 打折（F3）：当前项打折就地做；整单打折按几折算成一笔整单减免（柚子没有「整单几折」，规矩同减免：收款时授权） */
   const cmdDiscount = async () => {
     const line = canEdit && !paying ? curLine : null;
@@ -701,12 +725,15 @@ export function cashierDeskCommands({
     if (which === 'line') return lineCmd('rate');
     if (due === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
     if (perkCoupon || countCard) return toast({ tone: 'error', title: '整单打折不能和券、次卡一起用', body: '先撤销那一项' });
-    const a = await askFor({ title: '整单打折', prompt: `打几折？现在应收 ${formatYuan(due)}`, placeholder: '85 = 八五折，9 = 九折' });
+    const base = baseOf(due);
+    const a = await askFor({ title: '整单打折', prompt: `打几折？现在应收 ${formatYuan(due)}${baseNote(due)}`, placeholder: '85 = 八五折，9 = 九折' });
     if (!a) return;
     const n = Number(a);
     const rate = Number.isFinite(n) && n > 0 ? (n >= 10 ? n : n * 10) : NaN;
     if (!(rate > 0 && rate < 100)) return toast({ tone: 'error', title: '折扣没看懂', body: '输 85 是八五折，输 9 是九折' });
-    const amount = due - Math.round((due * rate) / 100);
+    if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再打折' });
+    const rateBp = Math.round(rate * 100);
+    const amount = discountAmountOf(base, rateBp);
     if (amount <= 0) return toast({ tone: 'error', title: '这个折扣省不了钱' });
     const reason = await askFor({
       title: '整单打折',
@@ -715,8 +742,7 @@ export function cashierDeskCommands({
       placeholder: '也可以直接敲原因',
     });
     if (!reason) return;
-    setReduce({ key: teamKey, amount, reason: `整单 ${rate / 10} 折 · ${reason}` });
-    toast({ tone: 'success', title: `整单 ${rate / 10} 折，省 ${formatYuan(amount)}`, body: '收款时要经理当场授权' });
+    setReduce({ amount, reason: `整单 ${rate / 10} 折 · ${reason}`, rateBp });
   };
   /** 抹零：去掉个位以下的零头（柚子的规矩：店员不能自行抹零，抹零也算优惠，收款时授权） */
   const cmdRound = () => {
@@ -725,8 +751,7 @@ export function cashierDeskCommands({
     if (perkCoupon || countCard) return toast({ tone: 'error', title: '抹零不能和券、次卡一起用', body: '柚子里抹零算优惠，和券、次卡只能用一样' });
     const amount = dueShown % 1000;
     if (amount <= 0) return toast({ tone: 'info', title: '没有零头可以抹' });
-    setReduce({ key: teamKey, amount, reason: '抹零' });
-    toast({ tone: 'success', title: `抹零 ${formatYuan(amount)}`, body: '收款时要经理当场授权' });
+    setReduce({ amount, reason: '抹零', rateBp: null });
   };
   /** 移除手牌：把当前这张移出同行组，它的消费单独留在这张牌上 */
   const cmdRemove = async (x: VisitDetail) => {
@@ -764,11 +789,11 @@ export function cashierDeskCommands({
   /** 整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」，照柚子的规矩要当场授权 */
   const cmdReduce = async () => {
     if (due === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
-    const a = await askFor({ title: '整单减免', prompt: `减多少钱？现在应收 ${formatYuan(due)}`, placeholder: '例如 50' });
+    const a = await askFor({ title: '整单减免', prompt: `减多少钱？现在应收 ${formatYuan(due)}${baseNote(due)}`, placeholder: '例如 50' });
     if (!a) return;
     const amount = parseYuan(a);
     if (amount === null || amount <= 0) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 50' });
-    if (amount >= due) return toast({ tone: 'error', title: '减免不能比应收还多', body: '要整单免掉，收款时选优惠 / 免单' });
+    if (amount >= baseOf(due)) return toast({ tone: 'error', title: '减免不能比应收还多', body: baseOf(due) < due ? '团购券抵掉的不再减免' : '要整单免掉，收款时选优惠 / 免单' });
     const reason = await askFor({
       title: '整单减免',
       prompt: `减 ${formatYuan(amount)}，原因是？`,
@@ -777,12 +802,13 @@ export function cashierDeskCommands({
     });
     if (!reason) return;
     if (perkCoupon) setPerk(null);
-    setReduce({ key: teamKey, amount, reason });
-    toast({ tone: 'success', title: `整单减免 ${formatYuan(amount)} 记下了`, body: '收款时要经理当场授权' });
+    if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再减免' });
+    setReduce({ amount, reason, rateBp: null });
   };
 
   return {
     cmdAway,
+    cmdPrepay,
     cmdBenefit,
     cmdTagNote,
     cmdSwap,
@@ -790,7 +816,6 @@ export function cashierDeskCommands({
     cmdDeposit,
     cmdRefundDeposit,
     refundDeposit,
-    cmdCoupon,
     cmdNote,
     cmdUnnote,
     cmdTicket,
