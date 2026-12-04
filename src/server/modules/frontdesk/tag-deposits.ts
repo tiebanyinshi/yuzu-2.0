@@ -151,11 +151,17 @@ export async function refundDeposit(deps: Deps, depositId: number, raw: unknown,
     const [d] = await tx<(DepositRow & { kind: string })[]>`
       SELECT id, deposit_no, visit_id, method, amount, member_id, consumption_id, status, kind FROM tag_deposits WHERE id = ${depositId} FOR UPDATE`;
     if (d!.status !== 'held') throw conflict('DEPOSIT_REFUNDED', `押金 ${d!.depositNo} 已经退过了，不会重复退`);
-    // 团队先离场（8.3.39，Codex 审查 0fc9eca）：放行用的现金类预付（来访已锁，离场写在同一行）离场以后不能单独退，
-    // 最后一起结账时照押金抵扣（结账的自动退照常）；储值扣的不算放行的钱，照常退
+    // 团队先离场（8.3.39，Codex 审查与安全审查 0fc9eca）：放行用的现金类预付离场以后不能单独退，最后一起结账时照押金抵扣（结账的自动退照常）；
+    //   · 这张手牌离场了：它押着的预付是它放行时收的；
+    //   · 主手牌先离场了：团里押着的预付都算进了它放行时的全团应收。
+    // 这张手牌的来访已锁，离场也要锁团里在店的每一张（含这张），两边排队；储值扣的不算放行的钱，照常退
     if (d!.method !== 'wallet' && (d!.kind === 'current_bill_prepay' || d!.kind === 'group_master_prepay')) {
-      const [left] = await tx<{ leftAt: string | null }[]>`SELECT team_left_at AS left_at FROM visits WHERE id = ${d!.visitId}`;
+      const [left] = await tx<{ leftAt: string | null; masterLeftAt: string | null }[]>`
+        SELECT v.team_left_at AS left_at,
+               (SELECT m.team_left_at FROM visit_groups g JOIN visits m ON m.id = g.master_visit_id WHERE g.id = v.group_id AND m.status = 'open') AS master_left_at
+        FROM visits v WHERE v.id = ${d!.visitId}`;
       if (left?.leftAt) throw conflict('TEAM_LEFT', `这张手牌已团队先离场，预付 ${d!.depositNo} 是放行时收的，等团队一起结账时抵扣，不能单独退`);
+      if (left?.masterLeftAt) throw conflict('TEAM_LEFT', `团队的主手牌已先离场，预付 ${d!.depositNo} 算进了放行时的全团应收，等团队一起结账时抵扣，不能单独退`);
     }
     // 锁牌外出的预售（8.2.7）：牌还锁着不能单独退
     await assertDepositNotLocking(tx, d!.id, d!.depositNo);

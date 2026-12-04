@@ -56,6 +56,16 @@ const settleAll = async (ids: number[]) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return p;
 };
+/** 只勾这几张结账（团里有人先离场的要整团一起结：TEAM_SETTLE_TOGETHER） */
+const checkoutOnly = async (ids: number[]) => {
+  const p = await preview(ids);
+  return api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
+    clientKey: randomUUID(),
+    visitIds: ids,
+    expectedTotal: p.totalAmount,
+    payments: [{ method: 'cash', amount: p.totalAmount - (p.lineDiscountAmount ?? 0) }],
+  });
+};
 const visitRow = async (id: number) =>
   (
     await ctx.sql<{ teamLeftAt: string | null; teamLeftBy: number | null; ticketEndAt: string | null; billLockedAt: string | null; status: string }[]>`
@@ -199,6 +209,11 @@ describe('主手牌先离场', () => {
     expect((await deposit(v.T021!, { amount: s.needPrepay, kind: 'group_master_prepay', reason: '团队主牌预付' })).status).toBe(200);
     expect((await split(v.T021!))!.needPrepay).toBe(0);
     expect((await leave(v.T021!)).status).toBe(200);
+    // 主手牌先离场以后：团里押着的预付都算进了放行时的全团应收，还在的成员押的也不能单独退
+    const more = await deposit(v.T023!, { amount: 500, kind: 'current_bill_prepay' });
+    expect(more.status, JSON.stringify(more.body)).toBe(200);
+    const held = more.body.deposits!.find((d) => d.kind === 'current_bill_prepay' && d.status === 'held')!;
+    expect(code(await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${held.id}/refund`, { clientKey: randomUUID() }))).toBe('TEAM_LEFT');
     // 锁牌外出不收团队主牌预付
     expect(
       (
@@ -298,6 +313,9 @@ describe('房态中心的房费与放行预付', () => {
     expect((await leave(v.T032!)).status).toBe(200);
     // 离场以后：放行用的预付不能单独退（结账时照押金抵扣）
     expect(code(await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${prepay.id}/refund`, { clientKey: randomUUID() }))).toBe('TEAM_LEFT');
+    // 也不能只勾离场的那张（或只勾还在的那张）结账：单独结掉会把放行的预付用掉、多的退出去（Codex 安全审查 0fc9eca）
+    expect(code(await checkoutOnly([v.T032!]))).toBe('TEAM_SETTLE_TOGETHER');
+    expect(code(await checkoutOnly([v.T031!]))).toBe('TEAM_SETTLE_TOGETHER');
     expect((await ctx.sql<{ status: string }[]>`SELECT status FROM tag_deposits WHERE id = ${prepay.id}`)[0]!.status).toBe('held');
 
     await settleAll([v.T031!, v.T032!]);
