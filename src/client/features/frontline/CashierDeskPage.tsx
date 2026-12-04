@@ -57,13 +57,13 @@ import {
   type MidTab,
   type PayStep,
   type StagedCoupon,
-  type StagedReduce,
 } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
 import { seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskRecharge, useStalePayRefresh } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
+import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
 import { useAskPick, useCashierDeskCard } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
 import { CashierDeskBanners } from './CashierDeskBanners';
@@ -111,7 +111,6 @@ export function CashierDeskPage() {
   const [askText, setAskText] = useState('');
   /** 代付：别的手牌的账这次一起付；整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
   const [extra, setExtra] = useState<{ key: string; tags: Mate[] }>({ key: '', tags: [] });
-  const [reduce, setReduce] = useState<null | StagedReduce>(null);
   const [payBy, setPayBy] = useState<{ key: string; map: Record<number, number> }>({ key: '', map: {} });
   const [ticketDlg, setTicketDlg] = useState(false);
   const [swapDlg, setSwapDlg] = useState(false);
@@ -203,6 +202,7 @@ export function CashierDeskPage() {
   const visitIds = p ? p.visits.map((x) => x.visitId) : payIds;
   const activeUses = useMemo(() => (cardUses.key === teamKey ? cardUses.uses : {}), [cardUses, teamKey]);
   const countCard = useMemo(() => countCardOf(p, activeUses), [p, activeUses]);
+  const reduce = reduceOf(p?.billAdjustments, visitIds, teamKey);
   const activeReduce = reduce && reduce.key === teamKey && due !== null && reduce.amount < due ? reduce : null;
   const activeCoupons = useMemo(() => (coupons.key === teamKey ? coupons.list : []), [coupons, teamKey]);
   // 现金类的押金结账时自动抵（储值扣的押金退回原卡，不抵）
@@ -409,7 +409,6 @@ export function CashierDeskPage() {
     // 原来漏清：重开同组时上一次没勾的还记着，剩下的手牌默认不勾
     setSkip({ key: '', ids: [] });
     setUnstartedOk('');
-    setReduce(null);
     setExtra({ key: '', tags: [] });
     setPayBy({ key: '', map: {} });
     setCoupons({ key: '', list: [] });
@@ -624,6 +623,7 @@ export function CashierDeskPage() {
   };
   // 结账锁单（8.3.27 I04）：F9 打单并锁单、仅打单、锁单、解锁；按这次勾了结的几张（cashierDeskBillLock.tsx）
   const billLock = useBillLock({ v, open, mates, staffName: session.staff.displayName, askFor, refreshTeam, canLock: can('frontdesk.checkout') });
+  const adjust = useBillAdjust({ v, p, visitIds, base: due, active: activeReduce, askFor, refreshTeam });
   const payMates = mates.filter((m) => payIds.includes(m.visitId));
 
   /** 这一笔收多少：输入框里敲了就按敲的（不超过还差的），没敲就是还差的全部 */
@@ -745,7 +745,6 @@ export function CashierDeskPage() {
     setExtra({ key: '', tags: [] });
     setSkip({ key: '', ids: [] });
     setPayBy({ key: '', map: {} });
-    setReduce(null);
     setCoupons({ key: '', list: [] });
     setPerk(null);
     setCardUses({ key: '', uses: {} });
@@ -1210,7 +1209,7 @@ export function CashierDeskPage() {
     setCardUses,
     setPerk,
     setCoupons,
-    setReduce,
+    setReduce: adjust.setReduce,
     setExtra,
     setPayBy,
     setSwapDlg,
@@ -1264,6 +1263,7 @@ export function CashierDeskPage() {
           { name: '转项', op: moveOp },
           { name: '加项目', op: chargeOp },
           ...billLock.pending,
+          ...adjust.pending,
         ]}
         hint={discountWaiting ? '有一笔赠送 / 打折 / 改价还没收到结果：在消费明细里选中那一行按 → 打开单项操作，在那里处理' : null}
         onResolved={(name) => {
@@ -1271,6 +1271,7 @@ export function CashierDeskPage() {
           toast({ tone: 'success', title: `「${name}」处理好了` });
         }}
       />
+      {adjust.dialog}
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：团队手牌 · 本次结账 */}
         <CashierDeskTeam
@@ -1328,6 +1329,8 @@ export function CashierDeskPage() {
           lookup={lookup}
           lookupInfo={lookupInfo}
           trail={trail}
+          me={session.staff.id}
+          undo={(u, text) => (u.target === 'bill_adjustment' ? void adjust.revoke(u.id, text) : (goTab('lines'), setLineOp({ id: u.id, start: 'restore' })))}
           supplement={supplement}
           setSupplement={setSupplement}
           paying={paying}
@@ -1359,7 +1362,7 @@ export function CashierDeskPage() {
           setLineOp={setLineOp}
           linePick={askPick.current!}
           activeReduce={activeReduce}
-          setReduce={setReduce}
+          setReduce={adjust.setReduce}
           autoDiscount={autoDiscount}
           countCard={countCard}
           setCardUses={setCardUses}

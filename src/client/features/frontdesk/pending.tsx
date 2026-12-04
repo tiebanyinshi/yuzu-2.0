@@ -70,7 +70,10 @@ export type FrontdeskOpType =
   | 'cashier_void_approve'
   /** 结账锁单、解锁（8.3.27 I04，对象是一起结账的来访，在收银台） */
   | 'bill_lock'
-  | 'bill_unlock';
+  | 'bill_unlock'
+  /** 整单调整与撤销（8.3.30 I17，对象是一起结账的来访，在收银台） */
+  | 'bill_adjustment'
+  | 'bill_adjustment_revoke';
 
 export interface FrontdeskPendingOp {
   key: string;
@@ -125,6 +128,8 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'tag_away_unlock',
   'bill_lock',
   'bill_unlock',
+  'bill_adjustment',
+  'bill_adjustment_revoke',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -165,6 +170,8 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   meal_entry: '登记进餐',
   bill_lock: '结账锁单',
   bill_unlock: '结账解锁',
+  bill_adjustment: '整单调整',
+  bill_adjustment_revoke: '撤销整单调整',
 };
 
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */

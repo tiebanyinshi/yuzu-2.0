@@ -199,6 +199,10 @@ export const TRAIL_LABELS: Record<string, string> = {
   discount: '打折',
   deposit: '押金',
   guest: '客人',
+  refund: '退款',
+  request: '申请',
+  lock: '锁',
+  adjust: '整单调整',
 };
 export type Mate = { visitId: number; tagCode: string; label: string; amountCents: number; lineCount: number; merged?: boolean };
 /** 消费明细里门票那一行的「行号」（门票不是明细，没有真的行号；照 demo 能用 ↑↓ 选中） */
@@ -279,7 +283,8 @@ export function swipePausedText(s: { ask: Ask | null; paying: boolean; lineOp: b
 export const swipeOption = (ask: Ask, code: string) => ask.options?.find((o) => o.label === code) ?? null;
 export type StagedCoupon = { platform: CouponPlatform; code: string; dealName: string; amount: number };
 /** 整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
-export type StagedReduce = { key: string; amount: number; reason: string };
+/** 整单调整（8.3.30 I17）：服务端记好的那一条（记的时候已授权），收款时自动带成一笔优惠 */
+export type StagedReduce = { key: string; amount: number; reason: string; adjustmentId: number; approverName: string };
 /** 收款时等扫码或等 POS 的那一步 */
 export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number };
 

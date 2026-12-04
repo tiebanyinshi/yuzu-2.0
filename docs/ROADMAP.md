@@ -400,6 +400,7 @@
   - 8.3.27 用 `800_bill_lock.sql`（来访加结账锁单三列、约束与操作编号类型 `bill_lock` / `bill_unlock`）、`801_bill_lock_validate.sql`（不开事务：核对约束、建索引）；回滚 `docs/rollback/800_bill_lock.down.sql`（两个一起退）。
   - 8.3.28 用 `802_away_prepay.sql`（手牌押金加种类与付款人、锁牌外出可以不限时与不收钱、来访异常加「外出逾期」）、`803_away_prepay_validate.sql`（不开事务：核对约束、建索引）；回滚 `docs/rollback/802_away_prepay.down.sql`（两个一起退）。
   - 8.3.29 用 `804_staff_auth_quick.sql`（员工加当场授权的权限卡芯片号、授权密码摘要与生成时间）、`805_staff_auth_quick_validate.sql`（不开事务：核对约束、建芯片号唯一索引）；回滚先 `docs/rollback/805_staff_auth_quick_validate.down.sql`、再 `docs/rollback/804_staff_auth_quick.down.sql`。
+  - 8.3.30 用 `806_bill_adjustments.sql`（整单调整 `visit_bill_adjustments`：挂在一起结的几张手牌上、当场授权、结账前本人撤销、结账时记上结账单；操作编号与「确认作废」加 `bill_adjustment`、`bill_adjustment_revoke`）、`807_bill_adjustments_validate.sql`（不开事务：核对两条约束）；回滚先 `docs/rollback/807_bill_adjustments_validate.down.sql`、再 `docs/rollback/806_bill_adjustments.down.sql`。
 - **8.2.30 收银合并（`760`–`769`，店主 2026-11-27 评审 PR #68 后定，设计见 `docs/V8230_CASHIER.md`）**：同事的收银员工作台原型里柚子缺的部分（对照见 `docs/CASHIER_MERGE.md`）——港元现金收款、大额找零确认、没权限的收银员申请退款 / 反结账、交班盲点与交接清单、餐饮的等叫 / 加急 / 打包、沽清一键恢复、待催、分次上菜、杯贴。键盘优先、发卡台界面、速查归主线 8.2.21–8.2.23，手牌没收回归 8.2.24，这里不做。一个 PR；main 到 8.2.25 以后才合并。
   - `760`（`760_cashier_v8230.sql`）：结账收款的港元列（`checkout_payments.fx_*`）、班次的港元应有 / 实点（`shifts.expected_hkd`、`counted_hkd`）、收银申请 `cashier_requests`；操作编号与「确认作废」追加 `cashier_request`。回滚 `docs/rollback/760_cashier_v8230.down.sql`。
   - `761`（`761_dining_v8230.sql`）：出品单的等叫、加急、打包与已上份数（`kitchen_items.hold`、`urgent`、`takeaway`、`served_qty`）。回滚 `docs/rollback/761_dining_v8230.down.sql`。

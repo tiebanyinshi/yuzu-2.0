@@ -48,6 +48,7 @@ import {
   type StagedCoupon,
   type StagedReduce,
 } from './cashierDeskModel';
+import { discountAmountOf, type ReduceDraft } from './cashierDeskAdjust';
 import { moveBlock } from '../frontdesk/MoveLinesDialog';
 import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
@@ -151,7 +152,8 @@ export function cashierDeskCommands({
   setCardUses: (x: { key: string; uses: Record<number, number> }) => void;
   setPerk: (x: null | { key: string; code: string }) => void;
   setCoupons: (x: { key: string; list: StagedCoupon[] }) => void;
-  setReduce: (x: StagedReduce | null) => void;
+  /** 记一条整单调整（先授权，8.3.30 记到服务端）；null = 撤销现在这一条 */
+  setReduce: (x: ReduceDraft | null) => void;
   setExtra: (x: { key: string; tags: Mate[] }) => void;
   setPayBy: (x: { key: string; map: Record<number, number> }) => void;
   setSwapDlg: (x: boolean) => void;
@@ -741,7 +743,9 @@ export function cashierDeskCommands({
     const n = Number(a);
     const rate = Number.isFinite(n) && n > 0 ? (n >= 10 ? n : n * 10) : NaN;
     if (!(rate > 0 && rate < 100)) return toast({ tone: 'error', title: '折扣没看懂', body: '输 85 是八五折，输 9 是九折' });
-    const amount = due - Math.round((due * rate) / 100);
+    if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再打折' });
+    const rateBp = Math.round(rate * 100);
+    const amount = discountAmountOf(due, rateBp);
     if (amount <= 0) return toast({ tone: 'error', title: '这个折扣省不了钱' });
     const reason = await askFor({
       title: '整单打折',
@@ -750,8 +754,7 @@ export function cashierDeskCommands({
       placeholder: '也可以直接敲原因',
     });
     if (!reason) return;
-    setReduce({ key: teamKey, amount, reason: `整单 ${rate / 10} 折 · ${reason}` });
-    toast({ tone: 'success', title: `整单 ${rate / 10} 折，省 ${formatYuan(amount)}`, body: '收款时要经理当场授权' });
+    setReduce({ amount, reason: `整单 ${rate / 10} 折 · ${reason}`, rateBp });
   };
   /** 抹零：去掉个位以下的零头（柚子的规矩：店员不能自行抹零，抹零也算优惠，收款时授权） */
   const cmdRound = () => {
@@ -760,8 +763,7 @@ export function cashierDeskCommands({
     if (perkCoupon || countCard) return toast({ tone: 'error', title: '抹零不能和券、次卡一起用', body: '柚子里抹零算优惠，和券、次卡只能用一样' });
     const amount = dueShown % 1000;
     if (amount <= 0) return toast({ tone: 'info', title: '没有零头可以抹' });
-    setReduce({ key: teamKey, amount, reason: '抹零' });
-    toast({ tone: 'success', title: `抹零 ${formatYuan(amount)}`, body: '收款时要经理当场授权' });
+    setReduce({ amount, reason: '抹零', rateBp: null });
   };
   /** 移除手牌：把当前这张移出同行组，它的消费单独留在这张牌上 */
   const cmdRemove = async (x: VisitDetail) => {
@@ -812,8 +814,8 @@ export function cashierDeskCommands({
     });
     if (!reason) return;
     if (perkCoupon) setPerk(null);
-    setReduce({ key: teamKey, amount, reason });
-    toast({ tone: 'success', title: `整单减免 ${formatYuan(amount)} 记下了`, body: '收款时要经理当场授权' });
+    if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再减免' });
+    setReduce({ amount, reason, rateBp: null });
   };
 
   return {

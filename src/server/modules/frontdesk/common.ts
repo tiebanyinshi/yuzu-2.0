@@ -89,6 +89,9 @@ export const FRONTDESK_OPS = [
   // 结账锁单、解锁（8.3.27 I04，docs/CASHIER_V8326.md 第 6 节）：对象是一起结账的来访（ref_id 是第一张），在收银台处理
   'bill_lock',
   'bill_unlock',
+  // 整单调整与撤销（8.3.30 I17，docs/CASHIER_V8326.md 第 13 节）：ref_id 是挂的那张来访（一起结的几张里最小的一张）
+  'bill_adjustment',
+  'bill_adjustment_revoke',
 ] as const;
 export type FrontdeskOp = (typeof FRONTDESK_OPS)[number];
 
@@ -138,6 +141,8 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   cashier_void_approve: ['frontdesk.checkoutVoid'],
   bill_lock: ['frontdesk.checkout'],
   bill_unlock: ['frontdesk.checkout'],
+  bill_adjustment: ['frontdesk.checkout'],
+  bill_adjustment_revoke: ['frontdesk.checkout'],
 };
 
 export const abandonedError = () => conflict('OP_ABANDONED', '这笔操作已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新填写一笔');

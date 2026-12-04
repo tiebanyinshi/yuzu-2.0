@@ -21,6 +21,7 @@ import { discountLine, revokeLineDiscount } from './line-discounts';
 import { collectDeposit, refundDeposit } from './tag-deposits';
 import { awayLockVisit, awayUnlockVisit } from './away-lock';
 import { lockBills, unlockBills } from './bill-lock';
+import { createAdjustment, revokeAdjustment } from './bill-adjustments';
 import { prepayQuote } from './prepay';
 import { resolveReadableDate } from '../ledger';
 import { currentStoreId } from '../../lib/store-context';
@@ -271,6 +272,12 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   // 结账锁单（8.3.27 I04）：客人核对过预打单后锁住这次要结的几张手牌，锁着不能挂账、转单、作废、打折、改票种；结账自动解开
   app.post('/api/frontdesk/visits/bill-lock', { preHandler: guard('frontdesk.checkout') }, async (req) => getVisit(sql, await lockBills(deps, req.body, ctxOf(req)), deps.config.timezone));
   app.post('/api/frontdesk/visits/bill-unlock', { preHandler: guard('frontdesk.checkout') }, async (req) => getVisit(sql, await unlockBills(deps, req.body, ctxOf(req)), deps.config.timezone));
+  // 整单调整（8.3.30 I17）：记（当场授权）、撤销（本人或有更正权限的人）；都返回挂的那张手牌的详情
+  app.post('/api/frontdesk/bill-adjustments', { preHandler: guard('frontdesk.checkout') }, async (req) => getVisit(sql, await createAdjustment(deps, req.body, ctxOf(req)), deps.config.timezone));
+  app.post('/api/frontdesk/bill-adjustments/:id/revoke', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await revokeAdjustment(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
 
   // 转单（v0.7.6）：挂错手牌的明细转到另一位在店客人的手牌上（操作编号；权限与作废明细相同）
   app.post('/api/frontdesk/lines/move', { preHandler: guard('frontdesk.operate') }, async (req) => moveLines(deps, req.body, ctxOf(req)));
