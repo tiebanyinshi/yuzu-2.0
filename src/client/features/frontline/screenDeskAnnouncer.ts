@@ -1,9 +1,8 @@
-// 大屏新版「上钟播报」那块屏的声音：照旧版播报条（clockroom/Announcer.tsx）的规矩，搬成一个 hook 给新版页面用。
+// 大屏新版「上钟播报」那块屏的声音：照旧版播报条（clockroom/Announcer.tsx，8.3.55 随旧版上钟播报删了）的规矩，搬成一个 hook 给新版页面用。
 //   · 只有登记成「主播报终端」的这一个浏览器念（POST /api/clockroom/announcer：claim / release / heartbeat）；
-//     这个浏览器的编号、音量与静音和旧版记在同一处（localStorage 同一个键），新旧版在同一台电脑上是同一台终端；
+//     这个浏览器的编号、音量与静音照旧版记在同一处（localStorage 同一个键）：换到新版以后门店电脑还是原来那台终端、音量照旧；
 //   · 页面刚打开时已有的叫号不补念；只念之后新来的、不超过一分半钟的（CALL_SPEAK_WITHIN_MS）；静音期间的记着数、不补念；
 //   · 三位以上的数字一位一位念（spokenText）；主播报终端开着这一页每半分钟报到一次。
-// 旧版的 Announcer.tsx 不改（前端线不动旧版文件），所以这里另写一份同样的逻辑。
 import { useEffect, useRef, useState } from 'react';
 import type { ClockroomBoard } from '@shared/clockroom';
 import { ANNOUNCER_STALE_MS, CALL_SPEAK_WITHIN_MS, spokenText } from '@shared/technician-admin';
@@ -13,7 +12,7 @@ import { useSpeech } from '../../lib/speech';
 import { uuid } from '../../lib/utils';
 import { useTerminalState } from '../devices/terminal';
 
-/** 与旧版播报条同一个键（clockroom/Announcer.tsx） */
+/** 与旧版播报条同一个键（换过来音量、静音、终端编号照旧；不要改名） */
 const CLIENT_KEY = 'yuzu.clock.announcer.client';
 const PREF_KEY = 'yuzu.clock.announcer.pref';
 

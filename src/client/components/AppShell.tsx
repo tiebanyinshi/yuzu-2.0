@@ -10,6 +10,7 @@ import { StoreRail } from './StoreRail';
 import { PendingOpsBanner } from './PendingOpsBanner';
 import { FrontdeskPendingBanner } from '../features/frontdesk/PendingBanner';
 import { TerminalBridgeRunner } from '../features/devices/terminal';
+import { screenAt } from '../features/frontline/frontlinePaths';
 import { GlobalHotkeys } from '../lib/keymap';
 import { Badge } from './ui';
 
@@ -18,8 +19,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   // ERP（库存、采购、货款、待办）在单独的工作区，主导航里没有（v0.7.3）；待办的数字在 ERP 导航上。
   // 主导航按业务域分组（8.1.15），在 StoreRail 里
   const { pathname } = useLocation();
-  // 动效（8.0.16）：换页面时内容区淡入
-  const content = usePageEnter<HTMLDivElement>(pathname);
+  // 动效（8.0.16）：换页面时内容区淡入。大屏的三块屏各占一个地址（8.3.55），在大屏里换屏不算换页面，不淡入
+  const content = usePageEnter<HTMLDivElement>(screenAt(pathname) ? 'screens' : pathname);
   // 没有权限的门店页面（流水、日结、交班、前台……）回到首页：只用 ERP 的人回到 ERP，客户经理回到会员工作台。
   // 功能没开启（钟房、餐饮）不算没有权限，页面自己提示
   const page = storePageOf(pathname);
