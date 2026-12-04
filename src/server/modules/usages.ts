@@ -7,7 +7,7 @@
 //     明细是价目表里的项目（部门按项目的分类），space_usage_charges 记下是哪张使用单的；使用人结账前要先结束（不自动结束、不漏收）；
 //     撤单、撤销来访不收；没设计费的业态与 v0.7.19 一样。
 // 写操作带操作编号（断网时走「结果待确认」，可以确认作废）。
-// 加锁顺序：开单：来访（共享锁，挡住同时结账、撤销）→ 空间一行（与空间台账的编辑串行）→ 当前位置；
+// 加锁顺序：开单：来访（FOR NO KEY UPDATE，挡住同时结账、撤销；8.3.47 起同一张手牌的两次开单也在这里排队）→ 空间一行（与空间台账的编辑串行）→ 当前位置；
 //          结束、撤单：使用单一行 → 当前位置；结束计费的使用单：来访 → 账单 → 使用单一行 → 当前位置（与结账同一个顺序）；
 //          结账、撤销来访：在各自已有的锁之后，锁这几位客人开着的使用单（id 升序）。
 
@@ -264,7 +264,7 @@ export async function openUsage(deps: Deps, raw: unknown, ctx: OpContext): Promi
 
 /**
  * 开单（调用方的事务里；前台开单经 openUsage 的幂等外壳，预约到店经 bookings.ts）：返回使用单编号。
- * 锁：来访（共享锁）→ 空间一行 → 当前位置
+ * 锁：来访（FOR NO KEY UPDATE）→ 空间一行 → 当前位置
  */
 export async function openUsageTx(
   tx: Tx,
@@ -276,12 +276,13 @@ export async function openUsageTx(
 ): Promise<number> {
   const at = ctx.at ?? new Date();
   const rules = await loadUsageRules(tx);
-  // ① 来访（共享锁：开单不改来访，但要挡住同时结账、撤销）
+  // ① 来访（FOR NO KEY UPDATE：开单不改来访，但要挡住同时结账、撤销；8.3.47 休1 起不再用共享锁——同一张手牌同时开两台的两笔在这里排队，
+  //    后一笔锁住以后才查得到前一笔开的那一台。不挡外键检查，挂账、写明细照常）
   const [peek] = await tx<{ id: number }[]>`
     SELECT v.id FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE t.code = ${input.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
   if (!peek) throw conflict('TAG_NOT_IN_STORE', `手牌 ${input.tagCode} 没有在店客人，请核对牌号；使用人要先在前台接待、买门票，再开单`);
   const [visit] = await tx<{ id: number; visitNo: string; billId: number; status: string }[]>`
-    SELECT id, visit_no, bill_id, status FROM visits WHERE id = ${peek.id} FOR SHARE`;
+    SELECT id, visit_no, bill_id, status FROM visits WHERE id = ${peek.id} FOR NO KEY UPDATE`;
   if (visit!.status !== 'open') throw conflict('VISIT_CLOSED', `来访 ${visit!.visitNo} 已${visit!.status === 'settled' ? '结账离店' : '撤销'}，不能开单`);
   // 8.2.7：锁牌外出的客人不能开单（来访已加共享锁，与锁牌串行）
   await assertVisitWritable(tx, visit!.id, input.tagCode);
@@ -302,6 +303,17 @@ export async function openUsageTx(
     SELECT u.usage_no, h.code AS tag_code FROM space_usages u JOIN visits v ON v.id = u.visit_id JOIN hand_tags h ON h.id = v.tag_id
     WHERE u.space_id = ${space.id} AND u.status = 'open'`;
   if (busy) throw conflict('USAGE_TAKEN', `${space.code} 正在使用（${busy.usageNo}，手牌 ${busy.tagCode}），先结束这张再开单`);
+  // 8.3.47（休1，店主按原型定）：一张手牌在「休闲娱乐」的业态（后台选的 leisureTypes，一键建时自动加上）里同时只开一台；
+  // 别的业态（派对房等）照旧不管，没选休闲娱乐业态的门店也照旧——派对房里的客人能不能同时开一台桌球待店主确认（docs/PENDING_DECISIONS.md）
+  const leisure = rules.leisureTypes ?? [];
+  if (leisure.includes(space.businessType)) {
+    const [mine] = await tx<{ usageNo: string; spaceCode: string }[]>`
+      SELECT u.usage_no, sp.code AS space_code FROM space_usages u JOIN spaces sp ON sp.id = u.space_id
+      WHERE u.visit_id = ${visit!.id} AND u.status = 'open' AND sp.business_type IN ${tx(leisure)} ORDER BY u.id LIMIT 1`;
+    if (mine) {
+      throw conflict('TAG_USAGE_OPEN', `手牌 ${input.tagCode} 已经在用一台了（${mine.spaceCode}，${mine.usageNo}），先结束那一台`, { spaceCode: mine.spaceCode, usageNo: mine.usageNo });
+    }
+  }
   // 8.1.37：现场开单（不是预约到店）让着已有的预订——这间房从现在起一小时内有还占着时段的预订，就提示；
   // 是预订的客人到了请从「预约」点到店开单，确认要占用的带 useReserved（记进审计）
   let reserved: { bookingNo: string; startsAt: Date } | undefined;

@@ -32,6 +32,11 @@ const enter = async (tagCode: string, key = randomUUID(), cookie = ctx.clerk) =>
 };
 const visit = async (id: number) => (await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body;
 const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
+/** 直接记一把锁牌外出（只测预览带不带，收预付的流程在 away-lock-v827 / away-prepay-v8328）；minutes 为 null = 不限时 */
+const lockAway = (visitId: number, minutes: number | null) =>
+  ctx.sql`INSERT INTO visit_tag_locks (visit_id, tag_id, locked_at, lock_until, reason, client_key, locked_by)
+    SELECT v.id, v.tag_id, now(), ${minutes === null ? null : new Date(Date.now() + minutes * 60_000)}, '测试锁牌外出', ${randomUUID()}, (SELECT min(id) FROM staff)
+    FROM visits v WHERE v.id = ${visitId}`;
 const due = async (id: number) => (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${id}`)).body;
 
 beforeAll(async () => {
@@ -144,10 +149,29 @@ describe('餐厅入口', () => {
     expect((await enter(g2.tagCode, ok)).status).toBe(200);
     expect((await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/ops/${ok}?type=meal_entry`)).body).toMatchObject({ found: true, type: 'meal_entry', visit: { id: g2.id } });
     // 当天登记列表
-    const list = (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/meal-entries')).body as { entries: { tagCode: string; kind: string }[] };
+    const list = (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/meal-entries')).body as { entries: { tagCode: string; kind: string; lineId: number }[] };
     expect(list.entries.some((e) => e.tagCode === g2.tagCode && e.kind === 'paid')).toBe(true);
+    // 8.3.47（入1）：列表带那一行餐费的明细编号，作废按它作废
+    expect(list.entries.find((e) => e.tagCode === g.tagCode)!.lineId).toBe(line.id);
     // 进餐登记只追加
     await expect(ctx.sql`UPDATE meal_entries SET kind = 'paid' WHERE visit_id = ${g2.id}`).rejects.toThrow();
+  });
+
+  it('8.3.47（入2）：刷牌预览带锁牌外出（锁到几点、不限时）；登记照旧由挂账拦', async () => {
+    const g = await checkin();
+    const pv = async () => (await api(ctx.app, ctx.clerk, 'GET', `/api/dining/meal-entries/preview?tag=${g.tagCode}`)).body as { awayLock: { lockUntil: string | null } | null };
+    expect((await pv()).awayLock).toBeNull();
+    await lockAway(g.id, 60);
+    const until = (await pv()).awayLock!.lockUntil!;
+    expect(Math.abs(Date.parse(until) - (Date.now() + 60 * 60_000))).toBeLessThan(60_000);
+    expect(code(await enter(g.tagCode))).toBe('TAG_AWAY_LOCKED');
+    // 不限时外出：lockUntil 为 null，仍然是锁着
+    const g2 = await checkin();
+    await lockAway(g2.id, null);
+    expect((await api(ctx.app, ctx.clerk, 'GET', `/api/dining/meal-entries/preview?tag=${g2.tagCode}`)).body.awayLock).toEqual({ lockUntil: null });
+    // 解了锁的不带
+    await ctx.sql`UPDATE visit_tag_locks SET released_at = now(), release_kind = 'expired' WHERE visit_id = ${g.id}`;
+    expect((await pv()).awayLock).toBeNull();
   });
 
   it('Codex 审查：只认预览时看到的客人；餐费不能转单；只有餐厅权限的岗位也能查回、作废', async () => {

@@ -152,6 +152,40 @@ describe('客诉台账（第 3 条）', () => {
     expect((await api<ComplaintLedger>(ctx.app, duty, 'GET', url('resolved'))).body.rows.find((x) => x.remarkId === remarkId)!.resolved).toMatchObject({ note: '已调高水温并致歉', byName: '值班乙' });
     await expect(ctx.sql`DELETE FROM visit_remark_resolutions`).rejects.toThrow();
   });
+
+  it('8.3.47（诉9）：撤下了的不能标已处理；正在撤的那一笔提交以后才轮到标，照样拦下', async () => {
+    const [v] = await enter([{}]);
+    const add = async (note: string) =>
+      (await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v!.id}/remarks`, { clientKey: randomUUID(), scope: 'single', tag: '客诉', note })).body.remarks.find(
+        (x) => x.note === note,
+      )!.id;
+    const resolve = (id: number) => api(ctx.app, duty, 'POST', `/api/frontdesk/complaints/${id}/resolve`, { note: '已处理' });
+    const gone = await add('毛巾不够');
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/remarks/${gone}/remove`, { visitId: v!.id, reason: '记错了' })).status).toBe(200);
+    const r = await resolve(gone);
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ error: { code: 'REMARK_REMOVED', message: '这条已经撤下了，请刷新' } });
+    expect((await ctx.sql`SELECT 1 FROM visit_remark_resolutions WHERE remark_id = ${gone}`).length).toBe(0);
+    // 同时撤：撤下那一笔拿着共享锁、还没提交时来标已处理——等它提交了再查，拦下
+    const racing = await add('灯不亮');
+    let release!: () => void;
+    const hold = new Promise<void>((done) => (release = done));
+    let holding!: () => void;
+    const held = new Promise<void>((done) => (holding = done));
+    const removing = ctx.sql.begin(async (tx) => {
+      await tx`SELECT id FROM visit_remarks WHERE id = ${racing} FOR SHARE`;
+      await tx`INSERT INTO visit_remark_removals (remark_id, reason, created_by, created_at) VALUES (${racing}, '同时撤下', ${ctx.clerkId}, now())`;
+      holding();
+      await hold;
+    });
+    await held;
+    const resolving = resolve(racing);
+    await new Promise((done) => setTimeout(done, 300));
+    release();
+    await removing;
+    expect((await resolving).body).toMatchObject({ error: { code: 'REMARK_REMOVED' } });
+    expect((await ctx.sql`SELECT 1 FROM visit_remark_resolutions WHERE remark_id = ${racing}`).length).toBe(0);
+  });
 });
 
 describe('区域拥挤提示（第 4 条）', () => {

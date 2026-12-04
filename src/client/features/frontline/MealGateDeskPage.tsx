@@ -45,12 +45,12 @@ import {
   closedText,
   chargeText,
   enteredRow,
-  findMealLine,
   groupPaid,
   JUST_MS,
   looksLikeScan,
   mealCardProblem,
   mealDoneText,
+  mealLineOf,
   mealSwipePaused,
   periodAt,
   periodStats,
@@ -129,15 +129,13 @@ export function MealGateDeskPage() {
   const [recent, setRecent] = useState<Recent | null>(null);
   const [selId, setSelId] = useState<number | null>(null);
   const sel = entries.find((e) => e.id === selId) ?? null;
-  /** 这一页登记的操作编号（来访:餐段 → 编号）：作废时按它在账单明细里找那一行（明细的 postKey 就是它） */
-  const keys = useRef(new Map<string, string>());
-  // 选中作废的一行：读一次客人账单里那一行，写「原因 · 作废人 时间」（入口列表不回这几样；要前台读的权限）
+  // 选中作废的一行：读一次客人账单里那一行（按入口列表带的明细编号，8.3.47 入1），写「原因 · 作废人 时间」（入口列表不回这几样；要前台读的权限）
   const voidedQ = useQuery({
     queryKey: ['mealgate', 'voided-line', sel?.id ?? 0],
     queryFn: async () => {
       const e = sel!;
       const v = await api.get<VisitDetail>(`/api/frontdesk/visits/${e.visitId}`);
-      return findMealLine(v.lines, e, listQ.data?.date ?? '', keys.current.get(`${e.visitId}:${e.period}`) ?? null);
+      return mealLineOf(v.lines, e);
     },
     enabled: !!sel?.voided && canRead && !!listQ.data,
     staleTime: 5 * 60_000,
@@ -152,7 +150,7 @@ export function MealGateDeskPage() {
           ? null
           : voidedQ.data && voidedQ.data.status === 'voided'
             ? voidedText(voidedQ.data, formatTime)
-            : '对不上账单上的那一行，作废原因去收银台这位客人的账单里看';
+            : '账单里没找到这一行，作废原因去收银台这位客人的账单里看';
   const [registering, setRegistering] = useState(false);
   const [voiding, setVoiding] = useState(false);
   const [voidAuth, setVoidAuth] = useState<Voiding | null>(null);
@@ -266,14 +264,8 @@ export function MealGateDeskPage() {
     } catch (e) {
       return miss(`手牌 ${code} 加不进这一组：${errorMessage(e)}`);
     }
-    // 锁牌外出：预览不回，有前台读的权限的读一次这位客人的账单（没有的到登记时由服务端拦，写原因）
-    let away: { lockUntil: string | null } | null = null;
-    if (canRead)
-      away = await api.get<VisitDetail>(`/api/frontdesk/visits/${p.visitId}`).then(
-        (v) => v.awayLock ?? null,
-        () => null,
-      );
-    const problem = previewProblem(p, entries, away, formatTime);
+    // 锁牌外出：8.3.47 起预览带着（入2），平板也看得到；预览以后才锁的照旧到登记时由服务端拦（TAG_AWAY_LOCKED），写原因
+    const problem = previewProblem(p, entries, formatTime);
     if (problem) {
       const row = p.period && p.entered ? enteredRow(entries, p.visitId, p.period.key) : null;
       if (row) setSelId(row.id);
@@ -331,7 +323,6 @@ export function MealGateDeskPage() {
           };
         });
         if (r) {
-          keys.current.set(`${p.visitId}:${p.period.key}`, key);
           ok.push({ m, after: typeof r === 'number' ? null : r });
           setGroup(groupRef.current.filter((x) => x.code !== m.code));
           continue;
@@ -353,7 +344,6 @@ export function MealGateDeskPage() {
         }
         if (live.current.allPending.some((x) => x.key === key) || st.phase === 'uncertain' || st.phase === 'not_found') {
           // 没收到结果（本机留着这一笔的待确认记录；右下可能已经在自动查回）：停下，这一位和后面的都留在这一组，先处理右下的「结果待确认」
-          keys.current.set(`${p.visitId}:${p.period.key}`, key);
           stuck = m;
           break;
         }
@@ -427,8 +417,7 @@ export function MealGateDeskPage() {
     if (!e) return no('先用 ↑↓ 选中要作废的那一行');
     if (e.voided) return no(`手牌 ${e.tagCode} 的这一条已经作废了`);
     if (!canVoid) return no('你的岗位不能作废登记', '要前台「查看在店手牌与手牌账单」和「退菜：餐厅的菜」的权限，请找前台同事');
-    const date = listQ.data?.date;
-    if (!date) return;
+    if (!listQ.data) return;
     busy.current = 'void';
     setVoiding(true);
     let line: BillLine | null = null;
@@ -436,8 +425,8 @@ export function MealGateDeskPage() {
     try {
       const v = await api.get<VisitDetail>(`/api/frontdesk/visits/${e.visitId}`);
       if (v.status !== 'open') return no(`手牌 ${e.tagCode} 已经${v.status === 'settled' ? '结账离店' : '撤销了'}，餐费去收银台退项`);
-      line = findMealLine(v.lines, e, date, keys.current.get(`${e.visitId}:${e.period}`) ?? null);
-      if (!line) return no(`对不上手牌 ${e.tagCode} 账单上的那一行餐费`, `请到收银台在这位客人的账单里作废「${MEAL_PERIOD_LABELS[e.period]}自助」那一行`);
+      line = mealLineOf(v.lines, e);
+      if (!line) return no(`手牌 ${e.tagCode} 的账单里没找到这一行餐费`, `请到收银台在这位客人的账单里作废「${MEAL_PERIOD_LABELS[e.period]}自助」那一行`);
       if (line.status === 'voided') {
         refresh();
         return no(`手牌 ${e.tagCode} 的这一条已经由${line.voidedByName ?? '别人'}作废了`);

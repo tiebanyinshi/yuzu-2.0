@@ -237,7 +237,7 @@ async function readDay(tx: Tx, date: string, today: string, from: Date, to: Date
   >`
     SELECT c.created_at AS at, v.visit_no, t.code AS tag, coalesce(m.name, nullif(v.guest_label, ''), '散客') AS guest, s.display_name AS staff,
            ft.name AS from_name, tt.name AS to_name, c.price_12h, c.price_24h, ap.display_name AS approver_name, c.reason,
-           -- 8.3.47：改便宜的不用授权以后，按改之前那一次留存的票价（之前没改过的按原票种此刻的票价）看是不是往便宜改
+           -- 8.3.48：改便宜的不用授权以后，按改之前那一次留存的票价（之前没改过的按原票种此刻的票价）看是不是往便宜改
            coalesce(
              (SELECT p.price_12h > c.price_12h OR p.price_24h > c.price_24h FROM visit_ticket_changes p
               WHERE p.visit_id = c.visit_id AND (p.created_at, p.id) < (c.created_at, c.id) ORDER BY p.created_at DESC, p.id DESC LIMIT 1),
@@ -543,7 +543,7 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
 
   // 04 异常清单
   const authText = (approver: string | null, reason: string | null) => (approver ? `；${reason ?? ''}，${approver}当场授权` : '');
-  // 8.3.47 起免票、改便宜的票种不用授权（店主 2026-12-04「免票和降档也放开」）：没有授权人的写明「不用授权」
+  // 8.3.48 起免票、改便宜的票种不用授权（店主 2026-12-04「免票和降档也放开」）：没有授权人的写明「不用授权」
   const cutText = (approver: string | null, reason: string | null) => (approver ? authText(approver, reason) : '；不用授权');
   const exceptions: ExceptionRow[] = [
     ...day.checkouts
@@ -583,7 +583,7 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
       };
     }),
     ...day.ticketChanges.map((c) => ({
-      // 降低票种、改成免票要当场授权（R1.2 起；8.3.47 起开关关着，不用授权），改贵的不用
+      // 降低票种、改成免票要当场授权（R1.2 起；8.3.48 起开关关着，不用授权），改贵的不用
       kind: c.price12h === 0 && c.price24h === 0 ? '改票种（改为免票）' : c.approverName || c.cut ? '改票种（降档）' : '改票种',
       at: c.at,
       docNo: c.visitNo,

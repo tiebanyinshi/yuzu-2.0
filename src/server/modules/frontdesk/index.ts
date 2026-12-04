@@ -4,7 +4,7 @@
 
 export { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
 export { sweepRiskAlerts } from './guest';
-export { assertVisitWritable, sweepAwayLocks } from './away-lock';
+export { assertVisitWritable, awayLockBriefOf, sweepAwayLocks } from './away-lock';
 export { registerCashierRequestRoutes, sweepCashierRequests } from './cashier-requests';
 export { insertAutoDiscount } from './line-discounts';
 export { visitTicket } from './tickets';
