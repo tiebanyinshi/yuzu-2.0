@@ -51,6 +51,9 @@ describe('岗位职权数据（P04）', () => {
     expect([...voidLate].sort()).toEqual(['ent.lead', 'front.lead', 'gmo', 'wellness.lead']);
     const phone = rows.filter((r) => r.permission === 'technician.phone').map((r) => r.positionKey);
     expect([...phone].sort()).toEqual(['ent.lead', 'front.lead', 'gmo', 'wellness.lead']);
+    // 820（8.3.38 团队接待）：「团队预订」给前厅负责人与总经办
+    const groupManage = rows.filter((r) => r.permission === 'group.manage').map((r) => r.positionKey);
+    expect([...groupManage].sort()).toEqual(['front.lead', 'gmo']);
     // 560（8.2.4 餐饮）：包房返台、公司承担授权，给餐饮部负责人、前厅负责人与总经办各记一条
     // 550（8.2.3 前台）：技师预约单独一项（前厅部员工没有）、补单、客诉台账，给总经办与前厅负责人各记一条
     const v8223 = rows.filter((r) => r.permission === 'booking.technician').map((r) => r.positionKey);
@@ -77,6 +80,8 @@ describe('岗位职权数据（P04）', () => {
         'hr.lead',
         // 793（技师 12.02）：「看技师电话」给前厅、娱乐、康养负责人与总经办
         ...[...phone].sort(),
+        // 820（8.3.38）：「团队预订」给前厅负责人与总经办
+        ...[...groupManage].sort(),
       ].map((k) => ['suggestions', k]),
     );
     await expect(ctx.sql`DELETE FROM position_config_log`).rejects.toThrow();

@@ -173,3 +173,13 @@ COMMENT ON COLUMN visit_groups.group_booking_id IS '8.3.38 I09：团队的同行
 COMMENT ON COLUMN visit_groups.master_visit_id IS '8.3.38 I09：团队的主手牌（第一批的第一位）；散客的为空';
 COMMENT ON COLUMN visit_groups.pay_mode IS '8.3.38 I09：independent 各自买单（散客的同行组）/ all_master 全部挂主手牌 / partial_self 部分挂主、其余自付（从预订抄来）';
 COMMENT ON COLUMN visit_groups.master_cover_rules IS '8.3.38 I09：部分自付时主手牌付哪些（从预订抄来）';
+
+-- ── 新权限「团队预订」group.manage：按部门的岗位从 201 起看库里的建议权限 ──
+-- 给前厅负责人与总经办（与 src/shared/positions.ts 的岗位默认一致；值班经理以上的角色、管家部的职务在代码里）；
+-- 门店在「分部门岗位职权配置」里删掉了的岗位不加；每个岗位记一条配置日志（只追加），写法同 793
+INSERT INTO position_config_log (staff_id, action, position_key, detail)
+SELECT NULL, 'suggestions', key, '{"added": ["group.manage"], "removed": [], "note": "8.3.38 新权限「团队预订」（迁移 820）"}'::jsonb
+FROM position_catalog WHERE key IN ('front.lead', 'gmo') ORDER BY key;
+INSERT INTO position_suggestions (position_key, permission)
+SELECT key, 'group.manage' FROM position_catalog WHERE key IN ('front.lead', 'gmo')
+ON CONFLICT DO NOTHING;
