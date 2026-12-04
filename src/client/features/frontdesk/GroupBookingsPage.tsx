@@ -32,7 +32,8 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Field, Input, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { uuid } from '../../lib/utils';
-import { BookingDialog, groupKeys, usePackages } from './groupKit';
+import { BookingDialog, GroupOpsPanel, groupKeys, PendingLockNotice, usePackages } from './groupKit';
+import { useGroupOp, useGroupOps } from './groupOps';
 
 /** 预订最远能建到几天以后 */
 const AHEAD_DAYS = 90;
@@ -124,6 +125,7 @@ function BookingsTab() {
   ];
   return (
     <div className="space-y-3">
+      <GroupOpsPanel />
       <div className="flex flex-wrap items-center gap-3">
         <DateNav value={date} today={today} onChange={setDate} max={shiftDate(today, AHEAD_DAYS)} />
         <ConfirmCheck checked={all} onChange={setAll}>
@@ -254,6 +256,9 @@ function ImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const key = useMemo(() => (open ? uuid() : ''), [open]);
+  // 没收到结果：内容锁住，只能按原内容重新提交（Codex 审查 c9f0843；groupOps.ts）
+  const send = useGroupOp();
+  const pendingOp = useGroupOps().find((op) => op.key === key);
   useEffect(() => {
     if (open) {
       setText('');
@@ -265,7 +270,15 @@ function ImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
     setBusy(true);
     setErr(null);
     try {
-      const r = await api.post<{ bookings: unknown[] }>('/api/group-bookings/import', { clientKey: key, rows });
+      const r = await send<{ bookings: unknown[] }>(
+        pendingOp ?? {
+          key,
+          method: 'POST',
+          url: '/api/group-bookings/import',
+          body: { clientKey: key, rows },
+          summary: `导入 ${rows.length} 张团队预订（${[...new Set(rows.map((x) => x.teamName))].slice(0, 3).join('、')}${rows.length > 3 ? ' 等' : ''}）`,
+        },
+      );
       onDone(r.bookings.length);
     } catch (e) {
       setErr(errorMessage(e));
@@ -283,14 +296,16 @@ function ImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
       footer={
         <>
           <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" loading={busy} disabled={!rows.length || rows.length > MAX_IMPORT_ROWS} onClick={() => void submit()} data-testid="group-import-submit">
-            导入 {rows.length} 行
+          <Button variant="primary" loading={busy} disabled={!pendingOp && (!rows.length || rows.length > MAX_IMPORT_ROWS)} onClick={() => void submit()} data-testid="group-import-submit">
+            {pendingOp ? '按原内容重新提交' : `导入 ${rows.length} 行`}
           </Button>
         </>
       }
     >
+      {pendingOp && <PendingLockNotice className="mb-3" />}
       <Textarea
         value={text}
+        disabled={!!pendingOp}
         rows={10}
         onChange={(e) => setText(e.target.value)}
         placeholder={'日期\t团队名称\t负责人\t电话\t人数\t套餐编号\t特殊要求\n2026-12-05\t柚子科技\t王总\t13800000000\t20\tTJ-A\t要两间包房'}

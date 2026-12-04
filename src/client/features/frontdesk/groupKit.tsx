@@ -2,10 +2,12 @@
  * 团队接待（8.3.38 I09，docs/CASHIER_V8326.md 第 29 节）两处页面共用的部件：发卡台「团队」页签（GroupDeskPage）与管家的「团队预订」页。
  *   · 手写签字板：画在 canvas 上，记成笔画路径（只有 M、L 与数字，服务端再核一遍），不存整段 SVG；
  *   · 签名回显：自己套 SVG 外框画路径，不把任何存下来的标记原样渲染；
- *   · 新建 / 改预订、调人数的对话框。新建带操作编号：对话框开着时编号不变，没收到结果原样再点一次不会建两张。
+ *   · 新建 / 改预订、调人数的对话框。新建、签字带操作编号：发以前把原请求存进本机（groupOps.ts），没收到结果的内容锁住、
+ *     只能按原内容重新提交；关掉对话框以后在页面上方的「没收到结果」里照样能原样重提（Codex 审查 c9f0843）。
  */
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { RotateCw } from 'lucide-react';
 import {
   EMPTY_COVER_RULES,
   GROUP_PAY_MODE_LABELS,
@@ -19,9 +21,12 @@ import {
   type GroupSignature,
 } from '@shared/group-reception';
 import { api, errorMessage } from '../../lib/api';
+import type { LocalOp } from '../../lib/localOps';
 import { formatTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
+import { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice, Segmented, Select, Textarea } from '../../components/ui';
+import { useGroupOp, useGroupOps } from './groupOps';
 
 export const groupKeys = {
   bookings: (date: string, q: string, all: boolean) => ['group-bookings', date, q, all] as const,
@@ -31,6 +36,52 @@ export const groupKeys = {
 
 export function usePackages(all = false) {
   return useQuery({ queryKey: groupKeys.packages(all), queryFn: () => api.get<GroupPackage[]>(`/api/group-packages${all ? '?all=1' : ''}`) });
+}
+
+/** 没收到结果的新建预订、导入、签字（本人的）：只能原样重提，生效过的返回原来那一笔，不会多建一张 */
+export function GroupOpsPanel({ className }: { className?: string }) {
+  const send = useGroupOp();
+  const ops = useGroupOps();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState<string | null>(null);
+  if (!ops.length) return null;
+  const resend = async (op: LocalOp) => {
+    setBusy(op.key);
+    try {
+      await send(op);
+      toast({ tone: 'success', title: `已确认：${op.summary}` });
+    } catch (e) {
+      toast({ tone: 'error', title: `${op.summary}：没确认`, body: errorMessage(e) });
+    } finally {
+      setBusy(null);
+      await qc.invalidateQueries({ queryKey: ['group-bookings'] });
+    }
+  };
+  return (
+    <Notice tone="warning" title={`有 ${ops.length} 笔团队接待的操作没收到结果`} className={className} data-testid="group-pending-ops">
+      <p>网络断了或超时，不知道生效没有：点「原样重提」核对，生效过的会返回原来那一笔，不会多建一张；确认以前别另外新建同一个团。</p>
+      <ul className="mt-1.5 space-y-1.5">
+        {ops.map((op) => (
+          <li key={op.key} className="flex flex-wrap items-center gap-2 text-[13px]" data-testid="group-pending-op">
+            <span className="min-w-0 flex-1">{op.summary}</span>
+            <Button size="sm" loading={busy === op.key} icon={<RotateCw className="size-3.5" />} onClick={() => void resend(op)} data-testid="group-pending-resend">
+              原样重提
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Notice>
+  );
+}
+
+/** 对话框里这一笔没收到结果时的提醒：内容锁住，只能按原内容重新提交 */
+export function PendingLockNotice({ className }: { className?: string }) {
+  return (
+    <Notice tone="warning" title="这次提交没收到结果" className={className} data-testid="group-op-locked">
+      内容先锁住：点「按原内容重新提交」核对结果；也可以关掉，在页面上方的提醒里重提。确认以后再改。
+    </Notice>
+  );
 }
 
 /** 签字板宽高（像素，存下来按这个比例画） */
@@ -128,11 +179,23 @@ export function SignDialog({ booking, open, onClose, onDone }: { booking: GroupB
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const key = useMemo(() => (open ? uuid() : ''), [open]);
+  const send = useGroupOp();
+  const pendingOp = useGroupOps().find((op) => op.key === key);
   const submit = async () => {
     setBusy(true);
     setErr(null);
     try {
-      onDone(await api.post<GroupBookingDetail>(`/api/group-bookings/${booking.id}/signatures`, { clientKey: key, signerName: name.trim(), path, width: PAD.w, height: PAD.h }));
+      onDone(
+        await send<GroupBookingDetail>(
+          pendingOp ?? {
+            key,
+            method: 'POST',
+            url: `/api/group-bookings/${booking.id}/signatures`,
+            body: { clientKey: key, signerName: name.trim(), path, width: PAD.w, height: PAD.h },
+            summary: `「${booking.teamName}」负责人${name.trim()}签字`,
+          },
+        ),
+      );
     } catch (e) {
       setErr(errorMessage(e));
     } finally {
@@ -148,8 +211,8 @@ export function SignDialog({ booking, open, onClose, onDone }: { booking: GroupB
       footer={
         <>
           <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" loading={busy} disabled={!path || !name.trim()} onClick={() => void submit()} data-testid="group-sign-submit">
-            确认签字
+          <Button variant="primary" loading={busy} disabled={!pendingOp && (!path || !name.trim())} onClick={() => void submit()} data-testid="group-sign-submit">
+            {pendingOp ? '按原内容重新提交' : '确认签字'}
           </Button>
         </>
       }
@@ -158,10 +221,16 @@ export function SignDialog({ booking, open, onClose, onDone }: { booking: GroupB
         <pre className="rounded-md bg-paper-2 px-3 py-2 font-sans text-[13px] whitespace-pre-wrap text-ink-2" data-testid="group-sign-terms">
           {signatureTerms(booking)}
         </pre>
-        <Field label="签字人">
-          <Input value={name} maxLength={16} onChange={(e) => setName(e.target.value)} data-testid="group-sign-name" />
-        </Field>
-        <SignaturePad onChange={setPath} />
+        {pendingOp ? (
+          <PendingLockNotice />
+        ) : (
+          <>
+            <Field label="签字人">
+              <Input value={name} maxLength={16} onChange={(e) => setName(e.target.value)} data-testid="group-sign-name" />
+            </Field>
+            <SignaturePad onChange={setPath} />
+          </>
+        )}
         {err && <Notice tone="error" title={err} />}
       </div>
     </Dialog>
@@ -214,6 +283,10 @@ export function BookingDialog({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const key = useMemo(() => (open ? uuid() : ''), [open]);
+  const send = useGroupOp();
+  // 新建没收到结果：内容锁住，只能按原内容重新提交（改预订是设成这些值，重提结果一样，不记）
+  const ops = useGroupOps();
+  const pendingOp = editing ? undefined : ops.find((op) => op.key === key);
   useEffect(() => {
     if (open) {
       setD(draftOf(editing, date));
@@ -242,13 +315,23 @@ export function BookingDialog({
       specialRequirements: d.specialRequirements.trim(),
     };
     try {
+      // 换了套餐：票种、主手牌付哪些都照新套餐（不选套餐的回到默认票种、全部挂主），同新建（Codex 审查 c9f0843）
+      const samePkg = !!editing && editing.packageId === d.packageId;
       const saved = editing
         ? await api.put<GroupBookingDetail>(`/api/group-bookings/${editing.id}`, {
             ...common,
-            ticketTypeId: editing.ticketTypeId,
-            rules: editing.packageId === d.packageId ? editing.rules : (pkg?.rules ?? EMPTY_COVER_RULES),
+            ticketTypeId: samePkg ? editing.ticketTypeId : (pkg?.ticketTypeId ?? null),
+            rules: samePkg ? editing.rules : (pkg?.rules ?? EMPTY_COVER_RULES),
           })
-        : await api.post<GroupBookingDetail>('/api/group-bookings', { clientKey: key, source: mode, ...common });
+        : await send<GroupBookingDetail>(
+            pendingOp ?? {
+              key,
+              method: 'POST',
+              url: '/api/group-bookings',
+              body: { clientKey: key, source: mode, ...common },
+              summary: `新建团队「${common.teamName}」（${common.businessDate}，${common.expectedCount} 人）`,
+            },
+          );
       onSaved(saved);
     } catch (e) {
       setErr(errorMessage(e));
@@ -266,13 +349,14 @@ export function BookingDialog({
       footer={
         <>
           <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" loading={busy} disabled={!ok} onClick={() => void submit()} data-testid="group-booking-save">
-            保存
+          <Button variant="primary" loading={busy} disabled={!pendingOp && !ok} onClick={() => void submit()} data-testid="group-booking-save">
+            {pendingOp ? '按原内容重新提交' : '保存'}
           </Button>
         </>
       }
     >
-      <div className="grid gap-3 sm:grid-cols-2">
+      {pendingOp && <PendingLockNotice className="mb-3" />}
+      <fieldset disabled={!!pendingOp} className="grid min-w-0 gap-3 sm:grid-cols-2">
         {mode === 'butler' && (
           <Field label="日期">
             <Input type="date" value={d.businessDate} disabled={locked} onChange={(e) => set('businessDate', e.target.value)} data-testid="group-booking-date" />
@@ -311,7 +395,7 @@ export function BookingDialog({
         <Field label="特殊要求" className="sm:col-span-2">
           <Textarea value={d.specialRequirements} maxLength={500} rows={2} onChange={(e) => set('specialRequirements', e.target.value)} data-testid="group-booking-special" />
         </Field>
-      </div>
+      </fieldset>
       {err && <Notice tone="error" title={err} className="mt-3" />}
     </Dialog>
   );
