@@ -2,7 +2,7 @@
 // - 连不上服务器：写明数据截至几点、现在提交不会发出去（填的内容还在），可以「立即重试」、看「网络与同步」。
 // - 刚恢复：「网络恢复了，页面数据已刷新」，4 秒后收起。
 // - 系统更新过：请员工方便时刷新（不自动刷新，免得丢没提交的内容），可以先「稍后」。
-// 电子菜单、对客导览大屏上缩成右下角一个小提示，不盖住版面。
+// 电子菜单上缩成右下角一个小提示，不盖住版面（对客导览大屏 8.3.55 起是新版大屏按 F10 全屏投屏：浏览器全屏里只有那一块，这条盖不上去）。
 
 import { useEffect, useState } from 'react';
 import { CircleCheck, RefreshCw, Sparkles, WifiOff } from 'lucide-react';
@@ -10,7 +10,7 @@ import { probe, useConnection } from '../lib/connection';
 import { cn } from '../lib/utils';
 
 const RECOVERED_SHOW_MS = 4_000;
-const COMPACT_PREFIXES = ['/emenu', '/guide/screen'];
+const COMPACT_PREFIXES = ['/emenu'];
 
 const hhmm = (at: number) => new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 

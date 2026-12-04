@@ -1,6 +1,7 @@
-// 前端线第三波 · 大屏（新版，docs/FRONTLINE_SCREENS.md）：新地址 /crm/new/screens，旧版三页（上钟播报 /crm/announcer、上钟轮播 /crm/tech-board、
-// 对客导览 /crm/guide）照旧。
-//   ① 新地址能打开：三张屏卡片、整页唯一的输入框、demo 的 F 键；页头「旧版上钟播报」回原地址；侧栏「新版」一栏有「大屏」；
+// 前端线第三波 · 大屏（新版，docs/FRONTLINE_SCREENS.md）。8.3.55 换到旧版三页的原地址、旧版删了（店主 2026-12-04 QM15）：
+// 上钟播报 /crm/announcer、上钟轮播 /crm/tech-board、对客导览 /crm/guide 各是这一页的一块屏，选哪块看地址。
+//   ① 原地址能打开：三张屏卡片、整页唯一的输入框、demo 的 F 键；换屏地址跟着换；页头没有「旧版」、侧栏「新版」一栏没有「大屏」（侧栏原入口进）；
+//      /crm/new/screens 跳到这台电脑上次看的那块，旧版大屏模式 /guide/screen、钟房里的老地址 /crm/clockroom/announcer 跳到对应的屏；
 //      敲一样都对不上的写「没有对得上」；F6 播一条暂未开放；轮播 F2 提示在细调里；导览 F9 待机照柚子；没有「门店设置」的按 F8 被拦；
 //   ② 主流程（会派一个钟、重叫、改全店的导览秒数，只在门店电脑跑）：自己建的技师（S81）、项目、在店客人，派钟不马上上钟（叫了还没到）→
 //      播报记录写「还没到」→ 输技师号重叫 → Enter 菜单列着重叫 → 休息区屏顶上大字是他、带手牌 → 全屏投屏进退（F10 紧跟 Esc 也退干净、光标回输入框）→ 细调输状态筛、Esc 先清筛选 →
@@ -21,7 +22,8 @@ import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
-const NEW_URL = '/crm/new/screens';
+/** 三块屏的地址（旧版三页的原地址，frontlinePaths.ts 的 SCREEN_PATHS） */
+const AT = { call: '/crm/announcer', rest: '/crm/tech-board', guide: '/crm/guide' } as const;
 const ITEM = { name: 'E2E前端线大屏足疗', category: 'E2E前端线', price: 8800, durationMinutes: 60, technicianRequired: true };
 const TECH = { techNo: 'S81', name: 'E2E前端线大屏甲', gender: 'female' as const };
 
@@ -176,16 +178,15 @@ async function swipe(page: Page, uid: string, gapMs = 8) {
 }
 
 async function openDesk(page: Page) {
-  await page.goto(NEW_URL);
+  await page.goto(AT.call);
   await expect(page.getByTestId('screens-desk')).toBeVisible();
-  await expect(page.getByTestId('screens-tab-call')).toBeVisible();
-  await page.getByTestId('screens-tab-call').click();
+  await expect(page.getByTestId('screens-stage')).toHaveAttribute('data-screen', 'call');
   await expect(page.getByTestId('screens-call')).toBeVisible();
   await page.getByTestId('screens-input').focus();
 }
 
 test.describe('前端线 · 大屏（新版）', () => {
-  test('新地址能打开：三块屏、一个输入框、demo 的 F 键；页头回旧版、侧栏有入口；对不上的有提示；暂未开放的写明', async ({ page, isMobile }) => {
+  test('原地址能打开：三块屏、一个输入框、demo 的 F 键；换屏地址跟着换、老地址跳过来；没有旧版了；对不上的有提示；暂未开放的写明', async ({ page, isMobile }) => {
     await login(page, 'linlan');
     await openDesk(page);
     const desk = page.getByTestId('screens-desk');
@@ -193,10 +194,9 @@ test.describe('前端线 · 大屏（新版）', () => {
     await expect(page.getByTestId('screens-recent')).toContainText('还没有操作');
     await expect(desk.locator('input')).toHaveCount(1);
     if (!isMobile) for (const k of ['F2', '由本机', 'F3 试音', 'F6 播一条', 'F10 全屏投屏', 'Esc 退一步']) await expect(page.getByTestId('screens-keys')).toContainText(k);
-    await expect(page.getByTestId('screens-old')).toHaveAttribute('href', '/crm/announcer');
-    await expect(page.getByTestId('screens-old-board')).toHaveAttribute('href', '/crm/tech-board');
-    await expect(page.getByTestId('screens-old-guide')).toHaveAttribute('href', '/crm/guide');
-    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-screens')).toBeAttached();
+    // 旧版删了：页头没有「旧版」；换到原地址的页侧栏「新版」一栏不再列，由侧栏原入口进
+    await expect(page.locator('[data-testid^="screens-old"]')).toHaveCount(0);
+    await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-screens')).toHaveCount(0);
 
     const hint = page.getByTestId('screens-hint');
     await typeEnter(page, 'zz?');
@@ -206,12 +206,14 @@ test.describe('前端线 · 大屏（新版）', () => {
     // 轮播：F2 在细调里
     await page.keyboard.press('ArrowDown');
     await expect(page.getByTestId('screens-stage')).toHaveAttribute('data-screen', 'rest');
+    await expect(page).toHaveURL(new RegExp(`${AT.rest}$`));
     await expect(page.getByTestId('screens-board-call')).toBeVisible();
     await page.keyboard.press('F2');
     await expect(hint).toContainText('细调里：按 F9');
     // 导览：F9 待机照柚子；输对不上的楼层
     await page.keyboard.press('ArrowDown');
     await expect(page.getByTestId('screens-stage')).toHaveAttribute('data-screen', 'guide');
+    await expect(page).toHaveURL(new RegExp(`${AT.guide}$`));
     await page.keyboard.press('F9');
     await expect(hint).toContainText('只在没有在用的底图时自动放待机视频');
     await typeEnter(page, 'L99');
@@ -219,18 +221,30 @@ test.describe('前端线 · 大屏（新版）', () => {
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await expectFits(page);
 
-    // 旧版原地址还是旧页面
-    await page.getByTestId('screens-old').click();
-    await expect(page).toHaveURL(/\/crm\/announcer$/);
-    await expect(page.getByTestId('announcer-page')).toBeVisible();
+    // 换屏不添浏览记录：后退回到打开大屏以前的那一页
+    await page.goBack();
+    await expect(page).not.toHaveURL(/\/crm\/(announcer|tech-board|guide)$/);
+    // /crm/new/screens 跳到这台电脑上次看的那块（导览）；旧版大屏模式、钟房里的老地址跳到对应的屏
+    await page.goto('/crm/new/screens');
+    await expect(page).toHaveURL(new RegExp(`${AT.guide}$`));
+    await expect(page.getByTestId('screens-stage')).toHaveAttribute('data-screen', 'guide');
+    await page.goto('/guide/screen');
+    await expect(page).toHaveURL(new RegExp(`${AT.guide}$`));
+    await page.goto('/crm/clockroom/announcer');
+    await expect(page).toHaveURL(new RegExp(`${AT.call}$`));
+    await expect(page.getByTestId('screens-stage')).toHaveAttribute('data-screen', 'call');
+    // 侧栏原入口：「上钟轮播」进休息区那块屏
+    await page.goto(AT.rest);
+    await expect(page.getByTestId('screens-stage')).toHaveAttribute('data-screen', 'rest');
   });
 
   test('只有店员权限：三块屏都看得到；导览按 F8 改每层秒数被拦（要「门店设置」）', async ({ page }) => {
     await login(page, 'xiaozhou');
-    await page.goto(NEW_URL);
+    await page.goto(AT.call);
     await expect(page.getByTestId('screens-desk')).toBeVisible();
     await page.getByTestId('screens-tab-guide').click();
     await expect(page.getByTestId('screens-stage')).toHaveAttribute('data-screen', 'guide');
+    await expect(page).toHaveURL(new RegExp(`${AT.guide}$`));
     await page.keyboard.press('F8');
     await expect(page.getByTestId('screens-hint')).toContainText('要「门店设置」权限');
     await expect(page.getByTestId('ask-panel')).toHaveCount(0);
@@ -351,11 +365,15 @@ test.describe('前端线 · 大屏（新版）', () => {
       await expect(recent).toContainText(`导览每层停 ${guide0.carouselSeconds} → ${want} 秒`);
       await expect.poll(async () => (await getJson<GuideData>(page, '/api/guide')).carouselSeconds).toBe(want);
 
-      // 全屏投屏时按 F8：先退出全屏再就地问（问句在页面右下，全屏时看不见）
+      // 全屏投屏时按 F8：先退出全屏再就地问（问句在页面右下，全屏时看不见）。
+      // 浏览器进、退全屏是异步的：等它真进去了再按 F8、真退出来了再往下（手快的那种另有上面一段核对）；
+      // 不等的话进全屏落地时页面再退，退的那一下会落在后面的 F10 之后，把刚进的全屏带出来
       await page.keyboard.press('F10');
       await expect(page.getByTestId('screens-stage')).toHaveAttribute('data-full', 'true');
+      await expect.poll(async () => (await fsState()).inFull).toBe(true);
       await page.keyboard.press('F8');
       await expect(page.getByTestId('screens-stage')).not.toHaveAttribute('data-full', 'true');
+      await expect.poll(async () => (await fsState()).inFull).toBe(false);
       await expect(ask).toContainText('导览每层停几秒');
       await expect(ask).toBeInViewport();
       await page.keyboard.press('Escape');
@@ -476,7 +494,7 @@ async function checkSize(browser: Browser, viewport: { width: number; height: nu
   const page = await ctx.newPage();
   try {
     await login(page, 'linlan');
-    await page.goto(NEW_URL);
+    await page.goto(AT.call);
     await expect(page.getByTestId('screens-desk')).toBeVisible();
     for (const s of ['call', 'rest', 'guide']) {
       await page.getByTestId(`screens-tab-${s}`).click();

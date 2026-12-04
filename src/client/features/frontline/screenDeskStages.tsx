@@ -8,7 +8,7 @@ import { TECH_FILTER_LABELS } from '@shared/clockroom';
 import type { GuideData, GuideFloor } from '@shared/guide';
 import { TECH_BOARD_MODE_LABELS, type TechBoardMode, type TechBoardSession, type TechBoardStatus } from '@shared/tech-board';
 import { cn, formatTime } from '../../lib/utils';
-import { GuideLegend, GuideMap } from '../guide/GuidePage';
+import { GuideLegend, GuideMap } from '../guide/GuideMap';
 import { boardWaitMinutes, callArrival, durationText, firstCalledAt, LATE_MINUTES, minutesSince, waitingSessions, type BoardShape, type Tone, type TopCall } from './screenDeskModel';
 import type { ScreenAnnouncer } from './screenDeskAnnouncer';
 

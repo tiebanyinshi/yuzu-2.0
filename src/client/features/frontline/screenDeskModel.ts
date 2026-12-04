@@ -33,7 +33,7 @@ export const LATE_MINUTES = 5;
 
 const SCREEN_STORE = 'yuzu.frontline.screens.screen';
 const MODE_STORE = 'yuzu.frontline.screens.mode';
-/** 轮播间隔与旧版上钟轮播同一个记法（这台电脑记住） */
+/** 轮播间隔与旧版上钟轮播同一个键（这台电脑记住；换过来照旧，不要改名） */
 const INTERVAL_STORE = 'yuzu.techBoard.interval';
 
 function read(key: string): string | null {
@@ -253,7 +253,7 @@ export interface BoardShape {
   serving: number;
 }
 
-/** 照旧版上钟轮播（TechBoardPage）：左边排钟顺序，右边一个项目（或区域）一列；筛选可以叠加 */
+/** 照旧版上钟轮播（TechBoardPage，8.3.55 删了）：左边排钟顺序，右边一个项目（或区域）一列；筛选可以叠加 */
 export function shapeBoard(d: TechBoardView, f: BoardFilters, mode: TechBoardMode): BoardShape {
   const sessionMatches = (s: TechBoardSession) => (!f.item || s.itemName === f.item) && (!f.area || (s.area ?? NO_AREA) === f.area);
   const sessions = d.sessions.filter(sessionMatches);

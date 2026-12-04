@@ -186,7 +186,7 @@ C-15 起是第二组（管人的几样）：规矩在 `clockDeskModel.ts`（`sig
 - `?booking=<预约号>`：预约页「去派钟」、预约到店（`BookingsPage.tsx`）。新版就地按预约派钟（C-10 – C-12）。
 - `?resume=technician_state&t=<技师>`：页顶「结果待确认」横幅（`PendingBanner.tsx`）把技师停牌、复牌、休假、调排位的待确认带回钟房处理。新版选中那位技师、在右边详情里处理（C-8、C-9）。
 
-旧版 `clockroom/ClockroomPage.tsx` 和只给它用的几个框（派钟、批量派钟、选房间、技师状态、换项目、前移）删了；上钟播报 `AnnouncerPage.tsx`、`Announcer.tsx` 与技师看板 `TechBoardPage.tsx` 留着。钟房看板的查询 `useClockroom` 挪到 `frontline/roomQueries.ts`。服务端不动。浏览器用例 `clockroom.spec.ts` 删了，派钟、提成、上下钟的规则照旧由 `tests/clockroom*.test.ts` 管；混合文件里打开旧版钟房的那几步删了或改到新版（`technician-admin`、`target-devices`、`viewports`、`demo-showcase`、`resilience`、`frontdesk-808`）。
+旧版 `clockroom/ClockroomPage.tsx` 和只给它用的几个框（派钟、批量派钟、选房间、技师状态、换项目、前移）删了；上钟播报 `AnnouncerPage.tsx`、`Announcer.tsx` 与技师看板 `TechBoardPage.tsx` 留着（8.3.55 大屏换到原地址时也删了，QM15，`FRONTLINE_SCREENS.md` 第 7 节）。钟房看板的查询 `useClockroom` 挪到 `frontline/roomQueries.ts`。服务端不动。浏览器用例 `clockroom.spec.ts` 删了，派钟、提成、上下钟的规则照旧由 `tests/clockroom*.test.ts` 管；混合文件里打开旧版钟房的那几步删了或改到新版（`technician-admin`、`target-devices`、`viewports`、`demo-showcase`、`resilience`、`frontdesk-808`）。
 
 ### 7.1 新版不做的
 

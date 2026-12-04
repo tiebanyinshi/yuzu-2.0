@@ -1,9 +1,11 @@
 /**
- * 前端线第三波第 5–6 组（docs/FRONTLINE.md 第 9 节）：大屏新版，放在 /crm/new/screens；旧版三页（上钟播报 /crm/announcer、
- * 上钟轮播 /crm/tech-board、对客导览 /crm/guide 与大屏模式 /guide/screen）不动。照「收银员工作台」demo 的「大屏」整页重做，不弹窗。
+ * 前端线第三波第 5–6 组（docs/FRONTLINE.md 第 9 节）：大屏新版，照「收银员工作台」demo 的「大屏」整页重做，不弹窗。
+ * 8.3.55 换到旧版三页的原地址、旧版删了（店主 2026-12-04 QM15，改 QM1「不合并」）：上钟播报 /crm/announcer、上钟轮播 /crm/tech-board、
+ * 对客导览 /crm/guide 各是这一页的一块屏，选哪块屏看地址（frontlinePaths.ts 的 SCREEN_PATHS）；/crm/new/screens 跳到这台电脑上次看的那块，
+ * 旧版大屏模式 /guide/screen 跳到 /crm/guide。电视、导览屏那头开这一页按 F10 全屏投屏。
  * 验收单 docs/FRONTLINE_SCREENS.md，要主线补的接口 docs/FRONTLINE_SCREENS_API.md。
  *
- * 三块屏合一页（↑↓ / Tab / Alt+1–3 换，这台电脑记住看哪块）：上面三张屏卡片，下面「这块屏现在放的」，右栏刚刚、这块屏、操作记录；
+ * 三块屏合一页（↑↓ / Tab / Alt+1–3 换，地址跟着换，这台电脑记住看哪块）：上面三张屏卡片，下面「这块屏现在放的」，右栏刚刚、这块屏、操作记录；
  * 整页一个底部输入框、一排 F 键（照 demo），右下就地问一句；Esc 一层层退；F10 把下面那一块全屏投屏（这台电脑就是那块屏）。
  *   · 上钟播报：F2 由本机播报 / 接管 / 不再播报，F3 试音，F4 静音，F5 重播上一条，F6 播一条（暂未开放），F7 / F8 音量，输 0–100 调音量；
  *     播报记录后面写技师到没到（超过 5 分钟标红）；输技师号或 Enter 菜单里重叫「叫了还没到」的（需求方第 2 条 B，页面只列派了钟没到房的）。
@@ -22,7 +24,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, NavLink } from 'react-router';
+import { Navigate, useLocation, useNavigate } from 'react-router';
 import { Maximize2 } from 'lucide-react';
 import { TECH_FILTER_LABELS, type BoardSession, type BoardTechnician, type ClockroomBoard } from '@shared/clockroom';
 import { MAX_CAROUSEL_SECONDS, MIN_CAROUSEL_SECONDS, type GuideData } from '@shared/guide';
@@ -39,7 +41,7 @@ import { Kbd } from '../../components/ui';
 import { clockroomKey } from './roomQueries';
 import { AskPanel, useAsk, type AskOpt } from './deskKit';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
-import { LEGACY_PATHS } from './frontlinePaths';
+import { SCREEN_PATHS, screenAt } from './frontlinePaths';
 import { useScreenAnnouncer } from './screenDeskAnnouncer';
 import { useScreenDigitPick } from './screenDeskKeys';
 import {
@@ -101,8 +103,20 @@ export function ScreenDeskPage() {
   const canGuide = can('guide.view');
   const canSettings = can('settings.manage');
   const visible = SCREEN_IDS.filter((s) => (s === 'call' ? canCall : s === 'rest' ? canRest : canGuide));
-  const [screenPref, setScreenPref] = useState<ScreenId>(loadScreen);
-  const screen: ScreenId = visible.includes(screenPref) ? screenPref : (visible[0] ?? 'call');
+  // 选哪块屏看地址（8.3.55 起三块屏各占旧版一页的原地址）；/crm/new/screens 或者看不到这块屏的地址跳到看得到的那块（画到下面再跳）
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const atScreen = screenAt(pathname);
+  // 页面里换屏（↑↓、页签、Alt+数字）先在本页换，接着按的键马上落到新屏上，再改地址：路由提交新地址是排队的，
+  // 没提交以前以这里为准；地址一变（自己改的提交了，或者侧栏点了别的屏）就以地址为准
+  const [picked, setPicked] = useState<{ from: string; s: ScreenId } | null>(null);
+  const pending = picked?.from === pathname ? picked.s : null;
+  const wanted: ScreenId = pending ?? atScreen ?? loadScreen();
+  const screen: ScreenId = visible.includes(wanted) ? wanted : (visible[0] ?? 'call');
+  // 这台电脑记住看的哪块（/crm/new/screens、侧栏「新版」里的「大屏」来的跳到这一块）
+  useEffect(() => {
+    if (atScreen === screen) saveScreen(screen);
+  }, [atScreen, screen]);
 
   // ───────────── 数据 ─────────────
 
@@ -249,8 +263,11 @@ export function ScreenDeskPage() {
 
   const setScreen = (s: ScreenId) => {
     if (kit.ask) kit.done(null);
-    setScreenPref(s);
-    saveScreen(s);
+    // 地址跟着换（不添一条浏览记录）；几个地址挂在同一个页面下面，页面不重新画，播报终端、全屏投屏照旧
+    if (s !== screen) {
+      setPicked({ from: pathname, s });
+      void navigate(SCREEN_PATHS[s], { replace: true });
+    }
     setSub(false);
     setText('');
     const m = SCREEN_META[s];
@@ -450,7 +467,7 @@ export function ScreenDeskPage() {
     const n = nextInterval(interval);
     setIntervalSec(n);
     saveInterval(n);
-    say({ tone: 'ok', title: `轮播翻页间隔 ${interval} → ${n} 秒`, sub: '可选 5、8、10、15 秒；这台电脑记住（和旧版上钟轮播同一个）' });
+    say({ tone: 'ok', title: `轮播翻页间隔 ${interval} → ${n} 秒`, sub: '可选 5、8、10、15 秒；这台电脑记住' });
   };
   const restReset = () => {
     if (!fOn) return tell('现在没有筛选，看的就是全部在岗技师', true);
@@ -724,8 +741,10 @@ export function ScreenDeskPage() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  // 侧栏的导航表里没有这一页，门店外壳不替它按权限拦，这里自己拦：三块屏一块都看不到的回 /crm
+  // 门店外壳按侧栏的入口（上钟播报、上钟轮播、导览）拦权限；/crm/new/screens 不在导航表里、技师功能关着时入口也照旧放行，这里自己拦：
+  // 三块屏一块都看不到的回 /crm；地址不是看得到的那块屏的，跳到选中的那块（查询参数不带：这一页不认）
   if (!visible.length) return <Navigate to="/crm" replace />;
+  if (!pending && atScreen !== screen) return <Navigate to={SCREEN_PATHS[screen]} replace />;
 
   // ───────────── 画 ─────────────
 
@@ -810,7 +829,7 @@ export function ScreenDeskPage() {
             ['翻页', `${paused ? '已暂停' : `每 ${interval} 秒一页`}；现在 ${pages} 页，放到第 ${current + 1} 页`],
             ['看法', TECH_BOARD_MODE_LABELS[mode]],
             ['筛选', fOn ? filterText(filters) : '全部在岗'],
-            ['电视那头', '开这一页按 F10 全屏投屏（旧版上钟轮播的「全屏投屏」也行）'],
+            ['电视那头', `开这一页（${SCREEN_PATHS.rest}，侧栏「上钟轮播」）按 F10 全屏投屏`],
             ['在不在线', `${SOON}；远程翻页、换筛选也${SOON}`],
           ]
         : [
@@ -818,7 +837,7 @@ export function ScreenDeskPage() {
             ['轮播', gN < 2 ? (gN ? '只有一层' : '—') : gStopped ? '停住了（F7 继续）' : `每层 ${seconds} 秒，自己换`],
             ['每层几秒', `${seconds} 秒（全店设置，${MIN_CAROUSEL_SECONDS}–${MAX_CAROUSEL_SECONDS} 秒；${canSettings ? '你能改：F8' : '店主能改'}）`],
             ['谁能看', '有「看对客导览」的岗位（默认每个岗位都有）'],
-            ['屏那头', '开这一页按 F10 全屏（旧版导览的「大屏模式」也行）'],
+            ['屏那头', `开这一页（${SCREEN_PATHS.guide}，侧栏「导览」）按 F10 全屏投屏`],
             ['在不在线', `${SOON}；远程换层、停住也${SOON}`],
           ];
   const flow =
@@ -845,11 +864,6 @@ export function ScreenDeskPage() {
       : screen === 'rest'
         ? '这台电脑全屏投屏（F10）就是休息区那块电视；翻页、筛选只管这台电脑'
         : '这台电脑全屏投屏（F10）就是大堂导览屏；换层、停住只管这台电脑；每层几秒是全店设置';
-  const oldLinks = [
-    ...(canCall ? [{ to: LEGACY_PATHS.screens, name: '旧版上钟播报', id: 'screens-old' }] : []),
-    ...(canRest ? [{ to: '/crm/tech-board', name: '旧版上钟轮播', id: 'screens-old-board' }] : []),
-    ...(canGuide ? [{ to: '/crm/guide', name: '旧版导览', id: 'screens-old-guide' }] : []),
-  ];
   const loadFailed = (screen === 'call' && clockQ.isError && !clock) || (screen === 'rest' && boardQ.isError && !board) || (screen === 'guide' && guideQ.isError && !guide);
 
   const stage = (() => {
@@ -908,11 +922,6 @@ export function ScreenDeskPage() {
         <span className="text-[12.5px] text-ink-3" data-testid="screens-who">
           {session.storeName} · {session.staff.displayName}
         </span>
-        {oldLinks.map((l) => (
-          <NavLink key={l.id} to={l.to} className="text-[12.5px] font-semibold text-ink-3 underline-offset-2 hover:underline" data-testid={l.id}>
-            {l.name}
-          </NavLink>
-        ))}
         <button
           type="button"
           onClick={enterFull}

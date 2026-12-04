@@ -1,7 +1,9 @@
 // v0.7.19 对客导览浏览器验收（飞书需求 RQ-004 第四段，docs/FLOORPLAN_FINISH.md 第 2 节）。
 //   ① 门店电脑（写数据，只跑一次）：在用底图换成带设施文字的合成样例 → 后台「空间台账 → 对客导览」按底图识别图标、
-//      给区域设导览分类 → 导览页：区域色块、中英文区域名、图标与图例，不显示房号 → 大屏模式按设定秒数轮播楼层、Esc 退出。
-//   ② 各尺寸与门店大屏 1920×1080（只读，接口用合成数据代替）：导览页与大屏模式不出现横向滚动，图与图例都在。
+//      给区域设导览分类 → 导览屏：区域色块、中英文区域名、图标与图例，不显示房号 → F10 全屏投屏按设定秒数轮播楼层、Esc 退出。
+//   ② 各尺寸与门店大屏 1920×1080（只读，接口用合成数据代替）：导览屏与全屏投屏不出现横向滚动，图与图例都在。
+// 8.3.55 起旧版导览页与大屏模式删了（店主 2026-12-04 QM15）：/crm/guide 是新版大屏的「对客导览」那块屏（frontline/ScreenDeskPage.tsx），
+// 导览屏那头开这一页按 F10 全屏投屏；旧地址 /guide/screen 跳到 /crm/guide。换层：输 L2 / F5，F7 停住。
 // 依赖演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。全部是合成数据。
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -69,7 +71,7 @@ async function prepare(page: Page) {
 }
 
 test.describe('v0.7.19 对客导览', () => {
-  test('后台识别图标、设区域分类 → 导览页区域色块与图例、不显示房号 → 大屏轮播楼层', async ({ page }, info) => {
+  test('后台识别图标、设区域分类 → 导览屏区域色块与图例、不显示房号 → 全屏投屏轮播楼层', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '会写数据的流程只在门店电脑尺寸执行一次');
     test.setTimeout(180_000);
     await login(page, 'linlan');
@@ -94,12 +96,18 @@ test.describe('v0.7.19 对客导览', () => {
       await expect(markers).toContainText('卫生间');
       await expect(markers).toContainText('自动识别');
 
-      // ② 前台看导览页：二层先显示（楼层按编码排），派对区是动区色块；有前台、出入口、电梯图标；不显示房号
+      // ② 前台看导览屏（侧栏「导览」）：停住轮播、换到二层，派对区是动区色块；有前台、出入口、电梯图标；不显示房号
       await page.request.post('/api/auth/logout');
       await login(page, 'xiaozhou');
       await clickNav(page, '导览');
-      await expect(page).toHaveURL(/\/guide$/);
-      await expect(page.getByRole('radiogroup', { name: '楼层' }).getByRole('radio', { name: 'L2 二层平面图' })).toHaveAttribute('aria-checked', 'true');
+      await expect(page).toHaveURL(/\/crm\/guide$/);
+      const stage = page.getByTestId('screens-guide');
+      await expect(stage).toBeVisible();
+      await page.keyboard.press('F7');
+      await expect(page.getByTestId('screens-hint')).toContainText('导览停在');
+      await page.keyboard.type('L2', { delay: 90 });
+      await page.keyboard.press('Enter');
+      await expect(stage).toHaveAttribute('data-floor', 'L2');
       const map = page.getByTestId('guide-map-L2');
       await expect(map.getByTestId(`guide-zone-${party.id}`)).toHaveAttribute('data-kind', 'active');
       for (const k of ['reception', 'entrance', 'elevator']) await expect(map.getByTestId(`guide-marker-${k}`)).toHaveCount(1);
@@ -107,30 +115,33 @@ test.describe('v0.7.19 对客导览', () => {
       await expect(legend).toContainText('样例派对区');
       await expect(legend).toContainText('Sample Party');
       await expect(legend).toContainText('前台');
-      await expect(page.getByTestId('guide-page')).not.toContainText('X201');
+      await expect(stage).not.toContainText('X201');
       // 底图是去掉文字的那份
       const href = await map.locator('image').getAttribute('href');
       const svg = await page.request.get(href!);
       expect(svg.headers()['content-type']).toContain('image/svg+xml');
       expect(await svg.text()).not.toContain('员工更衣');
-      await page.getByRole('radiogroup', { name: '楼层' }).getByRole('radio', { name: 'L3 三层平面图' }).click();
+      await page.keyboard.type('L3', { delay: 90 });
+      await page.keyboard.press('Enter');
       await expect(page.getByTestId('guide-map-L3').getByTestId('guide-marker-toilet')).toHaveCount(1);
       await noHorizontalScroll(page);
 
-      // ③ 大屏模式：轮播秒数改成 5 秒（店主），两层轮流显示；Esc 退回导览页
+      // ③ 全屏投屏：轮播秒数改成 5 秒（店主），两层轮流显示；Esc 退出全屏、留在导览屏。旧版大屏模式的地址跳到这里
       await page.request.post('/api/auth/logout');
       await login(page, 'linlan');
       await send(page, 'put', '/api/admin/guide/rules', { carouselSeconds: 5 });
-      await page.goto('/crm/guide');
-      await page.getByTestId('guide-screen').click();
-      await expect(page).toHaveURL(/\/guide\/screen$/);
-      const screen = page.getByTestId('guide-screen-page');
-      await expect(screen).toHaveAttribute('data-floor', 'L2');
-      await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);
-      await expect(screen).toHaveAttribute('data-floor', 'L3', { timeout: 9_000 });
-      await expect(page.getByTestId('guide-screen-title')).toContainText('L3');
+      await page.goto('/guide/screen');
+      await expect(page).toHaveURL(/\/crm\/guide$/);
+      const full = page.getByTestId('screens-stage');
+      await expect(page.getByTestId('screens-guide')).toHaveAttribute('data-floor', /L2|L3/);
+      await page.keyboard.press('F10');
+      await expect(full).toHaveAttribute('data-full', 'true');
+      const first = await page.getByTestId('screens-guide').getAttribute('data-floor');
+      await expect(page.getByTestId('screens-guide')).not.toHaveAttribute('data-floor', first!, { timeout: 9_000 });
+      await expect(page.getByTestId('screens-guide-title')).toContainText(first === 'L2' ? 'L3' : 'L2');
       await page.keyboard.press('Escape');
-      await expect(page).toHaveURL(/\/guide$/);
+      await expect(full).not.toHaveAttribute('data-full', 'true');
+      await expect(page).toHaveURL(/\/crm\/guide$/);
     } finally {
       // 收尾：轮播秒数改回、派对区改回原来的分类
       await page.request.post('/api/auth/logout');
@@ -227,10 +238,11 @@ test.describe('v0.7.19 对客导览', () => {
     );
   };
 
-  test('导览页与大屏模式：各尺寸不横向滚动，图、图例都在', async ({ page }) => {
+  test('导览屏与全屏投屏：各尺寸不横向滚动，图、图例都在', async ({ page }) => {
     await login(page, 'xiaozhou');
     await mock(page);
     await page.goto('/crm/guide');
+    await expect(page.getByTestId('screens-guide')).toHaveAttribute('data-floor', 'L1');
     await expect(page.getByTestId('guide-map-L1')).toBeVisible();
     await expect(page.getByTestId('guide-legend')).toContainText('合成水区');
     await expect(page.getByTestId('guide-legend')).toContainText('Restroom');
@@ -239,26 +251,31 @@ test.describe('v0.7.19 对客导览', () => {
     await expect(page.getByTestId('guide-legend')).toContainText('VIP Lift');
     await expect(page.getByTestId('guide-legend')).toContainText('Elevator');
     await noHorizontalScroll(page);
-    await page.goto('/guide/screen');
-    await expect(page.getByTestId('guide-screen-page')).toHaveAttribute('data-floor', 'L1');
+    await page.keyboard.press('F10');
+    await expect(page.getByTestId('screens-stage')).toHaveAttribute('data-full', 'true');
+    await expect(page.getByTestId('screens-guide')).toHaveAttribute('data-floor', 'L1');
     await expect(page.getByTestId('guide-map-L1')).toBeVisible();
     await noHorizontalScroll(page);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('screens-stage')).not.toHaveAttribute('data-full', 'true');
   });
 
-  test('门店大屏 1920×1080：大屏模式铺满一屏，楼层按钮可以手动切换', async ({ page }, info) => {
+  test('门店大屏 1920×1080：F10 全屏投屏铺满一屏，F5 手动换层', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '大屏尺寸只在门店电脑这一组跑一次');
     await page.setViewportSize({ width: 1920, height: 1080 });
     await login(page, 'xiaozhou');
     await mock(page);
-    await page.goto('/guide/screen');
-    const screen = page.getByTestId('guide-screen-page');
+    await page.goto('/crm/guide');
+    const screen = page.getByTestId('screens-guide');
     await expect(screen).toHaveAttribute('data-floor', 'L1');
+    await page.keyboard.press('F10');
+    await expect(page.getByTestId('screens-stage')).toHaveAttribute('data-full', 'true');
     const box = await page.getByTestId('guide-map-L1').boundingBox();
     expect(box!.width).toBeGreaterThan(1500);
     expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBeLessThanOrEqual(1);
     await noHorizontalScroll(page);
-    await page.getByRole('button', { name: 'L2', exact: true }).click();
+    await page.keyboard.press('F5');
     await expect(screen).toHaveAttribute('data-floor', 'L2');
-    await expect(page.getByTestId('guide-screen-title')).toContainText('L2 二层');
+    await expect(page.getByTestId('screens-guide-title')).toContainText('L2 二层');
   });
 });
