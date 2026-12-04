@@ -642,6 +642,8 @@ test.describe('前端线 · 钟房（新版）· 8.3.23 第二组', () => {
       await page.keyboard.press('F3');
       await expect(ask).toContainText('为什么暂离');
       await page.keyboard.press('Enter');
+      // 照后面几步：先等页面写出「暂离」（看板已经换成暂离以后的）再按 F2，不只看接口（main f6aec15 按早了，提示少了后半句）
+      await expect(recent).toContainText('暂离（');
       await expect.poll(async () => (await techOf()).state).toBe('rest');
       await page.keyboard.press('F2');
       await expect(recent).toContainText('下牌了（暂离中直接下牌）');
