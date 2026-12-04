@@ -20,7 +20,7 @@
  * 没有就给他点饮）；点饮时滴别的牌是换人；「挂到哪张手牌」「看谁的点菜单」里滴卡 = 答了这个牌号；同一张再滴「本次已刷」。
  *
  * 接口都是现成的，服务端一行没动：GET /api/kitchen（5 秒）、POST /api/kitchen/items/:id/(start|done|serve)（带看到的状态 from）、
- * POST /api/dining/items/flags（起做 = 把等叫关掉）、GET /api/dining/pickups、GET /api/kitchen 每一杯的取餐号（8.3.45）、
+ * POST /api/dining/items/flags（起做 = 把等叫关掉）、GET /api/dining/pickups、GET /api/kitchen 每一杯的取餐号（8.3.46）、
  * GET /api/dining/receipt（点菜单）、点饮与撤饮品的接口见那两个文件。出品的写没有操作编号，接不上「结果待确认」：
  * 照后厨出品新版，断网、超时时马上重新取一次，写清现在是什么样。下单走「结果待确认」（useFrontdeskOp）。
  */

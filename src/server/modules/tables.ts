@@ -446,7 +446,7 @@ export const TablePostInput = z.object({
         ...DishLineFields,
         /** 8.1.39：时价 / 杂项填的价、称重的斤数与每斤单价；不带时与升级前的请求完全相同 */
         ...PriceModeFields,
-        /** 8.3.45：下单时一起标等叫、加急、打包；没标的不带，与升级前的请求完全相同 */
+        /** 8.3.46：下单时一起标等叫、加急、打包；没标的不带，与升级前的请求完全相同 */
         ...KitchenFlagFields,
       }),
     )
@@ -522,7 +522,7 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
     const date = await businessDate(tx, deps, at);
     // 沽清（明细之前）：今天还剩的份数不够整笔拒绝；套餐的子项各扣各的（8.1.17 BW7）
     const limited = await takeDishLimits(tx, limitLinesOf(lines), date, clock);
-    // 8.3.45：下单时标的等叫、加急、打包（加料跟着主菜）
+    // 8.3.46：下单时标的等叫、加急、打包（加料跟着主菜）
     const flags = kitchenFlagsOf(
       input.lines,
       lines.map((l) => l.addonOf),

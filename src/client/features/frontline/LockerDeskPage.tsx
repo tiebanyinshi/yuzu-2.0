@@ -143,7 +143,6 @@ function LockerDesk() {
   const inZone = useMemo(() => (!cur || isPhone ? [] : zoneTags(tags, cur)), [tags, cur, isPhone]);
   // 8.3.36 I10：闲置最久的排前面（推荐先发空得最久的）；本机记着，下次打开照旧
   const [idleSort, setIdleSort] = useState(() => readIdleSort());
-  const parity = boardQ.data?.rules.cabinetParity ?? 'none';
   const list = useMemo(() => {
     const l = filter === 'all' ? inZone : inZone.filter((t) => lockerState(t) === filter);
     return idleSort ? idleFirst(l, now) : l;
@@ -861,7 +860,6 @@ function LockerDesk() {
                     key={t.id}
                     tag={t}
                     now={now}
-                    parity={parity}
                     selected={t.code === sel?.code}
                     just={justCodes.has(t.code)}
                     onPick={() => {

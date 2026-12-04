@@ -64,7 +64,7 @@ export const effectText = (r: number | null) => (r === null ? '点单页照常�
 export const slotText = (d: MenuDish) => slotLabel(d);
 
 /**
- * 「选中这道」的最后一次（8.3.45 沽1，看板带 limitChange）：「10:12 店员 某某 改成剩 2 份」「11:05 店长 某某 全部恢复（改回不限量）」；
+ * 「选中这道」的最后一次（8.3.46 沽1，看板带 limitChange）：「10:12 店员 某某 改成剩 2 份」「11:05 店长 某某 全部恢复（改回不限量）」；
  * 今天没改过的写「今天没改过」；升级前的服务端不带（undefined），写 null 让页面照旧提示
  */
 export function lastChangeText(c: DishLimitChange | null | undefined, timeOf: (iso: string) => string): string | null {

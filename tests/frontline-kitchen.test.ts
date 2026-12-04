@@ -263,7 +263,7 @@ describe('换档口、筛、送到哪里', () => {
   });
 });
 
-describe('认刷卡：出品部厨师、吧台员也能按芯片号查（8.3.45）', () => {
+describe('认刷卡：出品部厨师、吧台员也能按芯片号查（8.3.46）', () => {
   const only = (perms: string[]) => (p: string) => perms.includes(p);
   it('任一出品口的点单权限、「厨房出品」或前台权限都能查', () => {
     for (const p of ['dining.kitchen', 'dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit', 'frontdesk.read']) expect(canLookupCard(only([p]))).toBe(true);

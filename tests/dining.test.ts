@@ -250,7 +250,7 @@ describe('沽清与退菜', () => {
     expect(await remainingOf(dish)).toBe(3);
     const cancelled = ((await board()).items as KItem[]).find((k) => k.visitId === v.id && k.name === '宫保鸡丁');
     expect(cancelled!.status).toBe('cancelled');
-    // 8.3.45（后厨接口清单第 11 项）：带退菜时间
+    // 8.3.46（后厨接口清单第 11 项）：带退菜时间
     expect(Math.abs(Date.parse(cancelled!.cancelledAt!) - Date.now())).toBeLessThan(60_000);
     // 沽清：0 份不能点；取消沽清后不限量
     expect((await limit(dish, 0)).status).toBe(200);
@@ -366,7 +366,7 @@ describe('结账与补录', () => {
   });
 });
 
-describe('下单时一起标等叫、加急、打包（8.3.45 点3、吧8）', () => {
+describe('下单时一起标等叫、加急、打包（8.3.46 点3、吧8）', () => {
   it('手牌下单带标记：出品单上就有，不用补标；标 false 的与不带一样（摘要不变）；不进厨房的拒绝；补单的不记等叫', async () => {
     const v = await enter();
     const key = randomUUID();

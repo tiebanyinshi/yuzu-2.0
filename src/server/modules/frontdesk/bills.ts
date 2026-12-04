@@ -64,7 +64,7 @@ export const PostInput = z
             ...DishLineFields,
             /** 8.1.39：时价 / 杂项填的价、称重的斤数与每斤单价（docs/V8139.md 第 2 节）；不带时与升级前的请求完全相同 */
             ...PriceModeFields,
-            /** 8.3.45：下单时一起标等叫、加急、打包（只给进厨房的菜）；没标的不带，与升级前的请求完全相同 */
+            /** 8.3.46：下单时一起标等叫、加急、打包（只给进厨房的菜）；没标的不带，与升级前的请求完全相同 */
             ...KitchenFlagFields,
           })
           .refine((l) => (l.technicianId === undefined) === (l.callType === undefined), '选了技师时请同时选择点钟或轮钟'),
@@ -408,7 +408,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       RETURNING id`;
     lineIds.set(l, row!.id);
   }
-  // 8.3.45：下单时标的等叫、加急、打包（前几行是 input.lines 的那几行，临时项目在后面、都不标）；加料跟着主菜
+  // 8.3.46：下单时标的等叫、加急、打包（前几行是 input.lines 的那几行，临时项目在后面、都不标）；加料跟着主菜
   const flags = kitchenFlagsOf(
     input.lines,
     lines.slice(0, input.lines.length).map((l) => l.addonOf),

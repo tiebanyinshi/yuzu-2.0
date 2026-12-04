@@ -1,4 +1,4 @@
-// 沽清的「最后一次谁改、几点改的」（8.3.45，沽清接口清单第 1 项）：GET /api/kitchen 的每道菜带 limitChange。只读审计，不加表。
+// 沽清的「最后一次谁改、几点改的」（8.3.46，沽清接口清单第 1 项）：GET /api/kitchen 的每道菜带 limitChange。只读审计，不加表。
 //
 // 改沽清记在审计 dish_limit_set 里（setDishLimit 一道一条，detail 带 name；一键恢复 restoreAllLimits 一次一条，detail 不带 name、
 // summary 以「沽清全部恢复」开头、只列名字）。一道菜今天最后一次改：

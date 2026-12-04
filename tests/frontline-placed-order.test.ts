@@ -1,5 +1,5 @@
 // 下单以后认出「这一次」下的出品单（Codex 审查 e758adc）：只多一张就是它；多了几张按主菜的组成认；认不出不报取餐号。
-// 8.3.45 起等叫 / 加急 / 打包随下单一起发（sentFlags），下单以后不再补标（不再调 /api/dining/items/flags）。
+// 8.3.46 起等叫 / 加急 / 打包随下单一起发（sentFlags），下单以后不再补标（不再调 /api/dining/items/flags）。
 // 新版点单、吧台共用 src/client/features/frontline/placedOrder.ts。
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiningReceipt, DiningReceiptOrder, PendingDish } from '../src/shared/dining';

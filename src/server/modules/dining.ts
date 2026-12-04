@@ -166,7 +166,7 @@ export interface KitchenLine {
    * 不带的照 8.1.15 只在出品单上记下含哪几样
    */
   parts?: (ComboPartPlan & { limitTaken: boolean })[];
-  /** 8.3.45：下单时标的等叫、加急、打包（不带为都没标）；补录、补单的菜一建就是已上菜，等叫不记（库里只许待做的等叫） */
+  /** 8.3.46：下单时标的等叫、加急、打包（不带为都没标）；补录、补单的菜一建就是已上菜，等叫不记（库里只许待做的等叫） */
   flags?: KitchenFlags;
 }
 
@@ -370,7 +370,7 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
   });
 }
 
-// 手牌客人的菜显示牌号；桌台的菜（第二步）显示桌号。8.3.45：带取餐号（单号在 pickup_tickets 里唯一，一单最多一行，不会多出行）与退菜时间
+// 手牌客人的菜显示牌号；桌台的菜（第二步）显示桌号。8.3.46：带取餐号（单号在 pickup_tickets 里唯一，一单最多一行，不会多出行）与退菜时间
 const ITEM_COLUMNS = (db: Db) => db`
   k.id, k.bill_line_id, k.order_no, k.visit_id, h.code AS tag_code, v.zone, k.table_session_id, dt.name AS table_name,
   coalesce(m.name, nullif(v.guest_label, ''), tm.name, nullif(ts.guest_label, ''), '散客') AS guest, k.item_id, bl.name,

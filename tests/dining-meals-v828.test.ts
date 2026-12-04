@@ -179,7 +179,7 @@ describe('餐厅入口', () => {
     await ctx.sql`UPDATE hand_tags SET card_uid = 'CAFE0001' WHERE code = ${other.tagCode}`;
     expect((await api(ctx.app, pad, 'GET', '/api/frontdesk/tags/by-card?uid=CAFE0001')).status).toBe(403);
     expect((await api(ctx.app, pad, 'GET', '/api/dining/tags/by-card?uid=cafe0001')).body).toMatchObject({ found: true, tag: { code: other.tagCode }, visit: null });
-    // 8.3.45（后厨第 12 项、吧台第 11 项）：出品部厨师（只有「厨房出品」）、康美部（只有水吧、果吧的点单）也能查；只能看台账的不能
+    // 8.3.46（后厨第 12 项、吧台第 11 项）：出品部厨师（只有「厨房出品」）、康美部（只有水吧、果吧的点单）也能查；只能看台账的不能
     await createStaff(ctx.sql, { username: 'cook', displayName: '出品部厨师', role: 'backoffice', position: 'kitchen.staff', password: PASSWORD, mustChangePassword: false });
     await createStaff(ctx.sql, { username: 'kmbar', displayName: '康美吧台', role: 'backoffice', duties: ['kangmei'], password: PASSWORD, mustChangePassword: false });
     for (const who of ['cook', 'kmbar']) {

@@ -113,7 +113,7 @@ export function barTickets(board: Pick<KitchenBoard, 'items'>, outlet: BarOutlet
 }
 
 /**
- * 每一单的取餐号（单号 → 号）：8.3.45 起看板的每一杯带 pickupNo（吧台接口清单第 1 项），一单的几杯同一个号；
+ * 每一单的取餐号（单号 → 号）：8.3.46 起看板的每一杯带 pickupNo（吧台接口清单第 1 项），一单的几杯同一个号；
  * 桌台的、果吧的、没有水吧饮品的单为 null
  */
 export function pickupNosOf(board: Pick<KitchenBoard, 'items'> | null | undefined): Map<string, number | null> {

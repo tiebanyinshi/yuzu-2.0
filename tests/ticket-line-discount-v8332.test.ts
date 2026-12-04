@@ -1,5 +1,5 @@
 // 8.3.32 门票打折 / 赠送 / 改价（I16，docs/CASHIER_V8326.md 第 17 节）：
-//   · 规矩与单项打折一样：自己那一档的下限以内写原因就打；超了要当场授权（授权人那一档要够），授权绑定这位客人、此刻的门票原价与折后价；
+//   · 店主 2026-12-04 CQ7：下限不按岗位设——有结账权限的写原因就打折、赠送、改价，不用当场授权（8.3.45 起；这项授权不再签发）；
 //   · 详情、结账预览按此刻的门票算；打折算进单项打折，结账时门票挂上账单以后记成那一行的单项折扣，这条打折记成已结账；
 //   · 按折扣打的跟着门票跳档；改价绑定改价时的原价，门票价钱变了结账拒绝（要恢复原价再改）；
 //   · 恢复原价要写原因；锁单时不能打、不能撤；结账以后不能再撤；反结账以后打折回到有效，重新结账再记一次；
@@ -75,7 +75,7 @@ afterAll(async () => ctx?.close());
 beforeEach(() => resetLoginThrottle());
 
 describe('门票打折 / 赠送 / 改价', () => {
-  it('九折以内写原因就打；超了要授权（授权人那一档要够）；结账记成门票那一行的单项折扣；反结账以后回到有效、重新结账再记', async () => {
+  it('写原因就打，不按岗位设下限、不用授权（CQ7）；结账记成门票那一行的单项折扣；反结账以后回到有效、重新结账再记', async () => {
     const { id } = await enter();
     expect((await detail(id)).ticket).toMatchObject({ amount: 109800, discount: null });
     // 页面上的原价对不上、原因太短、不比原价低
@@ -94,26 +94,22 @@ describe('门票打折 / 赠送 / 改价', () => {
     expect(p1.visits[0]).toMatchObject({ lineDiscount: 10980, ticket: { amount: 109800, discount: { finalAmount: 98820 } } });
     expect(code(await disc(id, { expectedAmount: 109800, rate: 90 }))).toBe('SAME_DISCOUNT');
 
-    // 八折超了收银员的下限：要授权；值班经理授权不了五折
-    expect(code(await disc(id, { expectedAmount: 109800, rate: 80 }))).toBe('TICKET_DISCOUNT_AUTH_REQUIRED');
-    expect(code(await authorize({ visitId: id, finalAmount: 98820, reason: '老客' }))).toBe('GRANT_NOT_NEEDED');
-    expect((await authorize({ visitId: id, finalAmount: 54900, reason: '老客' })).status).toBe(403);
-    const g = await authorize({ visitId: id, finalAmount: 87840, reason: '经理招待' });
-    expect(g.status, JSON.stringify(g.body)).toBe(200);
-    // 授权绑定这个价：拿去打别的价不行
-    expect(code(await disc(id, { expectedAmount: 109800, finalAmount: 87000, grantId: g.body.grantId }))).toBe('GRANT_SCOPE');
-    const r2 = await disc(id, { expectedAmount: 109800, rate: 80, reason: '经理招待', grantId: g.body.grantId });
+    // 八折、五折都不按岗位设下限：收银员写原因就打（CQ7）；这项授权不再签发（连授权人的手机号、密码都不看）
+    expect(code(await authorize({ visitId: id, finalAmount: 54900, reason: '老客' }))).toBe('GRANT_NOT_NEEDED');
+    expect(code(await authorize({ visitId: id, finalAmount: 87840, reason: '老客' }, 'nobody'))).toBe('GRANT_NOT_NEEDED');
+    const r2 = await disc(id, { expectedAmount: 109800, rate: 80, reason: '经理招待' });
     expect(r2.status, JSON.stringify(r2.body)).toBe(200);
-    expect(r2.body.ticket!.discount).toMatchObject({ rate: 80, finalAmount: 87840, approvedByName: '张经理' });
+    expect(r2.body.ticket!.discount).toMatchObject({ rate: 80, finalAmount: 87840, approvedByName: null, byName: '测试店员' });
     const adj = await adjustmentsOf(id);
     expect(adj.map((a) => a.status)).toEqual(['revoked', 'active']);
-    expect(adj[1]!.approvedBy).not.toBeNull();
+    expect(adj[1]).toMatchObject({ approvedBy: null, tier: 'cashier' });
+    expect((await ctx.sql<{ floorPct: number }[]>`SELECT floor_pct FROM visit_ticket_adjustments WHERE id = ${adj[1]!.id}`)[0]!.floorPct).toBe(0);
 
     // 结账：门票照原价挂上账单，打的折记成那一行的单项折扣
     const c = await pay(id, 109800, 21960);
     expect(c.status, JSON.stringify(c.body)).toBe(200);
     expect(await ticketLineDiscounts(id)).toMatchObject([{ lineStatus: 'active', listAmount: 109800, finalAmount: 87840, rate: 80, status: 'active' }]);
-    expect((await ticketLineDiscounts(id))[0]!.approvedBy).not.toBeNull();
+    expect((await ticketLineDiscounts(id))[0]!.approvedBy).toBeNull();
     expect((await adjustmentsOf(id))[1]).toMatchObject({ status: 'applied' });
     const payRows = await ctx.sql<{ method: string; amount: number }[]>`SELECT method, amount FROM checkout_payments WHERE checkout_id = ${c.body.id} ORDER BY id`;
     expect(payRows).toEqual(
@@ -128,7 +124,7 @@ describe('门票打折 / 赠送 / 改价', () => {
     const h = (await detail(id)).history.filter((x) => x.undo?.target === 'ticket_discount');
     expect(h.map((x) => x.undo!.why)).toEqual(['已撤销', '已结账，要改走反结账或退款单']);
 
-    // 反结账：门票那一行作废，打折回到有效；重新结账再记一次（授权只记在第一次）
+    // 反结账：门票那一行作废，打折回到有效；重新结账再记一次
     const v = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/checkouts/${c.body.id}/void`, { reason: '收款方式记错' });
     expect(v.status, JSON.stringify(v.body)).toBe(200);
     expect((await adjustmentsOf(id))[1]).toMatchObject({ status: 'active', billLineDiscountId: null });
@@ -141,7 +137,7 @@ describe('门票打折 / 赠送 / 改价', () => {
 
     const day = (await ctx.sql<{ day: string }[]>`SELECT business_date::text AS day FROM visit_ticket_adjustments WHERE id = ${adj[1]!.id}`)[0]!.day;
     const s = (await api(ctx.app, ctx.owner, 'GET', `/api/settlements/${day}`)).body as { anomalies: { kind: string; amount: number | null; description: string }[] };
-    expect(s.anomalies.some((a) => a.kind === 'ticket_discount' && a.amount === 10980 && a.description.includes('张经理当场授权') && a.description.includes('改掉原来少收 ¥109.80 的那条'))).toBe(true);
+    expect(s.anomalies.some((a) => a.kind === 'ticket_discount' && a.amount === 10980 && !a.description.includes('当场授权') && a.description.includes('改掉原来少收 ¥109.80 的那条'))).toBe(true);
     const audit = (await api(ctx.app, ctx.owner, 'GET', '/api/audit?actions=sensitive&limit=80')).body as { action: string }[];
     expect(audit.some((a) => a.action === 'frontdesk_ticket_discount')).toBe(true);
     await checks();
@@ -180,14 +176,12 @@ describe('门票打折 / 赠送 / 改价', () => {
     await checks();
   });
 
-  it('赠送：店主自己能送，收银员要授权、值班经理授权不了；锁单时不能打、不能恢复；打过折的门票不再用会员折扣、券', async () => {
+  it('赠送：收银员写原因就能送（CQ7）；锁单时不能打、不能恢复；打过折的门票不再用会员折扣、券', async () => {
     const { id } = await enter();
-    expect(code(await disc(id, { expectedAmount: 109800, rate: 0 }))).toBe('TICKET_DISCOUNT_AUTH_REQUIRED');
-    expect((await authorize({ visitId: id, finalAmount: 0, reason: '老客' })).status).toBe(403);
-    const r = await disc(id, { expectedAmount: 109800, finalAmount: 0, reason: '店主招待' }, ctx.owner);
+    const r = await disc(id, { expectedAmount: 109800, rate: 0, reason: '客诉补偿' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.ticket!.discount).toMatchObject({ mode: 'free', finalAmount: 0, discount: 109800 });
-    expect(await adjustmentsOf(id)).toMatchObject([{ kind: 'comp', tier: 'owner' }]);
+    expect(await adjustmentsOf(id)).toMatchObject([{ kind: 'comp', tier: 'cashier', approvedBy: null }]);
     const p = await preview(id);
     expect(p.totalAmount - (p.lineDiscountAmount ?? 0)).toBe(0);
     expect((p.countCardLines ?? []).some((l) => l.ticketTypeId !== null)).toBe(false);

@@ -8,7 +8,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import { AUTH_CODE_PATTERN, type PayProvider, type PayTxView } from '@shared/integrations';
 import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, type CheckoutDetail, type CheckoutPreview } from '@shared/checkout';
-import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_MINUTE_OPTIONS, AWAY_OVERDUE_HOURS, awayUntilText } from '@shared/away-lock';
+import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_MINUTE_OPTIONS, awayUntilText } from '@shared/away-lock';
 import { splitDeduction } from '@shared/deduction';
 import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_REASONS, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
 import type { MemberSummary } from '@shared/types';
@@ -191,7 +191,7 @@ export function cashierDeskCommands({
       title: '锁牌外出',
       prompt: `手牌 ${x.tag.code} 锁多久？不限时的只能人工解锁或结账时解锁；限时的最多 ${AWAY_LOCK_MAX_HOURS} 小时，到点自动解锁`,
       options: [
-        { label: '不限时外出 + 预付当前消费', sub: `满 ${AWAY_OVERDUE_HOURS.join('、')} 小时提醒值班经理`, value: 'unlimited' },
+        { label: '不限时外出 + 预付当前消费', sub: '门票照常从入场计费，回来或结账时解锁', value: 'unlimited' },
         ...[...AWAY_LOCK_MINUTE_OPTIONS].reverse().map((m) => ({ label: label(m), value: String(m) })),
       ],
     });

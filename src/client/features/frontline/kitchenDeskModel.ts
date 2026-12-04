@@ -57,7 +57,7 @@ export const isBarItem = (k: Pick<KitchenItem, 'outlet'>) => k.outlet === 'water
 export type Gone = { k: KitchenItem; at: number };
 
 /**
- * 刚退的（别做了）：8.3.45 起看板带退菜时间（后厨接口清单第 11 项）——还没做好就退了的（没出餐）按退菜时间留 10 分钟，刷新以后照样在；
+ * 刚退的（别做了）：8.3.46 起看板带退菜时间（后厨接口清单第 11 项）——还没做好就退了的（没出餐）按退菜时间留 10 分钟，刷新以后照样在；
  * 这一页开着时看到从待做、在做变成已退的也算（看板只带今天最近上过、退过的 30 道，忙的时候早退的那几道会挤出去）。吧台的饮品不算。新退的在上面
  */
 export function goneList(seen: readonly Gone[], items: readonly KitchenItem[], now: number): Gone[] {

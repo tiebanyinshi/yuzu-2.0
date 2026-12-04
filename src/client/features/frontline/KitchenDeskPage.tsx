@@ -16,7 +16,7 @@
  *   下单 60 秒内的写「新单」、整行浅亮；传菜口 F6 上菜（照旧版「待上菜」的「上菜」：整道上，只有点单权限的也能上，服务端本来就让）；
  *   窄屏（商米 V3 360×800）选中那一格下面就有上菜的按钮；只出水吧、果吧饮品的档口在页签下面写「去吧台」，这台屏记着看它的也提示去吧台。
  * 认刷卡（docs/FRONTLINE.md 第 6 节，共用部件 deskCard.ts）：档口里、传菜口敲手牌号筛的地方滴卡 = 敲了这个牌号；同一张再滴「本次已刷」。
- * 按芯片号查手牌用点单页的 orderCardLookup：8.3.45 起只有「厨房出品」的岗位（出品部厨师）也能查（接口清单第 12 项）。
+ * 按芯片号查手牌用点单页的 orderCardLookup：8.3.46 起只有「厨房出品」的岗位（出品部厨师）也能查（接口清单第 12 项）。
  *
  * 接口都是旧版在用的，服务端一行没动：GET /api/kitchen（5 秒刷新）、POST /api/kitchen/items/:id/(start|done|serve|undo)、
  * POST /api/kitchen/parts/:id/(start|done|undo)（套餐在别的档口出的一样）、PUT /api/kitchen/limits/:id（沽清）、
@@ -133,7 +133,7 @@ export function KitchenDeskPage() {
   const busyRef = useRef(false);
   /** F7 撤回：这一页做过的开始做、做好（每个档口的屏各撤各的，最近 30 步，刷新就没了） */
   const undo = useRef<UndoStep[]>([]);
-  /** 刚退的（别做了）：看板带退菜时间（8.3.45），这一页开着时看到从待做、在做变成已退的也记下（goneList） */
+  /** 刚退的（别做了）：看板带退菜时间（8.3.46），这一页开着时看到从待做、在做变成已退的也记下（goneList） */
   const openIds = useRef<Set<number> | null>(null);
   const [gone, setGone] = useState<Gone[]>([]);
 

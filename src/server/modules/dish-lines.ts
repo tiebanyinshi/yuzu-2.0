@@ -44,7 +44,7 @@ export const DishLineFields = {
 };
 
 /**
- * 8.3.45（点单接口清单第 3 项、吧台第 8 项）：下单时一起标等叫、加急、打包（只给进厨房的菜，同 POST /api/dining/items/flags 的三样）。
+ * 8.3.46（点单接口清单第 3 项、吧台第 8 项）：下单时一起标等叫、加急、打包（只给进厨房的菜，同 POST /api/dining/items/flags 的三样）。
  * 没标（false、空）当没带：不带时与升级前的请求完全相同（幂等摘要不变）
  */
 const flag = z

@@ -32,7 +32,7 @@ export function cardProblemForOrder(f: TagCardFound): string | null {
 }
 
 /**
- * 餐厅的按芯片号查手牌（/api/dining/tags/by-card）认这几样权限的任一样（8.3.45：点单清单第 14 项、后厨第 12 项、吧台第 11 项）：
+ * 餐厅的按芯片号查手牌（/api/dining/tags/by-card）认这几样权限的任一样（8.3.46：点单清单第 14 项、后厨第 12 项、吧台第 11 项）：
  * 任一出品口的点单权限，或「厨房出品」——吧台员、康美部、出品部厨师滴卡都能查
  */
 export const DINING_CARD_PERMS: readonly Permission[] = ['dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit', 'dining.kitchen'];

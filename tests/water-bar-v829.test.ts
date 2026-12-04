@@ -117,7 +117,7 @@ describe('取餐叫号', () => {
     const board = (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/pickups')).body as { making: number[]; ready: number[] };
     expect(board.making).toContain(Number(t.pickupNo));
     expect(board.making.length).toBe(before.making.length + 1);
-    // 8.3.45（吧台接口清单第 1 项）：厨房看板每一杯带取餐号，餐厅的那一单为空；没退的退菜时间为空（后厨第 11 项）
+    // 8.3.46（吧台接口清单第 1 项）：厨房看板每一杯带取餐号，餐厅的那一单为空；没退的退菜时间为空（后厨第 11 项）
     const kb = (await api(ctx.app, ctx.clerk, 'GET', '/api/kitchen')).body as { items: { orderNo: string; visitId: number; pickupNo: number | null; cancelledAt: string | null }[] };
     const mine = kb.items.filter((x) => x.visitId === v);
     expect(mine.find((x) => x.orderNo === t.orderNo)).toMatchObject({ pickupNo: Number(t.pickupNo), cancelledAt: null });

@@ -1,5 +1,5 @@
 // 吧台新版（BarDeskPage）另外要取的：叫号屏上的号（GET /api/dining/pickups，8.2.19，同旧版「取餐叫号」页签，5 秒一次）。
-// 每一单的取餐号 8.3.45 起看板直接带（barDeskModel 的 pickupNosOf），不再一单一单查杯贴接口。
+// 每一单的取餐号 8.3.46 起看板直接带（barDeskModel 的 pickupNosOf），不再一单一单查杯贴接口。
 import { useState } from 'react';
 import type { PickupBoard } from '@shared/dining-meals';
 import { api } from '../../lib/api';

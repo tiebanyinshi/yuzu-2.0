@@ -67,7 +67,7 @@ describe('等叫、起菜、加急、打包', () => {
     expect(again.body.error.code).toBe('DISH_STARTED');
   });
 
-  it('桌台下单时一起标（8.3.45）：出品单上就有，不用补标', async () => {
+  it('桌台下单时一起标（8.3.46）：出品单上就有，不用补标', async () => {
     const r = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${session}/orders`, {
       clientKey: randomUUID(),
       lines: [
@@ -195,7 +195,7 @@ describe('待催与沽清一键恢复', () => {
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/kitchen/limits/restore-all', {})).body.restored).toBe(0);
   });
 
-  it('每道菜带今天最后一次改沽清：谁、几点、改成多少；一键恢复清掉的算一键恢复（8.3.45 沽1）', async () => {
+  it('每道菜带今天最后一次改沽清：谁、几点、改成多少；一键恢复清掉的算一键恢复（8.3.46 沽1）', async () => {
     const dishOf = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/kitchen')).body.dishes.find((d: { id: number }) => d.id === dish);
     expect((await api(ctx.app, ctx.clerk, 'PUT', `/api/kitchen/limits/${dish}`, { remaining: 2 })).status).toBe(200);
     const set = (await dishOf()).limitChange;

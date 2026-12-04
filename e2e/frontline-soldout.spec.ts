@@ -202,7 +202,7 @@ test.describe('前端线 · 沽清（新版）', () => {
       await expect(page.getByTestId('soldout-detail-name')).toHaveText(DISH.name);
       await expect(page.getByTestId('soldout-input')).toHaveValue('');
       expect(await rem()).toBe(3);
-      // 8.3.45（沽1）：选中这道写最后一次谁改、几点改的
+      // 8.3.46（沽1）：选中这道写最后一次谁改、几点改的
       await expect(page.getByTestId('soldout-detail-last')).toContainText('改成剩 3 份');
 
       // 选中后只敲 0 回车：已沽清；Del：改回不限量

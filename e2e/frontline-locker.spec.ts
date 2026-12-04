@@ -5,8 +5,7 @@
 //   ② 主流程（会锁柜、报修、暂停，只在门店电脑跑）：自己按清单导入两张女宾柜 EZ96101、EZ96102（「EZ 区」）→ 只输数字找到它 →
 //      Enter 锁定（输 1 回车选常用原因）→ Enter 解锁（打字写原因）→ F3 报修 → F3 修好了 → F4 暂停 → F4 恢复；
 //      没接柜锁控制器的库上 F5 写「还没有接智能柜锁控制器」，F6 写暂未开放；
-//   ②b 上柜 / 下柜（8.3.36 I10，8.3.40 补；只在门店电脑跑）：单号上柜的规则下，双号牌单牌设成上柜就标上柜，清掉标下柜，不提示时不标；
-//      先等找到的柜子卡片出来、选中了再看（测试会话 8.3.36 验收的提议），规则与单牌设置用完改回去；
+//   （原来的 ②b 上柜 / 下柜：店主 2026-12-04 CQ11 去除需求，8.3.45 拿掉）
 //   ③ 刷卡（需求方 2026-12-01，共用部件 deskCard.ts，只在门店电脑跑）：给 EZ96101 绑专用芯片号（E2ECB 开头），
 //      快的、慢的读卡器滴卡 = 找到这张牌的柜；再滴「本次已刷」；没绑的卡写去手牌池绑；问原因时滴卡不读、原因框里没有卡号；
 //      人手 150 毫秒一个字敲 8 位回车照旧是敲的字；
@@ -233,45 +232,6 @@ test.describe('前端线 · 柜况（新版）', () => {
       await expect(page.getByTestId('locker-hint')).toContainText('本区一键开空柜打扫：暂未开放');
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     } finally {
-      await tearDown(page);
-    }
-  });
-
-  test('上柜 / 下柜（8.3.36 I10）：单牌设的优先于单双号提示，清掉回到提示；等柜子卡片出来再看', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== '门店电脑', '改前台规则与手牌，只在门店电脑尺寸跑一次');
-    await login(page, 'linlan');
-    const before = (await getJson<{ cabinetParity: string }>(page, '/api/frontdesk/rules')).cabinetParity;
-    let ids: Record<(typeof CODES)[number], number> | null = null;
-    const tier = (id: number, code: string, cabinetTier: 'upper' | 'lower' | null) => send(page, 'put', `/api/frontdesk/tags/${id}`, { code, zone: 'female', active: true, cabinetTier });
-    try {
-      ids = await setUp(page);
-      // 单号上柜、双号下柜；EZ96102（双号）单牌设成上柜
-      await send(page, 'put', '/api/frontdesk/rules', { cabinetParity: 'odd_upper' });
-      await tier(ids.EZ96102, 'EZ96102', 'upper');
-      // 8.3.36 验收时脚本在卡片出来以前取数落空（测试会话提议）：先等柜子卡片出来再敲柜号，找到的选中了再看上下柜
-      await openLockers(page);
-      await typeEnter(page, '96101');
-      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-selected', 'true');
-      await expect(page.getByTestId('locker-tier-EZ96101')).toHaveText('上柜');
-      await expect(page.getByTestId('locker-tier-EZ96102')).toHaveText('上柜');
-      // 单牌清掉：回到单双号提示（双号下柜）
-      await tier(ids.EZ96102, 'EZ96102', null);
-      await openLockers(page);
-      await typeEnter(page, '96102');
-      await expect(page.getByTestId('locker-card-EZ96102')).toHaveAttribute('data-selected', 'true');
-      await expect(page.getByTestId('locker-tier-EZ96102')).toHaveText('下柜');
-      await expect(page.getByTestId('locker-tier-EZ96101')).toHaveText('上柜');
-      // 不提示：没设的不标
-      await send(page, 'put', '/api/frontdesk/rules', { cabinetParity: 'none' });
-      await openLockers(page);
-      await typeEnter(page, '96101');
-      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-selected', 'true');
-      await expect(page.getByTestId('locker-tier-EZ96101')).toHaveCount(0);
-      await expect(page.getByTestId('locker-tier-EZ96102')).toHaveCount(0);
-    } finally {
-      await send(page, 'put', '/api/frontdesk/rules', { cabinetParity: before });
-      // 删了的牌按清单导入会恢复，上下柜一起恢复：先清掉再收拾
-      if (ids) await tier(ids.EZ96102, 'EZ96102', null);
       await tearDown(page);
     }
   });

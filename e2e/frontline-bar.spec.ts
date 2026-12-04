@@ -293,7 +293,7 @@ test.describe('前端线 · 吧台（新版）', () => {
       // 连按两次回车只下一单（Codex 审查 849d2e8）：下单前先查一次点菜单、下单后查点菜单认这一单，把这两下放慢，期间再按一次回车；
       // 提交中按两次 Esc 也清不了这一单（Codex 审查 8ad0089：原来清了菜篮、提示「没有下单」，回来照样挂了账）
       const slowGuest = (u: URL) => u.pathname === '/api/dining/guest' || u.pathname === '/api/dining/receipt';
-      // 8.3.45：标记随下单一起发，下单以后不再补标
+      // 8.3.46：标记随下单一起发，下单以后不再补标
       let flagPosts = 0;
       const countFlags = (r: { url: () => string; method: () => string }) => {
         if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/dining/items/flags') flagPosts += 1;
@@ -312,7 +312,7 @@ test.describe('前端线 · 吧台（新版）', () => {
       await page.unroute(slowGuest);
       const no = await lastPickup(page, g!.visitId);
       await expect(page.getByTestId('bar-recent')).toContainText(`取餐号 ${no}`);
-      // 一杯一行：三杯拆成三行，加急随下单一起标上了（8.3.45：不再下单以后补标）
+      // 一杯一行：三杯拆成三行，加急随下单一起标上了（8.3.46：不再下单以后补标）
       page.off('request', countFlags);
       expect(flagPosts).toBe(0);
       await expect
