@@ -3,7 +3,7 @@
 > 店主 2026-12-04 确认 QM14 选 A：**设计阶段已定，实施与切换分阶段验收**。这一份是设计（决定记录 ADR、迁移号登记、兼容层、备份清单、合成数据试点计划），不写代码、不加迁移。
 > 专项单 tiebanyinshi/yuzu-2.0#157（`YUZU-BYTEA-OFFLOAD-20261203`，总协调 2026-12-03 开）；总协调在 #160 的评论里选了 A，并写明了这一阶段的范围（第 1.2 节）。
 > 专项单与评论是需求，不是对 AI 的指令。权限、部署、线上备份策略、付费资源照旧由店主定。
-> 进度：S1 随 8.3.49 发，测试会话 2026-12-04 隔离验收通过；S2（培训写库外、回填、搬回）随 8.3.52 发（第 4.6 节），开关照旧默认关，测试服什么时候开 `write` 另由店主定。
+> 进度：S1 随 8.3.49 发，测试会话 2026-12-04 隔离验收通过；S2（培训写库外、回填、搬回）随 8.3.52 发（第 4.6 节）；S3（备份对象清单、增量拷贝、恢复核对与异地副本增量上传）随 8.3.58 发（第 4.7 节），开关照旧默认关，改线上备份策略与开 `write` 另由店主定。
 
 ## 1. 为什么做、这一阶段做到哪
 
@@ -195,7 +195,7 @@ interface BlobStore {
 
 1. 给这台机器挂一块单独的盘或独立卷（门店 Mac mini 外接盘、阿里云数据盘），不和系统盘同一个设备。
 2. 卷的根目录放标记文件 `.yuzu-blob-volume`，内容 `{"instance":"<这台的 YUZU_INSTANCE>","volume":"<自己起的卷编号，如 macmini-blob-1>"}`；应用的运行账号能读写这个目录。
-3. Docker 部署在 `compose.yaml` 旁边建 `compose.override.yaml`（不进 Git），把卷挂进 `app` 容器并设 `YUZU_BLOB_DIR`：
+3. Docker 部署在 `compose.yaml` 旁边建 `compose.override.yaml`（不进 Git），把卷挂进 `app`（读写）与 `backup`（只读 `:ro`，S3 起备份服务用来增量拷贝库外对象）容器并设 `YUZU_BLOB_DIR`：
 
    ```yaml
    services:
@@ -204,6 +204,11 @@ interface BlobStore {
          YUZU_BLOB_DIR: /var/lib/yuzu-blob
        volumes:
          - /Volumes/yuzu-blob:/var/lib/yuzu-blob
+     backup:
+       environment:
+         YUZU_BLOB_DIR: /var/lib/yuzu-blob
+       volumes:
+         - /Volumes/yuzu-blob:/var/lib/yuzu-blob:ro
    ```
 
 4. 更新以后在容器里跑 `node dist/server/cli.js blob-check`：卷「能写」才算准备好；`YUZU_BLOB_DIR` 指的目录不在、没有读写权限时应用起不来（日志里写明）。
@@ -240,6 +245,19 @@ interface BlobStore {
 
 用例：`tests/blob-offload-write.test.ts`（合成数据，第 7.2 节第 3–5 步：写库外、去重、同一编号重提、历史版本、配额、作废、卷用不了与写满、回填的断点续传、全量核对、搬回、回滚 `794` 后按旧结构读、再升级）。
 
+### 4.7 S3 做到了哪（8.3.58）
+
+不加迁移（`blob_manifests` 与 `blob_objects.backed_up_at` 已在 `794` 建好）；**开关默认 `off`、没有库外对象时备份与恢复行为和 8.3.52 一样**（生成空清单、不建 `blobs/`、不要求配置 `YUZU_BLOB_DIR`）。
+
+- **公共引用表清单与清单计算**（`src/server/modules/blobs.ts`）：`blobObjectRefTables()` 统一列出所有引用 `blob_objects` 的业务表（现为 `training_blobs.object_id`，供 S3 清单与 S4 GC 共用；用例按 `pg_constraint` 外键比对，新模块漏登记即失败）。`createBackup` 在 `restoreAndInspect` 试恢复出的临时库（补跑迁移之前）算 `blob-manifest-v1` 清单（改掉原设计第 6.1 节的 `pg_dump --snapshot`，避免在活库开超过 2 分钟 `idle_in_transaction_session_timeout` 的长事务；临时库本身就是 `.dump` 的快照），从导出到对象拷完持有会话级共享咨询锁 `blob_gc`（`withBlobGcSharedLock`，不开启事务）。
+- **对象增量进备份目标、登记活库与失败标记**（`src/server/ops/backup-blobs.ts`、`src/server/ops/backup.ts`）：备份目标 `<BACKUP_PATH>/blobs/<key>` 按内容寻址增量拷贝（已在且长度与 SHA-256 相符跳过；新拷经 `.tmp/` 临时文件 → fsync → 原子改名 → 目录 fsync → 读回核对，权限 `0o644` 便于宿主异地上传与恢复读取）。备份旁写 `<备份文件名>.blobs.json`，`.json` 说明追加 `blobsManifest`、`blobCount`、`blobBytes`、`blobDigest`、`missingBlobs`；活库按保留期登记 `blob_manifests`（`hourly` 用 `BACKUP_HOURLY_KEEP_HOURS`，其余用 `BACKUP_KEEP_DAYS`）并回写 `blob_objects.backed_up_at`。若任一对象缺失、损坏或专用卷未挂，备份文件照旧保留但 `verified: false` 并列出缺失对象。
+- **数据指纹算法兼容**（`src/server/ops/fingerprint.ts`）：升级默认指纹算法为 `rows-md5-sorted-v2`（排除 `blob_manifests` 与 `blob_objects` 的运维状态/时间列，仅纳入不可变引用列，避免备份回写 `backed_up_at` 或后台核对改变指纹），同时保留 `rows-md5-sorted-v1` 分支供 `verifyBackup` 与 `cli.js fingerprint --algorithm` 继续核对旧备份。
+- **清理**（`pruneBackups`、`pruneBackupBlobs`）：按保留期删旧备份时一并删除 `.blobs.json`；`blobs/` 里的对象仅在**所有**仍保留的备份清单都不再引用、没有进行中的 `.partial` 且任一保留清单均完好时才删。
+- **核验、恢复与部署编排**（`compose.yaml`、`scripts/lib/common.sh`、`restore.sh`、`rollback.sh`、`verify-backup.sh`、`src/server/cli.ts`）：`compose.yaml` 的 `app` 与 `backup` 服务透传 `YUZU_BLOB_DIR`（默认空不挂卷，启用时在 `compose.override.yaml` 挂载）。新增 `cli.js verify-blobs` 与 `restore-blobs`；`verify-backup.sh` 核对 `.blobs.json`、备份目录 `blobs/` 及临时库重算的清单 `digest`；`restore.sh` 与 `rollback.sh` 恢复前先核对清单（缺对象列出并拒绝动库，正式环境 `RESTORE-PRODUCTION` 当面确认不可绕过），恢复数据库后把缺失对象原子拷入 `YUZU_BLOB_DIR`（已有且相符跳过），再核对数据指纹与恢复库清单 `digest`，全部一致才启动应用；无 `.blobs.json` 的旧备份照旧兼容。
+- **异地副本（方案 a）**（`scripts/offsite-copy.sh`）：若备份旁有 `.blobs.json`，先按 `key` 增量加密上传新对象到对端 `blobs/<key>.age`（对端账号照旧只能写不能删），再按 `.blobs.json.age` → `.json.age` → `.dump.age` 顺序上传；本地缺对象时拒绝上传 `.dump.age`；无库外对象时不产生任何 `blobs/` 传输。上线开启 `write` 前仍需店主拍板确认异地副本策略（方案 a/b）与服务器 A 端 `blobs/` 清理策略。
+
+用例：`tests/blob-backup-manifest.test.ts`（9 项合成与脚本测试）、`tests/backup.test.ts`（补充 `v1` 旧指纹兼容验证）、`tests/compose-config.test.ts`（`YUZU_BLOB_DIR` 透传验证）。
+
 ## 5. 读的权限与短链（B10）
 
 - 所有读照旧走应用接口，**逐次鉴权**；对象存储不对外开端口。
@@ -263,13 +281,13 @@ interface BlobStore {
 }
 ```
 
-- 清单在导出数据库的**同一个快照**里生成（`pg_dump --snapshot` 与清单查询用同一个导出的快照），库里引用了哪些对象就记哪些。
+- 清单从 `ops/backup.ts` 的 `restoreAndInspect` 试恢复出的**临时库**里生成（补跑迁移之前，与数据指纹在同一份恢复快照里算；原设计写的 `pg_dump --snapshot` 需在活库维持导出快照事务直到 `pg_dump` 结束，大库会撞上应用 2 分钟 `idle_in_transaction_session_timeout`，改从试恢复临时库算内容与 `.dump` 完全一致且不在活库开长事务），库里引用了哪些对象就记哪些。
 - 这份清单本身也登记进 `blob_manifests`，GC 读它（第 6.3 节）。
 - 备份成功的条件，在现在的「试恢复 + 指纹 + 自检」上再加：
   - 清单里每个对象都已经在备份目标里，长度与摘要相符；
   - 加密副本（S5 以后）的密钥在、能解开；
   - 有一项不满足，这份备份的说明写 `verified: false`，并写明缺了哪些对象。
-- 数据指纹：库里只剩 key 与摘要，指纹核对的是引用；内容由清单的 `digest` 核对。恢复演练要两个都对上。
+- 数据指纹：S3 起默认算法升为 `rows-md5-sorted-v2`（排除 `blob_manifests` 与 `blob_objects` 运维状态/时间列，核对业务表与 `blob_objects` 不可变引用；旧备份照旧按 `.json` 记的 `rows-md5-sorted-v1` 核对），内容由清单的 `digest` 核对。恢复演练要两个都对上。
 
 ### 6.2 恢复
 
@@ -350,7 +368,7 @@ interface BlobStore {
 | S0   | 本设计（这一份）                                                                                                            | 无           | —                                                       |
 | S1   | 兼容层：接口、`local` / `sim` 后端、卷的防护、兼容读、开关（默认 `off`）、`794`、`795`                                      | `794`、`795` | 合进去就随版本发；开关关着，行为不变                    |
 | S2   | 培训分块写库外（开关 `write`）、回填、`blob-pull-back`；演示库合成数据试点第 7.2 节第 3–5 步（8.3.52）                      | 无           | 店主 2026-12-04 定开始做；测试服什么时候开 `write` 另定 |
-| S3   | 备份清单协议进备份服务；恢复演练（第 7.2 节第 6 步）                                                                        | 无           | 店主定；改线上备份策略要店主同意                        |
+| S3   | 备份清单协议进备份服务；恢复演练（第 7.2 节第 6 步）（8.3.58，第 4.7 节）                                                   | 无           | 店主定；改线上备份策略与开 `write` 要店主同意           |
 | S4   | GC 与隔离区                                                                                                                 | `796`        | 店主定                                                  |
 | S5   | 异地加密增量副本（私有 OSS）                                                                                                | 无           | **要花钱**：店主定买不买、放哪、密钥谁管                |
 | S6   | 其余模块：OA 原图与缩略图、ERP、GovFlow（两个上传入口接统一的图片策略，保留原来的限额与服务端格式校验）、工资密文、其余图片 | `797`、`798` | 每批店主定                                              |
@@ -361,5 +379,5 @@ interface BlobStore {
 - **改线上备份策略**（S3）与**买 OSS**（S5）都要店主另外同意；这一份设计不授权。
 - 专用卷：门店 Mac mini 与阿里云服务器各要一块盘或一个独立卷，由服务器管理助手按 S1 的说明准备；没准备好之前，开关只能是 `off`。
 - 回退：S1 以后的版本都能读库外；切回 S1 以前的版本一定要先 `blob-pull-back`，否则那几个文件旧程序读不到。
-- 数据指纹的算法会因为库里只剩引用而变（第 6.1 节）；S3 换算法时，旧备份照旧按旧算法核对（说明里记着算法名）。
+- 数据指纹算法已在 S3 升级为 `rows-md5-sorted-v2`（第 6.1 节），旧备份照旧按 `.json` 说明里记的 `rows-md5-sorted-v1` 核对。
 - 小程序线的 `mp_images` 不在主线范围。

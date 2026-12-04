@@ -43,6 +43,7 @@ if $restore; then
     exit 1
   fi
   verify_backup_file "$before" || exit 1
+  verify_backup_blobs "$before" || exit 1
 fi
 
 app_env=$(env_of APP_ENV)
@@ -110,6 +111,10 @@ fi
 mark_dirty
 if $restore; then
   restore_database "$before"
+  if ! restore_backup_blobs "$before"; then
+    echo "✗ 恢复库外对象或核对对象清单摘要失败：应用保持停止，代码仍是新版本。请保留现场，联系店主与 Codex 处理。" >&2
+    exit 1
+  fi
   # 用当前（新版本）的命令比对：只读，不执行迁移
   if ! expect_fingerprint "$before"; then
     echo "✗ 恢复后的数据与升级前备份记下的指纹不同：应用保持停止，代码仍是新版本。请保留现场，联系店主与 Codex 处理。" >&2

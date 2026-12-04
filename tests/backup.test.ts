@@ -21,7 +21,7 @@ import {
   type BackupPolicy,
 } from '../src/server/ops/backup';
 import { createSql } from '../src/server/db';
-import { computeFingerprint, diffFingerprints } from '../src/server/ops/fingerprint';
+import { computeFingerprint, diffFingerprints, FINGERPRINT_ALGORITHM, FINGERPRINT_ALGORITHM_V1 } from '../src/server/ops/fingerprint';
 import { createMember, setup, type TestContext } from './helpers';
 
 /** 试恢复用的临时库名前缀：与 ops/backup.ts 相同，取测试库的库名（测试库不一定叫 yuzu_test） */
@@ -80,8 +80,10 @@ describe('数据指纹与排序规则', () => {
 describe('备份与核验', () => {
   let manifest: BackupManifest;
   let file: string;
+  let v1Before: Awaited<ReturnType<typeof computeFingerprint>>;
 
   it('导出后在临时库恢复，记下的指纹与当前数据库一致、自检全部通过', async () => {
+    v1Before = await computeFingerprint(ctx.sql, FINGERPRINT_ALGORITHM_V1);
     manifest = await createBackup(ctx.config, dir, 'manual');
     file = join(dir, manifest.file);
     expect(manifest).toMatchObject({ label: 'manual', verified: true });
@@ -117,7 +119,12 @@ describe('备份与核验', () => {
     await writeFile(`${file}.json`, JSON.stringify({ ...saved, fingerprint: { ...saved.fingerprint, algorithm: 'rows-md5-sorted-v0' } }));
     const other = await verifyBackup(ctx.config, file);
     expect(other.ok).toBe(false);
-    expect(other.lines.join('\n')).toContain('与本版本（rows-md5-sorted-v1）不同，无法比对');
+    expect(other.lines.join('\n')).toContain(`与本版本（${FINGERPRINT_ALGORITHM}）不同，无法比对`);
+    // 旧版 v1 算法记下的备份：本版本照旧按 v1 算法核对通过
+    await writeFile(`${file}.json`, JSON.stringify({ ...saved, fingerprintDigest: v1Before.digest, fingerprint: v1Before }));
+    const v1Verify = await verifyBackup(ctx.config, file);
+    expect(v1Verify.ok, v1Verify.lines.join('\n')).toBe(true);
+    expect(v1Verify.lines.join('\n')).toContain('✓ 数据指纹与备份时一致');
     await writeFile(`${file}.json`, JSON.stringify(saved));
     // 三次核验，每次都在临时库完整恢复一遍再算指纹：CI 上平时 16–20 秒，并行的用例多、运行机慢时超过默认的 30 秒（PR #65 的 33d0c74），单独放宽
   }, 120_000);

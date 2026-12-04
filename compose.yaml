@@ -89,6 +89,8 @@ services:
       # 打卡点搜地址（考勤排班优化，docs/OA.md 第 22 节）：高德 Web 服务 Key 只放 .env；GEO_PROVIDER 不配时有 Key 用高德、没有用 OpenStreetMap
       AMAP_WEB_KEY: ${AMAP_WEB_KEY:-}
       GEO_PROVIDER: ${GEO_PROVIDER:-}
+      # 附件存到库外（QM14，docs/BLOB_OFFLOAD.md 第 4.5 节）：专用卷容器内路径，默认为空（不启用）；启用时在 compose.override.yaml 挂载专用卷
+      YUZU_BLOB_DIR: ${YUZU_BLOB_DIR:-}
       TZ: ${APP_TIMEZONE:-Asia/Shanghai}
     # APP_PORT 只写端口（8080）时开在所有网卡上，门店局域网这样用；写成「地址:端口」只开在这个地址上：云服务器上写
     # 127.0.0.1:8080（只给本机的 Caddy）或 <Tailscale 地址>:8080——Docker 发布的端口会绕过主机防火墙，不能只靠 ufw 挡。
@@ -125,6 +127,8 @@ services:
       BACKUP_HOURLY_KEEP_HOURS: ${BACKUP_HOURLY_KEEP_HOURS:-48}
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
       BACKUP_REQUIRE_SENTINEL: ${BACKUP_REQUIRE_SENTINEL:-false}
+      # 附件存到库外（QM14 S3，docs/BLOB_OFFLOAD.md 第 4.5、6 节）：默认为空不挂载；开启库外写入前在 compose.override.yaml 设为容器内路径并只读挂载专用卷（:ro）
+      YUZU_BLOB_DIR: ${YUZU_BLOB_DIR:-}
     volumes:
       - ${BACKUP_DIR:-./backups}:/backups
     # 镜像自带的健康检查是查网页服务，这个容器不提供网页
