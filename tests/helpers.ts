@@ -8,7 +8,7 @@ import { migrate, NO_TRANSACTION_MARK, splitSimpleStatements } from '../src/serv
 import { createStaff } from '../src/server/modules/staff';
 import { demoSeedWindow } from '../src/server/ops/demo-time';
 
-import { dropPublicSchema, recreateFromTemplate, resetPublicSchema, testDbUrl } from './test-db';
+import { dropPublicSchema, recreateFromTemplate, resetPublicSchema, restoreOldSchema, testDbUrl } from './test-db';
 
 /** 测试库：并行跑时每个进程一个库（见 tests/test-db.ts、vitest.config.ts） */
 export const TEST_DB = testDbUrl();
@@ -540,14 +540,10 @@ export function migrationsFrom(first: string): string[] {
 }
 
 /**
- * 某个迁移之前的旧库（8.3.40，测试会话提议合并各升级用例各写一份的建库准备）：清空 public 模式，执行 first 之前的全部迁移并记进
- * schema_migrations；之后用 migrate 升级，first 起的迁移照旧按生产的方式逐个跑（升级的边界不变）。
+ * 只执行过 files 这些迁移的旧库：清空 public 模式，按清单顺序执行并记进 schema_migrations（schemaBefore、schemaWhere 共用）。
  * 和 migrate 一样，相邻的普通迁移合成一次执行（一个事务，少几百次来回），带「不在事务里」标记的逐句执行。
  */
-export async function schemaBefore(sql: Sql, first: string): Promise<void> {
-  const i = ALL_MIGRATIONS.indexOf(first);
-  if (i < 0) throw new Error(`迁移清单里没有 ${first}`);
-  const files = ALL_MIGRATIONS.slice(0, i);
+async function schemaOf(sql: Sql, files: readonly string[]): Promise<void> {
   await resetPublicSchema(sql);
   await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
   let batch: string[] = [];
@@ -563,7 +559,33 @@ export async function schemaBefore(sql: Sql, first: string): Promise<void> {
     } else batch.push(text);
   }
   await flush();
-  if (files.length) await sql`INSERT INTO schema_migrations (version) SELECT unnest(${files}::text[])`;
+  if (files.length) await sql`INSERT INTO schema_migrations (version) SELECT unnest(${files as string[]}::text[])`;
+}
+
+/**
+ * 某个迁移之前的旧库（8.3.40，测试会话提议合并各升级用例各写一份的建库准备）：清空 public 模式，执行 first 之前的全部迁移并记进
+ * schema_migrations；之后用 migrate 升级，first 起的迁移照旧按生产的方式逐个跑（升级的边界不变）。
+ */
+export async function schemaBefore(sql: Sql, first: string): Promise<void> {
+  const i = ALL_MIGRATIONS.indexOf(first);
+  if (i < 0) throw new Error(`迁移清单里没有 ${first}`);
+  await schemaOf(sql, ALL_MIGRATIONS.slice(0, i));
+}
+
+/**
+ * 只执行过 keep 挑出来的那些迁移的旧库（测试瘦身：几个升级用例「除了这次新加的几个，别的都执行过」各写一份逐个执行的循环，合到这里）。
+ * 迁移按文件名顺序执行，和原来逐个执行的结果一样；之后照旧用 migrate 补跑没执行的那几个。
+ */
+export async function schemaWhere(sql: Sql, keep: (file: string) => boolean): Promise<void> {
+  await schemaOf(sql, ALL_MIGRATIONS.filter(keep));
+}
+
+/**
+ * 同一个文件里几条用例都要同一个旧库时（测试瘦身）：第一次照 build 建在快照库里，以后整库复制（tests/test-db.ts 的 restoreOldSchema）。
+ * 传进来的 sql 会被关掉，返回连着新库的 sql，调用方换成它（用旧 sql 建的应用要重建）。
+ */
+export function oldSchema(sql: Sql, key: string, build: (sql: Sql) => Promise<void>, max = 4): Promise<Sql> {
+  return restoreOldSchema(sql, key, build, (url) => createSql(url, { max }));
 }
 
 /**

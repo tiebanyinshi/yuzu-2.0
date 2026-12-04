@@ -5,18 +5,16 @@
 // 同一个迁移里 QY-041 同行优惠（M81）：没人动过的草稿补上「同行的门票」、同行 1 位、L6·初 起 2 位，不填折扣（发布不了）；
 //   改过的（版本 2 或填了适用明细）不动；别的折扣类不加同行几位。
 
-import { readdir, readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { benefitQuantity, TICKET_EXTENSION_DEFAULT_ROWS, type TierQuantity } from '../src/shared/benefits';
-import { migrationsFrom, TEST_DB } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { migrationsFrom, oldSchema, schemaBefore, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 /**
- * 每条用例都从零重建一遍库（047 之前的迁移全跑，有的两遍）再升级：本机三秒左右，CI 上与别的测试文件并行建库、删库
- * （逼数据库做检查点）时会慢上十倍，30 秒的默认时限不够（2026-11-07 PR #74 上超时过一次）。与 d04d05d 的备份用例一样放宽到 120 秒
+ * 每条用例都从 047 之前的库升级到最新（有的两遍）：本机三秒左右，CI 上与别的测试文件并行建库、删库
+ * （逼数据库做检查点）时会慢上十倍，30 秒的默认时限不够（2026-11-07 PR #74 上超时过一次）。与 d04d05d 的备份用例一样放宽到 120 秒。
+ * 047 之前的库只建一次、存成快照，以后每次整库复制（测试瘦身，helpers 的 oldSchema）
  */
 const HEAVY = 120_000;
 let sql: Sql;
@@ -28,14 +26,9 @@ afterAll(async () => {
   await sql.end({ timeout: 5 });
 });
 
-/** 新建一个迁移到 047 之前的库（045；小程序线的 046 合并以后也含它） */
+/** 迁移到 047 之前的库（045；小程序线的 046 合并以后也含它）：第一次建好存成快照，以后整库复制 */
 async function schemaBefore047() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '047').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  sql = await oldSchema(sql, '047', (s) => schemaBefore(s, '047_membership_finish.sql'));
 }
 
 /** v0.7.25 导入（或 045 改过类别）的 QY-004：浴票延迟、草稿、起点 L1·尊、没填分钟数 */

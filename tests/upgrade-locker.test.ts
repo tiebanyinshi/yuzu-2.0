@@ -6,7 +6,7 @@
 //   · 已有手牌默认为普通柜，导入清单后按清单更新柜型。
 
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/server/app';
@@ -14,21 +14,14 @@ import { hashPassword } from '../src/server/auth/password';
 import { loadConfig } from '../src/server/config';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { api, login, PASSWORD, TEST_DB, skipPositionPrompt } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { api, login, PASSWORD, schemaBefore, skipPositionPrompt, TEST_DB } from './helpers';
 
 const config = loadConfig({ databaseUrl: TEST_DB, env: 'test', logLevel: 'silent' });
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 
 /** 只执行到 007（S2 + Batch 2.1 的结构） */
 async function migrateThrough007(sql: Sql) {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  const files = (await readdir(MIGRATIONS)).filter((f) => f.endsWith('.sql') && f < '008').sort();
-  for (const f of files) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaBefore(sql, '008_locker_pool.sql');
 }
 
 /** 008 及之后的全部迁移（都应在升级时依次执行） */

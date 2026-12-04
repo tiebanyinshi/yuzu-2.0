@@ -2,7 +2,6 @@
 // 还没生效的领料按新规则进领料部门的小仓，还没生效的领料退回跟着原领料单（原单没有仓，退回只进总仓）——Codex 复审 P1。
 
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/server/app';
@@ -12,10 +11,8 @@ import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { inventoryChecks } from '../src/server/modules/inventory/reports';
-import { api, login, PASSWORD, TEST_DB, migrationsFrom, skipPositionPrompt } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { api, login, migrationsFrom, PASSWORD, schemaBefore, skipPositionPrompt, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 let sql: Sql;
 let app: FastifyInstance | undefined;
 
@@ -29,12 +26,7 @@ afterAll(async () => {
 
 /** 新建一个迁移到 028 的库 */
 async function schemaAt028() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '029').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaBefore(sql, '029_warehouses.sql');
 }
 
 describe('迁移 029 · 原有库存与还没生效的领料、退回', () => {

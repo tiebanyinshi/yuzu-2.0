@@ -102,3 +102,49 @@ export async function resetPublicSchema(sql: postgres.Sql | { unsafe: (q: string
 }
 
 export const testDb = { dbNameOf, withDbName };
+
+/** 这个进程的旧库快照是按哪个 key 建的（vitest 每个文件重新加载模块，换了文件就重新建，不会用到别的文件的） */
+let snapshotKey: string | null = null;
+
+/**
+ * 升级用例的旧库快照（测试瘦身，docs/TESTING.md 第 8.1 节）：同一个文件里几条用例都从同一个旧版本的库开始时，
+ * 第一次在一个空的快照库（进程的库名加 _old）里照常建（build：清空模式、执行旧迁移），以后每条用例都把这个进程的库
+ * 换成快照的一份整库复制（CREATE DATABASE … TEMPLATE，本机约 0.2 秒），不再一个一个执行几百个迁移。
+ * 复制出来的库与重新建的一样（模式、数据、schema_migrations 都在）；之后照旧用 migrate 按生产的方式升级，升级的边界不变。
+ * 换库要断开这个库的连接：传进来的 sql 先关掉，返回连着新库的 sql（open 新开），调用方换成它；用旧 sql 建的应用要重建。
+ * 不并行（TEST_WORKERS=1：进程的库就是基础库，不能删）时不换库，照旧在 sql 上 build。
+ */
+export async function restoreOldSchema<S extends { end: (options?: { timeout?: number }) => Promise<void> }>(
+  sql: S,
+  key: string,
+  build: (sql: S) => Promise<void>,
+  open: (url: string) => S,
+): Promise<S> {
+  if (!parallelDbs()) {
+    await build(sql);
+    return sql;
+  }
+  assertTestDbName(BASE_TEST_DB);
+  const name = dbNameOf(testDbUrl());
+  const snapshot = `${name}_old`;
+  if (snapshotKey !== key) {
+    snapshotKey = null;
+    await withAdmin(async (admin) => {
+      await dropDatabase(admin, snapshot);
+      await admin.unsafe(`CREATE DATABASE "${snapshot}"`);
+    });
+    const s = open(withDbName(BASE_TEST_DB, snapshot));
+    try {
+      await build(s);
+    } finally {
+      await s.end({ timeout: 5 });
+    }
+    snapshotKey = key;
+  }
+  await sql.end({ timeout: 5 });
+  await withAdmin(async (admin) => {
+    await dropDatabase(admin, name);
+    await admin.unsafe(`CREATE DATABASE "${name}" TEMPLATE "${snapshot}"`);
+  });
+  return open(testDbUrl());
+}

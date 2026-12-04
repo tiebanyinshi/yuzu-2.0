@@ -3,7 +3,6 @@
 //   · 券模板的限定等级、发券规则的等级按对应表换成档级（发过券的模板、规则也换，换完保护照常）；
 //   · 岗位约束收「他店查询」；自检全 ✓。
 
-import { readdir, readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { businessDateOf } from '../src/shared/business-date';
 import { shiftDate } from '../src/shared/labels';
@@ -12,10 +11,8 @@ import { loadConfig } from '../src/server/config';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { ensureMembershipLive, membershipChecks } from '../src/server/modules/membership';
-import { PASSWORD, TEST_DB, migrationsFrom } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 let sql: Sql;
 
 beforeAll(() => {
@@ -27,12 +24,7 @@ afterAll(async () => {
 
 /** 新建一个迁移到 039 的库 */
 async function schemaAt039() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '040').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaBefore(sql, '040_membership_v2.sql');
 }
 
 describe('迁移 040 · 会员体系 v2 第一期', () => {

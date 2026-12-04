@@ -14,10 +14,12 @@ interface Report {
 }
 const h = healthModule as {
   focusMarker: (text: string) => { what: string; due: string; source: string } | null;
+  optInSpecs: (configText: string) => string[];
   healthReport: (input: {
     tests: string[];
     specs: string[];
     unit?: string[];
+    optIn?: string[];
     timings: { vitest: Record<string, number>; e2e: Record<string, number> };
     markers?: Record<string, { what: string; due: string; source: string }>;
     today: string;
@@ -59,5 +61,24 @@ describe('测试体检', () => {
     expect(r.focus.expired.map((f) => f.file)).toEqual(['tests/dishes.test.ts']);
     expect(r.focus.active.map((f) => f.file)).toEqual(['tests/new.test.ts']);
     expect(h.describeHealth(r)).toContain('到期的重点观察 1 个');
+  });
+
+  it('要设开关才收的浏览器用例（演示数据 job、小程序端口）不算没有用时记录（测试瘦身）', () => {
+    const config = [
+      "const DEMO = 'demo-showcase.spec.ts';",
+      "const MP = 'member-refund-online.spec.ts';",
+      "const OTHER = 'other.spec.ts';",
+      'const testIgnore = [...(process.env.A ? [] : [`**/${DEMO}`]), ...(process.env.B ? [] : [`**/${MP}`])];',
+    ].join('\n');
+    expect(h.optInSpecs(config)).toEqual(['e2e/demo-showcase.spec.ts', 'e2e/member-refund-online.spec.ts']);
+    expect(h.optInSpecs('export default {}')).toEqual([]);
+    const r = h.healthReport({
+      tests: [],
+      specs: ['e2e/flows.spec.ts', 'e2e/new.spec.ts', 'e2e/demo-showcase.spec.ts'],
+      optIn: ['e2e/demo-showcase.spec.ts'],
+      timings: { vitest: {}, e2e: { '门店电脑|e2e/flows.spec.ts': 30 } },
+      today: '2026-12-04',
+    });
+    expect(r.untimed).toEqual(['e2e/new.spec.ts']);
   });
 });
