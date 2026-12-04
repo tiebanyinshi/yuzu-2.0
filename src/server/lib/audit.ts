@@ -61,6 +61,9 @@ export type AuditAction =
   | 'training_file_saved'
   // 附件存到库外（QM14 S1）：读库外对象时丢了、摘要不对（读的人、后台核对都记）
   | 'blob_read_failed'
+  // 附件存到库外（QM14 S2）：回填到库外、搬回库里（运维命令，一份一条）
+  | 'blob_backfilled'
+  | 'blob_pulled_back'
   // 业财法审批流（2026-11-26，docs/APPROVAL_V4.md）：角色映射、事项（新建 / 提交 / 撤回 / 执行）、审批动作、微信特批
   | 'gf_role'
   | 'gf_doc'
