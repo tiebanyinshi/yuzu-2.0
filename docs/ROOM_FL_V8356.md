@@ -1,4 +1,4 @@
-# 8.3.54 一线几条按需求方（店主 2026-12-04 FL2–FL6）
+# 8.3.56 一线几条按需求方（店主 2026-12-04 FL2–FL6）
 
 来源：#122 的评论里主线把需求方（技术支持部）与店主早先定的规则相反的几条转给店主，**店主 2026-12-04 回「按需求方」**（`docs/PENDING_DECISIONS.md`「一线接口清单和店主规则相反的几条」）；之后店主定「剩下的功能在一次 PR 里做完」。这一版把 FL2–FL6 一起做完（FL1 收10 在 8.3.28、8.3.45 已有）。
 
@@ -90,5 +90,5 @@
 
 ## 9. 验证
 
-- `tests/room-fl-v8354.test.ts`：房11 三条、房2 三条、房5 一条（完整链路、权限、原因、价格变动、操作编号重提、历史、结账后拒绝）；`tests/away-prepay-v8328.test.ts`（收18）、`tests/clockroom-808.test.ts`、`tests/futian-1126.test.ts`、`tests/technicians-v8222.test.ts`（房12）改了预期。
+- `tests/room-fl-v8356.test.ts`：房11 三条、房2 三条、房5 一条（完整链路、权限、原因、价格变动、操作编号重提、历史、结账后拒绝）；`tests/away-prepay-v8328.test.ts`（收18）、`tests/clockroom-808.test.ts`、`tests/futian-1126.test.ts`、`tests/technicians-v8222.test.ts`（房12）改了预期。
 - 迁移后的库结构：`docs/DATA_DICTIONARY.md` 已重新生成。

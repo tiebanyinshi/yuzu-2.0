@@ -76,7 +76,7 @@ function CardBody({ room, now, hint, awaitAlert }: { room: Room; now: number; hi
               括单
             </span>
           )}
-          {/* 8.3.54 FL5（房11）：休息大厅床位上休息的客人 */}
+          {/* 8.3.56 FL5（房11）：休息大厅床位上休息的客人 */}
           {room.guests.some((g) => g.kind === 'rest') && (
             <span className="shrink-0 rounded bg-lake-soft px-1.5 text-[12px] font-semibold text-lake" data-testid="rc-rest">
               休息

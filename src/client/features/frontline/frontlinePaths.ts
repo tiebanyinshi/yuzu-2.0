@@ -43,7 +43,7 @@ export interface DiningPageEntry {
   readonly newAt: string;
   readonly tab: DiningTabKey;
 }
-/** 不合并（大屏）或新版另开页签（吧台 D1、平板上菜 D2）：legacy 是「回旧版」去哪，可以跟着另一页走 */
+/** 新版另开页签（吧台 D1、平板上菜 D2）：legacy 是「回旧版」去哪，可以跟着另一页走 */
 export interface StayPage {
   readonly kind: 'stay';
   readonly newAt: string;
@@ -51,7 +51,18 @@ export interface StayPage {
   /** 新版搬进了餐饮的这个页签（生来就是新版、没有 -old）：新版在 /crm/dining/<页签>，/crm/new/* 跳过去 */
   readonly inTab?: DiningTabKey;
 }
-export type FrontlinePage = MergePage | DiningPageEntry | StayPage;
+/** 大屏的三块屏（上钟播报、上钟轮播、对客导览），各占旧版一页的原地址 */
+export type ScreenKey = 'call' | 'rest' | 'guide';
+/**
+ * 大屏：旧版上钟播报、上钟轮播、对客导览三页合成的一页。店主 2026-12-04（QM15，改 QM1「不合并」）：也换，8.3.55 换过去、旧版删了——
+ * 每块屏占旧版那一页的原地址，选哪块屏看地址（页面里换屏地址跟着换）；/crm/new/screens 跳到这台电脑上次看的那块
+ */
+export interface ScreensPageEntry {
+  readonly kind: 'screens';
+  readonly newAt: string;
+  readonly orig: Readonly<Record<ScreenKey, string>>;
+}
+export type FrontlinePage = MergePage | DiningPageEntry | StayPage | ScreensPageEntry;
 export type MergeKey = 'frontdesk' | 'cashier' | 'rooms' | 'clockroom' | 'leisure' | 'complaints' | 'locker' | 'pool';
 
 export const MERGE_PAGES: Readonly<Record<MergeKey, MergePage>> = {
@@ -83,16 +94,16 @@ export const FRONTLINE_PAGES: Readonly<Record<FrontlineKey, FrontlinePage>> = {
   // 平板点餐与上菜：旧版是桌台、厨房出品两个页签里分着做的，回旧版先到厨房出品（上菜在那里）；8.3.20（D2）起是餐饮新页签「上菜」；
   // 8.3.24 起旧版厨房出品删了，页头不再有「旧版」（这一格照旧推导，记的是厨房出品的原地址）
   tablet: { kind: 'stay', newAt: '/crm/new/tablet', legacy: { sameAs: 'kitchen' }, inTab: 'serve' },
-  // 大屏：不合并（QM1）；旧版是上钟播报、上钟轮播、导览三页，回旧版先到上钟播报
-  screens: { kind: 'stay', newAt: '/crm/new/screens', legacy: '/crm/announcer' },
+  // 大屏：8.3.55 换到旧版三页的原地址、旧版删了（店主 2026-12-04 QM15）；大堂导览屏的「大屏模式」/guide/screen 也删了，跳到 /crm/guide
+  screens: { kind: 'screens', newAt: '/crm/new/screens', orig: { call: '/crm/announcer', rest: '/crm/tech-board', guide: '/crm/guide' } },
   // 吧台：旧版是餐饮页的取餐叫号页签（制作在厨房出品页签里按出品口看）；8.3.20（D1）起是餐饮新页签「吧台」，叫号屏不动
   bar: { kind: 'stay', newAt: '/crm/new/bar', legacy: '/crm/dining/pickup', inTab: 'bar' },
 };
 
 export interface DerivedPaths {
-  /** 新版在哪：换了的是原地址，没换的是 /crm/new/* */
+  /** 新版在哪：换了的是原地址，没换的是 /crm/new/*；大屏一页三个原地址，记 /crm/new/*（跳到这台电脑上次看的那块屏，看不到的换一块） */
   readonly FRONTLINE_PATHS: Readonly<Record<FrontlineKey, string>>;
-  /** 旧版在哪：没换的是原地址；换了的旧版删了（QM9），也记原地址；不合并的（大屏、吧台）是登记的那一页 */
+  /** 旧版在哪：没换的是原地址；换了的旧版删了（QM9），也记原地址（大屏记上钟播报的）；另开页签的（吧台、平板上菜）是登记的那一页 */
   readonly LEGACY_PATHS: Readonly<Record<FrontlineKey, string>>;
   /** 侧栏只留图标的页（发卡台、收银台、点单那几个地址；没换的新旧都算） */
   readonly ICON_ONLY_PAGES: readonly string[];
@@ -113,6 +124,9 @@ export function derivePaths(pages: Readonly<Record<FrontlineKey, FrontlinePage>>
     } else if (p.kind === 'dining') {
       front[k] = diningNow(p.tab, dining) ?? p.newAt;
       legacy[k] = diningTabPath(p.tab);
+    } else if (p.kind === 'screens') {
+      front[k] = p.newAt;
+      legacy[k] = p.orig.call;
     } else front[k] = p.inTab ? diningTabPath(p.inTab) : p.newAt;
   }
   for (const k of keys) {
@@ -139,7 +153,17 @@ export function isSwitched(key: FrontlineKey, pages: Readonly<Record<FrontlineKe
   const p = pages[key];
   if (p.kind === 'merge') return p.switched;
   if (p.kind === 'dining') return dining.find((t) => t.key === p.tab)?.impl === 'new';
+  if (p.kind === 'screens') return true;
   return !!p.inTab;
+}
+
+const SCREENS = FRONTLINE_PAGES.screens as ScreensPageEntry;
+/** 大屏每块屏的地址（旧版那一页的原地址） */
+export const SCREEN_PATHS: Readonly<Record<ScreenKey, string>> = SCREENS.orig;
+/** 地址是大屏的哪块屏（末尾带 / 的也认）；/crm/new/screens 与别的地址为 null */
+export function screenAt(pathname: string): ScreenKey | null {
+  const path = pathname.replace(/\/+$/, '');
+  return (Object.keys(SCREEN_PATHS) as ScreenKey[]).find((k) => SCREEN_PATHS[k] === path) ?? null;
 }
 
 /**

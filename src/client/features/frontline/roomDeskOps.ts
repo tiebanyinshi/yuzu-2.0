@@ -382,7 +382,7 @@ export function useRoomOps(c: RoomOpsCtx) {
 
   /**
    * F3 加项目：另一个项目。「马上安排上钟」是另一位技师同时做（各一张钟单）；
-   * 「等现在的项目做完再做」（8.3.54 FL3，房2）现在就挂到手牌，前一个下钟时才派、才叫号（queueItem）
+   * 「等现在的项目做完再做」（8.3.56 FL3，房2）现在就挂到手牌，前一个下钟时才派、才叫号（queueItem）
    */
   const addItem = async (r: Room, guest?: RoomGuestView) => {
     if (!needBill()) return;
@@ -440,7 +440,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     say(`给手牌 ${g.tagCode} 加了${it.name}`, `${formatYuan(p.unit)} 挂到手牌；已通知 ${techLabel(pick.tech)} 到房，${c.board?.tagCheck ? '到房核对手牌后开始计时' : '到房后上钟'}`, r.key);
   };
 
-  /** 排队的钟（8.3.54 FL3，房2）：同一位技师接着做（派给前一个钟最后做的那位，记点钟），或到时候交给钟房按轮钟派 */
+  /** 排队的钟（8.3.56 FL3，房2）：同一位技师接着做（派给前一个钟最后做的那位，记点钟），或到时候交给钟房按轮钟派 */
   const queueItem = async (r: Room, g: RoomGuestView, it: ServiceItem, running: GuestSession[]) => {
     const after = await pickSession(r, running, '排在哪个钟后面');
     if (!after) return;
@@ -511,7 +511,7 @@ export function useRoomOps(c: RoomOpsCtx) {
   };
 
   /**
-   * jl 安排记录（8.3.54 FL4，房4 / 房5）：今天营业日的钟单、改过的记录。做完的能改技师、项目、钟数、改为不收费，
+   * jl 安排记录（8.3.56 FL4，房4 / 房5）：今天营业日的钟单、改过的记录。做完的能改技师、项目、钟数、改为不收费，
    * 退掉的（改为不收费、退钟）能恢复收费；都写原因、留修改记录。改要当班管理层（「作废他人或超时明细」或「超时退技师」）
    */
   const records = async (day?: string): Promise<void> => {
@@ -630,7 +630,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     say(`${r.sessionNo} ${AMEND_KIND_LABELS[kind]}了`, `${what}；${formatYuan(r.amount)} → ${formatYuan(total)}，修改记录在安排记录里`, null);
   };
 
-  /** F4 换技师：时限按柚子后台「房态中心规则」（默认 15 分钟）；时限内原因选填、换完回到「已派」，新技师上钟重新计时（8.3.54 FL6，房12） */
+  /** F4 换技师：时限按柚子后台「房态中心规则」（默认 15 分钟）；时限内原因选填、换完回到「已派」，新技师上钟重新计时（8.3.56 FL6，房12） */
   const swapTech = async (r: Room, only?: GuestSession) => {
     if (!needBill()) return;
     const list = openSessionsOf(r);
@@ -907,7 +907,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       { label: '退项目', sub: '不收费；超时要「超时退技师」权限', value: 'void', on: mine.length > 0 },
       { label: '排队的钟', sub: g.queued.map((q) => q.itemName).join('、') + '：现在就派或退掉', value: 'queued', on: g.queued.length > 0 },
       { label: '换房', sub: '整间一起换', value: 'move', on: true },
-      // 8.3.54 FL5（房11）：休息大厅的床位，项目都做完了的离开床位（退房），之后床位转待清
+      // 8.3.56 FL5（房11）：休息大厅的床位，项目都做完了的离开床位（退房），之后床位转待清
       { label: '离开床位', sub: '退房：床位转待清', value: 'leave', on: r.kind === 'hall' && mine.length === 0 && g.queued.length === 0 },
       { label: '撤房（整间）', sub: `开房 ${limits?.revokeMinutes ?? 0} 分钟内、还没有钟下过`, value: 'revoke', on: revokeLeft(r) > 0 },
     ].filter((o) => o.on);
@@ -938,7 +938,7 @@ export function useRoomOps(c: RoomOpsCtx) {
   };
 
   /**
-   * 8.3.54 FL5（房11）F8：休息大厅的空床位安排客人休息——不带项目，床位算在用、卡片上是这位客人；
+   * 8.3.56 FL5（房11）F8：休息大厅的空床位安排客人休息——不带项目，床位算在用、卡片上是这位客人；
    * 要做项目 F3 就地加（钟下了客人还在床位上），离开床位 F6（退房），之后床位转待清
    */
   const restBed = async (r: Room) => {
@@ -966,7 +966,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     say(`手牌 ${tagCode} 在 ${roomName(r)} 休息`, '床位算在用；要做项目按 F3 加，离开床位按 F6，之后床位转待清', r.key);
   };
 
-  /** F8 同房加人：在用的技师房再登记一位（休息大厅不行，照柚子）；空闲的就是指定这间安排。休息大厅的空床位 F8 是安排休息（8.3.54 FL5） */
+  /** F8 同房加人：在用的技师房再登记一位（休息大厅不行，照柚子）；空闲的就是指定这间安排。休息大厅的空床位 F8 是安排休息（8.3.56 FL5） */
   const join = (r: Room) => {
     if (r.kind === 'hall' && isServiceRoom(r) && (r.status === 'free' || r.status === 'booked')) return void restBed(r);
     if (!isServiceRoom(r)) return no(`${roomName(r)}不是技师房`, '包房、客房不能同房加人');

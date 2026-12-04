@@ -191,7 +191,7 @@ export interface RoomGuestView {
   billAmount: number;
   /** 候排（8.2.37 第五项）：先开房、还没排技师——客人要做的项目；补排了技师或不是候排的为 null */
   pending: { itemId: number; itemName: string; tier: PriceTier | null; quantity: number } | null;
-  /** 排队的钟（8.3.54 FL3，房2）：做完前一个接着做、还没派出去的，按排进去的先后 */
+  /** 排队的钟（8.3.56 FL3，房2）：做完前一个接着做、还没派出去的，按排进去的先后 */
   queued: RoomQueuedClock[];
 }
 
@@ -373,7 +373,7 @@ export const ROOM_EVENT_KINDS = [
   'wormhole_out',
   'assign',
   'tag_check',
-  // 8.3.54（迁移 830）：排队的钟（FL3，房2）、改已做完的安排（FL4，房5）
+  // 8.3.56（迁移 830）：排队的钟（FL3，房2）、改已做完的安排（FL4，房5）
   'queue',
   'amend',
 ] as const;
@@ -403,7 +403,7 @@ export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
   amend: '改安排',
 };
 
-/** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单；8.3.54 FL5 休息：休息大厅床位上休息、不带项目的客人） */
+/** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单；8.3.56 FL5 休息：休息大厅床位上休息、不带项目的客人） */
 export const REGISTRATION_KINDS = ['normal', 'bracket', 'backfill', 'rest'] as const;
 export type RegistrationKind = (typeof REGISTRATION_KINDS)[number];
 
@@ -563,7 +563,7 @@ export interface HallBedSaved {
   notice: string | null;
 }
 
-// ───────────────────────── 安排记录、改已做完的安排（8.3.54 FL4，房4 / 房5） ─────────────────────────
+// ───────────────────────── 安排记录、改已做完的安排（8.3.56 FL4，房4 / 房5） ─────────────────────────
 
 /** 改已做完的安排：改技师、改项目、改钟数、改为不收费、恢复收费 */
 export const AMEND_KINDS = ['technician', 'item', 'clocks', 'free', 'restore'] as const;

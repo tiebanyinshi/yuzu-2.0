@@ -701,7 +701,7 @@ export async function finishSession(deps: Deps, id: number, ctx: OpContext) {
     await finishLocked(tx, deps, s, ctx.actor, at);
     return s.visitId;
   });
-  // 8.3.54 FL3（房2）：这位客人排着的钟到点了就派（各自一笔事务；派不成的记下原因，每分钟的任务再试）
+  // 8.3.56 FL3（房2）：这位客人排着的钟到点了就派（各自一笔事务；派不成的记下原因，每分钟的任务再试）
   await releaseQueued(deps, { visitId: Number(visitId), actor: ctx.actor });
   return clockroomBoard(deps.sql, deps);
 }
@@ -962,7 +962,7 @@ export async function assignLine(deps: Deps, lineId: number, raw: unknown, ctx: 
       throw conflict('LINE_ASSIGNED', `「${l.name}」已经派给 ${other ? `${other.techNo} 号 ${other.name}` : '别的技师'}了，请刷新`);
     }
     if (l.source !== 'therapist' || l.itemId === null) throw unprocessable('LINE_NOT_THERAPIST', `「${l.name}」不是需要技师的项目，不能派钟`);
-    // 8.3.54 FL3（房2）：排队的钟前一个下钟时自动派，钟房不派
+    // 8.3.56 FL3（房2）：排队的钟前一个下钟时自动派，钟房不派
     const [queued] = await tx<{ id: number }[]>`SELECT id FROM queued_clocks WHERE line_id = ${l.id} AND status = 'queued'`;
     if (queued) throw conflict('LINE_QUEUED', `「${l.name}」排在这位客人前一个钟后面，前一个下钟时自动派；要现在派请到房态点「现在就派」`);
     const t = await checkTechnicianForLine(tx, { itemId: Number(l.itemId), tier: l.tier, name: l.name }, input.technicianId);

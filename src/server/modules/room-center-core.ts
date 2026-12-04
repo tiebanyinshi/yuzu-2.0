@@ -210,7 +210,7 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
       const visit = visits.get(Number(r.visitId));
       // 候排的（8.2.37，还没排技师）：这次登记里还没有钟单，床位照样占着
       const mineSessions = r.sessionId === null ? [] : sessions.filter((s) => Number(s.visitId) === Number(r.visitId) && Number(s.id) >= Number(r.sessionId));
-      // 休息的登记（8.3.54 FL5，房11）：客人在床位上休息，钟都下了也还占着床位，离开床位（退房）或结账离店才空出来
+      // 休息的登记（8.3.56 FL5，房11）：客人在床位上休息，钟都下了也还占着床位，离开床位（退房）或结账离店才空出来
       if (lobby && r.kind !== 'rest' && r.sessionId !== null && !mineSessions.some((s) => s.status !== 'done')) return [];
       return visit ? [{ registration: r, visit, sessions: mineSessions }] : [];
     });
@@ -226,7 +226,7 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
       state,
       guests,
       usageOpen: usages.has(id),
-      // 休息大厅的床位只有手动标的才待清（FT-12）；休息的客人离开床位或结账离店以后也转待清（8.3.54 FL5）
+      // 休息大厅的床位只有手动标的才待清（FT-12）；休息的客人离开床位或结账离店以后也转待清（8.3.56 FL5）
       lastUsedAt: lobby ? later(used.get(id)?.rest ?? null, state?.dirtyAt ?? null) : later(used.get(id)?.any ?? null, state?.dirtyAt ?? null),
       booking: bookings.find((b) => Number(b.spaceId) === id) ?? null,
     });

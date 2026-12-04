@@ -175,7 +175,7 @@ export function RoomDetailBox({
             </li>
           );
         })}
-        {/* 8.3.54 FL3（房2）排队的钟：已挂在手牌上，前一个下钟时派 */}
+        {/* 8.3.56 FL3（房2）排队的钟：已挂在手牌上，前一个下钟时派 */}
         {room.guests.flatMap((g) =>
           g.queued.map((q) => (
             <li key={`q${q.id}`} className="rounded-md bg-paper-2 px-2 py-1.5" data-testid={`room-detail-queued-${q.id}`}>

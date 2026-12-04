@@ -106,7 +106,7 @@ export type PostInputData = z.input<typeof PostInput>;
 /** 钟房派钟、加钟时附带的钟单选项（前台挂账不带：需要技师的明细照样建钟单，等钟房上钟） */
 export interface PostOptions {
   session?: Omit<SessionPostOptions, 'backfill'>;
-  /** 房态排队的钟（8.3.54 FL3，房2）：需要技师的项目这时先不选技师（前一个下钟时才派），不受「挂账必须选技师」限制 */
+  /** 房态排队的钟（8.3.56 FL3，房2）：需要技师的项目这时先不选技师（前一个下钟时才派），不受「挂账必须选技师」限制 */
   queued?: boolean;
   /** 点单页下单：只能点进厨房的菜（其他项目、手动金额请到前台登记） */
   dining?: { onlyKitchen: boolean };

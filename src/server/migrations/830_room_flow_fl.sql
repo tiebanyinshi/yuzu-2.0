@@ -1,4 +1,4 @@
--- 8.3.54 一线几条按需求方（店主 2026-12-04「按需求方」，docs/PENDING_DECISIONS.md FL3–FL5，设计见 docs/ROOM_FL_V8354.md）：
+-- 8.3.56 一线几条按需求方（店主 2026-12-04「按需求方」，docs/PENDING_DECISIONS.md FL3–FL5，设计见 docs/ROOM_FL_V8356.md）：
 --   · 房11（FL5）休息大厅床位显示休息客人：登记单多一种「休息」（rest）——客人在休息大厅的床位上休息、不带项目也占着床位；
 --     就地加项目时把钟单补到这张登记单上（候排一样只能从空补一次）；离开床位（退房）或结账离店以后床位转待清；
 --   · 房2（FL3）排队的钟 queued_clocks：同一位客人做完前一个接着做的项目——排进去那一刻挂账（一条还没派技师的明细），
@@ -19,7 +19,7 @@ ALTER TABLE space_room_events DROP CONSTRAINT space_room_events_kind_check;
 ALTER TABLE space_room_events ADD CONSTRAINT space_room_events_kind_check
   CHECK (kind IN ('register', 'move_out', 'move_in', 'checkout', 'extend', 'merge', 'unmerge', 'dirty', 'cleaned', 'maintenance', 'restore',
                   'revoke', 'backfill', 'room_fee', 'add_item', 'goods', 'wormhole_in', 'wormhole_out', 'assign', 'tag_check', 'queue', 'amend')) NOT VALID;
-COMMENT ON COLUMN room_registrations.kind IS '登记单的种类：normal 普通 / bracket 括单 / backfill 补单 / rest 休息（8.3.54 FL5：休息大厅床位上休息的客人，不带项目也占床位）';
+COMMENT ON COLUMN room_registrations.kind IS '登记单的种类：normal 普通 / bracket 括单 / backfill 补单 / rest 休息（8.3.56 FL5：休息大厅床位上休息的客人，不带项目也占床位）';
 
 CREATE TABLE queued_clocks (
   id               bigserial PRIMARY KEY,
@@ -42,7 +42,7 @@ CREATE TABLE queued_clocks (
   CHECK ((status = 'queued') = (ended_at IS NULL)),
   CHECK (mode = 'rotation' OR technician_id IS NOT NULL)
 );
-COMMENT ON TABLE queued_clocks IS '排队的钟（8.3.54 FL3，房2）：做完前一个接着做的项目。排进去时已挂账（line_id，一条还没派技师的明细），前一个下钟时派钟（session_id）；不存金额';
+COMMENT ON TABLE queued_clocks IS '排队的钟（8.3.56 FL3，房2）：做完前一个接着做的项目。排进去时已挂账（line_id，一条还没派技师的明细），前一个下钟时派钟（session_id）；不存金额';
 COMMENT ON COLUMN queued_clocks.visit_id IS '哪位客人（来访）';
 COMMENT ON COLUMN queued_clocks.line_id IS '排进去时挂的明细（项目、档次、钟数、金额都看它；作废了这一条排队也就取消了）';
 COMMENT ON COLUMN queued_clocks.space_id IS '排进去时客人所在的房间（只给看；派钟时按客人当时登记的房间）';
@@ -78,7 +78,7 @@ CREATE TABLE session_amendments (
   created_at     timestamptz NOT NULL DEFAULT now(),
   CHECK ((kind IN ('free', 'restore')) = (new_session_id IS NULL))
 );
-COMMENT ON TABLE session_amendments IS '改已做完的安排（8.3.54 FL4，房5）：只追加。改技师、项目、钟数：原钟单的明细作废、另挂一笔、另建一张照原来时间的已下钟钟单（new_session_id）；改为不收费只作废明细；恢复收费照作废前的明细再挂一笔、记回原钟单。金额单位分';
+COMMENT ON TABLE session_amendments IS '改已做完的安排（8.3.56 FL4，房5）：只追加。改技师、项目、钟数：原钟单的明细作废、另挂一笔、另建一张照原来时间的已下钟钟单（new_session_id）；改为不收费只作废明细；恢复收费照作废前的明细再挂一笔、记回原钟单。金额单位分';
 COMMENT ON COLUMN session_amendments.session_id IS '改的是哪一张已下钟的钟单';
 COMMENT ON COLUMN session_amendments.new_session_id IS '改完的那一张（改技师、改项目、改钟数另建的已下钟钟单）；改为不收费、恢复收费为空（记在原钟单上）';
 COMMENT ON COLUMN session_amendments.kind IS 'technician 改技师 / item 改项目 / clocks 改钟数 / free 改为不收费 / restore 恢复收费';

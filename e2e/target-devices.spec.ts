@@ -1257,11 +1257,10 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
     await page.getByTestId('dishes-bulk-clear').click();
   },
   // 8.1.16 钟房（合成的技师）；8.3.23 起原地址是新版钟房（旧版删了，QM9、QM10）：技师牌、上钟中、待上钟三个页签与底部输入框。
-  // 回测整改 P03：上钟播报移到了单独的页面（这台是主播报终端，播报条上按钮最多），最后看那一页
+  // 回测整改 P03：上钟播报移到了单独的页面（这台是主播报终端），最后看那一页；8.3.55 起是新版大屏的「上钟播报」那块屏（旧版删了，QM15），按键在底部一排
   clockroom: async (page) => {
     await page.evaluate((id) => localStorage.setItem('yuzu.clock.announcer.client', id), ANNOUNCER_CLIENT);
     await page.goto('/crm/clockroom');
-    await expect(page.getByTestId('announcer-bar')).toHaveCount(0);
     await expect(page.getByTestId('clock-table')).toContainText('欧阳晓晓');
     await expectFits(page);
     await expectOnScreen(page, ['clock-tabs', 'clock-table', 'clock-input']);
@@ -1274,9 +1273,9 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
       await expectOnScreen(page, ['clock-tabs', 'clock-input']);
     }
     await page.goto('/crm/announcer');
-    await expect(page.getByTestId('announcer-bar')).toHaveAttribute('data-announcer', 'on');
+    await expect(page.getByTestId('screens-call-state')).toHaveAttribute('data-announcer', 'on');
     await expectFits(page);
-    await expectOnScreen(page, ['announcer-volume', 'announcer-mute', 'announcer-replay', 'announcer-test', 'announcer-release']);
+    await expectOnScreen(page, ['screens-call-state', 'screens-call-volume', 'screens-input']);
   },
   // 8.1.16 技师管理：名册（与编辑技师的弹窗）、组别、班次与排班表（排班表在自己的框里左右滑；临时调班的弹窗）、休假（申请的弹窗）
   'technician-admin': async (page) => {
