@@ -22,7 +22,7 @@ import { currentStoreId } from '../lib/store-context';
 import { loadDiningOutlets } from './dining-v8139';
 import { loadDiningRules } from './dining';
 import { findGuestByTag } from './dining-order-v8115';
-import { assertOpen, businessDate, hashRequest, insertAutoDiscount, loadBills, loadTags, loadVisitOps, lockVisits, runIdempotent, visitTicket } from './frontdesk/index';
+import { assertOpen, awayLockBriefOf, businessDate, hashRequest, insertAutoDiscount, loadBills, loadTags, loadVisitOps, lockVisits, runIdempotent, visitTicket } from './frontdesk/index';
 
 const EntryInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
@@ -74,6 +74,7 @@ export async function previewMealEntry(deps: Deps, tagCode: string, now = new Da
   const p = await periodNow(db, deps, now);
   const { allowance, ticketName } = await allowanceOf(db, g.visitId, now, date);
   const { entered, used } = await entryState(db, g.visitId, date, p?.key ?? null);
+  const awayLock = await awayLockBriefOf(db, g.visitId);
   return {
     ...g,
     ticketName,
@@ -82,6 +83,7 @@ export async function previewMealEntry(deps: Deps, tagCode: string, now = new Da
     used,
     entered,
     kind: p ? (used < allowance ? 'included' : 'paid') : null,
+    awayLock,
   };
 }
 
@@ -208,12 +210,12 @@ export async function applyFirstCup(
 /** 当天登记过的（最新的在前） */
 export async function listMealEntries(deps: Deps, date: string): Promise<MealEntryRow[]> {
   const rows = await deps.sql<(Omit<MealEntryRow, 'at'> & { at: Date })[]>`
-    SELECT e.id, e.visit_id, h.code AS tag_code, coalesce(m.name, nullif(v.guest_label, ''), '散客') AS guest, e.period, e.kind, e.price,
+    SELECT e.id, e.visit_id, e.line_id, h.code AS tag_code, coalesce(m.name, nullif(v.guest_label, ''), '散客') AS guest, e.period, e.kind, e.price,
            s.display_name AS staff_name, e.created_at AS at, l.status <> 'active' AS voided
     FROM meal_entries e JOIN visits v ON v.id = e.visit_id JOIN hand_tags h ON h.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id
     JOIN staff s ON s.id = e.staff_id JOIN bill_lines l ON l.id = e.line_id
     WHERE e.store_id = ${currentStoreId()} AND e.business_date = ${date} ORDER BY e.id DESC LIMIT 500`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), visitId: Number(r.visitId), price: Number(r.price), at: new Date(r.at).toISOString() }));
+  return rows.map((r) => ({ ...r, id: Number(r.id), visitId: Number(r.visitId), lineId: Number(r.lineId), price: Number(r.price), at: new Date(r.at).toISOString() }));
 }
 
 export function registerMealEntryRoutes(app: FastifyInstance, deps: Deps) {

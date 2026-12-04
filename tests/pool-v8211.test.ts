@@ -31,10 +31,27 @@ beforeAll(async () => {
 afterAll(async () => ctx?.close());
 
 describe('泡池认人', () => {
+  it('8.3.47（池4）：刷手牌那一步就带锁牌外出（锁到几点；不限时的 lockUntil 为 null），芯片号、牌号一样', async () => {
+    const c = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'P009', zone: 'male' }] });
+    expect(c.status, JSON.stringify(c.body)).toBe(201);
+    const visitId = c.body.visits[0].id as number;
+    await ctx.sql`UPDATE hand_tags SET card_uid = 'EE55FF66' WHERE code = 'P009'`;
+    const lock = (lockUntil: Date | null) =>
+      ctx.sql`INSERT INTO visit_tag_locks (visit_id, tag_id, locked_at, lock_until, reason, client_key, locked_by)
+        SELECT v.id, v.tag_id, now(), ${lockUntil}, '测试锁牌外出', ${randomUUID()}, (SELECT min(id) FROM staff) FROM visits v WHERE v.id = ${visitId}`;
+    const until = new Date(Date.now() + 30 * 60_000);
+    await lock(until);
+    expect((await guest('code=P009')).body.awayLock).toEqual({ lockUntil: until.toISOString() });
+    expect((await guest('uid=EE55FF66')).body.awayLock).toEqual({ lockUntil: until.toISOString() });
+    await ctx.sql`UPDATE visit_tag_locks SET released_at = now(), release_kind = 'expired' WHERE visit_id = ${visitId}`;
+    expect((await guest('code=P009')).body.awayLock).toBeNull();
+    await lock(null);
+    expect((await guest('code=P009')).body.awayLock).toEqual({ lockUntil: null });
+  });
   it('客人：芯片号或牌号，只认在店的；技师：工牌芯片号或工号；绑工牌只给技师管理的岗位、不能用手牌的芯片、不能两人一张', async () => {
     const c = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'P001', zone: 'male' }] });
     expect(c.status, JSON.stringify(c.body)).toBe(201);
-    expect((await guest('code=p001')).body).toMatchObject({ tagCode: 'P001', zone: 'male' });
+    expect((await guest('code=p001')).body).toMatchObject({ tagCode: 'P001', zone: 'male', awayLock: null });
     expect((await guest('code=P002')).status).toBe(404);
     // 手牌芯片号
     await ctx.sql`UPDATE hand_tags SET card_uid = 'AA11BB22' WHERE code = 'P001'`;

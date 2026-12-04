@@ -1,5 +1,5 @@
 // 新版餐厅入口（src/client/features/frontline/mealGateDeskModel.ts，docs/FRONTLINE_MEALGATE.md）的纯逻辑：此刻哪一餐、下一餐几点、
-// 这一位怎么收、为什么加不进这一组、这一餐的统计、作废时在账单明细里找那一行餐费、读卡器什么时候不读。秒级，不连数据库。
+// 这一位怎么收、为什么加不进这一组、这一餐的统计、作废时按明细编号在账单里找那一行餐费、读卡器什么时候不读。秒级，不连数据库。
 // 认读卡器、去重、恢复框里的字是共用部件 deskCard.ts 的事（tests/frontline-deskcard.test.ts）。
 
 import { describe, expect, it } from 'vitest';
@@ -10,11 +10,11 @@ import { DEFAULT_MEAL_PERIODS, type MealEntryPreview, type MealEntryRow } from '
 import {
   chargeText,
   closedText,
-  findMealLine,
   groupPaid,
   looksLikeScan,
   mealCardProblem,
   mealDoneText,
+  mealLineOf,
   mealsLeft,
   mealSwipePaused,
   nextPeriod,
@@ -39,11 +39,13 @@ const preview = (over: Partial<MealEntryPreview> = {}): MealEntryPreview => ({
   used: 0,
   entered: false,
   kind: 'included',
+  awayLock: null,
   ...over,
 });
 const row = (over: Partial<MealEntryRow> = {}): MealEntryRow => ({
   id: 1,
   visitId: 7,
+  lineId: 50,
   tagCode: 'A8061',
   guest: '散客',
   period: 'dinner',
@@ -115,11 +117,12 @@ describe('餐厅入口 · 这一位怎么收、能不能加进这一组', () => 
     ).toBe(29900);
   });
   it('已登记写几点谁登的；锁牌外出写锁到几点；不在供餐时间；能登的为 null', () => {
-    expect(previewProblem(preview(), [], null, hm)).toBeNull();
-    expect(previewProblem(preview({ entered: true }), [row()], null, hm)).toBe('手牌 A8061 今天的晚餐已经登记过了（18:30 · 演示迎宾），不再登记');
-    expect(previewProblem(preview(), [], { lockUntil: '2026-12-01T20:00:00.000Z' }, hm)).toContain('锁牌外出（锁到 20:00）');
-    expect(previewProblem(preview(), [], { lockUntil: null }, hm)).toContain('锁牌外出（不限时）');
-    expect(previewProblem(preview({ period: null, kind: null }), [], null, hm)).toContain('现在不是供餐时间');
+    expect(previewProblem(preview(), [], hm)).toBeNull();
+    expect(previewProblem(preview({ entered: true }), [row()], hm)).toBe('手牌 A8061 今天的晚餐已经登记过了（18:30 · 演示迎宾），不再登记');
+    // 8.3.47（入2）：锁牌外出由预览带着
+    expect(previewProblem(preview({ awayLock: { lockUntil: '2026-12-01T20:00:00.000Z' } }), [], hm)).toContain('锁牌外出（锁到 20:00）');
+    expect(previewProblem(preview({ awayLock: { lockUntil: null } }), [], hm)).toContain('锁牌外出（不限时）');
+    expect(previewProblem(preview({ period: null, kind: null }), [], hm)).toContain('现在不是供餐时间');
   });
   it('芯片号查到的牌：在店能用；空牌、停用、锁定写原因', () => {
     const f = (state: TagCardFound['state']): TagCardFound =>
@@ -172,17 +175,11 @@ describe('餐厅入口 · 列表与统计', () => {
 });
 
 describe('餐厅入口 · 作废时找那一行餐费', () => {
-  it('这一页登记的按操作编号找（准）', () => {
-    expect(findMealLine([line({ id: 9, postKey: 'other' }), line({ id: 10, postKey: 'mine' })], row(), '2026-12-01', 'mine')?.id).toBe(10);
-  });
-  it('别处登记的按名字、金额、营业日、经办、时间对，只认刚好一行', () => {
-    expect(findMealLine([line()], row(), '2026-12-01', null)?.id).toBe(50);
-    // 对上两行（或者都对不上）就不猜
-    expect(findMealLine([line(), line({ id: 51 })], row(), '2026-12-01', null)).toBeNull();
-    expect(findMealLine([line({ name: '午餐自助' })], row(), '2026-12-01', null)).toBeNull();
-    expect(findMealLine([line({ postedAt: '2026-12-01T18:31:00.000Z' })], row(), '2026-12-01', null)).toBeNull();
-    expect(findMealLine([line({ postedByName: '别人' })], row(), '2026-12-01', null)).toBeNull();
-    expect(findMealLine([line({ itemId: 3 })], row(), '2026-12-01', null)).toBeNull();
+  it('按入口列表带的明细编号找（8.3.47 入1），不按名字、金额对', () => {
+    expect(mealLineOf([line({ id: 9 }), line({ id: 50, name: '别的名字', amount: 1 })], row())?.id).toBe(50);
+    // 名字、金额、时间都对得上、编号不是这一行的：不认
+    expect(mealLineOf([line({ id: 51 })], row())).toBeNull();
+    expect(mealLineOf([], row())).toBeNull();
   });
   it('小额判断照柚子（默认上限 ¥50，餐费一般超过）', () => {
     expect(DEFAULT_DINING_RULES.voidFreeCents).toBeLessThan(9900);
