@@ -79,8 +79,10 @@ export interface Tunables {
   expiryRemindDays: number;
   /** V20 每周一把本周应付、待审批等推到企业微信群（机器人地址在服务器 .env 的 ERP_WECOM_WEBHOOK） */
   wecomWeeklyPush: boolean;
-  /** 8.3.33（PRD I16）每天营业日切换以后把上一个营业日的敏感操作汇总推到同一个企业微信群 */
+  /** 8.3.33（PRD I16）每天营业日切换以后把上一个营业日的敏感操作汇总推到同一个企业微信群；8.3.51 起默认关（店主 2026-12-04 CQ8：只给总经办及以上） */
   wecomDailySensitive: boolean;
+  /** 8.3.51（CQ8）每天营业日切换以后把上一个营业日的敏感操作汇总发站内通知给总裁、总经办、店主（「敏感操作日报」，员工小程序也看得到） */
+  dailySensitiveNotice: boolean;
 }
 
 export const DEFAULT_TUNABLES: Tunables = {
@@ -112,7 +114,8 @@ export const DEFAULT_TUNABLES: Tunables = {
   arOverdueDays: 60,
   expiryRemindDays: 30,
   wecomWeeklyPush: true,
-  wecomDailySensitive: true,
+  wecomDailySensitive: false,
+  dailySensitiveNotice: true,
 };
 
 /** 整数项的取值范围（页面与服务端同一份） */
@@ -146,5 +149,5 @@ export type IntTunable = keyof typeof TUNABLE_LIMITS;
 export const pdfMaxBytes = (t: Pick<Tunables, 'pdfMaxMb'>) => t.pdfMaxMb * 1024 * 1024;
 
 /** 开关项（8.0.7）：页面上是勾选框 */
-export const BOOL_TUNABLES = ['financeHidesMarketingCost', 'supplierApprovedOnly', 'acceptanceHoldsPayment', 'wecomWeeklyPush', 'wecomDailySensitive'] as const;
+export const BOOL_TUNABLES = ['financeHidesMarketingCost', 'supplierApprovedOnly', 'acceptanceHoldsPayment', 'wecomWeeklyPush', 'wecomDailySensitive', 'dailySensitiveNotice'] as const;
 export type BoolTunable = (typeof BOOL_TUNABLES)[number];

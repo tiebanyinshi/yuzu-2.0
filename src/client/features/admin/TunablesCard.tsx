@@ -271,7 +271,13 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
             'tun-wecomWeeklyPush',
           )}
           {toggle(
-            '每天营业日切换 30 分钟以后，把上一个营业日的门票降档、打折、优惠 / 免单、反结账、退项等敏感操作汇总推到同一个企业微信群（8.3.33，内容同日结「敏感操作汇总」）',
+            '每天营业日切换 30 分钟以后，给总裁、总经办成员与店主账号每人发一条「敏感操作日报」站内通知：上一个营业日的门票降档、打折、优惠 / 免单、反结账、退项等（8.3.51，内容同日结「敏感操作汇总」，员工小程序的通知里也看得到）',
+            draft.dailySensitiveNotice,
+            (v) => set({ dailySensitiveNotice: v }),
+            'tun-dailySensitiveNotice',
+          )}
+          {toggle(
+            '同一份敏感操作汇总也推到企业微信群（8.3.33；群里有总经办以下的人时不要开，8.3.51 起默认关）',
             draft.wecomDailySensitive,
             (v) => set({ wecomDailySensitive: v }),
             'tun-wecomDailySensitive',

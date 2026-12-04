@@ -1,0 +1,72 @@
+// 敏感操作日报的站内通知（店主 2026-12-04 CQ8「只给总经办及以上的人发送提醒，在 WCP 里专门的通知，同时小程序的提醒要能看到」；
+// docs/CASHIER_V8326.md 第 35 节，迁移 824 / 825）。
+//   · 营业日切换 30 分钟以后（与 8.3.33 推群同一个时刻），把上一个营业日的敏感操作汇总（与日结「敏感操作汇总」同一份）发给在职的
+//     总裁、总经办成员与店主账号，每人一条站内通知，种类是专门的「敏感操作日报」（daily_sensitive），点开去那一天的日结。
+//     员工小程序（汤崎 WCP）的通知读同一个接口，照样看得到、算进铃铛的未读数。
+//   · 只给现在还是总裁、总经办、店主的人看：换了岗位、停用以后，以前收到的日报在通知列表与未读数里都不再出现（通知里有金额）。
+//   · 同一个营业日只发一次：通知挂在 ref（business_day，营业日写成 20261203 这样的数），发过（读没读都算）就不再发。
+//     先在事务外看一眼有没有发过、算好汇总，再在一个短事务里拿这一天的咨询锁、再看一次、写通知（几个进程同时跑也只发一份）。
+//   · 开关在「可调的数值」（dailySensitiveNotice，默认开）；推企业微信群（8.3.33）改成默认关（群里有总经办以下的人）。
+//   · 没有收的人时什么都不发，下一分钟再看；应用停了一整天没发的不补。只读业务数据，不锁业务行。
+
+import { businessDateOf } from '@shared/business-date';
+import { sensitiveGroupText, sensitiveOpsOf, type SensitiveOpsReport } from '@shared/sensitive-ops';
+import { WECOM_DAILY_SENSITIVE_DELAY_MINUTES } from '@shared/wecom';
+import type { AppConfig } from '../config';
+import { readSnapshot, type Db, type Sql } from '../db';
+import { notify, registerNotificationVisibility } from './oa';
+import { loadSettings } from './settings';
+import { computeSettlement } from './settlement';
+
+/** 通知挂的关联：营业日（ref_id 是 20261203 这样的数） */
+const REF_TYPE = 'business_day';
+const refIdOf = (day: string) => Number(day.replaceAll('-', ''));
+
+/** 能收日报的人：在职、不是系统账号，岗位是总裁或总经办，或者是店主账号 */
+const qualifies = (db: Db, staffId: number) => db`EXISTS (SELECT 1 FROM staff q WHERE q.id = ${staffId} AND q.active AND NOT q.system AND (q.position IN ('president', 'gmo') OR q.role = 'owner'))`;
+
+registerNotificationVisibility('daily_sensitive', (db, staffId) => qualifies(db, staffId));
+
+/** 收日报的人（按编号） */
+export async function dailySensitiveRecipients(db: Db): Promise<number[]> {
+  const rows = await db<{ id: number }[]>`
+    SELECT id FROM staff WHERE active AND NOT system AND (position IN ('president', 'gmo') OR role = 'owner') ORDER BY id`;
+  return rows.map((r) => Number(r.id));
+}
+
+/** 通知的标题与正文（站内通知标题最多 100 字、正文最多 500 字，多的由 notify 截掉） */
+export function dailySensitiveNotice(r: SensitiveOpsReport): { title: string; body: string } {
+  const [, month, day] = r.date.split('-').map(Number);
+  const title = `敏感操作日报 · ${month}月${day}日 · 共 ${r.count} 笔`;
+  const body = r.groups.length ? `${r.groups.map((g) => sensitiveGroupText(g)).join('；')}。每一笔在日结「异常与提醒」里看。` : '这一天没有门票降档、打折、优惠 / 免单、反结账、退项这类操作。';
+  return { title, body };
+}
+
+/**
+ * 每分钟的自动任务调用：营业日切换 30 分钟以后，给能收的人发上一个营业日的敏感操作日报（已经发过、开关关着、没有收的人什么都不做）。
+ * 发了返回营业日与人数，没发返回 null
+ */
+export async function runDailySensitiveNotice(deps: { sql: Sql; config: AppConfig }, now: Date = new Date()): Promise<{ date: string; recipients: number } | null> {
+  const { sql, config } = deps;
+  const s = await loadSettings(sql);
+  if (!s.dailySensitiveNotice) return null;
+  const today = businessDateOf(now, config.timezone, s.businessDayStartHour);
+  // 切换以后先等半小时（交班、补录这一阵过去）：半小时前的那一刻还在上一个营业日的不发
+  if (businessDateOf(new Date(now.getTime() - WECOM_DAILY_SENSITIVE_DELAY_MINUTES * 60_000), config.timezone, s.businessDayStartHour) !== today) return null;
+  const day = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  const refId = refIdOf(day);
+  const sent = async (db: Db) => (await db`SELECT 1 FROM oa_notifications WHERE kind = 'daily_sensitive' AND ref_type = ${REF_TYPE} AND ref_id = ${refId} LIMIT 1`).length > 0;
+  if (await sent(sql)) return null;
+  const staffIds = await dailySensitiveRecipients(sql);
+  if (!staffIds.length) return null;
+  // 汇总在事务外算（同一个快照里读）；写通知的事务只拿这一天的咨询锁、再看一次
+  const report = await readSnapshot(sql, async (tx) => sensitiveOpsOf(day, (await computeSettlement(tx, day, today)).anomalies));
+  const { title, body } = dailySensitiveNotice(report);
+  const done = await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`yuzu.daily_sensitive_notice:${day}`}, 0))`;
+    if (await sent(tx)) return false;
+    await notify(tx, staffIds, { kind: 'daily_sensitive', title, body, link: `/settlement/${day}`, ref: { type: REF_TYPE, id: refId } });
+    return true;
+  });
+  return done ? { date: day, recipients: staffIds.length } : null;
+}
