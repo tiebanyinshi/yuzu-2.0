@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CheckoutPreview } from '../src/shared/checkout';
 import type { VisitDetail } from '../src/shared/frontdesk';
-import { applyGroupBuys, type GroupBuyHold } from '../src/shared/group-buy';
+import { applyGroupBuys, withBenefit, type GroupBuyHold } from '../src/shared/group-buy';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -88,6 +88,21 @@ describe('每张抵多少（纯函数）', () => {
       [0, true],
     ]);
   });
+  it('会员折扣、店内券、次卡先抵，通用代金券抵剩下的（Codex #169）；收银台按选好的重算与结账同一个结果', () => {
+    const holds = [h(1, 20000, { lineIds: [11] }), h(2, 10000)];
+    const o = { lineNet: new Map([[11, 8800]]), ticketNet: new Map<number, number>(), due: 10000 + 8800 };
+    // 没用会员折扣：通用的抵 10000（正好抵完）；用了 1000 的会员折扣：通用的只抵 9000，收款合计还是应收
+    expect(applyGroupBuys(holds, o).items.map((x) => x.amount)).toEqual([8800, 10000]);
+    const withDiscount = applyGroupBuys(holds, { ...o, benefit: 1000 });
+    expect(withDiscount.items.map((x) => x.amount)).toEqual([8800, 9000]);
+    expect(withDiscount.total + 1000).toBe(o.due);
+    expect(withBenefit(applyGroupBuys(holds, o).items, o.due, 1000)).toEqual(withDiscount);
+    // 抵完了：通用的用不上（要撤掉）
+    expect(withBenefit(applyGroupBuys(holds, o).items, o.due, 10000).items.map((x) => [x.amount, !!x.problem])).toEqual([
+      [8800, false],
+      [0, true],
+    ]);
+  });
 });
 
 describe('登记、撤掉', () => {
@@ -156,6 +171,28 @@ describe('登记、撤掉', () => {
     const [row] = await ctx.sql<{ status: string; removeReason: string }[]>`SELECT status, remove_reason FROM visit_group_buys WHERE id = ${h!.id}`;
     expect(row).toMatchObject({ status: 'removed', removeReason: '客人不用了' });
   });
+
+  it('还登记着团购券的来访不能撤销（Codex #169）：先撤掉券再撤销，撤销以后同一张券能登记到别的客人', async () => {
+    // 没点任何消费（门票结账时才挂上）就能登记通用券、抵门票的券；这时撤销来访不看账单，以前会把券一直占着
+    const v = await enter();
+    expect((await hold(v.id, { code: 'MT0000000020', faceCents: 3000 })).status).toBe(200);
+    expect((await hold(v.id, { code: 'MT0000000021', faceCents: 5000, coverTicket: true })).status).toBe(200);
+    const cancel = () => api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/cancel`, { reason: '开错牌了' });
+    const r = await cancel();
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect(code(r)).toBe('GROUP_BUY_HELD');
+    const [visit] = await ctx.sql<{ status: string }[]>`SELECT status FROM visits WHERE id = ${v.id}`;
+    expect(visit!.status).toBe('open');
+    const holds = await ctx.sql<{ id: number }[]>`SELECT id FROM visit_group_buys WHERE visit_id = ${v.id} AND status = 'active' ORDER BY id`;
+    expect((await remove(holds[0]!.id)).status).toBe(200);
+    expect(code(await cancel())).toBe('GROUP_BUY_HELD');
+    expect((await remove(holds[1]!.id)).status).toBe(200);
+    const ok = await cancel();
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const other = await enter();
+    expect((await hold(other.id, { code: 'MT0000000020', faceCents: 3000 })).status).toBe(200);
+    expect((await hold(other.id, { code: 'MT0000000021', faceCents: 5000, coverTicket: true })).status).toBe(200);
+  });
 });
 
 describe('结账与反结账', () => {
@@ -188,6 +225,60 @@ describe('结账与反结账', () => {
       ['active', null],
       ['active', null],
     ]);
+  });
+
+  it('会员用店内券、再登一张抵到底的通用代金券（Codex #169）：券先抵，通用代金券抵剩下的，结得了账', async () => {
+    const m = await api(ctx.app, ctx.clerk, 'POST', '/api/members', { name: '券客', phone: '19944440001' });
+    expect(m.status, JSON.stringify(m.body)).toBe(201);
+    const tpl = await api(ctx.app, ctx.owner, 'POST', '/api/coupons/templates', { clientKey: randomUUID(), name: '三十元券', kind: 'cash', faceValue: 3000, validity: 'days', validDays: 30 });
+    expect(tpl.status, JSON.stringify(tpl.body)).toBe(200);
+    const issued = await api(ctx.app, ctx.owner, 'POST', `/api/members/${m.body.id}/coupons`, { clientKey: randomUUID(), templateId: tpl.body.id, quantity: 1, reason: '老客人回馈' });
+    expect(issued.status, JSON.stringify(issued.body)).toBe(201);
+    tagNo += 1;
+    const c = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
+      clientKey: randomUUID(),
+      guests: [{ tagCode: `G${String(tagNo).padStart(3, '0')}`, zone: 'male', memberId: m.body.id }],
+    });
+    expect(c.status, JSON.stringify(c.body)).toBe(201);
+    const vid = c.body.visits[0].id as number;
+    await post(vid);
+    const p0 = await preview([vid]);
+    // 面值正好等于应收：没用券时抵到底
+    expect((await hold(vid, { code: 'MT0000000030', faceCents: due(p0) })).status).toBe(200);
+    const p = await preview([vid]);
+    const coupon = p.storeCoupons!.find((x) => x.usable)!;
+    expect(coupon.amount).toBe(3000);
+    expect(p.groupBuys![0]!.amount).toBe(due(p));
+    const voucher = withBenefit(p.groupBuys!, due(p), coupon.amount).items[0]!;
+    expect(voucher.amount).toBe(due(p) - 3000);
+    const store = { method: 'store_coupon', code: coupon.code, amount: coupon.amount };
+    // 原来的算法（通用的照旧抵到底）：收款多了 30
+    expect(code(await checkout([vid], p.totalAmount, [store, ...held(p)]))).toBe('NOT_SETTLED');
+    const r = await checkout([vid], p.totalAmount, [store, { ...held(p)[0], amount: voucher.amount }]);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const [g] = await ctx.sql<{ amount: number }[]>`SELECT g.amount FROM group_buy_coupons g JOIN visit_group_buys h ON h.group_buy_coupon_id = g.id WHERE h.visit_id = ${vid}`;
+    expect(Number(g!.amount)).toBe(due(p) - 3000);
+  });
+
+  it('验过的券面值比抵的项目多（Codex #169）：结账只记抵掉的，平台对账按面值比，不报金额不一致', async () => {
+    const v = await enter();
+    const lineId = await post(v.id);
+    const code12 = 'MT20261204Q1';
+    const prep = await api(ctx.app, ctx.clerk, 'POST', '/api/platform/verify/prepare', { platform: 'meituan', code: code12 });
+    expect(prep.status, JSON.stringify(prep.body)).toBe(200);
+    const ver = await api(ctx.app, ctx.clerk, 'POST', '/api/platform/verify', { clientKey: randomUUID(), platform: 'meituan', code: code12, expectedFaceCents: prep.body.faceCents });
+    expect(ver.status, JSON.stringify(ver.body)).toBe(201);
+    expect(prep.body.faceCents).toBe(9900);
+    expect((await hold(v.id, { code: code12, faceCents: 9900, lineIds: [lineId], verificationId: ver.body.id })).status).toBe(200);
+    const p = await preview([v.id]);
+    expect(p.groupBuys![0]!.amount).toBe(8800);
+    const done = await checkout([v.id], p.totalAmount, [...held(p), { method: 'cash', amount: due(p) - 8800 }]);
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    const today = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body.today as string;
+    const run = await api(ctx.app, ctx.owner, 'POST', '/api/platform/recon/run', { platform: 'meituan', date: today });
+    expect(run.status, JSON.stringify(run.body)).toBe(200);
+    const issues = (await api(ctx.app, ctx.owner, 'GET', `/api/platform/recon?from=${today}&to=${today}`)).body.issues as { kind: string; code: string }[];
+    expect(issues.filter((i) => i.code === code12)).toEqual([]);
   });
 });
 

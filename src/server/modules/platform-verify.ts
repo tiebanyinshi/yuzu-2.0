@@ -439,9 +439,12 @@ export async function reconcileDay(deps: Deps, platform: VoucherPlatform, date: 
   }
   // 系统一侧：经过「验券」的那张按验券那天算（平台的核销明细就记在那天），没验过的按结账 / 补录那天；
   // 营收照旧按结账日（Codex 审查 92fc629 后补：原来今天验、明天结账的券，两天各对出一处假差异，怎么重跑都消不掉）
+  // 和平台比的是面值（8.3.34，Codex #169）：收款前登记的团购券结账时只记抵掉的（面值比抵的项目多、多的不找零），
+  // 平台的核销明细记的是整张的面值；验过的按验券的面值，没验过的按登记的面值，都没有的（手输的）按记的金额（以前就要和面值一样）
   const system = await deps.sql<{ code: string; cents: number; ref: string; dealName: string }[]>`
-    SELECT g.code, g.amount AS cents, c.checkout_no AS ref, g.deal_name
+    SELECT g.code, coalesce(v.face_cents, h.face_cents, g.amount) AS cents, c.checkout_no AS ref, g.deal_name
     FROM group_buy_coupons g JOIN checkouts c ON c.id = g.checkout_id LEFT JOIN platform_verifications v ON v.id = g.verification_id
+    LEFT JOIN visit_group_buys h ON h.group_buy_coupon_id = g.id
     WHERE g.platform = ${platform} AND coalesce(v.business_date, g.business_date) = ${date} AND g.status = 'active'
     UNION ALL
     SELECT r.code, r.face_value AS cents, r.redemption_no AS ref, r.deal_name
