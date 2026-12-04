@@ -226,7 +226,7 @@
 | 分页           | `docs/CONVENTIONS.md`：新接口一律游标（`before` + `limit`，上限 200，返回 `nextCursor`），旧的不动。                                                                                                                                         |
 | 打码           | `src/shared/mask.ts`：手机号的两种写法、银行账号。原来的 4 份手机号打码、3 份账号打码都指到这里。付款单账号四位以内的原来原样显示，现在也打码。                                                                                              |
 | 登录与短信限流 | 核对后**不用另加**。主线的登录是账号 + 密码，已按「账号 + 来源」「来源」两层限；主线没有发验证码的接口，短信只有营销通知，在发券的事务里写待发箱，不由外人触发。手机号验证码登录在小程序线。                                                 |
-| CSP            | 主程序的页面加 `Content-Security-Policy-Report-Only`，浏览器报到 `POST /api/csp-report`，只记日志。看一周日志里没有正常功能被拦，再改成生效。                                                                                                |
+| CSP            | 主程序的页面加 `Content-Security-Policy-Report-Only`，浏览器报到 `POST /api/csp-report`，只记日志。看一周日志里没有正常功能被拦，再改成生效。8.3.43 起 `connect-src` 放行本机设备桥（默认端口）。                                            |
 | 健康检查分两种 | 镜像的 `HEALTHCHECK` 改看 `/api/ping`（不查库）。看门狗：`/api/health` 不通、`/api/ping` 通的，告警「查不了数据库」、不重启应用；两个都不通才重启。                                                                                          |
 | 内存上限       | `compose.yaml` 数据库、应用各 `mem_limit` 默认 2g，`.env` 里 `DB_MEM_LIMIT` / `APP_MEM_LIMIT` 可调。                                                                                                                                         |
 | 测试库锁表     | CI 已经是 512；开发用的 `compose.dev.yaml` 加 `max_locks_per_transaction=256`。                                                                                                                                                              |
