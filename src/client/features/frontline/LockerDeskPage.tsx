@@ -35,7 +35,6 @@ import { lockerPending } from '../frontdesk/lockerPending';
 import { fk, useBoard } from '../frontdesk/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import { FrontdeskTabs } from './FrontdeskTabs';
 import { LockerAskPanel, useReasonAsk } from './lockerDeskAsk';
 import { useLockerHardware, type ControllerView } from './lockerDeskHardware';
@@ -717,7 +716,6 @@ function LockerDesk() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <FrontlineLinks current="locker" />
         <button
           type="button"
           onClick={() => no('通知（报修推给工程部、没打扫的柜子待办）：暂未开放', '报修以后先当面告诉工程部')}
@@ -727,7 +725,7 @@ function LockerDesk() {
           通知
         </button>
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：男宾 / 女宾、分区页签、按状态筛、柜子卡片 */}
         <section className="flex min-h-[360px] min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="locker-main">
           <div className="shrink-0 space-y-2 border-b border-line px-4 py-2.5">
@@ -913,7 +911,7 @@ function LockerDesk() {
         </section>
 
         {/* 右：刚刚、选中这个柜、发卡器、打扫、这一页的规矩 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[400px] lg:shrink-0" data-testid="locker-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0" data-testid="locker-side">
           <RecentBox
             list={recent}
             onGo={() => {

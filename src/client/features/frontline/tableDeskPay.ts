@@ -22,22 +22,22 @@ type Paid = { payments: Record<string, unknown>[]; how: string };
 const isParked = (c: FlowCtx, sid: number) => c.parked.some((p) => p.id === sid);
 const noCheckout = (c: FlowCtx, t: Tile) => c.say(`${c.postName}没有结账收款权限`, '要收银员或值班经理来结（结账收款权限）', t.id, 'error');
 
-/** 现金、星POS、会员储值三样（数字键选） */
+/** 现金、POS机、会员储值三样（数字键选） */
 const payOptions = (amount: number, members: readonly CheckoutMember[]) => [
   { label: '人民币现金', sub: `收 ${formatYuan(amount)}，多的找零`, value: 'cash' },
-  { label: '星POS', sub: `在 POS 机上刷 ${formatYuan(amount)}，回来输交易参考号`, value: 'pos' },
+  { label: 'POS机', sub: `在 POS 机上刷 ${formatYuan(amount)}，回来输交易参考号`, value: 'pos' },
   ...members.map((m) => ({ label: `会员储值（${m.name}）`, sub: `扣 ${formatYuan(amount)} · 余额 ${formatYuan(m.principalBalance + m.bonusBalance)}`, value: `wallet:${m.id}` })),
 ];
 
-/** 收这一笔：人民币现金、星POS（问参考号）、会员储值（照柚子按扣款规则分本金、赠送金，看当天的储值额度）；不收了为 null */
+/** 收这一笔：人民币现金、POS机（问参考号）、会员储值（照柚子按扣款规则分本金、赠送金，看当天的储值额度）；不收了为 null */
 async function payBy(c: FlowCtx, pick: string, amount: number, members: readonly CheckoutMember[], t: Tile): Promise<Paid | null> {
   if (pick === 'cash') return { payments: [{ method: 'cash', amount, ref: '' }], how: '人民币现金' };
   if (pick === 'pos') {
-    const ref = await askUntil(c, { title: `星POS · ${formatYuan(amount)}`, prompt: '在星POS 机上刷好以后，照小票输交易参考号（6–20 位）', placeholder: '交易参考号' }, (v) =>
+    const ref = await askUntil(c, { title: `POS机 · ${formatYuan(amount)}`, prompt: '在 POS 机上刷好以后，照小票输交易参考号（6–20 位）', placeholder: '交易参考号' }, (v) =>
       POS_REF_RE.test(v.trim()) ? null : '交易参考号要 6–20 位，照 POS 小票上的输',
     );
     if (ref === null) return null;
-    return { payments: [{ method: 'bank_card', amount, ref: `星POS ${ref.trim()}` }], how: `星POS（参考号 ${ref.trim()}）` };
+    return { payments: [{ method: 'bank_card', amount, ref: `POS机 ${ref.trim()}` }], how: `POS机（参考号 ${ref.trim()}）` };
   }
   const m = members.find((x) => `wallet:${x.id}` === pick);
   if (!m) return null;

@@ -17,6 +17,7 @@ import { riskOf, rowLabel, type CountCardPick, type Mate, type StagedCoupon, typ
 import { GroupMark } from '../frontdesk/parts';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useBoard, useCheckoutPreview } from '../frontdesk/queries';
+import { ticketDiscountTag } from '@shared/ticket-discount';
 
 /** 左：团队手牌 · 本次结账（同组在店的手牌，勾上的这次结）；没打开手牌时列在店的、对上的或有风险的手牌 */
 export function CashierDeskTeam({
@@ -75,7 +76,7 @@ export function CashierDeskTeam({
   now: number;
 }) {
   return (
-    <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[280px]" data-testid="team-tags">
+    <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(190px,22cqw,280px)]" data-testid="team-tags">
       <div className="flex items-baseline justify-between gap-2 border-b border-line px-4 py-3">
         <h2 className="text-[14px] font-bold">{v && open ? '团队手牌 · 本次结账' : remaining.length ? '同组还没结' : q ? '对上的手牌' : riskOnly ? '风险手牌' : '在店手牌'}</h2>
         {remaining.length > 0 && !(v && open) && (
@@ -200,7 +201,8 @@ export function CashierDeskTeam({
                   type="button"
                   onClick={() => openTag(t)}
                   className={cn(
-                    'flex w-full items-center gap-2 rounded-[10px] border px-3 py-2 text-left',
+                    // 窄屏（左栏缩到 190 宽）放不下一行时，联组标记与金额换到第二行靠右，金额不被截掉
+                    'flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-[10px] border px-3 py-2 text-left',
                     q && t.code === primary?.code ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2 hover:border-line-strong',
                   )}
                   data-testid={`queue-${t.code}`}
@@ -227,8 +229,10 @@ export function CashierDeskTeam({
                       </span>
                     )}
                   </span>
-                  {t.visit!.groupNo && <GroupMark groupNo={t.visit!.groupNo} count={t.visit!.groupOpenCount} />}
-                  <Money cents={t.visit!.amountCents} className="shrink-0 text-[13px] font-semibold" />
+                  <span className="ml-auto flex shrink-0 items-center gap-2">
+                    {t.visit!.groupNo && <GroupMark groupNo={t.visit!.groupNo} count={t.visit!.groupOpenCount} />}
+                    <Money cents={t.visit!.amountCents} className="shrink-0 text-[13px] font-semibold" />
+                  </span>
                 </button>
               </li>
             ))}
@@ -307,7 +311,7 @@ export function CashierDeskReceipt({
   depositSurplus: number;
 }) {
   return (
-    <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line-strong bg-paper-2 lg:w-[380px]" data-testid="receipt">
+    <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line-strong bg-paper-2 lg:w-[clamp(260px,30cqw,380px)]" data-testid="receipt">
       <div className="border-b border-dashed border-line-strong px-5 py-3 text-center">
         <div className="text-[15px] font-bold">{session.storeName}</div>
         <div className="num mt-0.5 text-[12px] text-ink-3">
@@ -341,8 +345,22 @@ export function CashierDeskReceipt({
                   <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2">
                     <span>
                       门票 · {x.ticket.name}（{x.ticket.tierLabel}）
+                      {x.ticket.discount && x.ticket.discount.discount > 0 && (
+                        <span className="ml-1 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid="receipt-ticket-discount">
+                          {ticketDiscountTag(x.ticket.discount)}
+                        </span>
+                      )}
                     </span>
-                    <Money cents={x.ticket.amount} />
+                    {x.ticket.discount && x.ticket.discount.discount > 0 ? (
+                      <span className="flex shrink-0 items-baseline gap-1.5">
+                        <s className="num text-[12px] text-ink-4">
+                          <Money cents={x.ticket.amount} />
+                        </s>
+                        <Money cents={x.ticket.discount.finalAmount} />
+                      </span>
+                    ) : (
+                      <Money cents={x.ticket.amount} />
+                    )}
                   </div>
                 )}
                 {x.roomFees.map((f) => (
@@ -354,11 +372,26 @@ export function CashierDeskReceipt({
                   </div>
                 ))}
                 {x.lines.map((l) => (
-                  <div key={l.id} className="mt-1 flex items-baseline justify-between gap-2 text-ink-2">
+                  <div key={l.id} className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid={`receipt-line-${l.id}`}>
                     <span className="min-w-0 truncate">
                       {l.name} <span className="num text-ink-3">×{l.quantity}</span>
+                      {/* 2026-12-04 收银需求 15：赠送、打折标在这一行上，客人看得出折扣对的是哪一项 */}
+                      {l.discount > 0 && (
+                        <span className="ml-1 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid="receipt-line-discount">
+                          {l.discount >= l.amount ? '赠送' : '优惠'}
+                        </span>
+                      )}
                     </span>
-                    <Money cents={l.amount} />
+                    {l.discount > 0 ? (
+                      <span className="flex shrink-0 items-baseline gap-1.5">
+                        <s className="num text-[12px] text-ink-4">
+                          <Money cents={l.amount} />
+                        </s>
+                        <Money cents={l.amount - l.discount} />
+                      </span>
+                    ) : (
+                      <Money cents={l.amount} />
+                    )}
                   </div>
                 ))}
               </div>

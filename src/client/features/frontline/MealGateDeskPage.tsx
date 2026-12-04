@@ -40,7 +40,6 @@ import { PENDING_STORE_FAILED, PendingPanel, useFrontdeskOp, useFrontdeskPending
 import { ReaderStatusLine } from '../frontdesk/TagCardInput';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import {
   closedText,
   chargeText,
@@ -633,9 +632,8 @@ export function MealGateDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <FrontlineLinks current="mealgate" />
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：此刻的餐段、这一餐的统计、今天登记的列表 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="mealgate-main">
           <div className="shrink-0 border-b border-line px-4 py-2.5" data-testid="mealgate-period">
@@ -701,7 +699,7 @@ export function MealGateDeskPage() {
         </section>
 
         {/* 右：刚刚、这一组、选中的这一行、这一页的规矩 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[400px] lg:shrink-0" data-testid="mealgate-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0" data-testid="mealgate-side">
           <RecentBox recent={recent} onGo={() => goTo(recent?.go ?? null)} />
           <GroupBox group={group} waitingCode={waitingCode} />
           {sel && <DetailBox e={sel} acts={acts} voided={voidedLine} />}

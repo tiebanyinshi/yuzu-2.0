@@ -34,6 +34,7 @@ import { composing, openDialog } from '../../lib/keymap';
 import type { PayTxView, VerificationView } from '@shared/integrations';
 import { ScanPayButton } from '../pay/ScanPay';
 import { VerifyButton } from '../pay/VoucherVerify';
+import { AccountDialog } from '../receivables/AccountDialog';
 
 // 结账收款（手牌结账与餐饮桌台结账共用）：可组合多种方式，收款合计等于应收才能结清。
 // R1.2（店主 2026-10-29 签认）：「优惠 / 免单」由值班经理及以上当场授权（这几张手牌或这几桌、这个金额），
@@ -595,6 +596,9 @@ export function PayRowEditor({
   const rate = cashRules.hkdRatePpm;
   const change = row.method === 'cash' ? cashChange(row, cents, rate) : null;
   const account = arAccounts.find((a) => a.id === row.accountId) ?? null;
+  // 2026-12-04 收银需求 06：挂账要选协议单位，没有的时候就地新建（有「应收与挂账」管理权限的），没权限的写明找谁建
+  const canNewAccount = useCan()('ar.manage');
+  const [newAccount, setNewAccount] = useState(false);
   return (
     <li className={cn('rounded-lg border bg-card p-3', problem ? 'border-clay/40' : 'border-line')} data-testid={`pay-row-${row.method}`}>
       <div className="flex flex-wrap items-center gap-2">
@@ -753,6 +757,23 @@ export function PayRowEditor({
               </option>
             ))}
           </Select>
+          {canNewAccount && (
+            <Button variant="secondary" size="sm" icon={<Plus className="size-3.5" />} onClick={() => setNewAccount(true)} disabled={locked} data-testid="on-account-new">
+              新建协议单位
+            </Button>
+          )}
+          {!arAccounts.length && !canNewAccount && (
+            <span className="text-[12px] font-semibold text-clay" data-testid="on-account-none">
+              还没有协议单位：请财务在 ERP「应收与挂账 → 协议单位」新增后再挂
+            </span>
+          )}
+          <AccountDialog
+            editing={newAccount ? 'new' : null}
+            onClose={() => setNewAccount(false)}
+            onSaved={(a) => {
+              if (a) onChange({ accountId: a.id });
+            }}
+          />
           <Input
             fullWidth={false}
             value={row.signer}

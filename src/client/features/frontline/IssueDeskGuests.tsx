@@ -52,7 +52,7 @@ export function IssueDeskGroups({
 }) {
   const rules = useGuestRules();
   return (
-    <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[440px]" data-testid="issue-groups">
+    <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(300px,35cqw,440px)]" data-testid="issue-groups">
       <div className="flex shrink-0 flex-wrap items-baseline gap-x-3 border-b border-line px-4 py-3">
         <h2 className="text-[14px] font-bold">在店已登记</h2>
         {todoCount > 0 && (

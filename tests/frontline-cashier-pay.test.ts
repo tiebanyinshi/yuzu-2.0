@@ -73,9 +73,9 @@ describe('收款时的 ⌥ 键（payAltKey）', () => {
   it('等扫码、等 POS、正在结账、结果待确认、就地问一句时不换方式', () => {
     const methods = payMethodsOf('on');
     const scanStep: PayStep = { kind: 'scan', label: '扫码支付', amount: 100 };
-    const posStep: PayStep = { kind: 'pos', label: '星POS', amount: 100 };
+    const posStep: PayStep = { kind: 'pos', label: 'POS机', amount: 100 };
     expect(payAltKey('2', { ...base, methods, payStep: scanStep })).toMatchObject({ text: '正在等扫码，没有换方式' });
-    expect(payAltKey('2', { ...base, methods, payStep: posStep })).toMatchObject({ text: '正在等 星POS 收款，没有换方式' });
+    expect(payAltKey('2', { ...base, methods, payStep: posStep })).toMatchObject({ text: '正在等 POS机 收款，没有换方式' });
     expect(payAltKey('2', { ...base, methods, busy: true })).toMatchObject({ text: '正在结账，稍等' });
     expect(payAltKey('2', { ...base, methods, locked: true })).toMatchObject({ text: '这一笔结账结果待确认' });
     expect(payAltKey('2', { ...base, methods, asking: '整单减免' })).toMatchObject({ text: '正在「整单减免」' });
