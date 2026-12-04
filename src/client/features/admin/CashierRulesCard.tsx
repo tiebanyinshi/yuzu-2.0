@@ -1,6 +1,7 @@
 // 收银台规则（8.2.1，docs/V8221_CASHIER.md）：单项打折每一档的下限、手牌押金先填好的金额。存在前台规则里（frontdesk_rules），
 // 只改这几项（服务端在规则锁里合并）。8.3.28（I05）：一笔押金 / 预付当前消费最多多少，默认 ¥100,000（不能超过它）。
 // 8.3.31（D2）：解开结账锁单、门票一键降档要不要经理当场授权，默认都不要。
+// 8.3.35（I20）：结账单开票码的对外地址（客人手机能打开的柚子地址），空着不打开票码。
 //下限的具体数值待店主定（docs/PENDING_DECISIONS.md 8.2.1-1），默认九折 / 七折 / 五折 / 能免单。
 import { useEffect, useState } from 'react';
 import type { FrontdeskRules } from '@shared/frontdesk';
@@ -8,6 +9,7 @@ import { DEFAULT_LINE_DISCOUNT_FLOORS, floorLabel, LINE_DISCOUNT_TIER_LABELS, LI
 import { centsToInput, parseYuan } from '@shared/money';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
 import { parseRate, rateText } from '@shared/cashier-v8230';
+import { INVOICE_QR_BASE_URL } from '@shared/sales-invoices';
 import { api, errorMessage } from '../../lib/api';
 import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle } from '../../components/ui';
 
@@ -22,6 +24,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
   // 8.3.31 D2：解锁结账锁单、门票一键降档要不要经理授权
   const [unlockAuth, setUnlockAuth] = useState(false);
   const [downgradeAuth, setDowngradeAuth] = useState(false);
+  const [qrBase, setQrBase] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -35,6 +38,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
     setBlind(rules.shiftBlind ?? false);
     setUnlockAuth(rules.billUnlockRequireAuth ?? false);
     setDowngradeAuth(rules.ticketDowngradeRequireAuth ?? false);
+    setQrBase(rules.invoiceQrBaseUrl ?? '');
   }, [rules]);
 
   const parsed = Object.fromEntries(LINE_DISCOUNT_TIERS.map((t) => [t, Number(floors[t])])) as LineDiscountFloors;
@@ -54,7 +58,9 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
             ? '港元汇率填 0.5–1.5 之间的数，例如 0.92；不收港元就空着'
             : bigChangeCents === null || bigChangeCents <= 0
               ? '大额找零的门槛要大于 0'
-              : null;
+              : qrBase.trim() !== '' && !INVOICE_QR_BASE_URL.test(qrBase.trim())
+                ? '开票码的对外地址要以 http:// 或 https:// 开头，不带问号、井号'
+                : null;
 
   const save = async () => {
     setBusy(true);
@@ -69,6 +75,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         shiftBlind: blind,
         billUnlockRequireAuth: unlockAuth,
         ticketDowngradeRequireAuth: downgradeAuth,
+        invoiceQrBaseUrl: qrBase.trim(),
       });
       onSaved();
     } catch (e) {
@@ -129,6 +136,13 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
             <span className="font-semibold">门票一键降档每次都要经理授权</span>：关着时降一档写原因就行（记进敏感操作），累计降超过一档才要授权；打开以后每降一档都要
           </span>
         </label>
+        <Field
+          label="结账单开票码的对外地址"
+          hint="客人手机能打开的柚子地址，例如 https://yuzu.example.com；填了以后结清的结账单（能开票的金额大于 0）在签字栏下面打一个开票码，客人扫码填抬头申请开票。空着不打"
+          className="sm:col-span-2"
+        >
+          <Input value={qrBase} onChange={(e) => setQrBase(e.target.value)} placeholder="空着 = 不打开票码" aria-label="开票码的对外地址" data-testid="rules-invoice-qr-base" />
+        </Field>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Button variant="primary" disabled={!rules || !!problem} loading={busy} onClick={save} data-testid="cashier-rules-save">

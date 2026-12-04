@@ -118,6 +118,14 @@ class Slip {
     this.p.rule(this.cols, double ? '=' : '-');
     return this;
   }
+  /** 居中的二维码，上下各一行说明（8.3.35 I20 开票码）；58mm 纸模块小一号 */
+  qr(data: string, above: string, below?: string) {
+    this.p.newline().align(1).bold(true).line(above).bold(false);
+    this.p.qr(data, { size: this.meta.paperWidth === 58 ? 5 : 6, ecc: 'M' }).newline();
+    if (below) for (const l of wrapByWidth(below, this.cols)) this.p.line(l);
+    this.p.align(0);
+    return this;
+  }
   sign(label: string, name?: string | null) {
     this.p
       .line(`${label}：${name ?? ''}`)
@@ -234,6 +242,8 @@ export function buildCheckoutSlip(d: CheckoutPrint, meta: SlipMeta): Buffer {
   if (d.note) s.text(`备注：${d.note}`);
   if (d.status === 'completed' && d.remainingMates.length > 0) s.text(`同行仍在店：${d.remainingMates.join('、')}（另行结账）`);
   s.rule().sign('客人签字');
+  // 开票码（8.3.35 I20）：已结清、能开票的金额大于 0、后台填了对外地址才有；预打单不走这里
+  if (d.invoiceQr) s.qr(d.invoiceQr.url, '扫码开具电子发票', `可开票 ${yuan(d.invoiceQr.invoiceableCents)}（现金、微信、支付宝、银行卡的实收；储值在充值时开）`);
   return s.footer().bytes();
 }
 
