@@ -3,9 +3,10 @@
 //     手动调过的不动；没有设置过的按代码默认值（48 小时、15 分钟、收款前必须先开班）；
 //   · 反结账退款的交班口径只用于升级之后开的班次：升级时已有的班次（含仍未交班的）里做的反结账仍只列提醒、不扣现金，
 //     原单也不计入收款时的班次；之后开的班次里做的反结账扣减现金，原单仍算在收款时的班次。几个班次合起来对得上。
+// 8.3.40（测试会话提议合并重复的建库准备）：旧库用 helpers 的 schemaBefore；「没有设置过的按代码默认值」不再单独升一次，
+//   并进反结账口径那一次升级（那次升级前没写过这几项设置）核对，升级次数 4 → 3。
 
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { businessDateOf } from '../src/shared/business-date';
@@ -16,23 +17,14 @@ import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { loadFrontdeskRules } from '../src/server/modules/frontdesk/common';
 import { loadSettings } from '../src/server/modules/settings';
-import { api, login, PASSWORD, TEST_DB, migrationsFrom, skipPositionPrompt } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { api, login, PASSWORD, TEST_DB, migrationsFrom, schemaBefore, skipPositionPrompt } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const H = 3_600_000;
 let sql: Sql;
 let app: FastifyInstance | undefined;
 
 /** 新建一个迁移到 016 的库 */
-async function schemaAt016() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '017').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
-}
+const schemaAt016 = () => schemaBefore(sql, '017_r1_funds.sql');
 
 /** 迁移到 016 的库写入升级前的设置，再升级 */
 async function upgradeWith(settings: Record<string, unknown>) {
@@ -71,18 +63,10 @@ describe('迁移 017 的默认值', () => {
     expect((await loadFrontdeskRules(sql)).overtimeGraceMinutes).toBe(5);
   });
 
-  it('没有设置过的按代码默认值：48 小时、15 分钟、收款前必须先开班', async () => {
-    await upgradeWith({});
-    // 迁移只写过前台规则的更正时限（004、008），没有撤销时限、宽限与先开班的记录
-    const rows = await sql<{ key: string; value: Record<string, unknown> }[]>`
-      SELECT key, value FROM settings WHERE key IN ('reversal_window_hours', 'require_open_shift', 'frontdesk_rules')`;
-    expect(rows).toEqual([{ key: 'frontdesk_rules', value: { selfVoidMinutes: 15 } }]);
-    expect(await loadSettings(sql)).toMatchObject({ reversalWindowHours: 48, requireOpenShift: true });
-    expect((await loadFrontdeskRules(sql)).overtimeGraceMinutes).toBe(15);
-  });
+  // 「没有设置过的按代码默认值」并进下面反结账口径那一次升级核对（8.3.40）
 });
 
-describe('迁移 017 · 反结账退款的交班口径只用于升级之后开的班次', () => {
+describe('迁移 017 · 反结账退款的交班口径只用于升级之后开的班次；没有设置过的按代码默认值', () => {
   it('升级前的反结账、升级时已有班次里的反结账按原口径；之后开的班次里的反结账扣减现金，原单仍算收款时的班次', async () => {
     await schemaAt016();
     const config = loadConfig({ databaseUrl: TEST_DB, env: 'test', logLevel: 'silent' });
@@ -116,6 +100,14 @@ describe('迁移 017 · 反结账退款的交班口径只用于升级之后开�
     await sql`INSERT INTO checkout_payments (checkout_id, method, amount) VALUES (${c1!.id}, 'cash', 55700)`;
 
     expect(await migrate(sql)).toEqual(migrationsFrom('017_r1_funds.sql'));
+
+    // 这次升级前没写过撤销时限、宽限与先开班：按代码默认值 48 小时、15 分钟、收款前必须先开班
+    // （迁移只写过前台规则的更正时限（004、008），没有撤销时限、宽限与先开班的记录）
+    const rows = await sql<{ key: string; value: Record<string, unknown> }[]>`
+      SELECT key, value FROM settings WHERE key IN ('reversal_window_hours', 'require_open_shift', 'frontdesk_rules')`;
+    expect(rows).toEqual([{ key: 'frontdesk_rules', value: { selfVoidMinutes: 15 } }]);
+    expect(await loadSettings(sql)).toMatchObject({ reversalWindowHours: 48, requireOpenShift: true });
+    expect((await loadFrontdeskRules(sql)).overtimeGraceMinutes).toBe(15);
 
     await skipPositionPrompt(sql);
     const legacy = await sql<{ shiftNo: string; legacyRefund: boolean }[]>`SELECT shift_no, legacy_refund FROM shifts ORDER BY id`;

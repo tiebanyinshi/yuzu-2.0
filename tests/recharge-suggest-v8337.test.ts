@@ -40,6 +40,14 @@ describe('最低充值推荐（纯函数，与服务端的额度同一个算法�
     expect(minRechargeFor(base({ rule: { pct: null, base: 'paid_plus_bonus' } }), yuan(100_000))).toBe(yuan(6_000));
   });
 
+  it('一分边界（测试会话 8.3.37 验收的走查，8.3.40 补）：5% 只算实收，付 499 至少充 9,980；少充 1 分正好差 1 分', () => {
+    const c = base({ dueCents: yuan(499), rule: { pct: 5, base: 'paid_only' } });
+    const min = minRechargeFor(c, yuan(100_000))!;
+    expect(min).toBe(yuan(9_980));
+    expect(tryRecharge(c, min).shortfall).toBe(0);
+    expect(tryRecharge(c, min - 1).shortfall).toBe(1);
+  });
+
   it('不低于首充 / 续充最低；已经够付的为 0；充到上限也不够的为 null', () => {
     // 付 100：充 5,000（首充最低）就够
     expect(minRechargeFor(base({ dueCents: yuan(100) }), yuan(100_000))).toBe(yuan(5_000));
@@ -69,6 +77,14 @@ describe('最低充值推荐（纯函数，与服务端的额度同一个算法�
     expect(recommendPlan(base(), plans)?.id).toBe(4);
     expect(recommendPlan(base({ dueCents: yuan(100) }), plans)?.id).toBe(2);
     expect(recommendPlan(base({ dueCents: yuan(50_000) }), plans)).toBeNull();
+    // 套餐不按价钱排（后台排序随店主调）：乱序也挑够付的最便宜那个（测试会话 8.3.37 验收：12,000、9,900、10,000 选中 10,000）
+    const shuffled = [
+      { id: 12, name: '一万二', payAmount: yuan(12_000) },
+      { id: 99, name: '九千九', payAmount: yuan(9_900) },
+      { id: 10, name: '一万', payAmount: yuan(10_000) },
+    ];
+    expect(recommendPlan(base({ dueCents: yuan(499), rule: { pct: 5, base: 'paid_only' } }), shuffled)?.id).toBe(10);
+    expect(recommendPlan(base({ dueCents: yuan(499), rule: { pct: 5, base: 'paid_only' } }), [...shuffled].reverse())?.id).toBe(10);
   });
 });
 
