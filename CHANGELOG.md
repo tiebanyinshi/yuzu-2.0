@@ -1,5 +1,12 @@
 # 变更记录
 
+## v8.3.54 · 附件存到库外 S3（QM14）：备份对象清单、增量拷贝、恢复核对与异地副本增量上传
+
+- **备份对象清单与增量拷贝（`docs/BLOB_OFFLOAD.md` 第 4.7、6 节）**：`createBackup` 在试恢复临时库（补跑迁移前）生成 `blob-manifest-v1` 对象清单（改掉原设计的活库 `pg_dump --snapshot` 长事务，避免撞上 2 分钟空闲事务超时），并在导出到对象拷完期间持有会话级共享咨询锁 `blob_gc`。库外对象按内容寻址增量拷入 `<BACKUP_PATH>/blobs/<key>`（已在且长度与 SHA-256 相符跳过，新拷经临时文件、fsync、改名、读回核对）；备份旁写 `<备份文件名>.blobs.json`，`.json` 说明追加清单摘要与计数，活库按保留期登记 `blob_manifests` 并回写 `blob_objects.backed_up_at`。对象缺失、损坏或专用卷未挂时保留备份文件但标 `verified: false` 并列出缺失项。无库外对象时清单为空、不建 `blobs/`、不要求配置专用卷，现网默认行为不变。
+- **清理策略与指纹算法兼容**：`pruneBackups` 删旧备份时一并删除 `.blobs.json`，且仅在所有保留清单均不再引用、没有活跃 `.partial`、保留清单全部完好时清理备份目标 `blobs/` 中的孤立对象。数据指纹默认升级为 `rows-md5-sorted-v2`（排除 `blob_manifests` 与 `blob_objects` 运维状态/时间列），同时保留 `rows-md5-sorted-v1` 分支继续核对旧备份。
+- **核验、恢复与异地副本**：`compose.yaml` 的 `app` 与 `backup` 服务透传 `YUZU_BLOB_DIR`（默认空不挂卷）。新增 `cli.js verify-blobs` 与 `restore-blobs`；`verify-backup.sh` 同步核对清单、备份目录 `blobs/` 及临时库重算摘要；`restore.sh` 与 `rollback.sh` 恢复前先核对清单（缺对象列出并拒绝动库，正式环境当面确认不可绕过），恢复数据库后把缺失对象原子拷进 `YUZU_BLOB_DIR` 并核对指纹与清单 `digest` 后才启动应用；无 `.blobs.json` 的旧备份照旧兼容。`offsite-copy.sh`（方案 a）支持按 `key` 增量加密上传 `blobs/<key>.age` 与 `.blobs.json.age`（无库外对象时不传任何对象）。
+- 不加迁移。`docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md` 同步更新。
+
 ## v8.3.52 · 附件存到库外 S2（QM14）：培训内容写库外、回填、搬回库里，开关照旧默认关
 
 - **开关 `write` 开放（`docs/BLOB_OFFLOAD.md` 第 4.6 节）**：开着时新传的培训文件在登记以前（事务外）写进专用卷并读回核对，库里只登记（`blob_objects`、内容行标 `external`），不再放 4 MB 的块；同样的内容只存一份（库里、库外都算）。换成 `write` 先核对专用卷能用。开关照旧默认 `off`，不开时行为与 8.3.51 一样；测试服什么时候开由店主定，开之前专用卷先准备好（第 4.5 节）。

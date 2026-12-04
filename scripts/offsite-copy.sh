@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # 备份的异地副本（R1.4）：把外置盘上新的备份用 age 公钥加密，经 Tailscale 用 SFTP 传到云服务器 A，服务器上只有密文。
 # 在宿主机上每 15 分钟运行一次（Mac mini 用 launchd，Linux 用 cron），见 Mac mini 部署手册第 9.8 节：
-#   · 只传最近 OFFSITE_KEEP_DAYS 天（默认 7）里还没传过的 yuzu-*.dump（连同旁边的 .json），新的先传；
-#   · 先传成 .part 再改名，服务器上看到的 .age 都是传完整的；传成功的在 .offsite/sent/ 记一笔，失败的下次重试；
+#   · 只传最近 OFFSITE_KEEP_DAYS 天（默认 7）里还没传过的 yuzu-*.dump（连同旁边的 .json、.blobs.json 与其引用的 blobs/ 增量对象），新的先传；
+#   · 库外对象按 key 只传新的（同样 age 加密存到对端 blobs/<key>.age，传完对象再传清单与 .dump）；无库外对象时不传任何 blobs/；
+#   · 先传成 .part 再改名，服务器上看到的 .age 都是传完整的；传成功的在 .offsite/sent/ 与 .offsite/sent-blobs/ 记一笔，失败的下次重试；
 #   · 服务器上已经有的（本机记录丢了，例如重新检出）不再重传；
 #   · 这把钥匙在服务器上只能往备份目录里写、不能删，过期清理由服务器自己的定时任务做。
 # .env：OFFSITE_TARGET（如 yuzubackup@yuzu-test，走 Tailscale）、AGE_RECIPIENT（age 公钥，与 OSS 上传共用）；
@@ -15,7 +16,7 @@ source scripts/lib/common.sh
 export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
 
 state=.offsite
-mkdir -p "$state/sent"
+mkdir -p "$state/sent" "$state/sent-blobs"
 log() {
   printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$state/offsite.log"
   [[ -t 1 ]] && printf '%s\n' "$*"
@@ -99,6 +100,7 @@ mark_sent() {
 }
 
 sent=0
+blobs_sent=0
 failed=0
 # 备份文件名以备份时刻开头（yuzu-日期-时刻-类别.dump），按名字倒着传，新的在前
 shopt -s nullglob
@@ -113,18 +115,111 @@ for ((i = ${#dumps[@]} - 1; i >= 0; i--)); do
     mark_sent "$base" "$mt"
     continue
   fi
+  if [[ -f "${dump}.json" && -n "$(json_str blobsManifest "${dump}.json")" && ! -f "${dump}.blobs.json" ]]; then
+    log "✗ 缺少对象清单（暂不传 ${base}）：${base}.blobs.json"
+    failed=$((failed + 1))
+    continue
+  fi
+  blob_ok=true
+  if [[ -f "${dump}.blobs.json" ]]; then
+    manifest_algo=$(json_str algorithm "${dump}.blobs.json")
+    manifest_digest=$(json_hex digest "${dump}.blobs.json")
+    if [[ "$manifest_algo" != "blob-manifest-v1" || -z "$manifest_digest" ]]; then
+      log "✗ 对象清单格式损坏（暂不传 ${base}）：${base}.blobs.json"
+      failed=$((failed + 1))
+      continue
+    fi
+    expected_digest=""
+    expected_count=""
+    if [[ -f "${dump}.json" ]]; then
+      expected_digest=$(json_hex blobDigest "${dump}.json")
+      expected_count=$(grep -Eo '"blobCount":[[:space:]]*[0-9]+' "${dump}.json" 2>/dev/null | head -n 1 | grep -Eo '[0-9]+' || true)
+    fi
+    if [[ -n "$expected_digest" && "$expected_digest" != "$manifest_digest" ]]; then
+      log "✗ 对象清单摘要与 .json 说明不符（暂不传 ${base}）：${base}.blobs.json"
+      failed=$((failed + 1))
+      continue
+    fi
+    grep -Eo '"key":[[:space:]]*"[a-z-]{2,20}/[0-9a-f]{2}/[0-9a-f]{64}"' "${dump}.blobs.json" 2>/dev/null \
+      | sed 's/^"key":[[:space:]]*"\(.*\)"$/\1/' > "${tmp}/keys" || true
+    key_count=$(wc -l < "${tmp}/keys" | tr -d ' ')
+    domain_count=$(( $( (grep -Eo '"domain":[[:space:]]*"' "${dump}.blobs.json" 2>/dev/null || true) | wc -l | tr -d ' ' ) ))
+    if [[ "$key_count" -ne "$domain_count" ]] || [[ -n "$expected_count" && "$key_count" -ne "$expected_count" ]]; then
+      log "✗ 对象清单条目数不符（提取 ${key_count}，记录 ${expected_count:-$domain_count}，暂不传 ${base}）：${base}.blobs.json"
+      rm -f "${tmp}/keys"
+      failed=$((failed + 1))
+      continue
+    fi
+    while IFS= read -r bkey; do
+      [[ -n "$bkey" ]] || continue
+      flat=${bkey//\//__}
+      [[ -f "${state}/sent-blobs/${flat}" ]] && continue
+      if printf 'ls -1 "blobs/%s.age"\n' "$bkey" | sftp_batch > /dev/null 2>&1; then
+        date +%s > "${state}/sent-blobs/${flat}"
+        continue
+      fi
+      if [[ ! -f "${dir}/blobs/${bkey}" ]]; then
+        log "✗ 缺少库外对象（暂不传 ${base}）：blobs/${bkey}"
+        blob_ok=false
+        break
+      fi
+      expected_sha=${bkey##*/}
+      actual_sha=$(sha256_of "${dir}/blobs/${bkey}")
+      if [[ "$actual_sha" != "$expected_sha" ]]; then
+        log "✗ 库外对象内容摘要不符（暂不传 ${base}）：blobs/${bkey}"
+        blob_ok=false
+        break
+      fi
+      if ! age -r "$recipient" -o "${tmp}/blob.age" "${dir}/blobs/${bkey}"; then
+        log "✗ 加密库外对象失败：blobs/${bkey}"
+        blob_ok=false
+        break
+      fi
+      bdomain=${bkey%%/*}
+      brest=${bkey#*/}
+      bp2=${brest%%/*}
+      if {
+        printf -- '-mkdir "blobs"\n'
+        printf -- '-mkdir "blobs/%s"\n' "$bdomain"
+        printf -- '-mkdir "blobs/%s/%s"\n' "$bdomain" "$bp2"
+        printf 'put "%s" "blobs/%s.age.part"\n' "${tmp}/blob.age" "$bkey"
+        printf 'rename "blobs/%s.age.part" "blobs/%s.age"\n' "$bkey" "$bkey"
+      } | sftp_batch > /dev/null 2> "${tmp}/sftp.err"; then
+        date +%s > "${state}/sent-blobs/${flat}"
+        blobs_sent=$((blobs_sent + 1))
+      else
+        log "✗ 传库外对象 blobs/${bkey} 失败：$(last_error)"
+        blob_ok=false
+        break
+      fi
+      rm -f "${tmp}/blob.age"
+    done < "${tmp}/keys"
+    rm -f "${tmp}/blob.age" "${tmp}/keys"
+    if [[ "$blob_ok" != true ]]; then
+      failed=$((failed + 1))
+      continue
+    fi
+    if ! age -r "$recipient" -o "${tmp}/${base}.blobs.json.age" "${dump}.blobs.json"; then
+      log "✗ 加密失败：${base}.blobs.json"
+      failed=$((failed + 1))
+      continue
+    fi
+  fi
   if ! age -r "$recipient" -o "$tmp/$base.age" "$dump"; then
-    log "✗ 加密失败：$base"
+    log "✗ 加密失败：${base}"
+    rm -f "${tmp}/${base}.blobs.json.age"
     failed=$((failed + 1))
     continue
   fi
   if [[ -f "$dump.json" ]] && ! age -r "$recipient" -o "$tmp/$base.json.age" "$dump.json"; then
-    log "✗ 加密失败：$base.json"
+    log "✗ 加密失败：${base}.json"
+    rm -f "$tmp/$base.age" "${tmp}/${base}.blobs.json.age"
     failed=$((failed + 1))
     continue
   fi
-  # .json（文件摘要与数据指纹）先传，看到 .dump.age 时说明两份都齐了
+  # 库外对象已先传完；再按 .blobs.json → .json → .dump 顺序传，看到 .dump.age 时说明全部齐了
   if {
+    [[ -f "${tmp}/${base}.blobs.json.age" ]] && printf 'put "%s" "%s"\nrename "%s" "%s"\n' "${tmp}/${base}.blobs.json.age" "${base}.blobs.json.age.part" "${base}.blobs.json.age.part" "${base}.blobs.json.age"
     [[ -f "$tmp/$base.json.age" ]] && printf 'put "%s" "%s"\nrename "%s" "%s"\n' "$tmp/$base.json.age" "$base.json.age.part" "$base.json.age.part" "$base.json.age"
     printf 'put "%s" "%s"\nrename "%s" "%s"\n' "$tmp/$base.age" "$base.age.part" "$base.age.part" "$base.age"
   } | sftp_batch > /dev/null 2> "$tmp/sftp.err"; then
@@ -132,16 +227,16 @@ for ((i = ${#dumps[@]} - 1; i >= 0; i--)); do
     sent=$((sent + 1))
     log "已传 ${base}（加密后 $(wc -c < "$tmp/$base.age" | tr -d ' ') 字节）"
   else
-    log "✗ 传 $base 失败：$(last_error)"
+    log "✗ 传 ${base} 失败：$(last_error)"
     failed=$((failed + 1))
   fi
-  rm -f "$tmp/$base.age" "$tmp/$base.json.age"
+  rm -f "$tmp/$base.age" "$tmp/$base.json.age" "${tmp}/${base}.blobs.json.age"
 done
 
 # 本机的记录只留到服务器上的副本过期之后
 find "$state/sent" -type f -mtime +$((keep + 2)) -exec rm -f {} + 2>/dev/null
-if [[ $sent -gt 0 || $failed -gt 0 ]]; then
-  log "完成：新传 $sent 份，失败 $failed 份"
+if [[ $sent -gt 0 || $blobs_sent -gt 0 || $failed -gt 0 ]]; then
+  log "完成：新传备份 ${sent} 份、库外对象 ${blobs_sent} 个，失败 ${failed} 份"
 elif [[ -t 1 ]]; then
   echo "· 没有要传的新备份（最新已传：$(cut -d' ' -f2 "$state/last-sent" 2>/dev/null || echo 无)）"
 fi

@@ -37,11 +37,13 @@ node dist/server/cli.js demo-prepare       # 一条命令准备演示库（v0.7.
 node dist/server/cli.js demo-check         # 核对演示库（只读）：check、五块都在、场景块与 src/server/demo/showcase-expected.json 一致
 node dist/server/cli.js demo-reset --confirm <库名>   # 只在独立演示库（development，实例不是 prod/shadow/test）：先备份核验，再清库从零准备（先停应用；应用开着时拒绝）
 node dist/server/cli.js check              # 会员（含营业口径）、库存、前台自检，全部 ✓ 才算一致
-node dist/server/cli.js fingerprint        # 数据指纹（只读）；--expect <摘要> 比对，不一致退出码为 1
+node dist/server/cli.js fingerprint [--expect 摘要] [--algorithm 算法]   # 数据指纹（只读，S3 起默认 rows-md5-sorted-v2，旧备份支持 rows-md5-sorted-v1）；--expect 不一致退出码为 1
 node dist/server/cli.js blob-check [--verify]   # 附件存到库外（QM14）：开关、专用卷能不能写、培训内容放在哪；--verify 逐个核对库外对象（docs/BLOB_OFFLOAD.md 第 4.5 节）
 node dist/server/cli.js blob-mode <off|read|write> --operator <店主账号>   # 换附件存到库外的开关（店主定了才换；换成 read、write 先核对专用卷）
 node dist/server/cli.js blob-backfill --domain training --operator <店主账号> [--limit N]   # 还在库里的培训内容回填到库外（开关要是 write；断点续传，搬完全量核对；docs/BLOB_OFFLOAD.md 第 4.6 节）
 node dist/server/cli.js blob-pull-back --domain training --operator <店主账号> [--limit N]   # 库外的培训内容搬回库里（切回 8.3.49 以前的版本前用；开关不能是 write；搬完逐个核对摘要）
+node dist/server/cli.js verify-blobs <备份文件.dump> [--allow-online]   # 核对备份旁的 .blobs.json 清单与对象完整性（QM14 S3，不连数据库；--allow-online 时允许线上 YUZU_BLOB_DIR 补齐）
+node dist/server/cli.js restore-blobs <备份文件.dump> [--check-db]   # 把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单 digest
 PGOPTIONS='-c default_transaction_read_only=on' psql "$DATABASE_URL" -f scripts/diagnose-booking-overlap.sql   # 前台自检报的技师预约重叠逐对列出出处（只读，迁移 740 起；docs/V8222_TECHNICIANS.md 第 11 节）
 ADMIN_URL=postgres://…:5432 scripts/verify-batch-overlap-upgrade.sh ../yuzu-v824   # 手工核对：v8.2.4 的真代码建一报多、本仓库升级（新建 yuzu_verify_824a/b/c；v8.2.4 工作区与用法见同一节）
 E2E_DEMO_SHOWCASE=1 E2E_BASE_URL=… npx playwright test e2e/demo-showcase.spec.ts --project=门店电脑   # demo-prepare 准备好的库上核对演示场景
@@ -50,10 +52,11 @@ E2E_DEMO_SHOWCASE=1 E2E_BASE_URL=… npx playwright test e2e/demo-showcase.spec.
 ## 3. 备份、回滚与对账
 
 ```bash
-./scripts/backup.sh                        # 立即备份：临时库试恢复、自检并记下指纹（写 BACKUP_DIR，含 .json 说明）
-./scripts/verify-backup.sh <备份文件.dump>  # 核验一份备份，不碰当前数据库
-./scripts/rollback.sh                      # 回到上一次 update.sh 之前的版本（加了迁移时同时恢复升级前的备份；8.1.0 起先停应用再备份，恢复前列出升级以后写进系统的、当面确认）
-./scripts/offsite-copy.sh [--check]        # 新备份用 age 公钥加密后经 Tailscale 传到云服务器 A（宿主机定时执行；--check 只测连通）
+./scripts/backup.sh                        # 立即备份：临时库试恢复、自检、记下指纹与对象清单并增量拷库外对象（写 BACKUP_DIR，含 .json、.blobs.json 与 blobs/）
+./scripts/verify-backup.sh <备份文件.dump>  # 核验一份备份（含 .blobs.json 与 blobs/ 对象完整性、临时库指纹与清单 digest），不碰当前数据库
+./scripts/restore.sh <备份文件.dump>        # 恢复备份（先核对摘要与库外对象清单，缺对象拒恢复；恢复库后拷入缺失对象并核对指纹与清单 digest 再起应用）
+./scripts/rollback.sh                      # 回到上一次 update.sh 之前的版本（加了迁移时同时恢复升级前的备份；8.1.0 起先停应用再备份，恢复前列出升级以后写进系统的、当面确认，S3 起同步核对与恢复库外对象）
+./scripts/offsite-copy.sh [--check]        # 新备份用 age 公钥加密后经 Tailscale 传到云服务器 A（S3 起增量传 .blobs.json 与 blobs/<key>.age，无库外对象时行为不变；--check 只测连通）
 ./scripts/daily-recon.sh [营业日]           # 每日对账包（只读）：日结汇总、结账单、部门参考表、异常清单、交班、技师业绩，写到 recon/<营业日>/
 node dist/server/cli.js daily-recon --store <门店代码> [--date YYYY-MM-DD]   # 别的门店的对账包（8.0.22，目录名带门店代码；不给 --store 是本店，与上一行一样）
 node dist/server/cli.js balance-changes --since "YYYY-MM-DD HH:MM"   # 某时刻之后有余额变动的会员（只读，回写 EBC 用）

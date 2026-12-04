@@ -50,10 +50,15 @@
 //   demo-reset --confirm <数据库名>        重建演示库：只在 APP_ENV=development、实例标识不是 prod / shadow / test 时可用；先备份到 BACKUP_PATH
 //                                         并在临时库恢复核验，通过后才清空这个库、重新 demo-prepare（请先停掉应用）
 //   check                                 核对会员余额与流水、库存结存与库存流水、手牌账单与明细是否一致
-//   fingerprint [--json] [--expect 摘要]  当前数据库的数据指纹（逐表行数与内容摘要）；--expect 不一致时退出码为 1
-//   backup [--label 备注]                 立即备份一次：导出 → 临时库试恢复 → 自检与数据指纹，文件与 .json 说明写到 BACKUP_PATH
+//   fingerprint [--json] [--expect 摘要] [--algorithm 算法]
+//                                         当前数据库的数据指纹（逐表行数与内容摘要）；--expect 不一致时退出码为 1
+//   backup [--label 备注]                 立即备份一次：导出 → 临时库试恢复 → 自检、数据指纹与对象清单 → 增量拷库外对象，写到 BACKUP_PATH
 //   backup-loop                           备份服务：按 BACKUP_INTERVAL_MINUTES 定时备份并清理过期文件（compose 的 backup 服务）
-//   verify-backup <备份文件.dump>         演练：在临时库恢复这份备份，核对文件摘要、数据指纹与自检（不碰当前数据库）
+//   verify-backup <备份文件.dump>         演练：核对文件摘要、对象清单与 blobs/ 内容，在临时库恢复并核对数据指纹、清单 digest 与自检（不碰当前数据库）
+//   verify-blobs <备份文件.dump> [--allow-online]
+//                                         核对备份旁的 .blobs.json 清单与对象完整性（不连数据库；--allow-online 时允许线上 YUZU_BLOB_DIR 补齐）
+//   restore-blobs <备份文件.dump> [--check-db]
+//                                         把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单摘要
 //   daily-recon [--date YYYY-MM-DD] [--out 目录] [--store 门店代码]
 //                                         每日对账包（只读）：日结汇总、结账单、部门参考表、异常清单、交班、技师业绩、客房与押金，写到 <目录>/<营业日>/
 //   balance-changes --since "YYYY-MM-DD HH:MM" [--include-opening] [--out 文件.csv]
@@ -127,12 +132,13 @@ import { describeHistoryAmount, MEMBER_HISTORY_KIND_LABELS } from '@shared/membe
 import { loadSettings } from './modules/settings';
 import { createStaff } from './modules/staff';
 import { assertBackupTarget, backupDirFromEnv, backupLoop, backupPolicyFromEnv, createBackup, verifyBackup } from './ops/backup';
+import { restoreBackupBlobs, verifyBackupBlobs } from './ops/backup-blobs';
 import { balanceChanges, balanceChangesCsv, parseLocalTime } from './ops/balance-changes';
 import { changesSince, changesSinceLines } from './ops/changes-since';
 import { retireApply, retirePlan } from './ops/staff-retire';
 import { consistencyChecks } from './ops/consistency';
 import { demoSeedTime, rememberDemoAnchor } from './ops/demo-time';
-import { computeFingerprint } from './ops/fingerprint';
+import { computeFingerprint, FINGERPRINT_ALGORITHM, isSupportedFingerprintAlgorithm } from './ops/fingerprint';
 import { buildDailyRecon } from './ops/recon';
 import { FLOORPLAN_ROOM_LABELS } from '@shared/floorplans';
 import { assertResettable, demoCheck, demoPrepare, demoReset, refuseLiveDemo, type DemoCheckResult, type PrepareResult } from './demo/prepare';
@@ -414,6 +420,19 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
       console.log(
         `已写出 ${file}（合成样例${pdf ? ' PDF 版，1:100' : ''}：两层、${FLOORPLAN_SAMPLE_EXPECTED.rooms} 个编码，预期结果见 src/server/demo/floorplan-expected.json${pdf ? ' 的 pdf' : ''}）`,
       );
+      return true;
+    }
+    case 'verify-blobs': {
+      const file = args.find((a) => !a.startsWith('--'));
+      if (!file) throw new Error('用法：verify-blobs <备份文件.dump> [--allow-online]');
+      const allowOnline = args.includes('--allow-online');
+      const blobDir = process.env.YUZU_BLOB_DIR?.trim() || null;
+      const instance = (process.env.YUZU_INSTANCE?.trim() || '') as 'prod' | 'shadow' | 'test' | 'demo' | '';
+      const result = await verifyBackupBlobs(file, {
+        allowOnlineConfig: allowOnline ? { blobDir, instance: instance as never } : null,
+      });
+      for (const line of result.lines) console.log(line);
+      if (!result.ok) process.exitCode = 1;
       return true;
     }
     default:
@@ -912,7 +931,10 @@ async function main() {
           break;
         }
         case 'fingerprint': {
-          const fp = await computeFingerprint(sql);
+          const algoText = flag(args, 'algorithm');
+          const algorithm = algoText ?? FINGERPRINT_ALGORITHM;
+          if (!isSupportedFingerprintAlgorithm(algorithm)) throw new Error(`不支持的指纹算法：${algorithm}`);
+          const fp = await computeFingerprint(sql, algorithm);
           const expect = flag(args, 'expect');
           if (args.includes('--json')) console.log(JSON.stringify(fp, null, 2));
           else {
@@ -929,14 +951,16 @@ async function main() {
         }
         case 'backup': {
           const dir = backupDirFromEnv();
-          await assertBackupTarget(dir, backupPolicyFromEnv());
-          const m = await createBackup(config, dir, flag(args, 'label') ?? 'manual');
+          const policy = backupPolicyFromEnv();
+          await assertBackupTarget(dir, policy);
+          const m = await createBackup(config, dir, flag(args, 'label') ?? 'manual', new Date(), policy);
           if (!m.verified) {
-            console.error(`✗ 已导出 ${m.file}，但在临时库恢复失败：${m.verifyError}`);
+            console.error(`✗ 已导出 ${m.file}，但核验未通过：${m.verifyError}`);
             process.exitCode = 1;
             break;
           }
-          console.log(`✓ 已备份：${m.file}（${(m.bytes / 1024 / 1024).toFixed(1)} MB）；已在临时库恢复核验，指纹 ${m.fingerprintDigest}`);
+          const blobInfo = m.blobCount ? `，库外对象 ${m.blobCount} 个` : '';
+          console.log(`✓ 已备份：${m.file}（${(m.bytes / 1024 / 1024).toFixed(1)} MB${blobInfo}）；已在临时库恢复核验，指纹 ${m.fingerprintDigest}`);
           // 自检不一致说明的是当前数据，备份本身完好：照样算备份成功，升级、恢复（往往正是为了修它）不被拦住
           const failed = m.checks!.failed;
           for (const c of failed) console.log(`✗ ${c.label}：${c.detail}`);
@@ -945,6 +969,14 @@ async function main() {
         }
         case 'backup-loop': {
           await backupLoop(config, backupDirFromEnv(), backupPolicyFromEnv());
+          break;
+        }
+        case 'restore-blobs': {
+          const file = args.find((a) => !a.startsWith('--'));
+          if (!file) throw new Error('用法：restore-blobs <备份文件.dump> [--check-db]');
+          const result = await restoreBackupBlobs(file, config, { sql: args.includes('--check-db') ? sql : null });
+          for (const line of result.lines) console.log(line);
+          if (!result.ok) process.exitCode = 1;
           break;
         }
         case 'daily-recon': {
@@ -1058,7 +1090,7 @@ async function main() {
         }
         default:
           console.log(
-            '可用命令：migrate | db-report | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
+            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
           );
           process.exitCode = command ? 1 : 0;
       }
