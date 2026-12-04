@@ -180,6 +180,7 @@ export const NOTIFICATION_KINDS = [
   'im_message',
   'announcement',
   'system',
+  'daily_sensitive',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 export const NOTIFICATION_KIND_LABELS: Record<NotificationKind, string> = {
@@ -193,6 +194,8 @@ export const NOTIFICATION_KIND_LABELS: Record<NotificationKind, string> = {
   im_message: '新消息',
   announcement: '公告',
   system: '系统',
+  // 8.3.51（店主 2026-12-04 CQ8）：每天给总裁、总经办、店主发上一个营业日的敏感操作汇总（modules/daily-sensitive-notice.ts）
+  daily_sensitive: '敏感操作日报',
 };
 
 export interface OaNotification {

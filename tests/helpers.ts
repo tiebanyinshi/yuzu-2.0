@@ -526,6 +526,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '821_group_reception_validate.sql',
   '822_team_leave.sql',
   '823_team_leave_validate.sql',
+  '824_notification_daily_sensitive.sql',
+  '825_notification_daily_sensitive_validate.sql',
   '826_cabinet_tier_full.sql',
   '827_cabinet_tier_full_validate.sql',
 ];
