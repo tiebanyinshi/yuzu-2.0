@@ -6,9 +6,10 @@
 //   · 后台核对：开关 read / write 时每 6 小时一轮、每轮最多 200 个（最久没核对的先），对象丢了、摘要不对的改状态并记审计；
 //     运维命令 blob-check --verify 一次核对全部。
 
+import { createHash } from 'node:crypto';
 import type { Db, Sql, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
-import { blobKey, blobStoreOf, type BlobDomain, type BlobHealth, type BlobStore } from '../lib/blob-store';
+import { BLOB_DOMAINS, blobKey, blobStoreOf, parseBlobKey, type BlobDomain, type BlobHealth, type BlobStore } from '../lib/blob-store';
 import { AppError } from '../lib/errors';
 import { lockSettings } from '../lib/rule-settings';
 import { settingRow, upsertSetting } from '../lib/store-settings';
@@ -16,6 +17,157 @@ import { settingRow, upsertSetting } from '../lib/store-settings';
 export const BLOB_OFFLOAD_MODES = ['off', 'read', 'write'] as const;
 export type BlobOffloadMode = (typeof BLOB_OFFLOAD_MODES)[number];
 const SETTING_KEY = 'blob_offload';
+
+/** 对象清单协议版本号（docs/BLOB_OFFLOAD.md 第 6.1 节，与 blob_manifests.algorithm 一致） */
+export const BLOB_MANIFEST_ALGORITHM = 'blob-manifest-v1';
+/** 备份与写入持共享锁、S4 GC 持独占锁（LOCKING.md 总则） */
+export const BLOB_GC_LOCK_KEY = 'blob_gc';
+
+export interface BlobObjectRefTable {
+  readonly table: string;
+  readonly column: string;
+  readonly storageColumn: string;
+  readonly domain: BlobDomain;
+}
+
+const BLOB_OBJECT_REFS: readonly BlobObjectRefTable[] = [{ table: 'training_blobs', column: 'object_id', storageColumn: 'storage', domain: 'training' }] as const;
+
+/** 列出所有引用 blob_objects 的业务表（S3 备份清单、S4 GC 共用；tests/blob-backup-manifest.test.ts 核对 pg_constraint 外键不漏登记） */
+export function blobObjectRefTables(): readonly BlobObjectRefTable[] {
+  return BLOB_OBJECT_REFS;
+}
+
+export interface BlobManifestObject {
+  domain: BlobDomain;
+  key: string;
+  size: number;
+  sha256: string;
+}
+
+export interface BlobManifestFile {
+  algorithm: typeof BLOB_MANIFEST_ALGORITHM;
+  backup: string;
+  createdAt: string;
+  objects: BlobManifestObject[];
+  digest: string;
+}
+
+const compareKey = (a: { key: string }, b: { key: string }) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+const SHA_RE = /^[0-9a-f]{64}$/;
+const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
+
+/** 清单摘要：objects 按 key 字节序排列后的 SHA-256（与 JSON 排版、字段顺序无关；空数组同样算出固定的 64 位摘要） */
+export function computeBlobManifestDigest(objects: readonly BlobManifestObject[]): string {
+  const sorted = [...objects].sort(compareKey);
+  const hash = createHash('sha256');
+  for (const o of sorted) hash.update(`${o.domain}\t${o.key}\t${o.size}\t${o.sha256}\n`);
+  return hash.digest('hex');
+}
+
+/** 构造一份规范的对象清单（objects 按 key 排序并算好 digest） */
+export function buildBlobManifest(backup: string, createdAt: string, objects: readonly BlobManifestObject[]): BlobManifestFile {
+  const sorted = [...objects].sort(compareKey);
+  return {
+    algorithm: BLOB_MANIFEST_ALGORITHM,
+    backup,
+    createdAt,
+    objects: sorted,
+    digest: computeBlobManifestDigest(sorted),
+  };
+}
+
+/** 校验并解析磁盘上的 .blobs.json 清单（算法、字段、key 防穿越、不重复、digest 一致） */
+export function parseBlobManifest(raw: unknown): BlobManifestFile {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('对象清单不是有效的 JSON 对象');
+  const m = raw as Record<string, unknown>;
+  if (m.algorithm !== BLOB_MANIFEST_ALGORITHM) throw new Error(`不支持的对象清单算法：${String(m.algorithm ?? '未记录')}`);
+  if (typeof m.backup !== 'string' || !m.backup.trim()) throw new Error('对象清单缺少 backup 文件名');
+  if (typeof m.createdAt !== 'string' || !m.createdAt.trim()) throw new Error('对象清单缺少 createdAt');
+  if (!Array.isArray(m.objects)) throw new Error('对象清单的 objects 不是数组');
+  if (typeof m.digest !== 'string' || !SHA_RE.test(m.digest)) throw new Error('对象清单的 digest 格式不对');
+
+  const seen = new Set<string>();
+  const objects: BlobManifestObject[] = [];
+  for (const item of m.objects) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('对象清单里有无效的对象项');
+    const o = item as Record<string, unknown>;
+    if (typeof o.key !== 'string') throw new Error('对象清单里有缺少 key 的项');
+    const parsed = parseBlobKey(o.key);
+    if (typeof o.domain !== 'string' || !(BLOB_DOMAINS as readonly string[]).includes(o.domain) || o.domain !== parsed.domain) {
+      throw new Error(`对象清单项的 domain 与 key 不符：${o.key}`);
+    }
+    if (typeof o.sha256 !== 'string' || o.sha256 !== parsed.sha256) {
+      throw new Error(`对象清单项的 sha256 与 key 不符：${o.key}`);
+    }
+    if (typeof o.size !== 'number' || !Number.isSafeInteger(o.size) || o.size < 0) {
+      throw new Error(`对象清单项的 size 不是非负整数：${o.key}`);
+    }
+    if (seen.has(o.key)) throw new Error(`对象清单里有重复的 key：${o.key}`);
+    seen.add(o.key);
+    objects.push({ domain: parsed.domain, key: o.key, size: o.size, sha256: parsed.sha256 });
+  }
+  const actualDigest = computeBlobManifestDigest(objects);
+  if (actualDigest !== m.digest) {
+    throw new Error(`对象清单摘要不符（清单记录 ${m.digest.slice(0, 12)}…，重算 ${actualDigest.slice(0, 12)}…）：清单可能被改动`);
+  }
+  return {
+    algorithm: BLOB_MANIFEST_ALGORITHM,
+    backup: m.backup,
+    createdAt: m.createdAt,
+    objects: objects.sort(compareKey),
+    digest: m.digest,
+  };
+}
+
+/**
+ * 从指定库（备份试恢复的临时库，或刚恢复完的目标库）查出所有 storage = 'external' 引用的库外对象，按 key 排序。
+ * 旧版本（794 以前）没有 blob_objects 表，或尚未包含后续模块的表/列时安全跳过。
+ */
+export async function queryBlobManifestObjects(db: Db): Promise<BlobManifestObject[]> {
+  const [hasObjects] = await db<{ ok: boolean }[]>`SELECT to_regclass('public.blob_objects') IS NOT NULL AS ok`;
+  if (!hasObjects?.ok) return [];
+
+  const byKey = new Map<string, BlobManifestObject>();
+  for (const ref of blobObjectRefTables()) {
+    const cols = await db<{ columnName: string }[]>`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = ${ref.table} AND column_name IN (${ref.column}, ${ref.storageColumn})`;
+    if (cols.length < 2) continue;
+
+    const rows = await db.unsafe<{ domain: string | null; key: string | null; sizeBytes: string | null; sha256: string | null }[]>(
+      `SELECT DISTINCT o.domain, o.key, o.size_bytes::text AS size_bytes, o.sha256
+       FROM public.${ident(ref.table)} r
+       LEFT JOIN public.blob_objects o ON o.id = r.${ident(ref.column)}
+       WHERE r.${ident(ref.storageColumn)} = 'external'`,
+    );
+    for (const r of rows) {
+      if (!r.key || !r.domain || !r.sha256 || r.sizeBytes == null) {
+        throw new Error(`表 ${ref.table} 中存在 storage = 'external' 但找不到对应 blob_objects 登记的行`);
+      }
+      const parsed = parseBlobKey(r.key);
+      const size = Number(r.sizeBytes);
+      if (parsed.domain !== r.domain || parsed.sha256 !== r.sha256 || !Number.isSafeInteger(size) || size < 0) {
+        throw new Error(`表 ${ref.table} 引用的对象登记异常：${r.key}`);
+      }
+      byKey.set(r.key, { domain: parsed.domain, key: r.key, size, sha256: parsed.sha256 });
+    }
+  }
+  return [...byKey.values()].sort(compareKey);
+}
+
+/** 会话级共享咨询锁（排在所有业务锁之前，LOCKING.md 总则）：备份与写入期间持有，不开启事务，与 S4 GC 的独占锁互斥 */
+export async function withBlobGcSharedLock<T>(sql: Sql, fn: (conn: Db) => Promise<T>): Promise<T> {
+  const conn = await sql.reserve();
+  let locked = false;
+  try {
+    await conn`SELECT pg_advisory_lock_shared(hashtext(${BLOB_GC_LOCK_KEY}))`;
+    locked = true;
+    return await fn(conn as unknown as Db);
+  } finally {
+    if (locked) await conn`SELECT pg_advisory_unlock_shared(hashtext(${BLOB_GC_LOCK_KEY}))`.catch(() => undefined);
+    conn.release();
+  }
+}
 
 /** 开关现在是哪一档（没设过是 off） */
 export async function blobOffloadMode(db: Db): Promise<BlobOffloadMode> {
