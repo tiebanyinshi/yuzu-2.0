@@ -198,16 +198,17 @@ export const RegisterInput = z
 
 /**
  * 休息大厅的床位上、钟都已结束的登记（福田店 FT-12：下钟即空出床位，登记单在客人另登记或结账时收尾）的条件；
- * 候排（8.2.37，还没排技师）的登记不算结束
+ * 候排（8.2.37，还没排技师）的登记不算结束。休息的登记（8.3.54 FL5）手上没有还没结束的钟就算：客人去别处登记即离开床位
  */
 export const finishedLobbyRegSql = (db: Db | Tx) => db`
-  (r.session_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM technician_sessions s WHERE s.visit_id = r.visit_id AND s.id >= r.session_id AND s.status IN ('waiting', 'serving')))`;
+  ((r.session_id IS NOT NULL OR r.kind = 'rest')
+   AND NOT EXISTS (SELECT 1 FROM technician_sessions s WHERE s.visit_id = r.visit_id AND s.id >= coalesce(r.session_id, 0) AND s.status IN ('waiting', 'serving')))`;
 
 /**
  * 这位客人已经登记在别的房间：一位客人同时只登记在一间房。
  * 休息大厅的床位上钟都下了的（FT-12）不算占着：在这里把那张登记单按退房收尾（锁那一行；不动那张床位的房态行），再登记新的
  */
-async function assertNotRegistered(tx: Tx, visitId: number, tagCode: string, actorId: number, at: Date) {
+export async function assertNotRegistered(tx: Tx, visitId: number, tagCode: string, actorId: number, at: Date) {
   const [r] = await tx<{ id: number; code: string; displayName: string; businessType: string; finished: boolean; billAmount: number }[]>`
     SELECT r.id, sp.code, sp.display_name, sp.business_type, ${finishedLobbyRegSql(tx)} AS finished, b.amount_cents AS bill_amount
     FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id JOIN visits v ON v.id = r.visit_id JOIN bills b ON b.id = v.bill_id

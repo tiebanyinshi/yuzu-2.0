@@ -373,8 +373,8 @@ export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
   tag_check: '到房核对',
 };
 
-/** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单） */
-export const REGISTRATION_KINDS = ['normal', 'bracket', 'backfill'] as const;
+/** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单；8.3.54 FL5 休息：休息大厅床位上休息、不带项目的客人） */
+export const REGISTRATION_KINDS = ['normal', 'bracket', 'backfill', 'rest'] as const;
 export type RegistrationKind = (typeof REGISTRATION_KINDS)[number];
 
 /**

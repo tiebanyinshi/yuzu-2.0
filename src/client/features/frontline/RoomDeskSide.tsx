@@ -160,7 +160,7 @@ export function RoomDetailBox({
                 手牌 {g.tagCode} · {s.itemName}
                 {s.clocks > 1 ? ` · ${s.clocks} 钟` : ''}
                 {g.overnight ? ' · 过夜' : ''}
-                {g.kind === 'bracket' ? ' · 括单' : ''}
+                {g.kind === 'bracket' ? ' · 括单' : g.kind === 'rest' ? ' · 休息' : ''}
               </span>
               <span className={cn('block', st.late && 'font-semibold text-clay')}>
                 {CALL_TYPE_LABELS[s.callType]} {s.techName} · {st.text}

@@ -64,8 +64,10 @@ export async function addRoomItem(deps: Deps, spaceId: number, raw: unknown, ctx
     if (x.kind === 'hotel') throw unprocessable('ROOM_NOT_SERVICE', HOTEL_ELSEWHERE);
     const guest = x.room.guests.find((g) => Number(g.visit.id) === input.visitId && g.registration !== null);
     if (!guest) throw conflict('GUEST_NOT_IN_ROOM', `这位客人没有登记在 ${x.label}（可能刚退房或换了房），请刷新`);
-    // 候排（8.2.37 5.1，还没排技师）：先补排技师，再加项目——否则加出来的钟挂不到这次登记上
-    if (guest.registration!.sessionId === null) throw conflict('AWAITING_TECH', `手牌 ${guest.visit.tagCode} 还在候排，请先补排技师再加项目`);
+    // 候排（8.2.37 5.1，还没排技师）：先补排技师，再加项目——否则加出来的钟挂不到这次登记上。
+    // 休息的登记（8.3.54 FL5，房11）就地加项目：加出来的钟补到这张登记单上（只能从空补一次）
+    const reg = guest.registration!;
+    if (reg.sessionId === null && reg.kind !== 'rest') throw conflict('AWAITING_TECH', `手牌 ${guest.visit.tagCode} 还在候排，请先补排技师再加项目`);
     const posted = await postChargesTx(
       tx,
       deps,
@@ -81,13 +83,17 @@ export async function addRoomItem(deps: Deps, spaceId: number, raw: unknown, ctx
       { session: { dispatch: { startNow: input.start === 'now', skipReason: input.skipReason, spaceId, tagCheck: (await loadRoomCenterRules(tx)).tagCheck } } },
     );
     const line = posted.lines[0]!;
-    const [s] = await tx<{ sessionNo: string; techNo: string; techName: string }[]>`
-      SELECT s.session_no, t.tech_no, t.name AS tech_name FROM bill_lines l JOIN technician_sessions s ON s.id = l.session_id JOIN technicians t ON t.id = s.technician_id
+    const [s] = await tx<{ id: number; sessionNo: string; techNo: string; techName: string }[]>`
+      SELECT s.id, s.session_no, t.tech_no, t.name AS tech_name FROM bill_lines l JOIN technician_sessions s ON s.id = l.session_id JOIN technicians t ON t.id = s.technician_id
       WHERE l.id = ${line.lineId}`;
     if (!s) throw unprocessable('TECHNICIAN_REQUIRED', `「${line.name}」不是需要技师的项目：零售商品、杂项请用「零售 / 杂项」`);
+    if (reg.sessionId === null) {
+      const [filled] = await tx<{ id: number }[]>`UPDATE room_registrations SET session_id = ${Number(s.id)} WHERE id = ${Number(reg.id)} AND session_id IS NULL RETURNING id`;
+      if (!filled) throw conflict('REGISTRATION_CHANGED', `手牌 ${guest.visit.tagCode} 的登记刚刚变了，请刷新后重试`);
+    }
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const detail = { room: x.label, tag: guest.visit.tagCode, item: line.name, technician: `${s.techNo} 号 ${s.techName}`, amount: posted.total, sessionNo: s.sessionNo };
-    await logRoomEvent(tx, { spaceId, kind: 'add_item', registrationId: Number(guest.registration!.id), detail, staffId: ctx.actor.id, at });
+    await logRoomEvent(tx, { spaceId, kind: 'add_item', registrationId: Number(reg.id), detail, staffId: ctx.actor.id, at });
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_add_item', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
     return input.visitId;
   });

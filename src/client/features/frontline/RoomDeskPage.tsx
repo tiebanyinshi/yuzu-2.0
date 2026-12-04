@@ -615,7 +615,7 @@ export function RoomDeskPage() {
   /** 这间房的状态用不上这个键时，说一句能用哪几个 */
   const stateHint = (r: Room) =>
     r.status === 'free' || r.status === 'booked'
-      ? '刷手牌安排项目，F8 指定这间，F10 标待清，F11 维修'
+      ? `刷手牌安排项目，F8 ${r.kind === 'hall' ? '安排休息' : '指定这间'}，F10 标待清，F11 维修`
       : r.status === 'dirty'
         ? '回车清洁完成，F11 报修'
         : r.status === 'maintenance'
@@ -902,7 +902,9 @@ export function RoomDeskPage() {
           why: '房里的项目都下钟了才能退房',
         },
         { key: 'F7', name: '换房', on: sel.status === 'in_use' && isServiceRoom(sel), why: '有客人的技师房才能换房' },
-        { key: 'F8', name: '同房加人', on: isServiceRoom(sel) && sel.kind !== 'hall' && (sel.status === 'in_use' || sel.status === 'free' || sel.status === 'booked'), why: '有位置的技师房才能加人' },
+        sel.kind === 'hall'
+          ? { key: 'F8', name: '安排休息', on: isServiceRoom(sel) && (sel.status === 'free' || sel.status === 'booked'), why: '空着的大厅床位才能安排休息' }
+          : { key: 'F8', name: '同房加人', on: isServiceRoom(sel) && (sel.status === 'in_use' || sel.status === 'free' || sel.status === 'booked'), why: '有位置的技师房才能加人' },
         { key: 'F9', name: '排候排的技师', on: awaitingOf(sel).length > 0, why: '这间没有候排的客人' },
         { key: 'F10', name: '标待清', on: (sel.status === 'free' || sel.status === 'booked') && can('room.housekeep'), why: '空闲、已预订的才能标；要「客房打扫、维修」权限' },
         {

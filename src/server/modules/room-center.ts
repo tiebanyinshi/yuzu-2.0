@@ -82,6 +82,7 @@ import { effectiveOrderSwitches, ORDER_SWITCHES, type OrderSwitch, type RoomOrde
 import { roomOrderSums } from './room-orders';
 import { addRoomItem, leaveWormhole, loadHallZones, openWormhole, openWormholeStays, postRoomGoods, registerHallZoneRoutes, wormholeStatus } from './room-center-hall';
 import { attachOvernightPhoto, backfillRoom, overnightPhotos, registerRoomCenterRulesRoutes, revokeRoom, swapTechnician } from './room-center-futian';
+import { restOnBed } from './room-center-rest';
 import { loadRoomCenterRules } from './room-center-fees';
 import { isWormholeType } from '@shared/room-center-rules';
 
@@ -697,6 +698,8 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
   const parts = (xs: string[]) => xs.filter(Boolean).join(' · ');
   switch (kind) {
     case 'register':
+      // 8.3.54 FL5：休息大厅床位上休息（不挂账、不派钟）
+      if (d.rest) return parts([`手牌 ${s('tag')} 在床位上休息`, `经办 ${s('seller') || '—'}`, s('note') ? `备注：${s('note')}` : '']);
       return parts([
         `手牌 ${s('tag')}${d.join ? '（同房加人）' : ''}`,
         `${s('item')}${s('tier') ? `（${s('tier')}）` : ''} × ${n('clocks') || 1}`,
@@ -953,6 +956,11 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
 
   app.post('/api/room-center/rooms/:id/register', { preHandler: post }, async (req) => {
     await registerRoom(deps, await space(req), req.body, ctxOf(req));
+    return board(req);
+  });
+  // 8.3.54 FL5（房11）：休息大厅的床位上安排客人休息（不挂账、不派钟：发卡台、钟房都能做）
+  app.post('/api/room-center/rooms/:id/rest', { preHandler: guardAny('frontdesk.operate', 'technician.dispatch') }, async (req) => {
+    await restOnBed(deps, await space(req), req.body, ctxOf(req));
     return board(req);
   });
   // 8.2.37 5.1：候排的客人补排技师（与登记同一组岗位）

@@ -15,9 +15,11 @@ import {
   type RoomCard as Room,
   type RoomCenterBoard,
   type RoomCheckoutPreview,
+  type RoomGuestLookup,
   type RoomGuestView,
   type RoomSessionView,
 } from '@shared/room-center';
+import { normalizeTagCode } from '@shared/frontdesk';
 import type { Permission } from '@shared/permissions';
 import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
@@ -28,6 +30,7 @@ import type { useAsk } from './deskKit';
 import { extendPrice, stateTargets } from './roomDeskMerge';
 import {
   askNote,
+  askTag,
   askTier,
   awaitingOf,
   byTechNo,
@@ -527,7 +530,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       placeholder: serving ? '原因' : '原因（选填）',
       ...(serving ? {} : { fallback: '' }),
     });
-    if (!(serving ? reasonOk(reason) : optReasonOk(reason))) return;
+    if (reason === null || !(serving ? reasonOk(reason) : optReasonOk(reason))) return;
     try {
       await api.post(`/api/clockroom/sessions/${x.s.id}/void`, { reason: reason.trim() });
       c.refresh();
@@ -697,11 +700,14 @@ export function useRoomOps(c: RoomOpsCtx) {
       { label: '换项目', sub: '时限照钟房规则', value: 'change', on: mine.length > 0 },
       { label: '退项目', sub: '不收费；超时要「超时退技师」权限', value: 'void', on: mine.length > 0 },
       { label: '换房', sub: '整间一起换', value: 'move', on: true },
+      // 8.3.54 FL5（房11）：休息大厅的床位，项目都做完了的离开床位（退房），之后床位转待清
+      { label: '离开床位', sub: '退房：床位转待清', value: 'leave', on: r.kind === 'hall' && mine.length === 0 },
       { label: '撤房（整间）', sub: `开房 ${limits?.revokeMinutes ?? 0} 分钟内、还没有钟下过`, value: 'revoke', on: revokeLeft(r) > 0 },
     ].filter((o) => o.on);
     const v = await kit.askFor({
       title: `手牌 ${g.tagCode} · ${roomName(r)}`,
-      prompt: mine.map((x) => `${x.s.itemName}（${x.s.techNo} 号 · ${sessionSub(x.s)}）`).join('、') || (g.pending ? `${g.pending.itemName}（候排）` : '项目都做完了'),
+      prompt:
+        mine.map((x) => `${x.s.itemName}（${x.s.techNo} 号 · ${sessionSub(x.s)}）`).join('、') || (g.pending ? `${g.pending.itemName}（候排）` : g.kind === 'rest' ? '在床位上休息' : '项目都做完了'),
       options: opts.map(({ label, sub, value }) => ({ label, sub, value })),
     });
     const one = async (list: GuestSession[], title: string) => (list.length === 1 ? list[0]! : await pickSession(r, list, title));
@@ -720,13 +726,44 @@ export function useRoomOps(c: RoomOpsCtx) {
       if (x) await voidItem(r, x);
     } else if (v === 'move') await move(r);
     else if (v === 'revoke') await revoke(r);
+    else if (v === 'leave') await checkout(r);
   };
 
-  /** F8 同房加人：在用的技师房再登记一位（休息大厅不行，照柚子）；空闲的就是指定这间安排 */
+  /**
+   * 8.3.54 FL5（房11）F8：休息大厅的空床位安排客人休息——不带项目，床位算在用、卡片上是这位客人；
+   * 要做项目 F3 就地加（钟下了客人还在床位上），离开床位 F6（退房），之后床位转待清
+   */
+  const restBed = async (r: Room) => {
+    if (r.spaceId === null) return;
+    if (!(r.status === 'free' || r.status === 'booked')) return no(`${roomName(r)}现在${ROOM_STATUS_LABELS[r.status]}`, '空着的床位才能安排休息');
+    const raw = await askTag(kit, { title: `安排休息 · ${roomName(r)}`, prompt: '刷手牌或输牌号：客人在这张床位上休息，要做项目再按 F3 加', placeholder: '手牌号' });
+    if (!raw?.trim()) return;
+    const tagCode = normalizeTagCode(raw);
+    let guest: RoomGuestLookup;
+    try {
+      guest = await api.get<RoomGuestLookup>(`/api/room-center/guest?tag=${encodeURIComponent(tagCode)}`);
+    } catch (e) {
+      return fail(`手牌 ${tagCode} 没查到在店的客人`, e);
+    }
+    const done = await c.bill.submit((key) => ({
+      url: `/api/room-center/rooms/${r.spaceId}/rest`,
+      body: { clientKey: key, tagCode },
+      tagCodes: [tagCode],
+      summary: `安排休息（${r.code}）手牌 ${tagCode}`,
+      amount: null,
+      visitIds: [guest.visitId],
+    }));
+    if (!done) return;
+    c.refresh(done === true ? null : done);
+    say(`手牌 ${tagCode} 在 ${roomName(r)} 休息`, '床位算在用；要做项目按 F3 加，离开床位按 F6，之后床位转待清', r.key);
+  };
+
+  /** F8 同房加人：在用的技师房再登记一位（休息大厅不行，照柚子）；空闲的就是指定这间安排。休息大厅的空床位 F8 是安排休息（8.3.54 FL5） */
   const join = (r: Room) => {
+    if (r.kind === 'hall' && isServiceRoom(r) && (r.status === 'free' || r.status === 'booked')) return void restBed(r);
     if (!isServiceRoom(r)) return no(`${roomName(r)}不是技师房`, '包房、客房不能同房加人');
     if (r.status === 'dirty' || r.status === 'maintenance') return no(`${roomName(r)}现在${ROOM_STATUS_LABELS[r.status]}`);
-    if (r.kind === 'hall') return no('休息大厅的床位不能同房加人', '一个床位一位客人');
+    if (r.kind === 'hall') return no('休息大厅的床位不能同房加人', '一个床位一位客人；空床位按 F8 安排休息');
     c.startJoin(r);
   };
 
