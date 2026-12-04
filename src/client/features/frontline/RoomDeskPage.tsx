@@ -44,7 +44,7 @@ import { clockroomKey, foundPosted, useRefreshRoomCenter, useRoomAction, useRoom
 import { TodayBookings } from './TodayBookings';
 import { AskPanel, useAsk } from './deskKit';
 import { defaultSwipeTarget, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
-import { FrontlineLinks, canSeeRooms } from './FrontlineNav';
+import { canSeeRooms } from './FrontlineNav';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { FloorMapView, type MapAction } from '../floormap/FloorMap';
 import { AwaitLateBar, BookingBox, HotelPending, IdleBox, KeyButtons, OrderBox, RecentBox, ResumeBox, RoomDetailBox, RoomGrid, RoomHistoryBox, TagAlertsBar, TechBox } from './RoomDeskSide';
@@ -957,7 +957,6 @@ export function RoomDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <FrontlineLinks current="rooms" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：房型页签、状态小块、房间卡片 */}

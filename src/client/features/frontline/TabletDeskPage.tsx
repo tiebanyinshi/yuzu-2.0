@@ -37,7 +37,6 @@ import { kitchenKey, tablesKey, useKitchenBoard, useServerNow, useTablesBoard } 
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import { cardProblemForOrder, orderCardLookup } from './orderDeskCard';
 import { createDigitHold } from './roomDeskModel';
 import { fireFlow, rushFlow, serveFlow, undoFlow, urgentFlow, voidFlow, type DishCtx } from './tabletDeskDish';
@@ -510,7 +509,6 @@ export function TabletDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <FrontlineLinks current="tablet" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：每桌还差几道 */}

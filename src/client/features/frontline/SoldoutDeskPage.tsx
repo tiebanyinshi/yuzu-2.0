@@ -28,7 +28,6 @@ import { Badge, Card, Kbd, Notice, SectionTitle, Skeleton } from '../../componen
 import { kitchenKey, menuKey, useDiningOutlets, useKitchenBoard } from '../dining/queries';
 import { OutletFilter } from '../dining/slots';
 import { AskPanel, useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import {
   effectText,
   findDishes,
@@ -362,11 +361,6 @@ export function SoldoutDeskPage() {
             </span>
             <span className="text-[13px] text-ink-2" data-testid="soldout-stats">
               营业日 <b className="num text-ink">{board?.businessDate.slice(5) ?? '—'}</b> · 已沽清 <b className="num text-ink">{soldOut}</b> 道 · 限量 <b className="num text-ink">{limited}</b> 道
-            </span>
-            <span className="ml-auto flex flex-wrap items-center gap-3">
-              <span className="hidden sm:contents">
-                <FrontlineLinks current="soldout" />
-              </span>
             </span>
           </div>
           <div className="shrink-0 space-y-2 border-b border-line px-4 py-2">

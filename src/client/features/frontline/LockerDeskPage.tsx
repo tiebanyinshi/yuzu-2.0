@@ -35,7 +35,6 @@ import { lockerPending } from '../frontdesk/lockerPending';
 import { fk, useBoard } from '../frontdesk/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import { FrontdeskTabs } from './FrontdeskTabs';
 import { LockerAskPanel, useReasonAsk } from './lockerDeskAsk';
 import { useLockerHardware, type ControllerView } from './lockerDeskHardware';
@@ -717,7 +716,6 @@ function LockerDesk() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <FrontlineLinks current="locker" />
         <button
           type="button"
           onClick={() => no('通知（报修推给工程部、没打扫的柜子待办）：暂未开放', '报修以后先当面告诉工程部')}

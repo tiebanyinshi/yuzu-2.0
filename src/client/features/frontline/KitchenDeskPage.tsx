@@ -37,7 +37,6 @@ import { kitchenKey, menuKey, tablesKey, useKitchenBoard, useServerNow } from '.
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { orderCardLookup } from './orderDeskCard';
 import { AskPanel, useAsk, type AskOpt } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import {
@@ -816,9 +815,6 @@ export function KitchenDeskPage() {
             </button>
           ))}
         </div>
-        <span className="hidden md:contents">
-          <FrontlineLinks current="kitchen" />
-        </span>
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：标题行、说明、页签、表或格子 */}

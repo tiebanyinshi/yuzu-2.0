@@ -43,6 +43,8 @@ export function openPrepayReceipt(visitId: number, depositId: number): boolean {
  */
 export async function askPrepay(o: {
   x: VisitDetail;
+  /** 这次一起结的另外几张手牌（2026-12-04 收银需求 07：预付按勾了结的全部手牌此刻应收的合计，记在 x 这张上） */
+  also?: { id: number; code: string }[];
   title: string;
   askFor: (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
   toast: ReturnType<typeof useToast>;
@@ -57,18 +59,26 @@ export async function askPrepay(o: {
   askPayer?: boolean;
 }): Promise<PrepayAnswer | 'none' | null> {
   const { x, title, askFor, toast } = o;
+  const also = o.also ?? [];
   let q: PrepayQuote;
+  let alsoQ: PrepayQuote[];
   try {
-    q = await api.get<PrepayQuote>(`/api/frontdesk/visits/${x.id}/prepay-quote`);
+    const all = await Promise.all([x.id, ...also.map((m) => m.id)].map((id) => api.get<PrepayQuote>(`/api/frontdesk/visits/${id}/prepay-quote`)));
+    q = all[0]!;
+    alsoQ = all.slice(1);
   } catch (e) {
     toast({ tone: 'error', title: '此刻应收没取回来', body: errorMessage(e) });
     return null;
   }
-  const due = q.currentDueCents;
+  const due = q.currentDueCents + alsoQ.reduce((n, a) => n + a.currentDueCents, 0);
+  // 一张：照旧写怎么算的；几张：每张此刻应收加起来
+  const breakdown = also.length
+    ? `这次结账 ${also.length + 1} 张手牌：${[`${x.tag.code} ${formatYuan(q.currentDueCents)}`, ...also.map((m, i) => `${m.code} ${formatYuan(alsoQ[i]!.currentDueCents)}`)].join(' + ')} = 此刻应收 ${formatYuan(due)}`
+    : `手牌 ${x.tag.code}：${prepayBreakdown(q)}`;
   if (due === 0 && o.allowNone) {
     const r = await askFor({
       title,
-      prompt: `手牌 ${x.tag.code}：${prepayBreakdown(q)}，不用先收钱`,
+      prompt: `${breakdown}，不用先收钱`,
       options: [
         { label: '只锁牌，不收钱', sub: '客人回来照常消费；之后新增的照常计费', value: 'none' },
         { label: '另收一笔预付', sub: '例如客人要先押一笔', value: 'collect' },
@@ -79,7 +89,7 @@ export async function askPrepay(o: {
   }
   const a = await askFor({
     title,
-    prompt: `手牌 ${x.tag.code}：${prepayBreakdown(q)}。收多少？${due > 0 ? `直接回车 = ${formatYuan(due)}` : ''}`,
+    prompt: `${breakdown}。收多少？${due > 0 ? `直接回车 = ${formatYuan(due)}` : ''}${also.length ? `（记在手牌 ${x.tag.code} 上，一起结账时抵扣）` : ''}`,
     placeholder: '预付金额',
     fallback: due > 0 ? centsToInput(due) : undefined,
   });
@@ -99,6 +109,8 @@ export async function askPrepay(o: {
     const r = await askFor({ title, prompt: '谁付的？（选填，例如「由 A8075 代付」），直接回车跳过', placeholder: '选填', fallback: '' });
     if (r === null) return null;
     payerNote = r.trim().slice(0, 64);
+    // 几张一起预付的，确认单上写明含哪几张
+    if (also.length) payerNote = [payerNote, `含手牌 ${also.map((m) => m.code).join('、')}`].filter(Boolean).join(' · ').slice(0, 64);
   }
   const method = (await askFor({
     title,

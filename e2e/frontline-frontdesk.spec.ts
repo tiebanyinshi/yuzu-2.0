@@ -118,22 +118,15 @@ test.describe('前端线 · 发卡台（新版）', () => {
     await expectFits(page);
   });
 
-  test('换到原地址：/crm/new/frontdesk 跳过来，侧栏「新版」一栏不再列；页头能跳去收银台再跳回来；旧版删了，没有「旧版」按钮，-old 跳回原地址', async ({ page }) => {
+  test('换到原地址：/crm/new/frontdesk 跳过来，侧栏「新版」一栏不再列；页头没有新版互跳；旧版删了，没有「旧版」按钮，-old 跳回原地址', async ({ page }) => {
     await login(page, 'linlan');
     await page.goto('/crm/new/frontdesk');
     await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
     await expect(page.getByTestId('issue-desk')).toBeVisible();
     await expect(page.getByRole('navigation', { name: '主导航', exact: true }).getByTestId('frontline-nav-frontdesk')).toHaveCount(0);
 
-    // 页头「新版」互跳：列的是另外几页（不含当前这一页），点了去收银台（也换到了原地址），再从那边跳回来
-    const links = page.getByTestId('frontline-links');
-    await expect(links.getByTestId('frontline-link-frontdesk')).toHaveCount(0);
-    await links.getByTestId('frontline-link-cashier').click();
-    await expect(page).toHaveURL(/\/crm\/cashier$/);
-    await expect(page.getByTestId('cashier-desk')).toBeVisible();
-    await page.getByTestId('frontline-links').getByTestId('frontline-link-frontdesk').click();
-    await expect(page).toHaveURL(new RegExp(`${NEW_URL}$`));
-    await expect(page.getByTestId('issue-desk')).toBeVisible();
+    // 2026-12-04 收银需求 05：页头「新版 收银台 点单 ……」那一行去掉了，各页由侧栏原入口进
+    await expect(page.getByTestId('frontline-links')).toHaveCount(0);
 
     // 8.3.23 起旧版删了（店主 2026-12-03 QM9）：页头没有「旧版」按钮，-old（书签、站内通知里还有）跳回原地址
     await expect(page.getByTestId('issue-old')).toHaveCount(0);

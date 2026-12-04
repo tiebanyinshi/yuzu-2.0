@@ -17,7 +17,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, useSearchParams } from 'react-router';
-import { FrontlineLinks } from './FrontlineNav';
 import { defaultTier, itemCategoryKey, itemCategoryTabs, PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import {
   DINING_OUTLET_LABELS,
@@ -1012,7 +1011,6 @@ export function OrderDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <FrontlineLinks current="order" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左上：菜单 */}

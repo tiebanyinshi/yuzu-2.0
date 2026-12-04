@@ -40,7 +40,6 @@ import { PENDING_STORE_FAILED, PendingPanel, useFrontdeskOp, useFrontdeskPending
 import { ReaderStatusLine } from '../frontdesk/TagCardInput';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import {
   closedText,
   chargeText,
@@ -633,7 +632,6 @@ export function MealGateDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <FrontlineLinks current="mealgate" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：此刻的餐段、这一餐的统计、今天登记的列表 */}

@@ -61,7 +61,6 @@ import {
 } from './complaintDeskModel';
 import { readComplaintPending, useComplaintPending, type ComplaintOutcome } from './complaintDeskPending';
 import { DetailBox, ElsewhereBox, RecentBox, type Recent } from './complaintDeskSide';
-import { FrontlineLinks } from './FrontlineNav';
 import { createDigitHold } from './roomDeskModel';
 
 /** 底部一排键（照 demo） */
@@ -818,7 +817,6 @@ export function ComplaintDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!access.see && ' · 只能登记'}
         </span>
-        <FrontlineLinks current="complaints" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：统计、筛选、台账 */}

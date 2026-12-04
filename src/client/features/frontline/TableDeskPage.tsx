@@ -49,7 +49,6 @@ import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/
 import { useShiftReady } from '../shift/ShiftGate';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { orderCardLookup } from './orderDeskCard';
 import { createDigitHold } from './roomDeskModel';
@@ -1111,7 +1110,6 @@ export function TableDeskPage() {
             结账记录
           </button>
         )}
-        <FrontlineLinks current="tables" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：桌台看板 */}

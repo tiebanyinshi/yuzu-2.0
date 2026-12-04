@@ -14,7 +14,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { DeskPending } from './DeskPending';
-import { FrontlineLinks } from './FrontlineNav';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { useQueryClient } from '@tanstack/react-query';
 import { matchTags, normalizeTagCode, uniqueTagMatch, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
@@ -38,7 +37,7 @@ import { pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pe
 import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 import { useBusinessToday } from '../../lib/revenue';
 import type { LineOp } from './CashierLineOps';
-import { cashierDeskCommands, useCashierDeskPayKeys, useCashierDeskScan } from './cashierDeskActions';
+import { cashierDeskCommands, checkoutBlock, useCashierDeskPayKeys, useCashierDeskScan, usePayDueGuard } from './cashierDeskActions';
 import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, riskOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
@@ -259,29 +258,9 @@ export function CashierDeskPage() {
     countCard,
   });
 
-  // 不能直接收款的几种情况：写清为什么、先去做什么
-  const roomsOpen = (p?.rooms ?? []).length > 0;
-  const usagesUncharged = (p?.usages ?? []).some((u) => u.priced);
+  // 不能直接收款的几种情况：写清为什么、先去做什么（cashierDeskActions.ts）
   const waitingNos = (p?.sessions ?? []).filter((x) => x.status === 'waiting').map((x) => x.sessionNo);
-  const backfillBlocked = backfill.state.active && !backfill.request;
-  const block = !open
-    ? null
-    : payIds.length === 0
-      ? '左边一张手牌都没勾，这次不买单'
-      : needsTicket
-        ? `有手牌还没选票种（${(p?.visits ?? [])
-            .filter((x) => x.needsTicket)
-            .map((x) => x.tagCode)
-            .join('、')}）：切到那张手牌，敲 /改票种 选上`
-        : roomsOpen
-          ? '还住着客房：先在明细上面的提醒里点「退房」，退完再结账'
-          : usagesUncharged
-            ? '有计费的房间还没结束使用：先在明细上面的提醒里点「结束使用并挂房费」'
-            : backfillBlocked
-              ? '正在补录纸质单，先填好实际离店时间'
-              : !can('frontdesk.checkout')
-                ? '这个账号没有结账权限'
-                : null;
+  const block = open ? checkoutBlock({ p, picked: payIds.length, needsTicket, backfillBlocked: backfill.state.active && !backfill.request, canCheckout: can('frontdesk.checkout') }) : null;
   const ready = paying && total !== null && pay.remaining === 0 && pay.ok && !preview.isFetching && shiftReady.ready && !block;
 
   const startPay = () => {
@@ -654,14 +633,17 @@ export function CashierDeskPage() {
         setPayText('');
         return toast({ tone: 'error', title: '扫码通道没开，这一笔没有收', body: payMs.scanOff ?? undefined });
       }
-      if (!/^[0-9A-Za-z]{6,20}$/.test(code)) return toast({ tone: 'error', title: '交易参考号要 6–20 位', body: '照 POS 小票上的输' });
-      pay.addPreset('bank_card', payStep.amount, { ref: `${payStep.label} ${code}` });
+      // 2026-12-04 收银需求 01：POS机、第三方支付收完直接回车就记下（参考号可以不输）；输了的照旧要 6–20 位
+      if (code && !/^[0-9A-Za-z]{6,20}$/.test(code)) return toast({ tone: 'error', title: '交易参考号要 6–20 位', body: '照 POS 小票上的输；不记参考号的清空输入框再按 Enter' });
+      // 参考号栏只放参考号本身（原来写成「星POS 123456」，收款明细的校验只认 4–20 位字母数字、当天查重也按原样比，带了名字就结不了账）
+      pay.addPreset('bank_card', payStep.amount, { ref: code.toUpperCase() });
       autoSubmit.current = payStep.amount >= payRemain;
       setPayStep(null);
       setPayText('');
       return;
     }
-    if (payRemain <= 0 && pay.rows.length > 0) return void submit();
+    // 2026-12-04 收银需求 08：应收 ¥0（全赠送、全退）不用再选方式、不加一笔 ¥0 的现金（原来加了以后「请填写金额」结不了），回车直接结
+    if (payRemain <= 0 && (pay.rows.length > 0 || (due === 0 && pay.remaining === 0))) return void submit();
     if (payHold(payText)) return;
     if (payText.trim() && (payTyped === null || payTyped <= 0)) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 100 或 99.5' });
     const m = payMethod.id;
@@ -729,6 +711,22 @@ export function CashierDeskPage() {
       autoSubmit.current = false;
       void submit();
     }
+  });
+  // 收款中应收变了：退出收款、重新按结账（2026-12-04 收银需求 09，cashierDeskActions.ts）
+  usePayDueGuard({
+    paying,
+    due,
+    fetching: preview.isFetching,
+    hold: scanWaiting || op.busy,
+    rows: pay.rows.length,
+    toast,
+    stop: () => {
+      autoSubmit.current = false;
+      setPayStep(null);
+      setPayText('');
+      setShowRows(false);
+      setPaying(false);
+    },
   });
   /** 放下这一组（这次不买单）：滴过的手牌、勾选、并单、代付、减免、券都清掉，回到敲牌号开始 */
   const dropGroup = () => {
@@ -899,7 +897,10 @@ export function CashierDeskPage() {
       if (paying && tab === 'lines') {
         // 收款时：焦点不在输入框也照样管用——回车收这一笔，↑↓ 换方式，敲的字进左边输入框
         if (typing) return;
-        if (e.key === 'Enter' && (e.target as HTMLElement | null)?.tagName !== 'BUTTON') {
+        // 鼠标点了收款方式以后焦点停在那个按钮上：回车照样是收这一笔 / 记下交易号，不是再点一次那个按钮（2026-12-04 收银需求 01：
+        // 原来点了「建行支付」「星POS」再按回车没反应）
+        const el = e.target as HTMLElement | null;
+        if (e.key === 'Enter' && (el?.tagName !== 'BUTTON' || payStep?.kind === 'pos' || !!el.closest('[data-testid="pay-methods"]'))) {
           e.preventDefault();
           payGo();
         } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !payStep) {
@@ -1170,6 +1171,7 @@ export function CashierDeskPage() {
     tags,
     inStore,
     mates,
+    payIds,
     teamKey,
     p,
     due,
@@ -1229,7 +1231,6 @@ export function CashierDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · 收银 {session.staff.displayName}
         </span>
-        <FrontlineLinks current="cashier" />
         {stats && (
           <span className="text-[12.5px] text-ink-3" data-testid="desk-stats">
             在店 <b className="num text-ink">{stats.inStore}</b> · 同行 <b className="num text-ink">{stats.groups}</b> 组 · 未结合计{' '}

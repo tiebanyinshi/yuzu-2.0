@@ -38,7 +38,6 @@ import { cn, isTypingTarget } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 import { clockroomKey } from './roomQueries';
 import { AskPanel, useAsk, type AskOpt } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import { LEGACY_PATHS } from './frontlinePaths';
 import { useScreenAnnouncer } from './screenDeskAnnouncer';
@@ -922,9 +921,6 @@ export function ScreenDeskPage() {
         >
           <Maximize2 className="size-3.5" aria-hidden /> 全屏投屏 <Kbd>F10</Kbd>
         </button>
-        <span className="hidden md:contents">
-          <FrontlineLinks current="screens" />
-        </span>
       </header>
       {/* 矮屏（平板横屏 1024×768、1280×720）上「这块屏现在放的」至少留够看几行，整块竖着滚，不把屏挤成一条缝 */}
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:p-6">

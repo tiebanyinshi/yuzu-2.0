@@ -52,7 +52,6 @@ import { ReaderStatusLine } from '../frontdesk/TagCardInput';
 import { clockroomKey, useClockroom } from './roomQueries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import { bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, poolSwipePaused, swipeMessageFor } from './poolDeskCard';
 import {
   afterDispatchText,
@@ -735,7 +734,6 @@ export function PoolDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!canDispatch && ' · 只能看、下钟'}
         </span>
-        <FrontlineLinks current="pool" />
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-2 overflow-y-auto p-2 sm:gap-4 sm:p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：几队的页签、空闲 / 在做、规则、排位表 */}

@@ -43,7 +43,6 @@ import { PendingPanel } from '../frontdesk/pending';
 import { useKitchenBoard, useServerNow } from '../dining/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import { LEGACY_PATHS } from './frontlinePaths';
 import { cardProblemForOrder, orderCardLookup } from './orderDeskCard';
 import { createDigitHold } from './roomDeskModel';
@@ -1056,9 +1055,6 @@ function BarDesk() {
             {todayLine(board.today)}
           </span>
         )}
-        <span className="hidden md:contents">
-          <FrontlineLinks current="bar" />
-        </span>
       </header>
       <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         <section className="flex min-h-[360px] min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="bar-main">

@@ -37,7 +37,6 @@ import { roomCenterKey, useRoomCenter } from './roomQueries';
 import { roomsKey } from '../../lib/rooms';
 import { useDeskCardSwipe, type CardMessage, type DeskCardSwipe } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import {
   bookedSoon,
   endAsk,
@@ -707,7 +706,6 @@ export function LeisureDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!canOp && ' · 只能看'}
         </span>
-        <FrontlineLinks current="leisure" />
         {canSetup && (
           <button
             type="button"

@@ -48,7 +48,6 @@ import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { AskPanel, useAsk } from './deskKit';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
-import { FrontlineLinks } from './FrontlineNav';
 import { ClockPendingTable, dispatchBooking, dispatchPending } from './ClockDeskPending';
 import { AnnouncerTip, ClockLogTable, ServingBoard, WaitingTable } from './ClockDeskBoard';
 import {
@@ -915,9 +914,6 @@ export function ClockDeskPage() {
                   {todayText(board)}
                 </span>
               )}
-              <span className="scroll-thin flex min-w-0 flex-1 basis-48 overflow-x-auto [&>span]:ml-auto [&>span]:flex-nowrap">
-                <FrontlineLinks current="clockroom" />
-              </span>
             </div>
             <div className="mt-1.5 flex min-w-0 items-center gap-2">
               <div role="tablist" aria-label="钟房的页签" className="scroll-thin flex min-w-0 flex-1 gap-1 overflow-x-auto" data-testid="clock-tabs">

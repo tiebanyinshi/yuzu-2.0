@@ -63,6 +63,7 @@ export function cashierDeskCommands({
   tags,
   inStore,
   mates,
+  payIds,
   teamKey,
   p,
   due,
@@ -112,6 +113,8 @@ export function cashierDeskCommands({
   tags: BoardTag[];
   inStore: BoardTag[];
   mates: Mate[];
+  /** 这次勾了结的几张（预付当前消费按它们一起算，2026-12-04 收银需求 07） */
+  payIds: number[];
   teamKey: string;
   p: CheckoutPreview | undefined;
   due: number | null;
@@ -226,8 +229,11 @@ export function cashierDeskCommands({
   /** F8 预付当前消费（8.3.28 I05）：按此刻应收收一笔预付（结账时照押金抵扣），可写谁付的；收完问要不要打确认单 */
   const cmdPrepay = async (x: VisitDetail) => {
     if (depositStop()) return;
+    // 2026-12-04 收银需求 07：勾了一起结的几张手牌，预付按它们此刻应收的合计（记在这张手牌上，结账时照押金抵扣）
+    const also = mates.filter((m) => m.visitId !== x.id && !m.merged && payIds.includes(m.visitId)).map((m) => ({ id: m.visitId, code: m.tagCode }));
     const pay = await askPrepay({
       x,
+      also,
       title: '预付当前消费',
       askFor,
       toast,
@@ -1058,4 +1064,44 @@ export function useCashierDeskPayKeys({
     return true;
   });
   return { payHold };
+}
+
+/**
+ * 2026-12-04 收银需求 09：收款中账单改了（赠送、恢复原价、退项、打折……应收变了），已登记的几笔不再算、退出收款，按结账重新收
+ * （原来「收齐就结清」还记着，改完回车把整笔收了、自动结了账）。扫码那一笔还在等结果、正在提交的不退（结果要查回）
+ */
+export function usePayDueGuard(o: { paying: boolean; due: number | null; fetching: boolean; hold: boolean; rows: number; toast: ReturnType<typeof useToast>; stop: () => void }) {
+  const dueAtPay = useRef<number | null>(null);
+  useEffect(() => {
+    if (!o.paying) {
+      dueAtPay.current = null;
+      return;
+    }
+    if (o.due === null || o.fetching) return;
+    if (dueAtPay.current === null) {
+      dueAtPay.current = o.due;
+      return;
+    }
+    if (o.due === dueAtPay.current || o.hold) return;
+    const was = dueAtPay.current;
+    dueAtPay.current = null;
+    o.stop();
+    o.toast({ tone: 'info', title: `应收变了：${formatYuan(was)} → ${formatYuan(o.due)}`, body: o.rows ? '刚才登记的几笔没有收，按结账重新收' : '按结账重新收' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [o.paying, o.due, o.fetching]);
+}
+
+/** 打开着的手牌不能直接收款的原因（写清为什么、先去做什么）；能收为 null */
+export function checkoutBlock(o: { p: CheckoutPreview | undefined; picked: number; needsTicket: boolean; backfillBlocked: boolean; canCheckout: boolean }): string | null {
+  if (o.picked === 0) return '左边一张手牌都没勾，这次不买单';
+  if (o.needsTicket)
+    return `有手牌还没选票种（${(o.p?.visits ?? [])
+      .filter((x) => x.needsTicket)
+      .map((x) => x.tagCode)
+      .join('、')}）：切到那张手牌，敲 /改票种 选上`;
+  if ((o.p?.rooms ?? []).length > 0) return '还住着客房：先在明细上面的提醒里点「退房」，退完再结账';
+  if ((o.p?.usages ?? []).some((u) => u.priced)) return '有计费的房间还没结束使用：先在明细上面的提醒里点「结束使用并挂房费」';
+  if (o.backfillBlocked) return '正在补录纸质单，先填好实际离店时间';
+  if (!o.canCheckout) return '这个账号没有结账权限';
+  return null;
 }

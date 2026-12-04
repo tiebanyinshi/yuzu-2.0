@@ -23,7 +23,6 @@ import { Badge, Button, Input, Notice, Segmented, Skeleton } from '../../compone
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { BookingDialog, CountDialog, GroupOpsPanel, groupKeys, SignatureView, SignDialog } from '../frontdesk/groupKit';
 import { FrontdeskTabs } from './FrontdeskTabs';
-import { FrontlineLinks } from './FrontlineNav';
 
 /** 一次接待最多 12 位（服务端同样的上限） */
 const MAX_BATCH = 12;
@@ -61,7 +60,6 @@ export function GroupDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <FrontlineLinks current="frontdesk" />
       </header>
       <GroupOpsPanel className="mx-4 mt-3 shrink-0 lg:mx-6" />
       <main className="flex min-h-0 flex-1 flex-wrap content-start gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
