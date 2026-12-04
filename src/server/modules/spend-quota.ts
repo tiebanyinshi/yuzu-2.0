@@ -1,7 +1,7 @@
 // 充值当日的储值消费比例（8.0.4 需求表 04，docs/MEMBERSHIP_V804.md 第 4 节）：算这位会员这个营业日还能用多少储值。
 // 判断在钱包已经锁住的会员一行之后（与充值、消费、退储值都串行），这里只读当天的充值、消费与余额流水，不另加锁。
 
-import { spendCap, type SpendQuota } from '@shared/spend-quota';
+import { rechargedLabel, spendCap, type SpendQuota, type SpendRule } from '@shared/spend-quota';
 import { formatYuan } from '@shared/money';
 import type { Db } from '../db';
 import { unprocessable } from '../lib/errors';
@@ -10,7 +10,8 @@ import { unprocessable } from '../lib/errors';
  * 这位会员这个营业日的额度；当天没充值、或比例是「不限」时为 null。
  * reversing：这次马上要撤销的消费（结账时一起退的储值押金，8.2.5）——预览时当它已经退回，不算「已用」
  */
-export async function spendQuotaOf(db: Db, memberId: number, businessDate: string, pct: number | null, reversing: readonly number[] = []): Promise<SpendQuota | null> {
+export async function spendQuotaOf(db: Db, memberId: number, businessDate: string, rule: SpendRule, reversing: readonly number[] = []): Promise<SpendQuota | null> {
+  const { pct, base } = rule;
   if (pct === null) return null;
   const skip = reversing.length ? db`AND c.id NOT IN ${db(reversing)}` : db``;
   const [row] = await db<{ firstId: number | null; prior: number | null; carried: number; recharged: number; spent: number }[]>`
@@ -35,7 +36,8 @@ export async function spendQuotaOf(db: Db, memberId: number, businessDate: strin
                                    WHERE e.member_id = r.member_id AND e.reversal_id = r.reversal_id) x ON true
                WHERE r.member_id = ${memberId} AND r.entry_type = 'reversal' AND r.business_date = ${businessDate}
                  AND r.id > (SELECT id FROM first) AND c.id < (SELECT id FROM first)) AS carried,
-           (SELECT coalesce(sum(paid_amount), 0) FROM recharges WHERE member_id = ${memberId} AND business_date = ${businessDate}) AS recharged,
+           -- 当天充值：按 base 算实收加赠金（8.3.37 D3 默认），或只算实收
+           (SELECT coalesce(sum(paid_amount ${base === 'paid_plus_bonus' ? db`+ bonus_amount` : db``}), 0) FROM recharges WHERE member_id = ${memberId} AND business_date = ${businessDate}) AS recharged,
            (SELECT coalesce(sum(c.total_amount), 0) FROM consumptions c JOIN ledger_entries le ON le.consumption_id = c.id AND le.entry_type = 'consume'
              WHERE c.member_id = ${memberId} AND c.status = 'completed' AND c.business_date = ${businessDate}
                AND le.id > (SELECT id FROM first) ${skip}) AS spent`;
@@ -44,7 +46,7 @@ export async function spendQuotaOf(db: Db, memberId: number, businessDate: strin
   const priorBalance = Number(row.prior) + Number(row.carried);
   const cap = spendCap(recharged, priorBalance, pct);
   const spent = Number(row.spent);
-  return { businessDate, recharged, priorBalance, pct, cap, spent, remaining: Math.max(0, cap - spent) };
+  return { businessDate, recharged, base, priorBalance, pct, cap, spent, remaining: Math.max(0, cap - spent) };
 }
 
 /** 储值支付超过剩余额度时拒绝（RECHARGE_SPEND_CAP），带剩余额度；其余请用别的方式付（HY02：不能当场授权放行） */
@@ -52,7 +54,7 @@ export function assertWithinSpendQuota(q: SpendQuota | null, amount: number, mem
   if (!q || amount <= q.remaining) return;
   throw unprocessable(
     'RECHARGE_SPEND_CAP',
-    `会员「${memberName}」今天充了值：今天用储值最多 ${formatYuan(q.cap)}（充值前余额 ${formatYuan(q.priorBalance)} + 今日充值 ${formatYuan(q.recharged)} × ${q.pct}%），` +
+    `会员「${memberName}」今天充了值：今天用储值最多 ${formatYuan(q.cap)}（充值前余额 ${formatYuan(q.priorBalance)} + ${rechargedLabel(q.base)} ${formatYuan(q.recharged)} × ${q.pct}%），` +
       `剩余额度 ${formatYuan(q.remaining)}，这笔 ${formatYuan(amount)} 超了；其余请用别的方式付`,
     { remaining: q.remaining, cap: q.cap, recharged: q.recharged, priorBalance: q.priorBalance, pct: q.pct, spent: q.spent },
   );
@@ -63,10 +65,10 @@ export async function withSpendQuota<M extends { id: number }>(
   db: Db,
   members: M[],
   businessDate: string,
-  pct: number | null,
+  rule: SpendRule,
   reversing: readonly number[] = [],
 ): Promise<(M & { spendQuota: SpendQuota | null })[]> {
   const out: (M & { spendQuota: SpendQuota | null })[] = [];
-  for (const m of members) out.push({ ...m, spendQuota: await spendQuotaOf(db, Number(m.id), businessDate, pct, reversing) });
+  for (const m of members) out.push({ ...m, spendQuota: await spendQuotaOf(db, Number(m.id), businessDate, rule, reversing) });
   return out;
 }

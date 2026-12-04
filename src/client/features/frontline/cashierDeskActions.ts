@@ -41,6 +41,7 @@ import { discountAmountOf, type ReduceDraft } from './cashierDeskAdjust';
 import { moveBlock } from '../frontdesk/MoveLinesDialog';
 import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
+import type { NewCard } from './cashierDeskWallet';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import type { useBoard, useRefreshFrontdesk, useTicketTypes } from '../frontdesk/queries';
@@ -95,6 +96,7 @@ export function cashierDeskCommands({
   setSwapDlg,
   setTicketDlg,
   setMoveDlg,
+  setNewCard,
   now,
   noteKey,
   remarkRemoveReasons,
@@ -145,6 +147,8 @@ export function cashierDeskCommands({
   setTicketDlg: (x: boolean) => void;
   /** 转项一次转几项：打开柚子原来的转项框 */
   setMoveDlg: (x: boolean) => void;
+  /** 结账页现场办卡（8.3.37 I13）：打开会员工作台同一个建档框，建好记到这张手牌上、接着打开充值 */
+  setNewCard: (x: NewCard | null) => void;
   /** 服务器时间（毫秒）：判断明细是不是在自己能改的分钟内挂的 */
   now: number;
   /** 备注上一次没收到结果时用的操作编号（页面的 ref，跨渲染留着；见 remarkKeyFor） */
@@ -408,7 +412,21 @@ export function cashierDeskCommands({
     } catch (e) {
       return fail(e, '会员没查到');
     }
-    if (!list.length) return toast({ tone: 'error', title: `没有找到「${term}」`, body: '换手机号或卡号再查；没办卡的先到会员工作台办卡' });
+    if (!list.length) {
+      // 8.3.37 I13：查不到的就地办卡（同会员工作台的建档框，建好记到这张手牌上、接着充值），不再让客人去会员工作台
+      if (!can('member.write')) return toast({ tone: 'error', title: `没有找到「${term}」`, body: '换手机号或卡号再查；办卡请找有建档权限的同事' });
+      const next = await askFor({
+        title: '会员',
+        prompt: `没有找到「${term}」`,
+        options: [
+          { label: '现场办卡', sub: '建档后记到这张手牌上，接着充值', value: 'new' },
+          { label: '换个号再查', value: 'again' },
+        ],
+      });
+      if (next === 'new') setNewCard({ visitId: x.id, code: x.tag.code, term });
+      else if (next === 'again') void cmdMember(x);
+      return;
+    }
     let m = list[0]!;
     if (list.length > 1) {
       const picked = await askFor({

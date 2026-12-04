@@ -45,7 +45,7 @@ import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf
 import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
 import { seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
-import { CashierDeskRecharge, useStalePayRefresh } from './cashierDeskWallet';
+import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
 import { stagedHolds, useGroupBuy } from './cashierDeskGroupBuy';
@@ -210,6 +210,7 @@ export function CashierDeskPage() {
   });
   useStalePayRefresh(op.state);
   const [rechargeId, setRechargeId] = useState<number | null>(null);
+  const [newCard, setNewCard] = useState<NewCard | null>(null); // 结账页现场办卡（8.3.37 I13）
   // 单项打折的待确认在那一行的单项操作里处理（CashierLineOps 自己有面板），这里只用来提醒去哪处理
   const discountWaiting = !!pendingFor(useFrontdeskPending(), 'line_discount', selectedId);
   const depositOp = useFrontdeskOp<VisitDetail>({ type: 'tag_deposit', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
@@ -1196,6 +1197,7 @@ export function CashierDeskPage() {
     setSwapDlg,
     setTicketDlg,
     setMoveDlg,
+    setNewCard,
     now,
     noteKey,
     remarkRemoveReasons,
@@ -1473,7 +1475,16 @@ export function CashierDeskPage() {
         refreshTeam={refreshTeam}
         toast={toast}
       />
-      <CashierDeskRecharge memberId={rechargeId} onClose={() => setRechargeId(null)} />
+      <CashierDeskNewCard
+        card={newCard}
+        onClose={() => setNewCard(null)}
+        onBound={(id, memberId) => {
+          refreshTeam([id]);
+          setRechargeId(memberId);
+        }}
+      />
+      {/* 8.3.37 I13：充值框按这一单的应收推荐最低充值档（充多少、这一单就能全用储值结） */}
+      <CashierDeskRecharge memberId={rechargeId} due={dueShown !== null && dueShown > 0 ? { cents: dueShown, label: '这一单应收' } : undefined} onClose={() => setRechargeId(null)} />
     </div>
   );
 }

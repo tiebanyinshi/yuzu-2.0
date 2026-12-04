@@ -35,6 +35,7 @@ import { onRecharge } from './benefits';
 import { loadPricedItems, priceLine } from './pricing';
 import { loadSettings } from './settings';
 import { assertWithinSpendQuota, spendQuotaOf } from './spend-quota';
+import { spendRuleOf } from '@shared/spend-quota';
 import { lockPaymentShift, openShiftOf } from './shifts';
 import { applyBalance, assertNotMerged, lockMember, nextDocNo, type LockedMember } from './wallet-core';
 import { hashRequest } from '../lib/idempotency';
@@ -468,7 +469,7 @@ export async function consumeForCheckout(
     });
   }
   // 充值当日的储值消费比例（8.0.4 需求表 04，HY01–HY02）：超过剩余额度直接拒绝并显示剩余额度，其余请用别的方式付
-  assertWithinSpendQuota(await spendQuotaOf(tx, member.id, o.businessDate, settings.rechargeSpendPct), o.amount, member.name);
+  assertWithinSpendQuota(await spendQuotaOf(tx, member.id, o.businessDate, spendRuleOf(settings)), o.amount, member.name);
   const balance = { principal: member.principalBalance, bonus: member.bonusBalance };
   const split = splitDeduction(o.amount, balance, settings.deductionRule);
   if (!split.ok) {
@@ -528,7 +529,7 @@ export async function consumeForDeposit(
   if (o.amount > settings.maxConsumeCents) {
     throw unprocessable('OVER_LIMIT', `押金 ${formatYuan(o.amount)} 超过单笔消费上限 ${formatYuan(settings.maxConsumeCents)}，请改用其他方式`, { limit: settings.maxConsumeCents });
   }
-  assertWithinSpendQuota(await spendQuotaOf(tx, member.id, o.businessDate, settings.rechargeSpendPct), o.amount, member.name);
+  assertWithinSpendQuota(await spendQuotaOf(tx, member.id, o.businessDate, spendRuleOf(settings)), o.amount, member.name);
   const split = splitDeduction(o.amount, { principal: member.principalBalance, bonus: member.bonusBalance }, settings.deductionRule);
   if (!split.ok) {
     throw unprocessable('INSUFFICIENT_BALANCE', `会员「${member.name}」余额不足，还差 ${formatYuan(split.shortfall)}`, { memberId: member.id, available: split.available, shortfall: split.shortfall });
@@ -783,7 +784,7 @@ export async function consume(deps: Deps, raw: ConsumeInputData, ctx: OpContext)
     }
     const businessDate = businessDateOf(at, deps.config.timezone, settings.businessDayStartHour);
     // 充值当日的储值消费比例（8.0.4 需求表 04，HY01–HY02）：超过剩余额度直接拒绝，不能当场授权放行
-    assertWithinSpendQuota(await spendQuotaOf(tx, member.id, businessDate, settings.rechargeSpendPct), total, member.name);
+    assertWithinSpendQuota(await spendQuotaOf(tx, member.id, businessDate, spendRuleOf(settings)), total, member.name);
     // 超过单笔上限：其余核对都通过后再核销授权
     // 8.1.37：手动金额（不在项目列表里的「其他金额」）合计超过本人能扣的上限、本人又没有撤销会员消费权限的（店员），同样要当场授权
     const manual = input.customLines.reduce((sum, l) => sum + l.amount, 0);

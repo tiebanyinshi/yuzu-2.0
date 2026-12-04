@@ -50,6 +50,7 @@ import { COMPANY_REASONS, companyReasonText, MAX_COMPANY_NOTE } from '@shared/di
 import { expireMemberBonus } from '../bonus';
 import { loadSettings } from '../settings';
 import { withSpendQuota } from '../spend-quota';
+import { spendRuleOf } from '@shared/spend-quota';
 import { lockPaymentShift, lockRefundShift, openShiftOf, shiftDrawerLabel } from '../shifts';
 import { consumeForCheckout, reverseForCheckout } from '../wallet';
 import { assertOpen, businessDate, closeGroupIfEmpty, hashRequest, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
@@ -298,7 +299,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       await tx<{ consumptionId: number }[]>`
         SELECT consumption_id FROM tag_deposits WHERE visit_id IN ${tx(ids)} AND status = 'held' AND consumption_id IS NOT NULL`
     ).map((r) => Number(r.consumptionId));
-    const members = await withSpendQuota(tx, memberRows, date, (await loadSettings(tx)).rechargeSpendPct, reversing);
+    const members = await withSpendQuota(tx, memberRows, date, spendRuleOf(await loadSettings(tx)), reversing);
     // 浴票延迟（v0.7.25 续）：会员的门票在跳档宽限之上多给几分钟（按此刻推算的档阶，与结账时同一算法）
     const extensions = await memberTicketExtensions(
       tx,
