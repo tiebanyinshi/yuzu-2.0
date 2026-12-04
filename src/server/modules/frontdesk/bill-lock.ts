@@ -4,6 +4,7 @@
 //     转单（转出、转入）、作废明细、单项打折与撤下、改票种——核对过的账单不会再变；
 //   · 解锁：有结账权限的收银员填原因解锁；8.3.31（D2）后台打开「解开结账锁单要经理授权」（billUnlockRequireAuth）以后，
 //     值班经理以下的要当场授权（bill_unlock，授权核销在锁来访以后），默认不要；结账在锁来访以后自动解开（同一个事务）；
+//     8.3.39：团队成员先离场时锁上的（team-leave.ts），解锁拒绝，只在最后一起结账时解开；
 //   · 锁、解锁都带操作编号（bill_lock / bill_unlock），结果待确认照前台的做法；每张手牌各记一条审计（操作记录按来访读）。
 // 加锁顺序（docs/LOCKING.md 第 1 节）：来访（id 升序 FOR UPDATE，lockVisits）→ [解锁要授权时：授权凭据] → 改来访一行。不碰账单、手牌、会员。
 
@@ -11,6 +12,7 @@ import { z } from 'zod';
 import { can } from '@shared/permissions';
 import { consumeBillUnlockGrant } from '../../auth/grants';
 import { writeAudit } from '../../lib/audit';
+import type { Tx } from '../../db';
 import type { Deps, OpContext } from '../../lib/context';
 import { conflict, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
@@ -80,6 +82,11 @@ export async function unlockBills(deps: Deps, raw: unknown, ctx: OpContext): Pro
     for (const v of visits.values()) assertOpen(v);
     const todo = [...visits.values()].filter((v) => v.billLockedAt);
     if (todo.length === 0) throw conflict('NOT_BILL_LOCKED', '这几张手牌的账单没有锁着（可能刚结账或已被别人解锁），请刷新');
+    // 8.3.39：先离场的团队成员不解锁（门票已计到离场那一刻，账单不能再改；最后一起结账时自动解开）
+    await assertNotTeamLeft(
+      tx,
+      todo.map((v) => v.id),
+    );
     // 8.3.31 D2：开关打开以后值班经理以下的要当场授权（来访锁之后核销）
     let approval: { approverId: number; approverName: string } | null = null;
     if ((await loadFrontdeskRules(tx)).billUnlockRequireAuth && !can(ctx.actor, 'auth.discount')) {
@@ -110,4 +117,13 @@ export async function unlockBills(deps: Deps, raw: unknown, ctx: OpContext): Pro
     return refId;
   });
   return refId;
+}
+
+/** 账单解锁时：先离场的团队成员不解锁（最后一起结账时自动解开）。调用方已锁来访 */
+export async function assertNotTeamLeft(tx: Tx, visitIds: number[]) {
+  if (visitIds.length === 0) return;
+  const [left] = await tx<{ tagCode: string }[]>`
+    SELECT h.code AS tag_code FROM visits v JOIN hand_tags h ON h.id = v.tag_id
+    WHERE v.id IN ${tx(visitIds)} AND v.team_left_at IS NOT NULL ORDER BY h.code LIMIT 1`;
+  if (left) throw conflict('TEAM_LEFT', `手牌 ${left.tagCode} 的客人已经离场（团队），账单不能再改；最后一起结账时自动解开`);
 }

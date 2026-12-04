@@ -191,6 +191,8 @@ export const FENCED_OPS = [
   // 8.3.34（迁移 814）：团购券收款前登记、撤掉（编号记在 idempotency_keys，ref_id 是那位客人的来访；登记的编号也记在 visit_group_buys.client_key）
   'group_buy_hold',
   'group_buy_hold_remove',
+  // 8.3.39（迁移 822）：团队成员先离场（编号记在 idempotency_keys，ref_id 是离场的那张来访）
+  'team_leave',
   // 8.2.8（迁移 600）：餐厅入口登记进餐（编号记在 idempotency_keys，ref_id 是那次来访，也记在 meal_entries.client_key）
   'meal_entry',
   // 8.2.30（迁移 760）：收银申请（编号记在 idempotency_keys，ref_id 是那张申请，也记在 cashier_requests.client_key）

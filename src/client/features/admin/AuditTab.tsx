@@ -96,6 +96,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   group_booking_cancelled: { label: '取消团队预订', tone: 'lake' },
   group_booking_signed: { label: '团队负责人签字', tone: 'yuzu' },
   group_booking_imported: { label: '导入团队预订', tone: 'yuzu' },
+  frontdesk_team_leave: { label: '团队成员先离场', tone: 'lake' },
   frontdesk_ticket_discount: { label: '门票打折', tone: 'yuzu' },
   frontdesk_ticket_discount_revoke: { label: '门票恢复原价', tone: 'lake' },
   cashier_request_submit: { label: '提交收银申请', tone: 'ember' },

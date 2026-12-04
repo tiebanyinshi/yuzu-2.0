@@ -38,11 +38,13 @@ export const CollectDepositInput = z
     ref: z.string().trim().max(64, '收款备注最多 64 字').default(''),
     /** 储值扣：员工确认时看到的本金 / 赠金扣款构成 */
     expectedSplit: z.object({ principal: cents('扣本金'), bonus: cents('扣赠金') }).optional(),
-    /** 8.3.28 I05：押金还是预付当前消费（团队主牌预付 I09 再开）；谁付的 */
-    kind: z.enum(['deposit', 'current_bill_prepay'], '押金种类不对').default('deposit'),
+    /** 8.3.28 I05：押金还是预付当前消费；8.3.39 I09：团队主牌预付（只收在团队的主手牌上、不能用储值）；谁付的 */
+    kind: z.enum(['deposit', 'current_bill_prepay', 'group_master_prepay'], '押金种类不对').default('deposit'),
     payerNote: z.string().trim().max(64, '付款人备注最多 64 字').default(''),
   })
-  .refine((v) => v.method !== 'wallet' || v.expectedSplit !== undefined, '缺少确认时的扣款构成，请重新核对');
+  .refine((v) => v.method !== 'wallet' || v.expectedSplit !== undefined, '缺少确认时的扣款构成，请重新核对')
+  // 团队主牌预付要抵最后一起结账的应收：储值扣的结账时退回原卡、不抵，所以只收现金类（8.3.39）
+  .refine((v) => v.kind !== 'group_master_prepay' || v.method !== 'wallet', '团队主牌预付不能用储值，请收现金、微信、支付宝或银行卡');
 
 export const RefundDepositInput = z.object({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') });
 
@@ -70,11 +72,18 @@ export async function collectDeposit(deps: Deps, visitId: number, raw: unknown, 
     const at = ctx.at ?? new Date();
     const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
     assertOpen(visit);
+    if (kind === 'group_master_prepay') await assertTeamMaster(tx, visitId);
     const id = await insertDeposit(tx, deps, { visit, input, key, shiftId, at, ctx });
     await saveKey(tx, key, 'tag_deposit', requestHash, id, ctx.actor.id);
     return id;
   });
   return getVisit(deps.sql, visitId, deps.config.timezone);
+}
+
+/** 团队主牌预付（8.3.39 I09）只收在团队的主手牌上（主手牌先离场时收全团的预付） */
+async function assertTeamMaster(tx: Tx, visitId: number) {
+  const [g] = await tx<{ id: number }[]>`SELECT id FROM visit_groups WHERE master_visit_id = ${visitId} AND group_booking_id IS NOT NULL`;
+  if (!g) throw unprocessable('NOT_TEAM_MASTER', '团队主牌预付只收在团队的主手牌上；成员先离场收「预付当前消费」');
 }
 
 /**
@@ -139,9 +148,21 @@ export async function refundDeposit(deps: Deps, depositId: number, raw: unknown,
     const at = ctx.at ?? new Date();
     const visit = (await lockVisits(tx, [peek.visitId])).get(peek.visitId)!;
     assertOpen(visit);
-    const [d] = await tx<DepositRow[]>`
-      SELECT id, deposit_no, visit_id, method, amount, member_id, consumption_id, status FROM tag_deposits WHERE id = ${depositId} FOR UPDATE`;
+    const [d] = await tx<(DepositRow & { kind: string })[]>`
+      SELECT id, deposit_no, visit_id, method, amount, member_id, consumption_id, status, kind FROM tag_deposits WHERE id = ${depositId} FOR UPDATE`;
     if (d!.status !== 'held') throw conflict('DEPOSIT_REFUNDED', `押金 ${d!.depositNo} 已经退过了，不会重复退`);
+    // 团队先离场（8.3.39，Codex 审查与安全审查 0fc9eca）：放行用的现金类预付离场以后不能单独退，最后一起结账时照押金抵扣（结账的自动退照常）；
+    //   · 这张手牌离场了：它押着的预付是它放行时收的；
+    //   · 主手牌先离场了：团里押着的预付都算进了它放行时的全团应收。
+    // 这张手牌的来访已锁，离场也要锁团里在店的每一张（含这张），两边排队；储值扣的不算放行的钱，照常退
+    if (d!.method !== 'wallet' && (d!.kind === 'current_bill_prepay' || d!.kind === 'group_master_prepay')) {
+      const [left] = await tx<{ leftAt: string | null; masterLeftAt: string | null }[]>`
+        SELECT v.team_left_at AS left_at,
+               (SELECT m.team_left_at FROM visit_groups g JOIN visits m ON m.id = g.master_visit_id WHERE g.id = v.group_id AND m.status = 'open') AS master_left_at
+        FROM visits v WHERE v.id = ${d!.visitId}`;
+      if (left?.leftAt) throw conflict('TEAM_LEFT', `这张手牌已团队先离场，预付 ${d!.depositNo} 是放行时收的，等团队一起结账时抵扣，不能单独退`);
+      if (left?.masterLeftAt) throw conflict('TEAM_LEFT', `团队的主手牌已先离场，预付 ${d!.depositNo} 算进了放行时的全团应收，等团队一起结账时抵扣，不能单独退`);
+    }
     // 锁牌外出的预售（8.2.7）：牌还锁着不能单独退
     await assertDepositNotLocking(tx, d!.id, d!.depositNo);
     const date = await businessDate(tx, deps, at);
