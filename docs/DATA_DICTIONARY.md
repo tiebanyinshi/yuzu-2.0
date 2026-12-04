@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 505 张表、6008 列。
+共 505 张表、6010 列。
 
 ## 目录
 
@@ -6951,6 +6951,8 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | revoked_at | timestamp with time zone |  | 是 |  |  | 撤销的时间 |
 | revoke_reason | text |  | 是 |  |  | 撤销的原因 |
 | bill_line_discount_id | bigint |  | 是 |  | bill_line_discounts | 打折类结账时记成的那一条单项折扣 |
+| tier | text |  | 是 |  |  | 打折类（8.3.32）：打折人当时的折扣档 cashier / duty / lead / owner（与单项打折同一套）；降档为空 |
+| floor_pct | smallint |  | 是 |  |  | 打折类（8.3.32）：打折人当时那一档的下限（收原价的百分之几），超了要当场授权；降档为空 |
 
 ### visit_ticket_changes
 

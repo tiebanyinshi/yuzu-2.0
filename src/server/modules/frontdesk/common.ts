@@ -94,6 +94,8 @@ export const FRONTDESK_OPS = [
   'bill_adjustment_revoke',
   'ticket_downgrade',
   'ticket_downgrade_revoke',
+  'ticket_discount',
+  'ticket_discount_revoke',
 ] as const;
 export type FrontdeskOp = (typeof FRONTDESK_OPS)[number];
 
@@ -147,6 +149,8 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   bill_adjustment_revoke: ['frontdesk.checkout'],
   ticket_downgrade: ['frontdesk.checkout'],
   ticket_downgrade_revoke: ['frontdesk.checkout'],
+  ticket_discount: ['frontdesk.checkout'],
+  ticket_discount_revoke: ['frontdesk.checkout'],
 };
 
 export const abandonedError = () => conflict('OP_ABANDONED', '这笔操作已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新填写一笔');

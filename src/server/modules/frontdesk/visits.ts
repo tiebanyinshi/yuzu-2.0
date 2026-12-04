@@ -74,6 +74,7 @@ import { extraHistory } from './visit-history-extra';
 import { checkinCategory, derivedKey, GuestCheckinFields, recordBookedTechnician } from './guest-tx';
 import { arriveBookingsTx, blacklistedError, blacklistHits, loadRiskRules, lockArrivableBookings, unsettledDebts, visitsToday, type LockedRiskBooking } from './risk';
 import { awayLockOf } from './away-lock';
+import { withTicketDiscount } from './ticket-line-discount';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const tagCode = z.string('请输入牌号').transform(normalizeTagCode).pipe(z.string().regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）'));
@@ -1117,7 +1118,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     incidents,
     remarks: await visitRemarks(db, v.id, v.groupId),
     guest: await guestProfile(db, v, guestRules),
-    ticket: await visitTicket(db, v.id, v.closedAt ? new Date(v.closedAt) : new Date(now!.now), today),
+    // 8.3.32 门票打折：在店的客人带上门票上有效的那条（按此刻的门票算）
+    ticket: await withTicketDiscount(db, v.id, v.status === 'open', await visitTicket(db, v.id, v.closedAt ? new Date(v.closedAt) : new Date(now!.now), today)),
     checkout: lastCheckout ? { id: lastCheckout.id, checkoutNo: lastCheckout.checkoutNo, status: lastCheckout.status } : null,
     bill: { id: v.billId, billNo: v.billNo, status: v.billStatus, amountCents: v.amountCents, lineCount: v.lineCount, discountCents },
     lines,
@@ -1196,7 +1198,19 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
   // 锁牌外出（8.2.7）：锁、解锁的编号记在那次来访上
   // 结账锁单、解锁（8.3.27）：编号记在一起锁的第一张来访上
   // 整单调整、撤销（8.3.30）：编号记在挂的那张来访上
-  const onVisit = ['tag_away_lock', 'tag_away_unlock', 'meal_entry', 'bill_lock', 'bill_unlock', 'bill_adjustment', 'bill_adjustment_revoke', 'ticket_downgrade', 'ticket_downgrade_revoke'] as const;
+  const onVisit = [
+    'tag_away_lock',
+    'tag_away_unlock',
+    'meal_entry',
+    'bill_lock',
+    'bill_unlock',
+    'bill_adjustment',
+    'bill_adjustment_revoke',
+    'ticket_downgrade',
+    'ticket_downgrade_revoke',
+    'ticket_discount',
+    'ticket_discount_revoke',
+  ] as const;
   if ((onVisit as readonly string[]).includes(row.opType)) {
     return {
       found: true as const,

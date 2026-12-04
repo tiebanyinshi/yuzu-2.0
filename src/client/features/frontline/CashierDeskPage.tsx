@@ -64,7 +64,7 @@ import { CashierDeskRecharge, useStalePayRefresh } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
 import { useTicketDowngrade } from './cashierDeskTicket';
-import { useAskPick, useCashierDeskCard } from './cashierDeskCard';
+import { useAskPick, useCashierDeskCard, useLaterFocus } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
 import { CashierDeskBanners } from './CashierDeskBanners';
 
@@ -513,7 +513,7 @@ export function CashierDeskPage() {
   const lineCmd = (start: LineOp) => {
     if (!v || !open) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
     if (paying) return toast({ tone: 'info', title: '正在收款', body: '先按 Esc 退回账单再改明细' });
-    if (ticketSel) return toast({ tone: 'info', title: TICKET_GUARD, body: '要免票或换票种：在门票这一行按 →（改票种）；整单优惠按 F3 打折（按几折算整单）或 F4 减免' });
+    if (ticketSel) return start === 'void' ? toast({ tone: 'info', title: TICKET_GUARD, body: '要免票或换票种：在门票这一行按 →（改票种）' }) : void cmdTicket(v); // 8.3.32：门票打折、赠送、改价走门票的那一问
     if (!can('frontdesk.operate') || !curLine) return toast({ tone: 'info', title: '这张手牌没有可以操作的项目' });
     goTab('lines');
     setSupplement(null);
@@ -592,20 +592,21 @@ export function CashierDeskPage() {
 
   /** 就地问一句时数字键选第几项：等一下再选，又来了别的键就作废（读卡器打的卡号里的数字不能当成选项；在 cashierDeskCard.ts） */
   const askPick = useAskPick();
+  const askFocus = useLaterFocus(inputRef);
   const askFor = (a: Omit<Ask, 'resolve'>) =>
     new Promise<string | null>((resolve) => {
       askPick.current?.cancel();
       setAskCur(0);
       setAskText('');
       setAsk({ ...a, resolve });
-      window.setTimeout(() => inputRef.current?.focus(), 30);
+      askFocus.later();
     });
   const askDone = (value: string | null) => {
     askPick.current?.cancel();
     const a = ask;
     setAsk(null);
     setAskText('');
-    inputRef.current?.blur();
+    askFocus.drop();
     a?.resolve(value);
   };
   /** 回车：敲了字就用敲的；没敲就用选中的那一项 */

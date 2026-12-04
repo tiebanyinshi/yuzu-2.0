@@ -32,6 +32,8 @@ export const SENSITIVE_AUDIT_ACTIONS = [
   'frontdesk_bill_adjustment_revoke',
   'frontdesk_ticket_downgrade',
   'frontdesk_ticket_downgrade_revoke',
+  'frontdesk_ticket_discount',
+  'frontdesk_ticket_discount_revoke',
   'frontdesk_bill_unlocked',
 ] as const;
 

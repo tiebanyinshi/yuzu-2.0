@@ -306,13 +306,17 @@ test.describe('前端线 · 收银台（新版）', () => {
       await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
     }
 
-    // 门票：↑ 选中，F5 赠送提示改用改票种或整单优惠
+    // 门票：↑ 选中，F5 赠送打开门票的那一问（8.3.32：门票能打折、赠送、改价），Esc 收起；Del 提示门票不能退项
     const ticket = page.getByTestId('line-ticket');
     if (await ticket.count()) {
       for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowUp');
       await expect(ticket).toHaveAttribute('aria-pressed', 'true');
       await page.keyboard.press('F5');
-      await expect(page.getByText('门票按票种和在店时长算，不能直接打折、赠送、改价或退')).toBeVisible();
+      await expect(page.getByRole('group', { name: '门票' })).toContainText('赠送');
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('group', { name: '门票' })).toHaveCount(0);
+      await page.keyboard.press('Delete');
+      await expect(page.getByText('门票按票种和在店时长算，不能退项')).toBeVisible();
     }
     await page.keyboard.press('Shift+Space');
     await expect(page.getByText('「买单不离场」暂未开放')).toBeVisible();

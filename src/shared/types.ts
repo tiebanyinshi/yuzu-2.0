@@ -389,7 +389,9 @@ export interface SettlementAnomaly {
     | 'company_charge'
     // 8.3.31（I16、D2）：门票一键降档（含撤销）、解开结账锁单
     | 'ticket_downgrade'
-    | 'bill_unlock';
+    | 'bill_unlock'
+    // 8.3.32（I16）：门票打折 / 赠送 / 改价（含恢复原价）
+    | 'ticket_discount';
   at: string | null;
   docNo: string | null;
   memberName: string | null;

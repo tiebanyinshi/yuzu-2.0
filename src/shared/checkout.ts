@@ -303,6 +303,8 @@ export interface CheckoutPreview {
       /** 一键降档（8.3.31 I16）：降了几档（0、-1……）与按在店时长算出的档数；升级前的服务端没有这两项 */
       segmentsDelta?: number;
       rawSegments?: number;
+      /** 门票打折 / 赠送 / 改价（8.3.32 I16）：按此刻的门票算，少收的已算进 lineDiscount；失效的改价 stale 为真、按不打折算 */
+      discount?: import('./ticket-discount').TicketDiscountView | null;
     } | null;
     /** 这位客人跳档用的宽限（分钟）：「门票跳档宽限」+ 会员的浴票延迟（v0.7.25 续）；还没选票种时页面按它先算 */
     graceMinutes: number;

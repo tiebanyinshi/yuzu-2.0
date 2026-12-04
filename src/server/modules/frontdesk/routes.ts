@@ -23,6 +23,7 @@ import { awayLockVisit, awayUnlockVisit } from './away-lock';
 import { lockBills, unlockBills } from './bill-lock';
 import { createAdjustment, revokeAdjustment } from './bill-adjustments';
 import { downgradeTicket, revokeTicketDowngrade } from './ticket-downgrade';
+import { discountTicket, revokeTicketDiscount } from './ticket-line-discount';
 import { prepayQuote } from './prepay';
 import { resolveReadableDate } from '../ledger';
 import { currentStoreId } from '../../lib/store-context';
@@ -291,6 +292,15 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     return getVisit(sql, await revokeTicketDowngrade(deps, id, req.body, ctxOf(req)), deps.config.timezone);
   });
+  // 门票打折 / 赠送 / 改价、恢复原价（8.3.32 I16）
+  app.post('/api/frontdesk/visits/:id/ticket-discount', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await discountTicket(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
+  app.post('/api/frontdesk/visits/:id/ticket-discount/revoke', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return getVisit(sql, await revokeTicketDiscount(deps, id, req.body, ctxOf(req)), deps.config.timezone);
+  });
 
   // 转单（v0.7.6）：挂错手牌的明细转到另一位在店客人的手牌上（操作编号；权限与作废明细相同）
   app.post('/api/frontdesk/lines/move', { preHandler: guard('frontdesk.operate') }, async (req) => moveLines(deps, req.body, ctxOf(req)));
@@ -350,7 +360,8 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
       memberIds = pre.members.map((m) => m.id);
       lines = withTicketLines(
         await couponLines(sql, billIds),
-        pre.visits.flatMap((v) => (v.ticket ? [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }] : [])),
+        // 打过折的门票（8.3.32）不再用券
+        pre.visits.flatMap((v) => (v.ticket && !v.ticket.discount ? [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }] : [])),
       );
     } else {
       const pre = await previewTableCheckout(deps, input.tableSessionIds, at);

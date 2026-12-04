@@ -12,6 +12,7 @@ import { KITCHEN_STATUS_LABELS } from '@shared/dining';
 import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail, type VisitHistoryEvent } from '@shared/frontdesk';
 import { sortedVisitIds } from '@shared/grants';
 import { rateLabel } from '@shared/line-discount';
+import { ticketDiscountTag } from '@shared/ticket-discount';
 import { maskPhone } from '@shared/labels';
 import { technicianText } from '@shared/technicians';
 import { formatYuan } from '@shared/money';
@@ -553,7 +554,7 @@ export function CashierDeskBill({
               </button>
             )}
             {v.ticket && (
-              // 门票（照 demo）：能用 ↑↓ 选中；选中再点或按 → 是改票种；打折、赠送、改价、退项会提示改用改票种或整单优惠
+              // 门票（照 demo）：能用 ↑↓ 选中；选中再点或按 → 问降一档、打折、赠送、改价、恢复原价或改票种（8.3.31 / 8.3.32）
               <button
                 type="button"
                 disabled={!canEdit}
@@ -564,7 +565,18 @@ export function CashierDeskBill({
                 className={cn('flex w-full items-center gap-3 border-b border-line px-5 py-2.5 text-left', ticketSel && canEdit && 'bg-pine-tint')}
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14px] font-semibold">门票 · {v.ticket.name}</span>
+                  <span className="block truncate text-[14px] font-semibold">
+                    门票 · {v.ticket.name}
+                    {v.ticket.discount && (
+                      // 门票打折（8.3.32 I16）：赠送 / 几折 / 改价；改价失效（门票价钱变了）标红
+                      <span
+                        className={cn('ml-2 rounded-sm px-1 text-[12px] font-bold', v.ticket.discount.stale ? 'bg-ember-soft text-ember' : 'bg-yuzu-soft text-yuzu-deep')}
+                        data-testid="bill-ticket-discount"
+                      >
+                        {v.ticket.discount.stale ? '改价已失效' : ticketDiscountTag(v.ticket.discount)}
+                      </span>
+                    )}
+                  </span>
                   <span className="block truncate text-[12px] text-ink-3">
                     门票 · {v.ticket.tierLabel}
                     {open && (
@@ -578,12 +590,19 @@ export function CashierDeskBill({
                       // 门票降档（8.3.31 I16）：按在店时长该算几档、降了几档
                       <span className="font-semibold text-ember" data-testid="bill-ticket-downgrade">{` · 已降 ${-v.ticket.segmentsDelta} 档（按时长 ${v.ticket.rawSegments} 档）`}</span>
                     )}
+                    {v.ticket.discount &&
+                      (v.ticket.discount.stale
+                        ? ` · 按 ${formatYuan(v.ticket.discount.listAmount)} 改的价，门票价钱变了，结账前恢复原价再改`
+                        : ` · ${v.ticket.discount.reason}（${v.ticket.discount.approvedByName ?? v.ticket.discount.byName}）`)}
                     {' · 按在店时长计，结账那一刻为准'}
-                    {ticketSel && canEdit ? ' · → 降一档、改票种（免票、换票种）；整单优惠按 F3 / F4' : ''}
+                    {ticketSel && canEdit ? ' · → 降一档、打折、赠送、改价、改票种；整单优惠按 F3 / F4' : ''}
                   </span>
                 </span>
                 <span className="num w-[44px] shrink-0 text-right text-[13.5px] text-ink-2">×1</span>
-                <Money cents={v.ticket.amount} className="w-[104px] shrink-0 justify-end text-[14px] font-semibold" />
+                <span className="flex w-[104px] shrink-0 flex-col items-end">
+                  <Money cents={v.ticket.amount - (v.ticket.discount?.discount ?? 0)} className="text-[14px] font-semibold" />
+                  {!!v.ticket.discount?.discount && <Money cents={v.ticket.amount} className="text-[12px] text-ink-4 line-through" />}
+                </span>
               </button>
             )}
             {v.lines.map((l) => {
@@ -766,7 +785,7 @@ export function CashierDeskBill({
               本手牌 <span className="num">{activeLines.length}</span> 项{v.ticket ? ' + 门票' : ''}
             </span>
             <span>
-              小计 <Money cents={v.bill.amountCents + (v.ticket?.amount ?? 0) - (v.bill.discountCents ?? 0)} className="text-[15px] font-bold text-ink" />
+              小计 <Money cents={v.bill.amountCents + (v.ticket?.amount ?? 0) - (v.ticket?.discount?.discount ?? 0) - (v.bill.discountCents ?? 0)} className="text-[15px] font-bold text-ink" />
             </span>
           </div>
         </>

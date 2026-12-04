@@ -75,7 +75,9 @@ export type FrontdeskOpType =
   | 'bill_adjustment'
   | 'bill_adjustment_revoke'
   | 'ticket_downgrade'
-  | 'ticket_downgrade_revoke';
+  | 'ticket_downgrade_revoke'
+  | 'ticket_discount'
+  | 'ticket_discount_revoke';
 
 export interface FrontdeskPendingOp {
   key: string;
@@ -134,6 +136,8 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'bill_adjustment_revoke',
   'ticket_downgrade',
   'ticket_downgrade_revoke',
+  'ticket_discount',
+  'ticket_discount_revoke',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -178,6 +182,8 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   bill_adjustment_revoke: '撤销整单调整',
   ticket_downgrade: '门票降档',
   ticket_downgrade_revoke: '撤销门票降档',
+  ticket_discount: '门票打折',
+  ticket_discount_revoke: '门票恢复原价',
 };
 
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */
