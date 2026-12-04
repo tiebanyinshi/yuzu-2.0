@@ -712,7 +712,7 @@ export function CashierDeskPage() {
       void submit();
     }
   });
-  // 收款中应收变了：退出收款、重新按结账（2026-12-04 收银需求 09，cashierDeskActions.ts）
+  // 收款中应收变了：不再「收齐就结清」，已登记的几笔留着、展开给收银员核对（2026-12-04 收银需求 09，cashierDeskActions.ts）
   usePayDueGuard({
     paying,
     due,
@@ -724,8 +724,7 @@ export function CashierDeskPage() {
       autoSubmit.current = false;
       setPayStep(null);
       setPayText('');
-      setShowRows(false);
-      setPaying(false);
+      setShowRows(true);
     },
   });
   /** 放下这一组（这次不买单）：滴过的手牌、勾选、并单、代付、减免、券都清掉，回到敲牌号开始 */
@@ -897,10 +896,10 @@ export function CashierDeskPage() {
       if (paying && tab === 'lines') {
         // 收款时：焦点不在输入框也照样管用——回车收这一笔，↑↓ 换方式，敲的字进左边输入框
         if (typing) return;
-        // 鼠标点了收款方式以后焦点停在那个按钮上：回车照样是收这一笔 / 记下交易号，不是再点一次那个按钮（2026-12-04 收银需求 01：
-        // 原来点了「建行支付」「星POS」再按回车没反应）
+        // 鼠标点了收款方式以后焦点停在那个按钮上：回车照样是收这一笔，不是再点一次那个按钮（2026-12-04 收银需求 01：原来点了「建行支付」
+        // 「星POS」再按回车没反应）。只管收款方式与「记下交易号」这类确认按钮；别的按钮（「改金额」等）回车照它自己的（Codex 审查）
         const el = e.target as HTMLElement | null;
-        if (e.key === 'Enter' && (el?.tagName !== 'BUTTON' || payStep?.kind === 'pos' || !!el.closest('[data-testid="pay-methods"]'))) {
+        if (e.key === 'Enter' && (el?.tagName !== 'BUTTON' || !!el.closest('[data-testid="pay-methods"], [data-pay-confirm]'))) {
           e.preventDefault();
           payGo();
         } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !payStep) {

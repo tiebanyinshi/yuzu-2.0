@@ -32,6 +32,18 @@ export function prepayBreakdown(q: PrepayQuote): string {
   return `${parts.join(' ')} = 此刻应收 ${formatYuan(q.currentDueCents)}`;
 }
 
+/** 一张手牌此刻的消费（还没减押着的预付）：已挂 − 单项打折 + 门票 + 房费 */
+const gross = (a: PrepayQuote) => a.billTotalCents - a.lineDiscountCents + a.ticketCents + a.roomFeeCents;
+
+/**
+ * 几张一起预付的此刻应收（2026-12-04 收银需求 07）：几张的消费合计减去这几张押着的预付，最后才不到 0。
+ * 不能每张先各自不到 0 再相加：记在一张上的预付抵不到别的手牌，再按 F8 会把同一笔消费又收一遍（Codex 审查）
+ */
+export function groupPrepayDue(quotes: readonly PrepayQuote[]): { held: number; due: number } {
+  const held = quotes.reduce((n, a) => n + a.heldPrepayCents, 0);
+  return { held, due: Math.max(0, quotes.reduce((n, a) => n + gross(a), 0) - held) };
+}
+
 /** 收完打确认单（80mm，客人签字）；弹窗被浏览器拦下回 false */
 export function openPrepayReceipt(visitId: number, depositId: number): boolean {
   return !!window.open(`/print/prepay/${visitId}/${depositId}?auto=1`, '_blank', 'popup,width=420,height=760');
@@ -70,10 +82,14 @@ export async function askPrepay(o: {
     toast({ tone: 'error', title: '此刻应收没取回来', body: errorMessage(e) });
     return null;
   }
-  const due = q.currentDueCents + alsoQ.reduce((n, a) => n + a.currentDueCents, 0);
-  // 一张：照旧写怎么算的；几张：每张此刻应收加起来
+  // 几张一起预付：合计「已挂 − 单项打折 + 门票 + 房费」再减去这几张押着的预付，最后才不到 0（每张先各自不到 0 再加，记在一张上的
+  // 预付抵不到别的手牌，再按 F8 会把同一笔消费又收一遍，Codex 审查）
+  const { held, due } = also.length ? groupPrepayDue([q, ...alsoQ]) : { held: q.heldPrepayCents, due: q.currentDueCents };
+  // 一张：照旧写怎么算的；几张：每张此刻消费加起来，减去这几张押着的预付
   const breakdown = also.length
-    ? `这次结账 ${also.length + 1} 张手牌：${[`${x.tag.code} ${formatYuan(q.currentDueCents)}`, ...also.map((m, i) => `${m.code} ${formatYuan(alsoQ[i]!.currentDueCents)}`)].join(' + ')} = 此刻应收 ${formatYuan(due)}`
+    ? `这次结账 ${also.length + 1} 张手牌：${[`${x.tag.code} ${formatYuan(gross(q))}`, ...also.map((m, i) => `${m.code} ${formatYuan(gross(alsoQ[i]!))}`)].join(' + ')}${
+        held > 0 ? ` − 已预付 / 押金 ${formatYuan(held)}` : ''
+      } = 此刻应收 ${formatYuan(due)}`
     : `手牌 ${x.tag.code}：${prepayBreakdown(q)}`;
   if (due === 0 && o.allowNone) {
     const r = await askFor({

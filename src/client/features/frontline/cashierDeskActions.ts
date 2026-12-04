@@ -1067,8 +1067,9 @@ export function useCashierDeskPayKeys({
 }
 
 /**
- * 2026-12-04 收银需求 09：收款中账单改了（赠送、恢复原价、退项、打折……应收变了），已登记的几笔不再算、退出收款，按结账重新收
- * （原来「收齐就结清」还记着，改完回车把整笔收了、自动结了账）。扫码那一笔还在等结果、正在提交的不退（结果要查回）
+ * 2026-12-04 收银需求 09：收款中账单改了（赠送、恢复原价、退项、打折……应收变了），不再「收齐就结清」（原来还记着，改完把整笔收了、
+ * 自动结了账）：停在收款里，已登记的几笔留着（扫码已经扣了的钱、收下的现金都在，Codex 审查：不能清掉重收），展开明细让收银员核对，
+ * 多收的照找零 / 改金额，少的接着收。扫码那一笔还在等结果、正在提交的先不动
  */
 export function usePayDueGuard(o: { paying: boolean; due: number | null; fetching: boolean; hold: boolean; rows: number; toast: ReturnType<typeof useToast>; stop: () => void }) {
   const dueAtPay = useRef<number | null>(null);
@@ -1086,7 +1087,7 @@ export function usePayDueGuard(o: { paying: boolean; due: number | null; fetchin
     const was = dueAtPay.current;
     dueAtPay.current = null;
     o.stop();
-    o.toast({ tone: 'info', title: `应收变了：${formatYuan(was)} → ${formatYuan(o.due)}`, body: o.rows ? '刚才登记的几笔没有收，按结账重新收' : '按结账重新收' });
+    o.toast({ tone: 'info', title: `应收变了：${formatYuan(was)} → ${formatYuan(o.due)}`, body: o.rows ? '已登记的几笔留着，核对一下再收：多了改金额，少了接着收' : '照新的应收收' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [o.paying, o.due, o.fetching]);
 }

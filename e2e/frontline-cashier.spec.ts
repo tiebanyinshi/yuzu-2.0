@@ -1401,6 +1401,16 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await methods.locator('[data-pay="pos2"]').click();
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('pay-wait')).toContainText('等待 第三方支付 收款');
+      // 焦点在「改金额」上按回车：是改金额（退回选方式），不是记下这一笔（Codex 审查）
+      await page
+        .getByTestId('pay-wait')
+        .getByRole('button', { name: /改金额/ })
+        .focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pay-wait')).toHaveCount(0);
+      await expect(page.getByTestId('pay-got')).toHaveCount(0);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pay-wait')).toContainText('等待 第三方支付 收款');
       await page.keyboard.type('12', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
       await expect(page.getByText('交易参考号要 6–20 位').first()).toBeVisible();
@@ -1502,7 +1512,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
     }
   });
 
-  test('2026-12-04 收银需求 09：收款中账单变了（那一笔打了折，赠送同理）：退出收款、提示应收变了，不会自动结账', async ({ page }) => {
+  test('2026-12-04 收银需求 09：收款中账单变了（那一笔打了折，赠送同理）：提示应收变了、已收的留着，不会自动结账', async ({ page }) => {
     await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'mock', enabled: true } }));
     await login(page, 'xiaozhou');
     const prep = await preparePayKeys(page);
@@ -1522,7 +1532,10 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await postJson(page, `/api/frontdesk/lines/${line.id}/discount`, { clientKey: randomUUID(), rate: 90, reason: 'E2E 收款中打折' });
       // 结账核对每 30 秒刷新一次：刷到以后退出收款
       await expect(page.getByText(/应收变了：/).first()).toBeVisible({ timeout: 45_000 });
-      await expect(page.getByTestId('pay-dock')).toHaveCount(0);
+      // 停在收款里、已收的那 ¥1 留着（扫码已扣、现金已收的不能清掉重收，Codex 审查），不会自动结账
+      await expect(page.getByTestId('pay-dock')).toBeVisible();
+      await expect(page.getByTestId('pay-got')).toContainText('现金 ¥1.00');
+      await page.waitForTimeout(1500);
       await expect(page.getByTestId('checkout-done')).toHaveCount(0);
       // 收银需求 15：右边预结小票上，打了折的那一行标「优惠」、原价划掉、写折后价
       const row = page.getByTestId(`receipt-line-${line.id}`);
