@@ -87,7 +87,9 @@ export async function dropPublicSchema(sql: { unsafe: (q: string) => PromiseLike
 /** 删掉 public 模式重建（升级测试用）：分批删表；并行时几个进程排队，同一时刻只有一个在删 */
 export async function resetPublicSchema(sql: postgres.Sql | { unsafe: (q: string) => Promise<unknown> }) {
   const drop = () => dropPublicSchema(sql);
-  if (!parallelDbs()) {
+  // 模式里一张表、一个对象都没有（旧库快照刚建的空库，见 restoreOldSchema）：删它只拿几把锁，不用跟别的进程排队
+  const [empty] = (await sql.unsafe(`SELECT NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public') AS empty`)) as { empty: boolean }[];
+  if (!parallelDbs() || empty?.empty) {
     await drop();
     return;
   }

@@ -17,7 +17,9 @@ const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 export const AGENTS_BUDGET_BYTES = 24 * 1024;
 
 /** 不查的目录：小程序线自己的、品牌资料、依赖与产物 */
-const SKIP_PREFIXES = ['miniprogram/', 'brand/', 'node_modules/', 'dist/'];
+/** 第三方 UI skill 的原样副本（2026-12-04 店主要的 5 套，docs/UI_CRAFT.md）：里面的链接指向上游没收的文件，不查；项目自己的 yuzu-* skill 照查 */
+const VENDORED_SKILLS = ['ui-ux-pro-max', 'impeccable', 'hallmark', 'emil-design-eng', 'mobile-native', 'animate', 'review-animations', 'choreograph'].map((n) => `.claude/skills/${n}/`);
+const SKIP_PREFIXES = ['miniprogram/', 'brand/', 'node_modules/', 'dist/', ...VENDORED_SKILLS];
 /** 故意写着不存在的文档名的文件（用例里造的路径） */
 const REF_FIXTURES = new Set(['tests/line-scope.test.ts', 'tests/check-docs.test.ts']);
 

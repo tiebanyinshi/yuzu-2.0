@@ -305,3 +305,4 @@ DATABASE_URL=postgres://yuzu:<密码>@127.0.0.1:5432/yuzu_e2e APP_ENV=developmen
 - 同一个文件里两条以上用例从同一个旧库开始时（8 个文件：`rename-yuzu` 8 次、`ticket-extension-defaults` 6 次，其余各 2 次），套 `oldSchema(sql, key, build)`（`tests/test-db.ts` 的 `restoreOldSchema`）：第一次在快照库（进程的库名加 `_old`）里建，以后每条用例把进程的库换成快照的整库复制（`CREATE DATABASE … TEMPLATE`，本机约 0.2 秒）。复制出来的库和重新建的一样，之后照旧用 `migrate` 按生产的方式升级，升级的边界和断言都没变。换库要断开连接：`oldSchema` 关掉传进来的 `sql`、返回新连上的，调用方换成它；只建一次的文件不套（多建一个快照反而慢）。不并行（`TEST_WORKERS=1`）时照旧每次重建。
 - 本机实测（4 进程，28 个升级用例文件 63 条）：墙钟 86 → 67 秒，各文件用时合计 253 → 172 秒；`rename-yuzu` 42.5 → 16.2、`ticket-extension-defaults` 36.7 → 21.0、`v8017` 9.7 → 3.4。剩下的大头是 `migrate` 本身（从很早的版本一路升到最新），那是升级用例要验的，不省。
 - 用时表照第 6.7 节从 `main` 最近一次全量 CI 的结果更新（缺用时的 5 个文件补上）。
+- CI 上（tiebanyinshi/yuzu-2.0#192 的全量，4 进程共用一个数据库、互相抢）：升级用例合计 556 → 436 秒，比本机省得少；`rename-yuzu` 第一条要建快照，20 秒，其中有一段是清空模式时排队等别的进程删表。快照库是新建的空库，清空时不用排队（`resetPublicSchema` 先看模式里有没有东西，空的直接删）。各组墙钟没怎么变（最慢一组 5:25 → 5:22），因为分组用的用时表是改之前的；`main` 下一次全量以后按新用时重分。
