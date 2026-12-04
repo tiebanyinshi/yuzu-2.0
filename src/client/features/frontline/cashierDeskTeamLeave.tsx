@@ -1,0 +1,154 @@
+// 收银台「本人买单（团队先离场）」（8.3.39，店主 2026-12-03《发卡台与收银台优化 PRD》I09 / Package 5；docs/CASHIER_V8326.md 第 31 节）：
+//   · 团队的手牌按「单独结账」或命令「本人买单（团队先离场）」：先问本人先离场还是本人全部自己结清（后者照旧单独结账）；
+//   · 本人先离场：取服务端的分账（主手牌付多少、自付多少、还要收多少预付）→ 要收的先收一笔（部分自付的成员收「预付当前消费」，
+//     主手牌先走收「团队主牌预付」；只收现金类：储值扣的结账时退回原卡、不抵）→ 再确认离场（带操作编号，没收到结果的照前台的「结果待确认」处理）；
+//   · 离场以后这张手牌门票计到此刻、账单锁住，手牌照旧在团里；页头「团队待结」列出有人先离场、还没一起结账的团，点一下打开在店的那一张。
+
+import { useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { VisitDetail } from '@shared/frontdesk';
+import { GROUP_PAY_MODE_LABELS, type TeamPendingItem, type TeamSplit } from '@shared/group-reception';
+import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, type TagDepositMethod } from '@shared/tag-deposit';
+import { useToast } from '../../components/Toast';
+import { api, errorMessage } from '../../lib/api';
+import { useLivePoll } from '../../lib/livePoll';
+import { useSession } from '../../lib/session';
+import { useFrontdeskOp } from '../frontdesk/pending';
+import type { Ask } from './cashierDeskModel';
+
+type VisitOp = ReturnType<typeof useFrontdeskOp<VisitDetail>>;
+type AskFor = (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
+const TITLE = '本人买单（团队先离场）';
+
+/** 分账说给收银员听的一段（问的时候显示） */
+export function teamSplitText(s: TeamSplit): string {
+  const head = `团队「${s.teamName}」（${s.bookingNo}）· ${GROUP_PAY_MODE_LABELS[s.payMode]}`;
+  if (s.master) {
+    return `${head}。主手牌先走：全团此刻应收 ${formatYuan(s.teamDue ?? 0)}，已预付 ${formatYuan(s.teamPrepaid ?? 0)}${s.needPrepay > 0 ? `，先收团队主牌预付 ${formatYuan(s.needPrepay)}` : ''}；多退少补等最后一起结账`;
+  }
+  const self = s.selfAmount > 0 ? `，自付 ${formatYuan(s.selfAmount)}（已预付 ${formatYuan(s.prepaid)}）` : '';
+  const need = s.needPrepay > 0 ? `；先收自付的预付 ${formatYuan(s.needPrepay)}` : '';
+  return `${head}。手牌 ${s.tagCode}：主手牌 ${s.masterTagCode ?? ''} 付 ${formatYuan(s.masterAmount)}${self}${need}`;
+}
+
+export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refreshTeam: (ids: number[]) => void; depositOp: VisitOp; maxCents: number | undefined }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const staffName = useSession().staff.displayName;
+  const leaveOp = useFrontdeskOp<VisitDetail>({ type: 'team_leave', visitId: o.v?.id ?? null, staffName, pick: (found) => ('visit' in found ? found.visit : null) });
+  useEffect(() => {
+    if (leaveOp.state.phase === 'error') toast({ tone: 'error', title: '没离场成', body: leaveOp.state.message });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leaveOp.state]);
+  const splitOf = async (x: VisitDetail): Promise<TeamSplit | null | undefined> => {
+    try {
+      return (await api.get<{ split: TeamSplit | null }>(`/api/frontdesk/visits/${x.id}/team-split`)).split;
+    } catch (e) {
+      toast({ tone: 'error', title: '团队的分账没取回来', body: errorMessage(e) });
+      return undefined;
+    }
+  };
+
+  /** 收一笔预付（金额默认还差的；只收现金类）。回 true = 收下了 */
+  const collect = async (x: VisitDetail, s: TeamSplit): Promise<boolean> => {
+    const kindName = TAG_DEPOSIT_KIND_LABELS[s.prepayKind];
+    const a = await o.askFor({ title: TITLE, prompt: `${teamSplitText(s)}。收多少？直接回车 = ${formatYuan(s.needPrepay)}`, placeholder: `${kindName}金额`, fallback: centsToInput(s.needPrepay) });
+    if (!a) return false;
+    const amount = parseYuan(a);
+    const max = Math.min(MAX_TAG_DEPOSIT, o.maxCents ?? MAX_TAG_DEPOSIT);
+    if (amount === null || amount <= 0 || amount > max) {
+      toast({ tone: 'error', title: amount !== null && amount > max ? `一笔最多 ${formatYuan(max)}` : '金额没看懂', body: '只输数字，例如 500' });
+      return false;
+    }
+    const method = (await o.askFor({
+      title: TITLE,
+      prompt: `${kindName} ${formatYuan(amount)}，怎么收？（储值扣的结账时退回原卡、不抵，这里不用储值）`,
+      options: TAG_DEPOSIT_METHODS.filter((k) => k !== 'wallet').map((k) => ({ label: TAG_DEPOSIT_METHOD_LABELS[k], value: k })),
+    })) as TagDepositMethod | null;
+    if (!method || method === 'wallet' || !TAG_DEPOSIT_METHODS.includes(method)) return false;
+    const done = await o.depositOp.submit((key) => ({
+      url: `/api/frontdesk/visits/${x.id}/deposits`,
+      body: { clientKey: key, amount, method, reason: s.master ? kindName : PREPAY_REASON, ref: '', kind: s.prepayKind, payerNote: '' },
+      tagCodes: [x.tag.code],
+      summary: `${kindName} ${formatYuan(amount)}（${TAG_DEPOSIT_METHOD_LABELS[method]}）`,
+      amount,
+    }));
+    if (done) toast({ tone: 'success', title: `${kindName} ${formatYuan(amount)} 收下了`, body: '最后一起结账时照押金抵扣' });
+    return !!done;
+  };
+
+  /**
+   * 本人买单：团队的手牌先问「本人先离场 / 本人全部自己结清」（solo = 照旧单独结账）；不是团队的直接 solo（没给 solo 的说一句）
+   */
+  const start = async (x: VisitDetail, solo?: () => void) => {
+    let s = await splitOf(x);
+    if (s === undefined) return;
+    if (!s || s.leftAt) {
+      if (solo) return solo();
+      return toast({ tone: 'info', title: s ? `${x.tag.code} 已经离场了` : `${x.tag.code} 不在团队里`, body: s ? '等团队一起结账' : '照常结账' });
+    }
+    if (solo) {
+      const r = await o.askFor({
+        title: TITLE,
+        prompt: teamSplitText(s),
+        options: [
+          { label: '本人先离场', sub: s.payMode === 'all_master' || s.master ? '记在团里，最后一起结账' : '自付的部分先收成预付，其余记在主手牌上', value: 'leave' },
+          { label: '本人全部自己结清', sub: '照单独结账：这张手牌的账自己付', value: 'solo' },
+        ],
+      });
+      if (r === 'solo') return solo();
+      if (r !== 'leave') return;
+    }
+    if (s.blockers.length) return toast({ tone: 'error', title: '现在不能离场', body: s.blockers[0] });
+    if (s.needPrepay > 0) {
+      if (!(await collect(x, s))) return;
+      s = await splitOf(x);
+      if (!s) return;
+      if (s.needPrepay > 0) return toast({ tone: 'error', title: `还差 ${formatYuan(s.needPrepay)} 的预付`, body: '再收一笔，或团队一起买单' });
+    }
+    const ok = await o.askFor({ title: TITLE, prompt: `${teamSplitText(s)}。离场以后门票计到此刻、账单锁住，手牌留在团里等最后一起结账`, options: [{ label: '确认离场', value: 'go' }] });
+    if (ok !== 'go') return;
+    const done = await leaveOp.submit((key) => ({
+      url: `/api/frontdesk/visits/${x.id}/team-leave`,
+      body: { clientKey: key },
+      tagCodes: [x.tag.code],
+      summary: `团队「${s!.teamName}」手牌 ${x.tag.code} 先离场`,
+      amount: null,
+    }));
+    if (!done) return;
+    o.refreshTeam([x.id]);
+    void qc.invalidateQueries({ queryKey: ['team-leaves'] });
+    toast({ tone: 'success', title: `手牌 ${x.tag.code} 已离场`, body: s.master ? '团里其他人走的时候一起结账' : `主手牌 ${s.masterTagCode ?? ''} 走的时候一起结账` });
+  };
+  return { start, pending: [{ name: '团队成员离场', op: leaveOp }] };
+}
+
+/** 页头「团队待结」：有人先离场、还没一起结账的团；点一下打开还在店的那一张（都走了的打开主手牌） */
+export function TeamLeavesBanner({ onOpen }: { onOpen: (visitId: number) => void }) {
+  const qc = useQueryClient();
+  const list = useQuery({ queryKey: ['team-leaves'], queryFn: () => api.get<{ teams: TeamPendingItem[] }>('/api/frontdesk/team-leaves') });
+  useLivePoll(() => qc.invalidateQueries({ queryKey: ['team-leaves'] }), [qc], { intervalMs: 30_000 });
+  const teams = list.data?.teams ?? [];
+  if (!teams.length) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-[12px] border border-line bg-card px-3 py-2 text-[13px]" data-testid="team-leaves-banner">
+      <span className="font-bold text-ink">团队待结</span>
+      {teams.map((t) => {
+        const id = t.firstStayingVisitId ?? t.masterVisitId;
+        return (
+          <button
+            key={t.groupId}
+            type="button"
+            disabled={id === null}
+            onClick={() => id !== null && onOpen(id)}
+            className="rounded-full border border-line px-2.5 py-0.5 text-ink-2 hover:border-yuzu hover:text-ink"
+            data-testid={`team-leaves-${t.bookingNo}`}
+          >
+            {t.teamName} · 已走 <b className="num">{t.leftCount}</b> / 在团 <b className="num">{t.openCount}</b>
+          </button>
+        );
+      })}
+    </div>
+  );
+}

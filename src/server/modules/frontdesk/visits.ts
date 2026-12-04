@@ -1247,6 +1247,7 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     'ticket_discount_revoke',
     'group_buy_hold',
     'group_buy_hold_remove',
+    'team_leave',
   ] as const;
   if ((onVisit as readonly string[]).includes(row.opType)) {
     return {

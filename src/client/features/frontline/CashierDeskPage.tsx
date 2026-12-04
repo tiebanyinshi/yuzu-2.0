@@ -49,6 +49,7 @@ import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCa
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
 import { stagedHolds, useGroupBuy } from './cashierDeskGroupBuy';
+import { useTeamLeave } from './cashierDeskTeamLeave';
 import { useTicketDowngrade } from './cashierDeskTicket';
 import { useAskPick, useCashierDeskCard } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
@@ -548,7 +549,9 @@ export function CashierDeskPage() {
       if (!giftMember) return toast({ tone: 'info', title: `${v.tag.code} 上没有会员`, body: '签赠只发给会员：先按 F1 把会员记到手牌上' });
       return setGiftDlg(true);
     }
-    if (id === 'single') return setSkip({ key: teamKey, ids: mates.filter((m) => m.visitId !== v.id).map((m) => m.visitId) });
+    // 团队的手牌先问本人先离场还是全部自己结清（8.3.39 I09，cashierDeskTeamLeave.tsx）
+    if (id === 'single') return void teamLeave.start(v, () => setSkip({ key: teamKey, ids: mates.filter((m) => m.visitId !== v.id).map((m) => m.visitId) }));
+    if (id === 'leave') return void teamLeave.start(v);
     if (id === 'together') return setSkip({ key: teamKey, ids: [] });
     if (id === 'add' || id === 'buy') {
       setPaying(false);
@@ -610,6 +613,7 @@ export function CashierDeskPage() {
   const billLock = useBillLock({ v, open, mates, staffName: session.staff.displayName, askFor, refreshTeam, canLock: can('frontdesk.checkout') });
   const adjust = useBillAdjust({ v, p, visitIds, base: p?.discountBase ?? due, active: activeReduce, askFor, refreshTeam });
   const groupBuy = useGroupBuy({ v, p, askFor, refreshTeam }); // F11 团购券登记、撤掉（8.3.34 I19）
+  const teamLeave = useTeamLeave({ v, askFor, refreshTeam, depositOp, maxCents: board.data?.rules.tagDepositMaxCents }); // 团队先离场（8.3.39 I09）
   const payMates = mates.filter((m) => payIds.includes(m.visitId));
 
   /** 这一笔收多少：输入框里敲了就按敲的（不超过还差的），没敲就是还差的全部 */
@@ -1234,7 +1238,7 @@ export function CashierDeskPage() {
       </header>
 
       {/* 班次跨营业日、补录纸质单条、扫码收了钱没入账、验过券没结账（都是柚子原来的部件） */}
-      <CashierDeskBanners backfill={backfill} />
+      <CashierDeskBanners backfill={backfill} onTeam={select} />
       {/* 这张手牌上没收到结果的操作（押金、锁牌外出、换牌、转项、加项目）：柚子现成的处理面板，处理完才能接着做同一种 */}
       <DeskPending
         items={[
@@ -1248,6 +1252,7 @@ export function CashierDeskPage() {
           ...billLock.pending,
           ...adjust.pending,
           ...ticketCmd.pending,
+          ...teamLeave.pending,
         ]}
         hint={discountWaiting ? '有一笔赠送 / 打折 / 改价还没收到结果：在消费明细里选中那一行按 → 打开单项操作，在那里处理' : null}
         onResolved={(name) => {

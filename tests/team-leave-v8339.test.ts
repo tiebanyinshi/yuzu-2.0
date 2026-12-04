@@ -1,0 +1,220 @@
+// 8.3.39 I09 团队接待（下）：团队成员先离场、部分自付分账、主手牌先离场收预付（docs/CASHIER_V8326.md 第 31 节；迁移 822 / 823）
+//   · 全部挂主的成员直接离场；部分自付的先把自付部分收成预付（现金类）；主手牌先走收「团队主牌预付」够全团此刻应收；
+//   · 离场：门票计到离场那一刻、账单锁住（挂账拒绝、解锁拒绝），手牌照旧在团里，最后一起结账时一并结清、预付照押金抵扣；
+//   · 团里最后一位没离场的不办离场；押着现金类押金的先退；来访保护函数只许办离场的事务写离场与门票计到的时间。
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { CheckoutPreview } from '@shared/checkout';
+import type { VisitDetail } from '@shared/frontdesk';
+import type { GroupBookingDetail, GroupPackage, TeamPendingItem, TeamSplit } from '@shared/group-reception';
+import { api, setup, type TestContext } from './helpers';
+
+let ctx: TestContext;
+let today: string;
+let fruit = 0;
+let scrub = 0;
+
+const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
+const team = async (body: object, codes: string[]) => {
+  const b = await api<GroupBookingDetail>(ctx.app, ctx.owner, 'POST', '/api/group-bookings', { clientKey: randomUUID(), businessDate: today, leaderName: '负责人', ...body });
+  expect(b.status, JSON.stringify(b.body)).toBe(200);
+  const r = await api<{ visits: { id: number; tagCode: string }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
+    clientKey: randomUUID(),
+    guests: codes.map((tagCode) => ({ tagCode, zone: 'male' })),
+    groupBookingId: b.body.id,
+  });
+  expect(r.status, JSON.stringify(r.body)).toBe(201);
+  return Object.fromEntries(r.body.visits.map((v) => [v.tagCode, v.id])) as Record<string, number>;
+};
+const post = async (visitId: number, itemId: number, expectedTotal: number) => {
+  const r = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal });
+  return r;
+};
+const split = async (visitId: number) => {
+  const r = await api<{ split: TeamSplit | null }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}/team-split`);
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  return r.body.split;
+};
+const leave = (visitId: number, key = randomUUID()) => api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/team-leave`, { clientKey: key });
+const deposit = (visitId: number, body: Record<string, unknown>) =>
+  api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/deposits`, { clientKey: randomUUID(), method: 'cash', reason: '预付当前消费', ref: '', ...body });
+const pending = async () => (await api<{ teams: TeamPendingItem[] }>(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/team-leaves')).body.teams;
+const preview = async (ids: number[]) => {
+  const r = await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`);
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  return r.body;
+};
+/** 一起结账：应收全用现金收（押着的预付在结账的事务里退掉，页面按同样方式先填好收款，这里直接收足） */
+const settleAll = async (ids: number[]) => {
+  const p = await preview(ids);
+  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
+    clientKey: randomUUID(),
+    visitIds: ids,
+    expectedTotal: p.totalAmount,
+    payments: [{ method: 'cash', amount: p.totalAmount - (p.lineDiscountAmount ?? 0) }],
+  });
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  return p;
+};
+const visitRow = async (id: number) =>
+  (
+    await ctx.sql<{ teamLeftAt: string | null; teamLeftBy: number | null; ticketEndAt: string | null; billLockedAt: string | null; status: string }[]>`
+      SELECT team_left_at, team_left_by, ticket_end_at, bill_locked_at, status FROM visits WHERE id = ${id}`
+  )[0]!;
+
+beforeAll(async () => {
+  ctx = await setup();
+  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'T', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);
+  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '果盘', category: '饮品', price: 8800 });
+  fruit = a.body.items.find((i: { name: string }) => i.name === '果盘').id;
+  const b = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '搓澡', category: '洗浴', price: 5000 });
+  scrub = b.body.items.find((i: { name: string }) => i.name === '搓澡').id;
+  expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
+  today = (await api<{ date: string }>(ctx.app, ctx.clerk, 'GET', '/api/group-bookings')).body.date;
+}, 60_000);
+afterAll(async () => ctx?.close());
+
+describe('全部挂主', () => {
+  it('成员直接离场：门票计到离场、账单锁住、解锁拒绝；最后一位不办离场；一起结账时一并结清', async () => {
+    const v = await team({ teamName: '挂主团', expectedCount: 3 }, ['T001', 'T002', 'T003']);
+    expect((await post(v.T002!, fruit, 8800)).status).toBe(200);
+    const s = (await split(v.T002!))!;
+    expect(s).toMatchObject({ payMode: 'all_master', master: false, masterTagCode: 'T001', selfAmount: 0, needPrepay: 0, blockers: [], prepayKind: 'current_bill_prepay' });
+    expect(s.lines.every((l) => l.payer === 'master')).toBe(true);
+    expect(s.masterAmount).toBe(s.lines.reduce((n, l) => n + l.amount, 0));
+    expect(s.members.map((m) => [m.tagCode, m.master, m.left])).toEqual([
+      ['T001', true, false],
+      ['T002', false, false],
+      ['T003', false, false],
+    ]);
+
+    const key = randomUUID();
+    const r = await leave(v.T002!, key);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    // 原样重提：同一个结果，只记一次
+    expect((await leave(v.T002!, key)).status).toBe(200);
+    expect((await ctx.sql`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'frontdesk_team_leave' AND target_id = ${v.T002!}`)[0]!.n).toBe(1);
+    const row = await visitRow(v.T002!);
+    expect(row.status).toBe('open');
+    expect(row.teamLeftAt).not.toBeNull();
+    expect(new Date(row.ticketEndAt!).getTime()).toBe(new Date(row.teamLeftAt!).getTime());
+    expect(row.billLockedAt).not.toBeNull();
+    // 再办一次（新编号）：已离场
+    expect(code(await leave(v.T002!))).toBe('TEAM_LEAVE_BLOCKED');
+    // 离场以后不能再挂账、不能解锁
+    expect(code(await post(v.T002!, fruit, 8800))).toBe('BILL_LOCKED');
+    const unlock = await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/visits/bill-unlock', { clientKey: randomUUID(), visitIds: [v.T002!], reason: '想加点' });
+    expect(code(unlock)).toBe('TEAM_LEFT');
+    // 收银台「团队待结」
+    const p = await pending();
+    expect(p).toHaveLength(1);
+    expect(p[0]).toMatchObject({ teamName: '挂主团', leftCount: 1, openCount: 3, masterTagCode: 'T001', firstStayingVisitId: v.T001 });
+
+    expect((await leave(v.T003!)).status).toBe(200);
+    // 主手牌是最后一位：不办离场，团队一起买单
+    const last = (await split(v.T001!))!;
+    expect(last.blockers.join()).toContain('最后一位');
+    expect(code(await leave(v.T001!))).toBe('TEAM_LEAVE_BLOCKED');
+
+    const ids = [v.T001!, v.T002!, v.T003!];
+    await settleAll(ids);
+    expect((await ctx.sql<{ status: string }[]>`SELECT status FROM visits WHERE id IN ${ctx.sql(ids)}`).every((x) => x.status === 'settled')).toBe(true);
+    expect(await pending()).toEqual([]);
+  });
+
+  it('来访保护函数：不在办离场的事务里不能写离场、门票计到的时间；离场记下以后不能改', async () => {
+    const v = await team({ teamName: '保护团', expectedCount: 2 }, ['T005', 'T006']);
+    await expect(ctx.sql`UPDATE visits SET team_left_at = now(), team_left_by = ${ctx.clerkId}, ticket_end_at = now() WHERE id = ${v.T006!}`).rejects.toThrow(/团队成员离场只能在收银台办理/);
+    await expect(ctx.sql`UPDATE visits SET ticket_end_at = now() WHERE id = ${v.T006!}`).rejects.toThrow(/门票计到的时间只能在反结账时写入/);
+    expect((await leave(v.T006!)).status).toBe(200);
+    await expect(ctx.sql`UPDATE visits SET team_left_at = now() WHERE id = ${v.T006!}`).rejects.toThrow(/离场记录不可修改/);
+    await settleAll([v.T005!, v.T006!]);
+  });
+
+  it('不是团队的手牌：分账为空，办离场拒绝', async () => {
+    const r = await api<{ visits: { id: number }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'T009', zone: 'male' }] });
+    const id = r.body.visits[0]!.id;
+    expect(await split(id)).toBeNull();
+    expect(code(await leave(id))).toBe('NOT_TEAM');
+    await settleAll([id]);
+  });
+});
+
+describe('部分自付', () => {
+  it('套餐里的挂主、套餐外的自付；自付部分收够现金类预付才能离场；一起结账时预付照押金抵扣', async () => {
+    const pk = await api<GroupPackage[]>(ctx.app, ctx.owner, 'POST', '/api/group-packages', {
+      code: 'BF-1',
+      name: '洗浴挂主',
+      defaultPayMode: 'partial_self',
+      rules: { coverTicket: true, includedCategories: ['洗浴'] },
+    });
+    expect(pk.status, JSON.stringify(pk.body)).toBe(200);
+    const packageId = pk.body.find((p) => p.code === 'BF-1')!.id;
+    const v = await team({ teamName: '自付团', expectedCount: 2, packageId }, ['T011', 'T012']);
+    expect((await post(v.T012!, fruit, 8800)).status).toBe(200);
+    expect((await post(v.T012!, scrub, 5000)).status).toBe(200);
+    const s = (await split(v.T012!))!;
+    expect(s.payMode).toBe('partial_self');
+    expect(s.lines.find((l) => l.name === '果盘')!.payer).toBe('self');
+    expect(s.lines.find((l) => l.name === '搓澡')!.payer).toBe('master');
+    expect(s.lines.find((l) => l.lineId === null)!.payer).toBe('master');
+    expect(s).toMatchObject({ selfAmount: 8800, prepaid: 0, needPrepay: 8800 });
+
+    expect(code(await leave(v.T012!))).toBe('PREPAY_REQUIRED');
+    // 储值扣的不算（结账时退回原卡）；押着的现金押金（不是预付）先退
+    expect((await deposit(v.T012!, { amount: 8000, kind: 'current_bill_prepay' })).status).toBe(200);
+    expect((await split(v.T012!))!.needPrepay).toBe(800);
+    expect(code(await leave(v.T012!))).toBe('PREPAY_REQUIRED');
+    expect((await deposit(v.T012!, { amount: 800, kind: 'current_bill_prepay' })).status).toBe(200);
+    const cash = await deposit(v.T012!, { amount: 10000, kind: 'deposit', reason: '外出押金' });
+    expect(cash.status, JSON.stringify(cash.body)).toBe(200);
+    expect((await split(v.T012!))!.blockers.join()).toContain('押着押金');
+    expect(code(await leave(v.T012!))).toBe('TEAM_LEAVE_BLOCKED');
+    const dep = cash.body.deposits!.find((d) => d.kind === 'deposit' && d.status === 'held')!;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${dep.id}/refund`, { clientKey: randomUUID() })).status).toBe(200);
+    expect((await leave(v.T012!)).status).toBe(200);
+
+    await settleAll([v.T011!, v.T012!]);
+    const refunded = await ctx.sql<{ status: string; refundKind: string }[]>`
+      SELECT status, refund_kind FROM tag_deposits WHERE visit_id = ${v.T012!} AND kind = 'current_bill_prepay' ORDER BY id`;
+    expect(refunded.map((d) => [d.status, d.refundKind])).toEqual([
+      ['refunded', 'checkout'],
+      ['refunded', 'checkout'],
+    ]);
+  });
+});
+
+describe('主手牌先离场', () => {
+  it('收「团队主牌预付」够全团此刻应收才能走；只收在主手牌上、不能用储值；之后成员照常离场、一起结账', async () => {
+    const v = await team({ teamName: '主牌先走', expectedCount: 3 }, ['T021', 'T022', 'T023']);
+    expect((await post(v.T022!, fruit, 8800)).status).toBe(200);
+    const s = (await split(v.T021!))!;
+    expect(s).toMatchObject({ master: true, prepayKind: 'group_master_prepay', teamPrepaid: 0 });
+    expect(s.teamDue).toBe((await preview([v.T021!, v.T022!, v.T023!])).discountBase);
+    expect(s.needPrepay).toBe(s.teamDue);
+    expect(code(await leave(v.T021!))).toBe('PREPAY_REQUIRED');
+
+    expect(code(await deposit(v.T022!, { amount: 1000, kind: 'group_master_prepay' }))).toBe('NOT_TEAM_MASTER');
+    expect((await deposit(v.T021!, { amount: 1000, kind: 'group_master_prepay', method: 'wallet', expectedSplit: { principal: 1000, bonus: 0 } })).status).toBe(400);
+    expect((await deposit(v.T021!, { amount: s.needPrepay, kind: 'group_master_prepay', reason: '团队主牌预付' })).status).toBe(200);
+    expect((await split(v.T021!))!.needPrepay).toBe(0);
+    expect((await leave(v.T021!)).status).toBe(200);
+    // 锁牌外出不收团队主牌预付
+    expect(
+      (
+        await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.T023!}/away-lock`, {
+          clientKey: randomUUID(),
+          minutes: null,
+          deposit: { amount: 100, method: 'cash', kind: 'group_master_prepay' },
+        })
+      ).status,
+    ).toBe(400);
+
+    expect((await leave(v.T022!)).status).toBe(200);
+    expect(code(await leave(v.T023!))).toBe('TEAM_LEAVE_BLOCKED');
+    expect((await pending())[0]).toMatchObject({ teamName: '主牌先走', leftCount: 2, openCount: 3, firstStayingVisitId: v.T023 });
+    await settleAll([v.T021!, v.T022!, v.T023!]);
+    const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[];
+    for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
+  });
+});

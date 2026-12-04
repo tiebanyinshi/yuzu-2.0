@@ -38,11 +38,13 @@ export const CollectDepositInput = z
     ref: z.string().trim().max(64, '收款备注最多 64 字').default(''),
     /** 储值扣：员工确认时看到的本金 / 赠金扣款构成 */
     expectedSplit: z.object({ principal: cents('扣本金'), bonus: cents('扣赠金') }).optional(),
-    /** 8.3.28 I05：押金还是预付当前消费（团队主牌预付 I09 再开）；谁付的 */
-    kind: z.enum(['deposit', 'current_bill_prepay'], '押金种类不对').default('deposit'),
+    /** 8.3.28 I05：押金还是预付当前消费；8.3.39 I09：团队主牌预付（只收在团队的主手牌上、不能用储值）；谁付的 */
+    kind: z.enum(['deposit', 'current_bill_prepay', 'group_master_prepay'], '押金种类不对').default('deposit'),
     payerNote: z.string().trim().max(64, '付款人备注最多 64 字').default(''),
   })
-  .refine((v) => v.method !== 'wallet' || v.expectedSplit !== undefined, '缺少确认时的扣款构成，请重新核对');
+  .refine((v) => v.method !== 'wallet' || v.expectedSplit !== undefined, '缺少确认时的扣款构成，请重新核对')
+  // 团队主牌预付要抵最后一起结账的应收：储值扣的结账时退回原卡、不抵，所以只收现金类（8.3.39）
+  .refine((v) => v.kind !== 'group_master_prepay' || v.method !== 'wallet', '团队主牌预付不能用储值，请收现金、微信、支付宝或银行卡');
 
 export const RefundDepositInput = z.object({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') });
 
@@ -70,11 +72,18 @@ export async function collectDeposit(deps: Deps, visitId: number, raw: unknown, 
     const at = ctx.at ?? new Date();
     const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
     assertOpen(visit);
+    if (kind === 'group_master_prepay') await assertTeamMaster(tx, visitId);
     const id = await insertDeposit(tx, deps, { visit, input, key, shiftId, at, ctx });
     await saveKey(tx, key, 'tag_deposit', requestHash, id, ctx.actor.id);
     return id;
   });
   return getVisit(deps.sql, visitId, deps.config.timezone);
+}
+
+/** 团队主牌预付（8.3.39 I09）只收在团队的主手牌上（主手牌先离场时收全团的预付） */
+async function assertTeamMaster(tx: Tx, visitId: number) {
+  const [g] = await tx<{ id: number }[]>`SELECT id FROM visit_groups WHERE master_visit_id = ${visitId} AND group_booking_id IS NOT NULL`;
+  if (!g) throw unprocessable('NOT_TEAM_MASTER', '团队主牌预付只收在团队的主手牌上；成员先离场收「预付当前消费」');
 }
 
 /**
