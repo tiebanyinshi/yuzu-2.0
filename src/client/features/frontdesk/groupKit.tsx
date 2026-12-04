@@ -26,7 +26,7 @@ import { formatTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice, Segmented, Select, Textarea } from '../../components/ui';
-import { useGroupOp, useGroupOps } from './groupOps';
+import { groupOpLabel, useGroupOp, useGroupOps } from './groupOps';
 
 export const groupKeys = {
   bookings: (date: string, q: string, all: boolean) => ['group-bookings', date, q, all] as const,
@@ -38,7 +38,7 @@ export function usePackages(all = false) {
   return useQuery({ queryKey: groupKeys.packages(all), queryFn: () => api.get<GroupPackage[]>(`/api/group-packages${all ? '?all=1' : ''}`) });
 }
 
-/** 没收到结果的新建预订、导入、签字（本人的）：只能原样重提，生效过的返回原来那一笔，不会多建一张 */
+/** 没收到结果的新建预订、导入、签字（本人的）：只能原样重提，生效过的返回原来那一笔，不会多建一张。说明按请求内容生成（groupOps.ts） */
 export function GroupOpsPanel({ className }: { className?: string }) {
   const send = useGroupOp();
   const ops = useGroupOps();
@@ -47,12 +47,13 @@ export function GroupOpsPanel({ className }: { className?: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   if (!ops.length) return null;
   const resend = async (op: LocalOp) => {
+    const label = groupOpLabel(op) ?? '这一笔';
     setBusy(op.key);
     try {
       await send(op);
-      toast({ tone: 'success', title: `已确认：${op.summary}` });
+      toast({ tone: 'success', title: `已确认：${label}` });
     } catch (e) {
-      toast({ tone: 'error', title: `${op.summary}：没确认`, body: errorMessage(e) });
+      toast({ tone: 'error', title: `${label}：没确认`, body: errorMessage(e) });
     } finally {
       setBusy(null);
       await qc.invalidateQueries({ queryKey: ['group-bookings'] });
@@ -64,7 +65,7 @@ export function GroupOpsPanel({ className }: { className?: string }) {
       <ul className="mt-1.5 space-y-1.5">
         {ops.map((op) => (
           <li key={op.key} className="flex flex-wrap items-center gap-2 text-[13px]" data-testid="group-pending-op">
-            <span className="min-w-0 flex-1">{op.summary}</span>
+            <span className="min-w-0 flex-1">{groupOpLabel(op)}</span>
             <Button size="sm" loading={busy === op.key} icon={<RotateCw className="size-3.5" />} onClick={() => void resend(op)} data-testid="group-pending-resend">
               原样重提
             </Button>
