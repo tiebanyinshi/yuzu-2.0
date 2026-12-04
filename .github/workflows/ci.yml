@@ -180,6 +180,8 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: vitest-results-${{ matrix.id }}
+          # 只重跑失败的任务时同名的旧结果还在这次运行里：先删掉旧的，汇总才不会读到上一次的（v8.3.33 main 重跑，测试会话在 #169 报）
+          overwrite: true
           path: vitest-results
           if-no-files-found: ignore
           retention-days: 7
@@ -278,6 +280,8 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: e2e-results-${{ matrix.id }}
+          # 只重跑失败的任务时同名的旧结果还在这次运行里：先删掉旧的，汇总才不会读到上一次的（v8.3.33 main 重跑，测试会话在 #169 报）
+          overwrite: true
           path: e2e-results
           if-no-files-found: ignore
           retention-days: 7
@@ -286,6 +290,8 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: e2e-failure-${{ matrix.id }}
+          # 重跑时换成这一次的截图与日志（同上）
+          overwrite: true
           path: |
             test-results
             e2e-lanes

@@ -35,6 +35,8 @@
 - **客人扫码开票**：手机扫码不用登录，看到门店、单号、能开多少；填抬头、邮箱申请，进 ERP「财务 → 开票」，标「客人扫码」，财务照常处理；被驳回的看到原因能重申，开好有文件的能下载。没收到结果原样重提只记一张；令牌不对的一律「开票码不对或已失效」，同一来源地址试错 30 次以后拦 10 分钟。
 - 新接口 `GET /api/public/invoice-qr/:token`、`POST /api/public/invoice-qr/:token/request`、`GET /api/public/invoice-qr/:token/file`；结账单打印数据加 `invoiceQr`，开票申请加 `requestedVia`，前台规则加 `invoiceQrBaseUrl`。
 - 迁移 `816`（结账单加开票码令牌、开票申请加申请渠道）、`817`（不开事务：核对约束、建唯一索引）；回滚 `docs/rollback/817_invoice_qr_validate.down.sql`、`docs/rollback/816_invoice_qr.down.sql`。设计与交接见 `docs/CASHIER_V8326.md` 第 23、24 节。
+- **CI：只重跑失败的任务，汇总不再读到上一次的结果**：各组交回结果时先删掉这次运行里同名的旧件（`overwrite: true`）。v8.3.33 `main` 的全量 CI 重跑以后，钟房那一组实际过了，汇总读到第一次那份失败的，标签没打上（测试会话报，`docs/TESTING.md` 第 6.7 节）。
+- **用时表**：按 `main` `f6aec15` 的全量 CI 更新 `scripts/ci/timings.json`（`rollback-806-v8333`、`ticket-line-discount-v8332` 等补上用时）。
 
 ## v8.3.34 · 发卡台与收银台优化第三包（收尾）：团购券收款前登记
 
