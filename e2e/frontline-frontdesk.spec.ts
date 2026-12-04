@@ -707,7 +707,16 @@ test.describe('团队接待 · 滴手牌（2026-12-04 收银需求 02）', () =>
     const idOf = (code: string) => pool.find((t) => t.code === code)!.id;
     const uids = pair.map(() => `E2EG${randomUUID().replace(/-/g, '').slice(0, 6).toUpperCase()}`);
     const created = await page.request.post('/api/group-bookings', {
-      data: { clientKey: randomUUID(), source: 'walkin', businessDate: today, teamName: `E2E 滴牌团 ${uids[0]}`, leaderName: '测试', leaderPhone: '', expectedCount: 5, specialRequirements: 'E2E 备注' },
+      data: {
+        clientKey: randomUUID(),
+        source: 'walkin',
+        businessDate: today,
+        teamName: `E2E 滴牌团 ${uids[0]}`,
+        leaderName: '测试',
+        leaderPhone: '',
+        expectedCount: 5,
+        specialRequirements: 'E2E 备注',
+      },
     });
     expect(created.ok(), await created.text()).toBe(true);
     const booking = (await created.json()) as { id: number; bookingNo: string };
