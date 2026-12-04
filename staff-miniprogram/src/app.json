@@ -40,6 +40,8 @@
     "pages/canteen-scan/index",
     "pages/patrol/index",
     "pages/patrol-log/index",
+    "pages/canteen-hub/index",
+    "pages/patrol-hub/index",
     "pages/academy-courses/index",
     "pages/academy-path/index",
     "pages/academy-course/index",

@@ -94,6 +94,7 @@ Page({
     card: null as TodayCard | null,
     hasMeal: false,
     hasPunch: true,
+    hasFeedback: false,
     todos: [] as TodoRow[],
     shift: '',
     menuLine: '',
@@ -160,6 +161,8 @@ Page({
       initial: initialOf(m.staff.displayName),
       hasMeal: m.entries.indexOf('canteen') >= 0,
       hasPunch: m.entries.indexOf('punch') >= 0,
+      // 跟柚子说（1.10.0）：从工作台挪到这里，有饭卡的都有
+      hasFeedback: m.entries.indexOf('canteenFeedback') >= 0,
     });
   },
 
