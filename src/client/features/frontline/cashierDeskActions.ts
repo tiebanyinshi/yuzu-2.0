@@ -705,6 +705,9 @@ export function cashierDeskCommands({
     setPayBy({ key: teamKey, map });
     toast({ tone: 'success', title: r === 'none' ? `${x.tag.code} 改回自己结` : `手牌 ${x.tag.code} 由 ${codeOf(map[x.id]!)} 代付`, body: r === 'none' ? undefined : '结那张牌时这张自动一起结' });
   };
+  // 整单打折、减免的基数（8.3.34，Codex #169）：扣掉登记着的团购券抵掉的（结账核对的 discountBase，记整单调整时也按它），不是应收
+  const baseOf = (d: number) => p?.discountBase ?? d;
+  const baseNote = (d: number) => (baseOf(d) < d ? `，团购券抵掉以后能打折、减免的 ${formatYuan(baseOf(d))}` : '');
   /** 打折（F3）：当前项打折就地做；整单打折按几折算成一笔整单减免（柚子没有「整单几折」，规矩同减免：收款时授权） */
   const cmdDiscount = async () => {
     const line = canEdit && !paying ? curLine : null;
@@ -722,14 +725,15 @@ export function cashierDeskCommands({
     if (which === 'line') return lineCmd('rate');
     if (due === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
     if (perkCoupon || countCard) return toast({ tone: 'error', title: '整单打折不能和券、次卡一起用', body: '先撤销那一项' });
-    const a = await askFor({ title: '整单打折', prompt: `打几折？现在应收 ${formatYuan(due)}`, placeholder: '85 = 八五折，9 = 九折' });
+    const base = baseOf(due);
+    const a = await askFor({ title: '整单打折', prompt: `打几折？现在应收 ${formatYuan(due)}${baseNote(due)}`, placeholder: '85 = 八五折，9 = 九折' });
     if (!a) return;
     const n = Number(a);
     const rate = Number.isFinite(n) && n > 0 ? (n >= 10 ? n : n * 10) : NaN;
     if (!(rate > 0 && rate < 100)) return toast({ tone: 'error', title: '折扣没看懂', body: '输 85 是八五折，输 9 是九折' });
     if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再打折' });
     const rateBp = Math.round(rate * 100);
-    const amount = discountAmountOf(due, rateBp);
+    const amount = discountAmountOf(base, rateBp);
     if (amount <= 0) return toast({ tone: 'error', title: '这个折扣省不了钱' });
     const reason = await askFor({
       title: '整单打折',
@@ -785,11 +789,11 @@ export function cashierDeskCommands({
   /** 整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」，照柚子的规矩要当场授权 */
   const cmdReduce = async () => {
     if (due === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
-    const a = await askFor({ title: '整单减免', prompt: `减多少钱？现在应收 ${formatYuan(due)}`, placeholder: '例如 50' });
+    const a = await askFor({ title: '整单减免', prompt: `减多少钱？现在应收 ${formatYuan(due)}${baseNote(due)}`, placeholder: '例如 50' });
     if (!a) return;
     const amount = parseYuan(a);
     if (amount === null || amount <= 0) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 50' });
-    if (amount >= due) return toast({ tone: 'error', title: '减免不能比应收还多', body: '要整单免掉，收款时选优惠 / 免单' });
+    if (amount >= baseOf(due)) return toast({ tone: 'error', title: '减免不能比应收还多', body: baseOf(due) < due ? '团购券抵掉的不再减免' : '要整单免掉，收款时选优惠 / 免单' });
     const reason = await askFor({
       title: '整单减免',
       prompt: `减 ${formatYuan(amount)}，原因是？`,

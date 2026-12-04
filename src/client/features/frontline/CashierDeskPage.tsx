@@ -189,12 +189,13 @@ export function CashierDeskPage() {
   const countCard = useMemo(() => countCardOf(p, activeUses), [p, activeUses]);
   const reduce = reduceOf(p?.billAdjustments, visitIds, teamKey);
   const activeReduce = reduce && reduce.key === teamKey && due !== null && reduce.amount < due ? reduce : null;
-  const activeCoupons = useMemo(() => stagedHolds(p), [p]); // 登记在账单上的团购券（8.3.34 I19，服务端记着）
   // 现金类的押金结账时自动抵（储值扣的押金退回原卡，不抵）
   const depositOffset = (p?.deposits ?? []).filter((d) => d.method !== 'wallet').reduce((a, d) => a + d.amount, 0);
   const perkCoupon = (perk && perk.key === teamKey ? p?.storeCoupons?.find((c) => c.code === perk.code && c.usable) : null) ?? null;
   // 会员折扣：没用减免、没用券时收款会自动带上，所以收款前的应收里先减掉，免得客人看到的数比实际收的多
   const autoDiscount = !activeReduce && !perkCoupon && !countCard ? (p?.memberDiscounts?.[0] ?? null) : null;
+  // 登记在账单上的团购券（8.3.34 I19，服务端记着）：通用代金券抵会员折扣、券、次卡抵完剩下的（Codex #169，与结账同一个算法）
+  const activeCoupons = useMemo(() => stagedHolds(p, due, (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0)), [p, due, perkCoupon, countCard, autoDiscount]);
   // 应收不扣押金（需求方 2026-12-01：收押金不等于结清）；押金在小票上另写「结账时抵」，收款时照旧自动抵
   const offsets = (activeReduce?.amount ?? 0) + (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0) + activeCoupons.reduce((a, c) => a + c.amount, 0);
   const dueShown = due === null ? null : Math.max(0, due - offsets);
@@ -1249,6 +1250,7 @@ export function CashierDeskPage() {
           ...billLock.pending,
           ...adjust.pending,
           ...ticketCmd.pending,
+          ...groupBuy.pending,
         ]}
         hint={discountWaiting ? '有一笔赠送 / 打折 / 改价还没收到结果：在消费明细里选中那一行按 → 打开单项操作，在那里处理' : null}
         onResolved={(name) => {

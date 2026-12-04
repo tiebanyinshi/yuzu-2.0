@@ -857,6 +857,8 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       lineNet: holdLines,
       ticketNet: new Map(priced.map((r) => [Number(r.id), r.ticket.amount - (ticketDiscounts.get(Number(r.id))?.discount ?? 0)])),
       due: total - lineDiscountTotal,
+      // 会员折扣、店内券、次卡先抵，通用代金券抵剩下的（Codex #169）：按收款里的算；这几样各自的金额在下面按自己的算法核对，对不上整笔拒绝
+      benefit: input.payments.reduce((n, p) => (p.method === 'member_discount' || p.method === 'store_coupon' || p.method === 'count_card' ? n + p.amount : n), 0),
     });
     assertHoldPayments(
       groupBuys.items,
