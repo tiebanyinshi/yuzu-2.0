@@ -1,7 +1,7 @@
 // 8.3.28 收银台「预付当前消费」与不限时外出（店主 2026-12-03《发卡台与收银台优化 PRD》I05、D1；docs/CASHIER_V8326.md 第 9 节）：
 //   · 建议金额（prepay-quote）照结账核对的口径：已挂 − 单项打折 + 门票 + 房费 − 已押着的；
 //   · 预付记成手牌押金，种类「预付当前消费」，可写谁付的；一笔的上限在后台「收银台」设（不超过 ¥100,000）；
-//   · 锁牌外出可以不限时（只能人工解锁或结账时解锁，到点扫描不碰），此刻应收为 ¥0 的可以不收钱只锁牌（服务端核对）；
+//   · 锁牌外出可以不限时（只能人工解锁或结账时解锁，到点扫描不碰）；押金可收可不收（店主 2026-12-04 FL2：有应收也能不收钱只锁牌）；
 //   · 不限时外出不做逾期提醒（店主 2026-12-04 CQ2：时长从入场算，不用提醒；8.3.45 去掉 8.3.28 的「外出逾期」待办与通知）。
 
 import { randomUUID } from 'node:crypto';
@@ -139,50 +139,35 @@ describe('不限时外出', () => {
     await checks();
   });
 
-  it('有应收的不收钱不锁（PREPAY_REQUIRED），什么都不记；预付收齐、此刻应收为 ¥0 的可以只锁牌不收钱', async () => {
+  it('押金可收可不收（店主 2026-12-04 FL2，收18）：有应收也能只锁牌不收钱，锁着照样不能挂账、结账时照常收；限时的照旧到点解锁', async () => {
     const owing = await enter();
     expect((await post(owing.id)).status).toBe(200);
-    expect(code(await lock(owing.id, { deposit: null }))).toBe('PREPAY_REQUIRED');
-    expect((await ctx.sql`SELECT 1 FROM visit_tag_locks WHERE visit_id = ${owing.id}`).length).toBe(0);
-    // 收齐了以后可以只锁牌不再收
-    const due = (await quote(owing.id)).currentDueCents;
-    expect((await prepay(owing.id, { amount: due })).status).toBe(200);
-    const r = await lock(owing.id, { deposit: null, minutes: 60 });
+    expect((await quote(owing.id)).currentDueCents).toBeGreaterThan(0);
+    const r = await lock(owing.id, { deposit: null });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body.awayLock).toMatchObject({ deposit: null, reason: '外出锁牌（当前消费 ¥0，未收预付）' });
-    expect(r.body.awayLock!.lockUntil).not.toBeNull();
-    // 限时的照旧到点解锁（没收预付的也能解）
+    expect(r.body.awayLock).toMatchObject({ deposit: null, reason: '外出锁牌（未收预付）', lockUntil: null });
+    expect((await ctx.sql`SELECT tag_deposit_id FROM visit_tag_locks WHERE visit_id = ${owing.id}`)[0]).toMatchObject({ tagDepositId: null });
+    // 没收押金：手牌上一笔押金都没有，应收照旧在（收押金不等于结清）
+    expect((await ctx.sql`SELECT 1 FROM tag_deposits WHERE visit_id = ${owing.id}`).length).toBe(0);
+    expect((await quote(owing.id)).currentDueCents).toBeGreaterThan(0);
+    // 锁着不能挂账
+    expect(code(await post(owing.id))).toBe('TAG_AWAY_LOCKED');
+    // 限时的没收预付照旧到点解锁
+    const timed = await enter();
+    expect((await post(timed.id)).status).toBe(200);
+    expect((await lock(timed.id, { deposit: null, minutes: 60 })).status).toBe(200);
     expect(await sweepAwayLocks(deps(), new Date(Date.now() + 61 * 60_000))).toBe(1);
     await checks();
   });
 
-  it('只锁牌不收钱：编号先查回（后来有了应收，原样重提照样拿到原来的结果）；应收在锁住来访以后重算（Codex 审查 a0def7b 两处 P1）', async () => {
+  it('只锁牌不收钱：同一编号原样重提只锁一次', async () => {
     const v = await enter();
     expect((await post(v.id)).status).toBe(200);
-    expect((await prepay(v.id, { amount: (await quote(v.id)).currentDueCents })).status).toBe(200);
     const key = randomUUID();
     expect((await lock(v.id, { deposit: null, minutes: 60 }, key)).status).toBe(200);
-    // 客人回来解锁、又挂了一笔：此刻有应收了；没收到结果的那一次原样重提，拿到的是原来的结果，不是 PREPAY_REQUIRED
-    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/away-unlock`, { clientKey: randomUUID() })).status).toBe(200);
-    expect((await post(v.id)).status).toBe(200);
     const again = await lock(v.id, { deposit: null, minutes: 60 }, key);
     expect(again.status, JSON.stringify(again.body)).toBe(200);
     expect((await ctx.sql`SELECT 1 FROM visit_tag_locks WHERE visit_id = ${v.id}`).length).toBe(1);
-
-    // 页面核对时应收为 ¥0；锁的请求等来访锁期间门票变贵了（已挂明细没变）：锁住来访以后重算，拒绝
-    const w = await enter();
-    expect((await post(w.id)).status).toBe(200);
-    expect((await prepay(w.id, { amount: (await quote(w.id)).currentDueCents })).status).toBe(200);
-    expect((await quote(w.id)).currentDueCents).toBe(0);
-    let pending: ReturnType<typeof lock> | null = null;
-    await ctx.sql.begin(async (tx) => {
-      await tx`SELECT id FROM visits WHERE id = ${w.id} FOR UPDATE`;
-      pending = lock(w.id, { deposit: null, minutes: 60 });
-      await new Promise((r) => setTimeout(r, 400));
-      await tx`UPDATE visits SET ticket_price_12h = ticket_price_12h + 10000, ticket_price_24h = ticket_price_24h + 10000 WHERE id = ${w.id}`;
-    });
-    expect(code(await pending!)).toBe('PREPAY_REQUIRED');
-    expect((await ctx.sql`SELECT 1 FROM visit_tag_locks WHERE visit_id = ${w.id}`).length).toBe(0);
   });
 
   it('不做逾期提醒（店主 2026-12-04 CQ2）：每分钟的任务跑到 25 小时以后也不记「外出逾期」、不推通知；牌照旧锁着；在店超时提醒照旧从入场算', async () => {
