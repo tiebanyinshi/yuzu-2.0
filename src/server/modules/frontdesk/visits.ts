@@ -659,6 +659,10 @@ export async function cancelVisit(deps: Deps, visitId: number, raw: unknown, ctx
     const [held] = await tx<{ n: number; amount: number }[]>`
       SELECT count(*)::int AS n, coalesce(sum(amount), 0)::bigint AS amount FROM tag_deposits WHERE visit_id = ${visit.id} AND status = 'held'`;
     if (held!.n > 0) throw conflict('DEPOSIT_HELD', `这张手牌还押着 ${held!.n} 笔押金（${formatYuan(Number(held!.amount))}），请先退押金再撤销`);
+    // 团购券收款前登记（8.3.34）：登记着的先在收银台撤掉（写原因），不然撤销以后那张券一直被这次来访占着、别处登记不了
+    // （登记、撤掉都先锁来访，这里已经锁着，读到的就是准的）
+    const [gb] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM visit_group_buys WHERE visit_id = ${visit.id} AND status = 'active'`;
+    if (gb!.n > 0) throw conflict('GROUP_BUY_HELD', `这位客人还登记着 ${gb!.n} 张团购券，请先在收银台撤掉再撤销`);
     assertCanFix(ctx.actor, visit.checkedInBy, visit.checkedInAt, await loadFrontdeskRules(tx), at, '这张手牌');
     await tx`UPDATE bills SET status = 'cancelled', closed_at = ${at} WHERE id = ${visit.billId}`;
     await tx`
