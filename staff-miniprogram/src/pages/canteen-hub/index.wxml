@@ -1,0 +1,45 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="员工食堂" />
+  <view wx:if="{{state === 'locked'}}" class="gutter">
+    <view class="notice info section">{{locked}}</view>
+  </view>
+  <state-view wx:elif="{{state === 'loading'}}" state="loading" rows="3" />
+  <view wx:else class="gutter">
+    <view wx:if="{{noCard}}" class="notice info section">先在「今天」点「饭卡码」开通饭卡（以前在柚子饭堂登记过的请人事在后台对上），才能扫码核餐、改菜单。</view>
+    <view wx:if="{{rows.length}}" class="card list section">
+      <view wx:for="{{rows}}" wx:key="key" class="row" hover-class="row-pressed" hover-stay-time="120" data-page="{{item.page}}" bindtap="onRow" aria-role="button">
+        <image class="row-icon" src="/assets/icons/{{item.icon}}.png" />
+        <view class="row-main">
+          <view class="row-title">{{item.label}}</view>
+          <view class="row-sub">{{item.sub}}</view>
+        </view>
+        <image class="chevron" src="/assets/icons/chevron.png" />
+      </view>
+    </view>
+
+    <view class="section">
+      <view class="section-head">
+        <view class="section-title">用餐人数</view>
+        <view class="t-caption">最近 7 天 · 核过餐的人数</view>
+      </view>
+      <state-view wx:if="{{countState !== 'ready'}}" state="{{countState}}" message="{{countError}}" rows="4" bindretry="onRetry" />
+      <view wx:elif="{{table}}" class="card counts">
+        <view class="tr th">
+          <view class="td day">日期</view>
+          <view wx:for="{{table.head}}" wx:key="*this" class="td num">{{item}}</view>
+          <view class="td num total">合计</view>
+        </view>
+        <view wx:for="{{table.rows}}" wx:key="date" class="tr {{item.today ? 'today' : ''}}">
+          <view class="td day">{{item.label}}</view>
+          <view wx:for="{{item.cells}}" wx:key="index" wx:for-item="n" class="td num {{n ? '' : 'zero'}}">{{n}}</view>
+          <view class="td num total">{{item.total}}</view>
+        </view>
+        <view class="tr tf">
+          <view class="td day">7 天合计</view>
+          <view wx:for="{{table.sum}}" wx:key="index" wx:for-item="n" class="td num">{{n}}</view>
+          <view class="td num total">{{table.sumTotal}}</view>
+        </view>
+      </view>
+    </view>
+  </view>
+</view>

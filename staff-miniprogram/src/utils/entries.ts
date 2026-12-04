@@ -15,18 +15,17 @@ export interface EntryDef {
   keywords: string[];
 }
 
-export type EntryGroup = 'attendance' | 'approval' | 'meal' | 'patrol' | 'people' | 'learn';
+export type EntryGroup = 'attendance' | 'approval' | 'modules' | 'people' | 'learn';
 
 export const GROUP_LABELS: Record<EntryGroup, string> = {
   attendance: '考勤',
   approval: '申请与审批',
-  meal: '吃饭',
-  patrol: '巡场',
+  modules: '功能模块',
   people: '人事',
   learn: '学习',
 };
 
-export const GROUP_ORDER: EntryGroup[] = ['attendance', 'approval', 'meal', 'patrol', 'people', 'learn'];
+export const GROUP_ORDER: EntryGroup[] = ['attendance', 'approval', 'modules', 'people', 'learn'];
 
 export const ENTRIES: EntryDef[] = [
   { key: 'punch', label: '打卡', icon: 'punch', group: 'attendance', page: '/pages/punch/index', keywords: ['上班', '下班', '考勤', '外勤'] },
@@ -38,14 +37,13 @@ export const ENTRIES: EntryDef[] = [
   { key: 'leave', label: '假期余额', icon: 'leave', group: 'attendance', page: '/pages/leave/index', keywords: ['请假', '年假', '调休', '假'] },
   { key: 'approvals', label: '申请与审批', icon: 'approvals', group: 'approval', page: '/pages/approvals/index', keywords: ['请假', '补卡', '审批', '申请', '异议'] },
   { key: 'gov', label: '业财法审批', icon: 'gov', group: 'approval', page: '/pages/gov/index', keywords: ['报销', '出差', '招待', '业财法', '事项', '费用'] },
-  { key: 'canteen', label: '饭卡码', icon: 'canteen', group: 'meal', page: '/pages/meal/index', keywords: ['吃饭', '食堂', '菜单', '饭堂'] },
-  { key: 'canteenFeedback', label: '跟柚子说', icon: 'feedback', group: 'meal', page: '/pages/feedback/index', keywords: ['柚子', '留言', '心愿', '意见', '建议', '碎碎念'] },
-  { key: 'canteenScan', label: '扫码核餐', icon: 'scan', group: 'meal', page: '/pages/canteen-scan/index', keywords: ['食堂', '扫码', '核餐', '登记', '出品'] },
-  { key: 'canteenMenuEdit', label: '改菜单', icon: 'menuEdit', group: 'meal', page: '/pages/menu-edit/index', keywords: ['菜单', '发布', '出品', '厨房', '饭堂'] },
-  { key: 'canteenMailbox', label: '柚子信箱', icon: 'mailbox', group: 'meal', page: '/pages/mailbox/index', keywords: ['信箱', '留言', '回信', '跟柚子说', '人事'] },
-  { key: 'patrol', label: '扫码巡场', icon: 'patrol', group: 'patrol', page: '/pages/patrol/index', keywords: ['巡场', '安保', '巡逻'] },
-  { key: 'patrolLocked', label: '扫码巡场', icon: 'patrol', group: 'patrol', page: '/pages/patrol/index', keywords: ['巡场', '安保', '巡逻'] },
-  { key: 'patrolLog', label: '巡场记录', icon: 'patrolLog', group: 'patrol', page: '/pages/patrol-log/index', keywords: ['巡场', '记录', '漏巡'] },
+  // 员工食堂、安保巡场两个模块（1.10.0，店主 2026-12-04）：扫码核餐、改菜单、用餐人数与扫码巡场、巡场记录都在模块里；
+  // 打不开的部门给 *Locked，格子照样有，点开写清楚。饭卡码在「今天」的三个按钮里、跟柚子说在「今天」的问候旁边，不进工作台
+  { key: 'canteenHub', label: '员工食堂', icon: 'canteen', group: 'modules', page: '/pages/canteen-hub/index', keywords: ['食堂', '吃饭', '饭堂', '核餐', '扫码', '菜单', '改菜单', '用餐人数', '出品'] },
+  { key: 'canteenHubLocked', label: '员工食堂', icon: 'canteen', group: 'modules', page: '/pages/canteen-hub/index', keywords: ['食堂', '吃饭', '饭堂', '核餐', '菜单', '用餐人数'] },
+  { key: 'patrolHub', label: '安保巡场', icon: 'patrol', group: 'modules', page: '/pages/patrol-hub/index', keywords: ['巡场', '安保', '巡逻', '保安', '巡场记录', '漏巡'] },
+  { key: 'patrolHubLocked', label: '安保巡场', icon: 'patrol', group: 'modules', page: '/pages/patrol-hub/index', keywords: ['巡场', '安保', '巡逻', '保安'] },
+  { key: 'canteenMailbox', label: '柚子信箱', icon: 'mailbox', group: 'people', page: '/pages/mailbox/index', keywords: ['信箱', '留言', '回信', '跟柚子说', '人事'] },
   { key: 'payslips', label: '工资条', icon: 'payslips', group: 'people', page: '/pages/payslips/index', keywords: ['工资', '薪资', '签收'] },
   { key: 'directory', label: '通讯录', icon: 'directory', group: 'people', page: '/pages/directory/index', keywords: ['电话', '同事', '联系'] },
   { key: 'announcements', label: '公告', icon: 'announcements', group: 'people', page: '/pages/announcements/index', keywords: ['通知', '公司公告'] },
