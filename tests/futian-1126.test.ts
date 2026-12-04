@@ -267,20 +267,29 @@ describe('FT-06 换技师', () => {
   const swap = (code: string, body: Record<string, unknown>) =>
     api(ctx.app, ctx.clerk, 'POST', on(code, 'swap-tech'), { clientKey: randomUUID(), callType: 'designated', reason: '客人要换', ...body });
 
-  it('默认 15 分钟内能换：原明细作废、新技师挂同样的金额、新钟单在这间房里接着上钟；16 分钟以后不能换', async () => {
+  it('默认 15 分钟内能换：原明细作废、新技师挂同样的金额；新钟单回到「已派」，新技师上钟重新计时（FL6）；不写原因也行；16 分钟以后不能换', async () => {
     const [g] = await enter();
     expect((await register('S304', { tagCode: g!.tagCode, technicianId: tech['01'] })).status).toBe(200);
     const s = (await room('S304')).guests[0]!.sessions[0]!;
-    const ok = await swap('S304', { sessionId: s.id, technicianId: tech['02'] });
+    // 店主 2026-12-04「按需求方」（FL6，房12）：时限内换技师不用写原因，记「换技师」
+    const ok = await swap('S304', { sessionId: s.id, technicianId: tech['02'], reason: '' });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     const r = await room('S304');
     expect(r.status).toBe('in_use');
     const now = r.guests[0]!.sessions.filter((x) => x.status !== 'done');
     expect(now.map((x) => x.techNo)).toEqual(['02']);
-    expect(now[0]!.status).toBe('serving');
+    expect(now[0]!.status).toBe('waiting');
+    expect(now[0]!.startedAt).toBeNull();
     const b = await bill(g!.visitId);
     expect(b.bill.amountCents).toBe(19800);
     expect(b.lines.filter((l) => l.status === 'active')).toHaveLength(1);
+    const [voided] = await ctx.sql<{ voidReason: string }[]>`SELECT void_reason FROM bill_lines WHERE session_id = ${s.id}`;
+    expect(voided!.voidReason).toBe('转钟：换技师');
+    // 只写一个字的拒绝（要么不写，要么至少 2 个字）
+    expect((await swap('S304', { sessionId: now[0]!.id, technicianId: tech['03'], reason: '换' })).status).toBe(400);
+    // 新技师上钟才开始计时
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${now[0]!.id}/start`)).status).toBe(200);
+    expect((await room('S304')).guests[0]!.sessions.find((x) => x.id === now[0]!.id)!.status).toBe('serving');
     // 16 分钟以后不能再换
     await ageStart('S304', 16);
     const late = await swap('S304', { sessionId: now[0]!.id, technicianId: tech['03'] });
@@ -297,8 +306,9 @@ describe('FT-06 换技师', () => {
     const s = (await room('S304')).guests[0]!.sessions[0]!;
     expect((await swap('S301', { sessionId: s.id, technicianId: tech['02'] })).body.error.code).toBe('SESSION_NOT_IN_ROOM');
     expect((await swap('S304', { sessionId: s.id, technicianId: tech['02'] })).status).toBe(200);
+    const s2 = (await room('S304')).guests[0]!.sessions.find((x) => x.status === 'waiting')!;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s2.id}/start`)).status).toBe(200);
     await ageStart('S304', 31);
-    const s2 = (await room('S304')).guests[0]!.sessions.find((x) => x.status === 'serving')!;
     expect((await swap('S304', { sessionId: s2.id, technicianId: tech['03'] })).body.error.code).toBe('SWAP_TOO_LATE');
     await rules({ swapTechMinutes: 15 });
     await release('S304');

@@ -28,7 +28,7 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { currentStoreId } from '../lib/store-context';
-import { parse, positiveCents } from '../lib/validate';
+import { optionalReason, parse, positiveCents } from '../lib/validate';
 import { lockQueue, syncSessionAfterVoid, transferSession } from './clockroom';
 import { PostInput, postChargesTx } from './frontdesk/bills';
 import { checkBackfillAt } from './frontdesk/backfill';
@@ -201,13 +201,14 @@ export const SwapTechInput = z.object({
   sessionId: z.number('请选择换哪一张钟').int().positive(),
   technicianId: z.number('请选择换成哪位技师').int().positive('请选择换成哪位技师'),
   callType: z.enum(CALL_TYPES, '上钟方式应为点钟或轮钟'),
-  reason: z.string('请填写换技师的原因（至少 2 个字）').trim().min(2, '请填写换技师的原因（至少 2 个字）').max(80, '原因最多 80 字'),
+  /** 选填（店主 2026-12-04 FL6，房12）：能换的都在时限内（超过的拒绝），不写记「换技师」 */
+  reason: optionalReason(80),
   skipReason: z.string().trim().max(100).optional(),
 });
 
 /**
  * 换技师：这间房里一张待上钟、或上钟不到时限的钟单换给另一位技师。就是钟房的「转钟」（同一个函数、同一个操作编号类型）——
- * 原明细作废、新技师挂同项目同价格的明细、建新钟单（原来在钟上的马上上钟，计时从换的这一刻起），业绩与时间以系统记录为准。
+ * 原明细作废、新技师挂同项目同价格的明细、建新钟单（回到「已派」，新技师到房核对后重新计时：店主 2026-12-04 FL6），业绩与时间以系统记录为准。
  * 时限按后台设的（默认 15 分钟，0 为不让换）；超过的拒绝（SWAP_TOO_LATE）。
  */
 export async function swapTechnician(deps: Deps, spaceId: number, raw: unknown, ctx: OpContext): Promise<void> {
@@ -231,7 +232,13 @@ export async function swapTechnician(deps: Deps, spaceId: number, raw: unknown, 
   await transferSession(
     deps,
     input.sessionId,
-    { clientKey: input.clientKey, technicianId: input.technicianId, callType: input.callType, reason: `换技师：${input.reason}`, ...(input.skipReason ? { skipReason: input.skipReason } : {}) },
+    {
+      clientKey: input.clientKey,
+      technicianId: input.technicianId,
+      callType: input.callType,
+      reason: input.reason ? `换技师：${input.reason}` : '换技师',
+      ...(input.skipReason ? { skipReason: input.skipReason } : {}),
+    },
     ctx,
   );
 }

@@ -191,6 +191,31 @@ export interface RoomGuestView {
   billAmount: number;
   /** 候排（8.2.37 第五项）：先开房、还没排技师——客人要做的项目；补排了技师或不是候排的为 null */
   pending: { itemId: number; itemName: string; tier: PriceTier | null; quantity: number } | null;
+  /** 排队的钟（8.3.57 FL3，房2）：做完前一个接着做、还没派出去的，按排进去的先后 */
+  queued: RoomQueuedClock[];
+}
+
+/** 排队的钟的派法：同一位技师接着做 / 到时候交给钟房按当时的轮钟派 */
+export const QUEUE_MODES = ['same', 'rotation'] as const;
+export type QueueMode = (typeof QUEUE_MODES)[number];
+export const QUEUE_MODE_LABELS: Record<QueueMode, string> = { same: '同一位技师接着做', rotation: '到时候按轮钟派' };
+
+/** 一个排队的钟（已经挂在手牌上，前一个下钟时派） */
+export interface RoomQueuedClock {
+  id: number;
+  itemName: string;
+  quantity: number;
+  /** 挂在手牌上的金额（分） */
+  amount: number;
+  mode: QueueMode;
+  /** 同一位技师接着做时是哪位（排进去那一刻；前一个钟换了技师的，到时候派给最后做的那位） */
+  techNo: string | null;
+  techName: string | null;
+  /** 排在哪一张钟单后面 */
+  afterSessionNo: string | null;
+  /** 到点了没派成的原因（技师下了牌、停牌……），下一分钟再试；可以「现在就派」或退掉 */
+  holdReason: string | null;
+  createdAt: string;
 }
 
 export interface RoomMaintenance {
@@ -348,6 +373,9 @@ export const ROOM_EVENT_KINDS = [
   'wormhole_out',
   'assign',
   'tag_check',
+  // 8.3.57（迁移 830）：排队的钟（FL3，房2）、改已做完的安排（FL4，房5）
+  'queue',
+  'amend',
 ] as const;
 export type RoomEventKind = (typeof ROOM_EVENT_KINDS)[number];
 export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
@@ -371,10 +399,12 @@ export const ROOM_EVENT_LABELS: Record<RoomEventKind, string> = {
   wormhole_out: '虫洞离开',
   assign: '补排技师',
   tag_check: '到房核对',
+  queue: '排队的钟',
+  amend: '改安排',
 };
 
-/** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单） */
-export const REGISTRATION_KINDS = ['normal', 'bracket', 'backfill'] as const;
+/** 登记单的种类（福田店整改 FT-07 括单、FT-19 补单；8.3.57 FL5 休息：休息大厅床位上休息、不带项目的客人） */
+export const REGISTRATION_KINDS = ['normal', 'bracket', 'backfill', 'rest'] as const;
 export type RegistrationKind = (typeof REGISTRATION_KINDS)[number];
 
 /**
@@ -531,4 +561,44 @@ export const bedLabel = (b: { code: string; bedNo: string | null }): string => b
 export interface HallBedSaved {
   admin: HallZonesAdmin;
   notice: string | null;
+}
+
+// ───────────────────────── 安排记录、改已做完的安排（8.3.57 FL4，房4 / 房5） ─────────────────────────
+
+/** 改已做完的安排：改技师、改项目、改钟数、改为不收费、恢复收费 */
+export const AMEND_KINDS = ['technician', 'item', 'clocks', 'free', 'restore'] as const;
+export type AmendKind = (typeof AMEND_KINDS)[number];
+export const AMEND_KIND_LABELS: Record<AmendKind, string> = { technician: '改技师', item: '改项目', clocks: '改钟数', free: '改为不收费', restore: '恢复收费' };
+
+/** 安排记录的一行：今天营业日的一张钟单 */
+export interface ArrangementRecord {
+  sessionId: number;
+  sessionNo: string;
+  visitId: number;
+  tagCode: string;
+  /** 在哪间房（钟房派钟没选房间的为 null） */
+  room: string | null;
+  itemId: number;
+  itemName: string;
+  /** 这张钟单第一条明细的价格档（没有明细的为 null） */
+  tier: PriceTier | null;
+  technicianId: number;
+  techNo: string;
+  techName: string;
+  callType: CallType;
+  clocks: number;
+  status: 'waiting' | 'serving' | 'done' | 'cancelled' | 'rejected';
+  startedAt: string | null;
+  endedAt: string | null;
+  /** 这张钟单有效明细的合计（分）；改为不收费、退掉的是 0 */
+  amount: number;
+  /** 恢复收费时照挂的金额（最近一次一起作废的那几条的合计，分）；不能恢复收费的为 null */
+  restoreAmount: number | null;
+  /** 改成了哪一张（改技师、项目、钟数以后原来那张不再算）；没改过为 null */
+  replacedBy: string | null;
+  /** 现在能做的修改（客人已离店、账单锁了、改成了别的、还没做完的为空） */
+  allowed: AmendKind[];
+  /** 不能改的原因（能改时为 null） */
+  blocked: string | null;
+  amendments: { kind: AmendKind; reason: string; byName: string; at: string; amountBefore: number; amountAfter: number }[];
 }

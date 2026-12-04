@@ -6,6 +6,7 @@
 //     到时间还没回来的，每分钟的扫描自动解锁并推给值班经理一级（外出标记留着，等前台处理）；
 //   · 预售就是押金：锁着期间不能单独退（要退先解锁），结账时照押金抵扣（结账核对列出、同方式先填好收款）；
 //   · 锁、解锁都带操作编号（tag_away_lock / tag_away_unlock），结果待确认照前台的做法；都记审计。
+// 店主 2026-12-04「按需求方」（PENDING_DECISIONS FL1、FL2）：默认不限时、不自动解锁，押金可收可不收、和锁牌不绑在一起。
 // 原来的「锁牌」（把空闲的牌停用，hand_tags.locked）不变：这里锁的是在店客人的牌，牌照旧挂在这次来访上。
 // 加锁顺序（docs/LOCKING.md 第 1 节）：经办人的班次（共享锁）→ 来访（FOR UPDATE）→ 锁牌记录 → 会员一行（储值收预售）。
 // 结账在锁来访以后解锁（同一个事务）；到期扫描先锁来访再锁锁牌记录，与锁、解锁同一个方向。
@@ -25,12 +26,11 @@ import { notify } from '../oa/index';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { systemAutoStaffId } from '../system-staff';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockTagsByCode, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
-import { prepayQuote } from './prepay';
 import { CollectDepositInput, insertDeposit } from './tag-deposits';
 
 const MAX_MINUTES = AWAY_LOCK_MAX_HOURS * 60;
-/** 当前消费为 ¥0、只锁牌不收钱时锁牌记录的原因（8.3.28 I05） */
-const NO_PREPAY_REASON = '外出锁牌（当前消费 ¥0，未收预付）';
+/** 只锁牌不收钱时锁牌记录的原因（8.3.28 I05 起；店主 2026-12-04 FL2 起有应收也能不收） */
+const NO_PREPAY_REASON = '外出锁牌（未收预付）';
 
 export const AwayLockInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
@@ -38,7 +38,7 @@ export const AwayLockInput = z.object({
   minutes: z.number('请选锁多久').int('锁牌时长按分钟填').min(15, '锁牌至少 15 分钟').max(MAX_MINUTES, `限时锁牌最多 ${AWAY_LOCK_MAX_HOURS} 小时`).nullable(),
   /**
    * 锁之前先收的预售 / 预付当前消费（手牌押金）：金额、方式、收款备注、种类、付款人备注；储值扣的要带员工确认时看到的扣款构成。
-   * null = 当前消费为 ¥0，只锁牌不收钱（服务端按此刻的应收核对，8.3.28 I05）
+   * null = 只锁牌不收钱（8.3.28 I05 起；店主 2026-12-04 FL2：押金可收可不收，有应收也能不收）
    */
   deposit: z
     .object({
@@ -142,16 +142,9 @@ export async function awayLockVisit(deps: Deps, visitId: number, raw: unknown, c
     const tag = { code: peek.code };
     const [held] = await tx<{ lockUntil: Date }[]>`SELECT lock_until FROM visit_tag_locks WHERE visit_id = ${visit.id} AND released_at IS NULL FOR UPDATE`;
     if (held) throw conflict('TAG_AWAY_LOCKED', `手牌 ${tag.code} 已经锁着了（外出中），客人回来先解锁`);
-    if (!deposit) {
-      // 不收钱只锁牌（8.3.28 I05）：只有此刻的应收为 ¥0 才行。在锁住来访以后、同一个事务里按结账核对的口径重算
-      // （已挂明细、单项打折、此刻的门票、房费、押着的押金都算；挂账、退押金、撤打折都要先锁来访，与这里排队）。
-      // 放在编号查回之后（Codex 审查 a0def7b P1）：没收到结果的原样重提先拿到原来的结果，不会因为后来跳了档被拒
-      const quote = await prepayQuote(deps, visit.id, at, tx);
-      if (quote.currentDueCents > 0) {
-        throw conflict('PREPAY_REQUIRED', `手牌 ${tag.code} 此刻还有 ${formatYuan(quote.currentDueCents)} 没结，锁牌外出先收预付当前消费`);
-      }
-    }
-    // 先收预售：收不到（储值不够、方式不对……）整笔不锁
+    // 押金可收可不收、和锁牌不绑在一起（店主 2026-12-04「按需求方」，PENDING_DECISIONS FL2，收18）：不收钱也能只锁牌，
+    // 不再按此刻应收拦（8.3.28 起应收不为 ¥0 时回 PREPAY_REQUIRED）。收押金不等于结清或离场，离场照旧走完结账收款。
+    // 收了的：收不到（储值不够、方式不对……）整笔不锁
     const depositId = deposit ? await insertDeposit(tx, deps, { visit, input: deposit, key: input.clientKey, shiftId, at, ctx }) : null;
     const until = input.minutes === null ? null : new Date(at.getTime() + input.minutes * 60_000);
     const [lock] = await tx<{ id: number }[]>`
