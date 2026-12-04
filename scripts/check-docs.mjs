@@ -51,6 +51,7 @@ const CORE_DOCS = [
   'DEVICES.md',
   'DESIGN.md',
   'UI_V8016.md',
+  'UI_CRAFT.md',
   'IA_V8017.md',
 ];
 

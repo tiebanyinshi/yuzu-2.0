@@ -588,7 +588,7 @@ export function TabletDeskPage() {
         </section>
 
         {/* 右：刚刚、通知、卡住了、选中这一桌、规矩 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(230px,27cqw,340px)] lg:shrink-0 xl:w-[400px]" data-testid="tablet-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(230px,27cqw,340px)] lg:shrink-0 xl:w-[clamp(270px,32cqw,400px)]" data-testid="tablet-side">
           <RecentBox
             recent={recent}
             onGo={() => {
