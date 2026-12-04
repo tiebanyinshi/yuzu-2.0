@@ -1,8 +1,9 @@
 // 8.1.16 浏览器验收：技师（《浴族系统需求汇总》技师 1–3，docs/TECHNICIANS_V8115.md）。
 //   ① 钟房里没有播报条（8.3.23 起钟房是新版、旧版删了，店主 2026-12-03 QM9、QM10：旧版钟房的搜索、按类型与项目叠加筛、按状态排那两步删了，
 //      新版的在 frontline-clockroom.spec.ts，C-16、C-17）；
-//   ② 上钟播报（回测整改起是单独的页面）：另一台终端在播时本机不出声 → 由本机接管 → 音量、试音、静音（静音时写明、没念的条数）、取消静音以后手动叫号照常念、重播 →
-//      不由本机播报。语音换成浏览器里记录调用的假实现（不真的出声）；
+//   ② 上钟播报（8.3.55 起是新版大屏的「上钟播报」那块屏，旧版删了，店主 2026-12-04 QM15；按 F 键）：另一台终端在播时本机不出声 → F2 由本机接管 →
+//      输音量、F3 试音、F4 静音（静音时写明、没念的条数）、取消静音以后叫号照常念（叫号照钟房 F5 用接口记）、F5 重播 → F2 不由本机播报。
+//      语音换成浏览器里记录调用的假实现（不真的出声）；
 //   ③ 技师管理四个页签：名册（拼音首字母搜索、按类型看、新建、编辑、类型清单）、组别（新建、组长）、
 //      班次（新建班次、下周排班、临时调班要写原因、改动记录）、休假（申请 → 批准含今天的 → 是休假、不进排位 → 销假回到未上牌）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。
@@ -147,10 +148,13 @@ test.describe('8.1.16 技师：钟房搜索筛选、上钟播报、技师管理'
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改技师与规则的流程只在门店电脑尺寸执行一次');
   test.setTimeout(240_000);
 
-  test('钟房里没有播报条；上钟播报（接管、音量、试音、静音、手动叫号、重播）', async ({ page }) => {
+  test('钟房里没有播报条；上钟播报（大屏的那块屏：接管、音量、试音、静音、重播）', async ({ page }) => {
     await fakeSpeech(page);
     await login(page, 'linlan');
     const before = await prepare(page);
+    const t1 = (await stateOf(page, 'T1')).id;
+    // 叫号：照钟房 F5（8.3.55 起上钟播报是新版大屏的一块屏，页面上不再给没派钟的技师叫号，店主 2026-12-04 QM15），页面每 5 秒取一次、新来的念
+    const callT1 = () => send(page, 'post', '/api/clockroom/calls', { technicianId: t1 });
     try {
       // 另一台终端在播：本机不出声
       await send(page, 'post', '/api/clockroom/announcer', { action: 'claim', clientId: 'e2e-other-terminal', label: 'E2E 另一台' });
@@ -158,56 +162,56 @@ test.describe('8.1.16 技师：钟房搜索筛选、上钟播报、技师管理'
       await clickNav(page, '钟房');
       // 回测整改 P03：钟房里没有播报条了（在「技师 → 上钟播报」），只有一条提示（8.3.23 起钟房是新版，旧版删了）
       await expect(page.getByTestId('clock-desk')).toBeVisible();
-      await expect(page.getByTestId('announcer-bar')).toHaveCount(0);
       await expect(page.getByTestId('clock-announcer-moved')).toBeVisible();
 
-      // ③ 上钟播报页（回测整改 P03 起单独一页）：另一台在播时本机不出声；手动叫号记下叫号，本机不出声
+      // ③ 上钟播报（大屏的「上钟播报」那块屏）：另一台在播时本机不出声；叫号记下来，本机不出声
       await clickNav(page, '上钟播报');
-      const bar = page.getByTestId('announcer-bar');
-      await expect(bar).toHaveAttribute('data-announcer', 'other');
-      await expect(bar.getByTestId('announcer-other')).toContainText('E2E 另一台');
-      await page.getByTestId('announcer-call-T1').click();
-      await expect(page.getByText('已叫 T1 号')).toBeVisible();
-      await expect(bar.getByTestId('announcer-last')).toContainText('T1 号 小雅');
+      await expect(page).toHaveURL(/\/crm\/announcer$/);
+      const state = page.getByTestId('screens-call-state');
+      await expect(state).toHaveAttribute('data-announcer', 'other');
+      await expect(state).toContainText('E2E 另一台');
+      await callT1();
+      await expect(page.getByTestId('screens-call-last')).toContainText('T1 号 小雅');
       expect(await spoken(page)).toEqual([]);
 
-      // ④ 由本机接管：念一句「本机开始播报叫号」；音量调到 50，试音按这个音量念
-      await bar.getByTestId('announcer-takeover').click();
-      await expect(bar).toHaveAttribute('data-announcer', 'on');
-      await expect(bar.getByTestId('announcer-state')).toHaveText('本机播报中');
-      await expect.poll(async () => (await spoken(page)).map((s) => s.text)).toEqual(['本机开始播报叫号']);
-      await bar.getByTestId('announcer-volume').fill('50');
-      await bar.getByTestId('announcer-test').click();
+      // ④ 由本机接管（F2）：念一句「本机开始播报叫号」；音量输 50，试音（F3）按这个音量念
+      await page.keyboard.press('F2');
+      await expect(state).toHaveAttribute('data-announcer', 'on');
+      await expect.poll(async () => (await spoken(page)).map((x) => x.text)).toEqual(['本机开始播报叫号']);
+      await page.keyboard.type('50', { delay: 90 });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('screens-call-volume')).toHaveText('50');
+      await page.keyboard.press('F3');
       await expect.poll(async () => (await spoken(page)).at(-1)).toEqual({ text: '上钟播报试音', volume: 0.5 });
 
-      // ⑤ 静音：整条写明「已静音」，叫号不出声，记着没念的条数
-      await bar.getByTestId('announcer-mute').click();
-      await expect(bar).toHaveAttribute('data-announcer', 'muted');
-      await expect(bar.getByTestId('announcer-muted')).toHaveText('已静音：叫号不会出声');
+      // ⑤ 静音（F4）：写明静音，叫号不出声，记着没念的条数
+      await page.keyboard.press('F4');
+      await expect(state).toHaveAttribute('data-announcer', 'muted');
+      await expect(page.getByTestId('screens-call-volume')).toHaveText('静音');
       const quiet = (await spoken(page)).length;
-      await page.getByTestId('announcer-call-T1').click();
-      await expect(bar).toContainText('静音期间有 1 次叫号没有念');
+      await callT1();
+      await expect(page.getByTestId('screens-tab-call')).toContainText('漏 1');
       expect(await spoken(page)).toHaveLength(quiet);
-      await expect(bar.getByTestId('announcer-replay')).toBeDisabled();
 
-      // ⑥ 取消静音以后，手动叫号照常念（排位号、工号、花名，没有房间念「准备上钟」）；重播再念一次
-      await bar.getByTestId('announcer-mute').click();
-      await expect(bar).toHaveAttribute('data-announcer', 'on');
-      await page.getByTestId('announcer-call-T1').click();
-      await expect.poll(async () => (await spoken(page)).at(-1)?.text ?? '').toBe('请 T1 号 小雅，准备上钟');
+      // ⑥ 取消静音（F4）以后叫号照常念（排位号、工号、花名，没有房间念「准备上钟」）；重播（F5）再念一次
+      await page.keyboard.press('F4');
+      await expect(state).toHaveAttribute('data-announcer', 'on');
+      await expect(page.getByTestId('screens-recent')).toContainText('静音期间有 1 次叫号没有念');
+      await callT1();
+      await expect.poll(async () => (await spoken(page)).at(-1)?.text ?? '', { timeout: 15_000 }).toBe('请 T1 号 小雅，准备上钟');
       const said = (await spoken(page)).at(-1)!;
       expect(said.volume).toBe(0.5);
       const count = (await spoken(page)).length;
-      await bar.getByTestId('announcer-replay').click();
+      await page.keyboard.press('F5');
       await expect.poll(async () => (await spoken(page)).length).toBe(count + 1);
       expect((await spoken(page)).at(-1)!.text).toBe(said.text);
       const calls = (await board(page)).calls.filter((c) => c.text.includes('T1 号 小雅'));
       expect(calls.length).toBeGreaterThanOrEqual(3);
       expect(calls.at(-1)!.kind).toBe('manual');
 
-      // ⑦ 不由本机播报：回到「还没有终端负责播报」
-      await bar.getByTestId('announcer-release').click();
-      await expect(bar).toHaveAttribute('data-announcer', 'none');
+      // ⑦ 本机不再播报（F2）：回到「没有终端在念」
+      await page.keyboard.press('F2');
+      await expect(state).toHaveAttribute('data-announcer', 'none');
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     } finally {
       const claim = (await board(page)).announcer;

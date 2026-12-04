@@ -212,12 +212,24 @@ export const AREAS = [
       // 8.3.23 起钟房是新版（旧版删了，QM9、QM10）
       'src/client/features/frontline/ClockDesk*',
       'src/client/features/frontline/clockDesk*',
+      // 8.3.55 起上钟播报、上钟轮播是新版大屏的两块屏（旧版删了，QM15）
+      'src/client/features/frontline/ScreenDesk*',
+      'src/client/features/frontline/screenDesk*',
       'src/shared/technician*.ts',
       'src/shared/clockroom.ts',
+      'src/shared/tech-board.ts',
       'src/shared/pinyin-initials.ts',
     ],
-    tests: ['tests/technician*.test.ts', 'tests/clockroom*.test.ts', 'tests/catalog-tiers.test.ts', 'tests/review-v071.test.ts', 'tests/pinyin-initials.test.ts'],
-    e2e: ['e2e/technician*.spec.ts', 'e2e/frontline-clockroom.spec.ts', 'e2e/announcer-820.spec.ts', 'e2e/target-devices.spec.ts'],
+    tests: [
+      'tests/technician*.test.ts',
+      'tests/clockroom*.test.ts',
+      'tests/tech-board.test.ts',
+      'tests/frontline-screens.test.ts',
+      'tests/catalog-tiers.test.ts',
+      'tests/review-v071.test.ts',
+      'tests/pinyin-initials.test.ts',
+    ],
+    e2e: ['e2e/technician*.spec.ts', 'e2e/frontline-clockroom.spec.ts', 'e2e/frontline-screens.spec.ts', 'e2e/announcer-820.spec.ts', 'e2e/target-devices.spec.ts'],
   },
   {
     name: '客户部',
@@ -273,9 +285,11 @@ export const AREAS = [
     name: '新老页面合并的地址与权限',
     paths: ['src/client/features/frontline/frontlinePaths.ts', 'src/client/features/dining/diningTabs.ts', 'src/client/components/storeNav.ts', 'src/client/components/StoreRail.tsx'],
     tests: ['tests/old-addresses.test.ts', 'tests/store-nav.test.ts'],
-    // 8.3.23 起房态、钟房换到原地址；8.3.24 起点单、后厨出品，8.3.25 起桌台换到餐饮页签下的原地址（QM10）：页签的登记也管着这三页
+    // 8.3.23 起房态、钟房换到原地址；8.3.24 起点单、后厨出品，8.3.25 起桌台换到餐饮页签下的原地址（QM10）：页签的登记也管着这三页；
+    // 8.3.55 起大屏换到旧版三页的原地址（QM15），选哪块屏看登记里的 SCREEN_PATHS
     e2e: [
       'e2e/old-addresses.spec.ts',
+      'e2e/frontline-screens.spec.ts',
       'e2e/frontline-frontdesk.spec.ts',
       'e2e/frontline-cashier.spec.ts',
       'e2e/frontline-rooms.spec.ts',
@@ -340,12 +354,15 @@ export const AREAS = [
       'src/server/modules/locations.ts',
       'src/server/modules/spaces*',
       'src/client/features/spaces/**',
+      // 对客导览的导览图（8.3.55 起导览屏是新版大屏的一块屏，导览图、图例留在这里，后台「对客导览」也用）
+      'src/client/features/guide/**',
+      'src/shared/guide.ts',
       'src/shared/floor*.ts',
       'src/shared/spaces.ts',
       'src/shared/locations.ts',
     ],
-    tests: ['tests/spaces.test.ts', 'tests/floorplan*.test.ts', 'tests/floormap.test.ts', 'tests/locations.test.ts', 'tests/upgrade-floor*.test.ts'],
-    e2e: ['e2e/spaces.spec.ts', 'e2e/floorplans.spec.ts', 'e2e/floormap.spec.ts', 'e2e/locations.spec.ts'],
+    tests: ['tests/spaces.test.ts', 'tests/floorplan*.test.ts', 'tests/floormap.test.ts', 'tests/locations.test.ts', 'tests/upgrade-floor*.test.ts', 'tests/guide.test.ts'],
+    e2e: ['e2e/spaces.spec.ts', 'e2e/floorplans.spec.ts', 'e2e/floormap.spec.ts', 'e2e/locations.spec.ts', 'e2e/guide.spec.ts'],
   },
   {
     name: 'ERP（库存、采购、应付、报销）',

@@ -1,6 +1,17 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, useSearchParams, type RouteObject } from 'react-router';
-import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, GROUP_TAB, LOCKER_TAB, MERGE_PAGES, oldAddressTarget, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
+import {
+  FRONTLINE_PAGES,
+  FRONTLINE_PATHS,
+  isSwitched,
+  GROUP_TAB,
+  LOCKER_TAB,
+  MERGE_PAGES,
+  oldAddressTarget,
+  SCREEN_PATHS,
+  type FrontlineKey,
+  type MergeKey,
+} from './features/frontline/frontlinePaths';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ApiError, onAuthError, queryRetryDelay, shouldRetryQuery } from './lib/api';
 import { qk, useSessionQuery } from './lib/queries';
@@ -41,7 +52,7 @@ const SoldoutDeskPage = lazyPage(() => import('./features/frontline/SoldoutDeskP
 const ComplaintDeskPage = lazyPage(() => import('./features/frontline/ComplaintDeskPage').then((m) => m.ComplaintDeskPage));
 const MealGateDeskPage = lazyPage(() => import('./features/frontline/MealGateDeskPage').then((m) => m.MealGateDeskPage));
 const TabletDeskPage = lazyPage(() => import('./features/frontline/TabletDeskPage').then((m) => m.TabletDeskPage));
-// 前端线第三波第 5–6 组：柜况、泡池、大屏（上钟播报、上钟轮播、导览）、吧台整页换新，先放 /crm/new/*
+// 前端线第三波第 5–6 组：柜况、泡池、大屏（上钟播报、上钟轮播、导览；8.3.55 换到旧版三页的原地址，旧版删了）、吧台整页换新，先放 /crm/new/*
 const LockerDeskPage = lazyPage(() => import('./features/frontline/LockerDeskPage').then((m) => m.LockerDeskPage));
 const GroupDeskPage = lazyPage(() => import('./features/frontline/GroupDeskPage').then((m) => m.GroupDeskPage));
 const GroupBookingsPage = lazyPage(() => import('./features/frontdesk/GroupBookingsPage').then((m) => m.GroupBookingsPage));
@@ -50,10 +61,8 @@ const ScreenDeskPage = lazyPage(() => import('./features/frontline/ScreenDeskPag
 const BarDeskPage = lazyPage(() => import('./features/frontline/BarDeskPage').then((m) => m.BarDeskPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
 const ComplaintsPrintPage = lazyPage(() => import('./features/print/ComplaintsPrintPage').then((m) => m.ComplaintsPrintPage));
-const AnnouncerPage = lazyPage(() => import('./features/clockroom/AnnouncerPage').then((m) => m.AnnouncerPage));
 const TechnicianAdminPage = lazyPage(() => import('./features/technicians/TechnicianAdminPage').then((m) => m.TechnicianAdminPage));
 const DiningPage = lazyPage(() => import('./features/dining/DiningPage').then((m) => m.DiningPage));
-const TechBoardPage = lazyPage(() => import('./features/clockroom/TechBoardPage').then((m) => m.TechBoardPage));
 const BookingsPage = lazyPage(() => import('./features/bookings/BookingsPage').then((m) => m.BookingsPage));
 const ParkingLogPage = lazyPage(() => import('./features/membership/ParkingLogCard').then((m) => m.ParkingLogPage));
 const CouponIssuePage = lazyPage(() => import('./features/coupons/CouponIssuePage').then((m) => m.CouponIssuePage));
@@ -61,8 +70,6 @@ const ConciergePage = lazyPage(() => import('./features/concierge/ConciergePage'
 const CustomerPage = lazyPage(() => import('./features/customer/CustomerPage').then((m) => m.CustomerPage));
 const PlatformPage = lazyPage(() => import('./features/platform/PlatformPage').then((m) => m.PlatformPage));
 const OfficePage = lazyPage(() => import('./features/oa/OfficePages').then((m) => m.OfficePage));
-const GuidePage = lazyPage(() => import('./features/guide/GuidePage').then((m) => m.GuidePage));
-const GuideScreenPage = lazyPage(() => import('./features/guide/GuidePage').then((m) => m.GuideScreenPage));
 // 系统门户页（店主 2026-11-24，docs/PORTAL.md）：登录后的第一个界面，四大板块入口
 const PortalPage = lazyPage(() => import('./features/portal/PortalPage').then((m) => m.PortalPage));
 const DevicesPage = lazyPage(() => import('./features/devices/DevicesPage').then((m) => m.DevicesPage));
@@ -284,8 +291,8 @@ function Home() {
   if (dining && (can('dining.kitchen') || can('dining.order'))) return <Navigate to="/crm/dining" replace />;
   if (session?.rooms && (can('room.operate') || can('room.housekeep'))) return <Navigate to="/crm/room-center" replace />;
   if (erp.canEnter) return <Navigate to="/erp" replace />;
-  // 只有「看对客导览」的账号（门店大屏）：直接进大屏模式
-  if (can('guide.view')) return <Navigate to="/guide/screen" replace />;
+  // 只有「看对客导览」的账号（门店大屏）：直接进大屏的「对客导览」那块屏，按 F10 全屏（8.3.55 起旧版大屏模式删了，店主 2026-12-04 QM15）
+  if (can('guide.view')) return <Navigate to={SCREEN_PATHS.guide} replace />;
   return <Navigate to="/crm/password" replace />;
 }
 
@@ -431,8 +438,8 @@ const router = createBrowserRouter([
       { path: 'contract/:id', element: <ContractPrintPage /> },
     ],
   },
-  // 对客导览的大屏模式（v0.7.19）：没有导航与操作，适合门店大屏常开
-  { path: '/guide/screen', element: <AuthGate shell="bare" />, children: [{ index: true, element: <GuideScreenPage /> }] },
+  // 对客导览的大屏模式（v0.7.19）8.3.55 删了（店主 2026-12-04 QM15）：书签、导览屏上开着的跳到新版大屏的「对客导览」，按 F10 全屏
+  { path: '/guide/screen', element: <Navigate to={SCREEN_PATHS.guide} replace /> },
   // 平板点餐页（8.0.10）：整页是设计师的电子菜单，没有门店系统的导航
   { path: '/emenu', element: <AuthGate shell="bare" />, children: [{ index: true, element: <EmenuPage /> }] },
   // UI 工作台的编辑器（8.1.1，docs/WORKBENCH_V811.md）：整屏的画布；后台「工作台」分区点进来
@@ -587,16 +594,16 @@ const router = createBrowserRouter([
       newAtRoute('mealgate', <MealGateDeskPage />),
       newAtRoute('tablet', <TabletDeskPage />),
       ...replacedRoutes('pool', <PoolDeskPage />),
-      { path: 'new/screens', element: <ScreenDeskPage /> },
+      // 大屏（8.3.55 换过去、旧版删了，店主 2026-12-04 QM15）：一页三块屏，各占旧版一页的原地址，选哪块屏看地址；
+      // 换屏只换地址、页面不重新画（播报终端、全屏投屏照旧），所以几个地址挂在同一个页面下面；/crm/new/screens 由页面跳到这台电脑上次看的那块
+      { element: <ScreenDeskPage />, children: [...Object.values(SCREEN_PATHS), FRONTLINE_PAGES.screens.newAt].map((p) => ({ path: p.replace(/^\/crm\//, '') })) },
       newAtRoute('bar', <BarDeskPage />),
       // 8.3.24 点单、厨房出品，8.3.25 桌台换进餐饮的原页签、旧版删了（QM9、QM10）：/crm/new/* 跳到页签上（查询参数照带），新版由餐饮页画
       { path: 'new/order', element: <KeepQueryNavigate to={FRONTLINE_PATHS.order} /> },
       { path: 'new/kitchen', element: <KeepQueryNavigate to={FRONTLINE_PATHS.kitchen} /> },
       { path: 'new/tables', element: <KeepQueryNavigate to={FRONTLINE_PATHS.tables} /> },
-      // 上钟播报（回测整改 P03）：独立页面；老地址跳过来并提示位置换了
-      { path: 'announcer', element: <AnnouncerPage /> },
-      { path: 'tech-board', element: <TechBoardPage /> },
-      { path: 'clockroom/announcer', element: <Navigate to="/crm/announcer?moved=1" replace /> },
+      // 上钟播报（回测整改 P03）从钟房里移出来以前的地址：跳到大屏的「上钟播报」那块屏
+      { path: 'clockroom/announcer', element: <Navigate to={SCREEN_PATHS.call} replace /> },
       { path: 'dining/:tab?', element: <DiningPage /> },
       { path: 'rooms', element: <RoomsMoved /> },
       { path: 'bookings', element: <BookingsPage /> },
@@ -609,7 +616,6 @@ const router = createBrowserRouter([
       { path: 'concierge/:view?', element: <ConciergePage /> },
       { path: 'customer', element: <CustomerPage /> },
       { path: 'platform', element: <PlatformPage /> },
-      { path: 'guide', element: <GuidePage /> },
       { path: 'devices', element: <DevicesPage /> },
       { path: 'ledger', element: <LedgerPage /> },
       { path: 'settlement/:date?', element: <SettlementPage /> },

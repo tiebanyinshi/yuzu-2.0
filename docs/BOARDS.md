@@ -108,7 +108,7 @@ Design 首页列这个板块的分区卡片，每张写这个分区管什么、�
 - **`/` 是门户页**（原 `/portal`，旧地址跳过来）。没登录的打开 `/` 先到登录页，登录后回门户。
 - **CRM 在 `/crm`**：会员工作台 `/crm`，各页 `/crm/frontdesk`、`/crm/cashier`、`/crm/clockroom`、`/crm/dining`、`/crm/room-center`、`/crm/ledger`、`/crm/settlement`、`/crm/shift`……（`src/client/App.tsx` 的 `CRM_MOVED`）。
 - **旧地址照样能用**：`/frontdesk?…#…` 这类带着后面的路径、查询参数和 `#` 跳到 `/crm/…`；首页带参数的旧链接（`/?m=会员`、`/?resume=…`）跳到 `/crm?…`。书签、已经发出去的通知、打印出来的链接都不用改。
-- **不动的**：`/guide/screen`（门店大屏）、`/emenu`（点餐平板）、`/print/…`、`/studio/…`、`/erp`、ERP 原来的那几个地址（`/inventory`、`/purchasing`、`/payables`、`/approvals`……）、`/admin/…`、`/oa/…`、`/network`、`/login`，以及接口 `/api/…`。服务端没有写死门店页面的地址（通知链接都是 `/oa/…`、`/erp/…`、ERP 的地址），数据库不用迁移。
+- **不动的**：`/guide/screen`（门店大屏；8.3.55 起跳到 `/crm/guide`，大屏换到原地址，QM15）、`/emenu`（点餐平板）、`/print/…`、`/studio/…`、`/erp`、ERP 原来的那几个地址（`/inventory`、`/purchasing`、`/payables`、`/approvals`……）、`/admin/…`、`/oa/…`、`/network`、`/login`，以及接口 `/api/…`。服务端没有写死门店页面的地址（通知链接都是 `/oa/…`、`/erp/…`、ERP 的地址），数据库不用迁移。
 - **没有权限时回到哪**：原来回 `/`（按岗位落到会员工作台、ERP、餐饮……）的，现在回 `/crm`，落点照旧；系统出错页的「回首页」回门户。点餐平板「返回工作台」回门户（点餐平板账号进门户直接回点餐页）。
 - **WCP 的外壳**：`/oa` 不再套 CRM 的侧栏。顶栏写 WCP、门店、实例标识与「版本 + SHA」、「门户」；宽屏左边一列是 WCP 的入口（首页、消息、通讯录、审批、打卡、我的排班、我的考勤、假期余额、工资条、人脸录入、通知，有权限的再加「WCP 设置」），窄屏这一列横排在顶栏下面。首页的方块与这一列是同一份清单（`features/oa/wcpNav.ts`）。
 
