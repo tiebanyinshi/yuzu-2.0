@@ -39,6 +39,7 @@
 - [`BACKEND_REVIEW_V8148.md`](BACKEND_REVIEW_V8148.md)：后端评估与加固（8.1.48）
 - [`BENEFITS.md`](BENEFITS.md)：会员体系 v2 第二期：本店权益自动发放（v0.7.24 设计稿）
 - [`BLOB_OFFLOAD.md`](BLOB_OFFLOAD.md)：附件存到库外、备份减负：设计（#157，QM14）
+- [`BLOB_OFFLOAD_S3_S7.md`](BLOB_OFFLOAD_S3_S7.md)：附件存到库外 S3–S7 · 执行说明（交给店主本地的开发 AI）
 - [`BOARDS.md`](BOARDS.md)：四个板块：CRM、ERP、WCP、Design（店主 2026-11-24）
 - [`BUDGET_INVOICES.md`](BUDGET_INVOICES.md)：费用预算与进项发票台账（8.0.3）· 设计稿
 - [`CANTEEN.md`](CANTEEN.md)：员工食堂 · 柚子饭堂
@@ -381,5 +382,6 @@
 - [`releases/v8.3.49.md`](releases/v8.3.49.md)：v8.3.49 · 附件存到库外的兼容层（QM14 S1）：对象存储接口、专用卷的防护、培训文件兼容读，开关默认关
 - [`releases/v8.3.50.md`](releases/v8.3.50.md)：v8.3.50 · 照店主对收银台待定事项的拍板：快捷授权先去掉，免票和降档也放开
 - [`releases/v8.3.51.md`](releases/v8.3.51.md)：v8.3.51 · 照店主对收银台待定事项的拍板：敏感操作日报只发给总经办及以上（CQ8）
+- [`releases/v8.3.52.md`](releases/v8.3.52.md)：v8.3.52 · 附件存到库外 S2（QM14）：培训内容写库外、回填、搬回库里，开关照旧默认关
 
 <!-- docs-index:end -->

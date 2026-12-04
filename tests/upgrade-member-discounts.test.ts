@@ -4,7 +4,6 @@
 //   · 作废登记照常、可以登记邀请体验（member_trial）；临时身份只能结束，不能删、不能改内容；
 //   · 自检全 ✓。
 
-import { readdir, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
@@ -12,13 +11,11 @@ import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { benefitChecks } from '../src/server/modules/benefits';
 import { trialChecks } from '../src/server/modules/member-trials';
-import { PASSWORD, TEST_DB, migrationsFrom } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { migrationsFrom, oldSchema, PASSWORD, schemaBefore, TEST_DB } from './helpers';
 
 /** 原请求的摘要（直接写库时随便给一个合规的） */
 const HASH = 'a'.repeat(64);
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 let sql: Sql;
 
 beforeAll(() => {
@@ -28,14 +25,9 @@ afterAll(async () => {
   await sql.end({ timeout: 5 });
 });
 
-/** 新建一个迁移到 041 的库 */
+/** 迁移到 041 的库：两条用例共用一份，第一次建好存成快照、以后整库复制（测试瘦身） */
 async function schemaAt041() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '042').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  sql = await oldSchema(sql, '042', (s) => schemaBefore(s, '042_member_discounts_trials.sql'));
 }
 
 /** 041 导入的折扣类（没有折扣、草稿） */

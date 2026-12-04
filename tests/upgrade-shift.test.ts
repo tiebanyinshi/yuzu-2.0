@@ -3,7 +3,7 @@
 //   · 升级前已交班的班次保留交班时的快照；升级后开的班次只按班次汇总。
 
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { businessDateOf } from '../src/shared/business-date';
@@ -16,8 +16,7 @@ import { migrate } from '../src/server/migrate';
 import { checkout } from '../src/server/modules/frontdesk/checkout';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { recharge } from '../src/server/modules/wallet';
-import { api, login, PASSWORD, TEST_DB, migrationsFrom, skipPositionPrompt } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { api, login, migrationsFrom, PASSWORD, schemaBefore, skipPositionPrompt, TEST_DB } from './helpers';
 
 const config = loadConfig({ databaseUrl: TEST_DB, env: 'test', logLevel: 'silent' });
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
@@ -32,12 +31,7 @@ let memberId: number;
 
 beforeAll(async () => {
   sql = createSql(TEST_DB, { max: 10 });
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '016').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaBefore(sql, '016_shift_boundary.sql');
   const hash = await hashPassword(PASSWORD);
   const [owner] = await sql<{ id: number }[]>`
     INSERT INTO staff (username, display_name, role, password_hash) VALUES ('owner', '老店主', 'owner', ${hash}) RETURNING id`;

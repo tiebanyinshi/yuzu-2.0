@@ -4,14 +4,11 @@
 //   · 浴票延迟的分钟数 1–240，别的类别数量仍是 1–99；浴票延迟不计次、不发券，发布要有起点的分钟数；
 //   · 结账单的每位客人多两列（延迟的分钟数默认 0、按哪一项权益），两列要么都有、要么都没有。
 
-import { readdir, readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, TEST_DB } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { migrationsFrom, oldSchema, schemaBefore, TEST_DB } from './helpers';
 
-const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 let sql: Sql;
 
 beforeAll(() => {
@@ -21,14 +18,9 @@ afterAll(async () => {
   await sql.end({ timeout: 5 });
 });
 
-/** 新建一个迁移到 044 的库 */
+/** 迁移到 044 的库：两条用例共用一份，第一次建好存成快照、以后整库复制（测试瘦身） */
 async function schemaAt044() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && x < '045').sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  sql = await oldSchema(sql, '045', (s) => schemaBefore(s, '045_ticket_extension.sql'));
 }
 
 /** 041 导入的 QY-004（服务与资格、草稿、不计次） */

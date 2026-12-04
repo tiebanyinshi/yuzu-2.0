@@ -4,12 +4,11 @@
 //   · 升级前已经提交（待验收）、生效、冲销的急采当作已经审批过（仓库照旧验收）；草稿、退回、撤回的没有审批时间；
 //   · 生效以后急采的审批时间不能改；供应商都是「未签约」；「确认作废」能写集采导入、赠品登记两类；审批规则能写「急采」。
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { TEST_DB } from './helpers';
-import { resetPublicSchema } from './test-db';
+import { schemaWhere, TEST_DB } from './helpers';
 
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const NEW = ['082_purchasing_flow.sql', '083_suppliers_contracts.sql', '084_receipt_attachments.sql', '085_gift_receipts.sql', '093_purchasing_ops.sql'];
@@ -27,12 +26,7 @@ afterAll(async () => {
 
 /** 8.0.0 的库：除了这次新加的三个迁移都执行过（含 090–092） */
 async function schemaAt800() {
-  await resetPublicSchema(sql);
-  await sql`CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const f of (await readdir(MIGRATIONS)).filter((x) => x.endsWith('.sql') && !NEW.includes(x) && !isLater(x)).sort()) {
-    await sql.unsafe(await readFile(new URL(f, MIGRATIONS), 'utf8'));
-    await sql`INSERT INTO schema_migrations (version) VALUES (${f})`;
-  }
+  await schemaWhere(sql, (x) => !NEW.includes(x) && !isLater(x));
 }
 
 describe('8.0.0 → 8.0.1 · 采购组整改', () => {

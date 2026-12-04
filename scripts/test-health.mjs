@@ -31,10 +31,24 @@ export function focusMarker(text) {
 }
 
 /**
- * 体检（纯函数，方便单测）。
- * files: { tests: string[], specs: string[], unit?: string[] }（unit：tests 里不要数据库的秒级用例）；timings: { vitest, e2e }（e2e 的键是「尺寸|文件」）；markers: { [file]: { what, due, source } }；today：YYYY-MM-DD
+ * playwright.config.ts 默认不收、要设开关才跑的浏览器用例（演示数据 job 的场景块核对、要开小程序端口的原路退回）：
+ * 认 testIgnore 里 `**\/${常量}` 引用的、值是「xxx.spec.ts」的常量。这几个不进平时的浏览器验收，也就不会有用时记录
  */
-export function healthReport({ tests, specs, unit = [], timings, markers = {}, today }) {
+export function optInSpecs(configText) {
+  const names = {};
+  for (const m of configText.matchAll(/const (\w+) = '([\w.-]+\.spec\.ts)'/g)) names[m[1]] = m[2];
+  const ignore = /const testIgnore = (.*)/.exec(configText)?.[1] ?? '';
+  return [...ignore.matchAll(/\*\*\/\$\{(\w+)\}/g)]
+    .map((m) => names[m[1]])
+    .filter(Boolean)
+    .map((f) => `e2e/${f}`);
+}
+
+/**
+ * 体检（纯函数，方便单测）。
+ * files: { tests: string[], specs: string[], unit?: string[], optIn?: string[] }（unit：tests 里不要数据库的秒级用例；optIn：要设开关才跑的浏览器用例，不算没有用时记录）；timings: { vitest, e2e }（e2e 的键是「尺寸|文件」）；markers: { [file]: { what, due, source } }；today：YYYY-MM-DD
+ */
+export function healthReport({ tests, specs, unit = [], optIn = [], timings, markers = {}, today }) {
   const e2eByFile = {};
   for (const [k, s] of Object.entries(timings.e2e)) {
     const file = k.split('|')[1] ?? k;
@@ -50,6 +64,7 @@ export function healthReport({ tests, specs, unit = [], timings, markers = {}, t
   const testSet = new Set(tests);
   const specSet = new Set(specs);
   const unitSet = new Set(unit);
+  const optInSet = new Set(optIn);
   const versioned = [...tests, ...specs].filter((f) => VERSIONED.test(base(f)));
   const versionedSeconds = Math.round(versioned.reduce((a, f) => a + (timings.vitest[f] ?? 0) + (e2eByFile[f] ?? 0), 0));
   const focus = Object.entries(markers).map(([file, m]) => ({ file, ...m, expired: m.due < today }));
@@ -58,7 +73,7 @@ export function healthReport({ tests, specs, unit = [], timings, markers = {}, t
     e2e: { files: specs.length, seconds: sum(e2eByFile), slowest: top(e2eByFile) },
     staleTimings: [...Object.keys(timings.vitest).filter((f) => !testSet.has(f)), ...Object.keys(e2eByFile).filter((f) => !specSet.has(f))],
     unit: { files: unit.length },
-    untimed: [...tests.filter((f) => !unitSet.has(f) && !(f in timings.vitest)), ...specs.filter((f) => !(f in e2eByFile))],
+    untimed: [...tests.filter((f) => !unitSet.has(f) && !(f in timings.vitest)), ...specs.filter((f) => !optInSet.has(f) && !(f in e2eByFile))],
     focus: { active: focus.filter((f) => !f.expired), expired: focus.filter((f) => f.expired) },
     versioned: { files: versioned.length, seconds: versionedSeconds, list: versioned },
   };
@@ -105,7 +120,8 @@ function main() {
     const m = focusMarker(readFileSync(resolve(ROOT, f), 'utf8'));
     if (m) markers[f] = m;
   }
-  const report = healthReport({ tests, specs, unit, timings: loadTimings(), markers, today: new Date().toISOString().slice(0, 10) });
+  const optIn = optInSpecs(read('playwright.config.ts') ?? '');
+  const report = healthReport({ tests, specs, unit, optIn, timings: loadTimings(), markers, today: new Date().toISOString().slice(0, 10) });
   if (process.argv.includes('--json')) return console.log(JSON.stringify(report, null, 2));
   const text = describeHealth(report);
   console.log(text);
