@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import { announceText, CALL_WINDOW_MS, type AnnouncerClaim, type CallKind, type ClockCall } from '@shared/technician-admin';
+import { arrivalOf } from '@shared/technician-timeouts';
 import type { Db, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
@@ -38,13 +39,17 @@ export async function recordCall(
 }
 
 /** 最近的叫号（旧的在前，最多 30 条）：主播报终端按编号接着念 */
+// 8.3.44（大屏第 4 项）：带上叫的那张钟单现在的状态与到房时刻，播报记录后面写「还没到，已叫 n 分钟」或「已到房，用了 n 分钟」，钟单下了也看得到
 export async function recentCalls(db: Db, at: Date): Promise<ClockCall[]> {
-  const rows = await db<ClockCall[]>`
-    SELECT c.id, c.created_at AS "at", c.kind, c.technician_id, c.session_id, c.text, st.display_name AS staff_name
-    FROM technician_calls c JOIN staff st ON st.id = c.staff_id
+  const rows = await db<(Omit<ClockCall, 'arrivedAt'> & { tagCheckedAt: string | null; startedAt: string | null; endedAt: string | null })[]>`
+    SELECT c.id, c.created_at AS "at", c.kind, c.technician_id, c.session_id, c.text, st.display_name AS staff_name,
+           s.status AS session_status, s.tag_checked_at, s.started_at, s.ended_at
+    FROM technician_calls c JOIN staff st ON st.id = c.staff_id LEFT JOIN technician_sessions s ON s.id = c.session_id
     WHERE c.store_id = ${currentStoreId()} AND c.created_at > ${new Date(at.getTime() - CALL_WINDOW_MS)}
     ORDER BY c.id DESC LIMIT 30`;
-  return rows.reverse();
+  return rows
+    .reverse()
+    .map(({ tagCheckedAt, startedAt, endedAt, ...c }) => ({ ...c, sessionStatus: c.sessionStatus ?? null, arrivedAt: arrivalOf({ tagCheckedAt, startedAt, endedAt })?.toISOString() ?? null }));
 }
 
 export async function announcerClaim(db: Db): Promise<AnnouncerClaim | null> {

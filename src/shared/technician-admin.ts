@@ -196,7 +196,13 @@ export interface ClockCall {
   sessionId: number | null;
   text: string;
   staffName: string;
+  /** 叫的那张钟单现在怎样（8.3.44，大屏第 4 项）：钟单下了、退了也查得到；没带钟单的叫号为 null */
+  sessionStatus: CallSessionStatus | null;
+  /** 那张钟单到房的时刻（到房核对通过或上钟，口径同叫号记录页签）；还没到、没到就结束的为 null */
+  arrivedAt: string | null;
 }
+
+export type CallSessionStatus = 'waiting' | 'serving' | 'done' | 'cancelled' | 'rejected';
 
 /** 主播报终端：哪个浏览器在念。没有登记为 null */
 export interface AnnouncerClaim {

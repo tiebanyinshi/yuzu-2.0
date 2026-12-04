@@ -476,6 +476,7 @@ const tech = (id: number, techNo: string, name: string, extra: Partial<BoardTech
   approvedLeave: null,
   offAfterSession: false,
   overtime: false,
+  away: null,
   ...extra,
 });
 const EARLY = { id: 990_401, name: '早班（含午休）', startMinute: 600, endMinute: 1080 };
@@ -563,7 +564,19 @@ const CLOCK_BOARD: ClockroomBoard = {
   today: { clocks: 12, designated: 5, rotation: 7, call: 0 },
   kinds: ['足浴', '按摩', 'SPA', '采耳', '其他'],
   categories: ['足疗', 'SPA 精油', '采耳', '头疗'],
-  calls: [{ id: 990_901, at: ago(3), kind: 'dispatch', technicianId: 990_201, sessionId: 990_301, text: '请 08 号 晓晓，到 A201 观澜 SPA 双人房上钟', staffName: '小周' }],
+  calls: [
+    {
+      id: 990_901,
+      at: ago(3),
+      kind: 'dispatch',
+      technicianId: 990_201,
+      sessionId: 990_301,
+      text: '请 08 号 晓晓，到 A201 观澜 SPA 双人房上钟',
+      staffName: '小周',
+      sessionStatus: null,
+      arrivedAt: null,
+    },
+  ],
   announcer: { clientId: ANNOUNCER_CLIENT, label: '前台收银机（主播报）', claimedByName: '林岚', claimedAt: ago(60), seenAt: NOW },
 };
 const ROSTER: RosterTechnician[] = BOARD_TECHS.map(({ state: _s, position: _p, busy: _b, waiting: _w, todayClocks: _t, rejectStreak: _r, approvedLeave, ...t }) => ({

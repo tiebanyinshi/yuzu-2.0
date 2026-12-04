@@ -14,9 +14,10 @@
  *     需求方第 4 条 B），F9 待机照柚子只在没有底图时自动放待机视频（第 3 条 B）。
  * 这一页没有敲手牌号的地方（重叫输的是技师号），不接刷卡（验收单写明）；有选项的就地问里数字键先等一下（读卡器的头一个字不选项）。
  *
- * 接口都是旧版在用的，服务端一行没动：GET /api/clockroom（5 秒）、POST /api/clockroom/calls（带 sessionId 重叫）、
+ * 接口都是旧版在用的：GET /api/clockroom（5 秒）、POST /api/clockroom/calls（带 sessionId 重叫）、
  * POST /api/clockroom/announcer（claim / release / heartbeat）、GET /api/tech-board（5 秒）、GET /api/guide（60 秒）、
- * PUT /api/admin/guide/rules（settings.manage）。这几个写没有操作编号，柚子的「结果待确认」（frontdesk/pending.tsx）接不上：
+ * PUT /api/admin/guide/rules（settings.manage）。8.3.44 主线补了大屏接口清单第 2、4–7 项：重叫已经到房的服务端也拒（CALL_NOT_WAITING）；
+ * 播报记录每条带钟单现在的状态与到房时刻；/api/tech-board 带最新叫号（latestCall，只看轮播的岗位顶上那一行也有）与每张钟单第一次叫号的时刻（calledAt）。这几个写没有操作编号，柚子的「结果待确认」（frontdesk/pending.tsx）接不上：
  * 照后厨出品新版，断网、超时时马上重新取一次、写清现在是什么样（重叫查回到这一次叫号就不再叫）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -68,6 +69,7 @@ import {
   shapeBoard,
   sortFloors,
   stepScreen,
+  topCall,
   waitingSessions,
   type BoardFilters,
   type ScreenId,
@@ -869,6 +871,7 @@ export function ScreenDeskPage() {
         <BoardStage
           shape={shape}
           clock={clock}
+          top={topCall(board, clock)}
           next={board?.next ?? null}
           mode={mode}
           page={current % colPages}

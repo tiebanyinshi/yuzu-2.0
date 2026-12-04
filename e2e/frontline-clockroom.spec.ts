@@ -10,7 +10,7 @@
 //      真的派一个钟（只在门店电脑跑）：专用技师（R96）、项目、在店客人，派钟不马上上钟 → 「待上钟」里 F5 重叫 → 上钟后「上钟中」倒计时在走 →
 //      预约到店带入派钟就地问（预约是假的：问到预约的技师先 Esc，再进来回车提交一次，服务端拒绝、不派不挂账）；钟下钟、项目作废、来访撤销、技师停用、项目停用。
 //   ⑤ 8.3.23 第二组（第 2.10 节 C-15 起）：只读（每个尺寸都跑，看板换成假数据、写的接口换成假的，只看发了什么）：多个工种与项目分类叠加筛、按状态排、
-//      给空闲 / 在钟上的叫号、暂离的不叫、暂离中直接下牌、取消休假、休假中停牌、批过的休假单「去销假」、休几天自填原因与「不自动上牌」、原因太短被拦；
+//      给空闲的叫号（8.3.44 起只在钟上的不叫）、暂离写回来排第几位与原因、暂离的不叫、暂离中直接下牌、取消休假、休假中停牌、批过的休假单「去销假」、休几天自填原因与「不自动上牌」、原因太短被拦；
 //      真的做一遍（只在门店电脑跑，专用技师 R97）：叫空闲的号 → 暂离中下牌 → 休 1 天写原因 → 休假中停牌 → 复牌 → 休 1 天再取消 → 休 2 天不自动上牌 → 去销假；
 //      结束时销假、复牌、下牌。
 // 依赖演示数据（seed-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。技师功能关着的临时打开，结束时恢复；专用技师结束时下牌，可重复执行。
@@ -189,6 +189,7 @@ function fakeTech(id: number, techNo: string, p: Partial<BoardTechnician>): Boar
     approvedLeave: null,
     offAfterSession: false,
     overtime: false,
+    away: null,
     ...p,
   };
 }
@@ -456,10 +457,13 @@ test.describe('前端线 · 钟房（新版）· 8.3.23 照旧版补的', () => 
 
 const G2 = { footKind: 'E2E足疗工', spaKind: 'E2E按摩工', footCat: 'E2E足疗类', spaCat: 'E2E推拿类' };
 /** 第二组的假技师：X98 已带、X94 空闲（足疗工，排第 1、2 位）、X95 暂离、X96 今天休假（按摩工）、X97 批过的休假单（足疗工） */
+/** X95 号暂离开始的时刻（页面按门店时区写成「HH:MM 起」） */
+const AWAY_SINCE = '2026-12-04T04:30:00.000Z';
 const g2Techs = (): BoardTechnician[] => [
   fakeTech(990008, 'X98', { kind: G2.footKind, skills: [G2.footCat], position: 1, todayClocks: 3 }),
   fakeTech(990004, 'X94', { kind: G2.footKind, skills: [G2.footCat], position: 2 }),
-  fakeTech(990005, 'X95', { kind: G2.spaKind, skills: [G2.spaCat], state: 'rest', position: null }),
+  // 8.3.44（钟房接口第 7 项）：暂离带回来排第几位、原因、几点开始的
+  fakeTech(990005, 'X95', { kind: G2.spaKind, skills: [G2.spaCat], state: 'rest', position: null, away: { position: 2, reason: '用餐', since: AWAY_SINCE } }),
   fakeTech(990006, 'X96', { kind: G2.spaKind, skills: [G2.spaCat], state: 'leave', position: null }),
   fakeTech(990007, 'X97', {
     kind: G2.footKind,
@@ -485,7 +489,7 @@ async function pickTech(page: Page, techNo: string, id: number) {
 }
 
 test.describe('前端线 · 钟房（新版）· 8.3.23 第二组', () => {
-  test('只读：多个工种与项目分类叠加筛、按状态排、给空闲 / 在钟上的叫号、暂离中下牌、取消休假、休假中停牌、去销假、休几天自填原因与不自动上牌', async ({ page }) => {
+  test('只读：多个工种与项目分类叠加筛、按状态排、给空闲的叫号（在钟上的不叫）、暂离写排位与原因、暂离中下牌、取消休假、休假中停牌、去销假、休几天自填原因与不自动上牌', async ({ page }) => {
     await login(page, 'linlan');
     const was = await techOn(page);
     try {
@@ -530,17 +534,21 @@ test.describe('前端线 · 钟房（新版）· 8.3.23 第二组', () => {
       await expect(ask).toContainText('按状态排');
       await page.keyboard.press('Escape');
 
-      // F5 叫号：空闲的直接叫（不带钟单）、在钟上的按他这一钟叫；暂离的不叫
+      // F5 叫号：空闲的直接叫（不带钟单）；8.3.44 起只在钟上的不叫（需求方：只重叫派了钟还没到房的，服务端也拒）；暂离的不叫
       await pickTech(page, 'X94', 990004);
       await page.keyboard.press('F5');
       await expect(page.getByTestId('clock-recent')).toContainText('已叫：X94 号');
       expect(sent.at(-1)).toEqual({ url: '/api/clockroom/calls', body: { technicianId: 990004 } });
       await pickTech(page, 'X91', 990001);
+      const sentBefore = sent.length;
       await page.keyboard.press('F5');
-      await expect(page.getByTestId('clock-recent')).toContainText('已叫：X91 号');
-      await expect(page.getByTestId('clock-recent')).toContainText('在钟上');
-      expect(sent.at(-1)).toEqual({ url: '/api/clockroom/calls', body: { technicianId: 990001, sessionId: 990101 } });
+      await expect(page.getByText('X91 号在钟上（已经到房），不用重叫')).toBeVisible();
+      expect(sent.length).toBe(sentBefore);
       await pickTech(page, 'X95', 990005);
+      // 暂离：排位一列写回来排第几位，状态写原因与几点开始的，详情里也写
+      await expect(page.getByTestId('tech-990005')).toContainText('暂离（用餐）');
+      await expect(page.getByTestId('tech-990005')).toContainText(' 起');
+      await expect(page.getByTestId('clock-away')).toContainText('回来排第 2 位');
       const before = sent.length;
       await page.keyboard.press('F5');
       await expect(page.getByText('X95 号现在是「暂离」，不能叫号')).toBeVisible();

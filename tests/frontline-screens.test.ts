@@ -6,6 +6,7 @@ import type { GuideFloor } from '../src/shared/guide';
 import type { ClockCall } from '../src/shared/technician-admin';
 import type { TechBoardView } from '../src/shared/tech-board';
 import {
+  boardWaitMinutes,
   callArrival,
   cycleValue,
   filterText,
@@ -21,6 +22,7 @@ import {
   parseVolume,
   shapeBoard,
   stepScreen,
+  topCall,
   waitingSessions,
 } from '../src/client/features/frontline/screenDeskModel';
 
@@ -41,7 +43,18 @@ const session = (over: Partial<BoardSession>): BoardSession =>
     space: null,
     ...over,
   }) as BoardSession;
-const call = (over: Partial<ClockCall>): ClockCall => ({ id: 1, at: at(0), kind: 'dispatch', technicianId: 1, sessionId: 1, text: '请 D01 号 演示技师·林，准备上钟', staffName: '林岚', ...over });
+const call = (over: Partial<ClockCall>): ClockCall => ({
+  id: 1,
+  at: at(0),
+  kind: 'dispatch',
+  technicianId: 1,
+  sessionId: 1,
+  text: '请 D01 号 演示技师·林，准备上钟',
+  staffName: '林岚',
+  sessionStatus: null,
+  arrivedAt: null,
+  ...over,
+});
 const board = (sessions: BoardSession[], calls: ClockCall[]): ClockroomBoard => ({ sessions, calls, technicians: [], serverTime: at(10) }) as unknown as ClockroomBoard;
 
 describe('播报记录后面写到没到（店主 TC-24）', () => {
@@ -59,6 +72,42 @@ describe('播报记录后面写到没到（店主 TC-24）', () => {
     expect(callArrival(b, b.calls[0]!, T0)).toMatchObject({ text: '已到房，用了 3 分钟', tone: 'ok' });
     expect(callArrival(b, b.calls[1]!, T0)).toMatchObject({ text: '钟已结束', tone: 'off' });
     expect(callArrival(b, b.calls[2]!, T0)).toBeNull();
+  });
+});
+
+describe('8.3.44 服务端带了钟单的状态与到房时刻（大屏接口第 4 项）', () => {
+  it('钟单下了、不在看板上也写得出用了几分钟；没到房就退了的写「钟已结束」；服务端说还在等的照旧从第一次叫号算', () => {
+    const b = board([], [call({ id: 1, at: at(0), sessionStatus: 'done', arrivedAt: at(3) }), call({ id: 2, sessionStatus: 'cancelled' }), call({ id: 3, at: at(1), sessionStatus: 'waiting' })]);
+    expect(callArrival(b, b.calls[0]!, T0 + 90 * 60_000)).toMatchObject({ text: '已到房，用了 3 分钟', tone: 'ok' });
+    expect(callArrival(b, b.calls[1]!, T0)).toMatchObject({ text: '钟已结束', tone: 'off' });
+    expect(callArrival(b, b.calls[2]!, T0 + 7 * 60_000)).toEqual({ text: '还没到，已叫 6 分钟', tone: 'bad', late: true });
+  });
+  it('重叫那一条：到房的用时从这一次叫号算', () => {
+    const b = board([session({ status: 'serving', startedAt: at(9) })], [call({ id: 2, at: at(6), kind: 'manual', sessionStatus: 'serving', arrivedAt: at(9) })]);
+    expect(callArrival(b, b.calls[0]!, T0 + 10 * 60_000)).toMatchObject({ text: '已到房，用了 3 分钟' });
+  });
+});
+
+describe('8.3.44 休息区屏顶上一行与格子用 /api/tech-board 带的（大屏接口第 5–7 项）', () => {
+  const view = (over: Partial<TechBoardView>) => ({ sessions: [], ...over }) as TechBoardView;
+  const latestCall = { sessionId: 1, text: '请 D03 号 演示技师，到 203 房上钟', at: at(4), firstCalledAt: at(0), recalled: true, itemName: '足疗 60 分钟', tagCode: 'A8061', room: '203' };
+  it('服务端给了 latestCall 就用它（只看轮播的岗位也有）；给了 null 是现在没有叫号', () => {
+    expect(topCall(view({ latestCall }), null)).toEqual({ text: latestCall.text, itemName: '足疗 60 分钟', tagCode: 'A8061', firstCalledAt: at(0), recalled: true });
+    expect(topCall(view({ latestCall: null }), null)).toBeNull();
+  });
+  it('升级前的服务端没有这一项：读得到排位的照旧从排位算，读不到的为 undefined（页面写「暂未开放」）', () => {
+    const old = { sessions: [] } as unknown as TechBoardView;
+    const b = board([session({ id: 1 })], [call({ id: 1, sessionId: 1, at: at(0) })]);
+    expect(topCall(old, b)).toMatchObject({ text: '请 D01 号 演示技师·林，准备上钟', tagCode: 'A8061', recalled: false });
+    expect(topCall(old, null)).toBeUndefined();
+    expect(topCall(null, null)).toBeUndefined();
+  });
+  it('格子里待上钟叫了几分钟：从钟单第一次叫号算；没带 calledAt 的按排位算，都没有为 null', () => {
+    const s = { id: 5, technicianId: 1, itemName: '采耳', status: 'waiting' as const, room: null, area: null, startedAt: null, plannedEnd: null, minutes: 30, clocks: 1, calledAt: at(0) };
+    expect(boardWaitMinutes(s, null, T0 + 6 * 60_000)).toBe(6);
+    const legacy = { ...s, calledAt: undefined } as unknown as typeof s;
+    expect(boardWaitMinutes(legacy, board([session({ id: 5, createdAt: at(2) })], []), T0 + 6 * 60_000)).toBe(4);
+    expect(boardWaitMinutes(legacy, null, T0)).toBeNull();
   });
 });
 
@@ -129,10 +178,11 @@ describe('轮播：分列与筛选（照旧版上钟轮播）', () => {
       { id: 3, techNo: 'D07', name: '郑', kind: '按摩', status: 'idle', position: 1 },
     ],
     sessions: [
-      { id: 1, technicianId: 1, itemName: '足疗 60 分钟', status: 'serving', room: '203', area: '二楼足疗区', startedAt: at(0), plannedEnd: at(60), minutes: 60, clocks: 1 },
-      { id: 2, technicianId: 2, itemName: '采耳', status: 'waiting', room: null, area: null, startedAt: null, plannedEnd: null, minutes: 30, clocks: 1 },
+      { id: 1, technicianId: 1, itemName: '足疗 60 分钟', status: 'serving', room: '203', area: '二楼足疗区', startedAt: at(0), plannedEnd: at(60), minutes: 60, clocks: 1, calledAt: at(0) },
+      { id: 2, technicianId: 2, itemName: '采耳', status: 'waiting', room: null, area: null, startedAt: null, plannedEnd: null, minutes: 30, clocks: 1, calledAt: at(0) },
     ],
     next: { techNo: 'D07', name: '郑' },
+    latestCall: null,
     kinds: ['足疗', '按摩'],
     items: ['足疗 60 分钟', '采耳'],
     areas: ['二楼足疗区'],

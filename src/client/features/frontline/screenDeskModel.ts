@@ -96,21 +96,27 @@ export function firstCalledAt(board: ClockroomBoard, s: BoardSession): string {
 }
 
 /**
- * 播报记录每条后面写什么（店主 TC-24）：派了钟还没到的「还没到，已叫 n 分钟」（超过 5 分钟标红）；已经上钟的「已到房，用了 n 分钟」；
- * 钟单已经不在看板上的（下钟、退钟）写「钟已结束」；不带钟单的（手动叫号没选钟）不写
+ * 播报记录每条后面写什么（店主 TC-24）：派了钟还没到的「还没到，已叫 n 分钟」（超过 5 分钟标红）；到了房的「已到房，用了 n 分钟」；
+ * 没到房就结束的（退钟、取消）写「钟已结束」；不带钟单的（手动叫号没选钟）不写。
+ * 8.3.44 起服务端每条叫号带钟单现在的状态与到房时刻（sessionStatus、arrivedAt），钟单下了以后也写得出用了几分钟；
+ * 升级前的服务端没有这两项，照旧按看板里还在的钟单算
  */
 export function callArrival(board: ClockroomBoard, c: ClockCall, now: number): { text: string; tone: Tone; late: boolean } | null {
   if (!c.sessionId) return null;
   const s = sessionOfCall(board, c);
-  if (!s) return { text: '钟已结束', tone: 'off', late: false };
-  if (s.status === 'waiting') {
-    const m = minutesSince(firstCalledAt(board, s), now);
+  const status = c.sessionStatus ?? s?.status ?? null;
+  if (status === 'waiting') {
+    const m = minutesSince(s ? firstCalledAt(board, s) : c.at, now);
     const late = m >= LATE_MINUTES;
     return { text: `还没到，已叫 ${m} 分钟`, tone: late ? 'bad' : 'warn', late };
   }
-  if (!s.startedAt) return { text: '已上钟', tone: 'ok', late: false };
-  const used = Math.round((new Date(s.startedAt).getTime() - new Date(c.at).getTime()) / 60_000);
-  return used >= 0 ? { text: `已到房，用了 ${used} 分钟`, tone: 'ok', late: false } : { text: '已在钟上', tone: 'ok', late: false };
+  const arrived = c.arrivedAt ?? (s?.status === 'serving' ? s.startedAt : null);
+  if (arrived) {
+    const used = Math.round((new Date(arrived).getTime() - new Date(c.at).getTime()) / 60_000);
+    return used >= 0 ? { text: `已到房，用了 ${used} 分钟`, tone: 'ok', late: false } : { text: '已在钟上', tone: 'ok', late: false };
+  }
+  if (status === 'serving') return { text: '已上钟', tone: 'ok', late: false };
+  return { text: '钟已结束', tone: 'off', late: false };
 }
 
 /** 叫了还没到的钟单（派了钟、技师还没到房），叫得最早的在前 */
@@ -128,6 +134,36 @@ export function latestWaitingCall(board: ClockroomBoard): { call: ClockCall; ses
     if (s?.status === 'waiting') return { call: c, session: s, recalled: board.calls.some((x) => x.sessionId === s.id && x.id !== c.id) };
   }
   return null;
+}
+
+/** 休息区屏顶上那一行要写的 */
+export interface TopCall {
+  text: string;
+  itemName: string;
+  tagCode: string;
+  firstCalledAt: string;
+  recalled: boolean;
+}
+
+/**
+ * 顶上那一行（8.3.44 起 /api/tech-board 带 latestCall，只有「上钟轮播」权限的岗位也有）：服务端给了就用它；
+ * 升级前的服务端没有这一项时照旧从排位里算（latestWaitingCall），读不到排位为 undefined（页面写「暂未开放」）
+ */
+export function topCall(view: TechBoardView | null, clock: ClockroomBoard | null): TopCall | null | undefined {
+  if (view && 'latestCall' in view) {
+    const l = view.latestCall;
+    return l ? { text: l.text, itemName: l.itemName, tagCode: l.tagCode, firstCalledAt: l.firstCalledAt, recalled: l.recalled } : null;
+  }
+  if (!clock) return undefined;
+  const l = latestWaitingCall(clock);
+  return l ? { text: l.call.text, itemName: l.session.itemName, tagCode: l.session.tagCode, firstCalledAt: firstCalledAt(clock, l.session), recalled: l.recalled } : null;
+}
+
+/** 轮播格子里待上钟的叫了几分钟：8.3.44 起钟单带第一次叫号的时刻（calledAt）；升级前的服务端没有，读得到排位的按排位算，都没有为 null */
+export function boardWaitMinutes(s: TechBoardSession, clock: ClockroomBoard | null, now: number): number | null {
+  if (s.calledAt) return minutesSince(s.calledAt, now);
+  const b = clock?.sessions.find((x) => x.id === s.id);
+  return b && clock ? minutesSince(firstCalledAt(clock, b), now) : null;
 }
 
 /** 输入框里认技师号（大小写、全角都行，D3 也认 D03） */

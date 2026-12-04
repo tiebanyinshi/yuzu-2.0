@@ -9,7 +9,7 @@ import type { GuideData, GuideFloor } from '@shared/guide';
 import { TECH_BOARD_MODE_LABELS, type TechBoardMode, type TechBoardSession, type TechBoardStatus } from '@shared/tech-board';
 import { cn, formatTime } from '../../lib/utils';
 import { GuideLegend, GuideMap } from '../guide/GuidePage';
-import { callArrival, durationText, firstCalledAt, LATE_MINUTES, latestWaitingCall, minutesSince, waitingSessions, type BoardShape, type Tone } from './screenDeskModel';
+import { boardWaitMinutes, callArrival, durationText, firstCalledAt, LATE_MINUTES, minutesSince, waitingSessions, type BoardShape, type Tone, type TopCall } from './screenDeskModel';
 import type { ScreenAnnouncer } from './screenDeskAnnouncer';
 
 const TONE_TEXT: Record<Tone, string> = { ok: 'text-pine', warn: 'text-ember-deep', bad: 'font-bold text-clay', off: 'text-ink-3' };
@@ -154,8 +154,10 @@ const ROW_EM = 3.6;
 
 export interface BoardStageProps {
   shape: BoardShape | null;
-  /** 叫号（读得到 /api/clockroom 的岗位才有）：顶上大字、待上钟写叫了几分钟 */
+  /** 叫号（读得到 /api/clockroom 的岗位才有）：升级前的服务端没带 latestCall、calledAt 时从这里算 */
   clock: ClockroomBoard | null;
+  /** 顶上大字的最新叫号（screenDeskModel.topCall）：没有在等到房的为 null，读不到为 undefined */
+  top: TopCall | null | undefined;
   next: { techNo: string; name: string } | null;
   mode: TechBoardMode;
   /** 第几页的列（项目、区域） */
@@ -209,16 +211,13 @@ export function BoardStage(p: BoardStageProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [bodyEl, onRows, full]);
-  const latest = clock ? latestWaitingCall(clock) : null;
-  const latestMin = latest ? minutesSince(firstCalledAt(clock!, latest.session), now) : 0;
+  const latest = p.top;
+  const latestMin = latest ? minutesSince(latest.firstCalledAt, now) : 0;
   const late = latestMin >= LATE_MINUTES;
   const shown = shape ? shape.columns.slice(page * perPage, page * perPage + perPage) : [];
   const slots = Array.from({ length: perPage }, (_, i) => shown[i] ?? null);
   const rows = shape ? (full && p.rowsPerPage > 0 ? shape.techs.slice(p.rowPage * p.rowsPerPage, p.rowPage * p.rowsPerPage + p.rowsPerPage) : shape.techs) : [];
-  const waitMinutes = (s: TechBoardSession) => {
-    const b = clock?.sessions.find((x) => x.id === s.id);
-    return b ? minutesSince(firstCalledAt(clock!, b), now) : null;
-  };
+  const waitMinutes = (s: TechBoardSession) => boardWaitMinutes(s, clock, now);
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-paper text-ink" style={{ fontSize: full ? 'clamp(15px, 1.05vw, 46px)' : 'clamp(13px, 0.85vw, 22px)' }} data-testid="screens-board">
       <div className="flex flex-wrap items-center gap-x-[1em] gap-y-1 border-b border-line bg-card px-[1em] py-[0.4em]">
@@ -230,13 +229,13 @@ export function BoardStage(p: BoardStageProps) {
       </div>
       {/* 顶上一行大字：最新叫号（店主 TC-35；需求方第 1 条 B） */}
       <div className={cn('border-b border-line px-[1em] py-[0.45em]', late ? 'bg-clay-soft' : 'bg-card')} data-testid="screens-board-call" data-late={late ? 'true' : undefined}>
-        {!clock ? (
+        {latest === undefined ? (
           <p className="text-[1.05em] text-ink-3">最新叫号：你的岗位读不到叫号（要「上钟播报」或「钟房派钟」），暂未开放给只看轮播的岗位</p>
         ) : latest ? (
           <>
-            <p className={cn('truncate text-[1.9em] leading-tight font-bold', late ? 'text-clay' : 'text-ink')}>{latest.call.text}</p>
+            <p className={cn('truncate text-[1.9em] leading-tight font-bold', late ? 'text-clay' : 'text-ink')}>{latest.text}</p>
             <p className={cn('truncate text-[1em] font-semibold', late ? 'text-clay' : 'text-ember-deep')}>
-              {latest.session.itemName} · 手牌 {latest.session.tagCode} · 已叫 {latestMin} 分钟{late ? '（超时）' : ''}
+              {latest.itemName} · 手牌 {latest.tagCode} · 已叫 {latestMin} 分钟{late ? '（超时）' : ''}
               {latest.recalled ? ' · 重叫过' : ''}
             </p>
           </>

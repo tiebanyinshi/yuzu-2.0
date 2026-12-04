@@ -32,6 +32,7 @@ import { settingRow } from '../lib/store-settings';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { assertSpaceNotInMaintenance } from './room-state';
 import { applyItemChange, assertCanVoidSession } from './clockroom-change';
+import { awayInfo } from './clockroom-away';
 
 export async function loadClockroomRules(db: Db): Promise<ClockroomRules> {
   const row = await settingRow<Partial<ClockroomRules>>(db, 'clockroom_rules');
@@ -174,7 +175,7 @@ export function queueOrderOfKind(statuses: Map<number, Status>, techs: Map<numbe
   return queueOrder(statuses).filter((id) => queueKindOf(techs, id) === kind);
 }
 /** 每位在岗技师在本工种队列里排第几 */
-function queuePositions(statuses: Map<number, Status>, techs: Map<number, Pick<Technician, 'kind'>>): Map<number, number> {
+export function queuePositions(statuses: Map<number, Status>, techs: Map<number, Pick<Technician, 'kind'>>): Map<number, number> {
   const out = new Map<number, number>();
   const seen = new Map<string, number>();
   for (const id of queueOrder(statuses)) {
@@ -1210,10 +1211,12 @@ export async function changeState(deps: Deps, technicianId: number, raw: unknown
         break;
       case 'rest':
         if (s.state !== 'on') throw conflict('NOT_ON', `${label}不在岗`);
+        await assertIdle('暂离'); // 8.3.44：在钟上、派了钟没到房的不能暂离、下牌（钟房接口第 6 项）
         next = { ...s, state: 'rest' };
         break;
       case 'sign_out':
         if (s.state === 'off') return;
+        await assertIdle('下牌');
         // 休假的点「取消休假」也走这里：回到未上牌
         if (s.state === 'leave') detail = { ...detail, from: 'leave' };
         next = { ...s, state: 'off', offAfter: false, overtime: false };
@@ -1310,39 +1313,6 @@ export async function signOutOnDeactivate(tx: Tx, deps: Deps, t: { id: number; l
   await logEvent(tx, { technicianId: t.id, kind: 'sign_out', detail: { from: row.state, reason: '停用' }, staffId, businessDate: today, at });
 }
 
-const CallInput = z.object({
-  technicianId: z.number().int().positive(),
-  /** 叫的是哪一张钟单（念它的房间）；不带的念这位技师手上先派的那一张，没有就只念排位 */
-  sessionId: z.number().int().positive().nullish(),
-});
-
-/** 手动叫号（8.1.15）：再叫一次这位技师。只记一条叫号（只追加），不动排位与钟单；主播报终端取看板时念 */
-export async function callTechnician(deps: Deps, raw: unknown, ctx: OpContext) {
-  const { technicianId, sessionId } = parse(CallInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const at = ctx.at ?? new Date();
-    const t = (await loadTechnicians(tx, [technicianId])).get(technicianId);
-    if (!t || !t.active) throw notFound('技师不存在或已停用');
-    const today = await businessDate(tx, deps, at);
-    const statuses = await statusMap(tx, today);
-    const s = statuses.get(t.id) ?? offStatus;
-    const why = t.suspendedAt ? '停牌中' : s.state === 'leave' ? '今天休假' : s.state === 'off' ? '今天还没上牌' : null;
-    if (why) throw unprocessable('TECHNICIAN_NOT_ON', `${t.techNo} 号 ${t.name}${why}，不能叫号`);
-    const [session] = await tx<{ id: number; code: string | null; displayName: string | null }[]>`
-      SELECT s.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name FROM technician_sessions s JOIN visits v ON v.id = s.visit_id LEFT JOIN spaces sp ON sp.id = s.space_id
-      WHERE s.technician_id = ${t.id} AND s.status IN ('waiting', 'serving') AND v.status = 'open' ${sessionId ? tx`AND s.id = ${sessionId}` : tx``}
-      ORDER BY (s.status = 'waiting') DESC, s.id LIMIT 1`;
-    if (sessionId && !session) throw conflict('SESSION_CLOSED', '这张钟单已经结束，或者不是这位技师的，请刷新');
-    const position = s.state === 'on' ? (queuePositions(statuses, await loadTechnicians(tx)).get(t.id) ?? null) : null;
-    const room = spokenRoom(session?.code ? { code: session.code, displayName: session.displayName } : null);
-    await recordCall(tx, { technician: t, sessionId: session?.id ?? null, kind: 'manual', position, room, businessDate: today, staffId: ctx.actor.id, at });
-    // 技师 12.02：重叫也记一条钟房日志（叫号记录页签、谁叫的一眼看到）
-    await logEvent(tx, { technicianId: t.id, sessionId: session?.id ?? null, kind: 'call', detail: { room: room ?? '', position }, staffId: ctx.actor.id, businessDate: today, at });
-  });
-  return clockroomBoard(deps.sql, deps);
-}
-
 // ───────────────────────── 看板与日志 ─────────────────────────
 
 export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard> {
@@ -1354,6 +1324,7 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
   const statuses = await statusMap(db, today);
   const techs = await loadTechnicians(db);
   const positions = queuePositions(statuses, techs);
+  const away = await awayInfo(db, today, statuses, (id) => queueKindOf(techs, id), rules.backToEnd);
   const bookingHints = await upcomingTechnicianBookings(db, at);
   const sessions = await db<
     (Omit<BoardSession, 'plannedEnd' | 'guest' | 'space'> & { memberName: string | null; guestLabel: string; spaceId: number | null; spaceCode: string | null; spaceName: string | null })[]
@@ -1410,6 +1381,7 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
         approvedLeave: leave ? { id: leave.id, fromDate: leave.fromDate, toDate: leave.toDate, leaveType: leave.leaveType } : null,
         offAfterSession: st.state !== 'off' && !!st.offAfter,
         overtime: st.state !== 'off' && !!st.overtime,
+        away: away.get(t.id) ?? null,
       };
     });
   return {

@@ -164,7 +164,7 @@ describe('预约到店带入派钟（同旧版钟房 ?booking=）', () => {
 
 // ── 第二组 ──
 
-type T = Pick<BoardTechnician, 'techNo' | 'active' | 'suspendedAt' | 'suspendedReason' | 'state' | 'busy' | 'approvedLeave' | 'todayClocks' | 'kind' | 'skills'> & { id: number };
+type T = Pick<BoardTechnician, 'techNo' | 'active' | 'suspendedAt' | 'suspendedReason' | 'state' | 'busy' | 'approvedLeave' | 'todayClocks' | 'kind' | 'skills'> & { id: number; waiting?: number };
 const tech = (p: Partial<T> = {}): T => ({
   id: 1,
   techNo: '08',
@@ -201,12 +201,15 @@ describe('F2 上牌 / 下牌：暂离中直接下牌（同旧版钟房）', () =
   });
 });
 
-describe('F5 叫号：空闲、已带、在钟上、派了没到的都能叫（同旧版钟房 8.1.15）', () => {
-  it('在牌上没钟的（空闲、已带）、在钟上的、派了没到的能叫', () => {
+describe('F5 叫号：空闲、已带、派了没到的能叫（同旧版钟房 8.1.15；8.3.44 起只在钟上的不叫）', () => {
+  it('在牌上没钟的（空闲、已带）、派了没到的、在钟上但还有等着的钟的能叫', () => {
     expect(callCheck(tech())).toBeNull();
     expect(callCheck(tech({ todayClocks: 2 }))).toBeNull();
-    expect(callCheck(tech({ busy: serving }))).toBeNull();
     expect(callCheck(tech({ busy: waiting }))).toBeNull();
+    expect(callCheck(tech({ busy: serving, waiting: 1 }))).toBeNull();
+  });
+  it('只在钟上（已经到房）的不叫：需求方定钟房、大屏都只重叫派了钟还没到房的，服务端也拒（CALL_NOT_WAITING）', () => {
+    expect(callCheck(tech({ busy: serving }))).toMatchObject({ title: '08 号在钟上（已经到房），不用重叫' });
   });
   it('暂离、休假、未上牌、停牌、停用的不叫，说清楚是什么状态', () => {
     expect(callCheck(tech({ state: 'rest' }))).toMatchObject({ title: '08 号现在是「暂离」，不能叫号' });
