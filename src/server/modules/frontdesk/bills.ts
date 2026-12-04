@@ -106,6 +106,8 @@ export type PostInputData = z.input<typeof PostInput>;
 /** 钟房派钟、加钟时附带的钟单选项（前台挂账不带：需要技师的明细照样建钟单，等钟房上钟） */
 export interface PostOptions {
   session?: Omit<SessionPostOptions, 'backfill'>;
+  /** 房态排队的钟（8.3.54 FL3，房2）：需要技师的项目这时先不选技师（前一个下钟时才派），不受「挂账必须选技师」限制 */
+  queued?: boolean;
   /** 点单页下单：只能点进厨房的菜（其他项目、手动金额请到前台登记） */
   dining?: { onlyKitchen: boolean };
   /**
@@ -283,7 +285,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       }
       tier = chosen;
       tech = t;
-    } else if (withTech && techRules.requireTechnician) {
+    } else if (withTech && techRules.requireTechnician && !options.queued) {
       throw unprocessable('TECHNICIAN_REQUIRED', `「${item!.name}」需要选技师与上钟方式（轮钟、点钟或扩钟）`);
     }
     const listed = priceLine(item, tier, l.quantity, '有项目已停用，请刷新后重新选择');

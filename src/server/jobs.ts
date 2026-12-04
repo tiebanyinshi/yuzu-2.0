@@ -38,6 +38,7 @@ import { sweepTrainingUploads } from './modules/training';
 import { runBlobVerify } from './modules/blobs';
 import { sweepReturnedPhoneLockers } from './modules/lockers';
 import { sweepLeaveReturns } from './modules/technician-leave-return';
+import { sweepQueuedClocks } from './modules/room-center-queue';
 
 export interface JobLog {
   info: (msg: string) => void;
@@ -165,6 +166,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('技师休假到期上牌', '技师休假到期上牌失败，下一分钟重试', async () => {
     const n = await sweepLeaveReturns({ sql, config }, now);
     if (n > 0) log.info(`技师休假到期自动上牌：${n} 位`);
+  });
+  // 排队的钟（8.3.54 FL3，房2）：前一个下钟时那一次没派成的、钟在别处结束的，到点了就派（派不成的记下原因）
+  await step('排队的钟', '排队的钟没派完，下一分钟重试', async () => {
+    const n = await sweepQueuedClocks({ sql, config });
+    if (n > 0) log.info(`排队的钟：派出 ${n} 个`);
   });
   // 超时提醒（8.1.17 BW-1）：在店到了 12 / 24 / 72 小时的客人，在「异常待办」里记一条（每一级只记一次，经办人「系统」）
   await step('超时提醒', '超时提醒没记完，下一分钟重试', async () => {

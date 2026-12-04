@@ -12,7 +12,7 @@ import type { Deps, OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
-import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk/common';
+import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk';
 import { bumpRoomVersion, logRoomEvent } from './room-center-core';
 import { assertNotRegistered, assertOpenable, openRooms, roomOf } from './room-center-ops';
 

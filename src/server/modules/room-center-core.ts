@@ -162,6 +162,7 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
            (SELECT l.unit_price FROM bill_lines l WHERE l.session_id = s.id AND l.status = 'active' ORDER BY l.id LIMIT 1) AS unit_price
     FROM technician_sessions s JOIN visits v ON v.id = s.visit_id JOIN technicians t ON t.id = s.technician_id JOIN service_items i ON i.id = s.item_id
     WHERE v.status = 'open' AND v.store_id = ${store} AND s.status IN ('waiting', 'serving', 'done')
+      AND NOT EXISTS (SELECT 1 FROM session_amendments a WHERE a.session_id = s.id AND a.new_session_id IS NOT NULL)
       AND ((s.status IN ('waiting', 'serving') AND s.space_id IS NOT NULL ${only('s.space_id')})
            OR EXISTS (SELECT 1 FROM room_registrations r WHERE r.visit_id = s.visit_id AND r.status = 'open' AND s.id >= r.session_id ${only('r.space_id')}))
     ORDER BY s.id`;

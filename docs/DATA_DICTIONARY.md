@@ -4958,11 +4958,11 @@ v0.7.28 ⑤（主线）：第三方平台核销补录（设计见 docs/SCHEDULE_
 | visit_id | bigint |  |  |  | visits | 哪位客人（来访） |
 | line_id | bigint |  |  |  | bill_lines | 排进去时挂的明细（项目、档次、钟数、金额都看它；作废了这一条排队也就取消了） |
 | space_id | bigint |  | 是 |  | spaces | 排进去时客人所在的房间（只给看；派钟时按客人当时登记的房间） |
-| after_session_id | bigint |  | 是 |  | technician_sessions | 排在哪一张钟单后面（只给看；派钟的时机是这位客人手上没有还没结束的钟） |
+| after_session_id | bigint |  | 是 |  | technician_sessions | 排在哪一张钟单后面（同一位技师接着做时，派给这张钟单最后转到的那位技师；派钟的时机是这位客人手上没有还没结束的钟、前面也没有排着的） |
 | mode | text |  |  |  |  | same 同一位技师接着做（前一个钟的技师）/ rotation 到时候按当时的轮钟派 |
 | technician_id | bigint |  | 是 |  | technicians | 同一位技师接着做时，排进去那一刻是哪位（前一个钟换了技师的，派给最后做完的那位） |
 | call_type | text |  |  |  |  | 派钟时的上钟方式 |
-| status | text |  |  | 'queued'::text |  | queued 排着 / dispatched 已派（session_id）/ cancelled 取消了（明细作废） |
+| status | text |  |  | 'queued'::text |  | queued 排着 / dispatched 已派（session_id）/ released 不再排着（按轮钟的交给钟房派钟；或客人已离店，明细照账单）/ cancelled 取消了（明细作废） |
 | session_id | bigint |  | 是 |  | technician_sessions | 派出去的钟单 |
 | hold_reason | text |  | 是 |  |  | 到点了没派成的原因（技师不在、没有空闲的轮钟技师……），下次再试 |
 | created_by | bigint |  |  |  | staff |  |
@@ -5573,7 +5573,7 @@ Batch 2.3：消费项目多档价格与属性（店主 2026-10-27 #8） · 同�
 
 ### session_amendments
 
-改已做完的安排（8.3.54 FL4，房5）：只追加。原钟单的明细作废、按原来的时间另挂一笔、另建一张已下钟的钟单（new_session_id；改为不收费的没有）。金额单位分
+改已做完的安排（8.3.54 FL4，房5）：只追加。改技师、项目、钟数：原钟单的明细作废、另挂一笔、另建一张照原来时间的已下钟钟单（new_session_id）；改为不收费只作废明细；恢复收费照作废前的明细再挂一笔、记回原钟单。金额单位分
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -5581,7 +5581,7 @@ Batch 2.3：消费项目多档价格与属性（店主 2026-10-27 #8） · 同�
 | store_id | bigint |  |  | yuzu_store() | stores |  |
 | visit_id | bigint |  |  |  | visits |  |
 | session_id | bigint |  |  |  | technician_sessions | 改的是哪一张已下钟的钟单 |
-| new_session_id | bigint |  | 是 |  | technician_sessions | 改完的那一张（改技师、改项目、改钟数、恢复收费另建的已下钟钟单）；改为不收费为空 |
+| new_session_id | bigint |  | 是 |  | technician_sessions | 改完的那一张（改技师、改项目、改钟数另建的已下钟钟单）；改为不收费、恢复收费为空（记在原钟单上） |
 | kind | text |  |  |  |  | technician 改技师 / item 改项目 / clocks 改钟数 / free 改为不收费 / restore 恢复收费 |
 | amount_before | integer |  |  |  |  | 改之前这张钟单在手牌上的金额；单位：分 |
 | amount_after | integer |  |  |  |  | 改之后的金额（改为不收费为 0）；单位：分 |

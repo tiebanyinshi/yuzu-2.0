@@ -33,6 +33,7 @@ import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { assertSpaceNotInMaintenance } from './room-state';
 import { applyItemChange, assertCanVoidSession, voidAnchor } from './clockroom-change';
 import { awayInfo } from './clockroom-away';
+import { releaseQueued } from './room-center-queue';
 
 export async function loadClockroomRules(db: Db): Promise<ClockroomRules> {
   const row = await settingRow<Partial<ClockroomRules>>(db, 'clockroom_rules');
@@ -690,7 +691,7 @@ async function finishLocked(tx: Tx, deps: Deps, s: SessionRow, actor: Actor, at:
 }
 
 export async function finishSession(deps: Deps, id: number, ctx: OpContext) {
-  await deps.sql.begin(async (tx) => {
+  const visitId = await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const at = ctx.at ?? new Date();
     await lockQueue(tx);
@@ -698,7 +699,10 @@ export async function finishSession(deps: Deps, id: number, ctx: OpContext) {
     if (!s) throw notFound('钟单不存在');
     if (s.status !== 'serving') throw conflict('SESSION_NOT_SERVING', `钟单 ${s.sessionNo} 不在上钟中，请刷新`);
     await finishLocked(tx, deps, s, ctx.actor, at);
+    return s.visitId;
   });
+  // 8.3.54 FL3（房2）：这位客人排着的钟到点了就派（各自一笔事务；派不成的记下原因，每分钟的任务再试）
+  await releaseQueued(deps, { visitId: Number(visitId), actor: ctx.actor });
   return clockroomBoard(deps.sql, deps);
 }
 
@@ -790,6 +794,7 @@ export async function voidSession(deps: Deps, id: number, raw: unknown, ctx: OpC
       });
     }
   });
+  await releaseQueued(deps, { visitId: Number(peek.visitId), actor: ctx.actor });
   return clockroomBoard(deps.sql, deps);
 }
 
@@ -895,7 +900,7 @@ export const AssignInput = z.object({
 const lineTier = (tier: PriceTier | null): PriceTier => tier ?? 'standard';
 
 /** 这条明细的项目与技师：能不能做、价格档对不对得上（价格跟等级时，多档项目要与明细的档一样，不改金额） */
-async function checkTechnicianForLine(tx: Tx, line: { itemId: number; tier: PriceTier | null; name: string }, technicianId: number) {
+export async function checkTechnicianForLine(tx: Tx, line: { itemId: number; tier: PriceTier | null; name: string }, technicianId: number) {
   const techRules = await loadTechnicianRules(tx);
   if (!techRules.enabled) throw unprocessable('TECHNICIAN_DISABLED', '技师功能已关闭，请刷新页面');
   const item = (await loadPricedItems(tx, [line.itemId])).get(line.itemId);
@@ -957,6 +962,9 @@ export async function assignLine(deps: Deps, lineId: number, raw: unknown, ctx: 
       throw conflict('LINE_ASSIGNED', `「${l.name}」已经派给 ${other ? `${other.techNo} 号 ${other.name}` : '别的技师'}了，请刷新`);
     }
     if (l.source !== 'therapist' || l.itemId === null) throw unprocessable('LINE_NOT_THERAPIST', `「${l.name}」不是需要技师的项目，不能派钟`);
+    // 8.3.54 FL3（房2）：排队的钟前一个下钟时自动派，钟房不派
+    const [queued] = await tx<{ id: number }[]>`SELECT id FROM queued_clocks WHERE line_id = ${l.id} AND status = 'queued'`;
+    if (queued) throw conflict('LINE_QUEUED', `「${l.name}」排在这位客人前一个钟后面，前一个下钟时自动派；要现在派请到房态点「现在就派」`);
     const t = await checkTechnicianForLine(tx, { itemId: Number(l.itemId), tier: l.tier, name: l.name }, input.technicianId);
     const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;
     const date = await businessDate(tx, deps, at);
@@ -1355,7 +1363,7 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
     FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id JOIN hand_tags h ON h.id = v.tag_id
     JOIN staff st ON st.id = l.posted_by LEFT JOIN members m ON m.id = v.member_id
     WHERE l.source = 'therapist' AND l.status = 'active' AND l.technician_id IS NULL AND l.item_id IS NOT NULL AND v.status = 'open'
-      AND v.store_id = ${currentStoreId()}
+      AND v.store_id = ${currentStoreId()} AND NOT EXISTS (SELECT 1 FROM queued_clocks q WHERE q.line_id = l.id AND q.status = 'queued')
     ORDER BY l.posted_at, l.id`;
   // 8.1.15：组别、今天的排班、休假单，筛选用的类型与项目分类，叫号与主播报终端
   const groups = await groupNames(db);

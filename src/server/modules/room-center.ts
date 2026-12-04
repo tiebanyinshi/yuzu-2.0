@@ -58,6 +58,8 @@ import { idParam, parse } from '../lib/validate';
 import { monthDayTime, readBookings } from './bookings';
 import { businessDate, FRONTDESK_OP_PERMISSIONS, setTxTimeouts } from './frontdesk/common';
 import { memberGradeBadges } from './membership';
+import { queuedClocksOf, queueEventText, registerQueueRoutes } from './room-center-queue';
+import { registerAmendRoutes } from './room-center-amend';
 import { guestName, loadRoomFacts, roomLabel, statusOfFacts, type GuestFact, type SessionFact } from './room-center-core';
 import {
   assignTechnician,
@@ -338,6 +340,7 @@ function statusOnlyCard(r: RoomCard): RoomCard {
       amount: 0,
       billAmount: 0,
       pending: null,
+      queued: [],
     })),
     guestText: tags.length ? tags.map((t) => `手牌 ${t}`).join('、') : r.wormhole?.stay ? `手牌 ${r.wormhole.stay.tagCode}` : null,
     // 房内点单的单数与金额照给（店主 2026-11-26：康美部能看到）
@@ -380,6 +383,11 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
   // 过夜的留宿确认单照片（FT-03）：挂在登记单上的附件
   const regIds = [...facts.values()].flatMap((f) => f.guests.flatMap((g) => (g.registration ? [Number(g.registration.id)] : [])));
   const photos = await overnightPhotos(db, regIds);
+  // 排队的钟（8.3.54 FL3，房2）
+  const queuedOf = await queuedClocksOf(
+    db,
+    [...facts.values()].flatMap((f) => f.guests.map((g) => Number(g.visit.id))),
+  );
   // 待清的房间上次的客人过没过夜（FT-04）：上次清洁完成以后结束的登记单里有过夜的（撤房、补单、撤销来访的不算）
   const dirtyOvernight = new Set(
     (
@@ -432,6 +440,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
               quantity: g.registration.pendingQuantity ?? 1,
             }
           : null,
+      queued: queuedOf.get(Number(g.visit.id)) ?? [],
     };
   };
 
@@ -759,6 +768,10 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
       return parts([`手牌 ${s('tag')}`, `补排技师 ${s('technician')}`, s('item'), formatYuan(n('amount')), n('waitedMinutes') ? `候排 ${n('waitedMinutes')} 分钟` : '']);
     case 'tag_check':
       return parts([`${s('technician')} 到房核对手牌 ${s('tag')}`, '开始计时']);
+    case 'queue':
+      return queueEventText(d, s, n('amount') ? formatYuan(n('amount')) : '');
+    case 'amend':
+      return parts([`手牌 ${s('tag')} 改安排：${s('summary')}`, `原因：${s('reason')}`]);
   }
 }
 
@@ -932,6 +945,10 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
     await addRoomItem(deps, await space(req), req.body, ctxOf(req));
     return board(req);
   });
+  // 8.3.54 FL3（房2）排队的钟：排进去、退掉、现在就派
+  registerQueueRoutes(app, deps, { post, board, space });
+  // 8.3.54 FL4（房4 / 房5）安排记录、改已做完的安排
+  registerAmendRoutes(app, deps);
   app.post('/api/room-center/rooms/:id/goods', { preHandler: guard('frontdesk.operate') }, async (req) => {
     await postRoomGoods(deps, await space(req), req.body, ctxOf(req));
     return board(req);

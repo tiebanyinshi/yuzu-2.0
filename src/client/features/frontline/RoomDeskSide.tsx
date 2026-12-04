@@ -175,6 +175,28 @@ export function RoomDetailBox({
             </li>
           );
         })}
+        {/* 8.3.54 FL3（房2）排队的钟：已挂在手牌上，前一个下钟时派 */}
+        {room.guests.flatMap((g) =>
+          g.queued.map((q) => (
+            <li key={`q${q.id}`} className="rounded-md bg-paper-2 px-2 py-1.5" data-testid={`room-detail-queued-${q.id}`}>
+              <span className="font-semibold text-ink">
+                手牌 {g.tagCode} · 排队 · {q.itemName}
+                {q.quantity > 1 ? ` · ${q.quantity} 钟` : ''}
+              </span>
+              <span className={cn('block', q.holdReason && 'font-semibold text-clay')}>
+                {q.techNo ? `${q.techNo} 号 ${q.techName}接着做` : '到时候按轮钟派'}
+                {q.afterSessionNo ? ` · 排在 ${q.afterSessionNo} 后面` : ''}
+                {q.holdReason ? ` · 没派成：${q.holdReason}` : ''}
+                {showMoney ? (
+                  <>
+                    {' · '}
+                    <Money cents={q.amount} />
+                  </>
+                ) : null}
+              </span>
+            </li>
+          )),
+        )}
         {room.status === 'in_use' && room.orders && (
           <li data-testid="room-detail-orders">
             房内点单：{room.orders.count} 单
