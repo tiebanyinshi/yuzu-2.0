@@ -59,12 +59,18 @@
   ],
   "deadExports": [],
   "conventions": {
+    "emoji-icon": 6,
     "module-internal": 253,
+    "outline-none": 3,
     "polling": 56,
     "raw-dialog": 3,
     "raw-table": 36,
     "request-cast": 66,
-    "status-500": 1
+    "screen-vh": 5,
+    "slow-motion": 5,
+    "status-500": 1,
+    "transition-all": 5,
+    "transition-layout": 5
   },
   "duplicationMaxPercent": 1,
   "entryChunkMaxKb": 900
