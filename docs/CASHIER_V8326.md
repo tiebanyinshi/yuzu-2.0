@@ -375,4 +375,4 @@ PRD 的 I09 拆三版：8.3.38 做套餐、预订、发牌与签字；8.3.39 做
 
 - **团队离场的两个边界**：`tests/team-leave-v8339.test.ts`——部分自付差 1 分拦下（`PREPAY_REQUIRED`）、补齐放行，离场以后单独结这一张、单独结还在的那一张都拦下（`TEAM_SETTLE_TOGETHER`）；新增「先走一位成员、再主牌走」：全团此刻应收算上先走那位锁住的账单，团队主牌预付差 1 分拦下、收足放行，最后一位不办离场，只能整团一起结、结完自检全过。
 - **回退前留底**：第 31 节补「回到 8.3.38 或 8.3.37」（先停服务、备份，导出团队待结清单与没结账的离场明细；回退删掉什么、留着什么；再升级不恢复）；`tests/rollback-team-reception.test.ts` 加 `team_leave` 操作编号回退前 1 条、回退后 0 条。
-- **用时表**：用 main 全量 CI 的用时更新 `scripts/ci/timings.json`，补上 `team-leave-v8339`、`rollback-team-reception`；8.3.40 改过的两个升级用例的 CI 用时对比写在 v8.3.41 的发版记录里。
+- **用时表**：用 main 上 `f81a22e`（v8.3.40）全量 CI（run 47296394086）的用时更新 `scripts/ci/timings.json`，补上 `team-leave-v8339`（11.4 秒）、`rollback-team-reception`（10.3 秒）；`npm run test:health` 的「没有用时记录」剩 2 个浏览器用例（`demo-showcase`、`member-refund-online`）。8.3.40 改过的两个升级用例，CI 上的用时：`upgrade-r1` 34.7 → 33.2 秒，`upgrade-dining-v8115` 17.0 → 17.2 秒。本机整份用例省下 3.8 秒、0.6 秒（22.9 → 19.1、6.0 → 5.4），CI 上看得出的只有 `upgrade-r1` 少的一次升级，`upgrade-dining-v8115` 在一次全量的波动以内；测试会话量的 36 秒是它的环境，不和 CI 直接比。
