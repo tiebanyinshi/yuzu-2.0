@@ -366,11 +366,14 @@ export function RoomDeskPage() {
           // 手牌放在最前面：滴客人的手牌就选这一个钟（tagOptionsOf）
           label: `手牌 ${x.g.tagCode} · ${x.s.techNo} 号 ${x.s.techName} · ${x.s.itemName}`,
           sub: x.s.status === 'waiting' ? (x.s.needsTagCheck ? '等到房核对' : '待上钟') : '在钟上',
-          value: String(k),
+          value: `clock:${k}`,
         })),
       });
       if (v === null) return;
-      one = list[Number(v)] ?? one;
+      // 选的、滴的是选项（值带前缀）；敲的是手牌号时按手牌找，找不到不做（以前敲的对不上时默认第一个钟，Codex 审查 9ece91c 同类）
+      const hit = list.find((_, k) => `clock:${k}` === v) ?? list.find((x) => x.g.tagCode === normalizeTagCode(v));
+      if (!hit) return no(`${roomName(r)}没有手牌「${v.trim()}」的钟`, '按序号选，或敲客人的手牌号');
+      one = hit;
     }
     const { s } = one;
     if (s.status === 'waiting' && s.needsTagCheck) {

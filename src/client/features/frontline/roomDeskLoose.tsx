@@ -123,11 +123,12 @@ export function useLooseClocks(c: {
         title: '没有房间的钟',
         prompt: '哪一个钟？',
         // 手牌放在最前面：滴客人的手牌就选这一个钟（tagOptionsOf）
-        options: list.slice(0, 9).map((s) => ({ label: looseLabel(s), sub: looseState(s, c.now).text, value: String(s.id) })),
+        // 选项的值带前缀（session:钟单编号），敲的手牌号（也可能是一串数字）不会被当成钟单编号（Codex 审查 9ece91c）
+        options: list.slice(0, 9).map((s) => ({ label: looseLabel(s), sub: looseState(s, c.now).text, value: `session:${s.id}` })),
       });
       if (v === null) return;
-      // 选的、滴的是钟单编号；敲的是手牌号时按手牌找（一张牌几个钟取第一个）
-      const hit = list.find((s) => String(s.id) === v) ?? list.find((s) => s.tagCode === normalizeTagCode(v));
+      // 选的、滴的是选项；敲的是手牌号时按手牌找（一张牌几个钟取第一个）
+      const hit = list.find((s) => `session:${s.id}` === v) ?? list.find((s) => s.tagCode === normalizeTagCode(v));
       if (!hit) return no(`没有手牌「${v.trim()}」的钟`, '按序号选，或敲客人的手牌号');
       one = hit;
     }
