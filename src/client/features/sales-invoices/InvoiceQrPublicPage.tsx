@@ -7,31 +7,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router';
 import { formatAmount } from '@shared/money';
 import { SALES_INVOICE_KIND_LABELS, TAX_NO_PATTERN, type InvoiceQrView, type InvoiceTitleType, type SalesInvoiceKind } from '@shared/sales-invoices';
-import { ApiError, isRejected } from '../../lib/api';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { Badge, Button, Field, Input, Notice, Segmented, Skeleton } from '../../components/ui';
+import { call, Uncertain } from './invoiceQrCall';
 
 const yuan = (cents: number) => `¥${formatAmount(cents)}`;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-/** 没收到结果：断网、服务器出错（这一次可能已经生效） */
-class Uncertain extends Error {}
-
-async function call<T>(url: string, init?: RequestInit): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(url, { ...init, headers: { 'content-type': 'application/json', ...init?.headers } });
-  } catch {
-    if (init?.method === 'POST') throw new Uncertain('网络断了，没收到结果');
-    throw new Error('网络不通，请稍后再试');
-  }
-  const body = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
-  if (res.ok) return body as T;
-  const error = new ApiError(res.status, body?.error?.code ?? 'HTTP_ERROR', body?.error?.message ?? `出错了（${res.status}），请稍后再试`);
-  // 写请求服务器出错（不是明确拒绝的）：这一次可能已经生效
-  if (init?.method === 'POST' && !isRejected(error)) throw new Uncertain('服务器出错，没收到结果');
-  throw error;
-}
 
 interface Draft {
   clientKey: string;
