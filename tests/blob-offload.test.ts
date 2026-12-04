@@ -1,6 +1,6 @@
 // 附件存到库外（QM14 S1，docs/BLOB_OFFLOAD.md 第 4.3、4.4 节）的库里那一半：迁移 794/795、开关 blob_offload（默认关）、对象登记、
 // 培训文件的兼容读（storage = external 的行从库外读，开关关着也读）、读到坏字节与对象丢了、后台核对、健康检查、启动报错。
-// 全部合成数据；库外用 sim 后端写在临时目录里。「把一份培训文件搬到库外」照 S2 会做的样子在用例里直接改行（S1 不写库外）。
+// 全部合成数据；库外用 sim 后端写在临时目录里。「把一份培训文件搬到库外」在用例里直接改行（S2 的写库外、回填见 tests/blob-offload-write.test.ts）。
 
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -115,11 +115,11 @@ describe('迁移 794 / 795', () => {
 });
 
 describe('开关 blob_offload', () => {
-  it('默认 off；没配专用卷只能是 off；write 在 S2 才开放；卷能用时换成 read 记审计', async () => {
+  it('默认 off；没配专用卷只能是 off（read、write 都拒绝，write 在 S2 开放）；卷能用时换成 read 记审计', async () => {
     expect(await blobOffloadMode(ctx.sql)).toBe('off');
     setBlobStoreForTest(ctx.config, null);
     await expect(setBlobOffloadMode(ctx.sql, null, 'read', ctx.ownerId)).rejects.toMatchObject({ code: 'BLOB_STORE_NOT_CONFIGURED' });
-    await expect(setBlobOffloadMode(ctx.sql, store, 'write', ctx.ownerId)).rejects.toMatchObject({ code: 'BLOB_WRITE_NOT_READY' });
+    await expect(setBlobOffloadMode(ctx.sql, null, 'write', ctx.ownerId)).rejects.toMatchObject({ code: 'BLOB_STORE_NOT_CONFIGURED' });
     store.faults.unavailable = true;
     await expect(setBlobOffloadMode(ctx.sql, store, 'read', ctx.ownerId)).rejects.toMatchObject({ code: 'BLOB_STORE_UNAVAILABLE' });
     store.faults.unavailable = false;

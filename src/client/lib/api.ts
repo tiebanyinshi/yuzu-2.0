@@ -50,9 +50,9 @@ export function notSentAsRejection(error: unknown): unknown {
   return error instanceof OfflineError ? new ApiError(0, 'OFFLINE', error.message) : error;
 }
 
-/** 服务端明确没有处理（被拒绝，或系统忙、太频繁、过载这三种自动重发也没成）：本机的待确认记录可以删，表单留着 */
+/** 服务端明确没有处理（被拒绝，或系统忙、太频繁、过载这三种自动重发也没成，或附件存储不可用）：本机的待确认记录可以删，表单留着 */
 export function isRejected(error: unknown): error is ApiError {
-  return error instanceof ApiError && (error.status < 500 || error.code === 'OVERLOADED');
+  return error instanceof ApiError && (error.status < 500 || error.code === 'OVERLOADED' || error.code === 'BLOB_STORE_UNAVAILABLE');
 }
 
 /** 服务器明确没处理、可以原样自动重发的（8.1.3 WL5）：系统忙（等锁、死锁、串行化冲突）、请求太频繁、系统正忙 */
@@ -152,6 +152,11 @@ async function requestOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body:
   if (res.status === 503 && payload?.error?.code === 'OVERLOADED') {
     noteResponse(sentSeq);
     throw new ApiError(503, 'OVERLOADED', payload.error.message, undefined, retryAfterMs);
+  }
+  // 附件存储不可用（QM14 S2，docs/BLOB_OFFLOAD.md 第 4.6 节）：只在登记以前（事务外）写库外时回，确定没登记；不自动重发（卷修好以前重发也一样）
+  if (res.status === 503 && payload?.error?.code === 'BLOB_STORE_UNAVAILABLE') {
+    noteResponse(sentSeq);
+    throw new ApiError(503, 'BLOB_STORE_UNAVAILABLE', payload.error.message, payload.error.details, retryAfterMs);
   }
   // 网关、断网的 502 / 503 / 504 算网络问题；读请求遇到 yuzu 自己回的 503（带错误码，例如门店没配会员码）按错误显示原因（v0.7.25）
   if ((res.status === 502 || res.status === 503 || res.status === 504) && !(method === 'GET' && payload?.error?.code)) {

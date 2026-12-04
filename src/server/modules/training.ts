@@ -52,7 +52,7 @@ import { createStreamSlots } from '../lib/stream-slots';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { readXlsx, XlsxReadError } from '../lib/xlsx-read';
-import { trainingBlobBuffer, trainingBlobStream } from './training-blobs';
+import { placeTrainingUpload, storeTrainingContent, trainingBlobBuffer, trainingBlobStream } from './training-blobs';
 
 const MANAGE = 'training.manage' as const;
 /** 时间列读出来是字符串（库的类型解析），统一成 ISO */
@@ -363,14 +363,21 @@ async function assertStagingQuota(tx: Tx, staffId: number, bytes: number) {
   if (r.day + 1 > quota.dailyUploads) throw dailyLimit(r.day);
 }
 
-/** 登记新内容前核对总量（全库一把咨询锁 training_quota，几次登记排队核对） */
-async function assertStoreQuota(tx: Tx, bytes: number, newBlob: boolean) {
-  await tx`SELECT pg_advisory_xact_lock(hashtext('training_quota'))`;
-  const [r] = await tx<{ used: string; versions: number }[]>`
-    SELECT (SELECT coalesce(sum(size_bytes), 0) FROM training_blobs)::text AS used, (SELECT count(*) FROM training_file_versions)::int AS versions`;
+/** 核对总量（版本数、内容总字节；已经有这份内容的不算新字节），返回这份内容在不在 */
+async function storeQuota(db: Db, bytes: number, sha256: string): Promise<{ existing: boolean }> {
+  const [r] = await db<{ used: string; versions: number; existing: boolean }[]>`
+    SELECT (SELECT coalesce(sum(size_bytes), 0) FROM training_blobs)::text AS used, (SELECT count(*) FROM training_file_versions)::int AS versions,
+           EXISTS (SELECT 1 FROM training_blobs WHERE sha256 = ${sha256}) AS existing`;
   if (r!.versions + 1 > quota.totalVersions) throw new AppError(413, 'TRAINING_QUOTA', `培训文件已有 ${r!.versions} 个版本，到了 ${quota.totalVersions} 个的上限，请找店主处理`);
-  if (newBlob && Number(r!.used) + bytes > quota.totalBytes)
+  if (!r!.existing && Number(r!.used) + bytes > quota.totalBytes)
     throw new AppError(413, 'TRAINING_QUOTA', `培训文件已占 ${(Number(r!.used) / 1024 ** 3).toFixed(2)} GB，再存这份就超过 ${(quota.totalBytes / 1024 ** 3).toFixed(0)} GB 的上限，请找店主处理`);
+  return { existing: r!.existing };
+}
+
+/** 登记新内容前核对总量（全库一把咨询锁 training_quota，几次登记排队核对；拿到锁以后再查，看得到前一个刚登记的内容） */
+async function assertStoreQuota(tx: Tx, bytes: number, sha256: string) {
+  await tx`SELECT pg_advisory_xact_lock(hashtext('training_quota'))`;
+  return storeQuota(tx, bytes, sha256);
 }
 
 /** 取数据库当前时间（毫秒），与 sweepTrainingUploads 的 now() 保持同一时钟 */
@@ -619,6 +626,7 @@ const CompleteInput = z
 
 /**
  * 完成：核对块齐不齐与文件头、按块算摘要（在事务外读块算，块写进去以后不会再变），再在事务里登记内容（同样的内容只存一份）、文件与版本。
+ * 开关 blob_offload 是 write 时（QM14 S2）新内容在事务外先写进库外、读回核对，事务里只登记（docs/BLOB_OFFLOAD.md 第 4.6 节）。
  * 原样重提：已完成的返回原来那份。
  */
 async function completeUpload(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
@@ -651,6 +659,8 @@ async function completeUpload(deps: Deps, id: number, raw: unknown, ctx: OpConte
   }
   const release = () => deps.sql`UPDATE training_uploads SET claim_token = NULL, claimed_at = NULL WHERE id = ${id} AND claim_token = ${token}`;
   let sha256: string;
+  /** 新内容放哪（null：已经有这份内容，沿用） */
+  let placement: 'db' | 'external' | null;
   try {
     const hash = createHash('sha256');
     const pdfScanner = u.mime === 'application/pdf' ? createPdfImageScanner() : null;
@@ -677,6 +687,10 @@ async function completeUpload(deps: Deps, id: number, raw: unknown, ctx: OpConte
       if (seq + 1 < u.chunkCount) await new Promise<void>((r) => setImmediate(r));
     }
     sha256 = hash.digest('hex');
+    // 附件存到库外（QM14 S2）：先不加锁核对一遍总量（超了就不白写一个对象，事务里照旧加锁再核对）；
+    // 已经有这份内容的沿用，不再写；开关 write 时新内容在事务外先写进库外、读回核对（B7），写不进去就拒绝这一次（B9）
+    const pre = await storeQuota(deps.sql, u.sizeBytes, sha256);
+    placement = pre.existing ? null : await placeTrainingUpload(deps.sql, deps.config, { id, sha256, sizeBytes: u.sizeBytes, chunkCount: u.chunkCount });
   } catch (e) {
     await release();
     throw e;
@@ -691,14 +705,12 @@ async function completeUpload(deps: Deps, id: number, raw: unknown, ctx: OpConte
       if (lock.status === 'open' && lock.claimToken !== token) throw conflict('TRAINING_UPLOAD_COMPLETING', '这份文件正在登记，稍后查回');
       // 「不传了」与「完成」都先锁这一行：先作废的，完成就拒绝（Codex 审查 57dd2f6）
       if (lock.status === 'cancelled') throw conflict('TRAINING_UPLOAD_CANCELLED', '这次上传已经确认不传了，请重新选文件');
-      const [had] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM training_blobs WHERE sha256 = ${sha256}`;
-      await assertStoreQuota(tx, u.sizeBytes, !had!.n);
-      // 内容只存一份：别人刚好也传了同一个文件就沿用
-      const [stored] = await tx<{ sha256: string }[]>`
-      INSERT INTO training_blobs (sha256, size_bytes, chunk_count) VALUES (${sha256}, ${u.sizeBytes}, ${u.chunkCount})
-      ON CONFLICT (sha256) DO NOTHING RETURNING sha256`;
-      if (stored) {
-        await tx`INSERT INTO training_blob_chunks (sha256, seq, data) SELECT ${sha256}, seq, data FROM training_upload_chunks WHERE upload_id = ${id} ORDER BY seq`;
+      const { existing } = await assertStoreQuota(tx, u.sizeBytes, sha256);
+      // 内容只存一份：别人刚好也传了同一个文件就沿用（库里、库外都算）
+      if (!existing) {
+        // 先查时有、这会儿没了（内容行不删，不该出现）：不偷偷写回库里，这一次不成、放掉认领，重提时重新放
+        if (!placement) throw new Error(`培训内容 ${sha256} 在登记前不见了`);
+        await storeTrainingContent(tx, { uploadId: id, sha256, sizeBytes: u.sizeBytes, chunkCount: u.chunkCount, storage: placement });
       }
       await tx`DELETE FROM training_upload_chunks WHERE upload_id = ${id}`;
       let fileId: number;

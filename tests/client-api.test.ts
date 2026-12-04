@@ -123,6 +123,18 @@ describe('服务器明确没处理的自动重发（WL5）', () => {
     expect(mod.isRejected(error)).toBe(true);
   });
 
+  it('附件存储不可用（QM14 S2，登记以前写库外时回的 503 带错误码）：确定没登记、明确拒绝，不自动重发；不当成网关的 503', async () => {
+    const calls = server(
+      () => json(503, { error: { code: 'BLOB_STORE_UNAVAILABLE', message: '附件存储不可用，请联系管理员', details: { problem: 'enospc' } } }),
+      () => json(200, { ok: 5 }),
+    );
+    const error = await mod.request('POST', '/api/admin/training/uploads/1/complete', {}).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(mod.ApiError);
+    expect(error).toMatchObject({ status: 503, code: 'BLOB_STORE_UNAVAILABLE', message: '附件存储不可用，请联系管理员', details: { problem: 'enospc' } });
+    expect(mod.isRejected(error)).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+
   it('页面数据（React Query）的重试只在一层：上面三种不再叠一层，明确拒绝不重试，其余最多 2 次', () => {
     expect(mod.shouldRetryQuery(0, new mod.ApiError(409, 'BUSY', 'x'))).toBe(false);
     expect(mod.shouldRetryQuery(0, new mod.ApiError(503, 'OVERLOADED', 'x'))).toBe(false);

@@ -6,7 +6,7 @@
 //   · 只给现在还是总裁、总经办、店主的人看：换了岗位、停用以后，以前收到的日报在通知列表与未读数里都不再出现（通知里有金额）。
 //   · 同一个营业日只发一次：通知挂在 ref（business_day，营业日写成 20261203 这样的数），发过（读没读都算）就不再发。
 //     先在事务外看一眼有没有发过、算好汇总，再在一个短事务里拿这一天的咨询锁、再看一次、写通知（几个进程同时跑也只发一份）。
-//   · 8.3.52（店主 2026-12-04「目前只有总经办及以上还有技术支持部能看」）：收的人、看的人加上技术支持部（tech.lead / tech.staff），
+//   · 8.3.53（店主 2026-12-04「目前只有总经办及以上还有技术支持部能看」）：收的人、看的人加上技术支持部（tech.lead / tech.staff），
 //     口径在 @shared/daily-sensitive 的 canSeeDailySensitive；另给员工小程序两个只读接口（GET /api/oa/daily-sensitive、/days），守卫同一口径。
 //   · 开关在「可调的数值」（dailySensitiveNotice，默认开）；推企业微信群（8.3.33）改成默认关（群里有总经办以下的人）。
 //   · 没有收的人时什么都不发，下一分钟再看；应用停了一整天没发的不补。只读业务数据，不锁业务行。
@@ -102,7 +102,7 @@ const DayQuery = z.object({ date: dateSchema().optional() });
 const DaysQuery = z.object({ before: dateSchema().optional(), limit: z.coerce.number().int().min(1).max(DAILY_SENSITIVE_DAYS_LIMIT).default(7) });
 
 /**
- * 员工小程序的「敏感操作日报」页（8.3.52）：只读，与日结「敏感操作汇总」、日报通知同一份。
+ * 员工小程序的「敏感操作日报」页（8.3.53）：只读，与日结「敏感操作汇总」、日报通知同一份。
  *   GET /api/oa/daily-sensitive?date=YYYY-MM-DD   那一个营业日的汇总（不带 date 是上一个营业日）
  *   GET /api/oa/daily-sensitive/days?before=&limit=  before 之前（不含）最近几天每天的笔数与净额（不带 before 是今天）
  * 只许今天以前、往前不超过 92 天；只有总裁、总经办、技术支持部与店主账号（在职、非系统账号）能查，其他人 403。
