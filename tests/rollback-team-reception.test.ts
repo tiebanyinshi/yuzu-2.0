@@ -2,7 +2,8 @@
 // 测试会话 8.3.38 验收时实测了回退 821→820（4 个在店来访、4 张账单与日结合计一致），建议保留带单回退断言，8.3.40 补成用例：
 //   · 在店的团队（主手牌、成员挂了账、有一位先离场、负责人签了字）、一张普通来访已结账：按 823、822、821、820 的顺序回退以后，
 //     来访、账单、结账收款的原字段与合计照旧；同行组照旧在（变成普通的同行组），团队预订、签字、离场记录随回退删掉；
-//   · 再升级回来：迁移照常、自检全过，团队关联不恢复（回退前有新单先停写、备份、导出补录，docs/CASHIER_V8326.md 第 32 节）；
+//   · 离场的时刻、经办人与 team_leave 操作编号随回退删掉（8.3.41 补断言，8.3.39 验收）；
+//   · 再升级回来：迁移照常、自检全过，团队关联不恢复（回退前先停服务、备份、导出留底，docs/CASHIER_V8326.md 第 31 节）；
 //     团里的人照常一起结账（先离场那位的门票照旧计到离场那一刻）。
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -48,6 +49,8 @@ const snapshot = async () => ({
   // 日结用的收款合计
   paid: await ctx.sql`SELECT p.method, sum(p.amount)::bigint AS amount FROM checkout_payments p JOIN checkouts c ON c.id = p.checkout_id WHERE c.status = 'settled' GROUP BY p.method ORDER BY p.method`,
 });
+/** 团队离场的操作编号（822 回退时一并删掉，8.3.39 验收） */
+const leaveKeys = async () => (await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM idempotency_keys WHERE op_type = 'team_leave'`)[0]!.n;
 const gone = async () =>
   (
     await ctx.sql<{ bookings: string | null; packages: string | null; signatures: string | null; leftCol: number; bookingCol: number; versions: number }[]>`
@@ -110,12 +113,15 @@ describe('团队接待带单回退到 8.3.37', () => {
       await settle([solo.body.visits[0]!.id]);
       await checks();
       const before = await snapshot();
+      expect(await leaveKeys()).toBe(1);
       expect(before.visits.filter((v) => v.status === 'open')).toHaveLength(3);
       expect(before.groups).toHaveLength(1);
 
       for (const m of DOWN) await one.unsafe(await readFile(new URL(`${m}.down.sql`, ROLLBACK), 'utf8'));
       expect(await gone()).toEqual({ bookings: null, packages: null, signatures: null, leftCol: 0, bookingCol: 0, versions: 0 });
       expect(await snapshot()).toEqual(before);
+      // 离场的时刻、经办人与操作编号随回退删掉，门票计到的时间与锁单留着（上面的快照）：回退前先导出离场明细与待结清单（第 31 节）
+      expect(await leaveKeys()).toBe(0);
 
       // 再升级回来：迁移照常、自检全过；团队关联不恢复（团队预订、签字、主手牌、离场记录都没了），原字段照旧
       expect(await migrate(ctx.sql)).toEqual(migrationsFrom('820_group_reception.sql'));
