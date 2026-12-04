@@ -163,6 +163,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'room.operate': 'entry',
   'room.housekeep': 'entry',
   'booking.manage': 'entry',
+  'group.manage': 'entry',
   'booking.technician': 'entry',
   'location.report': 'entry',
   'device.test': 'entry',
@@ -398,6 +399,8 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'frontdesk.checkoutVoid',
     'frontdesk.backfill',
     'frontdesk.refund',
+    // 8.3.38：团队预订（管家套餐、预订的录入、导入、取消；GR01 待确认）
+    'group.manage',
     'frontdesk.onAccount',
     // 8.2.3：技师预约、补单、客诉台账（前厅员工没有，docs/V8223_FRONTDESK.md）
     'booking.technician',

@@ -157,6 +157,8 @@ export const PERMISSIONS = {
   'frontdesk.supplement': { roles: ['owner', 'store_manager', 'duty_manager'] },
   /** 客诉台账（8.2.3，第 3 条）：看「客诉」「特殊关照」备注的台账、标已处理、打印，默认值班经理及以上 */
   'frontdesk.complaints': { roles: ['owner', 'store_manager', 'duty_manager'] },
+  /** 团队预订（8.3.38 I09，docs/CASHIER_V8326.md 第 29 节，GR01 待确认）：管家套餐与团队预订的新建、修改、导入、取消；默认值班经理及以上与管家部 */
+  'group.manage': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['concierge', 'concierge_manager'] },
   // ── 券与会员权益（v0.7.20，飞书 RQ-006；docs/COUPONS.md，默认值待确认）──
   /** 维护券模板、发券规则（开卡礼、升级礼、生日礼、充值赠券），生成与导出无记名纸质券、按批次作废没用的 */
   'coupon.manage': { roles: ['owner', 'store_manager'] },
@@ -727,6 +729,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'studio.edit': 'UI 工作台：改版面草稿、传素材、预览',
   'studio.publish': 'UI 工作台：发布、回滚版面（平板马上换成新样子）',
   'frontdesk.blacklist': '维护黑名单（加入、解除、看清单）',
+  'group.manage': '团队预订：管家套餐与团队预订的新建、修改、导入、取消（发卡台按预订发牌用「接待发牌」）',
   'auth.checkinRisk': '当场授权未结离店的会员发牌、超时加收；处理未结离店的待办',
   'dining.returnTable': '包房返台补低消（已结账的返台还要「反结账」）',
   'auth.companyCharge': '当场授权结账时「公司承担」（客人身体不适、招待等）',
@@ -776,6 +779,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'frontdesk.backfill',
       'frontdesk.supplement',
       'frontdesk.complaints',
+      'group.manage',
       'technician.dispatch',
       'technician.voidLate',
       'technician.phone',

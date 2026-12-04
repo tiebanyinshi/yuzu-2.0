@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigate, useParams, useSearchParams, type RouteObject } from 'react-router';
-import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, LOCKER_TAB, MERGE_PAGES, oldAddressTarget, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
+import { FRONTLINE_PAGES, FRONTLINE_PATHS, isSwitched, GROUP_TAB, LOCKER_TAB, MERGE_PAGES, oldAddressTarget, type FrontlineKey, type MergeKey } from './features/frontline/frontlinePaths';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ApiError, onAuthError, queryRetryDelay, shouldRetryQuery } from './lib/api';
 import { qk, useSessionQuery } from './lib/queries';
@@ -43,6 +43,8 @@ const MealGateDeskPage = lazyPage(() => import('./features/frontline/MealGateDes
 const TabletDeskPage = lazyPage(() => import('./features/frontline/TabletDeskPage').then((m) => m.TabletDeskPage));
 // 前端线第三波第 5–6 组：柜况、泡池、大屏（上钟播报、上钟轮播、导览）、吧台整页换新，先放 /crm/new/*
 const LockerDeskPage = lazyPage(() => import('./features/frontline/LockerDeskPage').then((m) => m.LockerDeskPage));
+const GroupDeskPage = lazyPage(() => import('./features/frontline/GroupDeskPage').then((m) => m.GroupDeskPage));
+const GroupBookingsPage = lazyPage(() => import('./features/frontdesk/GroupBookingsPage').then((m) => m.GroupBookingsPage));
 const PoolDeskPage = lazyPage(() => import('./features/frontline/PoolDeskPage').then((m) => m.PoolDeskPage));
 const ScreenDeskPage = lazyPage(() => import('./features/frontline/ScreenDeskPage').then((m) => m.ScreenDeskPage));
 const BarDeskPage = lazyPage(() => import('./features/frontline/BarDeskPage').then((m) => m.BarDeskPage));
@@ -300,7 +302,8 @@ function KeepQueryNavigate({ to }: { to: string }) {
 /** 发卡台（8.3.36 I10）：?tab=tags 是「柜况」页签（原来独立的柜况页），别的是发牌 */
 function FrontdeskEntry() {
   const [params] = useSearchParams();
-  return params.get('tab') === LOCKER_TAB ? <LockerDeskPage /> : <IssueDeskPage />;
+  const tab = params.get('tab');
+  return tab === LOCKER_TAB ? <LockerDeskPage /> : tab === GROUP_TAB ? <GroupDeskPage /> : <IssueDeskPage />;
 }
 
 /** 原柜况地址跳到发卡台的「柜况」页签：别的查询参数与 # 照带 */
@@ -573,6 +576,8 @@ const router = createBrowserRouter([
       ...replacedRoutes('complaints', <ComplaintDeskPage />),
       // 收银申请（8.2.30，docs/V8230_CASHIER.md 第 2 节）：没权限的收银员申请退款、反结账，值班经理批准或驳回
       { path: 'cashier-requests', element: <CashierRequestsPage /> },
+      // 团队预订（8.3.38 I09）：管家套餐与团队预订；按预订发牌在发卡台的「团队」页签（/crm/frontdesk?tab=groups）
+      { path: 'group-bookings', element: <GroupBookingsPage /> },
       // 前端线第二波：钟房、房态的新版（两页一起换；8.3.23 换到原地址、旧版删了，QM9、QM10）
       ...replacedRoutes('clockroom', <ClockDeskPage />),
       ...replacedRoutes('rooms', <RoomDeskPage />),

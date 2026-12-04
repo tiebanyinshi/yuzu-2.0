@@ -85,6 +85,8 @@ const STORE_NAV: StoreNavDomain[] = [
       // 预约（v0.7.28 ③）：技师、派对房等、客房电话预订的预约看板；小程序的预约在这里确认
       // 8.2.3：技师预约单独一项权限，有两项之一就有入口（页里只列能做的那几种）
       { to: '/crm/bookings', label: '预约', icon: CalendarClock, perm: ['booking.manage', 'booking.technician'] },
+      // 团队预订（8.3.38 I09，docs/CASHIER_V8326.md 第 29 节）：管家套餐与团队预订（录入、导入、改、取消）；发卡台按预订发牌在发卡台的「团队」页签
+      { to: '/crm/group-bookings', label: '团队预订', icon: UsersRound, perm: 'group.manage' },
       // 客诉台账（8.2.3，docs/V8223_FRONTDESK.md 第 3 条）
       { to: '/crm/complaints', label: '客诉台账', icon: MessageSquareWarning, perm: 'frontdesk.complaints' },
     ],
@@ -238,6 +240,7 @@ const LEGACY_ORDER = [
   '/crm/room-center',
   '/crm/leisure',
   '/crm/bookings',
+  '/crm/group-bookings',
   '/crm',
   '/crm/customer',
   '/crm/concierge',

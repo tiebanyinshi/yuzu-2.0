@@ -150,6 +150,15 @@ export type AuditAction =
   // 8.3.34 团购券收款前登记、撤掉
   | 'frontdesk_group_buy_hold'
   | 'frontdesk_group_buy_hold_remove'
+  // 8.3.38 团队接待：管家套餐、团队预订（新建、改、调人数、结束、取消、签字、导入）
+  | 'group_package_saved'
+  | 'group_booking_created'
+  | 'group_booking_updated'
+  | 'group_booking_count'
+  | 'group_booking_completed'
+  | 'group_booking_cancelled'
+  | 'group_booking_signed'
+  | 'group_booking_imported'
   // 8.2.30 收银申请：提交、处理（批准 / 驳回 / 失效 / 撤回）
   | 'cashier_request_submit'
   | 'cashier_request_decide'
