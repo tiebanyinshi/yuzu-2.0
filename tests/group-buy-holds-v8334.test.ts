@@ -156,6 +156,28 @@ describe('登记、撤掉', () => {
     const [row] = await ctx.sql<{ status: string; removeReason: string }[]>`SELECT status, remove_reason FROM visit_group_buys WHERE id = ${h!.id}`;
     expect(row).toMatchObject({ status: 'removed', removeReason: '客人不用了' });
   });
+
+  it('还登记着团购券的来访不能撤销（Codex #169）：先撤掉券再撤销，撤销以后同一张券能登记到别的客人', async () => {
+    // 没点任何消费（门票结账时才挂上）就能登记通用券、抵门票的券；这时撤销来访不看账单，以前会把券一直占着
+    const v = await enter();
+    expect((await hold(v.id, { code: 'MT0000000020', faceCents: 3000 })).status).toBe(200);
+    expect((await hold(v.id, { code: 'MT0000000021', faceCents: 5000, coverTicket: true })).status).toBe(200);
+    const cancel = () => api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/cancel`, { reason: '开错牌了' });
+    const r = await cancel();
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect(code(r)).toBe('GROUP_BUY_HELD');
+    const [visit] = await ctx.sql<{ status: string }[]>`SELECT status FROM visits WHERE id = ${v.id}`;
+    expect(visit!.status).toBe('open');
+    const holds = await ctx.sql<{ id: number }[]>`SELECT id FROM visit_group_buys WHERE visit_id = ${v.id} AND status = 'active' ORDER BY id`;
+    expect((await remove(holds[0]!.id)).status).toBe(200);
+    expect(code(await cancel())).toBe('GROUP_BUY_HELD');
+    expect((await remove(holds[1]!.id)).status).toBe(200);
+    const ok = await cancel();
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const other = await enter();
+    expect((await hold(other.id, { code: 'MT0000000020', faceCents: 3000 })).status).toBe(200);
+    expect((await hold(other.id, { code: 'MT0000000021', faceCents: 5000, coverTicket: true })).status).toBe(200);
+  });
 });
 
 describe('结账与反结账', () => {
