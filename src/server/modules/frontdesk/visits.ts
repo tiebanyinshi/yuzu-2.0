@@ -768,6 +768,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
     })[]
   >`
     SELECT t.id, t.code, t.zone, t.kind, t.vip_level, t.locked, t.lock_reason, t.active, t.is_synthetic, t.service_status, t.service_note,
+           t.cabinet_tier,
            -- 空闲的牌最后一次空出来（8.3.36 I10）：这张牌上来访离场的最晚时刻、从这张牌换走的最晚时刻（索引 visits_tag_closed_idx）
            CASE WHEN v.id IS NULL THEN greatest(
              (SELECT pv.closed_at FROM visits pv WHERE pv.tag_id = t.id AND pv.closed_at IS NOT NULL ORDER BY pv.closed_at DESC LIMIT 1),
@@ -806,6 +807,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
     isSynthetic: r.isSynthetic,
     serviceStatus: r.serviceStatus,
     serviceNote: r.serviceNote,
+    cabinetTier: r.cabinetTier,
     lastReleasedAt: r.lastReleasedAt ? new Date(r.lastReleasedAt).toISOString() : null,
     visit: r.visitId
       ? {
