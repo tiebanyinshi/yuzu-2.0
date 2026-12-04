@@ -167,7 +167,7 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const n = await sweepLeaveReturns({ sql, config }, now);
     if (n > 0) log.info(`技师休假到期自动上牌：${n} 位`);
   });
-  // 排队的钟（8.3.56 FL3，房2）：前一个下钟时那一次没派成的、钟在别处结束的，到点了就派（派不成的记下原因）
+  // 排队的钟（8.3.57 FL3，房2）：前一个下钟时那一次没派成的、钟在别处结束的，到点了就派（派不成的记下原因）
   await step('排队的钟', '排队的钟没派完，下一分钟重试', async () => {
     const n = await sweepQueuedClocks({ sql, config });
     if (n > 0) log.info(`排队的钟：派出 ${n} 个`);

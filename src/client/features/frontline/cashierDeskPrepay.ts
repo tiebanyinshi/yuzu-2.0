@@ -32,6 +32,18 @@ export function prepayBreakdown(q: PrepayQuote): string {
   return `${parts.join(' ')} = 此刻应收 ${formatYuan(q.currentDueCents)}`;
 }
 
+/** 一张手牌此刻的消费（还没减押着的预付）：已挂 − 单项打折 + 门票 + 房费 */
+const gross = (a: PrepayQuote) => a.billTotalCents - a.lineDiscountCents + a.ticketCents + a.roomFeeCents;
+
+/**
+ * 几张一起预付的此刻应收（2026-12-04 收银需求 07）：几张的消费合计减去这几张押着的预付，最后才不到 0。
+ * 不能每张先各自不到 0 再相加：记在一张上的预付抵不到别的手牌，再按 F8 会把同一笔消费又收一遍（Codex 审查）
+ */
+export function groupPrepayDue(quotes: readonly PrepayQuote[]): { held: number; due: number } {
+  const held = quotes.reduce((n, a) => n + a.heldPrepayCents, 0);
+  return { held, due: Math.max(0, quotes.reduce((n, a) => n + gross(a), 0) - held) };
+}
+
 /** 收完打确认单（80mm，客人签字）；弹窗被浏览器拦下回 false */
 export function openPrepayReceipt(visitId: number, depositId: number): boolean {
   return !!window.open(`/print/prepay/${visitId}/${depositId}?auto=1`, '_blank', 'popup,width=420,height=760');
@@ -43,6 +55,8 @@ export function openPrepayReceipt(visitId: number, depositId: number): boolean {
  */
 export async function askPrepay(o: {
   x: VisitDetail;
+  /** 这次一起结的另外几张手牌（2026-12-04 收银需求 07：预付按勾了结的全部手牌此刻应收的合计，记在 x 这张上） */
+  also?: { id: number; code: string }[];
   title: string;
   askFor: (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
   toast: ReturnType<typeof useToast>;
@@ -57,19 +71,31 @@ export async function askPrepay(o: {
   askPayer?: boolean;
 }): Promise<PrepayAnswer | 'none' | null> {
   const { x, title, askFor, toast } = o;
+  const also = o.also ?? [];
   let q: PrepayQuote;
+  let alsoQ: PrepayQuote[];
   try {
-    q = await api.get<PrepayQuote>(`/api/frontdesk/visits/${x.id}/prepay-quote`);
+    const all = await Promise.all([x.id, ...also.map((m) => m.id)].map((id) => api.get<PrepayQuote>(`/api/frontdesk/visits/${id}/prepay-quote`)));
+    q = all[0]!;
+    alsoQ = all.slice(1);
   } catch (e) {
     toast({ tone: 'error', title: '此刻应收没取回来', body: errorMessage(e) });
     return null;
   }
-  const due = q.currentDueCents;
+  // 几张一起预付：合计「已挂 − 单项打折 + 门票 + 房费」再减去这几张押着的预付，最后才不到 0（每张先各自不到 0 再加，记在一张上的
+  // 预付抵不到别的手牌，再按 F8 会把同一笔消费又收一遍，Codex 审查）
+  const { held, due } = also.length ? groupPrepayDue([q, ...alsoQ]) : { held: q.heldPrepayCents, due: q.currentDueCents };
+  // 一张：照旧写怎么算的；几张：每张此刻消费加起来，减去这几张押着的预付
+  const breakdown = also.length
+    ? `这次结账 ${also.length + 1} 张手牌：${[`${x.tag.code} ${formatYuan(gross(q))}`, ...also.map((m, i) => `${m.code} ${formatYuan(gross(alsoQ[i]!))}`)].join(' + ')}${
+        held > 0 ? ` − 已预付 / 押金 ${formatYuan(held)}` : ''
+      } = 此刻应收 ${formatYuan(due)}`
+    : `手牌 ${x.tag.code}：${prepayBreakdown(q)}`;
   // 锁牌外出押金可收可不收、和锁牌不绑在一起（店主 2026-12-04 FL2，收18）：有应收也能只锁牌；收押金不等于结清，离场照旧走结账
   if (o.allowNone) {
     const r = await askFor({
       title,
-      prompt: due > 0 ? `手牌 ${x.tag.code}：${prepayBreakdown(q)}。押金可收可不收，结账时照常收` : `手牌 ${x.tag.code}：${prepayBreakdown(q)}，不用先收钱`,
+      prompt: due > 0 ? `${breakdown}。押金可收可不收，结账时照常收` : `${breakdown}，不用先收钱`,
       options: [
         { label: '只锁牌，不收钱', sub: '客人回来照常消费；没结的、之后新增的都在结账时收', value: 'none' },
         { label: due > 0 ? '先收一笔预付' : '另收一笔预付', sub: '结账时照押金抵扣', value: 'collect' },
@@ -80,7 +106,7 @@ export async function askPrepay(o: {
   }
   const a = await askFor({
     title,
-    prompt: `手牌 ${x.tag.code}：${prepayBreakdown(q)}。收多少？${due > 0 ? `直接回车 = ${formatYuan(due)}` : ''}`,
+    prompt: `${breakdown}。收多少？${due > 0 ? `直接回车 = ${formatYuan(due)}` : ''}${also.length ? `（记在手牌 ${x.tag.code} 上，一起结账时抵扣）` : ''}`,
     placeholder: '预付金额',
     fallback: due > 0 ? centsToInput(due) : undefined,
   });
@@ -100,6 +126,8 @@ export async function askPrepay(o: {
     const r = await askFor({ title, prompt: '谁付的？（选填，例如「由 A8075 代付」），直接回车跳过', placeholder: '选填', fallback: '' });
     if (r === null) return null;
     payerNote = r.trim().slice(0, 64);
+    // 几张一起预付的，确认单上写明含哪几张
+    if (also.length) payerNote = [payerNote, `含手牌 ${also.map((m) => m.code).join('、')}`].filter(Boolean).join(' · ').slice(0, 64);
   }
   const method = (await askFor({
     title,

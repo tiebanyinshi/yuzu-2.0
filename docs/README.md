@@ -26,6 +26,7 @@
 - [`DEVICES.md`](DEVICES.md)：目标设备（店主 2026-11-18）
 - [`DESIGN.md`](DESIGN.md)：柚子设计语言
 - [`UI_V8016.md`](UI_V8016.md)：后台整体 UI 优化 · 动效套件（8.0.16）
+- [`UI_CRAFT.md`](UI_CRAFT.md)：界面手艺规范（2026-12-04 吸收 5 套 UI skill）
 - [`IA_V8017.md`](IA_V8017.md)：后台架构重新整理 · 信息架构方案（8.0.17）
 
 ## 模块设计与专题（设计稿与实现说明；模块改了要跟着改）
@@ -148,7 +149,7 @@
 - [`ROOMMAP.md`](ROOMMAP.md)：房态图（RQ-004 第三段，v0.7.16）与第一级实时位置（v0.7.17）
 - [`ROOMS.md`](ROOMS.md)：S7 客房（v0.7.4）
 - [`ROOM_CENTER_V8115.md`](ROOM_CENTER_V8115.md)：8.1.15 / 8.1.16 · 房态中心（《浴族系统需求汇总》房态中心 1–4）
-- [`ROOM_FL_V8356.md`](ROOM_FL_V8356.md)：8.3.56 一线几条按需求方（店主 2026-12-04 FL2–FL6）
+- [`ROOM_FL_V8357.md`](ROOM_FL_V8357.md)：8.3.57 一线几条按需求方（店主 2026-12-04 FL2–FL6）
 - [`SPACES.md`](SPACES.md)：空间台账（RQ-004 第一段，v0.7.14）
 - [`STAFF_MP.md`](STAFF_MP.md)：员工小程序 · 汤崎 WCP（店主 2026-11-27 立项）
 - [`STOCK_CYCLES.md`](STOCK_CYCLES.md)：台面日耗品、称重与盘点 / 对账提醒（v0.7.13，Batch 4 收尾）
@@ -384,5 +385,6 @@
 - [`releases/v8.3.50.md`](releases/v8.3.50.md)：v8.3.50 · 照店主对收银台待定事项的拍板：快捷授权先去掉，免票和降档也放开
 - [`releases/v8.3.51.md`](releases/v8.3.51.md)：v8.3.51 · 照店主对收银台待定事项的拍板：敏感操作日报只发给总经办及以上（CQ8）
 - [`releases/v8.3.52.md`](releases/v8.3.52.md)：v8.3.52 · 附件存到库外 S2（QM14）：培训内容写库外、回填、搬回库里，开关照旧默认关
+- [`releases/v8.3.53.md`](releases/v8.3.53.md)：v8.3.53 · 敏感操作日报加上技术支持部，员工小程序可按营业日查
 
 <!-- docs-index:end -->

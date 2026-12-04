@@ -288,7 +288,7 @@ export function memberTermOf(raw: string): MemberTerm | null {
   return { kind: 'label', label: w.slice(0, 16) };
 }
 
-/** 星POS 的交易参考号：6–20 位字母数字（照 demo、新版收银台） */
+/** POS机的交易参考号：6–20 位字母数字（照 demo、新版收银台） */
 export const POS_REF_RE = /^[0-9A-Za-z]{6,20}$/;
 
 /** 按芯片号查到的牌能不能当主牌：要有在店的客人 */

@@ -30,6 +30,7 @@ import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
 import { BackfillNotice, type useBackfill } from '../frontdesk/backfill';
 import { LineOpStrip, type LineOp } from './CashierLineOps';
+import { TeamCard } from './TeamCard';
 import { giftOriginText, TICKET_LINE, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
 import { BillPerks } from '../frontdesk/desk';
@@ -468,6 +469,8 @@ export function CashierDeskBill({
                 {v.member.status === 'frozen' && <span className="ml-1 font-bold text-clay">已冻结</span>}
               </span>
             )}
+            {/* 2026-12-04 收银需求 10：团队手牌的套餐与备注（买单、补单都看得到） */}
+            <TeamCard visitId={v.id} className="w-full" />
             {/* 会员条（I14 / I15）：可用储值（已扣到期赠金、加回押着的储值押金）、今日额度，滴卡就写明够不够这一单 */}
             {open && mateStream.mine && <MemberPayStrip d={mateStream.mine} due={stream.dueShown} onRecharge={stream.recharge} />}
             <span className="num text-[12.5px] text-ink-3">

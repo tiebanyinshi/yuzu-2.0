@@ -1,4 +1,4 @@
-// 8.3.56 一线几条按需求方（店主 2026-12-04，docs/PENDING_DECISIONS.md FL3–FL5，设计见 docs/ROOM_FL_V8356.md）的服务端用例：
+// 8.3.57 一线几条按需求方（店主 2026-12-04，docs/PENDING_DECISIONS.md FL3–FL5，设计见 docs/ROOM_FL_V8357.md）的服务端用例：
 //   房11（FL5）休息大厅床位显示休息客人；房2（FL3）排队的钟；房5（FL4）改已做完的安排与安排记录（房4）。
 // 全部是合成数据。
 

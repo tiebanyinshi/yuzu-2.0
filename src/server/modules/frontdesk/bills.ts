@@ -106,7 +106,7 @@ export type PostInputData = z.input<typeof PostInput>;
 /** 钟房派钟、加钟时附带的钟单选项（前台挂账不带：需要技师的明细照样建钟单，等钟房上钟） */
 export interface PostOptions {
   session?: Omit<SessionPostOptions, 'backfill'>;
-  /** 房态排队的钟（8.3.56 FL3，房2）：需要技师的项目这时先不选技师（前一个下钟时才派），不受「挂账必须选技师」限制 */
+  /** 房态排队的钟（8.3.57 FL3，房2）：需要技师的项目这时先不选技师（前一个下钟时才派），不受「挂账必须选技师」限制 */
   queued?: boolean;
   /** 点单页下单：只能点进厨房的菜（其他项目、手动金额请到前台登记） */
   dining?: { onlyKitchen: boolean };
@@ -457,9 +457,12 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
     if (drinks.length) {
       const { applyFirstCup } = await import('../dining-meals');
       await applyFirstCup(tx, { visitId: visit.id, billId: visit.billId, date, at, opKey: key, staffId: ctx.actor.id, lines: drinks });
-      // 水吧取餐号（8.2.19）：这一单有水吧饮品的发一个当天的号
-      const { issuePickup } = await import('../dining-pickup');
-      await issuePickup(tx, { orderNo, visitId: visit.id, date, at, itemIds: drinks.map((d) => d.itemId) });
+      // 水吧取餐号（8.2.19）：这一单有水吧饮品的发一个当天的号。收银台补单、补录纸质单的已经做过、上过，不发号
+      // （2026-12-04 收银需求 13：收银台下单等于补单，接待台、后厨档口不出单；原来厨房不出单，水吧照样叫号）
+      if (!served) {
+        const { issuePickup } = await import('../dining-pickup');
+        await issuePickup(tx, { orderNo, visitId: visit.id, date, at, itemIds: drinks.map((d) => d.itemId) });
+      }
     }
   }
   // 餐台自助（8.2.8）：登记了此刻这一餐的客人，餐厅出品口的菜自动折成 0

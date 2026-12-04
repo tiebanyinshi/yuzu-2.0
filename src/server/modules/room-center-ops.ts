@@ -198,7 +198,7 @@ export const RegisterInput = z
 
 /**
  * 休息大厅的床位上、钟都已结束的登记（福田店 FT-12：下钟即空出床位，登记单在客人另登记或结账时收尾）的条件；
- * 候排（8.2.37，还没排技师）的登记不算结束。休息的登记（8.3.56 FL5）手上没有还没结束的钟就算：客人去别处登记即离开床位
+ * 候排（8.2.37，还没排技师）的登记不算结束。休息的登记（8.3.57 FL5）手上没有还没结束的钟就算：客人去别处登记即离开床位
  */
 export const finishedLobbyRegSql = (db: Db | Tx) => db`
   ((r.session_id IS NOT NULL OR r.kind = 'rest')
@@ -687,7 +687,7 @@ export async function checkoutRoom(deps: Deps, spaceId: number, raw: unknown, ct
         sessionIds: running.map((s) => s.sessionId),
       });
     }
-    // 排队的钟（8.3.56 FL3，房2）还排着的：到点要派进这间房，先派或退掉再退房（排进去也先锁房态行，与这里排队）
+    // 排队的钟（8.3.57 FL3，房2）还排着的：到点要派进这间房，先派或退掉再退房（排进去也先锁房态行，与这里排队）
     const [queued] = await tx<{ tagCode: string; itemName: string }[]>`
       SELECT t.code AS tag_code, l.name AS item_name FROM queued_clocks q
       JOIN room_registrations r ON r.visit_id = q.visit_id JOIN visits v ON v.id = q.visit_id JOIN hand_tags t ON t.id = v.tag_id JOIN bill_lines l ON l.id = q.line_id

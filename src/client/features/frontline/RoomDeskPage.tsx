@@ -5,7 +5,7 @@
  * 底部一个输入框走到底，需要追问时在右下就地问一句；除柚子的当场授权以外不弹窗。
  *
  * 需求方 2026-11-30 定：详情在右栏常驻；输入框把手牌、房号、技师、项目都查一遍，对上不止一个就地问；
- * 派钟、上钟、下钟、加钟、退钟、换技师从钟房搬到这一页；8.3.56 起排队的钟（F3 选「等现在的项目做完再做」）、安排记录（jl，能改做完的安排）也在这一页；
+ * 派钟、上钟、下钟、加钟、退钟、换技师从钟房搬到这一页；8.3.57 起排队的钟（F3 选「等现在的项目做完再做」）、安排记录（jl，能改做完的安排）也在这一页；
  * 等候名单、批量安排暂未开放（清单在 docs/FRONTLINE_ROOMS_API.md）。
  * 没有空闲技师时：有空房就先开房候排（柚子 8.2.37），有技师了按 F9 补排；没有空房要排队（等候名单）暂未开放。
  * 选了排第一以外的技师，就地问是客人点名（点钟）还是轮钟改派（写原因），照柚子。
@@ -45,7 +45,7 @@ import { clockroomKey, foundPosted, useRefreshRoomCenter, useRoomAction, useRoom
 import { TodayBookings } from './TodayBookings';
 import { AskPanel, useAsk } from './deskKit';
 import { defaultSwipeTarget, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
-import { FrontlineLinks, canSeeRooms } from './FrontlineNav';
+import { canSeeRooms } from './FrontlineNav';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { FloorMapView, type MapAction } from '../floormap/FloorMap';
 import { AwaitLateBar, BookingBox, HotelPending, IdleBox, KeyButtons, OrderBox, RecentBox, ResumeBox, RoomDetailBox, RoomGrid, RoomHistoryBox, TagAlertsBar, TechBox } from './RoomDeskSide';
@@ -960,9 +960,8 @@ export function RoomDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <FrontlineLinks current="rooms" />
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：房型页签、状态小块、房间卡片 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="room-main">
           <RoomFilterBars f={f} board={board} total={rooms.length} showMoney={showMoney} />
@@ -1003,7 +1002,7 @@ export function RoomDeskPage() {
         </section>
 
         {/* 右：刚刚、这一单 / 选中这间房的详情、技师牌、今天的预约单 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[420px] lg:shrink-0" data-testid="room-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(290px,34cqw,420px)] lg:shrink-0" data-testid="room-side">
           {fresh && <RecentBox text={fresh.text} onClick={() => fresh.roomKey && setSelKey(fresh.roomKey)} />}
           {resume && <ResumeBox key={resume.sig} at={resume} staffName={session.staff.displayName} hidden={(k) => detailKeys.includes(k)} onDone={resumeDone} />}
           {forBooking && <BookingBox bk={forBooking} onCancel={() => setForBooking(null)} />}

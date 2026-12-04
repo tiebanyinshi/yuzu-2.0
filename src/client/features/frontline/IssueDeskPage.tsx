@@ -8,7 +8,6 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
-import { FrontlineLinks } from './FrontlineNav';
 import { FrontdeskTabs } from './FrontdeskTabs';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { areaLabel, areaStatuses } from '@shared/desk-areas';
@@ -1102,7 +1101,6 @@ export function IssueDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <FrontlineLinks current="frontdesk" />
         {stats && <IssueDeskStats stats={stats} />}
         <span className="ml-auto flex flex-wrap items-center gap-1.5" data-testid="issue-tools">
           {(
@@ -1134,7 +1132,7 @@ export function IssueDeskPage() {
         </span>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左上：手牌区域（区域 / 手牌两个视图） */}
         <AreasPane
           board={board}

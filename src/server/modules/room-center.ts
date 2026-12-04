@@ -383,7 +383,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
   // 过夜的留宿确认单照片（FT-03）：挂在登记单上的附件
   const regIds = [...facts.values()].flatMap((f) => f.guests.flatMap((g) => (g.registration ? [Number(g.registration.id)] : [])));
   const photos = await overnightPhotos(db, regIds);
-  // 排队的钟（8.3.56 FL3，房2）
+  // 排队的钟（8.3.57 FL3，房2）
   const queuedOf = await queuedClocksOf(
     db,
     [...facts.values()].flatMap((f) => f.guests.map((g) => Number(g.visit.id))),
@@ -707,7 +707,7 @@ function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: string):
   const parts = (xs: string[]) => xs.filter(Boolean).join(' · ');
   switch (kind) {
     case 'register':
-      // 8.3.56 FL5：休息大厅床位上休息（不挂账、不派钟）
+      // 8.3.57 FL5：休息大厅床位上休息（不挂账、不派钟）
       if (d.rest) return parts([`手牌 ${s('tag')} 在床位上休息`, `经办 ${s('seller') || '—'}`, s('note') ? `备注：${s('note')}` : '']);
       return parts([
         `手牌 ${s('tag')}${d.join ? '（同房加人）' : ''}`,
@@ -945,9 +945,9 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
     await addRoomItem(deps, await space(req), req.body, ctxOf(req));
     return board(req);
   });
-  // 8.3.56 FL3（房2）排队的钟：排进去、退掉、现在就派
+  // 8.3.57 FL3（房2）排队的钟：排进去、退掉、现在就派
   registerQueueRoutes(app, deps, { post, board, space });
-  // 8.3.56 FL4（房4 / 房5）安排记录、改已做完的安排
+  // 8.3.57 FL4（房4 / 房5）安排记录、改已做完的安排
   registerAmendRoutes(app, deps);
   app.post('/api/room-center/rooms/:id/goods', { preHandler: guard('frontdesk.operate') }, async (req) => {
     await postRoomGoods(deps, await space(req), req.body, ctxOf(req));
@@ -975,7 +975,7 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
     await registerRoom(deps, await space(req), req.body, ctxOf(req));
     return board(req);
   });
-  // 8.3.56 FL5（房11）：休息大厅的床位上安排客人休息（不挂账、不派钟：发卡台、钟房都能做）
+  // 8.3.57 FL5（房11）：休息大厅的床位上安排客人休息（不挂账、不派钟：发卡台、钟房都能做）
   app.post('/api/room-center/rooms/:id/rest', { preHandler: guardAny('frontdesk.operate', 'technician.dispatch') }, async (req) => {
     await restOnBed(deps, await space(req), req.body, ctxOf(req));
     return board(req);

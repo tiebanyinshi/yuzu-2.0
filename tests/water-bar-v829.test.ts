@@ -139,3 +139,18 @@ describe('取餐叫号', () => {
     await expect(ctx.sql`UPDATE pickup_tickets SET pickup_no = 99 WHERE visit_id = ${v}`).rejects.toThrow();
   });
 });
+
+describe('收银台补单不出单（2026-12-04 收银需求 13）', () => {
+  it('收银台补单（noKitchen）的水吧饮品只记账：不进厨房、不发取餐号', async () => {
+    const v = await checkin();
+    const r = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v}/charges`, {
+      clientKey: randomUUID(),
+      lines: [{ itemId: item['奶茶'], quantity: 1 }],
+      expectedTotal: 3200,
+      noKitchen: true,
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(await ctx.sql`SELECT 1 FROM pickup_tickets WHERE visit_id = ${v}`).toHaveLength(0);
+    expect((await ctx.sql<{ status: string }[]>`SELECT status FROM kitchen_items WHERE visit_id = ${v}`).map((k) => k.status)).toEqual(['served']);
+  });
+});

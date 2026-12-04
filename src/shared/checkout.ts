@@ -298,7 +298,8 @@ export interface CheckoutPreview {
     groupId: number | null;
     /** 已挂明细合计（不含门票） */
     linesAmount: number;
-    lines: { id: number; name: string; quantity: number; amount: number }[];
+    /** discount：这一行单项打折 / 赠送折掉多少（分；amount 是原价，2026-12-04 收银需求 15 小票上标在这一行） */
+    lines: { id: number; name: string; quantity: number; amount: number; discount: number }[];
     ticket: {
       typeId: number;
       name: string;

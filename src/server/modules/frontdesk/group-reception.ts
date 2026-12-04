@@ -43,6 +43,7 @@ import { idParam, parse } from '../../lib/validate';
 import { hashRequest } from '../../lib/idempotency';
 import { businessDate, nextDocNo, setTxTimeouts } from './common';
 import { derivedKey } from './guest-tx';
+import { teamCardOf } from './group-team-card';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 
@@ -187,11 +188,11 @@ export async function listPackages(db: Db, all: boolean): Promise<GroupPackage[]
 }
 
 export async function packageOptions(db: Db): Promise<GroupPackageOptions> {
-  const items = await db<{ id: number; name: string; category: string }[]>`
-    SELECT id, name, category FROM service_items WHERE active ORDER BY category, sort_order, id`;
+  const items = await db<{ id: number; name: string; category: string; price: number }[]>`
+    SELECT id, name, category, price FROM service_items WHERE active ORDER BY category, price, sort_order, id`;
   const ticketTypes = await db<{ id: number; name: string }[]>`SELECT id, name FROM ticket_types WHERE active ORDER BY sort_order, id`;
   return {
-    items: items.map((x) => ({ id: Number(x.id), name: x.name, category: x.category })),
+    items: items.map((x) => ({ id: Number(x.id), name: x.name, category: x.category, price: Number(x.price) })),
     categories: [...new Set(items.map((x) => x.category).filter(Boolean))],
     ticketTypes: ticketTypes.map((t) => ({ id: Number(t.id), name: t.name })),
   };
@@ -798,6 +799,11 @@ export function registerGroupRoutes(app: FastifyInstance, deps: Deps) {
     const q = parse(ListQuery, req.query);
     const date = q.date ?? (await businessDate(sql, deps, new Date()));
     return { date, bookings: await listBookings(sql, { date, q: q.q, all: q.all === '1' }) };
+  });
+  // 2026-12-04 收银需求 10：团队手牌的套餐与备注（收银台、点单页；只读）
+  app.get('/api/frontdesk/visits/:id/team', { preHandler: guardAny('frontdesk.read', 'dining.order') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return { team: await teamCardOf(sql, id) };
   });
   app.get('/api/group-bookings/:id', { preHandler: guardAny('group.manage', 'frontdesk.read') }, async (req) => {
     const { id } = parse(idParam, req.params);

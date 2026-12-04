@@ -30,11 +30,15 @@ export function closedText(periods: readonly MealPeriod[], minute: number): stri
   return `现在不是供餐时间，下一餐 ${MEAL_PERIOD_LABELS[n.key]} ${mealPeriodRange(n).split('–')[0]} 开始`;
 }
 
+/** 票里不含餐：说清是哪个票种、要含餐去后台「项目与价格 → 门票票种」设含几餐 */
+export const noMealText = (ticketName: string | null) => (ticketName ? `票种「${ticketName}」没设含餐：后台「门票票种」里设 12 / 24 小时档含几餐` : '票里不含餐');
+
 /** 这一位这一餐怎么收（预览给的）：含餐第几餐折 0，或照价多少 */
 export function chargeText(p: MealEntryPreview): string {
   if (!p.period) return '现在不是供餐时间';
   if (p.kind === 'included') return `含餐（含 ${p.allowance} 餐，这是第 ${p.used + 1} 餐），折 0`;
-  return `照价 ${formatYuan(p.period.price)}（${p.allowance > 0 ? `含的 ${p.allowance} 餐已用完` : '票里不含餐'}）`;
+  // 2026-12-04 收银需求 11：票种没设含餐的写明是哪个票种、去哪设（「全日自助餐」升级时没填含几餐，被当成不含餐）
+  return `照价 ${formatYuan(p.period.price)}（${p.allowance > 0 ? `含的 ${p.allowance} 餐已用完` : noMealText(p.ticketName)}）`;
 }
 
 /** 登记以后还剩几餐含餐（登记接口回的是登记以后的预览：used 已经算上刚登的这一餐；同旧版，不到 0） */

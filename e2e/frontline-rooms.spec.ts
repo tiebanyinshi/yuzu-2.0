@@ -2,7 +2,7 @@
 // 前端线第二波 · 房态（新版，docs/FRONTLINE_ROOMS.md）：8.3.23 起换到原地址 /crm/room-center、旧版删了（店主 2026-12-03 QM9、QM10），
 //   /crm/new/rooms 与 /crm/room-center-old 跳回原地址。
 //   ① 原地址能打开：三块（房型页签与卡片、右边一栏、底部整页唯一的输入框与一排 F 键）都在，F 键是 demo 的键位；页头没有「旧版」按钮；
-//      侧栏「新版」一栏不再列；敲一样都对不上的有提示；jl 打开安排记录（8.3.56 起，只看不改）；
+//      侧栏「新版」一栏不再列；敲一样都对不上的有提示；jl 打开安排记录（8.3.57 起，只看不改）；
 //   ② 完整流程（会登记、派钟，只在门店电脑跑）：自己的空间、项目、技师 → 敲手牌 → 敲项目 → 选房间（敲房号）→ #工号点钟 → 回车派钟 →
 //      F5 到房核对（先填错：不开始、顶上出异常条，点「已处理」；再填对：开始计时）→ F5 下钟 → F6 退房（确认）→ 回车清洁完成；
 //   ③ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，只读）；
@@ -232,7 +232,7 @@ test.describe('前端线 · 房态（新版）', () => {
 
     await typeEnter(page, 'zzqqx');
     await expect(page.getByText('没有找到「zzqqx」')).toBeVisible();
-    // 8.3.56（FL4，房4）：jl 打开安排记录（默认今天，第一项看别的营业日：回车 = 前一天），Esc 关掉
+    // 8.3.57（FL4，房4）：jl 打开安排记录（默认今天，第一项看别的营业日：回车 = 前一天），Esc 关掉
     await typeEnter(page, 'jl');
     const records = page.getByRole('group', { name: /^安排记录 · 今天/ });
     await expect(records).toBeVisible();

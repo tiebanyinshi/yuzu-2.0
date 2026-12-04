@@ -65,7 +65,7 @@ export async function addRoomItem(deps: Deps, spaceId: number, raw: unknown, ctx
     const guest = x.room.guests.find((g) => Number(g.visit.id) === input.visitId && g.registration !== null);
     if (!guest) throw conflict('GUEST_NOT_IN_ROOM', `这位客人没有登记在 ${x.label}（可能刚退房或换了房），请刷新`);
     // 候排（8.2.37 5.1，还没排技师）：先补排技师，再加项目——否则加出来的钟挂不到这次登记上。
-    // 休息的登记（8.3.56 FL5，房11）就地加项目：加出来的钟补到这张登记单上（只能从空补一次）
+    // 休息的登记（8.3.57 FL5，房11）就地加项目：加出来的钟补到这张登记单上（只能从空补一次）
     const reg = guest.registration!;
     if (reg.sessionId === null && reg.kind !== 'rest') throw conflict('AWAITING_TECH', `手牌 ${guest.visit.tagCode} 还在候排，请先补排技师再加项目`);
     const posted = await postChargesTx(
