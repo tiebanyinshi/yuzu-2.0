@@ -7,7 +7,9 @@
 //   5. 导出了却没有任何地方引用的函数、常量、类型（knip；不许有新的）；用到了没声明的依赖、声明了没用到的依赖（硬规则，一处都不许）；
 //   6. 重复代码的比例（jscpd；不许超过上限）；
 //   7. docs/CONVENTIONS.md 里能查的几条约定（三期）：不看 navigator.onLine、不手写 status < 500、新的定时取数用 useLivePoll（查 refetchInterval）、
-//      行内样式里不写 dvh（各记一个数，不许变多）；用例里不许留 .only（硬规则）。
+//      行内样式里不写 dvh（各记一个数，不许变多）；用例里不许留 .only（硬规则）；
+//   8. docs/UI_CRAFT.md 第 11 节的界面手艺（店主 2026-12-04）：transition-all、过渡宽高位置、写死超过 300ms 的时长、emoji 当图标、
+//      outline-none 没有焦点替代、h-screen / 100vh（各记一个数，不许变多）；animate-bounce、scale-0、禁止缩放（motion-hard，基线 0）。
 // 数字变少了不用管，想把基线收紧跑 npm run check:gov -- --update（只会调低；调高要加 --allow-increase 并在 PR 里说明原因）。
 // 小程序线的目录与文件（scripts/check-line-scope.mjs 认作小程序线自己的）不查。退出码：0 通过，1 有问题。
 
@@ -63,9 +65,13 @@ export function scanPageCode(fileName, code) {
   return { hex, fontSizes, inlineDvh };
 }
 
+// 界面手艺（docs/UI_CRAFT.md 第 11 节）：过渡宽高、位置这类会引起布局重算的属性
+const LAYOUT_PROPS = '(?:width|height|max-height|min-height|top|left|right|bottom|inset|margin|padding)';
+const TRANSITION_LAYOUT = new RegExp(`transition-\\[[^\\]]*\\b${LAYOUT_PROPS}\\b[^\\]]*\\]|transition(?:-property)?\\s*:[^;{}]*?(?<![\\w-])${LAYOUT_PROPS}(?![\\w-])`, 'g');
+
 /**
- * 约定（docs/CONVENTIONS.md「公共小工具」「屏幕高度」里能查的几条，三期）：存量记数、不许变多。
- * scope 是查哪些目录，allow 是这条约定自己的实现所在、不算。
+ * 约定（docs/CONVENTIONS.md「公共小工具」「屏幕高度」里能查的几条，三期；docs/UI_CRAFT.md 第 11 节的界面手艺）：存量记数、不许变多。
+ * scope 是查哪些目录，allow 是这条约定自己的实现所在、不算；files 是查哪些扩展名（不写就是 .ts / .tsx）。
  */
 export const CONVENTION_RULES = [
   {
@@ -143,7 +149,92 @@ export const CONVENTION_RULES = [
     allow: [],
     hint: '别的领域只引用 src/server/modules/<领域>/index.ts；要用的函数先在那个领域的 index.ts 导出，不直接引用它的内部文件',
   },
+  // 2026-12-04（docs/UI_CRAFT.md 第 11 节，店主要吸收 5 套 UI skill）：界面手艺里能查的几条，存量记数、只降不升；motion-hard 基线 0（硬规则）
+  {
+    key: 'transition-all',
+    pattern: /\btransition-all\b|transition(?:-property)?\s*:\s*all\b/g,
+    files: /\.(tsx?|css)$/,
+    scope: ['src/client/'],
+    allow: [],
+    hint: '不写 transition-all / transition: all，列出要过渡的属性（transition-colors、transition-[transform,opacity]）（docs/UI_CRAFT.md 第 6 节）',
+  },
+  {
+    key: 'transition-layout',
+    pattern: TRANSITION_LAYOUT,
+    files: /\.(tsx?|css)$/,
+    scope: ['src/client/'],
+    allow: [],
+    hint: '动效只动透明度、位移、缩放、颜色（UI_V8016 规矩 1）；进度条、滑块用 scaleX + origin-left，不过渡 width / height / top / left / margin / padding',
+  },
+  {
+    key: 'slow-motion',
+    count: slowMotion,
+    files: /\.(tsx?|css)$/,
+    scope: ['src/client/'],
+    allow: ['src/client/features/emenu/'],
+    hint: '时长用 --dur-* 四档（120 / 180 / 260 / 380），不写 duration-500 这类超过 300ms 的死值；抽屉、折叠块用 var(--dur-slow)（UI_V8016 第 2 节）',
+  },
+  {
+    key: 'emoji-icon',
+    // 字符串、模板、JSX 文字里的 emoji 与 ✔✘❤ 这类图形符号；©®™ 与箭头不算。员工通讯的表情面板是内容，不是图标
+    pattern: /(?![©®™←-⇿])\p{Extended_Pictographic}/gu,
+    scope: ['src/client/'],
+    allow: ['src/client/features/oa/ImPages.tsx'],
+    hint: '不拿 emoji、符号当图标：用 lucide-react 的图标（装饰的加 aria-hidden），或者只写字（docs/UI_CRAFT.md 第 9 节）',
+  },
+  {
+    key: 'outline-none',
+    count: bareOutlineNone,
+    scope: ['src/client/'],
+    allow: ['src/client/components/Overlay.tsx'],
+    hint: 'Tailwind 4 的 outline-none 会盖掉全局的 :focus-visible 焦点环：同一串里给 focus-visible: 的替代，或在外层用 focus-within: 画框（docs/UI_CRAFT.md 第 4 节）',
+  },
+  {
+    key: 'screen-vh',
+    pattern: /\b(?:min-h|max-h|h)-screen\b|(?<![\d.])100vh\b/g,
+    files: /\.(tsx?|css)$/,
+    scope: ['src/client/'],
+    allow: [],
+    hint: '整屏高度用 h-dvh / min-h-dvh（打包时自动补 vh），不写 h-screen、min-h-screen、100vh（docs/CONVENTIONS.md 第 4 节「屏幕高度」）',
+  },
+  {
+    key: 'motion-hard',
+    pattern: /\banimate-bounce\b|\bscale-0\b|scale\(\s*0\s*\)|user-scalable\s*=\s*no|maximum-scale\s*=\s*1(?![\d.])/g,
+    files: /\.(tsx?|css)$/,
+    scope: ['src/client/'],
+    allow: [],
+    hint: '不用 animate-bounce、不从 scale-0 出现（从 0.96–0.98 加透明度起）、不禁止缩放（docs/UI_CRAFT.md 第 6、7 节）',
+  },
 ];
+
+/** 写死的、超过 300ms 的过渡与动画（Tailwind 的 duration-N / duration-[Nms]，CSS 的 transition / animation 声明）；无限循环不算 */
+export function slowMotion(file, text) {
+  let n = 0;
+  for (const m of text.matchAll(/\bduration-(?:\[(\d+)ms\]|\[(\d*\.?\d+)s\]|(\d{3,4}))(?![\w-])/g)) {
+    const ms = m[1] ? Number(m[1]) : m[2] ? Number(m[2]) * 1000 : Number(m[3]);
+    if (ms > 300) n += 1;
+  }
+  for (const m of text.matchAll(/(?<![\w-])(?:transition|animation)(?:-duration)?\s*:\s*([^;{}]*)/g)) {
+    if (/\binfinite\b/.test(m[1])) continue;
+    for (const t of m[1].matchAll(/(?<![\w.-])(\d*\.?\d+)(ms|s)\b/g)) {
+      if ((t[2] === 's' ? Number(t[1]) * 1000 : Number(t[1])) > 300) {
+        n += 1;
+        break;
+      }
+    }
+  }
+  return n;
+}
+
+/** outline-none / outline-0 所在的那个字符串里没有焦点替代；文件里用了 focus-within:（外层画框）的整份不算 */
+export function bareOutlineNone(file, text) {
+  if (/focus-within:/.test(text)) return 0;
+  let n = 0;
+  for (const m of text.matchAll(/(["'`])((?:(?!\1)[^\n\\]|\\.)*?\boutline-(?:none|0)\b(?:(?!\1)[^\n\\]|\\.)*)\1/g)) {
+    if (!/focus-visible:|focus:(?:ring|outline|border|shadow|bg)/.test(m[2])) n += 1;
+  }
+  return n;
+}
 
 /** 一份服务端源码里引用别的领域内部文件的次数（src/server/modules/<领域>/<不是 index 的文件>，引用方不在这个领域里） */
 export function moduleInternalImports(file, code) {
@@ -186,6 +277,7 @@ export function conventionCounts(file, code) {
   const counts = {};
   const text = stripComments(code);
   for (const rule of CONVENTION_RULES) {
+    if (!(rule.files ?? /\.tsx?$/).test(file)) continue;
     if (!rule.scope.some((dir) => file.startsWith(dir)) || allowed(rule.allow, file)) continue;
     const n = rule.count ? rule.count(file, text) : (text.match(rule.pattern) ?? []).length;
     if (n) counts[rule.key] = n;
@@ -332,7 +424,10 @@ function scanSources() {
     for (const abs of sourceFiles(join(ROOT, root), [], /\.css$/)) {
       const file = relative(ROOT, abs).split('\\').join('/');
       if (isMpLine(file)) continue;
-      bump('small-text', cssSmallFonts(readFileSync(abs, 'utf8')));
+      const css = readFileSync(abs, 'utf8');
+      bump('small-text', cssSmallFonts(css));
+      // 写了 files 含 css 的约定（界面手艺几条）也查样式表
+      for (const [key, n] of Object.entries(conventionCounts(file, css))) bump(key, n);
     }
   }
   // 用例里的 .only

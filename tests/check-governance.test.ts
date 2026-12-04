@@ -212,3 +212,44 @@ describe('打包体积', () => {
     expect(bundleProblem(901, 900)).toContain('901 KB');
   });
 });
+
+describe('界面手艺（docs/UI_CRAFT.md 第 11 节，2026-12-04）', () => {
+  const { conventionCounts } = gov as { conventionCounts: (file: string, code: string) => Record<string, number> };
+
+  it('页面里的几条各自记数；注释里的不算', () => {
+    const page = [
+      'export const A = () => <div className="transition-all duration-500 h-screen">✔ 好</div>;',
+      'export const B = () => <div className="transition-[width] duration-[180ms]" />;',
+      'export const C = () => <input className="outline-none" />;',
+      'export const D = () => <input className="outline-none focus-visible:ring-2" />;',
+      '// transition-all ✔ outline-none 写在注释里不算',
+    ].join('\n');
+    expect(conventionCounts('src/client/features/x/Page.tsx', page)).toEqual({
+      'transition-all': 1,
+      'transition-layout': 1,
+      'slow-motion': 1,
+      'emoji-icon': 1,
+      'outline-none': 1,
+      'screen-vh': 1,
+    });
+  });
+
+  it('外层用 focus-within 画框的文件、表情面板、电子菜单的时长不算', () => {
+    expect(conventionCounts('src/client/features/x/Desk.tsx', '<label className="focus-within:ring-2"><input className="outline-none" /></label>')).toEqual({});
+    expect(conventionCounts('src/client/features/oa/ImPages.tsx', "const EMOJI = ['😀', '👍'];")).toEqual({});
+    expect(conventionCounts('src/client/features/emenu/emenu.css', '.a { animation: em-fade 0.45s ease-out both; }')).toEqual({});
+  });
+
+  it('样式表：transition: all、过渡宽高、超过 300ms 的非循环动画、100vh；转圈这类 infinite 不算', () => {
+    const css = '.a { transition: all 0.2s; } .b { transition: width 180ms ease; } .c { animation: draw 0.5s ease-out; } .d { animation: spin 1s linear infinite; } .e { height: 100vh; }';
+    expect(conventionCounts('src/client/features/x/x.css', css)).toEqual({ 'transition-all': 1, 'transition-layout': 1, 'slow-motion': 1, 'screen-vh': 1 });
+  });
+
+  it('硬规则：animate-bounce、scale-0、禁止缩放（基线 0）', () => {
+    expect(conventionCounts('src/client/features/x/Page.tsx', '<i className="animate-bounce scale-0" />')).toEqual({ 'motion-hard': 2 });
+  });
+
+  it('服务端、样式表的老规则不受影响', () => {
+    expect(conventionCounts('src/server/modules/x.ts', 'const a = "transition-all ✔";')).toEqual({});
+  });
+});

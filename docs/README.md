@@ -149,6 +149,7 @@
 - [`ROOMMAP.md`](ROOMMAP.md)：房态图（RQ-004 第三段，v0.7.16）与第一级实时位置（v0.7.17）
 - [`ROOMS.md`](ROOMS.md)：S7 客房（v0.7.4）
 - [`ROOM_CENTER_V8115.md`](ROOM_CENTER_V8115.md)：8.1.15 / 8.1.16 · 房态中心（《浴族系统需求汇总》房态中心 1–4）
+- [`ROOM_FL_V8357.md`](ROOM_FL_V8357.md)：8.3.57 一线几条按需求方（店主 2026-12-04 FL2–FL6）
 - [`SPACES.md`](SPACES.md)：空间台账（RQ-004 第一段，v0.7.14）
 - [`STAFF_MP.md`](STAFF_MP.md)：员工小程序 · 汤崎 WCP（店主 2026-11-27 立项）
 - [`STOCK_CYCLES.md`](STOCK_CYCLES.md)：台面日耗品、称重与盘点 / 对账提醒（v0.7.13，Batch 4 收尾）
@@ -385,5 +386,6 @@
 - [`releases/v8.3.51.md`](releases/v8.3.51.md)：v8.3.51 · 照店主对收银台待定事项的拍板：敏感操作日报只发给总经办及以上（CQ8）
 - [`releases/v8.3.52.md`](releases/v8.3.52.md)：v8.3.52 · 附件存到库外 S2（QM14）：培训内容写库外、回填、搬回库里，开关照旧默认关
 - [`releases/v8.3.53.md`](releases/v8.3.53.md)：v8.3.53 · 敏感操作日报加上技术支持部，员工小程序可按营业日查
+- [`releases/v8.3.56.md`](releases/v8.3.56.md)：v8.3.56 · 收银需求清单 12-04 整份、前台各页适配不同屏幕、收进 5 套 UI skill
 
 <!-- docs-index:end -->

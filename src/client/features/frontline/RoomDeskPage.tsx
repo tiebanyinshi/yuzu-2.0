@@ -5,7 +5,8 @@
  * 底部一个输入框走到底，需要追问时在右下就地问一句；除柚子的当场授权以外不弹窗。
  *
  * 需求方 2026-11-30 定：详情在右栏常驻；输入框把手牌、房号、技师、项目都查一遍，对上不止一个就地问；
- * 派钟、上钟、下钟、加钟、退钟、换技师从钟房搬到这一页；一次登记几个项目、等候名单、批量安排、安排记录暂未开放（清单在 docs/FRONTLINE_ROOMS_API.md）。
+ * 派钟、上钟、下钟、加钟、退钟、换技师从钟房搬到这一页；8.3.57 起排队的钟（F3 选「等现在的项目做完再做」）、安排记录（jl，能改做完的安排）也在这一页；
+ * 等候名单、批量安排暂未开放（清单在 docs/FRONTLINE_ROOMS_API.md）。
  * 没有空闲技师时：有空房就先开房候排（柚子 8.2.37），有技师了按 F9 补排；没有空房要排队（等候名单）暂未开放。
  * 选了排第一以外的技师，就地问是客人点名（点钟）还是轮钟改派（写原因），照柚子。
  * 技师到房核对手牌（柚子 8.2.37，店主定的固定环节）：F5 对要核对的钟先问客人的手牌号（技师自己填），对上了才开始计时。
@@ -615,7 +616,7 @@ export function RoomDeskPage() {
   /** 这间房的状态用不上这个键时，说一句能用哪几个 */
   const stateHint = (r: Room) =>
     r.status === 'free' || r.status === 'booked'
-      ? '刷手牌安排项目，F8 指定这间，F10 标待清，F11 维修'
+      ? `刷手牌安排项目，F8 ${r.kind === 'hall' ? '安排休息' : '指定这间'}，F10 标待清，F11 维修`
       : r.status === 'dirty'
         ? '回车清洁完成，F11 报修'
         : r.status === 'maintenance'
@@ -637,7 +638,7 @@ export function RoomDeskPage() {
   };
   /** 两个字母的命令 */
   const runCommand = async (cmd: RoomCommand) => {
-    if (cmd === 'jl') return no('安排记录暂未开放', '每间房的历史选中那间输 ls；技师的钟在钟房记录里');
+    if (cmd === 'jl') return ops.records();
     if (cmd === 'pm') {
       f.setView(f.view === 'map' ? 'cards' : 'map');
       return f.view === 'map' ? no('回到房间卡片') : no('平面图', '点图上的房间，右边看这间房；回车做选中这间的主操作；再输 pm 回到房间卡片');
@@ -902,7 +903,9 @@ export function RoomDeskPage() {
           why: '房里的项目都下钟了才能退房',
         },
         { key: 'F7', name: '换房', on: sel.status === 'in_use' && isServiceRoom(sel), why: '有客人的技师房才能换房' },
-        { key: 'F8', name: '同房加人', on: isServiceRoom(sel) && sel.kind !== 'hall' && (sel.status === 'in_use' || sel.status === 'free' || sel.status === 'booked'), why: '有位置的技师房才能加人' },
+        sel.kind === 'hall'
+          ? { key: 'F8', name: '安排休息', on: isServiceRoom(sel) && (sel.status === 'free' || sel.status === 'booked'), why: '空着的大厅床位才能安排休息' }
+          : { key: 'F8', name: '同房加人', on: isServiceRoom(sel) && (sel.status === 'in_use' || sel.status === 'free' || sel.status === 'booked'), why: '有位置的技师房才能加人' },
         { key: 'F9', name: '排候排的技师', on: awaitingOf(sel).length > 0, why: '这间没有候排的客人' },
         { key: 'F10', name: '标待清', on: (sel.status === 'free' || sel.status === 'booked') && can('room.housekeep'), why: '空闲、已预订的才能标；要「客房打扫、维修」权限' },
         {

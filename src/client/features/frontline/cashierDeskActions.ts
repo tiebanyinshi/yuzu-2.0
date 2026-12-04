@@ -163,9 +163,9 @@ export function cashierDeskCommands({
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
 
   /**
-   * 锁牌外出（接口同柚子收银台的锁牌外出）：锁多久（默认不限时）→ 预付当前消费（回车 = 此刻应收）→ 怎么收；已经锁着的，再按一次就是解锁。
-   * 8.3.28 I05：默认「不限时外出 + 预付当前消费」，只能人工解锁或结账时解锁，满 4、20、24 小时提醒值班经理；限时的最多 4 小时、到点自动解锁。
-   * 此刻应收为 ¥0 的可以只锁牌不收钱
+   * 锁牌外出（接口同柚子收银台的锁牌外出）：锁多久（默认不限时）→ 收不收押金（回车 = 只锁牌）→ 收的问金额、怎么收；已经锁着的，再按一次就是解锁。
+   * 8.3.28 I05：默认不限时，只能人工解锁或结账时解锁（8.3.45 起不做逾期提醒）；限时的最多 4 小时、到点自动解锁。
+   * 店主 2026-12-04 FL2（收18）：押金可收可不收、和锁牌不绑在一起，有应收也能只锁牌不收钱
    */
   const cmdAway = async (x: VisitDetail) => {
     if (x.awayLock) {
@@ -194,7 +194,7 @@ export function cashierDeskCommands({
       title: '锁牌外出',
       prompt: `手牌 ${x.tag.code} 锁多久？不限时的只能人工解锁或结账时解锁；限时的最多 ${AWAY_LOCK_MAX_HOURS} 小时，到点自动解锁`,
       options: [
-        { label: '不限时外出 + 预付当前消费', sub: '门票照常从入场计费，回来或结账时解锁', value: 'unlimited' },
+        { label: '不限时外出', sub: '押金可收可不收；门票照常从入场计费，回来或结账时解锁', value: 'unlimited' },
         ...[...AWAY_LOCK_MINUTE_OPTIONS].reverse().map((m) => ({ label: label(m), value: String(m) })),
       ],
     });
@@ -213,7 +213,7 @@ export function cashierDeskCommands({
     });
     if (!pay) return;
     const deposit = pay === 'none' ? null : { amount: pay.amount, method: pay.method, ref: '', kind: 'current_bill_prepay', ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}) };
-    const paid = pay === 'none' ? '当前消费 ¥0，没收钱' : `预付 ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`;
+    const paid = pay === 'none' ? '没收押金' : `预付 ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`;
     const done = await awayOp.submit((key) => ({
       url: `/api/frontdesk/visits/${x.id}/away-lock`,
       body: { clientKey: key, minutes, deposit },

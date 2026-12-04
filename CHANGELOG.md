@@ -1,11 +1,22 @@
 # 变更记录
 
-## v8.3.57 · 附件存到库外 S3（QM14）：备份对象清单、增量拷贝、恢复核对与异地副本增量上传
+## v8.3.58 · 附件存到库外 S3（QM14）：备份对象清单、增量拷贝、恢复核对与异地副本增量上传
 
 - **备份对象清单与增量拷贝（`docs/BLOB_OFFLOAD.md` 第 4.7、6 节）**：`createBackup` 在试恢复临时库（补跑迁移前）生成 `blob-manifest-v1` 对象清单（改掉原设计的活库 `pg_dump --snapshot` 长事务，避免撞上 2 分钟空闲事务超时），并在导出到对象拷完期间持有会话级共享咨询锁 `blob_gc`。库外对象按内容寻址增量拷入 `<BACKUP_PATH>/blobs/<key>`（已在且长度与 SHA-256 相符跳过，新拷经临时文件、fsync、改名、读回核对）；备份旁写 `<备份文件名>.blobs.json`，`.json` 说明追加清单摘要与计数，活库按保留期登记 `blob_manifests` 并回写 `blob_objects.backed_up_at`。对象缺失、损坏或专用卷未挂时保留备份文件但标 `verified: false` 并列出缺失项。无库外对象时清单为空、不建 `blobs/`、不要求配置专用卷，现网默认行为不变。
-- **并发目录锁、清理策略与指纹算法兼容**：备份目录通过原子目录锁 `<BACKUP_PATH>/.yuzu-backup-blobs.lock` 串行化 `createBackup` 发布/复用阶段与 `pruneBackups` 清理；`pruneBackups` 删旧备份时一并删除 `.blobs.json`，在锁内重新扫描现存 `.dump` 后仅清理所有保留清单均不再引用的孤立对象（活跃 `.partial` 或保留清单损坏时中止不误删）。数据指纹默认升级为 `rows-md5-sorted-v2`（排除 `blob_manifests` 与 `blob_objects` 运维状态/时间列），同时保留 `rows-md5-sorted-v1` 分支继续核对旧备份。
+- **并发目录锁、清理策略与指纹算法兼容**：备份目录通过无 TOCTOU 的原子非空目录发布锁 `<BACKUP_PATH>/.yuzu-backup-blobs.lock` 串行化 `createBackup` 发布/复用阶段与 `pruneBackups` 清理；`pruneBackups` 删旧备份时一并删除 `.blobs.json`，在锁内重新扫描现存 `.dump` 后仅清理所有保留清单均不再引用的孤立对象（活跃 `.partial` 或保留清单损坏时中止不误删）。数据指纹默认升级为 `rows-md5-sorted-v2`（排除 `blob_manifests` 与 `blob_objects` 运维状态/时间列），同时保留 `rows-md5-sorted-v1` 分支继续核对旧备份。
 - **核验、恢复（强制 B9 专用卷防护）与异地副本**：`compose.yaml` 的 `app` 与 `backup` 服务透传 `YUZU_BLOB_DIR`（默认空不挂卷）。新增 `cli.js verify-blobs [--allow-online] [--check-dest]` 与 `restore-blobs [--check-db]`；`verify-backup.sh` 同步核对清单、备份目录 `blobs/` 及临时库重算摘要；`restore.sh` 与 `rollback.sh` 恢复前先核对清单与目标专用卷 B9 防护（标记、独立挂载 `same_device`、剩余空间 `low_space`，缺对象或未挂卷拒绝动库，正式环境当面确认不可绕过），恢复数据库后经 `openLocalBlobStore` + `FsBlobStore.put` 把缺失对象原子拷进 `YUZU_BLOB_DIR` 并核对指纹与清单 `digest` 后才启动应用；无 `.blobs.json` 的旧备份照旧兼容。`offsite-copy.sh`（方案 a）支持按 `key` 增量加密上传 `blobs/<key>.age` 与 `.blobs.json.age`（先核对清单与本地对象 SHA-256，无库外对象时不传任何对象）。
 - 不加迁移。`docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md` 同步更新。
+
+## v8.3.57 · 一线几条按需求方（店主 2026-12-04 FL2–FL6）：排队的钟、改已做完的安排、休息大厅床位上的客人、锁牌外出押金可收可不收、换退不用写原因
+
+店主 2026-12-04 对 #122 里和早先规则相反的几条回「按需求方」，这一版一次做完（`docs/ROOM_FL_V8357.md`，`docs/PENDING_DECISIONS.md` FL2–FL6）。
+
+- **排队的钟（房2，FL3）**：房态「加项目」多一项「等现在的项目做完再做」：排进去那一刻挂到手牌（照价目），不占技师；前一个下钟（或退钟）时才派——「同一位技师接着做」的派给前一个钟最后做的那位（记点钟、已派、叫号），「到时候按轮钟派」的交给钟房的待派钟。派之前客人菜单「排队的钟」里能「现在就派」或退掉（原因选填，只能退自己排的）；到点了派不成（技师停牌、请假……）的记下原因，每分钟再试。还排着的不让退房、离开床位（`QUEUE_PENDING`）；钟房的待派钟里不显示还排着的（`LINE_QUEUED`）。
+- **安排记录与改已做完的安排（房4、房5，FL4）**：房态输 `jl` 看安排记录（默认今天，能看别的营业日）；对做完的钟单改技师、改项目、改钟数、改为不收费，退掉的恢复收费。都写原因、留修改记录、记房间历史与审计；结了账、锁了单的不能改。已生效的明细只追加：原明细作废、照价目另挂一笔、另建一张照原来时间的已下钟钟单。要「派钟」并且有「作废他人或超时明细」或「超时退技师」（不另设授权码）。
+- **休息大厅床位上休息的客人（房11，FL5）**：空床位按 F8 安排休息，床位算在用、卡片上是这位客人；就地按 F3 加项目（钟下了客人还在床位上），离开床位按 F6，去别处登记、结账离店也一起收尾，之后床位转待清。
+- **锁牌外出押金可收可不收（收18，FL2）**：有应收也能只锁牌不收钱，不再回 `PREPAY_REQUIRED`；收押金不等于结清，离场照旧走结账。
+- **换退的原因、换完重新计时、退钟时限（房12，FL6）**：时限内换技师、换项目、取消派钟原因选填（不写记「未写原因」）；转钟、换技师、换工种以后回到「已派」，新技师上钟重新计时；退钟的免授权时限从上钟算（默认 15 分钟），转来的照最早那一次上钟算；只能退自己挂的照旧（别人挂的、排的要当班管理层）。
+- 迁移 `830`（登记单加「休息」、房间事件加两种，先 `NOT VALID`；新表 `queued_clocks`、`session_amendments`）、`831`（不开事务核对三条约束）；回滚脚本在 `docs/rollback/`。不加操作编号类型。做的时候定的默认记在 `docs/PENDING_DECISIONS.md` FX1–FX8（待确认）。
 
 ## v8.3.55 · 大屏换到原地址、旧版删了（QM15）
 

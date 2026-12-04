@@ -162,6 +162,7 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
            (SELECT l.unit_price FROM bill_lines l WHERE l.session_id = s.id AND l.status = 'active' ORDER BY l.id LIMIT 1) AS unit_price
     FROM technician_sessions s JOIN visits v ON v.id = s.visit_id JOIN technicians t ON t.id = s.technician_id JOIN service_items i ON i.id = s.item_id
     WHERE v.status = 'open' AND v.store_id = ${store} AND s.status IN ('waiting', 'serving', 'done')
+      AND NOT EXISTS (SELECT 1 FROM session_amendments a WHERE a.session_id = s.id AND a.new_session_id IS NOT NULL)
       AND ((s.status IN ('waiting', 'serving') AND s.space_id IS NOT NULL ${only('s.space_id')})
            OR EXISTS (SELECT 1 FROM room_registrations r WHERE r.visit_id = s.visit_id AND r.status = 'open' AND s.id >= r.session_id ${only('r.space_id')}))
     ORDER BY s.id`;
@@ -180,14 +181,16 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
   );
   const used = new Map(
     (
-      await db<{ id: number; sessionEnd: string | null; usageEnd: string | null; regEnd: string | null }[]>`
+      await db<{ id: number; sessionEnd: string | null; usageEnd: string | null; regEnd: string | null; restEnd: string | null }[]>`
         SELECT sp.id,
                (SELECT max(s.ended_at) FROM technician_sessions s WHERE s.space_id = sp.id AND s.status IN ('done', 'rejected') AND NOT s.room_neutral) AS session_end,
                (SELECT max(u.closed_at) FROM space_usages u WHERE u.space_id = sp.id AND u.status = 'closed') AS usage_end,
                (SELECT max(r.closed_at) FROM room_registrations r WHERE r.space_id = sp.id AND r.status = 'closed'
-                  AND r.close_kind NOT IN ('visit_cancel', 'revoked', 'backfill')) AS reg_end
+                  AND r.close_kind NOT IN ('visit_cancel', 'revoked', 'backfill')) AS reg_end,
+               (SELECT max(r.closed_at) FROM room_registrations r WHERE r.space_id = sp.id AND r.status = 'closed' AND r.kind = 'rest'
+                  AND r.close_kind IN ('checkout', 'settled')) AS rest_end
         FROM spaces sp WHERE sp.store_id = ${store} ${only('sp.id')}`
-    ).map((r) => [Number(r.id), later(later(r.sessionEnd, r.usageEnd), r.regEnd)]),
+    ).map((r) => [Number(r.id), { any: later(later(r.sessionEnd, r.usageEnd), r.regEnd), rest: r.restEnd }]),
   );
   const bookings = await db<BookingFact[]>`
     SELECT b.id, b.booking_no, b.space_id, b.guests, b.guest_name, m.name AS member_name, b.starts_at, b.ends_at
@@ -207,7 +210,8 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
       const visit = visits.get(Number(r.visitId));
       // 候排的（8.2.37，还没排技师）：这次登记里还没有钟单，床位照样占着
       const mineSessions = r.sessionId === null ? [] : sessions.filter((s) => Number(s.visitId) === Number(r.visitId) && Number(s.id) >= Number(r.sessionId));
-      if (lobby && r.sessionId !== null && !mineSessions.some((s) => s.status !== 'done')) return [];
+      // 休息的登记（8.3.57 FL5，房11）：客人在床位上休息，钟都下了也还占着床位，离开床位（退房）或结账离店才空出来
+      if (lobby && r.kind !== 'rest' && r.sessionId !== null && !mineSessions.some((s) => s.status !== 'done')) return [];
       return visit ? [{ registration: r, visit, sessions: mineSessions }] : [];
     });
     // 钟房直接派进这间房、没有登记单的：一位客人一组，只算还没结束的钟
@@ -222,7 +226,8 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
       state,
       guests,
       usageOpen: usages.has(id),
-      lastUsedAt: lobby ? (state?.dirtyAt ?? null) : later(used.get(id) ?? null, state?.dirtyAt ?? null),
+      // 休息大厅的床位只有手动标的才待清（FT-12）；休息的客人离开床位或结账离店以后也转待清（8.3.57 FL5）
+      lastUsedAt: lobby ? later(used.get(id)?.rest ?? null, state?.dirtyAt ?? null) : later(used.get(id)?.any ?? null, state?.dirtyAt ?? null),
       booking: bookings.find((b) => Number(b.spaceId) === id) ?? null,
     });
   }

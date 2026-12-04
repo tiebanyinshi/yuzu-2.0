@@ -2,7 +2,7 @@
 //   · F8 预付当前消费：客人外出、A 离场帮 B 先付——防逃单，按这张手牌此刻的应收收一笔预付（记成手牌押金，种类「预付当前消费」，
 //     结账时照押金抵扣）。建议金额由服务端按结账核对的口径算（GET /api/frontdesk/visits/:id/prepay-quote），默认全额，可以改；
 //     不再有 ¥100 的押金底线；可以写谁付的（例如「由 A8075 代付」）；收完能打 80mm 的确认单让客人签字；
-//   · 锁牌外出也用这一套问金额：默认「不限时外出 + 预付当前消费」；此刻应收为 ¥0 的可以只锁牌不收钱（服务端再核对一次）。
+//   · 锁牌外出也用这一套问金额：默认不限时；押金可收可不收（店主 2026-12-04 FL2，收18：有应收也能只锁牌不收钱，结账时照常收）。
 
 import type { VisitDetail } from '@shared/frontdesk';
 import { splitDeduction, type DeductionRule } from '@shared/deduction';
@@ -51,7 +51,7 @@ export function openPrepayReceipt(visitId: number, depositId: number): boolean {
 
 /**
  * 问一笔预付当前消费：先取建议金额 → 金额（回车 = 此刻应收）→ 谁付的（选填）→ 怎么收。
- * 回 null = 取消或没问成（已经说了为什么）；回 'none' = 此刻应收为 ¥0、选了只锁牌不收钱（allowNone 时才有）
+ * 回 null = 取消或没问成（已经说了为什么）；回 'none' = 选了只锁牌不收钱（allowNone 时才有；FL2 起有应收也能选）
  */
 export async function askPrepay(o: {
   x: VisitDetail;
@@ -65,7 +65,7 @@ export async function askPrepay(o: {
   deductionRule: DeductionRule;
   /** 门店设的一笔上限（后台「收银台」；不超过 ¥100,000） */
   maxCents: number | undefined;
-  /** 锁牌外出：应收为 ¥0 时可以只锁牌不收钱 */
+  /** 锁牌外出：可以只锁牌不收钱（店主 2026-12-04 FL2：押金可收可不收） */
   allowNone?: boolean;
   /** 问谁付的（F8 问；锁牌外出不问，少按一次回车） */
   askPayer?: boolean;
@@ -91,13 +91,14 @@ export async function askPrepay(o: {
         held > 0 ? ` − 已预付 / 押金 ${formatYuan(held)}` : ''
       } = 此刻应收 ${formatYuan(due)}`
     : `手牌 ${x.tag.code}：${prepayBreakdown(q)}`;
-  if (due === 0 && o.allowNone) {
+  // 锁牌外出押金可收可不收、和锁牌不绑在一起（店主 2026-12-04 FL2，收18）：有应收也能只锁牌；收押金不等于结清，离场照旧走结账
+  if (o.allowNone) {
     const r = await askFor({
       title,
-      prompt: `${breakdown}，不用先收钱`,
+      prompt: due > 0 ? `${breakdown}。押金可收可不收，结账时照常收` : `${breakdown}，不用先收钱`,
       options: [
-        { label: '只锁牌，不收钱', sub: '客人回来照常消费；之后新增的照常计费', value: 'none' },
-        { label: '另收一笔预付', sub: '例如客人要先押一笔', value: 'collect' },
+        { label: '只锁牌，不收钱', sub: '客人回来照常消费；没结的、之后新增的都在结账时收', value: 'none' },
+        { label: due > 0 ? '先收一笔预付' : '另收一笔预付', sub: '结账时照押金抵扣', value: 'collect' },
       ],
     });
     if (r === 'none') return 'none';

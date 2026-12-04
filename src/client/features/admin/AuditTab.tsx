@@ -191,6 +191,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   room_center_merge: { label: '房态中心 · 并房 / 拆并', tone: 'yuzu' },
   room_center_revoke: { label: '房态中心 · 撤房', tone: 'clay' },
   room_center_backfill: { label: '房态中心 · 补单', tone: 'yuzu' },
+  session_amend: { label: '房态中心 · 改已做完的安排', tone: 'clay' },
   room_center_overnight_photo: { label: '房态中心 · 留宿确认单', tone: 'lake' },
   room_center_add_item: { label: '房态中心 · 加项目', tone: 'lake' },
   room_center_goods: { label: '房态中心 · 零售与杂项', tone: 'yuzu' },
