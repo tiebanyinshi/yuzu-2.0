@@ -32,7 +32,7 @@
 - 模块设计、某一版的交接说明 → [`docs/README.md`](docs/README.md)（文档索引）
 - 部署、发版、回滚 → [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md`
 - 合并以后：PR 记录（每版一份）、飞书「主线合并记录」（每个 PR 一条）→ [`docs/releases/README.md`](docs/releases/README.md)
-- 三台目标设备、界面与动效 → [`docs/DEVICES.md`](docs/DEVICES.md)、[`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/UI_V8016.md`](docs/UI_V8016.md)
+- 三台目标设备、界面与动效 → [`docs/DEVICES.md`](docs/DEVICES.md)、[`docs/DESIGN.md`](docs/DESIGN.md)、[`docs/UI_V8016.md`](docs/UI_V8016.md)；界面手艺（2026-12-04 吸收 5 套 UI skill，前台三栏的屏幕适配）→ [`docs/UI_CRAFT.md`](docs/UI_CRAFT.md)，Claude 用 `yuzu-ui` skill
 - 工程治理：基线、巡检、三期方案 → [`docs/GOVERNANCE.md`](docs/GOVERNANCE.md)
 
 交接说明（`docs/HANDOFF_*.md`）是发版当时的快照，写完不再改；与专题文档不一致时以专题文档为准。同一类问题在审查里第二次出现，就写成检查（`check:code` / `check:gov`），不再只写进文档；治理基线只降不升（`docs/GOVERNANCE.md` 第 5、8 节）。

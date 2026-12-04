@@ -5,7 +5,7 @@
 
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -478,6 +478,41 @@ describe('S3 备份清单、增量拷贝、失败标记与不可变约束', () =
     await expect(stat(blobBackupObjectPath(raceDir, keyB))).rejects.toThrow();
     const verifyNew = await verifyBackupBlobs(join(raceDir, newManual));
     expect(verifyNew.ok, verifyNew.lines.join('\n')).toBe(true);
+
+    // 过期锁并发回收竞态回归：预先构造过期锁 owner-stale，模拟 4 个并发抢锁者与延迟旧回收操作，严禁出现两个并发持锁者
+    const staleLockDir = join(raceDir, '.yuzu-backup-blobs.lock');
+    const staleOwner = join(staleLockDir, 'owner-00000000-0000-0000-0000-000000000000');
+    await mkdir(staleLockDir, { recursive: true });
+    await writeFile(staleOwner, '00000000-0000-0000-0000-000000000000\n0\n');
+    const expiredTs = new Date(Date.now() - 3600_000);
+    await utimes(staleOwner, expiredTs, expiredTs);
+
+    let active = 0;
+    let maxConcurrent = 0;
+    let ran = 0;
+    await Promise.all(
+      [0, 1, 2, 3].map((idx) =>
+        withBackupDirLock(
+          raceDir,
+          async () => {
+            active++;
+            maxConcurrent = Math.max(maxConcurrent, active);
+            if (idx === 0) {
+              // 模拟另一进程按旧 stat 延迟执行回收：旧文件名 unlink 得 ENOENT，rmdir 非空锁目录得 ENOTEMPTY，不能破坏当前新锁
+              await expect(unlink(staleOwner)).rejects.toMatchObject({ code: 'ENOENT' });
+              await expect(rmdir(staleLockDir)).rejects.toMatchObject({ code: 'ENOTEMPTY' });
+            }
+            await new Promise((r) => setTimeout(r, 40));
+            ran++;
+            active--;
+          },
+          { staleMs: 500, pollMs: 10 },
+        ),
+      ),
+    );
+    expect(ran).toBe(4);
+    expect(maxConcurrent).toBe(1);
+    await expect(stat(staleLockDir)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 120_000);
 
   it('旧备份（没有 .blobs.json）照旧能核验与恢复；但 .json 声明了清单却缺 .blobs.json 时拒绝', async () => {

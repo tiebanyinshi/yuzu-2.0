@@ -17,6 +17,8 @@ import { computeBlobManifestDigest, parseBlobManifest, queryBlobManifestObjects,
 export const BLOBS_DIR = 'blobs';
 const BLOBS_TMP_DIR = '.tmp';
 const BACKUP_DIR_LOCK = '.yuzu-backup-blobs.lock';
+const OWNER_FILE_PREFIX = 'owner-';
+const OWNER_FILE_RE = /^owner-[0-9a-f-]+$/;
 const DEFAULT_PRUNE_MIN_AGE_MS = 3600_000;
 const STALE_TMP_AGE_MS = 86400_000;
 const LOCK_HEARTBEAT_MS = 15_000;
@@ -150,62 +152,90 @@ async function writeStreamAtomicVerified(stream: AsyncIterable<Buffer | Uint8Arr
 /**
  * 备份目录独占锁（.yuzu-backup-blobs.lock）：串行化「备份对象复用/落盘发布」与「过期备份及 blobs/ 清理」，
  * 防止手动备份与定时清理并发时，清理按旧清单误删新备份刚复用的对象。
- * 使用跨进程/跨容器原子 mkdir + 租约心跳 + 过期锁原子改名回收，退出时按 owner 令牌安全释放。
+ * 无 TOCTOU 竞态的 POSIX 原子非空目录发布协议：
+ *   · 每个申请者先在私有暂存目录 .yuzu-backup-blobs.lock.stage.<uuid> 内写入唯一文件 owner-<uuid>，再原子 rename 到锁目录；
+ *   · POSIX rename(非空目录, 目标) 仅当目标不存在或为空目录时成功，目标非空（已被别人持有）必原子返回 ENOTEMPTY/EEXIST；
+ *   · 过期锁回收绝不对锁目录执行 rename 或 rm -rf，而是仅按读取到的精确旧文件名 unlink(owner-<旧uuid>)；
+ *     即使两进程同时 stat 过期锁，A 回收并原子发布新锁后，B 延迟执行的 unlink(旧文件名) 只返回 ENOENT，无法破坏 A 的新锁；
+ *   · 退出时仅 unlink 自己的 owner-<uuid> 并 rmdir 空锁目录（若已被他人 rename 接管则 rmdir 返回 ENOTEMPTY 安全忽略）。
  */
 export async function withBackupDirLock<T>(backupDir: string, fn: () => Promise<T>, opts: { timeoutMs?: number; staleMs?: number; pollMs?: number } = {}): Promise<T> {
   const lockDir = join(backupDir, BACKUP_DIR_LOCK);
-  const ownerFile = join(lockDir, 'owner');
   const token = randomUUID();
+  const ownerName = `${OWNER_FILE_PREFIX}${token}`;
+  const stageDir = join(backupDir, `${BACKUP_DIR_LOCK}.stage.${token}`);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
   const staleMs = opts.staleMs ?? DEFAULT_LOCK_STALE_MS;
   const basePollMs = opts.pollMs ?? DEFAULT_LOCK_POLL_MS;
   const deadline = Date.now() + timeoutMs;
 
-  let acquired = false;
-  let attempt = 0;
-  while (!acquired) {
-    try {
-      await mkdir(lockDir);
+  await mkdir(stageDir);
+  try {
+    await writeFile(join(stageDir, ownerName), `${token}\n${Date.now()}\n`);
+    let acquired = false;
+    let attempt = 0;
+    while (!acquired) {
       try {
-        await writeFile(ownerFile, `${token}\n${Date.now()}\n`);
-      } catch (writeErr) {
-        await rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
-        throw writeErr;
+        await rename(stageDir, lockDir);
+        acquired = true;
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (code !== 'ENOTEMPTY' && code !== 'EEXIST') throw error;
+
+        // 检视锁目录内的 owner 文件：仅对超期的精确旧文件名执行 unlink，绝不改名或整目录删除锁目录
+        let retryNow = false;
+        let entries: string[] | null = null;
+        try {
+          entries = await readdir(lockDir);
+        } catch (readErr) {
+          if ((readErr as { code?: string }).code === 'ENOENT') retryNow = true;
+        }
+        if (entries) {
+          if (entries.length === 0) {
+            retryNow = true;
+          } else {
+            for (const entry of entries) {
+              if (!OWNER_FILE_RE.test(entry)) continue;
+              const entryPath = join(lockDir, entry);
+              const st = await stat(entryPath).catch(() => null);
+              if (st && Date.now() - st.mtimeMs > staleMs) {
+                const unlinked = await unlink(entryPath).then(
+                  () => true,
+                  () => false,
+                );
+                if (unlinked) retryNow = true;
+              }
+            }
+          }
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(`等待备份目录锁超时（${BACKUP_DIR_LOCK}）：另一项备份或清理任务仍在进行`);
+        }
+        if (retryNow) continue;
+        attempt++;
+        const waitMs = Math.min(250, basePollMs * Math.min(attempt, 5));
+        await new Promise((r) => setTimeout(r, waitMs));
       }
-      acquired = true;
-    } catch (error) {
-      if ((error as { code?: string }).code !== 'EEXIST') throw error;
-      const st = await stat(lockDir).catch(() => null);
-      if (st && Date.now() - st.mtimeMs > staleMs) {
-        const staleTarget = `${lockDir}.stale.${randomUUID()}`;
-        await rename(lockDir, staleTarget)
-          .then(() => rm(staleTarget, { recursive: true, force: true }))
-          .catch(() => undefined);
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(`等待备份目录锁超时（${BACKUP_DIR_LOCK}）：另一项备份或清理任务仍在进行`);
-      }
-      attempt++;
-      const waitMs = Math.min(250, basePollMs * Math.min(attempt, 5));
-      await new Promise((r) => setTimeout(r, waitMs));
     }
+  } catch (error) {
+    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
 
+  const liveOwnerPath = join(lockDir, ownerName);
+  const heartbeatMs = Math.min(LOCK_HEARTBEAT_MS, Math.max(50, Math.floor(staleMs / 3)));
   const heartbeat = setInterval(() => {
     const t = new Date();
-    void utimes(lockDir, t, t).catch(() => undefined);
-  }, LOCK_HEARTBEAT_MS);
+    void utimes(liveOwnerPath, t, t).catch(() => undefined);
+  }, heartbeatMs);
   heartbeat.unref?.();
 
   try {
     return await fn();
   } finally {
     clearInterval(heartbeat);
-    const current = await readFile(ownerFile, 'utf8').catch(() => '');
-    if (current.startsWith(`${token}\n`)) {
-      await rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    await unlink(liveOwnerPath).catch(() => undefined);
+    await rmdir(lockDir).catch(() => undefined);
   }
 }
 

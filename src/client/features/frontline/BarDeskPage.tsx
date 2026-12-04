@@ -43,7 +43,6 @@ import { PendingPanel } from '../frontdesk/pending';
 import { useKitchenBoard, useServerNow } from '../dining/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import { LEGACY_PATHS } from './frontlinePaths';
 import { cardProblemForOrder, orderCardLookup } from './orderDeskCard';
 import { createDigitHold } from './roomDeskModel';
@@ -1056,11 +1055,8 @@ function BarDesk() {
             {todayLine(board.today)}
           </span>
         )}
-        <span className="hidden md:contents">
-          <FrontlineLinks current="bar" />
-        </span>
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         <section className="flex min-h-[360px] min-w-0 flex-1 basis-[560px] flex-col rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="bar-main">
           <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-4 py-2.5">
             <h2 className="text-[16px] font-bold" data-testid="bar-title">
@@ -1177,7 +1173,7 @@ function BarDesk() {
             </div>
           )}
         </section>
-        <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[360px] lg:shrink-0 lg:overflow-y-auto" data-testid="bar-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 lg:w-[clamp(240px,29cqw,360px)] lg:shrink-0 lg:overflow-y-auto" data-testid="bar-side">
           <RecentCard recent={recent} testId="bar-recent" empty="还没有操作；空格推进一单、Del 撤单、下单以后，这里写清做了什么。" />
           {mode === 'idle' &&
             sel &&

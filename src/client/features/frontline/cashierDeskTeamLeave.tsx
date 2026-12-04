@@ -90,11 +90,12 @@ export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refresh
     }
     // 团里有人先离场了：只能整团一起结（服务端 TEAM_SETTLE_TOGETHER，Codex 安全审查 0fc9eca），不给「自己结清」
     if (s.leftAt) return toast({ tone: 'info', title: `${x.tag.code} 已经离场了`, body: '等团队一起结账：打开团里还在的手牌，同组一起勾上结' });
-    const together = s.members.some((m) => m.left);
+    // 团里有人先离场了，或这张就是主手牌（团员挂主的消费算在它上面，2026-12-04 收银需求 12）：不给「本人全部自己结清」
+    const together = s.members.some((m) => m.left) || (s.master && s.members.some((m) => !m.master && !m.left));
     if (solo) {
       const r = await o.askFor({
         title: TITLE,
-        prompt: together ? `${teamSplitText(s)}。团里已有人先离场，要走先办离场，或团队一起结账` : teamSplitText(s),
+        prompt: together ? `${teamSplitText(s)}。${s.master ? '主手牌要先走的办离场（收全团的预付），或和团里一起结账' : '团里已有人先离场，要走先办离场，或团队一起结账'}` : teamSplitText(s),
         options: [
           { label: '本人先离场', sub: s.payMode === 'all_master' || s.master ? '记在团里，最后一起结账' : '自付的部分先收成预付，其余记在主手牌上', value: 'leave' },
           ...(together ? [] : [{ label: '本人全部自己结清', sub: '照单独结账：这张手牌的账自己付', value: 'solo' }]),

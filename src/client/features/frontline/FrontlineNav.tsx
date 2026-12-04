@@ -2,10 +2,10 @@
  * 前端线 8.3.0（docs/FRONTLINE.md 第 5 节）：新版的入口（8.3.0 三页；第二波加了房态、钟房，第 8 节）。
  *
  * - FrontlineNav：侧栏里排在业务域分组下面的「新版」一栏，有权限的入口按顺序列。列几个按侧栏这一刻的实际高度算
- *   （frontlineNavFit.ts）：业务域那一列不用滚动看得全为先，「新版」放不下的就少列，从后面的少起（其余的在新版页头互相跳），
+ *   （frontlineNavFit.ts）：业务域那一列不用滚动看得全为先，「新版」放不下的就少列，从后面的少起，
  *   一个都放不下（1280×720 的收银机收成图标时）就整栏不占地方。展开时两个一行，收成图标一个一行。
  *   入口是少列不是拿掉：放不下的照样在页面上（不显示），用例按 testid 找得到。
- * - FrontlineLinks：新版页头上去别的新版页的链接。
+ * - 新版页头上去别的新版页的那一行链接（FrontlineLinks）2026-12-04 收银需求 05 去掉了：各页由侧栏原入口进。
  *
  * 没有放进 storeNav 的导航表：那张表的分组、顺序、每个岗位看得到哪几项都有现成的用例核对，旧版的入口一行不动。
  * 谁看得到照旧版对应入口的规矩（发卡台、收银台按 deskEntries，点单按「餐饮点单」权限与餐饮功能开没开）。
@@ -87,7 +87,7 @@ function useFrontlinePages() {
 }
 
 export function FrontlineNav({ expanded }: { expanded: boolean }) {
-  // 换到原地址的页由主导航的原入口进，侧栏「新版」一栏不再列（新老页面合并，docs/FRONTLINE_MERGE.md）；页头的新版链接照旧
+  // 换到原地址的页由主导航的原入口进，侧栏「新版」一栏不再列（新老页面合并，docs/FRONTLINE_MERGE.md）
   const items = useFrontlinePages().filter((x) => !isSwitched(x.key));
   const ref = useRef<HTMLDivElement>(null);
   const shown = useFrontlineFit(ref, items.length, expanded ? 2 : 1);
@@ -127,21 +127,5 @@ export function FrontlineNav({ expanded }: { expanded: boolean }) {
         ))}
       </div>
     </div>
-  );
-}
-
-/** 新版页头：去别的新版页（按权限显示；没有别的可去就不画）。入口多了（第三波七个）页头放不下一行时整个链接换行，不把字挤成一字一行 */
-export function FrontlineLinks({ current }: { current: PageKey }) {
-  const others = useFrontlinePages().filter((x) => x.key !== current);
-  if (!others.length) return null;
-  return (
-    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] whitespace-nowrap text-ink-3" data-testid="frontline-links">
-      新版
-      {others.map((x) => (
-        <NavLink key={x.key} to={x.to} className="font-semibold underline-offset-2 hover:underline" data-testid={`frontline-link-${x.key}`}>
-          {x.name}
-        </NavLink>
-      ))}
-    </span>
   );
 }

@@ -37,7 +37,6 @@ import { roomCenterKey, useRoomCenter } from './roomQueries';
 import { roomsKey } from '../../lib/rooms';
 import { useDeskCardSwipe, type CardMessage, type DeskCardSwipe } from './deskCard';
 import { AskPanel, useAsk } from './deskKit';
-import { FrontlineLinks } from './FrontlineNav';
 import {
   bookedSoon,
   endAsk,
@@ -707,7 +706,6 @@ export function LeisureDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!canOp && ' · 只能看'}
         </span>
-        <FrontlineLinks current="leisure" />
         {canSetup && (
           <button
             type="button"
@@ -720,7 +718,7 @@ export function LeisureDeskPage() {
           </button>
         )}
       </header>
-      <main className="flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：类别页签、计费说明、台位卡片 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="leisure-main">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
@@ -816,7 +814,7 @@ export function LeisureDeskPage() {
         </section>
 
         {/* 右：刚刚、选中的这一台、今天结束的、这一页的规矩 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[400px] lg:shrink-0" data-testid="leisure-side">
+        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0" data-testid="leisure-side">
           <RecentBox
             recent={recent}
             onGo={() => {

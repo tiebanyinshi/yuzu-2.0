@@ -420,13 +420,14 @@ export async function pruneBackups(
       await rm(join(dir, `${name}.json`), { force: true });
       await rm(blobManifestFilePath(join(dir, name)), { force: true });
     }
-    // 中途失败留下的半截文件，以及没有对应备份的说明或对象清单
+    // 中途失败留下的半截文件、锁暂存目录，以及没有对应备份的说明或对象清单
     const names = await readdir(dir).catch(() => [] as string[]);
     for (const name of names) {
       const orphanJson = name.endsWith('.dump.json') && !names.includes(name.slice(0, -'.json'.length));
       const orphanBlobs = name.endsWith('.dump.blobs.json') && !names.includes(name.slice(0, -'.blobs.json'.length));
-      if ((name.endsWith('.partial') || orphanJson || orphanBlobs) && now - (await stat(join(dir, name))).mtimeMs > 86400_000) {
-        await rm(join(dir, name), { force: true });
+      const staleLockStage = name.startsWith('.yuzu-backup-blobs.lock.stage.');
+      if ((name.endsWith('.partial') || orphanJson || orphanBlobs || staleLockStage) && now - (await stat(join(dir, name))).mtimeMs > 86400_000) {
+        await rm(join(dir, name), { recursive: true, force: true });
       }
     }
     // 在目录锁内按当前现存 .dump 重新构造保留清单集合，确保不遗漏任何保留备份

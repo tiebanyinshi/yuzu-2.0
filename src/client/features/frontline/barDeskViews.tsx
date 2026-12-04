@@ -363,7 +363,7 @@ export function CartPanel({ ord, acts, pending, onSubmit }: { ord: BarOrder; act
   // 后台「首杯赠」关了就不写（柚子开关关着时下单不折）
   const firstCup = !!ord.menu.data?.rules.firstCupFree;
   return (
-    <section className="flex min-h-[260px] w-full min-w-0 flex-col rounded-[14px] border border-line bg-card lg:w-[340px] lg:shrink-0" data-testid="bar-cart">
+    <section className="flex min-h-[260px] w-full min-w-0 flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(230px,27cqw,340px)] lg:shrink-0" data-testid="bar-cart">
       <div className="shrink-0 border-b border-line px-3.5 py-2.5">
         <h3 className="text-[15px] font-bold" data-testid="bar-cart-who">
           {t ? `${whoOf(t)}${t.kind === 'guest' ? ` · ${t.g.guest}` : ` · ${t.guests} 位`}` : '还没选客人'}

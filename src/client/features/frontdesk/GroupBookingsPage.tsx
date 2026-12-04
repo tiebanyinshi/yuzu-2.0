@@ -12,6 +12,8 @@ import {
   GROUP_PAY_MODE_LABELS,
   GROUP_PAY_MODES,
   MAX_IMPORT_ROWS,
+  mixedPriceCategories,
+  priceTiers,
   type GroupBookingSummary,
   type GroupCoverRules,
   type GroupPackage,
@@ -420,6 +422,10 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
   const price = d.price.trim() ? parseYuan(d.price) : null;
   const priceBad = d.price.trim() !== '' && price === null;
   const items = (opts.data?.items ?? []).filter((i) => !find.trim() || i.name.includes(find.trim()) || i.category.includes(find.trim()));
+  // 2026-12-04 收银需求 04：按价位固定——整档挂主（已挂主的不动、点名自付的去掉）；选了整个分类、分类里有几个价位的提醒
+  const coverTier = (ids: number[]) =>
+    setD((x) => ({ ...x, rules: { ...x.rules, includedItemIds: [...new Set([...x.rules.includedItemIds, ...ids])], selfPayItemIds: x.rules.selfPayItemIds.filter((y) => !ids.includes(y)) } }));
+  const mixed = mixedPriceCategories(opts.data?.items ?? [], d.rules.includedCategories);
   const submit = async () => {
     setBusy(true);
     setErr(null);
@@ -504,22 +510,37 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
                 </button>
               ))}
             </div>
-            <p className="text-[13px] font-semibold text-ink-2">单个项目（「挂主」主手牌付；「自付」就算在上面的分类里也自付）</p>
+            {mixed.length > 0 && (
+              <Notice tone="warning" title="这几个分类里有几个价位：按分类挂主会把贵的那一档也挂上" data-testid="group-package-mixed">
+                {mixed.map((m) => `${m.category}（${m.prices.map((x) => formatYuan(x)).join(' / ')}）`).join('；')}。要按档位固定的，取消这个分类，在下面按价位点「这一档全挂主」或挑单个项目。
+              </Notice>
+            )}
+            <p className="text-[13px] font-semibold text-ink-2">单个项目（「挂主」主手牌付；「自付」就算在上面的分类里也自付）· 按分类、价位分档</p>
             <Input value={find} onChange={(e) => setFind(e.target.value)} placeholder="搜项目名或分类" />
-            <ul className="scroll-thin max-h-56 overflow-y-auto rounded-md border border-line">
-              {items.map((i) => (
-                <li key={i.id} className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-[13px] last:border-0">
-                  <span className="flex-1 truncate">
-                    {i.name} <span className="text-ink-3">{i.category}</span>
+            <ul className="scroll-thin max-h-56 overflow-y-auto rounded-md border border-line" data-testid="group-package-items">
+              {priceTiers(items).flatMap((tier) => [
+                <li key={`${tier.category}-${tier.price}`} className="flex items-center gap-2 bg-paper-2 px-3 py-1 text-[12.5px] font-semibold text-ink-2" data-testid="group-package-tier">
+                  <span className="flex-1">
+                    {tier.category} · {formatYuan(tier.price)} 一档（{tier.items.length} 项）
                   </span>
-                  <Button size="sm" variant={d.rules.includedItemIds.includes(i.id) ? 'primary' : 'ghost'} onClick={() => toggle('includedItemIds', i.id)}>
-                    挂主
+                  <Button size="sm" variant="ghost" onClick={() => coverTier(tier.items.map((i) => i.id))}>
+                    这一档全挂主
                   </Button>
-                  <Button size="sm" variant={d.rules.selfPayItemIds.includes(i.id) ? 'danger' : 'ghost'} onClick={() => toggle('selfPayItemIds', i.id)}>
-                    自付
-                  </Button>
-                </li>
-              ))}
+                </li>,
+                ...tier.items.map((i) => (
+                  <li key={i.id} className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-[13px] last:border-0">
+                    <span className="flex-1 truncate">
+                      {i.name} <span className="num text-ink-3">{formatYuan(i.price)}</span>
+                    </span>
+                    <Button size="sm" variant={d.rules.includedItemIds.includes(i.id) ? 'primary' : 'ghost'} onClick={() => toggle('includedItemIds', i.id)}>
+                      挂主
+                    </Button>
+                    <Button size="sm" variant={d.rules.selfPayItemIds.includes(i.id) ? 'danger' : 'ghost'} onClick={() => toggle('selfPayItemIds', i.id)}>
+                      自付
+                    </Button>
+                  </li>
+                )),
+              ])}
             </ul>
           </div>
         )}
