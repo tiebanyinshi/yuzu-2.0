@@ -334,7 +334,7 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       if (can(req.actor, 'auth.discount')) throw conflict('GRANT_NOT_NEEDED', '你的岗位可以直接降档，不需要授权');
       scope = { visitId: v.visitId, tagCode: visit.tagCode, segmentsDelta: v.segmentsDelta, fromSegments: v.fromSegments, toSegments: v.fromSegments - 1, reason: v.reason };
     } else if (input.purpose === 'ticket_line_discount') {
-      // 门票打折 / 赠送 / 改价（8.3.32 I16）：店主 2026-12-04 CQ7 下限不按岗位设，8.3.42 起有结账权限的写原因就打，不再签发这项授权
+      // 门票打折 / 赠送 / 改价（8.3.32 I16）：店主 2026-12-04 CQ7 下限不按岗位设，8.3.44 起有结账权限的写原因就打，不再签发这项授权
       if (!can(req.actor, 'frontdesk.checkout')) throw forbidden();
       throw conflict('GRANT_NOT_NEEDED', '门票打折不用授权（不按岗位设下限），写原因直接打');
     } else if (input.purpose === 'member_phone') {

@@ -1,5 +1,5 @@
 // 8.3.36 I10 柜况并进发卡台：空闲时长、闲置最久优先（docs/CASHIER_V8326.md 第 25 节；迁移 818 / 819）。
-// 上柜 / 下柜店主 2026-12-04 CQ11「暂时不管，去除需求」，8.3.42 拿掉（库里的列留着不用，第 35 节）
+// 上柜 / 下柜店主 2026-12-04 CQ11「暂时不管，去除需求」，8.3.44 拿掉（库里的列留着不用，第 35 节）
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { idleMinutesOf, type BoardTag, type FrontdeskBoard } from '@shared/frontdesk';

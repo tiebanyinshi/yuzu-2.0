@@ -166,7 +166,7 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const n = await sweepAwayLocks({ sql, config }, now);
     if (n > 0) log.info(`锁牌外出到时间：自动解锁 ${n} 张`);
   });
-  // 不限时外出不做逾期提醒（店主 2026-12-04 CQ2：时长从入场算，不用提醒；8.3.42 去掉 8.3.28 的「外出逾期提醒」）
+  // 不限时外出不做逾期提醒（店主 2026-12-04 CQ2：时长从入场算，不用提醒；8.3.44 去掉 8.3.28 的「外出逾期提醒」）
   // 收银申请（8.2.30）：24 小时没人处理的记失效并通知申请人
   await step('收银申请到时间', '收银申请到时间的失效没记完，下一分钟重试', async () => {
     const n = await sweepCashierRequests({ sql, config }, now);

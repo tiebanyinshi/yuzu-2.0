@@ -34,7 +34,7 @@ const PHONE_STYLE = (s: LockerSelectView) => (!s.uid ? STATE_STYLE.free : s.issu
 
 /**
  * 一个柜子的卡片：柜号、状态；在用的写在场多久或外出，锁定写原因，维修、暂停写说明，空闲的写空了多久（8.3.36 I10）；
- * VIP 柜标等级（上柜 / 下柜店主 2026-12-04 CQ11 去除，8.3.42 拿掉）
+ * VIP 柜标等级（上柜 / 下柜店主 2026-12-04 CQ11 去除，8.3.44 拿掉）
  */
 export function LockerCard({ tag: t, now, selected, just, onPick }: { tag: BoardTag; now: number; selected: boolean; just: boolean; onPick: () => void }) {
   const s = lockerState(t);
