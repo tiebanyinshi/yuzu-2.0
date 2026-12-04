@@ -10,9 +10,8 @@
 // 加锁顺序（docs/LOCKING.md 第 1 节）：经办人的班次（共享锁）→ 来访（FOR UPDATE）→ 锁牌记录 → 会员一行（储值收预售）。
 // 结账在锁来访以后解锁（同一个事务）；到期扫描先锁来访再锁锁牌记录，与锁、解锁同一个方向。
 
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_REASON, awayOverdueLevel, awayOverdueNote, type AwayLock, type AwayLockReleaseKind } from '@shared/away-lock';
+import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_REASON, type AwayLock, type AwayLockReleaseKind } from '@shared/away-lock';
 import { PREPAY_REASON, type TagDepositMethod } from '@shared/tag-deposit';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
@@ -273,74 +272,6 @@ export async function sweepAwayLocks(deps: Deps, now = new Date()): Promise<numb
           body: `手牌 ${tag!.code} 锁牌外出已到时间（${l.amount ? `预收 ${formatYuan(Number(l.amount))}` : '没收预付'}），客人还没回来，牌已自动解锁；外出标记留着，请前台跟进`,
           link: `/crm/cashier?v=${visit.id}`,
           ref: { type: 'visit_tag_lock', id: Number(l.id) },
-        });
-        return true;
-      });
-      if (done) n += 1;
-    }
-  });
-  return n;
-}
-
-/** 不限时外出逾期一级的操作编号：按「锁 + 级别」算出来（同一条只有一个编号） */
-function overdueOpKey(lockId: number, hours: number): string {
-  const h = createHash('sha256').update(`away_overdue:${lockId}:${hours}`).digest('hex');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h.slice(16, 17), 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
-
-/**
- * 每分钟：不限时外出（8.3.28 I05）满 4 / 20 / 24 小时还锁着的，各记一条「外出逾期」（异常待办，经办人「系统」）并推给值班经理一级；
- * 不解锁、不结账（满 24 小时的要负责人人工核销结账）。同一把锁每一级只记一次（部分唯一索引兜底）；停机后跨了几级的只记到了的最高一级。
- * 锁：来访（FOR UPDATE）→ 锁牌记录（FOR UPDATE）→ 写异常，与锁、解锁、到期扫描同一个方向。返回这一次记了几条
- */
-export async function sweepAwayOverdue(deps: Deps, now = new Date()): Promise<number> {
-  let n = 0;
-  await forEachStore(deps.sql, async () => {
-    const due = await deps.sql<{ visitId: number }[]>`
-      SELECT l.visit_id FROM visit_tag_locks l
-      WHERE l.store_id = ${currentStoreId()} AND l.released_at IS NULL AND l.lock_until IS NULL AND l.locked_at <= ${now}::timestamptz - interval '4 hours'
-        AND NOT EXISTS (
-          SELECT 1 FROM visit_incidents i WHERE i.away_lock_id = l.id AND i.kind = 'away_overdue'
-            AND i.away_hours >= (CASE WHEN l.locked_at <= ${now}::timestamptz - interval '24 hours' THEN 24
-                                      WHEN l.locked_at <= ${now}::timestamptz - interval '20 hours' THEN 20 ELSE 4 END))
-      ORDER BY l.locked_at LIMIT 200`;
-    for (const d of due) {
-      const done = await deps.sql.begin(async (tx) => {
-        await setTxTimeouts(tx);
-        const visit = (await lockVisits(tx, [Number(d.visitId)])).get(Number(d.visitId));
-        if (!visit || visit.status !== 'open') return false;
-        const [l] = await tx<{ id: number; lockedAt: Date; amount: number | null }[]>`
-          SELECT l.id, l.locked_at, t.amount FROM visit_tag_locks l LEFT JOIN tag_deposits t ON t.id = l.tag_deposit_id
-          WHERE l.visit_id = ${visit.id} AND l.released_at IS NULL AND l.lock_until IS NULL FOR UPDATE OF l`;
-        if (!l) return false;
-        const level = awayOverdueLevel(Math.floor((now.getTime() - new Date(l.lockedAt).getTime()) / 60_000));
-        if (level === null) return false;
-        const [higher] = await tx`SELECT 1 FROM visit_incidents WHERE away_lock_id = ${l.id} AND kind = 'away_overdue' AND away_hours >= ${level} LIMIT 1`;
-        if (higher) return false;
-        const staffId = await systemAutoStaffId(tx);
-        const date = await businessDate(tx, deps, now);
-        const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;
-        const note = awayOverdueNote(level, tag!.code);
-        const [row] = await tx<{ id: number }[]>`
-          INSERT INTO visit_incidents (visit_id, member_id, kind, note, away_lock_id, away_hours, op_key, business_date, created_by, created_at)
-          VALUES (${visit.id}, ${visit.memberId}, 'away_overdue', ${note}, ${l.id}, ${level}, ${overdueOpKey(Number(l.id), level)}, ${date}, ${staffId}, ${now})
-          ON CONFLICT (away_lock_id, away_hours) WHERE kind = 'away_overdue' DO NOTHING
-          RETURNING id`;
-        if (!row) return false;
-        await writeAudit(tx, {
-          staffId,
-          action: 'visit_incident',
-          targetType: 'visit',
-          targetId: visit.id,
-          detail: { visitNo: visit.visitNo, tagCode: tag!.code, incidentId: Number(row.id), kind: 'away_overdue', hours: level, lockId: Number(l.id), note, auto: true },
-          businessDate: date,
-        });
-        await notify(tx, await dutyManagers(tx), {
-          kind: 'system',
-          title: `${level >= 24 ? '【要核销】' : ''}外出逾期 ${level} 小时：手牌 ${tag!.code}`,
-          body: `${note}${l.amount ? `；已收预付 ${formatYuan(Number(l.amount))}` : '；没收预付'}`,
-          link: `/crm/cashier?v=${visit.id}`,
-          ref: { type: 'visit_away_overdue', id: Number(row.id) },
         });
         return true;
       });

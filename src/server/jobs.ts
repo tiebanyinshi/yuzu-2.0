@@ -28,7 +28,7 @@ import { sweepPaying, sweepRefunds } from './modules/pay-terminal';
 import { runVoucherReconcile, sweepVerifying } from './modules/platform-verify';
 import { runAiSummaries } from './modules/ai';
 import { sweepOvertimeReminders } from './modules/frontdesk/overtime';
-import { sweepAwayLocks, sweepAwayOverdue, sweepCashierRequests, sweepRiskAlerts } from './modules/frontdesk/index';
+import { sweepAwayLocks, sweepCashierRequests, sweepRiskAlerts } from './modules/frontdesk/index';
 import { sweepTableRestores } from './modules/tables-v8117';
 import { runAttendanceSettlement } from './modules/oa/attendance-daily';
 import { runAnnualLeaveGrant } from './modules/oa/leave';
@@ -166,11 +166,7 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const n = await sweepAwayLocks({ sql, config }, now);
     if (n > 0) log.info(`锁牌外出到时间：自动解锁 ${n} 张`);
   });
-  // 不限时外出逾期（8.3.28 I05）：满 4 / 20 / 24 小时还没回来的记一条「外出逾期」待办、推给值班经理一级（不解锁、不结账）
-  await step('外出逾期提醒', '外出逾期提醒没记完，下一分钟重试', async () => {
-    const n = await sweepAwayOverdue({ sql, config }, now);
-    if (n > 0) log.info(`外出逾期提醒：记了 ${n} 条`);
-  });
+  // 不限时外出不做逾期提醒（店主 2026-12-04 CQ2：时长从入场算，不用提醒；8.3.45 去掉 8.3.28 的「外出逾期提醒」）
   // 收银申请（8.2.30）：24 小时没人处理的记失效并通知申请人
   await step('收银申请到时间', '收银申请到时间的失效没记完，下一分钟重试', async () => {
     const n = await sweepCashierRequests({ sql, config }, now);

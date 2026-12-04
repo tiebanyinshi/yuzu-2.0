@@ -34,7 +34,6 @@ const tag = (code: string, over: Partial<BoardTag> = {}): BoardTag => ({
   serviceStatus: 'normal',
   serviceNote: null,
   visit: null,
-  cabinetTier: null,
   lastReleasedAt: null,
   ...over,
 });

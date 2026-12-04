@@ -118,8 +118,6 @@ describe('会员档级与 VIP 柜（会员体系 v2，v0.7.23）', () => {
       ticketDowngradeRequireAuth: false,
       // 8.3.35 I20：结账单开票码的对外地址（默认空 = 不出码）
       invoiceQrBaseUrl: '',
-      // 8.3.36 I10：上下柜提示（默认不提示）
-      cabinetParity: 'none',
       // 8.2.30：港元汇率（不收）、大额找零门槛、交班盲点
       hkdRatePpm: null,
       bigChangeCents: 50000,
