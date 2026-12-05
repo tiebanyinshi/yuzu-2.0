@@ -227,20 +227,20 @@ export function CashierDeskTeam({
                       ) : null}
                       <span className={cn('truncate', !t.visit!.memberName && 'text-ink-3')}>{t.visit!.memberName ?? (t.visit!.guestLabel || '散客')}</span>
                     </span>
-                    {risksOf(t).length > 0 && (
+                    {/* 同行组和风险小标放在名字下面一行、能折行（店主 2026-12-05 改写「同行」以后变宽：放在金额旁边会把风险小标挤成一字一行，
+                        放在名字那一行会员徽章 + 同行会被截掉） */}
+                    {(risksOf(t).length > 0 || t.visit!.groupNo) && (
                       <span className="mt-0.5 flex flex-wrap gap-1">
+                        {t.visit!.groupNo && <GroupMark groupNo={t.visit!.groupNo} count={t.visit!.groupOpenCount} />}
                         {risksOf(t).map((r) => (
-                          <span key={r} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold text-clay">
+                          <span key={r} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold whitespace-nowrap text-clay">
                             {r}
                           </span>
                         ))}
                       </span>
                     )}
                   </span>
-                  <span className="ml-auto flex shrink-0 items-center gap-2">
-                    {t.visit!.groupNo && <GroupMark groupNo={t.visit!.groupNo} count={t.visit!.groupOpenCount} />}
-                    <Money cents={t.visit!.amountCents} className="shrink-0 text-[13px] font-semibold" />
-                  </span>
+                  <Money cents={t.visit!.amountCents} className="ml-auto shrink-0 text-[13px] font-semibold" />
                 </button>
               </li>
             ))}

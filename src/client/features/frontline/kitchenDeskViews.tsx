@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { BellRing, Zap } from 'lucide-react';
 import { kitchenElapsed, type KitchenItem, type MenuDish } from '@shared/dining';
 import { partsText } from '@shared/dishes';
+import { agingOf, allDayOf } from '@shared/kitchen-overview';
 import { cn } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Badge } from '../../components/ui';
@@ -12,6 +13,7 @@ import {
   cellState,
   rowClock,
   rowClosed,
+  rowCreated,
   rowFresh,
   rowHold,
   rowKey,
@@ -29,6 +31,42 @@ import {
   type PassCell,
   type StationSummary,
 } from './kitchenDeskModel';
+
+const AGE_TONE = { fresh: 'bg-pine', aging: 'bg-yuzu', late: 'bg-clay' } as const;
+
+/**
+ * 等了多久的细条（店主 2026-12-05 后厨完善，docs/KITCHEN_OVERVIEW.md）：长度 = 下单到现在占「多少分钟标红」的几成，满了就是超时；
+ * 颜色同后厨总览的三档（还早 / 快到了 / 超时）。字在上面照旧写，条只是一眼看出快不快
+ */
+function AgeBar({ createdAt, now, warnMinutes }: { createdAt: string; now: number; warnMinutes: number }) {
+  const share = Math.min(1, Math.max(0, (now - new Date(createdAt).getTime()) / 60_000 / warnMinutes));
+  return (
+    <span className="block h-1 w-20 overflow-x-clip rounded-full bg-paper-3/70" aria-hidden>
+      <span className={cn('block h-full origin-left rounded-full', AGE_TONE[agingOf(createdAt, now, warnMinutes)])} style={{ transform: `scaleX(${share})` }} />
+    </span>
+  );
+}
+
+/** 同一道菜合起来几份（all-day count，同后厨总览）：只算待做、在做的（等叫、做好的不算），一锅能一起做的一眼看出来 */
+export function AllDayStrip({ rows }: { rows: readonly DeskRow[] }) {
+  const list = allDayOf(
+    rows.filter((r) => !rowHold(r) && (rowStatus(r) === 'queued' || rowStatus(r) === 'cooking')).map((r) => ({ name: rowName(r), quantity: rowQty(r) })),
+    50,
+  )
+    .filter((d) => d.quantity > 1)
+    .slice(0, 8);
+  if (!list.length) return null;
+  return (
+    <ul className="flex flex-wrap gap-2 px-4 py-2.5" aria-label="同一道菜合起来" data-testid="kitchen-allday">
+      {list.map((d) => (
+        <li key={d.name} className="flex items-center gap-2 rounded-full bg-paper-3/70 py-0.5 pr-3 pl-0.5">
+          <span className="num grid h-7 min-w-7 place-items-center rounded-full bg-ink px-1.5 text-[14px] font-bold text-paper">{d.quantity}</span>
+          <span className="max-w-[10rem] truncate text-[13px]">{d.name}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 /** 状态的小牌子：待做、在做、等叫（灰）、做好了 */
 export function StatusBadge({ r }: { r: DeskRow }) {
@@ -122,7 +160,12 @@ export function StationTable({
       className: 'hidden pr-4 md:table-cell',
       cell: (r) => {
         const clock = rowClock(r, now, warnMinutes);
-        return <span className={cn('num text-[13px]', clock.late ? 'font-bold text-clay' : rowHold(r) ? 'text-ink-3' : 'text-ink-2')}>{clock.text}</span>;
+        return (
+          <span className="inline-flex flex-col gap-1">
+            <span className={cn('num text-[13px]', clock.late ? 'font-bold text-clay' : rowHold(r) ? 'text-ink-3' : 'text-ink-2')}>{clock.text}</span>
+            {!rowHold(r) && <AgeBar createdAt={rowCreated(r)} now={now} warnMinutes={warnMinutes} />}
+          </span>
+        );
       },
     },
   ];

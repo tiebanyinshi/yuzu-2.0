@@ -120,6 +120,7 @@
 - [`GIFTS_V819.md`](GIFTS_V819.md)：8.1.9 · 全局签赠（签赠券、授权人、签赠台账）
 - [`HARDWARE.md`](HARDWARE.md)：硬件连接（飞书需求 RQ-001，v0.7.21，迁移 `038`）
 - [`INTEGRATIONS_V8021.md`](INTEGRATIONS_V8021.md)：8.0.21 设计 · 对外接口（支付直连、平台验券、OTA、开票与银企直连的适配器）
+- [`KITCHEN_OVERVIEW.md`](KITCHEN_OVERVIEW.md)：后厨总览（8.3.89 起，店主 2026-12-05）
 - [`LEDGER.md`](LEDGER.md)：采购台账、四个视图与 12 条账目自检（v0.7.9，飞书需求 RQ-005 第三步）
 - [`LEGACY_LEDGER.md`](LEGACY_LEDGER.md)：8–10 月旧账只读对照（v0.7.10，飞书需求 RQ-005 收尾）
 - [`LINGYU_AUDIT_V8137.md`](LINGYU_AUDIT_V8137.md)：8.1.37 对照「领浴」问题表：修缺陷、加防护
@@ -205,6 +206,7 @@
 - [`V8246_GF_FENCES_QR.md`](V8246_GF_FENCES_QR.md)：8.2.46 业财法审批接「确认作废」、staff 域名的扫码校验文件（员工小程序线 2026-12-01）
 - [`V8247_CANTEEN_RETIRE.md`](V8247_CANTEEN_RETIRE.md)：8.2.47 · 柚子饭堂网页与饭堂账号停用（WCP 应用工作台第 4 批）
 - [`V830_ACADEMY_HUMANITIES.md`](V830_ACADEMY_HUMANITIES.md)：学堂人文课：世界哲学史 · 世界艺术史（店主 2026-12-01）
+- [`VERIFICATION.md`](VERIFICATION.md)：验证体系（店主 2026-12-05）
 - [`WAREHOUSES.md`](WAREHOUSES.md)：两级库存：总仓 + 部门小仓（v0.7.11，RQ-002 第一步）
 - [`WEBSITE.md`](WEBSITE.md)：柚子官网（店主 2026-11-24）
 - [`WORKBENCH_V811.md`](WORKBENCH_V811.md)：UI 工作台（8.1.1–8.1.2）：设计师在系统里直接改版面
@@ -411,12 +413,14 @@
 - [`releases/v8.3.74.md`](releases/v8.3.74.md)：v8.3.74 · 附件存到库外 S5（QM14）：异地加密增量副本 · 私有 OSS（复用既有 age 公私钥）
 - [`releases/v8.3.75.md`](releases/v8.3.75.md)：v8.3.75（#216）· 发版记录（#211、#199）；考勤 AT1–AT4 店主确认按默认
 - [`releases/v8.3.76.md`](releases/v8.3.76.md)：v8.3.76 · 收银台排查（三）：团队成员自付预付、加入先离场的团、记到手牌
+- [`releases/v8.3.77.md`](releases/v8.3.77.md)：v8.3.77 · 收银台：⇧空格 买单不离场接上（简化版：收全额预付）
 - [`releases/v8.3.78.md`](releases/v8.3.78.md)：v8.3.78 · 底图转换失败时写明原因和下一步，附转发给设计方的话
 - [`releases/v8.3.79.md`](releases/v8.3.79.md)：v8.3.79 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
 - [`releases/v8.3.80.md`](releases/v8.3.80.md)：v8.3.80 · 收银台库结构补漏：金额列注释、改票种记录的票价约束
 - [`releases/v8.3.81.md`](releases/v8.3.81.md)：v8.3.81 · 附件存到库外 S6 第 2 批（QM14，迁移 798）：工资密文 / Design / 媒体图片接入库外存储
 - [`releases/v8.3.82.md`](releases/v8.3.82.md)：v8.3.82 · 收银台结账金额特征化用例
 - [`releases/v8.3.83.md`](releases/v8.3.83.md)：v8.3.83 · 主手牌先走时提示还没选票种的成员
+- [`releases/v8.3.84.md`](releases/v8.3.84.md)：v8.3.84 · 收银后端整理：checkout.ts 按职责拆成 6 个文件
 - [`releases/v8.3.85.md`](releases/v8.3.85.md)：v8.3.85 · 人脸 2.0：本机模型、动态录入（转头 + 语音）、直接刷脸打卡、试运行与拦
 - [`releases/v8.3.87.md`](releases/v8.3.87.md)：v8.3.87 · 食堂刷脸核餐：门口终端扫码与刷脸并存
 

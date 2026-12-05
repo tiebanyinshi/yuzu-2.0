@@ -1,0 +1,304 @@
+// 可靠性清单（scripts/reliability.mjs、scripts/reliability.config.mjs，docs/VERIFICATION.md 第 3 节）。不要数据库。
+// 核对的是两件事：① 触发条件该命中的命中、不该命中的不命中（检查本身也要测）；② 清单不烂——每条有来源，提到的路径、函数、部件在仓库里还在。
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+// @ts-expect-error 脚本是 .mjs，没有类型声明
+import * as budgetModule from '../scripts/review-budget.mjs';
+// @ts-expect-error 同上
+import { RELIABILITY } from '../scripts/reliability.config.mjs';
+// @ts-expect-error 同上
+import * as reliabilityModule from '../scripts/reliability.mjs';
+// @ts-expect-error 同上
+import { matchGlob } from '../scripts/plan-rules.mjs';
+
+interface Item {
+  id: string;
+  title: string;
+  line: string;
+  paths?: string[];
+  except?: string[];
+  added?: RegExp[];
+  newFile?: boolean;
+  comments?: boolean;
+  check: string;
+  source: string;
+}
+interface Change {
+  path: string;
+  patch?: string;
+  status?: string;
+  untracked?: boolean;
+}
+interface Match {
+  item: Item;
+  hits: { path: string; line?: number }[];
+  files: number;
+}
+const r = reliabilityModule as {
+  MAX_HITS: number;
+  addedLines: (patch?: string) => { n: number; text: string }[];
+  isNewFile: (file: Change) => boolean;
+  isCommentLine: (text: string) => boolean;
+  matchItems: (files: Change[], items?: Item[]) => Match[];
+  describeHits: (m: Match) => string;
+  renderText: (m: Match[]) => string;
+  renderMarkdown: (m: Match[]) => string;
+};
+const items = RELIABILITY as Item[];
+const ROOT = resolve(__dirname, '..');
+
+/** 一个文件加了这几行（没跟踪的新文件的样子：整份内容每行前面加 +） */
+const plus = (path: string, ...lines: string[]): Change => ({ path, patch: lines.map((l) => `+${l}`).join('\n'), status: 'modified' });
+const ids = (files: Change[]) => r.matchItems(files).map((m) => m.item.id);
+
+describe('读改动', () => {
+  it('git diff（带文件头与 @@）：只要新增的行，行号是新文件里的', () => {
+    const patch = [
+      'diff --git a/src/a.ts b/src/a.ts',
+      'index 111..222 100644',
+      '--- a/src/a.ts',
+      '+++ b/src/a.ts',
+      '@@ -10,2 +10,3 @@ function x() {',
+      '-const a = 1;',
+      '+const a = 2;',
+      '+const b = 3;',
+      '@@ -40,0 +42 @@',
+      '+const c = 4;',
+    ].join('\n');
+    expect(r.addedLines(patch)).toEqual([
+      { n: 10, text: 'const a = 2;' },
+      { n: 11, text: 'const b = 3;' },
+      { n: 42, text: 'const c = 4;' },
+    ]);
+  });
+
+  it('GitHub 接口的 patch（带上下文行）：上下文行占行号、不算新增', () => {
+    const patch = ['@@ -1,3 +1,4 @@', ' line1', '+added', ' line2', '-gone', '+again'].join('\n');
+    expect(r.addedLines(patch)).toEqual([
+      { n: 2, text: 'added' },
+      { n: 4, text: 'again' },
+    ]);
+  });
+
+  it('没跟踪的新文件（整份内容每行前面加 +）：从第 1 行数；没有 patch（太大的文件）不出错', () => {
+    expect(r.addedLines('+a\n+b')).toEqual([
+      { n: 1, text: 'a' },
+      { n: 2, text: 'b' },
+    ]);
+    expect(r.addedLines(undefined)).toEqual([]);
+  });
+
+  it('认得出新文件：接口的 status、git 的文件头、没跟踪的', () => {
+    expect(r.isNewFile({ path: 'a', status: 'added' })).toBe(true);
+    expect(r.isNewFile({ path: 'a', status: 'modified', patch: '+x' })).toBe(false);
+    expect(r.isNewFile({ path: 'a', patch: 'diff --git a/a b/a\nnew file mode 100644\n--- /dev/null\n+++ b/a\n@@ -0,0 +1 @@\n+x' })).toBe(true);
+    expect(r.isNewFile({ path: 'a', patch: 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y' })).toBe(false);
+    expect(r.isNewFile({ path: 'a', patch: '+整份内容\n+第二行' })).toBe(true);
+  });
+});
+
+describe('命中规则', () => {
+  const only = (item: Partial<Item>): Item[] => [{ id: 'T01', title: '测', line: '主线', check: '核对', source: '来源', ...item }];
+
+  it('路径要对上、例外的不算；只写了路径的改到就算', () => {
+    const list = only({ paths: ['src/server/**'], except: ['src/server/migrations/**'] });
+    expect(r.matchItems([plus('src/server/modules/a.ts', 'x')], list)).toHaveLength(1);
+    expect(r.matchItems([plus('src/server/migrations/900_a.sql', 'x')], list)).toHaveLength(0);
+    expect(r.matchItems([plus('src/client/a.tsx', 'x')], list)).toHaveLength(0);
+  });
+
+  it('写了 added 的：新增的行里有才算，删掉的行、整行注释不算；位置带行号', () => {
+    const list = only({ paths: ['src/**'], added: [/危险写法\(/] });
+    const patch = ['@@ -5,2 +5,3 @@', '-危险写法(1)', '+// 以前这里是 危险写法(1)', '+安全写法(1)', '+  危险写法(2)'].join('\n');
+    const [m] = r.matchItems([{ path: 'src/a.ts', patch }], list);
+    expect(m!.hits).toEqual([{ path: 'src/a.ts', line: 7 }]);
+    expect(r.matchItems([{ path: 'src/a.ts', patch: '@@ -5 +5 @@\n-危险写法(1)\n+// 危险写法(1)' }], list)).toHaveLength(0);
+    // comments: true 的条目连注释也看（密钥、待确认的规则）
+    expect(r.matchItems([{ path: 'src/a.ts', patch: '+// 危险写法(1)' }], only({ comments: true, added: [/危险写法\(/] }))).toHaveLength(1);
+    for (const line of ['// a', '  /* a', ' * a', '-- a', '# a']) expect(r.isCommentLine(line)).toBe(true);
+    for (const line of ['const a = 1; // 行尾注释不算整行注释', 'a-- ', 'x * y']) expect(r.isCommentLine(line)).toBe(false);
+  });
+
+  it('newFile 的只认新加的文件；删掉的文件什么都不命中', () => {
+    const list = only({ paths: ['tests/**/*.test.ts'], newFile: true });
+    expect(r.matchItems([{ path: 'tests/a.test.ts', status: 'added', patch: '@@ -0,0 +1 @@\n+x' }], list)).toHaveLength(1);
+    expect(r.matchItems([{ path: 'tests/a.test.ts', status: 'modified', patch: '@@ -1 +1 @@\n-x\n+y' }], list)).toHaveLength(0);
+    expect(r.matchItems([{ path: 'tests/a.test.ts', status: 'removed', patch: '@@ -1 +0,0 @@\n-x' }], only({ paths: ['tests/**'] }))).toHaveLength(0);
+  });
+
+  it('位置最多列几处，多的写个数；一个文件都没命中就没有这一条', () => {
+    const list = only({ added: [/x/] });
+    const [m] = r.matchItems([plus('a.ts', 'x', 'x', 'x', 'x', 'x'), plus('b.ts', 'y')], list);
+    expect(m!.files).toBe(1);
+    expect(r.describeHits(m!)).toBe('a.ts:1、a.ts:2、a.ts:3 等 5 处');
+    expect(r.matchItems([plus('b.ts', 'y')], list)).toEqual([]);
+  });
+});
+
+describe('清单里的触发条件（该命中的命中，不该命中的不命中）', () => {
+  const cases: [string, string, string, boolean][] = [
+    // 写接口
+    ['R01', 'src/server/modules/dishes.ts', "  app.post('/api/dishes', { preHandler: guard('dish.manage') }, async (req) => {", true],
+    ['R01', 'src/server/modules/dishes.ts', "  app.get('/api/dishes', { preHandler: guard() }, async (req) => {", false],
+    ['R01', 'src/server/migrations/900_a.sql', "app.post('/api/x'", false],
+    // 加锁
+    ['R03', 'src/server/modules/wallet.ts', '    const [m] = await tx`SELECT * FROM members WHERE id = ${id} FOR UPDATE`;', true],
+    ['R03', 'src/server/modules/frontdesk/checkout.ts', '    await lockVisit(tx, visitId);', true],
+    ['R03', 'src/server/modules/wallet.ts', '    const blocked = isLocked(member);', false],
+    ['R04', 'src/server/modules/frontdesk/checkout.ts', '    await lockPaymentShift(tx, actor.id);', true],
+    // 账本只追加
+    ['R05', 'src/server/modules/wallet.ts', '    await tx`UPDATE ledger_entries SET amount_cents = ${n} WHERE id = ${id}`;', true],
+    ['R05', 'src/server/modules/wallet.ts', '    await tx`INSERT INTO ledger_entries ${tx(row)}`;', false],
+    // 钱
+    ['R06', 'src/server/modules/inventory/material-import.ts', '  const cents = Number(m[1]) * 100 + Number(frac.slice(0, 2));', true],
+    ['R06', 'src/shared/bill-adjust.ts', 'export const discountAmountOf = (base: number, rateBp: number): number => base - Math.round((base * rateBp) / 10000);', true],
+    ['R06', 'src/client/features/x/A.tsx', '  const width = Math.round(el.clientWidth / 2);', false],
+    // 事务里的对外调用：调用方才算，客户端本身不算；共用常量不算
+    ['R08', 'src/server/modules/vouchers.ts', "import { verifyVoucher } from '../integrations/platform-voucher';", true],
+    ['R08', 'src/server/modules/notice.ts', "import { WECOM_DELAY } from '@shared/wecom';", false],
+    ['R08', 'src/server/integrations/platform-voucher.ts', '  const res = await fetch(url);', false],
+    // 页面的写请求
+    ['R14', 'src/client/features/dining/DiningPage.tsx', "    await api.post('/api/dining/orders', body);", true],
+    ['R14', 'src/client/features/dining/DiningPage.tsx', "    const rows = await api.get('/api/dining/orders');", false],
+    // 部件：打印页是纸，不算屏幕
+    ['R16', 'src/client/features/dining/DiningPage.tsx', '      <input type="number" value={qty} />', true],
+    ['R16', 'src/client/features/print/CheckoutPrintPage.tsx', '      <p className="text-[11px]">', false],
+    ['R17', 'src/client/features/dining/KitchenTab.tsx', '    const t = setInterval(load, 5000);', true],
+    ['R18', 'src/client/features/dining/DiningPage.tsx', '    <div className="h-screen overflow-hidden">', true],
+    ['R18', 'src/client/features/dining/DiningPage.tsx', '    <div className="h-dvh overflow-hidden">', false],
+    // 读卡：只认读卡速度的打字，人手打字与普通按键不算
+    ['R28', 'e2e/frontline-frontdesk.spec.ts', '    await page.keyboard.type(uid, { delay: 8 });', true],
+    ['R28', 'e2e/frontline-frontdesk.spec.ts', '    await page.keyboard.type(uid, { delay });', true],
+    ['R28', 'e2e/frontline-frontdesk.spec.ts', '    await page.keyboard.type(text, { delay: HAND_DELAY });', false],
+    ['R28', 'e2e/frontline-frontdesk.spec.ts', '    await page.keyboard.type(code, { delay: 40 });', false],
+    ['R28', 'e2e/frontline-frontdesk.spec.ts', "    await page.keyboard.press('Enter');", false],
+    ['R28', 'e2e/card-reader.ts', '    await page.keyboard.type(uid, { delay: 8 });', false],
+    ['R27', 'e2e/dining.spec.ts', '    await page.waitForTimeout(500);', true],
+    // 还没定的经营规则：不认「结果待确认」
+    ['R32', 'src/shared/tunables.ts', '  // 待店主确认：超时费按 30 分钟一档', true],
+    ['R32', 'src/client/lib/api.ts', '  /** 本机的待确认记录可以删，表单留着 */', false],
+    // 从审查记录里归出来的
+    ['R33', 'src/server/modules/room-center-ops.ts', '  return sql.begin(async (tx) => {', true],
+    ['R34', 'src/server/modules/dining.ts', "    if (served > 0) throw conflict('ALREADY_SERVED', '已上的不能撤');", true],
+    ['R35', 'src/server/modules/canteen/terminals.ts', '      SELECT COUNT(*) AS n FROM canteen_checkins WHERE day = ${day}', true],
+    ['R36', 'src/client/features/frontline/cashierDeskPrepay.ts', '  const payable = total - prepaidCents;', true],
+    ['R36', 'src/client/features/dining/DiningPage.tsx', '  const payable = total - prepaidCents;', false],
+    ['R37', 'src/client/features/frontline/orderDeskCart.ts', '    setDraft(empty);', true],
+  ];
+  it.each(cases)('%s %s：%s', (id, path, line, expected) => {
+    expect(ids([plus(path, line)]).includes(id)).toBe(expected);
+  });
+
+  it('新文件类的条目', () => {
+    const added = (path: string): Change => ({ path, status: 'added', patch: '@@ -0,0 +1 @@\n+x' });
+    expect(ids([added('src/server/migrations/901_x.sql')])).toContain('R10');
+    expect(ids([added('e2e/new-module.spec.ts')])).toContain('R29');
+    expect(ids([added('tests/new-rule.test.ts')])).toContain('R30');
+    expect(ids([plus('tests/old.test.ts', 'x')])).not.toContain('R30');
+    // 验证体系自己：改到测试计划、清单、verify、CI 都要过「CI 本身」这一条
+    for (const path of ['.github/workflows/ci.yml', 'scripts/test-plan.config.mjs', 'scripts/reliability.config.mjs', 'scripts/verify.mjs', 'scripts/ci/e2e-lanes.mjs'])
+      expect(ids([plus(path, 'x')])).toContain('R31');
+    expect(ids([plus('.github/pull_request_template.md', 'x')])).not.toContain('R31');
+  });
+
+  it('只改文档、只改文案：一条都不命中', () => {
+    expect(ids([plus('docs/ROADMAP.md', '新的一行'), plus('CHANGELOG.md', '## 8.3.90')])).toEqual([]);
+    expect(ids([plus('src/client/features/dining/DiningPage.tsx', '      <p>已下单</p>')])).toEqual([]);
+  });
+});
+
+describe('清单本身不烂', () => {
+  const LINES = ['主线', '小程序线', '员工小程序线', '前端线', '附件库外线', '测试会话'];
+  const repoFiles: string[] = [];
+  for (const dir of ['src', 'e2e', 'e2e-canteen', 'tests', 'scripts', 'docs', '.github']) {
+    for (const f of readdirSync(resolve(ROOT, dir), { recursive: true })) repoFiles.push(`${dir}/${String(f).split('\\').join('/')}`);
+  }
+  for (const f of readdirSync(ROOT)) repoFiles.push(String(f));
+  const pathExists = (token: string) => {
+    const bare = token.replace(/\/$/, '');
+    return repoFiles.some((f) => f === bare || f.endsWith(`/${bare}`) || f.startsWith(`${bare}/`) || ['.ts', '.tsx', '.mjs'].some((ext) => f === bare + ext || f.endsWith(`/${bare}${ext}`)));
+  };
+  /** 反引号里的词：像路径的、像名字的；带省略号、通配符、空格、符号的（示例写法）不查 */
+  const tokens = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]!).filter((t) => !/[…*<>\s=[\]]/.test(t));
+  const isPath = (t: string) => t.includes('/') || /^[\w-]+\.(ts|tsx|sql|mjs|md|json|sh)$/.test(t);
+
+  it('编号不重复、每条都有标题、归属、要核对什么、来源；触发条件至少有一样', () => {
+    expect(new Set(items.map((i) => i.id)).size).toBe(items.length);
+    for (const item of items) {
+      expect(item.id, item.id).toMatch(/^R\d{2}$/);
+      expect(item.title.length, item.id).toBeGreaterThan(2);
+      expect(LINES, item.id).toContain(item.line);
+      expect(item.check.length, item.id).toBeGreaterThan(20);
+      // 没有来源的不收：规则、事故或 PR
+      expect(item.source, item.id).toMatch(/AGENTS\.md|docs\/|#\d+|店主/);
+      expect(Boolean(item.paths || item.added), item.id).toBe(true);
+      for (const re of item.added ?? []) expect(re, item.id).toBeInstanceOf(RegExp);
+      // 带 g / y 的正则 test 有状态，同一行测两次结果不一样
+      for (const re of item.added ?? []) expect(re.flags, item.id).not.toMatch(/[gy]/);
+    }
+  });
+
+  it('触发条件指的路径在仓库里还在（文件搬走、改名以后这里会红）', () => {
+    for (const item of items) {
+      for (const glob of item.paths ?? []) {
+        // 新文件类的条目指的是目录
+        const hit = repoFiles.some((f) => matchGlob(f, glob));
+        expect(hit, `${item.id} 的路径 ${glob} 一个文件都对不上`).toBe(true);
+      }
+    }
+  });
+
+  it('要核对的内容里提到的文件、函数、部件在仓库里搜得到（改名以后这里会红）', () => {
+    const sources = repoFiles
+      .filter((f) => /\.(ts|tsx|mjs|sql|sh|yml|yaml)$/.test(f) && !/(^|\/)reliability[.\w-]*$/.test(f))
+      .map((f) => {
+        try {
+          return readFileSync(resolve(ROOT, f), 'utf8');
+        } catch {
+          return '';
+        }
+      })
+      .join('\n');
+    const missing: string[] = [];
+    for (const item of items) {
+      for (const t of tokens(item.check)) {
+        if (isPath(t)) {
+          if (!pathExists(t)) missing.push(`${item.id} 路径 ${t}`);
+        } else {
+          const word = t.replace(/\(.*$/, '');
+          if (/^[A-Za-z_][\w.-]*$/.test(word) && !sources.includes(word)) missing.push(`${item.id} 名字 ${t}`);
+        }
+      }
+      for (const t of tokens(item.source)) if (isPath(t) && !pathExists(t)) missing.push(`${item.id} 来源里的路径 ${t}`);
+    }
+    expect(missing).toEqual([]);
+  });
+});
+
+describe('输出', () => {
+  const matches = r.matchItems([plus('src/server/modules/dishes.ts', "  app.post('/api/dishes', { preHandler: guard('dish.manage') }, async (req) => {")]);
+
+  it('终端：命中几条、每条在哪、要核对什么；没命中写明没命中', () => {
+    const text = r.renderText(matches);
+    expect(text).toContain(`命中 ${matches.length} 条`);
+    expect(text).toContain('R01 新的写接口带操作编号');
+    expect(text).toContain('src/server/modules/dishes.ts:1');
+    expect(r.renderText([])).toContain('没有命中');
+  });
+
+  it('PR 评论：没命中不占地方；有命中的接在名额评论后面，自己不含半角的审查口令', () => {
+    expect(r.renderMarkdown([])).toBe('');
+    const md = r.renderMarkdown(matches);
+    expect(md).toContain('**R01 新的写接口带操作编号**');
+    const b = budgetModule as { MARKER: string; renderBudget: (input: unknown) => string };
+    const tier = { tier: 'standard', label: '标准', rounds: 2, maxRounds: 3, reasons: ['一般代码'] };
+    const rounds = { outcomes: [], pending: false, reservedNative: true, used: 1 };
+    const body = b.renderBudget({ tier, rounds, head: 'c'.repeat(40), checklist: md });
+    expect(body.startsWith(b.MARKER)).toBe(true);
+    expect(body).toContain('### 可靠性清单：这次改动命中');
+    expect(body).not.toMatch(/@codex\s+review/i);
+    // 没有清单时和原来一样
+    expect(b.renderBudget({ tier, rounds, head: 'c'.repeat(40) })).not.toContain('可靠性清单');
+  });
+});
