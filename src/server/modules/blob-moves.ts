@@ -344,7 +344,7 @@ function createTableMoverOps(spec: SingleByteaSpec) {
             [item.id],
           );
           if (!src || src.storage !== 'external') return;
-          const expectedSha = shaMode === 'ciphertext' ? src.objectSha?.toLowerCase() ?? null : item.sha256;
+          const expectedSha = shaMode === 'ciphertext' ? (src.objectSha?.toLowerCase() ?? null) : item.sha256;
           if (!expectedSha) throw new AppError(500, 'BLOB_CORRUPT', `表 ${spec.table}#${item.id} 缺少库外对象摘要登记`);
           targetSha = expectedSha;
           targetSize = shaMode === 'ciphertext' && src.objectSize != null ? Number(src.objectSize) : item.sizeBytes;

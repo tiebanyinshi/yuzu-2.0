@@ -861,17 +861,19 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
   app.get('/api/oa/payroll/batches/:id/files/:fileId', { preHandler: canManage }, async (req, reply) => {
     const { id, fileId } = parse(FileParam, req.params);
     await loadBatch(sql, id, await scopeOf(sql, req.actor));
-    const [f] = await sql<{
-      fileName: string;
-      size: number;
-      iv: Buffer;
-      tag: Buffer;
-      ciphertext: Buffer | null;
-      keyId: string;
-      storage: 'db' | 'external';
-      objectKey: string | null;
-      objectSize: string | number | null;
-    }[]>`
+    const [f] = await sql<
+      {
+        fileName: string;
+        size: number;
+        iv: Buffer;
+        tag: Buffer;
+        ciphertext: Buffer | null;
+        keyId: string;
+        storage: 'db' | 'external';
+        objectKey: string | null;
+        objectSize: string | number | null;
+      }[]
+    >`
       SELECT f.file_name, f.size, f.iv, f.tag, f.ciphertext, f.key_id, f.storage, o.key AS object_key, o.size_bytes AS object_size
       FROM oa_payroll_files f LEFT JOIN blob_objects o ON o.id = f.object_id
       WHERE f.id = ${fileId} AND f.batch_id = ${id}`;

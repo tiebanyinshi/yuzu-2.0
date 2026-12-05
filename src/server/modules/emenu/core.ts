@@ -141,12 +141,7 @@ export async function emenuImage(db: Db, config: object, id: number, staffId: nu
     SELECT i.mime, i.size_bytes, i.data, i.storage, o.key AS object_key
     FROM emenu_images i LEFT JOIN blob_objects o ON o.id = i.object_id WHERE i.id = ${id}`;
   if (!img) throw notFound('图片不存在');
-  const data = await readBlobBuffer(
-    db,
-    config,
-    { storage: img.storage, data: img.data, objectKey: img.objectKey, sizeBytes: Number(img.sizeBytes) },
-    { staffId, via: 'emenu_image' },
-  );
+  const data = await readBlobBuffer(db, config, { storage: img.storage, data: img.data, objectKey: img.objectKey, sizeBytes: Number(img.sizeBytes) }, { staffId, via: 'emenu_image' });
   return { mime: img.mime, data };
 }
 

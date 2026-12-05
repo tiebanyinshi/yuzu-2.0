@@ -64,8 +64,7 @@ let empNo1: string;
 let stdTpl: PayslipTemplate;
 let tech1Id: number;
 
-const rawGet = (url: string, cookie?: string, extraHeaders: Record<string, string> = {}) =>
-  ctx.app.inject({ method: 'GET', url, headers: { ...(cookie ? { cookie } : {}), ...extraHeaders } });
+const rawGet = (url: string, cookie?: string, extraHeaders: Record<string, string> = {}) => ctx.app.inject({ method: 'GET', url, headers: { ...(cookie ? { cookie } : {}), ...extraHeaders } });
 
 beforeAll(async () => {
   ctx = await setup();
@@ -222,18 +221,20 @@ describe('QM14 S6 第 2 批（迁移 798）：工资密文 / Design / 媒体图�
     });
     expect(imp2.status, JSON.stringify(imp2.body)).toBe(200);
 
-    const [extRow] = await ctx.sql<{
-      storage: string;
-      sha256: string;
-      size: number;
-      iv: Buffer;
-      tag: Buffer;
-      keyId: string;
-      ciphertext: Buffer | null;
-      objectKey: string;
-      objectSha: string;
-      objectSize: number;
-    }[]>`
+    const [extRow] = await ctx.sql<
+      {
+        storage: string;
+        sha256: string;
+        size: number;
+        iv: Buffer;
+        tag: Buffer;
+        keyId: string;
+        ciphertext: Buffer | null;
+        objectKey: string;
+        objectSha: string;
+        objectSize: number;
+      }[]
+    >`
       SELECT f.storage, f.sha256, f.size, f.iv, f.tag, f.key_id, f.ciphertext,
              o.key AS object_key, o.sha256 AS object_sha, o.size_bytes::int AS object_size
       FROM oa_payroll_files f JOIN blob_objects o ON o.id = f.object_id WHERE f.id = ${imp2.body.fileId}`;
@@ -516,13 +517,9 @@ describe('QM14 S6 第 2 批（迁移 798）：工资密文 / Design / 媒体图�
 
     // 3. 卷不可用时三张表写新图全部 503 BLOB_STORE_UNAVAILABLE（B9）
     setBlobStoreForTest(ctx.config, null);
-    expect(
-      (await api(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/images', { mime: 'image/png', data: makePng('fail-em').toString('base64') })).status,
-    ).toBe(503);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/images', { mime: 'image/png', data: makePng('fail-em').toString('base64') })).status).toBe(503);
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/studio/assets', { name: 'fail', data: makePng('fail-st').toString('base64') })).status).toBe(503);
-    expect(
-      (await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech1Id}/photo`, { version: 2, mime: 'image/png', data: makePng('fail-tp').toString('base64') })).status,
-    ).toBe(503);
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech1Id}/photo`, { version: 2, mime: 'image/png', data: makePng('fail-tp').toString('base64') })).status).toBe(503);
     setBlobStoreForTest(ctx.config, store);
 
     // 4. 全部读入口验证 + 小程序 3 参 readStudioAssetFor 兼容读（不改 src/server/modules/mp/）
@@ -628,7 +625,7 @@ describe('QM14 S6 第 2 批（迁移 798）：工资密文 / Design / 媒体图�
     // 7. S3 清单 & S4 GC 保护（关闭回退窗口后仍因业务表引用而不收）
     const manifestObjs = await queryBlobManifestObjects(ctx.sql);
     expect(manifestObjs.some((o) => o.key === sharedKey)).toBe(true);
-    await setBlobGcSettings(ctx.sql, store, { enabled: true, quarantineDays: 7, rollbackWindowDays: 0 }, ctx.ownerId);
+    await setBlobGcSettings(ctx.sql, store, { enabled: true, quarantineDays: 7, rollbackWindowDays: 1 }, ctx.ownerId);
     const gc = await runBlobGc(ctx.sql, store, { dryRun: true, domain: 'media', now: new Date(Date.now() + 86_400_000 * 40) });
     expect(gc.wouldQuarantine.some((x) => x.key === sharedKey)).toBe(false);
     expect(gc.skipped.some((x) => x.key === sharedKey && x.reason === 'referenced')).toBe(true);
