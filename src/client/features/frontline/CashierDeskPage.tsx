@@ -43,7 +43,7 @@ import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter'
 import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam, useMateChoices } from './cashierDeskTeam';
-import { creditedOf, notifyOverPaid, payByNote, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
+import { creditedOf, notifyOverPaid, payByNote, rechargeNeedOf, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
@@ -1491,8 +1491,8 @@ export function CashierDeskPage() {
           setRechargeId(memberId);
         }}
       />
-      {/* 8.3.37 I13：充值框按这一单的应收推荐最低充值档（充多少、这一单就能全用储值结） */}
-      <CashierDeskRecharge memberId={rechargeId} due={dueShown !== null && dueShown > 0 ? { cents: dueShown, label: '这一单应收' } : undefined} onClose={() => setRechargeId(null)} />
+      {/* 8.3.37 I13：充值框推荐最低充值档；按「还要这位会员用储值付的」算，和会员条口径一样（rechargeNeedOf，收银台排查 2026-12-05） */}
+      <CashierDeskRecharge memberId={rechargeId} due={rechargeNeedOf(rechargeId, dueShown, depositOffset, paying ? pay : null, p?.deposits)} onClose={() => setRechargeId(null)} />
     </div>
   );
 }
