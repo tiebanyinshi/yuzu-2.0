@@ -6,6 +6,7 @@ import type { BoardTag } from '../src/shared/frontdesk';
 import { DEFAULT_GUEST_RULES } from '../src/shared/frontdesk-v8223';
 import { payMethodsOf, riskOf } from '../src/client/features/frontline/cashierDeskModel';
 import { dropPayees } from '../src/client/features/frontline/cashierDeskTeam';
+import { addPlan } from '../src/client/features/frontline/cashierDeskTeamLeave';
 import { creditedOf, overPaidNotice, payByNote, rechargeNeedOf, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
 import type { TagDeposit } from '../src/shared/tag-deposit';
 import { refreshRowMembers, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
@@ -137,5 +138,24 @@ describe('rechargeNeedOf：「去充值」的至少充多少与会员条口径�
     expect(rechargeNeedOf(7, 10_000, 10_000, null, [])).toBeUndefined();
     expect(rechargeNeedOf(null, 10_000, 0, null, [])).toBeUndefined();
     expect(rechargeNeedOf(7, null, 0, null, [])).toBeUndefined();
+  });
+});
+
+describe('addPlan：滴进来的牌所在的团已有人先离场，在店的几张一起加（排查 2026-12-05）', () => {
+  const tag = (code: string, id: number, groupId: number | null) => ({ code, visit: { id, groupId, memberName: null, guestLabel: '', amountCents: 100, lineCount: 1 } }) as unknown as BoardTag;
+  const a = tag('A1', 1, 9);
+  const b = tag('A2', 2, 9);
+  const c = tag('A3', 3, 9);
+  const solo = tag('B1', 4, null);
+
+  it('有人先离场的团：这个团在店的几张都加，已在这次结账里的不重复加', () => {
+    const plan = addPlan(a, [a, b, c, solo], new Set([9]), [{ visitId: 3 }]);
+    expect(plan.rows.map((r) => r.tagCode)).toEqual(['A1', 'A2']);
+    expect(plan.notice.body).toMatch(/有人先离场/);
+  });
+
+  it('普通的同行组、散客：照旧只加这一张', () => {
+    expect(addPlan(a, [a, b, c], new Set(), []).rows.map((r) => r.tagCode)).toEqual(['A1']);
+    expect(addPlan(solo, [solo], new Set([9]), []).rows.map((r) => r.tagCode)).toEqual(['B1']);
   });
 });

@@ -167,6 +167,17 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
     needPrepay = Math.max(0, due - paid);
   } else if (team.payMode === 'partial_self') {
     needPrepay = Math.max(0, selfAmount - prepaid);
+    // 主手牌已经先走（收银台排查 2026-12-05）：那时收的全团预付已含这位的自付部分，原来照样要这位另收、同一笔收两次。
+    // 但主手牌走了以后新加的消费没人押着（Codex 安全审查 #223）：按全团此刻应收与全团押着的现金类预付比，
+    // 只要这位补「自付还差的」与「全团还差的」里小的那个——押着的够全团就不用再收，不够就照样收、不让新加的没人付就放行
+    const masterLeft = members.some((m) => Number(m.visitId) === team.masterVisitId && m.leftAt !== null);
+    if (masterLeft && needPrepay > 0) {
+      const ids = members.map((m) => Number(m.visitId));
+      const tp = await previewCheckout(deps, ids, at, tx);
+      const due = tp.discountBase ?? tp.totalAmount - (tp.lineDiscountAmount ?? 0);
+      const paid = offsetOf(await depositsOf(tx, ids, true), ['current_bill_prepay', 'group_master_prepay']);
+      needPrepay = Math.min(needPrepay, Math.max(0, due - paid));
+    }
   }
   return { ...base, lines, masterAmount, selfAmount, prepaid, teamDue, teamPrepaid, needPrepay, blockers };
 }
