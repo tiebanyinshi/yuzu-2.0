@@ -100,7 +100,7 @@ import {
   type Act,
   type Recent,
 } from './kitchenDeskSide';
-import { CfgTable, PassGrid, StationTable, SummaryTable } from './kitchenDeskViews';
+import { AllDayStrip, CfgTable, PassGrid, StationTable, SummaryTable } from './kitchenDeskViews';
 import { createDigitHold } from './roomDeskModel';
 
 const NEED_KITCHEN = '开始做、做好、撤回、沽清要「厨房出品」权限';
@@ -885,6 +885,7 @@ export function KitchenDeskPage() {
               </Notice>
             )}
           </div>
+          {view === 'rows' && board && <AllDayStrip rows={rows} />}
           <div className="min-h-0 flex-1 overflow-auto" data-testid="kitchen-list">
             {view === 'rows' && board && (
               <StationTable
