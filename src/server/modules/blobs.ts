@@ -16,8 +16,8 @@ import { settingRow, upsertSetting } from '../lib/store-settings';
 
 export const BLOB_OFFLOAD_MODES = ['off', 'read', 'write'] as const;
 export type BlobOffloadMode = (typeof BLOB_OFFLOAD_MODES)[number];
-/** 当前已接入库外写/搬运的安全域（S1–S2 培训；S6 第 1 批 oa / erp / govflow） */
-export const BLOB_OFFLOAD_DOMAINS = ['training', 'oa', 'erp', 'govflow'] as const;
+/** 当前已接入库外写/搬运的安全域（S1–S2 培训；S6 第 1 批 oa / erp / govflow；S6 第 2 批 payroll / design / media） */
+export const BLOB_OFFLOAD_DOMAINS = ['training', 'oa', 'erp', 'govflow', 'payroll', 'design', 'media'] as const;
 export type BlobOffloadDomain = (typeof BLOB_OFFLOAD_DOMAINS)[number];
 const SETTING_KEY = 'blob_offload';
 
@@ -38,6 +38,11 @@ const BLOB_OBJECT_REFS: readonly BlobObjectRefTable[] = [
   { table: 'oa_attachments', column: 'object_id', storageColumn: 'storage', domain: 'oa' },
   { table: 'erp_files', column: 'object_id', storageColumn: 'storage', domain: 'erp' },
   { table: 'gf_files', column: 'object_id', storageColumn: 'storage', domain: 'govflow' },
+  { table: 'oa_payroll_files', column: 'object_id', storageColumn: 'storage', domain: 'payroll' },
+  { table: 'design_asset_versions', column: 'object_id', storageColumn: 'storage', domain: 'design' },
+  { table: 'emenu_images', column: 'object_id', storageColumn: 'storage', domain: 'media' },
+  { table: 'studio_assets', column: 'object_id', storageColumn: 'storage', domain: 'media' },
+  { table: 'technician_photos', column: 'object_id', storageColumn: 'storage', domain: 'media' },
 ] as const;
 
 /** 列出所有引用 blob_objects 的业务表（S3 备份清单、S4 GC 共用；tests/blob-backup-manifest.test.ts 核对 pg_constraint 外键不漏登记） */
@@ -243,6 +248,9 @@ export async function blobOffloadConfig(db: Db): Promise<{ mode: BlobOffloadMode
     oa: isMode(rawDomains.oa) ? rawDomains.oa : 'off',
     erp: isMode(rawDomains.erp) ? rawDomains.erp : 'off',
     govflow: isMode(rawDomains.govflow) ? rawDomains.govflow : 'off',
+    payroll: isMode(rawDomains.payroll) ? rawDomains.payroll : 'off',
+    design: isMode(rawDomains.design) ? rawDomains.design : 'off',
+    media: isMode(rawDomains.media) ? rawDomains.media : 'off',
   } satisfies Record<BlobOffloadDomain, BlobOffloadMode>;
   return { mode, domains };
 }
@@ -489,6 +497,11 @@ export async function blobSummary(sql: Sql, config: object) {
   const oa = await countStorage(sql, 'oa_attachments');
   const erp = await countStorage(sql, 'erp_files');
   const govflow = await countStorage(sql, 'gf_files');
+  const payroll = await countStorage(sql, 'oa_payroll_files');
+  const design = await countStorage(sql, 'design_asset_versions');
+  const emenu = await countStorage(sql, 'emenu_images');
+  const studio = await countStorage(sql, 'studio_assets');
+  const technicianPhotos = await countStorage(sql, 'technician_photos');
   const objects = await sql<{ status: string; n: number; bytes: string }[]>`
     SELECT status, count(*)::int AS n, coalesce(sum(size_bytes), 0)::text AS bytes FROM blob_objects GROUP BY status ORDER BY status`;
   const [hasQuarantine] = await sql<{ ok: boolean }[]>`SELECT to_regclass('public.blob_gc_quarantine') IS NOT NULL AS ok`;
@@ -504,5 +517,14 @@ export async function blobSummary(sql: Sql, config: object) {
     quarantineDays: typeof gcRow?.value?.quarantineDays === 'number' ? gcRow.value.quarantineDays : 7,
     rollbackWindowDays: typeof gcRow?.value?.rollbackWindowDays === 'number' ? gcRow.value.rollbackWindowDays : 30,
   };
-  return { mode: cfg.mode, domains: cfg.domains, health: await blobHealthOf(config), training, tables: { training, oa, erp, govflow }, objects, gc, quarantine };
+  return {
+    mode: cfg.mode,
+    domains: cfg.domains,
+    health: await blobHealthOf(config),
+    training,
+    tables: { training, oa, erp, govflow, payroll, design, emenu, studio, technicianPhotos },
+    objects,
+    gc,
+    quarantine,
+  };
 }

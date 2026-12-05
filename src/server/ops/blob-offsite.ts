@@ -715,9 +715,10 @@ export async function pullOffsiteBlobs(opts: {
     }
     res.manifest = manifest;
 
-    // 2. 如需写入恢复备份目录，withDump 时先全部下载解密并校验通过，再按 .blobs.json → .json → .dump 原子发布，避免留下半截目录
     const targetBackupDir = opts.toBackupDir ? resolve(opts.toBackupDir) : null;
-    if (!opts.verifyOnly && targetBackupDir) {
+    // 库外对象和可选的数据库清单核对完，再把备份文件交给恢复工具；.dump 最后出现。
+    const publishBackupFiles = async () => {
+      if (opts.verifyOnly || !targetBackupDir) return;
       await mkdir(targetBackupDir, { recursive: true });
       let stagedJson: Buffer | null = null;
       let stagedDumpTmp: string | null = null;
@@ -792,9 +793,9 @@ export async function pullOffsiteBlobs(opts: {
         await fsyncDir(targetBackupDir);
         res.pulledDumpFiles.push(backupName);
       }
-    }
+    };
 
-    // 3. 如需写入专用卷，先做 B9 专用卷防护校验
+    // 如需写入专用卷，先做 B9 专用卷防护校验
     let destStore: BlobStore | null = null;
     if (!opts.verifyOnly && !targetBackupDir && manifest.objects.length > 0) {
       if (opts.destStore) {
@@ -894,17 +895,7 @@ export async function pullOffsiteBlobs(opts: {
       }
     }
 
-    if (res.missing.length > 0) {
-      res.lines.push(`✗ 异地取回/解密失败（${res.missing.length} 个）：${res.missing.map((m) => `${m.key}（${m.reason}）`).join('、')}`);
-    } else if (opts.verifyOnly) {
-      res.lines.push(`✓ 异地密文全部可解开且摘要一致（共 ${res.verified.length} 个对象，清单 ${manifest.digest.slice(0, 12)}…）`);
-    } else {
-      const targetDesc = targetBackupDir ? `备份目录 ${targetBackupDir}` : '专用卷';
-      const dumpNote = res.pulledDumpFiles.length ? `，附带文件 ${res.pulledDumpFiles.join('、')}` : '';
-      res.lines.push(`✓ 已从 ${opts.store.targetLabel} 解密取回到${targetDesc}：新取回 ${res.pulled.length} 个，已有跳过 ${res.skipped.length} 个${dumpNote}`);
-    }
-
-    // 5. 可选核对已恢复数据库的对象清单 digest
+    // 可选核对已恢复数据库的对象清单 digest
     if (opts.sql) {
       const dbObjects = await queryBlobManifestObjects(opts.sql);
       const dbDigest = computeBlobManifestDigest(dbObjects);
@@ -914,6 +905,19 @@ export async function pullOffsiteBlobs(opts: {
       } else {
         res.lines.push(`✓ 恢复后数据库的对象清单摘要与异地清单一致（${dbDigest.slice(0, 12)}…）`);
       }
+    }
+
+    if (res.ok) await publishBackupFiles();
+    if (res.missing.length > 0) {
+      res.lines.push(`✗ 异地取回/解密失败（${res.missing.length} 个）：${res.missing.map((m) => `${m.key}（${m.reason}）`).join('、')}`);
+    } else if (!res.ok) {
+      return res;
+    } else if (opts.verifyOnly) {
+      res.lines.push(`✓ 异地密文全部可解开且摘要一致（共 ${res.verified.length} 个对象，清单 ${manifest.digest.slice(0, 12)}…）`);
+    } else {
+      const targetDesc = targetBackupDir ? `备份目录 ${targetBackupDir}` : '专用卷';
+      const dumpNote = res.pulledDumpFiles.length ? `，附带文件 ${res.pulledDumpFiles.join('、')}` : '';
+      res.lines.push(`✓ 已从 ${opts.store.targetLabel} 解密取回到${targetDesc}：新取回 ${res.pulled.length} 个，已有跳过 ${res.skipped.length} 个${dumpNote}`);
     }
 
     return res;
