@@ -3,14 +3,16 @@
 // 新建带操作编号（与批量开通一样走「结果待确认」：结果不确定的记在本机，在页面上方查回、按原内容重新提交或确认作废，确认前不能再建）；
 // 修改带版本：别人先改过就提示并载入最新的；结果不确定的关掉对话框重新载入（旧请求晚到也会因为版本对不上被拒绝）。
 
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { LocateFixed, Plus, Search } from 'lucide-react';
+import { ChevronDown, LocateFixed, Plus, Search } from 'lucide-react';
 import {
+  departmentOfPosition,
   OA_LOCATION_RADIUS_DEFAULT,
   OA_SHIFT_NAME_MAX,
   SHIFT_WINDOW_DEFAULTS,
   shiftProblem,
+  type AttendanceEmployee,
   type AttendanceSetup,
   type AttendanceSetupSaved,
   type OaAttendanceGroup,
@@ -19,7 +21,7 @@ import {
   type OaShiftTimes,
 } from '@shared/oa';
 import type { GeoInfo, GeoPlace } from '@shared/geo';
-import { positionLabel } from '@shared/positions';
+import { departmentName, ORG_DEPARTMENTS, positionLabel } from '@shared/positions';
 import { clockText, parseClock, shiftTimeText } from '@shared/technician-admin';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
@@ -32,7 +34,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useActiveSubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
 import { AttendanceMonthlyTab } from './AttendanceMonthlyTab';
 import { AttendanceResultsTab } from './AttendanceResultsTab';
@@ -278,7 +280,7 @@ function ShiftDialog({ target, onClose }: { target: OaShift | 'new' | null; onCl
   const problem = !name.trim()
     ? '请填写班次的名字'
     : startMinute === null || endMinute === null
-      ? '上下班时间按 HH:MM 填'
+      ? '请选上下班时间'
       : (restStart.trim() && restStartMinute === null) || (restEnd.trim() && restEndMinute === null)
         ? '休息时间按 HH:MM 填'
         : !times
@@ -319,16 +321,16 @@ function ShiftDialog({ target, onClose }: { target: OaShift | 'new' | null; onCl
           <Input value={name} maxLength={OA_SHIFT_NAME_MAX} onChange={(e) => setName(e.target.value)} placeholder="如 早班、夜班" data-testid="att-shift-name" />
         </Field>
         <Field label="上班时间">
-          <Input value={start} onChange={(e) => setStart(e.target.value)} placeholder="08:00" inputMode="numeric" data-testid="att-shift-start" />
+          <TimeSelect value={start} onChange={setStart} label="上班时间" testId="att-shift-start" />
         </Field>
         <Field label="下班时间" hint={startMinute !== null && endMinute !== null && endMinute <= startMinute ? '跨天班：下班在第二天' : undefined}>
-          <Input value={end} onChange={(e) => setEnd(e.target.value)} placeholder="16:00" inputMode="numeric" data-testid="att-shift-end" />
+          <TimeSelect value={end} onChange={setEnd} label="下班时间" testId="att-shift-end" />
         </Field>
         <Field label="休息开始（可不填）">
-          <Input value={restStart} onChange={(e) => setRestStart(e.target.value)} placeholder="12:00" inputMode="numeric" />
+          <TimeSelect value={restStart} onChange={setRestStart} label="休息开始" optional testId="att-shift-rest-start" />
         </Field>
         <Field label="休息结束（可不填）">
-          <Input value={restEnd} onChange={(e) => setRestEnd(e.target.value)} placeholder="13:00" inputMode="numeric" />
+          <TimeSelect value={restEnd} onChange={setRestEnd} label="休息结束" optional testId="att-shift-rest-end" />
         </Field>
       </div>
       <p className="mt-5 mb-2 text-[13px] font-bold text-ink-2">打卡窗口（分钟）</p>
@@ -659,7 +661,6 @@ function GroupDialog({ setup, target, onClose }: { setup: AttendanceSetup; targe
   const [active, setActive] = useState(true);
   const [locations, setLocations] = useState<number[]>([]);
   const [members, setMembers] = useState<number[]>([]);
-  const [search, setSearch] = useState('');
   const save = useSave(onClose);
   useResetOnOpen(
     !!target,
@@ -670,16 +671,11 @@ function GroupDialog({ setup, target, onClose }: { setup: AttendanceSetup; targe
       setActive(existing?.active ?? true);
       setLocations(existing?.locationIds ?? []);
       setMembers(existing?.memberIds ?? []);
-      setSearch('');
       save.setError(null);
     },
     [target],
   );
   const groupName = (id: number | null) => setup.groups.find((g) => g.id === id)?.name;
-  const shown = useMemo(() => {
-    const k = search.trim();
-    return setup.employees.filter((e) => !k || e.name.includes(k) || positionLabel(e.position).includes(k));
-  }, [setup.employees, search]);
   const activeLocations = locations.filter((id) => setup.locations.find((l) => l.id === id)?.active);
   const problem = !name.trim() ? '请填写考勤组的名字' : active && gps && activeLocations.length === 0 ? '要 GPS 打卡的考勤组至少选一个启用中的打卡点' : null;
   const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
@@ -737,41 +733,7 @@ function GroupDialog({ setup, target, onClose }: { setup: AttendanceSetup; targe
             </div>
           )}
         </div>
-        <div>
-          <div className="mb-2 flex flex-wrap items-center gap-3">
-            <p className="text-[13px] font-semibold text-ink-2">成员（已选 {members.length} 人）</p>
-            <div className="relative ml-auto w-full sm:w-56">
-              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" />
-              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜姓名或岗位" className="pl-9" data-testid="att-group-search" />
-            </div>
-          </div>
-          <div className="max-h-64 overflow-y-auto rounded-lg border border-line">
-            {shown.length === 0 ? (
-              <p className="px-4 py-6 text-center text-[13px] text-ink-3">没有找到员工</p>
-            ) : (
-              shown.map((e) => {
-                const other = e.groupId !== null && e.groupId !== existing?.id ? groupName(e.groupId) : undefined;
-                const on = members.includes(e.staffId);
-                return (
-                  <label key={e.staffId} className={cn('flex cursor-pointer items-center gap-3 border-b border-line px-4 py-2.5 last:border-b-0', on && 'bg-pine-tint')}>
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      onChange={() => setMembers((x) => toggle(x, e.staffId))}
-                      className="size-4 accent-[var(--color-pine)]"
-                      data-testid={`att-group-member-${e.name}`}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="text-[14px] font-medium text-ink">{e.name}</span>
-                      <span className="ml-2 text-[12.5px] text-ink-3">{positionLabel(e.position)}</span>
-                    </span>
-                    {other && <span className="text-[12px] text-ember">{on ? `从「${other}」挪过来` : `在「${other}」`}</span>}
-                  </label>
-                );
-              })
-            )}
-          </div>
-        </div>
+        <MemberPicker employees={setup.employees} members={members} onChange={setMembers} otherGroup={(e) => (e.groupId !== null && e.groupId !== existing?.id ? groupName(e.groupId) : undefined)} />
         {existing && (
           <ConfirmCheck checked={!active} onChange={(v) => setActive(!v)} tone="clay">
             停用这个考勤组（成员都移出，回到「没进考勤组」）
@@ -779,6 +741,150 @@ function GroupDialog({ setup, target, onClose }: { setup: AttendanceSetup; targe
         )}
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * 成员：按部门分组（店主 2026-12-05「应该分好部门，找到某个部门之后选人，还可以对整个部门全选」）。
+ *   · 部门按组织架构的顺序，没定岗位的放「未分部门」；可以只看某一个部门，也可以按姓名、岗位搜。
+ *   · 部门标题的勾选框：全选 / 取消这个部门（搜索时只管搜出来的那几个人）；选了一部分时显示半选。
+ *   · 在别的考勤组的人选进来，保存后从原来的组挪过来（一个人只在一个考勤组），标题上写着有几位。
+ */
+function MemberPicker({
+  employees,
+  members,
+  onChange,
+  otherGroup,
+}: {
+  employees: AttendanceEmployee[];
+  members: number[];
+  onChange: (ids: number[]) => void;
+  otherGroup: (e: AttendanceEmployee) => string | undefined;
+}) {
+  const [search, setSearch] = useState('');
+  const [dept, setDept] = useState('');
+  const [folded, setFolded] = useState<Set<string>>(new Set());
+  const k = search.trim();
+  const groups = useMemo(() => {
+    const order = new Map<string, number>(ORG_DEPARTMENTS.map((d, i) => [d.key, i]));
+    const by = new Map<string, AttendanceEmployee[]>();
+    for (const e of employees) {
+      const key = departmentOfPosition(e.position) ?? '';
+      by.set(key, [...(by.get(key) ?? []), e]);
+    }
+    return [...by.entries()]
+      .map(([key, list]) => ({ key, name: key ? departmentName(key) : '未分部门', all: list }))
+      .sort((a, b) => (a.key === '' ? 1 : b.key === '' ? -1 : (order.get(a.key) ?? 99) - (order.get(b.key) ?? 99) || a.name.localeCompare(b.name, 'zh')));
+  }, [employees]);
+  const chosen = new Set(members);
+  const shown = groups
+    .filter((g) => !dept || g.key === dept)
+    .map((g) => ({ ...g, list: g.all.filter((e) => !k || e.name.includes(k) || positionLabel(e.position).includes(k)) }))
+    .filter((g) => g.list.length > 0);
+  const setMany = (ids: number[], on: boolean) => onChange(on ? [...new Set([...members, ...ids])] : members.filter((id) => !ids.includes(id)));
+  const toggleFold = (key: string) =>
+    setFolded((f) => {
+      const next = new Set(f);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  return (
+    <div data-testid="att-group-members">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <p className="mr-auto text-[13px] font-semibold text-ink-2">成员（已选 {members.length} 人）</p>
+        <Select value={dept} onChange={(e) => setDept(e.target.value)} fullWidth={false} className="w-full sm:w-40" aria-label="只看某个部门" data-testid="att-group-dept">
+          <option value="">全部部门</option>
+          {groups.map((g) => (
+            <option key={g.key} value={g.key}>
+              {g.name}（{g.all.length}）
+            </option>
+          ))}
+        </Select>
+        <div className="relative w-full sm:w-48">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" />
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜姓名或岗位" className="pl-9" data-testid="att-group-search" />
+        </div>
+      </div>
+      <div className="max-h-80 overflow-y-auto rounded-lg border border-line">
+        {shown.length === 0 ? (
+          <p className="px-4 py-6 text-center text-[13px] text-ink-3">没有找到员工</p>
+        ) : (
+          shown.map((g) => {
+            const ids = g.list.map((e) => e.staffId);
+            const picked = ids.filter((id) => chosen.has(id)).length;
+            const moving = g.list.filter((e) => chosen.has(e.staffId) && otherGroup(e)).length;
+            const open = !folded.has(g.key) || !!k;
+            return (
+              <section key={g.key} className="border-b border-line last:border-b-0" data-testid={`att-group-dept-${g.name}`}>
+                <div className="sticky top-0 z-[1] flex items-center gap-3 bg-paper-2 px-4 py-2">
+                  <DeptCheck
+                    checked={picked === ids.length}
+                    partial={picked > 0 && picked < ids.length}
+                    onChange={(on) => setMany(ids, on)}
+                    label={`${picked === ids.length ? '取消' : '全选'}${g.name}${k ? '（搜出来的）' : ''}`}
+                    testId={`att-group-dept-all-${g.name}`}
+                  />
+                  <button type="button" onClick={() => toggleFold(g.key)} aria-expanded={open} className="tap relative flex min-w-0 flex-1 items-center gap-2 text-left">
+                    <span className="truncate text-[13.5px] font-bold text-ink">{g.name}</span>
+                    <span className="num text-[12px] text-ink-3">
+                      已选 {picked}/{ids.length}
+                    </span>
+                    {moving > 0 && <span className="text-[12px] text-ember">其中 {moving} 人从别的组挪过来</span>}
+                    <ChevronDown className={cn('ml-auto size-4 shrink-0 text-ink-3 transition-transform', open && 'rotate-180')} />
+                  </button>
+                </div>
+                {open &&
+                  g.list.map((e) => {
+                    const other = otherGroup(e);
+                    const on = chosen.has(e.staffId);
+                    return (
+                      <label key={e.staffId} className={cn('flex cursor-pointer items-center gap-3 border-t border-line py-2.5 pr-4 pl-11', on && 'bg-pine-tint')}>
+                        <input type="checkbox" checked={on} onChange={() => setMany([e.staffId], !on)} className="size-4 accent-[var(--color-pine)]" data-testid={`att-group-member-${e.name}`} />
+                        <span className="min-w-0 flex-1">
+                          <span className="text-[14px] font-medium text-ink">{e.name}</span>
+                          <span className="ml-2 text-[12.5px] text-ink-3">{positionLabel(e.position)}</span>
+                        </span>
+                        {other && <span className="text-[12px] text-ember">{on ? `从「${other}」挪过来` : `在「${other}」`}</span>}
+                      </label>
+                    );
+                  })}
+              </section>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 部门全选：三态勾选框（全选 / 半选 / 没选） */
+function DeptCheck({ checked, partial, onChange, label, testId }: { checked: boolean; partial: boolean; onChange: (on: boolean) => void; label: string; testId: string }) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = partial;
+  }, [partial]);
+  return <input ref={ref} type="checkbox" checked={checked} onChange={() => onChange(!checked)} aria-label={label} className="size-4 shrink-0 accent-[var(--color-pine)]" data-testid={testId} />;
+}
+
+/** 一天里每 15 分钟一个（00:00–23:45） */
+const TIME_OPTIONS = Array.from({ length: 96 }, (_, i) => clockText(i * 15));
+
+/**
+ * 班次的时间：下拉选，每 15 分钟一档（店主 2026-12-05「时间不应该手动填写，需要可下拉选择」）。
+ * 以前存的不在整刻钟上的时间（如 08:10）照样列出来，不会被改掉；可不填的多一项「不休息」。
+ */
+function TimeSelect({ value, onChange, label, optional, testId }: { value: string; onChange: (v: string) => void; label: string; optional?: boolean; testId: string }) {
+  const options = value && !TIME_OPTIONS.includes(value) ? [...TIME_OPTIONS, value].sort() : TIME_OPTIONS;
+  return (
+    <Select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} data-testid={testId}>
+      {optional && <option value="">不休息</option>}
+      {options.map((t) => (
+        <option key={t} value={t}>
+          {t}
+        </option>
+      ))}
+    </Select>
   );
 }
 
