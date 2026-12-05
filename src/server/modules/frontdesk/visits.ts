@@ -1220,6 +1220,7 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     'group_buy_hold',
     'group_buy_hold_remove',
     'team_leave',
+    'group_master',
   ] as const;
   if ((onVisit as readonly string[]).includes(row.opType)) {
     return {

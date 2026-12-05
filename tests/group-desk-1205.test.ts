@@ -32,7 +32,8 @@ const leaveEarly = (visitId: number) =>
     await tx`SELECT set_config('yuzu.team_leave', 'on', true)`;
     await tx`UPDATE visits SET team_left_at = now(), team_left_by = ${ctx.ownerId}, ticket_end_at = now() WHERE id = ${visitId}`;
   });
-const setMaster = (id: number, visitId: number) => api<GroupBookingDetail & { error: { code: string } }>(ctx.app, ctx.clerk, 'POST', `/api/group-bookings/${id}/master`, { visitId });
+const setMaster = (id: number, visitId: number, clientKey: string = randomUUID()) =>
+  api<GroupBookingDetail & { error: { code: string } }>(ctx.app, ctx.clerk, 'POST', `/api/group-bookings/${id}/master`, { clientKey, visitId });
 
 beforeAll(async () => {
   ctx = await setup();
@@ -98,6 +99,22 @@ describe('1205-06 主手牌单独设置', () => {
     // 记一条操作日志
     const [log] = await ctx.sql<{ detail: { from: number; to: number } }[]>`SELECT detail FROM audit_logs WHERE action = 'group_master_changed' ORDER BY id DESC LIMIT 1`;
     expect(log!.detail.to).toBe(k8);
+  });
+
+  it('换主手牌带操作编号：甲的请求已生效、回应丢了，乙随后换走，甲原样重提只返回第一次的结果、不把主手牌改回去；同一编号换了内容拒绝（Codex #245）', async () => {
+    const b = await booking({ businessDate: today, teamName: '编号团', leaderName: '丁', expectedCount: 3 });
+    const r = await issue(b.id, ['K015', 'K016', 'K017']);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const id = (code: string) => r.body.visits.find((x) => x.tagCode === code)!.id;
+    const keyA = randomUUID();
+    expect((await setMaster(b.id, id('K016'), keyA)).body.masterTagCode).toBe('K016');
+    expect((await setMaster(b.id, id('K017'))).body.masterTagCode).toBe('K017');
+    const replay = await setMaster(b.id, id('K016'), keyA);
+    expect(replay.status, JSON.stringify(replay.body)).toBe(200);
+    expect(replay.body.masterTagCode).toBe('K017');
+    const mismatch = await setMaster(b.id, id('K015'), keyA);
+    expect(mismatch.status).toBe(409);
+    expect((await detail(b.id)).masterTagCode).toBe('K017');
   });
 
   it('不在这个团的、已离店的、先离场的不能设；主手牌先离场了不能换走；结束接待以后不能换', async () => {

@@ -13,7 +13,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS, type CheckinResult, type TagZone } from '@shared/frontdesk';
 import { useBoard } from '../frontdesk/queries';
 import { GROUP_BOOKING_SOURCE_LABELS, GROUP_BOOKING_STATUS_LABELS, GROUP_PAY_MODE_LABELS, remainingOf, type GroupBookingDetail, type GroupBookingSummary } from '@shared/group-reception';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useBusinessToday } from '../../lib/revenue';
 import { useCan, useSession } from '../../lib/session';
@@ -146,6 +146,8 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
   const board = useBoard();
   const [closing, setClosing] = useState(false);
   const op = useFrontdeskOp<CheckinResult>({ type: 'checkin', visitId: null, staffName: session.staff.displayName, pick: (found) => ('checkin' in found ? found.checkin : null) });
+  // 换主手牌带操作编号（group_master）：超时、断网、5xx 进「结果待确认」，处理完才能再换（Codex #245）
+  const masterOp = useFrontdeskOp<unknown>({ type: 'group_master', visitId: null, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
   const b = detail.data;
   const remaining = b ? remainingOf(b) : 0;
   const open = b ? b.status === 'reserved' || b.status === 'in_progress' : false;
@@ -228,15 +230,18 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
   /** 换主手牌（1205-06）：团里在店、没先离场的哪一张都行 */
   const makeMaster = async (visitId: number, tagCode: string) => {
     setMastering(visitId);
-    // 「设成这一张」原样再发结果一样（服务端已是这张直接返回、不重复记审计）：超时、断网、5xx 时原样再发一次确认，再不确定照实说
-    const send = () => api.post<GroupBookingDetail>(`/api/group-bookings/${b.id}/master`, { visitId });
     try {
-      const r = await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
-      onChanged(r);
-      toast({ tone: 'success', title: `主手牌改成 ${tagCode}`, body: '挂主的消费最后由这张手牌一起结' });
-    } catch (e) {
-      if (e instanceof UncertainError) toast({ tone: 'error', title: `不确定主手牌改成 ${tagCode} 没有`, body: `${errorMessage(e)}；刷新看「主」字在哪张牌上，没改再点一次（重复点不会出错）` });
-      else toast({ tone: 'error', title: '没换成', body: errorMessage(e) });
+      const done = await masterOp.submit((key) => ({
+        url: `/api/group-bookings/${b.id}/master`,
+        body: { clientKey: key, visitId },
+        tagCodes: [tagCode],
+        summary: `团队「${b.teamName}」换主手牌 → ${tagCode}`,
+        amount: null,
+      }));
+      if (done) {
+        void detail.refetch();
+        toast({ tone: 'success', title: `主手牌改成 ${tagCode}`, body: '挂主的消费最后由这张手牌一起结' });
+      }
     } finally {
       setMastering(null);
     }
@@ -322,6 +327,13 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
         </div>
       )}
       {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} />}
+      {masterOp.pending && (
+        <div className="rounded-[14px] border border-yuzu px-4 py-3" data-testid="group-master-pending">
+          <p className="text-[13px] font-bold">上一次换主手牌还没收到结果，先在这里处理完</p>
+          <PendingPanel op={masterOp} onResolved={() => void detail.refetch()} />
+        </div>
+      )}
+      {masterOp.state.phase === 'error' && <Notice tone="error" title={masterOp.state.message} />}
 
       {open && can('frontdesk.operate') && (
         <section className="grid gap-2" aria-label="按实到的人发牌">
@@ -395,7 +407,7 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
                 {open && !v.master && v.status === 'open' && !v.leftEarly && can('frontdesk.operate') && (
                   <button
                     type="button"
-                    disabled={mastering !== null}
+                    disabled={mastering !== null || !!masterOp.pending}
                     onClick={() => void makeMaster(v.visitId, v.tagCode)}
                     className="tap rounded-full px-2 py-0.5 text-[12px] font-semibold text-pine hover:bg-pine/10 disabled:opacity-50"
                     data-testid={`group-set-master-${v.tagCode}`}

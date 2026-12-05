@@ -82,7 +82,8 @@ export type FrontdeskOpType =
   | 'group_buy_hold'
   | 'group_buy_hold_remove'
   /** 团队成员先离场（8.3.39 I09，对象是离场的那张来访，在收银台） */
-  | 'team_leave';
+  | 'team_leave'
+  | 'group_master';
 
 export interface FrontdeskPendingOp {
   key: string;
@@ -146,6 +147,7 @@ export const CASHIER_OPS: readonly FrontdeskOpType[] = [
   'group_buy_hold',
   'group_buy_hold_remove',
   'team_leave',
+  'group_master',
 ];
 
 export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
@@ -195,6 +197,7 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   group_buy_hold: '登记团购券',
   group_buy_hold_remove: '撤掉团购券',
   team_leave: '团队成员离场',
+  group_master: '团队换主手牌',
 };
 
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */

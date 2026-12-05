@@ -60,6 +60,7 @@ import {
   groupTags,
   highRiskCount,
   KEYS,
+  leftAfterPartial,
   MAX_GUESTS,
   planTags,
   SEXES,
@@ -795,13 +796,15 @@ export function IssueDeskPage() {
       setGroupCur(0);
       return;
     }
-    const rest: Record<Sex, string[]> = { male: plan.male.codes.filter((c) => !got.has(c)), female: plan.female.codes.filter((c) => !got.has(c)) };
+    const left = leftAfterPartial(plan, got, kidSet, kidSex);
+    const rest = left.manual;
     const keep: Record<string, string> = {};
-    for (const c of [...rest.male, ...rest.female]) keep[c] = catFor(c);
+    for (const c of [...rest.male, ...rest.female]) if (!kidSet.has(c)) keep[c] = catFor(c);
     setCatSt({ counts: {}, pinned: keep });
     setCatMode(false);
     setManual(rest);
-    setBuf({ male: rest.male.length ? String(rest.male.length) : '', female: rest.female.length ? String(rest.female.length) : '' });
+    setBuf(left.buf);
+    setKidBuf(left.kidBuf);
     setPref({ male: null, female: null });
     setJoin({ visitId: joined?.visitId ?? sent[0]!.id, lead: joined?.lead ?? lead });
     setGroupCur(0);

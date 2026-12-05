@@ -41,7 +41,7 @@ import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../
 import { currentStoreId } from '../../lib/store-context';
 import { idParam, parse } from '../../lib/validate';
 import { hashRequest } from '../../lib/idempotency';
-import { businessDate, lockGroups, lockVisits, nextDocNo, setTxTimeouts } from './common';
+import { businessDate, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
 import { derivedKey } from './guest-tx';
 import { teamCardOf } from './group-team-card';
 
@@ -669,41 +669,48 @@ export async function closeBooking(deps: Deps, id: number, raw: unknown, ctx: Op
   return getBooking(deps.sql, id);
 }
 
-const MasterInput = z.object({ visitId: z.number('请选一张手牌').int().positive('请选一张手牌') });
+const MasterInput = z.object({
+  clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
+  visitId: z.number('请选一张手牌').int().positive('请选一张手牌'),
+});
 
 /**
  * 换主手牌（1205-06，店主 2026-12-05：主手牌单独设置，不默认第一位）：团里在店、没先离场的哪一张都能设成主手牌。
- * 主手牌已经先离场（收了全团预付）的不换。加锁：团队预订 → 同行组 → 新旧主手牌的来访（与按预订发牌、团队离场同一个顺序）
+ * 主手牌已经先离场（收了全团预付）的不换。带操作编号（group_master，迁移 857）：同一编号原样重提返回第一次的结果，
+ * 不会在别人改过以后又改回去（Codex #245）。加锁：团队预订 → 同行组 → 新旧主手牌的来访（与按预订发牌、团队离场同一个顺序）
  */
 export async function setGroupMaster(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<GroupBookingDetail> {
   const input = parse(MasterInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const requestHash = hashRequest({ op: 'group_master', bookingId: id, visitId: input.visitId });
+  await runIdempotent(deps, { key: input.clientKey, opType: 'group_master', requestHash }, async (tx) => {
     const b = await lockGroupBooking(tx, id);
     if (b.status === 'completed' || b.status === 'cancelled') throw conflict('GROUP_BOOKING_CLOSED', `这张预订${b.status === 'completed' ? '已结束接待' : '已取消'}，不能再换主手牌`);
     if (b.visitGroupId === null) throw conflict('GROUP_NOT_ISSUED', '这个团还没发牌，发了牌再设主手牌');
     await lockGroups(tx, [b.visitGroupId]);
     const [g] = await tx<{ masterVisitId: number | null }[]>`SELECT master_visit_id FROM visit_groups WHERE id = ${b.visitGroupId}`;
     const old = g?.masterVisitId === null || g?.masterVisitId === undefined ? null : Number(g.masterVisitId);
-    if (old === input.visitId) return;
-    const locked = await lockVisits(tx, old === null ? [input.visitId] : [input.visitId, old]);
+    const locked = await lockVisits(tx, old === null || old === input.visitId ? [input.visitId] : [input.visitId, old]);
     const to = locked.get(input.visitId)!;
     if (to.groupId !== b.visitGroupId || to.status !== 'open') throw conflict('VISIT_CHANGED', '这张手牌不在这个团里，或已经结账离店，请刷新');
-    const [left] = await tx<{ id: number; code: string }[]>`
-      SELECT v.id, h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id
-      WHERE v.id IN ${tx(old === null ? [input.visitId] : [input.visitId, old])} AND v.team_left_at IS NOT NULL AND v.status = 'open' ORDER BY v.id LIMIT 1`;
-    if (left) throw conflict('TEAM_MEMBER_LEFT', Number(left.id) === input.visitId ? `手牌 ${left.code} 已经先离场了，不能当主手牌` : `主手牌 ${left.code} 已经先离场（收了全团预付），不能再换`);
-    const at = ctx.at ?? new Date();
-    await tx`UPDATE visit_groups SET master_visit_id = ${input.visitId} WHERE id = ${b.visitGroupId}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
-      action: 'group_master_changed',
-      targetType: 'group_booking',
-      targetId: id,
-      detail: { bookingNo: b.bookingNo, teamName: b.teamName, groupId: b.visitGroupId, from: old, to: input.visitId },
-      ip: ctx.ip,
-      businessDate: await businessDate(tx, deps, at),
-    });
+    if (old !== input.visitId) {
+      const [left] = await tx<{ id: number; code: string }[]>`
+        SELECT v.id, h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id
+        WHERE v.id IN ${tx(old === null ? [input.visitId] : [input.visitId, old])} AND v.team_left_at IS NOT NULL AND v.status = 'open' ORDER BY v.id LIMIT 1`;
+      if (left) throw conflict('TEAM_MEMBER_LEFT', Number(left.id) === input.visitId ? `手牌 ${left.code} 已经先离场了，不能当主手牌` : `主手牌 ${left.code} 已经先离场（收了全团预付），不能再换`);
+      const at = ctx.at ?? new Date();
+      await tx`UPDATE visit_groups SET master_visit_id = ${input.visitId} WHERE id = ${b.visitGroupId}`;
+      await writeAudit(tx, {
+        staffId: ctx.actor.id,
+        action: 'group_master_changed',
+        targetType: 'group_booking',
+        targetId: id,
+        detail: { bookingNo: b.bookingNo, teamName: b.teamName, groupId: b.visitGroupId, from: old, to: input.visitId },
+        ip: ctx.ip,
+        businessDate: await businessDate(tx, deps, at),
+      });
+    }
+    await saveKey(tx, input.clientKey, 'group_master', requestHash, input.visitId, ctx.actor.id);
+    return input.visitId;
   });
   return getBooking(deps.sql, id);
 }
@@ -875,7 +882,7 @@ export function registerGroupRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     return closeBooking(deps, id, req.body, ctxOf(req));
   });
-  app.post('/api/group-bookings/:id/master', { preHandler: guardAny('group.manage', 'frontdesk.operate') }, async (req) => {
+  app.post('/api/group-bookings/:id/master', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return setGroupMaster(deps, id, req.body, ctxOf(req));
   });

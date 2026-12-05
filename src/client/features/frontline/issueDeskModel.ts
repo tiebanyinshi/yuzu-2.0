@@ -60,6 +60,18 @@ export function planTags(tags: readonly BoardTag[], areas: readonly AreaStatus[]
   return out;
 }
 
+/**
+ * 一单超过 12 位、只发出去一部分以后留在接待单里的：没发的牌照原顺序留作手点，男 / 女格只算大人，
+ * 没发的儿童回到儿童格（儿童牌在那一边排最后，留下的还是最后几张）。不把儿童算进男 / 女格，免得再多分几张
+ */
+export function leftAfterPartial(plan: IssuePlan, got: ReadonlySet<string>, kids: ReadonlySet<string>, kidSex: Sex) {
+  const manual: Record<Sex, string[]> = { male: plan.male.codes.filter((c) => !got.has(c)), female: plan.female.codes.filter((c) => !got.has(c)) };
+  const kidsLeft = manual[kidSex].filter((c) => kids.has(c)).length;
+  const adults = (s: Sex) => manual[s].length - (s === kidSex ? kidsLeft : 0);
+  const str = (n: number) => (n ? String(n) : '');
+  return { manual, buf: { male: str(adults('male')), female: str(adults('female')) }, kidBuf: str(kidsLeft) };
+}
+
 /** 在店已登记，一组一行；主牌 = 组里最早发的那张（柚子没有「主牌」，页面自己算） */
 export function groupTags(tags: readonly BoardTag[]): IssueGroup[] {
   const map = new Map<string, BoardTag[]>();

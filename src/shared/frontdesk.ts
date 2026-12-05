@@ -619,7 +619,8 @@ export type FrontdeskOpLookup =
         | 'ticket_discount_revoke'
         | 'group_buy_hold'
         | 'group_buy_hold_remove'
-        | 'team_leave';
+        | 'team_leave'
+        | 'group_master';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }
