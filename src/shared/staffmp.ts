@@ -98,7 +98,9 @@ export type StaffMpEntryKey =
   | 'canteenHub'
   | 'canteenHubLocked'
   | 'patrolHub'
-  | 'patrolHubLocked';
+  | 'patrolHubLocked'
+  /** 敏感操作日报（员工小程序 1.11.0，店主 2026-12-04）：总裁、总经办、技术支持部与店主账号（shared/daily-sensitive.ts 的口径） */
+  | 'dailySensitive';
 
 /** 不用登录：登录页显示的门店名、版本、实例标识；开没开；是不是模拟微信 */
 export interface StaffMpInfo {

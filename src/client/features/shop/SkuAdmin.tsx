@@ -13,6 +13,8 @@ import { Dialog } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { SkuImportButton } from './SkuImport';
 
 const key = ['shop', 'skus'] as const;
 
@@ -79,11 +81,15 @@ export function SkuAdmin({ catalog }: { catalog: ShopCatalog }) {
   if (q.error) return <LoadFailed title="SKU 没有取回来" onRetry={() => void q.refetch()} retrying={q.isFetching} />;
   return (
     <div className="space-y-3" data-testid="shop-skus">
+      {catalog.me.canManageSku && <ErpPendingPanel types={['mall_sku_import']} className="space-y-2" onFound={() => void qc.invalidateQueries({ queryKey: ['shop'] })} />}
       <div className="flex flex-wrap items-center gap-2">
         {catalog.me.canManageSku && (
-          <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="shop-sku-new">
-            新建 SKU
-          </Button>
+          <>
+            <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="shop-sku-new">
+              新建 SKU
+            </Button>
+            <SkuImportButton />
+          </>
         )}
         <span className="text-[12.5px] text-ink-3">一个 SKU 只挂一个物料；同一物料可以挂几家供应商。上架要另一位有「采购规则」权限的同事审核。</span>
       </div>

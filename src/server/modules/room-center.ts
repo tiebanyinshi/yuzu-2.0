@@ -493,7 +493,8 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     const all = guests.flatMap((g) => g.sessions);
     const usage = usageOf.get(id)?.usage ?? null;
     const awaiting = guests.filter((g) => g.pending !== null);
-    const phase = guests.length === 0 ? null : all.some((s) => s.status === 'serving') ? 'serving' : all.some((s) => s.status === 'waiting') ? 'waiting' : awaiting.length ? 'await' : 'done';
+    // 只登记休息的客人占着床位，还没有钟单，不能显示为已下钟。
+    const phase = all.some((s) => s.status === 'serving') ? 'serving' : all.some((s) => s.status === 'waiting') ? 'waiting' : awaiting.length ? 'await' : all.length ? 'done' : null;
     const techs = [...new Set((all.some((s) => s.status !== 'done') ? all.filter((s) => s.status !== 'done') : all).map((s) => `${s.techNo} 号 ${s.techName}`))];
     rooms.push({
       key: `s${id}`,

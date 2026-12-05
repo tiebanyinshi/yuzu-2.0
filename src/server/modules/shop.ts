@@ -61,6 +61,7 @@ import { versionOf } from './mall-fix';
 import { addQuote, assertCustomSpec, claimMallRequest, CustomSpecInput, customDetails, decideTermination, resubmitMallRequest, selectQuote, terminateMallRequest, withdrawQuote } from './mall-pilot';
 import { pettyBalances, pettyOccupied } from './petty-uses';
 import { registerShopImageImportRoutes } from './shop-image-import';
+import { registerShopSkuImportRoutes } from './shop-sku-import';
 import { blockOf, SKU_COLS, type SkuRow } from './shop-sku';
 import { allowedStores } from './stores';
 import { assertNotFenced } from '../lib/fences';
@@ -1071,6 +1072,7 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
   // 目录是页面的起点：只审 SKU 的（「采购规则」）也要能进来，才找得到「SKU 维护」（Codex 审查）
   const catalogRead = guardAny('request.create', 'request.review', 'request.stock', 'purchase.manage', 'purchase.rules');
   registerShopImageImportRoutes(app, deps);
+  registerShopSkuImportRoutes(app, deps);
 
   app.get(`${P}/catalog`, { preHandler: catalogRead }, async (req) => catalog(deps, req.actor, (req.query as { storeId?: string } | undefined)?.storeId));
   app.get(`${P}/offers`, { preHandler: catalogRead }, async (req) => compareOffers(deps, req.actor, req.query));

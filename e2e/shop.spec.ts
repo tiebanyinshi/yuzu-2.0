@@ -1,5 +1,5 @@
 // 采购商城（8.1.32，docs/MALL_V8132.md）：店主建两家供应商的报价并审核上架 → 在商城里比价、加清单、提交 → 我的采购需求看到这张单；
-// 自主申请；SKU 维护页。只在门店电脑尺寸跑一次（会写数据：SKU 与需求单）。
+// 自主申请；SKU 维护页；SKU 批量导入（8.3.60）。只在门店电脑尺寸跑一次（会写数据：SKU 与需求单）。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 
@@ -116,6 +116,31 @@ test.describe('采购商城', () => {
     await expect(page.getByTestId(`shop-sku-${skuIds[0]}`)).toContainText('已上架');
     // 用完停掉，免得重复执行时清单里报价越来越多
     for (const id of skuIds) await page.request.post(`/api/erp/shop/skus/${id}/disable`, { data: {} });
+  });
+
+  test('SKU 批量导入（8.3.60）：选 CSV → 预览分能建、有问题 → 写入建成草稿，列表里看得到', async ({ page }) => {
+    await login(page);
+    const stamp = Date.now().toString(36);
+    const mats = (await (await page.request.get('/api/inventory/materials')).json()) as { code: string; active: boolean; tracked: boolean }[];
+    const sups = (await (await page.request.get('/api/inventory/suppliers')).json()) as { code: string; active: boolean }[];
+    const mat = mats.find((m) => m.active && m.tracked)!;
+    const sup = sups.find((s) => s.active)!;
+    const today = ((await (await page.request.get('/api/auth/me')).json()) as { calendarToday: string }).calendarToday;
+    const valid = `${Number(today.slice(0, 4)) + 1}${today.slice(4)}`;
+    const csv = ['SKU编码,物料编码,供应商编码,未税单价（元）,价格有效期至', `IMP-${stamp},${mat.code},${sup.code},12.5,${valid}`, `IMP-${stamp}-X,NOPE,${sup.code},12.5,${valid}`].join('\n');
+    await page.goto('/erp/shop/skus');
+    await page.getByTestId('shop-sku-import-btn').click();
+    await expect(page.getByTestId('shop-sku-import-template')).toHaveAttribute('href', '/api/erp/shop/sku-imports/template');
+    await page.getByTestId('shop-sku-import-file').setInputFiles({ name: 'sku.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
+    await page.getByTestId('shop-sku-import-preview').click();
+    const result = page.getByTestId('shop-sku-import-result');
+    await expect(result).toContainText('共 2 行');
+    await expect(result).toContainText('能建 1');
+    await expect(page.getByTestId('shop-sku-import-failed')).toContainText('NOPE');
+    await page.getByTestId('shop-sku-import-apply').click();
+    await expect(page.getByTestId('shop-sku-import-history')).toContainText('建了 1 条（草稿）');
+    await page.getByRole('dialog').getByRole('button', { name: '关闭' }).last().click();
+    await expect(page.getByTestId('shop-skus')).toContainText(`IMP-${stamp}`);
   });
 
   test('商品图（8.1.50）：物料主档传一张图、保存 → 商城卡片与商品页都换上这张图', async ({ page }) => {

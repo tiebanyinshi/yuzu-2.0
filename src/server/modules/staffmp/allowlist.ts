@@ -81,6 +81,10 @@ export const STAFFMP_ALLOWLIST: readonly string[] = [
   'GET /api/gf/travel-budgets',
   'POST /api/gf/entertain',
   // 通知与公告
+  // 敏感操作日报（员工小程序 1.11.0，店主 2026-12-04「目前只有总经办及以上还有技术支持部能看」）：某一个营业日的汇总、最近几天每天几笔；
+  // 只读，谁能看由主线（daily-sensitive-notice.ts，口径 shared/daily-sensitive.ts）当场核对，别人 403
+  'GET /api/oa/daily-sensitive',
+  'GET /api/oa/daily-sensitive/days',
   'GET /api/oa/notifications',
   'GET /api/oa/notifications/unread-count',
   'POST /api/oa/notifications/read',

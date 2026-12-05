@@ -1,0 +1,63 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="敏感操作日报" />
+  <view wx:if="{{state === 'locked'}}" class="gutter">
+    <view class="notice info section">{{locked}}</view>
+  </view>
+  <block wx:else>
+    <view class="gutter date-bar">
+      <picker wx:if="{{latest}}" mode="date" value="{{date}}" start="{{earliest}}" end="{{latest}}" bindchange="onDate">
+        <view class="date-pick" hover-class="pressed" hover-stay-time="120" aria-role="button" aria-label="换一天">
+          <text class="t-title-s">{{view ? view.title : '上一个营业日'}}</text>
+          <text class="t-caption change">换一天</text>
+        </view>
+      </picker>
+      <view wx:else class="t-title-s">{{view ? view.title : '上一个营业日'}}</view>
+    </view>
+    <scroll-view wx:if="{{chips.length}}" scroll-x class="chips" enhanced show-scrollbar="{{false}}">
+      <view
+        wx:for="{{chips}}"
+        wx:key="date"
+        class="chip {{item.on ? 'on' : ''}} {{item.quiet ? 'quiet' : ''}}"
+        hover-class="pressed"
+        hover-stay-time="120"
+        data-date="{{item.date}}"
+        bindtap="onChip"
+        aria-role="button"
+        aria-label="{{item.label}}，{{item.countText}}"
+      >
+        <view class="chip-day num">{{item.label}}</view>
+        <view class="chip-count">{{item.countText}}</view>
+      </view>
+    </scroll-view>
+    <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" rows="4" bindretry="onRetry" />
+    <view wx:else class="gutter">
+      <view class="stats card card-pad">
+        <view class="stat">
+          <view class="t-display num">{{view.countText}}</view>
+          <view class="t-caption">笔</view>
+        </view>
+        <view class="stat">
+          <view class="t-display num">{{view.amountText}}</view>
+          <view class="t-caption">金额合计（净额）</view>
+        </view>
+      </view>
+      <view wx:if="{{view.empty}}" class="notice info section">这一天没有门票降档、打折、优惠 / 免单、反结账、退项这类操作。</view>
+      <view wx:for="{{view.groups}}" wx:key="kind" wx:for-item="g" wx:for-index="gi" class="section">
+        <view class="section-head">
+          <view class="section-title">{{g.label}}</view>
+          <view class="t-caption num">{{g.countText}}{{g.amountText ? ' · ' + g.amountText : ''}}</view>
+        </view>
+        <view class="card list">
+          <view wx:for="{{g.items}}" wx:key="key" wx:for-item="it" wx:for-index="ii" class="row">
+            <view class="row-main">
+              <view class="row-sub num">{{it.time}}{{it.time && it.docNo ? ' · ' : ''}}{{it.docNo}}</view>
+              <view class="row-title desc">{{it.description}}</view>
+            </view>
+            <view wx:if="{{it.amount}}" class="t-body num amount {{it.negative ? 'neg' : ''}}">{{it.amount}}</view>
+          </view>
+        </view>
+      </view>
+      <view class="t-caption foot">与日结「异常与提醒」同一份，撤销、恢复原价那一行记负数。只有总经办及以上、技术支持部能看。</view>
+    </view>
+  </block>
+</view>

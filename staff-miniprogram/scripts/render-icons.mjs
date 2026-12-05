@@ -25,7 +25,15 @@ function lucide(name) {
   const m = /const __iconData = (\{[\s\S]*?\n\});/.exec(code);
   if (!m) throw new Error(`lucide 图标 ${name} 读不出来`);
   const data = Function(`"use strict"; return (${m[1]});`)();
-  return data.node.map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).filter(([k]) => k !== 'key').map(([k, v]) => `${k}="${v}"`).join(' ')}/>`).join('');
+  return data.node
+    .map(
+      ([tag, attrs]) =>
+        `<${tag} ${Object.entries(attrs)
+          .filter(([k]) => k !== 'key')
+          .map(([k, v]) => `${k}="${v}"`)
+          .join(' ')}/>`,
+    )
+    .join('');
 }
 
 const TABS = { today: 'sun', messages: 'message-circle', learn: 'book-open', workbench: 'layout-grid', me: 'user-round' };
@@ -61,6 +69,7 @@ const ICONS = {
   announcements: 'megaphone',
   knowledge: 'book-open-text',
   academy: 'graduation-cap',
+  dailySensitive: 'shield-alert',
 };
 
 const browser = await chromium.launch();
