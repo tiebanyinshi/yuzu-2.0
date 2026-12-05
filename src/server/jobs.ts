@@ -33,7 +33,7 @@ import { sweepAwayLocks, sweepCashierRequests, sweepRiskAlerts } from './modules
 import { sweepTableRestores } from './modules/tables-v8117';
 import { runAttendanceSettlement } from './modules/oa/attendance-daily';
 import { runAnnualLeaveGrant } from './modules/oa/leave';
-import { runApprovalTimeoutReminders } from './modules/oa/approvals';
+import { runApprovalTimeoutReminders } from './modules/oa';
 import { purgeStaleAttachments } from './modules/oa/attachments';
 import { sweepTrainingUploads } from './modules/training';
 import { runBlobVerify } from './modules/blobs';

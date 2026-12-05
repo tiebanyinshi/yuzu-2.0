@@ -873,7 +873,10 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
     ],
   },
   { title: '员工工作台', items: ['canteen.manage', 'canteen.menu', 'canteen.checkin', 'canteen.mailbox', 'patrol.read', 'patrol.manage'] },
-  { title: '人事与办公', items: ['hr.org', 'hr.attendance', 'hr.attendanceDept', 'oa.templates', 'oa.templateCreate', 'oa.all', 'payroll.manage', 'training.manage', 'academy.manage', 'academy.coach', 'oa.announce'] },
+  {
+    title: '人事与办公',
+    items: ['hr.org', 'hr.attendance', 'hr.attendanceDept', 'oa.templates', 'oa.templateCreate', 'oa.all', 'payroll.manage', 'training.manage', 'academy.manage', 'academy.coach', 'oa.announce'],
+  },
   { title: '业财法审批', items: ['gf.roles'] },
   { title: '当场授权', items: ['auth.overLimit', 'auth.vipOverride', 'auth.discount', 'auth.memberRefund', 'auth.memberPhone', 'auth.companyCharge'] },
   { title: '数据看板', items: ['report.executive', 'report.members', 'report.technicians', 'report.commission', 'marketing.cost'] },

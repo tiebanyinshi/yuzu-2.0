@@ -21,3 +21,8 @@ export { registerOaNotificationRoutes } from './notifications';
 export { registerOaAnnouncementRoutes } from './announcements';
 export { registerOaPayrollRoutes } from './payroll';
 export { registerOaDirectoryRoutes } from './directory';
+// 8.3.61 审批流程管理 2.0（docs/OA_APPROVAL_V2.md）
+export { registerOaApprovalDesignerRoutes } from './approval-designer';
+export { registerOaJobTitleRoutes } from './job-titles';
+export { registerOaStaffOverwriteRoutes } from './staff-overwrite';
+export { runApprovalTimeoutReminders } from './approvals';

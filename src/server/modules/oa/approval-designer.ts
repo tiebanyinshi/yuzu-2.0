@@ -262,7 +262,12 @@ export function registerOaApprovalDesignerRoutes(app: FastifyInstance, { sql }: 
     const jobs = await sql<{ id: number; name: string }[]>`SELECT id, name FROM oa_job_titles WHERE active ORDER BY sort, id`;
     return {
       staff: staff.map((s) => ({ id: Number(s.id), name: s.name, department: deptName.get(departmentOfPosition(s.position) ?? '') ?? '' })),
-      positions: positions.map((p) => ({ key: p.key, label: `${deptName.get(p.department) ?? ''}${p.title || positionLabel(p.key as PositionKey)}` })),
+      positions: positions.map((p) => {
+        // 岗位名多半已带部门名（「财务部负责人」），没带的才在前面补上
+        const title = p.title || positionLabel(p.key as PositionKey);
+        const dept = deptName.get(p.department) ?? '';
+        return { key: p.key, label: title.startsWith(dept) ? title : `${dept}${title}` };
+      }),
       jobTitles: jobs.map((j) => ({ id: Number(j.id), name: j.name })),
       departments: org.departments.map((d) => ({ key: d.key, name: d.name })),
       canCreate: canCreate(req.actor),

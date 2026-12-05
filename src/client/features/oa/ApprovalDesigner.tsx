@@ -33,7 +33,7 @@ import {
   type TemplateDraft,
   type TemplateVersionItem,
 } from '@shared/oa-approval';
-import { APPROVAL_MODELS, type ApprovalModel } from '@shared/oa-approval-models';
+import { APPROVAL_MODELS, BLANK_MODEL, type ApprovalModel } from '@shared/oa-approval-models';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { formatDateTime, uuid } from '../../lib/utils';
@@ -56,20 +56,7 @@ interface Options {
   isAdmin: boolean;
 }
 
-const BLANK: TemplateDraft = {
-  name: '',
-  zone: 'general',
-  icon: 'file-text',
-  description: '',
-  fields: [
-    { key: 'title', label: '事项', type: 'text', required: true, max: 50 },
-    { key: 'detail', label: '详细说明', type: 'textarea', max: 1000 },
-  ],
-  flow: [{ id: 'n1', label: '部门主管审批', approver: { kind: 'dept_head' } }],
-  cc: [],
-  scope: [],
-  timeoutHours: 24,
-};
+const BLANK: TemplateDraft = { ...BLANK_MODEL, name: '', zone: 'general', scope: [], timeoutHours: 24 };
 const fromModel = (m: ApprovalModel): TemplateDraft => ({
   name: m.name,
   zone: m.zone,
@@ -114,7 +101,7 @@ export function DesignerTab() {
       header: '模板',
       cell: (t) => (
         <span className="flex min-w-0 items-center gap-2">
-          <ApprovalIcon name={t.icon} className="size-4 shrink-0 text-pine" />
+          <ApprovalIcon name={t.icon} code={t.code} className="size-4 shrink-0 text-pine" />
           <span className="truncate font-bold">{t.name}</span>
           {t.builtin && <Badge>内置</Badge>}
         </span>
@@ -216,7 +203,7 @@ function ModelPicker({ open, onClose, onPick }: { open: boolean; onClose: () => 
           <Plus className="size-5 text-pine" />
           <span>
             <span className="block font-bold text-ink">空白模板</span>
-            <span className="text-[12.5px] text-ink-3">只带「事项」「详细说明」两个字段与一级部门主管审批</span>
+            <span className="text-[12.5px] text-ink-3">只带「标题」「内容」两个字段与一级部门主管审批</span>
           </span>
         </button>
         {APPROVAL_ZONES.map((z) => {
@@ -238,7 +225,7 @@ function ModelPicker({ open, onClose, onPick }: { open: boolean; onClose: () => 
                     <span className="min-w-0">
                       <span className="block font-bold text-ink">{m.name}</span>
                       <span className="line-clamp-2 text-[12px] text-ink-3">{m.description}</span>
-                      <span className="mt-1 block truncate text-[11.5px] text-ink-3">
+                      <span className="mt-1 block truncate text-[12px] text-ink-3">
                         {m.fields.length} 个字段 · {m.flow.map((n) => n.label).join(' → ')}
                       </span>
                     </span>

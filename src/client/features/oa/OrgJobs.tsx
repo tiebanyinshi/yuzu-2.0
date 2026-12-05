@@ -277,8 +277,8 @@ export function StaffOverwriteDialog({ onClose, onOpenImport }: { onClose: () =>
       key: 'detail',
       header: '改前 → 改后 / 原因',
       cell: (r) => (
-        <span className="block min-w-56 text-[12.5px] whitespace-normal">
-          {Object.keys(r.diff).length > 0 && <span className="block text-ink">{diffText(r.diff)}</span>}
+        <span className="block min-w-56 text-[12.5px] break-words whitespace-normal">
+          {r.kind !== 'error' && Object.keys(r.diff).length > 0 && <span className="block text-ink">{diffText(r.diff)}</span>}
           {r.errors.length > 0 && <span className="block text-clay">{r.errors.join('；')}</span>}
           {r.notes.length > 0 && <span className="block text-ink-3">{r.notes.join('；')}</span>}
         </span>

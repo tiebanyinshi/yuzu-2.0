@@ -163,7 +163,7 @@ function TemplatePicker({ templates }: { templates: LaunchTemplate[] }) {
   const card = (t: LaunchTemplate) => (
     <div key={t.id} className="relative min-w-0">
       <Link to={`/oa/approvals/new/${t.code}`} className={CARD} data-testid={`oa-approval-tpl-${t.code}`}>
-        <ApprovalIcon name={t.icon} className="size-6 text-pine" />
+        <ApprovalIcon name={t.icon} code={t.code} className="size-6 text-pine" />
         <p className="mt-2.5 truncate pr-6 text-[15px] font-bold text-ink md:mt-3">{t.name}</p>
         <p className="mt-0.5 line-clamp-2 text-[12.5px] text-ink-3">{t.description}</p>
       </Link>
