@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { DEFAULT_GUEST_RULES } from '../src/shared/frontdesk-v8223';
-import { riskOf } from '../src/client/features/frontline/cashierDeskModel';
+import { payMethodsOf, riskOf } from '../src/client/features/frontline/cashierDeskModel';
 import { creditedOf, overPaidNotice, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
 import type { TagDeposit } from '../src/shared/tag-deposit';
 import { refreshRowMembers, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
@@ -79,5 +79,17 @@ describe('refreshRowMembers：收款途中充了值，储值那一笔换成最�
     const list = [row(m(5_000))];
     expect(refreshRowMembers(list, null)).toBe(list);
     expect(refreshRowMembers(list, [{ ...m(9_000), id: 8 }])).toBe(list);
+  });
+});
+
+describe('payMethodsOf：没有「挂账」权限时挂账灰着（排查 2026-12-05）', () => {
+  it('有权限能选；没权限灰着、写明找谁，↑↓ 跳过它', () => {
+    const yes = payMethodsOf('off');
+    const account = yes.list.find((m) => m.id === 'account')!;
+    expect(yes.offOf(account)).toBeNull();
+    const no = payMethodsOf('off', false);
+    expect(no.offOf(account)).toMatch(/「挂账」权限/);
+    const at = no.list.indexOf(account);
+    expect(no.step(at - 1, 1)).not.toBe(at);
   });
 });
