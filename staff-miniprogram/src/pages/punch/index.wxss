@@ -62,7 +62,19 @@
   font-size: var(--fs-body-l);
   font-weight: 600;
 }
-.result.late {
+.result.tone-yuzu {
+  background-color: var(--warn-soft);
+  color: var(--warn);
+}
+.result.tone-ember {
+  background-color: var(--wood-soft);
+  color: var(--wood-text);
+}
+.result.tone-neutral {
+  background-color: var(--surface-2);
+  color: var(--ink-2);
+}
+.result.tone-clay {
   background-color: var(--danger-soft);
   color: var(--danger);
 }
@@ -121,8 +133,20 @@
   font-size: var(--fs-body-l);
   font-weight: 600;
 }
-.late-text {
+.tone-text-pine {
+  color: var(--success);
+}
+.tone-text-yuzu {
+  color: var(--warn);
+}
+.tone-text-ember {
+  color: var(--wood-text);
+}
+.tone-text-clay {
   color: var(--danger);
+}
+.tone-text-neutral {
+  color: var(--ink-3);
 }
 .selfie {
   display: flex;

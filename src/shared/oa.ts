@@ -427,6 +427,9 @@ export interface ScheduleWeek {
   publishable: boolean;
   /** 当前展示日期段（今天起）里，我有权限查看的未发布格子数 */
   unpublishedCount: number;
+  /** 今天起整个排班范围里（不只这一段）这个考勤组我能看的未发布格子数；「发布排班」一次发今天到 publishTo（8.3.69） */
+  unpublishedTotal: number;
+  publishTo: string;
   /** 本考勤组最近几次发布记录 */
   recentPublishes: SchedulePublishRecord[];
   members: ScheduleWeekMember[];
@@ -626,32 +629,43 @@ export interface PunchSlot {
 export type PunchMatch = { kind: 'in' | 'out'; slot: PunchSlot; lateMinutes: number; earlyMinutes: number } | { kind: 'outside'; slot: PunchSlot } | { kind: 'rest' };
 
 /**
- * 一次打卡算哪一条排班的哪张卡（OA-06，严禁「当天第一次打卡 = 上班卡」）：
- *   · 落在上班窗口 → 上班卡；落在下班窗口 → 下班卡。
- *   · 同时落在几个窗口里（连班交接）：按窗口时间先后（同一时刻下班卡在前），先给还没打的那一个；都打过了给时间最近的那一个。
- *   · 不在窗口里、但在某条排班的打卡时段里 → outside；都不在 → rest。
- * 迟到分钟从上班时间算起（过了迟到弹性才算），早退分钟算到下班时间（OA10）
+ * 一次打卡归到哪一条排班（8.3.69，店主 2026-12-05「支持任意时间段打卡」）：
+ *   · 落在某条排班的打卡时段里（上班可提前 ～ 下班可延后，跨天班的下班卡也落在这里）→ 那一条；几条都落在里面（连班交接）→ 离它最近的那一条，
+ *     一样近（正好在交接时刻）先给还没打齐的那一条（连班交接打两次：第一次算前一班下班，第二次算后一班上班）。
+ *   · 都不在打卡时段里 → 同一天（门店所在地的自然日）的排班里离它最近的那一条（来得特别早、走得特别晚也算这一天的卡）。
+ *   · 这一天没有排班 → null（休息日打卡，只留明细）。
+ */
+export function pickPunchSlot<T extends { date: string; windows: PunchWindows }>(t: number, slots: readonly T[], done: (s: T) => boolean = () => false): T | null {
+  const dist = (s: T) => (t < s.windows.start ? s.windows.start - t : t > s.windows.end ? t - s.windows.end : 0);
+  const spans = slots.filter((s) => t >= s.windows.inFrom && t <= s.windows.outTo);
+  const sameDay = slots.filter((s) => {
+    const d0 = epochMinuteOf(s.date, 0);
+    return t >= d0 && t < d0 + 1440;
+  });
+  const pool = spans.length ? spans : sameDay;
+  if (!pool.length) return null;
+  // 一样近（连班交接时刻）：先给还没打齐的那一条，都打齐了给前一条（下班卡取最后一次，等于更新下班时间）
+  return pool.reduce((best, s) => (dist(s) < dist(best) || (dist(s) === dist(best) && done(best) && !done(s)) ? s : best));
+}
+
+/**
+ * 一次打卡算哪一条排班的哪张卡（8.3.69 改，店主 2026-12-05）：任意时间都能打，不再按窗口拦。
+ *   · 归到哪一条排班见 pickPunchSlot；这一条还没有上班卡 → 这次是上班卡；已经有了 → 下班卡（之后再打会更新下班卡，有效卡取最后一次）。
+ *   · 上班卡过了「上班时间 + 迟到弹性」算迟到（分钟从上班时间算起）；下班卡早于下班时间算早退（分钟算到下班时间）。只打了一次的结算时记缺下班卡。
+ *   · 这一天没有排班 → rest（休息日打卡，只留明细）。
+ * 以前（8.3.63 及以前）按窗口判断、窗口外记 outside；旧的明细照旧显示。
  */
 export function matchPunch(t: number, slots: readonly PunchSlot[]): PunchMatch {
-  const hits: { kind: 'in' | 'out'; slot: PunchSlot; anchor: number; filled: boolean }[] = [];
-  for (const slot of slots) {
-    const w = slot.windows;
-    if (t >= w.inFrom && t <= w.inTo) hits.push({ kind: 'in', slot, anchor: w.start, filled: slot.hasIn });
-    if (t >= w.outFrom && t <= w.outTo) hits.push({ kind: 'out', slot, anchor: w.end, filled: slot.hasOut });
-  }
-  if (hits.length) {
-    hits.sort((a, b) => a.anchor - b.anchor || (a.kind === b.kind ? 0 : a.kind === 'out' ? -1 : 1));
-    const pick = hits.find((h) => !h.filled) ?? hits.reduce((best, h) => (Math.abs(t - h.anchor) < Math.abs(t - best.anchor) ? h : best));
-    const w = pick.slot.windows;
-    return {
-      kind: pick.kind,
-      slot: pick.slot,
-      lateMinutes: pick.kind === 'in' && t > w.lateAfter ? t - w.start : 0,
-      earlyMinutes: pick.kind === 'out' && t < w.end ? w.end - t : 0,
-    };
-  }
-  const within = slots.find((s) => t >= s.windows.inFrom && t <= s.windows.outTo);
-  return within ? { kind: 'outside', slot: within } : { kind: 'rest' };
+  const slot = pickPunchSlot(t, slots, (x) => x.hasIn && x.hasOut);
+  if (!slot) return { kind: 'rest' };
+  const w = slot.windows;
+  const kind = slot.hasIn ? 'out' : 'in';
+  return {
+    kind,
+    slot,
+    lateMinutes: kind === 'in' && t > w.lateAfter ? t - w.start : 0,
+    earlyMinutes: kind === 'out' && t < w.end ? w.end - t : 0,
+  };
 }
 
 /** 两点间的距离（米，球面近似，打卡点几百米的半径足够准） */
@@ -700,6 +714,8 @@ export interface PunchSlotView {
   windows: PunchWindows;
   in: OaPunch | null;
   out: OaPunch | null;
+  /** 8.3.69：审批通过的上午假、整天假、出差免了上班卡：这一天打的都算下班卡 */
+  inCovered?: boolean;
 }
 export interface PunchGroupInfo {
   id: number;
@@ -726,18 +742,13 @@ export interface NextPunchHint {
 }
 
 const hhmm = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
-const clockRelative = (epochMin: number, today: string) => {
-  const d = dateOfEpochMinute(epochMin);
-  const t = hhmm(minuteOfEpochMinute(epochMin));
-  return d === today ? t : d < today ? `前一日 ${t}` : `次日 ${t}`;
-};
 const shiftClockRange = (s: Pick<PunchSlotView, 'startMinute' | 'endMinute'>) => `${hhmm(s.startMinute)}–${s.endMinute <= s.startMinute ? '次日 ' : ''}${hhmm(s.endMinute)}`;
 
 /**
  * 结合当前时刻与已发布排班，计算打卡卡片与打卡页「下一张该打什么卡」：
  * 与 matchPunch 同口径（连班交接先提示还没打的那张卡，同一时刻下班卡优先于上班卡），不按自然日硬猜。
  */
-export function nextPunchHint(now: number, today: string, slots: readonly PunchSlotView[], group: PunchGroupInfo | null): NextPunchHint {
+export function nextPunchHint(now: number, _today: string, slots: readonly PunchSlotView[], group: PunchGroupInfo | null): NextPunchHint {
   if (!group) {
     return {
       action: 'no_group',
@@ -753,132 +764,25 @@ export function nextPunchHint(now: number, today: string, slots: readonly PunchS
     };
   }
   const outworkAllowed = group.gpsRequired;
-  const active: { kind: 'in' | 'out'; slot: PunchSlotView; anchor: number; filled: boolean }[] = [];
-  for (const s of slots) {
+  // 与 matchPunch 同口径（8.3.69 任意时间可打）：归到哪一条排班，没有上班卡就打上班卡，有了就打下班卡（再打更新下班卡）
+  const s = pickPunchSlot(now, slots, (x) => (!!x.in || !!x.inCovered) && !!x.out);
+  if (s) {
     const w = s.windows;
-    if (now >= w.inFrom && now <= w.inTo) active.push({ kind: 'in', slot: s, anchor: w.start, filled: !!s.in });
-    if (now >= w.outFrom && now <= w.outTo) active.push({ kind: 'out', slot: s, anchor: w.end, filled: !!s.out });
-  }
-  active.sort((a, b) => a.anchor - b.anchor || (a.kind === b.kind ? 0 : a.kind === 'out' ? -1 : 1));
-  const open = active.find((h) => !h.filled);
-  if (open) {
-    const s = open.slot;
-    const w = s.windows;
-    if (open.kind === 'in') {
+    const base = { shiftId: s.shiftId, shiftName: s.name, businessDate: s.date, windowFrom: null, windowTo: null, inWindow: true, outworkAllowed };
+    if (!s.in && !s.inCovered) {
       const late = now > w.lateAfter ? '（已过上班时间，将记迟到）' : '';
-      return {
-        action: 'in',
-        label: '打上班卡',
-        detail: `${s.name} ${shiftClockRange(s)}，${clockRelative(w.inTo, today)} 前可打${late}`,
-        shiftId: s.shiftId,
-        shiftName: s.name,
-        businessDate: s.date,
-        windowFrom: w.inFrom,
-        windowTo: w.inTo,
-        inWindow: true,
-        outworkAllowed,
-      };
+      return { ...base, action: 'in', label: '打上班卡', detail: `${s.name} ${shiftClockRange(s)}${late}` };
     }
     const early = now < w.end ? '（未到下班时间，将记早退）' : '';
-    return {
-      action: 'out',
-      label: '打下班卡',
-      detail: `${s.name} ${shiftClockRange(s)}，${clockRelative(w.outTo, today)} 前可打${early}`,
-      shiftId: s.shiftId,
-      shiftName: s.name,
-      businessDate: s.date,
-      windowFrom: w.outFrom,
-      windowTo: w.outTo,
-      inWindow: true,
-      outworkAllowed,
-    };
+    if (s.out) return { ...base, action: 'out', label: '更新下班卡', detail: `${s.name} 已在 ${s.out.localTime} 打过下班卡，再打会更新成这一次${early}` };
+    return { ...base, action: 'out', label: '打下班卡', detail: `${s.name} ${shiftClockRange(s)}${s.in ? ` · 上班卡 ${s.in.localTime}` : ' · 上班这一头已请假或出差'}${early}` };
   }
-
-  // 还没进下一个未打窗口：找今天起最近一张即将开启的卡（含已在班中的下班卡、以及今晚开窗的次日 00:00 夜班上班卡）
-  const todayEnd = epochMinuteOf(today, 1440);
-  const upcoming: { kind: 'in' | 'out'; slot: PunchSlotView; from: number; to: number }[] = [];
-  for (const s of slots) {
-    const w = s.windows;
-    if (!s.in && w.inFrom > now && (s.date === today || w.inFrom <= todayEnd)) {
-      upcoming.push({ kind: 'in', slot: s, from: w.inFrom, to: w.inTo });
-    }
-    if (!s.out && w.outFrom > now && (now >= w.inFrom || s.date === today)) {
-      upcoming.push({ kind: 'out', slot: s, from: w.outFrom, to: w.outTo });
-    }
-  }
-  upcoming.sort((a, b) => a.from - b.from || (a.kind === b.kind ? 0 : a.kind === 'out' ? -1 : 1));
-  const next = upcoming[0];
-  if (next) {
-    const s = next.slot;
-    const kindText = next.kind === 'in' ? '上班卡' : '下班卡';
-    return {
-      action: 'wait',
-      label: `待打${kindText}`,
-      detail: `${s.name} ${clockRelative(next.from, today)} 起可打${kindText}`,
-      shiftId: s.shiftId,
-      shiftName: s.name,
-      businessDate: s.date,
-      windowFrom: next.from,
-      windowTo: next.to,
-      inWindow: false,
-      outworkAllowed,
-    };
-  }
-
-  // 下班窗口仍开着、但之前打成了早退卡：允许下班后重打更新最后一次有效卡
-  const earlyOut = active.find((h) => h.kind === 'out' && h.slot.out && h.slot.out.earlyMinutes > 0);
-  if (earlyOut) {
-    const s = earlyOut.slot;
-    return {
-      action: 'out',
-      label: '更新下班卡',
-      detail: `${s.name} 已在 ${s.out!.localTime} 早退打卡，${clockRelative(s.windows.outTo, today)} 前可重打更新`,
-      shiftId: s.shiftId,
-      shiftName: s.name,
-      businessDate: s.date,
-      windowFrom: s.windows.outFrom,
-      windowTo: s.windows.outTo,
-      inWindow: true,
-      outworkAllowed,
-    };
-  }
-
-  const relevant = slots.filter((s) => s.date === today || (now >= s.windows.inFrom && now <= s.windows.outTo));
-  if (relevant.length > 0) {
-    const missed = relevant.find((s) => !s.in || !s.out);
-    if (missed) {
-      return {
-        action: 'done',
-        label: '打卡窗口已过',
-        detail: `${missed.name} 打卡窗口已结束，缺卡可提交补卡`,
-        shiftId: missed.shiftId,
-        shiftName: missed.name,
-        businessDate: missed.date,
-        windowFrom: null,
-        windowTo: null,
-        inWindow: false,
-        outworkAllowed,
-      };
-    }
-    const last = relevant[relevant.length - 1]!;
-    return {
-      action: 'done',
-      label: '今日已打卡',
-      detail: '今天的班次上下班卡已打齐',
-      shiftId: last.shiftId,
-      shiftName: last.name,
-      businessDate: last.date,
-      windowFrom: null,
-      windowTo: null,
-      inWindow: false,
-      outworkAllowed,
-    };
-  }
-
+  // 这一刻归不到任何一条排班：说一下下一班（夜班前一晚还没到「上班可提前」的时候，现在打算休息日打卡）
+  const next = slots.filter((x) => x.windows.start > now).sort((a, b) => a.windows.start - b.windows.start)[0];
   return {
     action: 'rest',
     label: '今日休息',
-    detail: '今天没有已发布的排班',
+    detail: next ? `下一班 ${next.date.slice(5)} ${next.name} ${shiftClockRange(next)}，上班前 ${next.windows.start - next.windows.inFrom} 分钟起打的算这一班` : '今天没有已发布的排班',
     shiftId: null,
     shiftName: null,
     businessDate: null,
@@ -1022,6 +926,28 @@ export function attendanceIssues(r: Pick<AttendanceDailyRow, 'status' | 'lateMin
   if (r.missingOut) out.push('缺下班卡');
   if (r.earlyMinutes) out.push(`早退 ${r.earlyMinutes} 分钟`);
   return out;
+}
+/**
+ * 异常分颜色（8.3.69，店主 2026-12-05「迟到、早退、缺打卡等情况，注意用不同颜色区分」）：
+ * 正常 绿（pine）/ 迟到 黄（yuzu）/ 早退 橙（ember）/ 缺卡、旷工 红（clay）/ 休息日打卡 灰（neutral）。
+ */
+export type AttendanceTagTone = 'pine' | 'yuzu' | 'ember' | 'clay' | 'neutral';
+export function attendanceIssueTags(r: Pick<AttendanceDailyRow, 'status' | 'lateMinutes' | 'earlyMinutes' | 'missingIn' | 'missingOut'>): { text: string; tone: AttendanceTagTone }[] {
+  if (r.status === 'absent') return [{ text: '旷工', tone: 'clay' }];
+  if (r.status === 'leave' || r.status === 'trip') return [];
+  const out: { text: string; tone: AttendanceTagTone }[] = [];
+  if (r.missingIn) out.push({ text: '缺上班卡', tone: 'clay' });
+  if (r.lateMinutes) out.push({ text: `迟到 ${r.lateMinutes} 分钟`, tone: 'yuzu' });
+  if (r.missingOut) out.push({ text: '缺下班卡', tone: 'clay' });
+  if (r.earlyMinutes) out.push({ text: `早退 ${r.earlyMinutes} 分钟`, tone: 'ember' });
+  return out;
+}
+/** 一次打卡的结果与颜色：上班卡 正常 / 迟到，下班卡 正常 / 早退，休息日打卡 */
+export function punchTag(p: Pick<OaPunch, 'kind' | 'lateMinutes' | 'earlyMinutes'>): { text: string; tone: AttendanceTagTone } {
+  if (p.kind === 'in') return p.lateMinutes ? { text: `迟到 ${p.lateMinutes} 分钟`, tone: 'yuzu' } : { text: '正常上班', tone: 'pine' };
+  if (p.kind === 'out') return p.earlyMinutes ? { text: `早退 ${p.earlyMinutes} 分钟`, tone: 'ember' } : { text: '正常下班', tone: 'pine' };
+  if (p.kind === 'rest') return { text: '休息日打卡', tone: 'neutral' };
+  return { text: '窗口外', tone: 'neutral' };
 }
 /** 后台「考勤结果」 */
 export interface AttendanceDay {

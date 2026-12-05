@@ -316,6 +316,15 @@ async function loadWeek(db: Db, deps: Deps, actor: Actor, q: z.infer<typeof Week
     });
   }
   const unpublishedCount = cells.filter((c) => c.unpublished && c.date >= today).length;
+  // 今天起整个排班范围里这个考勤组没发布的格子（店主 2026-12-05「不需要按周发布，一次发布就更新我排的所有班次」）：
+  // 页面的「发布排班」一次发今天到排班范围最后一天
+  const lastDay = shiftDate(today, SCHEDULE_AHEAD_DAYS);
+  const [all] = ids.length
+    ? await db<{ cells: number; until: string | null }[]>`
+        SELECT count(DISTINCT (staff_id, work_date))::int AS cells, max(work_date)::text AS until FROM oa_schedules
+        WHERE store_id = ${store} AND staff_id IN ${db(ids)} AND work_date BETWEEN ${today} AND ${lastDay}
+          AND (status = 'draft' OR pending_delete OR draft_consecutive IS NOT NULL)`
+    : [];
 
   const usedShifts = [...new Set(rows.filter((r) => !r.pendingDelete).map((r) => Number(r.shiftId)))];
   const shifts = await db<OaShift[]>`
@@ -373,6 +382,8 @@ async function loadWeek(db: Db, deps: Deps, actor: Actor, q: z.infer<typeof Week
     editable: mappedMembers.length > 0 ? mappedMembers.some((m) => m.editable) : access.summary.canEdit,
     publishable: mappedMembers.length > 0 ? mappedMembers.some((m) => m.publishable) : access.summary.canPublish,
     unpublishedCount,
+    unpublishedTotal: all?.cells ?? 0,
+    publishTo: lastDay,
     recentPublishes,
     members: mappedMembers,
     shifts: shifts.map((s) => ({ ...s, id: Number(s.id) })),
@@ -694,13 +705,15 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
 
       await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_schedule_publish', ${hash}, ${pubId}, ${req.actor.id})`;
 
-      // 排班发布后，仅向排班有变动的员工推送站内通知（同一人没读的只留一条，更新内容）
+      // 排班发布后，仅向排班有变动的员工推送站内通知（员工「消息 → 系统通知」里看得到，同一人没读的只留一条，更新内容）。
+      // 8.3.69（店主 2026-12-05）：「你有三天排班已更改，请到我的排班查看」——只写改了几天，点开到「我的排班」
+      const cn = ['零', '一', '两', '三', '四', '五', '六', '七', '八', '九', '十'];
       for (const [staffId, dateSet] of byStaff) {
-        const ds = [...dateSet].sort();
+        const n = dateSet.size;
         await notify(tx, [staffId], {
           kind: 'schedule_change',
-          title: '排班已发布',
-          body: `${ds.slice(0, 6).join('、')}${ds.length > 6 ? ` 等 ${ds.length} 天` : ''}的排班已发布更新，点开看「我的排班」`,
+          title: '你的排班有更新',
+          body: `你有${n <= 10 ? cn[n] : ` ${n} `}天排班已更改，请到「我的排班」查看`,
           link: '/oa/schedule',
           ref: { type: 'oa_schedule', id: staffId },
         });

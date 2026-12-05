@@ -20,7 +20,7 @@ import { loadPending, SAVE_FAILED, sendPending } from '../../utils/pending';
 import { choosePhotos, uploadPhoto } from '../../utils/photo';
 import { buzz, largeTextOn } from '../../utils/prefs';
 import type { PunchView } from '../../utils/punch';
-import { hintExpiresAt, punchIsLate, punchResultText, punchView } from '../../utils/punch';
+import { hintExpiresAt, punchResultText, punchTag, punchView } from '../../utils/punch';
 import type { FenceView, FixState } from '../../utils/fence';
 import { fenceView, fixFailure } from '../../utils/fence';
 import { shortTime } from '../../utils/format';
@@ -50,7 +50,8 @@ interface PunchRow {
   time: string;
   text: string;
   sub: string;
-  late: boolean;
+  /** 结果的颜色（punchTag：正常绿、迟到黄、早退橙、休息日灰） */
+  tone: string;
 }
 
 function rowsOf(punches: OaPunch[]): PunchRow[] {
@@ -64,7 +65,7 @@ function rowsOf(punches: OaPunch[]): PunchRow[] {
       sub: [p.shiftName, p.outwork ? `外勤：${p.outworkReason ?? ''}` : p.locationName ? `${p.locationName}${p.distanceM !== null ? ` · ${p.distanceM} 米` : ''}` : '', p.makeup ? '补卡' : '']
         .filter(Boolean)
         .join(' · '),
-      late: punchIsLate(p),
+      tone: punchTag(p).tone,
     }));
 }
 
@@ -105,7 +106,7 @@ Page({
     actionError: '',
     locationDenied: false,
     result: '',
-    resultLate: false,
+    resultTone: '',
     pending: null as { label: string; at: string } | null,
     outwork: false,
     outworkReason: '',
@@ -389,13 +390,13 @@ Page({
     }
     if (r.status === 'ok') {
       buzz();
-      this.setData({ result: punchResultText(r.data.punch), resultLate: punchIsLate(r.data.punch), pending: null, outwork: false, outworkReason: '', outworkPhoto: '', selfie: '' });
+      this.setData({ result: punchResultText(r.data.punch), resultTone: punchTag(r.data.punch).tone, pending: null, outwork: false, outworkReason: '', outworkPhoto: '', selfie: '' });
       await this.load();
       return;
     }
     if (r.status === 'confirmed') {
       // 门店系统查到那一次已经打上了（拿不回当时的结果）：重新取今天的打卡
-      this.setData({ result: '那一次已经打上了（门店系统查到了），下面是今天的打卡记录', resultLate: false, pending: null, outwork: false, outworkReason: '', outworkPhoto: '', selfie: '' });
+      this.setData({ result: '那一次已经打上了（门店系统查到了），下面是今天的打卡记录', resultTone: '', pending: null, outwork: false, outworkReason: '', outworkPhoto: '', selfie: '' });
       await this.load();
       return;
     }

@@ -2,8 +2,8 @@
 // 要刷脸、没进考勤组的不给按钮（SP13）；结果的一句话。
 
 import { describe, expect, it } from 'vitest';
-import type { NextPunchHint, PunchToday } from '../../src/shared/oa';
-import { clockOfEpochMinute, faceBlocked, HINT_STALE, hintExpiresAt, punchResultText, punchView } from '../src/utils/punch';
+import { punchTag as mainPunchTag, type NextPunchHint, type OaPunch, type PunchToday } from '../../src/shared/oa';
+import { clockOfEpochMinute, faceBlocked, HINT_STALE, hintExpiresAt, punchResultText, punchTag, punchView } from '../src/utils/punch';
 
 const DAY = 20784 * 1440; // 2026-11-27 的 0 点（1970 起第几分钟）
 const at = (h: number, m = 0) => DAY + h * 60 + m;
@@ -113,5 +113,31 @@ describe('文字', () => {
     expect(punchResultText({ localTime: '09:12', kind: 'in', lateMinutes: 12, earlyMinutes: 0, outwork: true })).toBe('09:12 上班卡 · 迟到 12 分钟 · 外勤');
     expect(punchResultText({ localTime: '17:20', kind: 'out', lateMinutes: 0, earlyMinutes: 40, outwork: false })).toBe('17:20 下班卡 · 早退 40 分钟');
     expect(punchResultText({ localTime: '12:00', kind: 'rest', lateMinutes: 0, earlyMinutes: 0, outwork: false })).toBe('12:00 休息日打卡 · 已记下');
+  });
+});
+
+describe('任意时间打卡（主线 8.3.68，店主 2026-12-05）', () => {
+  it('主按钮上的字照门店系统给的：打上班卡 / 打下班卡 / 更新下班卡', () => {
+    expect(punchView(today(at(8, 55), hint({ action: 'in', label: '打上班卡' }))).primaryText).toBe('打上班卡');
+    expect(punchView(today(at(18, 30), hint({ action: 'out', label: '打下班卡' })))).toMatchObject({ primary: 'out', primaryText: '打下班卡' });
+    expect(punchView(today(at(19, 0), hint({ action: 'out', label: '更新下班卡' })))).toMatchObject({ primary: 'out', primaryText: '更新下班卡' });
+  });
+
+  it('没有时间段的上下班卡（windowFrom / windowTo 为空）不会过期', () => {
+    expect(hintExpiresAt(hint({ action: 'in', windowFrom: null, windowTo: null }))).toBeNull();
+    expect(hintExpiresAt(hint({ action: 'out', windowFrom: null, windowTo: null }))).toBeNull();
+  });
+
+  it('结果的颜色与主线 punchTag 一模一样', () => {
+    const cases: Pick<OaPunch, 'kind' | 'lateMinutes' | 'earlyMinutes'>[] = [
+      { kind: 'in', lateMinutes: 0, earlyMinutes: 0 },
+      { kind: 'in', lateMinutes: 7, earlyMinutes: 0 },
+      { kind: 'out', lateMinutes: 0, earlyMinutes: 0 },
+      { kind: 'out', lateMinutes: 0, earlyMinutes: 15 },
+      { kind: 'rest', lateMinutes: 0, earlyMinutes: 0 },
+      { kind: 'outside', lateMinutes: 0, earlyMinutes: 0 },
+    ];
+    for (const c of cases) expect(punchTag(c), JSON.stringify(c)).toEqual(mainPunchTag(c));
+    expect(cases.map((c) => punchTag(c).tone)).toEqual(['pine', 'yuzu', 'pine', 'ember', 'neutral', 'neutral']);
   });
 });

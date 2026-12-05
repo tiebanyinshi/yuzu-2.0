@@ -1,6 +1,7 @@
-// 一条考勤结果的徽标与异常短语（后台「考勤结果」与员工「我的考勤」共用）：结果、OA-13 的请假 / 出差覆盖、迟到早退缺卡。
+// 一条考勤结果的徽标与异常（后台「考勤结果」与员工「我的考勤」共用）：结果、OA-13 的请假 / 出差覆盖、迟到早退缺卡。
+// 8.3.69（店主 2026-12-05）：异常分颜色——迟到黄、早退橙、缺卡与旷工红、正常绿（attendanceIssueTags / punchTag）。
 
-import { attendanceIssues, attendanceTone, ATTENDANCE_COVER_LABELS, ATTENDANCE_STATUS_LABELS, type AttendanceDailyRow } from '@shared/oa';
+import { attendanceIssueTags, attendanceTone, ATTENDANCE_COVER_LABELS, ATTENDANCE_STATUS_LABELS, punchTag, type AttendanceDailyRow, type OaPunch } from '@shared/oa';
 import { Badge } from '../../components/ui';
 
 export function AttendanceStatus({ row }: { row: AttendanceDailyRow }) {
@@ -10,13 +11,19 @@ export function AttendanceStatus({ row }: { row: AttendanceDailyRow }) {
     <>
       <Badge tone={attendanceTone(row.status)}>{ATTENDANCE_STATUS_LABELS[row.status]}</Badge>
       {half && <Badge tone="lake">{ATTENDANCE_COVER_LABELS[row.cover!]}</Badge>}
-      {attendanceIssues(row)
-        .filter((t) => t !== '旷工')
+      {attendanceIssueTags(row)
+        .filter((t) => t.text !== '旷工')
         .map((t) => (
-          <span key={t} className="text-[13px] text-ember">
-            {t}
-          </span>
+          <Badge key={t.text} tone={t.tone}>
+            {t.text}
+          </Badge>
         ))}
     </>
   );
+}
+
+/** 一次打卡：正常上班 / 迟到 / 正常下班 / 早退 / 休息日打卡，分颜色 */
+export function PunchTag({ punch }: { punch: Pick<OaPunch, 'kind' | 'lateMinutes' | 'earlyMinutes'> }) {
+  const t = punchTag(punch);
+  return <Badge tone={t.tone}>{t.text}</Badge>;
 }
