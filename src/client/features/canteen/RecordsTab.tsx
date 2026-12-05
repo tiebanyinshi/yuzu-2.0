@@ -104,7 +104,18 @@ export function RecordsTab() {
                 ),
               },
               { key: 'department', header: '部门', cell: (r) => r.department || '—' },
-              { key: 'method', header: '方式', cell: (r) => (r.method === 'scan' ? '扫码' : <Badge tone="yuzu">手动{r.note ? `：${r.note}` : ''}</Badge>) },
+              {
+                key: 'method',
+                header: '方式',
+                cell: (r) =>
+                  r.method === 'manual' ? (
+                    <Badge tone="yuzu">手动{r.note ? `：${r.note}` : ''}</Badge>
+                  ) : r.method === 'face' ? (
+                    <span title={r.faceScore === null ? undefined : `相似度 ${r.faceScore.toFixed(2)}`}>刷脸</span>
+                  ) : (
+                    '扫码'
+                  ),
+              },
               { key: 'scannedAt', header: '扫到的时间', cellClassName: 'num', cell: (r) => formatDateTime(r.scannedAt) },
               { key: 'recorder', header: '登记人', cell: (r) => r.recorderName },
               {

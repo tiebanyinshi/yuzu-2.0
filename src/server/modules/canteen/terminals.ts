@@ -14,6 +14,8 @@ import {
   TERMINAL_PAIR_ALPHABET,
   TERMINAL_PAIR_LENGTH,
   TERMINAL_PAIR_MINUTES,
+  type CanteenFaceAbandon,
+  type CanteenFaceResult,
   type CanteenTerminalMe,
   type CanteenTerminalPairCode,
   type CanteenTerminalRow,
@@ -27,6 +29,7 @@ import { AppError, conflict, notFound, unauthorized, unprocessable } from '../..
 import { idParam, parse } from '../../lib/validate';
 import { enabledErpModules } from '../erp';
 import { canteenToday, CHECKIN_ROW, recordCheckin } from './checkins';
+import { abandonFaceCheckin, canteenFaceEnabled, recordFaceCheckin } from './face';
 import { AttemptLimiter } from '../../lib/attempt-limiter';
 
 export const TERMINAL_COOKIE = 'yuzu_canteen_terminal';
@@ -160,7 +163,7 @@ export async function terminalMe(db: Db, config: Deps['config'], terminal: { id:
     ${CHECKIN_ROW(db)} WHERE c.terminal_id = ${terminal.id} AND c.meal_date = ${today.today} AND c.voided_at IS NULL
     ORDER BY c.recorded_at DESC, c.id DESC LIMIT 60`;
   const counts = Object.fromEntries(MEALS.map((m) => [m, today.counts[m] ?? 0])) as Record<Meal, number>;
-  return { terminal, current: today.current, meals: today.meals, today: today.today, counts, recent };
+  return { terminal, current: today.current, meals: today.meals, today: today.today, counts, recent, face: canteenFaceEnabled(config) };
 }
 
 export function registerCanteenTerminalRoutes(app: FastifyInstance, deps: Deps) {
@@ -206,6 +209,16 @@ export function registerCanteenTerminalRoutes(app: FastifyInstance, deps: Deps) 
   app.post('/api/canteen-terminal/checkins', async (req): Promise<CheckinResult> => {
     const t = await terminalOf(req);
     return recordCheckin({ sql, config }, { id: t.id, name: t.name, terminal: true }, req.body);
+  });
+  // 刷脸核餐（8.3.87，docs/FACE_V2.md 第 11 节）：交几帧画面，认出来记一笔（方式「刷脸」），认不出不记、提示扫饭卡码；画面不留
+  app.post('/api/canteen-terminal/face', { bodyLimit: 1024 * 1024 }, async (req): Promise<CanteenFaceResult> => {
+    const t = await terminalOf(req);
+    return recordFaceCheckin({ sql, config }, { id: t.id, name: t.name, terminal: true }, req.body);
+  });
+  // 结果待确认的那笔刷脸：确认作废（已经记上的回那一笔；还没记的作废，原请求之后到了也不写）
+  app.post('/api/canteen-terminal/face/:clientKey/abandon', async (req): Promise<CanteenFaceAbandon> => {
+    const t = await terminalOf(req);
+    return abandonFaceCheckin(sql, t.id, req.params);
   });
   app.post('/api/canteen-terminal/unpair', async (_req, reply) => {
     reply.clearCookie(TERMINAL_COOKIE, { path: '/api/canteen-terminal' });

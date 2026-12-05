@@ -52,7 +52,7 @@ export async function kitchenHeadcount(db: Db, deps: Deps, now = new Date()): Pr
   return { businessDate: date, buffet, canteen };
 }
 
-// ───────── 自助餐托盘（8.3.88，docs/KITCHEN_OVERVIEW.md 第 2.2 节）：托盘名单 + 只追加的「低了 / 补满了」，现在怎样取最新一条 ─────────
+// ───────── 自助餐托盘（8.3.89，docs/KITCHEN_OVERVIEW.md 第 2.2 节）：托盘名单 + 只追加的「低了 / 补满了」，现在怎样取最新一条 ─────────
 
 /** 这家店的托盘（all 为真时带停用的，后台用），每个带最新的一条 */
 export async function listTrays(db: Db, all = false): Promise<BuffetTray[]> {

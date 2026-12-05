@@ -146,7 +146,7 @@ export interface KitchenHeadcount {
   } | null;
 }
 
-// ───────── 自助餐托盘（8.3.88，docs/KITCHEN_OVERVIEW.md 第 2.2 节） ─────────
+// ───────── 自助餐托盘（8.3.89，docs/KITCHEN_OVERVIEW.md 第 2.2 节） ─────────
 
 export const MAX_TRAY_NAME = 16;
 export const TRAY_EVENT_KINDS = ['low', 'refilled'] as const;

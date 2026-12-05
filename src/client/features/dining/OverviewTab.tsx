@@ -302,7 +302,7 @@ export function OverviewTab() {
         {heads.data ? (
           <>
             <BuffetPanel h={heads.data.buffet} />
-            {/* 自助餐托盘（8.3.88）：后台加了托盘才有这一块 */}
+            {/* 自助餐托盘（8.3.89）：后台加了托盘才有这一块 */}
             {trays.data && trays.data.length > 0 && (
               <Panel
                 icon={<LayoutGrid className="size-5" />}

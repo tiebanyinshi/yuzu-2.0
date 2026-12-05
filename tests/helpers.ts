@@ -549,7 +549,9 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '837_oa_approval_v2_validate.sql',
   '838_oa_face_v2.sql',
   '839_oa_face_v2_validate.sql',
-  '840_buffet_trays.sql',
+  '840_canteen_face.sql',
+  '841_canteen_face_validate.sql',
+  '842_buffet_trays.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

@@ -1,0 +1,54 @@
+# Node 22 + 按依赖内容缓存的 npm ci（docs/TESTING.md 第 8.3 节）。
+# actions/setup-node 的 cache: npm 直接对整份 package-lock.json 算哈希，每发一版只改 2 行 "version" 就会失效并新存一份
+# ~150–180 MiB 缓存（多分支并行时迅速占满 GitHub 10 GiB 上限、触发 LRU 淘汰，还可能挤掉 Playwright 浏览器与字体缓存）。
+# 这里通过 scripts/ci/lockfile-hash.mjs 剥离顶层 version 与 packages[""].version 再算 SHA-256：
+#   · 只改版本号：直接命中已有 ~/.npm 缓存，不再重复上传；
+#   · 改了任何依赖：通过 restore-keys 先拿最近一份热缓存，只增量拉新包，再存下新键；
+#   · 关掉 --no-audit --no-fund：避免 20 多个 job 重复打 npm 审计接口（static job 另有独立的 npm audit --omit=dev --audit-level=high）。
+name: Node 与按依赖缓存的 npm ci
+description: 安装 Node 22、按忽略根版本号的 lockfile 摘要缓存 ~/.npm，并可选执行 npm ci
+inputs:
+  scope:
+    description: 缓存作用域（root / miniprogram / staffmp）
+    required: false
+    default: root
+  lockfile:
+    description: 相对仓库根目录的 package-lock.json 路径
+    required: false
+    default: package-lock.json
+  working-directory:
+    description: 执行 npm ci 的目录（相对仓库根目录）
+    required: false
+    default: .
+  install:
+    description: 是否立即执行 npm ci（upgrade job 需要先恢复缓存再在两个 worktree 分别装，填 false）
+    required: false
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v5
+      with:
+        node-version: 22
+    - name: 计算依赖摘要与 npm 缓存目录（忽略根版本号）
+      id: meta
+      shell: bash
+      env:
+        LOCKFILE: ${{ inputs.lockfile }}
+      run: |
+        set -euo pipefail
+        sha=$(node scripts/ci/lockfile-hash.mjs "$LOCKFILE")
+        cache_dir=$(npm config get cache)
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+        echo "cache_dir=$cache_dir" >> "$GITHUB_OUTPUT"
+    - name: 缓存 npm 下载包（按依赖摘要）
+      uses: actions/cache@v5
+      with:
+        path: ${{ steps.meta.outputs.cache_dir }}
+        key: npm-deps-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ steps.meta.outputs.sha }}
+        restore-keys: npm-deps-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-
+    - name: npm ci
+      if: inputs.install == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: npm ci --prefer-offline --no-audit --no-fund

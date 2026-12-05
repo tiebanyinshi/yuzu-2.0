@@ -85,8 +85,10 @@ export function GroupMark({ groupNo, count, className }: { groupNo: string; coun
       title={`同行组 ${groupNo}${count ? `，${count} 人在店` : ''}`}
       className={cn('inline-flex h-[18px] shrink-0 items-center gap-0.5 rounded-full bg-pine px-1.5 text-[12px] leading-none font-bold text-paper', className)}
     >
-      <Link2 className="size-3" strokeWidth={2.6} />联{groupShort(groupNo)}
-      {count ? <span className="font-semibold opacity-75">·{count}</span> : null}
+      {/* 店主 2026-12-05：「联」看不懂，改写「同行」并带「人」 */}
+      <Link2 className="size-3" strokeWidth={2.6} />
+      同行{groupShort(groupNo)}
+      {count ? <span className="font-semibold opacity-75">·{count}人</span> : null}
     </span>
   );
 }
