@@ -1,7 +1,7 @@
 // 排班管理（员工小程序 1.4.0，店主 2026-11-30「员工个人功能都放进小程序」，docs/STAFF_MP.md 第 11.2 节）：
 // 照网页手机版 /oa/schedule/manage 做：一周一屏（星期一起），「按人」看一个人七天、「按天」看一天所有人；点一格选班次（最多 4 个，
 // 都不选就是休息，挨着的勾「连班」），改的先存在手机上（未保存），「保存草稿」交给门店系统（不通知员工、不影响打卡），
-// 「发布排班」才生效并通知排班有变动的员工。谁能看、能排、能发布由门店系统当场核对（人事、部门经理、被授权的人）。
+// 「发布排班」才生效并通知排班有变动的员工；发布不按周，一次发今天起所有周的草稿（主线 8.3.68，店主 2026-12-05）。谁能看、能排、能发布由门店系统当场核对（人事、部门经理、被授权的人）。
 // 保存、发布带操作编号，没收到结果的进「结果待确认」，只能原样重提（第 2.8 节）。批量排班、复制上周在电脑上做。
 // 接口：GET/POST /api/oa/attendance/schedule、POST /api/oa/attendance/schedule/publish（网页同一套）。
 
@@ -15,6 +15,7 @@ import { largeTextOn } from '../../utils/prefs';
 import { shortTime } from '../../utils/format';
 import {
   addDays,
+  barStatus,
   cellKey,
   cellLocked,
   cellMap,
@@ -22,6 +23,7 @@ import {
   dayHeading,
   editCell,
   mondayOf,
+  publishConfirmText,
   publishRange,
   saveBatches,
   shiftOptions,
@@ -78,7 +80,8 @@ Page({
     editable: false,
     publishable: false,
     readOnly: false,
-    unpublishedCount: 0,
+    unpublishedTotal: 0,
+    barText: '',
     dirtyCount: 0,
     recent: '',
     canGrants: false,
@@ -172,7 +175,10 @@ Page({
       }
     }
     const last = w.recentPublishes[0];
-    const groupIndex = Math.max(0, w.groups.findIndex((g) => g.id === groupId));
+    const groupIndex = Math.max(
+      0,
+      w.groups.findIndex((g) => g.id === groupId),
+    );
     this.setData({
       state: members.length ? 'ready' : 'empty',
       emptyTitle: members.length ? '' : '这个考勤组里还没有你能管的员工',
@@ -190,7 +196,8 @@ Page({
       editable: w.editable,
       publishable: w.publishable,
       readOnly: !w.editable,
-      unpublishedCount: w.unpublishedCount,
+      unpublishedTotal: w.unpublishedTotal,
+      barText: barStatus(Object.keys(draft).length, w),
       dirtyCount: Object.keys(draft).length,
       recent: last ? `最近发布：${last.publishedByName} 发布了 ${last.fromDate.slice(5)} 至 ${last.toDate.slice(5)}（${last.staffCount} 人 · ${last.cellCount} 格）· ${shortTime(last.createdAt)}` : '',
     });
@@ -394,10 +401,11 @@ Page({
 
   onPublish() {
     if (this.data.busy || !me || !week || !groupId || Object.keys(draft).length) return;
-    const range = publishRange(monday, week.today);
+    if (!week.unpublishedTotal) return;
+    const range = publishRange(week);
     wx.showModal({
-      title: '发布这一周的排班？',
-      content: `发布 ${range.effectiveFrom.slice(5)} 至 ${range.to.slice(5)}（只发今天及以后的），待发布的改动 ${this.data.unpublishedCount} 格。发布以后员工的「我的排班」和打卡按新的来，排班有变动的员工会收到通知。`,
+      title: '发布排班？',
+      content: publishConfirmText(week),
       confirmText: '发布',
       cancelText: '再看看',
       success: (r) => {
@@ -417,12 +425,12 @@ Page({
       path: '/oa/attendance/schedule/publish',
       body: { clientKey, storeId: me.store.id, groupId, from, to },
       at: Date.now(),
-      label: `发布排班（${week.group ? week.group.name : ''} ${from.slice(5)} 至 ${to.slice(5)}）`,
+      label: `发布排班（${week.group ? week.group.name : ''} ${from.slice(5)} 起全部待发布）`,
     };
     this.setData({ busy: true, actionError: '' });
     try {
       await this.send<SchedulePublishResult>(op, (data) => {
-        const title = !data ? '已发布' : data.cellCount > 0 ? `已发布（${data.staffCount} 人 · ${data.cellCount} 格）` : '这一周没有要发布的改动';
+        const title = !data ? '已发布' : data.cellCount > 0 ? `已发布（${data.staffCount} 人 · ${data.cellCount} 格）` : '没有要发布的改动';
         wx.showToast({ title, icon: data && data.cellCount === 0 ? 'none' : 'success' });
       });
     } finally {

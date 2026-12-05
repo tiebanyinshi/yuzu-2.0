@@ -1,6 +1,8 @@
 // 打卡页的样子（docs/STAFF_MP.md 第 2.2、2.8 节，SP13、SP15）：一律照门店系统回的「下一张卡」（nextPunch）——小程序不另写一套考勤判断。
-//   · 上班卡：主按钮「上班打卡」；
-//   · 下班卡：已到下班时间才是主按钮「下班打卡」；没到下班时间只有文字按钮「提前下班」，点了先确认「会记早退」（SP15）；
+//   · 主线 8.3.68 起任意时间都能打（店主 2026-12-05）：当天有班次的第一次是上班卡，之后是下班卡，打过下班卡还能再打一次更新；
+//     主按钮上的字照门店系统给的「打上班卡 / 打下班卡 / 更新下班卡」；
+//   · 上班卡：主按钮；
+//   · 下班卡：已到下班时间才是主按钮；没到下班时间只有文字按钮「提前下班」，点了先确认「会记早退」（SP15）；
 //   · 待打、打完、休息、没进考勤组：不给按钮，写清楚；
 //   · 考勤组要刷脸（1.6.0 起，店主 2026-11-30「员工个人功能都放进小程序」）：人脸录入通过了的，先自拍一张再打（needFace）；
 //     还没录、还在等审核、被退回的不给按钮，写清楚并给「去人脸录入」（faceEntry）；
@@ -16,6 +18,8 @@ export interface PunchView {
   detail: string;
   /** 实心主按钮：上班打卡 / 下班打卡；不给按钮为 null */
   primary: 'in' | 'out' | null;
+  /** 主按钮上的字：门店系统给的「打上班卡 / 打下班卡 / 更新下班卡」（8.3.68 起已打过下班卡还能再打一次更新） */
+  primaryText: string;
   /** 文字按钮「提前下班」（会记早退） */
   early: boolean;
   /** 早退会记多少分钟（提前下班的确认框里写） */
@@ -69,6 +73,7 @@ export function punchView(today: PunchToday, now: number = today.now): PunchView
     label: hint.label,
     detail: hint.detail,
     primary: null,
+    primaryText: hint.label,
     early: false,
     earlyMinutes: 0,
     blocked: '',
@@ -101,5 +106,16 @@ export function punchResultText(p: Pick<OaPunch, 'localTime' | 'kind' | 'lateMin
   return `${p.localTime} ${kind} · ${tail}${p.outwork ? ' · 外勤' : ''}`;
 }
 
-/** 这一张卡算不算有问题（迟到、早退：结果用陶土红） */
-export const punchIsLate = (p: Pick<OaPunch, 'lateMinutes' | 'earlyMinutes'>) => p.lateMinutes > 0 || p.earlyMinutes > 0;
+/** 打卡结果的颜色（主线 8.3.68，店主 2026-12-05「迟到、早退、缺打卡等情况，注意用不同颜色区分」）：正常绿、迟到黄、早退橙、休息日打卡灰 */
+export type PunchTone = 'pine' | 'yuzu' | 'ember' | 'clay' | 'neutral';
+
+/**
+ * 一次打卡的结果与颜色，照抄主线 src/shared/oa.ts 的 punchTag（小程序只能 import type；tests/punch.test.ts 逐个核对一模一样）。
+ * 页面上 tone 对 app.wxss 的令牌：pine 绿、yuzu 黄、ember 橙、clay 红褐、neutral 灰
+ */
+export function punchTag(p: Pick<OaPunch, 'kind' | 'lateMinutes' | 'earlyMinutes'>): { text: string; tone: PunchTone } {
+  if (p.kind === 'in') return p.lateMinutes ? { text: `迟到 ${p.lateMinutes} 分钟`, tone: 'yuzu' } : { text: '正常上班', tone: 'pine' };
+  if (p.kind === 'out') return p.earlyMinutes ? { text: `早退 ${p.earlyMinutes} 分钟`, tone: 'ember' } : { text: '正常下班', tone: 'pine' };
+  if (p.kind === 'rest') return { text: '休息日打卡', tone: 'neutral' };
+  return { text: '窗口外', tone: 'neutral' };
+}

@@ -4,7 +4,7 @@
 // 这里是不依赖界面的部分：一周的日子、草稿（改过的格子与原来的样子）、保存分批、格子怎么显示、改一格时能选哪些班次；
 // 授权的范围文字、筛选、新建表单的默认值与核对。纯函数，tests/schedule-manage.test.ts 核对。
 
-import type { OaShift, ScheduleCell, ScheduleGrant, ScheduleGrantPage, ScheduleGrantPerm, ScheduleScopeType, ScheduleWeekMember } from '../../../src/shared/oa';
+import type { OaShift, ScheduleCell, ScheduleGrant, ScheduleGrantPage, ScheduleGrantPerm, ScheduleScopeType, ScheduleWeek, ScheduleWeekMember } from '../../../src/shared/oa';
 import { hhmm } from './format';
 
 // ── 日子 ──
@@ -103,7 +103,13 @@ export function saveBatches(draft: Draft, max = SAVE_MAX_CELLS): SaveCell[][] {
   const byStaff = new Map<number, SaveCell[]>();
   for (const v of Object.values(draft).sort((a, b) => a.staffId - b.staffId || a.date.localeCompare(b.date))) {
     const list = byStaff.get(v.staffId) ?? [];
-    list.push({ staffId: v.staffId, date: v.date, shiftIds: [...v.cell.shiftIds], consecutive: v.cell.consecutive, expected: { shiftIds: [...v.expected.shiftIds], consecutive: v.expected.consecutive } });
+    list.push({
+      staffId: v.staffId,
+      date: v.date,
+      shiftIds: [...v.cell.shiftIds],
+      consecutive: v.cell.consecutive,
+      expected: { shiftIds: [...v.expected.shiftIds], consecutive: v.expected.consecutive },
+    });
     byStaff.set(v.staffId, list);
   }
   const out: SaveCell[][] = [];
@@ -150,9 +156,7 @@ export interface ShiftOption {
 
 /** 改一格时能选的班次：启用的，加上这一格原来排着的停用班次（标「已停用」；门店系统不收停用的，要换掉才保存得了） */
 export function shiftOptions(shifts: readonly OaShift[], picked: readonly number[]): ShiftOption[] {
-  return shifts
-    .filter((s) => s.active || picked.includes(s.id))
-    .map((s) => ({ id: s.id, name: s.name, time: shiftTimeText(s), inactive: !s.active, picked: picked.includes(s.id) }));
+  return shifts.filter((s) => s.active || picked.includes(s.id)).map((s) => ({ id: s.id, name: s.name, time: shiftTimeText(s), inactive: !s.active, picked: picked.includes(s.id) }));
 }
 
 /** 点一个班次：选上或去掉；已经选满 MAX_SHIFTS_PER_DAY 个时再点新的不加（返回 null，页面提示一句） */
@@ -162,9 +166,26 @@ export function togglePick(picked: readonly number[], id: number): number[] | nu
   return [...picked, id];
 }
 
-/** 发布的范围：这一周（星期一到星期日），实际只发今天及以后的 */
-export function publishRange(monday: string, today: string): { from: string; to: string; effectiveFrom: string } {
-  return { from: monday, to: addDays(monday, 6), effectiveFrom: monday < today ? today : monday };
+/**
+ * 发布的范围（主线 8.3.68，店主 2026-12-05「发布排班不按周，一次发布就更新排好的所有班次」）：今天到 publishTo（今天 + 排班可提前天数），
+ * 不再按看着的这一周
+ */
+export function publishRange(w: Pick<ScheduleWeek, 'today' | 'publishTo'>): { from: string; to: string } {
+  return { from: w.today, to: w.publishTo };
+}
+
+/** 底栏一行：未保存几格 / 待发布几格（含其他周）/ 排班都已发布 */
+export function barStatus(dirty: number, w: Pick<ScheduleWeek, 'unpublishedCount' | 'unpublishedTotal'>): string {
+  if (dirty) return `未保存 ${dirty} 格`;
+  if (!w.unpublishedTotal) return '排班都已发布';
+  return w.unpublishedCount && w.unpublishedCount !== w.unpublishedTotal
+    ? `本周 ${w.unpublishedCount} 格、共 ${w.unpublishedTotal} 格待发布（含其他周）`
+    : `待发布 ${w.unpublishedTotal} 格（含其他周）`;
+}
+
+/** 「发布排班」确认框的正文 */
+export function publishConfirmText(w: Pick<ScheduleWeek, 'unpublishedTotal'>): string {
+  return `发布今天起所有周的排班（共 ${w.unpublishedTotal} 格）。不用每周发一次。发布以后员工的「我的排班」和打卡按新的来，排班有变动的员工会收到通知。`;
 }
 
 // ── 排班授权 ──
