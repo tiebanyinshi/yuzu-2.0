@@ -4,6 +4,9 @@
 //   · 处理（带操作编号 oa_approval_act，审批人的还带页面上看到的节点）：通过、驳回（必填原因）、转交（记转交链）、撤销（发起人，没有人通过过）、
 //     评论（相关的人）、催办（发起人，一小时一次）。
 //   · 列表：待我审批、我处理过的、我发起的、抄送我的；「待我审批」数与「抄送我未读」数。
+//   · 8.3.64（docs/OA_APPROVAL_V2.md）：只能发起已发布、在可见部门里的模板；自建模板的「发起人自选」节点提交时带上选的人（picks）；
+//     单据记下发起时的模板版本。审批人可以「退回」到之前通过过的某一级（那一级起重新审）；结束了的单可以「归档」（发起人或管全部审批单的人）。
+//     「常用」：每人置顶的模板；超时提醒：节点等了超过模板的超时小时数，给审批人发一次提醒（jobs.ts 每分钟调、十分钟真跑一次）。
 // 加锁（docs/LOCKING.md「办公审批」）：操作编号 → 单据行（FOR UPDATE）→ 节点行 → 附件行 → 模板登记的联动（最后）。
 
 import type { FastifyInstance } from 'fastify';
@@ -23,6 +26,7 @@ import {
   type ApprovalStatus,
   type ApprovalSummary,
   type ApprovalTemplate,
+  type LaunchTemplate,
 } from '@shared/oa-approval';
 import { departmentOfPosition } from '@shared/oa';
 import { can } from '@shared/permissions';
@@ -33,6 +37,7 @@ import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
+import { every } from '../../lib/throttle';
 import { idParam, parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
 import type { LinkEnv } from './attendance-link';
@@ -50,6 +55,8 @@ const SubmitInput = z.object({
   templateId: z.number().int().positive(),
   form: z.record(z.string(), z.unknown()),
   previousId: z.number().int().positive().nullable().default(null),
+  /** 自建模板「发起人自选」节点：节点编号 → 选的员工 */
+  picks: z.record(z.string().regex(/^[a-zA-Z0-9]{1,20}$/), z.number().int().positive()).default({}),
 });
 const comment = z.string().trim().max(APPROVAL_COMMENT_MAX, `意见最多 ${APPROVAL_COMMENT_MAX} 个字`).default('');
 const ActInput = z.discriminatedUnion('action', [
@@ -59,6 +66,16 @@ const ActInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('withdraw'), clientKey: z.uuid(), comment }),
   z.object({ action: z.literal('comment'), clientKey: z.uuid(), comment: comment.refine((c) => c.length > 0, '请写评论') }),
   z.object({ action: z.literal('urge'), clientKey: z.uuid() }),
+  // 8.3.64 退回到之前通过过的某一级（那一级起重新审），要写原因
+  z.object({
+    action: z.literal('return'),
+    clientKey: z.uuid(),
+    stepId: z.number().int().positive(),
+    toSeq: z.number().int().min(1).max(10),
+    comment: comment.refine((c) => c.length > 0, '退回要写原因'),
+  }),
+  // 8.3.64 归档：结束了的单
+  z.object({ action: z.literal('archive'), clientKey: z.uuid() }),
 ]);
 const ListQuery = z.object({
   box: z.enum(['todo', 'done', 'mine', 'cc']).default('todo'),
@@ -69,6 +86,8 @@ const ListQuery = z.object({
     .string()
     .regex(/^[a-z_]{1,30}$/)
     .optional(),
+  /** 8.3.64：1 = 只看归档了的；不带 = 不含归档了的（待我审批不受影响） */
+  archived: z.enum(['0', '1']).optional(),
 });
 
 /** 轮到这一步：标成待处理、通知审批人 */
@@ -110,6 +129,8 @@ async function onDuty(db: Db, id: number): Promise<{ name: string } | null> {
 async function submit(tx: Tx, actor: Actor, input: z.infer<typeof SubmitInput>, hash: string, env: LinkEnv): Promise<number> {
   const today = localMinute(env.at, env.timeZone).date;
   const [t] = await tx<ApprovalTemplate[]>`SELECT ${TEMPLATE_COLS(tx)} FROM oa_approval_templates WHERE id = ${input.templateId} FOR SHARE`;
+  // 8.3.64：只给可见部门里的人发起（草稿、停用的照旧在下面拦）
+  if (t && t.active && (t.scope ?? []).length && !t.scope.includes(departmentOfPosition(actor.position ?? null) ?? 'company')) throw notFound('审批模板不存在或已停用，请刷新');
   // 报销统一到业财法（8.2.17，WB11）：WCP「审批」里不再发起报销，给出去哪里发起
   if (t && !t.active && t.code === 'expense') throw unprocessable('EXPENSE_MOVED', '报销已统一到「业财法审批 → 报销」，请在那里发起');
   if (!t || !t.active) throw notFound('审批模板不存在或已停用，请刷新');
@@ -144,7 +165,7 @@ async function submit(tx: Tx, actor: Actor, input: z.infer<typeof SubmitInput>, 
     if (next) throw conflict('RESUBMITTED', '这张单已经重新提交过了，请刷新');
     revision = prev.revision + 1;
   }
-  const chain = await resolveChain(tx, template, actor, form);
+  const chain = await resolveChain(tx, template, actor, form, input.picks);
   // 报销不自动通过（8.2.12，《业财法审批与 WCP 需求变更》B1 / 7.3）：发起人就是最上级、一级都不剩的，交给另一位店主审；
   // 没有别的店主就不让提交（不再按 OA12 直接通过）。别的单照旧
   if (!chain.steps.length && template.code === 'expense') {
@@ -153,9 +174,9 @@ async function submit(tx: Tx, actor: Actor, input: z.infer<typeof SubmitInput>, 
     chain.steps.push({ approverId: Number(o.id), label: '店主审批（报销不自动通过）' });
   }
   const [row] = await tx<{ id: number }[]>`
-    INSERT INTO oa_approvals (template_id, template_code, template_name, fields, applicant_id, title, form, status, revision, previous_id, finished_at)
+    INSERT INTO oa_approvals (template_id, template_code, template_name, fields, applicant_id, title, form, status, revision, previous_id, finished_at, template_version)
     VALUES (${template.id}, ${template.code}, ${template.name}, ${tx.json(template.fields as never)}, ${actor.id}, ${title.slice(0, 100)}, ${tx.json(form as never)},
-            ${chain.steps.length ? 'pending' : 'approved'}, ${revision}, ${input.previousId}, ${chain.steps.length ? null : new Date().toISOString()})
+            ${chain.steps.length ? 'pending' : 'approved'}, ${revision}, ${input.previousId}, ${chain.steps.length ? null : new Date().toISOString()}, ${template.version})
     RETURNING id`;
   const id = Number(row!.id);
   await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_approval_submit', ${hash}, ${id}, ${actor.id})`;
@@ -208,6 +229,16 @@ async function act(tx: Tx, actor: Actor, id: number, input: z.infer<typeof ActIn
     await event('comment', { comment: input.comment });
     return;
   }
+  // 归档（8.3.64）：结束了的单，发起人或管全部审批单的人
+  if (input.action === 'archive') {
+    if (approval.applicantId !== actor.id && !can(actor, 'oa.all')) throw forbidden('只有发起人或管全部审批单的人能归档');
+    if (approval.status === 'pending') throw unprocessable('ARCHIVE_PENDING', '审批中的单不能归档');
+    const [done] = await tx<{ archivedAt: Date | null }[]>`SELECT archived_at FROM oa_approvals WHERE id = ${id}`;
+    if (done!.archivedAt) throw conflict('ARCHIVED', '这张单已经归档了');
+    await tx`UPDATE oa_approvals SET archived_at = now(), version = version + 1 WHERE id = ${id}`;
+    await event('archive');
+    return;
+  }
   if (approval.status !== 'pending') throw conflict('APPROVAL_CLOSED', `这张单${APPROVAL_STATUS_LABELS[approval.status as ApprovalStatus]}，请刷新`);
   const [pending] = await tx<{ id: number; seq: number; label: string; approverId: number }[]>`
     SELECT id, seq, label, approver_id FROM oa_approval_steps WHERE approval_id = ${id} AND status = 'pending' FOR UPDATE`;
@@ -245,6 +276,24 @@ async function act(tx: Tx, actor: Actor, id: number, input: z.infer<typeof ActIn
     else await finish(tx, { ...env, actorId: actor.id }, approval, 'approved');
     return;
   }
+  // 退回（8.3.64）：退到之前通过过的某一级，从那一级起重新审（那一级到这一级各复制一步待审，后面的照旧等着）
+  if (input.action === 'return') {
+    if (input.toSeq >= step.seq) throw unprocessable('RETURN_INVALID', '只能退回到之前的某一级');
+    const done = await tx<{ seq: number; label: string; approverId: number }[]>`
+      SELECT DISTINCT ON (seq) seq, label, approver_id FROM oa_approval_steps
+      WHERE approval_id = ${id} AND status = 'approved' AND seq >= ${input.toSeq} AND seq < ${step.seq} ORDER BY seq, id DESC`;
+    if (!done.length || done[0]!.seq !== input.toSeq) throw unprocessable('RETURN_INVALID', '要退回的那一级还没有人通过过，请刷新');
+    await tx`UPDATE oa_approval_steps SET status = 'returned', comment = ${input.comment}, acted_at = now() WHERE id = ${step.id}`;
+    await event('return', { stepId: step.id, comment: input.comment });
+    let first: { id: number; approverId: number } | null = null;
+    for (const d of [...done, { seq: step.seq, label: step.label, approverId: step.approverId }]) {
+      const [st] = await tx<{ id: number }[]>`
+        INSERT INTO oa_approval_steps (approval_id, seq, label, approver_id, status) VALUES (${id}, ${d.seq}, ${d.label}, ${d.approverId}, 'waiting') RETURNING id`;
+      first ??= { id: Number(st!.id), approverId: Number(d.approverId) };
+    }
+    await activate(tx, approval, first!.id, first!.approverId);
+    return;
+  }
   if (input.action === 'reject') {
     await tx`UPDATE oa_approval_steps SET status = 'rejected', comment = ${input.comment}, acted_at = now() WHERE id = ${step.id}`;
     await event('reject', { stepId: step.id, comment: input.comment });
@@ -266,16 +315,34 @@ export function registerOaApprovalRoutes(app: FastifyInstance, { sql, config }: 
   const auth = guard();
   registerAttachmentRef('oa_approval', canViewApprovalAttachment);
 
-  app.get(
-    '/api/oa/approval/templates',
-    { preHandler: auth },
-    async (): Promise<ApprovalTemplate[]> => (await sql<ApprovalTemplate[]>`SELECT ${TEMPLATE_COLS(sql)} FROM oa_approval_templates WHERE active ORDER BY sort, id`).map(toTemplate),
-  );
+  // 能发起的模板（8.3.64：已发布、在可见部门里的；带「常用」与我用过几次）
+  app.get('/api/oa/approval/templates', { preHandler: auth }, async (req): Promise<LaunchTemplate[]> => {
+    const dept = departmentOfPosition(req.actor.position ?? null) ?? 'company';
+    const rows = await sql<(ApprovalTemplate & { favorite: boolean; usedByMe: number })[]>`
+      SELECT ${TEMPLATE_COLS(sql)},
+             EXISTS (SELECT 1 FROM oa_template_favorites f WHERE f.template_id = oa_approval_templates.id AND f.staff_id = ${req.actor.id}) AS favorite,
+             (SELECT count(*)::int FROM oa_approvals a WHERE a.template_id = oa_approval_templates.id AND a.applicant_id = ${req.actor.id}) AS used_by_me
+      FROM oa_approval_templates
+      WHERE active AND (jsonb_array_length(scope) = 0 OR scope ? ${dept})
+      ORDER BY sort, id`;
+    return rows.map((r) => ({ ...toTemplate(r), favorite: r.favorite, usedByMe: r.usedByMe }));
+  });
+
+  // 常用（8.3.64）：置顶 / 取消，只动自己的
+  app.put('/api/oa/approval/templates/:id/favorite', { preHandler: auth }, async (req): Promise<{ favorite: boolean }> => {
+    const { id } = parse(idParam, req.params);
+    const { favorite } = parse(z.object({ favorite: z.boolean() }), req.body);
+    const [t] = await sql`SELECT 1 FROM oa_approval_templates WHERE id = ${id} AND active`;
+    if (!t) throw notFound('审批模板不存在或已停用');
+    if (favorite) await sql`INSERT INTO oa_template_favorites (staff_id, template_id) VALUES (${req.actor.id}, ${id}) ON CONFLICT DO NOTHING`;
+    else await sql`DELETE FROM oa_template_favorites WHERE staff_id = ${req.actor.id} AND template_id = ${id}`;
+    return { favorite };
+  });
 
   // 提交（含驳回以后重新提交）
   app.post('/api/oa/approvals', { preHandler: auth }, async (req, reply): Promise<ApprovalSaved> => {
     const input = parse(SubmitInput, req.body);
-    const hash = hashRequest({ templateId: input.templateId, form: input.form, previousId: input.previousId });
+    const hash = hashRequest({ templateId: input.templateId, form: input.form, previousId: input.previousId, ...(Object.keys(input.picks).length ? { picks: input.picks } : {}) });
     const { id, replayed } = await sql.begin(async (tx) => {
       await lockOpKey(tx, input.clientKey);
       const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
@@ -354,7 +421,8 @@ export function registerOaApprovalRoutes(app: FastifyInstance, { sql, config }: 
     const items = await listApprovals(
       sql,
       me,
-      sql`${box[q.box]} ${q.status ? sql`AND a.status = ${q.status}` : sql``} ${q.template ? sql`AND a.template_code = ${q.template}` : sql``} ${q.before ? sql`AND a.id < ${q.before}` : sql``}`,
+      sql`${box[q.box]} ${q.status ? sql`AND a.status = ${q.status}` : sql``} ${q.template ? sql`AND a.template_code = ${q.template}` : sql``} ${q.before ? sql`AND a.id < ${q.before}` : sql``}
+          ${q.box === 'todo' ? sql`` : q.archived === '1' ? sql`AND a.archived_at IS NOT NULL` : sql`AND a.archived_at IS NULL`}`,
       PAGE + 1,
     );
     return { items: items.slice(0, PAGE), next: items.length > PAGE ? items[PAGE - 1]!.id : null };
@@ -366,4 +434,34 @@ export function registerOaApprovalRoutes(app: FastifyInstance, { sql, config }: 
     if (!ok) throw notFound('审批单不存在');
     return loadApproval(sql, req.actor, id);
   });
+}
+
+// ───────── 超时提醒（8.3.64）：待处理的一步等了超过模板的超时小时数，给审批人发一次提醒 ─────────
+const remindDue = every(10 * 60_000);
+/** 后台任务（每分钟调一次，十分钟真跑一次）；返回提醒了几步 */
+export async function runApprovalTimeoutReminders(sql: Deps['sql'], at = new Date()): Promise<number> {
+  if (!remindDue(at.getTime())) return 0;
+  const due = await sql<{ id: number; approvalId: number; approverId: number; title: string; applicantName: string }[]>`
+    SELECT st.id, st.approval_id, st.approver_id, a.title, s.display_name AS applicant_name
+    FROM oa_approval_steps st JOIN oa_approvals a ON a.id = st.approval_id JOIN oa_approval_templates t ON t.id = a.template_id JOIN staff s ON s.id = a.applicant_id
+    WHERE st.status = 'pending' AND st.reminded_at IS NULL
+      AND COALESCE((SELECT max(e.created_at) FROM oa_approval_events e WHERE e.approval_id = a.id AND e.kind <> 'comment'), a.submitted_at) < ${at} - make_interval(hours => t.timeout_hours)
+    ORDER BY st.id LIMIT 200`;
+  let n = 0;
+  for (const d of due) {
+    await sql.begin(async (tx) => {
+      // 锁住这一步再看一眼：这期间处理掉了、提醒过了的不发
+      const [still] = await tx`SELECT 1 FROM oa_approval_steps WHERE id = ${d.id} AND status = 'pending' AND reminded_at IS NULL FOR UPDATE`;
+      if (!still) return;
+      await tx`UPDATE oa_approval_steps SET reminded_at = now() WHERE id = ${d.id}`;
+      await notify(tx, [Number(d.approverId)], {
+        kind: 'approval_urge',
+        title: `超时提醒：${d.applicantName}的${d.title}等你审批`,
+        link: link(Number(d.approvalId)),
+        ref: { type: 'oa_approval', id: Number(d.approvalId) },
+      });
+      n += 1;
+    });
+  }
+  return n;
 }
