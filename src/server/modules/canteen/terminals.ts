@@ -210,7 +210,7 @@ export function registerCanteenTerminalRoutes(app: FastifyInstance, deps: Deps) 
     const t = await terminalOf(req);
     return recordCheckin({ sql, config }, { id: t.id, name: t.name, terminal: true }, req.body);
   });
-  // 刷脸核餐（8.3.86，docs/FACE_V2.md 第 11 节）：交几帧画面，认出来记一笔（方式「刷脸」），认不出不记、提示扫饭卡码；画面不留
+  // 刷脸核餐（8.3.87，docs/FACE_V2.md 第 11 节）：交几帧画面，认出来记一笔（方式「刷脸」），认不出不记、提示扫饭卡码；画面不留
   app.post('/api/canteen-terminal/face', { bodyLimit: 1024 * 1024 }, async (req): Promise<CanteenFaceResult> => {
     const t = await terminalOf(req);
     return recordFaceCheckin({ sql, config }, { id: t.id, name: t.name, terminal: true }, req.body);

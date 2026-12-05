@@ -372,7 +372,7 @@ export interface CanteenCheckinRow {
   avatar: string;
   date: string;
   meal: Meal;
-  /** scan 扫饭卡码、manual 负责人手动登记、face 门口终端刷脸（8.3.86） */
+  /** scan 扫饭卡码、manual 负责人手动登记、face 门口终端刷脸（8.3.87） */
   method: CheckinMethod;
   /** 刷脸的比对分数（余弦相似度）；别的方式为空 */
   faceScore: number | null;

@@ -44,7 +44,7 @@ describe('终端名单的一行', () => {
   });
 });
 
-describe('刷脸的一行（8.3.86）', () => {
+describe('刷脸的一行（8.3.87）', () => {
   it('认出来：和扫码一样写名字与第几位，前面标「刷脸」；认不出：未通过、写原因（请扫饭卡码）；用页面给的行号', () => {
     const ok = faceEntryOf({ status: 'ok', checkin: row({ method: 'face', faceScore: 0.82 }), mealCount: 3, score: 0.82 }, 1000, 'fK');
     expect(ok).toMatchObject({ key: 'fK', status: 'ok', name: '小林', checkinId: 7, message: '刷脸 · 可以开饭 · 午餐第 3 位' });

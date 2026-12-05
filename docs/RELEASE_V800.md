@@ -119,3 +119,43 @@
 | Z3   | 小程序网关与正式服                            | 同一个专有网络、分两台；网关只连正式服的小程序端口                                            |
 | Z4   | 登录按来源 IP 限次（8.0.1 做）                | 同一来源 IP 10 分钟失败 30 次先拦 15 分钟；同一账号在同一来源错 5 次锁 5 分钟，不影响别的来源 |
 | Z5   | 管理后台、ERP 是否只在店里与 Tailscale 内打开 | 公网开放以后，管理后台、ERP 只在店里与 Tailscale 内打开，公网只给前台用得到的页面             |
+
+## 5. QM14 S7 · 清旧列与停机窗口物理空间回收（`VACUUM FULL`，8.3.86 起）
+
+`v8.3.86`（迁移 `799`）**不会自动删除任何库内附件旧副本**，也不自动执行 `VACUUM FULL`。执行以下运维步骤前须全部满足前置门槛（`docs/BLOB_OFFLOAD.md` 第 4.12 节、`docs/BLOB_OFFLOAD_S3_S7.md` 第 8 节）：
+
+1. **前置核对（逐项打勾）**：
+   - 待清安全域已切 `blob-mode write --domain <域>` 且 `blob-backfill --domain <域>` 全部搬完、`blob-check --verify` 0 异常；
+   - S3 本地空目录恢复演练与 S5 异地 OSS 拉回 + 离线 `age` 私钥恢复演练均已通过；
+   - 回退观察期已届满（默认 `30` 天；店主 2026-12-05 指示项目早期可按 `blob-gc-mode <on|off> --rollback-days <N> --operator <店主账号>` 缩短，或经店主明确批准并留痕审计使用 `--skip-rollback-window`）；
+   - **已生成并核验通过最后一份完整备份**（`./scripts/backup.sh` + `./scripts/verify-backup.sh` + S5 异地推送），且 `blob_objects.backed_up_at` 已回写。
+2. **先干跑预览（不停机，只读）**：
+   ```bash
+   docker compose exec app node dist/server/cli.js blob-purge-db-copies --domain <域> --operator <店主账号> --dry-run
+   ```
+   确认 `预计可清` 份数、可释放逻辑字节、`未备份 0 份` 与 `db 保留` 份数无误。
+3. **分批清理库内旧副本并封口核验**（可分批加 `--limit` / `--batch-size`，支持断点续跑；建议在低峰或停机窗口执行）：
+   ```bash
+   docker compose exec app node dist/server/cli.js blob-purge-db-copies --domain <域> --operator <店主账号> --batch-size 20 --validate --note "停机窗口说明"
+   ```
+   - 7 个安全域依次为：`training`、`media`、`design`、`oa`、`erp`、`govflow`、`payroll`。
+   - 仅清 `storage = 'external'` 行旧副本（`oa_attachments.thumb` 与 `oa_payroll_files.iv/tag/key_id` 保留），不碰 `storage = 'db'` 行；清零后 `--validate` 会挂上并校验 `<表名>_external_no_data_check`（`SHARE UPDATE EXCLUSIVE` 非阻塞）并登记 `blob_purge_seals`。
+4. **停机窗口执行 `VACUUM FULL` 回收操作系统磁盘空间**（`VACUUM FULL` 会对目标表加 `ACCESS EXCLUSIVE` 排他锁并短暂需要**不小于该表当前有效数据体积**的空闲磁盘空间，普通 `VACUUM` 仅还给数据库内部复用、不缩小磁盘文件）：
+   - 先确认宿主/数据盘剩余空间充足，在店主批准的停机窗口内**停止应用写入**（`docker compose stop app`）；
+   - 仅对本次确实清理过旧副本的表执行 `VACUUM (FULL, ANALYZE)`：
+     ```sql
+     VACUUM (FULL, ANALYZE) public.training_blob_chunks;
+     VACUUM (FULL, ANALYZE) public.oa_attachments;
+     VACUUM (FULL, ANALYZE) public.erp_files;
+     VACUUM (FULL, ANALYZE) public.gf_files;
+     VACUUM (FULL, ANALYZE) public.oa_payroll_files;
+     VACUUM (FULL, ANALYZE) public.design_asset_versions;
+     VACUUM (FULL, ANALYZE) public.emenu_images;
+     VACUUM (FULL, ANALYZE) public.studio_assets;
+     VACUUM (FULL, ANALYZE) public.technician_photos;
+     ```
+   - 恢复应用（`docker compose start app`），运行 `cli.js check`、`cli.js blob-check --verify`，抽查 `/api/health`、培训/Design Range `206`、工资条下载解密、OA 缩略图与原图；
+   - 立即做一份新的完整备份并核验（确认新 `.dump` 体积显著缩小且 `verify-backup.sh` 通过）。
+5. **回退说明**：
+   - 清旧列后仍可随时切 `blob-mode off/read --domain <域>` 并执行 `blob-pull-back --domain <域>` 从库外专用卷无损搬回库内；
+   - 如需回到「清列前库内即含完整旧列」的历史快照，须按停写 → 备份当前数据 → 隔离库试恢复 → 核对快照后新写入的流程，使用步骤 1 的清列前完整备份恢复。

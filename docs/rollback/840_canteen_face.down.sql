@@ -1,4 +1,4 @@
--- 回滚 840_canteen_face.sql（8.3.86）：先回滚 841。已经有刷脸核餐的记录（打卡记录只能撤销、不能删）时中止，不猜着改数据。
+-- 回滚 840_canteen_face.sql（8.3.87）：先回滚 841。已经有刷脸核餐的记录（打卡记录只能撤销、不能删）时中止，不猜着改数据。
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM canteen_checkins WHERE method = 'face') THEN
