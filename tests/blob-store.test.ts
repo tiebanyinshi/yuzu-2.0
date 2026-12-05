@@ -263,3 +263,84 @@ describe('sim 后端：读', () => {
     await store.remove(key);
   });
 });
+
+describe('S4 隔离区与列表（quarantine / restoreQuarantined / removeQuarantined / listObjects）', () => {
+  it('quarantine 移入同卷 .quarantine/<key>、restoreQuarantined 校验摘要原样拿回、removeQuarantined 删除隔离副本', async () => {
+    const dir = await tempDir();
+    const store = new FsBlobStore({ kind: 'sim', dir });
+    const b = bytes(4096, 31);
+    const h = sha(b);
+    const { key } = await store.put('training', h, b, b.length);
+
+    expect((await store.listObjects('training')).map((f) => f.key)).toEqual([key]);
+    expect(await store.quarantine(key)).toBe('moved');
+    expect(await store.stat(key)).toBeNull();
+    expect((await stat(store.quarantinePathOf(key))).size).toBe(b.length);
+    // 再次隔离同一 key 幂等返回 already_quarantined
+    expect(await store.quarantine(key)).toBe('already_quarantined');
+    // listObjects 不含隔离区文件
+    expect(await store.listObjects('training')).toEqual([]);
+
+    // 拿回并校验内容完好
+    expect(await store.restoreQuarantined(key, h, b.length)).toBe('restored');
+    expect(await readAll(await store.get(key, b.length))).toEqual(b);
+    expect(await stat(store.quarantinePathOf(key)).catch(() => null)).toBeNull();
+
+    // 再次隔离后损坏隔离文件：restoreQuarantined 报 corrupt 不覆盖在线目录
+    expect(await store.quarantine(key)).toBe('moved');
+    const bad = Buffer.from(b);
+    bad[100] = bad[100]! ^ 0xff;
+    await writeFile(store.quarantinePathOf(key), bad);
+    expect(await store.restoreQuarantined(key, h, b.length)).toBe('corrupt');
+    expect(await store.stat(key)).toBeNull();
+
+    // 删除隔离副本
+    expect(await store.removeQuarantined(key)).toBe(true);
+    expect(await store.removeQuarantined(key)).toBe(false);
+    expect(await store.quarantine(key)).toBe('missing');
+  });
+
+  it('隔离期内同内容再次 put：通过硬链接复活在线文件且不提前删隔离副本（事务回滚不破坏隔离区）', async () => {
+    const dir = await tempDir();
+    const store = new FsBlobStore({ kind: 'sim', dir });
+    const b = bytes(2048, 37);
+    const h = sha(b);
+    const { key } = await store.put('training', h, b, b.length);
+    expect(await store.quarantine(key)).toBe('moved');
+
+    const res = await store.put('training', h, b, b.length);
+    expect(res).toEqual({ key, existed: true });
+    expect(await readAll(await store.get(key, b.length))).toEqual(b);
+    // 隔离副本保留到调用方事务提交后再显式 removeQuarantined
+    expect((await stat(store.quarantinePathOf(key))).size).toBe(b.length);
+    expect(await store.removeQuarantined(key)).toBe(true);
+    expect(await readAll(await store.get(key, b.length))).toEqual(b);
+  });
+
+  it('local 后端防护：low_space 允许 quarantine/restore/remove/listObjects（用于腾空间），但 marker_missing/same_device 一律拒绝', async () => {
+    const b = bytes(1024, 41);
+    const h = sha(b);
+    const ok = await localVolume();
+    const { key } = await ok.store.put('training', h, b, b.length);
+
+    // 卷空间低（low_space）：禁止新写 put，但允许隔离、扫描、拿回与删除释放空间
+    const lowStore = new FsBlobStore({ kind: 'local', dir: ok.dir, volume: { instance: 'test', probe: okProbe({ free: 1024 ** 3 }) } });
+    expect(await lowStore.health()).toEqual({ ok: false, problem: 'low_space' });
+    expect((await rejects(lowStore.put('training', sha(bytes(10, 42)), bytes(10, 42), 10))).code).toBe('BLOB_STORE_UNAVAILABLE');
+    expect((await lowStore.listObjects('training')).map((f) => f.key)).toEqual([key]);
+    expect(await lowStore.quarantine(key)).toBe('moved');
+    expect(await lowStore.restoreQuarantined(key, h, b.length)).toBe('restored');
+    expect(await lowStore.quarantine(key)).toBe('moved');
+    expect(await lowStore.removeQuarantined(key)).toBe(true);
+
+    // 同设备或标记缺失：所有隔离与扫描操作均报 BLOB_STORE_UNAVAILABLE
+    const sameDev = new FsBlobStore({ kind: 'local', dir: ok.dir, volume: { instance: 'test', probe: okProbe({ sameDevice: true }) } });
+    expect((await rejects(sameDev.listObjects())).code).toBe('BLOB_STORE_UNAVAILABLE');
+    expect((await rejects(sameDev.quarantine(key))).code).toBe('BLOB_STORE_UNAVAILABLE');
+    expect((await rejects(sameDev.restoreQuarantined(key, h, b.length))).code).toBe('BLOB_STORE_UNAVAILABLE');
+    expect((await rejects(sameDev.removeQuarantined(key))).code).toBe('BLOB_STORE_UNAVAILABLE');
+
+    const noMarker = await localVolume(null);
+    expect((await rejects(noMarker.store.listObjects())).code).toBe('BLOB_STORE_UNAVAILABLE');
+  });
+});

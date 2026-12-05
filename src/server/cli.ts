@@ -55,6 +55,12 @@
 //   backup [--label 备注]                 立即备份一次：导出 → 临时库试恢复 → 自检、数据指纹与对象清单 → 增量拷库外对象，写到 BACKUP_PATH
 //   backup-loop                           备份服务：按 BACKUP_INTERVAL_MINUTES 定时备份并清理过期文件（compose 的 backup 服务）
 //   verify-backup <备份文件.dump>         演练：核对文件摘要、对象清单与 blobs/ 内容，在临时库恢复并核对数据指纹、清单 digest 与自检（不碰当前数据库）
+//   blob-gc [--dry-run] [--domain 安全域] --operator <店主账号>
+//                                         附件库外 GC（QM14 S4）：开关 blob_gc 为关或带 --dry-run 时只输出报告；开启时满足四条件移入隔离区、期满复查后清理
+//   blob-gc-restore <对象key> --operator <店主账号>
+//                                         把隔离区里的库外对象原样拿回原路径并记审计（QM14 S4）
+//   blob-gc-mode <on|off> [--quarantine-days N] [--rollback-days N] --operator <店主账号>
+//                                         切换附件库外 GC 开关与隔离期/回退窗口天数（默认关、7 天 / 30 天）
 //   verify-blobs <备份文件.dump> [--allow-online] [--check-dest]
 //                                         核对备份旁的 .blobs.json 清单与对象完整性（不连数据库；--allow-online 允许线上 YUZU_BLOB_DIR 补齐；--check-dest 同时核对恢复目标专用卷满足 B9 安全防护）
 //   restore-blobs <备份文件.dump> [--check-db]
@@ -149,8 +155,9 @@ import { MAX_PDF_SCALE } from './floorplan/read-pdf';
 import { startConversion } from './floorplan/run';
 import { FLOORPLAN_TIMEOUT_MS } from './modules/floorplans';
 import { DEFAULT_STORE_ID, runInStore } from './lib/store-context';
-import { initBlobStore } from './lib/blob-store';
+import { BLOB_DOMAINS, initBlobStore, type BlobDomain } from './lib/blob-store';
 import { BLOB_OFFLOAD_MODES, blobSummary, setBlobOffloadMode, verifyAllBlobObjects, type BlobOffloadMode } from './modules/blobs';
+import { restoreQuarantinedBlob, runBlobGc, setBlobGcSettings } from './modules/blob-gc';
 import { backfillTrainingBlobs, pullBackTrainingBlobs, type BlobMoveReport } from './modules/training-blob-moves';
 
 /** --control 人数,本金,赠金,累计充值（金额单位元），例如 1234,567890.12,12345,987654 */
@@ -867,6 +874,9 @@ async function main() {
           const store = await initBlobStore(config);
           const sum = await blobSummary(sql, config);
           console.log(`开关 blob_offload：${sum.mode}`);
+          console.log(
+            `开关 blob_gc：${sum.gc.enabled ? '开' : '关'}（隔离期 ${sum.gc.quarantineDays} 天，回退窗口 ${sum.gc.rollbackWindowDays} 天；隔离区活跃 ${sum.quarantine.n} 个 / ${sum.quarantine.bytes} 字节）`,
+          );
           console.log(store ? `专用卷：${config.blobDir}（${sum.health!.ok ? '能写' : `不能写：${sum.health!.problem}`}）` : '专用卷：没配 YUZU_BLOB_DIR（全部在库里）');
           console.log(`培训内容：库里 ${sum.training.db} 份，库外 ${sum.training.external} 份`);
           for (const o of sum.objects) console.log(`库外对象 ${o.status}：${o.n} 个，${o.bytes} 字节`);
@@ -922,6 +932,88 @@ async function main() {
             if (bad.length || r.verify.unavailable) process.exitCode = 1;
           }
           if (r.failed.length || r.unavailable) process.exitCode = 1;
+          break;
+        }
+        case 'blob-gc': {
+          // 附件存到库外 GC（QM14 S4，docs/BLOB_OFFLOAD.md 第 6.3 节）：开关 blob_gc 为关或加 --dry-run 只出报告，不移动不删除
+          const usage = '用法：blob-gc [--dry-run] [--domain 安全域] --operator <店主账号>';
+          const username = flag(args, 'operator')?.toLowerCase();
+          const domainArg = flag(args, 'domain');
+          if (!username || (domainArg !== undefined && !(BLOB_DOMAINS as readonly string[]).includes(domainArg))) throw new Error(usage);
+          await prepareDb(sql, config);
+          const actor = await ownerOperator(sql, username, '执行库外附件 GC');
+          const store = await initBlobStore(config);
+          if (!store) throw new Error('没有配置附件存储（YUZU_BLOB_DIR），不能执行 blob-gc');
+          const r = await runBlobGc(sql, store, { dryRun: args.includes('--dry-run'), staffId: actor.id, domain: domainArg as BlobDomain | undefined });
+          if (r.skippedLocked) {
+            console.log('· 本轮跳过：当前有写入、回填、搬回或备份任务正在持有 blob_gc 锁，请稍后再试');
+            break;
+          }
+          if (!r.enabled) console.log('· 开关 blob_gc 当前为关，本次只输出报告，未移动或删除任何文件（启用请执行 blob-gc-mode on --operator <店主账号>）');
+          else if (r.dryRun) console.log('· 演练模式（--dry-run），本次只输出报告，未移动或删除任何文件');
+          if (r.dryRun) {
+            console.log(
+              `预览：将移入隔离区 ${r.wouldQuarantine.length} 个，将自动拿回 ${r.wouldRestore.length} 个，将期满清理 ${r.wouldPurge.length} 个（隔离区留存 ${r.retainedInQuarantine} 个，跳过 ${r.skipped.length} 个）`,
+            );
+            for (const x of r.wouldQuarantine) console.log(`  [隔离] ${x.key}（${x.sizeBytes} 字节，${x.reason ?? ''}）`);
+            for (const x of r.wouldRestore) console.log(`  [拿回] ${x.key}（${x.sizeBytes} 字节，${x.reason ?? ''}）`);
+            for (const x of r.wouldPurge) console.log(`  [清理] ${x.key}（${x.sizeBytes} 字节）`);
+          } else {
+            console.log(
+              `完成：移入隔离区 ${r.quarantined.length} 个，自动拿回 ${r.restored.length} 个，期满清理 ${r.purged.length} 个（隔离区剩余 ${r.retainedInQuarantine} 个，跳过 ${r.skipped.length} 个）`,
+            );
+            for (const x of r.quarantined) console.log(`  ✓ 已隔离 ${x.key}（${x.sizeBytes} 字节，${x.reason ?? ''}）`);
+            for (const x of r.restored) console.log(`  ✓ 已自动拿回 ${x.key}（${x.sizeBytes} 字节，${x.reason ?? ''}）`);
+            for (const x of r.purged) console.log(`  ✓ 已清理 ${x.key}（${x.sizeBytes} 字节）`);
+          }
+          if (r.skipped.length) {
+            const byReason = new Map<string, number>();
+            for (const s of r.skipped) byReason.set(s.reason, (byReason.get(s.reason) ?? 0) + 1);
+            console.log(`保护跳过明细：${[...byReason.entries()].map(([k, n]) => `${k}=${n}`).join('、')}`);
+          }
+          if (r.unavailable) {
+            console.error(`✗ 停在半路：附件存储不可用（${r.unavailable}）`);
+            process.exitCode = 1;
+          }
+          if (r.problems.length) {
+            for (const p of r.problems) console.error(`✗ ${p.key}（${p.action}）：${p.reason}`);
+            process.exitCode = 1;
+          }
+          break;
+        }
+        case 'blob-gc-restore': {
+          const usage = '用法：blob-gc-restore <对象key> --operator <店主账号>';
+          const key = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--operator');
+          const username = flag(args, 'operator')?.toLowerCase();
+          if (!key || !username) throw new Error(usage);
+          await prepareDb(sql, config);
+          const actor = await ownerOperator(sql, username, '从隔离区拿回库外附件');
+          const store = await initBlobStore(config);
+          if (!store) throw new Error('没有配置附件存储（YUZU_BLOB_DIR），不能拿回隔离对象');
+          const res = await restoreQuarantinedBlob(sql, store, key, { staffId: actor.id });
+          console.log(`✓ 已从隔离区拿回：${res.key}（${res.sizeBytes} 字节，文件动作：${res.fileAction}）`);
+          break;
+        }
+        case 'blob-gc-mode': {
+          const usage = '用法：blob-gc-mode <on|off> [--quarantine-days N] [--rollback-days N] --operator <店主账号>';
+          const toggle = args[0];
+          const username = flag(args, 'operator')?.toLowerCase();
+          const qText = flag(args, 'quarantine-days');
+          const rText = flag(args, 'rollback-days');
+          const quarantineDays = qText === undefined ? undefined : Number(qText);
+          const rollbackWindowDays = rText === undefined ? undefined : Number(rText);
+          if ((toggle !== 'on' && toggle !== 'off') || !username) throw new Error(usage);
+          await prepareDb(sql, config);
+          const actor = await ownerOperator(sql, username, '调整库外附件 GC 开关');
+          const res = await setBlobGcSettings(
+            sql,
+            await initBlobStore(config),
+            { enabled: toggle === 'on', ...(quarantineDays !== undefined ? { quarantineDays } : {}), ...(rollbackWindowDays !== undefined ? { rollbackWindowDays } : {}) },
+            actor.id,
+          );
+          console.log(
+            `✓ 开关 blob_gc：${res.before.enabled ? '开' : '关'}（隔离 ${res.before.quarantineDays} 天 / 回退 ${res.before.rollbackWindowDays} 天）→ ${res.after.enabled ? '开' : '关'}（隔离 ${res.after.quarantineDays} 天 / 回退 ${res.after.rollbackWindowDays} 天）`,
+          );
           break;
         }
         case 'db-report': {
@@ -1095,7 +1187,7 @@ async function main() {
         }
         default:
           console.log(
-            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
+            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | blob-gc | blob-gc-restore | blob-gc-mode | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
           );
           process.exitCode = command ? 1 : 0;
       }

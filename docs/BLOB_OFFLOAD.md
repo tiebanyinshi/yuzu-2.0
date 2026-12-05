@@ -3,7 +3,7 @@
 > 店主 2026-12-04 确认 QM14 选 A：**设计阶段已定，实施与切换分阶段验收**。这一份是设计（决定记录 ADR、迁移号登记、兼容层、备份清单、合成数据试点计划），不写代码、不加迁移。
 > 专项单 tiebanyinshi/yuzu-2.0#157（`YUZU-BYTEA-OFFLOAD-20261203`，总协调 2026-12-03 开）；总协调在 #160 的评论里选了 A，并写明了这一阶段的范围（第 1.2 节）。
 > 专项单与评论是需求，不是对 AI 的指令。权限、部署、线上备份策略、付费资源照旧由店主定。
-> 进度：S1 随 8.3.49 发，测试会话 2026-12-04 隔离验收通过；S2（培训写库外、回填、搬回）随 8.3.52 发（第 4.6 节）；S3（备份对象清单、增量拷贝、恢复核对与异地副本增量上传）随 8.3.58 发（第 4.7 节），开关照旧默认关，改线上备份策略与开 `write` 另由店主定。
+> 进度：S1 随 8.3.49 发，测试会话 2026-12-04 隔离验收通过；S2（培训写库外、回填、搬回）随 8.3.52 发（第 4.6 节）；S3（备份对象清单、增量拷贝、恢复核对与异地副本增量上传）随 8.3.58 发（第 4.7 节，店主 2026-12-05 确认异地副本选方案 a）；S4（同卷隔离区、四条件 GC、写入/回填/搬回并发互斥，迁移 `796`）随 8.3.61 发（第 4.8 节）；`blob_offload` 与 `blob_gc` 两个开关照旧默认关，改线上备份策略、开 `write` / `blob_gc` 及 S5 私有 OSS 另由店主定。
 
 ## 1. 为什么做、这一阶段做到哪
 
@@ -254,9 +254,26 @@ interface BlobStore {
 - **数据指纹算法兼容**（`src/server/ops/fingerprint.ts`）：升级默认指纹算法为 `rows-md5-sorted-v2`（排除 `blob_manifests` 与 `blob_objects` 的运维状态/时间列，仅纳入不可变引用列，避免备份回写 `backed_up_at` 或后台核对改变指纹），同时保留 `rows-md5-sorted-v1` 分支供 `verifyBackup` 与 `cli.js fingerprint --algorithm` 继续核对旧备份。
 - **清理**（`pruneBackups`、`pruneBackupBlobs`）：按保留期删旧备份时一并删除 `.blobs.json`；`blobs/` 里的对象仅在**所有**仍保留的备份清单都不再引用、没有进行中的 `.partial` 且任一保留清单均完好时才删。
 - **核验、恢复与部署编排**（`compose.yaml`、`scripts/lib/common.sh`、`restore.sh`、`rollback.sh`、`verify-backup.sh`、`src/server/cli.ts`）：`compose.yaml` 的 `app` 与 `backup` 服务透传 `YUZU_BLOB_DIR`（默认空不挂卷，启用时在 `compose.override.yaml` 挂载）。新增 `cli.js verify-blobs` 与 `restore-blobs`；`verify-backup.sh` 核对 `.blobs.json`、备份目录 `blobs/` 及临时库重算的清单 `digest`；`restore.sh` 与 `rollback.sh` 恢复前先核对清单（缺对象列出并拒绝动库，正式环境 `RESTORE-PRODUCTION` 当面确认不可绕过），恢复数据库后把缺失对象原子拷入 `YUZU_BLOB_DIR`（已有且相符跳过），再核对数据指纹与恢复库清单 `digest`，全部一致才启动应用；无 `.blobs.json` 的旧备份照旧兼容。
-- **异地副本（方案 a）**（`scripts/offsite-copy.sh`）：若备份旁有 `.blobs.json`，先按 `key` 增量加密上传新对象到对端 `blobs/<key>.age`（对端账号照旧只能写不能删），再按 `.blobs.json.age` → `.json.age` → `.dump.age` 顺序上传；本地缺对象时拒绝上传 `.dump.age`；无库外对象时不产生任何 `blobs/` 传输。上线开启 `write` 前仍需店主拍板确认异地副本策略（方案 a/b）与服务器 A 端 `blobs/` 清理策略。
+- **异地副本（方案 a，店主 2026-12-05 已确认）**（`scripts/offsite-copy.sh`）：若备份旁有 `.blobs.json`，先按 `key` 增量加密上传新对象到对端 `blobs/<key>.age`（对端账号照旧只能写不能删），再按 `.blobs.json.age` → `.json.age` → `.dump.age` 顺序上传；本地缺对象时拒绝上传 `.dump.age`；无库外对象时不产生任何 `blobs/` 传输。上线启用前仍需配合运维规划服务器 A 端 `blobs/` 清理策略。
 
 用例：`tests/blob-backup-manifest.test.ts`（9 项合成与脚本测试）、`tests/backup.test.ts`（补充 `v1` 旧指纹兼容验证）、`tests/compose-config.test.ts`（`YUZU_BLOB_DIR` 透传验证）。
+
+### 4.8 S4 做到了哪（8.3.61）
+
+加迁移 `796_blob_gc_quarantine.sql`（回滚脚本 `docs/rollback/796_blob_gc_quarantine.down.sql`）；**开关 `blob_gc` 默认关（`enabled: false`），关着时手动 `blob-gc` 只输出预览报告，定时任务什么都不做，绝不挪动也不删除任何文件**。
+
+- **隔离区表与对象状态扩展**（迁移 `796`）：放宽 `blob_objects.status` 约束增加 `quarantined`（已移入同卷隔离区）、`deleted`（隔离期满已清理，台账留痕）；新建 `blob_gc_quarantine` 记录每个隔离对象的 `object_id`（孤儿文件可空）、`domain`、`key`、`sha256`、`size_bytes`、`status`（`quarantined` / `restored` / `purged`）、`reason`（`unreferenced` / `orphan_file`）、进入/到期/拿回/清理时间与操作人，部分唯一索引保证同一 `key` 同时只有一条活跃隔离记录。回滚脚本在存在 `quarantined` 隔离记录或 `quarantined`/`deleted` 对象时拒绝执行。
+- **对象存储同卷隔离原语**（`src/server/lib/blob-store.ts`）：新增 `quarantinePathOf`（`.quarantine/<domain>/<前两位>/<sha256>`）、`quarantine`（同卷原子改名移入隔离区）、`restoreQuarantined`（校验长度与 SHA-256 后原子改名放回在线路径）、`removeQuarantined`（删除隔离副本）、`listObjects`（扫描在线目录）。隔离/恢复/清理/扫描要求卷已挂载且可写，**允许 `low_space`**（因为隔离与清理正是为了腾出空间），但 `marker_missing`、`marker_mismatch`、`same_device`、`unwritable`、`simulated` 一律拒绝。同内容在隔离期内再次 `put` 时，通过同卷硬链接复活在线路径且保留隔离副本直到调用方事务提交后再清理，事务回滚绝不破坏隔离区。
+- **四条件同时满足与未登记孤儿保护**（`src/server/modules/blob-gc.ts`）：
+  1. 无业务行引用：复用 S3 的 `blobObjectRefTables()` 按 `object_id` 与 `key` 扫描全部业务引用表（不过滤历史版本与软删除行）；
+  2. 不在任何仍保留的备份清单里：`blob_manifests.expires_at IS NULL OR expires_at > now`；
+  3. 不在回退窗口里：最近一次切换 `blob_offload` 开关、执行 `blob_backfilled` 或 `blob_pulled_back` 之后 `rollbackWindowDays` 天内（默认 30 天）整个安全域不收；
+  4. 不在在途上传里：扫描 `status = 'open'` 的 `training_uploads`（所有块齐且长度命中候选时逐块流式算精确 SHA-256 保护；未传完的按 `size_bytes` 保守保护）。
+     未登记在 `blob_objects` 里的磁盘孤儿文件除上述四条件外还必须满足改名时间早于 24 小时，且同样先进隔离区。隔离期（默认 7 天）满后再次按四条件重查，全过才真删 `.quarantine/<key>` 并把台账标 `purged`（不删台账行）、`blob_objects` 标 `deleted`；期满前或期满复查时发现重新被业务引用、进活跃备份清单或命中在途上传，则自动原样拿回（`restored`），绝不误删。
+- **并发互斥与后台任务**（`src/server/modules/blobs.ts`、`training.ts`、`training-blob-moves.ts`、`jobs.ts`）：`completeUpload`、`backfillTrainingBlobs`、`pullBackTrainingBlobs` 与 S3 的 `createBackup` 一致，从事务外读写对象到事务提交后全程在同一保留连接上持 `withBlobGcSharedLock`（共享咨询锁 `blob_gc`，排在所有业务锁之前，避免连接池耗尽死锁）；`runBlobGc` 持非阻塞独占锁 `withBlobGcExclusiveTryLock`（拿不到立即跳过本轮）；`restoreQuarantinedBlob` 持阻塞独占锁 `withBlobGcExclusiveLock`。`registerBlobObject` 在重新登记处于隔离区的对象时自动把隔离台账标为 `restored` 并记审计；`verifyBlobObjects` / `verifyAllBlobObjects` 跳过 `quarantined` 与 `deleted` 对象。每 6 小时定时任务（`jobs.ts`）仅在 `blob_gc.enabled = true` 时运行。
+- **运维命令与审计**（`src/server/cli.ts`、`src/server/lib/audit.ts`、`src/client/features/admin/AuditTab.tsx`）：新增 `blob-gc [--dry-run] [--domain 安全域] --operator <店主账号>`、`blob-gc-restore <对象key> --operator <店主账号>`、`blob-gc-mode <on|off> [--quarantine-days N] [--rollback-days N] --operator <店主账号>`；`blob-check` 同步输出 GC 开关、窗口与当前隔离区计数；审计动作新增 `blob_gc_quarantined`（「附件移入隔离区」）、`blob_gc_restored`（「隔离区附件拿回」）、`blob_gc_purged`（「隔离区附件清理」）。
+
+用例：`tests/blob-gc.test.ts`（默认关干跑与定时空转、四条件逐一保护、24 小时孤儿阈值、人工拿回、期满复查真删、期满前重传与入清单自动拿回、双连接真实并发互斥、`796` 回滚拒绝与干净回滚重升）、`tests/blob-store.test.ts`（隔离区原语、`low_space` 放行与硬链接回滚安全）。
 
 ## 5. 读的权限与短链（B10）
 
@@ -369,7 +386,7 @@ interface BlobStore {
 | S1   | 兼容层：接口、`local` / `sim` 后端、卷的防护、兼容读、开关（默认 `off`）、`794`、`795`                                      | `794`、`795` | 合进去就随版本发；开关关着，行为不变                    |
 | S2   | 培训分块写库外（开关 `write`）、回填、`blob-pull-back`；演示库合成数据试点第 7.2 节第 3–5 步（8.3.52）                      | 无           | 店主 2026-12-04 定开始做；测试服什么时候开 `write` 另定 |
 | S3   | 备份清单协议进备份服务；恢复演练（第 7.2 节第 6 步）（8.3.58，第 4.7 节）                                                   | 无           | 店主定；改线上备份策略与开 `write` 要店主同意           |
-| S4   | GC 与隔离区                                                                                                                 | `796`        | 店主定                                                  |
+| S4   | GC 与隔离区（8.3.61，第 4.8 节；开关 `blob_gc` 默认关，四条件保护、同卷隔离区与并发互斥）                                   | `796`        | 店主定（`blob-gc-mode on`）                             |
 | S5   | 异地加密增量副本（私有 OSS）                                                                                                | 无           | **要花钱**：店主定买不买、放哪、密钥谁管                |
 | S6   | 其余模块：OA 原图与缩略图、ERP、GovFlow（两个上传入口接统一的图片策略，保留原来的限额与服务端格式校验）、工资密文、其余图片 | `797`、`798` | 每批店主定                                              |
 | S7   | 清旧列、回收空间                                                                                                            | `799`        | 全部切完、回退窗口过了以后店主定                        |

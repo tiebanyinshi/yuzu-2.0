@@ -388,6 +388,7 @@
 - [`releases/v8.3.53.md`](releases/v8.3.53.md)：v8.3.53 · 敏感操作日报加上技术支持部，员工小程序可按营业日查
 - [`releases/v8.3.56.md`](releases/v8.3.56.md)：v8.3.56 · 收银需求清单 12-04 整份、前台各页适配不同屏幕、收进 5 套 UI skill
 - [`releases/v8.3.57-pr200.md`](releases/v8.3.57-pr200.md)：v8.3.57（#200）· 界面手艺的检查并进 check:gov
+- [`releases/v8.3.58.md`](releases/v8.3.58.md)：v8.3.58 · 附件存到库外 S3（QM14）：备份对象清单、增量拷贝、恢复核对与异地副本增量上传
 - [`releases/v8.3.59.md`](releases/v8.3.59.md)：v8.3.59（#202）· 8.3.57 的更正记录与 CI 用时表
 
 <!-- docs-index:end -->
