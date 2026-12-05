@@ -390,5 +390,6 @@
 - [`releases/v8.3.56.md`](releases/v8.3.56.md)：v8.3.56 · 收银需求清单 12-04 整份、前台各页适配不同屏幕、收进 5 套 UI skill
 - [`releases/v8.3.57-pr200.md`](releases/v8.3.57-pr200.md)：v8.3.57（#200）· 界面手艺的检查并进 check:gov
 - [`releases/v8.3.59.md`](releases/v8.3.59.md)：v8.3.59（#202）· 8.3.57 的更正记录与 CI 用时表
+- [`releases/v8.3.62.md`](releases/v8.3.62.md)：v8.3.62 · 两个升级用例共用旧库准备（测试瘦身）；v8.3.55 发版记录、用时表
 
 <!-- docs-index:end -->
