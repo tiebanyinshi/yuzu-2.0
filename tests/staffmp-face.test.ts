@@ -78,11 +78,28 @@ describe('员工小程序 1.6.0：人脸录入与要人脸的打卡', () => {
   it('通过以后：没自拍拒绝、对不上拒绝，对上了记「人脸通过」并挂上自拍', async () => {
     const punch = (extra: object) => s<PunchResult>('POST', '/api/staffmp/oa/attendance/punch', token, { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, device: 'staffmp', ...extra });
     expect(((await punch({})).body as any).error.code).toBe('FACE_REQUIRED');
-    expect(((await punch({ faceImageId: await upload('mismatch.jpg') })).body as any).error.code).toBe('FACE_MISMATCH');
+    // 人脸 2.0 试运行（只记录不拦）：对不上照常打卡、记「人脸对不上」；没有活体
+    const miss = await punch({ faceImageId: await upload('mismatch.jpg') });
+    expect(miss.body.punch).toMatchObject({ faceResult: 'mismatch', faceLiveness: 'none' });
     const selfie = await upload('打卡自拍.jpg');
     const r = await punch({ faceImageId: selfie });
     expect(r.status, JSON.stringify(r.body)).toBeLessThan(300);
-    expect(r.body.punch).toMatchObject({ faceResult: 'pass', facePhoto: { id: selfie } });
+    expect(r.body.punch).toMatchObject({ faceResult: 'pass', faceLiveness: 'none', facePhoto: { id: selfie } });
+    // 改成「拦」：对不上拒绝；对上了因为没有活体只记待人工核对
+    await api(ctx.app, ctx.owner, 'PUT', '/api/oa/face/rules', { enforce: true, threshold: 0.363 });
+    expect(((await punch({ faceImageId: await upload('mismatch2.jpg') })).body as any).error.code).toBe('FACE_MISMATCH');
+    expect((await punch({ faceImageId: await upload('打卡自拍2.jpg') })).body.punch).toMatchObject({ faceResult: 'pending' });
+    await api(ctx.app, ctx.owner, 'PUT', '/api/oa/face/rules', { enforce: false, threshold: 0.363 });
+  });
+
+  it('人脸 2.0：小程序旧版提交录入记一条小程序的同意；同意书、刷脸接口放行', async () => {
+    const [c] = await ctx.sql<{ kind: string; version: string; channel: string }[]>`
+      SELECT c.kind, c.version, c.channel FROM oa_face_consents c JOIN staff s ON s.id = c.staff_id WHERE s.username = 'mp_face' ORDER BY c.id LIMIT 1`;
+    expect(c).toMatchObject({ kind: 'agree', version: 'staffmp-1.6.0', channel: 'staffmp' });
+    expect((await s('GET', '/api/staffmp/oa/face/consent', token)).body).toMatchObject({ agreed: false, latest: { version: 'staffmp-1.6.0' } });
+    const ch = await s<{ id: string; actions: string[] }>('POST', '/api/staffmp/oa/face/challenge', token, {});
+    expect(ch.status, JSON.stringify(ch.body)).toBe(200);
+    expect(ch.body.actions.length).toBeGreaterThanOrEqual(2);
   });
 
   it('作废人脸录入的原编号；审核、停用、比对服务状态不放行', async () => {

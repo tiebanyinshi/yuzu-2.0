@@ -1,5 +1,6 @@
 // OA 办公（docs/OA.md）：前后端共用的类型与规则。OA-01 组织架构与员工档案。
 
+import type { FaceEnrollQuality, FaceLiveness, FaceRules } from './oa-face';
 import type { OrgDepartment, PositionDepartment, PositionKey } from './positions';
 
 export type EmploymentStatus = 'active' | 'left';
@@ -698,9 +699,12 @@ export interface OaPunch {
   outworkReason: string | null;
   photo: OaAttachment | null;
   sharedLocation: boolean;
-  /** 人脸（OA-07）：pass 通过、pending 比对服务没配置或不可用（待人工核对）；不要人脸的组为 null */
+  /** 人脸（OA-07）：pass 通过、pending 待人工核对、mismatch 对不上（试运行照常打卡）；不要人脸的组为 null */
   faceResult: FaceResult | null;
   facePhoto: OaAttachment | null;
+  /** 人脸 2.0：与本人录入特征的相似度（0–1）、动作活体结果；没比对、旧数据为 null */
+  faceScore: number | null;
+  faceLiveness: FaceLiveness | null;
   /** OA-13：补卡审批通过时写的卡（时间记班次的上 / 下班时间） */
   makeup: boolean;
 }
@@ -800,6 +804,8 @@ export interface PunchToday {
   group: PunchGroupInfo | null;
   /** 本人的人脸录入状态（考勤组要人脸时，已通过才能打卡） */
   face: FaceStatus;
+  /** 人脸 2.0：本人选了不用人脸（不同意或撤回）：要人脸的考勤组打卡改拍一张自拍、由人事核对 */
+  faceOptedOut?: boolean;
   slots: PunchSlotView[];
   punches: OaPunch[];
   nextPunch: NextPunchHint;
@@ -834,8 +840,9 @@ export const FACE_PHOTO_LABELS = ['正面', '稍向左', '稍向右'] as const;
 export const FACE_NOTE_MAX = 200;
 export type FaceEnrollmentStatus = 'pending' | 'approved' | 'rejected' | 'revoked' | 'replaced';
 export const FACE_STATUS_LABELS: Record<FaceEnrollmentStatus, string> = { pending: '待审核', approved: '已通过', rejected: '被退回', revoked: '已停用', replaced: '已换新' };
-export type FaceResult = 'pass' | 'pending';
-export const FACE_RESULT_LABELS: Record<FaceResult, string> = { pass: '人脸通过', pending: '人脸待人工核对' };
+/** pass 通过；pending 待人工核对（比对服务不可用、旧录入、选了不用人脸）；mismatch 对不上（人脸 2.0 试运行期间照常打卡、记下来） */
+export type FaceResult = 'pass' | 'pending' | 'mismatch';
+export const FACE_RESULT_LABELS: Record<FaceResult, string> = { pass: '人脸通过', pending: '人脸待人工核对', mismatch: '人脸对不上' };
 /** 本人人脸：none 没录（或都停用了）；有已通过的就能打卡 */
 export type FaceStatus = 'none' | 'pending' | 'approved' | 'rejected';
 
@@ -849,6 +856,10 @@ export interface FaceEnrollment {
   reviewerName: string | null;
   reviewNote: string | null;
   photos: OaAttachment[];
+  /** 人脸 2.0 的流程录的（有同意、质量检查、特征）；旧的只给人看，打卡记待人工核对 */
+  v2: boolean;
+  /** 三张的质量与两两相似度（人脸 2.0；旧的、比对服务不可用时为空） */
+  quality: FaceEnrollQuality | null;
 }
 /** 员工「人脸录入」页：已通过的那份、最近提交的那份（可能就是同一份） */
 export interface MyFace {
@@ -869,13 +880,19 @@ export interface FaceEnrollSaved {
   enrollment: FaceEnrollment;
   replayed: boolean;
 }
-/** 人脸比对服务接入状态（员工办公 v1.1 第 6 批，EO3）：只读状态，由服务器运行环境决定 */
-export type FaceServiceMode = 'mock' | 'unconfigured' | 'live';
+/**
+ * 人脸比对服务的状态（人脸 2.0：自己服务器跑模型，FV1）：mock 开发、测试的模拟；local 本机模型（用到才加载、闲置放掉）；
+ * unconfigured 没配 FACE_DATA_KEY 或模型文件缺了——刷脸照常打卡、记待人工核对
+ */
+export type FaceServiceMode = 'mock' | 'unconfigured' | 'local';
 export interface FaceServiceStatus {
   mode: FaceServiceMode;
   provider: string | null;
   fallbackPolicy: 'manual_review';
   note: string;
+  /** 模型进程：idle 没加载、loading、ready 加载着、missing 模型文件缺了、mock */
+  engine: { state: 'idle' | 'loading' | 'ready' | 'missing' | 'mock'; lastLoadMs: number | null; idleMinutes: number; lastError: string | null } | null;
+  rules: FaceRules;
 }
 
 // ───────────────────────── OA-08 考勤结算（docs/OA.md 第 11 节） ─────────────────────────

@@ -1,2 +1,4 @@
 # 管家部本机 OCR 的第三方文件（8.0.12）：按 SHA-256 核对，签出时不能换行符转换
 src/client/public/concierge/ocr/** -text
+# 人脸 2.0 的模型文件（8.3.77）：按 SHA-256 核对，签出时不能换行符转换
+src/server/face/models/*.onnx -text

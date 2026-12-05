@@ -14,6 +14,13 @@ export const STAFFMP_ALLOWLIST: readonly string[] = [
   // 审核、停用、比对服务状态在后台。要人脸的考勤组打卡时自拍一张，照片走上面的附件上传，打卡带 faceImageId
   'GET /api/oa/face/me',
   'POST /api/oa/face/enroll',
+  // 人脸 2.0（主线 8.3.77，docs/FACE_V2.md）：同意书（看、同意 / 不同意 / 撤回）、录入前单张核对、刷脸（领动作活体挑战、交画面）；
+  // 小程序接上以后打卡带 faceChallengeId（旧版带 faceImageId 照样能打，只比对、没有活体）。规则（试运行或拦）在后台
+  'GET /api/oa/face/consent',
+  'POST /api/oa/face/consent',
+  'POST /api/oa/face/check',
+  'POST /api/oa/face/challenge',
+  'POST /api/oa/face/challenge/:id/frames',
   // 消息（员工小程序 1.7.0，店主 2026-11-30「员工个人功能都放进小程序」）：与网页一样短轮询（没有长连接）——
   // 同步（未读、最新一条、最近撤回）、会话列表、会话详情、历史、取新消息、发消息（带操作编号）、撤回、已读、退群、发起单聊、部门群；
   // 是不是成员、能不能用即时通讯由门店系统当场核对。

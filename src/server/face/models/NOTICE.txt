@@ -1,0 +1,9 @@
+人脸 2.0 用的两个第三方模型（docs/FACE_V2.md 第 3 节），原样取自 OpenCV Zoo，没有改动：
+
+1. face_detection_yunet_2023mar.onnx —— YuNet 人脸检测，MIT 许可（LICENSE-YuNet.txt），Copyright (c) 2020 Shiqi Yu。
+   来源：https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
+2. face_recognition_sface_2021dec_int8.onnx —— SFace 人脸特征（int8 量化版），Apache License 2.0（LICENSE-SFace.txt）。
+   来源：https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface
+   论文：Zhong Y. et al., "SFace: Sigmoid-Constrained Hypersphere Loss for Robust Face Recognition", IEEE TIP 2021。
+
+两个许可都允许商用与随软件分发；分发时保留各自的许可文件与本说明。

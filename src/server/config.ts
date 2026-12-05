@@ -52,6 +52,13 @@ export interface AppConfig {
    * 开发、测试用固定的开发密钥
    */
   payrollFileKey: string | null;
+  /**
+   * 人脸 2.0（docs/FACE_V2.md 第 5 节）：人脸特征的加密密钥（FACE_DATA_KEY）：至少 32 个字符；没配为空——不起人脸模型、不算特征
+   * （刷脸照常打卡、记「人脸待人工核对」）；模拟模式（INTEGRATIONS_MOCK）的用例用固定的模拟密钥
+   */
+  faceDataKey: string | null;
+  /** 人脸模型进程闲置多久停掉（FACE_ENGINE_IDLE_MINUTES，默认 10 分钟；店主 2026-12-05「用到才加载、闲一段时间再放掉」） */
+  faceEngineIdleMinutes: number;
   /** 打卡点「搜索地址选点」与地图（考勤排班优化第 1 条）：用哪家的地址搜索与地图底图 */
   geo: GeoConfig;
   /**
@@ -364,6 +371,16 @@ export function resolveInstance(env: AppEnv, raw: string | undefined): InstanceK
   return value as InstanceKind;
 }
 
+/** 人脸特征的加密密钥：设了就要够长；闲置时长 1–1440 分钟 */
+export function loadFaceConfig(env: NodeJS.ProcessEnv): { faceDataKey: string | null; faceEngineIdleMinutes: number } {
+  const key = env.FACE_DATA_KEY?.trim() || null;
+  if (key && key.length < 32) throw new Error('FACE_DATA_KEY 至少 32 个字符（可以用 openssl rand -hex 32 生成）');
+  const raw = env.FACE_ENGINE_IDLE_MINUTES?.trim();
+  const idle = raw ? Number(raw) : 10;
+  if (!Number.isInteger(idle) || idle < 1 || idle > 1440) throw new Error('FACE_ENGINE_IDLE_MINUTES 要是 1–1440 的整数（分钟）');
+  return { faceDataKey: key, faceEngineIdleMinutes: idle };
+}
+
 /** 工资表原件的加密密钥：设了就要够长（短了宁可起不来，也不用弱密钥加密工资表） */
 export function loadPayrollFileKey(env: NodeJS.ProcessEnv): string | null {
   const key = env.PAYROLL_FILE_KEY?.trim() || null;
@@ -440,6 +457,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     protection: overrides.protection ?? loadProtectionConfig(process.env, env),
     brandFontPath: resolvePath(process.env.BRAND_FONT_PATH?.trim() || 'brand-fonts'),
     payrollFileKey: loadPayrollFileKey(process.env),
+    ...loadFaceConfig(process.env),
     geo: overrides.geo ?? loadGeoConfig(process.env, env),
     mallApiKey: loadMallApiKey(process.env),
     archive: overrides.archive ?? loadArchiveConfig(process.env),

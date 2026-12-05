@@ -1,0 +1,569 @@
+// 人脸 2.0（8.3.77，店主 2026-12-05 选方案 B：自己服务器跑开源模型，docs/FACE_V2.md）：
+//   · 模型：face/engine.ts 的子进程，用到才加载、闲置停掉；模拟模式（开发、测试）不起子进程。没配 FACE_DATA_KEY 的正式、试用环境不算特征，
+//     刷脸照常打卡、记「人脸待人工核对」（FV7）。
+//   · 同意（FV6）：录入前单独同意（只追加，记版本与文字摘要）；不同意、撤回的打卡改用定位 + 自拍、记待人工核对；撤回马上停用录入、删特征与录入照片。
+//   · 录入：三张照片在事务外量质量（一张脸、够大、清楚、亮度、角度）、算特征、核对三张像同一个人；特征加密存 oa_face_features。
+//   · 打卡：先领一个动作活体挑战（随机转头），交几帧画面，服务端判定活体与比对（事务外）；打卡事务里锁挑战行、记上用在哪条打卡。
+//     试运行（FV8，经营设置 oa_face_rules 的 enforce = false）期间对不上、活体没过照常打卡、记下来；改成拦以后拒绝。
+//     同一天连续 3 次没过提醒管考勤的人（FV9）。
+//   · 保留（FV4、FV5）：录入照片审核通过 30 天后删、只留特征；退回、停用、换新、撤回的 30 天后连特征一起删；
+//     离职（账号停用）当天停用录入；打卡留的那一帧 90 天后删。每小时的自动任务做（runFaceRetention）。
+// 加锁（docs/LOCKING.md「人脸录入与审核」）：同意、录入都先拿员工的人脸咨询锁 oa_face:<员工>；打卡 = 操作编号 → 员工的考勤锁 → 挑战行 FOR UPDATE。
+
+import { createHash, randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import {
+  DEFAULT_FACE_RULES,
+  FACE_CONSENT_TEXT,
+  FACE_CONSENT_VERSION,
+  FACE_THRESHOLD_MAX,
+  FACE_THRESHOLD_MIN,
+  LIVENESS_CAPTURE,
+  type FaceChallenge,
+  type FaceChallengeResult,
+  type FaceCheckResult,
+  type FaceConsentKind,
+  type FaceConsentState,
+  type FaceEnrollQuality,
+  type FaceLiveness,
+  type FacePhotoQuality,
+  type FaceRules,
+} from '@shared/oa-face';
+import type { FaceResult, FaceServiceStatus } from '@shared/oa';
+import type { AppConfig } from '../../config';
+import type { Db, Sql, Tx } from '../../db';
+import { guard } from '../../auth/guard';
+import { permissionHolders } from '../../auth/holders';
+import { writeAudit } from '../../lib/audit';
+import type { Deps } from '../../lib/context';
+import { AppError, notFound, unprocessable } from '../../lib/errors';
+import { currentStoreId } from '../../lib/store-context';
+import { parse } from '../../lib/validate';
+import { decryptFeature, encryptFeature, faceKeyOf, type FaceKey } from '../../face/crypto';
+import { createLocalEngine, createMockEngine, type FaceEngine, type MeasureResult } from '../../face/engine';
+import { cosine, judgeLiveness, LIVENESS_FAILURE_LABELS, QUALITY, QUALITY_ISSUE_LABELS, qualityIssues, randomActions, type FaceMeasure, type LivenessFrame } from '../../face/math';
+import { notify } from './notifications';
+
+/** 记在特征上的模型名（换模型时旧特征要重算，按它认） */
+export const FACE_MODEL = 'yunet-2023mar+sface-2021dec-int8';
+const RULES_KEY = 'oa_face_rules';
+/** 一人一天最多领多少个活体挑战（防刷） */
+const CHALLENGE_DAY_MAX = 40;
+/** 挑战多久内要交帧、交完多久内要打卡 */
+const CHALLENGE_TTL_SECONDS = 90;
+const CHALLENGE_USE_SECONDS = 300;
+/** 同一天连续几次没过提醒人事（FV9） */
+const FAIL_NOTIFY_AFTER = 3;
+
+// ───────── 模型进程 ─────────
+
+let mockEngine: FaceEngine | null = null;
+let localEngine: FaceEngine | null = null;
+
+/** 这台服务器用哪个模型进程：模拟模式用模拟；有特征密钥的用本机模型；都没有为 null（不可用，记待人工核对） */
+export function faceEngineOf(config: Pick<AppConfig, 'integrations' | 'faceDataKey' | 'faceEngineIdleMinutes'>): FaceEngine | null {
+  if (config.integrations.mock) return (mockEngine ??= createMockEngine());
+  if (!faceKeyOf(config)) return null;
+  return (localEngine ??= createLocalEngine({ idleMinutes: config.faceEngineIdleMinutes }));
+}
+
+export { faceKeyOf };
+
+/** 应用关闭时停掉模型进程 */
+export async function stopFaceEngine(): Promise<void> {
+  await localEngine?.stop();
+  localEngine = null;
+}
+
+// ───────── 规则 ─────────
+
+const RulesInput = z.object({
+  enforce: z.boolean(),
+  threshold: z.number().min(FACE_THRESHOLD_MIN).max(FACE_THRESHOLD_MAX),
+});
+
+export async function loadFaceRules(db: Db): Promise<FaceRules> {
+  const [row] = await db<{ value: unknown }[]>`SELECT value FROM settings WHERE key = ${RULES_KEY}`;
+  const parsed = RulesInput.safeParse(row?.value);
+  return parsed.success ? parsed.data : DEFAULT_FACE_RULES;
+}
+
+// ───────── 同意 ─────────
+
+const consentSha = (version: string) =>
+  createHash('sha256')
+    .update(version === FACE_CONSENT_VERSION ? FACE_CONSENT_TEXT : `staffmp:${version}`)
+    .digest('hex');
+
+export async function consentState(db: Db, staffId: number): Promise<FaceConsentState> {
+  const [row] = await db<{ kind: FaceConsentKind; version: string; createdAt: Date }[]>`
+    SELECT kind, version, created_at FROM oa_face_consents WHERE staff_id = ${staffId} ORDER BY id DESC LIMIT 1`;
+  return {
+    version: FACE_CONSENT_VERSION,
+    text: FACE_CONSENT_TEXT,
+    latest: row ? { kind: row.kind, version: row.version, at: new Date(row.createdAt).toISOString() } : null,
+    agreed: row?.kind === 'agree' && row.version === FACE_CONSENT_VERSION,
+    optedOut: row?.kind === 'decline' || row?.kind === 'revoke',
+  };
+}
+
+/** 员工的人脸咨询锁：同意、撤回、提交录入串行 */
+export async function lockFaceStaff(tx: Tx, staffId: number): Promise<void> {
+  await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`oa_face:${staffId}`}, 0))`;
+}
+
+/** 记一条同意（在调用方的事务里、已拿员工的人脸锁）；返回编号 */
+export async function insertConsent(tx: Tx, e: { staffId: number; kind: FaceConsentKind; version: string; channel: 'web' | 'staffmp'; ip: string | null }): Promise<number> {
+  const [row] = await tx<{ id: number }[]>`
+    INSERT INTO oa_face_consents (staff_id, kind, version, text_sha256, channel, ip)
+    VALUES (${e.staffId}, ${e.kind}, ${e.version}, ${consentSha(e.version)}, ${e.channel}, ${e.ip}) RETURNING id`;
+  return Number(row!.id);
+}
+
+/** 停用一个人的录入、删掉特征与录入照片（撤回同意、离职 30 天后都用；在调用方的事务里） */
+async function wipeFace(tx: Tx, staffId: number, note: string): Promise<void> {
+  await tx`UPDATE oa_face_enrollments SET status = 'revoked', reviewed_at = now(), review_note = ${note} WHERE staff_id = ${staffId} AND status = 'approved'`;
+  await tx`UPDATE oa_face_enrollments SET status = 'rejected', reviewed_at = now(), review_note = ${note} WHERE staff_id = ${staffId} AND status = 'pending'`;
+  await tx`DELETE FROM oa_face_features WHERE staff_id = ${staffId}`;
+  await tx`DELETE FROM oa_attachments WHERE ref_type = 'oa_face' AND ref_id IN (SELECT id FROM oa_face_enrollments WHERE staff_id = ${staffId})`;
+}
+
+// ───────── 量照片 ─────────
+
+/** 读一张自己刚传、还没挂到单据上的照片 */
+export async function ownPhoto(db: Db, staffId: number, id: number): Promise<{ fileName: string; data: Buffer }> {
+  const [p] = await db<{ fileName: string; mime: string; data: Buffer; uploadedBy: number; refType: string | null }[]>`
+    SELECT file_name, mime, data, uploaded_by, ref_type FROM oa_attachments WHERE id = ${id}`;
+  if (!p || Number(p.uploadedBy) !== staffId || p.refType !== null || !p.mime.startsWith('image/')) {
+    throw unprocessable('ATTACHMENT_INVALID', '照片没有传上，或已经用过了：请重拍一张');
+  }
+  return { fileName: p.fileName, data: p.data };
+}
+
+/** 录入的第几张要什么角度：0 正面，1、2 稍侧（一左一右，方向在 enrollQuality 里核对） */
+const slotPose = (slot: number) => (slot === 0 ? 'front' : 'turn') as 'front' | 'turn';
+
+export function photoQuality(m: FaceMeasure, slot: number): FacePhotoQuality {
+  const issues = qualityIssues(m, slotPose(slot));
+  return {
+    slot,
+    ok: issues.length === 0,
+    issues: issues.map((i) => (i === 'pose' ? (slot === 0 ? '请正对镜头' : '头再稍微侧一点（不要转太多）') : QUALITY_ISSUE_LABELS[i])),
+    sharpness: m.main ? Math.round(m.main.sharpness) : null,
+    brightness: m.main ? Math.round(m.main.brightness) : null,
+    turn: m.main ? Math.round(m.main.pose.u * 1000) / 1000 : null,
+  };
+}
+
+/** 三张录入照片的质量、两两相似度；有一张量不了（服务不可用）返回 null，照样能提交、由人事看 */
+export async function enrollQuality(engine: FaceEngine, photos: { fileName: string; data: Buffer }[]): Promise<{ quality: FaceEnrollQuality; features: number[][] } | null> {
+  const measures: FaceMeasure[] = [];
+  for (const p of photos) {
+    const r = await engine.measure(p.data, { feature: true, hint: p.fileName });
+    if (!r.ok) {
+      if (r.reason === 'unavailable') return null;
+      throw unprocessable('FACE_PHOTO_UNREADABLE', '有一张照片读不出来：请用摄像头重拍');
+    }
+    measures.push(r.measure);
+  }
+  const quality = measures.map((m, i) => photoQuality(m, i));
+  // 两张侧脸要一左一右
+  const t1 = measures[1]?.main?.pose.u ?? 0;
+  const t2 = measures[2]?.main?.pose.u ?? 0;
+  if (quality[1]!.ok && quality[2]!.ok && Math.sign(t1) === Math.sign(t2)) quality[2] = { ...quality[2]!, ok: false, issues: ['两张侧脸要一左一右'] };
+  const features = measures.map((m) => m.feature ?? []);
+  let minPair: number | null = null;
+  for (let i = 0; i < features.length; i++) {
+    for (let j = i + 1; j < features.length; j++) {
+      if (!features[i]!.length || !features[j]!.length) continue;
+      const s = cosine(features[i]!, features[j]!);
+      minPair = minPair === null ? s : Math.min(minPair, s);
+    }
+  }
+  return { quality: { photos: quality, minPairSimilarity: minPair === null ? null : Math.round(minPair * 1000) / 1000, model: FACE_MODEL }, features };
+}
+
+/** 质量不合格的提交理由（没有就是 null） */
+export function enrollProblem(q: FaceEnrollQuality): string | null {
+  const bad = q.photos.filter((p) => !p.ok).map((p) => `第 ${p.slot + 1} 张：${p.issues.join('、')}`);
+  if (bad.length) return `照片不合格，请重拍：${bad.join('；')}`;
+  if (q.minPairSimilarity !== null && q.minPairSimilarity < QUALITY.sameEnrollMin) return '三张照片不像同一个人：请本人重新拍';
+  return null;
+}
+
+/** 写入一份录入的特征（在提交录入的事务里） */
+export async function saveFeatures(tx: Tx, key: FaceKey, e: { enrollmentId: number; staffId: number; features: number[][] }): Promise<void> {
+  for (const [i, f] of e.features.entries()) {
+    if (!f.length) continue;
+    const enc = encryptFeature(key, f);
+    await tx`
+      INSERT INTO oa_face_features (enrollment_id, staff_id, photo_no, model, key_id, iv, tag, ciphertext)
+      VALUES (${e.enrollmentId}, ${e.staffId}, ${i}, ${FACE_MODEL}, ${enc.keyId}, ${enc.iv}, ${enc.tag}, ${enc.ciphertext})
+      ON CONFLICT (enrollment_id, photo_no) DO NOTHING`;
+  }
+}
+
+/**
+ * 本人已通过的录入的特征（打卡比对用）：没有已通过的为 'none'；旧流程录的（v2 = false）为 'legacy'（只能人工核对）；
+ * 新流程录的但还没算特征（录入时服务不可用）的，照片还在就现在补算、存上
+ */
+export async function enrolledFeatures(
+  db: Sql,
+  engine: FaceEngine | null,
+  key: FaceKey | null,
+  staffId: number,
+): Promise<{ kind: 'none' } | { kind: 'legacy' } | { kind: 'ok'; features: number[][] } | { kind: 'unavailable' }> {
+  const [e] = await db<{ id: number; v2: boolean }[]>`SELECT id, v2 FROM oa_face_enrollments WHERE staff_id = ${staffId} AND status = 'approved'`;
+  if (!e) return { kind: 'none' };
+  if (!e.v2) return { kind: 'legacy' };
+  if (!key || !engine) return { kind: 'unavailable' };
+  const rows = await db<{ keyId: string; model: string; iv: Buffer; tag: Buffer; ciphertext: Buffer }[]>`
+    SELECT key_id, model, iv, tag, ciphertext FROM oa_face_features WHERE enrollment_id = ${e.id} ORDER BY photo_no`;
+  const usable = rows.filter((r) => r.keyId === key.id && r.model === FACE_MODEL);
+  if (usable.length) return { kind: 'ok', features: usable.map((r) => decryptFeature(key, r)) };
+  // 补算（照片还在）
+  const photos = await db<{ fileName: string; data: Buffer }[]>`
+    SELECT file_name, data FROM oa_attachments WHERE ref_type = 'oa_face' AND ref_id = ${e.id} ORDER BY id`;
+  if (photos.length === 0) return { kind: 'unavailable' };
+  const all: number[][] = [];
+  for (const p of photos) {
+    const r = await engine.measure(p.data, { feature: true, hint: p.fileName });
+    if (!r.ok && r.reason === 'unavailable') return { kind: 'unavailable' };
+    all.push(r.ok && r.measure.faces.length === 1 && r.measure.feature ? r.measure.feature : []);
+  }
+  const features = all.filter((f) => f.length);
+  if (!features.length) return { kind: 'unavailable' };
+  await db.begin(async (tx) => {
+    await tx`DELETE FROM oa_face_features WHERE enrollment_id = ${e.id}`;
+    await saveFeatures(tx, key, { enrollmentId: Number(e.id), staffId, features: all });
+  });
+  return { kind: 'ok', features };
+}
+
+const bestScore = (feature: number[] | undefined, enrolled: number[][]) => (feature ? Math.max(...enrolled.map((f) => cosine(feature, f))) : 0);
+
+/** 单张自拍的比对（员工小程序旧版没有活体时）：返回结果与分数；不可用记待人工核对 */
+export async function judgeSelfie(sql: Sql, config: AppConfig, staffId: number, imageId: number): Promise<{ result: FaceResult; score: number | null; detail: Record<string, unknown> }> {
+  const engine = faceEngineOf(config);
+  const probe = await ownPhoto(sql, staffId, imageId);
+  const enrolled = await enrolledFeatures(sql, engine, faceKeyOf(config), staffId);
+  if (enrolled.kind !== 'ok' || !engine) return { result: 'pending', score: null, detail: { reason: enrolled.kind } };
+  const m = await engine.measure(probe.data, { feature: true, hint: probe.fileName });
+  if (!m.ok) return { result: 'pending', score: null, detail: { reason: m.reason } };
+  const rules = await loadFaceRules(sql);
+  const score = bestScore(m.measure.feature, enrolled.features);
+  const faces = m.measure.faces.length;
+  const matched = faces === 1 && score >= rules.threshold;
+  // 一张自拍没有活体（可能是拿照片拍的）：规则在拦时对上了也只记待人工核对，不算自动通过
+  const result: FaceResult = !matched ? 'mismatch' : rules.enforce ? 'pending' : 'pass';
+  return { result, score: round3(score), detail: { faces, threshold: rules.threshold, noLiveness: true } };
+}
+
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+// ───────── 活体挑战 ─────────
+
+const FrameInput = z.object({
+  step: z.union([z.enum(['start', 'end']), z.number().int().min(0).max(3)]),
+  data: z
+    .string()
+    .min(8)
+    .max(Math.ceil((LIVENESS_CAPTURE.maxFrameBytes * 4) / 3) + 8),
+});
+const FramesInput = z.object({ frames: z.array(FrameInput).min(3).max(16) });
+const ConsentInput = z.object({ kind: z.enum(['agree', 'decline', 'revoke']), version: z.string().max(40) });
+const CheckInput = z.object({ imageId: z.number().int().positive(), slot: z.number().int().min(0).max(2) });
+const idParam = z.object({ id: z.uuid() });
+
+type ChallengeRow = {
+  id: string;
+  staffId: number;
+  actions: ('left' | 'right')[];
+  expiresAt: Date;
+  analyzedAt: Date | null;
+  faceResult: 'pass' | 'pending' | 'mismatch' | null;
+  faceLiveness: FaceLiveness | null;
+  faceScore: number | null;
+  detail: Record<string, unknown> | null;
+  usedAt: Date | null;
+};
+
+function challengeResult(c: ChallengeRow, rules: FaceRules): FaceChallengeResult {
+  const faceResult = c.faceResult ?? 'pending';
+  const liveness = c.faceLiveness ?? 'none';
+  const blocked = rules.enforce && (faceResult === 'mismatch' || liveness === 'fail');
+  const why = liveness === 'fail' ? String(c.detail?.livenessMessage ?? '没看到要求的转头动作') : '人脸对不上';
+  const message =
+    faceResult === 'pass' && liveness === 'pass'
+      ? '人脸核对通过'
+      : blocked
+        ? `${why}：请正对镜头、光线充足时重来`
+        : faceResult === 'pending' && liveness !== 'fail'
+          ? '人脸先记「待人工核对」，可以打卡'
+          : `${why}；试运行期间照常打卡，人事会核对`;
+  return { id: c.id, faceResult, liveness, blocked, message };
+}
+
+/** 判一次挑战（事务外）：每帧量一遍，开头、结尾两帧算特征与录入比对；返回要写回挑战行的结果 */
+async function judgeChallenge(sql: Sql, config: AppConfig, c: ChallengeRow, frames: { step: 'start' | 'end' | number; data: Buffer }[]) {
+  const engine = faceEngineOf(config);
+  const rules = await loadFaceRules(sql);
+  const enrolled = await enrolledFeatures(sql, engine, faceKeyOf(config), c.staffId);
+  if (!engine) return { faceResult: 'pending' as const, liveness: 'none' as FaceLiveness, score: null, detail: { reason: 'unconfigured' } };
+  const measured: LivenessFrame[] = [];
+  for (const f of frames) {
+    const r: MeasureResult = await engine.measure(f.data, { feature: f.step === 'start' || f.step === 'end' });
+    if (!r.ok) {
+      if (r.reason === 'unavailable') return { faceResult: 'pending' as const, liveness: 'none' as FaceLiveness, score: null, detail: { reason: 'unavailable', message: r.message } };
+      return { faceResult: 'mismatch' as const, liveness: 'fail' as FaceLiveness, score: null, detail: { reason: 'unreadable', livenessMessage: '画面读不出来' } };
+    }
+    measured.push({ step: f.step, measure: r.measure });
+  }
+  const live = judgeLiveness(c.actions, measured);
+  const liveness: FaceLiveness = live.ok ? 'pass' : 'fail';
+  const detail: Record<string, unknown> = { turns: live.turns.map(round3), failure: live.failure ?? null, threshold: rules.threshold };
+  if (!live.ok) detail.livenessMessage = LIVENESS_FAILURE_LABELS[live.failure!];
+  if (enrolled.kind !== 'ok') return { faceResult: 'pending' as const, liveness, score: null, detail: { ...detail, reason: enrolled.kind } };
+  const start = measured.find((f) => f.step === 'start')?.measure;
+  const end = measured.find((f) => f.step === 'end')?.measure;
+  const s1 = bestScore(start?.feature, enrolled.features);
+  const s2 = bestScore(end?.feature, enrolled.features);
+  const score = round3(Math.min(s1, s2));
+  detail.startScore = round3(s1);
+  detail.endScore = round3(s2);
+  return { faceResult: (score >= rules.threshold ? 'pass' : 'mismatch') as 'pass' | 'mismatch', liveness, score, detail };
+}
+
+/**
+ * 打卡事务里（拿了员工的考勤锁以后）：锁挑战行、核对是自己的、判过、没用过、交帧后 5 分钟内；规则在拦且没通过的拒绝。
+ * 返回挑战的结果；插入打卡以后再用 markChallengeUsed 记上用在哪条打卡
+ */
+export async function takeChallenge(
+  tx: Tx,
+  staffId: number,
+  challengeId: string,
+): Promise<{ result: FaceResult; score: number | null; liveness: FaceLiveness; detail: Record<string, unknown> | null; photoId: number | null }> {
+  const [c] = await tx<(ChallengeRow & { photoId: number | null; fresh: boolean })[]>`
+    SELECT id, staff_id, actions, expires_at, analyzed_at, face_result, face_liveness, face_score, detail, used_at, photo_id,
+           analyzed_at > now() - make_interval(secs => ${CHALLENGE_USE_SECONDS}) AS fresh
+    FROM oa_face_challenges WHERE id = ${challengeId} FOR UPDATE`;
+  if (!c || Number(c.staffId) !== staffId) throw unprocessable('FACE_CHALLENGE_INVALID', '人脸核对没找到，请重新刷脸');
+  if (!c.analyzedAt) throw unprocessable('FACE_CHALLENGE_INVALID', '人脸核对还没做完，请重新刷脸');
+  if (c.usedAt) throw unprocessable('FACE_CHALLENGE_USED', '这次刷脸已经用来打过卡了，请重新刷脸');
+  if (!c.fresh) throw unprocessable('FACE_CHALLENGE_EXPIRED', '刷脸已经过了 5 分钟，请重新刷脸');
+  const verdict = challengeResult(c, await loadFaceRules(tx));
+  if (verdict.blocked) throw unprocessable(c.faceLiveness === 'fail' ? 'FACE_LIVENESS' : 'FACE_MISMATCH', verdict.message);
+  return { result: c.faceResult ?? 'pending', score: c.faceScore, liveness: c.faceLiveness ?? 'none', detail: c.detail, photoId: c.photoId === null ? null : Number(c.photoId) };
+}
+
+export async function markChallengeUsed(tx: Tx, challengeId: string, punchId: number): Promise<void> {
+  await tx`UPDATE oa_face_challenges SET used_at = now(), punch_id = ${punchId} WHERE id = ${challengeId}`;
+}
+
+/** 同一天连续没过的次数到了就提醒管考勤的人（在写挑战结果的事务里） */
+async function notifyRepeatedFailures(tx: Tx, staffId: number, staffName: string): Promise<void> {
+  const recent = await tx<{ failed: boolean }[]>`
+    SELECT (face_result = 'mismatch' OR face_liveness = 'fail') AS failed FROM oa_face_challenges
+    WHERE staff_id = ${staffId} AND analyzed_at IS NOT NULL AND analyzed_at > date_trunc('day', now())
+    ORDER BY analyzed_at DESC LIMIT ${FAIL_NOTIFY_AFTER + 1}`;
+  const streak = recent.findIndex((r) => !r.failed);
+  const count = streak === -1 ? recent.length : streak;
+  if (count !== FAIL_NOTIFY_AFTER) return;
+  const holders = await permissionHolders(tx, 'hr.attendance', { storeId: currentStoreId() });
+  await notify(tx, holders, {
+    kind: 'system',
+    title: '刷脸连续没通过',
+    body: `${staffName} 今天刷脸打卡连续 ${FAIL_NOTIFY_AFTER} 次没通过（人脸对不上或没看到转头动作），请在「考勤设置 → 打卡记录」核对`,
+    link: '/admin/oa?tab=punches',
+    ref: { type: 'oa_face_fail', id: staffId },
+  });
+}
+
+// ───────── 保留与删除（每小时） ─────────
+
+/** FV4、FV5：删过期的录入照片、特征、打卡留的画面；离职（账号停用）的停用录入。顺序同撤回同意（录入 → 特征 → 照片），见 docs/LOCKING.md */
+export async function runFaceRetention(sql: Sql): Promise<{ photos: number; features: number; punchPhotos: number; revoked: number }> {
+  return sql.begin(async (tx) => {
+    const revoked = await tx`
+      UPDATE oa_face_enrollments e SET status = 'revoked', reviewed_at = now(), review_note = '离职自动停用'
+      FROM staff s WHERE s.id = e.staff_id AND NOT s.active AND e.status = 'approved'
+      RETURNING e.id`;
+    await tx`
+      UPDATE oa_face_enrollments e SET status = 'rejected', reviewed_at = now(), review_note = '离职自动停用'
+      FROM staff s WHERE s.id = e.staff_id AND NOT s.active AND e.status = 'pending'`;
+    // 退回、停用、换新的 30 天后连特征一起删
+    const features = await tx`
+      DELETE FROM oa_face_features f USING oa_face_enrollments e
+      WHERE f.enrollment_id = e.id AND e.status IN ('rejected', 'revoked', 'replaced') AND e.reviewed_at < now() - interval '30 days'
+      RETURNING f.id`;
+    // 录入照片：退回、停用、换新的 30 天后删；新流程已通过的 30 天后删、只留特征（特征要在）；旧流程已通过的留着（人事只能看照片核对）
+    const photos = await tx`
+      DELETE FROM oa_attachments a USING oa_face_enrollments e
+      WHERE a.ref_type = 'oa_face' AND a.ref_id = e.id AND e.reviewed_at < now() - interval '30 days'
+        AND (e.status <> 'approved' OR (e.v2 AND EXISTS (SELECT 1 FROM oa_face_features f WHERE f.enrollment_id = e.id)))
+      RETURNING a.id`;
+    // 打卡留的那一帧 90 天
+    const punchPhotos = await tx`
+      DELETE FROM oa_attachments WHERE ref_type = 'oa_punch_face' AND bound_at < now() - interval '90 days' RETURNING id`;
+    return { photos: photos.length, features: features.length, punchPhotos: punchPhotos.length, revoked: revoked.length };
+  });
+}
+
+// ───────── 后台状态 ─────────
+
+export async function faceServiceStatus(sql: Db, config: AppConfig): Promise<FaceServiceStatus> {
+  const rules = await loadFaceRules(sql);
+  const engine = faceEngineOf(config);
+  const st = engine?.status() ?? null;
+  const engineView = st ? { state: st.state, lastLoadMs: st.lastLoadMs, idleMinutes: st.idleMinutes, lastError: st.lastError } : null;
+  if (config.integrations.mock) {
+    return {
+      mode: 'mock',
+      provider: 'mock',
+      fallbackPolicy: 'manual_review',
+      note: '开发 / 测试的模拟：按文件名造结果（带 mismatch 不是本人、noface 没脸），不起模型进程。',
+      engine: engineView,
+      rules,
+    };
+  }
+  if (!engine || st?.state === 'missing') {
+    return {
+      mode: 'unconfigured',
+      provider: null,
+      fallbackPolicy: 'manual_review',
+      note: !engine ? '服务器没配人脸特征的加密密钥（FACE_DATA_KEY）：刷脸照常打卡，记「人脸待人工核对」。' : '人脸模型文件缺了：刷脸照常打卡，记「人脸待人工核对」。请技术支持核对部署。',
+      engine: engineView,
+      rules,
+    };
+  }
+  return {
+    mode: 'local',
+    provider: 'YuNet + SFace（本机）',
+    fallbackPolicy: 'manual_review',
+    note: `照片只在门店自己的服务器上算，不交给第三方。模型用到才加载（约 1 秒），闲置 ${config.faceEngineIdleMinutes} 分钟放掉；出故障时照常打卡、记「人脸待人工核对」。`,
+    engine: engineView,
+    rules,
+  };
+}
+
+// ───────── 接口 ─────────
+
+export function registerOaFaceV2Routes(app: FastifyInstance, { sql, config }: Deps) {
+  const manage = guard('hr.attendance');
+  const channelOf = (req: { staffmpToken?: string | null }) => (req.staffmpToken ? 'staffmp' : 'web');
+
+  app.get('/api/oa/face/consent', { preHandler: guard() }, async (req): Promise<FaceConsentState> => consentState(sql, req.actor.id));
+
+  // 同意 / 不同意 / 撤回：按结果幂等（最近一条已经是同一个就不再记）
+  app.post('/api/oa/face/consent', { preHandler: guard() }, async (req): Promise<FaceConsentState> => {
+    const input = parse(ConsentInput, req.body);
+    if (input.kind === 'agree' && input.version !== FACE_CONSENT_VERSION) throw unprocessable('FACE_CONSENT_STALE', '同意书的内容更新了：请刷新页面看过新的再同意');
+    const me = req.actor.id;
+    await sql.begin(async (tx) => {
+      await lockFaceStaff(tx, me);
+      const now = await consentState(tx, me);
+      if (now.latest?.kind === input.kind && (input.kind !== 'agree' || now.agreed)) return;
+      if (input.kind === 'revoke' && !now.latest) throw unprocessable('FACE_CONSENT_NONE', '你还没有同意过，不用撤回');
+      await insertConsent(tx, { staffId: me, kind: input.kind, version: FACE_CONSENT_VERSION, channel: channelOf(req), ip: req.ip });
+      if (input.kind !== 'agree') await wipeFace(tx, me, input.kind === 'revoke' ? '本人撤回同意' : '本人不同意');
+      await writeAudit(tx, {
+        staffId: me,
+        action: 'oa_face_consent',
+        targetType: 'staff',
+        targetId: me,
+        detail: { kind: input.kind, version: FACE_CONSENT_VERSION, summary: `人脸：${{ agree: '同意', decline: '不同意', revoke: '撤回同意' }[input.kind]}` },
+        ip: req.ip,
+      });
+    });
+    return consentState(sql, me);
+  });
+
+  // 录入前单张核对：拍一张就告诉员工合不合格（不存结果，提交时再量一遍）
+  app.post('/api/oa/face/check', { preHandler: guard() }, async (req): Promise<FaceCheckResult> => {
+    const input = parse(CheckInput, req.body);
+    const photo = await ownPhoto(sql, req.actor.id, input.imageId);
+    const engine = faceEngineOf(config);
+    if (!engine) return { quality: null, note: '人脸核对服务没开，照片交给人事看' };
+    const r = await engine.measure(photo.data, { feature: false, hint: photo.fileName });
+    if (!r.ok)
+      return r.reason === 'unavailable'
+        ? { quality: null, note: '人脸核对服务暂时不可用，照片交给人事看' }
+        : { quality: { slot: input.slot, ok: false, issues: ['照片读不出来，请用摄像头重拍'], sharpness: null, brightness: null, turn: null }, note: null };
+    return { quality: photoQuality(r.measure, input.slot), note: null };
+  });
+
+  // 领一个活体挑战
+  app.post('/api/oa/face/challenge', { preHandler: guard() }, async (req): Promise<FaceChallenge> => {
+    const me = req.actor.id;
+    const [used] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM oa_face_challenges WHERE staff_id = ${me} AND created_at > now() - interval '1 day'`;
+    if (used!.n >= CHALLENGE_DAY_MAX) throw new AppError(429, 'FACE_CHALLENGE_LIMIT', '今天刷脸的次数太多了，请找人事');
+    const id = randomUUID();
+    const actions = randomActions();
+    const [row] = await sql<{ expiresAt: Date }[]>`
+      INSERT INTO oa_face_challenges (id, staff_id, actions, expires_at) VALUES (${id}, ${me}, ${actions}, now() + make_interval(secs => ${CHALLENGE_TTL_SECONDS}))
+      RETURNING expires_at`;
+    return { id, actions, expiresAt: new Date(row!.expiresAt).toISOString() };
+  });
+
+  // 交帧：服务端判定（事务外），结果写回挑战行；同一个挑战再交返回原来的结果
+  app.post('/api/oa/face/challenge/:id/frames', { preHandler: guard(), bodyLimit: 4_000_000 }, async (req): Promise<FaceChallengeResult> => {
+    const { id } = parse(idParam, req.params);
+    const input = parse(FramesInput, req.body);
+    const me = req.actor.id;
+    const load = async (db: Db, lock: boolean) =>
+      (
+        await db<(ChallengeRow & { expired: boolean })[]>`
+          SELECT id, staff_id, actions, expires_at, analyzed_at, face_result, face_liveness, face_score, detail, used_at, expires_at < now() AS expired
+          FROM oa_face_challenges WHERE id = ${id} ${lock ? db`FOR UPDATE` : db``}`
+      )[0];
+    const c = await load(sql, false);
+    if (!c || Number(c.staffId) !== me) throw notFound('人脸核对没找到，请重新刷脸');
+    if (c.analyzedAt) return challengeResult(c, await loadFaceRules(sql));
+    if (c.expired) throw unprocessable('FACE_CHALLENGE_EXPIRED', '刷脸超时了，请重新开始');
+    const frames = input.frames.map((f) => ({ step: f.step, data: Buffer.from(f.data, 'base64') }));
+    if (frames.some((f) => f.data.length === 0 || f.data.length > LIVENESS_CAPTURE.maxFrameBytes)) throw unprocessable('FACE_FRAME_INVALID', '画面太大或是空的，请重来');
+    const start = frames.find((f) => f.step === 'start');
+    // 开头那一帧要存给人事看：要是 JPEG（模拟模式的用例用 JSON 造画面，不核对）
+    if (!start || (!config.integrations.mock && !(start.data[0] === 0xff && start.data[1] === 0xd8 && start.data[2] === 0xff))) throw unprocessable('FACE_FRAME_INVALID', '画面不是照片，请重来');
+    const verdict = await judgeChallenge(sql, config, c, frames);
+    const out = await sql.begin(async (tx) => {
+      const locked = await load(tx, true);
+      if (!locked || locked.analyzedAt) return locked!;
+      // 留开头那一帧给人事核对：存成自己的附件（还没挂上，打卡时挂到打卡上；没打卡的 24 小时后自动清掉）
+      const sha = createHash('sha256').update(start.data).digest('hex');
+      const [photo] = await tx<{ id: number }[]>`
+        INSERT INTO oa_attachments (client_key, uploaded_by, file_name, mime, size_bytes, sha256, data)
+        VALUES (${randomUUID()}, ${me}, ${'刷脸.jpg'}, 'image/jpeg', ${start.data.length}, ${sha}, ${start.data}) RETURNING id`;
+      const [saved] = await tx<ChallengeRow[]>`
+        UPDATE oa_face_challenges SET analyzed_at = now(), face_result = ${verdict.faceResult}, face_liveness = ${verdict.liveness},
+          face_score = ${verdict.score}, detail = ${tx.json(verdict.detail as never)}, photo_id = ${Number(photo!.id)}
+        WHERE id = ${id}
+        RETURNING id, staff_id, actions, expires_at, analyzed_at, face_result, face_liveness, face_score, detail, used_at`;
+      if (verdict.faceResult === 'mismatch' || verdict.liveness === 'fail') await notifyRepeatedFailures(tx, me, req.actor.displayName);
+      return saved!;
+    });
+    return challengeResult(out, await loadFaceRules(sql));
+  });
+
+  // 规则：试运行 / 拦、比对门槛
+  app.put('/api/oa/face/rules', { preHandler: manage }, async (req): Promise<FaceServiceStatus> => {
+    const input = parse(RulesInput, req.body);
+    await sql.begin(async (tx) => {
+      const before = await loadFaceRules(tx);
+      if (before.enforce === input.enforce && before.threshold === input.threshold) return;
+      await tx`
+        INSERT INTO settings (key, value, updated_at, updated_by) VALUES (${RULES_KEY}, ${tx.json(input as never)}, now(), ${req.actor.id})
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(), updated_by = EXCLUDED.updated_by`;
+      await writeAudit(tx, {
+        staffId: req.actor.id,
+        action: 'oa_face_rules_saved',
+        targetType: 'settings',
+        targetId: RULES_KEY,
+        detail: { before, after: input, summary: `刷脸规则：${input.enforce ? '对不上、活体没过就拦' : '试运行（只记录不拦）'}，门槛 ${input.threshold}` },
+        ip: req.ip,
+      });
+    });
+    return faceServiceStatus(sql, config);
+  });
+}

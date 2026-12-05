@@ -19,6 +19,8 @@ WORKDIR /app
 ARG NPM_REGISTRY=https://registry.npmjs.org
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund --registry=${NPM_REGISTRY}
+# 人脸模型进程（人脸 2.0）只用 onnxruntime-web 的 Node 入口与一份 WebAssembly：其余给浏览器的版本删掉，镜像少约 125 MB
+RUN find node_modules/onnxruntime-web/dist -type f ! -name 'ort.node.min.mjs' ! -name 'ort-wasm-simd-threaded.mjs' ! -name 'ort-wasm-simd-threaded.wasm' -delete
 
 # ── 运行 ──
 FROM ${NODE_IMAGE}
