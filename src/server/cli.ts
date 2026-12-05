@@ -9,6 +9,8 @@
 //                                         把还在库里的培训内容回填到库外（开关要是 write；断点续传，搬完全量核对，QM14 S2）
 //   blob-pull-back --domain training --operator <店主账号> [--limit N]
 //                                         把库外的培训内容搬回库里（切回 8.3.49 以前的版本前用；开关不能是 write；搬完逐个核对摘要）
+//   blob-purge-db-copies --domain <域> --operator <店主账号> [--limit N] [--batch-size N] [--dry-run] [--validate] [--skip-rollback-window] [--allow-unbacked-up] [--note <说明>]
+//                                         按批清理 storage = external 行的库内旧副本（QM14 S7，默认核对回退窗口、backed_up_at 与库外 SHA-256；--validate 清零后挂并核验封口约束）
 //   create-owner <账号> [--name 姓名] [--password 密码]
 //                                         创建店主账号（不填密码则生成临时密码，首次登录需修改）
 //   reset-password <账号>                 重置密码为临时密码
@@ -166,6 +168,7 @@ import { BLOB_DOMAINS, initBlobStore, type BlobDomain } from './lib/blob-store';
 import { BLOB_OFFLOAD_DOMAINS, BLOB_OFFLOAD_MODES, blobSummary, setBlobOffloadMode, verifyAllBlobObjects, type BlobOffloadDomain, type BlobOffloadMode } from './modules/blobs';
 import { restoreQuarantinedBlob, runBlobGc, setBlobGcSettings } from './modules/blob-gc';
 import { backfillDomainBlobs, pullBackDomainBlobs, type BlobMoveReport } from './modules/blob-moves';
+import { DEFAULT_PURGE_BATCH_SIZE, MAX_PURGE_BATCH_SIZE, purgeDomainDbCopies } from './modules/blob-purge';
 
 /** --control 人数,本金,赠金,累计充值（金额单位元），例如 1234,567890.12,12345,987654 */
 function parseControl(text: string | undefined) {
@@ -975,15 +978,20 @@ async function main() {
             `开关 blob_gc：${sum.gc.enabled ? '开' : '关'}（隔离期 ${sum.gc.quarantineDays} 天，回退窗口 ${sum.gc.rollbackWindowDays} 天；隔离区活跃 ${sum.quarantine.n} 个 / ${sum.quarantine.bytes} 字节）`,
           );
           console.log(store ? `专用卷：${config.blobDir}（${sum.health!.ok ? '能写' : `不能写：${sum.health!.problem}`}）` : '专用卷：没配 YUZU_BLOB_DIR（全部在库里）');
-          console.log(`培训内容（training）：库里 ${sum.training.db} 份，库外 ${sum.training.external} 份`);
-          console.log(`OA 附件（oa）：库里 ${sum.tables.oa.db} 份，库外 ${sum.tables.oa.external} 份`);
-          console.log(`ERP 文件（erp）：库里 ${sum.tables.erp.db} 份，库外 ${sum.tables.erp.external} 份`);
-          console.log(`GovFlow 证据（govflow）：库里 ${sum.tables.govflow.db} 份，库外 ${sum.tables.govflow.external} 份`);
-          console.log(`工资条原件密文（payroll）：库里 ${sum.tables.payroll.db} 份，库外 ${sum.tables.payroll.external} 份`);
-          console.log(`Design 素材（design）：库里 ${sum.tables.design.db} 份，库外 ${sum.tables.design.external} 份`);
-          console.log(`电子菜单图片（media / emenu_images）：库里 ${sum.tables.emenu.db} 份，库外 ${sum.tables.emenu.external} 份`);
-          console.log(`工作台素材（media / studio_assets）：库里 ${sum.tables.studio.db} 份，库外 ${sum.tables.studio.external} 份`);
-          console.log(`技师照片（media / technician_photos）：库里 ${sum.tables.technicianPhotos.db} 份，库外 ${sum.tables.technicianPhotos.external} 份`);
+          const fmtTable = (label: string, t: { db: number; external: number; externalWithDbCopy: number; externalDbCopyBytes: string }) => {
+            const copy = t.externalWithDbCopy > 0 ? `（其中库内仍留旧副本 ${t.externalWithDbCopy} 份 / ${t.externalDbCopyBytes} 字节）` : '';
+            console.log(`${label}：库里 ${t.db} 份，库外 ${t.external} 份${copy}`);
+          };
+          fmtTable('培训内容（training）', sum.training);
+          fmtTable('OA 附件（oa）', sum.tables.oa);
+          fmtTable('ERP 文件（erp）', sum.tables.erp);
+          fmtTable('GovFlow 证据（govflow）', sum.tables.govflow);
+          fmtTable('工资条原件密文（payroll）', sum.tables.payroll);
+          fmtTable('Design 素材（design）', sum.tables.design);
+          fmtTable('电子菜单图片（media / emenu_images）', sum.tables.emenu);
+          fmtTable('工作台素材（media / studio_assets）', sum.tables.studio);
+          fmtTable('技师照片（media / technician_photos）', sum.tables.technicianPhotos);
+          console.log(`S7 已封口域：${sum.purgeSeals.length ? sum.purgeSeals.map((s) => `${s.domain}（${s.sealedAt.slice(0, 10)}）`).join('、') : '无'}`);
           for (const o of sum.objects) console.log(`库外对象 ${o.status}：${o.n} 个，${o.bytes} 字节`);
           if (args.includes('--verify') && store) {
             const r = await verifyAllBlobObjects(sql, store);
@@ -1044,6 +1052,93 @@ async function main() {
               `全量核对：读回 ${r.verify.checked} 个 ${domain} 的库外对象，对不上 ${bad.length} 个${bad.length ? `：${bad.join('、')}` : ''}${r.verify.unavailable ? `；核对停在半路（${r.verify.unavailable}）` : ''}`,
             );
             if (bad.length || r.verify.unavailable) process.exitCode = 1;
+          }
+          if (r.failed.length || r.unavailable) process.exitCode = 1;
+          break;
+        }
+        case 'blob-purge-db-copies': {
+          // 按安全域分批清理 storage = external 行的库内旧副本（QM14 S7，迁移 799）；严格校验未知参数防止把 --dry-run 拼错成真实清理
+          const usage = `用法：blob-purge-db-copies --domain <${BLOB_OFFLOAD_DOMAINS.join('|')}> --operator <店主账号> [--limit N] [--batch-size 1..${MAX_PURGE_BATCH_SIZE}] [--dry-run] [--validate] [--skip-rollback-window] [--allow-unbacked-up] [--note <说明>]`;
+          const valueFlags = new Set(['--domain', '--operator', '--limit', '--batch-size', '--note']);
+          const boolFlags = new Set(['--dry-run', '--validate', '--skip-rollback-window', '--allow-unbacked-up']);
+          for (let i = 0; i < args.length; i++) {
+            const tok = args[i]!;
+            if (boolFlags.has(tok)) continue;
+            if (valueFlags.has(tok)) {
+              const next = args[i + 1];
+              if (next === undefined || next.startsWith('--')) throw new Error(`参数 ${tok} 缺少取值\n${usage}`);
+              i++;
+              continue;
+            }
+            throw new Error(`不认识的参数「${tok}」（为防误操作已中止）\n${usage}`);
+          }
+          const domainArg = flag(args, 'domain');
+          const username = flag(args, 'operator')?.toLowerCase();
+          const limitText = flag(args, 'limit');
+          const batchText = flag(args, 'batch-size');
+          const noteArg = flag(args, 'note');
+          const limit = limitText === undefined ? undefined : Number(limitText);
+          const batchSize = batchText === undefined ? DEFAULT_PURGE_BATCH_SIZE : Number(batchText);
+          const dryRun = args.includes('--dry-run');
+          const validate = args.includes('--validate');
+          const skipRollbackWindow = args.includes('--skip-rollback-window');
+          const allowUnbackedUp = args.includes('--allow-unbacked-up');
+          if (
+            !domainArg ||
+            !(BLOB_OFFLOAD_DOMAINS as readonly string[]).includes(domainArg) ||
+            !username ||
+            (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) ||
+            !Number.isInteger(batchSize) ||
+            batchSize < 1 ||
+            batchSize > MAX_PURGE_BATCH_SIZE ||
+            (noteArg !== undefined && noteArg.trim().length > 200)
+          ) {
+            throw new Error(usage);
+          }
+          const domain = domainArg as BlobOffloadDomain;
+          await prepareDb(sql, config);
+          const actor = await ownerOperator(sql, username, '清理库外附件的库内旧副本');
+          const store = await initBlobStore(config);
+          if (!dryRun && skipRollbackWindow) console.log('! 注意：已传 --skip-rollback-window（跳过回退窗口拦截），本次将写入审计日志');
+          if (!dryRun && allowUnbackedUp) console.log('! 注意：已传 --allow-unbacked-up（跳过 backed_up_at 备份标记核对），本次将写入审计日志');
+          const r = await purgeDomainDbCopies(sql, store, domain, {
+            staffId: actor.id,
+            limit,
+            batchSize,
+            dryRun,
+            validate,
+            skipRollbackWindow,
+            requireBackedUp: !allowUnbackedUp,
+            note: noteArg,
+            log: (line) => console.log(line),
+          });
+          if (dryRun) {
+            console.log(
+              `[${domain}] 演练预览（--dry-run，未改动任何数据）：预计可清 ${r.wouldPurge} 份（${r.wouldClearBytes} 字节），校验受阻 ${r.failed.length} 份；当前共 ${r.remaining} 份带旧副本，库内 db 行 ${r.dbUntouched} 份不受影响`,
+            );
+            if (r.rollbackBlockedUntil) console.log(`· 回退窗口提示：当前仍在回退窗口内，截止 ${r.rollbackBlockedUntil}`);
+          } else {
+            const chunksNote = domain === 'training' ? `，删分块 ${r.deletedChunks} 行` : '';
+            console.log(
+              `[${domain}] 完成 ${r.batches} 批：已清 ${r.purged} 份（${r.clearedBytes} 字节${chunksNote}），跳过失败 ${r.failed.length} 份；仍剩 ${r.remaining} 份带旧副本，库内 db 行 ${r.dbUntouched} 份不受影响`,
+            );
+            if (r.purged > 0) {
+              console.log('· 提示：仅清除了库内旧副本的逻辑字节；要将物理空间还给磁盘，请在店主批准的停机窗口按 docs/RELEASE_V800.md 执行 VACUUM FULL 与核验。');
+            }
+          }
+          for (const t of r.tables) {
+            console.log(
+              `  · ${t.table}：${dryRun ? `预计清 ${t.wouldPurge} 份 / ${t.wouldClearBytes} 字节` : `已清 ${t.purged} 份 / ${t.clearedBytes} 字节`}，剩余 ${t.remaining} 份，未备份 ${t.unbackedUp} 份，db 保留 ${t.dbUntouched} 份，封口约束 ${t.constraintValidated ? '已核验' : '未封口'}`,
+            );
+          }
+          if (r.unavailable) console.error(`✗ 停在半路：附件存储不可用（${r.unavailable}），恢复专用卷后可重跑续传`);
+          if (!dryRun && validate) {
+            if (r.validated) {
+              console.log(`✓ [${domain}] S7 守卫约束已完成 VALIDATE 并登记 blob_purge_seals${r.alreadySealed ? '（此前已封口，幂等跳过）' : ''}`);
+            } else {
+              console.error(`✗ [${domain}] 还有 ${r.remaining} 份旧副本未清完（或有 ${r.failed.length} 份失败），暂未完成 --validate 封口`);
+              process.exitCode = 1;
+            }
           }
           if (r.failed.length || r.unavailable) process.exitCode = 1;
           break;
@@ -1301,7 +1396,7 @@ async function main() {
         }
         default:
           console.log(
-            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | blob-gc | blob-gc-restore | blob-gc-mode | blob-offsite-check | blob-offsite-push | blob-offsite-pull | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
+            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | blob-purge-db-copies | blob-gc | blob-gc-restore | blob-gc-mode | blob-offsite-check | blob-offsite-push | blob-offsite-pull | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
           );
           process.exitCode = command ? 1 : 0;
       }

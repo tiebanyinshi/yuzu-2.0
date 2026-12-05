@@ -476,32 +476,96 @@ export async function blobHealthOf(config: object): Promise<BlobHealth | null> {
   return store ? store.health() : null;
 }
 
-async function countStorage(sql: Sql, table: string): Promise<{ db: number; external: number }> {
+/** S7 第 2 层表级封口约束名（CHECK (storage <> 'external' OR <col> IS NULL)） */
+export const externalNoDataConstraintName = (table: string) => `${table}_external_no_data_check`;
+
+/** 检查单列 bytea 表是否已安装/核验 S7 封口 CHECK 约束 */
+export async function hasExternalNoDataConstraint(db: Db, table: string): Promise<{ exists: boolean; validated: boolean }> {
+  const conname = externalNoDataConstraintName(table);
+  const [row] = await db<{ convalidated: boolean }[]>`
+    SELECT k.convalidated
+    FROM pg_constraint k
+    JOIN pg_class c ON c.oid = k.conrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relname = ${table} AND k.conname = ${conname}`;
+  return row ? { exists: true, validated: row.convalidated } : { exists: false, validated: false };
+}
+
+/** 检查指定安全域是否已在 blob_purge_seals 登记完成 S7 封口（兼容 799 以前的旧库） */
+export async function isDomainPurgeSealed(db: Db, domain: BlobOffloadDomain): Promise<boolean> {
+  const [hasTable] = await db<{ ok: boolean }[]>`SELECT to_regclass('public.blob_purge_seals') IS NOT NULL AS ok`;
+  if (!hasTable?.ok) return false;
+  const [row] = await db<{ domain: string }[]>`SELECT domain FROM blob_purge_seals WHERE domain = ${domain}`;
+  return Boolean(row);
+}
+
+export interface TableStorageCounts {
+  db: number;
+  external: number;
+  externalWithDbCopy: number;
+  externalDbCopyBytes: string;
+}
+
+async function countTrainingStorage(sql: Sql): Promise<TableStorageCounts> {
+  const cols = await sql<{ columnName: string }[]>`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'training_blobs' AND column_name = 'storage'`;
+  if (!cols.length) {
+    const [all] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM public.training_blobs`;
+    return { db: all?.n ?? 0, external: 0, externalWithDbCopy: 0, externalDbCopyBytes: '0' };
+  }
+  const [row] = await sql<{ db: number; external: number }[]>`
+    SELECT count(*) FILTER (WHERE storage = 'db')::int AS db, count(*) FILTER (WHERE storage = 'external')::int AS external
+    FROM public.training_blobs`;
+  const [copy] = await sql<{ n: number; bytes: string }[]>`
+    SELECT count(DISTINCT c.sha256)::int AS n, coalesce(sum(octet_length(c.data)), 0)::text AS bytes
+    FROM public.training_blob_chunks c
+    JOIN public.training_blobs b ON b.sha256 = c.sha256
+    WHERE b.storage = 'external'`;
+  return {
+    db: row?.db ?? 0,
+    external: row?.external ?? 0,
+    externalWithDbCopy: copy?.n ?? 0,
+    externalDbCopyBytes: copy?.bytes ?? '0',
+  };
+}
+
+async function countStorage(sql: Sql, table: string, dataColumn: string): Promise<TableStorageCounts> {
   const cols = await sql<{ columnName: string }[]>`
     SELECT column_name FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = ${table} AND column_name = 'storage'`;
   if (!cols.length) {
     const [all] = await sql.unsafe<{ n: number }[]>(`SELECT count(*)::int AS n FROM public.${ident(table)}`);
-    return { db: all?.n ?? 0, external: 0 };
+    return { db: all?.n ?? 0, external: 0, externalWithDbCopy: 0, externalDbCopyBytes: '0' };
   }
-  const [row] = await sql.unsafe<{ db: number; external: number }[]>(
-    `SELECT count(*) FILTER (WHERE storage = 'db')::int AS db, count(*) FILTER (WHERE storage = 'external')::int AS external FROM public.${ident(table)}`,
+  const col = ident(dataColumn);
+  const [row] = await sql.unsafe<{ db: number; external: number; withCopy: number; copyBytes: string }[]>(
+    `SELECT count(*) FILTER (WHERE storage = 'db')::int AS db,
+            count(*) FILTER (WHERE storage = 'external')::int AS external,
+            count(*) FILTER (WHERE storage = 'external' AND ${col} IS NOT NULL)::int AS with_copy,
+            coalesce(sum(octet_length(${col})) FILTER (WHERE storage = 'external' AND ${col} IS NOT NULL), 0)::text AS copy_bytes
+     FROM public.${ident(table)}`,
   );
-  return row ?? { db: 0, external: 0 };
+  return {
+    db: row?.db ?? 0,
+    external: row?.external ?? 0,
+    externalWithDbCopy: row?.withCopy ?? 0,
+    externalDbCopyBytes: row?.copyBytes ?? '0',
+  };
 }
 
-/** 运维命令 blob-check：全局与分安全域开关、卷、各模块内容放在哪、登记的对象各是什么状态、隔离区概览（只读） */
+/** 运维命令 blob-check：全局与分安全域开关、卷、各模块内容放在哪（含待清旧副本统计）、登记的对象各是什么状态、隔离区与 S7 封口概览（只读） */
 export async function blobSummary(sql: Sql, config: object) {
   const cfg = await blobOffloadConfig(sql);
-  const training = await countStorage(sql, 'training_blobs');
-  const oa = await countStorage(sql, 'oa_attachments');
-  const erp = await countStorage(sql, 'erp_files');
-  const govflow = await countStorage(sql, 'gf_files');
-  const payroll = await countStorage(sql, 'oa_payroll_files');
-  const design = await countStorage(sql, 'design_asset_versions');
-  const emenu = await countStorage(sql, 'emenu_images');
-  const studio = await countStorage(sql, 'studio_assets');
-  const technicianPhotos = await countStorage(sql, 'technician_photos');
+  const training = await countTrainingStorage(sql);
+  const oa = await countStorage(sql, 'oa_attachments', 'data');
+  const erp = await countStorage(sql, 'erp_files', 'data');
+  const govflow = await countStorage(sql, 'gf_files', 'content');
+  const payroll = await countStorage(sql, 'oa_payroll_files', 'ciphertext');
+  const design = await countStorage(sql, 'design_asset_versions', 'data');
+  const emenu = await countStorage(sql, 'emenu_images', 'data');
+  const studio = await countStorage(sql, 'studio_assets', 'data');
+  const technicianPhotos = await countStorage(sql, 'technician_photos', 'data');
   const objects = await sql<{ status: string; n: number; bytes: string }[]>`
     SELECT status, count(*)::int AS n, coalesce(sum(size_bytes), 0)::text AS bytes FROM blob_objects GROUP BY status ORDER BY status`;
   const [hasQuarantine] = await sql<{ ok: boolean }[]>`SELECT to_regclass('public.blob_gc_quarantine') IS NOT NULL AS ok`;
@@ -511,6 +575,13 @@ export async function blobSummary(sql: Sql, config: object) {
           SELECT count(*)::int AS n, coalesce(sum(size_bytes), 0)::text AS bytes FROM blob_gc_quarantine WHERE status = 'quarantined'`
       )[0]!
     : { n: 0, bytes: '0' };
+  const [hasSeals] = await sql<{ ok: boolean }[]>`SELECT to_regclass('public.blob_purge_seals') IS NOT NULL AS ok`;
+  const purgeSeals = hasSeals?.ok
+    ? (
+        await sql<{ domain: BlobOffloadDomain; sealedAt: string | Date; note: string }[]>`
+          SELECT domain, sealed_at, note FROM blob_purge_seals ORDER BY domain`
+      ).map((r) => ({ domain: r.domain, sealedAt: new Date(r.sealedAt).toISOString(), note: r.note }))
+    : [];
   const gcRow = await settingRow<{ enabled?: unknown; quarantineDays?: unknown; rollbackWindowDays?: unknown }>(sql, 'blob_gc');
   const gc = {
     enabled: gcRow?.value?.enabled === true,
@@ -526,5 +597,6 @@ export async function blobSummary(sql: Sql, config: object) {
     objects,
     gc,
     quarantine,
+    purgeSeals,
   };
 }
