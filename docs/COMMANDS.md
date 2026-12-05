@@ -38,10 +38,13 @@ node dist/server/cli.js demo-check         # 核对演示库（只读）：check
 node dist/server/cli.js demo-reset --confirm <库名>   # 只在独立演示库（development，实例不是 prod/shadow/test）：先备份核验，再清库从零准备（先停应用；应用开着时拒绝）
 node dist/server/cli.js check              # 会员（含营业口径）、库存、前台自检，全部 ✓ 才算一致
 node dist/server/cli.js fingerprint [--expect 摘要] [--algorithm 算法]   # 数据指纹（只读，S3 起默认 rows-md5-sorted-v2，旧备份支持 rows-md5-sorted-v1）；--expect 不一致退出码为 1
-node dist/server/cli.js blob-check [--verify]   # 附件存到库外（QM14）：开关、专用卷能不能写、培训内容放在哪；--verify 逐个核对库外对象（docs/BLOB_OFFLOAD.md 第 4.5 节）
+node dist/server/cli.js blob-check [--verify]   # 附件存到库外（QM14）：开关、专用卷能不能写、培训内容放在哪、GC 开关与隔离区概况；--verify 逐个核对在线库外对象（docs/BLOB_OFFLOAD.md 第 4.5、4.8 节）
 node dist/server/cli.js blob-mode <off|read|write> --operator <店主账号>   # 换附件存到库外的开关（店主定了才换；换成 read、write 先核对专用卷）
 node dist/server/cli.js blob-backfill --domain training --operator <店主账号> [--limit N]   # 还在库里的培训内容回填到库外（开关要是 write；断点续传，搬完全量核对；docs/BLOB_OFFLOAD.md 第 4.6 节）
 node dist/server/cli.js blob-pull-back --domain training --operator <店主账号> [--limit N]   # 库外的培训内容搬回库里（切回 8.3.49 以前的版本前用；开关不能是 write；搬完逐个核对摘要）
+node dist/server/cli.js blob-gc [--dry-run] [--domain 安全域] --operator <店主账号>   # 附件存到库外 GC（QM14 S4，docs/BLOB_OFFLOAD.md 第 4.8、6.3 节）：开关 blob_gc 为关或加 --dry-run 时只出预览报告不改文件；开启后移入同卷隔离区、期满复查真删、重新被引用自动拿回
+node dist/server/cli.js blob-gc-restore <对象key> --operator <店主账号>   # 把隔离期内的库外对象校验摘要后原样拿回在线路径（QM14 S4，写审计）
+node dist/server/cli.js blob-gc-mode <on|off> [--quarantine-days N] [--rollback-days N] --operator <店主账号>   # 切换 blob_gc 开关与隔离期/回退窗口天数（默认关、7 天、30 天；开启前核对专用卷已挂载可写）
 node dist/server/cli.js verify-blobs <备份文件.dump> [--allow-online] [--check-dest]   # 核对备份旁的 .blobs.json 清单与对象完整性（QM14 S3，不连数据库；--allow-online 允许线上 YUZU_BLOB_DIR 补齐；--check-dest 同时核对恢复目标专用卷 B9 防护）
 node dist/server/cli.js restore-blobs <备份文件.dump> [--check-db]   # 经 B9 专用卷防护校验后把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单 digest
 PGOPTIONS='-c default_transaction_read_only=on' psql "$DATABASE_URL" -f scripts/diagnose-booking-overlap.sql   # 前台自检报的技师预约重叠逐对列出出处（只读，迁移 740 起；docs/V8222_TECHNICIANS.md 第 11 节）

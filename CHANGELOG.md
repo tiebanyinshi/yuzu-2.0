@@ -1,5 +1,13 @@
 # 变更记录
 
+## v8.3.63 · 附件存到库外 S4（QM14）：隔离区、四条件 GC 与写入并发互斥
+
+- **迁移 `796` 与隔离台账（`docs/BLOB_OFFLOAD.md` 第 4.8、6.3 节）**：新增 `src/server/migrations/796_blob_gc_quarantine.sql`（回滚脚本 `docs/rollback/796_blob_gc_quarantine.down.sql`），放宽 `blob_objects.status` 约束增加 `quarantined` 与 `deleted`；新建 `blob_gc_quarantine` 隔离台账表（按活跃 `key` 唯一索引）记录进隔离区、人工/自动拿回与期满清理全流程；回滚脚本在仍有活跃隔离对象或 `quarantined`/`deleted` 登记时拒绝执行。
+- **同卷隔离原语与卷空间腾挪安全（`src/server/lib/blob-store.ts`）**：新增 `quarantinePathOf`（`.quarantine/<key>`）、`quarantine`、`restoreQuarantined`、`removeQuarantined`、`listObjects`，允许在 `low_space` 下执行隔离、扫描、拿回与清理以腾出空间，仍严格拒绝 `marker_missing`、`marker_mismatch`、`same_device`、`unwritable`、`simulated`。同内容在隔离期内再次 `put` 时，采用同卷硬链接复活在线路径并保留隔离副本直至业务事务提交后清理，避免事务回滚破坏隔离区。
+- **四条件 GC 引擎与默认关闭护栏（`src/server/modules/blob-gc.ts`）**：开关 `blob_gc` 默认关（`enabled: false`，隔离期默认 7 天、回退窗口默认 30 天）；关着时 `blob-gc` 只输出干跑报告、每 6 小时定时任务什么都不做，绝不挪动或删除文件。仅当四条件同时满足——无业务行引用（复用 `blobObjectRefTables()`，含历史版本与软删除行）、不在任何未过期备份清单（`blob_manifests`）、不在回退窗口（最近切换 `blob_offload` 或执行回填/搬回后 30 天内整域保护）、不在在途分块上传（`training_uploads`，齐块精确 SHA-256、未齐按长度保守保护）——对象才移入隔离区；磁盘未登记孤儿文件另须改名时间早于 24 小时。期满复查四条件全过才真删 `.quarantine/<key>` 并保留 `purged` 台账；期满前或复查时重新被引用、进清单或命中在途上传自动原样拿回（`restored`）。
+- **并发互斥、运维命令与审计**：`completeUpload`、`backfillTrainingBlobs`、`pullBackTrainingBlobs` 与 `createBackup` 一致，从事务外对象读写到事务提交后在同一保留连接上持有 `blob_gc` 共享咨询锁；GC 轮次持非阻塞独占锁（拿不到即跳过不阻塞写入），人工拿回持阻塞独占锁。新增 `cli.js blob-gc`、`blob-gc-restore`、`blob-gc-mode`，`blob-check` 补充 GC 开关与隔离区计数，新增三条审计动作「附件移入隔离区」「隔离区附件拿回」「隔离区附件清理」。
+- 附带 S3 发版记录 `docs/releases/v8.3.58.md`（并记录店主 2026-12-05 确认异地副本选方案 a）。同步更新 `docs/DATA_DICTIONARY.md`、`docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。
+
 ## v8.3.62 · 两个升级用例共用旧库准备（测试瘦身）
 
 - **测试**：迁移 017 与 047 的升级用例（`upgrade-r1`、`upgrade-ticket-extension-defaults`）合成 `tests/upgrade-r1.test.ts`：两份迁移的旧数据放进同一次升级（先从 016 的旧库写入 017 要核对的，升到 047 之前再写入 047 要核对的，最后升到最新），升级次数 9 → 3，断言不变（本机约 35 → 19 秒）。`tests/helpers.ts` 加 `migrateBefore`（照 `migrate` 的做法升到某份迁移之前）。说明见 `docs/TESTING.md` 第 8.2 节。
