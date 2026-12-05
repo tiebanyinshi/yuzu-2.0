@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { DEFAULT_GUEST_RULES } from '../src/shared/frontdesk-v8223';
 import { payMethodsOf, riskOf } from '../src/client/features/frontline/cashierDeskModel';
+import { dropPayees } from '../src/client/features/frontline/cashierDeskTeam';
 import { creditedOf, overPaidNotice, payByNote, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
 import type { TagDeposit } from '../src/shared/tag-deposit';
 import { refreshRowMembers, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
@@ -102,5 +103,13 @@ describe('payByNote：代付写进结账单备注（排查 2026-12-05）', () =>
     expect(payByNote({ 1: 2, 3: 2 }, code)).toBe('代付：A8060 由 B8186 买单；A8061 由 B8186 买单');
     const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [i + 10, 2]));
     expect(payByNote(many, () => 'X12345678').length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe('dropPayees：设代付时被代付的那张从「这次不结」里拿掉（排查 2026-12-05）', () => {
+  it('A（id 1）先勾掉、再设由 B（id 2）代付：A 不再在「这次不结」里，撤销代付后照旧勾着；别的没勾的不动', () => {
+    const skip = { key: 'g', ids: [1, 3] };
+    expect(dropPayees(skip, { 1: 2 })).toEqual({ key: 'g', ids: [3] });
+    expect(dropPayees(skip, {})).toBe(skip);
   });
 });

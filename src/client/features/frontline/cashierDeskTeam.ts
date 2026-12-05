@@ -59,3 +59,23 @@ export function remainingAfter(mates: readonly Mate[], settledVisitIds: readonly
   const done = new Set(settledVisitIds.filter((x): x is number => x !== null));
   return mates.filter((m) => !m.merged && !done.has(m.visitId));
 }
+
+type PayBy = { key: string; map: Record<number, number> };
+type Skip = { key: string; ids: number[] };
+
+/** 设代付时把被代付的那张从「这次不结」里拿掉：它跟着付钱的那张走，撤销代付以后照页面上看到的（勾着）留着，不悄悄变回没勾（收银台排查 2026-12-05） */
+export const dropPayees = (skip: Skip, map: Record<number, number>): Skip => {
+  const ids = skip.ids.filter((id) => !(id in map));
+  return ids.length === skip.ids.length ? skip : { ...skip, ids };
+};
+
+/** 团队手牌的两样选择：代付（谁由谁买单）与「这次不结」的几张；设代付时顺带 dropPayees */
+export function useMateChoices() {
+  const [payBy, setPayByOnly] = useState<PayBy>({ key: '', map: {} });
+  const [skip, setSkip] = useState<Skip>({ key: '', ids: [] });
+  const setPayBy = (x: PayBy) => {
+    setPayByOnly(x);
+    setSkip((s) => (s.key === x.key ? dropPayees(s, x.map) : s));
+  };
+  return { payBy, setPayBy, skip, setSkip };
+}

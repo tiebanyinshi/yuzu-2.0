@@ -42,7 +42,7 @@ import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
-import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
+import { remainingAfter, skipAll, useAnchoredTeam, useMateChoices } from './cashierDeskTeam';
 import { creditedOf, notifyOverPaid, payByNote, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
@@ -97,7 +97,7 @@ export function CashierDeskPage() {
   const [askText, setAskText] = useState('');
   /** 代付：别的手牌的账这次一起付；整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
   const [extra, setExtra] = useState<{ key: string; tags: Mate[] }>({ key: '', tags: [] });
-  const [payBy, setPayBy] = useState<{ key: string; map: Record<number, number> }>({ key: '', map: {} });
+  const { payBy, setPayBy, skip, setSkip } = useMateChoices();
   const [ticketDlg, setTicketDlg] = useState(false);
   const [swapDlg, setSwapDlg] = useState(false);
   const swapReasons = useReasons('swapReasons');
@@ -157,7 +157,6 @@ export function CashierDeskPage() {
   const { teamKey, mates } = useAnchoredTeam(v, open, extra);
   /** 结清以后同组还没结的手牌（I06）：左栏留在同组，「下一位」接着结它们 */
   const [remaining, setRemaining] = useState<Mate[]>([]);
-  const [skip, setSkip] = useState<{ key: string; ids: number[] }>({ key: '', ids: [] });
   const skipIds = skip.key === teamKey ? skip.ids : [];
   // 代付：被代付的手牌跟着付钱的那张走（那张勾了它就结，没勾它也不结）
   const payByMap = useMemo(() => {
