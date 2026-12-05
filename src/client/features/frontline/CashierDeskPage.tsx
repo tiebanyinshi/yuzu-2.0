@@ -42,8 +42,8 @@ import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
-import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
-import { creditedOf, notifyOverPaid, payByNote, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
+import { remainingAfter, skipAll, useAnchoredTeam, useMateChoices } from './cashierDeskTeam';
+import { creditedOf, notifyOverPaid, payByNote, rechargeNeedOf, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
@@ -97,7 +97,7 @@ export function CashierDeskPage() {
   const [askText, setAskText] = useState('');
   /** 代付：别的手牌的账这次一起付；整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
   const [extra, setExtra] = useState<{ key: string; tags: Mate[] }>({ key: '', tags: [] });
-  const [payBy, setPayBy] = useState<{ key: string; map: Record<number, number> }>({ key: '', map: {} });
+  const { payBy, setPayBy, skip, setSkip } = useMateChoices();
   const [ticketDlg, setTicketDlg] = useState(false);
   const [swapDlg, setSwapDlg] = useState(false);
   const swapReasons = useReasons('swapReasons');
@@ -157,7 +157,6 @@ export function CashierDeskPage() {
   const { teamKey, mates } = useAnchoredTeam(v, open, extra);
   /** 结清以后同组还没结的手牌（I06）：左栏留在同组，「下一位」接着结它们 */
   const [remaining, setRemaining] = useState<Mate[]>([]);
-  const [skip, setSkip] = useState<{ key: string; ids: number[] }>({ key: '', ids: [] });
   const skipIds = skip.key === teamKey ? skip.ids : [];
   // 代付：被代付的手牌跟着付钱的那张走（那张勾了它就结，没勾它也不结）
   const payByMap = useMemo(() => {
@@ -1492,8 +1491,8 @@ export function CashierDeskPage() {
           setRechargeId(memberId);
         }}
       />
-      {/* 8.3.37 I13：充值框按这一单的应收推荐最低充值档（充多少、这一单就能全用储值结） */}
-      <CashierDeskRecharge memberId={rechargeId} due={dueShown !== null && dueShown > 0 ? { cents: dueShown, label: '这一单应收' } : undefined} onClose={() => setRechargeId(null)} />
+      {/* 8.3.37 I13：充值框推荐最低充值档；按「还要这位会员用储值付的」算，和会员条口径一样（rechargeNeedOf，收银台排查 2026-12-05） */}
+      <CashierDeskRecharge memberId={rechargeId} due={rechargeNeedOf(rechargeId, dueShown, depositOffset, paying ? pay : null, p?.deposits)} onClose={() => setRechargeId(null)} />
     </div>
   );
 }
