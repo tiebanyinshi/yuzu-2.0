@@ -14,13 +14,10 @@ import type { VerificationView, VoucherPreview } from '@shared/integrations';
 import { formatYuan, parseYuan } from '@shared/money';
 import { useToast } from '../../components/Toast';
 import { api, errorMessage } from '../../lib/api';
-import { useSession } from '../../lib/session';
+import { useReasons, useSession } from '../../lib/session';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { useVoucherStatus, VoucherVerifyDialog } from '../pay/VoucherVerify';
 import type { Ask, StagedCoupon } from './cashierDeskModel';
-
-/** 撤掉的常用原因（也可以直接敲） */
-const REMOVE_REASONS = ['客人不用这张券了', '登记错了，重新登记', '抵的项目选错了'] as const;
 
 /**
  * 结账核对里登记着的团购券 → 账单与收款用的样子（金额是此刻抵的）。给了 due（应收减单项打折）的，通用代金券按这次用的
@@ -44,6 +41,8 @@ export const stagedHolds = (p: CheckoutPreview | undefined, due?: number | null,
 type Found = { platform: CouponPlatform; faceCents: number; dealName: string; verificationId: number | null };
 
 export function useGroupBuy(o: { v: VisitDetail | null; p: CheckoutPreview | undefined; askFor: (a: Omit<Ask, 'resolve'>) => Promise<string | null>; refreshTeam: (ids: number[]) => void }) {
+  // 撤券的快选原因在后台「快捷原因」里设（收银台抢救 2026-12-05），也可以直接敲
+  const removeReasons = useReasons('groupBuyRemoveReasons');
   const toast = useToast();
   const staffName = useSession().staff.displayName;
   const voucher = useVoucherStatus();
@@ -189,7 +188,7 @@ export function useGroupBuy(o: { v: VisitDetail | null; p: CheckoutPreview | und
     const reason = await o.askFor({
       title: '撤掉团购券',
       prompt: `撤掉 ${COUPON_PLATFORM_LABELS[c.platform]}券 尾号 ${c.code.slice(-4)}（${c.coverText}），原因是？${c.verified ? '已经在平台核销的，撤掉以后要去平台撤销核销' : ''}`,
-      options: REMOVE_REASONS.map((y) => ({ label: y, value: y })),
+      options: removeReasons.map((y) => ({ label: y, value: y })),
       placeholder: '也可以直接敲原因',
     });
     if (!reason?.trim()) return;

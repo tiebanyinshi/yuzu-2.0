@@ -15,15 +15,10 @@ import { discountedAmount, rateLabel } from '@shared/line-discount';
 import { formatYuan, parseYuan } from '@shared/money';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { useToast } from '../../components/Toast';
-import { useCan, useSession } from '../../lib/session';
+import { useCan, useReasons, useSession } from '../../lib/session';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { useBoard } from '../frontdesk/queries';
 import type { Ask } from './cashierDeskModel';
-
-/** 降档原因的常用几条（也可以直接敲） */
-const DOWNGRADE_REASONS = ['刚过点几分钟', '老客照顾', '设备故障耽误', '客人投诉补偿'] as const;
-/** 打折、赠送常写的原因（同普通项目的单项打折） */
-const DISCOUNT_REASONS = ['老客', '客诉补偿', '活动', '经理招待'] as const;
 
 type Draft = { visitId: number; tagCode: string; from: number; delta: number; reason: string; saved: number };
 /** 门票打折：this 一笔（rate 按折扣、否则按改的价；0 = 赠送） */
@@ -36,6 +31,9 @@ export function useTicketDowngrade(o: {
   askFor: (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
   refreshTeam: (ids: number[]) => void;
 }) {
+  // 快选原因在后台「快捷原因」里设（收银台抢救 2026-12-05；原来写死在这里），也可以直接敲
+  const downgradeReasons = useReasons('ticketDowngradeReasons');
+  const discountReasons = useReasons('discountReasons');
   const toast = useToast();
   const can = useCan();
   /** 后台打开了「门票降档每次都要授权」 */
@@ -153,7 +151,7 @@ export function useTicketDowngrade(o: {
     const reason = await askReason(
       how === 'free' ? '门票赠送' : how === 'rate' ? '门票打折' : '门票改价',
       `手牌 ${x.tag.code} 门票收 ${formatYuan(final)}，为什么？（会记进操作记录）`,
-      DISCOUNT_REASONS,
+      discountReasons,
     );
     if (!reason) return;
     const d: DiscDraft = { visitId: x.id, tagCode: x.tag.code, name: t.name, list, final, rate, reason: reason.slice(0, 64) };
@@ -197,7 +195,7 @@ export function useTicketDowngrade(o: {
           title: '降一档',
           prompt: `${x.tag.code} 门票从 ${t.tierLabel} 降到 ${ticketTierLabel(t.segments - 1)}，为什么？（会记进操作记录）`,
           placeholder: '降档原因',
-          options: DOWNGRADE_REASONS.map((r) => ({ label: r, value: r })),
+          options: downgradeReasons.map((r) => ({ label: r, value: r })),
         })
       )?.trim() ?? '';
     if (!reason) return;
