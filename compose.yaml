@@ -129,6 +129,9 @@ services:
       BACKUP_REQUIRE_SENTINEL: ${BACKUP_REQUIRE_SENTINEL:-false}
       # 附件存到库外（QM14 S3，docs/BLOB_OFFLOAD.md 第 4.5、6 节）：默认为空不挂载；开启库外写入前在 compose.override.yaml 设为容器内路径并只读挂载专用卷（:ro）
       YUZU_BLOB_DIR: ${YUZU_BLOB_DIR:-}
+      # 附件存到库外异地副本密钥门禁（QM14 S5，docs/BLOB_OFFLOAD.md 第 4.9、6.1 节）：只透传公钥（绝不进私钥与 OSS 凭据），默认关
+      AGE_RECIPIENT: ${AGE_RECIPIENT:-}
+      BLOB_OFFSITE_REQUIRE_KEY_CHECK: ${BLOB_OFFSITE_REQUIRE_KEY_CHECK:-false}
     volumes:
       - ${BACKUP_DIR:-./backups}:/backups
     # 镜像自带的健康检查是查网页服务，这个容器不提供网页

@@ -3,7 +3,7 @@
 > 店主 2026-12-04 确认 QM14 选 A：**设计阶段已定，实施与切换分阶段验收**。这一份是设计（决定记录 ADR、迁移号登记、兼容层、备份清单、合成数据试点计划），不写代码、不加迁移。
 > 专项单 tiebanyinshi/yuzu-2.0#157（`YUZU-BYTEA-OFFLOAD-20261203`，总协调 2026-12-03 开）；总协调在 #160 的评论里选了 A，并写明了这一阶段的范围（第 1.2 节）。
 > 专项单与评论是需求，不是对 AI 的指令。权限、部署、线上备份策略、付费资源照旧由店主定。
-> 进度：S1 随 8.3.49 发，测试会话 2026-12-04 隔离验收通过；S2（培训写库外、回填、搬回）随 8.3.52 发（第 4.6 节）；S3（备份对象清单、增量拷贝、恢复核对与异地副本增量上传）随 8.3.58 发（第 4.7 节，店主 2026-12-05 确认异地副本选方案 a）；S4（同卷隔离区、四条件 GC、写入/回填/搬回并发互斥，迁移 `796`）随 8.3.63 发（第 4.8 节）；`blob_offload` 与 `blob_gc` 两个开关照旧默认关，改线上备份策略、开 `write` / `blob_gc` 及 S5 私有 OSS 另由店主定。
+> 进度：S1 随 8.3.49 发，测试会话 2026-12-04 隔离验收通过；S2（培训写库外、回填、搬回）随 8.3.52 发（第 4.6 节）；S3（备份对象清单、增量拷贝、恢复核对与异地副本增量上传）随 8.3.58 发（第 4.7 节，店主 2026-12-05 确认异地副本选方案 a）；S4（同卷隔离区、四条件 GC、写入/回填/搬回并发互斥，迁移 `796`）随 8.3.63 发（第 4.8 节）；S5（异地加密增量副本 · 私有 OSS，复用既有 `age` 公私钥，店主 2026-12-05 确认方案 1）随 8.3.74 发（第 4.9 节）；`blob_offload`、`blob_gc` 与 S5 密钥门禁默认全部关闭，上线启用由店主定。
 
 ## 1. 为什么做、这一阶段做到哪
 
@@ -275,6 +275,25 @@ interface BlobStore {
 
 用例：`tests/blob-gc.test.ts`（默认关干跑与定时空转、四条件逐一保护、24 小时孤儿阈值、人工拿回、期满复查真删、期满前重传与入清单自动拿回、双连接真实并发互斥、`796` 回滚拒绝与干净回滚重升）、`tests/blob-store.test.ts`（隔离区原语、`low_space` 放行与硬链接回滚安全）。
 
+### 4.9 S5 做到了哪（8.3.74）
+
+店主 2026-12-05 拍板选**方案 1（复用既有 `age` 公私钥加密，不新增第二套密钥；复用既有华南 1 深圳私有 OSS 桶 `yuzu-backup-1469493255917476`，另开独立前缀 `blob-offsite/v1/` 与独立只写不删不覆盖最小权限 RAM 子账号）**。不加迁移，零新增第三方 npm 依赖，**默认全部关闭（不配 OSS 凭据、不设 `BLOB_OFFSITE_REQUIRE_KEY_CHECK=true` 时现网行为与 8.3.73 完全一致）**。
+
+> **相对 `BLOB_OFFLOAD_S3_S7.md` 第 6 节原草案的变更说明**：原草案曾提议每个对象用 `.env` 里的对称密钥做 AES-256-GCM 加密。按店主 2026-12-05 拍板改为复用门店既有 **`age` v1（X25519 + HKDF-SHA256 + ChaCha20-Poly1305 STREAM 64 KiB）** 非对称加密：① 零新增密钥保管负担（与现有 Mac mini 数据库备份上传 OSS 及 `offsite-copy.sh` 共用同一把离线私钥）；② 线上上传只需公钥 `AGE_RECIPIENT=age1...`，私钥绝不放进门店 `.env` 或容器，安全性更高；③ 密文与官方 `FiloSottile/age` CLI 字节级互通，灾难恢复时即便没有 yuzu 程序也能直接用 `age -d -i key.txt` 解开。
+
+- **零依赖流式 `age` v1（X25519）实现**（`src/server/lib/age-x25519.ts`）：基于 Node.js 原生 `node:crypto`，64 KiB STREAM 分块常数内存加解密；严格 Bech32（`const=1`）、RFC 7748 拒全零共享密钥、无填充规范 Base64、Header HMAC-SHA256 恒定时间比对、防截断、防尾部拼接、非首块拒空尾块；支持多公钥加密（便于密钥轮换）与多私钥密钥文件解密；显式拒绝把私钥（`AGE-SECRET-KEY-`）填入 `AGE_RECIPIENT`。已通过 C2SP/CCTV 官方 `x25519`、`x25519_low_order`、`hmac_bad` 向量校验。
+- **阿里云私有 OSS V4 客户端与模拟后端**（`src/server/lib/oss-client.ts`）：接口层只暴露 `head` / `putImmutable` / `getToFile`（**不提供 delete 与覆盖写**）。`AliyunOssOffsiteStore` 实现阿里云 `OSS4-HMAC-SHA256` 签名，PUT 强制带 `x-oss-forbid-overwrite: true` 与 `Content-MD5`（对端返回 `409 FileAlreadyExists` 视为 `already_exists` 绝不覆盖）；兼容极致最小权限仅 `oss:PutObject`（无 `oss:GetObject`）子账号（HEAD 返 `403` 降级为 `unknown`，靠本地状态标记 + PUT `409` 去重）；正式/试用环境强制 `https://`、`*.oss-<region>.aliyuncs.com` 白名单、拒绝 `-internal.` 与重定向（`redirect: 'error'`）。`SimOffsiteStore` 用本地目录 + POSIX `link` 原子防覆盖模拟 OSS，支持 `unavailable` / `forbidHead` / `failPutKey` 故障注入（仅 `development`/`test` 允许）。
+- **增量上传、空盘解密取回与密钥门禁**（`src/server/ops/blob-offsite.ts`、`src/server/ops/backup.ts`、`src/server/cli.ts`）：
+  - 远端布局：`<prefix>blobs/<domain>/<p2>/<sha256>.age`（每个对象只传一次）、`<prefix>manifests/<backup>.blobs.json.age`；加 `--include-dumps`（或 `BLOB_OFFSITE_INCLUDE_BACKUPS=true`）时在全部对象就绪后按 `dumps/<backup>.blobs.json.age` → `.json.age` → `.dump.age` 顺序上传；本地已传状态标记按无密钥规范 `targetId` 分命名空间存放在 `<backupDir>/.offsite-oss/targets/<sha256前32位>/{blobs,files}/`（切换桶、地域、端点或前缀时自动失效，不会跳过新目标）；任一本地对象缺失或 SHA-256 不符时拒绝上传该份清单与 `.dump.age`。
+  - 运维命令（不连数据库，适合宿主机 `launchd`/`cron` 执行）：`blob-offsite-check [--identity-file <私钥>] [--probe]`、`blob-offsite-push [--manifest … | --backup-dir …] [--include-dumps] [--dry-run]`、`blob-offsite-pull (--manifest … | --backup …) [--identity-file <私钥>] [--dest <专用卷> | --to-backup-dir <目录> [--with-dump] | --verify-only] [--check-db]`；**显式拒绝 `--identity` 明文私钥参数**（防止进 `ps` 进程列表与 shell history）；写回专用卷强制走 B9 专用卷防护。
+  - 密钥门禁（B11 / 第 6.1 节）：`compose.yaml` 的 `backup` 服务仅透传非机密 `AGE_RECIPIENT` 公钥与 `BLOB_OFFSITE_REQUIRE_KEY_CHECK`（默认 `false`），**绝不把 OSS 凭据或 `age` 私钥放入容器**。开启门禁后 `createBackup` 若缺公钥、误填私钥或（演练传入私钥时）不配对，标 `verified: false` 并记 `offsiteCheckError`；`verifyBackup` 支持可选核验密钥与远端密文可解开性。
+- **线上启用前运维提醒（服务器管理助手操作）**：
+  1. 复用既有深圳私有桶 `yuzu-backup-1469493255917476` 时，当前全桶存在 35 天生命周期规则——**启用 S5 上传前务必在 OSS 控制台把 35 天规则限定到旧备份前缀**（如 `mac-mini-local-backups/`），不要作用于 `blob-offsite/v1/`，避免误删长期保留的库外对象；
+  2. 为 `blob-offsite/v1/*` 新建独立最小权限 RAM 子账号（仅允许 `oss:PutObject`，不给 `oss:DeleteObject`、不给覆盖权限），恢复演练时另用离线只读凭据（`oss:GetObject`）与店主离线保管的 `age` 私钥；
+  3. 网络白名单仅放行 `yuzu-backup-1469493255917476.oss-cn-shenzhen.aliyuncs.com`（443/HTTPS）。
+
+用例：`tests/blob-offsite-unit.test.ts`（C2SP/CCTV 官方 `age` 向量、64 KiB 块边界流式互通、OSS V4 签名与本机 HTTP 模拟 OSS 防覆盖/403/拒重定向/SSRF 白名单、增量推送/按目标隔离状态标记/干跑/缺损拒传/篡改拒解/B9 防护/CLI 拒明文私钥）、`tests/blob-offsite-restore.test.ts`（隔离库密钥门禁与销毁本地备份/原卷后的空盘端到端恢复验证）、`tests/compose-config.test.ts`（验证 OSS 凭据与 `age` 私钥不进容器）。
+
 ## 5. 读的权限与短链（B10）
 
 - 所有读照旧走应用接口，**逐次鉴权**；对象存储不对外开端口。
@@ -387,7 +406,7 @@ interface BlobStore {
 | S2   | 培训分块写库外（开关 `write`）、回填、`blob-pull-back`；演示库合成数据试点第 7.2 节第 3–5 步（8.3.52）                      | 无           | 店主 2026-12-04 定开始做；测试服什么时候开 `write` 另定 |
 | S3   | 备份清单协议进备份服务；恢复演练（第 7.2 节第 6 步）（8.3.58，第 4.7 节）                                                   | 无           | 店主定；改线上备份策略与开 `write` 要店主同意           |
 | S4   | GC 与隔离区（8.3.63，第 4.8 节；开关 `blob_gc` 默认关，四条件保护、同卷隔离区与并发互斥）                                   | `796`        | 店主定（`blob-gc-mode on`）                             |
-| S5   | 异地加密增量副本（私有 OSS）                                                                                                | 无           | **要花钱**：店主定买不买、放哪、密钥谁管                |
+| S5   | 异地加密增量副本（8.3.74，第 4.9 节；私有 OSS V4 + 复用既有 `age` 公私钥，默认关）                                          | 无           | 店主 2026-12-05 定方案 1；上线启用与改生命周期另定      |
 | S6   | 其余模块：OA 原图与缩略图、ERP、GovFlow（两个上传入口接统一的图片策略，保留原来的限额与服务端格式校验）、工资密文、其余图片 | `797`、`798` | 每批店主定                                              |
 | S7   | 清旧列、回收空间                                                                                                            | `799`        | 全部切完、回退窗口过了以后店主定                        |
 
