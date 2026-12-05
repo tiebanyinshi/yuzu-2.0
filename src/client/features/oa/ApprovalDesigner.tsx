@@ -5,7 +5,7 @@
 //     审批节点（指定人员 / 按职位 / 按岗位 / 发起人自选 / 本部门主管 / 上级部门主管 / 总经办，可加金额等条件）、抄送。
 //     内置模板（请假等）只改基本信息；审批人在「模板设置」里改。
 //   · 发布、停用、重新发布、删除；指定编辑人；版本记录。
-// 新建带操作编号（对话框打开时生成），发以前把编号与原请求存进本机（approvalOps.tsx），没收到结果的在列表上方原样重提，确认以前不能新建；修改带版本号，别人先改过就重新载入。
+// 新建带操作编号（对话框打开时生成），发以前把编号存进本机（approvalOps.tsx），没收到结果的在列表上方查回或确认作废，确认以前不能新建；修改带版本号，别人先改过就重新载入。
 
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -43,7 +43,7 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, IconButton, Input, Select, Skeleton } from '../../components/ui';
 import { APPROVAL_ICONS, ApprovalIcon } from './approvalIcons';
-import { OaOpsPanel, TEMPLATE_CREATE_URL, useOaOp, useOaOps } from './approvalOps';
+import { OaOpsPanel, useOaOp, useOaOps } from './approvalOps';
 
 const KEY = ['oa', 'approval-designer'] as const;
 const STATUS_TONE: Record<ApprovalTemplateStatus, 'yuzu' | 'pine' | 'clay' | 'neutral'> = { draft: 'yuzu', published: 'pine', disabled: 'clay', deleted: 'neutral' };
@@ -91,7 +91,7 @@ export function DesignerTab() {
   const [versions, setVersions] = useState<ManagedTemplate | null>(null);
   const [editors, setEditors] = useState<ManagedTemplate | null>(null);
   const [acting, setActing] = useState<ManagedTemplate | null>(null);
-  const unsettled = useOaOps(TEMPLATE_CREATE_URL).length > 0;
+  const unsettled = useOaOps('template').length > 0;
   if (q.isPending || options.isPending) return <Skeleton className="h-60" />;
   if (q.isError && !q.data) return <LoadFailed title="审批模板没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />;
   if (options.isError && !options.data) return <LoadFailed title="设计器的选项没有取回来" onRetry={() => options.refetch()} retrying={options.isFetching} />;
@@ -183,7 +183,7 @@ export function DesignerTab() {
           </Button>
         )}
       </div>
-      <OaOpsPanel url={TEMPLATE_CREATE_URL} invalidate={[KEY]} />
+      <OaOpsPanel kind="template" invalidate={[KEY]} />
       <p className="text-[12.5px] text-ink-3">草稿只有创建人、编辑人和管理员看得到；发布以后员工在「办公 → 审批」里按功能区找到它。改了只影响之后发起的单。</p>
       <DataTable columns={columns} rows={rows} rowKey={(t) => t.id} empty="没有符合条件的模板" testId="oad-list" />
       <ModelPicker
@@ -321,7 +321,7 @@ function DesignerDialog({ state, options, onClose }: { state: { template: Manage
     setError(null);
     try {
       if (!template) {
-        await sendOp(TEMPLATE_CREATE_URL, clientKey, { clientKey, draft: d, publish });
+        await sendOp('template', clientKey, { clientKey, draft: d, publish });
         toast({ tone: 'success', title: publish ? `已发布「${d.name}」` : `已存成草稿「${d.name}」` });
       } else if (builtin) {
         await api.put(`/api/oa/approval/designer/templates/${template.id}/basics`, {
@@ -343,8 +343,8 @@ function DesignerDialog({ state, options, onClose }: { state: { template: Manage
         toast({ tone: 'info', title: errorMessage(e), body: '已重新载入，请核对后再改' });
         onClose();
       } else if (e instanceof UncertainError) {
-        // 新建：已记在本机，列表上方原样重提；修改带版本号，原样再改会被版本拦下，关掉重新载入核对
-        toast({ tone: 'info', title: '没收到结果', body: template ? '已重新载入，请核对改上了没有' : '已记在这台电脑上：请在列表上方「原样重提」，确认以后再新建' });
+        // 新建：已记在本机，列表上方查回或确认作废；修改带版本号，原样再改会被版本拦下，关掉重新载入核对
+        toast({ tone: 'info', title: '没收到结果', body: template ? '已重新载入，请核对改上了没有' : '已记在这台电脑上：请在列表上方「查回」，查不到的可以确认作废，确认以后再新建' });
         onClose();
       } else setError(errorMessage(e));
     } finally {

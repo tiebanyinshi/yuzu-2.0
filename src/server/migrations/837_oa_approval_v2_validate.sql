@@ -17,3 +17,4 @@ ALTER TABLE oa_approval_events VALIDATE CONSTRAINT oa_approval_events_kind_check
 ALTER TABLE oa_approval_events VALIDATE CONSTRAINT oa_approval_events_return_comment;
 ALTER TABLE staff_profiles VALIDATE CONSTRAINT staff_profiles_job_title_fkey;
 ALTER TABLE staff_profiles VALIDATE CONSTRAINT staff_profiles_grade_check;
+ALTER TABLE op_fences VALIDATE CONSTRAINT op_fences_op_type_check;

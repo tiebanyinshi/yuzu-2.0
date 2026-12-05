@@ -12,6 +12,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { EMP_NO_PATTERN, type EmployeeProfile } from '@shared/oa';
+import type { OaOpState } from '@shared/oa-approval';
 import { STAFF_OVERWRITE_COLUMNS, STAFF_OVERWRITE_MAX_ROWS, type OverwriteBatch, type OverwriteDiff, type OverwritePreview, type OverwriteRow } from '@shared/oa-jobs';
 import { isTopAccount } from '@shared/positions';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
@@ -21,6 +22,7 @@ import type { Actor, Deps } from '../../lib/context';
 import { attachment } from '../../lib/csv';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { readSheet } from '../../lib/sheet-read';
+import { assertNotFenced, fenceKey, isFenced } from '../../lib/fences';
 import { setTxTimeouts } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { buildXlsx } from '../../lib/xlsx';
@@ -203,6 +205,8 @@ async function apply(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promi
       if (Number(seen.createdBy) !== actor.id) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
       return { id: Number(seen.id), replayed: true };
     }
+    // 与「确认作废」串行：已作废的编号晚到也不写（Codex 安全审查 713ae22）
+    await assertNotFenced(tx, f.clientKey, 'oa_staff_overwrite', () => conflict('OP_ABANDONED', '这次导入已确认作废，请重新选择文件'));
     // 同一时间只跑一批；要改的员工按 id 升序锁住以后重算一遍
     await tx`SELECT pg_advisory_xact_lock(hashtextextended('oa_staff_overwrite', 0))`;
     const first = await plan(tx, f, actor);
@@ -258,8 +262,10 @@ async function apply(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promi
 async function rollback(deps: Deps, id: number, actor: Actor, ip?: string): Promise<OverwriteBatch> {
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
-    const [b] = await tx<{ rolledBackAt: Date | null }[]>`SELECT rolled_back_at FROM oa_staff_overwrites WHERE id = ${id} FOR UPDATE`;
+    const [b] = await tx<{ rolledBackAt: Date | null; createdBy: number }[]>`SELECT rolled_back_at, created_by FROM oa_staff_overwrites WHERE id = ${id} FOR UPDATE`;
     if (!b) throw notFound('导入批次不存在');
+    // 只管本门店的只能回滚自己导入的（与导入记录列表同一条，Codex 安全审查 713ae22）
+    if (!(await orgScope(tx, actor)).all && Number(b.createdBy) !== actor.id) throw notFound('导入批次不存在');
     if (b.rolledBackAt) throw conflict('ROLLED_BACK', '这一批已经回滚过了');
     const rows = await tx<{ staffId: number; before: Record<string, unknown>; after: Record<string, unknown> }[]>`
       SELECT staff_id, before, after FROM oa_staff_overwrite_rows WHERE overwrite_id = ${id} ORDER BY staff_id`;
@@ -329,6 +335,28 @@ export function registerOaStaffOverwriteRoutes(app: FastifyInstance, deps: Deps)
     const r = await apply(deps, req.body, req.actor, req.ip);
     reply.code(r.replayed ? 200 : 201);
     return r;
+  });
+  // 执行没收到结果：按操作编号查回（只认本人导入的）、确认作废（之后晚到的原请求不再写）。页面不再从本机原样重发文件
+  const opState = async (db: Db, key: string, actor: Actor): Promise<OaOpState> => {
+    const [b] = await db<{ id: number; createdBy: number }[]>`SELECT id, created_by FROM oa_staff_overwrites WHERE client_key = ${key}::uuid`;
+    if (b) {
+      if (Number(b.createdBy) !== actor.id) throw forbidden('这个操作编号不是你的');
+      return { state: 'done', id: Number(b.id) };
+    }
+    return (await isFenced(db, key, ['oa_staff_overwrite'])) ? { state: 'abandoned' } : { state: 'unknown' };
+  };
+  const OpKey = z.object({ key: z.uuid('操作编号格式不正确') });
+  app.get(`${P}/ops/:key`, { preHandler: gate }, async (req): Promise<OaOpState> => {
+    await check(req.actor);
+    return opState(deps.sql, parse(OpKey, req.params).key, req.actor);
+  });
+  app.post(`${P}/ops/:key/abandon`, { preHandler: gate }, async (req): Promise<OaOpState> => {
+    await check(req.actor);
+    const { key } = parse(OpKey, req.params);
+    return deps.sql.begin(async (tx) => {
+      await fenceKey(tx, key, 'oa_staff_overwrite', req.actor.id);
+      return opState(tx, key, req.actor);
+    });
   });
   app.post(`${P}/:id/rollback`, { preHandler: gate }, async (req) => {
     await check(req.actor);

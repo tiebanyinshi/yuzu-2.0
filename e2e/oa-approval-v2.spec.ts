@@ -27,21 +27,21 @@ test.describe('OA 审批 2.0', () => {
     await page.getByTestId('oad-publish').click();
     await expect(page.getByTestId('oad-list')).toContainText(name);
 
-    // 新建没收到结果（请求到了服务端、回答丢了）：列表上方原样重提，确认前不能新建；重提拿回同一个，不会建出两份
+    // 新建没收到结果（请求到了服务端、回答丢了）：列表上方查回，确认前不能新建；查回确认已建好，只有一个
     const lost = `用车${stamp}`;
     await page.route('**/api/oa/approval/designer/templates', async (route) => {
       if (route.request().method() !== 'POST') return route.fallback();
       await route.fetch();
-      await route.abort('connectionreset');
+      await route.abort('connectionreset').catch(() => undefined);
     });
     await page.getByTestId('oad-new').click();
     await page.getByTestId('oad-model-car').click();
     await page.getByTestId('oad-name').fill(lost);
     await page.getByTestId('oad-save-draft').click();
-    await expect(page.getByTestId('oa-pending-ops')).toContainText(lost);
+    await expect(page.getByTestId('oa-pending-ops')).toContainText('新建审批模板');
     await expect(page.getByTestId('oad-new')).toBeDisabled();
-    await page.unroute('**/api/oa/approval/designer/templates');
-    await page.getByTestId('oa-pending-ops').getByRole('button', { name: '原样重提' }).click();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await page.getByTestId('oa-pending-ops').getByRole('button', { name: '查回' }).click();
     await expect(page.getByTestId('oa-pending-ops')).toHaveCount(0);
     await expect(page.getByTestId('oad-new')).toBeEnabled();
     const all = (await (await page.request.get('/api/oa/approval/designer/templates')).json()) as { name: string }[];

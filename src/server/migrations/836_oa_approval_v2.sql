@@ -186,6 +186,21 @@ CREATE INDEX oa_staff_overwrite_rows_staff_idx ON oa_staff_overwrite_rows (staff
 CREATE TRIGGER oa_staff_overwrite_rows_append_only BEFORE UPDATE OR DELETE ON oa_staff_overwrite_rows FOR EACH ROW EXECUTE FUNCTION yuzu_forbid_mutation();
 COMMENT ON TABLE oa_staff_overwrite_rows IS '导入覆盖每个员工改前改后的字段（只追加）：回滚时把还等于「改后」的字段改回「改前」';
 
+-- ───────── 「确认作废」的业务类型（Codex 安全审查 713ae22）─────────
+-- 新建审批模板、员工信息导入覆盖没收到结果时，页面只按操作编号查回或确认作废，不再从本机原样重发请求内容。
+-- 在当时的表达式上追加（写法同 834），不照旧名单重建。
+DO $$
+DECLARE
+  expression text;
+BEGIN
+  SELECT pg_get_expr(conbin, conrelid) INTO expression FROM pg_constraint WHERE conrelid = 'op_fences'::regclass AND conname = 'op_fences_op_type_check';
+  IF expression IS NULL THEN
+    RAISE EXCEPTION '找不到 op_fences.op_fences_op_type_check 约束';
+  END IF;
+  ALTER TABLE op_fences DROP CONSTRAINT op_fences_op_type_check;
+  EXECUTE format('ALTER TABLE op_fences ADD CONSTRAINT op_fences_op_type_check CHECK ((%s) OR op_type IN (''oa_template_create'', ''oa_staff_overwrite'')) NOT VALID', expression);
+END $$;
+
 -- ───────── 五、新权限的建议 ─────────
 INSERT INTO position_config_log (staff_id, action, position_key, detail)
 SELECT NULL, 'suggestions', key, '{"added": ["oa.templateCreate"], "removed": [], "note": "8.3.61 新建审批模板给人力行政部与总经办（迁移 836）"}'::jsonb

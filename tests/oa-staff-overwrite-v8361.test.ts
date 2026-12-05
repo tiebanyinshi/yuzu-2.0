@@ -114,7 +114,7 @@ describe('员工信息导入覆盖', () => {
     expect(list.body[0]!.id).toBe(batch.id);
   });
 
-  it('只管本门店的人事：导入记录只看自己导入的；批次里有技术支持部账号的不能回滚（Codex 审查 d7b33b9）', async () => {
+  it('只管本门店的人事：导入记录只看自己导入的；总裁导入改了技术支持部账号的批次回滚不了（Codex 审查 d7b33b9、713ae22）', async () => {
     const tech = await hire('ow_t', 'tech.staff', '13900000005');
     await hire('ow_h', 'hr.lead', '13900000006');
     const hrCookie = await login(ctx.app, 'ow_h');
@@ -126,11 +126,35 @@ describe('员工信息导入覆盖', () => {
     const mine = await api<OverwriteBatch[]>(ctx.app, hrCookie, 'GET', '/api/oa/staff-overwrites');
     expect(mine.status, JSON.stringify(mine.body)).toBe(200);
     expect(mine.body).toEqual([]);
+    // 别人（总裁）导入的批次：只管本门店的人看不到、也回滚不了（先按导入人拦，再按总裁、技术支持部账号拦）
     const rb = await api(ctx.app, hrCookie, 'POST', `/api/oa/staff-overwrites/${r.body.batch.id}/rollback`);
-    expect(rb.status).toBe(403);
-    expect(JSON.stringify(rb.body)).toContain('技术支持部');
+    expect(rb.status).toBe(404);
     const [t] = await ctx.sql`SELECT display_name FROM staff WHERE id = ${tech}`;
     expect(t).toMatchObject({ displayName: '技术小李' });
+  });
+
+  it('只管本门店的人事不能回滚别人导入的批次（猜到编号也不行，Codex 安全审查 713ae22）', async () => {
+    const h1 = await login(ctx.app, 'ow_h');
+    await hire('ow_h2', 'hr.lead', '13900000007');
+    const h2 = await login(ctx.app, 'ow_h2');
+    const r = await api<{ batch: OverwriteBatch }>(ctx.app, h1, 'POST', '/api/oa/staff-overwrites', { ...csv([['13900000003', '', '', 'P5', '', '', '', '', '']]), clientKey: randomUUID() });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect((await api(ctx.app, h2, 'POST', `/api/oa/staff-overwrites/${r.body.batch.id}/rollback`)).status).toBe(404);
+    expect((await api(ctx.app, h1, 'POST', `/api/oa/staff-overwrites/${r.body.batch.id}/rollback`)).status).toBe(200);
+  });
+
+  it('没收到结果：按编号查回（只认本人的）；查不到的确认作废后，晚到的原请求被拒（Codex 安全审查 713ae22）', async () => {
+    const body = { ...csv([['13900000003', '', '', 'P6', '', '', '', '', '']]), clientKey: randomUUID() };
+    const ops = `/api/oa/staff-overwrites/ops/${body.clientKey}`;
+    expect((await api<{ state: string }>(ctx.app, ctx.owner, 'GET', ops)).body).toEqual({ state: 'unknown' });
+    expect((await api<{ state: string }>(ctx.app, ctx.owner, 'POST', `${ops}/abandon`, {})).body).toEqual({ state: 'abandoned' });
+    expect(err(await api(ctx.app, ctx.owner, 'POST', '/api/oa/staff-overwrites', body))).toBe('OP_ABANDONED');
+    // 已生效的查回 done；别人的编号 403
+    const done = { ...csv([['13900000003', '', '', 'P7', '', '', '', '', '']]), clientKey: randomUUID() };
+    const r = await api<{ batch: OverwriteBatch }>(ctx.app, ctx.owner, 'POST', '/api/oa/staff-overwrites', done);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/oa/staff-overwrites/ops/${done.clientKey}/abandon`, {})).body).toEqual({ state: 'done', id: r.body.batch.id });
+    expect((await api(ctx.app, await login(ctx.app, 'ow_h'), 'GET', `/api/oa/staff-overwrites/ops/${done.clientKey}`)).status).toBe(403);
   });
 
   it('模板可以下载', async () => {

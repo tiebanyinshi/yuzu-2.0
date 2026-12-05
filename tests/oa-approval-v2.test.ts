@@ -123,6 +123,27 @@ describe('模板 2.0：权限与状态', () => {
   });
 });
 
+describe('模板 2.0：没收到结果', () => {
+  it('新建按编号查回（只认本人的）；查不到的确认作废后，晚到的原请求被拒（Codex 安全审查 713ae22）', async () => {
+    const key = randomUUID();
+    const ops = `/api/oa/approval/designer/ops/${key}`;
+    expect((await api(ctx.app, emp.hrStaff!.cookie, 'GET', ops)).body).toEqual({ state: 'unknown' });
+    expect((await api(ctx.app, emp.hrStaff!.cookie, 'POST', `${ops}/abandon`, {})).body).toEqual({ state: 'abandoned' });
+    const late = await api(ctx.app, emp.hrStaff!.cookie, 'POST', '/api/oa/approval/designer/templates', { clientKey: key, draft: { ...model('loan'), name: '作废的借款' }, publish: false });
+    expect(err(late)).toBe('OP_ABANDONED');
+    const key2 = randomUUID();
+    const made = await api<ManagedTemplate>(ctx.app, emp.hrStaff!.cookie, 'POST', '/api/oa/approval/designer/templates', {
+      clientKey: key2,
+      draft: { ...model('loan'), name: '查回的借款' },
+      publish: false,
+    });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    expect((await api(ctx.app, emp.hrStaff!.cookie, 'GET', `/api/oa/approval/designer/ops/${key2}`)).body).toEqual({ state: 'done', id: made.body.id });
+    expect((await api(ctx.app, emp.hrStaff2!.cookie, 'GET', `/api/oa/approval/designer/ops/${key2}`)).status).toBe(403);
+    expect((await api(ctx.app, emp.staff!.cookie, 'POST', `/api/oa/approval/designer/ops/${randomUUID()}/abandon`, {})).status).toBe(403);
+  });
+});
+
 describe('模板 2.0：流程', () => {
   it('付款申请模型：金额不超过 5000 走主管 → 财务；超过加总经办；单据记发起时的版本，改模板不影响已发起的', async () => {
     const t = (await create(emp.hrLead!, model('payment'), true)).body;

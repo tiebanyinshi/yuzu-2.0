@@ -458,6 +458,12 @@ export const TEMPLATE_ACTION_LABELS: Record<TemplateVersionItem['action'], strin
   delete: '删除',
   editors: '改编辑人',
 };
+/**
+ * 新建审批模板、员工信息导入覆盖没收到结果时按操作编号查回（8.3.61，Codex 安全审查 713ae22）：只认本人的；
+ * done 已生效（id 是模板或导入批次）/ abandoned 已确认作废 / unknown 查不到（不能断定没生效，可以确认作废）
+ */
+export type OaOpState = { state: 'done'; id: number } | { state: 'abandoned' } | { state: 'unknown' };
+
 /** 员工发起页看到的模板（按功能区分组；含「常用」） */
 export interface LaunchTemplate extends ApprovalTemplate {
   favorite: boolean;

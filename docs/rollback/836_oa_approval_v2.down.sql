@@ -11,6 +11,21 @@ BEGIN
     RAISE EXCEPTION '已有退回或归档的审批记录，不能回滚';
   END IF;
 END $$;
+-- 「确认作废」登记里这两种类型的行与约束里追加的那一段（只追加的表，删之前先停触发器；op_fences 没有延迟检查的外键）
+ALTER TABLE op_fences DISABLE TRIGGER op_fences_append_only;
+DELETE FROM op_fences WHERE op_type IN ('oa_template_create', 'oa_staff_overwrite');
+ALTER TABLE op_fences ENABLE TRIGGER op_fences_append_only;
+DO $$
+DECLARE
+  expression text;
+BEGIN
+  SELECT pg_get_expr(conbin, conrelid) INTO expression FROM pg_constraint WHERE conrelid = 'op_fences'::regclass AND conname = 'op_fences_op_type_check';
+  IF expression IS NOT NULL THEN
+    expression := replace(expression, ' OR (op_type = ANY (ARRAY[''oa_template_create''::text, ''oa_staff_overwrite''::text]))', '');
+    ALTER TABLE op_fences DROP CONSTRAINT op_fences_op_type_check;
+    EXECUTE format('ALTER TABLE op_fences ADD CONSTRAINT op_fences_op_type_check CHECK (%s)', expression);
+  END IF;
+END $$;
 DELETE FROM position_suggestions WHERE permission = 'oa.templateCreate';
 DROP TABLE oa_staff_overwrite_rows;
 DROP TABLE oa_staff_overwrites;

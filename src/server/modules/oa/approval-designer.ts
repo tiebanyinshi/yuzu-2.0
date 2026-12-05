@@ -21,6 +21,7 @@ import {
   type ApprovalTemplateStatus,
   type CcSpec2,
   type ManagedTemplate,
+  type OaOpState,
   type TemplateDraft,
   type TemplateVersionItem,
 } from '@shared/oa-approval';
@@ -31,6 +32,7 @@ import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { assertNotFenced, fenceKey, isFenced } from '../../lib/fences';
 import { idParam, parse } from '../../lib/validate';
 import { TEMPLATE_COLS, toTemplate } from './approval-engine';
 import { loadOrg, NOT_EMPLOYEE_ROLES } from './org';
@@ -299,6 +301,8 @@ export function registerOaApprovalDesignerRoutes(app: FastifyInstance, { sql }: 
     const input = parse(CreateInput, req.body);
     const d = checked(input.draft);
     const { id, replayed } = await sql.begin(async (tx) => {
+      // 与「确认作废」串行：已作废的编号晚到也不建（Codex 安全审查 713ae22）
+      await assertNotFenced(tx, input.clientKey, 'oa_template_create', () => conflict('OP_ABANDONED', '这次新建已确认作废，请重新填写'));
       const [seen] = await tx<{ id: number; createdBy: number }[]>`SELECT id, created_by FROM oa_approval_templates WHERE client_key = ${input.clientKey}`;
       if (seen) {
         if (Number(seen.createdBy) !== req.actor.id) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重试');
@@ -322,6 +326,26 @@ export function registerOaApprovalDesignerRoutes(app: FastifyInstance, { sql }: 
     });
     reply.code(replayed ? 200 : 201);
     return (await visible(sql, req.actor, id))[0]!;
+  });
+
+  // 新建没收到结果：按操作编号查回（只认本人建的）、确认作废（之后晚到的原请求不再建）。页面不再从本机原样重发请求内容
+  const opState = async (db: Db, key: string, actor: Actor): Promise<OaOpState> => {
+    const [t] = await db<{ id: number; createdBy: number }[]>`SELECT id, created_by FROM oa_approval_templates WHERE client_key = ${key}::uuid`;
+    if (t) {
+      if (Number(t.createdBy) !== actor.id) throw forbidden('这个操作编号不是你的');
+      return { state: 'done', id: Number(t.id) };
+    }
+    return (await isFenced(db, key, ['oa_template_create'])) ? { state: 'abandoned' } : { state: 'unknown' };
+  };
+  const OpKey = z.object({ key: z.uuid('操作编号格式不正确') });
+  app.get(`${P}/ops/:key`, { preHandler: auth }, async (req): Promise<OaOpState> => opState(sql, parse(OpKey, req.params).key, req.actor));
+  app.post(`${P}/ops/:key/abandon`, { preHandler: auth }, async (req): Promise<OaOpState> => {
+    if (!canCreate(req.actor)) throw forbidden('只有人事行政与管理员能新建审批模板');
+    const { key } = parse(OpKey, req.params);
+    return sql.begin(async (tx) => {
+      await fenceKey(tx, key, 'oa_template_create', req.actor.id);
+      return opState(tx, key, req.actor);
+    });
   });
 
   // 修改自建模板（全部内容）
