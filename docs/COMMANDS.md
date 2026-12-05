@@ -47,6 +47,9 @@ node dist/server/cli.js blob-gc-restore <对象key> --operator <店主账号>   
 node dist/server/cli.js blob-gc-mode <on|off> [--quarantine-days N] [--rollback-days N] --operator <店主账号>   # 切换 blob_gc 开关与隔离期/回退窗口天数（默认关、7 天、30 天；开启前核对专用卷已挂载可写）
 node dist/server/cli.js verify-blobs <备份文件.dump> [--allow-online] [--check-dest]   # 核对备份旁的 .blobs.json 清单与对象完整性（QM14 S3，不连数据库；--allow-online 允许线上 YUZU_BLOB_DIR 补齐；--check-dest 同时核对恢复目标专用卷 B9 防护）
 node dist/server/cli.js restore-blobs <备份文件.dump> [--check-db]   # 经 B9 专用卷防护校验后把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单 digest
+node dist/server/cli.js blob-offsite-check [--identity-file <私钥文件>] [--probe] [--sim-dir <目录>]   # 核对 S5 异地加密副本（私有 OSS + 复用既有 age 公钥）配置、公私钥配对及可选远端探针（不连数据库；docs/BLOB_OFFLOAD.md 第 4.9 节）
+node dist/server/cli.js blob-offsite-push [--manifest <备份.dump.blobs.json>] [--backup-dir <目录>] [--include-dumps] [--include-hourly] [--allow-online] [--state-dir <目录>] [--sim-dir <目录>] [--dry-run]   # 用 age 公钥流式加密增量上传库外对象到私有 OSS（只写不删不覆盖；可选 --include-dumps 同传 .dump/.json/.blobs.json，不连数据库）
+node dist/server/cli.js blob-offsite-pull (--manifest <清单.blobs.json|.age> | --backup <yuzu-*.dump>) [--identity-file <私钥文件>] [--dest <专用卷> | --to-backup-dir <目录> [--with-dump] | --verify-only] [--sim-dir <目录>] [--check-db]   # 从私有 OSS 下载密文、用离线 age 私钥解密并校验摘要，写回专用卷（强制 B9 防护）或恢复目录（拒 --identity 明文私钥参数）
 PGOPTIONS='-c default_transaction_read_only=on' psql "$DATABASE_URL" -f scripts/diagnose-booking-overlap.sql   # 前台自检报的技师预约重叠逐对列出出处（只读，迁移 740 起；docs/V8222_TECHNICIANS.md 第 11 节）
 ADMIN_URL=postgres://…:5432 scripts/verify-batch-overlap-upgrade.sh ../yuzu-v824   # 手工核对：v8.2.4 的真代码建一报多、本仓库升级（新建 yuzu_verify_824a/b/c；v8.2.4 工作区与用法见同一节）
 E2E_DEMO_SHOWCASE=1 E2E_BASE_URL=… npx playwright test e2e/demo-showcase.spec.ts --project=门店电脑   # demo-prepare 准备好的库上核对演示场景
