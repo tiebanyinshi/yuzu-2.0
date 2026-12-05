@@ -166,7 +166,10 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
     teamPrepaid = paid;
     needPrepay = Math.max(0, due - paid);
   } else if (team.payMode === 'partial_self') {
-    needPrepay = Math.max(0, selfAmount - prepaid);
+    // 主手牌已经先走：那时收的全团预付已含这位的自付部分（CQ15：之后新加的由最后一起结账时还在的人补），
+    // 不再要这位另收一笔自付预付（收银台排查 2026-12-05：原来照样要收，同一笔消费收两次，最后结账时才多退）
+    const masterLeft = members.some((m) => Number(m.visitId) === team.masterVisitId && m.leftAt !== null);
+    needPrepay = masterLeft ? 0 : Math.max(0, selfAmount - prepaid);
   }
   return { ...base, lines, masterAmount, selfAmount, prepaid, teamDue, teamPrepaid, needPrepay, blockers };
 }

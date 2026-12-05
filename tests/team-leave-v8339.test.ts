@@ -201,6 +201,29 @@ describe('部分自付', () => {
   });
 });
 
+describe('部分自付 · 主手牌先走（收银台排查 2026-12-05）', () => {
+  it('主手牌先走收过全团预付以后，自付的成员离场不再要另收一笔自付预付（原来同一笔收两次，最后结账才多退）', async () => {
+    const pk = await api<GroupPackage[]>(ctx.app, ctx.owner, 'POST', '/api/group-packages', {
+      code: 'BF-3',
+      name: '洗浴挂主（主牌先走）',
+      defaultPayMode: 'partial_self',
+      rules: { coverTicket: true, includedCategories: ['洗浴'] },
+    });
+    expect(pk.status, JSON.stringify(pk.body)).toBe(200);
+    const v = await team({ teamName: '主牌先走自付团', expectedCount: 3, packageId: pk.body.find((p) => p.code === 'BF-3')!.id }, ['T036', 'T037', 'T038']);
+    expect((await post(v.T037!, fruit, 8800)).status).toBe(200);
+    // 主手牌先走：收够全团此刻应收（含成员自付的果盘）
+    const m = (await split(v.T036!))!;
+    expect((await deposit(v.T036!, { amount: m.needPrepay, kind: 'group_master_prepay' })).status).toBe(200);
+    expect((await leave(v.T036!)).status).toBe(200);
+    // 成员：自付 ¥88 已含在主手牌收的全团预付里，不再要另收
+    const s = (await split(v.T037!))!;
+    expect(s).toMatchObject({ selfAmount: 8800, prepaid: 0, needPrepay: 0 });
+    expect((await leave(v.T037!)).status).toBe(200);
+    await settleAll([v.T036!, v.T037!, v.T038!]);
+  });
+});
+
 describe('主手牌先离场', () => {
   it('收「团队主牌预付」够全团此刻应收才能走；只收在主手牌上、不能用储值；之后成员照常离场、一起结账', async () => {
     const v = await team({ teamName: '主牌先走', expectedCount: 3 }, ['T021', 'T022', 'T023']);
