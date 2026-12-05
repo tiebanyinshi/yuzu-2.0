@@ -1,4 +1,4 @@
-// 人脸 2.0（8.3.82，店主 2026-12-05 选方案 B：自己服务器跑开源模型，docs/FACE_V2.md）：
+// 人脸 2.0（8.3.85，店主 2026-12-05 选方案 B：自己服务器跑开源模型，docs/FACE_V2.md）：
 //   · 模型：face/engine.ts 的子进程，用到才加载、闲置停掉；模拟模式（开发、测试）不起子进程。没配 FACE_DATA_KEY 的正式、试用环境不算特征，
 //     刷脸照常打卡、记「人脸待人工核对」（FV7）。
 //   · 同意（FV6）：录入前单独同意（只追加，记版本与文字摘要）；不同意、撤回的打卡改用定位 + 自拍、记待人工核对；撤回马上停用录入、删特征与录入照片。
@@ -264,10 +264,17 @@ export async function enrolledFeatures(db: Sql, config: AppConfig, staffId: numb
   }
   const features = all.filter((f) => f.length);
   if (!features.length) return { kind: 'unavailable' };
-  await db.begin(async (tx) => {
+  // 落库：模型在事务外算好；事务里先拿与撤回同意、提交录入共用的人脸锁，再核对录入还是已通过、同意没撤回
+  // （Codex 审查 54c65f6：算的时候员工撤回了同意，不能把特征写回去）
+  const saved = await db.begin(async (tx) => {
+    await lockFaceStaff(tx, staffId);
+    const [still] = await tx`SELECT 1 FROM oa_face_enrollments WHERE id = ${e.id} AND staff_id = ${staffId} AND status = 'approved'`;
+    if (!still || (await consentState(tx, staffId)).optedOut) return false;
     await tx`DELETE FROM oa_face_features WHERE enrollment_id = ${e.id}`;
     await saveFeatures(tx, key, { enrollmentId: Number(e.id), staffId, features: all });
+    return true;
   });
+  if (!saved) return { kind: 'none' };
   return { kind: 'ok', features };
 }
 

@@ -6,7 +6,7 @@
 //   · 防作弊：记设备、IP、定位精度；同一坐标一分钟内有别人也打了卡的标告警（不拦截）。
 //   · 打卡带操作编号（oa_punch）：结果不确定的原样重提返回原来那一次；确认作废过的拒绝。
 //   · 后台「考勤设置 → 打卡记录」：按业务日期看明细；部门负责人只看本部门。
-//   · 人脸（OA-07，8.3.82 起人脸 2.0，face-v2.ts）：要人脸的考勤组先刷脸（动作活体挑战，带 faceChallengeId）；员工小程序旧版带一张自拍（faceImageId，只比对、没有活体）；
+//   · 人脸（OA-07，8.3.85 起人脸 2.0，face-v2.ts）：要人脸的考勤组先刷脸（动作活体挑战，带 faceChallengeId）；员工小程序旧版带一张自拍（faceImageId，只比对、没有活体）；
 //     不同意用人脸的带一张自拍、记待人工核对（FV6）。试运行期间对不上、活体没过照常打卡、记下来（FV8）。
 // 加锁（docs/LOCKING.md「打卡」）：操作编号 → 员工的打卡咨询锁 → 活体挑战行 FOR UPDATE → 匹配到的排班行 FOR SHARE（与保存排班的 FOR UPDATE 串行）。
 
@@ -301,11 +301,23 @@ type FaceCheck = { via: 'challenge'; challengeId: string } | { via: 'selfie' | '
  *   · 其余要有已通过的录入；刷脸（faceChallengeId）的结果在事务里取；一张自拍（faceImageId，员工小程序旧版）只比对、没有活体，
  *     规则在拦时对不上拒绝（FACE_MISMATCH），试运行照常打卡记 mismatch；比对服务不可用、旧录入记待人工核对（pending）。
  */
-async function checkFace(sql: Sql, config: AppConfig, me: number, input: PunchBody): Promise<FaceCheck> {
+/**
+ * 不同意用人脸的打卡（FV6「定位 + 自拍」）：考勤组不要 GPS 也要带定位；组里有打卡点的要在任何一个的范围里（外勤照走外勤）。
+ * 事务前、事务里各核对一次（Codex 安全审查 54c65f6：原来不要 GPS 的组只带一张随便的照片就能打）
+ */
+function checkOptOutLocation(group: PunchGroupInfo, input: PunchBody) {
+  if (input.lat === undefined || input.lng === undefined) throw unprocessable('LOCATION_REQUIRED', '你选了不用人脸：打卡要带定位（与自拍一起由人事核对），请允许取位置后再打');
+  if (input.outwork || group.locations.length === 0) return;
+  const here = { lat: input.lat, lng: input.lng };
+  if (!group.locations.some((l) => distanceMeters(here, l) <= l.radiusM)) throw unprocessable('LOCATION_OUT', '你选了不用人脸：要在打卡点范围里打卡；在外面办事的可以改成外勤打卡');
+}
+
+async function checkFace(sql: Sql, config: AppConfig, me: number, input: PunchBody, group: PunchGroupInfo): Promise<FaceCheck> {
   const [approved] = await sql`SELECT 1 FROM oa_face_enrollments WHERE staff_id = ${me} AND status = 'approved'`;
   if (!approved) {
     if ((await consentState(sql, me)).optedOut) {
       if (!input.faceImageId) throw unprocessable('FACE_REQUIRED', '你选了不用人脸：打卡要自拍一张，由人事核对');
+      checkOptOutLocation(group, input);
       await ownPhoto(sql, config, me, input.faceImageId).catch((e: unknown) => {
         // 读不出来（库外存储不可用）不挡：只核对是不是自己刚传的照片
         if (e instanceof AppError && e.code === 'ATTACHMENT_INVALID') throw e;
@@ -380,7 +392,7 @@ export function registerOaPunchRoutes(app: FastifyInstance, deps: Deps) {
       const group = await groupOf(sql, me);
       if (!group) throw unprocessable('PUNCH_NO_GROUP', '你还没进这家门店的考勤组，打不了卡：请找人事把你加进考勤组');
       checkLocation(group, input);
-      if (group.faceRequired) face = await checkFace(sql, deps.config, me, input);
+      if (group.faceRequired) face = await checkFace(sql, deps.config, me, input, group);
     }
     const out = await sql.begin(async (tx): Promise<{ id: number; replayed: boolean }> => {
       await lockOpKey(tx, input.clientKey);
@@ -400,6 +412,7 @@ export function registerOaPunchRoutes(app: FastifyInstance, deps: Deps) {
       const { here, nearest, locationOk } = checkLocation(group, input);
       // 人脸：事务外已经比对过；这期间考勤组改成要人脸的，请员工重打一次（这次会先比对）
       if (group.faceRequired && face === null) throw unprocessable('FACE_REQUIRED', '这个考勤组打卡要先刷脸，请重新打卡');
+      if (face?.via === 'optout') checkOptOutLocation(group, input);
       if (face !== null && face.via !== 'optout') {
         const [ok] = await tx`SELECT 1 FROM oa_face_enrollments WHERE staff_id = ${me} AND status = 'approved'`;
         if (!ok) throw unprocessable('FACE_NOT_ENROLLED', '你的人脸录入还没通过审核（或已停用），打不了要人脸的卡：请先到「办公 → 人脸录入」');

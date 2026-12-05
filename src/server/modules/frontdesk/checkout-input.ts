@@ -1,0 +1,151 @@
+// 结账收款的请求格式（从 checkout.ts 拆出，收银台抢救 2026-12-05，docs/CASHIER_RESCUE.md）：各种收款方式、结账与反结账的输入。
+
+import { COUPON_CODE_PATTERN, COUPON_PLATFORMS, normalizeCouponCode } from '@shared/checkout';
+import { MAX_COUNT_CARD_USES } from '@shared/count-cards';
+import { COMPANY_REASONS, MAX_COMPANY_NOTE } from '@shared/dining-v8224';
+import { PAYMENT_METHODS } from '@shared/labels';
+import { z } from 'zod';
+import { cents, positiveCents } from '../../lib/validate';
+import { CouponCodeInput } from '../coupon-checkout';
+import { BackfillInput } from './backfill';
+
+// ───────────────────────── 输入 ─────────────────────────
+
+const CashPayment = z.object({
+  method: z.enum(PAYMENT_METHODS),
+  amount: positiveCents('收款金额'),
+  /** 收款备注，例如微信支付单号后几位 */
+  ref: z.string().trim().max(64, '收款备注最多 64 字').default(''),
+  /** 扫码收款（8.0.21 支付直连）：到账的那笔交易；入账时核对方式与金额，参考号记支付方单号。不带时不进入请求摘要 */
+  payTxId: z.number().int().positive().optional(),
+  /**
+   * 港元现金（8.2.30，docs/V8230_CASHIER.md 第 1 节）：只有「现金」能带。客人实给的港元（港仙）与页面上看到的汇率；
+   * 折成人民币不能少于这笔收款，多出来的找人民币。不带时不进入请求摘要
+   */
+  hkd: z
+    .object({
+      tendered: z.number('港元金额要精确到港仙').int('港元金额要精确到港仙').positive('请填客人实给的港元').max(10_000_000, '港元金额过大'),
+      ratePpm: z.number('汇率不正确').int('汇率不正确').positive('汇率不正确'),
+    })
+    .optional(),
+});
+const WalletPayment = z.object({
+  method: z.literal('wallet'),
+  memberId: z.number().int().positive(),
+  amount: positiveCents('储值支付金额'),
+  /** 员工确认时看到的本金 / 赠金扣款构成 */
+  expectedSplit: z.object({ principal: cents('扣本金'), bonus: cents('扣赠金') }, '缺少确认时的扣款构成，请重新核对'),
+});
+const CouponPayment = z.object({
+  method: z.literal('coupon'),
+  platform: z.enum(COUPON_PLATFORMS, '请选择团购平台'),
+  code: z.string('请填写完整券码').transform(normalizeCouponCode).pipe(z.string().regex(COUPON_CODE_PATTERN, '请填写完整券码（6–64 位数字或字母）')),
+  dealName: z.string().trim().max(48, '团购项目最多 48 字').default(''),
+  amount: positiveCents('抵扣金额'),
+  /** 平台验券（8.0.21）：验过的那一次；入账时核对平台、券码、金额 = 面值。不带时不进入请求摘要 */
+  verificationId: z.number().int().positive().optional(),
+  /** 收款前登记的团购券（8.3.34 I19）：登记的编号；金额是结账核对里算的抵扣（面值与能抵的较小的那个）。不带时不进入请求摘要 */
+  holdId: z.number().int().positive().optional(),
+});
+/**
+ * 优惠 / 免单：值班经理及以上当场授权（授权编号）；原因随授权填写。
+ * 8.3.30（I17）：结账前记好的整单调整带 adjustmentId（记的时候已经授权，这里不再要授权编号），两样只能带一样
+ */
+const DiscountPayment = z
+  .object({
+    method: z.literal('discount'),
+    amount: positiveCents('优惠金额'),
+    grantId: z.uuid('优惠 / 免单需要值班经理、店总或店主当场授权').optional(),
+    adjustmentId: z.number().int().positive().optional(),
+  })
+  .refine((p) => (p.grantId === undefined) !== (p.adjustmentId === undefined), '优惠 / 免单需要值班经理、店总或店主当场授权');
+/** 券抵扣（v0.7.20）：会员的券或无记名券的券码；amount 是员工确认时看到的抵扣，与服务端此刻算的不一致时拒绝 */
+const StoreCouponPayment = z.object({
+  method: z.literal('store_coupon'),
+  code: CouponCodeInput,
+  amount: positiveCents('券抵扣'),
+});
+/**
+ * 会员折扣（v0.7.25，docs/MEMBERSHIP_P3.md 第 2 节）：结账前核对给出的、省得最多的那一项；服务端在会员锁里按此刻的明细重新算，
+ * 会员、权益、金额与员工确认时看到的不一致时拒绝。只有手牌结账能用
+ */
+const MemberDiscountPayment = z.object({
+  method: z.literal('member_discount'),
+  memberId: z.number().int().positive(),
+  benefitId: z.number().int().positive(),
+  amount: positiveCents('会员折扣'),
+});
+/**
+ * 次卡（v0.7.28）：这位会员的哪张卡、抵几次；amount 是员工确认时看到的（按明细的价钱，一次一份），服务端按此刻的明细重新分配，
+ * 不一致时拒绝。只有手牌结账能用；不和券、会员折扣、优惠 / 免单同时用
+ */
+const CountCardPayment = z.object({
+  method: z.literal('count_card'),
+  cardId: z.number().int().positive(),
+  uses: z.number('次数要是整数').int('次数要是整数').min(1, '至少抵 1 次').max(MAX_COUNT_CARD_USES, `一次最多抵 ${MAX_COUNT_CARD_USES} 次`),
+  amount: positiveCents('次卡抵扣'),
+});
+/**
+ * 挂账（8.0.7 A3，V11、V12）：挂到协议单位、写签单人；要岗位权限「挂账」。算营业额、不算实收；额度在协议单位的锁里核对
+ */
+const OnAccountPayment = z.object({
+  method: z.literal('on_account'),
+  accountId: z.number('请选择协议单位').int().positive('请选择协议单位'),
+  signer: z.string('请写签单人').trim().min(1, '请写签单人').max(20, '签单人最多 20 个字'),
+  amount: positiveCents('挂账金额'),
+});
+/**
+ * 公司承担（8.2.4，docs/V8224_DINING.md 第 5 节）：账挂到公司的内部账户（不进协议单位应收），选原因、值班经理及以上当场授权
+ * （授权绑定这次结账的手牌或桌台、金额、原因与说明）。算营业额、不算实收；日结单独列出
+ */
+const CompanyPayment = z.object({
+  method: z.literal('company'),
+  amount: positiveCents('公司承担的金额'),
+  reason: z.enum(COMPANY_REASONS, '请选公司承担的原因'),
+  note: z.string().trim().max(MAX_COMPANY_NOTE, `说明最多 ${MAX_COMPANY_NOTE} 个字`).default(''),
+  grantId: z.uuid('公司承担需要值班经理、店总或店主当场授权'),
+});
+export const Payment = z.union(
+  [CashPayment, WalletPayment, CouponPayment, DiscountPayment, StoreCouponPayment, MemberDiscountPayment, CountCardPayment, OnAccountPayment, CompanyPayment],
+  '收款方式不正确',
+);
+
+export const CheckoutInput = z.object({
+  clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
+  visitIds: z.array(z.number().int().positive()).min(1, '请选择要结账的手牌').max(30, '一次最多合并 30 张手牌'),
+  /** 还没有选票种的客人（Batch 3 之前开的牌）在结账时补选 */
+  tickets: z
+    .array(z.object({ visitId: z.number().int().positive(), ticketTypeId: z.number().int().positive() }))
+    .max(30)
+    .default([]),
+  /** 员工确认时看到的应收合计（含门票）；与服务端此刻计算的不一致时拒绝 */
+  expectedTotal: cents('应收合计'),
+  payments: z.array(Payment).max(10, '收款最多 10 笔').default([]),
+  note: z.string().trim().max(200, '备注最多 200 字').default(''),
+  /** 按实际时间补录纸质单（R1.9）：纸质单号与实际时间，门票按实际离店时间计算；平时不带 */
+  backfill: BackfillInput,
+  /**
+   * 还没上钟的钟单（8.1.37）：结账核对里列出来、收银员勾了「客人确实做完了」的钟单号。结账时还有没上钟的钟单、又不在这里的拒绝
+   * ——以前直接按已做完记账、照常收钱、算技师钟数，客人没做的项目也收了
+   */
+  // 不带时不补默认值：操作编号的摘要按解析后的请求算，补了空数组会让升级前发出、回复丢了的同一笔重提对不上（Codex 审查 f260ca3）
+  // 上限按合并结账的规模（一次最多 30 张手牌，每位客人挂几个钟也够）：不让合法的团体结账因为钟单多被拒（Codex 审查 7e7a584）
+  confirmUnstarted: z.array(z.string().trim().min(1).max(32)).max(600).optional(),
+  /**
+   * 单项打折（8.2.1）：员工确认时看到的单项折扣合计；与服务端此刻算的不一致时拒绝（PRICE_CHANGED）。
+   * 收款合计 = 应收合计 − 单项折扣。不带时不核对（升级前发出的请求，摘要不变）
+   */
+  expectedLineDiscount: cents('单项折扣').optional(),
+});
+export type CheckoutInputData = z.input<typeof CheckoutInput>;
+
+export const VoidCheckoutInput = z.object({
+  reason: z.string().trim().min(2, '请填写反结账原因（至少 2 个字）').max(200, '原因最多 200 字'),
+  /** 跨钱箱退款（v0.7.1）：退款记到这个班次（所选钱箱当班的班次）；不带时记到反结账人自己的班次（原来的做法） */
+  refundShiftId: z
+    .number('钱箱班次不正确')
+    .int('钱箱班次不正确')
+    .positive('钱箱班次不正确')
+    .nullish()
+    .transform((v) => v ?? undefined),
+});

@@ -156,7 +156,7 @@ export function PunchPage() {
   const [reason, setReason] = useState('');
   const [photo, setPhoto] = useState<{ file: File; preview: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  // 考勤组要人脸的（OA-07；8.3.82 起人脸 2.0）：先刷脸（实时画面正对镜头约 1 秒，服务端比对；店主 2026-12-05 打卡不用转头），打卡带挑战编号；
+  // 考勤组要人脸的（OA-07；8.3.85 起人脸 2.0）：先刷脸（实时画面正对镜头约 1 秒，服务端比对；店主 2026-12-05 打卡不用转头），打卡带挑战编号；
   // 摄像头开不了、或本人选了不用人脸的，改拍一张自拍随打卡交（没有活体，试运行期间照常比对，拦的时候记待人工核对）
   const [face, setFace] = useState<FaceCaptureDone | null>(null);
   const [selfieMode, setSelfieMode] = useState(() => !liveCameraSupported());
@@ -192,6 +192,10 @@ export function PunchPage() {
     try {
       // 每次打卡前重新取一次位置（最多用 10 秒内的）；记在本机的原请求带着这次的位置，结果待确认重提时原样用
       const here = await locate(10_000);
+      if (needFace && faceOptedOut && !here) {
+        setError('你选了不用人脸：打卡要带定位（与自拍一起由人事核对），请到开阔处、允许取位置后再打');
+        return;
+      }
       if (needFix && !here) {
         setError('没取到当前位置：这个考勤组打卡要定位，请到开阔处、允许取位置后再打');
         return;
@@ -364,7 +368,7 @@ export function PunchPage() {
                         <img src={selfie.preview} alt="打卡自拍" className="size-14 rounded-md object-cover" />
                       ) : (
                         <span className="text-[13px] text-ink-3">
-                          {faceOptedOut ? '你选了不用人脸：自拍一张再打卡，由人事核对' : '摄像头的实时画面打不开：自拍一张再打卡（没有活体核对，人事会看）'}
+                          {faceOptedOut ? '你选了不用人脸：定位 + 自拍一张再打卡，由人事核对' : '摄像头的实时画面打不开：自拍一张再打卡（没有活体核对，人事会看）'}
                         </span>
                       )}
                     </div>

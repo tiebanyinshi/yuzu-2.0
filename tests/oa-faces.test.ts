@@ -1,4 +1,4 @@
-// OA-07 人脸录入与审核（docs/OA.md 第 10 节）＋ 人脸 2.0（8.3.82，docs/FACE_V2.md）：
+// OA-07 人脸录入与审核（docs/OA.md 第 10 节）＋ 人脸 2.0（8.3.85，docs/FACE_V2.md）：
 //   · 录入前要单独同意；三张在服务端量质量（模拟模式按文件名造结果），不合格当场拒绝；同一人同时只有一份待审核、原样重提、别人重提不了；
 //   · 后台退回（要原因）与通过（旧的记 replaced）、停用、站内通知与审计、照片谁能看；
 //   · 打卡（考勤组要人脸）：刷脸（动作活体挑战）或一张自拍；试运行（只记录不拦）与「拦」两种规则；同一天连续 3 次没过提醒人事；
@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AttendanceSetup, FaceEnrollmentPage, FaceEnrollSaved, FaceServiceStatus, MyFace, NotificationPage, PunchResult, PunchToday } from '../src/shared/oa';
 import { FACE_CONSENT_VERSION, type FaceChallenge, type FaceChallengeResult, type FaceCheckResult, type FaceConsentState } from '../src/shared/oa-face';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
-import { runFaceRetention } from '../src/server/modules/oa/face-v2';
+import { enrolledFeatures, runFaceRetention } from '../src/server/modules/oa/face-v2';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -275,7 +275,9 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
     const declined = (await api<FaceConsentState>(ctx.app, b.cookie, 'POST', '/api/oa/face/consent', { kind: 'decline', version: FACE_CONSENT_VERSION })).body;
     expect(declined).toMatchObject({ agreed: false, optedOut: true, latest: { kind: 'decline' } });
     expect(code(await punch(b))).toBe('FACE_REQUIRED');
-    const r = await punch(b, { faceImageId: await upload(b, 'b3.jpg') });
+    // 定位 + 自拍：考勤组不要 GPS 也要带定位（Codex 安全审查 54c65f6）
+    expect(code(await punch(b, { faceImageId: await upload(b, 'b3-no-gps.jpg') }))).toBe('LOCATION_REQUIRED');
+    const r = await punch(b, { faceImageId: await upload(b, 'b3.jpg'), lat: 22.54, lng: 114.05, accuracy: 20 });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect((r.body as PunchResult).punch).toMatchObject({ faceResult: 'pending' });
     expect(((await api(ctx.app, b.cookie, 'GET', '/api/oa/attendance/today')).body as PunchToday).faceOptedOut).toBe(true);
@@ -318,6 +320,22 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
     run = await runFaceRetention(ctx.sql);
     expect(run.features).toBe(3);
     await ctx.sql`UPDATE staff SET active = true WHERE id = ${b.id}`;
+  });
+
+  it('补算特征：落库前拿人脸锁、核对同意没撤回（Codex 审查 54c65f6）', async () => {
+    const c = await hire('face_c', 'front.staff');
+    const sc = (await enrollLive(c)).r.body as FaceEnrollSaved;
+    await review(sc.enrollment.id, { decision: 'approve' });
+    // 录入时服务不可用：没有特征
+    await ctx.sql`DELETE FROM oa_face_features WHERE enrollment_id = ${sc.enrollment.id}`;
+    // 补算的时候员工撤回了同意（这里只记撤回、不走删除，模拟两边同时进行）：不写回特征
+    await ctx.sql`INSERT INTO oa_face_consents (staff_id, kind, version, text_sha256, channel) VALUES (${c.id}, 'revoke', ${FACE_CONSENT_VERSION}, ${'0'.repeat(64)}, 'web')`;
+    expect(await enrolledFeatures(ctx.sql, ctx.config, c.id)).toEqual({ kind: 'none' });
+    expect(await ctx.sql`SELECT 1 FROM oa_face_features WHERE enrollment_id = ${sc.enrollment.id}`).toHaveLength(0);
+    // 重新同意以后照常补算、存上
+    await ctx.sql`INSERT INTO oa_face_consents (staff_id, kind, version, text_sha256, channel) VALUES (${c.id}, 'agree', ${FACE_CONSENT_VERSION}, ${'0'.repeat(64)}, 'web')`;
+    expect((await enrolledFeatures(ctx.sql, ctx.config, c.id)).kind).toBe('ok');
+    expect(await ctx.sql`SELECT 1 FROM oa_face_features WHERE enrollment_id = ${sc.enrollment.id}`).toHaveLength(3);
   });
 
   it('查回、作废只能是自己的录入编号', async () => {

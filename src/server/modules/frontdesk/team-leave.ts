@@ -157,9 +157,12 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
   let teamDue: number | null = null;
   let teamPrepaid: number | null = null;
   let needPrepay = 0;
+  let noTicketTags: string[] = [];
   if (master) {
     const ids = members.map((m) => Number(m.visitId));
     const tp = await previewCheckout(deps, ids, at, tx);
+    // 还没选票种的成员：门票不在全团应收里（CQ15 由最后结账的人补），只告诉收银员、不拦（收银台排查 2026-12-05 #11）
+    noTicketTags = tp.visits.filter((x) => x.needsTicket && x.visitId !== visitId).map((x) => x.tagCode);
     const due = tp.discountBase ?? tp.totalAmount - (tp.lineDiscountAmount ?? 0);
     const paid = offsetOf(await depositsOf(tx, ids, true), ['current_bill_prepay', 'group_master_prepay']);
     teamDue = due;
@@ -179,7 +182,7 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
       needPrepay = Math.min(needPrepay, Math.max(0, due - paid));
     }
   }
-  return { ...base, lines, masterAmount, selfAmount, prepaid, teamDue, teamPrepaid, needPrepay, blockers };
+  return { ...base, lines, masterAmount, selfAmount, prepaid, teamDue, teamPrepaid, needPrepay, blockers, ...(master ? { noTicketTags } : {}) };
 }
 
 /** 办离场：返回这张手牌的来访详情 */

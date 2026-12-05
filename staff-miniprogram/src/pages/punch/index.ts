@@ -391,7 +391,7 @@ Page({
         return;
       }
       let where: { lat: number; lng: number; accuracy: number } | null = null;
-      // 选了不用人脸的（人脸 2.0，主线 8.3.84 安全审查）：考勤组不要定位也要带位置（取不到就不发，说清楚）
+      // 选了不用人脸的（人脸 2.0，主线 8.3.85 安全审查）：考勤组不要定位也要带位置（取不到就不发，说清楚）
       const optedOut = !!today.group?.faceRequired && !!today.faceOptedOut;
       if (today.group?.gpsRequired || outwork || optedOut) {
         try {
