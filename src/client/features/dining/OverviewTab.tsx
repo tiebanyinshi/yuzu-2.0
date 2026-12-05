@@ -4,14 +4,15 @@
 
 import { useCallback, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { ChefHat, Citrus, CupSoda, Soup, UtensilsCrossed } from 'lucide-react';
+import { ChefHat, Citrus, CupSoda, LayoutGrid, Soup, UtensilsCrossed } from 'lucide-react';
 import type { KitchenBoard } from '@shared/dining';
-import { summarizeKitchen, type BarLoad, type KitchenHeadcount, type StationLoad } from '@shared/kitchen-overview';
+import { summarizeKitchen, type BarLoad, type BuffetTray, type KitchenHeadcount, type StationLoad } from '@shared/kitchen-overview';
 import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { cn } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Skeleton } from '../../components/ui';
+import { BuffetTrays } from './BuffetTrays';
 import { diningTabPath } from './diningTabs';
 
 const TONE = { fresh: 'bg-pine', aging: 'bg-yuzu', late: 'bg-clay' } as const;
@@ -205,12 +206,13 @@ function usePolled<T>(url: string, intervalMs: number) {
     [url],
   );
   useLivePoll(load, [load], { intervalMs });
-  return { data, failed: failed && data === null, fetching, retry: () => void load() };
+  return { data, setData, failed: failed && data === null, fetching, retry: () => void load() };
 }
 
 export function OverviewTab() {
   const board = usePolled<KitchenBoard>('/api/kitchen', 10_000);
   const heads = usePolled<KitchenHeadcount>('/api/kitchen/headcount', 30_000);
+  const trays = usePolled<BuffetTray[]>('/api/kitchen/trays', 15_000);
 
   if (board.failed) {
     return (
@@ -300,6 +302,18 @@ export function OverviewTab() {
         {heads.data ? (
           <>
             <BuffetPanel h={heads.data.buffet} />
+            {/* 自助餐托盘（8.3.88）：后台加了托盘才有这一块 */}
+            {trays.data && trays.data.length > 0 && (
+              <Panel
+                icon={<LayoutGrid className="size-5" />}
+                title="自助餐托盘"
+                to={diningTabPath('entry')}
+                testId="overview-trays"
+                aside={<span className="text-[12px] text-ink-3">点一下：低了 ↔ 补满了</span>}
+              >
+                <BuffetTrays trays={trays.data} now={b ? new Date(b.serverTime).getTime() : Date.now()} onChange={trays.setData} />
+              </Panel>
+            )}
             {heads.data.canteen && <CanteenPanel c={heads.data.canteen} />}
           </>
         ) : heads.failed ? (

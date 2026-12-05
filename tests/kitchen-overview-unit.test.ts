@@ -1,7 +1,7 @@
 // 后厨总览的现算（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）：等了多久分三档、按档口合计、同一道菜合起来、水吧果吧。不要数据库。
 
 import { describe, expect, it } from 'vitest';
-import { agingOf, allDayOf, summarizeKitchen } from '../src/shared/kitchen-overview';
+import { agingOf, allDayOf, summarizeKitchen, trayState } from '../src/shared/kitchen-overview';
 
 const NOW = Date.parse('2026-12-05T12:00:00Z');
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
@@ -87,5 +87,14 @@ describe('allDayOf：厨房出品屏顶上那一排与总览同一个算法', ()
       { name: '炒饭', quantity: 3 },
       { name: '拍黄瓜', quantity: 3 },
     ]);
+  });
+});
+
+describe('trayState：自助餐托盘现在怎样', () => {
+  it('最后一条是低了 → 低了；补满不到 45 分钟 → 满的；补满很久或没记过 → 该去看看', () => {
+    expect(trayState({ last: { kind: 'low', at: ago(1), staffName: '' } }, NOW)).toBe('low');
+    expect(trayState({ last: { kind: 'refilled', at: ago(44), staffName: '' } }, NOW)).toBe('full');
+    expect(trayState({ last: { kind: 'refilled', at: ago(45), staffName: '' } }, NOW)).toBe('stale');
+    expect(trayState({ last: null }, NOW)).toBe('stale');
   });
 });

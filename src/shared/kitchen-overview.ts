@@ -145,3 +145,29 @@ export interface KitchenHeadcount {
     meals: CanteenMealCount[];
   } | null;
 }
+
+// ───────── 自助餐托盘（8.3.88，docs/KITCHEN_OVERVIEW.md 第 2.2 节） ─────────
+
+export const MAX_TRAY_NAME = 16;
+export const TRAY_EVENT_KINDS = ['low', 'refilled'] as const;
+export type TrayEventKind = (typeof TRAY_EVENT_KINDS)[number];
+export const TRAY_EVENT_LABELS: Record<TrayEventKind, string> = { low: '低了', refilled: '补满了' };
+
+/** 一个托盘：最后一次是「低了」还是「补满了」、什么时候、谁点的；还没点过为空（当作满的） */
+export interface BuffetTray {
+  id: number;
+  name: string;
+  sortOrder: number;
+  active: boolean;
+  last: { kind: TrayEventKind; at: string; staffName: string } | null;
+}
+
+/** 补满以后多久算「该看看了」（只提示：颜色从绿变浅，不当成低了） */
+export const TRAY_STALE_MINUTES = 45;
+
+/** 托盘此刻的样子：低了（陶土红）、补满不久（松林绿）、补满很久了或还没记过（浅色，提醒去看一眼） */
+export function trayState(t: Pick<BuffetTray, 'last'>, nowMs: number): 'low' | 'full' | 'stale' {
+  if (!t.last) return 'stale';
+  if (t.last.kind === 'low') return 'low';
+  return nowMs - new Date(t.last.at).getTime() >= TRAY_STALE_MINUTES * 60_000 ? 'stale' : 'full';
+}

@@ -2,12 +2,15 @@
 // 只读、不加表；后厨与吧台的数在页面上从厨房看板（GET /api/kitchen）现算，不在这里重复。
 
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import { minuteOfDay } from '@shared/business-date';
 import { MEAL_LABELS } from '@shared/canteen';
 import { MEAL_PERIOD_LABELS, mealPeriodAt, mealPeriodRange, type MealPeriodKey } from '@shared/dining-meals';
-import type { KitchenHeadcount } from '@shared/kitchen-overview';
+import { MAX_TRAY_NAME, TRAY_EVENT_KINDS, type BuffetTray, type KitchenHeadcount } from '@shared/kitchen-overview';
 import type { Db } from '../db';
-import { guardAny } from '../auth/guard';
+import { guard, guardAny } from '../auth/guard';
+import { conflict, notFound } from '../lib/errors';
+import { parse } from '../lib/validate';
 import type { Deps } from '../lib/context';
 import { currentStoreId } from '../lib/store-context';
 import { canteenToday } from './canteen';
@@ -49,6 +52,65 @@ export async function kitchenHeadcount(db: Db, deps: Deps, now = new Date()): Pr
   return { businessDate: date, buffet, canteen };
 }
 
+// ───────── 自助餐托盘（8.3.88，docs/KITCHEN_OVERVIEW.md 第 2.2 节）：托盘名单 + 只追加的「低了 / 补满了」，现在怎样取最新一条 ─────────
+
+/** 这家店的托盘（all 为真时带停用的，后台用），每个带最新的一条 */
+export async function listTrays(db: Db, all = false): Promise<BuffetTray[]> {
+  return db<BuffetTray[]>`
+    SELECT t.id, t.name, t.sort_order, t.active,
+           CASE WHEN e.id IS NULL THEN NULL ELSE json_build_object('kind', e.kind, 'at', e.created_at, 'staffName', s.display_name) END AS last
+    FROM buffet_trays t
+    LEFT JOIN LATERAL (SELECT id, kind, created_at, staff_id FROM buffet_tray_events WHERE tray_id = t.id ORDER BY id DESC LIMIT 1) e ON true
+    LEFT JOIN staff s ON s.id = e.staff_id
+    WHERE t.store_id = ${currentStoreId()} ${all ? db`` : db`AND t.active`}
+    ORDER BY t.active DESC, t.sort_order, t.id`;
+}
+
+const TrayName = z.string('请填托盘名').trim().min(1, '请填托盘名').max(MAX_TRAY_NAME, `托盘名最多 ${MAX_TRAY_NAME} 个字`);
+const TrayInput = z.object({ name: TrayName, sortOrder: z.number().int().min(0).max(9999).default(0), active: z.boolean().default(true) });
+
+const nameTaken = (e: unknown) => (e as { code?: string; constraint_name?: string }).constraint_name === 'buffet_trays_active_name_uq';
+
 export function registerKitchenOverviewRoutes(app: FastifyInstance, deps: Deps) {
-  app.get('/api/kitchen/headcount', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async () => kitchenHeadcount(deps.sql, deps));
+  const { sql } = deps;
+  app.get('/api/kitchen/headcount', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async () => kitchenHeadcount(sql, deps));
+
+  // 楼面、后厨看与点：低了 / 补满了（同一个操作编号重发只记一条）
+  app.get('/api/kitchen/trays', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async () => listTrays(sql));
+  app.post('/api/kitchen/trays/:id/events', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async (req) => {
+    const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.params);
+    const body = parse(z.object({ clientKey: z.uuid('操作编号不正确'), kind: z.enum(TRAY_EVENT_KINDS, '只能是低了或补满了') }), req.body);
+    const [tray] = await sql<{ active: boolean }[]>`SELECT active FROM buffet_trays WHERE id = ${id} AND store_id = ${currentStoreId()}`;
+    if (!tray) throw notFound('没有这个托盘');
+    if (!tray.active) throw conflict('TRAY_INACTIVE', '这个托盘已经停用了，刷新一下');
+    await sql`
+      INSERT INTO buffet_tray_events (tray_id, kind, client_key, staff_id) VALUES (${id}, ${body.kind}, ${body.clientKey}, ${req.actor!.id})
+      ON CONFLICT (client_key) DO NOTHING`;
+    return listTrays(sql);
+  });
+
+  // 后台「餐饮 → 档口与出品」：加、改名、排序、停用（不删）
+  app.get('/api/admin/dining/trays', { preHandler: guard('catalog.manage') }, async () => listTrays(sql, true));
+  app.post('/api/admin/dining/trays', { preHandler: guard('catalog.manage') }, async (req) => {
+    const b = parse(TrayInput, req.body);
+    try {
+      await sql.begin((tx) => tx`INSERT INTO buffet_trays (store_id, name, sort_order, active, created_by) VALUES (${currentStoreId()}, ${b.name}, ${b.sortOrder}, ${b.active}, ${req.actor!.id})`);
+    } catch (e) {
+      if (nameTaken(e)) throw conflict('TRAY_NAME_TAKEN', `已经有在用的托盘叫「${b.name}」`);
+      throw e;
+    }
+    return listTrays(sql, true);
+  });
+  app.put('/api/admin/dining/trays/:id', { preHandler: guard('catalog.manage') }, async (req) => {
+    const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.params);
+    const b = parse(TrayInput, req.body);
+    try {
+      const done = await sql`UPDATE buffet_trays SET name = ${b.name}, sort_order = ${b.sortOrder}, active = ${b.active} WHERE id = ${id} AND store_id = ${currentStoreId()}`;
+      if (done.count === 0) throw notFound('没有这个托盘');
+    } catch (e) {
+      if (nameTaken(e)) throw conflict('TRAY_NAME_TAKEN', `已经有在用的托盘叫「${b.name}」`);
+      throw e;
+    }
+    return listTrays(sql, true);
+  });
 }
