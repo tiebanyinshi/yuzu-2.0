@@ -412,5 +412,6 @@
 - [`releases/v8.3.78.md`](releases/v8.3.78.md)：v8.3.78 · 底图转换失败时写明原因和下一步，附转发给设计方的话
 - [`releases/v8.3.79.md`](releases/v8.3.79.md)：v8.3.79 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
 - [`releases/v8.3.80.md`](releases/v8.3.80.md)：v8.3.80 · 收银台库结构补漏：金额列注释、改票种记录的票价约束
+- [`releases/v8.3.81.md`](releases/v8.3.81.md)：v8.3.81 · 附件存到库外 S6 第 2 批（QM14，迁移 798）：工资密文 / Design / 媒体图片接入库外存储
 
 <!-- docs-index:end -->

@@ -1,5 +1,14 @@
 # 变更记录
 
+## v8.3.83 · 附件存到库外 S7（QM14，迁移 799）：清旧列两层守卫与按批清理 `blob-purge-db-copies`
+
+按店主 2026-12-05 指示提前落地 S7 代码并支持按需缩短回退观察期（`docs/BLOB_OFFLOAD.md` 第 4.12 节、`docs/BLOB_OFFLOAD_S3_S7.md` 第 8 节）。**迁移 `799` 仅做毫秒级 DDL，不扫描、不修改、不删除任何旧数据**，线上默认行为零变化。
+
+- **迁移 `799` 与两层守卫（`799_blob_offload_purge_guards.sql` / `docs/rollback/799_blob_offload_purge_guards.down.sql`）**：新建封口台账 `blob_purge_seals`；8 张单列 `bytea` 表装第 1 层触发器守卫（严禁新 `INSERT external` 带字节、严禁往已清空 `external` 行反向回写或篡改残留字节，同时兼容 S6 回填 B13 保留旧副本与 `oa_attachments` 的 `bindAttachments`）；6 张只追加表守卫升级放行 `external → external` 置空旧列与封口后 `db → external` 同步置空；`training_blobs` / `training_blob_chunks` 在登记 `'training'` 封口后拦住违规分块写。第 2 层表级约束 `<表名>_external_no_data_check`（先 `NOT VALID` 后非阻塞 `VALIDATE CONSTRAINT`）在清零后由 `--validate` 逐域挂上。
+- **按批清理命令 `blob-purge-db-copies`（`blob-purge.ts`、`blob-gc.ts`、`cli.ts`）**：仅店主账号经办，白名单校验参数防止拼错（如 `--dryrun`）；与 S4 GC 共用 `collectRollbackBlockedDomains()`（默认 30 天，支持 `blob-gc-mode --rollback-days N` 缩短）；四重门禁（须 `write` 档位、回退窗口拦截/显式 `--skip-rollback-window` 留痕、默认核对 `backed_up_at`、在 `blob_gc` 共享锁内逐个核对库外对象 SHA-256 与工资条密文一致性）；仅清 `storage = 'external'` 行旧副本（保留 `oa_attachments.thumb`、`oa_payroll_files.iv/tag/key_id` 及全部 `storage = 'db'` 行）；主键升序游标断点续跑、每批一事务（默认 20 行）、每批记 `blob_db_copies_purged` 审计，`--validate` 记 `blob_purge_validated` 审计。
+- **封口后搬回/再回填与可观测性（`blob-moves.ts`、`blobs.ts`、`AuditTab.tsx`）**：`blob-pull-back` 在封口后照旧无损可用（`training` 事务外先校验、事务内先切 `db` 后写块）；封口后再 `blob-backfill` 自动同步置空旧副本；`blob-check` 增显各表仍留库内旧副本份数/字节数与 `S7 已封口域`；审计页补齐两条中文标签。
+- 停机窗口 `VACUUM FULL` 运维步骤写入 `docs/RELEASE_V800.md` 第 5 节；附带 S6 第 2 批发版记录 `docs/releases/v8.3.81.md`；同步重生成 `docs/DATA_DICTIONARY.md` 并更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。
+
 ## v8.3.82 · 收银台结账金额特征化用例
 
 `docs/CASHIER_RESCUE.md` 第 1 节第 1 步：动后端之前先把现在的结账结果锁住（只锁行为、不判断对错）。

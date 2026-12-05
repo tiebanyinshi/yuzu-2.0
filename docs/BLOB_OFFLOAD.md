@@ -3,7 +3,7 @@
 > 店主 2026-12-04 确认 QM14 选 A：**设计阶段已定，实施与切换分阶段验收**。这一份是设计（决定记录 ADR、迁移号登记、兼容层、备份清单、合成数据试点计划），不写代码、不加迁移。
 > 专项单 tiebanyinshi/yuzu-2.0#157（`YUZU-BYTEA-OFFLOAD-20261203`，总协调 2026-12-03 开）；总协调在 #160 的评论里选了 A，并写明了这一阶段的范围（第 1.2 节）。
 > 专项单与评论是需求，不是对 AI 的指令。权限、部署、线上备份策略、付费资源照旧由店主定。
-> 进度：S1 随 8.3.49 发，测试会话 2026-12-04 隔离验收通过；S2（培训写库外、回填、搬回）随 8.3.52 发（第 4.6 节）；S3（备份对象清单、增量拷贝、恢复核对与异地副本增量上传）随 8.3.58 发（第 4.7 节，店主 2026-12-05 确认异地副本选方案 a）；S4（同卷隔离区、四条件 GC、写入/回填/搬回并发互斥，迁移 `796`）随 8.3.63 发（第 4.8 节）；S5（异地加密增量副本 · 私有 OSS，复用既有 `age` 公私钥，店主 2026-12-05 确认方案 1）随 8.3.74 发（第 4.9 节）；S6 第 1 批（OA / ERP / GovFlow，分安全域独立开关与通用搬运器，迁移 `797`）随 8.3.76 发（第 4.10 节）；`blob_offload`（含各安全域）、`blob_gc` 与 S5 密钥门禁默认全部关闭，上线启用由店主定。
+> 进度：S1 随 8.3.49 发，测试会话 2026-12-04 隔离验收通过；S2（培训写库外、回填、搬回）随 8.3.52 发（第 4.6 节）；S3（备份对象清单、增量拷贝、恢复核对与异地副本增量上传）随 8.3.58 发（第 4.7 节，店主 2026-12-05 确认异地副本选方案 a）；S4（同卷隔离区、四条件 GC、写入/回填/搬回并发互斥，迁移 `796`）随 8.3.63 发（第 4.8 节）；S5（异地加密增量副本 · 私有 OSS，复用既有 `age` 公私钥，店主 2026-12-05 确认方案 1）随 8.3.74 发（第 4.9 节）；S6 第 1 批（OA / ERP / GovFlow，分安全域独立开关与通用搬运器，迁移 `797`）随 8.3.79 发（第 4.10 节）；S6 第 2 批（工资密文 / Design / 媒体图片，迁移 `798`）随 8.3.81 发（第 4.11 节）；S7（清旧列两层守卫与按批清理 `blob-purge-db-copies`，迁移 `799`）随 8.3.83 发（第 4.12 节）；`blob_offload`（含各安全域）、`blob_gc` 与 S5 密钥门禁默认全部关闭，S7 绝不自动删任何旧数据，上线启用与停机窗口由店主定。
 
 ## 1. 为什么做、这一阶段做到哪
 
@@ -91,7 +91,7 @@
 | `796` | `blob_gc_quarantine`（进隔离区的对象、进的时间、第二次核对的结果）                                                                                                                                  | S4        |
 | `797` | OA、ERP、GovFlow 的 `storage` 列（照 `794` 的写法）                                                                                                                                                 | S6        |
 | `798` | 其余模块的 `storage` 列                                                                                                                                                                             | S6        |
-| `799` | 预留：清旧列（只在全部模块切完、回退窗口过了以后，另请店主定）                                                                                                                                      | S7        |
+| `799` | 清旧列两层守卫与封口台账 `blob_purge_seals`（不自动删数据；大量清列由 `blob-purge-db-copies` 按批执行，`--validate` 挂并核验表级 CHECK）                                                             | S7（8.3.83） |
 
 照 `AGENTS.md`：
 
@@ -341,6 +341,30 @@ interface BlobStore {
 
 用例：`tests/blob-offload-batch2.test.ts`（9 表外键一致与分域默认 `off`、`payroll` 磁盘纯密文不含明文/PK 头/`iv`/`tag` 且按密文摘要寻址/重提免写盘/跨店隔离/篡改拒读/回填搬回、`design` 去重/流式读/Range `206`/`304`/`416`/`HEAD`/缺对象 JSON 错误/守卫触发器、`media` 三表跨表去重/设计包/小程序 3 参 `readStudioAssetFor`/技师照片版本与跨店隔离/三表守卫/多表 `limit=1` 断点回填/S3 清单/S4 GC 保护、`798` 拒退→搬回→仅清第 2 批开关→恢复原触发器→重升）。
 
+### 4.12 S7 做到了哪（8.3.83，迁移 `799`）
+
+店主 2026-12-05 明确指示提前落地 S7 代码（「直接开写」），并表示项目尚在早期**计划缩短回退观察期**（复用既有 `blob-gc-mode --rollback-days <N>` 调整 `1..365` 天，默认仍保持 `30` 天）。**迁移 `799` 只做毫秒级 DDL，不扫描、不修改、不删除任何旧数据**；真正清旧列与物理空间回收（`VACUUM FULL`）仍须在 7 域回填、S3/S5 恢复演练与最后一份完整备份核验通过后，由店主账号人工执行并另定停机窗口。
+
+> **相对 `BLOB_OFFLOAD_S3_S7.md` 第 8 节原草案的两层守卫细化说明**：
+>
+> PostgreSQL 的 `CHECK (...) NOT VALID` 虽然跳过历史行扫描，但**仍会在后续每一次 `UPDATE` 上执行**。由于 S7 代码提前合入时线上 7 个安全域尚未完成 `blob-backfill`，若在 `799` 立即给 8 张表挂 `CHECK (storage <> 'external' OR <col> IS NULL) NOT VALID`，会直接拦住：① S6 回填按 B13 保留旧副本（`db → external` 且旧列不置空）；② `oa_attachments` 在回填后、清列前绑定业务单据（`bindAttachments` 执行 `UPDATE ref_type/ref_id/bound_at`）。因此改用**两层守卫**：
+>
+> 1. **第 1 层（迁移 `799` 立即生效，零阻塞）**：新建空表 `blob_purge_seals`（登记已封口核验的安全域）；8 张单列 `bytea` 表装 `BEFORE INSERT OR UPDATE` 守卫，严禁新 `INSERT` `storage = 'external'` 时同时写字节、严禁往已清空的 `external` 行反向回写或篡改残留字节，同时放行 B13 回填与 `bindAttachments`；6 张只追加表（`erp_files` / `gf_files` / `design_asset_versions` / `emenu_images` / `studio_assets` / `technician_photos`）仍禁 `DELETE`、禁改业务列与摘要，新增放行 `external → external` 置空旧列（`object_id` 不变）与封口后 `db → external` 同步置空；`training_blobs` / `training_blob_chunks` 在 `blob_purge_seals` 登记 `'training'` 后拦住向 `external` 行写/改分块及带块切 `external`。
+> 2. **第 2 层（`blob-purge-db-copies --domain <域> --validate` 逐域清零后安装并核验）**：在短暂持 `blob_gc` 独占锁与表 `SHARE ROW EXCLUSIVE` 锁确认无残留后，添加 `<表名>_external_no_data_check`（`CHECK (storage <> 'external' OR <col> IS NULL) NOT VALID`），随即释放独占锁执行非阻塞 `VALIDATE CONSTRAINT`（`SHARE UPDATE EXCLUSIVE`），最后登记 `blob_purge_seals` 并记 `blob_purge_validated` 审计（幂等可重跑）。
+
+- **按批清理与安全门禁**（`src/server/modules/blob-purge.ts`、`src/server/modules/blob-gc.ts`、`src/server/cli.ts`）：
+  - 与 S4 GC 共用 `collectRollbackBlockedDomains()`（单一来源，默认 30 天，支持 `blob-gc-mode --rollback-days N` 缩短至 1–365 天）。
+  - `cli.js blob-purge-db-copies --domain <域> --operator <店主账号> [--limit N] [--batch-size 1..200] [--dry-run] [--validate] [--skip-rollback-window] [--allow-unbacked-up] [--note <说明>]`（严格白名单校验参数，拼错如 `--dryrun` 立即中止；仅店主账号可经办）。
+  - 四重门禁：① 实际清理要求该域 `blob_offload` 为 `write`（`--dry-run` 任意档位可离线预览）；② 默认拦截仍在回退窗口内的域（`409 BLOB_IN_ROLLBACK_WINDOW`，提前清列须显式 `--skip-rollback-window` 并写入审计）；③ 默认要求 `blob_objects.backed_up_at IS NOT NULL`（未进过 S3 备份目标跳过并记 `BLOB_NOT_BACKED_UP`）；④ 在 `blob_gc` 共享咨询锁内逐个从 `BlobStore` 读回核对完整长度与 SHA-256（允许 `low_space`，只读不写；`oa_payroll_files` 另单行校验库内 `ciphertext` 与 `blob_objects.sha256` 一致），缺失/损坏/非 `stored` 跳过并完整保留库内旧副本。
+  - 只清 `storage = 'external'` 行（`training` 删 `training_blob_chunks`，其余 8 表内容列置 `NULL`；`oa_attachments.thumb` 与 `oa_payroll_files.iv/tag/key_id` 保留），**绝不碰 `storage = 'db'` 行**；主键升序游标断点续跑（失败行推进游标不死循环）；每批默认 20 行一个事务（行锁按主键升序），每批记 1 条 `blob_db_copies_purged` 审计。
+- **封口后搬回与再回填兼容**（`src/server/modules/blob-moves.ts`、`src/server/modules/blobs.ts`）：
+  - `blob-pull-back` 在 `799` 与封口后照旧可用：`training` 封口状态下先在事务外全量校验库外对象，再在事务内先切 `storage = 'db'` 后按 4 MB 写回分块并复核摘要（原子通过封口触发器，不留半截块）。
+  - 封口后再次 `blob-backfill` 时，事务外 `put` 读回核对成功后在事务内同步清掉旧副本（审计附 `purgedDbCopy: true`），保持封口约束持续成立。
+  - `blobSummary` / `blob-check` 新增各表 `external` 行仍留库内旧副本的份数/逻辑字节数与 `S7 已封口域` 列表；`AuditTab.tsx` 补齐 `blob_db_copies_purged` 与 `blob_purge_validated` 中文标签。
+- **停机窗口 `VACUUM FULL` 步骤与回滚**：物理空间回收运维步骤写入 `docs/RELEASE_V800.md` 第 5 节。回滚脚本 `docs/rollback/799_blob_offload_purge_guards.down.sql` 撤掉 `799` 触发器、已挂的 `_external_no_data_check` 约束与 `blob_purge_seals` 并恢复 `797`/`798` 触发器（已清空的旧列不会自动恢复，需写回库内用 `blob-pull-back` 或清列前完整备份）。
+
+用例：`tests/blob-offload-s7.test.ts`（5 大组：8 表 `INSERT external` 带字节拦截、7 域 9 表混合 `db`/`external` 与 `bindAttachments`、全套安全门禁含缩短至 3 天回退窗口与 `backed_up_at`/损坏/缺失/隔离/卷不可用/工资密文核对、`media` 跨表 `limit=1`/`batchSize=1` 断点续跑与全 7 域 `--validate` 幂等封口及清列后读/Range `206`/解密、封口后守卫拦写/搬回/再回填同步置空/`blob_gc` 锁互斥/`799` 回滚重升）。
+
 ## 5. 读的权限与短链（B10）
 
 - 所有读照旧走应用接口，**逐次鉴权**；对象存储不对外开端口。
@@ -455,7 +479,7 @@ interface BlobStore {
 | S4   | GC 与隔离区（8.3.63，第 4.8 节；开关 `blob_gc` 默认关，四条件保护、同卷隔离区与并发互斥）                                                                            | `796`        | 店主定（`blob-gc-mode on`）                             |
 | S5   | 异地加密增量副本（8.3.74，第 4.9 节；私有 OSS V4 + 复用既有 `age` 公私钥，默认关）                                                                                   | 无           | 店主 2026-12-05 定方案 1；上线启用与改生命周期另定      |
 | S6   | 第 1 批（8.3.79，第 4.10 节，`797`）：OA 原图（缩略图留库）、ERP PDF、GovFlow 证据原件；第 2 批（8.3.81，第 4.11 节，`798`）：工资密文、设计、媒体图片（全部默认关） | `797`、`798` | 两批代码均已做完；各域开 `write` 与回填由店主另定       |
-| S7   | 清旧列、回收空间                                                                                                                                                     | `799`        | 全部切完、回退窗口过了以后店主定                        |
+| S7   | 清旧列守卫与按批清理（8.3.83，第 4.12 节，`799`：`blob_purge_seals` + 9 表守卫 + `blob-purge-db-copies [--validate]`，默认不删任何数据）                             | `799`        | 代码已就绪；店主 2026-12-05 计划缩短观察期，清列与停机 `VACUUM FULL` 另定 |
 
 ## 9. 风险与还没定的
 

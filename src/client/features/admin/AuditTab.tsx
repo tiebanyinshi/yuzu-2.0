@@ -63,6 +63,8 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   blob_gc_quarantined: { label: '附件移入隔离区', tone: 'ember' },
   blob_gc_restored: { label: '附件从隔离区拿回', tone: 'pine' },
   blob_gc_purged: { label: '隔离期满清理附件', tone: 'clay' },
+  blob_db_copies_purged: { label: '清理附件库内旧副本', tone: 'clay' },
+  blob_purge_validated: { label: '封口核验附件清列约束', tone: 'pine' },
   store_saved: { label: '门店档案', tone: 'ember' },
   entity_saved: { label: '公司主体', tone: 'ember' },
   staff_stores_saved: { label: '员工挂门店', tone: 'ember' },

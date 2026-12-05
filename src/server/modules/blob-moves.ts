@@ -14,7 +14,16 @@ import type { Db, Sql } from '../db';
 import { writeAudit } from '../lib/audit';
 import { blobKey, type BlobStore } from '../lib/blob-store';
 import { AppError } from '../lib/errors';
-import { blobOffloadMode, registerBlobObject, verifyAllBlobObjects, withBlobGcSharedLock, type BlobOffloadDomain, type BlobVerifyReport } from './blobs';
+import {
+  blobOffloadMode,
+  hasExternalNoDataConstraint,
+  isDomainPurgeSealed,
+  registerBlobObject,
+  verifyAllBlobObjects,
+  withBlobGcSharedLock,
+  type BlobOffloadDomain,
+  type BlobVerifyReport,
+} from './blobs';
 import { chunkBytes, dbBlobChunks, dbChunksIntact } from './training-blobs';
 
 export interface BlobMoveReport {
@@ -106,6 +115,7 @@ async function copyTrainingIntoDb(db: Db, store: BlobStore, c: TrainingContentRo
       ON CONFLICT (sha256, seq) DO UPDATE SET data = EXCLUDED.data`;
     seq++;
   }
+  await db`DELETE FROM training_blob_chunks WHERE sha256 = ${c.sha256} AND seq >= ${c.chunkCount}`;
 }
 
 const trainingMover: DomainMover = {
@@ -136,13 +146,15 @@ const trainingMover: DomainMover = {
           const [row] = await tx<{ storage: string }[]>`SELECT storage FROM training_blobs WHERE sha256 = ${c.sha256} FOR UPDATE`;
           if (row?.storage !== 'db') return false;
           const objectId = await registerBlobObject(tx, { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes });
+          const sealed = await isDomainPurgeSealed(tx, 'training');
+          if (sealed) await tx`DELETE FROM training_blob_chunks WHERE sha256 = ${c.sha256}`;
           await tx`UPDATE training_blobs SET storage = 'external', object_id = ${objectId} WHERE sha256 = ${c.sha256}`;
           await writeAudit(tx, {
             staffId: opts.staffId,
             action: 'blob_backfilled',
             targetType: 'blob',
             targetId: blobKey('training', c.sha256),
-            detail: { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes },
+            detail: sealed ? { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes, purgedDbCopy: true } : { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes },
           });
           return true;
         });
@@ -165,13 +177,19 @@ const trainingMover: DomainMover = {
     for await (const c of trainingRows(sql, 'external')) {
       if (report.moved + report.failed.length >= limit) break;
       await withBlobGcSharedLock(sql, async (conn) => {
+        const sealed = await isDomainPurgeSealed(conn, 'training');
         let copied = false;
         try {
           if (!(await dbChunksIntact(conn, c))) {
             if (!store) throw new AppError(503, 'BLOB_STORE_UNAVAILABLE', '附件存储不可用，请联系管理员');
-            await copyTrainingIntoDb(conn, store, c);
-            copied = true;
-            if (!(await dbChunksIntact(conn, c))) throw new AppError(500, 'BLOB_CORRUPT', '搬回库里以后读回核对不对');
+            if (sealed) {
+              // S7 已封口：先在事务外全量校验库外对象长度与摘要，再在事务内先切 db 后写分块（原子通过封口触发器且不留半截块）
+              (await store.get(blobKey('training', c.sha256), c.sizeBytes)).destroy();
+            } else {
+              await copyTrainingIntoDb(conn, store, c);
+              copied = true;
+              if (!(await dbChunksIntact(conn, c))) throw new AppError(500, 'BLOB_CORRUPT', '搬回库里以后读回核对不对');
+            }
           }
         } catch (error) {
           const code = errorCode(error);
@@ -179,22 +197,44 @@ const trainingMover: DomainMover = {
           opts.log?.(`✗ ${c.sha256}：${code}`);
           return;
         }
-        const result = await conn.begin(async (tx) => {
-          const [row] = await tx<{ storage: string }[]>`SELECT storage FROM training_blobs WHERE sha256 = ${c.sha256} FOR UPDATE`;
-          if (row?.storage !== 'external') return 'gone' as const;
-          const [n] = await tx<{ chunks: number; bytes: string }[]>`
-            SELECT count(*)::int AS chunks, coalesce(sum(octet_length(data)), 0)::text AS bytes FROM training_blob_chunks WHERE sha256 = ${c.sha256}`;
-          if (n!.chunks !== c.chunkCount || Number(n!.bytes) !== c.sizeBytes) return 'changed' as const;
-          await tx`UPDATE training_blobs SET storage = 'db', object_id = NULL WHERE sha256 = ${c.sha256}`;
-          await writeAudit(tx, {
-            staffId: opts.staffId,
-            action: 'blob_pulled_back',
-            targetType: 'blob',
-            targetId: blobKey('training', c.sha256),
-            detail: { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes, copied },
+        let result: 'moved' | 'gone' | 'changed';
+        try {
+          result = await conn.begin(async (tx) => {
+            const [row] = await tx<{ storage: string }[]>`SELECT storage FROM training_blobs WHERE sha256 = ${c.sha256} FOR UPDATE`;
+            if (row?.storage !== 'external') return 'gone' as const;
+            if (sealed) {
+              await tx`UPDATE training_blobs SET storage = 'db', object_id = NULL WHERE sha256 = ${c.sha256}`;
+              if (!(await dbChunksIntact(tx, c))) {
+                if (!store) throw new AppError(503, 'BLOB_STORE_UNAVAILABLE', '附件存储不可用，请联系管理员');
+                await copyTrainingIntoDb(tx, store, c);
+                copied = true;
+                if (!(await dbChunksIntact(tx, c))) throw new AppError(500, 'BLOB_CORRUPT', '搬回库里以后读回核对不对');
+              }
+            }
+            const [n] = await tx<{ chunks: number; bytes: string }[]>`
+              SELECT count(*)::int AS chunks, coalesce(sum(octet_length(data)), 0)::text AS bytes FROM training_blob_chunks WHERE sha256 = ${c.sha256}`;
+            if (n!.chunks !== c.chunkCount || Number(n!.bytes) !== c.sizeBytes) {
+              if (sealed) throw new AppError(500, 'CHUNKS_CHANGED', '搬回期间培训分块发生变化');
+              return 'changed' as const;
+            }
+            if (!sealed) {
+              await tx`UPDATE training_blobs SET storage = 'db', object_id = NULL WHERE sha256 = ${c.sha256}`;
+            }
+            await writeAudit(tx, {
+              staffId: opts.staffId,
+              action: 'blob_pulled_back',
+              targetType: 'blob',
+              targetId: blobKey('training', c.sha256),
+              detail: { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes, copied },
+            });
+            return 'moved' as const;
           });
-          return 'moved' as const;
-        });
+        } catch (error) {
+          const code = errorCode(error);
+          report.failed.push({ sha256: c.sha256, code });
+          opts.log?.(`✗ ${c.sha256}：${code}`);
+          return;
+        }
         if (result === 'moved') {
           report.moved++;
           opts.log?.(`✓ ${c.sha256}（${c.sizeBytes} 字节${copied ? '，从库外拷回' : '，库里的块原本就在'}）`);
@@ -210,7 +250,7 @@ const trainingMover: DomainMover = {
 
 // ───────────────────────── 单列 bytea 通用搬运（S6+）─────────────────────────
 
-interface SingleByteaSpec {
+export interface SingleByteaSpec {
   readonly domain: Exclude<BlobOffloadDomain, 'training'>;
   readonly table: string;
   readonly dataColumn: string;
@@ -308,13 +348,21 @@ function createTableMoverOps(spec: SingleByteaSpec) {
           const [row] = await tx.unsafe<{ storage: string }[]>(`SELECT storage FROM ${tbl} WHERE id = $1 FOR UPDATE`, [item.id]);
           if (row?.storage !== 'db') return false;
           const objectId = await registerBlobObject(tx, { domain: spec.domain, sha256: targetSha, sizeBytes: targetSize });
-          await tx.unsafe(`UPDATE ${tbl} SET storage = 'external', object_id = $1 WHERE id = $2`, [objectId, item.id]);
+          // S7 封口约束已安装时同步置空旧列（对象已在上方 store.put 读回核对）；未封口前照 B13 保留旧列
+          const sealed = (await hasExternalNoDataConstraint(tx, spec.table)).exists;
+          if (sealed) {
+            await tx.unsafe(`UPDATE ${tbl} SET storage = 'external', object_id = $1, ${col} = NULL WHERE id = $2`, [objectId, item.id]);
+          } else {
+            await tx.unsafe(`UPDATE ${tbl} SET storage = 'external', object_id = $1 WHERE id = $2`, [objectId, item.id]);
+          }
           await writeAudit(tx, {
             staffId: opts.staffId,
             action: 'blob_backfilled',
             targetType: 'blob',
             targetId: blobKey(spec.domain, targetSha),
-            detail: { domain: spec.domain, table: spec.table, rowId: item.id, sha256: targetSha, sizeBytes: targetSize },
+            detail: sealed
+              ? { domain: spec.domain, table: spec.table, rowId: item.id, sha256: targetSha, sizeBytes: targetSize, purgedDbCopy: true }
+              : { domain: spec.domain, table: spec.table, rowId: item.id, sha256: targetSha, sizeBytes: targetSize },
           });
           return true;
         });
@@ -432,20 +480,28 @@ function createByteaDomainMover(domain: Exclude<BlobOffloadDomain, 'training'>, 
   };
 }
 
-const MOVERS: Record<BlobOffloadDomain, DomainMover> = {
-  training: trainingMover,
-  oa: createByteaDomainMover('oa', 'OA 附件', [{ domain: 'oa', table: 'oa_attachments', dataColumn: 'data', label: 'OA 附件' }]),
-  erp: createByteaDomainMover('erp', 'ERP 文件', [{ domain: 'erp', table: 'erp_files', dataColumn: 'data', label: 'ERP 文件' }]),
-  govflow: createByteaDomainMover('govflow', 'GovFlow 证据文件', [{ domain: 'govflow', table: 'gf_files', dataColumn: 'content', label: 'GovFlow 证据文件' }]),
-  payroll: createByteaDomainMover('payroll', '工资条原件密文', [
-    { domain: 'payroll', table: 'oa_payroll_files', dataColumn: 'ciphertext', sizeColumn: 'size', shaMode: 'ciphertext', label: '工资条原件密文' },
-  ]),
-  design: createByteaDomainMover('design', 'Design 素材', [{ domain: 'design', table: 'design_asset_versions', dataColumn: 'data', label: 'Design 素材' }]),
-  media: createByteaDomainMover('media', '媒体图片', [
+/** 8 张单列 bytea 业务表规格（S6 通用搬运器与 S7 清旧列共用同一份清单，避免漂移） */
+export const BYTEA_DOMAIN_SPECS: Record<Exclude<BlobOffloadDomain, 'training'>, readonly SingleByteaSpec[]> = {
+  oa: [{ domain: 'oa', table: 'oa_attachments', dataColumn: 'data', label: 'OA 附件' }],
+  erp: [{ domain: 'erp', table: 'erp_files', dataColumn: 'data', label: 'ERP 文件' }],
+  govflow: [{ domain: 'govflow', table: 'gf_files', dataColumn: 'content', label: 'GovFlow 证据文件' }],
+  payroll: [{ domain: 'payroll', table: 'oa_payroll_files', dataColumn: 'ciphertext', sizeColumn: 'size', shaMode: 'ciphertext', label: '工资条原件密文' }],
+  design: [{ domain: 'design', table: 'design_asset_versions', dataColumn: 'data', label: 'Design 素材' }],
+  media: [
     { domain: 'media', table: 'emenu_images', dataColumn: 'data', label: '电子菜单图片' },
     { domain: 'media', table: 'studio_assets', dataColumn: 'data', pkType: 'text', shaMode: 'id', label: '工作台素材' },
     { domain: 'media', table: 'technician_photos', dataColumn: 'data', label: '技师照片' },
-  ]),
+  ],
+};
+
+const MOVERS: Record<BlobOffloadDomain, DomainMover> = {
+  training: trainingMover,
+  oa: createByteaDomainMover('oa', 'OA 附件', BYTEA_DOMAIN_SPECS.oa),
+  erp: createByteaDomainMover('erp', 'ERP 文件', BYTEA_DOMAIN_SPECS.erp),
+  govflow: createByteaDomainMover('govflow', 'GovFlow 证据文件', BYTEA_DOMAIN_SPECS.govflow),
+  payroll: createByteaDomainMover('payroll', '工资条原件密文', BYTEA_DOMAIN_SPECS.payroll),
+  design: createByteaDomainMover('design', 'Design 素材', BYTEA_DOMAIN_SPECS.design),
+  media: createByteaDomainMover('media', '媒体图片', BYTEA_DOMAIN_SPECS.media),
 };
 
 /** 按安全域回填库内已有内容到库外（开关须为 write；全部搬完后对该域库外对象全量读回核对） */

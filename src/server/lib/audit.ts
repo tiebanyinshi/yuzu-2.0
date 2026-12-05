@@ -70,6 +70,9 @@ export type AuditAction =
   | 'blob_gc_quarantined'
   | 'blob_gc_restored'
   | 'blob_gc_purged'
+  // 附件存到库外（QM14 S7）：按批清理 external 行的库内旧副本、--validate 封口核验守卫约束
+  | 'blob_db_copies_purged'
+  | 'blob_purge_validated'
   // 业财法审批流（2026-11-26，docs/APPROVAL_V4.md）：角色映射、事项（新建 / 提交 / 撤回 / 执行）、审批动作、微信特批
   | 'gf_role'
   | 'gf_doc'
