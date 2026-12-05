@@ -42,11 +42,7 @@ export function fenceView(group: PunchGroupInfo | null, fix: FixState): FenceVie
   if (fix.state === 'idle' || fix.state === 'locating') return { gate: 'locating', canPunch: false, title: '正在获取定位…', detail: '', tone: '', needSetting: false };
   if (fix.state === 'failed') {
     const detail =
-      fix.why === 'denied'
-        ? '打卡要核对位置：请允许微信使用你的位置'
-        : fix.why === 'system'
-          ? '到手机的「设置 → 微信 → 位置」里打开，再回来'
-          : '到窗边或室外，打开手机的定位，点「重新定位」';
+      fix.why === 'denied' ? '打卡要核对位置：请允许微信使用你的位置' : fix.why === 'system' ? '到手机的「设置 → 微信 → 位置」里打开，再回来' : '到窗边或室外，打开手机的定位，点「重新定位」';
     return { gate: 'failed', canPunch: false, title: '获取定位失败，请检查手机定位权限', detail, tone: 'error', needSetting: fix.why === 'denied' };
   }
   if (!group.locations.length) return { gate: 'out', canPunch: false, title: '不在打卡范围内', detail: '考勤组还没设打卡点，请找人事设打卡点', tone: 'warn', needSetting: false };

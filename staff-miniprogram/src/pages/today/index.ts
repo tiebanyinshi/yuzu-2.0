@@ -117,7 +117,11 @@ Page({
     }
     this.header(me);
     // 「消息」页签上的未读（1.7.0）：一打开首页就问一次，不等消息页
-    if (me.entries.indexOf('messages') >= 0) call<ImSync>('GET', '/oa/im/sync').then((sy) => setMessagesBadge(sy.unread), () => undefined);
+    if (me.entries.indexOf('messages') >= 0)
+      call<ImSync>('GET', '/oa/im/sync').then(
+        (sy) => setMessagesBadge(sy.unread),
+        () => undefined,
+      );
     // 换了人登录：不用上一位的
     if (!snap || snap.staffId !== me.staff.id) snap = loadSnap(me.staff.id);
     // 先画上次的（不标「之前的信息」：取不到时才标，免得每次切回来闪一下）
@@ -266,7 +270,13 @@ Page({
       ccUnread: sum.ccUnread,
       missedPunch: !!punchV && punchV.nextPunch.action === 'done' && /缺卡/.test(punchV.nextPunch.detail),
       unsignedPayslips: !has('payslips') ? [] : payslips.ok ? payslips.v.filter((p) => !p.signedAt).map((p) => ({ id: p.id, title: p.title })) : prev ? prev.todo.unsignedPayslips : [],
-      rejected: !has('approvals') ? [] : rejectedPage.ok ? rejectedTodo(rejectedPage.v.items, seenRejected(m.staff.id)) : prev ? (prev.todo.rejected ?? []).filter((x) => seenRejected(m.staff.id).indexOf(x.id) < 0) : [],
+      rejected: !has('approvals')
+        ? []
+        : rejectedPage.ok
+          ? rejectedTodo(rejectedPage.v.items, seenRejected(m.staff.id))
+          : prev
+            ? (prev.todo.rejected ?? []).filter((x) => seenRejected(m.staff.id).indexOf(x.id) < 0)
+            : [],
       dueSoon: !has('academy') ? [] : academyHome.ok ? dueSoon(academyHome.v.required, today) : prev ? (prev.todo.dueSoon ?? []) : [],
       mailboxUnread: !has('canteenMailbox') ? 0 : mailbox.ok ? mailbox.v.unread : prev ? (prev.todo.mailboxUnread ?? 0) : 0,
     };

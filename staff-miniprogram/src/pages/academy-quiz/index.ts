@@ -160,7 +160,16 @@ Page({
     const mine = inst;
     const prior = loadPending(me.staff.id, 'academy_submit', quiz.attemptId);
     const body = prior ? prior.body : { answers };
-    const op: PendingOp = { staffId: me.staff.id, kind: 'academy_submit', key: prior ? prior.key : uuid(), path: `/academy/attempts/${quiz.attemptId}/submit`, body, at: prior ? prior.at : Date.now(), label: '交卷', ref: quiz.attemptId };
+    const op: PendingOp = {
+      staffId: me.staff.id,
+      kind: 'academy_submit',
+      key: prior ? prior.key : uuid(),
+      path: `/academy/attempts/${quiz.attemptId}/submit`,
+      body,
+      at: prior ? prior.at : Date.now(),
+      label: '交卷',
+      ref: quiz.attemptId,
+    };
     this.setData({ busy: true, error2: '', unsure: '' });
     const out = await sendPending<AcademyQuizResult>(op);
     if (mine !== inst) return;

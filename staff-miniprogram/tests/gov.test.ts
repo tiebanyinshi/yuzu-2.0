@@ -3,10 +3,41 @@
 import { describe, expect, it } from 'vitest';
 import type { GfDocCard } from '../../src/shared/govflow';
 import { GF_DOC_TYPE_LABELS, GF_FLAG_LABELS, GF_FLAGS, GF_ROLE_SHORT, GF_STATUS_LABELS } from '../../src/shared/govflow';
-import { cardRow, canActOnMobile, DOC_TYPE_LABELS, emptyForm, FLAG_LABELS, FLAGS, newBody, nodeRow, payloadRows, SEAT_LABELS, seatText, STATUS_LABELS, toggleFlag, travelOptions } from '../src/utils/gov';
+import {
+  cardRow,
+  canActOnMobile,
+  DOC_TYPE_LABELS,
+  emptyForm,
+  FLAG_LABELS,
+  FLAGS,
+  newBody,
+  nodeRow,
+  payloadRows,
+  SEAT_LABELS,
+  seatText,
+  STATUS_LABELS,
+  toggleFlag,
+  travelOptions,
+} from '../src/utils/gov';
 
 const card = (over: Partial<GfDocCard>): GfDocCard =>
-  ({ id: 1, bizNo: 'GF-1', docType: 'expense', title: '报销：打车', amountCents: 8800, departmentName: '前厅部', entityName: null, flags: [], status: 'reviewing', overdue: false, createdByName: '小菲', createdAt: '2026-11-30T02:00:00Z', currentLabel: '财务审核人', canAct: true, ...over }) as GfDocCard;
+  ({
+    id: 1,
+    bizNo: 'GF-1',
+    docType: 'expense',
+    title: '报销：打车',
+    amountCents: 8800,
+    departmentName: '前厅部',
+    entityName: null,
+    flags: [],
+    status: 'reviewing',
+    overdue: false,
+    createdByName: '小菲',
+    createdAt: '2026-11-30T02:00:00Z',
+    currentLabel: '财务审核人',
+    canAct: true,
+    ...over,
+  }) as GfDocCard;
 
 describe('和门店系统一样的几组文字', () => {
   it('状态、单据类型、标记（含先后）', () => {
@@ -43,7 +74,10 @@ describe('列表与详情', () => {
   });
 
   it('审批链一级：审批中的写谁能审', () => {
-    expect(nodeRow({ level: 2, label: '财务审核人', stage: 'review', state: 'current', waiting: ['finance_reviewer'], eligibleNames: ['阿财'] })).toMatchObject({ stateText: '审批中', who: '能审：阿财' });
+    expect(nodeRow({ level: 2, label: '财务审核人', stage: 'review', state: 'current', waiting: ['finance_reviewer'], eligibleNames: ['阿财'] })).toMatchObject({
+      stateText: '审批中',
+      who: '能审：阿财',
+    });
     expect(nodeRow({ level: 1, label: '部门负责人', stage: 'review', state: 'done', waiting: [], eligibleNames: [] }).who).toBe('');
   });
 
@@ -76,7 +110,18 @@ describe('发起', () => {
     const f = { ...base('travel'), destination: '广州', startDate: '2026-12-01', endDate: '2026-12-03' };
     expect(newBody(f)).toEqual({
       path: '/gf/travel',
-      body: { departmentId: 3, title: '打车回店', destination: '广州', startDate: '2026-12-01', endDate: '2026-12-03', amountCents: 8850, priorApplied: true, overStandard: false, majorAbnormal: false, overBudgetMode: null },
+      body: {
+        departmentId: 3,
+        title: '打车回店',
+        destination: '广州',
+        startDate: '2026-12-01',
+        endDate: '2026-12-03',
+        amountCents: 8850,
+        priorApplied: true,
+        overStandard: false,
+        majorAbnormal: false,
+        overBudgetMode: null,
+      },
     });
     expect(newBody({ ...f, destination: ' ' })).toEqual({ error: '请写目的地' });
     expect(newBody({ ...f, endDate: '2026-11-30' })).toEqual({ error: '回来的日子不能早于出发的日子' });

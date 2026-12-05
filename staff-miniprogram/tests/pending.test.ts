@@ -42,7 +42,11 @@ describe('结果待确认', () => {
     savePending(op({ kind: 'academy_complete', key: 'b', ref: 4, body: {} }));
     savePending(op({ kind: 'academy_complete', key: 'c', ref: 3, body: {}, staffId: 8 }));
     savePending(op({ kind: 'academy_daily', key: 'd', ref: 3 }));
-    expect(listPending(7, 'academy_complete').map((p) => p.key).sort()).toEqual(['a', 'b']);
+    expect(
+      listPending(7, 'academy_complete')
+        .map((p) => p.key)
+        .sort(),
+    ).toEqual(['a', 'b']);
     expect(listPending(8, 'academy_complete').map((p) => p.key)).toEqual(['c']);
     expect(listPending(7, 'academy_quiz')).toEqual([]);
   });
@@ -73,7 +77,11 @@ describe('结果待确认', () => {
 
   it('业财法审批原样重提被拒：先作废原编号（gf_create，1.8.1）；门店查到办过的算办好了（事项编号）', async () => {
     savePending(op({ kind: 'gf_create', ref: 'expense', path: '/gf/expenses' }));
-    fake.reply({ status: 422, data: { error: { code: 'GF_BUDGET', message: '超预算' } } }, { status: 200, data: { found: true, abandoned: false, refId: 41 } }, { status: 409, data: { error: { code: 'X', message: 'x' } } });
+    fake.reply(
+      { status: 422, data: { error: { code: 'GF_BUDGET', message: '超预算' } } },
+      { status: 200, data: { found: true, abandoned: false, refId: 41 } },
+      { status: 409, data: { error: { code: 'X', message: 'x' } } },
+    );
     const r = await sendPending(op({ kind: 'gf_create', ref: 'expense', path: '/gf/expenses' }));
     expect(r).toEqual({ status: 'confirmed', refId: 41 });
     expect(fake.sent[1]!.data).toEqual({ type: 'gf_create' });
@@ -133,7 +141,11 @@ describe('结果待确认', () => {
     fake.reply({ status: 0, fail: true });
     expect((await sendPending(act)).status).toBe('unknown');
     const rejected = { status: 409, data: { error: { code: 'APPROVAL_CLOSED', message: '这张单已撤销' } } };
-    for (const fence of [{ status: 0, fail: true }, { status: 409, data: { error: { code: 'IDEMPOTENCY_CONFLICT', message: 'x' } } }, { status: 200, data: { found: false, abandoned: false } }]) {
+    for (const fence of [
+      { status: 0, fail: true },
+      { status: 409, data: { error: { code: 'IDEMPOTENCY_CONFLICT', message: 'x' } } },
+      { status: 200, data: { found: false, abandoned: false } },
+    ]) {
       fake.reply(rejected, fence);
       expect((await sendPending(act)).status).toBe('unknown');
       expect(loadPending(7, 'approval_act', 12)).toMatchObject({ key: 'k-1' });

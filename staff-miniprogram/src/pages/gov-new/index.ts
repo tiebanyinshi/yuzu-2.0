@@ -114,7 +114,12 @@ Page({
       flags: FLAGS.map((k) => ({ key: k, label: FLAG_LABELS[k] ?? k, on: f.flags.indexOf(k) >= 0 })),
       contractLike: f.contractLike,
       performerName: performer ? performer.name : '',
-      performerRows: q ? meta.staff.filter((s) => s.name.indexOf(q) >= 0 && (!me || s.id !== me.staff.id)).slice(0, 30).map((s) => ({ id: s.id, name: s.name, on: s.id === f.performerId })) : [],
+      performerRows: q
+        ? meta.staff
+            .filter((s) => s.name.indexOf(q) >= 0 && (!me || s.id !== me.staff.id))
+            .slice(0, 30)
+            .map((s) => ({ id: s.id, name: s.name, on: s.id === f.performerId }))
+        : [],
     });
   },
 

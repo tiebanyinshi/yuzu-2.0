@@ -259,7 +259,18 @@ export function newBody(f: NewForm): { error: string } | { path: string; body: R
     if (f.endDate < f.startDate) return { error: '回来的日子不能早于出发的日子' };
     return {
       path: '/gf/travel',
-      body: { departmentId: f.departmentId, title, destination, startDate: f.startDate, endDate: f.endDate, amountCents: cents, priorApplied: f.priorApplied, overStandard: f.overStandard, majorAbnormal: false, overBudgetMode: f.overBudgetMode },
+      body: {
+        departmentId: f.departmentId,
+        title,
+        destination,
+        startDate: f.startDate,
+        endDate: f.endDate,
+        amountCents: cents,
+        priorApplied: f.priorApplied,
+        overStandard: f.overStandard,
+        majorAbnormal: false,
+        overBudgetMode: f.overBudgetMode,
+      },
     };
   }
   const guests = f.guests.trim();

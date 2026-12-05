@@ -7,20 +7,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { AcademyQuestionKind } from '../../src/shared/academy-markup';
 import { ACADEMY_MEDIA_FILE_RE, ACADEMY_MEDIA_PREFIX, academyIsCorrect, academyPresent, matchPair as sharedMatchPair, parseAcademyMarkup } from '../../src/shared/academy-markup';
-import {
-  answerReady,
-  blockViews,
-  CLIENT_KINDS,
-  figureUrl,
-  isCorrect,
-  matchPair,
-  presentQuestion,
-  questionState,
-  quizReady,
-  seqView,
-  setMatch,
-  toggleOrder,
-} from '../src/utils/academy';
+import { answerReady, blockViews, CLIENT_KINDS, figureUrl, isCorrect, matchPair, presentQuestion, questionState, quizReady, seqView, setMatch, toggleOrder } from '../src/utils/academy';
 
 const ORDER = ['淋浴洗净', '下池浸泡', '起身歇息', '补水', '更衣'];
 const MATCH = ['文艺复兴｜达·芬奇', '浮世绘｜葛饰北斋', '印象派｜莫奈', '书法|王羲之'];
@@ -202,7 +189,13 @@ describe('课件里的排序题与看图块', () => {
 
   it('看图块的图走员工小程序端口不要登录的地址；没有门店地址或认不出的不画', () => {
     const views = blockViews(blocks, { seed: 'x', mediaBase: 'https://sys.example/trial' });
-    expect(views[1]).toMatchObject({ type: 'figure', src: 'https://sys.example/trial/api/staffmp/academy-media/great-wave.jpg', caption: '《神奈川冲浪里》，葛饰北斋', credit: 'Wikimedia Commons · 公有领域', broken: false });
+    expect(views[1]).toMatchObject({
+      type: 'figure',
+      src: 'https://sys.example/trial/api/staffmp/academy-media/great-wave.jpg',
+      caption: '《神奈川冲浪里》，葛饰北斋',
+      credit: 'Wikimedia Commons · 公有领域',
+      broken: false,
+    });
     expect(blockViews(blocks).map((v) => v.type)).toEqual(['question']);
     expect(figureUrl('https://evil.example/x.jpg', 'https://sys.example')).toBe('');
   });

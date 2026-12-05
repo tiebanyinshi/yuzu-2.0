@@ -7,26 +7,26 @@
  *   · 不用 flex 的 gap（老 iOS 不认），间距用外边距；不写 transition: all。
  */
 page {
-  --bg: #F5F1EA;
-  --surface: #FCFAF6;
-  --surface-2: #EFE9DE;
-  --line: #E0D7C9;
+  --bg: #f5f1ea;
+  --surface: #fcfaf6;
+  --surface-2: #efe9de;
+  --line: #e0d7c9;
   --line-strong: #958469;
-  --ink: #1C1A17;
-  --ink-2: #5F574D;
-  --ink-3: #8A8176;
-  --on-ink: #FCFAF6;
+  --ink: #1c1a17;
+  --ink-2: #5f574d;
+  --ink-3: #8a8176;
+  --on-ink: #fcfaf6;
   --wood: #937051;
-  --wood-text: #7A5C41;
-  --wood-soft: #EBDECA;
-  --success: #3F5E4B;
-  --success-soft: #E3EAE2;
-  --danger: #A6452F;
-  --danger-soft: #F4E1DA;
-  --info: #4E6B82;
-  --info-soft: #E1E8EE;
-  --warn: #8A5A12;
-  --warn-soft: #F5E7CC;
+  --wood-text: #7a5c41;
+  --wood-soft: #ebdeca;
+  --success: #3f5e4b;
+  --success-soft: #e3eae2;
+  --danger: #a6452f;
+  --danger-soft: #f4e1da;
+  --info: #4e6b82;
+  --info-soft: #e1e8ee;
+  --warn: #8a5a12;
+  --warn-soft: #f5e7cc;
 
   --fs-caption: 24rpx;
   --fs-body: 28rpx;
@@ -44,7 +44,7 @@ page {
   --radius-sheet: 24rpx;
 
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
-  --font: -apple-system, "PingFang SC", "HarmonyOS Sans SC", "HarmonyOS Sans", "MiSans", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  --font: -apple-system, 'PingFang SC', 'HarmonyOS Sans SC', 'HarmonyOS Sans', 'MiSans', 'Helvetica Neue', 'Microsoft YaHei', sans-serif;
 
   background-color: var(--bg);
   color: var(--ink);
@@ -125,7 +125,7 @@ page {
 /* 时间、金额、工资条的数字：系统字体的等宽数字 */
 .num {
   font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum" 1;
+  font-feature-settings: 'tnum' 1;
 }
 /* Tab 大标题上方的英文小标题：只在四个 Tab 上用 */
 .eyebrow {
@@ -234,7 +234,9 @@ button::after {
   font-weight: 600 !important;
   line-height: 1;
   box-sizing: border-box;
-  transition: transform 160ms var(--ease), opacity 160ms var(--ease);
+  transition:
+    transform 160ms var(--ease),
+    opacity 160ms var(--ease);
 }
 .btn.primary {
   background-color: var(--ink);

@@ -23,10 +23,25 @@
         <view wx:if="{{view.faceEntry}}" class="link" bindtap="onFaceEntry" aria-role="button">去人脸录入</view>
       </view>
 
-      <view wx:if="{{view.needFace && !pending}}" class="selfie">
+      <!-- 刷脸（1.13.0）：实时画面直接刷，不转头 -->
+      <view wx:if="{{view.faceMode === 'live' && !faceFallback && !pending}}" class="face">
+        <view wx:if="{{facePhase === 'camera'}}" class="face-cam">
+          <camera class="face-camera" device-position="front" flash="off" resolution="medium" binderror="onFaceCameraError"></camera>
+          <view wx:if="{{facePrompt}}" class="face-prompt" aria-live="assertive">{{facePrompt}}</view>
+        </view>
+        <view class="selfie">
+          <view class="selfie-main">
+            <view class="t-body">{{facePhase === 'checking' ? '正在核对…' : faceNote || '这个考勤组要人脸：先刷脸再打卡'}}</view>
+            <view class="t-caption">正对镜头、光线充足，约 1 秒；不用转头</view>
+          </view>
+          <button class="btn secondary selfie-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy || facePhase !== 'idle'}}" bindtap="onFaceScan">{{facePhase === 'idle' ? (faceId ? '重刷' : '刷脸') : '正在刷…'}}</button>
+        </view>
+      </view>
+
+      <view wx:if="{{view.needFace && (view.faceMode === 'selfie' || faceFallback) && !pending}}" class="selfie">
         <image wx:if="{{selfie}}" class="photo" src="{{selfie}}" mode="aspectFill" />
         <view class="selfie-main">
-          <view class="t-body">{{selfie ? '自拍好了，可以打卡' : '这个考勤组要人脸：先自拍一张再打卡'}}</view>
+          <view class="t-body">{{selfie ? '自拍好了，可以打卡' : view.faceMode === 'selfie' ? '你选了不用人脸：自拍一张，由人事核对' : '这个考勤组要人脸：先自拍一张再打卡'}}</view>
           <view class="t-caption">正对镜头、光线充足；照片只用来核对是不是你本人</view>
         </view>
         <button class="btn secondary selfie-btn" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onSelfie">{{selfie ? '重拍' : '自拍一张'}}</button>
@@ -43,11 +58,11 @@
       <button wx:if="{{locationDenied || fence.needSetting}}" class="btn secondary block setting" hover-class="pressed" hover-stay-time="120" bindtap="onOpenSetting">去打开定位</button>
 
       <block wx:if="{{!pending && !outwork}}">
-        <button wx:if="{{view.primary}}" class="btn primary block go" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !fence.canPunch || (view.needFace && !selfie)}}" bindtap="onPunch">
+        <button wx:if="{{view.primary}}" class="btn primary block go" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !fence.canPunch || (view.needFace && !selfie && !faceId)}}" bindtap="onPunch">
           {{busy ? '正在打卡…' : view.primaryText}}
         </button>
         <view wx:if="{{view.early}}" class="early">
-          <view class="link {{fence.canPunch && (!view.needFace || selfie) ? '' : 'off'}}" bindtap="onEarly">{{busy ? '正在打卡…' : '提前下班'}}</view>
+          <view class="link {{fence.canPunch && (!view.needFace || selfie || faceId) ? '' : 'off'}}" bindtap="onEarly">{{busy ? '正在打卡…' : '提前下班'}}</view>
           <view class="t-caption">还没到下班时间，打了会记早退</view>
         </view>
       </block>

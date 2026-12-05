@@ -187,8 +187,10 @@ export function todoRows(t: TodoInput): TodoRow[] {
     rows.push({ key: 'due', icon: 'academy', text: `${due.length} 门必修快到期`, sub: late ? `${late} 门已过截止` : '', page: '/pages/learn/index', urgent: late > 0 });
   }
   const rejected = t.rejected ?? [];
-  if (rejected.length === 1) rows.push({ key: 'rejected', icon: 'approvals', text: `「${rejected[0]!.title}」被驳回了`, sub: '看看原因，改了可以重新提交', page: `/pages/approval/index?id=${rejected[0]!.id}`, urgent: false });
-  else if (rejected.length > 1) rows.push({ key: 'rejected', icon: 'approvals', text: `${rejected.length} 张申请被驳回了`, sub: '看看原因，改了可以重新提交', page: '/pages/approvals/index?box=mine', urgent: false });
+  if (rejected.length === 1)
+    rows.push({ key: 'rejected', icon: 'approvals', text: `「${rejected[0]!.title}」被驳回了`, sub: '看看原因，改了可以重新提交', page: `/pages/approval/index?id=${rejected[0]!.id}`, urgent: false });
+  else if (rejected.length > 1)
+    rows.push({ key: 'rejected', icon: 'approvals', text: `${rejected.length} 张申请被驳回了`, sub: '看看原因，改了可以重新提交', page: '/pages/approvals/index?box=mine', urgent: false });
   if (t.ccUnread > 0) rows.push({ key: 'cc', icon: 'approvals', text: `抄送我的 ${t.ccUnread} 条没看`, sub: '', page: '/pages/approvals/index?box=cc', urgent: false });
   const mail = t.mailboxUnread ?? 0;
   if (mail > 0) rows.push({ key: 'mailbox', icon: 'mailbox', text: `柚子信箱有 ${mail > 99 ? '99+' : mail} 条新留言`, sub: '员工在「跟柚子说」里写的', page: '/pages/mailbox/index', urgent: false });

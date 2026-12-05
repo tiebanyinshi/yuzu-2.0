@@ -55,7 +55,20 @@ import {
 import { installFakeWx } from './fake-wx';
 
 const msg = (id: number, over: Partial<ImMessage> = {}): ImMessage =>
-  ({ id, conversationId: 1, senderId: 2, senderName: '阿乙', kind: 'text', body: `m${id}`, attachment: null, mentions: [], mentionAll: false, createdAt: '2026-11-30T08:00:00Z', revoked: false, ...over }) as ImMessage;
+  ({
+    id,
+    conversationId: 1,
+    senderId: 2,
+    senderName: '阿乙',
+    kind: 'text',
+    body: `m${id}`,
+    attachment: null,
+    mentions: [],
+    mentionAll: false,
+    createdAt: '2026-11-30T08:00:00Z',
+    revoked: false,
+    ...over,
+  }) as ImMessage;
 const member = (staffId: number, name: string): ImMember => ({ staffId, name, role: 'member', source: 'manual' });
 
 describe('和门店系统一样的几处', () => {
@@ -166,7 +179,6 @@ describe('没收到结果的消息', () => {
 });
 
 // ── 1.7.1：群规则、成员能做什么、退群、建群核对、发文件 ──
-
 
 const gm = (staffId: number, role: ImRole = 'member', source: 'manual' | 'dept' = 'manual'): ImMember => ({ staffId, name: `人${staffId}`, role, source });
 

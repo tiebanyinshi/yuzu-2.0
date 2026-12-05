@@ -83,6 +83,9 @@
     "people-picker": "/components/people-picker/index",
     "academy-seq": "/components/academy-seq/index"
   },
+  "plugins": {
+    "WechatSI": { "version": "0.3.6", "provider": "wx069ba97219f66d99" }
+  },
   "requiredPrivateInfos": ["getLocation"],
   "permission": {
     "scope.userLocation": { "desc": "打卡时核对你在不在门店的打卡范围里（只在点打卡时取一次）" }
