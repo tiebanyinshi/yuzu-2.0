@@ -153,6 +153,8 @@ import { registerOaLeaveRoutes } from './modules/oa/leave';
 import { registerOaApprovalRoutes } from './modules/oa/approvals';
 import { registerOaApprovalAdminRoutes } from './modules/oa/approval-admin';
 import { registerOaApprovalDesignerRoutes } from './modules/oa/approval-designer';
+import { registerOaJobTitleRoutes } from './modules/oa/job-titles';
+import { registerOaStaffOverwriteRoutes } from './modules/oa/staff-overwrite';
 import { registerOaPayrollRoutes } from './modules/oa/payroll';
 import { registerOaFaceRoutes } from './modules/oa/faces';
 import { registerOaPunchRoutes } from './modules/oa/punches';
@@ -458,6 +460,8 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerOaApprovalRoutes(app, deps);
   registerOaApprovalAdminRoutes(app, deps);
   registerOaApprovalDesignerRoutes(app, deps);
+  registerOaJobTitleRoutes(app, deps);
+  registerOaStaffOverwriteRoutes(app, deps);
   registerOaPayrollRoutes(app, deps);
   registerOaAttachmentRoutes(app, deps);
   registerCatalogRoutes(app, deps);

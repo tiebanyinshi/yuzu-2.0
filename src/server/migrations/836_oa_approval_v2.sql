@@ -166,6 +166,7 @@ CREATE TABLE oa_staff_overwrites (
   created_at      timestamptz NOT NULL DEFAULT now(),
   rolled_back_at  timestamptz,
   rolled_back_by  bigint REFERENCES staff (id),
+  client_key      uuid NOT NULL UNIQUE,
   CHECK ((rolled_back_at IS NULL) = (rolled_back_by IS NULL))
 );
 CREATE INDEX oa_staff_overwrites_created_by_idx ON oa_staff_overwrites (created_by);
