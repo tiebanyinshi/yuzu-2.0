@@ -103,6 +103,9 @@ const ProfileInput = z.object({
   empNo: z.string().trim().regex(EMP_NO_PATTERN, '工号为 1–20 位字母、数字、- 或 _').nullable(),
   phone: z.string().trim().regex(PHONE_PATTERN, '手机号为 11 位数字').nullable(),
   hireDate: dateSchema('入职日期').nullable(),
+  /** 8.3.64 职位与职级：不带 = 不改 */
+  jobTitleId: z.number().int().positive().nullable().optional(),
+  grade: z.string().trim().max(20, '职级最多 20 个字').nullable().optional(),
   version: z.number().int().nonnegative(),
 });
 const LeaveInput = z.object({ leaveDate: dateSchema('离职日期'), version: z.number().int().nonnegative() });
@@ -152,6 +155,9 @@ interface EmployeeRow {
   leaveDate: string | null;
   status: EmploymentStatus | null;
   version: number | null;
+  jobTitleId: number | null;
+  jobTitleName: string | null;
+  grade: string | null;
   inScope: boolean;
 }
 
@@ -159,8 +165,9 @@ async function employeeRows(db: Db, scope: OrgScope): Promise<EmployeeRow[]> {
   return db<EmployeeRow[]>`
     SELECT s.id AS staff_id, s.username, s.display_name AS name, s.position, s.active, s.created_at,
            p.emp_no, p.phone, p.hire_date::text AS hire_date, p.leave_date::text AS leave_date, p.status, p.version,
+           p.job_title_id, j.name AS job_title_name, p.grade,
            ${storeCond(db, scope)} AS in_scope
-    FROM staff s LEFT JOIN staff_profiles p ON p.staff_id = s.id
+    FROM staff s LEFT JOIN staff_profiles p ON p.staff_id = s.id LEFT JOIN oa_job_titles j ON j.id = p.job_title_id
     WHERE NOT s.system AND s.role <> ALL(${NOT_EMPLOYEE_ROLES})
     ORDER BY s.id`;
 }
@@ -178,6 +185,9 @@ const toProfile = (r: EmployeeRow): EmployeeProfile => ({
   leaveDate: r.leaveDate,
   status: r.status ?? 'active',
   version: r.version ?? 0,
+  jobTitleId: r.jobTitleId === null ? null : Number(r.jobTitleId),
+  jobTitleName: r.jobTitleName,
+  grade: r.grade,
 });
 
 /** 在职：账号启用、档案不是离职 */
@@ -446,10 +456,17 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
         assertVersion(profile, input.version);
         // 手机号就是登录账号的（8.2.41）：登录账号跟着改成新手机号；别的账号的登录账号已经是这个号的拒绝
         await applyLoginPhone(tx, id, input.phone);
+        if (input.jobTitleId) {
+          const [j] = await tx`SELECT 1 FROM oa_job_titles WHERE id = ${input.jobTitleId} AND active FOR SHARE`;
+          if (!j) throw unprocessable('JOB_TITLE_INVALID', '职位不存在或已停用');
+        }
+        const grade = input.grade === undefined ? undefined : input.grade || null;
         await tx`
-          INSERT INTO staff_profiles (staff_id, emp_no, phone, hire_date, updated_by)
-          VALUES (${id}, ${input.empNo}, ${input.phone}, ${input.hireDate}, ${req.actor.id})
+          INSERT INTO staff_profiles (staff_id, emp_no, phone, hire_date, updated_by, job_title_id, grade)
+          VALUES (${id}, ${input.empNo}, ${input.phone}, ${input.hireDate}, ${req.actor.id}, ${input.jobTitleId ?? null}, ${grade ?? null})
           ON CONFLICT (staff_id) DO UPDATE SET emp_no = EXCLUDED.emp_no, phone = EXCLUDED.phone, hire_date = EXCLUDED.hire_date,
+            job_title_id = ${input.jobTitleId === undefined ? tx`staff_profiles.job_title_id` : tx`EXCLUDED.job_title_id`},
+            grade = ${grade === undefined ? tx`staff_profiles.grade` : tx`EXCLUDED.grade`},
             version = staff_profiles.version + 1, updated_at = now(), updated_by = EXCLUDED.updated_by`;
         await writeAudit(tx, {
           staffId: req.actor.id,
@@ -457,7 +474,7 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
           targetType: 'staff',
           targetId: id,
           // 审计按经办人的当前门店归档、看审计的不再核对员工范围（Codex 审查 7d52b44）：手机号只记打码的，不把别的门店员工的号码带进审计
-          detail: { empNo: input.empNo, phone: input.phone === null ? null : maskPhone(input.phone), hireDate: input.hireDate },
+          detail: { empNo: input.empNo, phone: input.phone === null ? null : maskPhone(input.phone), hireDate: input.hireDate, jobTitleId: input.jobTitleId, grade },
           ip: req.ip,
         });
       });
