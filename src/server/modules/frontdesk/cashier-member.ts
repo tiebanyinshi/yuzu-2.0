@@ -4,7 +4,7 @@
 //     结账核对随之带出他的储值、会员折扣、券；建档本身走会员的原接口（POST /api/members），这里不另写一份。
 //   · 只能记到还没有会员的手牌上；一位会员同时只能在一张手牌上（数据库的部分唯一索引兜底）；停用、已合并、在黑名单里的不能记。
 //   · 不改钱：只改来访上的会员，账单、收款照旧在结账时按服务端此刻的数据核对。
-// 加锁顺序（docs/LOCKING.md 前台）：来访 → 会员（共享锁），与接待、结账同向。
+// 加锁顺序（docs/LOCKING.md 前台）：来访 → 会员；补记持有会员行锁，让并发发牌、补记在检查时段后才能继续。
 
 import { z } from 'zod';
 import type { CashierMemberHit } from '@shared/cashier-member';
@@ -69,7 +69,7 @@ export async function bindVisitMember(deps: Deps, visitId: number, raw: unknown,
       assertOpen(visit);
       if (visit.memberId === memberId) return;
       const [m] = await tx<{ id: number; name: string; status: string; mergedIntoId: number | null }[]>`
-        SELECT id, name, status, merged_into_id FROM members WHERE id = ${memberId} FOR SHARE`;
+        SELECT id, name, status, merged_into_id FROM members WHERE id = ${memberId} FOR NO KEY UPDATE`;
       if (!m) throw notFound('会员不存在，请重新查找');
       const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;
       if (visit.memberId !== null) {
@@ -83,6 +83,20 @@ export async function bindVisitMember(deps: Deps, visitId: number, raw: unknown,
       const [other] = await tx<{ code: string }[]>`
         SELECT t.code FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE v.member_id = ${memberId} AND v.status = 'open' AND v.id <> ${visitId}`;
       if (other) throw conflict('MEMBER_IN_STORE', `会员「${m.name}」已经记在手牌 ${other.code} 上；同一位会员同时只能在一张手牌上，请到那张手牌结账，或合并到同一张结账单`);
+      // 补记把会员关联到整次来访。另一张牌即使已经结清，也可能占用了本次来访的一段时间。
+      const [overlap] = await tx`
+        SELECT 1 FROM visits target JOIN visits prior ON prior.member_id = ${memberId} AND prior.status = 'settled'
+        WHERE target.id = ${visitId}
+          AND coalesce(prior.ticket_end_at, prior.closed_at) > target.checked_in_at
+          AND CASE
+            WHEN target.ticket_end_at IS NOT NULL THEN prior.checked_in_at < target.ticket_end_at
+            -- 补录接待的真正离店时间要到补录结账时才知道：先查接待时刻，结账仍由 assertNotReused 查完整时段。
+            WHEN EXISTS (SELECT 1 FROM backfill_entries b WHERE b.visit_id = target.id AND b.kind = 'checkin')
+              THEN prior.checked_in_at <= target.checked_in_at
+            ELSE prior.checked_in_at < statement_timestamp()
+          END
+        LIMIT 1`;
+      if (overlap) throw conflict('MEMBER_VISIT_OVERLAP', '这位会员已有一笔已结账的来访与本次在店时段重叠，请核对后再记到手牌');
       await tx`UPDATE visits SET member_id = ${memberId} WHERE id = ${visitId}`;
       await writeAudit(tx, {
         staffId: ctx.actor.id,
