@@ -176,7 +176,7 @@ export function SchedulePublishDialog({
           发布范围：<span className="num font-semibold text-ink">{from}</span> 至 <span className="num font-semibold text-ink">{to}</span>
         </p>
         <p>
-          待发布改动：<span className="num font-bold text-pine">{unpublishedCount}</span> 格（仅发布今天及以后的排班）
+          待发布改动：<span className="num font-bold text-pine">{unpublishedCount}</span> 格（今天起所有周一次发布，不用每周发一次）
         </p>
       </div>
     </Dialog>

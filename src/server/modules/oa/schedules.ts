@@ -316,6 +316,15 @@ async function loadWeek(db: Db, deps: Deps, actor: Actor, q: z.infer<typeof Week
     });
   }
   const unpublishedCount = cells.filter((c) => c.unpublished && c.date >= today).length;
+  // 今天起整个排班范围里这个考勤组没发布的格子（店主 2026-12-05「不需要按周发布，一次发布就更新我排的所有班次」）：
+  // 页面的「发布排班」一次发今天到排班范围最后一天
+  const lastDay = shiftDate(today, SCHEDULE_AHEAD_DAYS);
+  const [all] = ids.length
+    ? await db<{ cells: number; until: string | null }[]>`
+        SELECT count(DISTINCT (staff_id, work_date))::int AS cells, max(work_date)::text AS until FROM oa_schedules
+        WHERE store_id = ${store} AND staff_id IN ${db(ids)} AND work_date BETWEEN ${today} AND ${lastDay}
+          AND (status = 'draft' OR pending_delete OR draft_consecutive IS NOT NULL)`
+    : [];
 
   const usedShifts = [...new Set(rows.filter((r) => !r.pendingDelete).map((r) => Number(r.shiftId)))];
   const shifts = await db<OaShift[]>`
@@ -373,6 +382,8 @@ async function loadWeek(db: Db, deps: Deps, actor: Actor, q: z.infer<typeof Week
     editable: mappedMembers.length > 0 ? mappedMembers.some((m) => m.editable) : access.summary.canEdit,
     publishable: mappedMembers.length > 0 ? mappedMembers.some((m) => m.publishable) : access.summary.canPublish,
     unpublishedCount,
+    unpublishedTotal: all?.cells ?? 0,
+    publishTo: lastDay,
     recentPublishes,
     members: mappedMembers,
     shifts: shifts.map((s) => ({ ...s, id: Number(s.id) })),

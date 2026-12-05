@@ -427,6 +427,9 @@ export interface ScheduleWeek {
   publishable: boolean;
   /** 当前展示日期段（今天起）里，我有权限查看的未发布格子数 */
   unpublishedCount: number;
+  /** 今天起整个排班范围里（不只这一段）这个考勤组我能看的未发布格子数；「发布排班」一次发今天到 publishTo（8.3.66） */
+  unpublishedTotal: number;
+  publishTo: string;
   /** 本考勤组最近几次发布记录 */
   recentPublishes: SchedulePublishRecord[];
   members: ScheduleWeekMember[];

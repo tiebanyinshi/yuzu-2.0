@@ -117,6 +117,33 @@ describe('OA-05 排班', () => {
     expect(n.items[0]!.body).toContain(tomorrow);
   });
 
+  it('8.3.66 不按周发布：两周的草稿在周表上合计，按 today 到 publishTo 一次发完（店主 2026-12-05）', async () => {
+    const d1 = shiftDate(today, 1);
+    const d9 = shiftDate(today, 9);
+    const r = await save([
+      { staffId: b.id, date: d1, shiftIds: [early], expected: EMPTY },
+      { staffId: b.id, date: d9, shiftIds: [early], expected: EMPTY },
+    ]);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    let w = await week();
+    expect(w.unpublishedCount).toBe(1);
+    expect(w.unpublishedTotal).toBe(2);
+    expect(w.publishTo > d9).toBe(true);
+    const p = await publish(w.today, w.publishTo);
+    expect(p.status, JSON.stringify(p.body)).toBe(200);
+    expect(p.body).toMatchObject({ cellCount: 2 });
+    w = await week();
+    expect(w.unpublishedTotal).toBe(0);
+    expect((await week(ctx.owner, shiftDate(today, 7))).cells).toContainEqual({ staffId: b.id, date: d9, shiftIds: [early], consecutive: false });
+    // 收尾：撤回两格，免得影响后面的用例
+    await save([
+      { staffId: b.id, date: d1, shiftIds: [], expected: { shiftIds: [early], consecutive: false } },
+      { staffId: b.id, date: d9, shiftIds: [], expected: { shiftIds: [early], consecutive: false } },
+    ]);
+    const done = await week();
+    expect((await publish(done.today, done.publishTo)).status).toBe(200);
+  });
+
   it('同一人前后班次打卡时段不能重叠：晚班接第二天夜班重叠，标了连班可以；同一天早班加晚班不重叠', async () => {
     const d2 = shiftDate(today, 2);
     const d3 = shiftDate(today, 3);
