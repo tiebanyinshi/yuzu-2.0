@@ -40,7 +40,7 @@ import type { Db, Fragment, Sql } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import type { Actor, Deps } from '../../lib/context';
 import { clockIn, dateIn } from '../../lib/dates';
-import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
@@ -306,7 +306,10 @@ async function checkFace(sql: Sql, config: AppConfig, me: number, input: PunchBo
   if (!approved) {
     if ((await consentState(sql, me)).optedOut) {
       if (!input.faceImageId) throw unprocessable('FACE_REQUIRED', '你选了不用人脸：打卡要自拍一张，由人事核对');
-      await ownPhoto(sql, me, input.faceImageId);
+      await ownPhoto(sql, config, me, input.faceImageId).catch((e: unknown) => {
+        // 读不出来（库外存储不可用）不挡：只核对是不是自己刚传的照片
+        if (e instanceof AppError && e.code === 'ATTACHMENT_INVALID') throw e;
+      });
       return { via: 'optout', imageId: input.faceImageId, result: 'pending', score: null, detail: { reason: 'opted_out' } };
     }
     throw unprocessable('FACE_NOT_ENROLLED', '你的人脸录入还没通过审核（或已停用），打不了要人脸的卡：请先到「办公 → 人脸录入」');

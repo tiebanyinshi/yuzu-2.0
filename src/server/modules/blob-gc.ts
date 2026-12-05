@@ -176,14 +176,26 @@ async function collectProtection(conn: Sql, now: Date, rollbackWindowDays: numbe
     if (r.key) manifestKeys.add(r.key);
   }
 
-  // 3) 回退窗口：最近一次切换 blob_offload 开关、回填、搬回之后 rollbackWindowDays 天内整域不收
+  // 3) 回退窗口：最近一次切换 blob_offload 开关、回填、搬回之后 rollbackWindowDays 天内整域不收（按安全域独立切换时只保护该域；全局切换保护全部域）
   const rollbackMs = rollbackWindowDays * 86400_000;
   const rollbackBlockedDomains = new Map<BlobDomain, Date>();
-  const [globalAudit] = await conn<{ latest: string | Date | null }[]>`
-    SELECT max(created_at) AS latest FROM audit_logs
-    WHERE action = 'settings_updated' AND target_type = 'settings' AND detail->>'key' = 'blob_offload'`;
+  const switchRows = await conn<{ domain: string | null; latest: string | Date }[]>`
+    SELECT detail->>'domain' AS domain, max(created_at) AS latest
+    FROM audit_logs
+    WHERE action = 'settings_updated' AND target_type = 'settings' AND detail->>'key' = 'blob_offload'
+    GROUP BY detail->>'domain'`;
+  let globalSwitchMs = 0;
+  let latestAnyAuditMs = 0;
+  const switchByDomain = new Map<string, number>();
+  for (const r of switchRows) {
+    const ms = new Date(r.latest).getTime();
+    if (ms > latestAnyAuditMs) latestAnyAuditMs = ms;
+    if (r.domain) switchByDomain.set(r.domain, ms);
+    else if (ms > globalSwitchMs) globalSwitchMs = ms;
+  }
   const [globalSetting] = await conn<{ updatedAt: string | Date | null }[]>`SELECT updated_at FROM settings WHERE key = 'blob_offload'`;
-  const globalSwitchMs = Math.max(globalAudit?.latest ? new Date(globalAudit.latest).getTime() : 0, globalSetting?.updatedAt ? new Date(globalSetting.updatedAt).getTime() : 0);
+  const settingMs = globalSetting?.updatedAt ? new Date(globalSetting.updatedAt).getTime() : 0;
+  if (settingMs > latestAnyAuditMs + 1000) globalSwitchMs = Math.max(globalSwitchMs, settingMs);
 
   const moveRows = await conn<{ domain: string; latest: string | Date }[]>`
     SELECT detail->>'domain' AS domain, max(created_at) AS latest
@@ -194,7 +206,7 @@ async function collectProtection(conn: Sql, now: Date, rollbackWindowDays: numbe
   for (const r of moveRows) moveByDomain.set(r.domain, new Date(r.latest).getTime());
 
   for (const d of BLOB_DOMAINS) {
-    const latestMs = Math.max(globalSwitchMs, moveByDomain.get(d) ?? 0);
+    const latestMs = Math.max(globalSwitchMs, switchByDomain.get(d) ?? 0, moveByDomain.get(d) ?? 0);
     if (latestMs > 0 && latestMs + rollbackMs > now.getTime()) {
       rollbackBlockedDomains.set(d, new Date(latestMs + rollbackMs));
     }

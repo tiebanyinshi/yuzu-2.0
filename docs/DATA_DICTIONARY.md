@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 523 张表、6257 列。
+共 523 张表、6263 列。
 
 ## 目录
 
@@ -2577,9 +2577,11 @@ v0.7.28 ①（主线）：给小程序第三期的入口（设计见 docs/SCHEDU
 | sha256 | text |  |  |  |  |  |
 | mime | text |  |  |  |  |  |
 | size_bytes | integer |  |  |  |  |  |
-| data | bytea |  |  |  |  |  |
+| data | bytea |  | 是 |  |  | QM14 S6：PDF 文件字节（storage = db 时必填；新写 storage = external 时为空，回填行在 S7 前保留旧副本） |
 | created_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
+| storage | text |  |  | 'db'::text |  | QM14 S6：内容放在哪——db 在本表 data 列；external 在库外（object_id 指向 blob_objects，安全域 erp），开关关着也按此列兼容读 |
+| object_id | bigint |  | 是 |  | blob_objects | QM14 S6：库外对象登记编号（storage = external 时必填，storage = db 时为空） |
 
 ### erp_images
 
@@ -7465,9 +7467,11 @@ Batch 3 · S3.1–S3.3：门票 12 小时跳档、结账收款、团购券、会
 | mime | text |  |  |  |  |  |
 | size_bytes | integer |  |  |  |  |  |
 | sha256 | text |  |  |  |  |  |
-| content | bytea |  |  |  |  |  |
+| content | bytea |  | 是 |  |  | QM14 S6：证据原件字节（storage = db 时必填；新写 storage = external 时为空，回填行在 S7 前保留旧副本） |
 | uploaded_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
+| storage | text |  |  | 'db'::text |  | QM14 S6：内容放在哪——db 在本表 content 列；external 在库外（object_id 指向 blob_objects，安全域 govflow），开关关着也按此列兼容读 |
+| object_id | bigint |  | 是 |  | blob_objects | QM14 S6：库外对象登记编号（storage = external 时必填，storage = db 时为空） |
 
 ### gf_flow_actions
 
@@ -7992,12 +7996,14 @@ OA-03 站内通知与附件（docs/OA.md 第 6 节）。只加新表，不改已
 | mime | text |  |  |  |  |  |
 | size_bytes | integer |  |  |  |  |  |
 | sha256 | text |  |  |  |  |  |
-| data | bytea |  |  |  |  |  |
+| data | bytea |  | 是 |  |  | QM14 S6：附件原文件字节（storage = db 时必填；新写 storage = external 时为空，回填行在 S7 前保留旧副本）；缩略图 thumb（≤ 200 KB）照旧留库 |
 | thumb | bytea |  | 是 |  |  |  |
 | ref_type | text |  | 是 |  |  |  |
 | ref_id | bigint |  | 是 |  |  |  |
 | bound_at | timestamp with time zone |  | 是 |  |  |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
+| storage | text |  |  | 'db'::text |  | QM14 S6：内容放在哪——db 在本表 data 列；external 在库外（object_id 指向 blob_objects，安全域 oa），开关关着也按此列兼容读 |
+| object_id | bigint |  | 是 |  | blob_objects | QM14 S6：库外对象登记编号（storage = external 时必填，storage = db 时为空） |
 
 ### oa_attendance_covers
 

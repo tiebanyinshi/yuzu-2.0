@@ -158,7 +158,7 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
       const engine = faceEngineOf(config);
       if (engine) {
         const photos = [];
-        for (const id of input.photoIds) photos.push(await ownPhoto(sql, me, id));
+        for (const id of input.photoIds) photos.push(await ownPhoto(sql, config, me, id));
         analyzed = await enrollQuality(engine, photos);
         const problem = analyzed && enrollProblem(analyzed.quality);
         if (problem) throw unprocessable('FACE_QUALITY', problem);

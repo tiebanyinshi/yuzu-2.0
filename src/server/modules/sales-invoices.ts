@@ -27,7 +27,8 @@ import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { todayIn } from '../lib/dates';
 import { dateSchema, idParam, parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
-import { readFile, storePdf } from './inventory/files';
+import { blobOffloadMode, cleanupQuarantinedAfterCommit, withBlobGcSharedLock } from './blobs';
+import { preparePdfForTx, readFile, savePreparedPdfTx, type PreparedPdf } from './inventory/files';
 import { systemStaffId } from './system-staff';
 
 const yuan = (cents: number) => `¥${Math.trunc(cents / 100)}.${String(Math.abs(cents) % 100).padStart(2, '0')}`;
@@ -352,31 +353,51 @@ const IssueInput = z.object({
     .default(null),
 });
 
-/** 登记已开（手工在开票系统里开好，回来填号码、可传 PDF） */
+/** 登记已开（手工在开票系统里开好，回来填号码、可传 PDF；erp 域为 write 时持 blob_gc 共享锁在事务外先写库外，遵守 B7/B9） */
 export async function issueManually(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string): Promise<SalesInvoice> {
   const input = parse(IssueInput, raw);
   if (input.invoiceDate > todayIn(deps.config.timezone)) throw badRequest('开票日不能晚于今天');
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const r = await lockRequest(tx, id, input.version);
-    if (r.status !== 'requested') throw conflict('INVOICE_REQUEST_DONE', '这张申请已经处理过了');
-    if (r.issuedVia === 'sending') throw conflict('INVOICE_SENDING', '这张已经交给开票服务商、结果还没回来；确认服务商没开出以后先改回「申请中」');
-    await assertStillInvoiceable(tx, id);
-    const file = input.pdf ? await storePdf(tx, 'sales_invoice', input.pdf.data, actor) : null;
-    await tx`
-      UPDATE invoice_requests
-      SET status = 'issued', invoice_no = ${input.invoiceNo}, invoice_date = ${input.invoiceDate}, file_id = ${file?.id ?? null}, issued_via = 'manual',
-          handled_by = ${actor.id}, handled_at = now(), version = version + 1
-      WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'invoice_request',
-      targetType: 'invoice_request',
-      targetId: id,
-      detail: { op: 'issue', requestNo: r.requestNo, invoiceNo: input.invoiceNo, via: 'manual' },
-      ip,
+  const runTx = (db: Deps['sql'], prepared: PreparedPdf | null) =>
+    db.begin(async (tx) => {
+      await setTxTimeouts(tx);
+      const r = await lockRequest(tx, id, input.version);
+      if (r.status !== 'requested') throw conflict('INVOICE_REQUEST_DONE', '这张申请已经处理过了');
+      if (r.issuedVia === 'sending') throw conflict('INVOICE_SENDING', '这张已经交给开票服务商、结果还没回来；确认服务商没开出以后先改回「申请中」');
+      await assertStillInvoiceable(tx, id);
+      const file = prepared
+        ? await savePreparedPdfTx(tx, prepared, actor)
+        : input.pdf
+          ? await savePreparedPdfTx(tx, await preparePdfForTx(tx, deps.config, 'sales_invoice', input.pdf.data, { forceDb: true }), actor)
+          : null;
+      await tx`
+        UPDATE invoice_requests
+        SET status = 'issued', invoice_no = ${input.invoiceNo}, invoice_date = ${input.invoiceDate}, file_id = ${file?.id ?? null}, issued_via = 'manual',
+            handled_by = ${actor.id}, handled_at = now(), version = version + 1
+        WHERE id = ${id}`;
+      await writeAudit(tx, {
+        staffId: actor.id,
+        action: 'invoice_request',
+        targetType: 'invoice_request',
+        targetId: id,
+        detail: { op: 'issue', requestNo: r.requestNo, invoiceNo: input.invoiceNo, via: 'manual' },
+        ip,
+      });
+      return file?.registeredExternal ?? false;
     });
-  });
+
+  if (input.pdf && (await blobOffloadMode(deps.sql, 'erp')) === 'write') {
+    const [pre] = await deps.sql<{ status: string; version: number; issuedVia: string | null }[]>`
+      SELECT status, version, issued_via FROM invoice_requests WHERE id = ${id}`;
+    if (pre && pre.status === 'requested' && Number(pre.version) === input.version && pre.issuedVia !== 'sending') {
+      await withBlobGcSharedLock(deps.sql, async (conn) => {
+        const prepared = await preparePdfForTx(conn, deps.config, 'sales_invoice', input.pdf!.data);
+        const registeredExternal = await runTx(conn, prepared);
+        if (registeredExternal) await cleanupQuarantinedAfterCommit(deps.config, 'erp', prepared.sha256);
+      });
+      return getSalesInvoice(deps.sql, id);
+    }
+  }
+  await runTx(deps.sql, null);
   return getSalesInvoice(deps.sql, id);
 }
 
@@ -420,35 +441,50 @@ export async function issueViaProvider(deps: Deps, id: number, raw: unknown, act
     });
     throw unprocessable('EINVOICE_FAILED', `开票服务商没开出来：${error instanceof Error ? error.message : String(error)}`);
   }
-  await deps.sql.begin(async (tx) => {
-    const [r] = await tx<{ status: string; issuedVia: string | null }[]>`SELECT status, issued_via FROM invoice_requests WHERE id = ${id} FOR UPDATE`;
-    if (!r || r.status !== 'requested' || r.issuedVia !== 'sending') {
-      // 中间被人改回了「申请中」或手工登记了：服务商这张记进审计，由财务去服务商那边作废
+  const pdfBase64 = result.pdf.toString('base64');
+  const finishProviderTx = (db: Deps['sql'], prepared: PreparedPdf | null) =>
+    db.begin(async (tx) => {
+      const [r] = await tx<{ status: string; issuedVia: string | null }[]>`SELECT status, issued_via FROM invoice_requests WHERE id = ${id} FOR UPDATE`;
+      if (!r || r.status !== 'requested' || r.issuedVia !== 'sending') {
+        // 中间被人改回了「申请中」或手工登记了：服务商这张记进审计，由财务去服务商那边作废
+        await writeAudit(tx, {
+          staffId: actor.id,
+          action: 'invoice_request',
+          targetType: 'invoice_request',
+          targetId: id,
+          detail: { op: 'provider_late', invoiceNo: result.invoiceNo, providerRef: result.providerRef },
+          ip,
+        });
+        return false;
+      }
+      const p = prepared ?? (await preparePdfForTx(tx, deps.config, 'sales_invoice', pdfBase64, { forceDb: true }));
+      const file = await savePreparedPdfTx(tx, p, actor);
+      await tx`
+        UPDATE invoice_requests
+        SET status = 'issued', invoice_no = ${result.invoiceNo}, invoice_date = ${result.invoiceDate}, file_id = ${file.id}, issued_via = ${adapter.provider},
+            provider_ref = ${result.providerRef}, handled_by = ${actor.id}, handled_at = now(), version = version + 1
+        WHERE id = ${id}`;
       await writeAudit(tx, {
         staffId: actor.id,
         action: 'invoice_request',
         targetType: 'invoice_request',
         targetId: id,
-        detail: { op: 'provider_late', invoiceNo: result.invoiceNo, providerRef: result.providerRef },
+        detail: { op: 'issue', requestNo: req.requestNo, invoiceNo: result.invoiceNo, via: adapter.provider },
         ip,
       });
-      return;
-    }
-    const file = await storePdf(tx, 'sales_invoice', result.pdf.toString('base64'), actor);
-    await tx`
-      UPDATE invoice_requests
-      SET status = 'issued', invoice_no = ${result.invoiceNo}, invoice_date = ${result.invoiceDate}, file_id = ${file.id}, issued_via = ${adapter.provider},
-          provider_ref = ${result.providerRef}, handled_by = ${actor.id}, handled_at = now(), version = version + 1
-      WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'invoice_request',
-      targetType: 'invoice_request',
-      targetId: id,
-      detail: { op: 'issue', requestNo: req.requestNo, invoiceNo: result.invoiceNo, via: adapter.provider },
-      ip,
+      return file.registeredExternal;
     });
-  });
+
+  const [preAfter] = await deps.sql<{ status: string; issuedVia: string | null }[]>`SELECT status, issued_via FROM invoice_requests WHERE id = ${id}`;
+  if (preAfter?.status === 'requested' && preAfter.issuedVia === 'sending' && (await blobOffloadMode(deps.sql, 'erp')) === 'write') {
+    await withBlobGcSharedLock(deps.sql, async (conn) => {
+      const prepared = await preparePdfForTx(conn, deps.config, 'sales_invoice', pdfBase64);
+      const registeredExternal = await finishProviderTx(conn, prepared);
+      if (registeredExternal) await cleanupQuarantinedAfterCommit(deps.config, 'erp', prepared.sha256);
+    });
+  } else {
+    await finishProviderTx(deps.sql, null);
+  }
   const after = await getSalesInvoice(deps.sql, id);
   if (after.status !== 'issued') throw conflict('INVOICE_REQUEST_CHANGED', '服务商开出来了，但这张申请中间被人改过，请刷新后核对（服务商那边的发票号码记在操作审计里）');
   return after;
@@ -533,7 +569,7 @@ export function registerSalesInvoiceRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/erp/sales-invoices/:id/file', { preHandler: ISSUE }, async (req, reply) => {
     const inv = await getSalesInvoice(sql, parse(idParam, req.params).id);
     const [row] = await sql<{ fileId: number | null }[]>`SELECT file_id FROM invoice_requests WHERE id = ${inv.id}`;
-    const file = row?.fileId ? await readFile(sql, Number(row.fileId), 'sales_invoice') : null;
+    const file = row?.fileId ? await readFile(sql, deps.config, Number(row.fileId), 'sales_invoice', { staffId: req.actor.id, via: 'erp.sales_invoice' }) : null;
     if (!file) throw notFound('这张没有发票文件');
     reply.header('Content-Type', 'application/pdf');
     reply.header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(`发票-${inv.invoiceNo ?? inv.requestNo}.pdf`)}`);

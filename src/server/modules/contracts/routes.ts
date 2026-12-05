@@ -10,6 +10,7 @@ import type { Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { notFound } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { readFile } from '../inventory';
 import {
   actOnChange,
   actOnContract,
@@ -114,18 +115,30 @@ export function registerContractRoutes(app: FastifyInstance, deps: Deps) {
     });
   });
   app.get('/api/erp/contracts/files/:id', { preHandler: READ }, async (req, reply) => {
-    // 照片或 PDF（8.0.7 起，迁移 099）：PDF 在浏览器里直接打开
-    const [f] = await sql<{ mime: string; data: Buffer; pdf: boolean; name: string }[]>`
-      SELECT coalesce(i.mime, e.mime) AS mime, coalesce(i.data, e.data) AS data, f.file_id IS NOT NULL AS pdf, f.name
-      FROM contract_files f LEFT JOIN erp_images i ON i.id = f.image_id LEFT JOIN erp_files e ON e.id = f.file_id
+    // 照片或 PDF（8.0.7 起，迁移 099）：PDF 在浏览器里直接打开；PDF 走 readFile 兼容库内/库外读（QM14 S6，不给短链）
+    const [f] = await sql<{ fileId: number | null; imgMime: string | null; imgData: Buffer | null; name: string }[]>`
+      SELECT f.file_id, i.mime AS img_mime, i.data AS img_data, f.name
+      FROM contract_files f LEFT JOIN erp_images i ON i.id = f.image_id
       WHERE f.id = ${param(req)}`;
     if (!f) throw notFound('扫描件不存在');
-    reply.header('content-type', f.mime).header('cache-control', 'private, max-age=31536000, immutable');
-    if (f.pdf) {
+    let mime: string;
+    let data: Buffer;
+    if (f.fileId !== null) {
+      const pdf = await readFile(sql, deps.config, Number(f.fileId), 'contract_scan', { staffId: req.actor.id, via: 'erp.contract_scan' });
+      if (!pdf) throw notFound('扫描件不存在');
+      mime = pdf.mime;
+      data = pdf.data;
+    } else {
+      if (!f.imgMime || !f.imgData) throw notFound('扫描件不存在');
+      mime = f.imgMime;
+      data = f.imgData;
+    }
+    reply.header('content-type', mime).header('cache-control', 'private, max-age=31536000, immutable');
+    if (f.fileId !== null) {
       const fileName = (f.name || '合同扫描件').replace(/\.pdf$/i, '') + '.pdf';
       reply.header('content-disposition', `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`);
     }
-    return reply.send(f.data);
+    return reply.send(data);
   });
   app.get('/api/erp/contracts/:id', { preHandler: READ }, async (req) => detail(param(req)));
 

@@ -12,11 +12,12 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_THUMB_MAX_BYTES, type OaAttachment } from '@shared/oa';
-import type { Db, Tx } from '../../db';
+import type { Db, Sql, Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import type { Actor, Deps } from '../../lib/context';
 import { AppError, conflict, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { blobOffloadMode, cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 
 /** 能传的格式：声明的类型 → 文件头怎么认（文本类不认文件头，只核对是 UTF-8、没有 NUL） */
 const FORMATS: Record<string, { ext: string[]; image?: boolean; sniff: (b: Buffer) => boolean }> = {
@@ -157,7 +158,7 @@ const releaseSlot = (req: FastifyRequest) => {
   uploading.delete(req.id);
 };
 
-export function registerOaAttachmentRoutes(app: FastifyInstance, { sql }: Deps) {
+export function registerOaAttachmentRoutes(app: FastifyInstance, { sql, config }: Deps) {
   const auth = guard();
   const takeSlot = async (req: FastifyRequest, reply: FastifyReply) => {
     await auth.call(app, req, reply);
@@ -188,36 +189,62 @@ export function registerOaAttachmentRoutes(app: FastifyInstance, { sql }: Deps) 
       }
       const sha = createHash('sha256').update(buf).digest('hex');
       type Row = { id: number; fileName: string; mime: string; sizeBytes: number; hasThumb: boolean; uploadedBy: number; sha256: string };
-      const COLS = sql`id, file_name, mime, size_bytes, thumb IS NOT NULL AS has_thumb, uploaded_by, sha256`;
       const actor = req.actor.id;
-      const result = await sql.begin(async (tx) => {
-        // 同一个人的上传串行：限额按库里现在的样子核对，几个请求同时到也不会一起越过
-        await tx`SELECT pg_advisory_xact_lock(hashtextextended('oa_attachment_upload', ${actor}))`;
-        // 同一编号重提：同一个人、同一个文件就返回原来那一个；别的一律拒绝（不占限额）
-        const [prev] = await tx<Row[]>`SELECT ${COLS} FROM oa_attachments WHERE client_key = ${input.clientKey}`;
-        if (prev) {
-          if (Number(prev.uploadedBy) !== actor || prev.sha256 !== sha || prev.fileName !== input.fileName || prev.mime !== input.mime) {
-            throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一个附件，请重新选择文件上传');
+      const assertReplay = (prev: Row) => {
+        if (Number(prev.uploadedBy) !== actor || prev.sha256 !== sha || prev.fileName !== input.fileName || prev.mime !== input.mime) {
+          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一个附件，请重新选择文件上传');
+        }
+      };
+      // 快路径幂等检查：已提交的同一编号直接返回，不重复写库外对象（卷暂不可用时也能查回）
+      const [already] = await sql<Row[]>`
+        SELECT id, file_name, mime, size_bytes, thumb IS NOT NULL AS has_thumb, uploaded_by, sha256
+        FROM oa_attachments WHERE client_key = ${input.clientKey}`;
+      if (already) {
+        assertReplay(already);
+        return toView(already);
+      }
+
+      const writeInTx = (db: Sql, storage: 'db' | 'external') =>
+        db.begin(async (tx) => {
+          // 同一个人的上传串行：限额按库里现在的样子核对，几个请求同时到也不会一起越过
+          await tx`SELECT pg_advisory_xact_lock(hashtextextended('oa_attachment_upload', ${actor}))`;
+          // 同一编号重提：同一个人、同一个文件就返回原来那一个；别的一律拒绝（不占限额）
+          const [prev] = await tx<Row[]>`
+            SELECT id, file_name, mime, size_bytes, thumb IS NOT NULL AS has_thumb, uploaded_by, sha256
+            FROM oa_attachments WHERE client_key = ${input.clientKey}`;
+          if (prev) {
+            assertReplay(prev);
+            return { row: prev, created: false };
           }
-          return { row: prev, created: false };
-        }
-        // 限额：先清掉自己过期没用上的，再核对还没用上的个数、大小与 24 小时内传了多少
-        await tx`DELETE FROM oa_attachments WHERE uploaded_by = ${actor} AND ref_type IS NULL AND created_at < now() - ${UNBOUND_TTL}::interval`;
-        const [used] = await tx<{ pendingFiles: number; pendingBytes: string; dayBytes: string }[]>`
-        SELECT count(*) FILTER (WHERE ref_type IS NULL)::int AS pending_files,
-               coalesce(sum(size_bytes) FILTER (WHERE ref_type IS NULL), 0)::text AS pending_bytes,
-               coalesce(sum(size_bytes), 0)::text AS day_bytes
-        FROM oa_attachments WHERE uploaded_by = ${actor} AND created_at >= now() - interval '24 hours'`;
-        if (used!.pendingFiles + 1 > PENDING_MAX_FILES || Number(used!.pendingBytes) + buf.length > PENDING_MAX_BYTES) {
-          throw unprocessable('ATTACHMENT_QUOTA', `还没用上的附件太多（最多 ${PENDING_MAX_FILES} 个、共 100MB）：先提交手头的单据，没用上的 24 小时后自动清掉`);
-        }
-        if (Number(used!.dayBytes) + buf.length > DAY_MAX_BYTES) throw unprocessable('ATTACHMENT_QUOTA', '24 小时内上传的附件已到 300MB，明天再传');
-        const [row] = await tx<Row[]>`
-        INSERT INTO oa_attachments (client_key, uploaded_by, file_name, mime, size_bytes, sha256, data, thumb)
-        VALUES (${input.clientKey}, ${actor}, ${input.fileName}, ${input.mime}, ${buf.length}, ${sha}, ${buf}, ${thumb})
-        RETURNING ${COLS}`;
-        return { row: row!, created: true };
-      });
+          // 限额：先清掉自己过期没用上的，再核对还没用上的个数、大小与 24 小时内传了多少
+          await tx`DELETE FROM oa_attachments WHERE uploaded_by = ${actor} AND ref_type IS NULL AND created_at < now() - ${UNBOUND_TTL}::interval`;
+          const [used] = await tx<{ pendingFiles: number; pendingBytes: string; dayBytes: string }[]>`
+            SELECT count(*) FILTER (WHERE ref_type IS NULL)::int AS pending_files,
+                   coalesce(sum(size_bytes) FILTER (WHERE ref_type IS NULL), 0)::text AS pending_bytes,
+                   coalesce(sum(size_bytes), 0)::text AS day_bytes
+            FROM oa_attachments WHERE uploaded_by = ${actor} AND created_at >= now() - interval '24 hours'`;
+          if (used!.pendingFiles + 1 > PENDING_MAX_FILES || Number(used!.pendingBytes) + buf.length > PENDING_MAX_BYTES) {
+            throw unprocessable('ATTACHMENT_QUOTA', `还没用上的附件太多（最多 ${PENDING_MAX_FILES} 个、共 100MB）：先提交手头的单据，没用上的 24 小时后自动清掉`);
+          }
+          if (Number(used!.dayBytes) + buf.length > DAY_MAX_BYTES) throw unprocessable('ATTACHMENT_QUOTA', '24 小时内上传的附件已到 300MB，明天再传');
+          const objectId = storage === 'external' ? await registerBlobObject(tx, { domain: 'oa', sha256: sha, sizeBytes: buf.length }) : null;
+          const [row] = await tx<Row[]>`
+            INSERT INTO oa_attachments (client_key, uploaded_by, file_name, mime, size_bytes, sha256, data, thumb, storage, object_id)
+            VALUES (${input.clientKey}, ${actor}, ${input.fileName}, ${input.mime}, ${buf.length}, ${sha}, ${storage === 'external' ? null : buf}, ${thumb}, ${storage}, ${objectId})
+            RETURNING id, file_name, mime, size_bytes, thumb IS NOT NULL AS has_thumb, uploaded_by, sha256`;
+          return { row: row!, created: true };
+        });
+
+      const result =
+        (await blobOffloadMode(sql, 'oa')) === 'write'
+          ? await withBlobGcSharedLock(sql, async (conn) => {
+              // 事务外先写库外对象并读回核对（B7）；卷不可用直接 503，不回落库里（B9）；锁顺序：blob_gc 共享锁 → oa_attachment_upload 事务锁
+              const storage = await placeBufferBlob(conn, config, 'oa', sha, buf);
+              const out = await writeInTx(conn, storage);
+              if (out.created && storage === 'external') await cleanupQuarantinedAfterCommit(config, 'oa', sha);
+              return out;
+            })
+          : await writeInTx(sql, 'db');
       if (result.created) reply.code(201);
       return toView(result.row);
     },
@@ -227,16 +254,32 @@ export function registerOaAttachmentRoutes(app: FastifyInstance, { sql }: Deps) 
     const { id } = parse(idParam, req.params);
     // 看不到的与不存在的一样回 404（编号是连续的，不能靠猜）
     if (!(await readable(sql, req.actor, id))) throw notFound('附件不存在');
-    const [row] = await sql<{ fileName: string; mime: string; body: Buffer | null }[]>`
-      SELECT file_name, mime, ${part === 'thumb' ? sql`thumb` : sql`data`} AS body FROM oa_attachments WHERE id = ${id}`;
-    if (!row?.body) throw notFound('附件不存在');
-    const image = part === 'thumb' || !!FORMATS[row.mime]?.image;
+    let fileName: string;
+    let mime: string;
+    let body: Buffer;
+    if (part === 'thumb') {
+      const [row] = await sql<{ fileName: string; mime: string; body: Buffer | null }[]>`
+        SELECT file_name, mime, thumb AS body FROM oa_attachments WHERE id = ${id}`;
+      if (!row?.body) throw notFound('附件不存在');
+      fileName = row.fileName;
+      mime = row.mime;
+      body = row.body;
+    } else {
+      const [row] = await sql<{ fileName: string; mime: string; sizeBytes: number; storage: 'db' | 'external'; data: Buffer | null; objectKey: string | null }[]>`
+        SELECT a.file_name, a.mime, a.size_bytes, a.storage, a.data, o.key AS object_key
+        FROM oa_attachments a LEFT JOIN blob_objects o ON o.id = a.object_id WHERE a.id = ${id}`;
+      if (!row) throw notFound('附件不存在');
+      fileName = row.fileName;
+      mime = row.mime;
+      body = await readBlobBuffer(sql, config, { storage: row.storage, data: row.data, objectKey: row.objectKey, sizeBytes: Number(row.sizeBytes) }, { staffId: req.actor.id, via: 'oa.attachment' });
+    }
+    const image = part === 'thumb' || !!FORMATS[mime]?.image;
     reply
-      .header('content-type', part === 'thumb' ? 'image/jpeg' : row.mime)
+      .header('content-type', part === 'thumb' ? 'image/jpeg' : mime)
       .header('x-content-type-options', 'nosniff')
       .header('cache-control', 'private, no-store')
-      .header('content-disposition', `${image ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(row.fileName)}`);
-    return reply.send(row.body);
+      .header('content-disposition', `${image ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    return reply.send(body);
   };
   app.get('/api/oa/attachments/:id', { preHandler: guard() }, serve('data'));
   app.get('/api/oa/attachments/:id/thumb', { preHandler: guard() }, serve('thumb'));

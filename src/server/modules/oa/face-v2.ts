@@ -42,6 +42,7 @@ import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { decryptFeature, encryptFeature, faceKeyOf, type FaceKey } from '../../face/crypto';
 import { createLocalEngine, createMockEngine, type FaceEngine, type MeasureResult } from '../../face/engine';
+import { readBlobBuffer } from '../blobs';
 import { cosine, judgeLiveness, LIVENESS_FAILURE_LABELS, QUALITY, QUALITY_ISSUE_LABELS, qualityIssues, randomActions, type FaceMeasure, type LivenessFrame } from '../../face/math';
 import { notify } from './notifications';
 
@@ -131,15 +132,37 @@ async function wipeFace(tx: Tx, staffId: number, note: string): Promise<void> {
 
 // ───────── 量照片 ─────────
 
-/** 读一张自己刚传、还没挂到单据上的照片 */
-export async function ownPhoto(db: Db, staffId: number, id: number): Promise<{ fileName: string; data: Buffer }> {
-  const [p] = await db<{ fileName: string; mime: string; data: Buffer; uploadedBy: number; refType: string | null }[]>`
-    SELECT file_name, mime, data, uploaded_by, ref_type FROM oa_attachments WHERE id = ${id}`;
+type PhotoRow = {
+  id: number;
+  fileName: string;
+  mime: string;
+  sizeBytes: number;
+  storage: 'db' | 'external';
+  data: Buffer | null;
+  objectKey: string | null;
+  uploadedBy: number;
+  refType: string | null;
+};
+/** 附件的行（库内、库外都能读：8.3.79 起 OA 附件可以存到库外，readBlobBuffer 按 storage 读） */
+const PHOTO_COLS = (db: Db) =>
+  db`a.id, a.file_name, a.mime, a.size_bytes, a.storage, a.data, o.key AS object_key, a.uploaded_by, a.ref_type FROM oa_attachments a LEFT JOIN blob_objects o ON o.id = a.object_id`;
+const photoBytes = (db: Db, config: AppConfig, p: PhotoRow, staffId: number, via: string) =>
+  readBlobBuffer(db, config, { storage: p.storage, data: p.data, objectKey: p.objectKey, sizeBytes: Number(p.sizeBytes) }, { staffId, via });
+
+/** 读一张自己刚传、还没挂到单据上的照片（读不出来——库外存储不可用——当服务不可用：由调用方记待人工核对） */
+export async function ownPhoto(db: Db, config: AppConfig, staffId: number, id: number): Promise<{ fileName: string; data: Buffer }> {
+  const [p] = await db<PhotoRow[]>`SELECT ${PHOTO_COLS(db)} WHERE a.id = ${id}`;
   if (!p || Number(p.uploadedBy) !== staffId || p.refType !== null || !p.mime.startsWith('image/')) {
     throw unprocessable('ATTACHMENT_INVALID', '照片没有传上，或已经用过了：请重拍一张');
   }
-  return { fileName: p.fileName, data: p.data };
+  return { fileName: p.fileName, data: await photoBytes(db, config, p, staffId, 'oa.face_photo') };
 }
+
+/** 照片不对（不是自己的、用过了）照旧拒绝；读不出来（库外存储不可用）回 null，当服务不可用 */
+const rethrowInvalid = (e: unknown): null => {
+  if (e instanceof AppError && e.code === 'ATTACHMENT_INVALID') throw e;
+  return null;
+};
 
 /** 录入的第几张要什么角度：0 正面，1、2 稍侧（一左一右，方向在 enrollQuality 里核对） */
 const slotPose = (slot: number) => (slot === 0 ? 'front' : 'turn') as 'front' | 'turn';
@@ -204,28 +227,32 @@ export async function saveFeatures(tx: Tx, key: FaceKey, e: { enrollmentId: numb
   }
 }
 
+/** 一份录入的照片（库内、库外都能读；照片按保留期删了就是空数组） */
+export async function enrollmentPhotos(db: Db, config: AppConfig, enrollmentId: number, staffId: number): Promise<{ fileName: string; mime: string; data: Buffer }[]> {
+  const rows = await db<PhotoRow[]>`SELECT ${PHOTO_COLS(db)} WHERE a.ref_type = 'oa_face' AND a.ref_id = ${enrollmentId} ORDER BY a.id`;
+  const out: { fileName: string; mime: string; data: Buffer }[] = [];
+  for (const r of rows) out.push({ fileName: r.fileName, mime: r.mime, data: await photoBytes(db, config, r, staffId, 'oa.face_enrolled') });
+  return out;
+}
+
 /**
  * 本人已通过的录入的特征（打卡比对用）：没有已通过的为 'none'；旧流程录的（v2 = false）为 'legacy'（只能人工核对）；
  * 新流程录的但还没算特征（录入时服务不可用）的，照片还在就现在补算、存上
  */
-export async function enrolledFeatures(
-  db: Sql,
-  engine: FaceEngine | null,
-  key: FaceKey | null,
-  staffId: number,
-): Promise<{ kind: 'none' } | { kind: 'legacy' } | { kind: 'ok'; features: number[][] } | { kind: 'unavailable' }> {
+export async function enrolledFeatures(db: Sql, config: AppConfig, staffId: number): Promise<{ kind: 'none' } | { kind: 'legacy' } | { kind: 'ok'; features: number[][] } | { kind: 'unavailable' }> {
   const [e] = await db<{ id: number; v2: boolean }[]>`SELECT id, v2 FROM oa_face_enrollments WHERE staff_id = ${staffId} AND status = 'approved'`;
   if (!e) return { kind: 'none' };
   if (!e.v2) return { kind: 'legacy' };
+  const engine = faceEngineOf(config);
+  const key = faceKeyOf(config);
   if (!key || !engine) return { kind: 'unavailable' };
   const rows = await db<{ keyId: string; model: string; iv: Buffer; tag: Buffer; ciphertext: Buffer }[]>`
     SELECT key_id, model, iv, tag, ciphertext FROM oa_face_features WHERE enrollment_id = ${e.id} ORDER BY photo_no`;
   const usable = rows.filter((r) => r.keyId === key.id && r.model === FACE_MODEL);
   if (usable.length) return { kind: 'ok', features: usable.map((r) => decryptFeature(key, r)) };
   // 补算（照片还在）
-  const photos = await db<{ fileName: string; data: Buffer }[]>`
-    SELECT file_name, data FROM oa_attachments WHERE ref_type = 'oa_face' AND ref_id = ${e.id} ORDER BY id`;
-  if (photos.length === 0) return { kind: 'unavailable' };
+  const photos = await enrollmentPhotos(db, config, Number(e.id), staffId).catch(() => null);
+  if (!photos?.length) return { kind: 'unavailable' };
   const all: number[][] = [];
   for (const p of photos) {
     const r = await engine.measure(p.data, { feature: true, hint: p.fileName });
@@ -246,8 +273,9 @@ const bestScore = (feature: number[] | undefined, enrolled: number[][]) => (feat
 /** 单张自拍的比对（员工小程序旧版没有活体时）：返回结果与分数；不可用记待人工核对 */
 export async function judgeSelfie(sql: Sql, config: AppConfig, staffId: number, imageId: number): Promise<{ result: FaceResult; score: number | null; detail: Record<string, unknown> }> {
   const engine = faceEngineOf(config);
-  const probe = await ownPhoto(sql, staffId, imageId);
-  const enrolled = await enrolledFeatures(sql, engine, faceKeyOf(config), staffId);
+  const probe = await ownPhoto(sql, config, staffId, imageId).catch(rethrowInvalid);
+  if (!probe) return { result: 'pending', score: null, detail: { reason: 'photo_unreadable' } };
+  const enrolled = await enrolledFeatures(sql, config, staffId);
   if (enrolled.kind !== 'ok' || !engine) return { result: 'pending', score: null, detail: { reason: enrolled.kind } };
   const m = await engine.measure(probe.data, { feature: true, hint: probe.fileName });
   if (!m.ok) return { result: 'pending', score: null, detail: { reason: m.reason } };
@@ -309,7 +337,7 @@ function challengeResult(c: ChallengeRow, rules: FaceRules): FaceChallengeResult
 async function judgeChallenge(sql: Sql, config: AppConfig, c: ChallengeRow, frames: { step: 'start' | 'end' | number; data: Buffer }[]) {
   const engine = faceEngineOf(config);
   const rules = await loadFaceRules(sql);
-  const enrolled = await enrolledFeatures(sql, engine, faceKeyOf(config), c.staffId);
+  const enrolled = await enrolledFeatures(sql, config, c.staffId);
   if (!engine) return { faceResult: 'pending' as const, liveness: 'none' as FaceLiveness, score: null, detail: { reason: 'unconfigured' } };
   const measured: LivenessFrame[] = [];
   for (const f of frames) {
@@ -482,7 +510,8 @@ export function registerOaFaceV2Routes(app: FastifyInstance, { sql, config }: De
   // 录入前单张核对：拍一张就告诉员工合不合格（不存结果，提交时再量一遍）
   app.post('/api/oa/face/check', { preHandler: guard() }, async (req): Promise<FaceCheckResult> => {
     const input = parse(CheckInput, req.body);
-    const photo = await ownPhoto(sql, req.actor.id, input.imageId);
+    const photo = await ownPhoto(sql, config, req.actor.id, input.imageId).catch(rethrowInvalid);
+    if (!photo) return { quality: null, note: '照片暂时读不出来（附件存储不可用），照片交给人事看' };
     const engine = faceEngineOf(config);
     if (!engine) return { quality: null, note: '人脸核对服务没开，照片交给人事看' };
     const r = await engine.measure(photo.data, { feature: false, hint: photo.fileName });
