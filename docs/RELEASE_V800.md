@@ -120,9 +120,9 @@
 | Z4   | 登录按来源 IP 限次（8.0.1 做）                | 同一来源 IP 10 分钟失败 30 次先拦 15 分钟；同一账号在同一来源错 5 次锁 5 分钟，不影响别的来源 |
 | Z5   | 管理后台、ERP 是否只在店里与 Tailscale 内打开 | 公网开放以后，管理后台、ERP 只在店里与 Tailscale 内打开，公网只给前台用得到的页面             |
 
-## 5. QM14 S7 · 清旧列与停机窗口物理空间回收（`VACUUM FULL`，8.3.83 起）
+## 5. QM14 S7 · 清旧列与停机窗口物理空间回收（`VACUUM FULL`，8.3.85 起）
 
-`v8.3.83`（迁移 `799`）**不会自动删除任何库内附件旧副本**，也不自动执行 `VACUUM FULL`。执行以下运维步骤前须全部满足前置门槛（`docs/BLOB_OFFLOAD.md` 第 4.12 节、`docs/BLOB_OFFLOAD_S3_S7.md` 第 8 节）：
+`v8.3.85`（迁移 `799`）**不会自动删除任何库内附件旧副本**，也不自动执行 `VACUUM FULL`。执行以下运维步骤前须全部满足前置门槛（`docs/BLOB_OFFLOAD.md` 第 4.12 节、`docs/BLOB_OFFLOAD_S3_S7.md` 第 8 节）：
 
 1. **前置核对（逐项打勾）**：
    - 待清安全域已切 `blob-mode write --domain <域>` 且 `blob-backfill --domain <域>` 全部搬完、`blob-check --verify` 0 异常；

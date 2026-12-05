@@ -199,6 +199,11 @@ export interface TeamSplit {
   /** 收预付时用的种类：成员收「预付当前消费」，主手牌收「团队主牌预付」 */
   prepayKind: 'current_bill_prepay' | 'group_master_prepay';
   /** 不能离场的原因（有就不能办，按顺序说第一条） */
+  /**
+   * 主手牌先走：在店还没选票种的成员手牌（收银台排查 2026-12-05 #11）。他们的门票不在 teamDue 里，照 CQ15 由最后结账的人补；
+   * 只为提示收银员，不拦。不是主手牌、升级前的服务端没有这一项
+   */
+  noTicketTags?: string[];
   blockers: string[];
   members: TeamSplitMember[];
 }

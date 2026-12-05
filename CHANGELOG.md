@@ -1,6 +1,6 @@
 # 变更记录
 
-## v8.3.83 · 附件存到库外 S7（QM14，迁移 799）：清旧列两层守卫与按批清理 `blob-purge-db-copies`
+## v8.3.85 · 附件存到库外 S7（QM14，迁移 799）：清旧列两层守卫与按批清理 `blob-purge-db-copies`
 
 按店主 2026-12-05 指示提前落地 S7 代码并支持按需缩短回退观察期（`docs/BLOB_OFFLOAD.md` 第 4.12 节、`docs/BLOB_OFFLOAD_S3_S7.md` 第 8 节）。**迁移 `799` 仅做毫秒级 DDL，不扫描、不修改、不删除任何旧数据**，线上默认行为零变化。
 
@@ -8,6 +8,27 @@
 - **按批清理命令 `blob-purge-db-copies`（`blob-purge.ts`、`blob-gc.ts`、`cli.ts`）**：仅店主账号经办，白名单校验参数防止拼错（如 `--dryrun`）；与 S4 GC 共用 `collectRollbackBlockedDomains()`（默认 30 天，支持 `blob-gc-mode --rollback-days N` 缩短）；四重门禁（须 `write` 档位、回退窗口拦截/显式 `--skip-rollback-window` 留痕、默认核对 `backed_up_at`、在 `blob_gc` 共享锁内逐个核对库外对象 SHA-256 与工资条密文一致性）；仅清 `storage = 'external'` 行旧副本（保留 `oa_attachments.thumb`、`oa_payroll_files.iv/tag/key_id` 及全部 `storage = 'db'` 行）；主键升序游标断点续跑、每批一事务（默认 20 行）、每批记 `blob_db_copies_purged` 审计，`--validate` 记 `blob_purge_validated` 审计。
 - **封口后搬回/再回填与可观测性（`blob-moves.ts`、`blobs.ts`、`AuditTab.tsx`）**：`blob-pull-back` 在封口后照旧无损可用（`training` 事务外先校验、事务内先切 `db` 后写块）；封口后再 `blob-backfill` 自动同步置空旧副本；`blob-check` 增显各表仍留库内旧副本份数/字节数与 `S7 已封口域`；审计页补齐两条中文标签。
 - 停机窗口 `VACUUM FULL` 运维步骤写入 `docs/RELEASE_V800.md` 第 5 节；附带 S6 第 2 批发版记录 `docs/releases/v8.3.81.md`；同步重生成 `docs/DATA_DICTIONARY.md` 并更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。
+
+## v8.3.84 · 收银后端整理：checkout.ts 按职责拆成 6 个文件
+
+店主 2026-12-05「希望拆分」（`docs/CASHIER_RESCUE.md` 第 4 节）。`src/server/modules/frontdesk/checkout.ts` 原来 1,403 行，拆成：
+
+- `checkout-input.ts` 请求格式（各种收款方式、结账与反结账的输入）
+- `checkout-preview.ts` 结账前核对
+- `checkout-payments.ts` 收款入账（手牌结账与桌台结账共用）
+- `checkout-void.ts` 反结账
+- `checkout-read.ts` 查询（结账单详情、用到的权益、某天的结账列表）
+- `checkout.ts` 只留结账本身（约 450 行），并照旧导出上面这些，调用方不用改
+
+**代码逐行不变**：除 4 个内部函数加 `export` 外没有一行逻辑改动（按行比对过）；结账金额特征化用例（8.3.82）与结账相关集成用例全过。
+
+## v8.3.83 · 主手牌先走时提示还没选票种的成员
+
+收银台五个功能排查的 #11（`docs/CASHIER_RESCUE.md` 第 5 节）：主手牌先离场时，全团应收不含还没选票种的成员门票（照 CQ15 由最后结账的人补），原来收银员看不出来。
+
+- **团队分账多一项 `noTicketTags`**（只有主手牌的分账有）：还没选票种的成员手牌。
+- **「本人买单（团队先离场）」那一问**里提醒一句「手牌 X 还没选票种，门票不在全团应收里（最后一起结账时补）」。只提示、不拦，钱的算法不变。
+- 集成用例：分账列出没选票种的成员，成员的分账没有这一项。
 
 ## v8.3.82 · 收银台结账金额特征化用例
 
