@@ -979,6 +979,11 @@ async function main() {
           console.log(`OA 附件（oa）：库里 ${sum.tables.oa.db} 份，库外 ${sum.tables.oa.external} 份`);
           console.log(`ERP 文件（erp）：库里 ${sum.tables.erp.db} 份，库外 ${sum.tables.erp.external} 份`);
           console.log(`GovFlow 证据（govflow）：库里 ${sum.tables.govflow.db} 份，库外 ${sum.tables.govflow.external} 份`);
+          console.log(`工资条原件密文（payroll）：库里 ${sum.tables.payroll.db} 份，库外 ${sum.tables.payroll.external} 份`);
+          console.log(`Design 素材（design）：库里 ${sum.tables.design.db} 份，库外 ${sum.tables.design.external} 份`);
+          console.log(`电子菜单图片（media / emenu_images）：库里 ${sum.tables.emenu.db} 份，库外 ${sum.tables.emenu.external} 份`);
+          console.log(`工作台素材（media / studio_assets）：库里 ${sum.tables.studio.db} 份，库外 ${sum.tables.studio.external} 份`);
+          console.log(`技师照片（media / technician_photos）：库里 ${sum.tables.technicianPhotos.db} 份，库外 ${sum.tables.technicianPhotos.external} 份`);
           for (const o of sum.objects) console.log(`库外对象 ${o.status}：${o.n} 个，${o.bytes} 字节`);
           if (args.includes('--verify') && store) {
             const r = await verifyAllBlobObjects(sql, store);
