@@ -907,6 +907,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       billLockedAt: string | null;
       billLockedByName: string | null;
       billLockReason: string | null;
+      teamLeftAt: string | null;
     }[]
   >`
     SELECT v.id, v.visit_no, v.status, v.zone, v.guest_label, v.guest_category, v.business_date, v.checked_in_at, ${backfillMarkSql(db, 'v.checkin_key')} AS backfill,
@@ -918,7 +919,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
            t.service_status AS tag_service_status, t.service_note AS tag_service_note,
            os.display_name AS vip_override_by_name,
            v.away_since, rk.display_name AS risk_approved_by_name, v.risk_approved_at, v.risk_reason,
-           v.bill_locked_at, bl.display_name AS bill_locked_by_name, v.bill_lock_reason
+           v.bill_locked_at, bl.display_name AS bill_locked_by_name, v.bill_lock_reason, v.team_left_at
     FROM visits v JOIN bills b ON b.id = v.bill_id JOIN hand_tags t ON t.id = v.tag_id
     JOIN staff s ON s.id = v.checked_in_by LEFT JOIN staff cs ON cs.id = v.closed_by LEFT JOIN staff os ON os.id = v.vip_override_by
     LEFT JOIN staff rk ON rk.id = v.risk_approved_by LEFT JOIN staff bl ON bl.id = v.bill_locked_by
@@ -1168,7 +1169,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     lines,
     deposits,
     awayLock,
-    billLock: v.billLockedAt ? { lockedAt: new Date(v.billLockedAt).toISOString(), lockedByName: v.billLockedByName ?? '', reason: v.billLockReason } : null,
+    billLock: v.billLockedAt ? { lockedAt: new Date(v.billLockedAt).toISOString(), lockedByName: v.billLockedByName ?? '', reason: v.billLockReason, teamLeft: !!v.teamLeftAt } : null,
     group,
     history,
     serverTime: now!.now,

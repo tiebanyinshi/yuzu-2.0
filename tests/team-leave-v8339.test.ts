@@ -109,6 +109,9 @@ describe('全部挂主', () => {
     expect(row.teamLeftAt).not.toBeNull();
     expect(new Date(row.ticketEndAt!).getTime()).toBe(new Date(row.teamLeftAt!).getTime());
     expect(row.billLockedAt).not.toBeNull();
+    // 收银台排查 2026-12-05：详情里的锁单标着「团队先离场」，页面据此不把它送去解锁、锁单条写对原因；在店的那张没有
+    expect((await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v.T002!}`)).body.billLock).toMatchObject({ reason: '团队成员已离场', teamLeft: true });
+    expect((await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v.T001!}`)).body.billLock).toBeNull();
     // 再办一次（新编号）：已离场
     expect(code(await leave(v.T002!))).toBe('TEAM_LEAVE_BLOCKED');
     // 离场以后不能再挂账、不能解锁
