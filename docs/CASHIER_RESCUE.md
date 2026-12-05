@@ -29,16 +29,67 @@
 ## 2. 店主 2026-12-05 截图里的问题
 
 1. **团队结账时中栏的消费明细不见了**（`/crm/cashier?v=7`，A8060 与 B8186 一起结、已锁单、三笔预付）。原因不在团队或锁单的渲染分支：中栏是「抬头（不缩）+ 明细滚动区（`flex-1 min-h-0`）+ 整单优惠与调整（不缩）+ 小计（不缩）」，团队卡片、锁单横幅把抬头撑高，三笔预付把「整单优惠与调整」撑高，收银机 1280×720 上明细滚动区被挤到 **0 高**，只露出 B8186 那一条吸顶的牌头。修法：团队卡片与「整单优惠与调整」都放进明细滚动区（团队卡在最上面、调整在最下面），抬头只留牌号一行、小计一行，滚动区至少 120 高。用例：`e2e/frontline-cashier.spec.ts`「收银台抢救…中栏的消费明细照样看得到」（修复前量到 0 高、失败）。
-2. **界面重复太多**：下一个 PR（第 3 节清单里列了哪些重复）。
+2. **界面重复太多**：第二块，逐条见第 3.1 节（哪些去掉、哪些留着、为什么）。
 3. **新版少了后端已有的功能、设置与前台对不齐**：再下一个 PR，照第 3 节的对照表补齐；没定的经营规则写默认值、标「待确认」进 `docs/PENDING_DECISIONS.md`。
 4. **点侧栏「预约」侧栏展开成旧样子**：侧栏「只留图标」只认发卡台、收银台、点单那几个地址，「预约」虽然在「前台」组里，宽屏上照别的页默认展开（1440 宽量到 200）。改成「前台」组的页（发卡台、收银台、柜况、预约、团队预订、客诉台账）都只留图标；别的组照旧。用例：`e2e/old-addresses.spec.ts`「店长打开合并页的 -old…」里从收银台点「预约」（修复前失败）。
 
-## 3. 现状清单（第 1 步，逐步补全）
+## 3. 现状清单（第 1 步，2026-12-05 只读核对）
 
-下一个 PR 起逐项填：旧版有、新版没有的功能；设置有、前台没接上（或前台有、设置管不了）的；重复的部件与逻辑；没人用的代码；数据库缺的约束、索引、注释。迁移号用 `docs/ROADMAP.md` 第 7 节留给收银线的 `828`、`829`（用之前再核对一次还空着）。
+路径缩写：FL = `src/client/features/frontline`，FDc = `src/client/features/frontdesk`，SV = `src/server/modules`。旧版收银台的代码在 `22f2c62^`（8.3.22 删掉的那次）。处置一栏：**修** = 这次抢救里做；**待定** = 经营规则，写进 `docs/PENDING_DECISIONS.md` 等店主；**不补** = 店主已定（`docs/FRONTLINE_MERGE.md` 第 34 行）。
+
+### 3.1 界面上重复的信息（问题 2）
+
+| 重复                                                                   | 处置                                                                                                      |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 左栏每行、中栏每个牌头都写「这次结」，左栏的勾已经说明了               | 修（第二块）：只把例外的「这次不结」写出来                                                                |
+| 几张一起结时，中栏底下「本手牌 N 项 小计」与焦点手牌牌头上的小计重复   | 修（第二块）：一张牌时才有这一行                                                                          |
+| 收款前「应收」两个大字：小票底下一个、结账区一个                       | 修（第二块）：关键金额只在结账区；小票上照打印的样子写一行；收款中小票那里是「还差 / 找零」               |
+| 左栏标题「团队手牌 · 本次结账」与「全选 / 全不选」在 1280×720 挤成两行 | 修（第二块）：标题改「本次结账」，按钮不折行                                                              |
+| 中栏抬头的牌号、会员名，与紧跟着的焦点手牌牌头                         | 留：牌头是连续排里分隔几张牌的，焦点手牌不在第一张时少了它分不清哪几行是谁的                              |
+| 页头「团队待结」与中栏团队卡片                                         | 留：页头是全店有人先离场的团（点一下去那张牌），团队卡片是这张牌的套餐与备注（收银需求 10），不是同一件事 |
+| 小票的逐项明细与中栏明细                                               | 留：小票是给客人看的预结样子（打印出来就是它）                                                            |
+
+### 3.2 设置 → 前台（问题 3）
+
+规则来源 `FrontdeskRules`（`src/shared/frontdesk.ts`），后台在 `CashierRulesCard.tsx`、`TagsTab.tsx`。
+
+- **已接上**：`selfVoidMinutes`、`lineDiscountFloors`、`lostTagFeeCents`、`buyCodes`、`tagDepositDefaultCents`、`tagDepositMaxCents`、`billUnlockRequireAuth`、`hkdRatePpm`、`bigChangeCents`、`vipOverrideEnabled`。
+- **只在服务端用、前台不必提示**：`overtimeGraceMinutes`（门票算钱）、`invoiceQrBaseUrl`（打印）。
+- **没接上 · 修**：风险手牌的「挂账多」门槛写死 ¥2,000（FL/`cashierDeskModel.ts` 的 `RISK_AMOUNT_CENTS`，注释写着「接后台参数时再换」），在店时长用固定档；后台「客人规则」`GuestRules.risk.amountCents / stayHours` 已经能设，收银台改读它。
+- **没接上 · 待定**：`overtimeSurchargeHourlyCents`（超时加收每小时）——旧版预填超时加收用它，新版发卡台不预填、收银台没有加收入口。
+- **形同虚设**：`ticketDowngradeRequireAuth`——代码开关 `TICKET_AUTH_ENABLED = false`（`src/shared/grants.ts`），前后台都不看、后台也藏着；照旧，留给店主定要不要降档授权。
+
+### 3.3 前台写死、后台改不了的（问题 3，多半是经营规则）
+
+| 写死的                                                                                                    | 位置                                                           | 处置                                                                                           |
+| --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| 抹零抹到十元（¥593.35 → ¥590），每次要授权，没有开关和每单上限                                            | FL/`cashierDeskActions.ts` `cmdRound`                          | 待定（`PENDING_DECISIONS` 3.2 已有「走优惠并经授权」）；注释「去掉个位以下」与代码不符，修注释 |
+| 整单打折 / 减免一律要经理授权，没有金额门槛                                                               | FL/`cashierDeskAdjust.tsx`；SV/`frontdesk/bill-adjustments.ts` | 待定                                                                                           |
+| 收款方式的种类、顺序、默认                                                                                | FL/`cashierDeskModel.ts` `PAY_METHODS`                         | 待定                                                                                           |
+| 解锁、撤团购券、降档、打折的原因选项；打折原因在 `cashierDeskTicket.tsx` 与 `CashierLineOps.tsx` 各写一份 | FL                                                             | 修：打折原因合成一份；改成后台可设的待定                                                       |
+| 锁牌外出最多 4 小时                                                                                       | `src/shared/away-lock.ts`                                      | 待定                                                                                           |
+| 找零超过应收 2 倍也要确认                                                                                 | `src/shared/cashier-v8230.ts`                                  | 待定                                                                                           |
+| 结账备注固定空（服务端收 200 字）                                                                         | FL/`CashierDeskPage.tsx`                                       | 不补（店主定过）                                                                               |
+
+### 3.4 后端有、新版前台没用的接口；旧版有、新版没有的功能
+
+- 没有任何前端调用：`GET /api/frontdesk/preview`（旧版「预结账」框；新版用 `checkout-preview`）、`PUT /visits/:id/preferences`（旧版客人偏好卡）、`GET /api/frontdesk/dining-subtotals`（旧版「只看餐饮」）、`POST /incidents/:id/assign`（异常指派，店主定不补）、`GET /api/frontdesk/coupons`、`POST /api/frontdesk/tags/batch`（旧版也没调过）。处置：确认没有别的调用方（小程序、员工小程序、脚本）以后删接口，进后端梳理那一块。
+- 店主定了不补的：在店清单的筛选排序、F1 充卡、组合同行（收银台只能退出同行）、账单抬头的风险提示、结账备注、买单时选票种、平台核销入口、快捷键一览、餐饮退菜。
+- 新版标「暂未开放」的：F2 促销、买单不离场（⇧空格）、操作日志、服务费、附加费、审批中心——都是待定（`FRONTLINE_CASHIER_API.md` 第 8 项等）。
+- 文档过期：`FRONTLINE_CASHIER_API.md` 第 3 节写锁单、解锁「暂未开放」，8.3.27 起已能用。
+
+### 3.5 没人用、重复的代码
+
+- 只在本文件用、可以去掉 `export` 的：FL/`cashierDeskModel.ts` `PAY_METHODS`、`cashierDeskCard.ts` `CashierCardOptions`、`cashierDeskPrepay.ts` `PrepayAnswer` 与 `prepayBreakdown`、`cashierDeskTeamLeave.tsx` `teamSplitText`、`TeamCard.tsx` `teamCardKey` 与 `useVisitTeam`；FDc/`guest.tsx` `useRiskAlerts`、`parts.tsx` `groupShort`、`payments.tsx` 的 `newRow` 等四个、`CheckoutReceipt.tsx` `PerkMarks`、`pending.tsx` 的四个。为用例导出的（`walletBlockReason`、`groupPrepayDue`、`resolveTeam`、`opsPath`、`CASH_RULES_STALE_CODES`）留着。
+- 重复：打折原因两份（见 3.3）；整单打折金额 `discountAmountOf` 前台、服务端各一份（挪进 `src/shared/`，两边用一份）；港元汇率、大额找零看板 `board.rules` 已有，FDc/`payments.tsx` 的 `useCashRules` 又单独请求一次 `/api/frontdesk/rules`。
+
+### 3.6 数据库（后端梳理那一块再查）
+
+缺的约束、索引、表注释照 `docs/DB_REVIEW_V8147.md` 的做法查 `visit_*`、`checkout*`、`tag_deposits`、`visit_bill_*` 这几组表，迁移号用 `828`、`829`（用之前在 `docs/ROADMAP.md` 第 7 节核对还空着）。
 
 ## 4. 进度
 
-| PR    | 内容                                             |
-| ----- | ------------------------------------------------ |
-| 本 PR | 第 1 节方法；第 2 节问题 1、4 修好并加浏览器用例 |
+| PR     | 内容                                             |
+| ------ | ------------------------------------------------ |
+| #210   | 第 1 节方法；第 2 节问题 1、4 修好并加浏览器用例 |
+| 第二块 | 第 3 节现状清单；3.1 的界面重复                  |
