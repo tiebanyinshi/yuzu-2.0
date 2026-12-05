@@ -249,6 +249,9 @@ export const FENCED_OPS = [
   // 8.2.46 业财法审批的发起与处理（员工小程序线要的「确认作废」，迁移 782）
   'gf_create',
   'gf_act',
+  // 8.3.64 新建审批模板、员工信息导入覆盖（迁移 836，Codex 安全审查 713ae22）：编号记在 oa_approval_templates.client_key、oa_staff_overwrites.client_key
+  'oa_template_create',
+  'oa_staff_overwrite',
 ] as const;
 export type FencedOp = (typeof FENCED_OPS)[number];
 
@@ -310,6 +313,8 @@ export async function fenceKey(tx: Tx, key: string, opType: FencedOp, staffId: n
   // 8.2.46 业财法审批：发起记在 gf_docs.client_key、处理记在 gf_flow_actions.client_key，已提交的查回，不登记作废（Codex 审查 #102）
   if (opType === 'gf_create' && (await tx`SELECT 1 FROM gf_docs WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
   if (opType === 'gf_act' && (await tx`SELECT 1 FROM gf_flow_actions WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
+  if (opType === 'oa_template_create' && (await tx`SELECT 1 FROM oa_approval_templates WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
+  if (opType === 'oa_staff_overwrite' && (await tx`SELECT 1 FROM oa_staff_overwrites WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
   const rows = await tx`
     INSERT INTO op_fences (key, op_type, staff_id) VALUES (${key}, ${opType}, ${staffId})
     ON CONFLICT (key, op_type) DO NOTHING RETURNING key`;

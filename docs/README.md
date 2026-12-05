@@ -136,6 +136,7 @@
 - [`MEMBERS_V8115.md`](MEMBERS_V8115.md)：8.1.16 会员中心：建档先选卡类型、表单字段补全
 - [`MULTISTORE_V8022.md`](MULTISTORE_V8022.md)：8.0.22 设计 · 多门店、多店多仓、多公司主体（MD-A、MD-B、MD-C）
 - [`OA.md`](OA.md)：OA 办公：考勤打卡、审批、即时通讯、工资条（店主 2026-11-22）
+- [`OA_APPROVAL_V2.md`](OA_APPROVAL_V2.md)：OA 审批流程管理 2.0（8.3.64）
 - [`OA_MOBILE.md`](OA_MOBILE.md)：员工办公 v1.1（PC + 手机 H5）
 - [`ORDERS_V8015.md`](ORDERS_V8015.md)：订单查询与部门项目明细（8.0.15）
 - [`PATROL_V809.md`](PATROL_V809.md)：安保巡场与员工工作台（8.0.9）
@@ -390,7 +391,9 @@
 - [`releases/v8.3.55.md`](releases/v8.3.55.md)：v8.3.55 · 大屏换到原地址、旧版删了：电视与导览屏开新版按 F10（QM15）
 - [`releases/v8.3.56.md`](releases/v8.3.56.md)：v8.3.56 · 收银需求清单 12-04 整份、前台各页适配不同屏幕、收进 5 套 UI skill
 - [`releases/v8.3.57-pr200.md`](releases/v8.3.57-pr200.md)：v8.3.57（#200）· 界面手艺的检查并进 check:gov
+- [`releases/v8.3.57.md`](releases/v8.3.57.md)：v8.3.57 · 一线几条按需求方（FL2–FL6）：排队的钟、改已做完的安排、休息大厅床位、锁牌外出押金可收可不收、换退不用写原因
 - [`releases/v8.3.58.md`](releases/v8.3.58.md)：v8.3.58 · 附件存到库外 S3（QM14）：备份对象清单、增量拷贝、恢复核对与异地副本增量上传
 - [`releases/v8.3.59.md`](releases/v8.3.59.md)：v8.3.59（#202）· 8.3.57 的更正记录与 CI 用时表
+- [`releases/v8.3.60.md`](releases/v8.3.60.md)：v8.3.60（#203）· 物料导入认三种表、追加 / 全部覆盖；采购商城 SKU 批量导入
 
 <!-- docs-index:end -->

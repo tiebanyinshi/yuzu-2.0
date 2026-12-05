@@ -2,11 +2,14 @@
 //   · 列表：待我审批、我发起的、抄送我的、我处理过的（状态筛选、往下翻）；「发起审批」到 ApprovalForm.tsx。
 //   · 详情：表单内容、附件、审批链、时间线；审批人通过 / 驳回（必填原因）/ 转交，发起人撤销 / 催办 / 修改后重新提交，相关的人评论；抄送人打开记已读；等谁审批就能「找他聊」（OA-16）。
 //   · 提交与处理带操作编号、先记在本机再发；没收到结果的在列表页上方查回、原样重提或作废（只看本人的）。
+//   · 8.3.64（docs/OA_APPROVAL_V2.md 第 5 节）：自己建的、或被创建人指定为编辑人的模板，在这里「模板管理」里改
+//     （被指定的普通员工没有后台「办公审批」的入口，店主 2026-12-05「创建人或创建人指定的可以对模板进行编辑」）。
+//   · 8.3.64（docs/OA_APPROVAL_V2.md 第 4 节）：审批人可以「退回」到之前通过过的某一级（写原因，那一级起重新审）；结束了的单可以「归档」，列表里按「已归档」筛。
 
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageCircle, Paperclip, Plus } from 'lucide-react';
+import { ChevronLeft, MessageCircle, Paperclip, PenLine, Plus } from 'lucide-react';
 import {
   APPROVAL_EVENT_LABELS,
   APPROVAL_STATUS_LABELS,
@@ -21,6 +24,7 @@ import {
   type ApprovalStatus,
   type ApprovalSummary,
   type HalfDay,
+  type ManagedTemplate,
 } from '@shared/oa-approval';
 import type { LeaveType } from '@shared/oa';
 import { formatYuan } from '@shared/money';
@@ -39,6 +43,7 @@ import { Badge, Button, Card, Field, Input, Segmented, Select, Skeleton } from '
 import { waited } from '../approvals/ApprovalProgress';
 import { ApprovalTimeline, type TimelineLevel } from '../approvals/ApprovalTimeline';
 import { NewApprovalPage, OptionsFailed } from './ApprovalForm';
+import { DesignerTab } from './ApprovalDesigner';
 
 const KEY = ['oa', 'approvals'] as const;
 const STATUS_TONE: Record<ApprovalStatus, 'yuzu' | 'pine' | 'clay' | 'neutral'> = { pending: 'yuzu', approved: 'pine', rejected: 'clay', withdrawn: 'neutral' };
@@ -48,6 +53,7 @@ export function ApprovalPages() {
   const { pathname, search } = useLocation();
   const parts = pathname.replace(/\/$/, '').split('/').slice(3);
   const fromId = Number(new URLSearchParams(search).get('from')) || null;
+  if (parts[0] === 'templates') return <MyTemplatesPage />;
   if (parts[0] === 'new') return <NewApprovalPage code={parts[1] ?? null} fromId={fromId} />;
   if (parts[0] && /^\d+$/.test(parts[0])) return <ApprovalDetailPage id={Number(parts[0])} />;
   return <ApprovalListPage />;
@@ -60,16 +66,20 @@ function ApprovalListPage() {
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const box = (params.get('box') as ApprovalBox | null) ?? 'todo';
+  // 状态筛选；「已归档」单独一项（归档的单默认不在列表里）
   const [status, setStatus] = useState('');
+  const filter = status === 'archived' ? '&archived=1' : status ? `&status=${status}` : '';
   const summary = useQuery({ queryKey: [...KEY, 'summary'], queryFn: () => api.get<ApprovalSummary>('/api/oa/approvals/summary') });
   const list = useInfiniteQuery({
     queryKey: [...KEY, 'list', box, status],
-    queryFn: ({ pageParam }) => api.get<ApprovalPage>(`/api/oa/approvals?box=${box}${status ? `&status=${status}` : ''}${pageParam ? `&before=${pageParam}` : ''}`),
+    queryFn: ({ pageParam }) => api.get<ApprovalPage>(`/api/oa/approvals?box=${box}${filter}${pageParam ? `&before=${pageParam}` : ''}`),
     initialPageParam: 0,
     getNextPageParam: (last) => last.next ?? undefined,
   });
   const items = list.data?.pages.flatMap((p) => p.items) ?? [];
   const s = summary.data;
+  // 自己建的、被指定为编辑人的模板（管理员看到全部）：有才显示入口
+  const editable = useQuery({ queryKey: ['oa', 'approval-designer', 'list'], queryFn: () => api.get<ManagedTemplate[]>('/api/oa/approval/designer/templates') });
   return (
     <>
       <div className="max-md:hidden">
@@ -78,9 +88,19 @@ function ApprovalListPage() {
       <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:p-7">
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-[17px] font-bold text-ink md:hidden">审批</h1>
+          {!!editable.data?.length && (
+            <Link
+              to="/oa/approvals/templates"
+              className="tap relative ml-auto inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-line-strong bg-card px-3 text-[14px] font-semibold text-ink hover:border-pine"
+              data-testid="oa-my-templates"
+            >
+              <PenLine className="size-4" />
+              模板管理
+            </Link>
+          )}
           <Link
             to="/oa/approvals/new"
-            className="tap relative inline-flex h-9 shrink-0 items-center gap-1 rounded-md bg-pine px-3 text-[14px] font-semibold text-white md:ml-auto"
+            className={`tap relative inline-flex h-9 shrink-0 items-center gap-1 rounded-md bg-pine px-3 text-[14px] font-semibold text-white ${editable.data?.length ? '' : 'md:ml-auto'}`}
             data-testid="oa-approval-new"
           >
             <Plus className="size-4" />
@@ -109,6 +129,7 @@ function ApprovalListPage() {
                 {APPROVAL_STATUS_LABELS[k]}
               </option>
             ))}
+            {box !== 'todo' && <option value="archived">已归档</option>}
           </Select>
         </div>
         {list.isPending ? (
@@ -125,6 +146,7 @@ function ApprovalListPage() {
                   <div className="flex items-center gap-2">
                     {box === 'cc' && !a.ccReadAt && <span className="size-2 rounded-full bg-clay" aria-label="未读" />}
                     <span className="min-w-0 flex-1 truncate font-semibold text-ink">{a.title}</span>
+                    {a.archivedAt && <Badge tone="neutral">已归档</Badge>}
                     <Badge tone={STATUS_TONE[a.status]}>{APPROVAL_STATUS_LABELS[a.status]}</Badge>
                   </div>
                   <p className="mt-1 text-[12.5px] text-ink-3">
@@ -144,6 +166,27 @@ function ApprovalListPage() {
             </Button>
           </div>
         )}
+      </div>
+    </>
+  );
+}
+
+/** 模板管理（员工端）：与后台「审批流程模板」同一个列表与设计器，服务端只给自己建的、被指定的（管理员全部） */
+function MyTemplatesPage() {
+  return (
+    <>
+      <div className="max-md:hidden">
+        <PageHeader dateMode="calendar" title="模板管理" subtitle="自己建的、或创建人指定你编辑的审批模板，看得到创建人与最近修改人；停用、删除请找管理员" />
+      </div>
+      <div className="mx-auto w-full max-w-5xl space-y-3 p-3 md:p-7">
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="text-[17px] font-bold text-ink md:hidden">模板管理</h1>
+          <Link to="/oa/approvals" className="tap relative inline-flex shrink-0 items-center gap-0.5 text-[13px] font-semibold text-pine md:ml-auto">
+            <ChevronLeft className="size-4" />
+            审批列表
+          </Link>
+        </div>
+        <DesignerTab />
       </div>
     </>
   );
@@ -183,13 +226,16 @@ function timelineLevels(d: ApprovalDetail): TimelineLevel[] {
     .sort((a, b) => a[0] - b[0])
     .map(([seq, rows]) => {
       const last = rows.at(-1)!;
+      // 退回（8.3.64）以后这一级有一份 returned 的旧记录、一份重新等待的新记录：按最新那份算
       const state: TimelineLevel['state'] = rows.some((r) => r.status === 'rejected')
         ? 'returned'
-        : rows.some((r) => r.status === 'approved')
-          ? 'done'
-          : rows.some((r) => r.status === 'pending')
-            ? 'current'
-            : 'pending';
+        : last.status === 'pending'
+          ? 'current'
+          : last.status === 'approved'
+            ? 'done'
+            : last.status === 'returned'
+              ? 'returned'
+              : 'pending';
       const acted = rows.filter((r) => r.status === 'approved' || r.status === 'rejected');
       return {
         level: seq,
@@ -226,6 +272,7 @@ function ApprovalDetailPage({ id }: { id: number }) {
   const [comment, setComment] = useState('');
   const [rejecting, setRejecting] = useState(false);
   const [transferring, setTransferring] = useState(false);
+  const [returning, setReturning] = useState(false);
   const d = q.data;
   const ccUnread = !!d?.cc.some((c) => c.staffId === session.staff.id && !c.readAt);
   // 抄送人打开就记已读
@@ -235,14 +282,14 @@ function ApprovalDetailPage({ id }: { id: number }) {
 
   // 这张单上本人还有结果待确认的处理：先查回、原样重提或作废，确认前不发新的（Codex 审查 03e17aa）
   const unsettled = useErpRecorded(['oa_approval_act']).filter((op) => op.staffId === session.staff.id && op.url === `/api/oa/approvals/${id}/act`);
-  const act = async (action: ApprovalAction, extra: { comment?: string; toStaffId?: number } = {}, ok = '已处理') => {
+  const act = async (action: ApprovalAction, extra: { comment?: string; toStaffId?: number; toSeq?: number } = {}, ok = '已处理') => {
     if (!d) return false;
     if (unsettled.length > 0) {
       toast({ tone: 'error', title: '这张单上一次的操作结果待确认', body: '请先在上方查回、按原内容重新提交或作废，确认前不要再操作。' });
       return false;
     }
     const clientKey = uuid();
-    const needsStep = action === 'approve' || action === 'reject' || action === 'transfer';
+    const needsStep = action === 'approve' || action === 'reject' || action === 'transfer' || action === 'return';
     setBusy(true);
     try {
       const r = await sendErpOp<ApprovalSaved>({
@@ -365,6 +412,7 @@ function ApprovalDetailPage({ id }: { id: number }) {
               act={act}
               onReject={() => setRejecting(true)}
               onTransfer={() => setTransferring(true)}
+              onReturn={() => setReturning(true)}
               onResubmit={() => navigate(`/oa/approvals/new/${d!.templateCode}?from=${d!.id}`)}
             />
 
@@ -414,6 +462,13 @@ function ApprovalDetailPage({ id }: { id: number }) {
         onClose={() => setRejecting(false)}
         onConfirm={(reason) => void act('reject', { comment: reason }, '已驳回').then((ok) => ok && setRejecting(false))}
       />
+      <ReturnDialog
+        open={returning}
+        busy={busy}
+        targets={d?.returnTargets ?? []}
+        onClose={() => setReturning(false)}
+        onConfirm={(toSeq, reason) => void act('return', { toSeq, comment: reason }, '已退回').then((ok) => ok && setReturning(false))}
+      />
       <TransferDialog
         open={transferring}
         busy={busy}
@@ -431,6 +486,7 @@ function Actions({
   act,
   onReject,
   onTransfer,
+  onReturn,
   onResubmit,
 }: {
   d: ApprovalDetail;
@@ -438,6 +494,7 @@ function Actions({
   act: (a: ApprovalAction, extra?: { comment?: string }, ok?: string) => Promise<boolean>;
   onReject: () => void;
   onTransfer: () => void;
+  onReturn: () => void;
   onResubmit: () => void;
 }) {
   const [opinion, setOpinion] = useState('');
@@ -458,7 +515,8 @@ function Actions({
       setChatting(0);
     }
   };
-  if (!can.approve && !can.withdraw && !can.urge && !can.resubmit && !waiting.length) return null;
+  const canReturn = can.return && d.returnTargets.length > 0;
+  if (!can.approve && !can.withdraw && !can.urge && !can.resubmit && !can.archive && !waiting.length) return null;
   return (
     <Card className="space-y-3 p-3.5 md:p-5" data-testid="oa-approval-actions">
       {can.approve && (
@@ -476,10 +534,15 @@ function Actions({
             <Button variant="secondary" size="lg" disabled={busy} onClick={onTransfer} data-testid="oa-approval-transfer">
               转交
             </Button>
+            {canReturn && (
+              <Button variant="secondary" size="lg" disabled={busy} onClick={onReturn} data-testid="oa-approval-return">
+                退回上一级
+              </Button>
+            )}
           </div>
         </>
       )}
-      {(can.urge || waiting.length > 0 || can.withdraw || can.resubmit) && (
+      {(can.urge || waiting.length > 0 || can.withdraw || can.resubmit || can.archive) && (
         <div className="flex flex-wrap gap-2">
           {can.urge && (
             <Button variant="secondary" disabled={busy} onClick={() => void act('urge', {}, '已催办')} data-testid="oa-approval-urge">
@@ -501,9 +564,71 @@ function Actions({
               修改后重新提交
             </Button>
           )}
+          {can.archive && (
+            <Button variant="ghost" disabled={busy} onClick={() => void act('archive', {}, '已归档')} data-testid="oa-approval-archive">
+              归档
+            </Button>
+          )}
         </div>
       )}
     </Card>
+  );
+}
+
+/** 退回：选之前通过过的某一级（那一级起重新审），写原因 */
+function ReturnDialog({
+  open,
+  busy,
+  targets,
+  onClose,
+  onConfirm,
+}: {
+  open: boolean;
+  busy: boolean;
+  targets: ApprovalDetail['returnTargets'];
+  onClose: () => void;
+  onConfirm: (toSeq: number, reason: string) => void;
+}) {
+  const [seq, setSeq] = useState('');
+  const [reason, setReason] = useState('');
+  useEffect(() => {
+    if (open) {
+      setSeq(targets.length ? String(targets.at(-1)!.seq) : '');
+      setReason('');
+    }
+  }, [open, targets]);
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title="退回到之前的一级"
+      description="从选的那一级起重新审批，之前的处理记录保留"
+      footer={
+        <>
+          <Button variant="secondary" size="lg" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="primary" size="lg" loading={busy} disabled={!seq || !reason.trim()} onClick={() => onConfirm(Number(seq), reason.trim())} data-testid="oa-return-confirm">
+            退回
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <Field label="退回到">
+          <Select value={seq} onChange={(e) => setSeq(e.target.value)} data-testid="oa-return-to">
+            {targets.map((t) => (
+              <option key={t.seq} value={t.seq}>
+                第 {t.seq} 级 · {t.label} · {t.approverName}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="原因">
+          <Input value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} data-testid="oa-return-reason" />
+        </Field>
+      </div>
+    </Dialog>
   );
 }
 
