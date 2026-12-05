@@ -1,6 +1,6 @@
 # 变更记录
 
-## v8.3.77 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
+## v8.3.78 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
 
 按店主 2026-12-05 指示推进 S6 第 1 批（`docs/BLOB_OFFLOAD.md` 第 4.10 节）；新增迁移 `797_blob_offload_batch1.sql`（回滚 `docs/rollback/797_blob_offload_batch1.down.sql`），各新安全域开关默认全部 `off`，不改线上默认行为。
 
@@ -12,6 +12,14 @@
   - **ERP（`erp`）**：PDF 上传支持 `(scope, sha256)` 去重与库外写；销项开票（`sales-invoices.ts`）两处改为事务外持 `blob_gc` 共享锁落盘（`db` 回落分支强制 `forceDb: true` 不在事务内写盘）；全部 7 处读入口（含原直接读 `e.data` 的 `contracts/routes.ts`）统一兼容读，不给短链。
   - **GovFlow（`govflow`）**：`createSpecial` 与 `backfillSpecial` 两个上传入口共用 `validateGfFile`（保留 5 MB 限额、魔数校验与原始字节摘要，接入 `imageSize` 拦像素炸弹）并走事务外持 `blob_gc` 共享锁落盘；`GET /api/gf/files/:id` 先鉴权再读盘，不给短链。
 - 附带 S5 发版记录 `docs/releases/v8.3.74.md`；同步更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。
+
+## v8.3.77 · 收银台：⇧空格 买单不离场接上（简化版）
+
+店主 2026-12-05 定简化版（`docs/CASHIER_RESCUE.md` 第 5.1 节，`docs/PENDING_DECISIONS.md` CR9）：
+
+- **⇧空格 买单不离场**：同 F8 预付当前消费，收此刻应收的全额（直接回车 = 全额，少收不让收、提示改按 F8；此刻没有要收的只提示），牌照旧在客人手上，可以接着消费；离场结账时照押金抵扣，只补后来的消费和门票跳档的差价。确认单照旧能打。原来按了只提示「暂未开放」。
+- 作废团队里最后一张在店手牌的来访不加「要一起结」的检查（店主定，CR10）。
+- 不加迁移、不动服务端。
 
 ## v8.3.76 · 收银台排查（三）：团队成员自付预付、加入先离场的团、记到手牌
 

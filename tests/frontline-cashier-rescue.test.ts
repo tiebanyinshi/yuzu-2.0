@@ -9,6 +9,7 @@ import { dropPayees } from '../src/client/features/frontline/cashierDeskTeam';
 import { addPlan } from '../src/client/features/frontline/cashierDeskTeamLeave';
 import { creditedOf, overPaidNotice, payByNote, rechargeNeedOf, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
 import type { TagDeposit } from '../src/shared/tag-deposit';
+import { stayShortOf } from '../src/client/features/frontline/cashierDeskPrepay';
 import { refreshRowMembers, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
 
 const now = Date.parse('2026-12-05T12:00:00+08:00');
@@ -157,5 +158,13 @@ describe('addPlan：滴进来的牌所在的团已有人先离场，在店的几
   it('普通的同行组、散客：照旧只加这一张', () => {
     expect(addPlan(a, [a, b, c], new Set(), []).rows.map((r) => r.tagCode)).toEqual(['A1']);
     expect(addPlan(solo, [solo], new Set([9]), []).rows.map((r) => r.tagCode)).toEqual(['B1']);
+  });
+});
+
+describe('stayShortOf：买单不离场要收全额（店主 2026-12-05 定简化版）', () => {
+  it('少于此刻应收：说还差多少；够了或多收：不拦', () => {
+    expect(stayShortOf(5000, 8800)).toBe('买单不离场要收全额 ¥88.00，还差 ¥38.00');
+    expect(stayShortOf(8800, 8800)).toBeNull();
+    expect(stayShortOf(10000, 8800)).toBeNull();
   });
 });
