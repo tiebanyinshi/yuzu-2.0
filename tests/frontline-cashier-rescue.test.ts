@@ -4,7 +4,10 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { DEFAULT_GUEST_RULES } from '../src/shared/frontdesk-v8223';
-import { riskOf } from '../src/client/features/frontline/cashierDeskModel';
+import { payMethodsOf, riskOf } from '../src/client/features/frontline/cashierDeskModel';
+import { creditedOf, overPaidNotice, payByNote, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
+import type { TagDeposit } from '../src/shared/tag-deposit';
+import { refreshRowMembers, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
 
 const now = Date.parse('2026-12-05T12:00:00+08:00');
 const tag = (amountCents: number) =>
@@ -27,5 +30,77 @@ describe('riskOf：「挂账多」的门槛读后台客人规则', () => {
 
   it('后台设 0（不按金额）：挂多少都不算', () => {
     expect(riskOf(tag(10_000_000), now, 0)).toEqual([]);
+  });
+});
+
+describe('seedPresets：押金自动抵扣不超过扣掉会员折扣、次卡以后的应收（排查 2026-12-05 P1）', () => {
+  const dep = (amount: number, method: 'cash' | 'wallet' = 'cash') => ({ id: 1, depositNo: 'D1', method, amount }) as unknown as TagDeposit;
+
+  it('会员折扣 ¥10、押着 ¥100 现金预付、折前应收 ¥100：押金只带 ¥90（原来带满 ¥100，加上折扣多收 ¥10、回车结不了）', () => {
+    const rows = seedPresets({ deposits: [dep(10_000)] }, 10_000, null, null, [], creditedOf({ amount: 1_000 }, null));
+    expect(rows.map(([m, a]) => [m, a])).toEqual([['cash', 9_000]]);
+  });
+
+  it('次卡抵 ¥30 时同样扣掉；没选次卡的用法（payments 为空）不扣', () => {
+    expect(creditedOf(null, { amount: 3_000, payments: [{}] })).toBe(3_000);
+    expect(creditedOf(null, { amount: 3_000, payments: [] })).toBe(0);
+    expect(seedPresets({ deposits: [dep(10_000)] }, 10_000, null, null, [], 3_000).map(([, a]) => a)).toEqual([7_000]);
+  });
+
+  it('没有自动带上的优惠时照旧：押金按应收带，储值押金不自动抵', () => {
+    expect(seedPresets({ deposits: [dep(4_000), dep(20_000)] }, 10_000, null, null, []).map(([, a]) => a)).toEqual([4_000, 6_000]);
+    expect(seedPresets({ deposits: [dep(10_000, 'wallet')] }, 10_000, null, null, [])).toEqual([]);
+  });
+});
+
+describe('overPaidNotice：非现金多收时回车写明原因', () => {
+  it('还差为负数才提示，金额写多收了多少', () => {
+    expect(overPaidNotice(-1_000)).toMatchObject({ tone: 'error', title: '多收了 ¥10.00' });
+    expect(overPaidNotice(0)).toBeNull();
+    expect(overPaidNotice(500)).toBeNull();
+    expect(overPaidNotice(null)).toBeNull();
+  });
+});
+
+describe('refreshRowMembers：收款途中充了值，储值那一笔换成最新余额（排查 2026-12-05 P1）', () => {
+  const m = (principal: number) => ({ id: 7, name: '林会员', memberNo: 'M7', status: 'active', principalBalance: principal, bonusBalance: 3_000, spendQuota: null }) as unknown as PayMember;
+  const row = (member: PayMember | null, id = 1) => ({ id, method: 'wallet', amount: '80.00', member }) as unknown as PayRow;
+
+  it('结账核对重取到充值后的余额：储值行的会员换成新的；没变的、没选会员的原样（同一个数组）', () => {
+    const before = [row(m(5_000)), row(null, 2)];
+    const after = refreshRowMembers(before, [m(105_000)]);
+    expect(after[0]!.member!.principalBalance).toBe(105_000);
+    expect(after[1]).toBe(before[1]);
+    const same = [row(m(5_000))];
+    expect(refreshRowMembers(same, [m(5_000)])).toBe(same);
+  });
+
+  it('核对数据还没取到、或这位会员不在本次结账里：原样，交给原来的核对去提示', () => {
+    const list = [row(m(5_000))];
+    expect(refreshRowMembers(list, null)).toBe(list);
+    expect(refreshRowMembers(list, [{ ...m(9_000), id: 8 }])).toBe(list);
+  });
+});
+
+describe('payMethodsOf：没有「挂账」权限时挂账灰着（排查 2026-12-05）', () => {
+  it('有权限能选；没权限灰着、写明找谁，↑↓ 跳过它', () => {
+    const yes = payMethodsOf('off');
+    const account = yes.list.find((m) => m.id === 'account')!;
+    expect(yes.offOf(account)).toBeNull();
+    const no = payMethodsOf('off', false);
+    expect(no.offOf(account)).toMatch(/「挂账」权限/);
+    const at = no.list.indexOf(account);
+    expect(no.step(at - 1, 1)).not.toBe(at);
+  });
+});
+
+describe('payByNote：代付写进结账单备注（排查 2026-12-05）', () => {
+  const code = (id: number) => ({ 1: 'A8060', 2: 'B8186', 3: 'A8061' })[id] ?? '';
+  it('没有代付是空串；有就写「代付：A 由 B 买单」，几对用「；」隔开，不超过 200 字', () => {
+    expect(payByNote({}, code)).toBe('');
+    expect(payByNote({ 1: 2 }, code)).toBe('代付：A8060 由 B8186 买单');
+    expect(payByNote({ 1: 2, 3: 2 }, code)).toBe('代付：A8060 由 B8186 买单；A8061 由 B8186 买单');
+    const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [i + 10, 2]));
+    expect(payByNote(many, () => 'X12345678').length).toBeLessThanOrEqual(200);
   });
 });
