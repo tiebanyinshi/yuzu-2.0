@@ -48,7 +48,7 @@ import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCa
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
 import { stagedHolds, useGroupBuy } from './cashierDeskGroupBuy';
-import { useTeamLeave } from './cashierDeskTeamLeave';
+import { addPlan, useLeftTeamGroups, useTeamLeave } from './cashierDeskTeamLeave';
 import { useTicketDowngrade } from './cashierDeskTicket';
 import { useAskPick, useCashierDeskCard, useLaterFocus } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
@@ -136,6 +136,7 @@ export function CashierDeskPage() {
 
   const tags = board.data?.tags ?? [];
   const inStore = useMemo(() => tags.filter((t) => t.visit), [tags]);
+  const leftTeams = useLeftTeamGroups();
   const matches = useMemo(() => (q ? matchTags(inStore, q) : []), [inStore, q]);
   const unique = useMemo(() => (q ? uniqueTagMatch(inStore, q) : null), [inStore, q]);
   const primary: BoardTag | undefined = matches[Math.min(cursor, matches.length - 1)] ?? unique ?? undefined;
@@ -758,16 +759,11 @@ export function CashierDeskPage() {
     }
     if (op.locked) return toast({ tone: 'info', title: '这一单有结果待确认', body: '先处理完再加手牌' });
     const tags = extra.key === teamKey ? extra.tags : [];
-    setExtra({
-      key: teamKey,
-      tags: [
-        ...tags,
-        { visitId: t.visit.id, tagCode: t.code, label: t.visit.memberName ?? (t.visit.guestLabel || '散客'), amountCents: t.visit.amountCents, lineCount: t.visit.lineCount, merged: true },
-      ],
-    });
+    const plan = addPlan(t, inStore, leftTeams, mates);
+    setExtra({ key: teamKey, tags: [...tags, ...plan.rows] });
     setPaying(false);
     inputRef.current?.blur();
-    toast({ tone: 'success', title: `手牌 ${t.code} 加入这次结账`, body: '只这一单一起结，不改同行分组；不要了在左栏取消勾选，或按两次 Esc 放下整组' });
+    toast(plan.notice);
   };
   /** 找客人选上一位：正在结一组时同滴牌（同组的切过去、别组的加进这次结账，不退出这一组），没在结账就打开这张手牌 */
   const pickGuest = (visitId: number) => {

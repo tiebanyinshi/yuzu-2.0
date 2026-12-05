@@ -10,7 +10,7 @@ import { Sheet } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { RechargeFlow } from '../flows/RechargeFlow';
 import { MemberFormDialog } from '../workbench/MemberFormDialog';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useMember } from '../../lib/queries';
 import { shiftKeys } from '../shift/ShiftGate';
 import type { OpState } from '../frontdesk/pending';
@@ -48,13 +48,18 @@ export function CashierDeskNewCard({ card, onClose, onBound }: { card: NewCard |
   const bind = async (m: { id: number; name: string }) => {
     if (!card) return;
     onClose();
+    // 记到手牌在服务端是幂等的（同一位会员再记一次原样返回）：超时、断网、5xx 时结果不确定，原样再发一次就能确认；
+    // 再发还不确定就照实说「不确定」，不说成「没记上」（AGENTS.md：5xx 按结果不确定处理；收银台排查 2026-12-05）
+    const send = () => api.post(`/api/frontdesk/visits/${card.visitId}/member`, { memberId: m.id });
     try {
-      await api.post(`/api/frontdesk/visits/${card.visitId}/member`, { memberId: m.id });
+      await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
       toast({ tone: 'success', title: `会员「${m.name}」已记到手牌 ${card.code}`, body: '接着充值；储值、会员折扣、券按会员重新算' });
       onBound(card.visitId, m.id);
     } catch (e) {
       // 会员已经建好了：记不上手牌时照旧可以按 F1 查到再记
-      toast({ tone: 'error', title: '会员建好了，但没记到手牌上', body: `${errorMessage(e)}；按 F1 敲手机号再记一次` });
+      if (e instanceof UncertainError)
+        toast({ tone: 'error', title: `会员建好了，不确定记到手牌 ${card.code} 上没有`, body: `${errorMessage(e)}；看一下手牌抬头有没有会员名，没有就按 F1 敲手机号再记一次（重复记不会出错）` });
+      else toast({ tone: 'error', title: '会员建好了，但没记到手牌上', body: `${errorMessage(e)}；按 F1 敲手机号再记一次` });
     }
   };
   return (

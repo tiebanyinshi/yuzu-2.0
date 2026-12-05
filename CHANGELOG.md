@@ -1,6 +1,6 @@
 # 变更记录
 
-## v8.3.76 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
+## v8.3.77 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
 
 按店主 2026-12-05 指示推进 S6 第 1 批（`docs/BLOB_OFFLOAD.md` 第 4.10 节）；新增迁移 `797_blob_offload_batch1.sql`（回滚 `docs/rollback/797_blob_offload_batch1.down.sql`），各新安全域开关默认全部 `off`，不改线上默认行为。
 
@@ -12,6 +12,15 @@
   - **ERP（`erp`）**：PDF 上传支持 `(scope, sha256)` 去重与库外写；销项开票（`sales-invoices.ts`）两处改为事务外持 `blob_gc` 共享锁落盘（`db` 回落分支强制 `forceDb: true` 不在事务内写盘）；全部 7 处读入口（含原直接读 `e.data` 的 `contracts/routes.ts`）统一兼容读，不给短链。
   - **GovFlow（`govflow`）**：`createSpecial` 与 `backfillSpecial` 两个上传入口共用 `validateGfFile`（保留 5 MB 限额、魔数校验与原始字节摘要，接入 `imageSize` 拦像素炸弹）并走事务外持 `blob_gc` 共享锁落盘；`GET /api/gf/files/:id` 先鉴权再读盘，不给短链。
 - 附带 S5 发版记录 `docs/releases/v8.3.74.md`；同步更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。
+
+## v8.3.76 · 收银台排查（三）：团队成员自付预付、加入先离场的团、记到手牌
+
+五个功能重点排查的最后三条（`docs/CASHIER_RESCUE.md` 第 5 节）；排查清单 14 条到这一版都处理完（#11 照 CQ15 不改）。
+
+- **主手牌先走以后成员离场又要收一笔自付预付**：主手牌先走时收的全团预付已含成员的自付部分，成员离场不再要另收（原来同一笔收两次，最后结账才多退）。
+- **结账中滴进来的牌所在的团已有人先离场**：这个团在店的几张一起加进这次结账（原来只加一张，结账时才被拒）。
+- **现场办卡后「记到手牌」**：超时、断网、服务器出错时原样再发一次确认（重复记不会出错）；还不确定就照实说，不说成「没记上」。
+- 不加迁移、不动钱的算法。
 
 ## v8.3.74 · 附件存到库外 S5（QM14）：异地加密增量副本 · 私有 OSS（复用既有 age 公私钥）
 
