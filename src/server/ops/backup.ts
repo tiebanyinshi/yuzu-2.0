@@ -9,9 +9,12 @@ import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'n
 import { basename, join } from 'node:path';
 import type { AppConfig } from '../config';
 import { createSql } from '../db';
+import type { AgeIdentity } from '../lib/age-x25519';
+import type { OffsiteObjectStore } from '../lib/oss-client';
 import { migrate } from '../migrate';
 import { buildBlobManifest, computeBlobManifestDigest, queryBlobManifestObjects, withBlobGcSharedLock, type BlobManifestFile } from '../modules/blobs';
 import { blobManifestFilePath, pruneBackupBlobs, syncBackupBlobs, verifyBackupBlobs, withBackupDirLock, type MissingBlob } from './backup-blobs';
+import { checkOffsiteEncryptionKey, pullOffsiteBlobs, requireOffsiteKeyCheckFromEnv } from './blob-offsite';
 import { consistencyChecks, type CheckLine } from './consistency';
 import { computeFingerprint, diffFingerprints, FINGERPRINT_ALGORITHM, isSupportedFingerprintAlgorithm, type Fingerprint, type FingerprintAlgorithm } from './fingerprint';
 
@@ -44,6 +47,10 @@ export interface BackupManifest {
   blobDigest?: string;
   /** S3：拷进备份目标时缺失或校验失败的对象 */
   missingBlobs?: MissingBlob[];
+  /** S5：启用 BLOB_OFFSITE_REQUIRE_KEY_CHECK 时记录加密副本公钥（及可选配对私钥）是否校验通过 */
+  offsiteKeyVerified?: boolean;
+  /** S5：加密副本密钥校验失败原因 */
+  offsiteCheckError?: string;
 }
 
 export interface BackupPolicy {
@@ -53,6 +60,8 @@ export interface BackupPolicy {
   hourlyKeepHours: number;
   keepDays: number;
   requireSentinel: boolean;
+  /** S5（默认 false）：设为 true 时把「加密副本 AGE_RECIPIENT 公钥存在且合法」纳入 verified 成功条件 */
+  requireOffsiteKeyCheck?: boolean;
 }
 
 export function backupPolicyFromEnv(env: NodeJS.ProcessEnv = process.env): BackupPolicy {
@@ -66,6 +75,7 @@ export function backupPolicyFromEnv(env: NodeJS.ProcessEnv = process.env): Backu
     hourlyKeepHours: num(env.BACKUP_HOURLY_KEEP_HOURS, 48, 1, 24 * 30),
     keepDays: num(env.BACKUP_KEEP_DAYS, 30, 1, 3650),
     requireSentinel: env.BACKUP_REQUIRE_SENTINEL === 'true',
+    requireOffsiteKeyCheck: requireOffsiteKeyCheckFromEnv(env),
   };
 }
 
@@ -226,7 +236,8 @@ export async function createBackup(
   dir: string,
   label: string,
   now = new Date(),
-  policy: Pick<BackupPolicy, 'hourlyKeepHours' | 'keepDays'> = backupPolicyFromEnv(),
+  policy: Pick<BackupPolicy, 'hourlyKeepHours' | 'keepDays' | 'requireOffsiteKeyCheck'> = backupPolicyFromEnv(),
+  opts: { offsiteKeyEnv?: NodeJS.ProcessEnv; offsiteIdentities?: readonly AgeIdentity[] } = {},
 ): Promise<BackupManifest> {
   if (!/^[a-z0-9-]{1,32}$/.test(label)) throw new Error('备份备注只能用小写字母、数字和短横线（最多 32 个字符）');
   await mkdir(dir, { recursive: true });
@@ -283,6 +294,18 @@ export async function createBackup(
           } else {
             manifest.verified = true;
           }
+          // S5（B11 / 第 6.1 节）：开启 BLOB_OFFSITE_REQUIRE_KEY_CHECK 时，加密副本密钥必须存在且合法（传入私钥时同时核对能解开）
+          if (policy.requireOffsiteKeyCheck) {
+            const keyCheck = checkOffsiteEncryptionKey(opts.offsiteKeyEnv ?? process.env, { identities: opts.offsiteIdentities });
+            if (keyCheck.ok) {
+              manifest.offsiteKeyVerified = true;
+            } else {
+              manifest.offsiteKeyVerified = false;
+              manifest.offsiteCheckError = keyCheck.error;
+              manifest.verified = false;
+              manifest.verifyError = manifest.verifyError ? `${manifest.verifyError}；加密副本密钥核验失败：${keyCheck.error}` : `加密副本密钥核验失败：${keyCheck.error}`;
+            }
+          }
           // 先写对象清单与说明再改名：看到 .dump 时三份文件都已写完（上传脚本按 .dump 判断备份完整）
           await writeFile(blobManifestFilePath(target), `${JSON.stringify(blobManifest, null, 2)}\n`);
         }
@@ -318,8 +341,17 @@ export interface VerifyResult {
   lines: string[];
 }
 
-/** 演练：核对备份文件摘要、对象清单与 blobs/ 内容，再恢复到临时库核对数据指纹、清单 digest 与自检。不碰当前数据库 */
-export async function verifyBackup(config: AppConfig, file: string): Promise<VerifyResult> {
+/** 演练：核对备份文件摘要、对象清单与 blobs/ 内容，再恢复到临时库核对数据指纹、清单 digest 与自检；可选核对 S5 加密副本密钥与远端密文可解开。不碰当前数据库 */
+export async function verifyBackup(
+  config: AppConfig,
+  file: string,
+  opts: {
+    requireOffsiteKeyCheck?: boolean;
+    offsiteKeyEnv?: NodeJS.ProcessEnv;
+    offsiteIdentities?: readonly AgeIdentity[];
+    offsiteStore?: OffsiteObjectStore;
+  } = {},
+): Promise<VerifyResult> {
   const lines: string[] = [];
   let ok = true;
   const manifestPath = `${file}.json`;
@@ -376,6 +408,32 @@ export async function verifyBackup(config: AppConfig, file: string): Promise<Ver
   if (migrated.length) lines.push(`· 备份来自旧版本，临时库已补跑迁移 ${migrated.join('、')} 后再自检`);
   for (const c of checks) lines.push(`${c.ok ? '✓' : '✗'} ${c.label}：${c.detail}`);
   ok &&= checks.every((c) => c.ok);
+
+  // S5：显式开启密钥检查或传入异地副本 store/identities 时，核对加密副本密钥在、能解开
+  if (opts.requireOffsiteKeyCheck) {
+    const kc = checkOffsiteEncryptionKey(opts.offsiteKeyEnv ?? process.env, { identities: opts.offsiteIdentities });
+    if (kc.ok) {
+      lines.push(`✓ 加密副本密钥核验通过（${kc.recipients.length} 把 age 公钥${kc.pairVerified ? '，与私钥配对可解开' : ''}）`);
+    } else {
+      ok = false;
+      lines.push(`✗ 加密副本密钥核验未通过：${kc.error}`);
+    }
+  }
+  if (opts.offsiteStore && blobCheck.manifest) {
+    if (!opts.offsiteIdentities?.length) {
+      ok = false;
+      lines.push('✗ 指定了异地副本核验但未提供 age 私钥，无法确认密文可解开');
+    } else {
+      const pulled = await pullOffsiteBlobs({
+        store: opts.offsiteStore,
+        identities: opts.offsiteIdentities,
+        manifestPath: blobManifestFilePath(file),
+        verifyOnly: true,
+      });
+      lines.push(...pulled.lines);
+      ok &&= pulled.ok;
+    }
+  }
   return { ok, lines };
 }
 

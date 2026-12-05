@@ -1,6 +1,6 @@
 # 变更记录
 
-## v8.3.74 · 收银台排查（三）：团队成员自付预付、加入先离场的团、记到手牌
+## v8.3.75 · 收银台排查（三）：团队成员自付预付、加入先离场的团、记到手牌
 
 五个功能重点排查的最后三条（`docs/CASHIER_RESCUE.md` 第 5 节）；排查清单 14 条到这一版都处理完（#11 照 CQ15 不改）。
 
@@ -8,6 +8,15 @@
 - **结账中滴进来的牌所在的团已有人先离场**：这个团在店的几张一起加进这次结账（原来只加一张，结账时才被拒）。
 - **现场办卡后「记到手牌」**：超时、断网、服务器出错时原样再发一次确认（重复记不会出错）；还不确定就照实说，不说成「没记上」。
 - 不加迁移、不动钱的算法。
+
+## v8.3.74 · 附件存到库外 S5（QM14）：异地加密增量副本 · 私有 OSS（复用既有 age 公私钥）
+
+店主 2026-12-05 拍板选方案 1：复用现有 `age` 公私钥（零新增密钥负担，上传只需公钥，私钥离线保管）+ 复用华南 1（深圳）既有私有 OSS 桶另开独立前缀（`blob-offsite/v1/`）与独立只写不删不覆盖最小权限 RAM 子账号。不加迁移，零新增第三方依赖，默认全部关闭。
+
+- **零依赖流式 `age` v1（X25519）加解密（`src/server/lib/age-x25519.ts`）**：基于 Node.js 原生 `node:crypto`，64 KiB STREAM 分块常数内存加解密，与官方 `FiloSottile/age` CLI 字节级互通（已通过 C2SP/CCTV 官方向量校验）；支持多公钥密钥轮换与多私钥密钥文件解密；显式拒绝把私钥（`AGE-SECRET-KEY-`）填入 `AGE_RECIPIENT`。
+- **阿里云私有 OSS V4 客户端与模拟后端（`src/server/lib/oss-client.ts`）**：接口仅暴露 `head` / `putImmutable` / `getToFile`（不提供删除与覆盖写），并暴露无密钥规范 `targetId`；`AliyunOssOffsiteStore` 实现 `OSS4-HMAC-SHA256` 签名、强制 `x-oss-forbid-overwrite: true` 与 `Content-MD5`、兼容纯 `oss:PutObject` 只写子账号（HEAD `403` 自动降级靠不可变 PUT `409` 去重）、正式/试用环境强制 `https://` 与 `*.oss-<region>.aliyuncs.com` 白名单并拒绝 `-internal.` 与重定向；`SimOffsiteStore` 提供本地目录原子模拟与故障注入（仅开发/测试允许）。
+- **增量上传、空盘解密取回与密钥门禁（`src/server/ops/blob-offsite.ts`、`src/server/ops/backup.ts`、`src/server/cli.ts`）**：新增离线运维命令 `blob-offsite-check`、`blob-offsite-push`（支持 `--manifest`、`--include-dumps`、`--dry-run` 与按目标 `targetId` 隔离的 `.offsite-oss/targets/<目标哈希>/` 状态目录，切换桶/前缀/地域/端点自动重传，缺损对象拒传清单与 `.dump.age`）与 `blob-offsite-pull`（支持明文/密文清单或 `--backup`、`--with-dump` 空盘整份拉回、`--verify-only`、`--check-db`，写回专用卷强制 B9 防护，严禁 `--identity` 明文私钥参数）。`createBackup` / `verifyBackup` 接入默认关闭的 `BLOB_OFFSITE_REQUIRE_KEY_CHECK` 密钥门禁（`compose.yaml` 仅向 `backup` 透传公钥与门禁开关，OSS 凭据与 `age` 私钥绝不进容器）。
+- 附带 S4 发版记录 `docs/releases/v8.3.63.md`；同步更新 `.env.example`、`docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。
 
 ## v8.3.73 · 收银台排查（二）：团队解锁、代付撤销、挂账小票、充值推荐
 
