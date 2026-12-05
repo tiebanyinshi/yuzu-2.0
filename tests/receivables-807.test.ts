@@ -81,6 +81,10 @@ describe('协议单位与结账挂账', () => {
     expect(denied.code, denied.message).toBe('FORBIDDEN');
     const done = await pay(manager, [v1], total, [{ method: 'on_account', accountId, signer: '张会计', amount: total }]);
     expect(done.payments).toEqual(expect.arrayContaining([expect.objectContaining({ method: 'on_account', amount: total })]));
+    // 收银台排查 2026-12-05：结账详情（小票、结账记录）带协议单位名称，签单人照旧在 ref
+    const account = (await ctx.sql<{ name: string }[]>`SELECT name FROM ar_accounts WHERE id = ${accountId}`)[0]!.name;
+    const shown = (await api(ctx.app, ctx.owner, 'GET', `/api/frontdesk/checkouts/${done.id}`)).body;
+    expect(shown.payments).toEqual(expect.arrayContaining([expect.objectContaining({ method: 'on_account', ref: '张会计', accountName: account })]));
     const d = await detail();
     expect(d.account.outstandingCents).toBe(total);
     expect(d.charges[0]).toMatchObject({ checkoutNo: done.checkoutNo, signer: '张会计', amountCents: total, collectedCents: 0, status: 'open' });

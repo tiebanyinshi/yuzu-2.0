@@ -116,4 +116,25 @@ describe.skipIf(!hasCompose && !process.env.CI)('compose.yaml：已有实例的 
     expect(on.app.environment.YUZU_BLOB_DIR).toBe('/var/lib/yuzu-blob');
     expect(on.backup.environment.YUZU_BLOB_DIR).toBe('/var/lib/yuzu-blob');
   });
+
+  it('附件存到库外异地副本（QM14 S5）：backup 只透传公钥与密钥门禁开关（默认关），绝不把 OSS 密钥或 age 私钥放进容器', () => {
+    const off = services({});
+    expect(off.backup.environment.AGE_RECIPIENT ?? '').toBe('');
+    expect(off.backup.environment.BLOB_OFFSITE_REQUIRE_KEY_CHECK).toBe('false');
+    const on = services({
+      AGE_RECIPIENT: 'age1examplepublickey',
+      BLOB_OFFSITE_REQUIRE_KEY_CHECK: 'true',
+      BLOB_OSS_ACCESS_KEY_ID: 'ak-must-not-enter',
+      BLOB_OSS_ACCESS_KEY_SECRET: 'sk-must-not-enter',
+      AGE_IDENTITY: 'AGE-SECRET-KEY-MUST-NOT-ENTER',
+    });
+    expect(on.backup.environment.AGE_RECIPIENT).toBe('age1examplepublickey');
+    expect(on.backup.environment.BLOB_OFFSITE_REQUIRE_KEY_CHECK).toBe('true');
+    for (const svc of [on.app.environment, on.backup.environment]) {
+      expect(svc.BLOB_OSS_ACCESS_KEY_ID).toBeUndefined();
+      expect(svc.BLOB_OSS_ACCESS_KEY_SECRET).toBeUndefined();
+      expect(svc.AGE_IDENTITY).toBeUndefined();
+      expect(svc.AGE_IDENTITY_FILE).toBeUndefined();
+    }
+  });
 });

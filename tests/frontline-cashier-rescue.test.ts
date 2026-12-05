@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { DEFAULT_GUEST_RULES } from '../src/shared/frontdesk-v8223';
 import { payMethodsOf, riskOf } from '../src/client/features/frontline/cashierDeskModel';
-import { creditedOf, overPaidNotice, payByNote, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
+import { dropPayees } from '../src/client/features/frontline/cashierDeskTeam';
+import { creditedOf, overPaidNotice, payByNote, rechargeNeedOf, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
 import type { TagDeposit } from '../src/shared/tag-deposit';
 import { refreshRowMembers, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
 
@@ -102,5 +103,39 @@ describe('payByNote：代付写进结账单备注（排查 2026-12-05）', () =>
     expect(payByNote({ 1: 2, 3: 2 }, code)).toBe('代付：A8060 由 B8186 买单；A8061 由 B8186 买单');
     const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [i + 10, 2]));
     expect(payByNote(many, () => 'X12345678').length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe('dropPayees：设代付时被代付的那张从「这次不结」里拿掉（排查 2026-12-05）', () => {
+  it('A（id 1）先勾掉、再设由 B（id 2）代付：A 不再在「这次不结」里，撤销代付后照旧勾着；别的没勾的不动', () => {
+    const skip = { key: 'g', ids: [1, 3] };
+    expect(dropPayees(skip, { 1: 2 })).toEqual({ key: 'g', ids: [3] });
+    expect(dropPayees(skip, {})).toBe(skip);
+  });
+});
+
+describe('rechargeNeedOf：「去充值」的至少充多少与会员条口径一样（排查 2026-12-05）', () => {
+  const dep = (method: 'cash' | 'wallet', amount: number, memberId: number | null = null) => ({ method, amount, memberId });
+
+  it('收款前：应收 − 现金类押金自动抵的 − 这位会员押着的储值押金', () => {
+    expect(rechargeNeedOf(7, 50_000, 10_000, null, [dep('cash', 10_000), dep('wallet', 5_000, 7), dep('wallet', 3_000, 8)])).toEqual({ cents: 35_000, label: '还要用储值付的' });
+  });
+
+  it('收款中：按还差，加回这位会员已登记的储值那几笔（充完值它们照样扣）', () => {
+    const pay = {
+      remaining: 20_000,
+      rows: [
+        { method: 'wallet', member: { id: 7 } },
+        { method: 'cash', member: null },
+      ],
+      rowCents: [8_000, 12_000],
+    } as unknown as Parameters<typeof rechargeNeedOf>[3];
+    expect(rechargeNeedOf(7, 40_000, 0, pay, [])?.cents).toBe(28_000);
+  });
+
+  it('不用再充（押金够了、没打开会员、应收没算出来）：不推荐', () => {
+    expect(rechargeNeedOf(7, 10_000, 10_000, null, [])).toBeUndefined();
+    expect(rechargeNeedOf(null, 10_000, 0, null, [])).toBeUndefined();
+    expect(rechargeNeedOf(7, null, 0, null, [])).toBeUndefined();
   });
 });

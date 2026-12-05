@@ -149,7 +149,13 @@ function CheckoutSlip({ d }: { d: CheckoutPrint }) {
                 {p.coupon.status === 'voided' ? '（已作废）' : ''}
               </p>
             )}
-            {p.method !== 'wallet' && p.method !== 'coupon' && p.ref && <p className="pl-3 text-[11px] break-all">{p.ref}</p>}
+            {p.method === 'on_account' && p.accountName && (
+              <p className="pl-3 text-[11px] break-all">
+                协议单位 {p.accountName}
+                {p.ref ? ` · 签单人 ${p.ref}` : ''}
+              </p>
+            )}
+            {p.method !== 'wallet' && p.method !== 'coupon' && !(p.method === 'on_account' && p.accountName) && p.ref && <p className="pl-3 text-[11px] break-all">{p.ref}</p>}
             {approverOf(p) && <p className="pl-3 text-[11px]">{approverOf(p)} 当场授权</p>}
           </div>
         ))}

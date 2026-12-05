@@ -66,6 +66,9 @@ beforeAll(async () => {
   await sql`ALTER TABLE checkout_payments ADD COLUMN approved_by bigint`;
   // 现版本读结账单时列出会员折扣的会员（042 才有）：写入期间临时加列，迁移前删掉
   await sql`ALTER TABLE checkout_payments ADD COLUMN discount_member_id bigint`;
+  // 现版本读结账单时带挂账的协议单位名称（收银台排查 8.3.72；101 才有）：写入期间临时加列、建最小的表，迁移前删掉
+  await sql`ALTER TABLE checkout_payments ADD COLUMN ar_account_id bigint`;
+  await sql`CREATE TABLE ar_accounts (id bigint, name text)`;
   await sql`INSERT INTO settings (key, value) VALUES ('require_open_shift', 'false'::jsonb)`;
   // 现版本结账时核对补录记录（018 才有）：写入期间临时建表，迁移前删掉
   await sql.unsafe(await readFile(new URL('018_backfill.sql', MIGRATIONS), 'utf8'));
@@ -158,6 +161,8 @@ beforeAll(async () => {
   await sql`ALTER TABLE visits DROP COLUMN ticket_end_at`;
   await sql`ALTER TABLE checkout_payments DROP COLUMN approved_by`;
   await sql`ALTER TABLE checkout_payments DROP COLUMN discount_member_id`;
+  await sql`ALTER TABLE checkout_payments DROP COLUMN ar_account_id`;
+  await sql`DROP TABLE ar_accounts`;
   await sql`DELETE FROM settings WHERE key = 'require_open_shift'`;
   await sql`DROP TABLE backfill_entries`;
   await sql`ALTER TABLE members DROP COLUMN channel`;
