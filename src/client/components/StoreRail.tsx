@@ -96,7 +96,9 @@ export function StoreRail({ footer }: { footer: ReactNode }) {
   // 窄屏的抽屉：换了页面就收回（记着打开时的地址）
   const [drawerAt, setDrawerAt] = useState<string | null>(null);
   const drawer = !docked && drawerAt === pathname;
-  const deskPage = ICON_ONLY_PAGES.includes(pathname);
+  // 收银台抢救（店主 2026-12-05）：「前台」组的页（预约、团队预订、客诉台账……）和两个台一样只留图标，
+  // 原来只认发卡台、收银台、点单的地址，点「预约」侧栏就展开成旧样子
+  const deskPage = ICON_ONLY_PAGES.includes(pathname) || current === 'frontdesk';
   // 两个台上没自己选过的，宽屏也先收成图标（主工作区占满）；自己点过「展开导航」的照旧展开
   const expanded = docked ? (prefs.mode ?? (wide && !deskPage ? 'expanded' : 'collapsed')) === 'expanded' : drawer;
   const iconOnly = !expanded && deskPage;

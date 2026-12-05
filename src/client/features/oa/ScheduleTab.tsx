@@ -170,22 +170,24 @@ export function ScheduleTab() {
     }
     setPublishing(true);
     setError(null);
-    const to = shiftDate(from, 6);
+    // 一次发布今天起整个排班范围（不按周，店主 2026-12-05）
+    const pubFrom = w.today;
+    const to = w.publishTo;
     const clientKey = uuid();
     try {
       const r = await sendErpOp<SchedulePublishResult>({
         key: clientKey,
         type: 'oa_schedule_publish',
         url: '/api/oa/attendance/schedule/publish',
-        body: { clientKey, storeId: session.store.id, groupId: w.group.id, from, to },
-        summary: `发布排班 · ${w.group.name}（${from} 至 ${to}）`,
+        body: { clientKey, storeId: session.store.id, groupId: w.group.id, from: pubFrom, to },
+        summary: `发布排班 · ${w.group.name}（${pubFrom} 起全部待发布）`,
         staffName: session.staff.displayName,
         staffId: session.staff.id,
       });
       setPublishOpen(false);
       toast({
         tone: 'success',
-        title: r.cellCount > 0 ? `排班已发布（${r.staffCount} 人 · ${r.cellCount} 格）` : '这一周没有待发布的排班改动',
+        title: r.cellCount > 0 ? `排班已发布（${r.staffCount} 人 · ${r.cellCount} 格）` : '没有待发布的排班改动',
         body: r.cellCount > 0 ? '已向排班有变动的员工推送站内通知' : undefined,
       });
       reload();
@@ -205,7 +207,6 @@ export function ScheduleTab() {
   if (q.isError && !w) return <LoadFailed title="排班没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />;
   if (!w || !from) return null;
   const editingCell = editing?.cell ?? EMPTY_CELL;
-  const effectiveFrom = from < w.today ? w.today : from;
 
   return (
     <Card className="p-5" data-testid="att-schedule">
@@ -279,11 +280,11 @@ export function ScheduleTab() {
                 variant="primary"
                 icon={<Send className="size-4" />}
                 loading={publishing}
-                disabled={busy || dirty.length > 0 || w.unpublishedCount === 0}
+                disabled={busy || dirty.length > 0 || w.unpublishedTotal === 0}
                 onClick={() => setPublishOpen(true)}
                 data-testid="att-schedule-publish"
               >
-                {w.unpublishedCount > 0 ? `发布排班（${w.unpublishedCount} 格）` : '本周已发布'}
+                {w.unpublishedTotal > 0 ? `发布排班（${w.unpublishedTotal} 格）` : '全部已发布'}
               </Button>
             )}
           </div>
@@ -295,9 +296,9 @@ export function ScheduleTab() {
         </Notice>
       )}
       {!w.editable && <p className="mb-3 text-[13px] text-ink-3">只能查看当前授权范围内的员工排班；要编排或发布请找部门经理或人力行政部授权。</p>}
-      {w.unpublishedCount > 0 && (
+      {w.unpublishedTotal > 0 && (
         <p className="mb-3 text-[13px] text-ember" data-testid="att-schedule-unpublished-tip">
-          本周有 {w.unpublishedCount} 格草稿尚未发布：发布前员工仍按原有已发布排班打卡与结算。
+          {w.unpublishedCount > 0 ? `本周 ${w.unpublishedCount} 格、` : ''}共 {w.unpublishedTotal} 格草稿尚未发布（含其他周）：点「发布排班」一次全部发布；发布前员工仍按原有已发布排班打卡与结算。
         </p>
       )}
       {!w.group ? (
@@ -401,9 +402,9 @@ export function ScheduleTab() {
       <SchedulePublishDialog
         open={publishOpen}
         groupName={w.group?.name ?? ''}
-        from={effectiveFrom}
-        to={shiftDate(from, 6)}
-        unpublishedCount={w.unpublishedCount}
+        from={w.today}
+        to={w.publishTo}
+        unpublishedCount={w.unpublishedTotal}
         loading={publishing}
         onClose={() => setPublishOpen(false)}
         onConfirm={() => void publish()}

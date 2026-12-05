@@ -10,7 +10,7 @@ import type { Db, Sql } from '../db';
 import { writeAudit } from '../lib/audit';
 import { blobKey, type BlobStore } from '../lib/blob-store';
 import { AppError } from '../lib/errors';
-import { blobOffloadMode, registerBlobObject, verifyAllBlobObjects, type BlobVerifyReport } from './blobs';
+import { blobOffloadMode, registerBlobObject, verifyAllBlobObjects, withBlobGcSharedLock, type BlobVerifyReport } from './blobs';
 import { chunkBytes, dbBlobChunks, dbChunksIntact } from './training-blobs';
 
 export interface BlobMoveReport {
@@ -58,36 +58,43 @@ export async function backfillTrainingBlobs(sql: Sql, store: BlobStore, opts: { 
   const limit = opts.limit ?? Number.POSITIVE_INFINITY;
   for await (const c of contentRows(sql, 'db')) {
     if (report.moved + report.failed.length >= limit) break;
-    try {
-      await store.put('training', c.sha256, dbBlobChunks(sql, c.sha256, c.chunkCount), c.sizeBytes);
-    } catch (error) {
-      const code = errorCode(error);
-      if (code === 'BLOB_STORE_UNAVAILABLE') {
-        report.unavailable = String((error as AppError).details?.problem ?? code);
-        break;
+    let stopUnavailable = false;
+    await withBlobGcSharedLock(sql, async (conn) => {
+      try {
+        await store.put('training', c.sha256, dbBlobChunks(conn, c.sha256, c.chunkCount), c.sizeBytes);
+      } catch (error) {
+        const code = errorCode(error);
+        if (code === 'BLOB_STORE_UNAVAILABLE') {
+          report.unavailable = String((error as AppError).details?.problem ?? code);
+          stopUnavailable = true;
+          return;
+        }
+        report.failed.push({ sha256: c.sha256, code });
+        opts.log?.(`✗ ${c.sha256}：${code}`);
+        return;
       }
-      report.failed.push({ sha256: c.sha256, code });
-      opts.log?.(`✗ ${c.sha256}：${code}`);
-      continue;
-    }
-    const moved = await sql.begin(async (tx) => {
-      const [row] = await tx<{ storage: string }[]>`SELECT storage FROM training_blobs WHERE sha256 = ${c.sha256} FOR UPDATE`;
-      if (row?.storage !== 'db') return false;
-      const objectId = await registerBlobObject(tx, { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes });
-      await tx`UPDATE training_blobs SET storage = 'external', object_id = ${objectId} WHERE sha256 = ${c.sha256}`;
-      await writeAudit(tx, {
-        staffId: opts.staffId,
-        action: 'blob_backfilled',
-        targetType: 'blob',
-        targetId: blobKey('training', c.sha256),
-        detail: { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes },
+      const moved = await conn.begin(async (tx) => {
+        const [row] = await tx<{ storage: string }[]>`SELECT storage FROM training_blobs WHERE sha256 = ${c.sha256} FOR UPDATE`;
+        if (row?.storage !== 'db') return false;
+        const objectId = await registerBlobObject(tx, { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes });
+        await tx`UPDATE training_blobs SET storage = 'external', object_id = ${objectId} WHERE sha256 = ${c.sha256}`;
+        await writeAudit(tx, {
+          staffId: opts.staffId,
+          action: 'blob_backfilled',
+          targetType: 'blob',
+          targetId: blobKey('training', c.sha256),
+          detail: { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes },
+        });
+        return true;
       });
-      return true;
+      if (moved) {
+        // 事务已提交：若对象原本在隔离区，清理硬链接留下的隔离区副本
+        await store.removeQuarantined(blobKey('training', c.sha256)).catch(() => undefined);
+        report.moved++;
+        opts.log?.(`✓ ${c.sha256}（${c.sizeBytes} 字节）`);
+      }
     });
-    if (moved) {
-      report.moved++;
-      opts.log?.(`✓ ${c.sha256}（${c.sizeBytes} 字节）`);
-    }
+    if (stopUnavailable) break;
   }
   report.remaining = await remainingOf(sql, 'db');
   if (!report.remaining && !report.unavailable) report.verify = await verifyAllBlobObjects(sql, store, { domain: 'training' });
@@ -135,43 +142,45 @@ export async function pullBackTrainingBlobs(sql: Sql, store: BlobStore | null, o
   const limit = opts.limit ?? Number.POSITIVE_INFINITY;
   for await (const c of contentRows(sql, 'external')) {
     if (report.moved + report.failed.length >= limit) break;
-    let copied = false;
-    try {
-      if (!(await dbChunksIntact(sql, c))) {
-        if (!store) throw new AppError(503, 'BLOB_STORE_UNAVAILABLE', '附件存储不可用，请联系管理员');
-        await copyIntoDb(sql, store, c);
-        copied = true;
-        if (!(await dbChunksIntact(sql, c))) throw new AppError(500, 'BLOB_CORRUPT', '搬回库里以后读回核对不对');
+    await withBlobGcSharedLock(sql, async (conn) => {
+      let copied = false;
+      try {
+        if (!(await dbChunksIntact(conn, c))) {
+          if (!store) throw new AppError(503, 'BLOB_STORE_UNAVAILABLE', '附件存储不可用，请联系管理员');
+          await copyIntoDb(conn, store, c);
+          copied = true;
+          if (!(await dbChunksIntact(conn, c))) throw new AppError(500, 'BLOB_CORRUPT', '搬回库里以后读回核对不对');
+        }
+      } catch (error) {
+        const code = errorCode(error);
+        report.failed.push({ sha256: c.sha256, code });
+        opts.log?.(`✗ ${c.sha256}：${code}`);
+        return;
       }
-    } catch (error) {
-      const code = errorCode(error);
-      report.failed.push({ sha256: c.sha256, code });
-      opts.log?.(`✗ ${c.sha256}：${code}`);
-      continue;
-    }
-    const result = await sql.begin(async (tx) => {
-      const [row] = await tx<{ storage: string }[]>`SELECT storage FROM training_blobs WHERE sha256 = ${c.sha256} FOR UPDATE`;
-      if (row?.storage !== 'external') return 'gone' as const;
-      // 核对过摘要以后块不会再变（只有这里写外部内容的块）；改标前再数一遍块数与总长，便宜的兜底
-      const [n] = await tx<{ chunks: number; bytes: string }[]>`
-        SELECT count(*)::int AS chunks, coalesce(sum(octet_length(data)), 0)::text AS bytes FROM training_blob_chunks WHERE sha256 = ${c.sha256}`;
-      if (n!.chunks !== c.chunkCount || Number(n!.bytes) !== c.sizeBytes) return 'changed' as const;
-      await tx`UPDATE training_blobs SET storage = 'db', object_id = NULL WHERE sha256 = ${c.sha256}`;
-      await writeAudit(tx, {
-        staffId: opts.staffId,
-        action: 'blob_pulled_back',
-        targetType: 'blob',
-        targetId: blobKey('training', c.sha256),
-        detail: { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes, copied },
+      const result = await conn.begin(async (tx) => {
+        const [row] = await tx<{ storage: string }[]>`SELECT storage FROM training_blobs WHERE sha256 = ${c.sha256} FOR UPDATE`;
+        if (row?.storage !== 'external') return 'gone' as const;
+        // 核对过摘要以后块不会再变（只有这里写外部内容的块）；改标前再数一遍块数与总长，便宜的兜底
+        const [n] = await tx<{ chunks: number; bytes: string }[]>`
+          SELECT count(*)::int AS chunks, coalesce(sum(octet_length(data)), 0)::text AS bytes FROM training_blob_chunks WHERE sha256 = ${c.sha256}`;
+        if (n!.chunks !== c.chunkCount || Number(n!.bytes) !== c.sizeBytes) return 'changed' as const;
+        await tx`UPDATE training_blobs SET storage = 'db', object_id = NULL WHERE sha256 = ${c.sha256}`;
+        await writeAudit(tx, {
+          staffId: opts.staffId,
+          action: 'blob_pulled_back',
+          targetType: 'blob',
+          targetId: blobKey('training', c.sha256),
+          detail: { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes, copied },
+        });
+        return 'moved' as const;
       });
-      return 'moved' as const;
+      if (result === 'moved') {
+        report.moved++;
+        opts.log?.(`✓ ${c.sha256}（${c.sizeBytes} 字节${copied ? '，从库外拷回' : '，库里的块原本就在'}）`);
+      } else if (result === 'changed') {
+        report.failed.push({ sha256: c.sha256, code: 'CHUNKS_CHANGED' });
+      }
     });
-    if (result === 'moved') {
-      report.moved++;
-      opts.log?.(`✓ ${c.sha256}（${c.sizeBytes} 字节${copied ? '，从库外拷回' : '，库里的块原本就在'}）`);
-    } else if (result === 'changed') {
-      report.failed.push({ sha256: c.sha256, code: 'CHUNKS_CHANGED' });
-    }
   }
   report.remaining = await remainingOf(sql, 'external');
   return report;

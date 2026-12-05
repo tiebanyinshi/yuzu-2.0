@@ -2,6 +2,8 @@
 -- 先停服务、先备份；只在回到这一版以前的版本时执行。
 -- 会丢掉：SKU 批量导入的导入记录、操作编号与作废登记（导入建的 SKU 留着，照常在 SKU 维护里）。导入记录、操作编号只追加，删之前先停触发器。
 BEGIN;
+-- 删除导入记录后还要变更表上的触发器。在本次回退事务里即时核对物料外键。
+SET CONSTRAINTS materials_import_id_fkey IMMEDIATE;
 ALTER TABLE erp_imports DISABLE TRIGGER erp_imports_append_only;
 DELETE FROM erp_imports WHERE kind = 'mall_skus';
 ALTER TABLE erp_imports ENABLE TRIGGER erp_imports_append_only;

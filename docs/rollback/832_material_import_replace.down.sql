@@ -3,6 +3,8 @@
 -- 会丢掉：「全部覆盖」那几次的导入记录（物料本身留着：建的物料只去掉「哪一次导入建的」标记，停用、改过的物料保持现状，要用的在档案里启用）。
 -- 导入记录只追加，删之前先停触发器。
 BEGIN;
+-- 删除导入记录后还要变更表上的触发器。在本次回退事务里即时核对物料外键。
+SET CONSTRAINTS materials_import_id_fkey IMMEDIATE;
 UPDATE materials SET import_id = NULL WHERE import_id IN (SELECT id FROM erp_imports WHERE kind = 'materials_replace');
 ALTER TABLE erp_imports DISABLE TRIGGER erp_imports_append_only;
 DELETE FROM erp_imports WHERE kind = 'materials_replace';

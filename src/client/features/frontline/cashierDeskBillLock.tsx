@@ -14,11 +14,8 @@ import { useToast } from '../../components/Toast';
 import { prebillUrl, reservePrintWindow } from '../frontdesk/hotkeys';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { useBoard, useVisitsBatch } from '../frontdesk/queries';
-import { useCan } from '../../lib/session';
+import { useCan, useReasons } from '../../lib/session';
 import type { Ask, Mate } from './cashierDeskModel';
-
-/** 解锁原因的常用几条（也可以直接敲） */
-const UNLOCK_REASONS = ['客人要加点', '核对有误，要改账', '客人改主意，暂不买单'] as const;
 
 /** 锁单这一套：两个带操作编号的操作 + 打单并锁单、解锁两条命令 */
 export function useBillLock(o: {
@@ -31,6 +28,8 @@ export function useBillLock(o: {
   refreshTeam: (ids: number[]) => void;
   canLock: boolean;
 }) {
+  // 解锁的快选原因在后台「快捷原因」里设（收银台抢救 2026-12-05），也可以直接敲
+  const unlockReasons = useReasons('billUnlockReasons');
   const toast = useToast();
   const can = useCan();
   /** 解锁要当场授权（8.3.31 D2：后台开关打开、本人不是值班经理以上） */
@@ -105,7 +104,7 @@ export function useBillLock(o: {
       title: '解锁',
       prompt: `解开 ${codes.join('、')} 的锁单，为什么？（会记进操作记录）`,
       placeholder: '解锁原因',
-      options: UNLOCK_REASONS.map((r) => ({ label: r, value: r })),
+      options: unlockReasons.map((r) => ({ label: r, value: r })),
     });
     const r = reason?.trim() ?? '';
     if (!r) return;

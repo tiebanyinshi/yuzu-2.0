@@ -45,6 +45,15 @@ test.describe('新老页面合并 · 底座：-old 地址跳回原地址', () =>
       await page.goto(path);
       await expect(page.getByTestId('store-rail'), path).toHaveAttribute('data-icon-only', 'true');
     }
+    // 收银台抢救（店主 2026-12-05）：从收银台点侧栏「预约」，侧栏照旧只留图标（原来展开成旧样子）；别的组的页不受影响
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '预约', exact: true }).click();
+    await expect(page).toHaveURL(/\/crm\/bookings$/);
+    // 等预约页画出来再量（地址先变、页面后到，早量量到的还是收银台的侧栏）
+    await expect(page.getByTestId('bookings')).toBeVisible();
+    await expect(page.getByTestId('store-rail')).toHaveAttribute('data-icon-only', 'true');
+    await page.goto('/crm/ledger');
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(page.getByTestId('store-rail')).not.toHaveAttribute('data-icon-only', 'true');
     // 不是 -old 的照常：收银申请不被当成收银台的旧版
     await page.goto('/crm/cashier-requests');
     await expect(page).toHaveURL(/\/crm\/cashier-requests$/);

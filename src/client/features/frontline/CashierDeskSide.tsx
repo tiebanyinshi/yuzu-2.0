@@ -16,8 +16,14 @@ import { Kbd, Skeleton } from '../../components/ui';
 import { riskOf, rowLabel, type CountCardPick, type Mate, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import { GroupMark } from '../frontdesk/parts';
 import type { usePayRows } from '../frontdesk/payments';
-import type { useBoard, useCheckoutPreview } from '../frontdesk/queries';
+import { useGuestRules, type useBoard, type useCheckoutPreview } from '../frontdesk/queries';
 import { ticketDiscountTag } from '@shared/ticket-discount';
+
+/** 一张在店手牌的风险：「挂账多」的门槛跟后台「客人规则」走（收银台抢救 2026-12-05，原来写死 ¥2,000）；取不到时按默认规则 */
+export function useRiskOf(now: number) {
+  const limit = useGuestRules().risk.amountCents;
+  return (t: BoardTag) => riskOf(t, now, limit);
+}
 
 /** 左：团队手牌 · 本次结账（同组在店的手牌，勾上的这次结）；没打开手牌时列在店的、对上的或有风险的手牌 */
 export function CashierDeskTeam({
@@ -75,10 +81,11 @@ export function CashierDeskTeam({
   cursor: number;
   now: number;
 }) {
+  const risksOf = useRiskOf(now);
   return (
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(190px,22cqw,280px)]" data-testid="team-tags">
-      <div className="flex items-baseline justify-between gap-2 border-b border-line px-4 py-3">
-        <h2 className="text-[14px] font-bold">{v && open ? '团队手牌 · 本次结账' : remaining.length ? '同组还没结' : q ? '对上的手牌' : riskOnly ? '风险手牌' : '在店手牌'}</h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-b border-line px-4 py-3">
+        <h2 className="text-[14px] font-bold whitespace-nowrap">{v && open ? '本次结账' : remaining.length ? '同组还没结' : q ? '对上的手牌' : riskOnly ? '风险手牌' : '在店手牌'}</h2>
         {remaining.length > 0 && !(v && open) && (
           <span className="num text-[12px] text-ink-3" data-testid="team-remaining-count">
             {remaining.length} 张
@@ -104,7 +111,7 @@ export function CashierDeskTeam({
                   type="button"
                   onClick={() => checkAll(true)}
                   disabled={payIds.length === mates.length}
-                  className="h-7 rounded-full border border-line px-2 text-[12px] font-semibold text-ink-2 disabled:opacity-40"
+                  className="h-7 rounded-full border border-line px-2 text-[12px] font-semibold whitespace-nowrap text-ink-2 disabled:opacity-40"
                   data-testid="team-all"
                 >
                   全选
@@ -113,14 +120,14 @@ export function CashierDeskTeam({
                   type="button"
                   onClick={() => checkAll(false)}
                   disabled={payIds.length === 0}
-                  className="h-7 rounded-full border border-line px-2 text-[12px] font-semibold text-ink-2 disabled:opacity-40"
+                  className="h-7 rounded-full border border-line px-2 text-[12px] font-semibold whitespace-nowrap text-ink-2 disabled:opacity-40"
                   data-testid="team-none"
                 >
                   全不选
                 </button>
               </>
             )}
-            <span className="num text-[12px] text-ink-3" data-testid="team-count" data-checked={payIds.length} data-total={mates.length}>
+            <span className="num text-[12px] whitespace-nowrap text-ink-3" data-testid="team-count" data-checked={payIds.length} data-total={mates.length}>
               勾了 {payIds.length} / {mates.length}
             </span>
           </span>
@@ -155,7 +162,8 @@ export function CashierDeskTeam({
                     </span>
                     <span className="shrink-0 text-right">
                       <Money cents={nowAmount(m.visitId) ?? m.amountCents} className={cn('text-[14px] font-semibold', !on && 'line-through')} />
-                      <span className={cn('block text-[12px] font-semibold', on ? 'text-pine' : 'text-ink-3')}>{on ? '这次结' : '这次不结'}</span>
+                      {/* 收银台抢救（店主 2026-12-05）：勾着就是这次结，不再每行写「这次结」；只把例外的「这次不结」写出来 */}
+                      {!on && <span className="block text-[12px] font-semibold text-ink-3">这次不结</span>}
                     </span>
                   </button>
                 </li>
@@ -219,9 +227,9 @@ export function CashierDeskTeam({
                       ) : null}
                       <span className={cn('truncate', !t.visit!.memberName && 'text-ink-3')}>{t.visit!.memberName ?? (t.visit!.guestLabel || '散客')}</span>
                     </span>
-                    {riskOf(t, now).length > 0 && (
+                    {risksOf(t).length > 0 && (
                       <span className="mt-0.5 flex flex-wrap gap-1">
-                        {riskOf(t, now).map((r) => (
+                        {risksOf(t).map((r) => (
                           <span key={r} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold text-clay">
                             {r}
                           </span>
@@ -475,7 +483,14 @@ export function CashierDeskReceipt({
         <div className="border-t border-dashed border-line-strong px-5 py-3">
           <div className="flex items-end justify-between gap-2">
             <span className="text-[13px] font-semibold text-ink-2">{paying ? (pay.remaining === 0 && change > 0 ? '找零' : '还差') : '应收'}</span>
-            <Money cents={paying ? (pay.remaining === 0 && change > 0 ? change : Math.max(0, pay.remaining ?? 0)) : (dueShown ?? 0)} size="key" className="text-[22px]" />
+            {/* 收款前的应收大字只在底下结账区一处（收银台抢救，店主 2026-12-05）；小票上照打印的样子写一行；收款中这里是还差 / 找零 */}
+            {paying ? (
+              <Money cents={pay.remaining === 0 && change > 0 ? change : Math.max(0, pay.remaining ?? 0)} size="key" className="text-[22px]" />
+            ) : (
+              <span data-testid="receipt-due">
+                <Money cents={dueShown ?? 0} className="text-[15px] font-bold" />
+              </span>
+            )}
           </div>
           {/* 收款前后都写扣掉减免、券、会员折扣以后的应收（I15 Bug 6：原来收款时换成没扣的数，看着跳了一下） */}
           {paying && <p className="mt-0.5 text-right text-[12px] text-ink-3">应收 {dueShown !== null ? formatYuan(dueShown) : '—'}</p>}

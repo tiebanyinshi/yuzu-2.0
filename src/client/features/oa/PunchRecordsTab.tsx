@@ -10,6 +10,7 @@ import { DataTable } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Badge, Card, Input, Select, Skeleton } from '../../components/ui';
+import { PunchTag } from './AttendanceStatus';
 
 export function PunchRecordsTab() {
   const [date, setDate] = useState<string | null>(null);
@@ -82,16 +83,11 @@ export function PunchRecordsTab() {
             },
             {
               key: 'late',
-              header: '迟到 / 早退',
+              header: '结果',
               className: 'whitespace-nowrap',
-              cell: (r) =>
-                r.lateMinutes ? (
-                  <span className="text-ember">迟到 {r.lateMinutes} 分</span>
-                ) : r.earlyMinutes ? (
-                  <span className="text-ember">早退 {r.earlyMinutes} 分</span>
-                ) : (
-                  <span className="text-ink-4">—</span>
-                ),
+              // 8.3.69 分颜色：正常绿、迟到黄、早退橙、休息日打卡灰
+              cell: (r) => <PunchTag punch={r} />,
+              cellTestId: (r) => `att-punch-tag-${r.id}`,
             },
             {
               key: 'where',

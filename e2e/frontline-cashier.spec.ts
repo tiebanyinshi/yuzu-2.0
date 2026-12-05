@@ -211,10 +211,11 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId(`team-tag-${tag!.code}`)).toBeVisible();
     await expect(page.getByTestId('bill-lines')).toBeVisible();
     await expect(page.getByTestId(`receipt-${tag!.code}`)).toBeVisible();
-    // 应收：结账区与小票各一处，都是关键金额，两处的数一样
+    // 应收：结账区是关键金额；小票上照打印的样子写一行，数一样（收银台抢救 2026-12-05：关键金额只留结账区一处）
     await expect(dueKey(page)).toHaveText(/^¥[\d,]+\.\d{2}$/);
     const due = (await dueKey(page).textContent())!;
-    await expect(page.getByTestId('receipt').locator('[data-money="key"]')).toHaveText(due);
+    await expect(page.getByTestId('receipt-due')).toHaveText(due);
+    await expect(page.getByTestId('receipt').locator('[data-money="key"]')).toHaveCount(0);
     await expect(page.getByTestId('checkout-start')).toBeEnabled();
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
 
@@ -564,6 +565,102 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('checkout-area')).toContainText(`有手牌还没选票种（${code}`);
   });
 
+  test('收银台抢救（店主 2026-12-05）：团队手牌锁了单、押着三笔预付，在收银机 1280×720 上中栏的消费明细照样看得到，不被抬头和「整单优惠与调整」挤没（只读，接口用改过的固定）', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    const id = tag!.visit!.id;
+    const at = new Date().toISOString();
+    const line = (n: number) => ({
+      id: 990_500 + n,
+      source: 'other',
+      itemId: null,
+      tier: null,
+      name: `E2E 项目 ${n}`,
+      unitPrice: 26_800,
+      quantity: 1,
+      amount: 26_800,
+      status: 'active',
+      postKey: 'e2e',
+      businessDate: at.slice(0, 10),
+      postedById: 1,
+      postedByName: 'E2E',
+      postedAt: at,
+      voidReason: null,
+      voidedByName: null,
+      voidedAt: null,
+      backfill: null,
+      technician: null,
+      kitchen: null,
+      sessionId: null,
+      addonOf: null,
+    });
+    const prepay = (n: number) => ({
+      id: 990_600 + n,
+      depositNo: `E2E-P${n}`,
+      visitId: id,
+      method: 'cash',
+      amount: 10_000,
+      memberId: null,
+      memberName: null,
+      split: null,
+      reason: '',
+      ref: '',
+      kind: 'current_bill_prepay',
+      staffName: 'E2E',
+      createdAt: at,
+      status: 'held',
+      refundKind: null,
+      refundedByName: null,
+      refundedAt: null,
+    });
+    await page.route(new RegExp(`/api/frontdesk/visits/${id}$`), async (route) => {
+      const res = await route.fetch();
+      const real = (await res.json()) as Record<string, unknown>;
+      await route.fulfill({
+        response: res,
+        json: { ...real, lines: [1, 2, 3, 4, 5].map(line), deposits: [1, 2, 3].map(prepay), billLock: { lockedAt: at, lockedByName: 'E2E 收银', reason: '客人核对过预打单' } },
+      });
+    });
+    await page.route(new RegExp(`/api/frontdesk/visits/${id}/team$`), (route) =>
+      route.fulfill({
+        json: {
+          team: {
+            bookingId: 990_700,
+            bookingNo: 'E2E-T1',
+            teamName: 'E2E 团队',
+            leaderName: '张三',
+            leaderPhone: '13800000000',
+            packageName: 'E2E 套餐',
+            packageNote: '套餐说明写得很长，一行放不下的那种，看看会不会把明细挤没',
+            perPersonPriceCents: 59_900,
+            ticketTypeName: null,
+            payMode: 'all_master',
+            coverTicket: true,
+            coveredCategories: [],
+            coveredItems: [],
+            selfPayItems: [],
+            specialRequirements: '备注也很长：要靠窗、要安静、结账时开一张发票',
+            masterTagCode: tag!.code,
+            isMaster: true,
+          },
+        },
+      }),
+    );
+    await openDesk(page);
+    await openTag(page, tag!.code);
+    await expect(page.getByTestId('bill-adjust')).toContainText('E2E-P1');
+    await expect(page.getByTestId('team-card')).toBeVisible();
+    // 明细区至少还有几行高；本手牌的明细行能滚到、看得见（原来抬头和下面几块不缩，明细区被挤到只剩一条吸顶的牌头）
+    const box = await page.getByTestId('bill-lines').boundingBox();
+    expect(box!.height).toBeGreaterThanOrEqual(120);
+    const first = page.getByTestId('line-990501');
+    await first.scrollIntoViewIfNeeded();
+    await expect(first).toBeInViewport();
+    await expect(first).toContainText('E2E 项目 1');
+  });
+
   // 第三批（只读）
   test('8.3.21 补（第三批）：班次跨营业日有一行提醒（能展开、能关）；「/」敲 jmss 打开价目试算、敲 zj 打开前台账务自检（只读，班次接口用改过的固定）', async ({ page }) => {
     await login(page, 'linlan');
@@ -767,7 +864,7 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await expect(page.getByTestId('bill-main')).toContainText('E2E 前端线结账');
       await expect(page.getByTestId('bill-lines')).toContainText('E2E 开瓶费');
       await expect(dueKey(page)).toHaveText(total);
-      await expect(page.getByTestId('receipt').locator('[data-money="key"]')).toHaveText(total);
+      await expect(page.getByTestId('receipt-due')).toHaveText(total);
 
       // F12：就地进收款，不弹窗，明细还在；↓ 换到人民币现金
       await page.keyboard.press('F12');

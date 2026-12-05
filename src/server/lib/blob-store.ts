@@ -10,7 +10,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsc, createReadStream } from 'node:fs';
-import { access, mkdir, open, readdir, readFile, rename, stat, statfs, unlink } from 'node:fs/promises';
+import { access, link, mkdir, open, readdir, readFile, rename, rmdir, stat, statfs, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { AppError } from './errors';
@@ -22,6 +22,7 @@ export type BlobDomain = (typeof BLOB_DOMAINS)[number];
 /** 专用卷根目录的标记文件：{"instance":"<YUZU_INSTANCE>","volume":"<卷编号>"} */
 export const BLOB_VOLUME_MARKER = '.yuzu-blob-volume';
 const TMP_DIR = '.tmp';
+const QUARANTINE_DIR = '.quarantine';
 /** 临时文件多久没动算进程退出时留下的（写着的每次写都会更新修改时间） */
 const TMP_STALE_MS = 10 * 60_000;
 const SHA_RE = /^[0-9a-f]{64}$/;
@@ -53,6 +54,14 @@ export const blobMissing = (key: string) => new AppError(500, 'BLOB_MISSING', '�
 export const blobCorrupt = (key: string) => new AppError(500, 'BLOB_CORRUPT', '附件内容校验不对，请联系管理员', { key });
 const blobInputMismatch = () => new AppError(422, 'BLOB_DIGEST_MISMATCH', '文件内容与摘要或长度对不上，请重新上传');
 
+export interface StoredBlobFile {
+  domain: BlobDomain;
+  key: string;
+  sha256: string;
+  size: number;
+  mtimeMs: number;
+}
+
 export interface BlobStore {
   readonly kind: 'local' | 'sim';
   /** 写一个对象（见文件头）；existed：已有同 key、内容对得上的，这一次没有再写 */
@@ -65,6 +74,14 @@ export interface BlobStore {
   stat(key: string): Promise<{ size: number } | null>;
   /** 只给 GC 用（S4）；业务代码不调 */
   remove(key: string): Promise<void>;
+  /** S4 GC：同卷原子改名移入 .quarantine/<key>（业务代码不调） */
+  quarantine(key: string): Promise<'moved' | 'already_quarantined' | 'missing'>;
+  /** S4 GC / 人工拿回：校验 .quarantine/<key> 完整性后同卷原子改名放回原路径 */
+  restoreQuarantined(key: string, sha256: string, size?: number): Promise<'restored' | 'already_live' | 'missing' | 'corrupt'>;
+  /** S4 GC：仅删除 .quarantine/<key>（绝不碰在线路径；隔离期满且复查四条件通过才调） */
+  removeQuarantined(key: string): Promise<boolean>;
+  /** S4 GC：扫描卷上在线路径中的对象文件（跳过 .tmp 与 .quarantine，供发现超 24 小时未登记孤儿文件） */
+  listObjects(domain?: BlobDomain): Promise<StoredBlobFile[]>;
   /** 现在能不能写（健康检查、开关切换前核对） */
   health(): Promise<BlobHealth>;
   /** 清理进程退出时留下的临时文件，返回清了几个（启动时调） */
@@ -145,6 +162,19 @@ export class FsBlobStore implements BlobStore {
     return join(this.dir, domain, sha256.slice(0, 2), sha256);
   }
 
+  /** 对象在同卷隔离区中的路径：.quarantine/<domain>/<前两位>/<sha256> */
+  quarantinePathOf(key: string): string {
+    const { domain, sha256 } = parseBlobKey(key);
+    return join(this.dir, QUARANTINE_DIR, domain, sha256.slice(0, 2), sha256);
+  }
+
+  private async syncDir(dir: string): Promise<void> {
+    const d = await open(dir, 'r').catch(() => null);
+    if (!d) return;
+    await d.sync().catch(() => undefined);
+    await d.close().catch(() => undefined);
+  }
+
   async health(): Promise<BlobHealth> {
     if (this.kind === 'sim') return this.faults.unavailable ? { ok: false, problem: 'simulated' } : { ok: true, problem: null };
     const v = this.volume!;
@@ -196,7 +226,22 @@ export class FsBlobStore implements BlobStore {
     if (!h.ok) throw blobUnavailable(h.problem!);
     await this.delay();
     const final = this.pathOf(key);
+    const quarantined = this.quarantinePathOf(key);
     if ((await this.intact(final, sha256, size)) === 'ok') return { key, existed: true };
+    // 若同内容对象正在隔离区且完好，优先同卷硬链接回在线路径（0 字节额外占用；保留隔离副本直到调用方事务提交后再清，事务回滚不破坏隔离区）
+    if ((await this.intact(quarantined, sha256, size)) === 'ok') {
+      try {
+        await mkdir(dirname(final), { recursive: true });
+        await link(quarantined, final);
+        await this.syncDir(dirname(final));
+        if ((await this.intact(final, sha256, size)) === 'ok') return { key, existed: true };
+      } catch (error) {
+        if ((error as { code?: string }).code === 'EEXIST' && (await this.intact(final, sha256, size)) === 'ok') {
+          return { key, existed: true };
+        }
+        // 文件系统不支持硬链接或其他异常时，继续走正常从 body 写入路径
+      }
+    }
     const tmpDir = join(this.dir, TMP_DIR);
     const tmp = join(tmpDir, `${sha256}.${process.pid}.${randomUUID()}`);
     try {
@@ -272,6 +317,103 @@ export class FsBlobStore implements BlobStore {
     await unlink(this.pathOf(key)).catch((error: { code?: string }) => {
       if (error.code !== 'ENOENT') throw mapFsError(error);
     });
+  }
+
+  /** 卷已挂载且可写（允许 low_space：隔离、拿回与清理是同卷改名或删文件，恰恰用于腾出空间） */
+  private async assertVolumeMounted(): Promise<void> {
+    const h = await this.health();
+    if (!h.ok && h.problem !== 'low_space') throw blobUnavailable(h.problem!);
+  }
+
+  async quarantine(key: string): Promise<'moved' | 'already_quarantined' | 'missing'> {
+    await this.assertVolumeMounted();
+    await this.delay();
+    const src = this.pathOf(key);
+    const dst = this.quarantinePathOf(key);
+    const srcSt = await stat(src).catch((e: { code?: string }) => (e.code === 'ENOENT' ? null : Promise.reject(mapFsError(e))));
+    if (srcSt?.isFile()) {
+      try {
+        await mkdir(dirname(dst), { recursive: true });
+        await rename(src, dst);
+        await this.syncDir(dirname(dst));
+        await this.syncDir(dirname(src));
+        await rmdir(dirname(src)).catch(() => undefined);
+        return 'moved';
+      } catch (error) {
+        throw mapFsError(error);
+      }
+    }
+    const dstSt = await stat(dst).catch((e: { code?: string }) => (e.code === 'ENOENT' ? null : Promise.reject(mapFsError(e))));
+    return dstSt?.isFile() ? 'already_quarantined' : 'missing';
+  }
+
+  async restoreQuarantined(key: string, sha256: string, size?: number): Promise<'restored' | 'already_live' | 'missing' | 'corrupt'> {
+    await this.assertVolumeMounted();
+    await this.delay();
+    const dst = this.pathOf(key);
+    const src = this.quarantinePathOf(key);
+    if ((await this.intact(dst, sha256, size)) === 'ok') {
+      await unlink(src).catch(() => undefined);
+      await rmdir(dirname(src)).catch(() => undefined);
+      return 'already_live';
+    }
+    const qState = await this.intact(src, sha256, size);
+    if (qState === 'missing') return 'missing';
+    if (qState === 'corrupt') return 'corrupt';
+    try {
+      await mkdir(dirname(dst), { recursive: true });
+      await rename(src, dst);
+      await this.syncDir(dirname(dst));
+      await this.syncDir(dirname(src));
+      await rmdir(dirname(src)).catch(() => undefined);
+    } catch (error) {
+      throw mapFsError(error);
+    }
+    return (await this.intact(dst, sha256, size)) === 'ok' ? 'restored' : 'corrupt';
+  }
+
+  async removeQuarantined(key: string): Promise<boolean> {
+    await this.assertVolumeMounted();
+    await this.delay();
+    const qPath = this.quarantinePathOf(key);
+    try {
+      await unlink(qPath);
+      await this.syncDir(dirname(qPath));
+      await rmdir(dirname(qPath)).catch(() => undefined);
+      return true;
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ENOENT') return false;
+      throw mapFsError(error);
+    }
+  }
+
+  async listObjects(domain?: BlobDomain): Promise<StoredBlobFile[]> {
+    await this.assertVolumeMounted();
+    await this.delay();
+    const domains: readonly BlobDomain[] = domain ? [domain] : BLOB_DOMAINS;
+    const out: StoredBlobFile[] = [];
+    for (const d of domains) {
+      const domainDir = join(this.dir, d);
+      const prefixes = await readdir(domainDir).catch(() => [] as string[]);
+      for (const p2 of prefixes) {
+        if (!/^[0-9a-f]{2}$/.test(p2)) continue;
+        const prefixDir = join(domainDir, p2);
+        const files = await readdir(prefixDir).catch(() => [] as string[]);
+        for (const name of files) {
+          const key = `${d}/${p2}/${name}`;
+          let parsed;
+          try {
+            parsed = parseBlobKey(key);
+          } catch {
+            continue;
+          }
+          const st = await stat(join(prefixDir, name)).catch(() => null);
+          if (!st?.isFile()) continue;
+          out.push({ domain: parsed.domain, key, sha256: parsed.sha256, size: st.size, mtimeMs: st.mtimeMs });
+        }
+      }
+    }
+    return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   }
 
   async cleanupTemp(now = Date.now()): Promise<number> {
