@@ -4,7 +4,7 @@
  * 正开着的、还没记会员的那张回车就是它），绑上后打开那张手牌。
  * 三步各是柚子现成的接口与框（查会员、充值、记会员到手牌），各自的操作编号与「结果待确认」照旧，没有新接口。
  */
-import { useRef } from 'react';
+import { useState } from 'react';
 import { normalizeTagCode, uniqueTagMatch, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import type { MemberSummary } from '@shared/types';
 import { api, errorMessage, UncertainError } from '../../lib/api';
@@ -38,12 +38,12 @@ export function useCashierTopUp({
   openTag: (t: BoardTag) => void;
 }) {
   /** 从右上角进来、充完要问绑手牌的那位会员；从手牌上进来的充值不问（本来就记在那张手牌上） */
-  const pending = useRef<Who | null>(null);
+  const [pending, setPending] = useState<Who | null>(null);
   const allowed = can('recharge.create');
 
   /** 找到会员以后打开充值框 */
   const recharge = (m: Who) => {
-    pending.current = m;
+    setPending(m);
     setRechargeId(m.id);
   };
 
@@ -88,8 +88,8 @@ export function useCashierTopUp({
 
   /** 充值框关上以后：从右上角进来的，问绑到哪张手牌 */
   const afterRecharge = async (): Promise<void> => {
-    const m = pending.current;
-    pending.current = null;
+    const m = pending;
+    setPending(null);
     if (!m) return;
     const here = v && !v.member ? v.tag.code : null;
     const raw = await askFor({
@@ -129,5 +129,5 @@ export function useCashierTopUp({
     }
   };
 
-  return { allowed, start, recharge, afterRecharge };
+  return { allowed, start, recharge, afterRecharge, memberId: pending?.id ?? null };
 }

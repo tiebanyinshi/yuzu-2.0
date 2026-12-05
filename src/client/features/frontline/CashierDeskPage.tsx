@@ -28,7 +28,6 @@ import { useCan, useReasons, useSession } from '../../lib/session';
 import { isTypingTarget } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Button } from '../../components/ui';
 import { useCashierTopUp } from './cashierDeskTopUp';
 import { loadPending, payKeys, usePayTerminalStatus } from '../pay/ScanPay';
 import { useShiftReady } from '../shift/ShiftGate';
@@ -46,7 +45,7 @@ import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam, useMateChoices } from './cashierDeskTeam';
 import { creditedOf, notifyOverPaid, payByNote, rechargeNeedOf, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
-import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
+import { CashierDeskWalletDialogs, TopUpButton, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
 import { stagedHolds, useGroupBuy } from './cashierDeskGroupBuy';
@@ -791,7 +790,6 @@ export function CashierDeskPage() {
     if (t.visit) select(t.visit.id);
     inputRef.current?.blur();
   };
-  // 右上角「充值」（2026-12-05 收银需求 17）：找会员 → 充值框 → 充完问绑哪张手牌
   const topUp = useCashierTopUp({ askFor, toast, can, inStore, v, setNewCard, setRechargeId, refreshTeam, openTag });
 
   // 全页按键（照 demo）：敲字进命令栏；Tab 换手牌、空格勾 / 不勾；↑↓ 选明细行、→ 单项操作、Del 退项；
@@ -1240,12 +1238,7 @@ export function CashierDeskPage() {
           </span>
         )}
         <span className="ml-auto text-[12.5px] text-ink-3">{shiftReady.required ? (shiftReady.ready ? '已开班' : '还没开班，开班后才能收款') : ''}</span>
-        {/* 2026-12-05 收银需求 17：右上角充值，不用先开手牌；充完问绑哪张（cashierDeskTopUp.ts） */}
-        {topUp.allowed && (
-          <Button size="sm" variant="secondary" data-testid="desk-topup" onClick={() => void topUp.start()}>
-            充值
-          </Button>
-        )}
+        <TopUpButton topUp={topUp} />
       </header>
 
       {/* 班次跨营业日、补录纸质单条、扫码收了钱没入账、验过券没结账（都是柚子原来的部件） */}
@@ -1492,23 +1485,14 @@ export function CashierDeskPage() {
         refreshTeam={refreshTeam}
         toast={toast}
       />
-      <CashierDeskNewCard
-        card={newCard}
-        onClose={() => setNewCard(null)}
-        onBound={(id, memberId) => {
-          refreshTeam([id]);
-          setRechargeId(memberId);
-        }}
-        onCreated={topUp.recharge}
-      />
-      {/* 8.3.37 I13：充值框推荐最低充值档；按「还要这位会员用储值付的」算，和会员条口径一样（rechargeNeedOf，收银台排查 2026-12-05） */}
-      <CashierDeskRecharge
-        memberId={rechargeId}
+      <CashierDeskWalletDialogs
+        newCard={newCard}
+        setNewCard={setNewCard}
+        rechargeId={rechargeId}
+        setRechargeId={setRechargeId}
         due={rechargeNeedOf(rechargeId, dueShown, depositOffset, paying ? pay : null, p?.deposits)}
-        onClose={() => {
-          setRechargeId(null);
-          void topUp.afterRecharge();
-        }}
+        refreshTeam={refreshTeam}
+        topUp={topUp}
       />
     </div>
   );

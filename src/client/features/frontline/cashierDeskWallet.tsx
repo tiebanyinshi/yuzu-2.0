@@ -8,12 +8,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { MemberSummary } from '@shared/types';
 import { Sheet } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
+import { Button } from '../../components/ui';
 import { RechargeFlow } from '../flows/RechargeFlow';
 import { MemberFormDialog } from '../workbench/MemberFormDialog';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useMember } from '../../lib/queries';
 import { shiftKeys } from '../shift/ShiftGate';
 import type { OpState } from '../frontdesk/pending';
+import type { useCashierTopUp } from './cashierDeskTopUp';
 
 /** 余额不足时的「去充值」（I15）：在收银台上直接打开会员充值，充完刷新结账核对与余额，回到这一单；不充也能组合支付结清 */
 export function CashierDeskRecharge({ memberId, due, onClose }: { memberId: number | null; due?: { cents: number; label: string }; onClose: () => void }) {
@@ -97,4 +99,61 @@ export function useStalePayRefresh(state: OpState) {
     void qc.invalidateQueries({ queryKey: ['frontdesk'] });
     void qc.invalidateQueries({ queryKey: shiftKeys.all });
   }, [state, qc]);
+}
+
+type TopUp = ReturnType<typeof useCashierTopUp>;
+
+/** 收银台右上角「充值」（2026-12-05 收银需求 17）：有充值权限才有；流程在 cashierDeskTopUp.ts */
+export function TopUpButton({ topUp }: { topUp: TopUp }) {
+  if (!topUp.allowed) return null;
+  return (
+    <Button size="sm" variant="secondary" data-testid="desk-topup" onClick={() => void topUp.start()}>
+      充值
+    </Button>
+  );
+}
+
+/**
+ * 结账页现场办卡与充值两个框：从手牌上进来的建好记到手牌、接着充值；从右上角进来的充完问绑哪张手牌。
+ * 8.3.37 I13：充值框推荐最低充值档，按「还要这位会员用储值付的」算，和会员条口径一样（rechargeNeedOf，收银台排查 2026-12-05）；
+ * 右上角进来的会员不一定是这一单的，不推荐（2026-12-05 收银需求 17）
+ */
+export function CashierDeskWalletDialogs({
+  newCard,
+  setNewCard,
+  rechargeId,
+  setRechargeId,
+  due,
+  refreshTeam,
+  topUp,
+}: {
+  newCard: NewCard | null;
+  setNewCard: (c: NewCard | null) => void;
+  rechargeId: number | null;
+  setRechargeId: (id: number | null) => void;
+  due?: { cents: number; label: string };
+  refreshTeam: (ids: number[]) => void;
+  topUp: TopUp;
+}) {
+  return (
+    <>
+      <CashierDeskNewCard
+        card={newCard}
+        onClose={() => setNewCard(null)}
+        onBound={(id, memberId) => {
+          refreshTeam([id]);
+          setRechargeId(memberId);
+        }}
+        onCreated={topUp.recharge}
+      />
+      <CashierDeskRecharge
+        memberId={rechargeId}
+        due={topUp.memberId === rechargeId ? undefined : due}
+        onClose={() => {
+          setRechargeId(null);
+          void topUp.afterRecharge();
+        }}
+      />
+    </>
+  );
 }
