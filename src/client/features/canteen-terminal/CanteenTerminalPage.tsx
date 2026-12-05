@@ -10,12 +10,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CheckCircle2, CircleAlert, Clock3, ScanLine, Volume2, VolumeX } from 'lucide-react';
 import { MEAL_LABELS, mealWindowText, type CanteenCheckinRow, type CheckinResult } from '@shared/canteen';
-import { normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenTerminalMe } from '@shared/canteen-terminal';
+import { normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenFaceLookup, type CanteenFaceResult, type CanteenTerminalMe } from '@shared/canteen-terminal';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { cn, uuid } from '../../lib/utils';
 import { SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../canteen-kit/scan-voice';
 import { useScannerHead } from '../../canteen-kit/scanner-head';
 import { useYuzuVoice } from '../../canteen-kit/voice';
+import { FacePanel } from './FacePanel';
 
 /** 名单上的一行：成功（这次记上的）、已打过、未通过（码不对、停用……）、没登记上（网络、不在开饭时间……） */
 export interface ScanEntry {
@@ -264,8 +265,51 @@ function writePending(list: PendingScan[]): boolean {
 }
 const PENDING_RETRY_MS = 5000;
 
+/**
+ * 结果待确认的刷脸（8.3.86）：只存操作编号与时间（画面不存，FV14），之后按编号查回。
+ * 服务端收到请求 60 秒还没轮到写就不记，写的事务最多 2 分钟：过了 4 分钟查不回就是没记上（人多半已经扫码吃上了）。
+ */
+interface PendingFace {
+  clientKey: string;
+  at: number;
+}
+const FACE_PENDING_KEY = 'yuzu_canteen_terminal_face_pending';
+const FACE_SETTLED_MS = 4 * 60_000;
+function readFacePending(): PendingFace[] {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(FACE_PENDING_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? (v as PendingFace[]).filter((x) => typeof x?.clientKey === 'string' && typeof x.at === 'number') : [];
+  } catch {
+    return [];
+  }
+}
+function writeFacePending(list: PendingFace[]): boolean {
+  try {
+    window.localStorage.setItem(FACE_PENDING_KEY, JSON.stringify(list));
+    return JSON.parse(window.localStorage.getItem(FACE_PENDING_KEY) ?? '[]').length === list.length;
+  } catch {
+    return false;
+  }
+}
+const facePendingEntry = (p: PendingFace, message = '刷脸没收到回复：请先扫饭卡码，这一笔会接着核对'): ScanEntry => ({
+  key: `f${p.clientKey}`,
+  at: p.at,
+  status: 'pending',
+  name: null,
+  sub: '刷脸 · 结果待确认',
+  message,
+});
+
+/** 刷脸的结果 → 名单上的一行（纯函数，用例里核对） */
+export function faceEntryOf(result: CanteenFaceResult, at: number, key: string): ScanEntry {
+  if (result.status === 'unrecognized') return { key, at, status: 'fail', name: null, sub: '刷脸没认出来', message: result.message };
+  const e = entryOf({ ok: result }, at);
+  return { ...e, key, message: `刷脸 · ${e.message}` };
+}
+
 function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUnpaired: () => void; onRefresh: () => void }) {
-  const [entries, setEntries] = useState<ScanEntry[]>(() => [...readPending().map(pendingEntry), ...me.recent.map(fromRow)]);
+  const [entries, setEntries] = useState<ScanEntry[]>(() => [...readPending().map(pendingEntry), ...readFacePending().map((p) => facePendingEntry(p)), ...me.recent.map(fromRow)]);
+  const [faceBusy, setFaceBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   // 一笔一笔发：前一笔还没回来时扫的排队，不丢（Codex 审查 #94 P2）
   const queue = useRef<Promise<void>>(Promise.resolve());
@@ -336,9 +380,64 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     await send(p);
   };
 
+  /** 刷脸一笔：先存操作编号（存不了不发），认出来和扫码一样出结果；认不出提示扫饭卡码 */
+  const recordFace = async (frames: string[]) => {
+    const p: PendingFace = { clientKey: uuid(), at: Date.now() };
+    const key = `f${p.clientKey}`;
+    if (!writeFacePending([...readFacePending(), p])) {
+      put(entryOf({ error: { code: 'STORAGE', message: '这台终端存不了数据，不能刷脸：请扫饭卡码' } }, p.at));
+      say('faceMiss');
+      return;
+    }
+    setFaceBusy(true);
+    try {
+      const result = await api.post<CanteenFaceResult>('/api/canteen-terminal/face', { clientKey: p.clientKey, frames });
+      writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
+      put(faceEntryOf(result, p.at, key));
+      say(result.status === 'unrecognized' ? 'faceMiss' : result.status === 'ok' ? 'faceOk' : 'already');
+      if (result.status !== 'unrecognized') onRefresh();
+    } catch (e) {
+      if (e instanceof UncertainError) {
+        put(facePendingEntry(p));
+        say('faceMiss');
+        return;
+      }
+      writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
+      if (e instanceof ApiError && e.status === 401) {
+        onUnpaired();
+        return;
+      }
+      put({ ...entryOf({ error: e instanceof ApiError ? { code: e.code, message: e.message } : { code: 'NETWORK', message: errorMessage(e) } }, p.at), key, sub: '刷脸没登记上' });
+      say(e instanceof ApiError && e.code === 'NOT_MEAL_TIME' ? 'closed' : 'faceMiss');
+    } finally {
+      setFaceBusy(false);
+    }
+  };
+
+  /** 结果待确认的刷脸：按编号查回；4 分钟后还查不回就是没记上 */
+  const checkFace = async (p: PendingFace) => {
+    const key = `f${p.clientKey}`;
+    try {
+      const { checkin } = await api.get<CanteenFaceLookup>(`/api/canteen-terminal/face/${p.clientKey}`);
+      if (checkin) {
+        writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
+        put({ ...fromRow(checkin), key, at: p.at, message: `刷脸 · 可以开饭 · ${MEAL_LABELS[checkin.meal]}` });
+        onRefresh();
+      } else if (Date.now() - p.at >= FACE_SETTLED_MS) {
+        writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
+        put({ key, at: p.at, status: 'error', name: null, sub: '刷脸没登记上', message: '核对过了，这一笔刷脸没记上（以扫码为准）' });
+      }
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) onUnpaired();
+      // 别的（断网、服务器出错）：留着下次再查
+    }
+  };
+
   // 核对中的：每 5 秒用原来的编号重发一次，直到有确定的结果
   useEffect(() => {
     const t = window.setInterval(() => {
+      const faces = readFacePending();
+      if (faces.length) queue.current = queue.current.then(async () => void (await Promise.all(faces.map(checkFace))));
       const list = readPending();
       if (!list.length) return;
       queue.current = queue.current.then(async () => {
@@ -419,34 +518,37 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
         </p>
       )}
 
-      <main className="flex min-h-0 flex-1 flex-col gap-4 p-8">
-        {!hero ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border-2 border-dashed border-line-strong text-center" data-testid="terminal-empty">
-            <ScanLine className="size-24 text-ink-3" />
-            <p className="text-[40px] font-bold">请把饭卡码对准下方的扫码窗口</p>
-            <p className="text-[22px] text-ink-2">打开汤崎 WCP 员工小程序 → 柚子饭堂 → 饭卡码</p>
-          </div>
-        ) : (
-          <>
-            <HeroRow entry={hero} />
-            <ol className="min-h-0 flex-1 space-y-2 overflow-y-auto" data-testid="terminal-list">
-              {rest.map((e) => (
-                <li
-                  key={e.key}
-                  className={cn('flex h-[72px] items-center gap-6 rounded-xl border border-l-8 border-line bg-card px-6', STATUS_STYLE[e.status].row)}
-                  data-testid={`terminal-row-${e.status}`}
-                >
-                  <span className="num w-28 text-[20px] text-ink-3">{timeOf(e.at)}</span>
-                  <span className="w-56 truncate text-[26px] font-bold">{e.name ?? '—'}</span>
-                  <span className="w-72 truncate text-[18px] text-ink-2">{e.sub}</span>
-                  <span className="min-w-0 flex-1 truncate text-[18px] text-ink-2">{e.message}</span>
-                  <span className={cn('rounded-full px-4 py-1 text-[18px] font-bold', STATUS_STYLE[e.status].badge)}>{STATUS_STYLE[e.status].label}</span>
-                </li>
-              ))}
-            </ol>
-          </>
-        )}
-      </main>
+      <div className="flex min-h-0 flex-1 gap-6 p-8">
+        <main className="flex min-h-0 flex-1 flex-col gap-4">
+          {!hero ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border-2 border-dashed border-line-strong text-center" data-testid="terminal-empty">
+              <ScanLine className="size-24 text-ink-3" />
+              <p className="text-[40px] font-bold">请把饭卡码对准下方的扫码窗口</p>
+              <p className="text-[22px] text-ink-2">打开汤崎 WCP 员工小程序 → 柚子饭堂 → 饭卡码</p>
+            </div>
+          ) : (
+            <>
+              <HeroRow entry={hero} />
+              <ol className="min-h-0 flex-1 space-y-2 overflow-y-auto" data-testid="terminal-list">
+                {rest.map((e) => (
+                  <li
+                    key={e.key}
+                    className={cn('flex h-[72px] items-center gap-6 rounded-xl border border-l-8 border-line bg-card px-6', STATUS_STYLE[e.status].row)}
+                    data-testid={`terminal-row-${e.status}`}
+                  >
+                    <span className="num w-28 text-[20px] text-ink-3">{timeOf(e.at)}</span>
+                    <span className="w-56 truncate text-[26px] font-bold">{e.name ?? '—'}</span>
+                    <span className="w-72 truncate text-[18px] text-ink-2">{e.sub}</span>
+                    <span className="min-w-0 flex-1 truncate text-[18px] text-ink-2">{e.message}</span>
+                    <span className={cn('rounded-full px-4 py-1 text-[18px] font-bold', STATUS_STYLE[e.status].badge)}>{STATUS_STYLE[e.status].label}</span>
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+        </main>
+        {me.face && <FacePanel busy={faceBusy} onFrames={recordFace} />}
+      </div>
     </div>
   );
 }

@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 523 张表、6275 列。
+共 523 张表、6276 列。
 
 ## 目录
 
@@ -9058,6 +9058,7 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 | voided_by_employee | bigint |  | 是 |  | canteen_employees | 撤销的人：负责人（员工端）或管理员（系统账号），二选一 |
 | voided_by_staff | bigint |  | 是 |  | staff |  |
 | terminal_id | bigint |  | 是 |  | canteen_terminals | 在饭堂门口终端上扫的（迁移 780）：哪台终端；与 recorder_id（负责人）二选一 |
+| face_score | real |  | 是 |  |  | 刷脸核餐（迁移 840）：与这位员工录入的人脸的相似度（余弦，-1 到 1）；只有方式为 face 的有 |
 
 ### canteen_employees
 

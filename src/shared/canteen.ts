@@ -360,6 +360,9 @@ export interface CanteenMe {
 
 export type CheckinStatus = 'ok' | 'already';
 
+export type CheckinMethod = 'scan' | 'manual' | 'face';
+export const CHECKIN_METHOD_LABELS: Record<CheckinMethod, string> = { scan: '扫码', manual: '手动', face: '刷脸' };
+
 export interface CanteenCheckinRow {
   id: number;
   employeeId: number;
@@ -369,7 +372,10 @@ export interface CanteenCheckinRow {
   avatar: string;
   date: string;
   meal: Meal;
-  method: 'scan' | 'manual';
+  /** scan 扫饭卡码、manual 负责人手动登记、face 门口终端刷脸（8.3.86） */
+  method: CheckinMethod;
+  /** 刷脸的比对分数（余弦相似度）；别的方式为空 */
+  faceScore: number | null;
   note: string;
   scannedAt: string;
   recordedAt: string;

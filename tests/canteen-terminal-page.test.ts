@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { CanteenCheckinRow, CheckinResult } from '../src/shared/canteen';
-import { entryOf, fitScale } from '../src/client/features/canteen-terminal/CanteenTerminalPage';
+import { entryOf, faceEntryOf, fitScale } from '../src/client/features/canteen-terminal/CanteenTerminalPage';
 
 const row = (over: Partial<CanteenCheckinRow> = {}): CanteenCheckinRow =>
   ({
@@ -15,6 +15,7 @@ const row = (over: Partial<CanteenCheckinRow> = {}): CanteenCheckinRow =>
     date: '2026-11-30',
     meal: 'lunch',
     method: 'scan',
+    faceScore: null,
     note: '',
     scannedAt: '2026-11-30T04:05:06.000Z',
     recordedAt: '2026-11-30T04:05:06.000Z',
@@ -40,6 +41,15 @@ describe('终端名单的一行', () => {
       expect(entryOf({ error: { code, message: 'x' } }, 1)).toMatchObject({ status: 'fail', name: null, sub: '未识别到汤崎身份' });
     }
     for (const code of ['NOT_MEAL_TIME', 'NETWORK']) expect(entryOf({ error: { code, message: 'x' } }, 1)).toMatchObject({ status: 'error', sub: '没登记上' });
+  });
+});
+
+describe('刷脸的一行（8.3.86）', () => {
+  it('认出来：和扫码一样写名字与第几位，前面标「刷脸」；认不出：未通过、写原因（请扫饭卡码）；用页面给的行号', () => {
+    const ok = faceEntryOf({ status: 'ok', checkin: row({ method: 'face', faceScore: 0.82 }), mealCount: 3, score: 0.82 }, 1000, 'fK');
+    expect(ok).toMatchObject({ key: 'fK', status: 'ok', name: '小林', checkinId: 7, message: '刷脸 · 可以开饭 · 午餐第 3 位' });
+    const miss = faceEntryOf({ status: 'unrecognized', reason: 'no_match', message: '没认出来：请扫饭卡码' }, 1000, 'fK');
+    expect(miss).toMatchObject({ key: 'fK', status: 'fail', name: null, sub: '刷脸没认出来', message: '没认出来：请扫饭卡码' });
   });
 });
 

@@ -1,7 +1,7 @@
 // 饭堂门口的扫码终端（8.2.43，店主 2026-11-30，docs/V8243_CANTEEN_TERMINAL.md）：门店系统上的终端专用扫码页，
 // 设备钥匙登录、只能核餐。后台（应用工作台 → 柚子饭堂 → 门口终端）登记终端、给配对码，终端上输入配对码换设备钥匙。
 
-import type { CanteenCheckinRow, Meal, MealWindow } from './canteen';
+import type { CanteenCheckinRow, CheckinResult, Meal, MealWindow } from './canteen';
 
 /** 配对码：8 位，去掉容易看错的字符（0/O、1/I/L），15 分钟内有效、用一次 */
 export const TERMINAL_PAIR_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
@@ -52,4 +52,33 @@ export interface CanteenTerminalMe {
   counts: Record<Meal, number>;
   /** 这台终端今天记上的（最近的在前，最多 60 条）：页面一打开就有名单 */
   recent: CanteenCheckinRow[];
+  /** 能不能刷脸（8.3.86）：门店系统配了人脸比对（FACE_DATA_KEY）才有；扫码照旧 */
+  face: boolean;
+}
+
+/**
+ * 门口终端刷脸核餐（8.3.86，店主 2026-12-05「先扫码打卡和人脸都有」，docs/FACE_V2.md 第 11 节，FV11–FV14）：
+ * 不做转头（排队要快）；连续抓几帧、恰好一张脸、前后像同一个人；在同意了、录入已通过、对上了饭堂身份的员工里找最像的，
+ * 分数要过门槛（比打卡严：取 minScore 与打卡门槛里大的那个），且第一名要比第二名高出 minMargin，不然当认不出、请扫饭卡码。
+ * 画面不留（FV14）。
+ */
+export const CANTEEN_FACE = { frames: 3, intervalMs: 250, minScore: 0.45, minMargin: 0.1, maxFrameBytes: 200_000 } as const;
+
+/** 认不出的原因 */
+export type CanteenFaceMiss = 'no_face' | 'many_faces' | 'unsteady' | 'unreadable' | 'no_match' | 'ambiguous';
+export const CANTEEN_FACE_MISS_LABELS: Record<CanteenFaceMiss, string> = {
+  no_face: '没看清脸：请正对摄像头',
+  many_faces: '画面里不止一个人：请一个一个来',
+  unsteady: '画面晃了：请站定再刷',
+  unreadable: '画面读不出来：请再刷一次',
+  no_match: '没认出来：请扫饭卡码',
+  ambiguous: '没认准：请扫饭卡码',
+};
+
+/** 刷脸核餐的结果：认出来就和扫码一样（记上了 / 这一餐已经打过）；认不出不记 */
+export type CanteenFaceResult = (CheckinResult & { score: number }) | { status: 'unrecognized'; reason: CanteenFaceMiss; message: string };
+
+/** 结果待确认的刷脸核餐，用操作编号查回（只查这台终端记的） */
+export interface CanteenFaceLookup {
+  checkin: CanteenCheckinRow | null;
 }

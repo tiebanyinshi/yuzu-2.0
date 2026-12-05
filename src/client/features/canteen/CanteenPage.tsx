@@ -223,6 +223,7 @@ function TodayTab({ go }: { go: (t: Tab) => void }) {
                 <span className="ml-auto text-ink-3">
                   {MEAL_LABELS[r.meal as Meal]} · {relativeTime(r.scannedAt)}
                   {r.method === 'manual' && ' · 手动'}
+                  {r.method === 'face' && ' · 刷脸'}
                 </span>
               </li>
             ))}
