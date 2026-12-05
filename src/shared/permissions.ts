@@ -298,7 +298,7 @@ export const PERMISSIONS = {
   'hr.attendanceDept': { roles: ['owner'] },
   /** 办公审批的模板设置（OA-12）：审批人层级、条件开关、抄送、启用。默认给总裁与人力行政部负责人 */
   'oa.templates': { roles: ['owner'] },
-  /** 新建审批模板（8.3.63，docs/OA_APPROVAL_V2.md）：只能编辑自己建的、被指定的模板；停用、删除、改别人的模板要 oa.templates。默认给总裁、人力行政部（负责人与员工）、总经办 */
+  /** 新建审批模板（8.3.64，docs/OA_APPROVAL_V2.md）：只能编辑自己建的、被指定的模板；停用、删除、改别人的模板要 oa.templates。默认给总裁、人力行政部（负责人与员工）、总经办 */
   'oa.templateCreate': { roles: ['owner'] },
   /** 全部办公审批单（OA-12）：查询、看详情、催办、导出、看板。默认给总裁、总经办、人力行政部负责人 */
   'oa.all': { roles: ['owner'] },

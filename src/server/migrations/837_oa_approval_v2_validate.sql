@@ -1,5 +1,5 @@
 -- yuzu:no-transaction
--- 8.3.63 接 836：单独 VALIDATE 836 加的约束与外键（836 那一批先提交、放掉强锁；校验只拿 SHARE UPDATE EXCLUSIVE）。已做过的再跑一遍什么也不做。
+-- 8.3.64 接 836：单独 VALIDATE 836 加的约束与外键（836 那一批先提交、放掉强锁；校验只拿 SHARE UPDATE EXCLUSIVE）。已做过的再跑一遍什么也不做。
 -- 风险已知：只校验，不改数据。回滚：docs/rollback/837_oa_approval_v2_validate.down.sql。
 ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_zone_check;
 ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_status_check;

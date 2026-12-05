@@ -37,6 +37,7 @@ import { runApprovalTimeoutReminders } from './modules/oa';
 import { purgeStaleAttachments } from './modules/oa/attachments';
 import { sweepTrainingUploads } from './modules/training';
 import { runBlobVerify } from './modules/blobs';
+import { runBlobGcScheduled } from './modules/blob-gc';
 import { sweepReturnedPhoneLockers } from './modules/lockers';
 import { sweepLeaveReturns } from './modules/technician-leave-return';
 import { sweepQueuedClocks } from './modules/room-center-queue';
@@ -49,6 +50,8 @@ export interface JobLog {
 const sessionPurgeDue = every(60 * 60 * 1000);
 /** 库外对象的后台核对（QM14 S1）：开关 read / write 时每 6 小时一轮 */
 const blobVerifyDue = every(6 * 60 * 60 * 1000);
+/** 库外对象 GC（QM14 S4）：开关 blob_gc 开启时每 6 小时一轮（默认关，不删也不挪） */
+const blobGcDue = every(6 * 60 * 60 * 1000);
 
 /** 每项任务最近一次的情况（8.1.53 后端评估：运行状态接口 /api/admin/runtime 给店主看哪项在出错；按进程记，重启清零） */
 export interface JobStatus {
@@ -137,6 +140,21 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     if (r?.problems.length) log.error(`库外附件有 ${r.problems.length} 个对不上：${r.problems.map((p) => `${p.key}（${p.status}）`).join('、')}`);
     if (r?.unavailable) log.error(`库外附件核对停在半路：附件存储不可用（${r.unavailable}）`);
   });
+  // 附件存到库外（QM14 S4）：开关 blob_gc 开启时按四条件进隔离区与期满清理（默认关，关着时什么都不做）
+  await step('清理库外附件隔离区', '清理库外附件隔离区失败，6 小时后重试', async () => {
+    if (!blobGcDue(now.getTime())) return;
+    const r = await runBlobGcScheduled(deps, now);
+    if (!r) return;
+    if (r.skippedLocked) {
+      log.info('库外附件 GC：本轮有并发写入或备份在跑，跳过');
+      return;
+    }
+    if (r.quarantined.length || r.restored.length || r.purged.length) {
+      log.info(`库外附件 GC：移入隔离区 ${r.quarantined.length} 个、自动拿回 ${r.restored.length} 个、期满清理 ${r.purged.length} 个（隔离区剩余 ${r.retainedInQuarantine} 个）`);
+    }
+    if (r.problems.length) log.error(`库外附件 GC 有 ${r.problems.length} 项异常：${r.problems.map((p) => `${p.key}（${p.action}:${p.reason}）`).join('、')}`);
+    if (r.unavailable) log.error(`库外附件 GC 停在半路：附件存储不可用（${r.unavailable}）`);
+  });
   // 过期的登录（8.1.48 后端评估第 6 节）：原来只在启动时清，长期不重启的门店机 sessions 表一直长；改为每小时清一次
   await step('清理过期登录', '清理过期登录失败，一小时后重试', async () => {
     if (sessionPurgeDue(now.getTime())) await purgeExpiredSessions(sql);
@@ -158,7 +176,7 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const n = await runAnnualLeaveGrant({ sql, config }, now);
     if (n > 0) log.info(`年假发放：${n} 人次`);
   });
-  // 办公审批超时提醒（8.3.63）：每 10 分钟看一次，待处理的一步等了超过模板的超时小时数，给审批人发一次提醒
+  // 办公审批超时提醒（8.3.64）：每 10 分钟看一次，待处理的一步等了超过模板的超时小时数，给审批人发一次提醒
   await step('审批超时提醒', '审批超时提醒失败，10 分钟后重试', async () => {
     const n = await runApprovalTimeoutReminders(sql, now);
     if (n > 0) log.info(`审批超时提醒：${n} 步`);

@@ -47,7 +47,7 @@ export interface EmployeeProfile {
   status: EmploymentStatus;
   /** 档案的版本（没建过档案时是 0）：改档案时带上，别人先改过就不能覆盖 */
   version: number;
-  /** 职位（职位字典，8.3.63）与职级 */
+  /** 职位（职位字典，8.3.64）与职级 */
   jobTitleId: number | null;
   jobTitleName: string | null;
   grade: string | null;

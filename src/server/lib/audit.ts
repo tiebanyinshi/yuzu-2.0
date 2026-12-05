@@ -66,6 +66,10 @@ export type AuditAction =
   // 附件存到库外（QM14 S2）：回填到库外、搬回库里（运维命令，一份一条）
   | 'blob_backfilled'
   | 'blob_pulled_back'
+  // 附件存到库外（QM14 S4）：GC 移入隔离区、从隔离区拿回（人工或重新引用自动拿回）、隔离期满清理
+  | 'blob_gc_quarantined'
+  | 'blob_gc_restored'
+  | 'blob_gc_purged'
   // 业财法审批流（2026-11-26，docs/APPROVAL_V4.md）：角色映射、事项（新建 / 提交 / 撤回 / 执行）、审批动作、微信特批
   | 'gf_role'
   | 'gf_doc'

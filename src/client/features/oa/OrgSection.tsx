@@ -4,7 +4,7 @@
 // 部门主管没指定时按负责人岗位自动取（OA3）。
 // 8.2.41（店主 2026-11-30）：新建的部门同时有「负责人」「员工」两个岗位（「员工账号」里能选，权限在「岗位权限 → 分部门岗位职权配置」里改）；
 // 有账号用它的岗位（含停用的）就不能删。
-// 8.3.63（docs/OA_APPROVAL_V2.md 第 7 节）：职位字典（OrgJobs.tsx）；员工档案加职位、职级；「导入覆盖」按手机号更新已有员工的信息。
+// 8.3.64（docs/OA_APPROVAL_V2.md 第 7 节）：职位字典（OrgJobs.tsx）；员工档案加职位、职级；「导入覆盖」按手机号更新已有员工的信息。
 
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
