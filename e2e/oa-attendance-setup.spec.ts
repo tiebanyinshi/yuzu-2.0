@@ -23,11 +23,11 @@ test.describe('OA-04 考勤设置', () => {
     // 班次：2 小时的班，上班后 60 分钟与下班前 60 分钟两个窗口碰上了，不让存；改成 8 小时就行
     await page.getByTestId('att-shift-new').click();
     await page.getByTestId('att-shift-name').fill(`夜班${stamp}`);
-    await page.getByTestId('att-shift-start').fill('00:00');
-    await page.getByTestId('att-shift-end').fill('02:00');
+    await page.getByTestId('att-shift-start').selectOption('00:00');
+    await page.getByTestId('att-shift-end').selectOption('02:00');
     await expect(page.getByTestId('att-shift-problem')).toContainText('上班窗口要在下班窗口开始之前结束');
     await expect(page.getByTestId('att-shift-save')).toBeDisabled();
-    await page.getByTestId('att-shift-end').fill('08:00');
+    await page.getByTestId('att-shift-end').selectOption('08:00');
     await page.getByTestId('att-shift-save').click();
     await expect(page.getByTestId('att-shift-list')).toContainText(`夜班${stamp}`);
     await expect(page.getByTestId('att-shift-list')).toContainText('00:00–08:00');
@@ -77,8 +77,8 @@ test.describe('OA-04 考勤设置', () => {
     });
     await page.getByTestId('att-shift-new').click();
     await page.getByTestId('att-shift-name').fill(`重提${stamp}`);
-    await page.getByTestId('att-shift-start').fill('16:00');
-    await page.getByTestId('att-shift-end').fill('00:00');
+    await page.getByTestId('att-shift-start').selectOption('16:00');
+    await page.getByTestId('att-shift-end').selectOption('00:00');
     await page.getByTestId('att-shift-save').click();
     await expect(page.getByTestId('erp-pending')).toBeVisible();
     // 确认前不能再建一个

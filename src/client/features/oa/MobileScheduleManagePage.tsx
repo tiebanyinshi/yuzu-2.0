@@ -199,15 +199,17 @@ export function MobileScheduleManagePage() {
     }
     setPublishing(true);
     setError(null);
-    const to = shiftDate(from, 6);
+    // 一次发布今天起整个排班范围（不按周，店主 2026-12-05）
+    const pubFrom = w.today;
+    const to = w.publishTo;
     const key = uuid();
     try {
       const r = await sendErpOp<SchedulePublishResult>({
         key,
         type: 'oa_schedule_publish',
         url: '/api/oa/attendance/schedule/publish',
-        body: { clientKey: key, storeId: session.store.id, groupId: w.group.id, from, to },
-        summary: `发布排班 · ${w.group.name}（${from} 至 ${to}）`,
+        body: { clientKey: key, storeId: session.store.id, groupId: w.group.id, from: pubFrom, to },
+        summary: `发布排班 · ${w.group.name}（${pubFrom} 起全部待发布）`,
         staffName: session.staff.displayName,
         staffId: session.staff.id,
       });
@@ -240,7 +242,6 @@ export function MobileScheduleManagePage() {
 
   const activeMember = w?.members.find((m) => m.staffId === activeStaffId) ?? null;
   const editingCell = editing?.cell ?? EMPTY_CELL;
-  const effectiveFrom = from && w ? (from < w.today ? w.today : from) : (from ?? '');
 
   return (
     <>
@@ -332,7 +333,7 @@ export function MobileScheduleManagePage() {
               {(w.editable || w.publishable) && (
                 <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
                   <span className="text-[12.5px] text-ink-3" data-testid="mobile-sch-status">
-                    {dirty.length > 0 ? `未保存 ${dirty.length} 格` : w.unpublishedCount > 0 ? `待发布 ${w.unpublishedCount} 格` : '本周排班已发布'}
+                    {dirty.length > 0 ? `未保存 ${dirty.length} 格` : w.unpublishedTotal > 0 ? `待发布 ${w.unpublishedTotal} 格（含其他周）` : '排班都已发布'}
                   </span>
                   <div className="ml-auto flex flex-wrap gap-2">
                     {dirty.length > 0 && (
@@ -351,11 +352,11 @@ export function MobileScheduleManagePage() {
                         variant="primary"
                         icon={<Send className="size-3.5" />}
                         loading={publishing}
-                        disabled={busy || dirty.length > 0 || w.unpublishedCount === 0}
+                        disabled={busy || dirty.length > 0 || w.unpublishedTotal === 0}
                         onClick={() => setPublishOpen(true)}
                         data-testid="mobile-sch-publish"
                       >
-                        发布排班{w.unpublishedCount > 0 ? `（${w.unpublishedCount}）` : ''}
+                        发布排班{w.unpublishedTotal > 0 ? `（${w.unpublishedTotal}）` : ''}
                       </Button>
                     )}
                   </div>
@@ -482,9 +483,9 @@ export function MobileScheduleManagePage() {
       <SchedulePublishDialog
         open={publishOpen}
         groupName={w?.group?.name ?? ''}
-        from={effectiveFrom}
-        to={from ? shiftDate(from, 6) : ''}
-        unpublishedCount={w?.unpublishedCount ?? 0}
+        from={w?.today ?? ''}
+        to={w?.publishTo ?? ''}
+        unpublishedCount={w?.unpublishedTotal ?? 0}
         loading={publishing}
         onClose={() => setPublishOpen(false)}
         onConfirm={() => void publish()}
