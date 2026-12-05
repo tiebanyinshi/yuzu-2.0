@@ -333,7 +333,7 @@ export function MobileScheduleManagePage() {
               {(w.editable || w.publishable) && (
                 <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
                   <span className="text-[12.5px] text-ink-3" data-testid="mobile-sch-status">
-                    {dirty.length > 0 ? `未保存 ${dirty.length} 格` : w.unpublishedTotal > 0 ? `待发布 ${w.unpublishedTotal} 格（含其他周）` : '排班已全部发布'}
+                    {dirty.length > 0 ? `未保存 ${dirty.length} 格` : w.unpublishedTotal > 0 ? `待发布 ${w.unpublishedTotal} 格（含其他周）` : '排班都已发布'}
                   </span>
                   <div className="ml-auto flex flex-wrap gap-2">
                     {dirty.length > 0 && (
