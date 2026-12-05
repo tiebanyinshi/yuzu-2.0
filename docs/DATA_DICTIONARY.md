@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 523 张表、6265 列。
+共 523 张表、6275 列。
 
 ## 目录
 
@@ -2118,12 +2118,14 @@ Design 素材库（店主 2026-11-24，docs/BOARDS.md 第 4、9 节）：字体�
 | sha256 | text |  |  |  |  |  |
 | mime | text |  |  |  |  |  |
 | size_bytes | integer |  |  |  |  |  |
-| data | bytea |  |  |  |  |  |
+| data | bytea |  | 是 |  |  | QM14 S6：素材原文件字节（storage = db 时必填；新写 storage = external 时为空，回填行在 S7 前保留旧副本） |
 | width | integer |  | 是 |  |  |  |
 | height | integer |  | 是 |  |  |  |
 | font_family | text |  | 是 |  |  |  |
 | created_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
+| storage | text |  |  | 'db'::text |  | QM14 S6：内容放在哪——db 在本表 data 列；external 在库外（object_id 指向 blob_objects，安全域 design），开关关着也按此列兼容读 |
+| object_id | bigint |  | 是 |  | blob_objects | QM14 S6：库外对象登记编号（storage = external 时必填，storage = db 时为空） |
 
 ### design_assets
 
@@ -2478,10 +2480,12 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | id | bigint | PK |  | nextval('emenu_images_id_seq'::regclass) |  |  |
 | sha256 | text |  |  |  |  | 内容摘要：同一张图只存一份 |
 | mime | text |  |  |  |  |  |
-| data | bytea |  |  |  |  |  |
+| data | bytea |  | 是 |  |  | QM14 S6：电子菜单/菜品图片字节（storage = db 时必填；新写 storage = external 时为空，回填行在 S7 前保留旧副本） |
 | size_bytes | integer |  |  |  |  |  |
 | created_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
+| storage | text |  |  | 'db'::text |  | QM14 S6：内容放在哪——db 在本表 data 列；external 在库外（object_id 指向 blob_objects，安全域 media），开关关着也按此列兼容读 |
+| object_id | bigint |  | 是 |  | blob_objects | QM14 S6：库外对象登记编号（storage = external 时必填，storage = db 时为空） |
 
 ### emenu_orders
 
@@ -6167,13 +6171,15 @@ OA-01（店主 2026-11-22《企业 OA 审批 + 考勤打卡系统需求文档》
 | --- | --- | --- | --- | --- | --- | --- |
 | id | text | PK |  |  |  |  |
 | mime | text |  |  |  |  |  |
-| data | bytea |  |  |  |  |  |
+| data | bytea |  | 是 |  |  | QM14 S6：工作台素材字节（storage = db 时必填；新写 storage = external 时为空，回填行在 S7 前保留旧副本） |
 | size_bytes | integer |  |  |  |  |  |
 | width | integer |  | 是 |  |  |  |
 | height | integer |  | 是 |  |  |  |
 | name | text |  |  | ''::text |  |  |
 | uploaded_by | bigint |  |  |  | staff |  |
 | uploaded_at | timestamp with time zone |  |  | now() |  |  |
+| storage | text |  |  | 'db'::text |  | QM14 S6：内容放在哪——db 在本表 data 列；external 在库外（object_id 指向 blob_objects，安全域 media），开关关着也按此列兼容读 |
+| object_id | bigint |  | 是 |  | blob_objects | QM14 S6：库外对象登记编号（storage = external 时必填，storage = db 时为空） |
 
 ### studio_comments
 
@@ -6697,10 +6703,12 @@ v0.7.1 S6 技师第二步（ROADMAP 第 10 节）：钟房看板、轮钟排队�
 | store_id | bigint |  |  | yuzu_store() | stores |  |
 | sha256 | text |  |  |  |  |  |
 | mime | text |  |  |  |  |  |
-| data | bytea |  |  |  |  |  |
+| data | bytea |  | 是 |  |  | QM14 S6：技师照片字节（storage = db 时必填；新写 storage = external 时为空，回填行在 S7 前保留旧副本） |
 | size_bytes | integer |  |  |  |  |  |
 | created_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
+| storage | text |  |  | 'db'::text |  | QM14 S6：内容放在哪——db 在本表 data 列；external 在库外（object_id 指向 blob_objects，安全域 media），开关关着也按此列兼容读 |
+| object_id | bigint |  | 是 |  | blob_objects | QM14 S6：库外对象登记编号（storage = external 时必填，storage = db 时为空） |
 
 ### technician_schedule
 
@@ -8069,7 +8077,7 @@ OA-04 考勤组、班次、打卡点（docs/OA.md 第 7 节；需求文档四（
 
 ### oa_face_challenges
 
-人脸 2.0（8.3.81）：一次摄像头采集（enroll 动态录入要按提示转头、判活体；punch 刷脸打卡直接刷）与服务端判定结果；判定在事务外做，打卡、录入的事务里锁这一行、记上用在哪条打卡或哪份录入，只能用一次
+人脸 2.0（8.3.82）：一次摄像头采集（enroll 动态录入要按提示转头、判活体；punch 刷脸打卡直接刷）与服务端判定结果；判定在事务外做，打卡、录入的事务里锁这一行、记上用在哪条打卡或哪份录入，只能用一次
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8091,7 +8099,7 @@ OA-04 考勤组、班次、打卡点（docs/OA.md 第 7 节；需求文档四（
 
 ### oa_face_consents
 
-人脸 2.0（8.3.81）：员工对处理人脸信息的单独同意、不同意（改用定位 + 自拍人工核对）、撤回，只追加；version 与 text_sha256 记下当时看到的那一版文字
+人脸 2.0（8.3.82）：员工对处理人脸信息的单独同意、不同意（改用定位 + 自拍人工核对）、撤回，只追加；version 与 text_sha256 记下当时看到的那一版文字
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8123,7 +8131,7 @@ OA-07 人脸录入与审核（docs/OA.md 第 10 节；需求文档四（四）�
 
 ### oa_face_features
 
-人脸 2.0（8.3.81）：录入照片算出的人脸特征（128 维），AES-256-GCM 加密存（key_id 认密钥，密钥只在服务器 .env 的 FACE_DATA_KEY）；只在服务端比对用，任何接口都不返回
+人脸 2.0（8.3.82）：录入照片算出的人脸特征（128 维），AES-256-GCM 加密存（key_id 认密钥，密钥只在服务器 .env 的 FACE_DATA_KEY）；只在服务端比对用，任何接口都不返回
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8387,11 +8395,13 @@ OA-17 工资条模板与制表（docs/OA.md 第 20 节；需求文档七（一�
 | sha256 | text |  |  |  |  |  |
 | iv | bytea |  |  |  |  | AES-256-GCM：iv 12 字节、tag 16 字节；key_id = 密钥指纹（sha256 的前 16 位十六进制），换了密钥能认出来 |
 | tag | bytea |  |  |  |  |  |
-| ciphertext | bytea |  |  |  |  |  |
+| ciphertext | bytea |  | 是 |  |  | QM14 S6：工资表原件 AES-256-GCM 密文字节（storage = db 时必填；新写 storage = external 时为空，回填行在 S7 前保留旧副本）；iv、tag、key_id 与密钥照旧不出库/服务器 |
 | key_id | text |  |  |  |  |  |
 | row_count | integer |  |  |  |  |  |
 | uploaded_by | bigint |  |  |  | staff |  |
 | uploaded_at | timestamp with time zone |  |  | now() |  |  |
+| storage | text |  |  | 'db'::text |  | QM14 S6：密文放在哪——db 在本表 ciphertext 列；external 在库外（object_id 指向 blob_objects，安全域 payroll，按密文 SHA-256 寻址），开关关着也按此列兼容读 |
+| object_id | bigint |  | 是 |  | blob_objects | QM14 S6：库外密文对象登记编号（storage = external 时必填，storage = db 时为空） |
 
 ### oa_payslip_templates
 

@@ -1,6 +1,6 @@
 # 变更记录
 
-## v8.3.81 · 人脸 2.0：真实的人脸录入、刷脸比对与动作活体
+## v8.3.82 · 人脸 2.0：真实的人脸录入、刷脸比对与动作活体
 
 店主 2026-12-05 问「人脸录入拍三张照片有没有用」：原来只给人事看，正式服没有接比对，刷脸打卡一律记「人脸待人工核对」。店主同日选方案 B（自己服务器跑开源模型，「平时不加载模型，第一次有人打卡才加载，闲一段时间再放掉」），其他按默认（FV1–FV9，`docs/PENDING_DECISIONS.md`）。设计与做成的样子见 `docs/FACE_V2.md`（第 10 节）。
 
@@ -10,6 +10,18 @@
 - **保留与删除**（每小时）：离职当天停用；换下、退回、停用的 30 天后删特征与照片；打卡留的画面 90 天后删；撤回同意马上删。
 - 员工小程序：服务端放行同意书、动态录入与刷脸接口；小程序接上以前照旧交 3 张照片、打卡一张自拍（新版归员工小程序线）。
 - 迁移 `838`、`839`；镜像多约 30 MB（Dockerfile 去掉 onnxruntime-web 给浏览器的文件）。
+
+## v8.3.81 · 附件存到库外 S6 第 2 批（QM14，迁移 798）：工资密文 / Design / 媒体图片接入库外存储
+
+完成 `docs/BLOB_OFFLOAD_S3_S7.md` 第 7 节其余 5 张业务表的库外存储接入（`docs/BLOB_OFFLOAD.md` 第 4.11 节）；新增迁移 `798_blob_offload_batch2.sql`（回滚 `docs/rollback/798_blob_offload_batch2.down.sql`），新安全域（`payroll` / `design` / `media`）独立开关默认全部 `off`，不改线上默认行为。
+
+- **迁移 `798` 与只追加搬运守卫**：`oa_payroll_files`、`design_asset_versions`、`emenu_images`、`studio_assets`、`technician_photos` 新增 `storage`（常量默认 `db`）、`object_id`（外键至 `blob_objects` + 部分索引），内容列去 `NOT NULL` 并加 `storage_check` 与外键（先 `NOT VALID` 后 `VALIDATE`）；四张只追加表触发器升级为 `yuzu_design_asset_versions_guard()` / `yuzu_emenu_images_guard()` / `yuzu_studio_assets_guard()` / `yuzu_technician_photos_guard()`（保留 `yuzu_design_append_only()` 供切换记录复用，严禁删改业务列与摘要，仅放行保留旧副本的 `db → external` 与经 PG16 内置 `sha256()` 复核的 `external → db`）；回滚脚本在任一表仍有 `external` 或空内容列时拒绝执行。同步重生成 `docs/DATA_DICTIONARY.md`。
+- **分域开关、引用清单与多表通用搬运（`blobs.ts`、`blob-moves.ts`、`cli.ts`）**：`BLOB_OFFLOAD_DOMAINS` 扩至全部 7 域；`blobObjectRefTables()` 补齐至 **9 张表**自动接入 S3 备份清单与 S4 GC 跨表引用保护；`blob-moves.ts` 支持 `text` 主键（`studio_assets`）、密文摘要寻址（`oa_payroll_files`）与多表 `media` 域共享 `--limit` 断点续传；`blob-check` 输出全部 9 张表 `db / external` 计数。
+- **五张表兼容读与事务外写（B4 / B7 / B8 / B9 / B10）**：
+  - **工资条原件密文（`payroll` / `oa_payroll_files.ciphertext`）**：仅将 AES-256-GCM 密文写进库外（按密文 SHA-256 寻址，不暴露明文摘要），`iv` / `tag` / `key_id` 留库、密钥照旧不出服务器、仅服务端解密、不给短链；原样重提免写盘。
+  - **Design 素材库（`design` / `design_asset_versions.data`）**：上传持 `blob_gc` 共享锁事务外落盘与去重；`/api/design/files/:id` 与官网 `/api/public/website/:name` 流式兼容读（保留 Range `206` / `ETag` `304` / `416` / `HEAD`，异常在写响应头前抛出并返回 JSON 错误）。
+  - **媒体图片（`media`：`emenu_images` / `studio_assets` / `technician_photos`）**：三表共用 `media` 域跨表去重；覆盖电子菜单与菜品管理、UI 工作台素材与设计包导出/导入（先全量校验再落盘）、技师照片（保留单调 `photo_version` 与跨店隔离）；`registerStudioRoutes` 通过 `WeakMap` 绑定 `sql → config`，使小程序 3 参 `readStudioAssetFor(sql, 'mp', id)` 无需改动 `src/server/modules/mp/` 即可兼容读库外素材。
+- 附带 S6 第 1 批发版记录 `docs/releases/v8.3.79.md`；同步更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。S7（迁移 `799` 清旧列）待回退窗口与恢复演练通过后由店主另定停机窗口。
 
 ## v8.3.80 · 收银台库结构补漏：金额列注释、改票种记录的票价约束
 

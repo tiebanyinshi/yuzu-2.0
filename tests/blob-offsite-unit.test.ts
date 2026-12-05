@@ -1,3 +1,4 @@
+// 重点观察：完整恢复缺附件时不提前发布数据库备份；到期 2027-01-16；来源 PR #234
 // 附件存到库外 S5（QM14，docs/BLOB_OFFLOAD.md 第 4.9 节、docs/BLOB_OFFLOAD_S3_S7.md 第 6 节）：
 // 秒级单元测试（不连数据库、不出外网）：
 //   1) 标准 age v1（X25519）流式加解密与官方 C2SP/CCTV 测试向量字节级互操作校验；
@@ -398,6 +399,33 @@ describe('S5 编排层：增量加密推送、缺损拒传、解密取回、B9 �
     );
     return { manifest, dumpBytes };
   }
+
+  it('完整取回缺一个附件时不发布备份文件，远端补齐后可以重试', async () => {
+    const backupDir = await tempDir();
+    const target = await tempDir();
+    const store = new SimOffsiteStore(await tempDir());
+    const kp = generateAgeKeyPair();
+    const name = 'yuzu-20261205-110000-daily.dump';
+    const { manifest, dumpBytes } = await seedLocalBackup(backupDir, name, [Buffer.from('fixture')]);
+    const pushed = await pushOffsiteBlobs({ store, recipients: [parseAgeRecipient(kp.recipient)], backupDir, includeDumps: true });
+    expect(pushed.ok).toBe(true);
+    const remote = store.pathOf(offsiteBlobKey(manifest.objects[0]!.key));
+    const cipher = await readFile(remote);
+    await rm(remote);
+    const opts = { store, backupName: name, identities: [parseAgeIdentity(kp.identity)], toBackupDir: target, withDump: true };
+    const failed = await pullOffsiteBlobs(opts);
+    expect(failed.ok).toBe(false);
+    expect(failed.missing.map((m) => m.key)).toEqual([manifest.objects[0]!.key]);
+    expect(failed.pulledDumpFiles).toEqual([]);
+    for (const file of [name, `${name}.json`, `${name}.blobs.json`]) {
+      await expect(stat(join(target, file))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    await writeFile(remote, cipher);
+    const retry = await pullOffsiteBlobs(opts);
+    expect(retry.ok).toBe(true);
+    expect(retry.pulledDumpFiles).toEqual([`${name}.blobs.json`, `${name}.json`, name]);
+    expect(await readFile(join(target, name))).toEqual(dumpBytes);
+  });
 
   it('干跑 → 增量加密上传 → 删本地状态仍靠 HEAD/forbidHead 去重 → 本地损坏拒传清单与 .dump', async () => {
     const backupDir = await tempDir('yuzu-s5-bak-');

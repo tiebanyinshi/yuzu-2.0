@@ -69,7 +69,7 @@ describe('S6 第 1 批（迁移 797）：分安全域开关与向后兼容', () 
   it('默认全部 off；切顶层 mode=write 只影响 training，新域 oa/erp/govflow 保持 off 且可独立切换', async () => {
     expect(await blobOffloadConfig(ctx.sql)).toEqual({
       mode: 'off',
-      domains: { training: 'off', oa: 'off', erp: 'off', govflow: 'off' },
+      domains: { training: 'off', oa: 'off', erp: 'off', govflow: 'off', payroll: 'off', design: 'off', media: 'off' },
     });
 
     // 无卷 / 卷不可用时拒绝切 read / write
@@ -91,7 +91,7 @@ describe('S6 第 1 批（迁移 797）：分安全域开关与向后兼容', () 
     expect(await setBlobOffloadMode(ctx.sql, null, 'off', ctx.ownerId)).toEqual({ before: 'write', after: 'off' });
     expect(await blobOffloadConfig(ctx.sql)).toEqual({
       mode: 'off',
-      domains: { training: 'off', oa: 'write', erp: 'off', govflow: 'off' },
+      domains: { training: 'off', oa: 'write', erp: 'off', govflow: 'off', payroll: 'off', design: 'off', media: 'off' },
     });
     // 任一域非 off 时后台核对即生效
     expect(await runBlobVerify({ sql: ctx.sql, config: ctx.config })).not.toBeNull();

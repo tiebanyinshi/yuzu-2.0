@@ -412,5 +412,6 @@
 - [`releases/v8.3.75.md`](releases/v8.3.75.md)：v8.3.75（#216）· 发版记录（#211、#199）；考勤 AT1–AT4 店主确认按默认
 - [`releases/v8.3.76.md`](releases/v8.3.76.md)：v8.3.76 · 收银台排查（三）：团队成员自付预付、加入先离场的团、记到手牌
 - [`releases/v8.3.78.md`](releases/v8.3.78.md)：v8.3.78 · 底图转换失败时写明原因和下一步，附转发给设计方的话
+- [`releases/v8.3.79.md`](releases/v8.3.79.md)：v8.3.79 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
 
 <!-- docs-index:end -->
