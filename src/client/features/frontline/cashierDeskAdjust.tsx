@@ -21,9 +21,6 @@ import { TRAIL_LABELS, type Ask, type StagedReduce } from './cashierDeskModel';
 /** 收银台上要记的一条整单调整：rateBp = 整单打折收原价的万分之几（九折 9000），减免、抹零为空 */
 export type ReduceDraft = { amount: number; reason: string; rateBp: number | null };
 
-/** 整单打折按应收算出减多少（与服务端同一个算法） */
-export const discountAmountOf = (base: number, rateBp: number) => base - Math.round((base * rateBp) / 10000);
-
 export function useBillAdjust(o: {
   v: VisitDetail | null;
   /** 结账预览（这次一起结的几张的手牌号） */
