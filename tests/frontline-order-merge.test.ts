@@ -5,7 +5,7 @@ import { CART_KEEP_MS, hasNote, parseSaved, QUICK_NOTES, savedTargetOf, toggleNo
 import { MAX_DISH_NOTE, type DiningGuest } from '../src/shared/dining';
 
 const NOW = new Date('2026-12-03T12:00:00+08:00').getTime();
-const guest = (p: Partial<DiningGuest> = {}): DiningGuest => ({ visitId: 31, tagCode: 'A8061', zone: 'male', guest: '男宾', pending: [], roomNo: null, ...p });
+const guest = (p: Partial<DiningGuest> = {}): DiningGuest => ({ visitId: 31, tagCode: 'A8061', zone: 'male', guest: '男宾', checkedInAt: '2026-12-03T02:00:00.000Z', pending: [], roomNo: null, ...p });
 const line = (p: Partial<CartLine> = {}): CartLine => ({ key: 'k1', dishId: 11, quantity: 2, note: '', ...p });
 const saved = (p: Partial<SavedCart> = {}): SavedCart => ({
   staffId: 7,

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Banknote, Gift, ReceiptText, Tag, TrendingUp, UserPlus, UsersRound, Wallet } from 'lucide-react';
 import { CHECKOUT_METHOD_LABELS } from '@shared/checkout';
-import type { ExecutiveReport } from '@shared/reports';
+import { ARRIVAL_SEX_LABELS, arrivalMixTotals, type ArrivalSex, type ExecutiveReport } from '@shared/reports';
 import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { DataTable } from '../../components/DataTable';
@@ -178,21 +178,62 @@ export function OverviewTab() {
               </Card>
             </div>
 
-            <Card className="p-5">
-              <SectionTitle aside={<span className="text-[12px] text-ink-3">按接待时间，撤销误开的不计</span>}>到店时段</SectionTitle>
-              <Columns
-                label="各小时到店人数"
-                format={(n) => String(n)}
-                height="h-32"
-                items={Array.from({ length: 24 }, (_, i) => (i + startHour) % 24).map((h) => {
-                  const n = d.arrivals.find((a) => a.hour === h)?.count ?? 0;
-                  return { key: String(h), label: String(h).padStart(2, '0'), value: n, title: `${String(h).padStart(2, '0')}:00–${String(h).padStart(2, '0')}:59 到店 ${n} 位` };
-                })}
-              />
-            </Card>
+            <ArrivalsCard arrivals={d.arrivals} mix={d.arrivalMix ?? []} startHour={startHour} />
           </>
         )
       )}
     </div>
+  );
+}
+
+const hh = (h: number) => String(h).padStart(2, '0');
+
+/**
+ * 到店时段（1205-12）：各小时到店人数；下面两组比例——男宾 / 女宾 / 儿童、客人类型。
+ * 默认看整段，点一根柱子看那一小时的（再点一次回到整段）。
+ */
+function ArrivalsCard({ arrivals, mix, startHour }: { arrivals: ExecutiveReport['arrivals']; mix: ExecutiveReport['arrivalMix']; startHour: number }) {
+  const [hour, setHour] = useState<number | null>(null);
+  const totals = arrivalMixTotals(mix, hour);
+  const scope = hour === null ? '整段' : `${hh(hour)}:00–${hh(hour)}:59`;
+  return (
+    <Card className="p-5" data-testid="arrivals-card">
+      <SectionTitle aside={<span className="text-[12px] text-ink-3">按接待时间，撤销误开的不计 · 点柱子看那一小时的比例</span>}>到店时段</SectionTitle>
+      <Columns
+        label="各小时到店人数"
+        format={(n) => String(n)}
+        height="h-32"
+        selected={hour === null ? null : String(hour)}
+        onSelect={(k) => setHour((cur) => (cur !== null && String(cur) === k ? null : Number(k)))}
+        items={Array.from({ length: 24 }, (_, i) => (i + startHour) % 24).map((h) => {
+          const n = arrivals.find((a) => a.hour === h)?.count ?? 0;
+          return { key: String(h), label: hh(h), value: n, title: `${hh(h)}:00–${hh(h)}:59 到店 ${n} 位` };
+        })}
+      />
+      <div className="mt-4 grid gap-6 md:grid-cols-2">
+        <div>
+          <p className="text-[13px] font-semibold text-ink-2">
+            男宾 / 女宾 / 儿童 <span className="font-normal text-ink-3">· {scope}</span>
+          </p>
+          <HBars
+            testId="arrival-sexes"
+            format={people}
+            empty="这一段没有到店的客人"
+            rows={(Object.keys(ARRIVAL_SEX_LABELS) as ArrivalSex[]).filter((k) => totals.sexes[k] > 0).map((k) => ({ key: k, label: ARRIVAL_SEX_LABELS[k], value: totals.sexes[k] }))}
+          />
+        </div>
+        <div>
+          <p className="text-[13px] font-semibold text-ink-2">
+            客人类型 <span className="font-normal text-ink-3">· {scope}</span>
+          </p>
+          <HBars testId="arrival-categories" format={people} empty="这一段没有到店的客人" rows={totals.categories.map((c) => ({ key: c.name, label: c.name, value: c.count }))} />
+        </div>
+      </div>
+      {hour !== null && (
+        <button type="button" className="mt-3 text-[12.5px] font-semibold text-pine underline-offset-2 hover:underline" onClick={() => setHour(null)}>
+          回到整段
+        </button>
+      )}
+    </Card>
   );
 }

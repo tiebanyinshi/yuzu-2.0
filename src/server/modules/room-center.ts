@@ -884,8 +884,8 @@ const TagQuery = z.object({
 export async function lookupGuest(deps: Deps, raw: unknown): Promise<RoomGuestLookup> {
   const { tag } = parse(TagQuery, raw);
   const db = deps.sql;
-  const [v] = await db<{ id: number; zone: RoomGuestLookup['zone']; memberId: number | null; memberName: string | null; guestLabel: string; billAmount: number }[]>`
-    SELECT v.id, v.zone, v.member_id, m.name AS member_name, v.guest_label, b.amount_cents AS bill_amount
+  const [v] = await db<{ id: number; zone: RoomGuestLookup['zone']; memberId: number | null; memberName: string | null; guestLabel: string; billAmount: number; checkedInAt: string }[]>`
+    SELECT v.id, v.zone, v.member_id, m.name AS member_name, v.guest_label, b.amount_cents AS bill_amount, v.checked_in_at
     FROM visits v JOIN hand_tags t ON t.id = v.tag_id JOIN bills b ON b.id = v.bill_id LEFT JOIN members m ON m.id = v.member_id
     WHERE t.code = ${tag} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
   if (!v) throw conflict('TAG_NOT_IN_STORE', `手牌 ${tag} 没有在店客人，请核对牌号；客人要先在发卡台接待、领手牌`);
@@ -904,6 +904,7 @@ export async function lookupGuest(deps: Deps, raw: unknown): Promise<RoomGuestLo
     memberGradeLabel: badge && badge.grade > 0 ? badge.label : null,
     billAmount: v.billAmount,
     registeredIn: reg ? roomLabel(reg) : null,
+    checkedInAt: v.checkedInAt,
   };
 }
 

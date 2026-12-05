@@ -46,6 +46,7 @@ import { useCan, useReasons, useSession } from '../../lib/session';
 import { cn, isTypingTarget, uuid } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { LoadFailed } from '../../components/LoadFailed';
+import { GuestStay } from '../../components/GuestStay';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
@@ -1215,13 +1216,15 @@ export function OrderDeskPage() {
               <p className="mt-1.5 text-ink-3">餐费挂在手牌上，最后在收银台一起结；已开台的桌记在桌上，在桌台页结账。</p>
             </div>
           ) : (
-            <div className="flex shrink-0 items-baseline justify-between gap-2 border-b border-line px-4 py-3" data-testid="order-target">
+            <div className="flex shrink-0 flex-wrap items-baseline justify-between gap-x-2 border-b border-line px-4 py-3" data-testid="order-target">
               <h2 className="min-w-0 truncate text-[15px] font-bold">
                 {target.kind === 'guest' ? `手牌 ${target.g.tagCode}` : `桌 ${target.name}`}
                 <span className="ml-2 text-[12.5px] font-normal text-ink-3">
                   {target.kind === 'guest' ? `${target.g.guest}${target.g.roomNo ? ` · 房 ${target.g.roomNo}` : ''}` : `桌台结账 · ${target.guests} 位${target.label ? ` · ${target.label}` : ''}`}
                 </span>
               </h2>
+              {/* 1205-13：滴手牌看得到入场时间与在场时长 */}
+              {target.kind === 'guest' && <GuestStay checkedInAt={target.g.checkedInAt} className="order-last basis-full" />}
               <span className="num shrink-0 text-[12.5px] text-ink-3">{count} 份</span>
               {cart.length > 0 && (
                 <button

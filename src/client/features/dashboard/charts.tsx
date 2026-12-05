@@ -95,29 +95,55 @@ export function Columns({
   format,
   height = 'h-40',
   showValues = true,
+  selected,
+  onSelect,
 }: {
   items: { key: string; label: string; value: number; title: string }[];
   label: string;
   format: (v: number) => string;
   height?: string;
   showValues?: boolean;
+  /** 能点的柱子（1205-12 到店时段）：点哪根回调哪根的 key，选中的那根加深、其余变淡 */
+  selected?: string | null;
+  onSelect?: (key: string) => void;
 }) {
   const max = Math.max(1, ...items.map((i) => i.value));
   const dense = items.length > 16;
   return (
-    <div className={cn('mt-4 flex items-end gap-[2px]', height)} role="img" aria-label={label}>
-      {items.map((i, idx) => (
-        <div key={i.key} className="group flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1" title={i.title}>
-          {showValues && !dense && <span className="num truncate text-[12px] text-ink-3">{i.value ? format(i.value) : ''}</span>}
-          <div className="flex w-full flex-1 items-end">
-            <div
-              className="w-full rounded-t-[4px] bg-pine/75 transition-colors group-hover:bg-pine"
-              style={{ height: `${i.value > 0 ? Math.max(3, (i.value / max) * 100) : 1}%`, opacity: i.value > 0 ? 1 : 0.25 }}
-            />
+    <div className={cn('mt-4 flex items-end gap-[2px]', height)} role={onSelect ? 'group' : 'img'} aria-label={label}>
+      {items.map((i, idx) => {
+        const bar = (
+          <>
+            {showValues && !dense && <span className="num truncate text-[12px] text-ink-3">{i.value ? format(i.value) : ''}</span>}
+            <div className="flex w-full flex-1 items-end">
+              <div
+                className={cn('w-full rounded-t-[4px] transition-colors group-hover:bg-pine', selected === i.key ? 'bg-pine' : selected ? 'bg-pine/35' : 'bg-pine/75')}
+                style={{ height: `${i.value > 0 ? Math.max(3, (i.value / max) * 100) : 1}%`, opacity: i.value > 0 ? 1 : 0.25 }}
+              />
+            </div>
+            <span className={cn('num text-[10.5px] text-ink-3', dense && idx % Math.ceil(items.length / 12) !== 0 && selected !== i.key && 'invisible', selected === i.key && 'font-bold text-ink')}>
+              {i.label}
+            </span>
+          </>
+        );
+        return onSelect ? (
+          <button
+            key={i.key}
+            type="button"
+            className="group flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1"
+            title={i.title}
+            aria-label={i.title}
+            aria-pressed={selected === i.key}
+            onClick={() => onSelect(i.key)}
+          >
+            {bar}
+          </button>
+        ) : (
+          <div key={i.key} className="group flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1" title={i.title}>
+            {bar}
           </div>
-          <span className={cn('num text-[10.5px] text-ink-3', dense && idx % Math.ceil(items.length / 12) !== 0 && 'invisible')}>{i.label}</span>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

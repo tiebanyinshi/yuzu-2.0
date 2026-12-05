@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { AUTO_DISCOUNT_LABELS, MEAL_PERIOD_LABELS, type MealEntryRow } from '@shared/dining-meals';
 import { cn, formatTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
+import { GuestStay } from '../../components/GuestStay';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
 import { chargeText, groupPaid, type Member } from './mealGateDeskModel';
@@ -97,6 +98,8 @@ export function GroupBox({ group, waitingCode }: { group: Member[]; waitingCode:
                   {m.preview.ticketName ? ` · ${m.preview.ticketName}` : ''}
                   {waitingCode === m.code && <span className="ml-1 rounded-full bg-yuzu px-1.5 text-[12px] font-bold text-ink">结果待确认</span>}
                   <span className={cn('block', m.preview.kind === 'included' ? 'text-pine' : 'text-ink-2')}>{chargeText(m.preview)}</span>
+                  {/* 1205-13：入场时间与在场时长 */}
+                  <GuestStay checkedInAt={m.preview.checkedInAt} className="block" testId={`mealgate-stay-${m.code}`} />
                 </span>
               </li>
             ))}

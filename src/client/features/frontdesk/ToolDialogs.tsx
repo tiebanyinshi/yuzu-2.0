@@ -1,8 +1,8 @@
-// 前台小工具（v0.5.0）：按姓名、称呼或手机尾号找在店客人；前台账务自检（8.3.23 从旧版发卡台搬来，两个台都用）。
+// 前台小工具（v0.5.0）：按牌号（1205-19）、姓名、称呼或手机尾号找在店客人；前台账务自检（8.3.23 从旧版发卡台搬来，两个台都用）。
 // 锁牌 / 解锁在 TagLockDialog.tsx（按需加载）。
 
 import { useMemo, useState } from 'react';
-import type { BoardTag } from '@shared/frontdesk';
+import { matchTags, type BoardTag } from '@shared/frontdesk';
 import { cn, formatTime } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Money } from '../../components/Money';
@@ -11,7 +11,10 @@ import { Input, Notice, Skeleton } from '../../components/ui';
 import { ZoneChip } from './parts';
 import { useFrontdeskChecks } from './queries';
 
-/** 找在店客人：姓名、称呼按包含匹配；纯数字按会员手机尾号匹配 */
+/**
+ * 找在店客人：牌号（1205-19，店主 2026-12-05：敲牌号、敲末几位都找得到，滴卡由页面直接打开那位）排在前面；
+ * 姓名、称呼按包含匹配；1–4 位数字也按会员手机尾号匹配
+ */
 export function FindGuestDialog({ open, tags, onClose, onPick }: { open: boolean; tags: BoardTag[]; onClose: () => void; onPick: (visitId: number) => void }) {
   const [q, setQ] = useState('');
   useResetOnOpen(open, () => setQ(''));
@@ -19,12 +22,15 @@ export function FindGuestDialog({ open, tags, onClose, onPick }: { open: boolean
   const results = useMemo(() => {
     if (!query) return [];
     const digits = /^\d{1,4}$/.test(query);
-    return tags.filter((t) => {
-      const v = t.visit;
-      if (!v) return false;
+    const inStore = tags.filter((t) => t.visit);
+    const byCode = /^[A-Za-z0-9]+$/.test(query) ? matchTags(inStore, query) : [];
+    const rest = inStore.filter((t) => {
+      if (byCode.includes(t)) return false;
+      const v = t.visit!;
       if (digits) return !!v.memberPhoneTail?.endsWith(query);
       return (v.memberName ?? '').includes(query) || v.guestLabel.includes(query);
     });
+    return [...byCode, ...rest];
   }, [tags, query]);
   const pick = (t: BoardTag) => {
     onPick(t.visit!.id);
@@ -32,15 +38,17 @@ export function FindGuestDialog({ open, tags, onClose, onPick }: { open: boolean
   };
 
   return (
-    <Dialog open={open} onClose={onClose} title="找在店客人" description="按会员姓名、散客称呼或手机尾号（后 4 位）查找；牌号直接在牌号框里敲">
+    <Dialog open={open} onClose={onClose} title="找在店客人" description="敲牌号（末几位也行）、会员姓名、散客称呼或手机尾号（后 4 位）；滴卡直接打开那位客人">
       <Input
         value={q}
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && results.length === 1) pick(results[0]!);
+          // 只对上一位、或牌号完全一样的那一位：回车直接打开
+          const exact = results.find((t) => t.code === query.toUpperCase());
+          if (e.key === 'Enter' && (exact || results.length === 1)) pick(exact ?? results[0]!);
         }}
-        placeholder="姓名、称呼或手机尾号"
-        aria-label="姓名、称呼或手机尾号"
+        placeholder="牌号、姓名、称呼或手机尾号"
+        aria-label="牌号、姓名、称呼或手机尾号"
         data-autofocus
         data-testid="find-guest-input"
         autoComplete="off"

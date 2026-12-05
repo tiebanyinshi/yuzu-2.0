@@ -25,6 +25,7 @@ import type { ServiceItem } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
 import { formatTime } from '../../lib/utils';
+import { stayLabel } from '../../components/GuestStay';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { foundPosted, roomUrl } from './roomQueries';
 import type { useAsk } from './deskKit';
@@ -389,6 +390,8 @@ export function useArrange(c: ArrangeCtx) {
           v: `${order.guest.tagCode} · ${order.guest.guest}${order.guest.zone === 'female' ? ' · 女' : order.guest.zone === 'male' ? ' · 男' : ''}${order.guest.memberGradeLabel ? ` · ${order.guest.memberGradeLabel}` : ''}`,
           ok: true,
         },
+        // 1205-13：滴手牌看得到入场时间与在场时长
+        ...(order.guest.checkedInAt ? [{ k: '入场', v: `${formatTime(order.guest.checkedInAt)} · 在场 ${stayLabel(order.guest.checkedInAt, serverNowMs())}`, ok: true }] : []),
         { k: '项目', v: item ? `${item.name} · ${item.durationMinutes ?? '—'} 分钟${price?.unit != null ? ` · ${formatYuan(price.unit)}` : ''}` : '还没定：敲项目名或首字母', ok: !!item },
         { k: '房间', v: room ? `${roomName(room)}${room.capacity ? ` · ${room.capacity} 人间` : ''}` : '还没定：回车选，或敲房号', ok: !!room },
         {
