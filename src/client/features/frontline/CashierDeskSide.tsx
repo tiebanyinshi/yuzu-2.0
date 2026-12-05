@@ -16,8 +16,14 @@ import { Kbd, Skeleton } from '../../components/ui';
 import { riskOf, rowLabel, type CountCardPick, type Mate, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import { GroupMark } from '../frontdesk/parts';
 import type { usePayRows } from '../frontdesk/payments';
-import type { useBoard, useCheckoutPreview } from '../frontdesk/queries';
+import { useGuestRules, type useBoard, type useCheckoutPreview } from '../frontdesk/queries';
 import { ticketDiscountTag } from '@shared/ticket-discount';
+
+/** 一张在店手牌的风险：「挂账多」的门槛跟后台「客人规则」走（收银台抢救 2026-12-05，原来写死 ¥2,000）；取不到时按默认规则 */
+export function useRiskOf(now: number) {
+  const limit = useGuestRules().risk.amountCents;
+  return (t: BoardTag) => riskOf(t, now, limit);
+}
 
 /** 左：团队手牌 · 本次结账（同组在店的手牌，勾上的这次结）；没打开手牌时列在店的、对上的或有风险的手牌 */
 export function CashierDeskTeam({
@@ -41,7 +47,6 @@ export function CashierDeskTeam({
   primary,
   cursor,
   now,
-  riskLimit,
   onDrop,
   checkAll,
   remaining,
@@ -75,9 +80,8 @@ export function CashierDeskTeam({
   primary: BoardTag | undefined;
   cursor: number;
   now: number;
-  /** 「挂账多」的门槛（后台客人规则，分） */
-  riskLimit: number;
 }) {
+  const risksOf = useRiskOf(now);
   return (
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(190px,22cqw,280px)]" data-testid="team-tags">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-b border-line px-4 py-3">
@@ -223,9 +227,9 @@ export function CashierDeskTeam({
                       ) : null}
                       <span className={cn('truncate', !t.visit!.memberName && 'text-ink-3')}>{t.visit!.memberName ?? (t.visit!.guestLabel || '散客')}</span>
                     </span>
-                    {riskOf(t, now, riskLimit).length > 0 && (
+                    {risksOf(t).length > 0 && (
                       <span className="mt-0.5 flex flex-wrap gap-1">
-                        {riskOf(t, now, riskLimit).map((r) => (
+                        {risksOf(t).map((r) => (
                           <span key={r} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold text-clay">
                             {r}
                           </span>
