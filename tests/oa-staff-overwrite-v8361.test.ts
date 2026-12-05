@@ -114,6 +114,25 @@ describe('员工信息导入覆盖', () => {
     expect(list.body[0]!.id).toBe(batch.id);
   });
 
+  it('只管本门店的人事：导入记录只看自己导入的；批次里有技术支持部账号的不能回滚（Codex 审查 d7b33b9）', async () => {
+    const tech = await hire('ow_t', 'tech.staff', '13900000005');
+    await hire('ow_h', 'hr.lead', '13900000006');
+    const hrCookie = await login(ctx.app, 'ow_h');
+    const r = await api<{ batch: OverwriteBatch }>(ctx.app, ctx.owner, 'POST', '/api/oa/staff-overwrites', {
+      ...csv([['13900000005', '技术小李', '', 'T1', '', '', '', '', '']]),
+      clientKey: randomUUID(),
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const mine = await api<OverwriteBatch[]>(ctx.app, hrCookie, 'GET', '/api/oa/staff-overwrites');
+    expect(mine.status, JSON.stringify(mine.body)).toBe(200);
+    expect(mine.body).toEqual([]);
+    const rb = await api(ctx.app, hrCookie, 'POST', `/api/oa/staff-overwrites/${r.body.batch.id}/rollback`);
+    expect(rb.status).toBe(403);
+    expect(JSON.stringify(rb.body)).toContain('技术支持部');
+    const [t] = await ctx.sql`SELECT display_name FROM staff WHERE id = ${tech}`;
+    expect(t).toMatchObject({ displayName: '技术小李' });
+  });
+
   it('模板可以下载', async () => {
     const r = await ctx.app.inject({ method: 'GET', url: '/api/oa/staff-overwrites/template', headers: { cookie: ctx.owner } });
     expect(r.statusCode).toBe(200);

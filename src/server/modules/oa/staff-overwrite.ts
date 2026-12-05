@@ -6,6 +6,7 @@
 //   · 没匹配到的行：跳过并列出来，页面上可以一键带去「批量开通」新增（沿用批量开通的权限规矩与临时密码，OW2）。
 //   · 预览：逐行核对，给出覆盖 / 没变 / 没匹配 / 有问题的条数与改前改后；确认后执行，有问题的行不改、其余照常。
 //   · 留痕：批次记导入人、时间、文件、结果；每个员工的改前改后（只追加）；可整批回滚（还等于「改后」的字段改回「改前」，之后又被改过的不动）。
+// 导入记录：管全店的（总裁）看全部批次，只管本门店的只看自己导入的（结果里有文件里的手机号）。回滚：锁住员工以后核对门店范围与总裁、技术支持部账号。
 // 加锁：同一时间只跑一批（咨询锁）→ 要改的员工按 id 升序锁住（staff FOR NO KEY UPDATE、档案 FOR UPDATE）→ 锁住以后重算一遍再写。
 
 import type { FastifyInstance } from 'fastify';
@@ -262,13 +263,15 @@ async function rollback(deps: Deps, id: number, actor: Actor, ip?: string): Prom
     if (b.rolledBackAt) throw conflict('ROLLED_BACK', '这一批已经回滚过了');
     const rows = await tx<{ staffId: number; before: Record<string, unknown>; after: Record<string, unknown> }[]>`
       SELECT staff_id, before, after FROM oa_staff_overwrite_rows WHERE overwrite_id = ${id} ORDER BY staff_id`;
-    const scope = await orgScope(tx, actor);
-    const visible = new Set((await loadOrg(tx, scope)).employees.map((e) => e.staffId));
-    if (rows.some((r) => !visible.has(Number(r.staffId)))) throw forbidden('这一批里有不在你范围里的员工，请总裁回滚');
     await lockStaff(
       tx,
       rows.map((r) => Number(r.staffId)),
     );
+    // 锁住以后再核对（与导入时 plan() 同一套）：都在自己的门店范围里；总裁、技术支持部的账号只有总裁能改（Codex 审查 d7b33b9）
+    const scope = await orgScope(tx, actor);
+    const visible = new Map((await loadOrg(tx, scope)).employees.map((e) => [e.staffId, e]));
+    if (rows.some((r) => !visible.has(Number(r.staffId)))) throw forbidden('这一批里有不在你范围里的员工，请总裁回滚');
+    if (!scope.all && rows.some((r) => isTopAccount('staff', visible.get(Number(r.staffId))!.position))) throw forbidden('这一批里有总裁、技术支持部的账号，只有总裁能回滚');
     for (const r of rows) {
       const sid = Number(r.staffId);
       if (r.after.name !== undefined) await tx`UPDATE staff SET display_name = ${r.before.name as string} WHERE id = ${sid} AND display_name = ${r.after.name as string}`;
@@ -307,7 +310,10 @@ export function registerOaStaffOverwriteRoutes(app: FastifyInstance, deps: Deps)
   });
   app.get(P, { preHandler: gate }, async (req): Promise<OverwriteBatch[]> => {
     await check(req.actor);
-    const rows = await deps.sql<{ id: number }[]>`SELECT id FROM oa_staff_overwrites ORDER BY id DESC LIMIT 30`;
+    // 批次的结果里有导入文件里的手机号与原因（含没匹配到的人）：管全店的看全部，只管本门店的只看自己导入的（Codex 审查 d7b33b9）
+    const scope = await orgScope(deps.sql, req.actor);
+    const rows = await deps.sql<{ id: number }[]>`
+      SELECT id FROM oa_staff_overwrites ${scope.all ? deps.sql`` : deps.sql`WHERE created_by = ${req.actor.id}`} ORDER BY id DESC LIMIT 30`;
     const out: OverwriteBatch[] = [];
     for (const r of rows) out.push(await batchOf(deps.sql, Number(r.id)));
     return out;
