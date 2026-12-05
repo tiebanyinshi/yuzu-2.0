@@ -507,6 +507,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '795_blob_offload_validate.sql',
   '796_blob_gc_quarantine.sql',
   '797_blob_offload_batch1.sql',
+  '798_blob_offload_batch2.sql',
   '800_bill_lock.sql',
   '801_bill_lock_validate.sql',
   '802_away_prepay.sql',

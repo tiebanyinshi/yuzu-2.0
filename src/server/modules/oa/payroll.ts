@@ -52,6 +52,7 @@ import { parse } from '../../lib/validate';
 import { buildWorkbook, colName, type WbSheet } from '../../lib/xlsx';
 import { DEFAULT_STORE_ID } from '../../lib/store-context';
 import { allowedStores } from '../stores';
+import { cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { employeeOnly } from './im';
 import { notify } from './notifications';
 import { NOT_EMPLOYEE_ROLES } from './org';
@@ -773,56 +774,119 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
     if (!key) throw unprocessable('PAYROLL_KEY_MISSING', '服务器还没配工资表原件的加密密钥（PAYROLL_FILE_KEY），不能上传 Excel；请先在线编辑，或请管理员配好再传');
     const sheet = readPayrollSheet(f);
     const original = Buffer.from(f.xlsxBase64, 'base64');
-    const sealed = encryptFile(key, original);
     const mine = await scopeOf(sql, req.actor);
-    return sql.begin(async (tx) => {
-      const b = await lockDraft(tx, id, mine);
-      const p = planImport(sheet, f.fileName, b.fields, await staffFor(tx, b.month, b.scope));
-      if (p.errorCount) throw unprocessable('IMPORT_HAS_ERRORS', `有 ${p.errorCount} 行不对，整份没有导入：请先预览、改好再传`);
-      // 同一份文件原样重提：工资条照样整张替换（结果一样），原件不重复存
-      // 摘要、密钥都一样才复用（换过密钥以后重传同一份，要用新密钥另存一份，原件才下载得了，Codex 审查 940087b）
-      const [last] = await tx<{ id: number; sha256: string; keyId: string }[]>`SELECT id, sha256, key_id FROM oa_payroll_files WHERE batch_id = ${id} ORDER BY id DESC LIMIT 1`;
-      let fileId = last && last.sha256 === p.sha256 && last.keyId === sealed.keyId ? Number(last.id) : 0;
-      if (!fileId) {
-        const [row] = await tx<{ id: number }[]>`
-          INSERT INTO oa_payroll_files (batch_id, file_name, size, sha256, iv, tag, ciphertext, key_id, row_count, uploaded_by)
-          VALUES (${id}, ${f.fileName}, ${original.length}, ${p.sha256}, ${sealed.iv}, ${sealed.tag}, ${sealed.ciphertext}, ${sealed.keyId}, ${p.good.length}, ${req.actor.id})
-          RETURNING id`;
-        fileId = Number(row!.id);
+    return withBlobGcSharedLock(sql, async (conn) => {
+      let prepared: { sealed: ReturnType<typeof encryptFile>; cipherSha: string; storage: 'db' | 'external' } | null = null;
+      for (let pass = 0; pass < 2; pass++) {
+        if (!prepared) {
+          let canReuse = false;
+          if (pass === 0) {
+            const [preB] = await conn<{ month: string; fields: PayslipField[]; status: PayrollBatchStatus; storeIds: number[] | null }[]>`
+              SELECT month, fields, status, store_ids FROM oa_payroll_batches WHERE id = ${id}`;
+            if (!preB || !covers(mine, preB.storeIds)) throw notFound('工资表不存在');
+            if (preB.status === 'void') throw conflict('PAYROLL_VOID', '这张工资表已经作废了');
+            if (preB.status !== 'draft') throw conflict('PAYROLL_PUBLISHED', '这张工资表已经发放，不能再改');
+            const preP = planImport(sheet, f.fileName, preB.fields, await staffFor(conn, preB.month, batchScope(preB.storeIds)));
+            if (preP.errorCount) throw unprocessable('IMPORT_HAS_ERRORS', `有 ${preP.errorCount} 行不对，整份没有导入：请先预览、改好再传`);
+            const [preLast] = await conn<{ sha256: string; keyId: string }[]>`
+              SELECT sha256, key_id FROM oa_payroll_files WHERE batch_id = ${id} ORDER BY id DESC LIMIT 1`;
+            canReuse = !!(preLast && preLast.sha256 === preP.sha256 && preLast.keyId === key.id);
+          }
+          if (!canReuse) {
+            const sealed = encryptFile(key, original);
+            const cipherSha = createHash('sha256').update(sealed.ciphertext).digest('hex');
+            // 仅把 AES-256-GCM 密文写进库外（按密文 SHA-256 寻址）；iv、tag、key_id 与密钥照旧不出库/服务器
+            const storage = await placeBufferBlob(conn, config, 'payroll', cipherSha, sealed.ciphertext);
+            prepared = { sealed, cipherSha, storage };
+          }
+        }
+        const txPrepared = prepared;
+        const outcome = await conn.begin(async (tx) => {
+          const b = await lockDraft(tx, id, mine);
+          const p = planImport(sheet, f.fileName, b.fields, await staffFor(tx, b.month, b.scope));
+          if (p.errorCount) throw unprocessable('IMPORT_HAS_ERRORS', `有 ${p.errorCount} 行不对，整份没有导入：请先预览、改好再传`);
+          // 同一份文件原样重提：工资条照样整张替换（结果一样），原件不重复存
+          // 摘要、密钥都一样才复用（换过密钥以后重传同一份，要用新密钥另存一份，原件才下载得了，Codex 审查 940087b）
+          const [last] = await tx<{ id: number; sha256: string; keyId: string }[]>`SELECT id, sha256, key_id FROM oa_payroll_files WHERE batch_id = ${id} ORDER BY id DESC LIMIT 1`;
+          let fileId = last && last.sha256 === p.sha256 && last.keyId === key.id ? Number(last.id) : 0;
+          let insertedExternalSha: string | null = null;
+          if (!fileId) {
+            if (!txPrepared) return null;
+            const { sealed, cipherSha, storage } = txPrepared;
+            if (storage === 'external') {
+              const objectId = await registerBlobObject(tx, { domain: 'payroll', sha256: cipherSha, sizeBytes: sealed.ciphertext.length });
+              const [row] = await tx<{ id: number }[]>`
+                INSERT INTO oa_payroll_files (batch_id, file_name, size, sha256, iv, tag, ciphertext, key_id, row_count, uploaded_by, storage, object_id)
+                VALUES (${id}, ${f.fileName}, ${original.length}, ${p.sha256}, ${sealed.iv}, ${sealed.tag}, ${null}, ${sealed.keyId}, ${p.good.length}, ${req.actor.id}, 'external', ${objectId})
+                RETURNING id`;
+              fileId = Number(row!.id);
+              insertedExternalSha = cipherSha;
+            } else {
+              const [row] = await tx<{ id: number }[]>`
+                INSERT INTO oa_payroll_files (batch_id, file_name, size, sha256, iv, tag, ciphertext, key_id, row_count, uploaded_by)
+                VALUES (${id}, ${f.fileName}, ${original.length}, ${p.sha256}, ${sealed.iv}, ${sealed.tag}, ${sealed.ciphertext}, ${sealed.keyId}, ${p.good.length}, ${req.actor.id})
+                RETURNING id`;
+              fileId = Number(row!.id);
+            }
+          }
+          await tx`DELETE FROM oa_payslips WHERE batch_id = ${id}`;
+          for (let i = 0; i < p.good.length; i += 500) {
+            const part = p.good.slice(i, i + 500);
+            await tx`
+              INSERT INTO oa_payslips (batch_id, staff_id, values, updated_by)
+              SELECT ${id}, x.staff_id, x.values, ${req.actor.id}
+              FROM jsonb_to_recordset(${tx.json(part.map((g) => ({ staff_id: g.staffId, values: g.values })) as never)}) AS x(staff_id bigint, values jsonb)`;
+          }
+          await touch(tx, id, req.actor.id);
+          await writeAudit(tx, {
+            staffId: req.actor.id,
+            action: 'oa_payroll_imported',
+            targetType: 'oa_payroll_batch',
+            targetId: id,
+            detail: { fileName: f.fileName, slipCount: p.good.length, fileId },
+            ip: req.ip,
+          });
+          return { result: { batchId: id, slipCount: p.good.length, fileId }, insertedExternalSha };
+        });
+        if (outcome) {
+          if (outcome.insertedExternalSha) await cleanupQuarantinedAfterCommit(config, 'payroll', outcome.insertedExternalSha);
+          return outcome.result;
+        }
       }
-      await tx`DELETE FROM oa_payslips WHERE batch_id = ${id}`;
-      for (let i = 0; i < p.good.length; i += 500) {
-        const part = p.good.slice(i, i + 500);
-        await tx`
-          INSERT INTO oa_payslips (batch_id, staff_id, values, updated_by)
-          SELECT ${id}, x.staff_id, x.values, ${req.actor.id}
-          FROM jsonb_to_recordset(${tx.json(part.map((g) => ({ staff_id: g.staffId, values: g.values })) as never)}) AS x(staff_id bigint, values jsonb)`;
-      }
-      await touch(tx, id, req.actor.id);
-      await writeAudit(tx, {
-        staffId: req.actor.id,
-        action: 'oa_payroll_imported',
-        targetType: 'oa_payroll_batch',
-        targetId: id,
-        detail: { fileName: f.fileName, slipCount: p.good.length, fileId },
-        ip: req.ip,
-      });
-      return { batchId: id, slipCount: p.good.length, fileId };
+      throw conflict('CONFLICT', '工资表原件刚刚被他人更新，请重新上传');
     });
   });
 
-  // 下载原件：解密后原样给（只有 payroll.manage）；换过密钥的解不开时明说
+  // 下载原件：兼容读密文后只在服务端解密原样给（只有 payroll.manage，不给短链）；换过密钥的解不开时明说
   app.get('/api/oa/payroll/batches/:id/files/:fileId', { preHandler: canManage }, async (req, reply) => {
     const { id, fileId } = parse(FileParam, req.params);
     await loadBatch(sql, id, await scopeOf(sql, req.actor));
-    const [f] = await sql<{ fileName: string; iv: Buffer; tag: Buffer; ciphertext: Buffer; keyId: string }[]>`
-      SELECT file_name, iv, tag, ciphertext, key_id FROM oa_payroll_files WHERE id = ${fileId} AND batch_id = ${id}`;
+    const [f] = await sql<{
+      fileName: string;
+      size: number;
+      iv: Buffer;
+      tag: Buffer;
+      ciphertext: Buffer | null;
+      keyId: string;
+      storage: 'db' | 'external';
+      objectKey: string | null;
+      objectSize: string | number | null;
+    }[]>`
+      SELECT f.file_name, f.size, f.iv, f.tag, f.ciphertext, f.key_id, f.storage, o.key AS object_key, o.size_bytes AS object_size
+      FROM oa_payroll_files f LEFT JOIN blob_objects o ON o.id = f.object_id
+      WHERE f.id = ${fileId} AND f.batch_id = ${id}`;
     if (!f) throw notFound('原件不存在');
     const fileKey = payrollKeyFor(config, f.keyId);
     if (!fileKey) throw conflict('PAYROLL_KEY_CHANGED', '这份原件是用之前的密钥加密的，现在的密钥解不开（工资条本身不受影响；把旧密钥放进 PAYROLL_FILE_KEY_PREVIOUS 就能下载）');
+    const ciphertext = await readBlobBuffer(
+      sql,
+      config,
+      { storage: f.storage, data: f.ciphertext, objectKey: f.objectKey, sizeBytes: Number(f.objectSize ?? f.size) },
+      { staffId: req.actor.id, via: 'oa_payroll_download' },
+    );
     let data: Buffer;
     try {
-      data = decryptFile(fileKey, f);
+      data = decryptFile(fileKey, { iv: f.iv, tag: f.tag, ciphertext });
     } catch {
       throw conflict('PAYROLL_FILE_BROKEN', '原件解不开（可能被改动过）');
     }

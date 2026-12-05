@@ -50,7 +50,7 @@ import {
 } from '@shared/emenu';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { MAX_IMAGE_BYTES } from '@shared/requests';
-import type { Db, Tx } from '../../db';
+import type { Db, Sql, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { AppError, badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
@@ -58,6 +58,7 @@ import { isFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { parse, positiveCents } from '../../lib/validate';
 import { loadDiningRules } from '../dining';
+import { cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { assertOrderOutlets } from '../dining-order-v8115';
 import { DishLineFields } from '../dish-lines';
 import { comboRemainingOf, dishOptionsOf } from '../dish-options';
@@ -101,8 +102,8 @@ export function sniffImage(buf: Buffer): string | null {
   return null;
 }
 
-/** 存一张图片（上传前浏览器已压缩）：同一张图只存一份，返回它的编号 */
-export async function saveEmenuImage(db: Db, raw: unknown, actor: Actor): Promise<{ id: number; url: string }> {
+/** 存一张图片（上传前浏览器已压缩）：同一张图只存一份，返回它的编号（media 域 write 时事务外持 blob_gc 共享锁落盘） */
+export async function saveEmenuImage(sql: Sql, config: object, raw: unknown, actor: Actor): Promise<{ id: number; url: string }> {
   const input = parse(ImageInput, raw);
   const buf = Buffer.from(input.data, 'base64');
   if (buf.length === 0) throw badRequest('图片内容为空');
@@ -110,17 +111,43 @@ export async function saveEmenuImage(db: Db, raw: unknown, actor: Actor): Promis
   const kind = sniffImage(buf);
   if (!kind || kind !== input.mime) throw unprocessable('IMAGE_INVALID', '文件不是有效的 JPEG、PNG 或 WebP 图片');
   const sha = createHash('sha256').update(buf).digest('hex');
-  const [row] = await db<{ id: number }[]>`
-    INSERT INTO emenu_images (sha256, mime, data, size_bytes, created_by) VALUES (${sha}, ${kind}, ${buf}, ${buf.length}, ${actor.id})
-    ON CONFLICT (sha256) DO NOTHING RETURNING id`;
-  const id = Number(row?.id ?? (await db<{ id: number }[]>`SELECT id FROM emenu_images WHERE sha256 = ${sha}`)[0]!.id);
+  const id = await withBlobGcSharedLock(sql, async (conn) => {
+    const [hit] = await conn<{ id: number }[]>`SELECT id FROM emenu_images WHERE sha256 = ${sha}`;
+    if (hit) return Number(hit.id);
+    const storage = await placeBufferBlob(conn, config, 'media', sha, buf);
+    const savedId = await conn.begin(async (tx) => {
+      let row: { id: number } | undefined;
+      if (storage === 'external') {
+        const objectId = await registerBlobObject(tx, { domain: 'media', sha256: sha, sizeBytes: buf.length });
+        [row] = await tx<{ id: number }[]>`
+          INSERT INTO emenu_images (sha256, mime, data, size_bytes, created_by, storage, object_id)
+          VALUES (${sha}, ${kind}, ${null}, ${buf.length}, ${actor.id}, 'external', ${objectId})
+          ON CONFLICT (sha256) DO NOTHING RETURNING id`;
+      } else {
+        [row] = await tx<{ id: number }[]>`
+          INSERT INTO emenu_images (sha256, mime, data, size_bytes, created_by) VALUES (${sha}, ${kind}, ${buf}, ${buf.length}, ${actor.id})
+          ON CONFLICT (sha256) DO NOTHING RETURNING id`;
+      }
+      return Number(row?.id ?? (await tx<{ id: number }[]>`SELECT id FROM emenu_images WHERE sha256 = ${sha}`)[0]!.id);
+    });
+    if (storage === 'external') await cleanupQuarantinedAfterCommit(config, 'media', sha);
+    return savedId;
+  });
   return { id, url: emenuImageUrl(id)! };
 }
 
-export async function emenuImage(db: Db, id: number): Promise<{ mime: string; data: Buffer }> {
-  const [img] = await db<{ mime: string; data: Buffer }[]>`SELECT mime, data FROM emenu_images WHERE id = ${id}`;
+export async function emenuImage(db: Db, config: object, id: number, staffId: number | null = null): Promise<{ mime: string; data: Buffer }> {
+  const [img] = await db<{ mime: string; sizeBytes: number; data: Buffer | null; storage: 'db' | 'external'; objectKey: string | null }[]>`
+    SELECT i.mime, i.size_bytes, i.data, i.storage, o.key AS object_key
+    FROM emenu_images i LEFT JOIN blob_objects o ON o.id = i.object_id WHERE i.id = ${id}`;
   if (!img) throw notFound('图片不存在');
-  return img;
+  const data = await readBlobBuffer(
+    db,
+    config,
+    { storage: img.storage, data: img.data, objectKey: img.objectKey, sizeBytes: Number(img.sizeBytes) },
+    { staffId, via: 'emenu_image' },
+  );
+  return { mime: img.mime, data };
 }
 
 // ───────────────────────── 平板上看到的菜单 ─────────────────────────

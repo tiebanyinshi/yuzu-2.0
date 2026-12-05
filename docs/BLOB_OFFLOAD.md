@@ -322,6 +322,25 @@ interface BlobStore {
 
 用例：`tests/blob-offload-batch1.test.ts`（分域开关隔离、三模块写库外/去重/幂等重提/B4 跨域隔离/鉴权拒越权/卷不可用 503 不回落/OA 缩略图留库与人脸比对兼容读/ERP 合同扫描件与销项开票事务外落盘/GovFlow 像素炸弹拦截与先鉴权后读盘/只追加触发器拦删改与伪造字节/断点续传回填与搬回/S3 清单与 S4 分域回退窗口/797 拒退→搬回→干净回滚→重升）。
 
+### 4.11 S6 第 2 批做到了哪（8.3.81，迁移 `798`）
+
+本批完成 `BLOB_OFFLOAD_S3_S7.md` 第 7 节其余 5 张业务表（`oa_payroll_files.ciphertext`、`design_asset_versions.data`、`emenu_images.data`、`studio_assets.data`、`technician_photos.data`）的库外接入，**新安全域（`payroll` / `design` / `media`）独立开关默认全部 `off`**，不改线上默认行为。
+
+- **迁移 `798` 与回滚**（`src/server/migrations/798_blob_offload_batch2.sql`、`docs/rollback/798_blob_offload_batch2.down.sql`）：
+  - 五张表各加 `storage text NOT NULL DEFAULT 'db'`（常量默认不重写表）、`object_id bigint`（外键 `blob_objects(id)` + 部分索引 `WHERE object_id IS NOT NULL`），内容列去掉 `NOT NULL` 并加 `storage_check`（先 `NOT VALID` 后 `VALIDATE`）；已重新生成 `docs/DATA_DICTIONARY.md`。
+  - 四张只追加表的触发器（`design_asset_versions_guard`、`emenu_images_append_only`、`studio_assets_append_only`、`technician_photos_append_only`）升级为 `yuzu_design_asset_versions_guard()`、`yuzu_emenu_images_guard()`、`yuzu_studio_assets_guard()`（以主键 `id` 作 64 位 SHA-256）、`yuzu_technician_photos_guard()`：仍严禁 `DELETE` 与修改任何业务列/摘要，仅放行保留旧副本的 `db → external`（B13）与经 PG 内置 `sha256()` 复核一致的 `external → db`；`yuzu_design_append_only()` 仍由 `design_slot_assignments` / `design_assign_fences` 复用，原样保留。
+  - 回滚脚本 `798_blob_offload_batch2.down.sql` 在五张表任一存在 `storage = 'external'` 或内容列为空时拒绝执行；全部搬回后恢复 `NOT NULL` 与原有触发器，仅从 `settings.blob_offload.domains` 清理 `payroll` / `design` / `media`（保留 `mode` 与第 1 批设置）。
+- **分域开关、引用清单与多表搬运**（`src/server/modules/blobs.ts`、`src/server/modules/blob-moves.ts`、`src/server/cli.ts`）：
+  - `BLOB_OFFLOAD_DOMAINS` 扩至 7 个安全域（`training` / `oa` / `erp` / `govflow` / `payroll` / `design` / `media`）；`blobObjectRefTables()` 补齐至 **9 张表**，自动接入 S3 备份清单、S4 GC 跨表引用保护与 `pg_constraint` 外键防漏用例；`blob-check` 输出全部 9 张表的 `db / external` 计数。
+  - `blob-moves.ts` 支持 `text` 主键游标（`studio_assets`）、**密文摘要模式**（`oa_payroll_files` 按密文 `sha256(ciphertext)` 寻址，搬回时以 `blob_objects.sha256` 复核，绝不把明文摘要当库外 key）与**多表安全域**（`media` 依次跨 `emenu_images`、`studio_assets`、`technician_photos` 共享 `--limit` 断点续传，全部表清零后才跑该域全量校验）。
+- **五张表兼容读与事务外写（B4 / B7 / B8 / B9 / B10）**：
+  - **工资条原件密文（`payroll` / `oa_payroll_files.ciphertext`）**：`src/server/modules/oa/payroll.ts` **仅把 AES-256-GCM 密文写进库外**（按密文 SHA-256 寻址，不暴露明文相等性）；`iv`（12B）、`tag`（16B）、`key_id` 留库，密钥照旧不出服务器，解密仅在服务端完成，不给短链；原样重提（同 `sha256` + 同 `key_id`）跳过加密与写盘；下载先鉴权、再核对密钥，再兼容读密文。
+  - **Design 素材库（`design` / `design_asset_versions.data`）**：`src/server/modules/design.ts` 上传持 `blob_gc` 共享锁在事务外落盘（同内容去重跳过写盘）；`/api/design/files/:id` 与官网公开接口 `/api/public/website/:name` 均走流式兼容读（整份先核对摘要、Range `206` 先 `stat` 核对长度再 `getRange`），异常在写响应头前抛出以便返回 JSON 错误并记 `blob_read_failed` 审计；保留 `ETag` `304`、`416`、`HEAD` 与逐次鉴权。
+  - **媒体图片（`media`：`emenu_images`、`studio_assets`、`technician_photos`）**：三张表共用 `media` 安全域实现跨表内容去重；覆盖电子菜单与菜品管理上传/下载（`emenu/core.ts`、`emenu/routes.ts`、`dishes.ts`）、UI 工作台素材与设计包导出/导入（`studio/index.ts`、`studio/collab.ts`、`studio/published.ts`，导入先全量校验素材与文档完整性再落盘）、技师榜单照片（`technician-ranking.ts`，保留 `photo_version` 单调乐观锁与跨店隔离）；`registerStudioRoutes` 通过 `WeakMap` 绑定 `sql → config`，使禁改目录 `src/server/modules/mp/studio-routes.ts` 既有的 3 参 `readStudioAssetFor(sql, 'mp', id)` 无需改动即可兼容读库外素材。
+- **S6 完成后剩余 `bytea` 表**：`BLOB_OFFLOAD_S3_S7.md` 第 7 节计划内的 8 张业务表（加 S1/S2 `training_blobs` 共 9 张引用表）已全部接入；`erp_images.data`、`floorplan_originals.content`、`legacy_images.data` 留作后续按需评估，`training_upload_chunks` 为在途暂存，`device_jobs.payload` 为短打印任务不迁，`mp_images.data` 属小程序线不改。**S7（迁移 `799` 清旧列）待各域切换、30 天回退窗口届满、恢复演练通过并由店主定停机窗口后再启动。**
+
+用例：`tests/blob-offload-batch2.test.ts`（9 表外键一致与分域默认 `off`、`payroll` 磁盘纯密文不含明文/PK 头/`iv`/`tag` 且按密文摘要寻址/重提免写盘/跨店隔离/篡改拒读/回填搬回、`design` 去重/流式读/Range `206`/`304`/`416`/`HEAD`/缺对象 JSON 错误/守卫触发器、`media` 三表跨表去重/设计包/小程序 3 参 `readStudioAssetFor`/技师照片版本与跨店隔离/三表守卫/多表 `limit=1` 断点回填/S3 清单/S4 GC 保护、`798` 拒退→搬回→仅清第 2 批开关→恢复原触发器→重升）。
+
 ## 5. 读的权限与短链（B10）
 
 - 所有读照旧走应用接口，**逐次鉴权**；对象存储不对外开端口。
@@ -435,7 +454,7 @@ interface BlobStore {
 | S3   | 备份清单协议进备份服务；恢复演练（第 7.2 节第 6 步）（8.3.58，第 4.7 节）                                                                           | 无           | 店主定；改线上备份策略与开 `write` 要店主同意           |
 | S4   | GC 与隔离区（8.3.63，第 4.8 节；开关 `blob_gc` 默认关，四条件保护、同卷隔离区与并发互斥）                                                           | `796`        | 店主定（`blob-gc-mode on`）                             |
 | S5   | 异地加密增量副本（8.3.74，第 4.9 节；私有 OSS V4 + 复用既有 `age` 公私钥，默认关）                                                                  | 无           | 店主 2026-12-05 定方案 1；上线启用与改生命周期另定      |
-| S6   | 第 1 批（8.3.79，第 4.10 节，`797`）：OA 原图（缩略图留库）、ERP PDF、GovFlow 证据原件（默认全关）；第 2 批（`798` 待做）：工资密文、设计、媒体图片 | `797`、`798` | 第 1 批已做；第 2 批与各域开 `write` 另定               |
+| S6   | 第 1 批（8.3.79，第 4.10 节，`797`）：OA 原图（缩略图留库）、ERP PDF、GovFlow 证据原件；第 2 批（8.3.81，第 4.11 节，`798`）：工资密文、设计、媒体图片（全部默认关） | `797`、`798` | 两批代码均已做完；各域开 `write` 与回填由店主另定 |
 | S7   | 清旧列、回收空间                                                                                                                                    | `799`        | 全部切完、回退窗口过了以后店主定                        |
 
 ## 9. 风险与还没定的

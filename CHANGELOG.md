@@ -1,5 +1,17 @@
 # 变更记录
 
+## v8.3.81 · 附件存到库外 S6 第 2 批（QM14，迁移 798）：工资密文 / Design / 媒体图片接入库外存储
+
+完成 `docs/BLOB_OFFLOAD_S3_S7.md` 第 7 节其余 5 张业务表的库外存储接入（`docs/BLOB_OFFLOAD.md` 第 4.11 节）；新增迁移 `798_blob_offload_batch2.sql`（回滚 `docs/rollback/798_blob_offload_batch2.down.sql`），新安全域（`payroll` / `design` / `media`）独立开关默认全部 `off`，不改线上默认行为。
+
+- **迁移 `798` 与只追加搬运守卫**：`oa_payroll_files`、`design_asset_versions`、`emenu_images`、`studio_assets`、`technician_photos` 新增 `storage`（常量默认 `db`）、`object_id`（外键至 `blob_objects` + 部分索引），内容列去 `NOT NULL` 并加 `storage_check` 与外键（先 `NOT VALID` 后 `VALIDATE`）；四张只追加表触发器升级为 `yuzu_design_asset_versions_guard()` / `yuzu_emenu_images_guard()` / `yuzu_studio_assets_guard()` / `yuzu_technician_photos_guard()`（保留 `yuzu_design_append_only()` 供切换记录复用，严禁删改业务列与摘要，仅放行保留旧副本的 `db → external` 与经 PG16 内置 `sha256()` 复核的 `external → db`）；回滚脚本在任一表仍有 `external` 或空内容列时拒绝执行。同步重生成 `docs/DATA_DICTIONARY.md`。
+- **分域开关、引用清单与多表通用搬运（`blobs.ts`、`blob-moves.ts`、`cli.ts`）**：`BLOB_OFFLOAD_DOMAINS` 扩至全部 7 域；`blobObjectRefTables()` 补齐至 **9 张表**自动接入 S3 备份清单与 S4 GC 跨表引用保护；`blob-moves.ts` 支持 `text` 主键（`studio_assets`）、密文摘要寻址（`oa_payroll_files`）与多表 `media` 域共享 `--limit` 断点续传；`blob-check` 输出全部 9 张表 `db / external` 计数。
+- **五张表兼容读与事务外写（B4 / B7 / B8 / B9 / B10）**：
+  - **工资条原件密文（`payroll` / `oa_payroll_files.ciphertext`）**：仅将 AES-256-GCM 密文写进库外（按密文 SHA-256 寻址，不暴露明文摘要），`iv` / `tag` / `key_id` 留库、密钥照旧不出服务器、仅服务端解密、不给短链；原样重提免写盘。
+  - **Design 素材库（`design` / `design_asset_versions.data`）**：上传持 `blob_gc` 共享锁事务外落盘与去重；`/api/design/files/:id` 与官网 `/api/public/website/:name` 流式兼容读（保留 Range `206` / `ETag` `304` / `416` / `HEAD`，异常在写响应头前抛出并返回 JSON 错误）。
+  - **媒体图片（`media`：`emenu_images` / `studio_assets` / `technician_photos`）**：三表共用 `media` 域跨表去重；覆盖电子菜单与菜品管理、UI 工作台素材与设计包导出/导入（先全量校验再落盘）、技师照片（保留单调 `photo_version` 与跨店隔离）；`registerStudioRoutes` 通过 `WeakMap` 绑定 `sql → config`，使小程序 3 参 `readStudioAssetFor(sql, 'mp', id)` 无需改动 `src/server/modules/mp/` 即可兼容读库外素材。
+- 附带 S6 第 1 批发版记录 `docs/releases/v8.3.79.md`；同步更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。S7（迁移 `799` 清旧列）待回退窗口与恢复演练通过后由店主另定停机窗口。
+
 ## v8.3.79 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
 
 按店主 2026-12-05 指示推进 S6 第 1 批（`docs/BLOB_OFFLOAD.md` 第 4.10 节）；新增迁移 `797_blob_offload_batch1.sql`（回滚 `docs/rollback/797_blob_offload_batch1.down.sql`），各新安全域开关默认全部 `off`，不改线上默认行为。
