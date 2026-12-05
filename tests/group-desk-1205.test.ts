@@ -5,7 +5,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { GroupBookingDetail, GroupBookingSummary } from '@shared/group-reception';
-import { api, setup, type TestContext } from './helpers';
+import { createStaff } from '../src/server/modules/staff';
+import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -96,6 +97,12 @@ describe('1205-06 主手牌单独设置', () => {
     expect(changed.body.visits.filter((x) => x.master).map((x) => x.tagCode)).toEqual(['K008']);
     // 同一张再设一次：不变
     expect((await setMaster(b.id, k8)).body.masterTagCode).toBe('K008');
+    // 没有「接待发牌」权限的岗位（后台岗）不能换，主手牌不动（页面上的按钮按同一个权限显示）
+    await createStaff(ctx.sql, { username: 'backoffice1205', displayName: '后台岗', role: 'backoffice', password: PASSWORD, mustChangePassword: false });
+    const k9 = r.body.visits.find((x) => x.tagCode === 'K009')!.id;
+    const denied = await api(ctx.app, await login(ctx.app, 'backoffice1205'), 'POST', `/api/group-bookings/${b.id}/master`, { clientKey: randomUUID(), visitId: k9 });
+    expect(denied.status).toBe(403);
+    expect((await detail(b.id)).masterTagCode).toBe('K008');
     // 记一条操作日志
     const [log] = await ctx.sql<{ detail: { from: number; to: number } }[]>`SELECT detail FROM audit_logs WHERE action = 'group_master_changed' ORDER BY id DESC LIMIT 1`;
     expect(log!.detail.to).toBe(k8);
