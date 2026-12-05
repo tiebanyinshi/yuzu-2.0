@@ -25,7 +25,9 @@ const TITLE = '本人买单（团队先离场）';
 function teamSplitText(s: TeamSplit): string {
   const head = `团队「${s.teamName}」（${s.bookingNo}）· ${GROUP_PAY_MODE_LABELS[s.payMode]}`;
   if (s.master) {
-    return `${head}。主手牌先走：全团此刻应收 ${formatYuan(s.teamDue ?? 0)}，已预付 ${formatYuan(s.teamPrepaid ?? 0)}${s.needPrepay > 0 ? `，先收团队主牌预付 ${formatYuan(s.needPrepay)}` : ''}；多退少补等最后一起结账`;
+    // 还没选票种的成员（排查 #11）：门票不在全团应收里，照 CQ15 由最后结账的人补，先提醒一句
+    const noTicket = s.noTicketTags?.length ? `；手牌 ${s.noTicketTags.join('、')} 还没选票种，门票不在全团应收里（最后一起结账时补）` : '';
+    return `${head}。主手牌先走：全团此刻应收 ${formatYuan(s.teamDue ?? 0)}，已预付 ${formatYuan(s.teamPrepaid ?? 0)}${s.needPrepay > 0 ? `，先收团队主牌预付 ${formatYuan(s.needPrepay)}` : ''}${noTicket}；多退少补等最后一起结账`;
   }
   const self = s.selfAmount > 0 ? `，自付 ${formatYuan(s.selfAmount)}（已预付 ${formatYuan(s.prepaid)}）` : '';
   const need = s.needPrepay > 0 ? `；先收自付的预付 ${formatYuan(s.needPrepay)}` : '';
