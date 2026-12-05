@@ -372,7 +372,7 @@ describe('回退（第 7.2 节第 5 步）', () => {
   });
 
   it('切回 S1 以前的旧程序：794 的回滚执行得了，旧结构下直接按块读出来的每个文件摘要都对；再升级照旧', async () => {
-    for (const f of ['795_blob_offload_validate', '794_blob_offload']) await single.unsafe(await readFile(new URL(`${f}.down.sql`, ROLLBACK), 'utf8'));
+    for (const f of ['796_blob_gc_quarantine', '795_blob_offload_validate', '794_blob_offload']) await single.unsafe(await readFile(new URL(`${f}.down.sql`, ROLLBACK), 'utf8'));
     const [col] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'training_blobs' AND column_name = 'storage'`;
     expect(col!.n).toBe(0);
     // 旧程序的读法：按版本的摘要从 training_blob_chunks 按块号顺序拼起来
@@ -381,7 +381,7 @@ describe('回退（第 7.2 节第 5 步）', () => {
       const parts = await ctx.sql<{ data: Buffer }[]>`SELECT data FROM training_blob_chunks WHERE sha256 = ${v!.sha256} ORDER BY seq`;
       expect(sha(Buffer.concat(parts.map((p) => p.data)))).toBe(sha(f.bytes));
     }
-    expect(await migrate(ctx.sql)).toEqual(['794_blob_offload.sql', '795_blob_offload_validate.sql']);
+    expect(await migrate(ctx.sql)).toEqual(['794_blob_offload.sql', '795_blob_offload_validate.sql', '796_blob_gc_quarantine.sql']);
     for (const f of files) expect(await digestOf(f.fileId, f.versionId)).toBe(sha(f.bytes));
   });
 });
