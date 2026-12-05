@@ -1,0 +1,44 @@
+# 验证记分卡（docs/VERIFICATION.md 第 9 节）：每周算一次验证体系自己好不好用——main 的 CI 一次过了多少、哪条用例靠重跑才过、
+# 哪些问题合进 main 才红（台账记了没有）、有没有没等 CI 出结论就合并的、哪个工作流自己坏了没人知道——写进 Issue「验证记分卡」（只改这一条，不另发）。
+# 只读 GitHub 接口、不执行 PR 里的代码（检出的是 main）；只报告，不拦任何东西。手动跑：Actions 页面选这个工作流 → Run workflow。
+name: 验证记分卡
+
+on:
+  schedule:
+    # 周日 22:17 UTC = 北京时间周一 06:17（避开整点）
+    - cron: '17 22 * * 0'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 看最近几天（1–90）
+        default: '7'
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+  issues: write
+
+concurrency:
+  group: scorecard
+  cancel-in-progress: false
+
+jobs:
+  scorecard:
+    name: 验证记分卡
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: 算记分卡，更新 Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DAYS: ${{ inputs.days || '7' }}
+        run: node scripts/scorecard.mjs --days "$DAYS" --post >> "$GITHUB_STEP_SUMMARY"
