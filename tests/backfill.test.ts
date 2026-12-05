@@ -1,3 +1,4 @@
+// 重点观察：散客补记会员漏查已结来访、纸质单补记误挡；到期 2027-01-19；来源 PR #224
 // R1.9 按实际时间补录纸质单（店主 2026-10-29 决定要做，细则见 docs/PENDING_DECISIONS.md「按实际时间补录纸质单」），以及 R1.2-b：
 //   · 值班经理及以上带纸质单号与实际时间补录接待、挂账、结账：单据时间与营业日按实际时间，门票按实际在店时长；
 //   · 实际时间在 48 小时以内、不晚于现在；挂账、结账不能早于接待，结账不能早于已挂的明细；补录的结账不能用储值；
@@ -180,6 +181,37 @@ describe('补录纸质单：接待、挂账、结账按实际时间', () => {
     const member = await enter(duty, 'B022', { backfill: slip(ago(9), 'P-0021') }, { memberId: m.id });
     expect(member.body.error.code).toBe('BACKFILL_MEMBER_BUSY');
     expect((await enter(duty, 'B022', { backfill: slip(ago(7.5), 'P-0021') }, { memberId: m.id })).status).toBe(201);
+  });
+
+  it('散客补记会员要核对已结来访；两段首尾相接仍能补记', async () => {
+    const m = await createMember(ctx, '补记时段会员');
+    const openGuestAt = async (tagCode: string, at: Date) =>
+      (await checkin(deps(), { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] }, { actor: clerkActor(), at })).visits[0]!.id;
+    const ended = ago(1);
+    const guest = await openGuestAt('B075', ago(3));
+    await pastVisit('B076', ago(2), ended, m.id);
+    const bind = (id: number) => api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/member`, { memberId: m.id });
+    const blocked = await bind(guest);
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error.code).toBe('MEMBER_VISIT_OVERLAP');
+    const [row] = await ctx.sql`SELECT member_id FROM visits WHERE id = ${guest}`;
+    expect(row!.memberId).toBeNull();
+    const next = await openGuestAt('B077', ended);
+    expect((await bind(next)).status).toBe(200);
+    expect((await bind(next)).status).toBe(200);
+    expect((await periodsCheck()).ok).toBe(true);
+  });
+
+  it('补录散客可补记后来再次到店的会员；结账按纸质单的实际离店时间核对', async () => {
+    const m = await createMember(ctx, '纸单补记会员');
+    const laterStart = ago(2);
+    await pastVisit('B078', laterStart, ago(1), m.id);
+    const r = await enter(duty, 'B079', { backfill: slip(ago(4), 'P-BIND-79') });
+    expect(r.status).toBe(201);
+    const id = r.body.visits[0].id;
+    expect((await api(ctx.app, duty, 'POST', `/api/frontdesk/visits/${id}/member`, { memberId: m.id })).status).toBe(200);
+    expect((await preview(duty, [id])).body.error.code).toBe('BACKFILL_TAG_REUSED');
+    expect((await preview(duty, [id], laterStart)).status).toBe(200);
   });
 
   it('手牌在补录之前已发给别人又还回：补录接待可以，但结账要按纸质单补录到那之前', async () => {
