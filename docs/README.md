@@ -412,12 +412,14 @@
 - [`releases/v8.3.74.md`](releases/v8.3.74.md)：v8.3.74 · 附件存到库外 S5（QM14）：异地加密增量副本 · 私有 OSS（复用既有 age 公私钥）
 - [`releases/v8.3.75.md`](releases/v8.3.75.md)：v8.3.75（#216）· 发版记录（#211、#199）；考勤 AT1–AT4 店主确认按默认
 - [`releases/v8.3.76.md`](releases/v8.3.76.md)：v8.3.76 · 收银台排查（三）：团队成员自付预付、加入先离场的团、记到手牌
+- [`releases/v8.3.77.md`](releases/v8.3.77.md)：v8.3.77 · 收银台：⇧空格 买单不离场接上（简化版：收全额预付）
 - [`releases/v8.3.78.md`](releases/v8.3.78.md)：v8.3.78 · 底图转换失败时写明原因和下一步，附转发给设计方的话
 - [`releases/v8.3.79.md`](releases/v8.3.79.md)：v8.3.79 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
 - [`releases/v8.3.80.md`](releases/v8.3.80.md)：v8.3.80 · 收银台库结构补漏：金额列注释、改票种记录的票价约束
 - [`releases/v8.3.81.md`](releases/v8.3.81.md)：v8.3.81 · 附件存到库外 S6 第 2 批（QM14，迁移 798）：工资密文 / Design / 媒体图片接入库外存储
 - [`releases/v8.3.82.md`](releases/v8.3.82.md)：v8.3.82 · 收银台结账金额特征化用例
 - [`releases/v8.3.83.md`](releases/v8.3.83.md)：v8.3.83 · 主手牌先走时提示还没选票种的成员
+- [`releases/v8.3.84.md`](releases/v8.3.84.md)：v8.3.84 · 收银后端整理：checkout.ts 按职责拆成 6 个文件
 - [`releases/v8.3.85.md`](releases/v8.3.85.md)：v8.3.85 · 人脸 2.0：本机模型、动态录入（转头 + 语音）、直接刷脸打卡、试运行与拦
 
 <!-- docs-index:end -->
