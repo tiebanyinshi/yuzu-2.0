@@ -42,6 +42,7 @@
     "pages/patrol-log/index",
     "pages/canteen-hub/index",
     "pages/patrol-hub/index",
+    "pages/daily-sensitive/index",
     "pages/academy-courses/index",
     "pages/academy-path/index",
     "pages/academy-course/index",
