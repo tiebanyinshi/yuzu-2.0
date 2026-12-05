@@ -70,6 +70,7 @@
 - [`ERP_V8120.md`](ERP_V8120.md)：8.1.20 出入库台账（库存页面导入台账调整）
 - [`ERP_V819.md`](ERP_V819.md)：8.1.9 · ERP 供应链：零采备用金面板与库管入库
 - [`EXPENSES.md`](EXPENSES.md)：费用报销与备用金（v0.7.7 起，飞书需求 RQ-005）
+- [`FACE_V2.md`](FACE_V2.md)：人脸 2.0：真实的人脸录入、刷脸打卡与活体
 - [`FINANCE_V8021.md`](FINANCE_V8021.md)：8.0.21 设计 · 财务与合同做深
 - [`FLOORPLAN.md`](FLOORPLAN.md)：底图转换（RQ-004 第二段，v0.7.15）
 - [`FLOORPLAN_FINISH.md`](FLOORPLAN_FINISH.md)：平面图收尾（v0.7.19，定稿）：开单即占用、对客导览、PDF 底图、图纸治理
@@ -408,6 +409,7 @@
 - [`releases/v8.3.72.md`](releases/v8.3.72.md)：v8.3.72 · 收银台结账框里网吧、桌球的「房费约」按基础价 + 加钟估
 - [`releases/v8.3.73.md`](releases/v8.3.73.md)：v8.3.73 · 收银台排查（二）：团队解锁、代付撤销、挂账小票、充值推荐
 - [`releases/v8.3.74.md`](releases/v8.3.74.md)：v8.3.74 · 附件存到库外 S5（QM14）：异地加密增量副本 · 私有 OSS（复用既有 age 公私钥）
+- [`releases/v8.3.75.md`](releases/v8.3.75.md)：v8.3.75（#216）· 发版记录（#211、#199）；考勤 AT1–AT4 店主确认按默认
 - [`releases/v8.3.76.md`](releases/v8.3.76.md)：v8.3.76 · 收银台排查（三）：团队成员自付预付、加入先离场的团、记到手牌
 - [`releases/v8.3.77.md`](releases/v8.3.77.md)：v8.3.77 · 收银台：⇧空格 买单不离场接上（简化版：收全额预付）
 - [`releases/v8.3.78.md`](releases/v8.3.78.md)：v8.3.78 · 底图转换失败时写明原因和下一步，附转发给设计方的话

@@ -56,6 +56,8 @@ const fakePunch = (time: string, earlyMinutes = 0) => ({
   sharedLocation: false,
   faceResult: null,
   facePhoto: null,
+  faceScore: null,
+  faceLiveness: null,
   makeup: false,
 });
 

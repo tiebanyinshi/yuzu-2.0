@@ -10,13 +10,13 @@
 
 ## 1. 范围
 
-| 做了什么 | 文件 |
-| --- | --- |
-| 删掉导出了却没有任何地方引用的声明 66 个，连带没用到的导入 12 处 | `src/shared/` 24 个文件、`src/server/modules/` 12 个、`src/client/` 7 个、`src/canteen-app/` 2 个（清单见提交「工程治理二期（一）」） |
-| 接入 oxlint 1.91.0（固定版本），`npm run lint` | `.oxlintrc.json`、`package.json`、CI；自动修约 50 处、手工改 38 处 |
-| 五个导入页的「读表格文件」合成一个 | `src/client/lib/import-file.ts` 的 `loadTableFile`；`SpaceImportCard`、`payables/ImportPage`、`DirectImportPage`、`RequestSheetImportPage`、`RequestImportPage` |
-| 依赖声明对齐，进治理基线 | `package.json`（`postcss`、`lightningcss` 补声明，版本与锁文件里原来的一样）、`knip.json`、`scripts/check-governance.mjs`、`scripts/studio-mp-shots.mjs` |
-| 首屏主包的体积上限 | `scripts/check-bundle.mjs`、`scripts/governance-baseline.json`（`entryChunkMaxKb`）、CI |
+| 做了什么                                                         | 文件                                                                                                                                                            |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 删掉导出了却没有任何地方引用的声明 66 个，连带没用到的导入 12 处 | `src/shared/` 24 个文件、`src/server/modules/` 12 个、`src/client/` 7 个、`src/canteen-app/` 2 个（清单见提交「工程治理二期（一）」）                           |
+| 接入 oxlint 1.91.0（固定版本），`npm run lint`                   | `.oxlintrc.json`、`package.json`、CI；自动修约 50 处、手工改 38 处                                                                                              |
+| 五个导入页的「读表格文件」合成一个                               | `src/client/lib/import-file.ts` 的 `loadTableFile`；`SpaceImportCard`、`payables/ImportPage`、`DirectImportPage`、`RequestSheetImportPage`、`RequestImportPage` |
+| 依赖声明对齐，进治理基线                                         | `package.json`（`postcss`、`lightningcss` 补声明，版本与锁文件里原来的一样）、`knip.json`、`scripts/check-governance.mjs`、`scripts/studio-mp-shots.mjs`        |
+| 首屏主包的体积上限                                               | `scripts/check-bundle.mjs`、`scripts/governance-baseline.json`（`entryChunkMaxKb`）、CI                                                                         |
 
 ## 2. 逐项说明
 
@@ -31,13 +31,13 @@
 
 删掉的里面值得知道的几类：
 
-| 类别 | 例子 | 为什么成了死代码 |
-| --- | --- | --- |
-| 旧的快捷原因清单 | `VOID_REASONS`、`SWAP_REASONS`、`CANCEL_REASONS`、`LOCK_REASONS`、`REVERSAL_REASONS` | 8.0.21 起快捷原因在数据字典里维护 |
-| 旧的写死的数值 | `SMS_MAX_ATTEMPTS`、`BUDGET_WARN_MIN` / `MAX`、`EMENU_MAX_SLOTS`、`MAX_DINING_GROUP` | 改成了可调的数值，或约束在数据库里 |
-| 没有调用方的查询钩子与小函数 | `useActivity`、`useApprovalCount`、`useInvoiceTodo`、`reviewOrder`、`unknownPlaceholders` | 页面改版后不再用 |
-| 没用到的标签表与类型 | `MEMBER_STATUS_LABELS`、`TECH_STATE_LABELS`、`BookingCreateInput` 等 | 声明了没有地方读 |
-| 一整个没人用的部件 | 管家部的 `SystemMemberResults`（42 行）、饭堂的 `Squiggle` | 页面改版后留下的 |
+| 类别                         | 例子                                                                                      | 为什么成了死代码                   |
+| ---------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------- |
+| 旧的快捷原因清单             | `VOID_REASONS`、`SWAP_REASONS`、`CANCEL_REASONS`、`LOCK_REASONS`、`REVERSAL_REASONS`      | 8.0.21 起快捷原因在数据字典里维护  |
+| 旧的写死的数值               | `SMS_MAX_ATTEMPTS`、`BUDGET_WARN_MIN` / `MAX`、`EMENU_MAX_SLOTS`、`MAX_DINING_GROUP`      | 改成了可调的数值，或约束在数据库里 |
+| 没有调用方的查询钩子与小函数 | `useActivity`、`useApprovalCount`、`useInvoiceTodo`、`reviewOrder`、`unknownPlaceholders` | 页面改版后不再用                   |
+| 没用到的标签表与类型         | `MEMBER_STATUS_LABELS`、`TECH_STATE_LABELS`、`BookingCreateInput` 等                      | 声明了没有地方读                   |
+| 一整个没人用的部件           | 管家部的 `SystemMemberResults`（42 行）、饭堂的 `Squiggle`                                | 页面改版后留下的                   |
 
 ### 2.2 oxlint
 

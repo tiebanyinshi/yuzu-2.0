@@ -38,12 +38,12 @@ RQ-005「采购与费用闭环」分三版（ROADMAP 第 10 节第 9 项）：v0
 
 ## 4. 权限（D10：凑齐文档的 7 个权限码）
 
-| 操作 | 店主 | 部门申购（新） | 采购经办 | 物资经办 | 负责人 |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| 提需求单、改与撤回自己的单（`request.create`） | ✓ | ✓（只限本部门） | — | — | — |
-| 审核需求、转采购单（`request.review`） | ✓ | — | ✓ | — | — |
-| 看需求单 | ✓ | 本部门的 | 全部 | — | — |
-| 采购单的规格与图片 | 按原来的采购单权限（编制：采购经办；查看：有查看采购单权限的人） |
+| 操作                                           |                               店主                               | 部门申购（新）  | 采购经办 | 物资经办 | 负责人 |
+| ---------------------------------------------- | :--------------------------------------------------------------: | :-------------: | :------: | :------: | :----: |
+| 提需求单、改与撤回自己的单（`request.create`） |                                ✓                                 | ✓（只限本部门） |    —     |    —     |   —    |
+| 审核需求、转采购单（`request.review`）         |                                ✓                                 |        —        |    ✓     |    —     |   —    |
+| 看需求单                                       |                                ✓                                 |    本部门的     |   全部   |    —     |   —    |
+| 采购单的规格与图片                             | 按原来的采购单权限（编制：采购经办；查看：有查看采购单权限的人） |
 
 v0.7.7 的 5 个（`expense.read`、`expense.manage`、`petty.manage`、`expense.approve`、`expense.export`）加这两个，就是文档说的 7 个权限码。
 
@@ -57,10 +57,10 @@ v0.7.7 的 5 个（`expense.read`、`expense.manage`、`petty.manage`、`expense
 
 ## 7. 接口（计划）
 
-| 用途 | 接口 |
-| --- | --- |
-| 需求单 | `GET /api/erp/requests`（本部门 / 全部，按状态、部门筛选）；`GET /api/erp/requests/meta`（提单用的用途、部门、受管物料，部门申购没有库存查看权限也能选物料）；`GET /api/erp/requests/:id`；`POST /api/erp/requests`；`PUT /api/erp/requests/:id`（提交后、退回后由提单人改，改完回到待审核）；`POST /api/erp/requests/:id/{approve,return,reject,cancel}`；`GET /api/erp/requests/by-key/:key`；`GET /api/erp/requests/checks` |
-| 转采购单 | 采购单的新建 / 修改接口每一行带 `requestLineIds`（不传保持原样）；`GET /api/erp/requests/open-lines?ids=`（已通过、未下单的行） |
-| 结果待确认 | `GET /api/erp/ops/:key?type=purchase_request` 查回；`POST /api/erp/ops/:key/abandon` 确认作废（与费用报销、备用金共用，见 `docs/EXPENSES.md`） |
-| 图片 | `POST /api/erp/images`（压缩后的图片，Base64）；`GET /api/erp/images/:id`（只给需求单、采购单用的图片；合同扫描件分开存，v0.7.31 迁移 `079`） |
-| 员工所属部门 | 后台员工档案（`POST /api/staff`、`PUT /api/staff/:id` 加 `departmentId`；修改时不传保持原样） |
+| 用途         | 接口                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 需求单       | `GET /api/erp/requests`（本部门 / 全部，按状态、部门筛选）；`GET /api/erp/requests/meta`（提单用的用途、部门、受管物料，部门申购没有库存查看权限也能选物料）；`GET /api/erp/requests/:id`；`POST /api/erp/requests`；`PUT /api/erp/requests/:id`（提交后、退回后由提单人改，改完回到待审核）；`POST /api/erp/requests/:id/{approve,return,reject,cancel}`；`GET /api/erp/requests/by-key/:key`；`GET /api/erp/requests/checks` |
+| 转采购单     | 采购单的新建 / 修改接口每一行带 `requestLineIds`（不传保持原样）；`GET /api/erp/requests/open-lines?ids=`（已通过、未下单的行）                                                                                                                                                                                                                                                                                                |
+| 结果待确认   | `GET /api/erp/ops/:key?type=purchase_request` 查回；`POST /api/erp/ops/:key/abandon` 确认作废（与费用报销、备用金共用，见 `docs/EXPENSES.md`）                                                                                                                                                                                                                                                                                 |
+| 图片         | `POST /api/erp/images`（压缩后的图片，Base64）；`GET /api/erp/images/:id`（只给需求单、采购单用的图片；合同扫描件分开存，v0.7.31 迁移 `079`）                                                                                                                                                                                                                                                                                  |
+| 员工所属部门 | 后台员工档案（`POST /api/staff`、`PUT /api/staff/:id` 加 `departmentId`；修改时不传保持原样）                                                                                                                                                                                                                                                                                                                                  |

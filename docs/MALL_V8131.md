@@ -28,21 +28,21 @@
 
 ## 3. 接口（前缀 `/api/erp/mall`）
 
-| 方法与路径                              | 权限              | 说明                                                                                                                     |
-| --------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `POST /auth/verify`                     | 只要密钥          | `{ username, password, clientIp? }` → 身份（员工、部门、我当主管的部门、能进的门店与主体、能做什么）                     |
-| `GET /staff/me`                         | 账号在用          | 刷新身份；要改密码、选岗位的照样返回，标着                                                                               |
-| `GET /master/meta`                      | 提 / 审 / 核库    | 在用的部门（带主管）、门店（带主体）、主体、用途、三档优先级、截单规则                                                   |
-| `GET /master/materials`                 | 同上              | 在用的受管物料                                                                                                           |
-| `GET /master/suppliers`                 | 同上              | 在用供应商：编号、名字、联系人、准入状态、更新时间——**不给银行账户、电话、证照**                                         |
-| `POST /requests`                        | 能提需求          | 建需求单，见第 4 节；新建 201，原样重提 200 + `replayed: true`                                                           |
+| 方法与路径                              | 权限              | 说明                                                                                                                                                                                                                          |
+| --------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /auth/verify`                     | 只要密钥          | `{ username, password, clientIp? }` → 身份（员工、部门、我当主管的部门、能进的门店与主体、能做什么）                                                                                                                          |
+| `GET /staff/me`                         | 账号在用          | 刷新身份；要改密码、选岗位的照样返回，标着                                                                                                                                                                                    |
+| `GET /master/meta`                      | 提 / 审 / 核库    | 在用的部门（带主管）、门店（带主体）、主体、用途、三档优先级、截单规则                                                                                                                                                        |
+| `GET /master/materials`                 | 同上              | 在用的受管物料                                                                                                                                                                                                                |
+| `GET /master/suppliers`                 | 同上              | 在用供应商：编号、名字、联系人、准入状态、更新时间——**不给银行账户、电话、证照**                                                                                                                                              |
+| `POST /requests`                        | 能提需求          | 建需求单，见第 4 节；新建 201，原样重提 200 + `replayed: true`                                                                                                                                                                |
 | `GET /requests`                         | 提 / 审 / 核库    | `status`、`departmentId`、`source=mall`、`updatedSince`（按进度时刻，含）与 `afterId`（续取）、`from`、`to`、`limit`（≤ 200）；按 ERP 的可见范围；带 `updatedSince` 时按进度时刻从早到晚给，`nextCursor` 不为空就带着它接着取 |
-| `GET /requests/:id`                     | 同上              | 详情：给商城看的状态、退回原因、审批流水、每行进度                                                                       |
-| `GET /requests/by-external/:externalNo` | 同上              | 按商城单号查                                                                                                             |
-| `GET /requests/by-key/:key`             | 能提需求          | 超时后按操作编号查回：`{ found, abandoned, request }`；只能查自己的                                                      |
-| `POST /requests/batch-status`           | 提 / 审 / 核库    | `{ ids?, externalNos? }`（合计 ≤ 100）；看不到、没有的列在 `missing` 里（不区分）                                        |
-| `POST /ops/:key/abandon`                | 能提需求          | 确认作废一个操作编号：晚到的原请求回 `409 OP_ABANDONED`；已经建好的不能作废                                              |
-| `POST /images`、`GET /images/:id`       | 提需求 / 提审核库 | 与 ERP 同一套图片（JPEG、PNG、WebP，≤ 1 MB），部门隔离照旧                                                               |
+| `GET /requests/:id`                     | 同上              | 详情：给商城看的状态、退回原因、审批流水、每行进度                                                                                                                                                                            |
+| `GET /requests/by-external/:externalNo` | 同上              | 按商城单号查                                                                                                                                                                                                                  |
+| `GET /requests/by-key/:key`             | 能提需求          | 超时后按操作编号查回：`{ found, abandoned, request }`；只能查自己的                                                                                                                                                           |
+| `POST /requests/batch-status`           | 提 / 审 / 核库    | `{ ids?, externalNos? }`（合计 ≤ 100）；看不到、没有的列在 `missing` 里（不区分）                                                                                                                                             |
+| `POST /ops/:key/abandon`                | 能提需求          | 确认作废一个操作编号：晚到的原请求回 `409 OP_ABANDONED`；已经建好的不能作废                                                                                                                                                   |
+| `POST /images`、`GET /images/:id`       | 提需求 / 提审核库 | 与 ERP 同一套图片（JPEG、PNG、WebP，≤ 1 MB），部门隔离照旧                                                                                                                                                                    |
 
 **可见范围**与 ERP 一样：部门申购看本部门的、自己提的、自己当主管的部门的；审核、核库的看全部。看不到的单一律 404（不区分是不是存在）。
 

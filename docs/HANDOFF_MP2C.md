@@ -39,12 +39,12 @@
 
 `048_mp_coupons_refunds.sql`（ROADMAP 第 7 节已登记；还没发布到任何环境）：
 
-| 表 | 用途 |
-| --- | --- |
-| `mp_coupon_claims` | 领取记录，只追加 |
-| `mp_op_fences` | 加一类 `mp_coupon`（领取的确认作废） |
+| 表                 | 用途                                               |
+| ------------------ | -------------------------------------------------- |
+| `mp_coupon_claims` | 领取记录，只追加                                   |
+| `mp_op_fences`     | 加一类 `mp_coupon`（领取的确认作废）               |
 | `mp_refund_orders` | 原路退回单，按行号唯一，状态照设计稿变，触发器兜底 |
-| `mp_refund_events` | 原路退回单的记录，只追加 |
+| `mp_refund_events` | 原路退回单的记录，只追加                           |
 
 领券中心的设置放在 `settings` 的 `mp_coupon_rules`；原路退回的开关是 `mp_recharge_rules` 的 `refundAuto`。都不用迁移。
 

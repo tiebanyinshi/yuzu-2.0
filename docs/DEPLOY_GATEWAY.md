@@ -16,24 +16,24 @@
 开发版 ──▶ 本机起的网关（DEV_GATEWAY）
 ```
 
-| 机器 | 跑什么 | 本手册 |
-| --- | --- | --- |
-| 正式服那台（放 `sys.yuzusystem.xyz` 的 Caddy） | `sys.yuzusystem.xyz` 上加两段：`/v1/*`、`/trial/v1/*` 经 Tailscale 转给网关 | 第 1.1 节 |
-| 网关服务器（阿里云 ECS 最低配，深圳） | 测试网关；正式切换后加正式网关。只开在 Tailscale 地址上（这台的 Caddy 只在网关自己有域名时用，平时不起） | 第 3–7 节 |
-| 测试服 A | 演示库 `yuzu-demo` 开小程序端口 8081（演练库 `yuzu-test` 不接小程序） | 第 2 节 |
-| 门店 Mac mini | 正式服的小程序端口：正式切换时再开 | 第 8 节 |
+| 机器                                           | 跑什么                                                                                                   | 本手册    |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------- |
+| 正式服那台（放 `sys.yuzusystem.xyz` 的 Caddy） | `sys.yuzusystem.xyz` 上加两段：`/v1/*`、`/trial/v1/*` 经 Tailscale 转给网关                              | 第 1.1 节 |
+| 网关服务器（阿里云 ECS 最低配，深圳）          | 测试网关；正式切换后加正式网关。只开在 Tailscale 地址上（这台的 Caddy 只在网关自己有域名时用，平时不起） | 第 3–7 节 |
+| 测试服 A                                       | 演示库 `yuzu-demo` 开小程序端口 8081（演练库 `yuzu-test` 不接小程序）                                    | 第 2 节   |
+| 门店 Mac mini                                  | 正式服的小程序端口：正式切换时再开                                                                       | 第 8 节   |
 
 文件都在仓库里：
 
-| 文件 | 用途 |
-| --- | --- |
-| `compose.mp.yaml` | 叠加在 yuzu 的 `compose.yaml` 上：开小程序端口（只给接小程序的实例） |
-| `src/gateway/deploy/compose.yaml` | 网关服务器上的两个网关进程（只开在 `GATEWAY_BIND`：测试 8300、正式 8301）；Caddy 在 profile `own-domain` 里，平时不起 |
-| `src/gateway/deploy/Dockerfile`、`build.mjs` | 网关的小镜像：只有打包好的网关一个文件，不带 yuzu 的后端、管理后台、数据库工具和 node_modules |
-| `src/gateway/deploy/caddy/Caddyfile` | 只在网关自己有域名时用（`own-domain`）：两个域名各转给自己的网关；网关没起来时回「门店系统连接中」。`caddy/` 整个目录只读挂进 Caddy 的容器（单挂文件的话，切换版本后容器里还是旧文件），旁边的 `.env`、`gateway-*.env` 不进去，这个目录里不要放别的文件 |
-| `src/gateway/deploy/.env.example`、`gateway.env.example` | 配置样例（真的 `.env`、`gateway-test.env`、`gateway-prod.env` 不进 Git） |
-| `src/gateway/deploy/update.sh` | 更新到 `main` 上的某个版本（回退就是用上一版的 SHA 再执行一次）。按 `COMPOSE_PROFILES` 算出应该开着的服务逐个核对：网关起来了、经这台的 Tailscale 地址连得通（`own-domain` 时改为 Caddy 加载了这一版的配置、经 Caddy 连得通），有一项不通过就返回失败 |
-| `src/gateway/deploy/upload-miniprogram.sh` | 上传小程序体验版（第 7 节） |
+| 文件                                                     | 用途                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `compose.mp.yaml`                                        | 叠加在 yuzu 的 `compose.yaml` 上：开小程序端口（只给接小程序的实例）                                                                                                                                                                                    |
+| `src/gateway/deploy/compose.yaml`                        | 网关服务器上的两个网关进程（只开在 `GATEWAY_BIND`：测试 8300、正式 8301）；Caddy 在 profile `own-domain` 里，平时不起                                                                                                                                   |
+| `src/gateway/deploy/Dockerfile`、`build.mjs`             | 网关的小镜像：只有打包好的网关一个文件，不带 yuzu 的后端、管理后台、数据库工具和 node_modules                                                                                                                                                           |
+| `src/gateway/deploy/caddy/Caddyfile`                     | 只在网关自己有域名时用（`own-domain`）：两个域名各转给自己的网关；网关没起来时回「门店系统连接中」。`caddy/` 整个目录只读挂进 Caddy 的容器（单挂文件的话，切换版本后容器里还是旧文件），旁边的 `.env`、`gateway-*.env` 不进去，这个目录里不要放别的文件 |
+| `src/gateway/deploy/.env.example`、`gateway.env.example` | 配置样例（真的 `.env`、`gateway-test.env`、`gateway-prod.env` 不进 Git）                                                                                                                                                                                |
+| `src/gateway/deploy/update.sh`                           | 更新到 `main` 上的某个版本（回退就是用上一版的 SHA 再执行一次）。按 `COMPOSE_PROFILES` 算出应该开着的服务逐个核对：网关起来了、经这台的 Tailscale 地址连得通（`own-domain` 时改为 Caddy 加载了这一版的配置、经 Caddy 连得通），有一项不通过就返回失败   |
+| `src/gateway/deploy/upload-miniprogram.sh`               | 上传小程序体验版（第 7 节）                                                                                                                                                                                                                             |
 
 ## 1. 先要有的（店主办，`MINIPROGRAM.md` 第 7 节）
 
@@ -240,12 +240,12 @@ src/gateway/deploy/update.sh <版本标签>    # 核对版本、构建网关镜�
 
 ## 6. 日常更新与回退
 
-| 场景 | 命令（在 `~/yuzu-gateway`） |
-| --- | --- |
-| 更新到某个版本 | `src/gateway/deploy/update.sh <版本标签或完整 SHA>`：只接受 `main` 上的版本；最后打出上一版的 SHA |
-| 回退 | `src/gateway/deploy/update.sh <上一版的 SHA>`：网关不存数据，不用恢复备份；镜像还在就不重新构建 |
-| 查看状态、日志 | `cd src/gateway/deploy && docker compose ps`、`docker compose logs -f gateway-test`（HTTPS 的日志在正式服那台的 Caddy） |
-| 改了 `gateway-test.env` | `docker compose up -d gateway-test`（换 `MP_GATEWAY_KEY` 时，演示库那边同时换） |
+| 场景                    | 命令（在 `~/yuzu-gateway`）                                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| 更新到某个版本          | `src/gateway/deploy/update.sh <版本标签或完整 SHA>`：只接受 `main` 上的版本；最后打出上一版的 SHA                       |
+| 回退                    | `src/gateway/deploy/update.sh <上一版的 SHA>`：网关不存数据，不用恢复备份；镜像还在就不重新构建                         |
+| 查看状态、日志          | `cd src/gateway/deploy && docker compose ps`、`docker compose logs -f gateway-test`（HTTPS 的日志在正式服那台的 Caddy） |
+| 改了 `gateway-test.env` | `docker compose up -d gateway-test`（换 `MP_GATEWAY_KEY` 时，演示库那边同时换）                                         |
 
 - yuzu 改了小程序接口时，网关与小程序要一起更新：先更新演示库，再更新网关，最后上传体验版（第 7 节）。
 - 证书在正式服那台的 Caddy 上（`sys.yuzusystem.xyz` 的证书，自动续期）；这台平时没有证书。网关自己有域名时（`own-domain`）证书存在数据卷 `caddy_data` 里，**不要**执行 `docker compose down -v`。

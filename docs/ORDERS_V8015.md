@@ -73,14 +73,14 @@
 
 没有迁移，都是只读。
 
-| 接口 | 权限 | 用途 |
-| --- | --- | --- |
-| `GET /api/ledger/orders?q=&date=` | 查看当日流水 | 订单查询 |
-| `GET /api/ledger/orders/checkouts/:id` | 同上（历史营业日另要权限） | 结账单的逐行明细 |
-| `GET /api/ledger/orders/refunds/:id` | 同上 | 退款单明细 |
-| `GET /api/ledger/orders/export?q=&date=` | 导出流水与日结 | 当前搜索结果的逐行明细 CSV |
-| `GET /api/reports/executive`（原有） | 经营总览 | 多带一项 `items`（部门 × 项目） |
-| `GET /api/reports/executive/items.csv?from=&to=` | 经营总览 | 部门项目明细 CSV |
+| 接口                                             | 权限                       | 用途                            |
+| ------------------------------------------------ | -------------------------- | ------------------------------- |
+| `GET /api/ledger/orders?q=&date=`                | 查看当日流水               | 订单查询                        |
+| `GET /api/ledger/orders/checkouts/:id`           | 同上（历史营业日另要权限） | 结账单的逐行明细                |
+| `GET /api/ledger/orders/refunds/:id`             | 同上                       | 退款单明细                      |
+| `GET /api/ledger/orders/export?q=&date=`         | 导出流水与日结             | 当前搜索结果的逐行明细 CSV      |
+| `GET /api/reports/executive`（原有）             | 经营总览                   | 多带一项 `items`（部门 × 项目） |
+| `GET /api/reports/executive/items.csv?from=&to=` | 经营总览                   | 部门项目明细 CSV                |
 
 - 每一行的「所属部门」与结账时记快照的规则相同（门票 / 客房 / 派对房的业态 / 其他（手动金额、赔偿等）/ 价目里的分类 / 未分类）；用例里拿演示库的每一张结账单核对「按行算出来的」与「结账时记下的快照」一致。
 - 都在只读快照里读，不加锁。

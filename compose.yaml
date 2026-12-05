@@ -8,14 +8,14 @@
 x-logging: &logging
   driver: json-file
   options:
-    max-size: "10m"
-    max-file: "5"
+    max-size: '10m'
+    max-file: '5'
 
 services:
   db:
     image: ${POSTGRES_IMAGE:-postgres:16-alpine}
     # 预加载 pg_stat_statements（数据库评估第 4 节）：记下各条查询的次数与耗时，`cli.js db-report` 看最慢的查询；只多占一点共享内存
-    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=top"]
+    command: ['postgres', '-c', 'shared_preload_libraries=pg_stat_statements', '-c', 'pg_stat_statements.track=top']
     restart: unless-stopped
     environment:
       POSTGRES_USER: yuzu
@@ -27,7 +27,7 @@ services:
     # 内存上限（后端评估第 8 节）：一边吃光内存不拖垮另一边；按门店机的内存在 .env 里调（DB_MEM_LIMIT / APP_MEM_LIMIT）
     mem_limit: ${DB_MEM_LIMIT:-2g}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U yuzu -d yuzu"]
+      test: ['CMD-SHELL', 'pg_isready -U yuzu -d yuzu']
       interval: 5s
       timeout: 5s
       retries: 30
@@ -84,6 +84,9 @@ services:
       YUZU_AI_MODEL: ${YUZU_AI_MODEL:-}
       # 工资表原件的加密密钥（OA-17，docs/OA.md 第 20 节）：至少 32 个字符（openssl rand -hex 32），只放 .env；没配时不能上传工资表 Excel
       PAYROLL_FILE_KEY: ${PAYROLL_FILE_KEY:-}
+      # 人脸特征的加密密钥（人脸 2.0，docs/FACE_V2.md 第 5 节）：至少 32 个字符，只放 .env；没配时刷脸打卡记「人脸待人工核对」
+      FACE_DATA_KEY: ${FACE_DATA_KEY:-}
+      FACE_ENGINE_IDLE_MINUTES: ${FACE_ENGINE_IDLE_MINUTES:-}
       # 采购商城后端的服务密钥（docs/MALL_V8131.md 第 2 节）：配了才开 /api/erp/mall/*；至少 32 个字符，只写 .env
       MALL_API_KEY: ${MALL_API_KEY:-}
       # 打卡点搜地址（考勤排班优化，docs/OA.md 第 22 节）：高德 Web 服务 Key 只放 .env；GEO_PROVIDER 不配时有 Key 用高德、没有用 OpenStreetMap
@@ -96,7 +99,7 @@ services:
     # 127.0.0.1:8080（只给本机的 Caddy）或 <Tailscale 地址>:8080——Docker 发布的端口会绕过主机防火墙，不能只靠 ufw 挡。
     # 已有实例两种写法都在用，这一行不要再拼别的变量（tests/compose-config.test.ts 核对两种写法都能展开）
     ports:
-      - "${APP_PORT:-8080}:8080"
+      - '${APP_PORT:-8080}:8080'
     # 授权的品牌字体（8.1.5，docs/EMENU.md 第 14.2 节）：英文 ABC Arizona Flare 的网页授权文件改名 en.woff2 放在这个目录，
     # 平板菜单刷新就换上；不进 Git、不进镜像，只读挂进容器。目录不在时 Docker 会建一个空的（没放文件照旧用顶替的字体）
     volumes:
@@ -111,7 +114,7 @@ services:
     restart: unless-stopped
     # 写宿主机的备份目录（外置盘），与旧版备份容器一样用 root
     user: root
-    command: ["node", "dist/server/cli.js", "backup-loop"]
+    command: ['node', 'dist/server/cli.js', 'backup-loop']
     depends_on:
       db:
         condition: service_healthy

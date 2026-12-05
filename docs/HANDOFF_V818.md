@@ -87,6 +87,7 @@
 ## 5. 可复制给测试 AI 的指令
 
 > 【主线·测试】请在独立演示库上验收 PR #125 的最新提交（完整 SHA 以 PR 的提交列表为准），范围是 8.1.8 品牌部的五条与 8.1.7 合并后的用例修正。
+>
 > 1. 准备：`node dist/server/cli.js demo-prepare`；在工作台（店主 linlan / yuzu2026）发布一版，把「主题」里能改的颜色随便改一项，用接口把版面里的 `theme.colors.ink` 改成 `#be9879`、给几种版式的照片写 `radius: 10`，模拟测试服那一版。
 > 2. 用 1355 × 903 的窗口打开 `/emenu`，逐页核对 `docs/EMENU.md` 16.8 的五条；切英文再看封面。
 > 3. 跑 `E2E_BASE_URL=… npx playwright test e2e/emenu-818.spec.ts e2e/studio.spec.ts e2e/emenu-v816.spec.ts e2e/target-devices.spec.ts --project=门店电脑`。
