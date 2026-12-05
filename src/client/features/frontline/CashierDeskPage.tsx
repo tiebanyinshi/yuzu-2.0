@@ -40,8 +40,8 @@ import type { LineOp } from './CashierLineOps';
 import { cashierDeskCommands, checkoutBlock, useCashierDeskPayKeys, useCashierDeskScan, usePayDueGuard } from './cashierDeskActions';
 import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
-import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, riskOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
-import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
+import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
+import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
 import { seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
@@ -977,7 +977,8 @@ export function CashierDeskPage() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const riskTags = inStore.filter((t) => riskOf(t, now).length > 0);
+  const risksOf = useRiskOf(now);
+  const riskTags = inStore.filter((t) => risksOf(t).length > 0);
   const stats = board.data?.stats;
   const activeLines = useMemo(() => (v ? v.lines.filter((l) => l.status === 'active') : []), [v]);
   const canEdit = !!open && can('frontdesk.operate') && !paying && !v?.billLock; // 锁单（8.3.27 I04）后明细不能再选中改

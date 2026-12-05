@@ -706,7 +706,7 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
       await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_schedule_publish', ${hash}, ${pubId}, ${req.actor.id})`;
 
       // 排班发布后，仅向排班有变动的员工推送站内通知（员工「消息 → 系统通知」里看得到，同一人没读的只留一条，更新内容）。
-      // 8.3.66（店主 2026-12-05）：「你有三天排班已更改，请到我的排班查看」——只写改了几天，点开到「我的排班」
+      // 8.3.68（店主 2026-12-05）：「你有三天排班已更改，请到我的排班查看」——只写改了几天，点开到「我的排班」
       const cn = ['零', '一', '两', '三', '四', '五', '六', '七', '八', '九', '十'];
       for (const [staffId, dateSet] of byStaff) {
         const n = dateSet.size;

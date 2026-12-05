@@ -20,8 +20,6 @@ import { createDeferredPick, lineFixable, lineOpBlock, type DeferredPick } from 
 
 export type LineOp = 'free' | 'rate' | 'price' | 'void' | 'restore';
 const OP_LABELS: Record<LineOp, string> = { free: '赠送', rate: '打折', price: '改价', void: '退项', restore: '恢复原价' };
-/** 赠送、打折常写的原因（只是快选，能自己敲） */
-const DISCOUNT_REASONS = ['老客', '客诉补偿', '活动', '经理招待'];
 
 export function LineOpStrip({
   visit,
@@ -49,6 +47,8 @@ export function LineOpStrip({
   const can = useCan();
   const now = useServerNow(visit.serverTime);
   const voidReasons = useReasons('voidReasons');
+  // 赠送、打折常写的原因（只是快选，能自己敲）：后台「快捷原因」里设，和门票打折共用一组
+  const discountReasons = useReasons('discountReasons');
   const [kind, setKind] = useState<LineOp | null>(start ?? null);
   const [text, setText] = useState('');
   const [reason, setReason] = useState('');
@@ -89,7 +89,7 @@ export function LineOpStrip({
   const ready =
     !busy && !op.locked && !blocked && (kind === 'restore' ? true : kind === 'void' ? reasonOk && !dining : discounting ? finalAmount !== null && !problem && (kind !== 'free' || reasonOk) : false);
   const scope: LineDiscountScope | null = discounting && finalAmount !== null ? { lineId: line.id, name: line.name, listAmount: list, finalAmount, reason: reason.trim() } : null;
-  const reasons = kind === 'void' ? voidReasons : DISCOUNT_REASONS;
+  const reasons = kind === 'void' ? voidReasons : discountReasons;
 
   const pick = (k: LineOp) => {
     if (op.locked) return;

@@ -491,7 +491,7 @@ export function PunchPage() {
 
 function SlotRow({ slot: s, today, now }: { slot: PunchSlotView; today: string; now: number | undefined }) {
   const w = s.windows;
-  // 8.3.66 任意时间可打：不再写窗口时间；已打的用彩色徽标写正常 / 迟到 / 早退
+  // 8.3.68 任意时间可打：不再写窗口时间；已打的用彩色徽标写正常 / 迟到 / 早退
   const state = (kind: 'in' | 'out') => {
     const p = kind === 'in' ? s.in : s.out;
     if (p)

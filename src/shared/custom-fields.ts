@@ -107,6 +107,11 @@ export const DICTIONARY_KEYS = [
   // 8.1.44 前台备注的标签（客诉、特殊标签；待业务确认）与撤下备注的原因
   'remarkTags',
   'remarkRemoveReasons',
+  // 收银台抢救（店主 2026-12-05，docs/CASHIER_RESCUE.md 第 3.3 节）：收银台原来写死的几组快选原因改成后台能设
+  'discountReasons',
+  'ticketDowngradeReasons',
+  'billUnlockReasons',
+  'groupBuyRemoveReasons',
 ] as const;
 export type DictionaryKey = (typeof DICTIONARY_KEYS)[number];
 export type Dictionaries = Record<DictionaryKey, string[]>;
@@ -131,6 +136,10 @@ export const DICTIONARY_LABELS: Record<DictionaryKey, { title: string; where: st
   queueMoveReasons: { title: '调排位的原因', where: '钟房排位「调到…前面」' },
   remarkTags: { title: '前台备注的标签', where: '收银台「备注」板块、发卡台客人卡写备注时选（待业务确认）' },
   remarkRemoveReasons: { title: '撤下备注的原因', where: '收银台、发卡台撤下一条写错的备注' },
+  discountReasons: { title: '打折、赠送、改价的原因', where: '收银台单项与门票的赠送、打折、改价' },
+  ticketDowngradeReasons: { title: '门票降档的原因', where: '收银台门票降一档' },
+  billUnlockReasons: { title: '解开锁单的原因', where: '收银台解开已锁的单' },
+  groupBuyRemoveReasons: { title: '撤掉团购券的原因', where: '收银台撤掉登记在账单上的团购券' },
 };
 
 /** 默认值：原来写死的照搬；原来是纯手填的给几条常见的（仍然可以手填） */
@@ -155,6 +164,11 @@ export const DEFAULT_DICTIONARIES: Dictionaries = {
   // 待确认（docs/PENDING_DECISIONS.md FD44-2）：业务侧还没给清单，先放两类最稳妥的；不选标签也能写
   remarkTags: ['客诉', '特殊关照'],
   remarkRemoveReasons: ['写错客人', '内容写错', '重复记录', '事情已处理'],
+  // 下面四组照搬收银台原来写死的（收银台抢救 2026-12-05）
+  discountReasons: ['老客', '客诉补偿', '活动', '经理招待'],
+  ticketDowngradeReasons: ['刚过点几分钟', '老客照顾', '设备故障耽误', '客人投诉补偿'],
+  billUnlockReasons: ['客人要加点', '核对有误，要改账', '客人改主意，暂不买单'],
+  groupBuyRemoveReasons: ['客人不用这张券了', '登记错了，重新登记', '抵的项目选错了'],
 };
 
 export const MAX_DICTIONARY_ITEMS = 30;

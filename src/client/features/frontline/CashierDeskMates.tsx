@@ -107,7 +107,8 @@ function BlockHead({
         </span>
       )}
       <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">{d?.member ? d.member.name : mate.label}</span>
-      <span className={cn('text-[12px] font-semibold', on ? 'text-pine' : 'text-ink-3')}>{on ? '这次结' : '本次不结'}</span>
+      {/* 这次结不结看左栏的勾；中栏只把例外的「这次不结」写出来（收银台抢救，店主 2026-12-05） */}
+      {!on && <span className="text-[12px] font-semibold text-ink-3">这次不结</span>}
       <Money cents={subtotal} className={cn('text-[13.5px] font-semibold', !on && 'text-ink-3')} />
     </button>
   );

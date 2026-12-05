@@ -750,7 +750,7 @@ export function cashierDeskCommands({
     if (!reason) return;
     setReduce({ amount, reason: `整单 ${rate / 10} 折 · ${reason}`, rateBp });
   };
-  /** 抹零：去掉个位以下的零头（柚子的规矩：店员不能自行抹零，抹零也算优惠，收款时授权） */
+  /** 抹零：抹掉十元以下的零头（¥593.35 → ¥590，同 docs/FRONTLINE_CASHIER_API.md 第 6 项）（柚子的规矩：店员不能自行抹零，抹零也算优惠，收款时授权） */
   const cmdRound = () => {
     if (dueShown === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
     if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再抹零' });

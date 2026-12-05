@@ -1,5 +1,5 @@
 // 一条考勤结果的徽标与异常（后台「考勤结果」与员工「我的考勤」共用）：结果、OA-13 的请假 / 出差覆盖、迟到早退缺卡。
-// 8.3.66（店主 2026-12-05）：异常分颜色——迟到黄、早退橙、缺卡与旷工红、正常绿（attendanceIssueTags / punchTag）。
+// 8.3.68（店主 2026-12-05）：异常分颜色——迟到黄、早退橙、缺卡与旷工红、正常绿（attendanceIssueTags / punchTag）。
 
 import { attendanceIssueTags, attendanceTone, ATTENDANCE_COVER_LABELS, ATTENDANCE_STATUS_LABELS, punchTag, type AttendanceDailyRow, type OaPunch } from '@shared/oa';
 import { Badge } from '../../components/ui';

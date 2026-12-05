@@ -114,11 +114,11 @@ describe('OA-05 排班', () => {
     expect((await ctx.sql`SELECT 1 FROM audit_logs WHERE action = 'oa_schedule_published'`).length).toBe(1);
     const n = (await api(ctx.app, a.cookie, 'GET', '/api/oa/notifications?status=unread')).body as NotificationPage;
     expect(n.items[0]).toMatchObject({ kind: 'schedule_change', link: '/oa/schedule' });
-    // 8.3.66（店主 2026-12-05）：只写改了几天
+    // 8.3.68（店主 2026-12-05）：只写改了几天
     expect(n.items[0]).toMatchObject({ title: '你的排班有更新', body: '你有一天排班已更改，请到「我的排班」查看' });
   });
 
-  it('8.3.66 不按周发布：两周的草稿在周表上合计，按 today 到 publishTo 一次发完（店主 2026-12-05）', async () => {
+  it('8.3.68 不按周发布：两周的草稿在周表上合计，按 today 到 publishTo 一次发完（店主 2026-12-05）', async () => {
     const d1 = shiftDate(today, 1);
     const d9 = shiftDate(today, 9);
     const r = await save([

@@ -85,7 +85,7 @@ export function PunchRecordsTab() {
               key: 'late',
               header: '结果',
               className: 'whitespace-nowrap',
-              // 8.3.66 分颜色：正常绿、迟到黄、早退橙、休息日打卡灰
+              // 8.3.68 分颜色：正常绿、迟到黄、早退橙、休息日打卡灰
               cell: (r) => <PunchTag punch={r} />,
               cellTestId: (r) => `att-punch-tag-${r.id}`,
             },
