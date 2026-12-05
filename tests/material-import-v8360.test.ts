@@ -147,7 +147,10 @@ describe('导入', () => {
       { row: 7, code: '0101009005', name: '有流水 F', from: null },
     ]);
     expect(pv.body.failed).toEqual([expect.objectContaining({ row: 6, message: expect.stringContaining('待确认 E') })]);
-    expect(pv.body.warnings).toEqual([expect.objectContaining({ row: 7, message: expect.stringContaining('库存单位保持「包」') })]);
+    expect(pv.body.warnings).toEqual([
+      expect.objectContaining({ row: 7, message: expect.stringContaining('库存单位保持「包」') }),
+      expect.objectContaining({ row: 7, message: expect.stringContaining('参考价不改') }),
+    ]);
     // 表里没有的：C、前面用例建的几样；待确认那一行对上的 E 不停用
     const off = pv.body.deactivate.map((d: { code: string }) => d.code);
     expect(off).toEqual(expect.arrayContaining(['0101009003', '0401000022', '0411000866', '0411000887', '0902000943']));
@@ -169,7 +172,7 @@ describe('导入', () => {
     expect(await row('0411009002')).toMatchObject({ id: b.id, name: '清洁车', inventoryUnit: '台', refPriceCents: 38000, active: true });
     expect(await row('0101009003')).toMatchObject({ id: c.id, active: false });
     expect(await row('0101009004')).toMatchObject({ id: e.id, name: '待确认 E', active: true });
-    expect(await row('0101009005')).toMatchObject({ id: f.id, inventoryUnit: '包', active: true });
+    expect(await row('0101009005')).toMatchObject({ id: f.id, inventoryUnit: '包', refPriceCents: null, active: true });
     expect(await row('0101009006')).toMatchObject({ refPriceCents: 101, importId: ap.body.import.id });
     expect((await row('0401000022'))!.active).toBe(false);
 
@@ -222,5 +225,42 @@ describe('导入', () => {
     expect(await row('0416009100')).toBeUndefined();
     expect(await row('0411009100')).toMatchObject({ id: old.id, name: '拖把', category: '物料类/清洁用具', inventoryUnit: '把', refPriceCents: 2500 });
     expect(await row('0411009101')).toMatchObject({ name: '水桶' });
+  });
+
+  it('SCM 单价按库存单位：已有物料按原换算折成每个采购单位的价；单位对不上（有流水改不了）的参考价不改', async () => {
+    const box = await material('0101009200', '整箱的', { inventoryUnit: '包', purchaseUnit: '箱', purchaseFactorMilli: 12000, refPriceCents: 9900 });
+    const locked = await material('0101009201', '有流水的', { inventoryUnit: '包', purchaseUnit: '箱', purchaseFactorMilli: 6000, refPriceCents: 5000 });
+    const opening = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/docs', {
+      clientKey: randomUUID(),
+      docDate: today,
+      docType: 'opening',
+      approveNow: true,
+      lines: [{ materialId: locked.id, qtyMilli: 2000 }],
+    });
+    expect(opening.status, JSON.stringify(opening.body)).toBe(201);
+    const book = xlsx([
+      {
+        name: '明细表',
+        rows: [
+          ['SCM 商品分类明细'],
+          [],
+          SCM_HEAD,
+          ['0101009200', '食品类', '蔬菜', null, '整箱的', '包', 1, '10.004', 10, '0101', '原编号保留', '', 1, 'C'],
+          ['0101009201', '食品类', '蔬菜', null, '有流水的', '瓶', 1, 3, 3, '0101', '原编号保留', '', 2, 'C'],
+        ],
+      },
+    ]);
+    const body = upload('单价折算.xlsx', book, 'replace');
+    const pv = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', body);
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body.warnings.map((w: { row: number; message: string }) => [w.row, w.message])).toEqual([
+      [5, expect.stringContaining('库存单位保持「包」')],
+      [5, expect.stringContaining('参考价不改')],
+    ]);
+    const ap = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...body, clientKey: randomUUID(), confirmReplace: true });
+    expect(ap.status, JSON.stringify(ap.body)).toBe(201);
+    // 10.004 元 → 1000 分 / 包，1 箱 = 12 包 → 12000 分 / 箱
+    expect(await row('0101009200')).toMatchObject({ id: box.id, inventoryUnit: '包', refPriceCents: 12000 });
+    expect(await row('0101009201')).toMatchObject({ id: locked.id, inventoryUnit: '包', refPriceCents: 5000 });
   });
 });

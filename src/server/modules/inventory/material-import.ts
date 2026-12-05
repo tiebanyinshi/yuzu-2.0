@@ -90,7 +90,8 @@ interface Line {
   warnings: string[];
 }
 type Ready = { row: number; code: string; name: string; input: z.infer<typeof MaterialInput> };
-type Upd = { row: number; id: number; code: string; name: string; from: string | null; patch: Patch };
+/** perInventoryUnit：参考价是按库存单位写的（SCM 表的年采购单价），写入时按换算折成每个采购单位的价 */
+type Upd = { row: number; id: number; code: string; name: string; from: string | null; patch: Patch; perInventoryUnit: boolean };
 interface Existing {
   id: number;
   code: string;
@@ -112,6 +113,8 @@ interface Plan {
   failed: MaterialImportIssue[];
   warnings: MaterialImportIssue[];
   oldMatches: MaterialImportOldMatch[];
+  /** 这次读到的全部已有物料（写入时核对是不是都锁住了） */
+  seenIds: number[];
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -323,6 +326,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: Mate
     else if (bc && seenBarcodes.has(bc)) l.problems.push(`条形码 ${bc} 与第 ${seenBarcodes.get(bc)} 行重复`);
     if (bc) seenBarcodes.set(bc, l.row);
     if (t) {
+      const fileUnit = l.patch.inventoryUnit;
       // 已有库存流水的不能改库存单位、不能减少小数位（同手工改物料，master.ts）
       if (t.hasMoves && l.patch.inventoryUnit && l.patch.inventoryUnit !== t.inventoryUnit) {
         l.warnings.push(`已有库存流水，库存单位保持「${t.inventoryUnit}」不改（表里写的是「${l.patch.inventoryUnit}」）`);
@@ -331,6 +335,12 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: Mate
       if (t.hasMoves && l.patch.decimals !== null && l.patch.decimals < t.decimals) {
         l.warnings.push(`已有库存流水，小数位保持 ${t.decimals} 不减少`);
         l.patch.decimals = null;
+      }
+      // SCM 表的单价按表里的单位算：单位与库存单位对不上（单位没改成）的，折算不了，参考价不改（Codex 审查 e255fc2）
+      const unit = l.patch.inventoryUnit ?? t.inventoryUnit;
+      if (scm && l.patch.refPriceCents !== null && fileUnit && fileUnit !== unit) {
+        l.warnings.push(`单价是按「${fileUnit}」算的，库存单位是「${unit}」，参考价不改`);
+        l.patch.refPriceCents = null;
       }
     } else if (scm && !l.patch.inventoryUnit) l.warnings.push('单位空着，暂按「个」建，请到物料档案核对（还没有出入库前可以改单位）');
     const input = validate(l, scm, t);
@@ -343,12 +353,16 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: Mate
       failed.push({ row: l.row, code: l.code, message: l.problems.join('；') + kept });
       continue;
     }
-    if (t) updates.push({ row: l.row, id: t.id, code: l.code, name: l.name, from: target.get(l)!.from, patch: l.patch });
-    else ready.push({ row: l.row, code: l.code, name: l.name, input });
+    if (t) updates.push({ row: l.row, id: t.id, code: l.code, name: l.name, from: target.get(l)!.from, patch: l.patch, perInventoryUnit: scm });
+    else {
+      // 参考价按采购单位记：SCM 表的单价是每个库存单位的，表里另写了换算的折成每个采购单位的价（四舍五入到分，只用整数算）
+      if (scm && input.refPriceCents !== null && input.purchaseFactorMilli !== 1000) input.refPriceCents = Math.floor((input.refPriceCents * input.purchaseFactorMilli + 500) / 1000);
+      ready.push({ row: l.row, code: l.code, name: l.name, input });
+    }
   }
   // 表里没有的停用（对上了、但那一行有问题的不更新也不停用，claimed 里已经算上）
   const deactivate = mode === 'replace' ? existing.filter((m) => m.active && !claimed.has(m.id) && !protectedIds.has(m.id)) : [];
-  return { sheet, format: fmt.kind, ready, updates, deactivate, skipped, failed, warnings, oldMatches };
+  return { sheet, format: fmt.kind, ready, updates, deactivate, skipped, failed, warnings, oldMatches, seenIds: existing.map((m) => m.id) };
 }
 
 async function duplicateOf(db: Db, sha256: string, mode: MaterialImportMode): Promise<MaterialImportPreview['duplicateOf']> {
@@ -476,8 +490,9 @@ async function insertRows(tx: Tx, rows: Ready[], importId: number) {
 /** 全部覆盖：按表更新已有的（表里没写的保持原样，原物品编号对上的改成新编号），并重新启用 */
 async function updateRows(tx: Tx, rows: Upd[]) {
   if (!rows.length) return;
-  const data = rows.map(({ id, code, name, patch: p }) => ({
+  const data = rows.map(({ id, code, name, patch: p, perInventoryUnit }) => ({
     id,
+    per_inv: perInventoryUnit,
     code,
     name,
     category: p.category,
@@ -499,11 +514,15 @@ async function updateRows(tx: Tx, rows: Upd[]) {
     UPDATE materials m SET code = x.code, name = x.name, category = coalesce(x.category, m.category), specification = coalesce(x.specification, m.specification),
            inventory_unit = coalesce(x.inventory_unit, m.inventory_unit), decimals = coalesce(x.decimals, m.decimals),
            purchase_unit = coalesce(x.purchase_unit, m.purchase_unit), purchase_factor_milli = coalesce(x.purchase_factor_milli, m.purchase_factor_milli),
-           ref_price_cents = coalesce(x.ref_price_cents, m.ref_price_cents), default_supplier_id = coalesce(x.default_supplier_id, m.default_supplier_id),
+           -- 参考价按采购单位记；SCM 表的单价是每个库存单位的，按（表里或原有的）换算折成每个采购单位的价，整数四舍五入（Codex 审查 e255fc2）
+           ref_price_cents = CASE WHEN x.ref_price_cents IS NULL THEN m.ref_price_cents
+                                  WHEN x.per_inv THEN (x.ref_price_cents * coalesce(x.purchase_factor_milli, m.purchase_factor_milli) + 500) / 1000
+                                  ELSE x.ref_price_cents END,
+           default_supplier_id = coalesce(x.default_supplier_id, m.default_supplier_id),
            low_stock_milli = coalesce(x.low_stock_milli, m.low_stock_milli), expiry_tracked = coalesce(x.expiry_tracked, m.expiry_tracked),
            shelf_life_days = coalesce(x.shelf_life_days, m.shelf_life_days), location = coalesce(x.location, m.location),
            barcode = coalesce(x.barcode, m.barcode), note = coalesce(x.note, m.note), active = true, updated_at = now()
-    FROM jsonb_to_recordset(${tx.json(data as never)}) AS x(id bigint, code text, name text, category text, specification text, inventory_unit text,
+    FROM jsonb_to_recordset(${tx.json(data as never)}) AS x(id bigint, per_inv boolean, code text, name text, category text, specification text, inventory_unit text,
          decimals smallint, purchase_unit text, purchase_factor_milli bigint, ref_price_cents bigint, default_supplier_id bigint, low_stock_milli bigint,
          expiry_tracked boolean, shelf_life_days int, location text, barcode text, note text)
     WHERE m.id = x.id`;
@@ -534,8 +553,23 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
     }
     // 全部覆盖要改、要停用已有的物料：按 id 升序锁住全部物料（与库存收发同一个顺序，docs/LOCKING.md），锁住以后再算一遍
     // 追加时勾了「覆盖原编号的物料」也要改已有的物料，同样先锁
-    if (mode === 'replace' || f.overwriteOld) await tx`SELECT id FROM materials ORDER BY id FOR UPDATE`;
-    const p = await plan(tx, f, mode, f.overwriteOld);
+    // 锁完再读：读到的物料里有锁之后才提交的新物料，就把它们也锁上（id 更大，仍是升序）再算一遍，直到读到的都在锁里（Codex 审查 e255fc2）
+    const locking = mode === 'replace' || f.overwriteOld;
+    const locked = new Set<number>();
+    const lockIds = async (ids: number[] | null) => {
+      const rows =
+        ids === null
+          ? await tx<{ id: number }[]>`SELECT id FROM materials ORDER BY id FOR UPDATE`
+          : await tx<{ id: number }[]>`SELECT id FROM materials WHERE id = ANY(${ids}::bigint[]) ORDER BY id FOR UPDATE`;
+      for (const r of rows) locked.add(Number(r.id));
+      for (const id of ids ?? []) locked.add(id);
+    };
+    if (locking) await lockIds(null);
+    let p = await plan(tx, f, mode, f.overwriteOld);
+    for (let unlocked = p.seenIds.filter((id) => !locked.has(id)); locking && unlocked.length; unlocked = p.seenIds.filter((id) => !locked.has(id))) {
+      await lockIds(unlocked);
+      p = await plan(tx, f, mode, f.overwriteOld);
+    }
     if (!p.ready.length && !p.updates.length) {
       throw unprocessable('IMPORT_NOTHING', `没有能导入的物料：${p.skipped.length} 行编码已存在、${p.failed.length} 行有问题`, { skipped: p.skipped, failed: p.failed });
     }
