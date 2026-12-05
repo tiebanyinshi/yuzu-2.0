@@ -28,7 +28,7 @@
 - 找命令（演示数据、备份回滚、导入、硬件模拟、每个浏览器用例）→ [`docs/COMMANDS.md`](docs/COMMANDS.md)
 - 功能开关、多门店、公共小工具、页面部件、目标设备、后台与 ERP 的登记处 → [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md)
 - 改了什么先跑哪些用例、CI 怎么排 → [`docs/TESTING.md`](docs/TESTING.md)
-- 验证：把改动跑起来（verify）、可靠性清单、红了怎么办、漏检台账 → [`docs/VERIFICATION.md`](docs/VERIFICATION.md)（每次都要守的六条在下面「验证规则」）
+- 验证：把改动跑起来（verify）、可靠性清单、红了怎么办、漏检台账、属性与对照用例怎么写、每周的记分卡（Issue「验证记分卡」，`npm run scorecard`）→ [`docs/VERIFICATION.md`](docs/VERIFICATION.md)（每次都要守的六条在下面「验证规则」）
 - 需求、里程碑、分工、迁移号登记 → [`docs/ROADMAP.md`](docs/ROADMAP.md) 第 7 节；还没定的经营规则 → [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)
 - 模块设计、某一版的交接说明 → [`docs/README.md`](docs/README.md)（文档索引）
 - 部署、发版、回滚 → [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md`
@@ -53,7 +53,7 @@
 
 ## 验证规则（店主 2026-12-05）
 
-所有 AI 都守；不是新门禁，合并条件不变。细则、来由与台账在 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)。
+所有 AI 都守；不是新门禁，合并条件不变。细则、来由与台账在 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)；守得怎么样每周一算进 Issue「验证记分卡」，主线会话处理里面「该做的事」。
 
 1. **跑起来看过再交**：改到应用代码的，推送后在后台跑 `npm run verify`，这一分钟里写 PR 说明，把它打印的那一行「验证（verify）：…」贴进 PR 说明的「测试」一节。没跑成照写「受阻未测」与原因，不写通过；它说「不用起应用」的（只改文档、小程序包）照贴。
 2. **命中的可靠性清单逐条核对**：`npm run test:plan` 末尾列出这次改动命中的条目（单看 `npm run check:reliability`；PR 上「审查名额」评论里也有）。作者交 PR 前逐条核对，审查与验收优先看这几条。
