@@ -130,3 +130,12 @@ export function notifyOverPaid(remaining: number | null, toast: (x: { tone: 'err
   const n = overPaidNotice(remaining);
   if (n) toast(n);
 }
+
+/**
+ * 代付写进结账单的备注（收银台排查 2026-12-05）：原来只在这一页上，结账单、小票、审计里看不出谁替谁付的。
+ * 「代付：A8060 由 B8186 买单」，几对用「；」隔开；备注最多 200 字（服务端校验），超出截断
+ */
+export function payByNote(payBy: Readonly<Record<number, number>>, codeOf: (id: number) => string): string {
+  const pairs = Object.entries(payBy).map(([payee, payer]) => `${codeOf(Number(payee))} 由 ${codeOf(payer)} 买单`);
+  return pairs.length ? `代付：${pairs.join('；')}`.slice(0, 200) : '';
+}

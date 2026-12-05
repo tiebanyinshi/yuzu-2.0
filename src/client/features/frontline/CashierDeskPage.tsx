@@ -43,7 +43,7 @@ import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter'
 import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
-import { creditedOf, notifyOverPaid, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
+import { creditedOf, notifyOverPaid, payByNote, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
@@ -331,7 +331,7 @@ export function CashierDeskPage() {
         expectedTotal: total!,
         payments,
         ...(p.lineDiscountAmount !== undefined ? { expectedLineDiscount: p.lineDiscountAmount } : {}),
-        note: '',
+        note: payByNote(payByMap, codeOf),
         ...(waitingNos.length ? { confirmUnstarted: waitingNos } : {}),
         ...backfillBody(backfill),
       },

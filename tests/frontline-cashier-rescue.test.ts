@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { DEFAULT_GUEST_RULES } from '../src/shared/frontdesk-v8223';
 import { payMethodsOf, riskOf } from '../src/client/features/frontline/cashierDeskModel';
-import { creditedOf, overPaidNotice, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
+import { creditedOf, overPaidNotice, payByNote, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
 import type { TagDeposit } from '../src/shared/tag-deposit';
 import { refreshRowMembers, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
 
@@ -91,5 +91,16 @@ describe('payMethodsOf：没有「挂账」权限时挂账灰着（排查 2026-1
     expect(no.offOf(account)).toMatch(/「挂账」权限/);
     const at = no.list.indexOf(account);
     expect(no.step(at - 1, 1)).not.toBe(at);
+  });
+});
+
+describe('payByNote：代付写进结账单备注（排查 2026-12-05）', () => {
+  const code = (id: number) => ({ 1: 'A8060', 2: 'B8186', 3: 'A8061' })[id] ?? '';
+  it('没有代付是空串；有就写「代付：A 由 B 买单」，几对用「；」隔开，不超过 200 字', () => {
+    expect(payByNote({}, code)).toBe('');
+    expect(payByNote({ 1: 2 }, code)).toBe('代付：A8060 由 B8186 买单');
+    expect(payByNote({ 1: 2, 3: 2 }, code)).toBe('代付：A8060 由 B8186 买单；A8061 由 B8186 买单');
+    const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [i + 10, 2]));
+    expect(payByNote(many, () => 'X12345678').length).toBeLessThanOrEqual(200);
   });
 });
