@@ -5,6 +5,8 @@
 //   · 记、撤销都带操作编号（bill_adjustment / bill_adjustment_revoke），结果待确认照前台的做法。
 // 锁：来访（id 升序 FOR UPDATE）→ 与这几张有交叉的有效调整（FOR UPDATE）→ 授权；撤销：来访 → 这一条。结账：来访 → 账单 → … → 这一条（与授权同一个位置）。
 
+// 整单打折的金额与收银台页面共用一份算法（收银台抢救 2026-12-05）
+import { discountAmountOf } from '@shared/bill-adjust';
 import { z } from 'zod';
 import { can } from '@shared/permissions';
 import { sortedVisitIds } from '@shared/grants';
@@ -36,9 +38,6 @@ export const RevokeAdjustmentInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   reason: z.string().trim().min(2, '请写撤销原因（至少 2 个字）').max(60, '原因最多 60 个字'),
 });
-
-/** 整单打折按应收算出减多少：应收 − 四舍五入（应收 × 折扣）（与收银台页面同一个算法） */
-export const discountAmountOf = (base: number, rateBp: number) => base - Math.round((base * rateBp) / 10000);
 
 type Row = {
   id: number;

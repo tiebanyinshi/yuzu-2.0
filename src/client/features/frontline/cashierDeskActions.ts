@@ -37,7 +37,8 @@ import {
   type PayStep,
   type StagedReduce,
 } from './cashierDeskModel';
-import { discountAmountOf, type ReduceDraft } from './cashierDeskAdjust';
+import { discountAmountOf } from '@shared/bill-adjust';
+import type { ReduceDraft } from './cashierDeskAdjust';
 import { moveBlock } from '../frontdesk/MoveLinesDialog';
 import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
