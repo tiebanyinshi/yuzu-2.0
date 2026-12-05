@@ -156,7 +156,7 @@ export function PunchPage() {
   const [reason, setReason] = useState('');
   const [photo, setPhoto] = useState<{ file: File; preview: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  // 考勤组要人脸的（OA-07；8.3.84 起人脸 2.0）：先刷脸（实时画面正对镜头约 1 秒，服务端比对；店主 2026-12-05 打卡不用转头），打卡带挑战编号；
+  // 考勤组要人脸的（OA-07；8.3.85 起人脸 2.0）：先刷脸（实时画面正对镜头约 1 秒，服务端比对；店主 2026-12-05 打卡不用转头），打卡带挑战编号；
   // 摄像头开不了、或本人选了不用人脸的，改拍一张自拍随打卡交（没有活体，试运行期间照常比对，拦的时候记待人工核对）
   const [face, setFace] = useState<FaceCaptureDone | null>(null);
   const [selfieMode, setSelfieMode] = useState(() => !liveCameraSupported());
