@@ -1,5 +1,12 @@
 # 变更记录
 
+## v8.3.62 · 两个升级用例共用旧库准备（测试瘦身）
+
+- **测试**：迁移 017 与 047 的升级用例（`upgrade-r1`、`upgrade-ticket-extension-defaults`）合成 `tests/upgrade-r1.test.ts`：两份迁移的旧数据放进同一次升级（先从 016 的旧库写入 017 要核对的，升到 047 之前再写入 047 要核对的，最后升到最新），升级次数 9 → 3，断言不变（本机约 35 → 19 秒）。`tests/helpers.ts` 加 `migrateBefore`（照 `migrate` 的做法升到某份迁移之前）。说明见 `docs/TESTING.md` 第 8.2 节。
+- **用时表**：照 main 全量 CI（`143b247`、`5b2582e`）更新，补上 `cashier-team-v8355`、`daily-sensitive-api-v8353`、`room-fl-v8357`、`blob-backup-manifest`。
+- **发版记录**：补 `docs/releases/v8.3.55.md`。
+- 不加迁移、不改业务代码。
+
 ## v8.3.58 · 附件存到库外 S3（QM14）：备份对象清单、增量拷贝、恢复核对与异地副本增量上传
 
 - **备份对象清单与增量拷贝（`docs/BLOB_OFFLOAD.md` 第 4.7、6 节）**：`createBackup` 在试恢复临时库（补跑迁移前）生成 `blob-manifest-v1` 对象清单（改掉原设计的活库 `pg_dump --snapshot` 长事务，避免撞上 2 分钟空闲事务超时），并在导出到对象拷完期间持有会话级共享咨询锁 `blob_gc`。库外对象按内容寻址增量拷入 `<BACKUP_PATH>/blobs/<key>`（已在且长度与 SHA-256 相符跳过，新拷经临时文件、fsync、改名、读回核对）；备份旁写 `<备份文件名>.blobs.json`，`.json` 说明追加清单摘要与计数，活库按保留期登记 `blob_manifests` 并回写 `blob_objects.backed_up_at`。对象缺失、损坏或专用卷未挂时保留备份文件但标 `verified: false` 并列出缺失项。无库外对象时清单为空、不建 `blobs/`、不要求配置专用卷，现网默认行为不变。
