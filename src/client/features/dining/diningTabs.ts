@@ -5,7 +5,7 @@
 import { DISH_PERMISSIONS } from '@shared/dishes';
 import type { Permission } from '@shared/permissions';
 
-export type DiningTabKey = 'order' | 'entry' | 'tables' | 'serve' | 'kitchen' | 'bar' | 'pickup' | 'limits' | 'ledger' | 'dishes';
+export type DiningTabKey = 'order' | 'entry' | 'tables' | 'serve' | 'kitchen' | 'bar' | 'pickup' | 'overview' | 'limits' | 'ledger' | 'dishes';
 /** 这个页签画的是哪一种：new 是前端线的新版整页（frontline/*DeskPage），old 是餐饮页自己的页签（取餐叫号、台账、菜品管理，不换） */
 export type DiningImpl = 'old' | 'new';
 
@@ -62,6 +62,14 @@ export const DINING_TABS: readonly DiningTab[] = [
     label: '取餐叫号',
     perms: ['dining.kitchen', 'dining.order'],
     subtitle: '水吧今天制作中、请取餐的号（5 秒刷新），可以放在水吧门口的大屏上；客人扫小票二维码也能看自己的进度',
+    impl: 'old',
+  },
+  // 店主 2026-12-05「厨房要怎么完善」（docs/KITCHEN_OVERVIEW.md）：一屏看后厨各档口、水吧果吧、自助餐、员工食堂此刻怎样（只读）
+  {
+    key: 'overview',
+    label: '后厨总览',
+    perms: ['dining.kitchen', 'dining.order'],
+    subtitle: '后厨各档口在做几份、等了多久，水吧果吧在做与待取，自助餐与员工食堂这一餐进了几位；点区块进对应的台',
     impl: 'old',
   },
   // 8.3.20 换成新版（餐饮第 1 步）：照新版的规矩（需求方 12-01 定）有点单权限的也能看，改要厨房出品；8.3.23 旧版删了（QM9）

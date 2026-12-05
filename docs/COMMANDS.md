@@ -17,6 +17,7 @@ npm run test:unit                          # 工程治理三期：秒级一档�
 npm run test:plan                          # 2026-11-20：测试计划，这次改了什么、风险多高、该跑哪些、本机照着跑的命令（与 CI 同一份；--base <标签> --head <SHA> 给验收用；docs/TESTING.md 第 6 节）
 npm run verify                             # 2026-12-05：把改动跑起来看（docs/VERIFICATION.md 第 2 节）：一次性演示库 + 应用 + 离改动最近的几条浏览器用例（门店电脑），约一分钟，最后一行贴进 PR 说明；-- --plan 只看会跑哪些，-- --spec e2e/<文件>.spec.ts 指定，-- --serve 只起应用留着自己点，-- --trace 打开追踪；只连本机的 PostgreSQL，不是门禁
 npm run check:reliability                  # 2026-12-05：可靠性清单（docs/VERIFICATION.md 第 3 节）：这次改动命中哪几条、各要核对什么（test:plan 的输出末尾也带）；--base <标签> --head <SHA> 看两个提交之间，-- --all 看整份清单与来源；只列出来，不拦
+npm run scorecard                          # 2026-12-05：验证记分卡（docs/VERIFICATION.md 第 9 节）：main 的 CI 一次过率、哪条用例靠重跑才过、合进 main 才红的台账记了没有、没等 CI 出结论就合并的、哪个工作流自己坏了，末尾列「该做的事」；-- --quick 只看 main 与工作流（几十秒），-- --days 14，-- --json；要 gh 登录；只读、不拦
 npm run test:quick                         # 快测：秒级一档 + 测试计划挑出的集成测试（高风险就是全量；-- --list 先看会跑哪些）
 npm run check:migrations                   # 2026-11-20：新迁移的数据风险（删数据、改账本、改类型、改名、加 NOT NULL、重建作废约束要写「-- 风险已知：」；已有迁移不许改）
 npm test                                   # TEST_DATABASE_URL 指向独立测试库；按文件并行，另建 <库名>_w1…、<库名>_tpl（要建库权限；TEST_WORKERS=1 回到单库串行）
@@ -152,6 +153,7 @@ E2E_BASE_URL=… npx playwright test e2e/emenu-818.spec.ts --project=门店电�
 E2E_BASE_URL=… npx playwright test e2e/emenu-8114.spec.ts --project=门店电脑   # 8.1.14 品牌部《工作台需求汇总 1.2》的三条（docs/HANDOFF_V8114.md）：小米平板大小上 11 种版式逐页核对顶栏分类与菜品的英文是衬线展示体（Playfair Display）、加号离菜名 2 / 3.5 个加号宽（放大一档、原样两种大小）、封面标题右下角的手绘圆环（中文位置不变、英文不压字）；合成菜单，只读
 E2E_BASE_URL=… npx playwright test e2e/dining-817.spec.ts --project=门店电脑   # 8.1.7 餐饮分区与点菜单（docs/HANDOFF_V817.md）：后台选点单分类与分区 → 新版桌台按分区分段 → 桌台回车加菜进新版点单页（餐厅 / 水吧 / 果吧页签）→ 桌台「看小票」里点菜单五种状态 → 沽清、台账、退菜记录按果吧筛（菜品、档口、桌台以 E2E 817 开头，留着下次沿用；结束时退菜撤台、关闭餐饮）
 E2E_BASE_URL=… npx playwright test e2e/dining-v8224.spec.ts --project=门店电脑   # 8.2.4 餐饮（docs/V8224_DINING.md）：后台建包房房型（低消 + 中消按人数）、分组默认档口与核对列表、餐饮规则里的门店服务费与返台时限（房型名带随机后缀，可重复执行）
+E2E_BASE_URL=… npx playwright test e2e/kitchen-overview.spec.ts --project=门店电脑   # 后厨总览（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）：餐饮页签「后厨总览」画出后厨、水吧果吧、自助餐，横条带读屏整句，标题点进厨房出品；只读，没开餐饮的库上跳过。集成：tests/kitchen-overview、kitchen-overview-unit
 E2E_BASE_URL=… npx playwright test e2e/target-devices.spec.ts --project=门店电脑   # 三台目标设备（docs/DEVICES.md）：另开 1920×1080、1280×720、360×800、1355×903 的窗口核对主要页面不横向滚动、按钮在屏幕里（菜单里的菜、桌台与点菜单用合成数据，只读；临时打开餐饮，结束时恢复）
 E2E_BASE_URL=… npx playwright test e2e/ys-v8117.spec.ts --project=门店电脑   # 8.1.17 整体样式（docs/YUZU_REQ_V8117.md YS-1–YS-5）：在 1920×1080、1280×720、360×800、1355×903 四个尺寸上核对统一过的页面——没有小于 12 像素的字、关键金额不小于 16 像素、触屏上的热区补到 44 × 44（用鼠标不外扩）、不横向滚动；只读，统一过的页面加进 PAGES
 E2E_BASE_URL=… E2E_CANTEEN_URL=… npx playwright test -c playwright.canteen.config.ts   # 员工食堂（应用要开着员工端口、带 CANTEEN_CODE_SECRET，库里有 seed-demo 的店主）：门口终端配对与扫码、staff 域名的提示页（8.2.47 柚子饭堂网页停用后只剩这两条）

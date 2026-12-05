@@ -551,6 +551,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '839_oa_face_v2_validate.sql',
   '840_canteen_face.sql',
   '841_canteen_face_validate.sql',
+  '842_buffet_trays.sql',
   '857_group_master_op.sql',
   '858_group_master_op_validate.sql',
 ];

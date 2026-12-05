@@ -311,10 +311,29 @@ export const AREAS = [
       'src/shared/dining*.ts',
       'src/shared/dishes.ts',
       'src/shared/emenu.ts',
+      // 后厨总览（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）
+      'src/server/modules/kitchen-overview.ts',
+      'src/shared/kitchen-overview.ts',
     ],
-    tests: ['tests/dining*.test.ts', 'tests/dish*.test.ts', 'tests/emenu*.test.ts', 'tests/tables-*.test.ts', 'tests/upgrade-dining-*.test.ts', 'tests/upgrade-dishes.test.ts'],
+    tests: [
+      'tests/kitchen-overview*.test.ts',
+      'tests/dining*.test.ts',
+      'tests/dish*.test.ts',
+      'tests/emenu*.test.ts',
+      'tests/tables-*.test.ts',
+      'tests/upgrade-dining-*.test.ts',
+      'tests/upgrade-dishes.test.ts',
+    ],
     // 8.3.24 起旧版点单、厨房出品删了，8.3.25 起旧版桌台删了（QM9、QM10）：餐饮页的点单、后厨出品、桌台是新版的三页
-    e2e: ['e2e/dining*.spec.ts', 'e2e/dishes*.spec.ts', 'e2e/emenu*.spec.ts', 'e2e/frontline-order.spec.ts', 'e2e/frontline-kitchen.spec.ts', 'e2e/frontline-tables.spec.ts'],
+    e2e: [
+      'e2e/kitchen-overview.spec.ts',
+      'e2e/dining*.spec.ts',
+      'e2e/dishes*.spec.ts',
+      'e2e/emenu*.spec.ts',
+      'e2e/frontline-order.spec.ts',
+      'e2e/frontline-kitchen.spec.ts',
+      'e2e/frontline-tables.spec.ts',
+    ],
   },
   {
     name: '客房与房态中心',

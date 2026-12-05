@@ -92,4 +92,5 @@ export const CLIENT_ERROR_CODES = {
   KITCHEN_ONLY: '开始做、出餐、撤回只能由厨房在出品屏上操作：服务员那边写明去找厨房',
   TAG_NOT_IN_STORE: '这张手牌没有在店客人：页面提示核对牌号或先到发卡台接待',
   VISIT_CLOSED: '这位客人已经结账离店：页面写明不能再登记、再点',
+  TRAY_CHANGED: '自助餐托盘刚有人点过（或结果不确定的那一次已经记上）：后厨总览取回新的颜色，不再重记',
 } as const;
