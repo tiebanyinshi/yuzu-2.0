@@ -17,6 +17,7 @@ npm run test:unit                          # 工程治理三期：秒级一档�
 npm run test:plan                          # 2026-11-20：测试计划，这次改了什么、风险多高、该跑哪些、本机照着跑的命令（与 CI 同一份；--base <标签> --head <SHA> 给验收用；docs/TESTING.md 第 6 节）
 npm run verify                             # 2026-12-05：把改动跑起来看（docs/VERIFICATION.md 第 2 节）：一次性演示库 + 应用 + 离改动最近的几条浏览器用例（门店电脑），约一分钟，最后一行贴进 PR 说明；-- --plan 只看会跑哪些，-- --spec e2e/<文件>.spec.ts 指定，-- --serve 只起应用留着自己点，-- --trace 打开追踪；只连本机的 PostgreSQL，不是门禁
 npm run check:reliability                  # 2026-12-05：可靠性清单（docs/VERIFICATION.md 第 3 节）：这次改动命中哪几条、各要核对什么（test:plan 的输出末尾也带）；--base <标签> --head <SHA> 看两个提交之间，-- --all 看整份清单与来源；只列出来，不拦
+npm run scorecard                          # 2026-12-05：验证记分卡（docs/VERIFICATION.md 第 9 节）：main 的 CI 一次过率、哪条用例靠重跑才过、合进 main 才红的台账记了没有、没等 CI 出结论就合并的、哪个工作流自己坏了，末尾列「该做的事」；-- --quick 只看 main 与工作流（几十秒），-- --days 14，-- --json；要 gh 登录；只读、不拦
 npm run test:quick                         # 快测：秒级一档 + 测试计划挑出的集成测试（高风险就是全量；-- --list 先看会跑哪些）
 npm run check:migrations                   # 2026-11-20：新迁移的数据风险（删数据、改账本、改类型、改名、加 NOT NULL、重建作废约束要写「-- 风险已知：」；已有迁移不许改）
 npm test                                   # TEST_DATABASE_URL 指向独立测试库；按文件并行，另建 <库名>_w1…、<库名>_tpl（要建库权限；TEST_WORKERS=1 回到单库串行）

@@ -83,7 +83,8 @@ export const RELIABILITY = [
       /(amount|price|fee|balance|cents|refund|金额|余额|单价|折扣).*(parseFloat\(|\.toFixed\(|\/\s*100\b|\*\s*100\b|Math\.(round|floor|ceil)\()/i,
       /(parseFloat\(|\.toFixed\(|\/\s*100\b|\*\s*100\b|Math\.(round|floor|ceil)\().*(amount|price|fee|balance|cents|refund|金额|余额|单价|折扣)/i,
     ],
-    check: '金额一律整数「分」，换算与显示用 `src/shared/money.ts`；折扣、分摊先乘后除，尾差落在说得清的那一项，分出去的加起来等于原数。数量是整数（库存千分之一单位）。',
+    check:
+      '金额一律整数「分」，换算与显示用 `src/shared/money.ts`；折扣、分摊先乘后除，尾差落在说得清的那一项，分出去的加起来等于原数（新的拆分、分摊函数在 `tests/money-properties.test.ts` 加一条属性用例）。数量是整数（库存千分之一单位）。',
     source: 'AGENTS.md「开发约定」',
   },
   {
@@ -399,6 +400,7 @@ export const RELIABILITY = [
       'scripts/test-tiers.mjs',
       'scripts/verify*.mjs',
       'scripts/reliability*.mjs',
+      'scripts/scorecard.mjs',
       'scripts/review-*.mjs',
       'playwright*.config.ts',
       'vitest*.config.ts',

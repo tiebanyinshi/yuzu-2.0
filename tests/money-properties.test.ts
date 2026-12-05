@@ -1,0 +1,352 @@
+// 钱的属性测试（docs/VERIFICATION.md 第 8 节）：金额换算、储值扣款的本金 / 赠金拆分、退储值的分配与赠金扣回、
+// 优惠摊到行、费用分摊、整单打折、门票按时长计价。不要数据库。
+// 写的都是「对所有输入都该成立的事」——加起来不多不少、不超过各自的余额、不出现负数与小数、显示的和实际算的是同一个数——
+// 例子用例各自在 deduction / member-refunds / orders 等用例文件里，这里不重复。
+import { describe, expect, it } from 'vitest';
+import { discountAmountOf } from '../src/shared/bill-adjust';
+import { priceTicket, TICKET_SEGMENT_MS, ticketPrice, ticketSegments } from '../src/shared/checkout';
+import { DEDUCTION_RULES, splitDeduction, type DeductionRule } from '../src/shared/deduction';
+import { allocate } from '../src/shared/govflow-hr';
+import { allocateRefund, attributeBalance, refundBonus, type RefundSourceRow } from '../src/shared/member-refunds';
+import { centsToInput, formatAmount, formatYuan, parseYuan } from '../src/shared/money';
+import { allocateLineDiscounts, type OrderItemSnapshot, type RawOrderLine } from '../src/shared/orders';
+import { fc, forAll } from './property';
+
+const sum = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
+const isCents = (n: number) => Number.isSafeInteger(n) && n >= 0;
+
+// 金额的范围：单笔到一百万元（一亿分），余额到一千万元——比门店会遇到的大两个数量级
+const amount = fc.integer({ min: 1, max: 100_000_000 });
+const balancePart = fc.integer({ min: 0, max: 1_000_000_000 });
+const rule = fc.constantFrom<DeductionRule>(...DEDUCTION_RULES);
+
+describe('金额换算（src/shared/money.ts）', () => {
+  // parseYuan 认 9 位元 + 2 位分
+  const cents = fc.integer({ min: 0, max: 99_999_999_999 });
+
+  it('分 → 输入框里的元 → 分：一分不差', () => {
+    forAll([cents], (c) => {
+      expect(parseYuan(centsToInput(c))).toBe(c);
+    });
+  });
+
+  it('分 → 显示的金额（带千分位、带 ¥）→ 分：一分不差；负数只多一个负号', () => {
+    forAll([cents], (c) => {
+      expect(parseYuan(formatAmount(c))).toBe(c);
+      expect(parseYuan(formatYuan(c))).toBe(c);
+      if (c > 0) expect(formatYuan(-c)).toBe(`-${formatYuan(c)}`);
+      expect(formatAmount(c)).toMatch(/^\d{1,3}(,\d{3})*\.\d{2}$/);
+    });
+  });
+
+  it('随便输入什么：要么不认（null），要么是非负整数分——不会算出小数、负数、NaN', () => {
+    forAll([fc.string()], (text) => {
+      const parsed = parseYuan(text);
+      if (parsed !== null) expect(isCents(parsed)).toBe(true);
+    });
+    forAll([fc.integer({ min: 0, max: 999_999_999 }), fc.integer({ min: 0, max: 999 })], (yuan, frac) => {
+      // 三位小数不认（不悄悄四舍五入）；两位以内照字面
+      expect(parseYuan(`${yuan}.${String(frac).padStart(3, '0')}`)).toBeNull();
+      expect(parseYuan(`${yuan}.${String(frac % 100).padStart(2, '0')}`)).toBe(yuan * 100 + (frac % 100));
+      expect(parseYuan(`-${yuan}`)).toBeNull();
+    });
+  });
+
+  it('全角数字、全角小数点与半角的结果一样', () => {
+    const toFull = (s: string) => s.replace(/[0-9.]/g, (ch) => (ch === '.' ? '．' : String.fromCharCode(ch.charCodeAt(0) + 0xfee0)));
+    forAll([cents], (c) => {
+      expect(parseYuan(toFull(centsToInput(c)))).toBe(c);
+    });
+  });
+});
+
+describe('储值扣款的本金 / 赠金拆分（src/shared/deduction.ts）', () => {
+  it('三种规则都一样：扣的本金 + 赠金 = 应扣；各自不超过余额；都是非负整数分', () => {
+    forAll([amount, balancePart, balancePart, rule], (a, principal, bonus, r) => {
+      const res = splitDeduction(a, { principal, bonus }, r);
+      const available = principal + bonus;
+      if (a > available) {
+        expect(res).toEqual({ ok: false, reason: 'insufficient', available, shortfall: a - available });
+        return;
+      }
+      if (!res.ok) throw new Error('余额够却没扣成');
+      expect(res.principal + res.bonus).toBe(a);
+      expect(isCents(res.principal) && isCents(res.bonus)).toBe(true);
+      expect(res.principal).toBeLessThanOrEqual(principal);
+      expect(res.bonus).toBeLessThanOrEqual(bonus);
+    });
+  });
+
+  it('先本金：本金没扣完就不动赠金；先赠金：赠金没扣完就不动本金', () => {
+    forAll([amount, balancePart, balancePart], (a, principal, bonus) => {
+      if (a > principal + bonus) return;
+      const pf = splitDeduction(a, { principal, bonus }, 'principal_first');
+      const bf = splitDeduction(a, { principal, bonus }, 'bonus_first');
+      if (!pf.ok || !bf.ok) throw new Error('余额够却没扣成');
+      if (pf.bonus > 0) expect(pf.principal).toBe(principal);
+      if (bf.principal > 0) expect(bf.bonus).toBe(bonus);
+    });
+  });
+
+  it('按比例：赠金那一份 = 应扣 × 赠金占比，向下取整（和精确的分数只差不到 1 分，零头在本金上）', () => {
+    forAll([amount, balancePart, balancePart], (a, principal, bonus) => {
+      const available = principal + bonus;
+      if (a > available) return;
+      const res = splitDeduction(a, { principal, bonus }, 'proportional');
+      if (!res.ok) throw new Error('余额够却没扣成');
+      // 精确比较（大整数）：bonus 份 ≤ a × bonus / available < bonus 份 + 1
+      const exactNumerator = BigInt(a) * BigInt(bonus);
+      expect(BigInt(res.bonus) * BigInt(available) <= exactNumerator).toBe(true);
+      expect(exactNumerator < (BigInt(res.bonus) + 1n) * BigInt(available)).toBe(true);
+      // 全部扣完时两边正好清零
+      if (a === available) expect(res).toMatchObject({ principal, bonus });
+    });
+  });
+
+  it('对照：先本金、先赠金与「一分一分地扣」的笨办法结果一样', () => {
+    const small = fc.integer({ min: 0, max: 300 });
+    forAll([fc.integer({ min: 1, max: 600 }), small, small, fc.constantFrom<DeductionRule>('principal_first', 'bonus_first')], (a, principal, bonus, r) => {
+      if (a > principal + bonus) return;
+      let p = principal;
+      let b = bonus;
+      for (let i = 0; i < a; i++) {
+        const fromPrincipal = r === 'principal_first' ? p > 0 : b === 0;
+        if (fromPrincipal) p -= 1;
+        else b -= 1;
+      }
+      expect(splitDeduction(a, { principal, bonus }, r)).toEqual({ ok: true, principal: principal - p, bonus: bonus - b });
+    });
+  });
+
+  it('连着扣到扣完：每一步余额都不为负，扣掉的合计 = 原来的余额', () => {
+    forAll([balancePart, balancePart, rule, fc.array(amount, { minLength: 1, maxLength: 30 })], (principal, bonus, r, amounts) => {
+      let bal = { principal, bonus };
+      let taken = 0;
+      for (const a of amounts) {
+        const res = splitDeduction(a, bal, r);
+        if (!res.ok) {
+          // 不够扣：把剩下的全扣掉
+          const rest = bal.principal + bal.bonus;
+          if (rest === 0) break;
+          const last = splitDeduction(rest, bal, r);
+          if (!last.ok) throw new Error('剩多少扣多少却没扣成');
+          expect(last).toMatchObject({ principal: bal.principal, bonus: bal.bonus });
+          taken += rest;
+          bal = { principal: 0, bonus: 0 };
+          break;
+        }
+        bal = { principal: bal.principal - res.principal, bonus: bal.bonus - res.bonus };
+        taken += a;
+        expect(bal.principal >= 0 && bal.bonus >= 0).toBe(true);
+      }
+      expect(taken + bal.principal + bal.bonus).toBe(principal + bonus);
+    });
+  });
+});
+
+describe('退储值：本金归到哪几笔充值、赠金扣回多少（src/shared/member-refunds.ts）', () => {
+  const source = fc.record({
+    id: fc.integer({ min: 1, max: 1_000_000 }),
+    day: fc.integer({ min: 1, max: 28 }),
+    amount: fc.integer({ min: 1, max: 50_000_000 }),
+    refundedShare: fc.integer({ min: 0, max: 100 }),
+  });
+  const sources = fc.uniqueArray(source, { selector: (s) => s.id, minLength: 0, maxLength: 12 }).map((rows) =>
+    rows.map(
+      (s): Omit<RefundSourceRow, 'remaining'> => ({
+        source: 'recharge',
+        id: s.id,
+        docNo: `R${s.id}`,
+        date: `2026-11-${String(s.day).padStart(2, '0')}`,
+        at: `2026-11-${String(s.day).padStart(2, '0')}T10:00:00.000Z`,
+        method: 'wechat',
+        channel: 'counter',
+        amount: s.amount,
+        refunded: Math.floor((s.amount * s.refundedShare) / 100),
+        storeId: 1,
+        storeName: '总店',
+      }),
+    ),
+  );
+  const capacity = (s: { amount: number; refunded: number }) => Math.max(0, s.amount - s.refunded);
+
+  it('把本金余额归到各笔充值：最近的先占，每笔不超过「收的 − 已退」，合计不多不少', () => {
+    forAll([sources, fc.integer({ min: -1000, max: 600_000_000 })], (rows, balance) => {
+      const out = attributeBalance(rows, balance);
+      expect(out.map((s) => s.id).sort()).toEqual(rows.map((s) => s.id).sort());
+      for (const s of out) {
+        expect(isCents(s.remaining)).toBe(true);
+        expect(s.remaining).toBeLessThanOrEqual(capacity(s));
+      }
+      expect(sum(out.map((s) => s.remaining))).toBe(Math.min(Math.max(0, balance), sum(rows.map(capacity))));
+      // 最近的在前；前面的没占满，后面的（更早的）一定是 0
+      for (let i = 1; i < out.length; i++) expect(out[i - 1]!.at >= out[i]!.at).toBe(true);
+      const firstNotFull = out.findIndex((s) => s.remaining < capacity(s));
+      if (firstNotFull >= 0) expect(sum(out.slice(firstNotFull + 1).map((s) => s.remaining))).toBe(0);
+    });
+  });
+
+  it('退一笔本金：从最近的一笔起分，每行不超过那一笔还剩的，合计 = 要退的（不够退时 = 能退的）', () => {
+    forAll([sources, fc.integer({ min: 0, max: 600_000_000 }), fc.integer({ min: 1, max: 600_000_000 })], (rows, balance, want) => {
+      const attributed = attributeBalance(rows, balance);
+      const lines = allocateRefund(attributed, want);
+      const remainingOf = new Map(attributed.map((s) => [s.id, s.remaining]));
+      for (const l of lines) {
+        expect(l.amount).toBeGreaterThan(0);
+        expect(l.amount).toBeLessThanOrEqual(remainingOf.get(l.id)!);
+      }
+      expect(new Set(lines.map((l) => l.id)).size).toBe(lines.length);
+      expect(sum(lines.map((l) => l.amount))).toBe(Math.min(want, sum(attributed.map((s) => s.remaining))));
+    });
+  });
+
+  it('扣回的赠金：0 到赠金余额之间；本金退光就全部扣回；退得多扣回的不会更少；和精确比例只差半分以内', () => {
+    const principal = fc.integer({ min: 1, max: 1_000_000_000 });
+    forAll([principal, balancePart, fc.integer({ min: 0, max: 1_000_000_000 }), fc.integer({ min: 0, max: 1_000_000 })], (p, bonus, a, more) => {
+      const back = refundBonus(p, bonus, a);
+      expect(isCents(back)).toBe(true);
+      expect(back).toBeLessThanOrEqual(bonus);
+      if (a >= p) expect(back).toBe(bonus);
+      if (a === 0) expect(back).toBe(0);
+      expect(refundBonus(p, bonus, a + more)).toBeGreaterThanOrEqual(back);
+      if (a > 0 && a < p && bonus > 0) {
+        // |扣回 − 赠金 × 退的 ÷ 本金| ≤ 0.5，用大整数精确比较
+        const diff = 2n * BigInt(back) * BigInt(p) - 2n * BigInt(bonus) * BigInt(a);
+        expect((diff < 0n ? -diff : diff) <= BigInt(p)).toBe(true);
+      }
+    });
+  });
+});
+
+describe('把项目的优惠摊到每一行（src/shared/orders.ts）', () => {
+  const line = fc.record({ amount: fc.integer({ min: 0, max: 20_000_000 }), quantity: fc.integer({ min: 1, max: 20 }) });
+  const groups = fc.array(fc.record({ lines: fc.array(line, { minLength: 1, maxLength: 8 }), discountShare: fc.integer({ min: 0, max: 10_000 }) }), { minLength: 1, maxLength: 6 });
+
+  const build = (gs: { lines: { amount: number; quantity: number }[]; discountShare: number }[]) => {
+    let nextId = 1;
+    const lines: RawOrderLine[] = [];
+    const items: OrderItemSnapshot[] = [];
+    gs.forEach((g, gi) => {
+      const total = sum(g.lines.map((l) => l.amount));
+      for (const l of g.lines) {
+        lines.push({ lineId: nextId++, itemName: `项目${gi}`, holder: '', name: `项目${gi}`, category: '洗浴', technician: null, quantity: l.quantity, unitPrice: 0, amount: l.amount });
+      }
+      items.push({ category: '洗浴', name: `项目${gi}`, quantity: sum(g.lines.map((l) => l.quantity)), amount: total, discount: Math.floor((total * g.discountShare) / 10_000) });
+    });
+    return { lines, items };
+  };
+
+  it('每个项目各行的优惠相加正好等于这个项目的优惠；每行的优惠不为负、不超过这一行的金额', () => {
+    forAll([groups], (gs) => {
+      const { lines, items } = build(gs);
+      const out = allocateLineDiscounts(lines, items);
+      if (!out) throw new Error('数量与金额都对得上却没摊');
+      expect(out).toHaveLength(lines.length);
+      out.forEach((l, i) => {
+        expect(isCents(l.discount)).toBe(true);
+        expect(l.discount).toBeLessThanOrEqual(lines[i]!.amount);
+      });
+      for (const item of items) {
+        const mine = out.filter((l) => l.name === item.name);
+        expect(sum(mine.map((l) => l.discount))).toBe(item.amount > 0 ? item.discount : 0);
+      }
+    });
+  });
+
+  it('行的先后换一换，每一行摊到的优惠不变（不看排在第几个）', () => {
+    forAll([groups, fc.integer({ min: 1, max: 1000 })], (gs, salt) => {
+      const { lines, items } = build(gs);
+      const shuffled = [...lines].sort((a, b) => ((a.lineId * salt) % 7) - ((b.lineId * salt) % 7) || b.lineId - a.lineId);
+      const byId = (rows: readonly RawOrderLine[], out: { discount: number }[] | null) => new Map(rows.map((l, i) => [l.lineId, out![i]!.discount]));
+      expect(byId(shuffled, allocateLineDiscounts(shuffled, items))).toEqual(byId(lines, allocateLineDiscounts(lines, items)));
+    });
+  });
+
+  it('按行算出来的数量或金额和结账时记下的对不上：不摊（返回 null，页面改用结账时记下的显示）', () => {
+    forAll([groups, fc.boolean()], (gs, breakAmount) => {
+      const { lines, items } = build(gs);
+      const broken = items.map((it, i) => (i === 0 ? (breakAmount ? { ...it, amount: it.amount + 1 } : { ...it, quantity: it.quantity + 1 }) : it));
+      expect(allocateLineDiscounts(lines, broken)).toBeNull();
+    });
+  });
+});
+
+describe('费用按比例分摊到部门（src/shared/govflow-hr.ts）', () => {
+  // 几个部门、万分比合计 10000：在 0–10000 上切几刀
+  const splits = fc
+    .uniqueArray(fc.integer({ min: 1, max: 9_999 }), { minLength: 0, maxLength: 7 })
+    .map((cuts) => [0, ...cuts.sort((a, b) => a - b), 10_000])
+    .map((points) => points.slice(1).map((p, i) => ({ departmentId: i + 1, bp: p - points[i]! })));
+
+  it('各部门相加正好等于原金额；都不为负；尾差只落在最后一个部门、不到部门数那么多分', () => {
+    forAll([fc.integer({ min: 0, max: 100_000_000_000 }), splits], (cents, parts) => {
+      const out = allocate(cents, parts);
+      expect(sum(out.map((o) => o.cents))).toBe(cents);
+      out.forEach((o, i) => {
+        expect(isCents(o.cents)).toBe(true);
+        const floor = Math.floor((cents * parts[i]!.bp) / 10_000);
+        if (i < out.length - 1) expect(o.cents).toBe(floor);
+        else expect(o.cents - floor).toBeLessThan(parts.length);
+      });
+    });
+  });
+
+  it('比例合计不是 100% 的不分', () => {
+    forAll([fc.integer({ min: 0, max: 1_000_000 }), fc.integer({ min: 1, max: 9_999 })], (cents, bp) => {
+      expect(() => allocate(cents, [{ departmentId: 1, bp }])).toThrow();
+    });
+  });
+});
+
+describe('整单打折减多少（src/shared/bill-adjust.ts）', () => {
+  const base = fc.integer({ min: 0, max: 10_000_000_000 });
+  const rate = fc.integer({ min: 0, max: 10_000 });
+
+  it('减的在 0 到应收之间；十折不减、零折全减；折扣越大（万分比越小）减得不会越少', () => {
+    forAll([base, rate, rate], (b, r1, r2) => {
+      const d = discountAmountOf(b, r1);
+      expect(isCents(d)).toBe(true);
+      expect(d).toBeLessThanOrEqual(b);
+      expect(discountAmountOf(b, 10_000)).toBe(0);
+      expect(discountAmountOf(b, 0)).toBe(b);
+      const [low, high] = r1 <= r2 ? [r1, r2] : [r2, r1];
+      expect(discountAmountOf(b, low)).toBeGreaterThanOrEqual(discountAmountOf(b, high));
+      // 折后应收 = 四舍五入（应收 × 折扣）：和精确值差不到半分
+      expect(Math.abs((b - d) * 10_000 - b * r1)).toBeLessThanOrEqual(5_000);
+    });
+  });
+});
+
+describe('门票按在店时长计价（src/shared/checkout.ts）', () => {
+  // 24 小时档不比 12 小时档便宜（后台录票种时就是这样）
+  const ticket = fc.tuple(fc.integer({ min: 0, max: 100_000 }), fc.integer({ min: 0, max: 100_000 })).map(([a, extra]) => ({ price12h: a, price24h: a + extra }));
+  const grace = fc.integer({ min: 0, max: 180 });
+  const stay = fc.integer({ min: 0, max: 20 * TICKET_SEGMENT_MS });
+  const checkedIn = new Date('2026-12-01T02:00:00.000Z');
+
+  it('多待不会更便宜；至少一档；宽限以内不跳档', () => {
+    forAll([ticket, grace, stay, fc.integer({ min: 0, max: TICKET_SEGMENT_MS })], (t, g, ms, more) => {
+      const now = ticketSegments(ms, g);
+      const later = ticketSegments(ms + more, g);
+      expect(now).toBeGreaterThanOrEqual(1);
+      expect(later).toBeGreaterThanOrEqual(now);
+      expect(ticketPrice(t, later)).toBeGreaterThanOrEqual(ticketPrice(t, now));
+      if (ms <= TICKET_SEGMENT_MS + g * 60_000) expect(now).toBe(1);
+    });
+  });
+
+  it('页面上写的「下次跳档的时刻、跳了以后多少钱」和到那时真算出来的一样', () => {
+    forAll([ticket, grace, stay, fc.integer({ min: -3, max: 0 })], (t, g, ms, delta) => {
+      const at = new Date(checkedIn.getTime() + ms);
+      const priced = priceTicket(t, checkedIn, at, g, delta);
+      const jump = new Date(priced.nextJumpAt);
+      expect(jump.getTime()).toBeGreaterThanOrEqual(at.getTime());
+      // 跳档的那一刻还是原来的档，过了才跳
+      expect(priceTicket(t, checkedIn, jump, g, delta)).toMatchObject({ rawSegments: priced.rawSegments, amount: priced.amount });
+      expect(priceTicket(t, checkedIn, new Date(jump.getTime() + 1), g, delta)).toMatchObject({ rawSegments: priced.rawSegments + 1, amount: priced.nextAmount });
+      // 降档以后不低于一档的钱
+      expect(priced.segments).toBeGreaterThanOrEqual(1);
+      expect(priced.amount).toBeGreaterThanOrEqual(t.price12h);
+    });
+  });
+});
