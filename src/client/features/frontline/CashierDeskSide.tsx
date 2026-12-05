@@ -41,6 +41,7 @@ export function CashierDeskTeam({
   primary,
   cursor,
   now,
+  riskLimit,
   onDrop,
   checkAll,
   remaining,
@@ -74,6 +75,8 @@ export function CashierDeskTeam({
   primary: BoardTag | undefined;
   cursor: number;
   now: number;
+  /** 「挂账多」的门槛（后台客人规则，分） */
+  riskLimit: number;
 }) {
   return (
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(190px,22cqw,280px)]" data-testid="team-tags">
@@ -220,9 +223,9 @@ export function CashierDeskTeam({
                       ) : null}
                       <span className={cn('truncate', !t.visit!.memberName && 'text-ink-3')}>{t.visit!.memberName ?? (t.visit!.guestLabel || '散客')}</span>
                     </span>
-                    {riskOf(t, now).length > 0 && (
+                    {riskOf(t, now, riskLimit).length > 0 && (
                       <span className="mt-0.5 flex flex-wrap gap-1">
-                        {riskOf(t, now).map((r) => (
+                        {riskOf(t, now, riskLimit).map((r) => (
                           <span key={r} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold text-clay">
                             {r}
                           </span>

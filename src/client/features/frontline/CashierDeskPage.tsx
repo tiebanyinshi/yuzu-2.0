@@ -34,7 +34,7 @@ import { backfillBody, backfillSummary, useBackfill } from '../frontdesk/backfil
 import { openPrebill } from '../frontdesk/hotkeys';
 import { cashChange, useCashRules, usePayRows } from '../frontdesk/payments';
 import { pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
-import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
+import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useGuestRules, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 import { useBusinessToday } from '../../lib/revenue';
 import type { LineOp } from './CashierLineOps';
 import { cashierDeskCommands, checkoutBlock, useCashierDeskPayKeys, useCashierDeskScan, usePayDueGuard } from './cashierDeskActions';
@@ -977,7 +977,9 @@ export function CashierDeskPage() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const riskTags = inStore.filter((t) => riskOf(t, now).length > 0);
+  // 「挂账多」的门槛跟后台「客人规则」走（收银台抢救 2026-12-05）；取不到时按默认规则
+  const riskLimit = useGuestRules().risk.amountCents;
+  const riskTags = inStore.filter((t) => riskOf(t, now, riskLimit).length > 0);
   const stats = board.data?.stats;
   const activeLines = useMemo(() => (v ? v.lines.filter((l) => l.status === 'active') : []), [v]);
   const canEdit = !!open && can('frontdesk.operate') && !paying && !v?.billLock; // 锁单（8.3.27 I04）后明细不能再选中改
@@ -1288,6 +1290,7 @@ export function CashierDeskPage() {
           primary={primary}
           cursor={cursor}
           now={now}
+          riskLimit={riskLimit}
           onDrop={dropGroup}
           checkAll={checkAll}
           remaining={result ? remaining : []}
