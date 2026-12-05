@@ -226,13 +226,17 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
       }
     }
 
-    // VIP 柜：会员档级能用的柜子等级不低于柜子等级；不够时需当场授权（规则开启时）
-    const levels = await memberLockerGrades(tx, memberIds, await businessDate(tx, deps, at));
-    const shortfalls = vipShortfalls(
-      input.guests.map((g) => ({ tag: tags.get(g.tagCode)!, memberId: g.memberId, memberName: g.memberId ? (names.get(g.memberId) ?? null) : null })),
-      levels,
-    );
-    assertVipAllowed(shortfalls, levels, await loadVipLockerRules(tx), input.vipGrantId);
+    // VIP 柜：后台打开「只许等级够的会员用」时，会员档级能用的柜子等级不低于柜子等级；不够时需当场授权（规则开启时）。
+    // 1205-03 / 04 起默认关着：VIP 柜谁都能发（团队发牌也一样），不核对、不要授权
+    const vipRules = await loadVipLockerRules(tx);
+    const levels = vipRules.memberOnly ? await memberLockerGrades(tx, memberIds, await businessDate(tx, deps, at)) : new Map();
+    const shortfalls = vipRules.memberOnly
+      ? vipShortfalls(
+          input.guests.map((g) => ({ tag: tags.get(g.tagCode)!, memberId: g.memberId, memberName: g.memberId ? (names.get(g.memberId) ?? null) : null })),
+          levels,
+        )
+      : [];
+    assertVipAllowed(shortfalls, levels, vipRules, input.vipGrantId);
     const overrideCodes = new Set(shortfalls.map((x) => x.code));
 
     // 客人类别（8.2.3）：要在后台的清单里；没选的记空（= 默认类别）
@@ -508,9 +512,9 @@ export async function swapTag(deps: Deps, visitId: number, raw: SwapInputData, c
     const busy = await openVisitsOnTags(tx, [to.id]);
     if (busy.length) throw conflict('TAG_OCCUPIED', `手牌 ${to.code} 已在店（来访 ${busy[0]!.visitNo}），请换一张空闲手牌`);
 
-    // VIP 柜：按这位客人的会员档级核对
+    // VIP 柜：按这位客人的会员档级核对（后台打开「只许等级够的会员用」时才核对，1205-03）
     let shortfalls: ReturnType<typeof vipShortfalls> = [];
-    if (to.kind === 'vip') {
+    if (to.kind === 'vip' && (await loadVipLockerRules(tx)).memberOnly) {
       const levels = await memberLockerGrades(tx, visit.memberId ? [visit.memberId] : [], await businessDate(tx, deps, at));
       const [m] = visit.memberId ? await tx<{ name: string }[]>`SELECT name FROM members WHERE id = ${visit.memberId}` : [];
       shortfalls = vipShortfalls([{ tag: to, memberId: visit.memberId, memberName: m?.name ?? null }], levels);
@@ -857,7 +861,10 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       unsettledCents: inStore.reduce((s, t) => s + t.visit!.amountCents, 0),
       groups: new Set(inStore.map((t) => t.visit!.groupId).filter(Boolean)).size,
     },
-    rules: { ...(await loadFrontdeskRules(db)), vipOverrideEnabled: (await loadVipLockerRules(db)).overrideEnabled },
+    rules: await (async () => {
+      const vip = await loadVipLockerRules(db);
+      return { ...(await loadFrontdeskRules(db)), vipOverrideEnabled: vip.overrideEnabled, vipMemberOnly: vip.memberOnly };
+    })(),
     risk: { enabled: (await loadRiskRules(db)).enabled, openTodos: await openTodoCount(db) },
     serverTime: now!.now,
   };
@@ -1213,6 +1220,7 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     'group_buy_hold',
     'group_buy_hold_remove',
     'team_leave',
+    'group_master',
   ] as const;
   if ((onVisit as readonly string[]).includes(row.opType)) {
     return {

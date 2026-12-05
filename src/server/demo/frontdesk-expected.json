@@ -50,6 +50,7 @@
     "selfVoidMinutes": 15,
     "lostTagFeeCents": 20000,
     "vipOverrideEnabled": false,
+    "vipMemberOnly": false,
     "overtimeGraceMinutes": 15,
     "overtimeSurchargeHourlyCents": 0,
     "buyCodes": [],

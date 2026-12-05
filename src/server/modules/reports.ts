@@ -34,6 +34,7 @@ import { loadTechnicians, technicianReport, withoutCommission } from './technici
 import { settledTechnicianLines, withCommission } from './commission';
 import { storeIn } from '../lib/store-context';
 import { withReportScope } from './stores';
+import { loadGuestRules } from './frontdesk';
 
 export interface Clock {
   tz: string;
@@ -194,6 +195,14 @@ export async function executiveReport(db: Db, from: string, to: string, c: Clock
     SELECT extract(hour FROM checked_in_at AT TIME ZONE ${c.tz})::int AS hour, count(*)::int AS count
     FROM visits WHERE business_date BETWEEN ${from} AND ${to} AND status <> 'cancelled' AND ${storeIn(db, 'store_id')}
     GROUP BY 1 ORDER BY 1`;
+  const baseCategory = (await loadGuestRules(db)).categories[0] ?? '普通';
+  // 1205-12：同一批来访按小时 × 男宾 / 女宾 / 儿童 × 客人类型（儿童 = 客人类型选了「儿童」的；旧的儿童区手牌也算儿童）
+  const arrivalMix = await db<ExecutiveReport['arrivalMix']>`
+    SELECT extract(hour FROM checked_in_at AT TIME ZONE ${c.tz})::int AS hour,
+           CASE WHEN guest_category = '儿童' OR zone = 'child' THEN 'child' WHEN zone = 'female' THEN 'female' ELSE 'male' END AS sex,
+           coalesce(nullif(guest_category, ''), ${baseCategory}) AS category, count(*)::int AS count
+    FROM visits WHERE business_date BETWEEN ${from} AND ${to} AND status <> 'cancelled' AND ${storeIn(db, 'store_id')}
+    GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`;
   return {
     from,
     to,
@@ -212,6 +221,7 @@ export async function executiveReport(db: Db, from: string, to: string, c: Clock
       .slice(0, 10),
     items,
     arrivals,
+    arrivalMix,
   };
 }
 

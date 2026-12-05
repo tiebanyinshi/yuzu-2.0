@@ -1,4 +1,5 @@
-// VIP 柜设置（8.0.4，docs/MEMBERSHIP_V804.md 第 2 节）：各档能用到几级柜、当场授权开关。
+// VIP 柜设置（8.0.4，docs/MEMBERSHIP_V804.md 第 2 节）：各档能用到几级柜、当场授权开关；
+// 1205-03 起多一项「只许等级够的会员用」（默认关：VIP 柜谁都能发，不用授权，见 docs/CASHIER_V8326.md 第 37 节）。
 // 原来分在「会员规则」（membership_rules.vipLockerLevels）与「手牌与前台」（frontdesk_rules.vipOverrideEnabled）两处，
 // 迁移 088 合成一份 vip_locker_rules、归「会员权益」（权限「维护会员权益」）。前台发牌、换牌的核对，会员详情的
 // 「能用几级柜」，他店查询都读这里；核对的规则与结果不变。
@@ -24,6 +25,8 @@ export async function loadVipLockerRules(db: Db): Promise<VipLockerRules> {
   return {
     levels: Array.isArray(v.levels) && v.levels.length === MAX_GRADE + 1 ? v.levels.map(Number) : [...DEFAULT_VIP_LOCKER_RULES.levels],
     overrideEnabled: typeof v.overrideEnabled === 'boolean' ? v.overrideEnabled : DEFAULT_VIP_LOCKER_RULES.overrideEnabled,
+    // 1205-03：以前存的设置里没有这一项 = 关着（VIP 柜谁都能发）
+    memberOnly: typeof v.memberOnly === 'boolean' ? v.memberOnly : DEFAULT_VIP_LOCKER_RULES.memberOnly,
   };
 }
 
@@ -33,6 +36,7 @@ const RulesInput = z
       .array(z.number('请填写 VIP 柜等级').int('VIP 柜等级取整数').min(0, 'VIP 柜等级不能为负').max(MAX_VIP_LEVEL, `VIP 柜最多 ${MAX_VIP_LEVEL} 级`))
       .length(MAX_GRADE + 1, '每一档都要填能用几级 VIP 柜'),
     overrideEnabled: z.boolean('请选择是否允许当场授权'),
+    memberOnly: z.boolean('请选择 VIP 柜是不是只许等级够的会员用'),
   })
   .superRefine((r, ctx) => {
     if (r.levels.some((v, i) => i > 0 && v < r.levels[i - 1]!)) ctx.addIssue({ code: 'custom', path: ['levels'], message: '高档能用的 VIP 柜不能比低档少' });

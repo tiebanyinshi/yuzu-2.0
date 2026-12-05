@@ -1,6 +1,8 @@
 # 验证记分卡（docs/VERIFICATION.md 第 9 节）：每周算一次验证体系自己好不好用——main 的 CI 一次过了多少、哪条用例靠重跑才过、
 # 哪些问题合进 main 才红（台账记了没有）、有没有没等 CI 出结论就合并的、哪个工作流自己坏了没人知道——写进 Issue「验证记分卡」（只改这一条，不另发）。
-# 只读 GitHub 接口、不执行 PR 里的代码（检出的是 main）；只报告，不拦任何东西。手动跑：Actions 页面选这个工作流 → Run workflow。
+# 只读 GitHub 接口、不执行 PR 里的代码；只报告，不拦任何东西。定时跑的检出 main。
+# 手动跑：Actions 页面选这个工作流 → Run workflow（要仓库写权限）。选了别的分支就检出那个分支的脚本——试没合并的改动时用，
+# 这时不勾「写进 Issue」，结果在这次运行的摘要与日志里看。
 name: 验证记分卡
 
 on:
@@ -12,6 +14,10 @@ on:
       days:
         description: 看最近几天（1–90）
         default: '7'
+      post:
+        description: 写进 Issue「验证记分卡」（试没合并的改动时不勾，只在这次运行的摘要里看）
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -30,9 +36,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      # 不写 ref：定时跑的是 main，手动跑的是选的那个分支
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -41,4 +47,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DAYS: ${{ inputs.days || '7' }}
-        run: node scripts/scorecard.mjs --days "$DAYS" --post >> "$GITHUB_STEP_SUMMARY"
+          # 定时跑的一律写；手动跑的看勾没勾
+          POST: ${{ github.event_name == 'schedule' || inputs.post }}
+        # 结果写进这次运行的摘要，也留在日志里（只读得到日志的会话照样能核对）
+        run: |
+          set -o pipefail
+          if [ "$POST" = "true" ]; then
+            node scripts/scorecard.mjs --days "$DAYS" --post | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            node scripts/scorecard.mjs --days "$DAYS" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

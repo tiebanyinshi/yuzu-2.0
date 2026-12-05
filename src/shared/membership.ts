@@ -251,9 +251,14 @@ export function daysToExpiry(state: GradeState, today: string): number | null {
 export interface VipLockerRules {
   levels: number[];
   overrideEnabled: boolean;
+  /**
+   * 只许等级够的会员用 VIP 柜（1205-03，店主 2026-12-05）：关着（默认）= VIP 柜谁都能发，普通员工直接发、不用店长授权、
+   * 不核验客人身份，团队发牌也一样（1205-04）；打开 = 回到原来的规矩（散客、等级不够的会员要换普通柜或当场授权）
+   */
+  memberOnly: boolean;
 }
-/** L0–L3 → 1 级柜（原来所有会员都能用 1 级柜）；L4（5 万）→ 2 级；L5（10 万）→ 4 级；L6（30 万）→ 5 级；当场授权默认不开 */
-export const DEFAULT_VIP_LOCKER_RULES: VipLockerRules = { levels: [1, 1, 1, 1, 2, 4, 5], overrideEnabled: false };
+/** L0–L3 → 1 级柜（原来所有会员都能用 1 级柜）；L4（5 万）→ 2 级；L5（10 万）→ 4 级；L6（30 万）→ 5 级；当场授权默认不开；VIP 柜默认谁都能发 */
+export const DEFAULT_VIP_LOCKER_RULES: VipLockerRules = { levels: [1, 1, 1, 1, 2, 4, 5], overrideEnabled: false, memberOnly: false };
 
 /** 后台「会员权益 → VIP 柜」整页：设置、最近修改、手牌池里每一级有几个在用的 VIP 柜 */
 export interface VipLockerSettings {

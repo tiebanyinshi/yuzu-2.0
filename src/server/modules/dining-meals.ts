@@ -57,13 +57,13 @@ async function allowanceOf(db: Db, visitId: number, at: Date, date: string): Pro
   return { allowance: mealAllowance(t ? { meals12h: Number(t.meals12h), meals24h: Number(t.meals24h) } : null, ticket.segments), ticketName: ticket.name };
 }
 
-async function visitByTag(db: Db, tagCode: string): Promise<{ visitId: number; tagCode: string; guest: string }> {
+async function visitByTag(db: Db, tagCode: string): Promise<{ visitId: number; tagCode: string; guest: string; checkedInAt: string }> {
   const visitId = await findGuestByTag(db, tagCode);
   if (!visitId) throw notFound(`手牌 ${tagCode} 现在没有在店的客人`);
-  const [v] = await db<{ code: string; guest: string }[]>`
-    SELECT h.code, coalesce(m.name, nullif(v.guest_label, ''), '散客') AS guest
+  const [v] = await db<{ code: string; guest: string; checkedInAt: string }[]>`
+    SELECT h.code, coalesce(m.name, nullif(v.guest_label, ''), '散客') AS guest, v.checked_in_at
     FROM visits v JOIN hand_tags h ON h.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id WHERE v.id = ${visitId}`;
-  return { visitId, tagCode: v!.code, guest: v!.guest };
+  return { visitId, tagCode: v!.code, guest: v!.guest, checkedInAt: v!.checkedInAt };
 }
 
 /** 入口刷手牌：这位客人、此刻的餐段、这一餐收多少 */

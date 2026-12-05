@@ -449,6 +449,8 @@ export interface RoomGuestLookup {
   billAmount: number;
   /** 这位客人已经登记在哪间房（要先退房或换房）；没有为 null */
   registeredIn: string | null;
+  /** 入场时刻（1205-13） */
+  checkedInAt: string;
 }
 
 export interface RoomSellerLookup {

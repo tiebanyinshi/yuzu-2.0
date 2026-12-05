@@ -83,6 +83,28 @@ const memberWith = async (name: string, phone: string, recharges: number[]) => {
   return m.id;
 };
 
+describe('VIP 柜默认谁都能发（1205-03 / 04，店主 2026-12-05）', () => {
+  it('没打开「只许等级够的会员用」：散客、普通店员直接发 VIP 柜，不要授权；换牌到 VIP 柜也一样；看板带出开关', async () => {
+    expect((await api(ctx.app, ctx.owner, 'GET', '/api/vip-lockers')).body.rules).toMatchObject({ memberOnly: false, overrideEnabled: false });
+    expect((await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/board')).body.rules).toMatchObject({ vipMemberOnly: false, vipOverrideEnabled: false });
+    const walkin = await checkin(ctx.clerk, [
+      { tagCode: '9062', zone: 'male' },
+      { tagCode: '9111', zone: 'male', guestLabel: '朋友' },
+    ]);
+    expect(walkin.status, JSON.stringify(walkin.body)).toBe(201);
+    expect((await openOn('9062'))!.vipOverrideBy).toBeNull();
+    const v = (await checkin(ctx.clerk, [{ tagCode: 'A8069', zone: 'male' }])).body.visits[0].id;
+    const sw = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v}/swap`, { clientKey: randomUUID(), toTagCode: '9061', reason: '顾客要求换柜' });
+    expect(sw.status, JSON.stringify(sw.body)).toBe(200);
+    for (const code of ['9062', '9111', '9061']) expect((await cancel(ctx.clerk, (await openOn(code))!.id)).status).toBe(200);
+    // 下面的用例验证打开以后的老规矩
+    const on = await api(ctx.app, ctx.owner, 'PUT', '/api/vip-lockers', { memberOnly: true });
+    expect(on.status, JSON.stringify(on.body)).toBe(200);
+    expect(on.body.rules.memberOnly).toBe(true);
+    expect((await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/board')).body.rules.vipMemberOnly).toBe(true);
+  });
+});
+
 describe('会员档级与 VIP 柜（会员体系 v2，v0.7.23）', () => {
   it('档级按滚动累计充值升；VIP 柜按档级对应：L0–L3 能用 1 级柜、L4 2 级、L5 4 级、L6 5 级', async () => {
     const fresh = await memberWith('新会员', '19900007001', []);
@@ -135,7 +157,7 @@ describe('会员档级与 VIP 柜（会员体系 v2，v0.7.23）', () => {
   });
 });
 
-describe('VIP 柜等级校验（当场授权关闭，默认）', () => {
+describe('VIP 柜等级校验（打开「只许等级够的会员用」，当场授权关闭）', () => {
   it('散客不能用 VIP 柜；第 1 级会员可用第 1 级柜、不能用第 2 级柜', async () => {
     const walkin = await checkin(ctx.clerk, [{ tagCode: '8001', zone: 'male' }]);
     expect(walkin.status).toBe(422);

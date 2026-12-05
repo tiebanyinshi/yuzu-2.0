@@ -10,6 +10,8 @@
  */
 
 export type CatState = { counts: Record<string, number>; pinned: Record<string, string> };
+/** 发卡台左边「儿童」格记的类型（1205-02）：后台类型清单里有这一类才显示儿童格 */
+export const KID_CAT = '儿童';
 export const EMPTY_CATS: CatState = { counts: {}, pinned: {} };
 
 /**

@@ -81,11 +81,26 @@ export function parseFailures(log = '') {
   return [...out];
 }
 
-/** 一个没过的 job 具体红在哪：日志里读得出用例的写用例，读不出的写 job 的名字（去掉分组细节） */
+/** 日志没取到时写在那一项后面的话（记分卡自己出了毛病，和「日志里没读出是哪条用例」分开写） */
+export const LOG_MISSED = '日志没取到';
+
+/** 一个没过的 job 具体红在哪：日志里读得出用例的写用例，读不出的写 job 的名字（去掉分组细节）；log 给 null 是日志没取到 */
 export function failureUnits(job, log = '') {
+  if (log === null) return [`${jobFamily(job.name)}（${LOG_MISSED}）`];
   const units = parseFailures(log);
   return units.length ? units : [`${jobFamily(job.name)}（日志里没读出是哪条用例）`];
 }
+
+/** 接口报错里要写进日志、Issue 的那一句：只留第一行，带签名的地址去掉问号后面的，限长 */
+export const errorLine = (error) =>
+  String(error?.stderr || error?.message || error || '')
+    .trim()
+    .split('\n')[0]
+    .replace(/\?[^\s"')]+/g, '?…')
+    .slice(0, 160);
+
+/** 这次报错是不是「老版 gh 不认 --allow-escape-sequences」（是的话去掉参数再取一次） */
+export const needsPlainRetry = (error) => /unknown flag: --allow-escape-sequences/.test(String(error?.stderr || error?.message || ''));
 
 /** 合并提交的标题里的 PR 号（「Merge pull request #238…」） */
 export const prOfTitle = (title = '') => {
@@ -105,14 +120,30 @@ export function ledgerRefs(markdown = '') {
 
 /**
  * 合并那一刻最后一个提交上的 CI：green 全过了 · early 还没出结论就合并了 · red 有没过的 · none 没有 CI
+ * （检查没取到的不进这个函数，记成 unknown）
  * checkRuns：最后一个提交上的检查（只看 GitHub Actions 的）
  */
 export function mergeState(pull, checkRuns = []) {
   const ci = checkRuns.filter((c) => (c.app?.slug ?? 'github-actions') === 'github-actions');
   if (!ci.length) return 'none';
-  // 取消的也算没出结论（新提交顶掉的、手动停的）
-  if (ci.some((c) => c.status !== 'completed' || c.conclusion === 'cancelled' || (c.completed_at ?? '') > pull.merged_at)) return 'early';
-  return ci.every((c) => GREEN.has(c.conclusion)) ? 'green' : 'red';
+  // 合并那一刻的样子：只看合并以前开始的，同名的只看最后一次——
+  // 重跑过的看重跑那次；「线范围」这类每来一个事件就顶掉上一次的，被顶掉（取消）的那次不算；合并以后才又跑的不算
+  // （和合并同一秒才开始的是合并这个动作带起来的，也不算）
+  const atMerge = latestByName(ci.filter((c) => !c.started_at || c.started_at < pull.merged_at));
+  // 一项都还没开始就合并了、最后一次被取消了没人再跑、合并时还没跑完：都是没出结论
+  if (!atMerge.length || atMerge.some((c) => c.status !== 'completed' || c.conclusion === 'cancelled' || (c.completed_at ?? '') > pull.merged_at)) return 'early';
+  return atMerge.every((c) => GREEN.has(c.conclusion)) ? 'green' : 'red';
+}
+
+/** 同名的检查只留最后开始的那一次（开始时间一样的看编号） */
+export function latestByName(checkRuns = []) {
+  const latest = new Map();
+  for (const c of checkRuns) {
+    const prev = latest.get(c.name);
+    const [a, b] = [c.started_at ?? '', prev?.started_at ?? ''];
+    if (!prev || a > b || (a === b && (c.id ?? 0) > (prev.id ?? 0))) latest.set(c.name, c);
+  }
+  return [...latest.values()];
 }
 
 /** PR 说明里 verify 那一行：pass ✓ · fail ✗ · blocked 受阻未测 · skip 不用起应用 · none 没贴 */
@@ -167,11 +198,15 @@ export function workflowHealth(runs = []) {
   return broken.sort((a, b) => b.streak - a.streak);
 }
 
+/** 一处红了很多条时只列前几条（一个迁移坏了能带红十几条用例，全列出来没法读） */
+export const MAX_UNITS = 3;
+export const someUnits = (units = []) => `${units.slice(0, MAX_UNITS).join('、')}${units.length > MAX_UNITS ? ` 等 ${units.length} 条` : ''}`;
+
 const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : '—');
 const day = (iso) => (iso ?? '').slice(0, 10);
 
 /** 把各部分的数字合成一份记分卡（纯数据），并列出「该做的事」 */
-export function buildScorecard({ since, until, runs = [], pulls = null, workflows = [], ledger = new Set(), quick = false }) {
+export function buildScorecard({ since, until, runs = [], pulls = null, workflows = [], ledger = new Set(), quick = false, logs = { asked: 0, missed: 0, reason: '' } }) {
   const count = (kind) => runs.filter((r) => r.kind === kind).length;
   const concluded = runs.filter((r) => ['first', 'rerun', 'recancel', 'failed'].includes(r.kind));
   const main = {
@@ -191,10 +226,13 @@ export function buildScorecard({ since, until, runs = [], pulls = null, workflow
   const escapes = runs.filter((r) => r.kind === 'failed').map((r) => ({ pr: r.pr, sha: r.sha, at: r.at, units: [...new Set(r.units ?? [])], recorded: r.pr !== null && ledger.has(r.pr) }));
 
   const todo = [];
-  for (const f of flaky.filter((x) => x.times >= 2)) todo.push(`当缺陷修掉（规则 ④，不靠重跑过关）：${f.unit}——这段时间在 main 上 ${f.times} 次靠重跑才过`);
+  // 记分卡自己读不到日志：下面「哪条用例」就都是空的，先修这个
+  if (logs.missed) todo.push(`修记分卡：没过的 job 的日志 ${logs.asked} 份里有 ${logs.missed} 份没取到（${logs.reason || '没有报错内容'}）——下面写「${LOG_MISSED}」的读不出是哪条用例`);
+  // 日志没取到的那几项不知道是不是同一条用例，不当成「同一条用例两次」
+  for (const f of flaky.filter((x) => x.times >= 2 && !x.unit.endsWith(`（${LOG_MISSED}）`))) todo.push(`当缺陷修掉（规则 ④，不靠重跑过关）：${f.unit}——这段时间在 main 上 ${f.times} 次靠重跑才过`);
   // 规则 ⑥ 生效以前红的只列出来，不算欠账
   for (const e of escapes.filter((x) => !x.recorded && x.at >= RULES_SINCE))
-    todo.push(`补一样能拦住同类的东西并记进漏检台账（规则 ⑥）：${e.pr ? `#${e.pr}` : e.sha.slice(0, 8)} 合进 main 以后红在 ${e.units.join('、') || '（没取到是哪一项）'}`);
+    todo.push(`补一样能拦住同类的东西并记进漏检台账（规则 ⑥）：${e.pr ? `#${e.pr}` : e.sha.slice(0, 8)} 合进 main 以后红在 ${someUnits(e.units) || '（没取到是哪一项）'}`);
   const broken = workflowHealth(workflows);
   for (const w of broken)
     todo.push(
@@ -208,7 +246,8 @@ export function buildScorecard({ since, until, runs = [], pulls = null, workflow
   if (pulls) {
     const early = pulls.filter((p) => p.merge === 'early').map((p) => p.number);
     const red = pulls.filter((p) => p.merge === 'red').map((p) => p.number);
-    merge = { total: pulls.length, green: pulls.filter((p) => p.merge === 'green').length, early, red, none: pulls.filter((p) => p.merge === 'none').length };
+    const stateCount = (state) => pulls.filter((p) => p.merge === state).length;
+    merge = { total: pulls.length, green: stateCount('green'), early, red, none: stateCount('none'), unknown: stateCount('unknown') };
     // 规则生效以后合并的才算欠账，以前的只列在下面
     const ruledNumbers = new Set(pulls.filter((p) => p.mergedAt >= RULES_SINCE).map((p) => p.number));
     const owed = (numbers) => numbers.filter((n) => ruledNumbers.has(n));
@@ -228,7 +267,7 @@ export function buildScorecard({ since, until, runs = [], pulls = null, workflow
     for (const n of checklist.noisy) todo.push(`收紧触发条件（太吵的清单没人看）：${n.id} ${n.title} 命中了 ${n.count}/${checklist.prs} 个 PR`);
   }
 
-  return { since, until, quick, main, firstPassRate: main.total ? main.first / main.total : null, flaky, escapes, broken, merge, verify, reviews, checklist, todo };
+  return { since, until, quick, main, firstPassRate: main.total ? main.first / main.total : null, flaky, escapes, broken, merge, verify, reviews, checklist, logs, todo };
 }
 
 /** 趋势里的一行 */
@@ -286,7 +325,7 @@ export function renderScorecard(card, history = []) {
       '',
       ...card.escapes.map(
         (e) =>
-          `- ${e.pr ? `#${e.pr}` : e.sha.slice(0, 8)}（${day(e.at)}）：${e.units.join('、') || '没取到是哪一项'}——台账${e.recorded ? '记了' : e.at >= RULES_SINCE ? '**还没记**' : '没记（规则 ⑥ 生效以前）'}`,
+          `- ${e.pr ? `#${e.pr}` : e.sha.slice(0, 8)}（${day(e.at)}）：${someUnits(e.units) || '没取到是哪一项'}——台账${e.recorded ? '记了' : e.at >= RULES_SINCE ? '**还没记**' : '没记（规则 ⑥ 生效以前）'}`,
       ),
     );
   lines.push('', '### 工作流自己', '');
@@ -301,7 +340,7 @@ export function renderScorecard(card, history = []) {
       '',
       '### 合并',
       '',
-      `合进 main 的 PR ${g.total} 个：最后一个提交上 CI 全过再合并的 ${g.green} 个${g.early.length ? `、没等出结论的 ${prList(g.early)}` : ''}${g.red.length ? `、有没过的 ${prList(g.red)}` : ''}${g.none ? `、没有 CI 的 ${g.none} 个` : ''}。`,
+      `合进 main 的 PR ${g.total} 个：最后一个提交上 CI 全过再合并的 ${g.green} 个${g.early.length ? `、没等出结论的 ${prList(g.early)}` : ''}${g.red.length ? `、有没过的 ${prList(g.red)}` : ''}${g.none ? `、没有 CI 的 ${g.none} 个` : ''}${g.unknown ? `、检查没取到的 ${g.unknown} 个` : ''}。`,
     );
     const r = card.reviews;
     lines.push(
@@ -339,11 +378,31 @@ const tryApi = (path, fallback) => {
     return fallback;
   }
 };
-const tryText = (path) => {
+/** gh 认不认 --allow-escape-sequences：null 还没试过 */
+let escapeFlag = null;
+/**
+ * 取一段原样的文本（job 的日志，带终端颜色码）。新版 gh 见到颜色码默认不肯输出（the response contains terminal escape sequences），
+ * 要加 --allow-escape-sequences；老版 gh 不认这个参数（unknown flag）。先带着试，不认就记住、以后不带。
+ */
+function ghText(path) {
+  if (escapeFlag !== false)
+    try {
+      const out = gh(['api', '--allow-escape-sequences', path]);
+      escapeFlag = true;
+      return out;
+    } catch (e) {
+      if (escapeFlag === true || !needsPlainRetry(e)) throw e;
+      escapeFlag = false;
+    }
+  return gh(['api', path]);
+}
+/** 取一段文本（job 的日志）；取不到返回 null，原因交给 onError */
+const tryText = (path, onError = () => {}) => {
   try {
-    return gh(['api', path]);
-  } catch {
-    return '';
+    return ghText(path);
+  } catch (e) {
+    onError(errorLine(e));
+    return null;
   }
 };
 /** 一页一页取（不用 --paginate：有的环境里它取完第一页就停）。pick：从一页的结果里拿出数组；keep：返回 false 就不再往后取 */
@@ -362,15 +421,24 @@ function collect(repo, since, { quick }) {
   const date = since.slice(0, 10);
 
   note(`取 main 的 CI（${date} 起）…`);
+  const logs = { asked: 0, missed: 0, reason: '' };
   const mainRuns = pages(`repos/${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&created=%3E%3D${date}`, { pick: (x) => x.workflow_runs }).filter((r) => r.created_at >= since);
   const runs = mainRuns.map((run) => {
     const rerun = (run.run_attempt ?? 1) > 1;
     const needJobs = rerun || (run.status === 'completed' && run.conclusion !== 'success' && run.conclusion !== 'cancelled');
     // 重跑过的看第一次跑的；没过的看最后一次
     const jobs = needJobs ? tryApi(`repos/${repo}/actions/runs/${run.id}${rerun ? '/attempts/1' : ''}/jobs?per_page=100`, { jobs: [] }).jobs : [];
-    const units = failedJobs(jobs).flatMap((job) => failureUnits(job, tryText(`repos/${repo}/actions/jobs/${job.id}/logs`)));
+    const units = failedJobs(jobs).flatMap((job) => {
+      logs.asked += 1;
+      const log = tryText(`repos/${repo}/actions/jobs/${job.id}/logs`, (reason) => {
+        logs.missed += 1;
+        logs.reason ||= reason;
+      });
+      return failureUnits(job, log);
+    });
     return { kind: classifyRun(run, jobs), sha: run.head_sha, at: run.created_at, pr: prOfTitle(run.display_title), units };
   });
+  if (logs.missed) note(`⚠ 没过的 job 的日志 ${logs.asked} 份里有 ${logs.missed} 份没取到：${logs.reason || '没有报错内容'}`);
 
   note('取各工作流最近的运行…');
   const workflows = tryApi(`repos/${repo}/actions/workflows?per_page=100`, { workflows: [] })
@@ -392,8 +460,22 @@ function collect(repo, since, { quick }) {
       .filter((p) => p.merged_at && p.merged_at >= since)
       .sort((x, y) => (x.merged_at < y.merged_at ? 1 : -1));
     note(`逐个取这段时间合并的 ${merged.length} 个 PR（检查、改动、审查）…`);
+    const missedChecks = { count: 0, reason: '' };
     pulls = merged.map((p, index) => {
-      const checks = tryApi(`repos/${repo}/commits/${p.head.sha}/check-runs?per_page=100`, { check_runs: [] }).check_runs;
+      // filter=all：重跑过的连以前那几次一起要（默认只给每一项的最后一次，合并以后才重跑的就看不出合并那一刻是红的）
+      const checkRuns = () => pages(`repos/${repo}/commits/${p.head.sha}/check-runs?filter=all`, { pick: (x) => x.check_runs, max: 5 });
+      let checks = null;
+      try {
+        checks = checkRuns();
+      } catch {
+        // 接口偶尔失败一次：再取一次；还取不到的单记「检查没取到」，不混进「没有 CI 的」
+        try {
+          checks = checkRuns();
+        } catch (e) {
+          missedChecks.count += 1;
+          missedChecks.reason ||= errorLine(e);
+        }
+      }
       let files = null;
       let rounds = null;
       if (index < DETAIL_PULLS)
@@ -403,10 +485,11 @@ function collect(repo, since, { quick }) {
         } catch {
           // 取不到的这一个 PR 不算进清单与审查两部分
         }
-      return { number: p.number, createdAt: p.created_at, mergedAt: p.merged_at, merge: mergeState(p, checks), verify: verifyState(p.body), rounds, files };
+      return { number: p.number, createdAt: p.created_at, mergedAt: p.merged_at, merge: checks ? mergeState(p, checks) : 'unknown', verify: verifyState(p.body), rounds, files };
     });
+    if (missedChecks.count) note(`⚠ ${missedChecks.count} 个 PR 的检查没取到：${missedChecks.reason || '没有报错内容'}`);
   }
-  return { runs, workflows, pulls };
+  return { runs, workflows, pulls, logs };
 }
 
 function main() {

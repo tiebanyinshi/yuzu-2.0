@@ -147,6 +147,8 @@ export const MAX_BUY_CODES = 200;
  */
 export interface FrontdeskBoardRules extends FrontdeskRules {
   vipOverrideEnabled: boolean;
+  /** VIP 柜只许等级够的会员用（1205-03，默认关：谁都能发、不用授权）；关着时页面不问授权 */
+  vipMemberOnly: boolean;
 }
 
 export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
@@ -617,7 +619,8 @@ export type FrontdeskOpLookup =
         | 'ticket_discount_revoke'
         | 'group_buy_hold'
         | 'group_buy_hold_remove'
-        | 'team_leave';
+        | 'team_leave'
+        | 'group_master';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

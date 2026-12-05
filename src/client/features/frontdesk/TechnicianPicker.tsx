@@ -22,6 +22,7 @@ export function TechnicianPicker({
   onPick,
   onCancel,
   backfill = false,
+  allowSkip = false,
 }: {
   item: ServiceItem;
   /** 补录纸质单（8.1.37，Codex 审查 15cfaba）：服务早已做完，不看此刻的排位，按纸上的技师与上钟方式选 */
@@ -35,6 +36,8 @@ export function TechnicianPicker({
   /** 选了技师（tier 为实际计价的档）；null 为交给钟房派钟（原「暂不指定」，钟房在「待派钟」里补派） */
   onPick: (pick: { tech: Tech; tier: PriceTier } | null) => void;
   onCancel: () => void;
+  /** 补单台（1205-08）：后台要求挂账必须选技师时也能「不选技师」，交给钟房派钟 */
+  allowSkip?: boolean;
 }) {
   const [gender, setGender] = useState<'all' | 'male' | 'female'>('all');
   const rules = data?.rules;
@@ -142,9 +145,9 @@ export function TechnicianPicker({
           {shown.length === 0 && <p className="col-span-full py-6 text-center text-[13px] text-ink-3">没有符合条件的技师</p>}
         </div>
       )}
-      {rules && !rules.requireTechnician && (
+      {rules && (!rules.requireTechnician || allowSkip) && (
         <Button className="mt-3" size="sm" variant="secondary" icon={<UserRoundX className="size-4" />} onClick={() => onPick(null)} data-testid="tech-none">
-          交给钟房派钟
+          {rules.requireTechnician ? '不选技师，交给钟房派钟' : '交给钟房派钟'}
         </Button>
       )}
     </div>

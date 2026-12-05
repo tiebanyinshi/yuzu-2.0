@@ -1515,7 +1515,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
     }
   });
 
-  test('2026-12-04 收银需求 01：POS机收完不输参考号直接回车就记下、收齐结清；输了不对的参考号照旧拦', async ({ page }) => {
+  test('2026-12-04 收银需求 01 + 1205-16：第三方支付的交易号必填，空着回车不记不结；输了不对的照旧拦，输对了记下、收齐结清', async ({ page }) => {
     await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'mock', enabled: true } }));
     await login(page, 'xiaozhou');
     const prep = await preparePayKeys(page);
@@ -1531,7 +1531,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(methods.locator('[data-pay="pos2"]')).toContainText('第三方支付');
       await expect(methods).not.toContainText('星POS');
       await expect(methods).not.toContainText('建行');
-      // 点了「第三方支付」（焦点停在按钮上）→ 回车进等待 → 敲个不对的参考号回车：拦下
+      // 点了「第三方支付」（焦点停在按钮上）→ 回车进等待 → 敲个不对的交易号回车：拦下
       await methods.locator('[data-pay="pos2"]').click();
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('pay-wait')).toContainText('等待 第三方支付 收款');
@@ -1547,11 +1547,17 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(page.getByTestId('pay-wait')).toContainText('等待 第三方支付 收款');
       await page.keyboard.type('12', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
-      await expect(page.getByText('交易参考号要 6–20 位').first()).toBeVisible();
+      await expect(page.getByText('交易号要 6–20 位').first()).toBeVisible();
       await expect(page.getByTestId('pay-wait')).toBeVisible();
-      // 清空，不输参考号直接回车：记下这一笔，收齐了直接结清
+      // 1205-16：第三方支付的交易号必填——清空以后直接回车不记、不结账
       await page.keyboard.press('Backspace');
       await page.keyboard.press('Backspace');
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('先输第三方支付的交易号').first()).toBeVisible();
+      await expect(page.getByTestId('pay-wait')).toBeVisible();
+      await expect(page.getByTestId('checkout-done')).toHaveCount(0);
+      // 输了交易号再回车：记下这一笔，收齐了直接结清
+      await page.keyboard.type('TP20261205', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
     } finally {

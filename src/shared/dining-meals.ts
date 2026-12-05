@@ -50,6 +50,8 @@ export interface MealEntryPreview {
   visitId: number;
   tagCode: string;
   guest: string;
+  /** 入场时刻（1205-13） */
+  checkedInAt: string;
   ticketName: string | null;
   period: { key: MealPeriodKey; label: string; range: string; price: number } | null;
   /** 这次来访能用几餐、已经用了几餐（含餐的） */

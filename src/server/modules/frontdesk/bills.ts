@@ -96,6 +96,11 @@ export const PostInput = z
      * 不扣今天的沽清（与补录纸质单同一个做法），用料照样扣。不带时与升级前的请求完全相同（幂等摘要不变）
      */
     noKitchen: z.literal(true).optional(),
+    /**
+     * 补单台不选技师（1205-08，店主 2026-12-05）：需要技师的项目先挂上、交给钟房在「待派钟」里补派（同后台关掉「挂账必须选技师」时）。
+     * 只有收银台 / 发卡台的补单接口认（frontdesk/routes.ts）；不带时与升级前的请求完全相同（幂等摘要不变）
+     */
+    techLater: z.literal(true).optional(),
     /** 8.1.15（块 B3）：整单备注、送达房号，写进这一单每道菜的出品单；不带时与升级前的请求完全相同（幂等摘要不变） */
     orderNote: OrderNoteField,
     deliverRoom: DeliverRoomField,
@@ -108,6 +113,8 @@ export interface PostOptions {
   session?: Omit<SessionPostOptions, 'backfill'>;
   /** 房态排队的钟（8.3.57 FL3，房2）：需要技师的项目这时先不选技师（前一个下钟时才派），不受「挂账必须选技师」限制 */
   queued?: boolean;
+  /** 认不认请求里的 `techLater`（1205-08）：只有收银台 / 发卡台补单接口带 true，别的入口带了一律拒绝 */
+  allowTechLater?: boolean;
   /** 点单页下单：只能点进厨房的菜（其他项目、手动金额请到前台登记） */
   dining?: { onlyKitchen: boolean };
   /**
@@ -203,6 +210,7 @@ export async function postCharges(deps: Deps, visitId: number, raw: PostInputDat
 export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: PostInputParsed, meta: PostTxMeta, ctx: OpContext, options: PostOptions = {}): Promise<PostResult> {
   const { key, requestHash, backfill, channel } = meta;
   if (input.noKitchen && !options.allowNoKitchen) throw badRequest('这个入口不能用「不出厨房单」（只有收银台补单可以）', { field: 'noKitchen' });
+  if (input.techLater && !options.allowTechLater) throw badRequest('这个入口要选技师（只有收银台补单可以先不选）', { field: 'techLater' });
   const at = backfill?.at ?? ctx.at ?? new Date();
   // ③ 来访 → 账单
   const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
@@ -285,7 +293,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       }
       tier = chosen;
       tech = t;
-    } else if (withTech && techRules.requireTechnician && !options.queued) {
+    } else if (withTech && techRules.requireTechnician && !options.queued && !input.techLater) {
       throw unprocessable('TECHNICIAN_REQUIRED', `「${item!.name}」需要选技师与上钟方式（轮钟、点钟或扩钟）`);
     }
     const listed = priceLine(item, tier, l.quantity, '有项目已停用，请刷新后重新选择');
