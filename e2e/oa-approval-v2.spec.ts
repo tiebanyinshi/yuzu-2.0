@@ -59,7 +59,7 @@ test.describe('OA 审批 2.0', () => {
     await page.getByTestId('oa-approval-zone-repair').getByTestId(`oa-approval-star-${code}`).click();
     await expect(page.getByTestId('oa-approval-common')).toContainText(name);
 
-    // 创建人指定的编辑人（普通员工，没有后台入口）：在「审批」页的「我能编辑的模板」里能打开编辑
+    // 创建人指定的编辑人（普通员工，没有后台入口）：在「审批」页的「模板管理」里能打开编辑，列表上有创建人与最近修改人
     const editor = `ed${stamp}`;
     const hired = await page.request.post('/api/staff', { data: { username: editor, displayName: `编辑人${stamp}`, position: 'front.staff', password: 'yuzu2026' } });
     expect(hired.status(), await hired.text()).toBe(201);
@@ -88,6 +88,9 @@ async function editorCanEdit(browser: Browser, username: string, stamp: string, 
   await p.goto('/oa/approvals');
   await p.getByTestId('oa-my-templates').click();
   await expect(p.getByTestId('oad-list')).toContainText(name);
+  await expect(p.getByTestId(`oad-created-${id}`)).toContainText('林岚');
+  // 最近一次改动是店主指定编辑人
+  await expect(p.getByTestId(`oad-updated-${id}`)).toContainText('林岚');
   await p.getByTestId(`oad-edit-${id}`).click();
   await expect(p.getByTestId('oad-name')).toHaveValue(name);
   await ctx.close();

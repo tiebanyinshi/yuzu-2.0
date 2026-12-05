@@ -431,6 +431,10 @@ export interface TemplateDraft {
 export interface ManagedTemplate extends ApprovalTemplate {
   createdBy: number | null;
   createdByName: string | null;
+  /** 新建时间；最近一次改动（新建、修改、发布、停用、改编辑人）的人与时间（版本日志，8.3.61 之前的内置模板没有） */
+  createdAt: string | null;
+  updatedByName: string | null;
+  updatedAt: string | null;
   editors: { id: number; name: string }[];
   /** 当前的人能做什么 */
   can: { edit: boolean; editors: boolean; status: boolean; delete: boolean };

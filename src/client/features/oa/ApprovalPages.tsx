@@ -2,7 +2,7 @@
 //   · 列表：待我审批、我发起的、抄送我的、我处理过的（状态筛选、往下翻）；「发起审批」到 ApprovalForm.tsx。
 //   · 详情：表单内容、附件、审批链、时间线；审批人通过 / 驳回（必填原因）/ 转交，发起人撤销 / 催办 / 修改后重新提交，相关的人评论；抄送人打开记已读；等谁审批就能「找他聊」（OA-16）。
 //   · 提交与处理带操作编号、先记在本机再发；没收到结果的在列表页上方查回、原样重提或作废（只看本人的）。
-//   · 8.3.61（docs/OA_APPROVAL_V2.md 第 5 节）：自己建的、或被创建人指定为编辑人的模板，在这里「我能编辑的模板」里改
+//   · 8.3.61（docs/OA_APPROVAL_V2.md 第 5 节）：自己建的、或被创建人指定为编辑人的模板，在这里「模板管理」里改
 //     （被指定的普通员工没有后台「办公审批」的入口，店主 2026-12-05「创建人或创建人指定的可以对模板进行编辑」）。
 //   · 8.3.61（docs/OA_APPROVAL_V2.md 第 4 节）：审批人可以「退回」到之前通过过的某一级（写原因，那一级起重新审）；结束了的单可以「归档」，列表里按「已归档」筛。
 
@@ -89,9 +89,13 @@ function ApprovalListPage() {
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-[17px] font-bold text-ink md:hidden">审批</h1>
           {!!editable.data?.length && (
-            <Link to="/oa/approvals/templates" className="tap relative ml-auto inline-flex h-9 shrink-0 items-center gap-1 text-[14px] font-semibold text-pine" data-testid="oa-my-templates">
+            <Link
+              to="/oa/approvals/templates"
+              className="tap relative ml-auto inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-line-strong bg-card px-3 text-[14px] font-semibold text-ink hover:border-pine"
+              data-testid="oa-my-templates"
+            >
               <PenLine className="size-4" />
-              我能编辑的模板
+              模板管理
             </Link>
           )}
           <Link
@@ -167,16 +171,16 @@ function ApprovalListPage() {
   );
 }
 
-/** 我能编辑的模板：与后台「审批流程模板」同一个列表与设计器，服务端只给自己建的、被指定的（管理员全部） */
+/** 模板管理（员工端）：与后台「审批流程模板」同一个列表与设计器，服务端只给自己建的、被指定的（管理员全部） */
 function MyTemplatesPage() {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader dateMode="calendar" title="我能编辑的模板" subtitle="自己建的、或创建人指定你编辑的审批模板；停用、删除请找管理员" />
+        <PageHeader dateMode="calendar" title="模板管理" subtitle="自己建的、或创建人指定你编辑的审批模板，看得到创建人与最近修改人；停用、删除请找管理员" />
       </div>
       <div className="mx-auto w-full max-w-5xl space-y-3 p-3 md:p-7">
         <div className="flex items-center justify-between gap-2">
-          <h1 className="text-[17px] font-bold text-ink md:hidden">我能编辑的模板</h1>
+          <h1 className="text-[17px] font-bold text-ink md:hidden">模板管理</h1>
           <Link to="/oa/approvals" className="tap relative inline-flex shrink-0 items-center gap-0.5 text-[13px] font-semibold text-pine md:ml-auto">
             <ChevronLeft className="size-4" />
             审批列表

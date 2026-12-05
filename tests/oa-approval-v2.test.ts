@@ -86,6 +86,10 @@ describe('模板 2.0：权限与状态', () => {
     const byEng = await edit(emp.eng!, g.body, '物品领用B');
     expect(byEng.status, JSON.stringify(byEng.body)).toBe(200);
     expect(byEng.body).toMatchObject({ name: '物品领用B', can: { edit: true, editors: false } });
+    // 列表上的创建人与最近修改人（版本日志）
+    expect(byEng.body).toMatchObject({ createdByName: 'v2_hrs', updatedByName: 'v2_eng' });
+    expect(byEng.body.createdAt).not.toBeNull();
+    expect(byEng.body.updatedAt).not.toBeNull();
     // 被指定编辑人不能新建、也不能再指定别人
     expect((await create(emp.eng!, { ...model('goods'), name: '工程物品' })).status).toBe(403);
     // 旧版本被拒

@@ -117,7 +117,18 @@ export function DesignerTab() {
       className: 'max-lg:hidden',
       cell: (t) => (t.flow ? t.flow.map((n) => n.label).join(' → ') : '按「模板设置」'),
     },
-    { key: 'owner', header: '创建人 / 编辑人', className: 'max-md:hidden', cell: (t) => [t.createdByName ?? '系统', ...t.editors.map((e) => e.name)].join('、') },
+    {
+      key: 'owner',
+      header: '创建人',
+      className: 'max-md:hidden',
+      cell: (t) => <Who name={t.createdByName ?? '系统内置'} at={t.createdAt} testId={`oad-created-${t.id}`} />,
+    },
+    {
+      key: 'updated',
+      header: '最近修改',
+      cell: (t) => (t.updatedByName ? <Who name={t.updatedByName} at={t.updatedAt} testId={`oad-updated-${t.id}`} /> : <span className="text-ink-3">—</span>),
+    },
+    { key: 'editors', header: '编辑人', className: 'max-lg:hidden', cell: (t) => (t.editors.length ? t.editors.map((e) => e.name).join('、') : <span className="text-ink-3">—</span>) },
     { key: 'used', header: '用过', align: 'right', className: 'max-md:hidden', cell: (t) => <span className="num">{t.usedCount}</span> },
     {
       key: 'ops',
@@ -188,6 +199,16 @@ export function DesignerTab() {
       <EditorsDialog template={editors} options={opt} onClose={() => setEditors(null)} />
       <StatusDialog template={acting} onClose={() => setActing(null)} />
     </Card>
+  );
+}
+
+/** 谁、什么时候（创建人、最近修改人） */
+function Who({ name, at, testId }: { name: string; at: string | null; testId: string }) {
+  return (
+    <span className="block leading-tight" data-testid={testId}>
+      <span className="block text-ink">{name}</span>
+      {at && <span className="num block text-[12px] text-ink-3">{formatDateTime(at)}</span>}
+    </span>
   );
 }
 

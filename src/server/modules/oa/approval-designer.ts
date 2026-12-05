@@ -98,7 +98,14 @@ const BuiltinEditInput = z.object({
 const StatusInput = z.object({ version: z.number().int().positive(), status: z.enum(['published', 'disabled', 'deleted']), note: z.string().trim().max(200).default('') });
 const EditorsInput = z.object({ version: z.number().int().positive(), staffIds: z.array(z.number().int().positive()).max(20, '编辑人最多 20 位') });
 
-type Row = ApprovalTemplate & { createdBy: number | null; createdByName: string | null; usedCount: number };
+type Row = ApprovalTemplate & {
+  createdBy: number | null;
+  createdByName: string | null;
+  usedCount: number;
+  createdAt: Date | null;
+  updatedByName: string | null;
+  updatedAt: Date | null;
+};
 
 const isAdmin = (actor: Actor) => can(actor, 'oa.templates');
 const canCreate = (actor: Actor) => isAdmin(actor) || can(actor, 'oa.templateCreate');
@@ -106,8 +113,16 @@ const canCreate = (actor: Actor) => isAdmin(actor) || can(actor, 'oa.templateCre
 async function rowsOf(db: Db, where: Fragment): Promise<Row[]> {
   return db<Row[]>`
     SELECT ${TEMPLATE_COLS(db)}, t.created_by, (SELECT s.display_name FROM staff s WHERE s.id = t.created_by) AS created_by_name,
-           (SELECT count(*)::int FROM oa_approvals a WHERE a.template_id = t.id) AS used_count
+           (SELECT count(*)::int FROM oa_approvals a WHERE a.template_id = t.id) AS used_count,
+           -- 创建时间、最近一次改动的人与时间（版本日志；8.3.61 之前的内置模板没有）
+           (SELECT min(v.created_at) FROM oa_template_versions v WHERE v.template_id = t.id) AS created_at,
+           lv.updated_by_name, lv.updated_at
     FROM oa_approval_templates t
+    LEFT JOIN LATERAL (
+      SELECT s.display_name AS updated_by_name, v.created_at AS updated_at
+      FROM oa_template_versions v JOIN staff s ON s.id = v.staff_id
+      WHERE v.template_id = t.id ORDER BY v.id DESC LIMIT 1
+    ) lv ON true
     WHERE ${where}
     ORDER BY t.sort, t.id`;
 }
@@ -150,6 +165,9 @@ async function managed(db: Db, actor: Actor, rows: Row[]): Promise<ManagedTempla
       ...toTemplate(r),
       createdBy: r.createdBy === null ? null : Number(r.createdBy),
       createdByName: r.createdByName,
+      createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : null,
+      updatedByName: r.updatedByName,
+      updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : null,
       editors,
       usedCount: r.usedCount,
       can: rights(
