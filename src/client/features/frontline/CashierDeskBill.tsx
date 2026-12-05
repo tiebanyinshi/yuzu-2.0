@@ -469,8 +469,6 @@ export function CashierDeskBill({
                 {v.member.status === 'frozen' && <span className="ml-1 font-bold text-clay">已冻结</span>}
               </span>
             )}
-            {/* 2026-12-04 收银需求 10：团队手牌的套餐与备注（买单、补单都看得到） */}
-            <TeamCard visitId={v.id} className="w-full" />
             {/* 会员条（I14 / I15）：可用储值（已扣到期赠金、加回押着的储值押金）、今日额度，滴卡就写明够不够这一单 */}
             {open && mateStream.mine && <MemberPayStrip d={mateStream.mine} due={stream.dueShown} onRecharge={stream.recharge} />}
             <span className="num text-[12.5px] text-ink-3">
@@ -495,7 +493,10 @@ export function CashierDeskBill({
               </span>
             )}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto" data-testid="bill-lines">
+          {/* 收银台抢救（店主 2026-12-05）：抬头之外的块（团队卡、整单优惠与调整）都在滚动区里，抬头与底下的小计不再把明细挤没 */}
+          <div className="min-h-[120px] flex-1 overflow-y-auto" data-testid="bill-lines">
+            {/* 2026-12-04 收银需求 10：团队手牌的套餐与备注（买单、补单都看得到） */}
+            <TeamCard visitId={v.id} className="mx-5 my-2" />
             {/* 结账前的提醒：钟单、出菜、客房、房间使用单（能就地退房、结束使用、确认没上钟的） */}
             {open && p && <CashierDeskNotices p={p} unstartedOk={unstartedOk} setUnstartedOk={setUnstartedOk} locked={op.locked} onRoomDone={() => refreshTeam([v.id])} onDialog={setRoomDlg} />}
             {/* 已结的手牌：这张结账单用了的优惠与赠送（柚子原来的那一块，没用就不画） */}
@@ -677,120 +678,120 @@ export function CashierDeskBill({
             })}
             {v.lines.length === 0 && <p className="px-5 py-8 text-center text-[13px] text-ink-3">这张手牌还没有挂消费，只有门票。敲 /bd（补单）加项目。</p>}
             {mateStream.after}
-          </div>
-          {(activeReduce || Object.keys(payByMap).length > 0 || activeCoupons.length > 0 || heldDeposits.length > 0 || refundedDeposits.length > 0 || perkCoupon || autoDiscount || countCard) && (
-            <div className="shrink-0 border-t border-line px-5 py-2.5" data-testid="bill-adjust">
-              <div className="text-[12px] font-semibold text-ink-3">整单优惠与调整</div>
-              {activeReduce && (
-                <div className="mt-1 flex items-center gap-3 text-[13.5px]">
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">整单减免</span> · {activeReduce.reason} <span className="text-[12px] text-ink-3">{activeReduce.approverName}已授权，收款时自动带上</span>
-                  </span>
-                  <Money cents={-activeReduce.amount} signed className="font-semibold" />
-                  <Button variant="secondary" size="sm" onClick={() => setReduce(null)} disabled={paying}>
-                    撤销
-                  </Button>
-                </div>
-              )}
-              {autoDiscount && (
-                <div className="mt-1 flex items-center gap-3 text-[13.5px]">
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">会员折扣</span> · {autoDiscount.name} <span className="text-[12px] text-ink-3">收款时自动带上</span>
-                  </span>
-                  <Money cents={-autoDiscount.amount} signed className="font-semibold" />
-                </div>
-              )}
-              {countCard && (
-                <div className="mt-1 flex items-center gap-3 text-[13.5px]">
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">次卡</span> · {countCard.names}{' '}
-                    <span className={cn('text-[12px]', countCard.problem ? 'font-semibold text-clay' : 'text-ink-3')}>{countCard.problem ?? '用了次卡就不打会员折扣'}</span>
-                  </span>
-                  <Money cents={-countCard.amount} signed className="font-semibold" />
-                  <Button variant="secondary" size="sm" disabled={paying} onClick={() => setCardUses({ key: teamKey, uses: {} })}>
-                    撤销
-                  </Button>
-                </div>
-              )}
-              {perkCoupon && (
-                <div className="mt-1 flex items-center gap-3 text-[13.5px]">
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">券</span> · {perkCoupon.templateName}{' '}
-                    <span className="text-[12px] text-ink-3">{perkCoupon.gift ? `签赠 · ${giftOriginText(perkCoupon.gift)} · ` : ''}用了券就不打会员折扣</span>
-                  </span>
-                  <Money cents={-perkCoupon.amount} signed className="font-semibold" />
-                  <Button variant="secondary" size="sm" disabled={paying} onClick={() => setPerk(null)}>
-                    撤销
-                  </Button>
-                </div>
-              )}
-              {activeCoupons.map((c) => (
-                <div key={c.holdId} className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid={`group-buy-${c.holdId}`}>
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">团购券</span> · {COUPON_PLATFORM_LABELS[c.platform]} 尾号 {c.code.slice(-4)}
-                    {c.dealName ? ` · ${c.dealName}` : ''} · {c.coverText}
-                    {activeCoupons.some((y) => y.visitId !== c.visitId) ? ` · 手牌 ${c.tagCode}` : ''}{' '}
-                    <span className={c.problem ? 'text-[12px] text-clay' : 'text-[12px] text-ink-3'}>
-                      {c.problem ?? (c.amount < c.faceCents ? `面值 ${formatYuan(c.faceCents)}，多的不找零` : '收款时自动带上')}
+            {(activeReduce || Object.keys(payByMap).length > 0 || activeCoupons.length > 0 || heldDeposits.length > 0 || refundedDeposits.length > 0 || perkCoupon || autoDiscount || countCard) && (
+              <div className="border-t border-line bg-paper-2 px-5 py-2.5" data-testid="bill-adjust">
+                <div className="text-[12px] font-semibold text-ink-3">整单优惠与调整</div>
+                {activeReduce && (
+                  <div className="mt-1 flex items-center gap-3 text-[13.5px]">
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold">整单减免</span> · {activeReduce.reason} <span className="text-[12px] text-ink-3">{activeReduce.approverName}已授权，收款时自动带上</span>
                     </span>
-                  </span>
-                  <Money cents={-c.amount} signed className="font-semibold" />
-                  <Button variant="secondary" size="sm" disabled={paying} onClick={() => removeCoupon(c)}>
-                    撤掉
-                  </Button>
-                </div>
-              ))}
-              {heldDeposits.map((d) => (
-                <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid={`deposit-held-${d.id}`}>
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">{TAG_DEPOSIT_KIND_LABELS[d.kind ?? 'deposit']}</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
-                    {d.ref && <span className="num"> · {d.ref}</span>}
-                    {d.payerNote && ` · ${d.payerNote}`} <span className="text-[12px] text-ink-3">{d.method === 'wallet' ? '结账时退回会员储值' : '结账时自动抵'}</span>
-                  </span>
-                  <Money cents={d.amount} className="font-semibold" />
-                  {/* 预付当前消费（8.3.28 I05）：补打确认单给客人签字 */}
-                  {d.kind === 'current_bill_prepay' && (
-                    <Button variant="secondary" size="sm" onClick={() => openPrepayReceipt(v.id, d.id)} data-testid={`prepay-receipt-${d.id}`}>
-                      确认单
+                    <Money cents={-activeReduce.amount} signed className="font-semibold" />
+                    <Button variant="secondary" size="sm" onClick={() => setReduce(null)} disabled={paying}>
+                      撤销
                     </Button>
-                  )}
-                  <Button variant="secondary" size="sm" disabled={paying || refundOp.busy} onClick={() => void refundDeposit(v, d)}>
-                    {d.kind && d.kind !== 'deposit' ? '退预付' : '退押金'}
-                  </Button>
-                </div>
-              ))}
-              {/* 退过的押金也列着（同旧版押金框的列表）：金额划掉，写怎么退的、谁退的、几点 */}
-              {refundedDeposits.map((d) => (
-                <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px] text-ink-3" data-testid={`deposit-refunded-${d.id}`}>
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">{TAG_DEPOSIT_KIND_LABELS[d.kind ?? 'deposit']}</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
-                    {d.ref && <span className="num"> · {d.ref}</span>} · 已退 · {TAG_DEPOSIT_REFUND_LABELS[d.refundKind ?? 'manual']} · {d.refundedByName ?? ''}{' '}
-                    {d.refundedAt ? formatTime(d.refundedAt) : ''}
-                  </span>
-                  <Money cents={d.amount} className="line-through" />
-                </div>
-              ))}
-              {Object.entries(payByMap).map(([k, by]) => (
-                <div key={k} className="mt-1 flex items-center gap-3 text-[13.5px]">
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold">代付</span> · 手牌 {codeOf(Number(k))} 由 {codeOf(by)} 买单 <span className="text-[12px] text-ink-3">跟着 {codeOf(by)} 一起结</span>
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={paying}
-                    onClick={() => {
-                      const map = { ...payByMap };
-                      delete map[Number(k)];
-                      setPayBy({ key: teamKey, map });
-                    }}
-                  >
-                    撤销
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
+                  </div>
+                )}
+                {autoDiscount && (
+                  <div className="mt-1 flex items-center gap-3 text-[13.5px]">
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold">会员折扣</span> · {autoDiscount.name} <span className="text-[12px] text-ink-3">收款时自动带上</span>
+                    </span>
+                    <Money cents={-autoDiscount.amount} signed className="font-semibold" />
+                  </div>
+                )}
+                {countCard && (
+                  <div className="mt-1 flex items-center gap-3 text-[13.5px]">
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold">次卡</span> · {countCard.names}{' '}
+                      <span className={cn('text-[12px]', countCard.problem ? 'font-semibold text-clay' : 'text-ink-3')}>{countCard.problem ?? '用了次卡就不打会员折扣'}</span>
+                    </span>
+                    <Money cents={-countCard.amount} signed className="font-semibold" />
+                    <Button variant="secondary" size="sm" disabled={paying} onClick={() => setCardUses({ key: teamKey, uses: {} })}>
+                      撤销
+                    </Button>
+                  </div>
+                )}
+                {perkCoupon && (
+                  <div className="mt-1 flex items-center gap-3 text-[13.5px]">
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold">券</span> · {perkCoupon.templateName}{' '}
+                      <span className="text-[12px] text-ink-3">{perkCoupon.gift ? `签赠 · ${giftOriginText(perkCoupon.gift)} · ` : ''}用了券就不打会员折扣</span>
+                    </span>
+                    <Money cents={-perkCoupon.amount} signed className="font-semibold" />
+                    <Button variant="secondary" size="sm" disabled={paying} onClick={() => setPerk(null)}>
+                      撤销
+                    </Button>
+                  </div>
+                )}
+                {activeCoupons.map((c) => (
+                  <div key={c.holdId} className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid={`group-buy-${c.holdId}`}>
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold">团购券</span> · {COUPON_PLATFORM_LABELS[c.platform]} 尾号 {c.code.slice(-4)}
+                      {c.dealName ? ` · ${c.dealName}` : ''} · {c.coverText}
+                      {activeCoupons.some((y) => y.visitId !== c.visitId) ? ` · 手牌 ${c.tagCode}` : ''}{' '}
+                      <span className={c.problem ? 'text-[12px] text-clay' : 'text-[12px] text-ink-3'}>
+                        {c.problem ?? (c.amount < c.faceCents ? `面值 ${formatYuan(c.faceCents)}，多的不找零` : '收款时自动带上')}
+                      </span>
+                    </span>
+                    <Money cents={-c.amount} signed className="font-semibold" />
+                    <Button variant="secondary" size="sm" disabled={paying} onClick={() => removeCoupon(c)}>
+                      撤掉
+                    </Button>
+                  </div>
+                ))}
+                {heldDeposits.map((d) => (
+                  <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid={`deposit-held-${d.id}`}>
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold">{TAG_DEPOSIT_KIND_LABELS[d.kind ?? 'deposit']}</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
+                      {d.ref && <span className="num"> · {d.ref}</span>}
+                      {d.payerNote && ` · ${d.payerNote}`} <span className="text-[12px] text-ink-3">{d.method === 'wallet' ? '结账时退回会员储值' : '结账时自动抵'}</span>
+                    </span>
+                    <Money cents={d.amount} className="font-semibold" />
+                    {/* 预付当前消费（8.3.28 I05）：补打确认单给客人签字 */}
+                    {d.kind === 'current_bill_prepay' && (
+                      <Button variant="secondary" size="sm" onClick={() => openPrepayReceipt(v.id, d.id)} data-testid={`prepay-receipt-${d.id}`}>
+                        确认单
+                      </Button>
+                    )}
+                    <Button variant="secondary" size="sm" disabled={paying || refundOp.busy} onClick={() => void refundDeposit(v, d)}>
+                      {d.kind && d.kind !== 'deposit' ? '退预付' : '退押金'}
+                    </Button>
+                  </div>
+                ))}
+                {/* 退过的押金也列着（同旧版押金框的列表）：金额划掉，写怎么退的、谁退的、几点 */}
+                {refundedDeposits.map((d) => (
+                  <div key={d.id} className="mt-1 flex items-center gap-3 text-[13.5px] text-ink-3" data-testid={`deposit-refunded-${d.id}`}>
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold">{TAG_DEPOSIT_KIND_LABELS[d.kind ?? 'deposit']}</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
+                      {d.ref && <span className="num"> · {d.ref}</span>} · 已退 · {TAG_DEPOSIT_REFUND_LABELS[d.refundKind ?? 'manual']} · {d.refundedByName ?? ''}{' '}
+                      {d.refundedAt ? formatTime(d.refundedAt) : ''}
+                    </span>
+                    <Money cents={d.amount} className="line-through" />
+                  </div>
+                ))}
+                {Object.entries(payByMap).map(([k, by]) => (
+                  <div key={k} className="mt-1 flex items-center gap-3 text-[13.5px]">
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="font-semibold">代付</span> · 手牌 {codeOf(Number(k))} 由 {codeOf(by)} 买单 <span className="text-[12px] text-ink-3">跟着 {codeOf(by)} 一起结</span>
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={paying}
+                      onClick={() => {
+                        const map = { ...payByMap };
+                        delete map[Number(k)];
+                        setPayBy({ key: teamKey, map });
+                      }}
+                    >
+                      撤销
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="flex shrink-0 items-center justify-between gap-3 border-t border-line px-5 py-2.5 text-[12.5px] text-ink-3">
             <span>
               本手牌 <span className="num">{activeLines.length}</span> 项{v.ticket ? ' + 门票' : ''}

@@ -46,6 +46,7 @@
 - [`CANTEEN.md`](CANTEEN.md)：员工食堂 · 柚子饭堂
 - [`CASHIER.md`](CASHIER.md)：收银完善（v0.7.6 起）
 - [`CASHIER_MERGE.md`](CASHIER_MERGE.md)：收银合并：把同事做的收银员工作台对照进柚子
+- [`CASHIER_RESCUE.md`](CASHIER_RESCUE.md)：收银台抢救（店主 2026-12-05）
 - [`CASHIER_V8326.md`](CASHIER_V8326.md)：发卡台与收银台优化（8.3.26 起，收银台测试提需 I01–I24）
 - [`CONCIERGE.md`](CONCIERGE.md)：管家部 · 8.0.12
 - [`CONCIERGE_LINKS.md`](CONCIERGE_LINKS.md)：管家部与会员、资源系统联动
@@ -390,6 +391,7 @@
 - [`releases/v8.3.55.md`](releases/v8.3.55.md)：v8.3.55 · 大屏换到原地址、旧版删了：电视与导览屏开新版按 F10（QM15）
 - [`releases/v8.3.56.md`](releases/v8.3.56.md)：v8.3.56 · 收银需求清单 12-04 整份、前台各页适配不同屏幕、收进 5 套 UI skill
 - [`releases/v8.3.57-pr200.md`](releases/v8.3.57-pr200.md)：v8.3.57（#200）· 界面手艺的检查并进 check:gov
+- [`releases/v8.3.57.md`](releases/v8.3.57.md)：v8.3.57 · 一线几条按需求方（FL2–FL6）：排队的钟、改已做完的安排、休息大厅床位、锁牌外出押金可收可不收、换退不用写原因
 - [`releases/v8.3.58.md`](releases/v8.3.58.md)：v8.3.58 · 附件存到库外 S3（QM14）：备份对象清单、增量拷贝、恢复核对与异地副本增量上传
 - [`releases/v8.3.59.md`](releases/v8.3.59.md)：v8.3.59（#202）· 8.3.57 的更正记录与 CI 用时表
 - [`releases/v8.3.60.md`](releases/v8.3.60.md)：v8.3.60（#203）· 物料导入认三种表、追加 / 全部覆盖；采购商城 SKU 批量导入
