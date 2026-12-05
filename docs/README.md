@@ -418,5 +418,6 @@
 - [`releases/v8.3.82.md`](releases/v8.3.82.md)：v8.3.82 · 收银台结账金额特征化用例
 - [`releases/v8.3.83.md`](releases/v8.3.83.md)：v8.3.83 · 主手牌先走时提示还没选票种的成员
 - [`releases/v8.3.85.md`](releases/v8.3.85.md)：v8.3.85 · 人脸 2.0：本机模型、动态录入（转头 + 语音）、直接刷脸打卡、试运行与拦
+- [`releases/v8.3.87.md`](releases/v8.3.87.md)：v8.3.87 · 食堂刷脸核餐：门口终端扫码与刷脸并存
 
 <!-- docs-index:end -->
