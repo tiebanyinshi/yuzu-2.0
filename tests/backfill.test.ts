@@ -185,8 +185,7 @@ describe('补录纸质单：接待、挂账、结账按实际时间', () => {
 
   it('散客补记会员要核对已结来访；两段首尾相接仍能补记', async () => {
     const m = await createMember(ctx, '补记时段会员');
-    const openGuestAt = async (tagCode: string, at: Date) =>
-      (await checkin(deps(), { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] }, { actor: clerkActor(), at })).visits[0]!.id;
+    const openGuestAt = async (tagCode: string, at: Date) => (await checkin(deps(), { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] }, { actor: clerkActor(), at })).visits[0]!.id;
     const ended = ago(1);
     const guest = await openGuestAt('B075', ago(3));
     await pastVisit('B076', ago(2), ended, m.id);
