@@ -202,7 +202,7 @@ describe('部分自付', () => {
 });
 
 describe('部分自付 · 主手牌先走（收银台排查 2026-12-05）', () => {
-  it('主手牌先走收过全团预付以后，自付的成员离场不再要另收一笔自付预付（原来同一笔收两次，最后结账才多退）', async () => {
+  it('主手牌先走收过全团预付以后，已押着的部分成员离场不再另收（原来同一笔收两次）；主手牌走后新加的自付照样要收', async () => {
     const pk = await api<GroupPackage[]>(ctx.app, ctx.owner, 'POST', '/api/group-packages', {
       code: 'BF-3',
       name: '洗浴挂主（主牌先走）',
@@ -219,6 +219,13 @@ describe('部分自付 · 主手牌先走（收银台排查 2026-12-05）', () =
     // 成员：自付 ¥88 已含在主手牌收的全团预付里，不再要另收
     const s = (await split(v.T037!))!;
     expect(s).toMatchObject({ selfAmount: 8800, prepaid: 0, needPrepay: 0 });
+    // 主手牌走了以后又加的自付消费没人押着（Codex 安全审查 #223）：照样要收，只收全团还差的那部分
+    expect((await post(v.T037!, fruit, 8800)).status).toBe(200);
+    const s2 = (await split(v.T037!))!;
+    expect(s2).toMatchObject({ selfAmount: 17600, prepaid: 0, needPrepay: 8800 });
+    expect(code(await leave(v.T037!))).toBe('PREPAY_REQUIRED');
+    expect((await deposit(v.T037!, { amount: 8800, kind: 'current_bill_prepay' })).status).toBe(200);
+    expect((await split(v.T037!))!.needPrepay).toBe(0);
     expect((await leave(v.T037!)).status).toBe(200);
     await settleAll([v.T036!, v.T037!, v.T038!]);
   });
