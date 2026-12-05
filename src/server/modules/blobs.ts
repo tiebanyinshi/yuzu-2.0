@@ -155,16 +155,65 @@ export async function queryBlobManifestObjects(db: Db): Promise<BlobManifestObje
   return [...byKey.values()].sort(compareKey);
 }
 
-/** 会话级共享咨询锁（排在所有业务锁之前，LOCKING.md 总则）：备份与写入期间持有，不开启事务，与 S4 GC 的独占锁互斥 */
-export async function withBlobGcSharedLock<T>(sql: Sql, fn: (conn: Db) => Promise<T>): Promise<T> {
+/** 给 postgres.js 的 ReservedSql 挂上 begin()（库类型声明继承 Sql 但运行时未挂 begin），在同一保留连接上开显式事务，避免再从连接池借连接导致死锁 */
+function attachReservedBegin(conn: Awaited<ReturnType<Sql['reserve']>>): Sql {
+  const wrapped = conn as unknown as Sql;
+  (wrapped as { begin: Sql['begin'] }).begin = (async (optionsOrFn: unknown, maybeFn?: unknown) => {
+    const fn = (typeof optionsOrFn === 'function' ? optionsOrFn : maybeFn) as (tx: Tx) => Promise<unknown>;
+    const opts = typeof optionsOrFn === 'string' ? optionsOrFn.replace(/[^a-z ]/gi, '').trim() : '';
+    await conn.unsafe(opts ? `BEGIN ${opts}` : 'BEGIN');
+    try {
+      const result = await fn(conn as unknown as Tx);
+      await conn.unsafe('COMMIT');
+      return result;
+    } catch (error) {
+      await conn.unsafe('ROLLBACK').catch(() => undefined);
+      throw error;
+    }
+  }) as Sql['begin'];
+  return wrapped;
+}
+
+/** 会话级共享咨询锁（排在所有业务锁之前，LOCKING.md 总则）：备份与写入期间持有，使用同一条保留连接执行查询与事务，避免连接池耗尽死锁，与 S4 GC 的独占锁互斥 */
+export async function withBlobGcSharedLock<T>(sql: Sql, fn: (conn: Sql) => Promise<T>): Promise<T> {
   const conn = await sql.reserve();
   let locked = false;
   try {
     await conn`SELECT pg_advisory_lock_shared(hashtext(${BLOB_GC_LOCK_KEY}))`;
     locked = true;
-    return await fn(conn as unknown as Db);
+    return await fn(attachReservedBegin(conn));
   } finally {
     if (locked) await conn`SELECT pg_advisory_unlock_shared(hashtext(${BLOB_GC_LOCK_KEY}))`.catch(() => undefined);
+    conn.release();
+  }
+}
+
+/** 会话级独占非阻塞咨询锁（S4 GC 专用）：拿不到（正有写入/回填/搬回/备份/另一轮 GC）立刻返回 { acquired: false }，不阻塞线上写入 */
+export async function withBlobGcExclusiveTryLock<T>(sql: Sql, fn: (conn: Sql) => Promise<T>): Promise<{ acquired: true; value: T } | { acquired: false }> {
+  const conn = await sql.reserve();
+  let locked = false;
+  try {
+    const [row] = await conn<{ ok: boolean }[]>`SELECT pg_try_advisory_lock(hashtext(${BLOB_GC_LOCK_KEY})) AS ok`;
+    if (!row?.ok) return { acquired: false };
+    locked = true;
+    const value = await fn(attachReservedBegin(conn));
+    return { acquired: true, value };
+  } finally {
+    if (locked) await conn`SELECT pg_advisory_unlock(hashtext(${BLOB_GC_LOCK_KEY}))`.catch(() => undefined);
+    conn.release();
+  }
+}
+
+/** 会话级独占咨询锁（S4 人工从隔离区拿回使用，排在所有业务锁之前）：避免与并发 GC 清理或并发写入互相踩踏 */
+export async function withBlobGcExclusiveLock<T>(sql: Sql, fn: (conn: Sql) => Promise<T>): Promise<T> {
+  const conn = await sql.reserve();
+  let locked = false;
+  try {
+    await conn`SELECT pg_advisory_lock(hashtext(${BLOB_GC_LOCK_KEY}))`;
+    locked = true;
+    return await fn(attachReservedBegin(conn));
+  } finally {
+    if (locked) await conn`SELECT pg_advisory_unlock(hashtext(${BLOB_GC_LOCK_KEY}))`.catch(() => undefined);
     conn.release();
   }
 }
@@ -196,14 +245,32 @@ export async function setBlobOffloadMode(sql: Sql, store: BlobStore | null, mode
   return { before, after: mode };
 }
 
-/** 登记一个已经写好、读回核对过的对象（在业务事务里调）；同一安全域同一份内容只有一行，返回它的编号 */
+/** 登记一个已经写好、读回核对过的对象（在业务事务里调）；同一安全域同一份内容只有一行，返回它的编号；若该对象正在 S4 隔离区则自动标为已拿回并记审计 */
 export async function registerBlobObject(tx: Tx, o: { domain: BlobDomain; sha256: string; sizeBytes: number }): Promise<number> {
   const key = blobKey(o.domain, o.sha256);
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO blob_objects (domain, key, sha256, size_bytes) VALUES (${o.domain}, ${key}, ${o.sha256}, ${o.sizeBytes})
     ON CONFLICT (key) DO UPDATE SET status = 'stored', updated_at = now()
     RETURNING id`;
-  return Number(row!.id);
+  const objectId = Number(row!.id);
+  const [hasQuarantine] = await tx<{ ok: boolean }[]>`SELECT to_regclass('public.blob_gc_quarantine') IS NOT NULL AS ok`;
+  if (hasQuarantine?.ok) {
+    const [restored] = await tx<{ id: number }[]>`
+      UPDATE blob_gc_quarantine
+      SET status = 'restored', restored_at = now(), restore_reason = 're_referenced', object_id = COALESCE(object_id, ${objectId})
+      WHERE key = ${key} AND status = 'quarantined'
+      RETURNING id`;
+    if (restored) {
+      await writeAudit(tx, {
+        staffId: null,
+        action: 'blob_gc_restored',
+        targetType: 'blob',
+        targetId: key,
+        detail: { quarantineId: Number(restored.id), objectId, domain: o.domain, reason: 're_referenced' },
+      });
+    }
+  }
+  return objectId;
 }
 
 /** 读库外对象出了问题（丢了、摘要不对）：记审计（后台核对把状态改掉；读的人拿到明确的错误，不拿半截内容） */
@@ -218,10 +285,11 @@ export interface BlobVerifyReport {
   unavailable: string | null;
 }
 
-/** 后台核对：按「最久没核对」取 limit 个（可以只核对一个安全域），对上的记核对时刻，丢了、不对的改状态并记审计；卷用不了就停下 */
+/** 后台核对：按「最久没核对」取 limit 个在线对象（跳过已进隔离区与已清理的；可以只核对一个安全域），对上的记核对时刻，丢了、不对的改状态并记审计；卷用不了就停下 */
 export async function verifyBlobObjects(sql: Sql, store: BlobStore, opts: { limit?: number; domain?: BlobDomain } = {}): Promise<BlobVerifyReport> {
   const rows = await sql<{ id: number; key: string; domain: string; sizeBytes: string | number; status: string }[]>`
-    SELECT id, key, domain, size_bytes, status FROM blob_objects WHERE ${opts.domain ?? null}::text IS NULL OR domain = ${opts.domain ?? null}
+    SELECT id, key, domain, size_bytes, status FROM blob_objects
+    WHERE status NOT IN ('quarantined', 'deleted') AND (${opts.domain ?? null}::text IS NULL OR domain = ${opts.domain ?? null})
     ORDER BY verified_at NULLS FIRST, id LIMIT ${opts.limit ?? 200}`;
   const report: BlobVerifyReport = { checked: 0, problems: [], unavailable: null };
   for (const r of rows) {
@@ -251,9 +319,11 @@ export async function verifyBlobObjects(sql: Sql, store: BlobStore, opts: { limi
   return report;
 }
 
-/** 全部核对一遍（运维命令 blob-check --verify、回填完以后）：每批 500 个，核对数到了登记数就停；卷用不了停在半路 */
+/** 全部核对一遍（运维命令 blob-check --verify、回填完以后）：每批 500 个在线对象，核对数到了登记数就停；卷用不了停在半路 */
 export async function verifyAllBlobObjects(sql: Sql, store: BlobStore, opts: { domain?: BlobDomain } = {}): Promise<BlobVerifyReport> {
-  const [c] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM blob_objects WHERE ${opts.domain ?? null}::text IS NULL OR domain = ${opts.domain ?? null}`;
+  const [c] = await sql<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM blob_objects
+    WHERE status NOT IN ('quarantined', 'deleted') AND (${opts.domain ?? null}::text IS NULL OR domain = ${opts.domain ?? null})`;
   const all: BlobVerifyReport = { checked: 0, problems: [], unavailable: null };
   while (all.checked < c!.n) {
     const r = await verifyBlobObjects(sql, store, { limit: Math.min(500, c!.n - all.checked), domain: opts.domain });
@@ -281,11 +351,24 @@ export async function blobHealthOf(config: object): Promise<BlobHealth | null> {
   return store ? store.health() : null;
 }
 
-/** 运维命令 blob-check：开关、卷、培训内容放在哪、登记的对象各是什么状态（只读） */
+/** 运维命令 blob-check：开关、卷、培训内容放在哪、登记的对象各是什么状态、隔离区概览（只读） */
 export async function blobSummary(sql: Sql, config: object) {
   const [training] = await sql<{ db: number; external: number }[]>`
     SELECT count(*) FILTER (WHERE storage = 'db')::int AS db, count(*) FILTER (WHERE storage = 'external')::int AS external FROM training_blobs`;
   const objects = await sql<{ status: string; n: number; bytes: string }[]>`
     SELECT status, count(*)::int AS n, coalesce(sum(size_bytes), 0)::text AS bytes FROM blob_objects GROUP BY status ORDER BY status`;
-  return { mode: await blobOffloadMode(sql), health: await blobHealthOf(config), training: training!, objects };
+  const [hasQuarantine] = await sql<{ ok: boolean }[]>`SELECT to_regclass('public.blob_gc_quarantine') IS NOT NULL AS ok`;
+  const quarantine = hasQuarantine?.ok
+    ? (
+        await sql<{ n: number; bytes: string }[]>`
+          SELECT count(*)::int AS n, coalesce(sum(size_bytes), 0)::text AS bytes FROM blob_gc_quarantine WHERE status = 'quarantined'`
+      )[0]!
+    : { n: 0, bytes: '0' };
+  const gcRow = await settingRow<{ enabled?: unknown; quarantineDays?: unknown; rollbackWindowDays?: unknown }>(sql, 'blob_gc');
+  const gc = {
+    enabled: gcRow?.value?.enabled === true,
+    quarantineDays: typeof gcRow?.value?.quarantineDays === 'number' ? gcRow.value.quarantineDays : 7,
+    rollbackWindowDays: typeof gcRow?.value?.rollbackWindowDays === 'number' ? gcRow.value.rollbackWindowDays : 30,
+  };
+  return { mode: await blobOffloadMode(sql), health: await blobHealthOf(config), training: training!, objects, gc, quarantine };
 }
