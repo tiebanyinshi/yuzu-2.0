@@ -1,5 +1,18 @@
 # 变更记录
 
+## v8.3.84 · 收银后端整理：checkout.ts 按职责拆成 6 个文件
+
+店主 2026-12-05「希望拆分」（`docs/CASHIER_RESCUE.md` 第 4 节）。`src/server/modules/frontdesk/checkout.ts` 原来 1,403 行，拆成：
+
+- `checkout-input.ts` 请求格式（各种收款方式、结账与反结账的输入）
+- `checkout-preview.ts` 结账前核对
+- `checkout-payments.ts` 收款入账（手牌结账与桌台结账共用）
+- `checkout-void.ts` 反结账
+- `checkout-read.ts` 查询（结账单详情、用到的权益、某天的结账列表）
+- `checkout.ts` 只留结账本身（约 450 行），并照旧导出上面这些，调用方不用改
+
+**代码逐行不变**：除 4 个内部函数加 `export` 外没有一行逻辑改动（按行比对过）；结账金额特征化用例（8.3.82）与结账相关集成用例全过。
+
 ## v8.3.83 · 主手牌先走时提示还没选票种的成员
 
 收银台五个功能排查的 #11（`docs/CASHIER_RESCUE.md` 第 5 节）：主手牌先离场时，全团应收不含还没选票种的成员门票（照 CQ15 由最后结账的人补），原来收银员看不出来。

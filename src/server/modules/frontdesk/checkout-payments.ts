@@ -1,0 +1,288 @@
+// 结账的收款入账（从 checkout.ts 拆出，收银台抢救 2026-12-05）：收款的基本核对、合计核对、明细快照与逐笔入账（手牌结账与桌台结账共用）。
+// 加锁顺序见 checkout.ts 开头与 docs/LOCKING.md。
+
+import { formatHkd, hkdDue, rateText as hkdRateText, hkdWorth } from '@shared/cashier-v8230';
+import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
+import { MAX_COUNT_CARDS_PER_CHECKOUT } from '@shared/count-cards';
+import { companyReasonText } from '@shared/dining-v8224';
+import { formatYuan } from '@shared/money';
+import { can } from '@shared/permissions';
+import { z } from 'zod';
+import { consumeCompanyGrant } from '../../auth/grants';
+import type { Tx } from '../../db';
+import type { Deps, OpContext } from '../../lib/context';
+import { badRequest, conflict, forbidden, unprocessable } from '../../lib/errors';
+import { redeemCountCards } from '../count-cards';
+import { couponLines, redeemCoupon } from '../coupon-checkout';
+import type { MemberDiscountEntry } from '../member-discounts';
+import { lockPayTxForUse, markPayTxUsed } from '../pay-terminal';
+import { lockPlatformCode, redemptionOfCode } from '../platform-redemptions';
+import { assertNotVerified, lockVerificationForUse, markVerificationUsed } from '../platform-verify';
+import { chargeOnAccount } from '../receivables';
+import { consumeForCheckout } from '../wallet';
+import { Payment } from './checkout-input';
+import { loadFrontdeskRules } from './common';
+import { assertNotHeld } from './group-buy-holds';
+
+// ───────────────────────── 结账 ─────────────────────────
+
+export type CheckoutPaymentInput = z.infer<typeof Payment>;
+
+/** 收款的基本核对（手牌结账与桌台结账共用）：优惠最多一笔、「其他」要备注、储值要有权限、同一会员与同一张券不重复 */
+export function splitPayments(payments: CheckoutPaymentInput[], actor: OpContext['actor']) {
+  const wallets = payments.filter((p) => p.method === 'wallet');
+  const coupons = payments.filter((p) => p.method === 'coupon');
+  const discounts = payments.filter((p) => p.method === 'discount');
+  const storeCoupons = payments.filter((p) => p.method === 'store_coupon');
+  const memberDiscounts = payments.filter((p) => p.method === 'member_discount');
+  const countCards = payments.filter((p) => p.method === 'count_card');
+  const onAccounts = payments.filter((p) => p.method === 'on_account');
+  if (discounts.length > 1) throw badRequest('优惠 / 免单最多登记一笔，请合并金额后重新授权');
+  // 挂账（8.0.7）：一张结账单最多挂一个协议单位、一笔
+  if (onAccounts.length > 1) throw badRequest('一张结账单只能挂一笔账，请合并金额');
+  if (onAccounts.length && !can(actor, 'frontdesk.onAccount')) throw forbidden('当前岗位不能挂账，请值班经理以上结账');
+  // 券（v0.7.20）：每张结账单最多 1 张，不与优惠 / 免单同时用
+  if (storeCoupons.length > 1) throw badRequest('每张结账单最多用 1 张券');
+  if (storeCoupons.length && discounts.length) throw badRequest('券不能和优惠 / 免单同时用，请二选一');
+  // 会员折扣（v0.7.25，M13）：一张结账单只享一种，不与券、优惠 / 免单同用
+  if (memberDiscounts.length > 1) throw badRequest('一张结账单只享一种会员折扣');
+  if (memberDiscounts.length && (storeCoupons.length || discounts.length)) throw badRequest('会员折扣不能和券、优惠 / 免单同时用，请二选一');
+  // 次卡（v0.7.28，N5）：一张结账单最多几张卡、同一张卡合并成一笔；不和券、会员折扣、优惠 / 免单同时用（与它们之间一样二选一）
+  if (countCards.length > MAX_COUNT_CARDS_PER_CHECKOUT) throw badRequest(`一张结账单最多用 ${MAX_COUNT_CARDS_PER_CHECKOUT} 张次卡`);
+  if (new Set(countCards.map((c) => c.cardId)).size !== countCards.length) throw badRequest('同一张次卡请合并为一笔（抵几次写在一起）');
+  if (countCards.length && (storeCoupons.length || discounts.length || memberDiscounts.length)) throw badRequest('次卡不能和券、会员折扣、优惠 / 免单同时用，请二选一');
+  if (payments.some((p) => p.method === 'other' && !p.ref)) throw badRequest('「其他」收款请在备注里写明收的是什么');
+  // 公司承担（8.2.4）：一张结账单最多一笔；选「其他」要写说明
+  const companies = payments.filter((p) => p.method === 'company');
+  if (companies.length > 1) throw badRequest('公司承担一张结账单只能登记一笔，请合并金额后重新授权');
+  if (companies.some((p) => p.reason === 'other' && p.note.length < 2)) throw badRequest('公司承担选「其他」请写说明');
+  // 扫码收款（8.0.21）：只有微信、支付宝能带，同一笔不能登记两次
+  if (payments.some((p) => 'hkd' in p && p.hkd && (p.method !== 'cash' || p.payTxId))) throw badRequest('只有现金能收港元');
+  const payTxIds = payments.flatMap((p) => ('payTxId' in p && p.payTxId ? [{ method: p.method, id: p.payTxId }] : []));
+  if (payTxIds.some((x) => x.method !== 'wechat' && x.method !== 'alipay')) throw badRequest('只有微信、支付宝能用扫码收款');
+  if (new Set(payTxIds.map((x) => x.id)).size !== payTxIds.length) throw badRequest('同一笔扫码收款不能登记两次');
+  if (wallets.length && !can(actor, 'consume.create')) throw forbidden('当前岗位不能用会员储值收款');
+  if (new Set(wallets.map((w) => w.memberId)).size !== wallets.length) throw badRequest('同一位会员的储值支付请合并为一笔');
+  if (new Set(coupons.map((c) => `${c.platform}:${c.code}`)).size !== coupons.length) throw badRequest('同一张团购券不能登记两次');
+  return { wallets, coupons, discounts, storeCoupons, memberDiscounts, countCards, onAccounts };
+}
+
+/** 收款合计必须等于应收（手牌结账与桌台结账共用） */
+export function assertSettled(payments: CheckoutPaymentInput[], total: number) {
+  const paid = payments.reduce((s, p) => s + p.amount, 0);
+  if (paid !== total) {
+    throw unprocessable('NOT_SETTLED', paid < total ? `还差 ${formatYuan(total - paid)} 没有收，结清才能离店` : `收款合计多了 ${formatYuan(paid - total)}，请核对（现金找零不用登记，按应收金额记）`, {
+      total,
+      paid,
+    });
+  }
+  return paid;
+}
+
+/**
+ * 部门营业额快照（v0.7.6）：记好收款（含优惠 / 免单）之后调用，按这次要结的有效明细记下各部门、各项目的数量与金额，
+ * 优惠按金额比例分摊到各项（数据库函数 yuzu_snapshot_checkout_items，升级时也用它给已有的结账单补记）。手牌、桌台结账共用。
+ * 补录到更早时刻的结账也按这一刻的有效明细记：之后才转走、作废的明细不算进来，与结账金额一致
+ */
+export async function snapshotCheckoutItems(tx: Tx, checkoutId: number) {
+  await tx`SELECT yuzu_snapshot_checkout_items(${checkoutId}, true)`;
+}
+/**
+ * 登记这张结账单的收款（手牌结账与桌台结账共用）：会员储值按会员 id 升序逐位记账（同一事务里生成消费单与余额流水），
+ * 团购券（同一平台同一券码只能有一笔有效登记）、现金类、优惠 / 免单（已核销的当场授权）。
+ */
+export async function recordCheckoutPayments(
+  tx: Tx,
+  deps: Deps,
+  a: {
+    checkoutId: number;
+    checkoutNo: string;
+    payments: CheckoutPaymentInput[];
+    discount: { reason: string; approverId: number; grantId: string } | null;
+    /** 储值消费单备注里的手牌号；桌台结账时为桌号（tables） */
+    tagCodes: string[];
+    tables?: string[];
+    /** 这次结的账单（券按这些账单上的明细算抵扣）与客人里的会员（会员的券只能用在自己结账时） */
+    billIds: number[];
+    memberIds: number[];
+    date: string;
+    at: Date;
+    ctx: OpContext;
+    /** 会员折扣（v0.7.25，手牌结账在会员锁里核对过的）；桌台结账没有 */
+    memberDiscount?: MemberDiscountEntry | null;
+    /** 公司承担（8.2.4）的授权对象：这次结账的手牌或桌台 */
+    companyScope?: { visitIds: number[]; tableSessionIds: number[] };
+    /** 收款前登记的团购券（8.3.34，手牌结账已写成团购券记录）：登记 → 团购券记录；桌台结账没有 */
+    heldCoupons?: ReadonlyMap<number, number>;
+  },
+) {
+  const wallets = a.payments.filter((p) => p.method === 'wallet');
+  const coupons = a.payments.filter((p) => p.method === 'coupon');
+  const discounts = a.payments.filter((p) => p.method === 'discount');
+  // 会员储值：按会员 id 升序逐位记账（锁顺序固定）
+  for (const w of [...wallets].sort((x, y) => x.memberId - y.memberId)) {
+    const r = await consumeForCheckout(tx, deps, {
+      memberId: w.memberId,
+      amount: w.amount,
+      expectedSplit: w.expectedSplit,
+      checkoutId: a.checkoutId,
+      checkoutNo: a.checkoutNo,
+      tagCodes: a.tagCodes,
+      tables: a.tables,
+      businessDate: a.date,
+      ctx: a.ctx,
+      at: a.at,
+    });
+    await tx`
+      INSERT INTO checkout_payments (checkout_id, method, amount, member_id, consumption_id)
+      VALUES (${a.checkoutId}, 'wallet', ${w.amount}, ${w.memberId}, ${r.consumptionId})`;
+  }
+  // 团购券：同一平台同一券码只能有一笔有效登记；也不能是已在平台核销补登记过的（v0.7.28，先取「平台 + 券码」的咨询锁，与补登记串行）
+  for (const cp of coupons) {
+    // 收款前登记的（8.3.34）：结账已按登记写好团购券记录，这里只记收款
+    if (cp.holdId !== undefined) {
+      const couponId = a.heldCoupons?.get(cp.holdId);
+      if (couponId === undefined) throw conflict('GROUP_BUY_CHANGED', '收款里有团购券的登记不在这次结账里，请刷新后重新核对');
+      await tx`
+        INSERT INTO checkout_payments (checkout_id, method, amount, ref, coupon_id)
+        VALUES (${a.checkoutId}, 'coupon', ${cp.amount}, (SELECT deal_name FROM group_buy_coupons WHERE id = ${couponId}), ${couponId})`;
+      continue;
+    }
+    await lockPlatformCode(tx, cp.platform, cp.code);
+    await assertNotHeld(tx, cp.platform, cp.code);
+    const registered = await redemptionOfCode(tx, cp.platform, cp.code);
+    if (registered) {
+      throw conflict('COUPON_USED', `${COUPON_PLATFORM_LABELS[cp.platform]}券码 ${cp.code} 已在平台核销补登记过（${registered}），同一张券不能重复使用`, { platform: cp.platform, code: cp.code });
+    }
+    const [used] = await tx<{ checkoutNo: string; registeredAt: string }[]>`
+      SELECT c.checkout_no, g.registered_at FROM group_buy_coupons g JOIN checkouts c ON c.id = g.checkout_id
+      WHERE g.platform = ${cp.platform} AND g.code = ${cp.code} AND g.status = 'active'`;
+    if (used) throw couponUsed(cp.platform, cp.code, used.checkoutNo);
+    // 平台验券（8.0.21）：带了验券编号的在「平台 + 券码」之后锁验券一行核对；手输的不能是已经验过的券
+    const dealName = cp.verificationId ? (await lockVerificationForUse(tx, cp.verificationId, { platform: cp.platform, code: cp.code, amount: cp.amount })).dealName : cp.dealName;
+    if (!cp.verificationId) await assertNotVerified(tx, cp.platform, cp.code);
+    const [g] = await tx<{ id: number }[]>`
+      INSERT INTO group_buy_coupons (platform, code, deal_name, amount, checkout_id, business_date, registered_by, registered_at
+                                     ${cp.verificationId ? tx`, verification_id` : tx``})
+      VALUES (${cp.platform}, ${cp.code}, ${dealName}, ${cp.amount}, ${a.checkoutId}, ${a.date}, ${a.ctx.actor.id}, ${a.at}
+              ${cp.verificationId ? tx`, ${cp.verificationId}` : tx``})
+      RETURNING id`;
+    if (cp.verificationId) await markVerificationUsed(tx, cp.verificationId, g!.id);
+    await tx`
+      INSERT INTO checkout_payments (checkout_id, method, amount, ref, coupon_id)
+      VALUES (${a.checkoutId}, 'coupon', ${cp.amount}, ${dealName}, ${g!.id})`;
+  }
+  // 券抵扣（v0.7.20）：在会员储值、赠金批次之后锁券一行，按此刻的明细核对抵扣；记下适用的明细（部门快照按它们分摊）
+  for (const sc of a.payments.filter((p) => p.method === 'store_coupon')) {
+    const r = await redeemCoupon(tx, {
+      code: sc.code,
+      expectedAmount: sc.amount,
+      memberIds: a.memberIds,
+      billIds: a.billIds,
+      checkoutId: a.checkoutId,
+      date: a.date,
+      at: a.at,
+      staffId: a.ctx.actor.id,
+      timeZone: deps.config.timezone,
+    });
+    await tx`
+      INSERT INTO checkout_payments (checkout_id, method, amount, ref, store_coupon_id, coupon_lines)
+      VALUES (${a.checkoutId}, 'store_coupon', ${r.amount}, ${r.ref}, ${r.couponId}, ${r.lineIds}::bigint[])`;
+  }
+  // 次卡（v0.7.28）：在券之后按卡的 id 升序锁卡，按此刻的明细（门票已挂到账单）重新分配；会员的预付消费，与储值一样不分摊到部门快照
+  const countCardPays = a.payments.filter((p) => p.method === 'count_card');
+  if (countCardPays.length) {
+    const used = await redeemCountCards(tx, {
+      payments: countCardPays.map((p) => ({ cardId: p.cardId, uses: p.uses, amount: p.amount })),
+      memberIds: a.memberIds,
+      lines: await couponLines(tx, a.billIds),
+      checkoutId: a.checkoutId,
+      date: a.date,
+      at: a.at,
+      staffId: a.ctx.actor.id,
+    });
+    for (const u of used) {
+      await tx`
+        INSERT INTO checkout_payments (checkout_id, method, amount, ref, count_card_id, count_card_uses)
+        VALUES (${a.checkoutId}, 'count_card', ${u.amount}, ${u.ref}, ${u.cardId}, ${u.uses})`;
+    }
+  }
+  // 会员折扣（v0.7.25）：优惠、不是收款；记会员、权益与版本、折扣、适用明细（部门快照按这些明细分摊）
+  if (a.memberDiscount) {
+    const d = a.memberDiscount;
+    await tx`
+      INSERT INTO checkout_payments (checkout_id, method, amount, ref, discount_member_id, benefit_id, benefit_version, discount_rate, coupon_lines)
+      VALUES (${a.checkoutId}, 'member_discount', ${d.amount}, ${d.ref}, ${d.memberId}, ${d.benefitId}, ${d.version}, ${d.rate}, ${d.lineIds}::bigint[])`;
+  }
+  // 挂账（8.0.7）：在已有的锁（含券、次卡）之后锁协议单位一行，额度在锁里核对
+  for (const p of a.payments) {
+    if (p.method !== 'on_account') continue;
+    await chargeOnAccount(tx, { checkoutId: a.checkoutId, accountId: p.accountId, signer: p.signer, amount: p.amount, date: a.date, staffId: a.ctx.actor.id });
+  }
+  // 公司承担（8.2.4）：在已有的锁之后核销当场授权（这次结账的手牌或桌台、金额、原因），记原因与授权人
+  for (const p of a.payments) {
+    if (p.method !== 'company') continue;
+    if (!a.companyScope) throw badRequest('这里不能用公司承担');
+    const g = await consumeCompanyGrant(tx, { grantId: p.grantId, actor: a.ctx.actor, ...a.companyScope, amount: p.amount, reason: p.reason, note: p.note, usedRef: `checkout:${a.checkoutNo}` });
+    await tx`
+      INSERT INTO checkout_payments (checkout_id, method, amount, ref, approved_by, grant_id, company_reason)
+      VALUES (${a.checkoutId}, 'company', ${p.amount}, ${companyReasonText(p.reason, p.note)}, ${g.approverId}, ${p.grantId}, ${p.reason})`;
+  }
+  // 现金类；扫码收款的（8.0.21）在已有的锁之后按交易 id 升序锁交易行，核对到账、没被用过、方式与金额一致，参考号记支付方单号
+  const cashPays = a.payments.flatMap((p) =>
+    p.method === 'wallet' ||
+    p.method === 'coupon' ||
+    p.method === 'discount' ||
+    p.method === 'store_coupon' ||
+    p.method === 'member_discount' ||
+    p.method === 'count_card' ||
+    p.method === 'on_account' ||
+    p.method === 'company'
+      ? []
+      : [p],
+  );
+  // 港元现金（8.2.30）：汇率要等于门店此刻的汇率（页面看到的已过时就拒绝），折成的人民币要够这笔收款
+  const hkdRate = cashPays.some((p) => p.hkd) ? (await loadFrontdeskRules(tx)).hkdRatePpm : null;
+  for (const p of [...cashPays].sort((x, y) => (x.payTxId ?? 0) - (y.payTxId ?? 0))) {
+    if (p.hkd) {
+      if (hkdRate === null) throw unprocessable('HKD_DISABLED', '门店没有设港元汇率，不能收港元；请店长在后台「手牌与前台 → 收银台」设好汇率');
+      if (p.hkd.ratePpm !== hkdRate) {
+        throw conflict('HKD_RATE_CHANGED', `港元汇率已改成 ${hkdRateText(hkdRate)}，请按新汇率重新核对`, { ratePpm: hkdRate });
+      }
+      const worth = hkdWorth(p.hkd.tendered, hkdRate);
+      if (worth < p.amount) {
+        throw unprocessable('HKD_SHORT', `客人给的 ${formatHkd(p.hkd.tendered)} 只折 ${formatYuan(worth)}，不够这笔 ${formatYuan(p.amount)}；至少要 ${formatHkd(hkdDue(p.amount, hkdRate))}`, {
+          worth,
+          due: hkdDue(p.amount, hkdRate),
+        });
+      }
+      await tx`
+        INSERT INTO checkout_payments (checkout_id, method, amount, ref, fx_currency, fx_tendered, fx_rate_ppm, fx_worth, fx_change)
+        VALUES (${a.checkoutId}, 'cash', ${p.amount}, ${p.ref}, 'HKD', ${p.hkd.tendered}, ${hkdRate}, ${worth}, ${worth - p.amount})`;
+      continue;
+    }
+    if (p.payTxId) {
+      const providerTradeNo = await lockPayTxForUse(tx, p.payTxId, { provider: p.method, amountCents: p.amount });
+      await tx`
+        INSERT INTO checkout_payments (checkout_id, method, amount, ref, pay_tx_id)
+        VALUES (${a.checkoutId}, ${p.method}, ${p.amount}, ${providerTradeNo}, ${p.payTxId})`;
+      await markPayTxUsed(tx, p.payTxId, 'checkout', a.checkoutId, a.ctx.actor.id);
+      continue;
+    }
+    await tx`
+      INSERT INTO checkout_payments (checkout_id, method, amount, ref)
+      VALUES (${a.checkoutId}, ${p.method}, ${p.amount}, ${p.ref})`;
+  }
+  if (a.discount && discounts[0]) {
+    await tx`
+      INSERT INTO checkout_payments (checkout_id, method, amount, ref, approved_by, grant_id)
+      VALUES (${a.checkoutId}, 'discount', ${discounts[0].amount}, ${a.discount.reason}, ${a.discount.approverId}, ${a.discount.grantId})`;
+  }
+}
+
+const couponUsed = (platform: CouponPlatform, code: string, checkoutNo: string | null) =>
+  conflict('COUPON_USED', `${COUPON_PLATFORM_LABELS[platform]}券码 ${code} 已登记过${checkoutNo ? `（结账单 ${checkoutNo}）` : ''}，同一张券不能重复使用`, {
+    platform,
+    code,
+    checkoutNo,
+  });
