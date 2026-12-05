@@ -45,6 +45,7 @@ import { faceVerifier, verifyFace, type FaceVerifyService } from '../../integrat
 import { erpOpAbandoned } from '../erp-ops';
 import { bindAttachments, registerAttachmentRef } from './attachments';
 import { approvedPhotos, myFace } from './faces';
+import { readBlobBuffer } from '../blobs';
 import { liveSchedule, lockStaffAttendance } from './schedule-overlap';
 import { deptFilter } from './schedules';
 
@@ -286,16 +287,25 @@ registerAttachmentRef('oa_punch', punchReadable);
  * 人脸比对（考勤组要人脸时，事务外）：要有已通过的录入、要带一张本人刚传的自拍；不通过拒绝（FACE_MISMATCH），
  * 比对服务没配置或不可用记 pending（待人工核对，照常打卡）
  */
-async function checkFace(db: Db, me: number, imageId: number | undefined, service: FaceVerifyService): Promise<FaceResult> {
+async function checkFace(db: Db, config: object, me: number, imageId: number | undefined, service: FaceVerifyService): Promise<FaceResult> {
   if (!imageId) throw unprocessable('FACE_REQUIRED', '这个考勤组打卡要先自拍一张');
-  const enrolled = await approvedPhotos(db, me);
+  const enrolled = await approvedPhotos(db, config, me);
   if (!enrolled) throw unprocessable('FACE_NOT_ENROLLED', '你的人脸录入还没通过审核（或已停用），打不了要人脸的卡：请先到「办公 → 人脸录入」');
-  const [probe] = await db<{ fileName: string; mime: string; data: Buffer; uploadedBy: number; refType: string | null }[]>`
-    SELECT file_name, mime, data, uploaded_by, ref_type FROM oa_attachments WHERE id = ${imageId}`;
+  const [probe] = await db<
+    { fileName: string; mime: string; sizeBytes: number; storage: 'db' | 'external'; data: Buffer | null; objectKey: string | null; uploadedBy: number; refType: string | null }[]
+  >`
+    SELECT a.file_name, a.mime, a.size_bytes, a.storage, a.data, o.key AS object_key, a.uploaded_by, a.ref_type
+    FROM oa_attachments a LEFT JOIN blob_objects o ON o.id = a.object_id WHERE a.id = ${imageId}`;
   if (!probe || Number(probe.uploadedBy) !== me || probe.refType !== null || !probe.mime.startsWith('image/')) {
     throw unprocessable('ATTACHMENT_INVALID', '自拍没有传上，或已经用过了：请重拍一张');
   }
-  const verdict = await verifyFace(service, { enrolled, probe: { fileName: probe.fileName, mime: probe.mime, data: probe.data } });
+  const probeData = await readBlobBuffer(
+    db,
+    config,
+    { storage: probe.storage, data: probe.data, objectKey: probe.objectKey, sizeBytes: Number(probe.sizeBytes) },
+    { staffId: me, via: 'oa.punch_face' },
+  );
+  const verdict = await verifyFace(service, { enrolled, probe: { fileName: probe.fileName, mime: probe.mime, data: probeData } });
   if (verdict.result === 'fail') throw unprocessable('FACE_MISMATCH', '人脸比对没通过：请正对镜头、光线充足时重拍一张');
   return verdict.result === 'pass' ? 'pass' : 'pending';
 }
@@ -358,7 +368,7 @@ export function registerOaPunchRoutes(app: FastifyInstance, deps: Deps) {
       const group = await groupOf(sql, me);
       if (!group) throw unprocessable('PUNCH_NO_GROUP', '你还没进这家门店的考勤组，打不了卡：请找人事把你加进考勤组');
       checkLocation(group, input);
-      if (group.faceRequired) face = await checkFace(sql, me, input.faceImageId, faceVerifier(deps.config.integrations));
+      if (group.faceRequired) face = await checkFace(sql, deps.config, me, input.faceImageId, faceVerifier(deps.config.integrations));
     }
     const out = await sql.begin(async (tx): Promise<{ id: number; replayed: boolean }> => {
       await lockOpKey(tx, input.clientKey);

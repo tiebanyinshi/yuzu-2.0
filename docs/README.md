@@ -404,5 +404,6 @@
 - [`releases/v8.3.70.md`](releases/v8.3.70.md)：v8.3.70 · 收银台抢救（五）：去掉没人用的导出
 - [`releases/v8.3.71.md`](releases/v8.3.71.md)：v8.3.71 · 收银台排查：挂账、代付、团队、会员充值的几处修复；删掉没人调用的旧接口
 - [`releases/v8.3.72.md`](releases/v8.3.72.md)：v8.3.72 · 收银台结账框里网吧、桌球的「房费约」按基础价 + 加钟估
+- [`releases/v8.3.74.md`](releases/v8.3.74.md)：v8.3.74 · 附件存到库外 S5（QM14）：异地加密增量副本 · 私有 OSS（复用既有 age 公私钥）
 
 <!-- docs-index:end -->
