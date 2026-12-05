@@ -85,9 +85,14 @@
 - 只在本文件用、可以去掉 `export` 的：FL/`cashierDeskModel.ts` `PAY_METHODS`、`cashierDeskCard.ts` `CashierCardOptions`、`cashierDeskPrepay.ts` `PrepayAnswer` 与 `prepayBreakdown`、`cashierDeskTeamLeave.tsx` `teamSplitText`、`TeamCard.tsx` `teamCardKey` 与 `useVisitTeam`；FDc/`guest.tsx` `useRiskAlerts`、`parts.tsx` `groupShort`、`payments.tsx` 的 `newRow` 等四个、`CheckoutReceipt.tsx` `PerkMarks`、`pending.tsx` 的四个。为用例导出的（`walletBlockReason`、`groupPrepayDue`、`resolveTeam`、`opsPath`、`CASH_RULES_STALE_CODES`）留着。 **处置（8.3.70，#215）**：这 18 个都核对过只在本文件用（全仓 grep，含用例、浏览器用例、脚本、两个小程序），已去掉 `export`；类型检查会报出去掉以后没人用的，没报。
 - 重复：打折原因两份（见 3.3）；整单打折金额 `discountAmountOf` 前台、服务端各一份（挪进 `src/shared/`，两边用一份）；港元汇率、大额找零看板 `board.rules` 已有，FDc/`payments.tsx` 的 `useCashRules` 又单独请求一次 `/api/frontdesk/rules`。 **处置**：打折原因 8.3.67 合一；`discountAmountOf` 8.3.68 合一（#214）；`useCashRules` **留**：它是 60 秒缓存的一次请求，「结账记录」框里也用（那里没有看板），没有前台权限时按默认门槛，换成 `board.rules` 要改这条退路，不值得。
 
-### 3.6 数据库（后端梳理那一块再查）
+### 3.6 数据库（8.3.79 查完）
 
-缺的约束、索引、表注释照 `docs/DB_REVIEW_V8147.md` 的做法查 `visit_*`、`checkout*`、`tag_deposits`、`visit_bill_*` 这几组表，迁移号用 `828`、`829`（用之前在 `docs/ROADMAP.md` 第 7 节核对还空着）。
+照 `docs/DB_REVIEW_V8147.md` 的做法查了 `visit_*`、`checkout*`、`tag_deposits`、`bill_lines`、`hand_tags`、`ar_accounts` 25 张表（本机只跑迁移的空库）：
+
+- 表注释：都有。`NOT VALID` 的约束只有 `checkout_payments_other_note_check`（017 有意只约束新写入，`tests/schema-health.test.ts` 的白名单）。
+- 外键索引：没有索引的 33 个外键都指向员工 `staff`、门店 `stores`，照评估报告第 3.1 节有意不补。
+- 常用查询的索引：在店来访（`visits_tag_open_uq`、`visits_team_left_open_idx`、锁单）、押金按来访、结账按营业日 / 班次都有；不加新索引。
+- **补的**（迁移 `828` / `829`）：金额列缺单位注释的 10 列补「分」；改票种记录 `visit_ticket_changes` 两档票价加 `>= 0` 的约束（来访上同样两列早有），先 `NOT VALID` 再 `VALIDATE`。
 
 ## 5. 五个功能重点排查（店主 2026-12-05：挂账、代付、买单不离场、团队、会员充值）
 
@@ -112,7 +117,7 @@
 
 核对过没有问题的：挂账的权限、额度（锁协议单位行再核对）、与结账同一事务、反结账作废挂账、加锁顺序（班次 → 同行组 → 来访 → 账单）；代付没有环、只在本单里；团队只结勾上的、先离场以后少勾会被拒、主手牌不能撇下团员单独结、应收由服务端重算对不上就拒、多收的预付最后当面退；充值的操作编号与「结果待确认」、充完值刷新会员条与核对、可用储值（停用、到期赠金、额度）与服务端一致、反结账按原构成退回储值。
 
-### 5.1 买单不离场（⇧空格，现在标「暂未开放」）
+### 5.1 买单不离场（⇧空格，8.3.77 起按简化版接上）
 
 - **现在有什么**：旧版收银台没有这个功能；服务端结账一律把来访和账单改成已结、放牌，没有「结了但不放牌」的接口。需求在 `FRONTLINE_CASHIER_API.md` 第 1 项。
 - **完整做法要什么**：一张来访分几次结账（标出哪些明细已结）、门票记「已收到第几档」再结只补差、反结账怎么回退、营业额记哪一天；要新迁移、改 `checkout.ts`（高风险）。
@@ -132,4 +137,5 @@
 | #218（8.3.71）  | 五个功能重点排查（第 5 节）：修 #1–#6                                                                                                |
 | #219（8.3.73）  | 五个功能排查的第二批：第 5 节 #7、#8、#9、#13；v8.3.70、v8.3.71 发版记录                                                             |
 | #223（8.3.76）  | 五个功能排查的最后三条：第 5 节 #10、#12、#14                                                                                        |
-| 本 PR（8.3.77） | 买单不离场接上（店主 2026-12-05 定简化版：⇧空格 收此刻应收的全额预付，第 5.1 节）                                                    |
+| #228（8.3.77）  | 买单不离场接上（店主 2026-12-05 定简化版：⇧空格 收此刻应收的全额预付，第 5.1 节）                                                    |
+| 本 PR（8.3.79） | 第 3.6 节库结构补漏（迁移 828 / 829）；v8.3.77 发版记录                                                                              |

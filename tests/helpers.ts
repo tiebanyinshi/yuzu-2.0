@@ -534,6 +534,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '825_notification_daily_sensitive_validate.sql',
   '826_cabinet_tier_full.sql',
   '827_cabinet_tier_full_validate.sql',
+  '828_cashier_schema_gaps.sql',
+  '829_cashier_schema_gaps_validate.sql',
   '830_room_flow_fl.sql',
   '831_room_flow_fl_validate.sql',
   '832_material_import_replace.sql',
