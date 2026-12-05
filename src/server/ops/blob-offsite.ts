@@ -394,11 +394,20 @@ export async function pushOffsiteBlobs(opts: {
   if (!backupDir) throw new Error('请提供 --manifest 或 --backup-dir');
 
   const stateDir = opts.stateDir === null ? null : resolve(opts.stateDir ?? join(backupDir, '.offsite-oss'));
-  const sentBlobsDir = stateDir ? join(stateDir, 'blobs') : null;
-  const sentFilesDir = stateDir ? join(stateDir, 'files') : null;
-  if (!dryRun && sentBlobsDir && sentFilesDir) {
+  const targetId = opts.store.targetId.trim();
+  if (stateDir && !targetId) throw new Error('异地存储缺少 targetId，无法隔离本地上传状态标记');
+  const targetHash = stateDir ? createHash('sha256').update(targetId).digest('hex').slice(0, 32) : null;
+  const targetStateDir = stateDir && targetHash ? join(stateDir, 'targets', targetHash) : null;
+  const sentBlobsDir = targetStateDir ? join(targetStateDir, 'blobs') : null;
+  const sentFilesDir = targetStateDir ? join(targetStateDir, 'files') : null;
+  if (!dryRun && targetStateDir && sentBlobsDir && sentFilesDir) {
     await mkdir(sentBlobsDir, { recursive: true, mode: 0o700 });
     await mkdir(sentFilesDir, { recursive: true, mode: 0o700 });
+    await writeFile(
+      join(targetStateDir, 'target.json'),
+      `${JSON.stringify({ targetLabel: opts.store.targetLabel, targetId, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
   }
 
   interface PushJob {

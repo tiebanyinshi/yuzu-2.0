@@ -31,6 +31,8 @@ export interface OffsiteObjectStore {
   readonly kind: 'oss' | 'sim';
   /** 脱敏后的目标描述（绝不含密钥） */
   readonly targetLabel: string;
+  /** 规范化的无密钥目标唯一标识（用于按目标隔离本地上传状态标记；切换桶、地域、端点或前缀时自动失效） */
+  readonly targetId: string;
   /** 查远端对象是否存在；纯 PutObject 只写子账号无 HeadObject 权限时返回 status: 'unknown' */
   head(remoteKey: string): Promise<OffsiteHeadResult>;
   /** 不可变上传（禁止覆盖）：已存在返回 'already_exists'，新上传返回 'uploaded' */
@@ -227,6 +229,7 @@ export class AliyunOssOffsiteStore implements OffsiteObjectStore {
   readonly region: string;
   readonly prefix: string;
   readonly targetLabel: string;
+  readonly targetId: string;
   private readonly accessKeyId: string;
   private readonly accessKeySecret: string;
   private readonly securityToken?: string;
@@ -249,6 +252,13 @@ export class AliyunOssOffsiteStore implements OffsiteObjectStore {
     this.pathStyle = ep.pathStyle;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.targetLabel = `oss://${this.bucket}/${this.prefix}`;
+    this.targetId = JSON.stringify({
+      kind: 'oss',
+      baseUrl: this.baseUrl,
+      region: this.region,
+      bucket: this.bucket,
+      prefix: this.prefix,
+    });
   }
 
   private fullKey(remoteKey: string): string {
@@ -378,12 +388,18 @@ export class SimOffsiteStore implements OffsiteObjectStore {
   readonly dir: string;
   readonly prefix: string;
   readonly targetLabel: string;
+  readonly targetId: string;
   readonly faults: SimOffsiteFaults;
 
   constructor(dir: string, opts: { prefix?: string; faults?: SimOffsiteFaults } = {}) {
     this.dir = resolve(dir);
     this.prefix = normalizeOssPrefix(opts.prefix);
     this.targetLabel = `sim://${this.dir}/${this.prefix}`;
+    this.targetId = JSON.stringify({
+      kind: 'sim',
+      dir: this.dir,
+      prefix: this.prefix,
+    });
     this.faults = opts.faults ?? {};
   }
 

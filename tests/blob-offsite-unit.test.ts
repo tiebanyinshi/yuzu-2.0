@@ -532,4 +532,83 @@ describe('S5 编排层：增量加密推送、缺损拒传、解密取回、B9 �
       execFileAsync(process.execPath, ['--import', 'tsx', 'src/server/cli.ts', 'blob-offsite-pull', '--identity', kp.identity, '--backup', 'yuzu-20261205-040000-daily.dump']),
     ).rejects.toThrow('禁止通过命令行明文传入私钥');
   });
+
+  it('上传状态标记按异地目标隔离：切换前缀/桶/地域/端点后不沿用旧标记跳过，且 targetId 绝不含密钥', async () => {
+    const backupDir = await tempDir('yuzu-s5-ns-bk-');
+    const simDirA = await tempDir('yuzu-s5-ns-a-');
+    const simDirB = await tempDir('yuzu-s5-ns-b-');
+    const kp = generateAgeKeyPair();
+    const rec = parseAgeRecipient(kp.recipient);
+
+    const dumpName = 'yuzu-20261207-040000-daily.dump';
+    const b1 = deterministicBytes(2_048, 31);
+    const b2 = deterministicBytes(3_072, 32);
+    const k1 = blobKey('training', sha(b1));
+    await seedLocalBackup(backupDir, dumpName, [b1, b2]);
+
+    // 预置未分命名空间的旧版根标记，确认不会被误信而跳过
+    await mkdir(join(backupDir, '.offsite-oss', 'blobs'), { recursive: true });
+    await mkdir(join(backupDir, '.offsite-oss', 'files'), { recursive: true });
+    await writeFile(join(backupDir, '.offsite-oss', 'blobs', k1.replaceAll('/', '__')), 'legacy\n');
+    await writeFile(join(backupDir, '.offsite-oss', 'files', offsiteManifestKey(dumpName).replaceAll('/', '__')), 'legacy\n');
+
+    const storeA1 = new SimOffsiteStore(simDirA, { prefix: 'blob-offsite/v1/', faults: { forbidHead: true } });
+    const storeA2 = new SimOffsiteStore(simDirA, { prefix: 'blob-offsite/v2/', faults: { forbidHead: true } });
+    const storeB1 = new SimOffsiteStore(simDirB, { prefix: 'blob-offsite/v1/', faults: { forbidHead: true } });
+
+    // 1. 首次推向目标 A/v1：忽略根下旧标记，全量上传对象与清单/备份
+    const r1 = await pushOffsiteBlobs({ store: storeA1, recipients: [rec], backupDir, includeDumps: true });
+    expect(r1.ok).toBe(true);
+    expect(r1.uploadedBlobs).toHaveLength(2);
+    expect(r1.uploadedFiles).toContain(offsiteManifestKey(dumpName));
+    expect(r1.uploadedFiles).toContain(offsiteDumpKey(dumpName));
+
+    // 2. 同目录切换前缀到 A/v2（即便纯 PutObject forbidHead=true）：必须完整重传到新前缀
+    const r2 = await pushOffsiteBlobs({ store: storeA2, recipients: [rec], backupDir, includeDumps: true });
+    expect(r2.ok).toBe(true);
+    expect(r2.uploadedBlobs).toHaveLength(2);
+    expect(r2.uploadedFiles).toContain(offsiteManifestKey(dumpName));
+    expect(r2.uploadedFiles).toContain(offsiteDumpKey(dumpName));
+    expect((await stat(storeA2.pathOf(offsiteBlobKey(k1)))).isFile()).toBe(true);
+    expect((await stat(storeA2.pathOf(offsiteDumpKey(dumpName)))).isFile()).toBe(true);
+
+    // 3. 同目录切换桶/目录到 B/v1：同样必须完整重传到新目标
+    const r3 = await pushOffsiteBlobs({ store: storeB1, recipients: [rec], backupDir, includeDumps: true });
+    expect(r3.ok).toBe(true);
+    expect(r3.uploadedBlobs).toHaveLength(2);
+    expect(r3.uploadedFiles).toContain(offsiteManifestKey(dumpName));
+    expect(r3.uploadedFiles).toContain(offsiteDumpKey(dumpName));
+    expect((await stat(storeB1.pathOf(offsiteBlobKey(k1)))).isFile()).toBe(true);
+
+    // 4. 切回原目标 A/v1：命中原目标命名空间标记，直接跳过不重传
+    const r4 = await pushOffsiteBlobs({ store: storeA1, recipients: [rec], backupDir, includeDumps: true });
+    expect(r4.ok).toBe(true);
+    expect(r4.uploadedBlobs).toEqual([]);
+    expect(r4.skippedBlobs).toHaveLength(2);
+    expect(r4.uploadedFiles).toEqual([]);
+
+    // 5. AliyunOssOffsiteStore.targetId 在桶/前缀/地域/端点任一变化时均不同，且绝不泄露访问凭据
+    const baseOpts = {
+      bucket: 'yuzu-backup-demo',
+      region: 'cn-shenzhen',
+      prefix: 'blob-offsite/v1/',
+      accessKeyId: 'AKID_SECRET_SHOULD_NOT_LEAK',
+      accessKeySecret: 'AKSEC_SECRET_SHOULD_NOT_LEAK',
+      securityToken: 'STS_TOKEN_SHOULD_NOT_LEAK',
+    };
+    const ossBase = new AliyunOssOffsiteStore(baseOpts);
+    const ossSameDefaultEp = new AliyunOssOffsiteStore({ ...baseOpts, region: 'oss-cn-shenzhen', endpoint: 'https://yuzu-backup-demo.oss-cn-shenzhen.aliyuncs.com' });
+    const ossDiffBucket = new AliyunOssOffsiteStore({ ...baseOpts, bucket: 'yuzu-backup-other' });
+    const ossDiffPrefix = new AliyunOssOffsiteStore({ ...baseOpts, prefix: 'blob-offsite/v2/' });
+    const ossDiffRegion = new AliyunOssOffsiteStore({ ...baseOpts, region: 'cn-guangzhou' });
+    const ossDiffEndpoint = new AliyunOssOffsiteStore({ ...baseOpts, endpoint: 'http://127.0.0.1:19991', allowInsecureLocal: true });
+
+    expect(ossBase.targetId).toBe(ossSameDefaultEp.targetId);
+    expect(new Set([ossBase.targetId, ossDiffBucket.targetId, ossDiffPrefix.targetId, ossDiffRegion.targetId, ossDiffEndpoint.targetId]).size).toBe(5);
+    for (const s of [ossBase, ossDiffEndpoint]) {
+      expect(s.targetId).not.toContain('AKID_SECRET');
+      expect(s.targetId).not.toContain('AKSEC_SECRET');
+      expect(s.targetId).not.toContain('STS_TOKEN');
+    }
+  });
 });
