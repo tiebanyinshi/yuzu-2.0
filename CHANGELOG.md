@@ -12,6 +12,14 @@
   - **媒体图片（`media`：`emenu_images` / `studio_assets` / `technician_photos`）**：三表共用 `media` 域跨表去重；覆盖电子菜单与菜品管理、UI 工作台素材与设计包导出/导入（先全量校验再落盘）、技师照片（保留单调 `photo_version` 与跨店隔离）；`registerStudioRoutes` 通过 `WeakMap` 绑定 `sql → config`，使小程序 3 参 `readStudioAssetFor(sql, 'mp', id)` 无需改动 `src/server/modules/mp/` 即可兼容读库外素材。
 - 附带 S6 第 1 批发版记录 `docs/releases/v8.3.79.md`；同步更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。S7（迁移 `799` 清旧列）待回退窗口与恢复演练通过后由店主另定停机窗口。
 
+## v8.3.80 · 收银台库结构补漏：金额列注释、改票种记录的票价约束
+
+`docs/CASHIER_RESCUE.md` 第 3.6 节：照 `docs/DB_REVIEW_V8147.md` 的做法查收银相关的 25 张表。表注释、外键索引（指向员工、门店的照规定不补）、`NOT VALID` 都已齐，常用查询有索引。
+
+- **迁移 `828`**：金额列缺单位注释的 10 列补「分」（明细单价 / 金额、结账账单门票、结账明细、收款、结账收款合计、来访与改票种记录的两档票价）；改票种记录 `visit_ticket_changes` 两档票价加 `>= 0` 约束，先 `NOT VALID`。
+- **迁移 `829`**（不开事务）：核对这条约束。
+- 只加注释与约束，不改数据、不改代码；数据字典重新生成。
+
 ## v8.3.79 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
 
 按店主 2026-12-05 指示推进 S6 第 1 批（`docs/BLOB_OFFLOAD.md` 第 4.10 节）；新增迁移 `797_blob_offload_batch1.sql`（回滚 `docs/rollback/797_blob_offload_batch1.down.sql`），各新安全域开关默认全部 `off`，不改线上默认行为。
