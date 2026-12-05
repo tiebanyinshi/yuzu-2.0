@@ -30,6 +30,7 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { uploadPhoto } from './oaImage';
+import { PunchTag } from './AttendanceStatus';
 import { Badge, Button, Card, Field, Notice, Skeleton, Textarea } from '../../components/ui';
 
 const TODAY_KEY = ['oa', 'punch-today'] as const;
@@ -122,16 +123,13 @@ const dayLabel = (date: string, today: string) => {
   return diff === 0 ? '今天' : diff === -1 ? '昨天' : diff === 1 ? '明天' : date.slice(5);
 };
 /** 「1970-01-01 起第几分钟」写成「（前一天）22:00」这样 */
-const at = (m: number, date: string) => {
-  const d = dateOfEpochMinute(m);
-  const prefix = d === date ? '' : d < date ? '前一天 ' : '次日 ';
-  return `${prefix}${clockText(minuteOfEpochMinute(m))}`;
-};
 
 function punchNote(p: OaPunch) {
   const bits = [p.lateMinutes ? `迟到 ${p.lateMinutes} 分钟` : '', p.earlyMinutes ? `早退 ${p.earlyMinutes} 分钟` : '', p.outwork ? '外勤' : '', p.makeup ? '补卡' : ''].filter(Boolean);
   return bits.join('、');
 }
+/** 明细里迟到早退已经用彩色徽标写了，这里只补外勤、补卡 */
+const punchExtras = (p: OaPunch) => [p.outwork ? '外勤' : '', p.makeup ? '补卡' : ''].filter(Boolean).join('、');
 
 export function PunchPage() {
   const qc = useQueryClient();
@@ -472,7 +470,8 @@ export function PunchPage() {
                       <span className="num font-semibold text-ink">{p.localTime}</span>
                       <Badge tone={p.kind === 'in' || p.kind === 'out' ? 'lake' : 'neutral'}>{PUNCH_KIND_LABELS[p.kind]}</Badge>
                       {p.shiftName && <span className="text-ink-2">{p.shiftName}</span>}
-                      {punchNote(p) && <span className="text-ember">{punchNote(p)}</span>}
+                      <PunchTag punch={p} />
+                      {punchExtras(p) && <span className="text-ink-2">{punchExtras(p)}</span>}
                       {p.locationName && p.distanceM !== null && (
                         <span className="text-ink-3">
                           离「{p.locationName}」{p.distanceM} 米
@@ -492,19 +491,22 @@ export function PunchPage() {
 
 function SlotRow({ slot: s, today, now }: { slot: PunchSlotView; today: string; now: number | undefined }) {
   const w = s.windows;
+  // 8.3.69 任意时间可打：不再写窗口时间；已打的用彩色徽标写正常 / 迟到 / 早退
   const state = (kind: 'in' | 'out') => {
     const p = kind === 'in' ? s.in : s.out;
     if (p)
       return (
-        <span className="text-pine">
-          已打 {p.localTime}
-          {punchNote(p) ? `（${punchNote(p)}）` : ''}
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <span className="num text-ink">已打 {p.localTime}</span>
+          <PunchTag punch={p} />
+          {punchExtras(p) && <span className="text-ink-3">{punchExtras(p)}</span>}
         </span>
       );
-    const [from, to] = kind === 'in' ? [w.inFrom, w.inTo] : [w.outFrom, w.outTo];
-    if (now === undefined || now < from) return <span className="text-ink-3">未到时间</span>;
-    if (now <= to) return <span className="font-semibold text-ember">现在可以打</span>;
-    return <span className="text-clay">没打</span>;
+    if (kind === 'in' && s.inCovered) return <span className="text-ink-3">已请假或出差</span>;
+    if (kind === 'out' && !s.in && !s.inCovered) return <span className="text-ink-3">先打上班卡</span>;
+    // 任意时间都能打：没打的一律「现在可以打」，按现在的时间提示会不会记迟到 / 早退
+    const warn = now === undefined ? '' : kind === 'in' ? (now > w.lateAfter ? '，会记迟到' : '') : now < w.end ? '，现在打记早退' : '';
+    return <span className="font-semibold text-pine">现在可以打{warn}</span>;
   };
   return (
     <li className="py-2.5" data-testid={`punch-slot-${s.date}-${s.shiftId}`}>
@@ -518,15 +520,11 @@ function SlotRow({ slot: s, today, now }: { slot: PunchSlotView; today: string; 
       </p>
       <div className={cn('mt-1 grid gap-1 text-[13px] sm:grid-cols-2')}>
         <p>
-          <span className="text-ink-3">
-            上班卡 {at(w.inFrom, s.date)}–{at(w.inTo, s.date)}：
-          </span>
+          <span className="text-ink-3">上班卡：</span>
           {state('in')}
         </p>
         <p>
-          <span className="text-ink-3">
-            下班卡 {at(w.outFrom, s.date)}–{at(w.outTo, s.date)}：
-          </span>
+          <span className="text-ink-3">下班卡：</span>
           {state('out')}
         </p>
       </div>

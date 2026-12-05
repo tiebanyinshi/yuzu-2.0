@@ -3,7 +3,15 @@
 
 import { describe, expect, it } from 'vitest';
 import type { OaShift, ScheduleCell, ScheduleGrant } from '../../src/shared/oa';
-import { SCHEDULE_GRANT_DEFAULT_DAYS, SCHEDULE_GRANT_NOTE_MAX, SCHEDULE_GRANT_PERM_LABELS, SCHEDULE_GRANT_STATUS_LABELS, SCHEDULE_MAX_SHIFTS_PER_DAY, SCHEDULE_SAVE_MAX_CELLS, SCHEDULE_SCOPE_LABELS } from '../../src/shared/oa';
+import {
+  SCHEDULE_GRANT_DEFAULT_DAYS,
+  SCHEDULE_GRANT_NOTE_MAX,
+  SCHEDULE_GRANT_PERM_LABELS,
+  SCHEDULE_GRANT_STATUS_LABELS,
+  SCHEDULE_MAX_SHIFTS_PER_DAY,
+  SCHEDULE_SAVE_MAX_CELLS,
+  SCHEDULE_SCOPE_LABELS,
+} from '../../src/shared/oa';
 import { shiftTimeText as storeShiftTimeText } from '../../src/shared/technician-admin';
 import {
   addDays,
@@ -21,6 +29,8 @@ import {
   MAX_SHIFTS_PER_DAY,
   mondayOf,
   PERM_LABELS,
+  barStatus,
+  publishConfirmText,
   publishRange,
   SAVE_MAX_CELLS,
   saveBatches,
@@ -64,9 +74,23 @@ describe('一周的日子', () => {
     expect(dayHeading('2026-12-06')).toBe('周日 12-06');
   });
 
-  it('发布这一周：从星期一到星期日，实际只发今天及以后的', () => {
-    expect(publishRange('2026-11-30', '2026-12-02')).toEqual({ from: '2026-11-30', to: '2026-12-06', effectiveFrom: '2026-12-02' });
-    expect(publishRange('2026-12-07', '2026-12-02').effectiveFrom).toBe('2026-12-07');
+  it('发布不按周（主线 8.3.68，店主 2026-12-05）：一次发今天到 publishTo，与看着哪一周无关', () => {
+    expect(publishRange({ today: '2026-12-05', publishTo: '2027-01-04' })).toEqual({ from: '2026-12-05', to: '2027-01-04' });
+  });
+
+  it('底栏：未保存优先；本周与全部待发布的格数；都发了写「排班都已发布」', () => {
+    expect(barStatus(3, { unpublishedCount: 2, unpublishedTotal: 9 })).toBe('未保存 3 格');
+    expect(barStatus(0, { unpublishedCount: 2, unpublishedTotal: 9 })).toBe('本周 2 格、共 9 格待发布（含其他周）');
+    expect(barStatus(0, { unpublishedCount: 0, unpublishedTotal: 9 })).toBe('待发布 9 格（含其他周）');
+    expect(barStatus(0, { unpublishedCount: 4, unpublishedTotal: 4 })).toBe('待发布 4 格（含其他周）');
+    expect(barStatus(0, { unpublishedCount: 0, unpublishedTotal: 0 })).toBe('排班都已发布');
+  });
+
+  it('确认框：一次发今天起所有周，写总格数', () => {
+    const t = publishConfirmText({ unpublishedTotal: 12 });
+    expect(t).toContain('今天起所有周');
+    expect(t).toContain('共 12 格');
+    expect(t).toContain('不用每周发一次');
   });
 });
 
@@ -100,7 +124,11 @@ describe('草稿', () => {
     expect(one).toHaveLength(1);
     expect(one[0]!.map((c) => `${c.staffId}|${c.date}`)).toEqual(['1|2026-12-01', '1|2026-12-02', '2|2026-12-01', '2|2026-12-02', '3|2026-12-01', '3|2026-12-02']);
     expect(one[0]![0]).toEqual({ staffId: 1, date: '2026-12-01', shiftIds: [1], consecutive: false, expected: { shiftIds: [], consecutive: false } });
-    expect(saveBatches(d, 3).map((b) => b.map((c) => c.staffId))).toEqual([[1, 1], [2, 2], [3, 3]]);
+    expect(saveBatches(d, 3).map((b) => b.map((c) => c.staffId))).toEqual([
+      [1, 1],
+      [2, 2],
+      [3, 3],
+    ]);
     expect(saveBatches(d, 4).map((b) => b.length)).toEqual([4, 2]);
   });
 
@@ -142,7 +170,8 @@ describe('格子怎么画、选班次', () => {
 });
 
 describe('排班授权', () => {
-  const g = (over: Partial<ScheduleGrant>): ScheduleGrant => ({ scopeType: 'staff', scopeGroupName: null, scopeGroupId: null, scopeDeptName: null, scopeDeptKey: null, scopeStaffNames: [], scopeCapDepts: null, status: 'active', ...over }) as ScheduleGrant;
+  const g = (over: Partial<ScheduleGrant>): ScheduleGrant =>
+    ({ scopeType: 'staff', scopeGroupName: null, scopeGroupId: null, scopeDeptName: null, scopeDeptKey: null, scopeStaffNames: [], scopeCapDepts: null, status: 'active', ...over }) as ScheduleGrant;
 
   it('范围文字与网页一样', () => {
     expect(scopeText(g({ scopeType: 'all_company' }))).toBe('全公司');
@@ -165,7 +194,15 @@ describe('排班授权', () => {
   });
 
   it('新建的默认值：第一位不是自己的人、查看 + 编排、有考勤组先按考勤组、有效期一年', () => {
-    const page = { today: '2026-11-30', candidates: [{ staffId: 1, name: '我' }, { staffId: 2, name: '小菲' }], groups: [{ id: 9, name: '前厅组' }], departments: [{ key: 'front', name: '前厅部' }] } as never;
+    const page = {
+      today: '2026-11-30',
+      candidates: [
+        { staffId: 1, name: '我' },
+        { staffId: 2, name: '小菲' },
+      ],
+      groups: [{ id: 9, name: '前厅组' }],
+      departments: [{ key: 'front', name: '前厅部' }],
+    } as never;
     expect(grantFormDefaults(page, 1)).toEqual({
       granteeStaffId: 2,
       permissions: ['view', 'edit'],
@@ -177,7 +214,12 @@ describe('排班授权', () => {
       validTo: '2027-11-30',
       note: '',
     });
-    expect(grantFormDefaults({ today: '2026-11-30', candidates: [], groups: [], departments: [] } as never, 1)).toMatchObject({ granteeStaffId: null, scopeType: 'dept', scopeGroupId: null, scopeDeptKey: null });
+    expect(grantFormDefaults({ today: '2026-11-30', candidates: [], groups: [], departments: [] } as never, 1)).toMatchObject({
+      granteeStaffId: null,
+      scopeType: 'dept',
+      scopeGroupId: null,
+      scopeDeptKey: null,
+    });
   });
 
   it('勾权限：编排、发布带上查看；那时查看去不掉', () => {
@@ -189,7 +231,17 @@ describe('排班授权', () => {
   });
 
   it('提交前核对，只带上这种范围要的那一项', () => {
-    const base = { granteeStaffId: 2, permissions: ['view'] as never, scopeType: 'staff' as const, scopeGroupId: 9, scopeDeptKey: 'front', scopeStaffIds: [3], validFrom: '2026-11-30', validTo: '2027-11-30', note: ' 代排 ' };
+    const base = {
+      granteeStaffId: 2,
+      permissions: ['view'] as never,
+      scopeType: 'staff' as const,
+      scopeGroupId: 9,
+      scopeDeptKey: 'front',
+      scopeStaffIds: [3],
+      validFrom: '2026-11-30',
+      validTo: '2027-11-30',
+      note: ' 代排 ',
+    };
     expect(grantBody(base)).toEqual({ body: { granteeStaffId: 2, permissions: ['view'], scopeType: 'staff', scopeStaffIds: [3], validFrom: '2026-11-30', validTo: '2027-11-30', note: '代排' } });
     expect(grantBody({ ...base, scopeType: 'group' })).toMatchObject({ body: { scopeGroupId: 9 } });
     expect('scopeStaffIds' in (grantBody({ ...base, scopeType: 'dept' }) as { body: object }).body).toBe(false);
