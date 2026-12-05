@@ -92,6 +92,7 @@ describe('引用 blob_objects 的表与数据库外键一致', () => {
       WHERE con.contype = 'f'
         AND con.confrelid = 'public.blob_objects'::regclass
         AND n.nspname = 'public'
+        AND c.relname <> 'blob_gc_quarantine'
       ORDER BY c.relname, a.attname`;
     const registered = blobObjectRefTables()
       .map((r) => ({ tableName: r.table, columnName: r.column }))

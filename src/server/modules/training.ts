@@ -43,6 +43,7 @@ import { guard } from '../auth/guard';
 import { NOT_EMPLOYEE_ROLES } from './oa/org';
 import { onDutyIds } from './oa/im';
 import { writeAudit } from '../lib/audit';
+import { blobKey, blobStoreOf } from '../lib/blob-store';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
@@ -52,6 +53,7 @@ import { createStreamSlots } from '../lib/stream-slots';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { readXlsx, XlsxReadError } from '../lib/xlsx-read';
+import { withBlobGcSharedLock } from './blobs';
 import { placeTrainingUpload, storeTrainingContent, trainingBlobBuffer, trainingBlobStream } from './training-blobs';
 
 const MANAGE = 'training.manage' as const;
@@ -657,10 +659,8 @@ async function completeUpload(deps: Deps, id: number, raw: unknown, ctx: OpConte
     if (again.status === 'cancelled') throw conflict('TRAINING_UPLOAD_CANCELLED', '这次上传已经确认不传了，请重新选文件');
     throw conflict('TRAINING_UPLOAD_COMPLETING', '这份文件正在登记，稍后查回');
   }
-  const release = () => deps.sql`UPDATE training_uploads SET claim_token = NULL, claimed_at = NULL WHERE id = ${id} AND claim_token = ${token}`;
+  const release = (db: Db = deps.sql) => db`UPDATE training_uploads SET claim_token = NULL, claimed_at = NULL WHERE id = ${id} AND claim_token = ${token}`;
   let sha256: string;
-  /** 新内容放哪（null：已经有这份内容，沿用） */
-  let placement: 'db' | 'external' | null;
   try {
     const hash = createHash('sha256');
     const pdfScanner = u.mime === 'application/pdf' ? createPdfImageScanner() : null;
@@ -687,65 +687,83 @@ async function completeUpload(deps: Deps, id: number, raw: unknown, ctx: OpConte
       if (seq + 1 < u.chunkCount) await new Promise<void>((r) => setImmediate(r));
     }
     sha256 = hash.digest('hex');
-    // 附件存到库外（QM14 S2）：先不加锁核对一遍总量（超了就不白写一个对象，事务里照旧加锁再核对）；
-    // 已经有这份内容的沿用，不再写；开关 write 时新内容在事务外先写进库外、读回核对（B7），写不进去就拒绝这一次（B9）
-    const pre = await storeQuota(deps.sql, u.sizeBytes, sha256);
-    placement = pre.existing ? null : await placeTrainingUpload(deps.sql, deps.config, { id, sha256, sizeBytes: u.sizeBytes, chunkCount: u.chunkCount });
   } catch (e) {
     await release();
     throw e;
   }
-  return deps.sql
-    .begin(async (tx) => {
-      await setTxTimeouts(tx);
-      const [lock] = await tx<{ status: string; claimToken: string | null }[]>`SELECT status, claim_token FROM training_uploads WHERE id = ${id} FOR UPDATE`;
-      if (!lock) throw notFound('上传记录不存在，请重新选文件');
-      if (lock.status === 'done') return finished(tx, id);
-      // 认领过期被别人接走了：交给那边登记
-      if (lock.status === 'open' && lock.claimToken !== token) throw conflict('TRAINING_UPLOAD_COMPLETING', '这份文件正在登记，稍后查回');
-      // 「不传了」与「完成」都先锁这一行：先作废的，完成就拒绝（Codex 审查 57dd2f6）
-      if (lock.status === 'cancelled') throw conflict('TRAINING_UPLOAD_CANCELLED', '这次上传已经确认不传了，请重新选文件');
-      const { existing } = await assertStoreQuota(tx, u.sizeBytes, sha256);
-      // 内容只存一份：别人刚好也传了同一个文件就沿用（库里、库外都算）
-      if (!existing) {
-        // 先查时有、这会儿没了（内容行不删，不该出现）：不偷偷写回库里，这一次不成、放掉认领，重提时重新放
-        if (!placement) throw new Error(`培训内容 ${sha256} 在登记前不见了`);
-        await storeTrainingContent(tx, { uploadId: id, sha256, sizeBytes: u.sizeBytes, chunkCount: u.chunkCount, storage: placement });
-      }
-      await tx`DELETE FROM training_upload_chunks WHERE upload_id = ${id}`;
-      let fileId: number;
-      let versionNo: number;
-      let summary: string;
-      if (input.fileId !== null) {
-        const [f] = await tx<{ id: number; title: string }[]>`SELECT id, title FROM training_files WHERE id = ${input.fileId} FOR UPDATE`;
-        if (!f) throw notFound('要换新版本的培训文件不存在');
-        fileId = Number(f.id);
-        const [n] = await tx<{ n: number }[]>`SELECT COALESCE(max(version_no), 0)::int + 1 AS n FROM training_file_versions WHERE file_id = ${fileId}`;
-        versionNo = n!.n;
-        summary = `「${f.title}」换成第 ${versionNo} 版（${u.fileName}）`;
-      } else {
-        await loadFolder(tx, input.folderId!);
-        const title = input.title || u.fileName.replace(/\.[^.]+$/, '');
-        const [f] = await tx<{ id: number }[]>`
-        INSERT INTO training_files (folder_id, title, description, created_by)
-        VALUES (${input.folderId}, ${title.slice(0, 80)}, ${input.description}, ${ctx.actor.id}) RETURNING id`;
-        fileId = Number(f!.id);
-        versionNo = 1;
-        summary = `上传了培训文件「${title}」`;
-      }
-      const [v] = await tx<{ id: number }[]>`
-      INSERT INTO training_file_versions (file_id, version_no, file_name, mime, sha256, size_bytes, note, uploaded_by)
-      VALUES (${fileId}, ${versionNo}, ${u.fileName}, ${u.mime}, ${sha256}, ${u.sizeBytes}, ${input.note}, ${ctx.actor.id}) RETURNING id`;
-      await tx`UPDATE training_files SET current_version_id = ${v!.id}, version = version + 1, updated_at = now() WHERE id = ${fileId}`;
-      await tx`UPDATE training_uploads SET status = 'done', result_file_id = ${fileId}, result_version_id = ${v!.id}, finished_at = now() WHERE id = ${id}`;
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'training_file_saved', targetType: 'training_file', targetId: fileId, detail: { summary, versionNo, sha256: sha256 }, ip: ctx.ip });
-      return finished(tx, id);
-    })
-    .catch(async (e: unknown) => {
-      // 没登记成（超额、文件夹没了等）：放掉认领，改好以后可以再完成
-      await release();
+  // 附件存到库外（QM14 S4，LOCKING.md 总则）：从事务外 put 之前到事务提交之后持有会话级共享咨询锁 blob_gc（排在所有业务锁之前），
+  // 在同一条保留连接上完成预查、put 与事务提交，防止并发 GC 把刚写好的对象移入隔离区，也避免连接池耗尽死锁
+  return withBlobGcSharedLock(deps.sql, async (conn) => {
+    /** 新内容放哪（null：已经有这份内容，沿用） */
+    let placement: 'db' | 'external' | null;
+    try {
+      // 先不加锁核对一遍总量（超了就不白写一个对象，事务里照旧加锁再核对）；
+      // 已经有这份内容的沿用，不再写；开关 write 时新内容在事务外先写进库外、读回核对（B7），写不进去就拒绝这一次（B9）
+      const pre = await storeQuota(conn, u.sizeBytes, sha256);
+      placement = pre.existing ? null : await placeTrainingUpload(conn, deps.config, { id, sha256, sizeBytes: u.sizeBytes, chunkCount: u.chunkCount });
+    } catch (e) {
+      await release(conn);
       throw e;
-    });
+    }
+    const res = await conn
+      .begin(async (tx) => {
+        await setTxTimeouts(tx);
+        const [lock] = await tx<{ status: string; claimToken: string | null }[]>`SELECT status, claim_token FROM training_uploads WHERE id = ${id} FOR UPDATE`;
+        if (!lock) throw notFound('上传记录不存在，请重新选文件');
+        if (lock.status === 'done') return finished(tx, id);
+        // 认领过期被别人接走了：交给那边登记
+        if (lock.status === 'open' && lock.claimToken !== token) throw conflict('TRAINING_UPLOAD_COMPLETING', '这份文件正在登记，稍后查回');
+        // 「不传了」与「完成」都先锁这一行：先作废的，完成就拒绝（Codex 审查 57dd2f6）
+        if (lock.status === 'cancelled') throw conflict('TRAINING_UPLOAD_CANCELLED', '这次上传已经确认不传了，请重新选文件');
+        const { existing } = await assertStoreQuota(tx, u.sizeBytes, sha256);
+        // 内容只存一份：别人刚好也传了同一个文件就沿用（库里、库外都算）
+        if (!existing) {
+          // 先查时有、这会儿没了（内容行不删，不该出现）：不偷偷写回库里，这一次不成、放掉认领，重提时重新放
+          if (!placement) throw new Error(`培训内容 ${sha256} 在登记前不见了`);
+          await storeTrainingContent(tx, { uploadId: id, sha256, sizeBytes: u.sizeBytes, chunkCount: u.chunkCount, storage: placement });
+        }
+        await tx`DELETE FROM training_upload_chunks WHERE upload_id = ${id}`;
+        let fileId: number;
+        let versionNo: number;
+        let summary: string;
+        if (input.fileId !== null) {
+          const [f] = await tx<{ id: number; title: string }[]>`SELECT id, title FROM training_files WHERE id = ${input.fileId} FOR UPDATE`;
+          if (!f) throw notFound('要换新版本的培训文件不存在');
+          fileId = Number(f.id);
+          const [n] = await tx<{ n: number }[]>`SELECT COALESCE(max(version_no), 0)::int + 1 AS n FROM training_file_versions WHERE file_id = ${fileId}`;
+          versionNo = n!.n;
+          summary = `「${f.title}」换成第 ${versionNo} 版（${u.fileName}）`;
+        } else {
+          await loadFolder(tx, input.folderId!);
+          const title = input.title || u.fileName.replace(/\.[^.]+$/, '');
+          const [f] = await tx<{ id: number }[]>`
+          INSERT INTO training_files (folder_id, title, description, created_by)
+          VALUES (${input.folderId}, ${title.slice(0, 80)}, ${input.description}, ${ctx.actor.id}) RETURNING id`;
+          fileId = Number(f!.id);
+          versionNo = 1;
+          summary = `上传了培训文件「${title}」`;
+        }
+        const [v] = await tx<{ id: number }[]>`
+        INSERT INTO training_file_versions (file_id, version_no, file_name, mime, sha256, size_bytes, note, uploaded_by)
+        VALUES (${fileId}, ${versionNo}, ${u.fileName}, ${u.mime}, ${sha256}, ${u.sizeBytes}, ${input.note}, ${ctx.actor.id}) RETURNING id`;
+        await tx`UPDATE training_files SET current_version_id = ${v!.id}, version = version + 1, updated_at = now() WHERE id = ${fileId}`;
+        await tx`UPDATE training_uploads SET status = 'done', result_file_id = ${fileId}, result_version_id = ${v!.id}, finished_at = now() WHERE id = ${id}`;
+        await writeAudit(tx, { staffId: ctx.actor.id, action: 'training_file_saved', targetType: 'training_file', targetId: fileId, detail: { summary, versionNo, sha256: sha256 }, ip: ctx.ip });
+        return finished(tx, id);
+      })
+      .catch(async (e: unknown) => {
+        // 没登记成（超额、文件夹没了等）：放掉认领，改好以后可以再完成
+        await release(conn);
+        throw e;
+      });
+    // 事务已提交且内容放库外：若同内容原本在隔离区，此时清理硬链接留下的隔离区副本（回滚时绝不触碰隔离区）
+    if (placement === 'external') {
+      await blobStoreOf(deps.config)
+        ?.removeQuarantined(blobKey('training', sha256))
+        .catch(() => undefined);
+    }
+    return res;
+  });
 }
 
 async function finished(db: Db, id: number) {
