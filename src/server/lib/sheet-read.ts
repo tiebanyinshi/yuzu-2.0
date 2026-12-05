@@ -29,6 +29,8 @@ export interface SheetOptions {
   /** 表头是哪一行：在前 headerScan 行（默认 10）里找第一行满足的；不给就是第一行有内容的 */
   findHeader?: (cells: string[]) => boolean;
   headerScan?: number;
+  /** Excel 不只看第一张：用第一张在前 headerScan 行里找得到表头（findHeader）的工作表 */
+  anySheet?: boolean;
   /** Excel 的读表上限（不给用默认的） */
   xlsxLimits?: XlsxLimits;
   /** 拿到解析好的工作簿再看一眼（如核对公式有没有存结果），不用再解析一遍 */
@@ -71,20 +73,24 @@ export function readSheet(f: { csv?: string; xlsxBase64?: string }, options: str
   }
   opts.onWorkbook?.(book);
 
-  const sheet = book.sheets[0];
-  if (!sheet) throw unprocessable('IMPORT_EMPTY', 'Excel 文件里没有工作表');
-  const rowNos = [...sheet.rows.keys()].sort((a, b) => a - b);
-  const textAt = (r: number, c: number) => {
-    const cell = sheet.rows.get(r)?.get(c);
-    return (cell?.value ?? '').trim();
+  // anySheet：从第一张起找第一张认得出表头的（物资编码总表这类，前面可能有说明页）；都认不出照旧用第一张
+  type Ws = XlsxWorkbook['sheets'][number];
+  const scanSheet = (ws: Ws) => {
+    const rowNos = [...ws.rows.keys()].sort((a, b) => a - b);
+    const filled = rowNos.filter((r) => [...(ws.rows.get(r)?.values() ?? [])].some((c) => (c.value ?? '').trim() !== ''));
+    const lineOf = (r: number) => {
+      const line = ws.rows.get(r)!;
+      return Array.from({ length: Math.max(...line.keys()) + 1 }, (_, c) => (ws.rows.get(r)?.get(c)?.value ?? '').trim());
+    };
+    return { rowNos, filled, lineOf, found: filled.find((r, i) => isHeader(lineOf(r), i)) };
   };
-  const filled = rowNos.filter((r) => [...(sheet.rows.get(r)?.values() ?? [])].some((c) => (c.value ?? '').trim() !== ''));
+  const first = book.sheets[0];
+  if (!first) throw unprocessable('IMPORT_EMPTY', 'Excel 文件里没有工作表');
+  const picked = opts.anySheet && opts.findHeader ? book.sheets.map((ws) => ({ ws, s: scanSheet(ws) })).find((x) => x.s.found !== undefined) : undefined;
+  const sheet = picked?.ws ?? first;
+  const { rowNos, filled, lineOf, found } = picked?.s ?? scanSheet(first);
   if (filled.length === 0) throw unprocessable('IMPORT_EMPTY', '文件是空的');
-  const lineOf = (r: number) => {
-    const line = sheet.rows.get(r)!;
-    return Array.from({ length: Math.max(...line.keys()) + 1 }, (_, c) => textAt(r, c));
-  };
-  const headerRow = filled.find((r, i) => isHeader(lineOf(r), i)) ?? filled[0]!;
+  const headerRow = found ?? filled[0]!;
   const header = lineOf(headerRow);
   const width = header.length;
   const dateNames = [...dateColumns, ...(opts.dateColumnsFor?.(header) ?? [])].filter((x): x is string => !!x);

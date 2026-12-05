@@ -36,6 +36,7 @@ const REF_OBJECT: Partial<Record<ErpOpType, string>> = {
   request_import: 'import',
   receipt_import: 'import',
   ledger_import: 'import',
+  mall_sku_import: 'import',
   // OA-02 批量开通：返回那次开通
   oa_staff_import: 'import',
   // OA-04 考勤设置：新建的那一行

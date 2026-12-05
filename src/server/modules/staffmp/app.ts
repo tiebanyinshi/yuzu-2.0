@@ -40,6 +40,7 @@ import { registerTrainingRoutes } from '../training';
 import { registerGfExpenseRoutes, registerGovflowRoutes } from '../govflow';
 import { ClientKinds, registerAcademyRoutes } from '../academy';
 import { registerAuthRoutes } from '../../auth/routes';
+import { registerDailySensitiveRoutes } from '../daily-sensitive-notice';
 import { passthroughAllowed, rewriteStaffMpUrl } from './allowlist';
 import { resolveStaffMpSession, resolveStaffMpSessionByHash } from './auth';
 import { registerStaffMpCanteenRoutes } from './canteen';
@@ -202,6 +203,8 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
   registerOaApprovalRoutes(app, deps);
   registerOaNotificationRoutes(app, deps);
   registerOaAnnouncementRoutes(app, deps);
+  // 敏感操作日报（员工小程序 1.11.0，店主 2026-12-04）：按营业日看汇总，谁能看由主线的 canSeeDailySensitive 口径当场核对
+  registerDailySensitiveRoutes(app, deps);
   registerOaPayrollRoutes(app, deps);
   registerOaDirectoryRoutes(app, deps);
   registerTrainingRoutes(app, deps);

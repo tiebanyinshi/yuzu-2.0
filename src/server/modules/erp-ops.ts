@@ -141,6 +141,8 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   petty_use: ['petty.use'],
   receipt_import: ['inventory.operate'],
   ledger_import: ['inventory.operate'],
+  // 与 SKU 新建一致（8.3.60）
+  mall_sku_import: ['purchase.manage'],
   gift_type: ['gift.manage'],
   gift_issue: ['gift.issue'],
   // 与答复替代的接口一致：只有「审核需求单」的部门主管也答复得了替代，结果待确认时自己能确认作废（Codex 审查 d9b58a2）
@@ -261,6 +263,7 @@ const READ: Record<ErpOpType, Permission[]> = {
   petty_use: ['petty.use', 'expense.read'],
   receipt_import: ['inventory.read'],
   ledger_import: ['inventory.read'],
+  mall_sku_import: ['purchase.manage'],
   gift_type: ['gift.manage'],
   gift_issue: ['gift.issue', 'gift.read'],
   request_stock: ['request.stock', 'request.create', 'request.review'],

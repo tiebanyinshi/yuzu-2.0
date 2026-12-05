@@ -6,6 +6,7 @@
 
 import { departmentName, isPositionKey, positionOf } from '@shared/positions';
 import { can } from '@shared/permissions';
+import { canSeeDailySensitive } from '@shared/daily-sensitive';
 import { businessDateOf } from '@shared/business-date';
 import type { StaffMpEntryKey, StaffMpMe } from '@shared/staffmp';
 import type { Db, Sql, Tx } from '../../db';
@@ -198,6 +199,8 @@ export async function buildMe({ sql, config }: Deps, actor: Actor, token: string
       ...(can(actor, 'academy.coach') || can(actor, 'academy.manage') ? (['academyCoach'] as const) : []),
       ...(await scheduleEntries(sql, actor, today)),
       ...(await canteenEntries(sql, config, actor)),
+      // 敏感操作日报（1.11.0）：总裁、总经办、技术支持部与店主账号（主线的口径，接口另看在职、非系统账号）
+      ...(canSeeDailySensitive(actor.role, actor.position) ? (['dailySensitive'] as const) : []),
     ],
     today,
     build: { version: config.version, commit: config.commit, instance: config.instance },

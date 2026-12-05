@@ -673,3 +673,99 @@ export interface ShopOverview {
     pendingSuppliers: number;
   };
 }
+
+// ───────────────────────── SKU 批量导入（8.3.60，店主 2026-12-05，docs/MALL_V8132.md 第 6 节） ─────────────────────────
+
+/** 模板的列（带 * 的必填；物料、供应商写编码或名称都认，编码优先） */
+export const SHOP_SKU_IMPORT_COLUMNS = [
+  'SKU编码',
+  '物料编码',
+  '物料名称',
+  '供应商编码',
+  '供应商名称',
+  '未税单价（元）',
+  '税率（%）',
+  '起订量',
+  '交期（天）',
+  '运费（元）',
+  '价格有效期至',
+  '适用门店',
+  '备注',
+] as const;
+export const SHOP_SKU_IMPORT_REQUIRED = ['SKU编码', '未税单价（元）', '价格有效期至'] as const;
+/** 一份最多几行 */
+export const SHOP_SKU_IMPORT_MAX_ROWS = 2000;
+
+export interface ShopSkuImportIssue {
+  /** 文件里的行号（Excel 的行号；CSV 表头是第 1 行） */
+  row: number;
+  skuCode: string;
+  message: string;
+}
+
+/** 预览里能建的一条 */
+export interface ShopSkuImportReady {
+  row: number;
+  skuCode: string;
+  materialName: string;
+  supplierName: string;
+  /** 报价按的采购单位（物料现在的采购单位） */
+  unit: string;
+  priceCents: number;
+  taxRateBp: number;
+}
+
+/** 编码已有的一行（店主 2026-12-05「SKU 导入的编码已有时也提醒是否覆盖」） */
+export interface ShopSkuImportExisting {
+  row: number;
+  skuCode: string;
+  status: ShopSkuStatus;
+  materialName: string;
+  supplierName: string;
+}
+
+/**
+ * 勾了覆盖时一条已有 SKU 怎么改：draft 草稿直接按表改；minor 只改交期、备注（核心信息没变）；
+ * change 交期、备注直接改，价格等核心信息提一张「改动」，审核通过才生效（同在 SKU 维护里提改动）
+ */
+export type ShopSkuImportAction = 'draft' | 'minor' | 'change';
+export const SHOP_SKU_IMPORT_ACTION_LABELS: Record<ShopSkuImportAction, string> = { draft: '草稿直接改', minor: '只改交期、备注', change: '提改动待审核' };
+export interface ShopSkuImportUpdate {
+  row: number;
+  skuCode: string;
+  action: ShopSkuImportAction;
+}
+
+export interface ShopSkuImportPreview {
+  fileName: string;
+  fileSha256: string;
+  rowCount: number;
+  ready: ShopSkuImportReady[];
+  /** 编码已有的行（不管勾没勾覆盖都列出来，页面上问要不要覆盖） */
+  existing: ShopSkuImportExisting[];
+  /** 这次预览是不是按「覆盖已有的 SKU」算的 */
+  overwrite: boolean;
+  /** 勾了覆盖时，已有的那几条怎么改 */
+  updates: ShopSkuImportUpdate[];
+  skipped: ShopSkuImportIssue[];
+  failed: ShopSkuImportIssue[];
+  warnings: ShopSkuImportIssue[];
+  duplicateOf: { id: number; createdAt: string; createdByName: string } | null;
+}
+
+export interface ShopSkuImportResult {
+  id: number;
+  fileName: string;
+  rowCount: number;
+  createdCount: number;
+  /** 覆盖了几条已有的 SKU（其中提了改动待审核的几条） */
+  updatedCount: number;
+  changeCount: number;
+  /** 建好以后是不是一并提交了审核（否则是草稿） */
+  submitted: boolean;
+  skipped: ShopSkuImportIssue[];
+  failed: ShopSkuImportIssue[];
+  warnings: ShopSkuImportIssue[];
+  createdByName: string;
+  createdAt: string;
+}

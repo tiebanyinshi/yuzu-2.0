@@ -2587,7 +2587,7 @@ v0.7.28 ①（主线）：给小程序第三期的入口（设计见 docs/SCHEDU
 | total_cents | bigint |  |  | 0 |  | 单位：分 |
 | created_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
-| result | jsonb |  | 是 |  |  | 物料导入（8.3.14 FR-04）的结果：建了几样、跳过（编码已存在）与失败的行号和原因；别的导入为空 |
+| result | jsonb |  | 是 |  |  | 物料导入（8.3.14 FR-04；8.3.60 加全部覆盖）的结果：方式、建了几样、更新与改编码几样、停用的物料、跳过（编码已存在）与失败的行号和原因、提醒；商城 SKU 批量导入（8.3.60）的结果：建了哪些 SKU、是否提交审核、跳过与失败的行、提醒；别的导入为空 |
 
 ### expense_budgets
 
