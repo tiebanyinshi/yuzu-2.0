@@ -1188,12 +1188,12 @@ export function registerDishRoutes(app: FastifyInstance, deps: Deps) {
 
   // 图片：压缩后的 Base64，单张不超过 1 MB；存在电子菜单的图片表里（按内容去重、只追加）
   app.post('/api/dining/dishes/images', { preHandler: manage, bodyLimit: 1_600_000 }, async (req, reply) => {
-    const img = await saveEmenuImage(sql, req.body, req.actor);
+    const img = await saveEmenuImage(sql, deps.config, req.body, req.actor);
     reply.code(201);
     return { id: img.id, url: dishImageUrl(img.id)! };
   });
   app.get('/api/dining/dishes/images/:id', { preHandler: view }, async (req, reply) => {
-    const img = await emenuImage(sql, parse(idParam, req.params).id);
+    const img = await emenuImage(sql, deps.config, parse(idParam, req.params).id, req.actor.id);
     reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable');
     return reply.send(img.data);
   });

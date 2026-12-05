@@ -26,6 +26,7 @@ import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { idParam, parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
 import { clockroomBoard } from './clockroom';
+import { cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from './blobs';
 import { sniffImage } from './emenu/core';
 
 /** 钟房的状态 → 榜单的三种状态与小字（TR2） */
@@ -149,7 +150,7 @@ export interface PhotoResult {
  *   · 现在的版本号正好大 1、照片就是这次要的：是同一个请求没收到结果的重提，原样返回；
  *   · 其余（别人在这之后改过）：拒绝 PHOTO_CHANGED，不覆盖别人的修改。
  */
-export async function saveTechnicianPhoto(db: Sql, id: number, raw: unknown, actor: { id: number }, ip: string): Promise<PhotoResult> {
+export async function saveTechnicianPhoto(db: Sql, config: object, id: number, raw: unknown, actor: { id: number }, ip: string): Promise<PhotoResult> {
   const input = parse(PhotoInput, raw);
   let image: { sha: string; mime: string; buf: Buffer } | null = null;
   if (!('remove' in input)) {
@@ -160,49 +161,91 @@ export async function saveTechnicianPhoto(db: Sql, id: number, raw: unknown, act
     if (!mime || mime !== input.mime) throw unprocessable('IMAGE_INVALID', '文件不是有效的 JPEG、PNG 或 WebP 图片');
     image = { sha: createHash('sha256').update(buf).digest('hex'), mime, buf };
   }
-  return db.begin(async (tx) => {
-    // 名册的写法：先锁技师那一行（docs/LOCKING.md「技师榜单」）
-    const [before] = await tx<{ techNo: string; name: string; photoId: number | null; photoVersion: number }[]>`
-      SELECT tech_no, name, photo_id, photo_version FROM technicians WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
-    if (!before) throw notFound('技师不存在');
-    const prev = before.photoId === null ? null : Number(before.photoId);
-    // 这次要的照片：同一家店同一张图只存一份
-    let photoId: number | null = null;
-    if (image) {
-      const [hit] = await tx<{ id: number }[]>`SELECT id FROM technician_photos WHERE store_id = ${currentStoreId()} AND sha256 = ${image.sha}`;
-      photoId = hit ? Number(hit.id) : null;
-      if (photoId === null && before.photoVersion === input.version) {
-        const [row] = await tx<{ id: number }[]>`
-          INSERT INTO technician_photos (store_id, sha256, mime, data, size_bytes, created_by)
-          VALUES (${currentStoreId()}, ${image.sha}, ${image.mime}, ${image.buf}, ${image.buf.length}, ${actor.id})
-          ON CONFLICT (store_id, sha256) DO NOTHING RETURNING id`;
-        photoId = Number(row?.id ?? (await tx<{ id: number }[]>`SELECT id FROM technician_photos WHERE store_id = ${currentStoreId()} AND sha256 = ${image.sha}`)[0]!.id);
+  const runTx = (conn: Sql, storage: 'db' | 'external' | null) =>
+    conn.begin(async (tx) => {
+      // 名册的写法：先锁技师那一行（docs/LOCKING.md「技师榜单」，持 blob_gc 共享锁之后）
+      const [before] = await tx<{ techNo: string; name: string; photoId: number | null; photoVersion: number }[]>`
+        SELECT tech_no, name, photo_id, photo_version FROM technicians WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+      if (!before) throw notFound('技师不存在');
+      const prev = before.photoId === null ? null : Number(before.photoId);
+      // 这次要的照片：同一家店同一张图只存一份
+      let photoId: number | null = null;
+      let insertedExternal = false;
+      if (image) {
+        const [hit] = await tx<{ id: number }[]>`SELECT id FROM technician_photos WHERE store_id = ${currentStoreId()} AND sha256 = ${image.sha}`;
+        photoId = hit ? Number(hit.id) : null;
+        if (photoId === null && before.photoVersion === input.version) {
+          if (storage === null) return null;
+          let row: { id: number } | undefined;
+          if (storage === 'external') {
+            const objectId = await registerBlobObject(tx, { domain: 'media', sha256: image.sha, sizeBytes: image.buf.length });
+            [row] = await tx<{ id: number }[]>`
+              INSERT INTO technician_photos (store_id, sha256, mime, data, size_bytes, created_by, storage, object_id)
+              VALUES (${currentStoreId()}, ${image.sha}, ${image.mime}, ${null}, ${image.buf.length}, ${actor.id}, 'external', ${objectId})
+              ON CONFLICT (store_id, sha256) DO NOTHING RETURNING id`;
+            insertedExternal = true;
+          } else {
+            [row] = await tx<{ id: number }[]>`
+              INSERT INTO technician_photos (store_id, sha256, mime, data, size_bytes, created_by)
+              VALUES (${currentStoreId()}, ${image.sha}, ${image.mime}, ${image.buf}, ${image.buf.length}, ${actor.id})
+              ON CONFLICT (store_id, sha256) DO NOTHING RETURNING id`;
+          }
+          photoId = Number(row?.id ?? (await tx<{ id: number }[]>`SELECT id FROM technician_photos WHERE store_id = ${currentStoreId()} AND sha256 = ${image.sha}`)[0]!.id);
+        }
+      }
+      const wantsNone = !image;
+      const current = { photoUrl: technicianPhotoUrl(prev), photoVersion: before.photoVersion };
+      if (before.photoVersion !== input.version) {
+        const replay = before.photoVersion === input.version + 1 && (wantsNone ? prev === null : photoId !== null && prev === photoId);
+        if (replay) return { result: current, insertedExternal };
+        throw conflict('PHOTO_CHANGED', '这位技师的照片刚被别人改过，请关掉编辑框、刷新后再传');
+      }
+      if (prev === photoId) return { result: current, insertedExternal };
+      const version = before.photoVersion + 1;
+      await tx`UPDATE technicians SET photo_id = ${photoId}, photo_version = ${version}, updated_at = now() WHERE id = ${id}`;
+      await writeAudit(tx, {
+        staffId: actor.id,
+        action: 'technician_saved',
+        targetType: 'technician',
+        targetId: id,
+        detail: {
+          name: before.name,
+          before: { photoId: prev },
+          after: { photoId },
+          summary: `${photoId === null ? '去掉' : prev === null ? '上传' : '更换'}技师照片 ${before.techNo} ${before.name}`,
+        },
+        ip,
+      });
+      return { result: { photoUrl: technicianPhotoUrl(photoId), photoVersion: version }, insertedExternal };
+    });
+
+  if (!image) {
+    const outcome = await runTx(db, 'db');
+    return outcome!.result;
+  }
+  const uploaded = image;
+  return withBlobGcSharedLock(db, async (conn) => {
+    let storage: 'db' | 'external' | null = null;
+    for (let pass = 0; pass < 2; pass++) {
+      if (storage === null) {
+        let needsPut = pass > 0;
+        if (pass === 0) {
+          const [tech] = await conn<{ photoVersion: number }[]>`SELECT photo_version FROM technicians WHERE id = ${id} AND store_id = ${currentStoreId()}`;
+          if (!tech) throw notFound('技师不存在');
+          if (tech.photoVersion === input.version) {
+            const [hit] = await conn<{ id: number }[]>`SELECT id FROM technician_photos WHERE store_id = ${currentStoreId()} AND sha256 = ${uploaded.sha}`;
+            needsPut = !hit;
+          }
+        }
+        if (needsPut) storage = await placeBufferBlob(conn, config, 'media', uploaded.sha, uploaded.buf);
+      }
+      const outcome = await runTx(conn, storage);
+      if (outcome) {
+        if (outcome.insertedExternal) await cleanupQuarantinedAfterCommit(config, 'media', uploaded.sha);
+        return outcome.result;
       }
     }
-    const wantsNone = !image;
-    const current = { photoUrl: technicianPhotoUrl(prev), photoVersion: before.photoVersion };
-    if (before.photoVersion !== input.version) {
-      const replay = before.photoVersion === input.version + 1 && (wantsNone ? prev === null : photoId !== null && prev === photoId);
-      if (replay) return current;
-      throw conflict('PHOTO_CHANGED', '这位技师的照片刚被别人改过，请关掉编辑框、刷新后再传');
-    }
-    if (prev === photoId) return current;
-    const version = before.photoVersion + 1;
-    await tx`UPDATE technicians SET photo_id = ${photoId}, photo_version = ${version}, updated_at = now() WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'technician_saved',
-      targetType: 'technician',
-      targetId: id,
-      detail: {
-        name: before.name,
-        before: { photoId: prev },
-        after: { photoId },
-        summary: `${photoId === null ? '去掉' : prev === null ? '上传' : '更换'}技师照片 ${before.techNo} ${before.name}`,
-      },
-      ip,
-    });
-    return { photoUrl: technicianPhotoUrl(photoId), photoVersion: version };
+    throw conflict('PHOTO_CHANGED', '这位技师的照片刚被别人改过，请关掉编辑框、刷新后再传');
   });
 }
 
@@ -214,12 +257,21 @@ export function registerTechnicianRankingRoutes(app: FastifyInstance, deps: Deps
   // 照片的内容不会变（按内容去重、只追加）：浏览器长期缓存；只给本店的
   app.get('/api/technician-photos/:id', { preHandler: read }, async (req, reply) => {
     const { id } = parse(idParam, req.params);
-    const [img] = await sql<{ mime: string; data: Buffer }[]>`SELECT mime, data FROM technician_photos WHERE id = ${id} AND store_id = ${currentStoreId()}`;
+    const [img] = await sql<{ mime: string; sizeBytes: number; data: Buffer | null; storage: 'db' | 'external'; objectKey: string | null }[]>`
+      SELECT p.mime, p.size_bytes, p.data, p.storage, o.key AS object_key
+      FROM technician_photos p LEFT JOIN blob_objects o ON o.id = p.object_id
+      WHERE p.id = ${id} AND p.store_id = ${currentStoreId()}`;
     if (!img) throw notFound('照片不存在');
+    const data = await readBlobBuffer(
+      sql,
+      deps.config,
+      { storage: img.storage, data: img.data, objectKey: img.objectKey, sizeBytes: Number(img.sizeBytes) },
+      { staffId: req.actor.id, via: 'technician_photo' },
+    );
     reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable');
-    return reply.send(img.data);
+    return reply.send(data);
   });
   app.put('/api/admin/technicians/:id/photo', { preHandler: guard('technician.manage'), bodyLimit: 1_600_000 }, async (req) =>
-    saveTechnicianPhoto(sql, parse(idParam, req.params).id, req.body, req.actor, req.ip),
+    saveTechnicianPhoto(sql, deps.config, parse(idParam, req.params).id, req.body, req.actor, req.ip),
   );
 }

@@ -16,6 +16,7 @@ import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { parseStudioAsset } from './assets';
+import { readStudioAssetById, saveStudioAsset } from './published';
 
 const NodeId = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, '节点编号不对');
 const CommentInput = z.object({
@@ -137,14 +138,18 @@ export function registerStudioCollab(
     const surface = o.surfaceOf(req.params);
     const doc = await o.draftDoc(sql, surface);
     const ids = docAssets(doc);
-    const assets = ids.length ? await sql<{ id: string; name: string; mime: string; data: Buffer }[]>`SELECT id, name, mime, data FROM studio_assets WHERE id = ANY(${ids}::text[])` : [];
+    const assets: { id: string; name: string; mime: string; data: string }[] = [];
+    for (const id of ids) {
+      const a = await readStudioAssetById(sql, deps.config, id, { staffId: req.actor.id, via: 'studio_pack_export' });
+      if (a) assets.push({ id: a.id, name: a.name, mime: a.mime, data: a.data.toString('base64') });
+    }
     const pack: StudioPack = {
       kind: 'yuzu-studio-pack',
       version: 1,
       surface,
       exportedAt: new Date().toISOString(),
       doc,
-      assets: assets.map((a) => ({ id: a.id, name: a.name, mime: a.mime, data: a.data.toString('base64') })),
+      assets,
     };
     const day = new Date().toISOString().slice(0, 10);
     attachment(reply, `设计包-${surface}-${day}.json`, 'application/json; charset=utf-8');
@@ -155,24 +160,28 @@ export function registerStudioCollab(
     const surface = o.surfaceOf(req.params);
     const pack = parse(PackInput, req.body);
     if (pack.surface !== surface) throw unprocessable('STUDIO_PACK', `这是「${pack.surface}」的设计包，不能导进这个界面`);
-    // 图：按内容重新核对（格式、SVG 里不能有脚本、内容与编号对得上），再按内容存（同一张只存一份）
-    let added = 0;
-    for (const a of pack.assets) {
+    // 图：先全部核对（格式、SVG 里不能有脚本、内容与编号对得上），再按内容存（同一张只存一份，media 域 write 时落盘）
+    const parsedAssets = pack.assets.map((a) => {
       const parsed = parseStudioAsset(a.data);
       if (parsed.id !== a.id) throw unprocessable('STUDIO_PACK', `设计包里的图「${a.name || a.id.slice(0, 8)}」内容和编号对不上（文件被改过）`);
-      const [r] = await sql<{ id: string }[]>`
-        INSERT INTO studio_assets (id, mime, data, size_bytes, width, height, name, uploaded_by)
-        VALUES (${parsed.id}, ${parsed.mime}, ${parsed.bytes}, ${parsed.bytes.length}, ${parsed.width}, ${parsed.height}, ${a.name || '设计包里的图'}, ${req.actor.id})
-        ON CONFLICT (id) DO NOTHING RETURNING id`;
-      if (r) added += 1;
-    }
+      return { parsed, name: a.name || '设计包里的图' };
+    });
     const doc = o.parseDoc(pack.doc, surface);
     const invalid = validateStudioDoc(doc).filter((i) => i.level === 'error');
     if (invalid.length) throw unprocessable('STUDIO_INVALID', `设计包里的版面用不了：${invalid[0]!.message}`, { issues: invalid });
     const need = docAssets(doc);
     if (need.length) {
-      const have = await sql<{ id: string }[]>`SELECT id FROM studio_assets WHERE id = ANY(${need}::text[])`;
-      if (have.length < need.length) throw unprocessable('STUDIO_PACK', '设计包里少了版面用到的图：在原来的环境重新导出一次');
+      const provided = new Set(parsedAssets.map((item) => item.parsed.id));
+      const missing = need.filter((id) => !provided.has(id));
+      if (missing.length) {
+        const have = await sql<{ id: string }[]>`SELECT id FROM studio_assets WHERE id = ANY(${missing}::text[])`;
+        if (have.length < missing.length) throw unprocessable('STUDIO_PACK', '设计包里少了版面用到的图：在原来的环境重新导出一次');
+      }
+    }
+    let added = 0;
+    for (const item of parsedAssets) {
+      const r = await saveStudioAsset(sql, deps.config, item.parsed, item.name, req.actor.id);
+      if (r.added) added += 1;
     }
     const ctx = ctxOf(req);
     await writeAudit(sql, {

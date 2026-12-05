@@ -53,7 +53,7 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
   // 图片的内容不会变（按内容去重、只追加）：浏览器长期缓存
   // 设计师在工作台里画菜单页也要看菜品图（8.1.1）
   app.get('/api/emenu/images/:id', { preHandler: guardAny('emenu.view', 'emenu.manage', 'studio.edit') }, async (req, reply) => {
-    const img = await emenuImage(sql, parse(idParam, req.params).id);
+    const img = await emenuImage(sql, deps.config, parse(idParam, req.params).id, req.actor.id);
     reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable');
     return reply.send(img.data);
   });
@@ -99,7 +99,7 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
   app.put('/api/admin/emenu/dishes/:id', { preHandler: manage }, async (req) => updateEmenuDish(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   // 图片：压缩后的 Base64，单张不超过 1 MB
   app.post('/api/admin/emenu/images', { preHandler: manage, bodyLimit: 1_600_000 }, async (req, reply) => {
-    const img = await saveEmenuImage(sql, req.body, req.actor);
+    const img = await saveEmenuImage(sql, deps.config, req.body, req.actor);
     reply.code(201);
     return img;
   });
