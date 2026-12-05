@@ -254,6 +254,7 @@ export const AREAS = [
       'tests/frontdesk*.test.ts',
       'tests/checkout.test.ts',
       'tests/cashier.test.ts',
+      'tests/cashier-characterization.test.ts',
       'tests/r1-funds.test.ts',
       'tests/backfill.test.ts',
       'tests/refund-drawer.test.ts',
