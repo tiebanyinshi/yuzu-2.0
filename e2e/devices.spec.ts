@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { startMockBridge } from '../src/server/devices/mock-bridge';
 import { startMockPrinter } from '../src/server/devices/mock-printer';
+import { swipe } from './card-reader';
 import { clickNav } from './nav';
 import { passPortal } from './portal';
 
@@ -137,10 +138,10 @@ test.describe('设备', () => {
       await expect(panel.getByTestId('terminal-events')).toContainText(cardA);
       bridge.sendScan('6901234567890');
       await expect(panel.getByTestId('terminal-events')).toContainText('6901234567890');
-      // 模拟键盘：焦点不在输入框时，很快打完再回车认作一次扫码
+      // 模拟键盘：焦点不在输入框时，很快打完再回车认作一次扫码。按键带上读卡器的时间戳发（e2e/card-reader.ts）：
+      // keyboard.type 的间隔在 CI 一台机器跑两条通道时偶尔超过 50ms（WEDGE_MAX_GAP_MS），认不出来（#226 的 CI，docs/REVIEW.md 第 8 节台账）
       await page.getByRole('heading', { name: '本机终端' }).click();
-      await page.keyboard.type('4006001234567', { delay: 5 });
-      await page.keyboard.press('Enter');
+      await swipe(page, '4006001234567');
       await expect(panel.getByTestId('terminal-events')).toContainText('4006001234567');
 
       // 替桥上报：终端与读卡器在线；读卡事件记到服务端

@@ -163,9 +163,9 @@ import { startConversion } from './floorplan/run';
 import { FLOORPLAN_TIMEOUT_MS } from './modules/floorplans';
 import { DEFAULT_STORE_ID, runInStore } from './lib/store-context';
 import { BLOB_DOMAINS, initBlobStore, type BlobDomain } from './lib/blob-store';
-import { BLOB_OFFLOAD_MODES, blobSummary, setBlobOffloadMode, verifyAllBlobObjects, type BlobOffloadMode } from './modules/blobs';
+import { BLOB_OFFLOAD_DOMAINS, BLOB_OFFLOAD_MODES, blobSummary, setBlobOffloadMode, verifyAllBlobObjects, type BlobOffloadDomain, type BlobOffloadMode } from './modules/blobs';
 import { restoreQuarantinedBlob, runBlobGc, setBlobGcSettings } from './modules/blob-gc';
-import { backfillTrainingBlobs, pullBackTrainingBlobs, type BlobMoveReport } from './modules/training-blob-moves';
+import { backfillDomainBlobs, pullBackDomainBlobs, type BlobMoveReport } from './modules/blob-moves';
 
 /** --control 人数,本金,赠金,累计充值（金额单位元），例如 1234,567890.12,12345,987654 */
 function parseControl(text: string | undefined) {
@@ -970,12 +970,15 @@ async function main() {
           await prepareDb(sql, config);
           const store = await initBlobStore(config);
           const sum = await blobSummary(sql, config);
-          console.log(`开关 blob_offload：${sum.mode}`);
+          console.log(`开关 blob_offload：${sum.mode}（分域：${BLOB_OFFLOAD_DOMAINS.map((d) => `${d}=${sum.domains[d]}`).join('、')}）`);
           console.log(
             `开关 blob_gc：${sum.gc.enabled ? '开' : '关'}（隔离期 ${sum.gc.quarantineDays} 天，回退窗口 ${sum.gc.rollbackWindowDays} 天；隔离区活跃 ${sum.quarantine.n} 个 / ${sum.quarantine.bytes} 字节）`,
           );
           console.log(store ? `专用卷：${config.blobDir}（${sum.health!.ok ? '能写' : `不能写：${sum.health!.problem}`}）` : '专用卷：没配 YUZU_BLOB_DIR（全部在库里）');
-          console.log(`培训内容：库里 ${sum.training.db} 份，库外 ${sum.training.external} 份`);
+          console.log(`培训内容（training）：库里 ${sum.training.db} 份，库外 ${sum.training.external} 份`);
+          console.log(`OA 附件（oa）：库里 ${sum.tables.oa.db} 份，库外 ${sum.tables.oa.external} 份`);
+          console.log(`ERP 文件（erp）：库里 ${sum.tables.erp.db} 份，库外 ${sum.tables.erp.external} 份`);
+          console.log(`GovFlow 证据（govflow）：库里 ${sum.tables.govflow.db} 份，库外 ${sum.tables.govflow.external} 份`);
           for (const o of sum.objects) console.log(`库外对象 ${o.status}：${o.n} 个，${o.bytes} 字节`);
           if (args.includes('--verify') && store) {
             const r = await verifyAllBlobObjects(sql, store);
@@ -988,25 +991,34 @@ async function main() {
           break;
         }
         case 'blob-mode': {
-          // 换附件存到库外的开关（QM14；write 在 S2 开放）。店主定了才换，记在店主账号名下
+          // 换附件存到库外的开关（QM14；S6 起支持 --domain 按安全域单独切）。店主定了才换，记在店主账号名下
           const mode = args[0] as BlobOffloadMode;
+          const domainArg = flag(args, 'domain');
           const operatorName = flag(args, 'operator')?.toLowerCase();
-          if (!(BLOB_OFFLOAD_MODES as readonly string[]).includes(mode) || !operatorName) throw new Error('用法：blob-mode <off|read|write> --operator <店主账号>');
+          const domainOk = domainArg === undefined || (BLOB_OFFLOAD_DOMAINS as readonly string[]).includes(domainArg);
+          if (!(BLOB_OFFLOAD_MODES as readonly string[]).includes(mode) || !domainOk || !operatorName) {
+            throw new Error(`用法：blob-mode <off|read|write> [--domain <${BLOB_OFFLOAD_DOMAINS.join('|')}>] --operator <店主账号>`);
+          }
           await prepareDb(sql, config);
           const [operator] = await sql<{ id: number; role: string; active: boolean }[]>`SELECT id, role, active FROM staff WHERE username = ${operatorName}`;
           if (!operator?.active || operator.role !== 'owner') throw new Error(`「${operatorName}」不是在职的店主账号：换开关要记在店主名下`);
-          const r = await setBlobOffloadMode(sql, await initBlobStore(config), mode, Number(operator.id));
-          console.log(`✓ 开关 blob_offload：${r.before} → ${r.after}`);
+          const domain = domainArg as BlobOffloadDomain | undefined;
+          const r = await setBlobOffloadMode(sql, await initBlobStore(config), mode, Number(operator.id), domain ? { domain } : {});
+          console.log(`✓ 开关 blob_offload${domain ? `（${domain}）` : ''}：${r.before} → ${r.after}`);
           break;
         }
         case 'blob-backfill':
         case 'blob-pull-back': {
-          // 培训内容回填到库外 / 搬回库里（QM14 S2，docs/BLOB_OFFLOAD.md 第 4.6 节）：一份一条审计，记在店主名下；中途停了再跑接着来
-          const usage = `用法：${command} --domain training --operator <店主账号> [--limit N]`;
+          // 按安全域回填到库外 / 搬回库里（QM14 S2/S6）：一份一条审计，记在店主名下；中途停了再跑接着来
+          const usage = `用法：${command} --domain <${BLOB_OFFLOAD_DOMAINS.join('|')}> --operator <店主账号> [--limit N]`;
+          const domainArg = flag(args, 'domain');
           const username = flag(args, 'operator')?.toLowerCase();
           const limitText = flag(args, 'limit');
           const limit = limitText === undefined ? undefined : Number(limitText);
-          if (flag(args, 'domain') !== 'training' || !username || (limit !== undefined && (!Number.isInteger(limit) || limit < 1))) throw new Error(usage);
+          if (!domainArg || !(BLOB_OFFLOAD_DOMAINS as readonly string[]).includes(domainArg) || !username || (limit !== undefined && (!Number.isInteger(limit) || limit < 1))) {
+            throw new Error(usage);
+          }
+          const domain = domainArg as BlobOffloadDomain;
           await prepareDb(sql, config);
           const actor = await ownerOperator(sql, username, command === 'blob-backfill' ? '回填到库外' : '搬回库里');
           const store = await initBlobStore(config);
@@ -1014,17 +1026,17 @@ async function main() {
           let r: BlobMoveReport;
           if (command === 'blob-backfill') {
             if (!store) throw new Error('没有配置附件存储（YUZU_BLOB_DIR），回填不了');
-            r = await backfillTrainingBlobs(sql, store, { staffId: actor.id, limit, log });
+            r = await backfillDomainBlobs(sql, store, domain, { staffId: actor.id, limit, log });
           } else {
-            r = await pullBackTrainingBlobs(sql, store, { staffId: actor.id, limit, log });
+            r = await pullBackDomainBlobs(sql, store, domain, { staffId: actor.id, limit, log });
           }
           const where = command === 'blob-backfill' ? '库里' : '库外';
-          console.log(`这一次搬了 ${r.moved} 份，没搬成 ${r.failed.length} 份；${where}还剩 ${r.remaining} 份`);
+          console.log(`[${domain}] 这一次搬了 ${r.moved} 份，没搬成 ${r.failed.length} 份；${where}还剩 ${r.remaining} 份`);
           if (r.unavailable) console.log(`停在半路：附件存储不可用（${r.unavailable}），卷修好以后再跑一遍接着来`);
           if (r.verify) {
             const bad = r.verify.problems.map((p) => `${p.key}（${p.status}）`);
             console.log(
-              `全量核对：读回 ${r.verify.checked} 个培训的库外对象，对不上 ${bad.length} 个${bad.length ? `：${bad.join('、')}` : ''}${r.verify.unavailable ? `；核对停在半路（${r.verify.unavailable}）` : ''}`,
+              `全量核对：读回 ${r.verify.checked} 个 ${domain} 的库外对象，对不上 ${bad.length} 个${bad.length ? `：${bad.join('、')}` : ''}${r.verify.unavailable ? `；核对停在半路（${r.verify.unavailable}）` : ''}`,
             );
             if (bad.length || r.verify.unavailable) process.exitCode = 1;
           }

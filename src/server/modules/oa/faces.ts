@@ -33,6 +33,7 @@ import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
 import { attachmentsOf, bindAttachments, registerAttachmentRef } from './attachments';
+import { readBlobBuffer } from '../blobs';
 import { storeEmployee } from './attendance-setup';
 import { notify } from './notifications';
 
@@ -99,12 +100,21 @@ export async function myFace(db: Db, staffId: number): Promise<MyFace> {
   return { status, approved: approved ?? null, latest: latest ?? null };
 }
 
-/** 已通过的那份录入的照片（打卡比对用）；没有就是 null */
-export async function approvedPhotos(db: Db, staffId: number): Promise<{ fileName: string; mime: string; data: Buffer }[] | null> {
-  const rows = await db<{ fileName: string; mime: string; data: Buffer }[]>`
-    SELECT a.file_name, a.mime, a.data FROM oa_face_enrollments e JOIN oa_attachments a ON a.ref_type = 'oa_face' AND a.ref_id = e.id
+/** 已通过的那份录入的照片（打卡比对用）；没有就是 null（兼容库内/库外读） */
+export async function approvedPhotos(db: Db, config: object, staffId: number): Promise<{ fileName: string; mime: string; data: Buffer }[] | null> {
+  const rows = await db<{ fileName: string; mime: string; sizeBytes: number; storage: 'db' | 'external'; data: Buffer | null; objectKey: string | null }[]>`
+    SELECT a.file_name, a.mime, a.size_bytes, a.storage, a.data, o.key AS object_key
+    FROM oa_face_enrollments e
+    JOIN oa_attachments a ON a.ref_type = 'oa_face' AND a.ref_id = e.id
+    LEFT JOIN blob_objects o ON o.id = a.object_id
     WHERE e.staff_id = ${staffId} AND e.status = 'approved' ORDER BY a.id`;
-  return rows.length ? rows : null;
+  if (!rows.length) return null;
+  const out: { fileName: string; mime: string; data: Buffer }[] = [];
+  for (const r of rows) {
+    const data = await readBlobBuffer(db, config, { storage: r.storage, data: r.data, objectKey: r.objectKey, sizeBytes: Number(r.sizeBytes) }, { staffId, via: 'oa.face_enrolled' });
+    out.push({ fileName: r.fileName, mime: r.mime, data });
+  }
+  return out;
 }
 
 /** 录入照片挂上以后谁能看：本人（上传的人）、管考勤的（这家门店的员工） */

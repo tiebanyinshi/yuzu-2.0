@@ -1,12 +1,24 @@
 # 变更记录
 
-## v8.3.79 · 收银台库结构补漏：金额列注释、改票种记录的票价约束
+## v8.3.80 · 收银台库结构补漏：金额列注释、改票种记录的票价约束
 
 `docs/CASHIER_RESCUE.md` 第 3.6 节：照 `docs/DB_REVIEW_V8147.md` 的做法查收银相关的 25 张表。表注释、外键索引（指向员工、门店的照规定不补）、`NOT VALID` 都已齐，常用查询有索引。
 
 - **迁移 `828`**：金额列缺单位注释的 10 列补「分」（明细单价 / 金额、结账账单门票、结账明细、收款、结账收款合计、来访与改票种记录的两档票价）；改票种记录 `visit_ticket_changes` 两档票价加 `>= 0` 约束，先 `NOT VALID`。
 - **迁移 `829`**（不开事务）：核对这条约束。
 - 只加注释与约束，不改数据、不改代码；数据字典重新生成。
+## v8.3.79 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
+
+按店主 2026-12-05 指示推进 S6 第 1 批（`docs/BLOB_OFFLOAD.md` 第 4.10 节）；新增迁移 `797_blob_offload_batch1.sql`（回滚 `docs/rollback/797_blob_offload_batch1.down.sql`），各新安全域开关默认全部 `off`，不改线上默认行为。
+
+- **迁移 `797` 与只追加搬运守卫**：`oa_attachments`、`erp_files`、`gf_files` 新增 `storage`（常量默认 `db`）、`object_id`（外键到 `blob_objects` + 部分索引），内容列去 `NOT NULL` 并加 `storage_check`（先 `NOT VALID` 后 `VALIDATE`）；`erp_files` 与 `gf_files` 只追加触发器升级为 `yuzu_erp_files_guard()` / `yuzu_gf_files_guard()`（仍严禁删除与改动任何业务列，仅放行保留旧副本的 `db → external` 与经 PG 内置 `sha256()` 复核一致的 `external → db`）；回滚脚本在存在 `external` 或空内容列时拒绝执行。同步重新生成 `docs/DATA_DICTIONARY.md`。
+- **分安全域开关、清单与 GC（`src/server/modules/blobs.ts`、`src/server/modules/blob-gc.ts`）**：`blob_offload` 支持按安全域独立设档（`training` 沿用顶层 `mode`，`oa` / `erp` / `govflow` 默认 `off`）；`blobObjectRefTables()` 补齐三张表，自动接入 S3 备份清单与 S4 GC 引用保护；S4 GC 30 天回退窗口支持按 `detail.domain` 分域生效。
+- **通用搬运器与 CLI（`src/server/modules/blob-moves.ts`、`src/server/cli.ts`）**：按安全域登记搬运（主键游标分页、单行常数内存、断点续传、保留旧列 B13、`blob_gc` 共享锁）；`blob-mode`、`blob-backfill`、`blob-pull-back` 支持 `--domain <training|oa|erp|govflow>`；`blob-check` 输出分域档位与各表 `db / external` 统计。
+- **三模块兼容读与事务外写（B4 / B7 / B8 / B9 / B10）**：
+  - **OA（`oa`）**：原文件 `data` 支持库外写（`thumb` ≤ 200 KB 照旧留库），快路径 `client_key` 幂等重提；下载与人脸比对/打卡自拍（`oa/faces.ts`、`oa/punches.ts`）全部兼容读。
+  - **ERP（`erp`）**：PDF 上传支持 `(scope, sha256)` 去重与库外写；销项开票（`sales-invoices.ts`）两处改为事务外持 `blob_gc` 共享锁落盘（`db` 回落分支强制 `forceDb: true` 不在事务内写盘）；全部 7 处读入口（含原直接读 `e.data` 的 `contracts/routes.ts`）统一兼容读，不给短链。
+  - **GovFlow（`govflow`）**：`createSpecial` 与 `backfillSpecial` 两个上传入口共用 `validateGfFile`（保留 5 MB 限额、魔数校验与原始字节摘要，接入 `imageSize` 拦像素炸弹）并走事务外持 `blob_gc` 共享锁落盘；`GET /api/gf/files/:id` 先鉴权再读盘，不给短链。
+- 附带 S5 发版记录 `docs/releases/v8.3.74.md`；同步更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。
 
 ## v8.3.78 · 底图转换失败时写明原因和下一步，附转发给设计方的话
 

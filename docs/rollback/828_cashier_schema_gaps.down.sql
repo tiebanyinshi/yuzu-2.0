@@ -1,4 +1,4 @@
--- 回滚 828_cashier_schema_gaps.sql（8.3.79 收银台库结构补漏；先执行 829_cashier_schema_gaps_validate.down.sql，单独执行这一份也一并撤掉 829）。
+-- 回滚 828_cashier_schema_gaps.sql（8.3.80 收银台库结构补漏；先执行 829_cashier_schema_gaps_validate.down.sql，单独执行这一份也一并撤掉 829）。
 -- 去掉改票种记录的票价约束、清掉补的 10 条列注释（回到 828 之前没有注释的样子）。只动结构，不动数据。
 BEGIN;
 ALTER TABLE visit_ticket_changes DROP CONSTRAINT IF EXISTS visit_ticket_changes_prices_check;

@@ -1,4 +1,4 @@
--- 8.3.79 收银台抢救 · 库结构补漏（docs/CASHIER_RESCUE.md 第 3.6 节，照 docs/DB_REVIEW_V8147.md 的做法查 visit_*、checkout*、tag_deposits、bill_lines）：
+-- 8.3.80 收银台抢救 · 库结构补漏（docs/CASHIER_RESCUE.md 第 3.6 节，照 docs/DB_REVIEW_V8147.md 的做法查 visit_*、checkout*、tag_deposits、bill_lines）：
 --   · 外键索引、表注释、NOT VALID：这几组表都已齐（指向员工、门店的外键照评估报告不补索引；checkout_payments_other_note_check 有意 NOT VALID）；
 --   · 金额列缺单位注释的 10 列补上「分」；
 --   · 改票种记录 visit_ticket_changes 的两档票价没有 >= 0 的约束（来访 visits 上同样的两列有）：补上，先 NOT VALID，829 再 VALIDATE。

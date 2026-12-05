@@ -85,7 +85,7 @@
 - 只在本文件用、可以去掉 `export` 的：FL/`cashierDeskModel.ts` `PAY_METHODS`、`cashierDeskCard.ts` `CashierCardOptions`、`cashierDeskPrepay.ts` `PrepayAnswer` 与 `prepayBreakdown`、`cashierDeskTeamLeave.tsx` `teamSplitText`、`TeamCard.tsx` `teamCardKey` 与 `useVisitTeam`；FDc/`guest.tsx` `useRiskAlerts`、`parts.tsx` `groupShort`、`payments.tsx` 的 `newRow` 等四个、`CheckoutReceipt.tsx` `PerkMarks`、`pending.tsx` 的四个。为用例导出的（`walletBlockReason`、`groupPrepayDue`、`resolveTeam`、`opsPath`、`CASH_RULES_STALE_CODES`）留着。 **处置（8.3.70，#215）**：这 18 个都核对过只在本文件用（全仓 grep，含用例、浏览器用例、脚本、两个小程序），已去掉 `export`；类型检查会报出去掉以后没人用的，没报。
 - 重复：打折原因两份（见 3.3）；整单打折金额 `discountAmountOf` 前台、服务端各一份（挪进 `src/shared/`，两边用一份）；港元汇率、大额找零看板 `board.rules` 已有，FDc/`payments.tsx` 的 `useCashRules` 又单独请求一次 `/api/frontdesk/rules`。 **处置**：打折原因 8.3.67 合一；`discountAmountOf` 8.3.68 合一（#214）；`useCashRules` **留**：它是 60 秒缓存的一次请求，「结账记录」框里也用（那里没有看板），没有前台权限时按默认门槛，换成 `board.rules` 要改这条退路，不值得。
 
-### 3.6 数据库（8.3.79 查完）
+### 3.6 数据库（8.3.80 查完）
 
 照 `docs/DB_REVIEW_V8147.md` 的做法查了 `visit_*`、`checkout*`、`tag_deposits`、`bill_lines`、`hand_tags`、`ar_accounts` 25 张表（本机只跑迁移的空库）：
 
@@ -138,4 +138,4 @@
 | #219（8.3.73）  | 五个功能排查的第二批：第 5 节 #7、#8、#9、#13；v8.3.70、v8.3.71 发版记录                                                             |
 | #223（8.3.76）  | 五个功能排查的最后三条：第 5 节 #10、#12、#14                                                                                        |
 | #228（8.3.77）  | 买单不离场接上（店主 2026-12-05 定简化版：⇧空格 收此刻应收的全额预付，第 5.1 节）                                                    |
-| 本 PR（8.3.79） | 第 3.6 节库结构补漏（迁移 828 / 829）；v8.3.77 发版记录                                                                              |
+| 本 PR（8.3.80） | 第 3.6 节库结构补漏（迁移 828 / 829）；v8.3.77 发版记录                                                                              |
