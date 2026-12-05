@@ -184,7 +184,7 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     await mp.getByTestId('mobile-sch-publish').click();
     await mp.getByTestId('att-publish-confirm').click();
     await expect(mp.getByTestId('mobile-sch-status')).toContainText('已发布');
-    // 8.3.68 不按周发布：一次发今天起整个排班范围，发布记录写的是今天到范围最后一天
+    // 8.3.69 不按周发布：一次发今天起整个排班范围，发布记录写的是今天到范围最后一天
     await expect(mp.getByTestId('mobile-sch-last-publish')).toContainText('1 格');
     expect(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await context.close();

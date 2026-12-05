@@ -427,7 +427,7 @@ export interface ScheduleWeek {
   publishable: boolean;
   /** 当前展示日期段（今天起）里，我有权限查看的未发布格子数 */
   unpublishedCount: number;
-  /** 今天起整个排班范围里（不只这一段）这个考勤组我能看的未发布格子数；「发布排班」一次发今天到 publishTo（8.3.68） */
+  /** 今天起整个排班范围里（不只这一段）这个考勤组我能看的未发布格子数；「发布排班」一次发今天到 publishTo（8.3.69） */
   unpublishedTotal: number;
   publishTo: string;
   /** 本考勤组最近几次发布记录 */
@@ -629,7 +629,7 @@ export interface PunchSlot {
 export type PunchMatch = { kind: 'in' | 'out'; slot: PunchSlot; lateMinutes: number; earlyMinutes: number } | { kind: 'outside'; slot: PunchSlot } | { kind: 'rest' };
 
 /**
- * 一次打卡归到哪一条排班（8.3.68，店主 2026-12-05「支持任意时间段打卡」）：
+ * 一次打卡归到哪一条排班（8.3.69，店主 2026-12-05「支持任意时间段打卡」）：
  *   · 落在某条排班的打卡时段里（上班可提前 ～ 下班可延后，跨天班的下班卡也落在这里）→ 那一条；几条都落在里面（连班交接）→ 离它最近的那一条，
  *     一样近（正好在交接时刻）先给还没打齐的那一条（连班交接打两次：第一次算前一班下班，第二次算后一班上班）。
  *   · 都不在打卡时段里 → 同一天（门店所在地的自然日）的排班里离它最近的那一条（来得特别早、走得特别晚也算这一天的卡）。
@@ -649,7 +649,7 @@ export function pickPunchSlot<T extends { date: string; windows: PunchWindows }>
 }
 
 /**
- * 一次打卡算哪一条排班的哪张卡（8.3.68 改，店主 2026-12-05）：任意时间都能打，不再按窗口拦。
+ * 一次打卡算哪一条排班的哪张卡（8.3.69 改，店主 2026-12-05）：任意时间都能打，不再按窗口拦。
  *   · 归到哪一条排班见 pickPunchSlot；这一条还没有上班卡 → 这次是上班卡；已经有了 → 下班卡（之后再打会更新下班卡，有效卡取最后一次）。
  *   · 上班卡过了「上班时间 + 迟到弹性」算迟到（分钟从上班时间算起）；下班卡早于下班时间算早退（分钟算到下班时间）。只打了一次的结算时记缺下班卡。
  *   · 这一天没有排班 → rest（休息日打卡，只留明细）。
@@ -714,7 +714,7 @@ export interface PunchSlotView {
   windows: PunchWindows;
   in: OaPunch | null;
   out: OaPunch | null;
-  /** 8.3.68：审批通过的上午假、整天假、出差免了上班卡：这一天打的都算下班卡 */
+  /** 8.3.69：审批通过的上午假、整天假、出差免了上班卡：这一天打的都算下班卡 */
   inCovered?: boolean;
 }
 export interface PunchGroupInfo {
@@ -764,7 +764,7 @@ export function nextPunchHint(now: number, _today: string, slots: readonly Punch
     };
   }
   const outworkAllowed = group.gpsRequired;
-  // 与 matchPunch 同口径（8.3.68 任意时间可打）：归到哪一条排班，没有上班卡就打上班卡，有了就打下班卡（再打更新下班卡）
+  // 与 matchPunch 同口径（8.3.69 任意时间可打）：归到哪一条排班，没有上班卡就打上班卡，有了就打下班卡（再打更新下班卡）
   const s = pickPunchSlot(now, slots, (x) => (!!x.in || !!x.inCovered) && !!x.out);
   if (s) {
     const w = s.windows;
@@ -928,7 +928,7 @@ export function attendanceIssues(r: Pick<AttendanceDailyRow, 'status' | 'lateMin
   return out;
 }
 /**
- * 异常分颜色（8.3.68，店主 2026-12-05「迟到、早退、缺打卡等情况，注意用不同颜色区分」）：
+ * 异常分颜色（8.3.69，店主 2026-12-05「迟到、早退、缺打卡等情况，注意用不同颜色区分」）：
  * 正常 绿（pine）/ 迟到 黄（yuzu）/ 早退 橙（ember）/ 缺卡、旷工 红（clay）/ 休息日打卡 灰（neutral）。
  */
 export type AttendanceTagTone = 'pine' | 'yuzu' | 'ember' | 'clay' | 'neutral';

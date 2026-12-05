@@ -101,7 +101,7 @@ afterAll(async () => {
 });
 
 describe('OA-06 打卡', () => {
-  it('matchPunch（8.3.68 任意时间可打）：连班交接先给还没打齐的那一条；都打过给最近的；第一次是上班卡、之后是下班卡', () => {
+  it('matchPunch（8.3.69 任意时间可打）：连班交接先给还没打齐的那一条；都打过给最近的；第一次是上班卡、之后是下班卡', () => {
     const early = punchWindows(D, { startMinute: 480, endMinute: 960, inAdvanceMinutes: 120, lateGraceMinutes: 0, inAfterMinutes: 60, outBeforeMinutes: 60, outDelayMinutes: 120 });
     const late = punchWindows(D, { startMinute: 960, endMinute: 0, inAdvanceMinutes: 120, lateGraceMinutes: 0, inAfterMinutes: 60, outBeforeMinutes: 60, outDelayMinutes: 120 });
     const slots = [
@@ -115,8 +115,8 @@ describe('OA-06 打卡', () => {
         { ...slots[0]!, hasOut: true },
         { ...slots[1]!, hasIn: true },
       ]),
-    ).toMatchObject({ kind: 'out', slot: { shiftId: 2 } }); // 8.3.68：16:30 已在晚班里，归晚班（上班卡已有，算下班卡、之后再打会更新）
-    // 8.3.68 任意时间可打：上班中途打的算这一班的下班卡（早退，之后再打会更新）；以前算「窗口外」
+    ).toMatchObject({ kind: 'out', slot: { shiftId: 2 } }); // 8.3.69：16:30 已在晚班里，归晚班（上班卡已有，算下班卡、之后再打会更新）
+    // 8.3.69 任意时间可打：上班中途打的算这一班的下班卡（早退，之后再打会更新）；以前算「窗口外」
     expect(matchPunch(early.start + 200, slots)).toMatchObject({ kind: 'out', slot: { shiftId: 1 }, earlyMinutes: early.end - early.start - 200 });
     // 没打上班卡：同一天任何时间第一次打都算上班卡（来得特别早也算这一班），晚了算迟到
     expect(matchPunch(early.inFrom - 60, [{ ...slots[0]!, hasIn: false }])).toMatchObject({ kind: 'in', slot: { shiftId: 1 }, lateMinutes: 0 });
@@ -150,7 +150,7 @@ describe('OA-06 打卡', () => {
     expect(today.group).toMatchObject({ name: '前厅', gpsRequired: false });
   });
 
-  it('白班 09:00：09:10 打算迟到 10 分钟；09:20 再打算下班卡（8.3.68：第一次上班卡、之后下班卡）；中途打算早退的下班卡；没排班的人是休息日打卡', async () => {
+  it('白班 09:00：09:10 打算迟到 10 分钟；09:20 再打算下班卡（8.3.69：第一次上班卡、之后下班卡）；中途打算早退的下班卡；没排班的人是休息日打卡', async () => {
     at(D, '09:10');
     const late = await ok(b);
     expect(late.punch).toMatchObject({ kind: 'in', lateMinutes: 10 });
@@ -159,7 +159,7 @@ describe('OA-06 打卡', () => {
     const again = await ok(b);
     expect(again.punch).toMatchObject({ kind: 'out', businessDate: D });
     expect(again.punch.earlyMinutes).toBeGreaterThan(0);
-    // 8.3.68 任意时间可打：上班中途打的算这一班的下班卡（早退）；下班后再打更新下班卡
+    // 8.3.69 任意时间可打：上班中途打的算这一班的下班卡（早退）；下班后再打更新下班卡
     at(D, '13:00');
     const mid = await ok(b);
     expect(mid.punch).toMatchObject({ kind: 'out', businessDate: D, earlyMinutes: expect.any(Number) });

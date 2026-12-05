@@ -1,5 +1,5 @@
 // 员工办公 v1.1 第 2 批（docs/OA_MOBILE.md 第五节）：24 小时三班倒打卡窗口与「该打什么卡」回归用例。
-//   8.3.68 起任意时间可打（店主 2026-12-05）：窗口只用来把卡归到哪一条排班（跨午夜、连班交接），不再拦「窗口外」；
+//   8.3.69 起任意时间可打（店主 2026-12-05）：窗口只用来把卡归到哪一条排班（跨午夜、连班交接），不再拦「窗口外」；
 //   没有上班卡的第一次算上班卡，之后都算下班卡（再打更新）。
 //   · 早班 08:00–16:00（in 06:00–09:00，out 15:00–18:00）
 //   · 晚班 16:00–00:00（in 14:00–17:00，out 23:00–次日 02:00；跨午夜下班卡业务日期归上班日）
@@ -75,7 +75,7 @@ describe('三班倒打卡窗口与 nextPunchHint 纯函数回归', () => {
     const night = { date: D, shiftId: 3, windows: punchWindows(D, SHIFT_DEF.night), hasIn: false, hasOut: false };
     const nightIn = { ...night, hasIn: true };
     // 夜班 00:00–08:00：前一日 21:59 归不到这一班（前一日没有排班），22:00 起归这一班，00:00 不迟到，00:01 迟到 1 分；
-    // 8.3.68 起没有「窗口外」：01:01、07:00 没打过上班卡的照样算上班卡（迟到）
+    // 8.3.69 起没有「窗口外」：01:01、07:00 没打过上班卡的照样算上班卡（迟到）
     expect(matchPunch(epochMinuteOf(D_PREV, 21 * 60 + 59), [night])).toEqual({ kind: 'rest' });
     expect(matchPunch(epochMinuteOf(D_PREV, 22 * 60), [night])).toMatchObject({ kind: 'in', lateMinutes: 0, slot: { date: D, shiftId: 3 } });
     expect(matchPunch(epochMinuteOf(D, 0), [night])).toMatchObject({ kind: 'in', lateMinutes: 0, slot: { date: D } });
@@ -116,7 +116,7 @@ describe('三班倒打卡窗口与 nextPunchHint 纯函数回归', () => {
     const vEveDone = mkView(D, 2, SHIFT_DEF.evening, true, true);
     expect(nextPunchHint(midnight, D_NEXT, [vEveDone, vNightOpen], GROUP_INFO)).toMatchObject({ action: 'in', label: '打上班卡', shiftName: '夜班', businessDate: D_NEXT });
     const vNightIn = mkView(D_NEXT, 3, SHIFT_DEF.night, true, false);
-    // 8.3.68：打过上班卡就可以打下班卡（现在打记早退）
+    // 8.3.69：打过上班卡就可以打下班卡（现在打记早退）
     expect(nextPunchHint(midnight + 5, D_NEXT, [vEveDone, vNightIn], GROUP_INFO)).toMatchObject({ action: 'out', label: '打下班卡', shiftName: '夜班' });
   });
 

@@ -1,6 +1,6 @@
 // OA-06 打卡（docs/OA.md 第 9 节；需求文档四（四）、第十三节第 1、2 条）。
 //   · 员工「办公 → 打卡」：按打卡时间匹配本人前一天、当天、后一天的排班（只看这家门店、员工还属于这家门店的排班），
-//     8.3.68 起（店主 2026-12-05）任意时间都能打：归到当天的排班，第一次是上班卡、之后是下班卡（matchPunch）；每次都留明细，
+//     8.3.69 起（店主 2026-12-05）任意时间都能打：归到当天的排班，第一次是上班卡、之后是下班卡（matchPunch）；每次都留明细，
 //     有效卡查询时算（上班卡第一次、下班卡最后一次，再打会更新下班卡）。
 //   · 位置：考勤组要 GPS 的按与组里打卡点的距离判断，范围外拒绝（LOCATION_OUT），可改成外勤（事由 + 照片）；不要 GPS 的带了定位就记下。
 //   · 防作弊：记设备、IP、定位精度；同一坐标一分钟内有别人也打了卡的标告警（不拦截）。
@@ -134,7 +134,7 @@ async function slotsOf(db: Db, staffId: number, from: string, to: string, lock: 
     SELECT DISTINCT business_date::text AS business_date, shift_id, kind FROM oa_punches
     WHERE staff_id = ${staffId} AND store_id = ${currentStoreId()} AND business_date BETWEEN ${from} AND ${to} AND kind IN ('in', 'out')`;
   const has = new Set(filled.map((f) => `${f.businessDate}|${Number(f.shiftId)}|${f.kind}`));
-  // 8.3.68 任意时间可打、第一次算上班卡：审批通过的上午假、整天假、出差免了上班这一头的，当成上班卡已经有了，
+  // 8.3.69 任意时间可打、第一次算上班卡：审批通过的上午假、整天假、出差免了上班这一头的，当成上班卡已经有了，
   // 这一天打的卡都算下班卡（只请上午假、下午来上班的人下班打一次就够）
   const covered = await db<{ workDate: string }[]>`
     SELECT DISTINCT work_date::text AS work_date FROM oa_attendance_covers
