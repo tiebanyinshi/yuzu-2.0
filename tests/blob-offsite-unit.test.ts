@@ -399,6 +399,33 @@ describe('S5 编排层：增量加密推送、缺损拒传、解密取回、B9 �
     return { manifest, dumpBytes };
   }
 
+  it('完整取回缺一个附件时不发布备份文件，远端补齐后可以重试', async () => {
+    const backupDir = await tempDir();
+    const target = await tempDir();
+    const store = new SimOffsiteStore(await tempDir());
+    const kp = generateAgeKeyPair();
+    const name = 'yuzu-20261205-110000-daily.dump';
+    const { manifest, dumpBytes } = await seedLocalBackup(backupDir, name, [Buffer.from('fixture')]);
+    const pushed = await pushOffsiteBlobs({ store, recipients: [parseAgeRecipient(kp.recipient)], backupDir, includeDumps: true });
+    expect(pushed.ok).toBe(true);
+    const remote = store.pathOf(offsiteBlobKey(manifest.objects[0]!.key));
+    const cipher = await readFile(remote);
+    await rm(remote);
+    const opts = { store, backupName: name, identities: [parseAgeIdentity(kp.identity)], toBackupDir: target, withDump: true };
+    const failed = await pullOffsiteBlobs(opts);
+    expect(failed.ok).toBe(false);
+    expect(failed.missing.map((m) => m.key)).toEqual([manifest.objects[0]!.key]);
+    expect(failed.pulledDumpFiles).toEqual([]);
+    for (const file of [name, `${name}.json`, `${name}.blobs.json`]) {
+      await expect(stat(join(target, file))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    await writeFile(remote, cipher);
+    const retry = await pullOffsiteBlobs(opts);
+    expect(retry.ok).toBe(true);
+    expect(retry.pulledDumpFiles).toEqual([`${name}.blobs.json`, `${name}.json`, name]);
+    expect(await readFile(join(target, name))).toEqual(dumpBytes);
+  });
+
   it('干跑 → 增量加密上传 → 删本地状态仍靠 HEAD/forbidHead 去重 → 本地损坏拒传清单与 .dump', async () => {
     const backupDir = await tempDir('yuzu-s5-bak-');
     const simDir = await tempDir('yuzu-s5-sim-');
