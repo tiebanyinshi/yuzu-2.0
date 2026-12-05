@@ -2,7 +2,8 @@
 //   · 职位字典：类别（管理 / 服务 / 职能 / 其他）、上级职位（层级）、所属部门；新建、编辑、停用；没关联员工、没下级、没被审批模板引用的可以删。
 //   · 导入覆盖：下载模板 → 选文件 → 预览（覆盖 / 没变 / 没匹配 / 有问题，改前改后）→ 执行 → 结果；可整批回滚；
 //     没匹配到的行可以下载成「批量开通」的模板格式，直接去开通。
-// 执行带操作编号（选好文件时生成，没收到结果再点一次不会写两遍）；导入记录里能看到每一批的结果。
+// 执行带操作编号（选好文件时生成），发以前把编号与原请求存进本机（approvalOps.tsx），没收到结果的在上方原样重提，确认以前不能执行新的；
+// 导入记录里能看到每一批的结果。
 
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -28,6 +29,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { OaOpsPanel, STAFF_OVERWRITE_URL, useOaOp, useOaOps } from './approvalOps';
 
 export const JOBS_KEY = ['oa', 'job-titles'] as const;
 export const useJobTitles = () => useQuery({ queryKey: JOBS_KEY, queryFn: () => api.get<JobTitle[]>('/api/oa/job-titles') });
@@ -213,6 +215,8 @@ export function StaffOverwriteDialog({ onClose, onOpenImport }: { onClose: () =>
   const [busy, setBusy] = useState<'read' | 'apply' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'' | OverwriteRow['kind']>('');
+  const sendOp = useOaOp();
+  const unsettled = useOaOps(STAFF_OVERWRITE_URL).length > 0;
   const batches = useQuery({ queryKey: BATCHES_KEY, queryFn: () => api.get<OverwriteBatch[]>('/api/oa/staff-overwrites') });
 
   const choose = async (f: File | undefined) => {
@@ -238,11 +242,11 @@ export function StaffOverwriteDialog({ onClose, onOpenImport }: { onClose: () =>
     setBusy('apply');
     setError(null);
     try {
-      const r = await api.post<{ batch: OverwriteBatch; replayed: boolean }>('/api/oa/staff-overwrites', { fileName: file.fileName, csv: file.csv, xlsxBase64: file.xlsxBase64, clientKey });
+      const r = await sendOp<{ batch: OverwriteBatch; replayed: boolean }>(STAFF_OVERWRITE_URL, clientKey, { fileName: file.fileName, csv: file.csv, xlsxBase64: file.xlsxBase64, clientKey });
       setResult(r.batch);
       toast({ tone: 'success', title: r.replayed ? '这一批之前已经覆盖好了' : `已覆盖 ${r.batch.counts.update} 位员工的信息` });
     } catch (e) {
-      setError(e instanceof UncertainError ? '没收到结果：可以再点一次「执行覆盖」（同一批不会写两遍），或看下方导入记录' : errorMessage(e));
+      setError(e instanceof UncertainError ? '没收到结果：已记在这台电脑上，请在上方「原样重提」，确认以后再导入新的' : errorMessage(e));
     } finally {
       setBusy(null);
       void qc.invalidateQueries({ queryKey: ['oa', 'org'] });
@@ -299,7 +303,7 @@ export function StaffOverwriteDialog({ onClose, onOpenImport }: { onClose: () =>
             关闭
           </Button>
           {!result && (
-            <Button variant="primary" loading={busy === 'apply'} disabled={!preview || !preview.counts.update || busy !== null} onClick={() => void apply()} data-testid="org-ow-apply">
+            <Button variant="primary" loading={busy === 'apply'} disabled={!preview || !preview.counts.update || busy !== null || unsettled} onClick={() => void apply()} data-testid="org-ow-apply">
               {preview ? `执行覆盖（${preview.counts.update} 人）` : '执行覆盖'}
             </Button>
           )}
@@ -322,6 +326,7 @@ export function StaffOverwriteDialog({ onClose, onOpenImport }: { onClose: () =>
           </Button>
           <input ref={input} type="file" accept=".xlsx,.csv" className="hidden" onChange={(e) => void choose(e.target.files?.[0])} data-testid="org-ow-file" />
         </div>
+        <OaOpsPanel url={STAFF_OVERWRITE_URL} invalidate={[['oa', 'org'], BATCHES_KEY]} />
         {error && (
           <Notice tone="error" title="没有覆盖">
             {error}

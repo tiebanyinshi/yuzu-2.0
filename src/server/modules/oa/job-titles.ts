@@ -1,7 +1,8 @@
 // 职位字典（8.3.61，docs/OA_APPROVAL_V2.md 第 7 节；需求文档第七章（三）（四））：类别、上级职位（层级）、所属部门；
 // 新增、编辑、停用（带版本）；已关联员工、有下级职位、被审批模板引用的不能删，只能停用。改动记操作审计。
 // 看：登录就能看（发起审批、选审批人、组织架构都要用）；改：人事行政员工与高级管理员（组织架构、新建审批模板两项权限之一）。
-// 加锁：改一行锁那一行（FOR UPDATE 核对版本）；改上级时把整张表按 id 升序锁住再查有没有绕成环（职位很少）。
+// 加锁：每个写操作（新建、改、删）第一步都把整张表按 id 升序锁住（职位很少），再核对版本、查环、查引用——
+// 不先锁单行再锁整表，两人同时改不同职位不会互等（Codex 审查 d7b33b9）。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -31,15 +32,21 @@ export async function listJobTitles(db: Db): Promise<JobTitle[]> {
   return rows.map((r) => ({ ...r, id: Number(r.id), parentId: r.parentId === null ? null : Number(r.parentId) }));
 }
 
-async function checkRefs(tx: Tx, id: number | null, input: z.infer<typeof Input>) {
+/** 整张表按 id 升序锁住（每个写操作的第一步），返回各行的上级与在用 */
+async function lockAll(tx: Tx) {
+  return tx<{ id: number; parentId: number | null; active: boolean; version: number; name: string }[]>`
+    SELECT id, parent_id, active, version, name FROM oa_job_titles ORDER BY id FOR UPDATE`;
+}
+
+/** 已经 lockAll 过：核对部门、上级在用、不绕成环 */
+async function checkRefs(tx: Tx, all: Awaited<ReturnType<typeof lockAll>>, id: number | null, input: z.infer<typeof Input>) {
   if (input.department) {
     const org = await loadOrg(tx);
     if (!org.departments.some((d) => d.key === input.department)) throw unprocessable('DEPT_INVALID', '所属部门不存在');
   }
   if (input.parentId === null) return;
   if (input.parentId === id) throw unprocessable('JOB_PARENT_INVALID', '上级职位不能是自己');
-  // 整张表锁住再沿上级往上走，不能绕回自己
-  const all = await tx<{ id: number; parentId: number | null; active: boolean }[]>`SELECT id, parent_id, active FROM oa_job_titles ORDER BY id FOR UPDATE`;
+  // 沿上级往上走，不能绕回自己
   const parentOf = new Map(all.map((r) => [Number(r.id), r.parentId === null ? null : Number(r.parentId)]));
   const parent = all.find((r) => Number(r.id) === input.parentId);
   if (!parent || !parent.active) throw unprocessable('JOB_PARENT_INVALID', '上级职位不存在或已停用');
@@ -65,7 +72,7 @@ export function registerOaJobTitleRoutes(app: FastifyInstance, { sql }: Deps) {
     const input = parse(Input, req.body);
     try {
       await sql.begin(async (tx) => {
-        await checkRefs(tx, null, input);
+        await checkRefs(tx, await lockAll(tx), null, input);
         const [row] = await tx<{ id: number }[]>`
           INSERT INTO oa_job_titles (name, category, parent_id, department, sort, created_by)
           VALUES (${input.name}, ${input.category}, ${input.parentId}, ${input.department}, ${input.sort}, ${req.actor.id}) RETURNING id`;
@@ -83,10 +90,11 @@ export function registerOaJobTitleRoutes(app: FastifyInstance, { sql }: Deps) {
     const input = parse(EditInput, req.body);
     try {
       await sql.begin(async (tx) => {
-        const [cur] = await tx<{ version: number }[]>`SELECT version FROM oa_job_titles WHERE id = ${id} FOR UPDATE`;
+        const all = await lockAll(tx);
+        const cur = all.find((r) => Number(r.id) === id);
         if (!cur) throw notFound('职位不存在');
         if (cur.version !== input.version) throw conflict('VERSION_CONFLICT', '这个职位刚被别人改过，请刷新后再改');
-        await checkRefs(tx, id, input);
+        await checkRefs(tx, all, id, input);
         if (!input.active) {
           const [child] = await tx`SELECT 1 FROM oa_job_titles WHERE parent_id = ${id} AND active LIMIT 1`;
           if (child) throw unprocessable('JOB_HAS_CHILDREN', '还有在用的下级职位，先停用或改掉下级的上级');
@@ -107,7 +115,7 @@ export function registerOaJobTitleRoutes(app: FastifyInstance, { sql }: Deps) {
   app.post('/api/oa/job-titles/:id/delete', { preHandler: manage }, async (req) => {
     const { id } = parse(idParam, req.params);
     await sql.begin(async (tx) => {
-      const [cur] = await tx<{ name: string }[]>`SELECT name FROM oa_job_titles WHERE id = ${id} FOR UPDATE`;
+      const cur = (await lockAll(tx)).find((r) => Number(r.id) === id);
       if (!cur) throw notFound('职位不存在');
       const [used] = await tx`SELECT 1 FROM staff_profiles WHERE job_title_id = ${id} LIMIT 1`;
       if (used) throw unprocessable('JOB_IN_USE', '已关联员工的职位不能删，可以停用');
