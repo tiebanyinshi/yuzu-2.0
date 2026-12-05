@@ -3,9 +3,11 @@
 import { describe, expect, it } from 'vitest';
 import type { FaceEnrollment, MyFace } from '../../src/shared/oa';
 import { FACE_PHOTO_COUNT, FACE_PHOTO_LABELS as STORE_LABELS, FACE_STATUS_LABELS as STORE_STATUS } from '../../src/shared/oa';
-import { FACE_CONSENT, FACE_PHOTO_LABELS, FACE_STATUS_LABELS, faceSummary } from '../src/utils/face';
+import { FACE_CONSENT_TEXT, FACE_CONSENT_VERSION } from '../../src/shared/oa-face';
+import { consentView, FACE_PHOTO_LABELS, FACE_STATUS_LABELS, faceSummary } from '../src/utils/face';
 
-const enrollment = (over: Partial<FaceEnrollment>): FaceEnrollment => ({ id: 1, staffId: 1, staffName: '小脸', status: 'pending', submittedAt: '', reviewedAt: null, reviewerName: null, reviewNote: null, photos: [], ...over }) as FaceEnrollment;
+const enrollment = (over: Partial<FaceEnrollment>): FaceEnrollment =>
+  ({ id: 1, staffId: 1, staffName: '小脸', status: 'pending', submittedAt: '', reviewedAt: null, reviewerName: null, reviewNote: null, photos: [], ...over }) as FaceEnrollment;
 
 describe('人脸录入', () => {
   it('3 张的先后、状态文字与门店系统一样', () => {
@@ -24,14 +26,20 @@ describe('人脸录入', () => {
     });
     const ok = faceSummary({ status: 'approved', approved: enrollment({ status: 'approved' }), latest: enrollment({ status: 'approved' }) } as MyFace);
     expect(ok).toMatchObject({ statusText: '已通过', canSubmit: true });
-    expect(ok.intro).toContain('再交一份新的');
+    expect(ok.intro).toContain('再录一份新的');
+    expect(ok.intro).toContain('转头');
     const renewing = faceSummary({ status: 'approved', approved: enrollment({ id: 1, status: 'approved' }), latest: enrollment({ id: 2 }) } as MyFace);
     expect(renewing).toMatchObject({ canSubmit: false, note: '新交的一份在等审核；通过以前打卡照旧用已经通过的那一份。' });
   });
 
-  it('同意的那句话写清楚用来干什么、存在哪、谁能看', () => {
-    expect(FACE_CONSENT).toContain('只用来考勤打卡');
-    expect(FACE_CONSENT).toContain('存在门店系统里');
-    expect(FACE_CONSENT).toContain('管考勤的人事');
+  it('同意书（1.13.0）：用门店系统给的文字，分段显示；同意了、不同意 / 撤回、还没表态、版本改了要重看', () => {
+    const base = { version: FACE_CONSENT_VERSION, text: FACE_CONSENT_TEXT, latest: null, agreed: false, optedOut: false };
+    const ask = consentView(base);
+    expect(ask).toMatchObject({ mode: 'ask', stale: false, version: FACE_CONSENT_VERSION });
+    expect(ask.paragraphs).toEqual(FACE_CONSENT_TEXT.split('\n'));
+    expect(consentView({ ...base, agreed: true, latest: { kind: 'agree', version: FACE_CONSENT_VERSION, at: '' } }).mode).toBe('agreed');
+    expect(consentView({ ...base, optedOut: true, latest: { kind: 'decline', version: FACE_CONSENT_VERSION, at: '' } }).mode).toBe('optedOut');
+    expect(consentView({ ...base, optedOut: true, latest: { kind: 'revoke', version: FACE_CONSENT_VERSION, at: '' } }).mode).toBe('optedOut');
+    expect(consentView({ ...base, latest: { kind: 'agree', version: '2026-01-01', at: '' } })).toMatchObject({ mode: 'ask', stale: true });
   });
 });

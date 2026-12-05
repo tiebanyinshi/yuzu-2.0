@@ -77,9 +77,18 @@ describe('打卡页的按钮', () => {
     expect(faceBlocked('pending')).toContain('等人事审核');
     expect(faceBlocked('rejected')).toContain('被退回');
     const ok = punchView({ ...today(at(9), hint({}), { faceRequired: true }), face: 'approved' });
-    expect(ok).toMatchObject({ primary: 'in', blocked: '', needFace: true, faceEntry: false });
+    expect(ok).toMatchObject({ primary: 'in', blocked: '', needFace: true, faceMode: 'live', faceEntry: false });
     // 不要人脸的考勤组照旧
     expect(punchView(today(at(9), hint({}))).needFace).toBe(false);
+    expect(punchView(today(at(9), hint({}))).faceMode).toBeNull();
+  });
+
+  it('人脸 2.0（1.13.0）：选了不用人脸的不挡、改成自拍一张；录入通过的刷脸', () => {
+    for (const face of ['none', 'pending', 'rejected', 'approved'] as const) {
+      const v = punchView({ ...today(at(9), hint({}), { faceRequired: true }), face, faceOptedOut: true });
+      expect(v, face).toMatchObject({ primary: 'in', blocked: '', needFace: true, faceMode: 'selfie', faceEntry: false });
+    }
+    expect(faceBlocked('none')).toContain('按提示录一遍');
   });
 
   it('页面开着跨过了「下一张卡」的时间段：旧按钮不给、写正在重新取（Codex 对 02d8a3d 的 P2）', () => {
