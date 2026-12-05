@@ -27,6 +27,7 @@ ALTER TABLE oa_approval_templates
   ADD COLUMN created_by bigint,
   ADD COLUMN client_key uuid;
 
+-- 风险已知：这时表里只有代码内置的模板（8.3.61 之前不能自建），全部补成内置、按 active 补状态、按编码补功能区；只写本迁移新加的三列，不改别的列，表只有几行
 UPDATE oa_approval_templates SET builtin = true,
   status = CASE WHEN active THEN 'published' ELSE 'disabled' END,
   zone = CASE code
