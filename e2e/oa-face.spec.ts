@@ -2,8 +2,8 @@
 // → 后台打卡记录看得到人脸结果（docs/OA.md 第 10 节）。
 // 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026。每次新开一个店员账号与一个要人脸、不要 GPS 的考勤组；收尾停用考勤组。
 // 应用没带 INTEGRATIONS_MOCK=true 时人脸比对服务是「没配置」，打卡照常、记「人脸待人工核对」；带了是模拟，记「人脸通过」。
-// 人脸 2.0（8.3.81）：录入前先看同意书、自己勾选同意；每拍一张服务端核对一下（没配 FACE_DATA_KEY 时不量，交人事看）；
-// 打卡页的刷脸要实时摄像头，无头浏览器里没有，点「改拍一张自拍」走自拍。
+// 人脸 2.0（8.3.81）：录入前先看同意书、自己勾选同意；动态录入用浏览器的假摄像头（画面里不是真脸；没配 FACE_DATA_KEY 时服务端不判，交人事看）；
+// 打卡页点「改拍一张自拍」走自拍（假摄像头画面在配了密钥时会认不出人）。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
@@ -17,11 +17,19 @@ async function login(page: Page, username: string) {
   await page.waitForURL((u) => !u.pathname.startsWith('/login'));
 }
 
+// 假摄像头：Chromium 自带的测试画面，自动允许用摄像头
+test.use({
+  launchOptions: {
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+    ...(process.env.PW_CHROMIUM_PATH ? { executablePath: process.env.PW_CHROMIUM_PATH } : {}),
+  },
+});
+
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const file = (name: string) => ({ name, mimeType: 'image/png', buffer: PNG });
 
 test.describe('OA-07 人脸录入与审核', () => {
-  test('录入 3 张 → 后台通过 → 要人脸的组先自拍再打卡 → 打卡记录有人脸结果', async ({ page, browser }) => {
+  test('动态录入 → 后台通过 → 要人脸的组先自拍再打卡 → 打卡记录有人脸结果', async ({ page, browser }) => {
     await login(page, 'linlan');
     const stamp = Date.now().toString(36).slice(-5);
     const me = (await (await page.request.get('/api/auth/me')).json()) as { store: { id: number } };
@@ -48,7 +56,10 @@ test.describe('OA-07 人脸录入与审核', () => {
     await emp.getByText('我已看过上面的说明').click();
     await emp.getByTestId('face-consent-agree').click();
     await expect(emp.getByTestId('face-consent-revoke')).toBeVisible();
-    for (const i of [0, 1, 2]) await emp.getByTestId(`face-input-${i}`).setInputFiles(file(`f${i}.png`));
+    await expect(emp.getByTestId('face-submit')).toBeDisabled();
+    await emp.getByTestId('face-enroll-start').click();
+    await expect(emp.getByTestId('face-capture-prompt')).toContainText('正对镜头');
+    await expect(emp.getByTestId('face-enroll-result')).toBeVisible({ timeout: 30_000 });
     await expect(emp.getByTestId('face-submit')).toBeEnabled();
     await emp.getByTestId('face-submit').click();
     await expect(emp.getByTestId('face-status')).toContainText('待审核');

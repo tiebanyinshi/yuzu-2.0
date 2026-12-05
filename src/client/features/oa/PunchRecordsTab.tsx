@@ -124,7 +124,7 @@ export function PunchRecordsTab() {
                   <span className="flex flex-wrap items-center gap-1">
                     {r.faceResult && <Badge tone={r.faceResult === 'pass' ? 'pine' : r.faceResult === 'mismatch' ? 'clay' : 'yuzu'}>{FACE_RESULT_LABELS[r.faceResult]}</Badge>}
                     {r.faceScore !== null && <span className="num text-[12px] text-ink-3">相似 {r.faceScore.toFixed(2)}</span>}
-                    {r.faceLiveness && r.faceLiveness !== 'pass' && <Badge tone={r.faceLiveness === 'fail' ? 'clay' : 'neutral'}>{FACE_LIVENESS_LABELS[r.faceLiveness]}</Badge>}
+                    {r.faceLiveness === 'fail' && <Badge tone="clay">{FACE_LIVENESS_LABELS[r.faceLiveness]}</Badge>}
                     {r.facePhoto && (
                       <a href={r.facePhoto.url} target="_blank" rel="noreferrer" className="text-[12px] text-lake underline">
                         {r.faceLiveness ? '刷脸画面' : '自拍'}

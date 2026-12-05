@@ -42,8 +42,10 @@ import {
   faceEngineOf,
   faceKeyOf,
   faceServiceStatus,
+  enrollCapture,
   insertConsent,
   lockFaceStaff,
+  markCaptureUsed,
   ownPhoto,
   registerOaFaceV2Routes,
   saveFeatures,
@@ -54,7 +56,9 @@ import { notify } from './notifications';
 const manage = guard('hr.attendance');
 const EnrollInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
-  photoIds: z.array(z.number().int().positive()).length(FACE_PHOTO_COUNT, `要 ${FACE_PHOTO_COUNT} 张照片`),
+  /** 员工小程序旧版：3 张照片；人脸 2.0 起网页（与小程序新版）交一次动态录入的拍摄（captureId），二选一 */
+  photoIds: z.array(z.number().int().positive()).length(FACE_PHOTO_COUNT, `要 ${FACE_PHOTO_COUNT} 张照片`).optional(),
+  captureId: z.uuid().optional(),
   /** 人脸 2.0：在提交页上看过并勾选的同意书版本（网页）；不带的要先在「人脸录入」页同意过（员工小程序旧版记一条小程序的同意） */
   consentVersion: z.string().max(40).optional(),
 });
@@ -141,10 +145,11 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/oa/face/enroll', { preHandler: guard() }, async (req): Promise<FaceEnrollSaved> => {
     const input = parse(EnrollInput, req.body);
     const me = req.actor.id;
-    if (new Set(input.photoIds).size !== input.photoIds.length) throw unprocessable('FACE_PHOTOS', '三张照片不能是同一张');
+    if (!input.photoIds === !input.captureId) throw unprocessable('FACE_PHOTOS', '人脸录入要按提示拍一遍（或交 3 张照片），二选一');
+    if (input.photoIds && new Set(input.photoIds).size !== input.photoIds.length) throw unprocessable('FACE_PHOTOS', '三张照片不能是同一张');
     if (input.consentVersion !== undefined && input.consentVersion !== FACE_CONSENT_VERSION) throw unprocessable('FACE_CONSENT_STALE', '同意书的内容更新了：请刷新页面看过新的再提交');
     const channel = req.staffmpToken ? 'staffmp' : 'web';
-    const hash = hashRequest({ photoIds: input.photoIds, staffId: me });
+    const hash = hashRequest(input.captureId ? { captureId: input.captureId, staffId: me } : { photoIds: input.photoIds, staffId: me });
     // 事务外（不在事务里等模型）：量三张的质量、算特征；原样重提不再量
     const [prior] = await sql`SELECT 1 FROM idempotency_keys WHERE key = ${input.clientKey}`;
     let analyzed: Awaited<ReturnType<typeof enrollQuality>> = null;
@@ -158,7 +163,8 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
       const engine = faceEngineOf(config);
       if (engine) {
         const photos = [];
-        for (const id of input.photoIds) photos.push(await ownPhoto(sql, config, me, id));
+        const ids = input.photoIds ?? (await enrollCapture(sql, me, input.captureId!, false));
+        for (const id of ids) photos.push(await ownPhoto(sql, config, me, id));
         analyzed = await enrollQuality(engine, photos);
         const problem = analyzed && enrollProblem(analyzed.quality);
         if (problem) throw unprocessable('FACE_QUALITY', problem);
@@ -176,10 +182,12 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
       }
       await assertNotFenced(tx, input.clientKey, 'oa_face_enroll', erpOpAbandoned);
       await lockFaceStaff(tx, me);
+      // 动态录入：锁住那次拍摄，核对没用过、拍好了，取它挑出的三帧
+      const photoIds = input.photoIds ?? (await enrollCapture(tx, me, input.captureId!, true));
       const [pending] = await tx`SELECT 1 FROM oa_face_enrollments WHERE staff_id = ${me} AND status = 'pending'`;
       if (pending) throw conflict('FACE_PENDING', '已经有一份在等人事审核，审核完再提交');
-      const photos = await tx<{ mime: string }[]>`SELECT mime FROM oa_attachments WHERE id IN ${tx(input.photoIds)}`;
-      if (photos.length !== input.photoIds.length || photos.some((p) => !p.mime.startsWith('image/'))) throw unprocessable('ATTACHMENT_INVALID', '人脸录入要 3 张照片（图片）');
+      const photos = await tx<{ mime: string }[]>`SELECT mime FROM oa_attachments WHERE id IN ${tx(photoIds)}`;
+      if (photos.length !== photoIds.length || photos.some((p) => !p.mime.startsWith('image/'))) throw unprocessable('ATTACHMENT_INVALID', '人脸录入要 3 张照片（图片）');
       // 同意：这次勾选的记一条；之前同意过当前版本的用那一条；员工小程序旧版记一条小程序的同意
       const consent = await consentState(tx, me);
       let consentId: number;
@@ -196,7 +204,8 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
         INSERT INTO oa_face_enrollments (staff_id, v2, quality, consent_id)
         VALUES (${me}, true, ${analyzed ? tx.json(analyzed.quality as never) : null}, ${consentId}) RETURNING id`;
       const id = Number(row!.id);
-      await bindAttachments(tx, input.photoIds, req.actor, { type: 'oa_face', id });
+      await bindAttachments(tx, photoIds, req.actor, { type: 'oa_face', id });
+      if (input.captureId) await markCaptureUsed(tx, input.captureId, id);
       if (analyzed && key) await saveFeatures(tx, key, { enrollmentId: id, staffId: me, features: analyzed.features });
       await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_face_enroll', ${hash}, ${id}, ${me})`;
       return { id, replayed: false };

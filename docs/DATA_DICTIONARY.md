@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 523 张表、6263 列。
+共 523 张表、6265 列。
 
 ## 目录
 
@@ -8069,12 +8069,13 @@ OA-04 考勤组、班次、打卡点（docs/OA.md 第 7 节；需求文档四（
 
 ### oa_face_challenges
 
-人脸 2.0（8.3.81）：打卡前的动作活体挑战（随机转头动作，限时、只能用在一次打卡上）与服务端判定结果；判定在事务外做，打卡事务里锁这一行、记上用在哪条打卡
+人脸 2.0（8.3.81）：一次摄像头采集（enroll 动态录入要按提示转头、判活体；punch 刷脸打卡直接刷）与服务端判定结果；判定在事务外做，打卡、录入的事务里锁这一行、记上用在哪条打卡或哪份录入，只能用一次
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
 | id | uuid | PK |  |  |  |  |
 | staff_id | bigint |  |  |  | staff |  |
+| purpose | text |  |  | 'punch'::text |  |  |
 | actions | text[] |  |  |  |  |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | expires_at | timestamp with time zone |  |  |  |  |  |
@@ -8083,9 +8084,10 @@ OA-04 考勤组、班次、打卡点（docs/OA.md 第 7 节；需求文档四（
 | face_score | real |  | 是 |  |  | 开头正脸与本人录入特征的最高余弦相似度（0–1） |
 | face_liveness | text |  | 是 |  |  |  |
 | detail | jsonb |  | 是 |  |  |  |
-| photo_id | bigint |  | 是 |  | oa_attachments | 留给人事核对的那一帧（开头正脸，存成附件；打卡时挂到打卡上），其余帧算完就丢 |
+| photo_id | bigint |  | 是 |  | oa_attachments | 刷脸打卡留给人事核对的那一帧（开头正脸，存成附件；打卡时挂到打卡上）；动态录入挑出的正面、向左、向右三帧的附件编号记在 detail.photoIds，提交录入时挂到录入上，其余帧算完就丢 |
 | used_at | timestamp with time zone |  | 是 |  |  |  |
 | punch_id | bigint |  | 是 |  | oa_punches |  |
+| enrollment_id | bigint |  | 是 |  | oa_face_enrollments |  |
 
 ### oa_face_consents
 

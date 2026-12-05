@@ -2,7 +2,8 @@
 --   一、oa_face_consents：员工对人脸的单独同意 / 不同意 / 撤回（只追加）；录入要先有同意，撤回就停用录入、删特征与照片。
 --   二、oa_face_features：录入照片算出的人脸特征（每张一条，AES-256-GCM 加密存，密钥 FACE_DATA_KEY 只在服务器 .env）；
 --       照片在审核通过 30 天后删掉，之后只留特征；被退回、停用、换新的 30 天后连特征一起删（FV4、FV5）。
---   三、oa_face_challenges：打卡前的动作活体挑战（随机 2–3 个转头动作，60 秒内有效，只能用在一次打卡上）与服务端判定的结果。
+--   三、oa_face_challenges：一次摄像头采集（purpose：enroll 动态录入——按语音提示正脸、左右转头，服务端判活体与质量，挑三帧当录入照片；
+--       punch 刷脸打卡——直接刷脸、不转头，几帧前后一致再比对；店主 2026-12-05），限时、只能用一次（一次打卡或一份录入）与服务端判定的结果。
 --   四、oa_face_enrollments 加：v2（按新流程录的：有同意、有质量检查与特征；旧的 3 张照片没有，照旧只给人看，FV3 全员重录）、
 --       quality（三张的质量与两两相似度）、consent_id（录入时依据的那一条同意）。
 --   五、oa_punches 加：face_score（与录入特征的相似度）、face_liveness（pass / fail / none 没做活体）、face_detail（判定明细）；
@@ -48,7 +49,8 @@ COMMENT ON TABLE oa_face_features IS '人脸 2.0（8.3.81）：录入照片算�
 CREATE TABLE oa_face_challenges (
   id              uuid PRIMARY KEY,
   staff_id        bigint NOT NULL REFERENCES staff (id),
-  actions         text[] NOT NULL CHECK (cardinality(actions) BETWEEN 1 AND 4 AND actions <@ ARRAY['left', 'right']::text[]),
+  purpose         text NOT NULL DEFAULT 'punch' CHECK (purpose IN ('punch', 'enroll')),
+  actions         text[] NOT NULL CHECK (cardinality(actions) BETWEEN 0 AND 4 AND actions <@ ARRAY['left', 'right']::text[]),
   created_at      timestamptz NOT NULL DEFAULT now(),
   expires_at      timestamptz NOT NULL,
   analyzed_at     timestamptz,
@@ -59,16 +61,19 @@ CREATE TABLE oa_face_challenges (
   photo_id        bigint REFERENCES oa_attachments (id) ON DELETE SET NULL,
   used_at         timestamptz,
   punch_id        bigint REFERENCES oa_punches (id),
+  enrollment_id   bigint REFERENCES oa_face_enrollments (id),
   CHECK ((analyzed_at IS NULL) = (face_result IS NULL)),
-  CHECK ((used_at IS NULL) = (punch_id IS NULL)),
+  CHECK ((used_at IS NULL) = (punch_id IS NULL AND enrollment_id IS NULL)),
+  CHECK (punch_id IS NULL OR enrollment_id IS NULL),
   CHECK (used_at IS NULL OR analyzed_at IS NOT NULL)
 );
 CREATE INDEX oa_face_challenges_staff_idx ON oa_face_challenges (staff_id, created_at);
 CREATE INDEX oa_face_challenges_photo_idx ON oa_face_challenges (photo_id);
 CREATE UNIQUE INDEX oa_face_challenges_punch_idx ON oa_face_challenges (punch_id);
-COMMENT ON TABLE oa_face_challenges IS '人脸 2.0（8.3.81）：打卡前的动作活体挑战（随机转头动作，限时、只能用在一次打卡上）与服务端判定结果；判定在事务外做，打卡事务里锁这一行、记上用在哪条打卡';
+CREATE UNIQUE INDEX oa_face_challenges_enrollment_idx ON oa_face_challenges (enrollment_id);
+COMMENT ON TABLE oa_face_challenges IS '人脸 2.0（8.3.81）：一次摄像头采集（enroll 动态录入要按提示转头、判活体；punch 刷脸打卡直接刷）与服务端判定结果；判定在事务外做，打卡、录入的事务里锁这一行、记上用在哪条打卡或哪份录入，只能用一次';
 COMMENT ON COLUMN oa_face_challenges.face_score IS '开头正脸与本人录入特征的最高余弦相似度（0–1）';
-COMMENT ON COLUMN oa_face_challenges.photo_id IS '留给人事核对的那一帧（开头正脸，存成附件；打卡时挂到打卡上），其余帧算完就丢';
+COMMENT ON COLUMN oa_face_challenges.photo_id IS '刷脸打卡留给人事核对的那一帧（开头正脸，存成附件；打卡时挂到打卡上）；动态录入挑出的正面、向左、向右三帧的附件编号记在 detail.photoIds，提交录入时挂到录入上，其余帧算完就丢';
 
 -- ───────── 四、录入 ─────────
 ALTER TABLE oa_face_enrollments

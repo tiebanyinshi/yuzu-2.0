@@ -46,9 +46,10 @@ const frame = (step: 'start' | 'end' | number, u: number, opts: { other?: boolea
   const mock = { faces: Array.from({ length: opts.faces ?? 1 }, () => ({ box, score: 0.95, landmarks: [] })), main: { sharpness: 120, brightness: 130, pose: { u, v: 0.55 } }, other: !!opts.other };
   return { step, data: Buffer.from(JSON.stringify({ mock })).toString('base64') };
 };
-/** 领一个挑战、照它要的动作交帧（turn：转头幅度；flat 不转） */
-const liveness = async (who: Emp, opts: { turn?: number; other?: boolean } = {}) => {
-  const c = (await api<FaceChallenge>(ctx.app, who.cookie, 'POST', '/api/oa/face/challenge', {})).body;
+/** 一次拍摄：enroll 照它要的动作交帧（turn：转头幅度）；punch 直接刷（开头、结尾两帧） */
+const capture = async (who: Emp, purpose: 'enroll' | 'punch', opts: { turn?: number; other?: boolean; faces?: number; light?: number } = {}) => {
+  const c = (await api<FaceChallenge>(ctx.app, who.cookie, 'POST', '/api/oa/face/challenge', { purpose })).body;
+  expect(c.actions.length).toBe(purpose === 'enroll' ? 2 : 0);
   const turn = opts.turn ?? 0.2;
   const frames = [frame('start', 0, opts)];
   c.actions.forEach((act, i) => {
@@ -58,6 +59,13 @@ const liveness = async (who: Emp, opts: { turn?: number; other?: boolean } = {})
   const r = await api<FaceChallengeResult>(ctx.app, who.cookie, 'POST', `/api/oa/face/challenge/${c.id}/frames`, { frames });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return { challenge: c, result: r.body };
+};
+/** 动态录入：拍一遍再提交 */
+const enrollLive = async (who: Emp, opts: { consent?: boolean; clientKey?: string } = {}) => {
+  const cap = await capture(who, 'enroll');
+  const clientKey = opts.clientKey ?? randomUUID();
+  const body = { clientKey, captureId: cap.challenge.id, ...(opts.consent === false ? {} : { consentVersion: FACE_CONSENT_VERSION }) };
+  return { cap, body, r: await api(ctx.app, who.cookie, 'POST', '/api/oa/face/enroll', body) };
 };
 
 beforeAll(async () => {
@@ -112,9 +120,34 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
     expect(await ctx.sql`SELECT 1 FROM oa_face_enrollments WHERE staff_id = ${a.id}`).toHaveLength(0);
   });
 
-  it('提交：3 张、待审核、记同意与特征（加密）；同一人同时只有一份待审核；原样重提返回原来那份；别人重提不了', async () => {
+  it('动态录入：按提示转头，服务端判活体、挑出三帧；照片（不转头）、糊的录不了；拍摄只能提交一次', async () => {
+    // 不转头（拿照片）：活体没过，不能提交
+    const flat = await capture(a, 'enroll', { turn: 0.02 });
+    expect(flat.result).toMatchObject({ liveness: 'fail', blocked: true });
+    expect(flat.result.message).toContain('转头');
+    expect(code(await api(ctx.app, a.cookie, 'POST', '/api/oa/face/enroll', { clientKey: randomUUID(), captureId: flat.challenge.id, consentVersion: FACE_CONSENT_VERSION }))).toBe('FACE_QUALITY');
+    // 画面里两个人
+    expect((await capture(a, 'enroll', { faces: 2 })).result).toMatchObject({ blocked: true });
+    // 照片和拍摄不能同时交、也不能都不交
+    expect(code(await api(ctx.app, a.cookie, 'POST', '/api/oa/face/enroll', { clientKey: randomUUID(), consentVersion: FACE_CONSENT_VERSION }))).toBe('FACE_PHOTOS');
+    // 打卡的拍摄不能拿来录入
+    const punchCap = await capture(a, 'punch');
+    expect(code(await api(ctx.app, a.cookie, 'POST', '/api/oa/face/enroll', { clientKey: randomUUID(), captureId: punchCap.challenge.id, consentVersion: FACE_CONSENT_VERSION }))).toBe(
+      'FACE_CHALLENGE_INVALID',
+    );
+    // 别人的拍摄
+    const others = await capture(b, 'enroll');
+    expect(code(await api(ctx.app, a.cookie, 'POST', '/api/oa/face/enroll', { clientKey: randomUUID(), captureId: others.challenge.id, consentVersion: FACE_CONSENT_VERSION }))).toBe(
+      'FACE_CHALLENGE_INVALID',
+    );
+    expect(await ctx.sql`SELECT 1 FROM oa_face_enrollments WHERE staff_id = ${a.id}`).toHaveLength(0);
+  });
+
+  it('提交：拍好的三帧、待审核、记同意与特征（加密）；同一人同时只有一份待审核；原样重提返回原来那份；别人重提不了', async () => {
     expect((await me(a)).status).toBe('none');
-    const first = await enroll(a);
+    const live = await enrollLive(a);
+    const first = { r: live.r, clientKey: live.body.clientKey, photoIds: undefined };
+    expect(live.cap.result).toMatchObject({ liveness: 'pass', blocked: false });
     expect(first.r.status, JSON.stringify(first.r.body)).toBe(200);
     const saved = first.r.body as FaceEnrollSaved;
     expect(saved.enrollment).toMatchObject({ status: 'pending', staffId: a.id, v2: true, quality: { minPairSimilarity: 1 } });
@@ -124,10 +157,14 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
     expect(feats.map((f) => f.photoNo)).toEqual([0, 1, 2]);
     expect(feats[0]!.ciphertext.length).toBe(128 * 4);
     expect((await api<FaceConsentState>(ctx.app, a.cookie, 'GET', '/api/oa/face/consent')).body).toMatchObject({ agreed: true, latest: { kind: 'agree' } });
-    const again = await api(ctx.app, a.cookie, 'POST', '/api/oa/face/enroll', { clientKey: first.clientKey, photoIds: first.photoIds, consentVersion: FACE_CONSENT_VERSION });
+    expect(saved.enrollment.photos.map((p) => p.fileName)).toEqual(['人脸-正面.jpg', '人脸-稍向左.jpg', '人脸-稍向右.jpg']);
+    const again = await api(ctx.app, a.cookie, 'POST', '/api/oa/face/enroll', live.body);
     expect(again.body).toMatchObject({ replayed: true, enrollment: { id: saved.enrollment.id } });
-    expect((await api(ctx.app, b.cookie, 'POST', '/api/oa/face/enroll', { clientKey: first.clientKey, photoIds: first.photoIds })).status).toBe(403);
-    expect(code((await enroll(a)).r)).toBe('FACE_PENDING');
+    expect((await api(ctx.app, b.cookie, 'POST', '/api/oa/face/enroll', live.body)).status).toBe(403);
+    // 同一次拍摄换个编号再交：已经用过
+    expect(code(await api(ctx.app, a.cookie, 'POST', '/api/oa/face/enroll', { ...live.body, clientKey: randomUUID() }))).toBe('FACE_PENDING');
+    expect(code((await enrollLive(a)).r)).toBe('FACE_PENDING');
+    expect((await ctx.sql`SELECT enrollment_id FROM oa_face_challenges WHERE id = ${live.cap.challenge.id}`)[0]!.enrollmentId).toBe(saved.enrollment.id);
     expect((await me(a)).status).toBe('pending');
     const url = saved.enrollment.photos[0]!.url;
     expect((await api(ctx.app, a.cookie, 'GET', url)).status).toBe(200);
@@ -168,7 +205,7 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
     expect((await ctx.sql`SELECT 1 FROM audit_logs WHERE action = 'oa_face_reviewed'`).length).toBe(3);
   });
 
-  it('打卡 · 试运行：没刷脸拒绝、没通过录入拒绝；自拍对不上照常打卡记「对不上」；刷脸通过记活体通过、挂上画面；挑战不能用两次', async () => {
+  it('打卡 · 试运行：没刷脸拒绝、没通过录入拒绝；对不上照常打卡记「对不上」；刷脸通过挂上画面；拍摄不能用两次', async () => {
     expect(code(await punch(a))).toBe('FACE_REQUIRED');
     expect(code(await punch(b, { faceImageId: await upload(b, 'b.jpg') }))).toBe('FACE_NOT_ENROLLED');
     // 自拍（员工小程序旧版）：试运行期间对不上照常打卡
@@ -181,52 +218,56 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
     expect((r.body as PunchResult).punch).toMatchObject({ faceResult: 'pass', faceScore: 1, faceLiveness: 'none', facePhoto: { id: selfie } });
     expect(code(await punch(a, { faceImageId: selfie }))).toBe('ATTACHMENT_INVALID');
 
-    // 刷脸：转头幅度够、前后是本人 → 通过
-    const ok = await liveness(a);
-    expect(ok.result).toMatchObject({ faceResult: 'pass', liveness: 'pass', blocked: false });
+    // 刷脸（不转头）：前后是本人 → 通过；没有动作活体（none）
+    const ok = await capture(a, 'punch');
+    expect(ok.result).toMatchObject({ faceResult: 'pass', liveness: 'none', blocked: false });
     // 同一个挑战再交：返回原来的结果
-    const replay = await api<FaceChallengeResult>(ctx.app, a.cookie, 'POST', `/api/oa/face/challenge/${ok.challenge.id}/frames`, { frames: [frame('start', 0), frame(0, 0), frame('end', 0)] });
-    expect(replay.body).toMatchObject({ faceResult: 'pass', liveness: 'pass' });
+    const replay = await api<FaceChallengeResult>(ctx.app, a.cookie, 'POST', `/api/oa/face/challenge/${ok.challenge.id}/frames`, { frames: [frame('start', 0), frame('end', 0)] });
+    expect(replay.body).toMatchObject({ faceResult: 'pass' });
     // 别人拿不到
-    expect((await api(ctx.app, b.cookie, 'POST', `/api/oa/face/challenge/${ok.challenge.id}/frames`, { frames: [frame('start', 0), frame(0, 0), frame('end', 0)] })).status).toBe(404);
+    expect((await api(ctx.app, b.cookie, 'POST', `/api/oa/face/challenge/${ok.challenge.id}/frames`, { frames: [frame('start', 0), frame('end', 0)] })).status).toBe(404);
     expect(code(await punch(b, { faceChallengeId: ok.challenge.id }))).toBe('FACE_NOT_ENROLLED');
     r = await punch(a, { faceChallengeId: ok.challenge.id });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const res = r.body as PunchResult;
-    expect(res.punch).toMatchObject({ faceResult: 'pass', faceLiveness: 'pass', faceScore: 1 });
+    expect(res.punch).toMatchObject({ faceResult: 'pass', faceLiveness: 'none', faceScore: 1 });
     expect(res.punch.facePhoto).not.toBeNull();
     expect((await api(ctx.app, ctx.owner, 'GET', res.punch.facePhoto!.url)).status).toBe(200);
     expect((await api(ctx.app, b.cookie, 'GET', res.punch.facePhoto!.url)).status).toBe(404);
     expect(code(await punch(a, { faceChallengeId: ok.challenge.id }))).toBe('FACE_CHALLENGE_USED');
-    // 没交帧的挑战不能打卡
-    const bare = (await api<FaceChallenge>(ctx.app, a.cookie, 'POST', '/api/oa/face/challenge', {})).body;
+    // 没交帧的、录入用的拍摄不能打卡
+    const bare = (await api<FaceChallenge>(ctx.app, a.cookie, 'POST', '/api/oa/face/challenge', { purpose: 'punch' })).body;
     expect(code(await punch(a, { faceChallengeId: bare.id }))).toBe('FACE_CHALLENGE_INVALID');
+    expect(code(await punch(a, { faceChallengeId: (await capture(a, 'enroll')).challenge.id }))).toBe('FACE_CHALLENGE_INVALID');
 
-    // 照片（平面）：转头看不出来 → 活体没过；试运行照常打卡，记下来
-    const flat = await liveness(a, { turn: 0.02 });
-    expect(flat.result).toMatchObject({ faceResult: 'pass', liveness: 'fail', blocked: false });
-    r = await punch(a, { faceChallengeId: flat.challenge.id });
-    expect((r.body as PunchResult).punch).toMatchObject({ faceLiveness: 'fail' });
+    // 不是本人：试运行照常打卡，记「对不上」
+    const other = await capture(a, 'punch', { other: true });
+    expect(other.result).toMatchObject({ faceResult: 'mismatch', blocked: false });
+    r = await punch(a, { faceChallengeId: other.challenge.id });
+    expect((r.body as PunchResult).punch).toMatchObject({ faceResult: 'mismatch' });
     const today = (await api(ctx.app, a.cookie, 'GET', '/api/oa/attendance/today')).body as PunchToday;
     expect(today).toMatchObject({ face: 'approved', faceOptedOut: false });
   });
 
-  it('打卡 · 拦：活体没过、对不上拒绝；一张自拍对上了也只记待人工核对；同一天连续 3 次没过提醒人事', async () => {
+  it('打卡 · 拦：对不上、没看清脸拒绝；一张自拍对上了也只记待人工核对；同一天连续 3 次没过提醒人事', async () => {
     await setRules(true);
-    const flat = await liveness(a, { turn: 0.02 });
-    expect(flat.result).toMatchObject({ liveness: 'fail', blocked: true });
-    expect(code(await punch(a, { faceChallengeId: flat.challenge.id }))).toBe('FACE_LIVENESS');
-    const other = await liveness(a, { other: true });
-    expect(other.result).toMatchObject({ faceResult: 'mismatch', liveness: 'pass', blocked: true });
+    const other = await capture(a, 'punch', { other: true });
+    expect(other.result).toMatchObject({ faceResult: 'mismatch', blocked: true });
     expect(code(await punch(a, { faceChallengeId: other.challenge.id }))).toBe('FACE_MISMATCH');
+    const two = await capture(a, 'punch', { faces: 2 });
+    expect(two.result).toMatchObject({ faceResult: 'mismatch', blocked: true });
+    expect(two.result.message).toContain('没看清脸');
     expect(code(await punch(a, { faceImageId: await upload(a, 'mismatch2.jpg') }))).toBe('FACE_MISMATCH');
     const r = await punch(a, { faceImageId: await upload(a, '自拍3.jpg') });
     expect((r.body as PunchResult).punch).toMatchObject({ faceResult: 'pending', faceLiveness: 'none' });
-    // 今天连续没过的：试运行那次活体没过、这里活体没过、对不上 = 3 次，提醒一次；再没过（第 4 次）不再发
-    await liveness(a, { turn: 0.01 });
+    // 今天连续没过：试运行那次对不上、这里对不上、没看清脸 = 3 次，提醒一次；再没过（第 4 次）不再发
+    await capture(a, 'punch', { other: true });
     const n = (await api(ctx.app, hr.cookie, 'GET', '/api/oa/notifications?status=unread')).body as NotificationPage;
     expect(n.items.filter((x) => x.title === '刷脸连续没通过')).toHaveLength(1);
     expect(n.items.find((x) => x.title === '刷脸连续没通过')!.body).toContain('face_a');
+    // 拦的时候对上了照常通过（打卡不要转头）
+    const ok = await capture(a, 'punch');
+    expect((await punch(a, { faceChallengeId: ok.challenge.id })).body).toMatchObject({ punch: { faceResult: 'pass' } });
     await setRules(false);
   });
 
@@ -266,8 +307,8 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
     expect(run.punchPhotos).toBeGreaterThan(0);
     expect(await ctx.sql`SELECT 1 FROM oa_face_features WHERE enrollment_id = ${sb.enrollment.id}`).toHaveLength(3);
     // 照片删了：打卡照样能比（用特征）
-    const r = await punch(b, { faceChallengeId: (await liveness(b)).challenge.id });
-    expect((r.body as PunchResult).punch).toMatchObject({ faceResult: 'pass', faceLiveness: 'pass' });
+    const r = await punch(b, { faceChallengeId: (await capture(b, 'punch')).challenge.id });
+    expect((r.body as PunchResult).punch).toMatchObject({ faceResult: 'pass', faceLiveness: 'none' });
     // 离职：当天停用；30 天后连特征删
     await ctx.sql`UPDATE staff SET active = false WHERE id = ${b.id}`;
     run = await runFaceRetention(ctx.sql);

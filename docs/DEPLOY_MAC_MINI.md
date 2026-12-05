@@ -31,17 +31,17 @@ open -e .env                 # 用文本编辑器修改
 
 `.env` 至少修改：
 
-| 变量 | 说明 |
-| --- | --- |
-| `APP_ENV` | 试用填 `trial`，正式填 `production`（试用、正式环境都禁止写入演示数据） |
-| `YUZU_INSTANCE` | 页面常显的实例标识：正式服填 `prod`，影子运行填 `shadow` |
-| `POSTGRES_PASSWORD` | 数据库密码，建议用 `openssl rand -hex 24` 生成（只含字母数字，避免连接串转义问题） |
-| `INIT_OWNER_USERNAME` / `INIT_OWNER_PASSWORD` | 第一位店主账号，首次登录后必须改密 |
-| `BACKUP_DIR` | `/Volumes/YuzuBackup/yuzu` |
-| `BACKUP_REQUIRE_SENTINEL` | `true`（配合第 1 节的哨兵文件） |
-| `WECOM_WEBHOOK_URL` | 企业微信群机器人的 Webhook 地址，看门狗告警用（第 3.2 节） |
-| `ERP_WECOM_WEBHOOK` | 可选（8.0.7）：ERP 每周一推的企业微信群机器人地址（本周应付、待审批、快到期、逾期应收；开关在「经营规则 → 可调的数值」，默认关）。与告警群分开建，相当于密码；改了要重启应用 |
-| `APP_PORT` | 默认 8080 |
+| 变量                                          | 说明                                                                                                                                                                         |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_ENV`                                     | 试用填 `trial`，正式填 `production`（试用、正式环境都禁止写入演示数据）                                                                                                      |
+| `YUZU_INSTANCE`                               | 页面常显的实例标识：正式服填 `prod`，影子运行填 `shadow`                                                                                                                     |
+| `POSTGRES_PASSWORD`                           | 数据库密码，建议用 `openssl rand -hex 24` 生成（只含字母数字，避免连接串转义问题）                                                                                           |
+| `INIT_OWNER_USERNAME` / `INIT_OWNER_PASSWORD` | 第一位店主账号，首次登录后必须改密                                                                                                                                           |
+| `BACKUP_DIR`                                  | `/Volumes/YuzuBackup/yuzu`                                                                                                                                                   |
+| `BACKUP_REQUIRE_SENTINEL`                     | `true`（配合第 1 节的哨兵文件）                                                                                                                                              |
+| `WECOM_WEBHOOK_URL`                           | 企业微信群机器人的 Webhook 地址，看门狗告警用（第 3.2 节）                                                                                                                   |
+| `ERP_WECOM_WEBHOOK`                           | 可选（8.0.7）：ERP 每周一推的企业微信群机器人地址（本周应付、待审批、快到期、逾期应收；开关在「经营规则 → 可调的数值」，默认关）。与告警群分开建，相当于密码；改了要重启应用 |
+| `APP_PORT`                                    | 默认 8080                                                                                                                                                                    |
 
 `.env` 含密码，不会也不应提交到 GitHub。OSS 密钥和 age 公钥在做第 9 节时再写入这个文件，启动服务本身不依赖它们。
 
@@ -135,26 +135,26 @@ launchctl enable "gui/$(id -u)/com.yuzu.watchdog"
 
 ## 5. 日常运维
 
-| 场景 | 命令 |
-| --- | --- |
-| 查看状态 | `docker compose ps` |
-| 查看日志 | `docker compose logs -f app`、`docker compose logs backup` |
-| 重启服务 | `docker compose restart app` |
-| 立即备份 | `./scripts/backup.sh` |
-| 核验一份备份（不碰当前数据） | `./scripts/verify-backup.sh <备份文件>` |
-| 外置盘拔下又接回 | `docker compose restart backup` |
-| 立即加密并上传到 OSS | `bash "$HOME/Library/Application Support/yuzu/oss-upload.sh"` |
-| 查看 OSS 上传日志 | `tail -n 50 "$HOME/Library/Logs/yuzu-oss-upload.log"` |
-| 立即传一次异地副本 / 测连通 | `./scripts/offsite-copy.sh`；`./scripts/offsite-copy.sh --check`；记录在 `.offsite/offsite.log` |
-| 查看 Tailscale 地址 | `tailscale ip -4`（未装命令行入口时见第 10 节） |
-| 自检（会员、营业口径、库存、前台） | `docker compose exec app node dist/server/cli.js check` |
-| 每日对账包（只读） | `./scripts/daily-recon.sh [营业日]`：写到项目目录的 `recon/<营业日>/`，含日结汇总、结账单、部门参考表、异常清单、交班、技师业绩 |
-| 某时刻之后有余额变动的会员（退回旧系统时回写 EBC，只读） | `docker compose exec -T app node dist/server/cli.js balance-changes --since "2026-11-05 06:00" > 余额变动.csv` |
-| 店主忘记密码 | `docker compose exec app node dist/server/cli.js reset-password <账号>` |
-| 更新版本 | `./scripts/update.sh <版本标签>`（例如 `v0.3.3`；`git fetch --tags && git tag` 查看） |
-| 新版本有问题，回到上一版 | `./scripts/rollback.sh`（见下） |
-| 测试告警 / 看门狗记录 | `./scripts/watchdog.sh --test`；`tail -n 50 .watchdog/watchdog.log` |
-| 恢复备份 | `./scripts/restore.sh <备份文件>` |
+| 场景                                                     | 命令                                                                                                                            |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 查看状态                                                 | `docker compose ps`                                                                                                             |
+| 查看日志                                                 | `docker compose logs -f app`、`docker compose logs backup`                                                                      |
+| 重启服务                                                 | `docker compose restart app`                                                                                                    |
+| 立即备份                                                 | `./scripts/backup.sh`                                                                                                           |
+| 核验一份备份（不碰当前数据）                             | `./scripts/verify-backup.sh <备份文件>`                                                                                         |
+| 外置盘拔下又接回                                         | `docker compose restart backup`                                                                                                 |
+| 立即加密并上传到 OSS                                     | `bash "$HOME/Library/Application Support/yuzu/oss-upload.sh"`                                                                   |
+| 查看 OSS 上传日志                                        | `tail -n 50 "$HOME/Library/Logs/yuzu-oss-upload.log"`                                                                           |
+| 立即传一次异地副本 / 测连通                              | `./scripts/offsite-copy.sh`；`./scripts/offsite-copy.sh --check`；记录在 `.offsite/offsite.log`                                 |
+| 查看 Tailscale 地址                                      | `tailscale ip -4`（未装命令行入口时见第 10 节）                                                                                 |
+| 自检（会员、营业口径、库存、前台）                       | `docker compose exec app node dist/server/cli.js check`                                                                         |
+| 每日对账包（只读）                                       | `./scripts/daily-recon.sh [营业日]`：写到项目目录的 `recon/<营业日>/`，含日结汇总、结账单、部门参考表、异常清单、交班、技师业绩 |
+| 某时刻之后有余额变动的会员（退回旧系统时回写 EBC，只读） | `docker compose exec -T app node dist/server/cli.js balance-changes --since "2026-11-05 06:00" > 余额变动.csv`                  |
+| 店主忘记密码                                             | `docker compose exec app node dist/server/cli.js reset-password <账号>`                                                         |
+| 更新版本                                                 | `./scripts/update.sh <版本标签>`（例如 `v0.3.3`；`git fetch --tags && git tag` 查看）                                           |
+| 新版本有问题，回到上一版                                 | `./scripts/rollback.sh`（见下）                                                                                                 |
+| 测试告警 / 看门狗记录                                    | `./scripts/watchdog.sh --test`；`tail -n 50 .watchdog/watchdog.log`                                                             |
+| 恢复备份                                                 | `./scripts/restore.sh <备份文件>`                                                                                               |
 
 **回退**：`update.sh` 升级时把正在运行的镜像按完整 SHA 另打一个标签留着，并在 `.deploy/last-update` 记下上一版的提交、镜像、升级前的备份和这次新加的迁移。`./scripts/rollback.sh` 据此回到上一版，不用重新构建：
 
@@ -684,4 +684,3 @@ TAILSCALE_BE_CLI=1 /Applications/Tailscale.app/Contents/MacOS/Tailscale status
 - 安全组对公网只放行 HTTPS 443。登录这台服务器走 Tailscale，不要把 22 端口对所有地址开放。
 - 管理后台的访问方式保持不变：店内走局域网，店外走 Tailscale，都不经过这台公网服务器。
 - 微信小程序的网关就放在这台上，部署见 [小程序网关部署手册](DEPLOY_GATEWAY.md)；门店正式服的小程序端口等 yuzu 正式切换时再开（那份手册第 8 节）。
-

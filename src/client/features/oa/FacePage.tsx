@@ -1,14 +1,15 @@
-// OA-07 员工「办公 → 人脸录入」（docs/OA.md 第 10 节）：拍 3 张不同角度的正脸照（正面、稍向左、稍向右），交人事审核。
+// OA-07 员工「办公 → 人脸录入」（docs/OA.md 第 10 节）：录一遍人脸，交人事审核。
 // 状态：没录、待审核、已通过、被退回（写了原因，可以重新提交）。已通过的再提交一份新的：新的通过以前照旧用旧的。
 // 提交带操作编号、先记在本机再发（sendErpOp）；没收到结果的在页面上方查回、原样重提或作废，确认前不让再提交。只看本人的。
 // 人脸 2.0（8.3.81）：先看《人脸信息处理说明》、自己勾选同意（默认不勾）；也可以不同意（打卡改拍自拍、由人事核对）或撤回。
-// 每拍一张马上传上去请服务端量一下（一张脸、够大、清楚、亮度、角度），不合格的当场重拍；提交时服务端再量一遍。
+// 动态录入（店主 2026-12-05：不要 3 张照片，做成转头、有语音提示的）：开摄像头、照着语音正对、向左、向右转头，
+// 服务端判活体与质量、挑出正面、向左、向右三帧当录入照片；不合格当场重来，录好了再提交（带拍摄编号 captureId）。
 
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Camera, ScanFace } from 'lucide-react';
-import { FACE_PHOTO_COUNT, FACE_PHOTO_LABELS, FACE_STATUS_LABELS, type FaceEnrollSaved, type MyFace } from '@shared/oa';
-import { FACE_CONSENT_KIND_LABELS, type FaceCheckResult, type FaceConsentKind, type FaceConsentState } from '@shared/oa-face';
+import { ScanFace } from 'lucide-react';
+import { FACE_STATUS_LABELS, type FaceEnrollSaved, type MyFace } from '@shared/oa';
+import { FACE_CONSENT_KIND_LABELS, type FaceConsentKind, type FaceConsentState } from '@shared/oa-face';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
@@ -18,12 +19,10 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, ConfirmCheck, Notice, Skeleton } from '../../components/ui';
-import { uploadPhoto } from './oaImage';
+import { FaceEnrollCapture, liveCameraSupported, type FaceCaptureDone } from './FaceCapture';
 
 const FACE_KEY = ['oa', 'my-face'] as const;
 const CONSENT_KEY = ['oa', 'face-consent'] as const;
-/** 一张照片：本机预览、传上去以后的附件编号、服务端量的结果（null = 服务不可用，交给人事看） */
-type Shot = { file: File; preview: string; imageId: number | null; check: FaceCheckResult | null; checking: boolean; error: string | null };
 
 export function FacePage() {
   const qc = useQueryClient();
@@ -33,30 +32,11 @@ export function FacePage() {
   const consentQ = useQuery({ queryKey: CONSENT_KEY, queryFn: () => api.get<FaceConsentState>('/api/oa/face/consent') });
   const mine = (op: { staffId?: number }) => op.staffId === session.staff.id;
   const pending = useErpRecorded(['oa_face_enroll']).filter(mine);
-  const [shots, setShots] = useState<(Shot | null)[]>(() => Array.from({ length: FACE_PHOTO_COUNT }, () => null));
+  const [capture, setCapture] = useState<FaceCaptureDone | null>(null);
+  const [noCamera, setNoCamera] = useState(() => !liveCameraSupported());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const inputs = useRef<(HTMLInputElement | null)[]>([]);
-  // 换掉、离开页面时放掉预览
-  const previews = useRef<string[]>([]);
-  useEffect(() => () => previews.current.forEach((u) => URL.revokeObjectURL(u)), []);
-
-  const patch = (i: number, p: Partial<Shot>) => setShots((s) => s.map((x, k) => (k === i && x ? { ...x, ...p } : x)));
-  // 拍好一张：传上去、请服务端量一下
-  const setShot = async (i: number, file: File) => {
-    const preview = URL.createObjectURL(file);
-    previews.current.push(preview);
-    setShots((s) => s.map((x, k) => (k === i ? { file, preview, imageId: null, check: null, checking: true, error: null } : x)));
-    try {
-      const up = await uploadPhoto(file, `人脸-${FACE_PHOTO_LABELS[i]}.jpg`);
-      const check = await api.post<FaceCheckResult>('/api/oa/face/check', { imageId: up.id, slot: i });
-      patch(i, { imageId: up.id, check, checking: false });
-    } catch (e) {
-      patch(i, { checking: false, error: `没传上：${errorMessage(e)}；请重拍` });
-    }
-  };
-  const shotOk = (x: Shot | null) => !!x && x.imageId !== null && !x.checking && !x.error && (x.check?.quality?.ok ?? true);
-  const ready = shots.every(shotOk);
+  const ready = !!capture && !capture.result.blocked;
 
   const submit = async () => {
     if (pending.length) {
@@ -66,19 +46,18 @@ export function FacePage() {
     setBusy(true);
     setError(null);
     try {
-      const photoIds = shots.map((x) => x!.imageId!);
       const key = uuid();
       await sendErpOp<FaceEnrollSaved>({
         key,
         type: 'oa_face_enroll',
         url: '/api/oa/face/enroll',
-        body: { clientKey: key, photoIds, consentVersion: consentQ.data?.version },
-        summary: '人脸录入（3 张）',
+        body: { clientKey: key, captureId: capture!.challengeId, consentVersion: consentQ.data?.version },
+        summary: '人脸录入',
         staffName: session.staff.displayName,
         staffId: session.staff.id,
       });
       toast({ tone: 'success', title: '已提交，等人事审核' });
-      setShots(shots.map(() => null));
+      setCapture(null);
       void qc.invalidateQueries({ queryKey: FACE_KEY });
     } catch (e) {
       if (e instanceof UncertainError) toast({ tone: 'info', title: '提交结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' });
@@ -134,40 +113,14 @@ export function FacePage() {
             )}
             {!consent?.agreed ? null : canSubmit ? (
               <Card className="space-y-4 p-5" data-testid="face-form">
-                <p className="text-[13px] text-ink-3">
-                  光线充足、不戴帽子口罩，各拍一张：{FACE_PHOTO_LABELS.join('、')}。{data!.status === 'approved' ? '再交一份新的，通过以后替换现在的。' : ''}
-                </p>
-                <div className="grid grid-cols-3 gap-3">
-                  {shots.map((s, i) => (
-                    <div key={i} className="flex flex-col items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => inputs.current[i]?.click()}
-                        className="tap relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg border border-dashed border-line-strong bg-paper"
-                        data-testid={`face-shot-${i}`}
-                      >
-                        {s ? <img src={s.preview} alt={FACE_PHOTO_LABELS[i]} className="size-full object-cover" /> : <Camera className="size-7 text-ink-4" />}
-                      </button>
-                      <span className="text-[13px] text-ink-2">{FACE_PHOTO_LABELS[i]}</span>
-                      {s && <ShotVerdict shot={s} />}
-                      <input
-                        ref={(el) => {
-                          inputs.current[i] = el;
-                        }}
-                        type="file"
-                        accept="image/*"
-                        capture="user"
-                        className="hidden"
-                        data-testid={`face-input-${i}`}
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          e.target.value = '';
-                          if (f) void setShot(i, f);
-                        }}
-                      />
-                    </div>
-                  ))}
-                </div>
+                {data!.status === 'approved' && <p className="text-[13px] text-ink-3">再录一份新的，通过以后替换现在的。</p>}
+                {noCamera ? (
+                  <Notice tone="warning" data-testid="face-no-camera">
+                    这台设备打不开摄像头的实时画面（要用手机或带摄像头的电脑，并允许网页用摄像头）。请用手机打开「办公 → 人脸录入」，或在员工小程序里录。
+                  </Notice>
+                ) : (
+                  <FaceEnrollCapture done={capture} onDone={setCapture} onUnavailable={() => setNoCamera(true)} disabled={busy} />
+                )}
                 {error && (
                   <Notice tone="error" data-testid="face-error">
                     {error}
@@ -186,23 +139,6 @@ export function FacePage() {
         )}
       </div>
     </>
-  );
-}
-
-/** 一张照片的核对结果 */
-function ShotVerdict({ shot }: { shot: Shot }) {
-  if (shot.checking) return <span className="text-[12px] text-ink-3">正在核对…</span>;
-  if (shot.error) return <span className="text-center text-[12px] text-clay">{shot.error}</span>;
-  const quality = shot.check?.quality;
-  if (!quality) return <span className="text-center text-[12px] text-ink-3">{shot.check?.note ?? '已传上'}</span>;
-  return quality.ok ? (
-    <span className="text-[12px] text-pine" data-testid="face-shot-ok">
-      合格
-    </span>
-  ) : (
-    <span className="text-center text-[12px] text-clay" data-testid="face-shot-bad">
-      {quality.issues.join('、')}，请重拍
-    </span>
   );
 }
 

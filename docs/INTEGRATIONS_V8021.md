@@ -100,15 +100,15 @@ B 扫 C：收银员扫客人的付款码，到账自动记收款（CW7）。
 
 ## 6. 环境变量（只放运行环境）
 
-| 接口 | 变量（正式） |
-| --- | --- |
-| 微信付款码支付 | `WXPAY_MICRO_MCH_ID`、`WXPAY_MICRO_APP_ID`、`WXPAY_MICRO_API_KEY`、退款证书 `WXPAY_MICRO_CERT_PATH` |
-| 支付宝当面付 | `ALIPAY_APP_ID`、`ALIPAY_PRIVATE_KEY_PATH`、`ALIPAY_PUBLIC_KEY_PATH` |
-| 美团团购 | `MEITUAN_APP_KEY`、`MEITUAN_APP_SECRET`、`MEITUAN_SESSION` |
-| 抖音来客 | `DOUYIN_CLIENT_KEY`、`DOUYIN_CLIENT_SECRET`、`DOUYIN_ACCOUNT_ID` |
-| 数电票服务商 | 联调时按服务商定 |
-| 银企直连 | 联调时按银行定 |
-| 模拟（只在开发、测试） | `INTEGRATIONS_MOCK=true` |
+| 接口                   | 变量（正式）                                                                                        |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| 微信付款码支付         | `WXPAY_MICRO_MCH_ID`、`WXPAY_MICRO_APP_ID`、`WXPAY_MICRO_API_KEY`、退款证书 `WXPAY_MICRO_CERT_PATH` |
+| 支付宝当面付           | `ALIPAY_APP_ID`、`ALIPAY_PRIVATE_KEY_PATH`、`ALIPAY_PUBLIC_KEY_PATH`                                |
+| 美团团购               | `MEITUAN_APP_KEY`、`MEITUAN_APP_SECRET`、`MEITUAN_SESSION`                                          |
+| 抖音来客               | `DOUYIN_CLIENT_KEY`、`DOUYIN_CLIENT_SECRET`、`DOUYIN_ACCOUNT_ID`                                    |
+| 数电票服务商           | 联调时按服务商定                                                                                    |
+| 银企直连               | 联调时按银行定                                                                                      |
+| 模拟（只在开发、测试） | `INTEGRATIONS_MOCK=true`                                                                            |
 
 小程序线的 `WXPAY_*`（JSAPI）是它自己的，主线不读；付款码支付用的商户号可能与它同一个，变量照样分开放。
 

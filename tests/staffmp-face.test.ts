@@ -97,9 +97,13 @@ describe('员工小程序 1.6.0：人脸录入与要人脸的打卡', () => {
       SELECT c.kind, c.version, c.channel FROM oa_face_consents c JOIN staff s ON s.id = c.staff_id WHERE s.username = 'mp_face' ORDER BY c.id LIMIT 1`;
     expect(c).toMatchObject({ kind: 'agree', version: 'staffmp-1.6.0', channel: 'staffmp' });
     expect((await s('GET', '/api/staffmp/oa/face/consent', token)).body).toMatchObject({ agreed: false, latest: { version: 'staffmp-1.6.0' } });
-    const ch = await s<{ id: string; actions: string[] }>('POST', '/api/staffmp/oa/face/challenge', token, {});
+    // 刷脸打卡：直接刷，不转头；动态录入：左右转头
+    const ch = await s<{ id: string; purpose: string; actions: string[] }>('POST', '/api/staffmp/oa/face/challenge', token, {});
     expect(ch.status, JSON.stringify(ch.body)).toBe(200);
-    expect(ch.body.actions.length).toBeGreaterThanOrEqual(2);
+    expect(ch.body).toMatchObject({ purpose: 'punch', actions: [] });
+    const en = await s<{ purpose: string; actions: string[] }>('POST', '/api/staffmp/oa/face/challenge', token, { purpose: 'enroll' });
+    expect(en.body.purpose).toBe('enroll');
+    expect([...en.body.actions].sort()).toEqual(['left', 'right']);
   });
 
   it('作废人脸录入的原编号；审核、停用、比对服务状态不放行', async () => {

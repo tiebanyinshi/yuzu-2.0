@@ -5,7 +5,7 @@
 export const FACE_CONSENT_VERSION = '2026-12-05';
 export const FACE_CONSENT_TEXT = [
   '我同意门店系统处理我的人脸信息，仅用于考勤打卡时核对是不是本人：',
-  '1. 收集什么：人脸录入的 3 张照片、每次刷脸打卡时摄像头拍下的几帧画面（判断是不是真人现场打卡）。',
+  '1. 收集什么：人脸录入时摄像头拍下的几帧画面（按提示转头，判断是真人本人，留正面、向左、向右三张给人事审核）、每次刷脸打卡时拍下的两帧画面。',
   '2. 怎么处理：照片在门店自己的服务器上算成人脸特征（一串数字）加密保存，不交给任何第三方，不用于考勤以外的用途。',
   '3. 存多久：录入照片在审核通过 30 天后删除，之后只留加密的特征；打卡时留一张画面 90 天给人事核对；离职当天停用，30 天后删除特征与照片。',
   '4. 谁能看：本人与管考勤的人事；特征只在服务器里比对，谁都看不到。',
@@ -74,6 +74,8 @@ export const LIVENESS_CAPTURE = { framesPerAction: 3, intervalMs: 350, leadMs: 7
 
 export interface FaceChallenge {
   id: string;
+  /** enroll 动态录入（要按提示转头）；punch 刷脸打卡（直接刷，actions 为空） */
+  purpose: 'enroll' | 'punch';
   actions: LivenessAction[];
   expiresAt: string;
 }
