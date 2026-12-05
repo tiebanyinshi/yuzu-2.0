@@ -70,7 +70,7 @@ describe('后厨总览 · 人数', () => {
 });
 
 describe('自助餐托盘（8.3.88）', () => {
-  type Tray = { id: number; name: string; active: boolean; last: { kind: string; staffName: string } | null };
+  type Tray = { id: number; name: string; active: boolean; last: { id: number; kind: string; staffName: string } | null };
   it('后台加托盘、同名在用的不让再加；楼面点低了、后厨点补满了，最新一条就是现在；同一个操作编号重发只记一条；停用的不在总览、不能再点', async () => {
     const add = await api<Tray[]>(ctx.app, ctx.owner, 'POST', '/api/admin/dining/trays', { name: '红烧肉' });
     expect(add.status, JSON.stringify(add.body)).toBe(200);
@@ -82,14 +82,21 @@ describe('自助餐托盘（8.3.88）', () => {
     expect((await api(ctx.app, ctx.clerk, 'POST', '/api/admin/dining/trays', { name: '水果' })).status).toBe(403);
 
     const key = randomUUID();
-    const low = await api<Tray[]>(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: key, kind: 'low' });
+    const low = await api<Tray[]>(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: key, kind: 'low', expectedLast: null });
     expect(low.status, JSON.stringify(low.body)).toBe(200);
-    expect(low.body.find((t) => t.id === tray.id)!.last).toMatchObject({ kind: 'low' });
-    // 同一个编号重发（没收到结果时）：只记一条
-    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: key, kind: 'low' })).status).toBe(200);
+    const lowLast = low.body.find((t) => t.id === tray.id)!.last!;
+    expect(lowLast).toMatchObject({ kind: 'low' });
+    // 同一个编号重发（没收到结果时）：只记一条，照旧返回
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: key, kind: 'low', expectedLast: null })).status).toBe(200);
+    expect((await ctx.sql`SELECT 1 FROM buffet_tray_events WHERE tray_id = ${tray.id}`).length).toBe(1);
+    // Codex 审查 #244：换了编号、但带的还是点之前看到的那一条（结果不确定的那一次已经记上了）：不再记，说刚有人点过
+    const stale = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: randomUUID(), kind: 'low', expectedLast: null });
+    expect(stale.status).toBe(409);
+    expect((stale.body as { error: { code: string } }).error.code).toBe('TRAY_CHANGED');
     expect((await ctx.sql`SELECT 1 FROM buffet_tray_events WHERE tray_id = ${tray.id}`).length).toBe(1);
 
-    const full = await api<Tray[]>(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: randomUUID(), kind: 'refilled' });
+    const full = await api<Tray[]>(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: randomUUID(), kind: 'refilled', expectedLast: lowLast.id });
+    expect(full.status, JSON.stringify(full.body)).toBe(200);
     expect(full.body.find((t) => t.id === tray.id)!.last).toMatchObject({ kind: 'refilled' });
     // 记录只追加
     await expect(ctx.sql`UPDATE buffet_tray_events SET kind = 'low' WHERE tray_id = ${tray.id}`).rejects.toThrow();
@@ -98,7 +105,7 @@ describe('自助餐托盘（8.3.88）', () => {
     const off = await api<Tray[]>(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/trays/${tray.id}`, { name: '红烧肉', sortOrder: 0, active: false });
     expect(off.status).toBe(200);
     expect((await api<Tray[]>(ctx.app, ctx.clerk, 'GET', '/api/kitchen/trays')).body.some((t) => t.id === tray.id)).toBe(false);
-    const again = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: randomUUID(), kind: 'low' });
+    const again = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: randomUUID(), kind: 'low', expectedLast: null });
     expect(again.status).toBe(409);
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/trays', { name: '红烧肉' })).status).toBe(200);
   });

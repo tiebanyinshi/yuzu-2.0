@@ -159,7 +159,8 @@ export interface BuffetTray {
   name: string;
   sortOrder: number;
   active: boolean;
-  last: { kind: TrayEventKind; at: string; staffName: string } | null;
+  /** 最新的一条：id 用来点的时候核对「还是我看到的那一条」 */
+  last: { id: number; kind: TrayEventKind; at: string; staffName: string } | null;
 }
 
 /** 补满以后多久算「该看看了」（只提示：颜色从绿变浅，不当成低了） */

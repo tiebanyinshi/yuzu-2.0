@@ -5,7 +5,7 @@
 import { useState } from 'react';
 import { ArrowDown, Check, Clock3 } from 'lucide-react';
 import { trayState, TRAY_EVENT_LABELS, type BuffetTray, type TrayEventKind } from '@shared/kitchen-overview';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
 import { cn, uuid } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 
@@ -23,7 +23,8 @@ export function BuffetTrays({ trays, now, onChange }: { trays: BuffetTray[]; now
 
   const report = async (t: BuffetTray) => {
     const kind: TrayEventKind = trayState(t, now) === 'low' ? 'refilled' : 'low';
-    const body = { clientKey: uuid(), kind };
+    // 带上屏幕上看到的最新一条：服务端只在它还是最新的时候才记（结果不确定的那一次晚到也不会叠在别人之后的操作上）
+    const body = { clientKey: uuid(), kind, expectedLast: t.last?.id ?? null };
     setBusy(t.id);
     try {
       let next: BuffetTray[];
@@ -36,10 +37,20 @@ export function BuffetTrays({ trays, now, onChange }: { trays: BuffetTray[]; now
       }
       onChange(next);
     } catch (e) {
+      // 别人刚点过（或不确定的那一次已经记上）：取回新的颜色，不再重记
+      if (isRejected(e) && e.code === 'TRAY_CHANGED') {
+        try {
+          onChange(await api.get<BuffetTray[]>('/api/kitchen/trays'));
+        } catch {
+          // 取不到等下一次轮询
+        }
+        toast({ tone: 'info', title: `「${t.name}」刚有人点过`, body: '颜色已经换成最新的，要改再点一下' });
+        return;
+      }
       toast({
         tone: 'error',
         title: e instanceof UncertainError ? `「${t.name}」不确定记上没有` : `「${t.name}」没记上`,
-        body: e instanceof UncertainError ? '网络恢复后这一格会按服务端的结果刷新；再点之前先看一眼颜色' : errorMessage(e),
+        body: e instanceof UncertainError ? '网络恢复后这一格会按服务端的结果刷新；那一次只会在这个托盘之后没人点过时才生效' : errorMessage(e),
       });
     } finally {
       setBusy(null);

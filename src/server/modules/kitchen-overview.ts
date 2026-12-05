@@ -58,7 +58,7 @@ export async function kitchenHeadcount(db: Db, deps: Deps, now = new Date()): Pr
 export async function listTrays(db: Db, all = false): Promise<BuffetTray[]> {
   return db<BuffetTray[]>`
     SELECT t.id, t.name, t.sort_order, t.active,
-           CASE WHEN e.id IS NULL THEN NULL ELSE json_build_object('kind', e.kind, 'at', e.created_at, 'staffName', s.display_name) END AS last
+           CASE WHEN e.id IS NULL THEN NULL ELSE json_build_object('id', e.id, 'kind', e.kind, 'at', e.created_at, 'staffName', s.display_name) END AS last
     FROM buffet_trays t
     LEFT JOIN LATERAL (SELECT id, kind, created_at, staff_id FROM buffet_tray_events WHERE tray_id = t.id ORDER BY id DESC LIMIT 1) e ON true
     LEFT JOIN staff s ON s.id = e.staff_id
@@ -79,13 +79,28 @@ export function registerKitchenOverviewRoutes(app: FastifyInstance, deps: Deps) 
   app.get('/api/kitchen/trays', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async () => listTrays(sql));
   app.post('/api/kitchen/trays/:id/events', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async (req) => {
     const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.params);
-    const body = parse(z.object({ clientKey: z.uuid('操作编号不正确'), kind: z.enum(TRAY_EVENT_KINDS, '只能是低了或补满了') }), req.body);
-    const [tray] = await sql<{ active: boolean }[]>`SELECT active FROM buffet_trays WHERE id = ${id} AND store_id = ${currentStoreId()}`;
-    if (!tray) throw notFound('没有这个托盘');
-    if (!tray.active) throw conflict('TRAY_INACTIVE', '这个托盘已经停用了，刷新一下');
-    await sql`
-      INSERT INTO buffet_tray_events (tray_id, kind, client_key, staff_id) VALUES (${id}, ${body.kind}, ${body.clientKey}, ${req.actor!.id})
-      ON CONFLICT (client_key) DO NOTHING`;
+    const body = parse(
+      z.object({
+        clientKey: z.uuid('操作编号不正确'),
+        kind: z.enum(TRAY_EVENT_KINDS, '只能是低了或补满了'),
+        // 点的时候屏幕上这个托盘最新的一条（没记过为空）：只有它还是最新的才记（Codex 审查 #244：结果不确定的那一次
+        // 晚到时，只要这个托盘之后有人点过就不会再生效；同一屏上点两下也只记一条）
+        expectedLast: z.number().int().positive().nullable(),
+      }),
+      req.body,
+    );
+    await sql.begin(async (tx) => {
+      // 只锁这个托盘一行（没有别的锁，不会成环）
+      const [tray] = await tx<{ active: boolean }[]>`SELECT active FROM buffet_trays WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+      if (!tray) throw notFound('没有这个托盘');
+      // 同一个操作编号重发：已经记过就照旧返回
+      const [seen] = await tx`SELECT 1 FROM buffet_tray_events WHERE client_key = ${body.clientKey}`;
+      if (seen) return;
+      if (!tray.active) throw conflict('TRAY_INACTIVE', '这个托盘已经停用了，刷新一下');
+      const [cur] = await tx<{ id: number }[]>`SELECT id FROM buffet_tray_events WHERE tray_id = ${id} ORDER BY id DESC LIMIT 1`;
+      if ((cur ? Number(cur.id) : null) !== body.expectedLast) throw conflict('TRAY_CHANGED', '这个托盘刚有人点过，看一眼新的颜色再点');
+      await tx`INSERT INTO buffet_tray_events (tray_id, kind, client_key, staff_id) VALUES (${id}, ${body.kind}, ${body.clientKey}, ${req.actor!.id})`;
+    });
     return listTrays(sql);
   });
 

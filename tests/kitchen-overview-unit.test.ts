@@ -92,9 +92,9 @@ describe('allDayOf：厨房出品屏顶上那一排与总览同一个算法', ()
 
 describe('trayState：自助餐托盘现在怎样', () => {
   it('最后一条是低了 → 低了；补满不到 45 分钟 → 满的；补满很久或没记过 → 该去看看', () => {
-    expect(trayState({ last: { kind: 'low', at: ago(1), staffName: '' } }, NOW)).toBe('low');
-    expect(trayState({ last: { kind: 'refilled', at: ago(44), staffName: '' } }, NOW)).toBe('full');
-    expect(trayState({ last: { kind: 'refilled', at: ago(45), staffName: '' } }, NOW)).toBe('stale');
+    expect(trayState({ last: { id: 1, kind: 'low', at: ago(1), staffName: '' } }, NOW)).toBe('low');
+    expect(trayState({ last: { id: 1, kind: 'refilled', at: ago(44), staffName: '' } }, NOW)).toBe('full');
+    expect(trayState({ last: { id: 1, kind: 'refilled', at: ago(45), staffName: '' } }, NOW)).toBe('stale');
     expect(trayState({ last: null }, NOW)).toBe('stale');
   });
 });
