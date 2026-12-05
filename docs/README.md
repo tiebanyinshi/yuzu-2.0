@@ -422,5 +422,7 @@
 - [`releases/v8.3.83.md`](releases/v8.3.83.md)：v8.3.83 · 主手牌先走时提示还没选票种的成员
 - [`releases/v8.3.84.md`](releases/v8.3.84.md)：v8.3.84 · 收银后端整理：checkout.ts 按职责拆成 6 个文件
 - [`releases/v8.3.85.md`](releases/v8.3.85.md)：v8.3.85 · 人脸 2.0：本机模型、动态录入（转头 + 语音）、直接刷脸打卡、试运行与拦
+- [`releases/v8.3.88.md`](releases/v8.3.88.md)：v8.3.88 · 收银台同行组小标改写「同行」、左栏排版、收银台抢救收尾记录
+- [`releases/v8.3.89.md`](releases/v8.3.89.md)：v8.3.89 · 后厨完善：后厨总览、出品屏等候条与「同一道菜合起来」、自助餐托盘
 
 <!-- docs-index:end -->
