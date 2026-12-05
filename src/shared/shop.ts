@@ -715,11 +715,38 @@ export interface ShopSkuImportReady {
   taxRateBp: number;
 }
 
+/** 编码已有的一行（店主 2026-12-05「SKU 导入的编码已有时也提醒是否覆盖」） */
+export interface ShopSkuImportExisting {
+  row: number;
+  skuCode: string;
+  status: ShopSkuStatus;
+  materialName: string;
+  supplierName: string;
+}
+
+/**
+ * 勾了覆盖时一条已有 SKU 怎么改：draft 草稿直接按表改；minor 只改交期、备注（核心信息没变）；
+ * change 交期、备注直接改，价格等核心信息提一张「改动」，审核通过才生效（同在 SKU 维护里提改动）
+ */
+export type ShopSkuImportAction = 'draft' | 'minor' | 'change';
+export const SHOP_SKU_IMPORT_ACTION_LABELS: Record<ShopSkuImportAction, string> = { draft: '草稿直接改', minor: '只改交期、备注', change: '提改动待审核' };
+export interface ShopSkuImportUpdate {
+  row: number;
+  skuCode: string;
+  action: ShopSkuImportAction;
+}
+
 export interface ShopSkuImportPreview {
   fileName: string;
   fileSha256: string;
   rowCount: number;
   ready: ShopSkuImportReady[];
+  /** 编码已有的行（不管勾没勾覆盖都列出来，页面上问要不要覆盖） */
+  existing: ShopSkuImportExisting[];
+  /** 这次预览是不是按「覆盖已有的 SKU」算的 */
+  overwrite: boolean;
+  /** 勾了覆盖时，已有的那几条怎么改 */
+  updates: ShopSkuImportUpdate[];
   skipped: ShopSkuImportIssue[];
   failed: ShopSkuImportIssue[];
   warnings: ShopSkuImportIssue[];
@@ -731,6 +758,9 @@ export interface ShopSkuImportResult {
   fileName: string;
   rowCount: number;
   createdCount: number;
+  /** 覆盖了几条已有的 SKU（其中提了改动待审核的几条） */
+  updatedCount: number;
+  changeCount: number;
   /** 建好以后是不是一并提交了审核（否则是草稿） */
   submitted: boolean;
   skipped: ShopSkuImportIssue[];

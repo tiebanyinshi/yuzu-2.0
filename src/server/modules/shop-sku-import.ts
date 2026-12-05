@@ -1,10 +1,13 @@
 // 采购商城 SKU 批量导入（8.3.60，店主 2026-12-05「采购商场板块里的SKU维护里也帮我增加批量导入功能」；docs/MALL_V8132.md 第 6 节）：
-// 下载模板 → 选 CSV 或 Excel → 预览逐行校验 → 写入。规矩与「新建 SKU」一样：
+// 下载模板 → 选 CSV 或 Excel → 预览逐行校验 → 写入。规矩与「新建 SKU」「改 SKU」一样：
 //   · 一行一条 SKU = 一个物料 × 一家供应商 × 一个价；物料要在用、受管，供应商要在用；含税单价不超过 100 万元；
 //   · 建成草稿（可选「导入后一并提交审核」，同点「提交」）；上架照旧要另一位有「采购规则」权限的同事审核；
-//   · SKU 编码已有的跳过（导入不改已有 SKU：提交以后的核心信息要走改动审核）；有问题的行不建、其余照常建；
+//   · SKU 编码已有的：预览里问要不要覆盖（店主 2026-12-05）。不勾跳过；勾了按那条 SKU 的状态改——草稿直接按表改，
+//     提交以后的不能换物料、供应商，交期、备注直接改，价格等核心信息：已上架的提一张「改动」（审核通过才生效），待审核、已停用的改不了（有问题）；
+//   · 有问题的行不建不改、其余照常；
 //   · 同一个文件只写一次；写入带操作编号（mall_sku_import），结果待确认时查回、原样重提或作废。
-// 并发：不锁 SKU 表，一句 INSERT … ON CONFLICT DO NOTHING——编码在这期间被别人建了的记为跳过（与新建 SKU 一样不锁物料、供应商）。
+// 并发：新建不锁 SKU 表，一句 INSERT … ON CONFLICT DO NOTHING——编码在这期间被别人建了的记为跳过（与新建 SKU 一样不锁物料、供应商）；
+// 覆盖已有的先按 id 升序 FOR UPDATE 锁住要改的那几条 SKU，锁住以后重新算一遍（读到没锁上的再补锁重算），与逐条改 SKU 同一把锁。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -15,11 +18,16 @@ import {
   SHOP_SKU_IMPORT_COLUMNS,
   SHOP_SKU_IMPORT_MAX_ROWS,
   SHOP_SKU_IMPORT_REQUIRED,
+  SHOP_SKU_STATUS_LABELS,
   SHOP_TAX_RATES,
+  type ShopSkuCore,
+  type ShopSkuImportAction,
+  type ShopSkuImportExisting,
   type ShopSkuImportIssue,
   type ShopSkuImportPreview,
   type ShopSkuImportReady,
   type ShopSkuImportResult,
+  type ShopSkuStatus,
 } from '@shared/shop';
 import type { Db } from '../db';
 import { guardAny } from '../auth/guard';
@@ -41,12 +49,14 @@ const FileFields = z.object({
   csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
   xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
   encoding: z.string().max(16).default(''),
+  /** 编码已有的：true = 覆盖（按状态改或提改动），false = 跳过 */
+  overwrite: z.boolean().default(false),
 });
 const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
 const FileInput = FileFields.refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
 const ApplyInput = FileFields.extend({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
-  /** 建好以后一并提交审核（同在 SKU 维护里逐条点「提交」） */
+  /** 建好以后一并提交审核（同在 SKU 维护里逐条点「提交」）；覆盖的草稿也一并提交 */
   submit: z.boolean().default(false),
 }).refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
 
@@ -127,15 +137,35 @@ type Ready = ShopSkuImportReady & {
   storeIds: number[];
   note: string;
 };
+/** 已有的 SKU（覆盖时要比的几项） */
+interface ExistingSku {
+  id: number;
+  skuCode: string;
+  status: ShopSkuStatus;
+  corePending: boolean;
+  materialId: number;
+  supplierId: number;
+  materialName: string;
+  supplierName: string;
+  priceCents: number;
+  taxRateBp: number;
+  moqMilli: number;
+  freightCents: number;
+  validUntil: string;
+  storeIds: number[];
+}
+type Upd = Ready & { id: number; action: ShopSkuImportAction; before: ShopSkuCore };
 interface Plan {
   sheet: Sheet;
   ready: Ready[];
+  existing: ShopSkuImportExisting[];
+  updates: Upd[];
   skipped: ShopSkuImportIssue[];
   failed: ShopSkuImportIssue[];
   warnings: ShopSkuImportIssue[];
 }
 
-async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: string): Promise<Plan> {
+async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: string, overwrite = false): Promise<Plan> {
   const sheet = readSkuSheet(f);
   const col = columnsOf(sheet.header);
   const missing: string[] = SHOP_SKU_IMPORT_REQUIRED.filter((c) => !col.has(c));
@@ -149,7 +179,14 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
     SELECT id, code, name, purchase_unit AS unit, active, tracked FROM materials`;
   const suppliers = await db<{ id: number; code: string; name: string; active: boolean; admission: string }[]>`SELECT id, code, name, active, admission FROM suppliers`;
   const stores = await db<{ id: number; code: string; name: string }[]>`SELECT id, code, name FROM stores WHERE active`;
-  const existing = new Set((await db<{ skuCode: string }[]>`SELECT sku_code FROM mall_skus`).map((k) => k.skuCode));
+  const skus = new Map(
+    (
+      await db<ExistingSku[]>`
+        SELECT k.id, k.sku_code, k.status, k.core_pending, k.material_id, k.supplier_id, m.name AS material_name, sp.name AS supplier_name,
+               k.price_cents, k.tax_rate_bp, k.moq_milli, k.freight_cents, to_char(k.valid_until, 'YYYY-MM-DD') AS valid_until, k.store_ids
+        FROM mall_skus k JOIN materials m ON m.id = k.material_id JOIN suppliers sp ON sp.id = k.supplier_id`
+    ).map((k) => [k.skuCode, k]),
+  );
   const matByCode = new Map(materials.map((m) => [m.code, m]));
   const supByCode = new Map(suppliers.map((s) => [s.code, s]));
   const byName = <T extends { name: string }>(list: T[], name: string) => list.filter((x) => x.name === name);
@@ -160,6 +197,8 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
   }
 
   const ready: Ready[] = [];
+  const existing: ShopSkuImportExisting[] = [];
+  const updates: Upd[] = [];
   const skipped: ShopSkuImportIssue[] = [];
   const failed: ShopSkuImportIssue[] = [];
   const warnings: ShopSkuImportIssue[] = [];
@@ -170,9 +209,13 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
       return i === undefined ? '' : (r.cells[i] ?? '').trim();
     };
     const skuCode = cell('SKU编码');
-    if (skuCode && existing.has(skuCode)) {
-      skipped.push({ row: r.row, skuCode, message: `SKU 编码 ${skuCode} 已经有了，跳过（导入不改已有 SKU，要改请在 SKU 维护里改或提改动）` });
-      continue;
+    const old = skuCode ? skus.get(skuCode) : undefined;
+    if (old) {
+      existing.push({ row: r.row, skuCode, status: old.status, materialName: old.materialName, supplierName: old.supplierName });
+      if (!overwrite) {
+        skipped.push({ row: r.row, skuCode, message: `SKU 编码 ${skuCode} 已经有了，跳过（要覆盖请在预览里勾「覆盖已有的 SKU」）` });
+        continue;
+      }
     }
     const p: string[] = [];
     if (!skuCode) p.push('SKU 编码空着');
@@ -234,9 +277,41 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
       failed.push({ row: r.row, skuCode, message: p.join('；') });
       continue;
     }
+    // 覆盖已有的：按那条 SKU 的状态定怎么改（同在 SKU 维护里改；提交以后核心信息走改动审核）
+    let action: ShopSkuImportAction | null = null;
+    let before: ShopSkuCore | null = null;
+    if (old) {
+      before = {
+        priceCents: Number(old.priceCents),
+        taxRateBp: old.taxRateBp,
+        moqMilli: Number(old.moqMilli),
+        freightCents: Number(old.freightCents),
+        validUntil: old.validUntil,
+        storeIds: old.storeIds.map(Number),
+      };
+      const sameCore =
+        before.priceCents === price &&
+        before.taxRateBp === tax &&
+        before.moqMilli === moq &&
+        before.freightCents === freight &&
+        before.validUntil === validUntil &&
+        [...before.storeIds].sort().join() === [...storeIds].sort().join();
+      const label = SHOP_SKU_STATUS_LABELS[old.status];
+      let why: string | null = null;
+      if (old.status === 'draft') action = 'draft';
+      else if (Number(old.materialId) !== Number(material.id) || Number(old.supplierId) !== Number(supplier.id)) why = `${label}的 SKU 不能换物料、供应商（只有草稿能换）`;
+      else if (sameCore) action = 'minor';
+      else if (old.status !== 'approved') why = `${label}的 SKU 改价格、税率、起订量、运费、有效期、适用门店要先${old.status === 'pending' ? '审核上架' : '重新上架'}再提改动`;
+      else if (old.corePending) why = '这条 SKU 已经有一张改动在审核，等审核完再导';
+      else action = 'change';
+      if (why) {
+        failed.push({ row: r.row, skuCode, message: why });
+        continue;
+      }
+    }
     if (validUntil < today) warnings.push({ row: r.row, skuCode, message: `价格有效期 ${validUntil} 已过，上架后也不能采购` });
     if (supplier.admission !== 'approved') warnings.push({ row: r.row, skuCode, message: `供应商「${supplier.name}」还没准入，准入以前这条 SKU 不能采购` });
-    ready.push({
+    const item: Ready = {
       row: r.row,
       skuCode,
       materialId: Number(material.id),
@@ -252,9 +327,11 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
       validUntil,
       storeIds,
       note,
-    });
+    };
+    if (old && action && before) updates.push({ ...item, id: Number(old.id), action, before });
+    else ready.push(item);
   }
-  return { sheet, ready, skipped, failed, warnings };
+  return { sheet, ready, existing, updates, skipped, failed, warnings };
 }
 
 async function duplicateOf(db: Db, sha256: string): Promise<ShopSkuImportPreview['duplicateOf']> {
@@ -266,12 +343,15 @@ async function duplicateOf(db: Db, sha256: string): Promise<ShopSkuImportPreview
 
 export async function previewSkuImport(deps: Deps, raw: unknown): Promise<ShopSkuImportPreview> {
   const f = parse(FileInput, raw);
-  const p = await plan(deps.sql, f, todayIn(deps.config.timezone));
+  const p = await plan(deps.sql, f, todayIn(deps.config.timezone), f.overwrite);
   return {
     fileName: f.fileName,
     fileSha256: p.sheet.sha256,
     rowCount: p.sheet.rows.length,
     ready: p.ready.map(({ row, skuCode, materialName, supplierName, unit, priceCents, taxRateBp }) => ({ row, skuCode, materialName, supplierName, unit, priceCents, taxRateBp })),
+    existing: p.existing,
+    overwrite: f.overwrite,
+    updates: p.updates.map(({ row, skuCode, action }) => ({ row, skuCode, action })),
     skipped: p.skipped,
     failed: p.failed,
     warnings: p.warnings,
@@ -281,6 +361,8 @@ export async function previewSkuImport(deps: Deps, raw: unknown): Promise<ShopSk
 
 interface StoredResult {
   createdCount: number;
+  updatedCount?: number;
+  changeCount?: number;
   submitted: boolean;
   skuIds: number[];
   skipped: ShopSkuImportIssue[];
@@ -299,6 +381,8 @@ export async function getSkuImport(db: Db, importId: number): Promise<ShopSkuImp
     fileName: row.fileName,
     rowCount: row.rowCount,
     createdCount: r.createdCount,
+    updatedCount: r.updatedCount ?? 0,
+    changeCount: r.changeCount ?? 0,
     submitted: r.submitted,
     skipped: r.skipped,
     failed: r.failed,
@@ -339,9 +423,37 @@ export async function applySkuImport(deps: Deps, raw: unknown, actor: Actor, ip?
       await keep(dup.id);
       return { id: dup.id, replayed: true };
     }
-    const p = await plan(tx, f, today);
-    if (!p.ready.length) {
-      throw unprocessable('IMPORT_NOTHING', `没有能建的 SKU：${p.skipped.length} 行编码已存在、${p.failed.length} 行有问题`, { skipped: p.skipped, failed: p.failed });
+    // 覆盖已有的：按 id 升序锁住要改的那几条 SKU 再算；算出来要改的有没锁上的（预览之后变了）就补锁再算，直到要改的都在锁里
+    const locked = new Set<number>();
+    let p = await plan(tx, f, today, f.overwrite);
+    for (let unlocked = p.updates.map((u) => u.id).filter((id) => !locked.has(id)); unlocked.length; unlocked = p.updates.map((u) => u.id).filter((id) => !locked.has(id))) {
+      await tx`SELECT id FROM mall_skus WHERE id = ANY(${unlocked}::bigint[]) ORDER BY id FOR UPDATE`;
+      for (const id of unlocked) locked.add(id);
+      p = await plan(tx, f, today, f.overwrite);
+    }
+    if (!p.ready.length && !p.updates.length) {
+      throw unprocessable('IMPORT_NOTHING', `没有能导入的 SKU：${p.skipped.length} 行编码已存在、${p.failed.length} 行有问题`, { skipped: p.skipped, failed: p.failed });
+    }
+    const reason = `批量导入覆盖（${f.fileName}）`.slice(0, 200);
+    for (const u of p.updates) {
+      if (u.action === 'draft') {
+        // 草稿：同在 SKU 维护里改草稿（报价单位照物料现在的抄）；勾了提交审核的一并提交
+        await tx`
+          UPDATE mall_skus SET material_id = ${u.materialId}, supplier_id = ${u.supplierId}, price_cents = ${u.priceCents}, tax_rate_bp = ${u.taxRateBp},
+                 moq_milli = ${u.moqMilli}, lead_days = ${u.leadDays}, freight_cents = ${u.freightCents}, valid_until = ${u.validUntil}, store_ids = ${u.storeIds},
+                 note = ${u.note}, unit = m.purchase_unit, unit_factor_milli = m.purchase_factor_milli, version = version + 1, updated_at = now()
+                 ${f.submit ? tx`, status = 'pending', submitted_by = ${actor.id}, submitted_at = now()` : tx``}
+          FROM materials m WHERE mall_skus.id = ${u.id} AND m.id = ${u.materialId}`;
+      } else {
+        // 提交以后：交期、备注直接改；核心信息变了的（只有已上架的走到这里）提一张改动，审核期间这条 SKU 暂停采购
+        await tx`UPDATE mall_skus SET lead_days = ${u.leadDays}, note = ${u.note}, version = version + 1, updated_at = now() WHERE id = ${u.id}`;
+        if (u.action === 'change') {
+          const after: ShopSkuCore = { priceCents: u.priceCents, taxRateBp: u.taxRateBp, moqMilli: u.moqMilli, freightCents: u.freightCents, validUntil: u.validUntil, storeIds: u.storeIds };
+          await tx`INSERT INTO mall_sku_changes (sku_id, before, after, reason, requested_by) VALUES (${u.id}, ${tx.json({ ...u.before })}, ${tx.json({ ...after })}, ${reason}, ${actor.id})`;
+          await tx`UPDATE mall_skus SET core_pending = true WHERE id = ${u.id}`;
+        }
+      }
+      await writeAudit(tx, { staffId: actor.id, action: 'mall_sku', targetType: 'mall_sku', targetId: u.id, detail: { action: u.action === 'change' ? 'import_change_request' : 'import_edit' }, ip });
     }
     const data = p.ready.map((k, ord) => ({
       ord,
@@ -358,7 +470,9 @@ export async function applySkuImport(deps: Deps, raw: unknown, actor: Actor, ip?
       note: k.note,
     }));
     // 报价按的采购单位与换算照物料现在的抄（同新建 SKU）；勾了提交审核的直接建成待审核（同点「提交」）
-    const hit = await tx<{ id: number; skuCode: string }[]>`
+    const hit = !data.length
+      ? []
+      : await tx<{ id: number; skuCode: string }[]>`
       INSERT INTO mall_skus (material_id, supplier_id, sku_code, price_cents, tax_rate_bp, moq_milli, lead_days, freight_cents, valid_until, store_ids, note, created_by,
                              unit, unit_factor_milli, status, submitted_by, submitted_at)
       SELECT x.material_id, x.supplier_id, x.sku_code, x.price_cents, x.tax_rate_bp, x.moq_milli, x.lead_days, x.freight_cents, x.valid_until,
@@ -373,11 +487,13 @@ export async function applySkuImport(deps: Deps, raw: unknown, actor: Actor, ip?
     const done = new Set(hit.map((h) => h.skuCode));
     // 预览之后、写入之前别人刚建了同编码的 SKU
     const late = p.ready.filter((k) => !done.has(k.skuCode)).map((k) => ({ row: k.row, skuCode: k.skuCode, message: `SKU 编码 ${k.skuCode} 刚被别人建了，跳过` }));
-    if (!hit.length) throw unprocessable('IMPORT_NOTHING', '没有能建的 SKU：要建的编码刚被别人用了，请重新预览', { skipped: late });
+    if (!hit.length && !p.updates.length) throw unprocessable('IMPORT_NOTHING', '没有能建的 SKU：要建的编码刚被别人用了，请重新预览', { skipped: late });
     const result: StoredResult = {
       createdCount: hit.length,
+      updatedCount: p.updates.length,
+      changeCount: p.updates.filter((u) => u.action === 'change').length,
       submitted: f.submit,
-      skuIds: hit.map((h) => Number(h.id)),
+      skuIds: [...hit.map((h) => Number(h.id)), ...p.updates.map((u) => u.id)],
       skipped: [...p.skipped, ...late].sort((a, b) => a.row - b.row),
       failed: p.failed,
       warnings: p.warnings,
@@ -397,6 +513,8 @@ export async function applySkuImport(deps: Deps, raw: unknown, actor: Actor, ip?
         fileName: f.fileName,
         rows: p.sheet.rows.length,
         created: hit.length,
+        updated: p.updates.length,
+        changes: result.changeCount,
         submitted: f.submit,
         skuIds: result.skuIds,
         skipped: result.skipped.length,

@@ -1,7 +1,8 @@
 // 8.3.60 采购商城 SKU 批量导入（店主 2026-12-05，docs/MALL_V8132.md 第 6 节）：
 //   · 模板能下载、原样导入认得出表头（示例行物料不存在，有问题不建）；只有「采购管理」能导入
-//   · 预览逐行校验：编码已有跳过；物料 / 供应商按编码或名称找，停用、找不到、重名有问题；单价、税率、日期、门店、编码重复；过期与供应商未准入只提醒
+//   · 预览逐行校验：编码已有的列出来问要不要覆盖（不勾跳过）；物料 / 供应商按编码或名称找，停用、找不到、重名有问题；单价、税率、日期、门店、编码重复；过期与供应商未准入只提醒
 //   · 写入建成草稿（报价单位照物料现在的采购单位抄），勾了「提交审核」建成待审核；同一个文件只写一次；同一个操作编号重提拿回原来那次
+//   · 勾了覆盖：草稿按表改；已上架核心信息没变只改交期备注、变了提改动（审核通过才生效）；待审核改核心、换物料供应商的有问题
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -98,6 +99,7 @@ describe('SKU 批量导入', () => {
     const pv2 = await api(ctx.app, buyer, 'POST', '/api/erp/shop/sku-imports/preview', file([`IMP-001,${mat.code},,${sup.code},,8.5,,,,,${valid},,`], 'again.csv'));
     expect(pv2.body.ready).toEqual([]);
     expect(pv2.body.skipped).toEqual([expect.objectContaining({ row: 2, skuCode: 'IMP-001' })]);
+    expect(pv2.body.existing).toEqual([expect.objectContaining({ row: 2, skuCode: 'IMP-001', status: 'draft' })]);
 
     const list = await api(ctx.app, buyer, 'GET', '/api/erp/shop/sku-imports');
     expect(list.body[0]).toMatchObject({ id: ap.body.import.id, createdCount: 3 });
@@ -117,5 +119,91 @@ describe('SKU 批量导入', () => {
     const ok = await api(ctx.app, boss, 'POST', `/api/erp/shop/skus/${k!.id}/approve`, {});
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     expect(ok.body.status).toBe('approved');
+  });
+
+  it('编码已有的：预览问要不要覆盖；勾了按状态改——草稿直接改、已上架改价提改动、只改交期的直接改，待审核改价和换供应商有问题', async () => {
+    const valid = shiftDate(today, 120);
+    const other = (await ctx.sql<{ code: string }[]>`SELECT code FROM suppliers WHERE code <> 'S004' AND active ORDER BY id LIMIT 1`)[0]!;
+    const make = async (code: string, extra: Record<string, unknown> = {}) => {
+      const [m] = await ctx.sql<{ id: number }[]>`SELECT id FROM materials WHERE code = ${mat.code}`;
+      const [sp] = await ctx.sql<{ id: number }[]>`SELECT id FROM suppliers WHERE code = 'S004'`;
+      const r = await api(ctx.app, buyer, 'POST', '/api/erp/shop/skus', {
+        materialId: m!.id,
+        supplierId: sp!.id,
+        skuCode: code,
+        priceCents: 1000,
+        taxRateBp: 1300,
+        moqMilli: 1000,
+        leadDays: 3,
+        freightCents: 0,
+        validUntil: valid,
+        storeIds: [],
+        ...extra,
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      return r.body as { id: number };
+    };
+    const up = async (id: number) => {
+      expect((await api(ctx.app, buyer, 'POST', `/api/erp/shop/skus/${id}/submit`, {})).status).toBe(200);
+      expect((await api(ctx.app, boss, 'POST', `/api/erp/shop/skus/${id}/approve`, {})).status).toBe(200);
+    };
+    await make('OW-DRAFT');
+    const live = await make('OW-LIVE');
+    await up(live.id);
+    const minor = await make('OW-MINOR');
+    await up(minor.id);
+    const waiting = await make('OW-WAIT');
+    expect((await api(ctx.app, buyer, 'POST', `/api/erp/shop/skus/${waiting.id}/submit`, {})).status).toBe(200);
+    const rows = [
+      `OW-DRAFT,${mat.code},,${sup.code},,11,,,,,${valid},,改过的草稿`, // 第 2 行：草稿直接改
+      `OW-LIVE,${mat.code},,${sup.code},,12.5,,,7,,${valid},,`, // 第 3 行：已上架改价 → 提改动，交期直接改
+      `OW-MINOR,${mat.code},,${sup.code},,10,,,9,,${valid},,只改交期`, // 第 4 行：核心没变 → 只改交期、备注
+      `OW-WAIT,${mat.code},,${sup.code},,13,,,,,${valid},,`, // 第 5 行：待审核改价 → 有问题
+      `OW-LIVE2,${mat.code},,${sup.code},,10,,,,,${valid},,`, // 第 6 行：新的
+    ];
+    const body = file(rows, 'overwrite.csv');
+    const pv = await api(ctx.app, buyer, 'POST', '/api/erp/shop/sku-imports/preview', body);
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body.overwrite).toBe(false);
+    expect(pv.body.existing.map((e: { row: number; status: string }) => [e.row, e.status])).toEqual([
+      [2, 'draft'],
+      [3, 'approved'],
+      [4, 'approved'],
+      [5, 'pending'],
+    ]);
+    expect(pv.body.skipped.map((x: { row: number }) => x.row)).toEqual([2, 3, 4, 5]);
+    expect(pv.body.skipped[0].message).toContain('覆盖已有的 SKU');
+
+    const pv2 = await api(ctx.app, buyer, 'POST', '/api/erp/shop/sku-imports/preview', { ...body, overwrite: true });
+    expect(pv2.body.overwrite).toBe(true);
+    expect(pv2.body.skipped).toEqual([]);
+    expect(pv2.body.updates).toEqual([
+      { row: 2, skuCode: 'OW-DRAFT', action: 'draft' },
+      { row: 3, skuCode: 'OW-LIVE', action: 'change' },
+      { row: 4, skuCode: 'OW-MINOR', action: 'minor' },
+    ]);
+    expect(pv2.body.failed).toEqual([expect.objectContaining({ row: 5, message: expect.stringContaining('待审核') })]);
+    expect(pv2.body.ready.map((r: { skuCode: string }) => r.skuCode)).toEqual(['OW-LIVE2']);
+    // 已上架的换供应商：有问题
+    const swap = await api(ctx.app, buyer, 'POST', '/api/erp/shop/sku-imports/preview', { ...file([`OW-MINOR,${mat.code},,${other.code},,10,,,,,${valid},,`], 'swap.csv'), overwrite: true });
+    expect(swap.body.failed).toEqual([expect.objectContaining({ row: 2, message: expect.stringContaining('不能换物料、供应商') })]);
+
+    const ap = await api(ctx.app, buyer, 'POST', '/api/erp/shop/sku-imports', { ...body, overwrite: true, clientKey: randomUUID() });
+    expect(ap.status, JSON.stringify(ap.body)).toBe(201);
+    expect(ap.body.import).toMatchObject({ createdCount: 1, updatedCount: 3, changeCount: 1 });
+    const read = (code: string) =>
+      ctx.sql<{ status: string; priceCents: number; leadDays: number; note: string; corePending: boolean }[]>`
+        SELECT status, price_cents, lead_days, note, core_pending FROM mall_skus WHERE sku_code = ${code}`.then((r) => r[0]!);
+    expect(await read('OW-DRAFT')).toMatchObject({ status: 'draft', priceCents: 1100, note: '改过的草稿' });
+    // 已上架改价：价格没变、提了改动（审核通过才生效），交期直接改了
+    expect(await read('OW-LIVE')).toMatchObject({ status: 'approved', priceCents: 1000, leadDays: 7, corePending: true });
+    const [ch] = await ctx.sql<{ id: number; after: { priceCents: number } }[]>`SELECT c.id, c.after FROM mall_sku_changes c WHERE c.sku_id = ${live.id} AND c.status = 'pending'`;
+    expect(ch!.after.priceCents).toBe(1250);
+    expect(await read('OW-MINOR')).toMatchObject({ status: 'approved', priceCents: 1000, leadDays: 9, note: '只改交期', corePending: false });
+    expect(await read('OW-WAIT')).toMatchObject({ status: 'pending', priceCents: 1000 });
+    // 改动照常审核：批了才换价
+    const ok = await api(ctx.app, boss, 'POST', `/api/erp/shop/changes/${ch!.id}/approve`, {});
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect((await read('OW-LIVE')).priceCents).toBe(1250);
   });
 });
