@@ -44,7 +44,7 @@ import { EMENU_PERIODS } from '@shared/emenu';
 import { emenuMenu, loadEmenuRules } from '../emenu/core';
 import { assetHeaders, parseStudioAsset } from './assets';
 import { registerStudioCollab } from './collab';
-import { studioPublishedRef } from './published';
+import { bindStudioBlobConfig, readStudioAssetById, saveStudioAsset, studioPublishedRef } from './published';
 
 export { studioPublishedRef };
 
@@ -336,6 +336,7 @@ function previewCode(): string {
 
 export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
+  bindStudioBlobConfig(sql, deps.config);
   const edit = guard('studio.edit');
   const publishGuard = guard('studio.publish');
   // 平板、维护电子菜单的人、设计师都要读已发布的版面与素材
@@ -484,17 +485,14 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/studio/assets', { preHandler: edit, bodyLimit: 7_200_000 }, async (req): Promise<StudioAssetView> => {
     const input = parse(AssetInput, req.body);
     const asset = parseStudioAsset(input.data);
-    await sql`
-      INSERT INTO studio_assets (id, mime, data, size_bytes, width, height, name, uploaded_by)
-      VALUES (${asset.id}, ${asset.mime}, ${asset.bytes}, ${asset.bytes.length}, ${asset.width}, ${asset.height}, ${input.name || '未命名'}, ${req.actor.id})
-      ON CONFLICT (id) DO NOTHING`;
+    await saveStudioAsset(sql, deps.config, asset, input.name || '未命名', req.actor.id);
     const [r] = await sql<Record<string, unknown>[]>`SELECT ${assetColumns(sql)} FROM studio_assets a LEFT JOIN staff s ON s.id = a.uploaded_by WHERE a.id = ${asset.id}`;
     return assetView(r!);
   });
 
   app.get('/api/studio/assets/:id', { preHandler: reader }, async (req, reply) => {
     const { id } = parse(z.object({ id: z.string().regex(/^[0-9a-f]{64}$/, '素材编号不对') }), req.params);
-    const [r] = await sql<{ mime: string; data: Buffer }[]>`SELECT mime, data FROM studio_assets WHERE id = ${id}`;
+    const r = await readStudioAssetById(sql, deps.config, id, { staffId: req.actor.id, via: 'studio_asset' });
     if (!r) throw notFound('没有这张图');
     reply.headers(assetHeaders(r.mime));
     return reply.send(r.data);

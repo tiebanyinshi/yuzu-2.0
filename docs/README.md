@@ -410,6 +410,6 @@
 - [`releases/v8.3.74.md`](releases/v8.3.74.md)：v8.3.74 · 附件存到库外 S5（QM14）：异地加密增量副本 · 私有 OSS（复用既有 age 公私钥）
 - [`releases/v8.3.76.md`](releases/v8.3.76.md)：v8.3.76 · 收银台排查（三）：团队成员自付预付、加入先离场的团、记到手牌
 - [`releases/v8.3.78.md`](releases/v8.3.78.md)：v8.3.78 · 底图转换失败时写明原因和下一步，附转发给设计方的话
-- [`releases/v8.3.80.md`](releases/v8.3.80.md)：v8.3.80 · 收银台库结构补漏：金额列注释、改票种记录的票价约束
+- [`releases/v8.3.79.md`](releases/v8.3.79.md)：v8.3.79 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
 
 <!-- docs-index:end -->
