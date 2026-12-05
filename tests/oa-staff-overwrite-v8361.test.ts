@@ -96,8 +96,8 @@ describe('员工信息导入覆盖', () => {
     const again = await api<{ replayed: boolean }>(ctx.app, ctx.owner, 'POST', '/api/oa/staff-overwrites', body);
     expect(again.status).toBe(200);
     expect(again.body.replayed).toBe(true);
-    const [{ n }] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM oa_staff_overwrites`;
-    expect(n).toBe(1);
+    const [row] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM oa_staff_overwrites`;
+    expect(row?.n).toBe(1);
     // 有员工的职位不能删
     expect(err(await api(ctx.app, ctx.owner, 'POST', `/api/oa/job-titles/${ids.advisor}/delete`))).toBe('JOB_IN_USE');
   });

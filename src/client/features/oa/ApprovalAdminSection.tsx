@@ -36,6 +36,7 @@ import { useActiveSubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, ConfirmCheck, Field, Input, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
+import { DesignerTab } from './ApprovalDesigner';
 
 const TEMPLATES_KEY = ['oa', 'approval-templates-all'] as const;
 const STATUS_TONE: Record<ApprovalStatus, 'yuzu' | 'pine' | 'clay' | 'neutral'> = { pending: 'yuzu', approved: 'pine', rejected: 'clay', withdrawn: 'neutral' };
@@ -45,6 +46,8 @@ export function ApprovalAdminSection() {
   const tabs = [
     ...(can('oa.all') ? [{ key: 'all', label: <span data-testid="oaa-tab-all">全部审批单</span> }] : []),
     ...(can('oa.all') ? [{ key: 'board', label: <span data-testid="oaa-tab-board">看板</span> }] : []),
+    // 8.3.61 审批流程模板（新建、设计、发布）：人事行政员工（oa.templateCreate）与管理员
+    ...(can('oa.templates') || can('oa.templateCreate') ? [{ key: 'designer', label: <span data-testid="oaa-tab-designer">审批流程模板</span> }] : []),
     ...(can('oa.templates') ? [{ key: 'templates', label: <span data-testid="oaa-tab-templates">模板设置</span> }] : []),
   ];
   return (
@@ -52,7 +55,7 @@ export function ApprovalAdminSection() {
       section="oaApprovals"
       wide
       tabs={tabs}
-      description="请假、加班、出差、报销、补卡与通用审批：查全部审批单、看本月数量与超时，设置各模板的审批人与抄送。员工在「办公 → 审批」里发起与审批。"
+      description="查全部审批单、看本月数量与超时；新建与设计审批流程模板（可从通用审批模型开始），设置内置模板的审批人与抄送。员工在「办公 → 审批」里按功能区发起与审批。"
     >
       <Body fallback={tabs[0]?.key ?? 'all'} />
     </AdminPage>
@@ -62,6 +65,7 @@ export function ApprovalAdminSection() {
 function Body({ fallback }: { fallback: string }) {
   const tab = useActiveSubTab() ?? fallback;
   if (tab === 'templates') return <TemplatesTab />;
+  if (tab === 'designer') return <DesignerTab />;
   if (tab === 'board') return <BoardTab />;
   return <AllTab />;
 }
