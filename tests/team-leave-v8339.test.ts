@@ -231,12 +231,24 @@ describe('部分自付 · 主手牌先走（收银台排查 2026-12-05）', () =
   });
 });
 
+describe('主手牌先走 · 有成员还没选票种（收银台排查 2026-12-05 #11）', () => {
+  it('分账里列出还没选票种的成员手牌（门票不在全团应收里，照 CQ15 最后结账的人补）；只提示、不拦', async () => {
+    const v = await team({ teamName: '没选票种团', expectedCount: 2 }, ['T039', 'T040']);
+    await ctx.sql`UPDATE visits SET ticket_type_id = NULL, ticket_price_12h = NULL, ticket_price_24h = NULL WHERE id = ${v.T040!}`;
+    const s = (await split(v.T039!))!;
+    expect(s).toMatchObject({ master: true, noTicketTags: ['T040'] });
+    expect(s.blockers).toEqual([]);
+    // 成员的分账没有这一项
+    expect((await split(v.T040!))!.noTicketTags).toBeUndefined();
+  });
+});
+
 describe('主手牌先离场', () => {
   it('收「团队主牌预付」够全团此刻应收才能走；只收在主手牌上、不能用储值；之后成员照常离场、一起结账', async () => {
     const v = await team({ teamName: '主牌先走', expectedCount: 3 }, ['T021', 'T022', 'T023']);
     expect((await post(v.T022!, fruit, 8800)).status).toBe(200);
     const s = (await split(v.T021!))!;
-    expect(s).toMatchObject({ master: true, prepayKind: 'group_master_prepay', teamPrepaid: 0 });
+    expect(s).toMatchObject({ master: true, prepayKind: 'group_master_prepay', teamPrepaid: 0, noTicketTags: [] });
     expect(s.teamDue).toBe((await preview([v.T021!, v.T022!, v.T023!])).discountBase);
     expect(s.needPrepay).toBe(s.teamDue);
     expect(code(await leave(v.T021!))).toBe('PREPAY_REQUIRED');
