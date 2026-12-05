@@ -54,7 +54,8 @@ const BAR_OUTLETS = ['water', 'fruit'] as const;
 const isBar = (k: Pick<KitchenItem, 'outlet'>): k is Pick<KitchenItem, 'outlet'> & { outlet: 'water' | 'fruit' } => k.outlet === 'water' || k.outlet === 'fruit';
 const minutesSince = (iso: string, nowMs: number) => Math.max(0, Math.floor((nowMs - new Date(iso).getTime()) / 60_000));
 
-function topOf(items: readonly Pick<KitchenItem, 'name' | 'quantity'>[], limit: number): AllDayCount[] {
+/** 同一道菜合起来几份（厨房出品屏顶上那一排与总览共用）：按名字加份数，多的在前，一样多的按拼音 */
+export function allDayOf(items: readonly Pick<KitchenItem, 'name' | 'quantity'>[], limit: number): AllDayCount[] {
   const by = new Map<string, number>();
   for (const k of items) by.set(k.name, (by.get(k.name) ?? 0) + k.quantity);
   return [...by.entries()]
@@ -95,14 +96,14 @@ export function summarizeKitchen(items: readonly BoardItem[], nowMs: number, war
       making: cooking.reduce((n, k) => n + k.quantity, 0),
       ready: mine.filter((k) => k.status === 'done').reduce((n, k) => n + k.quantity, 0),
       oldestMinutes: cooking.length ? Math.max(...cooking.map((k) => minutesSince(k.createdAt, nowMs))) : null,
-      top: topOf(cooking, 3),
+      top: allDayOf(cooking, 3),
     };
   });
 
   return {
     // 超时多的档口排前面，再按等得最久
     stations: [...stations.values()].sort((a, b) => b.late - a.late || (b.oldestMinutes ?? -1) - (a.oldestMinutes ?? -1) || a.name.localeCompare(b.name, 'zh')),
-    allDay: topOf(
+    allDay: allDayOf(
       kitchen.filter((k) => making(k) && !k.hold),
       8,
     ),

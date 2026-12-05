@@ -1,7 +1,7 @@
 // 后厨总览的现算（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）：等了多久分三档、按档口合计、同一道菜合起来、水吧果吧。不要数据库。
 
 import { describe, expect, it } from 'vitest';
-import { agingOf, summarizeKitchen } from '../src/shared/kitchen-overview';
+import { agingOf, allDayOf, summarizeKitchen } from '../src/shared/kitchen-overview';
 
 const NOW = Date.parse('2026-12-05T12:00:00Z');
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
@@ -71,6 +71,21 @@ describe('summarizeKitchen', () => {
     expect(empty.bars.map((b) => [b.making, b.ready, b.oldestMinutes])).toEqual([
       [0, 0, null],
       [0, 0, null],
+    ]);
+  });
+});
+
+describe('allDayOf：厨房出品屏顶上那一排与总览同一个算法', () => {
+  it('按名字加份数，多的在前，一样多的按拼音，取前几样', () => {
+    const list = [
+      { name: '炒饭', quantity: 1 },
+      { name: '小炒肉', quantity: 2 },
+      { name: '炒饭', quantity: 2 },
+      { name: '拍黄瓜', quantity: 3 },
+    ];
+    expect(allDayOf(list, 2)).toEqual([
+      { name: '炒饭', quantity: 3 },
+      { name: '拍黄瓜', quantity: 3 },
     ]);
   });
 });
