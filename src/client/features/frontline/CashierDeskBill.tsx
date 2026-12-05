@@ -792,14 +792,17 @@ export function CashierDeskBill({
               </div>
             )}
           </div>
-          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-line px-5 py-2.5 text-[12.5px] text-ink-3">
-            <span>
-              本手牌 <span className="num">{activeLines.length}</span> 项{v.ticket ? ' + 门票' : ''}
-            </span>
-            <span>
-              小计 <Money cents={v.bill.amountCents + (v.ticket?.amount ?? 0) - (v.ticket?.discount?.discount ?? 0) - (v.bill.discountCents ?? 0)} className="text-[15px] font-bold text-ink" />
-            </span>
-          </div>
+          {/* 几张手牌一起结时每张的小计在区块头上，这一行不再重复（收银台抢救，店主 2026-12-05） */}
+          {mates.length <= 1 && (
+            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-line px-5 py-2.5 text-[12.5px] text-ink-3">
+              <span>
+                本手牌 <span className="num">{activeLines.length}</span> 项{v.ticket ? ' + 门票' : ''}
+              </span>
+              <span>
+                小计 <Money cents={v.bill.amountCents + (v.ticket?.amount ?? 0) - (v.ticket?.discount?.discount ?? 0) - (v.bill.discountCents ?? 0)} className="text-[15px] font-bold text-ink" />
+              </span>
+            </div>
+          )}
         </>
       )}
     </section>
