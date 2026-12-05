@@ -6,13 +6,13 @@
 
 ## 1. 原来的两套
 
-| | 备用金（v0.7.7、v0.7.29，`docs/EXPENSES.md`、`docs/ERP_PURCHASING.md` 第 4 节） | 零采备用金（8.1.9，`docs/ERP_V819.md` 第 2 节） |
-| --- | --- | --- |
-| 账在哪 | 按部门：打款（BY）、用备用金的报销（BX，选出自哪一笔打款）、退回 / 补付（TH / BF） | 全公司一份：设置里的总额 `petty_pool` |
-| 余额 | 打款 − 已确认支出 − 退回 + 补付（部门台账、每日平账同一口径） | 剩余可用 = 总额 − 占用 |
-| 花钱怎么记 | 财务登记报销单，钱从「备用金」来，扣这个部门的余额 | 采购先「申用」（LC，登记即占用）→ 提交报销（补单）→ 财务登记报销单，钱从「零采备用金」来、勾申用 → 确认后不再占用（「自动回补」） |
-| 回到定额 | 按「建议补足」（定额 − 余额）再打款 | 确认即回补，不另记单据 |
-| 权限 | `expense.read` 看、`petty.manage` 打款退回、`expense.manage` 报销 | `pool.read` 看、`pool.manage` 申用（店主与采购） |
+|            | 备用金（v0.7.7、v0.7.29，`docs/EXPENSES.md`、`docs/ERP_PURCHASING.md` 第 4 节）    | 零采备用金（8.1.9，`docs/ERP_V819.md` 第 2 节）                                                                                   |
+| ---------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| 账在哪     | 按部门：打款（BY）、用备用金的报销（BX，选出自哪一笔打款）、退回 / 补付（TH / BF） | 全公司一份：设置里的总额 `petty_pool`                                                                                             |
+| 余额       | 打款 − 已确认支出 − 退回 + 补付（部门台账、每日平账同一口径）                      | 剩余可用 = 总额 − 占用                                                                                                            |
+| 花钱怎么记 | 财务登记报销单，钱从「备用金」来，扣这个部门的余额                                 | 采购先「申用」（LC，登记即占用）→ 提交报销（补单）→ 财务登记报销单，钱从「零采备用金」来、勾申用 → 确认后不再占用（「自动回补」） |
+| 回到定额   | 按「建议补足」（定额 − 余额）再打款                                                | 确认即回补，不另记单据                                                                                                            |
+| 权限       | `expense.read` 看、`petty.manage` 打款退回、`expense.manage` 报销                  | `pool.read` 看、`pool.manage` 申用（店主与采购）                                                                                  |
 
 两套各记各的：零采的钱从来没在部门备用金的台账里出现过，报销单上「钱从哪来」有三种。
 
@@ -26,21 +26,21 @@
 
 ## 3. 每一块怎么并
 
-| 原来 | 合并以后 |
-| --- | --- |
-| `petty_pool_uses` | 改名 `petty_uses`，加 `department_id`（登记后不能改）；单号 LC 不变、接着编（计数 `petty_pool_use` → `petty_use`） |
-| `expense_claim_pool_uses` | 改名 `expense_claim_petty_uses`；同一部门、钱从备用金来的报销单才能挂 |
-| `expense_claims.pay_source = 'pool'` | 改成 `petty`（挂并入打款）或 `company`（见第 4 节）；约束改成只认 `petty`、`company`，`pool` 再也写不进来 |
-| settings `petty_pool`（总额、归属部门） | 总额加进归属部门的定额；原值留在库里只作历史、也记在 `petty_merge_log`，代码不再读 |
-| ERP 模块 `pettyPool`（`/erp/pool`） | 没有了；页面是「费用与备用金」里的「备用金申用」页签（`/erp/petty/uses`），`/erp/pool` 转过去；模块开关里的 `pettyPool` 去掉 |
-| `/api/erp/pool/**` | 改成 `/api/erp/petty/uses/**`（同样的几个接口，多一个 `departmentId`）；没有外部调用（小程序、网关都不用），旧路径不留 |
-| `GET /api/erp/expenses/pool-uses` | `GET /api/erp/expenses/petty-uses?departmentId=` |
-| ERP 设置里的「零采备用金」卡片 | 去掉；定额在「部门备用金」设 |
-| 权限 `pool.read`、`pool.manage` | 并成 `petty.use`「备用金申用」（店主与采购，同原来）；看申用页要 `expense.read` 或 `petty.use` |
-| 操作编号类型 `pool_use`、审计动作 `pool_use` | 新的记 `petty_use`；旧记录只追加、留着 |
-| 自检「零采备用金一致」 | 「备用金申用一致」：挂申用的都是同部门的备用金报销单、一笔申用最多一张有效报销单、作废或没提交的不挂 |
-| 采购台账「支出（零采备用金）」 | 并进「支出（备用金）」 |
-| 部门备用金看板 | 多「已占用」「可用」两个数 |
+| 原来                                         | 合并以后                                                                                                                     |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `petty_pool_uses`                            | 改名 `petty_uses`，加 `department_id`（登记后不能改）；单号 LC 不变、接着编（计数 `petty_pool_use` → `petty_use`）           |
+| `expense_claim_pool_uses`                    | 改名 `expense_claim_petty_uses`；同一部门、钱从备用金来的报销单才能挂                                                        |
+| `expense_claims.pay_source = 'pool'`         | 改成 `petty`（挂并入打款）或 `company`（见第 4 节）；约束改成只认 `petty`、`company`，`pool` 再也写不进来                    |
+| settings `petty_pool`（总额、归属部门）      | 总额加进归属部门的定额；原值留在库里只作历史、也记在 `petty_merge_log`，代码不再读                                           |
+| ERP 模块 `pettyPool`（`/erp/pool`）          | 没有了；页面是「费用与备用金」里的「备用金申用」页签（`/erp/petty/uses`），`/erp/pool` 转过去；模块开关里的 `pettyPool` 去掉 |
+| `/api/erp/pool/**`                           | 改成 `/api/erp/petty/uses/**`（同样的几个接口，多一个 `departmentId`）；没有外部调用（小程序、网关都不用），旧路径不留       |
+| `GET /api/erp/expenses/pool-uses`            | `GET /api/erp/expenses/petty-uses?departmentId=`                                                                             |
+| ERP 设置里的「零采备用金」卡片               | 去掉；定额在「部门备用金」设                                                                                                 |
+| 权限 `pool.read`、`pool.manage`              | 并成 `petty.use`「备用金申用」（店主与采购，同原来）；看申用页要 `expense.read` 或 `petty.use`                               |
+| 操作编号类型 `pool_use`、审计动作 `pool_use` | 新的记 `petty_use`；旧记录只追加、留着                                                                                       |
+| 自检「零采备用金一致」                       | 「备用金申用一致」：挂申用的都是同部门的备用金报销单、一笔申用最多一张有效报销单、作废或没提交的不挂                         |
+| 采购台账「支出（零采备用金）」               | 并进「支出（备用金）」                                                                                                       |
+| 部门备用金看板                               | 多「已占用」「可用」两个数                                                                                                   |
 
 ## 4. 数据迁移规则（迁移 340）
 

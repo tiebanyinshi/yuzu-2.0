@@ -547,6 +547,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '835_mall_sku_import_validate.sql',
   '836_oa_approval_v2.sql',
   '837_oa_approval_v2_validate.sql',
+  '838_oa_face_v2.sql',
+  '839_oa_face_v2_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

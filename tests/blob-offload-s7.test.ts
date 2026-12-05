@@ -691,7 +691,25 @@ describe('QM14 S7 · 迁移 799 守卫与按批清理库内旧副本', () => {
     await expect(ctx.sql`UPDATE training_blobs SET storage = 'external', object_id = ${Number(trObj!.id)} WHERE sha256 = ${trainingKeepSha}`).rejects.toThrow(/已完成 S7 封口/);
 
     // 3. 封口后 blob-pull-back（切 off 后从库外无损拷回库内）+ 再 blob-backfill（切 write 后同步清旧副本，满足封口约束）
-    for (const domain of ['training', 'oa', 'erp', 'payroll', 'media'] as const) {
+    //    单独核对 training 封口后搬回：仅调 1 次 store.get（事务外 pg_temp 暂存，零二次读盘），且结束后临时表已清理
+    await setBlobOffloadMode(ctx.sql, null, 'off', ctx.ownerId, { domain: 'training' });
+    const origGet = store.get.bind(store);
+    let trainingGetCalls = 0;
+    const countedStore = Object.assign(Object.create(Object.getPrototypeOf(store) as object), store, {
+      async get(key: string, size?: number) {
+        trainingGetCalls++;
+        return origGet(key, size);
+      },
+    }) as FsBlobStore;
+    const trPb = await pullBackDomainBlobs(ctx.sql, countedStore, 'training', { staffId: ctx.ownerId });
+    expect(trPb.failed).toEqual([]);
+    expect(trPb.remaining).toBe(0);
+    expect(trPb.moved).toBe(1);
+    expect(trainingGetCalls).toBe(1);
+    const [tmpLeft] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_class WHERE relname = '_yuzu_training_pullback_stage'`;
+    expect(tmpLeft!.n).toBe(0);
+
+    for (const domain of ['oa', 'erp', 'payroll', 'media'] as const) {
       await setBlobOffloadMode(ctx.sql, null, 'off', ctx.ownerId, { domain });
       const pb = await pullBackDomainBlobs(ctx.sql, store, domain, { staffId: ctx.ownerId });
       expect(pb.failed, `${domain} pullBack failed: ${JSON.stringify(pb.failed)}`).toEqual([]);

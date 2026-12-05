@@ -118,6 +118,44 @@ async function copyTrainingIntoDb(db: Db, store: BlobStore, c: TrainingContentRo
   await db`DELETE FROM training_blob_chunks WHERE sha256 = ${c.sha256} AND seq >= ${c.chunkCount}`;
 }
 
+/**
+ * S7 封口后搬回培训分块（Codex R1 P1 修复）：
+ * 在事务外（单条保留连接 autocommit、常数 4 MB 内存）把库外对象流式读入 pg_temp 临时表并读回校验完整 SHA-256；
+ * 随后的短事务内不做任何磁盘 I/O 或摘要计算，仅切 storage = 'db' 并执行单条 INSERT ... SELECT 原子落表。
+ */
+async function stageTrainingChunksOutsideTx(conn: Sql, store: BlobStore, c: TrainingContentRow): Promise<void> {
+  await conn`CREATE TEMP TABLE IF NOT EXISTS _yuzu_training_pullback_stage (seq integer PRIMARY KEY, data bytea NOT NULL)`;
+  await conn`TRUNCATE pg_temp._yuzu_training_pullback_stage`;
+  const writeHash = createHash('sha256');
+  let seq = 0;
+  let writtenBytes = 0;
+  for await (const chunk of fixedChunks(await store.get(blobKey('training', c.sha256), c.sizeBytes))) {
+    if (seq >= c.chunkCount || chunk.length !== chunkBytes(c.sizeBytes, c.chunkCount, seq)) {
+      throw new AppError(500, 'BLOB_CORRUPT', '附件内容校验不对，请联系管理员');
+    }
+    writeHash.update(chunk);
+    writtenBytes += chunk.length;
+    await conn`INSERT INTO pg_temp._yuzu_training_pullback_stage (seq, data) VALUES (${seq}, ${chunk})`;
+    seq++;
+  }
+  if (seq !== c.chunkCount || writtenBytes !== c.sizeBytes || writeHash.digest('hex') !== c.sha256) {
+    throw new AppError(500, 'BLOB_CORRUPT', '附件内容校验不对，请联系管理员');
+  }
+  // 事务外从 pg_temp 读回核对（逐块 4 MB 常数内存），确保落入数据库临时表的字节与摘要完全一致
+  const readHash = createHash('sha256');
+  for (let i = 0; i < c.chunkCount; i++) {
+    const [row] = await conn<{ data: Buffer }[]>`SELECT data FROM pg_temp._yuzu_training_pullback_stage WHERE seq = ${i}`;
+    if (!row || row.data.length !== chunkBytes(c.sizeBytes, c.chunkCount, i)) {
+      throw new AppError(500, 'BLOB_CORRUPT', '搬回库里前暂存分块读回校验不对');
+    }
+    readHash.update(row.data);
+  }
+  const [extra] = await conn<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_temp._yuzu_training_pullback_stage WHERE seq >= ${c.chunkCount}`;
+  if (extra!.n !== 0 || readHash.digest('hex') !== c.sha256) {
+    throw new AppError(500, 'BLOB_CORRUPT', '搬回库里前暂存分块摘要校验不对');
+  }
+}
+
 const trainingMover: DomainMover = {
   domain: 'training',
   label: '培训',
@@ -179,67 +217,76 @@ const trainingMover: DomainMover = {
       await withBlobGcSharedLock(sql, async (conn) => {
         const sealed = await isDomainPurgeSealed(conn, 'training');
         let copied = false;
+        let stagedInTemp = false;
         try {
-          if (!(await dbChunksIntact(conn, c))) {
-            if (!store) throw new AppError(503, 'BLOB_STORE_UNAVAILABLE', '附件存储不可用，请联系管理员');
-            if (sealed) {
-              // S7 已封口：先在事务外全量校验库外对象长度与摘要，再在事务内先切 db 后写分块（原子通过封口触发器且不留半截块）
-              (await store.get(blobKey('training', c.sha256), c.sizeBytes)).destroy();
-            } else {
-              await copyTrainingIntoDb(conn, store, c);
-              copied = true;
-              if (!(await dbChunksIntact(conn, c))) throw new AppError(500, 'BLOB_CORRUPT', '搬回库里以后读回核对不对');
-            }
-          }
-        } catch (error) {
-          const code = errorCode(error);
-          report.failed.push({ sha256: c.sha256, code });
-          opts.log?.(`✗ ${c.sha256}：${code}`);
-          return;
-        }
-        let result: 'moved' | 'gone' | 'changed';
-        try {
-          result = await conn.begin(async (tx) => {
-            const [row] = await tx<{ storage: string }[]>`SELECT storage FROM training_blobs WHERE sha256 = ${c.sha256} FOR UPDATE`;
-            if (row?.storage !== 'external') return 'gone' as const;
-            if (sealed) {
-              await tx`UPDATE training_blobs SET storage = 'db', object_id = NULL WHERE sha256 = ${c.sha256}`;
-              if (!(await dbChunksIntact(tx, c))) {
-                if (!store) throw new AppError(503, 'BLOB_STORE_UNAVAILABLE', '附件存储不可用，请联系管理员');
-                await copyTrainingIntoDb(tx, store, c);
+          try {
+            if (!(await dbChunksIntact(conn, c))) {
+              if (!store) throw new AppError(503, 'BLOB_STORE_UNAVAILABLE', '附件存储不可用，请联系管理员');
+              if (sealed) {
+                // S7 已封口：事务外单次流式读盘写入 pg_temp 并读回校验完整 SHA-256（零事务内磁盘 I/O 与大计算，常数 4 MB 内存）
+                await stageTrainingChunksOutsideTx(conn, store, c);
+                stagedInTemp = true;
                 copied = true;
-                if (!(await dbChunksIntact(tx, c))) throw new AppError(500, 'BLOB_CORRUPT', '搬回库里以后读回核对不对');
+              } else {
+                await copyTrainingIntoDb(conn, store, c);
+                copied = true;
+                if (!(await dbChunksIntact(conn, c))) throw new AppError(500, 'BLOB_CORRUPT', '搬回库里以后读回核对不对');
               }
             }
-            const [n] = await tx<{ chunks: number; bytes: string }[]>`
-              SELECT count(*)::int AS chunks, coalesce(sum(octet_length(data)), 0)::text AS bytes FROM training_blob_chunks WHERE sha256 = ${c.sha256}`;
-            if (n!.chunks !== c.chunkCount || Number(n!.bytes) !== c.sizeBytes) {
-              if (sealed) throw new AppError(500, 'CHUNKS_CHANGED', '搬回期间培训分块发生变化');
-              return 'changed' as const;
-            }
-            if (!sealed) {
-              await tx`UPDATE training_blobs SET storage = 'db', object_id = NULL WHERE sha256 = ${c.sha256}`;
-            }
-            await writeAudit(tx, {
-              staffId: opts.staffId,
-              action: 'blob_pulled_back',
-              targetType: 'blob',
-              targetId: blobKey('training', c.sha256),
-              detail: { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes, copied },
+          } catch (error) {
+            const code = errorCode(error);
+            report.failed.push({ sha256: c.sha256, code });
+            opts.log?.(`✗ ${c.sha256}：${code}`);
+            return;
+          }
+          let result: 'moved' | 'gone' | 'changed';
+          try {
+            result = await conn.begin(async (tx) => {
+              const [row] = await tx<{ storage: string }[]>`SELECT storage FROM training_blobs WHERE sha256 = ${c.sha256} FOR UPDATE`;
+              if (row?.storage !== 'external') return 'gone' as const;
+              if (stagedInTemp) {
+                // 先切 storage = 'db' 通过封口触发器，再单条纯 SQL 从 pg_temp 原子拷入正式分块表
+                await tx`UPDATE training_blobs SET storage = 'db', object_id = NULL WHERE sha256 = ${c.sha256}`;
+                await tx`
+                  INSERT INTO training_blob_chunks (sha256, seq, data)
+                  SELECT ${c.sha256}, seq, data FROM pg_temp._yuzu_training_pullback_stage ORDER BY seq
+                  ON CONFLICT (sha256, seq) DO UPDATE SET data = EXCLUDED.data`;
+                await tx`DELETE FROM training_blob_chunks WHERE sha256 = ${c.sha256} AND seq >= ${c.chunkCount}`;
+              }
+              const [n] = await tx<{ chunks: number; bytes: string }[]>`
+                SELECT count(*)::int AS chunks, coalesce(sum(octet_length(data)), 0)::text AS bytes FROM training_blob_chunks WHERE sha256 = ${c.sha256}`;
+              if (n!.chunks !== c.chunkCount || Number(n!.bytes) !== c.sizeBytes) {
+                if (stagedInTemp) throw new AppError(500, 'CHUNKS_CHANGED', '搬回期间培训分块发生变化');
+                return 'changed' as const;
+              }
+              if (!stagedInTemp) {
+                await tx`UPDATE training_blobs SET storage = 'db', object_id = NULL WHERE sha256 = ${c.sha256}`;
+              }
+              await writeAudit(tx, {
+                staffId: opts.staffId,
+                action: 'blob_pulled_back',
+                targetType: 'blob',
+                targetId: blobKey('training', c.sha256),
+                detail: { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes, copied },
+              });
+              return 'moved' as const;
             });
-            return 'moved' as const;
-          });
-        } catch (error) {
-          const code = errorCode(error);
-          report.failed.push({ sha256: c.sha256, code });
-          opts.log?.(`✗ ${c.sha256}：${code}`);
-          return;
-        }
-        if (result === 'moved') {
-          report.moved++;
-          opts.log?.(`✓ ${c.sha256}（${c.sizeBytes} 字节${copied ? '，从库外拷回' : '，库里的块原本就在'}）`);
-        } else if (result === 'changed') {
-          report.failed.push({ sha256: c.sha256, code: 'CHUNKS_CHANGED' });
+          } catch (error) {
+            const code = errorCode(error);
+            report.failed.push({ sha256: c.sha256, code });
+            opts.log?.(`✗ ${c.sha256}：${code}`);
+            return;
+          }
+          if (result === 'moved') {
+            report.moved++;
+            opts.log?.(`✓ ${c.sha256}（${c.sizeBytes} 字节${copied ? '，从库外拷回' : '，库里的块原本就在'}）`);
+          } else if (result === 'changed') {
+            report.failed.push({ sha256: c.sha256, code: 'CHUNKS_CHANGED' });
+          }
+        } finally {
+          if (sealed) {
+            await conn`DROP TABLE IF EXISTS pg_temp._yuzu_training_pullback_stage`.catch(() => undefined);
+          }
         }
       });
     }

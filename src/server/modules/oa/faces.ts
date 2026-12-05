@@ -3,7 +3,8 @@
 //     提交带操作编号（oa_face_enroll）：结果不确定的查回、原样重提或确认作废；只能查回、作废自己的。
 //   · 后台「考勤设置 → 人脸审核」（hr.attendance）：通过（旧的那份记 replaced）、退回（写原因）、停用已通过的；结果发站内通知、记审计。
 //     只列这家门店的员工（人脸跟人走，审核谁都一样，但后台按门店看人）。
-//   · 打卡时用 approvedPhotos() 取已通过的照片交给比对服务（punches.ts）。
+//   · 人脸 2.0（8.3.85，face-v2.ts）：提交前要有单独同意（网页先同意；员工小程序 1.6.0 自己有勾选，提交时记一条小程序的同意）；
+//     三张在事务外量质量、算特征，不合格当场让重拍（FACE_QUALITY），特征加密存；比对服务不可用时照样能提交，由人事看。
 // 加锁（docs/LOCKING.md「人脸录入与审核」）：提交 = 操作编号 → 员工的人脸咨询锁 → 照片附件行；审核 = 操作编号 → 录入行 FOR UPDATE → 同一人已通过的那一行。
 
 import type { FastifyInstance } from 'fastify';
@@ -20,10 +21,10 @@ import {
   type FaceStatus,
   type MyFace,
 } from '@shared/oa';
+import { FACE_CONSENT_VERSION, type FaceEnrollQuality } from '@shared/oa-face';
 import { can } from '@shared/permissions';
 import type { Db, Fragment } from '../../db';
 import { guard } from '../../auth/guard';
-import { faceServiceStatus } from '../../integrations/face';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
@@ -33,15 +34,36 @@ import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
 import { attachmentsOf, bindAttachments, registerAttachmentRef } from './attachments';
-import { readBlobBuffer } from '../blobs';
 import { storeEmployee } from './attendance-setup';
+import {
+  consentState,
+  enrollProblem,
+  enrollQuality,
+  faceEngineOf,
+  faceKeyOf,
+  faceServiceStatus,
+  enrollCapture,
+  insertConsent,
+  lockFaceStaff,
+  markCaptureUsed,
+  ownPhoto,
+  registerOaFaceV2Routes,
+  saveFeatures,
+  stopFaceEngine,
+} from './face-v2';
 import { notify } from './notifications';
 
 const manage = guard('hr.attendance');
 const EnrollInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
-  photoIds: z.array(z.number().int().positive()).length(FACE_PHOTO_COUNT, `要 ${FACE_PHOTO_COUNT} 张照片`),
+  /** 员工小程序旧版：3 张照片；人脸 2.0 起网页（与小程序新版）交一次动态录入的拍摄（captureId），二选一 */
+  photoIds: z.array(z.number().int().positive()).length(FACE_PHOTO_COUNT, `要 ${FACE_PHOTO_COUNT} 张照片`).optional(),
+  captureId: z.uuid().optional(),
+  /** 人脸 2.0：在提交页上看过并勾选的同意书版本（网页）；不带的要先在「人脸录入」页同意过（员工小程序旧版记一条小程序的同意） */
+  consentVersion: z.string().max(40).optional(),
 });
+/** 员工小程序 1.6.0 自己的同意勾选（src/utils/face.ts 的 FACE_CONSENT）：提交录入时记成这一版 */
+const STAFFMP_CONSENT_VERSION = 'staffmp-1.6.0';
 const reviewKey = {
   /** 操作编号（oa_face_review）：结果不确定的在页面上方查回、原样重提或确认作废 */
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
@@ -70,11 +92,13 @@ type Row = {
   reviewedAt: Date | null;
   reviewerName: string | null;
   reviewNote: string | null;
+  v2: boolean;
+  quality: FaceEnrollQuality | null;
 };
 
 async function load(db: Db, where: Fragment, limit = 200): Promise<FaceEnrollment[]> {
   const rows = await db<Row[]>`
-    SELECT e.id, e.staff_id, s.display_name AS staff_name, e.status, e.submitted_at, e.reviewed_at, r.display_name AS reviewer_name, e.review_note
+    SELECT e.id, e.staff_id, s.display_name AS staff_name, e.status, e.submitted_at, e.reviewed_at, r.display_name AS reviewer_name, e.review_note, e.v2, e.quality
     FROM oa_face_enrollments e JOIN staff s ON s.id = e.staff_id LEFT JOIN staff r ON r.id = e.reviewed_by
     WHERE ${where} ORDER BY e.id DESC LIMIT ${limit}`;
   return Promise.all(
@@ -88,6 +112,8 @@ async function load(db: Db, where: Fragment, limit = 200): Promise<FaceEnrollmen
       reviewerName: r.reviewerName,
       reviewNote: r.reviewNote,
       photos: await attachmentsOf(db, { type: 'oa_face', id: Number(r.id) }),
+      v2: r.v2,
+      quality: r.quality,
     })),
   );
 }
@@ -100,23 +126,6 @@ export async function myFace(db: Db, staffId: number): Promise<MyFace> {
   return { status, approved: approved ?? null, latest: latest ?? null };
 }
 
-/** 已通过的那份录入的照片（打卡比对用）；没有就是 null（兼容库内/库外读） */
-export async function approvedPhotos(db: Db, config: object, staffId: number): Promise<{ fileName: string; mime: string; data: Buffer }[] | null> {
-  const rows = await db<{ fileName: string; mime: string; sizeBytes: number; storage: 'db' | 'external'; data: Buffer | null; objectKey: string | null }[]>`
-    SELECT a.file_name, a.mime, a.size_bytes, a.storage, a.data, o.key AS object_key
-    FROM oa_face_enrollments e
-    JOIN oa_attachments a ON a.ref_type = 'oa_face' AND a.ref_id = e.id
-    LEFT JOIN blob_objects o ON o.id = a.object_id
-    WHERE e.staff_id = ${staffId} AND e.status = 'approved' ORDER BY a.id`;
-  if (!rows.length) return null;
-  const out: { fileName: string; mime: string; data: Buffer }[] = [];
-  for (const r of rows) {
-    const data = await readBlobBuffer(db, config, { storage: r.storage, data: r.data, objectKey: r.objectKey, sizeBytes: Number(r.sizeBytes) }, { staffId, via: 'oa.face_enrolled' });
-    out.push({ fileName: r.fileName, mime: r.mime, data });
-  }
-  return out;
-}
-
 /** 录入照片挂上以后谁能看：本人（上传的人）、管考勤的（这家门店的员工） */
 registerAttachmentRef('oa_face', async (db, actor, refId) => {
   if (!can(actor, 'hr.attendance')) return false;
@@ -124,16 +133,44 @@ registerAttachmentRef('oa_face', async (db, actor, refId) => {
   return !!ok;
 });
 
-export function registerOaFaceRoutes(app: FastifyInstance, { sql, config }: Deps) {
-  app.get('/api/oa/face/status', { preHandler: manage }, async (): Promise<FaceServiceStatus> => faceServiceStatus(config.integrations));
+export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
+  const { sql, config } = deps;
+  // 人脸 2.0：同意、录入前单张核对、活体挑战、刷脸规则（face-v2.ts）；应用关闭时停掉模型进程
+  registerOaFaceV2Routes(app, deps);
+  app.addHook('onClose', async () => stopFaceEngine());
+  app.get('/api/oa/face/status', { preHandler: manage }, async (): Promise<FaceServiceStatus> => faceServiceStatus(sql, config));
 
   app.get('/api/oa/face/me', { preHandler: guard() }, async (req): Promise<MyFace> => myFace(sql, req.actor.id));
 
   app.post('/api/oa/face/enroll', { preHandler: guard() }, async (req): Promise<FaceEnrollSaved> => {
     const input = parse(EnrollInput, req.body);
     const me = req.actor.id;
-    if (new Set(input.photoIds).size !== input.photoIds.length) throw unprocessable('FACE_PHOTOS', '三张照片不能是同一张');
-    const hash = hashRequest({ photoIds: input.photoIds, staffId: me });
+    if (!input.photoIds === !input.captureId) throw unprocessable('FACE_PHOTOS', '人脸录入要按提示拍一遍（或交 3 张照片），二选一');
+    if (input.photoIds && new Set(input.photoIds).size !== input.photoIds.length) throw unprocessable('FACE_PHOTOS', '三张照片不能是同一张');
+    if (input.consentVersion !== undefined && input.consentVersion !== FACE_CONSENT_VERSION) throw unprocessable('FACE_CONSENT_STALE', '同意书的内容更新了：请刷新页面看过新的再提交');
+    const channel = req.staffmpToken ? 'staffmp' : 'web';
+    const hash = hashRequest(input.captureId ? { captureId: input.captureId, staffId: me } : { photoIds: input.photoIds, staffId: me });
+    // 事务外（不在事务里等模型）：量三张的质量、算特征；原样重提不再量
+    const [prior] = await sql`SELECT 1 FROM idempotency_keys WHERE key = ${input.clientKey}`;
+    let analyzed: Awaited<ReturnType<typeof enrollQuality>> = null;
+    if (!prior) {
+      // 先看有没有在等审核的（事务里再核对一次），免得白量三张
+      const [waiting] = await sql`SELECT 1 FROM oa_face_enrollments WHERE staff_id = ${me} AND status = 'pending'`;
+      if (waiting) throw conflict('FACE_PENDING', '已经有一份在等人事审核，审核完再提交');
+      if (channel === 'web' && input.consentVersion === undefined && !(await consentState(sql, me)).agreed) {
+        throw unprocessable('FACE_CONSENT_REQUIRED', '录入人脸前要先看过并同意《人脸信息处理说明》');
+      }
+      const engine = faceEngineOf(config);
+      if (engine) {
+        const photos = [];
+        const ids = input.photoIds ?? (await enrollCapture(sql, me, input.captureId!, false));
+        for (const id of ids) photos.push(await ownPhoto(sql, config, me, id));
+        analyzed = await enrollQuality(engine, photos);
+        const problem = analyzed && enrollProblem(analyzed.quality);
+        if (problem) throw unprocessable('FACE_QUALITY', problem);
+      }
+    }
+    const key = faceKeyOf(config);
     const out = await sql.begin(async (tx): Promise<{ id: number; replayed: boolean }> => {
       await lockOpKey(tx, input.clientKey);
       const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
@@ -144,14 +181,32 @@ export function registerOaFaceRoutes(app: FastifyInstance, { sql, config }: Deps
         return { id: Number(seen.refId), replayed: true };
       }
       await assertNotFenced(tx, input.clientKey, 'oa_face_enroll', erpOpAbandoned);
-      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`oa_face:${me}`}, 0))`;
+      await lockFaceStaff(tx, me);
+      // 动态录入：锁住那次拍摄，核对没用过、拍好了，取它挑出的三帧
+      const photoIds = input.photoIds ?? (await enrollCapture(tx, me, input.captureId!, true));
       const [pending] = await tx`SELECT 1 FROM oa_face_enrollments WHERE staff_id = ${me} AND status = 'pending'`;
       if (pending) throw conflict('FACE_PENDING', '已经有一份在等人事审核，审核完再提交');
-      const photos = await tx<{ mime: string }[]>`SELECT mime FROM oa_attachments WHERE id IN ${tx(input.photoIds)}`;
-      if (photos.length !== input.photoIds.length || photos.some((p) => !p.mime.startsWith('image/'))) throw unprocessable('ATTACHMENT_INVALID', '人脸录入要 3 张照片（图片）');
-      const [row] = await tx<{ id: number }[]>`INSERT INTO oa_face_enrollments (staff_id) VALUES (${me}) RETURNING id`;
+      const photos = await tx<{ mime: string }[]>`SELECT mime FROM oa_attachments WHERE id IN ${tx(photoIds)}`;
+      if (photos.length !== photoIds.length || photos.some((p) => !p.mime.startsWith('image/'))) throw unprocessable('ATTACHMENT_INVALID', '人脸录入要 3 张照片（图片）');
+      // 同意：这次勾选的记一条；之前同意过当前版本的用那一条；员工小程序旧版记一条小程序的同意
+      const consent = await consentState(tx, me);
+      let consentId: number;
+      if (consent.agreed) {
+        const [c] = await tx<{ id: number }[]>`SELECT id FROM oa_face_consents WHERE staff_id = ${me} ORDER BY id DESC LIMIT 1`;
+        consentId = Number(c!.id);
+      } else if (input.consentVersion === FACE_CONSENT_VERSION || channel === 'staffmp') {
+        const version = input.consentVersion ?? STAFFMP_CONSENT_VERSION;
+        consentId = await insertConsent(tx, { staffId: me, kind: 'agree', version, channel, ip: req.ip });
+      } else {
+        throw unprocessable('FACE_CONSENT_REQUIRED', '录入人脸前要先看过并同意《人脸信息处理说明》');
+      }
+      const [row] = await tx<{ id: number }[]>`
+        INSERT INTO oa_face_enrollments (staff_id, v2, quality, consent_id)
+        VALUES (${me}, true, ${analyzed ? tx.json(analyzed.quality as never) : null}, ${consentId}) RETURNING id`;
       const id = Number(row!.id);
-      await bindAttachments(tx, input.photoIds, req.actor, { type: 'oa_face', id });
+      await bindAttachments(tx, photoIds, req.actor, { type: 'oa_face', id });
+      if (input.captureId) await markCaptureUsed(tx, input.captureId, id);
+      if (analyzed && key) await saveFeatures(tx, key, { enrollmentId: id, staffId: me, features: analyzed.features });
       await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_face_enroll', ${hash}, ${id}, ${me})`;
       return { id, replayed: false };
     });

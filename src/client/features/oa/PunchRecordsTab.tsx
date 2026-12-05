@@ -5,6 +5,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { FACE_RESULT_LABELS, PUNCH_KIND_LABELS, type PunchDay, type PunchRecord } from '@shared/oa';
+import { FACE_LIVENESS_LABELS } from '@shared/oa-face';
 import { api } from '../../lib/api';
 import { DataTable } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
@@ -121,10 +122,12 @@ export function PunchRecordsTab() {
               cell: (r) =>
                 r.sharedLocation || r.faceResult ? (
                   <span className="flex flex-wrap items-center gap-1">
-                    {r.faceResult && <Badge tone={r.faceResult === 'pass' ? 'pine' : 'yuzu'}>{FACE_RESULT_LABELS[r.faceResult]}</Badge>}
+                    {r.faceResult && <Badge tone={r.faceResult === 'pass' ? 'pine' : r.faceResult === 'mismatch' ? 'clay' : 'yuzu'}>{FACE_RESULT_LABELS[r.faceResult]}</Badge>}
+                    {r.faceScore !== null && <span className="num text-[12px] text-ink-3">相似 {r.faceScore.toFixed(2)}</span>}
+                    {r.faceLiveness === 'fail' && <Badge tone="clay">{FACE_LIVENESS_LABELS[r.faceLiveness]}</Badge>}
                     {r.facePhoto && (
                       <a href={r.facePhoto.url} target="_blank" rel="noreferrer" className="text-[12px] text-lake underline">
-                        自拍
+                        {r.faceLiveness ? '刷脸画面' : '自拍'}
                       </a>
                     )}
                     {r.sharedLocation && <Badge tone="clay">同坐标多人</Badge>}

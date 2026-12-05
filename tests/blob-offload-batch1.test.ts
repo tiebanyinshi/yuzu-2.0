@@ -16,7 +16,7 @@ import { blobOffloadConfig, blobOffloadMode, blobSummary, queryBlobManifestObjec
 import { runBlobGc, setBlobGcSettings } from '../src/server/modules/blob-gc';
 import { backfillDomainBlobs, pullBackDomainBlobs } from '../src/server/modules/blob-moves';
 import { preparePdfForTx, readFile as readErpFile, savePreparedPdfTx, storePdf } from '../src/server/modules/inventory/files';
-import { approvedPhotos } from '../src/server/modules/oa/faces';
+import { enrollmentPhotos } from '../src/server/modules/oa/face-v2';
 import { okShot, setupPeople, yuan, type People } from './govflow-helpers';
 import { api, setup, TEST_DB, type TestContext } from './helpers';
 
@@ -229,13 +229,13 @@ describe('S6 第 1 批：OA / ERP / GovFlow 兼容读、库外写、B4 隔离、
     expect(dlThumb.statusCode).toBe(200);
     expect(dlThumb.rawPayload.equals(thumbBuf)).toBe(true);
 
-    // 5. 人脸录入已通过照片兼容读（approvedPhotos 读库外 JPEG）
+    // 5. 人脸录入已通过照片兼容读（enrollmentPhotos 读库外 JPEG；人脸 2.0 起补算特征用它）
     const [enroll] = await ctx.sql<{ id: number }[]>`
       INSERT INTO oa_face_enrollments (staff_id, status, reviewed_by, reviewed_at)
       VALUES (${clerk1Id}, 'approved', ${ctx.ownerId}, now()) RETURNING id`;
     oaFaceId = Number(enroll!.id);
     await ctx.sql`UPDATE oa_attachments SET ref_type = 'oa_face', ref_id = ${oaFaceId}, bound_at = now() WHERE id = ${oaExtId}`;
-    const photos = await approvedPhotos(ctx.sql, ctx.config, clerk1Id);
+    const photos = await enrollmentPhotos(ctx.sql, ctx.config, oaFaceId, clerk1Id);
     expect(photos).toHaveLength(1);
     expect(photos![0]!.data.equals(imgBuf)).toBe(true);
   });
