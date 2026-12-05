@@ -1,11 +1,20 @@
 # 变更记录
 
-## v8.3.86 · 收银台同行组小标改写「同行」，左栏不再挤成一字一行
+## v8.3.87 · 收银台同行组小标改写「同行」，左栏不再挤成一字一行
 
 店主 2026-12-05：「联07 · 5」看不懂，改成「同行」。
 
 - **同行组小标**写「同行07 · 5人」（原来「联07 · 5」；`07` 是同行组号的最后两位，鼠标停上去看全号；`5人` 是这一组在店的人数）。收银台左栏「在店手牌」与账单头上都用这一个小标（旧版页面已按 QM9 删掉，没有别的地方用）。
 - **左栏「在店手牌」排版**：同行小标挪到名字下面一行，和风险小标放在一起、能折行；风险小标（「超 12 小时」「异常待办 1」）不再在 1366 宽的屏幕上被挤成一字一行，名字也不再被截成「爸…」。
+
+## v8.3.86 · 附件存到库外 S7（QM14，迁移 799）：清旧列两层守卫与按批清理 `blob-purge-db-copies`
+
+按店主 2026-12-05 指示提前落地 S7 代码并支持按需缩短回退观察期（`docs/BLOB_OFFLOAD.md` 第 4.12 节、`docs/BLOB_OFFLOAD_S3_S7.md` 第 8 节）。**迁移 `799` 仅做毫秒级 DDL，不扫描、不修改、不删除任何旧数据**，线上默认行为零变化。
+
+- **迁移 `799` 与两层守卫（`799_blob_offload_purge_guards.sql` / `docs/rollback/799_blob_offload_purge_guards.down.sql`）**：新建封口台账 `blob_purge_seals`；8 张单列 `bytea` 表装第 1 层触发器守卫（严禁新 `INSERT external` 带字节、严禁往已清空 `external` 行反向回写或篡改残留字节，同时兼容 S6 回填 B13 保留旧副本与 `oa_attachments` 的 `bindAttachments`）；6 张只追加表守卫升级放行 `external → external` 置空旧列与封口后 `db → external` 同步置空；`training_blobs` / `training_blob_chunks` 在登记 `'training'` 封口后拦住违规分块写。第 2 层表级约束 `<表名>_external_no_data_check`（先 `NOT VALID` 后非阻塞 `VALIDATE CONSTRAINT`）在清零后由 `--validate` 逐域挂上。
+- **按批清理命令 `blob-purge-db-copies`（`blob-purge.ts`、`blob-gc.ts`、`cli.ts`）**：仅店主账号经办，白名单校验参数防止拼错（如 `--dryrun`）；与 S4 GC 共用 `collectRollbackBlockedDomains()`（默认 30 天，支持 `blob-gc-mode --rollback-days N` 缩短）；四重门禁（须 `write` 档位、回退窗口拦截/显式 `--skip-rollback-window` 留痕、默认核对 `backed_up_at`、在 `blob_gc` 共享锁内逐个核对库外对象 SHA-256 与工资条密文一致性）；仅清 `storage = 'external'` 行旧副本（保留 `oa_attachments.thumb`、`oa_payroll_files.iv/tag/key_id` 及全部 `storage = 'db'` 行）；主键升序游标断点续跑、每批一事务（默认 20 行）、每批记 `blob_db_copies_purged` 审计，`--validate` 记 `blob_purge_validated` 审计。
+- **封口后搬回/再回填与可观测性（`blob-moves.ts`、`blobs.ts`、`AuditTab.tsx`）**：`blob-pull-back` 在封口后照旧无损可用（`training` 事务外单次流式 4 MB 写入 `pg_temp` 临时表并读回核对完整 SHA-256，短事务内仅切 `db` 并单条 `INSERT ... SELECT` 原子落表，零事务内磁盘 I/O 与大计算）；封口后再 `blob-backfill` 自动同步置空旧副本；`blob-check` 增显各表仍留库内旧副本份数/字节数与 `S7 已封口域`；审计页补齐两条中文标签。
+- 停机窗口 `VACUUM FULL` 运维步骤写入 `docs/RELEASE_V800.md` 第 5 节；附带 S6 第 2 批发版记录 `docs/releases/v8.3.81.md`；同步重生成 `docs/DATA_DICTIONARY.md` 并更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。
 
 ## v8.3.85 · 人脸 2.0：真实的人脸录入、刷脸比对与动作活体
 

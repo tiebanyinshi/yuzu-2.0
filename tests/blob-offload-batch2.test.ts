@@ -24,6 +24,7 @@ import { readStudioAssetFor } from '../src/server/modules/studio/published';
 import { api, login, PASSWORD, setup, TEST_DB, type TestContext } from './helpers';
 
 const ROLLBACK_798 = new URL('../docs/rollback/798_blob_offload_batch2.down.sql', import.meta.url);
+const ROLLBACK_799 = new URL('../docs/rollback/799_blob_offload_purge_guards.down.sql', import.meta.url);
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
 /** 最小合法 PNG（含可定制宽高 IHDR 与种子载荷，满足 studio / emenu / design / technician 校验） */
@@ -657,7 +658,8 @@ describe('QM14 S6 第 2 批（迁移 798）：工资密文 / Design / 媒体图�
     expect(pbMedia.failed).toEqual([]);
     expect(pbMedia.remaining).toBe(0);
 
-    // 全部搬回后执行 798 回滚成功
+    // 全部搬回后先回滚 799 再执行 798 回滚成功
+    await single.unsafe(await fsReadFile(ROLLBACK_799, 'utf8'));
     await single.unsafe(downSql);
 
     // 验证 oa=read 保留，payroll/design/media 已从 settings.blob_offload.domains 移除
@@ -681,8 +683,8 @@ describe('QM14 S6 第 2 批（迁移 798）：工资密文 / Design / 媒体图�
       { rel: 'technician_photos', fn: 'yuzu_forbid_mutation' },
     ]);
 
-    // 重新迁移 798 干净通过
-    expect(await migrate(ctx.sql)).toEqual(['798_blob_offload_batch2.sql']);
+    // 重新迁移 798、799 干净通过
+    expect(await migrate(ctx.sql)).toEqual(['798_blob_offload_batch2.sql', '799_blob_offload_purge_guards.sql']);
     await setBlobOffloadMode(ctx.sql, store, 'off', ctx.ownerId, { domain: 'oa' });
   });
 });

@@ -143,40 +143,8 @@ interface ProtectionSnapshot {
   inFlightTrainingSizes: Set<number>;
 }
 
-/** 采集四项保护条件（在 blob_gc 独占锁下执行） */
-async function collectProtection(conn: Sql, now: Date, rollbackWindowDays: number, candidateTrainingSizes: Set<number>): Promise<ProtectionSnapshot> {
-  // 1) 业务表引用（含历史版本、软删除行：不过滤 active / deleted_at；同时记 object_id 与 key，兜底孤儿台账 object_id 为空后又被登记引用的情况）
-  const referencedObjectIds = new Set<number>();
-  const referencedKeys = new Set<string>();
-  for (const ref of blobObjectRefTables()) {
-    const cols = await conn<{ columnName: string }[]>`
-      SELECT column_name FROM information_schema.columns
-      WHERE table_schema = 'public' AND table_name = ${ref.table} AND column_name = ${ref.column}`;
-    if (!cols.length) continue;
-    const rows = await conn.unsafe<{ objectId: string; key: string | null }[]>(
-      `SELECT DISTINCT r.${ident(ref.column)}::text AS object_id, o.key
-       FROM public.${ident(ref.table)} r
-       LEFT JOIN public.blob_objects o ON o.id = r.${ident(ref.column)}
-       WHERE r.${ident(ref.column)} IS NOT NULL`,
-    );
-    for (const r of rows) {
-      referencedObjectIds.add(Number(r.objectId));
-      if (r.key) referencedKeys.add(r.key);
-    }
-  }
-
-  // 2) 仍在保留期（expires_at 未过或为空）的备份清单
-  const manifestKeys = new Set<string>();
-  const manifestRows = await conn<{ key: string }[]>`
-    SELECT DISTINCT obj->>'key' AS key
-    FROM blob_manifests m,
-         LATERAL jsonb_array_elements(m.objects) AS obj
-    WHERE (m.expires_at IS NULL OR m.expires_at > ${now}) AND obj ? 'key'`;
-  for (const r of manifestRows) {
-    if (r.key) manifestKeys.add(r.key);
-  }
-
-  // 3) 回退窗口：最近一次切换 blob_offload 开关、回填、搬回之后 rollbackWindowDays 天内整域不收（按安全域独立切换时只保护该域；全局切换保护全部域）
+/** 计算仍在回退窗口内的安全域及到期时刻（最近一次切换 blob_offload 开关、回填、搬回之后 rollbackWindowDays 天内；S4 GC 与 S7 清旧列共用） */
+export async function collectRollbackBlockedDomains(conn: Db, now: Date, rollbackWindowDays: number): Promise<Map<BlobDomain, Date>> {
   const rollbackMs = rollbackWindowDays * 86400_000;
   const rollbackBlockedDomains = new Map<BlobDomain, Date>();
   const switchRows = await conn<{ domain: string | null; latest: string | Date }[]>`
@@ -211,6 +179,44 @@ async function collectProtection(conn: Sql, now: Date, rollbackWindowDays: numbe
       rollbackBlockedDomains.set(d, new Date(latestMs + rollbackMs));
     }
   }
+  return rollbackBlockedDomains;
+}
+
+/** 采集四项保护条件（在 blob_gc 独占锁下执行） */
+async function collectProtection(conn: Sql, now: Date, rollbackWindowDays: number, candidateTrainingSizes: Set<number>): Promise<ProtectionSnapshot> {
+  // 1) 业务表引用（含历史版本、软删除行：不过滤 active / deleted_at；同时记 object_id 与 key，兜底孤儿台账 object_id 为空后又被登记引用的情况）
+  const referencedObjectIds = new Set<number>();
+  const referencedKeys = new Set<string>();
+  for (const ref of blobObjectRefTables()) {
+    const cols = await conn<{ columnName: string }[]>`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = ${ref.table} AND column_name = ${ref.column}`;
+    if (!cols.length) continue;
+    const rows = await conn.unsafe<{ objectId: string; key: string | null }[]>(
+      `SELECT DISTINCT r.${ident(ref.column)}::text AS object_id, o.key
+       FROM public.${ident(ref.table)} r
+       LEFT JOIN public.blob_objects o ON o.id = r.${ident(ref.column)}
+       WHERE r.${ident(ref.column)} IS NOT NULL`,
+    );
+    for (const r of rows) {
+      referencedObjectIds.add(Number(r.objectId));
+      if (r.key) referencedKeys.add(r.key);
+    }
+  }
+
+  // 2) 仍在保留期（expires_at 未过或为空）的备份清单
+  const manifestKeys = new Set<string>();
+  const manifestRows = await conn<{ key: string }[]>`
+    SELECT DISTINCT obj->>'key' AS key
+    FROM blob_manifests m,
+         LATERAL jsonb_array_elements(m.objects) AS obj
+    WHERE (m.expires_at IS NULL OR m.expires_at > ${now}) AND obj ? 'key'`;
+  for (const r of manifestRows) {
+    if (r.key) manifestKeys.add(r.key);
+  }
+
+  // 3) 回退窗口：最近一次切换 blob_offload 开关、回填、搬回之后 rollbackWindowDays 天内整域不收（按安全域独立切换时只保护该域；全局切换保护全部域）
+  const rollbackBlockedDomains = await collectRollbackBlockedDomains(conn, now, rollbackWindowDays);
 
   // 4) 在途上传：未完成、未作废的 training_uploads（所有块齐且长度命中候选时按精确摘要保护；未传完的按字节长度保守保护）
   const inFlightTrainingSha256s = new Set<string>();

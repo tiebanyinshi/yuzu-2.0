@@ -2,14 +2,15 @@
   <nav-bar title="人脸录入" />
   <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
   <view wx:else class="gutter">
-    <view class="t-body muted intro">考勤组要人脸的，人脸录入通过人事审核以后才能打卡。</view>
+    <view class="t-body muted intro">考勤组要人脸的，人脸录入通过人事审核以后打卡直接刷脸。</view>
 
     <view class="card card-pad status-card">
       <view class="status-row">
         <view class="t-body">现在</view>
-        <view class="status {{summary.status}}">{{summary.statusText}}</view>
+        <view class="status {{summary.status}}">{{consent.mode === 'optedOut' ? '不用人脸' : summary.statusText}}</view>
       </view>
-      <view wx:if="{{summary.note}}" class="t-body note">{{summary.note}}</view>
+      <view wx:if="{{consent.mode === 'optedOut'}}" class="t-body note">你选了不用人脸：要人脸的考勤组打卡拍一张自拍，由人事核对。</view>
+      <view wx:elif="{{summary.note}}" class="t-body note">{{summary.note}}</view>
     </view>
 
     <view wx:if="{{pending}}" class="notice warn section">
@@ -19,26 +20,45 @@
       </view>
     </view>
 
-    <view wx:if="{{!summary.canSubmit}}" class="notice info section">已经交了一份，等人事审核完再交新的。</view>
-    <block wx:elif="{{!pending}}">
-      <view class="consent section" bindtap="onConsent" aria-role="checkbox" aria-checked="{{consent}}">
-        <view class="check {{consent ? 'on' : ''}}">{{consent ? '✓' : ''}}</view>
-        <view class="t-body consent-text">{{consentText}}</view>
-      </view>
-
-      <view class="t-body section">{{summary.intro}}</view>
-      <view class="shots">
-        <view wx:for="{{shots}}" wx:key="label" class="shot {{consent ? '' : 'off'}}" hover-class="pressed" hover-stay-time="120" data-index="{{index}}" bindtap="onShot" aria-role="button" aria-label="拍{{item.label}}">
-          <image wx:if="{{item.path}}" class="shot-img" src="{{item.path}}" mode="aspectFill" />
-          <view wx:else class="shot-empty">拍</view>
-          <view class="shot-label">{{item.label}}{{item.path ? ' · 重拍' : ''}}</view>
+    <!-- 还没同意（或同意书改了）、选了不用人脸：先看说明 -->
+    <block wx:if="{{consent.mode !== 'agreed'}}">
+      <view class="section">
+        <view class="section-head"><view class="section-title">人脸信息处理说明</view></view>
+        <view wx:if="{{consent.stale}}" class="notice info">说明的内容更新了，请再看一遍、重新勾选同意。</view>
+        <view class="card card-pad consent-card">
+          <view wx:for="{{consent.paragraphs}}" wx:key="index" class="t-body para">{{item}}</view>
+        </view>
+        <view class="consent" bindtap="onCheck" aria-role="checkbox" aria-checked="{{checked}}">
+          <view class="check {{checked ? 'on' : ''}}">{{checked ? '✓' : ''}}</view>
+          <view class="t-body consent-text">我已看过上面的说明，同意门店系统按说明处理我的人脸信息</view>
         </view>
       </view>
-
-      <view wx:if="{{progress}}" class="t-caption progress">{{progress}}</view>
       <view wx:if="{{actionError}}" class="notice error section">{{actionError}}</view>
-      <button class="btn primary block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !ready || !consent}}" bindtap="onSubmit">{{busy ? '正在提交…' : '提交审核'}}</button>
+      <button class="btn primary block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !checked}}" bindtap="onAgree">同意，开始录入</button>
+      <view wx:if="{{consent.mode === 'ask'}}" class="link decline" bindtap="onDecline" aria-role="button">不同意，打卡用自拍</view>
     </block>
-    <view wx:if="{{actionError && (pending || !summary.canSubmit)}}" class="notice error section">{{actionError}}</view>
+
+    <!-- 同意了：录入 -->
+    <block wx:else>
+      <view wx:if="{{!summary.canSubmit}}" class="notice info section">已经交了一份，等人事审核完再录新的。</view>
+      <block wx:elif="{{!pending}}">
+        <view class="t-body section">{{summary.intro}}</view>
+        <view wx:if="{{phase === 'camera'}}" class="camera-box section">
+          <camera class="camera" device-position="front" flash="off" resolution="medium" binderror="onCameraError"></camera>
+          <view wx:if="{{prompt}}" class="prompt" aria-live="assertive">{{prompt}}</view>
+        </view>
+        <view wx:if="{{phase === 'checking'}}" class="notice info section">正在核对，请稍等…</view>
+        <view wx:if="{{cameraError}}" class="notice error section">
+          <view>打不开摄像头：请允许员工小程序用摄像头。</view>
+          <view class="link" bindtap="onOpenSetting" aria-role="button">去设置</view>
+        </view>
+        <view wx:if="{{captureNote}}" class="notice success section">{{captureNote}}</view>
+        <view wx:if="{{actionError}}" class="notice error section">{{actionError}}</view>
+        <button wx:if="{{captureId}}" class="btn primary block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy}}" bindtap="onSubmit">{{busy ? '正在提交…' : '提交审核'}}</button>
+        <button class="btn {{captureId ? 'secondary' : 'primary'}} block submit" hover-class="pressed" hover-stay-time="120" disabled="{{busy || phase !== 'idle'}}" bindtap="onStart">{{phase === 'idle' ? (captureId ? '重录' : '开始录入') : '正在录…'}}</button>
+      </block>
+      <view wx:if="{{actionError && (pending || !summary.canSubmit)}}" class="notice error section">{{actionError}}</view>
+      <view class="link revoke" bindtap="onRevoke" aria-role="button">撤回同意（停用并删除人脸信息）</view>
+    </block>
   </view>
 </view>

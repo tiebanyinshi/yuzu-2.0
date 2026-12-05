@@ -21,6 +21,7 @@ import { okShot, setupPeople, yuan, type People } from './govflow-helpers';
 import { api, setup, TEST_DB, type TestContext } from './helpers';
 
 const ROLLBACK_797 = new URL('../docs/rollback/797_blob_offload_batch1.down.sql', import.meta.url);
+const ROLLBACK_799 = new URL('../docs/rollback/799_blob_offload_purge_guards.down.sql', import.meta.url);
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
 const fakePdf = (label: string) => Buffer.from(`%PDF-1.4\n% synthetic S6 batch1 ${label}\n${'x'.repeat(256)}\n%%EOF\n`, 'latin1');
@@ -552,7 +553,8 @@ describe('S6 第 1 批：OA / ERP / GovFlow 兼容读、库外写、B4 隔离、
     // 保留一个顶层 mode=read 验证 797 回滚只清 oa/erp/govflow，不动顶层 mode
     await setBlobOffloadMode(ctx.sql, store, 'read', ctx.ownerId);
 
-    // 7. 全部搬回后执行 797 回滚脚本成功；旧列恢复 NOT NULL 与 yuzu_forbid_mutation()，数据完好
+    // 7. 全部搬回后先回滚 799 再执行 797 回滚脚本成功；旧列恢复 NOT NULL 与 yuzu_forbid_mutation()，数据完好
+    await single.unsafe(await fsReadFile(ROLLBACK_799, 'utf8'));
     await single.unsafe(downSql);
     const leftCols = await ctx.sql<{ tableName: string; columnName: string }[]>`
       SELECT table_name, column_name FROM information_schema.columns

@@ -9,10 +9,15 @@
 //   · 不在打卡范围内、考勤组允许外勤的：写事由、现场拍一张照片，改成外勤打卡；
 //   · 发出去没收到结果（超时、连不上、门店出错）：进「结果待确认」，只能按原编号原样重提（不会重复），没确定以前不打新的；
 //   · 打上了：结果留在这一页，直到离开；轻振一下；
-//   · 页面开着跨过了「下一张卡」的时间段：旧的按钮不给，自己去门店系统重新取（取不到每 30 秒再取一次）。
+//   · 页面开着跨过了「下一张卡」的时间段：旧的按钮不给，自己去门店系统重新取（取不到每 30 秒再取一次）；
+//   · 要人脸的考勤组（1.13.0 人脸 2.0，店主 2026-12-05「打卡时候要验证人脸，但是不用转头，就是直接刷脸」）：点「刷脸」开前置摄像头，
+//     正对镜头约 1 秒抓两帧交给门店系统比对，打卡带 faceChallengeId（交帧后 5 分钟内、只能用一次）；摄像头打不开时退回自拍一张；
+//     选了不用人脸的员工自拍一张、由人事核对。
 
 import type { StaffMpMe } from '../../../../src/shared/staffmp';
 import type { OaPunch, PunchResult, PunchToday } from '../../../../src/shared/oa';
+import type { FaceChallenge, FaceChallengeResult } from '../../../../src/shared/oa-face';
+import { captureScript, FACE_RETAKE_CODES, runScript } from '../../utils/face-capture';
 import { call, isApiError, isOffline, messageOf } from '../../utils/api';
 import { requireMe, toLogin } from '../../utils/guard';
 import type { PendingOp } from '../../utils/pending';
@@ -43,6 +48,8 @@ let locTimer: number | null = null;
 let locating = false;
 /** 这一页正显示着（藏起来以后回来的取数不再起定位的计时器） */
 let visible = false;
+/** 正在刷的那一次（离开页面就作废） */
+let shooting = 0;
 const LOCATE_EVERY_MS = 30000;
 
 interface PunchRow {
@@ -113,6 +120,12 @@ Page({
     outworkPhoto: '',
     /** 要人脸的考勤组：这次打卡的自拍（手机上的临时文件；打上了、对不上就清掉，1.6.0） */
     selfie: '',
+    /** 刷脸（1.13.0）：交帧判过的拍摄编号、提示、阶段；摄像头打不开时 faceFallback 改用自拍 */
+    faceId: '',
+    faceNote: '',
+    facePhase: 'idle' as 'idle' | 'camera' | 'checking',
+    facePrompt: '',
+    faceFallback: false,
     rows: [] as PunchRow[],
     /** 打卡围栏（RD-05）：不要定位的考勤组是 free，按钮照常 */
     fence: fenceView(null, { state: 'idle' }) as FenceView,
@@ -138,6 +151,7 @@ Page({
   },
 
   onHide() {
+    this.stopFace();
     gen += 1;
     visible = false;
     this.stopClock();
@@ -145,6 +159,7 @@ Page({
   },
 
   onUnload() {
+    this.stopFace();
     gen += 1;
     visible = false;
     this.stopClock();
@@ -298,6 +313,42 @@ Page({
     }
   },
 
+  stopFace() {
+    shooting += 1;
+    if (this.data.facePhase === 'camera') this.setData({ facePhase: 'idle', facePrompt: '' });
+  },
+
+  /** 刷脸：正对镜头约 1 秒，抓两帧交给门店系统比对（不转头） */
+  async onFaceScan() {
+    if (this.data.facePhase !== 'idle' || this.data.busy) return;
+    const mine = ++shooting;
+    const alive = () => mine === shooting;
+    this.setData({ facePhase: 'camera', facePrompt: '请正对镜头', faceId: '', faceNote: '', actionError: '' });
+    try {
+      const challenge = await call<FaceChallenge>('POST', '/oa/face/challenge', { purpose: 'punch' });
+      if (!alive()) return;
+      const frames = await runScript(wx.createCameraContext(), captureScript('punch', challenge.actions), (text) => this.setData({ facePrompt: text }), alive);
+      if (!alive()) return;
+      this.setData({ facePhase: 'checking', facePrompt: '' });
+      const result = await call<FaceChallengeResult>('POST', `/oa/face/challenge/${challenge.id}/frames`, { frames });
+      if (!alive()) return;
+      if (result.blocked) this.setData({ actionError: result.message || '没认出来，请正对镜头再刷一次' });
+      else this.setData({ faceId: challenge.id, faceNote: result.faceResult === 'pass' ? '刷好了，可以打卡' : '刷好了，可以打卡（这次由人事核对）' });
+    } catch (e) {
+      if (!alive()) return;
+      if (isApiError(e) && e.status === 401) return toLogin();
+      this.setData({ actionError: `没刷完：${messageOf(e)}；请再刷一次` });
+    } finally {
+      if (alive()) this.setData({ facePhase: 'idle', facePrompt: '' });
+    }
+  },
+
+  /** 摄像头打不开（没给权限、设备不支持）：退回自拍一张 */
+  onFaceCameraError() {
+    shooting += 1;
+    this.setData({ facePhase: 'idle', facePrompt: '', faceFallback: true, actionError: '打不开实时画面：改成自拍一张（也可以去设置里允许用摄像头）' });
+  },
+
   onFaceEntry() {
     wx.navigateTo({ url: '/pages/face/index' });
   },
@@ -340,7 +391,9 @@ Page({
         return;
       }
       let where: { lat: number; lng: number; accuracy: number } | null = null;
-      if (today.group?.gpsRequired || outwork) {
+      // 选了不用人脸的（人脸 2.0，主线 8.3.85 安全审查）：考勤组不要定位也要带位置（取不到就不发，说清楚）
+      const optedOut = !!today.group?.faceRequired && !!today.faceOptedOut;
+      if (today.group?.gpsRequired || outwork || optedOut) {
         try {
           where = await getLocation();
         } catch (e) {
@@ -351,7 +404,7 @@ Page({
           } else if (/auth|deny|denied/i.test(msg)) {
             this.setData({ locationDenied: true, actionError: '打卡要核对位置：请允许微信使用你的位置（只在打卡时取一次）' });
           } else {
-            this.setData({ actionError: '没取到位置：到窗边或室外，打开手机的定位再试' });
+            this.setData({ actionError: optedOut ? '你选了不用人脸，打卡要带定位：到窗边或室外，打开手机的定位再试' : '没取到位置：到窗边或室外，打开手机的定位再试' });
           }
           return;
         }
@@ -360,9 +413,13 @@ Page({
       if (where) Object.assign(body, { lat: where.lat, lng: where.lng, accuracy: where.accuracy });
       if (outwork) body.outwork = outwork;
       // 要人脸的考勤组：先定位、再传自拍（与网页、门店系统的先后一样：先核对位置再比对人脸）；只有要人脸的才带 faceImageId
-      if (today.group?.faceRequired) {
+      if (today.group?.faceRequired && this.data.faceId) {
+        body.faceChallengeId = this.data.faceId;
+      } else if (today.group?.faceRequired) {
         if (!this.data.selfie) {
-          this.setData({ actionError: '这个考勤组打卡要先自拍一张：点上面的「自拍一张」' });
+          this.setData({
+            actionError: this.data.view?.faceMode === 'live' && !this.data.faceFallback ? '这个考勤组打卡要先刷脸：点上面的「刷脸」' : '这个考勤组打卡要先自拍一张：点上面的「自拍一张」',
+          });
           return;
         }
         try {
@@ -390,13 +447,33 @@ Page({
     }
     if (r.status === 'ok') {
       buzz();
-      this.setData({ result: punchResultText(r.data.punch), resultTone: punchTag(r.data.punch).tone, pending: null, outwork: false, outworkReason: '', outworkPhoto: '', selfie: '' });
+      this.setData({
+        result: punchResultText(r.data.punch),
+        resultTone: punchTag(r.data.punch).tone,
+        pending: null,
+        outwork: false,
+        outworkReason: '',
+        outworkPhoto: '',
+        selfie: '',
+        faceId: '',
+        faceNote: '',
+      });
       await this.load();
       return;
     }
     if (r.status === 'confirmed') {
       // 门店系统查到那一次已经打上了（拿不回当时的结果）：重新取今天的打卡
-      this.setData({ result: '那一次已经打上了（门店系统查到了），下面是今天的打卡记录', resultTone: '', pending: null, outwork: false, outworkReason: '', outworkPhoto: '', selfie: '' });
+      this.setData({
+        result: '那一次已经打上了（门店系统查到了），下面是今天的打卡记录',
+        resultTone: '',
+        pending: null,
+        outwork: false,
+        outworkReason: '',
+        outworkPhoto: '',
+        selfie: '',
+        faceId: '',
+        faceNote: '',
+      });
       await this.load();
       return;
     }
@@ -404,9 +481,9 @@ Page({
       const e = r.error;
       if (isApiError(e) && e.code === 'LOCATION_OUT' && this.data.view?.outworkAllowed) {
         this.setData({ outwork: true, actionError: e.message });
-      } else if (isApiError(e) && (e.code === 'FACE_MISMATCH' || e.code === 'ATTACHMENT_INVALID')) {
-        // 自拍对不上、自拍没传上或用过了：清掉，重拍一张再打
-        this.setData({ selfie: '', actionError: e.message });
+      } else if (isApiError(e) && (FACE_RETAKE_CODES.indexOf(e.code) >= 0 || e.code === 'ATTACHMENT_INVALID')) {
+        // 对不上、刷脸过期或用过了、自拍没传上：清掉，重刷（重拍）一次再打
+        this.setData({ selfie: '', faceId: '', faceNote: '', actionError: e.message });
       } else if (isApiError(e) && (e.code === 'FACE_NOT_ENROLLED' || e.code === 'FACE_REQUIRED')) {
         // 人脸录入停用了、考勤组改成要人脸了：重新取今天的打卡页
         this.setData({ actionError: e.message });

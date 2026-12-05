@@ -4,7 +4,8 @@
 //   · 上班卡：主按钮；
 //   · 下班卡：已到下班时间才是主按钮；没到下班时间只有文字按钮「提前下班」，点了先确认「会记早退」（SP15）；
 //   · 待打、打完、休息、没进考勤组：不给按钮，写清楚；
-//   · 考勤组要刷脸（1.6.0 起，店主 2026-11-30「员工个人功能都放进小程序」）：人脸录入通过了的，先自拍一张再打（needFace）；
+//   · 考勤组要刷脸（1.6.0 起，店主 2026-11-30「员工个人功能都放进小程序」）：人脸录入通过了的先刷脸再打（needFace；1.13.0 起实时画面
+//     直接刷、不转头，打卡带 faceChallengeId；摄像头打不开的退回自拍一张）；选了不用人脸的（faceOptedOut）自拍一张、由人事核对；
 //     还没录、还在等审核、被退回的不给按钮，写清楚并给「去人脸录入」（faceEntry）；
 //   · 页面开着跨过了「下一张卡」的时间段（能打的窗口关了、等的窗口开了）：门店系统回的那一张不作数了，不给按钮，
 //     页面去门店系统重新取（hintExpiresAt；Codex 审查 #53）。
@@ -26,8 +27,10 @@ export interface PunchView {
   earlyMinutes: number;
   /** 现在打不了卡的原因（没进考勤组；要刷脸但人脸录入还没通过） */
   blocked: string;
-  /** 这个考勤组打卡要先自拍一张（人脸录入已通过的） */
+  /** 这个考勤组打卡要人脸（人脸录入已通过的刷脸；选了不用人脸的自拍一张） */
   needFace: boolean;
+  /** 人脸 2.0（1.13.0）：live 刷脸（实时画面，不转头）；selfie 自拍一张（选了不用人脸的）；不要人脸为 null */
+  faceMode: 'live' | 'selfie' | null;
   /** 打不了是因为人脸录入没通过：页面给「去人脸录入」 */
   faceEntry: boolean;
   /** 要定位 */
@@ -62,7 +65,7 @@ export const HINT_STALE = '打卡时间段变了，正在重新取；一直没�
 export function faceBlocked(face: PunchToday['face']): string {
   if (face === 'pending') return '这个考勤组打卡要人脸，你的人脸录入还在等人事审核：通过以后才能打卡';
   if (face === 'rejected') return '这个考勤组打卡要人脸，你的人脸录入被退回了：看看原因，重新录一次';
-  return '这个考勤组打卡要人脸：先去「人脸录入」拍 3 张照片，人事审核通过以后才能打卡';
+  return '这个考勤组打卡要人脸：先去「人脸录入」按提示录一遍（也可以选不用人脸、改用自拍），人事审核通过以后才能打卡';
 }
 
 /** 打卡页显示什么（纯函数；now 是门店的「第几分钟」，按本机时钟往前走） */
@@ -80,12 +83,20 @@ export function punchView(today: PunchToday, now: number = today.now): PunchView
     needGps: !!today.group?.gpsRequired,
     outworkAllowed: hint.outworkAllowed,
     needFace: false,
+    faceMode: null,
     faceEntry: false,
   };
   if (!today.group || hint.action === 'no_group') return { ...base, blocked: '你还没进考勤组，打不了卡：请找人事把你加进考勤组' };
   if (today.group.faceRequired) {
-    if (today.face !== 'approved') return { ...base, faceEntry: true, blocked: faceBlocked(today.face) };
-    base.needFace = true;
+    if (today.faceOptedOut) {
+      // 选了不用人脸（人脸 2.0，FV6）：拍一张自拍，由人事核对
+      base.needFace = true;
+      base.faceMode = 'selfie';
+    } else {
+      if (today.face !== 'approved') return { ...base, faceEntry: true, blocked: faceBlocked(today.face) };
+      base.needFace = true;
+      base.faceMode = 'live';
+    }
   }
   const expires = hintExpiresAt(hint);
   if (expires !== null && now >= expires) return { ...base, detail: HINT_STALE };
