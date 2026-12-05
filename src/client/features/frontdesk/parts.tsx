@@ -269,9 +269,8 @@ export function TagCard({
             ) : (
               <span className="min-w-0 truncate text-ink-3">{v.guestLabel || '散客'}</span>
             )}
-            <span className="flex-1" />
-            {v.groupNo && <GroupMark groupNo={v.groupNo} />}
           </span>
+          {v.groupNo && <GroupMark groupNo={v.groupNo} className="mt-1 ml-3.5 self-start" />}
           <span className="mt-auto flex items-end justify-between gap-1 pr-2.5 pb-2 pl-3.5">
             <span className="num text-[12px] font-semibold whitespace-nowrap text-ink-3">{stayText(v.checkedInAt, now)}</span>
             {v.amountCents > 0 ? <CardMoney cents={v.amountCents} /> : <span className="text-[12px] text-ink-4">未挂账</span>}
