@@ -84,7 +84,7 @@ export const ADMIN_SECTIONS = {
   // OA-04（docs/OA.md 第 7 节）：班次、打卡点、考勤组、排班；人力行政部不进后台首页也看得到。OA-05：部门负责人只看本部门的排班
   attendance: { path: '/admin/attendance', label: '考勤设置', perms: ['hr.attendance', 'hr.attendanceDept'] },
   // OA-12（docs/OA.md 第 15 节）：办公审批的模板设置、全部审批单、看板；人力行政部负责人不进后台首页也看得到
-  oaApprovals: { path: '/admin/oa-approvals', label: '办公审批', perms: ['oa.templates', 'oa.all'] },
+  oaApprovals: { path: '/admin/oa-approvals', label: '办公审批', perms: ['oa.templates', 'oa.all', 'oa.templateCreate'] },
   // OA-17（docs/OA.md 第 20 节）：工资条模板、工资表；人力行政部负责人不进后台首页也看得到
   payroll: { path: '/admin/payroll', label: '工资条', perms: ['payroll.manage'] },
   // 员工培训（店主 2026-11-25，docs/TRAINING.md）：培训文件夹、上传与换版本、看谁看过；人力行政部负责人不进后台首页也看得到

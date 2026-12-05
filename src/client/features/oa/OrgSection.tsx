@@ -4,10 +4,11 @@
 // 部门主管没指定时按负责人岗位自动取（OA3）。
 // 8.2.41（店主 2026-11-30）：新建的部门同时有「负责人」「员工」两个岗位（「员工账号」里能选，权限在「岗位权限 → 分部门岗位职权配置」里改）；
 // 有账号用它的岗位（含停用的）就不能删。
+// 8.3.64（docs/OA_APPROVAL_V2.md 第 7 节）：职位字典（OrgJobs.tsx）；员工档案加职位、职级；「导入覆盖」按手机号更新已有员工的信息。
 
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, Plus, QrCode as QrIcon, Search, UserPlus, X } from 'lucide-react';
+import { Building2, FileUp, Plus, QrCode as QrIcon, Search, UserPlus, X } from 'lucide-react';
 import { EMPLOYMENT_STATUS_LABELS, flattenOrgTree, ORG_DEPT_NAME_MAX, type EmployeeProfile, type OrgDepartmentNode, type OrgOverview, type OrgStaffHit, type StaffImportResult } from '@shared/oa';
 import { positionLabel, setCustomDepartmentNames } from '@shared/positions';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
@@ -24,6 +25,7 @@ import { Badge, Button, Card, Field, Input, Notice, Segmented, Select, Skeleton 
 import { AdminPage } from '../admin/AdminShell';
 import { MobileEntryDialog } from './MobileEntryDialog';
 import { ResultDialog, StaffImportDialog } from './StaffImportDialog';
+import { JobTitlesCard, StaffOverwriteDialog, useJobTitles } from './OrgJobs';
 
 const ORG_KEY = ['oa', 'org'] as const;
 const ORG_PENDING_TYPES = ['oa_staff_import', 'oa_org_dept_create'] as const;
@@ -62,7 +64,10 @@ export function OrgSection() {
         <LoadFailed title="组织架构没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />
       ) : (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
-          <DepartmentTree org={q.data} />
+          <div className="space-y-5">
+            <DepartmentTree org={q.data} />
+            <JobTitlesCard org={q.data} />
+          </div>
           <EmployeeTable org={q.data} />
         </div>
       )}
@@ -309,6 +314,7 @@ function EmployeeTable({ org }: { org: OrgOverview }) {
   const [leaving, setLeaving] = useState<EmployeeProfile | null>(null);
   const [rehiring, setRehiring] = useState<EmployeeProfile | null>(null);
   const [importing, setImporting] = useState(false);
+  const [overwriting, setOverwriting] = useState(false);
   const [entry, setEntry] = useState(false);
   const kw = keyword.trim().toLowerCase();
   const rows = org.employees.filter(
@@ -329,6 +335,7 @@ function EmployeeTable({ org }: { org: OrgOverview }) {
       ),
     },
     { key: 'dept', header: '部门 / 岗位', cell: (e) => <span>{e.position ? positionLabel(e.position) : (org.departments.find((d) => d.key === e.department)?.name ?? '未分部门')}</span> },
+    { key: 'job', header: '职位 / 职级', cell: (e) => [e.jobTitleName, e.grade].filter(Boolean).join(' · ') || '—' },
     { key: 'empNo', header: '工号', cell: (e) => e.empNo ?? '—' },
     { key: 'phone', header: '手机号', cell: (e) => e.phone ?? '—' },
     { key: 'hire', header: '入职日期', cell: (e) => e.hireDate ?? '—' },
@@ -375,6 +382,9 @@ function EmployeeTable({ org }: { org: OrgOverview }) {
         <Button size="sm" variant="secondary" icon={<UserPlus className="size-4" />} onClick={() => setImporting(true)} data-testid="org-import">
           批量开通
         </Button>
+        <Button size="sm" variant="secondary" icon={<FileUp className="size-4" />} onClick={() => setOverwriting(true)} data-testid="org-overwrite">
+          导入覆盖
+        </Button>
         <Segmented<StatusFilter>
           value={status}
           onChange={setStatus}
@@ -405,6 +415,15 @@ function EmployeeTable({ org }: { org: OrgOverview }) {
       {leaving && <LeaveDialog emp={leaving} onClose={() => setLeaving(null)} />}
       {rehiring && <RehireDialog emp={rehiring} onClose={() => setRehiring(null)} />}
       {importing && <StaffImportDialog onClose={() => setImporting(false)} />}
+      {overwriting && (
+        <StaffOverwriteDialog
+          onClose={() => setOverwriting(false)}
+          onOpenImport={() => {
+            setOverwriting(false);
+            setImporting(true);
+          }}
+        />
+      )}
       {entry && <MobileEntryDialog onClose={() => setEntry(false)} />}
     </Card>
   );
@@ -450,10 +469,22 @@ function ProfileDialog({ emp, onClose }: { emp: EmployeeProfile; onClose: () => 
   const [empNo, setEmpNo] = useState(emp.empNo ?? '');
   const [phone, setPhone] = useState(emp.phone ?? '');
   const [hireDate, setHireDate] = useState(emp.hireDate ?? '');
+  const [jobTitleId, setJobTitleId] = useState(emp.jobTitleId ? String(emp.jobTitleId) : '');
+  const [grade, setGrade] = useState(emp.grade ?? '');
+  const jobs = useJobTitles();
   const { saving, run } = useOrgWrite(onClose);
   const save = () =>
     run(
-      () => api.put<OrgOverview>(`/api/oa/employees/${emp.staffId}/profile`, { empNo: empNo.trim() || null, phone: phone.trim() || null, hireDate: hireDate || null, version: emp.version }),
+      () =>
+        api.put<OrgOverview>(`/api/oa/employees/${emp.staffId}/profile`, {
+          empNo: empNo.trim() || null,
+          phone: phone.trim() || null,
+          hireDate: hireDate || null,
+          // 职位字典没取回来时不动原来的职位
+          ...(jobs.data ? { jobTitleId: jobTitleId ? Number(jobTitleId) : null } : {}),
+          grade: grade.trim(),
+          version: emp.version,
+        }),
       `已保存 ${emp.name} 的档案`,
     );
   return (
@@ -482,6 +513,21 @@ function ProfileDialog({ emp, onClose }: { emp: EmployeeProfile; onClose: () => 
         </Field>
         <Field label="入职日期" htmlFor="org-hire">
           <Input id="org-hire" type="date" value={hireDate} onChange={(e) => setHireDate(e.target.value)} data-testid="org-profile-hire" />
+        </Field>
+        <Field label="职位" htmlFor="org-job" hint={jobs.isError ? '职位字典没取回来，可以先不改' : '在左边「职位字典」里加'}>
+          <Select id="org-job" value={jobTitleId} onChange={(e) => setJobTitleId(e.target.value)} disabled={!jobs.data} data-testid="org-profile-job">
+            <option value="">未设</option>
+            {(jobs.data ?? [])
+              .filter((j) => j.active || String(j.id) === jobTitleId)
+              .map((j) => (
+                <option key={j.id} value={j.id}>
+                  {j.name}
+                </option>
+              ))}
+          </Select>
+        </Field>
+        <Field label="职级" htmlFor="org-grade" hint="如 P3、主管级，可不填">
+          <Input id="org-grade" value={grade} onChange={(e) => setGrade(e.target.value)} maxLength={20} data-testid="org-profile-grade" />
         </Field>
       </div>
     </Dialog>

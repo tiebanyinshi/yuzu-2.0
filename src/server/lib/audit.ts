@@ -37,6 +37,8 @@ export type AuditAction =
   | 'oa_approval_template_saved'
   | 'oa_holidays_saved'
   | 'oa_staff_imported'
+  | 'oa_job_title'
+  | 'oa_staff_overwrite'
   // OA-16 通讯录与群管理
   | 'oa_im_dept_group_created'
   | 'oa_im_group_dissolved'

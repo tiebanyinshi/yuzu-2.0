@@ -2,12 +2,27 @@
 //   · 没提交的表单记在本机（草稿，按账号 + 模板），下次打开接着填；提交成功清掉。
 //   · 驳回以后「修改后重新提交」：带出原单的内容与附件（附件沿用原来那一份）。
 //   · 提交带操作编号、先记在本机再发（sendErpOp）；没收到结果的在「审批」页上方查回、原样重提或作废，确认前不让再提交。
+//   · 8.3.64（docs/OA_APPROVAL_V2.md 第 4 节）：选模板页按功能区（工单、维修单、行政、人事、财务、通用）分组，可以搜索；
+//     「常用」在最上面：自己置顶的（星标）在前，再按自己用过的次数补满 6 个。自建模板里「发起人自选」的节点提交时选审批人。
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { useQuery } from '@tanstack/react-query';
-import { ChevronLeft, FileText, Paperclip, X } from 'lucide-react';
-import { checkApprovalForm, type ApprovalDetail, type ApprovalField, type ApprovalForm as Form, type ApprovalPage, type ApprovalSaved, type ApprovalTemplate, type HalfDay } from '@shared/oa-approval';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronLeft, FileText, Paperclip, Search, Star, X } from 'lucide-react';
+import {
+  APPROVAL_ZONES,
+  checkApprovalForm,
+  nodeApplies,
+  type ApprovalDetail,
+  type ApprovalField,
+  type ApprovalForm as Form,
+  type ApprovalPage,
+  type ApprovalPerson,
+  type ApprovalSaved,
+  type ApprovalTemplate,
+  type HalfDay,
+  type LaunchTemplate,
+} from '@shared/oa-approval';
 import type { LeaveType, MySchedule, OaAttachment } from '@shared/oa';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
@@ -18,6 +33,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Field, Input, Notice, Select, Skeleton, Textarea } from '../../components/ui';
 import { uploadFile } from './oaImage';
+import { ApprovalIcon } from './approvalIcons';
 
 /** 表单在页面上的样子：金额按元填（提交时换成分），附件留着名字好显示 */
 type Values = Record<string, unknown>;
@@ -82,7 +98,7 @@ function fromForm(fields: readonly ApprovalField[], form: Form, attachments: OaA
 
 export function NewApprovalPage({ code, fromId }: { code: string | null; fromId: number | null }) {
   const { search } = useLocation();
-  const templates = useQuery({ queryKey: ['oa', 'approval-templates'], queryFn: () => api.get<ApprovalTemplate[]>('/api/oa/approval/templates') });
+  const templates = useQuery({ queryKey: ['oa', 'approval-templates'], queryFn: () => api.get<LaunchTemplate[]>('/api/oa/approval/templates') });
   const template = templates.data?.find((t) => t.code === code) ?? null;
   return (
     <>
@@ -102,28 +118,7 @@ export function NewApprovalPage({ code, fromId }: { code: string | null; fromId:
         ) : templates.isError && !templates.data ? (
           <LoadFailed title="审批模板没有取回来" onRetry={() => templates.refetch()} retrying={templates.isFetching} />
         ) : !code ? (
-          <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 md:gap-3" data-testid="oa-approval-templates">
-            {templates.data!.map((t) => (
-              <Link
-                key={t.id}
-                to={`/oa/approvals/new/${t.code}`}
-                className="tap relative rounded-lg border border-line bg-card p-3.5 shadow-card hover:border-line-strong md:p-4"
-                data-testid={`oa-approval-tpl-${t.code}`}
-              >
-                <FileText className="size-6 text-pine" />
-                <p className="mt-2.5 text-[15px] font-bold text-ink md:mt-3">{t.name}</p>
-                <p className="mt-0.5 text-[12.5px] text-ink-3">{t.description}</p>
-              </Link>
-            ))}
-            {/* 报销统一到业财法（8.2.17，WB11）：这里是发起入口，审批规则与执行在业财法 */}
-            {!templates.data!.some((t) => t.code === 'expense') && (
-              <Link to="/oa/gov?box=expense" className="tap relative rounded-lg border border-line bg-card p-3.5 shadow-card hover:border-line-strong md:p-4" data-testid="oa-approval-tpl-expense-gov">
-                <FileText className="size-6 text-pine" />
-                <p className="mt-2.5 text-[15px] font-bold text-ink md:mt-3">报销</p>
-                <p className="mt-0.5 text-[12.5px] text-ink-3">在「业财法审批 → 报销」发起、查看；审批按业财法的规则走</p>
-              </Link>
-            )}
-          </div>
+          <TemplatePicker templates={templates.data!} />
         ) : !template && code === 'expense' ? (
           <Notice tone="info" title="报销已统一到「业财法审批 → 报销」" action={<Link to="/oa/gov?box=expense">去发起</Link>}>
             以前在这里提的报销照旧在「审批」列表里查看。
@@ -135,6 +130,128 @@ export function NewApprovalPage({ code, fromId }: { code: string | null; fromId:
         )}
       </div>
     </>
+  );
+}
+
+const CARD = 'tap relative flex min-w-0 flex-col rounded-lg border border-line bg-card p-3.5 shadow-card hover:border-line-strong md:p-4';
+
+/** 选模板：搜索、常用、按功能区分组；星标置顶 */
+function TemplatePicker({ templates }: { templates: LaunchTemplate[] }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [q, setQ] = useState('');
+  const term = q.trim().toLowerCase();
+  const hit = (t: LaunchTemplate) => !term || t.name.toLowerCase().includes(term) || t.description.toLowerCase().includes(term);
+  const common = useMemo(
+    () =>
+      [...templates.filter((t) => t.favorite), ...templates.filter((t) => !t.favorite && t.usedByMe > 0).sort((a, b) => b.usedByMe - a.usedByMe)].slice(
+        0,
+        Math.max(6, templates.filter((t) => t.favorite).length),
+      ),
+    [templates],
+  );
+  const star = async (t: LaunchTemplate) => {
+    const favorite = !t.favorite;
+    qc.setQueryData<LaunchTemplate[]>(['oa', 'approval-templates'], (old) => old?.map((x) => (x.id === t.id ? { ...x, favorite } : x)));
+    try {
+      await api.put(`/api/oa/approval/templates/${t.id}/favorite`, { favorite });
+    } catch (e) {
+      toast({ tone: 'error', title: favorite ? '没有置顶' : '没有取消置顶', body: errorMessage(e) });
+      void qc.invalidateQueries({ queryKey: ['oa', 'approval-templates'] });
+    }
+  };
+  const card = (t: LaunchTemplate) => (
+    <div key={t.id} className="relative min-w-0">
+      <Link to={`/oa/approvals/new/${t.code}`} className={CARD} data-testid={`oa-approval-tpl-${t.code}`}>
+        <ApprovalIcon name={t.icon} code={t.code} className="size-6 text-pine" />
+        <p className="mt-2.5 truncate pr-6 text-[15px] font-bold text-ink md:mt-3">{t.name}</p>
+        <p className="mt-0.5 line-clamp-2 text-[12.5px] text-ink-3">{t.description}</p>
+      </Link>
+      <button
+        type="button"
+        onClick={() => void star(t)}
+        aria-label={t.favorite ? `取消置顶 ${t.name}` : `置顶 ${t.name}`}
+        aria-pressed={t.favorite}
+        className="tap absolute top-1.5 right-1.5 grid size-9 place-items-center rounded-md text-ink-3 hover:text-yuzu-deep"
+        data-testid={`oa-approval-star-${t.code}`}
+      >
+        <Star className={`size-4 ${t.favorite ? 'fill-yuzu text-yuzu-deep' : ''}`} />
+      </button>
+    </div>
+  );
+  const grid = 'grid grid-cols-2 gap-2.5 md:grid-cols-3 md:gap-3';
+  const shown = templates.filter(hit);
+  return (
+    <div className="space-y-4" data-testid="oa-approval-templates">
+      <div className="relative">
+        <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜模板名称，如 用车、报修、请假" className="pl-9" aria-label="搜索审批模板" data-testid="oa-approval-search" />
+      </div>
+      {!term && common.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-[13px] font-bold text-ink-2">常用</h2>
+          <div className={grid} data-testid="oa-approval-common">
+            {common.map(card)}
+          </div>
+        </section>
+      )}
+      {APPROVAL_ZONES.map((z) => {
+        const list = shown.filter((t) => t.zone === z.key);
+        if (!list.length) return null;
+        return (
+          <section key={z.key} data-testid={`oa-approval-zone-${z.key}`}>
+            <h2 className="mb-2 text-[13px] font-bold text-ink-2">
+              {z.name}
+              <span className="ml-2 font-normal text-ink-3">{z.hint}</span>
+            </h2>
+            <div className={grid}>{list.map(card)}</div>
+          </section>
+        );
+      })}
+      {/* 报销统一到业财法（8.2.17，WB11）：这里是发起入口，审批规则与执行在业财法 */}
+      {!templates.some((t) => t.code === 'expense') && (!term || '报销'.includes(term)) && (
+        <section>
+          <h2 className="mb-2 text-[13px] font-bold text-ink-2">财务 · 报销</h2>
+          <div className={grid}>
+            <Link to="/oa/gov?box=expense" className={CARD} data-testid="oa-approval-tpl-expense-gov">
+              <FileText className="size-6 text-pine" />
+              <p className="mt-2.5 text-[15px] font-bold text-ink md:mt-3">报销</p>
+              <p className="mt-0.5 text-[12.5px] text-ink-3">在「业财法审批 → 报销」发起、查看；审批按业财法的规则走</p>
+            </Link>
+          </div>
+        </section>
+      )}
+      {term && !shown.length && <p className="py-6 text-center text-[13px] text-ink-3">没有名称里带「{q.trim()}」的模板</p>}
+    </div>
+  );
+}
+
+/** 自建模板里「发起人自选」的节点：提交时选审批人 */
+function PicksInput({ template, picks, onChange }: { template: ApprovalTemplate; picks: Record<string, number>; onChange: (p: Record<string, number>) => void }) {
+  const nodes = (template.flow ?? []).filter((n) => n.approver.kind === 'self_select');
+  const people = useQuery({ queryKey: ['oa', 'approval-people'], queryFn: () => api.get<ApprovalPerson[]>('/api/oa/approval/people'), enabled: nodes.length > 0 });
+  const me = useSession().staff.id;
+  if (!nodes.length) return null;
+  if (people.isError && !people.data) return <OptionsFailed label="审批人" onRetry={() => people.refetch()} retrying={people.isFetching} />;
+  return (
+    <div className="space-y-3 rounded-md bg-paper-2 p-3" data-testid="oa-approval-picks">
+      <p className="text-[13px] font-bold text-ink-2">选审批人</p>
+      {nodes.map((n) => (
+        <Field key={n.id} label={n.label} hint={people.isPending ? '正在取在职员工…' : n.when ? '满足条件时才会走到这一级' : undefined}>
+          <Select value={picks[n.id] ?? ''} onChange={(e) => onChange({ ...picks, [n.id]: Number(e.target.value) })} data-testid={`oa-pick-${n.id}`}>
+            <option value="">请选择</option>
+            {(people.data ?? [])
+              .filter((p) => p.id !== me)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {p.department ? `（${p.department}）` : ''}
+                </option>
+              ))}
+          </Select>
+        </Field>
+      ))}
+    </div>
   );
 }
 
@@ -176,6 +293,7 @@ function TemplateForm({ template, fromId }: { template: ApprovalTemplate; fromId
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
+  const [picks, setPicks] = useState<Record<string, number>>({});
   // 还在上传的附件个数：传完才能提交（新附件传完才进表单，Codex 审查 128b492）
   const [uploading, setUploading] = useState(0);
   if (fromId && !values) return from.isError ? <LoadFailed title="原来的单没有取回来" onRetry={() => from.refetch()} retrying={from.isFetching} /> : <Skeleton className="h-60" />;
@@ -192,7 +310,8 @@ function TemplateForm({ template, fromId }: { template: ApprovalTemplate; fromId
   const form = toForm(template.fields, v);
   const checked = checkApprovalForm(template.fields, form);
   const badMoney = template.fields.find((f) => f.type === 'money' && typeof v[f.key] === 'string' && (v[f.key] as string).trim() !== '' && typeof form[f.key] !== 'number');
-  const problem = badMoney ? `${badMoney.label}按元填，最多两位小数` : 'error' in checked ? checked.error : null;
+  const unpicked = (template.flow ?? []).find((n) => n.approver.kind === 'self_select' && nodeApplies(n.when, form) && !picks[n.id]);
+  const problem = badMoney ? `${badMoney.label}按元填，最多两位小数` : 'error' in checked ? checked.error : unpicked ? `请选「${unpicked.label}」的审批人` : null;
 
   const submit = async () => {
     setTouched(true);
@@ -209,7 +328,7 @@ function TemplateForm({ template, fromId }: { template: ApprovalTemplate; fromId
         key: clientKey,
         type: 'oa_approval_submit',
         url: '/api/oa/approvals',
-        body: { clientKey, templateId: template.id, form, previousId: fromId },
+        body: { clientKey, templateId: template.id, form, previousId: fromId, ...(Object.keys(picks).length ? { picks } : {}) },
         summary: `${template.name}${typeof form.title === 'string' ? ` · ${form.title}` : ''}`,
         staffName: session.staff.displayName,
         staffId: session.staff.id,
@@ -235,6 +354,7 @@ function TemplateForm({ template, fromId }: { template: ApprovalTemplate; fromId
       {template.fields.map((f) => (
         <FieldInput key={f.key} field={f} value={v[f.key]} values={v} onChange={(x) => set(f.key, x)} onBusy={(d) => setUploading((n) => n + d)} />
       ))}
+      <PicksInput template={template} picks={picks} onChange={setPicks} />
       {(error || (touched && problem)) && (
         <p className="text-[13px] text-clay" data-testid="oa-approval-problem">
           {error ?? problem}

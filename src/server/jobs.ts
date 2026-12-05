@@ -33,6 +33,7 @@ import { sweepAwayLocks, sweepCashierRequests, sweepRiskAlerts } from './modules
 import { sweepTableRestores } from './modules/tables-v8117';
 import { runAttendanceSettlement } from './modules/oa/attendance-daily';
 import { runAnnualLeaveGrant } from './modules/oa/leave';
+import { runApprovalTimeoutReminders } from './modules/oa';
 import { purgeStaleAttachments } from './modules/oa/attachments';
 import { sweepTrainingUploads } from './modules/training';
 import { runBlobVerify } from './modules/blobs';
@@ -174,6 +175,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('年假发放', '年假发放失败，一小时后重试', async () => {
     const n = await runAnnualLeaveGrant({ sql, config }, now);
     if (n > 0) log.info(`年假发放：${n} 人次`);
+  });
+  // 办公审批超时提醒（8.3.64）：每 10 分钟看一次，待处理的一步等了超过模板的超时小时数，给审批人发一次提醒
+  await step('审批超时提醒', '审批超时提醒失败，10 分钟后重试', async () => {
+    const n = await runApprovalTimeoutReminders(sql, now);
+    if (n > 0) log.info(`审批超时提醒：${n} 步`);
   });
   // 业财法知会日报（P01，docs/APPROVAL_V4.md）：每天 18 点以后把普通知会按人汇总成一条站内信（发过的不再发）
   await step('业财法知会日报', '业财法知会日报没发完，下一分钟接着发', async () => {
