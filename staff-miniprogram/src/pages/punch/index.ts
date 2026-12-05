@@ -391,7 +391,9 @@ Page({
         return;
       }
       let where: { lat: number; lng: number; accuracy: number } | null = null;
-      if (today.group?.gpsRequired || outwork) {
+      // 选了不用人脸的（人脸 2.0，主线 8.3.84 安全审查）：考勤组不要定位也要带位置（取不到就不发，说清楚）
+      const optedOut = !!today.group?.faceRequired && !!today.faceOptedOut;
+      if (today.group?.gpsRequired || outwork || optedOut) {
         try {
           where = await getLocation();
         } catch (e) {
@@ -402,7 +404,7 @@ Page({
           } else if (/auth|deny|denied/i.test(msg)) {
             this.setData({ locationDenied: true, actionError: '打卡要核对位置：请允许微信使用你的位置（只在打卡时取一次）' });
           } else {
-            this.setData({ actionError: '没取到位置：到窗边或室外，打开手机的定位再试' });
+            this.setData({ actionError: optedOut ? '你选了不用人脸，打卡要带定位：到窗边或室外，打开手机的定位再试' : '没取到位置：到窗边或室外，打开手机的定位再试' });
           }
           return;
         }
