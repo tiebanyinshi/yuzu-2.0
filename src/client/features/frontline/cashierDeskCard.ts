@@ -56,7 +56,7 @@ type Toast = (t: { tone: 'success' | 'error' | 'info'; title: string; body?: str
 /** 读卡器打的字恢复成滴卡前的：输入框、命令栏的几样状态 */
 type SwipeSnap = { q: string; cmd: string; itemQ: string; askText: string; payText: string; cursor: number; itemCur: number };
 
-export interface CashierCardOptions {
+interface CashierCardOptions {
   /** 页面现在的样子 */
   desk: {
     ask: Ask | null;

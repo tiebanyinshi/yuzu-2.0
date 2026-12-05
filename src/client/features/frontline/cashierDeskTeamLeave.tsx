@@ -22,7 +22,7 @@ type AskFor = (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
 const TITLE = '本人买单（团队先离场）';
 
 /** 分账说给收银员听的一段（问的时候显示） */
-export function teamSplitText(s: TeamSplit): string {
+function teamSplitText(s: TeamSplit): string {
   const head = `团队「${s.teamName}」（${s.bookingNo}）· ${GROUP_PAY_MODE_LABELS[s.payMode]}`;
   if (s.master) {
     return `${head}。主手牌先走：全团此刻应收 ${formatYuan(s.teamDue ?? 0)}，已预付 ${formatYuan(s.teamPrepaid ?? 0)}${s.needPrepay > 0 ? `，先收团队主牌预付 ${formatYuan(s.needPrepay)}` : ''}；多退少补等最后一起结账`;

@@ -13,7 +13,7 @@ import type { useToast } from '../../components/Toast';
 import type { Ask } from './cashierDeskModel';
 
 /** 问好的一笔预付：金额、方式、谁付的；储值扣的带员工确认时看到的扣款构成 */
-export interface PrepayAnswer {
+interface PrepayAnswer {
   amount: number;
   method: TagDepositMethod;
   payerNote: string;
@@ -21,7 +21,7 @@ export interface PrepayAnswer {
 }
 
 /** 建议金额怎么来的：已挂 − 单项打折 + 门票 + 房费 − 已预付 = 此刻应收（金额是 0 的那几项不写） */
-export function prepayBreakdown(q: PrepayQuote): string {
+function prepayBreakdown(q: PrepayQuote): string {
   const parts = [
     `已挂 ${formatYuan(q.billTotalCents)}`,
     q.lineDiscountCents > 0 ? `− 单项打折 ${formatYuan(q.lineDiscountCents)}` : '',

@@ -61,6 +61,8 @@
 
 ### 3.3 前台写死、后台改不了的（问题 3，多半是经营规则）
 
+**店主 2026-12-05 确认**：下表标「待定」的 CR1–CR6（抹零、整单优惠授权门槛、收款方式、锁牌外出时长、找零 2 倍确认、超时加收预填）都照现在的做法，不改（`docs/PENDING_DECISIONS.md`「收银台抢救」一节）。
+
 | 写死的                                                                                                    | 位置                                                           | 处置                                                                                           |
 | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | 抹零抹到十元（¥593.35 → ¥590），每次要授权，没有开关和每单上限                                            | FL/`cashierDeskActions.ts` `cmdRound`                          | 待定（`PENDING_DECISIONS` 3.2 已有「走优惠并经授权」）；注释「去掉个位以下」与代码不符，修注释 |
@@ -80,8 +82,8 @@
 
 ### 3.5 没人用、重复的代码
 
-- 只在本文件用、可以去掉 `export` 的：FL/`cashierDeskModel.ts` `PAY_METHODS`、`cashierDeskCard.ts` `CashierCardOptions`、`cashierDeskPrepay.ts` `PrepayAnswer` 与 `prepayBreakdown`、`cashierDeskTeamLeave.tsx` `teamSplitText`、`TeamCard.tsx` `teamCardKey` 与 `useVisitTeam`；FDc/`guest.tsx` `useRiskAlerts`、`parts.tsx` `groupShort`、`payments.tsx` 的 `newRow` 等四个、`CheckoutReceipt.tsx` `PerkMarks`、`pending.tsx` 的四个。为用例导出的（`walletBlockReason`、`groupPrepayDue`、`resolveTeam`、`opsPath`、`CASH_RULES_STALE_CODES`）留着。
-- 重复：打折原因两份（见 3.3）；整单打折金额 `discountAmountOf` 前台、服务端各一份（挪进 `src/shared/`，两边用一份）；港元汇率、大额找零看板 `board.rules` 已有，FDc/`payments.tsx` 的 `useCashRules` 又单独请求一次 `/api/frontdesk/rules`。
+- 只在本文件用、可以去掉 `export` 的：FL/`cashierDeskModel.ts` `PAY_METHODS`、`cashierDeskCard.ts` `CashierCardOptions`、`cashierDeskPrepay.ts` `PrepayAnswer` 与 `prepayBreakdown`、`cashierDeskTeamLeave.tsx` `teamSplitText`、`TeamCard.tsx` `teamCardKey` 与 `useVisitTeam`；FDc/`guest.tsx` `useRiskAlerts`、`parts.tsx` `groupShort`、`payments.tsx` 的 `newRow` 等四个、`CheckoutReceipt.tsx` `PerkMarks`、`pending.tsx` 的四个。为用例导出的（`walletBlockReason`、`groupPrepayDue`、`resolveTeam`、`opsPath`、`CASH_RULES_STALE_CODES`）留着。 **处置（8.3.70，#215）**：这 18 个都核对过只在本文件用（全仓 grep，含用例、浏览器用例、脚本、两个小程序），已去掉 `export`；类型检查会报出去掉以后没人用的，没报。
+- 重复：打折原因两份（见 3.3）；整单打折金额 `discountAmountOf` 前台、服务端各一份（挪进 `src/shared/`，两边用一份）；港元汇率、大额找零看板 `board.rules` 已有，FDc/`payments.tsx` 的 `useCashRules` 又单独请求一次 `/api/frontdesk/rules`。 **处置**：打折原因 8.3.67 合一；`discountAmountOf` 8.3.68 合一（#214）；`useCashRules` **留**：它是 60 秒缓存的一次请求，「结账记录」框里也用（那里没有看板），没有前台权限时按默认门槛，换成 `board.rules` 要改这条退路，不值得。
 
 ### 3.6 数据库（后端梳理那一块再查）
 
@@ -94,4 +96,5 @@
 | #210            | 第 1 节方法；第 2 节问题 1、4 修好并加浏览器用例                                                                                     |
 | #212（8.3.66）  | 第 3 节现状清单；3.1 的界面重复去掉；抹零注释与代码对齐；`FRONTLINE_CASHIER_API.md` 锁单已能用的更正                                 |
 | #213（8.3.67）  | 风险手牌「挂账多」读后台客人规则；四组快选原因进后台「快捷原因」（打折原因两份合一）；写死的经营规则记进 `PENDING_DECISIONS` CR1–CR8 |
-| 本 PR（8.3.68） | 整单打折的金额算法前台、服务端合成一份（`src/shared/bill-adjust.ts`），特征化用例锁住结果                                            |
+| #214（8.3.68）  | 整单打折的金额算法前台、服务端合成一份（`src/shared/bill-adjust.ts`），特征化用例锁住结果                                            |
+| 本 PR（8.3.70） | 18 个只在本文件用的导出去掉 `export`；`useCashRules` 核对后留着；v8.3.67、v8.3.68 发版记录                                           |

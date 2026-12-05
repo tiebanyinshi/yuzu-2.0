@@ -210,7 +210,7 @@ export const isBookingOp = (type: FrontdeskOpType) => type.startsWith('booking_'
 export const isTechOp = (type: FrontdeskOpType) => type === 'technician_state';
 /** 房态中心的房间动作（8.1.16）：对象是房间（空间），在「房态中心」处理 */
 /** 房态点单的提交地址（回测整改 P08）：待确认记录按它认是哪间房 */
-export const roomOrderUrl = (roomKey: string) => `/api/room-center/rooms/${roomKey}/orders`;
+const roomOrderUrl = (roomKey: string) => `/api/room-center/rooms/${roomKey}/orders`;
 
 export const isSpaceOp = (type: FrontdeskOpType) => type === 'space_state' || type === 'space_dispatch';
 /** 「收银申请」页的批准（8.2.30）：批准退款申请（记作退款单）、批准反结账申请，回到那一页处理 */
@@ -282,7 +282,7 @@ function patchPending(key: string, patch: Partial<FrontdeskPendingOp>) {
   if (persist(list.map((p) => (p.key === key ? { ...p, ...patch } : p)))) notify();
 }
 
-export function removeFrontdeskPending(key: string) {
+function removeFrontdeskPending(key: string) {
   const list = readAll();
   if (!list.some((p) => p.key === key)) return;
   if (!persist(list.filter((p) => p.key !== key))) settled.add(key);
@@ -387,9 +387,9 @@ export function pendingFor(
 }
 
 /** 发牌的待确认记录多久以内才自动重提（毫秒）：断得太久客人多半已经另外处理了，留给人看 */
-export const AUTO_RESEND_MAX_AGE_MS = 30 * 60_000;
+const AUTO_RESEND_MAX_AGE_MS = 30 * 60_000;
 
-export type ReconcileOutcome =
+type ReconcileOutcome =
   /** 查回：原请求已经生效 */
   | { kind: 'found'; lookup: Extract<FrontdeskOpLookup, { found: true }> }
   /** 没生效，按原编号重提成功（只有发牌会自动重提） */
