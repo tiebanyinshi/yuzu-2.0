@@ -777,10 +777,12 @@ export function nextPunchHint(now: number, _today: string, slots: readonly Punch
     if (s.out) return { ...base, action: 'out', label: '更新下班卡', detail: `${s.name} 已在 ${s.out.localTime} 打过下班卡，再打会更新成这一次${early}` };
     return { ...base, action: 'out', label: '打下班卡', detail: `${s.name} ${shiftClockRange(s)}${s.in ? ` · 上班卡 ${s.in.localTime}` : ' · 上班这一头已请假或出差'}${early}` };
   }
+  // 这一刻归不到任何一条排班：说一下下一班（夜班前一晚还没到「上班可提前」的时候，现在打算休息日打卡）
+  const next = slots.filter((x) => x.windows.start > now).sort((a, b) => a.windows.start - b.windows.start)[0];
   return {
     action: 'rest',
     label: '今日休息',
-    detail: '今天没有已发布的排班',
+    detail: next ? `下一班 ${next.date.slice(5)} ${next.name} ${shiftClockRange(next)}，上班前 ${next.windows.start - next.windows.inFrom} 分钟起打的算这一班` : '今天没有已发布的排班',
     shiftId: null,
     shiftName: null,
     businessDate: null,
