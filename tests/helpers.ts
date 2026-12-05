@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/server/app';
 import { loadConfig, type AppConfig } from '../src/server/config';
@@ -586,6 +589,24 @@ export async function schemaBefore(sql: Sql, first: string): Promise<void> {
  */
 export async function schemaWhere(sql: Sql, keep: (file: string) => boolean): Promise<void> {
   await schemaOf(sql, ALL_MIGRATIONS.filter(keep));
+}
+
+/**
+ * 把库照生产的方式（`migrate`）升到 first 之前（8.3.62 测试瘦身：两份迁移的升级用例共用一次升级）。
+ * 从更早的旧库开始，先写入早那份迁移要核对的旧数据，用它升到 first 之前，再写入 first 要核对的旧数据，最后 `migrate` 升到最新：
+ * 两份迁移各自的旧数据都照旧从各自的旧版本一路升到最新，升级次数减半。只给 `migrate` 看 first 之前的迁移文件（临时目录里的链接）。
+ * 返回这一段应用的迁移；和之后 `migrate` 返回的接起来应等于 `migrationsFrom(更早那份)`。
+ */
+export async function migrateBefore(sql: Sql, first: string): Promise<string[]> {
+  const i = ALL_MIGRATIONS.indexOf(first);
+  if (i < 0) throw new Error(`迁移清单里没有 ${first}`);
+  const dir = await mkdtemp(join(tmpdir(), 'yuzu-migrations-'));
+  try {
+    for (const f of ALL_MIGRATIONS.slice(0, i)) await symlink(fileURLToPath(new URL(`../src/server/migrations/${f}`, import.meta.url)), join(dir, f));
+    return await migrate(sql, () => {}, { dir: pathToFileURL(`${dir}/`) });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 /**

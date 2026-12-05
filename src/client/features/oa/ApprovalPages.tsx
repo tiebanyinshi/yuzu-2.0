@@ -2,9 +2,9 @@
 //   · 列表：待我审批、我发起的、抄送我的、我处理过的（状态筛选、往下翻）；「发起审批」到 ApprovalForm.tsx。
 //   · 详情：表单内容、附件、审批链、时间线；审批人通过 / 驳回（必填原因）/ 转交，发起人撤销 / 催办 / 修改后重新提交，相关的人评论；抄送人打开记已读；等谁审批就能「找他聊」（OA-16）。
 //   · 提交与处理带操作编号、先记在本机再发；没收到结果的在列表页上方查回、原样重提或作废（只看本人的）。
-//   · 8.3.61（docs/OA_APPROVAL_V2.md 第 5 节）：自己建的、或被创建人指定为编辑人的模板，在这里「模板管理」里改
+//   · 8.3.63（docs/OA_APPROVAL_V2.md 第 5 节）：自己建的、或被创建人指定为编辑人的模板，在这里「模板管理」里改
 //     （被指定的普通员工没有后台「办公审批」的入口，店主 2026-12-05「创建人或创建人指定的可以对模板进行编辑」）。
-//   · 8.3.61（docs/OA_APPROVAL_V2.md 第 4 节）：审批人可以「退回」到之前通过过的某一级（写原因，那一级起重新审）；结束了的单可以「归档」，列表里按「已归档」筛。
+//   · 8.3.63（docs/OA_APPROVAL_V2.md 第 4 节）：审批人可以「退回」到之前通过过的某一级（写原因，那一级起重新审）；结束了的单可以「归档」，列表里按「已归档」筛。
 
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
@@ -226,7 +226,7 @@ function timelineLevels(d: ApprovalDetail): TimelineLevel[] {
     .sort((a, b) => a[0] - b[0])
     .map(([seq, rows]) => {
       const last = rows.at(-1)!;
-      // 退回（8.3.61）以后这一级有一份 returned 的旧记录、一份重新等待的新记录：按最新那份算
+      // 退回（8.3.63）以后这一级有一份 returned 的旧记录、一份重新等待的新记录：按最新那份算
       const state: TimelineLevel['state'] = rows.some((r) => r.status === 'rejected')
         ? 'returned'
         : last.status === 'pending'

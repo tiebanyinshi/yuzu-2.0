@@ -192,7 +192,7 @@
 - **金额为 0 的不挑**：同行的适用明细合计为 0（比如门票已经结过、只剩 0 元）时不挑他，挑下一位；一位都挑不出来时不列同行优惠。
 - **几位会员都能带**：每位能享的会员各算一项（各带自己的「同行几位」），一单一种，仍是省得最多的那一项自动带上；不会两位会员各带几位同行叠加。
 - **结账前核对**：按此刻算出的门票（还没挂到账单）一起算，与本人的门票折扣一样；结账事务里在门票挂到账单、会员一行锁住以后按此刻的明细重新算，与员工确认的不一致时拒绝（`MEMBER_DISCOUNT_CHANGED`）。
-- 已做（`src/server/modules/member-discounts.ts` 的 `pickCompanions`、`discountOptions`；后台「会员权益」的折扣类编辑加「起点能带同行几位」与各档阶表；测试 `tests/companion-discount.test.ts`、`tests/upgrade-ticket-extension-defaults.test.ts`）。
+- 已做（`src/server/modules/member-discounts.ts` 的 `pickCompanions`、`discountOptions`；后台「会员权益」的折扣类编辑加「起点能带同行几位」与各档阶表；测试 `tests/companion-discount.test.ts`、`tests/upgrade-r1.test.ts`，8.3.62 前是 `tests/upgrade-ticket-extension-defaults.test.ts`）。
 
 ## 6. 迁移 `047`
 

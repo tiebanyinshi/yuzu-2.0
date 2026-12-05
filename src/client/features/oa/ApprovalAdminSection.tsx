@@ -46,7 +46,7 @@ export function ApprovalAdminSection() {
   const tabs = [
     ...(can('oa.all') ? [{ key: 'all', label: <span data-testid="oaa-tab-all">全部审批单</span> }] : []),
     ...(can('oa.all') ? [{ key: 'board', label: <span data-testid="oaa-tab-board">看板</span> }] : []),
-    // 8.3.61 审批流程模板（新建、设计、发布）：人事行政员工（oa.templateCreate）与管理员
+    // 8.3.63 审批流程模板（新建、设计、发布）：人事行政员工（oa.templateCreate）与管理员
     ...(can('oa.templates') || can('oa.templateCreate') ? [{ key: 'designer', label: <span data-testid="oaa-tab-designer">审批流程模板</span> }] : []),
     ...(can('oa.templates') ? [{ key: 'templates', label: <span data-testid="oaa-tab-templates">模板设置</span> }] : []),
   ];

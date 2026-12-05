@@ -103,7 +103,7 @@ const ProfileInput = z.object({
   empNo: z.string().trim().regex(EMP_NO_PATTERN, '工号为 1–20 位字母、数字、- 或 _').nullable(),
   phone: z.string().trim().regex(PHONE_PATTERN, '手机号为 11 位数字').nullable(),
   hireDate: dateSchema('入职日期').nullable(),
-  /** 8.3.61 职位与职级：不带 = 不改 */
+  /** 8.3.63 职位与职级：不带 = 不改 */
   jobTitleId: z.number().int().positive().nullable().optional(),
   grade: z.string().trim().max(20, '职级最多 20 个字').nullable().optional(),
   version: z.number().int().nonnegative(),

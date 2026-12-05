@@ -1,4 +1,4 @@
-// 审批流程模板管理 2.0（8.3.61，docs/OA_APPROVAL_V2.md 第 2–5 节；店主 2026-12-05《OA审批流程管理系统开发需求文档》第四、五章）：
+// 审批流程模板管理 2.0（8.3.63，docs/OA_APPROVAL_V2.md 第 2–5 节；店主 2026-12-05《OA审批流程管理系统开发需求文档》第四、五章）：
 //   · 新建：有「新建审批模板」（oa.templateCreate）或「审批模板设置」（oa.templates，高级管理员）的人；可从通用审批模型带出字段与节点，
 //     保存成草稿（只有创建人、被指定编辑人、管理员看得到）或直接发布（全员可发起）。带操作编号（client_key），重提拿回同一个。
 //   · 编辑：管理员全部；创建人自己建的；被指定编辑人被指定的那一个（权限按「角色 + 模板级授权」双重判定）。内置模板（请假等，挂接点在代码里）
@@ -116,7 +116,7 @@ async function rowsOf(db: Db, where: Fragment): Promise<Row[]> {
   return db<Row[]>`
     SELECT ${TEMPLATE_COLS(db)}, t.created_by, (SELECT s.display_name FROM staff s WHERE s.id = t.created_by) AS created_by_name,
            (SELECT count(*)::int FROM oa_approvals a WHERE a.template_id = t.id) AS used_count,
-           -- 创建时间、最近一次改动的人与时间（版本日志；8.3.61 之前的内置模板没有）
+           -- 创建时间、最近一次改动的人与时间（版本日志；8.3.63 之前的内置模板没有）
            (SELECT min(v.created_at) FROM oa_template_versions v WHERE v.template_id = t.id) AS created_at,
            lv.updated_by_name, lv.updated_at
     FROM oa_approval_templates t

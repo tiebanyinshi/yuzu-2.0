@@ -167,7 +167,7 @@ export interface ApprovalTemplate {
   active: boolean;
   sort: number;
   version: number;
-  /** 8.3.61：功能区、状态、内置、图标、自建模板的审批节点、可见部门、超时提醒 */
+  /** 8.3.63：功能区、状态、内置、图标、自建模板的审批节点、可见部门、超时提醒 */
   zone: ApprovalZone;
   status: ApprovalTemplateStatus;
   builtin: boolean;
@@ -232,7 +232,7 @@ export interface ApprovalListItem {
   finishedAt: string | null;
   /** 抄送给我的：读过没有 */
   ccReadAt?: string | null;
-  /** 归档的时间（8.3.61） */
+  /** 归档的时间（8.3.63） */
   archivedAt?: string | null;
 }
 export interface ApprovalDetail extends ApprovalListItem {
@@ -247,9 +247,9 @@ export interface ApprovalDetail extends ApprovalListItem {
   nextId: number | null;
   /** 当前待处理的那一步（处理时带上，别人先处理了就拒绝） */
   pendingStepId: number | null;
-  /** 退回能退到哪几级（8.3.61：之前通过过的） */
+  /** 退回能退到哪几级（8.3.63：之前通过过的） */
   returnTargets: { seq: number; label: string; approverName: string }[];
-  /** 发起时的模板版本（8.3.61 以前的单为空） */
+  /** 发起时的模板版本（8.3.63 以前的单为空） */
   templateVersion: number | null;
   can: Record<ApprovalAction | 'resubmit', boolean>;
 }
@@ -305,7 +305,7 @@ export interface ApprovalBoard {
 /** 条件开关适用于哪个模板（后台只给适用的显示） */
 export const CONDITION_TEMPLATE: Record<ApprovalCondition, string> = { leave_over_3_days: 'leave', expense_over_5000: 'expense' };
 
-// ───────────────────────── 8.3.61 审批流程管理 2.0（docs/OA_APPROVAL_V2.md；店主 2026-12-05《OA审批流程管理系统开发需求文档》） ─────────────────────────
+// ───────────────────────── 8.3.63 审批流程管理 2.0（docs/OA_APPROVAL_V2.md；店主 2026-12-05《OA审批流程管理系统开发需求文档》） ─────────────────────────
 
 /** 功能区（需求文档第三章表 2） */
 export const APPROVAL_ZONES = [
@@ -431,7 +431,7 @@ export interface TemplateDraft {
 export interface ManagedTemplate extends ApprovalTemplate {
   createdBy: number | null;
   createdByName: string | null;
-  /** 新建时间；最近一次改动（新建、修改、发布、停用、改编辑人）的人与时间（版本日志，8.3.61 之前的内置模板没有） */
+  /** 新建时间；最近一次改动（新建、修改、发布、停用、改编辑人）的人与时间（版本日志，8.3.63 之前的内置模板没有） */
   createdAt: string | null;
   updatedByName: string | null;
   updatedAt: string | null;
@@ -459,7 +459,7 @@ export const TEMPLATE_ACTION_LABELS: Record<TemplateVersionItem['action'], strin
   editors: '改编辑人',
 };
 /**
- * 新建审批模板、员工信息导入覆盖没收到结果时按操作编号查回（8.3.61，Codex 安全审查 713ae22）：只认本人的；
+ * 新建审批模板、员工信息导入覆盖没收到结果时按操作编号查回（8.3.63，Codex 安全审查 713ae22）：只认本人的；
  * done 已生效（id 是模板或导入批次）/ abandoned 已确认作废 / unknown 查不到（不能断定没生效，可以确认作废）
  */
 export type OaOpState = { state: 'done'; id: number } | { state: 'abandoned' } | { state: 'unknown' };

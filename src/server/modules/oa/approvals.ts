@@ -4,7 +4,7 @@
 //   · 处理（带操作编号 oa_approval_act，审批人的还带页面上看到的节点）：通过、驳回（必填原因）、转交（记转交链）、撤销（发起人，没有人通过过）、
 //     评论（相关的人）、催办（发起人，一小时一次）。
 //   · 列表：待我审批、我处理过的、我发起的、抄送我的；「待我审批」数与「抄送我未读」数。
-//   · 8.3.61（docs/OA_APPROVAL_V2.md）：只能发起已发布、在可见部门里的模板；自建模板的「发起人自选」节点提交时带上选的人（picks）；
+//   · 8.3.63（docs/OA_APPROVAL_V2.md）：只能发起已发布、在可见部门里的模板；自建模板的「发起人自选」节点提交时带上选的人（picks）；
 //     单据记下发起时的模板版本。审批人可以「退回」到之前通过过的某一级（那一级起重新审）；结束了的单可以「归档」（发起人或管全部审批单的人）。
 //     「常用」：每人置顶的模板；超时提醒：节点等了超过模板的超时小时数，给审批人发一次提醒（jobs.ts 每分钟调、十分钟真跑一次）。
 // 加锁（docs/LOCKING.md「办公审批」）：操作编号 → 单据行（FOR UPDATE）→ 节点行 → 附件行 → 模板登记的联动（最后）。
@@ -66,7 +66,7 @@ const ActInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('withdraw'), clientKey: z.uuid(), comment }),
   z.object({ action: z.literal('comment'), clientKey: z.uuid(), comment: comment.refine((c) => c.length > 0, '请写评论') }),
   z.object({ action: z.literal('urge'), clientKey: z.uuid() }),
-  // 8.3.61 退回到之前通过过的某一级（那一级起重新审），要写原因
+  // 8.3.63 退回到之前通过过的某一级（那一级起重新审），要写原因
   z.object({
     action: z.literal('return'),
     clientKey: z.uuid(),
@@ -74,7 +74,7 @@ const ActInput = z.discriminatedUnion('action', [
     toSeq: z.number().int().min(1).max(10),
     comment: comment.refine((c) => c.length > 0, '退回要写原因'),
   }),
-  // 8.3.61 归档：结束了的单
+  // 8.3.63 归档：结束了的单
   z.object({ action: z.literal('archive'), clientKey: z.uuid() }),
 ]);
 const ListQuery = z.object({
@@ -86,7 +86,7 @@ const ListQuery = z.object({
     .string()
     .regex(/^[a-z_]{1,30}$/)
     .optional(),
-  /** 8.3.61：1 = 只看归档了的；不带 = 不含归档了的（待我审批不受影响） */
+  /** 8.3.63：1 = 只看归档了的；不带 = 不含归档了的（待我审批不受影响） */
   archived: z.enum(['0', '1']).optional(),
 });
 
@@ -129,7 +129,7 @@ async function onDuty(db: Db, id: number): Promise<{ name: string } | null> {
 async function submit(tx: Tx, actor: Actor, input: z.infer<typeof SubmitInput>, hash: string, env: LinkEnv): Promise<number> {
   const today = localMinute(env.at, env.timeZone).date;
   const [t] = await tx<ApprovalTemplate[]>`SELECT ${TEMPLATE_COLS(tx)} FROM oa_approval_templates WHERE id = ${input.templateId} FOR SHARE`;
-  // 8.3.61：只给可见部门里的人发起（草稿、停用的照旧在下面拦）
+  // 8.3.63：只给可见部门里的人发起（草稿、停用的照旧在下面拦）
   if (t && t.active && (t.scope ?? []).length && !t.scope.includes(departmentOfPosition(actor.position ?? null) ?? 'company')) throw notFound('审批模板不存在或已停用，请刷新');
   // 报销统一到业财法（8.2.17，WB11）：WCP「审批」里不再发起报销，给出去哪里发起
   if (t && !t.active && t.code === 'expense') throw unprocessable('EXPENSE_MOVED', '报销已统一到「业财法审批 → 报销」，请在那里发起');
@@ -229,7 +229,7 @@ async function act(tx: Tx, actor: Actor, id: number, input: z.infer<typeof ActIn
     await event('comment', { comment: input.comment });
     return;
   }
-  // 归档（8.3.61）：结束了的单，发起人或管全部审批单的人
+  // 归档（8.3.63）：结束了的单，发起人或管全部审批单的人
   if (input.action === 'archive') {
     if (approval.applicantId !== actor.id && !can(actor, 'oa.all')) throw forbidden('只有发起人或管全部审批单的人能归档');
     if (approval.status === 'pending') throw unprocessable('ARCHIVE_PENDING', '审批中的单不能归档');
@@ -276,7 +276,7 @@ async function act(tx: Tx, actor: Actor, id: number, input: z.infer<typeof ActIn
     else await finish(tx, { ...env, actorId: actor.id }, approval, 'approved');
     return;
   }
-  // 退回（8.3.61）：退到之前通过过的某一级，从那一级起重新审（那一级到这一级各复制一步待审，后面的照旧等着）
+  // 退回（8.3.63）：退到之前通过过的某一级，从那一级起重新审（那一级到这一级各复制一步待审，后面的照旧等着）
   if (input.action === 'return') {
     if (input.toSeq >= step.seq) throw unprocessable('RETURN_INVALID', '只能退回到之前的某一级');
     const done = await tx<{ seq: number; label: string; approverId: number }[]>`
@@ -315,7 +315,7 @@ export function registerOaApprovalRoutes(app: FastifyInstance, { sql, config }: 
   const auth = guard();
   registerAttachmentRef('oa_approval', canViewApprovalAttachment);
 
-  // 能发起的模板（8.3.61：已发布、在可见部门里的；带「常用」与我用过几次）
+  // 能发起的模板（8.3.63：已发布、在可见部门里的；带「常用」与我用过几次）
   app.get('/api/oa/approval/templates', { preHandler: auth }, async (req): Promise<LaunchTemplate[]> => {
     const dept = departmentOfPosition(req.actor.position ?? null) ?? 'company';
     const rows = await sql<(ApprovalTemplate & { favorite: boolean; usedByMe: number })[]>`
@@ -328,7 +328,7 @@ export function registerOaApprovalRoutes(app: FastifyInstance, { sql, config }: 
     return rows.map((r) => ({ ...toTemplate(r), favorite: r.favorite, usedByMe: r.usedByMe }));
   });
 
-  // 常用（8.3.61）：置顶 / 取消，只动自己的
+  // 常用（8.3.63）：置顶 / 取消，只动自己的
   app.put('/api/oa/approval/templates/:id/favorite', { preHandler: auth }, async (req): Promise<{ favorite: boolean }> => {
     const { id } = parse(idParam, req.params);
     const { favorite } = parse(z.object({ favorite: z.boolean() }), req.body);
@@ -436,7 +436,7 @@ export function registerOaApprovalRoutes(app: FastifyInstance, { sql, config }: 
   });
 }
 
-// ───────── 超时提醒（8.3.61）：待处理的一步等了超过模板的超时小时数，给审批人发一次提醒 ─────────
+// ───────── 超时提醒（8.3.63）：待处理的一步等了超过模板的超时小时数，给审批人发一次提醒 ─────────
 const remindDue = every(10 * 60_000);
 /** 后台任务（每分钟调一次，十分钟真跑一次）；返回提醒了几步 */
 export async function runApprovalTimeoutReminders(sql: Deps['sql'], at = new Date()): Promise<number> {

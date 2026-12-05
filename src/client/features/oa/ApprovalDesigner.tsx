@@ -1,4 +1,4 @@
-// 审批流程模板（8.3.61，docs/OA_APPROVAL_V2.md 第 2–5 节；店主 2026-12-05《OA审批流程管理系统开发需求文档》第四、五章）：
+// 审批流程模板（8.3.63，docs/OA_APPROVAL_V2.md 第 2–5 节；店主 2026-12-05《OA审批流程管理系统开发需求文档》第四、五章）：
 //   · 列表：全部模板（内置的与自建的），按功能区、状态看；每个模板能做什么由服务端判定好（can）。
 //   · 新建：先选一个通用审批模型（或空白），带出表单字段、审批节点与抄送，再随意增删改；保存成草稿或直接发布。
 //   · 设计器：基本信息（名称、功能区、图标、说明、可见部门、超时提醒）、表单字段（增删改、上下移）、
@@ -900,7 +900,7 @@ function VersionsDialog({ template, onClose }: { template: ManagedTemplate | nul
       ) : q.isError && !q.data ? (
         <LoadFailed title="版本记录没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />
       ) : !q.data!.length ? (
-        <p className="text-[13px] text-ink-3">内置模板在 8.3.61 之前的改动不在这里（在操作审计里）</p>
+        <p className="text-[13px] text-ink-3">内置模板在 8.3.63 之前的改动不在这里（在操作审计里）</p>
       ) : (
         <ol className="space-y-2" data-testid="oad-version-list">
           {q.data!.map((v) => (

@@ -1,4 +1,4 @@
-// 职位字典与员工信息导入覆盖（8.3.61，docs/OA_APPROVAL_V2.md 第 7 节；店主 2026-12-05《OA审批流程管理系统开发需求文档》第七章）。
+// 职位字典与员工信息导入覆盖（8.3.63，docs/OA_APPROVAL_V2.md 第 7 节；店主 2026-12-05《OA审批流程管理系统开发需求文档》第七章）。
 // 职位（job title）与「岗位权限」（staff.position，管权限）分开：职位用于审批人指定、统计，不改权限。
 
 export const JOB_CATEGORIES = [

@@ -5973,8 +5973,8 @@ OA-01（店主 2026-11-22《企业 OA 审批 + 考勤打卡系统需求文档》
 | version | integer |  |  | 1 |  | 乐观并发：后台改档案带着页面看到的版本，别人先改过就不能覆盖 |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
 | updated_by | bigint |  | 是 |  | staff |  |
-| job_title_id | bigint |  | 是 |  | oa_job_titles | 职位（oa_job_titles，8.3.61） |
-| grade | text |  | 是 |  |  | 职级（8.3.61，自由填写，如 P3、主管级） |
+| job_title_id | bigint |  | 是 |  | oa_job_titles | 职位（oa_job_titles，8.3.63） |
+| grade | text |  | 是 |  |  | 职级（8.3.63，自由填写，如 P3、主管级） |
 
 ### staff_stores
 
@@ -7900,7 +7900,7 @@ OA-10 办公审批引擎（docs/OA.md 第 13 节；需求文档五（一））�
 | comment | text |  |  | ''::text |  |  |
 | acted_at | timestamp with time zone |  | 是 |  |  |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
-| reminded_at | timestamp with time zone |  | 是 |  |  | 超时提醒过的时间（8.3.61）：每一步只提醒一次 |
+| reminded_at | timestamp with time zone |  | 是 |  |  | 超时提醒过的时间（8.3.63）：每一步只提醒一次 |
 
 ### oa_approval_templates
 
@@ -7921,7 +7921,7 @@ OA-10 办公审批引擎（docs/OA.md 第 13 节；需求文档五（一））�
 | version | integer |  |  | 1 |  |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
-| zone | text |  |  | 'general'::text |  | 功能区：workorder 工单 / repair 维修单 / admin 行政 / hr 人事 / finance 财务 / general 通用（8.3.61） |
+| zone | text |  |  | 'general'::text |  | 功能区：workorder 工单 / repair 维修单 / admin 行政 / hr 人事 / finance 财务 / general 通用（8.3.63） |
 | status | text |  |  | 'published'::text |  | draft 草稿（创建人、被指定编辑人、管理员看得到）/ published 已发布（全员可发起）/ disabled 停用 / deleted 已删除（不再显示，历史单据照旧）；active = (status = published) |
 | builtin | boolean |  |  | false |  | 内置模板：表单字段与挂接点在代码里（请假扣余额等），后台只改审批人、抄送、说明、状态 |
 | icon | text |  |  | ''::text |  |  |
@@ -7953,8 +7953,8 @@ OA-10 办公审批引擎（docs/OA.md 第 13 节；需求文档五（一））�
 | finished_at | timestamp with time zone |  | 是 |  |  |  |
 | last_urged_at | timestamp with time zone |  | 是 |  |  |  |
 | version | integer |  |  | 1 |  |  |
-| template_version | integer |  | 是 |  |  | 发起时的模板版本（8.3.61）；之前的单为空 |
-| archived_at | timestamp with time zone |  | 是 |  |  | 归档时间（8.3.61）：结束了的单由发起人或管全部审批单的人归档，归档后默认列表不再显示 |
+| template_version | integer |  | 是 |  |  | 发起时的模板版本（8.3.63）；之前的单为空 |
+| archived_at | timestamp with time zone |  | 是 |  |  | 归档时间（8.3.63）：结束了的单由发起人或管全部审批单的人归档，归档后默认列表不再显示 |
 
 ### oa_attachments
 
@@ -8147,7 +8147,7 @@ OA-14 即时通讯：会话与消息（docs/OA.md 第 17 节；需求文档六�
 
 ### oa_job_titles
 
-职位字典（8.3.61，需求文档第七章）：类别 manage 管理 / service 服务 / function 职能 / other 其他；上级职位（层级）、所属部门（部门键）； 已关联员工的不能删、只能停用。审批节点可以按职位指定审批人。与「岗位权限」（staff.position，管权限）分开
+职位字典（8.3.63，需求文档第七章）：类别 manage 管理 / service 服务 / function 职能 / other 其他；上级职位（层级）、所属部门（部门键）； 已关联员工的不能删、只能停用。审批节点可以按职位指定审批人。与「岗位权限」（staff.position，管权限）分开
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8488,7 +8488,7 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 
 ### oa_staff_overwrites
 
-员工信息导入覆盖的批次（8.3.61）：按手机号匹配已有员工、只覆盖表里非空的字段；result 记覆盖、跳过、失败的行；可整批回滚
+员工信息导入覆盖的批次（8.3.63）：按手机号匹配已有员工、只覆盖表里非空的字段；result 记覆盖、跳过、失败的行；可整批回滚
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8505,7 +8505,7 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 
 ### oa_template_editors
 
-审批模板的被指定编辑人（8.3.61）：创建人或管理员指定，只能编辑这一个模板；增删即时生效，变更记在 oa_template_versions
+审批模板的被指定编辑人（8.3.63）：创建人或管理员指定，只能编辑这一个模板；增删即时生效，变更记在 oa_template_versions
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8516,7 +8516,7 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 
 ### oa_template_favorites
 
-员工自己置顶的「常用」审批单（8.3.61）
+员工自己置顶的「常用」审批单（8.3.63）
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8526,7 +8526,7 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 
 ### oa_template_versions
 
-审批模板的版本与操作日志（8.3.61，只追加）：每次新建、修改、发布、停用、启用、删除、改编辑人记一行，带当时的完整内容
+审批模板的版本与操作日志（8.3.63，只追加）：每次新建、修改、发布、停用、启用、删除、改编辑人记一行，带当时的完整内容
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |

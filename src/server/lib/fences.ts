@@ -249,7 +249,7 @@ export const FENCED_OPS = [
   // 8.2.46 业财法审批的发起与处理（员工小程序线要的「确认作废」，迁移 782）
   'gf_create',
   'gf_act',
-  // 8.3.61 新建审批模板、员工信息导入覆盖（迁移 836，Codex 安全审查 713ae22）：编号记在 oa_approval_templates.client_key、oa_staff_overwrites.client_key
+  // 8.3.63 新建审批模板、员工信息导入覆盖（迁移 836，Codex 安全审查 713ae22）：编号记在 oa_approval_templates.client_key、oa_staff_overwrites.client_key
   'oa_template_create',
   'oa_staff_overwrite',
 ] as const;
