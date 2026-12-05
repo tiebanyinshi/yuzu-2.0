@@ -14,6 +14,7 @@ import { areaLabel, areaStatuses } from '@shared/desk-areas';
 import type { CashierMemberHit } from '@shared/cashier-member';
 import { isFreeTicket } from '@shared/checkout';
 import {
+  isPlaceholderTag,
   matchTags,
   normalizeTagCode,
   tagArea,
@@ -200,7 +201,8 @@ export function IssueDeskPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [swapOp.state]);
 
-  const tags = useMemo(() => board.data?.tags ?? [], [board.data]);
+  // 离场占位牌（1205-11）不是实体手牌：发卡台的牌面、在店客人里都不列（那位已经走了，等团队一起结账）
+  const tags = useMemo(() => (board.data?.tags ?? []).filter((t) => !isPlaceholderTag(t.code)), [board.data]);
   // 带着 v、resume 过来（站内通知、顶部「结果待确认」的「去处理」、收银台转过来的）：规矩同旧版发卡台。
   // v：打开这位客人的客人卡（换牌、异常登记的待确认就在卡上处理）；发牌的待确认在接待单上；
   // 结账、挂账、押金、锁牌、单项打折、转项在收银台处理，带着原参数转过去

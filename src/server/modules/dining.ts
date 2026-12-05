@@ -68,7 +68,9 @@ import { MEAL_PERIOD_KEYS } from '@shared/dining-meals';
 
 export async function loadDiningRules(db: Db): Promise<DiningRules> {
   const row = await settingRow<Partial<DiningRules>>(db, 'dining_rules');
-  return { ...DEFAULT_DINING_RULES, ...row?.value };
+  const rules = { ...DEFAULT_DINING_RULES, ...row?.value };
+  // 1205-00 以前存的餐段没有「单独卖」：照以前的做法都能单买
+  return { ...rules, mealPeriods: rules.mealPeriods.map((p) => ({ ...p, sellAlone: p.sellAlone ?? true })) };
 }
 
 // ───────────────────────── 挂账时建出品单（frontdesk/bills.ts 调用） ─────────────────────────
@@ -786,6 +788,8 @@ const RulesInput = z.object({
         start: z.number('时间不正确').int('时间不正确').min(0, '时间不正确').max(1439, '时间不正确'),
         end: z.number('时间不正确').int('时间不正确').min(0, '时间不正确').max(1439, '时间不正确'),
         price: z.number('餐费必须是整数（分）').int('餐费必须是整数（分）').min(0, '餐费不能是负数').max(1_000_000, '餐费最多 ¥10,000'),
+        // 1205-00：票不含这一餐的能不能照价单买（false =「不单独计费」）；旧页面不带的照以前都能单买
+        sellAlone: z.boolean('单独卖不正确').default(true),
       }),
     )
     .length(MEAL_PERIOD_KEYS.length, '四个餐段都要填')

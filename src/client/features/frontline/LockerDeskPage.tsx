@@ -21,7 +21,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CABINET_TIER_LABELS, cabinetTierOf, TAG_ZONES, ZONE_LABELS, type BoardTag, type FrontdeskBoard, type TagException, type TagZone } from '@shared/frontdesk';
+import { CABINET_TIER_LABELS, cabinetTierOf, isPlaceholderTag, TAG_ZONES, ZONE_LABELS, type BoardTag, type FrontdeskBoard, type TagException, type TagZone } from '@shared/frontdesk';
 import { lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
@@ -117,7 +117,7 @@ function LockerDesk() {
   const ra = useReasonAsk(kit, (t) => no(t));
 
   const boardQ = useBoard();
-  const tags = useMemo(() => boardQ.data?.tags ?? [], [boardQ.data]);
+  const tags = useMemo(() => (boardQ.data?.tags ?? []).filter((t) => !isPlaceholderTag(t.code)), [boardQ.data]); // 离场占位牌（1205-11）不是柜子
   const boardRef = useRef<BoardTag[]>(tags);
   boardRef.current = tags;
   const exQ = useQuery({ queryKey: exKey, queryFn: () => api.get<{ tags: TagException[] }>('/api/frontdesk/tag-exceptions') });

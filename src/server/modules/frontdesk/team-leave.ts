@@ -13,12 +13,17 @@
 //     反结账重结的，都不能离场；放行用的预付离场以后不能单独退（tag-deposits.ts），最后一起结账时照押金抵扣；
 //     团里最后一位没离场的不办离场——请团队一起买单；
 //   · 收银台「团队待结」（GET /api/frontdesk/team-leaves）：有人先离场、还没一起结账的团。
-// 加锁顺序（docs/LOCKING.md 第 1 节「团队接待」）：同行组 → 这个团在店的来访（id 升序 FOR UPDATE）；不碰账单、手牌、会员、班次（离场不收钱，
-// 预付是另一笔收押金的操作）。分账在锁住以后用同一个事务重算（与结账核对同一个口径），页面看到的不算数。
+//   · 1205-11（店主 2026-12-05，迁移 856 / 857）：不是主手牌的成员离场时手牌交回、马上能发给别的客人——离场那一次来访在同一个事务里
+//     换到一张「离场占位牌」上（牌号「原牌号离」，停用、已删除、没有芯片号；记一条换牌记录），实体手牌上就没有在店的来访了，
+//     按牌号、芯片号找在店客人的地方都只会找到实体手牌上的新客人；离场那位锁着的账照旧挂在团里，跟主手牌一起结。主手牌先走不收回手牌。
+// 加锁顺序（docs/LOCKING.md 第 1 节「团队接待」）：这张来访的手牌（FOR UPDATE，与发牌、换牌同一把）→ 同行组 → 这个团在店的来访
+// （id 升序 FOR UPDATE）；不碰账单、会员、班次（离场不收钱，预付是另一笔收押金的操作）。分账在锁住以后用同一个事务重算（与结账核对同一个口径），
+// 页面看到的不算数。
 
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { masterCovers, type GroupCoverRules, type GroupPayMode, type TeamPendingItem, type TeamSplit, type TeamSplitLine } from '@shared/group-reception';
+import { TAG_PLACEHOLDER_MARK } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { guard } from '../../auth/guard';
 import type { Db, Tx } from '../../db';
@@ -185,22 +190,54 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
   return { ...base, lines, masterAmount, selfAmount, prepaid, teamDue, teamPrepaid, needPrepay, blockers, ...(master ? { noTicketTags } : {}) };
 }
 
+/** 离场收回手牌时换牌记录的原因 */
+const TAG_RELEASE_REASON = '团队成员先离场，手牌收回';
+
+interface HeldTag {
+  id: number;
+  storeId: number;
+  code: string;
+  zone: string;
+  kind: string;
+  vipLevel: number | null;
+  isSynthetic: boolean;
+}
+
+/**
+ * 离场占位牌（1205-11）：牌号「原牌号离」，同一张实体手牌第二次起「离2」「离3」……（一次离场一张，不重复用）；分区、柜型照抄（自检核对分区），
+ * 停用、标已删除、没有芯片号（手牌池、手牌管理、柜况、导入都不列，发不出去）。调用方已锁住实体手牌：同一张牌的占位牌一张一张建，
+ * 牌号不会撞（别的手牌的牌号不同，「离」前面的部分就不同）
+ */
+async function insertPlaceholder(tx: Tx, tag: HeldTag, staffId: number, at: Date): Promise<{ id: number; code: string }> {
+  const prefix = `${tag.code}${TAG_PLACEHOLDER_MARK}`;
+  const used = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE store_id = ${tag.storeId} AND code LIKE ${`${prefix}%`}`;
+  const n = used.reduce((max, r) => Math.max(max, r.code === prefix ? 1 : Number(r.code.slice(prefix.length)) || 0), 0);
+  const code = n === 0 ? prefix : `${prefix}${n + 1}`;
+  const [row] = await tx<{ id: number }[]>`
+    INSERT INTO hand_tags (store_id, code, zone, kind, vip_level, active, is_synthetic, placeholder_of, deleted_at, deleted_by)
+    VALUES (${tag.storeId}, ${code}, ${tag.zone}, ${tag.kind}, ${tag.vipLevel}, false, ${tag.isSynthetic}, ${tag.id}, ${at}, ${staffId})
+    RETURNING id`;
+  return { id: Number(row!.id), code };
+}
+
 /** 办离场：返回这张手牌的来访详情 */
 export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: OpContext) {
   const { clientKey: key } = parse(TeamLeaveInput, raw);
   const requestHash = hashRequest({ op: 'team_leave', visitId });
   await runIdempotent(deps, { key, opType: 'team_leave', requestHash }, async (tx) => {
     const at = ctx.at ?? new Date();
-    // 同行组 → 这个团在店的来访（id 升序）：与结账同一个顺序，两边排队
-    const [peek] = await tx<{ groupId: number | null }[]>`SELECT group_id FROM visits WHERE id = ${visitId} AND store_id = ${currentStoreId()}`;
+    // 手牌 → 同行组 → 这个团在店的来访（id 升序）：手牌与发牌、换牌同一个方向，同行组 → 来访与结账同一个顺序，两边排队
+    const [peek] = await tx<{ groupId: number | null; tagId: number }[]>`SELECT group_id, tag_id FROM visits WHERE id = ${visitId} AND store_id = ${currentStoreId()}`;
     if (!peek) throw notFound('来访记录不存在，请刷新后重试');
     if (peek.groupId === null) throw conflict('NOT_TEAM', '这张手牌不在团队里，照常结账');
+    const [tag] = await tx<HeldTag[]>`SELECT id, store_id, code, zone, kind, vip_level, is_synthetic FROM hand_tags WHERE id = ${peek.tagId} FOR UPDATE`;
     await lockGroups(tx, [peek.groupId]);
     const mates = await tx<{ id: number }[]>`SELECT id FROM visits WHERE group_id = ${peek.groupId} AND status = 'open'`;
     const locked = await lockVisits(tx, [visitId, ...mates.map((m) => Number(m.id))]);
     const me = locked.get(visitId)!;
     assertOpen(me);
-    if (me.groupId !== peek.groupId) throw conflict('VISIT_CHANGED', '同行组刚刚有变化，请刷新后重试');
+    // 锁住以后再核对：同行组没变、这期间没换过牌（换牌先锁手牌，换走了的这里看得到）
+    if (me.groupId !== peek.groupId || Number(me.tagId) !== Number(peek.tagId)) throw conflict('VISIT_CHANGED', '同行组或手牌刚刚有变化，请刷新后重试');
     const split = await teamSplitOf(tx, deps, visitId, at);
     if (!split) throw conflict('NOT_TEAM', '这张手牌不在团队里，照常结账');
     if (split.blockers.length) throw conflict('TEAM_LEAVE_BLOCKED', split.blockers[0]!, { blockers: split.blockers });
@@ -210,14 +247,23 @@ export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: 
         : `自付的部分 ${formatYuan(split.selfAmount)}，已预付 ${formatYuan(split.prepaid)}，还差 ${formatYuan(split.needPrepay)}`;
       throw conflict('PREPAY_REQUIRED', `${what}；先按「本人买单」收预付（现金类），再离场`, { needPrepay: split.needPrepay });
     }
+    // 1205-11：不是主手牌的成员离场，手牌收回（换到一张离场占位牌上），实体手牌马上能发给别的客人
+    const placeholder = split.master ? null : await insertPlaceholder(tx, tag!, ctx.actor.id, at);
     // 来访保护函数只在这个事务里（yuzu.team_leave = on）许写离场与门票计到的时间；账单锁住（已锁着的照旧）
     await tx`SELECT set_config('yuzu.team_leave', 'on', true)`;
     await tx`
       UPDATE visits SET team_left_at = ${at}, team_left_by = ${ctx.actor.id}, ticket_end_at = ${at},
                         bill_locked_at = coalesce(bill_locked_at, ${at}), bill_locked_by = coalesce(bill_locked_by, ${ctx.actor.id}),
-                        bill_lock_reason = CASE WHEN bill_locked_at IS NULL THEN '团队成员已离场' ELSE bill_lock_reason END
+                        bill_lock_reason = CASE WHEN bill_locked_at IS NULL THEN '团队成员已离场' ELSE bill_lock_reason END,
+                        tag_id = ${placeholder?.id ?? peek.tagId}
       WHERE id = ${visitId}`;
     await tx`SELECT set_config('yuzu.team_leave', 'off', true)`;
+    if (placeholder) {
+      // 换牌记录（同换牌）：操作记录里写「换牌 A012 → A012离」，按手牌核对来访时段（自检 ⑩、补录）也照它分段
+      await tx`
+        INSERT INTO visit_tag_changes (visit_id, from_tag_id, to_tag_id, reason, old_tag_locked, operator_id, created_at)
+        VALUES (${visitId}, ${tag!.id}, ${placeholder.id}, ${TAG_RELEASE_REASON}, false, ${ctx.actor.id}, ${at})`;
+    }
     await saveKey(tx, key, 'team_leave', requestHash, visitId, ctx.actor.id);
     await writeAudit(tx, {
       staffId: ctx.actor.id,
@@ -235,6 +281,7 @@ export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: 
         selfAmount: split.selfAmount,
         prepaid: split.prepaid,
         ...(split.master ? { teamDue: split.teamDue, teamPrepaid: split.teamPrepaid } : {}),
+        ...(placeholder ? { releasedTag: tag!.code, placeholder: placeholder.code } : {}),
       },
       ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),

@@ -60,9 +60,10 @@ import { lockQueue, syncLeaveToday } from './clockroom';
 import { businessDate } from './frontdesk/common';
 import { approvedLeavesOn, groupNames, scheduleOn } from './technician-day';
 import { ApplyInput, loadRotas, rotaPlanCells, saveRotas } from './technician-rota';
-import { loadTechnicianKinds, loadTechnicians } from './technicians';
+import { loadCategoryItems, loadTechnicianKinds, loadTechnicians } from './technicians';
 import { technicianPhotoUrl } from '@shared/technician-ranking';
 import { maskPhone } from '@shared/mask';
+import { unlistedText } from '@shared/technicians';
 
 /** 组别、班次、排班的保存之间串行（都是管理动作，不频繁）；按门店各一把 */
 const lockTechAdmin = (tx: Tx) => tx`SELECT pg_advisory_xact_lock(hashtext(${currentStoreId() === DEFAULT_STORE_ID ? 'technician_admin' : `technician_admin:${currentStoreId()}`}))`;
@@ -127,6 +128,7 @@ async function adminView(db: Db, deps: Deps, canManage: boolean, canPhone = fals
     canPhone,
     kinds: await loadTechnicianKinds(db),
     categories: categories.map((c) => c.category),
+    categoryItems: await loadCategoryItems(db),
     technicians,
     groups: await loadGroups(db),
     shifts: await loadShifts(db),
@@ -323,14 +325,22 @@ const AdjustInput = z.object({
 const sameCell = (a: { shiftId: number | null; rest: boolean }, b: { shiftId: number | null; rest: boolean }) => a.shiftId === b.shiftId && a.rest === b.rest;
 const EMPTY_CELL = { shiftId: null, rest: false } as const;
 
-/** 核对要排的技师（在职、是这家店的）与班次（在用），返回班次的名字 */
+/**
+ * 核对要排的技师（在职、是这家店的）与班次（在用），返回班次的名字。技师按 id 升序加共享锁（1205-10：
+ * 与名册里设为未挂牌串行，锁到以后读的是挂没挂牌的最新一版）
+ */
 async function checkScheduleTargets(tx: Tx, technicianIds: number[], shiftIds: number[]) {
-  const techs = await tx<{ id: number; techNo: string; name: string }[]>`
-    SELECT id, tech_no, name FROM technicians WHERE id IN ${tx(technicianIds)} AND active AND store_id = ${currentStoreId()}`;
+  const techs = await tx<{ id: number; techNo: string; name: string; listed: boolean }[]>`
+    SELECT id, tech_no, name, listed FROM technicians WHERE id IN ${tx(technicianIds)} AND active AND store_id = ${currentStoreId()} ORDER BY id FOR SHARE`;
   if (techs.length !== technicianIds.length) throw unprocessable('SCHEDULE_TECH_INVALID', '有技师不存在或已停用，请刷新后重试');
   const shifts = shiftIds.length ? await tx<{ id: number; name: string }[]>`SELECT id, name FROM technician_shifts WHERE id IN ${tx(shiftIds)} AND active AND store_id = ${currentStoreId()}` : [];
   if (shifts.length !== shiftIds.length) throw unprocessable('SCHEDULE_SHIFT_INVALID', '有班次不存在或已停用，请刷新后重试');
   return { techs: new Map(techs.map((t) => [t.id, t])), shifts: new Map(shifts.map((s) => [s.id, s.name])) };
+}
+
+/** 未挂牌的不能排上班次（1205-10；排休、清空照旧可以） */
+function assertListedFor(t: { techNo: string; name: string; listed: boolean }, cell: { shiftId: number | null }) {
+  if (cell.shiftId !== null && !t.listed) throw unprocessable('TECHNICIAN_UNLISTED', unlistedText(t));
 }
 
 async function writeCell(tx: Tx, c: ScheduleCell, before: { shiftId: number | null; rest: boolean }, kind: ScheduleChangeKind, extra: { reason?: string; swapWith?: number }, staffId: number) {
@@ -376,6 +386,7 @@ async function writePlan(deps: Deps, cells: ScheduleCell[], ctx: OpContext, sour
     for (const c of cells) {
       const before = current.get(`${c.technicianId}|${c.date}`) ?? EMPTY_CELL;
       if (sameCell(before, c)) continue;
+      assertListedFor(techs.get(c.technicianId)!, c);
       if (c.date === today && !sameCell(before, EMPTY_CELL)) {
         const t = techs.get(c.technicianId)!;
         throw unprocessable('SCHEDULE_TODAY_NEEDS_REASON', `${t.techNo} 号 ${t.name}今天已经排了班，要改请用「临时调班」（要写原因）`);
@@ -421,12 +432,15 @@ async function adjustSchedule(deps: Deps, raw: unknown, ctx: OpContext): Promise
     if (swapWithId !== null) {
       const theirs = current.get(swapWithId) ?? EMPTY_CELL;
       if (sameCell(mine, theirs)) throw conflict('SCHEDULE_NO_CHANGE', `${who(a.technicianId)}与${who(swapWithId)}这一天排的一样，不用对调`);
+      assertListedFor(techs.get(a.technicianId)!, theirs);
+      assertListedFor(techs.get(swapWithId)!, mine);
       await writeCell(tx, { technicianId: a.technicianId, date: a.date, shiftId: theirs.shiftId, rest: theirs.rest }, mine, 'swap', { reason: a.reason, swapWith: swapWithId }, ctx.actor.id);
       await writeCell(tx, { technicianId: swapWithId, date: a.date, shiftId: mine.shiftId, rest: mine.rest }, theirs, 'swap', { reason: a.reason, swapWith: a.technicianId }, ctx.actor.id);
       summary = `临时调班 ${a.date}：${who(a.technicianId)}与${who(swapWithId)}对调（${a.reason}）`;
     } else {
       const next = { shiftId: a.rest ? null : a.shiftId, rest: a.rest };
       if (sameCell(mine, next)) throw conflict('SCHEDULE_NO_CHANGE', `${who(a.technicianId)}这一天本来就是这样排的`);
+      assertListedFor(techs.get(a.technicianId)!, next);
       await writeCell(tx, { technicianId: a.technicianId, date: a.date, ...next }, mine, 'adjust', { reason: a.reason }, ctx.actor.id);
       summary = `临时调班 ${a.date}：${who(a.technicianId)}改成${next.rest ? '排休' : next.shiftId === null ? '没排' : `「${shifts.get(next.shiftId)}」`}（${a.reason}）`;
     }

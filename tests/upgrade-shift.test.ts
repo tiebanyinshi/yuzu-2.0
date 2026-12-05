@@ -130,6 +130,8 @@ beforeAll(async () => {
   await sql`CREATE TABLE meal_entries (id bigint, line_id bigint, visit_id bigint)`;
   // 票种含几餐（8.2.8，600 才有）：现版本读票种时带上，写入期间临时加列，迁移前删掉
   await sql`ALTER TABLE ticket_types ADD COLUMN meals_12h smallint NOT NULL DEFAULT 0, ADD COLUMN meals_24h smallint NOT NULL DEFAULT 0`;
+  // 票种含哪几餐、每餐价、时段票（1205-00，852 才有）：现版本读票种时带上，写入期间临时加列（都是空 = 以前的做法），迁移前删掉
+  await sql`ALTER TABLE ticket_types ADD COLUMN meal_periods text[] NOT NULL DEFAULT '{}', ADD COLUMN meal_prices jsonb NOT NULL DEFAULT '{}', ADD COLUMN window_start smallint, ADD COLUMN window_end smallint`;
   // 现版本结账时取用整单打折、减免（8.3.30，806 才有）：写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE visit_bill_adjustments (id bigint, visit_id bigint, visit_ids bigint[], kind text, rate_bp integer, base_cents integer, amount_cents integer, reason text, status text, operator_id bigint, approved_by bigint, grant_id uuid, checkout_id bigint, created_at timestamptz)`;
   // 现版本结账按门票降了几档计价（8.3.31，808 才有）：写入期间临时加列（都不降），迁移前删掉
@@ -201,6 +203,7 @@ beforeAll(async () => {
   await sql`DROP TABLE visit_group_buys`;
   await sql`DROP TABLE meal_entries`;
   await sql`ALTER TABLE ticket_types DROP COLUMN meals_12h, DROP COLUMN meals_24h`;
+  await sql`ALTER TABLE ticket_types DROP COLUMN meal_periods, DROP COLUMN meal_prices, DROP COLUMN window_start, DROP COLUMN window_end`;
   await sql`DROP TABLE tag_deposits`;
   await sql`DROP TABLE bill_supplements`;
   await sql`ALTER TABLE hand_tags DROP COLUMN service_status, DROP COLUMN service_note`;

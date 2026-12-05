@@ -202,9 +202,9 @@ export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpCon
       const r = byNo.get(p.techNo)!;
       await tx`
         INSERT INTO technicians (store_id, tech_no, name, gender, grade, skills, active, sort_order, note, created_by, nickname, kind, hired_on, group_id,
-                                 phone, height_cm, weight_kg, star)
+                                 phone, height_cm, weight_kg, star, listed)
         VALUES (${storeId}, ${r.techNo}, ${r.name}, ${r.gender ?? f.defaultGender!}, ${r.grade}, '{}'::text[], true, 0, '', ${ctx.actor.id}, ${r.nickname}, '', ${r.hiredOn},
-                ${groupOf(r.group)}, ${r.phone ?? ''}, ${r.heightCm}, ${r.weightKg}, ${r.star})`;
+                ${groupOf(r.group)}, ${r.phone ?? ''}, ${r.heightCm}, ${r.weightKg}, ${r.star}, true)`;
     }
     const updates = preview.rows.filter((x) => x.action === 'update').sort((a, b) => existing.get(a.techNo)!.id - existing.get(b.techNo)!.id);
     for (const p of updates) {

@@ -102,8 +102,8 @@ async function returnOne(sql: Sql, leaveId: number, technicianId: number, today:
   return sql.begin(async (tx: Tx) => {
     await setTxTimeouts(tx);
     await lockQueue(tx);
-    const [t] = await tx<{ id: number; techNo: string; name: string; active: boolean; suspendedAt: string | null }[]>`
-      SELECT id, tech_no, name, active, suspended_at FROM technicians WHERE id = ${technicianId} FOR UPDATE`;
+    const [t] = await tx<{ id: number; techNo: string; name: string; active: boolean; listed: boolean; suspendedAt: string | null }[]>`
+      SELECT id, tech_no, name, active, listed, suspended_at FROM technicians WHERE id = ${technicianId} FOR UPDATE`;
     const [l] = await tx<{ status: string; returnedAt: string | null; fromDate: string; toDate: string; autoReturn: boolean }[]>`
       SELECT status, returned_at, from_date::text AS from_date, to_date::text AS to_date, auto_return FROM technician_leaves WHERE id = ${leaveId} FOR UPDATE`;
     if (!t || !l || l.status !== 'approved' || l.returnedAt || !l.autoReturn || l.toDate >= today) return false;
@@ -113,8 +113,8 @@ async function returnOne(sql: Sql, leaveId: number, technicianId: number, today:
     const st = (await statusMap(tx, today)).get(t.id);
     const restToday = (await scheduleOn(tx, today)).get(t.id)?.rest ?? false;
     const stale = l.toDate < plusDays(today, -RETURN_GRACE_DAYS);
-    // 今天已经有人动过（手动上牌、下牌、又设了休假）、又在休假里、排休、停牌、停用、休完太久的：只记处理过，不上牌
-    if (!t.active || t.suspendedAt || rec?.businessDate === today || st?.approvedLeave || restToday || stale) {
+    // 今天已经有人动过（手动上牌、下牌、又设了休假）、又在休假里、排休、停牌、停用、未挂牌（1205-10）、休完太久的：只记处理过，不上牌
+    if (!t.active || !t.listed || t.suspendedAt || rec?.businessDate === today || st?.approvedLeave || restToday || stale) {
       await mark();
       return false;
     }

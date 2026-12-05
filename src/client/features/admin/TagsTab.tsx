@@ -45,6 +45,7 @@ import { SubPane } from '../../components/SubNav';
 import { AdminPage } from './AdminShell';
 import { BuyCodesCard } from './BuyCodesCard';
 import { CashierRulesCard } from './CashierRulesCard';
+import { BillingRulesCard } from './BillingRulesCard';
 import { GuestRulesCard } from './GuestRulesCard';
 
 type AdminTag = HandTag & { cabinetTier: CabinetTier | null; inUse: boolean; lockedByName: string | null; lockedAt: string | null; cardUid: string | null };
@@ -95,6 +96,14 @@ export function TagsTab() {
             onSaved={() => {
               refresh();
               toast({ tone: 'success', title: '收银台规则已保存' });
+            }}
+          />
+          {/* 门店需求 1205-00 / 1205-18：手牌结账的服务费与自动抹零 */}
+          <BillingRulesCard
+            rules={rules.data}
+            onSaved={() => {
+              refresh();
+              toast({ tone: 'success', title: '服务费与抹零已保存' });
             }}
           />
           {/* 8.1.44 收银台买角：数字代号 → 项目（清单待业务提供） */}

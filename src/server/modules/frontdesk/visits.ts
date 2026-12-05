@@ -57,7 +57,7 @@ import { getRefund } from './refunds';
 import { getStay } from '../rooms';
 import { getTableSession } from '../tables';
 import { closeUsagesOfVisits, getUsage } from '../usages';
-import { resolveTicketType, ticketAuthRequired, visitTicket } from './tickets';
+import { assertTicketWindow, resolveTicketType, ticketAuthRequired, visitTicket } from './tickets';
 import { lineTechnicianSql } from '../technicians';
 import { loadVipLockerRules } from '../vip-lockers';
 import { assertVipAllowed, consumeVipShortfalls, memberLockerGrades, vipShortfalls } from './vip';
@@ -245,6 +245,8 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
     // 票种：留存选定时的票价，结账时按在店时长计算门票；选免票的客人要当场授权（同一次接待一次授权）。
     // 店主 2026-12-04「免票和降档也放开」：8.3.50 起（TICKET_AUTH_ENABLED 关着）选免票不用授权，带来的授权编号也不核销
     const tickets = await Promise.all(input.guests.map((g) => resolveTicketType(tx, g.ticketTypeId)));
+    // 1205-00：时段票（夜间票）只能在时段里开（接待这一刻就是入场的时刻；补录的按补录的时刻）
+    for (const t of tickets) if (t) assertTicketWindow(t, { at, checkedInAt: at }, deps.config.timezone);
     const allFree = input.guests.flatMap((g, i) => {
       const t = tickets[i];
       return t && isFreeTicket(t) ? [{ tagCode: g.tagCode, ticketTypeId: t.id, name: t.name, free: true }] : [];
@@ -504,6 +506,9 @@ export async function swapTag(deps: Deps, visitId: number, raw: SwapInputData, c
     const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
     assertOpen(visit);
     if (visit.tagId !== peek.tagId) throw conflict('VISIT_CHANGED', '这位客人刚刚已换过牌，请刷新后再操作');
+    // 团队成员已离场（8.3.39；1205-11 起手牌已收回、挂在占位牌上）：人已经走了，不再换牌
+    const [left] = await tx<{ teamLeftAt: Date | null }[]>`SELECT team_left_at FROM visits WHERE id = ${visit.id}`;
+    if (left?.teamLeftAt) throw conflict('TEAM_LEFT', `手牌 ${peek.code} 的团队客人已经离场，不能再换牌；等团队一起结账`);
     // 补录接待的客人：手牌之后又发给了别人时，换牌也不能绕过，要先按纸质单补录结账时间
     await assertNotReused(tx, at, [visit.id], deps.config.timezone);
     const from = tags.get(peek.code)!;
@@ -1170,7 +1175,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     remarks: await visitRemarks(db, v.id, v.groupId),
     guest: await guestProfile(db, v, guestRules),
     // 8.3.32 门票打折：在店的客人带上门票上有效的那条（按此刻的门票算）
-    ticket: await withTicketDiscount(db, v.id, v.status === 'open', await visitTicket(db, v.id, v.closedAt ? new Date(v.closedAt) : new Date(now!.now), today)),
+    ticket: await withTicketDiscount(db, v.id, v.status === 'open', await visitTicket(db, v.id, v.closedAt ? new Date(v.closedAt) : new Date(now!.now), today, timezone)),
     checkout: lastCheckout ? { id: lastCheckout.id, checkoutNo: lastCheckout.checkoutNo, status: lastCheckout.status } : null,
     bill: { id: v.billId, billNo: v.billNo, status: v.billStatus, amountCents: v.amountCents, lineCount: v.lineCount, discountCents },
     lines,

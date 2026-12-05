@@ -45,7 +45,7 @@ export function TechnicianPicker({
   const genders = new Set(all.map((t) => t.gender));
   const shown = gender === 'all' ? all : all.filter((t) => t.gender === gender);
   // 能做这个项目的技师里今日钟数最少的（都一样多时不标）
-  const clocks = all.filter((t) => rules && !canServe(t, item, rules.tierByGrade)).map((t) => t.todayClocks);
+  const clocks = all.filter((t) => rules && (t.listed || backfill) && !canServe(t, item, rules.tierByGrade)).map((t) => t.todayClocks);
   const fewest = clocks.length && Math.min(...clocks) < Math.max(...clocks) ? Math.min(...clocks) : null;
 
   return (
@@ -112,7 +112,8 @@ export function TechnicianPicker({
                         : q.booking?.locked
                           ? `${formatTime(q.booking.startsAt)} 有预约，已锁给预约的客人`
                           : null;
-            const why = canServe(t, item, rules.tierByGrade) ?? rotationWhy;
+            // 1205-10：未挂牌的不能派钟（补录纸质单照旧能选）
+            const why = (t.listed || backfill ? null : '未挂牌') ?? canServe(t, item, rules.tierByGrade) ?? rotationWhy;
             const charged = tierFor(t, item, tier, rules.tierByGrade);
             const price = tierPrice(item.prices, charged);
             return (

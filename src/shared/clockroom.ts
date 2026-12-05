@@ -279,14 +279,16 @@ export const EMPTY_TECH_QUERY: TechQuery = { text: '', kinds: [], categories: []
 /** 现在有没有生效的条件 */
 export const techQueryActive = (q: TechQuery) => normalizeQuery(q.text) !== '' || q.kinds.length > 0 || q.categories.length > 0 || q.status !== 'all';
 
-type QueryTech = Pick<BoardTechnician, 'active' | 'name' | 'nickname' | 'techNo' | 'kind' | 'skills' | 'suspendedAt' | 'busy' | 'state' | 'position'> & { todayClocks?: number };
+type QueryTech = Pick<BoardTechnician, 'active' | 'name' | 'nickname' | 'techNo' | 'kind' | 'skills' | 'suspendedAt' | 'busy' | 'state' | 'position'> &
+  Partial<Pick<BoardTechnician, 'listed'>> & { todayClocks?: number };
 
-/** 按条件筛出在职的技师 */
+/** 按条件筛出在职、挂了牌（1205-10）的技师 */
 export function filterBoardTechnicians<T extends QueryTech>(list: readonly T[], q: TechQuery): T[] {
   const text = normalizeQuery(q.text);
   return list.filter(
     (t) =>
       t.active &&
+      t.listed !== false &&
       (q.status === 'all' || techFilterOf(t, true) === q.status) &&
       (q.kinds.length === 0 || q.kinds.includes(t.kind)) &&
       (q.categories.length === 0 || q.categories.some((c) => servesCategory(t, c))) &&

@@ -22,6 +22,7 @@ import { companyGrantFits, CompanyPayRow, companyRequest } from './CompanyPayRow
 import { maskPhone, PAYMENT_METHODS } from '@shared/labels';
 import { formatHkd, hkdDue, hkdWorth, rateText as hkdRateText } from '@shared/cashier-v8230';
 import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, type FrontdeskRules } from '@shared/frontdesk';
+import { checkoutRoundOff, type RoundOffPlan } from '@shared/frontdesk-billing';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
@@ -208,6 +209,11 @@ export function usePayRows(opts: {
    * 不能再用券与优惠 / 免单（二选一）。problem 是分配不下（例如选的次数多于能抵的份数）
    */
   countCard?: { amount: number; payments: Extract<PaymentBody, { method: 'count_card' }>[]; problem: string | null } | null;
+  /**
+   * 自动抹零（门店需求 1205-18，只有手牌结账）：结账核对给的档与能记的行；按收款里的会员折扣、次卡、券、团购券、优惠算这次抹多少
+   * （@shared/frontdesk-billing，与结账同一个算法），还差 = 应收 − 抹零 − 已收
+   */
+  roundOff?: RoundOffPlan | null;
 }) {
   const session = useSession();
   const cashRules = useCashRules();
@@ -222,7 +228,13 @@ export function usePayRows(opts: {
   const otherReduction = rows.some((r) => r.method === 'store_coupon' || r.method === 'discount') || countCard !== null;
   const memberDiscount = opts.memberDiscount && !otherReduction ? opts.memberDiscount : null;
   const paid = rowCents.reduce<number>((s, c) => s + (c ?? 0), 0) + (memberDiscount?.amount ?? 0) + (countCard?.amount ?? 0);
-  const remaining = opts.total === null ? null : opts.total - paid;
+  const benefitPays = [
+    ...(memberDiscount ? [{ method: 'member_discount', amount: memberDiscount.amount }] : []),
+    ...(countCard ? [{ method: 'count_card', amount: countCard.amount }] : []),
+    ...rows.map((r, i) => ({ method: r.method, amount: rowCents[i] ?? 0 })),
+  ];
+  const roundOff = opts.total === null ? 0 : checkoutRoundOff(opts.total, benefitPays, opts.roundOff).amount;
+  const remaining = opts.total === null ? null : opts.total - roundOff - paid;
   const splitOf = (r: PayRow, cents: number | null) =>
     r.member && cents && cents > 0 ? splitDeduction(cents, { principal: r.member.principalBalance, bonus: r.member.bonusBalance }, session.rules.deductionRule) : null;
   const rowProblem = (r: PayRow, i: number): string | null => {
@@ -377,6 +389,8 @@ export function usePayRows(opts: {
     rowCents,
     paid,
     remaining,
+    /** 这次自动抹掉的零头（分，没开或没抹为 0） */
+    roundOff,
     problems,
     dupWallet,
     hasDiscount: rows.some((r) => r.method === 'discount'),

@@ -1,0 +1,184 @@
+// 手牌结账的服务费与自动抹零（门店需求 1205-00「服务费 10%：全场消费加 10%」、1205-18「开启后所有账单自动抹零」）：
+// 结账核对（checkout-preview.ts）、结账（checkout.ts）、反结账（checkout-void.ts）共用；算法在 @shared/frontdesk-billing，页面也用它。
+//   · 服务费：每位客人一行「服务费 10%」（charge_kind service_fee，与结账共用操作编号），在门票挂上账单的同一处挂；算进应收，
+//     不进会员折扣、券、次卡的明细（coupon-checkout.ts couponLines 排除），部门营业额快照里归「其他」；
+//   · 自动抹零：会员折扣、券、次卡、团购券都记好以后，记成那一行的自动折扣（规则 round_off、档 auto、没有授权人），
+//     随单项打折一起进「单项折扣」那一笔（报表、日结算优惠）；反结账撤下、服务费那一行作废，重新结账按那时重算。
+// 都在结账已有的锁里（班次 → 同行组 → 来访 → 账单）读写，不另加锁（docs/LOCKING.md 第 1 节）。
+
+import { checkoutRoundOff, serviceFeeOf, type RoundOffCandidate, type RoundOffMode, type RoundOffPlan } from '@shared/frontdesk-billing';
+import { formatYuan } from '@shared/money';
+import { serviceFeeText } from '@shared/table-charges';
+import type { Db, Tx } from '../../db';
+import { conflict, unprocessable } from '../../lib/errors';
+import { couponLines } from '../coupon-checkout';
+import { assertSettled, type CheckoutPaymentInput } from './checkout-payments';
+import { groupBuyHoldsOf } from './group-buy-holds';
+import { insertAutoDiscount } from './line-discounts';
+
+/** 丢牌赔偿那一行（visits.ts 换牌时挂的，来源「其他」、没有项目）：不算服务费 */
+const LOST_TAG_LINE = '手牌丢失赔偿%';
+
+/**
+ * 每位客人的服务费：已挂的明细（扣掉单项打折；服务费、丢牌赔偿不算）+ 门票（扣掉门票打折）+ 房费，乘比例。
+ * 比例为 0（默认）时不查库、一个都没有
+ */
+export async function serviceFeesOf(db: Db, bp: number, visits: { visitId: number; billId: number; ticketNet: number; roomFee: number }[]): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  if (bp <= 0 || visits.length === 0) return out;
+  const rows = await db<{ billId: number; net: number }[]>`
+    SELECT l.bill_id, sum(l.amount - coalesce((SELECT d.list_amount - d.final_amount FROM bill_line_discounts d
+                                               WHERE d.line_id = l.id AND d.status = 'active' ORDER BY d.id DESC LIMIT 1), 0))::bigint AS net
+    FROM bill_lines l
+    WHERE l.bill_id IN ${db(visits.map((v) => v.billId))} AND l.status = 'active'
+      AND l.charge_kind IS DISTINCT FROM 'service_fee'
+      AND NOT (l.source = 'other' AND l.item_id IS NULL AND l.name LIKE ${LOST_TAG_LINE})
+    GROUP BY l.bill_id`;
+  const net = new Map(rows.map((r) => [Number(r.billId), Number(r.net)]));
+  for (const v of visits) {
+    const fee = serviceFeeOf((net.get(Number(v.billId)) ?? 0) + v.ticketNet + v.roomFee, bp);
+    if (fee > 0) out.set(Number(v.visitId), fee);
+  }
+  return out;
+}
+
+/** 结账时的服务费：按结账这一刻的门票（门票打折以后）与房费，与结账核对同一个算法 */
+export async function checkoutServiceFees(
+  db: Db,
+  bp: number,
+  priced: { id: number; billId: number; ticket: { amount: number } }[],
+  ticketDiscounts: Map<number, { discount: number }>,
+  roomFees: { visitId: number; quote: { amount: number } }[],
+): Promise<Map<number, number>> {
+  return serviceFeesOf(
+    db,
+    bp,
+    priced.map((r) => ({
+      visitId: Number(r.id),
+      billId: Number(r.billId),
+      ticketNet: r.ticket.amount - (ticketDiscounts.get(Number(r.id))?.discount ?? 0),
+      roomFee: roomFees.filter((f) => f.visitId === Number(r.id)).reduce((n, f) => n + f.quote.amount, 0),
+    })),
+  );
+}
+
+/**
+ * 自动抹零能记在哪几行（结账核对给页面、结账时再按同样的算一遍）：已挂的明细里会员折扣、券、次卡能用到的那些（没打过折、没被团购券抵掉），
+ * 结账时挂上的门票（没打折、没被团购券抵掉的；ticket 为 0 = 不算），服务费那一行。不抹零时不查库
+ */
+export async function roundOffPlanOf(db: Db, mode: RoundOffMode, billIds: number[], visits: { visitId: number; ticket: number; fee: number }[]): Promise<RoundOffPlan> {
+  if (mode === 'none') return { mode, candidates: [] };
+  const lines = await couponLines(db, billIds);
+  const candidates: RoundOffCandidate[] = [
+    ...lines.filter((l) => l.amount > 0).map((l) => ({ ref: `line:${l.id}`, amount: Number(l.amount), coverable: true })),
+    ...visits.filter((v) => v.ticket > 0).map((v) => ({ ref: `ticket:${v.visitId}`, amount: v.ticket, coverable: true })),
+    ...visits.filter((v) => v.fee > 0).map((v) => ({ ref: `fee:${v.visitId}`, amount: v.fee, coverable: false })),
+  ];
+  return { mode, candidates };
+}
+
+/** 结账时这次抹掉多少、记在哪一行（在挂门票、服务费之前算，与结账核对时账单的样子一致） */
+export async function checkoutRoundOffOf(
+  db: Db,
+  mode: RoundOffMode,
+  a: {
+    visitIds: number[];
+    billIds: number[];
+    priced: { id: number; ticket: { amount: number } }[];
+    ticketDiscounts: Map<number, unknown>;
+    serviceFees: Map<number, number>;
+    due: number;
+    payments: readonly CheckoutPaymentInput[];
+  },
+): Promise<{ amount: number; target: string | null }> {
+  if (mode === 'none') return { amount: 0, target: null };
+  const holds = await groupBuyHoldsOf(db, a.visitIds);
+  const plan = await roundOffPlanOf(
+    db,
+    mode,
+    a.billIds,
+    a.priced.map((r) => {
+      const id = Number(r.id);
+      const coverable = !a.ticketDiscounts.has(id) && !holds.some((h) => h.coverTicket && h.visitId === id);
+      return { visitId: id, ticket: coverable ? r.ticket.amount : 0, fee: a.serviceFees.get(id) ?? 0 };
+    }),
+  );
+  return checkoutRoundOff(a.due, a.payments, plan);
+}
+
+/** 收款合计要等于 应收 − 单项打折 − 自动抹零；收款还按没抹零的数收的，说清楚是抹零的缘故 */
+export function assertRoundedSettled(payments: CheckoutPaymentInput[], due: number, roundOff: number): number {
+  const paid = payments.reduce((s, p) => s + p.amount, 0);
+  if (roundOff > 0 && paid === due) {
+    throw unprocessable('NOT_SETTLED', `已自动抹零 ${formatYuan(roundOff)}，这次只要收 ${formatYuan(due - roundOff)}；收款合计多了 ${formatYuan(roundOff)}，请刷新后重新核对`, {
+      total: due - roundOff,
+      paid,
+      roundOff,
+    });
+  }
+  return assertSettled(payments, due - roundOff);
+}
+
+/** 挂上一位客人的服务费那一行（账单已锁），返回明细编号 */
+export async function insertServiceFeeLine(tx: Tx, a: { billId: number; amount: number; bp: number; key: string; date: string; staffId: number; at: Date }): Promise<number> {
+  const [line] = await tx<{ id: number }[]>`
+    INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, charge_kind)
+    VALUES (${a.billId}, 'other', NULL, ${serviceFeeText(a.bp)}, ${a.amount}, 1, ${a.amount}, ${a.key}, ${a.date}, ${a.staffId}, ${a.at}, 'service_fee')
+    RETURNING id`;
+  await tx`UPDATE bills SET amount_cents = amount_cents + ${a.amount}, line_count = line_count + 1 WHERE id = ${a.billId}`;
+  return line!.id;
+}
+
+/**
+ * 记自动抹零（会员折扣、券、次卡、团购券都记好以后，账单还没结束）：记成那一行的自动折扣，那一行收 原价 − 抹零。
+ * 返回记在了哪一行（没记为 null）
+ */
+export async function applyAutoRoundOff(
+  tx: Tx,
+  round: { amount: number; target: string | null },
+  a: { ticketLineOf: Map<number, number>; feeLineOf: Map<number, number>; staffId: number; opKey: string; date: string; at: Date },
+): Promise<number | null> {
+  if (round.amount <= 0 || !round.target) return null;
+  const [kind, raw] = round.target.split(':') as [string, string];
+  const id = Number(raw);
+  const lineId = kind === 'line' ? id : kind === 'ticket' ? a.ticketLineOf.get(id) : a.feeLineOf.get(id);
+  const [line] = lineId ? await tx<{ billId: number; amount: number }[]>`SELECT bill_id, amount FROM bill_lines WHERE id = ${lineId} AND status = 'active'` : [];
+  // 收款已按抹零以后的数核对过：记不上就整笔回滚（不该发生：能记的行与核对同一个算法挑的、都在账单锁里）
+  if (!lineId || !line || Number(line.amount) <= round.amount) throw conflict('PRICE_CHANGED', '自动抹零没能记上，账单可能刚刚有变化，请刷新后重新核对');
+  await insertAutoDiscount(tx, {
+    lineId,
+    billId: Number(line.billId),
+    amount: Number(line.amount),
+    finalAmount: Number(line.amount) - round.amount,
+    rule: 'round_off',
+    reason: '自动抹零',
+    staffId: a.staffId,
+    opKey: a.opKey,
+    date: a.date,
+    at: a.at,
+  });
+  return lineId;
+}
+
+/** 结账单上「单项折扣」那一笔的备注（含自动抹零时写明抹了多少） */
+export function lineDiscountRef(lines: number, roundOff: number): string {
+  if (roundOff <= 0) return `单项打折 ${lines} 行`;
+  return lines > 0 ? `单项打折 ${lines} 行，含自动抹零 ${formatYuan(roundOff)}` : `自动抹零 ${formatYuan(roundOff)}`;
+}
+
+/**
+ * 反结账（账单已恢复在店、已锁）：这张结账单挂的服务费那几行作废（下次结账按届时重算），记的自动抹零撤下（那一行回到原价）
+ */
+export async function voidCheckoutCharges(tx: Tx, a: { clientKey: string; billIds: number[]; voidText: string; staffId: number; at: Date }): Promise<void> {
+  const fees = await tx<{ id: number; billId: number; amount: number }[]>`
+    SELECT id, bill_id, amount FROM bill_lines
+    WHERE post_key = ${a.clientKey} AND charge_kind = 'service_fee' AND source = 'other' AND status = 'active' AND bill_id IN ${tx(a.billIds)}
+    ORDER BY id FOR UPDATE`;
+  for (const l of fees) {
+    await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${a.voidText}, voided_by = ${a.staffId}, voided_at = ${a.at} WHERE id = ${l.id}`;
+    await tx`UPDATE bills SET amount_cents = amount_cents - ${l.amount}, line_count = line_count - 1 WHERE id = ${l.billId}`;
+  }
+  await tx`
+    UPDATE bill_line_discounts SET status = 'revoked', revoked_by = ${a.staffId}, revoked_at = ${a.at}, revoke_reason = '反结账，自动抹零撤下'
+    WHERE bill_id IN ${tx(a.billIds)} AND status = 'active' AND tier = 'auto' AND rule = 'round_off'`;
+}
