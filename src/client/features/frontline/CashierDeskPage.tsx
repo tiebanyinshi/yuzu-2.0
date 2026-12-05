@@ -43,7 +43,7 @@ import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter'
 import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
-import { seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
+import { creditedOf, notifyOverPaid, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
@@ -306,7 +306,7 @@ export function CashierDeskPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resume, selectedId, v?.id]);
   const submit = async () => {
-    if (!ready || !p) return;
+    if (!ready || !p) return void notifyOverPaid(paying ? pay.remaining : null, toast);
     const confirmKey = waitingNos.join(',');
     if (waitingNos.length && unstartedOk !== confirmKey) {
       setUnstartedOk(confirmKey);
@@ -697,7 +697,7 @@ export function CashierDeskPage() {
     }
     if (seeded.current || !p || due === null || pay.rows.length > 0) return;
     seeded.current = true;
-    for (const [method, amount, patch] of seedPresets(p, due, activeReduce, perkCoupon, activeCoupons)) pay.addPreset(method, amount, patch);
+    for (const [method, amount, patch] of seedPresets(p, due, activeReduce, perkCoupon, activeCoupons, creditedOf(autoDiscount, countCard))) pay.addPreset(method, amount, patch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paying, p, due, activeReduce, activeCoupons, perkCoupon, pay.rows.length]);
   // 这一笔收完正好收齐：不用再按一次，直接结清（和 demo 一样）

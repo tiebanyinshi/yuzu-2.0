@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { DEFAULT_GUEST_RULES } from '../src/shared/frontdesk-v8223';
 import { riskOf } from '../src/client/features/frontline/cashierDeskModel';
+import { creditedOf, overPaidNotice, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
+import type { TagDeposit } from '../src/shared/tag-deposit';
 
 const now = Date.parse('2026-12-05T12:00:00+08:00');
 const tag = (amountCents: number) =>
@@ -27,5 +29,34 @@ describe('riskOf：「挂账多」的门槛读后台客人规则', () => {
 
   it('后台设 0（不按金额）：挂多少都不算', () => {
     expect(riskOf(tag(10_000_000), now, 0)).toEqual([]);
+  });
+});
+
+describe('seedPresets：押金自动抵扣不超过扣掉会员折扣、次卡以后的应收（排查 2026-12-05 P1）', () => {
+  const dep = (amount: number, method: 'cash' | 'wallet' = 'cash') => ({ id: 1, depositNo: 'D1', method, amount }) as unknown as TagDeposit;
+
+  it('会员折扣 ¥10、押着 ¥100 现金预付、折前应收 ¥100：押金只带 ¥90（原来带满 ¥100，加上折扣多收 ¥10、回车结不了）', () => {
+    const rows = seedPresets({ deposits: [dep(10_000)] }, 10_000, null, null, [], creditedOf({ amount: 1_000 }, null));
+    expect(rows.map(([m, a]) => [m, a])).toEqual([['cash', 9_000]]);
+  });
+
+  it('次卡抵 ¥30 时同样扣掉；没选次卡的用法（payments 为空）不扣', () => {
+    expect(creditedOf(null, { amount: 3_000, payments: [{}] })).toBe(3_000);
+    expect(creditedOf(null, { amount: 3_000, payments: [] })).toBe(0);
+    expect(seedPresets({ deposits: [dep(10_000)] }, 10_000, null, null, [], 3_000).map(([, a]) => a)).toEqual([7_000]);
+  });
+
+  it('没有自动带上的优惠时照旧：押金按应收带，储值押金不自动抵', () => {
+    expect(seedPresets({ deposits: [dep(4_000), dep(20_000)] }, 10_000, null, null, []).map(([, a]) => a)).toEqual([4_000, 6_000]);
+    expect(seedPresets({ deposits: [dep(10_000, 'wallet')] }, 10_000, null, null, [])).toEqual([]);
+  });
+});
+
+describe('overPaidNotice：非现金多收时回车写明原因', () => {
+  it('还差为负数才提示，金额写多收了多少', () => {
+    expect(overPaidNotice(-1_000)).toMatchObject({ tone: 'error', title: '多收了 ¥10.00' });
+    expect(overPaidNotice(0)).toBeNull();
+    expect(overPaidNotice(500)).toBeNull();
+    expect(overPaidNotice(null)).toBeNull();
   });
 });
