@@ -6,10 +6,10 @@
 
 回复在路上丢了时，小程序先按操作编号查（`GET /api/erp/ops/:key?type=…`），查不到就作废（`POST /api/erp/ops/:key/abandon`）；作废以后带同一编号的原请求晚到也被拒（`OP_ABANDONED`），不会在员工以为没提交时生效。与采购、报销等已有的类型同一套（`src/server/lib/fences.ts`）。
 
-| 类型 | 是什么 | 编号挂在哪 | 查到时回的 `refId` |
-| --- | --- | --- | --- |
-| `gf_create` | 发起一张审批单（`POST /api/gf/docs` 及报销、出差、招待等各类发起） | `gf_docs.client_key` | 审批单 id |
-| `gf_act` | 处理一步（`POST /api/gf/docs/:id/act`：同意、退回、驳回） | `gf_flow_actions.client_key` | 审批单 id |
+| 类型        | 是什么                                                             | 编号挂在哪                   | 查到时回的 `refId` |
+| ----------- | ------------------------------------------------------------------ | ---------------------------- | ------------------ |
+| `gf_create` | 发起一张审批单（`POST /api/gf/docs` 及报销、出差、招待等各类发起） | `gf_docs.client_key`         | 审批单 id          |
+| `gf_act`    | 处理一步（`POST /api/gf/docs/:id/act`：同意、退回、驳回）          | `gf_flow_actions.client_key` | 审批单 id          |
 
 - 只能查、作废自己的（`SELF_OPS`）：发起看 `gf_docs.created_by`，处理看 `gf_flow_actions.actor_id`；作废记录也记在作废人名下，别人借这个编号查是 403。不另要权限。
 - 发起在写审批单之前、处理在原样重提核对之后（同一编号重提照旧回原结果）查作废记录。
