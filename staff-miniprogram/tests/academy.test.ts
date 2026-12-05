@@ -199,13 +199,7 @@ describe('首页与列表', () => {
 
   it('学完以后的一句：学分、课程与地图学完、升级；以前学完过的不再加分', () => {
     expect(
-      completionText({
-        lessonId: 1,
-        credits: 2,
-        courseCompleted: true,
-        pathsCompleted: [{ id: 1, title: '前厅新员工地图', credits: 5, certNo: 'C-001' }],
-        levelUp: { level: 2, title: '温汤渐暖', min: 60 },
-      }),
+      completionText({ lessonId: 1, credits: 2, courseCompleted: true, pathsCompleted: [{ id: 1, title: '前厅新员工地图', credits: 5, certNo: 'C-001' }], levelUp: { level: 2, title: '温汤渐暖', min: 60 } }),
     ).toBe('+2 学分；这门课学完了；学完了「前厅新员工地图」，证书 C-001；升到 LV2「温汤渐暖」');
     expect(completionText({ lessonId: 1, credits: 0, courseCompleted: false, pathsCompleted: [], levelUp: null })).toBe('这一节以前学完过，不再加学分');
     expect(completionText(null)).toBe('');
@@ -219,19 +213,7 @@ describe('第二版：我的、榜单、问柚子、带教签核、必修快到�
   });
 
   it('证书：有效、过期、撤销（带原因）；长期有效的写出来', () => {
-    const c = {
-      id: 1,
-      certNo: 'C-001',
-      staffId: 1,
-      staffName: 'x',
-      pathId: 1,
-      title: '前厅新员工',
-      issuedOn: '2026-11-01',
-      expiresOn: '2027-11-01',
-      expired: false,
-      revoked: false,
-      revokeReason: null,
-    };
+    const c = { id: 1, certNo: 'C-001', staffId: 1, staffName: 'x', pathId: 1, title: '前厅新员工', issuedOn: '2026-11-01', expiresOn: '2027-11-01', expired: false, revoked: false, revokeReason: null };
     expect(certRow(c)).toEqual({ id: 1, title: '前厅新员工', sub: '证书 C-001 · 2026 年 11 月 1 日发 · 2027 年 11 月 1 日到期', state: 'valid', stateText: '有效' });
     expect(certRow({ ...c, expiresOn: null }).sub).toBe('证书 C-001 · 2026 年 11 月 1 日发 · 长期有效');
     expect(certRow({ ...c, expired: true })).toMatchObject({ state: 'expired', stateText: '已过期' });
@@ -277,3 +259,4 @@ describe('第二版：我的、榜单、问柚子、带教签核、必修快到�
     ]);
   });
 });
+

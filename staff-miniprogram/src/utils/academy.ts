@@ -303,17 +303,7 @@ const CALLOUT_TITLES = { tip: '要点', warn: '注意', ban: '禁忌' } as const
 function questionView(q: { kind: AcademyQuestionKind; stem: string; options: string[]; answer: number[]; answerText: string; explanation: string }, seed: string): QuestionView {
   // 课中小测的排序、配对：块里按正确顺序存，页面自己打乱（与学堂 academyPresent 同一个打乱法）
   const p = presentQuestion(q, seed);
-  return {
-    kind: q.kind,
-    stem: q.stem,
-    options: p.options,
-    rights: p.rights,
-    answer: p.answer,
-    answerText: q.answerText,
-    explanation: q.explanation,
-    multi: q.kind === 'multi',
-    seq: isSeqKind(q.kind),
-  };
+  return { kind: q.kind, stem: q.stem, options: p.options, rights: p.rights, answer: p.answer, answerText: q.answerText, explanation: q.explanation, multi: q.kind === 'multi', seq: isSeqKind(q.kind) };
 }
 
 /**
@@ -507,26 +497,12 @@ export function seqView(kind: AcademyQuestionKind, options: readonly string[], r
   const n = options.length;
   const done = answerReady(kind, n, chosen);
   if (kind === 'order') {
-    if (!answer)
-      return {
-        order: true,
-        revealed: false,
-        done,
-        rows: options.map((text, k) => ({ k, text, mark: chosen.indexOf(k) >= 0 ? String(chosen.indexOf(k) + 1) : '', pick: -1, ok: false, right: '', mine: '' })),
-      };
+    if (!answer) return { order: true, revealed: false, done, rows: options.map((text, k) => ({ k, text, mark: chosen.indexOf(k) >= 0 ? String(chosen.indexOf(k) + 1) : '', pick: -1, ok: false, right: '', mine: '' })) };
     return {
       order: true,
       revealed: true,
       done,
-      rows: answer.map((a, p) => ({
-        k: p,
-        text: options[a] ?? '',
-        mark: String(p + 1),
-        pick: -1,
-        ok: chosen[p] === a,
-        right: '',
-        mine: chosen[p] === undefined ? '没排' : (options[chosen[p]!] ?? ''),
-      })),
+      rows: answer.map((a, p) => ({ k: p, text: options[a] ?? '', mark: String(p + 1), pick: -1, ok: chosen[p] === a, right: '', mine: chosen[p] === undefined ? '没排' : (options[chosen[p]!] ?? '') })),
     };
   }
   return {
@@ -630,7 +606,13 @@ export interface TutorRow {
 /** 问柚子的一问一答：在想的、没答出来的、门店没配的写清楚 */
 export function tutorRow(a: AcademyTutorAnswer): TutorRow {
   const answer =
-    a.status === 'done' ? (a.answer ?? '') : a.status === 'answering' ? '柚子在想……' : a.status === 'unconfigured' ? '门店还没开通问柚子' : `没答出来${a.error ? `：${a.error}` : ''}，换个说法再问`;
+    a.status === 'done'
+      ? (a.answer ?? '')
+      : a.status === 'answering'
+        ? '柚子在想……'
+        : a.status === 'unconfigured'
+          ? '门店还没开通问柚子'
+          : `没答出来${a.error ? `：${a.error}` : ''}，换个说法再问`;
   return { id: a.id, question: a.question, answer, sources: a.sources.length ? `出自：${a.sources.map((x) => x.title).join('、')}` : '', status: a.status, time: a.createdAt };
 }
 
@@ -689,3 +671,4 @@ function addDays(date: string, n: number): string {
   const t = Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10))) + n * 86400000;
   return new Date(t).toISOString().slice(0, 10);
 }
+

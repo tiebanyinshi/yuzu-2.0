@@ -125,15 +125,7 @@ Page({
       ref: refOf(item.staffId, item.lessonId),
       key,
       path: '/academy/signoffs',
-      body: {
-        clientKey: key,
-        staffId: item.staffId,
-        lessonId: item.lessonId,
-        lessonVersion: item.lessonVersion,
-        checks: checks as boolean[],
-        result: this.data.result,
-        comment: this.data.comment.trim(),
-      },
+      body: { clientKey: key, staffId: item.staffId, lessonId: item.lessonId, lessonVersion: item.lessonVersion, checks: checks as boolean[], result: this.data.result, comment: this.data.comment.trim() },
       at: Date.now(),
       label: `给${item.name}签实操`,
     };

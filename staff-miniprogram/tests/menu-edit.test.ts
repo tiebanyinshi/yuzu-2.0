@@ -51,12 +51,7 @@ describe('改菜单（1.8.0）', () => {
     expect(src).toContain(`const EDIT_AHEAD_DAYS = ${EDIT_AHEAD_DAYS};`);
     const dates = editableDates('2026-12-01');
     expect([dates.length, dates[0], dates[7], dates[dates.length - 1]]).toEqual([38, '2026-11-24', '2026-12-01', '2026-12-31']);
-    expect([relativeDay('2026-12-01', '2026-12-01'), relativeDay('2026-12-02', '2026-12-01'), relativeDay('2026-11-30', '2026-12-01'), relativeDay('2026-12-09', '2026-12-01')]).toEqual([
-      '今天',
-      '明天',
-      '昨天',
-      '',
-    ]);
+    expect([relativeDay('2026-12-01', '2026-12-01'), relativeDay('2026-12-02', '2026-12-01'), relativeDay('2026-11-30', '2026-12-01'), relativeDay('2026-12-09', '2026-12-01')]).toEqual(['今天', '明天', '昨天', '']);
   });
 
   it('新菜的编号：门店认得、同一份里不重复', () => {

@@ -162,26 +162,13 @@ describe('待办（第二版）：我的申请被驳回、必修快到期', () =
   const item = (id: number, status: string, finishedAt: string | null) => ({ id, title: `申请${id}`, status, finishedAt }) as never;
 
   it('被驳回的：14 天以内、这台手机上没打开看过的才提', () => {
-    const items = [
-      item(1, 'rejected', '2026-11-27T09:00:00+08:00'),
-      item(2, 'rejected', '2026-11-01T09:00:00+08:00'),
-      item(3, 'approved', '2026-11-27T09:00:00+08:00'),
-      item(4, 'rejected', '2026-11-26T09:00:00+08:00'),
-    ];
+    const items = [item(1, 'rejected', '2026-11-27T09:00:00+08:00'), item(2, 'rejected', '2026-11-01T09:00:00+08:00'), item(3, 'approved', '2026-11-27T09:00:00+08:00'), item(4, 'rejected', '2026-11-26T09:00:00+08:00')];
     expect(rejectedTodo(items, [], NOW).map((x) => x.id)).toEqual([1, 4]);
     expect(rejectedTodo(items, [4], NOW).map((x) => x.id)).toEqual([1]);
     expect(todoRows({ ...base, rejected: [{ id: 1, title: '请假' }] })).toEqual([
       { key: 'rejected', icon: 'approvals', text: '「请假」被驳回了', sub: '看看原因，改了可以重新提交', page: '/pages/approval/index?id=1', urgent: false },
     ]);
-    expect(
-      todoRows({
-        ...base,
-        rejected: [
-          { id: 1, title: '请假' },
-          { id: 4, title: '补卡' },
-        ],
-      })[0],
-    ).toMatchObject({ text: '2 张申请被驳回了', page: '/pages/approvals/index?box=mine' });
+    expect(todoRows({ ...base, rejected: [{ id: 1, title: '请假' }, { id: 4, title: '补卡' }] })[0]).toMatchObject({ text: '2 张申请被驳回了', page: '/pages/approvals/index?box=mine' });
   });
 
   it('打开看过的记在手机上（按人分开存）', () => {

@@ -179,10 +179,7 @@ Page({
       await this.run('PUT', `/members/${t.staffId}/role`, { role: what === '设为管理员' ? 'admin' : 'member' }, what === '设为管理员' ? '已设为管理员' : '已取消管理员');
       return;
     }
-    const ask =
-      what === '转让群主'
-        ? { title: `把群主转给${t.name}？`, content: '转让以后你变成普通成员，设管理员、解散都要找新群主。', ok: '转让' }
-        : { title: `把${t.name}移出群聊？`, content: '移出以后收不到这个群的消息；要回来得再拉进来。', ok: '移出' };
+    const ask = what === '转让群主' ? { title: `把群主转给${t.name}？`, content: '转让以后你变成普通成员，设管理员、解散都要找新群主。', ok: '转让' } : { title: `把${t.name}移出群聊？`, content: '移出以后收不到这个群的消息；要回来得再拉进来。', ok: '移出' };
     wx.showModal({
       title: ask.title,
       content: ask.content,

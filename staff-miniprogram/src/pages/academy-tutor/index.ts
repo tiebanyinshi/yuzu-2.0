@@ -109,16 +109,7 @@ Page({
     const question = this.data.question.trim();
     if (question.length < 2) return void this.setData({ notice: '问题太短了，多写几个字', noticeTone: 'error' });
     const key = uuid();
-    const op: PendingOp = {
-      staffId: me.staff.id,
-      kind: 'academy_tutor',
-      ref: this.data.courseId,
-      key,
-      path: `/academy/courses/${this.data.courseId}/tutor`,
-      body: { clientKey: key, question },
-      at: Date.now(),
-      label: '问柚子',
-    };
+    const op: PendingOp = { staffId: me.staff.id, kind: 'academy_tutor', ref: this.data.courseId, key, path: `/academy/courses/${this.data.courseId}/tutor`, body: { clientKey: key, question }, at: Date.now(), label: '问柚子' };
     await this.send(op);
   },
 

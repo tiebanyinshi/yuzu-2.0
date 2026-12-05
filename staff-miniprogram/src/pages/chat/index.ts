@@ -185,10 +185,7 @@ Page({
     if (!me || !detail) return;
     const meId = me.staff.id;
     const now = Date.now();
-    const bubbles = messages.map((m) => ({
-      ...bubbleOf(m, meId, now),
-      thumb: m.attachment && thumbs[m.attachment.id] && thumbs[m.attachment.id]!.expiresAt > now ? thumbs[m.attachment.id]!.url : '',
-    }));
+    const bubbles = messages.map((m) => ({ ...bubbleOf(m, meId, now), thumb: m.attachment && thumbs[m.attachment.id] && thumbs[m.attachment.id]!.expiresAt > now ? thumbs[m.attachment.id]!.url : '' }));
     const lastMine = [...messages].reverse().find((m) => m.senderId === meId && m.kind !== 'system' && !m.revoked);
     const failed = loadPendingMessages(meId, this.data.id).map((p) => ({
       clientKey: p.clientKey,

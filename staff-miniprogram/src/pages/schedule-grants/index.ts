@@ -118,7 +118,9 @@ Page({
         state: 'ready',
         error: '',
         intro:
-          p.access.builtInRole === 'hr' ? '你是人事：可以把本店任何人的排班交给别人看、排、发布。' : '你是部门经理：可以把本部门（含下级部门）的排班交给别人看、排、发布。被授权的人不能再授给别人。',
+          p.access.builtInRole === 'hr'
+            ? '你是人事：可以把本店任何人的排班交给别人看、排、发布。'
+            : '你是部门经理：可以把本部门（含下级部门）的排班交给别人看、排、发布。被授权的人不能再授给别人。',
       });
       this.renderList();
     } catch (e) {
@@ -244,29 +246,15 @@ Page({
     const q = this.data.staffQuery.trim();
     this.setData({
       granteeNames: grantees.map((c) => c.name),
-      granteeIndex: Math.max(
-        0,
-        grantees.findIndex((c) => c.staffId === f.granteeStaffId),
-      ),
-      perms: PERMS.map((p) => ({
-        key: p,
-        label: PERM_LABELS[p],
-        on: f.permissions.indexOf(p) >= 0,
-        locked: p === 'view' && (f.permissions.indexOf('edit') >= 0 || f.permissions.indexOf('publish') >= 0),
-      })),
+      granteeIndex: Math.max(0, grantees.findIndex((c) => c.staffId === f.granteeStaffId)),
+      perms: PERMS.map((p) => ({ key: p, label: PERM_LABELS[p], on: f.permissions.indexOf(p) >= 0, locked: p === 'view' && (f.permissions.indexOf('edit') >= 0 || f.permissions.indexOf('publish') >= 0) })),
       scopeNames: types.map((t) => SCOPE_LABELS[t]),
       scopeIndex: Math.max(0, types.indexOf(f.scopeType)),
       scopeType: f.scopeType,
       groupNames: page.groups.map((g) => g.name),
-      groupIndex: Math.max(
-        0,
-        page.groups.findIndex((g) => g.id === f.scopeGroupId),
-      ),
+      groupIndex: Math.max(0, page.groups.findIndex((g) => g.id === f.scopeGroupId)),
       deptNames: page.departments.map((d) => d.name),
-      deptIndex: Math.max(
-        0,
-        page.departments.findIndex((d) => d.key === f.scopeDeptKey),
-      ),
+      deptIndex: Math.max(0, page.departments.findIndex((d) => d.key === f.scopeDeptKey)),
       staffRows: page.candidates.filter((c) => !q || c.name.indexOf(q) >= 0).map((c) => ({ id: c.staffId, name: c.name, on: f.scopeStaffIds.indexOf(c.staffId) >= 0 })),
       staffPicked: f.scopeStaffIds.length,
       validFrom: f.validFrom,

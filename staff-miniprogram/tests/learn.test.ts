@@ -52,11 +52,7 @@ describe('新不新', () => {
 describe('文件夹', () => {
   it('培训资料在前、本部门其次；停用的、空的不列', () => {
     const f = (id: number, kind: string, departmentKey: string | null, fileCount = 2, active = true) => ({ id, name: `夹${id}`, kind, departmentKey, sort: id, active, version: 1, fileCount });
-    const rows = folderRows({
-      folders: [f(5, 'department', 'spa'), f(4, 'department', 'front'), f(1, 'public', null), f(6, 'department', 'x', 0), f(7, 'department', 'y', 3, false)],
-      myDepartment: 'front',
-      canManage: false,
-    } as never);
+    const rows = folderRows({ folders: [f(5, 'department', 'spa'), f(4, 'department', 'front'), f(1, 'public', null), f(6, 'department', 'x', 0), f(7, 'department', 'y', 3, false)], myDepartment: 'front', canManage: false } as never);
     expect(rows.map((r) => r.id)).toEqual([1, 4, 5]);
     expect(rows.find((r) => r.id === 4)!.mine).toBe(true);
     expect(rows[0]!.meta).toBe('2 份资料');
