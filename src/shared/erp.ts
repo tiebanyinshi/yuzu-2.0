@@ -476,6 +476,8 @@ export const ERP_OP_TYPES = [
   'receipt_import',
   // 8.1.20 出入库台账导入（入库、领料一次进很多单）
   'ledger_import',
+  // 8.3.60 采购商城 SKU 批量导入（一次建很多条 SKU，可选同时提交审核）
+  'mall_sku_import',
   // 8.1.9 签赠：新建签赠券类型、签赠发放
   'gift_type',
   'gift_issue',
@@ -602,6 +604,7 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   petty_use: '备用金申用',
   receipt_import: '库管入库台账导入',
   ledger_import: '出入库台账导入',
+  mall_sku_import: '商城 SKU 批量导入',
   gift_type: '新建签赠券类型',
   gift_issue: '签赠发放',
   request_stock: '需求单核库 / 答复替代',
