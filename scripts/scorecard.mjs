@@ -99,6 +99,9 @@ export const errorLine = (error) =>
     .replace(/\?[^\s"')]+/g, '?…')
     .slice(0, 160);
 
+/** 这次报错是不是「老版 gh 不认 --allow-escape-sequences」（是的话去掉参数再取一次） */
+export const needsPlainRetry = (error) => /unknown flag: --allow-escape-sequences/.test(String(error?.stderr || error?.message || ''));
+
 /** 合并提交的标题里的 PR 号（「Merge pull request #238…」） */
 export const prOfTitle = (title = '') => {
   const m = /#(\d+)/.exec(title);
@@ -124,7 +127,8 @@ export function mergeState(pull, checkRuns = []) {
   if (!ci.length) return 'none';
   // 合并那一刻的样子：只看合并以前开始的，同名的只看最后一次——
   // 重跑过的看重跑那次；「线范围」这类每来一个事件就顶掉上一次的，被顶掉（取消）的那次不算；合并以后才又跑的不算
-  const atMerge = latestByName(ci.filter((c) => !c.started_at || c.started_at <= pull.merged_at));
+  // （和合并同一秒才开始的是合并这个动作带起来的，也不算）
+  const atMerge = latestByName(ci.filter((c) => !c.started_at || c.started_at < pull.merged_at));
   // 一项都还没开始就合并了、最后一次被取消了没人再跑、合并时还没跑完：都是没出结论
   if (!atMerge.length || atMerge.some((c) => c.status !== 'completed' || c.conclusion === 'cancelled' || (c.completed_at ?? '') > pull.merged_at)) return 'early';
   return atMerge.every((c) => GREEN.has(c.conclusion)) ? 'green' : 'red';
@@ -372,10 +376,28 @@ const tryApi = (path, fallback) => {
     return fallback;
   }
 };
+/** gh 认不认 --allow-escape-sequences：null 还没试过 */
+let escapeFlag = null;
+/**
+ * 取一段原样的文本（job 的日志，带终端颜色码）。新版 gh 见到颜色码默认不肯输出（the response contains terminal escape sequences），
+ * 要加 --allow-escape-sequences；老版 gh 不认这个参数（unknown flag）。先带着试，不认就记住、以后不带。
+ */
+function ghText(path) {
+  if (escapeFlag !== false)
+    try {
+      const out = gh(['api', '--allow-escape-sequences', path]);
+      escapeFlag = true;
+      return out;
+    } catch (e) {
+      if (escapeFlag === true || !needsPlainRetry(e)) throw e;
+      escapeFlag = false;
+    }
+  return gh(['api', path]);
+}
 /** 取一段文本（job 的日志）；取不到返回 null，原因交给 onError */
 const tryText = (path, onError = () => {}) => {
   try {
-    return gh(['api', path]);
+    return ghText(path);
   } catch (e) {
     onError(errorLine(e));
     return null;
@@ -437,7 +459,13 @@ function collect(repo, since, { quick }) {
       .sort((x, y) => (x.merged_at < y.merged_at ? 1 : -1));
     note(`逐个取这段时间合并的 ${merged.length} 个 PR（检查、改动、审查）…`);
     pulls = merged.map((p, index) => {
-      const checks = tryApi(`repos/${repo}/commits/${p.head.sha}/check-runs?per_page=100`, { check_runs: [] }).check_runs;
+      // filter=all：重跑过的连以前那几次一起要（默认只给每一项的最后一次，合并以后才重跑的就看不出合并那一刻是红的）
+      let checks = [];
+      try {
+        checks = pages(`repos/${repo}/commits/${p.head.sha}/check-runs?filter=all`, { pick: (x) => x.check_runs, max: 5 });
+      } catch {
+        // 取不到的当没有 CI（记在「没有 CI 的」里）
+      }
       let files = null;
       let rounds = null;
       if (index < DETAIL_PULLS)

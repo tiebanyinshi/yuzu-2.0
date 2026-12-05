@@ -64,6 +64,13 @@ describe('从日志里读出没过的用例', () => {
     expect(sc.failureUnits(job('浏览器验收（1/9：手机）', 'failure'), '')).toEqual(['浏览器验收（日志里没读出是哪条用例）']);
   });
 
+  it('老版 gh 不认 --allow-escape-sequences 时去掉参数再取；别的报错（新版 gh 说日志带颜色码、404）不重取', () => {
+    expect(sc.needsPlainRetry({ stderr: 'unknown flag: --allow-escape-sequences\n\nUsage:  gh api <endpoint> [flags]' })).toBe(true);
+    expect(sc.needsPlainRetry({ stderr: 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' })).toBe(false);
+    expect(sc.needsPlainRetry(new Error('gh: Not Found (HTTP 404)'))).toBe(false);
+    expect(sc.needsPlainRetry(null)).toBe(false);
+  });
+
   it('报错只留第一行、限长；带签名的下载地址不把问号后面的写出去', () => {
     const line = sc.errorLine({ stderr: 'Get "https://x.blob.core.windows.net/logs/job.txt?se=2026&sig=AbC%2Fd": context deadline exceeded\n第二行' });
     expect(line).toBe('Get "https://x.blob.core.windows.net/logs/job.txt?…": context deadline exceeded');
@@ -114,8 +121,9 @@ describe('合并、verify、台账', () => {
       check('success', '2026-12-06T11:10:00Z', 'completed', '浏览器验收（1/9）', '2026-12-06T11:00:00Z'),
     ];
     expect(sc.mergeState(pull, [ok, ...late])).toBe('red');
-    // 合并的时候过了，合并以后同一个提交上又被别的事件触发、还在跑：不算没出结论
+    // 合并的时候过了，合并以后同一个提交上又被别的事件触发、还在跑：不算没出结论；和合并同一秒才开始的（合并带起来的）也不算
     expect(sc.mergeState(pull, [ok, check(null, null, 'in_progress', 'CI 结论（全量）', '2026-12-06T12:00:00Z')])).toBe('green');
+    expect(sc.mergeState(pull, [ok, check('success', '2026-12-06T10:00:08Z', 'completed', '小程序线只改自己的文件', pull.merged_at)])).toBe('green');
     // 最后一次被取消、没人再跑；一项都还没开始就合并了
     expect(
       sc.mergeState(pull, [
