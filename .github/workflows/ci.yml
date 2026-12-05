@@ -17,6 +17,13 @@
 #   两个小程序 job 只在改到自己的包或共用类型（src/shared/）时跑，全量时照跑；员工小程序包与顾客小程序包一样只跑自己的 job；
 #   静态检查 job 末尾附「测试体检」报告（只报告，不拦）。名额评论在 .github/workflows/review-budget.yml。
 #
+# 2026-12-05（docs/TESTING.md 第 8.3 节；不删任何验证项）：
+#   · .github/actions/npm-ci 按忽略根版本号的 lockfile 摘要缓存 ~/.npm（避免每次发版复制 ~180 MiB 顶满 GitHub 10 GiB 上限），
+#     并带 --prefer-offline --no-audit --no-fund（static job 照旧独立跑 npm audit）；
+#   · scripts/test-plan.mjs 对 package.json / package-lock.json 做严格 JSON 比对，仅改根版本号时不因它触发全量（改任何依赖/脚本或解析失败照旧全量）；
+#   · e2e-summary 复用 plan 阶段 playwright --list 的精确计数并逐单元核对，免去重装依赖与重跑 19 次 --list；
+#   · e2e / demo / canteen 仅本机回环跑测试，跳过 Brotli-11 预压缩（static 照旧完整 npm run build）；upgrade 仅编服务端。
+#
 # 运行机：GitHub 托管。2026-11-03 曾改到门店 Mac mini 的自托管运行机，店主 2026-11-05 嫌太慢改回。
 name: CI
 
@@ -51,11 +58,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # 要比对这次改动、读提交信息
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - name: 算测试计划（改了什么、风险多高、跑哪些、怎么分组）
         id: plan
         env:
@@ -88,11 +91,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # 迁移数据风险检查要比对目标分支
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       # 类型检查的增量记录与排版检查的缓存（.cache/）：按内容认改动，结论与全量一样；取最近的一份（main 上的或这个 PR 上一次的）
       - name: 取回类型检查、排版检查的缓存
         uses: actions/cache@v5
@@ -153,11 +152,7 @@ jobs:
       TEST_DATABASE_URL: postgres://yuzu:yuzu_ci_only@127.0.0.1:5432/yuzu_test
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - name: pg_dump / pg_restore 用 16 版（与数据库同一大版本，备份测试用）
         run: |
           if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
@@ -254,11 +249,7 @@ jobs:
       PORT: 8080
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       # 两条通道同时灌演示数据，各自在一个事务里跑完全部迁移：默认的锁表（max_locks_per_transaction 64）不够两个一起用，
       # 报 out of shared memory（8.3.6 第一次跑就碰到），与集成测试一样调到 512、重启一次
       - name: 数据库：关掉同步写盘、调大锁表（两条通道同时迁移时够用）
@@ -267,7 +258,8 @@ jobs:
           container: ${{ job.services.postgres.id }}
           database: yuzu_e2e
           max-locks: '512'
-      - run: npm run build
+      - name: 构建前后端（回环验收跳过 Brotli 预压缩；完整构建与压缩在 static job 核对）
+        run: npx vite build && npm run build:server
       - name: 取回测试计划（各条通道跑哪些用例）
         uses: actions/download-artifact@v7
         with:
@@ -310,15 +302,12 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: npm
       - name: 测试计划算出来了，计划里的各台机器都成功（通道的结果文件齐全，但通道里浏览器验收之后的 cli check 没过也算失败）
         run: |
           [ "${{ needs.plan.result }}" = success ] || { echo "::error::测试计划没算出来"; exit 1; }
           if [ "${{ needs.plan.outputs.e2e_count }}" != 0 ] && [ "${{ needs.e2e.result }}" != success ]; then
             echo "::error::浏览器验收有机器没成功（${{ needs.e2e.result }}）"; exit 1
           fi
-      - run: npm ci
-        if: needs.plan.outputs.e2e_count != '0'
       - name: 取回测试计划
         uses: actions/download-artifact@v7
         with:
@@ -362,17 +351,14 @@ jobs:
       PORT: 8080
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - name: 数据库：关掉同步写盘（一次性的库）
         uses: ./.github/actions/ci-postgres
         with:
           container: ${{ job.services.postgres.id }}
           database: yuzu_demo
-      - run: npm run build
+      - name: 构建前后端（回环验收跳过 Brotli 预压缩；完整构建与压缩在 static job 核对）
+        run: npx vite build && npm run build:server
       - name: 新库：demo-prepare 一次准备完（最后自带一致性自检与演示核对）
         run: |
           start=$(date +%s)
@@ -498,10 +484,9 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # 要用到版本标签与它们的提交
-      - uses: actions/setup-node@v5
+      - uses: ./.github/actions/npm-ci
         with:
-          node-version: 22
-          cache: npm
+          install: 'false'
       - name: 数据库：关掉同步写盘（一次性的库）
         uses: ./.github/actions/ci-postgres
         with:
@@ -514,13 +499,17 @@ jobs:
           tag=$(git tag --merged HEAD^1 --sort=-v:refname --list 'v[0-9]*' | head -n 1)
           if [ -z "$tag" ]; then echo "::notice::目标分支上还没有版本标签，跳过升级检查"; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: 构建上一发布版本
+      - name: 构建上一发布版本（仅服务端；本 job 不起浏览器）
         if: steps.prev.outputs.tag != ''
         run: |
           git worktree add --detach ../yuzu-prev "${{ steps.prev.outputs.tag }}"
           cd ../yuzu-prev
-          npm ci
-          npm run build
+          npm ci --prefer-offline --no-audit --no-fund
+          if node -e 'process.exit(require("./package.json").scripts?.["build:server"] ? 0 : 1)'; then
+            npm run build:server
+          else
+            npm run build
+          fi
       - name: 上一发布版本：写入四套演示数据并自检
         if: steps.prev.outputs.tag != ''
         working-directory: ../yuzu-prev
@@ -530,9 +519,10 @@ jobs:
           node dist/server/cli.js seed-frontdesk-demo
           node dist/server/cli.js seed-billing-demo
           node dist/server/cli.js check
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
         if: steps.prev.outputs.tag != ''
-      - run: npm run build
+      - name: 构建本版本（仅服务端；完整前端构建在 static job 核对）
+        run: npm run build:server
         if: steps.prev.outputs.tag != ''
       - name: 本版本在升级后的库上启动（启动时自动迁移）并自检
         if: steps.prev.outputs.tag != ''
@@ -582,12 +572,11 @@ jobs:
         working-directory: miniprogram
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: ./.github/actions/npm-ci
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: miniprogram/package-lock.json
-      - run: npm ci
+          scope: miniprogram
+          lockfile: miniprogram/package-lock.json
+          working-directory: miniprogram
       - run: npm run typecheck
       - run: npm test
 
@@ -605,12 +594,11 @@ jobs:
         working-directory: staff-miniprogram
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: ./.github/actions/npm-ci
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: staff-miniprogram/package-lock.json
-      - run: npm ci
+          scope: staffmp
+          lockfile: staff-miniprogram/package-lock.json
+          working-directory: staff-miniprogram
       - run: npm run typecheck
       - run: npm test
 
@@ -643,17 +631,14 @@ jobs:
       CANTEEN_CODE_SECRET: ci-only-canteen-code-secret-0123456789abcdef
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/npm-ci
       - name: 数据库：关掉同步写盘（一次性的库）
         uses: ./.github/actions/ci-postgres
         with:
           container: ${{ job.services.postgres.id }}
           database: yuzu_canteen
-      - run: npm run build
+      - name: 构建前后端（回环验收跳过 Brotli 预压缩；完整构建与压缩在 static job 核对）
+        run: npx vite build && npm run build:server
       - name: 写入合成演示数据（会员演示里有店主账号 linlan）
         run: node dist/server/cli.js seed-demo
       - name: 启动应用（员工后台 8080、员工端口 8090）

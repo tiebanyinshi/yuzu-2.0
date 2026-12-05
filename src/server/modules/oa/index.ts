@@ -26,4 +26,4 @@ export { registerOaApprovalDesignerRoutes } from './approval-designer';
 export { registerOaJobTitleRoutes } from './job-titles';
 export { registerOaStaffOverwriteRoutes } from './staff-overwrite';
 export { runApprovalTimeoutReminders } from './approvals';
-export { runFaceRetention } from './face-v2';
+export { FACE_MODEL, faceEngineOf, faceKeyOf, loadFaceRules, lockFaceStaff, runFaceRetention } from './face-v2';

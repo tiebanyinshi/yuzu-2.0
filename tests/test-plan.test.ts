@@ -13,6 +13,8 @@ import * as shardsModule from '../scripts/ci/shards.mjs';
 import * as migrationsModule from '../scripts/check-migrations.mjs';
 // @ts-expect-error 同上
 import * as lanesModule from '../scripts/ci/e2e-lanes.mjs';
+// @ts-expect-error 同上
+import * as lockHashModule from '../scripts/ci/lockfile-hash.mjs';
 
 interface Unit {
   project: string;
@@ -30,6 +32,7 @@ interface Plan {
 interface PlanInput {
   changed: string[];
   diffs?: Record<string, string>;
+  packageContents?: Record<string, { base: string | null; head: string | null }>;
   tests: string[];
   unitTests: string[];
   specs: string[];
@@ -57,10 +60,19 @@ const p = planModule as {
   nameMatches: (testFile: string, keyword: string) => boolean;
   affectedBy: (changed: string[], graph: Map<string, string[]>, hubs?: string[], depth?: number) => Set<string>;
   hasDataWrite: (diff: string) => boolean;
+  isVersionOnlyPackageChange: (file: string, baseContent: string | null, headContent: string | null) => boolean;
   makePlan: (input: PlanInput) => Plan;
   shardPlan: (plan: Plan, timings: { vitest: Record<string, number>; e2e: Record<string, number> }) => { integration: Shard[]; e2e: Shard[]; e2eJobs: Job[] };
+  buildExpectedE2eCounts: (
+    plan: Plan,
+    shards: { e2e: { id: string; projects: string[]; files: string[] }[] },
+    catalog: { totalTests: number; unitCounts: Record<string, number> } | null,
+  ) => { total: number; byUnit: Record<string, number>; byLane: Record<string, number>; laneUnits: Record<string, string[]> } | null;
   laneJobs: (lanes: { id: string; name: string; seconds: number }[], lanesPerJob?: number) => Job[];
   playwrightArgs: (projects: string[], files: string[]) => string;
+};
+const lockHash = lockHashModule as {
+  lockfileDepsHash: (raw: string) => string;
 };
 const s = shardsModule as {
   pack: (items: { key: string; seconds: number }[], n: number) => { keys: string[]; seconds: number }[];
@@ -241,6 +253,75 @@ describe('挑用例', () => {
     expect(r.integration.files).toContain('tests/frontdesk.test.ts');
     expect(r.e2e.units.filter((u) => u.file === 'e2e/viewports.spec.ts')).toHaveLength(2); // 两个尺寸都跑
   });
+
+  it('package.json / package-lock.json 仅改根版本号时不触发全量；改依赖、脚本、缺内容或非法 JSON 一律仍按全量', () => {
+    const pkgOld = JSON.stringify({ name: 'yuzu', version: '8.3.84', scripts: { build: 'vite' }, dependencies: { fastify: '5.0.0' } });
+    const pkgBump = JSON.stringify({ name: 'yuzu', version: '8.3.85', scripts: { build: 'vite' }, dependencies: { fastify: '5.0.0' } });
+    const pkgDep = JSON.stringify({ name: 'yuzu', version: '8.3.85', scripts: { build: 'vite' }, dependencies: { fastify: '5.1.0' } });
+    const pkgScript = JSON.stringify({ name: 'yuzu', version: '8.3.85', scripts: { build: 'vite && echo 1' }, dependencies: { fastify: '5.0.0' } });
+    const lockOld = JSON.stringify({
+      name: 'yuzu',
+      version: '8.3.84',
+      lockfileVersion: 3,
+      packages: { '': { name: 'yuzu', version: '8.3.84', dependencies: { fastify: '5.0.0' } }, 'node_modules/fastify': { version: '5.0.0' } },
+    });
+    const lockBump = JSON.stringify({
+      name: 'yuzu',
+      version: '8.3.85',
+      lockfileVersion: 3,
+      packages: { '': { name: 'yuzu', version: '8.3.85', dependencies: { fastify: '5.0.0' } }, 'node_modules/fastify': { version: '5.0.0' } },
+    });
+    const lockDep = JSON.stringify({
+      name: 'yuzu',
+      version: '8.3.85',
+      lockfileVersion: 3,
+      packages: { '': { name: 'yuzu', version: '8.3.85', dependencies: { fastify: '5.0.0' } }, 'node_modules/fastify': { version: '5.0.1' } },
+    });
+    const lockDropRootVer = JSON.stringify({
+      name: 'yuzu',
+      version: '8.3.85',
+      lockfileVersion: 3,
+      packages: { '': { name: 'yuzu', dependencies: { fastify: '5.0.0' } }, 'node_modules/fastify': { version: '5.0.0' } },
+    });
+
+    expect(p.isVersionOnlyPackageChange('package.json', pkgOld, pkgBump)).toBe(true);
+    expect(p.isVersionOnlyPackageChange('package-lock.json', lockOld, lockBump)).toBe(true);
+    expect(p.isVersionOnlyPackageChange('package.json', pkgOld, pkgDep)).toBe(false);
+    expect(p.isVersionOnlyPackageChange('package.json', pkgOld, pkgScript)).toBe(false);
+    expect(p.isVersionOnlyPackageChange('package-lock.json', lockOld, lockDep)).toBe(false);
+    expect(p.isVersionOnlyPackageChange('package-lock.json', lockOld, lockDropRootVer)).toBe(false);
+    expect(p.isVersionOnlyPackageChange('package.json', null, pkgBump)).toBe(false);
+    expect(p.isVersionOnlyPackageChange('package.json', '{bad', pkgBump)).toBe(false);
+    expect(p.isVersionOnlyPackageChange('other.json', pkgOld, pkgBump)).toBe(false);
+
+    // 文档 + 纯版本号：不跑集成与 E2E
+    const docsBump = plan(['CHANGELOG.md', 'package.json', 'package-lock.json'], {
+      packageContents: { 'package.json': { base: pkgOld, head: pkgBump }, 'package-lock.json': { base: lockOld, head: lockBump } },
+    });
+    expect(docsBump.full).toBe(false);
+    expect(docsBump.risk).toBe('docs');
+    expect(docsBump.integration.files).toEqual([]);
+    expect(docsBump.e2e.units).toEqual([]);
+    expect(docsBump.reasons.join(' ')).toContain('仅改版本号');
+
+    // 一般代码 + 纯版本号：按改动挑选
+    const codeBump = plan(['src/server/modules/dishes.ts', 'package.json', 'package-lock.json'], {
+      packageContents: { 'package.json': { base: pkgOld, head: pkgBump }, 'package-lock.json': { base: lockOld, head: lockBump } },
+    });
+    expect(codeBump.full).toBe(false);
+    expect(codeBump.risk).toBe('code');
+    expect(codeBump.integration.files).toEqual(['tests/acceptance.test.ts', 'tests/dishes.test.ts']);
+
+    // 未传原文（fail-closed）或改了依赖：照旧全量
+    expect(plan(['package.json']).full).toBe(true);
+    expect(plan(['package.json'], { packageContents: { 'package.json': { base: pkgOld, head: pkgDep } } }).full).toBe(true);
+    expect(plan(['package-lock.json'], { packageContents: { 'package-lock.json': { base: lockOld, head: lockDep } } }).full).toBe(true);
+
+    // npm 缓存摘要：仅改根版本号哈希不变，改依赖即变，非法 JSON 回退原文哈希
+    expect(lockHash.lockfileDepsHash(lockOld)).toBe(lockHash.lockfileDepsHash(lockBump));
+    expect(lockHash.lockfileDepsHash(lockOld)).not.toBe(lockHash.lockfileDepsHash(lockDep));
+    expect(lockHash.lockfileDepsHash('{a')).not.toBe(lockHash.lockfileDepsHash('{b'));
+  });
 });
 
 describe('分组', () => {
@@ -303,11 +384,17 @@ describe('分组', () => {
     expect(p.shardPlan(r, { vitest: {}, e2e })).toEqual(sh);
   });
 
-  it('通道放上机器：按用时从长到短轮流放，每台的条数相差不超过 1、最长的几条不在同一台', () => {
+  it('通道放上机器：按用时从长到短蛇形配对，最长的几条不在同一台，且最重通道优先配最轻或独占', () => {
     const lanes = [300, 290, 280, 100, 90].map((seconds, i) => ({ id: `l${i + 1}`, name: `L${i + 1}`, seconds }));
     const jobs = p.laneJobs(lanes, 2);
-    expect(jobs.map((j) => j.lanes)).toEqual([['l1', 'l4'], ['l2', 'l5'], ['l3']]);
+    expect(jobs.map((j) => j.lanes)).toEqual([['l1'], ['l2', 'l5'], ['l3', 'l4']]);
     expect(jobs.map((j) => j.seconds)).toEqual([300, 290, 280]);
+    const even = [320, 310, 300, 290, 120, 100].map((seconds, i) => ({ id: `l${i + 1}`, name: `L${i + 1}`, seconds }));
+    expect(p.laneJobs(even, 2).map((j) => j.lanes)).toEqual([
+      ['l1', 'l6'],
+      ['l2', 'l5'],
+      ['l3', 'l4'],
+    ]);
     expect(p.laneJobs(lanes, 3).map((j) => j.lanes.length)).toEqual([3, 2]);
     expect(p.laneJobs([], 2)).toEqual([]);
   });
@@ -403,5 +490,95 @@ describe('集成测试汇总', () => {
     expect(run(planJson, { i1: report(['tests/a.test.ts']), i2: report([]) })).toBe(1);
     expect(run(planJson, { i1: report(['tests/a.test.ts']), i2: report(['tests/b.test.ts'], 'failed') })).toBe(1);
     expect(run(planJson, { i1: report(['tests/a.test.ts', 'tests/b.test.ts']), i2: report(['tests/b.test.ts']) })).toBe(1);
+  });
+});
+
+describe('浏览器验收汇总（复用 plan 阶段 expectedCounts）', () => {
+  const runSummary = (planJson: object, reports: Record<string, object>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'e2e-summary-'));
+    const results = join(dir, 'results');
+    mkdirSync(results);
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify(planJson));
+    for (const [name, r] of Object.entries(reports)) writeFileSync(join(results, `${name}.json`), JSON.stringify(r));
+    try {
+      execFileSync(process.execPath, ['scripts/ci/e2e-summary.mjs', join(dir, 'plan.json'), results], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+      return 0;
+    } catch (e) {
+      return (e as { status: number }).status;
+    }
+  };
+  const makeReport = (items: { project: string; file: string; count: number }[], overrides: Partial<{ expected: number; skipped: number; unexpected: number; flaky: number }> = {}) => {
+    const total = items.reduce((a, b) => a + b.count, 0);
+    return {
+      stats: { expected: overrides.expected ?? total, skipped: overrides.skipped ?? 0, unexpected: overrides.unexpected ?? 0, flaky: overrides.flaky ?? 0, duration: 1000 },
+      suites: items.map((it) => ({
+        file: it.file.replace(/^e2e\//, ''),
+        specs: [{ file: it.file.replace(/^e2e\//, ''), tests: Array.from({ length: it.count }, () => ({ projectName: it.project })) }],
+      })),
+    };
+  };
+  const fullPlan = plan(['src/server/modules/wallet.ts']);
+  const shards = {
+    e2e: [
+      { id: 's1', name: '门店电脑 1/2', projects: ['门店电脑'], files: ['e2e/dishes.spec.ts', 'e2e/flows.spec.ts'], seconds: 10 },
+      { id: 's2', name: '门店电脑 2/2', projects: ['门店电脑'], files: ['e2e/frontdesk.spec.ts', 'e2e/viewports.spec.ts'], seconds: 10 },
+      { id: 'o1', name: '手机', projects: ['手机'], files: [], seconds: 5 },
+    ],
+    e2eJobs: [{ id: 'b1' }, { id: 'b2' }],
+  };
+  const catalog = {
+    totalTests: 10,
+    unitCounts: {
+      '门店电脑|e2e/dishes.spec.ts': 2,
+      '门店电脑|e2e/flows.spec.ts': 3,
+      '门店电脑|e2e/frontdesk.spec.ts': 1,
+      '门店电脑|e2e/viewports.spec.ts': 2,
+      '手机|e2e/viewports.spec.ts': 2,
+    },
+  };
+  const expectedCounts = p.buildExpectedE2eCounts(fullPlan, shards, catalog)!;
+  const planDoc = { ...fullPlan, e2e: { ...fullPlan.e2e, expectedCounts }, shards };
+  const okReports = {
+    s1: makeReport([
+      { project: '门店电脑', file: 'e2e/dishes.spec.ts', count: 2 },
+      { project: '门店电脑', file: 'e2e/flows.spec.ts', count: 3 },
+    ]),
+    s2: makeReport([
+      { project: '门店电脑', file: 'e2e/frontdesk.spec.ts', count: 1 },
+      { project: '门店电脑', file: 'e2e/viewports.spec.ts', count: 2 },
+    ]),
+    o1: makeReport([{ project: '手机', file: 'e2e/viewports.spec.ts', count: 2 }], { expected: 1, skipped: 1 }),
+  };
+
+  it('通道齐全、逐单元精确一致、无失败无重试：通过', () => {
+    expect(expectedCounts.byLane).toEqual({ s1: 5, s2: 3, o1: 2 });
+    expect(runSummary(planDoc, okReports)).toBe(0);
+  });
+
+  it('少通道、少用例、多跑非计划文件、单元错配、有失败、有重试或总数对不上：全部拦截', () => {
+    expect(runSummary(planDoc, { s1: okReports.s1, s2: okReports.s2 })).toBe(1);
+    expect(runSummary(planDoc, { ...okReports, o1: makeReport([{ project: '手机', file: 'e2e/viewports.spec.ts', count: 1 }]) })).toBe(1);
+    // 总数凑对（2+3=5）但文件错配：必须拦住
+    expect(
+      runSummary(planDoc, {
+        ...okReports,
+        s1: makeReport([
+          { project: '门店电脑', file: 'e2e/dishes.spec.ts', count: 4 },
+          { project: '门店电脑', file: 'e2e/flows.spec.ts', count: 1 },
+        ]),
+      }),
+    ).toBe(1);
+    expect(
+      runSummary(planDoc, {
+        ...okReports,
+        o1: makeReport([
+          { project: '手机', file: 'e2e/viewports.spec.ts', count: 2 },
+          { project: '手机', file: 'e2e/extra.spec.ts', count: 1 },
+        ]),
+      }),
+    ).toBe(1);
+    expect(runSummary(planDoc, { ...okReports, o1: makeReport([{ project: '手机', file: 'e2e/viewports.spec.ts', count: 2 }], { expected: 1, unexpected: 1 }) })).toBe(1);
+    expect(runSummary(planDoc, { ...okReports, o1: makeReport([{ project: '手机', file: 'e2e/viewports.spec.ts', count: 2 }], { expected: 1, flaky: 1 }) })).toBe(1);
+    expect(runSummary({ ...planDoc, e2e: { ...planDoc.e2e, expectedCounts: { ...expectedCounts, total: 11 } } }, okReports)).toBe(1);
   });
 });
