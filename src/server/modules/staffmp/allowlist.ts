@@ -14,7 +14,7 @@ export const STAFFMP_ALLOWLIST: readonly string[] = [
   // 审核、停用、比对服务状态在后台。要人脸的考勤组打卡时自拍一张，照片走上面的附件上传，打卡带 faceImageId
   'GET /api/oa/face/me',
   'POST /api/oa/face/enroll',
-  // 人脸 2.0（主线 8.3.77，docs/FACE_V2.md）：同意书（看、同意 / 不同意 / 撤回）、录入前单张核对、刷脸（领动作活体挑战、交画面）；
+  // 人脸 2.0（主线 8.3.79，docs/FACE_V2.md）：同意书（看、同意 / 不同意 / 撤回）、录入前单张核对、刷脸（领动作活体挑战、交画面）；
   // 小程序接上以后打卡带 faceChallengeId（旧版带 faceImageId 照样能打，只比对、没有活体）。规则（试运行或拦）在后台
   'GET /api/oa/face/consent',
   'POST /api/oa/face/consent',

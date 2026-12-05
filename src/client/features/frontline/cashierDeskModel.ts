@@ -54,7 +54,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'ticket', name: '改票种', key: '', st: 'ok' },
   { id: 'deposit', name: '押金', key: '', st: 'ok' },
   { id: 'away', name: '锁牌外出', key: '', st: 'ok' },
-  { id: 'stay', name: '买单不离场', key: '⇧空格', st: 'wait' },
+  { id: 'stay', name: '买单不离场', key: '⇧空格', st: 'ok' },
   { id: 'benefit', name: '权益', key: '', st: 'ok' },
   { id: 'gift', name: '发放签赠', key: '', st: 'ok' },
   { id: 'complain', name: '客诉', key: '', st: 'ok' },
