@@ -53,7 +53,7 @@ export interface PayMember {
 }
 
 /** 选储值会员时的说明：没有会员时的提示与规则 */
-export interface WalletHint {
+interface WalletHint {
   none: string;
   rule: string;
 }
@@ -102,7 +102,7 @@ export interface PayRow {
 }
 
 let paySeq = 1;
-export const newRow = (method: CheckoutMethod, amount: number): PayRow => ({
+const newRow = (method: CheckoutMethod, amount: number): PayRow => ({
   id: paySeq++,
   method,
   amount: amount > 0 ? centsToInput(amount) : '',
@@ -127,7 +127,7 @@ export const newRow = (method: CheckoutMethod, amount: number): PayRow => ({
 export const QUICK_METHODS: CheckoutMethod[] = ['wechat', 'alipay', 'cash', 'bank_card', 'other', 'wallet', 'coupon', 'store_coupon', 'discount', 'on_account', 'company'];
 
 /** 结账用券（v0.7.20）：会员的券（结账核对里列出）与输入券码核对；没有时不显示「券抵扣」 */
-export interface CouponSource {
+interface CouponSource {
   options: CheckoutCouponOption[];
   /** 按券码核对（这次结账的手牌或桌台）；没有这张券返回 null */
   check: (code: string) => Promise<CheckoutCouponOption | null>;
@@ -557,7 +557,7 @@ function MemberDiscountRow({ offered, applied }: { offered: MemberDiscountOption
   );
 }
 
-export function PayRowEditor({
+function PayRowEditor({
   row,
   cents,
   problem,
