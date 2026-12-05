@@ -548,7 +548,7 @@ export function CashierDeskPage() {
     if (id === 'merge') return void cmdMerge();
     if (id === 'reduce') return void cmdReduce();
     if (id === 'member') return void cmdMember(v);
-    if (id === 'deposit' || id === 'prepay') return void (id === 'prepay' ? cmdPrepay : cmdDeposit)(v);
+    if (id === 'deposit' || id === 'prepay' || id === 'stay') return void (id === 'deposit' ? cmdDeposit(v) : cmdPrepay(v, id === 'stay'));
     if (id === 'refund') return void cmdRefundDeposit(v);
     if (id === 'coupon') return void groupBuy.add();
     if (id === 'swap') return void cmdSwap(v);
@@ -935,7 +935,7 @@ export function CashierDeskPage() {
         setLineId(null);
         select(mates[(i + (e.shiftKey ? mates.length - 1 : 1)) % mates.length]!.visitId);
       } else if (e.key === ' ' && e.shiftKey && v) {
-        // 买单不离场（demo：⇧空格把这张牌标成「留下」）：柚子结账就是离店，要主线加接口，先暂未开放
+        // 买单不离场（店主 2026-12-05 定简化版）：收此刻应收的全额预付，牌照旧在客人手上，离场结账只补后来的
         e.preventDefault();
         runCmd('stay');
       } else if (e.key === ' ' && v && mates.length > 1) {

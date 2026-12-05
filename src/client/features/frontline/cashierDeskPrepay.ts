@@ -44,6 +44,11 @@ export function groupPrepayDue(quotes: readonly PrepayQuote[]): { held: number; 
   return { held, due: Math.max(0, quotes.reduce((n, a) => n + gross(a), 0) - held) };
 }
 
+/** 买单不离场要收全额：少于此刻应收回提示（多收可以，结账时多退） */
+export function stayShortOf(amount: number, due: number): string | null {
+  return amount < due ? `买单不离场要收全额 ${formatYuan(due)}，还差 ${formatYuan(due - amount)}` : null;
+}
+
 /** 收完打确认单（80mm，客人签字）；弹窗被浏览器拦下回 false */
 export function openPrepayReceipt(visitId: number, depositId: number): boolean {
   return !!window.open(`/print/prepay/${visitId}/${depositId}?auto=1`, '_blank', 'popup,width=420,height=760');
@@ -69,6 +74,8 @@ export async function askPrepay(o: {
   allowNone?: boolean;
   /** 问谁付的（F8 问；锁牌外出不问，少按一次回车） */
   askPayer?: boolean;
+  /** 买单不离场（店主 2026-12-05 定简化版）：要收此刻应收的全额，少收不行；此刻没有要收的就不问 */
+  full?: boolean;
 }): Promise<PrepayAnswer | 'none' | null> {
   const { x, title, askFor, toast } = o;
   const also = o.also ?? [];
@@ -91,6 +98,10 @@ export async function askPrepay(o: {
         held > 0 ? ` − 已预付 / 押金 ${formatYuan(held)}` : ''
       } = 此刻应收 ${formatYuan(due)}`
     : `手牌 ${x.tag.code}：${prepayBreakdown(q)}`;
+  if (o.full && due <= 0) {
+    toast({ tone: 'info', title: '此刻没有要收的', body: `${breakdown}；之后再消费，再按 ⇧空格收，或离场时结账` });
+    return null;
+  }
   // 锁牌外出押金可收可不收、和锁牌不绑在一起（店主 2026-12-04 FL2，收18）：有应收也能只锁牌；收押金不等于结清，离场照旧走结账
   if (o.allowNone) {
     const r = await askFor({
@@ -106,7 +117,7 @@ export async function askPrepay(o: {
   }
   const a = await askFor({
     title,
-    prompt: `${breakdown}。收多少？${due > 0 ? `直接回车 = ${formatYuan(due)}` : ''}${also.length ? `（记在手牌 ${x.tag.code} 上，一起结账时抵扣）` : ''}`,
+    prompt: `${breakdown}。${o.full ? '买单不离场收全额，牌照旧在客人手上，离场时只补后来的；' : ''}收多少？${due > 0 ? `直接回车 = ${formatYuan(due)}` : ''}${also.length ? `（记在手牌 ${x.tag.code} 上，一起结账时抵扣）` : ''}`,
     placeholder: '预付金额',
     fallback: due > 0 ? centsToInput(due) : undefined,
   });
@@ -114,6 +125,11 @@ export async function askPrepay(o: {
   const amount = parseYuan(a);
   if (amount === null || amount <= 0) {
     toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 500' });
+    return null;
+  }
+  const short = o.full ? stayShortOf(amount, due) : null;
+  if (short) {
+    toast({ tone: 'error', title: short, body: '少收一部分请按 F8 预付当前消费' });
     return null;
   }
   const max = Math.min(MAX_TAG_DEPOSIT, o.maxCents ?? MAX_TAG_DEPOSIT);

@@ -227,21 +227,26 @@ export function cashierDeskCommands({
       toast({ tone: 'success', title: `手牌 ${x.tag.code} 已锁牌外出（${label(minutes)}）`, body: `${paid}；锁着期间这张牌不能再挂账` });
     }
   };
-  /** F8 预付当前消费（8.3.28 I05）：按此刻应收收一笔预付（结账时照押金抵扣），可写谁付的；收完问要不要打确认单 */
-  const cmdPrepay = async (x: VisitDetail) => {
+  /**
+   * F8 预付当前消费（8.3.28 I05）：按此刻应收收一笔预付（结账时照押金抵扣），可写谁付的；收完问要不要打确认单。
+   * stay = ⇧空格 买单不离场（店主 2026-12-05 定简化版）：同一套，但要收全额；牌照旧在客人手上，离场结账时押金抵扣，只补后来的消费
+   */
+  const cmdPrepay = async (x: VisitDetail, stay = false) => {
+    const title = stay ? '买单不离场' : '预付当前消费';
     if (depositStop()) return;
     // 2026-12-04 收银需求 07：勾了一起结的几张手牌，预付按它们此刻应收的合计（记在这张手牌上，结账时照押金抵扣）
     const also = mates.filter((m) => m.visitId !== x.id && !m.merged && payIds.includes(m.visitId)).map((m) => ({ id: m.visitId, code: m.tagCode }));
     const pay = await askPrepay({
       x,
       also,
-      title: '预付当前消费',
+      title,
       askFor,
       toast,
       walletOk: !!x.member && x.member.status === 'active' && can('consume.create'),
       deductionRule: session.rules.deductionRule,
       maxCents: board.data?.rules.tagDepositMaxCents,
       askPayer: true,
+      full: stay,
     });
     if (!pay || pay === 'none') return;
     const done = await depositOp.submit((key) => ({
@@ -257,16 +262,20 @@ export function cashierDeskCommands({
         ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}),
       },
       tagCodes: [x.tag.code],
-      summary: `预付当前消费 ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}${pay.payerNote ? ` · ${pay.payerNote}` : ''}）`,
+      summary: `${title} ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}${pay.payerNote ? ` · ${pay.payerNote}` : ''}）`,
       amount: pay.amount,
     }));
     if (!done) return;
     refreshTeam([x.id]);
     // 刚收的那一笔：这张手牌上最新的一笔预付当前消费
     const dep = [...(done.deposits ?? [])].reverse().find((d) => d.status === 'held' && d.kind === 'current_bill_prepay' && d.amount === pay.amount);
-    toast({ tone: 'success', title: `预付 ${formatYuan(pay.amount)} 收下了（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`, body: '结账时照押金抵扣，多退少补' });
+    toast({
+      tone: 'success',
+      title: `${stay ? '买单不离场：' : '预付 '}${formatYuan(pay.amount)} 收下了（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`,
+      body: stay ? '牌照旧在客人手上，可以接着消费；离场结账时照押金抵扣，只补后来的' : '结账时照押金抵扣，多退少补',
+    });
     if (!dep) return;
-    const r = await askFor({ title: '预付当前消费', prompt: '打一张确认单给客人签字？', options: [{ label: '打确认单', sub: '80mm：明细、这笔预付、客人签字', value: 'print' }] });
+    const r = await askFor({ title, prompt: '打一张确认单给客人签字？', options: [{ label: '打确认单', sub: '80mm：明细、这笔预付、客人签字', value: 'print' }] });
     if (r === 'print' && !openPrepayReceipt(x.id, dep.id)) toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口' });
   };
   /** 权益：这几张手牌上的会员此刻能用的折扣、券、次卡，各写能抵多少或为什么不能用；选一张券就记到这一单上 */

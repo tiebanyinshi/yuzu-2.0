@@ -271,7 +271,7 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('bill-main')).toContainText('敲牌号开始');
   });
 
-  test('结账中不会意外退出：删字、敲数字、敲项目都还在；滴别组的在店手牌加进这次结账；门票那一行能选中、单项优惠有提示；⇧空格买单不离场暂未开放', async ({ page }) => {
+  test('结账中不会意外退出：删字、敲数字、敲项目都还在；滴别组的在店手牌加进这次结账；门票那一行能选中、单项优惠有提示；⇧空格买单不离场问全额', async ({ page }) => {
     await login(page, 'linlan');
     const all = (await boardTags(page)).filter((t) => t.visit);
     const tag = all.find((t) => !t.visit!.groupNo) ?? all[0];
@@ -312,8 +312,21 @@ test.describe('前端线 · 收银台（新版）', () => {
       await page.keyboard.press('Delete');
       await expect(page.getByText('门票按票种和在店时长算，不能退项')).toBeVisible();
     }
+    // 买单不离场（店主 2026-12-05 定简化版）：⇧空格 = 收此刻应收的全额预付（同 F8，要先开班）；此刻没有要收的只提示。
+    // 这里只看接上了（不再说暂未开放），问到了就 Esc 不收
     await page.keyboard.press('Shift+Space');
-    await expect(page.getByText('「买单不离场」暂未开放')).toBeVisible();
+    const ask = page.getByTestId('ask-panel');
+    await expect(
+      ask
+        .getByText('买单不离场收全额')
+        .or(page.getByText('此刻没有要收的'))
+        .or(page.getByText('还没开班', { exact: true })),
+    ).toBeVisible();
+    await expect(page.getByText('「买单不离场」暂未开放')).toHaveCount(0);
+    if (await ask.count()) {
+      await page.keyboard.press('Escape');
+      await expect(ask).toHaveCount(0);
+    }
 
     // 左栏「放下这组」：清空，回到敲牌号开始
     await page.getByTestId('team-drop').click();
@@ -785,6 +798,30 @@ test.describe('前端线 · 收银台（新版）· 带着地址参数过来与�
     await page.goto(`${NEW_URL}?resume=checkin`);
     await expect(page).toHaveURL(/\/crm\/frontdesk(\?|$)/);
     await expect(page.getByTestId('issue-desk')).toBeVisible();
+  });
+
+  test('⇧空格 买单不离场（店主 2026-12-05 定简化版）：问此刻应收的全额，少收不让收、提示改按 F8', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌');
+    const closeShift = await tempShift(page, 'E2E：前端线收银台买单不离场临时开的班');
+    try {
+      await openDesk(page);
+      await openTag(page, tag!.code);
+      const ask = page.getByTestId('ask-panel');
+      await page.keyboard.press('Shift+Space');
+      await expect(ask.getByText('买单不离场收全额').or(page.getByText('此刻没有要收的'))).toBeVisible();
+      test.skip(!(await ask.count()), '这张手牌此刻没有要收的');
+      await expect(ask).toContainText('此刻应收');
+      // 只收 1 分钱：不让收（不发请求），提示还差多少、少收改按 F8
+      await page.keyboard.type('0.01', { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(/买单不离场要收全额 ¥[\d,.]+，还差/)).toBeVisible();
+      await expect(page.getByText('少收一部分请按 F8 预付当前消费')).toBeVisible();
+      await expect(ask).toHaveCount(0);
+    } finally {
+      await closeShift();
+    }
   });
 
   test('F8 预付当前消费这一笔没收到结果：页面上出现「结果待确认」处理区（查回 / 重新提交 / 确认作废），确认作废以后消失', async ({ page, viewport }) => {
