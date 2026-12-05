@@ -37,12 +37,14 @@ import {
   type GfStage,
 } from '@shared/govflow';
 import { can } from '@shared/permissions';
-import type { Db, Fragment, Tx } from '../../db';
+import type { Db, Fragment, Sql, Tx } from '../../db';
 import { isUniqueViolation } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { dateIn, todayIn } from '../../lib/dates';
+import { imageSize } from '../../lib/image-size';
+import { blobOffloadMode, cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { nextDocNo, setTxTimeouts } from '../../lib/tx';
@@ -470,12 +472,9 @@ async function createSpecial(deps: Deps, raw: unknown, actor: Actor, ip?: string
   const input = parse(SpecialInput, raw);
   if (input.confirmerIds[0] === input.confirmerIds[1]) throw badRequest('微信特批要两个不同的人确认');
   const okShot = input.okScreenshot;
-  const shot = okShot ? Buffer.from(okShot.base64, 'base64') : null;
-  if (okShot && shot) {
-    if (shot.length === 0 || shot.length > GF_FILE_MAX_BYTES) throw unprocessable('GF_FILE_SIZE', 'OK 截图大小不对（最多 5 MB）');
-    if (!MAGIC[okShot.mime]!(shot)) throw unprocessable('GF_FILE_TYPE', 'OK 截图的内容与图片类型对不上');
-  }
-  const shotSha = shot ? createHash('sha256').update(shot).digest('hex') : null;
+  const validatedShot = okShot ? validateGfFile(okShot, 'OK 截图', '图片') : null;
+  const shot = validatedShot?.buf ?? null;
+  const shotSha = validatedShot?.sha256 ?? null;
   // 操作编号核对用截图的摘要，不把整张图算进去；升级前（8.2.16 以前）的摘要没有截图这一栏，原样重提的也认
   const legacyHash = hashRequest({ ...input, clientKey: undefined, okScreenshot: undefined });
   const requestHash = okShot ? hashRequest({ ...input, clientKey: undefined, okScreenshot: { ...okShot, base64: shotSha } }) : legacyHash;
@@ -492,13 +491,14 @@ async function createSpecial(deps: Deps, raw: unknown, actor: Actor, ip?: string
     if (!okShot || !shot || !shotSha) throw badRequest('请上传微信里的 OK 截图', { field: 'okScreenshot' });
     return { okShot, shot, shotSha };
   };
-  needShot();
-  try {
-    return await deps.sql.begin(async (tx) => {
+  const readyShot = needShot();
+
+  const runTx = (db: Sql, storage: 'db' | 'external') =>
+    db.begin(async (tx): Promise<{ id: number; created: boolean }> => {
       await setTxTimeouts(tx);
       const found = await existing(tx);
-      if (found) return found;
-      const { okShot: file, shot: content, shotSha: sha } = needShot();
+      if (found) return { id: found, created: false };
+      const { okShot: file, shot: content, shotSha: sha } = readyShot;
       const confirmed = new Date(input.confirmedAt);
       if (confirmed.getTime() > Date.now() + 5 * 60_000) throw unprocessable('GF_FUTURE', '微信确认时间不能晚于现在');
       const people = await tx<{ id: number }[]>`SELECT id FROM staff WHERE id IN ${tx(input.confirmerIds)} AND active`;
@@ -517,9 +517,10 @@ async function createSpecial(deps: Deps, raw: unknown, actor: Actor, ip?: string
         VALUES (${specialNo}, ${input.docId}, ${input.title}, ${input.amountCents}, ${input.reason}, ${input.confirmerIds}, ${confirmed}, ${dueOn}, ${actor.id}, ${input.clientKey}, ${requestHash}, ${input.payeeAccount})
         RETURNING id`;
       const id = Number(row!.id);
+      const objectId = storage === 'external' ? await registerBlobObject(tx, { domain: 'govflow', sha256: sha, sizeBytes: content.length }) : null;
       await tx`
-        INSERT INTO gf_files (owner_type, owner_id, purpose, file_name, mime, size_bytes, sha256, content, uploaded_by)
-        VALUES ('special', ${id}, 'ok_screenshot', ${file.fileName}, ${file.mime}, ${content.length}, ${sha}, ${content}, ${actor.id})`;
+        INSERT INTO gf_files (owner_type, owner_id, purpose, file_name, mime, size_bytes, sha256, content, uploaded_by, storage, object_id)
+        VALUES ('special', ${id}, 'ok_screenshot', ${file.fileName}, ${file.mime}, ${content.length}, ${sha}, ${storage === 'external' ? null : content}, ${actor.id}, ${storage}, ${objectId})`;
       await writeAudit(tx, {
         staffId: actor.id,
         action: 'gf_special',
@@ -537,8 +538,20 @@ async function createSpecial(deps: Deps, raw: unknown, actor: Actor, ip?: string
         link: '/oa/gov?box=specials',
         ref: { type: 'gf_special', id },
       });
-      return id;
+      return { id, created: true };
     });
+
+  try {
+    if ((await blobOffloadMode(deps.sql, 'govflow')) === 'write') {
+      return await withBlobGcSharedLock(deps.sql, async (conn) => {
+        // 事务外先写库外对象并读回核对（B7）；卷不可用直接 503 不回落库里（B9）；锁顺序：blob_gc 共享锁 → gf_docs（若关联）
+        const storage = await placeBufferBlob(conn, deps.config, 'govflow', readyShot.shotSha, readyShot.shot);
+        const out = await runTx(conn, storage);
+        if (out.created && storage === 'external') await cleanupQuarantinedAfterCommit(deps.config, 'govflow', readyShot.shotSha);
+        return out.id;
+      });
+    }
+    return (await runTx(deps.sql, 'db')).id;
   } catch (error) {
     if (isUniqueViolation(error, 'gf_specials_client_key_key')) {
       const found = await existing(deps.sql);
@@ -568,35 +581,89 @@ const MAGIC: Record<string, (b: Buffer) => boolean> = {
   'image/webp': (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP',
   'application/pdf': (b) => b.subarray(0, 5).toString('latin1') === '%PDF-',
 };
+/** 与培训统一的图片像素炸弹上限（最多 4000 万像素、单边最多 16384；保留证据原件原始字节以保证 SHA-256 复用检测与取证完整） */
+const GF_IMAGE_MAX_PIXELS = 40_000_000;
+const GF_IMAGE_MAX_SIDE = 16_384;
+
+/** GovFlow 两个上传入口共用的文件/图片校验策略：保留原限额（5 MB）与魔数格式校验，并拦像素炸弹图片 */
+function validateGfFile<T extends { fileName: string; mime: string; base64: string }>(file: T, label: string, kindLabel = '文件'): T & { buf: Buffer; sha256: string } {
+  const buf = Buffer.from(file.base64, 'base64');
+  if (buf.length === 0 || buf.length > GF_FILE_MAX_BYTES) throw unprocessable('GF_FILE_SIZE', `${label}大小不对（最多 5 MB）`);
+  if (!MAGIC[file.mime]!(buf)) throw unprocessable('GF_FILE_TYPE', `${label}的内容与${kindLabel}类型对不上`);
+  if (file.mime.startsWith('image/')) {
+    const dim = imageSize(file.mime, buf);
+    if (dim && (dim.width > GF_IMAGE_MAX_SIDE || dim.height > GF_IMAGE_MAX_SIDE || dim.width * dim.height > GF_IMAGE_MAX_PIXELS)) {
+      throw unprocessable('GF_FILE_SIZE', `${label}尺寸过大（${dim.width} × ${dim.height}，最多 4000 万像素且单边不超过 ${GF_IMAGE_MAX_SIDE}）`);
+    }
+  }
+  return { ...file, buf, sha256: createHash('sha256').update(buf).digest('hex') };
+}
 
 async function backfillSpecial(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(BackfillInput, raw);
   const purposes = new Set(input.files.map((f) => f.purpose));
   if (!purposes.has('need')) throw unprocessable('GF_BACKFILL_FILES', '补登要有需求说明（至少一份）');
-  const decoded = input.files.map((f) => {
-    const buf = Buffer.from(f.base64, 'base64');
-    if (buf.length === 0 || buf.length > GF_FILE_MAX_BYTES) throw unprocessable('GF_FILE_SIZE', `「${f.fileName}」大小不对（最多 5 MB）`);
-    if (!MAGIC[f.mime]!(buf)) throw unprocessable('GF_FILE_TYPE', `「${f.fileName}」的内容与文件类型对不上`);
-    return { ...f, buf };
-  });
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const [s] = await tx<{ registeredBy: number; confirmerIds: number[]; backfilledAt: Date | null }[]>`
-      SELECT registered_by, confirmer_ids, backfilled_at FROM gf_specials WHERE id = ${id} FOR UPDATE`;
-    if (!s) throw notFound('没有这笔特批');
-    if (s.backfilledAt) throw conflict('GF_BACKFILLED', '这笔特批已经补登过了（补登不重复审批）');
-    if (Number(s.registeredBy) !== actor.id && !s.confirmerIds.map(Number).includes(actor.id)) throw forbidden('只有登记人或两位确认人能补登');
-    // 8.2.16 以前登记的特批没有 OK 截图：补登时照旧要补上
-    const [shot] = await tx`SELECT 1 FROM gf_files WHERE owner_type = 'special' AND owner_id = ${id} AND purpose = 'ok_screenshot'`;
-    if (!shot && !purposes.has('ok_screenshot')) throw unprocessable('GF_BACKFILL_FILES', '这笔特批登记时没有 OK 截图，补登要一起上传');
-    for (const f of decoded) {
-      await tx`
-        INSERT INTO gf_files (owner_type, owner_id, purpose, file_name, mime, size_bytes, sha256, content, uploaded_by)
-        VALUES ('special', ${id}, ${f.purpose}, ${f.fileName}, ${f.mime}, ${f.buf.length}, ${createHash('sha256').update(f.buf).digest('hex')}, ${f.buf}, ${actor.id})`;
-    }
-    await tx`UPDATE gf_specials SET backfilled_at = now(), backfilled_by = ${actor.id}, backfill_note = ${input.note} WHERE id = ${id}`;
-    await writeAudit(tx, { staffId: actor.id, action: 'gf_special', targetType: 'gf_special', targetId: id, detail: { op: 'backfill', files: decoded.length }, ip });
-  });
+  const decoded = input.files.map((f) => validateGfFile(f, `「${f.fileName}」`));
+
+  const runTx = (db: Sql, storage: 'db' | 'external') =>
+    db.begin(async (tx) => {
+      await setTxTimeouts(tx);
+      const [s] = await tx<{ registeredBy: number; confirmerIds: number[]; backfilledAt: Date | null }[]>`
+        SELECT registered_by, confirmer_ids, backfilled_at FROM gf_specials WHERE id = ${id} FOR UPDATE`;
+      if (!s) throw notFound('没有这笔特批');
+      if (s.backfilledAt) throw conflict('GF_BACKFILLED', '这笔特批已经补登过了（补登不重复审批）');
+      if (Number(s.registeredBy) !== actor.id && !s.confirmerIds.map(Number).includes(actor.id)) throw forbidden('只有登记人或两位确认人能补登');
+      // 8.2.16 以前登记的特批没有 OK 截图：补登时照旧要补上
+      const [shot] = await tx`SELECT 1 FROM gf_files WHERE owner_type = 'special' AND owner_id = ${id} AND purpose = 'ok_screenshot'`;
+      if (!shot && !purposes.has('ok_screenshot')) throw unprocessable('GF_BACKFILL_FILES', '这笔特批登记时没有 OK 截图，补登要一起上传');
+      const objectIds = new Map<string, number>();
+      for (const f of decoded) {
+        let objectId: number | null = null;
+        if (storage === 'external') {
+          const cached = objectIds.get(f.sha256);
+          if (cached !== undefined) objectId = cached;
+          else {
+            objectId = await registerBlobObject(tx, { domain: 'govflow', sha256: f.sha256, sizeBytes: f.buf.length });
+            objectIds.set(f.sha256, objectId);
+          }
+        }
+        await tx`
+          INSERT INTO gf_files (owner_type, owner_id, purpose, file_name, mime, size_bytes, sha256, content, uploaded_by, storage, object_id)
+          VALUES ('special', ${id}, ${f.purpose}, ${f.fileName}, ${f.mime}, ${f.buf.length}, ${f.sha256}, ${storage === 'external' ? null : f.buf}, ${actor.id}, ${storage}, ${objectId})`;
+      }
+      await tx`UPDATE gf_specials SET backfilled_at = now(), backfilled_by = ${actor.id}, backfill_note = ${input.note} WHERE id = ${id}`;
+      await writeAudit(tx, { staffId: actor.id, action: 'gf_special', targetType: 'gf_special', targetId: id, detail: { op: 'backfill', files: decoded.length }, ip });
+    });
+
+  if ((await blobOffloadMode(deps.sql, 'govflow')) === 'write') {
+    // 轻量只读预检：明显无效/越权/已补登时不向专用卷写入孤儿对象（事务内仍 FOR UPDATE 严格复检）
+    const [pre] = await deps.sql<{ registeredBy: number; confirmerIds: number[]; backfilledAt: Date | null }[]>`
+      SELECT registered_by, confirmer_ids, backfilled_at FROM gf_specials WHERE id = ${id}`;
+    if (!pre) throw notFound('没有这笔特批');
+    if (pre.backfilledAt) throw conflict('GF_BACKFILLED', '这笔特批已经补登过了（补登不重复审批）');
+    if (Number(pre.registeredBy) !== actor.id && !pre.confirmerIds.map(Number).includes(actor.id)) throw forbidden('只有登记人或两位确认人能补登');
+    const unique = new Map<string, Buffer>();
+    for (const f of decoded) if (!unique.has(f.sha256)) unique.set(f.sha256, f.buf);
+    await withBlobGcSharedLock(deps.sql, async (conn) => {
+      let storage: 'db' | 'external' = 'db';
+      if ((await blobOffloadMode(conn, 'govflow')) === 'write') {
+        let allExternal = true;
+        for (const [sha, buf] of unique) {
+          if ((await placeBufferBlob(conn, deps.config, 'govflow', sha, buf)) !== 'external') {
+            allExternal = false;
+            break;
+          }
+        }
+        storage = allExternal ? 'external' : 'db';
+      }
+      await runTx(conn, storage);
+      if (storage === 'external') {
+        for (const sha of unique.keys()) await cleanupQuarantinedAfterCommit(deps.config, 'govflow', sha);
+      }
+    });
+    return;
+  }
+  await runTx(deps.sql, 'db');
 }
 
 // ───────────────────────── 路由 ─────────────────────────
@@ -810,8 +877,9 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/gf/files/:id', { preHandler: staffOnly }, async (req, reply) => {
     const { id } = parse(idParam, req.params);
-    const [f] = await sql<{ ownerType: string; ownerId: number; fileName: string; mime: string; content: Buffer }[]>`
-      SELECT owner_type, owner_id, file_name, mime, content FROM gf_files WHERE id = ${id}`;
+    const [f] = await sql<{ ownerType: string; ownerId: number; fileName: string; mime: string; sizeBytes: number; storage: 'db' | 'external'; content: Buffer | null; objectKey: string | null }[]>`
+      SELECT f.owner_type, f.owner_id, f.file_name, f.mime, f.size_bytes, f.storage, f.content, o.key AS object_key
+      FROM gf_files f LEFT JOIN blob_objects o ON o.id = f.object_id WHERE f.id = ${id}`;
     if (!f) throw notFound('没有这个文件');
     let ok = await seesAll(sql, req.actor);
     if (!ok && f.ownerType === 'special') {
@@ -821,10 +889,17 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
         (Number(s.registeredBy) === req.actor.id || s.confirmerIds.map(Number).includes(req.actor.id) || (s.docId !== null && (await canView(sql, req.actor, await loadDoc(sql, Number(s.docId))))));
     } else if (!ok && f.ownerType === 'doc') ok = await canView(sql, req.actor, await loadDoc(sql, Number(f.ownerId)));
     if (!ok) throw forbidden('你看不到这个文件');
+    // 鉴权通过后再读库外对象（不给短链，B10），避免越权请求触发磁盘读或 blob_read_failed 审计
+    const content = await readBlobBuffer(
+      sql,
+      deps.config,
+      { storage: f.storage, data: f.content, objectKey: f.objectKey, sizeBytes: Number(f.sizeBytes) },
+      { staffId: req.actor.id, via: 'govflow.file' },
+    );
     return reply
       .header('content-type', f.mime)
       .header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(f.fileName)}`)
       .header('x-content-type-options', 'nosniff')
-      .send(f.content);
+      .send(content);
   });
 }

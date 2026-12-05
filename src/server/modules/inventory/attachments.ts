@@ -59,7 +59,7 @@ export async function addReceiptAttachment(deps: Deps, docId: number, raw: unkno
   // 先存内容（同一份只存一份）
   const stored =
     input.mime === 'application/pdf'
-      ? { fileId: (await storePdf(deps.sql, 'receipt', input.data, actor)).id, imageId: null }
+      ? { fileId: (await storePdf(deps.sql, deps.config, 'receipt', input.data, actor)).id, imageId: null }
       : { imageId: (await saveImage(deps.sql, { mime: input.mime, data: input.data }, actor)).id, fileId: null };
   await deps.sql.begin(async (tx) => {
     const [d] = await tx<{ status: string; docNo: string }[]>`SELECT status, doc_no FROM inv_docs WHERE id = ${docId} FOR NO KEY UPDATE`;
@@ -151,7 +151,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     const [a] = await sql<{ fileId: number | null; name: string }[]>`SELECT file_id, name FROM inv_doc_attachments WHERE id = ${id}`;
     if (!a || !a.fileId) throw notFound('附件不存在');
-    const file = await readFile(sql, Number(a.fileId), 'receipt');
+    const file = await readFile(sql, deps.config, Number(a.fileId), 'receipt', { staffId: req.actor.id, via: 'erp.receipt' });
     if (!file) throw notFound('附件不存在');
     attachment(reply, a.name.toLowerCase().endsWith('.pdf') ? a.name : `${a.name}.pdf`, file.mime);
     return reply.send(file.data);

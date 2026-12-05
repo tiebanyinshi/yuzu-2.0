@@ -114,7 +114,7 @@ export function registerInvoiceQrRoutes(app: FastifyInstance, deps: Deps) {
     const [row] = await sql<{ fileId: number; invoiceNo: string }[]>`
       SELECT file_id, invoice_no FROM invoice_requests
       WHERE source_type = 'checkout' AND source_id = ${c.id} AND status = 'issued' AND file_id IS NOT NULL ORDER BY id DESC LIMIT 1`;
-    const file = row ? await readFile(sql, Number(row.fileId), 'sales_invoice') : null;
+    const file = row ? await readFile(sql, deps.config, Number(row.fileId), 'sales_invoice', { staffId: null, via: 'invoice_qr.sales_invoice' }) : null;
     if (!row || !file) throw notFound('发票还没开好，或开好的发票没有文件（请留意邮箱，或联系门店前台）');
     reply.header('Content-Type', 'application/pdf');
     reply.header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(`发票-${row.invoiceNo}.pdf`)}`);

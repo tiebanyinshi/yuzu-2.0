@@ -758,7 +758,7 @@ export async function addFile(deps: Deps, contractId: number, raw: unknown, acto
   // 合同扫描件单独存（迁移 079、099）：通用的图片接口给不出、需求单与采购单的行挂不上
   const stored =
     input.mime === 'application/pdf'
-      ? { imageId: null, fileId: (await storePdf(deps.sql, 'contract_scan', input.data, actor)).id }
+      ? { imageId: null, fileId: (await storePdf(deps.sql, deps.config, 'contract_scan', input.data, actor)).id }
       : { imageId: (await saveImage(deps.sql, { mime: input.mime, data: input.data }, actor, 'contract')).id, fileId: null };
   return deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);

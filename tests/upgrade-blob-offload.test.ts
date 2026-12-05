@@ -54,7 +54,8 @@ const readDigest = async (fileId: number) => {
   return sha(r.rawPayload);
 };
 const rollBack = async () => {
-  for (const f of ['796_blob_gc_quarantine', '795_blob_offload_validate', '794_blob_offload']) await single.unsafe(await readFile(new URL(`${f}.down.sql`, ROLLBACK), 'utf8'));
+  for (const f of ['797_blob_offload_batch1', '796_blob_gc_quarantine', '795_blob_offload_validate', '794_blob_offload'])
+    await single.unsafe(await readFile(new URL(`${f}.down.sql`, ROLLBACK), 'utf8'));
 };
 const hasStorage = async () => (await ctx.sql`SELECT 1 FROM information_schema.columns WHERE table_name = 'training_blobs' AND column_name = 'storage'`).length > 0;
 
@@ -81,7 +82,7 @@ describe('S1 以前的库升级到 S1（迁移 794、795）', () => {
 
   it('升级到 S1（只补跑 794、795）、开关 off：每个文件读出来的摘要与升级前一样，全部标 db；再跑一遍迁移什么也不做', async () => {
     const applied = await migrate(ctx.sql);
-    expect(applied).toEqual(['794_blob_offload.sql', '795_blob_offload_validate.sql', '796_blob_gc_quarantine.sql']);
+    expect(applied).toEqual(['794_blob_offload.sql', '795_blob_offload_validate.sql', '796_blob_gc_quarantine.sql', '797_blob_offload_batch1.sql']);
     const rows = await ctx.sql<{ storage: string; n: number }[]>`SELECT storage, count(*)::int AS n FROM training_blobs GROUP BY storage`;
     expect(rows).toEqual([{ storage: 'db', n: files.length }]);
     for (const [i, id] of ids.entries()) expect(await readDigest(id)).toBe(digests[i]);
