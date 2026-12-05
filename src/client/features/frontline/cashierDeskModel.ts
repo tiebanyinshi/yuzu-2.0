@@ -2,6 +2,7 @@
  * 收银台（CashierDeskPage）用到的纯数据和纯函数：类型、常量、次卡分配、风险手牌、速查、收款行的叫法。
  * 都不碰组件状态，要用的东西从参数传进来。
  */
+import { DEFAULT_GUEST_RULES } from '@shared/frontdesk-v8223';
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod, type CheckoutPreview, type CheckoutSummary, type CouponPlatform } from '@shared/checkout';
 import { allocateCountCards } from '@shared/count-cards';
 import { tagBlockedText, TAG_SERVICE_LABELS, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
@@ -68,8 +69,6 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'unlock', name: '解锁', key: '', st: 'ok' },
   { id: 'approve', name: '审批中心', key: '', st: 'wait' },
 ];
-/** 风险手牌里「挂账多」的门槛（分）：柚子现在是后台可改的，新版面先按 ¥2,000，接后台参数时再换 */
-const RISK_AMOUNT_CENTS = 200_000;
 /**
  * 收款方式（照 demo 的顺序）：↑↓ 或 ⌥数字 换，回车收。扫码通道开着时只有前 7 种；
  * 没开时（需求方 2026-12-01「修」）「扫码支付」变灰不能选，后面加上微信、支付宝两种手动登记（照旧版：用收款机或扫码牌收，到账后登记）
@@ -328,8 +327,11 @@ export const itemDirect = (i: ServiceItem) => !i.technicianRequired && i.prices.
 export const rowLabel = (r: { method: CheckoutMethod; hkd: boolean; ref: string }) =>
   /^押金 .*抵扣$/.test(r.ref) ? `押金抵扣（${CHECKOUT_METHOD_LABELS[r.method]}）` : r.method === 'cash' && r.hkd ? '港元' : CHECKOUT_METHOD_LABELS[r.method];
 
-/** 一张在店手牌有哪些风险（照 demo 合成一处）：在店太久、临时外出、锁牌外出、有异常待办、挂账多 */
-export const riskOf = (t: BoardTag, now: number): string[] => {
+/**
+ * 一张在店手牌有哪些风险（照 demo 合成一处）：在店太久、临时外出、锁牌外出、有异常待办、挂账多。
+ * 「挂账多」的门槛是后台「客人规则」的高风险挂账金额（0 = 不按金额；收银台抢救 2026-12-05 起读后台，原来写死 ¥2,000）
+ */
+export const riskOf = (t: BoardTag, now: number, amountLimit: number = DEFAULT_GUEST_RULES.risk.amountCents): string[] => {
   const x = t.visit;
   if (!x) return [];
   const over = overstayOf(stayMinutes(x.checkedInAt, now));
@@ -337,7 +339,7 @@ export const riskOf = (t: BoardTag, now: number): string[] => {
     ...(over ? [over.label] : []),
     ...(x.awayLocked || x.awayLockUntil ? ['锁牌外出'] : x.awaySince ? ['外出中'] : []),
     ...(x.openTodos > 0 ? [`异常待办 ${x.openTodos}`] : []),
-    ...(x.amountCents >= RISK_AMOUNT_CENTS ? ['挂账多'] : []),
+    ...(amountLimit > 0 && x.amountCents >= amountLimit ? ['挂账多'] : []),
   ];
 };
 
