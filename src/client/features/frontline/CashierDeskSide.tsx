@@ -203,47 +203,46 @@ export function CashierDeskTeam({
           <LoadFailed title="在店手牌没有取回来" onRetry={() => void board.refetch()} />
         ) : (
           <ul className="space-y-1">
-            {(q ? matches : riskOnly ? riskTags : inStore).slice(0, 60).map((t, i) => (
-              <li key={t.code}>
-                <button
-                  type="button"
-                  onClick={() => openTag(t)}
-                  className={cn(
-                    // 窄屏（左栏缩到 190 宽）放不下一行时，联组标记与金额换到第二行靠右，金额不被截掉
-                    'flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-[10px] border px-3 py-2 text-left',
-                    q && t.code === primary?.code ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2 hover:border-line-strong',
-                  )}
-                  data-testid={`queue-${t.code}`}
-                  data-cursor={q && i === cursor}
-                >
-                  <span className="num w-[58px] shrink-0 text-[16px] font-bold">{t.code}</span>
-                  <span className="min-w-0 flex-1 text-[12.5px] text-ink-2">
-                    <span className="flex items-center gap-1 truncate">
-                      {/* 会员一眼看出来（I14）：等级徽章 + 「会员」，散客淡色 */}
-                      {t.visit!.memberName ? (
+            {(q ? matches : riskOnly ? riskTags : inStore).slice(0, 60).map((t, i) => {
+              const visit = t.visit!;
+              const risks = risksOf(t);
+              return (
+                <li key={t.code}>
+                  <button
+                    type="button"
+                    onClick={() => openTag(t)}
+                    className={cn(
+                      'grid w-full grid-cols-[58px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-[10px] border px-3 py-2 text-left',
+                      q && t.code === primary?.code ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2 hover:border-line-strong',
+                    )}
+                    data-testid={`queue-${t.code}`}
+                    data-cursor={q && i === cursor}
+                  >
+                    <span className="num text-[16px] font-bold">{t.code}</span>
+                    <span className="flex min-w-0 items-center gap-1 overflow-hidden text-[12.5px] text-ink-2">
+                      {visit.memberName && (
                         <span className="shrink-0 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep" data-testid={`queue-member-${t.code}`}>
-                          {t.visit!.memberGradeLabel ?? '会员'}
+                          {visit.memberGradeLabel ?? '会员'}
                         </span>
-                      ) : null}
-                      <span className={cn('truncate', !t.visit!.memberName && 'text-ink-3')}>{t.visit!.memberName ?? (t.visit!.guestLabel || '散客')}</span>
+                      )}
+                      <span className={cn('truncate', !visit.memberName && 'text-ink-3')}>{visit.memberName ?? (visit.guestLabel || '散客')}</span>
                     </span>
-                    {/* 同行组和风险小标放在名字下面一行、能折行（店主 2026-12-05 改写「同行」以后变宽：放在金额旁边会把风险小标挤成一字一行，
-                        放在名字那一行会员徽章 + 同行会被截掉） */}
-                    {(risksOf(t).length > 0 || t.visit!.groupNo) && (
-                      <span className="mt-0.5 flex flex-wrap gap-1">
-                        {t.visit!.groupNo && <GroupMark groupNo={t.visit!.groupNo} count={t.visit!.groupOpenCount} />}
-                        {risksOf(t).map((r) => (
-                          <span key={r} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold whitespace-nowrap text-clay">
-                            {r}
+                    <Money cents={visit.amountCents} className="justify-self-end text-[13px] font-semibold whitespace-nowrap" />
+                    {/* 窄屏也给同行和风险标记整行，金额不参与这一行的排版。 */}
+                    {(risks.length > 0 || visit.groupNo) && (
+                      <span className="col-span-full flex flex-wrap gap-1">
+                        {visit.groupNo && <GroupMark groupNo={visit.groupNo} count={visit.groupOpenCount} />}
+                        {risks.map((risk) => (
+                          <span key={risk} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold whitespace-nowrap text-clay">
+                            {risk}
                           </span>
                         ))}
                       </span>
                     )}
-                  </span>
-                  <Money cents={t.visit!.amountCents} className="ml-auto shrink-0 text-[13px] font-semibold" />
-                </button>
-              </li>
-            ))}
+                  </button>
+                </li>
+              );
+            })}
             {q && matches.length === 0 && <li className="px-2 py-6 text-center text-[12.5px] text-ink-3">在店的手牌里没有「{q}」</li>}
           </ul>
         )}
