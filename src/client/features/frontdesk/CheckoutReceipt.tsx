@@ -39,7 +39,7 @@ export function PerkRow({ perk }: { perk: CheckoutPerk }) {
 /** 行上的标记：赠（签赠，柚黄）、券（券抵扣，湖蓝）、折（会员折扣，松绿）；颜色之外都写着字 */
 const MARK_TONE: Record<PerkKind, 'yuzu' | 'lake' | 'pine' | 'clay'> = { gift: 'yuzu', coupon: 'lake', member_discount: 'pine', discount: 'clay' };
 
-export function PerkMarks({ perks }: { perks: readonly PerkKind[] }) {
+function PerkMarks({ perks }: { perks: readonly PerkKind[] }) {
   if (perks.length === 0) return null;
   return (
     <span className="inline-flex shrink-0 gap-1 align-middle" data-testid="receipt-line-marks">
@@ -97,6 +97,8 @@ function tenderText(pm: ReceiptPayment): string {
   if (pm.method === 'coupon' && pm.coupon) {
     return `${COUPON_PLATFORM_LABELS[pm.coupon.platform]} ${pm.coupon.code}${pm.coupon.dealName ? ` · ${pm.coupon.dealName}` : ''}${pm.coupon.status === 'voided' ? '（已作废）' : ''}`;
   }
+  // 挂账写协议单位与签单人（收银台排查 2026-12-05）
+  if (pm.method === 'on_account' && pm.accountName) return `协议单位 ${pm.accountName}${pm.ref ? ` · 签单人 ${pm.ref}` : ''}`;
   return pm.ref;
 }
 

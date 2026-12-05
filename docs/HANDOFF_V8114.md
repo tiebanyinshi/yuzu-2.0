@@ -34,13 +34,13 @@
 
 ## 2. 已执行的验证
 
-| 检查 | 结果 |
-| --- | --- |
-| `npm run lint` / `check:code` / `check:docs` / `check:gov` / `format:check` | 通过 |
-| `npm run test:unit` | 通过（新加：间距的数与各版式按哪一种算、圆环路径的 3 条） |
-| `npm test`、`npm run build`、`npm run check:bundle` | 通过（首屏主包不变，字体与圆环在电子菜单自己的包里） |
-| `e2e/emenu-8114.spec.ts`（新）、`emenu.spec.ts`、`emenu-v816.spec.ts`、`emenu-818.spec.ts`、`studio.spec.ts`（门店电脑） | 通过 |
-| 小米平板大小（1355 × 903）逐页截图比对改前改后：11 种版式 × 中文 / 英文，详情、搜索、订单抽屉 | 人工看过 |
+| 检查                                                                                                                     | 结果                                                      |
+| ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| `npm run lint` / `check:code` / `check:docs` / `check:gov` / `format:check`                                              | 通过                                                      |
+| `npm run test:unit`                                                                                                      | 通过（新加：间距的数与各版式按哪一种算、圆环路径的 3 条） |
+| `npm test`、`npm run build`、`npm run check:bundle`                                                                      | 通过（首屏主包不变，字体与圆环在电子菜单自己的包里）      |
+| `e2e/emenu-8114.spec.ts`（新）、`emenu.spec.ts`、`emenu-v816.spec.ts`、`emenu-818.spec.ts`、`studio.spec.ts`（门店电脑） | 通过                                                      |
+| 小米平板大小（1355 × 903）逐页截图比对改前改后：11 种版式 × 中文 / 英文，详情、搜索、订单抽屉                            | 人工看过                                                  |
 
 没有在真机上看过：小米平板 6S Pro 上小字号衬线体的细线清不清楚、圆环放大后的边缘，要真机验收。
 

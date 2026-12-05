@@ -65,6 +65,12 @@
 //                                         核对备份旁的 .blobs.json 清单与对象完整性（不连数据库；--allow-online 允许线上 YUZU_BLOB_DIR 补齐；--check-dest 同时核对恢复目标专用卷满足 B9 安全防护）
 //   restore-blobs <备份文件.dump> [--check-db]
 //                                         经 B9 专用卷防护校验后把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单摘要
+//   blob-offsite-check [--identity-file <私钥文件>] [--probe] [--sim-dir <目录>]
+//                                         核对 S5 异地加密副本（私有 OSS + 复用既有 age 公私钥）配置、公私钥配对及可选远端探针（不连数据库）
+//   blob-offsite-push [--manifest <备份.dump.blobs.json>] [--backup-dir <目录>] [--include-dumps] [--include-hourly] [--allow-online] [--state-dir <目录>] [--sim-dir <目录>] [--dry-run]
+//                                         按内容寻址增量 age 加密上传库外对象到私有 OSS（只写不删不覆盖；可选 --include-dumps 同传备份本体，不连数据库）
+//   blob-offsite-pull (--manifest <清单.blobs.json|.age> | --backup <yuzu-*.dump>) [--identity-file <私钥文件>] [--dest <专用卷> | --to-backup-dir <目录> [--with-dump] | --verify-only] [--sim-dir <目录>] [--check-db]
+//                                         从私有 OSS 拉取密文、用离线 age 私钥流式解密并核对摘要，写回专用卷（强制 B9 防护）或恢复目录
 //   daily-recon [--date YYYY-MM-DD] [--out 目录] [--store 门店代码]
 //                                         每日对账包（只读）：日结汇总、结账单、部门参考表、异常清单、交班、技师业绩、客房与押金，写到 <目录>/<营业日>/
 //   balance-changes --since "YYYY-MM-DD HH:MM" [--include-opening] [--out 文件.csv]
@@ -138,6 +144,7 @@ import { describeHistoryAmount, MEMBER_HISTORY_KIND_LABELS } from '@shared/membe
 import { loadSettings } from './modules/settings';
 import { createStaff } from './modules/staff';
 import { assertBackupTarget, backupDirFromEnv, backupLoop, backupPolicyFromEnv, createBackup, verifyBackup } from './ops/backup';
+import { checkOffsiteStore, loadAgeIdentities, loadOffsiteStoreFromEnv, pullOffsiteBlobs, pushOffsiteBlobs } from './ops/blob-offsite';
 import { restoreBackupBlobs, verifyBackupBlobs } from './ops/backup-blobs';
 import { balanceChanges, balanceChangesCsv, parseLocalTime } from './ops/balance-changes';
 import { changesSince, changesSinceLines } from './ops/changes-since';
@@ -156,9 +163,9 @@ import { startConversion } from './floorplan/run';
 import { FLOORPLAN_TIMEOUT_MS } from './modules/floorplans';
 import { DEFAULT_STORE_ID, runInStore } from './lib/store-context';
 import { BLOB_DOMAINS, initBlobStore, type BlobDomain } from './lib/blob-store';
-import { BLOB_OFFLOAD_MODES, blobSummary, setBlobOffloadMode, verifyAllBlobObjects, type BlobOffloadMode } from './modules/blobs';
+import { BLOB_OFFLOAD_DOMAINS, BLOB_OFFLOAD_MODES, blobSummary, setBlobOffloadMode, verifyAllBlobObjects, type BlobOffloadDomain, type BlobOffloadMode } from './modules/blobs';
 import { restoreQuarantinedBlob, runBlobGc, setBlobGcSettings } from './modules/blob-gc';
-import { backfillTrainingBlobs, pullBackTrainingBlobs, type BlobMoveReport } from './modules/training-blob-moves';
+import { backfillDomainBlobs, pullBackDomainBlobs, type BlobMoveReport } from './modules/blob-moves';
 
 /** --control 人数,本金,赠金,累计充值（金额单位元），例如 1234,567890.12,12345,987654 */
 function parseControl(text: string | undefined) {
@@ -445,6 +452,96 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
       });
       for (const line of result.lines) console.log(line);
       if (!result.ok) process.exitCode = 1;
+      return true;
+    }
+    case 'blob-offsite-check':
+    case 'blob-offsite-push':
+    case 'blob-offsite-pull': {
+      // 严禁在命令行明文传入私钥（会暴露在 ps 进程列表与 shell 历史记录）
+      if (args.includes('--identity') || args.some((a) => a.startsWith('--identity='))) {
+        throw new Error('禁止通过命令行明文传入私钥（--identity）；请改用 --identity-file <私钥文件> 或 AGE_IDENTITY_FILE 环境变量');
+      }
+      try {
+        process.loadEnvFile?.('.env');
+      } catch {
+        /* 宿主机无 .env 时直接读已有环境变量 */
+      }
+      const rawEnv = process.env.APP_ENV?.trim();
+      const appEnv: AppEnv = rawEnv === 'production' || rawEnv === 'trial' || rawEnv === 'test' ? rawEnv : 'development';
+      const simDir = flag(args, 'sim-dir');
+
+      if (command === 'blob-offsite-check') {
+        const loaded = loadOffsiteStoreFromEnv(process.env, { appEnv, requireRecipients: true, simDir });
+        const identityFile = flag(args, 'identity-file');
+        const hasIdentity = Boolean(identityFile || process.env.AGE_IDENTITY_FILE?.trim() || process.env.AGE_IDENTITY?.trim());
+        const identities = hasIdentity ? await loadAgeIdentities({ identityFile }) : undefined;
+        const result = await checkOffsiteStore({
+          store: loaded.store,
+          recipients: loaded.recipients!,
+          identities,
+          probe: args.includes('--probe'),
+        });
+        for (const line of result.lines) console.log(line);
+        if (!result.ok) process.exitCode = 1;
+        return true;
+      }
+
+      if (command === 'blob-offsite-push') {
+        const loaded = loadOffsiteStoreFromEnv(process.env, { appEnv, requireRecipients: true, simDir });
+        const manifestPath = flag(args, 'manifest');
+        const backupDir = flag(args, 'backup-dir') ?? (manifestPath ? undefined : backupDirFromEnv());
+        const allowOnline = args.includes('--allow-online');
+        const blobDir = process.env.YUZU_BLOB_DIR?.trim() ? resolve(process.env.YUZU_BLOB_DIR.trim()) : null;
+        const instance = resolveInstance(appEnv, process.env.YUZU_INSTANCE);
+        const stateDirFlag = flag(args, 'state-dir');
+        const result = await pushOffsiteBlobs({
+          store: loaded.store,
+          recipients: loaded.recipients!,
+          manifestPath,
+          backupDir,
+          onlineConfig: allowOnline ? { blobDir, instance } : null,
+          stateDir: args.includes('--no-state') ? null : stateDirFlag,
+          includeDumps: args.includes('--include-dumps') || loaded.includeBackups,
+          includeHourly: args.includes('--include-hourly'),
+          dryRun: args.includes('--dry-run'),
+        });
+        for (const line of result.lines) console.log(line);
+        if (!result.ok) process.exitCode = 1;
+        return true;
+      }
+
+      // blob-offsite-pull
+      const manifestPath = flag(args, 'manifest');
+      const backupName = flag(args, 'backup');
+      if (!manifestPath && !backupName) {
+        throw new Error(
+          '用法：blob-offsite-pull (--manifest <清单.blobs.json|.age> | --backup <yuzu-*.dump>) [--identity-file <私钥文件>] [--dest <专用卷> | --to-backup-dir <目录> [--with-dump] | --verify-only] [--sim-dir <目录>] [--check-db]',
+        );
+      }
+      const loaded = loadOffsiteStoreFromEnv(process.env, { appEnv, requireRecipients: false, simDir });
+      const identities = await loadAgeIdentities({ identityFile: flag(args, 'identity-file') });
+      const destFlag = flag(args, 'dest');
+      const blobDir = destFlag ? resolve(destFlag) : process.env.YUZU_BLOB_DIR?.trim() ? resolve(process.env.YUZU_BLOB_DIR.trim()) : null;
+      const instance = resolveInstance(appEnv, process.env.YUZU_INSTANCE);
+      const checkDb = args.includes('--check-db');
+      const dbSql = checkDb ? createSql(loadConfig().databaseUrl, { max: 1 }) : null;
+      try {
+        const result = await pullOffsiteBlobs({
+          store: loaded.store,
+          identities,
+          manifestPath,
+          backupName,
+          verifyOnly: args.includes('--verify-only'),
+          toBackupDir: flag(args, 'to-backup-dir'),
+          withDump: args.includes('--with-dump'),
+          destConfig: { blobDir, instance },
+          sql: dbSql,
+        });
+        for (const line of result.lines) console.log(line);
+        if (!result.ok) process.exitCode = 1;
+      } finally {
+        await dbSql?.end({ timeout: 5 });
+      }
       return true;
     }
     default:
@@ -873,12 +970,20 @@ async function main() {
           await prepareDb(sql, config);
           const store = await initBlobStore(config);
           const sum = await blobSummary(sql, config);
-          console.log(`开关 blob_offload：${sum.mode}`);
+          console.log(`开关 blob_offload：${sum.mode}（分域：${BLOB_OFFLOAD_DOMAINS.map((d) => `${d}=${sum.domains[d]}`).join('、')}）`);
           console.log(
             `开关 blob_gc：${sum.gc.enabled ? '开' : '关'}（隔离期 ${sum.gc.quarantineDays} 天，回退窗口 ${sum.gc.rollbackWindowDays} 天；隔离区活跃 ${sum.quarantine.n} 个 / ${sum.quarantine.bytes} 字节）`,
           );
           console.log(store ? `专用卷：${config.blobDir}（${sum.health!.ok ? '能写' : `不能写：${sum.health!.problem}`}）` : '专用卷：没配 YUZU_BLOB_DIR（全部在库里）');
-          console.log(`培训内容：库里 ${sum.training.db} 份，库外 ${sum.training.external} 份`);
+          console.log(`培训内容（training）：库里 ${sum.training.db} 份，库外 ${sum.training.external} 份`);
+          console.log(`OA 附件（oa）：库里 ${sum.tables.oa.db} 份，库外 ${sum.tables.oa.external} 份`);
+          console.log(`ERP 文件（erp）：库里 ${sum.tables.erp.db} 份，库外 ${sum.tables.erp.external} 份`);
+          console.log(`GovFlow 证据（govflow）：库里 ${sum.tables.govflow.db} 份，库外 ${sum.tables.govflow.external} 份`);
+          console.log(`工资条原件密文（payroll）：库里 ${sum.tables.payroll.db} 份，库外 ${sum.tables.payroll.external} 份`);
+          console.log(`Design 素材（design）：库里 ${sum.tables.design.db} 份，库外 ${sum.tables.design.external} 份`);
+          console.log(`电子菜单图片（media / emenu_images）：库里 ${sum.tables.emenu.db} 份，库外 ${sum.tables.emenu.external} 份`);
+          console.log(`工作台素材（media / studio_assets）：库里 ${sum.tables.studio.db} 份，库外 ${sum.tables.studio.external} 份`);
+          console.log(`技师照片（media / technician_photos）：库里 ${sum.tables.technicianPhotos.db} 份，库外 ${sum.tables.technicianPhotos.external} 份`);
           for (const o of sum.objects) console.log(`库外对象 ${o.status}：${o.n} 个，${o.bytes} 字节`);
           if (args.includes('--verify') && store) {
             const r = await verifyAllBlobObjects(sql, store);
@@ -891,25 +996,34 @@ async function main() {
           break;
         }
         case 'blob-mode': {
-          // 换附件存到库外的开关（QM14；write 在 S2 开放）。店主定了才换，记在店主账号名下
+          // 换附件存到库外的开关（QM14；S6 起支持 --domain 按安全域单独切）。店主定了才换，记在店主账号名下
           const mode = args[0] as BlobOffloadMode;
+          const domainArg = flag(args, 'domain');
           const operatorName = flag(args, 'operator')?.toLowerCase();
-          if (!(BLOB_OFFLOAD_MODES as readonly string[]).includes(mode) || !operatorName) throw new Error('用法：blob-mode <off|read|write> --operator <店主账号>');
+          const domainOk = domainArg === undefined || (BLOB_OFFLOAD_DOMAINS as readonly string[]).includes(domainArg);
+          if (!(BLOB_OFFLOAD_MODES as readonly string[]).includes(mode) || !domainOk || !operatorName) {
+            throw new Error(`用法：blob-mode <off|read|write> [--domain <${BLOB_OFFLOAD_DOMAINS.join('|')}>] --operator <店主账号>`);
+          }
           await prepareDb(sql, config);
           const [operator] = await sql<{ id: number; role: string; active: boolean }[]>`SELECT id, role, active FROM staff WHERE username = ${operatorName}`;
           if (!operator?.active || operator.role !== 'owner') throw new Error(`「${operatorName}」不是在职的店主账号：换开关要记在店主名下`);
-          const r = await setBlobOffloadMode(sql, await initBlobStore(config), mode, Number(operator.id));
-          console.log(`✓ 开关 blob_offload：${r.before} → ${r.after}`);
+          const domain = domainArg as BlobOffloadDomain | undefined;
+          const r = await setBlobOffloadMode(sql, await initBlobStore(config), mode, Number(operator.id), domain ? { domain } : {});
+          console.log(`✓ 开关 blob_offload${domain ? `（${domain}）` : ''}：${r.before} → ${r.after}`);
           break;
         }
         case 'blob-backfill':
         case 'blob-pull-back': {
-          // 培训内容回填到库外 / 搬回库里（QM14 S2，docs/BLOB_OFFLOAD.md 第 4.6 节）：一份一条审计，记在店主名下；中途停了再跑接着来
-          const usage = `用法：${command} --domain training --operator <店主账号> [--limit N]`;
+          // 按安全域回填到库外 / 搬回库里（QM14 S2/S6）：一份一条审计，记在店主名下；中途停了再跑接着来
+          const usage = `用法：${command} --domain <${BLOB_OFFLOAD_DOMAINS.join('|')}> --operator <店主账号> [--limit N]`;
+          const domainArg = flag(args, 'domain');
           const username = flag(args, 'operator')?.toLowerCase();
           const limitText = flag(args, 'limit');
           const limit = limitText === undefined ? undefined : Number(limitText);
-          if (flag(args, 'domain') !== 'training' || !username || (limit !== undefined && (!Number.isInteger(limit) || limit < 1))) throw new Error(usage);
+          if (!domainArg || !(BLOB_OFFLOAD_DOMAINS as readonly string[]).includes(domainArg) || !username || (limit !== undefined && (!Number.isInteger(limit) || limit < 1))) {
+            throw new Error(usage);
+          }
+          const domain = domainArg as BlobOffloadDomain;
           await prepareDb(sql, config);
           const actor = await ownerOperator(sql, username, command === 'blob-backfill' ? '回填到库外' : '搬回库里');
           const store = await initBlobStore(config);
@@ -917,17 +1031,17 @@ async function main() {
           let r: BlobMoveReport;
           if (command === 'blob-backfill') {
             if (!store) throw new Error('没有配置附件存储（YUZU_BLOB_DIR），回填不了');
-            r = await backfillTrainingBlobs(sql, store, { staffId: actor.id, limit, log });
+            r = await backfillDomainBlobs(sql, store, domain, { staffId: actor.id, limit, log });
           } else {
-            r = await pullBackTrainingBlobs(sql, store, { staffId: actor.id, limit, log });
+            r = await pullBackDomainBlobs(sql, store, domain, { staffId: actor.id, limit, log });
           }
           const where = command === 'blob-backfill' ? '库里' : '库外';
-          console.log(`这一次搬了 ${r.moved} 份，没搬成 ${r.failed.length} 份；${where}还剩 ${r.remaining} 份`);
+          console.log(`[${domain}] 这一次搬了 ${r.moved} 份，没搬成 ${r.failed.length} 份；${where}还剩 ${r.remaining} 份`);
           if (r.unavailable) console.log(`停在半路：附件存储不可用（${r.unavailable}），卷修好以后再跑一遍接着来`);
           if (r.verify) {
             const bad = r.verify.problems.map((p) => `${p.key}（${p.status}）`);
             console.log(
-              `全量核对：读回 ${r.verify.checked} 个培训的库外对象，对不上 ${bad.length} 个${bad.length ? `：${bad.join('、')}` : ''}${r.verify.unavailable ? `；核对停在半路（${r.verify.unavailable}）` : ''}`,
+              `全量核对：读回 ${r.verify.checked} 个 ${domain} 的库外对象，对不上 ${bad.length} 个${bad.length ? `：${bad.join('、')}` : ''}${r.verify.unavailable ? `；核对停在半路（${r.verify.unavailable}）` : ''}`,
             );
             if (bad.length || r.verify.unavailable) process.exitCode = 1;
           }
@@ -1187,7 +1301,7 @@ async function main() {
         }
         default:
           console.log(
-            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | blob-gc | blob-gc-restore | blob-gc-mode | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
+            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | blob-gc | blob-gc-restore | blob-gc-mode | blob-offsite-check | blob-offsite-push | blob-offsite-pull | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
           );
           process.exitCode = command ? 1 : 0;
       }

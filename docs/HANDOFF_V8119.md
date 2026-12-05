@@ -24,11 +24,11 @@
 
 ## 2. 已执行的验证
 
-| 检查 | 结果 |
-| --- | --- |
-| `npm run lint` / `check:code` / `check:docs` / `check:gov` / `format:check` | 通过 |
-| `npm run test:unit` | 通过 |
-| 浏览器验收 `e2e/emenu-8114.spec.ts` 等 | 交 CI（测试环境没放授权文件，画出来的是 Playfair Display） |
+| 检查                                                                        | 结果                                                       |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `npm run lint` / `check:code` / `check:docs` / `check:gov` / `format:check` | 通过                                                       |
+| `npm run test:unit`                                                         | 通过                                                       |
+| 浏览器验收 `e2e/emenu-8114.spec.ts` 等                                      | 交 CI（测试环境没放授权文件，画出来的是 Playfair Display） |
 
 ## 3. 验收要点
 

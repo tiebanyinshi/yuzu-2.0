@@ -44,7 +44,8 @@ export function useBillLock(o: {
     !!o.v && o.open,
   );
   /** 这张手牌锁着没有：焦点手牌看它自己的详情（定时取），别的看批量详情 */
-  const locked = (id: number) => !!(id === o.v?.id ? o.v.billLock : batch.data?.find((d) => d.id === id)?.billLock);
+  const lockOf = (id: number) => (id === o.v?.id ? o.v.billLock : batch.data?.find((d) => d.id === id)?.billLock) ?? null;
+  const locked = (id: number) => !!lockOf(id);
   useEffect(() => {
     if (lockOp.state.phase === 'error') toast({ tone: 'error', title: '没锁成', body: lockOp.state.message });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -96,8 +97,15 @@ export function useBillLock(o: {
 
   /** 解锁这几张里锁着的（要写原因） */
   const unlock = async (mates: Mate[]) => {
-    const todo = mates.filter((m) => locked(m.visitId));
-    if (!todo.length) return toast({ tone: 'info', title: '这几张手牌没有锁单' });
+    // 团队先离场锁住的不送去解锁（服务端整批拒 TEAM_LEFT，连在店那张也解不开；收银台排查 2026-12-05）
+    const left = mates.filter((m) => lockOf(m.visitId)?.teamLeft);
+    const todo = mates.filter((m) => locked(m.visitId) && !lockOf(m.visitId)?.teamLeft);
+    if (!todo.length)
+      return toast(
+        left.length
+          ? { tone: 'info', title: `${left.map((m) => m.tagCode).join('、')} 的客人已经离场（团队）`, body: '先离场的账单不能单独解锁，最后一起结账时自动解开' }
+          : { tone: 'info', title: '这几张手牌没有锁单' },
+      );
     if (!o.canLock) return toast({ tone: 'error', title: '这个账号不能解锁', body: '要有结账权限' });
     const codes = todo.map((m) => m.tagCode);
     const reason = await o.askFor({
@@ -156,8 +164,8 @@ export function BillLockStrip({ lock, onUnlock }: { lock: BillLock; onUnlock?: (
     <span className="flex w-full items-center gap-2 rounded-sm bg-ember-soft px-2 py-1 text-[12.5px] font-semibold text-ember" data-testid="bill-lock-strip">
       <Lock className="size-3.5" />
       已锁单 · {lock.lockedByName} {formatTime(lock.lockedAt)} 锁{lock.reason ? ` · ${lock.reason}` : ''}
-      <span className="font-normal text-ink-3">（客人核对过预打单，不能再挂账、转单、退项、打折）</span>
-      {onUnlock && (
+      <span className="font-normal text-ink-3">{lock.teamLeft ? '（团队成员已离场：不能再改账，最后一起结账时自动解开）' : '（客人核对过预打单，不能再挂账、转单、退项、打折）'}</span>
+      {onUnlock && !lock.teamLeft && (
         <button type="button" className="ml-auto rounded-sm border border-ember px-1.5 text-[12px] hover:bg-paper" onClick={onUnlock} data-testid="bill-unlock">
           解锁
         </button>

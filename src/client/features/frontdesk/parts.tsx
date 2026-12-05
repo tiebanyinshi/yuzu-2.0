@@ -77,7 +77,7 @@ export function groupTags<T extends HandTag>(tags: T[]) {
 }
 
 /** 同行组短号：TX20261026-0003 → 03 */
-export const groupShort = (groupNo: string) => groupNo.slice(-2);
+const groupShort = (groupNo: string) => groupNo.slice(-2);
 
 export function GroupMark({ groupNo, count, className }: { groupNo: string; count?: number; className?: string }) {
   return (

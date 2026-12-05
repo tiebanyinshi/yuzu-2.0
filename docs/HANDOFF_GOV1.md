@@ -19,20 +19,20 @@
 
 ## 1. 范围
 
-| 文件 | 改了什么 |
-| --- | --- |
-| `AGENTS.md` | 收成入口。开头、「阶段与门禁」「环境隔离（红线）」「提交、PR 与评论」原样保留（只改了发版改哪几个文件那一句）；新加「按任务去哪看」「快测、门禁与高风险目录（oil-dev）」；「常用命令」只留七条；「开发约定」留七条核心规则，加锁顺序换成一句指路 |
-| `docs/LOCKING.md`、`docs/COMMANDS.md`、`docs/CONVENTIONS.md` | 从 `AGENTS.md` 搬来的原文，只分了节、长句按分号拆成子项 |
-| `docs/README.md` | 文档索引；两个标记之间的清单由 `npm run check:docs -- --fix` 生成 |
-| `README.md`、`docs/changelog/README-0.x.md` | 重写；原文留档 |
-| `CHANGELOG.md`、`docs/changelog/CHANGELOG-8.0.md`、`CHANGELOG-0.x.md` | 分卷，内容原样 |
-| `scripts/check-docs.mjs` | 文档检查：`AGENTS.md` 的体积预算（24 KB）、相对链接、引用了不存在的文档、索引是否最新、开发约定小节与路径 |
-| `scripts/check-governance.mjs`、`scripts/governance-baseline.json`、`knip.json` | 治理基线：分层、页面里的颜色与字号、大文件、没人引用的导出、重复率，只许持平或下降（`docs/GOVERNANCE.md` 第 8 节） |
-| `package.json`、`package-lock.json` | 加 `check:docs`、`check:gov` 两条命令；开发依赖加 `knip` 6.44.1、`jscpd` 5.4.2（固定版本，都发布两周以上；锁文件只多不改） |
-| `.github/workflows/ci.yml` | 「类型检查 · 集成测试 · 构建」里加两步 |
-| `src/server/config.ts`、`Dockerfile`、`compose.yaml` | 版本号从 `package.json` 读；`APP_VERSION` 传了照旧优先 |
-| `GEMINI.md`、`docs/TESTING.md`、`docs/ROADMAP.md`（第 13 节）、`docs/PENDING_DECISIONS.md`（末尾） | 指到新文档；登记立项与默认做法 |
-| `tests/check-docs.test.ts`、`tests/check-governance.test.ts`、`tests/version-source.test.ts` | 新用例 17 条，都不要数据库 |
+| 文件                                                                                               | 改了什么                                                                                                                                                                                                                                         |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AGENTS.md`                                                                                        | 收成入口。开头、「阶段与门禁」「环境隔离（红线）」「提交、PR 与评论」原样保留（只改了发版改哪几个文件那一句）；新加「按任务去哪看」「快测、门禁与高风险目录（oil-dev）」；「常用命令」只留七条；「开发约定」留七条核心规则，加锁顺序换成一句指路 |
+| `docs/LOCKING.md`、`docs/COMMANDS.md`、`docs/CONVENTIONS.md`                                       | 从 `AGENTS.md` 搬来的原文，只分了节、长句按分号拆成子项                                                                                                                                                                                          |
+| `docs/README.md`                                                                                   | 文档索引；两个标记之间的清单由 `npm run check:docs -- --fix` 生成                                                                                                                                                                                |
+| `README.md`、`docs/changelog/README-0.x.md`                                                        | 重写；原文留档                                                                                                                                                                                                                                   |
+| `CHANGELOG.md`、`docs/changelog/CHANGELOG-8.0.md`、`CHANGELOG-0.x.md`                              | 分卷，内容原样                                                                                                                                                                                                                                   |
+| `scripts/check-docs.mjs`                                                                           | 文档检查：`AGENTS.md` 的体积预算（24 KB）、相对链接、引用了不存在的文档、索引是否最新、开发约定小节与路径                                                                                                                                        |
+| `scripts/check-governance.mjs`、`scripts/governance-baseline.json`、`knip.json`                    | 治理基线：分层、页面里的颜色与字号、大文件、没人引用的导出、重复率，只许持平或下降（`docs/GOVERNANCE.md` 第 8 节）                                                                                                                               |
+| `package.json`、`package-lock.json`                                                                | 加 `check:docs`、`check:gov` 两条命令；开发依赖加 `knip` 6.44.1、`jscpd` 5.4.2（固定版本，都发布两周以上；锁文件只多不改）                                                                                                                       |
+| `.github/workflows/ci.yml`                                                                         | 「类型检查 · 集成测试 · 构建」里加两步                                                                                                                                                                                                           |
+| `src/server/config.ts`、`Dockerfile`、`compose.yaml`                                               | 版本号从 `package.json` 读；`APP_VERSION` 传了照旧优先                                                                                                                                                                                           |
+| `GEMINI.md`、`docs/TESTING.md`、`docs/ROADMAP.md`（第 13 节）、`docs/PENDING_DECISIONS.md`（末尾） | 指到新文档；登记立项与默认做法                                                                                                                                                                                                                   |
+| `tests/check-docs.test.ts`、`tests/check-governance.test.ts`、`tests/version-source.test.ts`       | 新用例 17 条，都不要数据库                                                                                                                                                                                                                       |
 
 ## 2. 「原文一个字不丢」是怎么核对的
 

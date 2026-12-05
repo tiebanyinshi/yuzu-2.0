@@ -54,7 +54,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'ticket', name: '改票种', key: '', st: 'ok' },
   { id: 'deposit', name: '押金', key: '', st: 'ok' },
   { id: 'away', name: '锁牌外出', key: '', st: 'ok' },
-  { id: 'stay', name: '买单不离场', key: '⇧空格', st: 'wait' },
+  { id: 'stay', name: '买单不离场', key: '⇧空格', st: 'ok' },
   { id: 'benefit', name: '权益', key: '', st: 'ok' },
   { id: 'gift', name: '发放签赠', key: '', st: 'ok' },
   { id: 'complain', name: '客诉', key: '', st: 'ok' },
@@ -73,7 +73,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
  * 收款方式（照 demo 的顺序）：↑↓ 或 ⌥数字 换，回车收。扫码通道开着时只有前 7 种；
  * 没开时（需求方 2026-12-01「修」）「扫码支付」变灰不能选，后面加上微信、支付宝两种手动登记（照旧版：用收款机或扫码牌收，到账后登记）
  */
-export const PAY_METHODS = [
+const PAY_METHODS = [
   { id: 'scan', label: '扫码支付' },
   { id: 'cash', label: '人民币现金' },
   { id: 'wallet', label: '会员卡' },
@@ -92,7 +92,8 @@ const SCAN_ON_COUNT = 7;
  * 这台店现在能用的收款方式，和每种不能用的原因（null = 能用）。
  * scan：通道开着是 'on'；没开 'off'；还在查 'loading'；没查到 'error'（后三种都不能扫码收）
  */
-export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error') {
+export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error', canOnAccount = true) {
+  const accountOff = canOnAccount ? null : '挂账要「挂账」权限（店主、店总、值班经理），请他们来收';
   const list: readonly PayMethod[] = scan === 'on' ? PAY_METHODS.slice(0, SCAN_ON_COUNT) : PAY_METHODS;
   const scanOff =
     scan === 'on'
@@ -102,7 +103,8 @@ export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error') {
         : scan === 'error'
           ? '没查到扫码通道的状态：用收款机或扫码牌收，到账后选微信或支付宝登记'
           : '扫码通道没开：用收款机或扫码牌收，到账后选微信或支付宝登记';
-  const offOf = (m: PayMethod) => (m.id === 'scan' ? scanOff : null);
+  // 挂账没有「挂账」权限时灰着、写明找谁（收银台排查 2026-12-05：原来照样能选，提示成「还没有协议单位」，提交才被服务端拒）
+  const offOf = (m: PayMethod) => (m.id === 'scan' ? scanOff : m.id === 'account' ? accountOff : null);
   const first = Math.max(
     0,
     list.findIndex((m) => !offOf(m)),

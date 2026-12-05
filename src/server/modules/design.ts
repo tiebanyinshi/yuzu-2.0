@@ -31,12 +31,14 @@ import {
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guardAny, sessionOnly } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
+import { blobCorrupt, blobMissing, blobStoreOf, blobUnavailable } from '../lib/blob-store';
 import type { Deps } from '../lib/context';
 import { can } from '@shared/permissions';
 import { AppError, badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
+import { auditBlobReadFailure, cleanupQuarantinedAfterCommit, placeBufferBlob, registerBlobObject, withBlobGcSharedLock } from './blobs';
 import { assetHeaders, parseStudioAsset } from './studio/assets';
 
 // ───────────────────────── 认文件 ─────────────────────────
@@ -363,6 +365,30 @@ async function* fileChunks(db: Db, id: number, size: number, start = 0): AsyncGe
   }
 }
 
+/** 兼容读素材流（db 按 1 MB 分段读；external 整份先核对摘要、Range 先核对文件长度再流式读；出错在设响应头前抛） */
+async function openDesignStream(
+  db: Db,
+  config: object,
+  source: { id: number; size: number; storage: 'db' | 'external'; objectKey: string | null },
+  read: { start: number; end: number; whole: boolean; staffId: number | null; via: string },
+): Promise<Readable> {
+  if (source.storage === 'db') return Readable.from(fileChunks(db, source.id, read.end + 1, read.start));
+  const store = blobStoreOf(config);
+  if (!store || !source.objectKey) throw blobUnavailable('not_configured');
+  try {
+    if (read.whole) return await store.get(source.objectKey, source.size);
+    const st = await store.stat(source.objectKey);
+    if (!st) throw blobMissing(source.objectKey);
+    if (st.size !== source.size) throw blobCorrupt(source.objectKey);
+    return await store.getRange(source.objectKey, read.start, read.end);
+  } catch (error) {
+    if (error instanceof AppError && (error.code === 'BLOB_MISSING' || error.code === 'BLOB_CORRUPT')) {
+      await auditBlobReadFailure(db, { key: source.objectKey, code: error.code, staffId: read.staffId, via: read.via }).catch(() => undefined);
+    }
+    throw error;
+  }
+}
+
 /** 上传占位：请求 id → 员工；全店同时最多 UPLOAD_SLOTS 个 */
 const UPLOAD_SLOTS = 2;
 const uploading = new Map<string, number>();
@@ -419,51 +445,102 @@ async function upload(deps: Deps, rawQuery: unknown, body: unknown, staffId: num
   if (!Buffer.isBuffer(body)) throw badRequest('请直接上传文件内容（Content-Type: application/octet-stream）');
   const file = parseDesignFile(q.kind, body);
   if (q.kind === 'font' && q.assetId === undefined && !q.note) throw unprocessable('DESIGN_FONT_LICENSE', '字体请写授权说明（哪家的、授权范围），商业字体没有授权不要上传');
-  const assetId = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    // 同一个文件的上传排队（Codex 审查）：按内容摘要取事务级咨询锁，查重与新建在同一把锁里——重传、两人同时传同一个文件都只建一份
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${`design_sha:${file.sha256}`}))`;
-    let id: number;
-    if (q.assetId !== undefined) {
-      const [a] = await tx<{ kind: DesignAssetKind; archivedAt: string | null }[]>`SELECT kind, archived_at FROM design_assets WHERE id = ${q.assetId} FOR UPDATE`;
-      if (!a) throw notFound('素材不存在');
-      if (a.kind !== q.kind) throw unprocessable('DESIGN_KIND_MISMATCH', `这份素材是${DESIGN_KIND_LABELS[a.kind]}，不能换成${DESIGN_KIND_LABELS[q.kind]}`);
-      if (a.archivedAt) throw unprocessable('DESIGN_ARCHIVED', '素材已归档，先恢复再加新版');
-      // 这份素材任何一版已经是这个文件：不另加一版（Codex 审查）。只比最新一版的话，A 传成功但没收到回复、别人接着传了 B，
-      // 再重传 A 会多出一版、把 B 压下去；旧文件要再用，在「用途」里直接选那一版
-      const [same] = await tx<{ id: number }[]>`SELECT id FROM design_asset_versions WHERE asset_id = ${q.assetId} AND sha256 = ${file.sha256} LIMIT 1`;
-      if (same) return q.assetId;
-      const [last] = await tx<{ versionNo: number }[]>`SELECT version_no FROM design_asset_versions WHERE asset_id = ${q.assetId} ORDER BY version_no DESC LIMIT 1`;
-      id = q.assetId;
-      await assertQuota(tx, file.bytes.length, staffId);
-      await tx`
-        INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by)
-        VALUES (${id}, ${(last?.versionNo ?? 0) + 1}, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${file.bytes}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId})`;
-      await tx`UPDATE design_assets SET updated_at = now() WHERE id = ${id}`;
-    } else {
-      // 同一个文件已经在库里（没归档）：给那一份，不重复建（上传超时后重传也不会多出一份）
-      const [dup] = await tx<{ assetId: number }[]>`
-        SELECT v.asset_id FROM design_asset_versions v JOIN design_assets a ON a.id = v.asset_id
-        WHERE v.sha256 = ${file.sha256} AND a.kind = ${q.kind} AND a.archived_at IS NULL ORDER BY v.id DESC LIMIT 1`;
-      if (dup) return Number(dup.assetId);
-      await assertQuota(tx, file.bytes.length, staffId);
-      const name = q.name || file.fontFamily || `${DESIGN_KIND_LABELS[q.kind]} ${new Date().toISOString().slice(0, 10)}`;
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO design_assets (kind, name, note, created_by) VALUES (${q.kind}, ${name.slice(0, 60)}, ${q.note ?? ''}, ${staffId}) RETURNING id`;
-      id = Number(row!.id);
-      await tx`
-        INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by)
-        VALUES (${id}, 1, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${file.bytes}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId})`;
+  const assetId = await withBlobGcSharedLock(deps.sql, async (conn) => {
+    let storage: 'db' | 'external' | null = null;
+    for (let pass = 0; pass < 2; pass++) {
+      if (storage === null) {
+        let canSkipPut = false;
+        if (pass === 0) {
+          if (q.assetId !== undefined) {
+            const [a] = await conn<{ kind: DesignAssetKind; archivedAt: string | null }[]>`SELECT kind, archived_at FROM design_assets WHERE id = ${q.assetId}`;
+            if (!a) throw notFound('素材不存在');
+            if (a.kind !== q.kind) throw unprocessable('DESIGN_KIND_MISMATCH', `这份素材是${DESIGN_KIND_LABELS[a.kind]}，不能换成${DESIGN_KIND_LABELS[q.kind]}`);
+            if (a.archivedAt) throw unprocessable('DESIGN_ARCHIVED', '素材已归档，先恢复再加新版');
+            const [same] = await conn<{ id: number }[]>`SELECT id FROM design_asset_versions WHERE asset_id = ${q.assetId} AND sha256 = ${file.sha256} LIMIT 1`;
+            canSkipPut = !!same;
+          } else {
+            const [dup] = await conn<{ assetId: number }[]>`
+              SELECT v.asset_id FROM design_asset_versions v JOIN design_assets a ON a.id = v.asset_id
+              WHERE v.sha256 = ${file.sha256} AND a.kind = ${q.kind} AND a.archived_at IS NULL ORDER BY v.id DESC LIMIT 1`;
+            canSkipPut = !!dup;
+          }
+        }
+        if (!canSkipPut) {
+          storage = await placeBufferBlob(conn, deps.config, 'design', file.sha256, file.bytes);
+        }
+      }
+      const txStorage = storage;
+      const outcome = await conn.begin(async (tx) => {
+        await setTxTimeouts(tx);
+        // 同一个文件的上传排队（Codex 审查）：按内容摘要取事务级咨询锁，查重与新建在同一把锁里——重传、两人同时传同一个文件都只建一份
+        await tx`SELECT pg_advisory_xact_lock(hashtext(${`design_sha:${file.sha256}`}))`;
+        let id: number;
+        let insertedExternal = false;
+        if (q.assetId !== undefined) {
+          const [a] = await tx<{ kind: DesignAssetKind; archivedAt: string | null }[]>`SELECT kind, archived_at FROM design_assets WHERE id = ${q.assetId} FOR UPDATE`;
+          if (!a) throw notFound('素材不存在');
+          if (a.kind !== q.kind) throw unprocessable('DESIGN_KIND_MISMATCH', `这份素材是${DESIGN_KIND_LABELS[a.kind]}，不能换成${DESIGN_KIND_LABELS[q.kind]}`);
+          if (a.archivedAt) throw unprocessable('DESIGN_ARCHIVED', '素材已归档，先恢复再加新版');
+          // 这份素材任何一版已经是这个文件：不另加一版（Codex 审查）。只比最新一版的话，A 传成功但没收到回复、别人接着传了 B，
+          // 再重传 A 会多出一版、把 B 压下去；旧文件要再用，在「用途」里直接选那一版
+          const [same] = await tx<{ id: number }[]>`SELECT id FROM design_asset_versions WHERE asset_id = ${q.assetId} AND sha256 = ${file.sha256} LIMIT 1`;
+          if (same) return { id: q.assetId, insertedExternal: false };
+          if (txStorage === null) return null;
+          const [last] = await tx<{ versionNo: number }[]>`SELECT version_no FROM design_asset_versions WHERE asset_id = ${q.assetId} ORDER BY version_no DESC LIMIT 1`;
+          id = q.assetId;
+          await assertQuota(tx, file.bytes.length, staffId);
+          if (txStorage === 'external') {
+            const objectId = await registerBlobObject(tx, { domain: 'design', sha256: file.sha256, sizeBytes: file.bytes.length });
+            await tx`
+              INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by, storage, object_id)
+              VALUES (${id}, ${(last?.versionNo ?? 0) + 1}, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${null}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId}, 'external', ${objectId})`;
+            insertedExternal = true;
+          } else {
+            await tx`
+              INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by)
+              VALUES (${id}, ${(last?.versionNo ?? 0) + 1}, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${file.bytes}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId})`;
+          }
+          await tx`UPDATE design_assets SET updated_at = now() WHERE id = ${id}`;
+        } else {
+          // 同一个文件已经在库里（没归档）：给那一份，不重复建（上传超时后重传也不会多出一份）
+          const [dup] = await tx<{ assetId: number }[]>`
+            SELECT v.asset_id FROM design_asset_versions v JOIN design_assets a ON a.id = v.asset_id
+            WHERE v.sha256 = ${file.sha256} AND a.kind = ${q.kind} AND a.archived_at IS NULL ORDER BY v.id DESC LIMIT 1`;
+          if (dup) return { id: Number(dup.assetId), insertedExternal: false };
+          if (txStorage === null) return null;
+          await assertQuota(tx, file.bytes.length, staffId);
+          const name = q.name || file.fontFamily || `${DESIGN_KIND_LABELS[q.kind]} ${new Date().toISOString().slice(0, 10)}`;
+          const [row] = await tx<{ id: number }[]>`
+            INSERT INTO design_assets (kind, name, note, created_by) VALUES (${q.kind}, ${name.slice(0, 60)}, ${q.note ?? ''}, ${staffId}) RETURNING id`;
+          id = Number(row!.id);
+          if (txStorage === 'external') {
+            const objectId = await registerBlobObject(tx, { domain: 'design', sha256: file.sha256, sizeBytes: file.bytes.length });
+            await tx`
+              INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by, storage, object_id)
+              VALUES (${id}, 1, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${null}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId}, 'external', ${objectId})`;
+            insertedExternal = true;
+          } else {
+            await tx`
+              INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by)
+              VALUES (${id}, 1, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${file.bytes}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId})`;
+          }
+        }
+        await writeAudit(tx, {
+          staffId,
+          action: 'design_asset_upload',
+          targetType: 'design_asset',
+          targetId: id,
+          detail: { kind: q.kind, mime: file.mime, bytes: file.bytes.length, sha256: file.sha256 },
+          ip,
+        });
+        return { id, insertedExternal };
+      });
+      if (outcome) {
+        if (outcome.insertedExternal) await cleanupQuarantinedAfterCommit(deps.config, 'design', file.sha256);
+        return outcome.id;
+      }
     }
-    await writeAudit(tx, {
-      staffId,
-      action: 'design_asset_upload',
-      targetType: 'design_asset',
-      targetId: id,
-      detail: { kind: q.kind, mime: file.mime, bytes: file.bytes.length, sha256: file.sha256 },
-      ip,
-    });
-    return id;
+    throw conflict('ASSET_CHANGED', '素材状态刚刚被他人改动，请重新上传');
   });
   return assetDetail(deps.sql, assetId);
 }
@@ -783,11 +860,20 @@ export function registerDesignRoutes(app: FastifyInstance, deps: Deps) {
         WHERE version_id = ${id}`;
       if (!live.some((l) => slotReadable(req, l.slot))) throw notFound('文件不存在');
     }
-    const [v] = await sql<{ mime: string; size: number }[]>`SELECT mime, size_bytes AS size FROM design_asset_versions WHERE id = ${id}`;
+    const [v] = await sql<{ mime: string; size: number; storage: 'db' | 'external'; objectKey: string | null }[]>`
+      SELECT v.mime, v.size_bytes AS size, v.storage, o.key AS object_key
+      FROM design_asset_versions v LEFT JOIN blob_objects o ON o.id = v.object_id WHERE v.id = ${id}`;
     if (!v) throw notFound('文件不存在');
+    const size = Number(v.size);
+    const stream = await openDesignStream(
+      sql,
+      deps.config,
+      { id, size, storage: v.storage, objectKey: v.objectKey },
+      { start: 0, end: size - 1, whole: true, staffId: req.actor.id, via: 'design_file' },
+    );
     for (const [k, val] of Object.entries(assetHeaders(v.mime))) reply.header(k, val);
-    reply.header('content-length', String(v.size));
-    return reply.send(Readable.from(fileChunks(sql, id, Number(v.size))));
+    reply.header('content-length', String(size));
+    return reply.send(stream);
   });
 
   // ───── 官网取素材（8.1.46，docs/BOARDS.md 第 5 节）：不要登录、只读 ─────
@@ -803,15 +889,19 @@ export function registerDesignRoutes(app: FastifyInstance, deps: Deps) {
     if (!slot) throw notFound('没有这个素材');
     const live = await slotVersion(sql, slot);
     if (!live) throw notFound('官网这一项没有设素材');
-    const [v] = await sql<{ size: number }[]>`SELECT size_bytes AS size FROM design_asset_versions WHERE id = ${live.versionId}`;
+    const [v] = await sql<{ size: number; storage: 'db' | 'external'; objectKey: string | null }[]>`
+      SELECT v.size_bytes AS size, v.storage, o.key AS object_key
+      FROM design_asset_versions v LEFT JOIN blob_objects o ON o.id = v.object_id WHERE v.id = ${live.versionId}`;
     if (!v) throw notFound('官网这一项没有设素材');
     const size = Number(v.size);
     // 版本只追加、内容不变：版本号就是 ETag；换了用途 ETag 跟着变，官网刷新就换上
     const etag = `"dv-${live.versionId}"`;
     reply.header('etag', etag);
     reply.header('accept-ranges', 'bytes');
-    for (const [k, val] of Object.entries(assetHeaders(live.mime))) if (k.toLowerCase() !== 'cache-control') reply.header(k, val);
-    if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+    if (req.headers['if-none-match'] === etag) {
+      for (const [k, val] of Object.entries(assetHeaders(live.mime))) if (k.toLowerCase() !== 'cache-control') reply.header(k, val);
+      return reply.code(304).send();
+    }
     // If-Range（Codex 审查）：续传带的是上一版的 ETag（中间换了用途）就不按段给，回整份新的，免得两版拼在一起
     const ifRange = req.headers['if-range'];
     const range = ifRange && ifRange !== etag ? null : parseRange(req.headers.range, size);
@@ -820,12 +910,27 @@ export function registerDesignRoutes(app: FastifyInstance, deps: Deps) {
       return reply.code(416).send();
     }
     const [start, end] = range ?? [0, size - 1];
+    if (req.method === 'HEAD') {
+      for (const [k, val] of Object.entries(assetHeaders(live.mime))) if (k.toLowerCase() !== 'cache-control') reply.header(k, val);
+      if (range) {
+        reply.code(206);
+        reply.header('content-range', `bytes ${start}-${end}/${size}`);
+      }
+      reply.header('content-length', String(end - start + 1));
+      return reply.send();
+    }
+    const stream = await openDesignStream(
+      sql,
+      deps.config,
+      { id: live.versionId, size, storage: v.storage, objectKey: v.objectKey },
+      { start, end, whole: !range, staffId: null, via: 'design_public' },
+    );
+    for (const [k, val] of Object.entries(assetHeaders(live.mime))) if (k.toLowerCase() !== 'cache-control') reply.header(k, val);
     if (range) {
       reply.code(206);
       reply.header('content-range', `bytes ${start}-${end}/${size}`);
     }
     reply.header('content-length', String(end - start + 1));
-    if (req.method === 'HEAD') return reply.send();
-    return reply.send(Readable.from(fileChunks(sql, live.versionId, end + 1, start)));
+    return reply.send(stream);
   });
 }

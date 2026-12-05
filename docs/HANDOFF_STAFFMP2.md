@@ -16,17 +16,17 @@
 
 ## 1. 改了什么
 
-| 块 | 内容 |
-| --- | --- |
-| 白名单（`src/server/modules/staffmp/allowlist.ts`） | `GET academy/me`、`GET academy/rank`、`POST academy/courses/:id/feedback`、`GET/POST academy/courses/:id/tutor`、`GET academy/coach`、`POST academy/signoffs`；地图列表照旧不挂 |
-| 我是谁（`auth.ts`、`src/shared/staffmp.ts`） | 入口 `academyCoach` |
-| 我的学习（`pages/academy-me`） | 等级与学分、证书（过期、撤销写清楚）、掌握度、每日一练连续天数；去学习榜、带教签核 |
-| 学习榜（`pages/academy-rank`） | 学分 / 时长，本月 / 全部，全公司 / 本店；自己那一行标出来 |
-| 课程页（`pages/academy-course`） | 「问柚子」入口；学完了才能评分（再评是改成新的） |
-| 问柚子（`pages/academy-tutor`） | 提问带操作编号、先存手机再发（`academy_tutor`）；没收到回复隔 5 秒原样重提，在想的隔 5 秒刷新，最多等 3 分钟 |
-| 带教签核（`pages/academy-coach`、`pages/academy-signoff`） | 待签列表；一项一项点「达标 / 没达标」、签「通过」或「再练」、评语；带操作编号与检查项版本，先存手机再发（`academy_signoff`，按「员工-课时」分开存），没确定的只能原样再提交 |
-| 首页待办（`utils/today.ts`、`utils/seen.ts`、`pages/today`） | 必修快到期（3 天内或已逾期，逾期的标急）、我的申请被驳回（14 天以内、这台手机上没打开看过的；打开那张单记在手机上） |
-| 我的（`pages/me`） | 学习卡：等级、学分、离下一级、证书几张有效（手机上留一份） |
+| 块                                                           | 内容                                                                                                                                                                            |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 白名单（`src/server/modules/staffmp/allowlist.ts`）          | `GET academy/me`、`GET academy/rank`、`POST academy/courses/:id/feedback`、`GET/POST academy/courses/:id/tutor`、`GET academy/coach`、`POST academy/signoffs`；地图列表照旧不挂 |
+| 我是谁（`auth.ts`、`src/shared/staffmp.ts`）                 | 入口 `academyCoach`                                                                                                                                                             |
+| 我的学习（`pages/academy-me`）                               | 等级与学分、证书（过期、撤销写清楚）、掌握度、每日一练连续天数；去学习榜、带教签核                                                                                              |
+| 学习榜（`pages/academy-rank`）                               | 学分 / 时长，本月 / 全部，全公司 / 本店；自己那一行标出来                                                                                                                       |
+| 课程页（`pages/academy-course`）                             | 「问柚子」入口；学完了才能评分（再评是改成新的）                                                                                                                                |
+| 问柚子（`pages/academy-tutor`）                              | 提问带操作编号、先存手机再发（`academy_tutor`）；没收到回复隔 5 秒原样重提，在想的隔 5 秒刷新，最多等 3 分钟                                                                    |
+| 带教签核（`pages/academy-coach`、`pages/academy-signoff`）   | 待签列表；一项一项点「达标 / 没达标」、签「通过」或「再练」、评语；带操作编号与检查项版本，先存手机再发（`academy_signoff`，按「员工-课时」分开存），没确定的只能原样再提交     |
+| 首页待办（`utils/today.ts`、`utils/seen.ts`、`pages/today`） | 必修快到期（3 天内或已逾期，逾期的标急）、我的申请被驳回（14 天以内、这台手机上没打开看过的；打开那张单记在手机上）                                                             |
+| 我的（`pages/me`）                                           | 学习卡：等级、学分、离下一级、证书几张有效（手机上留一份）                                                                                                                      |
 
 ## 2. 演示数据与固定预期
 
@@ -34,12 +34,12 @@
 
 ## 3. 已执行的验证
 
-| 检查 | 结果 |
-| --- | --- |
-| 本机：`lint` / `typecheck` / `check:code` / `check:docs` / `check:gov` / `format:check` | 见 #75 上最后一个提交的 CI（本机提交前都跑过） |
-| 本机：`TEST_DATABASE_URL=<独立测试库> npx vitest run tests/staffmp-*.test.ts` | 全部通过（新加：我的、榜单、评分、问柚子、带教签核走一遍；白名单外的照旧 404） |
-| `staff-miniprogram`：`npm run check` | 全部通过（新加：证书、掌握度、榜单、问柚子、带教、必修快到期、被驳回的待办） |
-| 微信开发者工具、真机 | **受阻未测**（云端没有开发者工具与手机） |
+| 检查                                                                                    | 结果                                                                           |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| 本机：`lint` / `typecheck` / `check:code` / `check:docs` / `check:gov` / `format:check` | 见 #75 上最后一个提交的 CI（本机提交前都跑过）                                 |
+| 本机：`TEST_DATABASE_URL=<独立测试库> npx vitest run tests/staffmp-*.test.ts`           | 全部通过（新加：我的、榜单、评分、问柚子、带教签核走一遍；白名单外的照旧 404） |
+| `staff-miniprogram`：`npm run check`                                                    | 全部通过（新加：证书、掌握度、榜单、问柚子、带教、必修快到期、被驳回的待办）   |
+| 微信开发者工具、真机                                                                    | **受阻未测**（云端没有开发者工具与手机）                                       |
 
 ## 4. 验收要点
 

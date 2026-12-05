@@ -38,15 +38,18 @@ node dist/server/cli.js demo-check         # 核对演示库（只读）：check
 node dist/server/cli.js demo-reset --confirm <库名>   # 只在独立演示库（development，实例不是 prod/shadow/test）：先备份核验，再清库从零准备（先停应用；应用开着时拒绝）
 node dist/server/cli.js check              # 会员（含营业口径）、库存、前台自检，全部 ✓ 才算一致
 node dist/server/cli.js fingerprint [--expect 摘要] [--algorithm 算法]   # 数据指纹（只读，S3 起默认 rows-md5-sorted-v2，旧备份支持 rows-md5-sorted-v1）；--expect 不一致退出码为 1
-node dist/server/cli.js blob-check [--verify]   # 附件存到库外（QM14）：开关、专用卷能不能写、培训内容放在哪、GC 开关与隔离区概况；--verify 逐个核对在线库外对象（docs/BLOB_OFFLOAD.md 第 4.5、4.8 节）
-node dist/server/cli.js blob-mode <off|read|write> --operator <店主账号>   # 换附件存到库外的开关（店主定了才换；换成 read、write 先核对专用卷）
-node dist/server/cli.js blob-backfill --domain training --operator <店主账号> [--limit N]   # 还在库里的培训内容回填到库外（开关要是 write；断点续传，搬完全量核对；docs/BLOB_OFFLOAD.md 第 4.6 节）
-node dist/server/cli.js blob-pull-back --domain training --operator <店主账号> [--limit N]   # 库外的培训内容搬回库里（切回 8.3.49 以前的版本前用；开关不能是 write；搬完逐个核对摘要）
+node dist/server/cli.js blob-check [--verify]   # 附件存到库外（QM14）：全局与分安全域开关、专用卷能不能写、各模块（training / oa / erp / govflow / payroll / design / media，共 9 张表）库内/库外份数、GC 开关与隔离区概况；--verify 逐个核对在线库外对象（docs/BLOB_OFFLOAD.md 第 4.5、4.8、4.10、4.11 节）
+node dist/server/cli.js blob-mode <off|read|write> [--domain <training|oa|erp|govflow|payroll|design|media>] --operator <店主账号>   # 换附件存到库外的开关（店主定了才换；S6 起支持 --domain 按安全域单独切，新域默认 off；换成 read、write 先核对专用卷）
+node dist/server/cli.js blob-backfill --domain <training|oa|erp|govflow|payroll|design|media> --operator <店主账号> [--limit N]   # 按安全域把库内已有附件回填到库外（该域开关须为 write；media 覆盖 emenu_images / studio_assets / technician_photos 三表；断点续传、保留旧列 B13，搬完全量核对；docs/BLOB_OFFLOAD.md 第 4.6、4.10、4.11 节）
+node dist/server/cli.js blob-pull-back --domain <training|oa|erp|govflow|payroll|design|media> --operator <店主账号> [--limit N]   # 按安全域把库外附件搬回库里（回滚迁移或切回旧版前用；该域开关不能是 write；库内旧副本完好时不需挂卷，搬完核对摘要）
 node dist/server/cli.js blob-gc [--dry-run] [--domain 安全域] --operator <店主账号>   # 附件存到库外 GC（QM14 S4，docs/BLOB_OFFLOAD.md 第 4.8、6.3 节）：开关 blob_gc 为关或加 --dry-run 时只出预览报告不改文件；开启后移入同卷隔离区、期满复查真删、重新被引用自动拿回
 node dist/server/cli.js blob-gc-restore <对象key> --operator <店主账号>   # 把隔离期内的库外对象校验摘要后原样拿回在线路径（QM14 S4，写审计）
 node dist/server/cli.js blob-gc-mode <on|off> [--quarantine-days N] [--rollback-days N] --operator <店主账号>   # 切换 blob_gc 开关与隔离期/回退窗口天数（默认关、7 天、30 天；开启前核对专用卷已挂载可写）
 node dist/server/cli.js verify-blobs <备份文件.dump> [--allow-online] [--check-dest]   # 核对备份旁的 .blobs.json 清单与对象完整性（QM14 S3，不连数据库；--allow-online 允许线上 YUZU_BLOB_DIR 补齐；--check-dest 同时核对恢复目标专用卷 B9 防护）
 node dist/server/cli.js restore-blobs <备份文件.dump> [--check-db]   # 经 B9 专用卷防护校验后把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单 digest
+node dist/server/cli.js blob-offsite-check [--identity-file <私钥文件>] [--probe] [--sim-dir <目录>]   # 核对 S5 异地加密副本（私有 OSS + 复用既有 age 公钥）配置、公私钥配对及可选远端探针（不连数据库；docs/BLOB_OFFLOAD.md 第 4.9 节）
+node dist/server/cli.js blob-offsite-push [--manifest <备份.dump.blobs.json>] [--backup-dir <目录>] [--include-dumps] [--include-hourly] [--allow-online] [--state-dir <目录>] [--sim-dir <目录>] [--dry-run]   # 用 age 公钥流式加密增量上传库外对象到私有 OSS（只写不删不覆盖；可选 --include-dumps 同传 .dump/.json/.blobs.json，不连数据库）
+node dist/server/cli.js blob-offsite-pull (--manifest <清单.blobs.json|.age> | --backup <yuzu-*.dump>) [--identity-file <私钥文件>] [--dest <专用卷> | --to-backup-dir <目录> [--with-dump] | --verify-only] [--sim-dir <目录>] [--check-db]   # 从私有 OSS 下载密文、用离线 age 私钥解密并校验摘要，写回专用卷（强制 B9 防护）或恢复目录（拒 --identity 明文私钥参数）
 PGOPTIONS='-c default_transaction_read_only=on' psql "$DATABASE_URL" -f scripts/diagnose-booking-overlap.sql   # 前台自检报的技师预约重叠逐对列出出处（只读，迁移 740 起；docs/V8222_TECHNICIANS.md 第 11 节）
 ADMIN_URL=postgres://…:5432 scripts/verify-batch-overlap-upgrade.sh ../yuzu-v824   # 手工核对：v8.2.4 的真代码建一报多、本仓库升级（新建 yuzu_verify_824a/b/c；v8.2.4 工作区与用法见同一节）
 E2E_DEMO_SHOWCASE=1 E2E_BASE_URL=… npx playwright test e2e/demo-showcase.spec.ts --project=门店电脑   # demo-prepare 准备好的库上核对演示场景

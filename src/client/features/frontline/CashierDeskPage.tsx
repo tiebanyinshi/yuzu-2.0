@@ -42,13 +42,13 @@ import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
-import { remainingAfter, skipAll, useAnchoredTeam } from './cashierDeskTeam';
-import { seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
+import { remainingAfter, skipAll, useAnchoredTeam, useMateChoices } from './cashierDeskTeam';
+import { creditedOf, notifyOverPaid, payByNote, rechargeNeedOf, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
 import { stagedHolds, useGroupBuy } from './cashierDeskGroupBuy';
-import { useTeamLeave } from './cashierDeskTeamLeave';
+import { addPlan, useLeftTeamGroups, useTeamLeave } from './cashierDeskTeamLeave';
 import { useTicketDowngrade } from './cashierDeskTicket';
 import { useAskPick, useCashierDeskCard, useLaterFocus } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
@@ -97,7 +97,7 @@ export function CashierDeskPage() {
   const [askText, setAskText] = useState('');
   /** 代付：别的手牌的账这次一起付；整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
   const [extra, setExtra] = useState<{ key: string; tags: Mate[] }>({ key: '', tags: [] });
-  const [payBy, setPayBy] = useState<{ key: string; map: Record<number, number> }>({ key: '', map: {} });
+  const { payBy, setPayBy, skip, setSkip } = useMateChoices();
   const [ticketDlg, setTicketDlg] = useState(false);
   const [swapDlg, setSwapDlg] = useState(false);
   const swapReasons = useReasons('swapReasons');
@@ -106,7 +106,7 @@ export function CashierDeskPage() {
   const terminal = usePayTerminalStatus();
   const scanOn = !!terminal.data && terminal.data.enabled && terminal.data.mode !== 'off' && terminal.data.mode !== 'live';
   /** 能用的收款方式：通道没开（还在查、没查到也算）时「扫码支付」不能选，加上微信、支付宝手动登记（cashierDeskModel 的 payMethodsOf） */
-  const payMs = payMethodsOf(scanOn ? 'on' : terminal.isLoading ? 'loading' : terminal.isError ? 'error' : 'off');
+  const payMs = payMethodsOf(scanOn ? 'on' : terminal.isLoading ? 'loading' : terminal.isError ? 'error' : 'off', can('frontdesk.onAccount'));
   /** 权益里选中的那张会员券：收款时变成一笔「券抵扣」（柚子的规矩：一单一张，和整单减免二选一，用了券就不打会员折扣） */
   const [perk, setPerk] = useState<null | { key: string; code: string }>(null);
   const remarkTags = useReasons('remarkTags');
@@ -136,6 +136,7 @@ export function CashierDeskPage() {
 
   const tags = board.data?.tags ?? [];
   const inStore = useMemo(() => tags.filter((t) => t.visit), [tags]);
+  const leftTeams = useLeftTeamGroups();
   const matches = useMemo(() => (q ? matchTags(inStore, q) : []), [inStore, q]);
   const unique = useMemo(() => (q ? uniqueTagMatch(inStore, q) : null), [inStore, q]);
   const primary: BoardTag | undefined = matches[Math.min(cursor, matches.length - 1)] ?? unique ?? undefined;
@@ -157,7 +158,6 @@ export function CashierDeskPage() {
   const { teamKey, mates } = useAnchoredTeam(v, open, extra);
   /** 结清以后同组还没结的手牌（I06）：左栏留在同组，「下一位」接着结它们 */
   const [remaining, setRemaining] = useState<Mate[]>([]);
-  const [skip, setSkip] = useState<{ key: string; ids: number[] }>({ key: '', ids: [] });
   const skipIds = skip.key === teamKey ? skip.ids : [];
   // 代付：被代付的手牌跟着付钱的那张走（那张勾了它就结，没勾它也不结）
   const payByMap = useMemo(() => {
@@ -306,7 +306,7 @@ export function CashierDeskPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resume, selectedId, v?.id]);
   const submit = async () => {
-    if (!ready || !p) return;
+    if (!ready || !p) return void notifyOverPaid(paying ? pay.remaining : null, toast);
     const confirmKey = waitingNos.join(',');
     if (waitingNos.length && unstartedOk !== confirmKey) {
       setUnstartedOk(confirmKey);
@@ -331,7 +331,7 @@ export function CashierDeskPage() {
         expectedTotal: total!,
         payments,
         ...(p.lineDiscountAmount !== undefined ? { expectedLineDiscount: p.lineDiscountAmount } : {}),
-        note: '',
+        note: payByNote(payByMap, codeOf),
         ...(waitingNos.length ? { confirmUnstarted: waitingNos } : {}),
         ...backfillBody(backfill),
       },
@@ -548,7 +548,7 @@ export function CashierDeskPage() {
     if (id === 'merge') return void cmdMerge();
     if (id === 'reduce') return void cmdReduce();
     if (id === 'member') return void cmdMember(v);
-    if (id === 'deposit' || id === 'prepay') return void (id === 'prepay' ? cmdPrepay : cmdDeposit)(v);
+    if (id === 'deposit' || id === 'prepay' || id === 'stay') return void (id === 'deposit' ? cmdDeposit(v) : cmdPrepay(v, id === 'stay'));
     if (id === 'refund') return void cmdRefundDeposit(v);
     if (id === 'coupon') return void groupBuy.add();
     if (id === 'swap') return void cmdSwap(v);
@@ -683,7 +683,7 @@ export function CashierDeskPage() {
         toast({ tone: 'info', title: `会员卡先扣 ${formatYuan(w.amount)}，还差 ${formatYuan(w.short)}`, body: '请选择其他方式补齐或立即续充（中栏会员条上「去充值」）' });
       }
     } else {
-      pay.addRow('on_account');
+      pay.addPreset('on_account', payThis, {});
       setShowRows(true);
       autoSubmit.current = false;
     }
@@ -697,7 +697,7 @@ export function CashierDeskPage() {
     }
     if (seeded.current || !p || due === null || pay.rows.length > 0) return;
     seeded.current = true;
-    for (const [method, amount, patch] of seedPresets(p, due, activeReduce, perkCoupon, activeCoupons)) pay.addPreset(method, amount, patch);
+    for (const [method, amount, patch] of seedPresets(p, due, activeReduce, perkCoupon, activeCoupons, creditedOf(autoDiscount, countCard))) pay.addPreset(method, amount, patch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paying, p, due, activeReduce, activeCoupons, perkCoupon, pay.rows.length]);
   // 这一笔收完正好收齐：不用再按一次，直接结清（和 demo 一样）
@@ -759,16 +759,11 @@ export function CashierDeskPage() {
     }
     if (op.locked) return toast({ tone: 'info', title: '这一单有结果待确认', body: '先处理完再加手牌' });
     const tags = extra.key === teamKey ? extra.tags : [];
-    setExtra({
-      key: teamKey,
-      tags: [
-        ...tags,
-        { visitId: t.visit.id, tagCode: t.code, label: t.visit.memberName ?? (t.visit.guestLabel || '散客'), amountCents: t.visit.amountCents, lineCount: t.visit.lineCount, merged: true },
-      ],
-    });
+    const plan = addPlan(t, inStore, leftTeams, mates);
+    setExtra({ key: teamKey, tags: [...tags, ...plan.rows] });
     setPaying(false);
     inputRef.current?.blur();
-    toast({ tone: 'success', title: `手牌 ${t.code} 加入这次结账`, body: '只这一单一起结，不改同行分组；不要了在左栏取消勾选，或按两次 Esc 放下整组' });
+    toast(plan.notice);
   };
   /** 找客人选上一位：正在结一组时同滴牌（同组的切过去、别组的加进这次结账，不退出这一组），没在结账就打开这张手牌 */
   const pickGuest = (visitId: number) => {
@@ -940,7 +935,7 @@ export function CashierDeskPage() {
         setLineId(null);
         select(mates[(i + (e.shiftKey ? mates.length - 1 : 1)) % mates.length]!.visitId);
       } else if (e.key === ' ' && e.shiftKey && v) {
-        // 买单不离场（demo：⇧空格把这张牌标成「留下」）：柚子结账就是离店，要主线加接口，先暂未开放
+        // 买单不离场（店主 2026-12-05 定简化版）：收此刻应收的全额预付，牌照旧在客人手上，离场结账只补后来的
         e.preventDefault();
         runCmd('stay');
       } else if (e.key === ' ' && v && mates.length > 1) {
@@ -1492,8 +1487,8 @@ export function CashierDeskPage() {
           setRechargeId(memberId);
         }}
       />
-      {/* 8.3.37 I13：充值框按这一单的应收推荐最低充值档（充多少、这一单就能全用储值结） */}
-      <CashierDeskRecharge memberId={rechargeId} due={dueShown !== null && dueShown > 0 ? { cents: dueShown, label: '这一单应收' } : undefined} onClose={() => setRechargeId(null)} />
+      {/* 8.3.37 I13：充值框推荐最低充值档；按「还要这位会员用储值付的」算，和会员条口径一样（rechargeNeedOf，收银台排查 2026-12-05） */}
+      <CashierDeskRecharge memberId={rechargeId} due={rechargeNeedOf(rechargeId, dueShown, depositOffset, paying ? pay : null, p?.deposits)} onClose={() => setRechargeId(null)} />
     </div>
   );
 }

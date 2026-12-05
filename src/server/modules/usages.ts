@@ -26,6 +26,7 @@ import {
   MAX_USAGE_MIN_MINUTES,
   MAX_USAGE_NOTE,
   USAGE_STEP_OPTIONS,
+  usageEstimate,
   usageFee,
   blockUsageFee,
   usageLineName,
@@ -613,14 +614,14 @@ export async function openUsagesOf(db: Db, visitIds: number[], at = new Date()) 
   const views = await usagePricingViews(db, rules);
   return rows.map(({ businessType, openedAt, ...r }) => {
     const minutes = Math.max(0, Math.floor((at.getTime() - new Date(openedAt).getTime()) / 60_000));
-    // 结账前核对：按此刻算的房费（结束时按结束那一刻再算一次）
+    // 结账前核对：按此刻算的房费（结束时按结束那一刻再算一次）；与页面同一个算法，休闲娱乐的「基础价 + 加钟」也照它算（8.3.72）
     const v = views.get(businessType);
     return {
       ...r,
       usageId: Number(r.usageId),
       priced: pricingOf(rules, businessType) !== null,
       minutes,
-      estimate: v ? usageFee(minutes, v, v.hourPrice).amount + v.openFee : null,
+      estimate: v ? usageEstimate(minutes, v) : null,
     };
   });
 }

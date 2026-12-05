@@ -506,6 +506,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '794_blob_offload.sql',
   '795_blob_offload_validate.sql',
   '796_blob_gc_quarantine.sql',
+  '797_blob_offload_batch1.sql',
+  '798_blob_offload_batch2.sql',
   '800_bill_lock.sql',
   '801_bill_lock_validate.sql',
   '802_away_prepay.sql',
@@ -534,6 +536,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '825_notification_daily_sensitive_validate.sql',
   '826_cabinet_tier_full.sql',
   '827_cabinet_tier_full_validate.sql',
+  '828_cashier_schema_gaps.sql',
+  '829_cashier_schema_gaps_validate.sql',
   '830_room_flow_fl.sql',
   '831_room_flow_fl_validate.sql',
   '832_material_import_replace.sql',
@@ -542,6 +546,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '835_mall_sku_import_validate.sql',
   '836_oa_approval_v2.sql',
   '837_oa_approval_v2_validate.sql',
+  '838_oa_face_v2.sql',
+  '839_oa_face_v2_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

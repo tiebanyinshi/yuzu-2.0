@@ -33,8 +33,9 @@ import { sweepAwayLocks, sweepCashierRequests, sweepRiskAlerts } from './modules
 import { sweepTableRestores } from './modules/tables-v8117';
 import { runAttendanceSettlement } from './modules/oa/attendance-daily';
 import { runAnnualLeaveGrant } from './modules/oa/leave';
-import { runApprovalTimeoutReminders } from './modules/oa';
+import { runApprovalTimeoutReminders, runFaceRetention } from './modules/oa';
 import { purgeStaleAttachments } from './modules/oa/attachments';
+
 import { sweepTrainingUploads } from './modules/training';
 import { runBlobVerify } from './modules/blobs';
 import { runBlobGcScheduled } from './modules/blob-gc';
@@ -52,6 +53,8 @@ const sessionPurgeDue = every(60 * 60 * 1000);
 const blobVerifyDue = every(6 * 60 * 60 * 1000);
 /** 库外对象 GC（QM14 S4）：开关 blob_gc 开启时每 6 小时一轮（默认关，不删也不挪） */
 const blobGcDue = every(6 * 60 * 60 * 1000);
+/** 人脸 2.0 的保留与删除（FV4、FV5）：每小时一轮 */
+const faceRetentionDue = every(60 * 60 * 1000);
 
 /** 每项任务最近一次的情况（8.1.53 后端评估：运行状态接口 /api/admin/runtime 给店主看哪项在出错；按进程记，重启清零） */
 export interface JobStatus {
@@ -158,6 +161,12 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   // 过期的登录（8.1.48 后端评估第 6 节）：原来只在启动时清，长期不重启的门店机 sessions 表一直长；改为每小时清一次
   await step('清理过期登录', '清理过期登录失败，一小时后重试', async () => {
     if (sessionPurgeDue(now.getTime())) await purgeExpiredSessions(sql);
+  });
+  // 人脸 2.0（FV4、FV5）：离职的停用录入；录入照片 30 天后删、只留特征；退回、停用、换新的 30 天后连特征一起删；打卡留的画面 90 天后删
+  await step('人脸数据的保留与删除', '人脸数据的保留与删除失败，一小时后重试', async () => {
+    if (!faceRetentionDue(now.getTime())) return;
+    const r = await runFaceRetention(sql);
+    if (r.photos + r.features + r.punchPhotos + r.revoked > 0) log.info(`人脸数据：离职停用 ${r.revoked} 份，删录入照片 ${r.photos} 张、特征 ${r.features} 条、打卡画面 ${r.punchPhotos} 张`);
   });
   // 热表归档（数据库评估，docs/DB_REVIEW_V8147.md 第 5 节）：每小时把超过保留天数的位置事件与轨迹段、对外调用记录、企业微信推送记录挪进归档表
   await step('热表归档', '热表归档失败，一小时后重试', async () => {

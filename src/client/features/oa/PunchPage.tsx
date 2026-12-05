@@ -29,6 +29,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
+import { FacePunchCapture, liveCameraSupported, type FaceCaptureDone } from './FaceCapture';
 import { uploadPhoto } from './oaImage';
 import { PunchTag } from './AttendanceStatus';
 import { Badge, Button, Card, Field, Notice, Skeleton, Textarea } from '../../components/ui';
@@ -155,7 +156,10 @@ export function PunchPage() {
   const [reason, setReason] = useState('');
   const [photo, setPhoto] = useState<{ file: File; preview: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  // 考勤组要人脸的（OA-07）：打卡前先自拍一张（前置摄像头），随打卡一起交给服务端比对
+  // 考勤组要人脸的（OA-07；8.3.82 起人脸 2.0）：先刷脸（实时画面正对镜头约 1 秒，服务端比对；店主 2026-12-05 打卡不用转头），打卡带挑战编号；
+  // 摄像头开不了、或本人选了不用人脸的，改拍一张自拍随打卡交（没有活体，试运行期间照常比对，拦的时候记待人工核对）
+  const [face, setFace] = useState<FaceCaptureDone | null>(null);
+  const [selfieMode, setSelfieMode] = useState(() => !liveCameraSupported());
   const [selfie, setSelfie] = useState<{ file: File; preview: string } | null>(null);
   const selfieInput = useRef<HTMLInputElement>(null);
   useEffect(() => () => (selfie ? URL.revokeObjectURL(selfie.preview) : undefined), [selfie]);
@@ -172,7 +176,10 @@ export function PunchPage() {
   // 页面只做引导，提交时服务端照样按打卡点再算一次距离（范围外拒绝 LOCATION_OUT）。不要定位的考勤组不受影响（free）。
   const gate: 'free' | 'locating' | 'failed' | 'out' | 'in' = !needFix ? 'free' : loc.state === 'locating' ? 'locating' : loc.state === 'failed' ? 'failed' : inRange ? 'in' : 'out';
   const needFace = !!group?.faceRequired;
-  const faceOk = data?.face === 'approved';
+  const faceOptedOut = !!data?.faceOptedOut && data?.face !== 'approved';
+  const faceOk = data?.face === 'approved' || faceOptedOut;
+  const useSelfie = selfieMode || faceOptedOut;
+  const faceReady = useSelfie ? !!selfie : !!face && !face.result.blocked;
 
   const send = async (extra: { outwork?: { reason: string; photoId: number } }) => {
     if (pending.length) {
@@ -190,7 +197,8 @@ export function PunchPage() {
         return;
       }
       let faceImageId: number | undefined;
-      if (needFace) {
+      let faceChallengeId: string | undefined;
+      if (needFace && useSelfie) {
         if (!selfie) {
           setError('这个考勤组打卡要先自拍一张');
           return;
@@ -201,6 +209,12 @@ export function PunchPage() {
           setError(`自拍没传上：${errorMessage(e)}`);
           return;
         }
+      } else if (needFace) {
+        if (!face || face.result.blocked) {
+          setError('这个考勤组打卡要先刷脸');
+          return;
+        }
+        faceChallengeId = face.challengeId;
       }
       const key = uuid();
       const r = await sendErpOp<PunchResult>({
@@ -213,6 +227,7 @@ export function PunchPage() {
           ...(here ? { lat: Number(here.lat.toFixed(6)), lng: Number(here.lng.toFixed(6)), accuracy: Math.round(here.accuracy) } : {}),
           device: `${navigator.platform || ''} ${screen.width}×${screen.height}`.trim().slice(0, 200),
           ...(faceImageId ? { faceImageId } : {}),
+          ...(faceChallengeId ? { faceChallengeId } : {}),
           ...extra,
         },
         summary: `${extra.outwork ? '外勤打卡' : '打卡'} · ${data.today}`,
@@ -224,6 +239,7 @@ export function PunchPage() {
       setReason('');
       setPhoto(null);
       setSelfie(null);
+      setFace(null);
       const p = r.punch;
       const note = punchNote(p);
       toast({ tone: p.lateMinutes || p.earlyMinutes ? 'info' : 'success', title: `${PUNCH_KIND_LABELS[p.kind]} ${p.localTime}${p.shiftName ? ` · ${p.shiftName}` : ''}`, body: note || undefined });
@@ -234,10 +250,11 @@ export function PunchPage() {
       } else if (e instanceof ApiError && e.code === 'LOCATION_OUT') {
         setError(e.message);
         setOutwork(true);
-      } else if (e instanceof ApiError && (e.code === 'FACE_MISMATCH' || e.code === 'ATTACHMENT_INVALID')) {
-        // 自拍不能再用（比对没过，或已经挂到别的打卡上）：清掉，重拍
+      } else if (e instanceof ApiError && (e.code === 'FACE_MISMATCH' || e.code === 'ATTACHMENT_INVALID' || e.code.startsWith('FACE_CHALLENGE'))) {
+        // 自拍、刷脸不能再用（比对没过、活体没过、已经用过或过期）：清掉，重来
         setError(e.message);
         setSelfie(null);
+        setFace(null);
       } else if (e instanceof ErpPendingStoreError) setError(e.message);
       else setError(errorMessage(e));
     } finally {
@@ -325,29 +342,40 @@ export function PunchPage() {
               )}
               {needFace &&
                 (faceOk ? (
-                  <div className="mt-3 flex flex-wrap items-center gap-3" data-testid="punch-face">
-                    <input
-                      ref={selfieInput}
-                      type="file"
-                      accept="image/*"
-                      capture="user"
-                      className="hidden"
-                      data-testid="punch-selfie-input"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        e.target.value = '';
-                        if (f) setSelfie({ file: f, preview: URL.createObjectURL(f) });
-                      }}
-                    />
-                    <Button variant="secondary" icon={<ScanFace className="size-4" />} onClick={() => selfieInput.current?.click()} data-testid="punch-selfie">
-                      {selfie ? '重拍' : '自拍一张'}
-                    </Button>
-                    {selfie ? (
-                      <img src={selfie.preview} alt="打卡自拍" className="size-14 rounded-md object-cover" />
-                    ) : (
-                      <span className="text-[13px] text-ink-3">这个考勤组要人脸：先自拍一张再打卡</span>
-                    )}
-                  </div>
+                  useSelfie ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-3" data-testid="punch-face">
+                      <input
+                        ref={selfieInput}
+                        type="file"
+                        accept="image/*"
+                        capture="user"
+                        className="hidden"
+                        data-testid="punch-selfie-input"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) setSelfie({ file: f, preview: URL.createObjectURL(f) });
+                        }}
+                      />
+                      <Button variant="secondary" icon={<ScanFace className="size-4" />} onClick={() => selfieInput.current?.click()} data-testid="punch-selfie">
+                        {selfie ? '重拍' : '自拍一张'}
+                      </Button>
+                      {selfie ? (
+                        <img src={selfie.preview} alt="打卡自拍" className="size-14 rounded-md object-cover" />
+                      ) : (
+                        <span className="text-[13px] text-ink-3">
+                          {faceOptedOut ? '你选了不用人脸：自拍一张再打卡，由人事核对' : '摄像头的实时画面打不开：自拍一张再打卡（没有活体核对，人事会看）'}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div data-testid="punch-face">
+                      <FacePunchCapture done={face} onDone={setFace} onUnavailable={() => setSelfieMode(true)} disabled={busy} />
+                      <button type="button" className="mt-1 text-[12px] text-ink-3 underline" onClick={() => setSelfieMode(true)} data-testid="punch-face-selfie-mode">
+                        摄像头用不了？改拍一张自拍
+                      </button>
+                    </div>
+                  )
                 ) : (
                   <Notice tone="warning" className="mt-3" data-testid="punch-face-missing">
                     这个考勤组打卡要人脸，你的人脸录入{data!.face === 'pending' ? '还在等审核' : '还没通过'}。
@@ -362,7 +390,7 @@ export function PunchPage() {
                 className="mt-4 h-16 w-full text-[18px]"
                 icon={<Fingerprint className="size-6" />}
                 loading={(busy && !outwork) || gate === 'locating'}
-                disabled={busy || (gate !== 'free' && gate !== 'in') || (needFace && (!faceOk || !selfie))}
+                disabled={busy || (gate !== 'free' && gate !== 'in') || (needFace && (!faceOk || !faceReady))}
                 onClick={() => void send({})}
                 data-testid="punch-button"
                 data-gate={gate}

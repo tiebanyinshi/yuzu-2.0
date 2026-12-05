@@ -9,13 +9,16 @@
 import { createHash } from 'node:crypto';
 import type { Db, Sql, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
-import { BLOB_DOMAINS, blobKey, blobStoreOf, parseBlobKey, type BlobDomain, type BlobHealth, type BlobStore } from '../lib/blob-store';
+import { BLOB_DOMAINS, blobKey, blobMissing, blobStoreOf, blobUnavailable, parseBlobKey, type BlobDomain, type BlobHealth, type BlobStore } from '../lib/blob-store';
 import { AppError } from '../lib/errors';
 import { lockSettings } from '../lib/rule-settings';
 import { settingRow, upsertSetting } from '../lib/store-settings';
 
 export const BLOB_OFFLOAD_MODES = ['off', 'read', 'write'] as const;
 export type BlobOffloadMode = (typeof BLOB_OFFLOAD_MODES)[number];
+/** 当前已接入库外写/搬运的安全域（S1–S2 培训；S6 第 1 批 oa / erp / govflow；S6 第 2 批 payroll / design / media） */
+export const BLOB_OFFLOAD_DOMAINS = ['training', 'oa', 'erp', 'govflow', 'payroll', 'design', 'media'] as const;
+export type BlobOffloadDomain = (typeof BLOB_OFFLOAD_DOMAINS)[number];
 const SETTING_KEY = 'blob_offload';
 
 /** 对象清单协议版本号（docs/BLOB_OFFLOAD.md 第 6.1 节，与 blob_manifests.algorithm 一致） */
@@ -30,7 +33,17 @@ export interface BlobObjectRefTable {
   readonly domain: BlobDomain;
 }
 
-const BLOB_OBJECT_REFS: readonly BlobObjectRefTable[] = [{ table: 'training_blobs', column: 'object_id', storageColumn: 'storage', domain: 'training' }] as const;
+const BLOB_OBJECT_REFS: readonly BlobObjectRefTable[] = [
+  { table: 'training_blobs', column: 'object_id', storageColumn: 'storage', domain: 'training' },
+  { table: 'oa_attachments', column: 'object_id', storageColumn: 'storage', domain: 'oa' },
+  { table: 'erp_files', column: 'object_id', storageColumn: 'storage', domain: 'erp' },
+  { table: 'gf_files', column: 'object_id', storageColumn: 'storage', domain: 'govflow' },
+  { table: 'oa_payroll_files', column: 'object_id', storageColumn: 'storage', domain: 'payroll' },
+  { table: 'design_asset_versions', column: 'object_id', storageColumn: 'storage', domain: 'design' },
+  { table: 'emenu_images', column: 'object_id', storageColumn: 'storage', domain: 'media' },
+  { table: 'studio_assets', column: 'object_id', storageColumn: 'storage', domain: 'media' },
+  { table: 'technician_photos', column: 'object_id', storageColumn: 'storage', domain: 'media' },
+] as const;
 
 /** 列出所有引用 blob_objects 的业务表（S3 备份清单、S4 GC 共用；tests/blob-backup-manifest.test.ts 核对 pg_constraint 外键不漏登记） */
 export function blobObjectRefTables(): readonly BlobObjectRefTable[] {
@@ -218,18 +231,48 @@ export async function withBlobGcExclusiveLock<T>(sql: Sql, fn: (conn: Sql) => Pr
   }
 }
 
-/** 开关现在是哪一档（没设过是 off） */
-export async function blobOffloadMode(db: Db): Promise<BlobOffloadMode> {
-  const row = await settingRow<{ mode?: unknown }>(db, SETTING_KEY);
-  const mode = row?.value?.mode;
-  return (BLOB_OFFLOAD_MODES as readonly unknown[]).includes(mode) ? (mode as BlobOffloadMode) : 'off';
+const isMode = (v: unknown): v is BlobOffloadMode => (BLOB_OFFLOAD_MODES as readonly unknown[]).includes(v);
+
+interface BlobOffloadSettingValue {
+  mode?: unknown;
+  domains?: unknown;
+}
+
+/** 读取全局与各安全域的库外存储档位（training 未单独设时沿用顶层 mode；其余安全域默认 off，B8） */
+export async function blobOffloadConfig(db: Db): Promise<{ mode: BlobOffloadMode; domains: Record<BlobOffloadDomain, BlobOffloadMode> }> {
+  const row = await settingRow<BlobOffloadSettingValue>(db, SETTING_KEY);
+  const mode: BlobOffloadMode = isMode(row?.value?.mode) ? row.value.mode : 'off';
+  const rawDomains = row?.value?.domains && typeof row.value.domains === 'object' && !Array.isArray(row.value.domains) ? (row.value.domains as Record<string, unknown>) : {};
+  const domains = {
+    training: isMode(rawDomains.training) ? rawDomains.training : mode,
+    oa: isMode(rawDomains.oa) ? rawDomains.oa : 'off',
+    erp: isMode(rawDomains.erp) ? rawDomains.erp : 'off',
+    govflow: isMode(rawDomains.govflow) ? rawDomains.govflow : 'off',
+    payroll: isMode(rawDomains.payroll) ? rawDomains.payroll : 'off',
+    design: isMode(rawDomains.design) ? rawDomains.design : 'off',
+    media: isMode(rawDomains.media) ? rawDomains.media : 'off',
+  } satisfies Record<BlobOffloadDomain, BlobOffloadMode>;
+  return { mode, domains };
+}
+
+/** 开关现在是哪一档（不传 domain 返回顶层/培训兼容档位；传 domain 返回该安全域档位，新域默认 off） */
+export async function blobOffloadMode(db: Db, domain?: BlobOffloadDomain): Promise<BlobOffloadMode> {
+  const cfg = await blobOffloadConfig(db);
+  return domain ? cfg.domains[domain] : cfg.mode;
 }
 
 /**
  * 换档（运维命令 blob-mode，店主定了才换）：换成 read、write 先核对卷能用（没配 YUZU_BLOB_DIR、卷不对都拒绝）；换成 off 不核对。
+ * 传 opts.domain 时只改该安全域（training 同时同步顶层 mode 以兼容旧读法）；不传时改顶层 mode（保留其他安全域的独立设置）。
  * 取规则锁、记审计（照 saveRuleSetting 的写法）
  */
-export async function setBlobOffloadMode(sql: Sql, store: BlobStore | null, mode: BlobOffloadMode, staffId: number): Promise<{ before: BlobOffloadMode; after: BlobOffloadMode }> {
+export async function setBlobOffloadMode(
+  sql: Sql,
+  store: BlobStore | null,
+  mode: BlobOffloadMode,
+  staffId: number,
+  opts: { domain?: BlobOffloadDomain } = {},
+): Promise<{ before: BlobOffloadMode; after: BlobOffloadMode }> {
   if (mode !== 'off') {
     if (!store) throw new AppError(422, 'BLOB_STORE_NOT_CONFIGURED', '没有配置附件存储（YUZU_BLOB_DIR），只能是 off');
     const h = await store.health();
@@ -238,11 +281,90 @@ export async function setBlobOffloadMode(sql: Sql, store: BlobStore | null, mode
   let before: BlobOffloadMode = 'off';
   await sql.begin(async (tx) => {
     await lockSettings(tx);
-    before = await blobOffloadMode(tx);
-    await upsertSetting(tx, SETTING_KEY, { mode }, staffId);
-    await writeAudit(tx, { staffId, action: 'settings_updated', targetType: 'settings', detail: { key: SETTING_KEY, before: { mode: before }, after: { mode } } });
+    const cur = await blobOffloadConfig(tx);
+    const rawRow = await settingRow<BlobOffloadSettingValue>(tx, SETTING_KEY);
+    const rawDomains =
+      rawRow?.value?.domains && typeof rawRow.value.domains === 'object' && !Array.isArray(rawRow.value.domains)
+        ? ({ ...(rawRow.value.domains as Record<string, unknown>) } as Record<string, BlobOffloadMode>)
+        : {};
+    // 清理非法值
+    for (const k of Object.keys(rawDomains)) {
+      if (!isMode(rawDomains[k])) delete rawDomains[k];
+    }
+
+    let nextMode: BlobOffloadMode = cur.mode;
+    if (opts.domain) {
+      before = cur.domains[opts.domain];
+      if (opts.domain === 'training') {
+        nextMode = mode;
+        delete rawDomains.training;
+      } else {
+        rawDomains[opts.domain] = mode;
+      }
+      const nextValue = Object.keys(rawDomains).length ? { mode: nextMode, domains: rawDomains } : { mode: nextMode };
+      await upsertSetting(tx, SETTING_KEY, nextValue, staffId);
+      await writeAudit(tx, {
+        staffId,
+        action: 'settings_updated',
+        targetType: 'settings',
+        detail: { key: SETTING_KEY, domain: opts.domain, before: { mode: before }, after: { mode } },
+      });
+    } else {
+      before = cur.mode;
+      nextMode = mode;
+      delete rawDomains.training;
+      const nextValue = Object.keys(rawDomains).length ? { mode: nextMode, domains: rawDomains } : { mode: nextMode };
+      await upsertSetting(tx, SETTING_KEY, nextValue, staffId);
+      await writeAudit(tx, {
+        staffId,
+        action: 'settings_updated',
+        targetType: 'settings',
+        detail: { key: SETTING_KEY, before: { mode: before }, after: { mode } },
+      });
+    }
   });
   return { before, after: mode };
+}
+
+/** 单对象写入前（事务外、须在 blob_gc 共享锁内调用，B7/B9）：该安全域为 write 时写进库外并读回核对，不可用直接报 503 不回落库里 */
+export async function placeBufferBlob(db: Db, config: object, domain: BlobOffloadDomain, sha256: string, buf: Buffer): Promise<'db' | 'external'> {
+  if ((await blobOffloadMode(db, domain)) !== 'write') return 'db';
+  const store = blobStoreOf(config);
+  if (!store) throw blobUnavailable('not_configured');
+  await store.put(domain, sha256, buf, buf.length);
+  return 'external';
+}
+
+/** 事务提交后清理同内容在 S4 隔离区留下的硬链接副本（put 复活路径） */
+export async function cleanupQuarantinedAfterCommit(config: object, domain: BlobDomain, sha256: string): Promise<void> {
+  await blobStoreOf(config)
+    ?.removeQuarantined(blobKey(domain, sha256))
+    .catch(() => undefined);
+}
+
+/** 兼容读单个附件字节（开关关着也按 storage 读，B8/B10）：external 读整份先核对长度与摘要，缺失/损坏记审计并抛明确错误 */
+export async function readBlobBuffer(
+  db: Db,
+  config: object,
+  source: { storage: 'db' | 'external'; data: Buffer | null; objectKey: string | null; sizeBytes: number },
+  meta: { staffId: number | null; via: string },
+): Promise<Buffer> {
+  if (source.storage === 'db') {
+    if (!source.data) throw blobMissing(source.objectKey ?? `${meta.via}:db`);
+    return source.data;
+  }
+  const store = blobStoreOf(config);
+  if (!store || !source.objectKey) throw blobUnavailable('not_configured');
+  try {
+    const parts: Buffer[] = [];
+    for await (const c of await store.get(source.objectKey, source.sizeBytes)) parts.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    return Buffer.concat(parts);
+  } catch (error) {
+    if (error instanceof AppError && (error.code === 'BLOB_MISSING' || error.code === 'BLOB_CORRUPT')) {
+      await auditBlobReadFailure(db, { key: source.objectKey, code: error.code, staffId: meta.staffId, via: meta.via }).catch(() => undefined);
+    }
+    throw error;
+  }
 }
 
 /** 登记一个已经写好、读回核对过的对象（在业务事务里调）；同一安全域同一份内容只有一行，返回它的编号；若该对象正在 S4 隔离区则自动标为已拿回并记审计 */
@@ -338,10 +460,13 @@ export async function verifyAllBlobObjects(sql: Sql, store: BlobStore, opts: { d
   return all;
 }
 
-/** 每分钟任务里调：开关 read / write 时才核对（隔多久由调用方的 every 管） */
+/** 每分钟任务里调：全局或任一安全域开关为 read / write 时才核对（隔多久由调用方的 every 管） */
 export async function runBlobVerify(deps: { sql: Sql; config: object }): Promise<BlobVerifyReport | null> {
   const store = blobStoreOf(deps.config);
-  if (!store || (await blobOffloadMode(deps.sql)) === 'off') return null;
+  if (!store) return null;
+  const cfg = await blobOffloadConfig(deps.sql);
+  const active = cfg.mode !== 'off' || Object.values(cfg.domains).some((m) => m !== 'off');
+  if (!active) return null;
   return verifyBlobObjects(deps.sql, store);
 }
 
@@ -351,10 +476,32 @@ export async function blobHealthOf(config: object): Promise<BlobHealth | null> {
   return store ? store.health() : null;
 }
 
-/** 运维命令 blob-check：开关、卷、培训内容放在哪、登记的对象各是什么状态、隔离区概览（只读） */
+async function countStorage(sql: Sql, table: string): Promise<{ db: number; external: number }> {
+  const cols = await sql<{ columnName: string }[]>`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = ${table} AND column_name = 'storage'`;
+  if (!cols.length) {
+    const [all] = await sql.unsafe<{ n: number }[]>(`SELECT count(*)::int AS n FROM public.${ident(table)}`);
+    return { db: all?.n ?? 0, external: 0 };
+  }
+  const [row] = await sql.unsafe<{ db: number; external: number }[]>(
+    `SELECT count(*) FILTER (WHERE storage = 'db')::int AS db, count(*) FILTER (WHERE storage = 'external')::int AS external FROM public.${ident(table)}`,
+  );
+  return row ?? { db: 0, external: 0 };
+}
+
+/** 运维命令 blob-check：全局与分安全域开关、卷、各模块内容放在哪、登记的对象各是什么状态、隔离区概览（只读） */
 export async function blobSummary(sql: Sql, config: object) {
-  const [training] = await sql<{ db: number; external: number }[]>`
-    SELECT count(*) FILTER (WHERE storage = 'db')::int AS db, count(*) FILTER (WHERE storage = 'external')::int AS external FROM training_blobs`;
+  const cfg = await blobOffloadConfig(sql);
+  const training = await countStorage(sql, 'training_blobs');
+  const oa = await countStorage(sql, 'oa_attachments');
+  const erp = await countStorage(sql, 'erp_files');
+  const govflow = await countStorage(sql, 'gf_files');
+  const payroll = await countStorage(sql, 'oa_payroll_files');
+  const design = await countStorage(sql, 'design_asset_versions');
+  const emenu = await countStorage(sql, 'emenu_images');
+  const studio = await countStorage(sql, 'studio_assets');
+  const technicianPhotos = await countStorage(sql, 'technician_photos');
   const objects = await sql<{ status: string; n: number; bytes: string }[]>`
     SELECT status, count(*)::int AS n, coalesce(sum(size_bytes), 0)::text AS bytes FROM blob_objects GROUP BY status ORDER BY status`;
   const [hasQuarantine] = await sql<{ ok: boolean }[]>`SELECT to_regclass('public.blob_gc_quarantine') IS NOT NULL AS ok`;
@@ -370,5 +517,14 @@ export async function blobSummary(sql: Sql, config: object) {
     quarantineDays: typeof gcRow?.value?.quarantineDays === 'number' ? gcRow.value.quarantineDays : 7,
     rollbackWindowDays: typeof gcRow?.value?.rollbackWindowDays === 'number' ? gcRow.value.rollbackWindowDays : 30,
   };
-  return { mode: await blobOffloadMode(sql), health: await blobHealthOf(config), training: training!, objects, gc, quarantine };
+  return {
+    mode: cfg.mode,
+    domains: cfg.domains,
+    health: await blobHealthOf(config),
+    training,
+    tables: { training, oa, erp, govflow, payroll, design, emenu, studio, technicianPhotos },
+    objects,
+    gc,
+    quarantine,
+  };
 }

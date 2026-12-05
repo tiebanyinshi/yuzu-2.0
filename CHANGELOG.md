@@ -1,5 +1,120 @@
 # 变更记录
 
+## v8.3.82 · 人脸 2.0：真实的人脸录入、刷脸比对与动作活体
+
+店主 2026-12-05 问「人脸录入拍三张照片有没有用」：原来只给人事看，正式服没有接比对，刷脸打卡一律记「人脸待人工核对」。店主同日选方案 B（自己服务器跑开源模型，「平时不加载模型，第一次有人打卡才加载，闲一段时间再放掉」），其他按默认（FV1–FV9，`docs/PENDING_DECISIONS.md`）。设计与做成的样子见 `docs/FACE_V2.md`（第 10 节）。
+
+- **本机模型**：YuNet（找脸）+ SFace int8（特征），`onnxruntime-web` 在单独的子进程里跑，用到才加载（约 0.9 秒）、闲置 10 分钟停掉（加载着约 190 MB）；出故障照常打卡、记「人脸待人工核对」。要在服务器 `.env` 配 `FACE_DATA_KEY` 才启用（特征加密用），不配照旧。
+- **录入**：先看《人脸信息处理说明》、自己勾选同意（可以不同意、可以撤回，记录只追加）。**动态录入**（店主「不要 3 张照片，做成转头的、有语音提示」）：打开摄像头，语音提示正对、向左、向右转头，服务端判活体（照片、屏幕转不出来）、挑出正面与左右三帧过质量，录好了提交审核；特征加密存，照片审核通过 30 天后删。旧流程的录入照旧能用（记待人工核对），后台标「旧流程」，请员工重录。
+- **刷脸打卡**（店主「打卡直接刷脸，不用转头」）：网页打卡页「刷脸」正对镜头约 1 秒，服务端比对；摄像头打不开时改拍一张自拍。默认**试运行**：对不上照常打卡，打卡记录标出来（相似度）；后台「人脸审核」的「刷脸规则」改成「拦」以后拒绝。同一天连续 3 次没过提醒管考勤的人。不同意用人脸的打卡拍自拍、记待人工核对。
+- **保留与删除**（每小时）：离职当天停用；换下、退回、停用的 30 天后删特征与照片；打卡留的画面 90 天后删；撤回同意马上删。
+- 员工小程序：服务端放行同意书、动态录入与刷脸接口；小程序接上以前照旧交 3 张照片、打卡一张自拍（新版归员工小程序线）。
+- 迁移 `838`、`839`；镜像多约 30 MB（Dockerfile 去掉 onnxruntime-web 给浏览器的文件）。
+
+## v8.3.81 · 附件存到库外 S6 第 2 批（QM14，迁移 798）：工资密文 / Design / 媒体图片接入库外存储
+
+完成 `docs/BLOB_OFFLOAD_S3_S7.md` 第 7 节其余 5 张业务表的库外存储接入（`docs/BLOB_OFFLOAD.md` 第 4.11 节）；新增迁移 `798_blob_offload_batch2.sql`（回滚 `docs/rollback/798_blob_offload_batch2.down.sql`），新安全域（`payroll` / `design` / `media`）独立开关默认全部 `off`，不改线上默认行为。
+
+- **迁移 `798` 与只追加搬运守卫**：`oa_payroll_files`、`design_asset_versions`、`emenu_images`、`studio_assets`、`technician_photos` 新增 `storage`（常量默认 `db`）、`object_id`（外键至 `blob_objects` + 部分索引），内容列去 `NOT NULL` 并加 `storage_check` 与外键（先 `NOT VALID` 后 `VALIDATE`）；四张只追加表触发器升级为 `yuzu_design_asset_versions_guard()` / `yuzu_emenu_images_guard()` / `yuzu_studio_assets_guard()` / `yuzu_technician_photos_guard()`（保留 `yuzu_design_append_only()` 供切换记录复用，严禁删改业务列与摘要，仅放行保留旧副本的 `db → external` 与经 PG16 内置 `sha256()` 复核的 `external → db`）；回滚脚本在任一表仍有 `external` 或空内容列时拒绝执行。同步重生成 `docs/DATA_DICTIONARY.md`。
+- **分域开关、引用清单与多表通用搬运（`blobs.ts`、`blob-moves.ts`、`cli.ts`）**：`BLOB_OFFLOAD_DOMAINS` 扩至全部 7 域；`blobObjectRefTables()` 补齐至 **9 张表**自动接入 S3 备份清单与 S4 GC 跨表引用保护；`blob-moves.ts` 支持 `text` 主键（`studio_assets`）、密文摘要寻址（`oa_payroll_files`）与多表 `media` 域共享 `--limit` 断点续传；`blob-check` 输出全部 9 张表 `db / external` 计数。
+- **五张表兼容读与事务外写（B4 / B7 / B8 / B9 / B10）**：
+  - **工资条原件密文（`payroll` / `oa_payroll_files.ciphertext`）**：仅将 AES-256-GCM 密文写进库外（按密文 SHA-256 寻址，不暴露明文摘要），`iv` / `tag` / `key_id` 留库、密钥照旧不出服务器、仅服务端解密、不给短链；原样重提免写盘。
+  - **Design 素材库（`design` / `design_asset_versions.data`）**：上传持 `blob_gc` 共享锁事务外落盘与去重；`/api/design/files/:id` 与官网 `/api/public/website/:name` 流式兼容读（保留 Range `206` / `ETag` `304` / `416` / `HEAD`，异常在写响应头前抛出并返回 JSON 错误）。
+  - **媒体图片（`media`：`emenu_images` / `studio_assets` / `technician_photos`）**：三表共用 `media` 域跨表去重；覆盖电子菜单与菜品管理、UI 工作台素材与设计包导出/导入（先全量校验再落盘）、技师照片（保留单调 `photo_version` 与跨店隔离）；`registerStudioRoutes` 通过 `WeakMap` 绑定 `sql → config`，使小程序 3 参 `readStudioAssetFor(sql, 'mp', id)` 无需改动 `src/server/modules/mp/` 即可兼容读库外素材。
+- 附带 S6 第 1 批发版记录 `docs/releases/v8.3.79.md`；同步更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。S7（迁移 `799` 清旧列）待回退窗口与恢复演练通过后由店主另定停机窗口。
+
+## v8.3.80 · 收银台库结构补漏：金额列注释、改票种记录的票价约束
+
+`docs/CASHIER_RESCUE.md` 第 3.6 节：照 `docs/DB_REVIEW_V8147.md` 的做法查收银相关的 25 张表。表注释、外键索引（指向员工、门店的照规定不补）、`NOT VALID` 都已齐，常用查询有索引。
+
+- **迁移 `828`**：金额列缺单位注释的 10 列补「分」（明细单价 / 金额、结账账单门票、结账明细、收款、结账收款合计、来访与改票种记录的两档票价）；改票种记录 `visit_ticket_changes` 两档票价加 `>= 0` 约束，先 `NOT VALID`。
+- **迁移 `829`**（不开事务）：核对这条约束。
+- 只加注释与约束，不改数据、不改代码；数据字典重新生成。
+
+## v8.3.79 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
+
+按店主 2026-12-05 指示推进 S6 第 1 批（`docs/BLOB_OFFLOAD.md` 第 4.10 节）；新增迁移 `797_blob_offload_batch1.sql`（回滚 `docs/rollback/797_blob_offload_batch1.down.sql`），各新安全域开关默认全部 `off`，不改线上默认行为。
+
+- **迁移 `797` 与只追加搬运守卫**：`oa_attachments`、`erp_files`、`gf_files` 新增 `storage`（常量默认 `db`）、`object_id`（外键到 `blob_objects` + 部分索引），内容列去 `NOT NULL` 并加 `storage_check`（先 `NOT VALID` 后 `VALIDATE`）；`erp_files` 与 `gf_files` 只追加触发器升级为 `yuzu_erp_files_guard()` / `yuzu_gf_files_guard()`（仍严禁删除与改动任何业务列，仅放行保留旧副本的 `db → external` 与经 PG 内置 `sha256()` 复核一致的 `external → db`）；回滚脚本在存在 `external` 或空内容列时拒绝执行。同步重新生成 `docs/DATA_DICTIONARY.md`。
+- **分安全域开关、清单与 GC（`src/server/modules/blobs.ts`、`src/server/modules/blob-gc.ts`）**：`blob_offload` 支持按安全域独立设档（`training` 沿用顶层 `mode`，`oa` / `erp` / `govflow` 默认 `off`）；`blobObjectRefTables()` 补齐三张表，自动接入 S3 备份清单与 S4 GC 引用保护；S4 GC 30 天回退窗口支持按 `detail.domain` 分域生效。
+- **通用搬运器与 CLI（`src/server/modules/blob-moves.ts`、`src/server/cli.ts`）**：按安全域登记搬运（主键游标分页、单行常数内存、断点续传、保留旧列 B13、`blob_gc` 共享锁）；`blob-mode`、`blob-backfill`、`blob-pull-back` 支持 `--domain <training|oa|erp|govflow>`；`blob-check` 输出分域档位与各表 `db / external` 统计。
+- **三模块兼容读与事务外写（B4 / B7 / B8 / B9 / B10）**：
+  - **OA（`oa`）**：原文件 `data` 支持库外写（`thumb` ≤ 200 KB 照旧留库），快路径 `client_key` 幂等重提；下载与人脸比对/打卡自拍（`oa/faces.ts`、`oa/punches.ts`）全部兼容读。
+  - **ERP（`erp`）**：PDF 上传支持 `(scope, sha256)` 去重与库外写；销项开票（`sales-invoices.ts`）两处改为事务外持 `blob_gc` 共享锁落盘（`db` 回落分支强制 `forceDb: true` 不在事务内写盘）；全部 7 处读入口（含原直接读 `e.data` 的 `contracts/routes.ts`）统一兼容读，不给短链。
+  - **GovFlow（`govflow`）**：`createSpecial` 与 `backfillSpecial` 两个上传入口共用 `validateGfFile`（保留 5 MB 限额、魔数校验与原始字节摘要，接入 `imageSize` 拦像素炸弹）并走事务外持 `blob_gc` 共享锁落盘；`GET /api/gf/files/:id` 先鉴权再读盘，不给短链。
+- 附带 S5 发版记录 `docs/releases/v8.3.74.md`；同步更新 `docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/LOCKING.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。
+
+## v8.3.78 · 底图转换失败时写明原因和下一步，附转发给设计方的话
+
+门店同事在「空间台账 → 底图」传了几份「矢量」图（图片用工具描成线的 DXF、导览图 PDF），三次都转换失败；列表上只写「没有结果」，要点进去才看到原因，也不知道该找谁要什么文件（店主 2026-12-05，`docs/PENDING_DECISIONS.md` FP1）。
+
+- **上传框写明哪些文件能转、哪些转不出来**：能转的是设计方的 DWG 原文件、CAD 里另存的 ASCII DXF、从 CAD 直接打印且文字没转曲线的 PDF；转不出来的是截图、照片、扫描件，图片用工具转出来的「矢量」DXF / PDF，导览图、品牌平面图 PDF。
+- **失败的批次在列表那一行写一句话原因**（原来写「没有结果」），如「没有线条（扫描件或图片转的 PDF）」「没认出楼层（没有房号文字或墙线图层）」「没认出图纸比例」。
+- **详情里写「怎么办」**：没比例的重传时填比例，系统重启的重传同一份，服务器没转完的先重传一次；要 CAD 原文件的几类附一段能一键复制、转发给设计方（项目组）的话（DWG 原文件、绑定外部参照、保留图层与文字、只留需要的楼层、PDF 要从 CAD 直接打印并给比例）。升级前失败的批次也按原因归类。
+- 「图片底图 + 手工圈房间」暂缓（FP2）。会所 L1–L3 用飞书需求附件「会所1-3层编码图.dwg」就能转：12-05 核对附件还在，用这一版的转换程序实测 3 层、95 个编码全部配上轮廓，约 12 秒。
+- 只改页面与共用的文字，不加迁移、不改服务端与接口。
+
+## v8.3.77 · 收银台：⇧空格 买单不离场接上（简化版）
+
+店主 2026-12-05 定简化版（`docs/CASHIER_RESCUE.md` 第 5.1 节，`docs/PENDING_DECISIONS.md` CR9）：
+
+- **⇧空格 买单不离场**：同 F8 预付当前消费，收此刻应收的全额（直接回车 = 全额，少收不让收、提示改按 F8；此刻没有要收的只提示），牌照旧在客人手上，可以接着消费；离场结账时照押金抵扣，只补后来的消费和门票跳档的差价。确认单照旧能打。原来按了只提示「暂未开放」。
+- 作废团队里最后一张在店手牌的来访不加「要一起结」的检查（店主定，CR10）。
+- 不加迁移、不动服务端。
+
+## v8.3.76 · 收银台排查（三）：团队成员自付预付、加入先离场的团、记到手牌
+
+五个功能重点排查的最后三条（`docs/CASHIER_RESCUE.md` 第 5 节）；排查清单 14 条到这一版都处理完（#11 照 CQ15 不改）。
+
+- **主手牌先走以后成员离场又要收一笔自付预付**：主手牌先走时收的全团预付已含成员的自付部分，成员离场不再要另收（原来同一笔收两次，最后结账才多退）。
+- **结账中滴进来的牌所在的团已有人先离场**：这个团在店的几张一起加进这次结账（原来只加一张，结账时才被拒）。
+- **现场办卡后「记到手牌」**：超时、断网、服务器出错时原样再发一次确认（重复记不会出错）；还不确定就照实说，不说成「没记上」。
+- 不加迁移、不动钱的算法。
+
+## v8.3.74 · 附件存到库外 S5（QM14）：异地加密增量副本 · 私有 OSS（复用既有 age 公私钥）
+
+店主 2026-12-05 拍板选方案 1：复用现有 `age` 公私钥（零新增密钥负担，上传只需公钥，私钥离线保管）+ 复用华南 1（深圳）既有私有 OSS 桶另开独立前缀（`blob-offsite/v1/`）与独立只写不删不覆盖最小权限 RAM 子账号。不加迁移，零新增第三方依赖，默认全部关闭。
+
+- **零依赖流式 `age` v1（X25519）加解密（`src/server/lib/age-x25519.ts`）**：基于 Node.js 原生 `node:crypto`，64 KiB STREAM 分块常数内存加解密，与官方 `FiloSottile/age` CLI 字节级互通（已通过 C2SP/CCTV 官方向量校验）；支持多公钥密钥轮换与多私钥密钥文件解密；显式拒绝把私钥（`AGE-SECRET-KEY-`）填入 `AGE_RECIPIENT`。
+- **阿里云私有 OSS V4 客户端与模拟后端（`src/server/lib/oss-client.ts`）**：接口仅暴露 `head` / `putImmutable` / `getToFile`（不提供删除与覆盖写），并暴露无密钥规范 `targetId`；`AliyunOssOffsiteStore` 实现 `OSS4-HMAC-SHA256` 签名、强制 `x-oss-forbid-overwrite: true` 与 `Content-MD5`、兼容纯 `oss:PutObject` 只写子账号（HEAD `403` 自动降级靠不可变 PUT `409` 去重）、正式/试用环境强制 `https://` 与 `*.oss-<region>.aliyuncs.com` 白名单并拒绝 `-internal.` 与重定向；`SimOffsiteStore` 提供本地目录原子模拟与故障注入（仅开发/测试允许）。
+- **增量上传、空盘解密取回与密钥门禁（`src/server/ops/blob-offsite.ts`、`src/server/ops/backup.ts`、`src/server/cli.ts`）**：新增离线运维命令 `blob-offsite-check`、`blob-offsite-push`（支持 `--manifest`、`--include-dumps`、`--dry-run` 与按目标 `targetId` 隔离的 `.offsite-oss/targets/<目标哈希>/` 状态目录，切换桶/前缀/地域/端点自动重传，缺损对象拒传清单与 `.dump.age`）与 `blob-offsite-pull`（支持明文/密文清单或 `--backup`、`--with-dump` 空盘整份拉回、`--verify-only`、`--check-db`，写回专用卷强制 B9 防护，严禁 `--identity` 明文私钥参数）。`createBackup` / `verifyBackup` 接入默认关闭的 `BLOB_OFFSITE_REQUIRE_KEY_CHECK` 密钥门禁（`compose.yaml` 仅向 `backup` 透传公钥与门禁开关，OSS 凭据与 `age` 私钥绝不进容器）。
+- 附带 S4 发版记录 `docs/releases/v8.3.63.md`；同步更新 `.env.example`、`docs/BLOB_OFFLOAD.md`、`docs/COMMANDS.md`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`。
+
+## v8.3.73 · 收银台排查（二）：团队解锁、代付撤销、挂账小票、充值推荐
+
+接着 8.3.71 的五个功能重点排查（`docs/CASHIER_RESCUE.md` 第 5 节）：
+
+- **团队先离场以后「解锁」整批被拒**：详情里的锁单标出是不是团队先离场锁的；解锁时跳过先离场的几张（它们最后一起结账时自动解开），在店的那张照常能解；锁单条上先离场的写「团队成员已离场」，不再写「客人核对过预打单」。
+- **撤销代付后原来没勾的那张悄悄变回没勾**：设代付时就把它从「这次不结」里拿掉，撤销后照页面上看到的留着。
+- **挂账的小票、结账记录写协议单位名称**（原来只有签单人）。
+- **「去充值」的至少充多少**按还要这位会员用储值付的算（扣掉现金类押金、他押着的储值押金，收款中按还差），和会员条「还差」一样，不再偏高。
+- 附 v8.3.70、v8.3.71 发版记录。不加迁移。
+
+## v8.3.72 · 收银台结账框里网吧、桌球的「房费约」按基础价 + 加钟估
+
+- **收银台结账框估的房费算多了**：网吧、桌球这种「2 小时 ¥39，之后每 60 分钟加 ¥19.9」的计费，客人没结束计时就来结账时，结账框写的「房费约 ¥…」按派对房「每小时多少钱」的算法估，差不多多一倍（用了 30 分钟写约 ¥78，实际挂 ¥39；用了 3 小时 5 分写约 ¥156，实际挂 ¥78.80）。改成和休闲娱乐页、结束计时那一问同一个算法。
+- 只是提示的数字；结束计时真正挂到手牌账单上的钱原来就是对的，这一版没动。派对房等按每小时价算的照旧。不加迁移。
+
+## v8.3.71 · 收银台排查：挂账、代付、团队、会员充值的几处修复；删掉没人调用的旧接口
+
+店主 2026-12-05 要求重点排查挂账、代付、买单不离场、团队、会员充值（`docs/CASHIER_RESCUE.md` 第 5 节）。没有发现账错；修了这几处：
+
+- **会员折扣（或次卡）+ 押着的预付结不了账**：押金自动抵扣原来按折前应收带满，再加上会员折扣就多收，页面写「已收齐」但回车没反应。抵扣上限改成扣掉会员折扣、次卡以后的应收；仍多收时回车写明多收多少、去哪改。
+- **收款途中充值以后会员卡那一笔还按旧余额**：补齐、余额不足、发给服务端的本金 / 赠金构成都按充值前的算，重提一直被拒。改成结账核对一刷新就换成最新余额。
+- **挂账**：没有「挂账」权限的岗位挂账灰着、写明找谁（原来能选、提示成没有协议单位、提交才被拒）；按敲的金额记（原来总是记还差的全部）。
+- **代付**：结账时写进结账单备注「代付：A 由 B 买单」，小票、结账记录里看得到。
+- 收款按钮「确认结账 ¥x」写扣过优惠的应收。
+- **删掉没人调用的旧接口**：旧版预结账 `GET /api/frontdesk/preview`（连同结账预览分列）、团购券核对 `GET /api/frontdesk/coupons`，全仓核对过没有调用方。
+- 买单不离场：服务端没有「结了不放牌」，最小做法（收全额预付）请店主定。不加迁移。
+
+## v8.3.70 · 收银台抢救（五）：去掉没人用的导出
+
+店主 2026-12-05「收银台抢救」第五块（`docs/CASHIER_RESCUE.md` 第 3.5 节）。
+
+- 收银台与前台客户端 18 个只在本文件里用的导出去掉 `export`（逐个全仓核对过没有别处引用）；不改行为。
+- 前台规则的单独请求（`useCashRules`）核对后留着：结账记录框也用、没前台权限时有退路。
+- 附 v8.3.67、v8.3.68 发版记录。不加迁移、不动钱。
+
 ## v8.3.68 · 收银台抢救（四）：整单打折的金额算法合成一份
 
 店主 2026-12-05「收银台抢救」第四块（`docs/CASHIER_RESCUE.md` 第 3.5 节）。

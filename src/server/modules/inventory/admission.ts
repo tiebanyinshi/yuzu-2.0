@@ -114,7 +114,7 @@ export async function addLicense(deps: Deps, supplierId: number, raw: unknown, a
   let imageId: number | null = null;
   let fileId: number | null = null;
   if (input.mime && input.data) {
-    if (input.mime === 'application/pdf') fileId = (await storePdf(deps.sql, 'supplier_license', input.data, actor)).id;
+    if (input.mime === 'application/pdf') fileId = (await storePdf(deps.sql, deps.config, 'supplier_license', input.data, actor)).id;
     else imageId = (await saveImage(deps.sql, { mime: input.mime, data: input.data }, actor)).id;
   }
   await deps.sql.begin(async (tx) => {
@@ -248,7 +248,7 @@ export function registerAdmissionRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     const [l] = await sql<{ fileId: number | null; licenseNo: string; kind: string }[]>`SELECT file_id, license_no, kind FROM supplier_licenses WHERE id = ${id}`;
     if (!l || !l.fileId) throw notFound('证照文件不存在');
-    const file = await readFile(sql, Number(l.fileId), 'supplier_license');
+    const file = await readFile(sql, deps.config, Number(l.fileId), 'supplier_license', { staffId: req.actor.id, via: 'erp.supplier_license' });
     if (!file) throw notFound('证照文件不存在');
     attachment(reply, `证照-${l.licenseNo}.pdf`, file.mime);
     return reply.send(file.data);

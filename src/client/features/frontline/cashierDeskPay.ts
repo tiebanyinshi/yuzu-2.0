@@ -5,6 +5,7 @@
  * 同一会员已扣满再按回车插进一行没会员的坏行（Bug 2）、余额 ¥0 / 额度用完 / 会员停用时插进一行 ¥0 卡住结账（Bug 3）。
  * 现在先用 walletPick 算好这一笔扣谁、扣多少、还差多少，扣不了就直接说真实原因，不插行。
  */
+import { formatYuan } from '@shared/money';
 import type { CheckoutCouponOption } from '@shared/coupons';
 import type { CheckoutMethod, CheckoutPreview } from '@shared/checkout';
 import type { MemberAvailable } from '@shared/frontdesk';
@@ -75,7 +76,9 @@ export function walletLeftOf(members: readonly PayMember[] | null | undefined, r
 
 /**
  * 收款开始时自动带上的几笔（从 CashierDeskPage 搬来）：登记在账单上的团购券（8.3.34 起排第一、整笔带）、整单减免（优惠 / 免单，要授权）、
- * 记下的券、预付的渠道订单、现金类押金抵扣（后两样和柚子结账弹窗里的做法一样）。渠道订单、押金每笔不超过还差的
+ * 记下的券、预付的渠道订单、现金类押金抵扣（后两样和柚子结账弹窗里的做法一样）。渠道订单、押金每笔不超过还差的。
+ * credited：收款区不用登记、自己就算进已收的（自动带上的会员折扣、次卡抵扣）；收银台抢救 2026-12-05：原来没扣它，
+ * 押金够付时自动抵扣按折前应收带满，再加上会员折扣就多收了，「还差」变负数、回车结不了也没提示
  */
 export function seedPresets(
   p: Pick<CheckoutPreview, 'otaPrepaid'> & { deposits?: TagDeposit[] },
@@ -83,9 +86,10 @@ export function seedPresets(
   reduce: StagedReduce | null,
   perkCoupon: CheckoutCouponOption | null,
   coupons: readonly StagedCoupon[],
+  credited = 0,
 ): [CheckoutMethod, number, Partial<PayRow>][] {
   const out: [CheckoutMethod, number, Partial<PayRow>][] = [];
-  let left = due;
+  let left = due - credited;
   const take = (method: CheckoutMethod, amount: number, patch: Partial<PayRow>) => {
     out.push([method, amount, patch]);
     left -= amount;
@@ -106,4 +110,53 @@ export function seedPresets(
     take(d.method, amount, { ref: `押金 ${d.depositNo} 抵扣` });
   }
   return out;
+}
+
+/** 收款区不用登记、自己就算进已收的：自动带上的会员折扣、次卡抵扣（seedPresets 的 credited） */
+export const creditedOf = (autoDiscount: { amount: number } | null, countCard: { amount: number; payments: readonly unknown[] } | null): number =>
+  (autoDiscount?.amount ?? 0) + (countCard?.payments.length ? countCard.amount : 0);
+
+/**
+ * 非现金的几笔加起来比应收多（例如手改了押金抵扣）时回车的提示（收银台抢救 2026-12-05：原来回车没反应）；没多收为 null。
+ * 现金多给的算找零，不会走到这里（还差按 0 算、另记找零）
+ */
+export function overPaidNotice(remaining: number | null): { tone: 'error'; title: string; body: string } | null {
+  if (remaining === null || remaining >= 0) return null;
+  return { tone: 'error', title: `多收了 ${formatYuan(-remaining)}`, body: '非现金的几笔加起来比应收多：点「改这几笔」把多的那笔改小，现金多给的才算找零' };
+}
+
+/** 回车结不了时：多收了就提示（overPaidNotice），别的情况照旧不出声（页面上已经写着为什么） */
+export function notifyOverPaid(remaining: number | null, toast: (x: { tone: 'error'; title: string; body: string }) => void): void {
+  const n = overPaidNotice(remaining);
+  if (n) toast(n);
+}
+
+/**
+ * 代付写进结账单的备注（收银台排查 2026-12-05）：原来只在这一页上，结账单、小票、审计里看不出谁替谁付的。
+ * 「代付：A8060 由 B8186 买单」，几对用「；」隔开；备注最多 200 字（服务端校验），超出截断
+ */
+export function payByNote(payBy: Readonly<Record<number, number>>, codeOf: (id: number) => string): string {
+  const pairs = Object.entries(payBy).map(([payee, payer]) => `${codeOf(Number(payee))} 由 ${codeOf(payer)} 买单`);
+  return pairs.length ? `代付：${pairs.join('；')}`.slice(0, 200) : '';
+}
+
+/**
+ * 收银台「去充值」的至少充多少按哪个数推荐（收银台排查 2026-12-05：原来按整单应收，和会员条的「还差」口径不一样、推荐偏高）：
+ * 还要这位会员用储值付的 = 应收 − 现金类押金自动抵的（收款中按还差，加回这位会员已登记的储值那几笔，充完值它们照样扣）
+ * − 这位会员押着的储值押金（会员条把它算进可用储值，充值框的余额里没有）。不用再充时为 undefined（充值框照常、不推荐）
+ */
+export function rechargeNeedOf(
+  memberId: number | null,
+  dueShown: number | null,
+  depositOffset: number,
+  /** 收款中的收款登记（没在收款时为 null） */
+  pay: { remaining: number | null; rows: readonly Pick<PayRow, 'method' | 'member'>[]; rowCents: readonly (number | null)[] } | null,
+  deposits: readonly Pick<TagDeposit, 'method' | 'memberId' | 'amount'>[] | undefined,
+): { cents: number; label: string } | undefined {
+  if (memberId === null || dueShown === null) return undefined;
+  const mine = pay ? pay.rows.reduce((s, r, i) => (r.method === 'wallet' && r.member?.id === memberId ? s + Math.max(0, pay.rowCents[i] ?? 0) : s), 0) : 0;
+  const base = pay && pay.remaining !== null ? Math.max(0, pay.remaining) + mine : Math.max(0, dueShown - depositOffset);
+  const held = (deposits ?? []).filter((d) => d.method === 'wallet' && d.memberId === memberId).reduce((s, d) => s + d.amount, 0);
+  const cents = base - held;
+  return cents > 0 ? { cents, label: '还要用储值付的' } : undefined;
 }

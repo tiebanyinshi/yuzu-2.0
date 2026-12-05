@@ -6,7 +6,9 @@
 //   · 防作弊：记设备、IP、定位精度；同一坐标一分钟内有别人也打了卡的标告警（不拦截）。
 //   · 打卡带操作编号（oa_punch）：结果不确定的原样重提返回原来那一次；确认作废过的拒绝。
 //   · 后台「考勤设置 → 打卡记录」：按业务日期看明细；部门负责人只看本部门。
-// 加锁（docs/LOCKING.md「打卡」）：操作编号 → 员工的打卡咨询锁 → 匹配到的排班行 FOR SHARE（与保存排班的 FOR UPDATE 串行）。
+//   · 人脸（OA-07，8.3.82 起人脸 2.0，face-v2.ts）：要人脸的考勤组先刷脸（动作活体挑战，带 faceChallengeId）；员工小程序旧版带一张自拍（faceImageId，只比对、没有活体）；
+//     不同意用人脸的带一张自拍、记待人工核对（FV6）。试运行期间对不上、活体没过照常打卡、记下来（FV8）。
+// 加锁（docs/LOCKING.md「打卡」）：操作编号 → 员工的打卡咨询锁 → 活体挑战行 FOR UPDATE → 匹配到的排班行 FOR SHARE（与保存排班的 FOR UPDATE 串行）。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -32,19 +34,21 @@ import {
 } from '@shared/oa';
 import { shiftDate } from '@shared/labels';
 import { can } from '@shared/permissions';
-import type { Db, Fragment } from '../../db';
+import type { FaceLiveness } from '@shared/oa-face';
+import type { AppConfig } from '../../config';
+import type { Db, Fragment, Sql } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import type { Actor, Deps } from '../../lib/context';
 import { clockIn, dateIn } from '../../lib/dates';
-import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
 import { dateSchema, parse } from '../../lib/validate';
-import { faceVerifier, verifyFace, type FaceVerifyService } from '../../integrations/face';
 import { erpOpAbandoned } from '../erp-ops';
 import { bindAttachments, registerAttachmentRef } from './attachments';
-import { approvedPhotos, myFace } from './faces';
+import { consentState, judgeSelfie, loadFaceRules, markChallengeUsed, ownPhoto, takeChallenge } from './face-v2';
+import { myFace } from './faces';
 import { liveSchedule, lockStaffAttendance } from './schedule-overlap';
 import { deptFilter } from './schedules';
 
@@ -62,7 +66,9 @@ const PunchInput = z
         photoId: z.number().int().positive('请拍一张外勤照片'),
       })
       .optional(),
-    /** 考勤组要人脸时的自拍（OA-07，先传成附件） */
+    /** 考勤组要人脸时：刷脸（动作活体挑战）的编号（人脸 2.0，先交帧判过） */
+    faceChallengeId: z.uuid().optional(),
+    /** 考勤组要人脸时的一张自拍（OA-07；员工小程序旧版、不同意用人脸的员工），先传成附件 */
     faceImageId: z.number().int().positive().optional(),
   })
   .refine((v) => (v.lat === undefined) === (v.lng === undefined), { message: '经纬度要一起带' });
@@ -181,6 +187,8 @@ type PunchRow = {
   photoSize: number | null;
   photoThumb: boolean | null;
   faceResult: FaceResult | null;
+  faceScore: number | null;
+  faceLiveness: FaceLiveness | null;
   faceId: number | null;
   faceName: string | null;
   faceMime: string | null;
@@ -205,7 +213,7 @@ async function loadPunches(db: Db, timeZone: string, where: Fragment): Promise<P
                                            AND q.shift_id = p.shift_id AND q.kind = 'out' AND (q.punched_at, q.id) > (p.punched_at, p.id))
              ELSE false END AS effective,
            a.id AS photo_id, a.file_name AS photo_name, a.mime AS photo_mime, a.size_bytes AS photo_size, a.thumb IS NOT NULL AS photo_thumb,
-           p.face_result, f.id AS face_id, f.file_name AS face_name, f.mime AS face_mime, f.size_bytes AS face_size, f.thumb IS NOT NULL AS face_thumb
+           p.face_result, p.face_score, p.face_liveness, f.id AS face_id, f.file_name AS face_name, f.mime AS face_mime, f.size_bytes AS face_size, f.thumb IS NOT NULL AS face_thumb
     FROM oa_punches p
     JOIN staff s ON s.id = p.staff_id
     LEFT JOIN oa_shifts sh ON sh.id = p.shift_id
@@ -251,6 +259,8 @@ const toPunch = (r: PunchRow): OaPunch => ({
   sharedLocation: r.sharedLocation,
   faceResult: r.faceResult,
   facePhoto: attachmentView(r.faceId, r.faceName, r.faceMime, r.faceSize, r.faceThumb),
+  faceScore: r.faceScore === null ? null : Number(r.faceScore),
+  faceLiveness: r.faceLiveness,
   makeup: r.makeup,
 });
 
@@ -282,22 +292,33 @@ async function punchReadable(db: Db, actor: Actor, refId: number): Promise<boole
 }
 registerAttachmentRef('oa_punch', punchReadable);
 
+/** 事务外核对过的人脸：刷脸的结果在打卡事务里锁挑战行再取（via = challenge） */
+type FaceCheck = { via: 'challenge'; challengeId: string } | { via: 'selfie' | 'optout'; imageId: number; result: FaceResult; score: number | null; detail: Record<string, unknown> | null };
+
 /**
- * 人脸比对（考勤组要人脸时，事务外）：要有已通过的录入、要带一张本人刚传的自拍；不通过拒绝（FACE_MISMATCH），
- * 比对服务没配置或不可用记 pending（待人工核对，照常打卡）
+ * 人脸（考勤组要人脸时，事务外）：
+ *   · 不同意用人脸的（FV6）：带一张自拍，记待人工核对；
+ *   · 其余要有已通过的录入；刷脸（faceChallengeId）的结果在事务里取；一张自拍（faceImageId，员工小程序旧版）只比对、没有活体，
+ *     规则在拦时对不上拒绝（FACE_MISMATCH），试运行照常打卡记 mismatch；比对服务不可用、旧录入记待人工核对（pending）。
  */
-async function checkFace(db: Db, me: number, imageId: number | undefined, service: FaceVerifyService): Promise<FaceResult> {
-  if (!imageId) throw unprocessable('FACE_REQUIRED', '这个考勤组打卡要先自拍一张');
-  const enrolled = await approvedPhotos(db, me);
-  if (!enrolled) throw unprocessable('FACE_NOT_ENROLLED', '你的人脸录入还没通过审核（或已停用），打不了要人脸的卡：请先到「办公 → 人脸录入」');
-  const [probe] = await db<{ fileName: string; mime: string; data: Buffer; uploadedBy: number; refType: string | null }[]>`
-    SELECT file_name, mime, data, uploaded_by, ref_type FROM oa_attachments WHERE id = ${imageId}`;
-  if (!probe || Number(probe.uploadedBy) !== me || probe.refType !== null || !probe.mime.startsWith('image/')) {
-    throw unprocessable('ATTACHMENT_INVALID', '自拍没有传上，或已经用过了：请重拍一张');
+async function checkFace(sql: Sql, config: AppConfig, me: number, input: PunchBody): Promise<FaceCheck> {
+  const [approved] = await sql`SELECT 1 FROM oa_face_enrollments WHERE staff_id = ${me} AND status = 'approved'`;
+  if (!approved) {
+    if ((await consentState(sql, me)).optedOut) {
+      if (!input.faceImageId) throw unprocessable('FACE_REQUIRED', '你选了不用人脸：打卡要自拍一张，由人事核对');
+      await ownPhoto(sql, config, me, input.faceImageId).catch((e: unknown) => {
+        // 读不出来（库外存储不可用）不挡：只核对是不是自己刚传的照片
+        if (e instanceof AppError && e.code === 'ATTACHMENT_INVALID') throw e;
+      });
+      return { via: 'optout', imageId: input.faceImageId, result: 'pending', score: null, detail: { reason: 'opted_out' } };
+    }
+    throw unprocessable('FACE_NOT_ENROLLED', '你的人脸录入还没通过审核（或已停用），打不了要人脸的卡：请先到「办公 → 人脸录入」');
   }
-  const verdict = await verifyFace(service, { enrolled, probe: { fileName: probe.fileName, mime: probe.mime, data: probe.data } });
-  if (verdict.result === 'fail') throw unprocessable('FACE_MISMATCH', '人脸比对没通过：请正对镜头、光线充足时重拍一张');
-  return verdict.result === 'pass' ? 'pass' : 'pending';
+  if (input.faceChallengeId) return { via: 'challenge', challengeId: input.faceChallengeId };
+  if (!input.faceImageId) throw unprocessable('FACE_REQUIRED', '这个考勤组打卡要先刷脸');
+  const j = await judgeSelfie(sql, config, me, input.faceImageId);
+  if (j.result === 'mismatch' && (await loadFaceRules(sql)).enforce) throw unprocessable('FACE_MISMATCH', '人脸比对没通过：请正对镜头、光线充足时重拍一张');
+  return { via: 'selfie', imageId: input.faceImageId, result: j.result, score: j.score, detail: { ...j.detail, liveness: 'none' } };
 }
 
 /** 打卡自拍挂上以后谁能看：与打卡明细一样（本人、管考勤的、部门负责人看本部门） */
@@ -339,7 +360,8 @@ export function registerOaPunchRoutes(app: FastifyInstance, deps: Deps) {
         ...(s.hasIn && !eff(s, 'in') ? { inCovered: true } : {}),
       }));
     const face = (await myFace(sql, me)).status;
-    return { now, today, group, face, slots: views, punches: rows.filter((r) => r.localDate === today).map(toPunch), nextPunch: nextPunchHint(now, today, views, group) };
+    const faceOptedOut = group?.faceRequired ? (await consentState(sql, me)).optedOut : false;
+    return { now, today, group, face, faceOptedOut, slots: views, punches: rows.filter((r) => r.localDate === today).map(toPunch), nextPunch: nextPunchHint(now, today, views, group) };
   });
 
   app.post('/api/oa/attendance/punch', { preHandler: guard() }, async (req): Promise<PunchResult> => {
@@ -352,13 +374,13 @@ export function registerOaPunchRoutes(app: FastifyInstance, deps: Deps) {
     // 请求散列带上是谁打的：同一编号换了人（同一台电脑换人登录后从「结果待确认」重提）不能当成原样重提
     const hash = hashRequest({ ...input, clientKey: undefined, staffId: me });
     // 事务外（不在事务里等外部服务）：先核对位置、再比对人脸（文档第十三节第 1 条：先 GPS 围栏、再人脸开关）。原样重提跳过，事务里返回原来那一次
-    let face: FaceResult | null = null;
+    let face: FaceCheck | null = null;
     const [prior] = await sql`SELECT 1 FROM idempotency_keys WHERE key = ${input.clientKey}`;
     if (!prior) {
       const group = await groupOf(sql, me);
       if (!group) throw unprocessable('PUNCH_NO_GROUP', '你还没进这家门店的考勤组，打不了卡：请找人事把你加进考勤组');
       checkLocation(group, input);
-      if (group.faceRequired) face = await checkFace(sql, me, input.faceImageId, faceVerifier(deps.config.integrations));
+      if (group.faceRequired) face = await checkFace(sql, deps.config, me, input);
     }
     const out = await sql.begin(async (tx): Promise<{ id: number; replayed: boolean }> => {
       await lockOpKey(tx, input.clientKey);
@@ -377,11 +399,18 @@ export function registerOaPunchRoutes(app: FastifyInstance, deps: Deps) {
       if (!group) throw unprocessable('PUNCH_NO_GROUP', '你还没进这家门店的考勤组，打不了卡：请找人事把你加进考勤组');
       const { here, nearest, locationOk } = checkLocation(group, input);
       // 人脸：事务外已经比对过；这期间考勤组改成要人脸的，请员工重打一次（这次会先比对）
-      if (group.faceRequired && face === null) throw unprocessable('FACE_REQUIRED', '这个考勤组打卡要先自拍一张，请重新打卡');
-      if (face !== null) {
+      if (group.faceRequired && face === null) throw unprocessable('FACE_REQUIRED', '这个考勤组打卡要先刷脸，请重新打卡');
+      if (face !== null && face.via !== 'optout') {
         const [ok] = await tx`SELECT 1 FROM oa_face_enrollments WHERE staff_id = ${me} AND status = 'approved'`;
         if (!ok) throw unprocessable('FACE_NOT_ENROLLED', '你的人脸录入还没通过审核（或已停用），打不了要人脸的卡：请先到「办公 → 人脸录入」');
       }
+      // 刷脸：锁挑战行取结果（规则在拦且没通过的拒绝）
+      const faceOut =
+        face === null
+          ? null
+          : face.via === 'challenge'
+            ? { ...(await takeChallenge(tx, me, face.challengeId)), imageId: null as number | null }
+            : { result: face.result, score: face.score, liveness: 'none' as FaceLiveness, detail: face.detail, photoId: null as number | null, imageId: face.imageId };
 
       // 按时间匹配排班（前后相邻日，跨天班）
       const { date: localDate, minute: t } = localMinute(at, tz);
@@ -402,15 +431,19 @@ export function registerOaPunchRoutes(app: FastifyInstance, deps: Deps) {
       const device = [input.device, String(req.headers['user-agent'] ?? '')].filter(Boolean).join(' | ').slice(0, 400);
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO oa_punches (staff_id, punched_at, kind, business_date, shift_id, late_minutes, early_minutes, group_id,
-                                lat, lng, accuracy_m, location_id, distance_m, location_ok, outwork, outwork_reason, shared_location, device_info, ip, face_result)
+                                lat, lng, accuracy_m, location_id, distance_m, location_ok, outwork, outwork_reason, shared_location, device_info, ip,
+                                face_result, face_score, face_liveness, face_detail)
         VALUES (${me}, ${at.toISOString()}, ${m.kind}, ${businessDate}, ${shiftId},
                 ${m.kind === 'in' || m.kind === 'out' ? m.lateMinutes : 0}, ${m.kind === 'in' || m.kind === 'out' ? m.earlyMinutes : 0}, ${group.id},
                 ${here?.lat ?? null}, ${here?.lng ?? null}, ${input.accuracy === undefined ? null : Math.round(input.accuracy)},
                 ${nearest?.id ?? null}, ${nearest?.distance ?? null}, ${locationOk}, ${!!input.outwork}, ${input.outwork?.reason ?? null}, ${shared},
-                ${device}, ${req.ip}, ${face})
+                ${device}, ${req.ip},
+                ${faceOut?.result ?? null}, ${faceOut?.score ?? null}, ${faceOut?.liveness ?? null}, ${faceOut?.detail ? tx.json(faceOut.detail as never) : null})
         RETURNING id`;
       const id = Number(row!.id);
-      if (face !== null && input.faceImageId) await bindAttachments(tx, [input.faceImageId], req.actor, { type: 'oa_punch_face', id });
+      if (face?.via === 'challenge') await markChallengeUsed(tx, face.challengeId, id);
+      const facePhotoId = faceOut?.imageId ?? faceOut?.photoId ?? null;
+      if (facePhotoId !== null) await bindAttachments(tx, [facePhotoId], req.actor, { type: 'oa_punch_face', id });
       if (input.outwork) {
         const [photo] = await tx<{ mime: string }[]>`SELECT mime FROM oa_attachments WHERE id = ${input.outwork.photoId}`;
         if (!photo?.mime.startsWith('image/')) throw unprocessable('ATTACHMENT_INVALID', '外勤要拍一张照片（图片）');

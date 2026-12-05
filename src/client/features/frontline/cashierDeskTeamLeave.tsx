@@ -6,7 +6,7 @@
 
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { VisitDetail } from '@shared/frontdesk';
+import type { BoardTag, VisitDetail } from '@shared/frontdesk';
 import { GROUP_PAY_MODE_LABELS, type TeamPendingItem, type TeamSplit } from '@shared/group-reception';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, type TagDepositMethod } from '@shared/tag-deposit';
@@ -15,14 +15,14 @@ import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
 import { useFrontdeskOp } from '../frontdesk/pending';
-import type { Ask } from './cashierDeskModel';
+import type { Ask, Mate } from './cashierDeskModel';
 
 type VisitOp = ReturnType<typeof useFrontdeskOp<VisitDetail>>;
 type AskFor = (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
 const TITLE = '本人买单（团队先离场）';
 
 /** 分账说给收银员听的一段（问的时候显示） */
-export function teamSplitText(s: TeamSplit): string {
+function teamSplitText(s: TeamSplit): string {
   const head = `团队「${s.teamName}」（${s.bookingNo}）· ${GROUP_PAY_MODE_LABELS[s.payMode]}`;
   if (s.master) {
     return `${head}。主手牌先走：全团此刻应收 ${formatYuan(s.teamDue ?? 0)}，已预付 ${formatYuan(s.teamPrepaid ?? 0)}${s.needPrepay > 0 ? `，先收团队主牌预付 ${formatYuan(s.needPrepay)}` : ''}；多退少补等最后一起结账`;
@@ -155,4 +155,42 @@ export function TeamLeavesBanner({ onOpen }: { onOpen: (visitId: number) => void
       })}
     </div>
   );
+}
+
+/**
+ * 结账中滴了别组的一张牌、要加进这次结账时（收银台排查 2026-12-05）：那张牌所在的团已经有人先离场的话，
+ * 服务端要求这个团在店的几张一起结（TEAM_SETTLE_TOGETHER），只加一张结账时才被拒。这里先判断：
+ * 是这种团就把这个团在店的几张一起加进来；不是就照旧只加这一张。leftGroupIds 是「团队待结」里的团（与页头共用一份缓存）
+ */
+export function tagsToAdd<T extends { visit: { groupId: number | null } | null }>(tag: T, inStore: readonly T[], leftGroupIds: ReadonlySet<number>): T[] {
+  const g = tag.visit?.groupId ?? null;
+  if (g === null || !leftGroupIds.has(g)) return [tag];
+  const team = inStore.filter((t) => t.visit?.groupId === g);
+  return team.includes(tag) ? team : [tag, ...team];
+}
+
+/** 「团队待结」里的团（有人先离场、还没一起结账）的同行组编号 */
+export function useLeftTeamGroups(): ReadonlySet<number> {
+  const list = useQuery({ queryKey: ['team-leaves'], queryFn: () => api.get<{ teams: TeamPendingItem[] }>('/api/frontdesk/team-leaves') });
+  return new Set((list.data?.teams ?? []).map((t) => t.groupId));
+}
+
+/** 结账中滴进来别组的牌：加进这次结账的几行（tagsToAdd 定加哪几张，已在这次结账里的不重复加）与提示 */
+export function addPlan(
+  tag: BoardTag,
+  inStore: readonly BoardTag[],
+  leftGroupIds: ReadonlySet<number>,
+  mates: readonly { visitId: number }[],
+): { rows: Mate[]; notice: { tone: 'success'; title: string; body: string } } {
+  const add = tagsToAdd(tag, inStore, leftGroupIds).filter((x) => x.visit && !mates.some((m) => m.visitId === x.visit!.id));
+  const rows = add.map((x) => ({
+    visitId: x.visit!.id,
+    tagCode: x.code,
+    label: x.visit!.memberName ?? (x.visit!.guestLabel || '散客'),
+    amountCents: x.visit!.amountCents,
+    lineCount: x.visit!.lineCount,
+    merged: true,
+  }));
+  const body = add.length > 1 ? '这个团已经有人先离场，在店的几张要一起结' : '只这一单一起结，不改同行分组；不要了在左栏取消勾选，或按两次 Esc 放下整组';
+  return { rows, notice: { tone: 'success', title: `手牌 ${add.map((x) => x.code).join('、')} 加入这次结账`, body } };
 }

@@ -53,7 +53,7 @@ export function GuestNoteStrip({ visitId, className }: { visitId: number | null 
 }
 
 /** 高风险提醒列表（发卡台顶上）：在店超过设定小时数、挂账超过设定金额的客人 */
-export function useRiskAlerts(enabled: boolean) {
+function useRiskAlerts(enabled: boolean) {
   return useQuery({ queryKey: ['frontdesk', 'risk-alerts'], queryFn: () => api.get<RiskAlertRow[]>('/api/frontdesk/risk-alerts'), enabled });
 }
 

@@ -20,12 +20,12 @@
 
 ## 2. 已执行的验证
 
-| 检查 | 结果 |
-| --- | --- |
-| `npm run lint` / `typecheck` / `check:code` / `check:docs` / `check:gov` / `format:check` | 通过 |
-| `npm run test:unit` | 通过 |
-| `tests/ledger-import.test.ts`、`tests/direct-receipts.test.ts` | 14 条通过 |
-| 浏览器 `e2e/erp-8120.spec.ts`、`e2e/erp-819.spec.ts`（门店电脑，独立演示库） | 3 条通过 |
+| 检查                                                                                      | 结果      |
+| ----------------------------------------------------------------------------------------- | --------- |
+| `npm run lint` / `typecheck` / `check:code` / `check:docs` / `check:gov` / `format:check` | 通过      |
+| `npm run test:unit`                                                                       | 通过      |
+| `tests/ledger-import.test.ts`、`tests/direct-receipts.test.ts`                            | 14 条通过 |
+| 浏览器 `e2e/erp-8120.spec.ts`、`e2e/erp-819.spec.ts`（门店电脑，独立演示库）              | 3 条通过  |
 
 ## 3. 验收要点
 

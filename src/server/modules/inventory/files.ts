@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { MAX_PDF_BYTES, type SupplierContractFile } from '@shared/inventory';
-import type { Db } from '../../db';
+import type { Db, Sql, Tx } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import { attachment } from '../../lib/csv';
@@ -16,6 +16,7 @@ import type { Actor, Deps } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
 import { pdfMaxBytes } from '@shared/tunables';
+import { blobOffloadMode, cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { loadSettings } from '../settings';
 
 export type FileScope = 'supplier_contract' | 'receipt' | 'invoice' | 'supplier_license' | 'contract_scan' | 'sales_invoice';
@@ -29,25 +30,89 @@ const PdfInput = z.object({
     .max(Math.ceil((MAX_PDF_BYTES * 4) / 3) + 16, '文件不能超过 10 MB'),
 });
 
-/** 核对 PDF 的文件头与大小，按内容摘要存一份（已有的直接用），返回文件编号 */
-export async function storePdf(db: Db, scope: FileScope, base64: string, actor: Actor): Promise<{ id: number; sizeBytes: number }> {
+export interface PreparedPdf {
+  scope: FileScope;
+  sha256: string;
+  buf: Buffer;
+  storage: 'db' | 'external';
+  existingId: number | null;
+}
+
+async function decodeAndValidatePdf(db: Db, base64: string): Promise<{ buf: Buffer; sha256: string }> {
   const buf = Buffer.from(base64, 'base64');
   if (buf.length === 0 || buf.subarray(0, 5).toString('latin1') !== '%PDF-') throw unprocessable('FILE_NOT_PDF', '这不是 PDF 文件，请导出成 PDF 再上传');
   // 每份最大（CG08，默认 10 MB，8.0.7 起在「门店基本规则 → 可调的数值」里往小调）
   const { pdfMaxMb } = await loadSettings(db);
   if (buf.length > Math.min(MAX_PDF_BYTES, pdfMaxBytes({ pdfMaxMb }))) throw unprocessable('FILE_TOO_LARGE', `文件不能超过 ${pdfMaxMb} MB`);
   const sha256 = createHash('sha256').update(buf).digest('hex');
-  await db`
-    INSERT INTO erp_files (scope, sha256, mime, size_bytes, data, created_by)
-    VALUES (${scope}, ${sha256}, 'application/pdf', ${buf.length}, ${buf}, ${actor.id})
-    ON CONFLICT (scope, sha256) DO NOTHING`;
-  const [row] = await db<{ id: number }[]>`SELECT id FROM erp_files WHERE scope = ${scope} AND sha256 = ${sha256}`;
-  return { id: Number(row!.id), sizeBytes: buf.length };
+  return { buf, sha256 };
 }
 
-export async function readFile(db: Db, fileId: number, scope: FileScope): Promise<{ data: Buffer; mime: string } | null> {
-  const [row] = await db<{ data: Buffer; mime: string }[]>`SELECT data, mime FROM erp_files WHERE id = ${fileId} AND scope = ${scope}`;
-  return row ?? null;
+/**
+ * 事务外准备 PDF（供需要在业务事务内落 erp_files 的调用方使用，例如销项开票，遵守 B7/B9）：
+ * 若 erp 域为 write，须在 withBlobGcSharedLock 的保留连接上调用。
+ */
+export async function preparePdfForTx(db: Db, config: object, scope: FileScope, base64: string, opts: { forceDb?: boolean } = {}): Promise<PreparedPdf> {
+  const { buf, sha256 } = await decodeAndValidatePdf(db, base64);
+  const [existing] = await db<{ id: number }[]>`SELECT id FROM erp_files WHERE scope = ${scope} AND sha256 = ${sha256}`;
+  if (existing) return { scope, sha256, buf, storage: 'db', existingId: Number(existing.id) };
+  const storage = opts.forceDb ? 'db' : await placeBufferBlob(db, config, 'erp', sha256, buf);
+  return { scope, sha256, buf, storage, existingId: null };
+}
+
+/** 事务内登记已准备好的 PDF（纯 SQL，不等外部存储）；返回是否登记了新的库外对象（提交后清理隔离区硬链接） */
+export async function savePreparedPdfTx(tx: Tx | Db, prepared: PreparedPdf, actor: Actor): Promise<{ id: number; sizeBytes: number; registeredExternal: boolean }> {
+  if (prepared.existingId !== null) return { id: prepared.existingId, sizeBytes: prepared.buf.length, registeredExternal: false };
+  const [already] = await tx<{ id: number }[]>`SELECT id FROM erp_files WHERE scope = ${prepared.scope} AND sha256 = ${prepared.sha256}`;
+  if (already) return { id: Number(already.id), sizeBytes: prepared.buf.length, registeredExternal: false };
+  if (prepared.storage === 'external') {
+    const objectId = await registerBlobObject(tx as Tx, { domain: 'erp', sha256: prepared.sha256, sizeBytes: prepared.buf.length });
+    await tx`
+      INSERT INTO erp_files (scope, sha256, mime, size_bytes, data, created_by, storage, object_id)
+      VALUES (${prepared.scope}, ${prepared.sha256}, 'application/pdf', ${prepared.buf.length}, NULL, ${actor.id}, 'external', ${objectId})
+      ON CONFLICT (scope, sha256) DO NOTHING`;
+    const [row] = await tx<{ id: number }[]>`SELECT id FROM erp_files WHERE scope = ${prepared.scope} AND sha256 = ${prepared.sha256}`;
+    return { id: Number(row!.id), sizeBytes: prepared.buf.length, registeredExternal: true };
+  }
+  await tx`
+    INSERT INTO erp_files (scope, sha256, mime, size_bytes, data, created_by)
+    VALUES (${prepared.scope}, ${prepared.sha256}, 'application/pdf', ${prepared.buf.length}, ${prepared.buf}, ${actor.id})
+    ON CONFLICT (scope, sha256) DO NOTHING`;
+  const [row] = await tx<{ id: number }[]>`SELECT id FROM erp_files WHERE scope = ${prepared.scope} AND sha256 = ${prepared.sha256}`;
+  return { id: Number(row!.id), sizeBytes: prepared.buf.length, registeredExternal: false };
+}
+
+/** 核对 PDF 的文件头与大小，按内容摘要存一份（已有的直接用；erp 域为 write 时持 blob_gc 共享锁在事务外先写库外），返回文件编号 */
+export async function storePdf(sql: Sql, config: object, scope: FileScope, base64: string, actor: Actor): Promise<{ id: number; sizeBytes: number }> {
+  const { buf, sha256 } = await decodeAndValidatePdf(sql, base64);
+  const [existing] = await sql<{ id: number }[]>`SELECT id FROM erp_files WHERE scope = ${scope} AND sha256 = ${sha256}`;
+  if (existing) return { id: Number(existing.id), sizeBytes: buf.length };
+  if ((await blobOffloadMode(sql, 'erp')) === 'write') {
+    return withBlobGcSharedLock(sql, async (conn) => {
+      const storage = await placeBufferBlob(conn, config, 'erp', sha256, buf);
+      const saved = await conn.begin((tx) => savePreparedPdfTx(tx, { scope, sha256, buf, storage, existingId: null }, actor));
+      if (saved.registeredExternal) await cleanupQuarantinedAfterCommit(config, 'erp', sha256);
+      return { id: saved.id, sizeBytes: saved.sizeBytes };
+    });
+  }
+  const saved = await savePreparedPdfTx(sql, { scope, sha256, buf, storage: 'db', existingId: null }, actor);
+  return { id: saved.id, sizeBytes: saved.sizeBytes };
+}
+
+/** 兼容读 ERP PDF 文件（开关关着也按 storage 读，不给短链，B8/B10） */
+export async function readFile(db: Db, config: object, fileId: number, scope: FileScope, meta: { staffId?: number | null; via?: string } = {}): Promise<{ data: Buffer; mime: string } | null> {
+  const [row] = await db<{ storage: 'db' | 'external'; data: Buffer | null; mime: string; sizeBytes: number; objectKey: string | null }[]>`
+    SELECT e.storage, e.data, e.mime, e.size_bytes, o.key AS object_key
+    FROM erp_files e LEFT JOIN blob_objects o ON o.id = e.object_id
+    WHERE e.id = ${fileId} AND e.scope = ${scope}`;
+  if (!row) return null;
+  const data = await readBlobBuffer(
+    db,
+    config,
+    { storage: row.storage, data: row.data, objectKey: row.objectKey, sizeBytes: Number(row.sizeBytes) },
+    { staffId: meta.staffId ?? null, via: meta.via ?? `erp.${scope}` },
+  );
+  return { data, mime: row.mime };
 }
 
 export async function supplierContractFiles(db: Db, supplierId: number): Promise<SupplierContractFile[]> {
@@ -61,7 +126,7 @@ export async function supplierContractFiles(db: Db, supplierId: number): Promise
 
 async function uploadContract(deps: Deps, supplierId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(PdfInput, raw);
-  const file = await storePdf(deps.sql, 'supplier_contract', input.data, actor);
+  const file = await storePdf(deps.sql, deps.config, 'supplier_contract', input.data, actor);
   await deps.sql.begin(async (tx) => {
     const [s] = await tx<{ contracted: boolean; name: string }[]>`SELECT contracted, name FROM suppliers WHERE id = ${supplierId} FOR UPDATE`;
     if (!s) throw notFound('供应商不存在');
@@ -118,7 +183,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: Deps) {
       SELECT file_id, name, removed_at FROM supplier_contract_files WHERE id = ${id}`;
     if (!f) throw notFound('合同文件不存在');
     if (f.removedAt) throw conflict('FILE_REMOVED', '这份合同已经撤下');
-    const file = await readFile(sql, Number(f.fileId), 'supplier_contract');
+    const file = await readFile(sql, deps.config, Number(f.fileId), 'supplier_contract', { staffId: req.actor.id, via: 'erp.supplier_contract' });
     if (!file) throw notFound('合同文件不存在');
     const name = f.name.toLowerCase().endsWith('.pdf') ? f.name : `${f.name}.pdf`;
     attachment(reply, name, file.mime);

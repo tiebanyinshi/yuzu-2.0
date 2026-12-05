@@ -9,6 +9,7 @@ import { blockUsageFee, usageEstimate, type UsageBoard, type UsageDetail, type U
 import type { Deps, OpContext } from '../src/server/lib/context';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { couponLines } from '../src/server/modules/coupon-checkout';
+import { previewCheckout } from '../src/server/modules/frontdesk/checkout';
 import { endUsage } from '../src/server/modules/usages';
 import { api, setup, type TestContext } from './helpers';
 import { priceSheet } from './price-workbook';
@@ -124,6 +125,9 @@ describe('刷手牌计时', () => {
     const g = await enter();
     const open = await api<UsageDetail>(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: sid('NB01'), tagCode: g.tagCode });
     expect(open.status, JSON.stringify(open.body)).toBe(200);
+    // 收银台结账框的「房费约」也按基础价 + 加钟估（8.3.72：原来按每小时价算成 4 × ¥39 = ¥156）
+    const at185 = new Date(new Date(open.body.openedAt).getTime() + 185 * 60_000);
+    expect((await previewCheckout(deps, [g.visitId], at185)).usages).toEqual([expect.objectContaining({ spaceCode: 'NB01', priced: true, minutes: 185, estimate: 7880 })]);
     const done = await endAfter(open.body, 185);
     expect(done.fee).toEqual({ amount: 7880, chargedMinutes: 240, openFee: 0 });
     expect(await linesOf(g.billId)).toEqual([

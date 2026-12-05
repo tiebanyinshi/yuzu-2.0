@@ -54,7 +54,7 @@ export async function dbChunksIntact(db: Db, c: { sha256: string; sizeBytes: num
  * 对象写好了而登记没成（超额、作废、进程退出）的，对象留着没人引用，GC 收（第 6.3 节），同一份内容再传时 put 直接算写好
  */
 export async function placeTrainingUpload(db: Db, config: object, u: { id: number; sha256: string; sizeBytes: number; chunkCount: number }): Promise<'db' | 'external'> {
-  if ((await blobOffloadMode(db)) !== 'write') return 'db';
+  if ((await blobOffloadMode(db, 'training')) !== 'write') return 'db';
   const store = blobStoreOf(config);
   if (!store) throw blobUnavailable('not_configured');
   await store.put('training', u.sha256, uploadChunks(db, u.id, u.chunkCount), u.sizeBytes);

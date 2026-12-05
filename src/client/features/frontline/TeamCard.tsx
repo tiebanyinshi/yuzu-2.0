@@ -8,9 +8,9 @@ import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 
-export const teamCardKey = (visitId: number) => ['frontdesk', 'visit-team', visitId] as const;
+const teamCardKey = (visitId: number) => ['frontdesk', 'visit-team', visitId] as const;
 
-export function useVisitTeam(visitId: number | null) {
+function useVisitTeam(visitId: number | null) {
   return useQuery({
     queryKey: teamCardKey(visitId ?? 0),
     queryFn: () => api.get<{ team: VisitTeamCard | null }>(`/api/frontdesk/visits/${visitId}/team`),

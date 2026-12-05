@@ -4,7 +4,13 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { DEFAULT_GUEST_RULES } from '../src/shared/frontdesk-v8223';
-import { riskOf } from '../src/client/features/frontline/cashierDeskModel';
+import { payMethodsOf, riskOf } from '../src/client/features/frontline/cashierDeskModel';
+import { dropPayees } from '../src/client/features/frontline/cashierDeskTeam';
+import { addPlan } from '../src/client/features/frontline/cashierDeskTeamLeave';
+import { creditedOf, overPaidNotice, payByNote, rechargeNeedOf, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
+import type { TagDeposit } from '../src/shared/tag-deposit';
+import { stayShortOf } from '../src/client/features/frontline/cashierDeskPrepay';
+import { refreshRowMembers, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
 
 const now = Date.parse('2026-12-05T12:00:00+08:00');
 const tag = (amountCents: number) =>
@@ -27,5 +33,138 @@ describe('riskOf：「挂账多」的门槛读后台客人规则', () => {
 
   it('后台设 0（不按金额）：挂多少都不算', () => {
     expect(riskOf(tag(10_000_000), now, 0)).toEqual([]);
+  });
+});
+
+describe('seedPresets：押金自动抵扣不超过扣掉会员折扣、次卡以后的应收（排查 2026-12-05 P1）', () => {
+  const dep = (amount: number, method: 'cash' | 'wallet' = 'cash') => ({ id: 1, depositNo: 'D1', method, amount }) as unknown as TagDeposit;
+
+  it('会员折扣 ¥10、押着 ¥100 现金预付、折前应收 ¥100：押金只带 ¥90（原来带满 ¥100，加上折扣多收 ¥10、回车结不了）', () => {
+    const rows = seedPresets({ deposits: [dep(10_000)] }, 10_000, null, null, [], creditedOf({ amount: 1_000 }, null));
+    expect(rows.map(([m, a]) => [m, a])).toEqual([['cash', 9_000]]);
+  });
+
+  it('次卡抵 ¥30 时同样扣掉；没选次卡的用法（payments 为空）不扣', () => {
+    expect(creditedOf(null, { amount: 3_000, payments: [{}] })).toBe(3_000);
+    expect(creditedOf(null, { amount: 3_000, payments: [] })).toBe(0);
+    expect(seedPresets({ deposits: [dep(10_000)] }, 10_000, null, null, [], 3_000).map(([, a]) => a)).toEqual([7_000]);
+  });
+
+  it('没有自动带上的优惠时照旧：押金按应收带，储值押金不自动抵', () => {
+    expect(seedPresets({ deposits: [dep(4_000), dep(20_000)] }, 10_000, null, null, []).map(([, a]) => a)).toEqual([4_000, 6_000]);
+    expect(seedPresets({ deposits: [dep(10_000, 'wallet')] }, 10_000, null, null, [])).toEqual([]);
+  });
+});
+
+describe('overPaidNotice：非现金多收时回车写明原因', () => {
+  it('还差为负数才提示，金额写多收了多少', () => {
+    expect(overPaidNotice(-1_000)).toMatchObject({ tone: 'error', title: '多收了 ¥10.00' });
+    expect(overPaidNotice(0)).toBeNull();
+    expect(overPaidNotice(500)).toBeNull();
+    expect(overPaidNotice(null)).toBeNull();
+  });
+});
+
+describe('refreshRowMembers：收款途中充了值，储值那一笔换成最新余额（排查 2026-12-05 P1）', () => {
+  const m = (principal: number) => ({ id: 7, name: '林会员', memberNo: 'M7', status: 'active', principalBalance: principal, bonusBalance: 3_000, spendQuota: null }) as unknown as PayMember;
+  const row = (member: PayMember | null, id = 1) => ({ id, method: 'wallet', amount: '80.00', member }) as unknown as PayRow;
+
+  it('结账核对重取到充值后的余额：储值行的会员换成新的；没变的、没选会员的原样（同一个数组）', () => {
+    const before = [row(m(5_000)), row(null, 2)];
+    const after = refreshRowMembers(before, [m(105_000)]);
+    expect(after[0]!.member!.principalBalance).toBe(105_000);
+    expect(after[1]).toBe(before[1]);
+    const same = [row(m(5_000))];
+    expect(refreshRowMembers(same, [m(5_000)])).toBe(same);
+  });
+
+  it('核对数据还没取到、或这位会员不在本次结账里：原样，交给原来的核对去提示', () => {
+    const list = [row(m(5_000))];
+    expect(refreshRowMembers(list, null)).toBe(list);
+    expect(refreshRowMembers(list, [{ ...m(9_000), id: 8 }])).toBe(list);
+  });
+});
+
+describe('payMethodsOf：没有「挂账」权限时挂账灰着（排查 2026-12-05）', () => {
+  it('有权限能选；没权限灰着、写明找谁，↑↓ 跳过它', () => {
+    const yes = payMethodsOf('off');
+    const account = yes.list.find((m) => m.id === 'account')!;
+    expect(yes.offOf(account)).toBeNull();
+    const no = payMethodsOf('off', false);
+    expect(no.offOf(account)).toMatch(/「挂账」权限/);
+    const at = no.list.indexOf(account);
+    expect(no.step(at - 1, 1)).not.toBe(at);
+  });
+});
+
+describe('payByNote：代付写进结账单备注（排查 2026-12-05）', () => {
+  const code = (id: number) => ({ 1: 'A8060', 2: 'B8186', 3: 'A8061' })[id] ?? '';
+  it('没有代付是空串；有就写「代付：A 由 B 买单」，几对用「；」隔开，不超过 200 字', () => {
+    expect(payByNote({}, code)).toBe('');
+    expect(payByNote({ 1: 2 }, code)).toBe('代付：A8060 由 B8186 买单');
+    expect(payByNote({ 1: 2, 3: 2 }, code)).toBe('代付：A8060 由 B8186 买单；A8061 由 B8186 买单');
+    const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [i + 10, 2]));
+    expect(payByNote(many, () => 'X12345678').length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe('dropPayees：设代付时被代付的那张从「这次不结」里拿掉（排查 2026-12-05）', () => {
+  it('A（id 1）先勾掉、再设由 B（id 2）代付：A 不再在「这次不结」里，撤销代付后照旧勾着；别的没勾的不动', () => {
+    const skip = { key: 'g', ids: [1, 3] };
+    expect(dropPayees(skip, { 1: 2 })).toEqual({ key: 'g', ids: [3] });
+    expect(dropPayees(skip, {})).toBe(skip);
+  });
+});
+
+describe('rechargeNeedOf：「去充值」的至少充多少与会员条口径一样（排查 2026-12-05）', () => {
+  const dep = (method: 'cash' | 'wallet', amount: number, memberId: number | null = null) => ({ method, amount, memberId });
+
+  it('收款前：应收 − 现金类押金自动抵的 − 这位会员押着的储值押金', () => {
+    expect(rechargeNeedOf(7, 50_000, 10_000, null, [dep('cash', 10_000), dep('wallet', 5_000, 7), dep('wallet', 3_000, 8)])).toEqual({ cents: 35_000, label: '还要用储值付的' });
+  });
+
+  it('收款中：按还差，加回这位会员已登记的储值那几笔（充完值它们照样扣）', () => {
+    const pay = {
+      remaining: 20_000,
+      rows: [
+        { method: 'wallet', member: { id: 7 } },
+        { method: 'cash', member: null },
+      ],
+      rowCents: [8_000, 12_000],
+    } as unknown as Parameters<typeof rechargeNeedOf>[3];
+    expect(rechargeNeedOf(7, 40_000, 0, pay, [])?.cents).toBe(28_000);
+  });
+
+  it('不用再充（押金够了、没打开会员、应收没算出来）：不推荐', () => {
+    expect(rechargeNeedOf(7, 10_000, 10_000, null, [])).toBeUndefined();
+    expect(rechargeNeedOf(null, 10_000, 0, null, [])).toBeUndefined();
+    expect(rechargeNeedOf(7, null, 0, null, [])).toBeUndefined();
+  });
+});
+
+describe('addPlan：滴进来的牌所在的团已有人先离场，在店的几张一起加（排查 2026-12-05）', () => {
+  const tag = (code: string, id: number, groupId: number | null) => ({ code, visit: { id, groupId, memberName: null, guestLabel: '', amountCents: 100, lineCount: 1 } }) as unknown as BoardTag;
+  const a = tag('A1', 1, 9);
+  const b = tag('A2', 2, 9);
+  const c = tag('A3', 3, 9);
+  const solo = tag('B1', 4, null);
+
+  it('有人先离场的团：这个团在店的几张都加，已在这次结账里的不重复加', () => {
+    const plan = addPlan(a, [a, b, c, solo], new Set([9]), [{ visitId: 3 }]);
+    expect(plan.rows.map((r) => r.tagCode)).toEqual(['A1', 'A2']);
+    expect(plan.notice.body).toMatch(/有人先离场/);
+  });
+
+  it('普通的同行组、散客：照旧只加这一张', () => {
+    expect(addPlan(a, [a, b, c], new Set(), []).rows.map((r) => r.tagCode)).toEqual(['A1']);
+    expect(addPlan(solo, [solo], new Set([9]), []).rows.map((r) => r.tagCode)).toEqual(['B1']);
+  });
+});
+
+describe('stayShortOf：买单不离场要收全额（店主 2026-12-05 定简化版）', () => {
+  it('少于此刻应收：说还差多少；够了或多收：不拦', () => {
+    expect(stayShortOf(5000, 8800)).toBe('买单不离场要收全额 ¥88.00，还差 ¥38.00');
+    expect(stayShortOf(8800, 8800)).toBeNull();
+    expect(stayShortOf(10000, 8800)).toBeNull();
   });
 });

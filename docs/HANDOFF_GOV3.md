@@ -14,16 +14,16 @@
 
 ## 1. 范围
 
-| 做了什么 | 文件 |
-| --- | --- |
-| 测试分三档 | `scripts/test-tiers.mjs`、`vitest.unit.config.ts`、`tests/app-only-env.ts`（两份配置共用的环境变量清理）、`package.json`（两条命令） |
-| 约定写成检查 | `scripts/check-governance.mjs`、`scripts/governance-baseline.json`（多一项 `conventions`） |
-| 用例体检 | `docs/TEST_AUDIT.md` |
-| 界面规范 | `docs/DESIGN.md`（补字号、公共部件清单、写成检查的约定三节，原有内容没动） |
-| CI | `.github/workflows/ci.yml`：去掉主线 job 里单独的 `npm run typecheck`（小程序 job 的没动） |
-| 巡检 | `.claude/skills/yuzu-govern/SKILL.md` |
-| 文档 | `AGENTS.md`（开发约定小节与常用命令各一行）、`docs/COMMANDS.md`、`docs/TESTING.md` 第 4 节、`docs/GOVERNANCE.md` |
-| 用例 | `tests/test-tiers.test.ts`（7 条）、`tests/check-governance.test.ts`（多 6 条） |
+| 做了什么     | 文件                                                                                                                                 |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 测试分三档   | `scripts/test-tiers.mjs`、`vitest.unit.config.ts`、`tests/app-only-env.ts`（两份配置共用的环境变量清理）、`package.json`（两条命令） |
+| 约定写成检查 | `scripts/check-governance.mjs`、`scripts/governance-baseline.json`（多一项 `conventions`）                                           |
+| 用例体检     | `docs/TEST_AUDIT.md`                                                                                                                 |
+| 界面规范     | `docs/DESIGN.md`（补字号、公共部件清单、写成检查的约定三节，原有内容没动）                                                           |
+| CI           | `.github/workflows/ci.yml`：去掉主线 job 里单独的 `npm run typecheck`（小程序 job 的没动）                                           |
+| 巡检         | `.claude/skills/yuzu-govern/SKILL.md`                                                                                                |
+| 文档         | `AGENTS.md`（开发约定小节与常用命令各一行）、`docs/COMMANDS.md`、`docs/TESTING.md` 第 4 节、`docs/GOVERNANCE.md`                     |
+| 用例         | `tests/test-tiers.test.ts`（7 条）、`tests/check-governance.test.ts`（多 6 条）                                                      |
 
 ## 2. 逐项说明
 
@@ -48,12 +48,12 @@
 
 都是 `docs/CONVENTIONS.md` 里已经有的（8.1.3 网络波动防护、8.1.4 屏幕高度），原来只写在文档里：
 
-| 约定 | 查什么 | 现在几处 | 放过的 |
-| --- | --- | --- | --- |
-| 判断断网按 `lib/connection` | 页面代码里的 `navigator.onLine` | 1（员工手机端自己的断网提示） | `lib/connection.ts` 自己 |
-| 判断「服务端明确没处理」用 `isRejected` | 页面代码里的 `status < 500`、`status >= 500` | 2（供应商公开页、员工手机端各自的请求层） | `lib/api.ts` 自己 |
-| 新的定时取数用 `useLivePoll` | `src/client/features/`、`components/` 里的 `refetchInterval`（react-query 的定时取数） | 64 | `lib/` 里的公共小工具；`setInterval` 不查（见第 2.5 节） |
-| 行内样式里不写 dvh | 字符串里的 `100dvh` 这类（带方括号的类名写法不算） | 1（员工手机端的开场动画） | — |
+| 约定                                    | 查什么                                                                                 | 现在几处                                  | 放过的                                                   |
+| --------------------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------- |
+| 判断断网按 `lib/connection`             | 页面代码里的 `navigator.onLine`                                                        | 1（员工手机端自己的断网提示）             | `lib/connection.ts` 自己                                 |
+| 判断「服务端明确没处理」用 `isRejected` | 页面代码里的 `status < 500`、`status >= 500`                                           | 2（供应商公开页、员工手机端各自的请求层） | `lib/api.ts` 自己                                        |
+| 新的定时取数用 `useLivePoll`            | `src/client/features/`、`components/` 里的 `refetchInterval`（react-query 的定时取数） | 64                                        | `lib/` 里的公共小工具；`setInterval` 不查（见第 2.5 节） |
+| 行内样式里不写 dvh                      | 字符串里的 `100dvh` 这类（带方括号的类名写法不算）                                     | 1（员工手机端的开场动画）                 | —                                                        |
 
 存量记数、不许变多；注释里提到这些写法不算。64 处定时取数是 `useLivePoll` 出来之前写的，不要求现在改。
 
@@ -97,15 +97,15 @@
 
 ## 6. 三期合起来
 
-| | 立项时（v8.1.9） | 三期做完 |
-| --- | --- | --- |
-| `AGENTS.md` | 88 KB | 19 KB，有预算（24 KB） |
-| 文档 | 158 份、没有索引；`README.md` 停在 0.x | 有索引（脚本生成、CI 核对）；`README.md` 按现状重写 |
-| 没人引用的导出 | 68 个 | 2 个，新的进不来 |
-| 代码规范 | 排版 + 三条自定义检查 | 另加 oxlint（存量清零）、分层、依赖声明、四条约定 |
-| 硬编码 | 版本号写在 5 处；颜色、字号没人管 | 版本号 1 处；颜色、字号不许再多（字号收并等店主定） |
-| 测试 | 全量一档（要数据库） | 秒级 8 秒 / 快测 / 全量三档；体检过 |
-| 体积 | 没有上限 | 首屏主包上限 900 KB |
-| CI 的静态检查 | 类型、代码整洁、排版 | 另加 lint、文档、治理基线、打包体积 |
+|                | 立项时（v8.1.9）                       | 三期做完                                            |
+| -------------- | -------------------------------------- | --------------------------------------------------- |
+| `AGENTS.md`    | 88 KB                                  | 19 KB，有预算（24 KB）                              |
+| 文档           | 158 份、没有索引；`README.md` 停在 0.x | 有索引（脚本生成、CI 核对）；`README.md` 按现状重写 |
+| 没人引用的导出 | 68 个                                  | 2 个，新的进不来                                    |
+| 代码规范       | 排版 + 三条自定义检查                  | 另加 oxlint（存量清零）、分层、依赖声明、四条约定   |
+| 硬编码         | 版本号写在 5 处；颜色、字号没人管      | 版本号 1 处；颜色、字号不许再多（字号收并等店主定） |
+| 测试           | 全量一档（要数据库）                   | 秒级 8 秒 / 快测 / 全量三档；体检过                 |
+| 体积           | 没有上限                               | 首屏主包上限 900 KB                                 |
+| CI 的静态检查  | 类型、代码整洁、排版                   | 另加 lint、文档、治理基线、打包体积                 |
 
 没做完、留着的：ZL2（字号收并）、ZL6（React 编译器规则 205 处）、ZL7（找不到调用方的接口）、ZL8（CI 测试步骤的四条建议）。

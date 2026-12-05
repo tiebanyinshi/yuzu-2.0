@@ -29,6 +29,9 @@ export type AuditAction =
   // OA-05 排班
   | 'oa_schedule_saved'
   | 'oa_face_reviewed'
+  // 人脸 2.0（8.3.82）：员工同意 / 不同意 / 撤回、刷脸规则（试运行或拦、门槛）
+  | 'oa_face_consent'
+  | 'oa_face_rules_saved'
   | 'oa_attendance_settled'
   | 'oa_attendance_outwork'
   | 'oa_leave_type_saved'

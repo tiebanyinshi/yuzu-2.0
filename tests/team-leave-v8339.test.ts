@@ -109,6 +109,9 @@ describe('全部挂主', () => {
     expect(row.teamLeftAt).not.toBeNull();
     expect(new Date(row.ticketEndAt!).getTime()).toBe(new Date(row.teamLeftAt!).getTime());
     expect(row.billLockedAt).not.toBeNull();
+    // 收银台排查 2026-12-05：详情里的锁单标着「团队先离场」，页面据此不把它送去解锁、锁单条写对原因；在店的那张没有
+    expect((await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v.T002!}`)).body.billLock).toMatchObject({ reason: '团队成员已离场', teamLeft: true });
+    expect((await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v.T001!}`)).body.billLock).toBeNull();
     // 再办一次（新编号）：已离场
     expect(code(await leave(v.T002!))).toBe('TEAM_LEAVE_BLOCKED');
     // 离场以后不能再挂账、不能解锁
@@ -195,6 +198,36 @@ describe('部分自付', () => {
       ['refunded', 'checkout'],
       ['refunded', 'checkout'],
     ]);
+  });
+});
+
+describe('部分自付 · 主手牌先走（收银台排查 2026-12-05）', () => {
+  it('主手牌先走收过全团预付以后，已押着的部分成员离场不再另收（原来同一笔收两次）；主手牌走后新加的自付照样要收', async () => {
+    const pk = await api<GroupPackage[]>(ctx.app, ctx.owner, 'POST', '/api/group-packages', {
+      code: 'BF-3',
+      name: '洗浴挂主（主牌先走）',
+      defaultPayMode: 'partial_self',
+      rules: { coverTicket: true, includedCategories: ['洗浴'] },
+    });
+    expect(pk.status, JSON.stringify(pk.body)).toBe(200);
+    const v = await team({ teamName: '主牌先走自付团', expectedCount: 3, packageId: pk.body.find((p) => p.code === 'BF-3')!.id }, ['T036', 'T037', 'T038']);
+    expect((await post(v.T037!, fruit, 8800)).status).toBe(200);
+    // 主手牌先走：收够全团此刻应收（含成员自付的果盘）
+    const m = (await split(v.T036!))!;
+    expect((await deposit(v.T036!, { amount: m.needPrepay, kind: 'group_master_prepay' })).status).toBe(200);
+    expect((await leave(v.T036!)).status).toBe(200);
+    // 成员：自付 ¥88 已含在主手牌收的全团预付里，不再要另收
+    const s = (await split(v.T037!))!;
+    expect(s).toMatchObject({ selfAmount: 8800, prepaid: 0, needPrepay: 0 });
+    // 主手牌走了以后又加的自付消费没人押着（Codex 安全审查 #223）：照样要收，只收全团还差的那部分
+    expect((await post(v.T037!, fruit, 8800)).status).toBe(200);
+    const s2 = (await split(v.T037!))!;
+    expect(s2).toMatchObject({ selfAmount: 17600, prepaid: 0, needPrepay: 8800 });
+    expect(code(await leave(v.T037!))).toBe('PREPAY_REQUIRED');
+    expect((await deposit(v.T037!, { amount: 8800, kind: 'current_bill_prepay' })).status).toBe(200);
+    expect((await split(v.T037!))!.needPrepay).toBe(0);
+    expect((await leave(v.T037!)).status).toBe(200);
+    await settleAll([v.T036!, v.T037!, v.T038!]);
   });
 });
 

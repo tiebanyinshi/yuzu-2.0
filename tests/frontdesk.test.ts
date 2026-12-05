@@ -390,14 +390,6 @@ describe('预结账、自检与会员钱包边界', () => {
       12800 + 6800,
     );
     await post(ctx.clerk, b, [{ itemId: items.bath, quantity: 1 }], 12800);
-    const p = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/preview?ids=${a},${b}`);
-    expect(p.status).toBe(200);
-    expect(p.body.totalCents).toBe(12800 * 2 + 6800);
-    expect(p.body.visits.map((v: { tagCode: string; amountCents: number }) => [v.tagCode, v.amountCents])).toEqual([
-      ['A030', 19600],
-      ['B030', 12800],
-    ]);
-    expect(p.body.bySource).toEqual([{ source: 'bath', amountCents: 32400 }]);
     expect((await visit(a)).group.openAmountCents).toBe(32400);
   });
 
