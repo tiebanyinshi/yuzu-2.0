@@ -20,6 +20,7 @@ import { Notice } from '../../components/ui';
 import { DishesTab } from './DishesTab';
 import { LedgerTab } from './LedgerTab';
 import { PickupBoardTab } from './PickupBoardTab';
+import { OverviewTab } from './OverviewTab';
 import { diningTabPath, usableDiningTabs, type DiningTabKey } from './diningTabs';
 import { useDiningMenu, useServerNow, useTablesBoard } from './queries';
 
@@ -122,7 +123,15 @@ export function DiningPage() {
         </div>
       )}
       <div className={NewTab ? 'contents' : 'scroll-thin min-h-0 flex-1 overflow-y-auto'}>
-        {NewTab ? null : current.key === 'pickup' ? <PickupBoardTab /> : current.key === 'ledger' ? <LedgerTab /> : current.key === 'dishes' ? <DishesTab /> : null}
+        {NewTab ? null : current.key === 'pickup' ? (
+          <PickupBoardTab />
+        ) : current.key === 'overview' ? (
+          <OverviewTab />
+        ) : current.key === 'ledger' ? (
+          <LedgerTab />
+        ) : current.key === 'dishes' ? (
+          <DishesTab />
+        ) : null}
       </div>
     </>
   );
