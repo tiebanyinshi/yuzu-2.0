@@ -7,6 +7,7 @@ import { DEFAULT_GUEST_RULES } from '../src/shared/frontdesk-v8223';
 import { riskOf } from '../src/client/features/frontline/cashierDeskModel';
 import { creditedOf, overPaidNotice, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
 import type { TagDeposit } from '../src/shared/tag-deposit';
+import { refreshRowMembers, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
 
 const now = Date.parse('2026-12-05T12:00:00+08:00');
 const tag = (amountCents: number) =>
@@ -58,5 +59,25 @@ describe('overPaidNotice：非现金多收时回车写明原因', () => {
     expect(overPaidNotice(0)).toBeNull();
     expect(overPaidNotice(500)).toBeNull();
     expect(overPaidNotice(null)).toBeNull();
+  });
+});
+
+describe('refreshRowMembers：收款途中充了值，储值那一笔换成最新余额（排查 2026-12-05 P1）', () => {
+  const m = (principal: number) => ({ id: 7, name: '林会员', memberNo: 'M7', status: 'active', principalBalance: principal, bonusBalance: 3_000, spendQuota: null }) as unknown as PayMember;
+  const row = (member: PayMember | null, id = 1) => ({ id, method: 'wallet', amount: '80.00', member }) as unknown as PayRow;
+
+  it('结账核对重取到充值后的余额：储值行的会员换成新的；没变的、没选会员的原样（同一个数组）', () => {
+    const before = [row(m(5_000)), row(null, 2)];
+    const after = refreshRowMembers(before, [m(105_000)]);
+    expect(after[0]!.member!.principalBalance).toBe(105_000);
+    expect(after[1]).toBe(before[1]);
+    const same = [row(m(5_000))];
+    expect(refreshRowMembers(same, [m(5_000)])).toBe(same);
+  });
+
+  it('核对数据还没取到、或这位会员不在本次结账里：原样，交给原来的核对去提示', () => {
+    const list = [row(m(5_000))];
+    expect(refreshRowMembers(list, null)).toBe(list);
+    expect(refreshRowMembers(list, [{ ...m(9_000), id: 8 }])).toBe(list);
   });
 });

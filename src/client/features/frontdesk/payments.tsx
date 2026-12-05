@@ -166,6 +166,20 @@ export function cashChange(row: Pick<PayRow, 'tendered' | 'hkd'>, cents: number 
   return worth === null ? null : { worth, change: worth - cents };
 }
 
+/** 储值行的会员换成结账核对里最新的那位（同一 id；没变的不换，免得无谓地重画）；members 还没取到时原样返回 */
+export function refreshRowMembers(rows: PayRow[], members: readonly PayMember[] | null): PayRow[] {
+  if (!members) return rows;
+  let changed = false;
+  const out = rows.map((r) => {
+    if (!r.member) return r;
+    const fresh = members.find((m) => m.id === r.member!.id);
+    if (!fresh || JSON.stringify(fresh) === JSON.stringify(r.member)) return r;
+    changed = true;
+    return { ...r, member: fresh };
+  });
+  return changed ? out : rows;
+}
+
 /**
  * 收款登记的状态与核对：每笔的金额、储值扣款构成（余额不足、会员不在本次结账里）、团购券码、「其他」备注、
  * 现金实给、优惠原因与授权（grantFits：授权仍覆盖本次结账的对象与金额）。open 变为 true 时清空。
@@ -199,6 +213,9 @@ export function usePayRows(opts: {
   const cashRules = useCashRules();
   const [rows, setRows] = useState<PayRow[]>([]);
   useResetOnOpen(opts.open, () => setRows([]));
+  // 储值那几笔记的是加上那一刻的会员快照；结账核对重取以后（例如收款途中「去充值」充完值）换成最新的余额与额度，
+  // 不然补齐的上限、余额不足的提示和发给服务端的本金 / 赠金构成都还按充值前的算，重提一直被拒（收银台排查 2026-12-05）
+  useEffect(() => setRows((list) => refreshRowMembers(list, opts.members)), [opts.members]);
 
   const rowCents = rows.map((r) => parseYuan(r.amount));
   const countCard = opts.countCard && opts.countCard.payments.length > 0 ? opts.countCard : null;
