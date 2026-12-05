@@ -4,7 +4,7 @@
 // 第三段房态图用启用的那一批。同一份图纸重传回到原来那一批。
 // 图纸治理（v0.7.19，docs/FLOORPLAN_FINISH.md 第 4、5 节）：上传时登记来源、版本或说明、收图日期，可勾「保存原图纸」；
 // 底图档案（所有批次，已换下的只读）、在用历史；已换下的写原因「换回这一批」；例外编码在这一批的底图上点出轮廓补画。
-// 转换失败的提示（8.3.76，店主 2026-12-05）：上传框写明哪些文件能转、哪些转不出来；失败的批次在列表上写一句话原因，
+// 转换失败的提示（8.3.77，店主 2026-12-05）：上传框写明哪些文件能转、哪些转不出来；失败的批次在列表上写一句话原因，
 // 详情写下一步怎么办，要找设计方要 CAD 原文件的给一段能直接复制转发的话（floorplanFailure、FLOORPLAN_DESIGNER_REQUEST）。
 
 import { useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
@@ -277,7 +277,7 @@ function UploadCard({ converting, onUploaded }: { converting: FloorplanBatch | n
   );
 }
 
-// ───────────────────────── 转换失败的提示（8.3.76） ─────────────────────────
+// ───────────────────────── 转换失败的提示（8.3.77） ─────────────────────────
 
 /** 找设计方（项目组）要图纸时转发的话：一键复制；复制不了（浏览器不让）时展开原文，选中手动复制 */
 function DesignerRequest({ defaultOpen = false }: { defaultOpen?: boolean }) {
