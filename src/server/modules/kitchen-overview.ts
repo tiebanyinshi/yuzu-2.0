@@ -94,8 +94,12 @@ export function registerKitchenOverviewRoutes(app: FastifyInstance, deps: Deps) 
       const [tray] = await tx<{ active: boolean }[]>`SELECT active FROM buffet_trays WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
       if (!tray) throw notFound('没有这个托盘');
       // 同一个操作编号重发：已经记过就照旧返回
-      const [seen] = await tx`SELECT 1 FROM buffet_tray_events WHERE client_key = ${body.clientKey}`;
-      if (seen) return;
+      const [seen] = await tx<{ trayId: number; kind: string }[]>`SELECT tray_id, kind FROM buffet_tray_events WHERE client_key = ${body.clientKey}`;
+      if (seen) {
+        // 同一个编号原样重提：照旧返回；内容不同（别的托盘、别的动作）明确拒绝
+        if (Number(seen.trayId) !== id || seen.kind !== body.kind) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的业务，请刷新页面后重新发起');
+        return;
+      }
       if (!tray.active) throw conflict('TRAY_INACTIVE', '这个托盘已经停用了，刷新一下');
       const [cur] = await tx<{ id: number }[]>`SELECT id FROM buffet_tray_events WHERE tray_id = ${id} ORDER BY id DESC LIMIT 1`;
       if ((cur ? Number(cur.id) : null) !== body.expectedLast) throw conflict('TRAY_CHANGED', '这个托盘刚有人点过，看一眼新的颜色再点');

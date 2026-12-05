@@ -89,6 +89,10 @@ describe('自助餐托盘（8.3.88）', () => {
     // 同一个编号重发（没收到结果时）：只记一条，照旧返回
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: key, kind: 'low', expectedLast: null })).status).toBe(200);
     expect((await ctx.sql`SELECT 1 FROM buffet_tray_events WHERE tray_id = ${tray.id}`).length).toBe(1);
+    // 同一个编号、内容不同：明确拒绝
+    const mismatch = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: key, kind: 'refilled', expectedLast: null });
+    expect(mismatch.status).toBe(409);
+    expect((mismatch.body as { error: { code: string } }).error.code).toBe('IDEMPOTENCY_CONFLICT');
     // Codex 审查 #244：换了编号、但带的还是点之前看到的那一条（结果不确定的那一次已经记上了）：不再记，说刚有人点过
     const stale = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/trays/${tray.id}/events`, { clientKey: randomUUID(), kind: 'low', expectedLast: null });
     expect(stale.status).toBe(409);
