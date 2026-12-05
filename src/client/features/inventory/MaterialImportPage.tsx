@@ -41,7 +41,7 @@ export function MaterialImportPage() {
     await invalidateInventory();
     await qc.invalidateQueries({ queryKey: ['inv', 'material-imports'] });
   };
-  const body = () => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, encoding: file!.encoding, mode });
+  const body = (overwriteOld = false) => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, encoding: file!.encoding, mode, overwriteOld });
   // 换了方式，原来的预览不算数，要重新预览、重新确认
   const changeMode = (m: MaterialImportMode) => {
     setMode(m);
@@ -54,9 +54,9 @@ export function MaterialImportPage() {
     setConfirmed(false);
     return chooseFile(f);
   };
-  const runPreview = () => {
+  const runPreview = (overwriteOld = false) => {
     setConfirmed(false);
-    return previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body()));
+    return previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body(overwriteOld)));
   };
   const replace = preview?.mode === 'replace';
   const workCount = preview ? preview.ready.length + preview.updates.length : 0;
@@ -73,7 +73,7 @@ export function MaterialImportPage() {
         key: clientKey,
         type: 'erp_import',
         url: '/api/inventory/material-imports',
-        body: { ...body(), clientKey, confirmReplace: confirmed },
+        body: { ...body(preview.overwriteOld), clientKey, confirmReplace: confirmed },
         summary: `物料${preview.mode === 'replace' ? '（全部覆盖）' : ''} · ${file.fileName} · ${preview.rowCount} 行`,
         staffName: session.staff.displayName,
       });
@@ -137,7 +137,7 @@ export function MaterialImportPage() {
             </div>
             <p className="text-[12.5px] leading-relaxed text-ink-3" data-testid="material-import-mode-hint">
               {mode === 'append'
-                ? '追加：只建表里的新编码，编码（或原物品编号）已有的跳过，原来的物料都不动。'
+                ? '追加：只建表里的新编码，编码已有的跳过；原物品编号已有的，预览后会问你要不要覆盖（改成新编号、按表更新），不覆盖就跳过。'
                 : '全部覆盖：只保留这次导入的物料——编码已有的按表更新，原物品编号对上的改成新编号，表里没有的物料停用（有库存流水，不能删；停用后档案里默认看不到，要用再启用）。已有出入库的物料不改库存单位。'}
             </p>
             <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-3 text-[13px] hover:border-ink-3">
@@ -154,7 +154,14 @@ export function MaterialImportPage() {
               />
             </label>
             <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" disabled={!file} loading={busy === 'preview'} icon={<FileSearch className="size-4" />} onClick={runPreview} data-testid="material-import-preview">
+              <Button
+                variant="secondary"
+                disabled={!file}
+                loading={busy === 'preview'}
+                icon={<FileSearch className="size-4" />}
+                onClick={() => void runPreview()}
+                data-testid="material-import-preview"
+              >
                 预览
               </Button>
               <Button
@@ -169,7 +176,9 @@ export function MaterialImportPage() {
                   ? '写入'
                   : replace
                     ? `全部覆盖（建 ${preview.ready.length}、更新 ${preview.updates.length}、停用 ${preview.deactivate.length}）`
-                    : `建 ${preview.ready.length} 样物料`}
+                    : preview.updates.length > 0
+                      ? `建 ${preview.ready.length} 样、覆盖原编号的 ${preview.updates.length} 样`
+                      : `建 ${preview.ready.length} 样物料`}
               </Button>
             </div>
             {replace && preview && workCount > 0 && !preview.duplicateOf && (
@@ -197,6 +206,7 @@ export function MaterialImportPage() {
                   </Badge>
                 )}
                 {replace && <Badge tone="ember">停用 {preview.deactivate.length}</Badge>}
+                {!replace && preview.updates.length > 0 && <Badge tone="lake">覆盖原编号 {preview.updates.length}</Badge>}
                 {preview.skipped.length > 0 && <Badge tone="lake">已存在、跳过 {preview.skipped.length}</Badge>}
                 {preview.failed.length > 0 && <Badge tone="clay">有问题 {preview.failed.length}</Badge>}
                 {preview.warnings.length > 0 && <Badge tone="yuzu">提醒 {preview.warnings.length}</Badge>}
@@ -207,6 +217,24 @@ export function MaterialImportPage() {
                 </Notice>
               )}
               {preview.failed.length > 0 && <IssueList title="有问题的行（写入时不建，改好后可以另存一份再导入）" tone="clay" items={preview.failed} testId="material-import-failed" />}
+              {!replace && preview.oldMatches.length > 0 && (
+                <div className="space-y-2 rounded-lg border border-yuzu/50 bg-yuzu-soft/40 p-4" data-testid="material-import-old-matches">
+                  <p className="text-[13px] font-bold text-ink">有 {preview.oldMatches.length} 行的原物品编号在物料档案里已经有了，要不要覆盖？</p>
+                  <p className="text-[12.5px] leading-relaxed text-ink-2">
+                    覆盖：把原来那样物料改成表里的新编号，名称、分类、参考价等按表更新（库存与出入库记录跟着它，不另建）；不覆盖：这几行跳过，原物料不动。
+                  </p>
+                  <p className="max-h-40 overflow-y-auto text-[12.5px] leading-relaxed text-ink-2">
+                    {preview.oldMatches
+                      .slice(0, 200)
+                      .map((m) => `第 ${m.row} 行 ${m.from}「${m.fromName}」→ ${m.code}「${m.name}」`)
+                      .join('；')}
+                    {preview.oldMatches.length > 200 && ` 等 ${preview.oldMatches.length} 行`}
+                  </p>
+                  <ConfirmCheck checked={preview.overwriteOld} onChange={(v) => void runPreview(v)}>
+                    <span data-testid="material-import-overwrite-old">覆盖原编号的物料（{preview.oldMatches.length} 样）</span>
+                  </ConfirmCheck>
+                </div>
+              )}
               {preview.skipped.length > 0 && <IssueList title="已存在、跳过的行" tone="lake" items={preview.skipped} testId="material-import-skipped" />}
               {preview.warnings.length > 0 && <IssueList title="提醒（照常导入）" tone="lake" items={preview.warnings} testId="material-import-warnings" />}
               {replace && preview.deactivate.length > 0 && (
@@ -329,7 +357,7 @@ function HistoryRow({ h }: { h: MaterialImportResult }) {
 
 /** 一句话：建了、更新了、停用了几样 */
 function resultTitle(r: MaterialImportResult) {
-  if (r.mode !== 'replace') return `建了 ${r.createdCount} 样`;
+  if (r.mode !== 'replace') return r.updatedCount > 0 ? `建了 ${r.createdCount} 样，覆盖原编号的 ${r.updatedCount} 样` : `建了 ${r.createdCount} 样`;
   const renamed = r.renamedCount > 0 ? `（其中改编码 ${r.renamedCount}）` : '';
   return `全部覆盖：建了 ${r.createdCount} 样、更新 ${r.updatedCount} 样${renamed}、停用 ${r.deactivatedCount} 样`;
 }

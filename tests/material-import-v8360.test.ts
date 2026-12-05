@@ -1,7 +1,7 @@
 // 8.3.60 物料导入（店主 2026-12-05，docs/ERP_V11.md 第 4.3 节）：
 //   · 认三种表：SCM 商品分类明细（标题两行、第 3 行表头）、物资编码总表 / SKU 编码清单（标题在上、第一列空着、两张工作表内容一样只读第一张）、原来的模板；
 //     分类 = 物资大类/物资子类，备注拼上使用对象、采购状态、区域、用途；年采购单价四舍五入到分记参考价；单位空着按「个」建并提醒；新编号待确认的行不建
-//   · 追加：编码（或原物品编号）已有的跳过；全部覆盖：编码已有的按表更新并启用、原物品编号对上的改成新编号、表里没有的停用、
+//   · 追加：编码已有的跳过，原物品编号已有的预览里问要不要覆盖（勾了改成新编号并按表更新，不勾跳过）；全部覆盖：编码已有的按表更新并启用、原物品编号对上的改成新编号、表里没有的停用、
 //     有问题的行对得上的原物料保留不动、已有流水的不改库存单位；要页面确认；同一个文件追加过还能再全部覆盖一次，全部覆盖同一个文件只写一次
 //   · 模板是 SCM 商品分类明细的样式，下载下来原样导入认得出
 
@@ -185,5 +185,42 @@ describe('导入', () => {
 
     const list = await api(ctx.app, ctx.owner, 'GET', '/api/inventory/material-imports');
     expect(list.body[0]).toMatchObject({ id: ap.body.import.id, mode: 'replace', deactivatedCount: off.length });
+  });
+
+  it('追加时原物品编号已有的：预览列出来问要不要覆盖，不勾跳过，勾了把原物料改成新编号并按表更新', async () => {
+    const old = await material('0416009100', '旧编码的拖把');
+    const book = xlsx([
+      {
+        name: '明细表',
+        rows: [
+          ['SCM 商品分类明细'],
+          [],
+          SCM_HEAD,
+          ['0411009100', '物料类', '清洁用具', '0416009100', '拖把', '把', 3, 25, 75, '0411', '重新编码', '换类', 30, 'B'],
+          ['0411009101', '物料类', '清洁用具', null, '水桶', '个', 3, 12, 36, '0411', '重新编码', '新增', 31, 'B'],
+        ],
+      },
+    ]);
+    const body = upload('追加带原编号.xlsx', book, 'append');
+    const pv = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', body);
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body.overwriteOld).toBe(false);
+    expect(pv.body.oldMatches).toEqual([{ row: 4, code: '0411009100', name: '拖把', from: '0416009100', fromName: '旧编码的拖把' }]);
+    expect(pv.body.skipped).toEqual([expect.objectContaining({ row: 4, message: expect.stringContaining('覆盖原编号的物料') })]);
+    expect(pv.body.ready.map((r: { code: string }) => r.code)).toEqual(['0411009101']);
+
+    const pv2 = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', { ...body, overwriteOld: true });
+    expect(pv2.body.overwriteOld).toBe(true);
+    expect(pv2.body.oldMatches).toHaveLength(1);
+    expect(pv2.body.skipped).toEqual([]);
+    expect(pv2.body.updates).toEqual([{ row: 4, code: '0411009100', name: '拖把', from: '0416009100' }]);
+    expect(pv2.body.deactivate).toEqual([]);
+
+    const ap = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...body, overwriteOld: true, clientKey: randomUUID() });
+    expect(ap.status, JSON.stringify(ap.body)).toBe(201);
+    expect(ap.body.import).toMatchObject({ mode: 'append', createdCount: 1, updatedCount: 1, renamedCount: 1, deactivatedCount: 0 });
+    expect(await row('0416009100')).toBeUndefined();
+    expect(await row('0411009100')).toMatchObject({ id: old.id, name: '拖把', category: '物料类/清洁用具', inventoryUnit: '把', refPriceCents: 2500 });
+    expect(await row('0411009101')).toMatchObject({ name: '水桶' });
   });
 });

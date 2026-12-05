@@ -17,6 +17,7 @@ import {
   MATERIAL_TEMPLATE_COLUMNS,
   type MaterialImportIssue,
   type MaterialImportMode,
+  type MaterialImportOldMatch,
   type MaterialImportPreview,
   type MaterialImportResult,
 } from '@shared/inventory';
@@ -44,6 +45,8 @@ const FileFields = z.object({
   xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
   encoding: z.string().max(16).default(''),
   mode: z.enum(MATERIAL_IMPORT_MODES, '导入方式只能选：追加、全部覆盖').default('append'),
+  /** 追加时原物品编号已有的：true = 覆盖（原物料改成新编号、按表更新），false = 跳过（店主 2026-12-05「需要提醒是否覆盖」） */
+  overwriteOld: z.boolean().default(false),
 });
 const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
 const FileInput = FileFields.refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
@@ -108,6 +111,7 @@ interface Plan {
   skipped: MaterialImportIssue[];
   failed: MaterialImportIssue[];
   warnings: MaterialImportIssue[];
+  oldMatches: MaterialImportOldMatch[];
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -234,7 +238,7 @@ const loadExisting = (db: Db) => db<Existing[]>`
   FROM materials m ORDER BY m.id`;
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
-async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: MaterialImportMode): Promise<Plan> {
+async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: MaterialImportMode, overwriteOld = false): Promise<Plan> {
   const sheet = readMaterialSheet(f);
   const fmt = materialFormat(sheet.header);
   const scm = fmt.kind === 'scm';
@@ -252,6 +256,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: Mate
   const lines = sheet.rows.map((r) => readLine(r, fmt, supplierByCode));
 
   const skipped: MaterialImportIssue[] = [];
+  const oldMatches: Plan['oldMatches'] = [];
   const target = new Map<Line, { m: Existing; from: string | null }>();
   const claimed = new Set<number>();
   const seenCodes = new Map<string, number>();
@@ -267,12 +272,15 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: Mate
       return false;
     }
     if (mode === 'append' && old) {
-      skipped.push({ row: l.row, code: l.code, message: `原物品编号 ${l.oldCode} 已有物料「${old.name}」，跳过（要换成新编号请选「全部覆盖」，或在物料档案里改编码）` });
-      return false;
+      oldMatches.push({ row: l.row, code: l.code, name: l.name, from: old.code, fromName: old.name });
+      if (!overwriteOld) {
+        skipped.push({ row: l.row, code: l.code, message: `原物品编号 ${l.oldCode} 已有物料「${old.name}」，跳过（要覆盖请在预览里勾「覆盖原编号的物料」）` });
+        return false;
+      }
     }
     return true;
   });
-  // 全部覆盖：先按编码对上已有的，再按原物品编号对上还没被别的行对上的（改成新编号）
+  // 全部覆盖：先按编码对上已有的，再按原物品编号对上还没被别的行对上的（改成新编号）；追加时勾了覆盖的只按原物品编号对
   if (mode === 'replace') {
     for (const l of live) {
       const hit = l.code ? byCode.get(l.code) : undefined;
@@ -281,6 +289,8 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: Mate
         claimed.add(hit.id);
       }
     }
+  }
+  if (mode === 'replace' || overwriteOld) {
     for (const l of live) {
       if (target.has(l) || l.problems.length || !l.oldCode || (l.code && byCode.has(l.code))) continue;
       const old = byCode.get(l.oldCode);
@@ -290,13 +300,23 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: Mate
       }
     }
   }
+  // 追加：原编号的物料已经被前面一行对上了的，这一行跳过（不另建一个新编码的同一样东西）
+  const live2 =
+    mode === 'append'
+      ? live.filter((l) => {
+          const old = l.oldCode ? byCode.get(l.oldCode) : undefined;
+          if (!old || target.has(l) || l.problems.length) return true;
+          skipped.push({ row: l.row, code: l.code, message: `原物品编号 ${l.oldCode} 的物料已由别的行覆盖，跳过` });
+          return false;
+        })
+      : live;
   const seenBarcodes = new Map<string, number>();
   const ready: Ready[] = [];
   const updates: Upd[] = [];
   const failed: MaterialImportIssue[] = [];
   const warnings: MaterialImportIssue[] = [];
   const protectedIds = new Set<number>();
-  for (const l of live) {
+  for (const l of live2) {
     const t = target.get(l)?.m ?? null;
     const bc = l.patch.barcode;
     if (bc && barcodeOwner.has(bc) && barcodeOwner.get(bc) !== t?.id) l.problems.push(`条形码 ${bc} 已用在别的物料上`);
@@ -328,7 +348,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: Mate
   }
   // 表里没有的停用（对上了、但那一行有问题的不更新也不停用，claimed 里已经算上）
   const deactivate = mode === 'replace' ? existing.filter((m) => m.active && !claimed.has(m.id) && !protectedIds.has(m.id)) : [];
-  return { sheet, format: fmt.kind, ready, updates, deactivate, skipped, failed, warnings };
+  return { sheet, format: fmt.kind, ready, updates, deactivate, skipped, failed, warnings, oldMatches };
 }
 
 async function duplicateOf(db: Db, sha256: string, mode: MaterialImportMode): Promise<MaterialImportPreview['duplicateOf']> {
@@ -340,7 +360,7 @@ async function duplicateOf(db: Db, sha256: string, mode: MaterialImportMode): Pr
 
 export async function previewMaterialImport(deps: Deps, raw: unknown): Promise<MaterialImportPreview> {
   const f = parse(FileInput, raw);
-  const p = await plan(deps.sql, f, f.mode);
+  const p = await plan(deps.sql, f, f.mode, f.overwriteOld);
   return {
     fileName: f.fileName,
     fileSha256: p.sheet.sha256,
@@ -354,6 +374,8 @@ export async function previewMaterialImport(deps: Deps, raw: unknown): Promise<M
     skipped: p.skipped,
     failed: p.failed,
     warnings: p.warnings,
+    oldMatches: p.oldMatches,
+    overwriteOld: f.mode === 'append' && f.overwriteOld,
     duplicateOf: await duplicateOf(deps.sql, p.sheet.sha256, f.mode),
   };
 }
@@ -511,8 +533,9 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
       return { id: dup.id, replayed: true };
     }
     // 全部覆盖要改、要停用已有的物料：按 id 升序锁住全部物料（与库存收发同一个顺序，docs/LOCKING.md），锁住以后再算一遍
-    if (mode === 'replace') await tx`SELECT id FROM materials ORDER BY id FOR UPDATE`;
-    const p = await plan(tx, f, mode);
+    // 追加时勾了「覆盖原编号的物料」也要改已有的物料，同样先锁
+    if (mode === 'replace' || f.overwriteOld) await tx`SELECT id FROM materials ORDER BY id FOR UPDATE`;
+    const p = await plan(tx, f, mode, f.overwriteOld);
     if (!p.ready.length && !p.updates.length) {
       throw unprocessable('IMPORT_NOTHING', `没有能导入的物料：${p.skipped.length} 行编码已存在、${p.failed.length} 行有问题`, { skipped: p.skipped, failed: p.failed });
     }

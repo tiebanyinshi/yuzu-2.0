@@ -764,7 +764,7 @@ export const MATERIAL_IMPORT_MAX_ROWS = 5000;
 
 /**
  * 导入方式（8.3.60，店主 2026-12-05）：
- *   · append 追加：只建新编码的物料，编码（或原物品编号）已有的跳过，不动原来的物料；
+ *   · append 追加：只建新编码的物料，编码已有的跳过；原物品编号已有的预览里问要不要覆盖（覆盖 = 原物料改成新编号、按表更新，不覆盖 = 跳过）；
  *   · replace 全部覆盖：只保留这次导入的物料——编码已有的按表更新、原物品编号已有的改成新编号再更新、没有的新建，
  *     表里没有的物料一律停用（有库存流水，不能删，停用后档案里默认看不到，要用再启用）。
  */
@@ -805,6 +805,15 @@ export interface MaterialImportUpdate {
   from: string | null;
 }
 
+/** 追加时原物品编号已有的一行（店主 2026-12-05「需要提醒是否覆盖」）：from / fromName 是已有的那样物料 */
+export interface MaterialImportOldMatch {
+  row: number;
+  code: string;
+  name: string;
+  from: string;
+  fromName: string;
+}
+
 /** 全部覆盖时要停用的一样（表里没有）；hasStock：还有库存 */
 export interface MaterialImportDeactivate {
   code: string;
@@ -827,6 +836,10 @@ export interface MaterialImportPreview {
   skipped: MaterialImportIssue[];
   failed: MaterialImportIssue[];
   warnings: MaterialImportIssue[];
+  /** 追加时原物品编号已有的行（不管勾没勾覆盖都列出来，页面上问要不要覆盖） */
+  oldMatches: MaterialImportOldMatch[];
+  /** 这次预览是不是按「覆盖原编号的物料」算的 */
+  overwriteOld: boolean;
   duplicateOf: { id: number; createdAt: string; createdByName: string } | null;
 }
 
