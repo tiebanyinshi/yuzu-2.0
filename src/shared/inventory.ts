@@ -759,25 +759,74 @@ export const MATERIAL_IMPORT_COLUMNS = [
   '备注',
 ] as const;
 export const MATERIAL_IMPORT_REQUIRED = ['编码', '名称', '库存单位'] as const;
-/** 一份文件最多多少行 */
-export const MATERIAL_IMPORT_MAX_ROWS = 2000;
+/** 一份文件最多多少行（8.3.60 起 5000：SCM 商品分类明细一份 4300 行） */
+export const MATERIAL_IMPORT_MAX_ROWS = 5000;
+
+/**
+ * 导入方式（8.3.60，店主 2026-12-05）：
+ *   · append 追加：只建新编码的物料，编码（或原物品编号）已有的跳过，不动原来的物料；
+ *   · replace 全部覆盖：只保留这次导入的物料——编码已有的按表更新、原物品编号已有的改成新编号再更新、没有的新建，
+ *     表里没有的物料一律停用（有库存流水，不能删，停用后档案里默认看不到，要用再启用）。
+ */
+export const MATERIAL_IMPORT_MODES = ['append', 'replace'] as const;
+export type MaterialImportMode = (typeof MATERIAL_IMPORT_MODES)[number];
+export const MATERIAL_IMPORT_MODE_LABELS: Record<MaterialImportMode, string> = { append: '追加', replace: '全部覆盖' };
+
+/** 下载的模板（8.3.60 改成 SCM 商品分类明细的样式，店主 2026-12-05「下载模版也改成第一个表格这种形式」）：标题、说明两行，第 3 行是表头 */
+export const MATERIAL_TEMPLATE_COLUMNS = [
+  '新物品编号',
+  '物资大类',
+  '物资子类',
+  '原物品编号',
+  '物品名称',
+  '单位',
+  '年采购数量',
+  '年采购单价',
+  '年采购金额',
+  '大类与子类码',
+  '处理结果',
+  '分类说明',
+  '原表行号',
+  '分类',
+] as const;
 
 export interface MaterialImportIssue {
-  /** 文件里的行号（表头是第 1 行） */
+  /** 文件里的行号（Excel 的行号；CSV 表头是第 1 行） */
   row: number;
   code: string;
   message: string;
 }
 
-/** 预览：能建的、要跳过的（编码已存在）、有问题的（写入时不建，导入记录里留着行号与原因） */
+/** 全部覆盖时按表更新的一样：from 有值 = 原物品编号改成新编号 */
+export interface MaterialImportUpdate {
+  row: number;
+  code: string;
+  name: string;
+  from: string | null;
+}
+
+/** 全部覆盖时要停用的一样（表里没有）；hasStock：还有库存 */
+export interface MaterialImportDeactivate {
+  code: string;
+  name: string;
+  hasStock: boolean;
+}
+
+/** 预览：能建的、要更新的、要停用的、要跳过的、有问题的（写入时不建、不改），以及只提醒不拦的 */
 export interface MaterialImportPreview {
   fileName: string;
   fileSha256: string;
   encoding: string;
   rowCount: number;
+  mode: MaterialImportMode;
+  /** 认出来的表：scm = SCM 商品分类明细 / 物资编码总表这类，plain = 原来的模板 */
+  format: 'scm' | 'plain';
   ready: { row: number; code: string; name: string }[];
+  updates: MaterialImportUpdate[];
+  deactivate: MaterialImportDeactivate[];
   skipped: MaterialImportIssue[];
   failed: MaterialImportIssue[];
+  warnings: MaterialImportIssue[];
   duplicateOf: { id: number; createdAt: string; createdByName: string } | null;
 }
 
@@ -785,9 +834,17 @@ export interface MaterialImportResult {
   id: number;
   fileName: string;
   rowCount: number;
+  mode: MaterialImportMode;
   createdCount: number;
+  updatedCount: number;
+  /** 其中按原物品编号改了编码的 */
+  renamedCount: number;
+  deactivatedCount: number;
+  /** 停用的物料（导入记录列表里最多带 200 样，看单次记录是全部） */
+  deactivated: { code: string; name: string }[];
   skipped: MaterialImportIssue[];
   failed: MaterialImportIssue[];
+  warnings: MaterialImportIssue[];
   createdByName: string;
   createdAt: string;
 }

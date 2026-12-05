@@ -9,7 +9,17 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { MATERIAL_IMPORT_COLUMNS, MATERIAL_IMPORT_MAX_ROWS, MATERIAL_IMPORT_REQUIRED, type MaterialImportIssue, type MaterialImportPreview, type MaterialImportResult } from '@shared/inventory';
+import {
+  MATERIAL_IMPORT_COLUMNS,
+  MATERIAL_IMPORT_MAX_ROWS,
+  MATERIAL_IMPORT_MODES,
+  MATERIAL_IMPORT_REQUIRED,
+  MATERIAL_TEMPLATE_COLUMNS,
+  type MaterialImportIssue,
+  type MaterialImportMode,
+  type MaterialImportPreview,
+  type MaterialImportResult,
+} from '@shared/inventory';
 import { parseYuan } from '@shared/money';
 import { parseQty } from '@shared/quantity';
 import type { Db, Tx } from '../../db';
@@ -22,30 +32,82 @@ import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { readSheet, type Sheet } from '../../lib/sheet-read';
 import { parse } from '../../lib/validate';
-import { buildXlsx } from '../../lib/xlsx';
+import { buildWorkbook } from '../../lib/xlsx';
 import { erpOpAbandoned } from '../erp-ops';
 import { setTxTimeouts } from './common';
 import { MaterialInput } from './master';
+import { isMaterialHeader, materialFormat, roundYuanToCents, scmCategory, scmCode, scmNote, type MaterialSheetFormat } from './material-import-format';
 
 const FileFields = z.object({
   fileName: z.string().trim().min(1, '缺少文件名').max(200, '文件名太长'),
   csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
   xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
   encoding: z.string().max(16).default(''),
+  mode: z.enum(MATERIAL_IMPORT_MODES, '导入方式只能选：追加、全部覆盖').default('append'),
 });
 const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
 const FileInput = FileFields.refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
-const ApplyInput = FileFields.extend({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') }).refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
+const ApplyInput = FileFields.extend({
+  clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
+  /** 全部覆盖要页面上再确认一次（会停用表里没有的物料） */
+  confirmReplace: z.boolean().default(false),
+})
+  .refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] })
+  .refine((f) => f.mode !== 'replace' || f.confirmReplace, { message: '全部覆盖会停用表里没有的物料，请先在页面上确认', path: ['confirmReplace'] });
 
 const YES = new Set(['是', '管', 'Y', 'y', 'yes', 'YES', '1', '√', '✓']);
 const NO = new Set(['', '否', '不管', 'N', 'n', 'no', 'NO', '0']);
+const KIND: Record<MaterialImportMode, string> = { append: 'materials', replace: 'materials_replace' };
+const SKIP_HINT = '导入不覆盖，要改请在物料档案里改，或选「全部覆盖」';
 
+/** 文件里一行能改到物料上的值；null = 文件里没写，建新物料按默认、更新已有的保持原样 */
+interface Patch {
+  category: string | null;
+  specification: string | null;
+  inventoryUnit: string | null;
+  decimals: number | null;
+  purchaseUnit: string | null;
+  purchaseFactorMilli: number | null;
+  refPriceCents: number | null;
+  defaultSupplierId: number | null;
+  lowStockMilli: number | null;
+  expiryTracked: boolean | null;
+  shelfLifeDays: number | null;
+  location: string | null;
+  barcode: string | null;
+  note: string | null;
+}
+interface Line {
+  row: number;
+  code: string;
+  oldCode: string;
+  name: string;
+  patch: Patch;
+  problems: string[];
+  warnings: string[];
+}
 type Ready = { row: number; code: string; name: string; input: z.infer<typeof MaterialInput> };
+type Upd = { row: number; id: number; code: string; name: string; from: string | null; patch: Patch };
+interface Existing {
+  id: number;
+  code: string;
+  name: string;
+  active: boolean;
+  inventoryUnit: string;
+  decimals: number;
+  hasMoves: boolean;
+  barcode: string | null;
+  stockMilli: number;
+}
 interface Plan {
   sheet: Sheet;
+  format: 'scm' | 'plain';
   ready: Ready[];
+  updates: Upd[];
+  deactivate: Existing[];
   skipped: MaterialImportIssue[];
   failed: MaterialImportIssue[];
+  warnings: MaterialImportIssue[];
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -65,182 +127,371 @@ const FIELD_LABELS: Record<string, string> = {
   note: '备注',
 };
 
-/** 解析并逐行校验（预览与写入用同一套；写入时在事务里再查一次） */
-async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }): Promise<Plan> {
-  const sheet = readSheet(f);
-  const col = new Map(MATERIAL_IMPORT_COLUMNS.map((c) => [c as string, sheet.header.indexOf(c)]));
-  const missing = MATERIAL_IMPORT_REQUIRED.filter((c) => col.get(c)! < 0);
-  if (missing.length) throw unprocessable('IMPORT_HEADER', `表头缺少「${missing.join('」「')}」列（模板的列：${MATERIAL_IMPORT_COLUMNS.join('、')}）`);
-  if (sheet.rows.length === 0) throw unprocessable('IMPORT_EMPTY', '文件里只有表头，没有要导入的行');
-  if (sheet.rows.length > MATERIAL_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一份文件最多 ${MATERIAL_IMPORT_MAX_ROWS} 行，请分批导入`);
-  const cell = (r: Sheet['rows'][number], name: string) => {
-    const i = col.get(name) ?? -1;
-    return i >= 0 ? (r.cells[i] ?? '').trim() : '';
+const readMaterialSheet = (f: { csv?: string; xlsxBase64?: string }) => readSheet(f, { findHeader: isMaterialHeader, headerScan: 12, anySheet: true });
+
+/** 一行读成文件里写的值与问题（不看库；编码有没有、条形码撞没撞在后面看） */
+function readLine(r: Sheet['rows'][number], fmt: MaterialSheetFormat, supplierByCode: Map<string, { id: number; active: boolean }>): Line {
+  const cell = (name: string) => {
+    const i = fmt.col.get(name);
+    return i === undefined ? '' : (r.cells[i] ?? '').trim();
   };
-  const existingCodes = new Set((await db<{ code: string }[]>`SELECT code FROM materials`).map((m) => m.code));
-  const existingBarcodes = new Set((await db<{ barcode: string }[]>`SELECT barcode FROM materials WHERE barcode IS NOT NULL`).map((m) => m.barcode));
-  const supplierByCode = new Map((await db<{ id: number; code: string; active: boolean }[]>`SELECT id, code, active FROM suppliers`).map((s) => [s.code, s]));
-  const seenCodes = new Map<string, number>();
-  const seenBarcodes = new Map<string, number>();
-  const ready: Ready[] = [];
-  const skipped: MaterialImportIssue[] = [];
-  const failed: MaterialImportIssue[] = [];
-  for (const r of sheet.rows) {
-    const code = cell(r, '编码');
-    const name = cell(r, '名称');
-    if (code && existingCodes.has(code)) {
-      skipped.push({ row: r.row, code, message: `编码 ${code} 已有物料，跳过（导入不覆盖，要改请在物料档案里改）` });
-      continue;
-    }
-    const p: string[] = [];
-    if (code && seenCodes.has(code)) p.push(`编码 ${code} 与第 ${seenCodes.get(code)} 行重复`);
-    if (code) seenCodes.set(code, r.row);
-    const decimalsText = cell(r, '小数位');
-    const decimals = decimalsText === '' ? 0 : /^[0-3]$/.test(decimalsText) ? Number(decimalsText) : null;
-    if (decimals === null) p.push(`小数位「${decimalsText}」只能是 0–3`);
-    const d = decimals ?? 3;
-    const unit = cell(r, '库存单位');
-    const factorText = cell(r, '换算');
-    const factor = factorText === '' ? 1000 : parseQty(factorText, 3);
-    if (factor === null || factor <= 0) p.push(`换算「${factorText}」要是大于 0 的数（1 个采购单位合多少库存单位）`);
-    const priceText = cell(r, '参考价（元）').replace(/[¥￥元]/g, '');
-    const price = priceText === '' ? null : parseYuan(priceText);
-    if (priceText !== '' && (price === null || price < 0)) p.push(`参考价「${priceText}」不对（写元，最多 2 位小数）`);
-    const lowText = cell(r, '低库存提醒');
-    const low = lowText === '' ? null : parseQty(lowText, d);
-    if (lowText !== '' && (low === null || low < 0)) p.push(`低库存提醒「${lowText}」不对（最多 ${d} 位小数）`);
-    const supplierCode = cell(r, '默认供应商编码');
-    const supplier = supplierCode ? supplierByCode.get(supplierCode) : undefined;
-    if (supplierCode && !supplier) p.push(`没有编码为 ${supplierCode} 的供应商`);
-    else if (supplier && !supplier.active) p.push(`供应商 ${supplierCode} 已停用`);
-    const expiryText = cell(r, '管效期');
-    const expiry = YES.has(expiryText) ? true : NO.has(expiryText) ? false : null;
-    if (expiry === null) p.push(`管效期「${expiryText}」写「是」或「否」（空着按否）`);
-    const shelfText = cell(r, '保质期天数');
-    const shelf = shelfText === '' ? null : /^\d+$/.test(shelfText) ? Number(shelfText) : NaN;
-    if (Number.isNaN(shelf)) p.push(`保质期天数「${shelfText}」要是整数`);
-    const barcode = cell(r, '条形码');
-    if (barcode && existingBarcodes.has(barcode)) p.push(`条形码 ${barcode} 已用在别的物料上`);
-    else if (barcode && seenBarcodes.has(barcode)) p.push(`条形码 ${barcode} 与第 ${seenBarcodes.get(barcode)} 行重复`);
-    if (barcode) seenBarcodes.set(barcode, r.row);
-    const raw = {
-      code,
-      name,
-      category: cell(r, '分类'),
-      specification: cell(r, '规格'),
-      inventoryUnit: unit,
-      decimals: decimals ?? 0,
-      purchaseUnit: cell(r, '采购单位') || unit,
-      purchaseFactorMilli: factor ?? 1000,
-      refPriceCents: price,
-      defaultSupplierId: supplier?.id ?? null,
-      lowStockMilli: low,
-      expiryTracked: expiry ?? false,
-      shelfLifeDays: Number.isNaN(shelf) ? null : shelf,
-      location: cell(r, '库位'),
-      barcode,
-      note: cell(r, '备注'),
-    };
-    const checked = MaterialInput.safeParse(raw);
-    if (!checked.success) {
-      for (const issue of checked.error.issues) {
-        const label = FIELD_LABELS[String(issue.path[0] ?? '')];
-        const msg = label && !issue.message.includes(label) ? `${label}：${issue.message}` : issue.message;
-        if (!p.includes(msg)) p.push(msg);
-      }
-    }
-    if (p.length || !checked.success) failed.push({ row: r.row, code, message: p.join('；') });
-    else ready.push({ row: r.row, code, name, input: checked.data });
-  }
-  return { sheet, ready, skipped, failed };
+  const scm = fmt.kind === 'scm';
+  const code = scm ? scmCode(cell('编码')) : cell('编码');
+  const oldCode = scm ? scmCode(cell('原编码')) : cell('原编码');
+  const p: string[] = [];
+  const w: string[] = [];
+  if (scm && !code) p.push(cell('处理结果').includes('待确认') ? '新编号还没定（处理结果：待确认），定了编号再导入' : '编码空着');
+  const decimalsText = cell('小数位');
+  const decimals = decimalsText === '' ? null : /^[0-3]$/.test(decimalsText) ? Number(decimalsText) : NaN;
+  if (Number.isNaN(decimals)) p.push(`小数位「${decimalsText}」只能是 0–3`);
+  const d = decimals === null || Number.isNaN(decimals) ? 3 : decimals;
+  const factorText = cell('换算');
+  const factor = factorText === '' ? null : parseQty(factorText, 3);
+  if (factorText !== '' && (factor === null || factor <= 0)) p.push(`换算「${factorText}」要是大于 0 的数（1 个采购单位合多少库存单位）`);
+  const priceText = cell('参考价（元）').replace(/[¥￥元]/g, '');
+  const price = priceText === '' ? null : scm ? (roundYuanToCents(priceText) ?? NaN) : (parseYuan(priceText) ?? NaN);
+  if (price !== null && (Number.isNaN(price) || price < 0)) p.push(`参考价「${priceText}」不对（写元${scm ? '' : '，最多 2 位小数'}）`);
+  const lowText = cell('低库存提醒');
+  const low = lowText === '' ? null : parseQty(lowText, d);
+  if (lowText !== '' && (low === null || low < 0)) p.push(`低库存提醒「${lowText}」不对（最多 ${d} 位小数）`);
+  const supplierCode = cell('默认供应商编码');
+  const supplier = supplierCode ? supplierByCode.get(supplierCode) : undefined;
+  if (supplierCode && !supplier) p.push(`没有编码为 ${supplierCode} 的供应商`);
+  else if (supplier && !supplier.active) p.push(`供应商 ${supplierCode} 已停用`);
+  const expiryText = cell('管效期');
+  const expiry = YES.has(expiryText) ? true : NO.has(expiryText) ? false : null;
+  if (expiry === null) p.push(`管效期「${expiryText}」写「是」或「否」（空着按否）`);
+  const shelfText = cell('保质期天数');
+  const shelf = shelfText === '' ? null : /^\d+$/.test(shelfText) ? Number(shelfText) : NaN;
+  if (Number.isNaN(shelf)) p.push(`保质期天数「${shelfText}」要是整数`);
+  const category = scm ? scmCategory(cell('大类'), cell('子类')) : cell('分类');
+  const note = scm ? scmNote({ user: cell('使用对象'), status: cell('采购状态'), area: cell('区域'), purpose: cell('用途'), note: cell('备注') }) : cell('备注');
+  return {
+    row: r.row,
+    code,
+    oldCode: oldCode !== code ? oldCode : '',
+    name: cell('名称'),
+    problems: p,
+    warnings: w,
+    patch: {
+      category: category || null,
+      specification: cell('规格') || null,
+      inventoryUnit: cell('库存单位') || null,
+      decimals: decimals === null || Number.isNaN(decimals) ? null : decimals,
+      purchaseUnit: cell('采购单位') || null,
+      purchaseFactorMilli: factor !== null && factor > 0 ? factor : null,
+      refPriceCents: price !== null && !Number.isNaN(price) && price >= 0 ? price : null,
+      defaultSupplierId: supplier?.active ? supplier.id : null,
+      lowStockMilli: low !== null && low >= 0 ? low : null,
+      expiryTracked: expiryText === '' ? null : expiry,
+      shelfLifeDays: shelf === null || Number.isNaN(shelf) ? null : shelf,
+      location: cell('库位') || null,
+      barcode: cell('条形码') || null,
+      note: note || null,
+    },
+  };
 }
 
-async function duplicateOf(db: Db, sha256: string): Promise<MaterialImportPreview['duplicateOf']> {
+/** 用手工建物料的同一套校验核一遍（更新已有的：单位、小数位没写的按原物料的算） */
+function validate(l: Line, scm: boolean, target: Existing | null) {
+  const pt = l.patch;
+  const unit = pt.inventoryUnit ?? target?.inventoryUnit ?? (scm ? '个' : '');
+  const raw = {
+    code: l.code,
+    name: l.name,
+    category: pt.category ?? '',
+    specification: pt.specification ?? '',
+    inventoryUnit: unit,
+    decimals: pt.decimals ?? target?.decimals ?? 0,
+    purchaseUnit: pt.purchaseUnit ?? unit,
+    purchaseFactorMilli: pt.purchaseFactorMilli ?? 1000,
+    refPriceCents: pt.refPriceCents,
+    defaultSupplierId: pt.defaultSupplierId,
+    lowStockMilli: pt.lowStockMilli,
+    expiryTracked: pt.expiryTracked ?? false,
+    shelfLifeDays: pt.shelfLifeDays,
+    location: pt.location ?? '',
+    barcode: pt.barcode ?? '',
+    note: pt.note ?? '',
+  };
+  const checked = MaterialInput.safeParse(raw);
+  if (!checked.success) {
+    for (const issue of checked.error.issues) {
+      // 编码空着的前面已经写了原因（新编号待确认），不再重复「请填写物料编码」
+      if (issue.path[0] === 'code' && !l.code && l.problems.length) continue;
+      const label = FIELD_LABELS[String(issue.path[0] ?? '')];
+      const msg = label && !issue.message.includes(label) ? `${label}：${issue.message}` : issue.message;
+      if (!l.problems.includes(msg)) l.problems.push(msg);
+    }
+  }
+  return checked.success ? checked.data : null;
+}
+
+const loadExisting = (db: Db) => db<Existing[]>`
+  SELECT m.id, m.code, m.name, m.active, m.inventory_unit, m.decimals,
+         (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves,
+         m.barcode, m.stock_milli
+  FROM materials m ORDER BY m.id`;
+
+/** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
+async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, mode: MaterialImportMode): Promise<Plan> {
+  const sheet = readMaterialSheet(f);
+  const fmt = materialFormat(sheet.header);
+  const scm = fmt.kind === 'scm';
+  const required = scm ? ['编码', '名称'] : [...MATERIAL_IMPORT_REQUIRED];
+  const missing = required.filter((c) => !fmt.has(c));
+  if (missing.length) {
+    throw unprocessable('IMPORT_HEADER', `表头缺少「${missing.join('」「')}」列（认得的表：下载的模板、SCM 商品分类明细、物资编码总表；或原来的列：${MATERIAL_IMPORT_COLUMNS.join('、')}）`);
+  }
+  if (sheet.rows.length === 0) throw unprocessable('IMPORT_EMPTY', '文件里只有表头，没有要导入的行');
+  if (sheet.rows.length > MATERIAL_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一份文件最多 ${MATERIAL_IMPORT_MAX_ROWS} 行，请分批导入`);
+  const existing = await loadExisting(db);
+  const byCode = new Map(existing.map((m) => [m.code, m]));
+  const barcodeOwner = new Map(existing.filter((m) => m.barcode).map((m) => [m.barcode!, m.id]));
+  const supplierByCode = new Map((await db<{ id: number; code: string; active: boolean }[]>`SELECT id, code, active FROM suppliers`).map((s) => [s.code, s]));
+  const lines = sheet.rows.map((r) => readLine(r, fmt, supplierByCode));
+
+  const skipped: MaterialImportIssue[] = [];
+  const target = new Map<Line, { m: Existing; from: string | null }>();
+  const claimed = new Set<number>();
+  const seenCodes = new Map<string, number>();
+  for (const l of lines) {
+    if (l.code && seenCodes.has(l.code)) l.problems.push(`编码 ${l.code} 与第 ${seenCodes.get(l.code)} 行重复`);
+    if (l.code) seenCodes.set(l.code, l.row);
+  }
+  const live = lines.filter((l) => {
+    const hit = l.code ? byCode.get(l.code) : undefined;
+    const old = l.oldCode ? byCode.get(l.oldCode) : undefined;
+    if (mode === 'append' && hit) {
+      skipped.push({ row: l.row, code: l.code, message: `编码 ${l.code} 已有物料，跳过（${SKIP_HINT}）` });
+      return false;
+    }
+    if (mode === 'append' && old) {
+      skipped.push({ row: l.row, code: l.code, message: `原物品编号 ${l.oldCode} 已有物料「${old.name}」，跳过（要换成新编号请选「全部覆盖」，或在物料档案里改编码）` });
+      return false;
+    }
+    return true;
+  });
+  // 全部覆盖：先按编码对上已有的，再按原物品编号对上还没被别的行对上的（改成新编号）
+  if (mode === 'replace') {
+    for (const l of live) {
+      const hit = l.code ? byCode.get(l.code) : undefined;
+      if (hit && !l.problems.length) {
+        target.set(l, { m: hit, from: null });
+        claimed.add(hit.id);
+      }
+    }
+    for (const l of live) {
+      if (target.has(l) || l.problems.length || !l.oldCode || (l.code && byCode.has(l.code))) continue;
+      const old = byCode.get(l.oldCode);
+      if (old && !claimed.has(old.id)) {
+        target.set(l, { m: old, from: old.code });
+        claimed.add(old.id);
+      }
+    }
+  }
+  const seenBarcodes = new Map<string, number>();
+  const ready: Ready[] = [];
+  const updates: Upd[] = [];
+  const failed: MaterialImportIssue[] = [];
+  const warnings: MaterialImportIssue[] = [];
+  const protectedIds = new Set<number>();
+  for (const l of live) {
+    const t = target.get(l)?.m ?? null;
+    const bc = l.patch.barcode;
+    if (bc && barcodeOwner.has(bc) && barcodeOwner.get(bc) !== t?.id) l.problems.push(`条形码 ${bc} 已用在别的物料上`);
+    else if (bc && seenBarcodes.has(bc)) l.problems.push(`条形码 ${bc} 与第 ${seenBarcodes.get(bc)} 行重复`);
+    if (bc) seenBarcodes.set(bc, l.row);
+    if (t) {
+      // 已有库存流水的不能改库存单位、不能减少小数位（同手工改物料，master.ts）
+      if (t.hasMoves && l.patch.inventoryUnit && l.patch.inventoryUnit !== t.inventoryUnit) {
+        l.warnings.push(`已有库存流水，库存单位保持「${t.inventoryUnit}」不改（表里写的是「${l.patch.inventoryUnit}」）`);
+        l.patch.inventoryUnit = null;
+      }
+      if (t.hasMoves && l.patch.decimals !== null && l.patch.decimals < t.decimals) {
+        l.warnings.push(`已有库存流水，小数位保持 ${t.decimals} 不减少`);
+        l.patch.decimals = null;
+      }
+    } else if (scm && !l.patch.inventoryUnit) l.warnings.push('单位空着，暂按「个」建，请到物料档案核对（还没有出入库前可以改单位）');
+    const input = validate(l, scm, t);
+    for (const message of l.warnings) warnings.push({ row: l.row, code: l.code, message });
+    if (l.problems.length || !input) {
+      // 有问题的行：全部覆盖时它对得上的原物料保留不动、不停用
+      const keep = (l.code && byCode.get(l.code)) || (l.oldCode && byCode.get(l.oldCode)) || null;
+      if (keep && mode === 'replace') protectedIds.add(keep.id);
+      const kept = keep && mode === 'replace' ? `（原物料 ${keep.code}「${keep.name}」保留不动）` : '';
+      failed.push({ row: l.row, code: l.code, message: l.problems.join('；') + kept });
+      continue;
+    }
+    if (t) updates.push({ row: l.row, id: t.id, code: l.code, name: l.name, from: target.get(l)!.from, patch: l.patch });
+    else ready.push({ row: l.row, code: l.code, name: l.name, input });
+  }
+  // 表里没有的停用（对上了、但那一行有问题的不更新也不停用，claimed 里已经算上）
+  const deactivate = mode === 'replace' ? existing.filter((m) => m.active && !claimed.has(m.id) && !protectedIds.has(m.id)) : [];
+  return { sheet, format: fmt.kind, ready, updates, deactivate, skipped, failed, warnings };
+}
+
+async function duplicateOf(db: Db, sha256: string, mode: MaterialImportMode): Promise<MaterialImportPreview['duplicateOf']> {
   const [row] = await db<NonNullable<MaterialImportPreview['duplicateOf']>[]>`
     SELECT i.id, i.created_at, s.display_name AS created_by_name FROM erp_imports i JOIN staff s ON s.id = i.created_by
-    WHERE i.kind = 'materials' AND i.file_sha256 = ${sha256}`;
+    WHERE i.kind = ${KIND[mode]} AND i.file_sha256 = ${sha256}`;
   return row ?? null;
 }
 
 export async function previewMaterialImport(deps: Deps, raw: unknown): Promise<MaterialImportPreview> {
   const f = parse(FileInput, raw);
-  const p = await plan(deps.sql, f);
+  const p = await plan(deps.sql, f, f.mode);
   return {
     fileName: f.fileName,
     fileSha256: p.sheet.sha256,
     encoding: f.xlsxBase64 ? 'Excel' : f.encoding || 'UTF-8',
     rowCount: p.sheet.rows.length,
+    mode: f.mode,
+    format: p.format,
     ready: p.ready.map(({ row, code, name }) => ({ row, code, name })),
+    updates: p.updates.map(({ row, code, name, from }) => ({ row, code, name, from })),
+    deactivate: p.deactivate.map((m) => ({ code: m.code, name: m.name, hasStock: Number(m.stockMilli) !== 0 })),
     skipped: p.skipped,
     failed: p.failed,
-    duplicateOf: await duplicateOf(deps.sql, p.sheet.sha256),
+    warnings: p.warnings,
+    duplicateOf: await duplicateOf(deps.sql, p.sheet.sha256, f.mode),
   };
 }
 
-export async function getMaterialImport(db: Db, importId: number): Promise<MaterialImportResult> {
-  const [row] = await db<
-    {
-      id: number;
-      fileName: string;
-      rowCount: number;
-      result: { createdCount: number; skipped: MaterialImportIssue[]; failed: MaterialImportIssue[] } | null;
-      createdByName: string;
-      createdAt: string;
-    }[]
-  >`
+interface StoredResult {
+  mode?: MaterialImportMode;
+  createdCount: number;
+  updatedCount?: number;
+  renamedCount?: number;
+  deactivated?: { code: string; name: string }[];
+  skipped: MaterialImportIssue[];
+  failed: MaterialImportIssue[];
+  warnings?: MaterialImportIssue[];
+}
+
+export async function getMaterialImport(db: Db, importId: number, deactivatedLimit = Infinity): Promise<MaterialImportResult> {
+  const [row] = await db<{ id: number; fileName: string; rowCount: number; result: StoredResult | null; createdByName: string; createdAt: string }[]>`
     SELECT i.id, i.file_name, i.row_count, i.result, s.display_name AS created_by_name, i.created_at
-    FROM erp_imports i JOIN staff s ON s.id = i.created_by WHERE i.id = ${importId} AND i.kind = 'materials'`;
+    FROM erp_imports i JOIN staff s ON s.id = i.created_by WHERE i.id = ${importId} AND i.kind IN ('materials', 'materials_replace')`;
   if (!row) throw notFound('导入记录不存在');
-  const r = row.result ?? { createdCount: 0, skipped: [], failed: [] };
+  const r: StoredResult = row.result ?? { createdCount: 0, skipped: [], failed: [] };
+  const deactivated = r.deactivated ?? [];
   return {
     id: Number(row.id),
     fileName: row.fileName,
     rowCount: row.rowCount,
+    mode: r.mode ?? 'append',
     createdCount: r.createdCount,
+    updatedCount: r.updatedCount ?? 0,
+    renamedCount: r.renamedCount ?? 0,
+    deactivatedCount: deactivated.length,
+    deactivated: deactivated.slice(0, deactivatedLimit),
     skipped: r.skipped,
     failed: r.failed,
+    warnings: r.warnings ?? [],
     createdByName: row.createdByName,
     createdAt: row.createdAt,
   };
 }
 
 export async function listMaterialImports(db: Db): Promise<MaterialImportResult[]> {
-  const rows = await db<{ id: number }[]>`SELECT id FROM erp_imports WHERE kind = 'materials' ORDER BY id DESC LIMIT 50`;
+  const rows = await db<{ id: number }[]>`SELECT id FROM erp_imports WHERE kind IN ('materials', 'materials_replace') ORDER BY id DESC LIMIT 50`;
   const out: MaterialImportResult[] = [];
-  for (const r of rows) out.push(await getMaterialImport(db, Number(r.id)));
+  for (const r of rows) out.push(await getMaterialImport(db, Number(r.id), 200));
   return out;
 }
 
+/** 新建：一句插完；编码或条形码在预览之后被别人用了的，记成跳过或失败 */
 async function insertRows(tx: Tx, rows: Ready[], importId: number) {
   const skipped: MaterialImportIssue[] = [];
   const failed: MaterialImportIssue[] = [];
-  let created = 0;
-  for (const { row, code, input: m } of rows) {
-    const [hit] = await tx<{ id: number }[]>`
-      INSERT INTO materials (code, name, category, specification, inventory_unit, decimals, purchase_unit, purchase_factor_milli,
-                             ref_price_cents, default_supplier_id, low_stock_milli, cover_days, counter_use, weighed, expiry_tracked, shelf_life_days,
-                             replenish_mode, tracked, active, note, location, barcode, import_id)
-      VALUES (${m.code}, ${m.name}, ${m.category}, ${m.specification}, ${m.inventoryUnit}, ${m.decimals}, ${m.purchaseUnit},
-              ${m.purchaseFactorMilli}, ${m.refPriceCents}, ${m.defaultSupplierId}, ${m.lowStockMilli}, ${m.coverDays}, ${m.counterUse}, ${m.weighed},
-              ${m.expiryTracked}, ${m.shelfLifeDays}, ${m.replenishMode ?? 'auto'}, ${m.tracked}, ${m.active}, ${m.note}, ${m.location ?? ''}, ${m.barcode ?? null}, ${importId})
-      ON CONFLICT DO NOTHING
-      RETURNING id`;
-    if (hit) {
-      created += 1;
-      continue;
-    }
+  if (!rows.length) return { created: 0, skipped, failed };
+  const data = rows.map(({ input: m }, ord) => ({
+    ord,
+    code: m.code,
+    name: m.name,
+    category: m.category,
+    specification: m.specification,
+    inventory_unit: m.inventoryUnit,
+    decimals: m.decimals,
+    purchase_unit: m.purchaseUnit,
+    purchase_factor_milli: m.purchaseFactorMilli,
+    ref_price_cents: m.refPriceCents,
+    default_supplier_id: m.defaultSupplierId,
+    low_stock_milli: m.lowStockMilli,
+    expiry_tracked: m.expiryTracked,
+    shelf_life_days: m.shelfLifeDays,
+    note: m.note,
+    location: m.location ?? '',
+    barcode: m.barcode ?? null,
+  }));
+  const hit = await tx<{ code: string }[]>`
+    INSERT INTO materials (code, name, category, specification, inventory_unit, decimals, purchase_unit, purchase_factor_milli,
+                           ref_price_cents, default_supplier_id, low_stock_milli, cover_days, counter_use, weighed, expiry_tracked, shelf_life_days,
+                           replenish_mode, tracked, active, note, location, barcode, import_id)
+    SELECT x.code, x.name, x.category, x.specification, x.inventory_unit, x.decimals, x.purchase_unit, x.purchase_factor_milli,
+           x.ref_price_cents, x.default_supplier_id, x.low_stock_milli, NULL, false, false, x.expiry_tracked, x.shelf_life_days,
+           'auto', true, true, x.note, x.location, x.barcode, ${importId}
+    FROM jsonb_to_recordset(${tx.json(data as never)}) AS x(ord int, code text, name text, category text, specification text, inventory_unit text,
+         decimals smallint, purchase_unit text, purchase_factor_milli bigint, ref_price_cents bigint, default_supplier_id bigint, low_stock_milli bigint,
+         expiry_tracked boolean, shelf_life_days int, note text, location text, barcode text)
+    ORDER BY x.ord
+    ON CONFLICT DO NOTHING
+    RETURNING code`;
+  const done = new Set(hit.map((h) => h.code));
+  const missed = rows.filter((r) => !done.has(r.code));
+  if (missed.length) {
     // 预览之后、写入之前别人刚建了同编码（或用了同一个条形码）的物料
-    const [byCode] = await tx<{ id: number }[]>`SELECT id FROM materials WHERE code = ${code}`;
-    if (byCode) skipped.push({ row, code, message: `编码 ${code} 已有物料，跳过（导入不覆盖，要改请在物料档案里改）` });
-    else failed.push({ row, code, message: `条形码 ${m.barcode} 已用在别的物料上` });
+    const taken = new Set((await tx<{ code: string }[]>`SELECT code FROM materials WHERE code = ANY(${missed.map((r) => r.code)}::text[])`).map((r) => r.code));
+    for (const { row, code, input } of missed) {
+      if (taken.has(code)) skipped.push({ row, code, message: `编码 ${code} 已有物料，跳过（${SKIP_HINT}）` });
+      else failed.push({ row, code, message: `条形码 ${input.barcode} 已用在别的物料上` });
+    }
   }
-  return { created, skipped, failed };
+  return { created: done.size, skipped, failed };
 }
 
-/** 写入：整份在一个事务里；同一个文件只写一次（重复提交得到原来那次的结果） */
+/** 全部覆盖：按表更新已有的（表里没写的保持原样，原物品编号对上的改成新编号），并重新启用 */
+async function updateRows(tx: Tx, rows: Upd[]) {
+  if (!rows.length) return;
+  const data = rows.map(({ id, code, name, patch: p }) => ({
+    id,
+    code,
+    name,
+    category: p.category,
+    specification: p.specification,
+    inventory_unit: p.inventoryUnit,
+    decimals: p.decimals,
+    purchase_unit: p.purchaseUnit,
+    purchase_factor_milli: p.purchaseFactorMilli,
+    ref_price_cents: p.refPriceCents,
+    default_supplier_id: p.defaultSupplierId,
+    low_stock_milli: p.lowStockMilli,
+    expiry_tracked: p.expiryTracked,
+    shelf_life_days: p.shelfLifeDays,
+    location: p.location,
+    barcode: p.barcode,
+    note: p.note,
+  }));
+  await tx`
+    UPDATE materials m SET code = x.code, name = x.name, category = coalesce(x.category, m.category), specification = coalesce(x.specification, m.specification),
+           inventory_unit = coalesce(x.inventory_unit, m.inventory_unit), decimals = coalesce(x.decimals, m.decimals),
+           purchase_unit = coalesce(x.purchase_unit, m.purchase_unit), purchase_factor_milli = coalesce(x.purchase_factor_milli, m.purchase_factor_milli),
+           ref_price_cents = coalesce(x.ref_price_cents, m.ref_price_cents), default_supplier_id = coalesce(x.default_supplier_id, m.default_supplier_id),
+           low_stock_milli = coalesce(x.low_stock_milli, m.low_stock_milli), expiry_tracked = coalesce(x.expiry_tracked, m.expiry_tracked),
+           shelf_life_days = coalesce(x.shelf_life_days, m.shelf_life_days), location = coalesce(x.location, m.location),
+           barcode = coalesce(x.barcode, m.barcode), note = coalesce(x.note, m.note), active = true, updated_at = now()
+    FROM jsonb_to_recordset(${tx.json(data as never)}) AS x(id bigint, code text, name text, category text, specification text, inventory_unit text,
+         decimals smallint, purchase_unit text, purchase_factor_milli bigint, ref_price_cents bigint, default_supplier_id bigint, low_stock_milli bigint,
+         expiry_tracked boolean, shelf_life_days int, location text, barcode text, note text)
+    WHERE m.id = x.id`;
+}
+
+/** 写入：整份在一个事务里；同一个文件同一种方式只写一次（重复提交得到原来那次的结果） */
 export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: MaterialImportResult; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
-  const requestHash = hashRequest({ ...f, clientKey: undefined, kind: 'materials' });
+  const mode = f.mode;
+  const requestHash = hashRequest({ ...f, clientKey: undefined, kind: KIND[mode] });
   const r = await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     await lockOpKey(tx, f.clientKey);
@@ -251,35 +502,59 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
       return { id: Number(seen.refId), replayed: true };
     }
     await assertNotFenced(tx, f.clientKey, 'erp_import', erpOpAbandoned);
-    const first = readSheet(f);
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:materials:${first.sha256}`}, 0))`;
+    const first = readMaterialSheet(f);
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${KIND[mode]}:${first.sha256}`}, 0))`;
     const keep = (importId: number) => tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'erp_import', ${requestHash}, ${importId}, ${actor.id})`;
-    const dup = await duplicateOf(tx, first.sha256);
+    const dup = await duplicateOf(tx, first.sha256, mode);
     if (dup) {
       await keep(dup.id);
       return { id: dup.id, replayed: true };
     }
-    const p = await plan(tx, f);
-    if (!p.ready.length) {
-      throw unprocessable('IMPORT_NOTHING', `没有能建的物料：${p.skipped.length} 行编码已存在、${p.failed.length} 行有问题`, { skipped: p.skipped, failed: p.failed });
+    // 全部覆盖要改、要停用已有的物料：按 id 升序锁住全部物料（与库存收发同一个顺序，docs/LOCKING.md），锁住以后再算一遍
+    if (mode === 'replace') await tx`SELECT id FROM materials ORDER BY id FOR UPDATE`;
+    const p = await plan(tx, f, mode);
+    if (!p.ready.length && !p.updates.length) {
+      throw unprocessable('IMPORT_NOTHING', `没有能导入的物料：${p.skipped.length} 行编码已存在、${p.failed.length} 行有问题`, { skipped: p.skipped, failed: p.failed });
     }
-    // 导入记录只追加，结果（建了几样、跳过与失败的行）要在建完物料后一次写进去：先取好记录编号，物料记着它，
-    // 最后再写导入记录（物料到导入记录的外键推迟到提交时核对，迁移 791）
+    // 导入记录只追加，结果要在建完物料后一次写进去：先取好记录编号，物料记着它，最后再写导入记录（物料到导入记录的外键推迟到提交时核对，迁移 791）
     const [seq] = await tx<{ id: number }[]>`SELECT nextval(pg_get_serial_sequence('erp_imports', 'id'))::bigint AS id`;
     const importId = Number(seq!.id);
+    if (p.deactivate.length) await tx`UPDATE materials SET active = false, updated_at = now() WHERE id = ANY(${p.deactivate.map((m) => m.id)}::bigint[])`;
+    await updateRows(tx, p.updates);
     const done = await insertRows(tx, p.ready, importId);
-    const result = { createdCount: done.created, skipped: [...p.skipped, ...done.skipped].sort((a, b) => a.row - b.row), failed: [...p.failed, ...done.failed].sort((a, b) => a.row - b.row) };
-    if (!done.created) throw unprocessable('IMPORT_NOTHING', '没有能建的物料：要建的编码或条形码刚被别人用了，请重新预览', result);
+    const result: StoredResult = {
+      mode,
+      createdCount: done.created,
+      updatedCount: p.updates.length,
+      renamedCount: p.updates.filter((u) => u.from).length,
+      deactivated: p.deactivate.map((m) => ({ code: m.code, name: m.name })),
+      skipped: [...p.skipped, ...done.skipped].sort((a, b) => a.row - b.row),
+      failed: [...p.failed, ...done.failed].sort((a, b) => a.row - b.row),
+      warnings: p.warnings,
+    };
+    if (!done.created && !p.updates.length) throw unprocessable('IMPORT_NOTHING', '没有能建的物料：要建的编码或条形码刚被别人用了，请重新预览', { ...result });
     await tx`
       INSERT INTO erp_imports (id, kind, file_name, file_sha256, row_count, total_cents, created_by, result)
-      VALUES (${importId}, 'materials', ${f.fileName}, ${p.sheet.sha256}, ${p.sheet.rows.length}, 0, ${actor.id}, ${tx.json(result as never)})`;
+      VALUES (${importId}, ${KIND[mode]}, ${f.fileName}, ${p.sheet.sha256}, ${p.sheet.rows.length}, 0, ${actor.id}, ${tx.json(result as never)})`;
     await keep(importId);
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'erp_import',
       targetType: 'erp_import',
       targetId: importId,
-      detail: { kind: 'materials', fileName: f.fileName, rows: p.sheet.rows.length, created: done.created, skipped: result.skipped.length, failed: result.failed.length, sha256: p.sheet.sha256 },
+      detail: {
+        kind: KIND[mode],
+        mode,
+        fileName: f.fileName,
+        rows: p.sheet.rows.length,
+        created: done.created,
+        updated: result.updatedCount,
+        renamed: result.renamedCount,
+        deactivated: result.deactivated!.length,
+        skipped: result.skipped.length,
+        failed: result.failed.length,
+        sha256: p.sheet.sha256,
+      },
       ip,
     });
     return { id: importId, replayed: false };
@@ -287,17 +562,38 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
   return { import: await getMaterialImport(deps.sql, r.id), replayed: r.replayed };
 }
 
-/** 模板：表头 + 两行示例（示例行导入前删掉；编码已存在的示例会被跳过） */
+/**
+ * 模板（8.3.60 改成 SCM 商品分类明细的样式，店主 2026-12-05）：第 1 行标题、第 2 行说明、第 3 行表头，两行示例导入前删掉。
+ * 导入只认新物品编号、物资大类、物资子类、原物品编号、物品名称、单位、年采购单价、分类（B / C）几列，其余照原表留着、不读。
+ */
 export function materialImportTemplate(): Buffer {
-  const widths: Record<string, number> = { 名称: 18, 规格: 16, 默认供应商编码: 14, 备注: 20, '参考价（元）': 11 };
-  return buildXlsx({
-    name: '物料导入',
-    columns: MATERIAL_IMPORT_COLUMNS.map((c) => ({ header: c, width: widths[c] ?? 10 })),
-    rows: [
-      ['M901', '示例：洗发水（请替换）', '洗浴用品', '5L/桶', '桶', 0, '箱', 4, 180, '', 2, '6901234567890', 'A-01', '否', '', '导入前删掉示例行'],
-      ['M902', '示例：鲜牛奶（请替换）', '餐饮', '1L', '升', 1, '箱', 12, 96, '', 6, '', 'B-02', '是', 7, '换算：1 箱 = 12 升'],
-    ],
-  });
+  const widths = [13, 11, 12, 13, 26, 7, 11, 11, 12, 11, 11, 24, 9, 7];
+  const head = MATERIAL_TEMPLATE_COLUMNS.map((c) => ({ v: c, style: ['新物品编号', '物品名称', '单位'].includes(c) ? ('required' as const) : ('optional' as const) }));
+  const body = (cells: (string | number | null)[]) => ({ cells: cells.map((v) => ({ v, style: 'body' as const })) });
+  return buildWorkbook([
+    {
+      name: '明细表',
+      widths,
+      merges: ['A1:N1', 'A2:N2'],
+      freezeRows: 3,
+      active: true,
+      rows: [
+        { cells: [{ v: 'SCM 商品分类明细', style: 'title' }], height: 24 },
+        {
+          cells: [
+            {
+              v: '新物品编号、物品名称、单位必填（编码 10 位：大类 2 位 + 子类 2 位 + 流水 6 位）；分类写 B（员工用）或 C（顾客用）；年采购单价写元。原物品编号填了的，选「全部覆盖」时会把原编号的物料改成新编号。两行示例导入前删掉。',
+              style: 'note',
+            },
+          ],
+          height: 32,
+        },
+        { cells: head },
+        body(['0101000002', '食品类', '蔬菜', '0101000002', '示例：清水笋 2.5KG*6包（请替换）', '包', 259, 13.47, 3489.28, '0101', '原编号保留', '沿用与新规则一致的编号前缀', 4, 'C']),
+        body(['0411000866', '物料类', '清洁用具', '0416000123', '示例：清洁车（请替换）', '台', 2, 380, 760, '0411', '重新编码', '换类后按新前缀续编', 5, 'B']),
+      ],
+    },
+  ]);
 }
 
 export function registerMaterialImportRoutes(app: FastifyInstance, deps: Deps) {

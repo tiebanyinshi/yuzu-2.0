@@ -1,5 +1,6 @@
 // 8.3.14 浏览器验收：ERP 单价与导入（店主 2026-12-02《ERP 模块开发需求文档 V1.1》）。
-//   · FR-04 物料批量导入：档案页「批量导入」→ 选 CSV → 预览分「能建 / 跳过 / 有问题」→ 写入，结果写明建了几样、跳过与失败的行号
+//   · FR-04 物料批量导入：档案页「批量导入」→ 选 CSV → 预览分「能建 / 跳过 / 有问题」→ 写入，结果写明建了几样、跳过与失败的行号；
+//     8.3.60 认 SCM 明细、全部覆盖要勾确认（只预览）
 //   · FR-08 单价保密：库管（lixiao）读到的物料参考价、单据金额为空，收货单详情上不显示「确认货款」；店主看得到
 // 导入会建一样物料（编码每次不同），只在门店电脑尺寸执行。账号：店主 linlan、物资 lixiao，密码 yuzu2026。
 import { expect, test, type Page } from '@playwright/test';
@@ -44,6 +45,40 @@ test.describe('8.3.14 ERP 单价与导入', () => {
     await expect(page.getByTestId('material-import-result-failed')).toContainText('第 4 行');
     const after = (await (await page.request.get('/api/inventory/materials?all=1')).json()) as { code: string; name: string; refPriceCents: number | null }[];
     expect(after.find((m) => m.code === code)).toMatchObject({ name: '浏览器导入的物料', refPriceCents: 4800 });
+  });
+
+  test('物料导入认 SCM 明细（标题行在上）；全部覆盖要勾确认才能写入（8.3.60，只预览不写，免得停用演示库的物料）', async ({ page }) => {
+    await login(page, 'linlan');
+    const mats = (await (await page.request.get('/api/inventory/materials')).json()) as { code: string; name: string }[];
+    const keep = mats[0]!;
+    const code = `9${String(Date.now() % 1_000_000_000).padStart(9, '0')}`;
+    const csv = [
+      'SCM 商品分类明细',
+      '说明：按新大类排序',
+      '新物品编号,物资大类,物资子类,原物品编号,物品名称,单位,年采购单价,分类',
+      `${code},食品类,蔬菜,,浏览器 SCM 物料,包,13.4721,C`,
+      `${keep.code},物料类,办公用品,,${keep.name},,,B`,
+    ].join('\n');
+    await page.goto('/inventory/materials/import');
+    await page.getByRole('radio', { name: '全部覆盖', exact: true }).click();
+    await expect(page.getByTestId('material-import-mode-hint')).toContainText('表里没有的物料停用');
+    await page.getByTestId('material-import-file').setInputFiles({ name: 'SCM明细.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
+    await page.getByTestId('material-import-preview').click();
+    const preview = page.getByTestId('material-import-preview-result');
+    await expect(preview).toContainText('共 2 行');
+    await expect(preview).toContainText('SCM 明细 / 编码总表');
+    await expect(preview).toContainText('能建 1');
+    await expect(preview).toContainText('按表更新 1');
+    await expect(page.getByTestId('material-import-deactivate')).toContainText('要停用的物料');
+    const apply = page.getByTestId('material-import-apply');
+    await expect(apply).toBeDisabled();
+    await page.getByTestId('material-import-confirm-replace').click();
+    await expect(apply).toBeEnabled();
+    await expect(apply).toContainText('全部覆盖（建 1、更新 1、停用');
+    // 换回追加：预览作废，要重新预览
+    await page.getByRole('radio', { name: '追加', exact: true }).click();
+    await expect(page.getByTestId('material-import-preview-result')).toHaveCount(0);
+    await expect(apply).toBeDisabled();
   });
 
   test('单价保密：库管读到的参考价与金额为空，收货单详情不显示货款；店主看得到', async ({ page }) => {

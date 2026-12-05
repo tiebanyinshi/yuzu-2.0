@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
-import { MATERIAL_IMPORT_COLUMNS, MATERIAL_IMPORT_MAX_ROWS, MATERIAL_IMPORT_REQUIRED, type MaterialImportIssue, type MaterialImportPreview, type MaterialImportResult } from '@shared/inventory';
+import { MATERIAL_IMPORT_MAX_ROWS, MATERIAL_IMPORT_MODE_LABELS, type MaterialImportIssue, type MaterialImportMode, type MaterialImportPreview, type MaterialImportResult } from '@shared/inventory';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
@@ -12,11 +12,12 @@ import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Notice, Skeleton } from '../../components/ui';
+import { Badge, Button, ConfirmCheck, Notice, Segmented, Skeleton } from '../../components/ui';
 import { useInvalidateInventory } from './queries';
 
-// 物料批量导入（8.3.14 ERP V1.1 FR-04）：下载模板 → 选 CSV 或 Excel → 预览（逐行校验）→ 写入。
-// 编码已存在的跳过并提示；有问题的行不建、其余照常建；结果写明建了几样、跳过与失败的行号和原因（导入记录里留着）。
+// 物料批量导入（8.3.14 ERP V1.1 FR-04；8.3.60 认 SCM 商品分类明细等三种表、加「全部覆盖」）：下载模板 → 选方式 → 选 CSV 或 Excel → 预览（逐行校验）→ 写入。
+// 追加：编码已存在的跳过；全部覆盖：编码已有的按表更新、原物品编号对上的改成新编号、表里没有的停用（要再勾一次确认）。
+// 有问题的行不建、不改，其余照常；结果写明建了、更新了、停用了几样，跳过与失败的行号和原因（导入记录里留着）。
 
 const TEMPLATE_URL = '/api/inventory/material-imports/template';
 const useMaterialImports = (enabled: boolean) => useQuery({ queryKey: ['inv', 'material-imports'], queryFn: () => api.get<MaterialImportResult[]>('/api/inventory/material-imports'), enabled });
@@ -28,8 +29,10 @@ export function MaterialImportPage() {
   const qc = useQueryClient();
   const invalidateInventory = useInvalidateInventory();
   const allowed = can('inventory.master');
-  const { file, preview, busy, setBusy, error, setError, reset, choose: chooseFile, runPreview: previewWith } = useTableImport<MaterialImportPreview>();
+  const { file, preview, setPreview, busy, setBusy, error, setError, reset, choose: chooseFile, runPreview: previewWith } = useTableImport<MaterialImportPreview>();
   const [result, setResult] = useState<MaterialImportResult | null>(null);
+  const [mode, setMode] = useState<MaterialImportMode>('append');
+  const [confirmed, setConfirmed] = useState(false);
   const pending = useErpPending(['erp_import']);
   const history = useMaterialImports(allowed);
   if (!allowed) return <Navigate to="/inventory/master" replace />;
@@ -38,13 +41,25 @@ export function MaterialImportPage() {
     await invalidateInventory();
     await qc.invalidateQueries({ queryKey: ['inv', 'material-imports'] });
   };
-  const body = () => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, encoding: file!.encoding });
+  const body = () => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, encoding: file!.encoding, mode });
+  // 换了方式，原来的预览不算数，要重新预览、重新确认
+  const changeMode = (m: MaterialImportMode) => {
+    setMode(m);
+    setPreview(null);
+    setConfirmed(false);
+  };
 
   const choose = (f: File | undefined) => {
     setResult(null);
+    setConfirmed(false);
     return chooseFile(f);
   };
-  const runPreview = () => previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body()));
+  const runPreview = () => {
+    setConfirmed(false);
+    return previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body()));
+  };
+  const replace = preview?.mode === 'replace';
+  const workCount = preview ? preview.ready.length + preview.updates.length : 0;
 
   // 写入带新的操作编号：先把编号与原请求记在本机并读回核对，记不下就不发；结果不明的由页面上方查回、原样重新提交或作废
   const apply = async () => {
@@ -58,12 +73,12 @@ export function MaterialImportPage() {
         key: clientKey,
         type: 'erp_import',
         url: '/api/inventory/material-imports',
-        body: { ...body(), clientKey },
-        summary: `物料 · ${file.fileName} · ${preview.rowCount} 行`,
+        body: { ...body(), clientKey, confirmReplace: confirmed },
+        summary: `物料${preview.mode === 'replace' ? '（全部覆盖）' : ''} · ${file.fileName} · ${preview.rowCount} 行`,
         staffName: session.staff.displayName,
       });
       await invalidate();
-      toast({ tone: 'success', title: r.replayed ? '这个文件之前已经导入过' : `已建 ${r.import.createdCount} 样物料`, body: r.import.fileName });
+      toast({ tone: 'success', title: r.replayed ? '这个文件之前已经这样导入过' : resultTitle(r.import), body: r.import.fileName });
       reset();
       setResult(r.import);
     } catch (e) {
@@ -89,7 +104,7 @@ export function MaterialImportPage() {
             批量导入物料
           </span>
         }
-        subtitle="先预览；编码已存在的跳过，有问题的行不建，其余照常建。同一个文件只能写入一次"
+        subtitle="先选方式再预览；有问题的行不建、不改，其余照常。同一个文件同一种方式只能写入一次"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1080px] space-y-4 px-5 py-5 md:px-7" data-testid="material-import">
@@ -105,11 +120,25 @@ export function MaterialImportPage() {
                 <Download className="size-4" />
                 下载模板
               </a>
-              <span className="text-[12.5px] text-ink-3">Excel 模板带两行示例，导入前删掉</span>
+              <span className="text-[12.5px] text-ink-3">SCM 商品分类明细的样式，带两行示例，导入前删掉</span>
             </div>
             <p className="text-[12.5px] leading-relaxed text-ink-3">
-              列：{MATERIAL_IMPORT_COLUMNS.join('、')}。{MATERIAL_IMPORT_REQUIRED.join('、')}必填；采购单位空着同库存单位，换算写「1 个采购单位合多少库存单位」（空着按 1）；小数位 0–3；参考价写元；
-              默认供应商写供应商编码；管效期写「是」或「否」。一份最多 {MATERIAL_IMPORT_MAX_ROWS} 行。
+              认得三种表：下载的模板（SCM 商品分类明细）、物资编码总表、SKU 编码清单，以及原来的模板（编码、名称、库存单位……）。表头在前 12 行里自动找，多张工作表用第一张认得出表头的。
+              分类按「物资大类/物资子类」记，使用对象（B 员工用、C 顾客用）、采购状态、区域、用途记进备注；单位空着的暂按「个」建；年采购单价记成参考价。一份最多 {MATERIAL_IMPORT_MAX_ROWS} 行。
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-[13px] font-bold text-ink-2">导入方式</span>
+              <Segmented
+                ariaLabel="导入方式"
+                value={mode}
+                onChange={changeMode}
+                options={(['append', 'replace'] as const).map((m) => ({ value: m, label: MATERIAL_IMPORT_MODE_LABELS[m], disabled: busy === 'preview' || busy === 'apply' }))}
+              />
+            </div>
+            <p className="text-[12.5px] leading-relaxed text-ink-3" data-testid="material-import-mode-hint">
+              {mode === 'append'
+                ? '追加：只建表里的新编码，编码（或原物品编号）已有的跳过，原来的物料都不动。'
+                : '全部覆盖：只保留这次导入的物料——编码已有的按表更新，原物品编号对上的改成新编号，表里没有的物料停用（有库存流水，不能删；停用后档案里默认看不到，要用再启用）。已有出入库的物料不改库存单位。'}
             </p>
             <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-3 text-[13px] hover:border-ink-3">
               <FileUp className="size-5 text-ink-3" />
@@ -130,15 +159,27 @@ export function MaterialImportPage() {
               </Button>
               <Button
                 variant="primary"
-                disabled={!preview || preview.ready.length === 0 || !!preview.duplicateOf || pending.length > 0}
+                disabled={!preview || workCount === 0 || !!preview.duplicateOf || pending.length > 0 || (replace && !confirmed)}
                 loading={busy === 'apply'}
                 icon={<CircleCheck className="size-4" />}
                 onClick={apply}
                 data-testid="material-import-apply"
               >
-                {preview && preview.ready.length > 0 ? `建 ${preview.ready.length} 样物料` : '写入'}
+                {!preview || workCount === 0
+                  ? '写入'
+                  : replace
+                    ? `全部覆盖（建 ${preview.ready.length}、更新 ${preview.updates.length}、停用 ${preview.deactivate.length}）`
+                    : `建 ${preview.ready.length} 样物料`}
               </Button>
             </div>
+            {replace && preview && workCount > 0 && !preview.duplicateOf && (
+              <ConfirmCheck tone="clay" checked={confirmed} onChange={setConfirmed}>
+                <span data-testid="material-import-confirm-replace">
+                  我确认全部覆盖：表里没有的 {preview.deactivate.length} 样物料会停用
+                  {preview.deactivate.some((d) => d.hasStock) && `（其中 ${preview.deactivate.filter((d) => d.hasStock).length} 样还有库存）`}，{preview.updates.length} 样按表更新
+                </span>
+              </ConfirmCheck>
+            )}
             {pending.length > 0 && <Notice tone="warning" title="上一次导入结果待确认：请先在页面上方处理，再写入新的一份" />}
             {error && <Notice tone="error" title={error} />}
           </section>
@@ -147,17 +188,41 @@ export function MaterialImportPage() {
             <section className="space-y-3" data-testid="material-import-preview-result">
               <div className="flex flex-wrap items-center gap-2 text-[13px]">
                 <span className="font-bold">共 {preview.rowCount} 行</span>
+                <Badge tone="neutral">{preview.format === 'scm' ? 'SCM 明细 / 编码总表' : '原来的模板'}</Badge>
                 <Badge tone="pine">能建 {preview.ready.length}</Badge>
-                {preview.skipped.length > 0 && <Badge tone="lake">编码已存在、跳过 {preview.skipped.length}</Badge>}
+                {replace && (
+                  <Badge tone="lake">
+                    按表更新 {preview.updates.length}
+                    {preview.updates.some((u) => u.from) && `（改编码 ${preview.updates.filter((u) => u.from).length}）`}
+                  </Badge>
+                )}
+                {replace && <Badge tone="ember">停用 {preview.deactivate.length}</Badge>}
+                {preview.skipped.length > 0 && <Badge tone="lake">已存在、跳过 {preview.skipped.length}</Badge>}
                 {preview.failed.length > 0 && <Badge tone="clay">有问题 {preview.failed.length}</Badge>}
+                {preview.warnings.length > 0 && <Badge tone="yuzu">提醒 {preview.warnings.length}</Badge>}
               </div>
               {preview.duplicateOf && (
-                <Notice tone="warning" title={`这个文件已经在 ${formatDateTime(preview.duplicateOf.createdAt)} 由 ${preview.duplicateOf.createdByName} 导入过`}>
-                  同一个文件只能写入一次。
+                <Notice tone="warning" title={`这个文件已经在 ${formatDateTime(preview.duplicateOf.createdAt)} 由 ${preview.duplicateOf.createdByName} 这样导入过`}>
+                  同一个文件同一种方式只能写入一次。
                 </Notice>
               )}
               {preview.failed.length > 0 && <IssueList title="有问题的行（写入时不建，改好后可以另存一份再导入）" tone="clay" items={preview.failed} testId="material-import-failed" />}
-              {preview.skipped.length > 0 && <IssueList title="编码已存在、跳过的行" tone="lake" items={preview.skipped} testId="material-import-skipped" />}
+              {preview.skipped.length > 0 && <IssueList title="已存在、跳过的行" tone="lake" items={preview.skipped} testId="material-import-skipped" />}
+              {preview.warnings.length > 0 && <IssueList title="提醒（照常导入）" tone="lake" items={preview.warnings} testId="material-import-warnings" />}
+              {replace && preview.deactivate.length > 0 && (
+                <NameList
+                  title={`表里没有、要停用的物料（${preview.deactivate.length} 样）`}
+                  items={preview.deactivate.map((d) => `${d.code} ${d.name}${d.hasStock ? '（有库存）' : ''}`)}
+                  testId="material-import-deactivate"
+                />
+              )}
+              {replace && preview.updates.length > 0 && (
+                <NameList
+                  title={`按表更新的物料（${preview.updates.length} 样）`}
+                  items={preview.updates.map((u) => (u.from ? `${u.from} → ${u.code} ${u.name}` : `${u.code} ${u.name}`))}
+                  testId="material-import-updates"
+                />
+              )}
               {preview.ready.length > 0 && (
                 <p className="text-[12.5px] text-ink-3">
                   能建的：
@@ -214,39 +279,69 @@ function ResultCard({ r }: { r: MaterialImportResult }) {
   return (
     <section className="space-y-3 rounded-lg border border-pine/40 bg-card p-4 shadow-card" data-testid="material-import-result">
       <p className="text-[14px] font-bold">
-        {r.fileName}：建了 {r.createdCount} 样{r.skipped.length > 0 && `，跳过 ${r.skipped.length} 行`}
+        {r.fileName}：{resultTitle(r)}
+        {r.skipped.length > 0 && `，跳过 ${r.skipped.length} 行`}
         {r.failed.length > 0 && `，失败 ${r.failed.length} 行`}
       </p>
+      {r.deactivated.length > 0 && <NameList title={`停用的物料（${r.deactivatedCount} 样）`} items={r.deactivated.map((d) => `${d.code} ${d.name}`)} testId="material-import-result-deactivated" />}
+      {r.warnings.length > 0 && <IssueList title="提醒" tone="lake" items={r.warnings} testId="material-import-result-warnings" />}
       {r.failed.length > 0 && <IssueList title="失败的行" tone="clay" items={r.failed} testId="material-import-result-failed" />}
-      {r.skipped.length > 0 && <IssueList title="跳过的行（编码已存在）" tone="lake" items={r.skipped} testId="material-import-result-skipped" />}
+      {r.skipped.length > 0 && <IssueList title="跳过的行（已存在）" tone="lake" items={r.skipped} testId="material-import-result-skipped" />}
     </section>
   );
 }
 
 function HistoryRow({ h }: { h: MaterialImportResult }) {
   const [open, setOpen] = useState(false);
-  const problems = h.skipped.length + h.failed.length;
+  const problems = h.skipped.length + h.failed.length + h.deactivated.length;
   return (
     <li className="px-4 py-2.5 text-[13px]">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-semibold">{h.fileName}</span>
         <span className="text-ink-3">
-          {h.rowCount} 行 · 建了 {h.createdCount} 样{h.skipped.length > 0 && ` · 跳过 ${h.skipped.length}`}
+          {h.rowCount} 行 · {resultTitle(h)}
+          {h.skipped.length > 0 && ` · 跳过 ${h.skipped.length}`}
           {h.failed.length > 0 && ` · 失败 ${h.failed.length}`} · {h.createdByName} · {formatDateTime(h.createdAt)}
         </span>
         <span className="flex-1" />
         {problems > 0 && (
           <Button size="sm" variant="ghost" onClick={() => setOpen((o) => !o)}>
-            {open ? '收起' : '看跳过与失败的行'}
+            {open ? '收起' : '看明细'}
           </Button>
         )}
       </div>
       {open && (
         <div className="mt-2 space-y-2">
           {h.failed.length > 0 && <IssueList title="失败的行" tone="clay" items={h.failed} testId={`material-import-history-failed-${h.id}`} />}
-          {h.skipped.length > 0 && <IssueList title="跳过的行（编码已存在）" tone="lake" items={h.skipped} testId={`material-import-history-skipped-${h.id}`} />}
+          {h.skipped.length > 0 && <IssueList title="跳过的行（已存在）" tone="lake" items={h.skipped} testId={`material-import-history-skipped-${h.id}`} />}
+          {h.deactivated.length > 0 && (
+            <NameList
+              title={`停用的物料（${h.deactivatedCount} 样${h.deactivatedCount > h.deactivated.length ? `，这里列前 ${h.deactivated.length} 样` : ''}）`}
+              items={h.deactivated.map((d) => `${d.code} ${d.name}`)}
+              testId={`material-import-history-deactivated-${h.id}`}
+            />
+          )}
         </div>
       )}
     </li>
+  );
+}
+
+/** 一句话：建了、更新了、停用了几样 */
+function resultTitle(r: MaterialImportResult) {
+  if (r.mode !== 'replace') return `建了 ${r.createdCount} 样`;
+  const renamed = r.renamedCount > 0 ? `（其中改编码 ${r.renamedCount}）` : '';
+  return `全部覆盖：建了 ${r.createdCount} 样、更新 ${r.updatedCount} 样${renamed}、停用 ${r.deactivatedCount} 样`;
+}
+
+function NameList({ title, items, testId }: { title: string; items: string[]; testId: string }) {
+  return (
+    <div className="rounded-lg border border-line bg-card" data-testid={testId}>
+      <p className="border-b border-line/70 px-4 py-2 text-[12.5px] font-bold text-ink-2">{title}</p>
+      <p className="max-h-48 overflow-y-auto px-4 py-2 text-[13px] leading-relaxed text-ink-2">
+        {items.slice(0, 300).join('、')}
+        {items.length > 300 && ` 等 ${items.length} 样`}
+      </p>
+    </div>
   );
 }
