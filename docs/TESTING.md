@@ -196,6 +196,8 @@ E2E_MP_PORT=<小程序端口> E2E_MP_GATEWAY_KEY=<网关密钥> E2E_BASE_URL=htt
 
 计划只决定「至少测哪些」：验收时发现别处可能受影响，照样加测；`受阻未测` 照旧写明，不记通过。
 
+2026-12-05 起（[`docs/VERIFICATION.md`](VERIFICATION.md)）：`npm run test:plan` 的输出末尾带这次改动命中的可靠性清单；开发会话推送后在后台跑 `npm run verify`（照这份计划挑离改动最近的几条浏览器用例在本机跑，约一分钟，不是门禁）；测试会话验收时用同样的 `--base` / `--head` 跑 `node scripts/reliability.mjs`，命中的条目是验收重点。
+
 ### 6.6 数据核对（风险是「数据写入」或「高风险」时，测试 AI 在独立演示库上做）
 
 1. `node dist/server/cli.js check`：会员（含营业口径）、库存、前台全部 ✓。
