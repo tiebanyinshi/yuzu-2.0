@@ -73,7 +73,7 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
  * 收款方式（照 demo 的顺序）：↑↓ 或 ⌥数字 换，回车收。扫码通道开着时只有前 7 种；
  * 没开时（需求方 2026-12-01「修」）「扫码支付」变灰不能选，后面加上微信、支付宝两种手动登记（照旧版：用收款机或扫码牌收，到账后登记）
  */
-export const PAY_METHODS = [
+const PAY_METHODS = [
   { id: 'scan', label: '扫码支付' },
   { id: 'cash', label: '人民币现金' },
   { id: 'wallet', label: '会员卡' },
