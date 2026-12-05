@@ -1,0 +1,68 @@
+.date-bar {
+  padding-top: 16rpx;
+  padding-bottom: 8rpx;
+}
+.date-pick {
+  display: flex;
+  align-items: baseline;
+  min-height: 88rpx;
+}
+.change {
+  margin-left: 16rpx;
+  color: var(--wood-text);
+}
+.chips {
+  white-space: nowrap;
+  width: 100%;
+  padding: 0 var(--gutter) 16rpx;
+  box-sizing: border-box;
+}
+.chip {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 120rpx;
+  min-height: 88rpx;
+  padding: 12rpx 16rpx;
+  margin-right: 16rpx;
+  border: 2rpx solid var(--line);
+  border-radius: var(--radius-card);
+  background-color: var(--surface);
+  box-sizing: border-box;
+}
+.chip.on {
+  border-color: var(--ink);
+}
+.chip-day {
+  font-size: var(--fs-body);
+  color: var(--ink);
+}
+.chip-count {
+  font-size: var(--fs-caption);
+  color: var(--warn);
+}
+.chip.quiet .chip-count {
+  color: var(--ink-3);
+}
+.stats {
+  display: flex;
+}
+.stat {
+  flex: 1;
+  min-width: 0;
+}
+.desc {
+  white-space: normal;
+  word-break: break-all;
+}
+.amount {
+  margin-left: 16rpx;
+  flex-shrink: 0;
+}
+.neg {
+  color: var(--success);
+}
+.foot {
+  margin-top: 32rpx;
+  margin-bottom: 48rpx;
+}
