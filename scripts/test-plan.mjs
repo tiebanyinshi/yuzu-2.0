@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { estimate, loadTimings, pack, shardCount } from './ci/shards.mjs';
 import { AFFECT_DEPTH, ALWAYS, AREAS, BROAD_KEYWORDS, BROAD_SHARE, CANTEEN, DATA_WRITE_TESTS, HUBS, PACKAGE_JOBS } from './test-plan.config.mjs';
 import { classifyFile, hasDataWrite, isVersionOnlyPackageChange, matchAny } from './plan-rules.mjs';
+import { matchItems, renderMarkdown, renderText } from './reliability.mjs';
 
 // 归类与匹配的规则放在 plan-rules.mjs（不要依赖，审查名额的工作流不装依赖也能用），这里照旧导出给用例与别的脚本
 export { classifyFile, globToRegExp, hasDataWrite, isVersionOnlyPackageChange, matchGlob } from './plan-rules.mjs';
@@ -539,9 +540,12 @@ function main() {
   if (args.json) return console.log(JSON.stringify({ ...plan, shards }, null, 2));
   const text = describePlan(plan, shards);
   console.log(text);
+  // 这次改动命中的可靠性清单（scripts/reliability.mjs，docs/VERIFICATION.md 第 3 节）：只列出来，不拦
+  const checklist = matchItems(repo.changed.map((path) => ({ path, patch: repo.diffs[path] ?? '' })));
   if (!args.ci) {
     const cmds = commandsFor(plan);
     if (cmds.length) console.log(`\n本机照着跑：\n${cmds.map((c) => `  ${c}`).join('\n')}`);
+    console.log(`\n${renderText(checklist)}`);
     return;
   }
   const expectedCounts = buildExpectedE2eCounts(plan, shards, repo.e2eCatalog);
@@ -572,7 +576,7 @@ function main() {
     set('miniprogram', String(pkg.miniprogram));
     set('staffmp', String(pkg.staffmp));
   }
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### 测试计划\n\n\`\`\`\n${text}\n\`\`\`\n`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### 测试计划\n\n\`\`\`\n${text}\n\`\`\`\n${checklist.length ? `\n${renderMarkdown(checklist)}\n` : ''}`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

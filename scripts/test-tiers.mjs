@@ -29,8 +29,19 @@ export function resolveImport(fromFile, specifier, exists) {
   return null;
 }
 
+/** 解析过的文件记一下：同一份源码一次计划里会被问很多遍（每个用例文件都顺着导入关系走一遍），只解析一次（原来测试计划一半的时间花在重复解析上） */
+const importsCache = new Map();
+
 /** 一份源码运行时会引到的模块（只引类型的不算：import type、全是 type 的花括号；动态 import() 算） */
 export function runtimeImports(fileName, code) {
+  const cached = importsCache.get(fileName);
+  if (cached && cached.code === code) return cached.found;
+  const found = parseRuntimeImports(fileName, code);
+  importsCache.set(fileName, { code, found });
+  return found;
+}
+
+function parseRuntimeImports(fileName, code) {
   const src = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, false, fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const found = [];
   for (const st of src.statements) {
