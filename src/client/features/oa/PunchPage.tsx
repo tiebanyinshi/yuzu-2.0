@@ -192,6 +192,10 @@ export function PunchPage() {
     try {
       // 每次打卡前重新取一次位置（最多用 10 秒内的）；记在本机的原请求带着这次的位置，结果待确认重提时原样用
       const here = await locate(10_000);
+      if (needFace && faceOptedOut && !here) {
+        setError('你选了不用人脸：打卡要带定位（与自拍一起由人事核对），请到开阔处、允许取位置后再打');
+        return;
+      }
       if (needFix && !here) {
         setError('没取到当前位置：这个考勤组打卡要定位，请到开阔处、允许取位置后再打');
         return;
@@ -364,7 +368,7 @@ export function PunchPage() {
                         <img src={selfie.preview} alt="打卡自拍" className="size-14 rounded-md object-cover" />
                       ) : (
                         <span className="text-[13px] text-ink-3">
-                          {faceOptedOut ? '你选了不用人脸：自拍一张再打卡，由人事核对' : '摄像头的实时画面打不开：自拍一张再打卡（没有活体核对，人事会看）'}
+                          {faceOptedOut ? '你选了不用人脸：定位 + 自拍一张再打卡，由人事核对' : '摄像头的实时画面打不开：自拍一张再打卡（没有活体核对，人事会看）'}
                         </span>
                       )}
                     </div>

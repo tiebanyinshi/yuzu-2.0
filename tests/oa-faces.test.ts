@@ -275,7 +275,9 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
     const declined = (await api<FaceConsentState>(ctx.app, b.cookie, 'POST', '/api/oa/face/consent', { kind: 'decline', version: FACE_CONSENT_VERSION })).body;
     expect(declined).toMatchObject({ agreed: false, optedOut: true, latest: { kind: 'decline' } });
     expect(code(await punch(b))).toBe('FACE_REQUIRED');
-    const r = await punch(b, { faceImageId: await upload(b, 'b3.jpg') });
+    // 定位 + 自拍：考勤组不要 GPS 也要带定位（Codex 安全审查 54c65f6）
+    expect(code(await punch(b, { faceImageId: await upload(b, 'b3-no-gps.jpg') }))).toBe('LOCATION_REQUIRED');
+    const r = await punch(b, { faceImageId: await upload(b, 'b3.jpg'), lat: 22.54, lng: 114.05, accuracy: 20 });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect((r.body as PunchResult).punch).toMatchObject({ faceResult: 'pending' });
     expect(((await api(ctx.app, b.cookie, 'GET', '/api/oa/attendance/today')).body as PunchToday).faceOptedOut).toBe(true);
