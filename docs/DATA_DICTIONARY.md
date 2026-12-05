@@ -994,9 +994,9 @@ R1.9 按实际时间补录纸质单（店主 2026-10-29 决定要做，见 docs/
 | source | text |  |  |  |  | 消费来源：洗浴与项目 / 餐饮（S5）/ 技师（S6）/ 客房（S7）/ 其他 |
 | item_id | bigint |  | 是 |  | service_items |  |
 | name | text |  |  |  |  |  |
-| unit_price | bigint |  |  |  |  |  |
+| unit_price | bigint |  |  |  |  | 单价（分） |
 | quantity | integer |  |  |  |  |  |
-| amount | bigint |  |  |  |  |  |
+| amount | bigint |  |  |  |  | 金额（分）= 单价 × 数量 |
 | status | text |  |  | 'active'::text |  |  |
 | post_key | uuid |  |  |  |  | 同一次挂账提交（可能多行）共用一个操作编号 |
 | business_date | date |  |  |  |  |  |
@@ -1236,7 +1236,7 @@ v0.7.28 ③（主线）：预约（设计见 docs/SCHEDULE_FINISH.md 第 4 节�
 | ticket_type_id | bigint |  | 是 |  | ticket_types |  |
 | ticket_name | text |  | 是 |  |  |  |
 | ticket_segments | smallint |  | 是 |  |  |  |
-| ticket_amount | bigint |  | 是 |  |  |  |
+| ticket_amount | bigint |  | 是 |  |  | 这张账单结账时的门票金额（分）；桌台账单为空 |
 | table_session_id | bigint |  | 是 |  | table_sessions |  |
 | guests | smallint |  |  | 1 |  |  |
 | ticket_extension_minutes | smallint |  |  | 0 |  |  |
@@ -1252,7 +1252,7 @@ v0.7.28 ③（主线）：预约（设计见 docs/SCHEDULE_FINISH.md 第 4 节�
 | category | text | PK |  |  |  | 部门：门票、客房、其他（手动金额、赔偿等）、价目里的分类（没填的记「未分类」） |
 | name | text | PK |  |  |  | 项目：明细名称；房费按种类合并（房费（全天房）、超时半天、钟点房） |
 | quantity | integer |  |  |  |  |  |
-| amount | bigint |  |  |  |  |  |
+| amount | bigint |  |  |  |  | 这一行的金额（分），优惠前 |
 | discount | bigint |  |  |  |  | 分摊到这一项的优惠 / 免单 |
 
 ### checkout_payments
@@ -1264,7 +1264,7 @@ v0.7.28 ③（主线）：预约（设计见 docs/SCHEDULE_FINISH.md 第 4 节�
 | id | bigint | PK |  | nextval('checkout_payments_id_seq'::regclass) |  |  |
 | checkout_id | bigint |  |  |  | checkouts |  |
 | method | text |  |  |  |  |  |
-| amount | bigint |  |  |  |  |  |
+| amount | bigint |  |  |  |  | 这一笔收款计入结账的金额（分）；外币另见 fx_* 几列 |
 | ref | text |  |  | ''::text |  |  |
 | member_id | bigint |  | 是 |  | members |  |
 | consumption_id | bigint |  | 是 |  | consumptions |  |
@@ -1299,7 +1299,7 @@ v0.7.28 ③（主线）：预约（设计见 docs/SCHEDULE_FINISH.md 第 4 节�
 | client_key | uuid |  |  |  |  |  |
 | status | text |  |  | 'completed'::text |  |  |
 | total_amount | bigint |  |  |  |  | 账单合计（含门票）= 收款合计：结清才能离店 |
-| paid_amount | bigint |  |  |  |  |  |
+| paid_amount | bigint |  |  |  |  | 收款合计（分），等于账单合计 total_amount |
 | note | text |  |  | ''::text |  |  |
 | business_date | date |  |  |  |  |  |
 | operator_id | bigint |  |  |  | staff |  |
@@ -7181,8 +7181,8 @@ Batch 3 · S3.1–S3.3：门票 12 小时跳档、结账收款、团购券、会
 | visit_id | bigint |  |  |  | visits |  |
 | from_type_id | bigint |  | 是 |  | ticket_types |  |
 | to_type_id | bigint |  |  |  | ticket_types |  |
-| price_12h | bigint |  |  |  |  |  |
-| price_24h | bigint |  |  |  |  |  |
+| price_12h | bigint |  |  |  |  | 改成的票种的 12 小时价（分） |
+| price_24h | bigint |  |  |  |  | 改成的票种的 24 小时价（分） |
 | operator_id | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | approved_by | bigint |  | 是 |  | staff |  |
@@ -7212,8 +7212,8 @@ Batch 3 · S3.1–S3.3：门票 12 小时跳档、结账收款、团购券、会
 | close_reason | text |  | 是 |  |  |  |
 | vip_override_by | bigint |  | 是 |  | staff | 开牌时的 VIP 授权人；换牌的授权记在换牌记录上 |
 | ticket_type_id | bigint |  | 是 |  | ticket_types |  |
-| ticket_price_12h | bigint |  | 是 |  |  |  |
-| ticket_price_24h | bigint |  | 是 |  |  |  |
+| ticket_price_12h | bigint |  | 是 |  |  | 入场时锁定的门票 12 小时价（分）；没选票种为空 |
+| ticket_price_24h | bigint |  | 是 |  |  | 入场时锁定的门票 24 小时价（分）；没选票种为空 |
 | ticket_end_at | timestamp with time zone |  | 是 |  |  | ④ 门票计到的时间：反结账时写入第一次结账的时刻（多次反结账仍是第一次），之后结账按它计价 |
 | store_id | bigint |  |  | yuzu_store() | stores |  |
 | away_since | timestamp with time zone |  | 是 |  |  |  |
@@ -8069,7 +8069,7 @@ OA-04 考勤组、班次、打卡点（docs/OA.md 第 7 节；需求文档四（
 
 ### oa_face_challenges
 
-人脸 2.0（8.3.80）：打卡前的动作活体挑战（随机转头动作，限时、只能用在一次打卡上）与服务端判定结果；判定在事务外做，打卡事务里锁这一行、记上用在哪条打卡
+人脸 2.0（8.3.81）：打卡前的动作活体挑战（随机转头动作，限时、只能用在一次打卡上）与服务端判定结果；判定在事务外做，打卡事务里锁这一行、记上用在哪条打卡
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8089,7 +8089,7 @@ OA-04 考勤组、班次、打卡点（docs/OA.md 第 7 节；需求文档四（
 
 ### oa_face_consents
 
-人脸 2.0（8.3.80）：员工对处理人脸信息的单独同意、不同意（改用定位 + 自拍人工核对）、撤回，只追加；version 与 text_sha256 记下当时看到的那一版文字
+人脸 2.0（8.3.81）：员工对处理人脸信息的单独同意、不同意（改用定位 + 自拍人工核对）、撤回，只追加；version 与 text_sha256 记下当时看到的那一版文字
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8121,7 +8121,7 @@ OA-07 人脸录入与审核（docs/OA.md 第 10 节；需求文档四（四）�
 
 ### oa_face_features
 
-人脸 2.0（8.3.80）：录入照片算出的人脸特征（128 维），AES-256-GCM 加密存（key_id 认密钥，密钥只在服务器 .env 的 FACE_DATA_KEY）；只在服务端比对用，任何接口都不返回
+人脸 2.0（8.3.81）：录入照片算出的人脸特征（128 维），AES-256-GCM 加密存（key_id 认密钥，密钥只在服务器 .env 的 FACE_DATA_KEY）；只在服务端比对用，任何接口都不返回
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |

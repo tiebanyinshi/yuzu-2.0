@@ -1,4 +1,4 @@
--- 8.3.80 人脸 2.0（店主 2026-12-05 选方案 B：自己服务器跑开源模型，docs/FACE_V2.md）：真实的人脸录入、刷脸比对与动作活体。
+-- 8.3.81 人脸 2.0（店主 2026-12-05 选方案 B：自己服务器跑开源模型，docs/FACE_V2.md）：真实的人脸录入、刷脸比对与动作活体。
 --   一、oa_face_consents：员工对人脸的单独同意 / 不同意 / 撤回（只追加）；录入要先有同意，撤回就停用录入、删特征与照片。
 --   二、oa_face_features：录入照片算出的人脸特征（每张一条，AES-256-GCM 加密存，密钥 FACE_DATA_KEY 只在服务器 .env）；
 --       照片在审核通过 30 天后删掉，之后只留特征；被退回、停用、换新的 30 天后连特征一起删（FV4、FV5）。
@@ -24,7 +24,7 @@ CREATE TABLE oa_face_consents (
 );
 CREATE INDEX oa_face_consents_staff_idx ON oa_face_consents (staff_id, id);
 CREATE TRIGGER oa_face_consents_append_only BEFORE UPDATE OR DELETE ON oa_face_consents FOR EACH ROW EXECUTE FUNCTION yuzu_forbid_mutation();
-COMMENT ON TABLE oa_face_consents IS '人脸 2.0（8.3.80）：员工对处理人脸信息的单独同意、不同意（改用定位 + 自拍人工核对）、撤回，只追加；version 与 text_sha256 记下当时看到的那一版文字';
+COMMENT ON TABLE oa_face_consents IS '人脸 2.0（8.3.81）：员工对处理人脸信息的单独同意、不同意（改用定位 + 自拍人工核对）、撤回，只追加；version 与 text_sha256 记下当时看到的那一版文字';
 
 -- ───────── 二、人脸特征 ─────────
 CREATE TABLE oa_face_features (
@@ -42,7 +42,7 @@ CREATE TABLE oa_face_features (
 );
 CREATE INDEX oa_face_features_staff_idx ON oa_face_features (staff_id);
 COMMENT ON COLUMN oa_face_features.key_id IS '加密用的是哪把密钥（密钥的指纹，不是外键；同 oa_payroll_files.key_id）';
-COMMENT ON TABLE oa_face_features IS '人脸 2.0（8.3.80）：录入照片算出的人脸特征（128 维），AES-256-GCM 加密存（key_id 认密钥，密钥只在服务器 .env 的 FACE_DATA_KEY）；只在服务端比对用，任何接口都不返回';
+COMMENT ON TABLE oa_face_features IS '人脸 2.0（8.3.81）：录入照片算出的人脸特征（128 维），AES-256-GCM 加密存（key_id 认密钥，密钥只在服务器 .env 的 FACE_DATA_KEY）；只在服务端比对用，任何接口都不返回';
 
 -- ───────── 三、动作活体挑战 ─────────
 CREATE TABLE oa_face_challenges (
@@ -66,7 +66,7 @@ CREATE TABLE oa_face_challenges (
 CREATE INDEX oa_face_challenges_staff_idx ON oa_face_challenges (staff_id, created_at);
 CREATE INDEX oa_face_challenges_photo_idx ON oa_face_challenges (photo_id);
 CREATE UNIQUE INDEX oa_face_challenges_punch_idx ON oa_face_challenges (punch_id);
-COMMENT ON TABLE oa_face_challenges IS '人脸 2.0（8.3.80）：打卡前的动作活体挑战（随机转头动作，限时、只能用在一次打卡上）与服务端判定结果；判定在事务外做，打卡事务里锁这一行、记上用在哪条打卡';
+COMMENT ON TABLE oa_face_challenges IS '人脸 2.0（8.3.81）：打卡前的动作活体挑战（随机转头动作，限时、只能用在一次打卡上）与服务端判定结果；判定在事务外做，打卡事务里锁这一行、记上用在哪条打卡';
 COMMENT ON COLUMN oa_face_challenges.face_score IS '开头正脸与本人录入特征的最高余弦相似度（0–1）';
 COMMENT ON COLUMN oa_face_challenges.photo_id IS '留给人事核对的那一帧（开头正脸，存成附件；打卡时挂到打卡上），其余帧算完就丢';
 
