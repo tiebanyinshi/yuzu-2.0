@@ -16,6 +16,7 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { matchItems, renderMarkdown } from './reliability.mjs';
 import { describeTier, reviewTier } from './review-tier.mjs';
 
 export const CODEX_BOT = 'chatgpt-codex-connector[bot]';
@@ -64,7 +65,7 @@ export function countRounds({ reviews = [], comments = [], draft = false }) {
 }
 
 /** 名额评论的正文（纯函数）。故意不写半角的「@codex review」：这条评论自己不能触发审查 */
-export function renderBudget({ tier, rounds, head }) {
+export function renderBudget({ tier, rounds, head, checklist = '' }) {
   const remaining = Math.max(0, tier.rounds - rounds.used);
   const last = rounds.outcomes[rounds.outcomes.length - 1];
   const short = (sha) => (sha ? `\`${sha.slice(0, 7)}\`` : '`?`');
@@ -89,6 +90,8 @@ export function renderBudget({ tier, rounds, head }) {
   } else {
     lines.push('**名额用完了**：不再申请 Codex 审查。还有 P0/P1 的，修好后由 CI 与作者在讨论里写明怎么验证的；同一处修了三轮还在报，先停下来重新评估实现思路（拆小 PR、换设计），拿不准的交店主。');
   }
+  // 这次改动命中的可靠性清单（scripts/reliability.mjs，docs/VERIFICATION.md 第 3 节）：作者核对、审查优先看
+  if (checklist) lines.push('', checklist);
   return lines.join('\n');
 }
 
@@ -102,7 +105,7 @@ const pages = (path) => JSON.parse(gh(['api', '--paginate', '--slurp', path])).f
 
 export function loadPr(repo, pr) {
   const pull = api(`repos/${repo}/pulls/${pr}`);
-  const files = pages(`repos/${repo}/pulls/${pr}/files?per_page=100`).map((f) => ({ path: f.filename, additions: f.additions, deletions: f.deletions, patch: f.patch }));
+  const files = pages(`repos/${repo}/pulls/${pr}/files?per_page=100`).map((f) => ({ path: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, patch: f.patch }));
   const reviews = pages(`repos/${repo}/pulls/${pr}/reviews?per_page=100`);
   const comments = pages(`repos/${repo}/issues/${pr}/comments?per_page=100`);
   const commits = pages(`repos/${repo}/pulls/${pr}/commits?per_page=100`).map((c) => c.commit?.message ?? '');
@@ -153,7 +156,7 @@ function main() {
     console.log(`${describeTier(b.tier)}\n已用 ${b.rounds.used} 轮，剩 ${b.remaining} 轮${b.rounds.pending || b.rounds.reservedNative ? '（有一轮正在审）' : ''}`);
   }
   if (!argv.includes('--post') || data.pull.state !== 'open') return;
-  const body = renderBudget({ tier: b.tier, rounds: b.rounds, head: b.head });
+  const body = renderBudget({ tier: b.tier, rounds: b.rounds, head: b.head, checklist: renderMarkdown(matchItems(data.files)) });
   const mine = data.comments.find((c) => isBot(c.user) && (c.body ?? '').startsWith(MARKER));
   if (mine && mine.body === body) return console.log('名额评论没变');
   if (mine) gh(['api', '-X', 'PATCH', `repos/${repo}/issues/comments/${mine.id}`, '--input', '-'], JSON.stringify({ body }));
