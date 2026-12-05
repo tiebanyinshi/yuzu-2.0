@@ -492,7 +492,7 @@ export function CashierDeskCheckout({
                 {op.busy
                   ? '正在结账…'
                   : payRemain <= 0 && (pay.rows.length > 0 || due === 0)
-                    ? `确认结账 ${due !== null ? formatYuan(due) : ''}`
+                    ? `确认结账 ${dueShown !== null ? formatYuan(dueShown) : ''}`
                     : payMethod.id === 'cash' && payTyped !== null && payTyped > payRemain
                       ? `人民币现金 收 ${formatYuan(payTyped)} · 找零 ${formatYuan(payTyped - payRemain)}`
                       : payMethod.id === 'wechat' || payMethod.id === 'alipay'

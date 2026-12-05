@@ -687,8 +687,9 @@ export function cashierDeskCommands({
     toast({ tone: 'success', title: `${t.code} 并进这次结账了` });
   };
   /**
-   * 代付（照 demo）：手牌 A 由手牌 B 买单——A 的账跟着 B 走，结 B 时 A 自动一起结，A 不能单独结；小票上写「由 B 代付」，可以撤销。
-   * 柚子的手牌上还没有「由谁代付」这一项，现在只记在这一页里（换一台机器、刷新就没了）；存住要等主线加接口。
+   * 代付（照 demo）：手牌 A 由手牌 B 买单——A 的账跟着 B 走，结 B 时 A 自动一起结，可以撤销。
+   * 结账前只记在这一页里（换一台机器、刷新就没了，别的机器上 A 也能单独结）；结账时写进结账单的备注「代付：A 由 B 买单」，
+   * 小票、结账记录里看得到（2026-12-05 收银台排查，payByNote）。结账前就存住要加服务端字段，见 docs/CASHIER_RESCUE.md 第 5 节
    */
   const cmdProxy = async (x: VisitDetail) => {
     if (Object.values(payByMap).includes(x.id)) return toast({ tone: 'info', title: `有别的手牌由 ${x.tag.code} 代付`, body: `${x.tag.code} 自己不能再让别人代付` });

@@ -7,10 +7,8 @@ import {
   normalizeTagCode,
   TAG_CODE_PATTERN,
   ZONES,
-  type BillSource,
   type CheckinResult,
   type FrontdeskBoard,
-  type PreviewBill,
   type TagZone,
   type VisitDetail,
   type VisitHistoryEvent,
@@ -1173,50 +1171,6 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     billLock: v.billLockedAt ? { lockedAt: new Date(v.billLockedAt).toISOString(), lockedByName: v.billLockedByName ?? '', reason: v.billLockReason } : null,
     group,
     history,
-    serverTime: now!.now,
-  };
-}
-
-/** 预结账：汇总所选在店手牌的未结明细（S2 只看金额，不收款、不扣会员余额） */
-export async function previewBills(db: Db, visitIds: number[]): Promise<PreviewBill> {
-  const ids = [...new Set(visitIds)];
-  if (ids.length === 0) throw badRequest('请至少选择一张手牌');
-  const visits = await db<
-    { visitId: number; visitNo: string; tagCode: string; zone: TagZone; memberName: string | null; guestLabel: string; checkedInAt: string; amountCents: number; status: string; billId: number }[]
-  >`
-    SELECT v.id AS visit_id, v.visit_no, t.code AS tag_code, v.zone, m.name AS member_name, v.guest_label, v.checked_in_at,
-           b.amount_cents, v.status, v.bill_id
-    FROM visits v JOIN hand_tags t ON t.id = v.tag_id JOIN bills b ON b.id = v.bill_id LEFT JOIN members m ON m.id = v.member_id
-    WHERE v.id IN ${db(ids)} AND v.store_id = ${currentStoreId()} ORDER BY t.code`;
-  if (visits.length !== ids.length) throw notFound('有手牌的来访记录不存在，请刷新后重试');
-  const closed = visits.find((v) => v.status !== 'open');
-  if (closed) throw conflict('VISIT_CLOSED', `手牌 ${closed.tagCode} 已不在店，请刷新后重新选择`);
-  const sums = await db<{ billId: number; source: BillSource; amountCents: number; lineCount: number }[]>`
-    SELECT bill_id, source, sum(amount) AS amount_cents, count(*) AS line_count FROM bill_lines
-    WHERE status = 'active' AND bill_id IN ${db(visits.map((v) => v.billId))}
-    GROUP BY bill_id, source ORDER BY bill_id, source`;
-  const totalBySource = new Map<BillSource, number>();
-  for (const s of sums) totalBySource.set(s.source, (totalBySource.get(s.source) ?? 0) + s.amountCents);
-  // 押金（8.1.15 前台 1 细化，YB3）：这几位客人在住的客房还押着多少（收 − 退）；只读，退房时退，不在手牌结账里抵
-  const deposits = await db<{ visitId: number; roomNo: string; balance: number }[]>`
-    SELECT s.visit_id, r.room_no,
-           coalesce((SELECT sum(CASE WHEN d.kind = 'receive' THEN d.amount ELSE -d.amount END) FROM room_deposits d WHERE d.stay_id = s.id), 0)::int AS balance
-    FROM room_stays s JOIN rooms r ON r.id = s.room_id
-    WHERE s.visit_id IN ${db(ids)} AND s.status = 'open' ORDER BY s.id`;
-  const depositOf = (visitId: number) => {
-    const mine = deposits.filter((d) => Number(d.visitId) === visitId);
-    return { amountCents: mine.reduce((sum, d) => sum + d.balance, 0), rooms: mine.map((d) => d.roomNo) };
-  };
-  const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
-  return {
-    visits: visits.map(({ status: _s, billId, ...v }) => ({
-      ...v,
-      bySource: sums.filter((s) => s.billId === billId).map(({ billId: _b, ...s }) => s),
-      deposit: depositOf(v.visitId),
-    })),
-    totalCents: visits.reduce((s, v) => s + v.amountCents, 0),
-    bySource: [...totalBySource].map(([source, amountCents]) => ({ source, amountCents })),
-    depositCents: deposits.reduce((sum, d) => sum + d.balance, 0),
     serverTime: now!.now,
   };
 }

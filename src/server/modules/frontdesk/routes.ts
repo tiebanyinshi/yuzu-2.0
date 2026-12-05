@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { COUPON_PLATFORMS } from '@shared/checkout';
 import { ISO_DATE } from '@shared/business-date';
 import { can } from '@shared/permissions';
 import { guard, guardAny } from '../../auth/guard';
@@ -30,7 +29,7 @@ import { prepayQuote } from './prepay';
 import { resolveReadableDate } from '../ledger';
 import { currentStoreId } from '../../lib/store-context';
 import { refundShiftOptions } from '../shifts';
-import { checkout, findCoupon, getCheckout, listCheckouts, previewCheckout, voidCheckout, type CheckoutInputData } from './checkout';
+import { checkout, getCheckout, listCheckouts, previewCheckout, voidCheckout, type CheckoutInputData } from './checkout';
 import { createRefund, getRefund, listRefunds, refundOptions, voidRefund, type RefundInputData } from './refunds';
 import { couponByCode, couponMomentOf, couponLines, withTicketLines } from '../coupon-checkout';
 import { previewTableCheckout } from '../tables';
@@ -68,7 +67,6 @@ import {
   getBoard,
   getVisit,
   lookupFrontdeskOp,
-  previewBills,
   swapTag,
   withMemberMarks,
   type CheckinInputData,
@@ -182,19 +180,6 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/frontdesk/visits/:id', { preHandler: guard('frontdesk.read') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return readSnapshot(sql, (tx) => getVisit(tx, id, deps.config.timezone));
-  });
-
-  app.get('/api/frontdesk/preview', { preHandler: guard('frontdesk.read') }, async (req) => {
-    const { ids } = parse(
-      z.object({
-        ids: z
-          .string('请选择手牌')
-          .transform((s) => s.split(',').map(Number))
-          .pipe(z.array(z.number().int().positive('手牌编号不正确')).min(1).max(30, '一次最多合并 30 张手牌')),
-      }),
-      req.query,
-    );
-    return readSnapshot(sql, (tx) => previewBills(tx, ids));
   });
 
   // 结果待确认时：GET 只查回；POST abandon 作废这笔（之后原请求即使到达也不会生效）。type 为页面记录的原业务类型
@@ -467,12 +452,6 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/frontdesk/refunds/:id/void', { preHandler: guard('frontdesk.refund') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return voidRefund(deps, id, req.body, ctxOf(req));
-  });
-
-  // 按完整券码核对一张团购券有没有登记过
-  app.get('/api/frontdesk/coupons', { preHandler: guard('frontdesk.read') }, async (req) => {
-    const { platform, code } = parse(z.object({ platform: z.enum(COUPON_PLATFORMS), code: z.string().trim().min(1).max(80) }), req.query ?? {});
-    return findCoupon(sql, platform, code);
   });
 
   // 会员的档阶与能用几级 VIP 柜（发牌时核对 VIP 柜）

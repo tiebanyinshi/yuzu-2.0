@@ -92,7 +92,8 @@ const SCAN_ON_COUNT = 7;
  * 这台店现在能用的收款方式，和每种不能用的原因（null = 能用）。
  * scan：通道开着是 'on'；没开 'off'；还在查 'loading'；没查到 'error'（后三种都不能扫码收）
  */
-export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error') {
+export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error', canOnAccount = true) {
+  const accountOff = canOnAccount ? null : '挂账要「挂账」权限（店主、店总、值班经理），请他们来收';
   const list: readonly PayMethod[] = scan === 'on' ? PAY_METHODS.slice(0, SCAN_ON_COUNT) : PAY_METHODS;
   const scanOff =
     scan === 'on'
@@ -102,7 +103,8 @@ export function payMethodsOf(scan: 'on' | 'off' | 'loading' | 'error') {
         : scan === 'error'
           ? '没查到扫码通道的状态：用收款机或扫码牌收，到账后选微信或支付宝登记'
           : '扫码通道没开：用收款机或扫码牌收，到账后选微信或支付宝登记';
-  const offOf = (m: PayMethod) => (m.id === 'scan' ? scanOff : null);
+  // 挂账没有「挂账」权限时灰着、写明找谁（收银台排查 2026-12-05：原来照样能选，提示成「还没有协议单位」，提交才被服务端拒）
+  const offOf = (m: PayMethod) => (m.id === 'scan' ? scanOff : m.id === 'account' ? accountOff : null);
   const first = Math.max(
     0,
     list.findIndex((m) => !offOf(m)),
