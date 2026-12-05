@@ -185,6 +185,23 @@ test.describe('底图转换（v0.7.15）', () => {
     await page.getByTestId('floorplan-upload-submit').click();
     await expect(detail).toContainText(`无比例PDF-${stamp}.pdf`);
     await expect(detail).toContainText('没有认出图纸比例', { timeout: 30_000 });
+    // 8.3.76：列表那一行写一句话原因，详情写怎么办；填比例自己能处理，不给「转发给设计方的话」
+    const failed = page.getByTestId('floorplan-failed');
+    await expect(failed).toContainText('转换失败：没认出图纸比例');
+    await expect(failed).toContainText('怎么办：重新上传这份 PDF');
+    await expect(failed.getByTestId('floorplan-designer-request')).toHaveCount(0);
+    await expect(page.getByTestId('floorplan-batches')).toContainText('没认出图纸比例');
+
+    // 8.3.76：扫描件（只有图片）转不出来：详情直接展开要转发给设计方的话
+    await expect(page.getByTestId('floorplan-file-guide')).toContainText('转不出来');
+    await page
+      .getByTestId('floorplan-file')
+      .setInputFiles({ name: `扫描件-${stamp}.pdf`, mimeType: 'application/pdf', buffer: Buffer.concat([Buffer.from(floorplanSamplePdf('scanned')), Buffer.from(`\n% e2e ${stamp}\n`)]) });
+    await page.getByTestId('floorplan-intake').getByRole('radio', { name: '门店' }).click();
+    await page.getByTestId('floorplan-upload-submit').click();
+    await expect(detail).toContainText(`扫描件-${stamp}.pdf`);
+    await expect(failed).toContainText('没有线条', { timeout: 30_000 });
+    await expect(failed.getByTestId('floorplan-designer-request-text')).toContainText('DWG 原文件');
 
     // 填上 1:100 重传同一份：按填的比例转换（比例不同算另一批，不会回到失败的那一批）
     await choosePdf(`无比例PDF-${stamp}.pdf`, noScale);

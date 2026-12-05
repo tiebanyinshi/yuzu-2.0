@@ -229,3 +229,109 @@ export function fileSizeText(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
+
+// ───────────────────────── 转换失败：原因归类与下一步（8.3.76，店主 2026-12-05） ─────────────────────────
+// 门店同事传了几份「矢量」图（图片用工具描成线的 DXF、导览图 PDF）都转换失败，列表上只写「没有结果」，要点进去才看到原因，
+// 也不知道下一步找谁要什么。批次上只存了失败原因的文字（升级前的批次也是），这里按文字里的关键词归类，给列表一句话原因、
+// 给详情下一步怎么办；要找设计方（项目组）要 CAD 原文件的，详情里给一段能直接转发的话（FLOORPLAN_DESIGNER_REQUEST）。
+// 失败原因的原文在 src/server/floorplan/（read*.ts、run.ts）与 src/server/modules/floorplans.ts；改了原文要跑 tests/floorplan-failure.test.ts。
+
+export const FLOORPLAN_FAILURE_KINDS = ['no_vectors', 'no_text', 'no_floors', 'not_cad', 'unreadable', 'binary_dxf', 'no_scale', 'password', 'too_big', 'interrupted', 'server', 'other'] as const;
+export type FloorplanFailureKind = (typeof FLOORPLAN_FAILURE_KINDS)[number];
+
+export interface FloorplanFailure {
+  kind: FloorplanFailureKind;
+  /** 列表那一行上的一句话原因 */
+  short: string;
+  /** 下一步怎么办 */
+  next: string;
+  /** 要找设计方要 CAD 原文件：详情里给一段能直接转发的话 */
+  askDesigner: boolean;
+}
+
+/** 按顺序认，先认到的算：服务器那边的（转换进程、超时、系统重启）先于文件本身的 */
+const FAILURE_RULES: { re: RegExp; kind: FloorplanFailureKind; short: string; next: string; askDesigner: boolean }[] = [
+  { re: /系统重启|转换中断/, kind: 'interrupted', short: '转换中断（系统重启）', next: '图纸没有问题，重新上传同一份即可。', askDesigner: false },
+  {
+    re: /转换进程|转换超过|转换出错/,
+    kind: 'server',
+    short: '服务器上没转完',
+    next: '多半是服务器内存不够或转换超时，不一定是图纸的问题。先重新上传一次；还不行把这一条截图发给店主。',
+    askDesigner: false,
+  },
+  {
+    re: /没有矢量线条/,
+    kind: 'no_vectors',
+    short: '没有线条（扫描件或图片转的 PDF）',
+    next: '截图、照片、扫描件，以及用它们转出来的 PDF 都转不出底图。请找设计方（项目组）要 CAD 原文件。',
+    askDesigner: true,
+  },
+  {
+    re: /没有可读的文字|文字转成了曲线/,
+    kind: 'no_text',
+    short: '没有房号文字（文字转成了曲线）',
+    next: '导览图、文字转成曲线的 PDF 认不出房号。请找设计方要 CAD 原文件；只能给 PDF 的，要从 CAD 直接打印、文字不转曲线的。',
+    askDesigner: true,
+  },
+  {
+    re: /没认出楼层/,
+    kind: 'no_floors',
+    short: '没认出楼层（没有房号文字或墙线图层）',
+    next: '图上没有房号文字，墙线也不在认得的图层上。图片用工具描成线的 DXF / PDF（线都在一个图层上、没有文字）就是这样；点开转换报告的图层清单可以核对。请找设计方要 CAD 原文件。',
+    askDesigner: true,
+  },
+  {
+    re: /只收 DWG/,
+    kind: 'not_cad',
+    short: '不是 CAD 图纸',
+    next: '文件内容不是 DWG、DXF 或 PDF（例如改了扩展名的图片、压缩包）。请找设计方要 CAD 原文件。',
+    askDesigner: true,
+  },
+  { re: /二进制 DXF/, kind: 'binary_dxf', short: '二进制 DXF', next: '在 CAD 里另存为 ASCII DXF，或直接上传 DWG 原文件。', askDesigner: false },
+  {
+    re: /没有认出图纸比例|图纸比例要在/,
+    kind: 'no_scale',
+    short: '没认出图纸比例',
+    next: '重新上传这份 PDF，在「图纸比例 1:」里填上比例（问设计方，平面图常见 1:100）。',
+    askDesigner: false,
+  },
+  { re: /打开密码/, kind: 'password', short: 'PDF 设了打开密码', next: '另存一份不带密码的 PDF 再上传。', askDesigner: false },
+  {
+    re: /内存不够|图纸太大/,
+    kind: 'too_big',
+    short: '图纸太大',
+    next: '请设计方只保留需要的楼层（例如 L1–L3）后另存，再上传。',
+    askDesigner: true,
+  },
+  {
+    re: /读不了这个|文件损坏|不是组码/,
+    kind: 'unreadable',
+    short: '文件读不了（损坏或版本不支持）',
+    next: '请设计方重新导出一份 DWG 原文件（不要压缩包，不要改扩展名）。',
+    askDesigner: true,
+  },
+];
+
+/** 转换失败的批次：一句话原因、下一步、要不要找设计方。认不出的原因归「其他」，列表上写原因的开头 */
+export function floorplanFailure(error: string | null | undefined): FloorplanFailure {
+  const text = (error ?? '').trim();
+  const rule = FAILURE_RULES.find((r) => r.re.test(text));
+  if (rule) return { kind: rule.kind, short: rule.short, next: rule.next, askDesigner: rule.askDesigner };
+  const head = text.split(/[：；。，\n]/)[0] ?? '';
+  return {
+    kind: 'other',
+    short: head ? (head.length > 24 ? `${head.slice(0, 24)}…` : head) : '原因没记下',
+    next: '看上面的失败原因；拿不准的截图发给店主。',
+    askDesigner: false,
+  };
+}
+
+/** 找设计方（项目组）要图纸时直接转发的话 */
+export const FLOORPLAN_DESIGNER_REQUEST = [
+  '麻烦提供平面图的 CAD 原文件，我们要导入门店系统做房态图：',
+  '1. DWG 原文件。不要截图、扫描件、导览图，也不要图片转出来的 DXF / PDF；',
+  '2. 有外部参照的请先「绑定」，或用「电子传递」打包；',
+  '3. 保留图层（墙、柱、门窗、楼梯电梯、房间名与房号），房号和房间名要是文字，不要炸开、不要转成曲线；',
+  `4. 只保留需要的楼层，文件不超过 ${fileSizeText(MAX_FLOORPLAN_FILE_BYTES)}；`,
+  '5. 只能给 PDF 的话，请从 CAD 直接打印成 PDF，不勾「文字转为几何图形」，并告诉我们图纸比例（如 1:100）。',
+].join('\n');

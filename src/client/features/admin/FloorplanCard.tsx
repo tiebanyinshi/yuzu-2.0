@@ -4,12 +4,15 @@
 // 第三段房态图用启用的那一批。同一份图纸重传回到原来那一批。
 // 图纸治理（v0.7.19，docs/FLOORPLAN_FINISH.md 第 4、5 节）：上传时登记来源、版本或说明、收图日期，可勾「保存原图纸」；
 // 底图档案（所有批次，已换下的只读）、在用历史；已换下的写原因「换回这一批」；例外编码在这一批的底图上点出轮廓补画。
+// 转换失败的提示（8.3.76，店主 2026-12-05）：上传框写明哪些文件能转、哪些转不出来；失败的批次在列表上写一句话原因，
+// 详情写下一步怎么办，要找设计方要 CAD 原文件的给一段能直接复制转发的话（floorplanFailure、FLOORPLAN_DESIGNER_REQUEST）。
 
 import { useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { CircleCheck, Download, FileUp, History, Minus, PenLine, Plus, RotateCcw, Scan, Undo2 } from 'lucide-react';
+import { CircleCheck, CircleX, Copy, Download, FileUp, History, Minus, PenLine, Plus, RotateCcw, Scan, Undo2 } from 'lucide-react';
 import {
   FLOORPLAN_ACTIVATION_LABELS,
   FLOORPLAN_BATCH_LABELS,
+  FLOORPLAN_DESIGNER_REQUEST,
   FLOORPLAN_LAYER_CLASS_LABELS,
   FLOORPLAN_ROOM_HINTS,
   FLOORPLAN_ROOM_LABELS,
@@ -19,6 +22,7 @@ import {
   MAX_OUTLINE_POINTS,
   PDF_SCALE_MAX,
   fileSizeText,
+  floorplanFailure,
   type FloorplanActivation,
   type FloorplanBatch,
   type FloorplanBatchStatus,
@@ -175,9 +179,35 @@ function UploadCard({ converting, onUploaded }: { converting: FloorplanBatch | n
     <Card className="space-y-3 p-5" data-testid="floorplan-upload">
       <SectionTitle>上传图纸</SectionTitle>
       <p className="text-[13px] leading-relaxed text-ink-2">
-        DWG、ASCII DXF 或 CAD 打印出的矢量 PDF，不超过 {fileSizeText(MAX_FLOORPLAN_FILE_BYTES)}。系统按图层白名单只留墙、柱、门窗、楼梯电梯与房间名、房号，按楼层出底图，从房号文字点围合房间轮廓；
-        同一份图纸重传会回到原来那一批。扫描件、文字已转曲的导览图 PDF 转不出来（没有可用的线或房号文字）。
+        系统按图层白名单只留墙、柱、门窗、楼梯电梯与房间名、房号，按楼层出底图，从房号文字点围合房间轮廓；同一份图纸重传会回到原来那一批。文件不超过 {fileSizeText(MAX_FLOORPLAN_FILE_BYTES)}。
       </p>
+      <div className="grid gap-x-6 gap-y-3 text-[13px] sm:grid-cols-2" data-testid="floorplan-file-guide">
+        <div>
+          <p className="flex items-center gap-1.5 font-semibold text-pine">
+            <CircleCheck className="size-4 shrink-0" aria-hidden />
+            能转
+          </p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 leading-relaxed text-ink-2">
+            <li>设计方的 DWG 原文件（最好：有图层、房号是文字）</li>
+            <li>CAD 里另存的 ASCII DXF</li>
+            <li>从 CAD 直接打印、文字没转曲线的 PDF（要知道图纸比例）</li>
+          </ul>
+        </div>
+        <div>
+          <p className="flex items-center gap-1.5 font-semibold text-clay">
+            <CircleX className="size-4 shrink-0" aria-hidden />
+            转不出来
+          </p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 leading-relaxed text-ink-2">
+            <li>截图、照片、扫描件</li>
+            <li>图片用工具转出来的「矢量」DXF / PDF：只有描出来的线，没有图层和房号文字</li>
+            <li>导览图、品牌平面图 PDF：文字转成了曲线，或图上没有房号</li>
+          </ul>
+          <div className="mt-2">
+            <DesignerRequest />
+          </div>
+        </div>
+      </div>
       {converting && (
         <Notice tone="info" icon={<Spinner className="size-4 text-lake" />} title={`正在转换「${converting.fileName}」`}>
           {formatDateTime(converting.createdAt)} 开始，DWG 大约要半分钟到一分钟；转换完之前不能再传别的图纸。
@@ -247,6 +277,59 @@ function UploadCard({ converting, onUploaded }: { converting: FloorplanBatch | n
   );
 }
 
+// ───────────────────────── 转换失败的提示（8.3.76） ─────────────────────────
+
+/** 找设计方（项目组）要图纸时转发的话：一键复制；复制不了（浏览器不让）时展开原文，选中手动复制 */
+function DesignerRequest({ defaultOpen = false }: { defaultOpen?: boolean }) {
+  const toast = useToast();
+  const [open, setOpen] = useState(defaultOpen);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(FLOORPLAN_DESIGNER_REQUEST);
+      toast({ tone: 'success', title: '已复制', body: '发给设计方（项目组）就行' });
+    } catch {
+      setOpen(true);
+      toast({ tone: 'info', title: '复制不了，请选中下面的文字手动复制' });
+    }
+  };
+  return (
+    <div className="space-y-2" data-testid="floorplan-designer-request">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="secondary" icon={<Copy className="size-4" />} onClick={() => void copy()} data-testid="floorplan-designer-request-copy">
+          复制给设计方的话
+        </Button>
+        <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          {open ? '收起' : '看看怎么说'}
+        </Button>
+      </div>
+      {open && (
+        <p className="whitespace-pre-line rounded-md border border-line bg-paper-2 px-3 py-2 text-[12.5px] leading-relaxed text-ink-2" data-testid="floorplan-designer-request-text">
+          {FLOORPLAN_DESIGNER_REQUEST}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** 转换失败：原文照旧写出，下面写下一步；要找设计方的附上转发的话（展开） */
+function FailedNotice({ error }: { error: string | null }) {
+  const f = floorplanFailure(error);
+  return (
+    <Notice tone="error" title={`转换失败：${f.short}`} data-testid="floorplan-failed">
+      <p>{error ?? '原因没记下'}</p>
+      <p className="mt-1.5">
+        <span className="font-semibold text-ink">怎么办：</span>
+        {f.next}
+      </p>
+      {f.askDesigner && (
+        <div className="mt-2.5">
+          <DesignerRequest defaultOpen />
+        </div>
+      )}
+    </Notice>
+  );
+}
+
 // ───────────────────────── 批次列表 ─────────────────────────
 
 function BatchList({ batches, current, onPick }: { batches: FloorplanBatch[]; current: number | null; onPick: (id: number) => void }) {
@@ -272,7 +355,7 @@ function BatchList({ batches, current, onPick }: { batches: FloorplanBatch[]; cu
                 {b.status === 'ready' || b.status === 'active' || b.status === 'retired'
                   ? `${b.floorCount} 层 · 编码 ${b.roomCount} 个 · 配上轮廓 ${b.okCount} 个${b.outlineCount ? ` · 补画 ${b.outlineCount} 个` : ''}`
                   : b.status === 'failed'
-                    ? '没有结果'
+                    ? floorplanFailure(b.error).short
                     : '转换中…'}
               </span>
               <span className="w-full text-[12.5px] text-ink-3 sm:w-auto">
@@ -467,11 +550,7 @@ function BatchDetail({ id }: { id: number }) {
           转换在服务器上单独的进程里跑，完成后这里自动刷新。
         </Notice>
       )}
-      {b.status === 'failed' && (
-        <Notice tone="error" title="转换失败">
-          {b.error}
-        </Notice>
-      )}
+      {b.status === 'failed' && <FailedNotice error={b.error} />}
       {d.floors.length > 0 && (
         <PlanViewer
           floors={d.floors}
