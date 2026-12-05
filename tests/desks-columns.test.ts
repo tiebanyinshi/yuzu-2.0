@@ -1,47 +1,11 @@
-// 8.1.15 前台 1 细化（docs/DESKS_V8115.md 第 7 节，PENDING_DECISIONS「8.1.15 追加」YB2、YB3、YB5–YB8）——不要数据库的一档：
-//   · 结账预览六列的顺序与名字；已挂的明细按来源归到餐饮、客房、服务三列，带条数（一份套餐是一条餐饮）；
+// 8.1.15 前台 1 细化（docs/DESKS_V8115.md 第 7 节，PENDING_DECISIONS「8.1.15 追加」YB2）——不要数据库的一档：
 //   · 两个台的入口谁看得到：按「接待发牌、挂账、换牌」「结账收款」两项权限分；默认的岗位权限下前台的四个岗位两个台都看得到，
 //     后台「岗位权限」去掉其中一项就只剩一个台。
-// 押金一列（在住客房还押着多少）要数据库，在 tests/desks.test.ts；页面在 e2e/desks.spec.ts。
+// 结账预览分列（YB3、YB5–YB7）是旧版预结账框的，旧版 8.3.23 删了；接口与用例在收银台抢救时一起删掉（docs/CASHIER_RESCUE.md 第 3.4 节）。
 
 import { describe, expect, it } from 'vitest';
-import { deskEntries, PREVIEW_COLUMN_LABELS, PREVIEW_COLUMNS, previewBuckets } from '../src/shared/frontdesk';
+import { deskEntries } from '../src/shared/frontdesk';
 import { overridesFrom, permissionsOf, ROLES, type EditableRole, type Permission, type Role, type RoleOverrides } from '../src/shared/permissions';
-
-describe('结账预览分列：门票、餐饮、客房、服务、优惠、押金', () => {
-  it('六列的顺序与名字', () => {
-    expect(PREVIEW_COLUMNS.map((c) => PREVIEW_COLUMN_LABELS[c])).toEqual(['门票', '餐饮', '客房', '服务', '优惠', '押金']);
-  });
-
-  it('已挂的明细按来源归列：餐饮、客房各一列，技师服务、洗浴项目、其他都算服务；一份套餐是一条餐饮', () => {
-    expect(previewBuckets([])).toEqual({ dining: 0, room: 0, service: 0, other: 0, lines: { dining: 0, room: 0, service: 0 } });
-    // 餐饮两条：一份套餐 ¥88（套餐里含哪几样只在出品单上拆开，账单上就是一条）+ 一条加料 ¥10
-    const one = [
-      { source: 'bath', amountCents: 6800, lineCount: 1 },
-      { source: 'dining', amountCents: 9800, lineCount: 2 },
-      { source: 'therapist', amountCents: 12800, lineCount: 1 },
-      { source: 'room', amountCents: 38800, lineCount: 1 },
-      { source: 'other', amountCents: 5000, lineCount: 1 },
-    ] as const;
-    expect(previewBuckets(one)).toEqual({ dining: 9800, room: 38800, service: 6800 + 12800 + 5000, other: 5000, lines: { dining: 2, room: 1, service: 3 } });
-    // 三列加起来就是已挂的合计：门票、优惠、押金不在明细里
-    const b = previewBuckets(one);
-    expect(b.dining + b.room + b.service).toBe(one.reduce((s, x) => s + x.amountCents, 0));
-  });
-
-  it('几位客人的一起传进来，同一来源的加在一起；没给条数的按 0', () => {
-    const a = [
-      { source: 'dining', amountCents: 5800, lineCount: 1 },
-      { source: 'bath', amountCents: 6800, lineCount: 1 },
-    ] as const;
-    const b = [
-      { source: 'dining', amountCents: 3000, lineCount: 2 },
-      { source: 'therapist', amountCents: 12800, lineCount: 1 },
-    ] as const;
-    expect(previewBuckets([...a, ...b])).toEqual({ dining: 8800, room: 0, service: 19600, other: 0, lines: { dining: 3, room: 0, service: 2 } });
-    expect(previewBuckets([{ source: 'dining', amountCents: 5800 }]).lines).toEqual({ dining: 0, room: 0, service: 0 });
-  });
-});
 
 describe('两个台的入口按权限显示（YB2）', () => {
   const READ: Permission = 'frontdesk.read';

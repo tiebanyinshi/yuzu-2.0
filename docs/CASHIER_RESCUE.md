@@ -75,7 +75,7 @@
 
 ### 3.4 后端有、新版前台没用的接口；旧版有、新版没有的功能
 
-- 没有任何前端调用：`GET /api/frontdesk/preview`（旧版「预结账」框；新版用 `checkout-preview`）、`PUT /visits/:id/preferences`（旧版客人偏好卡）、`GET /api/frontdesk/dining-subtotals`（旧版「只看餐饮」）、`POST /incidents/:id/assign`（异常指派，店主定不补）、`GET /api/frontdesk/coupons`、`POST /api/frontdesk/tags/batch`（旧版也没调过）。处置：确认没有别的调用方（小程序、员工小程序、脚本）以后删接口，进后端梳理那一块。
+- 没有任何前端调用：`GET /api/frontdesk/preview`（旧版「预结账」框；新版用 `checkout-preview`）、`PUT /visits/:id/preferences`（旧版客人偏好卡）、`GET /api/frontdesk/dining-subtotals`（旧版「只看餐饮」）、`POST /incidents/:id/assign`（异常指派，店主定不补）、`GET /api/frontdesk/coupons`、`POST /api/frontdesk/tags/batch`（旧版也没调过）。处置：确认没有别的调用方（小程序、员工小程序、脚本）以后删接口，进后端梳理那一块。 **处置（收银台抢救第六块）**：`GET /api/frontdesk/preview`（连同 `previewBills`、`PreviewBill`、结账预览六列 `PREVIEW_COLUMNS` / `previewBuckets` 与它们的用例）和 `GET /api/frontdesk/coupons`（`findCoupon`）删了，全仓（含两个小程序、网关、脚本、浏览器用例）核对过没有调用方；`POST /api/frontdesk/tags/batch` 留着（十几个用例拿它建手牌）；客人偏好 `PUT /visits/:id/preferences` 与「只看餐饮」`GET /dining-subtotals` 是新版没接上的功能，不是死代码，留着待定；异常待办指派 `POST /incidents/:id/assign` 是写入路径，界面店主定了不补，接口先留着。
 - 店主定了不补的：在店清单的筛选排序、F1 充卡、组合同行（收银台只能退出同行）、账单抬头的风险提示、结账备注、买单时选票种、平台核销入口、快捷键一览、餐饮退菜。
 - 新版标「暂未开放」的：F2 促销、买单不离场（⇧空格）、操作日志、服务费、附加费、审批中心——都是待定（`FRONTLINE_CASHIER_API.md` 第 8 项等）。
 - 文档过期：`FRONTLINE_CASHIER_API.md` 第 3 节写锁单、解锁「暂未开放」，8.3.27 起已能用。
@@ -98,3 +98,4 @@
 | #213（8.3.67）  | 风险手牌「挂账多」读后台客人规则；四组快选原因进后台「快捷原因」（打折原因两份合一）；写死的经营规则记进 `PENDING_DECISIONS` CR1–CR8 |
 | #214（8.3.68）  | 整单打折的金额算法前台、服务端合成一份（`src/shared/bill-adjust.ts`），特征化用例锁住结果                                            |
 | 本 PR（8.3.69） | 18 个只在本文件用的导出去掉 `export`；`useCashRules` 核对后留着；v8.3.67、v8.3.68 发版记录                                           |
+| 第六块          | 删掉没人调用的旧版预结账接口与团购券核对接口（只读、全仓无调用方）                                                                   |

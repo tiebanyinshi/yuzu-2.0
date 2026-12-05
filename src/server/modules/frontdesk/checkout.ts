@@ -1399,12 +1399,3 @@ export async function listCheckouts(db: Db, date: string): Promise<CheckoutSumma
     WHERE (c.business_date = ${date} OR c.void_business_date = ${date}) AND c.store_id = ${currentStoreId()}
     ORDER BY c.id DESC`;
 }
-
-/** 按完整券码查团购券登记（核对一张券有没有用过） */
-export async function findCoupon(db: Db, platform: CouponPlatform, rawCode: string) {
-  const code = normalizeCouponCode(rawCode);
-  return db<{ id: number; status: string; checkoutNo: string; amount: number; registeredAt: string; registeredByName: string }[]>`
-    SELECT g.id, g.status, c.checkout_no, g.amount, g.registered_at, s.display_name AS registered_by_name
-    FROM group_buy_coupons g JOIN checkouts c ON c.id = g.checkout_id JOIN staff s ON s.id = g.registered_by
-    WHERE g.platform = ${platform} AND g.code = ${code} ORDER BY g.id DESC`;
-}
