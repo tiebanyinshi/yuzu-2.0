@@ -214,7 +214,8 @@ function ScheduleCard({ view }: { view: TechnicianAdminView }) {
   const today = data?.today ?? view.businessDate;
   const cells = useMemo(() => new Map((data?.cells ?? []).map((c) => [cellKey(c.technicianId, c.date), c])), [data]);
   const shiftById = useMemo(() => new Map(view.shifts.map((s) => [s.id, s])), [view.shifts]);
-  const technicians = view.technicians.filter((t) => t.active);
+  // 1205-10：未挂牌的不能排班，不列
+  const technicians = view.technicians.filter((t) => t.active && t.listed);
   const leaveOn = (technicianId: number, date: string) => data?.leaves.find((l) => l.technicianId === technicianId && l.fromDate <= date && l.toDate >= date);
   const apply = (next: ScheduleView) => {
     qc.setQueryData(scheduleKey(from, DAYS), next);

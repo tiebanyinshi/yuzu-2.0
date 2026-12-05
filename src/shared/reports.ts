@@ -70,6 +70,34 @@ export interface ExecutiveReport {
   items: DepartmentItem[];
   /** 到店时段：各小时接待的人数（撤销误开的不计） */
   arrivals: { hour: number; count: number }[];
+  /**
+   * 到店时段的客人构成（店主 2026-12-05 收银需求 1205-12）：同一批来访按小时 × 男宾 / 女宾 / 儿童 × 客人类型分组的人数，
+   * 页面合计成整段或某一小时的比例。儿童 = 发牌时客人类型选了「儿童」的（手牌照旧在男宾或女宾区）
+   */
+  arrivalMix: ArrivalMixRow[];
+}
+
+/** 男宾 / 女宾 / 儿童（看板「到店时段」的比例，1205-12） */
+export type ArrivalSex = 'male' | 'female' | 'child';
+export const ARRIVAL_SEX_LABELS: Record<ArrivalSex, string> = { male: '男宾', female: '女宾', child: '儿童' };
+export interface ArrivalMixRow {
+  hour: number;
+  sex: ArrivalSex;
+  /** 发牌时选的客人类型；没选的（升级前的来访）服务端已按后台清单的第一类（普通）填好 */
+  category: string;
+  count: number;
+}
+
+/** 把到店构成合计成男宾 / 女宾 / 儿童与客人类型两组人数；hour 为 null 时合计整段 */
+export function arrivalMixTotals(rows: readonly ArrivalMixRow[], hour: number | null) {
+  const sexes: Record<ArrivalSex, number> = { male: 0, female: 0, child: 0 };
+  const categories = new Map<string, number>();
+  for (const r of rows) {
+    if (hour !== null && r.hour !== hour) continue;
+    sexes[r.sex] += r.count;
+    categories.set(r.category, (categories.get(r.category) ?? 0) + r.count);
+  }
+  return { sexes, categories: [...categories.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN')) };
 }
 
 export interface MemberBrief {

@@ -101,6 +101,13 @@ export interface FrontdeskRules {
    * 只做提示，发牌不按它自动分
    */
   cabinetParity: CabinetParity;
+  /**
+   * 手牌结账的服务费（门店需求 1205-00，默认 0 = 不收，待店主确认）：万分之几（1000 = 10%），最多 30%；
+   * 每位客人结账时记一行「服务费 10%」（算法见 @shared/frontdesk-billing）。桌台结账照旧用桌台自己的服务费
+   */
+  serviceFeeBp: number;
+  /** 手牌结账自动抹零（门店需求 1205-18，默认不抹，待店主确认）：抹掉哪一档的零头，见 @shared/frontdesk-billing */
+  roundOff: import('./frontdesk-billing').RoundOffMode;
 }
 
 // ───────── 柜子类型（上柜 / 下柜 / 通柜）与空闲时长（8.3.36 I10，店主 2026-12-04 扩为三种，docs/CASHIER_V8326.md 第 25 节）─────────
@@ -147,6 +154,8 @@ export const MAX_BUY_CODES = 200;
  */
 export interface FrontdeskBoardRules extends FrontdeskRules {
   vipOverrideEnabled: boolean;
+  /** VIP 柜只许等级够的会员用（1205-03，默认关：谁都能发、不用授权）；关着时页面不问授权 */
+  vipMemberOnly: boolean;
 }
 
 export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
@@ -165,6 +174,8 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   shiftBlind: false,
   invoiceQrBaseUrl: '',
   cabinetParity: 'none',
+  serviceFeeBp: 0,
+  roundOff: 'none',
 };
 
 /** 牌号：0–2 位大写字母前缀 + 1–5 位数字 */
@@ -172,6 +183,14 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
 export const MAX_MOVE_LINES = 20;
 
 export const TAG_CODE_PATTERN = /^[A-Z]{0,2}[0-9]{1,5}$/;
+
+/**
+ * 离场占位牌（1205-11，迁移 856）：团队成员先离场时手牌收回，那一次来访换到牌号「原牌号离」（A012离、A012离2……）的占位牌上，
+ * 等团队一起结账。它不是实体手牌（停用、没有芯片号、发不出去）：发卡台、柜况的牌面上不画；收银台照旧列出（团里一起结账时要看得到）。
+ * 只敲数字找手牌（收银台、平板点单）不认占位牌，免得敲 12 时把已离场的客人与新拿到 A012 的客人摆在一起让人选错
+ */
+export const TAG_PLACEHOLDER_MARK = '离';
+export const isPlaceholderTag = (code: string) => code.includes(TAG_PLACEHOLDER_MARK);
 
 // ───────── 手牌管理（店主 2026-11-24）：柜子的使用状态、按规则批量生成 ─────────
 
@@ -260,9 +279,9 @@ export function normalizeTagCode(input: string): string {
   return toHalfWidth(input).trim().toUpperCase().replace(/\s+/g, '');
 }
 
-/** 牌号里的数字部分，用于「输入末位快速检索」 */
+/** 牌号里的数字部分，用于「输入末位快速检索」；离场占位牌没有（只认完整牌号） */
 export function tagDigits(code: string): string {
-  return code.replace(/[^0-9]/g, '');
+  return isPlaceholderTag(code) ? '' : code.replace(/[^0-9]/g, '');
 }
 
 /**
@@ -273,6 +292,7 @@ export function tagMatchRank(code: string, input: string): number {
   const q = normalizeTagCode(input);
   if (!q) return -1;
   if (code === q) return 0;
+  if (isPlaceholderTag(code)) return -1;
   const qDigits = tagDigits(q);
   const qLetters = q.replace(/[0-9]/g, '');
   if (qLetters) {
@@ -617,7 +637,8 @@ export type FrontdeskOpLookup =
         | 'ticket_discount_revoke'
         | 'group_buy_hold'
         | 'group_buy_hold_remove'
-        | 'team_leave';
+        | 'team_leave'
+        | 'group_master';
       visit: VisitDetail;
     }
   | { found: true; type: 'checkout' | 'table_checkout'; checkout: CheckoutDetail }

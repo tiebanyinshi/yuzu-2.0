@@ -31,11 +31,12 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
     UNION ALL
     SELECT s.session_no FROM table_sessions s JOIN bills b ON b.id = s.bill_id WHERE s.status <> b.status`;
 
-  // ③ 在店客人所持手牌：启用、未锁定、分区一致；同一张手牌不会有两位在店客人
+  // ③ 在店客人所持手牌：启用、未锁定、分区一致；同一张手牌不会有两位在店客人。
+  //   团队成员离场换到的占位牌（1205-11）本来就停用（库里的约束管着它发不出去），不算「已停用」，分区照样核对
   const tagIssues = await db<{ code: string; issue: string }[]>`
-    SELECT t.code, CASE WHEN NOT t.active THEN '已停用' WHEN t.locked THEN '已锁定' ELSE '分区不一致' END AS issue
+    SELECT t.code, CASE WHEN NOT t.active AND t.placeholder_of IS NULL THEN '已停用' WHEN t.locked THEN '已锁定' ELSE '分区不一致' END AS issue
     FROM visits v JOIN hand_tags t ON t.id = v.tag_id
-    WHERE v.status = 'open' AND (NOT t.active OR t.locked OR t.zone <> v.zone)
+    WHERE v.status = 'open' AND ((NOT t.active AND t.placeholder_of IS NULL) OR t.locked OR t.zone <> v.zone)
     UNION ALL
     SELECT t.code, '同时有多位在店客人' FROM visits v JOIN hand_tags t ON t.id = v.tag_id
     WHERE v.status = 'open' GROUP BY t.code HAVING count(*) > 1`;

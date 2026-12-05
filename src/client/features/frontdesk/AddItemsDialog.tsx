@@ -190,14 +190,15 @@ export function AddItemsDialog({
       : (outletBlockedText(outletOf.get(i.id), orderOutlets) ??
         offSaleOf.get(i.id) ??
         (remainingOf.get(i.id) === 0 ? '已沽清' : i.technicianRequired && techs.isPending ? '正在加载技师…' : i.technicianRequired && !techs.data ? '技师名单没有加载出来' : null));
-  const missingTech = techOn && !!techRules?.requireTechnician && lines.some((l) => l.item.technicianRequired && !l.technicianId);
+  // 1205-08：补单台需要技师的项目可以不选技师（交给钟房在「待派钟」里补派）；后台要求必须选技师时请求里带上 techLater
+  const techLater = techOn && !!techRules?.requireTechnician && lines.some((l) => l.item.technicianRequired && !l.technicianId);
   const staleTech = lines.some((l) => l.technicianId && !techById.has(l.technicianId));
   const customParsed = custom.map((c) => ({ name: c.name.trim(), amount: parseYuan(c.amount), stationId: c.stationId }));
   // 能选的档口：菜单上有菜的、在用的档口（8.2.4）
   const stations = [...new Map((dining.data?.dishes ?? []).map((d) => [d.stationId, d.stationName])).entries()];
   const customValid = customParsed.every((c) => c.name && c.amount && c.amount > 0);
   const total = lines.reduce((s, l) => s + l.amount, 0) + customParsed.reduce((s, c) => s + (c.amount ?? 0), 0);
-  const ready = (lines.length > 0 || custom.length > 0) && customValid && total > 0 && !missingTech && !staleTech;
+  const ready = (lines.length > 0 || custom.length > 0) && customValid && total > 0 && !staleTech;
 
   const backfillBlocked = backfill.state.active && !backfill.request;
   const submit = async () => {
@@ -210,6 +211,7 @@ export function AddItemsDialog({
         customLines: customParsed.map((c) => ({ name: c.name, amount: c.amount, ...(c.stationId ? { stationId: c.stationId } : {}) })),
         expectedTotal: total,
         ...(noKitchen ? { noKitchen: true } : {}),
+        ...(techLater ? { techLater: true } : {}),
         ...backfillBody(backfill),
       },
       tagCodes: [visit.tag.code],
@@ -257,6 +259,7 @@ export function AddItemsDialog({
               loading={techs.isPending}
               callType={callType}
               onCallType={setCallType}
+              allowSkip
               onPick={(pick) => {
                 add(lineKey(picking.item.id, pick?.tier ?? picking.tier, pick ? { id: pick.tech.id, callType } : null), 1);
                 setPicking(null);
@@ -406,7 +409,7 @@ export function AddItemsDialog({
                         {l.techLabel}
                       </span>
                     )}
-                    {techOn && l.item.technicianRequired && !l.technicianId && <span className="block text-[12px] font-semibold text-ink-3">未指定技师</span>}
+                    {techOn && l.item.technicianRequired && !l.technicianId && <span className="block text-[12px] font-semibold text-ink-3">未指定技师 · 交给钟房派钟</span>}
                   </span>
                   <span className="flex items-center rounded-md border border-line bg-card">
                     <button type="button" aria-label={`减少 ${l.name}`} onClick={() => add(l.key, -1)} className="tap relative flex size-7 items-center justify-center text-ink-2 hover:text-ink">
@@ -473,7 +476,7 @@ export function AddItemsDialog({
           }
         />
       )}
-      {missingTech && <Notice tone="warning" title="有需要技师的项目还没有选技师，请移除后重新点选" className="mt-4" />}
+      {techLater && <Notice tone="info" title="有需要技师的项目没选技师：挂上以后交给钟房在「待派钟」里派" className="mt-4" />}
       {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-4" />}
     </>
   );

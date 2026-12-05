@@ -604,6 +604,8 @@ export interface EmenuOrderedLine {
 export interface EmenuGuest {
   visitId: number;
   tagCode: string;
+  /** 入场时刻（1205-13：平板上也看得到入场时间与在场时长） */
+  checkedInAt: string;
   /** 这张手牌这次来访全部有效的餐饮明细（别的渠道点的也在，DC11） */
   ordered: EmenuOrderedLine[];
   /** 餐饮明细的合计（分） */

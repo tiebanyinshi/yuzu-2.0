@@ -176,6 +176,7 @@ function fakeTech(id: number, techNo: string, p: Partial<BoardTechnician>): Boar
     heightCm: null,
     weightKg: null,
     star: null,
+    listed: true,
     state: 'on',
     position: 90 + (id % 10),
     busy: null,

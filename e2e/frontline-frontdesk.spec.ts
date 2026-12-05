@@ -738,7 +738,12 @@ test.describe('团队接待 · 滴手牌（2026-12-04 收银需求 02）', () =>
       const batch = page.getByTestId('group-batch');
       await expect(batch).toContainText(pair[0]!);
       await expect(batch).toContainText(pair[1]!);
-      await expect(batch.locator('button')).toHaveCount(2);
+      await expect(batch.getByRole('button', { name: /^拿掉/ })).toHaveCount(2);
+      // 1205-05：男宾女宾按手牌自己认，没有男 / 女的切换；1205-06：主手牌要单独点（不默认第一位）
+      await expect(batch).toContainText(`${pair[0]} · 男`);
+      await page.getByTestId('group-issue').click();
+      await expect(page.getByTestId('group-counts')).toContainText('已发 0 张');
+      await page.getByTestId(`group-batch-master-${pair[0]}`).click();
       await page.getByTestId('group-issue').click();
       await expect(page.getByTestId('group-counts')).toContainText('已发 2 张');
 

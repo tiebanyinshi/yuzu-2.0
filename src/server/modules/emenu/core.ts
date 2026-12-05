@@ -440,15 +440,15 @@ export async function emenuMenu(db: Db, deps: Deps, view?: EmenuMenuView, actor?
 
 /** 这次来访在平板上看到的：手牌号、有效的餐饮明细与合计（不含会员姓名、手机号、余额与别的消费） */
 export async function emenuGuestOf(db: Db, visitId: number): Promise<EmenuGuest> {
-  const [v] = await db<{ id: number; billId: number; tagCode: string }[]>`
-    SELECT v.id, v.bill_id, h.code AS tag_code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${visitId}`;
+  const [v] = await db<{ id: number; billId: number; tagCode: string; checkedInAt: string }[]>`
+    SELECT v.id, v.bill_id, h.code AS tag_code, v.checked_in_at FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${visitId}`;
   if (!v) throw notFound('来访不存在');
   const ordered = await db<{ lineId: number; itemId: number | null; name: string; nameEn: string; quantity: number; amount: number }[]>`
     SELECT l.id AS line_id, l.item_id, l.name, coalesce(d.name_en, '') AS name_en, l.quantity, l.amount
     FROM bill_lines l LEFT JOIN emenu_dish_specs sp ON sp.item_id = l.item_id LEFT JOIN emenu_dishes d ON d.id = sp.dish_id
     WHERE l.bill_id = ${v.billId} AND l.source = 'dining' AND l.status = 'active' ORDER BY l.id`;
   const lines = ordered.map((l) => ({ ...l, lineId: Number(l.lineId), itemId: l.itemId === null ? null : Number(l.itemId), amount: Number(l.amount) }));
-  return { visitId: Number(v.id), tagCode: v.tagCode, ordered: lines, orderedTotal: lines.reduce((s, l) => s + l.amount, 0) };
+  return { visitId: Number(v.id), tagCode: v.tagCode, checkedInAt: v.checkedInAt, ordered: lines, orderedTotal: lines.reduce((s, l) => s + l.amount, 0) };
 }
 
 const TagInput = z.object({ tag: z.string('请输入手牌号').trim().min(1, '请输入手牌号').max(16, '手牌号太长') });

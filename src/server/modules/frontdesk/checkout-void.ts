@@ -24,6 +24,7 @@ import { getCheckout } from './checkout-read';
 import { businessDate, lockGroups, lockVisits, setTxTimeouts } from './common';
 import { reopenGroupBuyHolds } from './group-buy-holds';
 import { assertNoRefunds } from './refunds';
+import { voidCheckoutCharges } from './checkout-charges';
 import { reopenTicketDiscounts } from './ticket-line-discount';
 
 // ───────────────────────── 反结账 ─────────────────────────
@@ -86,13 +87,13 @@ export async function voidCheckout(deps: Deps, checkoutId: number, raw: unknown,
     const items = all.filter((i): i is typeof i & { visitId: number; tagId: number } => i.visitId !== null);
     const tableItems = all.filter((i) => i.tableSessionId !== null).map((i) => ({ sessionId: i.tableSessionId!, billId: i.billId }));
 
-    // ① 手牌（id 升序）：必须启用、未锁定、没有其他在店客人
+    // ① 手牌（id 升序）：必须启用、未锁定、没有其他在店客人（团队成员离场换到的占位牌本来就停用、只给那一位用，1205-11）
     const tags = items.length
-      ? await tx<{ id: number; code: string; locked: boolean; active: boolean; serviceStatus: string }[]>`
-          SELECT id, code, locked, active, service_status FROM hand_tags WHERE id IN ${tx(items.map((i) => i.tagId))} ORDER BY id FOR UPDATE`
+      ? await tx<{ id: number; code: string; locked: boolean; active: boolean; serviceStatus: string; placeholder: boolean }[]>`
+          SELECT id, code, locked, active, service_status, placeholder_of IS NOT NULL AS placeholder FROM hand_tags WHERE id IN ${tx(items.map((i) => i.tagId))} ORDER BY id FOR UPDATE`
       : [];
     for (const t of tags) {
-      if (!t.active || t.locked || t.serviceStatus !== 'normal') {
+      if (!t.placeholder && (!t.active || t.locked || t.serviceStatus !== 'normal')) {
         const why = !t.active ? '停用' : t.locked ? '锁定' : t.serviceStatus === 'repair' ? '标了维修中' : '标了暂停使用';
         throw conflict('TAG_UNAVAILABLE', `手牌 ${t.code} 已${why}，不能恢复在店；请先在手牌管理里处理`);
       }
@@ -167,6 +168,8 @@ export async function voidCheckout(deps: Deps, checkoutId: number, raw: unknown,
       tx,
       ticketLines.map((l) => l.id),
     );
+    // 门店需求 1205-00 / 1205-18：服务费那几行作废、自动抹零撤下（重新结账时按那时重算）
+    await voidCheckoutCharges(tx, { clientKey: c.clientKey, billIds, voidText, staffId: ctx.actor.id, at });
     // 储值消费按原单撤销（会员 id 升序）
     const walletPays = await tx<{ consumptionId: number; memberId: number }[]>`
       SELECT consumption_id, member_id FROM checkout_payments WHERE checkout_id = ${c.id} AND method = 'wallet' ORDER BY member_id`;

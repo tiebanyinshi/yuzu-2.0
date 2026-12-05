@@ -19,6 +19,7 @@ import {
   mealSwipePaused,
   nextPeriod,
   periodAt,
+  periodPriceText,
   periodStats,
   previewProblem,
   rejectText,
@@ -33,12 +34,14 @@ const preview = (over: Partial<MealEntryPreview> = {}): MealEntryPreview => ({
   visitId: 7,
   tagCode: 'A8061',
   guest: '散客',
+  checkedInAt: '2026-12-03T02:00:00.000Z',
   ticketName: '门票',
   period: { key: 'dinner', label: '晚餐', range: '17:00–21:00', price: 29900 },
   allowance: 2,
   used: 0,
   entered: false,
   kind: 'included',
+  notSold: null,
   awayLock: null,
   ...over,
 });
@@ -125,6 +128,15 @@ describe('餐厅入口 · 这一位怎么收、能不能加进这一组', () => 
     expect(previewProblem(preview({ awayLock: { lockUntil: '2026-12-01T20:00:00.000Z' } }), [], hm)).toContain('锁牌外出（锁到 20:00）');
     expect(previewProblem(preview({ awayLock: { lockUntil: null } }), [], hm)).toContain('锁牌外出（不限时）');
     expect(previewProblem(preview({ period: null, kind: null }), [], hm)).toContain('现在不是供餐时间');
+  });
+  it('1205-00：这一段不单独卖、票又不含的写原因，不加进这一组（登记过的照旧写几点谁登的）；不单独计费的餐段那一行写明', () => {
+    const why = '早餐不单独卖：这位客人的票（非餐门票）不含早餐；要吃请先改含早餐的票种';
+    const p = preview({ kind: null, notSold: why });
+    expect(chargeText(p)).toBe(why);
+    expect(previewProblem(p, [], hm)).toBe(`手牌 A8061：${why}`);
+    expect(previewProblem({ ...p, entered: true }, [row()], hm)).toContain('已经登记过了');
+    expect(periodPriceText({ price: 9900, sellAlone: false })).toContain('不单独计费');
+    expect(periodPriceText({ price: 39900, sellAlone: true })).toBe('没含餐的 ¥399.00 / 位，含餐的折 0');
   });
   it('芯片号查到的牌：在店能用；空牌、停用、锁定写原因', () => {
     const f = (state: TagCardFound['state']): TagCardFound =>

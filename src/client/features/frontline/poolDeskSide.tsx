@@ -10,6 +10,7 @@ import type { ServiceItem } from '@shared/types';
 import { PRICE_TIER_LABELS } from '@shared/catalog';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
+import { GuestStay } from '../../components/GuestStay';
 import { Kbd } from '../../components/ui';
 import { minutesLeft } from './poolDeskModel';
 
@@ -244,6 +245,8 @@ export function OrderBox({
               <b className="num">{guest.tagCode}</b> · {guest.zone === 'female' ? '女宾' : guest.zone === 'male' ? '男宾' : guest.zone}
               {guest.ticketName ? ` · ${guest.ticketName}` : ''}
               {mismatch ? ` · 不是${POOL_SIDE_LABELS[side]}的客人` : ''}
+              {/* 1205-13：入场时间与在场时长 */}
+              <GuestStay checkedInAt={guest.checkedInAt} className="block" />
             </>
           ) : (
             '刷手牌或输牌号'
