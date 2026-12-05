@@ -14,7 +14,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import postgres from 'postgres';
 
-const SEEDS = ['seed-demo', 'seed-inventory-demo', 'seed-frontdesk-demo', 'seed-billing-demo', 'seed-legacy-demo'];
+export const SEEDS = ['seed-demo', 'seed-inventory-demo', 'seed-frontdesk-demo', 'seed-billing-demo', 'seed-legacy-demo'];
 
 /** 第 k 条通道（从 0 起）的库地址：第一条就用 DATABASE_URL 本身，其余库名加 _l<k+1> */
 export function laneDatabaseUrl(base, k) {
@@ -36,14 +36,14 @@ export function lanesOf(plan, jobId, { databaseUrl, port }) {
   });
 }
 
-/** 跑一条命令：输出原样写进这条通道的日志，同时按行加上通道编号打到屏幕上（几条通道的输出交错时分得清） */
-function run(cmd, args, { env, log, prefix, shell = false }) {
+/** 跑一条命令：输出原样写进这条通道的日志，同时按行加上通道编号打到屏幕上（几条通道的输出交错时分得清）。echo 给了就只把它说要的行打到屏幕上（日志照旧全写） */
+export function run(cmd, args, { env, log, prefix, shell = false, echo = null }) {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { env: { ...process.env, ...env }, shell, stdio: ['ignore', 'pipe', 'pipe'] });
     for (const stream of [child.stdout, child.stderr]) {
       createInterface({ input: stream }).on('line', (line) => {
         log.write(`${line}\n`);
-        if (line.trim()) process.stdout.write(`${prefix} ${line}\n`);
+        if (line.trim() && (!echo || echo(line))) process.stdout.write(`${prefix} ${line}\n`);
       });
     }
     child.on('error', () => resolve(1));
@@ -51,7 +51,7 @@ function run(cmd, args, { env, log, prefix, shell = false }) {
   });
 }
 
-async function waitHealthy(url, seconds = 30) {
+export async function waitHealthy(url, seconds = 30) {
   for (let i = 0; i < seconds; i++) {
     try {
       if ((await fetch(`${url}/api/health`)).ok) return true;
@@ -109,7 +109,7 @@ async function runLane(lane, { adminUrl, logDir }) {
 }
 
 /** 停应用：先 SIGTERM，10 秒没退再 SIGKILL */
-async function stop(child) {
+export async function stop(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise((r) => child.once('exit', r));
   child.kill('SIGTERM');
