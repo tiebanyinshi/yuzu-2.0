@@ -274,6 +274,21 @@ describe('记分卡与该做的事', () => {
     expect(card.todo.join('\n')).not.toContain('修记分卡');
   });
 
+  it('检查没取到的 PR 单记，不混进「没有 CI 的」、也不算没等结论', () => {
+    const got = sc.buildScorecard({
+      since: '2026-12-07T00:00:00Z',
+      until: '2026-12-14T00:00:00Z',
+      pulls: [
+        { number: 11, createdAt: after, mergedAt: after, merge: 'unknown', verify: 'pass', rounds: null, files: null },
+        { number: 12, createdAt: after, mergedAt: after, merge: 'none', verify: 'pass', rounds: null, files: null },
+        { number: 13, createdAt: after, mergedAt: after, merge: 'green', verify: 'pass', rounds: null, files: null },
+      ],
+    });
+    expect(got.merge).toEqual({ total: 3, green: 1, early: [], red: [], none: 1, unknown: 1 });
+    expect(got.todo).toEqual([]);
+    expect(sc.renderScorecard(got)).toContain('CI 全过再合并的 1 个、没有 CI 的 1 个、检查没取到的 1 个。');
+  });
+
   it('一处红了很多条只列前几条', () => {
     expect(sc.someUnits(['甲', '乙'])).toBe('甲、乙');
     expect(sc.someUnits(['甲', '乙', '丙', '丁', '戊'])).toBe('甲、乙、丙 等 5 条');

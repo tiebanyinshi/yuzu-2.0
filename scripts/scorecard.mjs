@@ -120,6 +120,7 @@ export function ledgerRefs(markdown = '') {
 
 /**
  * 合并那一刻最后一个提交上的 CI：green 全过了 · early 还没出结论就合并了 · red 有没过的 · none 没有 CI
+ * （检查没取到的不进这个函数，记成 unknown）
  * checkRuns：最后一个提交上的检查（只看 GitHub Actions 的）
  */
 export function mergeState(pull, checkRuns = []) {
@@ -245,7 +246,8 @@ export function buildScorecard({ since, until, runs = [], pulls = null, workflow
   if (pulls) {
     const early = pulls.filter((p) => p.merge === 'early').map((p) => p.number);
     const red = pulls.filter((p) => p.merge === 'red').map((p) => p.number);
-    merge = { total: pulls.length, green: pulls.filter((p) => p.merge === 'green').length, early, red, none: pulls.filter((p) => p.merge === 'none').length };
+    const stateCount = (state) => pulls.filter((p) => p.merge === state).length;
+    merge = { total: pulls.length, green: stateCount('green'), early, red, none: stateCount('none'), unknown: stateCount('unknown') };
     // 规则生效以后合并的才算欠账，以前的只列在下面
     const ruledNumbers = new Set(pulls.filter((p) => p.mergedAt >= RULES_SINCE).map((p) => p.number));
     const owed = (numbers) => numbers.filter((n) => ruledNumbers.has(n));
@@ -338,7 +340,7 @@ export function renderScorecard(card, history = []) {
       '',
       '### 合并',
       '',
-      `合进 main 的 PR ${g.total} 个：最后一个提交上 CI 全过再合并的 ${g.green} 个${g.early.length ? `、没等出结论的 ${prList(g.early)}` : ''}${g.red.length ? `、有没过的 ${prList(g.red)}` : ''}${g.none ? `、没有 CI 的 ${g.none} 个` : ''}。`,
+      `合进 main 的 PR ${g.total} 个：最后一个提交上 CI 全过再合并的 ${g.green} 个${g.early.length ? `、没等出结论的 ${prList(g.early)}` : ''}${g.red.length ? `、有没过的 ${prList(g.red)}` : ''}${g.none ? `、没有 CI 的 ${g.none} 个` : ''}${g.unknown ? `、检查没取到的 ${g.unknown} 个` : ''}。`,
     );
     const r = card.reviews;
     lines.push(
@@ -458,13 +460,21 @@ function collect(repo, since, { quick }) {
       .filter((p) => p.merged_at && p.merged_at >= since)
       .sort((x, y) => (x.merged_at < y.merged_at ? 1 : -1));
     note(`逐个取这段时间合并的 ${merged.length} 个 PR（检查、改动、审查）…`);
+    const missedChecks = { count: 0, reason: '' };
     pulls = merged.map((p, index) => {
       // filter=all：重跑过的连以前那几次一起要（默认只给每一项的最后一次，合并以后才重跑的就看不出合并那一刻是红的）
-      let checks = [];
+      const checkRuns = () => pages(`repos/${repo}/commits/${p.head.sha}/check-runs?filter=all`, { pick: (x) => x.check_runs, max: 5 });
+      let checks = null;
       try {
-        checks = pages(`repos/${repo}/commits/${p.head.sha}/check-runs?filter=all`, { pick: (x) => x.check_runs, max: 5 });
+        checks = checkRuns();
       } catch {
-        // 取不到的当没有 CI（记在「没有 CI 的」里）
+        // 接口偶尔失败一次：再取一次；还取不到的单记「检查没取到」，不混进「没有 CI 的」
+        try {
+          checks = checkRuns();
+        } catch (e) {
+          missedChecks.count += 1;
+          missedChecks.reason ||= errorLine(e);
+        }
       }
       let files = null;
       let rounds = null;
@@ -475,8 +485,9 @@ function collect(repo, since, { quick }) {
         } catch {
           // 取不到的这一个 PR 不算进清单与审查两部分
         }
-      return { number: p.number, createdAt: p.created_at, mergedAt: p.merged_at, merge: mergeState(p, checks), verify: verifyState(p.body), rounds, files };
+      return { number: p.number, createdAt: p.created_at, mergedAt: p.merged_at, merge: checks ? mergeState(p, checks) : 'unknown', verify: verifyState(p.body), rounds, files };
     });
+    if (missedChecks.count) note(`⚠ ${missedChecks.count} 个 PR 的检查没取到：${missedChecks.reason || '没有报错内容'}`);
   }
   return { runs, workflows, pulls, logs };
 }
