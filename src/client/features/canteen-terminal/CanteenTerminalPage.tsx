@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CheckCircle2, CircleAlert, Clock3, ScanLine, Volume2, VolumeX } from 'lucide-react';
 import { MEAL_LABELS, mealWindowText, type CanteenCheckinRow, type CheckinResult } from '@shared/canteen';
-import { normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenFaceLookup, type CanteenFaceResult, type CanteenTerminalMe } from '@shared/canteen-terminal';
+import { normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenFaceAbandon, type CanteenFaceResult, type CanteenTerminalMe } from '@shared/canteen-terminal';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { cn, uuid } from '../../lib/utils';
 import { SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../canteen-kit/scan-voice';
@@ -266,15 +266,15 @@ function writePending(list: PendingScan[]): boolean {
 const PENDING_RETRY_MS = 5000;
 
 /**
- * 结果待确认的刷脸（8.3.86）：只存操作编号与时间（画面不存，FV14），之后按编号查回。
- * 服务端收到请求 60 秒还没轮到写就不记，写的事务最多 2 分钟：过了 4 分钟查不回就是没记上（人多半已经扫码吃上了）。
+ * 结果待确认的刷脸（8.3.86）：只存操作编号与时间（画面不存，FV14）。之后按编号「确认作废」：
+ * 服务端在编号的锁里核对——已经记上的回那一笔，还没记的作废（原请求之后到了也不写），所以作废回来才能下「没记上」的结论
+ * （Codex 审查 #239：只读查回查不到不能断定没记上）。作废发不出去（断网）就留着，下次再发。
  */
 interface PendingFace {
   clientKey: string;
   at: number;
 }
 const FACE_PENDING_KEY = 'yuzu_canteen_terminal_face_pending';
-const FACE_SETTLED_MS = 4 * 60_000;
 function readFacePending(): PendingFace[] {
   try {
     const v = JSON.parse(window.localStorage.getItem(FACE_PENDING_KEY) ?? '[]') as unknown;
@@ -414,22 +414,21 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     }
   };
 
-  /** 结果待确认的刷脸：按编号查回；4 分钟后还查不回就是没记上 */
-  const checkFace = async (p: PendingFace) => {
+  /** 结果待确认的刷脸：确认作废（已经记上的回那一笔；没记上的作废，之后不会再记） */
+  const settleFace = async (p: PendingFace) => {
     const key = `f${p.clientKey}`;
     try {
-      const { checkin } = await api.get<CanteenFaceLookup>(`/api/canteen-terminal/face/${p.clientKey}`);
-      if (checkin) {
-        writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
-        put({ ...fromRow(checkin), key, at: p.at, message: `刷脸 · 可以开饭 · ${MEAL_LABELS[checkin.meal]}` });
+      const r = await api.post<CanteenFaceAbandon>(`/api/canteen-terminal/face/${p.clientKey}/abandon`, {});
+      writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
+      if (r.status === 'recorded') {
+        put({ ...fromRow(r.checkin), key, at: p.at, message: `刷脸 · 可以开饭 · ${MEAL_LABELS[r.checkin.meal]}` });
         onRefresh();
-      } else if (Date.now() - p.at >= FACE_SETTLED_MS) {
-        writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
-        put({ key, at: p.at, status: 'error', name: null, sub: '刷脸没登记上', message: '核对过了，这一笔刷脸没记上（以扫码为准）' });
+      } else {
+        put({ key, at: p.at, status: 'error', name: null, sub: '刷脸没登记上', message: '核对过了，这一笔刷脸没记上（已作废），以扫码为准' });
       }
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) onUnpaired();
-      // 别的（断网、服务器出错）：留着下次再查
+      // 别的（断网、服务器出错、结果又不确定）：留着下次再作废
     }
   };
 
@@ -437,7 +436,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
   useEffect(() => {
     const t = window.setInterval(() => {
       const faces = readFacePending();
-      if (faces.length) queue.current = queue.current.then(async () => void (await Promise.all(faces.map(checkFace))));
+      if (faces.length) queue.current = queue.current.then(async () => void (await Promise.all(faces.map(settleFace))));
       const list = readPending();
       if (!list.length) return;
       queue.current = queue.current.then(async () => {

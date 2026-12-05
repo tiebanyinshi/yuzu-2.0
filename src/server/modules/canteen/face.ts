@@ -6,23 +6,26 @@
 //     每人取两帧里低的那个分数；第一名要过门槛（CANTEEN_FACE.minScore 与打卡门槛里大的那个），且比第二名高出 minMargin。
 //   · 认出来就和扫码一样记一笔（方式 face、记比对分数；一人一餐一次）。事务里先拿这个人的人脸锁、复查上面的条件（期间撤回了同意的不记）。
 //   · 画面不留（FV14）：只在内存里算，不落库、不写附件、不写日志。
-//   · 服务端收到请求超过 60 秒才轮到写（模型排队太久）就不记了：终端「结果待确认」的那笔最多等几分钟就能下结论。
-// 加锁（docs/LOCKING.md「员工食堂」）：oa_face:<员工账号> 咨询锁 → 饭堂员工一行 FOR SHARE → 写打卡。
+//   · 结果待确认（终端超时、断网）：终端按操作编号「确认作废」（canteen_face_fences）。作废与写打卡都先拿这个编号的咨询锁：
+//     作废先登记的，原请求整笔回滚（OP_ABANDONED）；原请求先写了的，作废只查回那一笔（Codex 审查 #239：只读查回查不到不能断定没记上）。
+//   · 服务端收到请求超过 60 秒才轮到写（模型排队太久）就不记了：人早就扫码了，免得晚到的一笔吓人（不靠它下结论）。
+// 加锁（docs/LOCKING.md「员工食堂」）：操作编号的咨询锁 → oa_face:<员工账号> 咨询锁 → 饭堂员工一行 FOR SHARE → 写打卡。
 
 import { z } from 'zod';
-import type { CanteenCheckinRow } from '@shared/canteen';
-import { CANTEEN_FACE, CANTEEN_FACE_MISS_LABELS, type CanteenFaceMiss, type CanteenFaceResult } from '@shared/canteen-terminal';
+import { CANTEEN_FACE, CANTEEN_FACE_MISS_LABELS, type CanteenFaceAbandon, type CanteenFaceMiss, type CanteenFaceResult } from '@shared/canteen-terminal';
 import { FACE_CONSENT_VERSION } from '@shared/oa-face';
 import type { AppConfig } from '../../config';
 import type { Db, Sql, Tx } from '../../db';
-import { AppError } from '../../lib/errors';
+import { AppError, conflict } from '../../lib/errors';
+import { lockOpKey } from '../../lib/fences';
+import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { decryptFeature } from '../../face/crypto';
 import { cosine, judgeLiveness, type LivenessFrame } from '../../face/math';
 import { FACE_MODEL, faceEngineOf, faceKeyOf, loadFaceRules, lockFaceStaff } from '../oa';
 import { commitCheckin, mealSlotAt, replayed, type CheckinRecorder } from './checkins';
 
-/** 从收到请求到开始写的最长时间（毫秒）：超过就不记（终端按「结果待确认」处理，几分钟后能下结论） */
+/** 从收到请求到开始写的最长时间（毫秒）：超过就不记（排队太久，人早就扫码了）；结果待确认靠确认作废下结论，不靠它 */
 export const FACE_COMMIT_DEADLINE_MS = 60_000;
 
 const FaceInput = z.object({
@@ -141,6 +144,8 @@ export async function recordFaceCheckin(deps: { sql: Sql; config: AppConfig }, r
     slot,
     byCode: false,
     prelude: async (tx: Tx) => {
+      // 与「确认作废」串行：终端已经作废了这个编号的，整笔回滚
+      await assertNotFaceFenced(tx, input.clientKey);
       // 与撤回同意、换录入串行：算的时候撤回了同意、录入被停用的，不记
       await lockFaceStaff(tx, person.staffId);
       const [still] = await tx`
@@ -155,10 +160,34 @@ export async function recordFaceCheckin(deps: { sql: Sql; config: AppConfig }, r
   return { ...result, score: round3(pick.score) };
 }
 
-/** 结果待确认的刷脸核餐：按操作编号查回这台终端记的那笔（查不到不能马上断定没记上，见终端页） */
-export async function faceCheckinByKey(db: Db, terminalId: number, params: unknown): Promise<{ checkin: CanteenCheckinRow | null }> {
+/** 写刷脸打卡之前：拿操作编号的咨询锁（与确认作废同一把），已作废的整笔回滚 */
+async function assertNotFaceFenced(tx: Tx, clientKey: string): Promise<void> {
+  await lockOpKey(tx, clientKey);
+  const [fenced] = await tx`SELECT 1 FROM canteen_face_fences WHERE client_key = ${clientKey}`;
+  if (fenced) throw conflict('OP_ABANDONED', '这一笔刷脸已经确认作废：请扫饭卡码');
+}
+
+/**
+ * 结果待确认的那笔刷脸「确认作废」：在操作编号的咨询锁里，这台终端已经记上的回那一笔（不作废）；别的终端记的不认；
+ * 还没记的登记作废（重复作废不报错），之后原请求就算到了也不会写
+ */
+export async function abandonFaceCheckin(sql: Sql, terminalId: number, params: unknown): Promise<CanteenFaceAbandon> {
   const { clientKey } = parse(z.object({ clientKey: z.uuid('操作编号不正确') }), params);
-  const [mine] = await db`SELECT 1 FROM canteen_checkins WHERE client_key = ${clientKey} AND terminal_id = ${terminalId}`;
-  if (!mine) return { checkin: null };
-  return { checkin: (await replayed(db, clientKey))?.checkin ?? null };
+  return sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    await lockOpKey(tx, clientKey);
+    const [row] = await tx<{ terminalId: number | null }[]>`SELECT terminal_id FROM canteen_checkins WHERE client_key = ${clientKey}`;
+    if (row) {
+      if (Number(row.terminalId) !== terminalId) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号不是这台终端的');
+      return { status: 'recorded' as const, checkin: (await replayed(tx, clientKey))!.checkin };
+    }
+    const [mine] = await tx<{ terminalId: number }[]>`
+      INSERT INTO canteen_face_fences (client_key, terminal_id) VALUES (${clientKey}, ${terminalId})
+      ON CONFLICT (client_key) DO NOTHING RETURNING terminal_id`;
+    if (!mine) {
+      const [f] = await tx<{ terminalId: number }[]>`SELECT terminal_id FROM canteen_face_fences WHERE client_key = ${clientKey}`;
+      if (Number(f!.terminalId) !== terminalId) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号不是这台终端的');
+    }
+    return { status: 'abandoned' as const, checkin: null };
+  });
 }

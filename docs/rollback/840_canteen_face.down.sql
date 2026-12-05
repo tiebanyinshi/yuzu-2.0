@@ -23,6 +23,7 @@ BEGIN
   RETURN NEW;
 END $$;
 
+DROP TABLE canteen_face_fences;
 ALTER TABLE canteen_checkins DROP CONSTRAINT canteen_checkins_face_score;
 ALTER TABLE canteen_checkins DROP COLUMN face_score;
 ALTER TABLE canteen_checkins DROP CONSTRAINT canteen_checkins_method_check;

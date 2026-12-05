@@ -1,6 +1,6 @@
 // 食堂刷脸核餐（8.3.86，docs/FACE_V2.md 第 11 节，FV10–FV14）：门口终端交几帧画面，在同意了当前版本、录入已通过、
 // 对上了饭堂身份的员工里 1:N 找人；认出来和扫码一样记一笔（方式「刷脸」、记分数，一人一餐一次、原样重提回原来那笔），
-// 认不出（没人像、两个人都像、没脸、多张脸）不记；同意旧版、撤回同意的不认；不在开饭时间拒绝；画面不留；按操作编号查回只查本终端的。
+// 认不出（没人像、两个人都像、没脸、多张脸）不记；同意旧版、撤回同意的不认；不在开饭时间拒绝；画面不留；结果待确认的确认作废（已记上的回那一笔、没记的作废后原请求不写）。
 
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -184,7 +184,7 @@ describe('食堂刷脸核餐（8.3.86）', () => {
     expect((await faceAt(key, look(axis(3)))).body).toMatchObject({ status: 'unrecognized', reason: 'no_match' });
   });
 
-  it('不在开饭时间拒绝；按操作编号查回只查本终端记的', async () => {
+  it('不在开饭时间拒绝', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-05T16:00:00+08:00') });
     try {
       const r = await faceAt(key, look(A));
@@ -192,12 +192,28 @@ describe('食堂刷脸核餐（8.3.86）', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('结果待确认的确认作废：已经记上的回那一笔（别的终端不认）；没记的作废，原请求晚到也不写；重复作废不报错', async ({ onTestFinished }) => {
     const [mine] = await ctx.sql<{ clientKey: string }[]>`SELECT client_key FROM canteen_checkins WHERE method = 'face' ORDER BY id LIMIT 1`;
-    const found = await term(key, 'GET', `/api/canteen-terminal/face/${mine!.clientKey}`);
-    expect(found.body).toMatchObject({ checkin: { method: 'face', empNo: 'F001', employeeId: a.employeeId } });
-    expect((await term(otherKey, 'GET', `/api/canteen-terminal/face/${mine!.clientKey}`)).body).toEqual({ checkin: null });
-    expect((await term(key, 'GET', `/api/canteen-terminal/face/${randomUUID()}`)).body).toEqual({ checkin: null });
-    expect((await term(key, 'GET', '/api/canteen-terminal/face/not-a-uuid')).status).toBe(400);
+    const abandon = (k: string, clientKey: string) => term(k, 'POST', `/api/canteen-terminal/face/${clientKey}/abandon`, {});
+    expect((await abandon(key, mine!.clientKey)).body).toMatchObject({ status: 'recorded', checkin: { method: 'face', empNo: 'F001', employeeId: a.employeeId } });
+    expect((await abandon(otherKey, mine!.clientKey)).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect((await abandon(key, 'not-a-uuid')).status).toBe(400);
+
+    const late = randomUUID();
+    expect((await abandon(key, late)).body).toEqual({ status: 'abandoned', checkin: null });
+    expect((await abandon(key, late)).body).toEqual({ status: 'abandoned', checkin: null });
+    expect((await abandon(otherKey, late)).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+    const c = await staffWithFace('face_d', 'F004', axis(4));
+    atLunch();
+    onTestFinished(() => void vi.useRealTimers());
+    const before = await checkinCount();
+    const r = await faceAt(key, look(axis(4)), late);
+    expect([r.status, (r.body as any).error.code]).toEqual([409, 'OP_ABANDONED']);
+    expect(await checkinCount()).toBe(before);
+    // 换一个新编号照常记
+    expect((await faceAt(key, look(axis(4)))).body).toMatchObject({ status: 'ok', checkin: { employeeId: c.employeeId } });
   });
 
   it('打卡记录不能改分数（保护触发器把新列算进去）', async () => {

@@ -1,8 +1,10 @@
 -- 8.3.86 食堂刷脸核餐（店主 2026-12-05「食堂现在能做成扫脸打卡，但是先不要直接切换，先扫码打卡和人脸都有」，docs/FACE_V2.md 第 11 节，FV10–FV14）：
 --   · 打卡记录的方式加「刷脸」face（在当时的约束表达式上追加，先 NOT VALID）；
 --   · 加一列比对分数 face_score（只有刷脸的有，与方式一起约束，先 NOT VALID）；
---   · 打卡记录的保护照旧（不能删、只能撤销），新的这一列也不许改。
--- 刷脸核餐不留画面（FV14）：这里不加任何存画面的列。只加列、加约束，不改已有数据。
+--   · 打卡记录的保护照旧（不能删、只能撤销），新的这一列也不许改；
+--   · 刷脸的「确认作废」canteen_face_fences（终端没有员工账号，不进 op_fences）：终端上结果待确认的那笔按操作编号作废，
+--     与原请求写打卡在同一个编号的咨询锁里串行（作废先登记，原请求整笔回滚；原请求先写，作废只查回结果）。只追加。
+-- 刷脸核餐不留画面（FV14）：这里不加任何存画面的列。只加列、加约束、加一张新表，不改已有数据。
 -- 回滚：先 docs/rollback/841_canteen_face_validate.down.sql，再 docs/rollback/840_canteen_face.down.sql。
 
 DO $$
@@ -36,3 +38,13 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+
+CREATE TABLE canteen_face_fences (
+  client_key  uuid PRIMARY KEY,
+  terminal_id bigint NOT NULL REFERENCES canteen_terminals (id),
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX canteen_face_fences_terminal_idx ON canteen_face_fences (terminal_id);
+COMMENT ON TABLE canteen_face_fences IS '刷脸核餐的确认作废（迁移 840）：门口终端结果待确认的那笔刷脸按操作编号作废，作废后原请求不再写入；只追加';
+CREATE TRIGGER canteen_face_fences_append_only BEFORE UPDATE OR DELETE ON canteen_face_fences
+  FOR EACH ROW EXECUTE FUNCTION yuzu_forbid_mutation();

@@ -78,7 +78,5 @@ export const CANTEEN_FACE_MISS_LABELS: Record<CanteenFaceMiss, string> = {
 /** 刷脸核餐的结果：认出来就和扫码一样（记上了 / 这一餐已经打过）；认不出不记 */
 export type CanteenFaceResult = (CheckinResult & { score: number }) | { status: 'unrecognized'; reason: CanteenFaceMiss; message: string };
 
-/** 结果待确认的刷脸核餐，用操作编号查回（只查这台终端记的） */
-export interface CanteenFaceLookup {
-  checkin: CanteenCheckinRow | null;
-}
+/** 结果待确认的刷脸核餐「确认作废」：已经记上的回那一笔（recorded，不作废）；还没记的作废（abandoned，之后原请求也不会写） */
+export type CanteenFaceAbandon = { status: 'recorded'; checkin: CanteenCheckinRow } | { status: 'abandoned'; checkin: null };
