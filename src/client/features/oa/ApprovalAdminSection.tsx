@@ -141,7 +141,7 @@ function TemplateDialog({ template, people, onClose }: { template: ApprovalTempl
       setDescription(template?.description ?? '');
       setLevels(template?.levels ?? []);
       setConditions(template?.conditions ?? {});
-      setCc(template?.cc ?? []);
+      setCc((template?.cc ?? []) as ApprovalCcSpec[]);
       setActive(template?.active ?? true);
       setError(null);
     },

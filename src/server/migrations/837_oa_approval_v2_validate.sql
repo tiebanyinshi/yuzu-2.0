@@ -1,0 +1,19 @@
+-- yuzu:no-transaction
+-- 8.3.61 接 836：单独 VALIDATE 836 加的约束与外键（836 那一批先提交、放掉强锁；校验只拿 SHARE UPDATE EXCLUSIVE）。已做过的再跑一遍什么也不做。
+-- 风险已知：只校验，不改数据。回滚：docs/rollback/837_oa_approval_v2_validate.down.sql。
+ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_zone_check;
+ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_status_check;
+ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_active_status;
+ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_icon_check;
+ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_flow_check;
+ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_scope_check;
+ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_timeout_check;
+ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_has_approvers;
+ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_created_by_fkey;
+ALTER TABLE oa_approval_templates VALIDATE CONSTRAINT oa_approval_templates_levels_check;
+ALTER TABLE oa_approvals VALIDATE CONSTRAINT oa_approvals_archived_check;
+ALTER TABLE oa_approval_steps VALIDATE CONSTRAINT oa_approval_steps_status_check;
+ALTER TABLE oa_approval_events VALIDATE CONSTRAINT oa_approval_events_kind_check;
+ALTER TABLE oa_approval_events VALIDATE CONSTRAINT oa_approval_events_return_comment;
+ALTER TABLE staff_profiles VALIDATE CONSTRAINT staff_profiles_job_title_fkey;
+ALTER TABLE staff_profiles VALIDATE CONSTRAINT staff_profiles_grade_check;

@@ -274,6 +274,8 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'hr.attendanceDept': 'dept',
   // OA-12：审批模板（谁审批、谁抄送）算「账号与权限配置」（与组织架构同一列，总经办那一列不开），全部审批单算「跨部门数据」
   'oa.templates': 'account',
+  // 8.3.61：新建审批模板（只能编辑自己建的与被指定的），人力行政部员工也要能建，算「业务录入」
+  'oa.templateCreate': 'entry',
   'oa.all': 'cross',
   // OA-17：工资条（全员的薪资）算「账号与权限配置」那一列（部门员工、总经办那一列不开）
   'payroll.manage': 'account',
@@ -376,6 +378,7 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'positions.manage',
     'hr.attendance',
     'oa.templates',
+    'oa.templateCreate',
     'oa.all',
     'payroll.manage',
     'training.manage',
@@ -383,7 +386,7 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
     'oa.announce',
   ],
   // OA-04：人力行政部员工做考勤设置、排班（hr.attendance 算「业务录入」：只有总裁能有「基础数据 / 价格配置」那一列）
-  'hr.staff': [...BASE_OWN, 'request.create', 'hr.attendance', 'canteen.mailbox'],
+  'hr.staff': [...BASE_OWN, 'request.create', 'hr.attendance', 'canteen.mailbox', 'oa.templateCreate'],
   'front.lead': [
     ...FRONT_OP,
     ...LEAD_COMMON,

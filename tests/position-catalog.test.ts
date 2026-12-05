@@ -82,6 +82,10 @@ describe('岗位职权数据（P04）', () => {
         ...[...phone].sort(),
         // 820（8.3.38）：「团队预订」给前厅负责人与总经办
         ...[...groupManage].sort(),
+        // 836（8.3.61）：「新建审批模板」给总经办、人力行政部负责人与员工
+        'gmo',
+        'hr.lead',
+        'hr.staff',
       ].map((k) => ['suggestions', k]),
     );
     await expect(ctx.sql`DELETE FROM position_config_log`).rejects.toThrow();
