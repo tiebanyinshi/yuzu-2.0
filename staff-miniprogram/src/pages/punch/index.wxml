@@ -16,7 +16,7 @@
         </view>
       </view>
 
-      <view wx:if="{{result}}" class="result {{resultLate ? 'late' : ''}} fade-in">✓ {{result}}</view>
+      <view wx:if="{{result}}" class="result tone-{{resultTone}} fade-in">✓ {{result}}</view>
 
       <view wx:if="{{view.blocked}}" class="notice info blocked">
         <view>{{view.blocked}}</view>
@@ -44,7 +44,7 @@
 
       <block wx:if="{{!pending && !outwork}}">
         <button wx:if="{{view.primary}}" class="btn primary block go" hover-class="pressed" hover-stay-time="120" disabled="{{busy || !fence.canPunch || (view.needFace && !selfie)}}" bindtap="onPunch">
-          {{busy ? '正在打卡…' : (view.primary === 'in' ? '上班打卡' : '下班打卡')}}
+          {{busy ? '正在打卡…' : view.primaryText}}
         </button>
         <view wx:if="{{view.early}}" class="early">
           <view class="link {{fence.canPunch && (!view.needFace || selfie) ? '' : 'off'}}" bindtap="onEarly">{{busy ? '正在打卡…' : '提前下班'}}</view>
@@ -78,7 +78,7 @@
         <view wx:for="{{rows}}" wx:key="id" class="row">
           <view class="row-time num">{{item.time}}</view>
           <view class="row-main">
-            <view class="row-title {{item.late ? 'late-text' : ''}}">{{item.text}}</view>
+            <view class="row-title tone-text-{{item.tone}}">{{item.text}}</view>
             <view wx:if="{{item.sub}}" class="row-sub">{{item.sub}}</view>
           </view>
         </view>
