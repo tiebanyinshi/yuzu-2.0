@@ -480,7 +480,9 @@ export function CashierDeskReceipt({
             {paying ? (
               <Money cents={pay.remaining === 0 && change > 0 ? change : Math.max(0, pay.remaining ?? 0)} size="key" className="text-[22px]" />
             ) : (
-              <Money cents={dueShown ?? 0} className="text-[15px] font-bold" />
+              <span data-testid="receipt-due">
+                <Money cents={dueShown ?? 0} className="text-[15px] font-bold" />
+              </span>
             )}
           </div>
           {/* 收款前后都写扣掉减免、券、会员折扣以后的应收（I15 Bug 6：原来收款时换成没扣的数，看着跳了一下） */}

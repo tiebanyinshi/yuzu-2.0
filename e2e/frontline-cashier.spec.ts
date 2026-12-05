@@ -211,10 +211,11 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId(`team-tag-${tag!.code}`)).toBeVisible();
     await expect(page.getByTestId('bill-lines')).toBeVisible();
     await expect(page.getByTestId(`receipt-${tag!.code}`)).toBeVisible();
-    // 应收：结账区与小票各一处，都是关键金额，两处的数一样
+    // 应收：结账区是关键金额；小票上照打印的样子写一行，数一样（收银台抢救 2026-12-05：关键金额只留结账区一处）
     await expect(dueKey(page)).toHaveText(/^¥[\d,]+\.\d{2}$/);
     const due = (await dueKey(page).textContent())!;
-    await expect(page.getByTestId('receipt').locator('[data-money="key"]')).toHaveText(due);
+    await expect(page.getByTestId('receipt-due')).toHaveText(due);
+    await expect(page.getByTestId('receipt').locator('[data-money="key"]')).toHaveCount(0);
     await expect(page.getByTestId('checkout-start')).toBeEnabled();
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
 
@@ -863,7 +864,7 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await expect(page.getByTestId('bill-main')).toContainText('E2E 前端线结账');
       await expect(page.getByTestId('bill-lines')).toContainText('E2E 开瓶费');
       await expect(dueKey(page)).toHaveText(total);
-      await expect(page.getByTestId('receipt').locator('[data-money="key"]')).toHaveText(total);
+      await expect(page.getByTestId('receipt-due')).toHaveText(total);
 
       // F12：就地进收款，不弹窗，明细还在；↓ 换到人民币现金
       await page.keyboard.press('F12');
