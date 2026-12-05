@@ -1,6 +1,6 @@
 # 变更记录
 
-## v8.3.78 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
+## v8.3.79 · 附件存到库外 S6 第 1 批（QM14，迁移 797）：OA / ERP / GovFlow 接入库外存储与分域开关
 
 按店主 2026-12-05 指示推进 S6 第 1 批（`docs/BLOB_OFFLOAD.md` 第 4.10 节）；新增迁移 `797_blob_offload_batch1.sql`（回滚 `docs/rollback/797_blob_offload_batch1.down.sql`），各新安全域开关默认全部 `off`，不改线上默认行为。
 
