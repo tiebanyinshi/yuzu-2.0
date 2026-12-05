@@ -182,6 +182,8 @@ describe('餐饮页签的登记', () => {
       ['kitchen', ['dining.kitchen', 'dining.order']],
       ['bar', ['dining.kitchen', 'dining.order']],
       ['pickup', ['dining.kitchen', 'dining.order']],
+      // 店主 2026-12-05：后厨总览（只读，同取餐叫号），排在取餐叫号后面，不改落地的第一个页签
+      ['overview', ['dining.kitchen', 'dining.order']],
       // 8.3.20 换成新版：照新版的规矩点单也能看（需求方 12-01）
       ['limits', ['dining.kitchen', 'dining.order']],
       ['ledger', ['dining.ledger', 'ledger.export', 'report.executive']],
