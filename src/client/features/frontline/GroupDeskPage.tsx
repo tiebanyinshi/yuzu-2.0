@@ -13,7 +13,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS, type CheckinResult, type TagZone } from '@shared/frontdesk';
 import { useBoard } from '../frontdesk/queries';
 import { GROUP_BOOKING_SOURCE_LABELS, GROUP_BOOKING_STATUS_LABELS, GROUP_PAY_MODE_LABELS, remainingOf, type GroupBookingDetail, type GroupBookingSummary } from '@shared/group-reception';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useBusinessToday } from '../../lib/revenue';
 import { useCan, useSession } from '../../lib/session';
@@ -228,12 +228,15 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
   /** 换主手牌（1205-06）：团里在店、没先离场的哪一张都行 */
   const makeMaster = async (visitId: number, tagCode: string) => {
     setMastering(visitId);
+    // 「设成这一张」原样再发结果一样（服务端已是这张直接返回、不重复记审计）：超时、断网、5xx 时原样再发一次确认，再不确定照实说
+    const send = () => api.post<GroupBookingDetail>(`/api/group-bookings/${b.id}/master`, { visitId });
     try {
-      const r = await api.post<GroupBookingDetail>(`/api/group-bookings/${b.id}/master`, { visitId });
+      const r = await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
       onChanged(r);
       toast({ tone: 'success', title: `主手牌改成 ${tagCode}`, body: '挂主的消费最后由这张手牌一起结' });
     } catch (e) {
-      toast({ tone: 'error', title: '没换成', body: errorMessage(e) });
+      if (e instanceof UncertainError) toast({ tone: 'error', title: `不确定主手牌改成 ${tagCode} 没有`, body: `${errorMessage(e)}；刷新看「主」字在哪张牌上，没改再点一次（重复点不会出错）` });
+      else toast({ tone: 'error', title: '没换成', body: errorMessage(e) });
     } finally {
       setMastering(null);
     }
