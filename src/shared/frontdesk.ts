@@ -519,6 +519,8 @@ export interface BillLock {
   lockedAt: string;
   lockedByName: string;
   reason: string | null;
+  /** 团队成员先离场锁住的（8.3.39）：不能单独解锁，最后一起结账时自动解开（收银台排查 2026-12-05：页面据此不送去解锁） */
+  teamLeft?: boolean;
 }
 
 export interface VisitDetail {

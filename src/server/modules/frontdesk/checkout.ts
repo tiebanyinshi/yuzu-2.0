@@ -1288,12 +1288,14 @@ export async function getCheckout(db: Db, id: number): Promise<CheckoutDetail> {
     WHERE cb.checkout_id = ${id} ORDER BY coalesce(t.code, dt.name)`;
   const payments = await db<CheckoutDetail['payments']>`
     SELECT p.id, p.method, p.amount, p.ref, coalesce(p.member_id, p.discount_member_id) AS member_id, m.name AS member_name, ap.display_name AS approved_by_name,
+           ar.name AS account_name,
            CASE WHEN k.id IS NULL THEN NULL ELSE json_build_object('id', k.id, 'docNo', k.doc_no, 'principal', k.principal_amount,
                                                                      'bonus', k.bonus_amount, 'status', k.status) END AS consumption,
            CASE WHEN g.id IS NULL THEN NULL ELSE json_build_object('id', g.id, 'platform', g.platform, 'code', g.code,
                                                                      'dealName', g.deal_name, 'status', g.status) END AS coupon
     FROM checkout_payments p LEFT JOIN members m ON m.id = coalesce(p.member_id, p.discount_member_id) LEFT JOIN consumptions k ON k.id = p.consumption_id
     LEFT JOIN group_buy_coupons g ON g.id = p.coupon_id LEFT JOIN staff ap ON ap.id = p.approved_by
+    LEFT JOIN ar_accounts ar ON ar.id = p.ar_account_id
     WHERE p.checkout_id = ${id} ORDER BY p.id`;
   // 用了券、会员折扣、优惠 / 免单的单才有「优惠与赠送」；别的单（多数）不用再查一次
   const perks = payments.some((p) => PERK_PAYMENT_METHODS.includes(p.method)) ? await checkoutPerks(db, id) : [];

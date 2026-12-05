@@ -402,6 +402,8 @@ export interface CheckoutPayment {
   coupon: { id: number; platform: CouponPlatform; code: string; dealName: string; status: 'active' | 'voided' } | null;
   /** 优惠 / 免单的授权人（原因记在 ref） */
   approvedByName: string | null;
+  /** 挂账的协议单位（签单人记在 ref）；不是挂账为 null（收银台排查 2026-12-05：小票上原来只有签单人） */
+  accountName?: string | null;
 }
 
 /**

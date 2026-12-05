@@ -139,3 +139,24 @@ export function payByNote(payBy: Readonly<Record<number, number>>, codeOf: (id: 
   const pairs = Object.entries(payBy).map(([payee, payer]) => `${codeOf(Number(payee))} 由 ${codeOf(payer)} 买单`);
   return pairs.length ? `代付：${pairs.join('；')}`.slice(0, 200) : '';
 }
+
+/**
+ * 收银台「去充值」的至少充多少按哪个数推荐（收银台排查 2026-12-05：原来按整单应收，和会员条的「还差」口径不一样、推荐偏高）：
+ * 还要这位会员用储值付的 = 应收 − 现金类押金自动抵的（收款中按还差，加回这位会员已登记的储值那几笔，充完值它们照样扣）
+ * − 这位会员押着的储值押金（会员条把它算进可用储值，充值框的余额里没有）。不用再充时为 undefined（充值框照常、不推荐）
+ */
+export function rechargeNeedOf(
+  memberId: number | null,
+  dueShown: number | null,
+  depositOffset: number,
+  /** 收款中的收款登记（没在收款时为 null） */
+  pay: { remaining: number | null; rows: readonly Pick<PayRow, 'method' | 'member'>[]; rowCents: readonly (number | null)[] } | null,
+  deposits: readonly Pick<TagDeposit, 'method' | 'memberId' | 'amount'>[] | undefined,
+): { cents: number; label: string } | undefined {
+  if (memberId === null || dueShown === null) return undefined;
+  const mine = pay ? pay.rows.reduce((s, r, i) => (r.method === 'wallet' && r.member?.id === memberId ? s + Math.max(0, pay.rowCents[i] ?? 0) : s), 0) : 0;
+  const base = pay && pay.remaining !== null ? Math.max(0, pay.remaining) + mine : Math.max(0, dueShown - depositOffset);
+  const held = (deposits ?? []).filter((d) => d.method === 'wallet' && d.memberId === memberId).reduce((s, d) => s + d.amount, 0);
+  const cents = base - held;
+  return cents > 0 ? { cents, label: '还要用储值付的' } : undefined;
+}
