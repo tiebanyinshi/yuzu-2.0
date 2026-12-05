@@ -58,11 +58,29 @@ describe('从日志里读出没过的用例', () => {
     expect(sc.failureUnits(job('静态检查 · 秒级用例 · 构建', 'failure'), 'error TS2322: …')).toEqual(['静态检查 · 秒级用例 · 构建（日志里没读出是哪条用例）']);
     expect(sc.failureUnits(job('浏览器验收（1/9：手机）', 'failure'), log)).toHaveLength(2);
   });
+
+  it('日志没取到（null）和「取到了、里面没有用例」分开写', () => {
+    expect(sc.failureUnits(job('浏览器验收（1/9：手机）', 'failure'), null)).toEqual(['浏览器验收（日志没取到）']);
+    expect(sc.failureUnits(job('浏览器验收（1/9：手机）', 'failure'), '')).toEqual(['浏览器验收（日志里没读出是哪条用例）']);
+  });
+
+  it('报错只留第一行、限长；带签名的下载地址不把问号后面的写出去', () => {
+    const line = sc.errorLine({ stderr: 'Get "https://x.blob.core.windows.net/logs/job.txt?se=2026&sig=AbC%2Fd": context deadline exceeded\n第二行' });
+    expect(line).toBe('Get "https://x.blob.core.windows.net/logs/job.txt?…": context deadline exceeded');
+    expect(sc.errorLine(new Error('gh: Not Found (HTTP 404)'))).toBe('gh: Not Found (HTTP 404)');
+    expect(sc.errorLine({ stderr: '长'.repeat(500) }).length).toBe(160);
+    expect(sc.errorLine(null)).toBe('');
+  });
 });
 
 describe('合并、verify、台账', () => {
   const pull = { merged_at: '2026-12-06T10:00:00Z' };
-  const check = (conclusion: string | null, completedAt: string | null, status = 'completed') => ({ app: { slug: 'github-actions' }, status, conclusion, completed_at: completedAt });
+  let seq = 0;
+  // 真的检查每一项都有名字；这里不给名字的各算各的一项
+  const check = (conclusion: string | null, completedAt: string | null, status = 'completed', name = '', startedAt = '2026-12-06T08:50:00Z') => {
+    seq += 1;
+    return { id: seq, name: name || `检查 ${seq}`, app: { slug: 'github-actions' }, status, conclusion, started_at: startedAt, completed_at: completedAt };
+  };
 
   it('合并那一刻：全过了、还没出结论（没跑完、合并以后才跑完、被取消）、有没过的、没有 CI', () => {
     expect(sc.mergeState(pull, [check('success', '2026-12-06T09:00:00Z'), check('skipped', '2026-12-06T09:00:00Z')])).toBe('green');
@@ -73,6 +91,40 @@ describe('合并、verify、台账', () => {
     expect(sc.mergeState(pull, [])).toBe('none');
     // 别的应用的检查（Codex 等）不算 CI
     expect(sc.mergeState(pull, [{ app: { slug: 'chatgpt-codex-connector' }, status: 'in_progress', conclusion: null, completed_at: null }])).toBe('none');
+  });
+
+  it('同名的检查只看合并以前的最后一次：被新事件顶掉取消的、重跑以前没过的不算；合并以后才又跑的也不算', () => {
+    const ok = check('success', '2026-12-06T09:00:00Z', 'completed', 'CI 结论（全量）');
+    // 「线范围」每来一个事件就顶掉上一次：先取消一次、后面那次过了（2026-12-05 第一期记分卡把这种算成了「没等出结论」）
+    const superseded = [
+      check('cancelled', '2026-12-06T08:01:00Z', 'completed', '小程序线只改自己的文件', '2026-12-06T08:00:00Z'),
+      check('success', '2026-12-06T08:03:00Z', 'completed', '小程序线只改自己的文件', '2026-12-06T08:02:00Z'),
+    ];
+    expect(sc.mergeState(pull, [ok, ...superseded])).toBe('green');
+    expect(sc.mergeState(pull, [ok, ...superseded.reverse()])).toBe('green'); // 接口给的先后不影响
+    // 重跑过的看重跑那次
+    const rerun = [
+      check('failure', '2026-12-06T08:10:00Z', 'completed', '浏览器验收（1/9）', '2026-12-06T08:00:00Z'),
+      check('success', '2026-12-06T09:10:00Z', 'completed', '浏览器验收（1/9）', '2026-12-06T09:00:00Z'),
+    ];
+    expect(sc.mergeState(pull, [ok, ...rerun])).toBe('green');
+    // 合并的时候是红的，合并以后才重跑过的：照合并那一刻算
+    const late = [
+      check('failure', '2026-12-06T08:10:00Z', 'completed', '浏览器验收（1/9）', '2026-12-06T08:00:00Z'),
+      check('success', '2026-12-06T11:10:00Z', 'completed', '浏览器验收（1/9）', '2026-12-06T11:00:00Z'),
+    ];
+    expect(sc.mergeState(pull, [ok, ...late])).toBe('red');
+    // 合并的时候过了，合并以后同一个提交上又被别的事件触发、还在跑：不算没出结论
+    expect(sc.mergeState(pull, [ok, check(null, null, 'in_progress', 'CI 结论（全量）', '2026-12-06T12:00:00Z')])).toBe('green');
+    // 最后一次被取消、没人再跑；一项都还没开始就合并了
+    expect(
+      sc.mergeState(pull, [
+        ok,
+        check('success', '2026-12-06T08:01:00Z', 'completed', '线范围', '2026-12-06T08:00:00Z'),
+        check('cancelled', '2026-12-06T08:03:00Z', 'completed', '线范围', '2026-12-06T08:02:00Z'),
+      ]),
+    ).toBe('early');
+    expect(sc.mergeState(pull, [check('success', '2026-12-06T10:30:00Z', 'completed', 'CI 结论（全量）', '2026-12-06T10:20:00Z')])).toBe('early');
   });
 
   it('PR 说明里 verify 那一行', () => {
@@ -199,6 +251,32 @@ describe('记分卡与该做的事', () => {
     const many = Array.from({ length: 20 }, (_, i) => ({ until: `d${i}` }));
     expect(sc.mergeHistory(`<!-- yuzu-scorecard-history:${JSON.stringify(many)} -->`, { until: 'new' })).toHaveLength(sc.HISTORY_KEEP);
     expect(sc.mergeHistory('<!-- yuzu-scorecard-history:[坏的 -->', { until: 'x' })).toEqual([{ until: 'x' }]);
+  });
+
+  it('日志没取到：列进该做的事（先修记分卡），那几项不当成「同一条用例两次」', () => {
+    const blind = [
+      { kind: 'rerun', sha: 'a', at: after, pr: 1, units: ['浏览器验收（日志没取到）'] },
+      { kind: 'rerun', sha: 'b', at: after, pr: 2, units: ['浏览器验收（日志没取到）'] },
+    ];
+    const got = sc.buildScorecard({ since: '2026-12-07T00:00:00Z', until: '2026-12-14T00:00:00Z', runs: blind, quick: true, logs: { asked: 2, missed: 2, reason: 'gh: Not Found (HTTP 404)' } });
+    expect(got.todo).toHaveLength(1);
+    expect(got.todo[0]).toContain('修记分卡：没过的 job 的日志 2 份里有 2 份没取到（gh: Not Found (HTTP 404)）');
+    expect(got.flaky).toEqual([{ unit: '浏览器验收（日志没取到）', times: 2 }]);
+    // 取得到日志的时候没有这一条
+    expect(card.todo.join('\n')).not.toContain('修记分卡');
+  });
+
+  it('一处红了很多条只列前几条', () => {
+    expect(sc.someUnits(['甲', '乙'])).toBe('甲、乙');
+    expect(sc.someUnits(['甲', '乙', '丙', '丁', '戊'])).toBe('甲、乙、丙 等 5 条');
+    const many = sc.buildScorecard({
+      since: '2026-12-07T00:00:00Z',
+      until: '2026-12-14T00:00:00Z',
+      quick: true,
+      runs: [{ kind: 'failed', sha: 'a', at: after, pr: 9, units: ['甲', '乙', '丙', '丁', '戊'] }],
+    });
+    expect(many.todo[0]).toContain('#9 合进 main 以后红在 甲、乙、丙 等 5 条');
+    expect(sc.renderScorecard(many)).toContain('：甲、乙、丙 等 5 条——台账');
   });
 
   it('没有该做的事、只看 main（--quick）也写得出来', () => {
