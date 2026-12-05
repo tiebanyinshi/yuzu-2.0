@@ -65,6 +65,12 @@
 //                                         核对备份旁的 .blobs.json 清单与对象完整性（不连数据库；--allow-online 允许线上 YUZU_BLOB_DIR 补齐；--check-dest 同时核对恢复目标专用卷满足 B9 安全防护）
 //   restore-blobs <备份文件.dump> [--check-db]
 //                                         经 B9 专用卷防护校验后把备份的库外对象拷进 YUZU_BLOB_DIR（已有且对得上的跳过）；--check-db 同时核对恢复库的对象清单摘要
+//   blob-offsite-check [--identity-file <私钥文件>] [--probe] [--sim-dir <目录>]
+//                                         核对 S5 异地加密副本（私有 OSS + 复用既有 age 公私钥）配置、公私钥配对及可选远端探针（不连数据库）
+//   blob-offsite-push [--manifest <备份.dump.blobs.json>] [--backup-dir <目录>] [--include-dumps] [--include-hourly] [--allow-online] [--state-dir <目录>] [--sim-dir <目录>] [--dry-run]
+//                                         按内容寻址增量 age 加密上传库外对象到私有 OSS（只写不删不覆盖；可选 --include-dumps 同传备份本体，不连数据库）
+//   blob-offsite-pull (--manifest <清单.blobs.json|.age> | --backup <yuzu-*.dump>) [--identity-file <私钥文件>] [--dest <专用卷> | --to-backup-dir <目录> [--with-dump] | --verify-only] [--sim-dir <目录>] [--check-db]
+//                                         从私有 OSS 拉取密文、用离线 age 私钥流式解密并核对摘要，写回专用卷（强制 B9 防护）或恢复目录
 //   daily-recon [--date YYYY-MM-DD] [--out 目录] [--store 门店代码]
 //                                         每日对账包（只读）：日结汇总、结账单、部门参考表、异常清单、交班、技师业绩、客房与押金，写到 <目录>/<营业日>/
 //   balance-changes --since "YYYY-MM-DD HH:MM" [--include-opening] [--out 文件.csv]
@@ -138,6 +144,7 @@ import { describeHistoryAmount, MEMBER_HISTORY_KIND_LABELS } from '@shared/membe
 import { loadSettings } from './modules/settings';
 import { createStaff } from './modules/staff';
 import { assertBackupTarget, backupDirFromEnv, backupLoop, backupPolicyFromEnv, createBackup, verifyBackup } from './ops/backup';
+import { checkOffsiteStore, loadAgeIdentities, loadOffsiteStoreFromEnv, pullOffsiteBlobs, pushOffsiteBlobs } from './ops/blob-offsite';
 import { restoreBackupBlobs, verifyBackupBlobs } from './ops/backup-blobs';
 import { balanceChanges, balanceChangesCsv, parseLocalTime } from './ops/balance-changes';
 import { changesSince, changesSinceLines } from './ops/changes-since';
@@ -445,6 +452,96 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
       });
       for (const line of result.lines) console.log(line);
       if (!result.ok) process.exitCode = 1;
+      return true;
+    }
+    case 'blob-offsite-check':
+    case 'blob-offsite-push':
+    case 'blob-offsite-pull': {
+      // 严禁在命令行明文传入私钥（会暴露在 ps 进程列表与 shell 历史记录）
+      if (args.includes('--identity') || args.some((a) => a.startsWith('--identity='))) {
+        throw new Error('禁止通过命令行明文传入私钥（--identity）；请改用 --identity-file <私钥文件> 或 AGE_IDENTITY_FILE 环境变量');
+      }
+      try {
+        process.loadEnvFile?.('.env');
+      } catch {
+        /* 宿主机无 .env 时直接读已有环境变量 */
+      }
+      const rawEnv = process.env.APP_ENV?.trim();
+      const appEnv: AppEnv = rawEnv === 'production' || rawEnv === 'trial' || rawEnv === 'test' ? rawEnv : 'development';
+      const simDir = flag(args, 'sim-dir');
+
+      if (command === 'blob-offsite-check') {
+        const loaded = loadOffsiteStoreFromEnv(process.env, { appEnv, requireRecipients: true, simDir });
+        const identityFile = flag(args, 'identity-file');
+        const hasIdentity = Boolean(identityFile || process.env.AGE_IDENTITY_FILE?.trim() || process.env.AGE_IDENTITY?.trim());
+        const identities = hasIdentity ? await loadAgeIdentities({ identityFile }) : undefined;
+        const result = await checkOffsiteStore({
+          store: loaded.store,
+          recipients: loaded.recipients!,
+          identities,
+          probe: args.includes('--probe'),
+        });
+        for (const line of result.lines) console.log(line);
+        if (!result.ok) process.exitCode = 1;
+        return true;
+      }
+
+      if (command === 'blob-offsite-push') {
+        const loaded = loadOffsiteStoreFromEnv(process.env, { appEnv, requireRecipients: true, simDir });
+        const manifestPath = flag(args, 'manifest');
+        const backupDir = flag(args, 'backup-dir') ?? (manifestPath ? undefined : backupDirFromEnv());
+        const allowOnline = args.includes('--allow-online');
+        const blobDir = process.env.YUZU_BLOB_DIR?.trim() ? resolve(process.env.YUZU_BLOB_DIR.trim()) : null;
+        const instance = resolveInstance(appEnv, process.env.YUZU_INSTANCE);
+        const stateDirFlag = flag(args, 'state-dir');
+        const result = await pushOffsiteBlobs({
+          store: loaded.store,
+          recipients: loaded.recipients!,
+          manifestPath,
+          backupDir,
+          onlineConfig: allowOnline ? { blobDir, instance } : null,
+          stateDir: args.includes('--no-state') ? null : stateDirFlag,
+          includeDumps: args.includes('--include-dumps') || loaded.includeBackups,
+          includeHourly: args.includes('--include-hourly'),
+          dryRun: args.includes('--dry-run'),
+        });
+        for (const line of result.lines) console.log(line);
+        if (!result.ok) process.exitCode = 1;
+        return true;
+      }
+
+      // blob-offsite-pull
+      const manifestPath = flag(args, 'manifest');
+      const backupName = flag(args, 'backup');
+      if (!manifestPath && !backupName) {
+        throw new Error(
+          '用法：blob-offsite-pull (--manifest <清单.blobs.json|.age> | --backup <yuzu-*.dump>) [--identity-file <私钥文件>] [--dest <专用卷> | --to-backup-dir <目录> [--with-dump] | --verify-only] [--sim-dir <目录>] [--check-db]',
+        );
+      }
+      const loaded = loadOffsiteStoreFromEnv(process.env, { appEnv, requireRecipients: false, simDir });
+      const identities = await loadAgeIdentities({ identityFile: flag(args, 'identity-file') });
+      const destFlag = flag(args, 'dest');
+      const blobDir = destFlag ? resolve(destFlag) : process.env.YUZU_BLOB_DIR?.trim() ? resolve(process.env.YUZU_BLOB_DIR.trim()) : null;
+      const instance = resolveInstance(appEnv, process.env.YUZU_INSTANCE);
+      const checkDb = args.includes('--check-db');
+      const dbSql = checkDb ? createSql(loadConfig().databaseUrl, { max: 1 }) : null;
+      try {
+        const result = await pullOffsiteBlobs({
+          store: loaded.store,
+          identities,
+          manifestPath,
+          backupName,
+          verifyOnly: args.includes('--verify-only'),
+          toBackupDir: flag(args, 'to-backup-dir'),
+          withDump: args.includes('--with-dump'),
+          destConfig: { blobDir, instance },
+          sql: dbSql,
+        });
+        for (const line of result.lines) console.log(line);
+        if (!result.ok) process.exitCode = 1;
+      } finally {
+        await dbSql?.end({ timeout: 5 });
+      }
       return true;
     }
     default:
@@ -1187,7 +1284,7 @@ async function main() {
         }
         default:
           console.log(
-            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | blob-gc | blob-gc-restore | blob-gc-mode | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
+            '可用命令：migrate | db-report | blob-check | blob-mode | blob-backfill | blob-pull-back | blob-gc | blob-gc-restore | blob-gc-mode | blob-offsite-check | blob-offsite-push | blob-offsite-pull | create-owner <账号> | reset-password <账号> | staff-retire | seed-demo [--force] | seed-inventory-demo | seed-frontdesk-demo [--previous-day] | seed-billing-demo [--previous-day] | seed-legacy-demo | demo-prepare [--previous-day] | demo-check | demo-reset --confirm <数据库名> | import-hand-tags | price-audit [--apply] | import-technicians | import-opening | check | fingerprint | backup | backup-loop | verify-backup | verify-blobs | restore-blobs | daily-recon | balance-changes | floorplan-convert | floorplan-sample | import-devices | device-selftest | device-printer-mock | device-bridge-mock | locker-bridge-mock | membership-daily | import-benefits | import-count-cards',
           );
           process.exitCode = command ? 1 : 0;
       }
