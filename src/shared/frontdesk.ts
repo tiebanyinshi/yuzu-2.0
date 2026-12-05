@@ -147,6 +147,8 @@ export const MAX_BUY_CODES = 200;
  */
 export interface FrontdeskBoardRules extends FrontdeskRules {
   vipOverrideEnabled: boolean;
+  /** VIP 柜只许等级够的会员用（1205-03，默认关：谁都能发、不用授权）；关着时页面不问授权 */
+  vipMemberOnly: boolean;
 }
 
 export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {

@@ -33,7 +33,8 @@ export function CashierDeskRecharge({ memberId, due, onClose }: { memberId: numb
 
 /** 结账页现场办卡要记到哪张手牌上（8.3.37 I13）；term 是收银员敲的、没查到的手机号或姓名，带进建档框 */
 export interface NewCard {
-  visitId: number;
+  /** 从右上角「充值」进来的（2026-12-05 收银需求 17）没有手牌：建好直接充值，充完再问绑哪张 */
+  visitId: number | null;
   code: string;
   term: string;
 }
@@ -43,18 +44,31 @@ export interface NewCard {
  * 建好或认出已有的会员 → 记到这张手牌上（同 F1 记会员）→ 交给 onBound 接着打开充值。
  * 三步各是柚子现成的操作，各自的操作编号与「结果待确认」照旧；没有一次做完三步的新接口（docs/CASHIER_V8326.md 第 27 节）。
  */
-export function CashierDeskNewCard({ card, onClose, onBound }: { card: NewCard | null; onClose: () => void; onBound: (visitId: number, memberId: number) => void }) {
+export function CashierDeskNewCard({
+  card,
+  onClose,
+  onBound,
+  onCreated,
+}: {
+  card: NewCard | null;
+  onClose: () => void;
+  onBound: (visitId: number, memberId: number) => void;
+  /** 没有手牌的（右上角「充值」）：建好或认出已有的会员就交回去，接着充值 */
+  onCreated: (m: { id: number; name: string }) => void;
+}) {
   const toast = useToast();
   const bind = async (m: { id: number; name: string }) => {
     if (!card) return;
     onClose();
+    if (card.visitId === null) return onCreated(m);
+    const visitId = card.visitId;
     // 记到手牌在服务端是幂等的（同一位会员再记一次原样返回）：超时、断网、5xx 时结果不确定，原样再发一次就能确认；
     // 再发还不确定就照实说「不确定」，不说成「没记上」（AGENTS.md：5xx 按结果不确定处理；收银台排查 2026-12-05）
-    const send = () => api.post(`/api/frontdesk/visits/${card.visitId}/member`, { memberId: m.id });
+    const send = () => api.post(`/api/frontdesk/visits/${visitId}/member`, { memberId: m.id });
     try {
       await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
       toast({ tone: 'success', title: `会员「${m.name}」已记到手牌 ${card.code}`, body: '接着充值；储值、会员折扣、券按会员重新算' });
-      onBound(card.visitId, m.id);
+      onBound(visitId, m.id);
     } catch (e) {
       // 会员已经建好了：记不上手牌时照旧可以按 F1 查到再记
       if (e instanceof UncertainError)

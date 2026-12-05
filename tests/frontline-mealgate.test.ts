@@ -33,6 +33,7 @@ const preview = (over: Partial<MealEntryPreview> = {}): MealEntryPreview => ({
   visitId: 7,
   tagCode: 'A8061',
   guest: '散客',
+  checkedInAt: '2026-12-03T02:00:00.000Z',
   ticketName: '门票',
   period: { key: 'dinner', label: '晚餐', range: '17:00–21:00', price: 29900 },
   allowance: 2,

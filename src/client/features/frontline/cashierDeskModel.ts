@@ -302,7 +302,8 @@ export type StagedCoupon = {
 /** 整单调整（8.3.30 I17）：服务端记好的那一条（记的时候已授权），收款时自动带成一笔优惠 */
 export type StagedReduce = { key: string; amount: number; reason: string; adjustmentId: number; approverName: string };
 /** 收款时等扫码或等 POS 的那一步 */
-export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number };
+/** refRequired：第三方支付的交易号必填（1205-16，店主 2026-12-05：不能空着回车就结账）；POS 机的参考号照旧可以不输 */
+export type PayStep = { kind: 'scan' | 'pos'; label: string; amount: number; refRequired?: boolean };
 
 /** 次卡这次抵多少：权益里选的每张卡各抵几次，按柚子同一个算法分好；一张都没选上是 null */
 export function countCardOf(p: CheckoutPreview | undefined, activeUses: Record<number, number>) {

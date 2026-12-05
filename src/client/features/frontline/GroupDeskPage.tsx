@@ -1,8 +1,8 @@
 /**
  * 发卡台的「团队」页签（8.3.38 I09，docs/CASHIER_V8326.md 第 29 节；/crm/frontdesk?tab=groups），和散客发牌分开：
- *   · 左：今天的团队预订（按团队名、负责人、预订号、电话搜），「现场新建团队」；
- *   · 右：选中的那个团——负责人、买单方式、套餐、特殊要求，预订 / 已发 / 还能发；负责人签字；按实到的人分批发牌、续发（第一批的第一位是主手牌）；
- *     已发的牌（主手牌标出来）；调人数、结束接待。
+ *   · 左：没结束的团队（1205-07：跨天到店的也在；按团队名、负责人、预订号、电话搜），「现场新建团队」；
+ *   · 右：选中的那个团——负责人、买单方式、套餐、特殊要求，预订 / 已发 / 还能发；负责人签字；按实到的人分批发牌、续发
+ *     （1205-05：男宾女宾按手牌自己认；1205-06：主手牌单独点选，发了以后也能换）；已发的牌（主手牌标出来）；调人数、结束接待。
  * 发牌走接待发牌（/api/frontdesk/checkins 带 groupBookingId），「结果待确认」与散客发牌是同一套（类型 checkin）：没收到结果的那一笔先在这里处理完。
  * 子手牌挂主离场、部分自付分账在收银台（8.3.39）。
  * 右边的详情按预订 id 换一个（key）：扫了一半的牌、签字与调人数的对话框都跟着那个团，换团清空，不会把 A 团扫的牌按 B 团发出去（Codex 审查 c9f0843）。
@@ -10,7 +10,8 @@
  */
 import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS, type CheckinResult } from '@shared/frontdesk';
+import { normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS, type CheckinResult, type TagZone } from '@shared/frontdesk';
+import { useBoard } from '../frontdesk/queries';
 import { GROUP_BOOKING_SOURCE_LABELS, GROUP_BOOKING_STATUS_LABELS, GROUP_PAY_MODE_LABELS, remainingOf, type GroupBookingDetail, type GroupBookingSummary } from '@shared/group-reception';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
@@ -19,7 +20,7 @@ import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Input, Notice, Segmented, Skeleton } from '../../components/ui';
+import { Badge, Button, Input, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { BookingDialog, CountDialog, GroupOpsPanel, groupKeys, SignatureView, SignDialog } from '../frontdesk/groupKit';
 import { FrontdeskTabs } from './FrontdeskTabs';
@@ -41,8 +42,9 @@ export function GroupDeskPage() {
   const [picked, setPicked] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const list = useQuery({
-    queryKey: groupKeys.bookings(today, q.trim(), false),
-    queryFn: () => api.get<{ date: string; bookings: GroupBookingSummary[] }>(`/api/group-bookings?date=${today}&q=${encodeURIComponent(q.trim())}`),
+    queryKey: [...groupKeys.bookings(today, q.trim(), false), 'open'],
+    // 1205-07：全部没结束的团（跨天到店的也在）；人都发齐、都结账离场了，或点了「结束接待」的不列
+    queryFn: () => api.get<{ date: string; bookings: GroupBookingSummary[] }>(`/api/group-bookings?date=${today}&open=1&q=${encodeURIComponent(q.trim())}`),
   });
   // 别的前台也在发同一个团：每 15 秒取一次列表与打开的这张（后台、断网不取）
   useLivePoll(() => qc.invalidateQueries({ queryKey: ['group-bookings'] }), [qc], { intervalMs: 15_000 });
@@ -64,10 +66,10 @@ export function GroupDeskPage() {
       </header>
       <GroupOpsPanel className="mx-4 mt-3 shrink-0 lg:mx-6" />
       <main className="@container flex min-h-0 flex-1 flex-wrap content-start gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
-        <section className="flex min-h-[320px] w-full flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:w-[clamp(230px,27cqw,340px)] lg:shrink-0" aria-label="今天的团队预订">
+        <section className="flex min-h-[320px] w-full flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:w-[clamp(230px,27cqw,340px)] lg:shrink-0" aria-label="没结束的团队">
           <div className="grid gap-2 border-b border-line px-4 py-3">
             <div className="flex items-center gap-2">
-              <span className="text-[15px] font-bold">今天的团队</span>
+              <span className="text-[15px] font-bold">没结束的团队</span>
               <span className="text-[12.5px] text-ink-3">{list.data ? `${bookings.length} 个` : ''}</span>
               <span className="flex-1" />
               {can('frontdesk.operate') && (
@@ -84,7 +86,7 @@ export function GroupDeskPage() {
             ) : list.isError && !list.data ? (
               <LoadFailed title="团队预订没取回来" onRetry={() => void list.refetch()} retrying={list.isFetching} />
             ) : bookings.length === 0 ? (
-              <p className="px-2 py-6 text-center text-[13px] text-ink-3">{q.trim() ? '没有对得上的团队' : '今天没有团队预订；现场来的点「现场新建团队」'}</p>
+              <p className="px-2 py-6 text-center text-[13px] text-ink-3">{q.trim() ? '没有对得上的团队' : '没有没结束的团队；现场来的点「现场新建团队」'}</p>
             ) : (
               bookings.map((b) => (
                 <button
@@ -101,6 +103,7 @@ export function GroupDeskPage() {
                   </span>
                   <span className="text-[12.5px] text-ink-3">
                     {b.leaderName} · {b.bookingNo} · 已发 <b className="num text-ink">{b.issuedCount}</b> / {b.expectedCount}
+                    {b.businessDate !== today && <span className="ml-1 text-ember-deep">· {b.businessDate.slice(5)} 起</span>}
                   </span>
                 </button>
               ))
@@ -137,19 +140,25 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
   const [counting, setCounting] = useState(false);
   const [codes, setCodes] = useState<{ code: string; zone: Sex }[]>([]);
   const [input, setInput] = useState('');
-  const [sex, setSex] = useState<Sex>('male');
+  // 1205-06：主手牌单独点选（不默认第一位）；1205-05：男宾女宾按手牌的分区自己认，不用手选
+  const [masterCode, setMasterCode] = useState<string | null>(null);
+  const [mastering, setMastering] = useState<number | null>(null);
+  const board = useBoard();
   const [closing, setClosing] = useState(false);
   const op = useFrontdeskOp<CheckinResult>({ type: 'checkin', visitId: null, staffName: session.staff.displayName, pick: (found) => ('checkin' in found ? found.checkin : null) });
   const b = detail.data;
   const remaining = b ? remainingOf(b) : 0;
   const open = b ? b.status === 'reserved' || b.status === 'in_progress' : false;
   const latestSig = useMemo(() => (b?.signatures.length ? b.signatures[b.signatures.length - 1]! : null), [b]);
-  /** 加进这一批（敲的牌号、滴卡查到的都走这里）；没加进去回 false */
-  const tryAdd = (code: string): boolean => {
+  /** 加进这一批（敲的牌号、滴卡查到的都走这里）；男宾女宾照这张牌的分区（滴卡查到的、手牌板上的）。没加进去回 false */
+  const tryAdd = (code: string, zoneHint?: TagZone): boolean => {
     if (!TAG_CODE_PATTERN.test(code)) return (toast({ tone: 'error', title: '牌号格式不对', body: '例如 A023、1088；滴卡的照常滴' }), false);
     if (codes.some((c) => c.code === code)) return (setInput(''), false);
     if (codes.length >= Math.min(MAX_BATCH, remaining)) return (toast({ tone: 'error', title: remaining <= codes.length ? `还能发 ${remaining} 张` : `一次最多 ${MAX_BATCH} 张，先发这一批` }), false);
-    setCodes((x) => (x.some((y) => y.code === code) ? x : [...x, { code, zone: sex }]));
+    const zone = zoneHint ?? board.data?.tags.find((t) => t.code === code)?.zone;
+    if (!zone) return (toast({ tone: 'error', title: board.data ? `没有牌号 ${code}` : '手牌清单还没取回来，稍等再滴' }), false);
+    if (zone !== 'male' && zone !== 'female') return (toast({ tone: 'error', title: `${code} 是${ZONE_LABELS[zone].title}的牌`, body: '团队只发男宾、女宾的牌' }), false);
+    setCodes((x) => (x.some((y) => y.code === code) ? x : [...x, { code, zone }]));
     setInput('');
     return true;
   };
@@ -159,7 +168,7 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
     // 发完一批换一批：已滴过的清掉
     opKey: `${id}:${b?.issuedCount ?? 0}`,
     isDuplicate: (code) => codes.some((c) => c.code === code),
-    onTag: (hit) => tryAdd(hit.code),
+    onTag: (hit) => tryAdd(hit.code, hit.found?.tag.zone),
     onMessage: (m) => toast({ tone: m.tone === 'error' ? 'error' : 'info', title: m.text }),
   });
 
@@ -183,32 +192,51 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
       else if (codes.length) void issue();
     }
   };
+  // 这个团还没人在店：这一批里要点一张主手牌（只有一张就是它）；服务端把这一批的第一位记成主手牌，所以把选的那张排到最前面
+  const needMaster = b.openCount === 0;
+  const masterOfBatch = needMaster ? (codes.length === 1 ? codes[0]!.code : codes.some((c) => c.code === masterCode) ? masterCode : null) : null;
   const issue = async () => {
     if (!codes.length) return;
+    if (needMaster && !masterOfBatch) return toast({ tone: 'info', title: '先点一张设为主手牌', body: '主手牌单独选，不默认第一位；发了以后在「已发的牌」里也能换' });
     const first = b.issuedCount === 0;
+    const ordered = masterOfBatch ? [...codes.filter((c) => c.code === masterOfBatch), ...codes.filter((c) => c.code !== masterOfBatch)] : codes;
     const done = await op.submit((key) => ({
       url: '/api/frontdesk/checkins',
       body: {
         clientKey: key,
         joinVisitId: null,
         groupBookingId: b.id,
-        guests: codes.map((c) => ({ tagCode: c.code, zone: c.zone, ...(b.ticketTypeId ? { ticketTypeId: b.ticketTypeId } : {}) })),
+        guests: ordered.map((c) => ({ tagCode: c.code, zone: c.zone, ...(b.ticketTypeId ? { ticketTypeId: b.ticketTypeId } : {}) })),
       },
-      tagCodes: codes.map((c) => c.code),
-      summary: `团队「${b.teamName}」${first ? '第一批' : '续发'} ${codes.length} 张：${codes.map((c) => c.code).join('、')}`,
+      tagCodes: ordered.map((c) => c.code),
+      summary: `团队「${b.teamName}」${first ? '第一批' : '续发'} ${codes.length} 张：${ordered.map((c) => c.code).join('、')}${masterOfBatch ? `（主手牌 ${masterOfBatch}）` : ''}`,
       amount: null,
     }));
     if (done) settled(done);
   };
   const settled = (done: CheckinResult) => {
     setCodes([]);
+    setMasterCode(null);
     onChanged();
     void detail.refetch();
     toast({
       tone: 'success',
       title: `已发 ${done.visits.length} 张：${done.visits.map((v) => v.tagCode).join('、')}`,
-      body: `团队「${b.teamName}」${b.issuedCount === 0 ? `，主手牌 ${done.visits[0]?.tagCode ?? ''}` : ''}`,
+      body: `团队「${b.teamName}」${needMaster ? `，主手牌 ${done.visits[0]?.tagCode ?? ''}` : ''}`,
     });
+  };
+  /** 换主手牌（1205-06）：团里在店、没先离场的哪一张都行 */
+  const makeMaster = async (visitId: number, tagCode: string) => {
+    setMastering(visitId);
+    try {
+      const r = await api.post<GroupBookingDetail>(`/api/group-bookings/${b.id}/master`, { visitId });
+      onChanged(r);
+      toast({ tone: 'success', title: `主手牌改成 ${tagCode}`, body: '挂主的消费最后由这张手牌一起结' });
+    } catch (e) {
+      toast({ tone: 'error', title: '没换成', body: errorMessage(e) });
+    } finally {
+      setMastering(null);
+    }
   };
   const close = async () => {
     setClosing(true);
@@ -294,9 +322,8 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
 
       {open && can('frontdesk.operate') && (
         <section className="grid gap-2" aria-label="按实到的人发牌">
-          <h3 className="text-[14px] font-bold">{b.issuedCount === 0 ? '发第一批（第一位是主手牌）' : '续发'}</h3>
+          <h3 className="text-[14px] font-bold">{needMaster ? '发第一批（点一张设为主手牌）' : '续发'}</h3>
           <div className="flex flex-wrap items-center gap-2">
-            <Segmented value={sex} onChange={setSex} options={(['male', 'female'] as const).map((z) => ({ value: z, label: ZONE_LABELS[z].title }))} ariaLabel="男宾或女宾" size="sm" />
             <Input
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -310,23 +337,39 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
             <Button variant="primary" disabled={!codes.length || !!op.pending} loading={op.state.phase === 'busy'} onClick={() => void issue()} data-testid="group-issue">
               发牌（{codes.length} 张）
             </Button>
+            <span className="text-[12px] text-ink-3">男宾女宾按手牌自己认</span>
           </div>
+          {needMaster && codes.length > 1 && !masterOfBatch && <p className="text-[12.5px] font-semibold text-ember-deep">点一张牌上的「设为主」，选主手牌</p>}
           {codes.length > 0 && (
             <div className="flex flex-wrap gap-1.5" data-testid="group-batch">
-              {codes.map((c, i) => (
-                <button
+              {codes.map((c) => (
+                <span
                   key={c.code}
-                  type="button"
-                  onClick={() => {
-                    setCodes((x) => x.filter((y) => y.code !== c.code));
-                    swipe.forget(c.code);
-                  }}
-                  className="tap rounded-full border border-line bg-paper-2 px-2.5 py-1 text-[12.5px] font-semibold"
-                  title="点一下拿掉"
+                  className={cn(
+                    'flex items-center gap-1 rounded-full border py-0.5 pr-1 pl-2.5 text-[12.5px] font-semibold',
+                    masterOfBatch === c.code ? 'border-pine bg-pine/10' : 'border-line bg-paper-2',
+                  )}
+                  data-testid={`group-batch-${c.code}`}
                 >
-                  {b.issuedCount === 0 && i === 0 ? '主 ' : ''}
+                  {masterOfBatch === c.code && <Badge tone="pine">主</Badge>}
                   {c.code} · {ZONE_LABELS[c.zone].short}
-                </button>
+                  {needMaster && masterOfBatch !== c.code && (
+                    <button type="button" onClick={() => setMasterCode(c.code)} className="tap rounded-full px-1.5 text-pine hover:bg-pine/10" data-testid={`group-batch-master-${c.code}`}>
+                      设为主
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCodes((x) => x.filter((y) => y.code !== c.code));
+                      swipe.forget(c.code);
+                    }}
+                    aria-label={`拿掉 ${c.code}`}
+                    className="tap grid size-6 place-items-center rounded-full text-ink-3 hover:bg-paper"
+                  >
+                    ×
+                  </button>
+                </span>
               ))}
             </div>
           )}
@@ -346,7 +389,18 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
                 <span className="text-ink-3">{ZONE_LABELS[v.zone].short}</span>
                 {v.memberName && <span className="truncate">{v.memberName}</span>}
                 <span className="flex-1" />
-                <span className="text-[12px] text-ink-3">{v.status === 'open' ? formatTime(v.checkedInAt) : v.status === 'settled' ? '已离场' : '已撤销'}</span>
+                {open && !v.master && v.status === 'open' && !v.leftEarly && can('frontdesk.operate') && (
+                  <button
+                    type="button"
+                    disabled={mastering !== null}
+                    onClick={() => void makeMaster(v.visitId, v.tagCode)}
+                    className="tap rounded-full px-2 py-0.5 text-[12px] font-semibold text-pine hover:bg-pine/10 disabled:opacity-50"
+                    data-testid={`group-set-master-${v.tagCode}`}
+                  >
+                    设为主手牌
+                  </button>
+                )}
+                <span className="text-[12px] text-ink-3">{v.status === 'open' ? (v.leftEarly ? '先离场' : formatTime(v.checkedInAt)) : v.status === 'settled' ? '已离场' : '已撤销'}</span>
               </li>
             ))}
           </ul>

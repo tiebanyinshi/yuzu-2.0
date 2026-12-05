@@ -147,6 +147,15 @@ describe('挂账选技师', () => {
     const missing = await post(v, [{ itemId: foot, quantity: 1 }], 19800);
     expect(missing.status).toBe(422);
     expect(missing.body.error.code).toBe('TECHNICIAN_REQUIRED');
+    // 1205-08：补单台（收银台 / 发卡台补单接口）带 techLater 可以先不选技师，交给钟房派钟；别的入口带了拒绝
+    const later = await enter();
+    const skipped = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${later}/charges`, { clientKey: randomUUID(), lines: [{ itemId: foot, quantity: 1 }], expectedTotal: 19800, techLater: true });
+    expect(skipped.status, JSON.stringify(skipped.body)).toBe(200);
+    expect(skipped.body.lines.find((l: { itemId: number }) => l.itemId === foot).technician).toBeNull();
+    const { postCharges } = await import('../src/server/modules/frontdesk/bills');
+    await expect(
+      postCharges({ sql: ctx.sql, config: ctx.config } as never, later, { clientKey: randomUUID(), lines: [{ itemId: foot, quantity: 1 }], customLines: [], expectedTotal: 19800, techLater: true }, { actor: { id: ctx.clerkId } } as never, {}),
+    ).rejects.toMatchObject({ status: 400 });
     // 只带技师不带点钟 / 轮钟
     expect((await post(v, [{ itemId: foot, quantity: 1, technicianId: li }], 23800)).status).toBe(400);
     // 专业技师做足疗：按专业档 238

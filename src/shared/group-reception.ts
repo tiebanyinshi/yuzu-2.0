@@ -89,6 +89,8 @@ export interface GroupIssuedVisit {
   memberName: string | null;
   master: boolean;
   checkedInAt: string;
+  /** 团队成员已先离场（挂主离场，等团队一起结账；1205-06 起先离场的不能设成主手牌） */
+  leftEarly: boolean;
 }
 
 export interface GroupBookingSummary {

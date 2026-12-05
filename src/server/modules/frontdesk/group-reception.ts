@@ -41,7 +41,7 @@ import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../
 import { currentStoreId } from '../../lib/store-context';
 import { idParam, parse } from '../../lib/validate';
 import { hashRequest } from '../../lib/idempotency';
-import { businessDate, nextDocNo, setTxTimeouts } from './common';
+import { businessDate, lockGroups, lockVisits, nextDocNo, setTxTimeouts } from './common';
 import { derivedKey } from './guest-tx';
 import { teamCardOf } from './group-team-card';
 
@@ -327,14 +327,21 @@ function bookingRows(db: Db, where: Fragment) {
     WHERE b.store_id = ${currentStoreId()} ${where}`;
 }
 
-export async function listBookings(db: Db, o: { date: string; q: string; all: boolean }): Promise<GroupBookingSummary[]> {
+export async function listBookings(db: Db, o: { date: string; q: string; all: boolean; open?: boolean }): Promise<GroupBookingSummary[]> {
   const like = `%${o.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const rows = await bookingRows(
     db,
-    db`AND b.business_date = ${o.date}
-       ${o.all ? db`` : db`AND b.status IN ('reserved', 'in_progress')`}
+    db`AND ${
+      o.open
+        ? // 发卡台「团队」（1205-07）：全部没结束的团（跨天到店的也在），今天以后的预订不列；人都发齐了而且都结账离场的算结束，不列
+          db`b.business_date <= ${o.date} AND b.status IN ('reserved', 'in_progress')
+             AND NOT (b.status = 'in_progress'
+                      AND (SELECT count(*) FROM visits v WHERE v.group_booking_id = b.id AND v.status <> 'cancelled') >= b.expected_count
+                      AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.group_booking_id = b.id AND v.status = 'open'))`
+        : db`b.business_date = ${o.date} ${o.all ? db`` : db`AND b.status IN ('reserved', 'in_progress')`}`
+    }
        ${o.q ? db`AND (b.team_name ILIKE ${like} OR b.leader_name ILIKE ${like} OR b.booking_no ILIKE ${like} OR b.leader_phone LIKE ${like})` : db``}
-       ORDER BY (b.status IN ('reserved', 'in_progress')) DESC, b.id`,
+       ORDER BY (b.status IN ('reserved', 'in_progress')) DESC, b.business_date DESC, b.id`,
   );
   return rows.map(toSummary);
 }
@@ -353,10 +360,12 @@ export async function getBooking(db: Db, id: number): Promise<GroupBookingDetail
       memberName: string | null;
       master: boolean;
       checkedInAt: string;
+      leftEarly: boolean;
     }[]
   >`
     SELECT v.id AS visit_id, v.visit_no, t.code AS tag_code, v.zone, v.status, v.guest_label, m.name AS member_name,
-           EXISTS (SELECT 1 FROM visit_groups g WHERE g.master_visit_id = v.id) AS master, v.checked_in_at
+           EXISTS (SELECT 1 FROM visit_groups g WHERE g.master_visit_id = v.id) AS master, v.checked_in_at,
+           (v.team_left_at IS NOT NULL) AS left_early
     FROM visits v JOIN hand_tags t ON t.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id
     WHERE v.group_booking_id = ${id}
     ORDER BY (v.status = 'open') DESC, v.id`;
@@ -412,7 +421,8 @@ export async function issuedCountOf(tx: Tx, bookingId: number): Promise<number> 
 export async function assertGroupIssuable(tx: Tx, b: LockedGroupBooking, count: number, date: string) {
   if (b.status === 'cancelled') throw conflict('GROUP_BOOKING_CLOSED', `团队「${b.teamName}」的预订已取消，不能再发牌`);
   if (b.status === 'completed') throw conflict('GROUP_BOOKING_CLOSED', `团队「${b.teamName}」已结束接待，不能再续发；要再发请先在预订里重新打开（或新建一张）`);
-  if (b.businessDate !== date) throw unprocessable('GROUP_BOOKING_NOT_TODAY', `团队「${b.teamName}」预订的是 ${b.businessDate}，不是今天（${date}），请先改预订的日期`);
+  // 1205-07：团队成员可能跨天到店，没结束的团过了预订那天照样能续发；还没到预订那天的不能发
+  if (b.businessDate > date) throw unprocessable('GROUP_BOOKING_NOT_TODAY', `团队「${b.teamName}」预订的是 ${b.businessDate}，还没到（今天 ${date}），请先改预订的日期`);
   const issued = await issuedCountOf(tx, b.id);
   if (issued + count > b.expectedCount) {
     throw unprocessable(
@@ -659,6 +669,45 @@ export async function closeBooking(deps: Deps, id: number, raw: unknown, ctx: Op
   return getBooking(deps.sql, id);
 }
 
+const MasterInput = z.object({ visitId: z.number('请选一张手牌').int().positive('请选一张手牌') });
+
+/**
+ * 换主手牌（1205-06，店主 2026-12-05：主手牌单独设置，不默认第一位）：团里在店、没先离场的哪一张都能设成主手牌。
+ * 主手牌已经先离场（收了全团预付）的不换。加锁：团队预订 → 同行组 → 新旧主手牌的来访（与按预订发牌、团队离场同一个顺序）
+ */
+export async function setGroupMaster(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<GroupBookingDetail> {
+  const input = parse(MasterInput, raw);
+  await deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    const b = await lockGroupBooking(tx, id);
+    if (b.status === 'completed' || b.status === 'cancelled') throw conflict('GROUP_BOOKING_CLOSED', `这张预订${b.status === 'completed' ? '已结束接待' : '已取消'}，不能再换主手牌`);
+    if (b.visitGroupId === null) throw conflict('GROUP_NOT_ISSUED', '这个团还没发牌，发了牌再设主手牌');
+    await lockGroups(tx, [b.visitGroupId]);
+    const [g] = await tx<{ masterVisitId: number | null }[]>`SELECT master_visit_id FROM visit_groups WHERE id = ${b.visitGroupId}`;
+    const old = g?.masterVisitId === null || g?.masterVisitId === undefined ? null : Number(g.masterVisitId);
+    if (old === input.visitId) return;
+    const locked = await lockVisits(tx, old === null ? [input.visitId] : [input.visitId, old]);
+    const to = locked.get(input.visitId)!;
+    if (to.groupId !== b.visitGroupId || to.status !== 'open') throw conflict('VISIT_CHANGED', '这张手牌不在这个团里，或已经结账离店，请刷新');
+    const [left] = await tx<{ id: number; code: string }[]>`
+      SELECT v.id, h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id
+      WHERE v.id IN ${tx(old === null ? [input.visitId] : [input.visitId, old])} AND v.team_left_at IS NOT NULL AND v.status = 'open' ORDER BY v.id LIMIT 1`;
+    if (left) throw conflict('TEAM_MEMBER_LEFT', Number(left.id) === input.visitId ? `手牌 ${left.code} 已经先离场了，不能当主手牌` : `主手牌 ${left.code} 已经先离场（收了全团预付），不能再换`);
+    const at = ctx.at ?? new Date();
+    await tx`UPDATE visit_groups SET master_visit_id = ${input.visitId} WHERE id = ${b.visitGroupId}`;
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'group_master_changed',
+      targetType: 'group_booking',
+      targetId: id,
+      detail: { bookingNo: b.bookingNo, teamName: b.teamName, groupId: b.visitGroupId, from: old, to: input.visitId },
+      ip: ctx.ip,
+      businessDate: await businessDate(tx, deps, at),
+    });
+  });
+  return getBooking(deps.sql, id);
+}
+
 /** 负责人签字：确认内容由服务端按此刻的预订生成；同一编号重提返回第一次的结果 */
 export async function signBooking(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<GroupBookingDetail> {
   const input = parse(SignInput, raw);
@@ -776,6 +825,8 @@ const ListQuery = z.object({
   date: z.string().regex(ISO_DATE, '日期格式不对').optional(),
   q: z.string().trim().max(32).default(''),
   all: z.enum(['0', '1']).default('0'),
+  /** 1205-07：发卡台「团队」列全部没结束的团（跨天的也在） */
+  open: z.enum(['0', '1']).default('0'),
 });
 
 const PackageListQuery = z.object({ all: z.enum(['0', '1']).default('0') });
@@ -798,7 +849,7 @@ export function registerGroupRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/group-bookings', { preHandler: guardAny('group.manage', 'frontdesk.read') }, async (req) => {
     const q = parse(ListQuery, req.query);
     const date = q.date ?? (await businessDate(sql, deps, new Date()));
-    return { date, bookings: await listBookings(sql, { date, q: q.q, all: q.all === '1' }) };
+    return { date, bookings: await listBookings(sql, { date, q: q.q, all: q.all === '1', open: q.open === '1' }) };
   });
   // 2026-12-04 收银需求 10：团队手牌的套餐与备注（收银台、点单页；只读）
   app.get('/api/frontdesk/visits/:id/team', { preHandler: guardAny('frontdesk.read', 'dining.order') }, async (req) => {
@@ -823,6 +874,10 @@ export function registerGroupRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/group-bookings/:id/close', { preHandler: guardAny('group.manage', 'frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return closeBooking(deps, id, req.body, ctxOf(req));
+  });
+  app.post('/api/group-bookings/:id/master', { preHandler: guardAny('group.manage', 'frontdesk.operate') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return setGroupMaster(deps, id, req.body, ctxOf(req));
   });
   app.post('/api/group-bookings/:id/signatures', { preHandler: guardAny('group.manage', 'frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);

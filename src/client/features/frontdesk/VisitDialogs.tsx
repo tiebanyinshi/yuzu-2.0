@@ -87,7 +87,8 @@ export function SwapDialog({
   const candidates = c && !target ? matchTags(free, c).slice(0, 8) : [];
   // VIP 柜：按这位客人的档级能用的柜子等级（散客为 0）
   const guestLevel = visit.memberGrade?.lockerLevel ?? 0;
-  const vipShort = !!target && !problem && target.kind === 'vip' && guestLevel < target.vipLevel!;
+  // 1205-03：后台没开「VIP 柜只许等级够的会员用」时谁都能换到 VIP 柜，不用授权
+  const vipShort = !!rules?.vipMemberOnly && !!target && !problem && target.kind === 'vip' && guestLevel < target.vipLevel!;
   const overrideOn = !!rules?.vipOverrideEnabled;
   const needs = vipShort ? [{ code: target!.code, memberId: visit.member?.id ?? null }] : [];
   const grantOk = needs.length === 0 || (!!grant && grantCovers(grant.scope, needs) && new Date(grant.expiresAt).getTime() > Date.now());
