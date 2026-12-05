@@ -1,6 +1,7 @@
 // 新建、编辑技师的对话框：门店「技师管理 → 名册」与后台「技师 → 技师名册」共用（8.1.15 从后台的名册卡片里搬出来，
 // 补上花名、类型、入职日期）。保存走原来的名册接口（/api/admin/technicians，要「维护技师名册」权限）。
 // 8.2.2：手机（只显示打码的，留空不改）、身高、体重、星级。
+// 1205-10：挂牌 / 未挂牌（未挂牌的不能上牌、排班、派钟）；挂牌的选「能做的项目」，每个分类下面列出这一类要技师的项目。
 
 import { useRef, useState } from 'react';
 import { ImagePlus, Trash2, UserRound } from 'lucide-react';
@@ -22,12 +23,15 @@ export type EditableTechnician = Technician & { lineCount?: number; photoUrl?: s
 export function TechnicianDialog({
   target,
   categories,
+  categoryItems,
   kinds,
   onClose,
 }: {
   target: EditableTechnician | 'new' | null;
   /** 项目分类（可做的分类从这里选） */
   categories: string[];
+  /** 每个分类下要技师的项目名（1205-10，只做提示）；没带的不列 */
+  categoryItems?: Record<string, string[]>;
   /** 技师类型的清单 */
   kinds: string[];
   onClose: () => void;
@@ -47,6 +51,7 @@ export function TechnicianDialog({
   const [hiredOn, setHiredOn] = useState('');
   const [note, setNote] = useState('');
   const [active, setActive] = useState(true);
+  const [listed, setListed] = useState(true);
   const [sortOrder, setSortOrder] = useState('0');
   const [phone, setPhone] = useState('');
   const [clearPhone, setClearPhone] = useState(false);
@@ -68,6 +73,7 @@ export function TechnicianDialog({
     setHiredOn(existing?.hiredOn ?? '');
     setNote(existing?.note ?? '');
     setActive(existing?.active ?? true);
+    setListed(existing?.listed ?? true);
     setSortOrder(String(existing?.sortOrder ?? 0));
     setPhone('');
     setClearPhone(false);
@@ -111,6 +117,7 @@ export function TechnicianDialog({
       hiredOn: hiredOn || null,
       note: note.trim(),
       active,
+      listed,
       sortOrder: Number(sortOrder),
       // 手机：没输不改（只看得到打码的）；点了清掉的清空
       ...(phone.trim() ? { phone: phone.trim() } : clearPhone ? { phone: '' } : {}),
@@ -203,28 +210,44 @@ export function TechnicianDialog({
             <Segmented ariaLabel="技师等级" value={grade} onChange={setGrade} className="w-full" options={PRICE_TIERS.map((g) => ({ value: g, label: PRICE_TIER_LABELS[g] }))} />
           </Field>
         </div>
-        <Field label="可做的项目分类" hint={skills.length ? `只能挂这 ${skills.length} 类的项目` : '不勾选 = 全部需要技师的项目都能做'}>
-          <div className="flex flex-wrap gap-1.5">
-            {options.length === 0 && <span className="text-[12.5px] text-ink-3">价目表里还没有项目分类</span>}
-            {options.map((c) => {
-              const on = skills.includes(c);
-              return (
-                <button
-                  key={c}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => setSkills(on ? skills.filter((x) => x !== c) : [...skills, c])}
-                  className={cn(
-                    'h-9 rounded-full border px-3 text-[13px] font-semibold transition-colors',
-                    on ? 'border-pine bg-pine-tint text-pine' : 'border-line-strong text-ink-2 hover:border-ink-4',
-                  )}
-                >
-                  {c}
-                </button>
-              );
-            })}
-          </div>
+        <Field label="挂牌" hint={listed ? '挂牌的技师上班上牌后，房态中心、钟房才能给他安排项目' : '未挂牌：不能上牌、不能排班、不能派钟'}>
+          <Segmented
+            ariaLabel="挂牌"
+            value={listed ? 'on' : 'off'}
+            onChange={(v) => setListed(v === 'on')}
+            className="w-full"
+            options={[
+              { value: 'on', label: '挂牌' },
+              { value: 'off', label: '未挂牌' },
+            ]}
+          />
         </Field>
+        {listed && (
+          <Field label="能做的项目" hint={skills.length ? `只能安排这 ${skills.length} 类的项目` : '不勾选 = 全部需要技师的项目都能做'}>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2" data-testid="technician-skills">
+              {options.length === 0 && <span className="text-[12.5px] text-ink-3">价目表里还没有项目分类</span>}
+              {options.map((c) => {
+                const on = skills.includes(c);
+                const names = categoryItems?.[c] ?? [];
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setSkills(on ? skills.filter((x) => x !== c) : [...skills, c])}
+                    className={cn(
+                      'flex min-h-11 flex-col items-start justify-center rounded-lg border px-3 py-1.5 text-left transition-colors',
+                      on ? 'border-pine bg-pine-tint' : 'border-line-strong hover:border-ink-4',
+                    )}
+                  >
+                    <span className={cn('text-[13px] font-semibold', on ? 'text-pine' : 'text-ink-2')}>{c}</span>
+                    {names.length > 0 && <span className="line-clamp-2 text-[12px] text-ink-3">{names.join('、')}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </Field>
+        )}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_120px]">
           <Field label="入职日期" htmlFor="t-hired" hint="选填">
             <Input id="t-hired" type="date" value={hiredOn} onChange={(e) => setHiredOn(e.target.value)} data-testid="technician-hired" />

@@ -36,7 +36,8 @@ async function rollShifts(db: Db, today: string, mode: RollMode) {
   const shifts = new Map<number, { shift: NonNullable<DaySchedule['shift']>; rows: RollRow[] }>();
   for (const [technicianId, day] of schedule) {
     const t = techs.get(technicianId);
-    if (!t || !t.active || day.rest || !day.shift) continue;
+    // 1205-10：未挂牌的不点到（排班里留着的也不列）
+    if (!t || !t.active || !t.listed || day.rest || !day.shift) continue;
     const s = statuses.get(technicianId) ?? offStatus;
     const base = { state: s.state, suspended: !!t.suspendedAt, approvedLeave: !!s.approvedLeave, busy: busy.get(technicianId) ?? null, overtime: !!s.overtime };
     const mark: RollMark = mode === 'on' ? 'on' : 'off';
@@ -188,7 +189,7 @@ export async function shiftRoll(deps: Deps, mode: RollMode, raw: unknown, ctx: O
 
 // ───────────────────────── 全部上牌（8.1.15 起在 clockroom.ts，技师 12.02 搬来：那个文件到了 1500 行） ─────────────────────────
 
-/** 全部上牌：在职、今天还没上牌的技师按名册顺序上牌（已在岗、休息、休假、停牌的不动；8.1.15 起今天排休的也不动） */
+/** 全部上牌：在职、今天还没上牌的技师按名册顺序上牌（已在岗、休息、休假、停牌的不动；8.1.15 起今天排休的也不动；1205-10 未挂牌的不动） */
 export async function signInAll(deps: Deps, ctx: OpContext) {
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
@@ -201,7 +202,7 @@ export async function signInAll(deps: Deps, ctx: OpContext) {
     let i = 0;
     const signed: number[] = [];
     for (const t of (await loadTechnicians(tx)).values()) {
-      if (!t.active || t.suspendedAt || (statuses.get(t.id)?.state ?? 'off') !== 'off' || schedule.get(t.id)?.rest) continue;
+      if (!t.active || !t.listed || t.suspendedAt || (statuses.get(t.id)?.state ?? 'off') !== 'off' || schedule.get(t.id)?.rest) continue;
       const key = new Date(at.getTime() + i++);
       await writeStatus(tx, t.id, today, { state: 'on', queueKey: key, rejectStreak: 0 }, ctx.actor.id, at);
       await logEvent(tx, { technicianId: t.id, kind: 'sign_in', detail: { all: true }, staffId: ctx.actor.id, businessDate: today, at });

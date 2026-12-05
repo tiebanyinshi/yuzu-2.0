@@ -312,7 +312,7 @@ async function restoreTag(sql: Sql, tagId: number, note: string): Promise<void> 
  * 退牌后自动释放手机柜（docs/LOCKERS_V8149.md 第 7.4 节，GK3；店主 2026-11-28「把开发全部做完」）：不释放的话，
  * 下一位拿到这张手牌的客人能开上一位的手机柜。每分钟列一次手机柜（jobs.ts 调），只看柜锁桥所在那家店（LOCKER_STORE_ID）的手牌：
  *   · 芯片号认得出、只绑了一张没删的手牌；
- *   · 这张手牌现在没有在店的来访单，而且来过（有结束了的来访单）——就是退了牌；
+ *   · 这张手牌现在没有在店的来访单，而且来过（有结束了的来访单，或团队成员离场时收回了这张牌，1205-11）——就是退了牌；
  *   · 锁报柜门还关着的不放（柜里可能还有东西：柜况页标「已退牌还占着」，请人看过再放）；报不了柜门的照放；
  *   · 每次退牌、每个柜只发起一次（审计里记着「柜 + 芯片号 + 那次退牌的时刻」）：确定没放成的留给柜况页的人。
  * 和发牌错开（Codex 审查 a92ac3e / d0ecdcb）：放之前开一个短事务锁住这张手牌（发牌也先锁手牌），核对确实不在店，标「暂停使用」
@@ -370,7 +370,10 @@ export async function sweepReturnedPhoneLockers(deps: { sql: Sql; config: AppCon
     const tags = await deps.sql<{ id: number; code: string; cardUid: string; inStore: boolean; returnedAt: Date | null }[]>`
       SELECT t.id, t.code, t.card_uid,
              EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_store,
-             (SELECT max(v.closed_at) FROM visits v WHERE v.tag_id = t.id AND v.status <> 'open') AS returned_at
+             -- 团队成员离场收回手牌（1205-11）也算退了牌：来访换到占位牌上的那一刻
+             greatest((SELECT max(v.closed_at) FROM visits v WHERE v.tag_id = t.id AND v.status <> 'open'),
+                      (SELECT max(c.created_at) FROM visit_tag_changes c JOIN hand_tags p ON p.id = c.to_tag_id
+                       WHERE c.from_tag_id = t.id AND p.placeholder_of = t.id)) AS returned_at
       FROM hand_tags t
       WHERE t.store_id = ${cfg.storeId} AND t.deleted_at IS NULL AND t.card_uid = ANY(${uids}::text[])`;
     const byUid = new Map<string, (typeof tags)[number] | null>();

@@ -2,7 +2,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { businessDateOf } from '@shared/business-date';
-import { priceTicket, type CheckoutMethod, type DashboardData } from '@shared/checkout';
+import { priceTicket, ticketWindowOf, type CheckoutMethod, type DashboardData } from '@shared/checkout';
 import { shiftDate } from '@shared/labels';
 import { can } from '@shared/permissions';
 import { readSnapshot, type Db } from '../db';
@@ -27,15 +27,28 @@ async function dayNet(db: Db, date: string) {
   return row!;
 }
 
-export async function dashboard(db: Db, today: string, days: number, opts: { inStore: boolean } = { inStore: true }): Promise<DashboardData> {
+export async function dashboard(db: Db, today: string, days: number, opts: { inStore: boolean; timeZone: string }): Promise<DashboardData> {
   const [store] = await db<{ count: number; unsettled: number }[]>`
     SELECT count(*)::int AS count, coalesce(sum(b.amount_cents), 0) AS unsettled
     FROM visits v JOIN bills b ON b.id = v.bill_id WHERE v.status = 'open' AND ${storeIn(db, 'v.store_id')}`;
   // 在店客人的门票按此刻（反结账后重结的按第一次结账的时刻）估算，与结账前核对同一算法（含会员的浴票延迟，v0.7.25 续）；没选票种的不计入
   const { overtimeGraceMinutes } = await loadFrontdeskRules(db);
-  const open = await db<{ checkedInAt: string; price12h: number | null; price24h: number | null; ticketEndAt: string | null; memberId: number | null; segmentsDelta: number; now: string }[]>`
-    SELECT checked_in_at, ticket_price_12h AS price12h, ticket_price_24h AS price24h, ticket_end_at, member_id, ticket_segments_delta AS segments_delta, now() AS now
-    FROM visits WHERE status = 'open' AND ${storeIn(db, 'store_id')}`;
+  const open = await db<
+    {
+      checkedInAt: string;
+      price12h: number | null;
+      price24h: number | null;
+      ticketEndAt: string | null;
+      memberId: number | null;
+      segmentsDelta: number;
+      now: string;
+      windowStart: number | null;
+      windowEnd: number | null;
+    }[]
+  >`
+    SELECT v.checked_in_at, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, v.ticket_end_at, v.member_id, v.ticket_segments_delta AS segments_delta,
+           now() AS now, t.window_start, t.window_end
+    FROM visits v LEFT JOIN ticket_types t ON t.id = v.ticket_type_id WHERE v.status = 'open' AND ${storeIn(db, 'v.store_id')}`;
   const extensions = await memberTicketExtensions(
     db,
     open.map((v) => v.memberId),
@@ -46,7 +59,7 @@ export async function dashboard(db: Db, today: string, days: number, opts: { inS
     if (v.price12h === null || v.price24h === null) continue;
     const end = new Date(v.ticketEndAt ?? v.now);
     const extra = v.memberId ? (extensions.get(Number(v.memberId))?.minutes ?? 0) : 0;
-    ticketEstimate += priceTicket({ price12h: v.price12h, price24h: v.price24h }, v.checkedInAt, end, overtimeGraceMinutes + extra, v.segmentsDelta).amount;
+    ticketEstimate += priceTicket({ price12h: v.price12h, price24h: v.price24h }, v.checkedInAt, end, overtimeGraceMinutes + extra, v.segmentsDelta, ticketWindowOf(v, opts.timeZone)).amount;
   }
   const noTicket = open.filter((v) => v.price12h === null).length;
   const t = await dayNet(db, today);
@@ -150,7 +163,7 @@ export function registerDashboardRoutes(app: FastifyInstance, deps: Deps) {
     // 历史营业日需要对应权限；没有时只看今天
     const days = can(req.actor, 'ledger.readHistory') ? 7 : 1;
     // 合并看（?scope=all，8.0.22 MD18）：店主与挂着几家店的人看自己能进的几家店的合计
-    const data = await withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => dashboard(tx, today, days, { inStore: can(req.actor, 'frontdesk.read') })));
+    const data = await withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => dashboard(tx, today, days, { inStore: can(req.actor, 'frontdesk.read'), timeZone: deps.config.timezone })));
     // 交班盲点（8.2.30）：还没提交实点的当班的人看不到今天按收款方式的合计（推得出应有现金），标 blind
     if (await blindRestricted(deps.sql, req.actor)) return { ...data, todayStats: { ...data.todayStats, byMethod: [], blind: true } };
     return data;

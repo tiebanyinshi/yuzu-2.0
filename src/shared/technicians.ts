@@ -54,6 +54,8 @@ export interface Technician {
   heightCm: number | null;
   weightKg: number | null;
   star: number | null;
+  /** 挂牌（1205-10，8.3.91）：未挂牌的不能上牌、排班、派钟（服务端核对）；新技师默认挂牌 */
+  listed: boolean;
 }
 
 export interface TechnicianRules {
@@ -91,18 +93,43 @@ export interface LineTechnician {
 
 export const technicianText = (t: { techNo: string; name: string; callType?: CallType }) => `${t.techNo} 号 ${t.name}${t.callType ? ` · ${CALL_TYPE_LABELS[t.callType]}` : ''}`;
 
-/** 这位技师能不能做这个项目：可做分类为空表示全部；价格跟等级时，多档项目要有他这一档的价格 */
+/**
+ * 技师等级在这个项目上取哪一档（1205-10）：项目有他这一档就取这一档；标准技师遇到没有标准档、有专业档的项目
+ * （价目表的双价按摩、SPA 只有专业、优选两档，PC28 起标准档的价格就是专业价）按专业档；都没有为 null（做不了）
+ */
+export function gradeTier(grade: PriceTier, tiers: readonly PriceTier[]): PriceTier | null {
+  if (tiers.includes(grade)) return grade;
+  return grade === 'standard' && tiers.includes('professional') ? 'professional' : null;
+}
+
+/** 未挂牌（1205-10）时说的一句；服务端拒绝上牌、排班、派钟时原样返回 */
+export const unlistedText = (t: Pick<Technician, 'techNo' | 'name'>) => `${t.techNo} 号 ${t.name} 未挂牌，不能上牌 / 排班 / 派钟；先在技师管理里设为挂牌`;
+
+/** 这位技师能不能做这个项目：可做分类为空表示全部；价格跟等级时，多档项目要有他这一档的价格（标准技师可按专业档，gradeTier） */
 export function canServe(t: Pick<Technician, 'skills' | 'grade' | 'active'>, item: { category: string; prices: { tier: PriceTier }[] }, tierByGrade: boolean): string | null {
   if (!t.active) return '已停用';
   const category = item.category || '其他';
   if (t.skills.length > 0 && !t.skills.includes(category)) return `不做「${category}」`;
-  if (tierByGrade && item.prices.length > 1 && !item.prices.some((p) => p.tier === t.grade)) return `这个项目没有${PRICE_TIER_LABELS[t.grade]}档价格`;
+  if (
+    tierByGrade &&
+    item.prices.length > 1 &&
+    !gradeTier(
+      t.grade,
+      item.prices.map((p) => p.tier),
+    )
+  )
+    return `这个项目没有${PRICE_TIER_LABELS[t.grade]}档价格`;
   return null;
 }
 
-/** 选了技师时的价格档：价格跟等级且项目分档时取技师等级，否则用所选的档 */
+/** 选了技师时的价格档：价格跟等级且项目分档时按技师等级取（gradeTier），否则用所选的档 */
 export function tierFor(t: Pick<Technician, 'grade'>, item: { prices: { tier: PriceTier }[] }, chosen: PriceTier, tierByGrade: boolean): PriceTier {
-  return tierByGrade && item.prices.length > 1 ? t.grade : chosen;
+  return tierByGrade && item.prices.length > 1
+    ? (gradeTier(
+        t.grade,
+        item.prices.map((p) => p.tier),
+      ) ?? t.grade)
+    : chosen;
 }
 
 /** 前台选技师用：规则与在职技师（含今日已上的钟数，帮助排轮钟） */
@@ -128,6 +155,8 @@ export interface TechnicianAdmin {
   technicians: (Technician & { createdAt: string; updatedAt: string; lineCount: number; phoneMasked: string; hasPhone: boolean })[];
   /** 项目分类（技师可做的分类从这里选） */
   categories: string[];
+  /** 每个分类下要技师的项目名（1205-10，编辑技师「能做的项目」里提示用） */
+  categoryItems: Record<string, string[]>;
   /** 技师类型的清单（8.1.15，技师管理里维护） */
   kinds: string[];
 }

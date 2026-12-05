@@ -49,6 +49,7 @@ import {
   looksLikeScan,
   mealCardProblem,
   mealDoneText,
+  periodPriceText,
   mealLineOf,
   mealSwipePaused,
   periodAt,
@@ -305,7 +306,7 @@ export function MealGateDeskPage() {
       for (const m of list) {
         const p = m.preview;
         if (!p.period || !p.kind) {
-          bad.push({ m, why: `手牌 ${m.code}：现在不是供餐时间` });
+          bad.push({ m, why: `手牌 ${m.code}：${p.notSold ?? '现在不是供餐时间'}` });
           continue;
         }
         await focusOn(p.visitId);
@@ -642,7 +643,7 @@ export function MealGateDeskPage() {
                 <p className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                   <b className="text-[18px]">{MEAL_PERIOD_LABELS[period.key]}</b>
                   <span className="text-[12.5px] text-ink-2">
-                    {mealPeriodRange(period)} · 没含餐的 {formatYuan(period.price)} / 位，含餐的折 0
+                    {mealPeriodRange(period)} · {periodPriceText(period)}
                   </span>
                 </p>
               ) : (

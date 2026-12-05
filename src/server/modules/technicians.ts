@@ -50,7 +50,7 @@ export async function loadTechnicianKinds(db: Db): Promise<string[]> {
 
 const TECH_COLUMNS = (db: Db) => db`
   t.id, t.tech_no, t.name, t.gender, t.grade, t.skills, t.active, t.sort_order, t.note, t.is_synthetic, t.suspended_at, t.suspended_reason,
-  t.nickname, t.kind, t.hired_on, t.left_on, t.group_id, t.height_cm, t.weight_kg, t.star`;
+  t.nickname, t.kind, t.hired_on, t.left_on, t.group_id, t.height_cm, t.weight_kg, t.star, t.listed`;
 
 /** 按工号排序：数字工号按数值（2 号在 10 号前面），其余按字母 */
 const ORDER = (db: Db) => db`t.active DESC, t.sort_order, (t.tech_no ~ '^[0-9]+$') DESC, length(t.tech_no), t.tech_no COLLATE "C", t.id`;
@@ -93,6 +93,7 @@ export async function technicianAdmin(db: Db): Promise<TechnicianAdmin> {
   // 分类按价目表里的顺序（与「价目与套餐」一致），不依赖数据库的排序规则
   const categories = await db<{ category: string }[]>`
     SELECT coalesce(nullif(category, ''), '其他') AS category FROM service_items GROUP BY 1 ORDER BY min(sort_order), min(id)`;
+  const categoryItems = await loadCategoryItems(db);
   return {
     rules,
     rulesUpdatedAt: meta ? new Date(meta.updatedAt).toISOString() : null,
@@ -109,8 +110,18 @@ export async function technicianAdmin(db: Db): Promise<TechnicianAdmin> {
       updatedAt: new Date(t.updatedAt).toISOString(),
     })),
     categories: categories.map((c) => c.category),
+    categoryItems,
     kinds: await loadTechnicianKinds(db),
   };
+}
+
+/** 每个分类下在用、要技师的项目名（1205-10：编辑技师「能做的项目」里每个分类下面列出来，只是提示） */
+export async function loadCategoryItems(db: Db): Promise<Record<string, string[]>> {
+  const rows = await db<{ category: string; name: string }[]>`
+    SELECT coalesce(nullif(category, ''), '其他') AS category, name FROM service_items WHERE technician_required AND active ORDER BY sort_order, id`;
+  const out: Record<string, string[]> = {};
+  for (const r of rows) (out[r.category] ??= []).push(r.name);
+  return out;
 }
 
 const skillsInput = z
@@ -126,6 +137,8 @@ const TechnicianInput = z.object({
   skills: skillsInput,
   note: z.string().trim().max(100, '备注最多 100 字').default(''),
   active: z.boolean().default(true),
+  // 1205-10：挂牌 / 未挂牌。不带的新建时挂牌、修改时不动
+  listed: z.boolean().optional(),
   sortOrder: z.number().int().min(0).max(9999).default(0),
   // 8.1.15：花名、类型、入职日期。不带的（后台原来的名册卡片）新建时为空、修改时不动
   nickname: z.string().trim().max(MAX_TECH_NAME, `花名最多 ${MAX_TECH_NAME} 个字`).optional(),
@@ -184,7 +197,8 @@ const ItemsInput = z.object({
     .max(500),
 });
 
-const describeTechnician = (t: { techNo: string; name: string; grade: PriceTier; active: boolean }) => `${t.techNo} 号 ${t.name}（${gradeLabel(t.grade)}${t.active ? '' : '，已停用'}）`;
+const describeTechnician = (t: { techNo: string; name: string; grade: PriceTier; active: boolean; listed?: boolean }) =>
+  `${t.techNo} 号 ${t.name}（${gradeLabel(t.grade)}${t.active ? '' : '，已停用'}${t.listed === false ? '，未挂牌' : ''}）`;
 
 /** 技师业绩与提成：时段内结账的技师明细，结账那一刻的明细（与部门构成、对账包的部门参考表同一口径）；时段内反结账的冲回 */
 export async function technicianReport(db: Db, from: string, to: string): Promise<TechnicianReport> {
@@ -270,16 +284,16 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
     try {
       await sql.begin(async (tx) => {
         const [row] = await tx<{ id: number }[]>`
-          INSERT INTO technicians (tech_no, name, gender, grade, skills, active, sort_order, note, created_by, nickname, kind, hired_on, phone, height_cm, weight_kg, star)
+          INSERT INTO technicians (tech_no, name, gender, grade, skills, active, sort_order, note, created_by, nickname, kind, hired_on, phone, height_cm, weight_kg, star, listed)
           VALUES (${t.techNo}, ${t.name}, ${t.gender}, ${t.grade}, ${t.skills}::text[], ${t.active}, ${t.sortOrder}, ${t.note}, ${req.actor.id},
-                  ${t.nickname ?? ''}, ${t.kind ?? ''}, ${t.hiredOn ?? null}, ${t.phone ?? ''}, ${t.heightCm ?? null}, ${t.weightKg ?? null}, ${t.star ?? null})
+                  ${t.nickname ?? ''}, ${t.kind ?? ''}, ${t.hiredOn ?? null}, ${t.phone ?? ''}, ${t.heightCm ?? null}, ${t.weightKg ?? null}, ${t.star ?? null}, ${t.listed ?? true})
           RETURNING id`;
         await writeAudit(tx, {
           staffId: req.actor.id,
           action: 'technician_saved',
           targetType: 'technician',
           targetId: row!.id,
-          detail: { ...t, phone: t.phone ? maskPhone(t.phone) : '', summary: `新建技师 ${describeTechnician(t)}` },
+          detail: { ...t, listed: t.listed ?? true, phone: t.phone ? maskPhone(t.phone) : '', summary: `新建技师 ${describeTechnician(t)}` },
           ip: req.ip,
         });
       });
@@ -294,12 +308,15 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     const t = parse(TechnicianInput, req.body);
     await sql.begin(async (tx) => {
-      // 8.1.37：停用要动今天的排位，先拿技师队列锁再锁技师一行（与休假单批准同一个顺序）
-      if (!t.active) await lockQueue(tx);
+      // 8.1.37：停用、设为未挂牌（1205-10）要动今天的排位，先拿技师队列锁再锁技师一行（与休假单批准同一个顺序）
+      if (!t.active || t.listed === false) await lockQueue(tx);
       const [before] = await tx<(Technician & { phone: string })[]>`
         SELECT ${TECH_COLUMNS(tx)}, t.phone FROM technicians t WHERE t.id = ${id} AND t.store_id = ${currentStoreId()} FOR UPDATE`;
       if (!before) throw notFound('技师不存在');
-      if (before.active && !t.active) await signOutOnDeactivate(tx, deps, { id, label: `${before.techNo} 号 ${before.name}` }, req.actor.id, new Date());
+      const label = `${before.techNo} 号 ${before.name}`;
+      const listed = t.listed ?? before.listed;
+      if (before.active && !t.active) await signOutOnDeactivate(tx, deps, { id, label }, req.actor.id, new Date());
+      else if (t.active && before.listed && !listed) await signOutOnDeactivate(tx, deps, { id, label }, req.actor.id, new Date(), '未挂牌');
       await assertKind(tx, t.kind, before.kind);
       // 8.1.15：停用（离职）记下离职日期（没记过的记当前营业日），重新启用清掉；花名、类型、入职日期没带的不动
       const leftOn = t.active ? null : (before.leftOn ?? (await businessDate(tx, deps, new Date())));
@@ -315,7 +332,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
         UPDATE technicians SET name = ${t.name}, gender = ${t.gender}, grade = ${t.grade}, skills = ${t.skills}::text[], active = ${t.active},
                sort_order = ${t.sortOrder}, note = ${t.note}, nickname = ${extra.nickname}, kind = ${extra.kind}, hired_on = ${extra.hiredOn},
                left_on = ${leftOn}, phone = ${profile.phone}, height_cm = ${profile.heightCm}, weight_kg = ${profile.weightKg}, star = ${profile.star},
-               updated_at = now()
+               listed = ${listed}, updated_at = now()
         WHERE id = ${id}`;
       await writeAudit(tx, {
         staffId: req.actor.id,
@@ -330,6 +347,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
             grade: before.grade,
             skills: before.skills,
             active: before.active,
+            listed: before.listed,
             sortOrder: before.sortOrder,
             note: before.note,
             nickname: before.nickname,
@@ -340,8 +358,8 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
             weightKg: before.weightKg,
             star: before.star,
           },
-          after: { ...t, ...extra, ...profile, phone: profile.phone ? maskPhone(profile.phone) : '' },
-          summary: `修改技师 ${describeTechnician({ ...t, techNo: before.techNo })}`,
+          after: { ...t, ...extra, ...profile, listed, phone: profile.phone ? maskPhone(profile.phone) : '' },
+          summary: `修改技师 ${describeTechnician({ ...t, listed, techNo: before.techNo })}`,
         },
         ip: req.ip,
       });

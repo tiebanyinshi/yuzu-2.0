@@ -129,7 +129,16 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
                   <Badge tone={t.grade === 'premium' ? 'yuzu' : t.grade === 'professional' ? 'pine' : 'neutral'}>{PRICE_TIER_LABELS[t.grade]}</Badge>
                 </span>
                 <span className="min-w-0 basis-full text-[12.5px] text-ink-2 lg:basis-auto lg:truncate" title={t.skills.join('、')}>
-                  {t.skills.length ? t.skills.join('、') : '全部需要技师的项目'}
+                  {/* 1205-10：未挂牌的不能上牌、排班、派钟 */}
+                  {!t.listed ? (
+                    <span data-testid={`tech-unlisted-${t.techNo}`}>
+                      <Badge tone="clay">未挂牌</Badge>
+                    </span>
+                  ) : t.skills.length ? (
+                    t.skills.join('、')
+                  ) : (
+                    '全部需要技师的项目'
+                  )}
                 </span>
                 <span className="text-[13px] text-ink-2">{t.groupName ?? <span className="text-ink-4">未分组</span>}</span>
                 <span className="num text-[13px] text-ink-2">{t.hiredOn ?? <span className="text-ink-4">没填</span>}</span>
@@ -167,7 +176,7 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
         </div>
       )}
       <p className="mt-3 text-[12.5px] text-ink-3">工号保存后不变；离职的停用（不删除，历史明细照常显示）。规则与提成在「后台 → 技师」。</p>
-      <TechnicianDialog target={editing} categories={view.categories} kinds={view.kinds} onClose={() => setEditing(null)} />
+      <TechnicianDialog target={editing} categories={view.categories} categoryItems={view.categoryItems} kinds={view.kinds} onClose={() => setEditing(null)} />
       <KindsDialog open={editingKinds} kinds={view.kinds} onClose={() => setEditingKinds(false)} />
       <StaffLinkDialog target={linking} onClose={() => setLinking(null)} />
     </Card>

@@ -18,6 +18,8 @@ import { GroupMark } from '../frontdesk/parts';
 import type { usePayRows } from '../frontdesk/payments';
 import { useGuestRules, type useBoard, type useCheckoutPreview } from '../frontdesk/queries';
 import { ticketDiscountTag } from '@shared/ticket-discount';
+import { serviceFeeText } from '@shared/table-charges';
+import { stagedRoundOff } from './cashierDeskPay';
 
 /** 一张在店手牌的风险：「挂账多」的门槛跟后台「客人规则」走（收银台抢救 2026-12-05，原来写死 ¥2,000）；取不到时按默认规则 */
 export function useRiskOf(now: number) {
@@ -318,6 +320,9 @@ export function CashierDeskReceipt({
   dueShown: number | null;
   depositSurplus: number;
 }) {
+  // 门店需求 1205-18 自动抹零：收款中按登记的几笔算（usePayRows），收款前按会自动带上的优惠算（与应收大字同一个算法）
+  const due = p && !p.visits.some((x) => x.needsTicket) ? p.totalAmount - lineDiscount : null;
+  const roundOff = paying ? pay.roundOff : stagedRoundOff(p?.roundOff, due, { autoDiscount, countCard, reduce: activeReduce, perkCoupon, coupons: activeCoupons });
   return (
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line-strong bg-paper-2 lg:w-[clamp(260px,30cqw,380px)]" data-testid="receipt">
       <div className="border-b border-dashed border-line-strong px-5 py-3 text-center">
@@ -402,6 +407,13 @@ export function CashierDeskReceipt({
                     )}
                   </div>
                 ))}
+                {/* 门店需求 1205-00：服务费（结账时挂一行，已算进这位客人的金额） */}
+                {(x.serviceFee ?? 0) > 0 && (
+                  <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid={`receipt-service-fee-${x.tagCode}`}>
+                    <span>{serviceFeeText(p.serviceFeeBp ?? 0)}</span>
+                    <Money cents={x.serviceFee!} />
+                  </div>
+                )}
               </div>
             ))}
             <dl className="space-y-1">
@@ -475,6 +487,14 @@ export function CashierDeskReceipt({
                     <dd>{pay.rowCents[i] === null || pay.rowCents[i] === undefined ? <span className="text-clay">金额没填</span> : <Money cents={pay.rowCents[i]!} />}</dd>
                   </div>
                 ))}
+              {roundOff > 0 && (
+                <div className="flex justify-between gap-2" data-testid="receipt-round-off">
+                  <dt className="text-ink-3">自动抹零</dt>
+                  <dd>
+                    <Money cents={-roundOff} signed />
+                  </dd>
+                </div>
+              )}
             </dl>
           </>
         )}

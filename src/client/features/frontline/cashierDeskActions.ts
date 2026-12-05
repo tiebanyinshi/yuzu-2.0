@@ -7,13 +7,14 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import { AUTH_CODE_PATTERN, type PayProvider, type PayTxView } from '@shared/integrations';
-import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, type CheckoutDetail, type CheckoutPreview } from '@shared/checkout';
+import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, type CheckoutDetail, type CheckoutMethod, type CheckoutPreview } from '@shared/checkout';
 import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_MINUTE_OPTIONS, awayUntilText } from '@shared/away-lock';
 import { splitDeduction } from '@shared/deduction';
 import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_REASONS, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
 import type { MemberSummary } from '@shared/types';
 import type { CheckoutCouponOption } from '@shared/coupons';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { ROUND_OFF_LABELS } from '@shared/frontdesk-billing';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import type { useCan, useSession } from '../../lib/session';
 import { formatTime, uuid } from '../../lib/utils';
@@ -43,7 +44,8 @@ import { moveBlock } from '../frontdesk/MoveLinesDialog';
 import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import type { NewCard } from './cashierDeskWallet';
-import type { usePayRows } from '../frontdesk/payments';
+import type { PayRow, usePayRows } from '../frontdesk/payments';
+import { seedPresetsFor } from './cashierDeskPay';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import type { useBoard, useRefreshFrontdesk, useTicketTypes } from '../frontdesk/queries';
 
@@ -764,11 +766,15 @@ export function cashierDeskCommands({
   /** 抹零：抹掉十元以下的零头（¥593.35 → ¥590，同 docs/FRONTLINE_CASHIER_API.md 第 6 项）（柚子的规矩：店员不能自行抹零，抹零也算优惠，收款时授权） */
   const cmdRound = () => {
     if (dueShown === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
+    // 门店需求 1205-18：后台开了自动抹零的，应收已经自动抹掉了零头（结账时记成优惠、不用授权）；这里再抹到十元算整单减免、要授权
+    const auto = p?.roundOff && p.roundOff.mode !== 'none' ? ROUND_OFF_LABELS[p.roundOff.mode] : null;
+    const autoBody = '后台「前台规则」开了自动抹零，应收已经抹掉了零头，结账时自动记成优惠，不用授权';
     if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再抹零' });
-    if (perkCoupon || countCard) return toast({ tone: 'error', title: '抹零不能和券、次卡一起用', body: '柚子里抹零算优惠，和券、次卡只能用一样' });
+    if (perkCoupon || countCard) return toast({ tone: 'error', title: '抹零不能和券、次卡一起用', body: auto ? autoBody : '柚子里抹零算优惠，和券、次卡只能用一样' });
     const amount = dueShown % 1000;
-    if (amount <= 0) return toast({ tone: 'info', title: '没有零头可以抹' });
+    if (amount <= 0) return toast(auto ? { tone: 'info', title: `已自动抹零（${auto}），没有零头可以再抹`, body: autoBody } : { tone: 'info', title: '没有零头可以抹' });
     setReduce({ amount, reason: '抹零', rateBp: null });
+    if (auto) toast({ tone: 'info', title: `已自动抹零（${auto}），这次再抹到十元`, body: '再抹的这一笔算整单减免，收款时要值班经理、店总或店主授权' });
   };
   /** 移除手牌：把当前这张移出同行组，它的消费单独留在这张牌上 */
   const cmdRemove = async (x: VisitDetail) => {
@@ -1116,4 +1122,25 @@ export function checkoutBlock(o: { p: CheckoutPreview | undefined; picked: numbe
   if (o.backfillBlocked) return '正在补录纸质单，先填好实际离店时间';
   if (!o.canCheckout) return '这个账号没有结账权限';
   return null;
+}
+
+/** 收款开始时自动带上的几笔：整单减免（优惠 / 免单，要授权）、记下的团购券、预付的渠道订单、现金类押金抵扣（后两样和柚子结账弹窗里的做法一样）、自动抹零 */
+export function useSeedPresets(
+  paying: boolean,
+  p: Parameters<typeof seedPresetsFor>[0] | undefined,
+  due: number | null,
+  s: Parameters<typeof seedPresetsFor>[2],
+  pay: { rows: readonly unknown[]; addPreset: (method: CheckoutMethod, amount: number, patch: Partial<PayRow>) => void },
+) {
+  const seeded = useRef(false);
+  useEffect(() => {
+    if (!paying) {
+      seeded.current = false;
+      return;
+    }
+    if (seeded.current || !p || due === null || pay.rows.length > 0) return;
+    seeded.current = true;
+    for (const [method, amount, patch] of seedPresetsFor(p, due, s)) pay.addPreset(method, amount, patch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paying, p, due, s.reduce, s.coupons, s.perkCoupon, pay.rows.length]);
 }

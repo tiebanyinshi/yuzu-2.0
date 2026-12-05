@@ -146,6 +146,9 @@ describe('会员档级与 VIP 柜（会员体系 v2，v0.7.23）', () => {
       hkdRatePpm: null,
       bigChangeCents: 50000,
       shiftBlind: false,
+      // 1205-00 / 1205-18：手牌结账服务费（默认 0 = 不收）与自动抹零（默认不抹）
+      serviceFeeBp: 0,
+      roundOff: 'none',
     });
     expect(await setRules({ vipLevelThresholds: [0, 5_000_000, 5_000_000] })).toEqual(before);
     expect(await setRules({ vipOverrideEnabled: true })).toEqual(before);

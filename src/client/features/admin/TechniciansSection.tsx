@@ -264,6 +264,7 @@ function RosterCard() {
               </span>
               <span className="text-[12px] text-ink-4">{t.lineCount ? `已挂 ${t.lineCount} 项` : '还没有挂过'}</span>
               {!t.active && <Badge tone="clay">已停用</Badge>}
+              {t.active && !t.listed && <Badge tone="clay">未挂牌</Badge>}
               {editable && (
                 <Button size="sm" variant="ghost" onClick={() => setEditing(t)}>
                   编辑
@@ -273,7 +274,7 @@ function RosterCard() {
           ))}
         </ul>
       )}
-      <TechnicianDialog target={editing} categories={admin.data.categories} kinds={admin.data.kinds} onClose={() => setEditing(null)} />
+      <TechnicianDialog target={editing} categories={admin.data.categories} categoryItems={admin.data.categoryItems} kinds={admin.data.kinds} onClose={() => setEditing(null)} />
     </Card>
   );
 }
