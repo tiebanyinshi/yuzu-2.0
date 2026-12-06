@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { isCareItem, itemTags, PRICE_TIER_LABELS, PRICE_TIERS, STRENGTH_LABELS, STRENGTHS, tierPrice, type PriceTier, type Strength } from '@shared/catalog';
 import { centsToInput, parseYuan } from '@shared/money';
+import { PRICE_MOVED_CATEGORY_CODES } from '@shared/price-catalog';
 import type { Catalog, RechargePlan, ServiceItem } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
@@ -32,8 +33,12 @@ const CATALOG_TABS = [
   { key: 'plans', label: '充值套餐' },
 ];
 
+/** 1206-03：以前按价目表的门票、夜间票、餐票建出来又停用了的收银项目不再列（门票只在「门票」页配） */
+const listed = (i: ServiceItem) => i.active || !PRICE_MOVED_CATEGORY_CODES.includes(i.catalogCategory?.code ?? '');
+
 export function CatalogTab() {
   const catalog = useCatalog(true);
+  const items = catalog.data?.items.filter(listed);
   const [editing, setEditing] = useState<Editing>(null);
   // 本店价（8.0.22）：只在第二家店里打开时有
   const session = useSession();
@@ -58,15 +63,15 @@ export function CatalogTab() {
             消费项目
           </SectionTitle>
           <p className="mt-1 text-[12.5px] text-ink-3">
-            价目表里有的项目（带分类编码）名称、价格以「全品类价目表」为准，这里只改属性；价目表管不到的收银项目（如房费、开台费）在这里新增和改价。改价后，正在登记的消费会提示重新核对。
+            价目表里有的项目（带分类编码）名称、价格以「全品类价目表」为准，这里只改属性；价目表管不到的收银项目（如房费、开台费）在这里新增和改价。改价后，正在登记的消费会提示重新核对。门票在「门票」页配，不在这里建。
           </p>
           <div className="mt-3 divide-y divide-line/70 rounded-lg border border-line" data-testid="catalog-items">
             {catalog.isPending ? (
               <Skeleton className="m-3 h-32" />
-            ) : catalog.data?.items.length === 0 ? (
+            ) : items?.length === 0 ? (
               <EmptyState art="leaf" title="还没有消费项目" className="py-6" />
             ) : (
-              catalog.data?.items.map((i) => {
+              items?.map((i) => {
                 const tags = itemTags(i);
                 return (
                   <button

@@ -482,7 +482,7 @@ function IssueList({ issues, date }: { issues: CostCardIssue[]; date: string }) 
   );
 }
 
-function useVoid(onDone: () => void) {
+function useVoid(onClose: () => void, onDone: () => void) {
   const session = useSession();
   const toast = useToast();
   const [voiding, setVoiding] = useState<CostCard | null>(null);
@@ -513,12 +513,14 @@ function useVoid(onDone: () => void) {
             staffId: session.staff.id,
           });
           setVoiding(null);
+          onClose();
           onDone();
         } catch (e) {
           if (e instanceof UncertainError) {
             toast({ tone: 'info', title: '这张卡还不确定作废了没有', body: '请在页面上方「结果待确认」里查回或原样重提，确认以前别另外再作废一次' });
             setVoiding(null);
-            onDone();
+            // 查回确认后由待确认面板刷新，避免和这里的提前刷新重叠。
+            onClose();
           } else toast({ tone: 'error', title: '没作废', body: errorMessage(e) });
         } finally {
           setBusy(false);
@@ -543,10 +545,10 @@ function TodayTab({ opts }: { opts: CostCardOptions }) {
   const [open, setOpen] = useState<CostCard | null>(null);
   const [issuing, setIssuing] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: key });
-  const voider = useVoid(() => {
-    setOpen(null);
-    void refresh();
-  });
+  const voider = useVoid(
+    () => setOpen(null),
+    () => void refresh(),
+  );
   const me = session.staff.id;
   const cards = (day.data?.cards ?? []).filter((c) =>
     scope === 'mine' ? c.createdById === me : scope === 'dept' ? c.createdById !== me && (opts.myBoard === null || c.board === opts.myBoard) : true,
@@ -650,7 +652,13 @@ function HistoryTab() {
     queryFn: () => api.get<CostCardHistory>(`/api/erp/cost-cards/history?from=${from}&to=${to}`),
     enabled: valid,
   });
-  const chosen = date ?? hist.data?.days[0]?.date ?? null;
+  const days = valid ? hist.data?.days : undefined;
+  const chosen = days?.find((day) => day.date === date)?.date ?? days?.[0]?.date ?? null;
+  const changeRange = (set: (value: string) => void, value: string) => {
+    set(value);
+    setDate(null);
+    setOpen(null);
+  };
   const day = useQuery({
     queryKey: [...key, 'day', chosen],
     queryFn: () => api.get<CostCardDay>(`/api/erp/cost-cards/day?date=${chosen}`),
@@ -660,10 +668,10 @@ function HistoryTab() {
     <>
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <Field label="从" htmlFor="cc-from">
-          <Input id="cc-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+          <Input id="cc-from" type="date" value={from} max={to} onChange={(e) => changeRange(setFrom, e.target.value)} />
         </Field>
         <Field label="到" htmlFor="cc-to">
-          <Input id="cc-to" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+          <Input id="cc-to" type="date" value={to} min={from} onChange={(e) => changeRange(setTo, e.target.value)} />
         </Field>
         {valid && (
           <a className="mb-2 inline-flex items-center gap-1 text-[13px] text-pine hover:underline" href={exportHref(from, to)} download data-testid="cc-export-range">
@@ -678,11 +686,11 @@ function HistoryTab() {
             <Skeleton className="h-40" />
           ) : hist.isError && !hist.data ? (
             <LoadFailed title="日期没取回来" onRetry={() => void hist.refetch()} retrying={hist.isFetching} />
-          ) : (hist.data?.days.length ?? 0) === 0 ? (
+          ) : !days?.length ? (
             <p className="py-6 text-center text-[13px] text-ink-3">这段日期没有成本卡</p>
           ) : (
             <ul className="space-y-1" data-testid="cc-days">
-              {hist.data!.days.map((d) => (
+              {days.map((d) => (
                 <li key={d.date}>
                   <button
                     type="button"
