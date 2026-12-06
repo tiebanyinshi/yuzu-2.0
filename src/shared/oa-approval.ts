@@ -278,6 +278,7 @@ export interface ApprovalPerson {
 /** 请假时长（半天）、加班分钟等由服务端算好放进表单的几项（不是模板字段，页面单独显示） */
 export function derivedText(code: string, form: ApprovalForm): string | null {
   if (code === 'leave' && typeof form.durationHalves === 'number') return `${form.durationHalves / 2} 天`;
+  if (code === 'makeup' && typeof form.lateInAt === 'string') return `原上班卡 ${form.lateInAt} 打在下班时段（忘打上班卡），按上班时间补一张`;
   if (code === 'overtime' && typeof form.minutes === 'number') return `${Math.round((form.minutes / 60) * 10) / 10} 小时`;
   if (code === 'trip' && typeof form.days === 'number') return `${form.days} 天`;
   return null;

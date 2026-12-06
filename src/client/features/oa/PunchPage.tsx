@@ -33,6 +33,7 @@ import { FacePunchCapture, liveCameraSupported, type FaceCaptureDone } from './F
 import { uploadPhoto } from './oaImage';
 import { PunchTag } from './AttendanceStatus';
 import { Badge, Button, Card, Field, Notice, Skeleton, Textarea } from '../../components/ui';
+import { Dialog } from '../../components/Overlay';
 
 const TODAY_KEY = ['oa', 'punch-today'] as const;
 
@@ -153,6 +154,8 @@ export function PunchPage() {
   const [error, setError] = useState<string | null>(null);
   const [last, setLast] = useState<PunchResult | null>(null);
   const [outwork, setOutwork] = useState(false);
+  // AT6（店主 2026-12-06）：还没打上班卡、已到下班打卡时段：先问是忘打了上班卡（这次记下班卡）还是现在才来
+  const [askForgot, setAskForgot] = useState(false);
   const [reason, setReason] = useState('');
   const [photo, setPhoto] = useState<{ file: File; preview: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -181,7 +184,7 @@ export function PunchPage() {
   const useSelfie = selfieMode || faceOptedOut;
   const faceReady = useSelfie ? !!selfie : !!face && !face.result.blocked;
 
-  const send = async (extra: { outwork?: { reason: string; photoId: number } }) => {
+  const send = async (extra: { outwork?: { reason: string; photoId: number }; as?: 'out' }) => {
     if (pending.length) {
       setError('上一次打卡结果待确认：请先在页面上方查回、按原内容重新提交或作废，再打');
       return;
@@ -234,7 +237,7 @@ export function PunchPage() {
           ...(faceChallengeId ? { faceChallengeId } : {}),
           ...extra,
         },
-        summary: `${extra.outwork ? '外勤打卡' : '打卡'} · ${data.today}`,
+        summary: `${extra.outwork ? '外勤打卡' : extra.as === 'out' ? '打卡（上班卡忘打，记下班卡）' : '打卡'} · ${data.today}`,
         staffName: session.staff.displayName,
         staffId: session.staff.id,
       });
@@ -395,12 +398,52 @@ export function PunchPage() {
                 icon={<Fingerprint className="size-6" />}
                 loading={(busy && !outwork) || gate === 'locating'}
                 disabled={busy || (gate !== 'free' && gate !== 'in') || (needFace && (!faceOk || !faceReady))}
-                onClick={() => void send({})}
+                onClick={() => (liveNext?.askForgotIn ? setAskForgot(true) : void send({}))}
                 data-testid="punch-button"
                 data-gate={gate}
               >
                 {liveNext?.inWindow ? liveNext.label : '打卡'}
               </Button>
+              <Dialog
+                open={askForgot}
+                onClose={() => setAskForgot(false)}
+                title="还没打上班卡"
+                description={liveNext?.detail}
+                footer={
+                  <Button variant="ghost" onClick={() => setAskForgot(false)}>
+                    先不打
+                  </Button>
+                }
+              >
+                <div className="space-y-3" data-testid="punch-forgot-in">
+                  <p className="text-[13px] text-ink-2">已经到了下班打卡的时间。这次打卡算哪一张？</p>
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    className="w-full"
+                    onClick={() => {
+                      setAskForgot(false);
+                      void send({ as: 'out' });
+                    }}
+                    data-testid="punch-forgot-in-out"
+                  >
+                    上班卡忘打了，这次打下班卡
+                  </Button>
+                  <p className="text-[12px] text-ink-3">之后到「审批 → 补卡」补上班卡。</p>
+                  <Button
+                    variant="secondary"
+                    size="lg"
+                    className="w-full"
+                    onClick={() => {
+                      setAskForgot(false);
+                      void send({});
+                    }}
+                    data-testid="punch-forgot-in-late"
+                  >
+                    我现在才来上班（记迟到的上班卡）
+                  </Button>
+                </div>
+              </Dialog>
               {gate !== 'free' && (
                 <div className="mt-2 text-center text-[13px]" data-testid="punch-gate" data-state={gate}>
                   {gate === 'locating' ? (
