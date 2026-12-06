@@ -24,4 +24,17 @@ describe('后厨本机待重提记录', () => {
     expect(kitchenOpLabel({ key, method: 'POST', url: '/api/kitchen/prep/batches/9/close', body: { clientKey: key, kind: 'eaten' } })).toBeNull();
     expect(kitchenOpLabel({ key: 'not-a-uuid', method: 'POST', url: '/api/kitchen/prep/7/batches', body: { clientKey: 'not-a-uuid' } })).toBeNull();
   });
+
+  it('厨房单（餐厅第 1 批）：补打（可以带改打到哪台）、「不用打了」；别的字段、打印机编号不是正整数、地址不对的不认', () => {
+    const op = (url: string, body: Record<string, unknown>) => kitchenOpLabel({ key, method: 'POST', url, body: { clientKey: key, ...body } });
+    expect(op('/api/kitchen/tickets/12/reprint', {})).toBe('补打厨房单');
+    expect(op('/api/kitchen/tickets/12/reprint', { deviceId: 3 })).toBe('补打厨房单');
+    expect(op('/api/kitchen/tickets/12/dismiss', {})).toBe('厨房单不用打了');
+    expect(op('/api/kitchen/tickets/12/reprint', { deviceId: 0 })).toBeNull();
+    expect(op('/api/kitchen/tickets/12/reprint', { deviceId: '3' })).toBeNull();
+    expect(op('/api/kitchen/tickets/12/reprint', { note: '假的说明' })).toBeNull();
+    expect(op('/api/kitchen/tickets/12/dismiss', { deviceId: 3 })).toBeNull();
+    expect(op('/api/kitchen/tickets/0/dismiss', {})).toBeNull();
+    expect(op('/api/kitchen/tickets/12/print', {})).toBeNull();
+  });
 });

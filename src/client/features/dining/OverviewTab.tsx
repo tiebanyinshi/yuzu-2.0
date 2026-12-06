@@ -18,6 +18,7 @@ import { diningTabPath } from './diningTabs';
 import { KitchenOpsPanel } from './kitchenOps';
 import { WastePanelBody } from './KitchenWaste';
 import { PrepBoard } from './PrepBoard';
+import { KitchenPrintBanner } from './KitchenPrintBanner';
 
 const TONE = { fresh: 'bg-pine', aging: 'bg-yuzu', late: 'bg-clay' } as const;
 const AGING_LABEL = { fresh: '还早', aging: '快到了', late: '超时' } as const;
@@ -238,6 +239,8 @@ export function OverviewTab() {
 
   return (
     <div className="mx-auto grid max-w-[1440px] gap-6 p-5 md:p-7 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" data-testid="kitchen-overview">
+      {/* 餐厅第 1 批：打印机缺纸、离线，厨房单没打出来时才出现（看这一页的都有厨房出品或点单权限） */}
+      <KitchenPrintBanner alerts={b?.print} canAct onChanged={board.retry} className="xl:col-span-2" />
       {/* 没收到结果的损耗、备菜操作（本人的）：只能原样重提（kitchenOps.tsx） */}
       <KitchenOpsPanel
         className="xl:col-span-2"

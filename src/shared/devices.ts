@@ -193,10 +193,13 @@ export interface DeviceOverview {
 }
 
 /** 打印任务的内容：测试页、测试标签（v0.7.21），业务单据（v0.7.28：结账单、退款单、交班表、日结单） */
-export const DEVICE_JOB_KINDS = ['test_page', 'label_test', 'checkout_slip', 'refund_slip', 'shift_slip', 'settlement_slip'] as const;
+export const DEVICE_JOB_KINDS = ['test_page', 'label_test', 'checkout_slip', 'refund_slip', 'shift_slip', 'settlement_slip', 'kitchen_ticket'] as const;
 export type DeviceJobKind = (typeof DEVICE_JOB_KINDS)[number];
-/** 业务单据（v0.7.28）：提交时排好内容；打印机离线、故障或连不上时进「等打印机恢复」，恢复后自动补打 */
-export const DOC_JOB_KINDS = ['checkout_slip', 'refund_slip', 'shift_slip', 'settlement_slip'] as const;
+/**
+ * 业务单据（v0.7.28）：提交时排好内容；打印机离线、故障或连不上时进「等打印机恢复」，恢复后自动补打。
+ * 厨房单（餐厅第 1 批，docs/DINING_BUFFET_ROOM.md 第 4 节）也是：而且等多久都不放弃（ZB7），发了一半的自动重打一次（ZB6）
+ */
+export const DOC_JOB_KINDS = ['checkout_slip', 'refund_slip', 'shift_slip', 'settlement_slip', 'kitchen_ticket'] as const;
 export type DocJobKind = (typeof DOC_JOB_KINDS)[number];
 export const isDocJobKind = (k: string): k is DocJobKind => (DOC_JOB_KINDS as readonly string[]).includes(k);
 export const DEVICE_JOB_KIND_LABELS: Record<DeviceJobKind, string> = {
@@ -206,6 +209,7 @@ export const DEVICE_JOB_KIND_LABELS: Record<DeviceJobKind, string> = {
   refund_slip: '退款单',
   shift_slip: '交班表',
   settlement_slip: '日结单',
+  kitchen_ticket: '厨房单',
 };
 export const DEVICE_JOB_STATUSES = ['queued', 'sending', 'done', 'failed', 'waiting', 'canceled'] as const;
 export type DeviceJobStatus = (typeof DEVICE_JOB_STATUSES)[number];

@@ -17,6 +17,8 @@ import type { ItemCatalogCategory } from './types';
 import type { ComboPartOption, DishAddonOption, DishMethodGroup, DishMethodOption, DishPart } from './dishes';
 import type { DishWindow } from './dining-v8139';
 import { DEFAULT_MEAL_PERIODS } from './dining-meals';
+import type { DeviceErrorCode, DeviceStatus } from './devices';
+import type { KitchenPrintAlerts, KitchenPrinterOption } from './kitchen-print';
 
 export interface DiningRules {
   /** 餐饮功能：关闭时前台挂账与升级前完全一样，主导航没有「餐饮」（默认关闭） */
@@ -240,6 +242,12 @@ export interface KitchenStation {
   active: boolean;
   /** 挂在这个档口的在售菜品数 */
   itemCount: number;
+  /** 餐厅第 1 批：出单打印机（空为不出纸单）与它现在怎样 */
+  printerDeviceId?: number | null;
+  printerName?: string | null;
+  printerEnabled?: boolean | null;
+  printerStatus?: DeviceStatus | null;
+  printerStatusCode?: DeviceErrorCode | null;
 }
 
 /** 厨房屏上的一道菜（一条餐饮明细）：手牌客人的（牌号）或桌台的（桌号） */
@@ -341,6 +349,8 @@ export interface KitchenBoard {
   /** 套餐在别的档口做的子项单（8.1.17）：没做完的与今天最近做完、退了的 */
   parts?: KitchenPartItem[];
   today: { orders: number; dishes: number; served: number; cancelled: number; avgMinutes: number | null };
+  /** 餐厅第 1 批（docs/DINING_BUFFET_ROOM.md 第 4 节）：没打出来的厨房单、档口打印机的问题 */
+  print?: KitchenPrintAlerts;
 }
 
 /** 点单页的一道菜 */
@@ -464,6 +474,9 @@ export interface DiningAdmin {
     slot: DiningSlot;
     slotAssigned: boolean;
   }[];
+  /** 餐厅第 1 批：档口可以选的出单打印机；打印方式是不是「本机打印」（是的话厨房单不出，ZB11） */
+  printers?: KitchenPrinterOption[];
+  printMode?: 'local' | 'network';
 }
 
 export const kitchenElapsed = (from: string, now: number) => Math.max(0, Math.floor((now - new Date(from).getTime()) / 60_000));
