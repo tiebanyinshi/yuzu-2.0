@@ -153,3 +153,22 @@ test.describe('成本卡第二批：原料价格与按现价重算', () => {
     await expect(page.getByTestId(`cc-row-${cardNo}`)).toContainText('涨到');
   });
 });
+
+test.describe('成本卡第三批：管理者看板', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
+
+  test('看板页签：四个板块的合计、每天的曲线与明细、导出；ERP「库存 → 成本」里也有这一块', async ({ page }) => {
+    await login(page);
+    const opts = (await (await page.request.get('/api/erp/cost-cards/options')).json()) as { materials: { id: number }[] };
+    await page.request.post('/api/erp/cost-cards', { data: { clientKey: randomUUID(), board: 'kangmei', name: `看板${stamp}`, lines: [{ materialId: opts.materials[0]!.id, qtyMilli: 2000 }] } });
+    await page.goto('/erp/cost-cards/board');
+    const board = page.getByTestId('cc-board');
+    await expect(board).toContainText('成本卡 · 四个板块');
+    await expect(page.getByTestId('cc-board-totals')).toContainText('康美');
+    await expect(page.getByTestId('cc-board-chart')).toBeVisible();
+    await expect(page.getByTestId('cc-board-days')).toBeVisible();
+    await expect(page.getByTestId('cc-board-export')).toHaveAttribute('href', /\/api\/erp\/cost-cards\/board\/export\?from=/);
+    await page.goto('/inventory/cost');
+    await expect(page.getByTestId('cost-tab').getByTestId('cc-board')).toBeVisible();
+  });
+});

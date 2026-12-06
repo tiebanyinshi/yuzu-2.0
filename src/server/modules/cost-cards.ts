@@ -22,7 +22,10 @@ import {
   MAX_ISSUE_CARDS,
   MAX_VOID_REASON,
   lineCostCents,
+  totalChangeBp,
+  type BoardCell,
   type CostBoard,
+  type CostBoardReport,
   type CostCard,
   type CostCardDay,
   type CostCardHistory,
@@ -530,6 +533,77 @@ export async function setRefPrice(deps: Deps, materialId: number, raw: unknown, 
   return (await listPrices(deps.sql, materialId))[0]!;
 }
 
+// ───────────────────────── 第三批：管理者看板 ─────────────────────────
+
+const emptyCells = () => Object.fromEntries(COST_BOARDS.map((b) => [b, { count: 0, cents: 0 }])) as Record<CostBoard, BoardCell>;
+
+/** 日期段里的每一天（含首尾） */
+function eachDay(from: string, to: string): string[] {
+  const out: string[] = [];
+  for (let d = new Date(`${from}T00:00:00Z`); d.toISOString().slice(0, 10) <= to; d.setUTCDate(d.getUTCDate() + 1)) out.push(d.toISOString().slice(0, 10));
+  return out;
+}
+
+/**
+ * 管理者看板（第三批，docs/COST_CARDS.md 第 9 节）：日期段内每天、每个板块的成本卡张数与成本（建单时的快照，作废的不算），
+ * 环比前一天；已出单的成本；这段时间的卡按原料现价重算的合计。只读、不加锁。
+ */
+export async function costCardBoard(db: Db, from: string, to: string): Promise<CostBoardReport> {
+  checkDateRange(from, to);
+  const rows = await db<{ date: string; board: CostBoard; count: number; cents: number }[]>`
+    SELECT business_date::text AS date, board, count(*)::int AS count, sum(base_total_cents)::bigint AS cents
+    FROM cost_cards WHERE store_id = ${currentStoreId()} AND voided_at IS NULL AND business_date BETWEEN ${from} AND ${to}
+    GROUP BY business_date, board`;
+  const [issued] = await db<{ cents: number | null }[]>`
+    SELECT sum(total_cents)::bigint AS cents FROM cost_card_issues WHERE store_id = ${currentStoreId()} AND business_date BETWEEN ${from} AND ${to}`;
+  const lines = await db<{ qtyMilli: number; lossBp: number; cur: number; known: boolean }[]>`
+    SELECT l.qty_milli, l.loss_bp, ${effectiveCost(db)} AS cur, ${costKnown(db)} AS known
+    FROM cost_card_lines l JOIN cost_cards c ON c.id = l.card_id JOIN materials m ON m.id = l.material_id
+    WHERE c.store_id = ${currentStoreId()} AND c.voided_at IS NULL AND c.business_date BETWEEN ${from} AND ${to}`;
+  const byDate = new Map<string, Record<CostBoard, BoardCell>>();
+  for (const r of rows) {
+    const cells = byDate.get(r.date) ?? emptyCells();
+    cells[r.board] = { count: r.count, cents: Number(r.cents) };
+    byDate.set(r.date, cells);
+  }
+  const totals = emptyCells();
+  let prev: number | null = null;
+  const days = eachDay(from, to).map((date) => {
+    const byBoard = byDate.get(date) ?? emptyCells();
+    const totalCents = COST_BOARDS.reduce((n, b) => n + byBoard[b].cents, 0);
+    const count = COST_BOARDS.reduce((n, b) => n + byBoard[b].count, 0);
+    for (const b of COST_BOARDS) totals[b] = { count: totals[b].count + byBoard[b].count, cents: totals[b].cents + byBoard[b].cents };
+    const changeBp = prev === null ? null : totalChangeBp(prev, totalCents);
+    prev = totalCents;
+    return { date, byBoard, totalCents, count, changeBp };
+  });
+  return {
+    from,
+    to,
+    days,
+    totals,
+    totalCents: days.reduce((n, d) => n + d.totalCents, 0),
+    count: days.reduce((n, d) => n + d.count, 0),
+    issuedCents: Number(issued?.cents ?? 0),
+    currentCents: lines.reduce((n, l) => n + lineCostCents(Number(l.qtyMilli), l.lossBp, l.known ? Number(l.cur) : 0), 0),
+  };
+}
+
+function boardCsv(r: CostBoardReport): string {
+  const rows: (string | number)[][] = [['日期', ...COST_BOARDS.flatMap((b) => [`${COST_BOARD_LABELS[b]}张数`, `${COST_BOARD_LABELS[b]}成本（元）`]), '合计张数', '合计成本（元）', '比前一天']];
+  for (const d of r.days) {
+    rows.push([
+      d.date,
+      ...COST_BOARDS.flatMap((b) => [d.byBoard[b].count, formatYuan(d.byBoard[b].cents)]),
+      d.count,
+      formatYuan(d.totalCents),
+      d.changeBp === null ? '' : `${(d.changeBp / 100).toFixed(1)}%`,
+    ]);
+  }
+  rows.push(['合计', ...COST_BOARDS.flatMap((b) => [r.totals[b].count, formatYuan(r.totals[b].cents)]), r.count, formatYuan(r.totalCents), '']);
+  return toCsv(rows);
+}
+
 // ───────────────────────── 导出 ─────────────────────────
 
 function cardsCsv(cards: CostCard[]): string {
@@ -585,6 +659,16 @@ export function registerCostCardRoutes(app: FastifyInstance, deps: Deps) {
     checkDateRange(q.from, q.to);
     const cards = await loadCards(sql, q.issueId ? sql`c.issue_id = ${q.issueId}` : sql`c.business_date BETWEEN ${q.from} AND ${q.to}`);
     return csvReply(reply, `成本卡-${q.from}${q.to === q.from ? '' : `至${q.to}`}.csv`, cardsCsv([...cards].reverse()));
+  });
+  // 第三批：管理者看板（成本卡「看板」页签与 ERP「库存 → 成本」共用；要「成本卡：全部」或「看成本」）
+  const boardPre = { preHandler: guardAny('costcard.all', 'inventory.cost') };
+  app.get('/api/erp/cost-cards/board', boardPre, async (req) => {
+    const q = parse(RangeQuery, req.query);
+    return costCardBoard(sql, q.from, q.to);
+  });
+  app.get('/api/erp/cost-cards/board/export', boardPre, async (req, reply) => {
+    const q = parse(RangeQuery, req.query);
+    return csvReply(reply, `成本卡看板-${q.from}至${q.to}.csv`, boardCsv(await costCardBoard(sql, q.from, q.to)));
   });
   // 第二批：原料价格（看：成本卡或供应链；改参考价：供应链）
   const pricePre = { preHandler: guardAny('costcard.create', 'costcard.all', 'inventory.master') };

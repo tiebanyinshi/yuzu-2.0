@@ -162,3 +162,38 @@ export function changeBp(oldE4: number | null, newE4: number | null): number | n
   if (oldE4 === null || newE4 === null || oldE4 === 0) return null;
   return Math.round(((newE4 - oldE4) * 10000) / oldE4);
 }
+
+// ───────────────────────── 第三批：管理者看板 ─────────────────────────
+
+export interface BoardCell {
+  count: number;
+  cents: number;
+}
+
+export interface CostBoardDay {
+  date: string;
+  byBoard: Record<CostBoard, BoardCell>;
+  totalCents: number;
+  count: number;
+  /** 比前一天（万分比）：前一天是 0 为空 */
+  changeBp: number | null;
+}
+
+export interface CostBoardReport {
+  from: string;
+  to: string;
+  days: CostBoardDay[];
+  totals: Record<CostBoard, BoardCell>;
+  totalCents: number;
+  count: number;
+  /** 已出单的成本（分，按出单时的快照） */
+  issuedCents: number;
+  /** 这段时间的卡按原料现价重算的合计（分）；与 totalCents 比就是原料涨跌带来的差 */
+  currentCents: number;
+}
+
+/** 两个合计比（万分比）；前值为 0 为空 */
+export function totalChangeBp(prev: number, cur: number): number | null {
+  if (prev === 0) return null;
+  return Math.round(((cur - prev) * 10000) / prev);
+}
