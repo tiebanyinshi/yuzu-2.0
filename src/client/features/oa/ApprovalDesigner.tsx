@@ -42,6 +42,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, IconButton, Input, Select, Skeleton } from '../../components/ui';
+import { StaffPicker } from '../../components/StaffPicker';
 import { APPROVAL_ICONS, ApprovalIcon } from './approvalIcons';
 import { OaOpsPanel, useOaOp, useOaOps } from './approvalOps';
 
@@ -661,22 +662,15 @@ function ApproverInput({ value, options, onChange, cc, testId }: { value: NodeAp
         ))}
       </Select>
       {value.kind === 'staff' && (
-        <Select
-          value={value.staffId || ''}
-          onChange={(e) => onChange({ kind: 'staff', staffId: Number(e.target.value) })}
-          fullWidth={false}
-          className="w-40"
-          aria-label="员工"
-          data-testid={`${testId}-staff`}
-        >
-          <option value="">选员工</option>
-          {options.staff.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-              {p.department ? `（${p.department}）` : ''}
-            </option>
-          ))}
-        </Select>
+        <StaffPicker
+          value={value.staffId}
+          people={options.staff}
+          onChange={(staffId) => onChange({ kind: 'staff', staffId })}
+          placeholder="选员工"
+          title={cc ? '抄送给谁' : '选审批人'}
+          className="w-48"
+          testId={`${testId}-staff`}
+        />
       )}
       {value.kind === 'job' && (
         <Select value={value.jobTitleId || ''} onChange={(e) => onChange({ kind: 'job', jobTitleId: Number(e.target.value) })} fullWidth={false} className="w-36" aria-label="职位">

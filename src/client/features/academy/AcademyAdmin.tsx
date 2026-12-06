@@ -34,6 +34,7 @@ import { Dialog } from '../../components/Overlay';
 import { SubPane, type SubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Select, Textarea } from '../../components/ui';
+import { StaffPicker } from '../../components/StaffPicker';
 import { AdminPage } from '../admin/AdminShell';
 import { adminKeys, CourseEditor, statusBadge } from './CourseEditor';
 import { academyKeys, COVER_CLASS, useAcademyOp, useAcademyOps } from './data';
@@ -465,15 +466,16 @@ function NewAssignmentDialog({ onClose }: { onClose: () => void }) {
               </Select>
             )}
             {audience === 'staff' && (
-              <Select value={who} onChange={(e) => setWho(e.target.value)}>
-                <option value="">选员工</option>
-                {learners.data?.map((l) => (
-                  <option key={l.staffId} value={l.staffId}>
-                    {l.name}
-                    {l.departmentName ? `（${l.departmentName}）` : ''}
-                  </option>
-                ))}
-              </Select>
+              <StaffPicker
+                value={Number(who) || null}
+                people={(learners.data ?? []).map((l) => ({ id: l.staffId, name: l.name, department: l.departmentName ?? '' }))}
+                onChange={(id) => setWho(String(id))}
+                placeholder="选员工"
+                title="指派给谁"
+                loading={learners.isPending}
+                className="w-full"
+                testId="academy-assignment-staff"
+              />
             )}
           </div>
         </Field>
