@@ -101,6 +101,12 @@ export const PostInput = z
      * 只有收银台 / 发卡台的补单接口认（frontdesk/routes.ts）；不带时与升级前的请求完全相同（幂等摘要不变）
      */
     techLater: z.literal(true).optional(),
+    /**
+     * 补单台的技师项目只记账、不派钟（1206-01，店主 2026-12-06）：客人准备买单离场，没选技师的技师项目不用再安排——
+     * 挂上的那一行记 `no_dispatch`，不进钟房「待派钟」、不能补派，也不受「挂账必须选技师」限制。
+     * 与 `techLater` 一样只有补单接口认；不带时与升级前的请求完全相同（幂等摘要不变）
+     */
+    techNone: z.literal(true).optional(),
     /** 8.1.15（块 B3）：整单备注、送达房号，写进这一单每道菜的出品单；不带时与升级前的请求完全相同（幂等摘要不变） */
     orderNote: OrderNoteField,
     deliverRoom: DeliverRoomField,
@@ -113,7 +119,7 @@ export interface PostOptions {
   session?: Omit<SessionPostOptions, 'backfill'>;
   /** 房态排队的钟（8.3.57 FL3，房2）：需要技师的项目这时先不选技师（前一个下钟时才派），不受「挂账必须选技师」限制 */
   queued?: boolean;
-  /** 认不认请求里的 `techLater`（1205-08）：只有收银台 / 发卡台补单接口带 true，别的入口带了一律拒绝 */
+  /** 认不认请求里的 `techLater`（1205-08）、`techNone`（1206-01）：只有收银台 / 发卡台补单接口带 true，别的入口带了一律拒绝 */
   allowTechLater?: boolean;
   /** 点单页下单：只能点进厨房的菜（其他项目、手动金额请到前台登记） */
   dining?: { onlyKitchen: boolean };
@@ -211,6 +217,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
   const { key, requestHash, backfill, channel } = meta;
   if (input.noKitchen && !options.allowNoKitchen) throw badRequest('这个入口不能用「不出厨房单」（只有收银台补单可以）', { field: 'noKitchen' });
   if (input.techLater && !options.allowTechLater) throw badRequest('这个入口要选技师（只有收银台补单可以先不选）', { field: 'techLater' });
+  if (input.techNone && !options.allowTechLater) throw badRequest('这个入口要选技师（只有收银台补单可以只记账、不派钟）', { field: 'techNone' });
   const at = backfill?.at ?? ctx.at ?? new Date();
   // ③ 来访 → 账单
   const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
@@ -261,6 +268,8 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
     techText: string | null;
     /** 挂账时技师的星级（8.2.2，提成按星级取规则用） */
     techStar: number | null;
+    /** 只记账、不派钟（1206-01）：补单台没选技师的技师项目 */
+    noDispatch: boolean;
     stationId: number | null;
     note: string;
     /** 加料（8.1.17）：同一次挂账里主菜那一行的下标 */
@@ -293,7 +302,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       }
       tier = chosen;
       tech = t;
-    } else if (withTech && techRules.requireTechnician && !options.queued && !input.techLater) {
+    } else if (withTech && techRules.requireTechnician && !options.queued && !input.techLater && !input.techNone) {
       throw unprocessable('TECHNICIAN_REQUIRED', `「${item!.name}」需要选技师与上钟方式（轮钟、点钟或扩钟）`);
     }
     const listed = priceLine(item, tier, l.quantity, '有项目已停用，请刷新后重新选择');
@@ -315,6 +324,8 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       callType: l.callType ?? null,
       techText: tech ? technicianText({ ...tech, callType: l.callType }) : null,
       techStar: tech?.star ?? null,
+      // 1206-01：补单台没选技师的技师项目只记账、不派钟
+      noDispatch: withTech && tech === null && input.techNone === true,
       stationId,
       note: l.note ?? '',
       addonOf: null,
@@ -347,6 +358,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       callType: null,
       techText: null,
       techStar: null,
+      noDispatch: false,
       stationId,
       note: '',
       addonOf: null,
@@ -411,10 +423,11 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
   for (const l of lines) {
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at,
-                              technician_id, call_type, session_id, addon_of, clock_extension, tech_star)
+                              technician_id, call_type, session_id, addon_of, clock_extension, tech_star, no_dispatch)
       VALUES (${bill!.id}, ${l.source}, ${l.itemId}, ${l.tier}, ${l.name}, ${l.unitPrice}, ${l.quantity}, ${l.amount}, ${key}, ${date},
               ${ctx.actor.id}, ${at}, ${l.technicianId}, ${l.callType}, ${sessionIds.get(l) ?? null},
-              ${l.addonOf === null ? null : lineIds.get(lines[l.addonOf]!)!}, ${options.session?.extendId !== undefined && l.technicianId !== null}, ${l.techStar})
+              ${l.addonOf === null ? null : lineIds.get(lines[l.addonOf]!)!}, ${options.session?.extendId !== undefined && l.technicianId !== null}, ${l.techStar},
+              ${l.noDispatch})
       RETURNING id`;
     lineIds.set(l, row!.id);
   }

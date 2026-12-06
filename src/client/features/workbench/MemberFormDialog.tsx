@@ -76,6 +76,7 @@ export function MemberFormDialog({
   open,
   member,
   prefill,
+  quick,
   onClose,
   onSaved,
   onOpenExisting,
@@ -83,6 +84,11 @@ export function MemberFormDialog({
   open: boolean;
   member?: MemberDetail | null;
   prefill?: string;
+  /**
+   * 收银台现场办卡（1206-09）：不先停在「选卡类型」——默认电子卡、直接填资料（姓名、手机号两样就能办）；
+   * 要发实体卡、匿名卡点左下「换卡类型」回到第 1 步
+   */
+  quick?: boolean;
   onClose: () => void;
   onSaved: (m: MemberSummary) => void;
   onOpenExisting: (id: number) => void;
@@ -135,7 +141,7 @@ export function MemberFormDialog({
 
   useResetOnOpen(open, () => {
     const digits = prefill?.replace(/\D/g, '') ?? '';
-    setStep('type');
+    setStep(quick ? 'form' : 'type');
     setCardType('ecard');
     setName(member?.name ?? (prefill && !digits ? prefill : ''));
     setPhone(member?.phone ?? (digits.length >= 3 ? digits : ''));
@@ -321,7 +327,7 @@ export function MemberFormDialog({
       open={open}
       onClose={onClose}
       width="max-w-xl"
-      title={member ? '编辑会员资料' : onTypeStep ? '新建会员 · 第 1 步：选卡类型' : '新建会员 · 第 2 步：填写资料'}
+      title={member ? '编辑会员资料' : onTypeStep ? '新建会员 · 第 1 步：选卡类型' : quick ? `新客办卡 · ${MEMBER_CARD_TYPE_LABELS[cardType]}` : '新建会员 · 第 2 步：填写资料'}
       description={member ? `${member.memberNo} · 余额与流水不受影响` : onTypeStep ? '不同的卡要填的不一样：先选卡类型，再填资料。' : '请与顾客当面核对。带 * 的必填。'}
       footer={
         onTypeStep ? (
@@ -332,7 +338,7 @@ export function MemberFormDialog({
           <>
             {creating && (
               <Button variant="ghost" size="lg" className="mr-auto" icon={<ChevronLeft className="size-4" />} onClick={() => setStep('type')} disabled={saving} data-testid="member-form-back">
-                上一步
+                {quick ? '换卡类型' : '上一步'}
               </Button>
             )}
             <Button variant="secondary" size="lg" onClick={onClose}>
@@ -396,7 +402,7 @@ export function MemberFormDialog({
             <span className="flex-1 sm:hidden" />
             {creating && (
               <Button size="sm" variant="ghost" icon={<ChevronLeft className="size-3.5" />} onClick={() => setStep('type')} data-testid="member-card-type-change">
-                上一步
+                {quick ? '换卡类型' : '上一步'}
               </Button>
             )}
           </div>

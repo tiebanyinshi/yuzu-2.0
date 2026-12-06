@@ -1,8 +1,10 @@
 /**
  * 收银台右上角「充值」（2026-12-05 收银需求 17）：不用先开一张手牌——
- * 敲手机号、卡号或姓名找会员（查不到就现场办卡）→ 会员充值框 → 充完问绑到哪张手牌（敲牌号、滴牌；
+ * 敲手机号、卡号或姓名找会员 → 会员充值框 → 充完问绑到哪张手牌（敲牌号、滴牌；
  * 正开着的、还没记会员的那张回车就是它），绑上后打开那张手牌。
- * 三步各是柚子现成的接口与框（查会员、充值、记会员到手牌），各自的操作编号与「结果待确认」照旧，没有新接口。
+ * 新客（1206-09，店主 2026-12-06「需要能支持给未注册过会员的新客完成注册及充值」）：第一步什么都不敲直接回车就是办卡；
+ * 敲了没查到的直接进办卡框（敲的手机号、姓名带进去）；查到的不是整个对上、或有几位时，列表末尾有「都不是，新客办卡」。
+ * 各步都是柚子现成的接口与框（查会员、建档、充值、记会员到手牌），各自的操作编号与「结果待确认」照旧，没有新接口。
  */
 import { useState } from 'react';
 import { normalizeTagCode, uniqueTagMatch, type BoardTag, type VisitDetail } from '@shared/frontdesk';
@@ -14,6 +16,23 @@ import type { Ask } from './cashierDeskModel';
 import type { NewCard } from './cashierDeskWallet';
 
 type Who = { id: number; name: string };
+
+/** 第一步什么都没敲就回车的值（命令栏里敲不出来）：新客办卡 */
+const NEW_GUEST = '\u0000new';
+
+/**
+ * 查到的唯一一位是不是「就是他」（纯函数，tests/cashier-topup-1206.test.ts）：手机号、会员号、姓名整个对上的是；
+ * 敲的整串不在姓名、手机号、会员号里的也是（只有实体卡号能这样对上，卡号要整个一样才查得到）。
+ * 只是沾边（姓名里的一个字、手机号的几位）的不算：先让收银员看一眼是不是这位，免得充到别人卡上
+ */
+export function sureMatch(m: Pick<MemberSummary, 'name' | 'phone' | 'memberNo'>, term: string): boolean {
+  const t = term.trim();
+  const digits = /^[\d\s()+-]+$/.test(t) ? t.replace(/\D/g, '') : '';
+  if (digits && m.phone === digits) return true;
+  if (m.memberNo.toLowerCase() === t.toLowerCase() || m.name === t) return true;
+  const partial = m.name.toLowerCase().includes(t.toLowerCase()) || m.memberNo.toLowerCase().includes(t.toLowerCase()) || (digits.length >= 3 && (m.phone ?? '').includes(digits));
+  return !partial;
+}
 
 export function useCashierTopUp({
   askFor,
@@ -49,8 +68,18 @@ export function useCashierTopUp({
 
   const start = async (): Promise<void> => {
     if (!allowed) return void toast({ tone: 'error', title: '没有充值权限', body: '请找有充值权限的同事' });
-    const term = await askFor({ title: '充值', prompt: '给哪位会员充值？敲手机号、卡号或姓名，回车查', placeholder: '手机号 / 卡号 / 姓名', swipe: 'off' });
+    // 能建档的岗位：新客不用先查一次，直接回车就办卡
+    const canCreate = can('member.write');
+    const newCard = (term: string) => setNewCard({ visitId: null, code: '', term });
+    const term = await askFor({
+      title: '充值',
+      prompt: canCreate ? '老会员：敲手机号、卡号或姓名，回车查；新客：直接回车办卡' : '给哪位会员充值？敲手机号、卡号或姓名，回车查',
+      placeholder: canCreate ? '手机号 / 卡号 / 姓名（新客直接回车）' : '手机号 / 卡号 / 姓名',
+      swipe: 'off',
+      fallback: canCreate ? NEW_GUEST : undefined,
+    });
     if (!term) return;
+    if (term === NEW_GUEST) return newCard('');
     let list: MemberSummary[];
     try {
       list = await api.get<MemberSummary[]>(`/api/members?q=${encodeURIComponent(term)}&limit=8`);
@@ -58,26 +87,23 @@ export function useCashierTopUp({
       return void toast({ tone: 'error', title: '会员没查到', body: errorMessage(e) });
     }
     if (!list.length) {
-      if (!can('member.write')) return void toast({ tone: 'error', title: `没有找到「${term}」`, body: '换手机号或卡号再查；办卡请找有建档权限的同事' });
-      const next = await askFor({
-        title: '充值',
-        prompt: `没有找到「${term}」`,
-        options: [
-          { label: '现场办卡', sub: '建档后接着充值，充完再绑手牌', value: 'new' },
-          { label: '换个号再查', value: 'again' },
-        ],
-      });
-      if (next === 'new') setNewCard({ visitId: null, code: '', term });
-      else if (next === 'again') return start();
-      return;
+      if (!canCreate) return void toast({ tone: 'error', title: `没有找到「${term}」`, body: '换手机号或卡号再查；办卡请找有建档权限的同事' });
+      // 没查到就是新客：直接进办卡框，敲的手机号、姓名带进去（不是新客就关掉办卡框换个号再查）
+      toast({ tone: 'info', title: `没有找到「${term}」，按新客办卡`, body: '不是新客就关掉办卡框，换手机号或卡号再查' });
+      return newCard(term);
     }
     let m = list[0]!;
-    if (list.length > 1) {
+    // 只查到一位而且整个对上的直接充；有几位、或只是沾边的先选（末尾可以转新客办卡）
+    if (list.length > 1 || (canCreate && !sureMatch(m, term))) {
       const picked = await askFor({
         title: '充值',
-        prompt: `找到 ${list.length} 位，给哪一位充？`,
-        options: list.map((y) => ({ label: y.name, sub: `${y.memberNo}${y.phone ? ` · 尾号 ${y.phone.slice(-4)}` : ''}${y.status === 'frozen' ? ' · 已冻结' : ''}`, value: String(y.id) })),
+        prompt: list.length > 1 ? `找到 ${list.length} 位，给哪一位充？` : `找到一位「${m.name}」，是这位吗？`,
+        options: [
+          ...list.map((y) => ({ label: y.name, sub: `${y.memberNo}${y.phone ? ` · 尾号 ${y.phone.slice(-4)}` : ''}${y.status === 'frozen' ? ' · 已冻结' : ''}`, value: String(y.id) })),
+          ...(canCreate ? [{ label: '都不是，新客办卡', sub: '建档后接着充值，充完再绑手牌', value: NEW_GUEST }] : []),
+        ],
       });
+      if (picked === NEW_GUEST) return newCard(term);
       const hit = list.find((y) => String(y.id) === picked);
       if (!hit) return;
       m = hit;

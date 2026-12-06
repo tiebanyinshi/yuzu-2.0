@@ -33,10 +33,10 @@ export function TechnicianPicker({
   loading: boolean;
   callType: CallType;
   onCallType: (v: CallType) => void;
-  /** 选了技师（tier 为实际计价的档）；null 为交给钟房派钟（原「暂不指定」，钟房在「待派钟」里补派） */
+  /** 选了技师（tier 为实际计价的档）；null 为不选技师（补单台：只记账、不派钟，1206-01） */
   onPick: (pick: { tech: Tech; tier: PriceTier } | null) => void;
   onCancel: () => void;
-  /** 补单台（1205-08）：后台要求挂账必须选技师时也能「不选技师」，交给钟房派钟 */
+  /** 补单台（1205-08、1206-01）：后台要求挂账必须选技师时也能「不选技师」——只记账、不派钟（客人准备买单，不用再安排） */
   allowSkip?: boolean;
 }) {
   const [gender, setGender] = useState<'all' | 'male' | 'female'>('all');
@@ -148,7 +148,7 @@ export function TechnicianPicker({
       )}
       {rules && (!rules.requireTechnician || allowSkip) && (
         <Button className="mt-3" size="sm" variant="secondary" icon={<UserRoundX className="size-4" />} onClick={() => onPick(null)} data-testid="tech-none">
-          {rules.requireTechnician ? '不选技师，交给钟房派钟' : '交给钟房派钟'}
+          {allowSkip ? '不选技师，只记账（不派钟）' : '交给钟房派钟'}
         </Button>
       )}
     </div>

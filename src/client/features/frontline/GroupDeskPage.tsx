@@ -12,7 +12,15 @@ import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type React
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS, type CheckinResult, type TagZone } from '@shared/frontdesk';
 import { useBoard } from '../frontdesk/queries';
-import { GROUP_BOOKING_SOURCE_LABELS, GROUP_BOOKING_STATUS_LABELS, GROUP_PAY_MODE_LABELS, remainingOf, type GroupBookingDetail, type GroupBookingSummary } from '@shared/group-reception';
+import {
+  GROUP_BOOKING_SOURCE_LABELS,
+  GROUP_BOOKING_STATUS_LABELS,
+  GROUP_PAY_MODE_LABELS,
+  groupBookingShownStatus,
+  remainingOf,
+  type GroupBookingDetail,
+  type GroupBookingSummary,
+} from '@shared/group-reception';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useBusinessToday } from '../../lib/revenue';
@@ -98,7 +106,7 @@ export function GroupDeskPage() {
                 >
                   <span className="flex items-center gap-2">
                     <b className="truncate text-[14px]">{b.teamName}</b>
-                    <Badge tone={STATUS_TONE[b.status]}>{GROUP_BOOKING_STATUS_LABELS[b.status]}</Badge>
+                    <Badge tone={STATUS_TONE[groupBookingShownStatus(b)]}>{GROUP_BOOKING_STATUS_LABELS[groupBookingShownStatus(b)]}</Badge>
                     {b.source === 'walkin' && <Badge tone="yuzu">现场</Badge>}
                   </span>
                   <span className="text-[12.5px] text-ink-3">
@@ -263,7 +271,7 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
     <div className="grid gap-4 p-4 lg:p-5" data-testid="group-detail">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[18px] font-bold">{b.teamName}</h2>
-        <Badge tone={STATUS_TONE[b.status]}>{GROUP_BOOKING_STATUS_LABELS[b.status]}</Badge>
+        <Badge tone={STATUS_TONE[groupBookingShownStatus(b)]}>{GROUP_BOOKING_STATUS_LABELS[groupBookingShownStatus(b)]}</Badge>
         <Badge tone="neutral">{GROUP_BOOKING_SOURCE_LABELS[b.source]}</Badge>
         <span className="text-[12.5px] text-ink-3">{b.bookingNo}</span>
         <span className="flex-1" />
@@ -272,9 +280,12 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
             <Button size="sm" onClick={() => setCounting(true)} data-testid="group-count">
               调人数
             </Button>
-            <Button size="sm" variant="ghost" loading={closing} onClick={() => void close()} data-testid="group-complete">
-              结束接待
-            </Button>
+            {/* 1206-02：发齐了、人都结账走了的已经显示「已结束」，不用再点；又来人了点「调人数」接着发 */}
+            {groupBookingShownStatus(b) !== 'completed' && (
+              <Button size="sm" variant="ghost" loading={closing} onClick={() => void close()} data-testid="group-complete">
+                结束接待
+              </Button>
+            )}
           </>
         )}
       </div>

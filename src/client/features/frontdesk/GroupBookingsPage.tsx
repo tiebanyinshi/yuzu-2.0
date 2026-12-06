@@ -11,6 +11,8 @@ import {
   GROUP_BOOKING_STATUS_LABELS,
   GROUP_PAY_MODE_LABELS,
   GROUP_PAY_MODES,
+  groupBookingCanEnd,
+  groupBookingShownStatus,
   MAX_IMPORT_ROWS,
   mixedPriceCategories,
   priceTiers,
@@ -22,7 +24,7 @@ import {
 } from '@shared/group-reception';
 import { shiftDate } from '@shared/labels';
 import { formatYuan, parseYuan } from '@shared/money';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useBusinessToday } from '../../lib/revenue';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
@@ -76,7 +78,27 @@ function BookingsTab() {
     queryFn: () => api.get<{ date: string; bookings: GroupBookingSummary[] }>(`/api/group-bookings?date=${date}&all=${all ? 1 : 0}`),
   });
   const refresh = () => void qc.invalidateQueries({ queryKey: ['group-bookings'] });
-  const isOpen = (b: GroupBookingSummary) => b.status === 'reserved' || b.status === 'in_progress';
+  // 1206-02：状态按实际显示——发齐了、人都结账走了的是「已结束」（库里照旧是接待中，反结账以后自动回来）
+  const shown = (b: GroupBookingSummary) => groupBookingShownStatus(b);
+  const isOpen = (b: GroupBookingSummary) => shown(b) === 'reserved' || shown(b) === 'in_progress';
+  const [ending, setEnding] = useState<number | null>(null);
+  /** 没发齐、发过的人都走了：点一下结束（不再续发），同发卡台团队页的「结束接待」 */
+  const end = async (b: GroupBookingSummary) => {
+    setEnding(b.id);
+    // 结束在服务端是幂等的（已经结束的原样返回）：超时、断网、5xx 结果不确定时原样再发一次就能确认；还不确定照实说，不说成「没结束成」
+    const send = () => api.post(`/api/group-bookings/${b.id}/close`, { action: 'complete' });
+    try {
+      await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
+      toast({ tone: 'success', title: `团队「${b.teamName}」已结束`, body: `发了 ${b.issuedCount} 张、都已结账离店；不再续发` });
+    } catch (e) {
+      if (e instanceof UncertainError)
+        toast({ tone: 'error', title: `不确定「${b.teamName}」结束了没有`, body: `${errorMessage(e)}；看一下列表里的状态，还是接待中就再点一次「结束」（重复点不会出错）` });
+      else toast({ tone: 'error', title: '没结束成', body: errorMessage(e) });
+    } finally {
+      refresh();
+      setEnding(null);
+    }
+  };
   const columns: DataColumn<GroupBookingSummary>[] = [
     { key: 'no', header: '预订号', cell: (b) => <span className="num">{b.bookingNo}</span> },
     {
@@ -97,7 +119,7 @@ function BookingsTab() {
       header: '状态',
       cell: (b) => (
         <>
-          <Badge tone={isOpen(b) ? 'lake' : 'neutral'}>{GROUP_BOOKING_STATUS_LABELS[b.status]}</Badge>
+          <Badge tone={isOpen(b) ? 'lake' : 'neutral'}>{GROUP_BOOKING_STATUS_LABELS[shown(b)]}</Badge>
           {b.signed && (
             <Badge tone="pine" className="ml-1">
               已签字
@@ -119,6 +141,11 @@ function BookingsTab() {
             {b.issuedCount === 0 && (
               <Button size="sm" variant="ghost" onClick={() => setCancelling(b)}>
                 取消
+              </Button>
+            )}
+            {groupBookingCanEnd(b) && (
+              <Button size="sm" variant="ghost" loading={ending === b.id} onClick={() => void end(b)} title="发过的人都已结账离店：结束以后不再续发" data-testid={`group-end-${b.bookingNo}`}>
+                结束
               </Button>
             )}
           </span>

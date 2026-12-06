@@ -329,19 +329,22 @@ function bookingRows(db: Db, where: Fragment) {
 
 export async function listBookings(db: Db, o: { date: string; q: string; all: boolean; open?: boolean }): Promise<GroupBookingSummary[]> {
   const like = `%${o.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  // 还没结束的（1205-07、1206-02）：预订着、接待中，而且不是「人都发齐了、都结账离场」（那样的算已结束，@shared 的 groupBookingShownStatus 同一个口径）
+  const live = db`(b.status IN ('reserved', 'in_progress')
+                   AND NOT (b.status = 'in_progress'
+                            AND (SELECT count(*) FROM visits v WHERE v.group_booking_id = b.id AND v.status <> 'cancelled') >= b.expected_count
+                            AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.group_booking_id = b.id AND v.status = 'open')))`;
   const rows = await bookingRows(
     db,
     db`AND ${
       o.open
-        ? // 发卡台「团队」（1205-07）：全部没结束的团（跨天到店的也在），今天以后的预订不列；人都发齐了而且都结账离场的算结束，不列
-          db`b.business_date <= ${o.date} AND b.status IN ('reserved', 'in_progress')
-             AND NOT (b.status = 'in_progress'
-                      AND (SELECT count(*) FROM visits v WHERE v.group_booking_id = b.id AND v.status <> 'cancelled') >= b.expected_count
-                      AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.group_booking_id = b.id AND v.status = 'open'))`
-        : db`b.business_date = ${o.date} ${o.all ? db`` : db`AND b.status IN ('reserved', 'in_progress')`}`
+        ? // 发卡台「团队」（1205-07）：全部没结束的团（跨天到店的也在），今天以后的预订不列
+          db`b.business_date <= ${o.date} AND ${live}`
+        : // 团队预订页：按日期看；不勾「连已结束、已取消的」时只列没结束的（1206-02：都离场的不再当接待中列着）
+          db`b.business_date = ${o.date} ${o.all ? db`` : db`AND ${live}`}`
     }
        ${o.q ? db`AND (b.team_name ILIKE ${like} OR b.leader_name ILIKE ${like} OR b.booking_no ILIKE ${like} OR b.leader_phone LIKE ${like})` : db``}
-       ORDER BY (b.status IN ('reserved', 'in_progress')) DESC, b.business_date DESC, b.id`,
+       ORDER BY ${live} DESC, b.business_date DESC, b.id`,
   );
   return rows.map(toSummary);
 }

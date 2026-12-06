@@ -433,25 +433,22 @@ export function cashierDeskCommands({
     if (!list.length) {
       // 8.3.37 I13：查不到的就地办卡（同会员工作台的建档框，建好记到这张手牌上、接着充值），不再让客人去会员工作台
       if (!can('member.write')) return toast({ tone: 'error', title: `没有找到「${term}」`, body: '换手机号或卡号再查；办卡请找有建档权限的同事' });
-      const next = await askFor({
-        title: '会员',
-        prompt: `没有找到「${term}」`,
-        options: [
-          { label: '现场办卡', sub: '建档后记到这张手牌上，接着充值', value: 'new' },
-          { label: '换个号再查', value: 'again' },
-        ],
-      });
-      if (next === 'new') setNewCard({ visitId: x.id, code: x.tag.code, term });
-      else if (next === 'again') void cmdMember(x);
-      return;
+      // 1206-09：没查到就是新客——直接进办卡框（敲的手机号、姓名带进去），不再多问一句；不是新客关掉办卡框再按 F1 查
+      toast({ tone: 'info', title: `没有找到「${term}」，按新客办卡`, body: '建档后记到这张手牌上，接着充值；不是新客就关掉办卡框再查' });
+      return setNewCard({ visitId: x.id, code: x.tag.code, term });
     }
     let m = list[0]!;
     if (list.length > 1) {
+      const canCreate = can('member.write');
       const picked = await askFor({
         title: '会员',
         prompt: `找到 ${list.length} 位，选哪一位？`,
-        options: list.map((y) => ({ label: y.name, sub: `${y.memberNo}${y.phone ? ` · 尾号 ${y.phone.slice(-4)}` : ''}${y.status === 'frozen' ? ' · 已冻结' : ''}`, value: String(y.id) })),
+        options: [
+          ...list.map((y) => ({ label: y.name, sub: `${y.memberNo}${y.phone ? ` · 尾号 ${y.phone.slice(-4)}` : ''}${y.status === 'frozen' ? ' · 已冻结' : ''}`, value: String(y.id) })),
+          ...(canCreate ? [{ label: '都不是，新客办卡', sub: '建档后记到这张手牌上，接着充值', value: 'new' }] : []),
+        ],
       });
+      if (picked === 'new' && canCreate) return setNewCard({ visitId: x.id, code: x.tag.code, term });
       const hit = list.find((y) => String(y.id) === picked);
       if (!hit) return;
       m = hit;
