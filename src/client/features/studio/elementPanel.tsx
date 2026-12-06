@@ -33,6 +33,8 @@ import {
   syncedGapEdit,
   syncedSpotEdit,
   applyPageToLayout,
+  autoHeight,
+  autoPartHeight,
   type EmenuSlotDef,
   type StudioDoc,
   type StudioPartPatch,
@@ -323,9 +325,8 @@ export function PartPanel({ tpl, doc, def, big, modeBar, onChange }: { tpl: TplE
                   min={4}
                   max={1024}
                   onChange={(v) =>
-                    pd.text
-                      ? edit({ w: round1(v / k) }, { w: round1(info.box.w / k) }, 'w')
-                      : edit({ w: round1(v / k), h: round1(v / k) }, { w: round1(info.box.w / k), h: round1(info.box.w / k) }, 'w')
+                    // 加号这类不是字的元素：宽高一起，存成「大小」（平板按 size 画，核对也只认 size）
+                    pd.text ? edit({ w: round1(v / k) }, { w: round1(info.box.w / k) }, 'w') : edit({ size: round1(v / k) }, { size: round1(info.box.w / k) }, 'size')
                   }
                   testId="studio-part-w"
                 />
@@ -340,7 +341,7 @@ export function PartPanel({ tpl, doc, def, big, modeBar, onChange }: { tpl: TplE
         )}
         {pd.width && info && (
           <div className="flex gap-1">
-            <button type="button" className={seg(!ov?.fixedH)} onClick={() => flags({ fixedH: false })} data-testid="studio-part-auto-h">
+            <button type="button" className={seg(!ov?.fixedH)} onClick={() => onChange((d) => editSlot(d, tpl.scope, def.key, (o) => autoPartHeight(o, key)))} data-testid="studio-part-auto-h">
               高跟随内容
             </button>
             <button
@@ -563,7 +564,7 @@ export function SlotExtras({ tpl, doc, def, big, onChange }: { tpl: TplEditor; d
         </label>
         {def.kind === 'text' && (
           <div className="flex gap-1">
-            <button type="button" className={seg(!s.fixedH)} onClick={() => set((o) => ({ ...o, fixedH: false }))} data-testid="studio-slot-auto-h">
+            <button type="button" className={seg(!s.fixedH)} onClick={() => set(autoHeight)} data-testid="studio-slot-auto-h">
               高跟随内容
             </button>
             <button

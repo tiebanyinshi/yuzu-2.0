@@ -87,8 +87,9 @@ interface Drag {
   box: Box;
   /** 拖的是元素：拖之前量到的 */
   info?: PartInfo;
-  /** 一起挪的另外几块（Shift 加选的） */
+  /** 一起挪的另外几块（Shift 加选的）与它们拖之前在这一档的位置（每一帧都从拖之前算，不累加） */
   group: string[];
+  groupStart: { slot: ResolvedSlot; spot: EmenuSlotSpot }[];
   moved: boolean;
 }
 
@@ -287,6 +288,10 @@ export function TemplateCanvas({
       box: boxOf(s),
       info: partKey ? partBoxes.get(partKey) : undefined,
       group,
+      groupStart: group.flatMap((g) => {
+        const gs = slots.find((x) => x.def.key === g);
+        return gs && !gs.hidden && !gs.locked ? [{ slot: gs, spot: slotSpot(gs, mode) }] : [];
+      }),
       moved: false,
     };
     layer.current?.setPointerCapture(e.pointerId);
@@ -391,9 +396,10 @@ export function TemplateCanvas({
       const ry = (pb.h + (h.includes('s') ? dy : -dy)) / Math.max(1, pb.h);
       const r = Math.max(0.2, Math.abs(rx - 1) > Math.abs(ry - 1) ? rx : ry);
       if (pd && !pd.text) {
+        // 加号：宽高一起，存成「大小」（平板按 size 画，核对也只认 size）
         const w0 = pb.w / k;
         const nw = round1(Math.max(6, Math.min(80, w0 * r)));
-        live.push(editSlot(d.before, scope, d.key, (o) => partEdit(o, partKey, mode, { w: nw, h: nw }, { sync, pin: { w: round1(w0), h: round1(w0) } })));
+        live.push(editSlot(d.before, scope, d.key, (o) => partEdit(o, partKey, mode, { size: nw }, { sync, pin: { size: round1(w0) } })));
         return;
       }
       const size = round1(Math.max(PART_SIZE.min, Math.min(PART_SIZE.max, info.size * r)));
@@ -420,12 +426,9 @@ export function TemplateCanvas({
       setMarks((space?.marks ?? []).filter((m) => (m.axis === 'x' ? freeX : freeY)).map((m) => ({ ...m, at: m.axis === 'x' ? moved.y + sy + moved.h / 2 : moved.x + sx + moved.w / 2 })));
       const next: Partial<EmenuSlotSpot> = d.spot.bottom !== undefined ? { x: round1(d.spot.x + dx), bottom: round1(d.spot.bottom + dy) } : { x: round1(d.spot.x + dx), y: round1(d.spot.y + dy) };
       let out = editSlot(d.before, scope, d.key, (o) => syncedSpotEdit(s.def, o, mode, next, sync));
-      for (const g of d.group) {
-        const gs = slots.find((x) => x.def.key === g);
-        if (!gs || gs.hidden || gs.locked) continue;
-        const gp = slotSpot(gs, mode);
+      for (const { slot: gs, spot: gp } of d.groupStart) {
         const gn: Partial<EmenuSlotSpot> = gp.bottom !== undefined ? { x: round1(gp.x + dx), bottom: round1(gp.bottom + dy) } : { x: round1(gp.x + dx), y: round1(gp.y + dy) };
-        out = editSlot(out, scope, g, (o) => syncedSpotEdit(gs.def, o, mode, gn, sync));
+        out = editSlot(out, scope, gs.def.key, (o) => syncedSpotEdit(gs.def, o, mode, gn, sync));
       }
       live.push(out);
       return;

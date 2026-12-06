@@ -393,6 +393,27 @@ export function setPartFlags(o: StudioSlotOverride, key: string, flags: Partial<
   return out;
 }
 
+/**
+ * 文字块回到「高跟随内容」：固定高关掉（两档一起），两档里写过的高一起去掉——文字块的高只在固定高时能改，
+ * 留着的话版面核对不过、草稿存不上（Codex #262 第 1 轮）
+ */
+export function autoHeight(o: StudioSlotOverride): StudioSlotOverride {
+  const out: StudioSlotOverride = { ...structuredClone(o), fixedH: false };
+  for (const m of ['design', 'big'] as const) {
+    const p = out[m];
+    if (p?.h === undefined) continue;
+    const rest = { ...p };
+    delete rest.h;
+    out[m] = rest;
+  }
+  return out;
+}
+
+/** 元素回到「高跟随内容」：固定高关掉，两档里写过的高一起去掉 */
+export function autoPartHeight(o: StudioSlotOverride, key: string): StudioSlotOverride {
+  return setPartFlags(partEdit(o, key, 'design', { h: null }, { sync: true }), key, { fixedH: false });
+}
+
 /** 一个元素恢复默认（这一层里它的改动都去掉） */
 export function resetPart(o: StudioSlotOverride, key: string): StudioSlotOverride {
   const out = structuredClone(o);

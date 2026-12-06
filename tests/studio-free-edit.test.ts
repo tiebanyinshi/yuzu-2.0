@@ -3,6 +3,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyPageToLayout,
+  autoHeight,
+  autoPartHeight,
   checkStudioDoc,
   defaultStudioDoc,
   DocSchema,
@@ -165,6 +167,32 @@ describe('核对：元素、单页、裁切只给能改的', () => {
     expect(errorsOf({ ...doc0(), pages: { '1-0': { layout: 'header', slots: {} } } })).toEqual(['单独改过的一页（1-0）没有「header」这种版式']);
     expect(DocSchema.safeParse({ ...doc0(), pages: { 'x-0': { layout: 'cover', slots: {} } } }).success).toBe(false);
     expect(errorsOf({ ...doc0(), templates: { cover: { photo: { focus: { x: 30, y: 70 }, zoom: 1.5 } } } })).toEqual([]);
+  });
+});
+
+describe('改完草稿照样存得上（Codex #262 第 1 轮）', () => {
+  const withText = (o: NonNullable<StudioDoc['templates']>[string][string]): StudioDoc => ({ ...doc0(), templates: { cover: { text: o } } });
+  it('文字块从「固定高」回到「高跟随内容」：两档写过的高一起去掉，核对照样过', () => {
+    const text = def('cover', 'text');
+    const fixed = { ...syncedSpotEdit(text, {}, 'big', { h: 140 }, true), fixedH: true };
+    expect(fixed.design?.h ?? fixed.big?.h).toBeDefined();
+    expect(errorsOf(withText(fixed))).toEqual([]);
+    const auto = autoHeight(fixed);
+    expect([auto.fixedH, auto.design?.h, auto.big?.h]).toEqual([false, undefined, undefined]);
+    expect(errorsOf(withText(auto))).toEqual([]);
+    // 只关固定高、留着高（以前的做法）核对不过
+    expect(errorsOf(withText({ ...fixed, fixedH: false }))).not.toEqual([]);
+  });
+  it('元素回到「高跟随内容」：两档的高去掉，宽留着', () => {
+    const fixed = setPartFlags(partEdit({}, 'name', 'design', { h: 30, w: 200 }, { sync: false, pin: { h: 28, w: 190 } }), 'name', { fixedH: true });
+    const auto = autoPartHeight(fixed, 'name');
+    expect(auto.parts?.name).toMatchObject({ fixedH: false, design: { w: 200 }, big: { w: 190 } });
+    expect([auto.parts?.name?.design?.h, auto.parts?.name?.big?.h]).toEqual([undefined, undefined]);
+    expect(errorsOf(withText(auto))).toEqual([]);
+  });
+  it('加号改大小存成 size（平板按 size 画）；写宽高核对不过', () => {
+    expect(errorsOf(withText(partEdit({}, 'plus', 'design', { size: 24 }, { sync: true })))).toEqual([]);
+    expect(errorsOf(withText(partEdit({}, 'plus', 'design', { w: 24, h: 24 }, { sync: true })))).toEqual(['「菜名、介绍、价格」的「加号」不能改宽高']);
   });
 });
 

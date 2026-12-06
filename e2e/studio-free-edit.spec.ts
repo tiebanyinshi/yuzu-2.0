@@ -195,6 +195,27 @@ test.describe('8.4.x 工作台元素自由编辑', () => {
       await expect.poll(x).toBeCloseTo(otherX + 20, 1);
       await page.getByTestId('studio-slot-mode').click();
 
+      // 验收 3（多选）：Shift 加选第 2 道的图，拖第 1 道的图分好几下挪，两块挪得一样多（每一下都从拖之前算，不累加；Codex #262 第 1 轮）
+      await page.getByTestId('studio-slot-item-b.photo').click();
+      const bx0 = await x();
+      await page.getByTestId('studio-slot-item-a.photo').click();
+      const ax0 = await x();
+      await page.getByTestId('studio-slot-b.photo').click({ modifiers: ['Shift'] });
+      await expect(page.getByTestId('studio-align')).toBeVisible();
+      const pa = (await page.getByTestId('studio-slot-a.photo').boundingBox())!;
+      const tk = (await page.getByTestId('studio-template-layer').boundingBox())!.width / 1024;
+      await page.mouse.move(pa.x + pa.width / 2, pa.y + pa.height / 2);
+      await page.keyboard.down('Alt'); // 按住 Alt 不吸附，挪多少是多少
+      await page.mouse.down();
+      await page.mouse.move(pa.x + pa.width / 2 + 30 * tk, pa.y + pa.height / 2, { steps: 6 });
+      await page.mouse.up();
+      await page.keyboard.up('Alt');
+      await page.getByTestId('studio-slot-item-a.photo').click();
+      await expect.poll(x).toBeGreaterThan(ax0 + 20);
+      const da = (await x()) - ax0;
+      await page.getByTestId('studio-slot-item-b.photo').click();
+      await expect.poll(async () => (await x()) - bx0).toBeCloseTo(da, 0);
+
       // 验收 7：图片定裁切焦点、放大：按框的比例铺满（cover），不拉伸；「单菜 · 左图」没有排进分类，画布上是示例菜的图
       await page.getByTestId('studio-layout-single_left').click();
       await page.getByTestId('studio-slot-item-photo').click();
