@@ -1,7 +1,7 @@
 // OA-13 考勤与审批联动（docs/OA.md 第 16 节）：请假通过扣余额、覆盖考勤（整天记请假、上午只免上班这一头）、余额被减到不够时通过被拒；
 // 出差记出差、算出勤；补卡（窗口没过、已有那张卡、重复的不让提，通过写补卡、消缺卡）；加班按节假日表核对类型、计入月报；
 // 节假日表（整年保存、带版本、记审计）；月报的出差、请假、加班与请假明细，只有加班的员工也列出来；员工「我的考勤」汇总。
-// 打卡、审批按服务端时间：只假装 Date，门店时区 Asia/Shanghai。
+// 打卡、审批按服务端时间：只假装 Date，应用进程和门店都用部署默认的 Asia/Shanghai。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AttendanceDay, AttendanceMonth, AttendanceSetup, HolidayYear, LeaveType, MyAttendance, PunchDay } from '../src/shared/oa';
@@ -71,6 +71,8 @@ const rowOf = async (who: Emp, date = D) => ((await api(ctx.app, ctx.owner, 'GET
 const halfDay = (date: string, half: 'am' | 'pm') => ({ date, half });
 
 beforeAll(async () => {
+  vi.stubEnv('TZ', 'Asia/Shanghai');
+  expect(new Date('2030-04-15T09:00:00').toISOString()).toBe('2030-04-15T01:00:00.000Z');
   ctx = await setup();
   for (const n of ['leave', 'half', 'trip', 'makeup', 'short', 'ot', 'forgot', 'late', 'ask', 'early']) emp[n] = await hire(`al_${n}`);
   emp.lead = await hire('al_lead', 'front.lead');
@@ -102,6 +104,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   await ctx.close();
 });
 

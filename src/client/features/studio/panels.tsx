@@ -43,6 +43,7 @@ import { api, errorMessage } from '../../lib/api';
 import { useToast } from '../../components/Toast';
 import { Button } from '../../components/ui';
 import { cn } from '../../lib/utils';
+import { CanvasImageFocus, FocusField } from './focusField';
 import {
   canAddNode,
   componentIdOf,
@@ -86,8 +87,26 @@ export function Row({ label, children, narrow }: { label: string; children: Reac
 const inputCls = 'h-8 w-full min-w-0 rounded-md border border-line bg-card px-2 text-[12.5px] text-ink outline-none focus:border-pine';
 
 /** 数字：失焦或回车时生效；拖动以外的精确调整 */
-export function NumberInput({ value, onChange, min, max, step = 1, testId }: { value: number; onChange: (v: number) => void; min?: number; max?: number; step?: number; testId?: string }) {
+export function NumberInput({
+  value,
+  onChange,
+  min,
+  max,
+  step = 1,
+  digits = 1,
+  testId,
+}: {
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  /** 显示到小数点后几位（行高、字距要两位） */
+  digits?: number;
+  testId?: string;
+}) {
   const [text, setText] = useState<string | null>(null);
+  const fix = (v: number) => Math.round(v * 10 ** digits) / 10 ** digits;
   const commit = () => {
     if (text === null) return;
     const v = Number(text);
@@ -98,14 +117,14 @@ export function NumberInput({ value, onChange, min, max, step = 1, testId }: { v
     <input
       className={inputCls}
       inputMode="decimal"
-      value={text ?? String(round1(value))}
+      value={text ?? String(fix(value))}
       onChange={(e) => setText(e.target.value)}
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === 'Enter') commit();
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault();
-          const v = round1(value + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1));
+          const v = fix(value + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1));
           onChange(Math.min(max ?? Infinity, Math.max(min ?? -Infinity, v)));
         }
       }}
@@ -1257,6 +1276,17 @@ export function PropsPanel({
               <option value="fill">拉伸</option>
             </select>
           </Row>
+          {n.fit === 'cover' && (
+            <FocusField
+              focus={n.focus}
+              zoom={n.zoom}
+              src={`/api/studio/assets/${n.asset}`}
+              onFocus={(v) => set({ focus: v }, 'focus')}
+              onZoom={(v) => set({ zoom: v }, 'zoom')}
+              onReset={() => set({ focus: undefined, zoom: undefined }, 'crop')}
+              testId="studio-image-focus"
+            />
+          )}
           {surface.squareImages ? (
             <p className="text-[12px] leading-snug text-ink-3" data-testid="studio-image-square">
               图片一律直角（品牌规定）。
@@ -1269,6 +1299,21 @@ export function PropsPanel({
           <Row label="底色">
             <ColorField value={n.fill} onChange={(v) => set({ fill: v }, 'fill')} surface={surface} doc={doc} allowNone />
           </Row>
+        </div>
+      )}
+
+      {n.type === 'block' && n.block === 'start.cover' && (
+        <div className="space-y-1.5">
+          <PanelTitle>氛围大图的裁切</PanelTitle>
+          <CanvasImageFocus
+            selector={`[data-studio-node="${n.id}"] img`}
+            focus={n.focus}
+            zoom={n.zoom}
+            onFocus={(v) => set({ focus: v }, 'focus')}
+            onZoom={(v) => set({ zoom: v }, 'zoom')}
+            onReset={() => set({ focus: undefined, zoom: undefined }, 'crop')}
+            testId="studio-cover-focus"
+          />
         </div>
       )}
 
@@ -1332,7 +1377,18 @@ export function PropsPanel({
 
 // ───────────────────────── 检查 ─────────────────────────
 
-export function ChecksPanel({ issues, surface, onGo }: { issues: StudioIssue[]; surface: StudioSurfaceDef; onGo: (screen?: string, nodeId?: string) => void }) {
+export function ChecksPanel({
+  issues,
+  surface,
+  onGo,
+  onTarget,
+}: {
+  issues: StudioIssue[];
+  surface: StudioSurfaceDef;
+  onGo: (screen?: string, nodeId?: string) => void;
+  /** 排版的检查指到卡片模板里的一块（8.4.x，需求八）：点了打开那种版式、选中那一块 */
+  onTarget?: (t: NonNullable<StudioIssue['target']>) => void;
+}) {
   const red = issues.filter((i) => i.level === 'error');
   const yellow = issues.filter((i) => i.level === 'warn');
   const item = (i: StudioIssue, k: number) => (
@@ -1343,7 +1399,8 @@ export function ChecksPanel({ issues, surface, onGo }: { issues: StudioIssue[]; 
         'w-full rounded-md border px-2.5 py-2 text-left text-[12px] leading-snug',
         i.level === 'error' ? 'border-clay/40 bg-[#fbecea] text-clay' : 'border-yuzu/50 bg-yuzu-soft text-yuzu-deep',
       )}
-      onClick={() => onGo(i.screen, i.nodeId)}
+      onClick={() => (i.target && onTarget ? onTarget(i.target) : onGo(i.screen, i.nodeId))}
+      data-testid={i.target ? 'studio-check-target' : undefined}
     >
       {i.screen && <span className="mr-1 font-medium">{surface.screens.find((s) => s.key === i.screen)?.label ?? i.screen} ·</span>}
       {i.message}

@@ -4,7 +4,9 @@
 // 第二版：能用学堂的，资料下面一张「学习」卡：等级、学分、离下一级还差多少、证书几张（学堂的「我的」，手机上留一份，没信号也先画上次的）。
 
 import type { StaffMpMe } from '../../../../src/shared/staffmp';
-import { messageOf } from '../../utils/api';
+import type { MyProfile } from '../../../../src/shared/oa-profile';
+import { call, messageOf } from '../../utils/api';
+import { avatarLink } from '../../utils/avatar';
 import { appVersion } from '../../config/env';
 import { initialOf } from '../../utils/format';
 import { requireMe, toLogin } from '../../utils/guard';
@@ -34,6 +36,8 @@ Page({
     ready: false,
     me: null as StaffMpMe | null,
     initial: '',
+    /** 1.17.0：自己换过的头像（短时地址；没换过为空，写名字第一个字） */
+    avatar: '',
     subtitle: '',
     largeText: false,
     vibrate: true,
@@ -64,6 +68,17 @@ Page({
     if (!me) return;
     this.show(me);
     this.loadLevel(me);
+    this.loadAvatar();
+  },
+
+  /** 自己的头像（取不到照旧写名字第一个字） */
+  async loadAvatar() {
+    try {
+      const p = await call<MyProfile>('GET', '/oa/me/profile');
+      this.setData({ avatar: p.avatarUrl ? await avatarLink(p.avatarUrl) : '' });
+    } catch {
+      // 没取到：不管
+    }
   },
 
   /** 学习卡：先画手机上的上一份，再取新的（取不到照旧显示上一份） */

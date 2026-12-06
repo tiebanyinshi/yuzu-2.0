@@ -4,11 +4,14 @@
 //   · 对方取新消息、同步未读、标已读；自己 2 分钟内撤回，对方取新消息时看到撤回；
 //   · 1.7.1：建群带操作编号（原样重提回原来那一个群；「结果待确认」以后能作废原编号）；群管理照网页的规则——
 //     群主、管理员拉人、改群名、发公告，群主设 / 撤管理员、转让、解散，管理员只能移出普通成员；解散了的不能再发。
+//   · 1.17.0（店主 2026-12-06 CH1–CH7，主线 #261）：置顶 / 免打扰、引用回复、删除单条、删除聊天（带 upTo，之后的新消息照样出现）、
+//     个人资料与换头像、恢复成姓名头像，都走员工小程序端口（白名单）。
 
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ImConversationDetail, ImConversationList, ImMessagePage, ImPollResult, ImSent, ImSync } from '../src/shared/oa-im';
+import type { AvatarResult, MyProfile } from '../src/shared/oa-profile';
 import { buildStaffMpApp } from '../src/server/modules/staffmp';
 import { api, PASSWORD, setup, type TestContext } from './helpers';
 
@@ -146,5 +149,59 @@ describe('员工小程序 1.7.0：消息', () => {
     });
     expect(sent.status, JSON.stringify(sent.body)).toBe(201);
     expect(sent.body.message.attachment).toMatchObject({ fileName: '交班表.pdf', isImage: false });
+  });
+
+  it('1.17.0：置顶、免打扰、引用回复、删除单条、删除聊天（带 upTo）', async () => {
+    const a = tokens.mp_im_a!;
+    const cid = (await s<{ id: number }>('POST', '/api/staffmp/oa/im/direct', a, { staffId: ids.mp_im_d })).body.id;
+    const send = (tk: string, body: string, replyTo?: number) =>
+      s<ImSent>('POST', `/api/staffmp/oa/im/conversations/${cid}/messages`, tk, {
+        clientKey: randomUUID(),
+        kind: 'text',
+        body,
+        attachmentId: null,
+        mentions: [],
+        mentionAll: false,
+        ...(replyTo ? { replyTo } : {}),
+      });
+    const m1 = (await send(a, '今晚谁值班')).body.message;
+    const m2 = await send(a, '我来', m1.id);
+    expect(m2.status, JSON.stringify(m2.body)).toBe(201);
+    expect(m2.body.message.reply).toMatchObject({ id: m1.id, preview: '今晚谁值班' });
+
+    const prefs = await s<{ pinned: boolean; muted: boolean }>('PUT', `/api/staffmp/oa/im/conversations/${cid}/prefs`, a, { pinned: true, muted: true });
+    expect(prefs.status, JSON.stringify(prefs.body)).toBe(200);
+    expect(prefs.body).toEqual({ pinned: true, muted: true });
+    const list = await s<ImConversationList>('GET', '/api/staffmp/oa/im/conversations', a);
+    expect(list.body.items[0]).toMatchObject({ id: cid, pinned: true, muted: true });
+
+    expect((await s('POST', `/api/staffmp/oa/im/messages/${m1.id}/hide`, a, {})).status).toBe(200);
+    const page = await s<ImMessagePage>('GET', `/api/staffmp/oa/im/conversations/${cid}/messages`, a);
+    expect(page.body.messages.map((m) => m.id)).not.toContain(m1.id);
+
+    // 删除聊天：带页面上显示到的最后一条；之后来的新消息照样回到列表、只显示删除以后的
+    expect((await s('POST', `/api/staffmp/oa/im/conversations/${cid}/hide`, a, {})).status).toBe(400);
+    expect((await s('POST', `/api/staffmp/oa/im/conversations/${cid}/hide`, a, { upTo: m2.body.message.id })).status).toBe(200);
+    expect((await s<ImConversationList>('GET', '/api/staffmp/oa/im/conversations', a)).body.items.map((x) => x.id)).not.toContain(cid);
+    const later = (await send(tokens.mp_im_d!, '我也在')).body.message;
+    const back = await s<ImMessagePage>('GET', `/api/staffmp/oa/im/conversations/${cid}/messages`, a);
+    expect(back.body.messages.map((m) => m.id)).toEqual([later.id]);
+  });
+
+  it('1.17.0：个人资料、换头像（图片先传成附件）、恢复成姓名头像', async () => {
+    const a = tokens.mp_im_a!;
+    const me = await s<MyProfile>('GET', '/api/staffmp/oa/me/profile', a);
+    expect(me.status, JSON.stringify(me.body)).toBe(200);
+    expect(me.body).toMatchObject({ staffId: ids.mp_im_a, name: '阿甲', avatarUrl: null });
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const up = await s<{ id: number }>('POST', '/api/staffmp/oa/attachments', a, { clientKey: randomUUID(), fileName: '头像.png', mime: 'image/png', data: png.toString('base64') });
+    expect(up.status, JSON.stringify(up.body)).toBe(201);
+    const set = await s<AvatarResult>('PUT', '/api/staffmp/oa/me/avatar', a, { imageId: up.body.id });
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    expect(set.body.avatarUrl).toBeTruthy();
+    const dir = await s<{ people: { staffId: number; avatarUrl?: string | null }[] }>('GET', '/api/staffmp/oa/directory', tokens.mp_im_b!);
+    expect(dir.body.people.find((p) => p.staffId === ids.mp_im_a)?.avatarUrl).toBeTruthy();
+    const reset = await s<AvatarResult>('POST', '/api/staffmp/oa/me/avatar/reset', a, {});
+    expect(reset.body).toEqual({ avatarUrl: null });
   });
 });
