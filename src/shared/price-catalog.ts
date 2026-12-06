@@ -15,9 +15,23 @@ export const PRICE_SHEET_NAMES: Record<PriceSheet, string> = {
 };
 export const STORED_VALUE_SHEET_NAME = '储值政策';
 
-/** 每张表应有的条数（需求说明第二节，录完逐项核对；门店价格不含服务费那一条规则） */
-export const PRICE_EXPECTED_COUNTS: Record<PriceSheet, number> = { store: 9, entertainment: 8, room: 9, dish: 131, massage: 67 };
-export const PRICE_EXPECTED_TOTAL = 224;
+/**
+ * 不在价目表里管的三类（1206-03，店主 2026-12-06）：门票、夜间票只在「价目与套餐 → 门票」配（那里保存就是收银规则），
+ * 餐价只认「餐饮 → 餐段」。导入时这几行跳过并提示、页面上不能新增；以前导进来的读条目时略过（数据留着不删、不改），
+ * 不算条数、不建收银项目、不对接、不进试算与导出。
+ */
+export const PRICE_MOVED_KINDS: readonly PriceKind[] = ['ticket', 'night_ticket', 'meal_ticket'];
+export const priceKindMoved = (kind: PriceKind) => PRICE_MOVED_KINDS.includes(kind);
+export const PRICE_MOVED_HINT = '门票、夜间票在「价目与套餐 → 门票」配，餐价在「餐饮 → 餐段」配，价目表里不再管';
+/** 以前按这三类对接 / 建出来的收银项目上的分类编码（迁移 866 停用价目表建的那些；「消费项目」列表里不再列停用的） */
+export const PRICE_MOVED_CATEGORY_CODES: readonly string[] = ['store.ticket', 'store.night', 'store.meal'];
+
+/**
+ * 每张表应有的条数（需求说明第二节，录完逐项核对；门店价格不含服务费那一条规则）。
+ * 门店价格原来的 9 项（门票 4、夜间票 1、餐票 4）1206-03 起不在价目表里管，按 0 项核对（合计 224 → 215）
+ */
+export const PRICE_EXPECTED_COUNTS: Record<PriceSheet, number> = { store: 0, entertainment: 8, room: 9, dish: 131, massage: 67 };
+export const PRICE_EXPECTED_TOTAL = 215;
 
 /** 按摩及助浴的 9 个板块与项数（原始编号 1–76，编号 43 空缺，护理自 74 起） */
 export const MASSAGE_SECTIONS = ['康疗', 'SPA', '中医', '面护', '头疗房', '大堂按摩', '加项', '助浴', '护理'] as const;
@@ -171,7 +185,7 @@ export interface PriceCatalogOverview {
 
 /** 条数对照（导入预览、数据集都用）：停用的不算 */
 export function priceCounts(entries: Pick<PriceCatalogEntry, 'sheet' | 'kind' | 'section' | 'active'>[]): { counts: PriceCountCheck[]; total: { expected: number; actual: number } } {
-  const live = entries.filter((e) => e.active && e.kind !== 'service_fee');
+  const live = entries.filter((e) => e.active && e.kind !== 'service_fee' && !priceKindMoved(e.kind));
   const counts = PRICE_SHEETS.map((sheet) => {
     const mine = live.filter((e) => e.sheet === sheet);
     const parts =
@@ -220,7 +234,8 @@ export const minutesText = (m: number | null): string => (m === null ? '' : m % 
 /** 一项的「规格」一行：时长 / 时段 / 加钟 / 超时 / 封顶 / 台位 / 房号 / 适用 */
 export function entryFacts(e: PriceCatalogEntry, yuan: (cents: number) => string): string[] {
   const facts: string[] = [];
-  if (e.kind === 'ticket' && e.durationMinutes) facts.push(`${minutesText(e.durationMinutes)}${e.includesMeal ? ' · 含餐' : ' · 不含餐'}`);
+  // 试算里照「门票」页票种算的门票（1206-03）不写含不含餐（includesMeal 为空）：含几餐在票种上，不在这里
+  if (e.kind === 'ticket' && e.durationMinutes) facts.push(`${minutesText(e.durationMinutes)}${e.includesMeal === null ? '' : e.includesMeal ? ' · 含餐' : ' · 不含餐'}`);
   else if (e.durationMinutes) facts.push(e.sheet === 'massage' ? `${e.durationMinutes} 分钟` : `含 ${minutesText(e.durationMinutes)}`);
   const w = windowText(e.windowStart, e.windowEnd);
   if (w) facts.push(w);
@@ -276,14 +291,21 @@ export function diffPriceCatalogs(draft: PriceCatalogEntry[], active: PriceCatal
 
 // ───────────────────────── 编辑与校验（第三批） ─────────────────────────
 
-/** 每张表能新增哪几种（服务费只有一条规则，不新增） */
+/** 每张表能新增哪几种（服务费只有一条规则，不新增；门店价格 1206-03 起没有能新增的：门票、夜间票、餐票不在价目表里管） */
 export const PRICE_SHEET_KINDS: Record<PriceSheet, PriceKind[]> = {
-  store: ['ticket', 'night_ticket', 'meal_ticket'],
+  store: [],
   entertainment: ['entertainment', 'play_pass'],
   room: ['room_type', 'party_room', 'dining_room'],
   dish: ['dish'],
   massage: ['massage'],
 };
+/** 能单条新增的表（页面「新增一项」的工作表下拉） */
+export const PRICE_ADDABLE_SHEETS: readonly PriceSheet[] = PRICE_SHEETS.filter((s) => PRICE_SHEET_KINDS[s].length > 0);
+/**
+ * 不建收银项目的几类（价目表重做第一批 PC20）：服务费（比例，结账时算）、房型 / 轰趴房 / 餐饮包房（房态中心开房），
+ * 以及不在价目表里管的门票、夜间票、餐票（1206-03）
+ */
+export const PRICE_NOT_ITEM_KINDS: ReadonlySet<PriceKind> = new Set<PriceKind>(['service_fee', 'room_type', 'party_room', 'dining_room', ...PRICE_MOVED_KINDS]);
 const KIND_SHEET: Record<PriceKind, PriceSheet> = {
   ticket: 'store',
   night_ticket: 'store',
@@ -379,6 +401,7 @@ export function priceEntryProblems(e: PriceCatalogEntry): string[] {
   len(e.content, 800, '操作内容');
   len(e.highlight, 400, '项目亮点');
   if (KIND_SHEET[e.kind] !== e.sheet) out.push(`「${PRICE_KIND_LABELS[e.kind]}」不属于${PRICE_SHEET_NAMES[e.sheet]}`);
+  if (priceKindMoved(e.kind)) out.push(PRICE_MOVED_HINT);
   if (e.sheet === 'massage' && !(MASSAGE_SECTIONS as readonly string[]).includes(e.section)) out.push(`板块不存在：要是 ${MASSAGE_SECTIONS.join('、')} 之一`);
   if (e.sheet === 'dish' && !(DISH_SECTIONS as readonly string[]).includes(e.section)) out.push(`餐段不认识：要是 ${DISH_SECTIONS.join('、')} 之一`);
   if ((e.kind === 'service_fee') !== (e.priceMode === 'rate')) out.push(e.kind === 'service_fee' ? '服务费按比例填' : '只有服务费按比例填');

@@ -10,16 +10,16 @@
 // 对上以后房态中心、点单页看不到）：按摩及助浴标「需要技师」、时长照价目表；菜品没挂（或挂的停用了）档口的挂上；名称、类别、点单分区、价格以外的不动。
 // 双价的「专业 / 优选」两档由 syncLinkedPrices 写（本店去掉原来的「标准」档）。
 
-import { priceCategoriesOf, priceNameKey, type PriceCatalogEntry, type PriceCategory } from '@shared/price-catalog';
+import { PRICE_NOT_ITEM_KINDS, priceCategoriesOf, priceNameKey, type PriceCatalogEntry, type PriceCategory } from '@shared/price-catalog';
 import type { Tx } from '../../db';
 import { currentStoreId, DEFAULT_STORE_ID } from '../../lib/store-context';
 
 /**
  * 不落库的类型。门票、夜间票（8.1.34，店主 2026-11-24 价目重构）也不建收银项目：门票费由前台结账按「门票」票种（ticket_types）按在店时长算，
- * 再建一个能挂单的「入场」项目会重复收费；票价在「价目与套餐 → 门票」里照价目表填（docs/PRICE_V8134.md）。
- * 以前建过的，下次切换生效时按「价目表新建的、这份里已经没有的」停用。餐票照旧建（单独卖的餐）。
+ * 再建一个能挂单的「入场」项目会重复收费（docs/PRICE_V8134.md）。餐票 1206-03 起也不建（客人吃饭走餐厅入口登记，餐价只认「餐段」）；
+ * 这三类 1206-03 起整个不在价目表里管（读条目时就略过，@shared/price-catalog PRICE_MOVED_KINDS），以前建出来的由迁移 866 停用。
  */
-export const NOT_ITEMS = new Set<PriceCatalogEntry['kind']>(['service_fee', 'room_type', 'party_room', 'dining_room', 'ticket', 'night_ticket']);
+export const NOT_ITEMS = PRICE_NOT_ITEM_KINDS;
 
 /** 收银项目上的类别（部门营业额、券、会员折扣按它算；PC21） */
 export function itemCategoryOf(e: Pick<PriceCatalogEntry, 'sheet' | 'kind' | 'section'>): string {

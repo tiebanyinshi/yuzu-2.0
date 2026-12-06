@@ -1,14 +1,15 @@
 // 价目试算（价目表第四批，需求说明第三节 5「前台试算」；docs/PRICE_CATALOG.md 第 6 节）：收银台右上角「价目试算」。
 // 只读生效中的价目表：选几项（房型 + 用时、按摩项目 + 专业 / 资深、门票……），逐行写怎么算的，小计、服务费（价目表里的比例）、合计。
-// 不开单、不写库；算法与用例同一份（@shared/price-quote）。
+// 不开单、不写库；算法与用例同一份（@shared/price-quote）。门票 1206-03 起不在价目表里，照「门票」页的票种（12 / 24 小时档）一起算。
 
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { entryFacts, matchesPriceSearch, priceText, PRICE_SHEET_NAMES, type PriceCatalogEntry } from '@shared/price-catalog';
-import { priceQuote, type QuotePick, type QuoteTier } from '@shared/price-quote';
+import { priceQuote, ticketQuoteEntries, type QuotePick, type QuoteTier } from '@shared/price-quote';
 import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
+import { useTicketTypes } from './queries';
 import { Dialog } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
 import { QtyInput } from '../../components/QtyInput';
@@ -27,7 +28,8 @@ export function PriceTrialDialog({ open, onClose }: { open: boolean; onClose: ()
   const q = useQuery({ queryKey: ['price-catalog', 'active'], queryFn: () => api.get<ActiveCatalog>('/api/price-catalog/active'), enabled: open });
   const [search, setSearch] = useState('');
   const [picks, setPicks] = useState<Pick[]>([]);
-  const entries = useMemo(() => (q.data?.entries ?? []).filter((e) => e.kind !== 'service_fee'), [q.data]);
+  const tickets = useTicketTypes();
+  const entries = useMemo(() => [...(q.data?.entries ?? []).filter((e) => e.kind !== 'service_fee'), ...ticketQuoteEntries(tickets.data ?? [])], [q.data, tickets.data]);
   const fee = q.data?.entries.find((e) => e.kind === 'service_fee') ?? null;
   const found = useMemo(() => (search.trim() ? entries.filter((e) => matchesPriceSearch(e, search)).slice(0, 8) : []), [entries, search]);
   const quote = priceQuote(picks, fee);
@@ -67,10 +69,7 @@ export function PriceTrialDialog({ open, onClose }: { open: boolean; onClose: ()
                     <button type="button" className="flex w-full items-baseline justify-between gap-3 px-3 py-2 text-left hover:bg-surface-2" onClick={() => add(e)} data-testid="price-trial-option">
                       <span>
                         {e.name}
-                        <span className="ml-2 text-xs text-ink-3">
-                          {PRICE_SHEET_NAMES[e.sheet]}
-                          {e.section ? ` · ${e.section}` : ''}
-                        </span>
+                        <span className="ml-2 text-xs text-ink-3">{e.kind === 'ticket' ? '门票' : `${PRICE_SHEET_NAMES[e.sheet]}${e.section ? ` · ${e.section}` : ''}`}</span>
                       </span>
                       <span className="shrink-0 text-sm text-ink-2">{priceText(e, formatYuan)}</span>
                     </button>
