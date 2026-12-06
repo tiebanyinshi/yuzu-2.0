@@ -461,6 +461,7 @@ function IssueList({ issues, date }: { issues: CostCardIssue[]; date: string }) 
 }
 
 function useVoid(onDone: () => void) {
+  const session = useSession();
   const toast = useToast();
   const [voiding, setVoiding] = useState<CostCard | null>(null);
   const [busy, setBusy] = useState(false);
@@ -477,12 +478,26 @@ function useVoid(onDone: () => void) {
       onConfirm={async (reason) => {
         if (!voiding) return;
         setBusy(true);
+        const clientKey = uuid();
         try {
-          await api.post(`/api/erp/cost-cards/${voiding.id}/void`, { reason });
+          // 带操作编号，先存本机再发：没收到结果时页面上方「结果待确认」里查回、原样重提或确认作废（Codex 审查 #266）
+          await sendErpOp({
+            key: clientKey,
+            type: 'cost_card_void',
+            url: `/api/erp/cost-cards/${voiding.id}/void`,
+            body: { clientKey, reason },
+            summary: `作废成本卡 ${voiding.cardNo}「${voiding.name}」`,
+            staffName: session.staff.displayName,
+            staffId: session.staff.id,
+          });
           setVoiding(null);
           onDone();
         } catch (e) {
-          toast({ tone: 'error', title: '没作废', body: errorMessage(e) });
+          if (e instanceof UncertainError) {
+            toast({ tone: 'info', title: '这张卡还不确定作废了没有', body: '请在页面上方「结果待确认」里查回或原样重提，确认以前别另外再作废一次' });
+            setVoiding(null);
+            onDone();
+          } else toast({ tone: 'error', title: '没作废', body: errorMessage(e) });
         } finally {
           setBusy(false);
         }

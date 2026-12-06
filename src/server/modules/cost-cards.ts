@@ -3,12 +3,12 @@
 // · 原料货架 = ERP 物料（materials），单价用 effectiveCost()：移动平均成本，没入库过的按参考价起算——与库存成本、毛利看板同一口径（CC1）。
 // · 建卡：从货架点物料填用量（也可从价目项目的配方带入，或不挂价目项目），服务端按此刻的单价算每行与合计，存成快照；前端传的金额不用。
 // · 一键出单：勾选的卡（可跨板块，CC7）一起出，出单号 RCyyyymmdd-NNNN；只记成本、不扣库存（CC2）。出过单的卡不能作废（CC8）。
-// · 写入带操作编号（记在卡、出单上），查回、确认作废走 ERP 那一套（业务类型 cost_card、cost_card_issue，迁移 862）。
+// · 写入带操作编号（记在卡、出单上），查回、确认作废走 ERP 那一套（业务类型 cost_card、cost_card_issue、cost_card_void，迁移 862）。
 //
 // 锁（docs/LOCKING.md「成本卡」）：
 //   · 建卡：操作编号（咨询锁）→ 插入卡与行；不锁物料、不锁别的卡（单价是此刻读到的快照）。
 //   · 出单：操作编号（咨询锁）→ 所选的卡按 id 升序 FOR UPDATE → 插入出单 → 回写卡的 issue_id。
-//   · 作废：那张卡 FOR UPDATE（出过单的拒绝）。
+//   · 作废：操作编号（咨询锁）→ 那张卡 FOR UPDATE（出过单的拒绝）。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -301,21 +301,35 @@ export async function createCostCard(deps: Deps, raw: unknown, ctx: OpContext): 
   });
 }
 
-const VoidInput = z.object({ reason: z.string().trim().min(1, '请写作废原因').max(MAX_VOID_REASON, `原因最多 ${MAX_VOID_REASON} 个字`) });
+const VoidInput = z.object({
+  clientKey: z.uuid('操作编号不正确'),
+  reason: z.string().trim().min(1, '请写作废原因').max(MAX_VOID_REASON, `原因最多 ${MAX_VOID_REASON} 个字`),
+});
 
-export async function voidCostCard(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<CostCard> {
-  const { reason } = parse(VoidInput, raw);
+/**
+ * 作废没出单的卡（带操作编号，Codex 审查 #266：回复丢了也能查回、原样重提或确认作废）：
+ * 操作编号（咨询锁）→ 同编号已作废过的原样返回（换了卡或原因拒绝）→ 确认作废过的拒绝 → 那张卡 FOR UPDATE → 核对 → 写作废。
+ */
+export async function voidCostCard(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<{ card: CostCard; replayed: boolean }> {
+  const { clientKey, reason } = parse(VoidInput, raw);
   return deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
+    await lockOpKey(tx, clientKey);
+    const [done] = await tx<{ id: number; reason: string }[]>`SELECT id, void_reason AS reason FROM cost_cards WHERE void_key = ${clientKey}`;
+    if (done) {
+      if (Number(done.id) !== id || done.reason !== reason) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次作废上了，请刷新页面后重新操作');
+      return { card: (await loadCards(tx, tx`c.id = ${id}`))[0]!, replayed: true };
+    }
+    await assertNotFenced(tx, clientKey, 'cost_card_void', erpOpAbandoned);
     const [c] = await tx<{ createdBy: number; issueId: number | null; voidedAt: string | null; cardNo: string }[]>`
       SELECT created_by, issue_id, voided_at, card_no FROM cost_cards WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     if (!c) throw notFound('没有这张成本卡');
     if (Number(c.createdBy) !== ctx.actor.id && !can(ctx.actor, 'costcard.all')) throw forbidden('只能作废自己建的卡；别人建的请管理者作废');
     if (c.voidedAt) throw conflict('CARD_VOIDED', '这张卡已经作废了');
     if (c.issueId !== null) throw conflict('CARD_ISSUED', '这张卡已经出单，不能作废');
-    await tx`UPDATE cost_cards SET voided_at = now(), voided_by = ${ctx.actor.id}, void_reason = ${reason} WHERE id = ${id}`;
+    await tx`UPDATE cost_cards SET voided_at = now(), voided_by = ${ctx.actor.id}, void_reason = ${reason}, void_key = ${clientKey} WHERE id = ${id}`;
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'cost_card_void', targetType: 'cost_card', targetId: id, detail: { cardNo: c.cardNo, reason }, ip: ctx.ip });
-    return (await loadCards(tx, tx`c.id = ${id}`))[0]!;
+    return { card: (await loadCards(tx, tx`c.id = ${id}`))[0]!, replayed: false };
   });
 }
 

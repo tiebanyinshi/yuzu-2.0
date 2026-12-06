@@ -3,7 +3,7 @@
 --     记建单时的成本合计（快照）；之后只能出单一次或作废一次，别的不能改；
 --   cost_card_lines：卡上的原料与用量，带建单时的单价与每行金额（快照），只追加；
 --   cost_card_issues：一键出单（出单号 RCyyyymmdd-NNNN），记出单时的张数与成本合计；只记成本、不扣库存（CC2），只追加。
--- 「操作编号」与「确认作废」的业务类型在当时的约束上追加 cost_card、cost_card_issue（不照旧名单重建）；约束先 NOT VALID，863 再校验。
+-- 「操作编号」与「确认作废」的业务类型在当时的约束上追加 cost_card、cost_card_issue、cost_card_void（不照旧名单重建）；约束先 NOT VALID，863 再校验。
 -- 岗位权限：餐饮部、出品部、娱乐部、康美部的负责人与员工加「成本卡：建卡」，总经办与餐饮部、出品部负责人再加「成本卡：全部」（CC6）；
 --   门店删掉了的岗位不加，每个岗位记一条配置日志（只追加）。
 -- 风险已知：新建三张表、两个保护触发器；改两条 CHECK 约束（只放宽）；岗位建议权限只追加。
@@ -50,7 +50,10 @@ CREATE TABLE cost_cards (
   voided_at        timestamptz,
   voided_by        bigint REFERENCES staff (id),
   void_reason      text CHECK (char_length(void_reason) BETWEEN 1 AND 100),
-  CHECK ((voided_at IS NULL AND voided_by IS NULL AND void_reason IS NULL) OR (voided_at IS NOT NULL AND voided_by IS NOT NULL AND void_reason IS NOT NULL)),
+  -- 作废那一次的操作编号：重发只作废一次，查回、确认作废走 ERP 那一套（cost_card_void）
+  void_key         uuid UNIQUE,
+  CHECK ((voided_at IS NULL AND voided_by IS NULL AND void_reason IS NULL AND void_key IS NULL)
+      OR (voided_at IS NOT NULL AND voided_by IS NOT NULL AND void_reason IS NOT NULL AND void_key IS NOT NULL)),
   CHECK (issue_id IS NULL OR voided_at IS NULL)
 );
 CREATE INDEX cost_cards_day_idx ON cost_cards (store_id, business_date, id DESC);
@@ -119,7 +122,7 @@ BEGIN
     END IF;
     IF position('''cost_card''' IN expression) = 0 THEN
       EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', t, t || '_op_type_check');
-      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK ((%s) OR op_type IN (''cost_card'', ''cost_card_issue'')) NOT VALID', t, t || '_op_type_check', expression);
+      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK ((%s) OR op_type IN (''cost_card'', ''cost_card_issue'', ''cost_card_void'')) NOT VALID', t, t || '_op_type_check', expression);
     END IF;
   END LOOP;
 END $$;

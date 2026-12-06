@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 535 张表、6391 列。
+共 535 张表、6392 列。
 
 ## 目录
 
@@ -1722,6 +1722,7 @@ v0.7.1 S6 技师第二步（ROADMAP 第 10 节）：钟房看板、轮钟排队�
 | voided_at | timestamp with time zone |  | 是 |  |  |  |
 | voided_by | bigint |  | 是 |  | staff |  |
 | void_reason | text |  | 是 |  |  |  |
+| void_key | uuid |  | 是 |  |  |  |
 
 ### count_card_moves
 

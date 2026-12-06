@@ -125,7 +125,7 @@ describe('成本卡', () => {
     expect((await issue([...ids].reverse(), chef, key)).body).toMatchObject({ replayed: true, issue: { id: r.body.issue.id } });
     expect(await ctx.sql`SELECT id, stock_milli FROM materials ORDER BY id`).toEqual(stockBefore);
     expect((await issue([ids[0]])).body.error.code).toBe('CARD_CHANGED');
-    const v = await api(ctx.app, chef, 'POST', `/api/erp/cost-cards/${beefId}/void`, { reason: '写错了' });
+    const v = await api(ctx.app, chef, 'POST', `/api/erp/cost-cards/${beefId}/void`, { clientKey: randomUUID(), reason: '写错了' });
     expect(v.body.error?.code, JSON.stringify(v.body)).toBe('CARD_ISSUED');
     const after = (await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/day')).body;
     expect(after.cards.every((c: { issue: unknown }) => c.issue)).toBe(true);
@@ -135,9 +135,14 @@ describe('成本卡', () => {
   it('作废：只能作废自己的（管理者可以作废别人的）；作废的不算进历史合计、不能出单', async () => {
     const r = await card({ board: 'daily', name: '客房日耗包', lines: [{ materialId: mat['土豆'], qtyMilli: 10_000 }] }, tech);
     const id = r.body.card.id;
-    expect((await api(ctx.app, chef, 'POST', `/api/erp/cost-cards/${id}/void`, { reason: '不是我的' })).status).toBe(403);
-    const v = await api(ctx.app, ctx.owner, 'POST', `/api/erp/cost-cards/${id}/void`, { reason: '重复建了' });
-    expect(v.body.voided).toMatchObject({ reason: '重复建了' });
+    expect((await api(ctx.app, chef, 'POST', `/api/erp/cost-cards/${id}/void`, { clientKey: randomUUID(), reason: '不是我的' })).status).toBe(403);
+    const vk = randomUUID();
+    const v = await api(ctx.app, ctx.owner, 'POST', `/api/erp/cost-cards/${id}/void`, { clientKey: vk, reason: '重复建了' });
+    expect(v.body).toMatchObject({ replayed: false, card: { voided: { reason: '重复建了' } } });
+    // 回复丢了原样重提：返回原来那次，不报「已经作废」；换了原因拒绝；编号查得回
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/cost-cards/${id}/void`, { clientKey: vk, reason: '重复建了' })).body).toMatchObject({ replayed: true });
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/cost-cards/${id}/void`, { clientKey: vk, reason: '别的' })).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/erp/ops/${vk}/abandon`, { type: 'cost_card_void' })).body).toMatchObject({ found: true, abandoned: false });
     expect((await issue([id])).body.error.code).toBe('CARD_CHANGED');
     const h = (await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/history?from=${bizDate}&to=${today}`)).body;
     expect(h.days).toEqual([{ date: bizDate, count: 2, totalCents: 2245 }]);
@@ -154,7 +159,7 @@ describe('成本卡', () => {
   });
 
   it('结果待确认：建卡、出单的编号查得回；没登记的可以确认作废，之后原请求到达被拒绝', async () => {
-    expect(FENCED_OPS).toEqual(expect.arrayContaining(['cost_card', 'cost_card_issue']));
+    expect(FENCED_OPS).toEqual(expect.arrayContaining(['cost_card', 'cost_card_issue', 'cost_card_void']));
     const lost = randomUUID();
     expect((await api(ctx.app, chef, 'POST', `/api/erp/ops/${lost}/abandon`, { type: 'cost_card' })).body).toMatchObject({ found: false, abandoned: true });
     expect((await card({ board: 'dining', name: '晚到', lines: [{ materialId: mat['土豆'], qtyMilli: 1000 }] }, chef, lost)).body.error.code).toBe('OP_ABANDONED');

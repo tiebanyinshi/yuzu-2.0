@@ -118,9 +118,10 @@ export const FENCED_OPS = [
   'patrol_point',
   // 8.0.20 布草洗涤（迁移 140）：布草单据；编号记在单据上（linen_docs.client_key）
   'linen_doc',
-  // 成本卡系统第一批（迁移 862）：建卡、一键出单；编号记在卡、出单上（cost_cards.client_key、cost_card_issues.client_key）
+  // 成本卡系统第一批（迁移 862）：建卡、一键出单、作废；编号记在卡、出单上（cost_cards.client_key / void_key、cost_card_issues.client_key）
   'cost_card',
   'cost_card_issue',
+  'cost_card_void',
   // 8.0.21 开票申请（迁移 143）：编号记在申请上（invoice_requests.client_key）
   'invoice_request',
   // 8.0.21 网银流水导入（迁移 144）：编号记在导入上（bank_imports.client_key）
@@ -488,6 +489,7 @@ const ERP_P2_OPS = [
   'ota_import',
   'cost_card',
   'cost_card_issue',
+  'cost_card_void',
 ] as const;
 type ErpP2Op = (typeof ERP_P2_OPS)[number];
 export const isErpP2Op = (op: string): op is ErpP2Op => (ERP_P2_OPS as readonly string[]).includes(op);
@@ -515,7 +517,9 @@ export async function erpP2OpRef(db: Db, key: string, op: ErpP2Op): Promise<numb
                       ? await db<{ id: number }[]>`SELECT id FROM cost_cards WHERE client_key = ${key}`
                       : op === 'cost_card_issue'
                         ? await db<{ id: number }[]>`SELECT id FROM cost_card_issues WHERE client_key = ${key}`
-                        : await db<{ id: number }[]>`SELECT id FROM asset_cards WHERE client_key = ${key} ORDER BY id LIMIT 1`;
+                        : op === 'cost_card_void'
+                          ? await db<{ id: number }[]>`SELECT id FROM cost_cards WHERE void_key = ${key}`
+                          : await db<{ id: number }[]>`SELECT id FROM asset_cards WHERE client_key = ${key} ORDER BY id LIMIT 1`;
   return row ? Number(row.id) : null;
 }
 
