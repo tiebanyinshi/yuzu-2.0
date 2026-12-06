@@ -568,6 +568,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '862_bill_line_no_dispatch.sql',
   '863_group_close_key.sql',
   '864_technician_skill_items.sql',
+  '865_group_package_lines.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
