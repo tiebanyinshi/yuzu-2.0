@@ -426,5 +426,6 @@
 - [`releases/v8.3.90.md`](releases/v8.3.90.md)：v8.3.90 · 收银需求清单第三份（1205）第一批：发卡台儿童框、VIP 柜免授权、团队主手牌与跨天团队单、补单不选技师、在场时长、收银台充值
 - [`releases/v8.3.92.md`](releases/v8.3.92.md)：v8.3.92 · WCP 选人：按部门找、直接搜名字
 - [`releases/v8.4.1.md`](releases/v8.4.1.md)：v8.4.1 · WCP 考勤：忘打上班卡（AT5 可补上班卡、AT6 打卡先问）
+- [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
 
 <!-- docs-index:end -->
