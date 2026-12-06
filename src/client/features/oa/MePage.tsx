@@ -63,7 +63,9 @@ function ProfileCard({ fallback }: { fallback: string }) {
       qc.setQueryData<MyProfile>(PROFILE_KEY, (x) => (x ? { ...x, avatarUrl: r.avatarUrl } : x));
       toast({ tone: 'success', title: done });
     } catch (e) {
-      toast({ tone: 'error', title: '头像没有换成', body: errorMessage(e) });
+      // 结果不确定时刷新看现在的头像（换头像、恢复都可以再做一遍，R14）
+      toast({ tone: 'error', title: '头像没有换成（或结果不确定）', body: `${errorMessage(e)}；已刷新，看一下现在的头像` });
+      void qc.invalidateQueries({ queryKey: PROFILE_KEY });
     } finally {
       setBusy(false);
     }

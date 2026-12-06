@@ -562,7 +562,8 @@ function ImChatPage({ id }: { id: number }) {
       setMessages((xs) => xs?.filter((x) => x.id !== m.id) ?? xs);
       if (replying?.id === m.id) setReplying(null);
     } catch (e) {
-      toast({ tone: 'error', title: '没删掉', body: errorMessage(e) });
+      // 删除一条可以重复做：结果不确定时提示再点一次（已经删了的再删照常成功，R14）
+      toast({ tone: 'error', title: '没删掉（或结果不确定）', body: `${errorMessage(e)}；可以再点一次删除` });
     }
   };
 
@@ -791,6 +792,10 @@ function ImChatPage({ id }: { id: number }) {
           open={menu}
           detail={d}
           onClose={() => setMenu(false)}
+          onRefresh={() => {
+            void detail.refetch();
+            void qc.invalidateQueries({ queryKey: LIST_KEY });
+          }}
           onPrefs={(p) => {
             qc.setQueryData<ImConversationDetail>(['oa', 'im', 'conv', id], (x) => (x ? { ...x, ...p } : x));
             void qc.invalidateQueries({ queryKey: LIST_KEY });
@@ -978,10 +983,12 @@ function ChatMenu({
   onPrefs,
   onCleared,
   onHidden,
+  onRefresh,
 }: {
   open: boolean;
   detail: ImConversationDetail;
   onClose: () => void;
+  onRefresh: () => void;
   onPrefs: (p: ImPrefs) => void;
   onCleared: () => void;
   onHidden: () => void;
@@ -997,7 +1004,9 @@ function ChatMenu({
     try {
       await fn();
     } catch (e) {
-      toast({ tone: 'error', title: '没有办成', body: errorMessage(e) });
+      // 这几样都是「设成某个样子」（再做一遍结果一样）：结果不确定时刷新一下看现在的样子，要的话再点一次（可靠性清单 R14）
+      toast({ tone: 'error', title: '没有办成（或结果不确定）', body: `${errorMessage(e)}；已刷新，看一下现在的设置，需要再点一次` });
+      onRefresh();
     } finally {
       setBusy('');
     }
