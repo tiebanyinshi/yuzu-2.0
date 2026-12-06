@@ -60,7 +60,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          # 补打旧版本与自动递增需要完整标签与 main 历史
+          # 固定检出本次通过全量 CI 的提交（不检出可能尚未过 CI 的更新 main 提交）；保留完整标签与历史
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
@@ -154,6 +155,18 @@ jobs:
             exit 0
           fi
 
+          # 先确认 sha 仍是 origin/main 最新提交并严格检出 CI 已验证的 sha，再执行仓库里的任何脚本（Codex 安全审查 P1）
+          origin_tip="$(git rev-parse origin/main)"
+          if [ "${sha}" != "${origin_tip}" ]; then
+            echo "origin/main 已前进到 ${origin_tip:0:8}（本次验证的是 ${sha:0:8}），等待最新提交的 CI 通过后统一自动递增版本号" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git checkout --quiet --detach "${sha}"
+          if [ ! -f scripts/ci/next-release.mjs ]; then
+            echo "提交 ${sha:0:8} 尚未包含 scripts/ci/next-release.mjs，跳过自动递增"
+            exit 0
+          fi
+
           last_tag="$(git tag --merged "${sha}" --sort=-v:refname --list 'v[0-9]*' | head -n 1 || true)"
           if [ "${EVENT}" = "workflow_dispatch" ] && [ "${INPUT_BUMP_PATCH}" = "true" ]; then
             next_ver="$(node --input-type=module -e "
@@ -175,19 +188,12 @@ jobs:
             fi
           fi
 
-          origin_tip="$(git rev-parse origin/main)"
-          if [ "${sha}" != "${origin_tip}" ]; then
-            echo "origin/main 已前进到 ${origin_tip:0:8}（本次验证的是 ${sha:0:8}），等待最新提交的 CI 通过后统一自动递增版本号" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
           next_tag="v${next_ver}"
           if [ -n "$(git ls-remote --tags origin "refs/tags/${next_tag}")" ]; then
             echo "目标标签 ${next_tag} 已存在于远端，跳过"
             exit 0
           fi
 
-          git checkout --quiet --detach "${sha}"
           node scripts/ci/next-release.mjs apply "${next_ver}"
           changed_list="$(git diff --name-only | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
           if [ "${changed_list}" != "package-lock.json package.json" ]; then
