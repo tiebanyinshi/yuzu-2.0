@@ -314,9 +314,13 @@ export const AREAS = [
       // 后厨总览（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）
       'src/server/modules/kitchen-overview.ts',
       'src/shared/kitchen-overview.ts',
+      // 损耗快记、备菜到期（8.4.2）
+      'src/server/modules/kitchen-waste.ts',
+      'src/shared/kitchen-waste.ts',
     ],
     tests: [
       'tests/kitchen-overview*.test.ts',
+      'tests/kitchen-waste*.test.ts',
       'tests/dining*.test.ts',
       'tests/dish*.test.ts',
       'tests/emenu*.test.ts',
@@ -327,6 +331,7 @@ export const AREAS = [
     // 8.3.24 起旧版点单、厨房出品删了，8.3.25 起旧版桌台删了（QM9、QM10）：餐饮页的点单、后厨出品、桌台是新版的三页
     e2e: [
       'e2e/kitchen-overview.spec.ts',
+      'e2e/kitchen-waste.spec.ts',
       'e2e/dining*.spec.ts',
       'e2e/dishes*.spec.ts',
       'e2e/emenu*.spec.ts',

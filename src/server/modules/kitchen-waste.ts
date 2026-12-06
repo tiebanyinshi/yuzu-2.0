@@ -137,7 +137,8 @@ export async function wasteDay(db: Db, deps: Deps, actor: Actor, now = new Date(
     return {
       reason,
       count: mine.length,
-      costCents: canSeeCost && costed.every((r) => r.costCents !== null) ? costed.reduce((n, r) => n + (r.costCents ?? 0), 0) : null,
+      // 这个原因下没有扣过库存的（例如只记了托盘）不给钱，不写成 0
+      costCents: canSeeCost && costed.length > 0 && costed.every((r) => r.costCents !== null) ? costed.reduce((n, r) => n + (r.costCents ?? 0), 0) : null,
     };
   });
   return { businessDate: date, records, byReason, canSeeCost };

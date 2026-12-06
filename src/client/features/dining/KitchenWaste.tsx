@@ -64,7 +64,9 @@ export function WasteSummary({ day, onChange }: { day: WasteDay; onChange: (d: W
   const [busy, setBusy] = useState(false);
   const live = day.records.filter((r) => !r.voided);
   const max = Math.max(1, ...day.byReason.map((b) => b.count));
-  const totalCost = day.canSeeCost && day.byReason.every((b) => b.costCents !== null) ? day.byReason.reduce((n, b) => n + (b.costCents ?? 0), 0) : null;
+  // 扣过库存的那几种原因都有成本才给合计（有物料还没成本的不给）；一笔都没扣过不显示
+  const costed = live.filter((r) => r.deducted);
+  const totalCost = day.canSeeCost && costed.length > 0 && costed.every((r) => r.costCents !== null) ? costed.reduce((n, r) => n + (r.costCents ?? 0), 0) : null;
 
   const doVoid = async (reason: string) => {
     if (!voiding) return;
@@ -86,7 +88,7 @@ export function WasteSummary({ day, onChange }: { day: WasteDay; onChange: (d: W
       <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
         <span className="inline-flex items-baseline gap-1">
           <span className="num text-[32px] leading-none font-bold">{live.length}</span>
-          <span className="text-[13px] text-ink-3">笔今天</span>
+          <span className="text-[13px] text-ink-3">笔损耗 · 今天</span>
         </span>
         {totalCost !== null && (
           <span className="inline-flex items-baseline gap-1.5 pb-0.5">
