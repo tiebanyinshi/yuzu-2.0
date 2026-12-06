@@ -30,6 +30,7 @@ import {
   type ImSent,
   type ImSync,
   readersOf,
+  withRevoked,
 } from '@shared/oa-im';
 import type { ApprovalPerson } from '@shared/oa-approval';
 import { api, errorMessage, UncertainError } from '../../lib/api';
@@ -52,7 +53,7 @@ const EMOJI = ['😀', '😂', '😊', '😍', '🤔', '😅', '😭', '😡', '
 const LIST_KEY = ['oa', 'im', 'list'] as const;
 
 /** 头像（CH1）：换过的显示图片，没换过的画姓名的第一个字；群聊画群图标 */
-export function Face({ url, name, group, size = 'md' }: { url: string | null; name: string; group?: boolean; size?: 'sm' | 'md' }) {
+export function Face({ url, name, group, size = 'md' }: { url: string | null | undefined; name: string; group?: boolean; size?: 'sm' | 'md' }) {
   const box = size === 'sm' ? 'size-8 text-[13px]' : 'size-10';
   if (url) return <img src={url} alt="" className={cn('shrink-0 rounded-full object-cover', box)} />;
   return (
@@ -434,8 +435,12 @@ function ImChatPage({ id }: { id: number }) {
           // 同一编号以服务端这次给的为准（自己发的那条已经显示、后来在别处撤回了，这里要跟着变，Codex 审查 ce07d7e）
           const fresh = new Map(r.messages.map((x) => [x.id, x]));
           const merged = [...(xs ?? []).filter((x) => !fresh.has(x.id)), ...r.messages].sort((a, b) => a.id - b.id);
-          return merged.map((x) => (r.revoked.includes(x.id) && !x.revoked ? { ...x, revoked: true, body: '', attachment: null } : x));
+          return withRevoked(
+            merged.map((x) => (r.revoked.includes(x.id) && !x.revoked ? { ...x, revoked: true, body: '', attachment: null } : x)),
+            r.revoked,
+          );
         });
+        if (r.revoked.length) setReplying((x) => (x && r.revoked.includes(x.id) ? null : x));
       }
       if (r.messages.length) setCursor((c) => Math.max(c, r.messages.at(-1)!.id));
       // 系统提示（拉人、踢人、改群名、公告、转让、解散）：群的现状变了，重取一次（OA-16）
@@ -550,7 +555,15 @@ function ImChatPage({ id }: { id: number }) {
   const revoke = async (m: ImMessage) => {
     try {
       const r = await api.post<ImMessage>(`/api/oa/im/messages/${m.id}/revoke`, {});
-      setMessages((xs) => xs?.map((x) => (x.id === r.id ? r : x)) ?? xs);
+      setMessages((xs) =>
+        xs
+          ? withRevoked(
+              xs.map((x) => (x.id === r.id ? r : x)),
+              [r.id],
+            )
+          : xs,
+      );
+      if (replying?.id === r.id) setReplying(null);
     } catch (e) {
       toast({ tone: 'error', title: '撤回没成功', body: errorMessage(e) });
     }
@@ -791,6 +804,7 @@ function ImChatPage({ id }: { id: number }) {
         <ChatMenu
           open={menu}
           detail={d}
+          upTo={cursor}
           onClose={() => setMenu(false)}
           onRefresh={() => {
             void detail.refetch();
@@ -984,9 +998,12 @@ function ChatMenu({
   onCleared,
   onHidden,
   onRefresh,
+  upTo,
 }: {
   open: boolean;
   detail: ImConversationDetail;
+  /** 页面上已经显示到的最后一条消息：清空、删除只清到这里（之后才到的新消息不清，Codex 审查 5a07917） */
+  upTo: number;
   onClose: () => void;
   onRefresh: () => void;
   onPrefs: (p: ImPrefs) => void;
@@ -996,6 +1013,12 @@ function ChatMenu({
   const toast = useToast();
   const [busy, setBusy] = useState('');
   const [confirm, setConfirm] = useState<'' | 'clear' | 'hide'>('');
+  // 点下「清空 / 删除」那一刻定下清到哪一条；结果不确定再点一次确认时照原位置重提（不因为期间来了新消息多清，R14）
+  const [at, setAt] = useState(0);
+  const ask = (k: 'clear' | 'hide') => {
+    setAt(upTo);
+    setConfirm(k);
+  };
   const [q, setQ] = useState('');
   const [found, setFound] = useState<ImMessage[] | null>(null);
   const base = `/api/oa/im/conversations/${detail.id}`;
@@ -1075,11 +1098,11 @@ function ChatMenu({
             onClick={() =>
               confirm === 'clear'
                 ? void run('clear', async () => {
-                    await api.post(`${base}/clear`, {});
+                    await api.post(`${base}/clear`, { upTo: at });
                     setConfirm('');
                     onCleared();
                   })
-                : setConfirm('clear')
+                : ask('clear')
             }
             data-testid="im-menu-clear"
           >
@@ -1091,11 +1114,11 @@ function ChatMenu({
             onClick={() =>
               confirm === 'hide'
                 ? void run('hide', async () => {
-                    await api.post(`${base}/hide`, {});
+                    await api.post(`${base}/hide`, { upTo: at });
                     setConfirm('');
                     onHidden();
                   })
-                : setConfirm('hide')
+                : ask('hide')
             }
             data-testid="im-menu-hide"
           >

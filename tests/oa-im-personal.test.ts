@@ -9,6 +9,7 @@ import type { OaAttachment } from '../src/shared/oa';
 import type { Directory } from '../src/shared/oa-directory';
 import type { ImConversationDetail, ImConversationList, ImMessagePage, ImPrefs, ImSent, ImSync } from '../src/shared/oa-im';
 import type { AvatarResult, MyProfile } from '../src/shared/oa-profile';
+import { hashRequest } from '../src/server/lib/idempotency';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -33,6 +34,10 @@ const list = async (who: Emp) => (await api<ImConversationList>(ctx.app, who.coo
 const history = async (who: Emp, conv: number, q = '') =>
   (await api<ImMessagePage>(ctx.app, who.cookie, 'GET', `/api/oa/im/conversations/${conv}/messages${q ? `?q=${encodeURIComponent(q)}` : ''}`)).body;
 const prefs = (who: Emp, conv: number, body: object) => api<ImPrefs>(ctx.app, who.cookie, 'PUT', `/api/oa/im/conversations/${conv}/prefs`, body);
+/** 清空、删除聊天：清到会话现在的最新一条（页面上显示到的最后一条） */
+const lastOf = async (conv: number) => Number((await ctx.sql<{ last: number | null }[]>`SELECT last_message_id AS last FROM oa_im_conversations WHERE id = ${conv}`)[0]!.last ?? 0);
+const clearChat = async (who: Emp, conv: number, how: 'hide' | 'clear', upTo?: number) =>
+  api(ctx.app, who.cookie, 'POST', `/api/oa/im/conversations/${conv}/${how}`, { upTo: upTo ?? (await lastOf(conv)) });
 const sync = async (who: Emp) => (await api<ImSync>(ctx.app, who.cookie, 'GET', '/api/oa/im/sync')).body;
 const imNotes = async (who: Emp) => (await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM oa_notifications WHERE staff_id = ${who.id} AND kind = 'im_message' AND read_at IS NULL`)[0]!.n;
 const upload = async (who: Emp) => {
@@ -96,7 +101,7 @@ describe('WCP 聊天与个人资料（CH1–CH7）', () => {
   });
 
   it('删除聊天：从我的列表拿掉、以前的消息不显示、算已读；来了新消息重新出现（只显示以后的）；对方不受影响', async () => {
-    const r = await api(ctx.app, emp.a!.cookie, 'POST', `/api/oa/im/conversations/${ab}/hide`, {});
+    const r = await clearChat(emp.a!, ab, 'hide');
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect((await list(emp.a!)).items.some((x) => x.id === ab)).toBe(false);
     expect((await history(emp.a!, ab)).messages).toEqual([]);
@@ -107,25 +112,39 @@ describe('WCP 聊天与个人资料（CH1–CH7）', () => {
     expect(again).toMatchObject({ unread: 1, preview: '删了以后的新消息', pinned: true });
     expect((await history(emp.a!, ab)).messages.map((m) => m.id)).toEqual([fresh.id]);
     // 自己发起单聊：回到列表（以前的消息照旧不显示）
-    await api(ctx.app, emp.a!.cookie, 'POST', `/api/oa/im/conversations/${ac}/hide`, {});
+    await clearChat(emp.a!, ac, 'hide');
     expect((await list(emp.a!)).items.some((x) => x.id === ac)).toBe(false);
     expect(await direct(emp.a!, emp.c!)).toBe(ac);
     expect((await list(emp.a!)).items.some((x) => x.id === ac)).toBe(true);
     expect((await history(emp.a!, ac)).messages).toEqual([]);
     // 群聊删了照旧是成员
-    await api(ctx.app, emp.a!.cookie, 'POST', `/api/oa/im/conversations/${group}/hide`, {});
+    await clearChat(emp.a!, group, 'hide');
     const [m] = await ctx.sql<{ leftAt: Date | null }[]>`SELECT left_at FROM oa_im_members WHERE conversation_id = ${group} AND staff_id = ${emp.a!.id}`;
     expect(m!.leftAt).toBeNull();
     // 不在会话里的不行
-    expect((await api(ctx.app, emp.c!.cookie, 'POST', `/api/oa/im/conversations/${ab}/hide`, {})).status).toBe(404);
+    expect((await clearChat(emp.c!, ab, 'hide')).status).toBe(404);
+    // 没说清到哪一条的不收
+    expect(code(await api(ctx.app, emp.a!.cookie, 'POST', `/api/oa/im/conversations/${ab}/hide`, {}))).toBe('BAD_REQUEST');
   });
 
   it('清空聊天记录：以前的消息对我不显示，会话还在列表里', async () => {
     await say(emp.b!, ab, { body: '清空前' });
-    await api(ctx.app, emp.a!.cookie, 'POST', `/api/oa/im/conversations/${ab}/clear`, {});
+    const at = await lastOf(ab);
+    await clearChat(emp.a!, ab, 'clear', at);
     expect((await history(emp.a!, ab)).messages).toEqual([]);
     expect((await list(emp.a!)).items.find((x) => x.id === ab)).toMatchObject({ unread: 0, preview: '' });
     expect((await history(emp.b!, ab)).messages.length).toBe(4);
+    // 结果不确定、原样重提（同一位置）：期间来的新消息不被一起清掉、仍算未读（Codex 审查 5a07917）
+    const later = await say(emp.b!, ab, { body: '清空以后才到的' });
+    expect((await clearChat(emp.a!, ab, 'clear', at)).status).toBe(200);
+    expect((await clearChat(emp.a!, ab, 'hide', at)).status).toBe(200);
+    expect((await history(emp.a!, ab)).messages.map((m) => m.id)).toEqual([later.id]);
+    expect((await list(emp.a!)).items.find((x) => x.id === ab)).toMatchObject({ unread: 1, preview: '清空以后才到的' });
+    // 页面给的位置超过会话现在的最新一条：只清到最新一条
+    await clearChat(emp.a!, ab, 'clear', later.id + 1000);
+    const after = await say(emp.b!, ab, { body: '再来一条' });
+    expect((await history(emp.a!, ab)).messages.map((m) => m.id)).toEqual([after.id]);
+    await clearChat(emp.a!, ab, 'clear');
   });
 
   it('删除一条消息只删自己看到的；引用回复（撤回了写「原消息已撤回」、别的会话的不能引用）；会话里查找', async () => {
@@ -137,6 +156,9 @@ describe('WCP 聊天与个人资料（CH1–CH7）', () => {
     expect((await history(emp.b!, ab)).messages.some((m) => m.id === m2.id)).toBe(true);
     expect((await api(ctx.app, emp.c!.cookie, 'POST', `/api/oa/im/messages/${m2.id}/hide`, {})).status).toBe(404);
 
+    // 不引用的消息照升级前的摘要算：升级前发出、结果待确认的原样重提仍认得（Codex 审查 5a07917）
+    const [h] = await ctx.sql<{ hash: string }[]>`SELECT request_hash AS hash FROM oa_im_messages WHERE id = ${m1.id}`;
+    expect(h!.hash).toBe(hashRequest({ conversationId: ab, kind: 'text', body: '要引用的这一句', attachmentId: null, mentions: [], mentionAll: false }));
     const reply = await say(emp.a!, ab, { body: '收到', replyTo: m1.id });
     expect(reply.reply).toEqual({ id: m1.id, senderName: 'imp_b', preview: '要引用的这一句' });
     const other = await say(emp.c!, ac, { body: '别的会话' });

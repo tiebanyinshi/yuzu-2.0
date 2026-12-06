@@ -353,6 +353,8 @@ const SendInput = z.object({
   /** 引用回复（CH5）：同一会话里的一条 */
   replyTo: z.number().int().positive().nullable().default(null),
 });
+/** 清空、删除聊天（CH2）：清到页面上已经显示到的这一条（之后到的新消息不清）；同一位置重提结果一样 */
+const ClearInput = z.object({ upTo: z.number().int().nonnegative() });
 const BeforeQuery = z.object({
   before: z.coerce.number().int().positive().optional(),
   /** 查找聊天记录（CH7）：会话里文字含这几个字的，最近的 30 条 */
@@ -391,8 +393,9 @@ export async function insertMessage(
 }
 
 async function send(tx: Tx, actor: Actor, conversationId: number, input: z.infer<typeof SendInput>): Promise<{ id: number; replayed: boolean }> {
-  const { clientKey, ...rest } = input;
-  const hash = hashRequest({ conversationId, ...rest });
+  const { clientKey, replyTo, ...rest } = input;
+  // 不引用的消息照升级前的摘要算（升级前发出、结果待确认的原样重提仍认得，Codex 审查 5a07917）；引用的把被引用那条算进去
+  const hash = hashRequest(replyTo === null ? { conversationId, ...rest } : { conversationId, ...rest, replyTo });
   // 会话行锁：同一会话的消息串行（最后一条、编号顺序不乱）
   const [c] = await tx<{ kind: 'direct' | 'group'; name: string | null; dissolved: boolean }[]>`
     SELECT kind, name, dissolved_at IS NOT NULL AS dissolved FROM oa_im_conversations WHERE id = ${conversationId} FOR UPDATE`;
@@ -680,14 +683,16 @@ export function registerOaImRoutes(app: FastifyInstance, { sql }: Deps) {
    * 删除聊天、清空聊天记录（CH2，只对自己）：以前的消息对我不再显示（清空、删除到会话现在的最新一条），一并算已读、清掉这个会话给我的提醒。
    * 删除聊天还把会话从我的列表里拿掉，之后有新消息重新出现；群聊删了照旧是成员。先对会话行加共享锁（与发消息串行，Codex 审查 38e6250 同一个道理）
    */
-  const clearFor = async (id: number, me: number, hide: boolean) =>
+  // 清到哪一条由页面给（页面上已经显示到的最后一条），不拿服务端现在的最新一条：结果不确定原样重提时，期间来的新消息不会被一起清掉、标成已读
+  // （Codex 审查 5a07917）。位置只往后挪（GREATEST），同一位置重提、旧位置晚到都不改变结果
+  const clearFor = async (id: number, me: number, hide: boolean, asked: number) =>
     sql.begin(async (tx) => {
       const [c] = await tx<{ last: number | null }[]>`SELECT last_message_id AS last FROM oa_im_conversations WHERE id = ${id} FOR SHARE`;
-      const upTo = Number(c?.last ?? 0);
+      const upTo = Math.min(asked, Number(c?.last ?? 0));
       const [m] = await tx`
         UPDATE oa_im_members SET cleared_message_id = GREATEST(cleared_message_id, ${upTo}),
                last_read_message_id = GREATEST(last_read_message_id, ${upTo})
-               ${hide ? tx`, hidden_message_id = ${upTo}` : tx``}
+               ${hide ? tx`, hidden_message_id = GREATEST(COALESCE(hidden_message_id, 0), ${upTo})` : tx``}
         WHERE conversation_id = ${id} AND staff_id = ${me} AND left_at IS NULL RETURNING 1`;
       if (!c || !m) throw notFound('会话不存在');
       await tx`
@@ -697,8 +702,8 @@ export function registerOaImRoutes(app: FastifyInstance, { sql }: Deps) {
                OR (n.ref_type = 'oa_im_message' AND n.ref_id IN (SELECT msg.id FROM oa_im_messages msg WHERE msg.conversation_id = ${id} AND msg.id <= ${upTo})))`;
       return { ok: true as const };
     });
-  app.post('/api/oa/im/conversations/:id/hide', { preHandler: auth }, async (req) => clearFor(parse(idParam, req.params).id, req.actor.id, true));
-  app.post('/api/oa/im/conversations/:id/clear', { preHandler: auth }, async (req) => clearFor(parse(idParam, req.params).id, req.actor.id, false));
+  app.post('/api/oa/im/conversations/:id/hide', { preHandler: auth }, async (req) => clearFor(parse(idParam, req.params).id, req.actor.id, true, parse(ClearInput, req.body).upTo));
+  app.post('/api/oa/im/conversations/:id/clear', { preHandler: auth }, async (req) => clearFor(parse(idParam, req.params).id, req.actor.id, false, parse(ClearInput, req.body).upTo));
 
   // 置顶、免打扰（CH3，只对自己）：给哪个改哪个
   app.put('/api/oa/im/conversations/:id/prefs', { preHandler: auth }, async (req): Promise<ImPrefs> => {

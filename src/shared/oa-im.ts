@@ -24,8 +24,8 @@ export interface ImMember {
   staffId: number;
   name: string;
   role: ImRole;
-  /** 头像（CH1，员工自己换的；没换过为空，页面画姓名头像） */
-  avatarUrl: string | null;
+  /** 头像（CH1，员工自己换的；没换过为空，页面画姓名头像）。服务端总会给；可选是为了旧的调用方（员工小程序）不用跟着改 */
+  avatarUrl?: string | null;
   /** 进群方式（OA-16）：manual 建群、拉人 / dept 部门群按部门同步进来的（不能被踢、不能自己退） */
   source: ImMemberSource;
 }
@@ -51,10 +51,10 @@ export interface ImConversationItem {
   /** 群已解散（OA-16）：只能看历史 */
   dissolved: boolean;
   /** CH3（只对自己）：置顶的排前；免打扰的未读不算进总数、不发新消息提醒 */
-  pinned: boolean;
-  muted: boolean;
-  /** 单聊对方的头像（CH1；群聊为空） */
-  avatarUrl: string | null;
+  pinned?: boolean;
+  muted?: boolean;
+  /** 单聊对方的头像（CH1；群聊为空）。这三项服务端总会给；可选是为了旧的调用方（员工小程序）不用跟着改 */
+  avatarUrl?: string | null;
 }
 export interface ImConversationList {
   items: ImConversationItem[];
@@ -88,6 +88,12 @@ export interface ImReplyRef {
 /** 引用里摘要的长度 */
 export const IM_REPLY_PREVIEW_MAX = 60;
 export const IM_REPLY_REVOKED = '原消息已撤回';
+
+/** 撤回以后，页面上引用了这几条的回复把摘要换成「原消息已撤回」（不再露出原文，Codex 审查 5a07917）；没变的原样返回同一个对象 */
+export function withRevoked<T extends Pick<ImMessage, 'reply'>>(messages: T[], revokedIds: readonly number[]): T[] {
+  if (!revokedIds.length) return messages;
+  return messages.map((x) => (x.reply && revokedIds.includes(x.reply.id) && x.reply.preview !== IM_REPLY_REVOKED ? { ...x, reply: { ...x.reply, preview: IM_REPLY_REVOKED } } : x));
+}
 
 /** 会话设置（CH3，只对自己）：PUT /api/oa/im/conversations/:id/prefs，给哪个改哪个 */
 export interface ImPrefs {
