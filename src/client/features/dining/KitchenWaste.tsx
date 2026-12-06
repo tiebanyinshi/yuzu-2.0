@@ -214,7 +214,7 @@ export function WasteDialog({ reason, onClose, onSaved }: { reason: WasteReason 
       // 先存本机再发（kitchenOps.tsx）；没收到结果的留在本机，弹窗不关、只能原样再发，关了也能在上方原样重提
       const day = await sendOp<WasteDay>('/api/kitchen/waste', body);
       onSaved(day);
-      toast({ tone: 'success', title: `记下了：${String(body.name)}`, body: day.records[0]?.deducted ? '会从库存里扣掉' : undefined });
+      toast({ tone: 'success', title: `记下了：${chosen?.name ?? ''}`, body: day.records[0]?.deducted ? '会从库存里扣掉' : undefined });
       onClose();
     } catch (e) {
       if (e instanceof UncertainError) {
@@ -237,7 +237,6 @@ export function WasteDialog({ reason, onClose, onSaved }: { reason: WasteReason 
       subjectId: chosen.id,
       qtyMilli: qty,
       warehouseId: chosen.subject === 'material' ? warehouseId : null,
-      name: chosen.name,
     });
   };
 
