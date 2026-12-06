@@ -24,6 +24,8 @@ export interface ImMember {
   staffId: number;
   name: string;
   role: ImRole;
+  /** 头像（CH1，员工自己换的；没换过为空，页面画姓名头像） */
+  avatarUrl: string | null;
   /** 进群方式（OA-16）：manual 建群、拉人 / dept 部门群按部门同步进来的（不能被踢、不能自己退） */
   source: ImMemberSource;
 }
@@ -48,10 +50,15 @@ export interface ImConversationItem {
   mentioned: boolean;
   /** 群已解散（OA-16）：只能看历史 */
   dissolved: boolean;
+  /** CH3（只对自己）：置顶的排前；免打扰的未读不算进总数、不发新消息提醒 */
+  pinned: boolean;
+  muted: boolean;
+  /** 单聊对方的头像（CH1；群聊为空） */
+  avatarUrl: string | null;
 }
 export interface ImConversationList {
   items: ImConversationItem[];
-  /** 全部会话的未读合计（办公首页角标） */
+  /** 全部会话的未读合计（办公首页角标）；免打扰的会话不算（CH3） */
   unread: number;
 }
 
@@ -60,6 +67,8 @@ export interface ImMessage {
   conversationId: number;
   senderId: number;
   senderName: string;
+  /** 发送人的头像（CH1；没换过为空） */
+  senderAvatarUrl: string | null;
   kind: ImMessageKind;
   /** 撤回的为空 */
   body: string;
@@ -68,6 +77,22 @@ export interface ImMessage {
   mentionAll: boolean;
   createdAt: string;
   revoked: boolean;
+  /** 引用回复（CH5）：被引用的那一条；它撤回了 preview 写「原消息已撤回」 */
+  reply: ImReplyRef | null;
+}
+export interface ImReplyRef {
+  id: number;
+  senderName: string;
+  preview: string;
+}
+/** 引用里摘要的长度 */
+export const IM_REPLY_PREVIEW_MAX = 60;
+export const IM_REPLY_REVOKED = '原消息已撤回';
+
+/** 会话设置（CH3，只对自己）：PUT /api/oa/im/conversations/:id/prefs，给哪个改哪个 */
+export interface ImPrefs {
+  pinned: boolean;
+  muted: boolean;
 }
 
 export interface ImConversationDetail {
@@ -85,6 +110,9 @@ export interface ImConversationDetail {
   dissolved: boolean;
   /** 我在群里的身份（单聊为成员） */
   myRole: ImRole;
+  /** CH3（只对自己） */
+  pinned: boolean;
+  muted: boolean;
 }
 
 /** 群里谁能做什么（OA-16，服务端照这个核对）：群主、管理员拉人、改群名、发公告；群主设管理员、转让、解散；踢人见 canKick */
@@ -92,7 +120,7 @@ export function canManageGroup(role: ImRole): boolean {
   return role === 'owner' || role === 'admin';
 }
 /** 能不能把 target 踢出去：群主踢管理员与成员，管理员只踢成员；部门同步进来的不能踢；不能踢自己 */
-export function canKick(me: { staffId: number; role: ImRole }, target: ImMember): boolean {
+export function canKick(me: { staffId: number; role: ImRole }, target: Pick<ImMember, 'staffId' | 'role' | 'source'>): boolean {
   if (target.staffId === me.staffId || target.source === 'dept') return false;
   if (me.role === 'owner') return target.role !== 'owner';
   return me.role === 'admin' && target.role === 'member';

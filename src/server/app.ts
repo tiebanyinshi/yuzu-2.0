@@ -149,6 +149,7 @@ import { registerOaHolidayRoutes } from './modules/oa/holidays';
 import { registerOaImRoutes } from './modules/oa/im';
 import { registerOaImGroupRoutes } from './modules/oa/im-groups';
 import { registerOaDirectoryRoutes } from './modules/oa/directory';
+import { registerOaProfileRoutes } from './modules/oa/profile';
 import { registerOaLeaveRoutes } from './modules/oa/leave';
 import { registerOaApprovalRoutes } from './modules/oa/approvals';
 import { registerOaApprovalAdminRoutes } from './modules/oa/approval-admin';
@@ -455,6 +456,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerOaImRoutes(app, deps);
   registerOaImGroupRoutes(app, deps);
   registerOaDirectoryRoutes(app, deps);
+  registerOaProfileRoutes(app, deps);
   registerOaLeaveRoutes(app, deps);
   registerOaApprovalRoutes(app, deps);
   registerOaApprovalAdminRoutes(app, deps);

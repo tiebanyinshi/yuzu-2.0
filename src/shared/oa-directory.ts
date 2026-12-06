@@ -24,6 +24,8 @@ export interface DirectoryPerson {
   /** 是哪个部门的主管 */
   /** 是哪些部门的主管（部门的 key；后台新建的部门也可能在里面，WCP RD-04） */
   headOf: string[];
+  /** 头像（CH1；没换过为空） */
+  avatarUrl: string | null;
 }
 
 export interface DirectoryDepartment {

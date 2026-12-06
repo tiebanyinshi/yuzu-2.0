@@ -26,6 +26,7 @@ import {
   registerOaAttachmentRoutes,
   registerOaAttendanceDailyRoutes,
   registerOaDirectoryRoutes,
+  registerOaProfileRoutes,
   registerOaFaceRoutes,
   registerOaImGroupRoutes,
   registerOaImRoutes,
@@ -207,6 +208,8 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
   registerDailySensitiveRoutes(app, deps);
   registerOaPayrollRoutes(app, deps);
   registerOaDirectoryRoutes(app, deps);
+  // 个人资料与头像（店主 2026-12-06 CH1、CH6）：放行哪几条由员工小程序线在 allowlist.ts 里加
+  registerOaProfileRoutes(app, deps);
   registerTrainingRoutes(app, deps);
   // 汤崎学堂的员工端（只放行 allowlist.ts 里的；管理端一律 404）。课时的回包附上解析好的块：
   // 解析用学堂自己的 parseAcademyMarkup（网页的课件页也是它），小程序不另写一份
