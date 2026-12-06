@@ -300,7 +300,7 @@ export function FacePanel({ busy, open, onFrames }: { busy: boolean; open: boole
     if (cam !== 'ready' || busy || capturing) return;
     const outcome = await capture(false).catch(() => null);
     // 手动刷过了：跟前这个人自动的不再认（等他走开）
-    auto.current = autoSettle(auto.current);
+    auto.current = autoSettle(auto.current, Date.now());
     if (outcome) setShown(outcome.shown);
   };
   // 结果那条字：自动刷脸时留到这个人走开（循环里收）；跟前没人、或没开自动时过几秒自己收

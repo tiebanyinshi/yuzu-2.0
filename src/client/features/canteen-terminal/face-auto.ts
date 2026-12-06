@@ -1,7 +1,10 @@
 // 自动刷脸什么时候抓帧（8.4.x，docs/FACE_V2.md 第 11.2 节）：纯计算，用例直接测（tests/canteen-face-auto.test.ts）。
 // 终端每隔一小会儿在浏览器里找一次脸，把结果一步一步喂进来（autoStep）：
 //   · 有人站到跟前（脸够大）、站定了 → 抓帧（fire），一个人只抓一次；
-//   · 认出来了、或者没认出来又试过了 → 不再抓，等他走开（没有够大的脸一阵子）或换了下一个人（脸一下子挪了位置）；
+//   · 认出来了、或者没认出来又试过了 → 不再抓，等他走开（没有够大的脸一阵子）或换了下一个人；
+//   · 换没换人（sameSubject）：排队时下一位常常沿同一个位置顶上来，画面里一直有脸、中心也没怎么挪。所以除了看中心挪没挪，
+//     还看脸的大小有没有一下子变、出过结果以后有没有「先小后大」（后面的人往前走）；再加一条保底：出过结果的人还在跟前，
+//     隔 rearmMs 悄悄再认一次。宁可多认：同一个人再认只回「已打过」、不播报；漏认下一位则他怎么站都没反应；
 //   · 跟前并排两张差不多大的脸 → 不抓，提示一个一个来；后面排队的小脸不算。
 // 是不是本人、记不记都由门店系统判，这里只管「什么时候抓」。
 
@@ -34,6 +37,10 @@ export interface AutoState {
     nextAt: number | null;
     /** 抓了、结果还没回来 */
     waiting: boolean;
+    /** 什么时候出的结果（不再抓了）；还没出过为 null。从这时起隔 rearmMs 再认一次 */
+    settledAt: number | null;
+    /** 出过结果以后见过的最小脸宽：后面的人顶上来时，脸会先变小再变大 */
+    minW: number;
   } | null;
   /** 最近一次看到够大的脸 */
   lastSeenAt: number;
@@ -52,9 +59,9 @@ export function autoStep(prev: AutoState, frame: AutoFrame, now: number, canFire
   const rule = CANTEEN_FACE_AUTO;
   const front = frontFaces(frame.faces, CANTEEN_FACE.sideFaceRatio);
   const main = front[0];
+  const nearW = rule.minFaceRatio * frame.width;
   // 已经在跟前的人稍微退一点不算走开（门槛放宽两成），免得在边上来回跳
-  const near = !!main && main.box.w >= rule.minFaceRatio * (prev.subject ? 0.8 : 1) * frame.width;
-  if (!main || !near) {
+  if (!main || main.box.w < nearW * (prev.subject ? 0.8 : 1)) {
     // 没有够大的脸：走开一阵子才算走了（找脸偶尔漏一帧不算）
     const gone = !prev.subject || now - prev.lastSeenAt >= rule.leaveMs;
     const state: AutoState = gone ? { ...prev, subject: null } : prev;
@@ -63,14 +70,18 @@ export function autoStep(prev: AutoState, frame: AutoFrame, now: number, canFire
 
   let subject = prev.subject;
   let seq = prev.seq;
-  const c = center(main.box);
   if (subject) {
-    const p = center(subject.box);
-    const moved = Math.hypot(c.x - p.x, c.y - p.y) / Math.max(main.box.w, subject.box.w);
-    if (moved > rule.switchMove) subject = null;
-    else subject = { ...subject, box: main.box, steadySince: moved > rule.steadyMove ? now : subject.steadySince };
+    const moved = movedOf(subject.box, main.box);
+    if (!sameSubject(subject, main.box)) subject = null;
+    else subject = { ...subject, box: main.box, steadySince: moved > rule.steadyMove ? now : subject.steadySince, minW: Math.min(subject.minW, main.box.w) };
   }
-  if (!subject) subject = { id: ++seq, box: main.box, steadySince: now, tries: 0, nextAt: now, waiting: false };
+  if (!subject) {
+    // 换了人、但新来的还不够近（放宽的门槛只给原来那位）：上一位算走了，新来的等他走近
+    if (main.box.w < nearW) return { state: { ...prev, subject: null }, hint: 'far', fire: null };
+    subject = { id: ++seq, box: main.box, steadySince: now, tries: 0, nextAt: now, waiting: false, settledAt: null, minW: main.box.w };
+  }
+  // 保底：出过结果的人还在跟前，隔一阵再认一次（换了人没看出来时，下一位不会一直没反应）
+  if (subject.nextAt === null && !subject.waiting && subject.settledAt !== null && now - subject.settledAt >= rule.rearmMs) subject = { ...subject, nextAt: now, settledAt: null };
 
   if (front.length > 1) {
     // 跟前不止一个人：不抓，站定的计时重来
@@ -81,20 +92,40 @@ export function autoStep(prev: AutoState, frame: AutoFrame, now: number, canFire
   return { state: { subject, lastSeenAt: now, seq }, hint: hintOf(subject), fire: ready ? subject.id : null };
 }
 
+/** 脸的中心挪了多少个脸宽 */
+function movedOf(a: FaceBox, b: FaceBox): number {
+  const p = center(a);
+  const c = center(b);
+  return Math.hypot(c.x - p.x, c.y - p.y) / Math.max(a.w, b.w);
+}
+
+/** 这一刻跟前的脸还是不是原来那位（见文件开头「换没换人」） */
+function sameSubject(s: NonNullable<AutoState['subject']>, box: FaceBox): boolean {
+  const rule = CANTEEN_FACE_AUTO;
+  if (movedOf(s.box, box) > rule.switchMove) return false;
+  const size = box.w / s.box.w;
+  if (size > rule.sizeJump || size < 1 / rule.sizeJump) return false;
+  // 出过结果以后：脸比这期间最小的时候大了一截，是后面的人走上前来了
+  const settled = s.nextAt === null && !s.waiting;
+  return !(settled && box.w >= s.minW * rule.sizeJump);
+}
+
 function hintOf(s: NonNullable<AutoState['subject']>): AutoHint {
   return s.waiting ? 'busy' : s.nextAt === null ? 'done' : 'hold';
 }
 
-/** 抓的那一次有结果了：认出来、出错都不再抓（等他走开）；没认出来的再试 retries 次 */
+/** 抓的那一次有结果了：认出来、出错都不再抓（等他走开、换人，或隔 rearmMs 保底再认）；没认出来的再试 retries 次 */
 export function autoResult(prev: AutoState, subjectId: number, outcome: AutoOutcome, now: number): AutoState {
   const s = prev.subject;
   if (!s || s.id !== subjectId) return prev;
   const again = outcome === 'miss' && s.tries <= CANTEEN_FACE_AUTO.retries;
   // 再试之前要重新站定（steadySince 从现在算）：免得人已经转身走了还抓
-  return { ...prev, subject: { ...s, waiting: false, steadySince: now, nextAt: again ? now + CANTEEN_FACE_AUTO.retryMs : null } };
+  if (again) return { ...prev, subject: { ...s, waiting: false, steadySince: now, nextAt: now + CANTEEN_FACE_AUTO.retryMs } };
+  return { ...prev, subject: { ...s, waiting: false, steadySince: now, nextAt: null, settledAt: now, minW: s.box.w } };
 }
 
 /** 跟前这个人不再自动认（手动刷过了），等他走开 */
-export function autoSettle(prev: AutoState): AutoState {
-  return prev.subject ? { ...prev, subject: { ...prev.subject, waiting: false, nextAt: null } } : prev;
+export function autoSettle(prev: AutoState, now: number): AutoState {
+  const s = prev.subject;
+  return s ? { ...prev, subject: { ...s, waiting: false, nextAt: null, settledAt: now, minW: s.box.w } } : prev;
 }
