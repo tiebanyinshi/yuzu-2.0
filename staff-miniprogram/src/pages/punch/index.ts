@@ -103,6 +103,9 @@ function networkNone(): Promise<boolean> {
   });
 }
 
+/** AT6：这一次打卡选了「上班卡忘打了，这次打下班卡」（外勤补填时沿用） */
+let forgotIn = false;
+
 Page({
   data: {
     large: false,
@@ -300,6 +303,20 @@ Page({
 
   onPunch() {
     if (!this.data.fence.canPunch) return;
+    // AT6（店主 2026-12-06，主线 #253）：这一班还没打上班卡、已到下班打卡时段——先问这次算哪一张
+    if (today && today.nextPunch.askForgotIn) {
+      wx.showActionSheet({
+        alertText: '还没打上班卡，已经到了下班打卡的时间。这次打卡算哪一张？',
+        itemList: ['上班卡忘打了，这次打下班卡', '我现在才来上班（记迟到）'],
+        success: (r) => {
+          if (r.tapIndex === 0) {
+            this.punch(undefined, 'out');
+            wx.showToast({ title: '之后到「我的考勤」补上班卡', icon: 'none', duration: 2500 });
+          } else if (r.tapIndex === 1) this.punch();
+        },
+      });
+      return;
+    }
     this.punch();
   },
 
@@ -376,8 +393,10 @@ Page({
     });
   },
 
-  /** 打一张卡（outwork 给了就是外勤打卡） */
-  async punch(outwork?: { reason: string; photoId: number }) {
+  /** 打一张卡（outwork 给了就是外勤打卡；asOut：AT6 上班卡忘打了，这次记下班卡） */
+  async punch(outwork?: { reason: string; photoId: number }, asOut?: 'out') {
+    if (asOut) forgotIn = true;
+    else if (!outwork) forgotIn = false;
     if (this.data.busy || !me || !today) return;
     if (loadPending(me.staff.id, 'punch')) {
       this.showPending();
@@ -412,6 +431,8 @@ Page({
       const body: Record<string, unknown> = { clientKey: uuid(), storeId: me.store.id, device: deviceText() };
       if (where) Object.assign(body, { lat: where.lat, lng: where.lng, accuracy: where.accuracy });
       if (outwork) body.outwork = outwork;
+      // 外勤是被「不在范围内」拒了以后再填的：沿用刚才选的「上班卡忘打了」
+      if (forgotIn) body.as = 'out';
       // 要人脸的考勤组：先定位、再传自拍（与网页、门店系统的先后一样：先核对位置再比对人脸）；只有要人脸的才带 faceImageId
       if (today.group?.faceRequired && this.data.faceId) {
         body.faceChallengeId = this.data.faceId;
@@ -430,7 +451,15 @@ Page({
           return;
         }
       }
-      const op: PendingOp = { staffId: me.staff.id, kind: 'punch', key: String(body.clientKey), path: '/oa/attendance/punch', body, at: Date.now(), label: outwork ? '外勤打卡' : '打卡' };
+      const op: PendingOp = {
+        staffId: me.staff.id,
+        kind: 'punch',
+        key: String(body.clientKey),
+        path: '/oa/attendance/punch',
+        body,
+        at: Date.now(),
+        label: `${outwork ? '外勤打卡' : '打卡'}${forgotIn ? '（上班卡忘打，记下班卡）' : ''}`,
+      };
       await this.send(op);
     } finally {
       this.setData({ busy: false });
@@ -484,6 +513,11 @@ Page({
       } else if (isApiError(e) && (FACE_RETAKE_CODES.indexOf(e.code) >= 0 || e.code === 'ATTACHMENT_INVALID')) {
         // 对不上、刷脸过期或用过了、自拍没传上：清掉，重刷（重拍）一次再打
         this.setData({ selfie: '', faceId: '', faceNote: '', actionError: e.message });
+      } else if (isApiError(e) && e.code === 'PUNCH_AS_OUT_NOT_ALLOWED') {
+        // 这时候已经不能「先打下班卡」了（有了上班卡、换了班、还没到下班时段）：照门店系统重新取一次再打
+        forgotIn = false;
+        this.setData({ actionError: e.message });
+        await this.load();
       } else if (isApiError(e) && (e.code === 'FACE_NOT_ENROLLED' || e.code === 'FACE_REQUIRED')) {
         // 人脸录入停用了、考勤组改成要人脸了：重新取今天的打卡页
         this.setData({ actionError: e.message });
