@@ -98,6 +98,16 @@ export function VipLockersCard() {
         （在「手牌与前台」建牌、改柜型）
       </p>
       <div className="mt-4">
+        <ConfirmCheck checked={draft.memberOnly} onChange={(v) => setDraft({ ...draft, memberOnly: v })}>
+          <span className="flex items-center gap-1.5" data-testid="vip-member-only">
+            <ShieldCheck className="size-4 text-pine" /> VIP 柜只许等级够的会员用
+          </span>
+          <span className="block text-[12.5px] font-normal text-ink-3">
+            关着（默认，店主 2026-12-05）：VIP 柜谁都能发，普通员工直接发、不用授权、不核验客人身份，团队发牌也一样；打开后散客、等级不够的会员要换普通柜或当场授权
+          </span>
+        </ConfirmCheck>
+      </div>
+      <div className="mt-3">
         <ConfirmCheck checked={draft.overrideEnabled} onChange={(v) => setDraft({ ...draft, overrideEnabled: v })}>
           <span className="flex items-center gap-1.5" data-testid="vip-override">
             <ShieldCheck className="size-4 text-pine" /> 允许当场授权散客或等级不够的会员使用 VIP 柜

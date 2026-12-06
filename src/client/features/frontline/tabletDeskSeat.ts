@@ -48,9 +48,11 @@ export interface SeatCtx {
 const chargeText = (p: MealEntryPreview) =>
   !p.period
     ? `${p.tagCode} 现在不是供餐时间`
-    : p.kind === 'included'
-      ? `${p.tagCode} 含餐折 0（${p.ticketName ?? '票'}含 ${p.allowance} 餐，这是第 ${p.used + 1} 餐）`
-      : `${p.tagCode} 照价 ${formatYuan(p.period.price)}（${p.allowance ? `含的 ${p.allowance} 餐用完了` : noMealText(p.ticketName)}）`;
+    : p.notSold
+      ? `${p.tagCode} ${p.notSold}`
+      : p.kind === 'included'
+        ? `${p.tagCode} 含餐折 0（${p.ticketName ?? '票'}含 ${p.allowance} 餐，这是第 ${p.used + 1} 餐）`
+        : `${p.tagCode} 照价 ${formatYuan(p.period.price)}（${p.allowance ? `含的 ${p.allowance} 餐用完了` : noMealText(p.ticketName)}）`;
 
 /** 选桌：选中的是后台启用的桌就用它；不是就问在哪一桌（列没开着的桌，或敲桌号） */
 async function pickTable(c: SeatCtx, preset: string | null): Promise<string | null> {

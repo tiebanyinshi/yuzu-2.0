@@ -409,6 +409,8 @@ export interface DiningGuest {
   tagCode: string;
   zone: 'male' | 'female';
   guest: string;
+  /** 入场时刻（1205-13：点单、吧台滴手牌也看得到入场时间与在场时长） */
+  checkedInAt: string;
   /** 这位客人点过、还没上的菜（可以催单、上菜、退菜） */
   pending: PendingDish[];
   /** 在住的客房（8.0.20 客房点餐）：有的话可以选「送到客房」，出品单上写房号；没住店是 null */

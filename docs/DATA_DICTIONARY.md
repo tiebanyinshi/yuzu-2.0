@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 527 张表、6296 列。
+共 527 张表、6302 列。
 
 ## 目录
 
@@ -964,7 +964,7 @@ R1.9 按实际时间补录纸质单（店主 2026-10-29 决定要做，见 docs/
 | revoked_by | bigint |  | 是 |  | staff | 撤下的人 |
 | revoked_at | timestamp with time zone |  | 是 |  |  | 撤下的时间 |
 | revoke_reason | text |  | 是 |  |  | 撤下的原因 |
-| rule | text |  | 是 |  |  | 8.2.8：系统按规则打的自动折扣（档 auto）是哪条规则：included_meal 含餐、buffet 自助、first_cup 首杯赠；人工打的为空 |
+| rule | text |  | 是 |  |  | 8.2.8：系统按规则打的自动折扣（档 auto）是哪条规则：included_meal 含餐、buffet 自助、first_cup 首杯赠、round_off 手牌结账自动抹零（迁移 854）；人工打的为空 |
 
 ### bill_line_moves
 
@@ -3096,6 +3096,7 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 | lock_kind | text |  | 是 |  |  | 8.2.27 锁定的原因类别：lost 挂失（客人弄丢）、unreturned 未交回（结了账没还牌）；手动锁的为空。解锁时清掉 |
 | lock_visit_id | bigint |  | 是 |  | visits | 8.2.27 挂失 / 未交回的是哪一次来访（找当时的客人）；解锁时清掉 |
 | cabinet_tier | text |  | 是 |  |  | 柜子类型（8.3.36 I10，店主 2026-12-04 扩为三种）：upper 上柜 / lower 下柜 / full 通柜；空 = 未单独指定（发卡台与手牌池按前台规则提示：VIP 柜默认为通柜，普通柜按牌号末位单双号提示，或不提示）。只做提示，发牌不按它自动分 |
+| placeholder_of | bigint |  | 是 |  | hand_tags | 1205-11：团队成员先离场收回手牌时，离场那一次来访换到的「离场占位牌」指向原来的实体手牌（停用、已删除、没有芯片号，发不出去）；实体手牌为空 |
 
 ### idempotency_keys
 
@@ -6915,6 +6916,7 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | star | smallint |  | 是 |  |  | 星级（1–10，8.2.2）：提成可以按星级定；与价格档（等级）分开，价格档照旧决定价格 |
 | card_uid | text |  | 是 |  |  | 8.2.27 技师工牌芯片号（泡池区刷工牌认技师）：写法同 hand_tags.card_uid；同一门店里不重复 |
 | staff_id | bigint |  | 是 |  | staff | 绑定的员工账号（技师 12.02）：这位员工在 WCP 提的请假审批通过后，同步成技师已批准的休假单；员工端看自己的上钟。没绑为空 |
+| listed | boolean |  |  | true |  | 挂牌（1205-10，8.3.91）：true 挂牌（默认，与升级前一样）；false 未挂牌——不能上牌、排班、派钟（服务端核对） |
 
 ### ticket_types
 
@@ -6934,6 +6936,10 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | updated_at | timestamp with time zone |  |  | now() |  |  |
 | meals_12h | smallint |  |  | 0 |  | 8.2.8：12 小时档含几餐（餐厅入口登记时抵扣，0 = 不含餐） |
 | meals_24h | smallint |  |  | 0 |  | 8.2.8：24 小时档（在店满 12 小时以后）含几餐 |
+| meal_periods | text[] |  |  | '{}'::text[] |  | 1205-00：含的那几餐限哪几个餐段（breakfast 早餐 / lunch 午餐 / dinner 晚餐 / supper 夜宵）；空 = 哪一段都算 |
+| meal_prices | jsonb |  |  | '{}'::jsonb |  | 1205-00：票不含这一餐（或含的吃满了）时这张票吃这一餐的价，餐段 → 分（正整数）；没写的照餐饮规则里那一段的价，那一段不单独卖的不能吃 |
+| window_start | smallint |  | 是 |  |  | 1205-00 时段票（夜间票）：从一天里的第几分钟起能入场、开票（门店时区）；空 = 不是时段票 |
+| window_end | smallint |  | 是 |  |  | 1205-00 时段票：到一天里的第几分钟为止（不含，不晚于开始的跨过午夜）；门票第一段到入场以后第一次到这一刻为止，之后每 12 小时一段 |
 
 ### visit_bill_adjustments
 

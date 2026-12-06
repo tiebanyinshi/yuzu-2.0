@@ -24,6 +24,12 @@
 #   · e2e-summary 复用 plan 阶段 playwright --list 的精确计数并逐单元核对，免去重装依赖与重跑 19 次 --list；
 #   · e2e / demo / canteen 仅本机回环跑测试，跳过 Brotli-11 预压缩（static 照旧完整 npm run build）；upgrade 仅编服务端。
 #
+# 2026-12-06（店主拍板，docs/TESTING.md 第 8.4 节）：
+#   · Draft PR 分级：草稿阶段仅跑 static + 核心回归（ALWAYS.integration + 门店电脑 flows.spec.ts），结论标「草稿快检」；
+#     转 Ready for review（ready_for_review）自动触发完整计划；加 ci:full 或 [ci full] 可提前全量；
+#   · 纯后端 PR 跳过平板两套尺寸（平板横屏 / 平板竖屏），改到前端/样式/e2e/依赖/CI 或 main 全量照跑全部 5 套尺寸；
+#   · 版本号改为 main 全量 CI 通过后由 release-tag.yml 自动递增末位并原子打标，PR 内不再手动改 package.json 撞号。
+#
 # 运行机：GitHub 托管。2026-11-03 曾改到门店 Mac mini 的自托管运行机，店主 2026-11-05 嫌太慢改回。
 name: CI
 
@@ -31,6 +37,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -63,6 +70,7 @@ jobs:
         id: plan
         env:
           EVENT: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft == true }}
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -70,6 +78,10 @@ jobs:
           if [ "$EVENT" != "pull_request" ]; then export TEST_PLAN_FULL="main 上的推送：每次合并后全量（版本标签只打在全量通过的提交上）"; fi
           if [ "$FULL_LABEL" = "true" ]; then export TEST_PLAN_FULL="PR 带 ci:full 标签：全量"; fi
           if git log -1 --format=%B "$HEAD_SHA" | grep -qiF '[ci full]'; then export TEST_PLAN_FULL="提交信息写了 [ci full]：全量"; fi
+          if [ "$EVENT" = "pull_request" ] && [ -z "${TEST_PLAN_FULL:-}" ]; then
+            export TEST_PLAN_SKIP_TABLET=1
+            if [ "$IS_DRAFT" = "true" ]; then export TEST_PLAN_DRAFT=1; fi
+          fi
           node scripts/test-plan.mjs --ci --base HEAD^1 --head HEAD
       - name: 算审查档位（docs/REVIEW.md 第 3 节：快审 / 标准 / 深审，Codex 审查 1 / 2 / 3 轮）
         id: tier
@@ -664,9 +676,9 @@ jobs:
             app.log
           retention-days: 7
 
-  # 整次 CI 的结论：写明是全量还是按改动挑选；该跑的 job 都要通过，按计划不跑的可以跳过
+  # 整次 CI 的结论：写明是全量、按改动挑选还是草稿快检；该跑的 job 都要通过，按计划不跑的可以跳过
   result:
-    name: CI 结论（${{ needs.plan.outputs.mode == 'full' && '全量' || '按改动挑选' }}）
+    name: CI 结论（${{ needs.plan.outputs.mode == 'full' && '全量' || (needs.plan.outputs.mode == 'draft' && '草稿快检' || '按改动挑选') }}）
     needs: [plan, static, integration, test, e2e, e2e-summary, demo, upgrade, canteen, miniprogram, staffmp]
     # 新提交推上来、旧的这次被取消时不跑（否则旧提交上会多一个看着像失败的结论）；其余情况都跑
     if: ${{ !cancelled() }}
@@ -697,6 +709,7 @@ jobs:
               console.log(`${ok ? "✓" : "✗"} ${job}: ${n.result}${planned ? "" : "（按计划不跑）"}`);
               if (!ok) bad.push(job);
             }
-            console.log(`方式：${plan.mode === "full" ? "全量" : "按改动挑选"}；风险：${plan.risk ?? "（没算出来）"}；审查档位：${plan.review_tier ?? "（没算出来）"}（docs/REVIEW.md）`);
+            const modeLabel = plan.mode === "full" ? "全量" : plan.mode === "draft" ? "草稿快检（转 Ready for review 后跑完整计划）" : "按改动挑选";
+            console.log(`方式：${modeLabel}；风险：${plan.risk ?? "（没算出来）"}；审查档位：${plan.review_tier ?? "（没算出来）"}（docs/REVIEW.md）`);
             if (bad.length) { console.error(`::error::这些 job 没通过：${bad.join("、")}`); process.exit(1); }
           '

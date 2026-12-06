@@ -49,6 +49,8 @@ export async function couponLines(db: Db, billIds: number[]): Promise<CouponLine
     LEFT JOIN space_usages su ON su.id = uc.usage_id
     LEFT JOIN spaces sp ON sp.id = su.space_id
     WHERE l.bill_id IN ${db(billIds)} AND l.status = 'active'
+      -- 服务费那一行（手牌结账 1205-00、桌台结账 8.1.39）不再用券、次卡、会员折扣（与结账核对一致：核对时服务费还没挂上）
+      AND l.charge_kind IS DISTINCT FROM 'service_fee'
       -- 单项打过折的明细（8.2.1）不再用券、次卡、会员折扣（不打折上折，docs/V8221_CASHIER.md 第 1.3 节）
       AND NOT EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active')
       -- 团购券抵掉的明细（8.3.34 I19）也不再用：收款前登记着的，和结账时记成团购券记录的（门票那一行结账时才有，记在记录上）

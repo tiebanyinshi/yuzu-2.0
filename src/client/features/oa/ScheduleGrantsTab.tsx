@@ -21,7 +21,8 @@ import {
   type ScheduleGrantStatus,
   type ScheduleScopeType,
 } from '@shared/oa';
-import { positionLabel } from '@shared/positions';
+import { departmentName, positionLabel } from '@shared/positions';
+import { departmentOfPosition } from '@shared/oa';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
@@ -33,6 +34,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { StaffPicker } from '../../components/StaffPicker';
 
 const GRANTS_KEY = ['oa', 'schedule-grants'] as const;
 
@@ -418,14 +420,15 @@ function CreateGrantDialog({
           </Notice>
         )}
         <Field label="被授权员工">
-          <Select value={granteeId} onChange={(e) => setGranteeId(e.target.value ? Number(e.target.value) : '')} data-testid="grant-grantee">
-            <option value="">请选择员工</option>
-            {grantees.map((c) => (
-              <option key={c.staffId} value={c.staffId}>
-                {c.name}（{positionLabel(c.position)}）
-              </option>
-            ))}
-          </Select>
+          <StaffPicker
+            value={granteeId || null}
+            people={grantees.map((c) => ({ id: c.staffId, name: c.name, department: departmentName(departmentOfPosition(c.position)), note: positionLabel(c.position) }))}
+            onChange={(id) => setGranteeId(id)}
+            placeholder="请选择员工"
+            title="被授权员工"
+            className="w-full"
+            testId="grant-grantee"
+          />
         </Field>
 
         <Field label="授出权限点（不可转授；编排或发布自动含查看）">

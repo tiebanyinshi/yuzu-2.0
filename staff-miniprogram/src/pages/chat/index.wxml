@@ -10,18 +10,22 @@
     <view class="gutter thread">
       <view wx:if="{{hasMore}}" class="more" bindtap="onMore" aria-role="button">{{loadingMore ? '正在取…' : '查看更早的消息'}}</view>
       <block wx:for="{{bubbles}}" wx:key="id">
+        <view wx:if="{{item.sep}}" class="sep t-caption num">{{item.sep}}</view>
         <view wx:if="{{item.system || item.revoked}}" class="system t-caption">{{item.text}}</view>
         <view wx:else class="msg {{item.mine ? 'mine' : ''}}">
-          <view wx:if="{{!item.mine && group}}" class="sender t-caption">{{item.sender}}</view>
-          <view class="bubble {{item.mentionMe ? 'at-me' : ''}}" data-id="{{item.id}}" bindlongpress="onLongPress">
-            <view wx:if="{{item.kind === 'text'}}" class="text" user-select="{{true}}">{{item.text}}</view>
-            <view wx:elif="{{item.kind === 'image'}}" data-id="{{item.id}}" bindtap="onAttachment" aria-role="button" aria-label="看大图">
-              <image wx:if="{{item.thumb}}" class="pic" src="{{item.thumb}}" mode="widthFix" />
-              <view wx:else class="text">[图片]</view>
+          <view class="avatar" hover-class="pressed" hover-stay-time="120" data-sid="{{item.senderId}}" bindtap="onAvatar" aria-role="button" aria-label="看{{item.sender}}的资料">{{item.initial}}</view>
+          <view class="msg-body">
+            <view wx:if="{{!item.mine && group}}" class="sender t-caption">{{item.sender}}</view>
+            <view class="bubble {{item.mentionMe ? 'at-me' : ''}} {{menu && menu.id === item.id ? 'held' : ''}}" data-id="{{item.id}}" bindlongpress="onLongPress">
+              <view wx:if="{{item.kind === 'text'}}" class="text" user-select="{{true}}">{{item.text}}</view>
+              <view wx:elif="{{item.kind === 'image'}}" data-id="{{item.id}}" bindtap="onAttachment" aria-role="button" aria-label="看大图">
+                <image wx:if="{{item.thumb}}" class="pic" src="{{item.thumb}}" mode="widthFix" />
+                <view wx:else class="text">[图片]</view>
+              </view>
+              <view wx:else class="file" data-id="{{item.id}}" bindtap="onAttachment" aria-role="button">[文件] {{item.fileName}}</view>
             </view>
-            <view wx:else class="file" data-id="{{item.id}}" bindtap="onAttachment" aria-role="button">[文件] {{item.fileName}}</view>
+            <view wx:if="{{item.mentionMe}}" class="meta t-caption at">@我</view>
           </view>
-          <view class="meta t-caption num">{{item.time}}<text wx:if="{{item.mentionMe}}" class="at"> · @我</text></view>
         </view>
       </block>
       <view wx:if="{{receipt}}" class="receipt t-caption {{group ? 'tappable' : ''}}" bindtap="onReceipt" aria-role="{{group ? 'button' : 'text'}}">{{receipt}}<text wx:if="{{group}}"> ›</text></view>
@@ -50,6 +54,12 @@
       </block>
     </view>
   </block>
+
+  <view wx:if="{{menu}}" class="menu-mask" bindtap="onCloseMenu" catchtouchmove="noop">
+    <view class="pop {{menu.mine ? 'pop-mine' : ''}}" style="top: {{menu.top}}px" catchtap="noop" role="menu">
+      <view wx:for="{{menu.items}}" wx:key="*this" class="pop-item" hover-class="pop-pressed" hover-stay-time="80" data-what="{{item}}" catchtap="onMenu" aria-role="menuitem">{{item}}</view>
+    </view>
+  </view>
 
   <view wx:if="{{readersOpen}}" class="mask" bindtap="onCloseReaders">
     <view class="sheet" catchtap="noop" role="dialog" aria-label="已读名单">

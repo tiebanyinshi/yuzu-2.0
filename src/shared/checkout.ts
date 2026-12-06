@@ -4,7 +4,11 @@
 //   票价 = ⌊n / 2⌋ × 24 小时档 + （n 为奇数时再加一个 12 小时档）。
 //   例：不含餐 499 → 599 → 1098 → 1198 → 1697。
 // 跳档宽限（❓6，默认 0）：每个 12 小时的分界点之后多少分钟内不跳档。
+// 时段票（1205-00 夜间票，店主 2026-12-05）：只能在票种的时段里入场；第一段到入场以后第一次到时段结束的那一刻为止，之后照旧每 12 小时一段，
+//   宽限照旧加在每个分界点上。前后端、结账、看板都经这里的 priceTicket 算（R36：页面与服务端同一个数）。
 
+import { minuteOfDay } from './business-date';
+import type { MealPeriodKey } from './dining-meals';
 import { parseYuan } from './money';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from './labels';
 import type { BackfillMark } from './backfill';
@@ -27,11 +31,56 @@ export interface TicketType {
   /** 含几餐（8.2.8）：12 小时档 / 24 小时档各含几餐（餐厅入口登记时抵扣），0 = 不含餐 */
   meals12h: number;
   meals24h: number;
+  /** 含的那几餐限哪几个餐段（1205-00）；空 = 哪一段都算 */
+  mealPeriods: MealPeriodKey[];
+  /** 票不含这一餐（或含的吃满了）时这张票吃这一餐的价（分，1205-00）；没写的照餐饮规则里那一段的价 */
+  mealPrices: Partial<Record<MealPeriodKey, number>>;
+  /** 时段票（1205-00 夜间票）：一天里的第几分钟起、到第几分钟止（门店时区，结束不晚于开始的跨过午夜）；不是时段票两个都为 null */
+  windowStart: number | null;
+  windowEnd: number | null;
 }
 
-/** 在店时长 → 段数（每 12 小时一段，不足一段按一段，至少 1 段）；宽限分钟内不跳档 */
-export function ticketSegments(stayMs: number, graceMinutes: number): number {
-  return Math.max(1, Math.ceil((stayMs - graceMinutes * 60_000) / TICKET_SEGMENT_MS));
+/** 时段票的时段（一天里的第几分钟，end ≤ start 的跨过午夜），timeZone 是门店时区 */
+export interface TicketWindow {
+  start: number;
+  end: number;
+  timeZone: string;
+}
+
+const DAY_MS = 24 * 3_600_000;
+
+/** 票种的时段（不是时段票为 null） */
+export const ticketWindowOf = (t: { windowStart: number | null; windowEnd: number | null }, timeZone: string): TicketWindow | null =>
+  t.windowStart === null || t.windowEnd === null ? null : { start: Number(t.windowStart), end: Number(t.windowEnd), timeZone };
+
+/** 这一刻在不在时段里（含开始那一分钟，不含结束那一分钟） */
+export function inTicketWindow(w: TicketWindow, at: Date): boolean {
+  const m = minuteOfDay(at, w.timeZone);
+  return w.start < w.end ? m >= w.start && m < w.end : m >= w.start || m < w.end;
+}
+
+/** 时段写成「21:00–次日 11:00」 */
+export function ticketWindowText(w: Pick<TicketWindow, 'start' | 'end'>): string {
+  const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  return `${hm(w.start)}–${w.end <= w.start ? '次日 ' : ''}${hm(w.end)}`;
+}
+
+/** 第一段多长（毫秒）：时段票到入场以后第一次到时段结束的那一刻（入场正好在结束那一刻的算到第二天），别的 12 小时 */
+export function firstSegmentMs(checkedInAt: string | Date, window: TicketWindow | null = null): number {
+  if (!window) return TICKET_SEGMENT_MS;
+  const t = new Date(checkedInAt);
+  const intoDay = minuteOfDay(t, window.timeZone) * 60_000 + (t.getTime() % 60_000);
+  const ms = (((window.end * 60_000 - intoDay) % DAY_MS) + DAY_MS) % DAY_MS;
+  return ms === 0 ? DAY_MS : ms;
+}
+
+/**
+ * 在店时长 → 段数（每 12 小时一段，不足一段按一段，至少 1 段）；宽限分钟内不跳档。
+ * firstMs：第一段多长（时段票到时段结束，见 firstSegmentMs；默认 12 小时，与原来一样）
+ */
+export function ticketSegments(stayMs: number, graceMinutes: number, firstMs = TICKET_SEGMENT_MS): number {
+  const over = stayMs - graceMinutes * 60_000 - firstMs;
+  return over <= 0 ? 1 : 1 + Math.ceil(over / TICKET_SEGMENT_MS);
 }
 
 export function ticketPrice(t: Pick<TicketType, 'price12h' | 'price24h'>, segments: number): number {
@@ -49,9 +98,9 @@ export function ticketTierLabel(segments: number): string {
   return parts.join(' + ');
 }
 
-/** 下一次跳档的时刻：当前段数对应的分界点 + 宽限 */
-export function nextTicketJumpAt(checkedInAt: string | Date, segments: number, graceMinutes: number): Date {
-  return new Date(new Date(checkedInAt).getTime() + segments * TICKET_SEGMENT_MS + graceMinutes * 60_000);
+/** 下一次跳档的时刻：当前段数对应的分界点 + 宽限（时段票的第一个分界点是时段结束的那一刻） */
+export function nextTicketJumpAt(checkedInAt: string | Date, segments: number, graceMinutes: number, window: TicketWindow | null = null): Date {
+  return new Date(new Date(checkedInAt).getTime() + firstSegmentMs(checkedInAt, window) + (segments - 1) * TICKET_SEGMENT_MS + graceMinutes * 60_000);
 }
 
 /** 免票：两档票价都为 0（例如「儿童免票（1 米以下）」） */
@@ -80,11 +129,12 @@ export const effectiveSegments = (rawSegments: number, segmentsDelta: number) =>
 
 /**
  * 按在店时长计算一位客人的门票。segmentsDelta：收银台一键降档（8.3.31 I16，来访的 ticket_segments_delta）——
- * 在算出的档数上降几档，segments、amount 是降完的；下一次跳档的时刻照在店时长算，跳了以后照样降这几档
+ * 在算出的档数上降几档，segments、amount 是降完的；下一次跳档的时刻照在店时长算，跳了以后照样降这几档。
+ * window：时段票（1205-00 夜间票）的时段，第一段到时段结束为止（ticketWindowOf 取；不是时段票不带）
  */
-export function priceTicket(t: Pick<TicketType, 'price12h' | 'price24h'>, checkedInAt: string | Date, at: Date, graceMinutes: number, segmentsDelta = 0) {
+export function priceTicket(t: Pick<TicketType, 'price12h' | 'price24h'>, checkedInAt: string | Date, at: Date, graceMinutes: number, segmentsDelta = 0, window: TicketWindow | null = null) {
   const stayMs = Math.max(0, at.getTime() - new Date(checkedInAt).getTime());
-  const rawSegments = ticketSegments(stayMs, graceMinutes);
+  const rawSegments = ticketSegments(stayMs, graceMinutes, firstSegmentMs(checkedInAt, window));
   const segments = effectiveSegments(rawSegments, segmentsDelta);
   return {
     segments,
@@ -92,7 +142,7 @@ export function priceTicket(t: Pick<TicketType, 'price12h' | 'price24h'>, checke
     segmentsDelta: Math.min(0, segmentsDelta),
     amount: ticketPrice(t, segments),
     stayMinutes: Math.floor(stayMs / 60_000),
-    nextJumpAt: nextTicketJumpAt(checkedInAt, rawSegments, graceMinutes).toISOString(),
+    nextJumpAt: nextTicketJumpAt(checkedInAt, rawSegments, graceMinutes, window).toISOString(),
     nextAmount: ticketPrice(t, effectiveSegments(rawSegments + 1, segmentsDelta)),
   };
 }
@@ -327,9 +377,18 @@ export interface CheckoutPreview {
     roomFees: { room: string; chargedMinutes: number; amount: number }[];
     /** 这位客人账单上单项打折折掉的钱（8.2.1）；amount 照旧是原价算的 */
     lineDiscount?: number;
+    /** 手牌结账的服务费（门店需求 1205-00，前台规则配了才有；结账时挂一行「服务费 10%」）：已算进 amount；升级前的服务端没有这一项 */
+    serviceFee?: number;
     amount: number;
   }[];
   totalAmount: number;
+  /** 服务费的比例（万分之几，0 = 不收）；升级前的服务端没有这一项 */
+  serviceFeeBp?: number;
+  /**
+   * 自动抹零（门店需求 1205-18）：抹零的档与能记的行；页面按收款里的会员折扣、券、团购券、优惠用 @shared/frontdesk-billing 的 checkoutRoundOff
+   * 算这次抹多少（与结账同一个算法），收款只要收 totalAmount − lineDiscountAmount − 抹零。升级前的服务端没有这一项（不抹）
+   */
+  roundOff?: import('./frontdesk-billing').RoundOffPlan;
   /**
    * 单项打折合计（8.2.1，docs/V8221_CASHIER.md）：结账时自动记一笔「单项折扣」，收款只要收 totalAmount − lineDiscountAmount；
    * 升级前的服务端没有这一项（按 0）

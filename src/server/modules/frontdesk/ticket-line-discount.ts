@@ -119,7 +119,7 @@ export async function discountTicket(deps: Deps, visitId: number, raw: unknown, 
     const tagCode = tag?.code ?? '';
     assertBillUnlocked(visit, tagCode);
     const day = await businessDate(tx, deps, at);
-    const ticket = await visitTicket(tx, visitId, at, day);
+    const ticket = await visitTicket(tx, visitId, at, day, deps.config.timezone);
     if (!ticket) throw conflict('TICKET_REQUIRED', `手牌 ${tagCode} 还没选票种，先选票种再打折`);
     const listAmount = ticket.amount;
     if (listAmount <= 0) throw conflict('TICKET_FREE', `手牌 ${tagCode} 的门票不收钱，不用打折`);

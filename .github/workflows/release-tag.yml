@@ -1,11 +1,18 @@
-# 版本标签：main 上的 CI 通过后，按 package.json 的版本号创建 vX.Y.Z 标签（已有同名标签时跳过）。
-# 发版只需在 PR 里改版本号；合并到 main、CI 通过后自动打标签，部署脚本 scripts/update.sh 按标签更新。
+# 版本标签（店主 2026-12-06 改为合并后自动递增末位版本号，docs/TESTING.md 第 8.4 节、docs/COLLAB.md）：
+#   · 日常 PR 不再手动改 package.json / package-lock.json 版本号，消除多分支并行撞号顺延与连环重跑 CI；
+#   · main 上的全量 CI 通过后：
+#       1) 若该提交已带 vX.Y.Z 标签：跳过；
+#       2) 若 PR 已主动把 package.json 改到尚未打标的新版本（如中版本 8.4.0 或在途旧 PR）：照旧直接打 vX.Y.Z 标签；
+#       3) 若 package.json 的版本号已存在标签：由 scripts/ci/next-release.mjs 判断距上一标签是否有服务端/构建/运维/依赖改动
+#          （纯文档、发版记录、小程序包、纯测试或 CI 不递增，防发版记录自循环；支持 [release] / [skip release]）；
+#          需要递增且该提交仍是 origin/main 最新提交时，自动更新 package.json 与 package-lock.json、提交
+#          `chore(release): vX.Y.(Z+1) [skip ci]`（GITHUB_TOKEN + [skip ci] 双重防递归触发 CI），并 `git push --atomic`
+#          原子推送 main 与标签（若推送瞬间有新 PR 合入，自动退让不留孤儿标签，由最新提交的 CI 完成后统一递增）。
 #
-# 也可以在 Actions 页面手动运行（「版本标签」→ Run workflow）：
-# - 什么都不填：按当前 main 的版本号给当前 main 补打标签（原来的用法）；
-# - 填「版本号」（例如 v0.7.24）：补打以前漏掉的标签，自动找 main 上这个版本号第一次出现的提交（发版合并提交）；
-# - 再填「提交」：打在指定的提交上——必须在 main 上、且那个提交的 package.json 版本号就是填的版本号，否则不打。
-# 云端开发会话推不了标签（Claude Code 的 GitHub 代理只放行分支推送），漏打的标签用这里补（v0.7.30 加）。
+# 手动运行（「版本标签」→ Run workflow）：
+#   · 填「版本号」（例如 v8.3.86）：补打漏掉的标签（可选填「提交」）；
+#   · 都不填且不勾选 bump_patch：若当前 main 的版本号未打标则补打；
+#   · 都不填且勾选 bump_patch：在当前 main 最新提交上强制递增末位版本号并原子打标。
 name: 版本标签
 
 on:
@@ -16,13 +23,18 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 补打哪个版本号（例如 v0.7.24）；不填就按当前 main 的版本号打在当前 main 上
+        description: 补打哪个版本号（例如 v8.3.86）；不填就按当前 main 处理
         required: false
         default: ''
       commit:
         description: 打在哪个提交上（可不填：自动找 main 上这个版本号第一次出现的提交）
         required: false
         default: ''
+      bump_patch:
+        description: 若当前 main 版本号已打标，是否强制递增末位版本号并提交+打标（仅 version/commit 均为空时生效）
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -39,40 +51,45 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
+      EVENT: ${{ github.event_name }}
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      RUN_ID: ${{ github.event.workflow_run.id || github.run_id }}
       INPUT_VERSION: ${{ github.event.inputs.version }}
       INPUT_COMMIT: ${{ github.event.inputs.commit }}
+      INPUT_BUMP_PATCH: ${{ github.event.inputs.bump_patch }}
     steps:
       - uses: actions/checkout@v5
         with:
-          # 补打旧版本要在 main 的历史里找提交
+          # 固定检出本次通过全量 CI 的提交（不检出可能尚未过 CI 的更新 main 提交）；保留完整标签与历史
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
-      - name: 创建缺少的版本标签
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: 创建或自动递增版本标签
         run: |
           set -euo pipefail
+          git fetch --quiet --tags origin main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           version_at() {
             git show "$1:package.json" | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{console.log(JSON.parse(s).version)})'
           }
-          if [ -z "${INPUT_VERSION}" ]; then
-            if [ -n "${INPUT_COMMIT}" ]; then
-              echo "只填了提交没填版本号：请同时填版本号（例如 v0.7.24）"
-              exit 1
-            fi
-            sha="${SHA}"
-          else
+
+          # ── 手动指定版本号补打（保持原有行为） ──
+          if [ -n "${INPUT_VERSION}" ]; then
             want="${INPUT_VERSION#v}"
             if ! [[ "${want}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "版本号格式不对：${INPUT_VERSION}（应为 v0.7.24 这样）"
+              echo "版本号格式不对：${INPUT_VERSION}（应为 v8.3.86 这样）"
               exit 1
             fi
-            git fetch --quiet origin main
             if [ -n "${INPUT_COMMIT}" ]; then
               if ! sha="$(git rev-parse --verify --quiet "${INPUT_COMMIT}^{commit}")"; then
                 echo "找不到提交 ${INPUT_COMMIT}"
                 exit 1
               fi
             else
-              # main 的主线上改过 package.json 的提交里，第一个版本号等于要补的版本号的（即发版的合并提交）
               sha=""
               for c in $(git rev-list --first-parent --reverse origin/main -- package.json); do
                 if [ "$(version_at "${c}")" = "${want}" ]; then
@@ -85,24 +102,120 @@ jobs:
                 exit 1
               fi
             fi
+            if ! git merge-base --is-ancestor "${sha}" origin/main; then
+              echo "提交 ${sha} 不在 main 上，不打标签（只给 main 上的提交打版本标签）"
+              exit 1
+            fi
+            have="$(version_at "${sha}")"
+            if [ "${have}" != "${want}" ]; then
+              echo "提交 ${sha} 的 package.json 版本号是 ${have}，不是 ${want}，不打标签"
+              exit 1
+            fi
+            tag="v${have}"
+            if [ -n "$(git ls-remote --tags origin "refs/tags/${tag}")" ]; then
+              echo "标签 ${tag} 已存在，跳过"
+              exit 0
+            fi
+            git tag -a "${tag}" -m "柚子 yuzu ${tag}" "${sha}"
+            git push origin "refs/tags/${tag}"
+            echo "已补打标签 ${tag} → ${sha}" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
-          # 只给 main 上的提交打版本标签（手动运行时「Use workflow from」能选别的分支，这里一律核对）
+
+          if [ -n "${INPUT_COMMIT}" ]; then
+            echo "只填了提交没填版本号：请同时填版本号（例如 v8.3.86）"
+            exit 1
+          fi
+
+          sha="${SHA}"
           if ! git merge-base --is-ancestor "${sha}" origin/main; then
             echo "提交 ${sha} 不在 main 上，不打标签（只给 main 上的提交打版本标签）"
             exit 1
           fi
-          have="$(version_at "${sha}")"
-          if [ -n "${INPUT_VERSION}" ] && [ "${have}" != "${want}" ]; then
-            echo "提交 ${sha} 的 package.json 版本号是 ${have}，不是 ${want}，不打标签"
-            exit 1
-          fi
-          tag="v${have}"
-          if [ -n "$(git ls-remote --tags origin "refs/tags/${tag}")" ]; then
-            echo "标签 ${tag} 已存在，跳过"
+
+          existing_at_sha="$(git tag --points-at "${sha}" --list 'v[0-9]*' | head -n 1 || true)"
+          if [ -n "${existing_at_sha}" ]; then
+            echo "提交 ${sha} 已有标签 ${existing_at_sha}，跳过"
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "${tag}" -m "柚子 yuzu ${tag}" "${sha}"
-          git push origin "refs/tags/${tag}"
-          echo "已创建标签 ${tag} → ${sha}"
+
+          have="$(version_at "${sha}")"
+          tag="v${have}"
+          # ── PR 已手动更新到未打标的新版本（如中版本 8.4.0 或在途旧 PR）：直接打标 ──
+          if [ -z "$(git ls-remote --tags origin "refs/tags/${tag}")" ]; then
+            git tag -a "${tag}" -m "柚子 yuzu ${tag}" "${sha}"
+            git push origin "refs/tags/${tag}"
+            echo "已创建标签 ${tag} → ${sha}（PR 已指定版本号）" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # ── package.json 的版本号已打过标：手动默认跳过（勾选 bump_patch 时递增）；workflow_run 按改动自动递增 ──
+          if [ "${EVENT}" = "workflow_dispatch" ] && [ "${INPUT_BUMP_PATCH}" != "true" ]; then
+            echo "标签 ${tag} 已存在，跳过（如需强制递增末位并打标，请勾选 bump_patch）"
+            exit 0
+          fi
+
+          # 先确认 sha 仍是 origin/main 最新提交并严格检出 CI 已验证的 sha，再执行仓库里的任何脚本（Codex 安全审查 P1）
+          origin_tip="$(git rev-parse origin/main)"
+          if [ "${sha}" != "${origin_tip}" ]; then
+            echo "origin/main 已前进到 ${origin_tip:0:8}（本次验证的是 ${sha:0:8}），等待最新提交的 CI 通过后统一自动递增版本号" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git checkout --quiet --detach "${sha}"
+          if [ ! -f scripts/ci/next-release.mjs ]; then
+            echo "提交 ${sha:0:8} 尚未包含 scripts/ci/next-release.mjs，跳过自动递增"
+            exit 0
+          fi
+
+          last_tag="$(git tag --merged "${sha}" --sort=-v:refname --list 'v[0-9]*' | head -n 1 || true)"
+          if [ "${EVENT}" = "workflow_dispatch" ] && [ "${INPUT_BUMP_PATCH}" = "true" ]; then
+            next_ver="$(node --input-type=module -e "
+              import { execFileSync } from 'node:child_process';
+              import { computeNextPatchVersion } from './scripts/ci/next-release.mjs';
+              const tags = execFileSync('git', ['tag', '--list', 'v[0-9]*'], { encoding: 'utf8' }).split('\n').filter(Boolean);
+              console.log(computeNextPatchVersion(process.argv[1], tags));
+            " "${have}")"
+            reason="手动勾选 bump_patch 强制递增"
+          else
+            decision_json="$(node scripts/ci/next-release.mjs decide --base "${last_tag}" --head "${sha}")"
+            echo "自动发版判断（base=${last_tag:-HEAD^1} → head=${sha:0:8}）：${decision_json}"
+            should_bump="$(node -e 'console.log(JSON.parse(process.argv[1]).bump ? "true" : "false")' "${decision_json}")"
+            reason="$(node -e 'console.log(JSON.parse(process.argv[1]).reason)' "${decision_json}")"
+            next_ver="$(node -e 'console.log(JSON.parse(process.argv[1]).nextVersion)' "${decision_json}")"
+            if [ "${should_bump}" != "true" ]; then
+              echo "跳过自动递增：${reason}" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+
+          next_tag="v${next_ver}"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/${next_tag}")" ]; then
+            echo "目标标签 ${next_tag} 已存在于远端，跳过"
+            exit 0
+          fi
+
+          node scripts/ci/next-release.mjs apply "${next_ver}"
+          changed_list="$(git diff --name-only | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+          if [ "${changed_list}" != "package-lock.json package.json" ]; then
+            echo "预期仅修改 package-lock.json 与 package.json，实际为：${changed_list}"
+            exit 1
+          fi
+
+          git add package.json package-lock.json
+          git commit -m "chore(release): ${next_tag} [skip ci]" \
+            -m "基于通过全量 CI 的 main 提交 ${sha}（run ${RUN_ID}）自动递增末位版本号并打标。依据：${reason}。"
+          bump_sha="$(git rev-parse HEAD)"
+          git tag -a "${next_tag}" -m "柚子 yuzu ${next_tag} (verified ${sha:0:8})" "${bump_sha}"
+
+          if git push --atomic origin "HEAD:refs/heads/main" "refs/tags/${next_tag}"; then
+            echo "已自动发版：${next_tag} → ${bump_sha}（全量 CI 验证源提交 ${sha}，${reason}）" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            git fetch --quiet origin main
+            new_tip="$(git rev-parse origin/main)"
+            if [ "${new_tip}" != "${sha}" ]; then
+              echo "推送瞬间 origin/main 已前进到 ${new_tip:0:8}，原子推送已取消（未留孤儿标签），等待最新提交 CI 完成后自动递增" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "推送 ${next_tag} 失败且 origin/main 未变化"
+            exit 1
+          fi

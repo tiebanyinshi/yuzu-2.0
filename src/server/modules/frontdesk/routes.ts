@@ -10,6 +10,8 @@ import { INVOICE_QR_BASE_URL, INVOICE_QR_BASE_URL_MAX } from '@shared/sales-invo
 import { getVisitsBatch } from './visits-batch';
 import { HKD_RATE_MAX_PPM, HKD_RATE_MIN_PPM } from '@shared/cashier-v8230';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
+import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
+import { ROUND_OFF_MODES } from '@shared/frontdesk-billing';
 import { PRICE_TIERS } from '@shared/catalog';
 import { checkoutDaySummary } from '../settlement';
 import type { Deps } from '../../lib/context';
@@ -139,6 +141,13 @@ const RulesInput = z.object({
     .transform((s) => s.replace(/\/+$/, '')),
   // 8.3.36 I10，店主 2026-12-04 扩为三种：没设柜子类型的手牌按规则提示（VIP 柜为通柜，普通柜按单双号；none 不提示）
   cabinetParity: z.enum(CABINET_PARITIES, '请选柜子类型的提示规则'),
+  // 门店需求 1205-00 / 1205-18：手牌结账的服务费（万分之几，0 = 不收，最多 30%）与自动抹零的档
+  serviceFeeBp: z
+    .number('服务费比例不正确')
+    .int('服务费比例不正确')
+    .min(0, '服务费比例不能为负')
+    .max(MAX_SERVICE_FEE_BP, `服务费最多 ${MAX_SERVICE_FEE_BP / 100}%`),
+  roundOff: z.enum(ROUND_OFF_MODES, '请选抹零的档'),
 });
 
 /** 买角的代号对到的项目要在售、有这一档价格（保存时核对；之后项目停用了，收银台敲到时照挂账的规矩拒绝） */
@@ -231,7 +240,8 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/frontdesk/visits/:id/charges', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     // 8.1.17（BW-3）：发卡台「加项目」里进厨房的菜按出品口的下单权限核对（与点单页同一个函数）
-    return postCharges(deps, id, req.body as PostInputData, ctxOf(req), { outlets: true, allowNoKitchen: true });
+    // 1205-08：补单台需要技师的项目可以先不选技师（techLater），交给钟房派钟
+    return postCharges(deps, id, req.body as PostInputData, ctxOf(req), { outlets: true, allowNoKitchen: true, allowTechLater: true });
   });
 
   // 8.1.17（BW-4）：康美部能退水吧、果吧的菜——有任一项「退菜：某出品口」的也进得来，逐行按出品口核对（dining-v8117.ts）

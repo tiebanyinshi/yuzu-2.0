@@ -70,6 +70,8 @@ const PunchInput = z
     faceChallengeId: z.uuid().optional(),
     /** 考勤组要人脸时的一张自拍（OA-07；员工小程序旧版、不同意用人脸的员工），先传成附件 */
     faceImageId: z.number().int().positive().optional(),
+    /** AT6（店主 2026-12-06）：还没有上班卡、已到下班打卡时段，员工选了「上班卡忘打了，这次打下班卡」；别的时候带了拒绝 */
+    as: z.literal('out').optional(),
   })
   .refine((v) => (v.lat === undefined) === (v.lng === undefined), { message: '经纬度要一起带' });
 type PunchBody = z.infer<typeof PunchInput>;
@@ -428,7 +430,8 @@ export function registerOaPunchRoutes(app: FastifyInstance, deps: Deps) {
       // 按时间匹配排班（前后相邻日，跨天班）
       const { date: localDate, minute: t } = localMinute(at, tz);
       const slots = await slotsOf(tx, me, shiftDate(localDate, -2), shiftDate(localDate, 1), true);
-      const m = matchPunch(t, slots);
+      const m = matchPunch(t, slots, { asOut: input.as === 'out' });
+      if (input.as === 'out' && m.kind === 'in') throw unprocessable('PUNCH_AS_OUT_NOT_ALLOWED', '还没到下班打卡时段，这次只能打上班卡：请刷新后再打');
       const businessDate = m.kind === 'rest' ? localDate : m.slot.date;
       const shiftId = m.kind === 'in' || m.kind === 'out' ? m.slot.shiftId : null;
 

@@ -175,6 +175,8 @@ export interface TechnicianAdminView {
   kinds: string[];
   /** 项目分类（技师可做的分类从这里选） */
   categories: string[];
+  /** 每个分类下要技师的项目名（1205-10，编辑技师「能做的项目」里提示用） */
+  categoryItems: Record<string, string[]>;
   technicians: RosterTechnician[];
   groups: TechGroup[];
   shifts: TechShift[];

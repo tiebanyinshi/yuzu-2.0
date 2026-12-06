@@ -20,7 +20,7 @@
 // 拆分（收银台抢救 2026-12-05）：请求格式 checkout-input.ts、结账前核对 checkout-preview.ts、收款入账 checkout-payments.ts、
 // 反结账 checkout-void.ts、查询 checkout-read.ts；这里只留结账本身。
 
-import { isFreeTicket, priceTicket, ticketTierLabel, type CheckoutDetail } from '@shared/checkout';
+import { isFreeTicket, priceTicket, ticketTierLabel, ticketWindowOf, type CheckoutDetail } from '@shared/checkout';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { applyGroupBuys } from '@shared/group-buy';
 import { formatYuan } from '@shared/money';
@@ -43,15 +43,16 @@ import { releaseAwayLocksAtCheckout } from './away-lock';
 import { assertAfterVisits, assertNotReused, backfillDetail, recordBackfill, resolveBackfill } from './backfill';
 import { markAdjustmentApplied, takeAdjustment } from './bill-adjustments';
 import { CheckoutInput, type CheckoutInputData } from './checkout-input';
-import { assertSettled, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './checkout-payments';
+import { recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './checkout-payments';
 import { loadVisitRows, openRoomsOf, ticketEnd } from './checkout-preview';
 import { getCheckout } from './checkout-read';
+import { applyAutoRoundOff, assertRoundedSettled, checkoutRoundOffOf, checkoutServiceFees, insertServiceFeeLine, lineDiscountRef } from './checkout-charges';
 import { assertOpen, businessDate, closeGroupIfEmpty, hashRequest, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey } from './common';
 import { assertHoldPayments, groupBuyHoldsOf, lineNetsOf, settleGroupBuyHolds } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
 import { settleDepositsAtCheckout } from './tag-deposits';
 import { applyTicketDiscount, ticketDiscountsAtCheckout } from './ticket-line-discount';
-import { applyVisitTicket, resolveTicketType } from './tickets';
+import { applyVisitTicket, assertTicketWindow, resolveTicketType } from './tickets';
 
 // 拆开以后（收银台抢救 2026-12-05）各段在 checkout-*.ts；调用方照旧从这里引
 export { CheckoutInput, Payment, VoidCheckoutInput, type CheckoutInputData } from './checkout-input';
@@ -180,10 +181,12 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const freePicks: { visitId: number; type: { id: number; name: string } }[] = [];
     // 补选票种（来访已锁）；免票要当场授权，请先在手牌详情里改票种并授权（8.3.50 起 TICKET_AUTH_ENABLED 关着，补选免票也直接选）
     for (const t of input.tickets) {
-      const [cur] = await tx<{ ticketTypeId: number | null }[]>`SELECT ticket_type_id FROM visits WHERE id = ${t.visitId}`;
+      const [cur] = await tx<{ ticketTypeId: number | null; checkedInAt: string }[]>`SELECT ticket_type_id, checked_in_at FROM visits WHERE id = ${t.visitId}`;
       if (cur!.ticketTypeId === t.ticketTypeId) continue;
       if (cur!.ticketTypeId !== null) throw conflict('TICKET_CHANGED', '这位客人的票种刚刚已选定，请刷新后重新核对');
       const type = (await resolveTicketType(tx, t.ticketTypeId))!;
+      // 1205-00：补选时段票（夜间票）也要在时段里、客人在时段里入场
+      assertTicketWindow(type, { at, checkedInAt: cur!.checkedInAt }, deps.config.timezone);
       if (TICKET_AUTH_ENABLED && isFreeTicket(type)) {
         throw unprocessable('TICKET_AUTH_REQUIRED', `「${type.name}」是免票，需要当场授权：请先在手牌详情里改票种并请值班经理授权，再结账`);
       }
@@ -219,12 +222,23 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     );
     const priced = rows.map((r) => {
       const extension = r.memberId ? (extensions.get(Number(r.memberId)) ?? null) : null;
-      const t = priceTicket({ price12h: r.price12h!, price24h: r.price24h! }, r.checkedInAt, ticketEnd(r, at), rules.overtimeGraceMinutes + (extension?.minutes ?? 0), r.ticketSegmentsDelta);
+      const t = priceTicket(
+        { price12h: r.price12h!, price24h: r.price24h! },
+        r.checkedInAt,
+        ticketEnd(r, at),
+        rules.overtimeGraceMinutes + (extension?.minutes ?? 0),
+        r.ticketSegmentsDelta,
+        ticketWindowOf(r, deps.config.timezone),
+      );
       return { ...r, ticket: t, extension, amount: r.linesAmount + t.amount };
     });
     // 房费（福田店：只在收银台收）：钟已在上面收尾，按结账这一刻算（与预览同一个算法），算进各自的应收
     const roomFees = await cashierRoomFees(tx, ids, at);
     for (const r of priced) r.amount += roomFees.filter((f) => f.visitId === Number(r.id)).reduce((n, f) => n + f.quote.amount, 0);
+    // 8.3.32 门票打折（改价失效的整笔拒绝）；门店需求 1205-00 服务费按门票打折以后的算，算进各自的应收（checkout-charges.ts）
+    const ticketDiscounts = await ticketDiscountsAtCheckout(tx, priced);
+    const serviceFees = await checkoutServiceFees(tx, rules.serviceFeeBp, priced, ticketDiscounts, roomFees);
+    for (const r of priced) r.amount += serviceFees.get(Number(r.id)) ?? 0;
     const total = priced.reduce((s, r) => s + r.amount, 0);
     if (total !== input.expectedTotal) {
       throw conflict('PRICE_CHANGED', `应收合计刚刚变为 ${formatYuan(total)}（门票可能刚刚跳档，或账单明细有变化），请核对后重新确认`, {
@@ -234,13 +248,14 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     }
     // 单项打折（8.2.1）：这几张账单上有效的折扣合计，结账时记一笔「单项折扣」（不是收款）；收款只要收到 应收 − 单项折扣
     const lineDiscount = await lineDiscountsOf(tx, billIds);
-    // 8.3.32 门票打折：按结账这一刻的门票算，与单项打折合在一起（门票挂上账单以后记成那一行的单项折扣）；改价失效的整笔拒绝
-    const ticketDiscounts = await ticketDiscountsAtCheckout(tx, priced);
+    // 8.3.32 门票打折：按结账这一刻的门票算（上面已算），与单项打折合在一起（门票挂上账单以后记成那一行的单项折扣）
     const lineDiscountTotal = lineDiscount.total + [...ticketDiscounts.values()].reduce((n, d) => n + d.discount, 0);
     if (input.expectedLineDiscount !== undefined && input.expectedLineDiscount !== lineDiscountTotal) {
       throw conflict('PRICE_CHANGED', `单项打折刚刚有变化（现在共折 ${formatYuan(lineDiscountTotal)}），请核对后重新确认`, { total, lineDiscount: lineDiscountTotal });
     }
-    const paid = assertSettled(input.payments, total - lineDiscountTotal) + lineDiscountTotal;
+    // 门店需求 1205-18 自动抹零：收款只要收 应收 − 单项打折 − 抹零（抹零在会员折扣、券都记好以后记成那一行的自动折扣）
+    const round = await checkoutRoundOffOf(tx, rules.roundOff, { visitIds: ids, billIds, priced, ticketDiscounts, serviceFees, due: total - lineDiscountTotal, payments: input.payments });
+    const paid = assertRoundedSettled(input.payments, total - lineDiscountTotal, round.amount) + lineDiscountTotal + round.amount;
     // 团购券收款前登记（8.3.34 I19）：按结账这一刻算每张抵多少（与核对同一个算法），收款里要一张不落、金额一致
     const holds = await groupBuyHoldsOf(tx, ids);
     const holdLines = await lineNetsOf(
@@ -287,6 +302,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
 
     // 门票作为明细挂到账单（免票不挂），与本次结账共用操作编号
     const ticketLineOf = new Map<number, number>();
+    const feeLineOf = new Map<number, number>();
     for (const r of priced) {
       if (r.ticket.amount > 0) {
         // 8.3.31 一键降档的在名字上写明降了几档（结账单、日结看得到）
@@ -306,6 +322,9 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
           lineDiscount.lineIds.add(line!.id);
         }
       }
+      // 门店需求 1205-00：服务费那一行与门票一起挂上（与本次结账共用操作编号）
+      const fee = serviceFees.get(Number(r.id)) ?? 0;
+      if (fee > 0) feeLineOf.set(Number(r.id), await insertServiceFeeLine(tx, { billId: r.billId, amount: fee, bp: rules.serviceFeeBp, key, date, staffId: ctx.actor.id, at }));
       await tx`
         INSERT INTO checkout_bills (checkout_id, bill_id, visit_id, amount, stay_minutes, ticket_type_id, ticket_name, ticket_segments, ticket_amount,
                                     ticket_extension_minutes, ticket_extension_benefit_id)
@@ -351,10 +370,12 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       companyScope: { visitIds: ids, tableSessionIds: [] },
       heldCoupons,
     });
-    if (lineDiscountTotal > 0) {
+    // 自动抹零记在那一行上（会员折扣、券、次卡、团购券都已记好），随单项打折记进同一笔「单项折扣」
+    const roundLine = await applyAutoRoundOff(tx, round, { ticketLineOf, feeLineOf, staffId: ctx.actor.id, opKey: key, date, at });
+    if (lineDiscountTotal + round.amount > 0) {
       await tx`
         INSERT INTO checkout_payments (checkout_id, method, amount, ref)
-        VALUES (${checkoutId}, 'line_discount', ${lineDiscountTotal}, ${`单项打折 ${lineDiscount.lineIds.size} 行`})`;
+        VALUES (${checkoutId}, 'line_discount', ${lineDiscountTotal + round.amount}, ${lineDiscountRef(lineDiscount.lineIds.size, round.amount)})`;
     }
     await snapshotCheckoutItems(tx, checkoutId);
     // 扣库存（8.0.20）：不进厨房的明细按用料记「该扣多少」，只插入、不碰库存的锁；每分钟的任务再开耗用单
@@ -398,6 +419,8 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
         ...(roomFees.length ? { roomFees: roomFees.map((f) => ({ room: f.label, tagCode: f.quote.tagCode, amount: f.quote.amount, chargedMinutes: f.quote.chargedMinutes })) } : {}),
         ...(unstarted.length ? { unstartedSessions: unstarted.map((u) => u.sessionNo) } : {}),
         ...(lineDiscountTotal ? { lineDiscount: { amount: lineDiscountTotal, lineIds: [...lineDiscount.lineIds] } } : {}),
+        ...(serviceFees.size ? { serviceFee: { bp: rules.serviceFeeBp, lines: [...feeLineOf.values()], amount: [...serviceFees.values()].reduce((n, f) => n + f, 0) } } : {}),
+        ...(round.amount ? { roundOff: { mode: rules.roundOff, amount: round.amount, lineId: roundLine } } : {}),
         ...(deposits.length ? { depositsRefunded: deposits } : {}),
         ...backfillDetail(backfill),
       },

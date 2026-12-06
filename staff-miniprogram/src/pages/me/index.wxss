@@ -67,3 +67,10 @@
 .level-sub {
   margin-top: 12rpx;
 }
+
+.profile-go {
+  flex: none;
+  margin-left: 16rpx;
+  font-size: var(--fs-caption);
+  color: var(--wood-text);
+}

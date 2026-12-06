@@ -35,6 +35,7 @@ import { Dialog } from '../../components/Overlay';
 import { useActiveSubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, ConfirmCheck, Field, Input, Select, Skeleton } from '../../components/ui';
+import { StaffPicker } from '../../components/StaffPicker';
 import { AdminPage } from '../admin/AdminShell';
 import { DesignerTab } from './ApprovalDesigner';
 
@@ -115,18 +116,9 @@ function TemplatesTab() {
   );
 }
 
+/** 指定审批人、抄送：按部门找、搜姓名（components/StaffPicker） */
 function PersonSelect({ value, people, onChange, testId }: { value: number; people: ApprovalPerson[]; onChange: (id: number) => void; testId?: string }) {
-  return (
-    <Select value={value || ''} onChange={(e) => onChange(Number(e.target.value))} fullWidth={false} className="min-w-40 flex-1" data-testid={testId}>
-      <option value="">选一位员工</option>
-      {people.map((p) => (
-        <option key={p.id} value={p.id}>
-          {p.name}
-          {p.department ? `（${p.department}）` : ''}
-        </option>
-      ))}
-    </Select>
-  );
+  return <StaffPicker value={value} people={people} onChange={onChange} className="min-w-40 flex-1" testId={testId} />;
 }
 
 function TemplateDialog({ template, people, onClose }: { template: ApprovalTemplate | null; people: ApprovalPerson[]; onClose: () => void }) {

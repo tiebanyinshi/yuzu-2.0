@@ -10,7 +10,7 @@
 
 import { isLobbyBusinessType } from '@shared/room-center';
 import { z } from 'zod';
-import { CALL_TYPES, canServe, gradeLabel, technicianText, tierFor, type CallType, type Technician, type TechnicianBookingHint } from '@shared/technicians';
+import { CALL_TYPES, canServe, gradeLabel, technicianText, tierFor, unlistedText, type CallType, type Technician, type TechnicianBookingHint } from '@shared/technicians';
 import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import { ZONE_LABELS } from '@shared/frontdesk';
 import { DEFAULT_CLOCKROOM_RULES, type BoardSession, type BoardTechnician, type ClockEventKind, type ClockroomBoard, type ClockroomRules, type PendingLine, type TechState } from '@shared/clockroom';
@@ -382,7 +382,8 @@ export async function attachSessions(
       continue;
     }
 
-    // 停牌、休假（8.0.8，B01）：前台挂账选技师、钟房派钟都不能选
+    // 未挂牌（1205-10）、停牌、休假（8.0.8，B01）：前台挂账选技师、钟房派钟、房态安排都不能选（补录纸质单、加钟、换项目除外）
+    if (!t.listed) throw unprocessable('TECHNICIAN_UNLISTED', unlistedText(t));
     if (t.suspendedAt) throw unprocessable('TECHNICIAN_SUSPENDED', `${t.techNo} 号 ${t.name}停牌中（${t.suspendedReason ?? ''}），复牌后才能派钟`);
     if (status.state === 'leave') throw unprocessable('TECHNICIAN_ON_LEAVE', `${t.techNo} 号 ${t.name}今天休假，请换一位技师`);
     // 叫号时念的排位号（8.1.15）：派钟之前在轮钟队列里排第几
@@ -418,6 +419,7 @@ export async function attachSessions(
             !booked.has(id) &&
             !busyIds.has(id) &&
             !techs.get(id)!.suspendedAt &&
+            techs.get(id)!.listed &&
             !canServe(techs.get(id)!, itemShape, techRules.tierByGrade) &&
             (fixed === undefined || tierFor(techs.get(id)!, itemShape, fixed, techRules.tierByGrade) === fixed),
         );
@@ -1184,11 +1186,12 @@ export async function changeState(deps: Deps, technicianId: number, raw: unknown
     await setTxTimeouts(tx);
     const at = ctx.at ?? new Date();
     await lockQueue(tx);
-    const [t] = await tx<{ id: number; techNo: string; name: string; active: boolean; suspendedAt: string | null; suspendedReason: string | null }[]>`
-      SELECT id, tech_no, name, active, suspended_at, suspended_reason FROM technicians WHERE id = ${technicianId} AND store_id = ${currentStoreId()}
+    const [t] = await tx<{ id: number; techNo: string; name: string; active: boolean; listed: boolean; suspendedAt: string | null; suspendedReason: string | null }[]>`
+      SELECT id, tech_no, name, active, listed, suspended_at, suspended_reason FROM technicians WHERE id = ${technicianId} AND store_id = ${currentStoreId()}
       ${action === 'suspend' || action === 'resume' ? tx`FOR UPDATE` : tx``}`;
     if (!t) throw notFound('技师不存在');
     if (!t.active) throw unprocessable('TECHNICIAN_INACTIVE', `${t.techNo} 号 ${t.name}已停用`);
+    if (!t.listed && (action === 'sign_in' || action === 'back')) throw unprocessable('TECHNICIAN_UNLISTED', unlistedText(t)); // 1205-10：拿了队列锁再核对
     const label = `${t.techNo} 号 ${t.name}`;
     const today = await businessDate(tx, deps, at);
     const rules = await loadClockroomRules(tx);
@@ -1310,20 +1313,24 @@ export async function syncLeaveToday(tx: Tx, today: string, t: { id: number; lab
  * 在钟上、有派了没上的钟的拒绝（先下钟、转钟或取消派钟）；当天记着在岗、休息、休假的改成未上牌——不然看板不列他，
  * 他却还占着一个排位号，后面的人号码都往后推一位。在店的算离店，记一条下牌。
  */
-export async function signOutOnDeactivate(tx: Tx, deps: Deps, t: { id: number; label: string }, staffId: number, at: Date) {
+export async function signOutOnDeactivate(tx: Tx, deps: Deps, t: { id: number; label: string }, staffId: number, at: Date, reason: '停用' | '未挂牌' = '停用') {
   const [busy] = await tx<{ sessionNo: string; status: string }[]>`
     SELECT s.session_no, s.status FROM technician_sessions s JOIN visits v ON v.id = s.visit_id
     WHERE s.technician_id = ${t.id} AND s.status IN ('waiting', 'serving') AND v.status = 'open' LIMIT 1`;
   if (busy) {
-    throw conflict('TECHNICIAN_BUSY', `${t.label}${busy.status === 'serving' ? '正在钟上' : '还有派了没上的钟'}（${busy.sessionNo}），先下钟、转钟或取消派钟再停用`);
+    throw conflict(
+      'TECHNICIAN_BUSY',
+      `${t.label}${busy.status === 'serving' ? '正在钟上' : '还有派了没上的钟'}（${busy.sessionNo}），先下钟、转钟或取消派钟再${reason === '停用' ? '停用' : '设为未挂牌'}`,
+    );
   }
   const today = await businessDate(tx, deps, at);
   const [row] = await tx<{ businessDate: string; state: TechState; queueKey: string; rejectStreak: number }[]>`
     SELECT business_date::text AS business_date, state, queue_key, reject_streak FROM technician_status WHERE technician_id = ${t.id}`;
-  if (!row || row.businessDate !== today || row.state === 'off') return;
+  // 1205-10 设为未挂牌只收在牌上的（今天休假的照旧记休假）
+  if (!row || row.businessDate !== today || row.state === 'off' || (reason === '未挂牌' && row.state === 'leave')) return;
   await writeStatus(tx, t.id, today, { state: 'off', queueKey: new Date(row.queueKey), rejectStreak: row.rejectStreak }, staffId, at);
   if (row.state === 'on' || row.state === 'rest') await locateSignOut(tx, t.id, { at, staffId });
-  await logEvent(tx, { technicianId: t.id, kind: 'sign_out', detail: { from: row.state, reason: '停用' }, staffId, businessDate: today, at });
+  await logEvent(tx, { technicianId: t.id, kind: 'sign_out', detail: { from: row.state, reason }, staffId, businessDate: today, at });
 }
 
 // ───────────────────────── 看板与日志 ─────────────────────────
@@ -1371,7 +1378,7 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
   const categories = await db<{ category: string }[]>`
     SELECT coalesce(nullif(category, ''), '其他') AS category FROM service_items WHERE technician_required AND active GROUP BY 1 ORDER BY min(sort_order), min(id)`;
   const board: BoardTechnician[] = [...techs.values()]
-    .filter((t) => t.active || sessions.some((s) => s.technicianId === t.id))
+    .filter((t) => (t.active && t.listed) || sessions.some((s) => s.technicianId === t.id))
     .map((t) => {
       const st = statuses.get(t.id) ?? offStatus;
       const mine = sessions.filter((s) => s.technicianId === t.id);

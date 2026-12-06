@@ -277,7 +277,7 @@ function RotaDialog({ target, list, view, onClose }: { target: TechRota | 'new';
 function ApplyDialog({ rota, view, onClose }: { rota: TechRota; view: TechnicianAdminView; onClose: () => void }) {
   const toast = useToast();
   const refresh = useTechAdminRefresh();
-  const technicians = view.technicians.filter((t) => t.active);
+  const technicians = view.technicians.filter((t) => t.active && t.listed); // 1205-10：未挂牌的不能排班
   const name = shiftNameOf(view.shifts);
   const [picked, setPicked] = useState<number[]>([]);
   const [offsets, setOffsets] = useState<Record<number, number>>({});
