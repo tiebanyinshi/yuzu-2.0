@@ -183,6 +183,8 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
     onMessage: (m) => toast({ tone: m.tone === 'error' ? 'error' : 'info', title: m.text }),
   });
 
+  // 结束接待（1206-02）：hook 放在下面几处提前返回之前（放在后面第二次渲染时 hook 个数对不上，整块崩掉）
+  const sendOp = useGroupOp();
   if (detail.isPending) return <Skeleton className="m-4 h-40" />;
   if (detail.isError && !b) return <LoadFailed className="m-4" title="这个团队没取回来" onRetry={() => void detail.refetch()} retrying={detail.isFetching} />;
   if (!b) return null;
@@ -255,7 +257,6 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
       setMastering(null);
     }
   };
-  const sendOp = useGroupOp();
   const close = async () => {
     setClosing(true);
     try {
