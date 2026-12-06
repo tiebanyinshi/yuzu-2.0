@@ -1,4 +1,4 @@
-// 备菜到期的三色与写法（8.4.4，docs/KITCHEN_OVERVIEW.md 第 2.4 节）：剩不到四分之一变黄、到点变红。
+// 备菜到期的三色与写法（8.4.5，docs/KITCHEN_OVERVIEW.md 第 2.4 节）：剩不到四分之一变黄、到点变红。
 import { describe, expect, it } from 'vitest';
 import { PREP_PRESETS, prepRemainingMinutes, prepRemainingText, prepState, shelfText } from '../src/shared/kitchen-waste';
 

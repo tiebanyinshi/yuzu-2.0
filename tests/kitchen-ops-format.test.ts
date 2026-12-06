@@ -1,4 +1,4 @@
-// 后厨本机待重提记录只认哪几种请求（8.4.4，Codex 安全审查 #249）：封闭格式，带说明字段、地址或编号对不上的都不认。
+// 后厨本机待重提记录只认哪几种请求（8.4.5，Codex 安全审查 #249）：封闭格式，带说明字段、地址或编号对不上的都不认。
 import { describe, expect, it } from 'vitest';
 import { kitchenOpLabel } from '../src/client/features/dining/kitchenOpsFormat';
 

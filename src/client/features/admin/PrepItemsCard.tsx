@@ -1,4 +1,4 @@
-// 后台「餐饮 → 档口与出品」的备菜清单（8.4.4，docs/KITCHEN_OVERVIEW.md 第 2.4 节）：每样备菜做好以后能放多久；加、改、停用（不删）。
+// 后台「餐饮 → 档口与出品」的备菜清单（8.4.5，docs/KITCHEN_OVERVIEW.md 第 2.4 节）：每样备菜做好以后能放多久；加、改、停用（不删）。
 // 「一键加常用的」按常见的填（店主 2026-12-06「按常见的填，我们会改」，PENDING_DECISIONS KW4，待确认）。
 
 import { useState } from 'react';

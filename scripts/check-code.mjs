@@ -5,7 +5,7 @@
 //   3. 只用到类型的导入写成 import type（import { type A, type B } 改成 import type { A, B }）；
 //   4. 名词统一（8.1.15，docs/CONVENTIONS.md「名词」）：菜卖完写「沽清」，不写「估清」（页面、提示、导出、用例、注释都一样）。
 //   5. 点按热区 .tap 的元素自己要是定位元素（styles.css 里 .tap::after 是 absolute 的外扩层）：同一串样式里带 relative / absolute / sticky / fixed。
-//      没带的在触屏上（平板、商米）外扩层按最近的定位祖先铺开，盖住整列、别的按钮点不到（8.4.4 后厨格子，CI 平板竖屏用例点不到；VERIFICATION 第 6 节）。
+//      没带的在触屏上（平板、商米）外扩层按最近的定位祖先铺开，盖住整列、别的按钮点不到（8.4.5 后厨格子，CI 平板竖屏用例点不到；VERIFICATION 第 6 节）。
 // 第 1 条顺带就是类型检查（CI 里不再单独跑一遍 npm run typecheck）：编译器没跑完——被信号终止（内存不够被系统杀掉）、
 // 退出码不是 0 却一条诊断也没有——算检查没做完，照样不过，不当成「没查出问题」。
 // 小程序线的目录与文件（scripts/check-line-scope.mjs 的 classify 认作小程序线自己的）不查，由小程序线决定什么时候接上。

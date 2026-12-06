@@ -816,7 +816,7 @@ export function KitchenDeskPage() {
             </button>
           ))}
         </div>
-        {/* 损耗快记（8.4.4）：剩菜、变质、做坏掉了…… */}
+        {/* 损耗快记（8.4.5）：剩菜、变质、做坏掉了…… */}
         <span className="ml-auto">
           <WasteQuickButton />
         </span>

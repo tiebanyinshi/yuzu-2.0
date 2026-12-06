@@ -314,7 +314,7 @@ export const AREAS = [
       // 后厨总览（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）
       'src/server/modules/kitchen-overview.ts',
       'src/shared/kitchen-overview.ts',
-      // 损耗快记、备菜到期（8.4.4）
+      // 损耗快记、备菜到期（8.4.5）
       'src/server/modules/kitchen-waste.ts',
       'src/shared/kitchen-waste.ts',
     ],

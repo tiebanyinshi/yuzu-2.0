@@ -324,7 +324,7 @@ export async function reversePartUsage(tx: Tx, partId: number): Promise<number> 
 }
 
 /**
- * 厨房损耗（8.4.4，docs/KITCHEN_OVERVIEW.md 第 2.3 节；损耗那一行调用方刚插入）：记菜品的按它在用的用料 × 份数、记原料的按数量，
+ * 厨房损耗（8.4.5，docs/KITCHEN_OVERVIEW.md 第 2.3 节；损耗那一行调用方刚插入）：记菜品的按它在用的用料 × 份数、记原料的按数量，
  * 记成 kind = 'waste' 的扣料事件，每分钟的任务照旧合成耗用单（店主 2026-12-06：损耗不走负责人确认，不开报损单）。
  * 托盘、备菜不扣库存；规则关着、菜品没设用料的不记。返回记了几行。
  */

@@ -45,7 +45,7 @@ export interface ItemRecipe {
   updatedBy: string | null;
 }
 
-/** 8.4.4 起多一种 waste：厨房损耗（docs/KITCHEN_OVERVIEW.md 第 2.3 节），照样合成耗用单 */
+/** 8.4.5 起多一种 waste：厨房损耗（docs/KITCHEN_OVERVIEW.md 第 2.3 节），照样合成耗用单 */
 export type StockUsageKind = 'sale' | 'recipe' | 'waste';
 export const STOCK_USAGE_KIND_LABELS: Record<StockUsageKind, string> = { sale: '销售出库', recipe: '配方耗用', waste: '厨房损耗' };
 

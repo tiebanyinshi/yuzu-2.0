@@ -1,4 +1,4 @@
--- 8.4.4 后厨完善第二步（店主 2026-12-06，docs/KITCHEN_OVERVIEW.md 第 2.3–2.4 节）：损耗快记、备菜到期倒计时。
+-- 8.4.5 后厨完善第二步（店主 2026-12-06，docs/KITCHEN_OVERVIEW.md 第 2.3–2.4 节）：损耗快记、备菜到期倒计时。
 --   prep_items：备菜清单（切好的西瓜、开封的牛奶……每样能放多久），后台加、停用，不删；
 --   prep_batches：做了一批（那一刻记下能放多久，后台以后改了不影响已经做的）；用完 / 倒掉只能记一次，其余不能改；
 --   kitchen_waste：损耗记录（剩菜、变质、做坏掉了、客人退回、过期），只追加；当天记错的作废只记一次；
@@ -22,7 +22,7 @@ CREATE TABLE prep_items (
 );
 CREATE UNIQUE INDEX prep_items_active_name_uq ON prep_items (store_id, name) WHERE active;
 CREATE INDEX prep_items_created_by_idx ON prep_items (created_by);
-COMMENT ON TABLE prep_items IS '8.4.4 备菜清单：切好的水果、开封的奶、调好的酱这类做好以后只能放一段时间的；停用不删';
+COMMENT ON TABLE prep_items IS '8.4.5 备菜清单：切好的水果、开封的奶、调好的酱这类做好以后只能放一段时间的；停用不删';
 COMMENT ON COLUMN prep_items.shelf_minutes IS '做好以后能放多少分钟（5 分钟到 7 天）';
 
 CREATE TABLE prep_batches (
@@ -43,7 +43,7 @@ CREATE INDEX prep_batches_open_idx ON prep_batches (prep_item_id, made_at) WHERE
 CREATE INDEX prep_batches_item_idx ON prep_batches (prep_item_id, id DESC);
 CREATE INDEX prep_batches_made_by_idx ON prep_batches (made_by);
 CREATE INDEX prep_batches_closed_by_idx ON prep_batches (closed_by) WHERE closed_by IS NOT NULL;
-COMMENT ON TABLE prep_batches IS '8.4.4 备菜的一批：做好的时间与当时能放多久；用完 / 倒掉只记一次，其余不能改、不能删';
+COMMENT ON TABLE prep_batches IS '8.4.5 备菜的一批：做好的时间与当时能放多久；用完 / 倒掉只记一次，其余不能改、不能删';
 COMMENT ON COLUMN prep_batches.shelf_minutes IS '做的那一刻这样备菜能放多少分钟（后台以后改了不影响这一批）';
 COMMENT ON COLUMN prep_batches.closed_kind IS 'used 用完了 / discarded 倒掉了（同时记一条损耗）；还在用为空';
 COMMENT ON COLUMN prep_batches.close_key IS '「用完 / 倒掉」那一次的操作编号：重发只记一次';
@@ -97,7 +97,7 @@ CREATE UNIQUE INDEX kitchen_waste_prep_batch_uq ON kitchen_waste (prep_batch_id)
 CREATE INDEX kitchen_waste_warehouse_idx ON kitchen_waste (warehouse_id) WHERE warehouse_id IS NOT NULL;
 CREATE INDEX kitchen_waste_staff_idx ON kitchen_waste (staff_id);
 CREATE INDEX kitchen_waste_voided_by_idx ON kitchen_waste (voided_by) WHERE voided_by IS NOT NULL;
-COMMENT ON TABLE kitchen_waste IS '8.4.4 厨房损耗：剩菜（含自助餐收档剩下的）、变质、做坏掉了、客人退回、过期；只追加，当天记错的作废一次（扣的料一起冲回）';
+COMMENT ON TABLE kitchen_waste IS '8.4.5 厨房损耗：剩菜（含自助餐收档剩下的）、变质、做坏掉了、客人退回、过期；只追加，当天记错的作废一次（扣的料一起冲回）';
 COMMENT ON COLUMN kitchen_waste.name IS '记的那一刻的名字（菜名、物料名、托盘名、备菜名）';
 COMMENT ON COLUMN kitchen_waste.qty_milli IS '数量的千分之一：菜品、托盘、备菜按份，原料按库存单位';
 COMMENT ON COLUMN kitchen_waste.unit IS '记的那一刻的单位（份、斤、瓶……）';
@@ -126,7 +126,7 @@ ALTER TABLE stock_usage_events ADD COLUMN waste_id bigint REFERENCES kitchen_was
 CREATE INDEX stock_usage_events_waste_idx ON stock_usage_events (waste_id) WHERE waste_id IS NOT NULL;
 -- 同一条损耗、同一样物料同时只有一条没冲回的
 CREATE UNIQUE INDEX stock_usage_events_waste_uq ON stock_usage_events (waste_id, material_id) WHERE kind = 'waste' AND sign = 1 AND reversed_at IS NULL;
-COMMENT ON COLUMN stock_usage_events.waste_id IS '8.4.4 厨房损耗（kind = waste）记的是哪一条';
+COMMENT ON COLUMN stock_usage_events.waste_id IS '8.4.5 厨房损耗（kind = waste）记的是哪一条';
 
 -- 损耗记原料时没有价目项目与用料（照旧记物料名、份数记 1）
 ALTER TABLE stock_usage_events ALTER COLUMN item_id DROP NOT NULL;
