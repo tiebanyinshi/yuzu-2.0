@@ -173,6 +173,7 @@ import { registerTablesV8224Routes } from './modules/tables-v8224';
 import { registerMealEntryRoutes } from './modules/dining-meals';
 import { registerPickupRoutes } from './modules/dining-pickup';
 import { registerKitchenOverviewRoutes } from './modules/kitchen-overview';
+import { registerKitchenWasteRoutes } from './modules/kitchen-waste';
 import { registerDining808Routes } from './modules/dining-808';
 import { registerDiningReceiptRoutes } from './modules/dining-receipt';
 import { registerEmenuRoutes } from './modules/emenu/routes';
@@ -570,6 +571,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerPickupRoutes(app, deps);
   // 后厨总览的人数（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）：自助餐每个餐段、员工食堂每一餐
   registerKitchenOverviewRoutes(app, deps);
+  registerKitchenWasteRoutes(app, deps);
   registerDining808Routes(app, deps);
   // 8.1.7 点菜单（小票可视化）
   registerDiningReceiptRoutes(app, deps);

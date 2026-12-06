@@ -45,8 +45,9 @@ export interface ItemRecipe {
   updatedBy: string | null;
 }
 
-export type StockUsageKind = 'sale' | 'recipe';
-export const STOCK_USAGE_KIND_LABELS: Record<StockUsageKind, string> = { sale: '销售出库', recipe: '配方耗用' };
+/** 8.4.2 起多一种 waste：厨房损耗（docs/KITCHEN_OVERVIEW.md 第 2.3 节），照样合成耗用单 */
+export type StockUsageKind = 'sale' | 'recipe' | 'waste';
+export const STOCK_USAGE_KIND_LABELS: Record<StockUsageKind, string> = { sale: '销售出库', recipe: '配方耗用', waste: '厨房损耗' };
 
 /** 待扣料：还没入账的净数（按种类、仓、物料） */
 export interface PendingUsage {
