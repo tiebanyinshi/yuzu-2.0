@@ -29,7 +29,7 @@ import { AppError, conflict, notFound, unauthorized, unprocessable } from '../..
 import { idParam, parse } from '../../lib/validate';
 import { enabledErpModules } from '../erp';
 import { canteenToday, CHECKIN_ROW, recordCheckin } from './checkins';
-import { abandonFaceCheckin, canteenFaceEnabled, recordFaceCheckin } from './face';
+import { abandonFaceCheckin, canteenFaceEnabled, detectorModel, recordFaceCheckin } from './face';
 import { AttemptLimiter } from '../../lib/attempt-limiter';
 
 export const TERMINAL_COOKIE = 'yuzu_canteen_terminal';
@@ -214,6 +214,14 @@ export function registerCanteenTerminalRoutes(app: FastifyInstance, deps: Deps) 
   app.post('/api/canteen-terminal/face', { bodyLimit: 1024 * 1024 }, async (req): Promise<CanteenFaceResult> => {
     const t = await terminalOf(req);
     return recordFaceCheckin({ sql, config }, { id: t.id, name: t.name, terminal: true }, req.body);
+  });
+  // 自动刷脸（8.4.x，docs/FACE_V2.md 第 11.2 节）：终端的浏览器里也跑找脸模型（有人站到跟前才抓帧），模型文件从这里取；
+  // 只是找脸的那个（约 230 KB），只给配对过的终端
+  app.get('/api/canteen-terminal/face/detector', async (req, reply) => {
+    await terminalOf(req);
+    const model = canteenFaceEnabled(config) ? await detectorModel() : null;
+    if (!model) throw notFound('这台门店系统没开刷脸');
+    return reply.header('content-type', 'application/octet-stream').header('cache-control', 'private, max-age=86400').send(model);
   });
   // 结果待确认的那笔刷脸：确认作废（已经记上的回那一笔；还没记的作废，原请求之后到了也不写）
   app.post('/api/canteen-terminal/face/:clientKey/abandon', async (req): Promise<CanteenFaceAbandon> => {

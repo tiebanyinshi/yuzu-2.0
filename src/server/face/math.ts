@@ -1,106 +1,12 @@
 // 人脸 2.0（docs/FACE_V2.md 第 3、4 节）：不依赖模型的纯计算——检测结果解码、对齐、质量、姿态、相似度、动作活体的判断。
 // 模型只在子进程里跑（worker.ts）；这里的函数主进程与子进程都用，用例直接测（tests/face-math.test.ts）。
 //
-// 坐标约定：图片不镜像（摄像头原样的画面，像对面的人看你）。YuNet 的 5 个关键点按图上的位置排：
-//   0 图上偏左的眼睛（本人的右眼）、1 图上偏右的眼睛（本人的左眼）、2 鼻尖、3 图上偏左的嘴角、4 图上偏右的嘴角。
+// 找脸（YuNet）的输入排版与结果解码前后端共用，在 src/shared/face-detect.ts（饭堂门口终端的浏览器里也跑找脸，8.4.x）。
 
 import type { LivenessAction } from '@shared/oa-face';
+import type { DetectedFace, Point, RgbaImage } from '@shared/face-detect';
 
-export interface Point {
-  x: number;
-  y: number;
-}
-export interface DetectedFace {
-  /** 框：左上角与宽高（原图像素） */
-  box: { x: number; y: number; w: number; h: number };
-  score: number;
-  landmarks: Point[];
-}
-
-/** RGBA 像素（jpeg-js 解出来的样子） */
-export interface RgbaImage {
-  width: number;
-  height: number;
-  data: Uint8Array | Buffer;
-}
-
-/** YuNet 的输入边长（2023mar 的模型固定 640×640） */
-export const DET_SIZE = 640;
-/** 当成「有一张脸」的分数 */
-export const DET_FACE_SCORE = 0.7;
-const DET_NMS_IOU = 0.3;
-const STRIDES = [8, 16, 32] as const;
-
-/**
- * 把图片缩放进 640×640（保持比例、左上对齐、其余补 0），排成 YuNet 要的 NCHW、BGR、0–255。
- * 返回缩放比例（原图坐标 = 输入坐标 / scale）
- */
-export function detInput(img: RgbaImage): { tensor: Float32Array; scale: number } {
-  const scale = Math.min(DET_SIZE / img.width, DET_SIZE / img.height);
-  const w = Math.max(1, Math.round(img.width * scale));
-  const h = Math.max(1, Math.round(img.height * scale));
-  const plane = DET_SIZE * DET_SIZE;
-  const out = new Float32Array(3 * plane);
-  for (let y = 0; y < h; y++) {
-    const sy = Math.min(img.height - 1, Math.floor((y + 0.5) / scale));
-    for (let x = 0; x < w; x++) {
-      const sx = Math.min(img.width - 1, Math.floor((x + 0.5) / scale));
-      const s = (sy * img.width + sx) * 4;
-      const d = y * DET_SIZE + x;
-      out[d] = img.data[s + 2]!; // B
-      out[plane + d] = img.data[s + 1]!; // G
-      out[2 * plane + d] = img.data[s]!; // R
-    }
-  }
-  return { tensor: out, scale };
-}
-
-export type DetOutputs = Record<string, { data: Float32Array | ArrayLike<number> }>;
-
-/** 解码 YuNet 的 12 个输出（cls/obj/bbox/kps × 三个步长），做非极大值抑制，坐标换回原图 */
-export function decodeDetections(out: DetOutputs, scale: number, minScore = DET_FACE_SCORE): DetectedFace[] {
-  const faces: DetectedFace[] = [];
-  for (const stride of STRIDES) {
-    const cols = DET_SIZE / stride;
-    const rows = DET_SIZE / stride;
-    const cls = out[`cls_${stride}`]!.data;
-    const obj = out[`obj_${stride}`]!.data;
-    const bbox = out[`bbox_${stride}`]!.data;
-    const kps = out[`kps_${stride}`]!.data;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const i = r * cols + c;
-        const score = Math.sqrt(clamp01(cls[i]!) * clamp01(obj[i]!));
-        if (score < minScore) continue;
-        const cx = (c + bbox[i * 4]!) * stride;
-        const cy = (r + bbox[i * 4 + 1]!) * stride;
-        const w = Math.exp(bbox[i * 4 + 2]!) * stride;
-        const h = Math.exp(bbox[i * 4 + 3]!) * stride;
-        const landmarks: Point[] = [];
-        for (let n = 0; n < 5; n++) landmarks.push({ x: ((kps[i * 10 + 2 * n]! + c) * stride) / scale, y: ((kps[i * 10 + 2 * n + 1]! + r) * stride) / scale });
-        faces.push({ box: { x: (cx - w / 2) / scale, y: (cy - h / 2) / scale, w: w / scale, h: h / scale }, score, landmarks });
-      }
-    }
-  }
-  faces.sort((a, b) => b.score - a.score);
-  const kept: DetectedFace[] = [];
-  for (const f of faces) if (kept.every((k) => iou(k.box, f.box) <= DET_NMS_IOU)) kept.push(f);
-  return kept;
-}
-
-function clamp01(v: number) {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
-
-export function iou(a: DetectedFace['box'], b: DetectedFace['box']): number {
-  const x1 = Math.max(a.x, b.x);
-  const y1 = Math.max(a.y, b.y);
-  const x2 = Math.min(a.x + a.w, b.x + b.w);
-  const y2 = Math.min(a.y + a.h, b.y + b.h);
-  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
-  const union = a.w * a.h + b.w * b.h - inter;
-  return union > 0 ? inter / union : 0;
-}
+export type { Point } from '@shared/face-detect';
 
 /** SFace 对齐的标准 5 点（112×112，与 OpenCV FaceRecognizerSF 的 alignCrop 相同） */
 const ALIGN_DST: Point[] = [
@@ -285,7 +191,7 @@ export interface FaceMeasure {
   width: number;
   height: number;
   faces: DetectedFace[];
-  /** 主脸（分数最高）的测量；没有脸就没有 */
+  /** 主脸（最大的那张，排在 faces 第一个；只有一张时就是它）的测量；没有脸就没有 */
   main: { sharpness: number; brightness: number; pose: { u: number; v: number } } | null;
   /** 要了特征才有（128 维） */
   feature?: number[];
