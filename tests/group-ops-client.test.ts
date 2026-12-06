@@ -1,6 +1,6 @@
 // 团队接待的本机待确认记录（src/client/features/frontdesk/groupOps.ts，Codex 安全审查 a03730e）：
 // 本机存储谁都能改，共用的前台电脑上有人伪造一条记录、写上别人的员工编号，那人点「原样重提」就会用他的登录发出去。
-// 只认新建预订、导入、签字三种请求的封闭格式；别的不列、不发，列表上的说明按请求内容生成。
+// 只认新建预订、导入、签字，以及结束接待 / 取消预订（1206-02，Codex #274）这几种请求的封闭格式；别的不列、不发，列表上的说明按请求内容生成。
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ post: vi.fn(), put: vi.fn() }));
 vi.mock('../src/client/lib/api', () => {
@@ -17,7 +17,7 @@ vi.mock('../src/client/lib/api', () => {
 });
 import { UncertainError } from '../src/client/lib/api';
 import { createLocalOps } from '../src/client/lib/localOps';
-import { groupOpLabel } from '../src/client/features/frontdesk/groupOps';
+import { closeOp, groupOpLabel } from '../src/client/features/frontdesk/groupOps';
 
 let storage = new Map<string, string>();
 beforeEach(() => {
@@ -68,6 +68,53 @@ describe('groupOpLabel：只认三种团队接待请求', () => {
     expect(groupOpLabel({ ...create, key: 'x', body: { ...create.body, clientKey: 'x' } })).toBeNull();
     expect(groupOpLabel({ ...create, body: [] })).toBeNull();
     expect(groupOpLabel({ key: KEY, method: 'POST', url: '/api/group-bookings/import', body: { clientKey: KEY, rows: [{ teamName: 'x', staffId: 1 }] } })).toBeNull();
+  });
+});
+
+describe('结束接待 / 取消预订（1206-02）：带操作编号、能进本机待确认记录', () => {
+  const close = (body: Record<string, unknown>, url = '/api/group-bookings/12/close') => ({ key: KEY, method: 'POST' as const, url, body: { clientKey: KEY, ...body } });
+  it('结束不带原因、取消带原因（至少 2 个字）：认，说明按内容生成', () => {
+    expect(groupOpLabel(close({ action: 'complete' }))).toBe('结束团队接待（团队预订 #12）');
+    expect(groupOpLabel(close({ action: 'cancel', reason: '客人改期' }))).toBe('取消团队预订 #12（客人改期）');
+  });
+  it('伪造的：多出字段、别的动作、取消没写原因、结束却带原因、地址带参数、没带编号，都不认', () => {
+    expect(groupOpLabel(close({ action: 'complete', role: 'owner' }))).toBeNull();
+    expect(groupOpLabel(close({ action: 'reopen' }))).toBeNull();
+    expect(groupOpLabel(close({ action: 'cancel' }))).toBeNull();
+    expect(groupOpLabel(close({ action: 'cancel', reason: ' 改 ' }))).toBeNull();
+    expect(groupOpLabel(close({ action: 'complete', reason: '顺手带的' }))).toBeNull();
+    expect(groupOpLabel(close({ action: 'complete' }, '/api/group-bookings/12/close?x=1'))).toBeNull();
+    expect(groupOpLabel({ key: KEY, method: 'POST', url: '/api/group-bookings/12/close', body: { action: 'complete' } })).toBeNull();
+  });
+  it('closeOp 生成的请求：编号写进请求体、认得；每点一次一个新编号；取消的原因去掉首尾空格', () => {
+    const a = closeOp(12, '柚子科技', 'complete');
+    const b = closeOp(12, '柚子科技', 'complete');
+    expect(a.body).toEqual({ clientKey: a.key, action: 'complete' });
+    expect(groupOpLabel(a)).toBe('结束团队接待（团队预订 #12）');
+    expect(a.key).not.toBe(b.key);
+    const c = closeOp(7, '甲团', 'cancel', ' 客人改期 ');
+    expect(c.body).toEqual({ clientKey: c.key, action: 'cancel', reason: '客人改期' });
+    expect(groupOpLabel(c)).toBe('取消团队预订 #7（客人改期）');
+  });
+  it('发以前先存本机：存不了不发；没收到结果的留着，原样重提成功才删', async () => {
+    const ops = createLocalOps('yuzu.test.groupClose', { accept: (op) => groupOpLabel(op) !== null });
+    const op = { ...closeOp(12, '柚子科技', 'complete'), staffId: 1 };
+    // 本机存储写不进去（满了、被禁用）：读回核对不上，不发请求
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
+    await expect(ops.send(op)).rejects.toThrow('本机浏览器保存不了这次操作的记录');
+    expect(mocks.post).not.toHaveBeenCalled();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (k: string) => storage.delete(k),
+    });
+    mocks.post.mockRejectedValueOnce(new UncertainError('timeout'));
+    await expect(ops.send(op)).rejects.toBeInstanceOf(UncertainError);
+    expect(JSON.parse(storage.get('yuzu.test.groupClose')!).map((x: { key: string; url: string }) => [x.key, x.url])).toEqual([[op.key, '/api/group-bookings/12/close']]);
+    mocks.post.mockResolvedValueOnce({ id: 12, status: 'completed' });
+    await expect(ops.send(op)).resolves.toEqual({ id: 12, status: 'completed' });
+    expect(mocks.post).toHaveBeenLastCalledWith('/api/group-bookings/12/close', { clientKey: op.key, action: 'complete' });
+    expect(storage.has('yuzu.test.groupClose')).toBe(false);
   });
 });
 

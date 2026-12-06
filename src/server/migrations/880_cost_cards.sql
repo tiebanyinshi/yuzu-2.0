@@ -3,11 +3,11 @@
 --     记建单时的成本合计（快照）；之后只能出单一次或作废一次，别的不能改；
 --   cost_card_lines：卡上的原料与用量，带建单时的单价与每行金额（快照），只追加；
 --   cost_card_issues：一键出单（出单号 RCyyyymmdd-NNNN），记出单时的张数与成本合计；只记成本、不扣库存（CC2），只追加。
--- 「操作编号」与「确认作废」的业务类型在当时的约束上追加 cost_card、cost_card_issue、cost_card_void（不照旧名单重建）；约束先 NOT VALID，863 再校验。
+-- 「操作编号」与「确认作废」的业务类型在当时的约束上追加 cost_card、cost_card_issue、cost_card_void（不照旧名单重建）；约束先 NOT VALID，881 再校验。
 -- 岗位权限：餐饮部、出品部、娱乐部、康美部的负责人与员工加「成本卡：建卡」，总经办与餐饮部、出品部负责人再加「成本卡：全部」（CC6）；
 --   门店删掉了的岗位不加，每个岗位记一条配置日志（只追加）。
 -- 风险已知：新建三张表、两个保护触发器；改两条 CHECK 约束（只放宽）；岗位建议权限只追加。
--- 回滚：先 docs/rollback/863_cost_cards_validate.down.sql，再 docs/rollback/862_cost_cards.down.sql。
+-- 回滚：先 docs/rollback/881_cost_cards_validate.down.sql，再 docs/rollback/880_cost_cards.down.sql。
 
 CREATE TABLE cost_card_issues (
   id            bigserial PRIMARY KEY,
@@ -129,14 +129,14 @@ END $$;
 
 -- 岗位建议权限（CC6，店主 2026-12-06「默认就给三个部门的员工岗位」；出品部的厨师归餐饮板块，一并给）
 INSERT INTO position_config_log (staff_id, action, position_key, detail)
-SELECT NULL, 'suggestions', key, '{"added": ["costcard.create"], "removed": [], "note": "成本卡系统第一批：业务部门建成本卡（迁移 862）"}'::jsonb
+SELECT NULL, 'suggestions', key, '{"added": ["costcard.create"], "removed": [], "note": "成本卡系统第一批：业务部门建成本卡（迁移 880）"}'::jsonb
 FROM position_catalog WHERE key IN ('dining.lead', 'dining.staff', 'kitchen.lead', 'kitchen.staff', 'ent.lead', 'ent.staff', 'kangmei.lead', 'kangmei.staff') ORDER BY key;
 INSERT INTO position_suggestions (position_key, permission)
 SELECT key, 'costcard.create' FROM position_catalog
 WHERE key IN ('dining.lead', 'dining.staff', 'kitchen.lead', 'kitchen.staff', 'ent.lead', 'ent.staff', 'kangmei.lead', 'kangmei.staff')
 ON CONFLICT DO NOTHING;
 INSERT INTO position_config_log (staff_id, action, position_key, detail)
-SELECT NULL, 'suggestions', key, '{"added": ["costcard.create", "costcard.all"], "removed": [], "note": "成本卡系统第一批：管理者看全部成本卡（迁移 862）"}'::jsonb
+SELECT NULL, 'suggestions', key, '{"added": ["costcard.create", "costcard.all"], "removed": [], "note": "成本卡系统第一批：管理者看全部成本卡（迁移 880）"}'::jsonb
 FROM position_catalog WHERE key IN ('gmo', 'dining.lead', 'kitchen.lead') ORDER BY key;
 INSERT INTO position_suggestions (position_key, permission)
 SELECT c.key, p.permission FROM position_catalog c CROSS JOIN unnest(ARRAY['costcard.create', 'costcard.all']) AS p (permission)

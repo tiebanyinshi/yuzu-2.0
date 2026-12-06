@@ -466,7 +466,7 @@ export const ERP_OP_TYPES = [
   'patrol_point',
   // 8.0.20 布草洗涤：送洗、收回、新增、报废单
   'linen_doc',
-  // 成本卡系统第一批（迁移 862）：建卡、一键出单
+  // 成本卡系统第一批（迁移 880）：建卡、一键出单
   'cost_card',
   'cost_card_issue',
   'cost_card_void',

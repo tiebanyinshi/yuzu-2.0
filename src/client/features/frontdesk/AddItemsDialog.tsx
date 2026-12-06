@@ -190,8 +190,9 @@ export function AddItemsDialog({
       : (outletBlockedText(outletOf.get(i.id), orderOutlets) ??
         offSaleOf.get(i.id) ??
         (remainingOf.get(i.id) === 0 ? '已沽清' : i.technicianRequired && techs.isPending ? '正在加载技师…' : i.technicianRequired && !techs.data ? '技师名单没有加载出来' : null));
-  // 1205-08：补单台需要技师的项目可以不选技师（交给钟房在「待派钟」里补派）；后台要求必须选技师时请求里带上 techLater
-  const techLater = techOn && !!techRules?.requireTechnician && lines.some((l) => l.item.technicianRequired && !l.technicianId);
+  // 1206-01（店主 2026-12-06，取代 1205-08 的「交给钟房派钟」）：补单台是客人准备买单时补的单，要技师的项目没选技师的只记账、
+  // 不进钟房「待派钟」——请求里带 techNone，服务端把这几行记成「只记账、不派钟」
+  const techNone = techOn && lines.some((l) => l.item.technicianRequired && !l.technicianId);
   const staleTech = lines.some((l) => l.technicianId && !techById.has(l.technicianId));
   const customParsed = custom.map((c) => ({ name: c.name.trim(), amount: parseYuan(c.amount), stationId: c.stationId }));
   // 能选的档口：菜单上有菜的、在用的档口（8.2.4）
@@ -211,7 +212,7 @@ export function AddItemsDialog({
         customLines: customParsed.map((c) => ({ name: c.name, amount: c.amount, ...(c.stationId ? { stationId: c.stationId } : {}) })),
         expectedTotal: total,
         ...(noKitchen ? { noKitchen: true } : {}),
-        ...(techLater ? { techLater: true } : {}),
+        ...(techNone ? { techNone: true } : {}),
         ...backfillBody(backfill),
       },
       tagCodes: [visit.tag.code],
@@ -409,7 +410,7 @@ export function AddItemsDialog({
                         {l.techLabel}
                       </span>
                     )}
-                    {techOn && l.item.technicianRequired && !l.technicianId && <span className="block text-[12px] font-semibold text-ink-3">未指定技师 · 交给钟房派钟</span>}
+                    {techOn && l.item.technicianRequired && !l.technicianId && <span className="block text-[12px] font-semibold text-ink-3">没选技师 · 只记账，不派钟</span>}
                   </span>
                   <span className="flex items-center rounded-md border border-line bg-card">
                     <button type="button" aria-label={`减少 ${l.name}`} onClick={() => add(l.key, -1)} className="tap relative flex size-7 items-center justify-center text-ink-2 hover:text-ink">
@@ -476,7 +477,7 @@ export function AddItemsDialog({
           }
         />
       )}
-      {techLater && <Notice tone="info" title="有需要技师的项目没选技师：挂上以后交给钟房在「待派钟」里派" className="mt-4" />}
+      {techNone && <Notice tone="info" title="有要技师的项目没选技师：只记账，不进钟房「待派钟」（要给技师记钟就点那一项选技师）" className="mt-4" data-testid="tech-none-notice" />}
       {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-4" />}
     </>
   );

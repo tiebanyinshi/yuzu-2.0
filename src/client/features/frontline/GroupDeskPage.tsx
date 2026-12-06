@@ -12,8 +12,16 @@ import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type React
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS, type CheckinResult, type TagZone } from '@shared/frontdesk';
 import { useBoard } from '../frontdesk/queries';
-import { GROUP_BOOKING_SOURCE_LABELS, GROUP_BOOKING_STATUS_LABELS, GROUP_PAY_MODE_LABELS, remainingOf, type GroupBookingDetail, type GroupBookingSummary } from '@shared/group-reception';
-import { api, errorMessage } from '../../lib/api';
+import {
+  GROUP_BOOKING_SOURCE_LABELS,
+  GROUP_BOOKING_STATUS_LABELS,
+  GROUP_PAY_MODE_LABELS,
+  groupBookingShownStatus,
+  remainingOf,
+  type GroupBookingDetail,
+  type GroupBookingSummary,
+} from '@shared/group-reception';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useBusinessToday } from '../../lib/revenue';
 import { useCan, useSession } from '../../lib/session';
@@ -23,6 +31,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Input, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { BookingDialog, CountDialog, GroupOpsPanel, groupKeys, SignatureView, SignDialog } from '../frontdesk/groupKit';
+import { closeOp, useGroupOp } from '../frontdesk/groupOps';
 import { FrontdeskTabs } from './FrontdeskTabs';
 import { useDeskCardSwipe } from './deskCard';
 
@@ -98,7 +107,7 @@ export function GroupDeskPage() {
                 >
                   <span className="flex items-center gap-2">
                     <b className="truncate text-[14px]">{b.teamName}</b>
-                    <Badge tone={STATUS_TONE[b.status]}>{GROUP_BOOKING_STATUS_LABELS[b.status]}</Badge>
+                    <Badge tone={STATUS_TONE[groupBookingShownStatus(b)]}>{GROUP_BOOKING_STATUS_LABELS[groupBookingShownStatus(b)]}</Badge>
                     {b.source === 'walkin' && <Badge tone="yuzu">现场</Badge>}
                   </span>
                   <span className="text-[12.5px] text-ink-3">
@@ -174,6 +183,8 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
     onMessage: (m) => toast({ tone: m.tone === 'error' ? 'error' : 'info', title: m.text }),
   });
 
+  // 结束接待（1206-02）：hook 放在下面几处提前返回之前（放在后面第二次渲染时 hook 个数对不上，整块崩掉）
+  const sendOp = useGroupOp();
   if (detail.isPending) return <Skeleton className="m-4 h-40" />;
   if (detail.isError && !b) return <LoadFailed className="m-4" title="这个团队没取回来" onRetry={() => void detail.refetch()} retrying={detail.isFetching} />;
   if (!b) return null;
@@ -249,11 +260,13 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
   const close = async () => {
     setClosing(true);
     try {
-      const r = await api.post<GroupBookingDetail>(`/api/group-bookings/${b.id}/close`, { action: 'complete' });
+      // 带操作编号、发以前本机保存（1206-02，groupOps）：没收到结果的在上方「没收到结果」里原样重提核对
+      const r = await sendOp<GroupBookingDetail>(closeOp(b.id, b.teamName, 'complete'));
       onChanged(r);
       toast({ tone: 'success', title: `团队「${b.teamName}」已结束接待`, body: '不再续发；在店的照旧在收银台结账' });
     } catch (e) {
-      toast({ tone: 'error', title: '没结束成', body: errorMessage(e) });
+      if (e instanceof UncertainError) toast({ tone: 'error', title: `不确定「${b.teamName}」结束了没有`, body: `${errorMessage(e)}；上方「没收到结果」里点「原样重提」核对` });
+      else toast({ tone: 'error', title: '没结束成', body: errorMessage(e) });
     } finally {
       setClosing(false);
     }
@@ -263,7 +276,7 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
     <div className="grid gap-4 p-4 lg:p-5" data-testid="group-detail">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[18px] font-bold">{b.teamName}</h2>
-        <Badge tone={STATUS_TONE[b.status]}>{GROUP_BOOKING_STATUS_LABELS[b.status]}</Badge>
+        <Badge tone={STATUS_TONE[groupBookingShownStatus(b)]}>{GROUP_BOOKING_STATUS_LABELS[groupBookingShownStatus(b)]}</Badge>
         <Badge tone="neutral">{GROUP_BOOKING_SOURCE_LABELS[b.source]}</Badge>
         <span className="text-[12.5px] text-ink-3">{b.bookingNo}</span>
         <span className="flex-1" />
@@ -272,9 +285,12 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
             <Button size="sm" onClick={() => setCounting(true)} data-testid="group-count">
               调人数
             </Button>
-            <Button size="sm" variant="ghost" loading={closing} onClick={() => void close()} data-testid="group-complete">
-              结束接待
-            </Button>
+            {/* 1206-02：发齐了、人都结账走了的已经显示「已结束」，不用再点；又来人了点「调人数」接着发 */}
+            {groupBookingShownStatus(b) !== 'completed' && (
+              <Button size="sm" variant="ghost" loading={closing} onClick={() => void close()} data-testid="group-complete">
+                结束接待
+              </Button>
+            )}
           </>
         )}
       </div>

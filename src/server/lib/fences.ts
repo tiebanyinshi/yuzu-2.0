@@ -118,7 +118,7 @@ export const FENCED_OPS = [
   'patrol_point',
   // 8.0.20 布草洗涤（迁移 140）：布草单据；编号记在单据上（linen_docs.client_key）
   'linen_doc',
-  // 成本卡系统第一批（迁移 862）：建卡、一键出单、作废；编号记在卡、出单上（cost_cards.client_key / void_key、cost_card_issues.client_key）
+  // 成本卡系统第一批（迁移 880）：建卡、一键出单、作废；编号记在卡、出单上（cost_cards.client_key / void_key、cost_card_issues.client_key）
   'cost_card',
   'cost_card_issue',
   'cost_card_void',

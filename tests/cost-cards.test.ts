@@ -1,4 +1,4 @@
-// 成本卡系统第一批（docs/COST_CARDS.md，迁移 862）：原料货架的单价口径、建卡快照、重发只建一张、一键出单（跨板块、只记成本不扣库存）、
+// 成本卡系统第一批（docs/COST_CARDS.md，迁移 880）：原料货架的单价口径、建卡快照、重发只建一张、一键出单（跨板块、只记成本不扣库存）、
 // 作废、历史与导出、权限（三个部门的员工岗位默认能建卡）、结果待确认的查回与作废。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';

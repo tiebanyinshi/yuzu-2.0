@@ -1,4 +1,4 @@
--- 回滚 862_cost_cards.sql（成本卡系统第一批）。先回滚 863；先停服务、先备份；只在回到本版以前的版本时执行。
+-- 回滚 880_cost_cards.sql（成本卡系统第一批）。先回滚 881；先停服务、先备份；只在回到本版以前的版本时执行。
 -- 已经有成本卡或出单记录时中止：这是本版写下的记录，先导出核对再决定。岗位上加的两项权限一并去掉（记一条配置日志）。
 BEGIN;
 DO $$
@@ -28,12 +28,12 @@ BEGIN
   END LOOP;
 END $$;
 INSERT INTO position_config_log (staff_id, action, position_key, detail)
-SELECT NULL, 'suggestions', position_key, jsonb_build_object('added', '[]'::jsonb, 'removed', jsonb_agg(permission), 'note', '回滚迁移 862（成本卡系统）')
+SELECT NULL, 'suggestions', position_key, jsonb_build_object('added', '[]'::jsonb, 'removed', jsonb_agg(permission), 'note', '回滚迁移 880（成本卡系统）')
 FROM position_suggestions WHERE permission IN ('costcard.create', 'costcard.all') GROUP BY position_key;
 DELETE FROM position_suggestions WHERE permission IN ('costcard.create', 'costcard.all');
 DROP TABLE cost_card_lines;
 DROP TABLE cost_cards;
 DROP FUNCTION yuzu_cost_card_guard();
 DROP TABLE cost_card_issues;
-DELETE FROM schema_migrations WHERE version = '862_cost_cards.sql';
+DELETE FROM schema_migrations WHERE version = '880_cost_cards.sql';
 COMMIT;
