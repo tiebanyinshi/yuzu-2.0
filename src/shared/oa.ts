@@ -949,6 +949,11 @@ export interface AttendanceDailyRow {
   cover: AttendanceCover | null;
   coverApprovalId: number | null;
   settledAt: string;
+  /**
+   * AT5（店主 2026-12-06）：这一班的上班卡都打在下班打卡时段里（下班打卡开始时间起，忘打上班卡、下班时连打两次的第一次）——
+   * 结算看着是「迟到 N 分钟」，其实还能补上班卡（与补卡单核对同一口径），页面给「补上班卡」。服务端总会给；可选是为了旧的调用方不用跟着改
+   */
+  inCardInOutWindow?: boolean;
 }
 /** 一条结果的异常写成几个短语（迟到 5 分钟、缺下班卡……）；正常为空 */
 export function attendanceIssues(r: Pick<AttendanceDailyRow, 'status' | 'lateMinutes' | 'earlyMinutes' | 'missingIn' | 'missingOut'>): string[] {

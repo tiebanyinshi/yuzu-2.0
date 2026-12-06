@@ -188,7 +188,16 @@ export async function runAttendanceSettlement(deps: Pick<Deps, 'sql' | 'config'>
   return settle(deps.sql, slots, null);
 }
 
-type ViewRow = Omit<AttendanceDailyRow, 'inAt' | 'outAt' | 'settledAt'> & { inDate: string | null; inTime: string | null; outDate: string | null; outTime: string | null; settledAt: Date };
+type ViewRow = Omit<AttendanceDailyRow, 'inAt' | 'outAt' | 'settledAt' | 'inCardInOutWindow'> &
+  Pick<OaShiftTimes, 'inAdvanceMinutes' | 'lateGraceMinutes' | 'inAfterMinutes' | 'outBeforeMinutes' | 'outDelayMinutes'> & {
+    inDate: string | null;
+    inTime: string | null;
+    outDate: string | null;
+    outTime: string | null;
+    settledAt: Date;
+    /** 这一班最早一张上班卡（门店所在地，1970-01-01 起第几分钟）；没有为空 */
+    firstInMinute: string | null;
+  };
 
 async function loadRows(db: Db, timeZone: string, where: Fragment): Promise<AttendanceDailyRow[]> {
   const rows = await db<ViewRow[]>`
@@ -196,7 +205,10 @@ async function loadRows(db: Db, timeZone: string, where: Fragment): Promise<Atte
            sh.start_minute, sh.end_minute, d.status, d.late_minutes, d.early_minutes, d.missing_in, d.missing_out,
            to_char(pi.punched_at AT TIME ZONE ${timeZone}, 'YYYY-MM-DD') AS in_date, to_char(pi.punched_at AT TIME ZONE ${timeZone}, 'HH24:MI') AS in_time,
            to_char(po.punched_at AT TIME ZONE ${timeZone}, 'YYYY-MM-DD') AS out_date, to_char(po.punched_at AT TIME ZONE ${timeZone}, 'HH24:MI') AS out_time,
-           d.outwork, d.outwork_counted, d.face_pending, d.cover, d.cover_approval_id, d.settled_at
+           d.outwork, d.outwork_counted, d.face_pending, d.cover, d.cover_approval_id, d.settled_at,
+           sh.in_advance_minutes, sh.late_grace_minutes, sh.in_after_minutes, sh.out_before_minutes, sh.out_delay_minutes,
+           (SELECT min(floor(extract(epoch FROM (p.punched_at AT TIME ZONE ${timeZone})) / 60))::bigint FROM oa_punches p
+             WHERE p.staff_id = d.staff_id AND p.business_date = d.business_date AND p.shift_id = d.shift_id AND p.kind = 'in') AS first_in_minute
     FROM oa_attendance_daily d
     JOIN staff s ON s.id = d.staff_id
     JOIN oa_shifts sh ON sh.id = d.shift_id
@@ -204,8 +216,11 @@ async function loadRows(db: Db, timeZone: string, where: Fragment): Promise<Atte
     LEFT JOIN oa_punches po ON po.id = d.out_punch_id
     WHERE ${where}
     ORDER BY d.business_date, sh.start_minute, s.id`;
-  return rows.map(({ inDate, inTime, outDate, outTime, settledAt, ...r }) => ({
+  return rows.map(({ inDate, inTime, outDate, outTime, settledAt, firstInMinute, inAdvanceMinutes, lateGraceMinutes, inAfterMinutes, outBeforeMinutes, outDelayMinutes, ...r }) => ({
     ...r,
+    // AT5：上班卡都打在下班打卡时段里（与 attendance-link.ts 的 inCardState 同一口径：最早一张也不早于 outFrom）
+    inCardInOutWindow:
+      firstInMinute !== null && Number(firstInMinute) >= punchWindows(r.businessDate, { ...r, inAdvanceMinutes, lateGraceMinutes, inAfterMinutes, outBeforeMinutes, outDelayMinutes }).outFrom,
     id: Number(r.id),
     staffId: Number(r.staffId),
     shiftId: Number(r.shiftId),
