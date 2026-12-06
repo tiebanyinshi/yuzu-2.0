@@ -13,6 +13,8 @@ import {
   GROUP_PAY_MODE_LABELS,
   GROUP_PAY_MODES,
   MAX_GROUP_SIZE,
+  quotaText,
+  quotaTotal,
   signatureTerms,
   type GroupBookingDetail,
   type GroupBookingSummary,
@@ -20,6 +22,7 @@ import {
   type GroupPayMode,
   type GroupSignature,
 } from '@shared/group-reception';
+import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import type { LocalOp } from '../../lib/localOps';
 import { formatTime, uuid } from '../../lib/utils';
@@ -301,6 +304,10 @@ export function BookingDialog({
   };
   const count = Number(d.expectedCount);
   const ok = d.teamName.trim() && d.leaderName.trim() && Number.isInteger(count) && count >= 1 && count <= MAX_GROUP_SIZE;
+  // 选中的套餐（1206-10）：清单套餐在下面写明含什么、每人多少。改预订没换套餐的照这张预订记下的（发过牌的不再照套餐重抄，同服务端）
+  const chosen = pkgs.data?.find((x) => x.id === d.packageId) ?? null;
+  const keepOwn = !!editing && editing.packageId === d.packageId && (!!editing.rules.lines || editing.issuedCount > 0);
+  const quota = keepOwn && editing ? (editing.rules.lines ?? null) : chosen?.listed ? (chosen.rules.lines ?? null) : null;
   const submit = async () => {
     setBusy(true);
     setErr(null);
@@ -375,7 +382,16 @@ export function BookingDialog({
         <Field label="人数" hint={editing && editing.issuedCount > 0 ? `已发 ${editing.issuedCount} 张，不能少于这个数` : undefined}>
           <Input value={d.expectedCount} inputMode="numeric" onChange={(e) => set('expectedCount', e.target.value.replace(/\D/g, ''))} data-testid="group-booking-count" />
         </Field>
-        <Field label="套餐">
+        <Field
+          label="套餐"
+          hint={
+            quota ? (
+              <span data-testid="group-booking-quota">
+                每人 {formatYuan(quotaTotal(quota))}：{quotaText(quota)}
+              </span>
+            ) : undefined
+          }
+        >
           <Select value={d.packageId ?? ''} disabled={locked} onChange={(e) => pick(e.target.value ? Number(e.target.value) : null)} data-testid="group-booking-package">
             <option value="">不选套餐</option>
             {pkgs.data?.map((p) => (
@@ -385,7 +401,11 @@ export function BookingDialog({
             ))}
           </Select>
         </Field>
-        <Field label="买单方式" className="sm:col-span-2" hint={locked ? '已经发过牌，买单方式不能再改' : '部分自付时，主手牌付哪些按套餐里配的'}>
+        <Field
+          label="买单方式"
+          className="sm:col-span-2"
+          hint={locked ? '已经发过牌，买单方式不能再改' : quota ? '部分自付时，套餐里的份数挂主手牌，超出的各自付' : '部分自付时，主手牌付哪些按套餐里配的'}
+        >
           <Segmented
             value={d.payMode}
             onChange={(v) => !locked && set('payMode', v)}

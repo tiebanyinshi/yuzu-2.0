@@ -402,7 +402,7 @@ export async function attachSessions(
         const techRules = await loadTechnicianRules(tx);
         const prices = await tx<{ tier: 'standard' | 'professional' | 'premium' }[]>`SELECT tier FROM service_item_prices WHERE item_id = ${l.itemId}`;
         const [cat] = await tx<{ category: string }[]>`SELECT category FROM service_items WHERE id = ${l.itemId}`;
-        const itemShape = { category: cat!.category, prices: prices.length ? prices : [{ tier: 'standard' as const }] };
+        const itemShape = { id: l.itemId, category: cat!.category, prices: prices.length ? prices : [{ tier: 'standard' as const }] };
         const fixed = check.fixedTier;
         const excluded = check.excludeId;
         // 8.1.38：只和同工种的比（中医的轮钟不会因为 SPA 队列里有人排在前面而要跳过）

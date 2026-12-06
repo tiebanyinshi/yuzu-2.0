@@ -1,8 +1,8 @@
 // 团队手牌的套餐与备注（2026-12-04 收银需求 10：团队手牌入场后，客人消费时在下单和买单的地方都要能看到完整的团队套餐和备注）。
 // 只读：按来访的 group_booking_id 找团队预订（买单方式、主手牌付哪些在建预订时从套餐抄了一份，以预订上的为准），套餐的名字、说明、
-// 每人参考价照套餐现在的；主手牌按同行组的 master_visit_id。收银台、点单页都调 GET /api/frontdesk/visits/:id/team。
+// 每人参考价照套餐现在的（清单套餐的清单与每人价照预订记下的那一份，1206-10）；主手牌按同行组的 master_visit_id。收银台、点单页都调 GET /api/frontdesk/visits/:id/team。
 
-import type { VisitTeamCard } from '@shared/group-reception';
+import { quotaTotal, type VisitTeamCard } from '@shared/group-reception';
 import type { Db } from '../../db';
 import { currentStoreId } from '../../lib/store-context';
 import { rulesOf } from './group-reception';
@@ -50,9 +50,10 @@ export async function teamCardOf(db: Db, visitId: number): Promise<VisitTeamCard
     leaderPhone: row.leaderPhone,
     packageName: row.packageName,
     packageNote: row.packageNote ?? '',
-    perPersonPriceCents: row.perPersonPriceCents === null ? null : Number(row.perPersonPriceCents),
+    perPersonPriceCents: rules.lines ? quotaTotal(rules.lines) : row.perPersonPriceCents === null ? null : Number(row.perPersonPriceCents),
     ticketTypeName: row.ticketTypeName,
     payMode: row.payMode,
+    quota: rules.lines ?? null,
     coverTicket: rules.coverTicket,
     coveredCategories: rules.includedCategories,
     coveredItems: rules.includedItemIds.map(nameOf),

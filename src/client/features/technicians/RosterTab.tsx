@@ -7,6 +7,7 @@ import { Plus, Search, Tags, X } from 'lucide-react';
 import { PRICE_TIER_LABELS } from '@shared/catalog';
 import { normalizeQuery } from '@shared/pinyin-initials';
 import { LEAVE_TYPE_LABELS, matchesTechnician, MAX_TECH_KIND, MAX_TECH_KINDS, shiftTimeText, type RosterTechnician, type TechnicianAdminView } from '@shared/technician-admin';
+import { skillsLimited, skillsText } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn } from '../../lib/utils';
@@ -128,14 +129,14 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
                 <span>
                   <Badge tone={t.grade === 'premium' ? 'yuzu' : t.grade === 'professional' ? 'pine' : 'neutral'}>{PRICE_TIER_LABELS[t.grade]}</Badge>
                 </span>
-                <span className="min-w-0 basis-full text-[12.5px] text-ink-2 lg:basis-auto lg:truncate" title={t.skills.join('、')}>
+                <span className="min-w-0 basis-full text-[12.5px] text-ink-2 lg:basis-auto lg:truncate" title={skillsText(t)}>
                   {/* 1205-10：未挂牌的不能上牌、排班、派钟 */}
                   {!t.listed ? (
                     <span data-testid={`tech-unlisted-${t.techNo}`}>
                       <Badge tone="clay">未挂牌</Badge>
                     </span>
-                  ) : t.skills.length ? (
-                    t.skills.join('、')
+                  ) : skillsLimited(t) ? (
+                    skillsText(t)
                   ) : (
                     '全部需要技师的项目'
                   )}
@@ -176,7 +177,7 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
         </div>
       )}
       <p className="mt-3 text-[12.5px] text-ink-3">工号保存后不变；离职的停用（不删除，历史明细照常显示）。规则与提成在「后台 → 技师」。</p>
-      <TechnicianDialog target={editing} categories={view.categories} categoryItems={view.categoryItems} kinds={view.kinds} onClose={() => setEditing(null)} />
+      <TechnicianDialog target={editing} skillOptions={view.skillOptions} tierByGrade={view.tierByGrade} kinds={view.kinds} onClose={() => setEditing(null)} />
       <KindsDialog open={editingKinds} kinds={view.kinds} onClose={() => setEditingKinds(false)} />
       <StaffLinkDialog target={linking} onClose={() => setLinking(null)} />
     </Card>

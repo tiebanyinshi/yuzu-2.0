@@ -3,6 +3,8 @@
  * 服务端与页面共用的类型、文案与签名笔画的格式。
  */
 
+import type { PriceTier } from './catalog';
+
 /** 团队怎么买单：全部挂主手牌 / 部分挂主、其余自付 */
 export const GROUP_PAY_MODES = ['all_master', 'partial_self'] as const;
 export type GroupPayMode = (typeof GROUP_PAY_MODES)[number];
@@ -38,12 +40,84 @@ export const GROUP_BOOKING_SOURCES = ['butler', 'walkin'] as const;
 export type GroupBookingSource = (typeof GROUP_BOOKING_SOURCES)[number];
 export const GROUP_BOOKING_SOURCE_LABELS: Record<GroupBookingSource, string> = { butler: '管家部', walkin: '现场' };
 
-/** 部分自付时主手牌付哪些（门票、项目、项目分类；自付的项目优先） */
+/**
+ * 部分自付时主手牌付哪些。1206-10 起的套餐是一张清单（lines，每人一份）：清单里的份数挂主手牌，超出的自付；
+ * 1206-10 以前建的套餐与预订没有清单，照旧按门票、项目、项目分类（自付的项目优先），走到结清为止
+ */
 export interface GroupCoverRules {
   coverTicket: boolean;
   includedItemIds: number[];
   includedCategories: string[];
   selfPayItemIds: number[];
+  /** 套餐清单（1206-10）：有就按清单分，上面四项不看 */
+  lines?: GroupQuotaLine[];
+}
+
+// ── 套餐清单（1206-10，店主 2026-12-06「照美团套餐那样：门票 + 项目，各带数量」；数量按每人一份，RE10） ──
+
+export const MAX_PACKAGE_LINES = 30;
+export const MAX_PACKAGE_QTY = 99;
+
+/**
+ * 套餐清单的一行：门票种类 × 数量，或具体项目（带档位）× 数量。name、unitCents 是存套餐时价目表上的（分；门票按 12 小时档），
+ * 预订建的时候整份抄过去，之后改价目、改套餐都不影响已建的预订
+ */
+export interface GroupQuotaLine {
+  kind: 'ticket' | 'item';
+  /** 门票：票种编号；项目：项目编号 */
+  refId: number;
+  /** 项目的档位；门票为 null */
+  tier: PriceTier | null;
+  /** 给人看的名字（多档项目带档位，例如「瑞典舒压（专业）」） */
+  name: string;
+  qty: number;
+  unitCents: number;
+}
+
+/** 清单的每人套餐价（分）= 各行 单价 × 数量 之和 */
+export const quotaTotal = (lines: readonly Pick<GroupQuotaLine, 'qty' | 'unitCents'>[]) => lines.reduce((n, l) => n + l.qty * l.unitCents, 0);
+
+/** 一行字写清套餐含什么：「含餐门票 ×1、瑞典舒压（专业）×1」 */
+export const quotaText = (lines: readonly Pick<GroupQuotaLine, 'name' | 'qty'>[]) => lines.map((l) => `${l.name} ×${l.qty}`).join('、');
+
+/** 这位团员账上的一笔（分账用）：门票按票种对，项目按项目编号对；手动金额等对不上的 refId 为 null */
+export interface QuotaCharge {
+  kind: 'ticket' | 'item';
+  refId: number | null;
+  tier: PriceTier | null;
+  quantity: number;
+  /** 折后金额（分） */
+  amount: number;
+}
+
+/**
+ * 按套餐清单算每一笔里主手牌付多少（分），其余自付（1206-10，每人一份；纯函数，tests/group-package-1206-unit.test.ts）。
+ *   · 项目：同一个项目、同一个档位的，清单里的份数全额挂主；同一个项目换了档位（例如专业换优选）的，主手牌付清单上的单价、差价自付；
+ *   · 门票：同一个票种的全额挂主；换了票种的，主手牌付清单上那张票的单价、超出的自付；
+ *   · 清单里没有的、份数用完了的，自付。按账上的先后顺序用份数，同一个档位的先用
+ */
+export function quotaCover(quota: readonly GroupQuotaLine[], charges: readonly QuotaCharge[]): number[] {
+  const left = quota.map((q) => q.qty);
+  return charges.map((c) => {
+    if (c.refId === null || c.amount <= 0 || c.quantity <= 0) return 0;
+    const exact = (q: GroupQuotaLine) => q.refId === c.refId && (c.kind === 'ticket' || q.tier === c.tier);
+    const near = (q: GroupQuotaLine) => (c.kind === 'ticket' ? true : q.refId === c.refId);
+    const order = [...quota.keys()].filter((i) => quota[i]!.kind === c.kind && near(quota[i]!)).sort((a, b) => Number(!exact(quota[a]!)) - Number(!exact(quota[b]!)));
+    let units = c.quantity;
+    let fullUnits = 0;
+    let capped = 0;
+    for (const i of order) {
+      if (units === 0) break;
+      const u = Math.min(left[i]!, units);
+      if (u === 0) continue;
+      left[i]! -= u;
+      units -= u;
+      if (exact(quota[i]!)) fullUnits += u;
+      else capped += Math.min(quota[i]!.unitCents * u, Math.floor((c.amount * u) / c.quantity));
+    }
+    const full = fullUnits === c.quantity ? c.amount : Math.floor((c.amount * fullUnits) / c.quantity);
+    return Math.min(c.amount, full + capped);
+  });
 }
 export const EMPTY_COVER_RULES: GroupCoverRules = { coverTicket: true, includedItemIds: [], includedCategories: [], selfPayItemIds: [] };
 
@@ -72,8 +146,12 @@ export interface GroupPackage {
   ticketTypeId: number | null;
   ticketTypeName: string | null;
   defaultPayMode: GroupPayMode;
+  /** 清单套餐（1206-10）的 rules.lines 是按现在的价目表算的（名字、单价）；建预订时服务端照这一份抄 */
   rules: GroupCoverRules;
+  /** 清单套餐为每人套餐价（清单合计，按现在的价目表）；旧套餐是录的每人参考价 */
   perPersonPriceCents: number | null;
+  /** 是清单套餐（1206-10）；旧套餐重新编辑保存以后变成清单 */
+  listed: boolean;
   note: string;
   active: boolean;
   updatedAt: string;
@@ -142,12 +220,13 @@ export interface GroupBookingDetail extends GroupBookingSummary {
   closeReason: string | null;
 }
 
-/** 选项：项目与分类（编辑套餐的「主手牌付哪些」用） */
+/** 选项：编辑套餐清单用的项目（各档价格）与票种（1206-10） */
 export interface GroupPackageOptions {
-  /** price：项目单价（分；2026-12-04 收银需求 04 按价位区分按摩等项目） */
-  items: { id: number; name: string; category: string; price: number }[];
+  /** price：项目单价（分；2026-12-04 收银需求 04 按价位区分按摩等项目）；prices：各档价格（1206-10，按标准、专业、优选排） */
+  items: { id: number; name: string; category: string; price: number; prices?: { tier: PriceTier; price: number }[] }[];
   categories: string[];
-  ticketTypes: { id: number; name: string }[];
+  /** price12h：12 小时档的价（分，1206-10 清单按它算） */
+  ticketTypes: { id: number; name: string; price12h?: number }[];
 }
 
 /** 还能发几张 */
@@ -250,10 +329,12 @@ export interface VisitTeamCard {
   packageName: string | null;
   /** 套餐的说明（套餐里写的） */
   packageNote: string;
-  /** 套餐每人参考价（分；只给报价参考，结账照单算） */
+  /** 套餐每人参考价（分；只给报价参考，结账照单算）；清单套餐是这张预订记下的清单合计 */
   perPersonPriceCents: number | null;
   ticketTypeName: string | null;
   payMode: GroupPayMode;
+  /** 这张预订记下的套餐清单（1206-10）；1206-10 以前的预订为 null，照下面四项 */
+  quota: GroupQuotaLine[] | null;
   /** 部分挂主时主手牌付哪些：门票、分类、单个项目；自付的单个项目 */
   coverTicket: boolean;
   coveredCategories: string[];
@@ -267,9 +348,10 @@ export interface VisitTeamCard {
 }
 
 /** 一句话说清谁付什么（收银台、点单页的团队卡片用） */
-export function teamPayText(t: Pick<VisitTeamCard, 'payMode' | 'coverTicket' | 'coveredCategories' | 'coveredItems' | 'selfPayItems' | 'masterTagCode'>): string {
+export function teamPayText(t: Pick<VisitTeamCard, 'payMode' | 'coverTicket' | 'coveredCategories' | 'coveredItems' | 'selfPayItems' | 'masterTagCode'> & { quota?: VisitTeamCard['quota'] }): string {
   const master = t.masterTagCode ? `主手牌 ${t.masterTagCode}` : '主手牌';
   if (t.payMode === 'all_master') return `全部挂${master}`;
+  if (t.quota) return `套餐里的份数挂${master}，超出的、套餐里没有的各自付`;
   const covered = [...(t.coverTicket ? ['门票'] : []), ...t.coveredCategories, ...t.coveredItems];
   return `${covered.length ? `${covered.join('、')}挂${master}` : `没有挂${master}的`}；${t.selfPayItems.length ? `${t.selfPayItems.join('、')}与` : ''}其余自付`;
 }

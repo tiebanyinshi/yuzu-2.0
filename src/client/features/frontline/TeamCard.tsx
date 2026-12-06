@@ -3,7 +3,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { Users } from 'lucide-react';
-import { GROUP_PAY_MODE_LABELS, teamPayText, type VisitTeamCard } from '@shared/group-reception';
+import { GROUP_PAY_MODE_LABELS, quotaText, teamPayText, type VisitTeamCard } from '@shared/group-reception';
 import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
@@ -35,9 +35,14 @@ export function TeamCard({ visitId, className }: { visitId: number | null; class
       </p>
       <p className="mt-0.5" data-testid="team-card-package">
         套餐：{t.packageName ?? '没选套餐'}
-        {t.perPersonPriceCents !== null && `（每人参考 ${formatYuan(t.perPersonPriceCents)}）`}
+        {t.perPersonPriceCents !== null && `（每人${t.quota ? '' : '参考'} ${formatYuan(t.perPersonPriceCents)}）`}
         {t.ticketTypeName && ` · 票种 ${t.ticketTypeName}`} · {GROUP_PAY_MODE_LABELS[t.payMode]}：{teamPayText(t)}
       </p>
+      {t.quota && (
+        <p className="mt-0.5" data-testid="team-card-quota">
+          每人含：{quotaText(t.quota)}
+        </p>
+      )}
       {t.packageNote && <p className="mt-0.5">套餐说明：{t.packageNote}</p>}
       {t.specialRequirements && (
         <p className="mt-0.5 font-semibold text-ember" data-testid="team-card-note">
