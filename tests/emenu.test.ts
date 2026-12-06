@@ -570,7 +570,7 @@ describe('手牌与桌号', () => {
   it('只输数字找得到；数字对得上两张在店的牌让选；不在店的提示；只给餐饮明细', async () => {
     const byDigits = await api(ctx.app, pad, 'GET', '/api/emenu/guest?tag=8001');
     expect(byDigits.status, JSON.stringify(byDigits.body)).toBe(200);
-    expect(byDigits.body).toEqual({ visitId: visit.A8001, tagCode: 'A8001', ordered: [], orderedTotal: 0 });
+    expect(byDigits.body).toEqual({ visitId: visit.A8001, tagCode: 'A8001', checkedInAt: expect.any(String), ordered: [], orderedTotal: 0 });
     expect((await api(ctx.app, pad, 'GET', '/api/emenu/guest?tag=a8001')).body.tagCode).toBe('A8001');
     await enter('B8001');
     const two = await api(ctx.app, pad, 'GET', '/api/emenu/guest?tag=8001');

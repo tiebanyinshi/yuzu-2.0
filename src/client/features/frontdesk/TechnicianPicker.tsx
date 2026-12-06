@@ -22,6 +22,7 @@ export function TechnicianPicker({
   onPick,
   onCancel,
   backfill = false,
+  allowSkip = false,
 }: {
   item: ServiceItem;
   /** 补录纸质单（8.1.37，Codex 审查 15cfaba）：服务早已做完，不看此刻的排位，按纸上的技师与上钟方式选 */
@@ -35,6 +36,8 @@ export function TechnicianPicker({
   /** 选了技师（tier 为实际计价的档）；null 为交给钟房派钟（原「暂不指定」，钟房在「待派钟」里补派） */
   onPick: (pick: { tech: Tech; tier: PriceTier } | null) => void;
   onCancel: () => void;
+  /** 补单台（1205-08）：后台要求挂账必须选技师时也能「不选技师」，交给钟房派钟 */
+  allowSkip?: boolean;
 }) {
   const [gender, setGender] = useState<'all' | 'male' | 'female'>('all');
   const rules = data?.rules;
@@ -42,7 +45,7 @@ export function TechnicianPicker({
   const genders = new Set(all.map((t) => t.gender));
   const shown = gender === 'all' ? all : all.filter((t) => t.gender === gender);
   // 能做这个项目的技师里今日钟数最少的（都一样多时不标）
-  const clocks = all.filter((t) => rules && !canServe(t, item, rules.tierByGrade)).map((t) => t.todayClocks);
+  const clocks = all.filter((t) => rules && (t.listed || backfill) && !canServe(t, item, rules.tierByGrade)).map((t) => t.todayClocks);
   const fewest = clocks.length && Math.min(...clocks) < Math.max(...clocks) ? Math.min(...clocks) : null;
 
   return (
@@ -109,7 +112,8 @@ export function TechnicianPicker({
                         : q.booking?.locked
                           ? `${formatTime(q.booking.startsAt)} 有预约，已锁给预约的客人`
                           : null;
-            const why = canServe(t, item, rules.tierByGrade) ?? rotationWhy;
+            // 1205-10：未挂牌的不能派钟（补录纸质单照旧能选）
+            const why = (t.listed || backfill ? null : '未挂牌') ?? canServe(t, item, rules.tierByGrade) ?? rotationWhy;
             const charged = tierFor(t, item, tier, rules.tierByGrade);
             const price = tierPrice(item.prices, charged);
             return (
@@ -142,9 +146,9 @@ export function TechnicianPicker({
           {shown.length === 0 && <p className="col-span-full py-6 text-center text-[13px] text-ink-3">没有符合条件的技师</p>}
         </div>
       )}
-      {rules && !rules.requireTechnician && (
+      {rules && (!rules.requireTechnician || allowSkip) && (
         <Button className="mt-3" size="sm" variant="secondary" icon={<UserRoundX className="size-4" />} onClick={() => onPick(null)} data-testid="tech-none">
-          交给钟房派钟
+          {rules.requireTechnician ? '不选技师，交给钟房派钟' : '交给钟房派钟'}
         </Button>
       )}
     </div>

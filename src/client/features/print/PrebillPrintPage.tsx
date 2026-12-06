@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
 import type { CheckoutPreview } from '@shared/checkout';
+import { checkoutRoundOff } from '@shared/frontdesk-billing';
+import { serviceFeeText } from '@shared/table-charges';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PrintedAt, PrintFrame, Row, Rule, SlipHeader, stamp, yuan } from './PrintFrame';
@@ -30,6 +32,9 @@ export function PrebillPrintPage() {
 function PrebillSlip({ d }: { d: CheckoutPreview }) {
   const session = useSession();
   const tz = session.timezone;
+  // 单项打折与自动抹零（门店需求 1205-18）：抹零按没用券、会员折扣、优惠的算（那几样结账时才选，与收银台没带优惠时的应收一致）
+  const lineDiscount = d.lineDiscountAmount ?? 0;
+  const round = d.visits.some((v) => v.needsTicket) ? 0 : checkoutRoundOff(d.totalAmount - lineDiscount, [], d.roundOff).amount;
   return (
     <div data-testid="print-prebill">
       <SlipHeader title="预结单" />
@@ -48,12 +53,20 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
               <Row key={l.id} left={`${l.name} × ${l.quantity}`} right={yuan(l.amount)} />
             ))}
             {v.ticket ? <Row left={`门票 · ${v.ticket.name}（${v.ticket.tierLabel}）`} right={yuan(v.ticket.amount)} /> : <Row left="门票（还没选票种，结账时选）" right="—" />}
+            {(v.serviceFee ?? 0) > 0 && <Row left={serviceFeeText(d.serviceFeeBp ?? 0)} right={yuan(v.serviceFee!)} />}
           </div>
           <Row left="小计" right={yuan(v.amount)} strong />
         </section>
       ))}
       <Rule double />
       <Row left="应收合计" right={yuan(d.totalAmount)} big />
+      {(lineDiscount > 0 || round > 0) && (
+        <>
+          {lineDiscount > 0 && <Row left="单项打折" right={`−${yuan(lineDiscount)}`} />}
+          {round > 0 && <Row left="自动抹零" right={`−${yuan(round)}`} />}
+          <Row left="应付" right={yuan(d.totalAmount - lineDiscount - round)} strong />
+        </>
+      )}
       <p className="mt-1">门票按打单这一刻的在店时长估算，结账时按结账那一刻重新计算；券、会员折扣与优惠在结账时扣，以结账单为准。</p>
       <PrintedAt />
     </div>

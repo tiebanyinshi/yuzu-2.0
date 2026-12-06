@@ -549,6 +549,18 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '837_oa_approval_v2_validate.sql',
   '838_oa_face_v2.sql',
   '839_oa_face_v2_validate.sql',
+  '840_canteen_face.sql',
+  '841_canteen_face_validate.sql',
+  '842_buffet_trays.sql',
+  '850_technician_listed.sql',
+  '852_ticket_meal_rules.sql',
+  '853_ticket_meal_rules_validate.sql',
+  '854_auto_round_off.sql',
+  '855_auto_round_off_validate.sql',
+  '856_team_leave_tag_release.sql',
+  '857_group_master_op.sql',
+  '858_group_master_op_validate.sql',
+  '859_team_leave_tag_release_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

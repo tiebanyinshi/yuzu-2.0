@@ -23,6 +23,10 @@ export function nextPeriod(periods: readonly MealPeriod[], minute: number): Meal
   return [...open].sort((a, b) => ahead(a) - ahead(b))[0]!;
 }
 
+/** 这一段的收费写成一句（餐段那一行）：能单买的「没含餐的 ¥299.00 / 位」，不单独计费的写明只有票里含的能吃（1205-00） */
+export const periodPriceText = (p: Pick<MealPeriod, 'price' | 'sellAlone'>) =>
+  p.sellAlone ? `没含餐的 ${formatYuan(p.price)} / 位，含餐的折 0` : '不单独计费：票里含这一餐的折 0，不含的不能吃（票种单定了价的照票种的价）';
+
 /** 不在供餐时间那一句：「现在不是供餐时间，下一餐 早餐 06:00 开始」 */
 export function closedText(periods: readonly MealPeriod[], minute: number): string {
   const n = nextPeriod(periods, minute);
@@ -33,9 +37,10 @@ export function closedText(periods: readonly MealPeriod[], minute: number): stri
 /** 票里不含餐：说清是哪个票种、要含餐去后台「项目与价格 → 门票票种」设含几餐 */
 export const noMealText = (ticketName: string | null) => (ticketName ? `票种「${ticketName}」没设含餐：后台「门票票种」里设 12 / 24 小时档含几餐` : '票里不含餐');
 
-/** 这一位这一餐怎么收（预览给的）：含餐第几餐折 0，或照价多少 */
+/** 这一位这一餐怎么收（预览给的）：含餐第几餐折 0，或照价多少；不单独卖又不含的写原因（1205-00） */
 export function chargeText(p: MealEntryPreview): string {
   if (!p.period) return '现在不是供餐时间';
+  if (p.notSold) return p.notSold;
   if (p.kind === 'included') return `含餐（含 ${p.allowance} 餐，这是第 ${p.used + 1} 餐），折 0`;
   // 2026-12-04 收银需求 11：票种没设含餐的写明是哪个票种、去哪设（「全日自助餐」升级时没填含几餐，被当成不含餐）
   return `照价 ${formatYuan(p.period.price)}（${p.allowance > 0 ? `含的 ${p.allowance} 餐已用完` : noMealText(p.ticketName)}）`;
@@ -67,10 +72,11 @@ export const enteredRow = (entries: readonly MealEntryRow[], visitId: number, pe
 
 /**
  * 预览看完、加进这一组之前：这张牌为什么不能登记（能登记返回 null）。
- * 不在供餐时间、这一餐已经登记过（写几点、谁登的）、锁牌外出（8.3.47 起预览带着，平板也看得到）
+ * 不在供餐时间、这一餐不单独卖又不含（1205-00）、这一餐已经登记过（写几点、谁登的）、锁牌外出（8.3.47 起预览带着，平板也看得到）
  */
 export function previewProblem(p: MealEntryPreview, entries: readonly MealEntryRow[], hm: (iso: string) => string): string | null {
   if (!p.period) return `手牌 ${p.tagCode}：现在不是供餐时间，不能登记`;
+  if (p.notSold && !p.entered) return `手牌 ${p.tagCode}：${p.notSold}`;
   if (p.entered) {
     const row = enteredRow(entries, p.visitId, p.period.key);
     return `手牌 ${p.tagCode} 今天的${p.period.label}已经登记过了${row ? `（${hm(row.at)} · ${row.staffName}）` : ''}，不再登记`;

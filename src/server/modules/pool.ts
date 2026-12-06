@@ -25,8 +25,8 @@ const Lookup = z.object({ code: z.string().trim().max(32).optional(), uid: z.str
 export async function poolGuest(db: Db, q: { code?: string; uid?: string }): Promise<PoolGuest> {
   const uid = q.uid ? normalizeCardUid(q.uid) : null;
   const code = q.code ? normalizeTagCode(q.code) : null;
-  const [r] = await db<{ visitId: number; tagCode: string; zone: string; ticketName: string | null }[]>`
-    SELECT v.id AS visit_id, t.code AS tag_code, v.zone, tt.name AS ticket_name
+  const [r] = await db<{ visitId: number; tagCode: string; zone: string; ticketName: string | null; checkedInAt: string }[]>`
+    SELECT v.id AS visit_id, t.code AS tag_code, v.zone, tt.name AS ticket_name, v.checked_in_at
     FROM hand_tags t JOIN visits v ON v.tag_id = t.id AND v.status = 'open'
     LEFT JOIN ticket_types tt ON tt.id = v.ticket_type_id
     WHERE t.store_id = ${currentStoreId()} AND ${uid ? db`t.card_uid = ${uid}` : db`t.code = ${code}`}
@@ -34,7 +34,7 @@ export async function poolGuest(db: Db, q: { code?: string; uid?: string }): Pro
   if (!r) throw notFound(uid ? '这张卡不是在店客人的手牌（技师工牌请在下一步刷）' : `手牌 ${code} 没有在店客人，请核对牌号`);
   // 8.3.47（池4）：刷手牌那一步就说锁牌外出（与餐厅入口的预览同一个查询）；派钟时照旧在挂账里拦
   const awayLock = await awayLockBriefOf(db, Number(r.visitId));
-  return { visitId: Number(r.visitId), tagCode: r.tagCode, zone: r.zone, ticketName: r.ticketName, awayLock };
+  return { visitId: Number(r.visitId), tagCode: r.tagCode, zone: r.zone, ticketName: r.ticketName, checkedInAt: r.checkedInAt, awayLock };
 }
 
 /** 刷到 / 输入的技师：芯片号按工牌查，手输的按工号；停用的不认 */

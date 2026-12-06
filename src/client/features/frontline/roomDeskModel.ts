@@ -10,7 +10,7 @@ import { formatYuan } from '@shared/money';
 import { ROOM_SERVICE_EXCLUDED_CATEGORIES } from '@shared/price-catalog';
 import { isLobbyBusinessType, MAX_ROOM_NOTE, type RoomCard, type RoomGuestLookup, type RoomGuestView, type RoomSessionView } from '@shared/room-center';
 import { spaceLabel } from '@shared/spaces';
-import { canServe, gradeLabel, tierFor, type TechnicianRules } from '@shared/technicians';
+import { canServe, gradeLabel, gradeTier, tierFor, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { SWIPE_SLOW_GAP_MS } from './deskCard';
 import type { Ask, useAsk } from './deskKit';
@@ -122,8 +122,8 @@ export const splitTokens = (raw: string) =>
 
 // ── 技师与价钱：算法照柚子的登记框（room-center/RegisterDialog.tsx、AwaitDialogs.tsx），后端还会再核一遍 ──
 
-/** 能派的技师：在用、没停牌、在牌上或暂离（点钟能点在钟上的，要等钟） */
-export const dispatchable = (t: BoardTechnician) => t.active && !t.suspendedAt && (t.state === 'on' || t.state === 'rest');
+/** 能派的技师：在用、挂了牌（1205-10）、没停牌、在牌上或暂离（点钟能点在钟上的，要等钟） */
+export const dispatchable = (t: BoardTechnician) => t.active && t.listed && !t.suspendedAt && (t.state === 'on' || t.state === 'rest');
 export const byTechNo = (a: BoardTechnician, b: BoardTechnician) => Number(a.techNo) - Number(b.techNo) || a.techNo.localeCompare(b.techNo);
 
 /** 双价项目（价目表上只有专业价、资深价两档） */
@@ -134,12 +134,15 @@ export function cantServe(t: BoardTechnician, item: ServiceItem | null, rules: T
   if (!item || !rules) return null;
   const why = canServe(t, item, rules.tierByGrade);
   if (why) return why;
-  return isDual(item) && rules.tierByGrade && item.prices.length > 1 && dualTier && t.grade !== dualTier ? `是${gradeLabel(t.grade)}，做不了这一档` : null;
+  // 1205-10：标准技师做双价项目按专业价（gradeTier，与服务端同一个算法）
+  const tiers = item.prices.map((p) => p.tier);
+  const own = gradeTier(t.grade, tiers);
+  return isDual(item) && rules.tierByGrade && item.prices.length > 1 && dualTier && own !== dualTier ? `是${gradeLabel(t.grade)}，做不了这一档` : null;
 }
 
 /** 轮钟的队：在牌上、空闲、能做这个项目的，按排位；第一位就是该派的 */
 export const rotationQueue = (techs: BoardTechnician[], item: ServiceItem | null, rules: TechnicianRules | undefined, dualTier: PriceTier | null) =>
-  techs.filter((t) => t.state === 'on' && !t.busy && !t.suspendedAt && !cantServe(t, item, rules, dualTier)).sort((a, b) => a.position! - b.position!);
+  techs.filter((t) => t.state === 'on' && t.listed && !t.busy && !t.suspendedAt && !cantServe(t, item, rules, dualTier)).sort((a, b) => a.position! - b.position!);
 
 /** 这一钟按哪一档、单价多少（分）；价格跟技师等级时档次由技师定，提交时不带档次 */
 export function priceFor(item: ServiceItem, tech: BoardTechnician | null, rules: TechnicianRules | undefined, picked: PriceTier | null) {

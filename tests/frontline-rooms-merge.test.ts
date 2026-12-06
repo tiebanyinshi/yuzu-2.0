@@ -129,11 +129,18 @@ describe('加钟换别的项目：档次与单价（照旧版加钟框）', () =
     expect(extendPrice(one, tech('premium'), rules(true), null)).toEqual({ tier: 'standard', unit: 9900, sendTier: 'standard' });
   });
   it('技师的等级在价目表上没有这一档：单价为空（页面拦下）', () => {
+    const old = item([
+      { tier: 'standard', price: 9800 },
+      { tier: 'professional', price: 12800 },
+    ]);
+    expect(extendPrice(old, tech('premium'), rules(true), null).unit).toBeNull();
+  });
+  it('1205-10：标准技师加钟换成只有专业、资深两档的项目，按专业价', () => {
     const dual = item([
       { tier: 'professional', price: 12800 },
       { tier: 'premium', price: 16800 },
     ]);
-    expect(extendPrice(dual, tech('standard'), rules(true), null).unit).toBeNull();
+    expect(extendPrice(dual, tech('standard'), rules(true), null)).toEqual({ tier: 'professional', unit: 12800, sendTier: undefined });
   });
 });
 

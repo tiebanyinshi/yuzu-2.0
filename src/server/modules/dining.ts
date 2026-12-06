@@ -68,7 +68,9 @@ import { MEAL_PERIOD_KEYS } from '@shared/dining-meals';
 
 export async function loadDiningRules(db: Db): Promise<DiningRules> {
   const row = await settingRow<Partial<DiningRules>>(db, 'dining_rules');
-  return { ...DEFAULT_DINING_RULES, ...row?.value };
+  const rules = { ...DEFAULT_DINING_RULES, ...row?.value };
+  // 1205-00 以前存的餐段没有「单独卖」：照以前的做法都能单买
+  return { ...rules, mealPeriods: rules.mealPeriods.map((p) => ({ ...p, sellAlone: p.sellAlone ?? true })) };
 }
 
 // ───────────────────────── 挂账时建出品单（frontdesk/bills.ts 调用） ─────────────────────────
@@ -524,8 +526,8 @@ export async function openRoomOf(db: Db, visitId: number): Promise<string | null
  * （下单与回复之间客人刚好结账离店时，不能把已生效的点单说成失败；Codex 审查 PR #18）
  */
 export async function diningGuestOf(db: Db, visitId: number): Promise<DiningGuest> {
-  const [v] = await db<{ visitId: number; tagCode: string; zone: 'male' | 'female'; memberName: string | null; guestLabel: string }[]>`
-    SELECT v.id AS visit_id, h.code AS tag_code, v.zone, m.name AS member_name, v.guest_label
+  const [v] = await db<{ visitId: number; tagCode: string; zone: 'male' | 'female'; memberName: string | null; guestLabel: string; checkedInAt: string }[]>`
+    SELECT v.id AS visit_id, h.code AS tag_code, v.zone, m.name AS member_name, v.guest_label, v.checked_in_at
     FROM visits v JOIN hand_tags h ON h.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id
     WHERE v.id = ${visitId} AND v.store_id = ${currentStoreId()}`;
   if (!v) throw notFound('来访不存在');
@@ -534,7 +536,15 @@ export async function diningGuestOf(db: Db, visitId: number): Promise<DiningGues
            l.addon_of, ${pendingAddonsColumn(db)}, k.hold, k.urgent, k.takeaway, k.served_qty
     FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
     WHERE k.visit_id = ${v.visitId} AND k.status IN ('queued', 'cooking', 'done') ORDER BY k.id`;
-  return { visitId: v.visitId, tagCode: v.tagCode, zone: v.zone, guest: guestName(v.memberName, v.guestLabel), pending, roomNo: await openRoomOf(db, v.visitId) };
+  return {
+    visitId: v.visitId,
+    tagCode: v.tagCode,
+    zone: v.zone,
+    guest: guestName(v.memberName, v.guestLabel),
+    checkedInAt: v.checkedInAt,
+    pending,
+    roomNo: await openRoomOf(db, v.visitId),
+  };
 }
 
 const KITCHEN_ACTIONS = ['start', 'done', 'serve', 'undo'] as const;
@@ -778,6 +788,8 @@ const RulesInput = z.object({
         start: z.number('时间不正确').int('时间不正确').min(0, '时间不正确').max(1439, '时间不正确'),
         end: z.number('时间不正确').int('时间不正确').min(0, '时间不正确').max(1439, '时间不正确'),
         price: z.number('餐费必须是整数（分）').int('餐费必须是整数（分）').min(0, '餐费不能是负数').max(1_000_000, '餐费最多 ¥10,000'),
+        // 1205-00：票不含这一餐的能不能照价单买（false =「不单独计费」）；旧页面不带的照以前都能单买
+        sellAlone: z.boolean('单独卖不正确').default(true),
       }),
     )
     .length(MEAL_PERIOD_KEYS.length, '四个餐段都要填')

@@ -10,6 +10,8 @@ import { describeBusinessHours } from '@shared/business-date';
 import { RECHARGE_SPEND_BASE_LABELS } from '@shared/spend-quota';
 import { SHIFT_MODE_LABELS } from '@shared/checkout';
 import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
+import { ROUND_OFF_LABELS } from '@shared/frontdesk-billing';
+import { serviceFeeText } from '@shared/table-charges';
 import { APPROVAL_RULE_LABELS, type ApprovalRules } from '@shared/inventory';
 import { DEDUCTION_RULE_LABELS, describeHours, ROLE_LABELS } from '@shared/labels';
 import { MEMBER_FORM_FIELD_LABELS, MEMBER_FORM_FIELDS } from '@shared/member-form';
@@ -488,6 +490,36 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     hint: '12 小时分界点之后多少分钟内不跳档',
     current: fd.overtimeGraceMinutes,
     dflt: fdd.overtimeGraceMinutes,
+    metaKey: 'frontdesk_rules',
+  });
+  // 门店需求 1205-00 / 1205-18：手牌结账的服务费与自动抹零（默认不收、不抹，待店主确认）
+  const feeText = (bp: number) => (bp > 0 ? serviceFeeText(bp) : '不收');
+  add({
+    key: 'frontdesk_rules.serviceFeeBp',
+    group: 'frontdesk',
+    label: '手牌结账服务费',
+    value: feeText(fd.serviceFeeBp),
+    defaultValue: feeText(fdd.serviceFeeBp),
+    pending: true,
+    section: 'tags',
+    tab: 'rules',
+    hint: '每位客人结账时按消费（扣掉打折）加一行服务费；桌台结账用桌台自己的服务费',
+    current: fd.serviceFeeBp,
+    dflt: fdd.serviceFeeBp,
+    metaKey: 'frontdesk_rules',
+  });
+  add({
+    key: 'frontdesk_rules.roundOff',
+    group: 'frontdesk',
+    label: '手牌结账自动抹零',
+    value: ROUND_OFF_LABELS[fd.roundOff] ?? fd.roundOff,
+    defaultValue: ROUND_OFF_LABELS[fdd.roundOff],
+    pending: true,
+    section: 'tags',
+    tab: 'rules',
+    hint: '扣掉会员折扣、券、优惠以后的零头自动记成优惠（自动抹零），不用授权',
+    current: fd.roundOff,
+    dflt: fdd.roundOff,
     metaKey: 'frontdesk_rules',
   });
   // ── 技师（v0.7.0）──
@@ -1582,7 +1614,7 @@ export async function adminOverview(db: Db, deps: Deps, actor: Actor): Promise<A
            (SELECT count(*) FROM ticket_types WHERE active)::int AS tickets,
            (SELECT count(*) FROM hand_tags WHERE active AND store_id = ${currentStoreId()})::int AS tags_active,
            (SELECT count(*) FROM hand_tags WHERE active AND locked AND store_id = ${currentStoreId()})::int AS tags_locked,
-           (SELECT count(*) FROM hand_tags WHERE NOT active AND store_id = ${currentStoreId()})::int AS tags_inactive,
+           (SELECT count(*) FROM hand_tags WHERE NOT active AND placeholder_of IS NULL AND store_id = ${currentStoreId()})::int AS tags_inactive,
            (SELECT count(*) FROM technicians WHERE active AND store_id = ${currentStoreId()})::int AS technicians_active`;
   const byRole = await db<{ role: Role; n: number }[]>`SELECT role, count(*)::int AS n FROM staff WHERE active GROUP BY role`;
   const rules = await ruleCatalog(db);

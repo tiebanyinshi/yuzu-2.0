@@ -5,9 +5,22 @@
 // 锁：先对那位员工一行加共享锁（与停用、重新开通串行），再写打卡；撤销只锁那条打卡。
 
 import { z } from 'zod';
-import { mealAt, MEAL_LABELS, MEALS, mealWindowText, parseCanteenCode, type CanteenCheckinRow, type CanteenPerson, type CanteenToday, type CheckinResult, type Meal } from '@shared/canteen';
+import {
+  CHECKIN_METHOD_LABELS,
+  mealAt,
+  MEAL_LABELS,
+  MEALS,
+  mealWindowText,
+  parseCanteenCode,
+  type CanteenCheckinRow,
+  type CanteenPerson,
+  type CanteenToday,
+  type CheckinMethod,
+  type CheckinResult,
+  type Meal,
+} from '@shared/canteen';
 import { businessDateOf } from '@shared/business-date';
-import type { Db, Fragment, Sql } from '../../db';
+import type { Db, Fragment, Sql, Tx } from '../../db';
 import type { AppConfig } from '../../config';
 import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { setTxTimeouts } from '../../lib/tx';
@@ -22,7 +35,7 @@ const MAX_AHEAD_MS = 2 * 60_000;
 
 export const CHECKIN_ROW = (db: Db) => db`
   SELECT c.id, c.employee_id, c.emp_no, c.employee_name AS name, c.department_name AS department, e.avatar,
-         to_char(c.meal_date, 'YYYY-MM-DD') AS date, c.meal, c.method, c.note, c.scanned_at, c.recorded_at, c.recorder_name,
+         to_char(c.meal_date, 'YYYY-MM-DD') AS date, c.meal, c.method, c.face_score, c.note, c.scanned_at, c.recorded_at, c.recorder_name,
          c.voided_at, c.void_reason, coalesce(ve.name, vs.display_name) AS voided_by_name
   FROM canteen_checkins c
   JOIN canteen_employees e ON e.id = c.employee_id
@@ -70,15 +83,7 @@ export async function recordCheckin(deps: { sql: Sql; config: AppConfig }, recor
   const atMs = input.scannedAt ? Date.parse(input.scannedAt) : nowMs;
   if (atMs > nowMs + MAX_AHEAD_MS) throw unprocessable('CLOCK_AHEAD', '负责人手机的时间比门店快太多了：请把手机时间设成「自动」再扫');
   if (atMs < nowMs - MAX_LATE_MS) throw unprocessable('SCAN_TOO_OLD', '这一笔是 24 小时以前扫的，太久了，不能补登');
-  const settings = await loadCanteenSettings(sql);
-  const slot = mealAt(settings.meals, new Date(atMs), config.timezone);
-  if (!slot) {
-    const open = settings.meals
-      .filter((m) => m.enabled)
-      .map(mealWindowText)
-      .join('，');
-    throw unprocessable('NOT_MEAL_TIME', `现在不是开饭时间（${open || '还没设开饭时间'}）`);
-  }
+  const slot = await mealSlotAt(sql, config, atMs);
 
   let employeeId: number;
   let code: ReturnType<typeof parseCanteenCode> = null;
@@ -89,34 +94,86 @@ export async function recordCheckin(deps: { sql: Sql; config: AppConfig }, recor
   } else {
     employeeId = input.employeeId!;
   }
+  const verify = code
+    ? (e: { id: number; codeEpoch: number }) => {
+        // 换密钥期间（CANTEEN_CODE_SECRET_PREVIOUS）：手机上还是旧码钥匙的照样认，刷新以后就是新的
+        const check = checkCanteenCodeAny([secret, ...config.previousKeys.canteenCode], e.id, e.codeEpoch, code.step, code.mac, atMs);
+        if (check === 'invalid') throw unprocessable('CODE_INVALID', '码对不上：请对方打开柚子饭堂、联网刷新一下再扫');
+        if (check === 'expired') throw unprocessable('CODE_EXPIRED', '码过期了（截图或停在后台太久）：请对方刷新一下再扫');
+      }
+    : undefined;
+  return commitCheckin(sql, recorder, {
+    clientKey: input.clientKey,
+    employeeId,
+    method: code ? 'scan' : 'manual',
+    faceScore: null,
+    note: input.note,
+    atMs,
+    slot,
+    byCode: !!code,
+    verify,
+  });
+}
 
+/** 某一刻在哪一餐（不在开饭时间明确拒绝） */
+export async function mealSlotAt(db: Db, config: AppConfig, atMs: number): Promise<{ date: string; meal: Meal }> {
+  const settings = await loadCanteenSettings(db);
+  const slot = mealAt(settings.meals, new Date(atMs), config.timezone);
+  if (!slot) {
+    const open = settings.meals
+      .filter((m) => m.enabled)
+      .map(mealWindowText)
+      .join('，');
+    throw unprocessable('NOT_MEAL_TIME', `现在不是开饭时间（${open || '还没设开饭时间'}）`);
+  }
+  return slot;
+}
+
+/**
+ * 写一笔打卡（扫码、手动、刷脸共用）：先跑 prelude（刷脸在这里拿人脸锁、复查同意与录入），
+ * 再对那位员工一行加共享锁（与停用、重新开通串行），verify 核对饭卡码，然后写；每人每餐只记一次
+ */
+export async function commitCheckin(
+  sql: Sql,
+  recorder: CheckinRecorder,
+  a: {
+    clientKey: string;
+    employeeId: number;
+    method: CheckinMethod;
+    faceScore: number | null;
+    note: string;
+    atMs: number;
+    slot: { date: string; meal: Meal };
+    /** 员工是从饭卡码里认出来的（查不到人报「不是饭卡码」） */
+    byCode: boolean;
+    verify?: (e: { id: number; codeEpoch: number }) => void;
+    prelude?: (tx: Tx) => Promise<void>;
+  },
+): Promise<CheckinResult> {
+  const { slot } = a;
   return sql.begin(async (tx) => {
     await setTxTimeouts(tx);
+    if (a.prelude) await a.prelude(tx);
     // 与停用、重新开通（对员工一行加排他锁）串行：停用之后不会再记进来
     const [e] = await tx<{ id: number; empNo: string; name: string; active: boolean; codeEpoch: number; department: string }[]>`
       SELECT e.id, e.emp_no, e.name, e.active, e.code_epoch, coalesce(d.name, '') AS department
       FROM canteen_employees e LEFT JOIN departments d ON d.id = e.department_id
-      WHERE e.id = ${employeeId} FOR SHARE OF e`;
-    if (!e) throw code ? unprocessable('CODE_INVALID', '这不是柚子饭堂的饭卡码') : notFound('没有这位员工');
+      WHERE e.id = ${a.employeeId} FOR SHARE OF e`;
+    if (!e) throw a.byCode ? unprocessable('CODE_INVALID', '这不是柚子饭堂的饭卡码') : notFound('没有这位员工');
     if (!e.active) throw unprocessable('EMPLOYEE_INACTIVE', `${e.name}（${e.empNo}）已停用，不能在饭堂打卡`);
-    if (code) {
-      // 换密钥期间（CANTEEN_CODE_SECRET_PREVIOUS）：手机上还是旧码钥匙的照样认，刷新以后就是新的
-      const check = checkCanteenCodeAny([secret, ...config.previousKeys.canteenCode], e.id, e.codeEpoch, code.step, code.mac, atMs);
-      if (check === 'invalid') throw unprocessable('CODE_INVALID', '码对不上：请对方打开柚子饭堂、联网刷新一下再扫');
-      if (check === 'expired') throw unprocessable('CODE_EXPIRED', '码过期了（截图或停在后台太久）：请对方刷新一下再扫');
-    }
+    a.verify?.(e);
     const [inserted] = await tx<{ id: number }[]>`
-      INSERT INTO canteen_checkins (employee_id, emp_no, employee_name, department_name, meal_date, meal, method, note,
+      INSERT INTO canteen_checkins (employee_id, emp_no, employee_name, department_name, meal_date, meal, method, face_score, note,
                                     scanned_at, recorder_id, terminal_id, recorder_name, client_key)
-      VALUES (${e.id}, ${e.empNo}, ${e.name}, ${e.department}, ${slot.date}, ${slot.meal}, ${code ? 'scan' : 'manual'}, ${input.note},
-              ${new Date(atMs)}, ${recorder.terminal ? null : recorder.id}, ${recorder.terminal ? recorder.id : null},
-              ${recorder.terminal ? `终端：${recorder.name}` : recorder.name}, ${input.clientKey})
+      VALUES (${e.id}, ${e.empNo}, ${e.name}, ${e.department}, ${slot.date}, ${slot.meal}, ${a.method}, ${a.faceScore}, ${a.note},
+              ${new Date(a.atMs)}, ${recorder.terminal ? null : recorder.id}, ${recorder.terminal ? recorder.id : null},
+              ${recorder.terminal ? `终端：${recorder.name}` : recorder.name}, ${a.clientKey})
       ON CONFLICT DO NOTHING RETURNING id`;
     if (inserted) {
       return { status: 'ok' as const, checkin: (await checkinRow(tx, tx`c.id = ${inserted.id}`))!, mealCount: await mealCount(tx, slot.date, slot.meal) };
     }
     // 没插进去：要么同一个操作编号刚被另一个请求记下（并发重提），要么这一餐已经打过卡
-    const again = await replayed(tx, input.clientKey);
+    const again = await replayed(tx, a.clientKey);
     if (again) return again;
     const first = await checkinRow(tx, tx`c.employee_id = ${e.id} AND c.meal_date = ${slot.date} AND c.meal = ${slot.meal} AND c.voided_at IS NULL`);
     if (!first) throw new AppError(409, 'BUSY', '刚好有人在改这位员工的打卡，请再扫一次');
@@ -124,7 +181,7 @@ export async function recordCheckin(deps: { sql: Sql; config: AppConfig }, recor
   });
 }
 
-async function replayed(db: Db, clientKey: string): Promise<CheckinResult | null> {
+export async function replayed(db: Db, clientKey: string): Promise<CheckinResult | null> {
   const row = await checkinRow(db, db`c.client_key = ${clientKey}`);
   return row ? { status: 'ok', checkin: row, mealCount: await mealCount(db, row.date, row.meal) } : null;
 }
@@ -246,7 +303,7 @@ export function checkinCsvRows(rows: CanteenCheckinRow[], timeZone: string): (st
       r.empNo,
       r.name,
       r.department,
-      r.method === 'scan' ? '扫码' : '手动',
+      CHECKIN_METHOD_LABELS[r.method],
       time(r.scannedAt),
       r.recorderName,
       r.note,

@@ -391,7 +391,11 @@ export function CashierDeskCheckout({
                 <Money cents={payStep.amount} className="text-[22px] leading-none font-bold" />
               </div>
               {payStep.kind === 'pos' ? (
-                <p className="mt-1.5 text-[12.5px] text-ink-2">在 POS 机上刷卡或扫码。收完直接按 Enter；要记参考号的照 POS 小票在左边输入框输（6–20 位）再按 Enter</p>
+                <p className="mt-1.5 text-[12.5px] text-ink-2" data-testid="pay-pos-hint">
+                  {payStep.refRequired
+                    ? `${payStep.label}的交易号必填：照支付凭证在左边输入框输（6–20 位）再按 Enter；没输交易号不记这一笔、不结账`
+                    : '在 POS 机上刷卡或扫码。收完直接按 Enter；要记参考号的照 POS 小票在左边输入框输（6–20 位）再按 Enter'}
+                </p>
               ) : scan.uncertain ? (
                 <p className="mt-1.5 text-[12.5px] font-semibold text-clay" data-testid="scan-uncertain">
                   这一笔{scan.uncertain.amountCents !== payStep.amount ? `（${formatYuan(scan.uncertain.amountCents)}）` : ''}

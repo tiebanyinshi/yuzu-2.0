@@ -54,7 +54,7 @@ export async function downgradeTicket(deps: Deps, visitId: number, raw: unknown,
     const tagCode = await tagCodeOf(tx, Number(visit.tagId));
     assertBillUnlocked(visit, tagCode);
     const day = await businessDate(tx, deps, at);
-    const ticket = await visitTicket(tx, visitId, at, day);
+    const ticket = await visitTicket(tx, visitId, at, day, deps.config.timezone);
     if (!ticket) throw conflict('TICKET_REQUIRED', '这位客人还没选票种，不能降档');
     if (ticket.segments <= 1) throw conflict('TICKET_LOWEST', `手牌 ${tagCode} 的门票只按一档算，不能再降`);
     if (ticket.segments !== input.fromSegments) throw conflict('TICKET_CHANGED', `手牌 ${tagCode} 的门票此刻按 ${ticket.segments} 档算，与页面上的不一致，请刷新后再降`);

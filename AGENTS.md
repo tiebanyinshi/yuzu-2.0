@@ -28,6 +28,7 @@
 - 找命令（演示数据、备份回滚、导入、硬件模拟、每个浏览器用例）→ [`docs/COMMANDS.md`](docs/COMMANDS.md)
 - 功能开关、多门店、公共小工具、页面部件、目标设备、后台与 ERP 的登记处 → [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md)
 - 改了什么先跑哪些用例、CI 怎么排 → [`docs/TESTING.md`](docs/TESTING.md)
+- 验证：把改动跑起来（verify）、可靠性清单、红了怎么办、漏检台账、属性与对照用例怎么写、每周的记分卡（Issue「验证记分卡」，`npm run scorecard`）→ [`docs/VERIFICATION.md`](docs/VERIFICATION.md)（每次都要守的六条在下面「验证规则」）
 - 需求、里程碑、分工、迁移号登记 → [`docs/ROADMAP.md`](docs/ROADMAP.md) 第 7 节；还没定的经营规则 → [`docs/PENDING_DECISIONS.md`](docs/PENDING_DECISIONS.md)
 - 模块设计、某一版的交接说明 → [`docs/README.md`](docs/README.md)（文档索引）
 - 部署、发版、回滚 → [`docs/RELEASE_V800.md`](docs/RELEASE_V800.md)、`docs/DEPLOY_*.md`
@@ -41,13 +42,25 @@
 
 - 快测：`npx vitest run tests/{target}.test.ts`（不要数据库的一档 `npm run test:unit`，8 秒；按改动与风险自动挑 `npm run test:quick`，看挑了哪些、为什么 `npm run test:plan`）
 - 重测：`E2E_BASE_URL=http://127.0.0.1:<端口> npx playwright test e2e/{target}.spec.ts --project=门店电脑`
+- 跑起来看：`npm run verify`（一次性演示库 + 应用 + 离改动最近的几条浏览器用例，约一分钟；`-- --spec e2e/{target}.spec.ts` 指定，`-- --serve` 只起应用）
 - 门禁：`npm run lint && npm run typecheck && npm run check:code && npm run check:docs && npm run check:gov && npm run format:check && npm test && npm run build && npm run check:bundle`
 - 高风险：`src/server/migrations/`、`src/server/modules/wallet*.ts`、`src/server/modules/frontdesk/**`、`src/server/modules/shifts.ts`、`src/server/modules/settlement.ts`、`src/server/auth/**`、`src/server/lib/idempotency.ts`、`src/server/lib/fences.ts`、`src/shared/permissions.ts`、`src/shared/money.ts`、`src/shared/deduction.ts`、`scripts/*.sh`、`.github/workflows/**`
 - 禁改：`miniprogram/`、`src/gateway/`、`src/server/modules/mp/`、`src/client/features/mp/`、`src/shared/mp.ts`、`src/client/public/concierge/ocr/`
 
-写代码途中只跑秒级的（`npm run lint`、`npm run test:unit`）；写完一块跑快测；交 PR 前本地只跑秒级、快测和这次新写的用例，整条门禁与浏览器全量交给 CI，改到高风险的文件也一样（店主 2026-12-03，`docs/TESTING.md` 第 4 节）。CI 在 PR 上按改动与风险挑、main 每次合并全量，测试 AI 验收用 `node scripts/test-plan.mjs --base <上一版本标签> --head <SHA>` 定必测范围（店主 2026-11-20，`docs/TESTING.md` 第 6 节）。高风险目录的改动要独立审查（Codex）；禁改的是小程序线的目录（主线不改）与按清单核对摘要的第三方文件；已发布的迁移文件不改（见下「开发约定」）。
+写代码途中只跑秒级的（`npm run lint`、`npm run test:unit`）；写完一块跑快测；交 PR 前本地只跑秒级、快测和这次新写的用例，推送后在后台跑 `npm run verify`（不等它、不拦提交，店主 2026-12-05），整条门禁与浏览器全量交给 CI，改到高风险的文件也一样（店主 2026-12-03，`docs/TESTING.md` 第 4 节）。CI 在 PR 上按改动与风险挑、main 每次合并全量，测试 AI 验收用 `node scripts/test-plan.mjs --base <上一版本标签> --head <SHA>` 定必测范围（店主 2026-11-20，`docs/TESTING.md` 第 6 节）。高风险目录的改动要独立审查（Codex）；禁改的是小程序线的目录（主线不改）与按清单核对摘要的第三方文件；已发布的迁移文件不改（见下「开发约定」）。
 
 演示库准备、自检、迁移风险检查等其余命令在 [`docs/COMMANDS.md`](docs/COMMANDS.md)；演示数据的固定预期结果在 `src/server/demo/*-expected.json`。
+
+## 验证规则（店主 2026-12-05）
+
+所有 AI 都守；不是新门禁，合并条件不变。细则、来由与台账在 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)；守得怎么样每周一算进 Issue「验证记分卡」，主线会话处理里面「该做的事」。
+
+1. **跑起来看过再交**：改到应用代码的，推送后在后台跑 `npm run verify`，这一分钟里写 PR 说明，把它打印的那一行「验证（verify）：…」贴进 PR 说明的「测试」一节。没跑成照写「受阻未测」与原因，不写通过；它说「不用起应用」的（只改文档、小程序包）照贴。
+2. **命中的可靠性清单逐条核对**：`npm run test:plan` 末尾列出这次改动命中的条目（单看 `npm run check:reliability`；PR 上「审查名额」评论里也有）。作者交 PR 前逐条核对，审查与验收优先看这几条。
+3. **三轮为限**：同一个检查（CI 的同一项、同一条用例、审查报的同一处）修了三轮还没过，停下来，在 PR 上写清试过什么、卡在哪，等店主或换思路；不推第四次。
+4. **不靠重跑过关**：重跑之前先在 PR 上写一句「哪条用例、为什么判断与这次改动无关」，只重跑失败的那一项；同一条用例第二次靠重跑才过，当缺陷修掉，或删掉并写明原因。CI 没在最后一个提交上出结论不合并。
+5. **不改自己的考卷**：不为了变绿去跳过或删用例、放宽断言、调治理基线、把文件挪出高风险、改 CI。确实该改检查时不用谁批准，但放单独一个提交，PR 说明单列「改了哪条检查、为什么」。
+6. **漏检变规则**：合并以后才发现的问题（`main` 红了、验收或店主报的），修它的 PR 里同时补一样能拦住同类的东西——检查脚本、用例、测试计划的对应关系或可靠性清单条目——并在 `docs/VERIFICATION.md` 第 6 节记一行；只写进文档不算补。
 
 ## 开发约定
 
@@ -67,6 +80,7 @@
 Codex 审查照这一节；开发侧不另开子代理自审（店主 2026-12-03）。档位、名额、提交前验证、测试瘦身见 [`docs/REVIEW.md`](docs/REVIEW.md)（店主 2026-12-02）。
 
 - 每个 PR 的 Codex 审查（含开 PR 时那一次）按档位最多 1 / 2 / 3 轮（快审 / 标准 / 深审），**硬上限 3**；新提交、转草稿、重开都不清零。PR 上的「审查名额」评论写明档位与剩余；复审由作者照它申请，用完不再申请。
+- 先看这次改动命中的可靠性清单（PR 上「审查名额」评论的后半段；自己算：`node scripts/reliability.mjs --base <基线> --head <SHA>`），优先核对这几条；报不报照旧只看够不够 P0/P1。
 - 只报 P0/P1：账错、串单、越权、数据丢失、重复扣款、违反本文件红线与开发约定（引原文）、编译或类型错误、必错的逻辑。每条写文件与行号、类别、同类还可能在哪。不报风格、lint 能查的、主观建议、没改到的行。
 - 非本 PR 引入的标「原有问题」，不阻断；不重复报；第 2 轮起只审增量与上轮问题；第 3 轮还有 P1 写「建议重新评估实现思路」。开头写问题数，没有写「无问题」。
 

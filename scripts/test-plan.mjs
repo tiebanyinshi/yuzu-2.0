@@ -21,10 +21,11 @@ import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { estimate, loadTimings, pack, shardCount } from './ci/shards.mjs';
 import { AFFECT_DEPTH, ALWAYS, AREAS, BROAD_KEYWORDS, BROAD_SHARE, CANTEEN, DATA_WRITE_TESTS, HUBS, PACKAGE_JOBS } from './test-plan.config.mjs';
-import { classifyFile, hasDataWrite, matchAny } from './plan-rules.mjs';
+import { classifyFile, hasDataWrite, isVersionOnlyPackageChange, matchAny } from './plan-rules.mjs';
+import { matchItems, renderMarkdown, renderText } from './reliability.mjs';
 
 // 归类与匹配的规则放在 plan-rules.mjs（不要依赖，审查名额的工作流不装依赖也能用），这里照旧导出给用例与别的脚本
-export { classifyFile, globToRegExp, hasDataWrite, matchGlob } from './plan-rules.mjs';
+export { classifyFile, globToRegExp, hasDataWrite, isVersionOnlyPackageChange, matchGlob } from './plan-rules.mjs';
 import { matchesKeyword, needsDatabase, resolveImport, runtimeImports } from './test-tiers.mjs';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
@@ -113,13 +114,21 @@ export function affectedBy(changed, graph, hubs = HUBS, depth = AFFECT_DEPTH) {
 
 /**
  * 计划（纯函数，方便单测）。
- * input: { changed: string[], diffs: { [file]: string }, tests: string[], unitTests: string[], specs: string[],
- *          e2eUnits: { project, file }[], graph: Map, forceFull?: string }
+ * input: { changed: string[], diffs: { [file]: string }, packageContents?: { [file]: { base: string | null, head: string | null } },
+ *          tests: string[], unitTests: string[], specs: string[], e2eUnits: { project, file }[], graph: Map, forceFull?: string }
  */
 export function makePlan(input) {
-  const { changed, diffs = {}, tests, unitTests, specs, e2eUnits, graph, forceFull } = input;
+  const { changed, diffs = {}, packageContents = {}, tests, unitTests, specs, e2eUnits, graph, forceFull } = input;
   const reasons = [];
-  const perFile = changed.map((file) => ({ file, ...classifyFile(file) }));
+  const versionOnlyFiles = [];
+  const perFile = changed.map((file) => {
+    const pair = packageContents[file];
+    if (pair && isVersionOnlyPackageChange(file, pair.base, pair.head)) {
+      versionOnlyFiles.push(file);
+      return { file, level: 'docs', why: '仅改版本号（依赖与脚本未变）' };
+    }
+    return { file, ...classifyFile(file) };
+  });
   const high = perFile.filter((f) => f.level === 'high');
   const code = perFile.filter((f) => f.level === 'code');
   const dataWrites = code.filter((f) => f.file.startsWith('src/server/') && diffs[f.file] && hasDataWrite(diffs[f.file])).map((f) => f.file);
@@ -132,6 +141,7 @@ export function makePlan(input) {
 
   const full = Boolean(forceFull) || risk === 'high';
   if (forceFull) reasons.push(forceFull);
+  if (versionOnlyFiles.length) reasons.push(`仅改版本号：${versionOnlyFiles.join('、')}（依赖与脚本未变，不因它触发全量；version-source 在秒级用例核对）`);
   for (const f of high) reasons.push(`高风险：${f.file}（${f.why}）`);
 
   // 秒级一档（不要数据库的用例）每次都在「静态检查」job 里全跑；这里只挑要数据库的集成测试
@@ -250,15 +260,20 @@ function assertSafe(values) {
 export const E2E_LAYOUT = { laneSeconds: 240, storeLanes: 12, otherLanes: 2, lanesPerJob: 2 };
 
 /**
- * 通道 → 机器：至少 ceil(通道数 / lanesPerJob) 台；按用时从长到短轮流放（第 1 条进第 1 台、第 2 条进第 2 台……），
- * 每台的通道数相差不超过 1、最长的几条分在不同的机器上。同样的输入一定得到同样的分法。
+ * 通道 → 机器：至少 ceil(通道数 / lanesPerJob) 台；按用时从长到短蛇形放置（第 1 轮 0→n-1，第 2 轮 n-1→0……），
+ * 保证每台通道数相差不超过 1、最长的 n 条分在不同的机器上，且最重的通道优先配最轻的通道（或独占一台），减少 4 核 CPU 争抢。
+ * 同样的输入一定得到同样的分法。
  */
 export function laneJobs(lanes, lanesPerJob = E2E_LAYOUT.lanesPerJob) {
   if (!lanes.length) return [];
   const sorted = [...lanes].sort((a, b) => b.seconds - a.seconds || a.id.localeCompare(b.id));
   const n = Math.ceil(sorted.length / Math.max(1, lanesPerJob));
   const jobs = Array.from({ length: n }, () => []);
-  sorted.forEach((lane, i) => jobs[i % n].push(lane));
+  sorted.forEach((lane, i) => {
+    const round = Math.floor(i / n);
+    const pos = i % n;
+    jobs[round % 2 === 0 ? pos : n - 1 - pos].push(lane);
+  });
   return jobs.map((ls, j) => ({
     id: `b${j + 1}`,
     name: `${j + 1}/${n}：${ls.map((l) => l.name).join('、')}`,
@@ -327,17 +342,32 @@ function listFiles(dir, pattern) {
     .sort();
 }
 
+/** 改到的 package.json / package-lock.json 两侧原文（供纯版本号豁免严格比对；任一侧取不到记 null，触发 fail-closed 全量） */
+const VERSION_EXEMPT_FILES = ['package.json', 'package-lock.json'];
+function gitShowSafe(ref, file) {
+  try {
+    return execFileSync('git', ['show', `${ref}:${file}`], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch {
+    return null;
+  }
+}
+
 /** 改到的文件与每个文件的改动内容：给了 head 用两个提交之间的；没给就是相对 base 的已提交 + 没提交 + 没跟踪的 */
 function readChanges(base, head) {
   // 两头都先核对存在，不存在直接报错（不当成没改动）
   git(['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
   if (head) {
     git(['rev-parse', '--verify', '--quiet', `${head}^{commit}`]);
+    const compareBase = git(['merge-base', base, head]).trim();
     const changed = git(['diff', '--name-only', `${base}...${head}`])
       .split('\n')
       .filter(Boolean);
     const diffs = Object.fromEntries(changed.map((f) => [f, git(['diff', '-U0', `${base}...${head}`, '--', f])]));
-    return { changed, diffs };
+    const packageContents = {};
+    for (const f of VERSION_EXEMPT_FILES) {
+      if (changed.includes(f)) packageContents[f] = { base: gitShowSafe(compareBase, f), head: gitShowSafe(head, f) };
+    }
+    return { changed, diffs, packageContents };
   }
   // 本机：相对分叉点的已提交 + 暂存 + 没暂存 + 没跟踪的
   const forkPoint = git(['merge-base', base, 'HEAD']).trim();
@@ -349,7 +379,11 @@ function readChanges(base, head) {
     if (untracked.includes(f)) diffs[f] = (readFileSafe(f) ?? '').replace(/^/gm, '+');
     else diffs[f] = git(['diff', '-U0', forkPoint, '--', f]);
   }
-  return { changed, diffs };
+  const packageContents = {};
+  for (const f of VERSION_EXEMPT_FILES) {
+    if (changed.includes(f)) packageContents[f] = { base: gitShowSafe(forkPoint, f), head: readFileSafe(f) };
+  }
+  return { changed, diffs, packageContents };
 }
 
 function readFileSafe(path) {
@@ -360,8 +394,8 @@ function readFileSafe(path) {
   }
 }
 
-/** 浏览器用例的（尺寸, 文件）清单：Playwright --list；拿不到时按配置估（只给本机看，CI 一定拿得到） */
-function listE2eUnits() {
+/** 浏览器用例的（尺寸, 文件）清单与精确用例数：Playwright --list；拿不到时返回 null（只给本机回退，CI 一定拿得到） */
+function listE2eCatalog() {
   try {
     const out = execFileSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--list', '--reporter=json'], {
       cwd: ROOT,
@@ -371,16 +405,60 @@ function listE2eUnits() {
     });
     const report = JSON.parse(out);
     const units = new Map();
+    const unitCounts = {};
+    let totalTests = 0;
+    const normFile = (raw) => {
+      const s = String(raw ?? '')
+        .split('\\')
+        .join('/');
+      return s.startsWith('e2e/') ? s : `e2e/${s}`;
+    };
     const walk = (suite, file) => {
       const f = suite.file ?? file;
-      for (const spec of suite.specs ?? []) for (const t of spec.tests ?? []) units.set(`${t.projectName}|e2e/${spec.file ?? f}`, { project: t.projectName, file: `e2e/${spec.file ?? f}` });
+      for (const spec of suite.specs ?? []) {
+        const specFile = normFile(spec.file ?? f);
+        for (const t of spec.tests ?? []) {
+          const key = `${t.projectName}|${specFile}`;
+          units.set(key, { project: t.projectName, file: specFile });
+          unitCounts[key] = (unitCounts[key] ?? 0) + 1;
+          totalTests += 1;
+        }
+      }
       for (const c of suite.suites ?? []) walk(c, f);
     };
     for (const s of report.suites ?? []) walk(s, s.file);
-    return [...units.values()].sort((a, b) => a.project.localeCompare(b.project) || a.file.localeCompare(b.file));
+    return {
+      units: [...units.values()].sort((a, b) => a.project.localeCompare(b.project) || a.file.localeCompare(b.file)),
+      unitCounts,
+      totalTests,
+    };
   } catch {
     return null;
   }
+}
+
+/** 按 plan 阶段 --list 结果生成给 e2e-summary.mjs 核对的精确预期（免去汇总 job 重装依赖并重跑 19 次 playwright --list） */
+export function buildExpectedE2eCounts(plan, shards, catalog) {
+  if (!catalog) return null;
+  const byUnit = {};
+  for (const u of plan.e2e.units) {
+    const key = `${u.project}|${u.file}`;
+    byUnit[key] = catalog.unitCounts[key] ?? 0;
+  }
+  const byLane = {};
+  const laneUnits = {};
+  for (const lane of shards.e2e) {
+    const project = lane.projects[0];
+    const keys = lane.files.length
+      ? lane.files.map((file) => `${project}|${file}`).sort()
+      : plan.e2e.units
+          .filter((u) => u.project === project)
+          .map((u) => `${u.project}|${u.file}`)
+          .sort();
+    laneUnits[lane.id] = keys;
+    byLane[lane.id] = keys.reduce((sum, k) => sum + (catalog.unitCounts[k] ?? 0), 0);
+  }
+  return { total: catalog.totalTests, byUnit, byLane, laneUnits };
 }
 
 export function collectRepo({ base, head }) {
@@ -395,8 +473,9 @@ export function collectRepo({ base, head }) {
   const specs = listFiles('e2e', /\.spec\.ts$/);
   const sources = [...listFiles('src', /\.(ts|tsx|mjs)$/), ...tests, ...listFiles('tests', /\.ts$/).filter((f) => !f.endsWith('.test.ts')), ...specs];
   const graph = buildGraph(sources, read, exists);
-  const e2eUnits = listE2eUnits() ?? specs.map((file) => ({ project: '门店电脑', file }));
-  return { ...readChanges(base, head), tests, unitTests, specs, e2eUnits, graph };
+  const e2eCatalog = listE2eCatalog();
+  const e2eUnits = e2eCatalog?.units ?? specs.map((file) => ({ project: '门店电脑', file }));
+  return { ...readChanges(base, head), tests, unitTests, specs, e2eUnits, e2eCatalog, graph };
 }
 
 // ───────────────────────── 输出 ─────────────────────────
@@ -461,12 +540,21 @@ function main() {
   if (args.json) return console.log(JSON.stringify({ ...plan, shards }, null, 2));
   const text = describePlan(plan, shards);
   console.log(text);
+  // 这次改动命中的可靠性清单（scripts/reliability.mjs，docs/VERIFICATION.md 第 3 节）：只列出来，不拦
+  const checklist = matchItems(repo.changed.map((path) => ({ path, patch: repo.diffs[path] ?? '' })));
   if (!args.ci) {
     const cmds = commandsFor(plan);
     if (cmds.length) console.log(`\n本机照着跑：\n${cmds.map((c) => `  ${c}`).join('\n')}`);
+    console.log(`\n${renderText(checklist)}`);
     return;
   }
-  writeFileSync(resolve(ROOT, 'test-plan.json'), JSON.stringify({ ...plan, shards }, null, 2));
+  const expectedCounts = buildExpectedE2eCounts(plan, shards, repo.e2eCatalog);
+  if (args.ci && shards.e2e.length && !expectedCounts) {
+    console.error('✗ CI 模式下 playwright test --list --reporter=json 失败，无法生成浏览器验收预期用例数');
+    process.exit(2);
+  }
+  const outputPlan = expectedCounts ? { ...plan, e2e: { ...plan.e2e, expectedCounts } } : plan;
+  writeFileSync(resolve(ROOT, 'test-plan.json'), JSON.stringify({ ...outputPlan, shards }, null, 2));
   const out = process.env.GITHUB_OUTPUT;
   if (out) {
     const set = (k, v) => appendFileSync(out, `${k}=${v}\n`);
@@ -488,7 +576,7 @@ function main() {
     set('miniprogram', String(pkg.miniprogram));
     set('staffmp', String(pkg.staffmp));
   }
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### 测试计划\n\n\`\`\`\n${text}\n\`\`\`\n`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### 测试计划\n\n\`\`\`\n${text}\n\`\`\`\n${checklist.length ? `\n${renderMarkdown(checklist)}\n` : ''}`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

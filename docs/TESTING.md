@@ -196,6 +196,8 @@ E2E_MP_PORT=<小程序端口> E2E_MP_GATEWAY_KEY=<网关密钥> E2E_BASE_URL=htt
 
 计划只决定「至少测哪些」：验收时发现别处可能受影响，照样加测；`受阻未测` 照旧写明，不记通过。
 
+2026-12-05 起（[`docs/VERIFICATION.md`](VERIFICATION.md)）：`npm run test:plan` 的输出末尾带这次改动命中的可靠性清单；开发会话推送后在后台跑 `npm run verify`（照这份计划挑离改动最近的几条浏览器用例在本机跑，约一分钟，不是门禁）；测试会话验收时用同样的 `--base` / `--head` 跑 `node scripts/reliability.mjs`，命中的条目是验收重点。
+
 ### 6.6 数据核对（风险是「数据写入」或「高风险」时，测试 AI 在独立演示库上做）
 
 1. `node dist/server/cli.js check`：会员（含营业口径）、库存、前台全部 ✓。
@@ -312,3 +314,14 @@ DATABASE_URL=postgres://yuzu:<密码>@127.0.0.1:5432/yuzu_e2e APP_ENV=developmen
 - 剩下的大头是 `migrate` 从旧版本一路升到最新（8.1 节）。两份迁移各自的旧数据互不相干时，可以放进同一次升级：从早那份迁移之前的旧库开始，写入它要核对的旧数据，用 `tests/helpers.ts` 的 `migrateBefore(sql, 晚那份)` 照 `migrate` 的做法升到晚那份之前（只给 `migrate` 看那之前的迁移文件），写入晚那份要核对的旧数据，再 `migrate` 升到最新。两份旧数据照旧从各自的旧版本升到最新，两段应用的迁移接起来等于 `migrationsFrom(早那份)`，升级的边界和断言都不变。
 - 这一版合了迁移 017（`upgrade-r1`，3 次升级）与 047（原 `upgrade-ticket-extension-defaults`，6 次）：两边的场景按「旧默认、没人动过」「手动调过、改过」「没有设置过、没导入」配成 3 次升级，每次在 `beforeAll` 里升级、各份迁移的断言各写一条用例；原来「没导入清单的库一条权益都没有」改成「库里只有 QY-041，升级后也只有它」。合到 `tests/upgrade-r1.test.ts`，删掉原文件。本机 2 个文件约 35 秒 → 1 个文件 19 秒。
 - 能合的条件：两份迁移写的表、设置互不相干，晚那份的旧数据要的表在早那份之后、晚那份之前已经有了。同一份迁移的互斥场景（同一项设置、同一条权益的不同版本）照旧各升各的。
+
+### 8.3 2026-12-05 无损提速与排队止血（不删任何验证项）
+
+多条开发线并行后，GitHub 托管 20 并发硬上限在高峰期打满（单次全量占 19/20 并发、约 85 分钟机器时长），叠加每次发版修改 `package.json` / `package-lock.json` 版本号造成假全量与 10 GiB `npm` 缓存抖动。本轮做了 6 项零覆盖率损失的优化：
+
+1. **按依赖摘要缓存 `npm`（`.github/actions/npm-ci` + `scripts/ci/lockfile-hash.mjs`）**：剥离 `package-lock.json` 顶层 `version` 与 `packages[""].version` 后算 SHA-256（解析失败回退原文哈希），只改版本号发版时继续复用同一份 `~/.npm` 缓存，避免每版复制 ~150–180 MiB 顶满 10 GiB 配额而挤掉 Playwright 浏览器与字体缓存；`npm ci` 加上 `--prefer-offline --no-audit --no-fund`（`static` job 照旧独立跑 `npm audit --omit=dev --audit-level=high`）。
+2. **测试计划豁免纯版本号改动（`scripts/plan-rules.mjs` `isVersionOnlyPackageChange`、`scripts/test-plan.mjs`）**：对 `package.json` 与 `package-lock.json` 用 `JSON.parse` 剥离根版本号后做严格递归深度相等比对；仅改版本号时不触发高风险全量（`tests/version-source.test.ts` 照旧在 `static` 秒级用例每次必跑），任何依赖、脚本、配置改动、缺文件或解析失败一律 fail-closed 保持高风险全量；`main` 每次合并照旧全量。
+3. **浏览器验收汇总复用 `plan` 阶段 `--list`（`scripts/ci/e2e-summary.mjs`）**：`plan` 写出 `e2e.expectedCounts`（`total`、`byUnit`、`byLane`、`laneUnits`），`e2e-summary` 不再重装 `npm ci` 和重跑 19 次 `playwright test --list`，同时增强为逐通道校验 `suites` 树里的每个 `尺寸|文件` 与用例数（防漏跑、错配、跨通道重复）；旧版 `test-plan.json` 缺少 `expectedCounts` 时自动回退到逐条 `--list`。
+4. **E2E 通道蛇形均衡配对（`scripts/test-plan.mjs` `laneJobs`）**：按用时从长到短偶数轮正序、奇数轮倒序分配机器，最重通道优先配最轻通道（如 `手机`、`小屏电脑`）或独占一台，减少 4 核 CPU 争抢。
+5. **回环测试跳过多余 Brotli-11 预压缩、`upgrade` 仅编服务端**：`static` job 照旧执行完整 `npm run build`（含 `compress-assets.mjs`、`check-ocr-assets.mjs`）与 `check:bundle`；`e2e`、`demo`、`canteen` 仅在本机回环跑测试，改为 `npx vite build && npm run build:server`；`upgrade` 不启动浏览器，改为 `npm run build:server`（旧 tag 缺该脚本时自动回退 `npm run build`）。
+6. **用时表刷新（`scripts/ci/timings.json`）**：按 `main` 最近一次绿灯全量 CI（run `47559176821`，v8.3.84）更新，补齐缺失的新用例文件并均衡集成测试与浏览器验收分片。

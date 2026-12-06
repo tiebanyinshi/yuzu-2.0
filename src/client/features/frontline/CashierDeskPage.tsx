@@ -28,6 +28,7 @@ import { useCan, useReasons, useSession } from '../../lib/session';
 import { isTypingTarget } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
+import { useCashierTopUp } from './cashierDeskTopUp';
 import { loadPending, payKeys, usePayTerminalStatus } from '../pay/ScanPay';
 import { useShiftReady } from '../shift/ShiftGate';
 import { backfillBody, backfillSummary, useBackfill } from '../frontdesk/backfill';
@@ -37,14 +38,14 @@ import { pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pe
 import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 import { useBusinessToday } from '../../lib/revenue';
 import type { LineOp } from './CashierLineOps';
-import { cashierDeskCommands, checkoutBlock, useCashierDeskPayKeys, useCashierDeskScan, usePayDueGuard } from './cashierDeskActions';
+import { cashierDeskCommands, checkoutBlock, useCashierDeskPayKeys, useCashierDeskScan, usePayDueGuard, useSeedPresets } from './cashierDeskActions';
 import { CashierDeskBill } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam, useMateChoices } from './cashierDeskTeam';
-import { creditedOf, notifyOverPaid, payByNote, rechargeNeedOf, seedPresets, walletLeftOf, walletPick } from './cashierDeskPay';
-import { CashierDeskNewCard, CashierDeskRecharge, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
+import { notifyOverPaid, payByNote, rechargeNeedOf, stagedRoundOff, walletLeftOf, walletPick } from './cashierDeskPay';
+import { CashierDeskWalletDialogs, TopUpButton, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
 import { stagedHolds, useGroupBuy } from './cashierDeskGroupBuy';
@@ -117,7 +118,6 @@ export function CashierDeskPage() {
   const [lookup, setLookup] = useState<string | null>(null);
   /** 左栏在店手牌只看有风险的（在店太久、外出中、有异常待办、挂账多） */
   const [riskOnly, setRiskOnly] = useState(false);
-  const seeded = useRef(false);
   const moveReasons = useReasons('moveReasons');
   const ticketTypes = useTicketTypes();
   const [unstartedOk, setUnstartedOk] = useState('');
@@ -198,7 +198,8 @@ export function CashierDeskPage() {
   const activeCoupons = useMemo(() => stagedHolds(p, due, (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0)), [p, due, perkCoupon, countCard, autoDiscount]);
   // 应收不扣押金（需求方 2026-12-01：收押金不等于结清）；押金在小票上另写「结账时抵」，收款时照旧自动抵
   const offsets = (activeReduce?.amount ?? 0) + (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0) + activeCoupons.reduce((a, c) => a + c.amount, 0);
-  const dueShown = due === null ? null : Math.max(0, due - offsets);
+  // 自动抹零（门店需求 1205-18）：按收款开始时会带上的优惠算，与结账同一个算法；收款中照登记的几笔算（usePayRows 的 roundOff）
+  const dueShown = due === null ? null : Math.max(0, due - offsets - stagedRoundOff(p?.roundOff, due, { autoDiscount, countCard, reduce: activeReduce, perkCoupon, coupons: activeCoupons }));
   /** 押金比应收还多：多出来的结账时当面退给客人 */
   const depositSurplus = dueShown === null ? 0 : Math.max(0, depositOffset - dueShown);
   const nowAmount = (id: number): number | null => (skipIds.length > 0 ? allPreview.data : p)?.visits.find((x) => x.visitId === id)?.amount ?? null;
@@ -256,6 +257,7 @@ export function CashierDeskPage() {
     coupons: p?.storeCoupons ?? null,
     memberDiscount: p?.memberDiscounts?.[0] ?? null,
     countCard,
+    roundOff: p?.roundOff ?? null,
   });
 
   // 不能直接收款的几种情况：写清为什么、先去做什么（cashierDeskActions.ts）
@@ -524,7 +526,7 @@ export function CashierDeskPage() {
     if (id === 'price') return lineCmd('price');
     if (id === 'void') return lineCmd('void');
     if (!open) return toast({ tone: 'info', title: `${v.tag.code} 已经结过账了` });
-    if (id === 'checkout') return startPay();
+    if (id === 'checkout') return payKey();
     if (id === 'gift') {
       if (!giftMember) return toast({ tone: 'info', title: `${v.tag.code} 上没有会员`, body: '签赠只发给会员：先按 F1 把会员记到手牌上' });
       return setGiftDlg(true);
@@ -595,6 +597,11 @@ export function CashierDeskPage() {
   const adjust = useBillAdjust({ v, p, visitIds, base: p?.discountBase ?? due, active: activeReduce, askFor, refreshTeam });
   const groupBuy = useGroupBuy({ v, p, askFor, refreshTeam }); // F11 团购券登记、撤掉（8.3.34 I19）
   const teamLeave = useTeamLeave({ v, askFor, refreshTeam, depositOp, maxCents: board.data?.rules.tagDepositMaxCents }); // 团队先离场（8.3.39 I09）
+  // 结账（回车、按钮、命令）：团队里不是主手牌的成员默认挂主离场（1205-11，cashierDeskTeamLeave.tsx）；补录纸质单、加了别组手牌的照常收款
+  const payKey = () =>
+    v && open && !backfill.state.active && !mates.some((m) => m.merged)
+      ? void teamLeave.checkout(v, { pay: startPay, payIds, mateIds: allIds, skip: (ids) => setSkip({ key: teamKey, ids }) })
+      : startPay();
   const payMates = mates.filter((m) => payIds.includes(m.visitId));
 
   /** 这一笔收多少：输入框里敲了就按敲的（不超过还差的），没敲就是还差的全部 */
@@ -633,8 +640,11 @@ export function CashierDeskPage() {
         setPayText('');
         return toast({ tone: 'error', title: '扫码通道没开，这一笔没有收', body: payMs.scanOff ?? undefined });
       }
-      // 2026-12-04 收银需求 01：POS机、第三方支付收完直接回车就记下（参考号可以不输）；输了的照旧要 6–20 位
-      if (code && !/^[0-9A-Za-z]{6,20}$/.test(code)) return toast({ tone: 'error', title: '交易参考号要 6–20 位', body: '照 POS 小票上的输；不记参考号的清空输入框再按 Enter' });
+      // 2026-12-04 收银需求 01：POS机收完直接回车就记下（参考号可以不输）；输了的照旧要 6–20 位。
+      // 1205-16（店主 2026-12-05）：第三方支付的交易号必填，空着回车不记、不结账
+      if (!code && payStep.refRequired) return toast({ tone: 'error', title: `先输${payStep.label}的交易号`, body: '照支付凭证上的交易号输（6–20 位字母数字），输完再按 Enter' });
+      if (code && !/^[0-9A-Za-z]{6,20}$/.test(code))
+        return toast({ tone: 'error', title: '交易号要 6–20 位', body: payStep.refRequired ? '照支付凭证上的输' : '照 POS 小票上的输；不记参考号的清空输入框再按 Enter' });
       // 参考号栏只放参考号本身（原来写成「星POS 123456」，收款明细的校验只认 4–20 位字母数字、当天查重也按原样比，带了名字就结不了账）
       pay.addPreset('bank_card', payStep.amount, { ref: code.toUpperCase() });
       autoSubmit.current = payStep.amount >= payRemain;
@@ -660,7 +670,7 @@ export function CashierDeskPage() {
       pay.addPreset('cash', amount, { hkd: true, tendered: centsToInput(payTyped) });
       autoSubmit.current = amount >= payRemain;
     } else if (m === 'scan' || m === 'pos1' || m === 'pos2') {
-      setPayStep({ kind: m === 'scan' ? 'scan' : 'pos', label: payMethod.label, amount: payThis });
+      setPayStep({ kind: m === 'scan' ? 'scan' : 'pos', label: payMethod.label, amount: payThis, ...(m === 'pos2' ? { refRequired: true } : {}) });
       setPayText('');
       if (m === 'scan') setScan({ busy: false, error: null, tx: null, uncertain: scanOn ? loadPending() : null, pollUntil: 0 });
       return;
@@ -689,17 +699,7 @@ export function CashierDeskPage() {
     }
     setPayText('');
   };
-  // 收款开始时自动带上的几笔：整单减免（优惠 / 免单，要授权）、记下的团购券、预付的渠道订单、现金类押金抵扣（后两样和柚子结账弹窗里的做法一样）
-  useEffect(() => {
-    if (!paying) {
-      seeded.current = false;
-      return;
-    }
-    if (seeded.current || !p || due === null || pay.rows.length > 0) return;
-    seeded.current = true;
-    for (const [method, amount, patch] of seedPresets(p, due, activeReduce, perkCoupon, activeCoupons, creditedOf(autoDiscount, countCard))) pay.addPreset(method, amount, patch);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paying, p, due, activeReduce, activeCoupons, perkCoupon, pay.rows.length]);
+  useSeedPresets(paying, p, due, { reduce: activeReduce, perkCoupon, coupons: activeCoupons, autoDiscount, countCard }, pay);
   // 这一笔收完正好收齐：不用再按一次，直接结清（和 demo 一样）
   useEffect(() => {
     if (!autoSubmit.current || !paying) return;
@@ -786,6 +786,7 @@ export function CashierDeskPage() {
     if (t.visit) select(t.visit.id);
     inputRef.current?.blur();
   };
+  const topUp = useCashierTopUp({ askFor, toast, can, inStore, v, setNewCard, setRechargeId, refreshTeam, openTag });
 
   // 全页按键（照 demo）：敲字进命令栏；Tab 换手牌、空格勾 / 不勾；↑↓ 选明细行、→ 单项操作、Del 退项；
   // 回车 = 买单；收款时数字键加一笔、回车确认；Ctrl+Z 打开操作记录；Esc 一层层退
@@ -909,7 +910,7 @@ export function CashierDeskPage() {
       }
       if (typing && e.key === 'Enter' && e.target === inputRef.current && !q && !cmd && tab === 'lines' && v && open) {
         e.preventDefault();
-        startPay();
+        payKey();
         return;
       }
       if (typing) return;
@@ -949,7 +950,7 @@ export function CashierDeskPage() {
         return;
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        startPay();
+        payKey();
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && canEdit) {
         e.preventDefault();
         // 门票排在最上面（还没选票种的也有这一行，按 → 选），和明细一起用 ↑↓ 选
@@ -1233,6 +1234,7 @@ export function CashierDeskPage() {
           </span>
         )}
         <span className="ml-auto text-[12.5px] text-ink-3">{shiftReady.required ? (shiftReady.ready ? '已开班' : '还没开班，开班后才能收款') : ''}</span>
+        <TopUpButton topUp={topUp} />
       </header>
 
       {/* 班次跨营业日、补录纸质单条、扫码收了钱没入账、验过券没结账（都是柚子原来的部件） */}
@@ -1436,7 +1438,7 @@ export function CashierDeskPage() {
           due={due}
           dueShown={dueShown}
           block={block}
-          startPay={startPay}
+          startPay={payKey}
           result={result}
           doneChange={doneChange}
           nextGuest={nextGuest}
@@ -1479,16 +1481,15 @@ export function CashierDeskPage() {
         refreshTeam={refreshTeam}
         toast={toast}
       />
-      <CashierDeskNewCard
-        card={newCard}
-        onClose={() => setNewCard(null)}
-        onBound={(id, memberId) => {
-          refreshTeam([id]);
-          setRechargeId(memberId);
-        }}
+      <CashierDeskWalletDialogs
+        newCard={newCard}
+        setNewCard={setNewCard}
+        rechargeId={rechargeId}
+        setRechargeId={setRechargeId}
+        due={rechargeNeedOf(rechargeId, dueShown, depositOffset, paying ? pay : null, p?.deposits)}
+        refreshTeam={refreshTeam}
+        topUp={topUp}
       />
-      {/* 8.3.37 I13：充值框推荐最低充值档；按「还要这位会员用储值付的」算，和会员条口径一样（rechargeNeedOf，收银台排查 2026-12-05） */}
-      <CashierDeskRecharge memberId={rechargeId} due={rechargeNeedOf(rechargeId, dueShown, depositOffset, paying ? pay : null, p?.deposits)} onClose={() => setRechargeId(null)} />
     </div>
   );
 }

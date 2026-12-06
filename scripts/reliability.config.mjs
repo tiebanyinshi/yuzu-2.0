@@ -1,0 +1,423 @@
+// 可靠性清单（docs/VERIFICATION.md 第 3 节）：踩过的坑一条一条记在这里，每条有一个**从改动里读得出来**的触发条件。
+// 脚本（scripts/reliability.mjs）读这次的改动，只列命中的那几条——开发会话交 PR 前逐条核对，Codex 照着审，谁都不用背过去出过什么事。
+//
+// 每条：
+//   id      编号（R01…，不重排；删掉的编号不再用）
+//   title   一句话：这是哪一类
+//   line    归哪条线维护（代码归谁，这条就归谁；各条线可以给自己的目录加条目）
+//   paths   改到这些路径才看（** 跨目录，* 不跨目录）；不写 = 任何路径
+//   except  这些路径不算
+//   added   新增的行里有这些写法之一才算（正则）；不写 = 改到就算。整行都是注释的不算（comments: true 的条目连注释也看）
+//   newFile 只在新加文件时算
+//   check   要核对什么（写具体：用哪个公共部件、跑哪条用例）
+//   source  来源：哪条规则、哪次事故或哪个 PR（没有来源的不收）
+//
+// 什么该进这里：脚本查不了、要读代码才能判断的。能写成脚本的写进 check:code / check:gov / check:migrations（docs/REVIEW.md 第 8 节），不放这里。
+// 怎么加、怎么删见 docs/VERIFICATION.md 第 5 节；tests/reliability.test.ts 核对每条都有来源、触发条件指的路径在仓库里还在。
+
+const SERVER = ['src/server/**'];
+const SERVER_CODE_EXCEPT = ['src/server/migrations/**', 'src/server/seed*.ts', 'src/server/demo/**'];
+const CLIENT = ['src/client/**'];
+const BROWSER_TESTS = ['e2e/**', 'e2e-canteen/**'];
+
+export const RELIABILITY = [
+  // ───────────── 写入、幂等、加锁 ─────────────
+  {
+    id: 'R01',
+    title: '新的写接口带操作编号',
+    line: '主线',
+    paths: SERVER,
+    except: SERVER_CODE_EXCEPT,
+    added: [/\bapp\.(post|put|patch|delete)\(/],
+    check:
+      '写接口带操作编号（幂等键）：先 `lockOpKey` 锁编号、`hashRequest` 存原请求摘要，同一编号原样重提返回原结果、内容不同明确拒绝；要「确认作废」的在 `lib/fences.ts` 登记业务类型并配迁移；页面那边超时能进「结果待确认」。新接口有 `guard(...)`，输入用 `parse(模式, req.body)`。',
+    source: 'AGENTS.md「开发约定」；docs/REVIEW.md 第 8 节台账第 1 行（写入路径漏操作编号，多次）',
+  },
+  {
+    id: 'R02',
+    title: '「确认作废」与操作编号的类型约束',
+    line: '主线',
+    paths: ['src/server/lib/fences.ts', 'src/server/lib/idempotency.ts', 'src/server/migrations/**'],
+    added: [/op_fences|idempotency_keys|FENCED_OPS|_OPS\s*=\s*\[/],
+    check:
+      '加业务类型时在当时的约束上追加（读出原表达式再 `OR` 上新类型，写法见 `162_customer_workbench.sql`），不照旧名单重建；作废登记绑定原业务类型、按该类型查权限、只拦同类型的原请求。跑 `tests/op-fences-constraint.test.ts` 与 `tests/wallet-abandon.test.ts`。',
+    source: 'AGENTS.md「开发约定」（几个分支的迁移谁先跑不一定，固定名单会把别的迁移加的类型覆盖掉）',
+  },
+  {
+    id: 'R03',
+    title: '加锁顺序',
+    line: '主线',
+    paths: SERVER,
+    except: SERVER_CODE_EXCEPT,
+    added: [/FOR (NO KEY )?UPDATE|FOR (KEY )?SHARE|\block[A-Z]\w*\(/],
+    check: '照 `docs/LOCKING.md` 总则和本模块那一节的固定顺序加锁；一次锁几行的先按编号排序；新的写入路径把顺序补进 `docs/LOCKING.md`。和已有路径拿同一批行时两边顺序一致。',
+    source: 'AGENTS.md「开发约定」；docs/LOCKING.md；#203（批量导入没把每个物料都锁上）',
+  },
+  {
+    id: 'R04',
+    title: '收款先锁班次',
+    line: '主线',
+    paths: SERVER,
+    except: SERVER_CODE_EXCEPT,
+    added: [/lockPaymentShift|INSERT INTO\s+(recharges|consumptions|reversals|checkout_payments|ledger_entries)\b/i],
+    check:
+      '收款（充值、结账、反结账、退款单、退储值、客房收退押金、退房）在锁业务行之前先对经办人未交班的班次加共享锁（`lockPaymentShift`）；收款开始时所在的班次入账前已交班，整笔拒绝 `SHIFT_CLOSED`。跑 `tests/shift-boundary.test.ts`。',
+    source: 'AGENTS.md「开发约定」',
+  },
+  {
+    id: 'R05',
+    title: '账本只追加',
+    line: '主线',
+    paths: SERVER,
+    added: [/\b(UPDATE|DELETE FROM)\s+(ledger_entries|recharges|consumptions|reversals|checkout_payments)\b/i],
+    check: '已生效的单据、流水、明细只追加；纠错走撤销、作废、冲销并留原因与经办人。迁移里确实要改这些表已有行的，前面写 `-- 风险已知：` 说明怎么保证不丢不错。改完跑 `cli check` 与对账包。',
+    source: 'AGENTS.md「开发约定」；docs/TESTING.md 第 6.4 节',
+  },
+  {
+    id: 'R06',
+    title: '钱用整数分，不用浮点',
+    line: '主线',
+    paths: ['src/server/**', 'src/shared/**', 'src/client/**'],
+    except: ['src/server/migrations/**'],
+    added: [
+      /(amount|price|fee|balance|cents|refund|金额|余额|单价|折扣).*(parseFloat\(|\.toFixed\(|\/\s*100\b|\*\s*100\b|Math\.(round|floor|ceil)\()/i,
+      /(parseFloat\(|\.toFixed\(|\/\s*100\b|\*\s*100\b|Math\.(round|floor|ceil)\().*(amount|price|fee|balance|cents|refund|金额|余额|单价|折扣)/i,
+    ],
+    check:
+      '金额一律整数「分」，换算与显示用 `src/shared/money.ts`；折扣、分摊先乘后除，尾差落在说得清的那一项，分出去的加起来等于原数（新的拆分、分摊函数在 `tests/money-properties.test.ts` 加一条属性用例）。数量是整数（库存千分之一单位）。',
+    source: 'AGENTS.md「开发约定」',
+  },
+  {
+    id: 'R07',
+    title: '不另建余额',
+    line: '主线',
+    paths: ['src/server/migrations/**', 'src/server/modules/**'],
+    except: ['src/server/modules/wallet*'],
+    added: [/ADD COLUMN\s+(IF NOT EXISTS\s+)?\w*balance|\bbalance\w*\s+(bigint|integer|numeric)\b|SET\s+\w*balance\s*=/i],
+    check: '会员钱包（`members` / `recharges` / `consumptions` / `reversals` / `ledger_entries`）是唯一的储值账本；别的模块要扣储值，在同一个事务里调钱包记账，不另建余额列、不自己加减余额。',
+    source: 'AGENTS.md「开发约定」',
+  },
+  {
+    id: 'R08',
+    title: '事务里不等外部调用',
+    line: '主线',
+    paths: SERVER,
+    except: [...SERVER_CODE_EXCEPT, 'src/server/integrations/**', 'src/server/lib/oss-client.ts'],
+    added: [/\bawait fetch\(/, /from '\.[^']*(\/integrations\/|\/oss-client'|\/sms'|\/wecom')/],
+    check: '对外调用（短信、企微、平台验券、对象存储、打印）放在事务外；事务里只做查询与写入，每条查询都 `await`。事务开着不动超过 2 分钟数据库会断开（那一笔照「结果待确认」处理）。',
+    source: 'AGENTS.md「开发约定」（8.1.3）',
+  },
+  {
+    id: 'R09',
+    title: '多门店：新表与写入',
+    line: '主线',
+    paths: ['src/server/migrations/**', 'src/server/modules/**', 'src/server/jobs.ts'],
+    added: [/CREATE TABLE|store_id|yuzu_store\(\)|forEachStore|runInStore/],
+    check:
+      '要按店分的新表加 `store_id bigint NOT NULL DEFAULT yuzu_store()`，读的地方按 `currentStoreId()` 过滤；写这种表在事务里（`sql.begin` / `withTx`），不在事务外用连接池直接写；每分钟任务在单据所在的门店里处理（`runInStore` / `forEachStore`）。会员、钱包、券、价目全公司一套，不按店分。',
+    source: 'docs/CONVENTIONS.md 第 2 节；tests/schema-health.test.ts ⑨（8.1.52）',
+  },
+  {
+    id: 'R10',
+    title: '新迁移',
+    line: '主线',
+    paths: ['src/server/migrations/**'],
+    newFile: true,
+    check:
+      '迁移号先在 `docs/ROADMAP.md` 第 7 节登记；新表写 `COMMENT ON TABLE`（金额列注明单位）、新外键同时建索引、外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`；改已有数据的配升级用例（`tests/upgrade-….test.ts`，用 `schemaBefore`）；重新生成 `docs/DATA_DICTIONARY.md`；`npm run check:migrations` 列出的「已说明」逐条成立。',
+    source: 'AGENTS.md「开发约定」；docs/DB_REVIEW_V8147.md；docs/TESTING.md 第 6.4 节',
+  },
+  {
+    id: 'R11',
+    title: '替别人管员工凭据',
+    line: '主线',
+    paths: SERVER,
+    except: SERVER_CODE_EXCEPT,
+    added: [/\/api\/staff\/:id|staff\.manage|order-pin|auth-pin|权限卡|授权密码|点单密码/],
+    check: '给别人设授权密码、权限卡、点单密码这类接口：锁住目标账号后调 `modules/staff.ts` 的 `assertStaffManageTarget`，核对目标账号的岗位与门店范围，不能改比自己高的、别的门店的。',
+    source: 'docs/REVIEW.md 第 8 节台账第 3 行（#164 第 1 轮审查；8.0.10 点单密码原有问题）',
+  },
+  {
+    id: 'R12',
+    title: '权限：接口与页面两边都拦',
+    line: '主线',
+    paths: ['src/shared/permissions.ts', 'src/server/**'],
+    except: SERVER_CODE_EXCEPT,
+    added: [/guard\(|PERMISSION|permissions?\.(has|includes)/],
+    check:
+      '新权限登记进权限表和岗位默认；接口用 `guard(...)` 拦，页面入口按同一个权限显示；按编号取数据的接口核对这条数据归不归这个人、这家店（越权）。同一份数据有几个出口的（列表、详情、预览、导入结果、导出、打印、旧接口），每个出口都套同一条权限与保密规则。没权限的岗位拿不到——有用例。',
+    source: 'AGENTS.md「提交、PR 与评论」（越权是阻断项）；Codex 审查 #134（单价保密漏了导入预览与导入结果两个出口）、#133、#205、#99',
+  },
+  {
+    id: 'R13',
+    title: '冲销类操作留痕',
+    line: '主线',
+    paths: SERVER,
+    except: SERVER_CODE_EXCEPT,
+    added: [/app\.(post|put|patch|delete)\([^)]*(void|revers|refund|cancel|abandon|undo)/i],
+    check: '反结账、作废、撤销、退款、降档、免单统一走「当场授权 + 原因」，写审计（`lib/audit` 的 `writeAudit`，动作在 `AuditAction` 里登记），进每日异常清单；不放宽店员的冲销权限。',
+    source: 'docs/ROADMAP.md 第 7 节「冲销类操作留痕」',
+  },
+
+  {
+    id: 'R33',
+    title: '新的写事务：拿到锁以后再核对',
+    line: '主线',
+    paths: SERVER,
+    except: SERVER_CODE_EXCEPT,
+    added: [/\bsql\.begin\(|\bwithTx\(|\brunTx\(/],
+    check:
+      '做判断用的值（状态、余额、应收、已上份数、剩余数量）在拿到锁以后重新读、重新核对，不拿锁之前读到的做判断；同一编号的幂等查回放在这些校验之前（原样重提不被后来的状态挡住）；自动建的行（床位、编号）用约束或锁保证两个人同时来不重复。',
+    source: 'Codex 审查 #85（四处「先锁来访再核对」）、#163（免收锁牌在来访锁内重新核对应收、幂等查回之后再校验）、#205、#225',
+  },
+  {
+    id: 'R34',
+    title: '同一条规则的每个入口',
+    line: '主线',
+    paths: ['src/server/modules/**'],
+    added: [/\b(conflict|badRequest)\(|throw new AppError\(/],
+    check:
+      '新加的校验（锁单后不能改、已上的不能撤、盲点不显示应有金额这一类）搜一遍同一张单据、同一种状态的其他入口——退、撤、改、转、批量、旧接口、每分钟任务——都套上，不只改报问题的那一个；PR 说明写「同类入口查过哪些」。',
+    source: 'Codex 审查 #161（锁单校验漏了钟房退钟入口）、#68（撤回部分上菜、加入与离开钱箱的响应漏了同一条规则）、#131（提交锁漏了取消与改菜篮）',
+  },
+  {
+    id: 'R35',
+    title: '汇总与计数的口径',
+    line: '主线',
+    paths: ['src/server/modules/**'],
+    added: [/\b(SUM|COUNT)\(/],
+    check:
+      '汇总、计数排除已作废、已撤销、已转走、已处理完的行；「今天」按营业日算（`src/shared/business-date.ts` 的 `businessDate` / `businessDateOf`），不按自然日；分页的列表不在一页里算总数。和 `cli check`、每日对账用的是同一个口径。',
+    source: 'Codex 审查 #94（今日核销数没排除已作废的）、#82（占用数没排除已处理的）、#195（没排除已转走的）、#135（预警没分页）',
+  },
+  {
+    id: 'R36',
+    title: '收银金额：页面算的和入账的是同一个数',
+    line: '主线',
+    paths: [
+      'src/server/modules/frontdesk/**',
+      'src/client/features/frontline/cashierDesk*',
+      'src/client/features/frontdesk/**',
+      'src/shared/checkout.ts',
+      'src/shared/deduction.ts',
+      'src/shared/frontdesk*.ts',
+    ],
+    added: [/(amount|cents|total|payable|prepa|discount|deposit|refund|due)/i],
+    check:
+      '应收、折扣、预付、押金、分账：页面显示的、预结单打印的、服务端入账的是同一个算法（共用 `src/shared/` 里的函数，不各写一份）；分给每个成员的加起来等于总额；预付、押金只抵一次。跑 `tests/cashier-characterization.test.ts`（结账金额特征化用例，金额变了要说得出为什么）与 `tests/checkout.test.ts`。',
+    source: 'Codex 审查 #196（团队预付没从应收里扣）、#169（F3 折扣、通用券的金额对不上）、#174（没挂账的房费没进成员离场分账）；docs/CASHIER_RESCUE.md',
+  },
+
+  // ───────────── 页面 ─────────────
+  {
+    id: 'R14',
+    title: '页面的写请求：结果待确认',
+    line: '主线',
+    paths: CLIENT,
+    added: [/\bapi\.(post|put|patch|delete|del)\b|useMutation\(|sendErpOp\(|savePending\(/],
+    check:
+      '超时、断网、5xx 一律按结果不确定处理：提交前本机保存原编号与原请求并读回核对，保存不了就不发请求；只读查回查不到不能断定没生效，只能原样重提或经服务端确认作废。判断「服务端明确没处理」用 `lib/api` 的 `isRejected`；重提不用 `notSentAsRejection`。ERP 类单据用 `sendErpOp` + `ErpPendingPanel`。',
+    source: 'AGENTS.md「开发约定」（v0.7.23）；docs/CONVENTIONS.md 第 3 节；Codex 审查里最常见的一类（#94、#131、#170、#173、#196、#205：结果不确定时没留住原请求）',
+  },
+  {
+    id: 'R37',
+    title: '请求来回期间的输入与草稿',
+    line: '主线',
+    paths: CLIENT,
+    added: [/\b(set)?[Dd]raft\w*\(|\bsetForm\w*\(/],
+    check:
+      '请求在路上时店员又改了输入：回来以后不清掉新输入、不拿旧回应盖掉新状态；提交成功只清这一次提交的那份草稿；换了对象（换桌、换手牌、换单据）草稿跟着重置；请求没回来之前同一份草稿的保存、取消、修改入口一起锁住。',
+    source: 'Codex 审查 #129（保存完成时清掉了请求期间新输入的名字）、#155、#173（发放草稿没重置）、#141、#133（附件上传中还能存草稿）',
+  },
+  {
+    id: 'R15',
+    title: '本机「结果待确认」记录原样重提前先核对',
+    line: '主线',
+    paths: CLIENT,
+    added: [/createLocalOps|localOps|pendingOps|erpPending|localStorage\.(get|set)Item/],
+    check: '本机存着的待确认记录重提前核对是不是本页的操作：`lib/localOps.ts` 的 `accept` 只认封闭格式，不照存着的方法、地址、内容原样发（共用电脑上能伪造一条、借别人的登录发出去）。',
+    source: 'docs/REVIEW.md 第 8 节台账第 4 行（#173 安全审查）',
+  },
+  {
+    id: 'R16',
+    title: '页面的公共部件',
+    line: '主线',
+    paths: CLIENT,
+    except: ['src/client/components/**', 'src/client/features/print/**'],
+    added: [/type="number"|<table[\s>]|role="dialog"|text-\[(?:[0-9]|1[01])px\]/],
+    check:
+      '数量用 `components/QtyInput`，表格用 `components/DataTable`，弹窗用 `components/Overlay` 的 `Dialog` / `Sheet`，空态用 `EmptyState`；列表取不回来用 `components/LoadFailed`（写明加载失败 + 重试），不把「没取回来」显示成「还没有」；屏幕上的字不小于 12 像素。',
+    source: 'docs/CONVENTIONS.md 第 4 节（店主 2026-11-14 的七条需求；8.1.17 YS-1–YS-5）',
+  },
+  {
+    id: 'R17',
+    title: '定时取数',
+    line: '主线',
+    paths: CLIENT,
+    added: [/setInterval\(|refetchInterval/],
+    check: '新的轮询一律用 `lib/livePoll` 的 `useLivePoll`（后台不取、断网不取、回到页面与网络恢复时马上取）；`BUSY` / `RATE_LIMITED` / `OVERLOADED` 请求层已经自动重发，调用方不再叠一层。',
+    source: 'docs/CONVENTIONS.md 第 3 节（8.1.3 网络波动防护）',
+  },
+  {
+    id: 'R18',
+    title: '屏幕高度与三台目标设备',
+    line: '主线',
+    paths: CLIENT,
+    added: [/\bh-screen\b|\bmin-h-screen\b|100vh|max-h-\[\d+vh\]/],
+    check:
+      '整屏版面、弹窗最大高度用 dvh 的写法（`h-dvh`、`min-h-dvh`、`max-h-[88dvh]`），不写 `h-screen` / `100vh`；在商米 D3 Pro（1920 × 1080）、商米 V3（约 360 × 800）、小米平板 6S Pro（1355 × 903）上不溢出、侧栏划得动。`e2e/target-devices.spec.ts` 覆盖到这一页。',
+    source: 'docs/CONVENTIONS.md 第 4 节（店主 2026-11-16 报「侧边栏划不动」、2026-11-18 定三台目标设备）',
+  },
+  {
+    id: 'R19',
+    title: '新页面的入口登记',
+    line: '主线',
+    paths: ['src/client/App.tsx', 'src/client/components/storeNav.ts', 'src/shared/admin.ts', 'src/shared/erp.ts'],
+    check:
+      '门店页面加在 `STORE_NAV` 对应组 `items` 的末尾、不另开组；后台分区在 `ADMIN_SECTIONS` 与 `ADMIN_GROUPS` 两处都加；ERP 模块按 `src/shared/erp.ts` 的注册表加；页面用 `lazyPage` 按需加载。`tests/store-nav.test.ts`、`tests/admin-ia.test.ts`、`tests/erp-ia.test.ts` 跑一遍。',
+    source: 'docs/CONVENTIONS.md 第 5 节',
+  },
+  {
+    id: 'R20',
+    title: '实例标识与版本显示',
+    line: '主线',
+    paths: ['src/shared/instance.ts', 'src/client/components/InstanceTag.tsx', 'src/server/config.ts'],
+    check:
+      '登录页与门户页顶栏常显实例标识与「版本 + SHA」，窄屏也显示；`APP_ENV=production` 没设置 `YUZU_INSTANCE` 时显示「未设置实例标识」。标识或 SHA 显示错是阻断项。`tests/instance.test.ts` 跑一遍。',
+    source: 'AGENTS.md「环境隔离（红线）」',
+  },
+
+  // ───────────── 后台任务、接口底座 ─────────────
+  {
+    id: 'R21',
+    title: '定时任务与新端口',
+    line: '主线',
+    paths: SERVER,
+    except: SERVER_CODE_EXCEPT,
+    added: [/setInterval\(|createServer\(|\.listen\(/],
+    check: '「隔一阵才跑一次」的任务用 `lib/throttle` 的 `every`，不自己 `setInterval`；新端口用 `lib/http-kit`（请求编号、日志脱敏、统一错误出口）。任务重复跑、跑到一半被停都不出错。',
+    source: 'AGENTS.md「开发约定」；docs/BACKEND_REVIEW_V8148.md',
+  },
+  {
+    id: 'R22',
+    title: '新接口的分页',
+    line: '主线',
+    paths: ['src/server/modules/**'],
+    added: [/\bOFFSET\b|\bpageSize\b|\boffset:/],
+    check: '新接口一律用游标分页：查询参数 `before` + `limit`（默认 50，上限 200），返回 `{ items, nextCursor }`；不新写 `offset` 或 `page` + `pageSize`（旧接口的写法不动）。',
+    source: 'docs/CONVENTIONS.md 第 3 节（8.1.56）',
+  },
+
+  // ───────────── 环境与数据 ─────────────
+  {
+    id: 'R23',
+    title: '演示数据不进试用库与正式库',
+    line: '主线',
+    paths: ['src/server/seed*.ts', 'src/server/demo/**'],
+    check:
+      '新的演示数据命令在 trial / production 下拒绝执行（`cli.ts` 的 `refuseLiveEnv`）、没有绕过开关；重复执行不改已有记录；固定预期（`src/server/demo/*-expected.json`）跟着改；`demo-prepare` 与 `demo-check` 都过。验收只用新建的独立演示库。',
+    source: 'AGENTS.md「环境隔离（红线）」',
+  },
+  {
+    id: 'R24',
+    title: '密钥、业务数据、授权字体不进 Git',
+    line: '主线',
+    comments: true,
+    added: [/(api[_-]?key|secret|password|token)\w*\s*[:=]\s*['"][A-Za-z0-9+/_-]{16,}['"]|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY/i],
+    except: ['tests/**', 'e2e/**', 'docs/**', 'package-lock.json'],
+    check: '密钥、`.env`、业务数据、备份文件不进 Git（代码库是公开的）；授权的商业字体放服务器的 brand-fonts 目录，不进 Git、不进镜像；日志里的手机号、账号用 `src/shared/mask.ts` 打码。',
+    source: 'AGENTS.md「环境隔离（红线）」',
+  },
+  {
+    id: 'R25',
+    title: '运维脚本与部署编排',
+    line: '主线',
+    paths: ['scripts/*.sh', 'scripts/lib/**', 'compose*.yaml', 'Dockerfile'],
+    check: '`shellcheck` 过；动数据之前先备份并核验；不默认连门店库、正式库；部署只用 `main` 上的版本标签或完整 SHA；`tests/backup.test.ts` 跑一遍。对门店库与正式服的写操作每次经店主同意。',
+    source: 'AGENTS.md「环境隔离（红线）」「提交、PR 与评论」',
+  },
+  {
+    id: 'R26',
+    title: '附件存到库外',
+    line: '附件库外线',
+    paths: ['src/server/lib/blob-store.ts', 'src/server/modules/blob*.ts', 'src/server/modules/training-blob*.ts', 'src/server/ops/blob-offsite.ts', 'src/server/ops/backup-blobs.ts'],
+    check:
+      '新接入的附件表按安全域的开关（off / read / write）走 `lib/blob-store`，不直接读写专用卷；回填保留库内旧列（B13），读回核对摘要；备份旁的 `.blobs.json` 清单与恢复时的专用卷防护（B9）不绕过；缺附件时不提前发布备份。`cli blob-check --verify` 过。',
+    source: 'docs/BLOB_OFFLOAD.md 第 4 节；#234（异地恢复缺附件时不提前发布数据库备份）',
+  },
+
+  // ───────────── 用例与 CI ─────────────
+  {
+    id: 'R27',
+    title: '浏览器用例不靠等、不靠重试',
+    line: '主线',
+    paths: BROWSER_TESTS,
+    added: [/waitForTimeout\(|\.fixme\(|\.only\(|retries\s*:/],
+    check:
+      '不用固定等待：等条件（元素出现、请求回来、文字变了）。不跳过、不靠重试过关——CI 把「重试后才通过」算失败。按尺寸跳过用现成的写法。时过时不过又找不到根因的用例删掉并在 PR 里写原因，不留着靠重跑（`docs/VERIFICATION.md` 第 4 节）。',
+    source: 'docs/VERIFICATION.md 第 1 节实测（2026-11-26 到 12-05 main 全量 158 次里 6 次浏览器验收重跑才过）；docs/TEST_AUDIT.md 第 5 节',
+  },
+  {
+    id: 'R28',
+    title: '模拟读卡、扫码',
+    line: '主线',
+    paths: BROWSER_TESTS,
+    except: ['e2e/card-reader.ts'],
+    added: [/keyboard\.type\([^\n]*\bdelay\b(?!:\s*(?:HAND_DELAY|[2-9]\d|\d{3,})\b)/],
+    check:
+      '模拟读卡器、扫码枪一律用 `e2e/card-reader.ts` 的 `swipe`（按读卡时间戳发键），不自己 `keyboard.type` 加几毫秒的延时——机器忙的时候键与键之间会超出读卡间隔。模拟人手打字（延时 20 毫秒以上）不算。',
+    source: 'docs/REVIEW.md 第 8 节台账第 2 行（#143 合并后 main 的 CI、#226）',
+  },
+  {
+    id: 'R29',
+    title: '新的浏览器用例',
+    line: '主线',
+    paths: ['e2e/**/*.spec.ts'],
+    newFile: true,
+    check:
+      '照模块名起文件名、不带版本号（测试计划按名字挑，带版本号的事后难合并）；会改数据的只在门店电脑跑，用完恢复；点主导航用 `e2e/nav.ts` 的 `clickNav`；不依赖别的用例留下的数据（CI 是分通道跑的，单独跑要能过）。本机先 `npm run verify -- --spec <文件>` 跑通。',
+    source: 'docs/TESTING.md 第 2、6.7 节（拆组后暴露出 `price-list` 靠别的用例留下的班次）',
+  },
+  {
+    id: 'R30',
+    title: '新的集成测试',
+    line: '主线',
+    paths: ['tests/**/*.test.ts'],
+    newFile: true,
+    check:
+      '纯计算、纯规则的用例不引 `tests/helpers.ts`（自动进秒级一档）；升级用例文件名照 `upgrade-…` 起、用 `schemaBefore` / `oldSchema`；修缺陷补的短期用例开头写「// 重点观察：…；到期 …；来源 PR #…」；PR 说明写这条用例拦什么缺陷，说不出来的不加。',
+    source: 'docs/TESTING.md 第 4、6.7 节；docs/REVIEW.md 第 8 节',
+  },
+  {
+    id: 'R31',
+    title: 'CI、测试计划与验证脚本本身',
+    line: '主线',
+    paths: [
+      '.github/**',
+      'scripts/ci/**',
+      'scripts/test-plan*.mjs',
+      'scripts/plan-rules.mjs',
+      'scripts/test-tiers.mjs',
+      'scripts/verify*.mjs',
+      'scripts/reliability*.mjs',
+      'scripts/scorecard.mjs',
+      'scripts/review-*.mjs',
+      'playwright*.config.ts',
+      'vitest*.config.ts',
+    ],
+    except: ['.github/pull_request_template.md'],
+    check:
+      '只许把规则加严或补全，不许为了快把高风险的挪出去；汇总 job 的检查名不变，「一项不少、没有失败、没有重试后才通过」的核对不削弱；几条通道同时迁移要 `max_locks_per_transaction` 512；装浏览器按 Playwright 的清单核对系统库与中文字体（只看打不打得开会漏字体）；工作流里从 PR 读到的值不直接拼进命令。规则脚本的用例跟着改。',
+    source: 'docs/TESTING.md 第 6.7、7.6 节（#123 三轮 CI 踩到的三件事、#166 锁表）；docs/VERIFICATION.md 第 5 节',
+  },
+  {
+    id: 'R32',
+    title: '还没定的经营规则',
+    line: '主线',
+    paths: ['src/**'],
+    comments: true,
+    added: [/待店主|[（(]待确认[）)]|待定|模拟默认|\bpending: true\b/],
+    check: '经营规则没定时内置模拟默认值并在页面上标「待确认」，同时记进 `docs/PENDING_DECISIONS.md`；店主的新决定先写进 `docs/PENDING_DECISIONS.md` 与 `docs/ROADMAP.md` 再开发。',
+    source: 'AGENTS.md「阶段与门禁」「开发约定」',
+  },
+];

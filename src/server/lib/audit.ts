@@ -176,6 +176,7 @@ export type AuditAction =
   | 'group_booking_cancelled'
   | 'group_booking_signed'
   | 'group_booking_imported'
+  | 'group_master_changed'
   // 8.3.39 团队成员先离场（挂主走 / 自付部分收了预付 / 主手牌收了全团预付）
   | 'frontdesk_team_leave'
   // 8.2.30 收银申请：提交、处理（批准 / 驳回 / 失效 / 撤回）

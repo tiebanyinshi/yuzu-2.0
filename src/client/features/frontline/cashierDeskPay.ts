@@ -9,6 +9,7 @@ import { formatYuan } from '@shared/money';
 import type { CheckoutCouponOption } from '@shared/coupons';
 import type { CheckoutMethod, CheckoutPreview } from '@shared/checkout';
 import type { MemberAvailable } from '@shared/frontdesk';
+import { checkoutRoundOff, type RoundOffPlan } from '@shared/frontdesk-billing';
 import type { TagDeposit } from '@shared/tag-deposit';
 import type { PayMember, PayRow } from '../frontdesk/payments';
 import type { StagedCoupon, StagedReduce } from './cashierDeskModel';
@@ -78,7 +79,8 @@ export function walletLeftOf(members: readonly PayMember[] | null | undefined, r
  * 收款开始时自动带上的几笔（从 CashierDeskPage 搬来）：登记在账单上的团购券（8.3.34 起排第一、整笔带）、整单减免（优惠 / 免单，要授权）、
  * 记下的券、预付的渠道订单、现金类押金抵扣（后两样和柚子结账弹窗里的做法一样）。渠道订单、押金每笔不超过还差的。
  * credited：收款区不用登记、自己就算进已收的（自动带上的会员折扣、次卡抵扣）；收银台抢救 2026-12-05：原来没扣它，
- * 押金够付时自动抵扣按折前应收带满，再加上会员折扣就多收了，「还差」变负数、回车结不了也没提示
+ * 押金够付时自动抵扣按折前应收带满，再加上会员折扣就多收了，「还差」变负数、回车结不了也没提示。
+ * round（门店需求 1205-18 自动抹零）：押金只抵到抹零以后的还差（抹多少按 credited 那几样加上前面带上的团购券、减免、券算）
  */
 export function seedPresets(
   p: Pick<CheckoutPreview, 'otaPrepaid'> & { deposits?: TagDeposit[] },
@@ -87,6 +89,7 @@ export function seedPresets(
   perkCoupon: CheckoutCouponOption | null,
   coupons: readonly StagedCoupon[],
   credited = 0,
+  round?: { plan: RoundOffPlan | null | undefined; pays: readonly RoundPay[] },
 ): [CheckoutMethod, number, Partial<PayRow>][] {
   const out: [CheckoutMethod, number, Partial<PayRow>][] = [];
   let left = due - credited;
@@ -103,6 +106,7 @@ export function seedPresets(
     if (amount <= 0) break;
     take('coupon', amount, { platform: 'other', code: h.couponCode, dealName: `${h.channelName}${h.roomTypeName ? ` · ${h.roomTypeName}` : ''}`.slice(0, 48) });
   }
+  if (round) left -= checkoutRoundOff(due, [...round.pays, ...out.map(([method, amount]) => ({ method, amount }))], round.plan).amount;
   for (const d of p.deposits ?? []) {
     if (d.method === 'wallet') continue;
     const amount = Math.min(d.amount, left);
@@ -115,6 +119,53 @@ export function seedPresets(
 /** 收款区不用登记、自己就算进已收的：自动带上的会员折扣、次卡抵扣（seedPresets 的 credited） */
 export const creditedOf = (autoDiscount: { amount: number } | null, countCard: { amount: number; payments: readonly unknown[] } | null): number =>
   (autoDiscount?.amount ?? 0) + (countCard?.payments.length ? countCard.amount : 0);
+
+type RoundPay = { method: string; amount: number };
+
+/** 与 creditedOf 同一批，按收款方式列出（自动抹零按收款里的优惠算） */
+const creditedPays = (autoDiscount: { amount: number } | null, countCard: { amount: number; payments: readonly unknown[] } | null): RoundPay[] => [
+  ...(autoDiscount ? [{ method: 'member_discount', amount: autoDiscount.amount }] : []),
+  ...(countCard?.payments.length ? [{ method: 'count_card', amount: countCard.amount }] : []),
+];
+
+/** 收银台收款开始时带上的几笔（seedPresets）：credited 与自动抹零都按会自动带上的会员折扣、次卡算 */
+export function seedPresetsFor(
+  p: Pick<CheckoutPreview, 'otaPrepaid' | 'roundOff'> & { deposits?: TagDeposit[] },
+  due: number,
+  s: {
+    reduce: StagedReduce | null;
+    perkCoupon: CheckoutCouponOption | null;
+    coupons: readonly StagedCoupon[];
+    autoDiscount: { amount: number } | null;
+    countCard: { amount: number; payments: readonly unknown[] } | null;
+  },
+): [CheckoutMethod, number, Partial<PayRow>][] {
+  return seedPresets(p, due, s.reduce, s.perkCoupon, s.coupons, creditedOf(s.autoDiscount, s.countCard), { plan: p.roundOff, pays: creditedPays(s.autoDiscount, s.countCard) });
+}
+
+/**
+ * 收款前小票、结账区写的自动抹零（门店需求 1205-18）：按收款开始时会自动带上的优惠（会员折扣、次卡、团购券、整单减免、券，与 seedPresets 同一批）
+ * 用结账同一个算法算；收款中照 usePayRows 的 roundOff（按实际登记的几笔算）。没开、没取到核对为 0
+ */
+export function stagedRoundOff(
+  plan: RoundOffPlan | null | undefined,
+  due: number | null,
+  s: {
+    autoDiscount: { amount: number } | null;
+    countCard: { amount: number; payments: readonly unknown[] } | null;
+    reduce: StagedReduce | null;
+    perkCoupon: { amount: number } | null;
+    coupons: readonly StagedCoupon[];
+  },
+): number {
+  if (due === null || !plan) return 0;
+  const pays: RoundPay[] = [
+    ...creditedPays(s.autoDiscount, s.countCard),
+    ...s.coupons.filter((c) => c.amount > 0).map((c) => ({ method: 'coupon', amount: c.amount })),
+    ...(s.reduce ? [{ method: 'discount', amount: s.reduce.amount }] : s.perkCoupon ? [{ method: 'store_coupon', amount: s.perkCoupon.amount }] : []),
+  ];
+  return checkoutRoundOff(due, pays, plan).amount;
+}
 
 /**
  * 非现金的几笔加起来比应收多（例如手改了押金抵扣）时回车的提示（收银台抢救 2026-12-05：原来回车没反应）；没多收为 null。

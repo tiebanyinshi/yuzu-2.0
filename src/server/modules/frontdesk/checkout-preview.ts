@@ -1,6 +1,6 @@
 // 结账前核对（从 checkout.ts 拆出，收银台抢救 2026-12-05）：按此刻算每张手牌的门票、明细、优惠、押金、会员权益；结账在同一事务里再算一遍。
 
-import { priceTicket, ticketTierLabel, type CheckoutPreview } from '@shared/checkout';
+import { priceTicket, ticketTierLabel, ticketWindowOf, type CheckoutPreview } from '@shared/checkout';
 import { applyGroupBuys } from '@shared/group-buy';
 import { spendRuleOf } from '@shared/spend-quota';
 import type { TicketDiscountView } from '@shared/ticket-discount';
@@ -22,6 +22,7 @@ import { memberTicketExtensions } from '../ticket-extensions';
 import { openUsagesOf } from '../usages';
 import { assertNotReused } from './backfill';
 import { activeAdjustmentsOf } from './bill-adjustments';
+import { roundOffPlanOf, serviceFeesOf } from './checkout-charges';
 import { businessDate, loadFrontdeskRules } from './common';
 import { groupBuyHoldsOf, lineNetsOf } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
@@ -53,6 +54,9 @@ export interface VisitRow {
   ticketEndAt: string | null;
   /** 门票一键降档（8.3.31 I16）：降了几档 */
   ticketSegmentsDelta: number;
+  /** 时段票（1205-00 夜间票）的起止，按票种现在的设置；不是时段票为 null */
+  windowStart: number | null;
+  windowEnd: number | null;
 }
 
 export async function loadVisitRows(db: Db, ids: number[]): Promise<VisitRow[]> {
@@ -60,7 +64,7 @@ export async function loadVisitRows(db: Db, ids: number[]): Promise<VisitRow[]> 
     SELECT v.id, v.visit_no, v.bill_id, b.bill_no, b.status AS bill_status, t.code AS tag_code, v.zone, v.member_id,
            m.name AS member_name, v.guest_label, v.checked_in_at, v.group_id, v.status, b.amount_cents AS lines_amount,
            v.ticket_type_id, tt.name AS ticket_name, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, v.ticket_end_at,
-           v.ticket_segments_delta
+           v.ticket_segments_delta, tt.window_start, tt.window_end
     FROM visits v JOIN bills b ON b.id = v.bill_id JOIN hand_tags t ON t.id = v.tag_id
     LEFT JOIN members m ON m.id = v.member_id LEFT JOIN ticket_types tt ON tt.id = v.ticket_type_id
     WHERE v.id IN ${db(ids)} AND v.store_id = ${currentStoreId()} ORDER BY t.code`;
@@ -129,7 +133,10 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       const graceMinutes = rules.overtimeGraceMinutes + (extension?.minutes ?? 0);
       const fees = roomFees.filter((f) => f.visitId === Number(r.id));
       const feeAmount = fees.reduce((n, f) => n + f.quote.amount, 0);
-      const t = r.ticketTypeId !== null ? priceTicket({ price12h: r.price12h!, price24h: r.price24h! }, r.checkedInAt, ticketEnd(r, at), graceMinutes, r.ticketSegmentsDelta) : null;
+      const t =
+        r.ticketTypeId !== null
+          ? priceTicket({ price12h: r.price12h!, price24h: r.price24h! }, r.checkedInAt, ticketEnd(r, at), graceMinutes, r.ticketSegmentsDelta, ticketWindowOf(r, deps.config.timezone))
+          : null;
       return {
         visitId: r.id,
         visitNo: r.visitNo,
@@ -164,6 +171,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
         needsTicket: r.ticketTypeId === null,
         roomFees: fees.map((f) => ({ room: f.label, chargedMinutes: f.quote.chargedMinutes, amount: f.quote.amount })),
         lineDiscount: lineDiscounts.byBill.get(Number(r.billId)) ?? 0,
+        serviceFee: 0,
         amount: r.linesAmount + (t?.amount ?? 0) + feeAmount,
       };
     });
@@ -177,6 +185,21 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       v.lineDiscount += v.ticket.discount.discount;
       ticketDiscountTotal += v.ticket.discount.discount;
     }
+    // 门店需求 1205-00：手牌结账的服务费（结账时每位客人挂一行），按门票打折以后的算，算进这位客人的应收（checkout-charges.ts）
+    const serviceFees = await serviceFeesOf(
+      tx,
+      rules.serviceFeeBp,
+      visits.map((v) => ({
+        visitId: Number(v.visitId),
+        billId: Number(v.billId),
+        ticketNet: v.ticket ? v.ticket.amount - (v.ticket.discount?.discount ?? 0) : 0,
+        roomFee: v.roomFees.reduce((n, f) => n + f.amount, 0),
+      })),
+    );
+    for (const v of visits) {
+      v.serviceFee = serviceFees.get(Number(v.visitId)) ?? 0;
+      v.amount += v.serviceFee;
+    }
     // 团购券收款前登记（8.3.34 I19）：按此刻的明细算每张抵多少；抵掉的明细由 couponLines 排除，抵掉的门票在下面排除
     const holds = await groupBuyHoldsOf(tx, ids);
     const lineNet = await lineNetsOf(
@@ -188,6 +211,13 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
     const dueNow = visits.reduce((s, v) => s + v.amount, 0) - lineDiscounts.total - ticketDiscountTotal;
     const groupBuys = applyGroupBuys(holds, { lineNet, ticketNet, due: dueNow });
     const couponTicket = (v: (typeof visits)[number]) => (v.ticket && !v.ticket.discount && !holds.some((h) => h.coverTicket && h.visitId === Number(v.visitId)) ? v.ticket : null);
+    // 门店需求 1205-18 自动抹零：抹零的档与能记的行，页面按收款里的优惠用同一个算法算抹多少（@shared/frontdesk-billing）
+    const roundOff = await roundOffPlanOf(
+      tx,
+      rules.roundOff,
+      rows.map((r) => Number(r.billId)),
+      visits.map((v) => ({ visitId: Number(v.visitId), ticket: couponTicket(v)?.amount ?? 0, fee: v.serviceFee })),
+    );
     // 会员的券（v0.7.20）：按已挂的明细加上此刻的门票算能抵多少（打过折的门票、团购券抵掉的门票不再用券、次卡、会员折扣）
     const memberIds = members.map((m) => m.id);
     const couponBase = withTicketLines(
@@ -238,6 +268,8 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       visits,
       totalAmount: visits.reduce((s, v) => s + v.amount, 0),
       lineDiscountAmount: lineDiscounts.total + ticketDiscountTotal,
+      serviceFeeBp: rules.serviceFeeBp,
+      roundOff,
       billAdjustments: await activeAdjustmentsOf(tx, ids),
       groupBuys: groupBuys.items,
       groupBuyAmount: groupBuys.total,

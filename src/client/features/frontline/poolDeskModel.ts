@@ -61,9 +61,9 @@ export function queueTechs<T extends Pick<BoardTechnician, 'kind' | 'active' | '
   return techs.filter((t) => t.active && t.kind.trim() === kind).sort((a, b) => (a.position ?? 9999) - (b.position ?? 9999) || byTechNo(a.techNo, b.techNo));
 }
 
-type FreeTech = Pick<BoardTechnician, 'state' | 'busy' | 'suspendedAt' | 'booking'>;
-/** 空闲、能接轮钟：在岗、手上没钟、没停牌、没有到了锁定时间的预约（服务端轮钟也这样排除） */
-export const isFree = (t: FreeTech) => t.state === 'on' && !t.busy && !t.suspendedAt && !t.booking?.locked;
+type FreeTech = Pick<BoardTechnician, 'state' | 'busy' | 'suspendedAt' | 'booking'> & Partial<Pick<BoardTechnician, 'listed'>>;
+/** 空闲、能接轮钟：在岗、挂了牌（1205-10）、手上没钟、没停牌、没有到了锁定时间的预约（服务端轮钟也这样排除） */
+export const isFree = (t: FreeTech) => t.state === 'on' && t.listed !== false && !t.busy && !t.suspendedAt && !t.booking?.locked;
 
 /**
  * 轮到谁（第三步直接回车按轮钟派给他）：这一队排位里第一位空闲、会做这个项目的。
