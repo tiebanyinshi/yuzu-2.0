@@ -3,7 +3,8 @@
   <state-view wx:if="{{!ready}}" state="loading" rows="3" />
   <view wx:else class="gutter">
     <view class="card card-pad profile" hover-class="row-pressed" hover-stay-time="120" bindtap="onProfile" aria-role="button" aria-label="个人资料">
-      <view class="avatar">{{initial}}</view>
+      <image wx:if="{{avatar}}" class="avatar" src="{{avatar}}" mode="aspectFill" />
+      <view wx:else class="avatar">{{initial}}</view>
       <view class="profile-main">
         <view class="t-title-s">{{me.staff.displayName}}</view>
         <view class="t-body muted ellipsis">{{subtitle}}</view>

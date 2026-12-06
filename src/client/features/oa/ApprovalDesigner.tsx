@@ -415,7 +415,7 @@ function DesignerDialog({ state, options, onClose }: { state: { template: Manage
                   onClick={() => set({ icon: k })}
                   aria-label={`图标 ${k}`}
                   aria-pressed={d.icon === k}
-                  className={`tap grid size-9 place-items-center rounded-md border ${d.icon === k ? 'border-pine bg-pine/10 text-pine' : 'border-line text-ink-3 hover:border-line-strong'}`}
+                  className={`tap relative grid size-9 place-items-center rounded-md border ${d.icon === k ? 'border-pine bg-pine/10 text-pine' : 'border-line text-ink-3 hover:border-line-strong'}`}
                 >
                   <ApprovalIcon name={k} className="size-4" />
                 </button>

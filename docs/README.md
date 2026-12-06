@@ -120,7 +120,7 @@
 - [`GIFTS_V819.md`](GIFTS_V819.md)：8.1.9 · 全局签赠（签赠券、授权人、签赠台账）
 - [`HARDWARE.md`](HARDWARE.md)：硬件连接（飞书需求 RQ-001，v0.7.21，迁移 `038`）
 - [`INTEGRATIONS_V8021.md`](INTEGRATIONS_V8021.md)：8.0.21 设计 · 对外接口（支付直连、平台验券、OTA、开票与银企直连的适配器）
-- [`KITCHEN_OVERVIEW.md`](KITCHEN_OVERVIEW.md)：后厨总览（8.3.89 起，店主 2026-12-05）
+- [`KITCHEN_OVERVIEW.md`](KITCHEN_OVERVIEW.md)：后厨总览（8.3.89 起，店主 2026-12-05；8.4.5 加损耗快记、备菜到期）
 - [`LEDGER.md`](LEDGER.md)：采购台账、四个视图与 12 条账目自检（v0.7.9，飞书需求 RQ-005 第三步）
 - [`LEGACY_LEDGER.md`](LEGACY_LEDGER.md)：8–10 月旧账只读对照（v0.7.10，飞书需求 RQ-005 收尾）
 - [`LINGYU_AUDIT_V8137.md`](LINGYU_AUDIT_V8137.md)：8.1.37 对照「领浴」问题表：修缺陷、加防护
@@ -424,6 +424,8 @@
 - [`releases/v8.3.84.md`](releases/v8.3.84.md)：v8.3.84 · 收银后端整理：checkout.ts 按职责拆成 6 个文件
 - [`releases/v8.3.85.md`](releases/v8.3.85.md)：v8.3.85 · 人脸 2.0：本机模型、动态录入（转头 + 语音）、直接刷脸打卡、试运行与拦
 - [`releases/v8.3.87.md`](releases/v8.3.87.md)：v8.3.87 · 食堂刷脸核餐：门口终端扫码与刷脸并存
+- [`releases/v8.3.88.md`](releases/v8.3.88.md)：v8.3.88 · 收银台同行组小标改写「同行」、左栏排版、收银台抢救收尾记录
+- [`releases/v8.3.89.md`](releases/v8.3.89.md)：v8.3.89 · 后厨完善：后厨总览、出品屏等候条与「同一道菜合起来」、自助餐托盘
 - [`releases/v8.3.90.md`](releases/v8.3.90.md)：v8.3.90 · 收银需求清单第三份（1205）第一批：发卡台儿童框、VIP 柜免授权、团队主手牌与跨天团队单、补单不选技师、在场时长、收银台充值
 - [`releases/v8.3.92.md`](releases/v8.3.92.md)：v8.3.92 · WCP 选人：按部门找、直接搜名字
 - [`releases/v8.4.1.md`](releases/v8.4.1.md)：v8.4.1 · WCP 考勤：忘打上班卡（AT5 可补上班卡、AT6 打卡先问）

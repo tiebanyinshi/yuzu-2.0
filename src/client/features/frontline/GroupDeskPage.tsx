@@ -93,7 +93,7 @@ export function GroupDeskPage() {
                   key={b.id}
                   type="button"
                   onClick={() => setPicked(b.id)}
-                  className={cn('tap grid w-full gap-0.5 rounded-lg px-3 py-2 text-left', b.id === current ? 'bg-pine/10 ring-1 ring-pine/40' : 'hover:bg-paper-2')}
+                  className={cn('tap relative grid w-full gap-0.5 rounded-lg px-3 py-2 text-left', b.id === current ? 'bg-pine/10 ring-1 ring-pine/40' : 'hover:bg-paper-2')}
                   data-testid={`group-item-${b.bookingNo}`}
                 >
                   <span className="flex items-center gap-2">
@@ -369,7 +369,7 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
                   {masterOfBatch === c.code && <Badge tone="pine">主</Badge>}
                   {c.code} · {ZONE_LABELS[c.zone].short}
                   {needMaster && masterOfBatch !== c.code && (
-                    <button type="button" onClick={() => setMasterCode(c.code)} className="tap rounded-full px-1.5 text-pine hover:bg-pine/10" data-testid={`group-batch-master-${c.code}`}>
+                    <button type="button" onClick={() => setMasterCode(c.code)} className="tap relative rounded-full px-1.5 text-pine hover:bg-pine/10" data-testid={`group-batch-master-${c.code}`}>
                       设为主
                     </button>
                   )}
@@ -380,7 +380,7 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
                       swipe.forget(c.code);
                     }}
                     aria-label={`拿掉 ${c.code}`}
-                    className="tap grid size-6 place-items-center rounded-full text-ink-3 hover:bg-paper"
+                    className="tap relative grid size-6 place-items-center rounded-full text-ink-3 hover:bg-paper"
                   >
                     ×
                   </button>
@@ -409,7 +409,7 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
                     type="button"
                     disabled={mastering !== null || !!masterOp.pending}
                     onClick={() => void makeMaster(v.visitId, v.tagCode)}
-                    className="tap rounded-full px-2 py-0.5 text-[12px] font-semibold text-pine hover:bg-pine/10 disabled:opacity-50"
+                    className="tap relative rounded-full px-2 py-0.5 text-[12px] font-semibold text-pine hover:bg-pine/10 disabled:opacity-50"
                     data-testid={`group-set-master-${v.tagCode}`}
                   >
                     设为主手牌

@@ -48,11 +48,17 @@ describe('员工资料页', () => {
       phone: '13800000000',
       callable: true,
       head: true,
+      avatarUrl: '',
     });
   });
   it('打码的手机号不能打；没工号、没手机、没部门的写空', () => {
     expect(colleagueView(dir, 4)).toMatchObject({ phone: '138****0000', callable: false, empNo: '', head: false });
     expect(colleagueView(dir, 5)).toMatchObject({ phone: '', callable: false, dept: '' });
+  });
+  it('换过头像的带上门店系统的头像地址（1.17.0）', () => {
+    const d = { ...dir, people: dir.people.map((p) => (p.staffId === 2 ? { ...p, avatarUrl: '/api/staffmp/oa/attachments/9/thumb' } : p)) } as Directory;
+    expect(colleagueView(d, 2)?.avatarUrl).toBe('/api/staffmp/oa/attachments/9/thumb');
+    expect(searchColleagues(d, '阿丽', 1)[0]?.avatarUrl).toBe('/api/staffmp/oa/attachments/9/thumb');
   });
   it('公司本级的人部门写公司；不在通讯录里的（离职、调走）返回 null', () => {
     expect(colleagueView(dir, 1)?.dept).toBe('深圳市汤崎酒店管理有限公司');
@@ -63,7 +69,7 @@ describe('员工资料页', () => {
 describe('消息页搜同事', () => {
   it('搜名字、工号、部门名，自己不列；空搜索不出人', () => {
     expect(searchColleagues(dir, '前厅', 2).map((p) => p.name)).toEqual(['大卫']);
-    expect(searchColleagues(dir, 'E2', 1)).toEqual([{ id: 2, name: '阿丽', initial: '阿', sub: '前厅部 · 服务员' }]);
+    expect(searchColleagues(dir, 'E2', 1)).toEqual([{ id: 2, name: '阿丽', initial: '阿', sub: '前厅部 · 服务员', avatarUrl: '' }]);
     expect(searchColleagues(dir, '出品', 1).map((p) => p.sub)).toEqual(['出品部 · 服务员']);
     expect(searchColleagues(dir, '  ', 1)).toEqual([]);
   });
