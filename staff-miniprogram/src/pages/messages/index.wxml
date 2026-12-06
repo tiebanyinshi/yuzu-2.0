@@ -16,7 +16,8 @@
       <view class="section-head"><view class="section-title">同事</view><view class="t-caption num">{{hits.length}} 人</view></view>
       <view class="card list">
         <view wx:for="{{hits}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onPerson" aria-role="button" aria-label="{{item.name}}的资料">
-          <view class="avatar">{{item.initial}}</view>
+<image wx:if="{{avatars[item.avatarUrl]}}" class="avatar" src="{{avatars[item.avatarUrl]}}" mode="aspectFill" />
+          <view wx:else class="avatar">{{item.initial}}</view>
           <view class="row-main">
             <view class="row-title">{{item.name}}</view>
             <view class="row-sub ellipsis">{{item.sub}}</view>
@@ -30,16 +31,25 @@
     <view wx:else class="gutter">
       <view wx:if="{{!rows.length}}" class="t-body muted empty">{{q ? '没有搜到聊天' : '还没有聊过'}}</view>
       <view wx:else class="card list">
-        <view wx:for="{{rows}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onOpen" aria-role="button">
-          <view class="avatar {{item.group ? 'group' : ''}}">{{item.group ? '群' : item.title[0]}}</view>
-          <view class="row-main">
-            <view class="title-line">
-              <view class="row-title ellipsis">{{item.title}}</view>
-              <view class="t-caption num time">{{item.time}}</view>
-            </view>
-            <view class="preview-line">
-              <view class="row-sub ellipsis"><text wx:if="{{item.mentioned}}" class="at">[有人@我]</text><text wx:if="{{item.dissolved}}" class="gone">[已解散]</text>{{item.preview}}</view>
-              <view wx:if="{{item.unread}}" class="badge num">{{item.unread}}</view>
+        <view wx:for="{{rows}}" wx:key="id" class="swipe">
+          <view class="acts">
+            <view class="act act-pin" hover-class="pressed" hover-stay-time="80" data-id="{{item.id}}" data-what="pinned" catchtap="onPrefs" aria-role="button">{{item.pinned ? '取消置顶' : '置顶'}}</view>
+            <view class="act act-mute" hover-class="pressed" hover-stay-time="80" data-id="{{item.id}}" data-what="muted" catchtap="onPrefs" aria-role="button">{{item.muted ? '开提醒' : '免打扰'}}</view>
+            <view wx:if="{{item.lastMessageId !== null}}" class="act act-del" hover-class="pressed" hover-stay-time="80" data-id="{{item.id}}" catchtap="onDelete" aria-role="button">删除</view>
+          </view>
+          <view class="row conv {{item.pinned ? 'pinned' : ''}} {{swiped === item.id ? (item.lastMessageId !== null ? 'open3' : 'open2') : ''}}" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onOpen" bindtouchstart="onTouchStart" bindtouchend="onTouchEnd" aria-role="button">
+            <image wx:if="{{item.avatar}}" class="avatar" src="{{item.avatar}}" mode="aspectFill" />
+            <view wx:else class="avatar {{item.group ? 'group' : ''}}">{{item.group ? '群' : item.title[0]}}</view>
+            <view class="row-main">
+              <view class="title-line">
+                <view class="row-title ellipsis">{{item.title}}</view>
+                <view class="t-caption num time">{{item.time}}</view>
+              </view>
+              <view class="preview-line">
+                <view class="row-sub ellipsis"><text wx:if="{{item.mentioned}}" class="at">[有人@我]</text><text wx:if="{{item.dissolved}}" class="gone">[已解散]</text>{{item.preview}}</view>
+                <text wx:if="{{item.muted}}" class="mute-mark t-caption">免打扰</text>
+                <view wx:if="{{item.unread}}" class="badge num {{item.muted ? 'quiet' : ''}}">{{item.unread}}</view>
+              </view>
             </view>
           </view>
         </view>
