@@ -431,5 +431,6 @@
 - [`releases/v8.4.1.md`](releases/v8.4.1.md)：v8.4.1 · WCP 考勤：忘打上班卡（AT5 可补上班卡、AT6 打卡先问）
 - [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
+- [`releases/v8.4.8.md`](releases/v8.4.8.md)：v8.4.8 · 员工小程序 1.17.0：头像、会话置顶 / 免打扰 / 删除、引用回复、个人资料（CH1–CH7）
 
 <!-- docs-index:end -->
