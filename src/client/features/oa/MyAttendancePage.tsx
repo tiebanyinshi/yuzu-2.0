@@ -177,7 +177,9 @@ export function MyAttendancePage() {
                   const withinWindow = r.businessDate >= makeupMinDate && r.businessDate <= d!.today;
                   const pmIn = pendingMap.get(`${r.businessDate}|${r.shiftId}|in`);
                   const pmOut = pendingMap.get(`${r.businessDate}|${r.shiftId}|out`);
-                  const needsMakeup = r.missingIn || r.missingOut;
+                  // AT5：上班卡打在下班时段里的（看着是迟到）也能补上班卡
+                  const makeupIn = r.missingIn || !!r.inCardInOutWindow;
+                  const needsMakeup = makeupIn || r.missingOut;
                   const expired = needsMakeup && !withinWindow && !pmIn && !pmOut;
                   return (
                     <li key={r.id} className="space-y-1.5 py-2.5" data-testid={`my-att-${r.businessDate}-${r.shiftId}`}>
@@ -199,7 +201,7 @@ export function MyAttendancePage() {
                       </div>
                       {(needsMakeup || r.coverApprovalId !== null) && (
                         <div className="flex flex-wrap items-center gap-2 pl-0 sm:pl-13">
-                          {r.missingIn && <MakeupAction row={r} kind="in" pending={pmIn} withinWindow={withinWindow} />}
+                          {makeupIn && <MakeupAction row={r} kind="in" pending={pmIn} withinWindow={withinWindow} />}
                           {r.missingOut && <MakeupAction row={r} kind="out" pending={pmOut} withinWindow={withinWindow} />}
                           {expired && <span className="text-[12px] text-ink-3">已超 {MAKEUP_BACK_DAYS} 天补卡期</span>}
                           {r.coverApprovalId !== null && (
