@@ -186,7 +186,7 @@ function NodeView({ node: n, ctx, flow }: { node: StudioNode; ctx: StudioRenderC
       return (
         // 平板菜单的图片一律直角（8.1.8，品牌部）：圆角不生效
         <div style={{ ...place, background: color(n.fill), borderRadius: ctx.surface.squareImages ? undefined : n.radius || undefined, overflow: 'hidden', ...tap.style }} {...tap.props} {...tag}>
-          <img src={ctx.assetUrl(n.asset)} alt="" draggable={false} style={{ display: 'block', width: '100%', height: '100%', objectFit: n.fit }} />
+          <img src={ctx.assetUrl(n.asset)} alt="" draggable={false} style={{ display: 'block', width: '100%', height: '100%', objectFit: n.fit, ...imageCrop(n.focus, n.zoom) }} />
         </div>
       );
     }
@@ -269,4 +269,10 @@ export function StudioPhoneScreen({ screen, ctx, background, testId }: { screen:
 export function blockScale(node: StudioBlockNode, surface: StudioSurfaceDef): number {
   const def = surface.blocks[node.block];
   return def && def.size.w > 0 ? node.w / def.size.w : 1;
+}
+
+/** 图片的裁切（8.3.x，元素自由编辑需求七）：焦点留在框里、按焦点放大；铺满框、不拉伸。没设时不加样式（与以前一样） */
+export function imageCrop(focus: { x: number; y: number } | undefined, zoom: number | undefined): CSSProperties {
+  const at = focus ? `${focus.x}% ${focus.y}%` : undefined;
+  return { ...(at ? { objectPosition: at } : {}), ...(zoom && zoom !== 1 ? { transform: `scale(${zoom})`, transformOrigin: at ?? '50% 50%' } : {}) };
 }

@@ -151,9 +151,13 @@ export const EMENU_SURFACE: StudioSurfaceDef = {
   ],
   fonts: {
     zh: [
-      { key: 'fangsong', label: '朱雀仿宋（品牌字体，默认）', stack: "'Em Box Zh', 'Tangqi Brand Latin', 'Zhuque Fangsong', 'FangSong', 'STFangsong', 'Songti SC', 'Noto Serif CJK SC', serif" },
-      { key: 'songti', label: '宋体（系统字体）', stack: "'Em Box Zh', 'Tangqi Brand Latin', 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Source Han Serif SC', serif" },
-      { key: 'heiti', label: '黑体（系统字体）', stack: "'Em Box Zh', 'Tangqi Brand Latin', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" },
+      {
+        key: 'fangsong',
+        label: '朱雀仿宋（品牌字体，默认）',
+        stack: "'Em Box Zh', 'Tangqi Brand Latin', 'Em Zh Num', 'Zhuque Fangsong', 'FangSong', 'STFangsong', 'Songti SC', 'Noto Serif CJK SC', serif",
+      },
+      { key: 'songti', label: '宋体（系统字体）', stack: "'Em Box Zh', 'Tangqi Brand Latin', 'Em Zh Num', 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Source Han Serif SC', serif" },
+      { key: 'heiti', label: '黑体（系统字体）', stack: "'Em Box Zh', 'Tangqi Brand Latin', 'Em Zh Num', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" },
     ],
     en: [
       // 8.1.5：门店服务器上放了授权的品牌英文字体（ABC Arizona Flare）就用它，没放用 Average Sans 顶替（docs/EMENU.md 第 14.2 节）

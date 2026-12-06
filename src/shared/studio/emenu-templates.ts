@@ -6,7 +6,7 @@
 // 所以没改过的版面与以前逐屏一致。文字块的高跟着内容走，这里的 h 只是编辑器里画框用。
 
 import type { EmenuLayout } from '../emenu';
-import type { StudioDishState, StudioDishStateStyle, StudioDoc, StudioSlotOverride } from './format';
+import type { StudioDishState, StudioDishStateStyle, StudioDoc, StudioPartOverride, StudioSlotOverride } from './format';
 
 export type EmenuSlotKind = 'photo' | 'text' | 'title' | 'coverTitle' | 'intro' | 'row' | 'logo' | 'cats' | 'icon' | 'tag';
 
@@ -287,7 +287,10 @@ export interface EmenuSlotSpot {
   bottom?: number;
 }
 
-/** 一块叠上改动以后：原样一档的位置，放大一档另给的（没写的沿用原样的），藏没藏，照片的圆角 */
+/**
+ * 一块叠上改动以后：原样一档的位置，放大一档另给的（没写的沿用原样的），藏没藏。
+ * 8.3.x（元素自由编辑，docs/STUDIO_FREE_EDIT.md）：里面各元素的改动、层级、锁定、固定高、照片的裁切；分类页签的间距（gap，两档各自）
+ */
 export interface ResolvedSlot {
   def: EmenuSlotDef;
   x: number;
@@ -296,6 +299,13 @@ export interface ResolvedSlot {
   h: number;
   big?: EmenuBigSpot;
   hidden: boolean;
+  parts?: Record<string, StudioPartOverride>;
+  z?: number;
+  locked: boolean;
+  fixedH: boolean;
+  focus?: { x: number; y: number };
+  zoom?: number;
+  gap?: { design?: number; big?: number };
 }
 
 /** 一块叠上版面里的改动（templates[版式][块]）以后在哪：放大一档改了 y 的不再往上长，改了下沿的照旧往上长 */
@@ -318,7 +328,13 @@ export function resolveSlot(def: EmenuSlotDef, o: StudioSlotOverride | undefined
     if (b.h !== undefined) big.h = b.h;
   }
   // 照片的圆角（8.1.2 加的 radius）从 8.1.8 起不生效：品牌部要求图片一律直角（PENDING_DECISIONS.md PB3），这里不再带出
-  return { def, x: d?.x ?? def.x, y: d?.y ?? def.y, w: d?.w ?? def.w, h: d?.h ?? def.h, big, hidden: !!o?.hidden };
+  const out: ResolvedSlot = { def, x: d?.x ?? def.x, y: d?.y ?? def.y, w: d?.w ?? def.w, h: d?.h ?? def.h, big, hidden: !!o?.hidden, locked: !!o?.locked, fixedH: !!o?.fixedH };
+  if (o?.parts && Object.keys(o.parts).length) out.parts = o.parts;
+  if (o?.z !== undefined) out.z = o.z;
+  if (o?.focus) out.focus = o.focus;
+  if (o?.zoom !== undefined && o.zoom !== 1) out.zoom = o.zoom;
+  if (o?.design?.gap !== undefined || o?.big?.gap !== undefined) out.gap = { design: o.design?.gap, big: o.big?.gap };
+  return out;
 }
 
 /** 一块在一档里的位置（放大一档没写的沿用原样一档的，原样一档改了也跟着） */
@@ -337,14 +353,42 @@ export const findSlotDef = (layout: string, key: string): EmenuSlotDef | undefin
 
 type Templates = NonNullable<StudioDoc['templates']>;
 
+const nonEmpty = <T extends object>(o: T | undefined): T | undefined => (o && Object.values(o).some((v) => v !== undefined) ? o : undefined);
+const dropUndefined = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+
 /**
- * 把一块的改动写回版面：空了的一档、一块、一种版式都去掉（全恢复默认时版面里没有 templates 这一项，与没改过一样）。
- * 以前存的照片圆角（radius）写回时去掉（8.1.8 起照片一律直角）：改过的那一块存下来就干净了。
+ * 一块的改动去掉空的项：空了的一档、元素去掉，开关只留开着的（keepFalse：单独改过的一页里「关」也要存，盖住版式里开着的）。
+ * 以前存的照片圆角（radius）去掉（8.1.8 起照片一律直角）：改过的那一块存下来就干净了。
  */
-function writeOverride(doc: StudioDoc, layout: string, key: string, o: StudioSlotOverride): StudioDoc {
+export function cleanOverride(o: StudioSlotOverride, keepFalse = false): StudioSlotOverride {
   const clean: StudioSlotOverride = {};
-  for (const mode of ['design', 'big'] as const) if (o[mode] && Object.keys(o[mode]!).length) clean[mode] = o[mode];
-  if (o.hidden) clean.hidden = true;
+  const flag = (v: boolean | undefined) => (v || (keepFalse && v === false) ? v : undefined);
+  for (const mode of ['design', 'big'] as const) {
+    const p = o[mode] && nonEmpty(dropUndefined(o[mode]!));
+    if (p) clean[mode] = p;
+  }
+  if (flag(o.hidden) !== undefined) clean.hidden = o.hidden;
+  const parts: Record<string, StudioPartOverride> = {};
+  for (const [k, part] of Object.entries(o.parts ?? {})) {
+    const c: StudioPartOverride = {};
+    for (const mode of ['design', 'big'] as const) {
+      const p = part[mode] && nonEmpty(dropUndefined(part[mode]!));
+      if (p) c[mode] = p;
+    }
+    for (const f of ['hidden', 'locked', 'fixedH'] as const) if (flag(part[f]) !== undefined) c[f] = part[f];
+    if (Object.keys(c).length) parts[k] = c;
+  }
+  if (Object.keys(parts).length) clean.parts = parts;
+  if (o.z !== undefined) clean.z = o.z;
+  for (const f of ['locked', 'fixedH'] as const) if (flag(o[f]) !== undefined) clean[f] = o[f];
+  if (o.focus) clean.focus = o.focus;
+  if (o.zoom !== undefined && (o.zoom !== 1 || keepFalse)) clean.zoom = o.zoom;
+  return clean;
+}
+
+/** 把一块的改动写回版面（templates）：空了的一块、一种版式都去掉（全恢复默认时版面里没有 templates 这一项，与没改过一样） */
+export function writeTemplateSlot(doc: StudioDoc, layout: string, key: string, o: StudioSlotOverride): StudioDoc {
+  const clean = cleanOverride(o);
   const all: Templates = { ...doc.templates };
   const slots = { ...all[layout] };
   if (Object.keys(clean).length) slots[key] = clean;
@@ -363,7 +407,11 @@ function writeOverride(doc: StudioDoc, layout: string, key: string, o: StudioSlo
 export function setSlotSpot(doc: StudioDoc, layout: string, key: string, mode: EmenuSlotMode, next: Partial<EmenuSlotSpot>): StudioDoc {
   const def = findSlotDef(layout, key);
   if (!def) return doc;
-  const o = doc.templates?.[layout]?.[key] ?? {};
+  return writeTemplateSlot(doc, layout, key, spotEdit(def, doc.templates?.[layout]?.[key] ?? {}, mode, next));
+}
+
+/** setSlotSpot 的纯函数部分：一块的改动 o 在一档里挪到 / 改成 next 以后的改动（单独改一页时也用它，见 emenu-edit.ts） */
+export function spotEdit(def: EmenuSlotDef, o: StudioSlotOverride, mode: EmenuSlotMode, next: Partial<EmenuSlotSpot>): StudioSlotOverride {
   const base = slotSpot(resolveSlot(def, { ...o, [mode]: undefined }), mode);
   const patch: NonNullable<StudioSlotOverride['design']> = { ...o[mode] };
   for (const f of ['x', 'w', 'h'] as const) {
@@ -382,7 +430,7 @@ export function setSlotSpot(doc: StudioDoc, layout: string, key: string, mode: E
     if (next.bottom === base.bottom) delete patch.bottom;
     else patch.bottom = next.bottom;
   }
-  return writeOverride(doc, layout, key, { ...o, [mode]: patch });
+  return { ...o, [mode]: patch };
 }
 
 /** 藏起来 / 显示（两档一起）。照片的圆角 8.1.8 起不再有（PB3） */
@@ -390,14 +438,14 @@ export function setSlotFlags(doc: StudioDoc, layout: string, key: string, flags:
   if (!findSlotDef(layout, key)) return doc;
   const o = { ...doc.templates?.[layout]?.[key] };
   if (flags.hidden !== undefined) o.hidden = flags.hidden;
-  return writeOverride(doc, layout, key, o);
+  return writeTemplateSlot(doc, layout, key, o);
 }
 
 /** 恢复默认：一块的一档（mode）或整块（不给 mode：两档、藏都去掉） */
 export function resetSlot(doc: StudioDoc, layout: string, key: string, mode?: EmenuSlotMode): StudioDoc {
   const o = doc.templates?.[layout]?.[key];
   if (!o) return doc;
-  return writeOverride(doc, layout, key, mode ? { ...o, [mode]: undefined } : {});
+  return writeTemplateSlot(doc, layout, key, mode ? { ...o, [mode]: undefined } : {});
 }
 
 /** 一种版式整个恢复默认 */

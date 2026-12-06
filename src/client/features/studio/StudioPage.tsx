@@ -9,22 +9,18 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useBlocker, useNavigate, useParams } from 'react-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Clock, Ellipsis, Eye, History, Languages, LogOut, Maximize2, MessageSquare, Minus, Package, Plus, Redo2, Send, TriangleAlert, Undo2 } from 'lucide-react';
-import { formatWindow, periodWindow, type EmenuLayout, type EmenuMenu, type EmenuPeriodKey } from '@shared/emenu';
+import { formatWindow, periodWindow, type EmenuMenu, type EmenuPeriodKey } from '@shared/emenu';
 import {
   checkStudioDoc,
   defaultStudioDoc,
-  EMENU_ALL_TEMPLATES,
   EMENU_HEADER_LAYOUT,
   isFlow,
-  resolveSlot,
+  pageKeyOf,
   screenLabel,
-  setSlotSpot,
-  slotSpot,
   STUDIO_SURFACE_DEFS,
   STUDIO_SURFACES,
   themeVars,
   type StudioAssetView,
-  type StudioDishState,
   type StudioDoc,
   type StudioIssue,
   type StudioNode,
@@ -69,7 +65,6 @@ import {
   screenOf,
   sizeForFlow,
   updateNodes,
-  type Box,
 } from './model';
 import { phoneEditorBlocks } from './phoneBlocks';
 import { AssetsPanel, ChecksPanel, InsertPanel, LayersPanel, PropsPanel, ThemePanel, type ComponentOps } from './panels';
@@ -77,7 +72,7 @@ import { TemplateCanvas } from './TemplateCanvas';
 import { CommentPins, CommentsPanel, CopyDialog, PackDialog, PresenceChip, useComments, usePresence } from './collab';
 import { SHOWN_ON } from './shownOn';
 import { DishStatePanel, SlotPanel, TemplatesPanel } from './templatePanels';
-import { headerPage, pagesWithLayout, templatePage } from './templateModel';
+import { useTplEditor } from './tplEditor';
 
 type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
 const ZOOMS = [0.5, 0.75, 1, 1.25] as const;
@@ -201,15 +196,6 @@ export function StudioPage() {
   const [big, setBig] = useState(false);
   const [pageIndex, setPageIndex] = useState(0);
   const [dialog, setDialog] = useState<null | 'publish' | 'versions' | 'preview' | 'copy' | 'pack'>(null);
-  // 卡片模板（8.1.2，平板菜单）：左栏「版式」打开时画布改成那种版式的一页，选中的是版式里的一块
-  // 顶栏（8.1.6，QZ8）也在这里：tplLayout 为 header
-  const [tplLayout, setTplLayout] = useState<EmenuLayout | typeof EMENU_HEADER_LAYOUT>('cover');
-  const [tplSlot, setTplSlot] = useState<string | null>(null);
-  // 菜的几种样子（变体，8.1.2）：选了一种时画布上的菜都按这种状态画，右栏改它的样子
-  const [tplState, setTplState] = useState<StudioDishState | null>(null);
-  const [tplPageNo, setTplPageNo] = useState(0);
-  // 顶栏各块在画布上量到的框（右边「间距」用，8.1.6）
-  const [headBoxes, setHeadBoxes] = useState<ReadonlyMap<string, Box> | null>(null);
   const tplMode = isEmenu && left === 'templates';
   const textRef = useRef<HTMLTextAreaElement>(null);
   const clipboard = useRef<StudioNode[]>([]);
@@ -315,23 +301,26 @@ export function StudioPage() {
   };
 
   const change = useCallback((fn: (d: StudioDoc) => StudioDoc, coalesce?: string) => history.set(fn(latest.current), coalesce), [history]);
+  // 卡片模板（8.1.2，平板菜单）：左栏「版式」打开时画布改成那种版式的一页，选中的是版式里的一块（或里面的一个元素，8.3.x）；
+  // 顶栏（8.1.6）也在这里。状态与操作在 tplEditor.ts
+  const tpl = useTplEditor(menuQ.data ?? null, big, change);
 
   // ── 选中的那一屏、检查 ──
   const assetSizes = useMemo(() => new Map((assetsQ.data ?? []).map((a) => [a.id, a.size])), [assetsQ.data]);
+  // 单独改过的页在检查里写成「热菜 第 2 页」（8.3.x）
+  const pageNames = useMemo(() => Object.fromEntries(flatPages(menuQ.data ?? null).map((f) => [pageKeyOf(f.category.id, f.pageNo), `${f.category.name} 第 ${f.pageNo + 1} 页`])), [menuQ.data]);
   const issues: StudioIssue[] = useMemo(
-    () => checkStudioDoc(doc, { assets: assetsQ.data ? assetSizes : undefined, langSwitch: stateQ.data?.langSwitch ?? true }),
-    [doc, assetSizes, assetsQ.data, stateQ.data?.langSwitch],
+    () => checkStudioDoc(doc, { assets: assetsQ.data ? assetSizes : undefined, langSwitch: stateQ.data?.langSwitch ?? true, pageNames }),
+    [doc, assetSizes, assetsQ.data, stateQ.data?.langSwitch, pageNames],
   );
   const red = issues.filter((i) => i.level === 'error').length;
   // 手机界面在工作台里画：那个界面自己的样式表不在这里，主题色、字体全写上（员工食堂的默认值也要）
   const vars = useMemo(() => themeVars(doc, phone), [doc, phone]);
   const blocks = useMemo(
-    () => (isEmenu ? emenuEditorBlocks(menuQ.data ?? null, { lang, pageIndex, templates: doc.templates, dishStates: doc.dishStates }) : phoneEditorBlocks(def)),
-    [isEmenu, def, menuQ.data, lang, pageIndex, doc.templates, doc.dishStates],
+    () => (isEmenu ? emenuEditorBlocks(menuQ.data ?? null, { lang, pageIndex, templates: doc.templates, dishStates: doc.dishStates, pages: doc.pages }) : phoneEditorBlocks(def)),
+    [isEmenu, def, menuQ.data, lang, pageIndex, doc.templates, doc.dishStates, doc.pages],
   );
   const flat = useMemo(() => flatPages(menuQ.data ?? null), [menuQ.data]);
-  const tplPages = useMemo(() => (tplLayout === EMENU_HEADER_LAYOUT ? [] : pagesWithLayout(menuQ.data ?? null, tplLayout)), [menuQ.data, tplLayout]);
-  const tplPage = useMemo(() => (tplLayout === EMENU_HEADER_LAYOUT ? headerPage(menuQ.data ?? null) : templatePage(menuQ.data ?? null, tplLayout, tplPageNo)), [menuQ.data, tplLayout, tplPageNo]);
 
   // ── 缩放：适应画布区域 ──
   const area = useRef<HTMLDivElement>(null);
@@ -411,20 +400,6 @@ export function StudioPage() {
     [selection, screen, change, def],
   );
 
-  /** 卡片模板里选中的一块：方向键挪（放大一档里往上长的文字挪的是下沿） */
-  const nudgeSlot = useCallback(
-    (dx: number, dy: number) => {
-      const def = tplSlot ? EMENU_ALL_TEMPLATES[tplLayout]?.slots.find((x) => x.key === tplSlot) : undefined;
-      if (!def) return;
-      const s = resolveSlot(def, latest.current.templates?.[tplLayout]?.[def.key]);
-      if (s.hidden) return;
-      const mode = big ? 'big' : 'design';
-      const p = slotSpot(s, mode);
-      const next = p.bottom !== undefined ? { x: round1(p.x + dx), bottom: round1(p.bottom + dy) } : { x: round1(p.x + dx), y: round1(p.y + dy) };
-      change((d) => setSlotSpot(d, tplLayout, def.key, mode, next), `nudge.slot.${tplLayout}.${def.key}.${mode}`);
-    },
-    [tplSlot, tplLayout, big, change],
-  );
   // ── 组件（8.1.2）：存成组件、打开组件那一屏改、拆开、改完回到原来那一屏 ──
   const backTo = useRef(def.screens[0]!.key);
   /** 画布上量到的各块（存成组件时用量到的大小） */
@@ -469,17 +444,19 @@ export function StudioPage() {
     }
   }, [doc, screen]);
 
-  const openTemplates = useCallback((layout?: typeof EMENU_HEADER_LAYOUT) => {
-    setLeft('templates');
-    setScreen('menu');
-    setSelection([]);
-    setRight('props');
-    if (layout) {
-      setTplLayout(layout);
-      setTplSlot(null);
-      setTplState(null);
-    }
-  }, []);
+  const openTemplates = useCallback(
+    (layout?: typeof EMENU_HEADER_LAYOUT) => {
+      setLeft('templates');
+      setScreen('menu');
+      setSelection([]);
+      setRight('props');
+      if (layout) {
+        tpl.setLayout(layout);
+        tpl.setState(null);
+      }
+    },
+    [tpl],
+  );
 
   // ── 快捷键（照 Figma 的习惯） ──
   useEffect(() => {
@@ -499,11 +476,15 @@ export function StudioPage() {
         void save();
       } else if (tplMode) {
         // 改卡片模板时：方向键挪选中的一块，Esc 取消选中；别的快捷键（插入、复制、删除）不管
-        if (e.key.startsWith('Arrow') && tplSlot) {
+        if (e.key.startsWith('Arrow') && tpl.slot) {
           e.preventDefault();
           const step = e.shiftKey ? 10 : 1;
-          nudgeSlot(e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0);
-        } else if (e.key === 'Escape') setTplSlot(null);
+          tpl.nudge(e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0);
+        } else if (e.key === 'Escape') {
+          // Esc：选中了元素先回到整块，再按一次取消选中
+          if (tpl.part) tpl.setPart(null);
+          else tpl.select(null);
+        }
       } else if (mod && e.altKey && e.code === 'KeyK') {
         // 存成组件（照 Figma）
         e.preventDefault();
@@ -553,7 +534,7 @@ export function StudioPage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, history, save, selection, screen, def, phone, deleteSelection, nudge, insert, tplMode, tplSlot, nudgeSlot, componentOps]);
+  }, [dialog, history, save, selection, screen, def, phone, deleteSelection, nudge, insert, tplMode, tpl, componentOps]);
 
   // 选中的不在这一屏了（撤销、删掉、换屏）：去掉
   useEffect(() => {
@@ -680,7 +661,7 @@ export function StudioPage() {
             onChange={(e) => {
               setPeriodView(e.target.value as typeof periodView);
               setPageIndex(0);
-              setTplPageNo(0);
+              tpl.setPageNo(0);
             }}
             title="画布上按哪个时段看菜单（只是预览，不改平板；按某一段看时分类另外限定的时间不算）"
             data-testid="studio-period"
@@ -697,12 +678,12 @@ export function StudioPage() {
         {tplMode ? (
           <select
             className="ml-1 h-8 max-w-52 rounded-md border border-line bg-card px-1.5 text-[12px]"
-            value={tplPage.real ? tplPageNo : -1}
-            onChange={(e) => setTplPageNo(Number(e.target.value))}
-            title={tplPage.filled && tplPage.real ? `这一页空着的 ${tplPage.filled} 个位置补上了示例菜（只在工作台里）` : '画布上用哪一页看（只是预览）'}
+            value={tpl.page.real ? tpl.pageNo : -1}
+            onChange={(e) => tpl.setPageNo(Number(e.target.value))}
+            title={tpl.page.filled && tpl.page.real ? `这一页空着的 ${tpl.page.filled} 个位置补上了示例菜（只在工作台里）` : '画布上用哪一页看；只改这一页时改动只落在这一页'}
             data-testid="studio-template-page"
           >
-            {tplPages.map((f, i) => (
+            {tpl.pages.map((f, i) => (
               <option key={i} value={i}>
                 {f.category.name} · 第 {f.pageNo + 1} 页
               </option>
@@ -867,22 +848,23 @@ export function StudioPage() {
               <TemplatesPanel
                 doc={doc}
                 menu={menuQ.data ?? null}
-                layout={tplLayout}
+                layout={tpl.layout}
                 onLayout={(l) => {
-                  setTplLayout(l);
-                  setTplPageNo(0);
+                  tpl.setLayout(l);
+                  tpl.setPageNo(0);
                 }}
-                slot={tplSlot}
+                slot={tpl.slot}
                 onSlot={(k) => {
-                  setTplSlot(k);
+                  tpl.select(k);
                   setRight('props');
                 }}
-                state={tplState}
+                state={tpl.state}
                 onState={(k) => {
-                  setTplState(k);
+                  tpl.setState(k);
                   setRight('props');
                 }}
                 onChange={change}
+                scope={tpl.scope}
               />
             )}
           </div>
@@ -895,28 +877,33 @@ export function StudioPage() {
           onPointerDown={(e) => {
             if (e.target !== e.currentTarget) return;
             setSelection([]);
-            setTplSlot(null);
+            tpl.select(null);
           }}
         >
           {tplMode ? (
             <TemplateCanvas
               doc={doc}
               surface={def}
-              layout={tplLayout}
-              page={tplPage.page}
-              categoryName={tplPage.categoryName}
-              categoryNameEn={tplPage.categoryNameEn}
-              selected={tplSlot}
-              onSelect={(k) => {
-                setTplSlot(k);
+              layout={tpl.layout}
+              scope={tpl.scope}
+              sync={tpl.sync}
+              page={tpl.page.page}
+              categoryName={tpl.page.categoryName}
+              categoryNameEn={tpl.page.categoryNameEn}
+              selected={tpl.slot}
+              part={tpl.part}
+              extra={tpl.extra}
+              onSelect={(k, opts) => {
+                tpl.select(k, opts);
                 if (k) {
-                  setTplState(null);
+                  tpl.setState(null);
                   setRight('props');
                 }
               }}
-              previewState={tplState}
+              previewState={tpl.state}
               langOn={menuQ.data?.rules.langSwitch !== false}
-              onHeadBoxes={(b) => setHeadBoxes((cur) => (cur && sameHeadBoxes(cur, b) ? cur : new Map(b)))}
+              onBoxes={tpl.setBoxes}
+              onParts={tpl.setParts}
               scale={scale}
               lang={lang}
               big={big}
@@ -999,18 +986,10 @@ export function StudioPage() {
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
             {right === 'props' ? (
               tplMode ? (
-                tplState ? (
-                  <DishStatePanel doc={doc} state={tplState} onChange={change} />
+                tpl.state ? (
+                  <DishStatePanel doc={doc} state={tpl.state} onChange={change} />
                 ) : (
-                  <SlotPanel
-                    doc={doc}
-                    layout={tplLayout}
-                    slot={tplSlot}
-                    big={big}
-                    onToggleBig={() => setBig((b) => !b)}
-                    onChange={change}
-                    headBoxes={tplLayout === EMENU_HEADER_LAYOUT ? headBoxes : null}
-                  />
+                  <SlotPanel doc={doc} tpl={tpl} big={big} onToggleBig={() => setBig((b) => !b)} onChange={change} />
                 )
               ) : (
                 <PropsPanel
@@ -1055,6 +1034,17 @@ export function StudioPage() {
               <ChecksPanel
                 issues={issues}
                 surface={def}
+                onTarget={
+                  isEmenu
+                    ? (t) => {
+                        // 排版的检查（8.3.x，需求八）：打开那种版式、那一页、那一档，选中那一块（那个元素）
+                        openTemplates();
+                        const m = tpl.goTo(t);
+                        if (m) setBig(m === 'big');
+                        setRight('props');
+                      }
+                    : undefined
+                }
                 onGo={(sc, id) => {
                   if (sc) setScreen(sc);
                   setSelection(id ? [id] : []);
@@ -1448,14 +1438,4 @@ function PreviewDialog({ surface, doc, onClose }: { surface: StudioSurface; doc:
       </div>
     </Dialog>
   );
-}
-
-/** 两份量到的顶栏框一样（差不到 0.05 像素）就不换，免得右边「间距」白白重画 */
-function sameHeadBoxes(a: ReadonlyMap<string, Box>, b: ReadonlyMap<string, Box>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [k, v] of a) {
-    const w = b.get(k);
-    if (!w || Math.abs(w.x - v.x) > 0.05 || Math.abs(w.y - v.y) > 0.05 || Math.abs(w.w - v.w) > 0.05 || Math.abs(w.h - v.h) > 0.05) return false;
-  }
-  return true;
 }

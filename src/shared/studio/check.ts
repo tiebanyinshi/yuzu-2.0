@@ -4,7 +4,9 @@
 //     黄的（warn）提醒一下：英文没填、字和底色对比不够、能点的块缩得太小、图片太大、整块在画布外面。
 
 import { isFlow, STUDIO_LIMITS, walkNodes, type StudioAction, type StudioBlockNode, type StudioColor, type StudioDoc, type StudioNode } from './format';
-import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slotHideable, slotResizable, slotSpot } from './emenu-templates';
+import { EMENU_HEADER_H, EMENU_HEADER_LAYOUT, headerSlotRatio, resolveSlot, slotHideable, slotResizable, slotSpot, type EmenuSlotDef } from './emenu-templates';
+import { findPartDef } from './emenu-edit';
+import { emenuLayoutIssues, type StudioIssueTarget } from './emenu-check';
 import { componentCycles, expandedCount } from './components';
 import { STUDIO_SURFACE_DEFS, themeColor, type StudioBlockDef, type StudioPropDef, type StudioSurfaceDef } from './surfaces';
 
@@ -13,6 +15,45 @@ export interface StudioIssue {
   screen?: string;
   nodeId?: string;
   message: string;
+  /** 卡片模板里的哪一块（8.3.x 排版检查）：点这一条打开「版式」选中它 */
+  target?: StudioIssueTarget;
+}
+
+/** 卡片模板里一块的改动（版式的、单独改过一页的）按登记核对：藏、改大小、元素、层级、裁切只给能改的块 */
+function slotOverrideIssues(slot: EmenuSlotDef, o: NonNullable<StudioDoc['templates']>[string][string], err: (message: string) => void, inheritedFixedH = false) {
+  const fixedH = slot.kind === 'text' && (o.fixedH ?? inheritedFixedH);
+  const can = slotResizable(slot);
+  if (o.hidden && !slotHideable(slot)) err(`「${slot.label}」不能藏起来（菜名、价格、加号在里面）`);
+  if (o.radius !== undefined && slot.kind !== 'photo') err(`「${slot.label}」没有圆角这一项`);
+  if ((o.focus || o.zoom !== undefined) && slot.kind !== 'photo') err(`「${slot.label}」不是图片，没有裁切这一项`);
+  if (o.fixedH && slot.kind !== 'text') err(`「${slot.label}」没有「固定高」这一项`);
+  for (const mode of ['design', 'big'] as const) {
+    const p = o[mode];
+    if (!p) continue;
+    // 文字块的高只在「固定高」时能改（8.3.x；关掉固定高时高一起去掉）
+    if ((p.w !== undefined && !can.w) || (p.h !== undefined && !can.h && !fixedH)) err(`「${slot.label}」不能改${p.w !== undefined && !can.w ? '宽' : '高'}`);
+    // 下沿只给放大一档里登记成「往上长」的文字块；同一档里上沿、下沿只能写一个
+    if (p.bottom !== undefined && (mode === 'design' || slot.big?.bottom === undefined)) err(`「${slot.label}」${mode === 'design' ? '原样一档' : ''}没有「下沿」这一项`);
+    if (p.bottom !== undefined && p.y !== undefined) err(`「${slot.label}」的上沿、下沿只能定一个`);
+    if (p.gap !== undefined && slot.kind !== 'cats') err(`「${slot.label}」没有「间距」这一项`);
+  }
+  for (const [key, part] of Object.entries(o.parts ?? {})) {
+    const pd = findPartDef(slot, key);
+    if (!pd) {
+      err(`「${slot.label}」里没有「${key}」这个元素`);
+      continue;
+    }
+    if (part.hidden && !pd.hide) err(`「${slot.label}」的「${pd.label}」不能藏起来（客人要看得到、点得到）`);
+    if (part.fixedH && !pd.width) err(`「${slot.label}」的「${pd.label}」没有「固定高」这一项`);
+    for (const mode of ['design', 'big'] as const) {
+      const p = part[mode];
+      if (!p) continue;
+      if ((p.dx !== undefined || p.dy !== undefined) && !pd.move) err(`「${slot.label}」的「${pd.label}」跟着整块挪，不能单独挪`);
+      if ((p.w !== undefined || p.h !== undefined) && !pd.width) err(`「${slot.label}」的「${pd.label}」不能改宽高`);
+      if (!pd.text && (p.lh !== undefined || p.weight !== undefined || p.ls !== undefined || p.align !== undefined || p.color !== undefined))
+        err(`「${slot.label}」的「${pd.label}」不是文字，只能改大小与位置`);
+    }
+  }
 }
 
 /** 功能块里不能挪的那几块固定在哪（与默认版面一致） */
@@ -132,17 +173,7 @@ export function validateStudioDoc(doc: StudioDoc): StudioIssue[] {
         err(`版式「${layout}」里没有「${key}」这一块`);
         continue;
       }
-      const can = slotResizable(slot);
-      if (o.hidden && !slotHideable(slot)) err(`「${slot.label}」不能藏起来（菜名、价格、加号在里面）`);
-      if (o.radius !== undefined && slot.kind !== 'photo') err(`「${slot.label}」没有圆角这一项`);
-      for (const mode of ['design', 'big'] as const) {
-        const p = o[mode];
-        if (!p) continue;
-        if ((p.w !== undefined && !can.w) || (p.h !== undefined && !can.h)) err(`「${slot.label}」不能改${p.w !== undefined && !can.w ? '宽' : '高'}`);
-        // 下沿只给放大一档里登记成「往上长」的文字块；同一档里上沿、下沿只能写一个
-        if (p.bottom !== undefined && (mode === 'design' || slot.big?.bottom === undefined)) err(`「${slot.label}」${mode === 'design' ? '原样一档' : ''}没有「下沿」这一项`);
-        if (p.bottom !== undefined && p.y !== undefined) err(`「${slot.label}」的上沿、下沿只能定一个`);
-      }
+      slotOverrideIssues(slot, o, err);
       // 顶栏（8.1.6，QZ8）：每一块都在顶栏那一条里（左右在屏内、上下在 0–102）；字标、图标、手牌等比缩放，最小一半、最大两倍半
       if (layout === EMENU_HEADER_LAYOUT) {
         const s = resolveSlot(slot, o);
@@ -158,6 +189,19 @@ export function validateStudioDoc(doc: StudioDoc): StudioIssue[] {
           if (slot.kind === 'cats' && p.w < 120) err(`${name}至少要 120 宽（放得下分类页签）`);
         }
       }
+    }
+  }
+  // 单独改过的页（8.3.x，元素自由编辑）：版式按登记（顶栏每一页都一样，不能单独改），块与改动的规矩与版式的一样
+  for (const [page, p] of Object.entries(doc.pages ?? {})) {
+    const t = p.layout === EMENU_HEADER_LAYOUT ? undefined : def.templates?.[p.layout];
+    if (!t) {
+      err(def.templates ? `单独改过的一页（${page}）没有「${p.layout}」这种版式` : `${def.label}没有卡片模板`);
+      continue;
+    }
+    for (const [key, o] of Object.entries(p.slots)) {
+      const slot = t.slots.find((x) => x.key === key);
+      if (!slot) err(`版式「${p.layout}」里没有「${key}」这一块`);
+      else slotOverrideIssues(slot, o, err, !!doc.templates?.[p.layout]?.[key]?.fixedH);
     }
   }
   return issues;
@@ -200,6 +244,8 @@ export interface StudioCheckContext {
   assets?: ReadonlyMap<string, number>;
   /** 中英切换开着：英文没填的提醒 */
   langSwitch?: boolean;
+  /** 单独改过的页叫什么（页的编号 → 「热菜 第 2 页」，8.3.x）；不给时写「分类 3 · 第 2 页」 */
+  pageNames?: Readonly<Record<string, string>>;
 }
 
 const MB = 1024 * 1024;
@@ -281,11 +327,19 @@ export function checkStudioDoc(doc: StudioDoc, ctx: StudioCheckContext = {}): St
           const b = boxes[j]!;
           const ox = Math.min(a.p.x + a.p.w, b.p.x + b.p.w) - Math.max(a.p.x, b.p.x);
           const oy = Math.min(a.p.y + a.p.h, b.p.y + b.p.h) - Math.max(a.p.y, b.p.y);
-          if (ox > 0.5 && oy > 0.5) add('warn', `顶栏里「${a.slot.label}」与「${b.slot.label}」${mode === 'big' ? '在放大一档里' : ''}叠在一起了：客人可能点错`, 'menu');
+          if (ox > 0.5 && oy > 0.5)
+            issues.push({
+              level: 'warn',
+              message: `顶栏里「${a.slot.label}」与「${b.slot.label}」${mode === 'big' ? '在放大一档里' : ''}叠在一起了：客人可能点错`,
+              screen: 'menu',
+              target: { layout: EMENU_HEADER_LAYOUT, slot: b.slot.key, mode },
+            });
         }
       }
     }
   }
+  // 排版（8.3.x，需求八）：越界、重叠、没对齐、同层级字号不统一，指到具体的块
+  if (def.templates) for (const i of emenuLayoutIssues(doc, ctx.pageNames)) issues.push({ level: 'warn', message: i.message, screen: 'menu', target: i.target });
   return issues;
 }
 
@@ -310,7 +364,7 @@ export function changedScreens(before: StudioDoc | null, after: StudioDoc): stri
   if (!before || canonicalJson(before.theme) !== canonicalJson(after.theme)) out.push('theme');
   for (const s of def.screens) if (!before || canonicalJson(before.screens[s.key] ?? null) !== canonicalJson(after.screens[s.key] ?? null)) out.push(s.key);
   // 卡片模板与菜的几种样子（8.1.2）：改过、或恢复了默认
-  const cards = (d: StudioDoc | null) => canonicalJson({ templates: d?.templates ?? null, dishStates: d?.dishStates ?? null });
+  const cards = (d: StudioDoc | null) => canonicalJson({ templates: d?.templates ?? null, dishStates: d?.dishStates ?? null, pages: d?.pages ?? null });
   if (cards(before) !== cards(after)) out.push('templates');
   // 组件（8.1.2）：改了组件，用到它的屏也跟着变；这里单记一项
   if (canonicalJson(before?.components ?? null) !== canonicalJson(after.components ?? null)) out.push('components');

@@ -40,10 +40,11 @@ import { DishDetail, OrderDrawer, RemarkDrawer, SearchOverlay, type CartRow, typ
 import { flyToOrder, overlayNav } from './motion';
 import { PageCanvas, yuan, type PageCtx } from './pages';
 import { EmenuTemplatesProvider } from './templates';
+import { dotsScale } from './dots';
 import { BIG, Bleed, box, Stage, useBig } from './stage';
 import { MenuStrip, type StripHandle } from './strip';
 import { LangBlock, LogoBlock, LogoRowBlock, StartCoverBlock, StartFooterBlock, StartPendingBlock, StudioPreviewBand, StudioVersionMark, studioAssetUrl, useEmenuLayout } from './studio';
-import { colorValue, EMENU_SURFACE, type StudioDoc } from '@shared/studio';
+import { colorValue, EMENU_SURFACE, pageKeyOf, type StudioDoc } from '@shared/studio';
 import { StudioNodes, type StudioRenderCtx } from '../../studio-render/StudioNodes';
 import {
   cartKey,
@@ -600,9 +601,9 @@ export function EmenuPage() {
   const pageActs = useRef({ addSpec, setOverlay });
   pageActs.current = { addSpec, setOverlay };
   const pageCtxs = useMemo(() => {
-    const out = new Map<number, PageCtx>();
+    const out = new Map<string, PageCtx>();
     for (const c of categories) {
-      out.set(c.id, {
+      const base: PageCtx = {
         categoryName: c.name,
         categoryNameEn: c.nameEn,
         open: c.open,
@@ -614,11 +615,13 @@ export function EmenuPage() {
           if (dish.specs.length > 1) pageActs.current.setOverlay({ kind: 'detail', dishId: dish.id, categoryId: c.id });
           else pageActs.current.addSpec(dish, usable[0] ?? dish.specs[0]!, c.open, from);
         },
-      });
+      };
+      // 每一页带上自己的编号（8.3.x）：工作台里单独改过的页叠上那一页的改动
+      c.pages.forEach((_, pageNo) => out.set(pageKeyOf(c.id, pageNo), { ...base, pageKey: pageKeyOf(c.id, pageNo) }));
     }
     return out;
   }, [categories, flashId]);
-  const pageCtx = (f: FlatPage): PageCtx => pageCtxs.get(f.category.id)!;
+  const pageCtx = (f: FlatPage): PageCtx => pageCtxs.get(pageKeyOf(f.category.id, f.pageNo))!;
 
   /**
    * 真的离开电子菜单（8.1.15，TC3、TC7）：记在平板上的这一次点餐先清掉（下一个人进来从起始页开始），再整页跳走——
@@ -758,7 +761,7 @@ export function EmenuPage() {
     <Stage testId="emenu" motion={menu.rules.motion} lang={shown} big={menu.rules.textSize !== 'design'} vars={layout.vars}>
       <LangProvider value={shown}>
         {/* 卡片模板（8.1.2）：菜单页 11 种版式里每一块的位置照版面里设计师改过的 */}
-        <EmenuTemplatesProvider templates={layout.doc.templates} dishStates={layout.doc.dishStates}>
+        <EmenuTemplatesProvider templates={layout.doc.templates} dishStates={layout.doc.dishStates} pages={layout.doc.pages}>
           {inMenu ? (
             <>
               {/* 菜单页的几块（UI 工作台的版面，8.1.1）：菜单页、顶栏、翻页圆点，以及设计师加的装饰 */}
@@ -807,7 +810,7 @@ export function EmenuPage() {
                         />
                       </>
                     ),
-                    'menu.dots': (n) => (!detail && at ? <PageDots flat={flat} index={index} onGo={goTo} width={n.w} /> : null),
+                    'menu.dots': (n) => (!detail && at ? <PageDots flat={flat} index={index} onGo={goTo} width={n.w} height={n.h} /> : null),
                     'brand.logo': (n) => <LogoBlock node={n} tone="var(--em-ink)" />,
                     'brand.logoRow': (n) => <LogoRowBlock node={n} tone="var(--em-ink)" />,
                   },
@@ -1498,7 +1501,20 @@ function PendingOrderModal({
 // ───────────────────────── 顶栏、翻页小点、没有菜单 ─────────────────────────
 
 /** 页面底部的翻页小点（设计稿之外补的）：只画当前分类的各页 */
-function PageDots({ flat, index, onGo, width = 1024 }: { flat: FlatPage[]; index: number; onGo: (i: number, mode?: 'slide' | 'jump' | 'zoom') => void; width?: number }) {
+function PageDots({
+  flat,
+  index,
+  onGo,
+  width = 1024,
+  height = 14,
+}: {
+  flat: FlatPage[];
+  index: number;
+  onGo: (i: number, mode?: 'slide' | 'jump' | 'zoom') => void;
+  width?: number;
+  /** 「翻页圆点」那一块的高（8.3.x）：工作台里拉高了圆点按比例跟着大 */
+  height?: number;
+}) {
   const at = flat[index];
   if (!at) return null;
   const first = index - at.pageNo;
@@ -1510,7 +1526,7 @@ function PageDots({ flat, index, onGo, width = 1024 }: { flat: FlatPage[]; index
   return (
     // 画在「翻页圆点」那一块的左上角（默认在 0, 742、宽 1024：与改造前一样），圆点在块里居中
     <div
-      style={{ ...box(0, 0, width, 14), display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 7, transform: large ? 'scale(1.5)' : undefined }}
+      style={{ ...box(0, 0, width, 14), display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 7, ...dotsScale(height, large ? 1.5 : 1) }}
       data-testid="emenu-dots"
       data-page={index}
       data-pages={flat.length}

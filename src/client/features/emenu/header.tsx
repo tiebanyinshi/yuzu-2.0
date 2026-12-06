@@ -3,7 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { EmenuCategoryView } from '@shared/emenu';
-import { EMENU_HEADER_TEMPLATE, EMENU_TAG_W, slotDefault } from '@shared/studio';
+import { EMENU_HEADER_TEMPLATE, EMENU_TAG_W, partOf, slotDefault } from '@shared/studio';
 import { onBrandFontChange } from './brandFont';
 import { namePair, useLang, useM, type Lang } from './i18n';
 import langEn from './assets/lang-en.png';
@@ -12,6 +12,7 @@ import { OrderIcon, SearchIcon } from './icons';
 import { LogoRow, LOGO_ROW_RATIO } from './logo';
 import { BIG, box, useBig, ZoomAt } from './stage';
 import { useHeaderSpots } from './templates';
+import { textStyle } from './parts';
 
 /** 中英切换图标的边长（8.1.5，PP6）：与手牌色块一样高 */
 export const LANG_ICON = 22.3;
@@ -27,7 +28,7 @@ const ROW_MID = 55.45;
 // 分类的英文是衬线展示体（8.1.14，品牌部，PC1；样式表的 --em-en-display）：量宽用同一串字体。
 // 8.3.9（PE1）起 Lusitana 排在最前（随应用打包），与样式表的 --em-en-display 同一串
 const EN_FONTS = "'Lusitana', 'Tangqi Brand En', 'Playfair Display', 'Average Sans', 'Zhuque Fangsong', 'FangSong', serif";
-const ZH_FONTS = "'Tangqi Brand Latin', 'Zhuque Fangsong', 'FangSong', 'STFangsong', 'Songti SC', 'Noto Serif CJK SC', serif";
+const ZH_FONTS = "'Tangqi Brand Latin', 'Em Zh Num', 'Zhuque Fangsong', 'FangSong', 'STFangsong', 'Songti SC', 'Noto Serif CJK SC', serif";
 /** 分类名最多缩到设计稿的几成：再长的末尾显示「…」（一般是后台的英文名太长，后台填英文名的地方有提示） */
 export const CAT_MIN_SCALE = 0.8;
 
@@ -138,7 +139,26 @@ export function LangToggle({
  *   · 放得下照原样居中；比这一格宽的整行按比例缩小到放得下（量的是页面上实际排出来的宽：字体换了、下载完都重新量），不再显示「…」。
  * room 是这一行能用的宽，top 是文字框上沿（都是设计稿像素，与原来的位置一样）。
  */
-function FitLine({ room, top, size, en, spacing, children }: { room: number; top: number; size: number; en?: boolean; spacing?: number; children: string }) {
+function FitLine({
+  room,
+  top,
+  size,
+  en,
+  spacing,
+  weight,
+  part,
+  children,
+}: {
+  room: number;
+  top: number;
+  size: number;
+  en?: boolean;
+  spacing?: number;
+  /** 工作台里改的字重（8.3.x）与量位置用的元素编号 */
+  weight?: number;
+  part?: string;
+  children: string;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   // 每次重画都量一次（顶栏只有几个分类；字体下载完、换语言、换分类数顶栏都会重画）
   useLayoutEffect(() => {
@@ -155,8 +175,9 @@ function FitLine({ room, top, size, en, spacing, children }: { room: number; top
       <span
         ref={ref}
         className={en ? 'em-en-display' : undefined}
-        style={{ flex: 'none', fontSize: size, lineHeight: `${size}px`, whiteSpace: 'nowrap', letterSpacing: spacing ? `${spacing}em` : undefined, transformOrigin: '50% 50%' }}
+        style={{ flex: 'none', fontSize: size, lineHeight: `${size}px`, whiteSpace: 'nowrap', letterSpacing: spacing ? `${spacing}em` : undefined, transformOrigin: '50% 50%', fontWeight: weight }}
         data-cat-line
+        data-studio-part={part}
       >
         {children}
       </span>
@@ -208,20 +229,30 @@ export function Header({
   const center = catsSpot ? catsSpot.x + catsSpot.w / 2 : 441;
   const dy = catsSpot ? catsSpot.y - slotDefault(CATS_DEF, large ? 'big' : 'design').y : 0;
   const n = categories.length;
-  const gap = Math.min(147, room / Math.max(n, 1));
+  // 工作台里改过分类的间距、字号（8.3.x）：间距是相邻两个分类中心之间（放不下时照旧挤一点）；字号、字距、字重照改的
+  const catsSlot = head?.slot('cats');
+  const gapSet = catsSlot?.gap?.[large ? 'big' : 'design'];
+  const gap = Math.min(gapSet ?? 147, room / Math.max(n, 1));
   const first = center - ((n - 1) * gap) / 2;
+  const mainOv = partOf(catsSlot, 'main', large);
+  const subOv = partOf(catsSlot, 'sub', large);
+  const catPart = (k: string) => (head ? `cats/${k}` : undefined);
   // 分类的字（8.1.6，QZ5）：按最宽的那个名字实际量出来的宽排——放大的一档最多放大 BIG.ui 倍；
   // 分类多、名字长放不下时整组一起缩小一点（最多缩到 CAT_MIN_SCALE），不挤到旁边；还放不下的末尾显示「…」。放得下时与原来一样
   // 全大写的英文补的字距：衬线展示体（8.1.14）本身比原来的字体宽，补 0.03em（原来给顶替字体 Average Sans 补 0.058em）——
   // 这样一行的宽与门店服务器上用授权品牌字体时差不多，分类整组不会因此多缩一截
   const spacingEn = 0.03;
+  const enMain = { size: mainOv?.size ?? 12, ls: mainOv?.ls ?? spacingEn };
+  const zhMain = { size: mainOv?.size ?? 14, ls: mainOv?.ls ?? 0 };
+  const zhSub = { size: subOv?.size ?? 9, ls: subOv?.ls ?? (lang === 'en' ? 0.027 : 0) };
+  const enSub = { size: subOv?.size ?? 8, ls: subOv?.ls ?? spacingEn };
   const widest = Math.max(
     1,
     ...categories.map((c) => {
       const name = namePair(c.name, c.nameEn, lang);
       return name.mainEn
-        ? Math.max(textWidth(name.main, true, 12, spacingEn), textWidth(name.sub, false, 9, lang === 'en' ? 0.027 : 0))
-        : Math.max(textWidth(name.main, false, 14, 0), textWidth(name.sub, true, 8, spacingEn));
+        ? Math.max(textWidth(name.main, true, enMain.size, enMain.ls), subOv?.hidden ? 0 : textWidth(name.sub, false, zhSub.size, zhSub.ls))
+        : Math.max(textWidth(name.main, false, zhMain.size, zhMain.ls), subOv?.hidden ? 0 : textWidth(name.sub, true, enSub.size, enSub.ls));
     }),
   );
   const kc = Math.max(CAT_MIN_SCALE, Math.min(large ? BIG.ui : 1, (gap - 8) / widest));
@@ -312,24 +343,25 @@ export function Header({
             <span style={{ ...box(gap / 2, 0, 0, 0), transform: kc === 1 ? undefined : `scale(${kc})`, transformOrigin: '0 0' }}>
               <span style={{ ...box(-textRoom / 2, 0, textRoom, 46) }}>
                 {/* 设计稿：中文文字框上沿 45.7、英文 60.3（按钮从 34 开始）。按钮里的内容浏览器会上下居中，所以两行都自己定位 */}
+                {/* 主行字号改了：副行跟着往下（上）挪同样多，不叠在一起 */}
                 {name.mainEn ? (
                   <>
-                    <FitLine room={textRoom} top={12.6} size={12} en spacing={spacingEn}>
+                    <FitLine room={textRoom} top={12.6} size={enMain.size} en spacing={enMain.ls} weight={mainOv?.weight} part={catPart('main')}>
                       {name.main}
                     </FitLine>
-                    {name.sub && (
-                      <FitLine room={textRoom} top={27.2} size={9}>
+                    {name.sub && !subOv?.hidden && (
+                      <FitLine room={textRoom} top={27.2 + enMain.size - 12} size={zhSub.size} spacing={subOv?.ls} weight={subOv?.weight} part={catPart('sub')}>
                         {name.sub}
                       </FitLine>
                     )}
                   </>
                 ) : (
                   <>
-                    <FitLine room={textRoom} top={11.7} size={14}>
+                    <FitLine room={textRoom} top={11.7} size={zhMain.size} spacing={mainOv?.ls} weight={mainOv?.weight} part={catPart('main')}>
                       {name.main}
                     </FitLine>
-                    {name.sub && (
-                      <FitLine room={textRoom} top={26.3} size={8} en spacing={spacingEn}>
+                    {name.sub && !subOv?.hidden && (
+                      <FitLine room={textRoom} top={26.3 + zhMain.size - 14} size={enSub.size} en spacing={enSub.ls} weight={subOv?.weight} part={catPart('sub')}>
                         {name.sub}
                       </FitLine>
                     )}
@@ -394,24 +426,29 @@ export function Header({
           onClick={onTag}
           aria-label={m.tagAria(tagCode)}
           className="em-tap-soft"
-          style={{
-            position: 'relative',
-            display: 'block',
-            boxSizing: 'border-box',
-            height: 22.3,
-            minWidth: EMENU_TAG_W,
-            padding: '5.7px 5.9px 2.6px',
-            border: 0,
-            borderRadius: 2,
-            background: 'var(--em-tan)',
-            color: 'var(--em-light)',
-            fontSize: 14,
-            lineHeight: '14px',
-            whiteSpace: 'nowrap',
-            textAlign: 'left',
-          }}
+          // 手牌的字（8.3.x）：字号、字重、字距、颜色在工作台里改
+          style={textStyle(
+            {
+              position: 'relative',
+              display: 'block',
+              boxSizing: 'border-box',
+              height: 22.3,
+              minWidth: EMENU_TAG_W,
+              padding: '5.7px 5.9px 2.6px',
+              border: 0,
+              borderRadius: 2,
+              background: 'var(--em-tan)',
+              color: 'var(--em-light)',
+              fontSize: 14,
+              lineHeight: '14px',
+              whiteSpace: 'nowrap',
+              textAlign: 'left',
+            },
+            head ? partOf(head.slot('tag'), 'text', large) : undefined,
+          )}
           data-testid="emenu-tag"
           data-studio-head="tag"
+          data-studio-part={head ? 'tag/text' : undefined}
         >
           <span style={{ position: 'absolute', inset: '-11px -6px' }} />
           {lang === 'en' ? <span className="em-en">{m.tagPill}</span> : m.tagPill}
