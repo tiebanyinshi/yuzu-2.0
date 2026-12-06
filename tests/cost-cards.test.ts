@@ -168,3 +168,54 @@ describe('成本卡', () => {
     expect((await api(ctx.app, chef, 'POST', `/api/erp/ops/${k}/abandon`, { type: 'cost_card' })).body).toMatchObject({ found: true, abandoned: false });
   });
 });
+
+describe('成本卡第二批：价格浮动与按现价重算', () => {
+  it('改参考价记一条价格浮动、带经办人；原样重提按改好了算；别人先改过拒绝；没权限的改不了', async () => {
+    const before = (await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/prices/${mat['土豆']}`)).body;
+    expect(before.points.at(-1)).toMatchObject({ kind: 'initial', costE4: 3_000 });
+    // 店员（出品部员工）只能看，不能改
+    expect((await api(ctx.app, chef, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, { clientKey: randomUUID(), refPriceCents: 200, expectedRefPriceCents: 150 })).status).toBe(403);
+    const body = { clientKey: randomUUID(), refPriceCents: 200, expectedRefPriceCents: 150 };
+    const r = await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, body);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body).toMatchObject({ refPriceCents: 200, unitCostE4: 4_000, lastChange: { oldCostE4: 3_000, newCostE4: 4_000 }, changes30d: 1 });
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, body)).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, { clientKey: randomUUID(), refPriceCents: 300, expectedRefPriceCents: 150 })).body.error.code).toBe(
+      'PRICE_CHANGED',
+    );
+    const after = (await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/prices/${mat['土豆']}`)).body;
+    expect(after.points.filter((p: { kind: string }) => p.kind === 'ref_price')).toHaveLength(1);
+    expect(after.points.at(-1)).toMatchObject({ kind: 'ref_price', oldCostE4: 3_000, costE4: 4_000, refCents: 200 });
+    expect(after.points.at(-1).by).toBeTruthy();
+    // Codex 审查 #278：200 生效、回复丢了，别人又改回 150，原样重提不能再写一次 200
+    const back = await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, { clientKey: randomUUID(), refPriceCents: 150, expectedRefPriceCents: 200 });
+    expect(back.body).toMatchObject({ refPriceCents: 150 });
+    const replay = await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, body);
+    expect(replay.status).toBe(200);
+    expect(replay.body).toMatchObject({ refPriceCents: 150 });
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, { ...body, refPriceCents: 250 })).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+    // 再改回 200，后面的现价用例按 2 元 / 斤算
+    await api(ctx.app, ctx.owner, 'PUT', `/api/erp/cost-cards/prices/${mat['土豆']}`, { clientKey: randomUUID(), refPriceCents: 200, expectedRefPriceCents: 150 });
+  });
+
+  it('入库改了平均成本也记一条（不经过成本卡页面）；没变单价的改动不记', async () => {
+    const n = async () => Number((await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM material_price_changes WHERE material_id = ${mat['牛肉']!}`)[0]!.n);
+    const n0 = await n();
+    await ctx.sql`UPDATE materials SET note = '只改备注' WHERE id = ${mat['牛肉']!}`;
+    expect(await n()).toBe(n0);
+    await ctx.sql`UPDATE materials SET avg_cost_e4 = 120000, cost_estimated = false WHERE id = ${mat['牛肉']!}`;
+    expect(await n()).toBe(n0 + 1);
+    const [last] = await ctx.sql<{ kind: string; changedBy: number | null }[]>`SELECT kind, changed_by FROM material_price_changes WHERE material_id = ${mat['牛肉']!} ORDER BY id DESC LIMIT 1`;
+    expect(last).toMatchObject({ kind: 'avg_cost', changedBy: null });
+    // 流水只追加
+    await expect(ctx.sql`DELETE FROM material_price_changes`).rejects.toThrow();
+  });
+
+  it('成本卡按现价重算、标出涨跌；建单时的快照不变', async () => {
+    const day = (await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/day?date=${bizDate}`)).body;
+    const beef = day.cards.find((c: { name: string }) => c.name === '黄焖牛肉');
+    // 牛肉 250g × 1.1 × 12 分 = 3300；土豆 150g × 0.4 分（参考价改成 2 元 / 斤）= 60
+    expect(beef).toMatchObject({ baseTotalCents: 2245, currentTotalCents: 3300 + 60 });
+    expect(beef.lines.find((l: { materialName: string }) => l.materialName === '牛肉')).toMatchObject({ unitCostE4: 80_000, currentUnitCostE4: 120_000, lineCents: 2200, currentLineCents: 3300 });
+  });
+});

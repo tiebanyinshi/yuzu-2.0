@@ -116,3 +116,40 @@ test.describe('成本卡：作废的结果待确认', () => {
     expect(day.cards.find((c) => c.cardNo === cut)?.voided?.reason).toBe('写错了');
   });
 });
+
+test.describe('成本卡第二批：原料价格与按现价重算', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
+
+  test('改参考价：记一条价格浮动、曲线出来；用这样原料的卡按现价标出涨了', async ({ page }) => {
+    await login(page);
+    // 新建一样没入库过、有参考价的原料：单价按参考价折算，改参考价单价就跟着变
+    const code = `CC${stamp}`;
+    const made = await page.request.post('/api/inventory/materials', {
+      data: { code, name: `改价原料${stamp}`, inventoryUnit: 'g', purchaseUnit: '斤', purchaseFactorMilli: 500_000, refPriceCents: 2000 },
+    });
+    expect(made.ok(), await made.text()).toBe(true);
+    const prices = (await (await page.request.get('/api/erp/cost-cards/prices')).json()) as { materialId: number; code: string; name: string; refPriceCents: number | null }[];
+    const fresh = prices.find((p) => p.code === code);
+    const r = await page.request.post('/api/erp/cost-cards', {
+      data: { clientKey: randomUUID(), board: 'dining', name: `改价看涨跌${stamp}`, lines: [{ materialId: fresh!.materialId, qtyMilli: 1000 }] },
+    });
+    const cardNo = ((await r.json()) as { card: { cardNo: string } }).card.cardNo;
+
+    await page.goto('/erp/cost-cards/prices');
+    await page.getByTestId(`cc-price-${fresh!.code}`).click();
+    const detail = page.getByTestId('cc-price-detail');
+    await expect(page.getByRole('dialog')).toContainText(`${fresh!.name} · 价格浮动`);
+    await expect(detail).toContainText('起点');
+    const doubled = ((fresh!.refPriceCents! * 2) / 100).toFixed(2);
+    await page.getByTestId('cc-ref-price').fill(doubled);
+    await page.getByTestId('cc-ref-price-save').click();
+    // 记了一条「改参考价」：曲线出来、明细里有「旧价 → 新价」
+    await expect(page.getByTestId('cc-price-chart')).toBeVisible();
+    await expect(detail).toContainText('→');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId(`cc-price-${fresh!.code}`)).toContainText('涨');
+
+    await page.goto('/erp/cost-cards/today');
+    await expect(page.getByTestId(`cc-row-${cardNo}`)).toContainText('涨到');
+  });
+});
