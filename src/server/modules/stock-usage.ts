@@ -39,7 +39,7 @@ import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { moveCostCents, todayIn } from './inventory/common';
 import { createDoc, voidDoc } from './inventory/docs';
-import { systemStockActor } from './system-staff';
+import { SYSTEM_STOCK_USERNAME, systemStockActor } from './system-staff';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 
@@ -469,20 +469,25 @@ async function reconcileBatches(sql: Deps['sql'], run: StockUsageRun) {
  * 损耗后面不会有同一条的正数，原仓的料就一直补不回来。照库存单据的规矩处理：把装着它的那张耗用单整张冲销
  * （voidDoc：按原流水反向记、原单保留并标「已冲销」，能从原单核对反向流水），这一批其余的事件放回去，本轮下面按净数重新合单
  * （撤销的那条与它的冲回轧平、不再出库，别的照扣）。冲销幂等、整个任务有咨询锁，重复撤销、重复或并发跑批都不会多补。
- * 先收拾上一轮冲销了单、还没放回事件的批次（冲销与放回不在一个事务里，中间断了下一轮接着做）。
+ * 先收拾上一轮由自动扣料冲销了单、还没放回事件的批次（冲销与放回不在一个事务里，中间断了下一轮接着做）。
  */
 async function reverseBatchedWaste(deps: Pick<Deps, 'sql' | 'config'>, run: StockUsageRun) {
   const { sql } = deps;
+  const voidReason = '厨房损耗撤销：这张耗用单整张冲回，没撤销的下一轮重新扣';
+  // 原因可以手填，恢复时还要核对经办人确实是不能登录的自动扣料账号。
+  const automaticVoid = (db: Db) => db`
+    d.status = 'voided' AND d.void_reason = ${voidReason}
+    AND EXISTS (SELECT 1 FROM staff s WHERE s.id = d.voided_by AND s.username = ${SYSTEM_STOCK_USERNAME} AND s.system)`;
   const reopen = async () => {
     const voided = await sql<{ id: number }[]>`
       SELECT b.id FROM stock_usage_batches b JOIN inv_docs d ON d.id = b.inv_doc_id
-      WHERE b.kind = 'waste' AND b.status = 'done' AND d.status = 'voided' ORDER BY b.id`;
+      WHERE b.kind = 'waste' AND b.status = 'done' AND ${automaticVoid(sql)} ORDER BY b.id`;
     for (const b of voided) {
       await sql.begin(async (tx) => {
         // 在事务里改批次、按改成没有再放回事件（不拿事务外读到的状态做判断，R33）；单据确实已冲销
         const done = await tx`
           UPDATE stock_usage_batches b SET status = 'released', finished_at = now(), error = '耗用单已整张冲销（厨房损耗撤销），其余的下一轮重扣'
-          WHERE b.id = ${b.id} AND b.status = 'done' AND EXISTS (SELECT 1 FROM inv_docs d WHERE d.id = b.inv_doc_id AND d.status = 'voided')`;
+          WHERE b.id = ${b.id} AND b.status = 'done' AND EXISTS (SELECT 1 FROM inv_docs d WHERE d.id = b.inv_doc_id AND ${automaticVoid(tx)})`;
         if (done.count === 1) await tx`UPDATE stock_usage_events SET state = 'pending', batch_id = NULL, blocked_at = NULL WHERE batch_id = ${b.id}`;
       });
       run.released += 1;
@@ -501,7 +506,7 @@ async function reverseBatchedWaste(deps: Pick<Deps, 'sql' | 'config'>, run: Stoc
   const actor = await systemStockActor(sql);
   for (const d of docs) {
     try {
-      await voidDoc(deps as Deps, Number(d.docId), { reason: '厨房损耗撤销：这张耗用单整张冲回，没撤销的下一轮重新扣' }, actor);
+      await voidDoc(deps as Deps, Number(d.docId), { reason: voidReason }, actor);
       run.docs += 1;
     } catch (error) {
       // 冲销不了（例如跨月）：留着，待扣料里看得到负数，物资经办人工处理
