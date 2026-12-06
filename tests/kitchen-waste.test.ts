@@ -1,0 +1,229 @@
+// 后厨完善第二步（8.4.5，店主 2026-12-06，docs/KITCHEN_OVERVIEW.md 第 2.3–2.4 节）：损耗快记（走自动扣料，不开报损单、不走确认）、备菜到期倒计时。
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { PrepItem, WasteDay, WasteOptions } from '../src/shared/kitchen-waste';
+import { todayIn } from '../src/server/modules/inventory/common';
+import { processStockUsage } from '../src/server/modules/stock-usage';
+import { api, setup, type TestContext } from './helpers';
+
+let ctx: TestContext;
+let today: string;
+const q = (n: number) => Math.round(n * 1000);
+const item: Record<string, number> = {};
+const mat: Record<string, number> = {};
+let trayId = 0;
+
+const stock = async (materialId: number) => Number((await ctx.sql<{ s: number }[]>`SELECT stock_milli AS s FROM materials WHERE id = ${materialId}`)[0]!.s);
+const waste = (body: Record<string, unknown>, cookie = ctx.clerk) => api<WasteDay>(ctx.app, cookie, 'POST', '/api/kitchen/waste', { clientKey: randomUUID(), ...body });
+const run = () => processStockUsage({ sql: ctx.sql, config: ctx.config });
+const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
+
+beforeAll(async () => {
+  ctx = await setup();
+  today = todayIn(ctx.config.timezone);
+  const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '红烧肉', category: '热菜', price: 3800 });
+  expect(r.status).toBe(200);
+  item['红烧肉'] = r.body.items.find((i: { name: string }) => i.name === '红烧肉').id;
+  for (const [c, name, unit, decimals, ref] of [
+    ['W-PORK', '五花肉', '千克', 3, 3000],
+    ['W-BERRY', '草莓', '千克', 3, 4000],
+  ] as const) {
+    const m = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/materials', { code: c, name, inventoryUnit: unit, decimals, purchaseUnit: '箱', purchaseFactorMilli: q(1), refPriceCents: ref });
+    expect(m.status, JSON.stringify(m.body)).toBe(201);
+    mat[name] = m.body.id;
+    const o = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/docs', {
+      clientKey: randomUUID(),
+      docDate: today,
+      docType: 'opening',
+      approveNow: true,
+      lines: [{ materialId: m.body.id, qtyMilli: q(10) }],
+    });
+    expect(o.status, JSON.stringify(o.body)).toBe(201);
+  }
+  // 一份红烧肉用 0.3 千克五花肉
+  expect((await api(ctx.app, ctx.owner, 'PUT', `/api/inventory/recipes/${item['红烧肉']}`, { expectedVersion: 0, lines: [{ materialId: mat['五花肉'], qtyMilli: q(0.3) }] })).status).toBe(200);
+  const t = await api<{ id: number; name: string }[]>(ctx.app, ctx.owner, 'POST', '/api/admin/dining/trays', { name: '凉拌木耳' });
+  trayId = t.body.find((x) => x.name === '凉拌木耳')!.id;
+}, 60_000);
+afterAll(async () => ctx.close());
+
+describe('损耗快记', () => {
+  it('能选的：设了用料的菜、管库存的原料、在用的托盘、仓；自动扣料开着', async () => {
+    const o = (await api<WasteOptions>(ctx.app, ctx.clerk, 'GET', '/api/kitchen/waste/options')).body;
+    expect(o.items.find((i) => i.id === item['红烧肉'])).toMatchObject({ hasRecipe: true });
+    expect(o.materials.map((m) => m.name)).toEqual(expect.arrayContaining(['五花肉', '草莓']));
+    expect(o.trays.map((t) => t.name)).toContain('凉拌木耳');
+    expect(o.deducting).toBe(true);
+    expect(o.warehouses.some((w) => w.id === o.defaultWarehouseId)).toBe(true);
+  });
+
+  it('记菜品：按成本卡折成用料，扣料任务合成耗用单（不进审批）；同一个编号重发只记一条，内容不同拒绝', async () => {
+    const key = randomUUID();
+    const r = await waste({ clientKey: key, reason: 'leftover', subject: 'item', subjectId: item['红烧肉'], qtyMilli: q(2) });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const rec = r.body.records[0]!;
+    expect(rec).toMatchObject({ reason: 'leftover', subject: 'item', name: '红烧肉', qtyMilli: q(2), unit: '份', deducted: true, voided: null });
+    // 前台账号没有「看成本」：不给钱
+    expect(rec.costCents).toBeNull();
+    expect((await waste({ clientKey: key, reason: 'leftover', subject: 'item', subjectId: item['红烧肉'], qtyMilli: q(2) })).status).toBe(200);
+    expect((await ctx.sql`SELECT 1 FROM kitchen_waste WHERE client_key = ${key}`).length).toBe(1);
+    const diff = await waste({ clientKey: key, reason: 'spoiled', subject: 'item', subjectId: item['红烧肉'], qtyMilli: q(2) });
+    expect(diff.status).toBe(409);
+    expect(code(diff)).toBe('IDEMPOTENCY_CONFLICT');
+
+    const before = await stock(mat['五花肉']!);
+    const ran = await run();
+    expect(ran.docs).toBeGreaterThanOrEqual(1);
+    expect(await stock(mat['五花肉']!)).toBe(before - q(0.6));
+    const [doc] = await ctx.sql<{ docType: string; status: string; note: string }[]>`
+      SELECT d.doc_type, d.status, d.note FROM stock_usage_batches b JOIN inv_docs d ON d.id = b.inv_doc_id WHERE b.kind = 'waste' ORDER BY b.id DESC LIMIT 1`;
+    expect(doc).toMatchObject({ docType: 'direct_use', status: 'confirmed' });
+    expect(doc!.note).toContain('厨房损耗');
+
+    // 店主看得到成本：0.6 千克 × 30 元
+    const mine = (await api<WasteDay>(ctx.app, ctx.owner, 'GET', '/api/kitchen/waste')).body;
+    expect(mine.canSeeCost).toBe(true);
+    expect(mine.records.find((x) => x.id === rec.id)!.costCents).toBe(1800);
+    expect(mine.byReason.find((b) => b.reason === 'leftover')).toMatchObject({ count: 1, costCents: 1800 });
+  });
+
+  it('记原料：按数量扣，小数位要对；托盘只记不扣；份数要是整数', async () => {
+    const r = await waste({ reason: 'spoiled', subject: 'material', subjectId: mat['草莓'], qtyMilli: q(1.5) });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.records[0]).toMatchObject({ subject: 'material', unit: '千克', deducted: true });
+    expect((await waste({ reason: 'spoiled', subject: 'material', subjectId: mat['草莓'], qtyMilli: 1 })).status).toBe(200); // 0.001 千克也行（3 位小数）
+    const t = await waste({ reason: 'leftover', subject: 'tray', subjectId: trayId, qtyMilli: q(3) });
+    expect(t.status).toBe(200);
+    expect(t.body.records[0]).toMatchObject({ subject: 'tray', name: '凉拌木耳', deducted: false });
+    expect((await waste({ reason: 'leftover', subject: 'tray', subjectId: trayId, qtyMilli: 1500 })).status).toBe(400);
+    const before = await stock(mat['草莓']!);
+    await run();
+    expect(await stock(mat['草莓']!)).toBe(before - q(1.5) - 1);
+  });
+
+  it('撤销：今天的能撤、要写原因，扣的料冲回；撤过的再撤照旧；记录只追加', async () => {
+    const r = await waste({ reason: 'dropped', subject: 'item', subjectId: item['红烧肉'], qtyMilli: q(1) });
+    const id = r.body.records[0]!.id;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${id}/void`, { reason: '' })).status).toBe(400);
+    const v = await api<WasteDay>(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${id}/void`, { reason: '点错了' });
+    expect(v.status, JSON.stringify(v.body)).toBe(200);
+    expect(v.body.records.find((x) => x.id === id)!.voided).toMatchObject({ reason: '点错了' });
+    expect(v.body.byReason.find((b) => b.reason === 'dropped')!.count).toBe(0);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${id}/void`, { reason: '再点一次' })).status).toBe(200);
+    // 记了又冲回：净数 0，不出库
+    const before = await stock(mat['五花肉']!);
+    await run();
+    expect(await stock(mat['五花肉']!)).toBe(before);
+    const states = await ctx.sql<{ state: string }[]>`SELECT state FROM stock_usage_events WHERE waste_id = ${id}`;
+    expect(states.map((s) => s.state)).toEqual(['netted', 'netted']);
+    await expect(ctx.sql`UPDATE kitchen_waste SET qty_milli = 5000 WHERE id = ${id}`).rejects.toThrow();
+    await expect(ctx.sql`DELETE FROM kitchen_waste WHERE id = ${id}`).rejects.toThrow();
+    // 不是今天的不能撤
+    const old = await waste({ reason: 'spoiled', subject: 'tray', subjectId: trayId, qtyMilli: q(1) });
+    const oldId = old.body.records[0]!.id;
+    await ctx.sql`ALTER TABLE kitchen_waste DISABLE TRIGGER kitchen_waste_guard`;
+    await ctx.sql`UPDATE kitchen_waste SET business_date = business_date - 1 WHERE id = ${oldId}`;
+    await ctx.sql`ALTER TABLE kitchen_waste ENABLE TRIGGER kitchen_waste_guard`;
+    const past = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${oldId}/void`, { reason: '点错了' });
+    expect(past.status).toBe(409);
+    expect(code(past)).toBe('WASTE_PAST_DAY');
+  });
+
+  it('自动扣料关着：只记损耗、不扣库存', async () => {
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/inventory/usage/rules', { enabled: false })).status).toBe(200);
+    const r = await waste({ reason: 'returned', subject: 'item', subjectId: item['红烧肉'], qtyMilli: q(1) });
+    expect(r.body.records[0]).toMatchObject({ deducted: false });
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/inventory/usage/rules', { enabled: true })).status).toBe(200);
+  });
+});
+
+describe('撤销已入账的损耗（8.4.7 验收 P1，#269）', () => {
+  it('扣料已合成耗用单以后当天撤销：下一轮原仓补回，原单整张冲销、有反向流水；同一张单里没撤销的照扣；重复撤销、连跑几轮不多补', async () => {
+    const before = await stock(mat['草莓']!);
+    // 同一轮里两条：一条以后撤销，一条留着
+    const a = await waste({ reason: 'spoiled', subject: 'material', subjectId: mat['草莓'], qtyMilli: q(3) });
+    const aId = a.body.records[0]!.id;
+    await waste({ reason: 'dropped', subject: 'material', subjectId: mat['草莓'], qtyMilli: q(1) });
+    await run();
+    expect(await stock(mat['草莓']!)).toBe(before - q(4));
+    const [batch] = await ctx.sql<{ docId: number }[]>`
+      SELECT b.inv_doc_id AS doc_id FROM stock_usage_events e JOIN stock_usage_batches b ON b.id = e.batch_id WHERE e.waste_id = ${aId} AND e.sign = 1`;
+    expect(batch).toBeTruthy();
+
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${aId}/void`, { reason: '记错了' })).status).toBe(200);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${aId}/void`, { reason: '再点一次' })).status).toBe(200);
+    // 撤销以后第一轮：补回撤销的 3，没撤销的 1 照扣
+    await run();
+    expect(await stock(mat['草莓']!)).toBe(before - q(1));
+    const [doc] = await ctx.sql<{ status: string }[]>`SELECT status FROM inv_docs WHERE id = ${batch!.docId}`;
+    expect(doc!.status).toBe('voided');
+    const back = await ctx.sql<{ qty: number }[]>`SELECT qty_delta_milli AS qty FROM stock_moves WHERE doc_id = ${batch!.docId} AND move_type = 'void'`;
+    expect(back.reduce((n, m) => n + Number(m.qty), 0)).toBe(q(4));
+    // 再跑几轮、并发跑：不多补也不多扣
+    await Promise.all([run(), run()]);
+    await run();
+    expect(await stock(mat['草莓']!)).toBe(before - q(1));
+    // 撤销的那条（正、负各一行）不再挂着待扣：和同一样物料别的事件按净数一起处理完了
+    const states = await ctx.sql<{ state: string }[]>`SELECT state FROM stock_usage_events WHERE waste_id = ${aId} ORDER BY id`;
+    expect(states).toHaveLength(2);
+    expect(states.every((x) => x.state !== 'pending')).toBe(true);
+    expect((await ctx.sql`SELECT 1 FROM stock_usage_events WHERE kind = 'waste' AND state = 'pending'`).length).toBe(0);
+  });
+});
+
+describe('备菜到期', () => {
+  type Admin = PrepItem[];
+  it('后台一键加常用的（重发不多加），改能放多久；前台账号不能改', async () => {
+    const a = await api<Admin>(ctx.app, ctx.owner, 'POST', '/api/admin/dining/prep-items/presets');
+    expect(a.status).toBe(200);
+    const n = a.body.length;
+    expect(a.body.find((p) => p.name === '切好的西瓜')).toMatchObject({ shelfMinutes: 120, active: true });
+    expect((await api<Admin>(ctx.app, ctx.owner, 'POST', '/api/admin/dining/prep-items/presets')).body.length).toBe(n);
+    const melon = a.body.find((p) => p.name === '切好的西瓜')!;
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/prep-items', { name: '切好的西瓜', shelfMinutes: 60 })).status).toBe(409);
+    expect((await api(ctx.app, ctx.clerk, 'POST', '/api/admin/dining/prep-items', { name: '橙片', shelfMinutes: 60 })).status).toBe(403);
+    const put = await api<Admin>(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/prep-items/${melon.id}`, { name: '切好的西瓜', shelfMinutes: 90, sortOrder: 0, active: true });
+    expect(put.body.find((p) => p.id === melon.id)!.shelfMinutes).toBe(90);
+  });
+
+  it('做一批（重发只记一批）、用完；倒掉记一条损耗（到点了是过期）；别人记过的再点说清楚', async () => {
+    const list = (await api<PrepItem[]>(ctx.app, ctx.clerk, 'GET', '/api/kitchen/prep')).body;
+    const melon = list.find((p) => p.name === '切好的西瓜')!;
+    const key = randomUUID();
+    const made = await api<PrepItem[]>(ctx.app, ctx.clerk, 'POST', `/api/kitchen/prep/${melon.id}/batches`, { clientKey: key });
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/prep/${melon.id}/batches`, { clientKey: key })).status).toBe(200);
+    const open = made.body.find((p) => p.id === melon.id)!.open;
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({ shelfMinutes: 90 });
+
+    // 用完
+    const usedKey = randomUUID();
+    const used = await api<PrepItem[]>(ctx.app, ctx.clerk, 'POST', `/api/kitchen/prep/batches/${open[0]!.id}/close`, { clientKey: usedKey, kind: 'used' });
+    expect(used.status).toBe(200);
+    expect(used.body.find((p) => p.id === melon.id)!.open).toHaveLength(0);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/prep/batches/${open[0]!.id}/close`, { clientKey: usedKey, kind: 'used' })).status).toBe(200);
+    const again = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/prep/batches/${open[0]!.id}/close`, { clientKey: randomUUID(), kind: 'discarded' });
+    expect(again.status).toBe(409);
+    expect(code(again)).toBe('PREP_CLOSED');
+
+    // 再做一批，放到过期以后倒掉：记一条「过期」损耗，不扣库存
+    const second = await api<PrepItem[]>(ctx.app, ctx.clerk, 'POST', `/api/kitchen/prep/${melon.id}/batches`, { clientKey: randomUUID() });
+    const batch = second.body.find((p) => p.id === melon.id)!.open[0]!;
+    await ctx.sql`ALTER TABLE prep_batches DISABLE TRIGGER prep_batches_guard`;
+    await ctx.sql`UPDATE prep_batches SET made_at = now() - interval '2 hours' WHERE id = ${batch.id}`;
+    await ctx.sql`ALTER TABLE prep_batches ENABLE TRIGGER prep_batches_guard`;
+    const tossed = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/prep/batches/${batch.id}/close`, { clientKey: randomUUID(), kind: 'discarded' });
+    expect(tossed.status, JSON.stringify(tossed.body)).toBe(200);
+    const day = (await api<WasteDay>(ctx.app, ctx.clerk, 'GET', '/api/kitchen/waste')).body;
+    expect(day.records[0]).toMatchObject({ reason: 'expired', subject: 'prep', name: '切好的西瓜', unit: '批', deducted: false });
+    // 只追加
+    await expect(ctx.sql`UPDATE prep_batches SET closed_kind = 'used' WHERE id = ${batch.id}`).rejects.toThrow();
+
+    // 停用的不能再做
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/prep-items/${melon.id}`, { name: '切好的西瓜', shelfMinutes: 90, sortOrder: 0, active: false })).status).toBe(200);
+    const off = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/prep/${melon.id}/batches`, { clientKey: randomUUID() });
+    expect(off.status).toBe(409);
+    expect(code(off)).toBe('PREP_INACTIVE');
+  });
+});

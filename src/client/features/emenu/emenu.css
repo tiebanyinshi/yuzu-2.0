@@ -45,6 +45,21 @@
   src: url('./fonts/Lusitana-Regular.ttf') format('truetype');
 }
 
+/*
+ * 中文里的数字与字母（品牌部《工作台需求汇总 1.31》，PENDING_DECISIONS.md ZF1）：菜名、介绍、单位、手牌这些中文字体串里夹的数字和字母，
+ * 统一用参照图「手牌: A2245」里那款——就是随应用打包的 Average Sans（与手牌号、价格数字同一个文件）。只取数字与大小写字母这几段
+ * （unicode-range），汉字照旧落到后面的朱雀仿宋；门店放了授权的品牌字体时排在前面的 Tangqi Brand Latin 先用上，与以前一样。
+ * 以前没放授权文件时，中文里的数字落到朱雀仿宋自带的拉丁字形，和手牌、价格的数字不是一款，参照图对不上
+ */
+@font-face {
+  font-family: 'Em Zh Num';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('@fontsource/average-sans/files/average-sans-latin-400-normal.woff2') format('woff2');
+  unicode-range: U+0030-0039, U+0041-005A, U+0061-007A;
+}
+
 @font-face {
   font-family: 'Em Box Zh';
   font-display: block;
@@ -75,8 +90,11 @@
    * 版面里多存一个主题色，退回 8.1.7 时那边的工作台不认、版面读不了（PENDING_DECISIONS.md PB2）
    */
   --em-dot: #bf1d25;
-  /* 8.1.19（PD5）：中文里夹的字母、数字也用授权的品牌英文字体（Tangqi Brand Latin 只含拉丁字母，见 brandFont.ts）；没放授权文件时跳过它 */
-  --em-zh: 'Em Box Zh', 'Tangqi Brand Latin', 'Zhuque Fangsong', 'FangSong', 'STFangsong', 'Songti SC', 'Noto Serif CJK SC', serif;
+  /*
+   * 8.1.19（PD5）：中文里夹的字母、数字也用授权的品牌英文字体（Tangqi Brand Latin 只含拉丁字母，见 brandFont.ts）；没放授权文件时跳过它，
+   * 落到 Em Zh Num（Average Sans 的数字与字母，ZF1）——与手牌号、价格数字同一款
+   */
+  --em-zh: 'Em Box Zh', 'Tangqi Brand Latin', 'Em Zh Num', 'Zhuque Fangsong', 'FangSong', 'STFangsong', 'Songti SC', 'Noto Serif CJK SC', serif;
   --em-en: 'Em Box En', 'Tangqi Brand En', 'Average Sans', 'Optima', 'Zhuque Fangsong', 'FangSong', 'STFangsong', sans-serif;
   /*
    * 衬线展示体（8.1.14，品牌部，PC1）：顶栏分类的英文、菜品的英文名。行框照旧用 Em Box En（文字框的位置与原来一样）；

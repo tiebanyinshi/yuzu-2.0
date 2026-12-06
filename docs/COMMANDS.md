@@ -126,6 +126,7 @@ E2E_BASE_URL=… npx playwright test e2e/platform-verify.spec.ts --project=门�
 E2E_BASE_URL=… npx playwright test e2e/ota.spec.ts --project=门店电脑   # 8.0.21 OTA：后台「客房 → 渠道」建渠道与房型对照 → 前台「预约 → 渠道订单」导入 CSV → 建好预约、没对照的没建成 → 渠道对账（房型、渠道、订单号都现造）
 E2E_BASE_URL=… npx playwright test e2e/resilience.spec.ts --project=门店电脑   # 8.1.3 网络波动防护（docs/RESILIENCE_V813.md）：断网提示与恢复、断网时入账没发出去、系统忙自动重发只入账一次、页面代码重试与只重新加载一次、出错不白屏并报给服务器、系统更新提示（会写数据，只在门店电脑这一组）
 E2E_BASE_URL=… npx playwright test e2e/studio.spec.ts --project=门店电脑   # 8.1.1 UI 工作台（docs/HANDOFF_V811.md）：店主建（或重置）设计师 e2esheji，第一次登录改密码 → 改起始页、拖字标、撤销重做、换主题色、发布 → 平板菜单带上这一版、预览码看得到 → 用完照默认版面再发一版、停用 e2esheji（只要 seed-demo 的店主，可重复执行）
+E2E_BASE_URL=… npx playwright test e2e/studio-free-edit.spec.ts --project=门店电脑   # 8.4.x 工作台元素自由编辑（docs/STUDIO_FREE_EDIT.md 第 9 节）：专用分类三页「两菜 · 并排」→ 元素各自选中改字号、元素恢复默认 → 只改这一页 / 应用到同版式的所有页 → 吸附安全边、越界的画布提示与检查、点检查选中 → 两档联动 → 图片裁切焦点 → 顶栏一键等距（会写工作台草稿、用完放回默认，专用分类用完停用，可重复执行）
 E2E_BASE_URL=… npx playwright test e2e/v8022.spec.ts --project=门店电脑   # 8.0.22（docs/HANDOFF_V8022.md）：后台新建一家店（用完停用）、左侧导航换店、库存「调拨」页签；AI 辅助的昨日小结、问数、合同条款提示、后台开关（应用带 INTEGRATIONS_MOCK=true 时问一次；没带时核对「还没配置」）
 E2E_BASE_URL=… npx playwright test e2e/v8020.spec.ts --project=门店电脑   # 8.0.20（docs/ERP_V8020.md）：用料与扣料、成本、自动补货、布草洗涤、房型会员价；物料、项目、品类都是现造的，可重复执行
 E2E_BASE_URL=… npx playwright test e2e/store-entries.spec.ts --project=门店电脑   # 门店的日常入口（8.0.19，docs/IA_V8017.md 第 3.4 节）：会员工作台的「发券」「停车登记」、会员详情的「微信小程序」一行（解绑的接口在用例里是拦下来模拟的）、头像菜单的「本机终端」
@@ -154,6 +155,7 @@ E2E_BASE_URL=… npx playwright test e2e/emenu-8114.spec.ts --project=门店电�
 E2E_BASE_URL=… npx playwright test e2e/dining-817.spec.ts --project=门店电脑   # 8.1.7 餐饮分区与点菜单（docs/HANDOFF_V817.md）：后台选点单分类与分区 → 新版桌台按分区分段 → 桌台回车加菜进新版点单页（餐厅 / 水吧 / 果吧页签）→ 桌台「看小票」里点菜单五种状态 → 沽清、台账、退菜记录按果吧筛（菜品、档口、桌台以 E2E 817 开头，留着下次沿用；结束时退菜撤台、关闭餐饮）
 E2E_BASE_URL=… npx playwright test e2e/dining-v8224.spec.ts --project=门店电脑   # 8.2.4 餐饮（docs/V8224_DINING.md）：后台建包房房型（低消 + 中消按人数）、分组默认档口与核对列表、餐饮规则里的门店服务费与返台时限（房型名带随机后缀，可重复执行）
 E2E_BASE_URL=… npx playwright test e2e/kitchen-overview.spec.ts --project=门店电脑   # 后厨总览（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）：餐饮页签「后厨总览」画出后厨、水吧果吧、自助餐，横条带读屏整句，标题点进厨房出品；只读，没开餐饮的库上跳过。集成：tests/kitchen-overview、kitchen-overview-unit
+E2E_BASE_URL=… npx playwright test e2e/kitchen-waste.spec.ts --project=门店电脑   # 备菜与损耗（8.4.7，店主 2026-12-06，docs/KITCHEN_OVERVIEW.md 第 2.3–2.4 节）：后台加一样备菜 → 后厨总览做好一批（绿、倒计时）→ 倒掉记一条「变质」损耗 → 撤销；只碰备菜，不扣演示库库存。集成：tests/kitchen-waste
 E2E_BASE_URL=… npx playwright test e2e/target-devices.spec.ts --project=门店电脑   # 三台目标设备（docs/DEVICES.md）：另开 1920×1080、1280×720、360×800、1355×903 的窗口核对主要页面不横向滚动、按钮在屏幕里（菜单里的菜、桌台与点菜单用合成数据，只读；临时打开餐饮，结束时恢复）
 E2E_BASE_URL=… npx playwright test e2e/ys-v8117.spec.ts --project=门店电脑   # 8.1.17 整体样式（docs/YUZU_REQ_V8117.md YS-1–YS-5）：在 1920×1080、1280×720、360×800、1355×903 四个尺寸上核对统一过的页面——没有小于 12 像素的字、关键金额不小于 16 像素、触屏上的热区补到 44 × 44（用鼠标不外扩）、不横向滚动；只读，统一过的页面加进 PAGES
 E2E_BASE_URL=… E2E_CANTEEN_URL=… npx playwright test -c playwright.canteen.config.ts   # 员工食堂（应用要开着员工端口、带 CANTEEN_CODE_SECRET，库里有 seed-demo 的店主）：门口终端配对与扫码、staff 域名的提示页（8.2.47 柚子饭堂网页停用后只剩这两条）

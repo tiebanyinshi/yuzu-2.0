@@ -116,6 +116,29 @@ describe('排班与考勤', () => {
     expect(rows[3]!.makeup).toBeNull(); // 超过 30 天
   });
 
+  it('AT5：上班卡打在下班时段里的（看着是迟到、不缺卡）也给「补上班卡」；只迟到一会儿的不给', () => {
+    const base = {
+      id: 5,
+      businessDate: '2026-11-26',
+      shiftId: 1,
+      shiftName: '早班',
+      startMinute: 540,
+      endMinute: 1080,
+      status: 'abnormal',
+      lateMinutes: 538,
+      earlyMinutes: 0,
+      missingIn: false,
+      missingOut: false,
+      inAt: { date: '2026-11-26', time: '17:58' },
+      outAt: { date: '2026-11-26', time: '17:59' },
+      cover: null,
+    };
+    const a = (over: Record<string, unknown>) => ({ month: '2026-11', today: '2026-11-27', rows: [{ ...base, ...over }], summary: {}, pendingMakeups: [] }) as unknown as MyAttendance;
+    expect(attendanceRows(a({ inCardInOutWindow: true }))[0]!.makeup).toEqual({ kind: 'in', date: '2026-11-26', shiftId: 1 });
+    expect(attendanceRows(a({ inCardInOutWindow: false, lateMinutes: 5 }))[0]!.makeup).toBeNull();
+    expect(attendanceRows(a({}))[0]!.makeup).toBeNull();
+  });
+
   it('假期余额（半天为单位）', () => {
     expect(balanceRows([{ leaveTypeId: 1, name: '年假', grantedHalves: 10, usedHalves: 3 }])).toEqual([{ id: 1, name: '年假', left: '3.5 天', detail: '共 5 天 · 用了 1.5 天' }]);
     expect(entryText({ kind: 'use', halves: -2, leaveTypeName: '年假' })).toBe('年假 · 请假扣减 -1 天');

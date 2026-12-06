@@ -6,7 +6,8 @@
   </view>
   <view wx:else class="gutter">
     <view class="hero">
-      <view class="hero-avatar">{{view.initial}}</view>
+      <image wx:if="{{avatar}}" class="hero-avatar" src="{{avatar}}" mode="aspectFill" />
+      <view wx:else class="hero-avatar">{{view.initial}}</view>
       <view class="hero-name">{{view.name}}<text wx:if="{{view.head}}" class="tag neutral head">主管</text></view>
       <view class="t-body muted">{{view.positionName}}</view>
     </view>

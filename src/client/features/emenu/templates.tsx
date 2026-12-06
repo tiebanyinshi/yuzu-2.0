@@ -2,7 +2,7 @@
 // 再叠上版面里设计师改过的（templates[版式][块]）；菜的几种状态（售罄、当前时段不可售、已下架）的样子照版面里的 dishStates（变体）。
 // 平板、编辑器、后台的版面预览都从这里取，没给改动时与以前一模一样。
 
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import type { EmenuBlock, EmenuLayout } from '@shared/emenu';
 import {
   colorValue,
@@ -11,8 +11,11 @@ import {
   EMENU_HEADER_TEMPLATE,
   EMENU_SURFACE,
   EMENU_TEMPLATES,
+  mergeOverride,
+  pageSlots,
   resolveSlot,
   slotSpot,
+  slotZIndex,
   type EmenuSlotSpot,
   type ResolvedSlot,
   type StudioColor,
@@ -24,37 +27,59 @@ import { useBig } from './stage';
 interface Cards {
   templates: StudioDoc['templates'] | null;
   dishStates: StudioDoc['dishStates'] | null;
+  /** 单独改过的页（8.4.x，元素自由编辑） */
+  pages: StudioDoc['pages'] | null;
 }
-const CardsCtx = createContext<Cards>({ templates: null, dishStates: null });
+const CardsCtx = createContext<Cards>({ templates: null, dishStates: null, pages: null });
+/** 正在画的是哪一页（分类编号-第几页）：单独改过的页叠上那一页的改动 */
+const PageKeyCtx = createContext<string | null>(null);
 
-/** 版面里的卡片模板改动与菜的几种样子（平板用的那一份版面、编辑器里的草稿）；不给就照设计稿 */
+/** 版面里的卡片模板改动、单独改过的页与菜的几种样子（平板用的那一份版面、编辑器里的草稿）；不给就照设计稿 */
 export function EmenuTemplatesProvider({
   templates,
   dishStates,
+  pages,
   children,
 }: {
   templates: StudioDoc['templates'] | null | undefined;
   dishStates?: StudioDoc['dishStates'] | null;
+  pages?: StudioDoc['pages'] | null;
   children: ReactNode;
 }) {
-  return <CardsCtx.Provider value={{ templates: templates ?? null, dishStates: dishStates ?? null }}>{children}</CardsCtx.Provider>;
+  const value = useMemo(() => ({ templates: templates ?? null, dishStates: dishStates ?? null, pages: pages ?? null }), [templates, dishStates, pages]);
+  return <CardsCtx.Provider value={value}>{children}</CardsCtx.Provider>;
 }
 
-/** 一种版式里的各块：slot('a.photo') */
-export function useSlots(layout: EmenuLayout): (key: string) => ResolvedSlot {
-  const all = useContext(CardsCtx).templates;
-  const defs = EMENU_TEMPLATES[layout].slots;
+/** 这一页的编号（菜单页由 PageCanvas 按 ctx.pageKey 给） */
+export function EmenuPageKey({ value, children }: { value: string | null | undefined; children: ReactNode }) {
+  return <PageKeyCtx.Provider value={value ?? null}>{children}</PageKeyCtx.Provider>;
+}
+
+/**
+ * 一种版式里的各块：slot('a.photo')。叠上版式的改动，这一页单独改过的再叠上（8.4.x）；
+ * 版式里有块调过层级时每一块带上 zIndex（都没调过时不带，按画的先后叠，与以前一样）
+ */
+export function useSlots(layout: EmenuLayout): (key: string) => ResolvedSlot & { zIndex?: number } {
+  const { templates: all, pages } = useContext(CardsCtx);
+  const pageKey = useContext(PageKeyCtx);
+  const resolved = useMemo(() => {
+    const own = pageSlots(pages, pageKey, layout);
+    const list = EMENU_TEMPLATES[layout].slots.map((def) => resolveSlot(def, mergeOverride(all?.[layout]?.[def.key], own?.[def.key])));
+    const z = slotZIndex(list);
+    return new Map(list.map((s) => [s.def.key, z ? { ...s, zIndex: z.get(s.def.key) } : s]));
+  }, [all, pages, pageKey, layout]);
   return (key) => {
-    const def = defs.find((s) => s.key === key);
-    if (!def) throw new Error(`版式 ${layout} 没有 ${key}`);
-    return resolveSlot(def, all?.[layout]?.[key]);
+    const s = resolved.get(key);
+    if (!s) throw new Error(`版式 ${layout} 没有 ${key}`);
+    return s;
   };
 }
 
-/** 顶栏改过的几块（8.1.6，QZ8）：spot(块) 是当前这一档（原样 / 放大）的位置，changed(块) 这一块改没改过 */
+/** 顶栏改过的几块（8.1.6，QZ8）：spot(块) 是当前这一档（原样 / 放大）的位置，changed(块) 这一块改没改过，slot(块) 叠上改动的整块（元素的字号、分类的间距，8.4.x） */
 export interface HeaderSpots {
   spot: (key: string) => EmenuSlotSpot;
   changed: (key: string) => boolean;
+  slot: (key: string) => ResolvedSlot;
 }
 
 /** 顶栏：设计师在工作台里改过就给各块的位置；没改过给 null——顶栏照原来的写法画，与设计稿逐像素一致 */
@@ -62,13 +87,15 @@ export function useHeaderSpots(): HeaderSpots | null {
   const o = useContext(CardsCtx).templates?.[EMENU_HEADER_LAYOUT];
   const large = useBig();
   if (!o) return null;
+  const slot = (key: string) => {
+    const def = EMENU_HEADER_TEMPLATE.slots.find((x) => x.key === key);
+    if (!def) throw new Error(`顶栏没有 ${key}`);
+    return resolveSlot(def, o[key]);
+  };
   return {
-    spot: (key) => {
-      const def = EMENU_HEADER_TEMPLATE.slots.find((x) => x.key === key);
-      if (!def) throw new Error(`顶栏没有 ${key}`);
-      return slotSpot(resolveSlot(def, o[key]), large ? 'big' : 'design');
-    },
+    spot: (key) => slotSpot(slot(key), large ? 'big' : 'design'),
     changed: (key) => !!o[key],
+    slot,
   };
 }
 

@@ -70,6 +70,7 @@ import { useBrandFont } from './brandFont';
 import { BrandFontNotice } from './BrandFontNotice';
 import { Header } from './header';
 import { LangProvider } from './i18n';
+import { pageKeyOf } from '@shared/studio';
 import { PageCanvas } from './pages';
 import { EmenuTemplatesProvider } from './templates';
 import { BigProvider } from './stage';
@@ -373,10 +374,10 @@ function PagePreview({ page, category, data, scale }: { page: EmenuPageAdmin; ca
         <BigProvider value={data.rules.textSize !== 'design'}>
           <LangProvider value={lang}>
             {/* 卡片模板（8.1.2）：照现在发布的版面里改过的位置画 */}
-            <EmenuTemplatesProvider templates={data.templates} dishStates={data.dishStates}>
+            <EmenuTemplatesProvider templates={data.templates} dishStates={data.dishStates} pages={data.pages}>
               <PageCanvas
                 page={{ layout: page.layout, title: page.title, titleEn: page.titleEn, dishes }}
-                ctx={{ categoryName: category.name, categoryNameEn: category.nameEn, open: true, preview: true }}
+                ctx={{ categoryName: category.name, categoryNameEn: category.nameEn, open: true, preview: true, pageKey: pageKeyOf(category.id, category.pages.indexOf(page)) }}
               />
             </EmenuTemplatesProvider>
             <Header

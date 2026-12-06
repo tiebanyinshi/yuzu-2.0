@@ -730,6 +730,8 @@ export interface EmenuAdmin {
   templates?: import('./studio').StudioDoc['templates'] | null;
   /** 菜的几种样子（8.1.2 变体）：现在发布的版面里改过的 */
   dishStates?: import('./studio').StudioDoc['dishStates'] | null;
+  /** 单独改过的页（8.4.x 元素自由编辑）：现在发布的版面里的 */
+  pages?: import('./studio').StudioDoc['pages'] | null;
 }
 
 /** 图片地址（要登录、要能打开平板点餐或维护电子菜单） */

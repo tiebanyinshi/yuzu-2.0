@@ -8,6 +8,7 @@ import { colleagueView } from '../../utils/directory';
 import { cachedDirectory, loadDirectory } from '../../utils/directory-store';
 import { requireMe, toLogin } from '../../utils/guard';
 import { largeTextOn } from '../../utils/prefs';
+import { avatarLink, avatarNow } from '../../utils/avatar';
 
 let staffId = 0;
 let selfId = 0;
@@ -20,6 +21,7 @@ Page({
     view: null as ColleagueView | null,
     self: false,
     starting: false,
+    avatar: '',
   },
 
   onLoad(q: Record<string, string | undefined>) {
@@ -43,7 +45,8 @@ Page({
 
   render(dir: Parameters<typeof colleagueView>[0]) {
     const view = colleagueView(dir, staffId);
-    this.setData({ view, self: staffId === selfId, state: view ? 'ready' : 'gone' });
+    this.setData({ view, self: staffId === selfId, state: view ? 'ready' : 'gone', avatar: view ? avatarNow(view.avatarUrl) : '' });
+    if (view && view.avatarUrl && !this.data.avatar) avatarLink(view.avatarUrl).then((link) => this.data.view === view && this.setData({ avatar: link }));
   },
 
   async onMessage() {

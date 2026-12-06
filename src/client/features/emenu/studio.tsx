@@ -11,7 +11,7 @@ import { useQuery } from '@tanstack/react-query';
 import { colorValue, defaultStudioDoc, DocSchema, EMENU_SURFACE, themeVars, upgradeStudioDoc, type StudioBlockNode, type StudioDoc } from '@shared/studio';
 import type { EmenuMenu } from '@shared/emenu';
 import { api } from '../../lib/api';
-import { blockScale } from '../../studio-render/StudioNodes';
+import { blockScale, imageCrop } from '../../studio-render/StudioNodes';
 import { LANG_ICON, LangToggle } from './header';
 import type { Lang } from './i18n';
 import { LogoRow, LogoStacked } from './logo';
@@ -114,16 +114,20 @@ export function StartCoverBlock({ node, coverUrl, still }: { node: StudioBlockNo
   const bx = full ? bleed.x : 0;
   const by = full ? bleed.y : 0;
   const frame = { position: 'absolute' as const, left: -bx, top: -by, right: -bx, bottom: -by };
+  const img = (
+    <img
+      src={coverUrl}
+      alt=""
+      draggable={false}
+      className={node.props.kenburns === false ? undefined : 'em-kenburns'}
+      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', animationPlayState: still ? 'paused' : undefined, ...imageCrop(node.focus, undefined) }}
+    />
+  );
   return (
     <div style={{ ...box(0, 0, node.w, node.h) }}>
       <div style={{ ...frame, overflow: 'hidden' }}>
-        <img
-          src={coverUrl}
-          alt=""
-          draggable={false}
-          className={node.props.kenburns === false ? undefined : 'em-kenburns'}
-          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', animationPlayState: still ? 'paused' : undefined }}
-        />
+        {/* 裁切（8.4.x，需求七）：焦点留在框里；放大套在外面一层（图本身的缓慢推近照旧）。没设放大时与以前一样只有这张图 */}
+        {node.zoom && node.zoom !== 1 ? <div style={{ position: 'absolute', inset: 0, ...imageCrop(node.focus, node.zoom), objectPosition: undefined }}>{img}</div> : img}
         {dim > 0 && <div style={{ position: 'absolute', inset: 0, background: `rgb(0 0 0 / ${dim})` }} />}
       </div>
     </div>

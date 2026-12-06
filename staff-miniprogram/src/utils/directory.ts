@@ -22,6 +22,8 @@ export interface PersonRow {
   phone: string;
   callable: boolean;
   head: boolean;
+  /** 1.17.0（CH1）：头像（门店系统的地址；没换过为空） */
+  avatarUrl: string;
 }
 
 export interface DeptGroup {
@@ -40,6 +42,7 @@ const rowOf = (p: DirectoryPerson): PersonRow => ({
   phone: p.phone ?? '',
   callable: !!p.phone && !p.phoneMasked,
   head: p.headOf.length > 0,
+  avatarUrl: p.avatarUrl ?? '',
 });
 
 function chatOf(dir: Directory, key: string): DeptGroup['chat'] {
@@ -167,6 +170,7 @@ export interface ColleagueView {
   phone: string;
   callable: boolean;
   head: boolean;
+  avatarUrl: string;
 }
 
 /** 通讯录里的一位同事 → 员工资料页（找不到的返回 null：离职、调走了） */
@@ -184,6 +188,7 @@ export function colleagueView(dir: Directory, staffId: number): ColleagueView | 
     phone: p.phone ?? '',
     callable: !!p.phone && !p.phoneMasked,
     head: p.headOf.length > 0,
+    avatarUrl: p.avatarUrl ?? '',
   };
 }
 
@@ -192,6 +197,7 @@ export interface PersonHit {
   name: string;
   initial: string;
   sub: string;
+  avatarUrl: string;
 }
 
 /** 消息页搜同事：姓名、工号、部门名（最多 limit 位，自己不列） */
@@ -202,7 +208,7 @@ export function searchColleagues(dir: Directory, q: string, selfId: number, limi
   return dir.people
     .filter((p) => p.staffId !== selfId && (matchPerson(p, k) || deptName(p.department).includes(k)))
     .slice(0, limit)
-    .map((p) => ({ id: p.staffId, name: p.name, initial: p.name.trim().charAt(0) || '·', sub: [deptName(p.department), p.positionName].filter(Boolean).join(' · ') }));
+    .map((p) => ({ id: p.staffId, name: p.name, initial: p.name.trim().charAt(0) || '·', sub: [deptName(p.department), p.positionName].filter(Boolean).join(' · '), avatarUrl: p.avatarUrl ?? '' }));
 }
 
 // ── 个人资料页（1.15.0） ──
