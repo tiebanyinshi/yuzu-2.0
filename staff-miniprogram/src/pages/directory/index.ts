@@ -6,6 +6,7 @@ import type { Directory } from '../../../../src/shared/oa-directory';
 import { call, isApiError, isOffline, messageOf } from '../../utils/api';
 import type { DeptGroup, LevelView } from '../../utils/directory';
 import { directoryGroups, directoryLevel } from '../../utils/directory';
+import { loadDirectory } from '../../utils/directory-store';
 import { requireMe, toLogin } from '../../utils/guard';
 import { largeTextOn } from '../../utils/prefs';
 
@@ -47,7 +48,7 @@ Page({
   async load() {
     const owner = dirOwner;
     try {
-      const next = await call<Directory>('GET', '/oa/directory');
+      const next = await loadDirectory(owner);
       if (owner !== dirOwner) return;
       dir = next;
       this.render();
@@ -113,26 +114,9 @@ Page({
     wx.stopPullDownRefresh();
   },
 
-  /** 点一位同事：发消息（1.7.0），或打电话 */
+  /** 点一位同事：进员工资料页（1.15.0），在那里发消息、打电话 */
   onCall(e: WechatMiniprogram.TouchEvent) {
-    const { phone, callable, name, id } = e.currentTarget.dataset as { phone: string; callable: boolean; name: string; id: number };
-    const items = ['发消息', callable ? `打电话 ${phone}` : '看手机号'];
-    wx.showActionSheet({
-      itemList: items,
-      success: (r) => {
-        if (r.tapIndex === 0) this.chatWith(Number(id));
-        else this.phone(phone, callable, name);
-      },
-    });
-  },
-
-  async chatWith(staffId: number) {
-    try {
-      const r = await call<{ id: number }>('POST', '/oa/im/direct', { staffId });
-      wx.navigateTo({ url: `/pages/chat/index?id=${r.id}` });
-    } catch (err) {
-      wx.showToast({ title: messageOf(err), icon: 'none' });
-    }
+    wx.navigateTo({ url: `/pages/colleague/index?id=${Number(e.currentTarget.dataset.id)}` });
   },
 
   /** 部门群（1.7.0）：有就进，没有、又能建的建一个再进 */
@@ -143,13 +127,5 @@ Page({
     } catch (err) {
       wx.showToast({ title: messageOf(err), icon: 'none' });
     }
-  },
-
-  phone(phone: string, callable: boolean, name: string) {
-    if (!callable) {
-      wx.showModal({ title: name, content: phone ? '你看不到这位同事的手机号，有事可以找他的主管或人事。' : '这位同事还没有留手机号。', showCancel: false, confirmText: '知道了' });
-      return;
-    }
-    wx.makePhoneCall({ phoneNumber: phone, fail: () => undefined });
   },
 });

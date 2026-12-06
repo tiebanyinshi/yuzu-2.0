@@ -1,0 +1,28 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="员工资料" />
+  <state-view wx:if="{{state === 'loading' || state === 'error' || state === 'offline'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
+  <view wx:elif="{{state === 'gone'}}" class="gutter section">
+    <view class="notice info">通讯录里没有这位同事了（可能已经离职或调走）。</view>
+  </view>
+  <view wx:else class="gutter">
+    <view class="hero">
+      <view class="hero-avatar">{{view.initial}}</view>
+      <view class="hero-name">{{view.name}}<text wx:if="{{view.head}}" class="tag neutral head">主管</text></view>
+      <view class="t-body muted">{{view.positionName}}</view>
+    </view>
+    <view class="card list">
+      <view class="row"><view class="row-main"><view class="row-title">部门</view></view><view class="val">{{view.dept || '—'}}</view></view>
+      <view class="row"><view class="row-main"><view class="row-title">岗位</view></view><view class="val">{{view.positionName || '—'}}</view></view>
+      <view class="row"><view class="row-main"><view class="row-title">工号</view></view><view class="val num">{{view.empNo || '—'}}</view></view>
+      <view class="row"><view class="row-main"><view class="row-title">手机</view></view><view class="val num">{{view.phone || '没有留'}}<text wx:if="{{view.phone && !view.callable}}" class="lock">看不到</text></view></view>
+    </view>
+    <block wx:if="{{self}}">
+      <button class="btn primary block action" hover-class="pressed" hover-stay-time="120" bindtap="onProfile">看我的个人资料</button>
+    </block>
+    <view wx:else class="actions">
+      <button class="btn primary action-btn" hover-class="pressed" hover-stay-time="120" disabled="{{starting}}" bindtap="onMessage">发消息</button>
+      <button class="btn secondary action-btn {{view.callable ? '' : 'dim'}}" hover-class="pressed" hover-stay-time="120" bindtap="onCall">打电话</button>
+    </view>
+    <view wx:if="{{!self && view.phone && !view.callable}}" class="t-caption hint">手机号对你打码：有事可以找他的主管或人事</view>
+  </view>
+</view>

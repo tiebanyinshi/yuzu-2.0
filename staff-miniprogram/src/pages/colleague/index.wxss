@@ -1,0 +1,62 @@
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 40rpx 0 32rpx;
+}
+.hero-avatar {
+  width: 168rpx;
+  height: 168rpx;
+  border-radius: 50%;
+  background-color: var(--surface-2);
+  color: var(--ink);
+  font-size: 60rpx;
+  font-weight: 600;
+  line-height: 168rpx;
+  text-align: center;
+}
+.hero-name {
+  margin-top: 20rpx;
+  font-size: var(--fs-title);
+  font-weight: 600;
+}
+.head {
+  margin-left: 12rpx;
+  vertical-align: middle;
+}
+.val {
+  flex: none;
+  max-width: 60%;
+  margin-left: 16rpx;
+  text-align: right;
+  font-size: var(--fs-body);
+  color: var(--ink-2);
+}
+.lock {
+  margin-left: 12rpx;
+  padding: 0 8rpx;
+  border: 1px solid var(--line);
+  border-radius: 8rpx;
+  font-size: var(--fs-caption);
+  color: var(--ink-3);
+}
+.actions {
+  display: flex;
+  margin-top: 32rpx;
+}
+.action-btn {
+  flex: 1;
+}
+.action-btn + .action-btn {
+  margin-left: 20rpx;
+}
+.dim {
+  color: var(--ink-3);
+}
+.action {
+  margin-top: 32rpx;
+}
+.hint {
+  margin-top: 16rpx;
+  text-align: center;
+}

@@ -100,3 +100,10 @@
 .pending-btn {
   margin-top: 16rpx;
 }
+
+.people-block {
+  margin-bottom: 8rpx;
+}
+.chats-head {
+  margin-top: 32rpx;
+}

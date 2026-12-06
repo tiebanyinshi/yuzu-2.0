@@ -2,8 +2,7 @@
   <nav-bar title="消息" />
   <block>
     <view class="gutter top">
-      <input class="input search" value="{{q}}" placeholder="搜群名、名字、聊过的字" placeholder-class="input-placeholder" maxlength="30" bindinput="onSearch" aria-label="搜会话" />
-      <button class="btn secondary start" hover-class="pressed" hover-stay-time="120" bindtap="onStart">单聊</button>
+      <input class="input search" value="{{q}}" placeholder="搜同事名字、部门、工号，或群名、聊过的字" placeholder-class="input-placeholder" maxlength="30" bindinput="onSearch" aria-label="搜同事或会话" />
       <button class="btn secondary start" hover-class="pressed" hover-stay-time="120" bindtap="onNewGroup">建群</button>
     </view>
     <view wx:if="{{pendingGroup}}" class="gutter">
@@ -13,9 +12,23 @@
         <button class="btn secondary block pending-btn" hover-class="pressed" hover-stay-time="120" loading="{{groupBusy}}" disabled="{{groupBusy}}" bindtap="onResendGroup">原样重提</button>
       </view>
     </view>
-    <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{state === 'empty' ? '还没有聊过' : ''}}" message="{{state === 'empty' ? '点「单聊」找同事说话，或者「建群」' : error}}" bindretry="onRetry" />
+    <view wx:if="{{q && hits.length}}" class="gutter people-block">
+      <view class="section-head"><view class="section-title">同事</view><view class="t-caption num">{{hits.length}} 人</view></view>
+      <view class="card list">
+        <view wx:for="{{hits}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onPerson" aria-role="button" aria-label="{{item.name}}的资料">
+          <view class="avatar">{{item.initial}}</view>
+          <view class="row-main">
+            <view class="row-title">{{item.name}}</view>
+            <view class="row-sub ellipsis">{{item.sub}}</view>
+          </view>
+          <image class="chevron" src="/assets/icons/chevron.png" />
+        </view>
+      </view>
+      <view class="section-head chats-head"><view class="section-title">聊天</view></view>
+    </view>
+    <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{state === 'empty' ? '还没有聊过' : ''}}" message="{{state === 'empty' ? '在上面搜同事的名字，点进去发消息；或者「建群」' : error}}" bindretry="onRetry" />
     <view wx:else class="gutter">
-      <view wx:if="{{!rows.length}}" class="t-body muted empty">没有搜到</view>
+      <view wx:if="{{!rows.length}}" class="t-body muted empty">{{q ? '没有搜到聊天' : '还没有聊过'}}</view>
       <view wx:else class="card list">
         <view wx:for="{{rows}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onOpen" aria-role="button">
           <view class="avatar {{item.group ? 'group' : ''}}">{{item.group ? '群' : item.title[0]}}</view>
@@ -33,25 +46,6 @@
       </view>
     </view>
   </block>
-
-  <view wx:if="{{pickerOpen}}" class="mask" bindtap="onClosePicker">
-    <view class="sheet" catchtap="noop" role="dialog" aria-label="发起单聊">
-      <view class="t-title-s">发起单聊</view>
-      <input class="input sheet-gap" value="{{peopleQuery}}" placeholder="搜姓名或部门" placeholder-class="input-placeholder" maxlength="20" bindinput="onPeopleQuery" aria-label="搜同事" />
-      <view wx:if="{{peopleState === 'loading'}}" class="t-caption sheet-gap">正在取同事名单…</view>
-      <view wx:elif="{{peopleState === 'error'}}" class="notice error sheet-gap">{{peopleError}}</view>
-      <view wx:elif="{{!peopleRows.length}}" class="t-caption sheet-gap">没有搜到</view>
-      <view wx:else class="card list sheet-gap people">
-        <view wx:for="{{peopleRows}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-id="{{item.id}}" bindtap="onPick" aria-role="button" aria-label="和{{item.name}}聊天">
-          <view class="avatar">{{item.initial}}</view>
-          <view class="row-main">
-            <view class="row-title">{{item.name}}</view>
-            <view wx:if="{{item.department}}" class="row-sub">{{item.department}}</view>
-          </view>
-        </view>
-      </view>
-    </view>
-  </view>
 
   <people-picker open="{{groupOpen}}" title="建群" with-name="{{true}}" count-self="{{true}}" confirm-label="建群" min="{{groupMin}}" exclude="{{selfIds}}" busy="{{groupBusy}}" error="{{groupError}}" bindconfirm="onGroupConfirm" bindclose="onCloseGroup" />
 </view>
