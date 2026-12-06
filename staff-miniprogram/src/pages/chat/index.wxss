@@ -239,3 +239,69 @@
 .pop-pressed {
   opacity: 0.6;
 }
+.muted-tag {
+  color: var(--ink-3);
+}
+.quote {
+  margin-bottom: 10rpx;
+  padding: 8rpx 16rpx;
+  border-left: 3px solid var(--line-strong);
+  border-radius: 6rpx;
+  background-color: var(--surface-2);
+  color: var(--ink-2);
+  word-break: break-all;
+}
+.reply-bar {
+  display: flex;
+  align-items: center;
+  margin-bottom: 12rpx;
+  padding: 12rpx 16rpx;
+  border-radius: var(--radius-control);
+  background-color: var(--surface-2);
+}
+.reply-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+.reply-x {
+  flex: none;
+  width: 56rpx;
+  height: 56rpx;
+  line-height: 56rpx;
+  text-align: center;
+  font-size: var(--fs-title-s);
+  color: var(--ink-3);
+}
+.find-sheet {
+  height: 80vh;
+}
+.find-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.find-row {
+  display: flex;
+  align-items: center;
+  margin: 24rpx 0;
+}
+.find-input {
+  flex: 1;
+}
+.find-btn {
+  flex: none;
+  margin-left: 16rpx !important;
+}
+.find-empty {
+  text-align: center;
+  padding: 48rpx 0;
+}
+.find-hit {
+  padding: 20rpx 0;
+  border-top: 1px solid var(--line);
+  word-break: break-all;
+}

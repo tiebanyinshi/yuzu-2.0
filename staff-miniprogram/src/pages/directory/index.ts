@@ -9,6 +9,7 @@ import { directoryGroups, directoryLevel } from '../../utils/directory';
 import { loadDirectory } from '../../utils/directory-store';
 import { requireMe, toLogin } from '../../utils/guard';
 import { largeTextOn } from '../../utils/prefs';
+import { avatarNow, loadAvatars } from '../../utils/avatar';
 
 /** 上次取到的通讯录与它是谁看的（手机号按看的人打码：换了人登录不能用上一位的） */
 let dir: Directory | null = null;
@@ -25,6 +26,8 @@ Page({
     /** 这一页看的那一层（?key=部门；没带的是最上面） */
     key: '',
     level: null as LevelView | null,
+    /** 1.17.0：头像（门店系统的地址 → 短时地址） */
+    avatars: {} as Record<string, string>,
     title: '通讯录',
   },
 
@@ -67,11 +70,13 @@ Page({
       const groups = directoryGroups(dir, this.data.q, true);
       const total = groups.reduce((n, g) => n + g.people.length, 0);
       this.setData({ groups, total, state: total ? 'ready' : 'empty', error: '' });
+      this.loadFaces(groups.reduce((a, g) => a.concat(g.people.map((p) => p.avatarUrl)), [] as string[]));
       return;
     }
     const level = directoryLevel(dir, this.data.key || null);
     const empty = !level.subs.length && !level.people.length;
     this.setData({ level, groups: [], total: 0, title: level.title, state: empty ? 'empty' : 'ready', error: '' });
+    this.loadFaces(level.people.map((p) => p.avatarUrl));
   },
 
   /** 点下级部门：进下一层（新开一页，返回就回到这一层） */
@@ -127,5 +132,13 @@ Page({
     } catch (err) {
       wx.showToast({ title: messageOf(err), icon: 'none' });
     }
+  },
+
+  /** 头像：换好的先放上，没换的换完一个放一个 */
+  loadFaces(urls: string[]) {
+    const ready: Record<string, string> = {};
+    for (const u of urls) if (u && avatarNow(u)) ready[u] = avatarNow(u);
+    if (Object.keys(ready).length) this.setData({ avatars: { ...this.data.avatars, ...ready } });
+    loadAvatars(urls, (url, link) => this.setData({ avatars: { ...this.data.avatars, [url]: link } }));
   },
 });

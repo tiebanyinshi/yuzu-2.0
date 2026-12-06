@@ -14,7 +14,8 @@
       <view class="section-head"><view class="section-title">{{g.name}}</view><view class="t-caption num">{{g.people.length}} 人</view></view>
       <view class="card list">
         <view wx:for="{{g.people}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-phone="{{item.phone}}" data-callable="{{item.callable}}" data-name="{{item.name}}" data-id="{{item.id}}" bindtap="onCall" aria-role="button">
-          <view class="avatar">{{item.initial}}</view>
+<image wx:if="{{avatars[item.avatarUrl]}}" class="avatar" src="{{avatars[item.avatarUrl]}}" mode="aspectFill" />
+          <view wx:else class="avatar">{{item.initial}}</view>
           <view class="row-main">
             <view class="row-title">{{item.name}}<text wx:if="{{item.head}}" class="tag neutral head">主管</text></view>
             <view class="row-sub">{{item.sub}}</view>
@@ -50,7 +51,8 @@
       </view>
       <view class="card list">
         <view wx:for="{{level.people}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-phone="{{item.phone}}" data-callable="{{item.callable}}" data-name="{{item.name}}" data-id="{{item.id}}" bindtap="onCall" aria-role="button">
-          <view class="avatar">{{item.initial}}</view>
+<image wx:if="{{avatars[item.avatarUrl]}}" class="avatar" src="{{avatars[item.avatarUrl]}}" mode="aspectFill" />
+          <view wx:else class="avatar">{{item.initial}}</view>
           <view class="row-main">
             <view class="row-title">{{item.name}}<text wx:if="{{item.head}}" class="tag neutral head">主管</text></view>
             <view class="row-sub">{{item.sub}}</view>
