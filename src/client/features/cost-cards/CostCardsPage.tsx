@@ -460,7 +460,7 @@ function IssueList({ issues, date }: { issues: CostCardIssue[]; date: string }) 
   );
 }
 
-function useVoid(onDone: () => void) {
+function useVoid(onClose: () => void, onDone: () => void) {
   const session = useSession();
   const toast = useToast();
   const [voiding, setVoiding] = useState<CostCard | null>(null);
@@ -491,12 +491,14 @@ function useVoid(onDone: () => void) {
             staffId: session.staff.id,
           });
           setVoiding(null);
+          onClose();
           onDone();
         } catch (e) {
           if (e instanceof UncertainError) {
             toast({ tone: 'info', title: '这张卡还不确定作废了没有', body: '请在页面上方「结果待确认」里查回或原样重提，确认以前别另外再作废一次' });
             setVoiding(null);
-            onDone();
+            // 查回确认后由待确认面板刷新，避免和这里的提前刷新重叠。
+            onClose();
           } else toast({ tone: 'error', title: '没作废', body: errorMessage(e) });
         } finally {
           setBusy(false);
@@ -521,10 +523,10 @@ function TodayTab({ opts }: { opts: CostCardOptions }) {
   const [open, setOpen] = useState<CostCard | null>(null);
   const [issuing, setIssuing] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: key });
-  const voider = useVoid(() => {
-    setOpen(null);
-    void refresh();
-  });
+  const voider = useVoid(
+    () => setOpen(null),
+    () => void refresh(),
+  );
   const me = session.staff.id;
   const cards = (day.data?.cards ?? []).filter((c) =>
     scope === 'mine' ? c.createdById === me : scope === 'dept' ? c.createdById !== me && (opts.myBoard === null || c.board === opts.myBoard) : true,
