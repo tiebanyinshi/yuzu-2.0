@@ -163,11 +163,11 @@ export async function onMakeupApproved(tx: Tx, a: Approved, env: LinkEnv): Promi
   const w = punchWindows(date, slot);
   const inState = kind === 'in' ? await inCardState(tx, a.applicantId, date, shiftId, w.outFrom, env.timeZone) : null;
   if (!(inState ? inState.has : await hasCard(tx, a.applicantId, date, shiftId, kind))) {
-    // 班次的上 / 下班时间（门店所在地）换成时间点
+    // 先按文本绑定门店的上 / 下班时间，避免驱动按应用进程时区转换；再由 PostgreSQL 按门店时区换成时间点。
     const local = new Date((kind === 'in' ? w.start : w.end) * 60_000).toISOString().slice(0, 16).replace('T', ' ');
     await tx`
       INSERT INTO oa_punches (store_id, staff_id, punched_at, kind, business_date, shift_id, location_ok, device_info, makeup_approval_id)
-      VALUES (${slot.storeId}, ${a.applicantId}, ${local}::timestamp AT TIME ZONE ${env.timeZone}, ${kind}, ${date}, ${shiftId}, true,
+      VALUES (${slot.storeId}, ${a.applicantId}, ${local}::text::timestamp AT TIME ZONE ${env.timeZone}, ${kind}, ${date}, ${shiftId}, true,
               ${inState?.lateIn ? `补卡（审批通过；原上班卡 ${inState.lateIn} 打在下班时段）` : '补卡（审批通过）'}, ${a.id})`;
   }
   await resettleStaffDays(tx, env.timeZone, env.at, a.applicantId, date, date);
