@@ -39,6 +39,7 @@ import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable } from '../../components/DataTable';
+import { CostCardBoard } from './CostCardBoard';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
@@ -56,6 +57,8 @@ const TABS: readonly SubTab[] = [
   { key: 'history', label: '历史', testId: 'cc-tab-history' },
   // 第二批：原料价格（价格表、价格曲线；供应链在这里改参考价）
   { key: 'prices', label: '原料价格', testId: 'cc-tab-prices' },
+  // 第三批：管理者看板（要「成本卡：全部」）
+  { key: 'board', label: '看板', testId: 'cc-tab-board' },
 ];
 /** 只有供应链权限（维护物料档案）、没有成本卡权限的：只看得到「原料价格」 */
 const PRICE_ONLY_TABS: readonly SubTab[] = TABS.filter((t) => t.key === 'prices');
@@ -67,7 +70,7 @@ const unitPriceText = (e4: number | null, unit: string) => (e4 === null ? '还�
 export function CostCardsPage() {
   const can = useCan();
   const cards = can('costcard.create') || can('costcard.all');
-  const tabs = cards ? TABS : PRICE_ONLY_TABS;
+  const tabs = cards ? TABS.filter((t) => t.key !== 'board' || can('costcard.all')) : PRICE_ONLY_TABS;
   const { active, redirect } = useSubTabs(tabs, BASE);
   const allowed = cards || can('inventory.master');
   const opts = useQuery({ queryKey: [...key, 'options'], queryFn: () => api.get<CostCardOptions>('/api/erp/cost-cards/options'), enabled: cards });
@@ -82,7 +85,9 @@ export function CostCardsPage() {
         <div className="mx-auto w-full max-w-[1400px] px-5 py-5 md:px-7" data-testid="cc-page">
           <ErpPendingPanel types={['cost_card', 'cost_card_issue', 'cost_card_void']} onFound={() => void refresh()} />
           <SubNav tabs={tabs} base={BASE} active={active} label="成本卡的页签" className="mb-5" />
-          {active === 'prices' ? (
+          {active === 'board' ? (
+            <BoardTab />
+          ) : active === 'prices' ? (
             <PricesTab canEdit={can('inventory.master')} onChanged={() => void refresh()} />
           ) : opts.isPending ? (
             <Skeleton className="h-64" />
@@ -880,20 +885,18 @@ function PricesTab({ canEdit, onChanged }: { canEdit: boolean; onChanged: () => 
   );
 }
 
-/** 价格曲线：横轴按时间、纵轴按单价；只一条线、直接标首尾的值（不靠图例） */
+/** 价格曲线：阶梯线（价在下一次变之前一直是这个价）。字写在图外面，图按容器拉伸、线宽不缩放（同 CostCardBoard） */
 function PriceChart({ points, unit }: { points: PricePoint[]; unit: string }) {
   const pts = points.filter((p): p is PricePoint & { costE4: number } => p.costE4 !== null);
   if (pts.length < 2) return <p className="py-6 text-center text-[13px] text-ink-3">{pts.length === 1 ? '只有一个价，还没有变过' : '还没有价格记录'}</p>;
-  const W = 640;
-  const H = 180;
-  const pad = { l: 8, r: 8, t: 16, b: 22 };
+  const W = 1000;
+  const H = 160;
   const t0 = new Date(pts[0]!.at).getTime();
   const t1 = Math.max(new Date(pts.at(-1)!.at).getTime(), t0 + 1);
   const max = Math.max(...pts.map((p) => p.costE4));
   const min = Math.min(...pts.map((p) => p.costE4), 0);
-  const x = (at: string) => pad.l + ((new Date(at).getTime() - t0) / (t1 - t0)) * (W - pad.l - pad.r);
-  const y = (v: number) => pad.t + (1 - (v - min) / Math.max(max - min, 1)) * (H - pad.t - pad.b);
-  // 阶梯线：价在下一次变之前一直是这个价
+  const x = (at: string) => ((new Date(at).getTime() - t0) / (t1 - t0)) * W;
+  const y = (v: number) => 8 + (1 - (v - min) / Math.max(max - min, 1)) * (H - 16);
   let d = '';
   pts.forEach((p, i) => {
     d += i === 0 ? `M${x(p.at)},${y(p.costE4)}` : `H${x(p.at)}V${y(p.costE4)}`;
@@ -901,28 +904,26 @@ function PriceChart({ points, unit }: { points: PricePoint[]; unit: string }) {
   const first = pts[0]!;
   const last = pts.at(-1)!;
   return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      className="h-auto w-full"
-      role="img"
-      aria-label={`价格曲线：从 ${shelfPriceText(first.costE4, unit)} 到 ${shelfPriceText(last.costE4, unit)}`}
-      data-testid="cc-price-chart"
-    >
-      <line x1={pad.l} x2={W - pad.r} y1={H - pad.b} y2={H - pad.b} className="stroke-line" strokeWidth={1} />
-      <path d={d} fill="none" className="stroke-pine" strokeWidth={2} />
-      {pts.map((p, i) => (
-        <circle key={i} cx={x(p.at)} cy={y(p.costE4)} r={3} className="fill-pine" />
-      ))}
-      <text x={pad.l} y={H - 6} className="fill-ink-3 text-[12px]">
-        {first.at.slice(0, 10)}
-      </text>
-      <text x={W - pad.r} y={H - 6} textAnchor="end" className="fill-ink-3 text-[12px]">
-        {last.at.slice(0, 10)}
-      </text>
-      <text x={x(last.at)} y={Math.max(y(last.costE4) - 6, 12)} textAnchor="end" className="fill-ink text-[12px] font-semibold">
-        {shelfPriceText(last.costE4, unit)}
-      </text>
-    </svg>
+    <figure data-testid="cc-price-chart">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        preserveAspectRatio="none"
+        className="h-32 w-full"
+        role="img"
+        aria-label={`价格曲线：从 ${shelfPriceText(first.costE4, unit)} 到 ${shelfPriceText(last.costE4, unit)}`}
+      >
+        <line x1={0} x2={W} y1={H - 1} y2={H - 1} className="stroke-line" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        <path d={d} fill="none" className="stroke-pine" strokeWidth={2} vectorEffect="non-scaling-stroke" />
+      </svg>
+      <div className="mt-1 flex justify-between gap-3 text-[12px] text-ink-3">
+        <span>
+          <span className="num">{first.at.slice(0, 10)}</span> {shelfPriceText(first.costE4, unit)}
+        </span>
+        <span className="text-right">
+          <span className="num">{last.at.slice(0, 10)}</span> <span className="font-semibold text-ink">{shelfPriceText(last.costE4, unit)}</span>
+        </span>
+      </div>
+    </figure>
   );
 }
 
@@ -1030,5 +1031,28 @@ function PriceDialog({ materialId, canEdit, onClose, onChanged }: { materialId: 
         </div>
       ) : null}
     </Dialog>
+  );
+}
+
+// ───────────────────────── 第三批：看板 ─────────────────────────
+
+function BoardTab() {
+  const today = useSession().calendarToday;
+  // 原型「每日成本涨幅」默认近 14 天
+  const [from, setFrom] = useState(shiftDate(today, -13));
+  const [to, setTo] = useState(today);
+  return (
+    <>
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <Field label="从" htmlFor="cc-board-from">
+          <Input id="cc-board-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+        </Field>
+        <Field label="到" htmlFor="cc-board-to">
+          <Input id="cc-board-to" type="date" value={to} min={from} max={today} onChange={(e) => setTo(e.target.value)} />
+        </Field>
+        <span className="mb-2 text-[12.5px] text-ink-3">金额是建单时的成本（作废的不算）；ERP「库存 → 成本」里也有这一块</span>
+      </div>
+      <CostCardBoard from={from} to={to} />
+    </>
   );
 }

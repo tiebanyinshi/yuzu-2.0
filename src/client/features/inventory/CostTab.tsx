@@ -12,6 +12,7 @@ import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { Badge, Button, Card, Input, Notice, Skeleton } from '../../components/ui';
+import { CostCardBoard } from '../cost-cards/CostCardBoard';
 
 const unitCost = (e4: number) => `¥${(e4 / 1_000_000).toFixed(e4 % 10_000 === 0 ? 2 : 4)}`;
 
@@ -62,6 +63,8 @@ export function CostTab() {
               <div className="text-[12.5px] text-ink-3">销售额（减去优惠后）− 配方 × 现在的平均成本，不是当时真实耗用</div>
             </Card>
           </div>
+          {/* 成本卡系统第三批：四个板块的成本卡（开了「成本卡」模块才有；同一段日期） */}
+          {session.erpModules.includes('costCards') && <CostCardBoard from={from} to={to} />}
 
           <Card className="p-4">
             <div className="mb-2 text-[14.5px] font-bold">耗用成本</div>

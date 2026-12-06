@@ -219,3 +219,32 @@ describe('成本卡第二批：价格浮动与按现价重算', () => {
     expect(beef.lines.find((l: { materialName: string }) => l.materialName === '牛肉')).toMatchObject({ unitCostE4: 80_000, currentUnitCostE4: 120_000, lineCents: 2200, currentLineCents: 3300 });
   });
 });
+
+describe('成本卡第三批：管理者看板', () => {
+  it('按天、按板块汇总（作废的不算），算环比与按现价重算的合计；店员看不到，「看成本」的能看；能导出', async () => {
+    // 前面的用例：bizDate 那天有黄焖牛肉（餐饮 2245）、精油全身SPA（康美 0），客房日耗包已作废；还有几张没成本的卡
+    const day = (await api(ctx.app, ctx.owner, 'GET', `/api/erp/cost-cards/day?date=${bizDate}`)).body;
+    const live = day.cards.filter((c: { voided: unknown }) => !c.voided);
+    const sum = live.reduce((n: number, c: { baseTotalCents: number }) => n + c.baseTotalCents, 0);
+    const current = live.reduce((n: number, c: { currentTotalCents: number }) => n + c.currentTotalCents, 0);
+    const prev = new Date(`${bizDate}T00:00:00Z`);
+    prev.setUTCDate(prev.getUTCDate() - 1);
+    const from = prev.toISOString().slice(0, 10);
+    const r = await api(ctx.app, ctx.owner, 'GET', `/api/erp/cost-cards/board?from=${from}&to=${bizDate}`);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.days.map((d: { date: string }) => d.date)).toEqual([from, bizDate]);
+    expect(r.body.days[0]).toMatchObject({ totalCents: 0, count: 0, changeBp: null });
+    expect(r.body.days[1]).toMatchObject({ totalCents: sum, count: live.length, changeBp: null });
+    expect(r.body.totals.dining.cents).toBe(live.filter((c: { board: string }) => c.board === 'dining').reduce((n: number, c: { baseTotalCents: number }) => n + c.baseTotalCents, 0));
+    expect(r.body.totals.daily.count).toBe(live.filter((c: { board: string }) => c.board === 'daily').length);
+    expect(r.body).toMatchObject({ totalCents: sum, count: live.length, issuedCents: 2245, currentCents: current });
+    // 店员（只有建卡）看不到看板；职责「成本」的（看成本 + 成本卡全部）看得到
+    expect((await api(ctx.app, chef, 'GET', `/api/erp/cost-cards/board?from=${from}&to=${bizDate}`)).status).toBe(403);
+    await createStaff(ctx.sql, { username: 'cc-cost', displayName: '成本小吴', role: 'backoffice', duties: ['cost'] as never, password: PASSWORD, mustChangePassword: false });
+    expect((await api(ctx.app, await login(ctx.app, 'cc-cost'), 'GET', `/api/erp/cost-cards/board?from=${from}&to=${bizDate}`)).status).toBe(200);
+    const csv = await ctx.app.inject({ method: 'GET', url: `/api/erp/cost-cards/board/export?from=${from}&to=${bizDate}`, headers: { cookie: ctx.owner } });
+    expect(csv.statusCode).toBe(200);
+    expect(csv.body).toContain('餐饮成本（元）');
+    expect(csv.body).toContain('合计');
+  });
+});
