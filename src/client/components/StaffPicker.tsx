@@ -136,7 +136,7 @@ export function StaffPicker({
               ))}
             </div>
           )}
-          <div className="max-h-[50vh] overflow-y-auto overscroll-contain rounded-lg border border-line">
+          <div className="max-h-[50dvh] overflow-y-auto overscroll-contain rounded-lg border border-line">
             {groups.length === 0 ? (
               <p className="px-4 py-6 text-center text-[13px] text-ink-3">
                 没有找到{q.trim() ? `「${q.trim()}」` : '员工'}
