@@ -104,8 +104,9 @@ export const TEMPLATE_HOOKS: Record<string, ApprovalHooks> = {
         SELECT sh.name FROM oa_schedules o JOIN oa_shifts sh ON sh.id = o.shift_id
         WHERE o.staff_id = ${applicant.id} AND o.work_date = ${date} AND o.shift_id = ${form.shiftId as number} AND o.status = 'published'`;
       if (!s) throw bad('那天没有排这个班，请重新选');
-      await checkMakeup(tx, applicant.id, form, env);
-      return { title: `补卡 · ${date} ${s.name}${form.kind as string}` };
+      const { lateIn } = await checkMakeup(tx, applicant.id, form, env);
+      // AT5：上班卡打在下班时段里的，补卡单上写明原上班卡的钟点（人事审批时看）
+      return { ...(lateIn ? { form: { ...form, lateInAt: lateIn } } : {}), title: `补卡 · ${date} ${s.name}${form.kind as string}` };
     },
     onApproved: onMakeupApproved,
   },
