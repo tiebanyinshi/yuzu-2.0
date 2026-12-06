@@ -34,6 +34,29 @@ async function startVoid(page: Page, cardNo: string, reason: string) {
   await page.getByTestId('cc-void-dialog-reason').fill(reason);
 }
 
+test('成本卡历史只显示当前日期范围内的单据', async ({ page, viewport }) => {
+  test.skip((viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
+  await login(page);
+  const cardNo = await makeCard(page, `历史日期${stamp}`);
+  await page.goto('/erp/cost-cards/history');
+  const from = page.getByLabel('从', { exact: true });
+  const to = page.getByLabel('到', { exact: true });
+  const currentFrom = await from.inputValue();
+  const currentTo = await to.inputValue();
+  const selected = page.getByRole('button', { name: new RegExp(currentTo) });
+  await selected.click();
+  await expect(page.getByTestId(`cc-row-${cardNo}`)).toBeVisible();
+  await to.fill('2020-01-02');
+  await expect(page.getByTestId('cc-history')).toHaveCount(0);
+  await from.fill('2020-01-01');
+  await expect(page.getByText('这段日期没有成本卡')).toBeVisible();
+  await expect(page.getByTestId('cc-history')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: '导出这一天' })).toHaveCount(0);
+  await to.fill(currentTo);
+  await from.fill(currentFrom);
+  await expect(page.getByTestId(`cc-row-${cardNo}`)).toBeVisible();
+});
+
 test.describe('成本卡：作废的结果待确认', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
 

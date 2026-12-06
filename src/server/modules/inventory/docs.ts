@@ -1673,6 +1673,24 @@ export function docRequestHashesOf(raw: unknown) {
   return docRequestHashes(parse(DocBody, raw), parse(CreateInput, raw));
 }
 
+async function insertNewDoc(tx: Tx, deps: Deps, body: z.infer<typeof DocBody>, clientKey: string, requestHash: string, actor: Actor, ip?: string) {
+  const wh = await warehouseOfBody(tx, body);
+  await assertCanOperate(tx, actor, body.docType, wh);
+  const prepared = await prepare(tx, deps, body, null, wh, actor);
+  const meta2 = INV_DOC_META[body.docType];
+  const docNo = await nextDocNo(tx, `inv_${body.docType}`, meta2.prefix, body.docDate);
+  const newId = await insertDocRow(tx, body, prepared, { docNo, clientKey, staffId: actor.id, importId: null });
+  await insertLines(tx, newId, prepared.lines);
+  if (body.docType === 'receipt') await attachReceiptPhotos(tx, newId, body.photoImageIds, actor, ip);
+  // 库管手工开的部门领料单（8.2.32 R1）：来源记 manual，不进到货补发的统计
+  if (body.docType === 'issue') await tx`INSERT INTO inv_issue_sources (inv_doc_id, source_type) VALUES (${newId}, 'manual')`;
+  await tx`
+    INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
+    VALUES (${clientKey}, 'inv_doc', ${requestHash}, ${newId}, ${actor.id})`;
+  await logApproval(tx, 'inv_doc', newId, 'create', actor.id);
+  return { id: newId, docNo };
+}
+
 export async function createDoc(deps: Deps, raw: CreateDocInput, actor: Actor, ip?: string): Promise<{ doc: InvDoc; replayed: boolean }> {
   const meta = parse(CreateInput, raw);
   const body = parse(DocBody, raw);
@@ -1696,20 +1714,7 @@ export async function createDoc(deps: Deps, raw: CreateDocInput, actor: Actor, i
       await lockOpKey(tx, meta.clientKey);
       const existing = await findExisting(tx);
       if (existing) return { id: existing, replayed: true };
-      const wh = await warehouseOfBody(tx, body);
-      await assertCanOperate(tx, actor, body.docType, wh);
-      const prepared = await prepare(tx, deps, body, null, wh, actor);
-      const meta2 = INV_DOC_META[body.docType];
-      const docNo = await nextDocNo(tx, `inv_${body.docType}`, meta2.prefix, body.docDate);
-      const newId = await insertDocRow(tx, body, prepared, { docNo, clientKey: meta.clientKey, staffId: actor.id, importId: null });
-      await insertLines(tx, newId, prepared.lines);
-      if (body.docType === 'receipt') await attachReceiptPhotos(tx, newId, body.photoImageIds, actor, ip);
-      // 库管手工开的部门领料单（8.2.32 R1）：来源记 manual，不进到货补发的统计
-      if (body.docType === 'issue') await tx`INSERT INTO inv_issue_sources (inv_doc_id, source_type) VALUES (${newId}, 'manual')`;
-      await tx`
-        INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
-        VALUES (${meta.clientKey}, 'inv_doc', ${requestHash}, ${newId}, ${actor.id})`;
-      await logApproval(tx, 'inv_doc', newId, 'create', actor.id);
+      const { id: newId, docNo } = await insertNewDoc(tx, deps, body, meta.clientKey, requestHash, actor, ip);
       if (meta.action === 'submit') {
         await submitLocked(tx, await lockDoc(tx, newId), actor, meta.approveNow, deps.config.timezone);
       }
@@ -1873,68 +1878,108 @@ export async function answerReturn(deps: Deps, docId: number, raw: unknown, acto
   return getDoc(deps.sql, docId, deps.config.timezone);
 }
 
+async function voidDocLocked(tx: Tx, doc: Awaited<ReturnType<typeof lockDoc>>, reason: string, actor: Actor, timeZone: string) {
+  const docId = doc.id;
+  if (doc.status === 'voided') return;
+  // #21：当月发生的当月冲销完，跨月不能冲销；退供应商按供应商同意（生效）的日期算（v0.7.12）
+  await assertSameMonth(tx, doc.docType === 'supplier_return' && doc.supplierAnswerDate ? doc.supplierAnswerDate : doc.docDate, timeZone);
+  // 锁顺序：单据 → 采购单 → 物料；锁住采购单再查报销，与「按采购单报销」（采购单 → 报销单）串行
+  if (doc.purchaseOrderId) await tx`SELECT id FROM purchase_orders WHERE id = ${doc.purchaseOrderId} FOR UPDATE`;
+  const check = await voidability(tx, await getDoc(tx, docId), timeZone);
+  if (!check.ok) throw conflict('NOT_VOIDABLE', check.reason ?? '这张单据不能冲销');
+  const moves = await tx<{ materialId: number; docLineId: number; qtyDeltaMilli: number; warehouseId: number; moveType: string; costCents: number | null }[]>`
+    SELECT material_id, doc_line_id, qty_delta_milli, warehouse_id, move_type, cost_cents FROM stock_moves WHERE doc_id = ${docId} AND move_type <> 'void' ORDER BY id DESC`;
+  const mats = await lockMaterials(
+    tx,
+    moves.map((m) => m.materialId),
+  );
+  const wh = await warehouseRef(tx, doc.warehouseId);
+  // 部门停用后它的小仓已清空，不能再冲回去
+  for (const w of [...new Set(moves.map((m) => m.warehouseId))].sort((a, b) => a - b)) await lockDeptWarehouse(tx, w);
+  // 冲销流水记在冲销当天，原单日期不变；按日期汇总时原单与冲销分别出现在各自日期；各仓按原流水反向记。
+  // 从最后一条往前冲（台面日耗品的领料：先冲部门小仓的自动耗用，再冲领料，部门小仓的结存不会先变负，v0.7.13）
+  const voidDate = todayIn(timeZone);
+  for (const mv of moves) {
+    await applyMove(tx, mats.get(mv.materialId)!, -mv.qtyDeltaMilli, {
+      moveType: 'void',
+      docId,
+      lineId: mv.docLineId,
+      docDate: voidDate,
+      operatorId: actor.id,
+      warehouseId: mv.warehouseId,
+      warehouseName: mv.warehouseId === CENTRAL_WAREHOUSE_ID ? '总仓' : wh?.name,
+      // 成本（8.0.20）：带金额进出的（收货、退供应商）按原流水的金额冲回、重算平均成本；其余按现在的平均成本记
+      valueCents: (mv.moveType === 'receipt' || mv.moveType === 'supplier_return') && mv.costCents !== null ? Math.abs(Number(mv.costCents)) : null,
+    });
+  }
+  // 台面日耗品（v0.7.13）：冲销不能让部门小仓留下结存——物料可能是这张单之后才改成台面日耗品的
+  // （例如部门先耗用、清零后改成台面日耗品，再冲销那张耗用单）
+  const counterTouched = [...new Set(moves.filter((mv) => mv.warehouseId !== CENTRAL_WAREHOUSE_ID && mats.get(mv.materialId)!.counterUse).map((mv) => `${mv.warehouseId}:${mv.materialId}`))];
+  for (const key of counterTouched) {
+    const [warehouseId, materialId] = key.split(':').map(Number) as [number, number];
+    const [left] = await tx<{ stockMilli: number }[]>`
+      SELECT stock_milli FROM warehouse_stock WHERE warehouse_id = ${warehouseId} AND material_id = ${materialId}`;
+    if ((left?.stockMilli ?? 0) > 0) {
+      const m = mats.get(materialId)!;
+      throw conflict(
+        'COUNTER_USE_NOT_ALLOWED',
+        `「${m.name}」现在是台面日耗品，冲销这张单会让${wh?.id === warehouseId ? wh.name : '部门小仓'}留下结存；确实要冲销，请先在物料档案里取消「台面日耗品」，冲销后把结存登记耗用或退回总仓，再改回来`,
+      );
+    }
+  }
+  const ap = await tx<{ supplierId: number; amountDeltaCents: number }[]>`
+    SELECT supplier_id, amount_delta_cents FROM ap_entries WHERE inv_doc_id = ${docId} AND entry_type <> 'void'`;
+  for (const e of ap) {
+    await tx`
+      INSERT INTO ap_entries (supplier_id, entry_type, amount_delta_cents, inv_doc_id, entry_date, operator_id)
+      VALUES (${e.supplierId}, 'void', ${-e.amountDeltaCents}, ${docId}, ${voidDate}, ${actor.id})`;
+  }
+  await tx`UPDATE inv_docs SET status = 'voided', voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason}, updated_at = now() WHERE id = ${docId}`;
+  await logApproval(tx, 'inv_doc', docId, 'void', actor.id, reason);
+}
+
+/**
+ * 自动损耗的原单冲销、剩余耗用入账与事件归属由同一事务提交。
+ * 先建替代单取得单号，再按原单的物料锁顺序冲销，普通耗用不会看到中间结存。
+ */
+export async function replaceWasteUsageDoc(tx: Tx, deps: Deps, docId: number, replacement: CreateDocInput | null, reason: string, actor: Actor): Promise<number | null> {
+  const original = await lockDoc(tx, docId);
+  if (original.docType !== 'direct_use' || original.status !== 'confirmed') {
+    throw conflict('INVALID_STATE', '原自动耗用单已变动，请重新核对扣料批次');
+  }
+  let saved: Awaited<ReturnType<typeof insertNewDoc>> | null = null;
+  if (replacement) {
+    const body = parse(DocBody, replacement);
+    const meta = parse(CreateInput, replacement);
+    if (body.docType !== 'direct_use' || (original.warehouseId ?? CENTRAL_WAREHOUSE_ID) !== body.warehouseId) {
+      throw badRequest('替代耗用单必须使用原仓');
+    }
+    assertUniqueMaterials(body.lines, '替代耗用单');
+    const originalLines = await tx<{ materialId: number; qtyMilli: number }[]>`
+      SELECT material_id, sum(qty_milli)::bigint AS qty_milli FROM inv_doc_lines WHERE doc_id = ${docId} GROUP BY material_id`;
+    const originalQty = new Map(originalLines.map((line) => [Number(line.materialId), Number(line.qtyMilli)]));
+    if (body.lines.some((line) => line.qtyMilli > (originalQty.get(line.materialId) ?? 0))) {
+      throw conflict('INVALID_STATE', '替代耗用的物料及数量必须在原单范围之内');
+    }
+    await lockOpKey(tx, meta.clientKey);
+    saved = await insertNewDoc(tx, deps, body, meta.clientKey, docRequestHashes(body, meta).requestHash, actor);
+  }
+  await voidDocLocked(tx, original, reason, actor, deps.config.timezone);
+  if (saved) {
+    await submitLocked(tx, await lockDoc(tx, saved.id), actor, false, deps.config.timezone);
+    if ((await lockDoc(tx, saved.id)).status !== 'confirmed') throw conflict('INVALID_STATE', '替代耗用单未生效');
+    await writeAudit(tx, { staffId: actor.id, action: 'inventory_doc', targetType: 'direct_use', targetId: saved.id, detail: { docNo: saved.docNo, action: 'submit', replacesDocId: docId } });
+  }
+  return saved?.id ?? null;
+}
+
 /** 冲销已生效的单据：按原流水反向记账，原单保留并标记已冲销 */
 export async function voidDoc(deps: Deps, docId: number, raw: unknown, actor: Actor) {
   const { reason } = parse(ReasonInput, raw);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const doc = await lockDoc(tx, docId);
-    if (doc.status === 'voided') return;
-    // #21：当月发生的当月冲销完，跨月不能冲销；退供应商按供应商同意（生效）的日期算（v0.7.12）
-    await assertSameMonth(tx, doc.docType === 'supplier_return' && doc.supplierAnswerDate ? doc.supplierAnswerDate : doc.docDate, deps.config.timezone);
-    // 锁顺序：单据 → 采购单 → 物料；锁住采购单再查报销，与「按采购单报销」（采购单 → 报销单）串行
-    if (doc.purchaseOrderId) await tx`SELECT id FROM purchase_orders WHERE id = ${doc.purchaseOrderId} FOR UPDATE`;
-    const check = await voidability(tx, await getDoc(tx, docId), deps.config.timezone);
-    if (!check.ok) throw conflict('NOT_VOIDABLE', check.reason ?? '这张单据不能冲销');
-    const moves = await tx<{ materialId: number; docLineId: number; qtyDeltaMilli: number; warehouseId: number; moveType: string; costCents: number | null }[]>`
-      SELECT material_id, doc_line_id, qty_delta_milli, warehouse_id, move_type, cost_cents FROM stock_moves WHERE doc_id = ${docId} AND move_type <> 'void' ORDER BY id DESC`;
-    const mats = await lockMaterials(
-      tx,
-      moves.map((m) => m.materialId),
-    );
-    const wh = await warehouseRef(tx, doc.warehouseId);
-    // 部门停用后它的小仓已清空，不能再冲回去
-    for (const w of [...new Set(moves.map((m) => m.warehouseId))].sort((a, b) => a - b)) await lockDeptWarehouse(tx, w);
-    // 冲销流水记在冲销当天，原单日期不变；按日期汇总时原单与冲销分别出现在各自日期；各仓按原流水反向记。
-    // 从最后一条往前冲（台面日耗品的领料：先冲部门小仓的自动耗用，再冲领料，部门小仓的结存不会先变负，v0.7.13）
-    const voidDate = todayIn(deps.config.timezone);
-    for (const mv of moves) {
-      await applyMove(tx, mats.get(mv.materialId)!, -mv.qtyDeltaMilli, {
-        moveType: 'void',
-        docId,
-        lineId: mv.docLineId,
-        docDate: voidDate,
-        operatorId: actor.id,
-        warehouseId: mv.warehouseId,
-        warehouseName: mv.warehouseId === CENTRAL_WAREHOUSE_ID ? '总仓' : wh?.name,
-        // 成本（8.0.20）：带金额进出的（收货、退供应商）按原流水的金额冲回、重算平均成本；其余按现在的平均成本记
-        valueCents: (mv.moveType === 'receipt' || mv.moveType === 'supplier_return') && mv.costCents !== null ? Math.abs(Number(mv.costCents)) : null,
-      });
-    }
-    // 台面日耗品（v0.7.13）：冲销不能让部门小仓留下结存——物料可能是这张单之后才改成台面日耗品的
-    // （例如部门先耗用、清零后改成台面日耗品，再冲销那张耗用单）
-    const counterTouched = [...new Set(moves.filter((mv) => mv.warehouseId !== CENTRAL_WAREHOUSE_ID && mats.get(mv.materialId)!.counterUse).map((mv) => `${mv.warehouseId}:${mv.materialId}`))];
-    for (const key of counterTouched) {
-      const [warehouseId, materialId] = key.split(':').map(Number) as [number, number];
-      const [left] = await tx<{ stockMilli: number }[]>`
-        SELECT stock_milli FROM warehouse_stock WHERE warehouse_id = ${warehouseId} AND material_id = ${materialId}`;
-      if ((left?.stockMilli ?? 0) > 0) {
-        const m = mats.get(materialId)!;
-        throw conflict(
-          'COUNTER_USE_NOT_ALLOWED',
-          `「${m.name}」现在是台面日耗品，冲销这张单会让${wh?.id === warehouseId ? wh.name : '部门小仓'}留下结存；确实要冲销，请先在物料档案里取消「台面日耗品」，冲销后把结存登记耗用或退回总仓，再改回来`,
-        );
-      }
-    }
-    const ap = await tx<{ supplierId: number; amountDeltaCents: number }[]>`
-      SELECT supplier_id, amount_delta_cents FROM ap_entries WHERE inv_doc_id = ${docId} AND entry_type <> 'void'`;
-    for (const e of ap) {
-      await tx`
-        INSERT INTO ap_entries (supplier_id, entry_type, amount_delta_cents, inv_doc_id, entry_date, operator_id)
-        VALUES (${e.supplierId}, 'void', ${-e.amountDeltaCents}, ${docId}, ${voidDate}, ${actor.id})`;
-    }
-    await tx`UPDATE inv_docs SET status = 'voided', voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason}, updated_at = now() WHERE id = ${docId}`;
-    await logApproval(tx, 'inv_doc', docId, 'void', actor.id, reason);
+    await voidDocLocked(tx, doc, reason, actor, deps.config.timezone);
   });
   return getDoc(deps.sql, docId, deps.config.timezone);
 }

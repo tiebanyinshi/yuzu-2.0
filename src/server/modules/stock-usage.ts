@@ -38,7 +38,7 @@ import { saveRuleSetting } from '../lib/rule-settings';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { moveCostCents, todayIn } from './inventory/common';
-import { createDoc, voidDoc } from './inventory/docs';
+import { createDoc, replaceWasteUsageDoc } from './inventory/docs';
 import { SYSTEM_STOCK_USERNAME, systemStockActor } from './system-staff';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
@@ -467,9 +467,8 @@ async function reconcileBatches(sql: Deps['sql'], run: StockUsageRun) {
 /**
  * 厨房损耗撤销时扣料已经入了账（8.4.7 验收 P1，#269）：撤销那条的冲回事件净数为负，原来的规矩是「留着等后面的正数来抵」，
  * 损耗后面不会有同一条的正数，原仓的料就一直补不回来。照库存单据的规矩处理：把装着它的那张耗用单整张冲销
- * （voidDoc：按原流水反向记、原单保留并标「已冲销」，能从原单核对反向流水），这一批其余的事件放回去，本轮下面按净数重新合单
- * （撤销的那条与它的冲回轧平、不再出库，别的照扣）。冲销幂等、整个任务有咨询锁，重复撤销、重复或并发跑批都不会多补。
- * 先收拾上一轮由自动扣料冲销了单、还没放回事件的批次（冲销与放回不在一个事务里，中间断了下一轮接着做）。
+ * 原单和反向流水保留。冲销、剩余耗用重新入账及事件关联在同一个事务完成，
+ * 同批剩余耗用不会脱离原物料锁。保留旧版本已提交冲销、尚未处理事件的恢复分支。
  */
 async function reverseBatchedWaste(deps: Pick<Deps, 'sql' | 'config'>, run: StockUsageRun) {
   const { sql } = deps;
@@ -506,14 +505,77 @@ async function reverseBatchedWaste(deps: Pick<Deps, 'sql' | 'config'>, run: Stoc
   const actor = await systemStockActor(sql);
   for (const d of docs) {
     try {
-      await voidDoc(deps as Deps, Number(d.docId), { reason: voidReason }, actor);
-      run.docs += 1;
+      const result = await sql.begin(async (tx) => {
+        await setTxTimeouts(tx);
+        const [source] = await tx<{ id: number; warehouseId: number }[]>`
+          SELECT b.id, b.warehouse_id
+          FROM inv_docs d JOIN stock_usage_batches b ON b.inv_doc_id = d.id
+          WHERE d.id = ${d.docId} AND d.status = 'confirmed' AND b.status = 'done' AND b.kind = 'waste'
+          FOR UPDATE OF d, b`;
+        if (!source) return null;
+
+        const nets = await tx<{ materialId: number; net: number; ids: number[] }[]>`
+          SELECT e.material_id, sum(e.sign * e.qty_milli)::bigint AS net, array_agg(e.id ORDER BY e.id) AS ids
+          FROM stock_usage_events e
+          WHERE e.batch_id = ${source.id}
+            OR (e.kind = 'waste' AND e.sign = -1 AND e.state = 'pending' AND EXISTS (
+              SELECT 1 FROM stock_usage_events o WHERE o.id = e.reverses_id AND o.batch_id = ${source.id}
+            ))
+          GROUP BY e.material_id ORDER BY e.material_id`;
+        if (nets.some((n) => Number(n.net) < 0)) throw conflict('INVALID_STATE', '原扣料批次净数有误，请核对原耗用单');
+
+        const remaining = nets.filter((n) => Number(n.net) > 0);
+        const docDate = todayIn(deps.config.timezone);
+        const [batch] =
+          remaining.length === 0
+            ? []
+            : await tx<{ id: number; clientKey: string }[]>`
+              INSERT INTO stock_usage_batches (kind, warehouse_id, doc_date, line_count)
+              VALUES ('waste', ${source.warehouseId}, ${docDate}, ${remaining.length}) RETURNING id, client_key`;
+        const replacementId = await replaceWasteUsageDoc(
+          tx,
+          deps as Deps,
+          Number(d.docId),
+          batch
+            ? {
+                clientKey: batch.clientKey,
+                action: 'submit',
+                approveNow: false,
+                docType: 'direct_use',
+                docDate,
+                warehouseId: Number(source.warehouseId),
+                purpose: null,
+                note: `${STOCK_USAGE_KIND_LABELS.waste}（自动扣料第 ${batch.id} 批，原单 ${d.docNo}）`,
+                lines: remaining.map((n) => ({ materialId: Number(n.materialId), qtyMilli: Number(n.net), note: '' })),
+              }
+            : null,
+          '厨房损耗撤销：原耗用单已冲销，剩余耗用同期入账',
+          actor,
+        );
+        if (batch) {
+          await tx`UPDATE stock_usage_batches SET status = 'done', inv_doc_id = ${replacementId}, finished_at = now() WHERE id = ${batch.id}`;
+          const ids = remaining.flatMap((n) => n.ids.map(Number));
+          await tx`UPDATE stock_usage_events SET state = 'batched', batch_id = ${batch.id}, blocked_at = NULL WHERE id IN ${tx(ids)}`;
+        }
+        const netted = nets.filter((n) => Number(n.net) === 0).flatMap((n) => n.ids.map(Number));
+        if (netted.length > 0) {
+          await tx`UPDATE stock_usage_events SET state = 'netted', batch_id = NULL, blocked_at = NULL WHERE id IN ${tx(netted)}`;
+        }
+        await tx`
+          UPDATE stock_usage_batches SET status = 'released', finished_at = now(), error = '原耗用单已冲销，剩余耗用已同期入账'
+          WHERE id = ${source.id}`;
+        return { docs: batch ? 2 : 1, lines: remaining.length };
+      });
+      if (result) {
+        run.docs += result.docs;
+        run.lines += result.lines;
+        run.released += 1;
+      }
     } catch (error) {
       // 冲销不了（例如跨月）：留着，待扣料里看得到负数，物资经办人工处理
       console.warn(`[stock-usage] 冲销耗用单 ${d.docNo} 没成：${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  await reopen();
 }
 
 async function finishBatch(sql: Deps['sql'], batchId: number, docId: number) {
