@@ -22,6 +22,7 @@ import {
 import {
   applyMention,
   bubbleOf,
+  timeSeparators,
   canKick,
   canManageGroup,
   convRow,
@@ -55,7 +56,20 @@ import {
 import { installFakeWx } from './fake-wx';
 
 const msg = (id: number, over: Partial<ImMessage> = {}): ImMessage =>
-  ({ id, conversationId: 1, senderId: 2, senderName: '阿乙', kind: 'text', body: `m${id}`, attachment: null, mentions: [], mentionAll: false, createdAt: '2026-11-30T08:00:00Z', revoked: false, ...over }) as ImMessage;
+  ({
+    id,
+    conversationId: 1,
+    senderId: 2,
+    senderName: '阿乙',
+    kind: 'text',
+    body: `m${id}`,
+    attachment: null,
+    mentions: [],
+    mentionAll: false,
+    createdAt: '2026-11-30T08:00:00Z',
+    revoked: false,
+    ...over,
+  }) as ImMessage;
 const member = (staffId: number, name: string): ImMember => ({ staffId, name, role: 'member', source: 'manual' });
 
 describe('和门店系统一样的几处', () => {
@@ -167,7 +181,6 @@ describe('没收到结果的消息', () => {
 
 // ── 1.7.1：群规则、成员能做什么、退群、建群核对、发文件 ──
 
-
 const gm = (staffId: number, role: ImRole = 'member', source: 'manual' | 'dept' = 'manual'): ImMember => ({ staffId, name: `人${staffId}`, role, source });
 
 describe('群（1.7.1）', () => {
@@ -230,5 +243,15 @@ describe('群（1.7.1）', () => {
     expect(fileCheck('照片.jpg', 1000).error).toContain('图片请点「图片」');
     expect(fileCheck('大.pdf', FILE_MAX_BYTES + 1).error).toContain('10MB');
     expect(fileCheck('空.txt', 0).error).toContain('空的');
+  });
+});
+
+describe('聊天的时间分隔（1.15.0）', () => {
+  it('第一条写时间；隔 5 分钟以上的写，不到 5 分钟的不写；日子不同的带日期', () => {
+    const now = new Date('2026-12-06T10:00:00+08:00');
+    const at = (s: string) => ({ createdAt: s });
+    expect(timeSeparators([at('2026-12-06T09:00:00+08:00'), at('2026-12-06T09:04:59+08:00'), at('2026-12-06T09:10:00+08:00')], now)).toEqual(['09:00', '', '09:10']);
+    expect(timeSeparators([at('2026-12-05T21:00:00+08:00')], now)).toEqual(['12-05 21:00']);
+    expect(timeSeparators([], now)).toEqual([]);
   });
 });
