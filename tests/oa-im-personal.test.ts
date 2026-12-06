@@ -178,7 +178,7 @@ describe('WCP 聊天与个人资料（CH1–CH7）', () => {
     expect(me.departmentPath.length).toBeGreaterThan(0);
     expect(me.stores.length).toBeGreaterThan(0);
     // 恢复成姓名头像
-    expect((await api<AvatarResult>(ctx.app, emp.b!.cookie, 'DELETE', '/api/oa/me/avatar')).body).toEqual({ avatarUrl: null });
+    expect((await api<AvatarResult>(ctx.app, emp.b!.cookie, 'POST', '/api/oa/me/avatar/reset', {})).body).toEqual({ avatarUrl: null });
     expect((await api<MyProfile>(ctx.app, emp.b!.cookie, 'GET', '/api/oa/me/profile')).body.avatarUrl).toBeNull();
     const audits = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'oa_avatar' AND staff_id = ${emp.b!.id}`;
     expect(audits[0]!.n).toBe(3);

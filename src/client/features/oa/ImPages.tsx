@@ -6,11 +6,12 @@
 //     发文本（含表情）、图片、文件；群聊里输入 @ 在输入框上方列出成员（与「所有人」）；自己 2 分钟内的消息能撤回。
 //   · 发送带操作编号，先记在本机（存不下就不发）：没收到结果的标「没发出去」，「重发」用原编号（服务端收到过的返回原来那一条），
 //     「不发了」只去掉本机这一条（服务端其实收到了的，下次取消息照常出现，OA17）。
+//   · 店主 2026-12-06 CH1–CH7（只对自己）：头像、置顶、免打扰（灰色未读、不算进总数）、删除聊天、清空记录、删除一条消息、引用回复、会话里查找。
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, AtSign, FileText, ImagePlus, Megaphone, MessageCirclePlus, Paperclip, Search, SendHorizontal, Settings2, Smile, Users } from 'lucide-react';
+import { ArrowLeft, AtSign, BellOff, FileText, ImagePlus, Megaphone, MessageCirclePlus, MoreHorizontal, Paperclip, Pin, Quote, Search, SendHorizontal, Settings2, Smile, Users, X } from 'lucide-react';
 import {
   IM_GROUP_MAX,
   IM_GROUP_MIN,
@@ -24,6 +25,7 @@ import {
   type ImMessage,
   type ImMessagePage,
   type ImPollResult,
+  type ImPrefs,
   type ImRead,
   type ImSent,
   type ImSync,
@@ -48,6 +50,17 @@ import { fetchNotificationUnread, IM_SYNC_KEY, MessagesTabBar, NOTIFICATION_UNRE
 
 const EMOJI = ['😀', '😂', '😊', '😍', '🤔', '😅', '😭', '😡', '👍', '👌', '🙏', '👏', '💪', '🎉', '❤️', '🌹', '☕', '🍵', '✅', '❌', '⏰', '📌', '🔥', '🙂'];
 const LIST_KEY = ['oa', 'im', 'list'] as const;
+
+/** 头像（CH1）：换过的显示图片，没换过的画姓名的第一个字；群聊画群图标 */
+export function Face({ url, name, group, size = 'md' }: { url: string | null; name: string; group?: boolean; size?: 'sm' | 'md' }) {
+  const box = size === 'sm' ? 'size-8 text-[13px]' : 'size-10';
+  if (url) return <img src={url} alt="" className={cn('shrink-0 rounded-full object-cover', box)} />;
+  return (
+    <span className={cn('flex shrink-0 items-center justify-center rounded-full bg-pine-tint font-bold text-pine', box)} aria-hidden>
+      {group ? <Users className={size === 'sm' ? 'size-4' : 'size-5'} /> : name.slice(0, 1)}
+    </span>
+  );
+}
 
 export function ImPages() {
   const { pathname } = useLocation();
@@ -122,21 +135,24 @@ function ImListPage() {
               {d!.items.map((c) => (
                 <li key={c.id}>
                   <Link to={`/oa/im/${c.id}`} className="tap relative flex items-center gap-3 py-3" data-testid={`im-conv-${c.id}`}>
-                    <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-pine-tint font-bold text-pine">
-                      {c.kind === 'group' ? <Users className="size-5" /> : c.title.slice(0, 1)}
-                    </span>
+                    <Face url={c.avatarUrl} name={c.title} group={c.kind === 'group'} />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline gap-2">
                         <span className="truncate font-semibold text-ink">{c.title}</span>
                         {c.kind === 'group' && <span className="num text-[12px] text-ink-3">{c.memberCount} 人</span>}
                         {c.dissolved && <Badge>已解散</Badge>}
+                        {c.pinned && <Pin className="size-3.5 shrink-0 text-ink-3" aria-label="已置顶" data-testid={`im-pinned-${c.id}`} />}
+                        {c.muted && <BellOff className="size-3.5 shrink-0 text-ink-3" aria-label="免打扰" data-testid={`im-muted-${c.id}`} />}
                         <span className="num ml-auto shrink-0 text-[12px] text-ink-3">{timeText(c.lastMessageAt)}</span>
                       </span>
                       <span className="flex items-center gap-2">
                         {c.mentioned && <span className="shrink-0 text-[13px] font-semibold text-clay">[有人@我]</span>}
                         <span className="truncate text-[13px] text-ink-3">{c.preview || ' '}</span>
                         {c.unread > 0 && (
-                          <span className="num ml-auto shrink-0 rounded-full bg-clay px-2 text-[12px] font-bold text-white" data-testid={`im-unread-${c.id}`}>
+                          <span
+                            className={cn('num ml-auto shrink-0 rounded-full px-2 text-[12px] font-bold', c.muted ? 'bg-paper-3 text-ink-3' : 'bg-clay text-white')}
+                            data-testid={`im-unread-${c.id}`}
+                          >
                             {c.unread > 99 ? '99+' : c.unread}
                           </span>
                         )}
@@ -290,7 +306,18 @@ function NewChatDialog({ mode, onClose, onCreated }: { mode: 'direct' | 'group' 
 }
 
 /** 本机还没确认发出的消息（存在本机，存不下就不发） */
-type Pending = { clientKey: string; kind: 'text' | 'image' | 'file'; body: string; attachmentId: number | null; fileName: string; mentions: number[]; mentionAll: boolean; failed: boolean };
+type Pending = {
+  clientKey: string;
+  kind: 'text' | 'image' | 'file';
+  body: string;
+  attachmentId: number | null;
+  fileName: string;
+  mentions: number[];
+  mentionAll: boolean;
+  /** 引用回复（CH5）；本机旧数据没有这一项（当作不引用） */
+  replyTo?: number | null;
+  failed: boolean;
+};
 const pendingKey = (conv: number, staff: number) => `yuzu.im.pending.${staff}.${conv}`;
 function loadPending(conv: number, staff: number): Pending[] {
   try {
@@ -336,6 +363,9 @@ function ImChatPage({ id }: { id: number }) {
   const [uploading, setUploading] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [settings, setSettings] = useState(false);
+  // CH2–CH7：会话的「…」菜单、正在引用的那一条
+  const [menu, setMenu] = useState(false);
+  const [replying, setReplying] = useState<ImMessage | null>(null);
   const [leaveBusy, setLeaveBusy] = useState(false);
   const navigate = useNavigate();
   const leave = async () => {
@@ -467,6 +497,7 @@ function ImChatPage({ id }: { id: number }) {
         attachmentId: p.attachmentId,
         mentions: p.mentions,
         mentionAll: p.mentionAll,
+        replyTo: p.replyTo ?? null,
       });
       updatePending((xs) => xs.filter((x) => x.clientKey !== p.clientKey));
       setMessages((xs) => (xs && !xs.some((x) => x.id === r.message.id) ? [...xs, r.message].sort((a, b) => a.id - b.id) : xs));
@@ -497,17 +528,19 @@ function ImChatPage({ id }: { id: number }) {
       fileName: '',
       mentions: used.filter((m) => m.id > 0).map((m) => m.id),
       mentionAll: used.some((m) => m.id === 0),
+      replyTo: replying?.id ?? null,
     });
     if (ok) {
       setText('');
       setMentions([]);
+      setReplying(null);
     }
   };
   const sendFile = async (file: File, kind: 'image' | 'file') => {
     setUploading(true);
     try {
       const a = await uploadFile(file);
-      queue({ kind: a.isImage && kind === 'image' ? 'image' : 'file', body: '', attachmentId: a.id, fileName: a.fileName, mentions: [], mentionAll: false });
+      queue({ kind: a.isImage && kind === 'image' ? 'image' : 'file', body: '', attachmentId: a.id, fileName: a.fileName, mentions: [], mentionAll: false, replyTo: null });
     } catch (e) {
       toast({ tone: 'error', title: '文件没有传上去', body: errorMessage(e) });
     } finally {
@@ -520,6 +553,16 @@ function ImChatPage({ id }: { id: number }) {
       setMessages((xs) => xs?.map((x) => (x.id === r.id ? r : x)) ?? xs);
     } catch (e) {
       toast({ tone: 'error', title: '撤回没成功', body: errorMessage(e) });
+    }
+  };
+  // 删除一条消息（CH4）：只删自己看到的
+  const hideMessage = async (m: ImMessage) => {
+    try {
+      await api.post(`/api/oa/im/messages/${m.id}/hide`, {});
+      setMessages((xs) => xs?.filter((x) => x.id !== m.id) ?? xs);
+      if (replying?.id === m.id) setReplying(null);
+    } catch (e) {
+      toast({ tone: 'error', title: '没删掉', body: errorMessage(e) });
     }
   };
 
@@ -554,6 +597,7 @@ function ImChatPage({ id }: { id: number }) {
                 群设置
               </Button>
             )}
+            {d && <IconButtonMore className={d.kind === 'group' ? 'shrink-0' : 'ml-auto shrink-0'} onClick={() => setMenu(true)} />}
           </div>
           {d?.notice && (
             <button
@@ -596,6 +640,8 @@ function ImChatPage({ id }: { id: number }) {
                     receipt={m.senderId === me && d ? receiptText(m.id, d, reads) : null}
                     onReceipt={() => setReceiptOf(m.id)}
                     onRevoke={() => void revoke(m)}
+                    onReply={d?.dissolved ? undefined : () => setReplying(m)}
+                    onHide={() => void hideMessage(m)}
                   />
                 ))}
                 {pending.map((p) => (
@@ -656,6 +702,17 @@ function ImChatPage({ id }: { id: number }) {
                       {e}
                     </button>
                   ))}
+                </div>
+              )}
+              {replying && (
+                <div className="mb-1 flex items-center gap-2 rounded-md bg-paper-2 px-2 py-1 text-[12.5px] text-ink-2" data-testid="im-replying">
+                  <Quote className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate">
+                    引用 {replying.senderName}：{replying.kind === 'text' ? replying.body : replying.kind === 'image' ? '[图片]' : `[文件] ${replying.attachment?.fileName ?? ''}`}
+                  </span>
+                  <button type="button" className="tap relative shrink-0 text-ink-3" aria-label="不引用了" onClick={() => setReplying(null)} data-testid="im-replying-cancel">
+                    <X className="size-4" />
+                  </button>
                 </div>
               )}
               <Textarea
@@ -729,6 +786,29 @@ function ImChatPage({ id }: { id: number }) {
         <p className="text-[14px] text-ink-2">确定退出「{d?.title}」吗？</p>
       </Dialog>
       <ReceiptDialog messageId={receiptOf} detail={d} reads={reads} onClose={() => setReceiptOf(null)} />
+      {d && (
+        <ChatMenu
+          open={menu}
+          detail={d}
+          onClose={() => setMenu(false)}
+          onPrefs={(p) => {
+            qc.setQueryData<ImConversationDetail>(['oa', 'im', 'conv', id], (x) => (x ? { ...x, ...p } : x));
+            void qc.invalidateQueries({ queryKey: LIST_KEY });
+          }}
+          onCleared={() => {
+            setMenu(false);
+            setMessages([]);
+            setHasMore(false);
+            setReplying(null);
+            void qc.invalidateQueries({ queryKey: LIST_KEY });
+          }}
+          onHidden={() => {
+            setMenu(false);
+            void qc.invalidateQueries({ queryKey: LIST_KEY });
+            void navigate('/oa/im');
+          }}
+        />
+      )}
       {d?.kind === 'group' && (
         <GroupSettingsDialog
           open={settings}
@@ -783,6 +863,8 @@ function Bubble({
   receipt,
   onReceipt,
   onRevoke,
+  onReply,
+  onHide,
 }: {
   m: ImMessage;
   mine: boolean;
@@ -791,6 +873,10 @@ function Bubble({
   receipt: { text: string; done: boolean; clickable: boolean } | null;
   onReceipt: () => void;
   onRevoke: () => void;
+  /** 引用回复（CH5）；解散了的群没有 */
+  onReply?: () => void;
+  /** 删除这一条（CH4，只删自己看到的） */
+  onHide: () => void;
 }) {
   if (m.kind === 'system') return <p className="text-center text-[12px] text-ink-3">{m.body}</p>;
   if (m.revoked) {
@@ -803,32 +889,38 @@ function Bubble({
   const canRevoke = mine && Date.now() - new Date(m.createdAt).getTime() < IM_REVOKE_MINUTES * 60_000;
   const atMe = !mine && (m.mentionAll || m.mentions.includes(me));
   return (
-    <div className={cn('flex flex-col gap-1', mine ? 'items-end' : 'items-start')} data-testid={`im-msg-${m.id}`}>
-      <span className="text-[12px] text-ink-3">
-        {!mine && group ? `${m.senderName} · ` : ''}
-        {timeText(m.createdAt)}
-        {atMe && (
-          <Badge tone="clay" className="ml-1">
-            @我
-          </Badge>
-        )}
-      </span>
-      <div className={cn('max-w-[80%] rounded-lg px-3 py-2 text-[14px] break-words whitespace-pre-wrap', mine ? 'bg-pine text-white' : 'bg-paper-2 text-ink')}>
-        {m.kind === 'text' ? (
-          m.body
-        ) : m.attachment?.isImage ? (
-          <a href={m.attachment.url} target="_blank" rel="noreferrer">
-            <img src={m.attachment.thumbUrl ?? m.attachment.url} alt={m.attachment.fileName} className="max-h-48 rounded-md" />
-          </a>
-        ) : m.attachment ? (
-          <a href={m.attachment.url} className="flex items-center gap-2 underline" download>
-            <FileText className="size-4" />
-            {m.attachment.fileName}
-            <span className="num text-[12px] opacity-80">{Math.max(1, Math.round(m.attachment.sizeBytes / 1024))} KB</span>
-          </a>
-        ) : null}
-      </div>
-      {(receipt || canRevoke) && (
+    <div className={cn('group flex gap-2', mine && 'flex-row-reverse')} data-testid={`im-msg-${m.id}`}>
+      {!mine && <Face url={m.senderAvatarUrl} name={m.senderName} size="sm" />}
+      <div className={cn('flex min-w-0 flex-1 flex-col gap-1', mine ? 'items-end' : 'items-start')}>
+        <span className="text-[12px] text-ink-3">
+          {!mine && group ? `${m.senderName} · ` : ''}
+          {timeText(m.createdAt)}
+          {atMe && (
+            <Badge tone="clay" className="ml-1">
+              @我
+            </Badge>
+          )}
+        </span>
+        <div className={cn('max-w-[80%] rounded-lg px-3 py-2 text-[14px] break-words whitespace-pre-wrap', mine ? 'bg-pine text-white' : 'bg-paper-2 text-ink')}>
+          {m.reply && (
+            <span className={cn('mb-1 block border-l-2 pl-2 text-[12.5px]', mine ? 'border-white/60 text-white/85' : 'border-line-strong text-ink-3')} data-testid={`im-reply-${m.id}`}>
+              {m.reply.senderName}：{m.reply.preview}
+            </span>
+          )}
+          {m.kind === 'text' ? (
+            m.body
+          ) : m.attachment?.isImage ? (
+            <a href={m.attachment.url} target="_blank" rel="noreferrer">
+              <img src={m.attachment.thumbUrl ?? m.attachment.url} alt={m.attachment.fileName} className="max-h-48 rounded-md" />
+            </a>
+          ) : m.attachment ? (
+            <a href={m.attachment.url} className="flex items-center gap-2 underline" download>
+              <FileText className="size-4" />
+              {m.attachment.fileName}
+              <span className="num text-[12px] opacity-80">{Math.max(1, Math.round(m.attachment.sizeBytes / 1024))} KB</span>
+            </a>
+          ) : null}
+        </div>
         <span className="flex items-center gap-1">
           {receipt &&
             (receipt.clickable ? (
@@ -850,8 +942,164 @@ function Bubble({
               撤回
             </Button>
           )}
+          {/* 宽屏鼠标移上来才出，手机上一直在 */}
+          <span className="flex items-center gap-1 md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100">
+            {onReply && (
+              <Button size="sm" variant="ghost" onClick={onReply} data-testid={`im-reply-btn-${m.id}`}>
+                引用
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={onHide} data-testid={`im-hide-${m.id}`}>
+              删除
+            </Button>
+          </span>
         </span>
-      )}
+      </div>
     </div>
+  );
+}
+
+function IconButtonMore({ className, onClick }: { className?: string; onClick: () => void }) {
+  return (
+    <Button size="sm" variant="ghost" className={className} icon={<MoreHorizontal className="size-4" />} aria-label="聊天设置" onClick={onClick} data-testid="im-menu">
+      <span className="max-sm:hidden">更多</span>
+    </Button>
+  );
+}
+
+/**
+ * 会话的「更多」（CH2、CH3、CH7，只对自己）：置顶、免打扰、查找聊天记录、清空聊天记录、删除聊天。
+ * 清空、删除先问一句（点两次），以前的消息对自己不再显示，别人不受影响
+ */
+function ChatMenu({
+  open,
+  detail,
+  onClose,
+  onPrefs,
+  onCleared,
+  onHidden,
+}: {
+  open: boolean;
+  detail: ImConversationDetail;
+  onClose: () => void;
+  onPrefs: (p: ImPrefs) => void;
+  onCleared: () => void;
+  onHidden: () => void;
+}) {
+  const toast = useToast();
+  const [busy, setBusy] = useState('');
+  const [confirm, setConfirm] = useState<'' | 'clear' | 'hide'>('');
+  const [q, setQ] = useState('');
+  const [found, setFound] = useState<ImMessage[] | null>(null);
+  const base = `/api/oa/im/conversations/${detail.id}`;
+  const run = async (key: string, fn: () => Promise<void>) => {
+    setBusy(key);
+    try {
+      await fn();
+    } catch (e) {
+      toast({ tone: 'error', title: '没有办成', body: errorMessage(e) });
+    } finally {
+      setBusy('');
+    }
+  };
+  const close = () => {
+    setConfirm('');
+    setFound(null);
+    setQ('');
+    onClose();
+  };
+  return (
+    <Dialog open={open} onClose={close} title="聊天设置" description="只对你自己生效，别人不受影响">
+      <div className="space-y-4" data-testid="im-menu-dialog">
+        <div className="grid grid-cols-2 gap-2">
+          <Button
+            variant={detail.pinned ? 'primary' : 'secondary'}
+            icon={<Pin className="size-4" />}
+            loading={busy === 'pin'}
+            onClick={() => void run('pin', async () => onPrefs(await api.put<ImPrefs>(`${base}/prefs`, { pinned: !detail.pinned })))}
+            data-testid="im-menu-pin"
+          >
+            {detail.pinned ? '取消置顶' : '置顶聊天'}
+          </Button>
+          <Button
+            variant={detail.muted ? 'primary' : 'secondary'}
+            icon={<BellOff className="size-4" />}
+            loading={busy === 'mute'}
+            onClick={() => void run('mute', async () => onPrefs(await api.put<ImPrefs>(`${base}/prefs`, { muted: !detail.muted })))}
+            data-testid="im-menu-mute"
+          >
+            {detail.muted ? '取消免打扰' : '消息免打扰'}
+          </Button>
+        </div>
+        <Field label="查找聊天记录">
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!q.trim()) return;
+              void run('find', async () => setFound((await api.get<ImMessagePage>(`${base}/messages?q=${encodeURIComponent(q.trim())}`)).messages));
+            }}
+          >
+            <Input value={q} onChange={(e) => setQ(e.target.value.slice(0, 30))} placeholder="输入要找的字" aria-label="要找的字" data-testid="im-menu-find" />
+            <Button type="submit" variant="secondary" icon={<Search className="size-4" />} loading={busy === 'find'} disabled={!q.trim()}>
+              找
+            </Button>
+          </form>
+        </Field>
+        {found && (
+          <ul className="max-h-60 divide-y divide-line overflow-y-auto overscroll-contain rounded-md border border-line" data-testid="im-menu-found">
+            {found.length === 0 && <li className="px-3 py-3 text-[13px] text-ink-3">没有找到</li>}
+            {found.map((m) => (
+              <li key={m.id} className="px-3 py-2 text-[13px]">
+                <span className="text-[12px] text-ink-3">
+                  {m.senderName} · {timeText(m.createdAt)}
+                </span>
+                <p className="break-words whitespace-pre-wrap text-ink">{m.body}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="grid grid-cols-2 gap-2 border-t border-line pt-4">
+          <Button
+            variant={confirm === 'clear' ? 'danger' : 'secondary'}
+            loading={busy === 'clear'}
+            onClick={() =>
+              confirm === 'clear'
+                ? void run('clear', async () => {
+                    await api.post(`${base}/clear`, {});
+                    setConfirm('');
+                    onCleared();
+                  })
+                : setConfirm('clear')
+            }
+            data-testid="im-menu-clear"
+          >
+            {confirm === 'clear' ? '确定清空？' : '清空聊天记录'}
+          </Button>
+          <Button
+            variant={confirm === 'hide' ? 'danger' : 'secondary'}
+            loading={busy === 'hide'}
+            onClick={() =>
+              confirm === 'hide'
+                ? void run('hide', async () => {
+                    await api.post(`${base}/hide`, {});
+                    setConfirm('');
+                    onHidden();
+                  })
+                : setConfirm('hide')
+            }
+            data-testid="im-menu-hide"
+          >
+            {confirm === 'hide' ? '确定删除？' : '删除聊天'}
+          </Button>
+        </div>
+        {confirm && (
+          <p className="text-[12.5px] text-ink-3">
+            {confirm === 'clear' ? '以前的消息你这边不再显示，会话还在。' : `会话从你的列表里拿掉，以前的消息不再显示；之后有新消息会重新出现。${detail.kind === 'group' ? '你照旧是群成员。' : ''}`}
+            再点一次确认。
+          </p>
+        )}
+      </div>
+    </Dialog>
   );
 }

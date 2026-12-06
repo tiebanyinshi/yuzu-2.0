@@ -20,10 +20,7 @@ export interface MyProfile {
   avatarUrl: string | null;
 }
 
-/** 换头像：PUT /api/oa/me/avatar（图片先传成附件；小程序先裁成 1:1）。恢复成姓名头像：DELETE /api/oa/me/avatar */
-export interface AvatarInput {
-  imageId: number;
-}
+/** 换头像：PUT /api/oa/me/avatar（图片先传成附件；小程序先裁成 1:1）。恢复成姓名头像：POST /api/oa/me/avatar/reset */
 export interface AvatarResult {
   avatarUrl: string | null;
 }

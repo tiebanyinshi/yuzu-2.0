@@ -1,6 +1,6 @@
 // WCP 个人资料与头像（店主 2026-12-06 CH1、CH6，docs/PENDING_DECISIONS.md；docs/OA.md 第 17 节）：
 //   · GET /api/oa/me/profile：本人的资料（只读，有误找人事在后台改）：姓名、工号、部门（从最上级到本部门）、岗位、职务与职级、手机号、入职日期、门店、头像。
-//   · PUT /api/oa/me/avatar { imageId }：换头像（图片先传成 OA 附件，小程序先裁成 1:1）；DELETE：恢复成姓名头像。都记审计。
+//   · PUT /api/oa/me/avatar { imageId }：换头像（图片先传成 OA 附件，小程序先裁成 1:1）；POST /api/oa/me/avatar/reset：恢复成姓名头像。都记审计。
 //     头像图片的附件 ref_type = oa_avatar：在职员工都看得到（通讯录、聊天里显示）；换下来的旧图片删掉。
 // 加锁（docs/LOCKING.md「即时通讯」）：换头像 = 新图片的附件行（bindAttachments 锁）→ 本人的头像行（upsert）→ 删旧图片的附件行。
 
@@ -78,7 +78,7 @@ export function registerOaProfileRoutes(app: FastifyInstance, { sql }: Deps) {
   });
 
   // 恢复成姓名头像：没换过的照常成功
-  app.delete('/api/oa/me/avatar', { preHandler: auth }, async (req): Promise<AvatarResult> => {
+  app.post('/api/oa/me/avatar/reset', { preHandler: auth }, async (req): Promise<AvatarResult> => {
     const me = req.actor.id;
     await sql.begin(async (tx) => {
       const [cur] = await tx<{ attachmentId: number }[]>`DELETE FROM oa_staff_avatars WHERE staff_id = ${me} RETURNING attachment_id`;
