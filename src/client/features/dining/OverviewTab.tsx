@@ -15,6 +15,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Skeleton } from '../../components/ui';
 import { BuffetTrays } from './BuffetTrays';
 import { diningTabPath } from './diningTabs';
+import { KitchenOpsPanel } from './kitchenOps';
 import { WastePanelBody } from './KitchenWaste';
 import { PrepBoard } from './PrepBoard';
 
@@ -237,6 +238,14 @@ export function OverviewTab() {
 
   return (
     <div className="mx-auto grid max-w-[1440px] gap-6 p-5 md:p-7 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" data-testid="kitchen-overview">
+      {/* 没收到结果的损耗、备菜操作（本人的）：只能原样重提（kitchenOps.tsx） */}
+      <KitchenOpsPanel
+        className="xl:col-span-2"
+        onSettled={() => {
+          prep.retry();
+          waste.retry();
+        }}
+      />
       <div className="min-w-0 space-y-6">
         <Panel
           icon={<ChefHat className="size-5" />}

@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { CircleCheck, Clock3, Plus, Trash2 } from 'lucide-react';
 import { prepRemainingMinutes, prepRemainingText, prepState, shelfText, type PrepBatch, type PrepItem, type PrepState } from '@shared/kitchen-waste';
 import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
+import { useKitchenOp } from './kitchenOps';
 import { cn, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { Button } from '../../components/ui';
@@ -19,16 +20,6 @@ const STYLE: Record<PrepState | 'idle', { tile: string; text: string; bar: strin
 };
 
 const leftRatio = (b: PrepBatch, now: number) => Math.max(0, Math.min(1, prepRemainingMinutes(b, now) / b.shelfMinutes));
-
-/** 同一个编号原样再发一次（没收到结果时） */
-async function postTwice<T>(url: string, body: unknown): Promise<T> {
-  try {
-    return await api.post<T>(url, body);
-  } catch (e) {
-    if (!(e instanceof UncertainError)) throw e;
-    return api.post<T>(url, body);
-  }
-}
 
 export function PrepBoard({ items, now, onChange }: { items: PrepItem[]; now: number; onChange: (next: PrepItem[]) => void }) {
   const [openId, setOpenId] = useState<number | null>(null);
@@ -75,12 +66,14 @@ export function PrepBoard({ items, now, onChange }: { items: PrepItem[]; now: nu
 
 function PrepDialog({ item, now, onClose, onChange }: { item: PrepItem | null; now: number; onClose: () => void; onChange: (next: PrepItem[]) => void }) {
   const toast = useToast();
+  const sendOp = useKitchenOp();
   const [busy, setBusy] = useState<string | null>(null);
 
-  const run = async (tag: string, url: string, body: unknown, done: string) => {
+  const run = async (tag: string, url: string, body: { clientKey: string; kind?: string }, done: string) => {
     setBusy(tag);
     try {
-      onChange(await postTwice<PrepItem[]>(url, body));
+      // 先存本机再发（kitchenOps.tsx）：没收到结果的留在本机，后厨总览上方原样重提，不会多做一批、多记一条损耗
+      onChange(await sendOp<PrepItem[]>(url, body));
       toast({ tone: 'success', title: done });
     } catch (e) {
       if (isRejected(e) && e.code === 'PREP_CLOSED') {
@@ -95,7 +88,7 @@ function PrepDialog({ item, now, onClose, onChange }: { item: PrepItem | null; n
       toast({
         tone: 'error',
         title: e instanceof UncertainError ? '不确定记上没有' : '没记上',
-        body: e instanceof UncertainError ? '网络恢复后这一格会按服务端的结果刷新；看到已经记上就不要再点' : errorMessage(e),
+        body: e instanceof UncertainError ? '已存在这台机器上：后厨总览上方「没收到结果」里原样重提，确认以前别再点一次' : errorMessage(e),
       });
     } finally {
       setBusy(null);

@@ -8,6 +8,7 @@ import { ArrowDownToLine, Bug, CookingPot, Hourglass, Recycle, Search, Undo2, ty
 import { formatQty } from '@shared/quantity';
 import { MAX_WASTE_PORTIONS, WASTE_REASON_LABELS, WASTE_REASONS, WASTE_SUBJECT_LABELS, type WasteDay, type WasteOptions, type WasteReason, type WasteRecord } from '@shared/kitchen-waste';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { KitchenOpsPanel, useKitchenOp } from './kitchenOps';
 import { cn, uuid } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Dialog } from '../../components/Overlay';
@@ -172,7 +173,7 @@ export function WasteDialog({ reason, onClose, onSaved }: { reason: WasteReason 
   const [hint, setHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // 还不确定的那一次：同一个编号与原请求（只能原样再发）
-  const [pending, setPending] = useState<{ body: Record<string, unknown> } | null>(null);
+  const [pending, setPending] = useState<{ body: Record<string, unknown> & { clientKey: string } } | null>(null);
 
   const loadOpts = async () => {
     setOptsFailed(false);
@@ -206,16 +207,12 @@ export function WasteDialog({ reason, onClose, onSaved }: { reason: WasteReason 
     return t ? all.filter((c) => c.name.includes(t)) : all;
   }, [opts, subject, term]);
 
-  const send = async (body: Record<string, unknown>) => {
+  const sendOp = useKitchenOp();
+  const send = async (body: Record<string, unknown> & { clientKey: string }) => {
     setBusy(true);
     try {
-      let day: WasteDay;
-      try {
-        day = await api.post<WasteDay>('/api/kitchen/waste', body);
-      } catch (e) {
-        if (!(e instanceof UncertainError)) throw e;
-        day = await api.post<WasteDay>('/api/kitchen/waste', body); // 同一个编号原样再发一次（服务端只记一条）
-      }
+      // 先存本机再发（kitchenOps.tsx）；没收到结果的留在本机，弹窗不关、只能原样再发，关了也能在上方原样重提
+      const day = await sendOp<WasteDay>('/api/kitchen/waste', body);
       onSaved(day);
       toast({ tone: 'success', title: `记下了：${String(body.name)}`, body: day.records[0]?.deducted ? '会从库存里扣掉' : undefined });
       onClose();
@@ -245,7 +242,7 @@ export function WasteDialog({ reason, onClose, onSaved }: { reason: WasteReason 
   };
 
   const close = () => {
-    if (pending) toast({ tone: 'info', title: '刚才那一笔还不确定记上没有', body: '等网络好了看「今天」的记录里有没有，有了就不要再记；记多了可以撤销' });
+    if (pending) toast({ tone: 'info', title: '刚才那一笔还不确定记上没有', body: '已存在这台机器上：后厨总览上方「没收到结果」里原样重提，确认以前别另外再记同一笔' });
     onClose();
   };
 
@@ -285,6 +282,7 @@ export function WasteDialog({ reason, onClose, onSaved }: { reason: WasteReason 
         )
       }
     >
+      {!pending && <KitchenOpsPanel className="mb-4" />}
       {optsFailed ? (
         <LoadFailed title="能选的菜和原料没取回来" onRetry={() => void loadOpts()} />
       ) : !opts ? (
