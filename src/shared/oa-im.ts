@@ -45,6 +45,11 @@ export interface ImConversationItem {
   /** 最后一条消息的摘要（撤回的写「某某撤回了一条消息」） */
   preview: string;
   lastMessageAt: string;
+  /**
+   * 会话现在的最新一条消息编号（没有消息为 0）：列表上左滑删除、清空时当 `upTo`（列表显示到这一条，之后来的新消息不清）。
+   * 服务端总会给；可选是为了旧的调用方（员工小程序）不用跟着改
+   */
+  lastMessageId?: number;
   unread: number;
   /** 读到的位置之后有人 @ 我（或 @所有人） */
   mentioned: boolean;

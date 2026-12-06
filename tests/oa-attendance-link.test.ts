@@ -217,11 +217,14 @@ describe('OA-13 考勤与审批联动', () => {
     await punch(emp.late!, D, '18:05');
     await settle(D, '21:00');
     at(D, '21:05');
+    // 结算看着是迟到，行里标出上班卡打在下班时段（页面据此给「补上班卡」）；只迟到一会儿的不标
+    expect(await rowOf(emp.forgot!)).toMatchObject({ missingIn: false, inCardInOutWindow: true });
+    expect(await rowOf(emp.late!)).toMatchObject({ inCardInOutWindow: false });
     expect(code(await post(emp.late!, 'makeup', { date: D, shiftId, kind: '上班卡', reason: '迟到了想补' }))).toBe('MAKEUP_NOT_NEEDED');
     const a = await submit(emp.forgot!, 'makeup', { date: D, shiftId, kind: '上班卡', reason: '早上忘打了' });
     expect(a.form.lateInAt).toBe('18:01');
     await approved(a);
-    expect(await rowOf(emp.forgot!)).toMatchObject({ status: 'normal', missingIn: false, lateMinutes: 0, inAt: { date: D, time: '09:00' } });
+    expect(await rowOf(emp.forgot!)).toMatchObject({ status: 'normal', missingIn: false, lateMinutes: 0, inAt: { date: D, time: '09:00' }, inCardInOutWindow: false });
     const punches = (await api(ctx.app, ctx.owner, 'GET', `/api/oa/attendance/punches?date=${D}`)).body as PunchDay;
     const mine = punches.records.filter((p) => p.staffId === emp.forgot!.id);
     // 原来那张不删不改（只追加），补的那张写明原上班卡的钟点
