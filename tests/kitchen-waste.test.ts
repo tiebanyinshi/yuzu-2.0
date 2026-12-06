@@ -137,6 +137,40 @@ describe('损耗快记', () => {
   });
 });
 
+describe('撤销已入账的损耗（8.4.7 验收 P1，#269）', () => {
+  it('扣料已合成耗用单以后当天撤销：下一轮原仓补回，原单整张冲销、有反向流水；同一张单里没撤销的照扣；重复撤销、连跑几轮不多补', async () => {
+    const before = await stock(mat['草莓']!);
+    // 同一轮里两条：一条以后撤销，一条留着
+    const a = await waste({ reason: 'spoiled', subject: 'material', subjectId: mat['草莓'], qtyMilli: q(3) });
+    const aId = a.body.records[0]!.id;
+    await waste({ reason: 'dropped', subject: 'material', subjectId: mat['草莓'], qtyMilli: q(1) });
+    await run();
+    expect(await stock(mat['草莓']!)).toBe(before - q(4));
+    const [batch] = await ctx.sql<{ docId: number }[]>`
+      SELECT b.inv_doc_id AS doc_id FROM stock_usage_events e JOIN stock_usage_batches b ON b.id = e.batch_id WHERE e.waste_id = ${aId} AND e.sign = 1`;
+    expect(batch).toBeTruthy();
+
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${aId}/void`, { reason: '记错了' })).status).toBe(200);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${aId}/void`, { reason: '再点一次' })).status).toBe(200);
+    // 撤销以后第一轮：补回撤销的 3，没撤销的 1 照扣
+    await run();
+    expect(await stock(mat['草莓']!)).toBe(before - q(1));
+    const [doc] = await ctx.sql<{ status: string }[]>`SELECT status FROM inv_docs WHERE id = ${batch!.docId}`;
+    expect(doc!.status).toBe('voided');
+    const back = await ctx.sql<{ qty: number }[]>`SELECT qty_delta_milli AS qty FROM stock_moves WHERE doc_id = ${batch!.docId} AND move_type = 'void'`;
+    expect(back.reduce((n, m) => n + Number(m.qty), 0)).toBe(q(4));
+    // 再跑几轮、并发跑：不多补也不多扣
+    await Promise.all([run(), run()]);
+    await run();
+    expect(await stock(mat['草莓']!)).toBe(before - q(1));
+    // 撤销的那条（正、负各一行）不再挂着待扣：和同一样物料别的事件按净数一起处理完了
+    const states = await ctx.sql<{ state: string }[]>`SELECT state FROM stock_usage_events WHERE waste_id = ${aId} ORDER BY id`;
+    expect(states).toHaveLength(2);
+    expect(states.every((x) => x.state !== 'pending')).toBe(true);
+    expect((await ctx.sql`SELECT 1 FROM stock_usage_events WHERE kind = 'waste' AND state = 'pending'`).length).toBe(0);
+  });
+});
+
 describe('备菜到期', () => {
   type Admin = PrepItem[];
   it('后台一键加常用的（重发不多加），改能放多久；前台账号不能改', async () => {

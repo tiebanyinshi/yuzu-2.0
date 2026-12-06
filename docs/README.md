@@ -120,7 +120,7 @@
 - [`GIFTS_V819.md`](GIFTS_V819.md)：8.1.9 · 全局签赠（签赠券、授权人、签赠台账）
 - [`HARDWARE.md`](HARDWARE.md)：硬件连接（飞书需求 RQ-001，v0.7.21，迁移 `038`）
 - [`INTEGRATIONS_V8021.md`](INTEGRATIONS_V8021.md)：8.0.21 设计 · 对外接口（支付直连、平台验券、OTA、开票与银企直连的适配器）
-- [`KITCHEN_OVERVIEW.md`](KITCHEN_OVERVIEW.md)：后厨总览（8.3.89 起，店主 2026-12-05；8.4.5 加损耗快记、备菜到期）
+- [`KITCHEN_OVERVIEW.md`](KITCHEN_OVERVIEW.md)：后厨总览（8.3.89 起，店主 2026-12-05；8.4.7 加损耗快记、备菜到期）
 - [`LEDGER.md`](LEDGER.md)：采购台账、四个视图与 12 条账目自检（v0.7.9，飞书需求 RQ-005 第三步）
 - [`LEGACY_LEDGER.md`](LEGACY_LEDGER.md)：8–10 月旧账只读对照（v0.7.10，飞书需求 RQ-005 收尾）
 - [`LINGYU_AUDIT_V8137.md`](LINGYU_AUDIT_V8137.md)：8.1.37 对照「领浴」问题表：修缺陷、加防护
@@ -430,5 +430,6 @@
 - [`releases/v8.3.92.md`](releases/v8.3.92.md)：v8.3.92 · WCP 选人：按部门找、直接搜名字
 - [`releases/v8.4.1.md`](releases/v8.4.1.md)：v8.4.1 · WCP 考勤：忘打上班卡（AT5 可补上班卡、AT6 打卡先问）
 - [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
+- [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时
 
 <!-- docs-index:end -->
