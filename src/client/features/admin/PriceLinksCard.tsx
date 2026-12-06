@@ -1,6 +1,9 @@
 // 价目表第四批：对接收银项目（docs/PRICE_CATALOG.md 第 6 节，PC17、PC18）。看生效中的价目表时显示在「全品类价目表」页里：
 // 价目表的每一项对上一个收银项目以后，切换生效、回滚、改价都把价格写到那个收银项目上——前台开单、房态点单、房态中心登记、
 // 点单页取的就是价目表的价；后台价目里不能再另改它的价（PRICE_LINKED）。
+// 1206-03（店主 2026-12-06「用最少的操作步骤完成配置」）：条目保存就同步到收银项目（切换生效、改生效中的价目时自动对上或新建），
+// 这里默认只列「没同步上的」——该建收银项目却没对上的、价不一致的、对上的收银项目停用了的、对接对不上在用项的；都同步了只写一句。
+// 「全部」照旧能看、能改对接。房型、服务费这些本来就不建收银项目的不算没同步；门票、夜间票、餐票不在价目表里管（不会出现）。
 // 「按名称自动对接」只对名称恰好对上一个收银项目的；其余的逐项「对接」选收银项目，或「取消」。
 // 写操作带操作编号；结果不确定的在页面上方查回、重提或确认作废（类型 price_link），确认之前这里的按钮都不能点。
 
@@ -8,7 +11,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link2, Wand2 } from 'lucide-react';
 import { PRICE_TIER_LABELS, type TierPrice } from '@shared/catalog';
-import { PRICE_SHEET_NAMES, matchesPriceSearch, priceNameKey, priceText, type PriceCatalogEntry } from '@shared/price-catalog';
+import { PRICE_NOT_ITEM_KINDS, PRICE_SHEET_NAMES, matchesPriceSearch, priceNameKey, priceText, type PriceCatalogEntry } from '@shared/price-catalog';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
@@ -42,7 +45,7 @@ interface LinkResult {
 type Row = { key: string; entry: PriceCatalogEntry | null; link: PriceLink | undefined };
 type LiveRow = Row & { entry: PriceCatalogEntry };
 const nameOf = (r: Row) => r.entry?.name ?? r.key.split('|').at(-1) ?? r.key;
-type Show = 'all' | 'linked' | 'unlinked';
+type Show = 'pending' | 'all';
 
 const linksKey = ['price-catalog', 'links'] as const;
 const tiersText = (prices: TierPrice[]) => (prices.length === 1 ? formatYuan(prices[0]!.price) : prices.map((p) => `${PRICE_TIER_LABELS[p.tier]} ${formatYuan(p.price)}`).join(' / '));
@@ -53,13 +56,21 @@ function agrees(e: PriceCatalogEntry, prices: TierPrice[]): boolean | null {
   if (e.priceMode === 'dual') return at('professional') === e.priceCents && at('premium') === e.price2Cents;
   return prices.length > 0 && prices.every((p) => p.price === e.priceCents);
 }
+/** 价目表里能卖、该有收银项目的（与服务端落库同一个口径：在用、可以下单、有价，且不是房型、服务费这类不建项目的） */
+const wantsItem = (e: PriceCatalogEntry) => e.active && e.orderable && e.priceMode !== 'none' && e.priceCents !== null && !PRICE_NOT_ITEM_KINDS.has(e.kind);
+/** 没同步上的：对接对不上在用项、价不一致、该有收银项目却没对上或对上的停用了 */
+function unsynced(r: Row): boolean {
+  if (!r.entry) return true;
+  if (r.link) return agrees(r.entry, r.link.prices) === false || (!r.link.itemActive && wantsItem(r.entry));
+  return wantsItem(r.entry);
+}
 
 export function PriceLinksCard({ entries }: { entries: PriceCatalogEntry[] }) {
   const qc = useQueryClient();
   const session = useSession();
   const links = useQuery({ queryKey: linksKey, queryFn: () => api.get<PriceLink[]>('/api/admin/price-catalog/links') });
   const pending = useErpRecorded(PENDING_TYPES).length > 0;
-  const [show, setShow] = useState<Show>('all');
+  const [show, setShow] = useState<Show>('pending');
   const [q, setQ] = useState('');
   const [picking, setPicking] = useState<LiveRow | null>(null);
   const [busy, setBusy] = useState(false);
@@ -73,11 +84,11 @@ export function PriceLinksCard({ entries }: { entries: PriceCatalogEntry[] }) {
     const orphans = (links.data ?? []).filter((l) => !liveKeys.has(l.entryKey)).map((l) => ({ key: l.entryKey, entry: null, link: l }));
     return [...orphans, ...live];
   }, [entries, links.data]);
-  const linkedCount = rows.filter((r) => r.entry && r.link).length;
-  const liveCount = rows.filter((r) => r.entry).length;
-  const orphanCount = rows.length - liveCount;
+  const pendingRows = rows.filter(unsynced);
+  const syncedCount = rows.filter((r) => r.entry && r.link && !unsynced(r)).length;
+  const canAuto = pendingRows.some((r) => r.entry && !r.link);
   const matches = (r: Row) => (r.entry ? matchesPriceSearch(r.entry, q) : nameOf(r).replace(/\s+/g, '').toLowerCase().includes(q.replace(/\s+/g, '').toLowerCase()));
-  const shown = rows.filter((r) => (show === 'linked' ? r.link : show === 'unlinked' ? !r.link : true) && matches(r));
+  const shown = (show === 'pending' ? pendingRows : rows).filter(matches);
 
   const send = async (path: 'links' | 'links/auto', body: Record<string, unknown>, summary: string) => {
     setBusy(true);
@@ -188,7 +199,8 @@ export function PriceLinksCard({ entries }: { entries: PriceCatalogEntry[] }) {
     <Card className="p-5" data-testid="price-links">
       <SectionTitle
         aside={
-          !pending && (
+          !pending &&
+          canAuto && (
             <Button
               size="sm"
               variant="secondary"
@@ -204,27 +216,33 @@ export function PriceLinksCard({ entries }: { entries: PriceCatalogEntry[] }) {
       >
         <span className="flex items-center gap-2">
           <Link2 className="size-4" />
-          对接收银项目
-          <span className="text-[12.5px] font-normal text-ink-3" data-testid="price-links-count">
-            已对接 {linkedCount} / {liveCount} 项{orphanCount > 0 ? `，另有 ${orphanCount} 个对接没对上在用项` : ''}
-          </span>
+          同步到收银
+          {links.data && (
+            <span className={`text-[12.5px] font-normal ${pendingRows.length ? 'font-bold text-clay' : 'text-pine'}`} data-testid="price-links-count">
+              {pendingRows.length ? `没同步上的 ${pendingRows.length} 项` : `${syncedCount} 项都已同步`}
+            </span>
+          )}
         </span>
       </SectionTitle>
-      <p className="mt-1 text-[12.5px] text-ink-3">对接以后，前台开单、房态点单、房态中心登记取的就是价目表的价；切换生效、回滚、改价都会同步过去，后台价目里不能再另改它的价。已开的单不变。</p>
+      <p className="mt-1 text-[12.5px] text-ink-3">
+        条目保存就同步：生效中的价目表改价、新增、停用，收银项目跟着变（前台开单、房态中心登记、点单页取的就是这个价），后台价目里不能再另改它的价；已开的单不变。这里只列没同步上的，逐项对接或取消。
+      </p>
       {message && <Notice tone={message.tone} title={message.text} className="mt-3" data-testid="price-links-message" />}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Segmented
           size="sm"
           value={show}
-          onChange={setShow}
+          onChange={(v) => {
+            setShow(v);
+            setQ('');
+          }}
           ariaLabel="看哪些"
           options={[
+            { value: 'pending', label: `没同步上的 ${pendingRows.length}` },
             { value: 'all', label: '全部' },
-            { value: 'linked', label: '已对接' },
-            { value: 'unlinked', label: '未对接' },
           ]}
         />
-        <Input className="max-w-xs" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜价目项目" aria-label="搜对接的价目项目" />
+        {(show === 'all' || pendingRows.length > 10) && <Input className="max-w-xs" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜价目项目" aria-label="搜对接的价目项目" />}
       </div>
       {links.isPending ? (
         <Skeleton className="mt-3 h-40" />
@@ -238,7 +256,7 @@ export function PriceLinksCard({ entries }: { entries: PriceCatalogEntry[] }) {
           rows={shown.slice(0, 200)}
           rowKey={(r) => r.key}
           rowTestId={() => 'price-link-row'}
-          empty="没有符合条件的项"
+          empty={show === 'pending' && !q ? '都已同步，没有要处理的' : '没有符合条件的项'}
           testId="price-links-table"
         />
       )}

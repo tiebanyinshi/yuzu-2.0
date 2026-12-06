@@ -12,7 +12,7 @@ import {
   PRICE_KIND_LABELS,
   PRICE_SHEET_KINDS,
   PRICE_SHEET_NAMES,
-  PRICE_SHEETS,
+  PRICE_ADDABLE_SHEETS,
   PRICE_VENUE_LABELS,
   derivedMainPrice,
   priceChangeLines,
@@ -274,7 +274,7 @@ export function PriceEntryDialog({
           <>
             <Field label="工作表" htmlFor="pe-sheet">
               <Select id="pe-sheet" value={form.sheet} onChange={(e) => changeSheet(e.target.value as PriceSheet)} data-testid="price-entry-sheet">
-                {PRICE_SHEETS.map((s) => (
+                {PRICE_ADDABLE_SHEETS.map((s) => (
                   <option key={s} value={s}>
                     {PRICE_SHEET_NAMES[s]}
                   </option>

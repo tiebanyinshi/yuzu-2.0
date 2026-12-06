@@ -8,6 +8,7 @@ import {
   priceEntryProblems,
   priceNameKey,
   MASSAGE_SECTIONS,
+  PRICE_MOVED_HINT,
   PRICE_ROOM_NUMBERS_MAX,
   PRICE_SHEET_NAMES,
   PRICE_VARIANTS_MAX,
@@ -211,6 +212,11 @@ function storeSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
     if (!type && !item && !priceText) continue;
     lastType = type;
     const sort = out.length + 1;
+    // 1206-03：门票、夜间票、餐票不在价目表里管（门票在「门票」页配、餐价在「餐段」配），这几行跳过、逐行提示，不挡导入
+    if (type === '门票' || type === '夜间票' || type === '餐票') {
+      ctx.warn(S, r, '类型', `「${type}」这一行没有导入：${PRICE_MOVED_HINT}`);
+      continue;
+    }
     if (type === '服务费') {
       const v = Number(half(priceText).replace('%', ''));
       const bp = priceText.includes('%') ? Math.round(v * 100) : Math.round(v * 10000);
@@ -218,40 +224,7 @@ function storeSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
       else out.push({ ...blank(S, 'service_fee', '服务费', r, sort), section: type, priceMode: 'rate', rateBp: bp, note: oneLine([note, time].filter(Boolean).join('；')) });
       continue;
     }
-    const cents = yuanToCents(priceText);
-    if (cents === null) {
-      ctx.error(S, r, '价格', priceText ? `价格「${oneLine(priceText)}」不对（写元，最多 2 位小数）` : '价格为空');
-      continue;
-    }
-    if (type === '门票') {
-      const minutes = minutesOf(item);
-      if (minutes === null) ctx.error(S, r, '项目', `门票时长「${item}」看不懂（写 12H、24H）`);
-      const meal = /含/.test(note) && !/不含/.test(note);
-      out.push({
-        ...single(blank(S, 'ticket', `${item} ${meal ? '含餐' : '不含餐'}`, r, sort), cents),
-        section: type,
-        durationMinutes: minutes,
-        includesMeal: meal,
-        unit: '张',
-        note: oneLine([note, time].filter(Boolean).join('；')),
-      });
-    } else if (type === '夜间票') {
-      const w = windowOf(item);
-      if (!w) ctx.error(S, r, '项目', `夜间票时段「${item}」看不懂（写 21点-次日11点）`);
-      out.push({
-        ...single(blank(S, 'night_ticket', '夜间票', r, sort), cents),
-        section: type,
-        windowStart: w?.[0] ?? null,
-        windowEnd: w?.[1] ?? null,
-        unit: '张',
-        // 备注写「早餐+夜宵」存成「含早餐+夜宵」；已经写了「含…」的不再加（导出再导入不会变成「含含…」）
-        note: oneLine([note && (note.startsWith('含') ? note : `含${note}`), time].filter(Boolean).join('；')),
-      });
-    } else if (type === '餐票') {
-      const w = windowOf(time);
-      if (!w) ctx.error(S, r, '时间', `供应时段「${oneLine(time)}」看不懂（写 7:30--10:00）`);
-      out.push({ ...single(blank(S, 'meal_ticket', item, r, sort), cents), section: type, windowStart: w?.[0] ?? null, windowEnd: w?.[1] ?? null, unit: '张', note });
-    } else ctx.error(S, r, '类型', `类型「${type}」不认识（门票、夜间票、餐票、服务费）`);
+    ctx.error(S, r, '类型', `类型「${type}」不认识（这张表只读服务费；门票、夜间票、餐票跳过）`);
   }
   return out;
 }
