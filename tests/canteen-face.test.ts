@@ -29,10 +29,14 @@ const B = axis(1);
 const NOBODY = axis(7);
 
 /** 模拟模式的一帧（JSON 当画面）：feature 是这张脸的特征 */
-const frame = (u: number, feature: number[] | null, opts: { faces?: number; x?: number } = {}) => {
+const frame = (u: number, feature: number[] | null, opts: { faces?: number; x?: number; extra?: { x: number; w: number }[] } = {}) => {
   const box = { x: opts.x ?? 120, y: 160, w: 240, h: 300 };
   const mock = {
-    faces: Array.from({ length: opts.faces ?? 1 }, () => ({ box, score: 0.95, landmarks: [] })),
+    // extra：画面里另外的脸（后面排队的、并排站的），放在主脸前面——模型给的顺序不一定主脸在前
+    faces: [
+      ...(opts.extra ?? []).map((e) => ({ box: { x: e.x, y: 120, w: e.w, h: e.w * 1.25 }, score: 0.9, landmarks: [] })),
+      ...Array.from({ length: opts.faces ?? 1 }, () => ({ box, score: 0.95, landmarks: [] })),
+    ],
     main: (opts.faces ?? 1) ? { sharpness: 120, brightness: 130, pose: { u, v: 0.55 } } : null,
     ...(feature ? { feature } : {}),
   };
@@ -45,7 +49,7 @@ const term = async <T = any>(k: string, method: 'GET' | 'POST', url: string, pay
 const faceAt = (k: string, frames: string[], clientKey = randomUUID()) => term<CanteenFaceResult>(k, 'POST', '/api/canteen-terminal/face', { clientKey, frames });
 const look = (f: number[]) => [frame(0, f), frame(0.01, null), frame(0.02, f)];
 const admin = <T = any>(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => api<T>(app, ctx.owner, method, url, payload);
-const atLunch = () => vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-05T12:00:00+08:00') });
+const atLunch = (day = '2026-12-05') => vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${day}T12:00:00+08:00`) });
 
 /** 新员工：系统账号 + 饭堂身份（对上），同意当前版本、动态录入（特征 f）、人事通过 */
 async function staffWithFace(username: string, empNo: string, f: number[]): Promise<Emp> {
@@ -156,6 +160,37 @@ describe('食堂刷脸核餐（8.3.87）', () => {
     // 一帧不够、五帧太多
     expect((await faceAt(key, [frame(0, B)])).status).toBe(400);
     expect(await checkinCount()).toBe(before);
+  });
+
+  it('自动刷脸（8.4.x）：后面排队的小脸不算（照常认跟前的人）；并排差不多大的两张脸还是不止一个人', async ({ onTestFinished }) => {
+    // 另一天的午餐：不占后面用例里这个人当天的那一笔
+    atLunch('2026-12-04');
+    onTestFinished(() => void vi.useRealTimers());
+    const before = await checkinCount();
+    // 主脸宽 240：180（四分之三）及以上算并排，不到的算后面排队的
+    const beside = { extra: [{ x: 420, w: 180 }] };
+    expect((await faceAt(key, [frame(0, B, beside), frame(0.01, null), frame(0.02, B)])).body).toMatchObject({ status: 'unrecognized', reason: 'many_faces' });
+    expect(await checkinCount()).toBe(before);
+    const behind = {
+      extra: [
+        { x: 460, w: 100 },
+        { x: 20, w: 170 },
+      ],
+    };
+    const r = await faceAt(key, [frame(0, B, behind), frame(0.01, null, behind), frame(0.02, B, behind)]);
+    expect(r.body, JSON.stringify(r.body)).toMatchObject({ status: 'ok', checkin: { name: 'face_b', method: 'face' } });
+    expect(await checkinCount()).toBe(before + 1);
+  });
+
+  it('找脸模型（自动刷脸在终端浏览器里用）：配对过的终端取得到，没钥匙的不给', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/canteen-terminal/face/detector', headers: { cookie: `yuzu_canteen_terminal=${key}` } });
+    expect(res.statusCode, res.body.slice(0, 200)).toBe(200);
+    expect(res.headers['content-type']).toBe('application/octet-stream');
+    expect(res.headers['cache-control']).toBe('private, max-age=86400');
+    // ONNX 模型文件：二百多 KB
+    expect(res.rawPayload.length).toBeGreaterThan(100_000);
+    expect((await app.inject({ method: 'GET', url: '/api/canteen-terminal/face/detector' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/api/canteen-terminal/face/detector', headers: { cookie: 'yuzu_canteen_terminal=not-a-key' } })).statusCode).toBe(401);
   });
 
   it('同意的是旧版同意书（没写食堂）、撤回了同意：不认', async ({ onTestFinished }) => {

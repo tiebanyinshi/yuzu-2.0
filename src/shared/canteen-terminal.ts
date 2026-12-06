@@ -62,7 +62,47 @@ export interface CanteenTerminalMe {
  * 分数要过门槛（比打卡严：取 minScore 与打卡门槛里大的那个），且第一名要比第二名高出 minMargin，不然当认不出、请扫饭卡码。
  * 画面不留（FV14）。
  */
-export const CANTEEN_FACE = { frames: 3, intervalMs: 250, minScore: 0.45, minMargin: 0.1, maxFrameBytes: 200_000 } as const;
+export const CANTEEN_FACE = {
+  frames: 3,
+  intervalMs: 250,
+  minScore: 0.45,
+  minMargin: 0.1,
+  maxFrameBytes: 200_000,
+  /**
+   * 后面排队的人不算（8.4.x，FV21）：认的是最大的那张脸（离镜头最近的人）；别的脸的宽不到它的这个倍数，当成后面排队、路过的，不算。
+   * 跟它差不多大的（并排站）还是「不止一个人」，请一个一个来
+   */
+  sideFaceRatio: 0.75,
+} as const;
+
+/**
+ * 自动刷脸（8.4.x，店主 2026-12-06「能改成自动检测人脸自动打卡吗」，docs/FACE_V2.md 第 11.2 节，FV20–FV24）：
+ * 终端的浏览器里跑找脸模型，有人站到摄像头前、站定了就自己抓帧交给门店系统，不用点「刷脸」。
+ * 浏览器里只管「什么时候抓」：是不是本人、记不记照旧由门店系统判。
+ */
+export const CANTEEN_FACE_AUTO = {
+  /** 多久找一次脸（毫秒）；一直没人时放慢 */
+  detectMs: 200,
+  idleDetectMs: 500,
+  /** 没人多久算闲着（放慢找脸） */
+  idleAfterMs: 10_000,
+  /** 脸的宽至少占画面宽的多少才算「站到跟前了」（约 70 厘米以内）；更远的只提示「请靠近一点」 */
+  minFaceRatio: 0.16,
+  /** 站定：主脸连续这么久没怎么动才抓帧（相邻两次找脸，脸的中心挪动不超过脸宽的 steadyMove） */
+  steadyMs: 400,
+  steadyMove: 0.25,
+  /** 换人：脸的中心一下子挪了超过脸宽的这个倍数，当成换了一个人 */
+  switchMove: 0.9,
+  /** 人走了：这么久没有够大的脸 */
+  leaveMs: 1200,
+  /** 同一个人没认出来再认几次、隔多久；还认不出就等他走开（请扫饭卡码），不一直试 */
+  retries: 1,
+  retryMs: 1500,
+  /** 刷脸出错（门店系统连不上、模型忙不过来）以后歇多久再自动试 */
+  errorPauseMs: 30_000,
+  /** 同一个人刚在这台终端出过结果（扫码或刷脸），这么久之内自动刷到「已打过」不再播报、不进名单 */
+  quietMs: 60_000,
+} as const;
 
 /** 认不出的原因 */
 export type CanteenFaceMiss = 'no_face' | 'many_faces' | 'unsteady' | 'unreadable' | 'no_match' | 'ambiguous';
