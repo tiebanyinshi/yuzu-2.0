@@ -391,6 +391,9 @@ export type AuditAction =
   // 8.0.20 布草洗涤：品类的新建与修改、开单、作废
   | 'linen_item'
   | 'linen_doc'
+  | 'cost_card'
+  | 'cost_card_void'
+  | 'cost_card_issue'
   | 'linen_doc_void'
   // 8.0.21 自定义字段（docs/FINANCE_V8021.md 第 1 节）
   | 'custom_field_def'

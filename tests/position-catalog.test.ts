@@ -59,6 +59,8 @@ describe('岗位职权数据（P04）', () => {
     const v8223 = rows.filter((r) => r.permission === 'booking.technician').map((r) => r.positionKey);
     expect([...v8223].sort()).toEqual(['front.lead', 'gmo']);
     expect(rows.some((r) => r.positionKey === 'front.staff' && r.permission === 'booking.technician')).toBe(false);
+    const costAll = rows.filter((r) => r.permission === 'costcard.all').map((r) => r.positionKey);
+    expect([...costAll].sort()).toEqual(['dining.lead', 'gmo', 'kitchen.lead']);
     // 781（8.2.44 柚子饭堂职责）：改菜单、核餐给出品部两个岗位，柚子信箱给人力行政部两个岗位，总经办三项各记一条
     expect(log.slice(2).map((l) => [l.action, l.positionKey])).toEqual(
       [
@@ -86,6 +88,16 @@ describe('岗位职权数据（P04）', () => {
         'gmo',
         'hr.lead',
         'hr.staff',
+        // 880（成本卡系统第一批）：「成本卡：建卡」给餐饮、出品、娱乐、康美的负责人与员工；「成本卡：全部」给总经办与餐饮、出品负责人
+        'dining.lead',
+        'dining.staff',
+        'ent.lead',
+        'ent.staff',
+        'kangmei.lead',
+        'kangmei.staff',
+        'kitchen.lead',
+        'kitchen.staff',
+        ...[...costAll].sort(),
       ].map((k) => ['suggestions', k]),
     );
     await expect(ctx.sql`DELETE FROM position_config_log`).rejects.toThrow();

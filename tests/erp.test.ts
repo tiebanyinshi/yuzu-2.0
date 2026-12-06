@@ -97,6 +97,8 @@ describe('ERP 模块开关', () => {
         ['assets', true, false],
         // 布草洗涤（8.0.20）依赖库存（洗涤厂用供应商档案）
         ['linen', true, false],
+        // 成本卡（2026-12-06）依赖库存（原料货架就是物料档案）
+        ['costCards', true, false],
         ['approvals', true, false],
         ['contracts', true, false],
         ['payments', true, false],
