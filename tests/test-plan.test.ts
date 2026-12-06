@@ -15,18 +15,22 @@ import * as migrationsModule from '../scripts/check-migrations.mjs';
 import * as lanesModule from '../scripts/ci/e2e-lanes.mjs';
 // @ts-expect-error 同上
 import * as lockHashModule from '../scripts/ci/lockfile-hash.mjs';
+// @ts-expect-error 同上
+import * as releaseModule from '../scripts/ci/next-release.mjs';
 
 interface Unit {
   project: string;
   file: string;
 }
 interface Plan {
+  mode: 'full' | 'selective' | 'draft';
+  draft: boolean;
   risk: string;
   full: boolean;
   reasons: string[];
   dataWrites: string[];
   integration: { all: boolean; files: string[] };
-  e2e: { all: boolean; units: Unit[] };
+  e2e: { all: boolean; units: Unit[]; skippedProjects?: string[] };
   jobs: { upgrade: boolean; demo: boolean; canteen: boolean };
 }
 interface PlanInput {
@@ -39,6 +43,8 @@ interface PlanInput {
   e2eUnits: Unit[];
   graph: Map<string, string[]>;
   forceFull?: string;
+  draft?: boolean;
+  skipTabletOnBackend?: boolean;
 }
 interface Shard {
   id: string;
@@ -61,6 +67,8 @@ const p = planModule as {
   affectedBy: (changed: string[], graph: Map<string, string[]>, hubs?: string[], depth?: number) => Set<string>;
   hasDataWrite: (diff: string) => boolean;
   isVersionOnlyPackageChange: (file: string, baseContent: string | null, headContent: string | null) => boolean;
+  affectsClientLayout: (perFile: { file: string; level: string; why?: string }[]) => boolean;
+  TABLET_PROJECTS: string[];
   makePlan: (input: PlanInput) => Plan;
   shardPlan: (plan: Plan, timings: { vitest: Record<string, number>; e2e: Record<string, number> }) => { integration: Shard[]; e2e: Shard[]; e2eJobs: Job[] };
   buildExpectedE2eCounts: (
@@ -73,6 +81,18 @@ const p = planModule as {
 };
 const lockHash = lockHashModule as {
   lockfileDepsHash: (raw: string) => string;
+};
+const rel = releaseModule as {
+  parseSemver: (raw: string) => [number, number, number] | null;
+  computeNextPatchVersion: (pkgVersion: string, existingTags?: string[]) => string;
+  isAutoReleaseCommitMessage: (message?: string) => boolean;
+  isReleaseWorthyFile: (file: string, packageContents?: Record<string, { base: string | null; head: string | null }>) => boolean;
+  shouldAutoBump: (input: { latestCommitMessage?: string; rangeCommitMessages?: string; changedFiles?: string[]; packageContents?: Record<string, { base: string | null; head: string | null }> }) => {
+    bump: boolean;
+    reason: string;
+    files: string[];
+  };
+  applyVersionToPackageStrings: (pkgRaw: string, lockRaw: string, nextVersion: string) => { nextPkg: string; nextLock: string };
 };
 const s = shardsModule as {
   pack: (items: { key: string; seconds: number }[], n: number) => { keys: string[]; seconds: number }[];
@@ -580,5 +600,130 @@ describe('浏览器验收汇总（复用 plan 阶段 expectedCounts）', () => {
     expect(runSummary(planDoc, { ...okReports, o1: makeReport([{ project: '手机', file: 'e2e/viewports.spec.ts', count: 2 }], { expected: 1, unexpected: 1 }) })).toBe(1);
     expect(runSummary(planDoc, { ...okReports, o1: makeReport([{ project: '手机', file: 'e2e/viewports.spec.ts', count: 2 }], { expected: 1, flaky: 1 }) })).toBe(1);
     expect(runSummary({ ...planDoc, e2e: { ...planDoc.e2e, expectedCounts: { ...expectedCounts, total: 11 } } }, okReports)).toBe(1);
+  });
+});
+
+describe('草稿 PR 快检与纯后端 PR 跳过平板尺寸（2026-12-06）', () => {
+  const unitsWithTablet: Unit[] = [
+    ...base.e2eUnits,
+    { project: '平板横屏', file: 'e2e/dishes.spec.ts' },
+    { project: '平板竖屏', file: 'e2e/dishes.spec.ts' },
+    { project: '平板横屏', file: 'e2e/flows.spec.ts' },
+    { project: '平板竖屏', file: 'e2e/flows.spec.ts' },
+    { project: '平板横屏', file: 'e2e/frontdesk.spec.ts' },
+    { project: '平板竖屏', file: 'e2e/frontdesk.spec.ts' },
+    { project: '平板横屏', file: 'e2e/viewports.spec.ts' },
+    { project: '平板竖屏', file: 'e2e/viewports.spec.ts' },
+  ];
+
+  it('草稿 PR 有代码或高风险改动：只跑核心集成回归与门店电脑 flows，跳过 upgrade/demo/canteen；ci:full 覆盖回全量', () => {
+    const r = plan(['src/server/modules/wallet.ts'], { draft: true, e2eUnits: unitsWithTablet });
+    expect(r.mode).toBe('draft');
+    expect(r.draft).toBe(true);
+    expect(r.full).toBe(false);
+    expect(r.risk).toBe('high');
+    expect(r.integration).toEqual({ all: false, files: ['tests/acceptance.test.ts'] });
+    expect(r.e2e).toEqual({ all: false, units: [{ project: '门店电脑', file: 'e2e/flows.spec.ts' }], skippedProjects: [] });
+    expect(r.jobs).toEqual({ upgrade: false, demo: false, canteen: false });
+
+    // 只改文档的草稿 PR 照旧 0 运行时用例，不标 draft 裁剪
+    const docsDraft = plan(['docs/TESTING.md'], { draft: true, e2eUnits: unitsWithTablet });
+    expect(docsDraft.mode).toBe('selective');
+    expect(docsDraft.integration.files).toEqual([]);
+    expect(docsDraft.e2e.units).toEqual([]);
+
+    // forceFull（main / ci:full / [ci full]）覆盖草稿快检，跑全量含平板
+    const forced = plan(['src/server/modules/wallet.ts'], { draft: true, skipTabletOnBackend: true, forceFull: 'PR 带 ci:full 标签：全量', e2eUnits: unitsWithTablet });
+    expect(forced.mode).toBe('full');
+    expect(forced.full).toBe(true);
+    expect(forced.e2e.all).toBe(true);
+    expect(forced.e2e.units).toHaveLength(unitsWithTablet.length);
+  });
+
+  it('纯后端 PR 跳过平板两套尺寸（高风险与挑选均生效），改前端/e2e/CI/依赖/未识别文件或 forceFull 时保留', () => {
+    expect(p.TABLET_PROJECTS).toEqual(['平板横屏', '平板竖屏']);
+    const hiBackend = plan(['src/server/modules/wallet.ts'], { skipTabletOnBackend: true, e2eUnits: unitsWithTablet });
+    expect(hiBackend.mode).toBe('full');
+    expect(hiBackend.integration.all).toBe(true);
+    expect(hiBackend.jobs).toEqual({ upgrade: true, demo: true, canteen: true });
+    expect(hiBackend.e2e.all).toBe(false);
+    expect(hiBackend.e2e.skippedProjects).toEqual(['平板横屏', '平板竖屏']);
+    expect(hiBackend.e2e.units.some((u) => u.project.startsWith('平板'))).toBe(false);
+    expect(hiBackend.e2e.units).toHaveLength(base.e2eUnits.length);
+
+    const selBackend = plan(['src/server/modules/dishes.ts'], {
+      skipTabletOnBackend: true,
+      e2eUnits: [...unitsWithTablet, { project: '小屏电脑', file: 'e2e/flows.spec.ts' }, { project: '手机', file: 'e2e/flows.spec.ts' }],
+    });
+    expect(selBackend.e2e.skippedProjects).toEqual(['平板横屏', '平板竖屏']);
+    expect(selBackend.e2e.units.map((u) => `${u.project}|${u.file}`).sort()).toEqual([
+      '小屏电脑|e2e/flows.spec.ts',
+      '手机|e2e/flows.spec.ts',
+      '门店电脑|e2e/dishes.spec.ts',
+      '门店电脑|e2e/flows.spec.ts',
+    ]);
+
+    // 改前端、e2e、CI、依赖（非纯版本号）或未识别文件：全部保留平板尺寸
+    for (const f of ['src/client/features/dining/DishesPage.tsx', 'e2e/dishes.spec.ts', '.github/workflows/ci.yml', 'package.json', 'mystery.toml']) {
+      const keep = plan([f], { skipTabletOnBackend: true, e2eUnits: unitsWithTablet });
+      expect(keep.e2e.skippedProjects, f).toEqual([]);
+      expect(
+        keep.e2e.units.some((u) => u.project === '平板横屏'),
+        f,
+      ).toBe(true);
+    }
+    expect(p.affectsClientLayout([{ file: 'src/server/modules/dishes.ts', level: 'code', why: '代码' }])).toBe(false);
+    expect(p.affectsClientLayout([{ file: 'package.json', level: 'docs', why: '仅改版本号（依赖与脚本未变）' }])).toBe(false);
+    expect(p.affectsClientLayout([{ file: 'package.json', level: 'high', why: '依赖' }])).toBe(true);
+  });
+
+  it.each(['src/shared/studio/emenu-templates.ts', 'src/shared/studio/surfaces.ts', 'src/shared/money.ts'])('共用前端代码 %s 保留原计划的横屏与竖屏', (file) => {
+    const unfiltered = plan([file], { e2eUnits: unitsWithTablet });
+    expect(unfiltered.e2e.units.map((u) => u.project)).toEqual(expect.arrayContaining(['平板横屏', '平板竖屏']));
+
+    const ready = plan([file], { skipTabletOnBackend: true, e2eUnits: unitsWithTablet });
+    expect(ready.e2e).toEqual(unfiltered.e2e);
+  });
+});
+
+describe('合并后自动递增版本号（scripts/ci/next-release.mjs）', () => {
+  it('semver 解析与末位递增：取 package.json 与同 X.Y 最高标签后 +1', () => {
+    expect(rel.parseSemver('v8.3.92')).toEqual([8, 3, 92]);
+    expect(rel.parseSemver('8.3.x')).toBeNull();
+    expect(rel.computeNextPatchVersion('8.3.92', ['v8.3.90', 'v8.3.92'])).toBe('8.3.93');
+    expect(rel.computeNextPatchVersion('8.3.90', ['v8.3.92', 'v8.3.94', 'v9.0.1'])).toBe('8.3.95');
+    expect(() => rel.computeNextPatchVersion('bad')).toThrow('非法 package.json 版本号');
+  });
+
+  it('防发版记录自循环：纯文档/小程序包/纯测试/CI/自动发版提交/[skip release] 不递增；服务端/构建/依赖/[release] 递增', () => {
+    expect(rel.isAutoReleaseCommitMessage('chore(release): v8.3.93 [skip ci]')).toBe(true);
+    expect(rel.isAutoReleaseCommitMessage('feat: normal commit')).toBe(false);
+    expect(rel.shouldAutoBump({ latestCommitMessage: 'chore(release): v8.3.93 [skip ci]', changedFiles: ['src/server/app.ts'] }).bump).toBe(false);
+    expect(rel.shouldAutoBump({ latestCommitMessage: 'fix: x [skip release]', changedFiles: ['src/server/app.ts'] }).bump).toBe(false);
+    expect(
+      rel.shouldAutoBump({
+        latestCommitMessage: 'docs: notes',
+        changedFiles: ['docs/releases/README.md', 'CHANGELOG.md', 'staff-miniprogram/src/app.json', 'miniprogram/app.ts', 'tests/a.test.ts', '.github/workflows/ci.yml'],
+      }).bump,
+    ).toBe(false);
+    expect(rel.shouldAutoBump({ latestCommitMessage: 'docs: force', rangeCommitMessages: 'chore: tag it [release]', changedFiles: ['docs/README.md'] }).bump).toBe(true);
+    expect(rel.shouldAutoBump({ latestCommitMessage: 'fix: checkout', changedFiles: ['src/server/modules/frontdesk/checkout.ts'] }).bump).toBe(true);
+    expect(rel.isReleaseWorthyFile('scripts/update.sh')).toBe(true);
+    expect(rel.isReleaseWorthyFile('Dockerfile')).toBe(true);
+    const pkgOld = JSON.stringify({ name: 'yuzu', version: '8.3.92', dependencies: { a: '1.0.0' } }, null, 2) + '\n';
+    const pkgBump = JSON.stringify({ name: 'yuzu', version: '8.3.93', dependencies: { a: '1.0.0' } }, null, 2) + '\n';
+    const pkgDep = JSON.stringify({ name: 'yuzu', version: '8.3.92', dependencies: { a: '2.0.0' } }, null, 2) + '\n';
+    expect(rel.isReleaseWorthyFile('package.json', { 'package.json': { base: pkgOld, head: pkgBump } })).toBe(false);
+    expect(rel.isReleaseWorthyFile('package.json', { 'package.json': { base: pkgOld, head: pkgDep } })).toBe(true);
+  });
+
+  it('applyVersionToPackageStrings 同步改 package.json 与 package-lock.json 两处 version 且通过纯版本号自检', () => {
+    const pkgRaw = `${JSON.stringify({ name: 'yuzu', version: '8.3.92', dependencies: { a: '1.0.0' } }, null, 2)}\n`;
+    const lockRaw = `${JSON.stringify({ name: 'yuzu', version: '8.3.92', lockfileVersion: 3, packages: { '': { name: 'yuzu', version: '8.3.92' } } }, null, 2)}\n`;
+    const { nextPkg, nextLock } = rel.applyVersionToPackageStrings(pkgRaw, lockRaw, '8.3.93');
+    expect(JSON.parse(nextPkg).version).toBe('8.3.93');
+    expect(JSON.parse(nextLock).version).toBe('8.3.93');
+    expect(JSON.parse(nextLock).packages[''].version).toBe('8.3.93');
+    expect(() => rel.applyVersionToPackageStrings(pkgRaw, lockRaw, 'bad')).toThrow('非法目标版本号');
   });
 });

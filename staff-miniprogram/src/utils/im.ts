@@ -63,6 +63,14 @@ export interface Bubble {
   system: boolean;
   kind: ImMessageKind;
   sender: string;
+  /** 1.15.0：头像（名字第一个字）；点头像去员工资料页（自己的去个人资料） */
+  senderId: number;
+  initial: string;
+  /** 1.17.0（CH1）：发送人的头像（门店系统的地址；页面换成短时地址放在 avatar） */
+  avatarUrl: string;
+  avatar: string;
+  /** 1.17.0（CH5）：引用的那一条（撤回了 preview 写「原消息已撤回」） */
+  reply: { id: number; senderName: string; preview: string } | null;
   text: string;
   /** 图片、文件 */
   attachmentId: number;
@@ -85,6 +93,11 @@ export function bubbleOf(m: ImMessage, meId: number, now: number = Date.now()): 
     system,
     kind: m.kind,
     sender: m.senderName,
+    senderId: m.senderId,
+    initial: m.senderName.trim().charAt(0) || '·',
+    avatarUrl: m.senderAvatarUrl ?? '',
+    avatar: '',
+    reply: m.reply ? { id: m.reply.id, senderName: m.reply.senderName, preview: m.reply.preview } : null,
     text: m.revoked ? `${mine ? '你' : m.senderName}撤回了一条消息` : m.body,
     attachmentId: m.attachment ? m.attachment.id : 0,
     hasThumb: !!m.attachment && m.attachment.hasThumb,
@@ -105,10 +118,18 @@ export interface ConvRow {
   mentioned: boolean;
   dissolved: boolean;
   group: boolean;
+  /** 1.17.0（CH3，只对自己）：置顶、免打扰（免打扰的未读写灰的） */
+  pinned: boolean;
+  muted: boolean;
+  /** 单聊对方的头像（门店系统的地址；页面换成短时地址放在 avatar） */
+  avatarUrl: string;
+  avatar: string;
+  /** 列表上显示到的最后一条（左滑删除时的 upTo）；门店系统没给的为 null，列表上不出「删除」 */
+  lastMessageId: number | null;
 }
 
 /** 会话列表的一行：未读超过 99 写 99+ */
-export function convRow(c: ImConversationItem, now: Date = new Date()): ConvRow {
+export function convRow(c: ImConversationItem & { lastMessageId?: number }, now: Date = new Date()): ConvRow {
   return {
     id: c.id,
     title: c.title,
@@ -118,7 +139,18 @@ export function convRow(c: ImConversationItem, now: Date = new Date()): ConvRow 
     mentioned: c.mentioned,
     dissolved: c.dissolved,
     group: c.kind === 'group',
+    pinned: !!c.pinned,
+    muted: !!c.muted,
+    avatarUrl: c.avatarUrl ?? '',
+    avatar: '',
+    lastMessageId: typeof c.lastMessageId === 'number' ? c.lastMessageId : null,
   };
+}
+
+/** 左滑：横着划过 40px 以上、竖着不到 30px 才算（免得上下滑列表时误开） */
+export function swipeOf(dx: number, dy: number): 'open' | 'close' | null {
+  if (Math.abs(dy) >= 30 || Math.abs(dx) < 40) return null;
+  return dx < 0 ? 'open' : 'close';
 }
 
 /** 同步的签名：未读、最新一条、最近撤回，任一变了再取会话列表 */
@@ -174,6 +206,8 @@ export interface PendingMessage {
   mentions: number[];
   mentionAll: boolean;
   at: number;
+  /** 1.17.0（CH5）：引用回复的那一条（原样重提时照原值带上） */
+  replyTo?: number | null;
 }
 
 const pendingKey = (staffId: number, conversationId: number) => `wcp_im_pending:${staffId}:${conversationId}`;
@@ -290,4 +324,14 @@ export function fileCheck(name: string, size: number): { mime: string; error: ''
   if (size > FILE_MAX_BYTES) return { mime: '', error: '文件不能超过 10MB' };
   if (size <= 0) return { mime: '', error: '这个文件是空的' };
   return { mime, error: '' };
+}
+
+/** 聊天里的时间分隔（1.15.0，店主 2026-12-06 确认的预览）：第一条、与上一条隔了 5 分钟以上的，上面写一行时间；别的不写 */
+export const TIME_GAP_MS = 5 * 60000;
+export function timeSeparators(msgs: readonly { createdAt: string }[], now: Date = new Date()): string[] {
+  return msgs.map((m, i) => {
+    const at = Date.parse(m.createdAt);
+    const prev = i > 0 ? Date.parse(msgs[i - 1]!.createdAt) : NaN;
+    return i === 0 || isNaN(prev) || isNaN(at) || at - prev >= TIME_GAP_MS ? shortTime(m.createdAt, now) : '';
+  });
 }

@@ -1,5 +1,6 @@
 // OA-14 浏览器验收：两位新员工在「办公 → 消息」里单聊：A 发起、发一句；B 首页「消息」有未读角标，点开看到，回一句；
-// A 不刷新页面几秒内看到回复（短轮询）与「已读」（OA-15）；A 撤回刚发的一句，两边都显示撤回（docs/OA.md 第 17 节）。
+// A 不刷新页面几秒内看到回复（短轮询）与「已读」（OA-15）；A 撤回刚发的一句，两边都显示撤回（docs/OA.md 第 17 节）；
+// 店主 2026-12-06 CH2–CH5：引用回复、只删自己看到的一条、置顶、删除聊天。
 // 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026。每次新开两个店员账号。
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { passPortal } from './portal';
@@ -58,6 +59,28 @@ test.describe('OA-14 即时通讯', () => {
     await a.page.locator('[data-testid^="im-revoke-"]').first().click();
     await expect(a.page.getByTestId('im-messages')).toContainText('你撤回了一条消息');
     await expect(b.page.getByTestId('im-messages')).toContainText(`${a.name}撤回了一条消息`, { timeout: 10_000 });
+
+    // 店主 2026-12-06 CH2–CH5（只对自己）：A 引用 B 那句回复；A 删掉自己看到的一条（B 照旧看得到）；置顶；删除聊天后回到列表
+    const bMsgId = (await a.page.locator('[data-testid^="im-msg-"]').filter({ hasText: '可以' }).last().getAttribute('data-testid'))!;
+    const bMsg = a.page.getByTestId(bMsgId);
+    await bMsg.hover();
+    await bMsg.locator('[data-testid^="im-reply-btn-"]').click();
+    await expect(a.page.getByTestId('im-replying')).toContainText('可以');
+    await a.page.getByTestId('im-input').fill('好的，就这么定');
+    await a.page.getByTestId('im-send').click();
+    await expect(a.page.locator('[data-testid^="im-reply-"]').filter({ hasText: `${b.name}：可以` })).toHaveCount(1, { timeout: 10_000 });
+    await expect(b.page.getByTestId('im-messages')).toContainText('好的，就这么定', { timeout: 10_000 });
+    await bMsg.hover();
+    await bMsg.locator('[data-testid^="im-hide-"]').click();
+    await expect(a.page.getByTestId(bMsgId)).toHaveCount(0);
+    await expect(b.page.getByTestId('im-messages')).toContainText('可以');
+    await a.page.getByTestId('im-menu').click();
+    await a.page.getByTestId('im-menu-pin').click();
+    await expect(a.page.getByTestId('im-menu-pin')).toHaveText('取消置顶');
+    await a.page.getByTestId('im-menu-hide').click();
+    await a.page.getByTestId('im-menu-hide').click();
+    await expect.poll(() => new URL(a.page.url()).pathname).toBe('/oa/im');
+    await expect(a.page.getByText(b.name)).toHaveCount(0);
     await a.page.context().close();
     await b.page.context().close();
   });

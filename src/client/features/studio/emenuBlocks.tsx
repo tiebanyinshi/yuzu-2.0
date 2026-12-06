@@ -3,12 +3,13 @@
 
 import type { ReactNode } from 'react';
 import type { EmenuCategoryView, EmenuMenu, EmenuPageView } from '@shared/emenu';
-import type { StudioBlockNode, StudioDoc } from '@shared/studio';
+import { pageKeyOf, type StudioBlockNode, type StudioDoc } from '@shared/studio';
 import { Header } from '../emenu/header';
 import type { Lang } from '../emenu/i18n';
 import { PageCanvas } from '../emenu/pages';
 import { EmenuTemplatesProvider } from '../emenu/templates';
 import { box } from '../emenu/stage';
+import { dotsScale } from '../emenu/dots';
 import { LangBlock, LogoBlock, LogoRowBlock, StartCoverBlock, StartFooterBlock, StartPendingBlock } from '../emenu/studio';
 
 const noop = () => undefined;
@@ -33,7 +34,7 @@ function Placeholder({ w, h, text }: { w: number; h: number; text: string }) {
 /** 编辑器画布上平板菜单的功能块 */
 export function emenuEditorBlocks(
   menu: EmenuMenu | null,
-  opts: { lang: Lang; pageIndex: number; templates?: StudioDoc['templates']; dishStates?: StudioDoc['dishStates'] },
+  opts: { lang: Lang; pageIndex: number; templates?: StudioDoc['templates']; dishStates?: StudioDoc['dishStates']; pages?: StudioDoc['pages'] },
 ): Record<string, (n: StudioBlockNode) => ReactNode> {
   const cover = menu?.rules.coverUrl ?? null;
   const tone = cover ? '#f4f3f2' : 'var(--em-ink)';
@@ -49,8 +50,8 @@ export function emenuEditorBlocks(
     lang: (n) => <LangBlock node={n} lang={opts.lang} onToggle={noop} autoLight={!!cover} />,
     'menu.pages': (n) =>
       at ? (
-        <EmenuTemplatesProvider templates={opts.templates} dishStates={opts.dishStates}>
-          <PageCanvas page={at.page} ctx={{ categoryName: at.category.name, categoryNameEn: at.category.nameEn, open: true }} />
+        <EmenuTemplatesProvider templates={opts.templates} dishStates={opts.dishStates} pages={opts.pages}>
+          <PageCanvas page={at.page} ctx={{ categoryName: at.category.name, categoryNameEn: at.category.nameEn, open: true, pageKey: pageKeyOf(at.category.id, at.pageNo) }} />
         </EmenuTemplatesProvider>
       ) : (
         <Placeholder w={n.w} h={n.h} text="菜单页（后台「电子菜单」里还没有排菜）" />
@@ -73,8 +74,9 @@ export function emenuEditorBlocks(
         />
       </EmenuTemplatesProvider>
     ),
+    // 翻页圆点（8.4.x）：拉高这一块，圆点按比例跟着大（与平板一样）
     'menu.dots': (n) => (
-      <div style={{ ...box(0, 0, n.w, 14), display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 7 }}>
+      <div style={{ ...box(0, 0, n.w, 14), display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 7, ...dotsScale(n.h) }}>
         {[0, 1, 2].map((i) => (
           <span key={i} style={{ width: i === 0 ? 12 : 4, height: 4, borderRadius: 2, background: i === 0 ? 'var(--em-tan)' : 'var(--em-photo)' }} />
         ))}

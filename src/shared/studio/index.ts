@@ -4,5 +4,7 @@ export * from './surfaces';
 export * from './check';
 export * from './api';
 export * from './emenu-templates';
+export * from './emenu-edit';
+export * from './emenu-check';
 export * from './components';
 export * from './copy';

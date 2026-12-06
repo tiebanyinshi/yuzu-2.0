@@ -38,7 +38,7 @@ import { saveRuleSetting } from '../lib/rule-settings';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { moveCostCents, todayIn } from './inventory/common';
-import { createDoc } from './inventory/docs';
+import { createDoc, voidDoc } from './inventory/docs';
 import { systemStockActor } from './system-staff';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
@@ -323,13 +323,51 @@ export async function reversePartUsage(tx: Tx, partId: number): Promise<number> 
   return reverse(tx, tx`kitchen_part_id = ${partId} AND kind = 'recipe'`);
 }
 
+/**
+ * 厨房损耗（8.4.5，docs/KITCHEN_OVERVIEW.md 第 2.3 节；损耗那一行调用方刚插入）：记菜品的按它在用的用料 × 份数、记原料的按数量，
+ * 记成 kind = 'waste' 的扣料事件，每分钟的任务照旧合成耗用单（店主 2026-12-06：损耗不走负责人确认，不开报损单）。
+ * 托盘、备菜不扣库存；规则关着、菜品没设用料的不记。返回记了几行。
+ */
+export async function recordWasteUsage(tx: Tx, wasteId: number): Promise<number> {
+  const rules = await loadStockUsageRules(tx);
+  if (!rules.enabled) return 0;
+  const [w] = await tx<{ itemId: number | null; materialId: number | null; name: string; qtyMilli: number; warehouseId: number | null; businessDate: string }[]>`
+    SELECT item_id, material_id, name, qty_milli, warehouse_id, business_date::text AS business_date FROM kitchen_waste WHERE id = ${wasteId}`;
+  if (!w) return 0;
+  if (w.materialId !== null) {
+    const rows = await tx`
+      INSERT INTO stock_usage_events (kind, sign, waste_id, item_name, quantity, material_id, warehouse_id, qty_milli, business_date)
+      VALUES ('waste', 1, ${wasteId}, ${w.name}, 1, ${w.materialId}, ${w.warehouseId ?? rules.recipeWarehouseId}, ${w.qtyMilli}, ${w.businessDate})
+      ON CONFLICT DO NOTHING RETURNING id`;
+    return rows.length;
+  }
+  if (w.itemId === null) return 0;
+  // 菜品按整份记（qty_milli 是份数 × 1000）；仓与出品扣料一样：用料上指定的仓（本店的），否则出品扣料的仓
+  const rows = await tx`
+    INSERT INTO stock_usage_events (kind, sign, waste_id, item_id, item_name, quantity, recipe_id, material_id, warehouse_id, qty_milli, business_date)
+    SELECT 'waste', 1, ${wasteId}, src.item_id, src.name, src.quantity, r.id, rl.material_id,
+           COALESCE((SELECT wh.id FROM warehouses wh WHERE wh.id = r.warehouse_id AND wh.store_id = ${currentStoreId()}), ${rules.recipeWarehouseId}), ${usageSql(tx)}, src.business_date
+    FROM (SELECT ${w.itemId}::bigint AS item_id, ${w.name}::text AS name, ${Math.round(Number(w.qtyMilli) / 1000)}::integer AS quantity, ${w.businessDate}::date AS business_date) src
+    JOIN item_recipes r ON r.item_id = src.item_id AND r.status = 'active'
+    JOIN item_recipe_lines rl ON rl.recipe_id = r.id
+    JOIN materials m ON m.id = rl.material_id
+    ON CONFLICT DO NOTHING
+    RETURNING id`;
+  return rows.length;
+}
+
+/** 作废一条损耗（损耗那一行调用方已锁）：它记过的、还没冲回的，各记一条冲回 */
+export async function reverseWasteUsage(tx: Tx, wasteId: number): Promise<number> {
+  return reverse(tx, tx`waste_id = ${wasteId} AND kind = 'waste'`);
+}
+
 async function reverse(tx: Tx, where: ReturnType<Tx>): Promise<number> {
   const rows = await tx`
     WITH orig AS (
       UPDATE stock_usage_events SET reversed_at = now() WHERE ${where} AND sign = 1 AND reversed_at IS NULL RETURNING *
     )
-    INSERT INTO stock_usage_events (kind, sign, checkout_id, kitchen_item_id, kitchen_part_id, bill_line_id, reverses_id, item_id, item_name, quantity, recipe_id, material_id, warehouse_id, qty_milli, business_date)
-    SELECT kind, -1, checkout_id, kitchen_item_id, kitchen_part_id, bill_line_id, id, item_id, item_name, quantity, recipe_id, material_id, warehouse_id, qty_milli, business_date FROM orig
+    INSERT INTO stock_usage_events (kind, sign, checkout_id, kitchen_item_id, kitchen_part_id, waste_id, bill_line_id, reverses_id, item_id, item_name, quantity, recipe_id, material_id, warehouse_id, qty_milli, business_date)
+    SELECT kind, -1, checkout_id, kitchen_item_id, kitchen_part_id, waste_id, bill_line_id, id, item_id, item_name, quantity, recipe_id, material_id, warehouse_id, qty_milli, business_date FROM orig
     RETURNING id`;
   return rows.length;
 }
@@ -376,6 +414,7 @@ export async function processStockUsage(deps: Pick<Deps, 'sql' | 'config'>, opts
     }
     try {
       await reconcileBatches(sql, run);
+      await reverseBatchedWaste(deps, run);
       const groups = await sql<{ kind: StockUsageKind; warehouseId: number }[]>`
         SELECT DISTINCT kind, warehouse_id FROM stock_usage_events WHERE state = 'pending' ORDER BY kind, warehouse_id`;
       if (groups.length === 0) return run;
@@ -423,6 +462,53 @@ async function reconcileBatches(sql: Deps['sql'], run: StockUsageRun) {
       run.released += 1;
     }
   }
+}
+
+/**
+ * 厨房损耗撤销时扣料已经入了账（8.4.7 验收 P1，#269）：撤销那条的冲回事件净数为负，原来的规矩是「留着等后面的正数来抵」，
+ * 损耗后面不会有同一条的正数，原仓的料就一直补不回来。照库存单据的规矩处理：把装着它的那张耗用单整张冲销
+ * （voidDoc：按原流水反向记、原单保留并标「已冲销」，能从原单核对反向流水），这一批其余的事件放回去，本轮下面按净数重新合单
+ * （撤销的那条与它的冲回轧平、不再出库，别的照扣）。冲销幂等、整个任务有咨询锁，重复撤销、重复或并发跑批都不会多补。
+ * 先收拾上一轮冲销了单、还没放回事件的批次（冲销与放回不在一个事务里，中间断了下一轮接着做）。
+ */
+async function reverseBatchedWaste(deps: Pick<Deps, 'sql' | 'config'>, run: StockUsageRun) {
+  const { sql } = deps;
+  const reopen = async () => {
+    const voided = await sql<{ id: number }[]>`
+      SELECT b.id FROM stock_usage_batches b JOIN inv_docs d ON d.id = b.inv_doc_id
+      WHERE b.kind = 'waste' AND b.status = 'done' AND d.status = 'voided' ORDER BY b.id`;
+    for (const b of voided) {
+      await sql.begin(async (tx) => {
+        // 在事务里改批次、按改成没有再放回事件（不拿事务外读到的状态做判断，R33）；单据确实已冲销
+        const done = await tx`
+          UPDATE stock_usage_batches b SET status = 'released', finished_at = now(), error = '耗用单已整张冲销（厨房损耗撤销），其余的下一轮重扣'
+          WHERE b.id = ${b.id} AND b.status = 'done' AND EXISTS (SELECT 1 FROM inv_docs d WHERE d.id = b.inv_doc_id AND d.status = 'voided')`;
+        if (done.count === 1) await tx`UPDATE stock_usage_events SET state = 'pending', batch_id = NULL, blocked_at = NULL WHERE batch_id = ${b.id}`;
+      });
+      run.released += 1;
+    }
+  };
+  await reopen();
+  const docs = await sql<{ docId: number; docNo: string }[]>`
+    SELECT DISTINCT d.id AS doc_id, d.doc_no
+    FROM stock_usage_events r
+    JOIN stock_usage_events o ON o.id = r.reverses_id
+    JOIN stock_usage_batches b ON b.id = o.batch_id
+    JOIN inv_docs d ON d.id = b.inv_doc_id
+    WHERE r.kind = 'waste' AND r.sign = -1 AND r.state = 'pending' AND o.state = 'batched' AND b.status = 'done' AND d.status = 'confirmed'
+    ORDER BY d.id`;
+  if (docs.length === 0) return;
+  const actor = await systemStockActor(sql);
+  for (const d of docs) {
+    try {
+      await voidDoc(deps as Deps, Number(d.docId), { reason: '厨房损耗撤销：这张耗用单整张冲回，没撤销的下一轮重新扣' }, actor);
+      run.docs += 1;
+    } catch (error) {
+      // 冲销不了（例如跨月）：留着，待扣料里看得到负数，物资经办人工处理
+      console.warn(`[stock-usage] 冲销耗用单 ${d.docNo} 没成：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  await reopen();
 }
 
 async function finishBatch(sql: Deps['sql'], batchId: number, docId: number) {

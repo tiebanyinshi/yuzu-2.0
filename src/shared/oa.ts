@@ -656,17 +656,26 @@ export function pickPunchSlot<T extends { date: string; windows: PunchWindows }>
  *   · 这一天没有排班 → rest（休息日打卡，只留明细）。
  * 以前（8.3.63 及以前）按窗口判断、窗口外记 outside；旧的明细照旧显示。
  */
-export function matchPunch(t: number, slots: readonly PunchSlot[]): PunchMatch {
+export function matchPunch(t: number, slots: readonly PunchSlot[], opts: { asOut?: boolean } = {}): PunchMatch {
   const slot = pickPunchSlot(t, slots, (x) => x.hasIn && x.hasOut);
   if (!slot) return { kind: 'rest' };
   const w = slot.windows;
-  const kind = slot.hasIn ? 'out' : 'in';
+  // AT6（店主 2026-12-06）：还没有上班卡、已到下班打卡时段，员工说「上班卡忘打了」→ 这次记下班卡（上班卡之后补）
+  const kind = slot.hasIn || (opts.asOut && forgotInAsk(t, slot)) ? 'out' : 'in';
   return {
     kind,
     slot,
     lateMinutes: kind === 'in' && t > w.lateAfter ? t - w.start : 0,
     earlyMinutes: kind === 'out' && t < w.end ? w.end - t : 0,
   };
+}
+
+/**
+ * AT6（店主 2026-12-06）：这一班还没有上班卡、现在已到下班打卡时段（下班打卡开始时间 outFrom 起）——
+ * 打卡先问「上班卡忘打了，这次打下班卡」还是「我现在才来上班」（照 AT2 记迟到的上班卡）
+ */
+export function forgotInAsk(t: number, slot: { hasIn: boolean; windows: Pick<PunchWindows, 'outFrom'> }): boolean {
+  return !slot.hasIn && t >= slot.windows.outFrom;
 }
 
 /** 两点间的距离（米，球面近似，打卡点几百米的半径足够准） */
@@ -743,6 +752,11 @@ export interface NextPunchHint {
   inWindow: boolean;
   /** 考勤组需要定位时，在打卡围栏外允许改走外勤打卡 */
   outworkAllowed: boolean;
+  /**
+   * AT6（店主 2026-12-06）：这一班还没有上班卡、已到下班打卡时段：打卡前先问「上班卡忘打了，这次打下班卡」（打卡带 `as: 'out'`）
+   * 还是「我现在才来上班」（照常打，记迟到的上班卡）。action 仍是 'in'
+   */
+  askForgotIn?: boolean;
 }
 
 const hhmm = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
@@ -774,6 +788,9 @@ export function nextPunchHint(now: number, _today: string, slots: readonly Punch
     const w = s.windows;
     const base = { shiftId: s.shiftId, shiftName: s.name, businessDate: s.date, windowFrom: null, windowTo: null, inWindow: true, outworkAllowed };
     if (!s.in && !s.inCovered) {
+      if (forgotInAsk(now, { hasIn: false, windows: w })) {
+        return { ...base, action: 'in', label: '打卡', detail: `${s.name} ${shiftClockRange(s)} · 还没打上班卡，已到下班打卡时段：上班卡忘打了可以先打下班卡、之后补上班卡`, askForgotIn: true };
+      }
       const late = now > w.lateAfter ? '（已过上班时间，将记迟到）' : '';
       return { ...base, action: 'in', label: '打上班卡', detail: `${s.name} ${shiftClockRange(s)}${late}` };
     }
@@ -932,6 +949,11 @@ export interface AttendanceDailyRow {
   cover: AttendanceCover | null;
   coverApprovalId: number | null;
   settledAt: string;
+  /**
+   * AT5（店主 2026-12-06）：这一班的上班卡都打在下班打卡时段里（下班打卡开始时间起，忘打上班卡、下班时连打两次的第一次）——
+   * 结算看着是「迟到 N 分钟」，其实还能补上班卡（与补卡单核对同一口径），页面给「补上班卡」。服务端总会给；可选是为了旧的调用方不用跟着改
+   */
+  inCardInOutWindow?: boolean;
 }
 /** 一条结果的异常写成几个短语（迟到 5 分钟、缺下班卡……）；正常为空 */
 export function attendanceIssues(r: Pick<AttendanceDailyRow, 'status' | 'lateMinutes' | 'earlyMinutes' | 'missingIn' | 'missingOut'>): string[] {

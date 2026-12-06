@@ -1,7 +1,7 @@
 // OA-13 考勤与审批联动（docs/OA.md 第 16 节）：请假通过扣余额、覆盖考勤（整天记请假、上午只免上班这一头）、余额被减到不够时通过被拒；
 // 出差记出差、算出勤；补卡（窗口没过、已有那张卡、重复的不让提，通过写补卡、消缺卡）；加班按节假日表核对类型、计入月报；
 // 节假日表（整年保存、带版本、记审计）；月报的出差、请假、加班与请假明细，只有加班的员工也列出来；员工「我的考勤」汇总。
-// 打卡、审批按服务端时间：只假装 Date，门店时区 Asia/Shanghai。
+// 打卡、审批按服务端时间：只假装 Date，应用进程和门店都用部署默认的 Asia/Shanghai。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AttendanceDay, AttendanceMonth, AttendanceSetup, HolidayYear, LeaveType, MyAttendance, PunchDay } from '../src/shared/oa';
@@ -71,8 +71,10 @@ const rowOf = async (who: Emp, date = D) => ((await api(ctx.app, ctx.owner, 'GET
 const halfDay = (date: string, half: 'am' | 'pm') => ({ date, half });
 
 beforeAll(async () => {
+  vi.stubEnv('TZ', 'Asia/Shanghai');
+  expect(new Date('2030-04-15T09:00:00').toISOString()).toBe('2030-04-15T01:00:00.000Z');
   ctx = await setup();
-  for (const n of ['leave', 'half', 'trip', 'makeup', 'short', 'ot']) emp[n] = await hire(`al_${n}`);
+  for (const n of ['leave', 'half', 'trip', 'makeup', 'short', 'ot', 'forgot', 'late', 'ask', 'early']) emp[n] = await hire(`al_${n}`);
   emp.lead = await hire('al_lead', 'front.lead');
   vi.useFakeTimers({ toFake: ['Date'] });
   at(shiftDate(D, -1), '09:00');
@@ -82,10 +84,10 @@ beforeAll(async () => {
   personal = types.find((t) => t.name === '事假')!;
   const s = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/shifts', { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, name: '白班', startMinute: 540, endMinute: 1080 });
   shiftId = (s.body as AttendanceSetup).shifts.find((x) => x.name === '白班')!.id;
-  const members = ['leave', 'half', 'trip', 'makeup', 'short'].map((n) => emp[n]!.id);
+  const members = ['leave', 'half', 'trip', 'makeup', 'short', 'forgot', 'late', 'ask', 'early'].map((n) => emp[n]!.id);
   const g = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/groups', { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, name: '前厅', gpsRequired: false, memberIds: members });
   groupId = (g.body as AttendanceSetup).groups.find((x) => x.name === '前厅')!.id;
-  for (const n of ['leave', 'half', 'trip', 'makeup', 'short']) await schedule(emp[n]!, D);
+  for (const n of ['leave', 'half', 'trip', 'makeup', 'short', 'forgot', 'late', 'ask', 'early']) await schedule(emp[n]!, D);
   await schedule(emp.leave!, D2);
   for (const who of [emp.leave!, emp.short!]) {
     const r = await api(ctx.app, ctx.owner, 'POST', '/api/oa/leave/adjust', {
@@ -102,6 +104,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   await ctx.close();
 });
 
@@ -207,6 +210,57 @@ describe('OA-13 考勤与审批联动', () => {
       ['in', '09:00', false, true],
       ['out', '18:00', true, true],
     ]);
+  });
+
+  it('AT5 上班卡打在下班时段里（忘打上班卡、下班时连打两次）：还能补上班卡，补单写明原卡钟点，通过后当天正常；只迟到一会儿的照旧不能补', async () => {
+    // 白班 09:00–18:00，下班打卡 17:00 起（默认提前 60 分钟）
+    await punch(emp.forgot!, D, '18:01');
+    await punch(emp.forgot!, D, '18:02');
+    await punch(emp.late!, D, '09:30');
+    await punch(emp.late!, D, '18:05');
+    await settle(D, '21:00');
+    at(D, '21:05');
+    // 结算看着是迟到，行里标出上班卡打在下班时段（页面据此给「补上班卡」）；只迟到一会儿的不标
+    expect(await rowOf(emp.forgot!)).toMatchObject({ missingIn: false, inCardInOutWindow: true });
+    expect(await rowOf(emp.late!)).toMatchObject({ inCardInOutWindow: false });
+    expect(code(await post(emp.late!, 'makeup', { date: D, shiftId, kind: '上班卡', reason: '迟到了想补' }))).toBe('MAKEUP_NOT_NEEDED');
+    const a = await submit(emp.forgot!, 'makeup', { date: D, shiftId, kind: '上班卡', reason: '早上忘打了' });
+    expect(a.form.lateInAt).toBe('18:01');
+    await approved(a);
+    expect(await rowOf(emp.forgot!)).toMatchObject({ status: 'normal', missingIn: false, lateMinutes: 0, inAt: { date: D, time: '09:00' }, inCardInOutWindow: false });
+    const punches = (await api(ctx.app, ctx.owner, 'GET', `/api/oa/attendance/punches?date=${D}`)).body as PunchDay;
+    const mine = punches.records.filter((p) => p.staffId === emp.forgot!.id);
+    // 原来那张不删不改（只追加），补的那张写明原上班卡的钟点
+    expect(mine.map((p) => [p.kind, p.localTime, p.makeup])).toEqual(
+      expect.arrayContaining([
+        ['in', '18:01', false],
+        ['out', '18:02', false],
+        ['in', '09:00', true],
+      ]),
+    );
+    expect(mine.find((p) => p.makeup)!.deviceInfo).toContain('原上班卡 18:01 打在下班时段');
+  });
+
+  it('AT6 还没打上班卡、已到下班打卡时段：打卡页先问；选「忘打了」记下班卡，之后能补上班卡；不到下班时段带了拒绝', async () => {
+    at(D, '12:00');
+    const early = await api(ctx.app, emp.early!.cookie, 'POST', '/api/oa/attendance/punch', { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, as: 'out' });
+    expect(code(early)).toBe('PUNCH_AS_OUT_NOT_ALLOWED');
+    expect((await ctx.sql`SELECT 1 FROM oa_punches WHERE staff_id = ${emp.early!.id}`).length).toBe(0);
+    at(D, '17:30');
+    const today = (await api(ctx.app, emp.ask!.cookie, 'GET', '/api/oa/attendance/today')).body as { nextPunch: { action: string; askForgotIn?: boolean } };
+    expect(today.nextPunch).toMatchObject({ action: 'in', askForgotIn: true });
+    const r = await api(ctx.app, emp.ask!.cookie, 'POST', '/api/oa/attendance/punch', { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, as: 'out' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body).toMatchObject({ punch: { kind: 'out', earlyMinutes: 30 } });
+    at(D, '18:10');
+    const later = (await api(ctx.app, emp.ask!.cookie, 'GET', '/api/oa/attendance/today')).body as { nextPunch: { action: string; askForgotIn?: boolean } };
+    expect(later.nextPunch.askForgotIn).toBe(true);
+    await settle(D, '21:00');
+    at(D, '21:10');
+    const a = await submit(emp.ask!, 'makeup', { date: D, shiftId, kind: '上班卡', reason: '早上忘打了' });
+    expect(a.form.lateInAt).toBeUndefined();
+    await approved(a);
+    expect(await rowOf(emp.ask!)).toMatchObject({ missingIn: false, inAt: { date: D, time: '09:00' } });
   });
 
   it('节假日表：整年保存、带版本、不在这一年的拒绝、记审计', async () => {

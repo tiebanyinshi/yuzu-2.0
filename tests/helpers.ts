@@ -552,6 +552,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '840_canteen_face.sql',
   '841_canteen_face_validate.sql',
   '842_buffet_trays.sql',
+  '843_kitchen_waste_prep.sql',
+  '844_kitchen_waste_prep_validate.sql',
   '850_technician_listed.sql',
   '852_ticket_meal_rules.sql',
   '853_ticket_meal_rules_validate.sql',
@@ -561,6 +563,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '857_group_master_op.sql',
   '858_group_master_op_validate.sql',
   '859_team_leave_tag_release_validate.sql',
+  '860_im_personal.sql',
+  '861_im_personal_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

@@ -111,7 +111,8 @@ export function attendanceRows(a: MyAttendance): AttendanceRowView[] {
       const issues = issuesOf(r);
       const pending = a.pendingMakeups.find((p) => p.date === r.businessDate && p.shiftId === r.shiftId);
       const inWindow = daysBetween(r.businessDate, a.today) <= MAKEUP_BACK_DAYS && r.businessDate <= a.today;
-      const kind: 'in' | 'out' | null = r.missingIn ? 'in' : r.missingOut ? 'out' : null;
+      // AT5（店主 2026-12-06，主线 #265）：上班卡打在下班时段里的（忘打上班卡、下班连打两次，看着是迟到）也能补上班卡，与网页「我的考勤」一样
+      const kind: 'in' | 'out' | null = r.missingIn || r.inCardInOutWindow ? 'in' : r.missingOut ? 'out' : null;
       return {
         id: r.id,
         day: dayOfMonthLabel(r.businessDate),

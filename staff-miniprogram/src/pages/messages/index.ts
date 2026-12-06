@@ -1,17 +1,22 @@
 // 消息（底部页签，员工小程序 1.7.0，docs/STAFF_MP.md 第 11.2 节）：会话列表——与网页一样短轮询：开着时每 3 秒问一次同步
 // （GET /api/oa/im/sync：未读、最新一条、最近撤回），变了才取列表；页签上写未读合计。上面能搜（群名、名字、聊过的字），
-// 「发起单聊」选一位在职同事（同一对人只有一个单聊）。
+// 1.15.0 起没有「发起单聊」按钮（店主 2026-12-06 确认的预览）：搜索框同时搜同事（姓名、工号、部门），点同事进员工资料页再「发消息」
+// （同一对人只有一个单聊）。
 // 1.7.1 起能「建群」（群名 + 连自己 3–500 人，建的人是群主）：带操作编号，发之前存在手机上（存不下就不发）；
 // 没收到结果的在上面写出来，只能原样重提（门店按编号回原来那个群；重提被拒先在门店作废原编号再下结论），确认前不再建新的。
+// 1.17.0（店主 2026-12-06 CH1–CH3，主线 #261）：单聊带对方头像；左滑一行出「置顶 / 免打扰 / 删除」（删除先二次确认，
+// 带列表上显示到的最后一条 upTo，之后来的新消息照样出现；门店系统没给那一条的编号时不出「删除」，到聊天里的设置删）；
+// 置顶的排前、底色浅一点，免打扰的未读写灰的。都只对自己。
 
 import type { StaffMpMe } from '../../../../src/shared/staffmp';
-import type { ApprovalPerson } from '../../../../src/shared/oa-approval';
 import type { ImConversationList, ImSync } from '../../../../src/shared/oa-im';
 import { call, isApiError, isOffline, messageOf } from '../../utils/api';
-import { transferCandidates } from '../../utils/approval-form';
-import { initialOf } from '../../utils/format';
+import type { PersonHit } from '../../utils/directory';
+import { searchColleagues } from '../../utils/directory';
+import { cachedDirectory, loadDirectory } from '../../utils/directory-store';
 import { requireMe, toLogin } from '../../utils/guard';
-import { convRow, GROUP_MIN, groupDraftError, POLL_MS, setMessagesBadge, syncKey } from '../../utils/im';
+import { convRow, GROUP_MIN, groupDraftError, POLL_MS, setMessagesBadge, swipeOf, syncKey } from '../../utils/im';
+import { avatarNow, loadAvatars } from '../../utils/avatar';
 import type { ConvRow } from '../../utils/im';
 import type { PendingOp } from '../../utils/pending';
 import { loadPending, SAVE_FAILED, sendPending } from '../../utils/pending';
@@ -23,8 +28,9 @@ let me: StaffMpMe | null = null;
 let timer: number | null = null;
 let lastKey = '';
 let busyPoll = false;
-let people: ApprovalPerson[] | null = null;
 let gen = 0;
+/** 左滑：按下的位置 */
+let touch = { x: 0, y: 0, id: 0 };
 
 Page({
   data: {
@@ -33,13 +39,12 @@ Page({
     error: '',
     q: '',
     rows: [] as ConvRow[],
-    // 发起单聊
-    pickerOpen: false,
-    peopleState: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
-    peopleError: '',
-    peopleQuery: '',
-    peopleRows: [] as (ApprovalPerson & { initial: string })[],
-    starting: false,
+    /** 左滑开着的那一行 */
+    swiped: 0,
+    actBusy: false,
+    // 搜同事（1.15.0）
+    hits: [] as PersonHit[],
+    avatars: {} as Record<string, string>,
     // 建群（1.7.1）
     groupOpen: false,
     groupBusy: false,
@@ -47,10 +52,6 @@ Page({
     groupMin: GROUP_MIN - 1,
     selfIds: [] as number[],
     pendingGroup: '',
-  },
-
-  onLoad() {
-    people = null;
   },
 
   async onShow() {
@@ -100,65 +101,135 @@ Page({
   async loadList() {
     const q = this.data.q.trim();
     const list = await call<ImConversationList>('GET', `/oa/im/conversations${q ? `?q=${encodeURIComponent(q.slice(0, 30))}` : ''}`);
-    const rows = list.items.map((c) => convRow(c));
-    this.setData({ rows, state: rows.length ? 'ready' : q ? 'ready' : 'empty', error: '' });
+    const rows = list.items.map((c) => {
+      const r = convRow(c);
+      return { ...r, avatar: avatarNow(r.avatarUrl) };
+    });
+    const swiped = rows.some((r) => r.id === this.data.swiped) ? this.data.swiped : 0;
+    this.setData({ rows, swiped, state: rows.length ? 'ready' : q ? 'ready' : 'empty', error: '' });
+    loadAvatars(
+      rows.map((r) => r.avatarUrl),
+      (url, link) => {
+        this.data.rows.forEach((r, i) => {
+          if (r.avatarUrl === url) this.setData({ [`rows[${i}].avatar`]: link });
+        });
+      },
+    );
   },
 
   onSearch(e: WechatMiniprogram.Input) {
     this.setData({ q: e.detail.value });
     this.loadList().catch(() => undefined);
+    this.searchPeople();
+  },
+
+  /** 搜同事：用通讯录那一份（第一次搜时取，之后用缓存） */
+  async searchPeople() {
+    if (!me) return;
+    const q = this.data.q;
+    const dir = cachedDirectory(me.staff.id);
+    if (dir || !q.trim()) {
+      const hits = dir ? searchColleagues(dir, q, me.staff.id) : [];
+      this.setData({ hits });
+      return this.loadHitFaces(hits);
+    }
+    try {
+      const d = await loadDirectory(me.staff.id);
+      if (this.data.q === q) {
+        const hits = searchColleagues(d, q, me.staff.id);
+        this.setData({ hits });
+        this.loadHitFaces(hits);
+      }
+    } catch {
+      // 通讯录没取到：只搜会话
+    }
+  },
+
+  /** 搜到的同事的头像 */
+  loadHitFaces(hits: PersonHit[]) {
+    loadAvatars(
+      hits.map((h) => h.avatarUrl),
+      (url, link) => this.setData({ avatars: { ...this.data.avatars, [url]: link } }),
+    );
+  },
+
+  onPerson(e: WechatMiniprogram.TouchEvent) {
+    wx.navigateTo({ url: `/pages/colleague/index?id=${e.currentTarget.dataset.id}` });
   },
 
   onOpen(e: WechatMiniprogram.TouchEvent) {
+    // 有一行左滑开着：点哪儿都先收起来
+    if (this.data.swiped) return this.setData({ swiped: 0 });
     wx.navigateTo({ url: `/pages/chat/index?id=${e.currentTarget.dataset.id}` });
   },
 
-  // ── 发起单聊 ──
+  // ── 左滑：置顶、免打扰、删除（1.17.0） ──
 
-  async onStart() {
-    this.setData({ pickerOpen: true, peopleQuery: '' });
-    if (people) return this.renderPeople();
-    this.setData({ peopleState: 'loading' });
+  onTouchStart(e: WechatMiniprogram.TouchEvent) {
+    const t = e.touches[0];
+    if (t) touch = { x: t.clientX, y: t.clientY, id: Number(e.currentTarget.dataset.id) };
+  },
+
+  onTouchEnd(e: WechatMiniprogram.TouchEvent) {
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const what = swipeOf(t.clientX - touch.x, t.clientY - touch.y);
+    if (what === 'open') this.setData({ swiped: touch.id });
+    else if (what === 'close' && this.data.swiped === touch.id) this.setData({ swiped: 0 });
+  },
+
+  async onPrefs(e: WechatMiniprogram.TouchEvent) {
+    const id = Number(e.currentTarget.dataset.id);
+    const what = String(e.currentTarget.dataset.what) as 'pinned' | 'muted';
+    const row = this.data.rows.find((r) => r.id === id);
+    if (!row || this.data.actBusy) return;
+    this.setData({ actBusy: true });
     try {
-      people = await call<ApprovalPerson[]>('GET', '/oa/approval/people');
-      this.setData({ peopleState: 'ready' });
-      this.renderPeople();
-    } catch (e) {
-      if (isApiError(e) && e.status === 401) return toLogin();
-      this.setData({ peopleState: 'error', peopleError: messageOf(e) });
+      await call('PUT', `/oa/im/conversations/${id}/prefs`, { [what]: !row[what] });
+      this.setData({ swiped: 0 });
+      lastKey = '';
+      await this.tick(true);
+    } catch (err) {
+      if (isApiError(err) && err.status === 401) return toLogin();
+      wx.showToast({ title: messageOf(err), icon: 'none' });
+    } finally {
+      this.setData({ actBusy: false });
     }
   },
 
-  renderPeople() {
-    if (!people) return;
-    const { rows } = transferCandidates(people, this.data.peopleQuery, [me ? me.staff.id : 0]);
-    this.setData({ peopleRows: rows.map((p) => ({ ...p, initial: initialOf(p.name) })) });
-  },
-
-  onPeopleQuery(e: WechatMiniprogram.Input) {
-    this.setData({ peopleQuery: e.detail.value });
-    this.renderPeople();
-  },
-
-  onClosePicker() {
-    this.setData({ pickerOpen: false });
+  onDelete(e: WechatMiniprogram.TouchEvent) {
+    const id = Number(e.currentTarget.dataset.id);
+    const row = this.data.rows.find((r) => r.id === id);
+    if (!row || row.lastMessageId === null || this.data.actBusy) return;
+    // 点「删除」这一刻定下删到哪一条：确认期间来的新消息不删
+    const upTo = row.lastMessageId;
+    wx.showModal({
+      title: `删除和「${row.title}」的聊天？`,
+      content: '只从你这边删掉这个聊天和里面的消息，对方不受影响；之后有新消息会重新出现。',
+      confirmText: '删除',
+      cancelText: '不删',
+      success: async (r) => {
+        if (!r.confirm) return;
+        this.setData({ actBusy: true });
+        try {
+          await call('POST', `/oa/im/conversations/${id}/hide`, { upTo });
+          this.setData({ swiped: 0, rows: this.data.rows.filter((x) => x.id !== id) });
+          lastKey = '';
+          await this.tick(true);
+        } catch (err) {
+          if (isApiError(err) && err.status === 401) return toLogin();
+          // 没收到回复：删除只对自己、按 upTo 幂等，刷新一次看结果，没删掉的可以再点
+          wx.showToast({ title: messageOf(err), icon: 'none' });
+          lastKey = '';
+          await this.tick(true);
+        } finally {
+          this.setData({ actBusy: false });
+        }
+      },
+    });
   },
 
   noop() {},
-
-  async onPick(e: WechatMiniprogram.TouchEvent) {
-    if (this.data.starting) return;
-    this.setData({ starting: true });
-    try {
-      const r = await call<{ id: number }>('POST', '/oa/im/direct', { staffId: Number(e.currentTarget.dataset.id) });
-      this.setData({ pickerOpen: false });
-      wx.navigateTo({ url: `/pages/chat/index?id=${r.id}` });
-    } catch (err) {
-      wx.showToast({ title: messageOf(err), icon: 'none' });
-    } finally {
-      this.setData({ starting: false });
-    }
-  },
 
   // ── 建群（1.7.1） ──
 

@@ -113,8 +113,26 @@ async function slotOf(tx: Tx, staffId: number, date: string, shiftId: number): P
 const hasCard = async (tx: Tx, staffId: number, date: string, shiftId: number, kind: 'in' | 'out') =>
   !!(await tx`SELECT 1 FROM oa_punches WHERE staff_id = ${staffId} AND business_date = ${date} AND shift_id = ${shiftId} AND kind = ${kind} LIMIT 1`)[0];
 
-/** 补卡提交时多核对：那张卡的打卡窗口已经过了、还没有那张卡、同一张卡没有审批中的补卡单 */
-export async function checkMakeup(tx: Tx, staffId: number, form: ApprovalForm, env: LinkEnv): Promise<void> {
+/**
+ * 那一班算不算「已经有上班卡」（AT5，店主 2026-12-06）：上班卡都打在下班打卡时段里（下班打卡开始时间 outFrom 起，
+ * 忘打上班卡、下班时连打两次的第一次）不算，还能补上班卡；有一张打在 outFrom 以前的（只迟到一会儿）照旧算有。
+ * lateIn：打在下班时段里的那张上班卡的钟点（最早一张，HH:MM），补卡单与补的卡上写明
+ */
+async function inCardState(tx: Tx, staffId: number, date: string, shiftId: number, outFrom: number, timeZone: string): Promise<{ has: boolean; lateIn: string | null }> {
+  const rows = await tx<{ minute: number; clock: string }[]>`
+    SELECT floor(extract(epoch FROM (punched_at AT TIME ZONE ${timeZone})) / 60)::bigint AS minute,
+           to_char(punched_at AT TIME ZONE ${timeZone}, 'HH24:MI') AS clock
+    FROM oa_punches WHERE staff_id = ${staffId} AND business_date = ${date} AND shift_id = ${shiftId} AND kind = 'in'
+    ORDER BY punched_at`;
+  const early = rows.some((r) => Number(r.minute) < outFrom);
+  return { has: early, lateIn: !early && rows.length ? rows[0]!.clock : null };
+}
+
+/**
+ * 补卡提交时多核对：那张卡的打卡窗口已经过了、还没有那张卡（上班卡打在下班时段里的不算有，AT5）、同一张卡没有审批中的补卡单。
+ * 返回打在下班时段里的那张上班卡的钟点（有的话写进补卡单）
+ */
+export async function checkMakeup(tx: Tx, staffId: number, form: ApprovalForm, env: LinkEnv): Promise<{ lateIn: string | null }> {
   const date = form.date as string;
   const shiftId = form.shiftId as number;
   const kind = makeupKind(form);
@@ -124,12 +142,14 @@ export async function checkMakeup(tx: Tx, staffId: number, form: ApprovalForm, e
   if (localMinute(env.at, env.timeZone).minute <= (kind === 'in' ? w.inTo : w.outTo)) {
     throw unprocessable('MAKEUP_TOO_EARLY', `这一班的${form.kind as string}还能直接打，打卡窗口过了还没打的再补`);
   }
-  if (await hasCard(tx, staffId, date, shiftId, kind)) throw unprocessable('MAKEUP_NOT_NEEDED', `那一班已经有${form.kind as string}了，不用补`);
+  const inState = kind === 'in' ? await inCardState(tx, staffId, date, shiftId, w.outFrom, env.timeZone) : null;
+  if (inState ? inState.has : await hasCard(tx, staffId, date, shiftId, kind)) throw unprocessable('MAKEUP_NOT_NEEDED', `那一班已经有${form.kind as string}了，不用补`);
   const [dup] = await tx`
     SELECT 1 FROM oa_approvals
     WHERE applicant_id = ${staffId} AND template_code = 'makeup' AND status = 'pending'
       AND form->>'date' = ${date} AND (form->>'shiftId')::bigint = ${shiftId} AND form->>'kind' = ${form.kind as string}`;
   if (dup) throw unprocessable('MAKEUP_PENDING', `那一班的${form.kind as string}已经有一张补卡单在审批了`);
+  return { lateIn: inState?.lateIn ?? null };
 }
 
 /** 补卡通过：写一张补卡（已经有那张卡的不再写），重新结算那一天 */
@@ -140,13 +160,15 @@ export async function onMakeupApproved(tx: Tx, a: Approved, env: LinkEnv): Promi
   await lockStaffAttendance(tx, [a.applicantId]);
   const slot = await slotOf(tx, a.applicantId, date, shiftId);
   if (!slot) throw unprocessable('MAKEUP_SLOT_GONE', '那天这一班的排班已经去掉了，补不了卡，请驳回');
-  if (!(await hasCard(tx, a.applicantId, date, shiftId, kind))) {
-    const w = punchWindows(date, slot);
-    // 班次的上 / 下班时间（门店所在地）换成时间点
+  const w = punchWindows(date, slot);
+  const inState = kind === 'in' ? await inCardState(tx, a.applicantId, date, shiftId, w.outFrom, env.timeZone) : null;
+  if (!(inState ? inState.has : await hasCard(tx, a.applicantId, date, shiftId, kind))) {
+    // 先按文本绑定门店的上 / 下班时间，避免驱动按应用进程时区转换；再由 PostgreSQL 按门店时区换成时间点。
     const local = new Date((kind === 'in' ? w.start : w.end) * 60_000).toISOString().slice(0, 16).replace('T', ' ');
     await tx`
       INSERT INTO oa_punches (store_id, staff_id, punched_at, kind, business_date, shift_id, location_ok, device_info, makeup_approval_id)
-      VALUES (${slot.storeId}, ${a.applicantId}, ${local}::timestamp AT TIME ZONE ${env.timeZone}, ${kind}, ${date}, ${shiftId}, true, '补卡（审批通过）', ${a.id})`;
+      VALUES (${slot.storeId}, ${a.applicantId}, ${local}::text::timestamp AT TIME ZONE ${env.timeZone}, ${kind}, ${date}, ${shiftId}, true,
+              ${inState?.lateIn ? `补卡（审批通过；原上班卡 ${inState.lateIn} 打在下班时段）` : '补卡（审批通过）'}, ${a.id})`;
   }
   await resettleStaffDays(tx, env.timeZone, env.at, a.applicantId, date, date);
 }

@@ -1,0 +1,25 @@
+<view class="page {{large ? 'large-text' : ''}}">
+  <nav-bar title="个人资料" />
+  <state-view wx:if="{{!ready}}" state="loading" rows="3" />
+  <view wx:else class="gutter">
+    <view class="hero">
+      <view class="hero-avatar-wrap" hover-class="pressed" hover-stay-time="120" bindtap="onAvatar" aria-role="button" aria-label="换头像">
+        <image wx:if="{{avatar}}" class="hero-avatar" src="{{avatar}}" mode="aspectFill" />
+        <view wx:else class="hero-avatar">{{initial}}</view>
+        <view class="hero-cam t-caption">{{busy ? '正在换…' : '换头像'}}</view>
+      </view>
+      <view class="hero-name">{{name}}</view>
+      <view class="t-body muted">{{sub}}</view>
+    </view>
+    <view class="card list">
+      <view wx:for="{{rows}}" wx:key="label" class="row">
+        <view class="row-main"><view class="row-title">{{item.label}}</view></view>
+        <view class="val">
+          <view class="num">{{item.value}}</view>
+          <view wx:if="{{item.note}}" class="t-caption">{{item.note}}</view>
+        </view>
+      </view>
+    </view>
+    <view class="t-caption hint">点头像可以换成自己的照片；姓名、部门、手机号等有误，请找人事在后台修改</view>
+  </view>
+</view>

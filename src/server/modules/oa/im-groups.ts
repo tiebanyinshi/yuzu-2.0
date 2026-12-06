@@ -119,7 +119,7 @@ export function registerOaImGroupRoutes(app: FastifyInstance, { sql }: Deps) {
       const target = await memberRow(tx, id, staffId);
       if (!target) return;
       if (target.source === 'dept' && staffId !== me.id) throw unprocessable('IM_DEPT_MEMBER', '这是部门群，本部门的人不能移出；调到别的部门会自动出群');
-      if (!canKick({ staffId: me.id, role: g.myRole }, { staffId, name: target.name, role: target.role, source: target.source })) {
+      if (!canKick({ staffId: me.id, role: g.myRole }, { staffId, role: target.role, source: target.source })) {
         throw forbidden(staffId === me.id ? '不能把自己移出群，要走请点「退出群聊」' : '管理员只能移出普通成员');
       }
       await tx`UPDATE oa_im_members SET left_at = now(), role = 'member' WHERE conversation_id = ${id} AND staff_id = ${staffId}`;

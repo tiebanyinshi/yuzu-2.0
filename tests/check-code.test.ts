@@ -2,7 +2,7 @@
 // 编译器没跑完（被信号终止、没有诊断却失败）不当成通过（Codex 验收 v8.1.12 报的那一条）
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型声明
-import { compilerIncomplete, compilerProblems, floatingQueries, inlineTypeImports, runNode, unusedFindings, wrongTerms } from '../scripts/check-code.mjs';
+import { compilerIncomplete, compilerProblems, floatingQueries, inlineTypeImports, runNode, tapWithoutPosition, unusedFindings, wrongTerms } from '../scripts/check-code.mjs';
 
 describe('事务里没等结果的查询', () => {
   it('单独一句 tx`…`、tx.unsafe(…)、void tx`…` 都认出来；await、return、赋值、交给 Promise.all 的放过', () => {
@@ -130,5 +130,20 @@ describe('编译器没跑完不算通过', () => {
     expect(problems(diagnosed)[0]).toContain('类型检查本身有错');
 
     expect(problems(run(['-e', '']))).toEqual([]);
+  });
+});
+
+describe('点按热区 .tap 带定位', () => {
+  it('样式里有 tap 没有 relative / absolute / sticky / fixed 的认出来；带了的、英文句子里的 tap、em-tap 放过', () => {
+    const code = [
+      `<button className="tap flex min-h-[88px] w-full" />`,
+      `<button className={cn('tap relative flex w-full', on && 'bg-pine')} />`,
+      `<button className="tap sticky top-0 h-8" />`,
+      `<button className="em-tap" />`,
+      `const t = 'Browse the menu and tap + next to a dish';`,
+      `<span className={\`tap grid size-9 \${x}\`} />`,
+    ].join('\n');
+    const found = tapWithoutPosition(code) as { line: number }[];
+    expect(found.map((f) => f.line)).toEqual([1, 6]);
   });
 });

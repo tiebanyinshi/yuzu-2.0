@@ -112,13 +112,36 @@ export function affectedBy(changed, graph, hubs = HUBS, depth = AFFECT_DEPTH) {
   return seen;
 }
 
+/** PR 阶段纯后端改动时跳过的平板视口（main 合并全量与 ci:full 照跑全部 5 套尺寸） */
+export const TABLET_PROJECTS = ['平板横屏', '平板竖屏'];
+
+/**
+ * 改动是否可能影响前端页面/样式/浏览器验收本身（fail-closed：拿不准就返回 true，保留平板两套尺寸）。
+ * src/shared/** 有平板模板与金额显示等前端也使用的代码，保留平板两套尺寸。
+ * 纯后端（src/server/**、migrations、tests/**、ops 脚本、文档、纯版本号）返回 false。
+ */
+export function affectsClientLayout(perFile) {
+  return perFile.some((f) => {
+    const file = f.file;
+    if (file.startsWith('src/client/') || file.startsWith('src/shared/') || file.startsWith('e2e/')) return true;
+    if (/^(?:playwright(?:\.[^/]+)?\.config\.ts|vite\.config\.ts|tailwind[^/]*|postcss[^/]*|index\.html)$/.test(file)) return true;
+    if (file.startsWith('.github/') && file !== '.github/pull_request_template.md') return true;
+    if (file.startsWith('scripts/ci/')) return true;
+    if (/^scripts\/(?:test-plan.*\.mjs|plan-rules\.mjs|test-tiers\.mjs)$/.test(file)) return true;
+    if ((file === 'package.json' || file === 'package-lock.json') && f.level === 'high') return true;
+    if (String(f.why ?? '').includes('认不出归属')) return true;
+    return false;
+  });
+}
+
 /**
  * 计划（纯函数，方便单测）。
  * input: { changed: string[], diffs: { [file]: string }, packageContents?: { [file]: { base: string | null, head: string | null } },
- *          tests: string[], unitTests: string[], specs: string[], e2eUnits: { project, file }[], graph: Map, forceFull?: string }
+ *          tests: string[], unitTests: string[], specs: string[], e2eUnits: { project, file }[], graph: Map,
+ *          forceFull?: string, draft?: boolean, skipTabletOnBackend?: boolean }
  */
 export function makePlan(input) {
-  const { changed, diffs = {}, packageContents = {}, tests, unitTests, specs, e2eUnits, graph, forceFull } = input;
+  const { changed, diffs = {}, packageContents = {}, tests, unitTests, specs, e2eUnits, graph, forceFull, draft = false, skipTabletOnBackend = false } = input;
   const reasons = [];
   const versionOnlyFiles = [];
   const perFile = changed.map((file) => {
@@ -139,7 +162,16 @@ export function makePlan(input) {
   if (code.length) risk = dataWrites.length ? 'data' : 'code';
   if (high.length) risk = 'high';
 
-  const full = Boolean(forceFull) || risk === 'high';
+  const hasAreaHit = changed.some((f) =>
+    matchAny(
+      f,
+      AREAS.flatMap((a) => a.paths),
+    ),
+  );
+  const isDraftMode = Boolean(draft) && !forceFull && (high.length > 0 || code.length > 0 || hasAreaHit);
+  const full = !isDraftMode && (Boolean(forceFull) || risk === 'high');
+  const mode = isDraftMode ? 'draft' : full ? 'full' : 'selective';
+
   if (forceFull) reasons.push(forceFull);
   if (versionOnlyFiles.length) reasons.push(`仅改版本号：${versionOnlyFiles.join('、')}（依赖与脚本未变，不因它触发全量；version-source 在秒级用例核对）`);
   for (const f of high) reasons.push(`高风险：${f.file}（${f.why}）`);
@@ -147,29 +179,44 @@ export function makePlan(input) {
   // 秒级一档（不要数据库的用例）每次都在「静态检查」job 里全跑；这里只挑要数据库的集成测试
   const dbTests = tests.filter((t) => !unitTests.includes(t));
   const plan = {
+    mode,
+    draft: isDraftMode,
     risk,
     full,
     reasons,
     changed: perFile,
     dataWrites,
     integration: { all: false, files: [] },
-    e2e: { all: false, units: [] },
-    jobs: { upgrade: full, demo: full, canteen: full || canteen },
+    e2e: { all: false, units: [], skippedProjects: [] },
+    jobs: { upgrade: full, demo: full, canteen: full || (!isDraftMode && canteen) },
   };
-  if (full) {
-    plan.integration = { all: true, files: dbTests };
-    plan.e2e = { all: true, units: [...e2eUnits] };
+
+  /** 纯后端 PR（非 forceFull、非草稿）跳过平板两套尺寸（平板横屏 / 平板竖屏），合并 main 后全量跑齐 5 套 */
+  const applyTabletFilter = (e2ePlan) => {
+    if (!skipTabletOnBackend || forceFull || !e2ePlan.units.length || affectsClientLayout(perFile)) return e2ePlan;
+    const tabletSet = new Set(TABLET_PROJECTS);
+    const present = TABLET_PROJECTS.filter((proj) => e2ePlan.units.some((u) => u.project === proj));
+    if (!present.length) return e2ePlan;
+    const kept = e2ePlan.units.filter((u) => !tabletSet.has(u.project));
+    if (!kept.length) return e2ePlan;
+    reasons.push(`纯后端 PR（未改前端页面/样式/浏览器用例）：跳过平板尺寸（${present.join('、')}），保留门店电脑等尺寸；合并 main 全量跑齐 5 套`);
+    return { all: false, units: kept, skippedProjects: present };
+  };
+
+  // 草稿 PR 快检（店主 2026-12-06，docs/TESTING.md 第 8.4 节）：只跑 static + 核心回归，转 Ready for review 后跑完整计划；加 ci:full 或 [ci full] 可提前全量
+  if (isDraftMode) {
+    reasons.push('草稿 PR 快检：仅跑静态检查、核心集成回归与门店电脑完整收银流程；转 Ready for review 后自动跑完整计划（要提前全量请加 ci:full 或 [ci full]）');
+    plan.integration = { all: false, files: dbTests.filter((t) => ALWAYS.integration.includes(t)) };
+    plan.e2e = { all: false, units: e2eUnits.filter((u) => u.project === '门店电脑' && ALWAYS.e2e.includes(u.file)), skippedProjects: [] };
     return plan;
   }
-  if (
-    !code.length &&
-    !changed.some((f) =>
-      matchAny(
-        f,
-        AREAS.flatMap((a) => a.paths),
-      ),
-    )
-  ) {
+
+  if (full) {
+    plan.integration = { all: true, files: dbTests };
+    plan.e2e = applyTabletFilter({ all: true, units: [...e2eUnits], skippedProjects: [] });
+    return plan;
+  }
+  if (!code.length && !hasAreaHit) {
     reasons.push(changed.length ? '只改了文档或小程序包：不跑集成测试与浏览器验收' : '没有改动');
     return plan;
   }
@@ -234,7 +281,7 @@ export function makePlan(input) {
     e2eAll = true;
   }
   plan.integration = integrationAll ? { all: true, files: dbTests } : { all: false, files: dbTests.filter((t) => integration.has(t)) };
-  plan.e2e = e2eAll ? { all: true, units: [...e2eUnits] } : { all: false, units: e2eUnits.filter((u) => e2eFiles.has(u.file)) };
+  plan.e2e = applyTabletFilter(e2eAll ? { all: true, units: [...e2eUnits], skippedProjects: [] } : { all: false, units: e2eUnits.filter((u) => e2eFiles.has(u.file)), skippedProjects: [] });
   if (integrationAll || e2eAll) plan.jobs.demo = plan.jobs.demo || e2eAll;
   return plan;
 }
@@ -482,16 +529,24 @@ export function collectRepo({ base, head }) {
 
 const RISK_LABEL = { docs: '只改文档', mp: '只改小程序包（顾客或员工小程序）', code: '一般代码', data: '数据写入', high: '高风险（全量）' };
 
+const MODE_LABEL = { full: '全量', selective: '按改动挑选', draft: '草稿快检' };
+
 export function describePlan(plan, shards) {
   const lines = [];
-  lines.push(`风险：${RISK_LABEL[plan.risk]}　方式：${plan.full ? '全量' : '按改动挑选'}　改到 ${plan.changed.length} 个文件`);
+  const modeText = MODE_LABEL[plan.mode] ?? (plan.full ? '全量' : '按改动挑选');
+  lines.push(`风险：${RISK_LABEL[plan.risk]}　方式：${modeText}　改到 ${plan.changed.length} 个文件`);
   for (const r of plan.reasons) lines.push(`  · ${r}`);
   lines.push(`秒级用例（不要数据库）：每次全跑`);
   lines.push(`集成测试（要数据库）：${plan.integration.all ? '全量 ' : ''}${plan.integration.files.length} 个文件`);
   if (!plan.integration.all && plan.integration.files.length) lines.push(`  ${plan.integration.files.map((f) => posix.basename(f, '.test.ts')).join('、')}`);
   const specFiles = [...new Set(plan.e2e.units.map((u) => u.file))];
-  lines.push(`浏览器验收：${plan.e2e.all ? '全量 ' : ''}${specFiles.length} 个文件（${plan.e2e.units.length} 个尺寸 × 文件）`);
-  if (!plan.e2e.all && specFiles.length) lines.push(`  ${specFiles.map((f) => posix.basename(f, '.spec.ts')).join('、')}`);
+  const skipped = plan.e2e.skippedProjects ?? [];
+  const skipNote = skipped.length ? `，跳过 ${skipped.join('、')}` : '';
+  lines.push(`浏览器验收：${plan.e2e.all ? '全量 ' : ''}${specFiles.length} 个文件（${plan.e2e.units.length} 个尺寸 × 文件${skipNote}）`);
+  if (!plan.e2e.all && specFiles.length) {
+    if (specFiles.length <= 40) lines.push(`  ${specFiles.map((f) => posix.basename(f, '.spec.ts')).join('、')}`);
+    else lines.push(`  （除 ${skipped.join('、') || '已跳过尺寸'} 外其余尺寸全量 ${specFiles.length} 个文件）`);
+  }
   lines.push(`另外几个 job：升级 ${plan.jobs.upgrade ? '跑' : '不跑'}，演示数据 ${plan.jobs.demo ? '跑' : '不跑'}，员工食堂 ${plan.jobs.canteen ? '跑' : '不跑'}`);
   if (shards) {
     lines.push(
@@ -528,6 +583,8 @@ function parseArgs(argv) {
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const forceFull = process.env.TEST_PLAN_FULL || '';
+  const draft = process.env.TEST_PLAN_DRAFT === '1' || process.env.TEST_PLAN_DRAFT === 'true';
+  const skipTabletOnBackend = process.env.TEST_PLAN_SKIP_TABLET === '1' || process.env.TEST_PLAN_SKIP_TABLET === 'true';
   let repo;
   try {
     repo = collectRepo(args);
@@ -535,7 +592,7 @@ function main() {
     console.error(`✗ ${e.message}`);
     process.exit(2);
   }
-  const plan = makePlan({ ...repo, forceFull });
+  const plan = makePlan({ ...repo, forceFull, draft, skipTabletOnBackend });
   const shards = shardPlan(plan, loadTimings());
   if (args.json) return console.log(JSON.stringify({ ...plan, shards }, null, 2));
   const text = describePlan(plan, shards);
@@ -558,7 +615,7 @@ function main() {
   const out = process.env.GITHUB_OUTPUT;
   if (out) {
     const set = (k, v) => appendFileSync(out, `${k}=${v}\n`);
-    set('mode', plan.full ? 'full' : 'selective');
+    set('mode', plan.mode ?? (plan.full ? 'full' : 'selective'));
     set('risk', plan.risk);
     set('integration', JSON.stringify(shards.integration));
     set('integration_count', String(shards.integration.length));

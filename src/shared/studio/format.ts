@@ -27,6 +27,8 @@ export type StudioColor = z.infer<typeof ColorSchema>;
 
 const num = (min: number, max: number) => z.number().finite().min(min).max(max);
 const Id = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, '节点编号只能是字母、数字、- 与 _');
+/** 图片的裁切（8.4.x）：焦点（图上哪一点留在框里，百分比）与放大倍数（按框的比例裁，不拉伸） */
+export const FocusSchema = z.object({ x: num(0, 100), y: num(0, 100) });
 
 const Base = {
   id: Id,
@@ -115,6 +117,9 @@ export const ImageSchema = z.object({
   radius: num(0, 4096).default(0),
   fill: ColorSchema.nullable().default(null),
   action: ActionSchema.optional(),
+  /** 裁切（8.4.x）：铺满（cover）时图上哪一点留在框里、放大多少；没写是正中、不放大 */
+  focus: FocusSchema.optional(),
+  zoom: num(1, 4).optional(),
 });
 
 /** 功能块的属性：只能是简单的值，按界面登记的格式再核对 */
@@ -132,6 +137,9 @@ export const BlockSchema = z.object({
   ...Base,
   block: z.string().regex(/^[a-z][a-zA-Z0-9.]{0,47}$/, '功能块的名字不对'),
   props: z.record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,31}$/), BlockPropValue).default({}),
+  /** 带图的功能块（起始页的氛围大图）的裁切（8.4.x）：与图片节点的一样 */
+  focus: FocusSchema.optional(),
+  zoom: num(1, 4).optional(),
 });
 
 export type StudioTextNode = z.infer<typeof TextSchema>;
@@ -206,10 +214,75 @@ export const STUDIO_SURFACE_LABELS: Record<StudioSurface, string> = { emenu: '�
  * 卡片模板里一块在一档里的改动：只写改了的（没写的照登记的位置）。bottom 只给放大一档里「下沿贴线、往上长」的文字块
  * （照登记的那样往上长，挪的是下沿）；写了 y 的改成从上往下排。
  */
-const SlotPatchSchema = z.object({ x: num(-2048, 4096).optional(), y: num(-2048, 4096).optional(), w: num(4, 4096).optional(), h: num(4, 4096).optional(), bottom: num(-2048, 4096).optional() });
-/** 卡片模板里一块的改动（8.1.2，平板菜单的 11 种版式）：原样、放大两档各自的位置大小，藏起来，照片的圆角 */
-export const SlotOverrideSchema = z.object({ design: SlotPatchSchema.optional(), big: SlotPatchSchema.optional(), hidden: z.boolean().optional(), radius: num(0, 400).optional() });
+const SlotPatchSchema = z.object({
+  x: num(-2048, 4096).optional(),
+  y: num(-2048, 4096).optional(),
+  w: num(4, 4096).optional(),
+  h: num(4, 4096).optional(),
+  bottom: num(-2048, 4096).optional(),
+  /** 顶栏分类页签的间距（相邻两个分类中心之间，8.4.x 元素自由编辑，docs/STUDIO_FREE_EDIT.md） */
+  gap: num(20, 400).optional(),
+});
+
+/**
+ * 一块里面的一个元素（8.4.x 元素自由编辑，docs/STUDIO_FREE_EDIT.md）在一档里的改动：只写改了的。
+ * 坐标、字号都是这一块里面的像素（放大一档整块放大以前的；两档写同一个数，平板上看到的就是按比例的）。
+ * dx、dy 是从它原来排的位置挪了多少（挪它不推动旁边的元素）；w、h 是它自己的宽高（h 只在「固定高」时用）。
+ */
+const PartPatchSchema = z.object({
+  dx: num(-1024, 1024).optional(),
+  dy: num(-1024, 1024).optional(),
+  w: num(4, 1024).optional(),
+  h: num(4, 1024).optional(),
+  size: num(4, 160).optional(),
+  /** 行高：字号的几倍 */
+  lh: num(0.5, 4).optional(),
+  weight: z.union([z.literal(300), z.literal(400), z.literal(500), z.literal(600), z.literal(700), z.literal(900)]).optional(),
+  /** 字距：字号的几分之一（em） */
+  ls: num(-0.5, 2).optional(),
+  align: z.enum(['left', 'center', 'right']).optional(),
+  color: ColorSchema.optional(),
+});
+export type StudioPartPatch = z.infer<typeof PartPatchSchema>;
+/** 一个元素的改动：两档各自的；藏起来、锁定、固定高两档一起 */
+export const PartOverrideSchema = z.object({
+  design: PartPatchSchema.optional(),
+  big: PartPatchSchema.optional(),
+  hidden: z.boolean().optional(),
+  locked: z.boolean().optional(),
+  fixedH: z.boolean().optional(),
+});
+export type StudioPartOverride = z.infer<typeof PartOverrideSchema>;
+
+/**
+ * 卡片模板里一块的改动（8.1.2，平板菜单的 11 种版式）：原样、放大两档各自的位置大小，藏起来，照片的圆角。
+ * 8.4.x（元素自由编辑）加的都是可选项（退回旧版本时那边读到就忽略）：里面每个元素各自的改动（parts）、层级（z，1 起，大的在上）、
+ * 锁定、文字块「固定高」、照片的裁切焦点与放大
+ */
+export const SlotOverrideSchema = z.object({
+  design: SlotPatchSchema.optional(),
+  big: SlotPatchSchema.optional(),
+  hidden: z.boolean().optional(),
+  radius: num(0, 400).optional(),
+  parts: z.record(z.string().regex(/^[a-z]{1,8}$/), PartOverrideSchema).optional(),
+  z: z.number().int().min(1).max(99).optional(),
+  locked: z.boolean().optional(),
+  fixedH: z.boolean().optional(),
+  focus: FocusSchema.optional(),
+  zoom: num(1, 4).optional(),
+});
 export type StudioSlotOverride = z.infer<typeof SlotOverrideSchema>;
+/** 卡片模板的块的编号、版式的名字 */
+const SlotKey = z.string().regex(/^[a-z0-9][a-z0-9.]{0,15}$/);
+const LayoutKey = z.string().regex(/^[a-z][a-z_]{0,23}$/);
+/**
+ * 单独改过的一页（8.4.x，需求四）：编号是「分类编号-第几页」（从 0 起），记着改的时候是哪种版式——那一页后来换了版式就不再套用。
+ * 只存与版式不一样的（slots 的格式与 templates 里一块的一样）
+ */
+export const PageOverrideSchema = z.object({ layout: LayoutKey, slots: z.record(SlotKey, SlotOverrideSchema) });
+export type StudioPageOverride = z.infer<typeof PageOverrideSchema>;
+/** 一份版面最多单独改多少页 */
+export const STUDIO_MAX_PAGES = 400;
 
 /** 菜的三种状态（8.1.2，变体）：售罄、当前时段不可售、已下架——菜单页上照片、文字的样子 */
 export const DISH_STATES = ['sold_out', 'closed', 'off'] as const;
@@ -233,7 +306,12 @@ export const DocSchema = z.object({
   theme: ThemeSchema,
   screens: z.record(z.string().regex(/^[a-z][a-zA-Z0-9]{0,23}$/), ScreenSchema),
   /** 卡片模板的改动（8.1.2）：templates[版式][块]，只存改过的；界面登记了模板的才有（平板菜单） */
-  templates: z.record(z.string().regex(/^[a-z][a-z_]{0,23}$/), z.record(z.string().regex(/^[a-z0-9][a-z0-9.]{0,15}$/), SlotOverrideSchema)).optional(),
+  templates: z.record(LayoutKey, z.record(SlotKey, SlotOverrideSchema)).optional(),
+  /** 单独改过的页（8.4.x，元素自由编辑）：页的编号 → 那一页与版式不一样的几块 */
+  pages: z
+    .record(z.string().regex(/^[0-9]{1,10}-[0-9]{1,3}$/), PageOverrideSchema)
+    .refine((o) => Object.keys(o).length <= STUDIO_MAX_PAGES, `最多单独改 ${STUDIO_MAX_PAGES} 页`)
+    .optional(),
   /** 组件（8.1.2）：编号 → 名字与样子；屏上的实例按编号找 */
   components: z.record(ComponentId, ComponentSchema).optional(),
   /** 菜的几种状态的样子（8.1.2，变体）：只存改过的；与卡片模板一样只有平板菜单有 */

@@ -198,7 +198,10 @@ test.describe('OA-05 排班与发布、授权', () => {
     await expect(page.getByTestId('att-schedule-grants')).toBeVisible();
     await page.getByTestId('grant-add-btn').click();
     await expect(page.getByTestId('grant-dialog')).toBeVisible();
-    await page.getByTestId('grant-grantee').selectOption(String(emp.id));
+    // 选人（8.3.92 公共选人部件）：点开、在名单里点那位员工
+    await page.getByTestId('grant-grantee').click();
+    await page.getByTestId(`grant-grantee-opt-${emp.id}`).click();
+    await expect(page.getByTestId('grant-grantee')).toHaveAttribute('data-value', String(emp.id));
     await page.getByTestId('grant-perm-publish').click();
     await page.getByTestId('grant-scope-type').selectOption('group');
     await page.getByTestId('grant-scope-group').selectOption(String(group.id));

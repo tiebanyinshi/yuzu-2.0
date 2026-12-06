@@ -100,3 +100,63 @@
 .pending-btn {
   margin-top: 16rpx;
 }
+
+.people-block {
+  margin-bottom: 8rpx;
+}
+.chats-head {
+  margin-top: 32rpx;
+}
+.swipe {
+  position: relative;
+  overflow: hidden;
+}
+.acts {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+}
+.act {
+  width: 144rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-ink);
+  font-size: var(--fs-body);
+}
+.act-pin {
+  background-color: var(--wood);
+}
+.act-mute {
+  background-color: var(--ink-2);
+}
+.act-del {
+  background-color: var(--danger);
+}
+.conv {
+  position: relative;
+  background-color: var(--surface);
+  transition: transform 0.2s ease-out;
+}
+.conv.pinned {
+  background-color: var(--surface-2);
+}
+.conv.open2 {
+  transform: translateX(-288rpx);
+}
+.conv.open3 {
+  transform: translateX(-432rpx);
+}
+.mute-mark {
+  flex: none;
+  margin-left: 12rpx;
+  color: var(--ink-3);
+}
+.badge.quiet {
+  background-color: var(--ink-3);
+}
+.swipe + .swipe {
+  border-top: 1px solid var(--line);
+}

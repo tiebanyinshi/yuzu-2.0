@@ -66,3 +66,34 @@
   margin-right: 16rpx;
   font-size: var(--fs-body);
 }
+.crumbs {
+  padding-top: 20rpx;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+.crumb {
+  color: var(--wood-text);
+}
+.crumb.on {
+  color: var(--ink);
+  font-weight: 600;
+}
+.crumb-sep {
+  margin: 0 12rpx;
+  color: var(--ink-3);
+}
+.dept-icon {
+  width: 72rpx;
+  height: 72rpx;
+  margin-right: 24rpx;
+  border-radius: var(--radius-control);
+  background-color: var(--wood-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.dept-icon-img {
+  width: 40rpx;
+  height: 40rpx;
+}

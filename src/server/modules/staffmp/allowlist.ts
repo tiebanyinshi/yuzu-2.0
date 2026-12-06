@@ -45,6 +45,16 @@ export const STAFFMP_ALLOWLIST: readonly string[] = [
   'PUT /api/oa/im/conversations/:id/name',
   'PUT /api/oa/im/conversations/:id/notice',
   'POST /api/oa/im/conversations/:id/dissolve',
+  // 1.17.0（店主 2026-12-06 CH1–CH7，主线 #261）：删除聊天、清空聊天记录（都带页面上显示到的 upTo，只对自己）、置顶 / 免打扰、
+  // 删除单条消息（只删自己看到的）；引用回复走上面的发消息（replyTo），查找走历史（?q=）；都只动自己的，门店系统当场核对是不是成员
+  'POST /api/oa/im/conversations/:id/hide',
+  'POST /api/oa/im/conversations/:id/clear',
+  'PUT /api/oa/im/conversations/:id/prefs',
+  'POST /api/oa/im/messages/:id/hide',
+  // 个人资料与头像（1.17.0，CH1、CH6）：本人资料（只读）、换头像（图片先走附件上传）、恢复成姓名头像
+  'GET /api/oa/me/profile',
+  'PUT /api/oa/me/avatar',
+  'POST /api/oa/me/avatar/reset',
   'GET /api/oa/me/schedule',
   'GET /api/oa/me/shifts',
   'GET /api/oa/me/attendance',

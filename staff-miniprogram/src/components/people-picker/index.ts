@@ -1,14 +1,19 @@
-// 多选同事（员工小程序 1.7.1）：建群（带群名）、往群里拉人共用。名单是在职同事（GET /api/oa/approval/people，与网页建群同一份），
-// 搜姓名或部门，一次列 30 位；选上的排在上面（点一下去掉）。点确定发 confirm（{ ids, name }），关掉发 close；
+// 多选同事（员工小程序 1.7.1）：建群（带群名）、往群里拉人共用。名单是在职同事（GET /api/oa/approval/people，与网页建群同一份）。
+// 1.15.0 改版（店主 2026-12-06 确认的预览）：上面一排部门文字页签，「全部」按部门分组；搜姓名或部门；底部已选的小标签（点 × 去掉）、
+// 群名、按钮，人数不够时写「至少选 x 位同事」；勾选不跳回顶部。点确定发 confirm（{ ids, name }），关掉发 close；
 // 发出去、出错由页面管（busy、error 传进来）。是不是在职、人数够不够，门店系统照样当场核对。
 
 import type { ApprovalPerson } from '../../../../src/shared/oa-approval';
 import { call, isApiError, messageOf } from '../../utils/api';
-import { transferCandidates } from '../../utils/approval-form';
-import { initialOf } from '../../utils/format';
+import type { PickerGroup } from '../../utils/picker';
+import { ALL_DEPTS, pickerSubs, pickerView } from '../../utils/picker';
 import { toLogin } from '../../utils/guard';
+import { cachedDirectory, loadDirectory } from '../../utils/directory-store';
+import { currentMe } from '../../utils/session';
 
 let people: ApprovalPerson[] | null = null;
+/** 岗位 · 工号：从通讯录来，取不到只写名字 */
+let subs: Record<number, string> = {};
 
 Component({
   options: { styleIsolation: 'apply-shared' },
@@ -33,7 +38,9 @@ Component({
     loadError: '',
     query: '',
     name: '',
-    rows: [] as { id: number; name: string; department: string; initial: string; on: boolean }[],
+    tabs: [] as string[],
+    dept: ALL_DEPTS,
+    groups: [] as PickerGroup[],
     more: 0,
     chosen: [] as { id: number; name: string }[],
     count: 0,
@@ -41,7 +48,8 @@ Component({
   observers: {
     open(open: boolean) {
       if (!open) return;
-      this.setData({ query: '', name: '', chosen: [], count: 0 });
+      this.setData({ query: '', name: '', chosen: [], count: 0, dept: ALL_DEPTS });
+      this.loadSubs();
       if (people) {
         this.setData({ state: 'ready' });
         this.renderRows();
@@ -49,6 +57,18 @@ Component({
     },
   },
   methods: {
+    loadSubs() {
+      const me = currentMe();
+      if (!me) return;
+      const d = cachedDirectory(me.staff.id);
+      if (d) subs = pickerSubs(d.people);
+      loadDirectory(me.staff.id)
+        .then((x) => {
+          subs = pickerSubs(x.people);
+          if (this.data.open) this.renderRows();
+        })
+        .catch(() => undefined);
+    },
     async load() {
       this.setData({ state: 'loading' });
       try {
@@ -64,15 +84,20 @@ Component({
       if (!people) return;
       const exclude = (this.data.exclude as number[]).map(Number);
       const on = this.data.chosen.map((c) => c.id);
-      const { rows, more } = transferCandidates(people, this.data.query, exclude);
+      const v = pickerView(people, { query: this.data.query, dept: this.data.dept, exclude, chosen: on, subs });
       this.setData({
-        rows: rows.map((p) => ({ id: p.id, name: p.name, department: p.department, initial: initialOf(p.name), on: on.indexOf(p.id) >= 0 })),
-        more,
+        tabs: v.tabs,
+        groups: v.groups,
+        more: v.more,
         count: this.data.chosen.length + (this.data.countSelf ? 1 : 0),
       });
     },
     onQuery(e: WechatMiniprogram.Input) {
       this.setData({ query: e.detail.value });
+      this.renderRows();
+    },
+    onDept(e: WechatMiniprogram.TouchEvent) {
+      this.setData({ dept: String(e.currentTarget.dataset.dept) });
       this.renderRows();
     },
     onName(e: WechatMiniprogram.Input) {
