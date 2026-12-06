@@ -65,19 +65,23 @@ export function CostCardsPage() {
   return (
     <>
       <PageHeader title="成本卡" subtitle="从原料货架点原料、填用量出成本；单价用 ERP 的移动平均成本（没进过货的按参考价）。出单只记成本，不扣库存" />
-      <ErpPendingPanel types={['cost_card', 'cost_card_issue']} onFound={() => void refresh()} />
-      <SubNav tabs={TABS} base={BASE} active={active} label="成本卡的页签" className="mb-5" />
-      {opts.isPending ? (
-        <Skeleton className="h-64" />
-      ) : opts.isError && !opts.data ? (
-        <LoadFailed title="原料货架没取回来" onRetry={() => void opts.refetch()} retrying={opts.isFetching} />
-      ) : active === 'new' ? (
-        <BuildTab opts={opts.data} onSaved={() => void refresh()} />
-      ) : active === 'today' ? (
-        <TodayTab opts={opts.data} />
-      ) : (
-        <HistoryTab />
-      )}
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-[1400px] px-5 py-5 md:px-7" data-testid="cc-page">
+          <ErpPendingPanel types={['cost_card', 'cost_card_issue']} onFound={() => void refresh()} />
+          <SubNav tabs={TABS} base={BASE} active={active} label="成本卡的页签" className="mb-5" />
+          {opts.isPending ? (
+            <Skeleton className="h-64" />
+          ) : opts.isError && !opts.data ? (
+            <LoadFailed title="原料货架没取回来" onRetry={() => void opts.refetch()} retrying={opts.isFetching} />
+          ) : active === 'new' ? (
+            <BuildTab opts={opts.data} onSaved={() => void refresh()} />
+          ) : active === 'today' ? (
+            <TodayTab opts={opts.data} />
+          ) : (
+            <HistoryTab />
+          )}
+        </div>
+      </div>
     </>
   );
 }
