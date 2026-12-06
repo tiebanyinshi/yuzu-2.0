@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrepItem, WasteDay, WasteOptions } from '../src/shared/kitchen-waste';
 import { todayIn } from '../src/server/modules/inventory/common';
+import { voidDoc } from '../src/server/modules/inventory/docs';
 import { processStockUsage } from '../src/server/modules/stock-usage';
+import { systemStockActor } from '../src/server/modules/system-staff';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -138,6 +140,14 @@ describe('损耗快记', () => {
 });
 
 describe('撤销已入账的损耗（8.4.7 验收 P1，#269）', () => {
+  const automaticVoidReason = '厨房损耗撤销：这张耗用单整张冲回，没撤销的下一轮重新扣';
+  const postedDocId = async (wasteId: number) => {
+    const [batch] = await ctx.sql<{ docId: number }[]>`
+      SELECT b.inv_doc_id AS doc_id FROM stock_usage_events e JOIN stock_usage_batches b ON b.id = e.batch_id WHERE e.waste_id = ${wasteId} AND e.sign = 1`;
+    expect(batch).toBeDefined();
+    return batch!.docId;
+  };
+
   it('扣料已合成耗用单以后当天撤销：下一轮原仓补回，原单整张冲销、有反向流水；同一张单里没撤销的照扣；重复撤销、连跑几轮不多补', async () => {
     const before = await stock(mat['草莓']!);
     // 同一轮里两条：一条以后撤销，一条留着
@@ -146,18 +156,16 @@ describe('撤销已入账的损耗（8.4.7 验收 P1，#269）', () => {
     await waste({ reason: 'dropped', subject: 'material', subjectId: mat['草莓'], qtyMilli: q(1) });
     await run();
     expect(await stock(mat['草莓']!)).toBe(before - q(4));
-    const [batch] = await ctx.sql<{ docId: number }[]>`
-      SELECT b.inv_doc_id AS doc_id FROM stock_usage_events e JOIN stock_usage_batches b ON b.id = e.batch_id WHERE e.waste_id = ${aId} AND e.sign = 1`;
-    expect(batch).toBeTruthy();
+    const docId = await postedDocId(aId);
 
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${aId}/void`, { reason: '记错了' })).status).toBe(200);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${aId}/void`, { reason: '再点一次' })).status).toBe(200);
     // 撤销以后第一轮：补回撤销的 3，没撤销的 1 照扣
     await run();
     expect(await stock(mat['草莓']!)).toBe(before - q(1));
-    const [doc] = await ctx.sql<{ status: string }[]>`SELECT status FROM inv_docs WHERE id = ${batch!.docId}`;
+    const [doc] = await ctx.sql<{ status: string }[]>`SELECT status FROM inv_docs WHERE id = ${docId}`;
     expect(doc!.status).toBe('voided');
-    const back = await ctx.sql<{ qty: number }[]>`SELECT qty_delta_milli AS qty FROM stock_moves WHERE doc_id = ${batch!.docId} AND move_type = 'void'`;
+    const back = await ctx.sql<{ qty: number }[]>`SELECT qty_delta_milli AS qty FROM stock_moves WHERE doc_id = ${docId} AND move_type = 'void'`;
     expect(back.reduce((n, m) => n + Number(m.qty), 0)).toBe(q(4));
     // 再跑几轮、并发跑：不多补也不多扣
     await Promise.all([run(), run()]);
@@ -168,6 +176,51 @@ describe('撤销已入账的损耗（8.4.7 验收 P1，#269）', () => {
     expect(states).toHaveLength(2);
     expect(states.every((x) => x.state !== 'pending')).toBe(true);
     expect((await ctx.sql`SELECT 1 FROM stock_usage_events WHERE kind = 'waste' AND state = 'pending'`).length).toBe(0);
+  });
+
+  it('库存人员手工冲销耗用单以后，自动任务连跑两轮也不会重新扣这笔损耗', async () => {
+    const materialId = mat['草莓']!;
+    const before = await stock(materialId);
+    const recorded = await waste({ reason: 'spoiled', subject: 'material', subjectId: materialId, qtyMilli: q(1) });
+    expect(recorded.status).toBe(200);
+    const wasteId = recorded.body.records[0]!.id;
+    await run();
+    expect(await stock(materialId)).toBe(before - q(1));
+    const docId = await postedDocId(wasteId);
+
+    // 即使手工填写的原因与系统相同，也不能把人工冲销认成系统中断。
+    const manual = await api(ctx.app, ctx.owner, 'POST', `/api/inventory/docs/${docId}/void`, { reason: automaticVoidReason });
+    expect(manual.status).toBe(200);
+    expect(await stock(materialId)).toBe(before);
+    const moves = () => ctx.sql`SELECT id, doc_id, qty_delta_milli FROM stock_moves WHERE material_id = ${materialId} ORDER BY id`;
+    const afterManual = await moves();
+
+    await run();
+    await run();
+    expect(await stock(materialId)).toBe(before);
+    expect(await moves()).toEqual(afterManual);
+    expect(await postedDocId(wasteId)).toBe(docId);
+  });
+
+  it('系统已冲销耗用单但还没放回事件，下一轮能从已提交的账本继续处理', async () => {
+    const materialId = mat['草莓']!;
+    const before = await stock(materialId);
+    const recorded = await waste({ reason: 'dropped', subject: 'material', subjectId: materialId, qtyMilli: q(1) });
+    expect(recorded.status).toBe(200);
+    const wasteId = recorded.body.records[0]!.id;
+    await run();
+    const docId = await postedDocId(wasteId);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/waste/${wasteId}/void`, { reason: '记错了' })).status).toBe(200);
+
+    const deps = { sql: ctx.sql, config: ctx.config } as Parameters<typeof voidDoc>[0];
+    await voidDoc(deps, docId, { reason: automaticVoidReason }, await systemStockActor(ctx.sql));
+    expect(await stock(materialId)).toBe(before);
+    // 只完成前一笔事务，模拟冲销单已写入、放回事件尚未执行。
+    expect(await run()).toMatchObject({ docs: 0, released: 1 });
+    expect(await run()).toMatchObject({ docs: 0, released: 0 });
+    expect(await stock(materialId)).toBe(before);
+    const states = await ctx.sql<{ state: string }[]>`SELECT state FROM stock_usage_events WHERE waste_id = ${wasteId} ORDER BY id`;
+    expect(states.map((row) => row.state)).toEqual(['netted', 'netted']);
   });
 });
 

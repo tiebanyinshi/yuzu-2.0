@@ -74,6 +74,15 @@ const TRANSITION_LAYOUT = new RegExp(`transition-\\[[^\\]]*\\b${LAYOUT_PROPS}\\b
  * scope 是查哪些目录，allow 是这条约定自己的实现所在、不算；files 是查哪些扩展名（不写就是 .ts / .tsx）。
  */
 export const CONVENTION_RULES = [
+  // 1206-02（Codex #245、#274 两次报同一类：团队接待新加的写入口直接发请求，没带操作编号、发以前没在本机保存）：
+  // 团队接待页面里直接发的写请求只降不升。存量是「改成某个样子」的几处（改预订、调人数、存套餐），原样再发结果一样
+  {
+    key: 'group-raw-write',
+    pattern: /\bapi\.(?:post|put|delete)(?:<[^>]*>)?\(\s*[`'"]\/api\/group-/g,
+    scope: ['src/client/features/frontdesk/', 'src/client/features/frontline/'],
+    allow: [],
+    hint: '团队接待的写操作走 frontdesk/groupOps 的 useGroupOp（带操作编号，发以前本机保存原请求、存不了不发，没收到结果的在页面上方原样重提）或收银台的 op.submit，不直接 api.post / api.put（AGENTS.md「结果待确认」）',
+  },
   {
     key: 'navigator.onLine',
     pattern: /\bnavigator\.onLine\b/g,
