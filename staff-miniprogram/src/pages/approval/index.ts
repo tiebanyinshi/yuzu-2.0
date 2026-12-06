@@ -6,7 +6,7 @@ import type { StaffMpMe, StaffMpMediaLink } from '../../../../src/shared/staffmp
 import type { OaAttachment } from '../../../../src/shared/oa';
 import type { ApprovalDetail, ApprovalPerson, ApprovalSaved } from '../../../../src/shared/oa-approval';
 import { absoluteUrl, call, download, isApiError, isOffline, messageOf } from '../../utils/api';
-import { EVENT_LABELS, STATUS_LABELS, transferCandidates, valueText } from '../../utils/approval-form';
+import { EVENT_LABELS, makeupDerived, STATUS_LABELS, transferCandidates, valueText } from '../../utils/approval-form';
 import { initialOf, shortTime } from '../../utils/format';
 import { requireMe, toLogin } from '../../utils/guard';
 import type { PendingOp } from '../../utils/pending';
@@ -41,6 +41,7 @@ function derived(d: ApprovalDetail): string {
   if (d.templateCode === 'leave' && typeof f.durationHalves === 'number') return `共 ${f.durationHalves / 2} 天`;
   if (d.templateCode === 'overtime' && typeof f.minutes === 'number') return `共 ${Math.round((f.minutes / 60) * 10) / 10} 小时`;
   if (d.templateCode === 'trip' && typeof f.days === 'number') return `共 ${f.days} 天`;
+  if (d.templateCode === 'makeup') return makeupDerived(f) ?? '';
   return '';
 }
 

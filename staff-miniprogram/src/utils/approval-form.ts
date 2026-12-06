@@ -311,3 +311,8 @@ export function transferCandidates(people: readonly ApprovalPerson[], keyword: s
   const all = people.filter((p) => !exclude.includes(p.id) && (!k || p.name.toLowerCase().includes(k) || p.department.toLowerCase().includes(k)));
   return { rows: all.slice(0, TRANSFER_LIST_MAX), more: Math.max(0, all.length - TRANSFER_LIST_MAX) };
 }
+
+/** AT5（店主 2026-12-06，主线 #253）：补上班卡、原上班卡打在下班时段（忘打上班卡）的说明；照抄 src/shared/oa-approval.ts 的 derivedText，根目录 tests/staffmp-attendance.test.ts 核对一样 */
+export function makeupDerived(form: Record<string, unknown>): string | null {
+  return typeof form.lateInAt === 'string' ? `原上班卡 ${form.lateInAt} 打在下班时段（忘打上班卡），按上班时间补一张` : null;
+}
