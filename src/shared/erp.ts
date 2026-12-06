@@ -13,6 +13,7 @@ export const ERP_MODULE_KEYS = [
   'payables',
   'assets',
   'linen',
+  'costCards',
   'approvals',
   'contracts',
   'payments',
@@ -158,6 +159,19 @@ export const ERP_MODULES: Record<ErpModuleKey, ErpModuleDef> = {
     perms: ['linen.read'],
     defaultEnabled: true,
     // 洗涤厂用供应商档案
+    requires: ['inventory'],
+  },
+  // 成本卡系统（店主 2026-12-06，docs/COST_CARDS.md）：业务部门从原料货架（ERP 物料）建成本卡、当日一键出单、按日期回溯
+  costCards: {
+    label: '成本卡',
+    group: '供应链',
+    description: '餐饮、娱乐、康美、每日用品四个板块从原料货架点物料、填用量出成本卡（单价用 ERP 移动平均成本）；当日勾选一键出单、导出；按日期回溯',
+    path: '/erp/cost-cards',
+    pages: ['/erp/cost-cards'],
+    apis: ['/api/erp/cost-cards'],
+    perms: ['costcard.create', 'costcard.all'],
+    defaultEnabled: true,
+    // 原料货架就是库存的物料档案
     requires: ['inventory'],
   },
   approvals: {
@@ -315,7 +329,7 @@ export const ERP_MODULES: Record<ErpModuleKey, ErpModuleDef> = {
 export const ERP_NAV_GROUPS: readonly { key: string; title: string; modules: readonly ErpModuleKey[] }[] = [
   { key: 'approvals', title: '审批', modules: ['approvals'] },
   // 采购商城排第一（店主 2026-11-26：「采购商城是目前进采购的第一项」，8.1.50）
-  { key: 'supply', title: '供应链', modules: ['shop', 'inventory', 'purchasing', 'requests', 'deptStock', 'assets', 'linen'] },
+  { key: 'supply', title: '供应链', modules: ['shop', 'inventory', 'purchasing', 'requests', 'deptStock', 'assets', 'linen', 'costCards'] },
   { key: 'finance', title: '财务', modules: ['payments', 'payables', 'expenses', 'invoices', 'salesInvoices', 'receivables', 'bank'] },
   { key: 'contracts', title: '合同', modules: ['contracts'] },
   // 已经挪到后台的：页面不在 ERP 里。8.0.18 在 ERP 导航里各留了一条跳转，8.0.19 去掉；这一组留着是为了「每个模块都有归属」，
@@ -452,6 +466,9 @@ export const ERP_OP_TYPES = [
   'patrol_point',
   // 8.0.20 布草洗涤：送洗、收回、新增、报废单
   'linen_doc',
+  // 成本卡系统第一批（迁移 862）：建卡、一键出单
+  'cost_card',
+  'cost_card_issue',
   // 8.0.21 开票申请（前台、财务申请；动的是给客人开的发票）
   'invoice_request',
   // 8.0.21 网银流水导入
@@ -595,6 +612,8 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   asset_stocktake: '开始扫码盘点',
   patrol_point: '新建巡场场所',
   linen_doc: '布草单据',
+  cost_card: '建成本卡',
+  cost_card_issue: '成本卡出单',
   invoice_request: '开票申请',
   bank_import: '网银流水导入',
   payment_batch: '批量付款',

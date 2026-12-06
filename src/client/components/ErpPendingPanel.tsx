@@ -63,6 +63,9 @@ const REF_OBJECT: Partial<Record<ErpOpType, string>> = {
   patrol_point: 'point',
   // 布草单据（8.0.20）：返回那张单
   linen_doc: 'doc',
+  // 成本卡（迁移 862）：建卡返回那张卡，出单返回那一单
+  cost_card: 'card',
+  cost_card_issue: 'issue',
   // 开票申请（8.0.21）：返回那张申请
   invoice_request: 'request',
   // 网银流水导入（8.0.21）：返回那次导入
