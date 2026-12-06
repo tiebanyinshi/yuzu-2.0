@@ -5,22 +5,23 @@ import type { PriceTier } from '../src/shared/catalog';
 import { EMPTY_TECH_QUERY, filterBoardTechnicians } from '../src/shared/clockroom';
 import { canServe, gradeTier, tierFor, unlistedText } from '../src/shared/technicians';
 
-const DUAL = { category: 'SPA', prices: [{ tier: 'professional' as PriceTier }, { tier: 'premium' as PriceTier }] };
-const OLD_TWO = { category: '足疗', prices: [{ tier: 'standard' as PriceTier }, { tier: 'professional' as PriceTier }] };
-const who = (grade: PriceTier, skills: string[] = []) => ({ grade, skills, active: true });
+const DUAL = { id: 1, category: 'SPA', prices: [{ tier: 'professional' as PriceTier }, { tier: 'premium' as PriceTier }] };
+const OLD_TWO = { id: 2, category: '足疗', prices: [{ tier: 'standard' as PriceTier }, { tier: 'professional' as PriceTier }] };
+const who = (grade: PriceTier, skills: string[] = []) => ({ grade, skills, skillItems: [], active: true });
 
 describe('技师等级在项目上取哪一档（gradeTier）', () => {
-  it('有这一档取这一档；标准技师碰上只有专业、优选两档的项目按专业档；别的没有为 null', () => {
+  // 1205-10 原来「标准技师碰上只有专业、优选两档的项目按专业档」（RD10），店主 2026-12-06（1206-04，RE04）改为严格对档位：没有他这一档就做不了
+  it('有这一档取这一档，没有为 null（标准技师碰上只有专业、优选两档的项目也是 null）', () => {
     expect(gradeTier('premium', ['professional', 'premium'])).toBe('premium');
-    expect(gradeTier('standard', ['professional', 'premium'])).toBe('professional');
+    expect(gradeTier('standard', ['professional', 'premium'])).toBeNull();
     expect(gradeTier('standard', ['standard', 'professional'])).toBe('standard');
     expect(gradeTier('premium', ['standard', 'professional'])).toBeNull();
     expect(gradeTier('standard', ['premium'])).toBeNull();
   });
 
-  it('canServe / tierFor：标准技师能做双价 SPA、按专业价；优选技师照旧做不了没有优选档的项目', () => {
-    expect(canServe(who('standard'), DUAL, true)).toBeNull();
-    expect(tierFor(who('standard'), DUAL, 'premium', true)).toBe('professional');
+  it('canServe / tierFor：标准技师做不了双价 SPA（RE04）；专业、优选按自己那一档；优选技师照旧做不了没有优选档的项目', () => {
+    expect(canServe(who('standard'), DUAL, true)).toBe('这个项目没有标准档价格');
+    expect(tierFor(who('professional'), DUAL, 'premium', true)).toBe('professional');
     expect(tierFor(who('premium'), DUAL, 'professional', true)).toBe('premium');
     expect(canServe(who('premium'), OLD_TWO, true)).toBe('这个项目没有优选档价格');
     // 价格不跟等级：照所选的档
