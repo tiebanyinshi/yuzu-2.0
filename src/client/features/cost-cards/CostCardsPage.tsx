@@ -628,7 +628,13 @@ function HistoryTab() {
     queryFn: () => api.get<CostCardHistory>(`/api/erp/cost-cards/history?from=${from}&to=${to}`),
     enabled: valid,
   });
-  const chosen = date ?? hist.data?.days[0]?.date ?? null;
+  const days = valid ? hist.data?.days : undefined;
+  const chosen = days?.find((day) => day.date === date)?.date ?? days?.[0]?.date ?? null;
+  const changeRange = (set: (value: string) => void, value: string) => {
+    set(value);
+    setDate(null);
+    setOpen(null);
+  };
   const day = useQuery({
     queryKey: [...key, 'day', chosen],
     queryFn: () => api.get<CostCardDay>(`/api/erp/cost-cards/day?date=${chosen}`),
@@ -638,10 +644,10 @@ function HistoryTab() {
     <>
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <Field label="从" htmlFor="cc-from">
-          <Input id="cc-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+          <Input id="cc-from" type="date" value={from} max={to} onChange={(e) => changeRange(setFrom, e.target.value)} />
         </Field>
         <Field label="到" htmlFor="cc-to">
-          <Input id="cc-to" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+          <Input id="cc-to" type="date" value={to} min={from} onChange={(e) => changeRange(setTo, e.target.value)} />
         </Field>
         {valid && (
           <a className="mb-2 inline-flex items-center gap-1 text-[13px] text-pine hover:underline" href={exportHref(from, to)} download data-testid="cc-export-range">
@@ -656,11 +662,11 @@ function HistoryTab() {
             <Skeleton className="h-40" />
           ) : hist.isError && !hist.data ? (
             <LoadFailed title="日期没取回来" onRetry={() => void hist.refetch()} retrying={hist.isFetching} />
-          ) : (hist.data?.days.length ?? 0) === 0 ? (
+          ) : !days?.length ? (
             <p className="py-6 text-center text-[13px] text-ink-3">这段日期没有成本卡</p>
           ) : (
             <ul className="space-y-1" data-testid="cc-days">
-              {hist.data!.days.map((d) => (
+              {days.map((d) => (
                 <li key={d.date}>
                   <button
                     type="button"
