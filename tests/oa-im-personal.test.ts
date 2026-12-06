@@ -109,7 +109,7 @@ describe('WCP 聊天与个人资料（CH1–CH7）', () => {
     expect((await sync(emp.a!)).unread).toBe(0);
     const fresh = await say(emp.b!, ab, { body: '删了以后的新消息' });
     const again = (await list(emp.a!)).items.find((x) => x.id === ab)!;
-    expect(again).toMatchObject({ unread: 1, preview: '删了以后的新消息', pinned: true });
+    expect(again).toMatchObject({ unread: 1, preview: '删了以后的新消息', pinned: true, lastMessageId: fresh.id });
     expect((await history(emp.a!, ab)).messages.map((m) => m.id)).toEqual([fresh.id]);
     // 自己发起单聊：回到列表（以前的消息照旧不显示）
     await clearChat(emp.a!, ac, 'hide');
