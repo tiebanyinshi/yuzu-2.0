@@ -321,6 +321,7 @@ export const AREAS = [
     tests: [
       'tests/kitchen-overview*.test.ts',
       'tests/kitchen-waste*.test.ts',
+      'tests/kitchen-ops-format.test.ts',
       'tests/dining*.test.ts',
       'tests/dish*.test.ts',
       'tests/emenu*.test.ts',

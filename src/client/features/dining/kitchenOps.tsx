@@ -9,40 +9,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import { formatQty } from '@shared/quantity';
-import { WASTE_REASON_LABELS, WASTE_REASONS, WASTE_SUBJECT_LABELS, type PrepItem, type WasteOptions, type WasteReason } from '@shared/kitchen-waste';
+import { WASTE_REASON_LABELS, WASTE_SUBJECT_LABELS, type PrepItem, type WasteOptions, type WasteReason } from '@shared/kitchen-waste';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { createLocalOps, type LocalOp } from '../../lib/localOps';
+import { CLOSE_URL, kitchenOpLabel, MAKE_URL } from './kitchenOpsFormat';
 import { useSession } from '../../lib/session';
 import { Dialog } from '../../components/Overlay';
 import { Button, Notice } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAKE_URL = /^\/api\/kitchen\/prep\/([1-9]\d{0,17})\/batches$/;
-const CLOSE_URL = /^\/api\/kitchen\/prep\/batches\/([1-9]\d{0,17})\/close$/;
-const WASTE_FIELDS = new Set(['clientKey', 'reason', 'subject', 'subjectId', 'qtyMilli', 'warehouseId']);
-
 type Body = Record<string, unknown>;
-const isBody = (x: unknown): x is Body => typeof x === 'object' && x !== null && !Array.isArray(x);
-const only = (b: Body, fields: readonly string[] | Set<string>) => Object.keys(b).every((k) => (fields instanceof Set ? fields.has(k) : fields.includes(k)));
-const posInt = (x: unknown) => Number.isInteger(x) && (x as number) > 0;
-
-/** 认得的后厨请求，返回列表上显示的说明（按内容生成）；认不得的返回 null */
-export function kitchenOpLabel(op: Pick<LocalOp, 'key' | 'method' | 'url' | 'body'>): string | null {
-  const b = op.body;
-  if (op.method !== 'POST' || !UUID.test(op.key) || !isBody(b) || b.clientKey !== op.key) return null;
-  if (op.url === '/api/kitchen/waste') {
-    if (!only(b, WASTE_FIELDS) || !WASTE_REASONS.includes(b.reason as WasteReason) || !['item', 'material', 'tray'].includes(String(b.subject))) return null;
-    if (!posInt(b.subjectId) || !posInt(b.qtyMilli) || (b.warehouseId !== null && b.warehouseId !== undefined && !posInt(b.warehouseId))) return null;
-    return `记损耗（${WASTE_REASON_LABELS[b.reason as WasteReason]}）`;
-  }
-  if (MAKE_URL.test(op.url)) return only(b, ['clientKey']) ? '备菜做好一批' : null;
-  if (CLOSE_URL.test(op.url)) {
-    if (!only(b, ['clientKey', 'kind']) || (b.kind !== 'used' && b.kind !== 'discarded')) return null;
-    return b.kind === 'used' ? '备菜这一批用完了' : '备菜这一批倒掉了';
-  }
-  return null;
-}
 
 const ops = createLocalOps('yuzu.kitchenOps.v1', { accept: (op) => kitchenOpLabel(op) !== null });
 
