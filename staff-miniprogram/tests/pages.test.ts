@@ -1,5 +1,5 @@
 // 页面的完整性与写法约定（不开微信开发者工具也能查的部分；docs/STAFF_MP.md 第 4 节与第 13.1 节的核对清单）：
-//   · app.json 里的页面四个文件齐全；页面上绑的事件在页面代码里有；组件四个文件齐全；
+//   · app.json 里的页面四个文件齐全；WXML 的标签成对（类型检查查不到，#242 Codex 审查报过一次）；页面上绑的事件在页面代码里有；组件四个文件齐全；
 //   · 标签栏图标存在且不超过 40KB；页面用到的本地图片都在、是 PNG、每张不超过 60KB；
 //   · 开发者工具的 TypeScript 认得的写法：不用 import { a, type B }、不用数字分隔符；
 //   · 样式：不用 flex 的 gap（老 iOS 不认）、不写 transition: all、页面与组件的样式里不写十六进制颜色（只用 app.wxss 的令牌）；
@@ -28,6 +28,26 @@ const files = walk(SRC);
 const read = (p: string) => readFileSync(p, 'utf8');
 
 describe('页面与组件', () => {
+  it('WXML 的标签成对（多一个、少一个关闭标签都编译不了）', () => {
+    const VOID = new Set(['input', 'image', 'icon', 'import', 'include']);
+    for (const f of files.filter((x) => x.endsWith('.wxml'))) {
+      const text = read(f).replace(/<!--[\s\S]*?-->/g, '');
+      const stack: string[] = [];
+      const re = /<(\/?)([a-zA-Z][\w-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
+      let m: RegExpExecArray | null;
+      let bad = '';
+      while ((m = re.exec(text)) && !bad) {
+        const [, close, name, rest] = m;
+        if (close) {
+          if (VOID.has(name!)) continue;
+          if (stack.pop() !== name) bad = `多出或错配的 </${name}>`;
+        } else if (!rest!.trim().endsWith('/') && !VOID.has(name!)) stack.push(name!);
+      }
+      if (!bad && stack.length) bad = `没关上的 <${stack[stack.length - 1]}>`;
+      expect(bad, f).toBe('');
+    }
+  });
+
   it('每个页面都有 .ts .wxml .wxss .json', () => {
     for (const page of app.pages) for (const ext of ['ts', 'wxml', 'wxss', 'json']) expect(existsSync(join(SRC, `${page}.${ext}`)), `${page}.${ext}`).toBe(true);
   });
