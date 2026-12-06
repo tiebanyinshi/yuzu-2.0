@@ -21,20 +21,53 @@
   margin: 16rpx 0;
   text-align: center;
 }
+.sep {
+  margin: 28rpx 0 4rpx;
+  text-align: center;
+  color: var(--ink-3);
+}
 .msg {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: flex-start;
   margin-top: 20rpx;
 }
 .msg.mine {
+  flex-direction: row-reverse;
+}
+.avatar {
+  flex: none;
+  width: 72rpx;
+  height: 72rpx;
+  border-radius: 50%;
+  background-color: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  line-height: 72rpx;
+  text-align: center;
+}
+.mine .avatar {
+  background-color: var(--wood-soft);
+  color: var(--wood-text);
+}
+.msg-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 76%;
+  margin: 0 16rpx;
+}
+.mine .msg-body {
   align-items: flex-end;
 }
 .sender {
   margin-bottom: 6rpx;
 }
 .bubble {
-  max-width: 78%;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 18rpx 24rpx;
   border-radius: var(--radius-card);
   background-color: var(--surface);
@@ -47,6 +80,9 @@
 }
 .bubble.at-me {
   border-color: var(--danger);
+}
+.bubble.held {
+  opacity: 0.75;
 }
 .bubble.failed {
   opacity: 0.7;
@@ -169,4 +205,37 @@
 .names {
   margin-top: 8rpx;
   word-break: break-all;
+}
+.menu-mask {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+}
+.pop {
+  position: absolute;
+  left: 120rpx;
+  display: flex;
+  padding: 0 8rpx;
+  border-radius: var(--radius-control);
+  background-color: var(--ink);
+  box-shadow: 0 8rpx 24rpx rgba(28, 26, 23, 0.2);
+}
+.pop-mine {
+  left: auto;
+  right: 120rpx;
+}
+.pop-item {
+  min-width: 96rpx;
+  height: 80rpx;
+  line-height: 80rpx;
+  padding: 0 20rpx;
+  text-align: center;
+  color: var(--on-ink);
+  font-size: var(--fs-body);
+}
+.pop-pressed {
+  opacity: 0.6;
 }
