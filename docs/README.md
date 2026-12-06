@@ -433,6 +433,7 @@
 - [`releases/v8.3.92.md`](releases/v8.3.92.md)：v8.3.92 · WCP 选人：按部门找、直接搜名字
 - [`releases/v8.4.1.md`](releases/v8.4.1.md)：v8.4.1 · WCP 考勤：忘打上班卡（AT5 可补上班卡、AT6 打卡先问）
 - [`releases/v8.4.11.md`](releases/v8.4.11.md)：v8.4.11 · 《1206 需求》第一批：补单不进待派钟、团队都离场显示已结束、充值入口给新客办卡
+- [`releases/v8.4.14.md`](releases/v8.4.14.md)：v8.4.14 · 《1206 需求》第二批：技师能做的项目按单项勾、团队套餐改成清单
 - [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时
