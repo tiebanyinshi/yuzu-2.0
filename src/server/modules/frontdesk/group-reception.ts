@@ -117,6 +117,8 @@ const CountInput = z.object({
 const CloseInput = z.object({
   action: z.enum(['complete', 'cancel'], '请选择结束接待或取消预订'),
   reason: z.string().trim().max(100, '原因最多 100 字').default(''),
+  // 1206-02：操作编号（页面发以前本机保存，没收到结果的原样重提）。不带的是升级前在途的请求，照旧按状态判断
+  clientKey: clientKey.optional(),
 });
 
 const SignInput = z.object({
@@ -641,24 +643,43 @@ export async function adjustCount(deps: Deps, id: number, raw: unknown, ctx: OpC
   return getBooking(deps.sql, id);
 }
 
-/** 结束接待（不再续发；在店的照旧结账）或取消（没发过牌才能取消，要写原因） */
+/**
+ * 结束接待（不再续发；在店的照旧结账）或取消（没发过牌才能取消，要写原因）。
+ * 带操作编号（1206-02，记在预订的 close_key 上，迁移 863）：同一编号原样重提返回这张预订、不再办一次；
+ * 编号用在别的预订、或另一种操作上的拒绝。结束、取消都是终态，别人已经办成同一种的也按办好了算（不带编号的旧请求只按这一条判断）。
+ * 加锁：只锁团队预订这一行（先锁行再查编号，同一编号并发的两次排队）
+ */
 export async function closeBooking(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<GroupBookingDetail> {
   const input = parse(CloseInput, raw);
   if (input.action === 'cancel' && !can(ctx.actor, 'group.manage')) throw forbidden('取消团队预订要「团队预订」权限');
   if (input.action === 'cancel' && input.reason.length < 2) throw badRequest('请写明取消的原因（至少 2 个字）');
+  const key = input.clientKey ?? null;
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const b = await lockGroupBooking(tx, id);
     const want: GroupBookingStatus = input.action === 'cancel' ? 'cancelled' : 'completed';
+    if (key) {
+      const [used] = await tx<{ id: number; status: GroupBookingStatus }[]>`SELECT id, status FROM group_bookings WHERE close_key = ${key}`;
+      if (used) {
+        if (Number(used.id) !== id || used.status !== want) throw conflict('IDEMPOTENCY_MISMATCH', '这个操作编号已用于另一次结束 / 取消，请刷新后重新操作');
+        return;
+      }
+    }
     if (b.status === want) return;
     if (b.status === 'completed' || b.status === 'cancelled') throw conflict('GROUP_BOOKING_CLOSED', `这张预订${b.status === 'completed' ? '已结束接待' : '已取消'}`);
     const issued = await issuedCountOf(tx, id);
     if (input.action === 'cancel' && issued > 0) throw conflict('GROUP_BOOKING_ISSUED', `已经发了 ${issued} 张，不能取消；人都走了以后点「结束接待」`);
     const at = ctx.at ?? new Date();
-    await tx`
-      UPDATE group_bookings SET status = ${want}, closed_by = ${ctx.actor.id}, closed_at = ${at}, close_reason = ${input.reason || null},
-             updated_by = ${ctx.actor.id}, updated_at = ${at}
-      WHERE id = ${id}`;
+    try {
+      await tx`
+        UPDATE group_bookings SET status = ${want}, closed_by = ${ctx.actor.id}, closed_at = ${at}, close_reason = ${input.reason || null},
+               close_key = ${key}, updated_by = ${ctx.actor.id}, updated_at = ${at}
+        WHERE id = ${id}`;
+    } catch (e) {
+      // 同一个编号同时发给了两张预订：唯一索引兜底，后到的拒绝
+      if (isUniqueViolation(e, 'group_bookings_close_key_uq')) throw conflict('IDEMPOTENCY_MISMATCH', '这个操作编号已用于另一次结束 / 取消，请刷新后重新操作');
+      throw e;
+    }
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: input.action === 'cancel' ? 'group_booking_cancelled' : 'group_booking_completed',

@@ -21,7 +21,7 @@ import {
   type GroupBookingDetail,
   type GroupBookingSummary,
 } from '@shared/group-reception';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useBusinessToday } from '../../lib/revenue';
 import { useCan, useSession } from '../../lib/session';
@@ -31,6 +31,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Input, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { BookingDialog, CountDialog, GroupOpsPanel, groupKeys, SignatureView, SignDialog } from '../frontdesk/groupKit';
+import { closeOp, useGroupOp } from '../frontdesk/groupOps';
 import { FrontdeskTabs } from './FrontdeskTabs';
 import { useDeskCardSwipe } from './deskCard';
 
@@ -254,14 +255,17 @@ function GroupDetail({ id, onChanged }: { id: number; onChanged: (b?: GroupBooki
       setMastering(null);
     }
   };
+  const sendOp = useGroupOp();
   const close = async () => {
     setClosing(true);
     try {
-      const r = await api.post<GroupBookingDetail>(`/api/group-bookings/${b.id}/close`, { action: 'complete' });
+      // 带操作编号、发以前本机保存（1206-02，groupOps）：没收到结果的在上方「没收到结果」里原样重提核对
+      const r = await sendOp<GroupBookingDetail>(closeOp(b.id, b.teamName, 'complete'));
       onChanged(r);
       toast({ tone: 'success', title: `团队「${b.teamName}」已结束接待`, body: '不再续发；在店的照旧在收银台结账' });
     } catch (e) {
-      toast({ tone: 'error', title: '没结束成', body: errorMessage(e) });
+      if (e instanceof UncertainError) toast({ tone: 'error', title: `不确定「${b.teamName}」结束了没有`, body: `${errorMessage(e)}；上方「没收到结果」里点「原样重提」核对` });
+      else toast({ tone: 'error', title: '没结束成', body: errorMessage(e) });
     } finally {
       setClosing(false);
     }

@@ -37,7 +37,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Field, Input, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { uuid } from '../../lib/utils';
 import { BookingDialog, GroupOpsPanel, groupKeys, PendingLockNotice, usePackages } from './groupKit';
-import { useGroupOp, useGroupOps } from './groupOps';
+import { closeOp, useGroupOp, useGroupOps } from './groupOps';
 
 /** 预订最远能建到几天以后 */
 const AHEAD_DAYS = 90;
@@ -82,17 +82,18 @@ function BookingsTab() {
   const shown = (b: GroupBookingSummary) => groupBookingShownStatus(b);
   const isOpen = (b: GroupBookingSummary) => shown(b) === 'reserved' || shown(b) === 'in_progress';
   const [ending, setEnding] = useState<number | null>(null);
-  /** 没发齐、发过的人都走了：点一下结束（不再续发），同发卡台团队页的「结束接待」 */
+  const sendOp = useGroupOp();
+  /**
+   * 没发齐、发过的人都走了：点一下结束（不再续发），同发卡台团队页的「结束接待」。
+   * 带操作编号、发以前本机保存（groupOps，存不了不发）：超时、断网、5xx 没收到结果的留在页面上方「没收到结果」里原样重提核对
+   */
   const end = async (b: GroupBookingSummary) => {
     setEnding(b.id);
-    // 结束在服务端是幂等的（已经结束的原样返回）：超时、断网、5xx 结果不确定时原样再发一次就能确认；还不确定照实说，不说成「没结束成」
-    const send = () => api.post(`/api/group-bookings/${b.id}/close`, { action: 'complete' });
     try {
-      await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
+      await sendOp(closeOp(b.id, b.teamName, 'complete'));
       toast({ tone: 'success', title: `团队「${b.teamName}」已结束`, body: `发了 ${b.issuedCount} 张、都已结账离店；不再续发` });
     } catch (e) {
-      if (e instanceof UncertainError)
-        toast({ tone: 'error', title: `不确定「${b.teamName}」结束了没有`, body: `${errorMessage(e)}；看一下列表里的状态，还是接待中就再点一次「结束」（重复点不会出错）` });
+      if (e instanceof UncertainError) toast({ tone: 'error', title: `不确定「${b.teamName}」结束了没有`, body: `${errorMessage(e)}；页面上方「没收到结果」里点「原样重提」核对` });
       else toast({ tone: 'error', title: '没结束成', body: errorMessage(e) });
     } finally {
       refresh();
@@ -223,6 +224,7 @@ function CancelDialog({ booking, onClose, onDone }: { booking: GroupBookingSumma
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const sendOp = useGroupOp();
   useEffect(() => {
     setReason('');
     setErr(null);
@@ -231,10 +233,11 @@ function CancelDialog({ booking, onClose, onDone }: { booking: GroupBookingSumma
     if (!booking) return;
     setBusy(true);
     try {
-      await api.post(`/api/group-bookings/${booking.id}/close`, { action: 'cancel', reason: reason.trim() });
+      // 带操作编号、发以前本机保存（1206-02，同「结束」）：没收到结果的在页面上方原样重提核对
+      await sendOp(closeOp(booking.id, booking.teamName, 'cancel', reason));
       onDone();
     } catch (e) {
-      setErr(errorMessage(e));
+      setErr(e instanceof UncertainError ? `不确定取消了没有：${errorMessage(e)}。关掉这个框，在页面上方「没收到结果」里点「原样重提」核对` : errorMessage(e));
     } finally {
       setBusy(false);
     }

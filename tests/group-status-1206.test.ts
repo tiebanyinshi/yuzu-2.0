@@ -86,4 +86,52 @@ describe('1206-02 团队都离场以后的状态', () => {
     expect(await find(b.id, false)).toBeUndefined();
     expect((await find(b.id, true))!.status).toBe('completed');
   });
+
+  it('结束 / 取消带操作编号（Codex #274）：原样重提返回同一张、不再办一次；编号用在别的预订或另一种操作上的拒绝', async () => {
+    const close = (id: number, body: Record<string, unknown>) => api<{ status: string; error: { code: string } }>(ctx.app, ctx.owner, 'POST', `/api/group-bookings/${id}/close`, body);
+    const audits = async (id: number) =>
+      (
+        await ctx.sql<
+          { n: number }[]
+        >`SELECT count(*)::int AS n FROM audit_logs WHERE target_type = 'group_booking' AND target_id = ${String(id)} AND action IN ('group_booking_completed', 'group_booking_cancelled')`
+      )[0]!.n;
+    const keyOf = async (id: number) => (await ctx.sql<{ closeKey: string | null }[]>`SELECT close_key FROM group_bookings WHERE id = ${id}`)[0]!.closeKey;
+    const a = await booking({ businessDate: today, teamName: '带编号结束的团', leaderName: '丁', expectedCount: 3 });
+    const [v] = await issue(a.id, ['G005']);
+    await settle(v!);
+    const key = randomUUID();
+    const first = await close(a.id, { clientKey: key, action: 'complete' });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.status).toBe('completed');
+    expect(await keyOf(a.id)).toBe(key);
+    expect(await audits(a.id)).toBe(1);
+    // 回应丢了、原样重提：返回同一张，不多记一条
+    const replay = await close(a.id, { clientKey: key, action: 'complete' });
+    expect(replay.status).toBe(200);
+    expect(replay.body.status).toBe('completed');
+    expect(await audits(a.id)).toBe(1);
+    // 同一个编号拿去结束别的预订：拒绝，那张预订不动
+    const other = await booking({ businessDate: today, teamName: '别的团', leaderName: '戊', expectedCount: 2 });
+    const reused = await close(other.id, { clientKey: key, action: 'complete' });
+    expect(reused.status).toBe(409);
+    expect(reused.body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    expect((await find(other.id, true))!.status).toBe('reserved');
+    // 同一个编号换成另一种操作：拒绝
+    expect((await close(a.id, { clientKey: key, action: 'cancel', reason: '换成取消' })).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    // 换了编号再点、不带编号的旧请求：已经结束了，按办好了算，记的还是第一次的编号
+    expect((await close(a.id, { clientKey: randomUUID(), action: 'complete' })).status).toBe(200);
+    expect((await close(a.id, { action: 'complete' })).status).toBe(200);
+    expect(await keyOf(a.id)).toBe(key);
+    expect(await audits(a.id)).toBe(1);
+    // 取消同样带编号
+    const cancelKey = randomUUID();
+    const cancelled = await close(other.id, { clientKey: cancelKey, action: 'cancel', reason: '客人改期' });
+    expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200);
+    expect(cancelled.body.status).toBe('cancelled');
+    expect(await keyOf(other.id)).toBe(cancelKey);
+    expect((await close(other.id, { clientKey: cancelKey, action: 'cancel', reason: '客人改期' })).status).toBe(200);
+    expect(await audits(other.id)).toBe(1);
+    // 编号格式不对的不收
+    expect((await close(a.id, { clientKey: 'not-a-uuid', action: 'complete' })).status).toBe(400);
+  });
 });
