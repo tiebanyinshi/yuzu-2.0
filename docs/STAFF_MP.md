@@ -389,7 +389,7 @@ yuzu 数据库（员工账号、WCP、员工培训 / 汤崎学堂、饭堂、巡
 
 **店主 2026-12-01 定（AW-5 收尾）**：不在小程序后台配「扫普通链接二维码打开小程序」，旧巡场码就让保安用员工小程序里的「扫一扫」扫（工作台「安保巡场 → 扫码巡场」，或首页右上的扫一扫；`utils/canteen.ts` 的 `patrolCodeOf` 认 `https://staff.yuzusystem.xyz/#patrol=<码>`，`tests/canteen.test.ts` 核对）。主线 8.2.46 的校验文件变量（`STAFF_QR_VERIFY_FILE`、`STAFF_QR_VERIFY_CONTENT`）不配，staff 域名的提示页写「请打开员工小程序扫这个码」。
 
-**进度（2026-12-06，1.16.0）忘打上班卡**（店主「可以，按这个方案走」；考勤 AT5、AT6 记在 `docs/PENDING_DECISIONS.md`，服务端是主线 #253，合并提交 `8f148fb4`；小程序还没合进 main）：
+**进度（2026-12-06，1.16.0）忘打上班卡**（店主「可以，按这个方案走」；考勤 AT5、AT6 记在 `docs/PENDING_DECISIONS.md`，服务端是主线 #253，合并提交 `8f148fb4`；小程序合进 main：#259，合并提交 `dbcab47e`）：
 
 - **打卡先问（AT6）**：门店系统的「下一张卡」带 `askForgotIn`（这一班还没打上班卡、已到下班打卡时段）时，点打卡先弹出「上班卡忘打了，这次打下班卡」/「我现在才来上班（记迟到）」；选前一个的打卡带 `as: 'out'`，打完提示到「我的考勤」补上班卡；被「不在范围内」拒了再填外勤的沿用这个选择；门店系统回 `PUNCH_AS_OUT_NOT_ALLOWED`（已经有上班卡、换了班）就重新取一次。待确认的打卡照旧原样重提（`as` 在原请求里）。
 - **补卡单说明（AT5）**：补上班卡的审批单带 `lateInAt` 时，审批详情写「原上班卡 HH:MM 打在下班时段（忘打上班卡），按上班时间补一张」（`utils/makeup.ts` 的 `makeupDerived`，与网页 `derivedText` 一字不差，根目录 `tests/staffmp-attendance.test.ts` 核对）。
