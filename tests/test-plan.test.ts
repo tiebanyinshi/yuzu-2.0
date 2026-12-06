@@ -651,9 +651,17 @@ describe('草稿 PR 快检与纯后端 PR 跳过平板尺寸（2026-12-06）', (
     expect(hiBackend.e2e.units.some((u) => u.project.startsWith('平板'))).toBe(false);
     expect(hiBackend.e2e.units).toHaveLength(base.e2eUnits.length);
 
-    const selBackend = plan(['src/server/modules/dishes.ts'], { skipTabletOnBackend: true, e2eUnits: unitsWithTablet });
+    const selBackend = plan(['src/server/modules/dishes.ts'], {
+      skipTabletOnBackend: true,
+      e2eUnits: [...unitsWithTablet, { project: '小屏电脑', file: 'e2e/flows.spec.ts' }, { project: '手机', file: 'e2e/flows.spec.ts' }],
+    });
     expect(selBackend.e2e.skippedProjects).toEqual(['平板横屏', '平板竖屏']);
-    expect(selBackend.e2e.units.map((u) => `${u.project}|${u.file}`).sort()).toEqual(['门店电脑|e2e/dishes.spec.ts', '门店电脑|e2e/flows.spec.ts']);
+    expect(selBackend.e2e.units.map((u) => `${u.project}|${u.file}`).sort()).toEqual([
+      '小屏电脑|e2e/flows.spec.ts',
+      '手机|e2e/flows.spec.ts',
+      '门店电脑|e2e/dishes.spec.ts',
+      '门店电脑|e2e/flows.spec.ts',
+    ]);
 
     // 改前端、e2e、CI、依赖（非纯版本号）或未识别文件：全部保留平板尺寸
     for (const f of ['src/client/features/dining/DishesPage.tsx', 'e2e/dishes.spec.ts', '.github/workflows/ci.yml', 'package.json', 'mystery.toml']) {
@@ -667,6 +675,14 @@ describe('草稿 PR 快检与纯后端 PR 跳过平板尺寸（2026-12-06）', (
     expect(p.affectsClientLayout([{ file: 'src/server/modules/dishes.ts', level: 'code', why: '代码' }])).toBe(false);
     expect(p.affectsClientLayout([{ file: 'package.json', level: 'docs', why: '仅改版本号（依赖与脚本未变）' }])).toBe(false);
     expect(p.affectsClientLayout([{ file: 'package.json', level: 'high', why: '依赖' }])).toBe(true);
+  });
+
+  it.each(['src/shared/studio/emenu-templates.ts', 'src/shared/studio/surfaces.ts', 'src/shared/money.ts'])('共用前端代码 %s 保留原计划的横屏与竖屏', (file) => {
+    const unfiltered = plan([file], { e2eUnits: unitsWithTablet });
+    expect(unfiltered.e2e.units.map((u) => u.project)).toEqual(expect.arrayContaining(['平板横屏', '平板竖屏']));
+
+    const ready = plan([file], { skipTabletOnBackend: true, e2eUnits: unitsWithTablet });
+    expect(ready.e2e).toEqual(unfiltered.e2e);
   });
 });
 
