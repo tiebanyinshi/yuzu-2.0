@@ -11,6 +11,8 @@ import {
   GROUP_BOOKING_STATUS_LABELS,
   GROUP_PAY_MODE_LABELS,
   GROUP_PAY_MODES,
+  groupBookingCanEnd,
+  groupBookingShownStatus,
   MAX_IMPORT_ROWS,
   mixedPriceCategories,
   priceTiers,
@@ -22,7 +24,7 @@ import {
 } from '@shared/group-reception';
 import { shiftDate } from '@shared/labels';
 import { formatYuan, parseYuan } from '@shared/money';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useBusinessToday } from '../../lib/revenue';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
@@ -35,7 +37,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Field, Input, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { uuid } from '../../lib/utils';
 import { BookingDialog, GroupOpsPanel, groupKeys, PendingLockNotice, usePackages } from './groupKit';
-import { useGroupOp, useGroupOps } from './groupOps';
+import { closeOp, useGroupOp, useGroupOps } from './groupOps';
 
 /** 预订最远能建到几天以后 */
 const AHEAD_DAYS = 90;
@@ -76,7 +78,28 @@ function BookingsTab() {
     queryFn: () => api.get<{ date: string; bookings: GroupBookingSummary[] }>(`/api/group-bookings?date=${date}&all=${all ? 1 : 0}`),
   });
   const refresh = () => void qc.invalidateQueries({ queryKey: ['group-bookings'] });
-  const isOpen = (b: GroupBookingSummary) => b.status === 'reserved' || b.status === 'in_progress';
+  // 1206-02：状态按实际显示——发齐了、人都结账走了的是「已结束」（库里照旧是接待中，反结账以后自动回来）
+  const shown = (b: GroupBookingSummary) => groupBookingShownStatus(b);
+  const isOpen = (b: GroupBookingSummary) => shown(b) === 'reserved' || shown(b) === 'in_progress';
+  const [ending, setEnding] = useState<number | null>(null);
+  const sendOp = useGroupOp();
+  /**
+   * 没发齐、发过的人都走了：点一下结束（不再续发），同发卡台团队页的「结束接待」。
+   * 带操作编号、发以前本机保存（groupOps，存不了不发）：超时、断网、5xx 没收到结果的留在页面上方「没收到结果」里原样重提核对
+   */
+  const end = async (b: GroupBookingSummary) => {
+    setEnding(b.id);
+    try {
+      await sendOp(closeOp(b.id, b.teamName, 'complete'));
+      toast({ tone: 'success', title: `团队「${b.teamName}」已结束`, body: `发了 ${b.issuedCount} 张、都已结账离店；不再续发` });
+    } catch (e) {
+      if (e instanceof UncertainError) toast({ tone: 'error', title: `不确定「${b.teamName}」结束了没有`, body: `${errorMessage(e)}；页面上方「没收到结果」里点「原样重提」核对` });
+      else toast({ tone: 'error', title: '没结束成', body: errorMessage(e) });
+    } finally {
+      refresh();
+      setEnding(null);
+    }
+  };
   const columns: DataColumn<GroupBookingSummary>[] = [
     { key: 'no', header: '预订号', cell: (b) => <span className="num">{b.bookingNo}</span> },
     {
@@ -97,7 +120,7 @@ function BookingsTab() {
       header: '状态',
       cell: (b) => (
         <>
-          <Badge tone={isOpen(b) ? 'lake' : 'neutral'}>{GROUP_BOOKING_STATUS_LABELS[b.status]}</Badge>
+          <Badge tone={isOpen(b) ? 'lake' : 'neutral'}>{GROUP_BOOKING_STATUS_LABELS[shown(b)]}</Badge>
           {b.signed && (
             <Badge tone="pine" className="ml-1">
               已签字
@@ -119,6 +142,11 @@ function BookingsTab() {
             {b.issuedCount === 0 && (
               <Button size="sm" variant="ghost" onClick={() => setCancelling(b)}>
                 取消
+              </Button>
+            )}
+            {groupBookingCanEnd(b) && (
+              <Button size="sm" variant="ghost" loading={ending === b.id} onClick={() => void end(b)} title="发过的人都已结账离店：结束以后不再续发" data-testid={`group-end-${b.bookingNo}`}>
+                结束
               </Button>
             )}
           </span>
@@ -196,6 +224,7 @@ function CancelDialog({ booking, onClose, onDone }: { booking: GroupBookingSumma
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const sendOp = useGroupOp();
   useEffect(() => {
     setReason('');
     setErr(null);
@@ -204,10 +233,11 @@ function CancelDialog({ booking, onClose, onDone }: { booking: GroupBookingSumma
     if (!booking) return;
     setBusy(true);
     try {
-      await api.post(`/api/group-bookings/${booking.id}/close`, { action: 'cancel', reason: reason.trim() });
+      // 带操作编号、发以前本机保存（1206-02，同「结束」）：没收到结果的在页面上方原样重提核对
+      await sendOp(closeOp(booking.id, booking.teamName, 'cancel', reason));
       onDone();
     } catch (e) {
-      setErr(errorMessage(e));
+      setErr(e instanceof UncertainError ? `不确定取消了没有：${errorMessage(e)}。关掉这个框，在页面上方「没收到结果」里点「原样重提」核对` : errorMessage(e));
     } finally {
       setBusy(false);
     }

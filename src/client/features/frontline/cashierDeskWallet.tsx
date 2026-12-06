@@ -82,6 +82,8 @@ export function CashierDeskNewCard({
     <MemberFormDialog
       open={card !== null}
       prefill={card?.term}
+      // 1206-09：收银台办卡默认电子卡、直接填资料（要发实体卡、匿名卡点「换卡类型」）
+      quick
       onClose={onClose}
       onSaved={(m: MemberSummary) => void bind(m)}
       // 手机号已经有档：不另建，直接记这一位（与会员工作台「打开已有」同一个意思）

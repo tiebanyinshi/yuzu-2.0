@@ -950,8 +950,9 @@ export async function assignLine(deps: Deps, lineId: number, raw: unknown, ctx: 
         quantity: number;
         technicianId: number | null;
         sessionId: number | null;
+        noDispatch: boolean;
       }[]
-    >`SELECT id, bill_id, source, status, item_id, name, tier, quantity, technician_id, session_id FROM bill_lines WHERE id = ${lineId} FOR UPDATE`;
+    >`SELECT id, bill_id, source, status, item_id, name, tier, quantity, technician_id, session_id, no_dispatch FROM bill_lines WHERE id = ${lineId} FOR UPDATE`;
     if (!l || Number(l.billId) !== Number(visit.billId)) throw notFound('这条明细不存在');
     if (l.status !== 'active') throw conflict('LINE_VOIDED', `「${l.name}」已作废，不用再派钟`);
     if (l.technicianId !== null) {
@@ -964,6 +965,8 @@ export async function assignLine(deps: Deps, lineId: number, raw: unknown, ctx: 
       throw conflict('LINE_ASSIGNED', `「${l.name}」已经派给 ${other ? `${other.techNo} 号 ${other.name}` : '别的技师'}了，请刷新`);
     }
     if (l.source !== 'therapist' || l.itemId === null) throw unprocessable('LINE_NOT_THERAPIST', `「${l.name}」不是需要技师的项目，不能派钟`);
+    // 1206-01：收银台补单时客人已经准备买单，这一行只记账、不派钟
+    if (l.noDispatch) throw conflict('LINE_NO_DISPATCH', `「${l.name}」是收银台补单时记的「只记账、不派钟」，不用派钟`);
     // 8.3.57 FL3（房2）：排队的钟前一个下钟时自动派，钟房不派
     const [queued] = await tx<{ id: number }[]>`SELECT id FROM queued_clocks WHERE line_id = ${l.id} AND status = 'queued'`;
     if (queued) throw conflict('LINE_QUEUED', `「${l.name}」排在这位客人前一个钟后面，前一个下钟时自动派；要现在派请到房态点「现在就派」`);
@@ -1363,14 +1366,14 @@ export async function clockroomBoard(db: Db, deps: Deps): Promise<ClockroomBoard
     SELECT technician_id, call_type, sum(quantity)::int AS clocks FROM bill_lines
     WHERE technician_id IS NOT NULL AND status = 'active' AND business_date = ${today} GROUP BY 1, 2`;
   const todayOf = (id: number) => clocks.filter((c) => c.technicianId === id).reduce((n, c) => n + c.clocks, 0);
-  // 待派钟（8.0.8，A01）：客人在店、还没有技师的技师明细，按点单先后
+  // 待派钟（8.0.8，A01）：客人在店、还没有技师的技师明细，按点单先后；收银台补单「只记账、不派钟」的不列（1206-01）
   const pending = await db<(Omit<PendingLine, 'guest' | 'postedAt'> & { memberName: string | null; guestLabel: string; postedAt: string })[]>`
     SELECT l.id AS line_id, v.id AS visit_id, h.code AS tag_code, v.zone, m.name AS member_name, v.guest_label, l.item_id, l.name AS item_name,
            l.tier, l.quantity, l.amount, l.posted_at, st.display_name AS posted_by_name
     FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id JOIN hand_tags h ON h.id = v.tag_id
     JOIN staff st ON st.id = l.posted_by LEFT JOIN members m ON m.id = v.member_id
     WHERE l.source = 'therapist' AND l.status = 'active' AND l.technician_id IS NULL AND l.item_id IS NOT NULL AND v.status = 'open'
-      AND v.store_id = ${currentStoreId()} AND NOT EXISTS (SELECT 1 FROM queued_clocks q WHERE q.line_id = l.id AND q.status = 'queued')
+      AND NOT l.no_dispatch AND v.store_id = ${currentStoreId()} AND NOT EXISTS (SELECT 1 FROM queued_clocks q WHERE q.line_id = l.id AND q.status = 'queued')
     ORDER BY l.posted_at, l.id`;
   // 8.1.15：组别、今天的排班、休假单，筛选用的类型与项目分类，叫号与主播报终端
   const groups = await groupNames(db);

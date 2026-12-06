@@ -20,6 +20,20 @@ export const GROUP_BOOKING_STATUS_LABELS: Record<GroupBookingStatus, string> = {
   cancelled: '已取消',
 };
 
+/**
+ * 团队预订给人看的状态（1206-02，店主 2026-12-06「已经离场的团队状态还是接待中」）：接待中、已发张数到了预计人数、
+ * 团里没人在店（都结了账）的算「已结束」。库里照旧记接待中——反结账、调大人数以后自动回到「接待中」，不另写库；
+ * 与发卡台「没结束的团队」不再列它是同一个口径（1205-07，服务端 listBookings 的 allLeft）。没发齐的要手动结束
+ */
+export function groupBookingShownStatus(b: { status: GroupBookingStatus; issuedCount: number; expectedCount: number; openCount: number }): GroupBookingStatus {
+  return b.status === 'in_progress' && b.issuedCount >= b.expectedCount && b.openCount === 0 ? 'completed' : b.status;
+}
+
+/** 没发齐、发过的人都走了（1206-02）：不自动结束（后面的人可能还会来），团队预订页给一个「结束」 */
+export function groupBookingCanEnd(b: { status: GroupBookingStatus; issuedCount: number; expectedCount: number; openCount: number }): boolean {
+  return b.status === 'in_progress' && b.issuedCount > 0 && b.issuedCount < b.expectedCount && b.openCount === 0;
+}
+
 export const GROUP_BOOKING_SOURCES = ['butler', 'walkin'] as const;
 export type GroupBookingSource = (typeof GROUP_BOOKING_SOURCES)[number];
 export const GROUP_BOOKING_SOURCE_LABELS: Record<GroupBookingSource, string> = { butler: '管家部', walkin: '现场' };
