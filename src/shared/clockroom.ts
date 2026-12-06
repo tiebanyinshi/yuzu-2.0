@@ -280,7 +280,7 @@ export const EMPTY_TECH_QUERY: TechQuery = { text: '', kinds: [], categories: []
 export const techQueryActive = (q: TechQuery) => normalizeQuery(q.text) !== '' || q.kinds.length > 0 || q.categories.length > 0 || q.status !== 'all';
 
 type QueryTech = Pick<BoardTechnician, 'active' | 'name' | 'nickname' | 'techNo' | 'kind' | 'skills' | 'suspendedAt' | 'busy' | 'state' | 'position'> &
-  Partial<Pick<BoardTechnician, 'listed'>> & { todayClocks?: number };
+  Partial<Pick<BoardTechnician, 'listed' | 'skillItems'>> & { todayClocks?: number };
 
 /** 按条件筛出在职、挂了牌（1205-10）的技师 */
 export function filterBoardTechnicians<T extends QueryTech>(list: readonly T[], q: TechQuery): T[] {

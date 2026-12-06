@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 535 张表、6394 列。
+共 535 张表、6396 列。
 
 ## 目录
 
@@ -3049,6 +3049,7 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | updated_by | bigint |  |  |  | staff | 最后改的人 |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
+| lines | jsonb |  | 是 |  |  | 套餐清单（1206-10）：门票种类 × 数量、具体项目（带档位）× 数量，每人一份，名字与单价（分）是存的时候价目表上的；空 = 旧套餐，照旧按 cover_ticket、included_*、self_pay_item_ids |
 
 ### guest_blacklist
 
@@ -7040,6 +7041,7 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | card_uid | text |  | 是 |  |  | 8.2.27 技师工牌芯片号（泡池区刷工牌认技师）：写法同 hand_tags.card_uid；同一门店里不重复 |
 | staff_id | bigint |  | 是 |  | staff | 绑定的员工账号（技师 12.02）：这位员工在 WCP 提的请假审批通过后，同步成技师已批准的休假单；员工端看自己的上钟。没绑为空 |
 | listed | boolean |  |  | true |  | 挂牌（1205-10，8.3.91）：true 挂牌（默认，与升级前一样）；false 未挂牌——不能上牌、排班、派钟（服务端核对） |
+| skill_item_ids | bigint[] |  |  | '{}'::bigint[] |  | 单独勾的能做的项目（1206-04，service_items.id）：只做某一类里的这几个；整类都做的记在 skills。skills 与这一列都空 = 全部需要技师的项目都能做 |
 
 ### ticket_types
 

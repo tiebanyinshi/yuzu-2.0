@@ -60,7 +60,7 @@ import { lockQueue, syncLeaveToday } from './clockroom';
 import { businessDate } from './frontdesk/common';
 import { approvedLeavesOn, groupNames, scheduleOn } from './technician-day';
 import { ApplyInput, loadRotas, rotaPlanCells, saveRotas } from './technician-rota';
-import { loadCategoryItems, loadTechnicianKinds, loadTechnicians } from './technicians';
+import { loadSkillOptions, loadTechnicianKinds, loadTechnicianRules, loadTechnicians } from './technicians';
 import { technicianPhotoUrl } from '@shared/technician-ranking';
 import { maskPhone } from '@shared/mask';
 import { unlistedText } from '@shared/technicians';
@@ -128,7 +128,8 @@ async function adminView(db: Db, deps: Deps, canManage: boolean, canPhone = fals
     canPhone,
     kinds: await loadTechnicianKinds(db),
     categories: categories.map((c) => c.category),
-    categoryItems: await loadCategoryItems(db),
+    skillOptions: await loadSkillOptions(db),
+    tierByGrade: (await loadTechnicianRules(db)).tierByGrade,
     technicians,
     groups: await loadGroups(db),
     shifts: await loadShifts(db),

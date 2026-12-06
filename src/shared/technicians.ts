@@ -25,6 +25,19 @@ export const MAX_TECH_NAME = 16;
 
 export const gradeLabel = (grade: PriceTier) => `${PRICE_TIER_LABELS[grade]}技师`;
 
+/** 技师单独会做的一个项目（1206-04）：名字、分类随项目当前的走 */
+export interface TechSkillItem {
+  id: number;
+  name: string;
+  category: string;
+}
+
+/** 编辑技师「能做的项目」里的一类（1206-04）：这一类在用、要技师的项目；tiers 是项目有哪几档价（等级对不上的那几项页面上标出来） */
+export interface TechSkillGroup {
+  category: string;
+  items: { id: number; name: string; tiers: PriceTier[] }[];
+}
+
 export interface Technician {
   id: number;
   techNo: string;
@@ -32,8 +45,10 @@ export interface Technician {
   gender: 'male' | 'female';
   /** 等级，对应价目表的价格档 */
   grade: PriceTier;
-  /** 可做的项目分类；空为全部需要技师的项目 */
+  /** 可做的项目分类（整类都做）；与 skillItems 都空为全部需要技师的项目 */
   skills: string[];
+  /** 单独勾的项目（1206-04）：只做这一类里的这几个；整类都做的记在 skills 里，不在这里重复 */
+  skillItems: TechSkillItem[];
   active: boolean;
   sortOrder: number;
   note: string;
@@ -94,22 +109,39 @@ export interface LineTechnician {
 export const technicianText = (t: { techNo: string; name: string; callType?: CallType }) => `${t.techNo} 号 ${t.name}${t.callType ? ` · ${CALL_TYPE_LABELS[t.callType]}` : ''}`;
 
 /**
- * 技师等级在这个项目上取哪一档（1205-10）：项目有他这一档就取这一档；标准技师遇到没有标准档、有专业档的项目
- * （价目表的双价按摩、SPA 只有专业、优选两档，PC28 起标准档的价格就是专业价）按专业档；都没有为 null（做不了）
+ * 技师等级在这个项目上取哪一档：项目有他这一档才取，没有为 null（做不了）。
+ * 1206-04（店主 2026-12-06）：等级与档位严格对应——专业技师只做专业档、优选技师只做优选档；
+ * 标准技师不做只有专业 / 优选两档价的项目（取代 1205-10 的「标准技师按专业档做」，docs/PENDING_DECISIONS.md RE04）
  */
 export function gradeTier(grade: PriceTier, tiers: readonly PriceTier[]): PriceTier | null {
-  if (tiers.includes(grade)) return grade;
-  return grade === 'standard' && tiers.includes('professional') ? 'professional' : null;
+  return tiers.includes(grade) ? grade : null;
 }
 
 /** 未挂牌（1205-10）时说的一句；服务端拒绝上牌、排班、派钟时原样返回 */
 export const unlistedText = (t: Pick<Technician, 'techNo' | 'name'>) => `${t.techNo} 号 ${t.name} 未挂牌，不能上牌 / 排班 / 派钟；先在技师管理里设为挂牌`;
 
-/** 这位技师能不能做这个项目：可做分类为空表示全部；价格跟等级时，多档项目要有他这一档的价格（标准技师可按专业档，gradeTier） */
-export function canServe(t: Pick<Technician, 'skills' | 'grade' | 'active'>, item: { category: string; prices: { tier: PriceTier }[] }, tierByGrade: boolean): string | null {
+/** 有没有限定能做的项目：整类、单项都没勾 = 全部需要技师的项目都能做 */
+export const skillsLimited = (t: Pick<Technician, 'skills' | 'skillItems'>) => t.skills.length > 0 || t.skillItems.length > 0;
+
+/** 这位技师会不会做这个项目（1206-04，不看等级）：没限定的都会；限定了的要么整类勾了、要么单独勾了这一项 */
+export const servesItem = (t: Pick<Technician, 'skills' | 'skillItems'>, item: { id: number; category: string }) =>
+  !skillsLimited(t) || t.skills.includes(item.category || '其他') || t.skillItems.some((x) => x.id === item.id);
+
+/** 名册、钟房里「会做」那一栏的字：整类的写分类名，单独勾的写项目名；没限定的为空（页面写「全部」） */
+export const skillsText = (t: Pick<Technician, 'skills' | 'skillItems'>) => [...t.skills, ...t.skillItems.map((x) => x.name)].join('、');
+
+/**
+ * 这位技师能不能做这个项目：能做的项目没限定表示全部，限定了的按单个项目对（servesItem）；
+ * 价格跟等级时，多档项目要有他这一档的价格（gradeTier，严格对档位）；只有一个价的项目哪个等级都能做
+ */
+export function canServe(
+  t: Pick<Technician, 'skills' | 'skillItems' | 'grade' | 'active'>,
+  item: { id: number; category: string; prices: { tier: PriceTier }[] },
+  tierByGrade: boolean,
+): string | null {
   if (!t.active) return '已停用';
   const category = item.category || '其他';
-  if (t.skills.length > 0 && !t.skills.includes(category)) return `不做「${category}」`;
+  if (!servesItem(t, item)) return t.skillItems.some((x) => x.category === category) ? `「${category}」里不做这一项` : `不做「${category}」`;
   if (
     tierByGrade &&
     item.prices.length > 1 &&
@@ -120,6 +152,28 @@ export function canServe(t: Pick<Technician, 'skills' | 'grade' | 'active'>, ite
   )
     return `这个项目没有${PRICE_TIER_LABELS[t.grade]}档价格`;
   return null;
+}
+
+/** 这个等级做不了这个项目（编辑技师时把这样的项目标出来）：价格跟等级、项目分档、没有他这一档 */
+export const gradeCantDo = (grade: PriceTier, tiers: readonly PriceTier[], tierByGrade: boolean) => tierByGrade && tiers.length > 1 && !gradeTier(grade, tiers);
+
+/** 编辑技师「能做的项目」：把技师现有的（整类 + 单独勾的）展开成勾上的项目编号；只算选项里有的（停用了、不要技师了的不带） */
+export function pickedSkillIds(t: Pick<Technician, 'skills' | 'skillItems'> | null, groups: readonly TechSkillGroup[]): number[] {
+  if (!t) return [];
+  const single = new Set(t.skillItems.map((x) => x.id));
+  return groups.flatMap((g) => g.items.filter((i) => t.skills.includes(g.category) || single.has(i.id)).map((i) => i.id));
+}
+
+/**
+ * 勾上的项目编号收成要保存的两样：一类里全勾了的记整类（skills，这一类以后新加的项目也算），其余的逐个记（skillItemIds）；
+ * 一个都没勾 = 两样都空 = 全部需要技师的项目都能做
+ */
+export function skillsFromPicked(picked: ReadonlySet<number>, groups: readonly TechSkillGroup[]): { skills: string[]; skillItemIds: number[] } {
+  const whole = groups.filter((g) => g.items.length > 0 && g.items.every((i) => picked.has(i.id)));
+  return {
+    skills: whole.map((g) => g.category),
+    skillItemIds: groups.filter((g) => !whole.includes(g)).flatMap((g) => g.items.filter((i) => picked.has(i.id)).map((i) => i.id)),
+  };
 }
 
 /** 选了技师时的价格档：价格跟等级且项目分档时按技师等级取（gradeTier），否则用所选的档 */
@@ -153,10 +207,10 @@ export interface TechnicianAdmin {
   clockroomUpdatedBy: string | null;
   /** phoneMasked：打码的手机号（8.2.2，没留为空字符串）；hasPhone 有没有留 */
   technicians: (Technician & { createdAt: string; updatedAt: string; lineCount: number; phoneMasked: string; hasPhone: boolean })[];
-  /** 项目分类（技师可做的分类从这里选） */
+  /** 项目分类（全部收银项目的；钟房筛选等用。编辑技师「能做的项目」用 skillOptions） */
   categories: string[];
-  /** 每个分类下要技师的项目名（1205-10，编辑技师「能做的项目」里提示用） */
-  categoryItems: Record<string, string[]>;
+  /** 编辑技师「能做的项目」的选项（1206-04）：只列在用、要技师的项目，按分类分组 */
+  skillOptions: TechSkillGroup[];
   /** 技师类型的清单（8.1.15，技师管理里维护） */
   kinds: string[];
 }

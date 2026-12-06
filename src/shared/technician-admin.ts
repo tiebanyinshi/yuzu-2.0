@@ -5,7 +5,7 @@
 // 没写细的默认做法都标「待确认」（docs/TECHNICIANS_V8115.md 第 10 节，JS1–JS18）。
 
 import { matchesQuery } from './pinyin-initials';
-import type { Technician } from './technicians';
+import { skillsLimited, type TechSkillGroup, type Technician } from './technicians';
 
 /** 技师类型的默认清单（待确认）：技师管理的名册页签里可以改 */
 export const DEFAULT_TECH_KINDS: readonly string[] = ['足浴', '按摩', 'SPA', '采耳', '其他'];
@@ -18,8 +18,11 @@ export const techCallName = (t: { name: string; nickname: string }) => t.nicknam
 /** 搜索：姓名、花名、工号，以及姓名、花名的拼音首字母。query 传归一过的（normalizeQuery） */
 export const matchesTechnician = (query: string, t: Pick<Technician, 'name' | 'nickname' | 'techNo'>) => matchesQuery(query, [t.name, t.nickname, t.techNo]);
 
-/** 这位技师做不做这一类项目：可做分类为空表示全部 */
-export const servesCategory = (t: Pick<Technician, 'skills'>, category: string) => t.skills.length === 0 || t.skills.includes(category);
+/** 这位技师做不做这一类项目（钟房按分类筛选用）：没限定的表示全部；整类勾了、或单独勾了这一类里的项目（1206-04）都算 */
+export const servesCategory = (t: Pick<Technician, 'skills'> & Partial<Pick<Technician, 'skillItems'>>, category: string) => {
+  const own = { skills: t.skills, skillItems: t.skillItems ?? [] };
+  return !skillsLimited(own) || own.skills.includes(category) || own.skillItems.some((x) => x.category === category);
+};
 
 // ───────────────────────── 组别 ─────────────────────────
 
@@ -173,10 +176,12 @@ export interface TechnicianAdminView {
   /** 能看完整手机号（技师 12.02，「看技师电话」）：点「看电话」逐个取，每次记审计 */
   canPhone: boolean;
   kinds: string[];
-  /** 项目分类（技师可做的分类从这里选） */
+  /** 项目分类（全部收银项目的） */
   categories: string[];
-  /** 每个分类下要技师的项目名（1205-10，编辑技师「能做的项目」里提示用） */
-  categoryItems: Record<string, string[]>;
+  /** 编辑技师「能做的项目」的选项（1206-04）：只列在用、要技师的项目，按分类分组 */
+  skillOptions: TechSkillGroup[];
+  /** 价格跟技师等级（技师规则，1206-04）：开着时等级对不上档位的项目派不到，编辑技师时灰掉 */
+  tierByGrade: boolean;
   technicians: RosterTechnician[];
   groups: TechGroup[];
   shifts: TechShift[];

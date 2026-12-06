@@ -38,6 +38,7 @@ import {
   askTier,
   awaitingOf,
   byTechNo,
+  canDo,
   cantServe,
   dispatchable,
   dualTierOf,
@@ -194,7 +195,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     allowBusy: boolean,
   ): Promise<{ tech: BoardTechnician; call: CallType; skipReason?: string } | null> => {
     const queue = rotationQueue(c.techs, item, rules, dualTier).filter((t) => t.id !== exclude);
-    const list = c.techs.filter((t) => dispatchable(t) && t.id !== exclude).sort(byTechNo);
+    const list = c.techs.filter((t) => dispatchable(t) && t.id !== exclude && canDo(item, rules, dualTier)(t)).sort(byTechNo);
     const v = await kit.askFor({
       title,
       prompt: '按数字键选，或敲 #工号；「轮钟」是按排位自动定',
@@ -202,7 +203,7 @@ export function useRoomOps(c: RoomOpsCtx) {
         { label: '轮钟', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
         ...list.slice(0, 8).map((t) => ({
           label: techLabel(t),
-          sub: cantServe(t, item, rules, dualTier) ?? (t.busy ? (t.busy.status === 'serving' ? '在钟上' : '派了还没到房') : t.state === 'rest' ? '暂离' : '空闲'),
+          sub: t.busy ? (t.busy.status === 'serving' ? '在钟上' : '派了还没到房') : t.state === 'rest' ? '暂离' : '空闲',
           value: String(t.id),
         })),
       ],

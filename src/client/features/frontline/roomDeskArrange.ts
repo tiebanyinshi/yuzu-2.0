@@ -30,7 +30,24 @@ import { useFrontdeskOp } from '../frontdesk/pending';
 import { foundPosted, roomUrl } from './roomQueries';
 import type { useAsk } from './deskKit';
 import { START_AGO_CHOICES, startModeOf, startProblem, startText, startedAtOf } from './roomDeskMerge';
-import { askNote, askTier, byTechNo, canHost, cantServe, dispatchable, dualTierOf, isDual, priceFor, roomItemsFor, roomName, rotationQueue, techLabel, tierAsked, tierLabel } from './roomDeskModel';
+import {
+  askNote,
+  askTier,
+  byTechNo,
+  canDo,
+  canHost,
+  cantServe,
+  dispatchable,
+  dualTierOf,
+  isDual,
+  priceFor,
+  roomItemsFor,
+  roomName,
+  rotationQueue,
+  techLabel,
+  tierAsked,
+  tierLabel,
+} from './roomDeskModel';
 
 /** 正在安排的这一单：手牌、项目、房间、技师。没点名时轮钟自动定；awaitTech 是没技师时先开房候排 */
 export type Order = {
@@ -250,8 +267,8 @@ export function useArrange(c: ArrangeCtx) {
   const pickTech = async () => {
     if (!order) return;
     if (!item) return no('先定项目，再选技师');
-    const list = techs.filter(dispatchable).sort(byTechNo);
-    if (!list.length) return no('现在没有在牌上的技师', '上牌在钟房');
+    const list = techs.filter((t) => dispatchable(t) && canDo(item, rules, dualTier)(t)).sort(byTechNo);
+    if (!list.length) return no(techs.some(dispatchable) ? `在牌上的技师没有会做「${item.name}」的` : '现在没有在牌上的技师', '上牌在钟房；能做的项目、等级在技师名册里改');
     const v = await kit.askFor({
       title: `选技师 · ${item.name}`,
       prompt: '按数字键选，或直接敲 #工号；「轮钟」是按排位自动定',
@@ -259,7 +276,7 @@ export function useArrange(c: ArrangeCtx) {
         { label: '轮钟', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
         ...list.slice(0, 8).map((t) => ({
           label: techLabel(t),
-          sub: cantServe(t, item, rules, dualTier) ?? (t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲'),
+          sub: t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲',
           value: String(t.id),
         })),
       ],

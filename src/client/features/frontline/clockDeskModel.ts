@@ -216,7 +216,7 @@ export function leaveRequest(technicianId: number, a: { days: number; leaveType:
 
 /** 筛选里的工种、项目分类（照旧版钟房：几样叠加，工种、项目各自可以多选，选中的任一样就算；没设可做分类的技师算全部都做） */
 export type TechScope = { kinds: readonly string[]; categories: readonly string[] };
-export const inScope = (t: Pick<BoardTechnician, 'kind' | 'skills'>, q: TechScope) =>
+export const inScope = (t: Pick<BoardTechnician, 'kind' | 'skills'> & Partial<Pick<BoardTechnician, 'skillItems'>>, q: TechScope) =>
   (!q.kinds.length || q.kinds.includes(kindOf(t))) && (!q.categories.length || q.categories.some((c) => servesCategory(t, c)));
 export const toggled = (list: readonly string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 /** 项目分类的选项：后台清单里的，加上名册里实际在用的（清单里去掉了、还有技师会做的也列出来），同旧版 */

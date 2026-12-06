@@ -42,10 +42,12 @@ export function TechnicianPicker({
   const [gender, setGender] = useState<'all' | 'male' | 'female'>('all');
   const rules = data?.rules;
   const all = data?.technicians ?? [];
-  const genders = new Set(all.map((t) => t.gender));
-  const shown = gender === 'all' ? all : all.filter((t) => t.gender === gender);
+  // 1206-04：等级、能做的项目对不上这个项目的不列（店主「等级不对的不列、派不到」）
+  const able = rules ? all.filter((t) => !canServe(t, item, rules.tierByGrade)) : all;
+  const genders = new Set(able.map((t) => t.gender));
+  const shown = gender === 'all' ? able : able.filter((t) => t.gender === gender);
   // 能做这个项目的技师里今日钟数最少的（都一样多时不标）
-  const clocks = all.filter((t) => rules && (t.listed || backfill) && !canServe(t, item, rules.tierByGrade)).map((t) => t.todayClocks);
+  const clocks = able.filter((t) => t.listed || backfill).map((t) => t.todayClocks);
   const fewest = clocks.length && Math.min(...clocks) < Math.max(...clocks) ? Math.min(...clocks) : null;
 
   return (
@@ -93,6 +95,10 @@ export function TechnicianPicker({
         <Notice tone="error" title="技师名单没有加载出来，请关闭后重试" />
       ) : all.length === 0 ? (
         <p className="rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3">还没有在职的技师，请店主或店总在「后台 → 技师」中添加</p>
+      ) : able.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3" data-testid="technician-none-able">
+          没有会做「{item.name}」的技师：能做的项目、等级在「技师名册」里改
+        </p>
       ) : (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           {shown.map((t) => {
@@ -113,7 +119,7 @@ export function TechnicianPicker({
                           ? `${formatTime(q.booking.startsAt)} 有预约，已锁给预约的客人`
                           : null;
             // 1205-10：未挂牌的不能派钟（补录纸质单照旧能选）
-            const why = (t.listed || backfill ? null : '未挂牌') ?? canServe(t, item, rules.tierByGrade) ?? rotationWhy;
+            const why = (t.listed || backfill ? null : '未挂牌') ?? rotationWhy;
             const charged = tierFor(t, item, tier, rules.tierByGrade);
             const price = tierPrice(item.prices, charged);
             return (

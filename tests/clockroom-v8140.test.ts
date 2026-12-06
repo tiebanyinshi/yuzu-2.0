@@ -37,6 +37,7 @@ const saveKind = async (no: string, kind: string) => {
     gender: me.gender,
     grade: me.grade,
     skills: [],
+    skillItems: [],
     note: '',
     active: true,
     sortOrder: 0,

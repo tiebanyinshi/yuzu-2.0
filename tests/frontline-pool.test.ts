@@ -18,7 +18,7 @@ const { badgeCode, bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, pool
 const { afterDispatchText, afterFinishText, matchItems, needsTier, nextStop, poolItems, poolPrice, poolQueues, poolStops, queueTechs, rotationPick, sideOfKind, techNoOf } =
   await import('../src/client/features/frontline/poolDeskModel');
 
-type T = Pick<BoardTechnician, 'id' | 'techNo' | 'kind' | 'active' | 'position' | 'state' | 'busy' | 'suspendedAt' | 'booking' | 'skills' | 'grade'>;
+type T = Pick<BoardTechnician, 'id' | 'techNo' | 'kind' | 'active' | 'position' | 'state' | 'busy' | 'suspendedAt' | 'booking' | 'skills' | 'skillItems' | 'grade'>;
 const tech = (over: Partial<T>): T => ({
   id: 1,
   techNo: 'C1',
@@ -30,6 +30,7 @@ const tech = (over: Partial<T>): T => ({
   suspendedAt: null,
   booking: null,
   skills: [],
+  skillItems: [],
   grade: 'standard',
   ...over,
 });

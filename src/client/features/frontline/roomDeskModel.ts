@@ -134,11 +134,14 @@ export function cantServe(t: BoardTechnician, item: ServiceItem | null, rules: T
   if (!item || !rules) return null;
   const why = canServe(t, item, rules.tierByGrade);
   if (why) return why;
-  // 1205-10：标准技师做双价项目按专业价（gradeTier，与服务端同一个算法）
+  // 双价项目选了档：专业、优选技师只做自己那一档（gradeTier 严格对档位，与服务端同一个算法；标准技师在上面 canServe 就拦了，1206-04）
   const tiers = item.prices.map((p) => p.tier);
   const own = gradeTier(t.grade, tiers);
   return isDual(item) && rules.tierByGrade && item.prices.length > 1 && dualTier && own !== dualTier ? `是${gradeLabel(t.grade)}，做不了这一档` : null;
 }
+
+/** 选技师的列表只列做得了这个项目的（1206-04「等级不对的不列」）；敲 #工号 点到做不了的照旧说明为什么 */
+export const canDo = (item: ServiceItem | null, rules: TechnicianRules | undefined, dualTier: PriceTier | null) => (t: BoardTechnician) => !cantServe(t, item, rules, dualTier);
 
 /** 轮钟的队：在牌上、空闲、能做这个项目的，按排位；第一位就是该派的 */
 export const rotationQueue = (techs: BoardTechnician[], item: ServiceItem | null, rules: TechnicianRules | undefined, dualTier: PriceTier | null) =>
