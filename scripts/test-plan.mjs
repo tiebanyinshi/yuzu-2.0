@@ -117,12 +117,13 @@ export const TABLET_PROJECTS = ['平板横屏', '平板竖屏'];
 
 /**
  * 改动是否可能影响前端页面/样式/浏览器验收本身（fail-closed：拿不准就返回 true，保留平板两套尺寸）。
+ * src/shared/** 有平板模板与金额显示等前端也使用的代码，保留平板两套尺寸。
  * 纯后端（src/server/**、migrations、tests/**、ops 脚本、文档、纯版本号）返回 false。
  */
 export function affectsClientLayout(perFile) {
   return perFile.some((f) => {
     const file = f.file;
-    if (file.startsWith('src/client/') || file.startsWith('e2e/')) return true;
+    if (file.startsWith('src/client/') || file.startsWith('src/shared/') || file.startsWith('e2e/')) return true;
     if (/^(?:playwright(?:\.[^/]+)?\.config\.ts|vite\.config\.ts|tailwind[^/]*|postcss[^/]*|index\.html)$/.test(file)) return true;
     if (file.startsWith('.github/') && file !== '.github/pull_request_template.md') return true;
     if (file.startsWith('scripts/ci/')) return true;
