@@ -325,3 +325,11 @@ DATABASE_URL=postgres://yuzu:<密码>@127.0.0.1:5432/yuzu_e2e APP_ENV=developmen
 4. **E2E 通道蛇形均衡配对（`scripts/test-plan.mjs` `laneJobs`）**：按用时从长到短偶数轮正序、奇数轮倒序分配机器，最重通道优先配最轻通道（如 `手机`、`小屏电脑`）或独占一台，减少 4 核 CPU 争抢。
 5. **回环测试跳过多余 Brotli-11 预压缩、`upgrade` 仅编服务端**：`static` job 照旧执行完整 `npm run build`（含 `compress-assets.mjs`、`check-ocr-assets.mjs`）与 `check:bundle`；`e2e`、`demo`、`canteen` 仅在本机回环跑测试，改为 `npx vite build && npm run build:server`；`upgrade` 不启动浏览器，改为 `npm run build:server`（旧 tag 缺该脚本时自动回退 `npm run build`）。
 6. **用时表刷新（`scripts/ci/timings.json`）**：按 `main` 最近一次绿灯全量 CI（run `47559176821`，v8.3.84）更新，补齐缺失的新用例文件并均衡集成测试与浏览器验收分片。
+
+### 8.4 2026-12-06 流程级减负三项（店主拍板）
+
+为彻底压低高峰期 20 并发排队（消除版本号撞号顺延重跑、草稿中间态取消浪费与纯后端重复跑平板布局），经店主确认落地三项策略，`main` 每次合并仍坚持 **100% 全量门禁**（全部集成测试 + 全部 5 套浏览器尺寸 + 演示数据 + 升级 + 食堂）：
+
+1. **版本号合并后自动递增（`.github/workflows/release-tag.yml` + `scripts/ci/next-release.mjs`）**：日常 PR 不再手动改 `package.json` / `package-lock.json` 版本号。`main` 全量 CI 通过后：若 PR 已主动改为尚未打标的新版本（如中版本 `8.4.0` 或在途旧 PR）则直接打标；否则检查距上一标签的改动，仅当包含可部署改动（`src/**`、`Dockerfile`、`compose*.yaml`、运维/构建脚本、非纯版本号依赖改动，或 `[release]`；跳过纯文档、发版记录、小程序包、纯测试与 CI，或 `[skip release]`）且 `SHA == origin/main` 时，自动提交 `chore(release): vX.Y.(Z+1) [skip ci]` 并 `git push --atomic` 原子推送 `main` 与标签（`GITHUB_TOKEN` + `[skip ci]` 双重防递归触发 CI；推送瞬间若 `origin/main` 已前进则原子退让，不留孤儿标签）。
+2. **Draft PR 分级（`.github/workflows/ci.yml` + `scripts/test-plan.mjs`）**：`pull_request.types` 增加 `ready_for_review`（不加 `labeled` 避免打线标签取消运行中的 CI）。草稿 PR 有代码改动时仅跑 `static` + 核心集成回归（`ALWAYS.integration`，6 个文件，1 组）+ 门店电脑完整收银流程（`e2e/flows.spec.ts`，1 通道），跳过 `upgrade`/`demo`/`canteen`，结论标为 `CI 结论（草稿快检）`（单次仅占 ~3 并发 / ~5 分钟机器时长）；标为 `Ready for review` 后自动跑完整计划；合并前必须等非草稿 CI 全绿。草稿阶段如需提前全量，照旧加 `ci:full` 标签或提交信息写 `[ci full]`。
+3. **纯后端 PR 跳过平板两套尺寸（`scripts/test-plan.mjs` + `scripts/ci/e2e-summary.mjs`）**：非 `forceFull` 的 PR 若未触碰 `src/client/**`、`e2e/**`、Playwright/Vite/样式配置、非纯版本号依赖、CI/测试计划或未识别文件，自动跳过 `平板横屏` 与 `平板竖屏`（保留 `门店电脑`、`小屏电脑`、`手机` 全部计划用例，少开 2 台 E2E 机器 / 省约 25% E2E 算力），`e2e.all` 置为 `false` 并在 `e2e.skippedProjects` 与摘要中显式记录，仍由 `e2e-summary` 逐单元严格核对；合并 `main` 或带 `ci:full` 时照跑全部 5 套尺寸。
