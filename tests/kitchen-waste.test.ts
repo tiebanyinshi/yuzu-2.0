@@ -1,4 +1,4 @@
-// 后厨完善第二步（8.4.3，店主 2026-12-06，docs/KITCHEN_OVERVIEW.md 第 2.3–2.4 节）：损耗快记（走自动扣料，不开报损单、不走确认）、备菜到期倒计时。
+// 后厨完善第二步（8.4.4，店主 2026-12-06，docs/KITCHEN_OVERVIEW.md 第 2.3–2.4 节）：损耗快记（走自动扣料，不开报损单、不走确认）、备菜到期倒计时。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrepItem, WasteDay, WasteOptions } from '../src/shared/kitchen-waste';
