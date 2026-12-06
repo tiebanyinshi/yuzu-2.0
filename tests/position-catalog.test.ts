@@ -89,7 +89,14 @@ describe('岗位职权数据（P04）', () => {
         'hr.lead',
         'hr.staff',
         // 862（成本卡系统第一批）：「成本卡：建卡」给餐饮、出品、娱乐、康美的负责人与员工；「成本卡：全部」给总经办与餐饮、出品负责人
-        ...['dining.lead', 'dining.staff', 'ent.lead', 'ent.staff', 'kangmei.lead', 'kangmei.staff', 'kitchen.lead', 'kitchen.staff'],
+        'dining.lead',
+        'dining.staff',
+        'ent.lead',
+        'ent.staff',
+        'kangmei.lead',
+        'kangmei.staff',
+        'kitchen.lead',
+        'kitchen.staff',
         ...[...costAll].sort(),
       ].map((k) => ['suggestions', k]),
     );
