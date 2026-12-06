@@ -768,7 +768,7 @@ const priceOps = createLocalOps('yuzu.costCardPrices.v1', {
     if (op.method !== 'PUT' || !/^\/api\/erp\/cost-cards\/prices\/\d+$/.test(op.url)) return false;
     const b = op.body as Record<string, unknown> | null;
     const ok = (v: unknown) => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
-    return !!b && Object.keys(b).sort().join(',') === 'expectedRefPriceCents,refPriceCents' && ok(b.refPriceCents) && ok(b.expectedRefPriceCents);
+    return !!b && Object.keys(b).sort().join(',') === 'clientKey,expectedRefPriceCents,refPriceCents' && b.clientKey === op.key && ok(b.refPriceCents) && ok(b.expectedRefPriceCents);
   },
 });
 
@@ -941,11 +941,12 @@ function PriceDialog({ materialId, canEdit, onClose, onChanged }: { materialId: 
     setError(null);
     setSaving(true);
     try {
+      const clientKey = uuid();
       await priceOps.send({
-        key: uuid(),
+        key: clientKey,
         method: 'PUT',
         url: `/api/erp/cost-cards/prices/${m.materialId}`,
-        body: { refPriceCents: cents, expectedRefPriceCents: m.refPriceCents },
+        body: { clientKey, refPriceCents: cents, expectedRefPriceCents: m.refPriceCents },
         summary: `「${m.name}」参考价改成 ${cents === null ? '不设' : `${formatYuan(cents)}/${m.purchaseUnit}`}`,
         staffId: session.staff.id,
       });

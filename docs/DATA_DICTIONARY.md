@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 536 张表、6403 列。
+共 536 张表、6404 列。
 
 ## 目录
 
@@ -3707,6 +3707,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | old_ref_cents | bigint |  | 是 |  |  | 变之前的参考价（分，每采购单位） |
 | new_ref_cents | bigint |  | 是 |  |  | 变之后的参考价（分，每采购单位） |
 | changed_by | bigint |  | 是 |  | staff |  |
+| op_key | uuid |  | 是 |  |  |  |
 | changed_at | timestamp with time zone |  |  | now() |  |  |
 
 ### materials

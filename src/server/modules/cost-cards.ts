@@ -483,6 +483,7 @@ export async function priceHistory(db: Db, materialId: number): Promise<PriceHis
 }
 
 const PriceInput = z.object({
+  clientKey: z.uuid('操作编号不正确'),
   /** 新的参考价（分，每采购单位）；空 = 去掉参考价 */
   refPriceCents: z.number().int().min(0).max(100_000_000_00).nullable(),
   /** 页面看到的参考价：对不上（别人先改了）拒绝 */
@@ -490,15 +491,25 @@ const PriceInput = z.object({
 });
 
 /**
- * 供应链改参考价（CC1：改参考价也记一条价格浮动——由物料表上的触发器记，这里 SET LOCAL 经办人）。
- * 只锁物料一行（与物料档案的修改、收发同一把；不碰别的行）。带页面看到的原价：
- * 原样重提时现在已经是要改成的价，按改好了算（同 lib/localOps 的「修改」约定）；不是原价也不是新价的拒绝（PRICE_CHANGED）。
+ * 供应链改参考价（CC1：改参考价也记一条价格浮动——由物料表上的触发器记，这里 SET LOCAL 经办人与操作编号）。
+ * 操作编号（咨询锁）→ 同编号改过的原样返回 → 物料一行（与物料档案的修改、收发同一把）。带页面看到的原价：
+ * 现在已经是要改成的价按改好了算；不是原价也不是新价的拒绝（PRICE_CHANGED）。
  */
 export async function setRefPrice(deps: Deps, materialId: number, raw: unknown, ctx: OpContext): Promise<PriceRow> {
   const b = parse(PriceInput, raw);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
-    await tx`SELECT set_config('yuzu.staff_id', ${String(ctx.actor.id)}, true)`;
+    // 操作编号在前（Codex 审查 #278）：同一编号改过一次的原样返回，不再拿「现在的价」判断——
+    // 否则 150 → 200 生效、回复丢了，别人又改回 150，重提会再写一次 200、盖掉别人后来的决定
+    await lockOpKey(tx, b.clientKey);
+    const [done] = await tx<{ materialId: number; ref: number | null }[]>`
+      SELECT material_id, new_ref_cents AS ref FROM material_price_changes WHERE op_key = ${b.clientKey}`;
+    if (done) {
+      if (Number(done.materialId) !== materialId || (done.ref === null ? null : Number(done.ref)) !== b.refPriceCents)
+        throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次改价上了，请刷新页面后重新改');
+      return;
+    }
+    await tx`SELECT set_config('yuzu.staff_id', ${String(ctx.actor.id)}, true), set_config('yuzu.op_key', ${b.clientKey}, true)`;
     const [m] = await tx<{ name: string; ref: number | null; active: boolean }[]>`
       SELECT name, ref_price_cents AS ref, active FROM materials WHERE id = ${materialId} FOR UPDATE`;
     if (!m) throw notFound('没有这样原料');

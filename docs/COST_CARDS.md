@@ -55,7 +55,7 @@
 ## 8. 第二批：价格浮动与按现价重算（迁移 882）
 
 - **价格浮动流水** `material_price_changes`（只追加）：物料的折算单价（与 `effectiveCost()` 同一口径，数据库里是函数 `yuzu_material_cost_e4`）每变一次记一条，种类是起点（新建物料、升级时已有的物料）、改参考价、入库改了平均成本。由物料表上的 `AFTER` 触发器记，供应链改参考价、采购入库、档案导入改价都不会漏；改参考价的经办人由接口 `SET LOCAL yuzu.staff_id` 带进去，入库、导入的为空。只改了参考价、单价没变（已经入过库）的也记一条「改参考价」（CC12）。
-- **换价**：`PUT /api/erp/cost-cards/prices/:id`（要 `inventory.master`，供应链）带新参考价与页面看到的原参考价；只锁物料一行。原样重提时现在已经是新价，按改好了算；既不是原价也不是新价的拒绝（`PRICE_CHANGED`）。页面没收到结果的存在本机（`lib/localOps`，只认这一种请求的封闭格式），「原料价格」上方按原内容重提。
+- **换价**：`PUT /api/erp/cost-cards/prices/:id`（要 `inventory.master`，供应链）带操作编号、新参考价与页面看到的原参考价；操作编号记在那一条价格浮动上（`op_key`，唯一），同一编号再来直接返回、不再写（Codex 审查 #278：只比价格挡不住「改了又被别人改回来」）；只锁物料一行。现在已经是新价的按改好了算；既不是原价也不是新价的拒绝（`PRICE_CHANGED`）。页面没收到结果的存在本机（`lib/localOps`，只认这一种请求的封闭格式），「原料价格」上方按原内容重提。
 - **原料价格**：`GET /api/erp/cost-cards/prices`（每样原料的参考价、折算单价、最近一次变价、近 30 天几次）、`GET …/prices/:id`（价格曲线：阶梯线，每次变价一个点）。看：成本卡权限或 `inventory.master`；只有供应链权限的进成本卡只看得到这一个页签。
 - **按现价重算**：卡与每一行多带 `currentUnitCostE4`、`currentLineCents`、`currentTotalCents`（读的时候按物料现在的单价算），快照 `base_total_cents` 与出单的 `total_cents` 不动；页面写「原 ¥X → 涨到 / 降到 ¥Y」（涨陶土红、降松林绿，同时写字）。
 - 用例：`tests/cost-cards.test.ts`「第二批」三条、`e2e/cost-cards.spec.ts`「第二批」一条。
