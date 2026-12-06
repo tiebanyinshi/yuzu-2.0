@@ -9,20 +9,32 @@
 // 顶栏（8.1.6，QZ8、QZ9）：layout 为 header 时画的是顶栏的六块（字标、分类、中英切换、搜索、订单、手牌）——字标、图标、
 // 手牌拉角等比缩放，分类那一块只改宽；挪的时候往顶栏的中线、左右页边、别的块上吸；拖着或选中一块时，它与左右相邻两块
 // （没有就是屏幕边）之间画出间距线、标出设计稿像素（一位小数），随手指实时变。
+//
+// 8.4.x（《工作台元素自由编辑需求》，docs/STUDIO_FREE_EDIT.md）：选中一块以后它里面的元素（菜名、英文名、介绍、货币符号、价格、
+// 单位、加号……）各画一个框，点一下单独选中：拖着挪（不推动旁边的），拉角改字号（加号改大小），拉左右两边改宽。
+// 改动默认只落在画布上这一页（scope.page），两档联动时另一档按比例跟着（sync）；锁了的块、元素点得到、拖不动；
+// Shift 点加选几块（右边对齐、等距均分）。挪的时候往页面安全边、顶栏下沿、中线、别的块的边与中线上吸，左右（上下）两块之间
+// 空得差不多时吸成等距；选中的块四边到相邻块（没有就是安全边）的距离实时标出来，出了安全边标「超出安全边：右 12」。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { EmenuLayout, EmenuPageView } from '@shared/emenu';
 import {
   colorValue,
+  editSlot,
+  effectiveOverride,
   EMENU_ALL_TEMPLATES,
   EMENU_HEADER_H,
   EMENU_HEADER_LAYOUT,
   EMENU_HEADER_MID,
+  findPartDef,
   headerSlotRatio,
+  partEdit,
+  partMove,
   resolveSlot,
-  setSlotSpot,
   slotResizable,
   slotSpot,
+  syncedSpotEdit,
+  type EmenuScope,
   type EmenuSlotSpot,
   type ResolvedSlot,
   type StudioBlockNode,
@@ -39,6 +51,8 @@ import { cn } from '../../lib/utils';
 import { frameBatcher, round1, screenOf, snapBox, type Box, type Guide } from './model';
 import { pageInState } from './templateModel';
 import { neighborGaps } from './headerGaps';
+import { isSafeLine, safeOverflow, SAFE_BOX, sideGaps, spacingSnap } from './snapping';
+import type { PartInfo, TplSelectOpts } from './tplEditor';
 
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 const CURSORS: Record<Handle, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' };
@@ -55,17 +69,27 @@ const HEAD_MID: Box = { x: 0, y: EMENU_HEADER_MID, w: 1024, h: 0 };
 const HEAD_SCALE = { min: 0.5, max: 2.5 } as const;
 const HEAD_CATS_MIN = 120;
 const CORNERS: Handle[] = ['nw', 'ne', 'se', 'sw'];
+/** 元素：字号最小、最大（块里面的像素），改宽最窄 */
+const PART_SIZE = { min: 4, max: 120 } as const;
+const PART_MIN_W = 12;
+const SIDE = { left: 'x', right: 'x', top: 'y', bottom: 'y' } as const;
 
 interface Drag {
-  kind: 'move' | 'resize';
+  kind: 'move' | 'resize' | 'part' | 'partResize';
   handle?: Handle;
   key: string;
+  part?: string;
   before: StudioDoc;
   startX: number;
   startY: number;
   /** 拖之前这一块在这一档的位置（存进版面的数）与画布上量到的框 */
   spot: EmenuSlotSpot;
   box: Box;
+  /** 拖的是元素：拖之前量到的 */
+  info?: PartInfo;
+  /** 一起挪的另外几块（Shift 加选的）与它们拖之前在这一档的位置（每一帧都从拖之前算，不累加） */
+  group: string[];
+  groupStart: { slot: ResolvedSlot; spot: EmenuSlotSpot }[];
   moved: boolean;
 }
 
@@ -73,10 +97,14 @@ export function TemplateCanvas({
   doc,
   surface,
   layout,
+  scope,
+  sync,
   page,
   categoryName,
   categoryNameEn,
   selected,
+  part,
+  extra,
   onSelect,
   scale,
   lang,
@@ -87,17 +115,26 @@ export function TemplateCanvas({
   onCommit,
   previewState,
   langOn = true,
-  onHeadBoxes,
+  onBoxes,
+  onParts,
 }: {
   doc: StudioDoc;
   surface: StudioSurfaceDef;
   /** 菜单页的一种版式，或顶栏（header，8.1.6） */
   layout: EmenuLayout | typeof EMENU_HEADER_LAYOUT;
+  /** 改到哪：整种版式，或画布上这一页（8.4.x，需求四） */
+  scope: EmenuScope;
+  /** 两档联动（需求五）：改一档时另一档按比例跟着 */
+  sync: boolean;
   page: EmenuPageView;
   categoryName: string;
   categoryNameEn: string;
   selected: string | null;
-  onSelect: (key: string | null) => void;
+  /** 选中的那一块里选中的元素 */
+  part: string | null;
+  /** Shift 加选的另外几块 */
+  extra: readonly string[];
+  onSelect: (key: string | null, opts?: TplSelectOpts) => void;
   scale: number;
   lang: Lang;
   big: boolean;
@@ -109,8 +146,10 @@ export function TemplateCanvas({
   previewState?: StudioDishState | null;
   /** 后台开着中英切换（顶栏：关着时中英切换那一块画成虚线框，平板上没有它） */
   langOn?: boolean;
-  /** 顶栏各块在画布上量到的框（右边「间距」用）；量到的变了才叫 */
-  onHeadBoxes?: (boxes: ReadonlyMap<string, Box>) => void;
+  /** 各块在画布上量到的框（右边「间距」、对齐用）；量到的变了才叫 */
+  onBoxes?: (boxes: ReadonlyMap<string, Box>) => void;
+  /** 选中的那一块里各元素量到的框与字的样子（右边属性栏用） */
+  onParts?: (parts: ReadonlyMap<string, PartInfo>) => void;
 }) {
   const layer = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -120,33 +159,42 @@ export function TemplateCanvas({
   onLiveRef.current = onLive;
   const live = useMemo(() => frameBatcher<StudioDoc>((d) => onLiveRef.current(d)), []);
   const [guides, setGuides] = useState<Guide[]>([]);
+  const [marks, setMarks] = useState<{ axis: 'x' | 'y'; from: number; to: number; at: number }[]>([]);
   const [hover, setHover] = useState<string | null>(null);
   const W = surface.size.w;
   const H = surface.size.h;
   const mode = big ? 'big' : 'design';
   const menuScreen = screenOf(doc, 'menu');
   const isHead = layout === EMENU_HEADER_LAYOUT;
-  const slots: ResolvedSlot[] = EMENU_ALL_TEMPLATES[layout]!.slots.map((def) => resolveSlot(def, doc.templates?.[layout]?.[def.key]));
+  const slots: ResolvedSlot[] = EMENU_ALL_TEMPLATES[layout]!.slots.map((def) => resolveSlot(def, effectiveOverride(doc, scope, def.key)));
   /** 画成虚线框的：藏起来的块；顶栏里后台关了中英切换时的那一块（平板上没有它，位置照样能改） */
   const ghost = (s: ResolvedSlot) => s.hidden || (isHead && !langOn && s.def.key === 'lang');
+  const safe = isHead ? HEAD_AREA : SAFE_BOX;
 
-  // 菜单页换成这种版式的一页（照片没配图时写上「餐品展示」「特写图」，不能点）；其余的块（顶栏、圆点、装饰）照常画
+  // 菜单页换成这种版式的一页（照片没配图时写上「餐品展示」「特写图」，不能点）；其余的块（顶栏、圆点、装饰）照常画。
+  // 只改这一页时画这一页单独改过的样子；改整种版式时画版式的样子（没单独改过的页都是这样）
   const pageBlocks = useMemo(
     () => ({
       ...blocks,
       'menu.pages': () => (
-        <EmenuTemplatesProvider templates={doc.templates} dishStates={doc.dishStates}>
-          <PageCanvas page={pageInState(page, previewState ?? null)} ctx={{ categoryName, categoryNameEn, open: previewState !== 'closed', preview: true }} />
+        <EmenuTemplatesProvider templates={doc.templates} dishStates={doc.dishStates} pages={doc.pages}>
+          <PageCanvas page={pageInState(page, previewState ?? null)} ctx={{ categoryName, categoryNameEn, open: previewState !== 'closed', preview: true, pageKey: scope.page ?? undefined }} />
         </EmenuTemplatesProvider>
       ),
     }),
-    [blocks, doc.templates, doc.dishStates, page, categoryName, categoryNameEn, previewState],
+    [blocks, doc.templates, doc.dishStates, doc.pages, page, categoryName, categoryNameEn, previewState, scope.page],
   );
 
-  // ── 量：每一块在画布上看到的框（每次画完量一遍；字体晚到时再量一遍） ──
+  // ── 量：每一块在画布上看到的框（每次画完量一遍；字体晚到时再量一遍）；选中的那一块里每个元素的框与字样子 ──
   const [measured, setMeasured] = useState<Map<string, Box>>(new Map());
-  const headBoxesOut = useRef(onHeadBoxes);
-  headBoxesOut.current = onHeadBoxes;
+  const [partBoxes, setPartBoxes] = useState<Map<string, PartInfo>>(new Map());
+  const boxesOut = useRef(onBoxes);
+  boxesOut.current = onBoxes;
+  const partsOut = useRef(onParts);
+  partsOut.current = onParts;
+  // 上一次交出去的（量到的没变就不再叫，免得外面白白重画）
+  const lastBoxes = useRef(new Map<string, Box>());
+  const lastParts = useRef(new Map<string, PartInfo>());
   const [fontsTick, setFontsTick] = useState(0);
   useEffect(() => {
     let alive = true;
@@ -160,47 +208,120 @@ export function TemplateCanvas({
     if (!root) return;
     const r0 = root.getBoundingClientRect();
     const k = r0.width > 0 ? r0.width / W : 1;
+    const rect = (el: Element): Box | null => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return null;
+      return { x: (r.left - r0.left) / k, y: (r.top - r0.top) / k, w: r.width / k, h: r.height / k };
+    };
     const boxes = new Map<string, Box>();
     root.querySelectorAll<HTMLElement>(isHead ? '[data-studio-head]' : '[data-studio-slot]').forEach((el) => {
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 && r.height === 0) return;
-      const b = { x: (r.left - r0.left) / k, y: (r.top - r0.top) / k, w: r.width / k, h: r.height / k };
+      const b = rect(el);
+      if (!b) return;
       const key = (isHead ? el.dataset.studioHead : el.dataset.studioSlot)!;
       const u = boxes.get(key);
-      boxes.set(key, u ? { x: Math.min(u.x, b.x), y: Math.min(u.y, b.y), w: Math.max(u.x + u.w, b.x + b.w) - Math.min(u.x, b.x), h: Math.max(u.y + u.h, b.y + b.h) - Math.min(u.y, b.y) } : b);
+      boxes.set(key, u ? union(u, b) : b);
     });
     setMeasured((m) => (sameBoxes(m, boxes) ? m : boxes));
-    if (isHead) headBoxesOut.current?.(boxes);
+    if (!sameBoxes(lastBoxes.current, boxes)) {
+      lastBoxes.current = boxes;
+      boxesOut.current?.(boxes);
+    }
+    // 元素：同一个元素可能画成几段（分类页签每个分类一个），框合起来；放大了几倍按最宽的那一段量（同一块里都一样）
+    const parts = new Map<string, PartInfo>();
+    if (selected) {
+      let kk = 1;
+      let widest = 0;
+      root.querySelectorAll<HTMLElement>('[data-studio-part]').forEach((el) => {
+        const id = el.dataset.studioPart!;
+        if (!id.startsWith(`${selected}/`)) return;
+        const b = rect(el);
+        if (!b) return;
+        if (el.offsetWidth > widest) {
+          widest = el.offsetWidth;
+          kk = b.w / el.offsetWidth;
+        }
+        const key = id.slice(selected.length + 1);
+        const cs = getComputedStyle(el);
+        const size = Number.parseFloat(cs.fontSize) || 12;
+        const u = parts.get(key);
+        parts.set(key, {
+          box: u ? union(u.box, b) : b,
+          k: 1,
+          size,
+          lh: Number.parseFloat(cs.lineHeight) || size * 1.2,
+          weight: Number(cs.fontWeight) || 400,
+          ls: (Number.parseFloat(cs.letterSpacing) || 0) / size,
+          align: cs.textAlign,
+          color: cs.color,
+        });
+      });
+      const k2 = Math.round(kk * 100) / 100;
+      for (const v of parts.values()) v.k = k2;
+    }
+    setPartBoxes((m) => (samePartBoxes(m, parts) ? m : parts));
+    if (!samePartBoxes(lastParts.current, parts)) {
+      lastParts.current = parts;
+      partsOut.current?.(parts);
+    }
     // fontsTick：字体到了以后重新量
-  }, [doc, page, layout, big, lang, scale, fontsTick, W, previewState, isHead]);
+  }, [doc, page, layout, big, lang, scale, fontsTick, W, previewState, isHead, selected, scope.page]);
 
   /** 一块在画布上的框：画出来的按量的；藏起来的按登记的位置（往上长的文字按下沿往上推一个登记的高） */
-  const boxOf = (s: ResolvedSlot): Box => {
-    const m = ghost(s) ? null : measured.get(s.def.key);
-    if (m) return m;
-    const p = slotSpot(s, mode);
-    return { x: p.x, y: p.bottom !== undefined ? p.bottom - p.h : p.y, w: p.w, h: p.h };
-  };
+  const boxOf = (s: ResolvedSlot): Box => (ghost(s) ? null : measured.get(s.def.key)) ?? spotBox(s, mode);
 
   const pointAt = (e: { clientX: number; clientY: number }) => {
     const r = layer.current!.getBoundingClientRect();
     return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale };
   };
 
-  const begin = (e: ReactPointerEvent, kind: Drag['kind'], s: ResolvedSlot, handle?: Handle) => {
+  const begin = (e: ReactPointerEvent, kind: Drag['kind'], s: ResolvedSlot, handle?: Handle, partKey?: string, group: string[] = []) => {
     const p = pointAt(e);
-    drag.current = { kind, handle, key: s.def.key, before: doc, startX: p.x, startY: p.y, spot: slotSpot(s, mode), box: boxOf(s), moved: false };
+    drag.current = {
+      kind,
+      handle,
+      key: s.def.key,
+      part: partKey,
+      before: doc,
+      startX: p.x,
+      startY: p.y,
+      spot: slotSpot(s, mode),
+      box: boxOf(s),
+      info: partKey ? partBoxes.get(partKey) : undefined,
+      group,
+      groupStart: group.flatMap((g) => {
+        const gs = slots.find((x) => x.def.key === g);
+        return gs && !gs.hidden && !gs.locked ? [{ slot: gs, spot: slotSpot(gs, mode) }] : [];
+      }),
+      moved: false,
+    };
     layer.current?.setPointerCapture(e.pointerId);
   };
+
+  const sel = selected ? slots.find((s) => s.def.key === selected) : undefined;
+  const selPart = sel && part ? findPartDef(sel.def, part) : undefined;
+  const partLocked = (s: ResolvedSlot, k: string) => s.locked || !!s.parts?.[k]?.locked;
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const t = e.target as HTMLElement;
     const handle = t.dataset.handle as Handle | undefined;
-    const sel = selected ? slots.find((s) => s.def.key === selected) : undefined;
     if (handle && sel) {
       e.preventDefault();
-      begin(e, 'resize', sel, handle);
+      begin(e, t.dataset.partHandle ? 'partResize' : 'resize', sel, handle, t.dataset.partHandle);
+      return;
+    }
+    // 元素（只有选中的那一块画）：点一下选中；能单独挪的拖着挪，不能的拖着挪整块
+    const pk = t.dataset.part;
+    if (pk && sel) {
+      onSelect(sel.def.key, { part: pk });
+      const pd = findPartDef(sel.def, pk);
+      if (pd?.move && !partLocked(sel, pk)) {
+        e.preventDefault();
+        begin(e, 'part', sel, undefined, pk);
+      } else if (!pd?.move && !sel.locked) {
+        e.preventDefault();
+        begin(e, 'move', sel);
+      }
       return;
     }
     const key = t.dataset.slot;
@@ -209,13 +330,23 @@ export function TemplateCanvas({
       onSelect(null);
       return;
     }
-    onSelect(s.def.key);
-    // 藏起来的只选中（在右边取消「藏起来」），不拖（顶栏里关着的中英切换照样能挪）
-    if (!s.hidden) {
+    if (e.shiftKey) {
+      onSelect(s.def.key, { add: true });
+      return;
+    }
+    // 已经加选了几块、点的是其中一块：选中的照旧，几块一起拖
+    const inGroup = extra.length > 0 && (extra.includes(s.def.key) || s.def.key === selected);
+    if (!inGroup) onSelect(s.def.key);
+    // 藏起来的、锁了的只选中（在右边取消），不拖（顶栏里关着的中英切换照样能挪）
+    if (!s.hidden && !s.locked) {
       e.preventDefault();
-      begin(e, 'move', s);
+      begin(e, 'move', s, undefined, undefined, inGroup ? [selected!, ...extra].filter((k) => k !== s.def.key) : []);
     }
   };
+
+  /** 挪的时候往哪吸：安全边、内容区上沿（顶栏：顶栏那一条与中线）、别的块 */
+  const snapTargets = (skip: readonly string[]): Box[] => [...(isHead ? [HEAD_AREA, HEAD_MID] : [SAFE_BOX, PAGE_AREA]), ...slots.filter((x) => !skip.includes(x.def.key) && !ghost(x)).map(boxOf)];
+  const others = (skip: readonly string[]) => slots.filter((x) => !skip.includes(x.def.key) && !ghost(x)).map(boxOf);
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const d = drag.current;
@@ -227,18 +358,84 @@ export function TemplateCanvas({
     d.moved = true;
     const s = slots.find((x) => x.def.key === d.key);
     if (!s) return;
-    if (d.kind === 'move') {
-      const others = [...(isHead ? [HEAD_AREA, HEAD_MID] : [PAGE_AREA]), ...slots.filter((x) => x.def.key !== d.key && !ghost(x)).map(boxOf)];
-      const snap = e.altKey ? { dx: 0, dy: 0, guides: [] } : snapBox({ ...d.box, x: d.box.x + dx, y: d.box.y + dy }, others, { w: W, h: H }, 5 / scale);
+    if (d.kind === 'part' && d.info && d.part) {
+      // 元素：往同一块里别的元素、别的块、安全边上吸；挪的量换算成块里面的像素
+      const pb = d.info.box;
+      const siblings = [...partBoxes.entries()].filter(([k]) => k !== d.part).map(([, v]) => v.box);
+      const snap = e.altKey ? { dx: 0, dy: 0, guides: [] } : snapBox({ ...pb, x: pb.x + dx, y: pb.y + dy }, [safe, ...siblings, ...others([d.key])], { w: W, h: H }, 5 / scale);
       dx += snap.dx;
       dy += snap.dy;
       setGuides(snap.guides);
-      const next: Partial<EmenuSlotSpot> = d.spot.bottom !== undefined ? { x: round1(d.spot.x + dx), bottom: round1(d.spot.bottom + dy) } : { x: round1(d.spot.x + dx), y: round1(d.spot.y + dy) };
-      live.push(setSlotSpot(d.before, layout, d.key, mode, next));
+      const k = d.info.k || 1;
+      const partKey = d.part;
+      live.push(editSlot(d.before, scope, d.key, (o) => partMove(o, partKey, mode, round1(dx / k), round1(dy / k), sync)));
       return;
     }
-    const can = slotResizable(s.def);
+    if (d.kind === 'partResize' && d.info && d.part) {
+      const info = d.info;
+      const partKey = d.part;
+      const pd = findPartDef(s.def, partKey);
+      const h = d.handle!;
+      const k = info.k || 1;
+      const pb = info.box;
+      if (h === 'e' || h === 'w') {
+        // 改宽（换行的宽度）：拉左边时左边跟着挪
+        const nw = Math.max(PART_MIN_W, pb.w + (h === 'e' ? dx : -dx));
+        const shift = h === 'w' ? pb.w - nw : 0;
+        live.push(
+          editSlot(d.before, scope, d.key, (o) => {
+            let next = partEdit(o, partKey, mode, { w: round1(nw / k) }, { sync, pin: { w: round1(pb.w / k) } });
+            if (shift) next = partMove(next, partKey, mode, round1(shift / k), 0, sync);
+            return next;
+          }),
+        );
+        return;
+      }
+      // 拉角：字按比例改字号（加号改大小）；横着拉按宽、竖着拉按高，哪个方向拉得多按哪个
+      const rx = (pb.w + (h.includes('e') ? dx : -dx)) / Math.max(1, pb.w);
+      const ry = (pb.h + (h.includes('s') ? dy : -dy)) / Math.max(1, pb.h);
+      const r = Math.max(0.2, Math.abs(rx - 1) > Math.abs(ry - 1) ? rx : ry);
+      if (pd && !pd.text) {
+        // 加号：宽高一起，存成「大小」（平板按 size 画，核对也只认 size）
+        const w0 = pb.w / k;
+        const nw = round1(Math.max(6, Math.min(80, w0 * r)));
+        live.push(editSlot(d.before, scope, d.key, (o) => partEdit(o, partKey, mode, { size: nw }, { sync, pin: { size: round1(w0) } })));
+        return;
+      }
+      const size = round1(Math.max(PART_SIZE.min, Math.min(PART_SIZE.max, info.size * r)));
+      live.push(editSlot(d.before, scope, d.key, (o) => partEdit(o, partKey, mode, { size }, { sync, pin: { size: info.size } })));
+      return;
+    }
+    if (d.kind === 'move') {
+      const skip = [d.key, ...d.group];
+      const targets = snapTargets(skip);
+      let moved = { ...d.box, x: d.box.x + dx, y: d.box.y + dy };
+      const snap = e.altKey ? { dx: 0, dy: 0, guides: [] } : snapBox(moved, targets, { w: W, h: H }, 5 / scale);
+      dx += snap.dx;
+      dy += snap.dy;
+      moved = { ...d.box, x: d.box.x + dx, y: d.box.y + dy };
+      // 等距：边、中线都没吸上的方向，左右（上下）两块之间空得差不多时吸成一样
+      const space = e.altKey ? null : spacingSnap(moved, others(skip), 5 / scale);
+      const freeX = !snap.guides.some((g) => g.axis === 'x');
+      const freeY = !snap.guides.some((g) => g.axis === 'y');
+      const sx = space && freeX ? space.dx : 0;
+      const sy = space && freeY ? space.dy : 0;
+      dx += sx;
+      dy += sy;
+      setGuides(snap.guides);
+      setMarks((space?.marks ?? []).filter((m) => (m.axis === 'x' ? freeX : freeY)).map((m) => ({ ...m, at: m.axis === 'x' ? moved.y + sy + moved.h / 2 : moved.x + sx + moved.w / 2 })));
+      const next: Partial<EmenuSlotSpot> = d.spot.bottom !== undefined ? { x: round1(d.spot.x + dx), bottom: round1(d.spot.bottom + dy) } : { x: round1(d.spot.x + dx), y: round1(d.spot.y + dy) };
+      let out = editSlot(d.before, scope, d.key, (o) => syncedSpotEdit(s.def, o, mode, next, sync));
+      for (const { slot: gs, spot: gp } of d.groupStart) {
+        const gn: Partial<EmenuSlotSpot> = gp.bottom !== undefined ? { x: round1(gp.x + dx), bottom: round1(gp.bottom + dy) } : { x: round1(gp.x + dx), y: round1(gp.y + dy) };
+        out = editSlot(out, scope, gs.def.key, (o) => syncedSpotEdit(gs.def, o, mode, gn, sync));
+      }
+      live.push(out);
+      return;
+    }
+    const can = resizable(s);
     const h = d.handle!;
+    const put = (next: Partial<EmenuSlotSpot>) => live.push(editSlot(d.before, scope, d.key, (o) => syncedSpotEdit(s.def, o, mode, next, sync)));
     // 顶栏的字标、图标、手牌：拉角等比缩放（对角不动），最小一半、最大两倍半
     const ratio = headerSlotRatio(s.def);
     if (ratio !== null) {
@@ -252,7 +449,7 @@ export function TemplateCanvas({
       const nw = nh * ratio;
       const nx = h.includes('w') ? d.spot.x + d.spot.w - nw : d.spot.x;
       const ny = h.includes('n') ? d.spot.y + d.spot.h - nh : d.spot.y;
-      live.push(setSlotSpot(d.before, layout, d.key, mode, { x: round1(nx), y: round1(ny), w: round1(nw), h: round1(nh) }));
+      put({ x: round1(nx), y: round1(ny), w: round1(nw), h: round1(nh) });
       return;
     }
     const min = s.def.kind === 'photo' ? MIN_W.photo : s.def.kind === 'cats' ? HEAD_CATS_MIN : MIN_W.text;
@@ -284,14 +481,15 @@ export function TemplateCanvas({
       hh = MIN_W.photo;
     }
     const next: Partial<EmenuSlotSpot> = { x: round1(x), w: round1(w) };
-    if (can.h) Object.assign(next, { y: round1(y), h: round1(hh) });
-    live.push(setSlotSpot(d.before, layout, d.key, mode, next));
+    if (can.h) Object.assign(next, d.spot.bottom !== undefined ? { h: round1(hh) } : { y: round1(y), h: round1(hh) });
+    put(next);
   };
 
   const end = (e: ReactPointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     drag.current = null;
     setGuides([]);
+    setMarks([]);
     if (layer.current?.hasPointerCapture(e.pointerId)) layer.current.releasePointerCapture(e.pointerId);
     live.flush();
     if (d?.moved) onCommit(d.before);
@@ -304,20 +502,31 @@ export function TemplateCanvas({
     const B = boxOf(b);
     return B.w * B.h - A.w * A.h;
   });
-  const sel = selected ? slots.find((s) => s.def.key === selected) : undefined;
   const selBox = sel ? boxOf(sel) : null;
-  const can = sel ? slotResizable(sel.def) : null;
-  const handles: Handle[] = !sel || sel.hidden || !can ? [] : headerSlotRatio(sel.def) !== null ? CORNERS : can.h ? ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] : can.w ? ['w', 'e'] : [];
-  // 顶栏：选中（拖着）的那一块与左右相邻两块之间的间距（平板上看不到的中英切换不算）
+  const can = sel ? resizable(sel) : null;
+  const handles: Handle[] =
+    !sel || sel.hidden || sel.locked || !can || selPart ? [] : headerSlotRatio(sel.def) !== null ? CORNERS : can.h ? ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] : can.w ? ['w', 'e'] : [];
+  const selPartInfo = selPart && part ? partBoxes.get(part) : undefined;
+  const partHandles: Handle[] =
+    !sel || !selPart || !selPartInfo || partLocked(sel, part!) ? [] : [...(selPart.text || selPart.key === 'plus' ? CORNERS : []), ...(selPart.width ? (['w', 'e'] as Handle[]) : [])];
+  // 顶栏：选中（拖着）的那一块与左右相邻两块之间的间距（平板上看不到的中英切换不算）；菜单页：四边到相邻块或安全边
   const headBoxes = isHead ? new Map(slots.filter((x) => !ghost(x)).map((x) => [x.def.key, boxOf(x)] as const)) : null;
   const gaps = headBoxes && sel && !ghost(sel) ? neighborGaps(headBoxes, sel.def.key) : null;
+  const pageGaps = !isHead && sel && selBox && !ghost(sel) && !selPart ? sideGaps(selBox, others([sel.def.key])) : null;
+  const overflow = sel && selBox && !ghost(sel) ? safeOverflow(selBox, safe, spotBox(resolveSlot(sel.def, undefined), mode)) : null;
   /** 正拖着（或拉着大小）：画的时候每一帧都会走到这里（改动一推版面就重画） */
   const dragging = !!drag.current?.moved;
   const background = colorValue(menuScreen.background, surface.cssVar);
   const ctx = { surface, lang, assetUrl: (id: string) => `/api/studio/assets/${id}`, blocks: pageBlocks, editor: true, components: doc.components };
 
   return (
-    <div style={{ position: 'relative', width: W * scale, height: H * scale }} className="shadow-[0_8px_30px_rgb(0_0_0/0.18)]" data-testid="studio-template-canvas" data-mode={mode}>
+    <div
+      style={{ position: 'relative', width: W * scale, height: H * scale }}
+      className="shadow-[0_8px_30px_rgb(0_0_0/0.18)]"
+      data-testid="studio-template-canvas"
+      data-mode={mode}
+      data-scope={scope.page ? 'page' : 'layout'}
+    >
       <EmbeddedStage scale={scale} lang={lang} big={big} vars={vars}>
         <LangProvider value={lang}>
           <div ref={stage} style={{ position: 'absolute', left: 0, top: 0, width: W, height: H, background, overflow: 'hidden' }}>
@@ -340,6 +549,7 @@ export function TemplateCanvas({
           const b = boxOf(s);
           const key = s.def.key;
           const on = key === selected;
+          const added = extra.includes(key);
           return (
             <div
               key={key}
@@ -348,19 +558,36 @@ export function TemplateCanvas({
                 'absolute',
                 ghost(s)
                   ? 'border border-dashed border-ink-3/70 bg-[repeating-linear-gradient(45deg,rgb(0_0_0/0.05)_0_6px,transparent_6px_12px)]'
-                  : on
+                  : on || added
                     ? 'border-2 border-[#2f7cf6]'
                     : hover === key
                       ? 'border border-[#2f7cf6]'
                       : 'border border-dashed border-[#2f7cf6]/45',
               )}
-              style={{ ...px(b), cursor: s.hidden ? 'pointer' : 'move' }}
+              style={{ ...px(b), cursor: s.hidden || s.locked ? 'pointer' : 'move' }}
               onPointerEnter={() => !drag.current && setHover(key)}
               data-testid={`studio-slot-${key}`}
               data-hidden={s.hidden || undefined}
+              data-locked={s.locked || undefined}
+              data-added={added || undefined}
             />
           );
         })}
+        {/* 选中那一块里的元素：一个元素一个框 */}
+        {sel &&
+          !ghost(sel) &&
+          [...partBoxes.entries()].map(([k, v]) => {
+            const on = k === part;
+            return (
+              <div
+                key={`part-${k}`}
+                data-part={k}
+                className={cn('absolute', on ? 'border-2 border-[rgb(139_92_246)]' : 'border border-dotted border-[rgb(139_92_246)]/70 hover:border-solid')}
+                style={{ ...px(v.box), cursor: partLocked(sel, k) ? 'pointer' : findPartDef(sel.def, k)?.move ? 'move' : 'pointer' }}
+                data-testid={`studio-part-${k}`}
+              />
+            );
+          })}
         {/* 名字：选中的与鼠标指着的 */}
         {slots
           // 拖着的时候只看间距（名字、大小的小牌子收起来，免得叠在小图标的间距数上）
@@ -368,14 +595,18 @@ export function TemplateCanvas({
           .map((s) => {
             const b = boxOf(s);
             const on = s.def.key === selected;
+            const pl = on && selPart ? `${s.def.label} · ${selPart.label}` : s.def.label;
             return (
               <div
                 key={`label-${s.def.key}`}
-                className={cn('pointer-events-none absolute whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] leading-none', on ? 'bg-[#2f7cf6] text-white' : 'bg-white/90 text-[#2f7cf6] shadow-sm')}
+                className={cn(
+                  'pointer-events-none absolute whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] leading-none',
+                  on ? (selPart ? 'bg-[rgb(139_92_246)] text-white' : 'bg-[#2f7cf6] text-white') : 'bg-white/90 text-[#2f7cf6] shadow-sm',
+                )}
                 style={{ left: b.x * scale, top: Math.max(0, b.y * scale - 18) }}
               >
-                {s.def.label}
-                {s.hidden ? '（藏起来了）' : ghost(s) ? '（中英切换关着，平板上没有）' : ''}
+                {pl}
+                {s.hidden ? '（藏起来了）' : ghost(s) ? '（中英切换关着，平板上没有）' : s.locked ? '（锁定）' : ''}
               </div>
             );
           })}
@@ -390,6 +621,21 @@ export function TemplateCanvas({
               data-testid={`studio-slot-handle-${h}`}
             />
           ))}
+        {selPartInfo &&
+          partHandles.map((h) => (
+            <div
+              key={`ph-${h}`}
+              data-handle={h}
+              data-part-handle={part!}
+              className="absolute size-[9px] rounded-full border border-[rgb(139_92_246)] bg-white"
+              style={{
+                left: (selPartInfo.box.x + selPartInfo.box.w * HANDLE_AT[h][0]) * scale - 4.5,
+                top: (selPartInfo.box.y + selPartInfo.box.h * HANDLE_AT[h][1]) * scale - 4.5,
+                cursor: CURSORS[h],
+              }}
+              data-testid={`studio-part-handle-${h}`}
+            />
+          ))}
         {sel && selBox && !dragging && (
           <div
             className="pointer-events-none absolute rounded bg-[#2f7cf6] px-1.5 py-0.5 text-[12px] leading-none text-white tabular-nums"
@@ -397,6 +643,15 @@ export function TemplateCanvas({
           >
             {Math.round(selBox.w)} × {Math.round(selBox.h)}
             {can && !can.h && !sel.hidden ? '（高跟着内容）' : ''}
+          </div>
+        )}
+        {overflow && selBox && (
+          <div
+            className="pointer-events-none absolute whitespace-nowrap rounded bg-clay px-1.5 py-0.5 text-[12px] leading-none text-white"
+            style={{ left: selBox.x * scale, top: Math.max(0, selBox.y * scale - 38) }}
+            data-testid="studio-safe-hint"
+          >
+            超出安全边：{overflow}
           </div>
         )}
         {gaps &&
@@ -422,40 +677,118 @@ export function TemplateCanvas({
                 </div>
               );
             if (len < 0.05) return null;
-            return (
-              <div
-                key={side}
-                className="pointer-events-none absolute"
-                style={{ left: g.from * scale, top: y, width: len * scale, height: 1 }}
-                data-testid={`studio-gap-${side}`}
-                data-gap={round1(len)}
-              >
-                <div className="absolute inset-x-0 top-0 h-px bg-[#f2545b]" />
-                <div className="absolute left-0 top-[-4px] h-[9px] w-px bg-[#f2545b]" />
-                <div className="absolute right-0 top-[-4px] h-[9px] w-px bg-[#f2545b]" />
-                <div className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-[#f2545b] px-1 py-px text-[10.5px] leading-none text-white tabular-nums" style={{ top: labelTop }}>
-                  {round1(len).toFixed(1)}
-                </div>
-              </div>
-            );
+            return <GapLine key={side} side={side} from={g.from} to={g.to} at={selBox.y + selBox.h / 2} scale={scale} labelTop={labelTop} />;
           })}
+        {pageGaps &&
+          selBox &&
+          (Object.keys(SIDE) as (keyof typeof SIDE)[]).map((side) => {
+            const g = pageGaps[side];
+            if (g.to - g.from < 0.05) return null;
+            const at = SIDE[side] === 'x' ? selBox.y + selBox.h / 2 : selBox.x + selBox.w / 2;
+            return <GapLine key={side} side={side} from={g.from} to={g.to} at={at} scale={scale} labelTop={-19} muted={g.kind === 'safe'} />;
+          })}
+        {marks.map((m, i) => (
+          <GapLine key={`m-${i}`} side={m.axis === 'x' ? 'left' : 'top'} from={m.from} to={m.to} at={m.at} scale={scale} labelTop={-19} testId="studio-space-mark" />
+        ))}
         {guides.map((g, i) => (
           <div
             key={i}
             className="pointer-events-none absolute bg-[#f2545b]"
             style={g.axis === 'x' ? { left: g.at * scale, top: 0, width: 1, height: H * scale } : { top: g.at * scale, left: 0, height: 1, width: W * scale }}
-          />
+          >
+            {isSafeLine(g.axis, g.at, safe) && (
+              <span
+                className="absolute whitespace-nowrap rounded bg-[#f2545b] px-1 py-px text-[10.5px] leading-none text-white"
+                style={g.axis === 'x' ? { top: 4, left: 3 } : { left: 4, top: 3 }}
+                data-testid="studio-snap-safe"
+              >
+                安全边
+              </span>
+            )}
+          </div>
         ))}
       </div>
     </div>
   );
 }
 
+/** 登记的框（往上长的文字按下沿往上推一个登记的高） */
+function spotBox(s: ResolvedSlot, mode: 'design' | 'big'): Box {
+  const p = slotSpot(s, mode);
+  return { x: p.x, y: p.bottom !== undefined ? p.bottom - p.h : p.y, w: p.w, h: p.h };
+}
+
+/** 能拉哪几边：文字块设了「固定高」时高也能拉 */
+function resizable(s: ResolvedSlot): { w: boolean; h: boolean } {
+  const can = slotResizable(s.def);
+  return s.fixedH && s.def.kind === 'text' ? { ...can, h: true } : can;
+}
+
+/** 一条距离线（两头一小竖、中间写多少）：横的标左右，竖的标上下；到安全边的淡一点 */
+function GapLine({
+  side,
+  from,
+  to,
+  at,
+  scale,
+  labelTop,
+  muted,
+  testId,
+}: {
+  side: 'left' | 'right' | 'top' | 'bottom';
+  from: number;
+  to: number;
+  at: number;
+  scale: number;
+  labelTop: number;
+  muted?: boolean;
+  testId?: string;
+}) {
+  const len = to - from;
+  const horizontal = side === 'left' || side === 'right';
+  const tone = muted ? 'bg-[#f2545b]/55' : 'bg-[#f2545b]';
+  return (
+    <div
+      className="pointer-events-none absolute"
+      style={horizontal ? { left: from * scale, top: at * scale, width: len * scale, height: 1 } : { top: from * scale, left: at * scale, height: len * scale, width: 1 }}
+      data-testid={testId ?? `studio-gap-${side}`}
+      data-gap={round1(len)}
+    >
+      <div className={cn('absolute', tone, horizontal ? 'inset-x-0 top-0 h-px' : 'inset-y-0 left-0 w-px')} />
+      <div className={cn('absolute', tone, horizontal ? 'left-0 top-[-4px] h-[9px] w-px' : 'left-[-4px] top-0 h-px w-[9px]')} />
+      <div className={cn('absolute', tone, horizontal ? 'right-0 top-[-4px] h-[9px] w-px' : 'bottom-0 left-[-4px] h-px w-[9px]')} />
+      <div
+        className={cn('absolute whitespace-nowrap rounded px-1 py-px text-[10.5px] leading-none text-white tabular-nums', tone, horizontal ? 'left-1/2 -translate-x-1/2' : 'top-1/2 -translate-y-1/2')}
+        style={horizontal ? { top: labelTop } : { left: 5 }}
+      >
+        {round1(len).toFixed(1)}
+      </div>
+    </div>
+  );
+}
+
+const union = (u: Box, b: Box): Box => ({
+  x: Math.min(u.x, b.x),
+  y: Math.min(u.y, b.y),
+  w: Math.max(u.x + u.w, b.x + b.w) - Math.min(u.x, b.x),
+  h: Math.max(u.y + u.h, b.y + b.h) - Math.min(u.y, b.y),
+});
+const near = (v: Box, w: Box) => Math.abs(w.x - v.x) <= 0.05 && Math.abs(w.y - v.y) <= 0.05 && Math.abs(w.w - v.w) <= 0.05 && Math.abs(w.h - v.h) <= 0.05;
+
 function sameBoxes(a: Map<string, Box>, b: Map<string, Box>): boolean {
   if (a.size !== b.size) return false;
   for (const [k, v] of a) {
     const w = b.get(k);
-    if (!w || Math.abs(w.x - v.x) > 0.05 || Math.abs(w.y - v.y) > 0.05 || Math.abs(w.w - v.w) > 0.05 || Math.abs(w.h - v.h) > 0.05) return false;
+    if (!w || !near(v, w)) return false;
+  }
+  return true;
+}
+
+function samePartBoxes(a: Map<string, PartInfo>, b: Map<string, PartInfo>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) {
+    const w = b.get(k);
+    if (!w || !near(v.box, w.box) || v.size !== w.size || v.lh !== w.lh || v.weight !== w.weight || v.ls !== w.ls || v.align !== w.align || v.color !== w.color || v.k !== w.k) return false;
   }
   return true;
 }

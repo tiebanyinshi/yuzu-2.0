@@ -4,13 +4,15 @@
 // 从左到右每两块之间、两头到屏幕边各多远，直接改数字（改哪一个只动那一条，分类那一块收放）。
 
 import { useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { Lock, RotateCcw } from 'lucide-react';
 import { EMENU_LAYOUT_INFO, EMENU_LAYOUTS, type EmenuLayout, type EmenuMenu } from '@shared/emenu';
 import {
   DISH_STATE_DEFAULT,
   DISH_STATE_LABELS,
   DISH_STATES,
   dishStateStyle,
+  editSlot,
+  effectiveOverride,
   EMENU_ALL_TEMPLATES,
   EMENU_HEADER_LAYOUT,
   EMENU_HEADER_TEMPLATE,
@@ -18,13 +20,15 @@ import {
   headerSlotRatio,
   resetLayoutTemplate,
   resetSlot,
+  resetSlotIn,
   resolveSlot,
   setDishState,
-  setSlotFlags,
   setSlotSpot,
   slotHideable,
   slotResizable,
   slotSpot,
+  syncedSpotEdit,
+  type EmenuScope,
   type EmenuSlotKind,
   type StudioDishState,
   type StudioDishStateStyle,
@@ -36,6 +40,8 @@ import { ColorField, NumberInput, PanelTitle, Row } from './panels';
 import { round1, type Box } from './model';
 import { pagesWithLayout } from './templateModel';
 import { CATS_MIN_W, editHeaderGap, headerGaps } from './headerGaps';
+import { AlignPanel, HeaderQuick, ownOverride, PartPanel, ScopeBar, SlotExtras } from './elementPanel';
+import type { TplEditor } from './tplEditor';
 
 type TplLayout = EmenuLayout | typeof EMENU_HEADER_LAYOUT;
 const HEAD_LABEL = '顶栏';
@@ -58,8 +64,12 @@ const KIND_LABELS: Record<EmenuSlotKind, string> = {
   tag: '手牌',
 };
 
-/** 这种版式里改过几块 */
-export const changedSlots = (doc: StudioDoc, layout: string) => Object.keys(doc.templates?.[layout] ?? {}).length;
+/** 这种版式里改过几块：整种版式改过的，加上单独改过的页里改过的（同一块只算一次，8.4.x） */
+export const changedSlots = (doc: StudioDoc, layout: string) => {
+  const keys = new Set(Object.keys(doc.templates?.[layout] ?? {}));
+  for (const p of Object.values(doc.pages ?? {})) if (p.layout === layout) for (const k of Object.keys(p.slots)) keys.add(k);
+  return keys.size;
+};
 
 export function TemplatesPanel({
   doc,
@@ -71,6 +81,7 @@ export function TemplatesPanel({
   state,
   onState,
   onChange,
+  scope,
 }: {
   doc: StudioDoc;
   menu: EmenuMenu | null;
@@ -82,13 +93,14 @@ export function TemplatesPanel({
   state: StudioDishState | null;
   onState: (s: StudioDishState | null) => void;
   onChange: Change;
+  /** 改到哪（8.4.x）：列表里的「改过」「藏起来了」按画布上这一页看到的 */
+  scope?: EmenuScope;
 }) {
-  const overrides = doc.templates?.[layout] ?? {};
   const changed = changedSlots(doc, layout);
   return (
     <div className="space-y-4" data-testid="studio-templates">
       <p className="text-[12px] leading-relaxed text-ink-3">
-        菜单页的 11 种版式：每一种里面照片、菜名价格、小标题放在哪、多大。改了以后用这种版式的每一页都跟着变；哪一页用哪种版式在后台「电子菜单」里排。
+        菜单页的 11 种版式：每一种里面照片、菜名价格、小标题放在哪、多大。默认只改画布上这一页，也可以改整种版式或把这一页「应用到同版式的所有页」；哪一页用哪种版式在后台「电子菜单」里排。
       </p>
       <div>
         <PanelTitle>顶栏</PanelTitle>
@@ -154,7 +166,7 @@ export function TemplatesPanel({
         <p className="mb-1.5 text-[12px] text-ink-3">{layoutHint(layout)}</p>
         <div className="space-y-0.5">
           {EMENU_ALL_TEMPLATES[layout]!.slots.map((def) => {
-            const o = overrides[def.key];
+            const o = effectiveOverride(doc, scope ?? { layout }, def.key);
             return (
               <button
                 key={def.key}
@@ -329,58 +341,85 @@ function HeaderGapsPanel({ boxes, big, onChange }: { boxes: ReadonlyMap<string, 
 
 export function SlotPanel({
   doc,
-  layout,
-  slot,
+  tpl,
   big,
   onToggleBig,
   onChange,
-  headBoxes,
 }: {
   doc: StudioDoc;
-  layout: TplLayout;
-  slot: string | null;
+  /** 卡片模板的状态（版式、选中的块与元素、改到哪、两档联动、量到的框；8.4.x） */
+  tpl: TplEditor;
   big: boolean;
   onToggleBig: () => void;
   onChange: Change;
-  /** 顶栏各块在画布上量到的框（算间距用，8.1.6） */
-  headBoxes?: ReadonlyMap<string, Box> | null;
 }) {
+  const layout = tpl.layout;
   const mode = big ? 'big' : 'design';
   const modeName = big ? '放大' : '原样';
   const isHead = layout === EMENU_HEADER_LAYOUT;
-  const def = slot ? EMENU_ALL_TEMPLATES[layout]!.slots.find((s) => s.key === slot) : undefined;
-  const gapsPanel = isHead && headBoxes && headBoxes.size > 1 ? <HeaderGapsPanel boxes={headBoxes} big={big} onChange={onChange} /> : null;
+  const def = tpl.slot ? EMENU_ALL_TEMPLATES[layout]!.slots.find((s) => s.key === tpl.slot) : undefined;
+  const scopeBar = <ScopeBar tpl={tpl} doc={doc} onChange={onChange} />;
+  const gapsPanel = isHead && tpl.boxes && tpl.boxes.size > 1 ? <HeaderGapsPanel boxes={tpl.boxes} big={big} onChange={onChange} /> : null;
+  const modeBar = (
+    <div className="rounded-md border border-line bg-paper-2/60 px-2.5 py-2 text-[12px] text-ink-2">
+      在改<b className="mx-0.5 text-ink">「{modeName}」</b>一档的位置
+      <button type="button" className="ml-2 text-pine underline" onClick={onToggleBig} data-testid="studio-slot-mode">
+        改{big ? '原样' : '放大'}一档
+      </button>
+      <div className="mt-0.5 text-[12px] text-ink-3">{tpl.sync ? '两档联动开着：另一档按比例跟着。' : big ? '放大一档没改的项跟着原样一档。' : '只改原样一档：放大一档照原来的不动。'}</div>
+    </div>
+  );
+  if (def && tpl.extra.length) {
+    return (
+      <div className="space-y-4" data-testid="studio-slot-panel">
+        {scopeBar}
+        <AlignPanel tpl={tpl} keys={[def.key, ...tpl.extra]} big={big} onChange={onChange} />
+      </div>
+    );
+  }
+  if (def && tpl.part) {
+    return (
+      <div className="space-y-4">
+        {scopeBar}
+        <PartPanel tpl={tpl} doc={doc} def={def} big={big} modeBar={modeBar} onChange={onChange} />
+      </div>
+    );
+  }
   if (!def) {
     return (
       <div className="space-y-3 text-[12.5px] leading-relaxed text-ink-2" data-testid="studio-slot-panel-empty">
         <PanelTitle>{layoutLabel(layout)}</PanelTitle>
+        {scopeBar}
         <p>
           {isHead
             ? '点画布上的一块（字标、分类、中英切换、搜索、订单、手牌）选中：拖着挪位置，拉角等比改大小（分类那一块拉左右两边改宽）；拖着、选中时它与左右两块的间距实时标出来。方向键微调，Shift + 方向键挪 10。'
-            : '点画布上的一块（照片、菜名价格、小标题……）选中：拖着挪位置，拉边角改大小；方向键微调，Shift + 方向键挪 10。'}
+            : '点画布上的一块（照片、菜名价格、小标题……）选中：拖着挪位置，拉边角改大小；选中以后再点里面的菜名、价格、加号……单独改。方向键微调，Shift + 方向键挪 10；Shift 点加选几块对齐、等距。'}
         </p>
         <p className="text-ink-3">
           两档各有一套位置：现在改的是 <b className="text-ink">「{modeName}」</b>一档（顶栏的「原样 / 放大」切换）。平板用哪一档在后台「电子菜单 → 设置 → 字与按钮的大小」里定。
         </p>
         {gapsPanel}
+        {isHead && <HeaderQuick tpl={tpl} big={big} onChange={onChange} />}
       </div>
     );
   }
-  const o = doc.templates?.[layout]?.[def.key];
-  const s = resolveSlot(def, o);
+  const o = ownOverride(doc, tpl, def.key);
+  const s = resolveSlot(def, effectiveOverride(doc, tpl.scope, def.key));
   const p = slotSpot(s, mode);
   const can = slotResizable(def);
+  const canH = can.h || (def.kind === 'text' && s.fixedH);
   const ratio = headerSlotRatio(def);
   const base = slotSpot(resolveSlot(def, undefined), mode);
-  const coalesce = `slot.${layout}.${def.key}.${mode}`;
-  const set = (next: Parameters<typeof setSlotSpot>[4], field: string) => onChange((d) => setSlotSpot(d, layout, def.key, mode, next), `${coalesce}.${field}`);
+  const coalesce = `slot.${layout}.${tpl.scope.page ?? ''}.${def.key}.${mode}`;
+  const set = (next: Parameters<typeof setSlotSpot>[4], field: string) => onChange((d) => editSlot(d, tpl.scope, def.key, (x) => syncedSpotEdit(def, x, mode, next, tpl.sync)), `${coalesce}.${field}`);
+  const onPage = !!tpl.scope.page && !isHead;
   const kindHint: Partial<Record<EmenuSlotKind, string>> = {
-    text: '菜名、英文名、介绍、价格与加号是一整块：可以挪、改宽，高跟着内容走（介绍长就高）。',
-    intro: '介绍是一整块：可以挪、改宽，高跟着内容走（最多几行照设计稿）。',
-    title: '竖排的小标题（后台排页时填的）：只能挪。',
-    coverTitle: '分类大标题（分类的名字）：只能挪，中英文两行一起挪。',
-    row: '文字陈列的一行（名称、英文名、属性、价格）：只能挪。',
-    photo: '照片位：可以挪、改宽高（图按比例铺满、多出来的裁掉），可以加圆角、藏起来。',
+    text: '菜名、英文名、介绍、价格与加号是一整块：可以挪、改宽，高跟着内容走（也可以固定高）；里面每一项也能单独改。',
+    intro: '介绍是一整块：可以挪、改宽，高跟着内容走（最多几行照设计稿）；字的样子在「里面的元素」里改。',
+    title: '竖排的小标题（后台排页时填的）：只能挪；中文、英文的字样子在「里面的元素」里改。',
+    coverTitle: '分类大标题（分类的名字）：只能挪，中英文两行一起挪；两行的字样子在「里面的元素」里改。',
+    row: '文字陈列的一行（名称、英文名、属性、价格）：只能挪；里面每一项也能单独改。',
+    photo: '照片位：可以挪、改宽高（图按比例铺满、多出来的裁掉），可以定裁切焦点、放大、藏起来。',
     logo: '汤崎横排字标：可以挪、等比改大小。',
     cats: '分类页签排开的范围：可以挪、改宽。分类多时页签在这个范围里排开，放不下时整排缩小一点。',
     icon: '可以挪、等比改大小（点按的范围跟着变）。客人随时要用，不能删、不能藏。',
@@ -389,18 +428,16 @@ export function SlotPanel({
   return (
     <div className="space-y-4" data-testid="studio-slot-panel">
       <div>
-        <PanelTitle>{def.label}</PanelTitle>
+        <PanelTitle>
+          {def.label}
+          {s.locked && <Lock className="ml-1 inline size-3.5 text-ink-3" />}
+        </PanelTitle>
         <p className="text-[12px] leading-relaxed text-ink-3">
           {layoutLabel(layout)} · {kindHint[def.kind]}
         </p>
       </div>
-      <div className="rounded-md border border-line bg-paper-2/60 px-2.5 py-2 text-[12px] text-ink-2">
-        在改<b className="mx-0.5 text-ink">「{modeName}」</b>一档的位置
-        <button type="button" className="ml-2 text-pine underline" onClick={onToggleBig} data-testid="studio-slot-mode">
-          改{big ? '原样' : '放大'}一档
-        </button>
-        <div className="mt-0.5 text-[12px] text-ink-3">{big ? '放大一档没改的项跟着原样一档。' : '原样一档改了，放大一档没单独改过的项也跟着。'}</div>
-      </div>
+      {scopeBar}
+      {modeBar}
       <div className="space-y-2">
         <PanelTitle>位置与大小</PanelTitle>
         <div className="grid grid-cols-2 gap-2">
@@ -437,7 +474,7 @@ export function SlotPanel({
                   <NumberInput value={p.w} min={def.kind === 'photo' ? 24 : def.kind === 'cats' ? CATS_MIN_W : 80} max={1024} onChange={(v) => set({ w: round1(v) }, 'w')} testId="studio-slot-w" />
                 </Row>
               )}
-              {can.h && (
+              {canH && (
                 <Row label="高" narrow>
                   <NumberInput value={p.h} min={24} max={768} onChange={(v) => set({ h: round1(v) }, 'h')} testId="studio-slot-h" />
                 </Row>
@@ -452,8 +489,13 @@ export function SlotPanel({
           <PanelTitle>样子</PanelTitle>
           {slotHideable(def) && (
             <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
-              <input type="checkbox" checked={s.hidden} onChange={(e) => onChange((d) => setSlotFlags(d, layout, def.key, { hidden: e.target.checked }))} data-testid="studio-slot-hidden" />
-              藏起来（用这种版式的每一页都不显示，两档一起）
+              <input
+                type="checkbox"
+                checked={s.hidden}
+                onChange={(e) => onChange((d) => editSlot(d, tpl.scope, def.key, (x) => ({ ...x, hidden: e.target.checked })))}
+                data-testid="studio-slot-hidden"
+              />
+              藏起来（{onPage ? '只这一页' : '用这种版式的每一页'}不显示，两档一起；相当于删除，可以恢复）
             </label>
           )}
           {/* 8.1.8（品牌部，PENDING_DECISIONS.md PB3）：照片一律直角、大小不变，不再给改圆角 */}
@@ -464,13 +506,33 @@ export function SlotPanel({
           )}
         </div>
       )}
+      <SlotExtras tpl={tpl} doc={doc} def={def} big={big} onChange={onChange} />
       {gapsPanel}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="secondary" disabled={!o?.[mode]} onClick={() => onChange((d) => resetSlot(d, layout, def.key, mode))} data-testid="studio-slot-reset-mode">
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!o?.[mode]}
+          onClick={() =>
+            onChange((d) =>
+              onPage
+                ? editSlot(d, tpl.scope, def.key, (x) => {
+                    // 这一页的这一档回到版式的样子
+                    const t = d.templates?.[layout]?.[def.key];
+                    const n = { ...x };
+                    if (t?.[mode]) n[mode] = t[mode];
+                    else delete n[mode];
+                    return n;
+                  })
+                : resetSlot(d, layout, def.key, mode),
+            )
+          }
+          data-testid="studio-slot-reset-mode"
+        >
           <RotateCcw className="size-3.5" /> 「{modeName}」一档恢复默认
         </Button>
-        <Button size="sm" variant="ghost" disabled={!o} onClick={() => onChange((d) => resetSlot(d, layout, def.key))} data-testid="studio-slot-reset">
-          这一块全部恢复默认
+        <Button size="sm" variant="ghost" disabled={!o} onClick={() => onChange((d) => resetSlotIn(d, tpl.scope, def.key))} data-testid="studio-slot-reset">
+          这一块全部恢复默认{onPage ? '（回到版式的样子）' : ''}
         </Button>
       </div>
     </div>

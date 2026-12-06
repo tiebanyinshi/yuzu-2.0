@@ -10,8 +10,10 @@ import { COVER_RING_PATH, COVER_RING_VIEWBOX } from './coverRing';
 import { PlusDot } from './icons';
 import { designPoint, FadeImg } from './motion';
 import { BIG, box, useBig, ZoomAt } from './stage';
-import { EMENU_PLUS_GAP, type EmenuPlusKind } from '@shared/studio';
-import { inkCss, shadeCss, useDishState, useSlotPos, useSlots, type ResolvedSlot } from './templates';
+import { EMENU_PLUS_GAP, partOf, type EmenuPlusKind, type ResolvedPart } from '@shared/studio';
+import { EmenuPageKey, inkCss, shadeCss, useDishState, useSlotPos, useSlots, type ResolvedSlot } from './templates';
+import { Part, textStyle } from './parts';
+import { imageCrop } from '../../studio-render/StudioNodes';
 
 export interface PageCtx {
   /** 这一页所在的分类：封面用它的名字；不在供应时段时整页的菜都标「当前时段不可售」 */
@@ -26,7 +28,19 @@ export interface PageCtx {
   onAdd?: (dish: EmenuDishView, from?: Element) => void;
   /** 搜索跳过来的那道菜闪几下 */
   flashId?: number | null;
+  /** 这一页的编号（分类编号-第几页，8.4.x）：单独改过的页叠上那一页的改动 */
+  pageKey?: string;
 }
+
+/** 一块叠好的改动（8.4.x）：里面各元素、固定高、层级 */
+type SlotCfg = ResolvedSlot & { zIndex?: number };
+/** 一块里的元素：工作台量位置用的编号与这一档的改动（不在卡片模板里的地方都是空的） */
+interface PartsOf {
+  id: (key: string) => string | undefined;
+  ov: (key: string) => ResolvedPart | undefined;
+}
+const NO_PARTS: PartsOf = { id: () => undefined, ov: () => undefined };
+const partsOf = (slot: string | undefined, cfg: SlotCfg | undefined, large: boolean): PartsOf => (slot ? { id: (k) => `${slot}/${k}`, ov: (k) => partOf(cfg, k, large) } : NO_PARTS);
 
 const MUTE = 'var(--em-mute)';
 
@@ -40,14 +54,45 @@ export function yuan(cents: number): string {
 export const displaySpec = (dish: EmenuDishView): EmenuSpecView | undefined => dish.specs.find((s) => s.state === 'ok') ?? dish.specs[0];
 
 /** ¥42/份（设计稿：¥ 8 号、数字 14 号、斜杠 10 号、单位 7.5 号，同一条基线；¥ 占 4.9 宽、数字从 ¥ 的左边往右 6.6 开始）。切到英文时单位是 /portion */
-export function Price({ cents, dish, scale = 1, style }: { cents: number; dish: Pick<EmenuDishView, 'unit' | 'unitEn'>; scale?: number; style?: CSSProperties }) {
+export function Price({
+  cents,
+  dish,
+  scale = 1,
+  style,
+  parts = NO_PARTS,
+}: {
+  cents: number;
+  dish: Pick<EmenuDishView, 'unit' | 'unitEn'>;
+  scale?: number;
+  style?: CSSProperties;
+  /** 卡片模板里的一道菜（8.4.x）：货币符号、价格、单位各自的改动 */
+  parts?: PartsOf;
+}) {
   const unit = dishUnit(dish, useLang());
+  // 单位改了字号：前面的斜杠按比例跟着（斜杠 10.05、单位 7.54 / 8）
+  const u = parts.ov('unit');
+  const unitBase = unit.en ? 8 : 7.54;
+  const slash = u?.size !== undefined ? { ...u, size: (u.size * 10.05) / unitBase } : u;
   return (
     <span className="em-en" style={{ display: 'inline-flex', alignItems: 'baseline', whiteSpace: 'nowrap', ...style }}>
-      <span style={{ fontSize: 8 * scale, width: 4.9 * scale, marginRight: 1.7 * scale, flex: 'none' }}>¥</span>
-      <span style={{ fontSize: 14 * scale, lineHeight: `${14 * scale}px` }}>{yuan(cents)}</span>
-      <span style={{ fontFamily: 'var(--em-zh)', fontSize: 10.05 * scale, letterSpacing: 0 }}>/</span>
-      {unit.en ? <span style={{ fontSize: 8 * scale }}>{unit.text}</span> : <span style={{ fontFamily: 'var(--em-zh)', fontSize: 7.54 * scale, letterSpacing: 0 }}>{unit.text}</span>}
+      <Part id={parts.id('cur')} ov={parts.ov('cur')} style={{ fontSize: 8 * scale, width: 4.9 * scale, marginRight: 1.7 * scale, flex: 'none' }}>
+        ¥
+      </Part>
+      <Part id={parts.id('price')} ov={parts.ov('price')} style={{ fontSize: 14 * scale, lineHeight: `${14 * scale}px` }}>
+        {yuan(cents)}
+      </Part>
+      <Part id={parts.id('unit')} ov={slash} style={{ fontFamily: 'var(--em-zh)', fontSize: 10.05 * scale, letterSpacing: 0 }}>
+        /
+      </Part>
+      {unit.en ? (
+        <Part id={parts.id('unit')} ov={u} style={{ fontSize: 8 * scale }}>
+          {unit.text}
+        </Part>
+      ) : (
+        <Part id={parts.id('unit')} ov={u} style={{ fontFamily: 'var(--em-zh)', fontSize: 7.54 * scale, letterSpacing: 0 }}>
+          {unit.text}
+        </Part>
+      )}
     </span>
   );
 }
@@ -65,13 +110,31 @@ function PlusGap({ kind, large }: { kind: EmenuPlusKind; large: boolean }) {
 }
 const nameRoom = (width: number, large: boolean) => width - 2 * plusSize(large);
 
-/** 加号：图标只有 12.6 大，点按区域放到 44。竖直方向比菜名的文字框高 0.9（设计稿） */
-export function PlusButton({ dish, ctx, block, style }: { dish: EmenuDishView; ctx: PageCtx; block: EmenuBlock | null; style?: CSSProperties }) {
+/**
+ * 加号：图标只有 12.6 大，点按区域放到 44。竖直方向比菜名的文字框高 0.9（设计稿）。
+ * 卡片模板里改过加号（8.4.x）：原来的位置留一个同样大的占位，加号按改的大小、挪的位置画（不推动菜名）
+ */
+export function PlusButton({ dish, ctx, block, style, part, ov }: { dish: EmenuDishView; ctx: PageCtx; block: EmenuBlock | null; style?: CSSProperties; part?: string; ov?: ResolvedPart }) {
   const lang = useLang();
   const m = useM();
   const disabled = !!block || ctx.preview;
   const large = useBig();
   const size = plusSize(large);
+  const moved = !!ov && (ov.size !== undefined || ov.dx !== undefined || ov.dy !== undefined);
+  if (moved) {
+    const s2 = ov.size ?? size;
+    return (
+      <span style={{ position: 'relative', display: 'block', width: size, height: size, marginTop: large ? -2.1 : -0.9, flex: 'none', ...style }}>
+        <PlusButton
+          dish={dish}
+          ctx={ctx}
+          block={block}
+          part={part}
+          style={{ position: 'absolute', left: (ov.dx ?? 0) - (s2 - size) / 2, top: (ov.dy ?? 0) - (s2 - size) / 2, width: s2, height: s2, marginTop: 0 }}
+        />
+      </span>
+    );
+  }
   return (
     <button
       type="button"
@@ -84,9 +147,10 @@ export function PlusButton({ dish, ctx, block, style }: { dish: EmenuDishView; c
       className="em-tap"
       style={{ position: 'relative', width: size, height: size, marginTop: large ? -2.1 : -0.9, padding: 0, border: 0, background: 'none', flex: 'none', ...style }}
       data-testid={`emenu-add-${dish.id}`}
+      data-studio-part={part}
     >
       <span style={{ position: 'absolute', inset: -15.7 }} />
-      <PlusDot size={size} muted={!!block} />
+      <PlusDot size={typeof style?.width === 'number' ? style.width : size} muted={!!block} />
     </button>
   );
 }
@@ -103,6 +167,9 @@ export function Photo({
   label,
   tint,
   slot,
+  focus,
+  zoom,
+  zIndex,
 }: {
   url: string | null;
   x: number;
@@ -117,6 +184,10 @@ export function Photo({
   tint?: boolean;
   /** 卡片模板里的哪一块（工作台的画布按它量位置、画框） */
   slot?: string;
+  /** 裁切（8.4.x）：图上哪一点留在框里（百分比）、放大多少；按框的比例铺满，不拉伸 */
+  focus?: { x: number; y: number };
+  zoom?: number;
+  zIndex?: number;
 }) {
   const lang = useLang();
   // 放大的一档：压在图上的「已售罄」等字大一档
@@ -132,7 +203,7 @@ export function Photo({
       onClick={clickable ? (e) => ctx.onOpen!(dish!, designPoint(e.currentTarget)) : undefined}
       className={clickable ? 'em-lift' : undefined}
       // 照片一律直角（8.1.8，品牌部，PENDING_DECISIONS.md PB3）：以前在工作台里加过的圆角不生效，大小不变
-      style={{ ...box(x, y, w, h), background: tint ? '#e2e2e2' : 'var(--em-photo)', overflow: 'hidden', cursor: clickable ? 'pointer' : undefined }}
+      style={{ ...box(x, y, w, h), background: tint ? '#e2e2e2' : 'var(--em-photo)', overflow: 'hidden', cursor: clickable ? 'pointer' : undefined, ...(zIndex !== undefined ? { zIndex } : {}) }}
       data-testid={dish ? `emenu-photo-${dish.id}` : undefined}
       data-studio-slot={slot}
     >
@@ -141,7 +212,7 @@ export function Photo({
           src={url}
           loading="lazy"
           decoding="async"
-          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', ...(why && st.grayscale ? { filter: 'grayscale(1)' } : {}) }}
+          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', ...imageCrop(focus, zoom), ...(why && st.grayscale ? { filter: 'grayscale(1)' } : {}) }}
         />
       ) : (
         ctx.preview && <span style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16 }}>{label}</span>
@@ -257,6 +328,7 @@ export function DishText({
   noteByPrice,
   big,
   slot,
+  cfg,
 }: {
   dish: EmenuDishView;
   x: number;
@@ -271,6 +343,8 @@ export function DishText({
   noteByPrice?: boolean;
   /** 卡片模板里的哪一块（工作台的画布量的是放大以后看到的这一块） */
   slot?: string;
+  /** 这一块叠好的改动（8.4.x）：里面各元素、固定高、层级 */
+  cfg?: SlotCfg;
 }) {
   const lang = useLang();
   const block = dishBlock(dish, ctx.open);
@@ -287,9 +361,20 @@ export function DishText({
   const inner = at.w / k;
   const nameWidth = nameRoom(inner, large);
   const gapUnderName = name.sub ? 0 : 8.7;
+  const pp = partsOf(slot, cfg, large);
+  // 固定高（8.4.x）：文字块按设的高裁掉多出来的；没设是跟随内容
+  const fixedH = cfg?.fixedH ? (large ? (cfg.big?.h ?? cfg.h) : cfg.h) : undefined;
   return (
     <div
-      style={{ position: 'absolute', left: at.x, ...(at.bottom === undefined ? { top: at.y } : { bottom: 768 - at.bottom }), width: at.w, opacity: block && noteByPrice ? textOpacity : 1 }}
+      style={{
+        position: 'absolute',
+        left: at.x,
+        ...(at.bottom === undefined ? { top: at.y } : { bottom: 768 - at.bottom }),
+        width: at.w,
+        opacity: block && noteByPrice ? textOpacity : 1,
+        ...(fixedH !== undefined ? { height: fixedH, overflow: 'hidden' } : {}),
+        ...(cfg?.zIndex !== undefined ? { zIndex: cfg.zIndex } : {}),
+      }}
       data-testid={`emenu-dish-${dish.id}`}
       data-block={block ?? undefined}
     >
@@ -299,7 +384,9 @@ export function DishText({
         data-studio-slot={slot}
       >
         <div style={{ display: 'flex', alignItems: 'flex-start', minHeight: 16, position: 'relative' }}>
-          <span
+          <Part
+            id={pp.id('name')}
+            ov={pp.ov('name')}
             role={clickable ? 'button' : undefined}
             onClick={clickable ? (e) => ctx.onOpen!(dish, designPoint(e.currentTarget)) : undefined}
             className={`${name.mainEn ? 'em-en ' : ''}${clickable ? 'em-press' : ''}`}
@@ -323,22 +410,26 @@ export function DishText({
           >
             {name.mainEn ? <EnName>{name.main}</EnName> : name.main}
             <Tagline dish={dish} />
-          </span>
+          </Part>
           <PlusGap kind={plus} large={large} />
-          <PlusButton dish={dish} ctx={ctx} block={block} />
+          <PlusButton dish={dish} ctx={ctx} block={block} part={pp.id('plus')} ov={pp.ov('plus')} />
         </div>
         {name.sub &&
           (name.mainEn ? (
-            <div className="em-clip" style={{ fontSize: 9, lineHeight: '9px', marginTop: 2.4, color: MUTE, maxWidth: nameWidth + 40 }}>
+            <Part as="div" block id={pp.id('en')} ov={pp.ov('en')} className="em-clip" style={{ fontSize: 9, lineHeight: '9px', marginTop: 2.4, color: MUTE, maxWidth: nameWidth + 40 }}>
               {name.sub}
-            </div>
+            </Part>
           ) : (
-            <div className="em-en-display em-clip" style={{ fontSize: 8, lineHeight: '8px', marginTop: 0.7, color: MUTE }}>
+            <Part as="div" block id={pp.id('en')} ov={pp.ov('en')} className="em-en-display em-clip" style={{ fontSize: 8, lineHeight: '8px', marginTop: 0.7, color: MUTE }}>
               {name.sub}
-            </div>
+            </Part>
           ))}
         {showDesc && (
-          <div
+          <Part
+            as="div"
+            block
+            id={pp.id('desc')}
+            ov={pp.ov('desc')}
             className={intro.en ? 'em-en' : undefined}
             style={
               large
@@ -369,11 +460,11 @@ export function DishText({
             }
           >
             {intro.text}
-          </div>
+          </Part>
         )}
         {spec && (
           <div style={{ marginTop: large ? (showDesc ? 14 : 10 + gapUnderName) : showDesc ? 23.6 : 12.7 + gapUnderName, display: 'flex', alignItems: 'baseline' }}>
-            <Price cents={spec.price} dish={dish} />
+            <Price cents={spec.price} dish={dish} parts={pp} />
             {block && noteByPrice && <BlockNote block={block} />}
           </div>
         )}
@@ -393,27 +484,37 @@ export function wrapParen(text: string): string {
  * 设计稿是竖排文字：字的原点在文字框上沿、基线在下沿；这里一字一行横排，基线在行框上沿往下 0.707，所以整体往下挪 16 × (1 − 0.707) = 4.7。
  * 英文 14 号，文字框在中文左边 19.4、比中文低 2.4 开始。
  */
-function VerticalTitle({ x, y, title, titleEn, slot }: { x: number; y: number; title: string; titleEn: string; slot?: string }) {
+function VerticalTitle({ x, y, title, titleEn, slot, cfg }: { x: number; y: number; title: string; titleEn: string; slot?: string; cfg?: SlotCfg }) {
   // 切到英文：英文那一竖用深色、中文用浅色（位置不动）
   const en = useLang() === 'en' && !!titleEn;
   // 放大的一档：整块绕中文第一个字的左上角放大（x、y 由各版面另给）
-  const k = useBig() ? BIG.row : 1;
+  const large = useBig();
+  const k = large ? BIG.row : 1;
+  const pp = partsOf(slot, cfg, large);
+  const zh = pp.ov('zh');
+  const enOv = pp.ov('en');
   return (
-    <ZoomAt x={x} y={y} k={k}>
-      {titleEn && (
+    <ZoomAt x={x} y={y} k={k} style={cfg?.zIndex !== undefined ? { zIndex: cfg.zIndex } : undefined}>
+      {titleEn && !enOv?.hidden && (
         <div
           className="em-en"
-          style={{ ...box(-19.4, 3.4), writingMode: 'vertical-rl', fontSize: 14, lineHeight: '14px', letterSpacing: '0.062em', color: en ? 'var(--em-ink)' : MUTE, whiteSpace: 'nowrap' }}
+          style={textStyle(
+            { ...box(-19.4, 3.4), writingMode: 'vertical-rl', fontSize: 14, lineHeight: '14px', letterSpacing: '0.062em', color: en ? 'var(--em-ink)' : MUTE, whiteSpace: 'nowrap' },
+            enOv,
+          )}
           data-studio-slot={slot}
+          data-studio-part={pp.id('en')}
         >
           {titleEn}
         </div>
       )}
       {title && (
         <div
-          style={{ ...box(0, 4.7), width: 16, fontSize: 16, lineHeight: '16px', wordBreak: 'break-all', textAlign: 'center', color: en ? MUTE : undefined }}
+          // 竖排一字一行：改了字号，这一竖的宽跟着字号
+          style={textStyle({ ...box(0, 4.7), width: zh?.size ?? 16, fontSize: 16, lineHeight: '16px', wordBreak: 'break-all', textAlign: 'center', color: en ? MUTE : undefined }, zh)}
           data-testid="emenu-vtitle"
           data-studio-slot={slot}
+          data-studio-part={pp.id('zh')}
         >
           {title}
         </div>
@@ -428,17 +529,33 @@ type Slot = EmenuDishView | null | undefined;
 const noteIfNoImage = (_dish: EmenuDishView, url: string | null) => !url;
 
 /** 卡片模板里的一张图（照片位）：藏起来的不画；当前这一档的位置；用菜品的餐品图或特写图 */
-function SlotPhoto({ s, dish, ctx }: { s: ResolvedSlot; dish: Slot; ctx: PageCtx }) {
+function SlotPhoto({ s, dish, ctx }: { s: SlotCfg; dish: Slot; ctx: PageCtx }) {
   const pos = useSlotPos();
   if (s.hidden) return null;
   const p = pos(s);
   const url = s.def.source === 'detail' ? (dish?.detailUrl ?? null) : (dish?.imageUrl ?? null);
-  return <Photo url={url} x={p.x} y={p.y} w={p.w} h={p.h} dish={dish ?? null} ctx={ctx} label={s.def.source === 'detail' ? '特写图' : '餐品展示'} tint={s.def.tint} slot={s.def.key} />;
+  return (
+    <Photo
+      url={url}
+      x={p.x}
+      y={p.y}
+      w={p.w}
+      h={p.h}
+      dish={dish ?? null}
+      ctx={ctx}
+      label={s.def.source === 'detail' ? '特写图' : '餐品展示'}
+      tint={s.def.tint}
+      slot={s.def.key}
+      focus={s.focus}
+      zoom={s.zoom}
+      zIndex={s.zIndex}
+    />
+  );
 }
 
 /** 卡片模板里一道菜的文字（菜名、介绍、价格、加号）：原样的位置 + 放大一档另给的（DishText 自己按档取） */
-function SlotText({ s, dish, ctx, noteByPrice }: { s: ResolvedSlot; dish: EmenuDishView; ctx: PageCtx; noteByPrice: boolean }) {
-  return <DishText dish={dish} x={s.x} y={s.y} w={s.w} ctx={ctx} desc={s.def.desc} plus={s.def.plus} noteByPrice={noteByPrice} big={s.big} slot={s.def.key} />;
+function SlotText({ s, dish, ctx, noteByPrice }: { s: SlotCfg; dish: EmenuDishView; ctx: PageCtx; noteByPrice: boolean }) {
+  return <DishText dish={dish} x={s.x} y={s.y} w={s.w} ctx={ctx} desc={s.def.desc} plus={s.def.plus} noteByPrice={noteByPrice} big={s.big} slot={s.def.key} cfg={s} />;
 }
 
 /**
@@ -470,27 +587,41 @@ function Cover({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
   const tp = pos(t);
   const dx = tp.x - t.def.x;
   const dy = tp.y - t.def.y;
+  // 大标题、副标题的字（8.4.x）：字号、字重、字距、颜色在工作台里改；位置跟着整块
+  const large = useBig();
+  const pp = partsOf('title', t, large);
+  const main = pp.ov('main');
+  const sub = pp.ov('sub');
+  const z = t.zIndex !== undefined ? { zIndex: t.zIndex } : {};
   return (
     <>
       {t.hidden ? null : title.mainEn ? (
         <>
           <div
             className="em-en"
-            style={{ ...box(38.6 + dx, 222.5 + dy), fontSize: enSize, lineHeight: '44px', whiteSpace: 'nowrap', letterSpacing: '0.04em' }}
+            style={textStyle({ ...box(38.6 + dx, 222.5 + dy), fontSize: enSize, lineHeight: '44px', whiteSpace: 'nowrap', letterSpacing: '0.04em', ...z }, main)}
             data-testid="emenu-cover-title"
             data-studio-slot="title"
+            data-studio-part="title/main"
           >
             <span style={{ position: 'relative' }}>
               {title.main}
               <CoverDot en />
             </span>
           </div>
-          <div style={{ ...box(40 + dx, 274 + dy), fontSize: 15, lineHeight: '15px', color: MUTE, whiteSpace: 'nowrap' }} data-studio-slot="title">
-            {title.sub}
-          </div>
+          {!sub?.hidden && (
+            <div style={textStyle({ ...box(40 + dx, 274 + dy), fontSize: 15, lineHeight: '15px', color: MUTE, whiteSpace: 'nowrap', ...z }, sub)} data-studio-slot="title" data-studio-part="title/sub">
+              {title.sub}
+            </div>
+          )}
         </>
       ) : (
-        <div style={{ ...box(37.4 + dx, 218.5 + dy), fontSize: 48, lineHeight: '48px', whiteSpace: 'nowrap' }} data-testid="emenu-cover-title" data-studio-slot="title">
+        <div
+          style={textStyle({ ...box(37.4 + dx, 218.5 + dy), fontSize: 48, lineHeight: '48px', whiteSpace: 'nowrap', ...z }, main)}
+          data-testid="emenu-cover-title"
+          data-studio-slot="title"
+          data-studio-part="title/main"
+        >
           <span style={{ position: 'relative' }}>
             {title.main}
             <CoverDot en={false} />
@@ -515,7 +646,7 @@ function ListImage({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
   return (
     <>
       <SlotPhoto s={slot('photo')} dish={first} ctx={ctx} />
-      {!t.hidden && <VerticalTitle x={tp.x} y={tp.y} title={page.title} titleEn={page.titleEn} slot="title" />}
+      {!t.hidden && <VerticalTitle x={tp.x} y={tp.y} title={page.title} titleEn={page.titleEn} slot="title" cfg={t} />}
       {page.dishes.slice(0, 6).map((d, i) => (d ? <SlotText key={d.id} s={slot(`d${i}`)} dish={d} ctx={ctx} noteByPrice /> : null))}
     </>
   );
@@ -529,26 +660,33 @@ function SingleWide({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
   const large = useBig();
   const it = slot('intro');
   const ip = pos(it);
+  // 介绍的字（8.4.x）：字号、行高、字重、字距、对齐、颜色在工作台里改；位置、宽跟着整块
+  const io = partsOf('intro', it, large).ov('text');
+  const iz = it.zIndex !== undefined ? { zIndex: it.zIndex } : undefined;
   return (
     <>
       <SlotPhoto s={slot('photo')} dish={d} ctx={ctx} />
       {d && <SlotText s={slot('text')} dish={d} ctx={ctx} noteByPrice={noteIfNoImage(d, d.imageUrl)} />}
       {intro?.text && large && !it.hidden && (
-        <ZoomAt x={ip.x} y={ip.y} k={BIG.dish}>
+        <ZoomAt x={ip.x} y={ip.y} k={BIG.dish} style={iz}>
           <div
             className={intro.en ? 'em-en' : undefined}
-            style={{
-              width: ip.w / BIG.dish,
-              fontSize: 9.5,
-              lineHeight: '13.5px',
-              letterSpacing: intro.en ? '0.2px' : '0.5px',
-              color: MUTE,
-              overflow: 'hidden',
-              display: '-webkit-box',
-              WebkitLineClamp: 6,
-              WebkitBoxOrient: 'vertical',
-            }}
+            style={textStyle(
+              {
+                width: ip.w / BIG.dish,
+                fontSize: 9.5,
+                lineHeight: '13.5px',
+                letterSpacing: intro.en ? '0.2px' : '0.5px',
+                color: MUTE,
+                overflow: 'hidden',
+                display: '-webkit-box',
+                WebkitLineClamp: 6,
+                WebkitBoxOrient: 'vertical',
+              },
+              io,
+            )}
             data-studio-slot="intro"
+            data-studio-part="intro/text"
           >
             {intro.text}
           </div>
@@ -557,18 +695,23 @@ function SingleWide({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
       {intro?.text && !large && !it.hidden && (
         <div
           className={intro.en ? 'em-en' : undefined}
-          style={{
-            ...box(ip.x, ip.y, ip.w),
-            fontSize: 9,
-            lineHeight: '13px',
-            letterSpacing: intro.en ? '0.2px' : '0.62px',
-            color: MUTE,
-            overflow: 'hidden',
-            display: '-webkit-box',
-            WebkitLineClamp: 5,
-            WebkitBoxOrient: 'vertical',
-          }}
+          style={textStyle(
+            {
+              ...box(ip.x, ip.y, ip.w),
+              ...iz,
+              fontSize: 9,
+              lineHeight: '13px',
+              letterSpacing: intro.en ? '0.2px' : '0.62px',
+              color: MUTE,
+              overflow: 'hidden',
+              display: '-webkit-box',
+              WebkitLineClamp: 5,
+              WebkitBoxOrient: 'vertical',
+            },
+            io,
+          )}
           data-studio-slot="intro"
+          data-studio-part="intro/text"
         >
           {intro.text}
         </div>
@@ -684,7 +827,7 @@ const TEXT_ROW_NAME_W = 188;
  * 间距是加号大小的 2 倍（EMENU_PLUS_GAP 的 text；8.1.5 起跟在名称后面，原来在价格下面）。
  * 切到英文（8.0.13）：英文名为主、放不下折成两行，下面依次是中文名、属性行（一行行往下排，不压在一起）。
  */
-function TextRow({ dish, x, y, ctx, slot }: { dish: EmenuDishView; x: number; y: number; ctx: PageCtx; slot?: string }) {
+function TextRow({ dish, x, y, ctx, slot, cfg }: { dish: EmenuDishView; x: number; y: number; ctx: PageCtx; slot?: string; cfg?: SlotCfg }) {
   const lang = useLang();
   const block = dishBlock(dish, ctx.open);
   const spec = displaySpec(dish);
@@ -697,19 +840,37 @@ function TextRow({ dish, x, y, ctx, slot }: { dish: EmenuDishView; x: number; y:
   // 放大的一档：这一行整块放大（x、y 由 ListText 另给）
   const large = useBig();
   const k = large ? BIG.row : 1;
+  const pp = partsOf(slot, cfg, large);
   const plus = (
     <>
       <PlusGap kind="text" large={large} />
-      <PlusButton dish={dish} ctx={ctx} block={block} />
+      <PlusButton dish={dish} ctx={ctx} block={block} part={pp.id('plus')} ov={pp.ov('plus')} />
+    </>
+  );
+  const attrRows = (
+    <>
+      {attrs.list.map((a) => (
+        <div key={a} className="em-clip" style={{ marginBottom: 1.8 }}>
+          {a}
+        </div>
+      ))}
     </>
   );
   return (
-    <div style={{ ...box(x, y, 232 * k, 74 * k), opacity: block ? textOpacity : 1 }} data-testid={`emenu-dish-${dish.id}`} data-block={block ?? undefined} data-studio-slot={slot}>
+    <div
+      style={{ ...box(x, y, 232 * k, 74 * k), opacity: block ? textOpacity : 1, ...(cfg?.zIndex !== undefined ? { zIndex: cfg.zIndex } : {}) }}
+      data-testid={`emenu-dish-${dish.id}`}
+      data-block={block ?? undefined}
+      data-studio-slot={slot}
+    >
       <div className={ctx.flashId === dish.id ? 'em-flash' : undefined} style={{ ...box(0, 0, 232, 74), transform: k === 1 ? undefined : `scale(${k})`, transformOrigin: '0 0' }}>
         {name.mainEn ? (
           <div style={{ width: 186 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', width: TEXT_ROW_NAME_W }}>
-              <div
+              <Part
+                as="div"
+                id={pp.id('name')}
+                ov={pp.ov('name')}
                 role={clickable ? 'button' : undefined}
                 onClick={open}
                 className={`em-en${clickable ? ' em-press' : ''}`}
@@ -729,25 +890,24 @@ function TextRow({ dish, x, y, ctx, slot }: { dish: EmenuDishView; x: number; y:
               >
                 <EnName>{name.main}</EnName>
                 <Tagline dish={dish} />
-              </div>
+              </Part>
               {plus}
             </div>
-            <div className="em-clip" style={{ fontSize: 9, lineHeight: '9px', marginTop: 2.6, color: MUTE }}>
+            <Part as="div" block id={pp.id('en')} ov={pp.ov('en')} className="em-clip" style={{ fontSize: 9, lineHeight: '9px', marginTop: 2.6, color: MUTE }}>
               {name.sub}
-            </div>
-            <div className={attrs.en ? 'em-en' : undefined} style={{ fontSize: 8.5, lineHeight: '9px', color: MUTE, marginTop: 4 }}>
-              {attrs.list.map((a) => (
-                <div key={a} className="em-clip" style={{ marginBottom: 1.8 }}>
-                  {a}
-                </div>
-              ))}
+            </Part>
+            <Part as="div" block id={pp.id('attrs')} ov={pp.ov('attrs')} className={attrs.en ? 'em-en' : undefined} style={{ fontSize: 8.5, lineHeight: '9px', color: MUTE, marginTop: 4 }}>
+              {attrRows}
               {why && <div className="em-en">{why.main}</div>}
-            </div>
+            </Part>
           </div>
         ) : (
           <>
             <div style={{ display: 'flex', alignItems: 'flex-start', width: TEXT_ROW_NAME_W }}>
-              <div
+              <Part
+                as="div"
+                id={pp.id('name')}
+                ov={pp.ov('name')}
                 role={clickable ? 'button' : undefined}
                 onClick={open}
                 className={`em-clip${clickable ? ' em-press' : ''}`}
@@ -756,26 +916,22 @@ function TextRow({ dish, x, y, ctx, slot }: { dish: EmenuDishView; x: number; y:
               >
                 {name.main}
                 <Tagline dish={dish} />
-              </div>
+              </Part>
               {plus}
             </div>
             {name.sub && (
-              <div className="em-en-display em-clip" style={{ ...box(1, 16.7, 186), fontSize: 8, lineHeight: '8px', color: MUTE }}>
+              <Part as="div" block id={pp.id('en')} ov={pp.ov('en')} className="em-en-display em-clip" style={{ ...box(1, 16.7, 186), fontSize: 8, lineHeight: '8px', color: MUTE }}>
                 {name.sub}
-              </div>
+              </Part>
             )}
             {/* 属性行：第一行的文字框在名称上沿往下 34.3，每行隔 10.8（行高等于字号、行与行之间用外边距隔开，各家浏览器位置一样） */}
-            <div className={attrs.en ? 'em-en' : undefined} style={{ ...box(1, 34.3, 186), fontSize: 9, lineHeight: '9px', color: MUTE }}>
-              {attrs.list.map((a) => (
-                <div key={a} className="em-clip" style={{ marginBottom: 1.8 }}>
-                  {a}
-                </div>
-              ))}
+            <Part as="div" block id={pp.id('attrs')} ov={pp.ov('attrs')} className={attrs.en ? 'em-en' : undefined} style={{ ...box(1, 34.3, 186), fontSize: 9, lineHeight: '9px', color: MUTE }}>
+              {attrRows}
               {why && <div className={why.mainEn ? 'em-en' : undefined}>{why.main}</div>}
-            </div>
+            </Part>
           </>
         )}
-        {spec && <Price cents={spec.price} dish={dish} style={{ ...box(196.2, 0.6) }} />}
+        {spec && <Price cents={spec.price} dish={dish} style={{ ...box(196.2, 0.6) }} parts={pp} />}
       </div>
     </div>
   );
@@ -789,11 +945,12 @@ function ListText({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
   const tp = pos(t);
   return (
     <>
-      {!t.hidden && <VerticalTitle x={tp.x} y={tp.y} title={page.title} titleEn={page.titleEn} slot="title" />}
+      {!t.hidden && <VerticalTitle x={tp.x} y={tp.y} title={page.title} titleEn={page.titleEn} slot="title" cfg={t} />}
       {page.dishes.slice(0, 10).map((d, i) => {
         if (!d) return null;
-        const r = pos(slot(`r${i}`));
-        return <TextRow key={d.id} dish={d} x={r.x} y={r.y} ctx={ctx} slot={`r${i}`} />;
+        const s = slot(`r${i}`);
+        const r = pos(s);
+        return <TextRow key={d.id} dish={d} x={r.x} y={r.y} ctx={ctx} slot={`r${i}`} cfg={s} />;
       })}
     </>
   );
@@ -818,7 +975,9 @@ export function PageCanvas({ page, ctx, style }: { page: EmenuPageView; ctx: Pag
   const Layout = LAYOUTS[page.layout];
   return (
     <div style={{ position: 'relative', width: 1024, height: 768, flex: 'none', overflow: 'hidden', ...style }} data-layout={page.layout}>
-      <Layout page={page} ctx={ctx} />
+      <EmenuPageKey value={ctx.pageKey}>
+        <Layout page={page} ctx={ctx} />
+      </EmenuPageKey>
     </div>
   );
 }
