@@ -3,7 +3,7 @@
   <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" message="{{error}}" bindretry="onRetry" />
   <block wx:else>
     <view class="gutter head">
-      <view wx:if="{{group}}" class="link members-link" bindtap="onSettings" aria-role="button">群设置（{{memberCount}} 人）</view>
+      <view class="link members-link" bindtap="onMoreSettings" aria-role="button">{{group ? '设置（' + memberCount + ' 人）' : '设置'}}<text wx:if="{{muted}}" class="muted-tag"> · 免打扰</text></view>
     </view>
     <view wx:if="{{notice}}" class="gutter"><view class="notice info notice-bar">公告：{{notice}}</view></view>
 
@@ -13,10 +13,12 @@
         <view wx:if="{{item.sep}}" class="sep t-caption num">{{item.sep}}</view>
         <view wx:if="{{item.system || item.revoked}}" class="system t-caption">{{item.text}}</view>
         <view wx:else class="msg {{item.mine ? 'mine' : ''}}">
-          <view class="avatar" hover-class="pressed" hover-stay-time="120" data-sid="{{item.senderId}}" bindtap="onAvatar" aria-role="button" aria-label="看{{item.sender}}的资料">{{item.initial}}</view>
+          <image wx:if="{{item.avatar}}" class="avatar" src="{{item.avatar}}" mode="aspectFill" data-sid="{{item.senderId}}" bindtap="onAvatar" aria-role="button" aria-label="看{{item.sender}}的资料" />
+          <view wx:else class="avatar" hover-class="pressed" hover-stay-time="120" data-sid="{{item.senderId}}" bindtap="onAvatar" aria-role="button" aria-label="看{{item.sender}}的资料">{{item.initial}}</view>
           <view class="msg-body">
             <view wx:if="{{!item.mine && group}}" class="sender t-caption">{{item.sender}}</view>
             <view class="bubble {{item.mentionMe ? 'at-me' : ''}} {{menu && menu.id === item.id ? 'held' : ''}}" data-id="{{item.id}}" bindlongpress="onLongPress">
+              <view wx:if="{{item.reply}}" class="quote t-caption">{{item.reply.senderName}}：{{item.reply.preview}}</view>
               <view wx:if="{{item.kind === 'text'}}" class="text" user-select="{{true}}">{{item.text}}</view>
               <view wx:elif="{{item.kind === 'image'}}" data-id="{{item.id}}" bindtap="onAttachment" aria-role="button" aria-label="看大图">
                 <image wx:if="{{item.thumb}}" class="pic" src="{{item.thumb}}" mode="widthFix" />
@@ -42,6 +44,10 @@
     <view class="composer">
       <view wx:if="{{dissolved}}" class="t-body muted gone">这个群已经解散，只能看以前的消息</view>
       <block wx:else>
+        <view wx:if="{{replying}}" class="reply-bar">
+          <view class="reply-text t-caption">回复 {{replying.senderName}}：{{replying.preview}}</view>
+          <view class="reply-x" bindtap="onCancelReply" aria-role="button" aria-label="不引用了">×</view>
+        </view>
         <view wx:if="{{candidates.length}}" class="candidates">
           <view wx:for="{{candidates}}" wx:key="id" class="cand" data-id="{{item.id}}" bindtap="onMention" aria-role="button">@{{item.name}}</view>
         </view>
@@ -58,6 +64,24 @@
   <view wx:if="{{menu}}" class="menu-mask" bindtap="onCloseMenu" catchtouchmove="noop">
     <view class="pop {{menu.mine ? 'pop-mine' : ''}}" style="top: {{menu.top}}px" catchtap="noop" role="menu">
       <view wx:for="{{menu.items}}" wx:key="*this" class="pop-item" hover-class="pop-pressed" hover-stay-time="80" data-what="{{item}}" catchtap="onMenu" aria-role="menuitem">{{item}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{findOpen}}" class="mask" bindtap="onCloseFind">
+    <view class="sheet find-sheet" catchtap="noop" role="dialog" aria-label="查找聊天记录">
+      <view class="find-head">
+        <view class="t-title-s">查找聊天记录</view>
+        <view class="link" bindtap="onCloseFind" aria-role="button">关闭</view>
+      </view>
+      <view class="find-row">
+        <input class="input find-input" value="{{findQ}}" placeholder="聊过的字" placeholder-class="input-placeholder" maxlength="30" focus="{{findOpen}}" confirm-type="search" bindinput="onFindInput" bindconfirm="onFind" aria-label="查找的字" />
+        <button class="btn primary find-btn" hover-class="pressed" hover-stay-time="120" disabled="{{findBusy || !findQ}}" loading="{{findBusy}}" bindtap="onFind">找</button>
+      </view>
+      <view wx:if="{{findDone && !findHits.length}}" class="t-body muted find-empty">没找到（只找文字消息、最近 30 条）</view>
+      <view wx:for="{{findHits}}" wx:key="id" class="find-hit">
+        <view class="t-caption num">{{item.sender}} · {{item.time}}</view>
+        <view class="t-body">{{item.text}}</view>
+      </view>
     </view>
   </view>
 
