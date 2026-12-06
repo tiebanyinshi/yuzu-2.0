@@ -7,7 +7,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ISO_DATE } from '@shared/business-date';
-import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
+import { PRICE_TIERS, sortTiers, type PriceTier } from '@shared/catalog';
 import { DEFAULT_TECH_KINDS, MAX_TECH_KIND } from '@shared/technician-admin';
 import {
   CALL_TYPES,
@@ -17,6 +17,7 @@ import {
   MAX_TECH_STAR,
   TECH_NO_PATTERN,
   type FrontdeskTechnicians,
+  type TechSkillGroup,
   type Technician,
   type TechnicianAdmin,
   type TechnicianReport,
@@ -28,6 +29,7 @@ import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { badRequest, conflict, notFound } from '../lib/errors';
+import { pricesColumn } from './pricing';
 import { idParam, parse } from '../lib/validate';
 import { businessDate } from './frontdesk/common';
 import { settledTechnicianLines, withCommission } from './commission';
@@ -48,9 +50,12 @@ export async function loadTechnicianKinds(db: Db): Promise<string[]> {
   return Array.isArray(row?.value) ? row.value : [...DEFAULT_TECH_KINDS];
 }
 
+// skill_items（1206-04）：单独勾的项目，名字、分类取项目当前的；项目删了的自然不在
 const TECH_COLUMNS = (db: Db) => db`
   t.id, t.tech_no, t.name, t.gender, t.grade, t.skills, t.active, t.sort_order, t.note, t.is_synthetic, t.suspended_at, t.suspended_reason,
-  t.nickname, t.kind, t.hired_on, t.left_on, t.group_id, t.height_cm, t.weight_kg, t.star, t.listed`;
+  t.nickname, t.kind, t.hired_on, t.left_on, t.group_id, t.height_cm, t.weight_kg, t.star, t.listed,
+  coalesce((SELECT json_agg(json_build_object('id', si.id, 'name', si.name, 'category', coalesce(nullif(si.category, ''), '其他')) ORDER BY si.sort_order, si.id)
+            FROM service_items si WHERE si.id = ANY(t.skill_item_ids)), '[]'::json) AS skill_items`;
 
 /** 按工号排序：数字工号按数值（2 号在 10 号前面），其余按字母 */
 const ORDER = (db: Db) => db`t.active DESC, t.sort_order, (t.tech_no ~ '^[0-9]+$') DESC, length(t.tech_no), t.tech_no COLLATE "C", t.id`;
@@ -93,7 +98,7 @@ export async function technicianAdmin(db: Db): Promise<TechnicianAdmin> {
   // 分类按价目表里的顺序（与「价目与套餐」一致），不依赖数据库的排序规则
   const categories = await db<{ category: string }[]>`
     SELECT coalesce(nullif(category, ''), '其他') AS category FROM service_items GROUP BY 1 ORDER BY min(sort_order), min(id)`;
-  const categoryItems = await loadCategoryItems(db);
+  const skillOptions = await loadSkillOptions(db);
   return {
     rules,
     rulesUpdatedAt: meta ? new Date(meta.updatedAt).toISOString() : null,
@@ -110,18 +115,43 @@ export async function technicianAdmin(db: Db): Promise<TechnicianAdmin> {
       updatedAt: new Date(t.updatedAt).toISOString(),
     })),
     categories: categories.map((c) => c.category),
-    categoryItems,
+    skillOptions,
     kinds: await loadTechnicianKinds(db),
   };
 }
 
-/** 每个分类下在用、要技师的项目名（1205-10：编辑技师「能做的项目」里每个分类下面列出来，只是提示） */
-export async function loadCategoryItems(db: Db): Promise<Record<string, string[]>> {
-  const rows = await db<{ category: string; name: string }[]>`
-    SELECT coalesce(nullif(category, ''), '其他') AS category, name FROM service_items WHERE technician_required AND active ORDER BY sort_order, id`;
-  const out: Record<string, string[]> = {};
-  for (const r of rows) (out[r.category] ??= []).push(r.name);
-  return out;
+/**
+ * 编辑技师「能做的项目」的选项（1206-04，店主 2026-12-06「只展示按摩及助浴板块，按照单个项目匹配」）：
+ * 只列在用、要技师的项目（入场、餐饮、娱乐没有要技师的项目，自然不列），按分类分组，分类与项目都照价目表的顺序；
+ * tiers 是本店这个项目有哪几档价（等级对不上的页面上标出来）
+ */
+export async function loadSkillOptions(db: Db): Promise<TechSkillGroup[]> {
+  const rows = await db<{ id: number; category: string; name: string; prices: { tier: PriceTier }[] }[]>`
+    SELECT i.id, coalesce(nullif(i.category, ''), '其他') AS category, i.name, ${pricesColumn(db)} AS prices
+    FROM service_items i WHERE i.technician_required AND i.active ORDER BY i.sort_order, i.id`;
+  const groups = new Map<string, TechSkillGroup>();
+  for (const r of rows) {
+    const g = groups.get(r.category) ?? { category: r.category, items: [] };
+    g.items.push({ id: Number(r.id), name: r.name, tiers: sortTiers(r.prices).map((p) => p.tier) });
+    groups.set(r.category, g);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * 保存前核对单独勾的项目（1206-04）：都要是收银项目里有的、要技师的；整类已经勾了的那一类里的项目不再单独记
+ * （整类 = 这一类以后新加的项目也做）。返回要写进 skill_item_ids 的编号
+ */
+async function skillItemIdsOf(db: Db, skills: string[], ids: number[]): Promise<number[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  const rows = await db<{ id: number; category: string; technicianRequired: boolean }[]>`
+    SELECT id, coalesce(nullif(category, ''), '其他') AS category, technician_required FROM service_items WHERE id IN ${db(unique)}`;
+  const found = new Map(rows.map((r) => [Number(r.id), r]));
+  for (const id of unique) {
+    if (!found.get(id)?.technicianRequired) throw badRequest('能做的项目里有已经不在、或不需要技师的项目，请刷新页面后重新勾选', { field: 'skillItemIds' });
+  }
+  return unique.filter((id) => !skills.includes(found.get(id)!.category));
 }
 
 const skillsInput = z
@@ -135,6 +165,8 @@ const TechnicianInput = z.object({
   gender: z.enum(['male', 'female'], '请选择性别'),
   grade: z.enum(PRICE_TIERS, '请选择技师等级'),
   skills: skillsInput,
+  // 1206-04：单独勾的项目（service_items.id）。不带的（导入、旧页面）新建时为空、修改时不动
+  skillItemIds: z.array(z.number().int().positive()).max(300, '单独勾的项目最多 300 个').optional(),
   note: z.string().trim().max(100, '备注最多 100 字').default(''),
   active: z.boolean().default(true),
   // 1205-10：挂牌 / 未挂牌。不带的新建时挂牌、修改时不动
@@ -283,9 +315,11 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
     await assertKind(sql, t.kind);
     try {
       await sql.begin(async (tx) => {
+        const skillItemIds = await skillItemIdsOf(tx, t.skills, t.skillItemIds ?? []);
         const [row] = await tx<{ id: number }[]>`
-          INSERT INTO technicians (tech_no, name, gender, grade, skills, active, sort_order, note, created_by, nickname, kind, hired_on, phone, height_cm, weight_kg, star, listed)
-          VALUES (${t.techNo}, ${t.name}, ${t.gender}, ${t.grade}, ${t.skills}::text[], ${t.active}, ${t.sortOrder}, ${t.note}, ${req.actor.id},
+          INSERT INTO technicians (tech_no, name, gender, grade, skills, skill_item_ids, active, sort_order, note, created_by, nickname, kind, hired_on, phone,
+                                   height_cm, weight_kg, star, listed)
+          VALUES (${t.techNo}, ${t.name}, ${t.gender}, ${t.grade}, ${t.skills}::text[], ${skillItemIds}::bigint[], ${t.active}, ${t.sortOrder}, ${t.note}, ${req.actor.id},
                   ${t.nickname ?? ''}, ${t.kind ?? ''}, ${t.hiredOn ?? null}, ${t.phone ?? ''}, ${t.heightCm ?? null}, ${t.weightKg ?? null}, ${t.star ?? null}, ${t.listed ?? true})
           RETURNING id`;
         await writeAudit(tx, {
@@ -293,7 +327,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
           action: 'technician_saved',
           targetType: 'technician',
           targetId: row!.id,
-          detail: { ...t, listed: t.listed ?? true, phone: t.phone ? maskPhone(t.phone) : '', summary: `新建技师 ${describeTechnician(t)}` },
+          detail: { ...t, skillItemIds, listed: t.listed ?? true, phone: t.phone ? maskPhone(t.phone) : '', summary: `新建技师 ${describeTechnician(t)}` },
           ip: req.ip,
         });
       });
@@ -328,8 +362,10 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
         weightKg: t.weightKg === undefined ? before.weightKg : t.weightKg,
         star: t.star === undefined ? before.star : t.star,
       };
+      // 1206-04：单独勾的项目没带的不动（整类改了以后，落在整类里的那几项顺手去掉）
+      const skillItemIds = await skillItemIdsOf(tx, t.skills, t.skillItemIds ?? before.skillItems.map((x) => x.id));
       await tx`
-        UPDATE technicians SET name = ${t.name}, gender = ${t.gender}, grade = ${t.grade}, skills = ${t.skills}::text[], active = ${t.active},
+        UPDATE technicians SET name = ${t.name}, gender = ${t.gender}, grade = ${t.grade}, skills = ${t.skills}::text[], skill_item_ids = ${skillItemIds}::bigint[], active = ${t.active},
                sort_order = ${t.sortOrder}, note = ${t.note}, nickname = ${extra.nickname}, kind = ${extra.kind}, hired_on = ${extra.hiredOn},
                left_on = ${leftOn}, phone = ${profile.phone}, height_cm = ${profile.heightCm}, weight_kg = ${profile.weightKg}, star = ${profile.star},
                listed = ${listed}, updated_at = now()
@@ -346,6 +382,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
             gender: before.gender,
             grade: before.grade,
             skills: before.skills,
+            skillItemIds: before.skillItems.map((x) => x.id),
             active: before.active,
             listed: before.listed,
             sortOrder: before.sortOrder,
@@ -358,7 +395,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
             weightKg: before.weightKg,
             star: before.star,
           },
-          after: { ...t, ...extra, ...profile, listed, phone: profile.phone ? maskPhone(profile.phone) : '' },
+          after: { ...t, ...extra, ...profile, skillItemIds, listed, phone: profile.phone ? maskPhone(profile.phone) : '' },
           summary: `修改技师 ${describeTechnician({ ...t, listed, techNo: before.techNo })}`,
         },
         ip: req.ip,

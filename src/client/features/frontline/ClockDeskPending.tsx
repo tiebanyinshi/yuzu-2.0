@@ -19,7 +19,7 @@ import type { useToast } from '../../components/Toast';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import type { useAsk } from './deskKit';
 import type { BookingCarry } from './clockDeskModel';
-import { byTechNo, cantServe, dispatchable, priceFor, rotationQueue, techLabel } from './roomDeskModel';
+import { byTechNo, canDo, cantServe, dispatchable, priceFor, rotationQueue, techLabel } from './roomDeskModel';
 
 type Ctx = {
   board: ClockroomBoard | undefined;
@@ -41,7 +41,7 @@ async function pickTech(c: Ctx, item: ServiceItem, tier: PriceTier | null, head:
   const techs = c.board?.technicians ?? [];
   const queue = rotationQueue(techs, item, rules, tier);
   const booked = carry?.technicianId ? (techs.find((t) => t.id === carry.technicianId) ?? null) : null;
-  const list = techs.filter((t) => dispatchable(t) && t.id !== booked?.id).sort(byTechNo);
+  const list = techs.filter((t) => dispatchable(t) && t.id !== booked?.id && canDo(item, rules, tier)(t)).sort(byTechNo);
   const stateText = (t: BoardTechnician) =>
     cantServe(t, item, rules, tier) ??
     (!dispatchable(t) ? '现在不能派（不在牌上）' : t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲');

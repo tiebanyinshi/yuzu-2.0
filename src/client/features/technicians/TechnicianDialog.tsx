@@ -1,37 +1,38 @@
 // 新建、编辑技师的对话框：门店「技师管理 → 名册」与后台「技师 → 技师名册」共用（8.1.15 从后台的名册卡片里搬出来，
 // 补上花名、类型、入职日期）。保存走原来的名册接口（/api/admin/technicians，要「维护技师名册」权限）。
 // 8.2.2：手机（只显示打码的，留空不改）、身高、体重、星级。
-// 1205-10：挂牌 / 未挂牌（未挂牌的不能上牌、排班、派钟）；挂牌的选「能做的项目」，每个分类下面列出这一类要技师的项目。
+// 1205-10：挂牌 / 未挂牌（未挂牌的不能上牌、排班、派钟）；挂牌的选「能做的项目」。
+// 1206-04：「能做的项目」只列要技师的项目（按摩及助浴），按单个项目勾（SkillPicker）；等级做不了的项目灰掉。
 
 import { useRef, useState } from 'react';
 import { ImagePlus, Trash2, UserRound } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { PRICE_TIER_LABELS, PRICE_TIERS, type PriceTier } from '@shared/catalog';
 import type { TechnicianAdminView } from '@shared/technician-admin';
-import { MAX_TECH_NAME, MAX_TECH_STAR, TECH_NO_PATTERN, type Technician, type TechnicianAdmin } from '@shared/technicians';
+import { gradeCantDo, MAX_TECH_NAME, MAX_TECH_STAR, pickedSkillIds, skillsFromPicked, TECH_NO_PATTERN, type TechSkillGroup, type Technician, type TechnicianAdmin } from '@shared/technicians';
 import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
-import { cn } from '../../lib/utils';
 import { imagePayload } from '../../components/Images';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice, Segmented, Select } from '../../components/ui';
 import { useTechAdminRefresh } from './queries';
+import { SkillPicker } from './SkillPicker';
 
 /** photoUrl：门店「技师管理 → 名册」带着（技师榜单的照片，docs/TECH_RANKING.md）；后台的名册不带，不显示照片 */
 export type EditableTechnician = Technician & { lineCount?: number; photoUrl?: string | null; photoVersion?: number; phoneMasked?: string };
 
 export function TechnicianDialog({
   target,
-  categories,
-  categoryItems,
+  skillOptions,
+  tierByGrade,
   kinds,
   onClose,
 }: {
   target: EditableTechnician | 'new' | null;
-  /** 项目分类（可做的分类从这里选） */
-  categories: string[];
-  /** 每个分类下要技师的项目名（1205-10，只做提示）；没带的不列 */
-  categoryItems?: Record<string, string[]>;
+  /** 能做的项目的选项（1206-04）：在用、要技师的项目，按分类分组 */
+  skillOptions: TechSkillGroup[];
+  /** 价格跟技师等级（技师规则）：开着时等级对不上档位的项目派不到，勾选处灰掉 */
+  tierByGrade: boolean;
   /** 技师类型的清单 */
   kinds: string[];
   onClose: () => void;
@@ -47,7 +48,8 @@ export function TechnicianDialog({
   const [kind, setKind] = useState('');
   const [gender, setGender] = useState<'male' | 'female'>('female');
   const [grade, setGrade] = useState<PriceTier>('standard');
-  const [skills, setSkills] = useState<string[]>([]);
+  // 能做的项目：勾上的项目编号（一个都不勾 = 全部都能做）
+  const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
   const [hiredOn, setHiredOn] = useState('');
   const [note, setNote] = useState('');
   const [active, setActive] = useState(true);
@@ -69,7 +71,7 @@ export function TechnicianDialog({
     setKind(existing?.kind ?? '');
     setGender(existing?.gender ?? 'female');
     setGrade(existing?.grade ?? 'standard');
-    setSkills(existing?.skills ?? []);
+    setPicked(new Set(pickedSkillIds(existing, skillOptions)));
     setHiredOn(existing?.hiredOn ?? '');
     setNote(existing?.note ?? '');
     setActive(existing?.active ?? true);
@@ -82,8 +84,9 @@ export function TechnicianDialog({
     setStar(existing?.star ? String(existing.star) : '');
     setError(null);
   }
-  // 名册里的分类可能已不在价目表里（项目改了分类），照样列出，方便去掉；类型同理
-  const options = [...new Set([...categories, ...skills])];
+  // 勾上的里面，这个等级派不到的有几个（等级改了以后提醒一句）
+  const cantDo = skillOptions.flatMap((g) => g.items).filter((i) => gradeCantDo(grade, i.tiers, tierByGrade));
+  // 名册里的类型可能已不在清单里，照样列出，方便去掉
   const kindOptions = [...new Set([...kinds, ...(kind ? [kind] : [])])];
   const num = (v: string) => (v.trim() ? Number(v.trim()) : null);
   const between = (v: string, lo: number, hi: number) => !v.trim() || (/^\d+$/.test(v.trim()) && Number(v) >= lo && Number(v) <= hi);
@@ -113,7 +116,7 @@ export function TechnicianDialog({
       kind,
       gender,
       grade,
-      skills,
+      ...skillsFromPicked(picked, skillOptions),
       hiredOn: hiredOn || null,
       note: note.trim(),
       active,
@@ -223,29 +226,13 @@ export function TechnicianDialog({
           />
         </Field>
         {listed && (
-          <Field label="能做的项目" hint={skills.length ? `只能安排这 ${skills.length} 类的项目` : '不勾选 = 全部需要技师的项目都能做'}>
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2" data-testid="technician-skills">
-              {options.length === 0 && <span className="text-[12.5px] text-ink-3">价目表里还没有项目分类</span>}
-              {options.map((c) => {
-                const on = skills.includes(c);
-                const names = categoryItems?.[c] ?? [];
-                return (
-                  <button
-                    key={c}
-                    type="button"
-                    aria-pressed={on}
-                    onClick={() => setSkills(on ? skills.filter((x) => x !== c) : [...skills, c])}
-                    className={cn(
-                      'flex min-h-11 flex-col items-start justify-center rounded-lg border px-3 py-1.5 text-left transition-colors',
-                      on ? 'border-pine bg-pine-tint' : 'border-line-strong hover:border-ink-4',
-                    )}
-                  >
-                    <span className={cn('text-[13px] font-semibold', on ? 'text-pine' : 'text-ink-2')}>{c}</span>
-                    {names.length > 0 && <span className="line-clamp-2 text-[12px] text-ink-3">{names.join('、')}</span>}
-                  </button>
-                );
-              })}
-            </div>
+          <Field
+            label="能做的项目"
+            hint={`${picked.size ? `只安排勾上的 ${picked.size} 个项目；一类全勾了的，这一类以后新加的项目也算` : '不勾选 = 全部需要技师的项目都能做'}${
+              cantDo.length ? `。灰掉的 ${cantDo.length} 项没有${PRICE_TIER_LABELS[grade]}档价格，${PRICE_TIER_LABELS[grade]}技师派不到（要做先改等级）` : ''
+            }`}
+          >
+            <SkillPicker groups={skillOptions} picked={picked} onChange={setPicked} grade={grade} tierByGrade={tierByGrade} />
           </Field>
         )}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_120px]">
