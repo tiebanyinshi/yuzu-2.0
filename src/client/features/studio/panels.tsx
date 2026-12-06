@@ -1386,7 +1386,7 @@ export function ChecksPanel({
   issues: StudioIssue[];
   surface: StudioSurfaceDef;
   onGo: (screen?: string, nodeId?: string) => void;
-  /** 排版的检查指到卡片模板里的一块（8.3.x，需求八）：点了打开那种版式、选中那一块 */
+  /** 排版的检查指到卡片模板里的一块（8.4.x，需求八）：点了打开那种版式、选中那一块 */
   onTarget?: (t: NonNullable<StudioIssue['target']>) => void;
 }) {
   const red = issues.filter((i) => i.level === 'error');

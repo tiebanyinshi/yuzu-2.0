@@ -1,4 +1,4 @@
-// 8.3.x 工作台元素自由编辑（品牌部《工作台元素自由编辑需求》，docs/STUDIO_FREE_EDIT.md 第 9 节验收）的浏览器验收：只在「门店电脑」这一组执行。
+// 8.4.x 工作台元素自由编辑（品牌部《工作台元素自由编辑需求》，docs/STUDIO_FREE_EDIT.md 第 9 节验收）的浏览器验收：只在「门店电脑」这一组执行。
 //   店主排一个专用分类（三页「两菜 · 并排」）→ 打开工作台的「版式」：
 //   菜名、英文名、价格、单位、加号……各自选中，改菜名字号画布上马上变、元素恢复默认（验收 1、2、9）→
 //   只改这一页：第 2 页不受影响；「应用到同版式的所有页」先列出三页，确认后第 3 页也变（验收 4）→
@@ -97,7 +97,7 @@ async function retire(page: Page) {
     await send(page, 'put', `/api/admin/emenu/categories/${cat.id}`, { name: CATEGORY, nameEn: cat.nameEn, periods: [], window: null, sortOrder: cat.sortOrder, active: false, version: cat.version });
 }
 
-test.describe('8.3.x 工作台元素自由编辑', () => {
+test.describe('8.4.x 工作台元素自由编辑', () => {
   test('元素各自选中改样子、只改这一页与应用到同版式的所有页、吸附与越界检查、两档联动、顶栏等距、恢复默认（会写草稿，不发布）', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '整套流程只跑一次');
     test.setTimeout(180_000);

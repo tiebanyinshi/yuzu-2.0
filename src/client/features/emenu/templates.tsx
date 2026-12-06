@@ -27,7 +27,7 @@ import { useBig } from './stage';
 interface Cards {
   templates: StudioDoc['templates'] | null;
   dishStates: StudioDoc['dishStates'] | null;
-  /** 单独改过的页（8.3.x，元素自由编辑） */
+  /** 单独改过的页（8.4.x，元素自由编辑） */
   pages: StudioDoc['pages'] | null;
 }
 const CardsCtx = createContext<Cards>({ templates: null, dishStates: null, pages: null });
@@ -56,7 +56,7 @@ export function EmenuPageKey({ value, children }: { value: string | null | undef
 }
 
 /**
- * 一种版式里的各块：slot('a.photo')。叠上版式的改动，这一页单独改过的再叠上（8.3.x）；
+ * 一种版式里的各块：slot('a.photo')。叠上版式的改动，这一页单独改过的再叠上（8.4.x）；
  * 版式里有块调过层级时每一块带上 zIndex（都没调过时不带，按画的先后叠，与以前一样）
  */
 export function useSlots(layout: EmenuLayout): (key: string) => ResolvedSlot & { zIndex?: number } {
@@ -75,7 +75,7 @@ export function useSlots(layout: EmenuLayout): (key: string) => ResolvedSlot & {
   };
 }
 
-/** 顶栏改过的几块（8.1.6，QZ8）：spot(块) 是当前这一档（原样 / 放大）的位置，changed(块) 这一块改没改过，slot(块) 叠上改动的整块（元素的字号、分类的间距，8.3.x） */
+/** 顶栏改过的几块（8.1.6，QZ8）：spot(块) 是当前这一档（原样 / 放大）的位置，changed(块) 这一块改没改过，slot(块) 叠上改动的整块（元素的字号、分类的间距，8.4.x） */
 export interface HeaderSpots {
   spot: (key: string) => EmenuSlotSpot;
   changed: (key: string) => boolean;

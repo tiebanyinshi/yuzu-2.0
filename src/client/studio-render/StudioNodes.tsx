@@ -271,7 +271,7 @@ export function blockScale(node: StudioBlockNode, surface: StudioSurfaceDef): nu
   return def && def.size.w > 0 ? node.w / def.size.w : 1;
 }
 
-/** 图片的裁切（8.3.x，元素自由编辑需求七）：焦点留在框里、按焦点放大；铺满框、不拉伸。没设时不加样式（与以前一样） */
+/** 图片的裁切（8.4.x，元素自由编辑需求七）：焦点留在框里、按焦点放大；铺满框、不拉伸。没设时不加样式（与以前一样） */
 export function imageCrop(focus: { x: number; y: number } | undefined, zoom: number | undefined): CSSProperties {
   const at = focus ? `${focus.x}% ${focus.y}%` : undefined;
   return { ...(at ? { objectPosition: at } : {}), ...(zoom && zoom !== 1 ? { transform: `scale(${zoom})`, transformOrigin: at ?? '50% 50%' } : {}) };

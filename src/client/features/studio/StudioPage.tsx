@@ -301,13 +301,13 @@ export function StudioPage() {
   };
 
   const change = useCallback((fn: (d: StudioDoc) => StudioDoc, coalesce?: string) => history.set(fn(latest.current), coalesce), [history]);
-  // 卡片模板（8.1.2，平板菜单）：左栏「版式」打开时画布改成那种版式的一页，选中的是版式里的一块（或里面的一个元素，8.3.x）；
+  // 卡片模板（8.1.2，平板菜单）：左栏「版式」打开时画布改成那种版式的一页，选中的是版式里的一块（或里面的一个元素，8.4.x）；
   // 顶栏（8.1.6）也在这里。状态与操作在 tplEditor.ts
   const tpl = useTplEditor(menuQ.data ?? null, big, change);
 
   // ── 选中的那一屏、检查 ──
   const assetSizes = useMemo(() => new Map((assetsQ.data ?? []).map((a) => [a.id, a.size])), [assetsQ.data]);
-  // 单独改过的页在检查里写成「热菜 第 2 页」（8.3.x）
+  // 单独改过的页在检查里写成「热菜 第 2 页」（8.4.x）
   const pageNames = useMemo(() => Object.fromEntries(flatPages(menuQ.data ?? null).map((f) => [pageKeyOf(f.category.id, f.pageNo), `${f.category.name} 第 ${f.pageNo + 1} 页`])), [menuQ.data]);
   const issues: StudioIssue[] = useMemo(
     () => checkStudioDoc(doc, { assets: assetsQ.data ? assetSizes : undefined, langSwitch: stateQ.data?.langSwitch ?? true, pageNames }),
@@ -1037,7 +1037,7 @@ export function StudioPage() {
                 onTarget={
                   isEmenu
                     ? (t) => {
-                        // 排版的检查（8.3.x，需求八）：打开那种版式、那一页、那一档，选中那一块（那个元素）
+                        // 排版的检查（8.4.x，需求八）：打开那种版式、那一页、那一档，选中那一块（那个元素）
                         openTemplates();
                         const m = tpl.goTo(t);
                         if (m) setBig(m === 'big');

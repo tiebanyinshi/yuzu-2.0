@@ -15,7 +15,7 @@ export interface StudioIssue {
   screen?: string;
   nodeId?: string;
   message: string;
-  /** 卡片模板里的哪一块（8.3.x 排版检查）：点这一条打开「版式」选中它 */
+  /** 卡片模板里的哪一块（8.4.x 排版检查）：点这一条打开「版式」选中它 */
   target?: StudioIssueTarget;
 }
 
@@ -30,7 +30,7 @@ function slotOverrideIssues(slot: EmenuSlotDef, o: NonNullable<StudioDoc['templa
   for (const mode of ['design', 'big'] as const) {
     const p = o[mode];
     if (!p) continue;
-    // 文字块的高只在「固定高」时能改（8.3.x；关掉固定高时高一起去掉）
+    // 文字块的高只在「固定高」时能改（8.4.x；关掉固定高时高一起去掉）
     if ((p.w !== undefined && !can.w) || (p.h !== undefined && !can.h && !fixedH)) err(`「${slot.label}」不能改${p.w !== undefined && !can.w ? '宽' : '高'}`);
     // 下沿只给放大一档里登记成「往上长」的文字块；同一档里上沿、下沿只能写一个
     if (p.bottom !== undefined && (mode === 'design' || slot.big?.bottom === undefined)) err(`「${slot.label}」${mode === 'design' ? '原样一档' : ''}没有「下沿」这一项`);
@@ -191,7 +191,7 @@ export function validateStudioDoc(doc: StudioDoc): StudioIssue[] {
       }
     }
   }
-  // 单独改过的页（8.3.x，元素自由编辑）：版式按登记（顶栏每一页都一样，不能单独改），块与改动的规矩与版式的一样
+  // 单独改过的页（8.4.x，元素自由编辑）：版式按登记（顶栏每一页都一样，不能单独改），块与改动的规矩与版式的一样
   for (const [page, p] of Object.entries(doc.pages ?? {})) {
     const t = p.layout === EMENU_HEADER_LAYOUT ? undefined : def.templates?.[p.layout];
     if (!t) {
@@ -244,7 +244,7 @@ export interface StudioCheckContext {
   assets?: ReadonlyMap<string, number>;
   /** 中英切换开着：英文没填的提醒 */
   langSwitch?: boolean;
-  /** 单独改过的页叫什么（页的编号 → 「热菜 第 2 页」，8.3.x）；不给时写「分类 3 · 第 2 页」 */
+  /** 单独改过的页叫什么（页的编号 → 「热菜 第 2 页」，8.4.x）；不给时写「分类 3 · 第 2 页」 */
   pageNames?: Readonly<Record<string, string>>;
 }
 
@@ -338,7 +338,7 @@ export function checkStudioDoc(doc: StudioDoc, ctx: StudioCheckContext = {}): St
       }
     }
   }
-  // 排版（8.3.x，需求八）：越界、重叠、没对齐、同层级字号不统一，指到具体的块
+  // 排版（8.4.x，需求八）：越界、重叠、没对齐、同层级字号不统一，指到具体的块
   if (def.templates) for (const i of emenuLayoutIssues(doc, ctx.pageNames)) issues.push({ level: 'warn', message: i.message, screen: 'menu', target: i.target });
   return issues;
 }

@@ -74,7 +74,7 @@ export function emenuEditorBlocks(
         />
       </EmenuTemplatesProvider>
     ),
-    // 翻页圆点（8.3.x）：拉高这一块，圆点按比例跟着大（与平板一样）
+    // 翻页圆点（8.4.x）：拉高这一块，圆点按比例跟着大（与平板一样）
     'menu.dots': (n) => (
       <div style={{ ...box(0, 0, n.w, 14), display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 7, ...dotsScale(n.h) }}>
         {[0, 1, 2].map((i) => (

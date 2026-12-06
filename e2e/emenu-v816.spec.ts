@@ -331,7 +331,7 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       await expect(page.getByTestId('studio-gap-left')).toBeVisible();
       await expect(page.getByTestId('studio-gap-right')).toBeVisible();
       const l1 = Number(await page.getByTestId('studio-gap-left').getAttribute('data-gap'));
-      // 8.3.x 起拖动有「等距」吸附（离两边一样宽差 5 像素以内会吸住），再往右拖过吸附的范围
+      // 8.4.x 起拖动有「等距」吸附（离两边一样宽差 5 像素以内会吸住），再往右拖过吸附的范围
       await page.mouse.move(s.x + s.width / 2 + 14, s.y + s.height / 2, { steps: 4 });
       await expect.poll(async () => Number(await page.getByTestId('studio-gap-left').getAttribute('data-gap'))).toBeGreaterThan(l1);
       await page.mouse.up();

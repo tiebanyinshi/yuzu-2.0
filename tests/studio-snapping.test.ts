@@ -1,4 +1,4 @@
-// 工作台卡片模板的吸附、距离与对齐（8.3.x，《工作台元素自由编辑需求》需求六，docs/STUDIO_FREE_EDIT.md 第 5 节）
+// 工作台卡片模板的吸附、距离与对齐（8.4.x，《工作台元素自由编辑需求》需求六，docs/STUDIO_FREE_EDIT.md 第 5 节）
 import { describe, expect, it } from 'vitest';
 import { EMENU_HEADER_MID, EMENU_SAFE } from '@shared/studio';
 import { alignMid, alignPlan, isSafeLine, safeOverflow, SAFE_BOX, sideGaps, spacingSnap } from '../src/client/features/studio/snapping';

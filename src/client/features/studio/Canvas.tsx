@@ -189,7 +189,7 @@ export function StudioCanvas({
         }
       };
       collect(s.nodes);
-      // 平板菜单（8.3.x，需求六）：也往页面安全边上吸（左右各留 40，顶栏下沿到翻页圆点上面）
+      // 平板菜单（8.4.x，需求六）：也往页面安全边上吸（左右各留 40，顶栏下沿到翻页圆点上面）
       if (surface.key === 'emenu') others.push(SAFE_BOX);
       const snap = e.altKey ? { dx: 0, dy: 0, guides: [] } : snapBox({ ...union, x: union.x + dx, y: union.y + dy }, others, { w: W, h: H }, 5 / scale);
       dx += snap.dx;

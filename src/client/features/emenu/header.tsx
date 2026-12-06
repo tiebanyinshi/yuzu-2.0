@@ -154,7 +154,7 @@ function FitLine({
   size: number;
   en?: boolean;
   spacing?: number;
-  /** 工作台里改的字重（8.3.x）与量位置用的元素编号 */
+  /** 工作台里改的字重（8.4.x）与量位置用的元素编号 */
   weight?: number;
   part?: string;
   children: string;
@@ -229,7 +229,7 @@ export function Header({
   const center = catsSpot ? catsSpot.x + catsSpot.w / 2 : 441;
   const dy = catsSpot ? catsSpot.y - slotDefault(CATS_DEF, large ? 'big' : 'design').y : 0;
   const n = categories.length;
-  // 工作台里改过分类的间距、字号（8.3.x）：间距是相邻两个分类中心之间（放不下时照旧挤一点）；字号、字距、字重照改的
+  // 工作台里改过分类的间距、字号（8.4.x）：间距是相邻两个分类中心之间（放不下时照旧挤一点）；字号、字距、字重照改的
   const catsSlot = head?.slot('cats');
   const gapSet = catsSlot?.gap?.[large ? 'big' : 'design'];
   const gap = Math.min(gapSet ?? 147, room / Math.max(n, 1));
@@ -426,7 +426,7 @@ export function Header({
           onClick={onTag}
           aria-label={m.tagAria(tagCode)}
           className="em-tap-soft"
-          // 手牌的字（8.3.x）：字号、字重、字距、颜色在工作台里改
+          // 手牌的字（8.4.x）：字号、字重、字距、颜色在工作台里改
           style={textStyle(
             {
               position: 'relative',

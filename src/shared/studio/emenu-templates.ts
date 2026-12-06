@@ -289,7 +289,7 @@ export interface EmenuSlotSpot {
 
 /**
  * 一块叠上改动以后：原样一档的位置，放大一档另给的（没写的沿用原样的），藏没藏。
- * 8.3.x（元素自由编辑，docs/STUDIO_FREE_EDIT.md）：里面各元素的改动、层级、锁定、固定高、照片的裁切；分类页签的间距（gap，两档各自）
+ * 8.4.x（元素自由编辑，docs/STUDIO_FREE_EDIT.md）：里面各元素的改动、层级、锁定、固定高、照片的裁切；分类页签的间距（gap，两档各自）
  */
 export interface ResolvedSlot {
   def: EmenuSlotDef;

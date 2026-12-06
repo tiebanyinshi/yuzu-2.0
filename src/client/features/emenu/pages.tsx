@@ -28,11 +28,11 @@ export interface PageCtx {
   onAdd?: (dish: EmenuDishView, from?: Element) => void;
   /** 搜索跳过来的那道菜闪几下 */
   flashId?: number | null;
-  /** 这一页的编号（分类编号-第几页，8.3.x）：单独改过的页叠上那一页的改动 */
+  /** 这一页的编号（分类编号-第几页，8.4.x）：单独改过的页叠上那一页的改动 */
   pageKey?: string;
 }
 
-/** 一块叠好的改动（8.3.x）：里面各元素、固定高、层级 */
+/** 一块叠好的改动（8.4.x）：里面各元素、固定高、层级 */
 type SlotCfg = ResolvedSlot & { zIndex?: number };
 /** 一块里的元素：工作台量位置用的编号与这一档的改动（不在卡片模板里的地方都是空的） */
 interface PartsOf {
@@ -65,7 +65,7 @@ export function Price({
   dish: Pick<EmenuDishView, 'unit' | 'unitEn'>;
   scale?: number;
   style?: CSSProperties;
-  /** 卡片模板里的一道菜（8.3.x）：货币符号、价格、单位各自的改动 */
+  /** 卡片模板里的一道菜（8.4.x）：货币符号、价格、单位各自的改动 */
   parts?: PartsOf;
 }) {
   const unit = dishUnit(dish, useLang());
@@ -112,7 +112,7 @@ const nameRoom = (width: number, large: boolean) => width - 2 * plusSize(large);
 
 /**
  * 加号：图标只有 12.6 大，点按区域放到 44。竖直方向比菜名的文字框高 0.9（设计稿）。
- * 卡片模板里改过加号（8.3.x）：原来的位置留一个同样大的占位，加号按改的大小、挪的位置画（不推动菜名）
+ * 卡片模板里改过加号（8.4.x）：原来的位置留一个同样大的占位，加号按改的大小、挪的位置画（不推动菜名）
  */
 export function PlusButton({ dish, ctx, block, style, part, ov }: { dish: EmenuDishView; ctx: PageCtx; block: EmenuBlock | null; style?: CSSProperties; part?: string; ov?: ResolvedPart }) {
   const lang = useLang();
@@ -184,7 +184,7 @@ export function Photo({
   tint?: boolean;
   /** 卡片模板里的哪一块（工作台的画布按它量位置、画框） */
   slot?: string;
-  /** 裁切（8.3.x）：图上哪一点留在框里（百分比）、放大多少；按框的比例铺满，不拉伸 */
+  /** 裁切（8.4.x）：图上哪一点留在框里（百分比）、放大多少；按框的比例铺满，不拉伸 */
   focus?: { x: number; y: number };
   zoom?: number;
   zIndex?: number;
@@ -343,7 +343,7 @@ export function DishText({
   noteByPrice?: boolean;
   /** 卡片模板里的哪一块（工作台的画布量的是放大以后看到的这一块） */
   slot?: string;
-  /** 这一块叠好的改动（8.3.x）：里面各元素、固定高、层级 */
+  /** 这一块叠好的改动（8.4.x）：里面各元素、固定高、层级 */
   cfg?: SlotCfg;
 }) {
   const lang = useLang();
@@ -362,7 +362,7 @@ export function DishText({
   const nameWidth = nameRoom(inner, large);
   const gapUnderName = name.sub ? 0 : 8.7;
   const pp = partsOf(slot, cfg, large);
-  // 固定高（8.3.x）：文字块按设的高裁掉多出来的；没设是跟随内容
+  // 固定高（8.4.x）：文字块按设的高裁掉多出来的；没设是跟随内容
   const fixedH = cfg?.fixedH ? (large ? (cfg.big?.h ?? cfg.h) : cfg.h) : undefined;
   return (
     <div
@@ -587,7 +587,7 @@ function Cover({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
   const tp = pos(t);
   const dx = tp.x - t.def.x;
   const dy = tp.y - t.def.y;
-  // 大标题、副标题的字（8.3.x）：字号、字重、字距、颜色在工作台里改；位置跟着整块
+  // 大标题、副标题的字（8.4.x）：字号、字重、字距、颜色在工作台里改；位置跟着整块
   const large = useBig();
   const pp = partsOf('title', t, large);
   const main = pp.ov('main');
@@ -660,7 +660,7 @@ function SingleWide({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
   const large = useBig();
   const it = slot('intro');
   const ip = pos(it);
-  // 介绍的字（8.3.x）：字号、行高、字重、字距、对齐、颜色在工作台里改；位置、宽跟着整块
+  // 介绍的字（8.4.x）：字号、行高、字重、字距、对齐、颜色在工作台里改；位置、宽跟着整块
   const io = partsOf('intro', it, large).ov('text');
   const iz = it.zIndex !== undefined ? { zIndex: it.zIndex } : undefined;
   return (

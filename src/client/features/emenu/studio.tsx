@@ -126,7 +126,7 @@ export function StartCoverBlock({ node, coverUrl, still }: { node: StudioBlockNo
   return (
     <div style={{ ...box(0, 0, node.w, node.h) }}>
       <div style={{ ...frame, overflow: 'hidden' }}>
-        {/* 裁切（8.3.x，需求七）：焦点留在框里；放大套在外面一层（图本身的缓慢推近照旧）。没设放大时与以前一样只有这张图 */}
+        {/* 裁切（8.4.x，需求七）：焦点留在框里；放大套在外面一层（图本身的缓慢推近照旧）。没设放大时与以前一样只有这张图 */}
         {node.zoom && node.zoom !== 1 ? <div style={{ position: 'absolute', inset: 0, ...imageCrop(node.focus, node.zoom), objectPosition: undefined }}>{img}</div> : img}
         {dim > 0 && <div style={{ position: 'absolute', inset: 0, background: `rgb(0 0 0 / ${dim})` }} />}
       </div>

@@ -172,7 +172,7 @@ test.describe('8.1.1 UI 工作台', () => {
       await expect(page.getByTestId('studio-slot-radius')).toHaveCount(0);
       await expect(page.getByTestId('studio-layout-single_left')).toContainText('改过 1 块');
       await page.getByTestId('studio-slot-item-detail').click();
-      // 8.3.x 起「两档联动」默认开着；这里要的是只挪放大一档，先关掉、挪完再开回去
+      // 8.4.x 起「两档联动」默认开着；这里要的是只挪放大一档，先关掉、挪完再开回去
       await page.getByTestId('studio-sync').uncheck();
       await page.getByTestId('studio-slot-mode').click();
       await page.getByTestId('studio-slot-y').fill('150');

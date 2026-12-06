@@ -616,7 +616,7 @@ export function EmenuPage() {
           else pageActs.current.addSpec(dish, usable[0] ?? dish.specs[0]!, c.open, from);
         },
       };
-      // 每一页带上自己的编号（8.3.x）：工作台里单独改过的页叠上那一页的改动
+      // 每一页带上自己的编号（8.4.x）：工作台里单独改过的页叠上那一页的改动
       c.pages.forEach((_, pageNo) => out.set(pageKeyOf(c.id, pageNo), { ...base, pageKey: pageKeyOf(c.id, pageNo) }));
     }
     return out;
@@ -1512,7 +1512,7 @@ function PageDots({
   index: number;
   onGo: (i: number, mode?: 'slide' | 'jump' | 'zoom') => void;
   width?: number;
-  /** 「翻页圆点」那一块的高（8.3.x）：工作台里拉高了圆点按比例跟着大 */
+  /** 「翻页圆点」那一块的高（8.4.x）：工作台里拉高了圆点按比例跟着大 */
   height?: number;
 }) {
   const at = flat[index];

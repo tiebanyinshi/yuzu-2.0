@@ -136,7 +136,7 @@ async function loadItemOptions(db: Db): Promise<EmenuItemOption[]> {
   return rows.map(({ prices, ...r }) => ({ ...r, id: Number(r.id), dishId: r.dishId === null ? null : Number(r.dishId), price: defaultPrice(prices) }));
 }
 
-/** 现在发布的版面里的卡片模板、菜的几种样子（8.1.2）与单独改过的页（8.3.x）：后台的版面预览照它画 */
+/** 现在发布的版面里的卡片模板、菜的几种样子（8.1.2）与单独改过的页（8.4.x）：后台的版面预览照它画 */
 async function publishedCards(db: Db): Promise<Pick<EmenuAdmin, 'templates' | 'dishStates' | 'pages'>> {
   const doc = (await readPublishedStudio(db, 'emenu'))?.doc;
   return { templates: doc?.templates ?? null, dishStates: doc?.dishStates ?? null, pages: doc?.pages ?? null };

@@ -64,7 +64,7 @@ const KIND_LABELS: Record<EmenuSlotKind, string> = {
   tag: '手牌',
 };
 
-/** 这种版式里改过几块：整种版式改过的，加上单独改过的页里改过的（同一块只算一次，8.3.x） */
+/** 这种版式里改过几块：整种版式改过的，加上单独改过的页里改过的（同一块只算一次，8.4.x） */
 export const changedSlots = (doc: StudioDoc, layout: string) => {
   const keys = new Set(Object.keys(doc.templates?.[layout] ?? {}));
   for (const p of Object.values(doc.pages ?? {})) if (p.layout === layout) for (const k of Object.keys(p.slots)) keys.add(k);
@@ -93,7 +93,7 @@ export function TemplatesPanel({
   state: StudioDishState | null;
   onState: (s: StudioDishState | null) => void;
   onChange: Change;
-  /** 改到哪（8.3.x）：列表里的「改过」「藏起来了」按画布上这一页看到的 */
+  /** 改到哪（8.4.x）：列表里的「改过」「藏起来了」按画布上这一页看到的 */
   scope?: EmenuScope;
 }) {
   const changed = changedSlots(doc, layout);
@@ -347,7 +347,7 @@ export function SlotPanel({
   onChange,
 }: {
   doc: StudioDoc;
-  /** 卡片模板的状态（版式、选中的块与元素、改到哪、两档联动、量到的框；8.3.x） */
+  /** 卡片模板的状态（版式、选中的块与元素、改到哪、两档联动、量到的框；8.4.x） */
   tpl: TplEditor;
   big: boolean;
   onToggleBig: () => void;
