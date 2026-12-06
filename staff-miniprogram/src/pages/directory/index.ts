@@ -1,9 +1,11 @@
-// 通讯录（docs/STAFF_MP.md 第 2.4 节）：GET /api/oa/directory；按部门分组，搜姓名、工号、手机号；点有手机号的人直接拨。
+// 通讯录（docs/STAFF_MP.md 第 2.4 节）：GET /api/oa/directory；搜姓名、工号、手机号；点有手机号的人直接拨。
+// 1.14.0（店主 2026-12-06）：按组织架构一层一层看——公司 → 板块（汤崎·汤泉生活、新生乐园、池里商业、PAJAMA酒吧）→ 部门……
+// 每一层是一页（?key=部门），点下级部门进下一页，左上角返回回到上一层；上面一行是路径，点哪一级回到哪一级。搜索时不分层。
 
 import type { Directory } from '../../../../src/shared/oa-directory';
 import { call, isApiError, isOffline, messageOf } from '../../utils/api';
-import type { DeptGroup } from '../../utils/directory';
-import { directoryGroups } from '../../utils/directory';
+import type { DeptGroup, LevelView } from '../../utils/directory';
+import { directoryGroups, directoryLevel } from '../../utils/directory';
 import { requireMe, toLogin } from '../../utils/guard';
 import { largeTextOn } from '../../utils/prefs';
 
@@ -19,6 +21,14 @@ Page({
     q: '',
     groups: [] as DeptGroup[],
     total: 0,
+    /** 这一页看的那一层（?key=部门；没带的是最上面） */
+    key: '',
+    level: null as LevelView | null,
+    title: '通讯录',
+  },
+
+  onLoad(q: Record<string, string | undefined>) {
+    this.setData({ key: q.key ? decodeURIComponent(q.key) : '' });
   },
 
   async onShow() {
@@ -51,9 +61,36 @@ Page({
 
   render() {
     if (!dir) return;
-    const groups = directoryGroups(dir, this.data.q);
-    const total = groups.reduce((n, g) => n + g.people.length, 0);
-    this.setData({ groups, total, state: total ? 'ready' : 'empty', error: '' });
+    if (this.data.q.trim()) {
+      // 搜索：不分层，按部门分组、组名写上级路径
+      const groups = directoryGroups(dir, this.data.q, true);
+      const total = groups.reduce((n, g) => n + g.people.length, 0);
+      this.setData({ groups, total, state: total ? 'ready' : 'empty', error: '' });
+      return;
+    }
+    const level = directoryLevel(dir, this.data.key || null);
+    const empty = !level.subs.length && !level.people.length;
+    this.setData({ level, groups: [], total: 0, title: level.title, state: empty ? 'empty' : 'ready', error: '' });
+  },
+
+  /** 点下级部门：进下一层（新开一页，返回就回到这一层） */
+  onDept(e: WechatMiniprogram.TouchEvent) {
+    const key = String(e.currentTarget.dataset.key);
+    wx.navigateTo({ url: `/pages/directory/index?key=${encodeURIComponent(key)}` });
+  },
+
+  /** 点路径上的某一级：退回到那一层（在页面栈里往回退） */
+  onCrumb(e: WechatMiniprogram.TouchEvent) {
+    const i = Number(e.currentTarget.dataset.index);
+    const crumbs = this.data.level ? this.data.level.crumbs : [];
+    const back = crumbs.length - 1 - i;
+    if (back <= 0) return;
+    const pages = getCurrentPages();
+    // 前面几页都是通讯录的上一层才往回退；直接带 key 打开的（没有上一层的页）就换成那一层
+    const route = 'pages/directory/index';
+    const ok = pages.length > back && pages.slice(pages.length - 1 - back, pages.length - 1).every((p) => p.route === route);
+    if (ok) wx.navigateBack({ delta: back });
+    else wx.redirectTo({ url: i === 0 ? '/pages/directory/index' : `/pages/directory/index?key=${encodeURIComponent(crumbs[i]!.key)}` });
   },
 
   onSearch(e: WechatMiniprogram.Input) {
