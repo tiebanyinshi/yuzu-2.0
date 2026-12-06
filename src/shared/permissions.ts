@@ -269,6 +269,10 @@ export const PERMISSIONS = {
   // 8.0.20 布草洗涤（docs/ERP_V8020.md 第 4 节）
   'linen.read': { roles: ['owner', 'store_manager'], duties: ['stock', 'cost', 'payable', 'approve'] },
   'linen.manage': { roles: ['owner', 'store_manager'], duties: ['stock'] },
+  // 成本卡系统（店主 2026-12-06，docs/COST_CARDS.md，CC6、CC10 待确认）：建卡、出单、看全部卡与原料折算单价；餐饮、出品、娱乐、康美四个部门的岗位默认就有
+  'costcard.create': { roles: ['owner', 'store_manager', 'duty_manager'], duties: ['cost', 'purchase'] },
+  /** 作废别人建的卡（管理者）；第三批的管理者看板也用它 */
+  'costcard.all': { roles: ['owner', 'store_manager'], duties: ['cost'] },
   // 8.1.9 签赠（docs/GIFTS_V819.md 第 2.5 节，SZ2–SZ4）：台账、发放、能被选作授权人、维护知识库与配置
   'gift.read': { roles: ['owner', 'store_manager', 'account_manager'], duties: ['concierge', 'concierge_manager'] },
   'gift.issue': { roles: ['owner', 'store_manager', 'duty_manager', 'account_manager'], duties: ['concierge', 'concierge_manager'] },
@@ -666,6 +670,8 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'asset.read': '资产与易耗：看资产卡片与盘点',
   'linen.read': '布草洗涤：看布草数量、单据与洗涤费对账',
   'linen.manage': '布草洗涤：维护品类，开送洗、收回、新增、报废单',
+  'costcard.create': '成本卡：从原料货架建成本卡（看得到原料折算单价）、一键出单、看历史',
+  'costcard.all': '成本卡：作废别人建的卡、看全公司成本卡汇总',
   'gift.read': '签赠：看签赠台账（明细、按授权人、按个人、占比）',
   'gift.issue': '签赠：给会员发放签赠券（要选授权人）',
   'gift.authorize': '签赠：能被选作签赠的授权人',
@@ -870,6 +876,8 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'asset.manage',
       'linen.read',
       'linen.manage',
+      'costcard.create',
+      'costcard.all',
     ],
   },
   { title: '员工工作台', items: ['canteen.manage', 'canteen.menu', 'canteen.checkin', 'canteen.mailbox', 'patrol.read', 'patrol.manage'] },

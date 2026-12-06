@@ -4,9 +4,9 @@
 --     之后重启、打印机离线、断网都只会晚打不会丢；「不用打了」只能记一次。菜不另存，打的时候按出品单号、档口从出品单现读；
 --   kitchen_ticket_prints：每一次打印（第一次、缺纸回补、上次没打完自动重打、人点的补打），只追加；现在怎样看最近一次的打印任务；
 --   打印任务（device_jobs）的种类在当时的表达式上追加 kitchen_ticket。
--- 新外键、新约束先 NOT VALID，881 再单独 VALIDATE。
+-- 新外键、新约束先 NOT VALID，901 再单独 VALIDATE。
 -- 风险已知：新建两张表；档口加一列（可空）；换一条 CHECK。不改已有的行。
--- 回滚：docs/rollback/881_kitchen_tickets_validate.down.sql、docs/rollback/880_kitchen_tickets.down.sql。
+-- 回滚：docs/rollback/901_kitchen_tickets_validate.down.sql、docs/rollback/900_kitchen_tickets.down.sql。
 
 ALTER TABLE kitchen_stations ADD COLUMN printer_device_id bigint;
 ALTER TABLE kitchen_stations ADD CONSTRAINT kitchen_stations_printer_device_fk FOREIGN KEY (printer_device_id) REFERENCES devices (id) NOT VALID;

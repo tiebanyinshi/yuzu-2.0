@@ -1,4 +1,4 @@
--- 回滚 880_kitchen_tickets.sql（餐厅第 1 批：厨房打印与防漏单）。先停服务、先备份；只在回到本版以前的版本时执行。
+-- 回滚 900_kitchen_tickets.sql（餐厅第 1 批：厨房打印与防漏单）。先停服务、先备份；只在回到本版以前的版本时执行。
 -- 已经有厨房单打印任务时中止：旧版本认不得 kitchen_ticket 这种打印任务，先导出核对再决定。
 BEGIN;
 DO $$
@@ -16,5 +16,5 @@ ALTER TABLE device_jobs ADD CONSTRAINT device_jobs_kind_check
 DROP INDEX kitchen_stations_printer_device_idx;
 ALTER TABLE kitchen_stations DROP CONSTRAINT kitchen_stations_printer_device_fk;
 ALTER TABLE kitchen_stations DROP COLUMN printer_device_id;
-DELETE FROM schema_migrations WHERE version = '880_kitchen_tickets.sql';
+DELETE FROM schema_migrations WHERE version = '900_kitchen_tickets.sql';
 COMMIT;

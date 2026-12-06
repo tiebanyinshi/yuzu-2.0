@@ -567,8 +567,10 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '861_im_personal_validate.sql',
   '862_bill_line_no_dispatch.sql',
   '863_group_close_key.sql',
-  '880_kitchen_tickets.sql',
-  '881_kitchen_tickets_validate.sql',
+  '880_cost_cards.sql',
+  '881_cost_cards_validate.sql',
+  '900_kitchen_tickets.sql',
+  '901_kitchen_tickets_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
