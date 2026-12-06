@@ -6,7 +6,8 @@ import type { StaffMpMe, StaffMpMediaLink } from '../../../../src/shared/staffmp
 import type { OaAttachment } from '../../../../src/shared/oa';
 import type { ApprovalDetail, ApprovalPerson, ApprovalSaved } from '../../../../src/shared/oa-approval';
 import { absoluteUrl, call, download, isApiError, isOffline, messageOf } from '../../utils/api';
-import { EVENT_LABELS, makeupDerived, STATUS_LABELS, transferCandidates, valueText } from '../../utils/approval-form';
+import { EVENT_LABELS, STATUS_LABELS, transferCandidates, valueText } from '../../utils/approval-form';
+import { makeupDerived } from '../../utils/makeup';
 import { initialOf, shortTime } from '../../utils/format';
 import { requireMe, toLogin } from '../../utils/guard';
 import type { PendingOp } from '../../utils/pending';

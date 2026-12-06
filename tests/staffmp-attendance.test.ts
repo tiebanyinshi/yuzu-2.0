@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { derivedText } from '../src/shared/oa-approval';
-import { makeupDerived } from '../staff-miniprogram/src/utils/approval-form';
+import { makeupDerived } from '../staff-miniprogram/src/utils/makeup';
 
 describe('员工小程序：补上班卡的说明（AT5）', () => {
   it('与网页 derivedText 一样；没有 lateInAt 的不写', () => {
