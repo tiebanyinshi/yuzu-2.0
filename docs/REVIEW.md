@@ -46,7 +46,7 @@
 ## 5. 开发侧：提交前验证（`.claude/skills/yuzu-review`）
 
 1. `node scripts/review-tier.mjs` 看档位；本地跑秒级、`npm run test:quick` 和这次新写的用例（`docs/TESTING.md` 第 4 节，店主 2026-12-03），结果写进 PR 说明；整条门禁交给 CI。推送后在后台跑 `npm run verify`，把最后一行贴进 PR 说明；`npm run test:plan` 末尾命中的可靠性清单逐条核对（店主 2026-12-05，[`docs/VERIFICATION.md`](VERIFICATION.md) 第 2、3 节）。
-2. 不开子代理自审（店主 2026-12-03：Codex 已经有审查与安全审查，开发侧不再专门审一遍）。测试计划跑完、CI 绿了就改成待审，交给 Codex。
+2. 不开子代理自审（店主 2026-12-03：Codex 已经有审查与安全审查，开发侧不再专门审一遍）。本地快测与草稿快检通过后即可改成待审（`Ready for review`），自动触发完整 PR CI 与 Codex 审查（店主 2026-12-06）。
 3. 提 PR 时照 `.github/pull_request_template.md` 填「测试」「风险」「怎么回退」三项。
 4. 处理审查发现：P0/P1 修好，或回复写明为什么不是问题后关掉讨论；P2 与「原有问题」不在本 PR 修（记进第 8 节的台账或下一版排期）；**按类别修**：同一类问题在这次改动里别处也有的一起修，不要一条一条等审查器找。
 
@@ -54,6 +54,7 @@
 
 - 运行时用例按风险挑（`docs/TESTING.md` 第 6 节），main 每次合并全量，没变。
 - 2026-12-02 起：**员工小程序包**（`staff-miniprogram/`）与顾客小程序包一样只跑自己的 job（原来认不出归属，一个员工小程序 PR 跑满全量）；`.claude/`、`.gemini/` 下的 AI 说明与 PR 模板按文档处理；两个小程序 job 只在改到自己的包或共用类型（`src/shared/`）时跑，全量时照跑。
+- 2026-12-06 起（`docs/TESTING.md` 第 8.4 节）：草稿 PR 仅跑 `static` + 核心回归（`CI 结论（草稿快检）`），转待审（`ready_for_review`）再跑完整计划；纯后端 PR 跳过平板两套尺寸（`平板横屏` / `平板竖屏`），合并 `main` 后照旧全量跑齐 5 套；日常 PR 不再改版本号，改由 `main` 全量 CI 通过后自动递增。
 - 审查档位与测试计划同一个 job 算出，写进摘要；`npm run test:health` 的报告也写进静态检查的摘要（第 8 节），只报告、不拦。
 
 ## 7. 审查口径（给 Codex）
