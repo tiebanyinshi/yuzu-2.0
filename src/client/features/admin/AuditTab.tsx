@@ -30,6 +30,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   oa_face_reviewed: { label: '人脸审核', tone: 'neutral' },
   oa_face_consent: { label: '人脸同意', tone: 'neutral' },
   oa_face_rules_saved: { label: '刷脸规则', tone: 'neutral' },
+  oa_avatar: { label: '换头像', tone: 'neutral' },
   oa_attendance_settled: { label: '重新结算考勤', tone: 'neutral' },
   oa_attendance_outwork: { label: '外勤算不算出勤', tone: 'neutral' },
   oa_leave_type_saved: { label: '假种设置', tone: 'neutral' },

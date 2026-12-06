@@ -13,6 +13,7 @@ import type { Actor, Deps } from '../../lib/context';
 import { writeAudit } from '../../lib/audit';
 import { forbidden } from '../../lib/errors';
 import { parse } from '../../lib/validate';
+import { avatarUrls } from './avatars';
 import { employeeOnly } from './im';
 import { loadOrg, managesOrg } from './org';
 
@@ -60,8 +61,15 @@ export async function loadDirectory(db: Db, actor: Actor): Promise<Directory> {
       phone: e.phone ? (visible ? e.phone : maskPhone(e.phone)) : null,
       phoneMasked: !!e.phone && !visible,
       headOf: heads.get(e.staffId) ?? [],
+      avatarUrl: null,
     };
   });
+  // 头像（CH1）
+  const avatars = await avatarUrls(
+    db,
+    people.map((p) => p.staffId),
+  );
+  for (const p of people) p.avatarUrl = avatars.get(p.staffId) ?? null;
   // 部门群：没解散的；我在里面才给编号（不在的只标「有」，点了走建群接口：已经有就把能建的人拉进去再打开）
   const groups = await db<{ deptKey: string; id: number; mine: boolean }[]>`
     SELECT c.dept_key, c.id,

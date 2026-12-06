@@ -13,6 +13,8 @@ import {
   IM_GROUP_MIN,
   IM_GROUP_NAME_MAX,
   IM_PAGE,
+  IM_REPLY_PREVIEW_MAX,
+  IM_REPLY_REVOKED,
   IM_REVOKE_MINUTES,
   IM_TEXT_MAX,
   imPreview,
@@ -23,6 +25,7 @@ import {
   type ImMessageKind,
   type ImMessagePage,
   type ImPollResult,
+  type ImPrefs,
   type ImRead,
   type ImSync,
   type ImMemberSource,
@@ -37,6 +40,7 @@ import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { idParam, parse } from '../../lib/validate';
 import { attachmentsOf, bindAttachments, registerAttachmentRef } from './attachments';
+import { avatarUrls } from './avatars';
 import { erpOpAbandoned } from '../erp-ops';
 import { notify, registerNotificationVisibility } from './notifications';
 import { NOT_EMPLOYEE_ROLES } from './org';
@@ -143,14 +147,37 @@ type MessageRow = {
   mentionAll: boolean;
   createdAt: Date;
   revokedAt: Date | null;
+  replyToId: number | null;
+  replyKind: ImMessageKind | null;
+  replyBody: string | null;
+  replyRevoked: boolean | null;
+  replySender: string | null;
+  replyFile: string | null;
 };
+
+/**
+ * 我看得到的消息（CH2、CH4，只对自己）：清空、删除聊天到哪一条以后的，去掉我自己隐藏的。
+ * msg = oa_im_messages；我不在会话里时清空位置按 0 算（调用方已核对过是成员）
+ */
+const visibleTo = (db: Db, me: number) => db`
+  msg.id > COALESCE((SELECT cleared_message_id FROM oa_im_members WHERE conversation_id = msg.conversation_id AND staff_id = ${me}), 0)
+  AND NOT EXISTS (SELECT 1 FROM oa_im_message_hides h WHERE h.staff_id = ${me} AND h.message_id = msg.id)`;
 
 async function loadMessages(db: Db, where: Fragment, order: Fragment, limit: number): Promise<ImMessage[]> {
   const rows = await db<MessageRow[]>`
     SELECT msg.id, msg.conversation_id, msg.sender_id, s.display_name AS sender_name, msg.kind, msg.body, msg.attachment_id,
-           msg.mentions, msg.mention_all, msg.created_at, msg.revoked_at
+           msg.mentions, msg.mention_all, msg.created_at, msg.revoked_at,
+           msg.reply_to_id, rm.kind AS reply_kind, rm.body AS reply_body, rm.revoked_at IS NOT NULL AS reply_revoked,
+           rs.display_name AS reply_sender, ra.file_name AS reply_file
     FROM oa_im_messages msg JOIN staff s ON s.id = msg.sender_id
+    LEFT JOIN oa_im_messages rm ON rm.id = msg.reply_to_id
+    LEFT JOIN staff rs ON rs.id = rm.sender_id
+    LEFT JOIN oa_attachments ra ON ra.id = rm.attachment_id
     WHERE ${where} ORDER BY ${order} LIMIT ${limit}`;
+  const avatars = await avatarUrls(
+    db,
+    rows.map((r) => Number(r.senderId)),
+  );
   const withFile = rows.filter((r) => r.attachmentId !== null && !r.revokedAt).map((r) => Number(r.id));
   const files = withFile.length ? await attachmentsOf(db, { type: REF, id: withFile }) : [];
   return rows.map((r) => {
@@ -167,6 +194,18 @@ async function loadMessages(db: Db, where: Fragment, order: Fragment, limit: num
       mentionAll: r.mentionAll,
       createdAt: new Date(r.createdAt).toISOString(),
       revoked,
+      senderAvatarUrl: avatars.get(Number(r.senderId)) ?? null,
+      // 引用回复（CH5）：被引用的撤回了写「原消息已撤回」，不再给原文
+      reply:
+        r.replyToId === null
+          ? null
+          : {
+              id: Number(r.replyToId),
+              senderName: r.replySender ?? '',
+              preview: r.replyRevoked
+                ? IM_REPLY_REVOKED
+                : imPreview({ kind: r.replyKind ?? 'text', body: r.replyBody ?? '', revoked: false, senderName: r.replySender ?? '', fileName: r.replyFile }).slice(0, IM_REPLY_PREVIEW_MAX),
+            },
     };
   });
 }
@@ -187,28 +226,40 @@ type ListRow = {
   unread: number;
   mentioned: boolean;
   dissolved: boolean;
+  pinned: boolean;
+  muted: boolean;
 };
+
+/** 未读合计（会话列表角标、统一同步接口共用）：免打扰的会话不算（CH3）；清空以前的不算（CH2） */
+const unreadTotal = (db: Db, me: number) => db`
+  SELECT count(*)::int AS unread FROM oa_im_members m
+  JOIN oa_im_messages u ON u.conversation_id = m.conversation_id AND u.id > GREATEST(m.last_read_message_id, m.cleared_message_id)
+    AND u.sender_id <> ${me} AND u.kind <> 'system'
+  WHERE m.staff_id = ${me} AND m.left_at IS NULL AND NOT m.muted`;
 
 async function listConversations(db: Db, me: number, q: string | undefined): Promise<ImConversationList> {
   const like = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
   const rows = await db<ListRow[]>`
-    SELECT c.id, c.kind, c.name, c.last_message_at, c.dissolved_at IS NOT NULL AS dissolved,
+    SELECT c.id, c.kind, c.name, c.last_message_at, c.dissolved_at IS NOT NULL AS dissolved, m.pinned, m.muted,
            (SELECT count(*) FROM oa_im_members x WHERE x.conversation_id = c.id AND x.left_at IS NULL)::int AS member_count,
            peer.staff_id AS peer_id, ps.display_name AS peer_name,
            lm.kind AS lm_kind, lm.body AS lm_body, lm.revoked_at IS NOT NULL AS lm_revoked, ls.display_name AS lm_sender, la.file_name AS lm_file,
            (SELECT count(*) FROM oa_im_messages u
-            WHERE u.conversation_id = c.id AND u.id > m.last_read_message_id AND u.sender_id <> ${me} AND u.kind <> 'system')::int AS unread,
+            WHERE u.conversation_id = c.id AND u.id > GREATEST(m.last_read_message_id, m.cleared_message_id) AND u.sender_id <> ${me} AND u.kind <> 'system')::int AS unread,
            EXISTS (SELECT 1 FROM oa_im_messages u
-                   WHERE u.conversation_id = c.id AND u.id > m.last_read_message_id AND u.sender_id <> ${me} AND u.revoked_at IS NULL
+                   WHERE u.conversation_id = c.id AND u.id > GREATEST(m.last_read_message_id, m.cleared_message_id) AND u.sender_id <> ${me} AND u.revoked_at IS NULL
                      AND (u.mention_all OR ${me}::bigint = ANY(u.mentions))) AS mentioned
     FROM oa_im_members m
     JOIN oa_im_conversations c ON c.id = m.conversation_id
     LEFT JOIN LATERAL (SELECT staff_id FROM oa_im_members WHERE conversation_id = c.id AND staff_id <> ${me} ORDER BY staff_id LIMIT 1) peer ON c.kind = 'direct'
     LEFT JOIN staff ps ON ps.id = peer.staff_id
-    LEFT JOIN oa_im_messages lm ON lm.id = c.last_message_id
+    LEFT JOIN oa_im_messages lm ON lm.id = c.last_message_id AND lm.id > m.cleared_message_id
+      AND NOT EXISTS (SELECT 1 FROM oa_im_message_hides h WHERE h.staff_id = ${me} AND h.message_id = lm.id)
     LEFT JOIN staff ls ON ls.id = lm.sender_id
     LEFT JOIN oa_attachments la ON la.id = lm.attachment_id
     WHERE m.staff_id = ${me} AND m.left_at IS NULL
+      -- 删除聊天（CH2）：会话的最新一条还没超过删除时的那一条就不在我的列表里
+      AND (m.hidden_message_id IS NULL OR c.last_message_id > m.hidden_message_id)
       ${
         like
           ? db`AND (c.name ILIKE ${like} OR ps.display_name ILIKE ${like}
@@ -218,8 +269,12 @@ async function listConversations(db: Db, me: number, q: string | undefined): Pro
                                WHERE t.conversation_id = c.id AND t.kind = 'text' AND t.revoked_at IS NULL AND t.body ILIKE ${like}))`
           : db``
       }
-    ORDER BY c.last_message_at DESC, c.id DESC
+    ORDER BY m.pinned DESC, c.last_message_at DESC, c.id DESC
     LIMIT 200`;
+  const avatars = await avatarUrls(
+    db,
+    rows.filter((r) => r.peerId !== null).map((r) => Number(r.peerId)),
+  );
   const items = rows.map(
     (r): ImConversationItem => ({
       id: Number(r.id),
@@ -232,24 +287,29 @@ async function listConversations(db: Db, me: number, q: string | undefined): Pro
       unread: r.unread,
       mentioned: r.mentioned,
       dissolved: r.dissolved,
+      pinned: r.pinned,
+      muted: r.muted,
+      avatarUrl: r.peerId === null ? null : (avatars.get(Number(r.peerId)) ?? null),
     }),
   );
-  // 未读合计按全部会话算（列表只给最近 200 个，不能拿它加，Codex 审查 15f56d2）
-  const [total] = await db<{ unread: number }[]>`
-    SELECT count(*)::int AS unread FROM oa_im_members m
-    JOIN oa_im_messages u ON u.conversation_id = m.conversation_id AND u.id > m.last_read_message_id AND u.sender_id <> ${me} AND u.kind <> 'system'
-    WHERE m.staff_id = ${me} AND m.left_at IS NULL`;
+  // 未读合计按全部会话算（列表只给最近 200 个，不能拿它加，Codex 审查 15f56d2）；免打扰的不算（CH3）
+  const [total] = await db<{ unread: number }[]>`${unreadTotal(db, me)}`;
   return { items, unread: total!.unread };
 }
 
 export async function detailOf(db: Db, id: number, me: number): Promise<ImConversationDetail> {
   const c = await memberOf(db, id, me);
   if (!c) throw notFound('会话不存在');
-  const members = await db<{ staffId: number; name: string; role: ImRole; source: ImMemberSource; lastRead: number }[]>`
-    SELECT m.staff_id, s.display_name AS name, m.role, m.source, m.last_read_message_id AS last_read FROM oa_im_members m JOIN staff s ON s.id = m.staff_id
+  const members = await db<{ staffId: number; name: string; role: ImRole; source: ImMemberSource; lastRead: number; pinned: boolean; muted: boolean }[]>`
+    SELECT m.staff_id, s.display_name AS name, m.role, m.source, m.last_read_message_id AS last_read, m.pinned, m.muted
+    FROM oa_im_members m JOIN staff s ON s.id = m.staff_id
     WHERE m.conversation_id = ${id} AND m.left_at IS NULL
     ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, m.joined_at, m.staff_id`;
   const peer = members.find((m) => Number(m.staffId) !== me);
+  const avatars = await avatarUrls(
+    db,
+    members.map((m) => Number(m.staffId)),
+  );
   const mine = members.find((m) => Number(m.staffId) === me);
   const [extra] = await db<{ deptKey: string | null; notice: string | null; noticeBy: string | null; noticeAt: Date | null; dissolved: boolean }[]>`
     SELECT c.dept_key, c.notice, ns.display_name AS notice_by, c.notice_at, c.dissolved_at IS NOT NULL AS dissolved
@@ -258,12 +318,14 @@ export async function detailOf(db: Db, id: number, me: number): Promise<ImConver
     id,
     kind: c.kind,
     title: c.kind === 'group' ? (c.name ?? '') : (peer?.name ?? ''),
-    members: members.map((m) => ({ staffId: Number(m.staffId), name: m.name, role: m.role, source: m.source })),
+    members: members.map((m) => ({ staffId: Number(m.staffId), name: m.name, role: m.role, source: m.source, avatarUrl: avatars.get(Number(m.staffId)) ?? null })),
     lastReadMessageId: Number(mine?.lastRead ?? 0),
     deptKey: extra!.deptKey,
     notice: extra!.notice ? { text: extra!.notice, byName: extra!.noticeBy ?? '', at: new Date(extra!.noticeAt!).toISOString() } : null,
     dissolved: extra!.dissolved,
     myRole: mine?.role ?? 'member',
+    pinned: !!mine?.pinned,
+    muted: !!mine?.muted,
   };
 }
 
@@ -288,8 +350,17 @@ const SendInput = z.object({
   attachmentId: z.number().int().positive().nullable().default(null),
   mentions: z.array(z.number().int().positive()).max(IM_GROUP_MAX).default([]),
   mentionAll: z.boolean().default(false),
+  /** 引用回复（CH5）：同一会话里的一条 */
+  replyTo: z.number().int().positive().nullable().default(null),
 });
-const BeforeQuery = z.object({ before: z.coerce.number().int().positive().optional() });
+/** 清空、删除聊天（CH2）：清到页面上已经显示到的这一条（之后到的新消息不清）；同一位置重提结果一样 */
+const ClearInput = z.object({ upTo: z.number().int().nonnegative() });
+const BeforeQuery = z.object({
+  before: z.coerce.number().int().positive().optional(),
+  /** 查找聊天记录（CH7）：会话里文字含这几个字的，最近的 30 条 */
+  q: z.string().trim().min(1).max(30).optional(),
+});
+const PrefsInput = z.object({ pinned: z.boolean().optional(), muted: z.boolean().optional() }).refine((x) => x.pinned !== undefined || x.muted !== undefined, '要改置顶还是免打扰');
 const AfterQuery = z.object({ after: z.coerce.number().int().min(0), since: z.string().datetime({ offset: true }).optional() });
 const ReadInput = z.object({ upTo: z.number().int().min(0) });
 
@@ -298,12 +369,21 @@ export async function insertMessage(
   tx: Tx,
   conversationId: number,
   senderId: number,
-  m: { kind: ImMessageKind; body: string; attachmentId?: number | null; mentions?: number[]; mentionAll?: boolean; clientKey?: string | null; hash?: string | null },
+  m: {
+    kind: ImMessageKind;
+    body: string;
+    attachmentId?: number | null;
+    mentions?: number[];
+    mentionAll?: boolean;
+    clientKey?: string | null;
+    hash?: string | null;
+    replyTo?: number | null;
+  },
 ): Promise<number> {
   const [row] = await tx<{ id: number }[]>`
-    INSERT INTO oa_im_messages (conversation_id, sender_id, kind, body, attachment_id, mentions, mention_all, client_key, request_hash)
+    INSERT INTO oa_im_messages (conversation_id, sender_id, kind, body, attachment_id, mentions, mention_all, client_key, request_hash, reply_to_id)
     VALUES (${conversationId}, ${senderId}, ${m.kind}, ${m.body}, ${m.attachmentId ?? null}, ${m.mentions ?? []}::bigint[], ${m.mentionAll ?? false},
-            ${m.clientKey ?? null}, ${m.hash ?? null})
+            ${m.clientKey ?? null}, ${m.hash ?? null}, ${m.replyTo ?? null})
     RETURNING id`;
   const id = Number(row!.id);
   await tx`UPDATE oa_im_conversations SET last_message_id = ${id}, last_message_at = now() WHERE id = ${conversationId}`;
@@ -313,8 +393,9 @@ export async function insertMessage(
 }
 
 async function send(tx: Tx, actor: Actor, conversationId: number, input: z.infer<typeof SendInput>): Promise<{ id: number; replayed: boolean }> {
-  const { clientKey, ...rest } = input;
-  const hash = hashRequest({ conversationId, ...rest });
+  const { clientKey, replyTo, ...rest } = input;
+  // 不引用的消息照升级前的摘要算（升级前发出、结果待确认的原样重提仍认得，Codex 审查 5a07917）；引用的把被引用那条算进去
+  const hash = hashRequest(replyTo === null ? { conversationId, ...rest } : { conversationId, ...rest, replyTo });
   // 会话行锁：同一会话的消息串行（最后一条、编号顺序不乱）
   const [c] = await tx<{ kind: 'direct' | 'group'; name: string | null; dissolved: boolean }[]>`
     SELECT kind, name, dissolved_at IS NOT NULL AS dissolved FROM oa_im_conversations WHERE id = ${conversationId} FOR UPDATE`;
@@ -343,6 +424,11 @@ async function send(tx: Tx, actor: Actor, conversationId: number, input: z.infer
     mentions = rows.map((r) => Number(r.staffId)).sort((a, b) => a - b);
   }
   const mentionAll = c.kind === 'group' && input.mentionAll;
+  // 引用回复（CH5）：只能引用同一会话里的消息（系统提示不能引用）
+  if (input.replyTo !== null) {
+    const [rm] = await tx<{ conversationId: number; kind: ImMessageKind }[]>`SELECT conversation_id, kind FROM oa_im_messages WHERE id = ${input.replyTo}`;
+    if (!rm || Number(rm.conversationId) !== conversationId || rm.kind === 'system') throw unprocessable('REPLY_INVALID', '引用的消息不在这个会话里');
+  }
   const id = await insertMessage(tx, conversationId, actor.id, {
     kind: input.kind,
     body,
@@ -351,6 +437,7 @@ async function send(tx: Tx, actor: Actor, conversationId: number, input: z.infer
     mentionAll,
     clientKey,
     hash,
+    replyTo: input.replyTo,
   });
   if (input.kind !== 'text') await bindAttachments(tx, [input.attachmentId!], actor, { type: REF, id });
   // OA-15 新消息通知：其余还能用即时通讯的成员各一条，同一个会话没读的只留一条（更新时间）；不抄正文（撤回也不留原文）。
@@ -360,7 +447,7 @@ async function send(tx: Tx, actor: Actor, conversationId: number, input: z.infer
     SELECT m.staff_id, 'im_message', ${c.kind === 'group' ? `「${c.name ?? ''}」有新消息` : `${actor.displayName}发来新消息`}, '',
            ${`/oa/im/${conversationId}`}, 'oa_im_conversation', ${conversationId}
     FROM oa_im_members m JOIN staff s ON s.id = m.staff_id LEFT JOIN staff_profiles p ON p.staff_id = s.id
-    WHERE m.conversation_id = ${conversationId} AND m.left_at IS NULL AND m.staff_id <> ${actor.id} AND ${onDuty(tx)}
+    WHERE m.conversation_id = ${conversationId} AND m.left_at IS NULL AND m.staff_id <> ${actor.id} AND NOT m.muted AND ${onDuty(tx)}
     ON CONFLICT (staff_id, kind, ref_type, ref_id) WHERE read_at IS NULL AND ref_type IS NOT NULL
     DO UPDATE SET title = EXCLUDED.title, refreshed_at = now()`;
   // 被 @ 的人：站内通知（强提醒）；只发给现在还能用即时通讯的成员（改成专用账号、离职的不发，Codex 安全审查 93437a4）
@@ -402,9 +489,7 @@ export function registerOaImRoutes(app: FastifyInstance, { sql }: Deps) {
   app.get('/api/oa/im/sync', { preHandler: auth }, async (req): Promise<ImSync> => {
     const me = req.actor.id;
     const [r] = await sql<{ unread: number; lastMessageId: number; revokedAt: Date | null }[]>`
-      SELECT (SELECT count(*) FROM oa_im_members m
-              JOIN oa_im_messages u ON u.conversation_id = m.conversation_id AND u.id > m.last_read_message_id AND u.sender_id <> ${me} AND u.kind <> 'system'
-              WHERE m.staff_id = ${me} AND m.left_at IS NULL)::int AS unread,
+      SELECT (${unreadTotal(sql, me)}) AS unread,
              COALESCE((SELECT max(c.last_message_id) FROM oa_im_members m JOIN oa_im_conversations c ON c.id = m.conversation_id
                        WHERE m.staff_id = ${me} AND m.left_at IS NULL), 0)::bigint AS last_message_id,
              (SELECT max(u.revoked_at) FROM oa_im_members m JOIN oa_im_messages u ON u.conversation_id = m.conversation_id AND u.revoked_at IS NOT NULL
@@ -429,6 +514,8 @@ export function registerOaImRoutes(app: FastifyInstance, { sql }: Deps) {
         INSERT INTO oa_im_conversations (kind, direct_key, created_by) VALUES ('direct', ${key}, ${me}) ON CONFLICT (direct_key) DO NOTHING RETURNING id`;
       const convId = made ? Number(made.id) : Number((await tx<{ id: number }[]>`SELECT id FROM oa_im_conversations WHERE direct_key = ${key}`)[0]!.id);
       await tx`INSERT INTO oa_im_members (conversation_id, staff_id) VALUES (${convId}, ${me}), (${convId}, ${staffId}) ON CONFLICT DO NOTHING`;
+      // 删除过的单聊（CH2）：自己再发起就回到列表（以前的消息照旧不显示）
+      await tx`UPDATE oa_im_members SET hidden_message_id = NULL WHERE conversation_id = ${convId} AND staff_id = ${me} AND hidden_message_id IS NOT NULL`;
       return convId;
     });
     return { id };
@@ -480,7 +567,14 @@ export function registerOaImRoutes(app: FastifyInstance, { sql }: Deps) {
     const { id } = parse(idParam, req.params);
     const q = parse(BeforeQuery, req.query ?? {});
     if (!(await memberOf(sql, id, req.actor.id))) throw notFound('会话不存在');
-    const rows = await loadMessages(sql, sql`msg.conversation_id = ${id} ${q.before ? sql`AND msg.id < ${q.before}` : sql``}`, sql`msg.id DESC`, IM_PAGE + 1);
+    const like = q.q ? `%${q.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
+    const rows = await loadMessages(
+      sql,
+      sql`msg.conversation_id = ${id} AND ${visibleTo(sql, req.actor.id)} ${q.before ? sql`AND msg.id < ${q.before}` : sql``}
+          ${like ? sql`AND msg.kind = 'text' AND msg.revoked_at IS NULL AND msg.body ILIKE ${like}` : sql``}`,
+      sql`msg.id DESC`,
+      IM_PAGE + 1,
+    );
     const now = (await sql<{ now: Date }[]>`SELECT now()`)[0]!.now;
     return { messages: rows.slice(0, IM_PAGE).reverse(), hasMore: rows.length > IM_PAGE, syncedAt: new Date(now).toISOString(), reads: await readsOf(sql, id, req.actor.id) };
   });
@@ -491,7 +585,7 @@ export function registerOaImRoutes(app: FastifyInstance, { sql }: Deps) {
     const { after, since } = parse(AfterQuery, req.query ?? {});
     if (!(await memberOf(sql, id, req.actor.id))) throw notFound('会话不存在');
     const now = (await sql<{ now: Date }[]>`SELECT now()`)[0]!.now;
-    const messages = await loadMessages(sql, sql`msg.conversation_id = ${id} AND msg.id > ${after}`, sql`msg.id`, 200);
+    const messages = await loadMessages(sql, sql`msg.conversation_id = ${id} AND msg.id > ${after} AND ${visibleTo(sql, req.actor.id)}`, sql`msg.id`, 200);
     // 撤回按「上次同步到什么时候」续传：页面在后台、断网好几分钟回来也补得上（Codex 审查 accf8fb）
     const revoked = await sql<{ id: number }[]>`
       SELECT id FROM oa_im_messages WHERE conversation_id = ${id} AND revoked_at IS NOT NULL AND id <= ${after}
@@ -583,5 +677,51 @@ export function registerOaImRoutes(app: FastifyInstance, { sql }: Deps) {
       return m;
     });
     return { lastReadMessageId: Number(m.lastRead) };
+  });
+
+  /**
+   * 删除聊天、清空聊天记录（CH2，只对自己）：以前的消息对我不再显示（清空、删除到会话现在的最新一条），一并算已读、清掉这个会话给我的提醒。
+   * 删除聊天还把会话从我的列表里拿掉，之后有新消息重新出现；群聊删了照旧是成员。先对会话行加共享锁（与发消息串行，Codex 审查 38e6250 同一个道理）
+   */
+  // 清到哪一条由页面给（页面上已经显示到的最后一条），不拿服务端现在的最新一条：结果不确定原样重提时，期间来的新消息不会被一起清掉、标成已读
+  // （Codex 审查 5a07917）。位置只往后挪（GREATEST），同一位置重提、旧位置晚到都不改变结果
+  const clearFor = async (id: number, me: number, hide: boolean, asked: number) =>
+    sql.begin(async (tx) => {
+      const [c] = await tx<{ last: number | null }[]>`SELECT last_message_id AS last FROM oa_im_conversations WHERE id = ${id} FOR SHARE`;
+      const upTo = Math.min(asked, Number(c?.last ?? 0));
+      const [m] = await tx`
+        UPDATE oa_im_members SET cleared_message_id = GREATEST(cleared_message_id, ${upTo}),
+               last_read_message_id = GREATEST(last_read_message_id, ${upTo})
+               ${hide ? tx`, hidden_message_id = GREATEST(COALESCE(hidden_message_id, 0), ${upTo})` : tx``}
+        WHERE conversation_id = ${id} AND staff_id = ${me} AND left_at IS NULL RETURNING 1`;
+      if (!c || !m) throw notFound('会话不存在');
+      await tx`
+        UPDATE oa_notifications n SET read_at = now()
+        WHERE n.staff_id = ${me} AND n.kind = 'im_message' AND n.read_at IS NULL
+          AND ((n.ref_type = 'oa_im_conversation' AND n.ref_id = ${id})
+               OR (n.ref_type = 'oa_im_message' AND n.ref_id IN (SELECT msg.id FROM oa_im_messages msg WHERE msg.conversation_id = ${id} AND msg.id <= ${upTo})))`;
+      return { ok: true as const };
+    });
+  app.post('/api/oa/im/conversations/:id/hide', { preHandler: auth }, async (req) => clearFor(parse(idParam, req.params).id, req.actor.id, true, parse(ClearInput, req.body).upTo));
+  app.post('/api/oa/im/conversations/:id/clear', { preHandler: auth }, async (req) => clearFor(parse(idParam, req.params).id, req.actor.id, false, parse(ClearInput, req.body).upTo));
+
+  // 置顶、免打扰（CH3，只对自己）：给哪个改哪个
+  app.put('/api/oa/im/conversations/:id/prefs', { preHandler: auth }, async (req): Promise<ImPrefs> => {
+    const { id } = parse(idParam, req.params);
+    const p = parse(PrefsInput, req.body);
+    const [m] = await sql<ImPrefs[]>`
+      UPDATE oa_im_members SET pinned = COALESCE(${p.pinned ?? null}::boolean, pinned), muted = COALESCE(${p.muted ?? null}::boolean, muted)
+      WHERE conversation_id = ${id} AND staff_id = ${req.actor.id} AND left_at IS NULL RETURNING pinned, muted`;
+    if (!m) throw notFound('会话不存在');
+    return { pinned: m.pinned, muted: m.muted };
+  });
+
+  // 删除一条消息（CH4，只删自己看到的，别人不受影响）；已经删过的照常成功
+  app.post('/api/oa/im/messages/:id/hide', { preHandler: auth }, async (req): Promise<{ ok: true }> => {
+    const { id } = parse(idParam, req.params);
+    const [m] = await sql<{ conversationId: number }[]>`SELECT conversation_id FROM oa_im_messages WHERE id = ${id}`;
+    if (!m || !(await memberOf(sql, Number(m.conversationId), req.actor.id))) throw notFound('消息不存在');
+    await sql`INSERT INTO oa_im_message_hides (staff_id, message_id) VALUES (${req.actor.id}, ${id}) ON CONFLICT DO NOTHING`;
+    return { ok: true };
   });
 }
