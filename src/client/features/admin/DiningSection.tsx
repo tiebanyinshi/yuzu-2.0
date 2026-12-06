@@ -45,6 +45,7 @@ import { roomTypeText, RoomTypesCard } from './RoomTypesCard';
 import { MAX_RETURN_WINDOW_MINUTES } from '@shared/dining-v8224';
 import { MealPeriodsEditor, mealPeriodsProblem } from './MealPeriodsEditor';
 import { BuffetTraysCard } from './BuffetTraysCard';
+import { PrepItemsCard } from './PrepItemsCard';
 
 const adminKey = ['admin', 'dining'] as const;
 const useDiningAdmin = () => useQuery({ queryKey: adminKey, queryFn: () => api.get<DiningAdmin>('/api/admin/dining') });
@@ -69,6 +70,7 @@ export function DiningSection() {
         <GroupStationsSection />
         <ItemsCard />
         <BuffetTraysCard />
+        <PrepItemsCard />
         <RoomOrderConfigCard />
       </SubPane>
       <SubPane tab="tables" className="space-y-5">

@@ -33,6 +33,7 @@ import { cn, isTypingTarget } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
+import { WasteQuickButton } from '../dining/KitchenWaste';
 import { kitchenKey, menuKey, tablesKey, useKitchenBoard, useServerNow } from '../dining/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { orderCardLookup } from './orderDeskCard';
@@ -815,6 +816,10 @@ export function KitchenDeskPage() {
             </button>
           ))}
         </div>
+        {/* 损耗快记（8.4.2）：剩菜、变质、做坏掉了…… */}
+        <span className="ml-auto">
+          <WasteQuickButton />
+        </span>
       </header>
       <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：标题行、说明、页签、表或格子 */}

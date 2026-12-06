@@ -4,8 +4,9 @@
 
 import { useCallback, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { ChefHat, Citrus, CupSoda, LayoutGrid, Soup, UtensilsCrossed } from 'lucide-react';
+import { ChefHat, Citrus, CupSoda, Hourglass, LayoutGrid, Recycle, Soup, UtensilsCrossed } from 'lucide-react';
 import type { KitchenBoard } from '@shared/dining';
+import type { PrepItem, WasteDay } from '@shared/kitchen-waste';
 import { summarizeKitchen, type BarLoad, type BuffetTray, type KitchenHeadcount, type StationLoad } from '@shared/kitchen-overview';
 import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
@@ -14,6 +15,8 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Skeleton } from '../../components/ui';
 import { BuffetTrays } from './BuffetTrays';
 import { diningTabPath } from './diningTabs';
+import { WastePanelBody } from './KitchenWaste';
+import { PrepBoard } from './PrepBoard';
 
 const TONE = { fresh: 'bg-pine', aging: 'bg-yuzu', late: 'bg-clay' } as const;
 const AGING_LABEL = { fresh: '还早', aging: '快到了', late: '超时' } as const;
@@ -213,6 +216,8 @@ export function OverviewTab() {
   const board = usePolled<KitchenBoard>('/api/kitchen', 10_000);
   const heads = usePolled<KitchenHeadcount>('/api/kitchen/headcount', 30_000);
   const trays = usePolled<BuffetTray[]>('/api/kitchen/trays', 15_000);
+  const prep = usePolled<PrepItem[]>('/api/kitchen/prep', 30_000);
+  const waste = usePolled<WasteDay>('/api/kitchen/waste', 60_000);
 
   if (board.failed) {
     return (
@@ -228,6 +233,7 @@ export function OverviewTab() {
   const making = sum ? sum.stations.reduce((n, s) => n + s.fresh + s.aging + s.late, 0) : 0;
   const late = sum ? sum.stations.reduce((n, s) => n + s.late, 0) : 0;
   const max = sum ? Math.max(1, ...sum.stations.map((s) => s.fresh + s.aging + s.late)) : 1;
+  const now = b ? new Date(b.serverTime).getTime() : Date.now();
 
   return (
     <div className="mx-auto grid max-w-[1440px] gap-6 p-5 md:p-7 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" data-testid="kitchen-overview">
@@ -296,6 +302,19 @@ export function OverviewTab() {
             </div>
           )}
         </Panel>
+
+        {/* 备菜到期（8.4.2）：后台加了备菜才有这一块 */}
+        {prep.data && prep.data.length > 0 && (
+          <Panel
+            icon={<Hourglass className="size-5" />}
+            title="备菜"
+            to="/admin/dining/stations"
+            testId="overview-prep"
+            aside={<span className="text-[12px] text-ink-3">点一格：做好一批、用完、倒掉</span>}
+          >
+            <PrepBoard items={prep.data} now={now} onChange={prep.setData} />
+          </Panel>
+        )}
       </div>
 
       <div className="min-w-0 space-y-6">
@@ -311,9 +330,12 @@ export function OverviewTab() {
                 testId="overview-trays"
                 aside={<span className="text-[12px] text-ink-3">点一下：低了 ↔ 补满了</span>}
               >
-                <BuffetTrays trays={trays.data} now={b ? new Date(b.serverTime).getTime() : Date.now()} onChange={trays.setData} />
+                <BuffetTrays trays={trays.data} now={now} onChange={trays.setData} />
               </Panel>
             )}
+            <Panel icon={<Recycle className="size-5" />} title="损耗" to={diningTabPath('overview')} testId="overview-waste" aside={<span className="text-[12px] text-ink-3">点原因，记一笔</span>}>
+              <WastePanelBody day={waste.data} failed={waste.failed} retry={waste.retry} onChange={waste.setData} />
+            </Panel>
             {heads.data.canteen && <CanteenPanel c={heads.data.canteen} />}
           </>
         ) : heads.failed ? (
