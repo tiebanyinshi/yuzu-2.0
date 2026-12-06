@@ -523,7 +523,10 @@ function TodayTab({ opts }: { opts: CostCardOptions }) {
   const [open, setOpen] = useState<CostCard | null>(null);
   const [issuing, setIssuing] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: key });
-  const voider = useVoid(() => setOpen(null), () => void refresh());
+  const voider = useVoid(
+    () => setOpen(null),
+    () => void refresh(),
+  );
   const me = session.staff.id;
   const cards = (day.data?.cards ?? []).filter((c) =>
     scope === 'mine' ? c.createdById === me : scope === 'dept' ? c.createdById !== me && (opts.myBoard === null || c.board === opts.myBoard) : true,

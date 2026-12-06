@@ -68,20 +68,28 @@ test.describe('成本卡：作废的结果待确认', () => {
     await startVoid(page, lost, '重复建了');
     const refreshes: string[] = [];
     let confirmed = false;
-    await page.route('**/api/erp/ops/*?type=cost_card_void', async (route) => {
-      const response = await route.fetch();
-      const result = (await response.json()) as { found: boolean };
-      confirmed = result.found;
-      await route.fulfill({ response });
-    }, { times: 1 });
+    await page.route(
+      '**/api/erp/ops/*?type=cost_card_void',
+      async (route) => {
+        const response = await route.fetch();
+        const result = (await response.json()) as { found: boolean };
+        confirmed = result.found;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
     await page.route('**/api/erp/cost-cards/day', async (route) => {
       refreshes.push(confirmed ? 'confirmed' : 'premature');
       await route.continue();
     });
-    await page.route('**/api/erp/cost-cards/*/void', async (route) => {
-      await route.fetch();
-      await route.fulfill({ status: 502, body: 'bad gateway' });
-    }, { times: 1 });
+    await page.route(
+      '**/api/erp/cost-cards/*/void',
+      async (route) => {
+        await route.fetch();
+        await route.fulfill({ status: 502, body: 'bad gateway' });
+      },
+      { times: 1 },
+    );
     await page.getByTestId('cc-void-dialog-confirm').click();
     await expect(page.getByText('这张卡还不确定作废了没有').first()).toBeVisible();
     // 页面上方「结果待确认」一拿到这一笔就先查回：服务器上已经作废了，提示查回、不用再操作
