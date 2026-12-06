@@ -115,6 +115,7 @@ const PettyAccountsPage = lazyPage(() => import('./features/expenses/PettyAccoun
 const BudgetsPage = lazyPage(() => import('./features/expenses/BudgetsPage').then((m) => m.BudgetsPage));
 const AssetsPage = lazyPage(() => import('./features/assets/AssetsPage').then((m) => m.AssetsPage));
 const LinenPage = lazyPage(() => import('./features/linen/LinenPage').then((m) => m.LinenPage));
+const CostCardsPage = lazyPage(() => import('./features/cost-cards/CostCardsPage').then((m) => m.CostCardsPage));
 const PettyUsesPage = lazyPage(() => import('./features/expenses/PettyUsesPage').then((m) => m.PettyUsesPage));
 const AssetLabelsPrintPage = lazyPage(() => import('./features/assets/AssetLabelsPrintPage').then((m) => m.AssetLabelsPrintPage));
 const ReceivablesPage = lazyPage(() => import('./features/receivables/ReceivablesPage').then((m) => m.ReceivablesPage));
@@ -490,6 +491,8 @@ const router = createBrowserRouter([
           { path: 'assets', element: <AssetsPage /> },
           // 布草洗涤（8.0.20）
           { path: 'linen', element: <LinenPage /> },
+          // 成本卡系统（店主 2026-12-06，docs/COST_CARDS.md）：建单 / 当日汇总 / 历史三个页签
+          { path: 'cost-cards/:tab?', element: <CostCardsPage /> },
           { path: 'petty', element: <PettyPage /> },
           { path: 'petty/accounts', element: <PettyAccountsPage /> },
           // 备用金申用（8.1.42 并进备用金，docs/V8142_PETTY.md）；/erp/pool 是 8.1.9–8.1.41 的旧地址，收藏的链接转过来

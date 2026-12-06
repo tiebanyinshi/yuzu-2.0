@@ -1,0 +1,75 @@
+// 成本卡系统第一批（docs/COST_CARDS.md）浏览器验收：作废没收到结果时进「结果待确认」（Codex 审查 #266 第 2 轮）。可重复执行（品名带这一次的时间）。
+// 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026。
+//   · 作废已经生效、回复丢了（服务器回 502）：「结果待确认」先自动查回，提示「作废成本卡已登记」，卡显示已作废；
+//   · 作废请求没到服务器（网关回 504）：刷新页面「结果待确认」里还有这一笔，按原内容重新提交以后卡显示已作废、只作废一次。
+import { randomUUID } from 'node:crypto';
+import { expect, test, type Page } from '@playwright/test';
+import { passPortal } from './portal';
+
+const PASSWORD = 'yuzu2026';
+const stamp = String(Date.now()).slice(-6);
+
+async function login(page: Page, username = 'linlan') {
+  await page.goto('/login');
+  await page.fill('#username', username);
+  await page.fill('#password', PASSWORD);
+  await page.getByRole('button', { name: '登录' }).click();
+  await passPortal(page);
+}
+
+/** 用接口建一张卡，返回卡号 */
+async function makeCard(page: Page, name: string): Promise<string> {
+  const opts = (await (await page.request.get('/api/erp/cost-cards/options')).json()) as { materials: { id: number }[] };
+  const r = await page.request.post('/api/erp/cost-cards', {
+    data: { clientKey: randomUUID(), board: 'daily', name, lines: [{ materialId: opts.materials[0]!.id, qtyMilli: 1000 }] },
+  });
+  expect(r.ok()).toBe(true);
+  return ((await r.json()) as { card: { cardNo: string } }).card.cardNo;
+}
+
+async function startVoid(page: Page, cardNo: string, reason: string) {
+  await page.goto('/erp/cost-cards/today');
+  await page.getByTestId(`cc-row-${cardNo}`).click();
+  await page.getByTestId('cc-void').click();
+  await page.getByTestId('cc-void-dialog-reason').fill(reason);
+}
+
+test.describe('成本卡：作废的结果待确认', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
+
+  test('作废生效但回复丢了：自动查回；没到服务器的：原样重提只作废一次', async ({ page }) => {
+    await login(page);
+
+    // ① 服务器作废了、回复丢了
+    const lost = await makeCard(page, `回复丢了${stamp}`);
+    await startVoid(page, lost, '重复建了');
+    await page.route('**/api/erp/cost-cards/*/void', async (route) => {
+      await route.fetch();
+      await route.fulfill({ status: 502, body: 'bad gateway' });
+    });
+    await page.getByTestId('cc-void-dialog-confirm').click();
+    await expect(page.getByText('这张卡还不确定作废了没有').first()).toBeVisible();
+    await page.unroute('**/api/erp/cost-cards/*/void');
+    // 页面上方「结果待确认」一拿到这一笔就先查回：服务器上已经作废了，提示查回、不用再操作
+    await expect(page.getByText('已查回：作废成本卡已登记').first()).toBeVisible();
+    await expect(page.getByTestId('erp-pending')).toHaveCount(0);
+    await expect(page.getByTestId(`cc-row-${lost}`)).toContainText('已作废');
+
+    // ② 请求没到服务器
+    const cut = await makeCard(page, `断网${stamp}`);
+    await startVoid(page, cut, '写错了');
+    // 服务器没收到（网关回 504）：查回查不到，留在「结果待确认」里
+    await page.route('**/api/erp/cost-cards/*/void', (route) => route.fulfill({ status: 504, body: 'gateway timeout' }));
+    await page.getByTestId('cc-void-dialog-confirm').click();
+    await expect(page.getByText('这张卡还不确定作废了没有').first()).toBeVisible();
+    await page.unroute('**/api/erp/cost-cards/*/void');
+    await page.reload();
+    const pending = page.getByTestId('erp-pending');
+    await expect(pending).toContainText(`作废成本卡 ${cut}`);
+    await pending.getByTestId('erp-pending-resend').click();
+    await expect(pending).toHaveCount(0);
+    await expect(page.getByTestId(`cc-row-${cut}`)).toContainText('已作废');
+    const day = (await (await page.request.get('/api/erp/cost-cards/day')).json()) as { cards: { cardNo: string; voided: { reason: string } | null }[] };
+    expect(day.cards.find((c) => c.cardNo === cut)?.voided?.reason).toBe('写错了');
+  });
+});
