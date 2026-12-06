@@ -31,6 +31,7 @@ import { fitsDecimals } from '@shared/quantity';
 import { guard, guardAny } from '../auth/guard';
 import type { Db, Tx } from '../db';
 import type { Actor, Deps } from '../lib/context';
+import { writeAudit } from '../lib/audit';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { lockOpKey } from '../lib/fences';
 import { currentStoreId } from '../lib/store-context';
@@ -223,16 +224,25 @@ export async function recordWaste(deps: Deps, raw: unknown, actor: Actor): Promi
 }
 
 /** 作废一条损耗：只能是今天（营业日）的；扣的料一起冲回。已经作废的再点照旧返回 */
-export async function voidWaste(deps: Deps, id: number, raw: unknown, actor: Actor): Promise<void> {
+export async function voidWaste(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string): Promise<void> {
   const { reason } = parse(z.object({ reason: z.string('请写撤销的原因').trim().min(1, '请写撤销的原因').max(MAX_WASTE_VOID_REASON, `原因最多 ${MAX_WASTE_VOID_REASON} 个字`) }), raw);
   await deps.sql.begin(async (tx) => {
-    const [w] = await tx<{ businessDate: string; voidedAt: string | null }[]>`
-      SELECT business_date::text AS business_date, voided_at FROM kitchen_waste WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+    const [w] = await tx<{ businessDate: string; voidedAt: string | null; name: string; reason: string; qtyMilli: number; unit: string }[]>`
+      SELECT business_date::text AS business_date, voided_at, name, reason, qty_milli, unit FROM kitchen_waste WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     if (!w) throw notFound('没有这条损耗');
     if (w.voidedAt) return;
     if (w.businessDate !== (await businessDate(tx, deps, new Date()))) throw conflict('WASTE_PAST_DAY', '只能撤销今天记的损耗；之前的请到库存另开单据');
-    await reverseWasteUsage(tx, id);
+    const reversed = await reverseWasteUsage(tx, id);
     await tx`UPDATE kitchen_waste SET voided_at = now(), voided_by = ${actor.id}, void_reason = ${reason} WHERE id = ${id}`;
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'kitchen_waste_void',
+      targetType: 'kitchen_waste',
+      targetId: id,
+      detail: { name: w.name, wasteReason: w.reason, qtyMilli: Number(w.qtyMilli), unit: w.unit, reason, reversedLines: reversed },
+      ip,
+      businessDate: w.businessDate,
+    });
   });
 }
 
@@ -321,7 +331,7 @@ export function registerKitchenWasteRoutes(app: FastifyInstance, deps: Deps) {
     return wasteDay(sql, deps, req.actor!);
   });
   app.post('/api/kitchen/waste/:id/void', { preHandler: guardAny(...KITCHEN) }, async (req) => {
-    await voidWaste(deps, idOf(req.params), req.body, req.actor!);
+    await voidWaste(deps, idOf(req.params), req.body, req.actor!, req.ip);
     return wasteDay(sql, deps, req.actor!);
   });
 

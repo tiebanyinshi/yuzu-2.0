@@ -8,6 +8,7 @@ import { MAX_PREP_NAME, MAX_SHELF_MINUTES, MIN_SHELF_MINUTES, PREP_PRESETS, shel
 import { api, errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
+import { QtyInput } from '../../components/QtyInput';
 import { Badge, Button, Card, Field, Input, SectionTitle, Select, Skeleton } from '../../components/ui';
 
 const key = ['admin', 'dining', 'prep'] as const;
@@ -17,23 +18,16 @@ const UNIT_LABEL: Record<Unit, string> = { min: '分钟', hour: '小时', day: '
 const split = (minutes: number): { n: number; unit: Unit } =>
   minutes % 1440 === 0 ? { n: minutes / 1440, unit: 'day' } : minutes % 60 === 0 ? { n: minutes / 60, unit: 'hour' } : { n: minutes, unit: 'min' };
 
-/** 能放多久：数 + 单位 */
-function ShelfInput({ value, onChange, id }: { value: number; onChange: (minutes: number) => void; id?: string }) {
+/** 每种单位最多填几：分钟 99（再长改用小时）、小时 99（再长改用天）、天 7 */
+const MAX_N: Record<Unit, number> = { min: 99, hour: 99, day: 7 };
+
+/** 能放多久：数（公共的数量输入）+ 单位 */
+function ShelfInput({ value, onChange, label }: { value: number; onChange: (minutes: number) => void; label: string }) {
   const { n, unit } = split(value);
   return (
     <span className="inline-flex items-center gap-1.5">
-      <Input
-        id={id}
-        type="number"
-        inputMode="numeric"
-        min={1}
-        value={n}
-        onChange={(e) => onChange(Math.max(1, Math.floor(Number(e.target.value) || 1)) * FACTOR[unit])}
-        className="w-20"
-        fullWidth={false}
-        aria-label="能放多久"
-      />
-      <Select value={unit} onChange={(e) => onChange(n * FACTOR[e.target.value as Unit])} fullWidth={false} aria-label="单位">
+      <QtyInput value={Math.min(n, MAX_N[unit])} max={MAX_N[unit]} onChange={(next) => onChange(next * FACTOR[unit])} label={label} />
+      <Select value={unit} onChange={(e) => onChange(Math.min(n, MAX_N[e.target.value as Unit]) * FACTOR[e.target.value as Unit])} fullWidth={false} aria-label={`${label}的单位`}>
         {(Object.keys(FACTOR) as Unit[]).map((u) => (
           <option key={u} value={u}>
             {UNIT_LABEL[u]}
@@ -76,7 +70,8 @@ export function PrepItemsCard() {
     const n = name.trim();
     if (!n) return setError('请填备菜名，例如「切好的西瓜」');
     if (!valid(shelf)) return setError(`能放多久要在 ${MIN_SHELF_MINUTES} 分钟到 7 天之间`);
-    if (await call('new', () => api.post<PrepItem[]>('/api/admin/dining/prep-items', { name: n, shelfMinutes: shelf, sortOrder: items.length }))) setName('');
+    // 请求在路上时又改了名字的，回来不清掉新输入
+    if (await call('new', () => api.post<PrepItem[]>('/api/admin/dining/prep-items', { name: n, shelfMinutes: shelf, sortOrder: items.length }))) setName((cur) => (cur.trim() === n ? '' : cur));
   };
   const update = (p: PrepItem, patch: Partial<Pick<PrepItem, 'shelfMinutes' | 'active'>>) =>
     call(p.id, () => api.put<PrepItem[]>(`/api/admin/dining/prep-items/${p.id}`, { name: p.name, sortOrder: p.sortOrder, shelfMinutes: p.shelfMinutes, active: p.active, ...patch }));
@@ -109,8 +104,8 @@ export function PrepItemsCard() {
           <Field label="备菜名" htmlFor="prep-name" error={error} className="min-w-[12rem] flex-1">
             <Input id="prep-name" value={name} maxLength={MAX_PREP_NAME} onChange={(e) => setName(e.target.value)} data-testid="dining-prep-name" />
           </Field>
-          <Field label="能放多久" htmlFor="prep-shelf">
-            <ShelfInput id="prep-shelf" value={shelf} onChange={setShelf} />
+          <Field label="能放多久">
+            <ShelfInput value={shelf} onChange={setShelf} label="新备菜能放多久" />
           </Field>
           <Button icon={<Plus className="size-4" />} loading={busy === 'new'} onClick={() => void add()} data-testid="dining-prep-add">
             加备菜
@@ -130,7 +125,7 @@ export function PrepItemsCard() {
                 {!p.active && <Badge tone="clay">已停用</Badge>}
                 {editable && p.active ? (
                   <>
-                    <ShelfInput value={draft ?? p.shelfMinutes} onChange={(m) => setDrafts((d) => ({ ...d, [p.id]: m }))} />
+                    <ShelfInput value={draft ?? p.shelfMinutes} onChange={(m) => setDrafts((d) => ({ ...d, [p.id]: m }))} label={`${p.name}能放多久`} />
                     {changed && (
                       <Button
                         size="sm"

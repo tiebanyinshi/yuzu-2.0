@@ -305,7 +305,7 @@ export function WasteDialog({ reason, onClose, onSaved }: { reason: WasteReason 
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
             <Input value={term} onChange={(e) => setTerm(e.target.value)} placeholder="找一找" className="pl-9" aria-label="找一找" />
           </label>
-          <ul className="grid max-h-[40vh] grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-2 overflow-y-auto overscroll-contain" data-testid="waste-choices">
+          <ul className="grid max-h-[40dvh] grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-2 overflow-y-auto overscroll-contain" data-testid="waste-choices">
             {choices.length === 0 ? (
               <li className="col-span-full py-6 text-center text-[13px] text-ink-3">{subject === 'item' ? '没有进厨房或设了用料的菜' : '没有能选的'}</li>
             ) : (
