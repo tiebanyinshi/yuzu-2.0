@@ -110,13 +110,15 @@ for (const f of files) {
 const ran = sum.expected + sum.skipped + sum.unexpected + sum.flaky;
 const nameOf = Object.fromEntries(shards.map((s) => [s.id, s.name]));
 
+const skippedProjects = plan.e2e?.skippedProjects ?? [];
+const modeLabel = plan.mode === 'draft' ? '草稿快检' : plan.e2e.all ? '全量' : skippedProjects.length ? `按改动/跳过平板（${skippedProjects.join('、')}）` : '按改动挑选';
 const lines = [
   '| 通道 | 通过 | 跳过（按尺寸，设计如此） | 失败 | 重试后通过 | 应跑 | 用时（秒） |',
   '| --- | --- | --- | --- | --- | --- | --- |',
   ...rows.map((r) => `| ${nameOf[r.id] ?? r.id} | ${r.expected} | ${r.skipped} | ${r.unexpected} | ${r.flaky} | ${expectedById[r.id] ?? '—'} | ${r.seconds} |`),
   `| **合计** | **${sum.expected}** | **${sum.skipped}** | **${sum.unexpected}** | **${sum.flaky}** | **${expected}** | |`,
   '',
-  `测试计划：${plan.e2e.all ? '全量' : '按改动挑选'}，${shards.length} 条通道（${plan.shards.e2eJobs?.length ?? shards.length} 台机器）；应跑 ${expected} 项，各条合计跑过 ${ran} 项${precomputed ? '（复用 plan 阶段 --list 清单并逐单元核对）' : ''}`,
+  `测试计划：${modeLabel}，${shards.length} 条通道（${plan.shards.e2eJobs?.length ?? shards.length} 台机器）；应跑 ${expected} 项，各条合计跑过 ${ran} 项${precomputed ? '（复用 plan 阶段 --list 清单并逐单元核对）' : ''}`,
 ];
 
 const problems = [];
