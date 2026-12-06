@@ -1,5 +1,5 @@
 <view class="page {{large ? 'large-text' : ''}}">
-  <nav-bar title="通讯录" />
+  <nav-bar title="{{q ? '通讯录' : title}}" />
   <view class="gutter">
     <view class="search">
       <image class="search-icon" src="/assets/icons/search.png" />
@@ -8,9 +8,10 @@
     </view>
   </view>
   <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{state === 'empty' ? (q ? '没有搜到' : '通讯录还是空的') : ''}}" message="{{state === 'empty' ? (q ? '换个字试试' : '') : error}}" bindretry="onRetry" />
-  <view wx:else>
-    <view wx:for="{{groups}}" wx:for-item="g" wx:key="key" class="gutter section">
-      <view class="section-head"><view class="section-title">{{g.name}}</view><view class="head-right"><view wx:if="{{g.chat}}" class="link dept-chat" data-key="{{g.key}}" bindtap="onDeptChat" aria-role="button">{{g.chat === 'open' ? '进部门群' : '建部门群'}}</view><view class="t-caption num">{{g.people.length}} 人</view></view></view>
+  <!-- 搜索：不分层，按部门分组 -->
+  <view wx:elif="{{q}}">
+    <view wx:for="{{groups}}" wx:for-item="g" wx:for-index="gi" wx:key="key" class="gutter section">
+      <view class="section-head"><view class="section-title">{{g.name}}</view><view class="t-caption num">{{g.people.length}} 人</view></view>
       <view class="card list">
         <view wx:for="{{g.people}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-phone="{{item.phone}}" data-callable="{{item.callable}}" data-name="{{item.name}}" data-id="{{item.id}}" bindtap="onCall" aria-role="button">
           <view class="avatar">{{item.initial}}</view>
@@ -23,4 +24,41 @@
       </view>
     </view>
   </view>
+  <!-- 按层级：路径、下级部门、这一层的人 -->
+  <view wx:else>
+    <view wx:if="{{level.crumbs.length > 1}}" class="gutter crumbs">
+      <block wx:for="{{level.crumbs}}" wx:key="key">
+        <text wx:if="{{index > 0}}" class="crumb-sep">›</text>
+        <text class="crumb {{index === level.crumbs.length - 1 ? 'on' : ''}}" data-index="{{index}}" bindtap="onCrumb">{{item.name}}</text>
+      </block>
+    </view>
+    <view wx:if="{{level.subs.length}}" class="gutter section">
+      <view class="section-head"><view class="section-title">部门</view></view>
+      <view class="card list">
+        <view wx:for="{{level.subs}}" wx:key="key" class="row" hover-class="row-pressed" hover-stay-time="120" data-key="{{item.key}}" bindtap="onDept" aria-role="button" aria-label="{{item.name}}，{{item.count}} 人">
+          <view class="dept-icon"><image class="dept-icon-img" src="/assets/icons/folder.png" /></view>
+          <view class="row-main"><view class="row-title">{{item.name}}</view></view>
+          <view class="t-caption num">{{item.count}} 人</view>
+          <image class="chevron" src="/assets/icons/chevron.png" />
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{level.people.length}}" class="gutter section">
+      <view class="section-head">
+        <view class="section-title">{{level.subs.length ? '本级人员' : '成员'}}</view>
+        <view class="head-right"><view wx:if="{{level.chat}}" class="link dept-chat" data-key="{{level.key}}" bindtap="onDeptChat" aria-role="button">{{level.chat === 'open' ? '进部门群' : '建部门群'}}</view><view class="t-caption num">{{level.people.length}} 人</view></view>
+      </view>
+      <view class="card list">
+        <view wx:for="{{level.people}}" wx:key="id" class="row" hover-class="row-pressed" hover-stay-time="120" data-phone="{{item.phone}}" data-callable="{{item.callable}}" data-name="{{item.name}}" data-id="{{item.id}}" bindtap="onCall" aria-role="button">
+          <view class="avatar">{{item.initial}}</view>
+          <view class="row-main">
+            <view class="row-title">{{item.name}}<text wx:if="{{item.head}}" class="tag neutral head">主管</text></view>
+            <view class="row-sub">{{item.sub}}</view>
+          </view>
+          <view class="phone num {{item.callable ? 'callable' : ''}}">{{item.phone || '—'}}</view>
+        </view>
+      </view>
+    </view>
+  </view>
+</view>
 </view>
