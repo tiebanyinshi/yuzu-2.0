@@ -2,8 +2,10 @@
 // docs/FACE_V2.md 第 11 节，FV10–FV14）：饭堂门口终端照旧扫饭卡码，旁边加刷脸。
 //   · 谁能被认出来：员工账号对上了饭堂身份（staffmp_canteen_links）、账号与饭堂身份都在用、人脸录入（新流程）已通过、
 //     最近一次表态是同意**当前版本**的同意书（2026-12-05.2 起写进了食堂核餐这个用途）。别的人照旧扫码。
-//   · 怎么认（事务外）：终端交几帧（不转头），每帧恰好一张脸、前后不跳、开头结尾像同一个人；拿开头、结尾两帧的特征在上面那些人里找，
+//   · 怎么认（事务外）：终端交几帧（不转头），每帧跟前恰好一张脸、前后不跳、开头结尾像同一个人；拿开头、结尾两帧的特征在上面那些人里找，
 //     每人取两帧里低的那个分数；第一名要过门槛（CANTEEN_FACE.minScore 与打卡门槛里大的那个），且比第二名高出 minMargin。
+//     「跟前」（8.4.x 自动刷脸，FV21）：认的是最大的那张脸（离镜头最近的人）；后面排队的小脸（宽不到它的 sideFaceRatio）不算，
+//     并排差不多大的两张脸还是「不止一个人」。
 //   · 认出来就和扫码一样记一笔（方式 face、记比对分数；一人一餐一次）。事务里先拿这个人的人脸锁、复查上面的条件（期间撤回了同意的不记）。
 //   · 画面不留（FV14）：只在内存里算，不落库、不写附件、不写日志。
 //   · 结果待确认（终端超时、断网）：终端按操作编号「确认作废」（canteen_face_fences）。作废与写打卡都先拿这个编号的咨询锁：
@@ -11,8 +13,11 @@
 //   · 服务端收到请求超过 60 秒才轮到写（模型排队太久）就不记了：人早就扫码了，免得晚到的一笔吓人（不靠它下结论）。
 // 加锁（docs/LOCKING.md「员工食堂」）：操作编号的咨询锁 → oa_face:<员工账号> 咨询锁 → 饭堂员工一行 FOR SHARE → 写打卡。
 
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { CANTEEN_FACE, CANTEEN_FACE_MISS_LABELS, type CanteenFaceAbandon, type CanteenFaceMiss, type CanteenFaceResult } from '@shared/canteen-terminal';
+import { frontFaces } from '@shared/face-detect';
 import { FACE_CONSENT_VERSION } from '@shared/oa-face';
 import type { AppConfig } from '../../config';
 import type { Db, Sql, Tx } from '../../db';
@@ -21,7 +26,9 @@ import { lockOpKey } from '../../lib/fences';
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { decryptFeature } from '../../face/crypto';
+import { modelDir } from '../../face/engine';
 import { cosine, judgeLiveness, type LivenessFrame } from '../../face/math';
+import { DET_MODEL } from '../../face/worker';
 import { FACE_MODEL, faceEngineOf, faceKeyOf, loadFaceRules, lockFaceStaff } from '../oa';
 import { commitCheckin, mealSlotAt, replayed, type CheckinRecorder } from './checkins';
 
@@ -44,6 +51,19 @@ const FaceInput = z.object({
 /** 刷脸可用：配了人脸比对（密钥）且模型在（不加载模型） */
 export function canteenFaceEnabled(config: AppConfig): boolean {
   return !!faceKeyOf(config) && !!faceEngineOf(config);
+}
+
+/**
+ * 找脸模型的文件（8.4.x 自动刷脸）：终端的浏览器里也跑找脸，知道有人站到跟前了才抓帧；只是找脸的那个（约 230 KB），认人的特征模型不给。
+ * 读一次留在内存里；文件缺了回 null
+ */
+let detectorFile: Promise<Buffer | null> | null = null;
+export function detectorModel(): Promise<Buffer | null> {
+  detectorFile ??= readFile(join(modelDir(), DET_MODEL)).catch(() => {
+    detectorFile = null;
+    return null;
+  });
+  return detectorFile;
 }
 
 const unavailable = () => new AppError(503, 'FACE_UNAVAILABLE', '刷脸暂时用不了：请扫饭卡码');
@@ -115,7 +135,8 @@ export async function recordFaceCheckin(deps: { sql: Sql; config: AppConfig }, r
       if (r.reason === 'unavailable') throw unavailable();
       return miss('unreadable');
     }
-    measured.push({ step, measure: r.measure });
+    // 只看跟前的脸：主脸（最大的，模型进程按它算特征）与跟它差不多大的；后面排队的小脸不算
+    measured.push({ step, measure: { ...r.measure, faces: frontFaces(r.measure.faces, CANTEEN_FACE.sideFaceRatio) } });
   }
   const counts = measured.map((f) => f.measure.faces.length);
   if (counts.some((n) => n === 0)) return miss('no_face');

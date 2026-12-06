@@ -13,7 +13,7 @@ WCP 应用工作台第 2 批里的一项（整体方案 `docs/V8242_APP_WORKBENC
 
 ## 2. 只能核餐
 
-设备钥匙只认四个接口：`POST /api/canteen-terminal/pair`（配对，按来源地址 10 分钟 20 次）、`GET /me`（名字、现在哪一餐、今天的数、这台终端今天扫的名单）、`POST /checkins`（扫码核餐）、`POST /unpair`（终端上自己退出）。
+设备钥匙只认四个接口：`POST /api/canteen-terminal/pair`（配对，按来源地址 10 分钟 20 次）、`GET /me`（名字、现在哪一餐、今天的数、这台终端今天扫的名单）、`POST /checkins`（扫码核餐）、`POST /unpair`（终端上自己退出）。8.3.87 起加了刷脸的三个（`docs/FACE_V2.md` 第 11 节）：`POST /face`（交几帧画面认人核餐）、`POST /face/<编号>/abandon`（结果待确认的确认作废）、`GET /face/detector`（8.4.x 自动刷脸：终端浏览器里找脸用的模型文件，只读）。
 
 - 只收扫到的码（`code`），不能按员工手动登记；照旧核饭卡码的签名与换码次数（`code_epoch`），同一餐同一人只记一次。
 - 打卡记录的登记人写「终端：名字」，`recorder_id` 空、`terminal_id` 记哪台（二选一，迁移 `780` 的 CHECK 兜底）；打卡记录的保护照旧（不能删、只能撤销，`terminal_id` 也不许改）。

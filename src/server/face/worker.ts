@@ -7,7 +7,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import jpeg from 'jpeg-js';
 import * as ort from 'onnxruntime-web';
-import { alignFace, brightness, decodeDetections, detInput, DET_SIZE, poseOf, REC_SIZE, sharpness, type FaceMeasure, type RgbaImage } from './math';
+import { decodeDetections, detInput, DET_SIZE, mainFaceFirst, type RgbaImage } from '@shared/face-detect';
+import { alignFace, brightness, poseOf, REC_SIZE, sharpness, type FaceMeasure } from './math';
 
 export const DET_MODEL = 'face_detection_yunet_2023mar.onnx';
 export const REC_MODEL = 'face_recognition_sface_2021dec_int8.onnx';
@@ -53,7 +54,8 @@ async function main() {
     const img = decodeJpeg(req.image);
     const input = detInput(img);
     const out = await det.run({ [det.inputNames[0]!]: new ort.Tensor('float32', input.tensor, [1, 3, DET_SIZE, DET_SIZE]) });
-    const faces = decodeDetections(out as never, input.scale);
+    // 主脸 = 最大的那张（离镜头最近的人），排第一；饭堂门口排队时后面的人也会被找到（docs/FACE_V2.md 第 11.2 节）
+    const faces = mainFaceFirst(decodeDetections(out as never, input.scale));
     const result: FaceMeasure = { width: img.width, height: img.height, faces, main: null };
     const main = faces[0];
     if (!main) return result;
