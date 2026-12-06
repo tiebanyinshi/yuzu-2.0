@@ -51,7 +51,9 @@ describe('成本卡', () => {
   it('岗位默认权限：出品部、康美部员工能进；没有岗位权限的店员不能', async () => {
     expect((await api(ctx.app, chef, 'GET', '/api/erp/cost-cards/options')).status).toBe(200);
     expect((await api(ctx.app, tech, 'GET', '/api/erp/cost-cards/options')).status).toBe(200);
-    const [pos] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM position_suggestions WHERE permission = 'costcard.create' AND position_key IN ('dining.staff', 'ent.staff', 'kangmei.staff', 'kitchen.staff')`;
+    const [pos] = await ctx.sql<
+      { n: number }[]
+    >`SELECT count(*)::int AS n FROM position_suggestions WHERE permission = 'costcard.create' AND position_key IN ('dining.staff', 'ent.staff', 'kangmei.staff', 'kitchen.staff')`;
     expect(pos!.n).toBe(4);
   });
 
@@ -99,7 +101,14 @@ describe('成本卡', () => {
     const spa = await card({ board: 'kangmei', name: '精油全身SPA', lines: [{ materialId: mat['精油'], qtyMilli: 30_000 }] }, tech);
     expect(spa.body.card).toMatchObject({ board: 'kangmei', itemId: null, baseTotalCents: 0, costIncomplete: true });
     expect((await card({ board: 'daily', name: 'x', lines: [] })).status).toBe(400);
-    const dup = await card({ board: 'daily', name: 'x', lines: [{ materialId: mat['土豆'], qtyMilli: 1000 }, { materialId: mat['土豆'], qtyMilli: 2000 }] });
+    const dup = await card({
+      board: 'daily',
+      name: 'x',
+      lines: [
+        { materialId: mat['土豆'], qtyMilli: 1000 },
+        { materialId: mat['土豆'], qtyMilli: 2000 },
+      ],
+    });
     expect(dup.status).toBe(400);
   });
 
