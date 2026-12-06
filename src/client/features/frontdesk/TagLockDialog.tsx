@@ -145,7 +145,7 @@ export function TagLockDialog({
                   aria-checked={kind === k}
                   onClick={() => setKind(k)}
                   className={cn(
-                    'tap h-8 rounded-full border px-3 text-[13px] font-semibold',
+                    'tap relative h-8 rounded-full border px-3 text-[13px] font-semibold',
                     kind === k ? 'border-clay bg-clay-soft text-clay' : 'border-line bg-card text-ink-2 hover:border-line-strong',
                   )}
                   data-testid={`tag-lock-kind-${k ?? 'manual'}`}

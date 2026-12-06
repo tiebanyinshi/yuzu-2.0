@@ -38,7 +38,7 @@ export function PrepBoard({ items, now, onChange }: { items: PrepItem[]; now: nu
                 type="button"
                 onClick={() => setOpenId(p.id)}
                 className={cn(
-                  'tap flex min-h-[88px] w-full touch-manipulation flex-col items-start gap-1.5 rounded-[12px] border-2 px-3 pt-2.5 pb-2 text-left transition-colors active:scale-[0.97]',
+                  'tap relative flex min-h-[88px] w-full touch-manipulation flex-col items-start gap-1.5 rounded-[12px] border-2 px-3 pt-2.5 pb-2 text-left transition-colors active:scale-[0.97]',
                   s.tile,
                   st === 'expired' && 'motion-safe:animate-pulse',
                 )}

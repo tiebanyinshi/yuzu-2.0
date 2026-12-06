@@ -43,7 +43,7 @@ export function WasteButtons({ onPick }: { onPick: (r: WasteReason) => void }) {
               type="button"
               onClick={() => onPick(r)}
               className={cn(
-                'tap flex min-h-[84px] w-full touch-manipulation flex-col items-center justify-center gap-2 rounded-[14px] border border-line px-2 py-3 transition-colors hover:border-ink-3 active:scale-[0.97]',
+                'tap relative flex min-h-[84px] w-full touch-manipulation flex-col items-center justify-center gap-2 rounded-[14px] border border-line px-2 py-3 transition-colors hover:border-ink-3 active:scale-[0.97]',
                 REASON_TONE[r].soft,
               )}
               data-testid={`waste-${r}`}
@@ -317,7 +317,7 @@ export function WasteDialog({ reason, onClose, onSaved }: { reason: WasteReason 
                     }}
                     aria-pressed={chosen?.id === c.id && chosen.subject === c.subject}
                     className={cn(
-                      'tap w-full truncate rounded-[10px] border px-3 py-2.5 text-left text-[13.5px] transition-colors',
+                      'tap relative w-full truncate rounded-[10px] border px-3 py-2.5 text-left text-[13.5px] transition-colors',
                       chosen?.id === c.id && chosen.subject === c.subject ? 'border-pine bg-pine-tint font-semibold text-pine' : 'border-line bg-card hover:border-ink-3',
                     )}
                   >
