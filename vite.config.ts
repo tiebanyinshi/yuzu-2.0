@@ -15,6 +15,9 @@ export default defineConfig({
     alias: {
       '@shared': fileURLToPath(new URL('./src/shared', import.meta.url)),
       '@client': fileURLToPath(new URL('./src/client', import.meta.url)),
+      // 饭堂门口终端在浏览器里找脸（自动刷脸，docs/FACE_V2.md 第 11.2 节）：用 onnxruntime-web 不自带 WebAssembly 的那一份，
+      // WebAssembly 走 public/concierge/ocr/name-runtime/（本机 OCR 已经带着，同一个版本）；默认那份会让 Vite 再打进去 15 MB
+      'onnxruntime-web/wasm': fileURLToPath(new URL('./node_modules/onnxruntime-web/dist/ort.wasm.min.mjs', import.meta.url)),
     },
   },
   build: {

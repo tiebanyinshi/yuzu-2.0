@@ -10,13 +10,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CheckCircle2, CircleAlert, Clock3, ScanLine, Volume2, VolumeX } from 'lucide-react';
 import { MEAL_LABELS, mealWindowText, type CanteenCheckinRow, type CheckinResult } from '@shared/canteen';
-import { normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenFaceAbandon, type CanteenFaceResult, type CanteenTerminalMe } from '@shared/canteen-terminal';
+import { CANTEEN_FACE_AUTO, normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenFaceAbandon, type CanteenFaceResult, type CanteenTerminalMe } from '@shared/canteen-terminal';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { cn, uuid } from '../../lib/utils';
 import { SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../canteen-kit/scan-voice';
 import { useScannerHead } from '../../canteen-kit/scanner-head';
 import { useYuzuVoice } from '../../canteen-kit/voice';
-import { FacePanel } from './FacePanel';
+import { FacePanel, type FaceOutcome, type FaceShown } from './FacePanel';
 
 /** 名单上的一行：成功（这次记上的）、已打过、未通过（码不对、停用……）、没登记上（网络、不在开饭时间……） */
 export interface ScanEntry {
@@ -300,11 +300,33 @@ const facePendingEntry = (p: PendingFace, message = '刷脸没收到回复：请
   message,
 });
 
+/**
+ * 该去「确认作废」的刷脸：存着的里面去掉还在路上的（回复还没到）。在路上的不能作废——门店系统正认着，作废抢在前面的话，
+ * 认出来的那一笔也写不进去（8.3.87 起每 5 秒核对一次时没分这两种，赶上的那一笔会被自己作废掉；8.4.x 修，docs/VERIFICATION.md 第 6 节）
+ */
+export function faceToSettle<T extends { clientKey: string }>(pending: T[], inFlight: ReadonlySet<string>): T[] {
+  return pending.filter((p) => !inFlight.has(p.clientKey));
+}
+
 /** 刷脸的结果 → 名单上的一行（纯函数，用例里核对） */
 export function faceEntryOf(result: CanteenFaceResult, at: number, key: string): ScanEntry {
   if (result.status === 'unrecognized') return { key, at, status: 'fail', name: null, sub: '刷脸没认出来', message: result.message };
   const e = entryOf({ ok: result }, at);
   return { ...e, key, message: `刷脸 · ${e.message}` };
+}
+
+/** 刷脸的结果 → 刷脸那一块底下写的一条字（纯函数，用例里核对） */
+export function faceShownOf(result: CanteenFaceResult): FaceShown {
+  if (result.status === 'unrecognized') return { tone: 'miss', text: result.message };
+  return result.status === 'ok' ? { tone: 'ok', text: `${result.checkin.name} · 可以开饭` } : { tone: 'already', text: `${result.checkin.name} · 这一餐已经打过卡` };
+}
+
+/**
+ * 自动刷脸（8.4.x）刷到「已打过」时要不要安静：这个人刚在这台终端出过结果（扫码或刷脸，lastAt），人还站在跟前、或刚扫完码又被摄像头看到，
+ * 不重复播报、不进名单；隔得久了（吃过又来）照常提示。手动点的、记上的一律照常
+ */
+export function faceQuiet(status: 'ok' | 'already', auto: boolean, lastAt: number | undefined, now: number): boolean {
+  return auto && status === 'already' && lastAt !== undefined && now - lastAt < CANTEEN_FACE_AUTO.quietMs;
 }
 
 function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUnpaired: () => void; onRefresh: () => void }) {
@@ -317,6 +339,10 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
   const voice = useYuzuVoice(SCAN_VOICE_LINES, { recorded: SCAN_VOICE_RECORDED, prefKey: SCAN_VOICE_PREF });
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
+  /** 刚在这台终端出过结果的人（饭堂员工编号 → 时间）：自动刷脸又刷到他「已打过」时安静（faceQuiet） */
+  const seen = useRef(new Map<number, number>());
+  /** 正在发、回复还没到的刷脸（操作编号）：定时核对不碰它们（faceToSettle） */
+  const faceInFlight = useRef(new Set<string>());
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
@@ -345,6 +371,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
       writePending(readPending().filter((x) => x.clientKey !== p.clientKey));
       put({ ...entryOf({ ok: result }, p.at), key });
       say(scanVoiceKey({ status: result.status }));
+      seen.current.set(result.checkin.employeeId, Date.now());
       onRefresh();
       return true;
     } catch (e) {
@@ -380,36 +407,64 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     await send(p);
   };
 
-  /** 刷脸一笔：先存操作编号（存不了不发），认出来和扫码一样出结果；认不出提示扫饭卡码 */
-  const recordFace = async (frames: string[]) => {
+  /**
+   * 刷脸一笔：先存操作编号（存不了不发），认出来和扫码一样出结果；认不出提示扫饭卡码。
+   * auto：自动抓的（8.4.x）。没认出来、被拒绝只在刷脸那一块写，不进名单、不播报（没录脸的同事本来就是来扫码的）；
+   * 认出来的照常；结果待确认的照常进名单接着核对。回给刷脸那一块：结果算哪一种、写什么
+   */
+  const recordFace = async (frames: string[], auto: boolean): Promise<FaceOutcome> => {
     const p: PendingFace = { clientKey: uuid(), at: Date.now() };
     const key = `f${p.clientKey}`;
     if (!writeFacePending([...readFacePending(), p])) {
-      put(entryOf({ error: { code: 'STORAGE', message: '这台终端存不了数据，不能刷脸：请扫饭卡码' } }, p.at));
-      say('faceMiss');
-      return;
+      const message = '这台终端存不了数据，不能刷脸：请扫饭卡码';
+      if (!auto) {
+        put(entryOf({ error: { code: 'STORAGE', message } }, p.at));
+        say('faceMiss');
+      }
+      return { kind: 'error', shown: { tone: 'error', text: message } };
     }
     setFaceBusy(true);
+    faceInFlight.current.add(p.clientKey);
     try {
       const result = await api.post<CanteenFaceResult>('/api/canteen-terminal/face', { clientKey: p.clientKey, frames });
       writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
-      put(faceEntryOf(result, p.at, key));
-      say(result.status === 'unrecognized' ? 'faceMiss' : result.status === 'ok' ? 'faceOk' : 'already');
-      if (result.status !== 'unrecognized') onRefresh();
+      const shown = faceShownOf(result);
+      if (result.status === 'unrecognized') {
+        if (!auto) {
+          put(faceEntryOf(result, p.at, key));
+          say('faceMiss');
+        }
+        return { kind: 'miss', shown };
+      }
+      const now = Date.now();
+      const quiet = faceQuiet(result.status, auto, seen.current.get(result.checkin.employeeId), now);
+      seen.current.set(result.checkin.employeeId, now);
+      if (!quiet) {
+        put(faceEntryOf(result, p.at, key));
+        say(result.status === 'ok' ? 'faceOk' : 'already');
+      }
+      onRefresh();
+      return { kind: 'recognized', shown };
     } catch (e) {
       if (e instanceof UncertainError) {
         put(facePendingEntry(p));
         say('faceMiss');
-        return;
+        return { kind: 'error', shown: { tone: 'error', text: '刷脸没收到回复：请先扫饭卡码' } };
       }
       writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
       if (e instanceof ApiError && e.status === 401) {
         onUnpaired();
-        return;
+        return { kind: 'error', shown: null };
       }
-      put({ ...entryOf({ error: e instanceof ApiError ? { code: e.code, message: e.message } : { code: 'NETWORK', message: errorMessage(e) } }, p.at), key, sub: '刷脸没登记上' });
-      say(e instanceof ApiError && e.code === 'NOT_MEAL_TIME' ? 'closed' : 'faceMiss');
+      const err = e instanceof ApiError ? { code: e.code, message: e.message } : { code: 'NETWORK', message: errorMessage(e) };
+      if (!auto) {
+        put({ ...entryOf({ error: err }, p.at), key, sub: '刷脸没登记上' });
+        say(err.code === 'NOT_MEAL_TIME' ? 'closed' : 'faceMiss');
+      }
+      return { kind: 'error', shown: { tone: 'error', text: err.message } };
     } finally {
+      // 回复到了（或确定没收到）：结果待确认的那笔从这里起交给定时核对去作废
+      faceInFlight.current.delete(p.clientKey);
       setFaceBusy(false);
     }
   };
@@ -435,7 +490,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
   // 核对中的：每 5 秒用原来的编号重发一次，直到有确定的结果
   useEffect(() => {
     const t = window.setInterval(() => {
-      const faces = readFacePending();
+      const faces = faceToSettle(readFacePending(), faceInFlight.current);
       if (faces.length) queue.current = queue.current.then(async () => void (await Promise.all(faces.map(settleFace))));
       const list = readPending();
       if (!list.length) return;
@@ -523,7 +578,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
             <div className="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border-2 border-dashed border-line-strong text-center" data-testid="terminal-empty">
               <ScanLine className="size-24 text-ink-3" />
               <p className="text-[40px] font-bold">请把饭卡码对准下方的扫码窗口</p>
-              <p className="text-[22px] text-ink-2">打开汤崎 WCP 员工小程序 → 柚子饭堂 → 饭卡码</p>
+              <p className="text-[22px] text-ink-2">打开汤崎 WCP 员工小程序 → 柚子饭堂 → 饭卡码{me.face ? '；录过人脸的同事站到右边的摄像头前就行' : ''}</p>
             </div>
           ) : (
             <>
@@ -546,7 +601,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
             </>
           )}
         </main>
-        {me.face && <FacePanel busy={faceBusy} onFrames={recordFace} />}
+        {me.face && <FacePanel busy={faceBusy} open={!!current} onFrames={recordFace} />}
       </div>
     </div>
   );
