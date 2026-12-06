@@ -479,8 +479,11 @@ async function reverseBatchedWaste(deps: Pick<Deps, 'sql' | 'config'>, run: Stoc
       WHERE b.kind = 'waste' AND b.status = 'done' AND d.status = 'voided' ORDER BY b.id`;
     for (const b of voided) {
       await sql.begin(async (tx) => {
-        await tx`UPDATE stock_usage_batches SET status = 'released', finished_at = now(), error = '耗用单已整张冲销（厨房损耗撤销），其余的下一轮重扣' WHERE id = ${b.id} AND status = 'done'`;
-        await tx`UPDATE stock_usage_events SET state = 'pending', batch_id = NULL, blocked_at = NULL WHERE batch_id = ${b.id}`;
+        // 在事务里改批次、按改成没有再放回事件（不拿事务外读到的状态做判断，R33）；单据确实已冲销
+        const done = await tx`
+          UPDATE stock_usage_batches b SET status = 'released', finished_at = now(), error = '耗用单已整张冲销（厨房损耗撤销），其余的下一轮重扣'
+          WHERE b.id = ${b.id} AND b.status = 'done' AND EXISTS (SELECT 1 FROM inv_docs d WHERE d.id = b.inv_doc_id AND d.status = 'voided')`;
+        if (done.count === 1) await tx`UPDATE stock_usage_events SET state = 'pending', batch_id = NULL, blocked_at = NULL WHERE batch_id = ${b.id}`;
       });
       run.released += 1;
     }
