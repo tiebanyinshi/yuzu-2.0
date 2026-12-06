@@ -45,6 +45,25 @@
       "rules": {
         "no-empty-pattern": "off"
       }
+    },
+    {
+      "files": [
+        "src/client/**"
+      ],
+      "rules": {
+        "react/rules-of-hooks": "error"
+      }
+    },
+    {
+      "files": [
+        "src/client/features/emenu/EmenuPage.tsx",
+        "src/client/features/emenu/pages.tsx",
+        "src/client/features/membership/BenefitsCard.tsx",
+        "src/client/features/studio/StudioPage.tsx"
+      ],
+      "rules": {
+        "react/rules-of-hooks": "off"
+      }
     }
   ],
   "ignorePatterns": [
