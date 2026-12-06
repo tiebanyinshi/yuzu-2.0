@@ -323,13 +323,51 @@ export async function reversePartUsage(tx: Tx, partId: number): Promise<number> 
   return reverse(tx, tx`kitchen_part_id = ${partId} AND kind = 'recipe'`);
 }
 
+/**
+ * 厨房损耗（8.4.5，docs/KITCHEN_OVERVIEW.md 第 2.3 节；损耗那一行调用方刚插入）：记菜品的按它在用的用料 × 份数、记原料的按数量，
+ * 记成 kind = 'waste' 的扣料事件，每分钟的任务照旧合成耗用单（店主 2026-12-06：损耗不走负责人确认，不开报损单）。
+ * 托盘、备菜不扣库存；规则关着、菜品没设用料的不记。返回记了几行。
+ */
+export async function recordWasteUsage(tx: Tx, wasteId: number): Promise<number> {
+  const rules = await loadStockUsageRules(tx);
+  if (!rules.enabled) return 0;
+  const [w] = await tx<{ itemId: number | null; materialId: number | null; name: string; qtyMilli: number; warehouseId: number | null; businessDate: string }[]>`
+    SELECT item_id, material_id, name, qty_milli, warehouse_id, business_date::text AS business_date FROM kitchen_waste WHERE id = ${wasteId}`;
+  if (!w) return 0;
+  if (w.materialId !== null) {
+    const rows = await tx`
+      INSERT INTO stock_usage_events (kind, sign, waste_id, item_name, quantity, material_id, warehouse_id, qty_milli, business_date)
+      VALUES ('waste', 1, ${wasteId}, ${w.name}, 1, ${w.materialId}, ${w.warehouseId ?? rules.recipeWarehouseId}, ${w.qtyMilli}, ${w.businessDate})
+      ON CONFLICT DO NOTHING RETURNING id`;
+    return rows.length;
+  }
+  if (w.itemId === null) return 0;
+  // 菜品按整份记（qty_milli 是份数 × 1000）；仓与出品扣料一样：用料上指定的仓（本店的），否则出品扣料的仓
+  const rows = await tx`
+    INSERT INTO stock_usage_events (kind, sign, waste_id, item_id, item_name, quantity, recipe_id, material_id, warehouse_id, qty_milli, business_date)
+    SELECT 'waste', 1, ${wasteId}, src.item_id, src.name, src.quantity, r.id, rl.material_id,
+           COALESCE((SELECT wh.id FROM warehouses wh WHERE wh.id = r.warehouse_id AND wh.store_id = ${currentStoreId()}), ${rules.recipeWarehouseId}), ${usageSql(tx)}, src.business_date
+    FROM (SELECT ${w.itemId}::bigint AS item_id, ${w.name}::text AS name, ${Math.round(Number(w.qtyMilli) / 1000)}::integer AS quantity, ${w.businessDate}::date AS business_date) src
+    JOIN item_recipes r ON r.item_id = src.item_id AND r.status = 'active'
+    JOIN item_recipe_lines rl ON rl.recipe_id = r.id
+    JOIN materials m ON m.id = rl.material_id
+    ON CONFLICT DO NOTHING
+    RETURNING id`;
+  return rows.length;
+}
+
+/** 作废一条损耗（损耗那一行调用方已锁）：它记过的、还没冲回的，各记一条冲回 */
+export async function reverseWasteUsage(tx: Tx, wasteId: number): Promise<number> {
+  return reverse(tx, tx`waste_id = ${wasteId} AND kind = 'waste'`);
+}
+
 async function reverse(tx: Tx, where: ReturnType<Tx>): Promise<number> {
   const rows = await tx`
     WITH orig AS (
       UPDATE stock_usage_events SET reversed_at = now() WHERE ${where} AND sign = 1 AND reversed_at IS NULL RETURNING *
     )
-    INSERT INTO stock_usage_events (kind, sign, checkout_id, kitchen_item_id, kitchen_part_id, bill_line_id, reverses_id, item_id, item_name, quantity, recipe_id, material_id, warehouse_id, qty_milli, business_date)
-    SELECT kind, -1, checkout_id, kitchen_item_id, kitchen_part_id, bill_line_id, id, item_id, item_name, quantity, recipe_id, material_id, warehouse_id, qty_milli, business_date FROM orig
+    INSERT INTO stock_usage_events (kind, sign, checkout_id, kitchen_item_id, kitchen_part_id, waste_id, bill_line_id, reverses_id, item_id, item_name, quantity, recipe_id, material_id, warehouse_id, qty_milli, business_date)
+    SELECT kind, -1, checkout_id, kitchen_item_id, kitchen_part_id, waste_id, bill_line_id, id, item_id, item_name, quantity, recipe_id, material_id, warehouse_id, qty_milli, business_date FROM orig
     RETURNING id`;
   return rows.length;
 }
