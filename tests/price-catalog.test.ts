@@ -23,7 +23,7 @@ import {
   type PriceChange,
   type PriceImportPreview,
 } from '../src/shared/price-catalog';
-import { priceQuote, quoteUnit, serviceFeeOf } from '../src/shared/price-quote';
+import { priceQuote, quoteUnit, serviceFeeOf, ticketQuoteEntries } from '../src/shared/price-quote';
 import type { WbSheet } from '../src/server/lib/xlsx';
 import { priceSheet as sheet, priceWorkbook as workbook, type Row } from './price-workbook';
 import { readXlsx } from '../src/server/lib/xlsx-read';
@@ -66,12 +66,12 @@ describe('价目表录入 第一批：数据模型与导入', () => {
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const p = res.body as PriceImportPreview;
     expect(p.errorCount, JSON.stringify(p.issues)).toBe(0);
-    // 门店：门票按「时长 × 是否含餐」4 项，夜间票带时段，餐票带供应时段；服务费按比例、不算条数
-    expect(find(p, '12H 不含餐')).toMatchObject({ kind: 'ticket', priceMode: 'single', priceCents: 49900, durationMinutes: 720, includesMeal: false });
-    expect(find(p, '24H 含餐')).toMatchObject({ priceCents: 89900, durationMinutes: 1440, includesMeal: true });
-    expect(find(p, '夜间票')).toMatchObject({ kind: 'night_ticket', priceCents: 59900, windowStart: 1260, windowEnd: 660 });
-    expect(find(p, '早餐')).toMatchObject({ kind: 'meal_ticket', priceCents: 9900, windowStart: 450, windowEnd: 600 });
-    expect(find(p, '夜宵')).toMatchObject({ windowStart: 1410, windowEnd: 120 });
+    // 门店：1206-03 起门票、夜间票、餐票不在价目表里管——这几行跳过、逐行提示（不挡导入）；只读服务费，按比例、不算条数
+    expect(p.entries.filter((e) => e.sheet === 'store').map((e) => e.name)).toEqual(['服务费']);
+    const moved = p.issues.filter((i) => i.sheet === '门店价格' && i.field === '类型');
+    expect(moved).toHaveLength(9);
+    expect(moved.every((i) => i.level === 'warning' && i.message.includes('「价目与套餐 → 门票」'))).toBe(true);
+    expect(moved[0]).toMatchObject({ row: 3, message: expect.stringContaining('「门票」这一行没有导入') });
     expect(find(p, '服务费')).toMatchObject({ kind: 'service_fee', priceMode: 'rate', rateBp: 1000, priceCents: null });
     // 娱乐：基础价（含 2 小时）与加钟价分开；台位数；畅玩卷单次、不设时长
     expect(find(p, '台球')).toMatchObject({ priceCents: 3900, durationMinutes: 120, extraPriceCents: 1990, extraMinutes: 60, unitsCount: 4 });
@@ -120,9 +120,9 @@ describe('价目表录入 第一批：数据模型与导入', () => {
     // 不录内部参考字段（核心定位、思路）；储值政策只记那一句
     expect(JSON.stringify(find(p, '古法中式'))).not.toContain('内部');
     expect(p.notes).toEqual({ 储值政策: '同步大客部门 建议两店通用' });
-    // 条数对照：门店 9（服务费不算）、娱乐 8、房间 9；表里自相矛盾的（12 小时价比 6 小时低）只提醒
+    // 条数对照：门店 0（服务费不算，门票类不在价目表里管）、娱乐 8、房间 9；表里自相矛盾的（12 小时价比 6 小时低）只提醒
     expect(p.counts.map((c) => [c.name, c.actual])).toEqual([
-      ['门店价格', 9],
+      ['门店价格', 0],
       ['娱乐价格', 8],
       ['房间价格', 9],
       ['零点菜品价格', 6],
@@ -195,7 +195,7 @@ describe('价目表录入 第一批：数据模型与导入', () => {
     const set = done.body as PriceCatalogSet;
     expect(set.status).toBe('draft');
     expect(set.entries).toHaveLength(p.entries.length);
-    expect(set.total.actual).toBe(42);
+    expect(set.total.actual).toBe(33);
     expect(set.notes).toEqual({ 储值政策: '同步大客部门 建议两店通用' });
     const stored = set.entries.find((e) => e.name === '古法中式')!;
     expect(stored).toMatchObject({ priceMode: 'dual', priceCents: 49900, price2Cents: 59900, durationMinutes: 80, venues: ['room'], audience: '久坐办公' });
@@ -207,7 +207,7 @@ describe('价目表录入 第一批：数据模型与导入', () => {
     expect(noneRow!.none).toBe(2);
     const overview = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/price-catalog')).body as PriceCatalogOverview;
     expect(overview.active).toBeNull();
-    expect(overview.draft).toMatchObject({ id: set.id, status: 'draft', total: { expected: 224, actual: 42 } });
+    expect(overview.draft).toMatchObject({ id: set.id, status: 'draft', total: { expected: 215, actual: 33 } });
     // 再导一份：替换原来的草稿（一家门店只有一份草稿）
     const again = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', {
       fileName: '第二版.xlsx',
@@ -252,7 +252,8 @@ describe('价目表录入 第一批：数据模型与导入', () => {
     expect(priceText(find(p, '服务费'), yuan)).toBe('10%');
     expect(entryFacts(find(p, 'spa房'), yuan)).toEqual(['含 2 小时', '超时 ¥199/1 小时', '封顶 ¥999', '35 间', 'S301–S335（35 个）']);
     expect(entryFacts(find(p, '台球'), yuan)).toEqual(['含 2 小时', '加钟 ¥19.9/1 小时', '4 台']);
-    expect(entryFacts(find(p, '24H 含餐'), yuan)).toEqual(['24 小时 · 含餐']);
+    // 门票（1206-03 起只在「门票」页配）：试算按票种算的那一项只写时长，含几餐在票种上
+    expect(entryFacts(ticketQuoteEntries([{ id: 1, name: '标准票', price12h: 49900, price24h: 69900, active: true }])[1]!, yuan)).toEqual(['24 小时']);
     expect(entryFacts(find(p, '茱莉蔻柑橘护理'), yuan)).toEqual(['45 分钟', '浴区', '适用 男 / 女']);
     expect(windowText(1410, 120)).toBe('23:30–次日2:00');
     expect(p.entries.filter((e) => matchesPriceSearch(e, 's303')).map((e) => e.name)).toEqual(['spa房']);
@@ -402,7 +403,7 @@ describe('价目表录入 第三批：编辑与校验', () => {
     // 店员不能改
     expect((await put(neu, { priceCents: 100 }, ctx.clerk)).status).toBe(403);
 
-    // 切换生效：条数与表格（224）对不上，要写原因
+    // 切换生效：条数与表格（215）对不上，要写原因
     const short = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/activate', { opKey: randomUUID(), draftId: draft.id });
     expect(short.status).toBe(422);
     expect(short.body.error.code).toBe('PRICE_COUNT_MISMATCH');
@@ -775,11 +776,11 @@ describe('价目表录入 审查修正（PR #160）', () => {
       ).toMatchObject({ row: 2, field: '收费参考' });
     }
     const p = (await preview(workbook())).body as PriceImportPreview;
-    const breakfast = p.entries.find((e) => e.kind === 'meal_ticket')!;
-    const later = p.entries.map((e) => (e === breakfast ? { ...e, windowStart: (e.windowStart ?? 0) + 30 } : e));
-    expect(diffPriceCatalogs(later, p.entries).map((d) => [d.change, d.draft?.name])).toEqual([['changed', breakfast.name]]);
-    const ticket = p.entries.find((e) => e.kind === 'ticket')!;
-    const meal = p.entries.map((e) => (e === ticket ? { ...e, includesMeal: !e.includesMeal } : e));
+    // 时段、是否含餐改了也算改动（1206-03 起价目表里没有门票、餐票，用台球改这两样核对）
+    const pool = p.entries.find((e) => e.name === '台球')!;
+    const later = p.entries.map((e) => (e === pool ? { ...e, windowStart: (e.windowStart ?? 0) + 30 } : e));
+    expect(diffPriceCatalogs(later, p.entries).map((d) => [d.change, d.draft?.name])).toEqual([['changed', pool.name]]);
+    const meal = p.entries.map((e) => (e === pool ? { ...e, includesMeal: !e.includesMeal } : e));
     expect(diffPriceCatalogs(meal, p.entries)).toHaveLength(1);
   });
 
@@ -890,12 +891,24 @@ describe('价目表录入 第四批：前台试算', () => {
     const get = (name: string) => active.entries.find((e) => e.name === name)!;
     const fee = get('服务费');
 
-    // 需求说明的试算：spa房用了 2.5 小时（起开 399 含 2 小时，超时 1 × 199）+ 古法中式专业价 499 + 门票 12H 不含餐 499
+    // 需求说明的试算：spa房用了 2.5 小时（起开 399 含 2 小时，超时 1 × 199）+ 古法中式专业价 499 + 门票 12 小时 499
+    // 门票 1206-03 起不在价目表里（生效的价目表里没有门票），照「门票」页的票种算：每个票种 12 / 24 小时档各一项，免票的、停用的不列
+    expect(active.entries.some((e) => e.kind === 'ticket' || e.kind === 'night_ticket' || e.kind === 'meal_ticket')).toBe(false);
+    const tickets = ticketQuoteEntries([
+      { id: 1, name: '标准票', price12h: 49900, price24h: 69900, active: true },
+      { id: 2, name: '儿童票', price12h: 0, price24h: 0, active: true },
+      { id: 3, name: '旧票', price12h: 39900, price24h: 59900, active: false },
+    ]);
+    expect(tickets.map((t) => [t.name, t.priceCents, t.durationMinutes])).toEqual([
+      ['标准票 12 小时', 49900, 720],
+      ['标准票 24 小时', 69900, 1440],
+    ]);
+    expect(tickets.every((t) => priceEntryProblems(t).length === 1)).toBe(true); // 只有「不在价目表里管」这一条：试算照算，不能存进价目表
     const q = priceQuote(
       [
         { entry: get('spa房'), minutes: 150, quantity: 1 },
         { entry: get('古法中式'), quantity: 1 },
-        { entry: get('12H 不含餐'), quantity: 1 },
+        { entry: tickets[0]!, quantity: 1 },
       ],
       fee,
     );
@@ -903,7 +916,7 @@ describe('价目表录入 第四批：前台试算', () => {
     expect(q.lines.map((l) => [l.name, l.amountCents])).toEqual([
       ['spa房', 59800],
       ['古法中式', 49900],
-      ['12H 不含餐', 49900],
+      ['标准票 12 小时', 49900],
     ]);
     expect(q).toMatchObject({ subtotalCents: 159600, feeRateBp: 1000, feeCents: 15960, totalCents: 175560 });
 
@@ -1238,11 +1251,14 @@ describe('价目表录入 第四批：对接收银项目', () => {
 describe('价目表重做 第一批：分类与落库到收银项目', () => {
   it('分类编码 + 分类名称独立存，不拼进名称；顺序与表格一致；同一个分类在哪儿编码都一样', () => {
     const p = parsePriceCatalog(readXlsx(Buffer.from(workbook(), 'base64')));
-    expect(p.entries.filter((e) => e.sheet === 'store').map((e) => e.name)).toEqual(['12H 不含餐', '12H 含餐', '24H 不含餐', '24H 含餐', '夜间票', '早餐', '午餐', '晚餐', '夜宵', '服务费']);
+    // 1206-03：门店价格只读服务费（门票、夜间票、餐票不在价目表里管）
+    expect(p.entries.filter((e) => e.sheet === 'store').map((e) => e.name)).toEqual(['服务费']);
     const { categories, byEntry } = priceCategoriesOf(p.entries);
     const cat = (name: string) => byEntry[p.entries.findIndex((e) => e.name === name)]!;
-    expect(cat('12H 不含餐')).toMatchObject({ code: 'store.ticket', name: '门票', group: '门店价格' });
-    expect(cat('早餐')).toMatchObject({ code: 'store.meal', name: '餐票' });
+    // 以前导进来的门票、餐票写到收银项目上的分类编码照旧是这几个（迁移 866 按它们收拾以前建的收银项目）
+    expect(priceCategoryOf({ sheet: 'store', kind: 'ticket', section: '门票', category: '', name: '12H 不含餐' })).toMatchObject({ code: 'store.ticket', name: '门票', group: '门店价格' });
+    expect(priceCategoryOf({ sheet: 'store', kind: 'night_ticket', section: '夜间票', category: '', name: '夜间票' }).code).toBe('store.night');
+    expect(priceCategoryOf({ sheet: 'store', kind: 'meal_ticket', section: '餐票', category: '', name: '早餐' })).toMatchObject({ code: 'store.meal', name: '餐票' });
     expect(cat('畅玩卷')).toMatchObject({ code: 'ent.pass', name: '畅玩卷' });
     expect(cat('台球')).toMatchObject({ code: 'ent.play', name: '娱乐设施' });
     expect(cat('spa房')).toMatchObject({ name: 'spa房', group: '房间价格' });
@@ -1251,13 +1267,13 @@ describe('价目表重做 第一批：分类与落库到收银项目', () => {
     // 菜品「餐段 → 分类」两级：早餐、午餐都有的分类名编码不同
     expect(cat('生滚牛肉粥')).toMatchObject({ name: '生滚粥', group: '早餐' });
     expect(cat('玻璃脆皮妙龄乳鸽').code).not.toBe(cat('蚝皇扣鲍鱼').code);
-    expect(categories.map((c) => c.name).slice(0, 6)).toEqual(['门票', '夜间票', '餐票', '服务费', '畅玩卷', '娱乐设施']);
+    expect(categories.map((c) => c.name).slice(0, 3)).toEqual(['服务费', '畅玩卷', '娱乐设施']);
     expect(categories.filter((c) => c.code.startsWith('massage.')).map((c) => c.name)).toEqual(['康疗', '中医', '面护', '大堂按摩', '助浴', '护理']);
     // 稳定：同一个分类再算一次是同一个编码
     expect(priceCategoryOf(p.entries.find((e) => e.name === 'spa房')!).code).toBe(cat('spa房').code);
   });
 
-  it('切换生效后每一项都有收银项目（服务费、房型、门票除外，待定价的不建）；前台按价目表的分类切换；停用跟着走；补价后建出来', async () => {
+  it('切换生效后每一项都有收银项目（服务费、房型、门票与餐票除外，待定价的不建）；前台按价目表的分类切换；停用跟着走；补价后建出来', async () => {
     // 从一家还没有收银项目的门店开始（前面的用例建过同名的）
     await ctx.sql`DELETE FROM price_catalog_links`;
     await ctx.sql`UPDATE service_items SET active = false, catalog_managed = false, catalog_key = NULL`;
@@ -1275,14 +1291,15 @@ describe('价目表重做 第一批：分类与落库到收银项目', () => {
       SELECT id, name, category, active, catalog_category_code AS code, catalog_category_name AS cat_name, technician_required, duration_minutes, station_id
       FROM service_items WHERE catalog_managed ORDER BY catalog_sort, id`;
     const byName = (n: string) => managed.find((m) => m.name === n);
-    // 餐票 4 + 娱乐 8 + 菜品 4（2 楼零点两道待定价不建）+ 按摩 10；服务费、房间不建；
-    // 门票、夜间票 8.1.34 起也不建（门票费按「门票」票种结账，再建一个能挂单的项目会重复收费）
-    expect(managed.filter((m) => m.active)).toHaveLength(4 + 8 + 4 + 10);
+    // 娱乐 8 + 菜品 4（2 楼零点两道待定价不建）+ 按摩 10；服务费、房间不建；
+    // 门票、夜间票 8.1.34 起不建（门票费按「门票」票种结账），餐票 1206-03 起也不建（价目表不再管这三类，导入就跳过）
+    expect(managed.filter((m) => m.active)).toHaveLength(8 + 4 + 10);
     expect(byName('服务费')).toBeUndefined();
     expect(byName('12H 不含餐')).toBeUndefined();
+    expect(byName('早餐')).toBeUndefined();
     expect(byName('spa房')).toBeUndefined();
     expect(byName('沙姜炒鸡')).toBeUndefined();
-    expect(byName('早餐')).toMatchObject({ code: 'store.meal', catName: '餐票', category: '餐饮' });
+    expect(byName('畅玩卷')).toMatchObject({ code: 'ent.pass', catName: '畅玩卷', category: '娱乐' });
     expect(byName('古法中式')).toMatchObject({ code: 'massage.01', catName: '康疗', category: '康疗', technicianRequired: true, durationMinutes: 80 });
     expect(byName('生滚牛肉粥')!.stationId).not.toBeNull();
     const tiers = async (id: number) =>
@@ -1292,18 +1309,18 @@ describe('价目表重做 第一批：分类与落库到收银项目', () => {
 
     // 前台取的收银项目带分类；分类切换按价目表的名称与顺序
     const catalog = (await api(ctx.app, ctx.clerk, 'GET', '/api/catalog')).body as Catalog;
-    const ticket = catalog.items.find((i) => i.name === '早餐')!;
-    expect(ticket.catalogCategory).toMatchObject({ code: 'store.meal', name: '餐票', group: '门店价格' });
+    const ticket = catalog.items.find((i) => i.name === '畅玩卷')!;
+    expect(ticket.catalogCategory).toMatchObject({ code: 'ent.pass', name: '畅玩卷', group: '娱乐价格' });
     const tabs = itemCategoryTabs(catalog.items.filter((i) => i.catalogCategory));
-    expect(tabs.map((t) => t.label).slice(0, 2)).toEqual(['餐票', '畅玩卷']);
+    expect(tabs.map((t) => t.label).slice(0, 2)).toEqual(['畅玩卷', '娱乐设施']);
     expect(tabs.find((t) => t.label === '门票')).toBeUndefined();
-    expect(tabs.find((t) => t.label === '餐票')!.count).toBe(4);
+    expect(tabs.find((t) => t.label === '餐票')).toBeUndefined();
     expect(tabs.find((t) => t.label === '康疗')!.count).toBe(2);
-    expect(itemCategoryKey(ticket)).toBe('store.meal');
+    expect(itemCategoryKey(ticket)).toBe('ent.pass');
     // 第五批：点单搜项目——名称或价目表编号（不分大小写、不管空格）
     const gufa = catalog.items.find((i) => i.name === '古法中式')!;
     expect(gufa.catalogCode).toBe('1');
-    expect(matchesItemSearch(ticket, '早 餐')).toBe(true);
+    expect(matchesItemSearch(ticket, '畅 玩')).toBe(true);
     expect(matchesItemSearch(gufa, '1')).toBe(true);
     expect(matchesItemSearch(gufa, '泰式')).toBe(false);
     // 第二批：房态中心登记（康美部）只列要技师的、房间 / 大堂做的板块，按表格顺序；助浴、护理在浴区，不在这里列（PC22）
@@ -1331,7 +1348,7 @@ describe('价目表重做 第一批：分类与落库到收银项目', () => {
     expect(itemCategoryKey(lunch)).not.toBe(itemCategoryKey(dinner));
     expect(itemCategoryTabs(fromCatalog).map((t) => t.label)).toEqual(['生滚粥', '午餐 · 中式零点', '晚餐 · 中式零点']);
 
-    // 前台挂一份早餐：按价目表的价
+    // 前台挂一张畅玩卷：按价目表的价
     await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 2, width: 3, zone: 'male' });
     const visit = (await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'K001', zone: 'male' }] })).body.visits[0].id as number;
     const charge = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visit}/charges`, { clientKey: randomUUID(), lines: [{ itemId: ticket.id, quantity: 1 }], expectedTotal: 9900 });
@@ -1355,8 +1372,9 @@ describe('价目表重做 第一批：分类与落库到收银项目', () => {
     // 第四批：分类核对——能卖的与点单页上的逐个分类对得上；服务费、房间不落库；待定价的不算能卖
     const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/price-catalog/category-checks')).body as PriceCategoryCheck[];
     const check = (name: string, group?: string) => checks.find((c) => c.name === name && (!group || c.group === group))!;
-    // 门票不落库（8.1.34：按「门票」票种结账），和服务费、房间一样不算点单页上的项目
-    expect(check('门票')).toMatchObject({ code: 'store.ticket', entries: 4, sellable: 0, items: null });
+    // 门票、餐票不在价目表里管（1206-03），分类核对里没有这两类；服务费、房间不算点单页上的项目
+    expect(check('门票')).toBeUndefined();
+    expect(check('餐票')).toBeUndefined();
     expect(check('服务费')).toMatchObject({ entries: 1, sellable: 0, items: null });
     expect(check('spa房')).toMatchObject({ items: null });
     expect(check('中式零点', '2楼零点')).toMatchObject({ entries: 2, sellable: 1, items: 1 });
@@ -1371,7 +1389,7 @@ describe('价目表重做 第一批：分类与落库到收银项目', () => {
 
     // 已开的单照旧显示原名称、原价
     const [line] = await ctx.sql<{ name: string; unitPrice: number }[]>`SELECT name, unit_price FROM bill_lines WHERE item_id = ${ticket.id}`;
-    expect(line).toMatchObject({ name: '早餐', unitPrice: 9900 });
+    expect(line).toMatchObject({ name: '畅玩卷', unitPrice: 9900 });
   });
 
   it('PC28：门店原有的同名收银项目对上以后补齐设置（需要技师、时长、专业 / 优选两档、出品档口），房态中心登记与点单页看得到；别的门店定了本店价的档留着；没有档口时分类核对写明原因', async () => {
