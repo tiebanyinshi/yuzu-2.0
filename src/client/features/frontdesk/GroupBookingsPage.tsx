@@ -343,7 +343,7 @@ function PackagesTab() {
               key={p.id}
               type="button"
               onClick={() => setEditing(p)}
-              className={cn('tap grid gap-1 rounded-lg border border-line bg-card px-4 py-3 text-left hover:border-ink-4', !p.active && 'opacity-60')}
+              className={cn('tap relative grid gap-1 rounded-lg border border-line bg-card px-4 py-3 text-left hover:border-ink-4', !p.active && 'opacity-60')}
             >
               <span className="flex items-center gap-2">
                 <b>{p.name}</b>
@@ -504,7 +504,10 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
                   key={c}
                   type="button"
                   onClick={() => toggleCat(c)}
-                  className={cn('tap rounded-full border px-2.5 py-1 text-[12.5px]', d.rules.includedCategories.includes(c) ? 'border-pine bg-pine/10 font-semibold text-pine' : 'border-line')}
+                  className={cn(
+                    'tap relative rounded-full border px-2.5 py-1 text-[12.5px]',
+                    d.rules.includedCategories.includes(c) ? 'border-pine bg-pine/10 font-semibold text-pine' : 'border-line',
+                  )}
                 >
                   {c}
                 </button>

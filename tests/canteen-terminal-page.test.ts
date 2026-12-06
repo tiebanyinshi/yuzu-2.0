@@ -2,7 +2,9 @@
 
 import { describe, expect, it } from 'vitest';
 import type { CanteenCheckinRow, CheckinResult } from '../src/shared/canteen';
-import { entryOf, faceEntryOf, fitScale } from '../src/client/features/canteen-terminal/CanteenTerminalPage';
+import { CANTEEN_FACE_AUTO } from '../src/shared/canteen-terminal';
+import { entryOf, faceEntryOf, faceQuiet, faceShownOf, faceToSettle, fitScale } from '../src/client/features/canteen-terminal/CanteenTerminalPage';
+import { sameCamera } from '../src/client/features/canteen-terminal/FacePanel';
 
 const row = (over: Partial<CanteenCheckinRow> = {}): CanteenCheckinRow =>
   ({
@@ -50,6 +52,55 @@ describe('刷脸的一行（8.3.87）', () => {
     expect(ok).toMatchObject({ key: 'fK', status: 'ok', name: '小林', checkinId: 7, message: '刷脸 · 可以开饭 · 午餐第 3 位' });
     const miss = faceEntryOf({ status: 'unrecognized', reason: 'no_match', message: '没认出来：请扫饭卡码' }, 1000, 'fK');
     expect(miss).toMatchObject({ key: 'fK', status: 'fail', name: null, sub: '刷脸没认出来', message: '没认出来：请扫饭卡码' });
+  });
+});
+
+describe('自动刷脸（8.4.x）', () => {
+  it('刷脸那一块底下的一条字：记上、已打过写名字，没认出来写原因', () => {
+    const checkin = row({ method: 'face', faceScore: 0.82 });
+    expect(faceShownOf({ status: 'ok', checkin, mealCount: 3, score: 0.82 })).toEqual({ tone: 'ok', text: '小林 · 可以开饭' });
+    expect(faceShownOf({ status: 'already', checkin, mealCount: 3, score: 0.82 })).toEqual({ tone: 'already', text: '小林 · 这一餐已经打过卡' });
+    expect(faceShownOf({ status: 'unrecognized', reason: 'no_match', message: '没认出来：请扫饭卡码' })).toEqual({ tone: 'miss', text: '没认出来：请扫饭卡码' });
+  });
+  it('自动刷到「已打过」：这个人刚在这台终端出过结果的不重复播报、不进名单；隔久了、手动点的、记上的照常', () => {
+    const now = 1_000_000;
+    expect(faceQuiet('already', true, now - 5000, now)).toBe(true);
+    expect(faceQuiet('already', true, now - CANTEEN_FACE_AUTO.quietMs, now)).toBe(false);
+    expect(faceQuiet('already', true, undefined, now)).toBe(false);
+    expect(faceQuiet('already', false, now - 5000, now)).toBe(false);
+    expect(faceQuiet('ok', true, now - 5000, now)).toBe(false);
+  });
+  it('定时「确认作废」不碰还在路上的刷脸（回复没到的那一笔作废了就记不上）；别的照常作废', () => {
+    const pending = [
+      { clientKey: 'a', at: 1 },
+      { clientKey: 'b', at: 2 },
+    ];
+    expect(faceToSettle(pending, new Set(['b']))).toEqual([{ clientKey: 'a', at: 1 }]);
+    // 刷新页面以后没有在路上的：存着的都去作废
+    expect(faceToSettle(pending, new Set())).toEqual(pending);
+    expect(faceToSettle(pending, new Set(['a', 'b']))).toEqual([]);
+  });
+});
+
+describe('记住的摄像头（8.4.x，双目摄像头是彩色、红外两个）', () => {
+  const rgb = { deviceId: 'id-rgb', label: 'USB Camera RGB' };
+  const ir = { deviceId: 'id-ir', label: 'USB Camera IR' };
+  it('先按编号找；编号变了（浏览器清过数据）按名字找回来', () => {
+    expect(sameCamera([rgb, ir], { id: 'id-ir', label: 'USB Camera IR', index: 1 })).toBe(ir);
+    // 编号变了、顺序也换了：名字只有一个叫这个的
+    expect(sameCamera([ir, rgb], { id: 'old-id', label: 'USB Camera RGB', index: 0 })).toBe(rgb);
+  });
+  it('两路同名：按原来排第几个；对不上、没记过、拔掉了：回空（用默认的）', () => {
+    const a = { deviceId: 'new-a', label: 'UVC Camera' };
+    const b = { deviceId: 'new-b', label: 'UVC Camera' };
+    expect(sameCamera([a, b], { id: 'old-b', label: 'UVC Camera', index: 1 })).toBe(b);
+    // 原来排第 3 个，现在只有两个：不猜
+    expect(sameCamera([a, b], { id: 'old-c', label: 'UVC Camera', index: 2 })).toBeNull();
+    // 那个位置上现在是别的摄像头：不猜
+    expect(sameCamera([rgb, a, b], { id: 'old-a', label: 'UVC Camera', index: 0 })).toBeNull();
+    expect(sameCamera([rgb, ir], { id: 'gone', label: '别的摄像头', index: 0 })).toBeNull();
+    expect(sameCamera([rgb, ir], { id: 'gone', label: '', index: 0 })).toBeNull();
+    expect(sameCamera([rgb, ir], null)).toBeNull();
   });
 });
 

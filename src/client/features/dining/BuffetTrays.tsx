@@ -71,7 +71,7 @@ export function BuffetTrays({ trays, now, onChange }: { trays: BuffetTray[]; now
               onClick={() => void report(t)}
               disabled={busy === t.id}
               className={cn(
-                'tap flex min-h-[76px] w-full touch-manipulation flex-col items-start justify-between gap-1 rounded-[12px] border-2 px-3 py-2.5 text-left transition-colors active:scale-[0.97] disabled:opacity-60',
+                'tap relative flex min-h-[76px] w-full touch-manipulation flex-col items-start justify-between gap-1 rounded-[12px] border-2 px-3 py-2.5 text-left transition-colors active:scale-[0.97] disabled:opacity-60',
                 s.tile,
               )}
               aria-label={`${t.name}：${st === 'low' ? '低了' : st === 'full' ? '满的' : '该去看看'}（${when}），点一下记${st === 'low' ? '补满了' : '低了'}`}

@@ -212,6 +212,7 @@ async function loadMessages(db: Db, where: Fragment, order: Fragment, limit: num
 
 type ListRow = {
   id: number;
+  lastMessageId: string | null;
   kind: 'direct' | 'group';
   name: string | null;
   lastMessageAt: Date;
@@ -240,7 +241,7 @@ const unreadTotal = (db: Db, me: number) => db`
 async function listConversations(db: Db, me: number, q: string | undefined): Promise<ImConversationList> {
   const like = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
   const rows = await db<ListRow[]>`
-    SELECT c.id, c.kind, c.name, c.last_message_at, c.dissolved_at IS NOT NULL AS dissolved, m.pinned, m.muted,
+    SELECT c.id, c.last_message_id, c.kind, c.name, c.last_message_at, c.dissolved_at IS NOT NULL AS dissolved, m.pinned, m.muted,
            (SELECT count(*) FROM oa_im_members x WHERE x.conversation_id = c.id AND x.left_at IS NULL)::int AS member_count,
            peer.staff_id AS peer_id, ps.display_name AS peer_name,
            lm.kind AS lm_kind, lm.body AS lm_body, lm.revoked_at IS NOT NULL AS lm_revoked, ls.display_name AS lm_sender, la.file_name AS lm_file,
@@ -284,6 +285,7 @@ async function listConversations(db: Db, me: number, q: string | undefined): Pro
       memberCount: r.memberCount,
       preview: r.lmKind ? imPreview({ kind: r.lmKind, body: r.lmBody ?? '', revoked: !!r.lmRevoked, senderName: r.lmSender ?? '', fileName: r.lmFile }) : '',
       lastMessageAt: new Date(r.lastMessageAt).toISOString(),
+      lastMessageId: Number(r.lastMessageId ?? 0),
       unread: r.unread,
       mentioned: r.mentioned,
       dissolved: r.dissolved,
