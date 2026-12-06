@@ -40,7 +40,6 @@ import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Segmented, Select, Skeleton } from '../../components/ui';
-import { StaffPicker } from '../../components/StaffPicker';
 import { waited } from '../approvals/ApprovalProgress';
 import { ApprovalTimeline, type TimelineLevel } from '../approvals/ApprovalTimeline';
 import { NewApprovalPage, OptionsFailed } from './ApprovalForm';
@@ -665,16 +664,17 @@ function TransferDialog({ open, busy, exclude, onClose, onConfirm }: { open: boo
           <OptionsFailed label="在职员工" onRetry={() => people.refetch()} retrying={people.isFetching} />
         ) : (
           <Field label="交给谁" hint={people.isPending ? '正在取在职员工…' : undefined}>
-            <StaffPicker
-              value={Number(to) || null}
-              people={(people.data ?? []).filter((p) => !exclude.includes(p.id))}
-              onChange={(id) => setTo(String(id))}
-              placeholder="请选择"
-              title="交给谁"
-              loading={people.isPending}
-              className="w-full"
-              testId="oa-transfer-to"
-            />
+            <Select value={to} onChange={(e) => setTo(e.target.value)} data-testid="oa-transfer-to">
+              <option value="">请选择</option>
+              {(people.data ?? [])
+                .filter((p) => !exclude.includes(p.id))
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.department ? `（${p.department}）` : ''}
+                  </option>
+                ))}
+            </Select>
           </Field>
         )}
         <Field label="说明（可不填）">

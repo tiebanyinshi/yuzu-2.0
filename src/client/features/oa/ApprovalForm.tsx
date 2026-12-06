@@ -32,7 +32,6 @@ import { PageHeader } from '../../components/AppShell';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Field, Input, Notice, Select, Skeleton, Textarea } from '../../components/ui';
-import { StaffPicker } from '../../components/StaffPicker';
 import { uploadFile } from './oaImage';
 import { ApprovalIcon } from './approvalIcons';
 
@@ -239,16 +238,17 @@ function PicksInput({ template, picks, onChange }: { template: ApprovalTemplate;
       <p className="text-[13px] font-bold text-ink-2">选审批人</p>
       {nodes.map((n) => (
         <Field key={n.id} label={n.label} hint={people.isPending ? '正在取在职员工…' : n.when ? '满足条件时才会走到这一级' : undefined}>
-          <StaffPicker
-            value={picks[n.id]}
-            people={(people.data ?? []).filter((p) => p.id !== me)}
-            onChange={(id) => onChange({ ...picks, [n.id]: id })}
-            placeholder="请选择"
-            title={`选审批人 · ${n.label}`}
-            loading={people.isPending}
-            className="w-full"
-            testId={`oa-pick-${n.id}`}
-          />
+          <Select value={picks[n.id] ?? ''} onChange={(e) => onChange({ ...picks, [n.id]: Number(e.target.value) })} data-testid={`oa-pick-${n.id}`}>
+            <option value="">请选择</option>
+            {(people.data ?? [])
+              .filter((p) => p.id !== me)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {p.department ? `（${p.department}）` : ''}
+                </option>
+              ))}
+          </Select>
         </Field>
       ))}
     </div>

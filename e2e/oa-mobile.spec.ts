@@ -380,11 +380,7 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     await mgrPage.goto(`/oa/approvals/${approvalId}`);
     await expect(mgrPage.getByTestId('oa-approval-transfer')).toBeVisible({ timeout: 20_000 });
     await mgrPage.getByTestId('oa-approval-transfer').click();
-    // 选人（8.3.92 公共选人部件）：点开、搜名字、点那一位
-    await mgrPage.getByTestId('oa-transfer-to').click();
-    await mgrPage.getByTestId('oa-transfer-to-search').fill(`接手人${stamp}`);
-    await mgrPage.getByTestId(`oa-transfer-to-opt-${transId}`).click();
-    await expect(mgrPage.getByTestId('oa-transfer-to')).toHaveAttribute('data-value', String(transId));
+    await mgrPage.getByTestId('oa-transfer-to').selectOption(String(transId));
     await mgrPage.getByTestId('oa-transfer-confirm').click();
     await expect(mgrPage.getByTestId('oa-approval-events')).toContainText(`转交 给 接手人${stamp}`);
     await mgrCtx.close();
