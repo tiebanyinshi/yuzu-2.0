@@ -4,6 +4,8 @@
 // 没收到结果的写「没发出去」，可以「重发」（同一个操作编号，不会多一条）或「不发了」。自己的 2 分钟内长按撤回。
 // 群公告写在上面；解散了的群只能看。1.7.1 起：发文件（从微信聊天里选，先传成附件）；群里点「几人已读」看谁读了、谁没读；
 // 上面的「群设置」进单独一页（pages/group：群名、公告、成员、拉人、设管理员、转让、移出、退群、解散）。
+// 1.15.0（店主 2026-12-06 确认的预览）：每条带头像（点了看员工资料，自己的看个人资料），隔 5 分钟以上写一行时间；
+// 长按出一排浮在消息上面的小菜单（复制、撤回；引用、删除等主线接口）。
 // 接口：GET /api/oa/im/conversations/:id、…/messages、…/poll，POST …/messages、…/read、…/leave、/api/oa/im/messages/:id/revoke（网页同一套）。
 
 import type { StaffMpMe, StaffMpMediaLink } from '../../../../src/shared/staffmp';
@@ -26,6 +28,7 @@ import {
   receiptText,
   savePendingMessage,
   TEXT_MAX,
+  timeSeparators,
 } from '../../utils/im';
 import type { Bubble, PendingMessage } from '../../utils/im';
 import { chooseChatFile, choosePhotos, uploadFile, uploadPhoto } from '../../utils/photo';
@@ -60,7 +63,9 @@ Page({
     dissolved: false,
     notice: '',
     memberCount: 0,
-    bubbles: [] as (Bubble & { thumb: string })[],
+    bubbles: [] as (Bubble & { thumb: string; sep: string })[],
+    /** 长按的小菜单：浮在那条消息上面（top 是页面里的像素位置） */
+    menu: null as null | { id: number; items: string[]; top: number; mine: boolean },
     failed: [] as { clientKey: string; text: string }[],
     receipt: '',
     hasMore: false,
@@ -185,7 +190,12 @@ Page({
     if (!me || !detail) return;
     const meId = me.staff.id;
     const now = Date.now();
-    const bubbles = messages.map((m) => ({ ...bubbleOf(m, meId, now), thumb: m.attachment && thumbs[m.attachment.id] && thumbs[m.attachment.id]!.expiresAt > now ? thumbs[m.attachment.id]!.url : '' }));
+    const seps = timeSeparators(messages, new Date(now));
+    const bubbles = messages.map((m, i) => ({
+      ...bubbleOf(m, meId, now),
+      sep: seps[i] ?? '',
+      thumb: m.attachment && thumbs[m.attachment.id] && thumbs[m.attachment.id]!.expiresAt > now ? thumbs[m.attachment.id]!.url : '',
+    }));
     const lastMine = [...messages].reverse().find((m) => m.senderId === meId && m.kind !== 'system' && !m.revoked);
     const failed = loadPendingMessages(meId, this.data.id).map((p) => ({
       clientKey: p.clientKey,
@@ -388,24 +398,49 @@ Page({
     if (!b) return;
     const items = [...(b.kind === 'text' && !b.revoked ? ['复制'] : []), ...(b.canRevoke ? ['撤回'] : [])];
     if (!items.length) return;
-    wx.showActionSheet({
-      itemList: items,
-      success: async (r) => {
-        const what = items[r.tapIndex];
-        if (what === '复制') {
-          wx.setClipboardData({ data: b.text });
-          return;
-        }
-        if (what !== '撤回') return;
-        try {
-          const m = await call<ImMessage>('POST', `/oa/im/messages/${b.id}/revoke`, {});
-          messages = mergeMessages(messages, [m]);
-          this.render(false);
-        } catch (err) {
-          wx.showToast({ title: messageOf(err), icon: 'none' });
-        }
-      },
-    });
+    const t = e.touches && e.touches[0];
+    const y = t ? t.clientY : 200;
+    const { windowHeight } = wx.getWindowInfo();
+    // 浮在手指上面；太靠上（顶到导航栏）就放到手指下面
+    const top = y < 160 ? Math.min(y + 24, windowHeight - 120) : y - 72;
+    try {
+      wx.vibrateShort({ type: 'light' });
+    } catch {
+      // 不支持震动的不管
+    }
+    this.setData({ menu: { id: b.id, items, top, mine: b.mine } });
+  },
+
+  onCloseMenu() {
+    this.setData({ menu: null });
+  },
+
+  async onMenu(e: WechatMiniprogram.TouchEvent) {
+    const menu = this.data.menu;
+    this.setData({ menu: null });
+    const b = menu ? this.data.bubbles.find((x) => x.id === menu.id) : undefined;
+    if (!b) return;
+    const what = String(e.currentTarget.dataset.what);
+    if (what === '复制') {
+      wx.setClipboardData({ data: b.text });
+      return;
+    }
+    if (what !== '撤回') return;
+    try {
+      const m = await call<ImMessage>('POST', `/oa/im/messages/${b.id}/revoke`, {});
+      messages = mergeMessages(messages, [m]);
+      this.render(false);
+    } catch (err) {
+      wx.showToast({ title: messageOf(err), icon: 'none' });
+    }
+  },
+
+  /** 点头像：同事的看员工资料，自己的看个人资料 */
+  onAvatar(e: WechatMiniprogram.TouchEvent) {
+    const id = Number(e.currentTarget.dataset.sid);
+    if (!id) return;
+    if (me && id === me.staff.id) wx.navigateTo({ url: '/pages/profile/index' });
+    else wx.navigateTo({ url: `/pages/colleague/index?id=${id}` });
   },
 
   // ── 群设置、已读名单 ──

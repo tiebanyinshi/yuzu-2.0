@@ -63,6 +63,9 @@ export interface Bubble {
   system: boolean;
   kind: ImMessageKind;
   sender: string;
+  /** 1.15.0：头像（名字第一个字）；点头像去员工资料页（自己的去个人资料） */
+  senderId: number;
+  initial: string;
   text: string;
   /** 图片、文件 */
   attachmentId: number;
@@ -85,6 +88,8 @@ export function bubbleOf(m: ImMessage, meId: number, now: number = Date.now()): 
     system,
     kind: m.kind,
     sender: m.senderName,
+    senderId: m.senderId,
+    initial: m.senderName.trim().charAt(0) || '·',
     text: m.revoked ? `${mine ? '你' : m.senderName}撤回了一条消息` : m.body,
     attachmentId: m.attachment ? m.attachment.id : 0,
     hasThumb: !!m.attachment && m.attachment.hasThumb,
@@ -290,4 +295,14 @@ export function fileCheck(name: string, size: number): { mime: string; error: ''
   if (size > FILE_MAX_BYTES) return { mime: '', error: '文件不能超过 10MB' };
   if (size <= 0) return { mime: '', error: '这个文件是空的' };
   return { mime, error: '' };
+}
+
+/** 聊天里的时间分隔（1.15.0，店主 2026-12-06 确认的预览）：第一条、与上一条隔了 5 分钟以上的，上面写一行时间；别的不写 */
+export const TIME_GAP_MS = 5 * 60000;
+export function timeSeparators(msgs: readonly { createdAt: string }[], now: Date = new Date()): string[] {
+  return msgs.map((m, i) => {
+    const at = Date.parse(m.createdAt);
+    const prev = i > 0 ? Date.parse(msgs[i - 1]!.createdAt) : NaN;
+    return i === 0 || isNaN(prev) || isNaN(at) || at - prev >= TIME_GAP_MS ? shortTime(m.createdAt, now) : '';
+  });
 }

@@ -5,6 +5,7 @@
 // 再列直接在这一层的人。搜索时不分层，按部门分组、组名写上级路径。
 
 import type { Directory, DirectoryPerson } from '../../../src/shared/oa-directory';
+import type { StaffMpMe } from '../../../src/shared/staffmp';
 
 export function matchPerson(p: DirectoryPerson, q: string): boolean {
   const k = q.trim().toLowerCase();
@@ -150,4 +151,87 @@ export function directoryLevel(dir: Directory, key: string | null): LevelView {
   const crumbs = at ? deptPath(dir, at) : [];
   const title = crumbs.length ? crumbs[crumbs.length - 1]!.name : '通讯录';
   return { key: at, title, crumbs, subs, people, chat: at ? chatOf(dir, at) : '' };
+}
+
+// ── 员工资料页（1.15.0，店主 2026-12-06 确认的聊天与个人资料预览） ──
+
+export interface ColleagueView {
+  id: number;
+  name: string;
+  initial: string;
+  positionName: string;
+  /** 部门带上级路径（不写公司）：汤崎·汤泉生活 / 前厅部 */
+  dept: string;
+  empNo: string;
+  /** 手机号：看得到的整串，看不到的打码，没留的空 */
+  phone: string;
+  callable: boolean;
+  head: boolean;
+}
+
+/** 通讯录里的一位同事 → 员工资料页（找不到的返回 null：离职、调走了） */
+export function colleagueView(dir: Directory, staffId: number): ColleagueView | null {
+  const p = dir.people.find((x) => x.staffId === staffId);
+  if (!p) return null;
+  const path = p.department ? deptPath(dir, p.department) : [];
+  return {
+    id: p.staffId,
+    name: p.name,
+    initial: p.name.trim().charAt(0) || '·',
+    positionName: p.positionName,
+    dept: (path.length > 1 ? path.slice(1) : path).map((x) => x.name).join(' / '),
+    empNo: p.empNo ?? '',
+    phone: p.phone ?? '',
+    callable: !!p.phone && !p.phoneMasked,
+    head: p.headOf.length > 0,
+  };
+}
+
+export interface PersonHit {
+  id: number;
+  name: string;
+  initial: string;
+  sub: string;
+}
+
+/** 消息页搜同事：姓名、工号、部门名（最多 limit 位，自己不列） */
+export function searchColleagues(dir: Directory, q: string, selfId: number, limit = 20): PersonHit[] {
+  const k = q.trim();
+  if (!k) return [];
+  const deptName = (key: string | null) => (key ? (dir.departments.find((d) => d.key === key)?.name ?? '') : '');
+  return dir.people
+    .filter((p) => p.staffId !== selfId && (matchPerson(p, k) || deptName(p.department).includes(k)))
+    .slice(0, limit)
+    .map((p) => ({ id: p.staffId, name: p.name, initial: p.name.trim().charAt(0) || '·', sub: [deptName(p.department), p.positionName].filter(Boolean).join(' · ') }));
+}
+
+// ── 个人资料页（1.15.0） ──
+
+export interface ProfileRow {
+  label: string;
+  value: string;
+  /** 小字说明（例如手机号「仅自己与人事可见」） */
+  note: string;
+}
+
+/** 自己的资料：「我是谁」打底，通讯录里有自己的再补部门路径与手机号（自己的手机号总能看） */
+export function profileRows(me: StaffMpMe, dir: Directory | null): ProfileRow[] {
+  const self = dir ? dir.people.find((p) => p.staffId === me.staff.id) : undefined;
+  const path = dir && self && self.department ? deptPath(dir, self.department) : [];
+  const dept =
+    path.length > 1
+      ? path
+          .slice(1)
+          .map((x) => x.name)
+          .join(' / ')
+      : (me.staff.department ?? '');
+  const rows: ProfileRow[] = [
+    { label: '姓名', value: me.staff.displayName, note: '' },
+    { label: '工号', value: me.staff.empNo ?? '', note: '' },
+    { label: '部门', value: dept, note: '' },
+    { label: '岗位', value: me.staff.positionTitle ?? '', note: '' },
+    { label: '手机号', value: self && self.phone ? self.phone : '', note: self && self.phone ? '仅自己与有权限的同事可见' : '' },
+    { label: '门店', value: me.store.name, note: '' },
+  ];
+  return rows.map((r) => ({ ...r, value: r.value || '—' }));
 }

@@ -2,13 +2,15 @@
   <nav-bar large title="我的" eyebrow="PROFILE" />
   <state-view wx:if="{{!ready}}" state="loading" rows="3" />
   <view wx:else class="gutter">
-    <view class="card card-pad profile">
+    <view class="card card-pad profile" hover-class="row-pressed" hover-stay-time="120" bindtap="onProfile" aria-role="button" aria-label="个人资料">
       <view class="avatar">{{initial}}</view>
       <view class="profile-main">
         <view class="t-title-s">{{me.staff.displayName}}</view>
         <view class="t-body muted ellipsis">{{subtitle}}</view>
         <view wx:if="{{me.staff.empNo}}" class="t-caption num">工号 {{me.staff.empNo}}</view>
       </view>
+      <view class="profile-go">个人资料</view>
+      <image class="chevron" src="/assets/icons/chevron.png" />
     </view>
 
     <view wx:if="{{error}}" class="notice error section">{{error}}</view>
