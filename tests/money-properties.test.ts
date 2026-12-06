@@ -1,12 +1,14 @@
 // 钱的属性测试（docs/VERIFICATION.md 第 8 节）：金额换算、储值扣款的本金 / 赠金拆分、退储值的分配与赠金扣回、
-// 优惠摊到行、费用分摊、整单打折、门票按时长计价。不要数据库。
+// 优惠摊到行、费用分摊、整单打折、门票按时长计价、团队套餐清单的分账。不要数据库。
 // 写的都是「对所有输入都该成立的事」——加起来不多不少、不超过各自的余额、不出现负数与小数、显示的和实际算的是同一个数——
 // 例子用例各自在 deduction / member-refunds / orders 等用例文件里，这里不重复。
 import { describe, expect, it } from 'vitest';
 import { discountAmountOf } from '../src/shared/bill-adjust';
 import { priceTicket, TICKET_SEGMENT_MS, ticketPrice, ticketSegments } from '../src/shared/checkout';
 import { DEDUCTION_RULES, splitDeduction, type DeductionRule } from '../src/shared/deduction';
+import type { PriceTier } from '../src/shared/catalog';
 import { allocate } from '../src/shared/govflow-hr';
+import { quotaCover, type GroupQuotaLine, type QuotaCharge } from '../src/shared/group-reception';
 import { allocateRefund, attributeBalance, refundBonus, type RefundSourceRow } from '../src/shared/member-refunds';
 import { centsToInput, formatAmount, formatYuan, parseYuan } from '../src/shared/money';
 import { allocateLineDiscounts, type OrderItemSnapshot, type RawOrderLine } from '../src/shared/orders';
@@ -347,6 +349,54 @@ describe('门票按在店时长计价（src/shared/checkout.ts）', () => {
       // 降档以后不低于一档的钱
       expect(priced.segments).toBeGreaterThanOrEqual(1);
       expect(priced.amount).toBeGreaterThanOrEqual(t.price12h);
+    });
+  });
+});
+
+describe('团队套餐清单的分账（src/shared/group-reception.ts quotaCover，1206-10）', () => {
+  const kind = fc.constantFrom<'ticket' | 'item'>('ticket', 'item');
+  const tier = fc.constantFrom<PriceTier>('standard', 'professional', 'premium');
+  const quotaLine = fc
+    .record({ kind, refId: fc.integer({ min: 1, max: 4 }), tier, qty: fc.integer({ min: 1, max: 5 }), unitCents: fc.integer({ min: 0, max: 100_000 }) })
+    .map((l): GroupQuotaLine => ({ ...l, tier: l.kind === 'ticket' ? null : l.tier, name: '清单' }));
+  const charge = fc
+    .record({ kind, refId: fc.option(fc.integer({ min: 1, max: 5 }), { nil: null }), tier, quantity: fc.integer({ min: 0, max: 6 }), amount: fc.integer({ min: -1_000, max: 1_000_000 }) })
+    .map((c): QuotaCharge => ({ ...c, tier: c.kind === 'ticket' ? null : c.tier }));
+
+  it('挂主的是整数分、在 0 到这一笔之间（自付的 = 这一笔 − 挂主的，也不为负）；清单里没有的、空清单全自付', () => {
+    forAll([fc.array(quotaLine, { maxLength: 6 }), fc.array(charge, { maxLength: 8 })], (quota, charges) => {
+      const out = quotaCover(quota, charges);
+      expect(out).toHaveLength(charges.length);
+      out.forEach((m, i) => {
+        const c = charges[i]!;
+        expect(Number.isSafeInteger(m)).toBe(true);
+        expect(m).toBeGreaterThanOrEqual(0);
+        expect(m).toBeLessThanOrEqual(Math.max(0, c.amount));
+        const listed = quota.some((q) => q.kind === c.kind && (c.kind === 'ticket' || q.refId === c.refId));
+        if (c.refId === null || c.quantity <= 0 || !listed) expect(m).toBe(0);
+      });
+      expect(quotaCover([], charges).every((m) => m === 0)).toBe(true);
+    });
+  });
+
+  it('同项目同档：份数以内整笔挂主，份数用完以后的自付', () => {
+    forAll([fc.integer({ min: 1, max: 5 }), fc.integer({ min: 1, max: 1_000_000 }), tier], (qty, amt, t) => {
+      const quota: GroupQuotaLine[] = [{ kind: 'item', refId: 1, tier: t, name: '项目', qty, unitCents: 100 }];
+      const out = quotaCover(
+        quota,
+        Array.from({ length: qty + 2 }, () => ({ kind: 'item', refId: 1, tier: t, quantity: 1, amount: amt }) as QuotaCharge),
+      );
+      expect(out.slice(0, qty).every((m) => m === amt)).toBe(true);
+      expect(out.slice(qty).every((m) => m === 0)).toBe(true);
+    });
+  });
+
+  it('换了档的：挂主的不超过清单单价 × 用掉的份数', () => {
+    forAll([fc.integer({ min: 1, max: 5 }), fc.integer({ min: 0, max: 100_000 }), fc.integer({ min: 1, max: 6 }), fc.integer({ min: 0, max: 1_000_000 })], (qty, unitCents, quantity, amount) => {
+      const quota: GroupQuotaLine[] = [{ kind: 'item', refId: 1, tier: 'professional', name: '项目（专业）', qty, unitCents }];
+      const [m] = quotaCover(quota, [{ kind: 'item', refId: 1, tier: 'premium', quantity, amount }]);
+      expect(m).toBeLessThanOrEqual(unitCents * Math.min(qty, quantity));
+      expect(m).toBeLessThanOrEqual(amount);
     });
   });
 });
