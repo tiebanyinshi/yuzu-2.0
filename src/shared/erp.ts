@@ -169,7 +169,8 @@ export const ERP_MODULES: Record<ErpModuleKey, ErpModuleDef> = {
     path: '/erp/cost-cards',
     pages: ['/erp/cost-cards'],
     apis: ['/api/erp/cost-cards'],
-    perms: ['costcard.create', 'costcard.all'],
+    // 供应链（维护物料档案）进来改参考价、看价格浮动（第二批）
+    perms: ['costcard.create', 'costcard.all', 'inventory.master'],
     defaultEnabled: true,
     // 原料货架就是库存的物料档案
     requires: ['inventory'],
