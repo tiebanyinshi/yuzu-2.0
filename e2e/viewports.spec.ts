@@ -115,7 +115,7 @@ test.describe('视口冒烟', () => {
     await expect(page.getByTestId('floor-L3')).toBeVisible();
     await expectFits(page);
     await page.getByTestId('subnav-import').click();
-    await expect(page.getByTestId('space-import')).toBeVisible();
+    await expect(page.getByTestId('room-type-import')).toBeVisible();
     await expectFits(page);
     // 底图（v0.7.15）：有批次时连预览一起看
     await page.getByTestId('subnav-plans').click();

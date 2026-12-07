@@ -182,6 +182,7 @@ import { registerEmenuRoutes } from './modules/emenu/routes';
 import { registerStudioRoutes } from './modules/studio';
 import { registerRoomRoutes } from './modules/rooms';
 import { registerSpaceRoutes } from './modules/spaces';
+import { registerRoomTypeRoutes } from './modules/room-types';
 import { registerFloorplanRoutes } from './modules/floorplans';
 import { registerFloorMapRoutes } from './modules/floormap';
 import { registerUsageRoutes } from './modules/usages';
@@ -586,6 +587,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerStudioRoutes(app, deps);
   registerRoomRoutes(app, deps);
   registerSpaceRoutes(app, deps);
+  registerRoomTypeRoutes(app, deps);
   registerFloorplanRoutes(app, deps);
   registerFloorMapRoutes(app, deps);
   // 派对房等「开单即占用」的使用单（v0.7.19）
