@@ -13,6 +13,7 @@
 // 只读的几条不发牌；完整流程自己发一张、自己取消（不产生费用、不碰钱箱），可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { swipe } from './card-reader';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
 
@@ -580,10 +581,6 @@ test.describe('前端线 · 发卡台（新版）· 刷卡', () => {
   };
   const unbindAll = async (page: Page) => {
     for (const t of (await poolOf(page)).filter((x) => x.cardUid && Object.values(CARD).includes(x.cardUid as (typeof CARD)[keyof typeof CARD]))) await bindCard(page, t.id, null);
-  };
-  const swipe = async (page: Page, uid: string, delay = 8) => {
-    await page.keyboard.type(uid, { delay });
-    await page.keyboard.press('Enter');
   };
 
   test('男 / 女数量框里滴卡：数量框只记张数、接待单列出刷到的牌；重复的「本次已刷」、在店的写原因、没绑的提示去绑；接待单空着时滴在店的牌打开客人卡，客人卡开着时卡号里的数字不按下卡上的动作；全程没有「没有牌号」', async ({
