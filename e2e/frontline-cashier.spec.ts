@@ -169,7 +169,9 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('checkout-start')).toBeDisabled();
     // 一排 F 键照 demo 的键位（768 宽以上才排出来；这里的三个尺寸都有）
     const fkeys = page.getByTestId('fkey-bar');
-    for (const key of ['F1 会员', 'F2 促销', 'F4 减免', 'F9 打单', 'F12 结账']) await expect(fkeys).toContainText(key);
+    for (const key of ['F1 会员', 'F4 减免', 'F9 打单', 'F12 结账']) await expect(fkeys).toContainText(key);
+    // 没接上的藏起来了，F2 空着（CX59 G1）
+    for (const gone of ['F2', '促销', '暂未开放']) await expect(fkeys).not.toContainText(gone);
     await expectFits(page);
   });
 
@@ -235,7 +237,7 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page).not.toHaveURL(/[?&]v=/);
   });
 
-  test('F 键：F4 减免、F3 打折在命令栏上面就地问一句，Esc 退回；F2 促销提示「暂未开放」；Esc 一层层退', async ({ page }) => {
+  test('F 键：F4 减免、F3 打折在命令栏上面就地问一句，Esc 退回；F2 空着；「?」打开快捷键表；Esc 一层层退', async ({ page }) => {
     await login(page, 'linlan');
     const tag = await inStoreTag(page);
     test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
@@ -264,10 +266,20 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(ask).toHaveCount(0);
     await expect(search).not.toBeFocused();
 
-    // F2 促销：还没有接口，只提示一句
+    // F2 空着（促销藏起来了，CX59 G1）：什么都不做
     await page.keyboard.press('F2');
-    await expect(page.getByText('「促销」暂未开放')).toBeVisible();
     await expect(ask).toHaveCount(0);
+    await expect(page.getByText('暂未开放')).toHaveCount(0);
+
+    // 「?」打开快捷键表（CX59 G5）：F 键跟着命令读，能打印；Esc 关掉
+    await page.keyboard.press('?');
+    const keys = page.getByTestId('cashier-keys');
+    await expect(keys).toContainText('F12');
+    await expect(keys).toContainText('全组离场 ↔ 全部不管');
+    await expect(page.getByTestId('keys-print')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(keys).toHaveCount(0);
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
 
     // 再按 Esc 两次：退回没打开手牌的样子（上面几步都没有改这张牌）；第一次只提示
     await page.keyboard.press('Escape');
@@ -311,6 +323,7 @@ test.describe('前端线 · 收银台（新版）', () => {
       await page.keyboard.press('Enter');
       await expect(page.getByText(`手牌 ${other.code} 加入这次结账`)).toBeVisible();
       await expect(page.getByTestId(`team-tag-${other.code}`)).toContainText('加入本单');
+      await expect(page.getByTestId('desk-status-merged')).toHaveText('加入本单 1 张'); // 结账区常驻（CX59 G2）
       await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
     }
 
@@ -364,7 +377,7 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('bill-tag')).toHaveCount(0);
   });
 
-  test('「/」敲命令：/bd 对上补单、并单，Esc 收起；「更多」里是其余命令', async ({ page }) => {
+  test('「/」敲命令：/bd 对上补单、加入本单（旧叫法并单也认），Esc 收起；「更多」里是其余命令', async ({ page }) => {
     await login(page, 'linlan');
     await openDesk(page);
     await page.keyboard.press('/');
@@ -372,14 +385,27 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByTestId('cashier-search')).toHaveValue('/bd');
     const matches = page.getByTestId('cmd-matches');
     await expect(matches).toContainText('补单');
-    await expect(matches).toContainText('并单');
+    await expect(matches).toContainText('加入本单');
     await page.keyboard.press('Escape');
     await expect(matches).toHaveCount(0);
+    // 改了叫法的命令敲旧拼音照样找得到（CX59 G4）：ycsp 移除手牌 → 移出同行，hbjz 合并结账 → 全组离场
+    for (const [word, name] of [
+      ['ycsp', '移出同行'],
+      ['hbjz', '全组离场'],
+    ] as const) {
+      await page.keyboard.press('/');
+      await page.keyboard.type(word, { delay: HAND_DELAY });
+      await expect(matches).toContainText(name);
+      await page.keyboard.press('Escape');
+      await expect(matches).toHaveCount(0);
+    }
 
     await page.getByTestId('cmd-more').click();
     const more = page.getByTestId('cmd-more-list');
     await expect(more).toContainText('单独结账');
+    await expect(more).toContainText('全部不管');
     await expect(more).toContainText('历史账单');
+    for (const gone of ['审批中心', '附加费', '操作日志']) await expect(more).not.toContainText(gone);
     await page.getByTestId('cmd-more').click();
     await expect(more).toHaveCount(0);
   });
@@ -568,8 +594,13 @@ test.describe('前端线 · 收银台（新版）', () => {
     // 明细行：技师号与点钟、出菜状态与口味备注
     await expect(page.getByTestId('line-990101-technician')).toContainText('E2E1 号 测试 · 点钟');
     await expect(page.getByTestId('line-990102-kitchen')).toContainText(`${KITCHEN_STATUS_LABELS.cooking}（少辣）`);
-    // 结账前的提醒：在明细上面，不用进收款也看得到
+    // 结账前的提醒：在明细上面，不用进收款也看得到；有好几类时合成一条「提醒（N）」，默认收起、点开再看（CX59 G3）
     const notices = page.getByTestId('bill-notices');
+    const fold = notices.getByTestId('bill-notices-toggle');
+    await expect(fold).toContainText('提醒（4）');
+    await expect(fold).toContainText('技师没上钟 · 菜没上齐 · 客房没退 · 计时房间没结束');
+    await expect(notices.getByTestId('checkout-sessions')).toHaveCount(0);
+    await fold.click();
     await expect(notices.getByTestId('checkout-sessions')).toContainText('E2E1 号 测试 · E2E 推拿 × 1 · 还没上钟');
     const confirm = notices.getByTestId('checkout-sessions-confirm');
     await confirm.check();
@@ -1376,6 +1407,7 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       await expect(bar).toContainText('请填写纸质单号');
       await expect(page.getByTestId('cashier-backfill')).toContainText('发卡台的接待不按纸质单时间登记');
       await expect(page.getByTestId('checkout-area')).toContainText('正在补录纸质单');
+      await expect(page.getByTestId('desk-status-backfill')).toHaveText('补录中'); // 结账区常驻（CX59 G2）
 
       // 填好单号与 2 小时前：命令栏直接加一项，按这个时间挂、明细写纸质单号
       await bar.getByTestId('backfill-slip').fill(slip);
@@ -1733,6 +1765,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await postJson(page, `/api/frontdesk/lines/${line.id}/discount`, { clientKey: randomUUID(), rate: 90, reason: 'E2E 收款中打折' });
       // 结账核对每 30 秒刷新一次：刷到以后退出收款
       await expect(page.getByText(/应收变了：/).first()).toBeVisible({ timeout: 45_000 });
+      await expect(page.getByTestId('desk-status-due')).toContainText('应收变了'); // 提示消失以后结账区照样写着（CX59 G2）
       // 停在收款里、已收的那 ¥1 留着（扫码已扣、现金已收的不能清掉重收，Codex 审查），不会自动结账
       await expect(page.getByTestId('pay-dock')).toBeVisible();
       await expect(page.getByTestId('pay-got')).toContainText('现金 ¥1.00');
@@ -2161,6 +2194,15 @@ test.describe('前端线 · 收银台（新版）· 三台目标设备', () => {
           await openDesk(p);
           await expectFits(p);
           await expectOnScreen(p, ['cashier-search', 'checkout-start']);
+          // F 键那一排只在 768 宽以上排出来；窄屏常显「命令」按钮，点开是全部命令（CX59 G6）
+          if (d.viewport.width < 768) {
+            await expect(p.getByTestId('fkey-bar')).toBeHidden();
+            await p.getByTestId('cmd-narrow').click();
+            const all = p.getByTestId('cmd-more-list');
+            for (const name of ['会员', '结账', '全组离场', '历史账单']) await expect(all).toContainText(name);
+            await p.getByTestId('cmd-narrow').click();
+            await expect(all).toHaveCount(0);
+          } else await expect(p.getByTestId('cmd-narrow')).toBeHidden();
           if (!tag) return;
           // 点左栏这张在店手牌：明细、小票、应收排出来以后再量一次
           await p.getByTestId(`queue-${tag.code}`).click();

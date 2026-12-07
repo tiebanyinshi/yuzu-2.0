@@ -6,7 +6,9 @@
 // ③ 收款中通道状态变了（payChannelShift，审稿 2026-12-01）：实际用的从扫码支付换走了（默认选着的也算）要提示、第一次回车先确认。秒级，不连数据库。
 
 import { describe, expect, it } from 'vitest';
-import { CMDS, LOCKED_CMDS, payAltKey, payChannelShift, payMethodsOf, type PayStep } from '../src/client/features/frontline/cashierDeskModel';
+import { normalizeQuery } from '../src/shared/pinyin-initials';
+import { deskStatus } from '../src/client/features/frontline/CashierDeskStatus';
+import { CMDS, cmdHit, LOCKED_CMDS, payAltKey, payChannelShift, payMethodsOf, type PayStep } from '../src/client/features/frontline/cashierDeskModel';
 
 const ids = (scan: Parameters<typeof payMethodsOf>[0]) => payMethodsOf(scan).list.map((m) => m.id);
 
@@ -160,5 +162,36 @@ describe('结果待确认时锁住的命令（LOCKED_CMDS，收银台改版 CX47
   });
   it('操作记录不再挂 Ctrl+Z（CX46）', () => {
     expect(CMDS.find((c) => c.id === 'undo')?.key).toBe('');
+  });
+});
+
+describe('收银台界面（CX59）：藏起没接上的命令、统一叫法、旧拼音照样找得到', () => {
+  it('促销、附加费、审批中心、操作日志藏起来了（G1）', () => {
+    for (const name of ['促销', '附加费', '审批中心', '操作日志'])
+      expect(
+        CMDS.some((c) => c.name === name),
+        name,
+      ).toBe(false);
+  });
+  it('改名的命令：新名字、旧名字、旧拼音首字母都对得上（G4）', () => {
+    const hit = (raw: string) => CMDS.filter((c) => cmdHit(c, raw, normalizeQuery(raw))).map((c) => c.name);
+    expect(hit('bd')).toEqual(expect.arrayContaining(['补单', '加入本单']));
+    expect(hit('并单')).toEqual(['加入本单']);
+    expect(hit('ycsp')).toEqual(['移出同行']);
+    expect(hit('hbjz')).toEqual(['全组离场']);
+    expect(hit('qbbg')).toEqual(['全部不管']);
+    expect(hit('qbx')).toEqual(['全部不管']);
+    expect(hit('f12')).toEqual(['结账']);
+    expect(hit('?')).toEqual(['快捷键表']);
+  });
+});
+
+describe('结账区常驻的状态（deskStatus，CX59 G2）', () => {
+  it('都没有时不写；有几样写几样，结果待确认排最前、标红', () => {
+    const none = { dueChange: null, merged: 0, billLock: false, backfill: false, locked: false };
+    expect(deskStatus(none)).toEqual([]);
+    const all = deskStatus({ dueChange: { was: 8800, now: 9900 }, merged: 2, billLock: true, backfill: true, locked: true });
+    expect(all.map((x) => x.text)).toEqual(['结果待确认：先查回', '应收变了 ¥88.00 → ¥99.00', '加入本单 2 张', '锁单中', '补录中']);
+    expect(all.filter((x) => x.alarm).map((x) => x.key)).toEqual(['locked', 'due']);
   });
 });

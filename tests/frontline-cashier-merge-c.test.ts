@@ -79,7 +79,7 @@ describe('补的命令不改 demo 的 F 键位（第三批）', () => {
       ['trial', '价目试算', 'jmss'],
       ['checks', '自检', 'zj'],
     ] as const) {
-      expect(CMDS.find((c) => c.id === id)).toMatchObject({ name, key: '', st: 'ok' });
+      expect(CMDS.find((c) => c.id === id)).toMatchObject({ name, key: '' });
       expect(pinyinInitials(name)).toBe(word);
     }
     // F9 照旧是打单（「F9 直接进收款」不改键位：进收款是 F12、打开手牌后回车、或带 ?resume=checkout 过来）

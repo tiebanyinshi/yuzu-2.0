@@ -13,6 +13,7 @@ import { PriceTrialDialog } from '../frontdesk/PriceTrialDialog';
 import { ChecksDialog, FindGuestDialog } from '../frontdesk/ToolDialogs';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
 import { GiftIssueDialog } from '../gifts/GiftIssueDialog';
+import { CashierDeskKeys } from './CashierDeskKeys';
 
 export function CashierDeskDialogs({
   v,
@@ -29,7 +30,7 @@ export function CashierDeskDialogs({
   tags: BoardTag[];
   rules: FrontdeskBoardRules | undefined;
   /** recordsId：要看的结账单（0 = 列表，不定位到哪一张；null = 没开） */
-  open: { recordsId: number | null; finding: boolean; giftDlg: boolean; swapDlg: boolean; ticketDlg: boolean; moveDlg: boolean; tool: null | 'trial' | 'checks' };
+  open: { recordsId: number | null; finding: boolean; giftDlg: boolean; swapDlg: boolean; ticketDlg: boolean; moveDlg: boolean; tool: null | 'trial' | 'checks' | 'keys' };
   set: {
     setRecordsId: (x: number | null) => void;
     setFinding: (x: boolean) => void;
@@ -37,7 +38,7 @@ export function CashierDeskDialogs({
     setSwapDlg: (x: boolean) => void;
     setTicketDlg: (x: boolean) => void;
     setMoveDlg: (x: boolean) => void;
-    setTool: (x: null | 'trial' | 'checks') => void;
+    setTool: (x: null | 'trial' | 'checks' | 'keys') => void;
   };
   giftMember: GiftMemberOption | null;
   pickGuest: (visitId: number) => void;
@@ -49,6 +50,7 @@ export function CashierDeskDialogs({
       <CheckoutRecordsDialog open={open.recordsId !== null} focusId={open.recordsId || null} onClose={() => set.setRecordsId(null)} />
       {open.tool === 'trial' && <PriceTrialDialog open onClose={() => set.setTool(null)} />}
       <ChecksDialog open={open.tool === 'checks'} onClose={() => set.setTool(null)} />
+      <CashierDeskKeys open={open.tool === 'keys'} onClose={() => set.setTool(null)} />
       <FindGuestDialog open={open.finding} tags={tags} onClose={() => set.setFinding(false)} onPick={pickGuest} />
       {v && open.giftDlg && giftMember && (
         <GiftIssueDialog

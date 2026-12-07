@@ -549,7 +549,7 @@ export function cashierDeskCommands({
           prompt: '记给谁？',
           options: [
             { label: '这一位客人', sub: `手牌 ${x.tag.code}`, value: 'single' },
-            { label: '同组的都记上', sub: `同行组 ${x.group.groupNo}`, value: 'group' },
+            { label: '同组的都记上', sub: `同行 ${x.group.groupNo}`, value: 'group' },
           ],
         })
       : 'single';
@@ -679,7 +679,7 @@ export function cashierDeskCommands({
   };
   /** 并单（demo 没有，需求方 2026-11-30 定了留下）：把同行组以外的在店手牌拉进这次结账 */
   const cmdMerge = async () => {
-    const code = await askFor({ title: '并单', prompt: '哪张手牌也并到这次一起结？敲牌号回车，或滴卡', placeholder: '敲牌号（或滴卡）', swipe: 'tag' });
+    const code = await askFor({ title: '加入本单', prompt: '哪张手牌也加入这次一起结？敲牌号回车，或滴卡', placeholder: '敲牌号（或滴卡）', swipe: 'tag' });
     if (!code) return;
     const t = uniqueTagMatch(inStore, normalizeTagCode(code));
     if (!t?.visit) return toast({ tone: 'error', title: `在店的手牌里没有「${code}」` });
@@ -703,7 +703,7 @@ export function cashierDeskCommands({
     if (Object.values(payByMap).includes(x.id)) return toast({ tone: 'info', title: `有别的手牌由 ${x.tag.code} 代付`, body: `${x.tag.code} 自己不能再让别人代付` });
     const others = mates.filter((m) => m.visitId !== x.id && !payByMap[m.visitId]);
     const cur = payByMap[x.id];
-    if (!others.length && !cur) return toast({ tone: 'info', title: '这次结账里只有这一张手牌', body: '同组或并单进来的手牌才能代付' });
+    if (!others.length && !cur) return toast({ tone: 'info', title: '这次结账里只有这一张手牌', body: '同行或加入本单的手牌才能代付' });
     const r = await askFor({
       title: '代付',
       prompt: `手牌 ${x.tag.code} 由哪张手牌买单？按数字选，或滴那张牌`,
@@ -775,17 +775,17 @@ export function cashierDeskCommands({
   };
   /** 移除手牌：把当前这张移出同行组，它的消费单独留在这张牌上 */
   const cmdRemove = async (x: VisitDetail) => {
-    if (!x.group) return toast({ tone: 'info', title: `手牌 ${x.tag.code} 没有同行`, body: '只有同行组里的手牌才能移出' });
+    if (!x.group) return toast({ tone: 'info', title: `手牌 ${x.tag.code} 没有同行`, body: '只有同行里的手牌才能移出' });
     const r = await askFor({
-      title: '移除手牌',
-      prompt: `把 ${x.tag.code} 移出同行组 ${x.group.groupNo}？`,
+      title: '移出同行',
+      prompt: `把 ${x.tag.code} 移出同行 ${x.group.groupNo}？`,
       options: [{ label: '移出', sub: '它的消费单独留在这张手牌上，以后单独结', value: 'leave' }],
     });
     if (r !== 'leave') return;
     try {
       await api.post<VisitDetail>(`/api/frontdesk/visits/${x.id}/group`, { action: 'leave' });
       refreshTeam([x.id]);
-      toast({ tone: 'success', title: `${x.tag.code} 已移出同行组` });
+      toast({ tone: 'success', title: `${x.tag.code} 已移出同行` });
     } catch (e) {
       fail(e, '没移出去');
     }
@@ -1087,9 +1087,12 @@ export function useCashierDeskPayKeys({
  */
 export function usePayDueGuard(o: { paying: boolean; due: number | null; fetching: boolean; hold: boolean; rows: number; toast: ReturnType<typeof useToast>; stop: () => void }) {
   const dueAtPay = useRef<number | null>(null);
+  // 结账区常显「应收变了 ¥a → ¥b」（CX59 G2：原来只有一闪而过的提示）；退出收款就不写了
+  const [changed, setChanged] = useState<{ was: number; now: number } | null>(null);
   useEffect(() => {
     if (!o.paying) {
       dueAtPay.current = null;
+      setChanged(null);
       return;
     }
     if (o.due === null || o.fetching) return;
@@ -1101,9 +1104,11 @@ export function usePayDueGuard(o: { paying: boolean; due: number | null; fetchin
     const was = dueAtPay.current;
     dueAtPay.current = null;
     o.stop();
+    setChanged({ was, now: o.due });
     o.toast({ tone: 'info', title: `应收变了：${formatYuan(was)} → ${formatYuan(o.due)}`, body: o.rows ? '已登记的几笔留着，核对一下再收：多了改金额，少了接着收' : '照新的应收收' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [o.paying, o.due, o.fetching]);
+  return changed;
 }
 
 /** 打开着的手牌不能直接收款的原因（写清为什么、先去做什么）；能收为 null */
