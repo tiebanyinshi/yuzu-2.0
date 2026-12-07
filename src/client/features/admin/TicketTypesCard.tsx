@@ -75,6 +75,7 @@ export function TicketTypesCard() {
                 <span className="text-[14px] font-bold">{t.name}</span>
                 {t.isDefault && <Badge tone="pine">接待默认</Badge>}
                 {!t.active && <Badge tone="neutral">已停用</Badge>}
+                {t.autoPick && (t.price12h > 0 || t.price24h > 0) && <Badge tone="pine">按实际定票</Badge>}
                 {t.meals12h > 0 && (
                   <Badge tone="yuzu">
                     含餐 {t.meals12h} / {t.meals24h}
@@ -119,6 +120,8 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
   const [active, setActive] = useState(t?.active ?? true);
   const [isDefault, setIsDefault] = useState(t?.isDefault ?? false);
   const [sort, setSort] = useState(String(t?.sortOrder ?? 50));
+  // 1206-07：参与「按实际定票种」
+  const [autoPick, setAutoPick] = useState(t?.autoPick ?? false);
   // 8.2.8：含几餐（餐厅入口登记时抵扣）
   const [m12, setM12] = useState(String(t?.meals12h ?? 0));
   const [m24, setM24] = useState(String(t?.meals24h ?? 0));
@@ -166,6 +169,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
         mealPrices: Object.fromEntries(ownCents.filter(([, c]) => c !== undefined)),
         windowStart: windowed ? wStart : null,
         windowEnd: windowed ? wEnd : null,
+        autoPick,
       };
       if (t) await api.put(`/api/frontdesk/ticket-types/${t.id}`, body);
       else await api.post('/api/frontdesk/ticket-types', body);
@@ -253,7 +257,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
             })}
           </div>
         </Field>
-        <Field label="这张票吃这一餐的价（元）" hint="票不含这一餐（或含的吃满了）时收多少，例如含餐门票的晚餐 299；空着照「餐饮规则」里那一段的价，那一段不单独计费的不能吃" className="sm:col-span-2">
+        <Field label="这张票吃这一餐的价（元）" hint="票不含这一餐（或含的吃满了）时收多少，例如含餐门票的晚餐 299；空着照「餐饮规则」里那一段的价" className="sm:col-span-2">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {MEAL_PERIOD_KEYS.map((k) => (
               <label key={k} className="flex items-center gap-1.5 text-[13px]">
@@ -282,6 +286,9 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
             {!Number.isNaN(wStart) && !Number.isNaN(wEnd) && wStart !== wEnd && <span className="text-[12.5px] text-ink-3">{ticketWindowText({ start: wStart, end: wEnd })}</span>}
           </div>
         )}
+        <ConfirmCheck checked={autoPick} onChange={setAutoPick}>
+          参与按实际定票种：结账时在勾了的票种里，按吃了哪几餐、在店多久、几点进出取应收最少的那一种（免票勾了也不参与）
+        </ConfirmCheck>
         <ConfirmCheck checked={active} onChange={setActive}>
           启用
         </ConfirmCheck>

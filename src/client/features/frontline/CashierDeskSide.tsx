@@ -18,6 +18,7 @@ import { GroupMark } from '../frontdesk/parts';
 import type { usePayRows } from '../frontdesk/payments';
 import { useGuestRules, type useBoard, type useCheckoutPreview } from '../frontdesk/queries';
 import { ticketDiscountTag } from '@shared/ticket-discount';
+import { mealExtraLine } from '@shared/ticket-pick';
 import { serviceFeeText } from '@shared/table-charges';
 import { stagedRoundOff } from './cashierDeskPay';
 
@@ -373,6 +374,12 @@ export function CashierDeskReceipt({
                     ) : (
                       <Money cents={x.ticket.amount} />
                     )}
+                  </div>
+                )}
+                {mealExtraLine(x.ticket) && (
+                  <div className="mt-1 flex items-baseline justify-between gap-2 text-ink-2" data-testid="receipt-meal-extra">
+                    <span>{mealExtraLine(x.ticket)!.name}</span>
+                    <Money cents={mealExtraLine(x.ticket)!.amount} />
                   </div>
                 )}
                 {x.roomFees.map((f) => (

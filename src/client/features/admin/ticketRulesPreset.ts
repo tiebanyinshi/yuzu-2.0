@@ -11,6 +11,7 @@
  * 餐段：早餐 07:30–10:00、午餐 11:30–14:00、夜宵 23:30–02:00 不单独计费；晚餐 17:30–21:00 单独卖 399。跳档宽限 30 分钟。
  * 服务费 10%（规则表「全场消费加 10%，配上了要在全部账单内体现」；后台「前台规则」里的服务费比例，按钮之外默认 0 = 不收）。
  * 全日自助餐停用（还有团队套餐用着的不停，写明先换套餐）。待确认的几样见 PendingBadge 与交接说明。
+ * 1206-07（店主 2026-12-06）：这四种票都勾上「参与按实际定票种」（结账时按吃了哪几餐、在店多久、进出时间取应收最少的那一种，docs/TICKET_PICK.md）。
  */
 import { ticketWindowText, type TicketType } from '@shared/checkout';
 import { MEAL_PERIOD_LABELS, mealPeriodRange, type MealPeriod, type MealPeriodKey } from '@shared/dining-meals';
@@ -130,7 +131,7 @@ function ticketText(s: TicketSpec): string {
   const meals = s.meals === 0 ? '不含餐' : `含 ${s.meals} 餐（${s.mealPeriods.length ? `${periodsText(s.mealPeriods)}任选` : '哪一餐都算'}）`;
   const own = (Object.keys(s.mealPrices) as MealPeriodKey[]).map((k) => `${MEAL_PERIOD_LABELS[k]}另付 ${formatYuan(s.mealPrices[k]!)}`);
   const window = s.window ? `只能 ${ticketWindowText(s.window)} 入场；` : '';
-  return `${window}12 小时 ${formatYuan(s.price12h)} / 24 小时 ${formatYuan(s.price24h)}，${[meals, ...own].join('，')}`;
+  return `${window}12 小时 ${formatYuan(s.price12h)} / 24 小时 ${formatYuan(s.price24h)}，${[meals, ...own].join('，')}；参与按实际定票种`;
 }
 
 /** 照新规则要改哪几样；notes 是没改、要人处理的（全日自助餐还有套餐在用） */
@@ -153,6 +154,7 @@ export function rulesPresetPlan(state: PresetState): { steps: PresetStep[]; note
       mealPrices: spec.mealPrices,
       windowStart: spec.window?.start ?? null,
       windowEnd: spec.window?.end ?? null,
+      autoPick: true,
     };
     if (!cur) {
       steps.push({ method: 'post', url: '/api/frontdesk/ticket-types', body, label: `新增「${spec.name}」：${ticketText(spec)}` });
@@ -170,7 +172,8 @@ export function rulesPresetPlan(state: PresetState): { steps: PresetStep[]; note
       sameKeys(cur.mealPeriods, body.mealPeriods) &&
       samePrices(cur.mealPrices, body.mealPrices) &&
       cur.windowStart === body.windowStart &&
-      cur.windowEnd === body.windowEnd;
+      cur.windowEnd === body.windowEnd &&
+      !!cur.autoPick;
     if (unchanged) continue;
     const head = cur.name === spec.name ? `「${spec.name}」改成` : `「${cur.name}」改名「${spec.name}」`;
     steps.push({ method: 'put', url: `/api/frontdesk/ticket-types/${cur.id}`, body, label: `${head}：${ticketText(spec)}${cur.active ? '' : '（重新启用）'}` });
@@ -208,7 +211,7 @@ export function rulesPresetPlan(state: PresetState): { steps: PresetStep[]; note
       method: 'put',
       url: '/api/admin/dining/rules',
       body: { mealPeriods: periods },
-      label: `餐段：${[notAlone.length ? `${notAlone.join('、')} 不单独计费（只有票里含的能吃）` : '', alone.join('、')].filter(Boolean).join('；')}`,
+      label: `餐段：${[notAlone.length ? `${notAlone.join('、')} 不单独计费（结账定票种时先找含这一餐的票）` : '', alone.join('、')].filter(Boolean).join('；')}`,
     });
   }
 

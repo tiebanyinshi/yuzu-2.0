@@ -38,6 +38,8 @@ export interface TicketType {
   /** 时段票（1205-00 夜间票）：一天里的第几分钟起、到第几分钟止（门店时区，结束不晚于开始的跨过午夜）；不是时段票两个都为 null */
   windowStart: number | null;
   windowEnd: number | null;
+  /** 1206-07：参与结账时按实际定票种（在勾了的在用票种里取应收最少的）；免票勾了也不参与。升级前的服务端没有这一项 */
+  autoPick?: boolean;
 }
 
 /** 时段票的时段（一天里的第几分钟，end ≤ start 的跨过午夜），timeZone 是门店时区 */
@@ -366,6 +368,8 @@ export interface CheckoutPreview {
       rawSegments?: number;
       /** 门票打折 / 赠送 / 改价（8.3.32 I16）：按此刻的门票算，少收的已算进 lineDiscount；失效的改价 stale 为真、按不打折算 */
       discount?: import('./ticket-discount').TicketDiscountView | null;
+      /** 1206-06 / 07 / 08 按实际定票种：每张票、为什么、随票餐费（已算进这位客人的 amount，不在门票的 amount 里）；升级前的服务端没有这一项 */
+      pick?: import('./ticket-pick').TicketPickView;
     } | null;
     /** 这位客人跳档用的宽限（分钟）：「门票跳档宽限」+ 会员的浴票延迟（v0.7.25 续）；还没选票种时页面按它先算 */
     graceMinutes: number;

@@ -12,6 +12,8 @@ import { quotaCover, type GroupQuotaLine, type QuotaCharge } from '../src/shared
 import { allocateRefund, attributeBalance, refundBonus, type RefundSourceRow } from '../src/shared/member-refunds';
 import { centsToInput, formatAmount, formatYuan, parseYuan } from '../src/shared/money';
 import { allocateLineDiscounts, type OrderItemSnapshot, type RawOrderLine } from '../src/shared/orders';
+import { MEAL_PERIOD_KEYS, type MealPeriodKey } from '../src/shared/dining-meals';
+import { pickTicket, type PickInput, type PickTicketType } from '../src/shared/ticket-pick';
 import { fc, forAll } from './property';
 
 const sum = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
@@ -349,6 +351,124 @@ describe('门票按在店时长计价（src/shared/checkout.ts）', () => {
       // 降档以后不低于一档的钱
       expect(priced.segments).toBeGreaterThanOrEqual(1);
       expect(priced.amount).toBeGreaterThanOrEqual(t.price12h);
+    });
+  });
+});
+
+describe('结账时按实际定票种（src/shared/ticket-pick.ts，1206-06 / 07 / 08）', () => {
+  const TZ = 'Asia/Shanghai';
+  const checkedIn = new Date('2026-12-01T13:00:00.000Z');
+  const periodKey = fc.constantFrom<MealPeriodKey>(...MEAL_PERIOD_KEYS);
+  const window = fc.option(
+    fc.record({ start: fc.integer({ min: 0, max: 1439 }), end: fc.integer({ min: 0, max: 1439 }) }).map((w) => ({ ...w, timeZone: TZ })),
+    { nil: null },
+  );
+  const type = (id: number, withWindow: boolean) =>
+    fc
+      .record({
+        p12: fc.integer({ min: 0, max: 200_000 }),
+        extra: fc.integer({ min: 0, max: 100_000 }),
+        m12: fc.integer({ min: 0, max: 4 }),
+        more: fc.integer({ min: 0, max: 2 }),
+        mealPeriods: fc.uniqueArray(periodKey, { maxLength: 4 }),
+        mealPrices: fc.dictionary(periodKey, fc.integer({ min: 0, max: 50_000 }), { maxKeys: 4 }),
+        window: withWindow ? window : fc.constant(null),
+        sortOrder: fc.integer({ min: 0, max: 100 }),
+      })
+      .map(
+        (r): PickTicketType => ({
+          id,
+          name: `票${id}`,
+          price12h: r.p12,
+          price24h: r.p12 + r.extra,
+          meals12h: r.m12,
+          meals24h: r.m12 + r.more,
+          mealPeriods: r.mealPeriods,
+          mealPrices: r.mealPrices,
+          window: r.window,
+          sortOrder: r.sortOrder,
+        }),
+      );
+  const periods = (alone: fc.Arbitrary<boolean>) =>
+    fc.record(
+      Object.fromEntries(MEAL_PERIOD_KEYS.map((k) => [k, fc.record({ price: fc.integer({ min: 1, max: 50_000 }), sellAlone: alone })])) as Record<
+        MealPeriodKey,
+        fc.Arbitrary<{ price: number; sellAlone: boolean }>
+      >,
+    );
+  const stay = fc.integer({ min: 0, max: 4 * 24 * 3_600_000 });
+  const meals = (maxMs: number) => fc.array(fc.record({ period: periodKey, ms: fc.integer({ min: 0, max: maxMs }) }), { maxLength: 7 });
+  const input = (alone: fc.Arbitrary<boolean>, bookedWindow: boolean) =>
+    fc
+      .record({
+        booked: type(1, bookedWindow),
+        others: fc.tuple(type(2, false), type(3, true), type(4, false)),
+        periods: periods(alone),
+        stay,
+        grace: fc.integer({ min: 0, max: 60 }),
+        delta: fc.integer({ min: -2, max: 0 }),
+        floor: fc.boolean(),
+        auto: fc.boolean(),
+      })
+      .chain((r) =>
+        meals(r.stay).map(
+          (ms): PickInput => ({
+            checkedInAt: checkedIn,
+            end: new Date(checkedIn.getTime() + r.stay),
+            graceMinutes: r.grace,
+            segmentsDelta: r.delta,
+            booked: r.booked,
+            candidates: r.others,
+            auto: r.auto,
+            floor: r.floor,
+            meals: ms.map((m) => ({ period: m.period, at: new Date(checkedIn.getTime() + m.ms) })),
+            periods: r.periods,
+          }),
+        ),
+      );
+
+  it('应收 = 每张票的档位价 + 另收的餐；都是非负整数分；24 小时一张，夜间票只一张；团队、团购的每张不比原票的档位价便宜', () => {
+    forAll([input(fc.boolean(), true)], (i) => {
+      const p = pickTicket(i);
+      expect(isCents(p.amount)).toBe(true);
+      expect(p.amount).toBe(sum(p.cards.map((c) => c.amount)));
+      expect(p.ticketAmount).toBe(sum(p.cards.map((c) => c.base)));
+      expect(p.ticketAmount + p.mealAmount).toBe(p.amount);
+      expect(p.mealAmount).toBeGreaterThanOrEqual(0);
+      for (const c of p.cards) {
+        expect(c.amount).toBe(c.base + sum(c.meals.map((m) => m.price)));
+        for (const m of c.meals) expect(isCents(m.price)).toBe(true);
+        if (i.floor && i.auto && c.typeId !== i.booked.id && !c.night) {
+          const t = [i.booked, ...i.candidates].find((x) => x.id === c.typeId)!;
+          expect(c.segments === 2 ? t.price24h : t.price12h).toBeGreaterThanOrEqual(c.segments === 2 ? i.booked.price24h : i.booked.price12h);
+        }
+      }
+      expect(p.cards.length).toBe(p.cards[0]!.night ? 1 : Math.ceil(p.segments / 2));
+      // 不自动判定的：只按入场选的那张，门票与原来按时长算的一样
+      if (!i.auto) {
+        expect(p.cards.every((c) => c.typeId === i.booked.id)).toBe(true);
+        if (!i.booked.window) expect(p.ticketAmount).toBe(priceTicket(i.booked, i.checkedInAt, i.end, i.graceMinutes, i.segmentsDelta).amount);
+      }
+      // 随门票结的每一餐只算一次
+      expect(sum(p.cards.map((c) => c.meals.length))).toBe(i.meals.length);
+    });
+  });
+
+  it('餐段都能单买时就低收：不比只按入场选的那张算的多', () => {
+    forAll([input(fc.constant(true), false)], (i) => {
+      const auto = pickTicket({ ...i, auto: true });
+      const only = pickTicket({ ...i, auto: true, candidates: [] });
+      expect(auto.amount).toBeLessThanOrEqual(only.amount);
+    });
+  });
+
+  it('页面上写的「下次变价的时刻、变了以后多少钱」和到那时真算出来的一样', () => {
+    forAll([input(fc.boolean(), true)], (i) => {
+      const p = pickTicket(i);
+      const jump = new Date(p.nextJumpAt);
+      expect(jump.getTime()).toBeGreaterThanOrEqual(i.end.getTime());
+      expect(pickTicket({ ...i, end: jump }).amount).toBe(p.amount);
+      expect(pickTicket({ ...i, end: new Date(jump.getTime() + 1000) }).amount).toBe(p.nextAmount);
     });
   });
 });

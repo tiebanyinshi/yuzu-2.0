@@ -13,6 +13,7 @@ import type { FrontdeskOpLookup, VisitDetail } from '@shared/frontdesk';
 import { TICKET_AUTH_ENABLED, type TicketDowngradeGrantRequest } from '@shared/grants';
 import { discountedAmount, rateLabel } from '@shared/line-discount';
 import { formatYuan, parseYuan } from '@shared/money';
+import { mealExtraOf } from '@shared/ticket-pick';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { useToast } from '../../components/Toast';
 import { useCan, useReasons, useSession } from '../../lib/session';
@@ -165,13 +166,15 @@ export function useTicketDowngrade(o: {
     const canDown = canCut && t!.segments > 1;
     const canDisc = canCut && t!.amount > 0;
     if (!t || (!canDown && !canDisc)) return o.changeType(x);
-    const lower = canDown ? ticketPrice(t, t.segments - 1) : 0;
+    // 1206-08：按实际定票种的，降一档以后整个重算（门票 + 随票餐费），与服务端降档同一个算法
+    const lower = canDown ? (t.pick?.downgradeTotal ?? ticketPrice(t, t.segments - 1)) : 0;
+    const now = t.amount + mealExtraOf(t);
     const cur = t.discount ?? null;
     const how = await o.askFor({
       title: '门票',
       prompt: `手牌 ${x.tag.code}「${t.name}」现在按 ${t.tierLabel} 算 ${formatYuan(t.amount)}${cur ? (cur.stale ? '（改价已失效）' : `，打过折收 ${formatYuan(cur.finalAmount)}`) : ''}`,
       options: [
-        ...(canDown ? [{ label: '降一档', sub: `按 ${ticketTierLabel(t.segments - 1)} 算 ${formatYuan(lower)}，少收 ${formatYuan(t.amount - lower)}`, value: 'down' }] : []),
+        ...(canDown ? [{ label: '降一档', sub: `按 ${ticketTierLabel(t.segments - 1)} 算 ${formatYuan(lower)}，少收 ${formatYuan(now - lower)}`, value: 'down' }] : []),
         ...(canDisc
           ? [
               { label: '打折', sub: '按几折算（跳档以后照这个折扣）', value: 'rate' },

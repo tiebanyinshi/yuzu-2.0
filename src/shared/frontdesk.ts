@@ -593,6 +593,8 @@ export interface VisitDetail {
     rawSegments?: number;
     /** 门票打折 / 赠送 / 改价（8.3.32 I16）：在店客人门票上有效的那条，按此刻的门票算；没有为 null，升级前的服务端没有这一项 */
     discount?: import('./ticket-discount').TicketDiscountView | null;
+    /** 1206-06 / 07 / 08 按实际定票种：每张票、为什么、随票餐费（结账时另记一行）；升级前的服务端没有这一项 */
+    pick?: import('./ticket-pick').TicketPickView;
   } | null;
   /** 已结账离店时的结账单 */
   checkout: { id: number; checkoutNo: string; status: 'completed' | 'voided' } | null;

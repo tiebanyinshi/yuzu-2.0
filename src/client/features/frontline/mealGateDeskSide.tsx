@@ -97,7 +97,7 @@ export function GroupBox({ group, waitingCode }: { group: Member[]; waitingCode:
                   <b className="num text-[14px]">{m.code}</b> {m.preview.guest}
                   {m.preview.ticketName ? ` · ${m.preview.ticketName}` : ''}
                   {waitingCode === m.code && <span className="ml-1 rounded-full bg-yuzu px-1.5 text-[12px] font-bold text-ink">结果待确认</span>}
-                  <span className={cn('block', m.preview.kind === 'included' ? 'text-pine' : 'text-ink-2')}>{chargeText(m.preview)}</span>
+                  <span className={cn('block', m.preview.kind === 'paid' ? 'text-ink-2' : 'text-pine')}>{chargeText(m.preview)}</span>
                   {/* 1205-13：入场时间与在场时长 */}
                   <GuestStay checkedInAt={m.preview.checkedInAt} className="block" testId={`mealgate-stay-${m.code}`} />
                 </span>
@@ -142,8 +142,8 @@ export function DetailBox({ e, acts, voided }: { e: MealEntryRow; acts: { key: s
       <div className="flex flex-wrap items-center gap-2">
         <b className="num text-[17px]">手牌 {e.tagCode}</b>
         <span className="text-[14px] font-bold">· {MEAL_PERIOD_LABELS[e.period]}</span>
-        <span className={cn('rounded-full px-2 py-0.5 text-[12px] font-bold', e.voided ? 'bg-paper-3 text-ink-3' : e.kind === 'included' ? 'bg-pine-tint text-pine' : 'bg-paper-3 text-ink-2')}>
-          {e.voided ? '已作废' : e.kind === 'included' ? '含餐' : '照价'}
+        <span className={cn('rounded-full px-2 py-0.5 text-[12px] font-bold', e.voided ? 'bg-paper-3 text-ink-3' : e.kind === 'paid' ? 'bg-paper-3 text-ink-2' : 'bg-pine-tint text-pine')}>
+          {e.voided ? '已作废' : e.kind === 'included' ? '含餐' : e.kind === 'ticket' ? '随门票结' : '照价'}
         </span>
       </div>
       <p className="text-[12.5px] text-ink-3">{e.guest}</p>
