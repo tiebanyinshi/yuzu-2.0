@@ -12,7 +12,9 @@ import { formatQty } from '@shared/quantity';
 import { WASTE_REASON_LABELS, WASTE_SUBJECT_LABELS, type PrepItem, type WasteOptions, type WasteReason } from '@shared/kitchen-waste';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { createLocalOps, type LocalOp } from '../../lib/localOps';
-import { CLOSE_URL, kitchenOpLabel, MAKE_URL } from './kitchenOpsFormat';
+import type { KitchenBoard } from '@shared/dining';
+import type { KitchenTicketAlert } from '@shared/kitchen-print';
+import { CLOSE_URL, DISMISS_URL, kitchenOpLabel, MAKE_URL, REPRINT_URL } from './kitchenOpsFormat';
 import { useSession } from '../../lib/session';
 import { Dialog } from '../../components/Overlay';
 import { Button, Notice } from '../../components/ui';
@@ -48,9 +50,22 @@ export function useKitchenOp() {
 }
 
 /** 一笔待重提操作的明细：全部按服务端取回的数据现查（不信本机存着的说明） */
-function useOpDetails(enabled: boolean) {
+function useOpDetails(enabled: boolean, withTickets: boolean) {
   const [opts, setOpts] = useState<WasteOptions | null>(null);
   const [prep, setPrep] = useState<PrepItem[] | null>(null);
+  // 厨房单（餐厅第 1 批）：按厨房看板里「没打出来的厨房单」现查是哪一桌、哪个档口
+  const [tickets, setTickets] = useState<KitchenTicketAlert[] | null>(null);
+  useEffect(() => {
+    if (!enabled || !withTickets) return;
+    let live = true;
+    void api.get<KitchenBoard>('/api/kitchen').then(
+      (b) => live && setTickets(b.print?.tickets ?? []),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [enabled, withTickets]);
   useEffect(() => {
     if (!enabled) return;
     let live = true;
@@ -68,6 +83,13 @@ function useOpDetails(enabled: boolean) {
   }, [enabled]);
   return (op: LocalOp): string | null => {
     const b = op.body as Body;
+    const ticket = REPRINT_URL.exec(op.url) ?? DISMISS_URL.exec(op.url);
+    if (ticket) {
+      if (!tickets) return null;
+      const what = REPRINT_URL.test(op.url) ? '补打厨房单' : '厨房单不用打了';
+      const t = tickets.find((x) => x.ticketId === Number(ticket[1]));
+      return t ? `${what}：${t.where} · ${t.stationName}（${t.dishes} 道 ${t.portions} 份）` : `${what} #${ticket[1]}（已经打出来或处理过了）`;
+    }
     if (op.url === '/api/kitchen/waste') {
       if (!opts) return null;
       const id = Number(b.subjectId);
@@ -104,7 +126,10 @@ export function KitchenOpsPanel({ onSettled, className }: { onSettled?: () => vo
   const me = useSession().staff.id;
   const list = useKitchenOps();
   const toast = useToast();
-  const detail = useOpDetails(list.length > 0);
+  const detail = useOpDetails(
+    list.length > 0,
+    list.some((op) => REPRINT_URL.test(op.url) || DISMISS_URL.test(op.url)),
+  );
   const [busy, setBusy] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<LocalOp | null>(null);
   if (!list.length) return null;
@@ -125,7 +150,7 @@ export function KitchenOpsPanel({ onSettled, className }: { onSettled?: () => vo
   const shown = confirming ? detail(confirming) : null;
   return (
     <Notice tone="warning" title={`有 ${list.length} 笔后厨的操作没收到结果`} className={className} data-testid="kitchen-pending-ops">
-      <p>网络断了或超时，不知道记上没有：点「原样重提」核对，记过的会返回原来的结果，不会多记、多扣料；确认以前别另外再记同一笔。</p>
+      <p>网络断了或超时，不知道记上没有：点「原样重提」核对，记过的会返回原来的结果，不会多记、多扣料、多打；确认以前别另外再记同一笔。</p>
       <ul className="mt-1.5 space-y-1.5">
         {list.map((op) => (
           <li key={op.key} className="flex flex-wrap items-center gap-2 text-[13px]" data-testid="kitchen-pending-op">

@@ -2,3 +2,6 @@
 src/client/public/concierge/ocr/** -text
 # 人脸 2.0 的模型文件（8.3.85）：按 SHA-256 核对，签出时不能换行符转换
 src/server/face/models/*.onnx -text
+# 文档索引（docs/README.md 几乎全是 check:docs --fix 生成的列表）：合并两边各加的行都留下，不在解冲突时丢掉一边（#252 合并 main 时丢了 v8.3.91 那一行，main 全量 CI 红）；
+# 留下的顺序、重复不对时 npm run check:docs 会报，跑 --fix 重排（docs/VERIFICATION.md 第 6 节）
+docs/README.md merge=union

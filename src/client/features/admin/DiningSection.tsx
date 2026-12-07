@@ -28,6 +28,7 @@ import {
 } from '@shared/dining';
 import { MAX_DIRTY_ALERT_MINUTES } from '@shared/frontdesk-v8117';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { DEVICE_ERROR_LABELS, DEVICE_STATUS_LABELS } from '@shared/devices';
 import { api, errorMessage } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { useCan } from '../../lib/session';
@@ -408,6 +409,7 @@ function StationsCard() {
   if (!admin.data) return <Skeleton className="h-40" />;
   const editable = can('catalog.manage');
   const stations = admin.data.stations;
+  const printing = stations.some((s) => s.active && s.printerDeviceId);
   return (
     <Card className="p-5" data-testid="dining-stations">
       <SectionTitle
@@ -422,6 +424,32 @@ function StationsCard() {
         出品档口
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">厨房按档口分屏（热菜、凉菜、主食、水吧……），每块屏只看自己档口的菜。停用的档口上的菜不再进厨房（照常挂账）；档口不删除，历史出品单照常显示。</p>
+      <p className="mt-1 text-[12.5px] text-ink-3">
+        档口选了出单打印机，下单后自动出一张厨房单；打印机缺纸、离线时单子先记着，换好纸、恢复后按下单顺序补打，厨房屏顶上会提示哪几张没打出来。
+        {can('device.manage') && (
+          <>
+            {' '}
+            打印机在
+            <Link to={ADMIN_SECTIONS.devices.path} className="mx-0.5 font-semibold text-pine hover:underline">
+              设备
+            </Link>
+            里添加，通不通在那里点「测试打印」。
+          </>
+        )}
+      </p>
+      {printing && admin.data.printMode === 'local' && (
+        <Notice tone="warning" title="打印方式是「本机打印」，厨房单不会出纸" className="mt-3" data-testid="dining-stations-local">
+          档口配了出单打印机，但门店的打印方式是本机打印：厨房单只在屏上。要出纸单，在
+          {can('settings.manage') ? (
+            <Link to={ADMIN_SECTIONS.rules.path} className="mx-0.5 font-semibold underline underline-offset-2">
+              门店基本规则
+            </Link>
+          ) : (
+            '「门店基本规则」'
+          )}
+          里把打印方式改成网口打印。
+        </Notice>
+      )}
       {stations.length === 0 ? (
         <p className="mt-4 rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3">还没有档口。{editable ? '点「新建档口」，例如「热菜」「水吧」。' : ''}</p>
       ) : (
@@ -431,6 +459,7 @@ function StationsCard() {
               <span className="min-w-[96px] flex-1 text-[14.5px] font-bold">{s.name}</span>
               <span className="text-[12.5px] text-ink-3">{s.itemCount} 道菜</span>
               <span className="num text-[12px] text-ink-4">排序 {s.sortOrder}</span>
+              <StationPrinter s={s} />
               {!s.active && <Badge tone="clay">已停用</Badge>}
               {editable && (
                 <Button size="sm" variant="ghost" onClick={() => setEditing(s)}>
@@ -446,12 +475,35 @@ function StationsCard() {
   );
 }
 
+/** 出单打印机现在怎样：已停用 / 缺纸 / 离线 / 在线 */
+function printerStateText(p: { enabled: boolean; status: KitchenStation['printerStatus']; statusCode: KitchenStation['printerStatusCode'] }): { text: string; ok: boolean } {
+  if (!p.enabled) return { text: '已停用', ok: false };
+  if (p.status === 'error') return { text: (p.statusCode && DEVICE_ERROR_LABELS[p.statusCode]) || DEVICE_STATUS_LABELS.error, ok: false };
+  if (!p.status) return { text: DEVICE_STATUS_LABELS.unknown, ok: false };
+  return { text: DEVICE_STATUS_LABELS[p.status], ok: p.status === 'online' };
+}
+
+/** 档口一行里的出单打印机：没配写「不出纸单」，有问题的标出来（缺纸、离线、停用） */
+function StationPrinter({ s }: { s: KitchenStation }) {
+  if (!s.printerDeviceId) return <span className="text-[12px] text-ink-4">不出纸单</span>;
+  const st = printerStateText({ enabled: s.printerEnabled ?? true, status: s.printerStatus, statusCode: s.printerStatusCode });
+  return (
+    <span className="inline-flex items-center gap-1.5 text-[12.5px] text-ink-2" data-testid={`dining-station-printer-${s.id}`}>
+      出单 {s.printerName}
+      <Badge tone={st.ok ? 'pine' : 'clay'}>{st.text}</Badge>
+    </span>
+  );
+}
+
 function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | null; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const admin = useDiningAdmin();
+  const printers = admin.data?.printers ?? [];
   const [name, setName] = useState('');
   const [sortOrder, setSortOrder] = useState('0');
   const [active, setActive] = useState(true);
+  const [printer, setPrinter] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [opened, setOpened] = useState<typeof target>(null);
@@ -460,6 +512,7 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
     setName(target && target !== 'new' ? target.name : '');
     setSortOrder(target && target !== 'new' ? String(target.sortOrder) : '0');
     setActive(target && target !== 'new' ? target.active : true);
+    setPrinter(target && target !== 'new' && target.printerDeviceId ? String(target.printerDeviceId) : '');
     setError(null);
   }
   const order = Number(sortOrder);
@@ -469,7 +522,7 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
     setBusy(true);
     setError(null);
     try {
-      const body = { name: name.trim(), sortOrder: order, active };
+      const body = { name: name.trim(), sortOrder: order, active, printerDeviceId: printer ? Number(printer) : null };
       const next = target === 'new' ? await api.post<DiningAdmin>('/api/admin/dining/stations', body) : await api.put<DiningAdmin>(`/api/admin/dining/stations/${target!.id}`, body);
       qc.setQueryData(adminKey, next);
       void qc.invalidateQueries({ queryKey: ['dining'] });
@@ -504,6 +557,25 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
         </Field>
         <Field label="排序" htmlFor="station-order" hint="小的排前面（厨房屏、点单页的顺序）">
           <Input id="station-order" type="number" inputMode="numeric" min={0} max={9999} value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} className="num w-28" />
+        </Field>
+        <Field
+          label="出单打印机"
+          htmlFor="station-printer"
+          hint={printers.length === 0 ? '还没有小票打印机：先在「设备」里添加网口打印机' : '本店的打印机（各店各配）：下单后自动出这个档口的厨房单；缺纸、离线时等恢复后自动补打'}
+        >
+          <Select id="station-printer" value={printer} onChange={(e) => setPrinter(e.target.value)} data-testid="dining-station-printer">
+            <option value="">不出纸单（只在厨房屏上）</option>
+            {printers.map((p) => {
+              const st = printerStateText(p);
+              return (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {p.area ? ` · ${p.area}` : ''}
+                  {st.ok ? '' : `（${st.text}）`}
+                </option>
+              );
+            })}
+          </Select>
         </Field>
         {target !== 'new' && (
           <Segmented

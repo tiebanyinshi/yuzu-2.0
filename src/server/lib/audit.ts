@@ -388,6 +388,9 @@ export type AuditAction =
   | 'item_recipe'
   /** 8.4.5 撤销一条厨房损耗（扣的料一起冲回） */
   | 'kitchen_waste_void'
+  /** 餐厅第 1 批：厨房单人点补打、点「不用打了」（docs/DINING_BUFFET_ROOM.md 第 4 节） */
+  | 'kitchen_ticket_reprint'
+  | 'kitchen_ticket_dismissed'
   // 8.0.20 布草洗涤：品类的新建与修改、开单、作废
   | 'linen_item'
   | 'linen_doc'
