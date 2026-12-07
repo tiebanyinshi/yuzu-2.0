@@ -109,6 +109,6 @@ describe('remarkKeyFor：备注的操作编号', () => {
 
 describe('补的命令不改 demo 的 F 键位（第二批）', () => {
   it('撤下备注在命令里，没有 F 键', () => {
-    expect(CMDS.find((c) => c.id === 'unnote')).toMatchObject({ name: '撤下备注', key: '', st: 'ok' });
+    expect(CMDS.find((c) => c.id === 'unnote')).toMatchObject({ name: '撤下备注', key: '' });
   });
 });

@@ -89,6 +89,7 @@ const RefundPrintPage = lazyPage(() => import('./features/print/RefundPrintPage'
 const CupLabelsPrintPage = lazyPage(() => import('./features/print/CupLabelsPrintPage').then((m) => m.CupLabelsPrintPage));
 const PrebillPrintPage = lazyPage(() => import('./features/print/PrebillPrintPage').then((m) => m.PrebillPrintPage));
 const PrepayPrintPage = lazyPage(() => import('./features/print/PrepayPrintPage').then((m) => m.PrepayPrintPage));
+const CashierKeysPrintPage = lazyPage(() => import('./features/print/CashierKeysPrintPage').then((m) => m.CashierKeysPrintPage));
 const SettlementPrintPage = lazyPage(() => import('./features/print/SettlementPrintPage').then((m) => m.SettlementPrintPage));
 const PatrolCodesPrintPage = lazyPage(() => import('./features/patrol/CodesPrintPage').then((m) => m.PatrolCodesPrintPage));
 const ShiftPrintPage = lazyPage(() => import('./features/print/ShiftPrintPage').then((m) => m.ShiftPrintPage));
@@ -427,6 +428,8 @@ const router = createBrowserRouter([
       { path: 'prebill/:ids', element: <PrebillPrintPage /> },
       // 收银台「预付当前消费」的确认单（8.3.28 I05）：明细、这笔预付、客人签字
       { path: 'prepay/:visitId/:depositId', element: <PrepayPrintPage /> },
+      // 收银台快捷键表（CX59 G5，A4）：贴在收银机旁
+      { path: 'cashier-keys', element: <CashierKeysPrintPage /> },
       // 客诉台账（8.2.3，A4）
       { path: 'complaints/:from/:to/:status', element: <ComplaintsPrintPage /> },
       { path: 'shift/:id', element: <ShiftPrintPage /> },

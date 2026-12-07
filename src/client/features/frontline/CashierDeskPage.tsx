@@ -52,7 +52,8 @@ import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
 import { stagedHolds, useGroupBuy } from './cashierDeskGroupBuy';
 import { addPlan, useLeftTeamGroups, useTeamLeave } from './cashierDeskTeamLeave';
 import { confirmMerge, useBackfillGuard } from './cashierDeskBackfill';
-import { useQuickbar } from './cashierDeskQuickbar';
+import { useCmdSearch, useQuickbar } from './cashierDeskQuickbar';
+import { deskStatus } from './CashierDeskStatus';
 import { confirmArrived, useSettleAuto, useSettleReview } from './cashierDeskSettle';
 import { useTicketDowngrade } from './cashierDeskTicket';
 import { useAskPick, useCashierDeskCard, useLaterFocus } from './cashierDeskCard';
@@ -93,7 +94,7 @@ export function CashierDeskPage() {
   // 结账前提醒里的退房、结束使用框（框在 CashierDeskNotices 里）开着：同别的框，不认刷卡
   const [roomDlg, setRoomDlg] = useState(false);
   /** 价目试算、前台账务自检：柚子原来的两个只读框（同旧版收银台工具栏） */
-  const [tool, setTool] = useState<null | 'trial' | 'checks'>(null);
+  const [tool, setTool] = useState<null | 'trial' | 'checks' | 'keys'>(null);
   /** 备注上一次没收到结果时的操作编号：原样再记一次沿用它（cashierDeskModel 的 remarkKeyFor） */
   const noteKey = useRef<{ sig: string; key: string } | null>(null);
   const remarkRemoveReasons = useReasons('remarkRemoveReasons');
@@ -403,14 +404,7 @@ export function CashierDeskPage() {
   function printPrebill(x: VisitDetail) {
     if (!openPrebill(x)) toast({ tone: 'error', title: '打印窗口被浏览器拦下了', body: '请在地址栏右侧允许本站弹出窗口，再按一次' });
   }
-  const cmdWord = normalizeQuery(cmd.slice(1));
-  // 「/」后面可以敲中文名、拼音首字母或 F 键名；首字母撞了（补单 / 并单）用 ↑ ↓ 换
-  const cmdRaw = cmd.slice(1).trim();
-  const cmdMatches = useMemo(
-    () => (cmd ? CMDS.filter((c) => !cmdRaw || c.name.includes(cmdRaw) || (!!cmdWord && (pinyinInitials(c.name).startsWith(cmdWord) || c.key.toLowerCase() === cmdWord))) : []),
-    [cmd, cmdRaw, cmdWord],
-  );
-  const [cmdCur, setCmdCur] = useState(0);
+  const { cmdMatches, setCmdCur, cmdPick } = useCmdSearch(cmd); // 「/」敲命令（cashierDeskQuickbar.ts）
   /**
    * 命令栏直接加项目（照 demo，需求方 2026-11-30 定：和补单台、买角两种都留）：打开手牌后敲的是纯字母或汉字就当项目搜，带数字的照旧当牌号。
    * 只有不用选技师、只有一个价格档的项目能直接加；别的进补单台。和柚子收银台补单一样只记账、不出厨房单。
@@ -456,7 +450,6 @@ export function CashierDeskPage() {
     }
   };
   const { barEdit, setBarEdit, pinned, savePinned, barCmds, moreCmds, movePinned } = useQuickbar(); // F10 布局（cashierDeskQuickbar.ts）
-  const cmdPick = cmdMatches[Math.min(cmdCur, Math.max(0, cmdMatches.length - 1))];
   /** 单项操作类的命令（打折、赠送、改价、退项）：落在选中的那一行上 */
   const lineCmd = (start: LineOp) => {
     if (!v || !open) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
@@ -473,8 +466,6 @@ export function CashierDeskPage() {
     setMoreOpen(false);
     const c = CMDS.find((x) => x.id === id);
     if (!c) return;
-    // 8.3.23 起旧版删了（QM9）：没接上的只说暂未开放，不再叫去旧版
-    if (c.st !== 'ok') return toast({ tone: 'info', title: `「${c.name}」暂未开放` });
     if (id === 'layout') {
       setBarEdit((x) => !x);
       return setMoreOpen(true);
@@ -489,7 +480,7 @@ export function CashierDeskPage() {
     // 结账记录：柚子的结账记录列表（换营业日、搜单、当天汇总、退款单），同旧版工具栏的「结账记录」；不用先打开手牌
     if (id === 'records') return setRecordsId(0);
     if (id === 'find') return setFinding(true);
-    if (id === 'trial' || id === 'checks') return setTool(id);
+    if (id === 'trial' || id === 'checks' || id === 'keys') return setTool(id); // keys：快捷键表（CX59 G5）
     // 补录纸质单（同旧版收银台工具栏的开关）：开着时补单、加项目、结账按纸质单上的时间登记
     if (id === 'backfill') {
       if (!can('frontdesk.backfill')) return toast({ tone: 'error', title: '这个账号不能补录纸质单', body: '要值班经理及以上' });
@@ -515,7 +506,7 @@ export function CashierDeskPage() {
     // 团队的手牌先问本人先离场还是全部自己结清（8.3.39 I09，cashierDeskTeamLeave.tsx）
     if (id === 'single') return void teamLeave.start(v, () => setSkip({ key: teamKey, ids: mates.filter((m) => m.visitId !== v.id).map((m) => m.visitId) }));
     if (id === 'leave') return void teamLeave.start(v);
-    if (id === 'together') return setSkip({ key: teamKey, ids: [] });
+    if (id === 'together' || id === 'none') return id === 'none' ? checkAll(false) : setSkip({ key: teamKey, ids: [] });
     if (id === 'add' || id === 'buy') {
       setPaying(false);
       goTab('lines');
@@ -693,7 +684,7 @@ export function CashierDeskPage() {
   useSeedPresets(paying, p, due, { reduce: activeReduce, perkCoupon, coupons: activeCoupons, autoDiscount, countCard }, pay);
   useSettleAuto(settle, { autoSubmit, paying, remaining: pay.remaining, ready: ready && !op.busy }); // 这一笔收完正好收齐：先出结清汇总（CX41）
   // 收款中应收变了：不再「收齐就结清」，已登记的几笔留着、展开给收银员核对（2026-12-04 收银需求 09，cashierDeskActions.ts）
-  usePayDueGuard({
+  const dueChange = usePayDueGuard({
     paying,
     due,
     fetching: preview.isFetching,
@@ -845,6 +836,7 @@ export function CashierDeskPage() {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === '?' && !paying && (!typing || (e.target === inputRef.current && !q && !cmd && !itemQ))) return void (e.preventDefault(), setTool('keys')); // 快捷键表（CX59 G5）
       if (e.key === 'Escape') {
         if (op.locked) return;
         if (moreOpen) setMoreOpen(false);
@@ -1466,6 +1458,7 @@ export function CashierDeskPage() {
           scanLookup={scanLookup}
           scanAbandon={scanAbandon}
           walletLeft={walletLeftOf(p?.members, pay.rows, pay.rowCents)}
+          status={deskStatus({ dueChange, merged: mates.filter((m) => m.merged).length, billLock: !!v?.billLock, backfill: backfill.state.active, locked: op.locked })}
         />
       </footer>
 

@@ -14,12 +14,11 @@ import { cn } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Button, Kbd } from '../../components/ui';
 import type { CashierDeskScan } from './cashierDeskActions';
-import { itemDirect, rowLabel, type Ask, type CMDS, type Mate, type PayMethod, type PayMethods, type PayStep } from './cashierDeskModel';
+import { itemDirect, rowLabel, type Ask, type Cmd, type Mate, type PayMethod, type PayMethods, type PayStep } from './cashierDeskModel';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import { settleDeltaNote } from './cashierDeskPrepay';
-
-type Cmd = (typeof CMDS)[number];
+import { DeskStatusRow, type DeskStatus } from './CashierDeskStatus';
 
 /** 底部左边：命令栏（敲牌号、「/」敲命令、敲项目名加项目、就地问一句）+ F 键一排 + 更多 */
 export function CashierDeskCommandBar({
@@ -205,11 +204,7 @@ export function CashierDeskCommandBar({
             <button
               type="button"
               onClick={() => runCmd(c.id)}
-              className={cn(
-                'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
-                c.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
-              )}
-              title={c.st === 'ok' ? undefined : '暂未开放'}
+              className="flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
             >
               {c.key && <Kbd>{c.key}</Kbd>} {c.name}
             </button>
@@ -254,19 +249,35 @@ export function CashierDeskCommandBar({
           </button>
         )}
       </div>
+      {/* 窄屏、平板上 F 键那一排不显示：常显一个「命令」按钮，点开是全部命令（CX59 G6） */}
+      <button
+        type="button"
+        onClick={() => setMoreOpen((x) => !x)}
+        aria-expanded={moreOpen}
+        className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-[12px] border border-line bg-card text-[14px] font-semibold text-ink-2 md:hidden"
+        data-testid="cmd-narrow"
+      >
+        命令 <span className="num text-ink-3">{barCmds.length + moreCmds.length}</span>
+      </button>
       {barEdit && <p className="mt-1 text-[12px] text-ink-3">用 ← → 调顺序，可以收起或放到外面；F 键跟着命令走，不跟位置。设置存在这台电脑上。</p>}
       {moreOpen && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="cmd-more-list">
+          {barCmds.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => runCmd(c.id)}
+              className="flex h-10 items-center gap-1.5 rounded-full border border-line bg-card px-3 text-[13px] font-semibold text-ink-2 md:hidden"
+            >
+              {c.name}
+            </button>
+          ))}
           {moreCmds.map((c) => (
             <span key={c.id} className="flex items-center gap-0.5">
               <button
                 type="button"
                 onClick={() => runCmd(c.id)}
-                className={cn(
-                  'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
-                  c.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
-                )}
-                title={c.st === 'ok' ? undefined : '暂未开放'}
+                className="flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
               >
                 {c.key && <Kbd>{c.key}</Kbd>} {c.name}
               </button>
@@ -324,6 +335,7 @@ export function CashierDeskCheckout({
   scanLookup,
   scanAbandon,
   walletLeft,
+  status,
 }: {
   v: VisitDetail | null;
   open: boolean;
@@ -369,9 +381,12 @@ export function CashierDeskCheckout({
   scanAbandon: CashierDeskScan['scanAbandon'];
   /** 会员卡这次还能扣多少（几位会员合计，已扣掉登记了的）；没会员是 null */
   walletLeft: number | null;
+  /** 常驻的状态：应收变了、加入本单、锁单中、补录中、结果待确认（CX59 G2） */
+  status: DeskStatus[];
 }) {
   return (
     <div className="w-full min-w-0 lg:w-[420px] lg:min-w-[320px]" data-testid="checkout-area" aria-label="结账区">
+      {!result && <DeskStatusRow items={status} />}
       {result ? (
         <div data-testid="pay-done">
           <div className="mb-2 flex items-end justify-between gap-3">
