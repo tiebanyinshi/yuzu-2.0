@@ -139,7 +139,7 @@ export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmi
       </p>
       {cur.mode === 'pass' &&
         (tops.some((s) => s.active) ? (
-          <ul className="mt-3 divide-y divide-line/70 rounded-lg border border-line">{tops.filter((s) => s.active).map((s) => printerSelect('pass', String(s.id), `${s.name} 的传菜口`))}</ul>
+          <ul className="mt-3 divide-y divide-line/70 rounded-lg border border-line">{tops.filter((s) => s.active).map((s) => printerSelect('pass', String(s.id), `${s.name}的传菜口`))}</ul>
         ) : (
           <p className="mt-3 text-[12.5px] text-ink-3">还没有档口，先在上面新建档口。</p>
         ))}

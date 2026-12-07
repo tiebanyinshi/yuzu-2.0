@@ -507,14 +507,20 @@ function stationTree(list: KitchenStation[]): KitchenStation[] {
 function StationRole({ s, all }: { s: KitchenStation; all: KitchenStation[] }) {
   const parent = s.parentId ? all.find((x) => x.id === s.parentId) : undefined;
   const children = all.filter((x) => x.parentId === s.id && x.active).length;
+  // 窄屏上可以折行（档口名长时不撑出行外）
+  const wrap = '!h-auto min-h-[22px] !shrink py-0.5 !whitespace-normal';
   if (parent)
     return (
-      <Badge tone="neutral">
-        分档口 · 属于{parent.name}
-        {parent.active ? '' : '（已停用，照独立档口出）'}
+      <Badge tone="neutral" className={wrap}>
+        {parent.active ? `分档口 · 属于${parent.name}` : `上级${parent.name}已停用 · 照独立档口出`}
       </Badge>
     );
-  if (children > 0) return <Badge tone="pine">总档口 · 管 {children} 个分档口</Badge>;
+  if (children > 0)
+    return (
+      <Badge tone="pine" className={wrap}>
+        总档口 · 管 {children} 个分档口
+      </Badge>
+    );
   return null;
 }
 
