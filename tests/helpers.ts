@@ -581,6 +581,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '901_kitchen_tickets_validate.sql',
   '902_kitchen_pass.sql',
   '903_kitchen_pass_validate.sql',
+  '908_kitchen_pass_review.sql',
+  '909_kitchen_pass_review_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

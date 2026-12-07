@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 542 张表、6455 列。
+共 542 张表、6458 列。
 
 ## 目录
 
@@ -3487,6 +3487,8 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | mode | text |  |  |  |  |  |
 | updated_by | bigint |  |  |  | staff |  |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
+| version | integer |  |  | 0 |  | 每存一次加 1：存的时候带页面看到的版本，对不上的拒绝（别人先存了，或之前没收到结果的那次后到） |
+| op_key | uuid |  | 是 |  |  | 最近一次保存的操作编号：同一编号原样重提按存好了算，内容不同拒绝 |
 
 ### kitchen_station_printers
 
@@ -3554,6 +3556,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | change_kind | text |  | 是 |  |  |  |
 | change_lines | jsonb |  | 是 |  |  |  |
 | change_note | text |  | 是 |  |  |  |
+| device_id | bigint |  | 是 |  | devices | 小单（kind = change）打到哪台：登记时原单实际交出去过的打印机（ZB17）；别的厨房单为空，按路线现查本店配的 |
 
 ### kitchen_waste
 

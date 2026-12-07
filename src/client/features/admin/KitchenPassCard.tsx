@@ -1,14 +1,18 @@
 // 后台「餐饮 → 档口与出品」：传菜单（餐厅第 2 批，ZB3、ZB15、ZB16，docs/DINING_BUFFET_ROOM.md 第 5 节）。
 // 这家店三选一：不出传菜单 / 传菜口（每个总档口在传菜口配一台，出一样的总单）/ 区域（一单全部的菜合成一张，打到桌所在区域的那台；
 // 手牌、送房、没分区的桌和没配打印机的区域打到「其他」）。换方案只影响之后下的单；另一个方案配的打印机留着，切回来不用重配。
+// 保存带操作编号与看到的版本（Codex #288 第 1 轮，AGENTS.md 开发约定）：发以前把原请求存进本机（lib/localOps.ts），没收到结果的在卡片里列出来，
+// 只能按原内容重提（存上了的按存好了算）；核对完以前不能另外再存。版本对不上（别人先存了）服务端拒绝，页面换成最新的方案再改。
 
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { DEVICE_ERROR_LABELS, DEVICE_STATUS_LABELS, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
 import type { DiningAdmin, KitchenPassConfig } from '@shared/dining';
 import { KITCHEN_AREA_OTHER, KITCHEN_AREA_OTHER_LABEL, KITCHEN_PASS_MODE_LABELS, KITCHEN_PASS_MODES, type KitchenPassMode, type KitchenPrinterOption } from '@shared/kitchen-print';
-import { api, errorMessage } from '../../lib/api';
-import { formatDateTime } from '../../lib/utils';
+import { ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { createLocalOps, type LocalOp } from '../../lib/localOps';
+import { useSession } from '../../lib/session';
+import { formatDateTime, uuid } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, SectionTitle, Segmented, Select } from '../../components/ui';
 
@@ -38,6 +42,36 @@ interface Draft {
   area: Record<string, number>;
 }
 
+const PASS_URL = '/api/admin/dining/pass';
+type PassBody = {
+  clientKey: string;
+  expectedVersion: number;
+  mode: KitchenPassMode;
+  passPrinters: { stationId: number; deviceId: number }[];
+  areaPrinters: { area: string; deviceId: number }[];
+};
+const posInt = (x: unknown) => Number.isInteger(x) && (x as number) > 0;
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const keysOf = (x: Record<string, unknown>) => Object.keys(x).sort().join(',');
+const isPassBody = (b: unknown): b is PassBody =>
+  isObj(b) &&
+  keysOf(b) === 'areaPrinters,clientKey,expectedVersion,mode,passPrinters' &&
+  KITCHEN_PASS_MODES.includes(b.mode as KitchenPassMode) &&
+  Number.isInteger(b.expectedVersion) &&
+  (b.expectedVersion as number) >= 0 &&
+  Array.isArray(b.passPrinters) &&
+  b.passPrinters.length <= 100 &&
+  b.passPrinters.every((p) => isObj(p) && keysOf(p) === 'deviceId,stationId' && posInt(p.stationId) && posInt(p.deviceId)) &&
+  Array.isArray(b.areaPrinters) &&
+  b.areaPrinters.length <= 100 &&
+  b.areaPrinters.every((p) => isObj(p) && keysOf(p) === 'area,deviceId' && typeof p.area === 'string' && p.area.length <= 12 && posInt(p.deviceId));
+
+/** 只认存传菜方案这一种请求（本机存储谁都能改，见 lib/localOps.ts）；列表上的说明照内容重新生成 */
+const passOps = createLocalOps('yuzu.kitchenPass.v1', {
+  accept: (op) => op.method === 'PUT' && op.url === PASS_URL && isPassBody(op.body) && op.body.clientKey === op.key,
+});
+const passSummary = (b: unknown) => (isPassBody(b) ? `传菜方案改成「${KITCHEN_PASS_MODE_LABELS[b.mode]}」（传菜口 ${b.passPrinters.length} 台、区域 ${b.areaPrinters.length} 台）` : '存传菜方案');
+
 const draftOf = (p: KitchenPassConfig): Draft => ({
   mode: p.mode,
   pass: Object.fromEntries(p.passPrinters.map((x) => [String(x.stationId), x.deviceId])),
@@ -47,8 +81,12 @@ const draftOf = (p: KitchenPassConfig): Draft => ({
 export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmin; queryKey: readonly unknown[]; editable: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const me = useSession().staff.id;
+  // 本人没收到结果的保存（同一台电脑换人登录的不列）
+  const pending = passOps.useOps().filter((op) => op.staffId === me);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pass = data.pass;
   if (!pass) return null;
@@ -71,26 +109,56 @@ export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmi
     set({ [map]: next });
   };
 
+  const applySaved = (next: DiningAdmin, mode: KitchenPassMode) => {
+    qc.setQueryData(queryKey, next);
+    setDraft(null);
+    toast({ tone: 'success', title: `传菜方案已保存：${KITCHEN_PASS_MODE_LABELS[mode]}`, body: '之后下的单照新方案出；已经下的单照旧。' });
+  };
+  // 别人先存了：换成最新的方案再改（不拿这份草稿去盖别人的）
+  const refresh = (e: unknown) => {
+    if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') setDraft(null);
+    void qc.invalidateQueries({ queryKey });
+  };
+
   const save = async () => {
     setBusy(true);
     setError(null);
+    const clientKey = uuid();
+    const body: PassBody = {
+      clientKey,
+      expectedVersion: pass.version,
+      mode: cur.mode,
+      // 后来挂到别的档口下面的（已经不是总档口），它的传菜口打印机不再用，不带回去
+      passPrinters: Object.entries(cur.pass)
+        .filter(([id]) => topIds.has(id))
+        .map(([id, deviceId]) => ({ stationId: Number(id), deviceId })),
+      areaPrinters: Object.entries(cur.area).map(([area, deviceId]) => ({ area, deviceId })),
+    };
     try {
-      const body = {
-        mode: cur.mode,
-        // 后来挂到别的档口下面的（已经不是总档口），它的传菜口打印机不再用，不带回去
-        passPrinters: Object.entries(cur.pass)
-          .filter(([id]) => topIds.has(id))
-          .map(([id, deviceId]) => ({ stationId: Number(id), deviceId })),
-        areaPrinters: Object.entries(cur.area).map(([area, deviceId]) => ({ area, deviceId })),
-      };
-      const next = await api.put<DiningAdmin>('/api/admin/dining/pass', body);
-      qc.setQueryData(queryKey, next);
-      setDraft(null);
-      toast({ tone: 'success', title: `传菜方案已保存：${KITCHEN_PASS_MODE_LABELS[body.mode]}`, body: '之后下的单照新方案出；已经下的单照旧。' });
+      applySaved(await passOps.send<DiningAdmin>({ key: clientKey, method: 'PUT', url: PASS_URL, body, summary: passSummary(body), staffId: me }), body.mode);
     } catch (e) {
+      if (e instanceof UncertainError) {
+        toast({ tone: 'info', title: '这次保存还不确定存上没有', body: '已记在这台电脑上：在「传菜单」里按原内容重提核对。' });
+        return;
+      }
       setError(errorMessage(e));
+      refresh(e);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const resend = async (op: LocalOp) => {
+    setResending(op.key);
+    setError(null);
+    try {
+      applySaved(await passOps.send<DiningAdmin>(op), isPassBody(op.body) ? op.body.mode : cur.mode);
+    } catch (e) {
+      const unsure = e instanceof UncertainError;
+      toast({ tone: unsure ? 'info' : 'error', title: unsure ? '还是没收到结果，稍后再重提' : '这次没存上', body: errorMessage(e) });
+      if (!unsure) refresh(e);
+    } finally {
+      setResending(null);
     }
   };
 
@@ -163,6 +231,21 @@ export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmi
           要出纸单，在「门店基本规则」里把打印方式改成网口打印。
         </Notice>
       )}
+      {pending.length > 0 && (
+        <Notice tone="warning" title="上次保存没收到结果" className="mt-3" data-testid="dining-pass-pending">
+          <p>网络断了或超时，不知道存上没有：点「按原内容重提」核对，存上了的按存好了算；核对完以前不能另外再存。</p>
+          <ul className="mt-1.5 space-y-1.5">
+            {pending.map((op) => (
+              <li key={op.key} className="flex flex-wrap items-center gap-2 text-[13px]">
+                <span className="min-w-0 flex-1">{passSummary(op.body)}</span>
+                <Button size="sm" variant="secondary" loading={resending === op.key} disabled={resending !== null} onClick={() => void resend(op)} data-testid="dining-pass-resend">
+                  按原内容重提
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
       {error && <Notice tone="error" title={error} className="mt-3" />}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
         {pass.updatedAt && (
@@ -171,7 +254,7 @@ export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmi
           </span>
         )}
         {editable && (
-          <Button variant="primary" loading={busy} disabled={!dirty} onClick={save} data-testid="dining-pass-save">
+          <Button variant="primary" loading={busy} disabled={!dirty || pending.length > 0 || resending !== null} onClick={save} data-testid="dining-pass-save">
             保存传菜方案
           </Button>
         )}

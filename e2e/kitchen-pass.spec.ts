@@ -18,6 +18,14 @@ async function login(page: Page, username: string) {
 }
 
 const admin = async (page: Page) => (await (await page.request.get('/api/admin/dining')).json()) as DiningAdmin;
+type Pass = NonNullable<DiningAdmin['pass']>;
+/** 改回原来的传菜方案（带操作编号与现在的版本） */
+async function restorePass(page: Page, original: Pass) {
+  const r = await page.request.put('/api/admin/dining/pass', {
+    data: { clientKey: randomUUID(), expectedVersion: (await admin(page)).pass!.version, mode: original.mode, passPrinters: original.passPrinters, areaPrinters: original.areaPrinters },
+  });
+  expect(r.ok()).toBe(true);
+}
 
 test.describe('餐厅第 2 批 · 总档口与传菜单', () => {
   test('建总档口、挂一个分档口，列表里分层；传菜单选「区域」列出各区域和「其他」，保存后生效', async ({ page }) => {
@@ -58,14 +66,42 @@ test.describe('餐厅第 2 批 · 总档口与传菜单', () => {
       await expect.poll(async () => (await admin(page)).pass?.mode).toBe('area');
     } finally {
       // 改回原来的方案；新建的两个档口停用（先停分档口）
-      await page.request.put('/api/admin/dining/pass', {
-        data: { mode: original.mode, passPrinters: original.passPrinters, areaPrinters: original.areaPrinters },
-      });
+      await restorePass(page, original);
       const now = await admin(page);
       for (const name of [child, top]) {
         const s = now.stations.find((x) => x.name === name);
         if (s) await page.request.put(`/api/admin/dining/stations/${s.id}`, { data: { name, sortOrder: s.sortOrder, active: false } });
       }
+    }
+  });
+
+  test('保存时服务器存上了、回复丢了：卡片里列出来，不能另存；按原内容重提按存好了算（Codex #288 第 1 轮）', async ({ page }) => {
+    await login(page, 'linlan');
+    const original = (await admin(page)).pass!;
+    const [target, label] = original.mode === 'area' ? (['pass', '传菜口'] as const) : (['area', '区域'] as const);
+    await page.goto('/admin/dining/stations');
+    try {
+      // 只这一次：请求照常交给服务器，回给页面的换成 500（事务可能已经提交）
+      await page.route(
+        '**/api/admin/dining/pass',
+        async (route) => {
+          await route.fetch();
+          await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: '服务器出错' } } });
+        },
+        { times: 1 },
+      );
+      const card = page.getByTestId('dining-pass');
+      await card.getByRole('radio', { name: label }).click();
+      await page.getByTestId('dining-pass-save').click();
+      await expect(page.getByTestId('dining-pass-pending')).toBeVisible();
+      await expect(page.getByTestId('dining-pass-save')).toBeDisabled();
+      expect((await admin(page)).pass).toMatchObject({ mode: target, version: original.version + 1 });
+      await page.getByTestId('dining-pass-resend').click();
+      await expect(page.getByTestId('dining-pass-pending')).toBeHidden();
+      // 重提没有再存一次
+      expect((await admin(page)).pass).toMatchObject({ mode: target, version: original.version + 1 });
+    } finally {
+      await restorePass(page, original);
     }
   });
 });

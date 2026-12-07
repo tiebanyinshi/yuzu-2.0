@@ -492,6 +492,8 @@ export interface KitchenPassConfig {
   areaPrinters: { area: string; deviceId: number }[];
   /** 可以配的区域：四个分区，加上本店桌台还在用的别的区域（「其他」另列） */
   areas: string[];
+  /** 每存一次加 1：存的时候带上，对不上（别人先存了）拒绝 */
+  version: number;
   updatedAt: string | null;
   updatedBy: string | null;
 }

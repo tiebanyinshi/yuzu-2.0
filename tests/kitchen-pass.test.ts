@@ -87,9 +87,17 @@ const flags = async (ids: number[], body: Record<string, boolean>) => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/items/flags', { ids, ...body });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
 };
-const savePass = (body: { mode: string; passPrinters?: { stationId: number; deviceId: number }[]; areaPrinters?: { area: string; deviceId: number }[] }, cookie = ctx.owner) =>
-  api<DiningAdmin>(ctx.app, cookie, 'PUT', '/api/admin/dining/pass', { passPrinters: [], areaPrinters: [], ...body });
 const passConfig = async () => (await api<DiningAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining')).body.pass as KitchenPassConfig;
+/** 存传菜方案：不带操作编号、版本的用新编号和现在的版本 */
+type PassBody = { mode: string; passPrinters?: { stationId: number; deviceId: number }[]; areaPrinters?: { area: string; deviceId: number }[]; clientKey?: string; expectedVersion?: number };
+const savePass = async (body: PassBody, cookie = ctx.owner) =>
+  api<DiningAdmin>(ctx.app, cookie, 'PUT', '/api/admin/dining/pass', {
+    clientKey: randomUUID(),
+    expectedVersion: (await passConfig()).version,
+    passPrinters: [],
+    areaPrinters: [],
+    ...body,
+  });
 /** 传菜方案切换，打印机配置照旧（中厨、凉菜的传菜口都是传菜机；散桌是大厅机，「其他」是其他机） */
 const PASS_PRINTERS = () => [
   { stationId: station['中厨']!, deviceId: printer['传菜机']! },
@@ -208,6 +216,33 @@ describe('后台：上级档口只一层', () => {
     ).toBe(200);
   });
 
+  it('下单正占着档口（插出品单时外键检查的 KEY SHARE）：改上级不用等下单那一笔（Codex #288 第 1 轮：原来 FOR UPDATE 会和下单互等）', async () => {
+    const ids: Record<string, number> = {};
+    for (const name of ['外键P', '外键Q']) {
+      const r = await api<DiningAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name });
+      ids[name] = r.body.stations.find((s) => s.name === name)!.id;
+    }
+    let release!: () => void;
+    let locked!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const ready = new Promise<void>((r) => (locked = r));
+    // 下单那一笔：先插了 Q 的菜（对 Q 是 KEY SHARE），接着还要插 P 的菜（对 P 也是 KEY SHARE）——这里两个都先占着
+    const holder = ctx.sql.begin(async (tx) => {
+      await tx`SELECT id FROM kitchen_stations WHERE id IN ${tx([ids['外键P']!, ids['外键Q']!])} ORDER BY id FOR KEY SHARE`;
+      locked();
+      await gate;
+    });
+    await ready;
+    const put = putStation(ids['外键P']!, { name: '外键P', parentId: ids['外键Q'] });
+    const first = await Promise.race([put.then(() => 'done'), new Promise((r) => setTimeout(() => r('waiting'), 3000))]);
+    release();
+    await holder;
+    const res = await put;
+    expect(first).toBe('done');
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    for (const name of ['外键P', '外键Q']) expect((await putStation(ids[name]!, { name, active: false, parentId: null })).status).toBe(200);
+  });
+
   it('同时把 X 挂到 Y 下、把 Y 挂到 Z 下：只成一个，不会出现两层', async () => {
     const ids: Record<string, number> = {};
     for (const name of ['并发X', '并发Y', '并发Z']) {
@@ -271,6 +306,39 @@ describe('后台：传菜方案', () => {
     } finally {
       await ctx.sql`UPDATE devices SET enabled = true WHERE id = ${printer['其他机']!}`;
     }
+  });
+});
+
+describe('后台：传菜方案的操作编号与版本（Codex #288 第 1 轮）', () => {
+  it('原样重提按存好了算、不多记；用过的编号换了内容拒绝；保存 A 没收到结果、改成 B 存上了，后到的 A 拒绝（盖不掉 B）', async () => {
+    const v0 = (await passConfig()).version;
+    const put = (body: Required<Pick<PassBody, 'clientKey' | 'expectedVersion'>> & PassBody) =>
+      api<DiningAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/pass', { passPrinters: PASS_PRINTERS(), areaPrinters: AREA_PRINTERS(), ...body });
+    const audits = async () => Number((await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'kitchen_pass_saved'`)[0]!.n);
+    const mode = (await passConfig()).mode === 'area' ? 'pass' : 'area';
+    const a = { clientKey: randomUUID(), expectedVersion: v0, mode };
+    const first = await put(a);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.pass).toMatchObject({ mode, version: v0 + 1 });
+    const n = await audits();
+    // 原样重提：存好了，版本不再加、不多记审计
+    const again = await put(a);
+    expect(again.status).toBe(200);
+    expect(again.body.pass).toMatchObject({ mode, version: v0 + 1 });
+    expect(await audits()).toBe(n);
+    // 同一个编号换了内容
+    const reused = await put({ ...a, mode: 'none' });
+    expect(reused.status).toBe(409);
+    expect((reused.body as unknown as { error: { code: string } }).error.code).toBe('IDEMPOTENCY_CONFLICT');
+    // A、B 都照 v0+1 改：B 先存上，后到的 A 拒绝，方案还是 B 的
+    const b = await put({ clientKey: randomUUID(), expectedVersion: v0 + 1, mode: 'none' });
+    expect(b.status).toBe(200);
+    const late = await put({ clientKey: randomUUID(), expectedVersion: v0 + 1, mode });
+    expect(late.status).toBe(409);
+    expect((late.body as unknown as { error: { code: string } }).error.code).toBe('VERSION_CONFLICT');
+    // 最早那次原样重提也盖不掉 B
+    expect((await put(a)).status).toBe(409);
+    expect(await passConfig()).toMatchObject({ mode: 'none', version: v0 + 2 });
   });
 });
 
@@ -466,9 +534,36 @@ describe('退菜、加急、起菜的小单（ZB17）', () => {
     expect(next['中厨机']![0]).toContain('【加急】红烧肉');
   });
 
+  it('原单打出去以后后台换了打印机、原单又补打到别台：小单打到原单出过纸的那几台，不按现在的配置（Codex #288 第 1 轮）', async () => {
+    await setMode('none');
+    const o = await order([{ itemId: item['拍黄瓜']!, quantity: 1 }]);
+    expect((await run())['凉菜机']).toHaveLength(1);
+    const [orig] = (await tickets(o)).filter((t) => t.kind === 'station');
+    // 补打一张到其他机（人在横幅上改打到别台）
+    const re = await api(ctx.app, ctx.owner, 'POST', `/api/kitchen/tickets/${orig!.id}/reprint`, { clientKey: randomUUID(), deviceId: printer['其他机'] });
+    expect(re.status, JSON.stringify(re.body)).toBe(200);
+    expect((await run())['其他机']).toHaveLength(1);
+    // 后台把凉菜的出单打印机换成大厅机
+    expect((await putStation(station['凉菜']!, { name: '凉菜', printerDeviceId: printer['大厅机'] })).status).toBe(200);
+    try {
+      await flags([(await kitchenItem(o, '拍黄瓜')).id], { urgent: true });
+      const changes = await ctx.sql<{ deviceId: number }[]>`SELECT device_id FROM kitchen_tickets WHERE order_no = ${o} AND kind = 'change' ORDER BY device_id`;
+      expect(changes.map((c) => Number(c.deviceId))).toEqual([printer['凉菜机']!, printer['其他机']!].sort((x, y) => x - y));
+      const out = await run();
+      for (const key of ['凉菜机', '其他机']) {
+        expect(out[key], key).toHaveLength(1);
+        expect(out[key]![0], key).toContain('加 急 单');
+      }
+      expect(out['大厅机']).toEqual([]);
+    } finally {
+      expect((await putStation(station['凉菜']!, { name: '凉菜', printerDeviceId: printer['凉菜机'] })).status).toBe(200);
+    }
+  });
+
   it('小单与原单一样只追加：内容不能改', async () => {
     const [t] = await ctx.sql<{ id: number }[]>`SELECT id FROM kitchen_tickets WHERE kind = 'change' ORDER BY id LIMIT 1`;
     await expect(ctx.sql`UPDATE kitchen_tickets SET change_note = '改了' WHERE id = ${t!.id}`).rejects.toThrow(/别的不能改/);
+    await expect(ctx.sql`UPDATE kitchen_tickets SET device_id = NULL WHERE id = ${t!.id}`).rejects.toThrow(/别的不能改/);
   });
 });
 

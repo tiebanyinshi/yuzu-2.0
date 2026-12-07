@@ -150,8 +150,10 @@ export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date:
 }
 
 /**
- * 退菜、加急、起菜以后（ZB17）：这几道菜打到过的每张原单（做它的档口、总档口、传菜口、区域）各补一张小单，内容是这一刻的快照，打到原单那台。
- * 原单还没交给打印机的不补（原单打出来就是最新的）。在调用方的事务里、出品单已锁住以后：原单按 id 升序 FOR SHARE——派发正锁着它的等派发交完，
+ * 退菜、加急、起菜以后（ZB17）：这几道菜打到过的每张原单（做它的档口、总档口、传菜口、区域）各补一张小单，内容是这一刻的快照。
+ * 打到原单实际交出去过的那几台（Codex #288 第 1 轮）：按原单的打印任务记下打印机（device_id），不按现在的配置找——原单打出去以后后台改了打印机、
+ * 或者原单补打到了别台，小单照样到原来出纸的那台；一张原单交给过几台就补几张，同一台上内容一样的只出一张。
+ * 原单还没交给打印机的不补（原单打出来就是最新的）。在调用方的事务里、出品单已锁住以后：原单按 id 升序 FOR SHARE——派发、补打正锁着它的等它们交完，
  * 这样「派发按旧内容排好了单」与「这里看到原单还没交出去」不会同时发生。
  */
 export async function registerKitchenChanges(tx: Tx, a: { kitchenItemIds: number[]; kind: KitchenChangeKind; note?: string | null; at: Date; actorId: number }): Promise<number> {
@@ -183,11 +185,20 @@ export async function registerKitchenChanges(tx: Tx, a: { kitchenItemIds: number
     FROM kitchen_tickets t
     WHERE t.order_no IN ${tx(orders)} AND t.kind <> 'change' AND t.dismissed_at IS NULL
     ORDER BY t.id FOR SHARE`;
+  if (refs.length === 0) return 0;
+  // 原单交出去过的打印机：没取消的打印任务（排着、等恢复的打出来也是当时的内容；人点补打改打到的别台也算）
+  const sentTo = new Map<number, number[]>();
+  for (const p of await tx<{ ticketId: number; deviceId: number }[]>`
+    SELECT DISTINCT p.ticket_id, j.device_id FROM kitchen_ticket_prints p JOIN device_jobs j ON j.id = p.job_id
+    WHERE p.ticket_id IN ${tx(refs.map((r) => r.id))} AND j.status <> 'canceled' ORDER BY p.ticket_id, j.device_id`) {
+    sentTo.set(Number(p.ticketId), [...(sentTo.get(Number(p.ticketId)) ?? []), Number(p.deviceId)]);
+  }
+  const seen = new Set<string>();
   let made = 0;
   for (const r of refs) {
     // 原单已经交给打印机了（打出来的是当时的内容），才需要补一张
-    const [printed] = await tx`SELECT 1 FROM kitchen_ticket_prints WHERE ticket_id = ${r.id} LIMIT 1`;
-    if (!printed) continue;
+    const devices = sentTo.get(Number(r.id)) ?? [];
+    if (devices.length === 0) continue;
     const scope = r.stationIds?.map(Number) ?? [];
     const lines: KitchenChangeLine[] = [];
     for (const k of items.filter((x) => x.orderNo === r.orderNo && Number(x.storeId) === Number(r.storeId))) {
@@ -210,11 +221,17 @@ export async function registerKitchenChanges(tx: Tx, a: { kitchenItemIds: number
       }
     }
     if (lines.length === 0) continue;
-    await tx`
-      INSERT INTO kitchen_tickets (store_id, order_no, station_id, business_date, created_by, created_at, kind, route, area, ref_ticket_id, change_kind, change_lines, change_note)
-      VALUES (${r.storeId}, ${r.orderNo}, ${r.stationId}, ${r.businessDate}, ${a.actorId}, ${a.at}, 'change', ${r.route}, ${r.area}, ${r.id}, ${a.kind},
-              ${tx.json(lines as never)}, ${a.note ? a.note.slice(0, 200) : null})`;
-    made += 1;
+    for (const deviceId of devices) {
+      // 同一台打印机上内容一样的只出一张（总单和区域单配了同一台之类）；内容不一样的各出一张，宁多不漏
+      const key = `${deviceId}:${JSON.stringify(lines)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      await tx`
+        INSERT INTO kitchen_tickets (store_id, order_no, station_id, business_date, created_by, created_at, kind, route, area, ref_ticket_id, change_kind, change_lines, change_note, device_id)
+        VALUES (${r.storeId}, ${r.orderNo}, ${r.stationId}, ${r.businessDate}, ${a.actorId}, ${a.at}, 'change', ${r.route}, ${r.area}, ${r.id}, ${a.kind},
+                ${tx.json(lines as never)}, ${a.note ? a.note.slice(0, 200) : null}, ${deviceId})`;
+      made += 1;
+    }
   }
   return made;
 }
@@ -250,11 +267,11 @@ interface TicketRow {
 }
 
 /**
- * 这张厨房单现在该打到哪台（别名 t）：按路线现查这家店配的——档口的出单打印机 / 总档口的传菜口打印机 / 区域打印机（这个区域没配的用「其他」那台）。
- * 后台改了打印机，还没交出去的单打到新配的那台
+ * 这张厨房单现在该打到哪台（别名 t）：小单打到登记时记下的那台（原单交出去过的）；别的按路线现查这家店配的——
+ * 档口的出单打印机 / 总档口的传菜口打印机 / 区域打印机（这个区域没配的用「其他」那台）。后台改了打印机，还没交出去的单打到新配的那台
  */
 const printerOf = (db: Db) => db`
-  (CASE t.route
+  coalesce(t.device_id, CASE t.route
      WHEN 'station' THEN (SELECT x.device_id FROM kitchen_station_printers x WHERE x.store_id = t.store_id AND x.station_id = t.station_id)
      WHEN 'pass' THEN (SELECT x.device_id FROM kitchen_pass_printers x WHERE x.store_id = t.store_id AND x.station_id = t.station_id)
      ELSE coalesce((SELECT x.device_id FROM kitchen_area_printers x WHERE x.store_id = t.store_id AND x.area = t.area),
