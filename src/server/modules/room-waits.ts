@@ -44,13 +44,21 @@ const roomsOf = (r: { roomCategoryIds: number[] | null; roomSpaceIds: number[] |
   roomSpaceIds: (r.roomSpaceIds ?? []).map(Number),
 });
 
-/** 本店每种业态归在哪个房型（启用的房态中心房型；同一业态只在一个在用房型里） */
-async function categoryByType(db: Db): Promise<Map<string, number>> {
-  const rows = await db<{ id: number; businessTypes: string[] }[]>`
-    SELECT id, business_types FROM room_categories WHERE store_id = ${currentStoreId()} AND active ORDER BY sort_order, id`;
-  const out = new Map<string, number>();
-  for (const r of rows) for (const t of r.businessTypes) if (!out.has(t)) out.set(t, Number(r.id));
-  return out;
+type CategoryRow = { id: number; businessTypes: string[] };
+
+/** 本店启用的房态中心房型（按排序） */
+const activeCategories = (db: Db) =>
+  db<(CategoryRow & { name: string })[]>`SELECT id, name, business_types FROM room_categories WHERE store_id = ${currentStoreId()} AND active ORDER BY sort_order, id`;
+
+/**
+ * 一间房归哪个房型（与房态中心的 categoryOf 一致）：直接指定了启用房型的（房型台账按房号写，迁移 910）归它，
+ * 否则按业态归到排在最前、含这个业态的启用房型；都没有的不归房型（null）
+ */
+function categoryResolver(rows: readonly CategoryRow[]): (s: { businessType: string; roomCategoryId: number | null }) => number | null {
+  const ids = new Set(rows.map((r) => Number(r.id)));
+  const byType = new Map<string, number>();
+  for (const r of rows) for (const t of r.businessTypes) if (!byType.has(t)) byType.set(t, Number(r.id));
+  return (s) => (s.roomCategoryId !== null && ids.has(Number(s.roomCategoryId)) ? Number(s.roomCategoryId) : (byType.get(s.businessType) ?? null));
 }
 
 /** 能登记项目的房间（技师服务的房间、休息大厅的床位）现在空着、能留：在用、可售、没并房 */
@@ -77,14 +85,14 @@ export async function takeHeldRoom(tx: Tx, a: { spaceId: number; label: string; 
 }
 
 /** 这几个项目都能在这间房做（登记、换房都调）：项目配了可用房型 / 房间、这间不在里面的拒绝（ROOM_NOT_FOR_ITEM） */
-export async function assertItemsFitRoom(tx: Tx, a: { spaceId: number; businessType: string; label: string; itemIds: readonly number[] }) {
+export async function assertItemsFitRoom(tx: Tx, a: { spaceId: number; businessType: string; roomCategoryId: number | null; label: string; itemIds: readonly number[] }) {
   const ids = [...new Set(a.itemIds)];
   if (!ids.length) return;
   const items = await tx<{ name: string; roomCategoryIds: number[] | null; roomSpaceIds: number[] | null }[]>`
     SELECT name, room_category_ids, room_space_ids FROM service_items WHERE id IN ${tx(ids)} ORDER BY id`;
   const limited = items.filter((i) => itemRoomLimited(roomsOf(i)));
   if (!limited.length) return;
-  const categoryId = (await categoryByType(tx)).get(a.businessType) ?? null;
+  const categoryId = categoryResolver(await activeCategories(tx))(a);
   const bad = limited.find((i) => !itemFitsRoom(roomsOf(i), { spaceId: a.spaceId, categoryId }));
   if (bad) {
     throw unprocessable('ROOM_NOT_FOR_ITEM', `「${bad.name}」只在配好的房型、房间里做，${a.label} 不在里面：请换一间（项目的可用房间在后台「价目与套餐 → 消费项目」里配）`);
@@ -95,8 +103,8 @@ export async function assertItemsFitRoom(tx: Tx, a: { spaceId: number; businessT
  * 登记进一间房以前（房态行已锁）：项目能不能在这间房做、这间房是不是留给了别人；登记的是留给自己的房间、或排队时要做的项目的，这一位的排队结束。
  * 在 registerRoom 里、挂账（锁来访）以前调
  */
-export async function claimRoomForItem(tx: Tx, a: { spaceId: number; businessType: string; label: string; itemId: number; visitId: number; at: Date; actorId: number }) {
-  await assertItemsFitRoom(tx, { spaceId: a.spaceId, businessType: a.businessType, label: a.label, itemIds: [a.itemId] });
+export async function claimRoomForItem(tx: Tx, a: { spaceId: number; businessType: string; roomCategoryId: number | null; label: string; itemId: number; visitId: number; at: Date; actorId: number }) {
+  await assertItemsFitRoom(tx, { spaceId: a.spaceId, businessType: a.businessType, roomCategoryId: a.roomCategoryId, label: a.label, itemIds: [a.itemId] });
   await takeHeldRoom(tx, { spaceId: a.spaceId, label: a.label, visitIds: [a.visitId], at: a.at, actorId: a.actorId });
   await tx`
     UPDATE room_waits SET status = 'done', ended_at = ${a.at}, ended_by = ${a.actorId}
@@ -216,7 +224,8 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
     WHERE w.store_id = ${store} AND w.status IN ('waiting', 'held') ORDER BY w.id`;
   if (waits.length === 0) return 0;
   const today = await businessDate(db, deps as Deps, at);
-  const [facts, usage, cats] = await Promise.all([loadRoomFacts(db, today), loadUsageRules(db), categoryByType(db)]);
+  const [facts, usage, cats] = await Promise.all([loadRoomFacts(db, today), loadUsageRules(db), activeCategories(db)]);
+  const categoryOf = categoryResolver(cats);
   const free = (spaceId: number) => {
     const f = facts.get(spaceId);
     return !!f && freeForWait(f, usage.businessTypes);
@@ -239,7 +248,7 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
   }
   const slots: RoomSlot[] = [...facts.values()]
     .filter((f) => !kept.has(Number(f.space.id)) && freeForWait(f, usage.businessTypes))
-    .map((f) => ({ spaceId: Number(f.space.id), categoryId: cats.get(f.space.businessType) ?? null }));
+    .map((f) => ({ spaceId: Number(f.space.id), categoryId: categoryOf(f.space) }));
   const plan = planHolds(
     waits.filter((w) => w.status === 'waiting').map((w) => ({ id: Number(w.id), rooms: roomsOf(w) })),
     slots,
@@ -305,19 +314,20 @@ export async function itemRoomOptions(db: Db): Promise<ItemRoomOptions> {
   const store = currentStoreId();
   const [usage, cats, spaces] = await Promise.all([
     loadUsageRules(db),
-    db<{ id: number; name: string; businessTypes: string[] }[]>`SELECT id, name, business_types FROM room_categories WHERE store_id = ${store} AND active ORDER BY sort_order, id`,
-    db<{ id: number; code: string; name: string | null; businessType: string }[]>`
-      SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name AS name, sp.business_type
+    activeCategories(db),
+    db<{ id: number; code: string; name: string | null; businessType: string; roomCategoryId: number | null }[]>`
+      SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name AS name, sp.business_type, sp.room_category_id
       FROM spaces sp JOIN floors f ON f.id = sp.floor_id WHERE sp.store_id = ${store} AND sp.active ORDER BY f.sort_order, f.code, coalesce(sp.bed_no, sp.code)`,
   ]);
   const hostable = spaces.filter((s) => {
     const kind = roomKindOf(s.businessType, usage.businessTypes);
     return kind === 'service' || (kind === 'hall' && isLobbyBusinessType(s.businessType));
   });
+  const categoryOf = categoryResolver(cats);
   const groups: ItemRoomOptions['groups'] = [];
   const placed = new Set<number>();
   for (const c of cats) {
-    const rooms = hostable.filter((s) => !placed.has(Number(s.id)) && c.businessTypes.includes(s.businessType));
+    const rooms = hostable.filter((s) => categoryOf(s) === Number(c.id));
     if (!rooms.length) continue;
     rooms.forEach((s) => placed.add(Number(s.id)));
     groups.push({ categoryId: Number(c.id), name: c.name, rooms: rooms.map((s) => ({ id: Number(s.id), code: s.code, name: s.name })) });

@@ -270,7 +270,16 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
     const visitId = Number(guest.id);
     await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
     // 1206-05：项目的可用房型、房间；房间留给了排队的别人不能用；登记进留给自己的房间（或排队时要做的项目）这一位的排队结束
-    await claimRoomForItem(tx, { spaceId, businessType: x.room.space.businessType, label: x.label, itemId: input.itemId, visitId, at, actorId: ctx.actor.id });
+    await claimRoomForItem(tx, {
+      spaceId,
+      businessType: x.room.space.businessType,
+      roomCategoryId: x.room.space.roomCategoryId,
+      label: x.label,
+      itemId: input.itemId,
+      visitId,
+      at,
+      actorId: ctx.actor.id,
+    });
     if (input.awaitTech) return registerAwaiting(tx, { input, key, requestHash, x, spaceId, visitId, seller, at, today, ctx });
     // 开始时间（补记的）：不用查库的几条先核对
     const startedAt = input.start === 'at' ? new Date(input.startedAt!) : null;
@@ -600,7 +609,7 @@ export async function moveRoom(deps: Deps, spaceId: number, raw: unknown, ctx: O
       ...g.sessions.filter((s) => Number(s.spaceId) === spaceId && s.status !== 'done').map((s) => Number(s.itemId)),
       ...(g.registration?.pendingItemId ? [Number(g.registration.pendingItemId)] : []),
     ]);
-    await assertItemsFitRoom(tx, { spaceId: input.toSpaceId, businessType: to.room.space.businessType, label: to.label, itemIds });
+    await assertItemsFitRoom(tx, { spaceId: input.toSpaceId, businessType: to.room.space.businessType, roomCategoryId: to.room.space.roomCategoryId, label: to.label, itemIds });
     await takeHeldRoom(tx, { spaceId: input.toSpaceId, label: to.label, visitIds: from.room.guests.map((g) => Number(g.visit.id)), at, actorId: ctx.actor.id });
     // 钟单：在这间房里还没结束的几张，按编号一张张换（钟单一行 → 新房间共享锁 → 位置）
     const moving = from.room.guests.flatMap((g) => g.sessions).filter((s) => Number(s.spaceId) === spaceId && s.status !== 'done');

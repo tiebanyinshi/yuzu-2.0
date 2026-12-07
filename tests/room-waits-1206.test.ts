@@ -3,7 +3,7 @@
 //   · 没有能做的空房时排队（同一编号原样重提是同一行，一位只排一个）；房间清洁完成以后按排队先后留给项目对得上的那位，
 //     别的客人登记、安排休息、换房都进不了留着的房间，留给的那位进去排队就结束；取消排队、房间又不空了，留着的房间接着给下一位；客人结账离店从队里拿掉。
 // 拦的是：配了可用房间的项目照样派进别的房、空出来的房间被后到的人占了、一间房留给两位、离店的客人一直占着队、
-// 排队结果待确认时作废了原请求晚到又排上。全部是合成数据。
+// 排队结果待确认时作废了原请求晚到又排上、房间直接指定了房型以后后端还按业态判断。全部是合成数据。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -233,5 +233,19 @@ describe('排队的结果待确认（Codex #291）', () => {
     expect((await api(ctx.app, ctx.clerk, 'POST', `${ops(again)}/abandon`, { type: 'room_wait' })).body).toEqual(found);
     const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM op_fences WHERE key = ${again}`;
     expect(n!.n).toBe(0);
+  });
+});
+
+describe('房间直接指定了房型（房型台账按房号写，迁移 910）', () => {
+  // 拦的是：房型台账把一间房直接归到别的房型以后，房态中心按指定的房型推荐、排队，后端登记却还按业态判断，拒了能做的房间（或反过来放进不能做的）
+  it('按指定的房型算：可用房间的选项、房态中心与登记都把它当这个房型', async () => {
+    await ctx.sql`UPDATE spaces SET room_category_id = ${spaCategory} WHERE id = ${spaceId.F312!}`;
+    const opts = await api<{ groups: { categoryId: number | null; rooms: { code: string }[] }[] }>(ctx.app, ctx.owner, 'GET', '/api/items/room-options');
+    expect(opts.body.groups.find((g) => g.categoryId === spaCategory)?.rooms.map((r) => r.code)).toEqual(['F312', 'S301', 'S302']);
+    expect(opts.body.groups.flatMap((g) => (g.categoryId === spaCategory ? [] : g.rooms.map((r) => r.code)))).not.toContain('F312');
+    expect((await room('F312')).categoryKey).toBe(`c${spaCategory}`);
+    const g = await enter();
+    const r = await register('F312', g.tagCode, spa);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
   });
 });
