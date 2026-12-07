@@ -458,7 +458,11 @@ export async function tableHistory(db: Db, tableId: number, timeZone: string): P
             ? `${e.reason}${e.expectedBackAt ? ` · 预计 ${when(e.expectedBackAt)} 恢复` : ''}`
             : e.kind === 'clear'
               ? '清台，回到可用'
-              : '恢复可用';
+              : e.kind === 'room_close'
+                ? '包房结单：账单到收银台结，包房待清台'
+                : e.kind === 'room_reopen'
+                  ? `撤销结单，回到用餐中：${e.reason}`
+                  : '恢复可用';
     add(e.kind, e.createdAt, e.operatorName, text, e.sessionNo, 1);
   }
 

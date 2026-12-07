@@ -591,6 +591,8 @@ export interface TableSessionDetail {
   /** 转挂账（8.1.39）：几点、原因；没转的为空。转了的桌台已空出来，只能结账 */
   parkedAt?: string | null;
   parkReason?: string | null;
+  /** 餐厅第 4 批：转挂账的是哪一种——park 转挂账 / close 包房结单（客人还要加菜先撤销结单） */
+  parkKind?: 'park' | 'close';
   /** 餐厅第 3 批：buffet 自助桌（菜不收钱、吃完清台不经收银），regular 收费台 */
   kind?: 'regular' | 'buffet';
 }

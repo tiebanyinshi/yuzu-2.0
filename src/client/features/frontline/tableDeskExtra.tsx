@@ -11,13 +11,13 @@ import type { ParkedBill, sameTableBills } from './tableDeskBills';
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
 const chip = 'tap relative h-8 rounded-full border px-2.5 text-[12.5px] font-semibold';
 
-/** 挂账中：转了挂账、还没结的单（桌台已经空出来）；点一张看明细，F8 结账、返台 */
+/** 挂账中：转了挂账、包房结了单、还没结账的单（桌台已经空出来）；点一张看明细，F8 结账、返台；结单的标「已结单」（餐厅第 4 批） */
 export function ParkedBox({ list, cur, onPick }: { list: readonly ParkedBill[]; cur: number | null; onPick: (id: number) => void }) {
   if (!list.length) return null;
   return (
     <div className={box} data-testid="tables-parked">
       <h2 className="text-[13px] font-bold">
-        挂账中 · {list.length} 张 <span className="font-normal text-ink-3">桌台已空出来；点一张看明细，F8 结账、返台</span>
+        挂账中 · {list.length} 张 <span className="font-normal text-ink-3">桌台已空出来；点一张看明细，F8 结账</span>
       </h2>
       <ul className="mt-1 grid grid-cols-1 gap-0.5">
         {list.map((p) => (
@@ -29,8 +29,14 @@ export function ParkedBox({ list, cur, onPick }: { list: readonly ParkedBill[]; 
               data-testid={`tables-parked-${p.sessionNo}`}
             >
               <b className="num shrink-0">桌 {p.tableName}</b>
+              {p.parkKind === 'close' && (
+                <span className="shrink-0 rounded-full bg-ember-soft px-1.5 text-[12px] font-semibold text-ember-deep" data-testid={`tables-parked-closed-${p.sessionNo}`}>
+                  已结单
+                </span>
+              )}
               <span className="min-w-0 flex-1 truncate text-ink-3">
-                {p.memberName ?? (p.guestLabel || '散客')} · {formatDateTime(p.parkedAt)} {p.parkedByName}：{p.reason}
+                {p.memberName ?? (p.guestLabel || '散客')} · {formatDateTime(p.parkedAt)} {p.parkedByName}
+                {p.parkKind === 'close' ? '结单' : `：${p.reason}`}
               </span>
               <b className="num shrink-0">{formatYuan(p.amount)}</b>
             </button>

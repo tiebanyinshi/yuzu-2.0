@@ -17,7 +17,7 @@ export const MAX_TABLE_ACTION_REASON = 100;
 export const MAX_MAINTENANCE_DAYS = 90;
 
 /** table_events 的种类（只追加） */
-export type TableEventKind = 'merge' | 'split' | 'clear' | 'maintenance' | 'restore';
+export type TableEventKind = 'merge' | 'split' | 'clear' | 'maintenance' | 'restore' | 'room_close' | 'room_reopen';
 
 /** 桌台历史里的一条：table_events 与开台、换台（转入 / 转出）、撤台、结账、反结账 */
 export type TableHistoryKind = TableEventKind | 'open' | 'move_in' | 'move_out' | 'cancel' | 'checkout' | 'checkout_void';
@@ -34,6 +34,8 @@ export const TABLE_HISTORY_LABELS: Record<TableHistoryKind, string> = {
   clear: '清台',
   maintenance: '维修',
   restore: '恢复',
+  room_close: '结单',
+  room_reopen: '撤销结单',
 };
 
 export interface TableHistoryEntry {

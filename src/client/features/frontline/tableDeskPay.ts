@@ -3,6 +3,7 @@
  *   结账照旧版结账面板（TableCheckoutDialog.tsx）——核对以服务端为准，每桌写服务费 / 房费 / 低消，低消不够的勾「补足低消」一起收
  *   （minSpendTopUp）或转挂账；合并结账几桌一张单；用券（会员的券、敲券码核对，金额照服务端算好的，一单 1 张）；¥0 也能结；
  *   组合收款、优惠、免单、扫码、先开班照旧打开柚子的结账面板。返台照旧版 ReturnTableDialog.tsx（带操作编号、原因必填）。
+ *   餐厅第 4 批：包房的「转挂账」叫「结单」（包房变待清台），客人还要加菜「撤销结单」（docs/DINING_BUFFET_ROOM.md 第 5.3 节）。
  * 接口、请求内容、操作编号都和旧版一样，服务端一行没动。
  */
 import type { CheckoutMember } from '@shared/checkout';
@@ -15,7 +16,7 @@ import { api, errorMessage } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
 import { chargeLines, couponChoices, pickTables } from './tableDeskBills';
 import { askReason, askUntil, cancelFlow, canOrder, type FlowCtx } from './tableDeskFlows';
-import { PARK_WHY, payModeOf, POS_REF_RE, RETURN_WHY, type Tile } from './tableDeskModel';
+import { PARK_WHY, payModeOf, POS_REF_RE, REOPEN_WHY, RETURN_WHY, type Tile } from './tableDeskModel';
 
 type Paid = { payments: Record<string, unknown>[]; how: string };
 
@@ -268,6 +269,43 @@ export async function parkFlow(c: FlowCtx, t: Tile) {
   if (reason === null) return;
   const d = await c.run(() => api.post(`/api/dining/tables/sessions/${s.id}/park`, { reason: reason.trim() }), `${t.name} 没转成挂账`, t.id);
   if (d) c.say(`${t.name} 已转挂账，桌台空出来`, `${reason.trim()}；单子在右栏「挂账中」（或没选桌时按 F8）里结账、返台`, t.id);
+}
+
+/**
+ * 包房结单（餐厅第 4 批，ZB4、ZB14）：用完餐，账单到收银台结，包房变待清台；还有没上的菜先上或退掉（服务端也拦）。
+ * 带操作编号，与清台同一个「结果待确认」
+ */
+export async function roomCloseFlow(c: FlowCtx, t: Tile) {
+  if (c.blocked()) return;
+  const s = t.session!;
+  if (s.pendingDishes > 0) return c.no(`${t.name} 还有 ${s.pendingDishes} 份菜没上，先不能结单`, '先去上菜；不要了的选中那道按 Del 退掉，再结单');
+  const v = await c.kit.askFor({
+    title: `结单 · ${t.name} · ${formatYuan(s.amount)}`,
+    prompt: '客人用完餐了？结单以后包房变待清台，账单到收银台结（低消没够的结账时补足）；客人还要加菜，先 F8「撤销结单」',
+    options: [
+      { label: '结单', value: 'yes' },
+      { label: '还在吃', value: 'no' },
+    ],
+  });
+  if (v !== 'yes') return;
+  const d = await c.submitState(t.id, `/api/dining/tables/sessions/${s.id}/room-close`, {}, '结单');
+  if (d) c.say(`${t.name} 已结单，包房待清台`, '账单在右栏「挂账中」标着「已结单」，选它结账；客人还要加菜，选它按 F8「撤销结单」', t.id);
+}
+
+/** 撤销结单（餐厅第 4 批，ZB30）：客人还要加菜，包房还没开给下一拨客人时回到用餐中（待清台的回到可用）；原因必填 */
+export async function roomReopenFlow(c: FlowCtx, t: Tile, sessionId: number) {
+  if (c.blocked()) return;
+  if (!canOrder(c)) return c.no('撤销结单要「餐饮点单」与「前台挂账」权限');
+  const room = c.tables.find((x) => x.id === t.id);
+  if (!room) return c.no(`包房 ${t.name} 不在看板上（停用了），不能撤销结单`, '这张单照常结账');
+  if (room.session) return c.no(`包房 ${t.name} 已经开给下一拨客人了，不能撤销结单`, '这张单照常结账；客人要加菜，另开一张桌点');
+  const reason = await askReason(c, `撤销结单 · ${t.name}`, '客人还要加菜：这张单回到用餐中，包房回到可用（不用清台）', REOPEN_WHY);
+  if (reason === null) return;
+  const why = reason.trim();
+  const d = await c.submitState(t.id, `/api/dining/tables/sessions/${sessionId}/room-reopen`, { reason: why }, `撤销结单：${why}`);
+  if (!d) return;
+  c.pickBill(t.id, null);
+  c.say(`${t.name} 已撤销结单，回到用餐中`, `可以接着点菜 · 原因：${why}`, t.id);
 }
 
 /**
