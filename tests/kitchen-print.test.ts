@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DiningAdmin, KitchenBoard } from '../src/shared/dining';
 import type { KitchenPrintAlerts } from '../src/shared/kitchen-print';
 import { checkDevicesOnce, resumeWaitingJobs, waitForDeviceJobs } from '../src/server/modules/devices';
-import { dispatchKitchenTickets } from '../src/server/modules/kitchen-print';
+import { dispatchKitchenTickets, kitchenPrintAlerts } from '../src/server/modules/kitchen-print';
 import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-printer';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
@@ -265,6 +265,42 @@ describe('断网、缺纸不漏单', () => {
     await ctx.sql`UPDATE device_jobs SET status = 'failed', error_code = 'DEVICE_INTERRUPTED' WHERE id = ${second.jobId}`;
     expect(await dispatch()).toBe(0);
     expect((await alerts()).tickets.find((x) => x.ticketId === t.id)).toMatchObject({ state: 'failed', code: 'DEVICE_INTERRUPTED', prints: 2 });
+  });
+});
+
+describe('应用在首次派发前停机', () => {
+  it('超过一天仍可看到待打的活单，恢复并行只出一次，已打、取消、已忽略的都不补打', async () => {
+    const place = async () => {
+      const o = await order([{ itemId: item['宫保鸡丁']!, quantity: 1 }], 4800);
+      return { ...o, ticket: await ticketAt(o.orderNo, '中厨') };
+    };
+    const finished = await place();
+    await dispatch();
+    await settle();
+    expect((await prints(finished.ticket.id)).map((p) => [p.reason, p.status])).toEqual([['first', 'done']]);
+
+    const pending = await place();
+    const canceled = await place();
+    const ignored = await place();
+    const [dish] = await ctx.sql<{ billLineId: number }[]>`SELECT bill_line_id FROM kitchen_items WHERE order_no = ${canceled.orderNo}`;
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${dish!.billLineId}/void`, { reason: '合成退菜' })).status).toBe(200);
+    expect((await api(ctx.app, cook, 'POST', `/api/kitchen/tickets/${ignored.ticket.id}/dismiss`, { clientKey: randomUUID() })).status).toBe(200);
+    for (const o of [pending, canceled, ignored]) expect(await prints(o.ticket.id)).toEqual([]);
+
+    const resumedAt = later(25 * 60 * 60_000);
+    const firstAlerts = (await kitchenPrintAlerts(ctx.sql, resumedAt)).tickets;
+    expect.soft(firstAlerts.find((t) => t.ticketId === pending.ticket.id)?.state).toBe('unsent');
+    for (const o of [finished, canceled, ignored]) expect(firstAlerts.some((t) => t.ticketId === o.ticket.id)).toBe(false);
+
+    const received = hot.jobs.length;
+    await Promise.all([dispatch(resumedAt), dispatch(resumedAt), dispatch(resumedAt)]);
+    await settle();
+    expect.soft((await prints(pending.ticket.id)).map((p) => [p.reason, p.status])).toEqual([['first', 'done']]);
+    expect.soft(printed(hot, received)).toHaveLength(1);
+    expect(await dispatch(resumedAt)).toBe(0);
+    expect((await prints(finished.ticket.id)).map((p) => [p.reason, p.status])).toEqual([['first', 'done']]);
+    for (const o of [canceled, ignored]) expect(await prints(o.ticket.id)).toEqual([]);
+    expect((await kitchenPrintAlerts(ctx.sql, resumedAt)).tickets.some((t) => t.ticketId === pending.ticket.id)).toBe(false);
   });
 });
 
