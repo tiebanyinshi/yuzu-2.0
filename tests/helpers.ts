@@ -584,6 +584,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '901_kitchen_tickets_validate.sql',
   '910_room_type_import.sql',
   '911_room_type_import_validate.sql',
+  '920_org_layout_op.sql',
+  '921_org_layout_op_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

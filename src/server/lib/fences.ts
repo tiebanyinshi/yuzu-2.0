@@ -254,6 +254,8 @@ export const FENCED_OPS = [
   'po_reject_followup',
   // WCP RD-04 新建部门（迁移 772，Codex 审查 4acb976 的 P1）：编号记在 idempotency_keys（ref_id 是新部门的 org_departments.id）
   'oa_org_dept_create',
+  // WCP 组织架构调整层级（迁移 920，Codex 审查 #295 P1）：编号记在 idempotency_keys（ref_id 是这次改了几个部门）
+  'oa_org_layout',
   // 8.2.46 业财法审批的发起与处理（员工小程序线要的「确认作废」，迁移 782）
   'gf_create',
   'gf_act',

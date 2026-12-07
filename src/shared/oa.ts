@@ -103,6 +103,87 @@ export function flattenOrgTree<T extends OrgDepartmentBrief>(depts: readonly T[]
   return out;
 }
 
+/** 调整层级的草稿（店主 2026-12-07）：部门按先序排成一列、各写上级；同级之间的先后就是在这一列里的先后 */
+export interface OrgLayoutItem {
+  key: string;
+  parentKey: string | null;
+}
+
+export function orgLayoutOf(depts: readonly OrgDepartmentBrief[]): OrgLayoutItem[] {
+  return flattenOrgTree(depts).map(({ dept }) => ({ key: dept.key, parentKey: dept.parentKey }));
+}
+
+/** 这个部门连同下面各级（整组） */
+function subtreeKeys(items: readonly OrgLayoutItem[], key: string): Set<string> {
+  const out = new Set([key]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const i of items) {
+      if (i.parentKey && out.has(i.parentKey) && !out.has(i.key)) {
+        out.add(i.key);
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 整组移动一个部门（它下面的部门跟着走），返回新的草稿；做不了返回原因。
+ * up / down：和上一个 / 下一个同级部门换位置；outdent：升到上级的上级（排在原上级后面）；indent：放进上面那个同级部门（排在它的最后）；
+ * into：移到某个部门下面（排在最后）。公司在最上面不动；岗位体系的部门要有上级（服务端照样核对）
+ */
+export function moveOrgDept(items: readonly OrgLayoutItem[], key: string, how: 'up' | 'down' | 'outdent' | 'indent' | { into: string }): OrgLayoutItem[] | string {
+  const me = items.find((i) => i.key === key);
+  if (!me) return '部门不存在';
+  if (key === 'company') return '公司在最上面，不能移动';
+  const group = subtreeKeys(items, key);
+  const siblings = items.filter((i) => i.parentKey === me.parentKey && i.key !== key);
+  const sibIndex = (k: string) => items.findIndex((i) => i.key === k);
+  /** 把整组从列表里拿出来，放到 after 这一组的后面（after 为空 = 放在 parent 的最后一个子部门后面） */
+  const place = (parentKey: string | null, after: string | null, toFront = false): OrgLayoutItem[] => {
+    const block = items.filter((i) => group.has(i.key)).map((i) => (i.key === key ? { ...i, parentKey } : i));
+    const rest = items.filter((i) => !group.has(i.key));
+    let at: number;
+    if (toFront && after) at = rest.findIndex((i) => i.key === after);
+    else if (after) {
+      const tail = subtreeKeys(rest, after);
+      at = Math.max(...rest.map((i, n) => (tail.has(i.key) ? n : -1))) + 1;
+    } else {
+      const parentGroup = parentKey ? subtreeKeys(rest, parentKey) : new Set(rest.map((i) => i.key));
+      at = parentKey ? Math.max(...rest.map((i, n) => (parentGroup.has(i.key) ? n : -1))) + 1 : rest.length;
+    }
+    return [...rest.slice(0, at), ...block, ...rest.slice(at)];
+  };
+  if (how === 'up' || how === 'down') {
+    const mine = sibIndex(key);
+    const before = siblings.filter((s) => sibIndex(s.key) < mine);
+    const after = siblings.filter((s) => sibIndex(s.key) > mine);
+    if (how === 'up') {
+      const prev = before.at(-1);
+      return prev ? place(me.parentKey, prev.key, true) : '已经是这一层的第一个';
+    }
+    const next = after[0];
+    return next ? place(me.parentKey, next.key) : '已经是这一层的最后一个';
+  }
+  if (how === 'outdent') {
+    if (!me.parentKey) return '已经在最上层';
+    const parent = items.find((i) => i.key === me.parentKey);
+    const grand = parent?.parentKey ?? null;
+    if (!grand) return '公司在最上面，部门不能升到和公司同一层';
+    return place(grand, me.parentKey);
+  }
+  if (how === 'indent') {
+    const mine = sibIndex(key);
+    const prev = siblings.filter((s) => sibIndex(s.key) < mine).at(-1);
+    return prev ? place(prev.key, null) : '上面没有同级部门，放不进去';
+  }
+  if (group.has(how.into)) return '不能移到自己或自己下面的部门里';
+  if (!items.some((i) => i.key === how.into)) return '部门不存在';
+  return place(how.into, null);
+}
+
 /** 部门所属：岗位键的前半段（president → 公司，gmo → 总经办，`前厅部.负责人` → front） */
 export function departmentOfPosition(position: PositionKey | null | undefined): PositionDepartment | null {
   if (!position) return null;

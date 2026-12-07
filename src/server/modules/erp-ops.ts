@@ -193,6 +193,7 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   po_reject_followup: ['purchase.manage', 'inventory.approve'],
   // WCP RD-04 新建部门：与新建接口一致（管组织架构的）
   oa_org_dept_create: ['hr.org', 'staff.manage'],
+  oa_org_layout: ['hr.org', 'staff.manage'],
   // 8.2.46 业财法审批：登录就能发起、处理，只能查回、作废自己的（SELF_OPS）
   gf_create: [],
   gf_act: [],
@@ -312,6 +313,7 @@ const READ: Record<ErpOpType, Permission[]> = {
   po_reject_followup: ['purchase.manage', 'inventory.approve'],
   // WCP RD-04 新建部门：与新建接口一致（管组织架构的）
   oa_org_dept_create: ['hr.org', 'staff.manage'],
+  oa_org_layout: ['hr.org', 'staff.manage'],
   // 8.2.46 业财法审批：登录就能发起、处理，只能查回、作废自己的（SELF_OPS）
   gf_create: [],
   gf_act: [],

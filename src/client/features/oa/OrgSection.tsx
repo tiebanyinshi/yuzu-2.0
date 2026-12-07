@@ -8,8 +8,20 @@
 
 import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, FileUp, Plus, QrCode as QrIcon, Search, UserPlus, X } from 'lucide-react';
-import { EMPLOYMENT_STATUS_LABELS, flattenOrgTree, ORG_DEPT_NAME_MAX, type EmployeeProfile, type OrgDepartmentNode, type OrgOverview, type OrgStaffHit, type StaffImportResult } from '@shared/oa';
+import { ArrowDown, ArrowUp, Building2, FileUp, GripVertical, IndentDecrease, IndentIncrease, Move, Plus, QrCode as QrIcon, Search, UserPlus, X } from 'lucide-react';
+import {
+  EMPLOYMENT_STATUS_LABELS,
+  flattenOrgTree,
+  moveOrgDept,
+  ORG_DEPT_NAME_MAX,
+  orgLayoutOf,
+  type OrgLayoutItem,
+  type EmployeeProfile,
+  type OrgDepartmentNode,
+  type OrgOverview,
+  type OrgStaffHit,
+  type StaffImportResult,
+} from '@shared/oa';
 import { positionLabel, setCustomDepartmentNames } from '@shared/positions';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
@@ -28,7 +40,7 @@ import { ResultDialog, StaffImportDialog } from './StaffImportDialog';
 import { JobTitlesCard, StaffOverwriteDialog, useJobTitles } from './OrgJobs';
 
 const ORG_KEY = ['oa', 'org'] as const;
-const ORG_PENDING_TYPES = ['oa_staff_import', 'oa_org_dept_create'] as const;
+const ORG_PENDING_TYPES = ['oa_staff_import', 'oa_org_dept_create', 'oa_org_layout'] as const;
 const localToday = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -41,6 +53,8 @@ export function OrgSection() {
   if (q.data) setCustomDepartmentNames(q.data.departments);
   // 结果待确认的批量开通按原内容重新提交、这一次才真的开通：回答里有临时密码，照样显示名单（Codex 审查 3568884）
   const [resent, setResent] = useState<StaffImportResult | null>(null);
+  // 调整层级（2026-12-07）：占满整页宽度，部门名与每行的按钮都放得下
+  const [arranging, setArranging] = useState(false);
   return (
     <AdminPage
       section="org"
@@ -62,10 +76,12 @@ export function OrgSection() {
         <Skeleton className="h-64" />
       ) : q.isError && !q.data ? (
         <LoadFailed title="组织架构没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />
+      ) : arranging ? (
+        <ArrangeTree org={q.data} onClose={() => setArranging(false)} />
       ) : (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
           <div className="space-y-5">
-            <DepartmentTree org={q.data} />
+            <DepartmentTree org={q.data} onArrange={() => setArranging(true)} />
             <JobTitlesCard org={q.data} />
           </div>
           <EmployeeTable org={q.data} />
@@ -78,14 +94,17 @@ export function OrgSection() {
 /** 主管写成「姓名（工号 A001）」，没有工号只写姓名 */
 const headText = (h: { name: string; empNo: string | null }) => (h.empNo ? `${h.name}（工号 ${h.empNo}）` : h.name);
 
-function DepartmentTree({ org }: { org: OrgOverview }) {
+function DepartmentTree({ org, onArrange }: { org: OrgOverview; onArrange: () => void }) {
   const [editing, setEditing] = useState<OrgDepartmentNode | 'new' | null>(null);
   const rows = useMemo(() => flattenOrgTree(org.departments), [org.departments]);
   return (
     <Card className="p-4" data-testid="org-tree">
-      <h2 className="mb-3 flex items-center gap-2 text-[15px] font-semibold text-ink">
+      <h2 className="mb-3 flex flex-wrap items-center gap-2 text-[15px] font-semibold text-ink">
         <Building2 className="size-4 text-ink-3" />
         <span className="mr-auto">部门</span>
+        <Button size="sm" variant="ghost" icon={<Move className="size-4" />} onClick={onArrange} data-testid="org-arrange">
+          调整层级
+        </Button>
         <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="org-dept-new">
           新建部门
         </Button>
@@ -110,6 +129,198 @@ function DepartmentTree({ org }: { org: OrgOverview }) {
       </ul>
       {editing && <DepartmentDialog dept={editing === 'new' ? null : editing} org={org} onClose={() => setEditing(null)} />}
     </Card>
+  );
+}
+
+/**
+ * 调整层级（店主 2026-12-07「需要支持在 WCP 模块进行手动分组更改，需要支持整组移动排布」）：
+ * 拖一个部门放到另一个部门上 = 移到它下面（整组一起走）；每行还有上移、下移（同级排序）、升一级、降一级（放进上面那个同级部门）、「移到…」。
+ * 改的是页面上的草稿，「保存」一次写整棵树（服务端核对上级存在、不成环、公司在最上面、岗位体系的部门要有上级，别人先改过就拒绝）
+ */
+function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  // 打开时的层级与版本一起定格（Codex 审查 #295 P1）：页面后台刷新拿到别人保存后的版本，也不能拿来配这份旧草稿提交，
+  // 否则版本核对通过、把别人的调整整棵覆盖掉；用打开时的版本，别人先改过服务端就拒绝
+  const [snapshot] = useState(() => ({
+    initial: orgLayoutOf(org.departments),
+    versions: Object.fromEntries(org.departments.map((d) => [d.key, d.version])) as Record<string, number>,
+  }));
+  const initial = snapshot.initial;
+  const [draft, setDraft] = useState<OrgLayoutItem[]>(initial);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const byKey = useMemo(() => new Map(org.departments.map((d) => [d.key, d])), [org.departments]);
+  const rows = useMemo(() => flattenOrgTree(draft.map((d) => ({ ...d, name: byKey.get(d.key)?.name ?? d.key }))), [draft, byKey]);
+  const parentBefore = new Map(initial.map((d) => [d.key, d.parentKey]));
+  const moved = draft.filter((d) => parentBefore.get(d.key) !== d.parentKey);
+  const dirty = draft.some((d, i) => d.key !== initial[i]?.key || d.parentKey !== initial[i]?.parentKey);
+  const apply = (key: string, how: Parameters<typeof moveOrgDept>[2]) => {
+    // 保存请求在路上时草稿锁住，不改（R37）
+    if (saving) return;
+    const r = moveOrgDept(draft, key, how);
+    if (typeof r === 'string') setError(r);
+    else {
+      setError(null);
+      setDraft(r);
+    }
+  };
+  const session = useSession();
+  // 上一次保存结果待确认时先不能再存（页面上方查回、按原内容重新提交或作废）
+  const pending = useErpPending(['oa_org_layout']);
+  const save = async () => {
+    if (pending.length) return setError('上一次调整层级结果待确认：请先在页面上方查回、按原内容重新提交或作废');
+    setSaving(true);
+    setError(null);
+    // 带操作编号（Codex 审查 #295 P1）：先存本机并读回核对（存不了就不发），没收到结果时记在页面上方，查回、原样重提或确认作废
+    const clientKey = uuid();
+    try {
+      const next = await sendErpOp<OrgOverview>({
+        key: clientKey,
+        type: 'oa_org_layout',
+        url: '/api/oa/org/layout',
+        method: 'PUT',
+        body: {
+          clientKey,
+          items: flattenOrgTree(draft.map((d) => ({ ...d, name: '' }))).map(({ dept }) => ({ key: dept.key, parentKey: dept.parentKey })),
+          versions: snapshot.versions,
+        },
+        summary: moved.length ? `调整组织架构层级：移动 ${moved.map((d) => `「${byKey.get(d.key)?.name ?? d.key}」`).join('、')}` : '调整组织架构的部门顺序',
+        staffName: session.staff.displayName,
+        staffId: session.staff.id,
+      });
+      qc.setQueryData(ORG_KEY, next);
+      toast({ tone: 'success', title: moved.length ? `已调整层级：移动了 ${moved.length} 个部门` : '已保存部门顺序' });
+      onClose();
+    } catch (e) {
+      if (e instanceof UncertainError) {
+        // 原请求记在本机：页面上方查回、按原内容重新提交或确认作废；草稿不再留着改（免得和在途的那次冲突）
+        toast({ tone: 'info', title: '调整层级结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，先不要再调整' });
+        onClose();
+      } else setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Card className="mx-auto max-w-3xl p-4" data-testid="org-arrange-tree">
+      <h2 className="mb-1 flex flex-wrap items-center gap-2 text-[15px] font-semibold text-ink">
+        <Move className="size-4 text-ink-3" />
+        <span className="mr-auto">调整层级</span>
+        <Button size="sm" variant="ghost" disabled={saving} onClick={onClose} data-testid="org-arrange-cancel">
+          放弃
+        </Button>
+        <Button size="sm" variant="primary" loading={saving} disabled={!dirty || pending.length > 0} onClick={save} data-testid="org-arrange-save">
+          保存
+        </Button>
+      </h2>
+      <p className="mb-3 text-[12.5px] text-ink-3">
+        把一个部门拖到另一个部门上，就整组移到它下面；也可以用每行的按钮上移、下移、升一级、降一级，或「移到…」。保存以后通讯录、审批找主管都按新的层级。
+        {moved.length > 0 && <span className="ml-1 font-semibold text-ink-2">已移动 {moved.length} 个部门</span>}
+      </p>
+      {pending.length > 0 && <Notice tone="warning" title="上一次调整层级结果待确认：请先在页面上方处理，再保存新的调整" className="mb-3" />}
+      {error && <Notice tone="error" title={error} className="mb-3" />}
+      <ul className="space-y-1">
+        {rows.map(({ dept: node, depth }) => {
+          const company = node.key === 'company';
+          const changed = parentBefore.get(node.key) !== node.parentKey;
+          return (
+            <li
+              key={node.key}
+              draggable={!company && !saving}
+              onDragStart={(e) => {
+                setDragging(node.key);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', node.key);
+              }}
+              onDragEnd={() => {
+                setDragging(null);
+                setOver(null);
+              }}
+              onDragOver={(e) => {
+                if (!dragging || dragging === node.key) return;
+                e.preventDefault();
+                setOver(node.key);
+              }}
+              onDragLeave={() => setOver((o) => (o === node.key ? null : o))}
+              onDrop={(e) => {
+                e.preventDefault();
+                const key = dragging ?? e.dataTransfer.getData('text/plain');
+                setDragging(null);
+                setOver(null);
+                if (key && key !== node.key) apply(key, { into: node.key });
+              }}
+              className={cn(
+                'flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md border px-2 py-1.5',
+                over === node.key ? 'border-pine bg-pine-tint' : changed ? 'border-yuzu/50 bg-yuzu-soft/40' : 'border-transparent hover:bg-paper',
+                dragging === node.key && 'opacity-50',
+              )}
+              style={{ marginLeft: depth * 18 }}
+              data-testid={`org-arrange-${node.key}`}
+            >
+              <GripVertical className={cn('size-4 shrink-0', company ? 'text-ink-4' : 'cursor-grab text-ink-3')} aria-hidden />
+              <span className="min-w-[8em] flex-1 truncate text-[14px] font-medium text-ink" data-testid={`org-arrange-name-${node.key}`}>
+                {node.name}
+              </span>
+              {changed && <Badge tone="yuzu">已移动</Badge>}
+              {!company && (
+                <div className="flex items-center gap-1">
+                  <IconBtn label={`上移「${node.name}」`} disabled={saving} onClick={() => apply(node.key, 'up')} testId={`org-arrange-up-${node.key}`}>
+                    <ArrowUp className="size-4" />
+                  </IconBtn>
+                  <IconBtn label={`下移「${node.name}」`} disabled={saving} onClick={() => apply(node.key, 'down')} testId={`org-arrange-down-${node.key}`}>
+                    <ArrowDown className="size-4" />
+                  </IconBtn>
+                  <IconBtn label={`「${node.name}」升一级`} disabled={saving} onClick={() => apply(node.key, 'outdent')} testId={`org-arrange-out-${node.key}`}>
+                    <IndentDecrease className="size-4" />
+                  </IconBtn>
+                  <IconBtn label={`「${node.name}」降一级（放进上面那个部门）`} disabled={saving} onClick={() => apply(node.key, 'indent')} testId={`org-arrange-in-${node.key}`}>
+                    <IndentIncrease className="size-4" />
+                  </IconBtn>
+                  <Select
+                    value=""
+                    disabled={saving}
+                    fullWidth={false}
+                    className="h-8 w-24 text-[12.5px]"
+                    aria-label={`把「${node.name}」移到…`}
+                    onChange={(e) => e.target.value && apply(node.key, { into: e.target.value })}
+                    data-testid={`org-arrange-move-${node.key}`}
+                  >
+                    <option value="">移到…</option>
+                    {rows
+                      .filter(({ dept: d }) => d.key !== node.key && d.key !== node.parentKey)
+                      .map(({ dept: d, depth: dd }) => (
+                        <option key={d.key} value={d.key}>
+                          {'　'.repeat(dd)}
+                          {d.name}
+                        </option>
+                      ))}
+                  </Select>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
+  );
+}
+
+function IconBtn({ label, onClick, testId, children, disabled }: { label: string; onClick: () => void; testId: string; children: React.ReactNode; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+      className="tap relative flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink disabled:opacity-40"
+      data-testid={testId}
+    >
+      {children}
+    </button>
   );
 }
 
