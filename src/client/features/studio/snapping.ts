@@ -136,3 +136,27 @@ export function alignPlan(boxes: ReadonlyMap<string, Box>, how: AlignHow, mid?: 
 
 /** 上下居中只选了一块时对到哪：顶栏的中线、页面安全区的中线 */
 export const alignMid = (header: boolean) => (header ? EMENU_HEADER_MID : SAFE_BOX.y + SAFE_BOX.h / 2);
+
+/** 顶栏里等比缩放的块（字标、图标、手牌）最小、最大到默认的几倍 */
+export const HEAD_SCALE = { min: 0.5, max: 2.5 } as const;
+
+/**
+ * 等比缩放一块（顶栏的字标、图标、手牌）：拉角按拉得多的那个方向算；拉上下边只按竖着拉的量、拉左右边只按横着拉的量
+ * （品牌部《工作台需求汇总 1.3》需求 2：字标可以上下拉伸放大缩小、字形不变形）。另一边按宽高比跟着，对边（对角）不动；
+ * 高限在默认高 baseH 的 0.5–2.5 倍
+ */
+export function ratioResize(spot: Box, baseH: number, ratio: number, handle: string, dx: number, dy: number): Box {
+  const byX = (handle.includes('e') ? dx : -dx) / ratio;
+  const byY = handle.includes('s') ? dy : -dy;
+  const grow = handle === 'n' || handle === 's' ? byY : handle === 'e' || handle === 'w' ? byX : Math.abs(byX) > Math.abs(byY) ? byX : byY;
+  const h = Math.max(baseH * HEAD_SCALE.min, Math.min(baseH * HEAD_SCALE.max, spot.h + grow));
+  const w = h * ratio;
+  return { x: handle.includes('w') ? spot.x + spot.w - w : spot.x, y: handle.includes('n') ? spot.y + spot.h - h : spot.y, w, h };
+}
+
+/** 面板上输宽或高（需求 2 的宽、高输入框）：另一边按宽高比跟着，高限在默认的 0.5–2.5 倍 */
+export function ratioSize(by: 'w' | 'h', v: number, baseH: number, ratio: number): { w: number; h: number } {
+  const raw = by === 'w' ? v / ratio : v;
+  const h = Math.max(baseH * HEAD_SCALE.min, Math.min(baseH * HEAD_SCALE.max, raw));
+  return { w: h * ratio, h };
+}
