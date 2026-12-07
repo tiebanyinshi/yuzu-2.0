@@ -146,6 +146,7 @@ beforeAll(async () => {
     ['A2', '散桌'],
     ['A3', '散桌'],
     ['A4', '散桌'],
+    ['A5', '散桌'],
     ['B1', '景观包厢'],
     ['B2', '景观包厢'],
     ['C1', ''],
@@ -558,6 +559,37 @@ describe('退菜、加急、起菜的小单（ZB17）', () => {
     } finally {
       expect((await putStation(station['凉菜']!, { name: '凉菜', printerDeviceId: printer['凉菜机'] })).status).toBe(200);
     }
+  });
+
+  it('同一桌先后两单点了一样的菜、打在同一台：整桌加急、整桌起菜各单各出一张，不会被当成重复吞掉（Codex #288 第 3 轮）', async () => {
+    await setMode('none');
+    const lines = [{ itemId: item['红烧肉']!, quantity: 1, note: '少辣' }];
+    const first = await tableOrder('A5', lines);
+    const again = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${first.sessionId}/orders`, { clientKey: randomUUID(), lines, expectedTotal: sum(PRICE, lines) });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    const [k2] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items WHERE table_session_id = ${first.sessionId} ORDER BY id DESC LIMIT 1`;
+    const orders = [first.orderNo, k2!.orderNo];
+    expect(orders[0]).not.toBe(orders[1]);
+    expect((await run())['中厨机']).toHaveLength(2);
+    const ids = [(await kitchenItem(orders[0]!, '红烧肉')).id, (await kitchenItem(orders[1]!, '红烧肉')).id];
+    const changes = async (kind: string) =>
+      (
+        await ctx.sql<{ orderNo: string; deviceId: number }[]>`
+        SELECT order_no, device_id FROM kitchen_tickets WHERE order_no IN ${ctx.sql(orders)} AND kind = 'change' AND change_kind = ${kind} ORDER BY order_no`
+      ).map((c) => `${c.orderNo}:${Number(c.deviceId)}`);
+    // 整桌加急：一次传两单的菜
+    await flags(ids, { urgent: true });
+    expect(await changes('urgent')).toEqual([...orders].sort().map((o) => `${o}:${printer['中厨机']}`));
+    const urgent = (await run())['中厨机']!;
+    expect(urgent).toHaveLength(2);
+    for (const t of urgent) expect(t).toContain('加 急 单');
+    // 整桌等叫再起菜：同样一单一张
+    await flags(ids, { hold: true });
+    await flags(ids, { hold: false });
+    expect(await changes('fire')).toEqual([...orders].sort().map((o) => `${o}:${printer['中厨机']}`));
+    const fired = (await run())['中厨机']!;
+    expect(fired).toHaveLength(2);
+    for (const t of fired) expect(t).toContain('起 菜 单');
   });
 
   it('小单与原单一样只追加：内容不能改', async () => {

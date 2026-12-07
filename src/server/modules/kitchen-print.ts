@@ -152,7 +152,7 @@ export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date:
 /**
  * 退菜、加急、起菜以后（ZB17）：这几道菜打到过的每张原单（做它的档口、总档口、传菜口、区域）各补一张小单，内容是这一刻的快照。
  * 打到原单实际交出去过的那几台（Codex #288 第 1 轮）：按原单的打印任务记下打印机（device_id），不按现在的配置找——原单打出去以后后台改了打印机、
- * 或者原单补打到了别台，小单照样到原来出纸的那台；一张原单交给过几台就补几张，同一台上内容一样的只出一张。
+ * 或者原单补打到了别台，小单照样到原来出纸的那台；一张原单交给过几台就补几张，同一单在同一台上内容一样的只出一张（一次传进几单的，各单各出）。
  * 原单还没交给打印机的不补（原单打出来就是最新的）。在调用方的事务里、出品单已锁住以后：原单按 id 升序 FOR SHARE——派发、补打正锁着它的等它们交完，
  * 这样「派发按旧内容排好了单」与「这里看到原单还没交出去」不会同时发生。
  */
@@ -222,8 +222,9 @@ export async function registerKitchenChanges(tx: Tx, a: { kitchenItemIds: number
     }
     if (lines.length === 0) continue;
     for (const deviceId of devices) {
-      // 同一台打印机上内容一样的只出一张（总单和区域单配了同一台之类）；内容不一样的各出一张，宁多不漏
-      const key = `${deviceId}:${JSON.stringify(lines)}`;
+      // 同一单在同一台打印机上内容一样的只出一张（总单和区域单配了同一台之类）；内容不一样的各出一张，宁多不漏。
+      // 键里带门店和单号：整桌起菜、批量加急一次传进几单，两单点了一样的菜也各出各的（Codex #288 第 3 轮）
+      const key = `${r.storeId}:${r.orderNo}:${deviceId}:${JSON.stringify(lines)}`;
       if (seen.has(key)) continue;
       seen.add(key);
       await tx`
