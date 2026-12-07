@@ -18,7 +18,6 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Skeleton } from '../../components/ui';
-import { PriceSheetLink } from './AdminShell';
 import { rulesPresetPlan, type PresetStep } from './ticketRulesPreset';
 
 const toTime = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -58,7 +57,10 @@ export function TicketTypesCard() {
         接待时为每位客人选票种，留存当时的票价；离店结账按在店时长计算：每 12 小时一段，票价 = 24 小时档 × 整天数 + 剩余半天时再加一个 12 小时档（例：499 → 599 → 1098 →
         1198）。时段票（夜间票）只能在时段里入场，第一段到时段结束为止。跳档宽限在「手牌 → 前台规则」设置。
       </p>
-      <PriceSheetLink sheet="store" className="mt-2" />
+      {/* 1206-03（店主 2026-12-06）：门票只在这里配，保存就是收银规则；全品类价目表不再管门票、夜间票、餐票，原来到「门店价格」的入口去掉 */}
+      <p className="mt-1 text-[12.5px] font-semibold text-ink-2" data-testid="ticket-types-only-here">
+        门票、夜间票只在这里配，保存就是收银规则；全品类价目表、消费项目里不再有门票。
+      </p>
       {types.isPending ? (
         <Skeleton className="mt-3 h-24" />
       ) : (

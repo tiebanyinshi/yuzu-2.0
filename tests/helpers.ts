@@ -567,8 +567,12 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '861_im_personal_validate.sql',
   '862_bill_line_no_dispatch.sql',
   '863_group_close_key.sql',
+  '864_technician_skill_items.sql',
+  '865_group_package_lines.sql',
+  '866_price_moved_kinds.sql',
   '880_cost_cards.sql',
   '881_cost_cards_validate.sql',
+  '882_material_price_changes.sql',
   '900_kitchen_tickets.sql',
   '901_kitchen_tickets_validate.sql',
 ];

@@ -1,6 +1,6 @@
 // 价目表录入：读数据集与条目（导入、编辑、切换都用；docs/PRICE_CATALOG.md）。只读、不加锁。
 
-import { PRICE_SHEETS, priceCounts, type PriceCatalogEntry, type PriceCatalogOverview, type PriceCatalogSet, type PriceCatalogSetSummary } from '@shared/price-catalog';
+import { PRICE_MOVED_KINDS, PRICE_SHEETS, priceCounts, type PriceCatalogEntry, type PriceCatalogOverview, type PriceCatalogSet, type PriceCatalogSetSummary } from '@shared/price-catalog';
 import type { Db, Tx } from '../../db';
 import { notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
@@ -71,9 +71,13 @@ async function setRows(db: Db | Tx, where: { id?: number; status?: 'draft' | 'ac
     ORDER BY s.retired_at DESC NULLS LAST, s.id DESC`;
 }
 
+/**
+ * 一份价目表的条目。门票、夜间票、餐票（1206-03）不在价目表里管：在这里就略过（数据留着不删、不改），
+ * 列表、条数、导出、切换与回滚同步收银项目、对接、试算、只导一张表时带过去的别的表都不再有它们
+ */
 export async function entriesOf(db: Db | Tx, setId: number): Promise<PriceCatalogEntry[]> {
   const rows = await db<Record<string, unknown>[]>`
-    SELECT ${db.unsafe(ENTRY_COLUMNS)} FROM price_catalog_entries WHERE set_id = ${setId}
+    SELECT ${db.unsafe(ENTRY_COLUMNS)} FROM price_catalog_entries WHERE set_id = ${setId} AND kind <> ALL(${[...PRICE_MOVED_KINDS]}::text[])
     ORDER BY array_position(${[...PRICE_SHEETS]}::text[], sheet), sort_order, id`;
   return rows.map(entryOf);
 }

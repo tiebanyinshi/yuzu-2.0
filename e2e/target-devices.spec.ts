@@ -449,6 +449,7 @@ const tech = (id: number, techNo: string, name: string, extra: Partial<BoardTech
   gender: 'female',
   grade: 'standard',
   skills: [],
+  skillItems: [],
   active: true,
   sortOrder: id,
   note: '',
@@ -594,7 +595,8 @@ const TECH_VIEW: TechnicianAdminView = {
   canPhone: true,
   kinds: CLOCK_BOARD.kinds,
   categories: CLOCK_BOARD.categories,
-  categoryItems: {},
+  skillOptions: [],
+  tierByGrade: true,
   technicians: ROSTER,
   groups: [
     { id: 990_451, name: TECH_GROUP, leaderId: 990_201, sortOrder: 0, active: true, note: '白班主力，带新人', memberIds: [990_201, 990_203] },

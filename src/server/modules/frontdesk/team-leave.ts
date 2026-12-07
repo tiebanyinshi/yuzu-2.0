@@ -2,6 +2,7 @@
 //
 //   · 分账（只读，GET /api/frontdesk/visits/:id/team-split）：照这个团的买单方式，把这张手牌此刻的账单分成主手牌付、自付两份——
 //     全部挂主的都由主手牌付；部分自付的按预订抄来的规则（门票、项目、项目分类，自付的项目优先，见 masterCovers）；主手牌自己的都算主手牌的。
+//     1206-10 起的清单套餐：清单里的份数挂主手牌、超出的自付（每人一份，见 quotaCover；一笔里只挂一部分的拆成主手牌付、自付两行）。
 //     金额是单项打折、门票打折以后的；团购券、整单调整在最后一起结账时照常算（只会让应收更少）；
 //   · 离场（POST /api/frontdesk/visits/:id/team-leave，操作编号 team_leave）：
 //       - 全部挂主的成员：直接离场；
@@ -22,7 +23,8 @@
 
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
-import { masterCovers, type GroupCoverRules, type GroupPayMode, type TeamPendingItem, type TeamSplit, type TeamSplitLine } from '@shared/group-reception';
+import { masterCovers, quotaCover, type GroupCoverRules, type GroupPayMode, type QuotaCharge, type TeamPendingItem, type TeamSplit, type TeamSplitLine } from '@shared/group-reception';
+import type { PriceTier } from '@shared/catalog';
 import { TAG_PLACEHOLDER_MARK } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { guard } from '../../auth/guard';
@@ -110,21 +112,41 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
   const p = await previewCheckout(deps, [visitId], at, tx);
   const v = p.visits[0]!;
   if (v.needsTicket) blockers.push(`手牌 ${team.tagCode} 还没选票种，先补选票种`);
-  const rows = await tx<{ id: number; name: string; amount: number; itemId: number | null; ticketTypeId: number | null; category: string | null; discount: number }[]>`
-    SELECT l.id, l.name, l.amount, l.item_id, l.ticket_type_id, si.category,
+  const rows = await tx<
+    { id: number; name: string; amount: number; quantity: number; tier: PriceTier | null; itemId: number | null; ticketTypeId: number | null; category: string | null; discount: number }[]
+  >`
+    SELECT l.id, l.name, l.amount, l.quantity, l.tier, l.item_id, l.ticket_type_id, si.category,
            coalesce((SELECT d.list_amount - d.final_amount FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' ORDER BY d.id DESC LIMIT 1), 0) AS discount
     FROM bill_lines l LEFT JOIN service_items si ON si.id = l.item_id
     WHERE l.bill_id = ${v.billId} AND l.status = 'active' ORDER BY l.id`;
   const payerOf = (line: { ticket: boolean; itemId: number | null; category: string | null }): TeamSplitLine['payer'] =>
     master || team.payMode === 'all_master' || masterCovers(rules, line) ? 'master' : 'self';
-  const lines: TeamSplitLine[] = rows.map((r) => ({
-    lineId: Number(r.id),
-    name: r.name,
-    amount: Number(r.amount) - Number(r.discount),
-    payer: payerOf({ ticket: r.ticketTypeId !== null, itemId: r.itemId === null ? null : Number(r.itemId), category: r.category || null }),
-  }));
+  // 先把这张牌上的每一笔列出来（明细、此刻的门票、房态中心的房费），再按买单方式分
+  const charges: { lineId: number | null; name: string; amount: number; ticket: boolean; itemId: number | null; category: string | null; quota: QuotaCharge }[] = rows.map((r) => {
+    const itemId = r.itemId === null ? null : Number(r.itemId);
+    const ticket = r.ticketTypeId !== null;
+    const amount = Number(r.amount) - Number(r.discount);
+    return {
+      lineId: Number(r.id),
+      name: r.name,
+      amount,
+      ticket,
+      itemId,
+      category: r.category || null,
+      quota: ticket ? { kind: 'ticket', refId: Number(r.ticketTypeId), tier: null, quantity: 1, amount } : { kind: 'item', refId: itemId, tier: r.tier, quantity: Number(r.quantity), amount },
+    };
+  });
   if (v.ticket) {
-    lines.push({ lineId: null, name: `门票（${v.ticket.name}）`, amount: v.ticket.amount - (v.ticket.discount?.discount ?? 0), payer: payerOf({ ticket: true, itemId: null, category: null }) });
+    const amount = v.ticket.amount - (v.ticket.discount?.discount ?? 0);
+    charges.push({
+      lineId: null,
+      name: `门票（${v.ticket.name}）`,
+      amount,
+      ticket: true,
+      itemId: null,
+      category: null,
+      quota: { kind: 'ticket', refId: v.ticket.typeId, tier: null, quantity: 1, amount },
+    });
   }
   // 房态中心的房费（福田店：只在收银台结账时挂账，Codex 审查 0fc9eca）：与结账核对同一个算法，按房费项目的挂主规则分；
   // 还登记着的房间下面拦下（离场后房费不能接着涨），在房态中心退了房的到退房那一刻为止，以后不再变
@@ -133,8 +155,24 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
     const cats = await tx<{ id: number; category: string | null }[]>`SELECT id, category FROM service_items WHERE id IN ${tx(fees.map((f) => f.quote.itemId))}`;
     for (const f of fees) {
       const category = cats.find((c) => Number(c.id) === f.quote.itemId)?.category || null;
-      lines.push({ lineId: null, name: `${f.label} 房费`, amount: f.quote.amount, payer: payerOf({ ticket: false, itemId: f.quote.itemId, category }) });
+      const amount = f.quote.amount;
+      charges.push({ lineId: null, name: `${f.label} 房费`, amount, ticket: false, itemId: f.quote.itemId, category, quota: { kind: 'item', refId: f.quote.itemId, tier: null, quantity: 1, amount } });
     }
+  }
+  const lines: TeamSplitLine[] = [];
+  if (!master && team.payMode === 'partial_self' && rules.lines) {
+    // 清单套餐（1206-10）：清单里的份数挂主手牌、超出的自付；一笔里只挂一部分的拆成两行
+    const covered = quotaCover(
+      rules.lines,
+      charges.map((c) => c.quota),
+    );
+    charges.forEach((c, i) => {
+      const m = covered[i]!;
+      if (m > 0 || c.amount === 0) lines.push({ lineId: c.lineId, name: c.name, amount: m, payer: 'master' });
+      if (c.amount - m !== 0) lines.push({ lineId: c.lineId, name: m > 0 ? `${c.name}（超出套餐）` : c.name, amount: c.amount - m, payer: 'self' });
+    });
+  } else {
+    for (const c of charges) lines.push({ lineId: c.lineId, name: c.name, amount: c.amount, payer: payerOf(c) });
   }
   const sum = (who: TeamSplitLine['payer']) => lines.filter((l) => l.payer === who).reduce((n, l) => n + l.amount, 0);
   const masterAmount = sum('master');

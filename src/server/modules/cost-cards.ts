@@ -22,12 +22,18 @@ import {
   MAX_ISSUE_CARDS,
   MAX_VOID_REASON,
   lineCostCents,
+  totalChangeBp,
+  type BoardCell,
   type CostBoard,
+  type CostBoardReport,
   type CostCard,
   type CostCardDay,
   type CostCardHistory,
   type CostCardIssue,
   type CostCardOptions,
+  type PriceChangeKind,
+  type PriceHistory,
+  type PriceRow,
 } from '@shared/cost-cards';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
@@ -106,6 +112,7 @@ export async function costCardOptions(db: Db, actor: Actor): Promise<CostCardOpt
     people: byBoard,
     myBoard: await boardOfActor(db, actor),
     canAll: can(actor, 'costcard.all'),
+    canEditPrice: can(actor, 'inventory.master'),
   };
 }
 
@@ -146,29 +153,31 @@ async function loadCards(db: Db, where: ReturnType<Db>): Promise<CostCard[]> {
     ORDER BY c.id DESC`;
   const ids = rows.map((r) => Number(r.id));
   const lines = ids.length
-    ? await db<{ cardId: number; materialId: number; materialName: string; unit: string; qtyMilli: number; lossBp: number; unitCostE4: number; costKnown: boolean; lineCents: number }[]>`
-        SELECT card_id, material_id, material_name, unit, qty_milli, loss_bp, unit_cost_e4, cost_known, line_cents FROM cost_card_lines WHERE card_id IN ${db(ids)} ORDER BY id`
+    ? await db<
+        {
+          cardId: number;
+          materialId: number;
+          materialName: string;
+          unit: string;
+          qtyMilli: number;
+          lossBp: number;
+          unitCostE4: number;
+          costKnown: boolean;
+          lineCents: number;
+          cur: number;
+          curKnown: boolean;
+        }[]
+      >`
+        -- 第二批：同时按物料现在的单价重算（与建单同一口径），卡上存的快照不动
+        SELECT l.card_id, l.material_id, l.material_name, l.unit, l.qty_milli, l.loss_bp, l.unit_cost_e4, l.cost_known, l.line_cents,
+               ${effectiveCost(db)} AS cur, ${costKnown(db)} AS cur_known
+        FROM cost_card_lines l JOIN materials m ON m.id = l.material_id WHERE l.card_id IN ${db(ids)} ORDER BY l.id`
     : [];
-  return rows.map((r) => ({
-    id: Number(r.id),
-    cardNo: r.cardNo,
-    board: r.board,
-    name: r.name,
-    itemId: r.itemId === null ? null : Number(r.itemId),
-    itemName: r.itemName,
-    madeByName: r.madeByName,
-    note: r.note,
-    businessDate: r.businessDate,
-    baseTotalCents: Number(r.baseTotalCents),
-    costIncomplete: r.costIncomplete,
-    createdById: Number(r.createdById),
-    createdBy: r.createdBy,
-    createdAt: new Date(r.createdAt).toISOString(),
-    issue: r.issueId === null ? null : { id: Number(r.issueId), issueNo: r.issueNo ?? '', issuedAt: new Date(r.issuedAt!).toISOString() },
-    voided: r.voidedAt ? { at: new Date(r.voidedAt).toISOString(), by: r.voidedBy ?? '', reason: r.voidReason ?? '' } : null,
-    lines: lines
-      .filter((l) => Number(l.cardId) === Number(r.id))
-      .map((l) => ({
+  const lineRows = lines.map((l) => {
+    const cur = l.curKnown ? Number(l.cur) : null;
+    return {
+      cardId: Number(l.cardId),
+      line: {
         materialId: Number(l.materialId),
         materialName: l.materialName,
         unit: l.unit,
@@ -177,8 +186,34 @@ async function loadCards(db: Db, where: ReturnType<Db>): Promise<CostCard[]> {
         unitCostE4: Number(l.unitCostE4),
         costKnown: l.costKnown,
         lineCents: Number(l.lineCents),
-      })),
-  }));
+        currentUnitCostE4: cur,
+        currentLineCents: lineCostCents(Number(l.qtyMilli), l.lossBp, cur ?? 0),
+      },
+    };
+  });
+  return rows.map((r) => {
+    const own = lineRows.filter((l) => l.cardId === Number(r.id)).map((l) => l.line);
+    return {
+      id: Number(r.id),
+      cardNo: r.cardNo,
+      board: r.board,
+      name: r.name,
+      itemId: r.itemId === null ? null : Number(r.itemId),
+      itemName: r.itemName,
+      madeByName: r.madeByName,
+      note: r.note,
+      businessDate: r.businessDate,
+      baseTotalCents: Number(r.baseTotalCents),
+      costIncomplete: r.costIncomplete,
+      createdById: Number(r.createdById),
+      createdBy: r.createdBy,
+      createdAt: new Date(r.createdAt).toISOString(),
+      issue: r.issueId === null ? null : { id: Number(r.issueId), issueNo: r.issueNo ?? '', issuedAt: new Date(r.issuedAt!).toISOString() },
+      voided: r.voidedAt ? { at: new Date(r.voidedAt).toISOString(), by: r.voidedBy ?? '', reason: r.voidReason ?? '' } : null,
+      currentTotalCents: own.reduce((n, l) => n + l.currentLineCents, 0),
+      lines: own,
+    };
+  });
 }
 
 async function loadIssues(db: Db, where: ReturnType<Db>): Promise<CostCardIssue[]> {
@@ -378,6 +413,197 @@ export async function issueCostCards(deps: Deps, raw: unknown, ctx: OpContext): 
   });
 }
 
+// ───────────────────────── 第二批：价格浮动与换价 ─────────────────────────
+
+type PriceRowDb = {
+  materialId: number;
+  code: string;
+  name: string;
+  category: string;
+  unit: string;
+  purchaseUnit: string;
+  purchaseFactorMilli: number;
+  refPriceCents: number | null;
+  cost: number;
+  known: boolean;
+  lastAt: string | null;
+  lastOld: number | null;
+  lastNew: number | null;
+  changes30d: number;
+};
+
+function priceRow(r: PriceRowDb): PriceRow {
+  return {
+    materialId: Number(r.materialId),
+    code: r.code,
+    name: r.name,
+    category: r.category,
+    unit: r.unit,
+    purchaseUnit: r.purchaseUnit,
+    purchaseFactorMilli: Number(r.purchaseFactorMilli),
+    refPriceCents: r.refPriceCents === null ? null : Number(r.refPriceCents),
+    unitCostE4: r.known ? Number(r.cost) : null,
+    lastChange: r.lastAt ? { at: new Date(r.lastAt).toISOString(), oldCostE4: r.lastOld === null ? null : Number(r.lastOld), newCostE4: r.lastNew === null ? null : Number(r.lastNew) } : null,
+    changes30d: r.changes30d,
+  };
+}
+
+/** 原料价格表：在用的物料、现在的单价、最近一次变价、近 30 天变了几次（变价 = 改参考价，或入库让单价变了；不含起点） */
+export async function listPrices(db: Db, materialId?: number): Promise<PriceRow[]> {
+  const rows = await db<PriceRowDb[]>`
+    SELECT m.id AS material_id, m.code, m.name, m.category, m.inventory_unit AS unit, m.purchase_unit, m.purchase_factor_milli, m.ref_price_cents,
+           ${effectiveCost(db)} AS cost, ${costKnown(db)} AS known,
+           last.changed_at AS last_at, last.old_cost_e4 AS last_old, last.new_cost_e4 AS last_new,
+           (SELECT count(*)::int FROM material_price_changes c
+             WHERE c.material_id = m.id AND c.kind <> 'initial' AND (c.kind = 'ref_price' OR c.old_cost_e4 IS DISTINCT FROM c.new_cost_e4) AND c.changed_at > now() - interval '30 days') AS changes30d
+    FROM materials m
+    LEFT JOIN LATERAL (SELECT changed_at, old_cost_e4, new_cost_e4 FROM material_price_changes c
+                       WHERE c.material_id = m.id AND c.kind <> 'initial' AND (c.kind = 'ref_price' OR c.old_cost_e4 IS DISTINCT FROM c.new_cost_e4)
+                       ORDER BY c.changed_at DESC, c.id DESC LIMIT 1) last ON true
+    WHERE ${materialId === undefined ? db`m.active` : db`m.id = ${materialId}`}
+    ORDER BY m.category, m.code`;
+  return rows.map(priceRow);
+}
+
+export async function priceHistory(db: Db, materialId: number): Promise<PriceHistory> {
+  const [material] = await listPrices(db, materialId);
+  if (!material) throw notFound('没有这样原料');
+  const points = await db<{ at: string; kind: PriceChangeKind; costE4: number | null; oldCostE4: number | null; refCents: number | null; by: string | null }[]>`
+    SELECT c.changed_at AS at, c.kind, c.new_cost_e4 AS cost_e4, c.old_cost_e4, c.new_ref_cents AS ref_cents, s.display_name AS by
+    FROM material_price_changes c LEFT JOIN staff s ON s.id = c.changed_by
+    WHERE c.material_id = ${materialId} ORDER BY c.changed_at, c.id LIMIT 500`;
+  return {
+    material,
+    points: points.map((p) => ({
+      at: new Date(p.at).toISOString(),
+      kind: p.kind,
+      costE4: p.costE4 === null ? null : Number(p.costE4),
+      oldCostE4: p.oldCostE4 === null ? null : Number(p.oldCostE4),
+      refCents: p.refCents === null ? null : Number(p.refCents),
+      by: p.by,
+    })),
+  };
+}
+
+const PriceInput = z.object({
+  clientKey: z.uuid('操作编号不正确'),
+  /** 新的参考价（分，每采购单位）；空 = 去掉参考价 */
+  refPriceCents: z.number().int().min(0).max(100_000_000_00).nullable(),
+  /** 页面看到的参考价：对不上（别人先改了）拒绝 */
+  expectedRefPriceCents: z.number().int().min(0).nullable(),
+});
+
+/**
+ * 供应链改参考价（CC1：改参考价也记一条价格浮动——由物料表上的触发器记，这里 SET LOCAL 经办人与操作编号）。
+ * 操作编号（咨询锁）→ 同编号改过的原样返回 → 物料一行（与物料档案的修改、收发同一把）。带页面看到的原价：
+ * 现在已经是要改成的价按改好了算；不是原价也不是新价的拒绝（PRICE_CHANGED）。
+ */
+export async function setRefPrice(deps: Deps, materialId: number, raw: unknown, ctx: OpContext): Promise<PriceRow> {
+  const b = parse(PriceInput, raw);
+  await deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    // 操作编号在前（Codex 审查 #278）：同一编号改过一次的原样返回，不再拿「现在的价」判断——
+    // 否则 150 → 200 生效、回复丢了，别人又改回 150，重提会再写一次 200、盖掉别人后来的决定
+    await lockOpKey(tx, b.clientKey);
+    const [done] = await tx<{ materialId: number; ref: number | null }[]>`
+      SELECT material_id, new_ref_cents AS ref FROM material_price_changes WHERE op_key = ${b.clientKey}`;
+    if (done) {
+      if (Number(done.materialId) !== materialId || (done.ref === null ? null : Number(done.ref)) !== b.refPriceCents)
+        throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次改价上了，请刷新页面后重新改');
+      return;
+    }
+    await tx`SELECT set_config('yuzu.staff_id', ${String(ctx.actor.id)}, true), set_config('yuzu.op_key', ${b.clientKey}, true)`;
+    const [m] = await tx<{ name: string; ref: number | null; active: boolean }[]>`
+      SELECT name, ref_price_cents AS ref, active FROM materials WHERE id = ${materialId} FOR UPDATE`;
+    if (!m) throw notFound('没有这样原料');
+    const cur = m.ref === null ? null : Number(m.ref);
+    if (cur === b.refPriceCents) return;
+    if (cur !== b.expectedRefPriceCents) throw conflict('PRICE_CHANGED', `「${m.name}」的参考价刚被别人改过，请刷新后再改`);
+    if (!m.active) throw unprocessable('MATERIAL_INACTIVE', `「${m.name}」已停用`);
+    await tx`UPDATE materials SET ref_price_cents = ${b.refPriceCents}, updated_at = now() WHERE id = ${materialId}`;
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'material_ref_price',
+      targetType: 'material',
+      targetId: materialId,
+      detail: { name: m.name, from: cur, to: b.refPriceCents },
+      ip: ctx.ip,
+    });
+  });
+  return (await listPrices(deps.sql, materialId))[0]!;
+}
+
+// ───────────────────────── 第三批：管理者看板 ─────────────────────────
+
+const emptyCells = () => Object.fromEntries(COST_BOARDS.map((b) => [b, { count: 0, cents: 0 }])) as Record<CostBoard, BoardCell>;
+
+/** 日期段里的每一天（含首尾） */
+function eachDay(from: string, to: string): string[] {
+  const out: string[] = [];
+  for (let d = new Date(`${from}T00:00:00Z`); d.toISOString().slice(0, 10) <= to; d.setUTCDate(d.getUTCDate() + 1)) out.push(d.toISOString().slice(0, 10));
+  return out;
+}
+
+/**
+ * 管理者看板（第三批，docs/COST_CARDS.md 第 9 节）：日期段内每天、每个板块的成本卡张数与成本（建单时的快照，作废的不算），
+ * 环比前一天；已出单的成本；这段时间的卡按原料现价重算的合计。只读、不加锁。
+ */
+export async function costCardBoard(db: Db, from: string, to: string): Promise<CostBoardReport> {
+  checkDateRange(from, to);
+  const rows = await db<{ date: string; board: CostBoard; count: number; cents: number }[]>`
+    SELECT business_date::text AS date, board, count(*)::int AS count, sum(base_total_cents)::bigint AS cents
+    FROM cost_cards WHERE store_id = ${currentStoreId()} AND voided_at IS NULL AND business_date BETWEEN ${from} AND ${to}
+    GROUP BY business_date, board`;
+  const [issued] = await db<{ cents: number | null }[]>`
+    SELECT sum(total_cents)::bigint AS cents FROM cost_card_issues WHERE store_id = ${currentStoreId()} AND business_date BETWEEN ${from} AND ${to}`;
+  const lines = await db<{ qtyMilli: number; lossBp: number; cur: number; known: boolean }[]>`
+    SELECT l.qty_milli, l.loss_bp, ${effectiveCost(db)} AS cur, ${costKnown(db)} AS known
+    FROM cost_card_lines l JOIN cost_cards c ON c.id = l.card_id JOIN materials m ON m.id = l.material_id
+    WHERE c.store_id = ${currentStoreId()} AND c.voided_at IS NULL AND c.business_date BETWEEN ${from} AND ${to}`;
+  const byDate = new Map<string, Record<CostBoard, BoardCell>>();
+  for (const r of rows) {
+    const cells = byDate.get(r.date) ?? emptyCells();
+    cells[r.board] = { count: r.count, cents: Number(r.cents) };
+    byDate.set(r.date, cells);
+  }
+  const totals = emptyCells();
+  let prev: number | null = null;
+  const days = eachDay(from, to).map((date) => {
+    const byBoard = byDate.get(date) ?? emptyCells();
+    const totalCents = COST_BOARDS.reduce((n, b) => n + byBoard[b].cents, 0);
+    const count = COST_BOARDS.reduce((n, b) => n + byBoard[b].count, 0);
+    for (const b of COST_BOARDS) totals[b] = { count: totals[b].count + byBoard[b].count, cents: totals[b].cents + byBoard[b].cents };
+    const changeBp = prev === null ? null : totalChangeBp(prev, totalCents);
+    prev = totalCents;
+    return { date, byBoard, totalCents, count, changeBp };
+  });
+  return {
+    from,
+    to,
+    days,
+    totals,
+    totalCents: days.reduce((n, d) => n + d.totalCents, 0),
+    count: days.reduce((n, d) => n + d.count, 0),
+    issuedCents: Number(issued?.cents ?? 0),
+    currentCents: lines.reduce((n, l) => n + lineCostCents(Number(l.qtyMilli), l.lossBp, l.known ? Number(l.cur) : 0), 0),
+  };
+}
+
+function boardCsv(r: CostBoardReport): string {
+  const rows: (string | number)[][] = [['日期', ...COST_BOARDS.flatMap((b) => [`${COST_BOARD_LABELS[b]}张数`, `${COST_BOARD_LABELS[b]}成本（元）`]), '合计张数', '合计成本（元）', '比前一天']];
+  for (const d of r.days) {
+    rows.push([
+      d.date,
+      ...COST_BOARDS.flatMap((b) => [d.byBoard[b].count, formatYuan(d.byBoard[b].cents)]),
+      d.count,
+      formatYuan(d.totalCents),
+      d.changeBp === null ? '' : `${(d.changeBp / 100).toFixed(1)}%`,
+    ]);
+  }
+  rows.push(['合计', ...COST_BOARDS.flatMap((b) => [r.totals[b].count, formatYuan(r.totals[b].cents)]), r.count, formatYuan(r.totalCents), '']);
+  return toCsv(rows);
+}
+
 // ───────────────────────── 导出 ─────────────────────────
 
 function cardsCsv(cards: CostCard[]): string {
@@ -434,6 +660,21 @@ export function registerCostCardRoutes(app: FastifyInstance, deps: Deps) {
     const cards = await loadCards(sql, q.issueId ? sql`c.issue_id = ${q.issueId}` : sql`c.business_date BETWEEN ${q.from} AND ${q.to}`);
     return csvReply(reply, `成本卡-${q.from}${q.to === q.from ? '' : `至${q.to}`}.csv`, cardsCsv([...cards].reverse()));
   });
+  // 第三批：管理者看板（成本卡「看板」页签与 ERP「库存 → 成本」共用；要「成本卡：全部」或「看成本」）
+  const boardPre = { preHandler: guardAny('costcard.all', 'inventory.cost') };
+  app.get('/api/erp/cost-cards/board', boardPre, async (req) => {
+    const q = parse(RangeQuery, req.query);
+    return costCardBoard(sql, q.from, q.to);
+  });
+  app.get('/api/erp/cost-cards/board/export', boardPre, async (req, reply) => {
+    const q = parse(RangeQuery, req.query);
+    return csvReply(reply, `成本卡看板-${q.from}至${q.to}.csv`, boardCsv(await costCardBoard(sql, q.from, q.to)));
+  });
+  // 第二批：原料价格（看：成本卡或供应链；改参考价：供应链）
+  const pricePre = { preHandler: guardAny('costcard.create', 'costcard.all', 'inventory.master') };
+  app.get('/api/erp/cost-cards/prices', pricePre, async () => listPrices(sql));
+  app.get('/api/erp/cost-cards/prices/:id', pricePre, async (req) => priceHistory(sql, idOf(req.params)));
+  app.put('/api/erp/cost-cards/prices/:id', { preHandler: guardAny('inventory.master') }, async (req) => setRefPrice(deps, idOf(req.params), req.body, ctxOf(req)));
   app.post('/api/erp/cost-cards', writePre, async (req) => createCostCard(deps, req.body, ctxOf(req)));
   app.post('/api/erp/cost-cards/issues', writePre, async (req) => issueCostCards(deps, req.body, ctxOf(req)));
   app.post('/api/erp/cost-cards/:id/void', writePre, async (req) => voidCostCard(deps, idOf(req.params), req.body, ctxOf(req)));

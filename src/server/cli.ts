@@ -743,8 +743,6 @@ async function main() {
           list('在售、没对接价目表（价目表管不到的房费、开台费可以留着）', r.unlinked);
           list('对接了的双价项目还留着「标准」档（下次切换生效会去掉）', r.standardOnDual);
           list('价目表里在用、收银项目却停用了', r.linkedButInactive);
-          console.log(`门票票种与价目表：${r.ticketTypeMismatch.length ? '' : '一致'}`);
-          for (const m of r.ticketTypeMismatch) console.log(`  ✗ ${m}`);
           if (r.protectedIds.length) console.log(`开单即占用规则在用的项目（不停用）：${r.protectedIds.map((x) => `#${x}`).join('、')}`);
           console.log(apply ? `✓ 已停用 ${r.deactivated} 个，记了审计。` : '以上为核对结果，没有写入。确认上面两类都该停用后加 --apply。');
           break;

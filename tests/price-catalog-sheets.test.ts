@@ -137,12 +137,13 @@ describe('价目表各模块单独的模板', () => {
     ]);
     const s = await preview(buildWorkbook([store]).toString('base64'), 'store', '门店价格.xlsx');
     expect(s.issues.filter((i) => i.level === 'error')).toEqual([]);
-    expect(s.entries.map((e) => [e.kind, e.name])).toEqual([
-      ['ticket', '12H 不含餐'],
-      ['ticket', '24H 含餐'],
-      ['meal_ticket', '早餐'],
-      ['meal_ticket', '午餐'],
-      ['service_fee', '服务费'],
+    // 1206-03：门票、餐票不在价目表里管，跳过并逐行提示；留空的「类型」照样沿用上一行（第 4、6 行认成门票、餐票，不报「类型不认识」）
+    expect(s.entries.map((e) => [e.kind, e.name])).toEqual([['service_fee', '服务费']]);
+    expect(s.issues.filter((i) => i.level === 'warning' && i.field === '类型').map((i) => [i.row, i.message.slice(0, 4)])).toEqual([
+      [3, '「门票」'],
+      [4, '「门票」'],
+      [5, '「餐票」'],
+      [6, '「餐票」'],
     ]);
     expect(s.entries.at(-1)).toMatchObject({ priceMode: 'rate', rateBp: 1000, priceCents: null });
     const rooms = priceSheet('房间价格', [

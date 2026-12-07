@@ -16,7 +16,7 @@ import { api, errorMessage } from '../../lib/api';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import { roomUrl } from './roomQueries';
 import type { useAsk } from './deskKit';
-import { askTag, askTier, byTechNo, canHost, cantServe, dispatchable, isDual, isServiceRoom, priceFor, rotationQueue, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';
+import { askTag, askTier, byTechNo, canDo, canHost, cantServe, dispatchable, isDual, isServiceRoom, priceFor, rotationQueue, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';
 
 export interface HallCtx {
   kit: ReturnType<typeof useAsk>;
@@ -127,7 +127,7 @@ export async function hallOrder(c: HallCtx, preferBed: Room | null) {
     const dualTier = isDual(item) ? (tier ?? 'professional') : null;
     const used = new Set(rows.map((r) => r.tech.id));
     const queue = rotationQueue(techs, item, rules, dualTier).filter((t) => !used.has(t.id));
-    const list = techs.filter((t) => dispatchable(t) && !used.has(t.id)).sort(byTechNo);
+    const list = techs.filter((t) => dispatchable(t) && !used.has(t.id) && canDo(item, rules, dualTier)(t)).sort(byTechNo);
     const v = await kit.askFor({
       title: `${item.name} · 派给谁`,
       prompt: '回车按轮钟（前面几行派过的跳过）；客人点名敲 #工号',
@@ -135,7 +135,7 @@ export async function hallOrder(c: HallCtx, preferBed: Room | null) {
         { label: '轮钟', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
         ...list.slice(0, 8).map((t) => ({
           label: techLabel(t),
-          sub: cantServe(t, item, rules, dualTier) ?? (t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲'),
+          sub: t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲',
           value: String(t.id),
         })),
       ],

@@ -7,7 +7,7 @@
 import { useMemo, useState } from 'react';
 import { Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, FileOutput, Plus, Search, Trash2, X } from 'lucide-react';
+import { Download, FileOutput, Plus, Search, Trash2, TrendingDown, TrendingUp, X } from 'lucide-react';
 import {
   COST_BOARD_LABELS,
   COST_BOARDS,
@@ -20,18 +20,26 @@ import {
   type CostCardHistory,
   type CostCardIssue,
   type CostCardOptions,
+  type PriceHistory,
+  type PricePoint,
+  type PriceRow,
   type ShelfMaterial,
+  PRICE_CHANGE_LABELS,
+  changeBp,
 } from '@shared/cost-cards';
-import { formatYuan } from '@shared/money';
+import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { formatQty } from '@shared/quantity';
 import { shiftDate } from '@shared/labels';
 import { errorMessage, UncertainError } from '../../lib/api';
 import { api } from '../../lib/api';
 import { sendErpOp } from '../../lib/erpPending';
+import { createLocalOps } from '../../lib/localOps';
+import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable } from '../../components/DataTable';
+import { CostCardBoard } from './CostCardBoard';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
@@ -40,14 +48,20 @@ import { MilliQtyInput } from '../../components/QtyInput';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { SubNav, useSubTabs, type SubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 
 const BASE = '/erp/cost-cards';
 const TABS: readonly SubTab[] = [
   { key: 'new', label: '建单', testId: 'cc-tab-new' },
   { key: 'today', label: '当日汇总', testId: 'cc-tab-today' },
   { key: 'history', label: '历史', testId: 'cc-tab-history' },
+  // 第二批：原料价格（价格表、价格曲线；供应链在这里改参考价）
+  { key: 'prices', label: '原料价格', testId: 'cc-tab-prices' },
+  // 第三批：管理者看板（要「成本卡：全部」）
+  { key: 'board', label: '看板', testId: 'cc-tab-board' },
 ];
+/** 只有供应链权限（维护物料档案）、没有成本卡权限的：只看得到「原料价格」 */
+const PRICE_ONLY_TABS: readonly SubTab[] = TABS.filter((t) => t.key === 'prices');
 const key = ['erp', 'cost-cards'] as const;
 
 /** 每库存单位的单价（元），四位小数去掉多余的 0 */
@@ -55,9 +69,11 @@ const unitPriceText = (e4: number | null, unit: string) => (e4 === null ? '还�
 
 export function CostCardsPage() {
   const can = useCan();
-  const { active, redirect } = useSubTabs(TABS, BASE);
-  const allowed = can('costcard.create') || can('costcard.all');
-  const opts = useQuery({ queryKey: [...key, 'options'], queryFn: () => api.get<CostCardOptions>('/api/erp/cost-cards/options'), enabled: allowed });
+  const cards = can('costcard.create') || can('costcard.all');
+  const tabs = cards ? TABS.filter((t) => t.key !== 'board' || can('costcard.all')) : PRICE_ONLY_TABS;
+  const { active, redirect } = useSubTabs(tabs, BASE);
+  const allowed = cards || can('inventory.master');
+  const opts = useQuery({ queryKey: [...key, 'options'], queryFn: () => api.get<CostCardOptions>('/api/erp/cost-cards/options'), enabled: cards });
   const qc = useQueryClient();
   if (!allowed) return <Navigate to="/erp" replace />;
   if (redirect) return <Navigate to={redirect} replace />;
@@ -68,8 +84,12 @@ export function CostCardsPage() {
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1400px] px-5 py-5 md:px-7" data-testid="cc-page">
           <ErpPendingPanel types={['cost_card', 'cost_card_issue', 'cost_card_void']} onFound={() => void refresh()} />
-          <SubNav tabs={TABS} base={BASE} active={active} label="成本卡的页签" className="mb-5" />
-          {opts.isPending ? (
+          <SubNav tabs={tabs} base={BASE} active={active} label="成本卡的页签" className="mb-5" />
+          {active === 'board' ? (
+            <BoardTab />
+          ) : active === 'prices' ? (
+            <PricesTab canEdit={can('inventory.master')} onChanged={() => void refresh()} />
+          ) : opts.isPending ? (
             <Skeleton className="h-64" />
           ) : opts.isError && !opts.data ? (
             <LoadFailed title="原料货架没取回来" onRetry={() => void opts.refetch()} retrying={opts.isFetching} />
@@ -328,7 +348,7 @@ function BuildTab({ opts, onSaved }: { opts: CostCardOptions; onSaved: () => voi
         </div>
         {saved && (
           <Notice tone="success" className="mt-4" data-testid="cc-saved">
-            已建 {saved.cardNo}「{saved.name}」，成本 {formatYuan(saved.baseTotalCents)} 元。到「当日汇总」里勾选出单。
+            已建 {saved.cardNo}「{saved.name}」，成本 {formatYuan(saved.baseTotalCents)}。到「当日汇总」里勾选出单。
           </Notice>
         )}
       </Card>
@@ -380,7 +400,7 @@ function CardTable({ cards, picked, onPick, onOpen, testId }: { cards: CostCard[
         { key: 'board', header: '板块', cell: (c) => COST_BOARD_LABELS[c.board] },
         { key: 'name', header: '品名', cell: (c) => <span className="font-semibold">{c.name}</span> },
         { key: 'by', header: '做的人 / 建单人', cell: (c) => `${c.madeByName || '—'} / ${c.createdBy}` },
-        { key: 'total', header: '成本', numeric: true, cell: (c) => <Money cents={c.baseTotalCents} /> },
+        { key: 'total', header: '成本（建单时 → 现价）', numeric: true, cell: (c) => <CostDrift base={c.baseTotalCents} current={c.currentTotalCents} /> },
         { key: 'status', header: '状态', cell: statusBadge },
       ]}
     />
@@ -412,6 +432,8 @@ function CardDetail({ card, onClose, onVoid }: { card: CostCard | null; onClose:
               { key: 'loss', header: '损耗', numeric: true, cell: (l) => (l.lossBp ? `${(l.lossBp / 100).toFixed(2)}%` : '—') },
               { key: 'p', header: '建单时单价', numeric: true, cell: (l) => (l.costKnown ? unitPriceText(l.unitCostE4, l.unit) : '还没有成本') },
               { key: 'c', header: '金额', numeric: true, cell: (l) => <Money cents={l.lineCents} /> },
+              { key: 'np', header: '现在单价', numeric: true, cell: (l) => unitPriceText(l.currentUnitCostE4, l.unit) },
+              { key: 'nc', header: '按现价', numeric: true, cell: (l) => <CostDrift base={l.lineCents} current={l.currentLineCents} /> },
             ]}
           />
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -419,6 +441,11 @@ function CardDetail({ card, onClose, onVoid }: { card: CostCard | null; onClose:
               <span className="text-[13px] text-ink-2">建单时成本</span>
               <Money cents={card.baseTotalCents} size="key" />
               {card.costIncomplete && <Badge tone="ember">有原料还没有成本</Badge>}
+              {card.currentTotalCents !== card.baseTotalCents && (
+                <span className="text-[13px] text-ink-2" data-testid="cc-detail-drift">
+                  · 按原料现价 <CostDrift base={card.baseTotalCents} current={card.currentTotalCents} />
+                </span>
+              )}
             </span>
             {onVoid && cardStatus(card) === 'draft' && (
               <Button variant="danger" size="sm" icon={<Trash2 className="size-4" />} onClick={() => onVoid(card)} data-testid="cc-void">
@@ -460,7 +487,7 @@ function IssueList({ issues, date }: { issues: CostCardIssue[]; date: string }) 
   );
 }
 
-function useVoid(onDone: () => void) {
+function useVoid(onClose: () => void, onDone: () => void) {
   const session = useSession();
   const toast = useToast();
   const [voiding, setVoiding] = useState<CostCard | null>(null);
@@ -491,12 +518,14 @@ function useVoid(onDone: () => void) {
             staffId: session.staff.id,
           });
           setVoiding(null);
+          onClose();
           onDone();
         } catch (e) {
           if (e instanceof UncertainError) {
             toast({ tone: 'info', title: '这张卡还不确定作废了没有', body: '请在页面上方「结果待确认」里查回或原样重提，确认以前别另外再作废一次' });
             setVoiding(null);
-            onDone();
+            // 查回确认后由待确认面板刷新，避免和这里的提前刷新重叠。
+            onClose();
           } else toast({ tone: 'error', title: '没作废', body: errorMessage(e) });
         } finally {
           setBusy(false);
@@ -521,10 +550,10 @@ function TodayTab({ opts }: { opts: CostCardOptions }) {
   const [open, setOpen] = useState<CostCard | null>(null);
   const [issuing, setIssuing] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: key });
-  const voider = useVoid(() => {
-    setOpen(null);
-    void refresh();
-  });
+  const voider = useVoid(
+    () => setOpen(null),
+    () => void refresh(),
+  );
   const me = session.staff.id;
   const cards = (day.data?.cards ?? []).filter((c) =>
     scope === 'mine' ? c.createdById === me : scope === 'dept' ? c.createdById !== me && (opts.myBoard === null || c.board === opts.myBoard) : true,
@@ -543,11 +572,11 @@ function TodayTab({ opts }: { opts: CostCardOptions }) {
         type: 'cost_card_issue',
         url: '/api/erp/cost-cards/issues',
         body: { clientKey, cardIds: pickedCards.map((c) => c.id).sort((a, b) => a - b) },
-        summary: `成本卡出单 · ${pickedCards.length} 张 · ${formatYuan(pickedTotal)} 元`,
+        summary: `成本卡出单 · ${pickedCards.length} 张 · ${formatYuan(pickedTotal)}`,
         staffName: session.staff.displayName,
         staffId: session.staff.id,
       });
-      toast({ tone: 'success', title: `已出单 ${r.issue.issueNo}`, body: `${r.issue.cardCount} 张，成本 ${formatYuan(r.issue.totalCents)} 元` });
+      toast({ tone: 'success', title: `已出单 ${r.issue.issueNo}`, body: `${r.issue.cardCount} 张，成本 ${formatYuan(r.issue.totalCents)}` });
       setPicked(new Set());
     } catch (e) {
       if (e instanceof UncertainError) {
@@ -628,7 +657,13 @@ function HistoryTab() {
     queryFn: () => api.get<CostCardHistory>(`/api/erp/cost-cards/history?from=${from}&to=${to}`),
     enabled: valid,
   });
-  const chosen = date ?? hist.data?.days[0]?.date ?? null;
+  const days = valid ? hist.data?.days : undefined;
+  const chosen = days?.find((day) => day.date === date)?.date ?? days?.[0]?.date ?? null;
+  const changeRange = (set: (value: string) => void, value: string) => {
+    set(value);
+    setDate(null);
+    setOpen(null);
+  };
   const day = useQuery({
     queryKey: [...key, 'day', chosen],
     queryFn: () => api.get<CostCardDay>(`/api/erp/cost-cards/day?date=${chosen}`),
@@ -638,10 +673,10 @@ function HistoryTab() {
     <>
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <Field label="从" htmlFor="cc-from">
-          <Input id="cc-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+          <Input id="cc-from" type="date" value={from} max={to} onChange={(e) => changeRange(setFrom, e.target.value)} />
         </Field>
         <Field label="到" htmlFor="cc-to">
-          <Input id="cc-to" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+          <Input id="cc-to" type="date" value={to} min={from} onChange={(e) => changeRange(setTo, e.target.value)} />
         </Field>
         {valid && (
           <a className="mb-2 inline-flex items-center gap-1 text-[13px] text-pine hover:underline" href={exportHref(from, to)} download data-testid="cc-export-range">
@@ -656,11 +691,11 @@ function HistoryTab() {
             <Skeleton className="h-40" />
           ) : hist.isError && !hist.data ? (
             <LoadFailed title="日期没取回来" onRetry={() => void hist.refetch()} retrying={hist.isFetching} />
-          ) : (hist.data?.days.length ?? 0) === 0 ? (
+          ) : !days?.length ? (
             <p className="py-6 text-center text-[13px] text-ink-3">这段日期没有成本卡</p>
           ) : (
             <ul className="space-y-1" data-testid="cc-days">
-              {hist.data!.days.map((d) => (
+              {days.map((d) => (
                 <li key={d.date}>
                   <button
                     type="button"
@@ -702,6 +737,322 @@ function HistoryTab() {
         </div>
       </div>
       <CardDetail card={open} onClose={() => setOpen(null)} />
+    </>
+  );
+}
+
+// ───────────────────────── 第二批：涨跌、原料价格 ─────────────────────────
+
+/** 「原 ¥X → ↑ ¥Y」：现价与建单时一样就只写一个数；涨跌同时写字，不只靠颜色 */
+function CostDrift({ base, current }: { base: number; current: number }) {
+  if (base === current) return <Money cents={base} />;
+  const up = current > base;
+  return (
+    <span className="inline-flex flex-wrap items-baseline justify-end gap-1" title="原料改价以后按现价自动重算；建单时的成本照旧保留">
+      <span className="text-[12px] text-ink-3">
+        原 <Money cents={base} />
+      </span>
+      <span className={cn('inline-flex items-baseline gap-0.5 font-semibold', up ? 'text-clay' : 'text-pine')}>
+        {up ? <TrendingUp className="size-3.5 self-center" aria-hidden /> : <TrendingDown className="size-3.5 self-center" aria-hidden />}
+        {up ? '涨到' : '降到'} <Money cents={current} />
+      </span>
+    </span>
+  );
+}
+
+const PER_HUNDRED = new Set(['g', 'ml', '克', '毫升']);
+/** 克、毫升按每 100 写（原型「每 100g / 100ml」），别的按每个库存单位 */
+const shelfPriceText = (e4: number | null, unit: string) => (e4 === null ? '还没有成本' : PER_HUNDRED.has(unit) ? `¥${((e4 * 100) / 1_000_000).toFixed(2)}/100${unit}` : unitPriceText(e4, unit));
+
+function ChangeBadge({ oldE4, newE4 }: { oldE4: number | null; newE4: number | null }) {
+  const bp = changeBp(oldE4, newE4);
+  if (bp === null || bp === 0) return null;
+  const up = bp > 0;
+  return (
+    <Badge tone={up ? 'clay' : 'pine'} icon={up ? <TrendingUp className="size-3.5" aria-hidden /> : <TrendingDown className="size-3.5" aria-hidden />}>
+      {up ? '涨' : '降'} {(Math.abs(bp) / 100).toFixed(1)}%
+    </Badge>
+  );
+}
+
+const priceOps = createLocalOps('yuzu.costCardPrices.v1', {
+  // 只认改参考价这一种请求（本机存储谁都能改，见 lib/localOps.ts）
+  accept: (op) => {
+    if (op.method !== 'PUT' || !/^\/api\/erp\/cost-cards\/prices\/\d+$/.test(op.url)) return false;
+    const b = op.body as Record<string, unknown> | null;
+    const ok = (v: unknown) => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
+    return !!b && Object.keys(b).sort().join(',') === 'clientKey,expectedRefPriceCents,refPriceCents' && b.clientKey === op.key && ok(b.refPriceCents) && ok(b.expectedRefPriceCents);
+  },
+});
+
+function PricesTab({ canEdit, onChanged }: { canEdit: boolean; onChanged: () => void }) {
+  const me = useSession().staff.id;
+  const toast = useToast();
+  const prices = useQuery({ queryKey: [...key, 'prices'], queryFn: () => api.get<PriceRow[]>('/api/erp/cost-cards/prices') });
+  const [term, setTerm] = useState('');
+  const [onlyMoved, setOnlyMoved] = useState(false);
+  const [open, setOpen] = useState<number | null>(null);
+  const pending = priceOps.useOps().filter((op) => op.staffId === me);
+  const [resending, setResending] = useState<string | null>(null);
+  const rows = useMemo(() => {
+    const t = term.trim();
+    return (prices.data ?? []).filter((r) => (!t || r.name.includes(t) || r.code.toLowerCase().includes(t.toLowerCase())) && (!onlyMoved || r.changes30d > 0));
+  }, [prices.data, term, onlyMoved]);
+  const resend = async (op: (typeof pending)[number]) => {
+    setResending(op.key);
+    try {
+      await priceOps.send(op);
+      toast({ tone: 'success', title: '参考价已改好', body: op.summary });
+      onChanged();
+    } catch (e) {
+      toast({ tone: e instanceof UncertainError ? 'info' : 'error', title: e instanceof UncertainError ? '还是没收到结果，稍后再重提' : '没改成', body: errorMessage(e) });
+    } finally {
+      setResending(null);
+    }
+  };
+  if (prices.isPending) return <Skeleton className="h-64" />;
+  if (prices.isError && !prices.data) return <LoadFailed title="原料价格没取回来" onRetry={() => void prices.refetch()} retrying={prices.isFetching} />;
+  return (
+    <>
+      {pending.length > 0 && (
+        <Notice tone="warning" className="mb-4" data-testid="cc-price-pending">
+          <p className="mb-2">下面这几笔改价没收到结果，只能按原内容重提（重提时服务器发现已经改好了，就按改好了算）：</p>
+          <ul className="space-y-1">
+            {pending.map((op) => (
+              <li key={op.key} className="flex flex-wrap items-center gap-2">
+                <span>{op.summary}</span>
+                <Button size="sm" variant="secondary" loading={resending === op.key} onClick={() => void resend(op)}>
+                  按原内容重提
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <span className="relative min-w-[12rem] flex-1 sm:max-w-xs">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
+          <Input className="pl-8" value={term} onChange={(e) => setTerm(e.target.value)} placeholder="名字或编码" aria-label="搜原料" />
+        </span>
+        <Segmented
+          size="sm"
+          ariaLabel="看哪些原料"
+          value={onlyMoved ? 'moved' : 'all'}
+          onChange={(v) => setOnlyMoved(v === 'moved')}
+          options={[
+            { value: 'all', label: '全部' },
+            { value: 'moved', label: '近 30 天变过价' },
+          ]}
+        />
+        <span className="text-[12.5px] text-ink-3">单价：入库的移动平均成本，没入库过的按参考价折算</span>
+      </div>
+      <DataTable
+        testId="cc-prices"
+        rows={rows}
+        rowKey={(r) => r.materialId}
+        onRowClick={(r) => setOpen(r.materialId)}
+        rowLabel={(r) => `看「${r.name}」的价格曲线`}
+        rowTestId={(r) => `cc-price-${r.code}`}
+        empty={onlyMoved ? '近 30 天没有原料变过价' : '没有找到这样原料'}
+        columns={[
+          { key: 'name', header: '原料', cell: (r) => <span className="font-semibold">{r.name}</span> },
+          { key: 'cat', header: '分类', cell: (r) => r.category || '—' },
+          {
+            key: 'ref',
+            header: '参考价（采购单位）',
+            numeric: true,
+            cell: (r) => (r.refPriceCents === null ? '—' : `${formatYuan(r.refPriceCents)}/${r.purchaseUnit}`),
+          },
+          { key: 'unit', header: '折算单价', numeric: true, cell: (r) => shelfPriceText(r.unitCostE4, r.unit) },
+          {
+            key: 'last',
+            header: '最近变价',
+            cell: (r) =>
+              r.lastChange ? (
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span className="num text-ink-2">{formatDateTime(r.lastChange.at)}</span>
+                  <ChangeBadge oldE4={r.lastChange.oldCostE4} newE4={r.lastChange.newCostE4} />
+                </span>
+              ) : (
+                <span className="text-ink-3">没变过</span>
+              ),
+          },
+          { key: 'n', header: '近 30 天', numeric: true, cell: (r) => (r.changes30d ? `${r.changes30d} 次` : '—') },
+        ]}
+      />
+      <PriceDialog materialId={open} canEdit={canEdit} onClose={() => setOpen(null)} onChanged={onChanged} />
+    </>
+  );
+}
+
+/** 价格曲线：阶梯线（价在下一次变之前一直是这个价）。字写在图外面，图按容器拉伸、线宽不缩放（同 CostCardBoard） */
+function PriceChart({ points, unit }: { points: PricePoint[]; unit: string }) {
+  const pts = points.filter((p): p is PricePoint & { costE4: number } => p.costE4 !== null);
+  if (pts.length < 2) return <p className="py-6 text-center text-[13px] text-ink-3">{pts.length === 1 ? '只有一个价，还没有变过' : '还没有价格记录'}</p>;
+  const W = 1000;
+  const H = 160;
+  const t0 = new Date(pts[0]!.at).getTime();
+  const t1 = Math.max(new Date(pts.at(-1)!.at).getTime(), t0 + 1);
+  const max = Math.max(...pts.map((p) => p.costE4));
+  const min = Math.min(...pts.map((p) => p.costE4), 0);
+  const x = (at: string) => ((new Date(at).getTime() - t0) / (t1 - t0)) * W;
+  const y = (v: number) => 8 + (1 - (v - min) / Math.max(max - min, 1)) * (H - 16);
+  let d = '';
+  pts.forEach((p, i) => {
+    d += i === 0 ? `M${x(p.at)},${y(p.costE4)}` : `H${x(p.at)}V${y(p.costE4)}`;
+  });
+  const first = pts[0]!;
+  const last = pts.at(-1)!;
+  return (
+    <figure data-testid="cc-price-chart">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        preserveAspectRatio="none"
+        className="h-32 w-full"
+        role="img"
+        aria-label={`价格曲线：从 ${shelfPriceText(first.costE4, unit)} 到 ${shelfPriceText(last.costE4, unit)}`}
+      >
+        <line x1={0} x2={W} y1={H - 1} y2={H - 1} className="stroke-line" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        <path d={d} fill="none" className="stroke-pine" strokeWidth={2} vectorEffect="non-scaling-stroke" />
+      </svg>
+      <div className="mt-1 flex justify-between gap-3 text-[12px] text-ink-3">
+        <span>
+          <span className="num">{first.at.slice(0, 10)}</span> {shelfPriceText(first.costE4, unit)}
+        </span>
+        <span className="text-right">
+          <span className="num">{last.at.slice(0, 10)}</span> <span className="font-semibold text-ink">{shelfPriceText(last.costE4, unit)}</span>
+        </span>
+      </div>
+    </figure>
+  );
+}
+
+function PriceDialog({ materialId, canEdit, onClose, onChanged }: { materialId: number | null; canEdit: boolean; onClose: () => void; onChanged: () => void }) {
+  const session = useSession();
+  const toast = useToast();
+  const hist = useQuery({
+    queryKey: [...key, 'price', materialId],
+    queryFn: () => api.get<PriceHistory>(`/api/erp/cost-cards/prices/${materialId}`),
+    enabled: materialId !== null,
+  });
+  const [draft, setDraft] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  useResetOnOpen(materialId !== null, () => {
+    setDraft('');
+    setError(null);
+  });
+  const m = hist.data?.material;
+  const save = async () => {
+    if (!m) return;
+    const cents = draft.trim() === '' ? null : parseYuan(draft);
+    if (draft.trim() !== '' && cents === null) return setError('参考价写成金额，如 38.50');
+    setError(null);
+    setSaving(true);
+    try {
+      const clientKey = uuid();
+      await priceOps.send({
+        key: clientKey,
+        method: 'PUT',
+        url: `/api/erp/cost-cards/prices/${m.materialId}`,
+        body: { clientKey, refPriceCents: cents, expectedRefPriceCents: m.refPriceCents },
+        summary: `「${m.name}」参考价改成 ${cents === null ? '不设' : `${formatYuan(cents)}/${m.purchaseUnit}`}`,
+        staffId: session.staff.id,
+      });
+      toast({ tone: 'success', title: '参考价已改好', body: `「${m.name}」的价格浮动记了一条；成本卡按现价重算` });
+      setDraft('');
+      await hist.refetch();
+      onChanged();
+    } catch (e) {
+      if (e instanceof UncertainError) {
+        toast({ tone: 'info', title: '这次改价还不确定改上没有', body: '已存在这台电脑上：在「原料价格」上方按原内容重提' });
+        onChanged();
+        onClose();
+        return;
+      }
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Dialog open={materialId !== null} onClose={onClose} title={m ? `${m.name} · 价格浮动` : '价格浮动'} width="max-w-2xl">
+      {hist.isPending ? (
+        <Skeleton className="h-48" />
+      ) : hist.isError && !hist.data ? (
+        <LoadFailed title="价格记录没取回来" onRetry={() => void hist.refetch()} retrying={hist.isFetching} />
+      ) : m ? (
+        <div className="space-y-4" data-testid="cc-price-detail">
+          <p className="text-[13px] text-ink-2">
+            现在 {shelfPriceText(m.unitCostE4, m.unit)}
+            {m.refPriceCents !== null && ` · 参考价 ${formatYuan(m.refPriceCents)}/${m.purchaseUnit}（1 ${m.purchaseUnit} = ${formatQty(m.purchaseFactorMilli)} ${m.unit}）`}
+          </p>
+          <PriceChart points={hist.data.points} unit={m.unit} />
+          <ul className="scroll-thin max-h-48 divide-y divide-line overflow-y-auto overscroll-contain text-[13px]">
+            {[...hist.data.points].reverse().map((p, i) => (
+              <li key={i} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
+                <span className="num text-ink-2">{formatDateTime(p.at)}</span>
+                <span className="text-ink">{PRICE_CHANGE_LABELS[p.kind]}</span>
+                <span className="num">
+                  {p.kind === 'initial' ? '' : `${shelfPriceText(p.oldCostE4, m.unit)} → `}
+                  {shelfPriceText(p.costE4, m.unit)}
+                </span>
+                <ChangeBadge oldE4={p.oldCostE4} newE4={p.costE4} />
+                {p.by && <span className="text-ink-3">{p.by}</span>}
+              </li>
+            ))}
+          </ul>
+          {canEdit && (
+            <div className="border-t border-line pt-4">
+              <Field
+                label={`改参考价（每${m.purchaseUnit}）`}
+                htmlFor="cc-ref-price"
+                hint="没入库过的原料按参考价折算单价；入库以后按移动平均成本。改了会记一条价格浮动，成本卡按现价重算，已建的卡保留建单时的成本"
+                error={error ?? undefined}
+              >
+                <span className="flex flex-wrap items-center gap-2">
+                  <MoneyInput
+                    id="cc-ref-price"
+                    value={draft}
+                    // 请求在路上时锁住，回来以后清掉的就是这一次提交的那份（R37）
+                    disabled={saving}
+                    onChange={(e) => setDraft(e.target.value)}
+                    placeholder={m.refPriceCents === null ? '如 38.50' : centsToInput(m.refPriceCents)}
+                    className="w-40"
+                    data-testid="cc-ref-price"
+                  />
+                  <Button variant="primary" loading={saving} onClick={() => void save()} data-testid="cc-ref-price-save">
+                    改参考价
+                  </Button>
+                </span>
+              </Field>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </Dialog>
+  );
+}
+
+// ───────────────────────── 第三批：看板 ─────────────────────────
+
+function BoardTab() {
+  const today = useSession().calendarToday;
+  // 原型「每日成本涨幅」默认近 14 天
+  const [from, setFrom] = useState(shiftDate(today, -13));
+  const [to, setTo] = useState(today);
+  return (
+    <>
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <Field label="从" htmlFor="cc-board-from">
+          <Input id="cc-board-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+        </Field>
+        <Field label="到" htmlFor="cc-board-to">
+          <Input id="cc-board-to" type="date" value={to} min={from} max={today} onChange={(e) => setTo(e.target.value)} />
+        </Field>
+        <span className="mb-2 text-[12.5px] text-ink-3">金额是建单时的成本（作废的不算）；ERP「库存 → 成本」里也有这一块</span>
+      </div>
+      <CostCardBoard from={from} to={to} />
     </>
   );
 }

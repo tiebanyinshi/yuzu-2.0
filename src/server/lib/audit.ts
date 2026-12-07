@@ -397,6 +397,7 @@ export type AuditAction =
   | 'cost_card'
   | 'cost_card_void'
   | 'cost_card_issue'
+  | 'material_ref_price'
   | 'linen_doc_void'
   // 8.0.21 自定义字段（docs/FINANCE_V8021.md 第 1 节）
   | 'custom_field_def'

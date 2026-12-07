@@ -6,24 +6,27 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Trash2 } from 'lucide-react';
 import {
-  EMPTY_COVER_RULES,
   GROUP_BOOKING_STATUS_LABELS,
   GROUP_PAY_MODE_LABELS,
   GROUP_PAY_MODES,
   groupBookingCanEnd,
   groupBookingShownStatus,
   MAX_IMPORT_ROWS,
-  mixedPriceCategories,
-  priceTiers,
+  MAX_PACKAGE_LINES,
+  MAX_PACKAGE_QTY,
+  quotaText,
+  quotaTotal,
   type GroupBookingSummary,
-  type GroupCoverRules,
   type GroupPackage,
   type GroupPackageOptions,
   type GroupPayMode,
+  type GroupQuotaLine,
 } from '@shared/group-reception';
+import { lineName, PRICE_TIER_LABELS } from '@shared/catalog';
 import { shiftDate } from '@shared/labels';
-import { formatYuan, parseYuan } from '@shared/money';
+import { formatYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useBusinessToday } from '../../lib/revenue';
 import { useCan } from '../../lib/session';
@@ -31,6 +34,7 @@ import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DateNav } from '../../components/DateNav';
 import { LoadFailed } from '../../components/LoadFailed';
+import { QtyInput } from '../../components/QtyInput';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -381,14 +385,19 @@ function PackagesTab() {
                 {!p.active && <Badge tone="neutral">停用</Badge>}
               </span>
               <span className="text-[12.5px] text-ink-2">
-                {GROUP_PAY_MODE_LABELS[p.defaultPayMode]} · {p.ticketTypeName ?? '默认票种'}
+                {GROUP_PAY_MODE_LABELS[p.defaultPayMode]}
                 {p.perPersonPriceCents !== null ? ` · 每人 ${formatYuan(p.perPersonPriceCents)}` : ''}
               </span>
-              {p.defaultPayMode === 'partial_self' && (
+              {p.listed ? (
+                <span className="text-[12px] text-ink-3" data-testid="group-package-lines-text">
+                  含 {quotaText(p.rules.lines ?? [])}
+                </span>
+              ) : (
                 <span className="text-[12px] text-ink-3">
-                  主手牌付：
-                  {[p.rules.coverTicket ? '门票' : '', ...p.rules.includedCategories, p.rules.includedItemIds.length ? `${p.rules.includedItemIds.length} 个项目` : ''].filter(Boolean).join('、') ||
-                    '没配'}
+                  {p.ticketTypeName ?? '默认票种'}
+                  {p.defaultPayMode === 'partial_self' &&
+                    ` · 主手牌付：${[p.rules.coverTicket ? '门票' : '', ...p.rules.includedCategories, p.rules.includedItemIds.length ? `${p.rules.includedItemIds.length} 个项目` : ''].filter(Boolean).join('、') || '没配'}`}
+                  {' · 旧版套餐，打开改成清单'}
                 </span>
               )}
             </button>
@@ -410,25 +419,41 @@ function PackagesTab() {
 interface PackageDraft {
   code: string;
   name: string;
-  ticketTypeId: number | null;
   defaultPayMode: GroupPayMode;
-  rules: GroupCoverRules;
-  price: string;
+  lines: GroupQuotaLine[];
   note: string;
   active: boolean;
 }
 
+/** 旧版套餐（1206-10 以前，没有清单）打开时：原来的票种放进清单当第一行，项目照新清单重新加 */
 const pkgDraft = (p: GroupPackage | null): PackageDraft => ({
   code: p?.code ?? '',
   name: p?.name ?? '',
-  ticketTypeId: p?.ticketTypeId ?? null,
   defaultPayMode: p?.defaultPayMode ?? 'all_master',
-  rules: p?.rules ?? EMPTY_COVER_RULES,
-  price: p?.perPersonPriceCents !== null && p?.perPersonPriceCents !== undefined ? (p.perPersonPriceCents / 100).toFixed(2) : '',
+  lines: p?.listed ? (p.rules.lines ?? []) : p?.ticketTypeId ? [{ kind: 'ticket', refId: p.ticketTypeId, tier: null, name: p.ticketTypeName ?? '门票', qty: 1, unitCents: 0 }] : [],
   note: p?.note ?? '',
   active: p?.active ?? true,
 });
 
+/** 清单的一行按现在的价目表取名字、单价（门票按 12 小时档）；价目表里没有了（停用、没有这一档）为 null。选项还没取回来时原样 */
+function pricedLine(opts: GroupPackageOptions | undefined, l: GroupQuotaLine): GroupQuotaLine | null {
+  if (!opts) return l;
+  if (l.kind === 'ticket') {
+    const t = opts.ticketTypes.find((x) => x.id === l.refId);
+    return t && t.price12h !== undefined ? { ...l, name: t.name, unitCents: t.price12h } : null;
+  }
+  const it = opts.items.find((x) => x.id === l.refId);
+  const prices = it?.prices ?? [];
+  const p = prices.length === 1 ? prices[0] : prices.find((x) => x.tier === l.tier);
+  return it && p ? { ...l, tier: p.tier, name: lineName(it.name, prices, p.tier), unitCents: p.price } : null;
+}
+
+const FIND_LIMIT = 8;
+
+/**
+ * 套餐 = 一张清单（1206-10，店主 2026-12-06「照美团套餐那样」）：门票 × 数量 + 项目（带档位）× 数量，每人一份。
+ * 每人套餐价是清单合计（按现在的价目表）；发牌用清单里的第一种门票；部分自付时清单里的份数挂主手牌，超出的各自付
+ */
 function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 'new' | null; onClose: () => void; onSaved: () => void }) {
   const open = editing !== null;
   const cur = editing === 'new' ? null : editing;
@@ -437,35 +462,39 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
   const [find, setFind] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [hint, setHint] = useState<string | null>(null);
   useEffect(() => {
     if (open) {
       setD(pkgDraft(cur));
       setErr(null);
+      setHint(null);
       setFind('');
     }
   }, [open, cur]);
   const set = <K extends keyof PackageDraft>(k: K, v: PackageDraft[K]) => setD((x) => ({ ...x, [k]: v }));
-  const toggle = (list: 'includedItemIds' | 'selfPayItemIds', id: number) =>
-    setD((x) => ({ ...x, rules: { ...x.rules, [list]: x.rules[list].includes(id) ? x.rules[list].filter((y) => y !== id) : [...x.rules[list], id] } }));
-  const toggleCat = (c: string) =>
-    setD((x) => ({ ...x, rules: { ...x.rules, includedCategories: x.rules.includedCategories.includes(c) ? x.rules.includedCategories.filter((y) => y !== c) : [...x.rules.includedCategories, c] } }));
-  const price = d.price.trim() ? parseYuan(d.price) : null;
-  const priceBad = d.price.trim() !== '' && price === null;
-  const items = (opts.data?.items ?? []).filter((i) => !find.trim() || i.name.includes(find.trim()) || i.category.includes(find.trim()));
-  // 2026-12-04 收银需求 04：按价位固定——整档挂主（已挂主的不动、点名自付的去掉）；选了整个分类、分类里有几个价位的提醒
-  const coverTier = (ids: number[]) =>
-    setD((x) => ({ ...x, rules: { ...x.rules, includedItemIds: [...new Set([...x.rules.includedItemIds, ...ids])], selfPayItemIds: x.rules.selfPayItemIds.filter((y) => !ids.includes(y)) } }));
-  const mixed = mixedPriceCategories(opts.data?.items ?? [], d.rules.includedCategories);
+  const priced = d.lines.map((l) => pricedLine(opts.data, l));
+  const gone = priced.some((l) => l === null);
+  const total = quotaTotal(priced.flatMap((l) => (l ? [l] : [])));
+  const tickets = priced.filter((l) => l?.kind === 'ticket');
+  const add = (l: Omit<GroupQuotaLine, 'qty'>) => {
+    const i = d.lines.findIndex((y) => y.kind === l.kind && y.refId === l.refId && y.tier === l.tier);
+    if (i < 0 && d.lines.length >= MAX_PACKAGE_LINES) return setHint(`清单最多 ${MAX_PACKAGE_LINES} 行`);
+    setHint(null);
+    setD((x) => ({ ...x, lines: i >= 0 ? x.lines.map((y, j) => (j === i ? { ...y, qty: Math.min(MAX_PACKAGE_QTY, y.qty + 1) } : y)) : [...x.lines, { ...l, qty: 1 }] }));
+  };
+  const setQty = (i: number, qty: number) => setD((x) => ({ ...x, lines: x.lines.map((y, j) => (j === i ? { ...y, qty } : y)) }));
+  const remove = (i: number) => setD((x) => ({ ...x, lines: x.lines.filter((_, j) => j !== i) }));
+  const q = find.trim();
+  const matched = q ? (opts.data?.items ?? []).filter((i) => i.name.includes(q) || i.category.includes(q)) : [];
+  const ok = d.code.trim() && d.name.trim() && d.lines.length > 0 && !gone && !!opts.data;
   const submit = async () => {
     setBusy(true);
     setErr(null);
     const body = {
       code: d.code.trim(),
       name: d.name.trim(),
-      ticketTypeId: d.ticketTypeId,
       defaultPayMode: d.defaultPayMode,
-      rules: d.rules,
-      perPersonPriceCents: price,
+      lines: d.lines.map((l) => ({ kind: l.kind, refId: l.refId, tier: l.tier, qty: l.qty })),
       note: d.note.trim(),
       active: d.active,
     };
@@ -488,33 +517,129 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
       footer={
         <>
           <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" loading={busy} disabled={!d.code.trim() || !d.name.trim() || priceBad} onClick={() => void submit()} data-testid="group-package-save">
+          <Button variant="primary" loading={busy} disabled={!ok} onClick={() => void submit()} data-testid="group-package-save">
             保存
           </Button>
         </>
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">
+        {cur && !cur.listed && <Notice tone="info" className="sm:col-span-2" title="这是旧版套餐（按分类挂主）：保存以后改成清单，按清单里的份数挂主手牌；已建的预订照旧" />}
         <Field label="编号" hint="导入预订时按它找套餐">
           <Input value={d.code} maxLength={16} onChange={(e) => set('code', e.target.value)} data-testid="group-package-code" />
         </Field>
         <Field label="名称">
           <Input value={d.name} maxLength={32} onChange={(e) => set('name', e.target.value)} data-testid="group-package-name" />
         </Field>
-        <Field label="票种">
-          <Select value={d.ticketTypeId ?? ''} onChange={(e) => set('ticketTypeId', e.target.value ? Number(e.target.value) : null)}>
-            <option value="">默认票种</option>
-            {opts.data?.ticketTypes.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label="每人参考价（元）" error={priceBad ? '金额格式不对' : null} hint="只给报价参考，结账照账单算">
-          <Input value={d.price} inputMode="decimal" onChange={(e) => set('price', e.target.value)} />
-        </Field>
-        <Field label="默认买单方式" className="sm:col-span-2">
+        <div className="grid gap-2 sm:col-span-2">
+          <p className="text-[13px] font-semibold text-ink-2">套餐含（每人一份）</p>
+          {opts.isPending ? (
+            <Skeleton className="h-24" />
+          ) : opts.isError && !opts.data ? (
+            <LoadFailed title="门票、项目没取回来" onRetry={() => void opts.refetch()} retrying={opts.isFetching} />
+          ) : (
+            <>
+              {d.lines.length === 0 ? (
+                <p className="rounded-md border border-dashed border-line px-3 py-4 text-center text-[13px] text-ink-3">清单是空的：在下面加门票、加项目</p>
+              ) : (
+                <ul className="divide-y divide-line rounded-md border border-line" data-testid="group-package-lines">
+                  {d.lines.map((l, i) => {
+                    const p = priced[i];
+                    const name = p?.name ?? l.name;
+                    return (
+                      <li key={`${l.kind}-${l.refId}-${l.tier ?? ''}`} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-[13px]" data-testid="group-package-line">
+                        <span className="min-w-0 basis-full sm:flex-1 sm:basis-0">
+                          <span className="mr-1.5 text-[12px] text-ink-3">{l.kind === 'ticket' ? '门票' : '项目'}</span>
+                          {name}
+                          {p ? <span className="num ml-1.5 text-ink-3">{formatYuan(p.unitCents)}</span> : <span className="ml-1.5 text-clay">已停用或没有这一档，删掉这一行</span>}
+                        </span>
+                        <span className="ml-auto flex items-center gap-1.5 sm:ml-0">
+                          <span className="text-ink-3">×</span>
+                          <QtyInput
+                            value={l.qty}
+                            max={MAX_PACKAGE_QTY}
+                            onChange={(n) => setQty(i, n)}
+                            onHint={setHint}
+                            label={`${name} 的数量`}
+                            className="h-9 w-11 rounded-md border border-line-strong text-[15px]"
+                            testId="group-package-line-qty"
+                          />
+                        </span>
+                        <span className="num w-20 text-right">{p ? formatYuan(p.unitCents * l.qty) : '—'}</span>
+                        <button
+                          type="button"
+                          aria-label={`从清单里删掉 ${name}`}
+                          title={`从清单里删掉 ${name}`}
+                          onClick={() => remove(i)}
+                          className="-mr-2 flex size-11 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-clay"
+                        >
+                          <Trash2 className="size-4" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+                <Select
+                  value=""
+                  aria-label="加门票"
+                  onChange={(e) => {
+                    const t = opts.data?.ticketTypes.find((x) => x.id === Number(e.target.value));
+                    if (t) add({ kind: 'ticket', refId: t.id, tier: null, name: t.name, unitCents: t.price12h ?? 0 });
+                  }}
+                  data-testid="group-package-add-ticket"
+                >
+                  <option value="">＋ 加门票</option>
+                  {opts.data?.ticketTypes.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                      {t.price12h !== undefined ? ` · ${formatYuan(t.price12h)}` : ''}
+                    </option>
+                  ))}
+                </Select>
+                <Input value={find} onChange={(e) => setFind(e.target.value)} placeholder="＋ 加项目：输项目名或分类搜" data-testid="group-package-find" />
+              </div>
+              {q && (
+                <ul className="divide-y divide-line rounded-md border border-line" data-testid="group-package-found">
+                  {matched.length === 0 && <li className="px-3 py-2 text-[13px] text-ink-3">没有叫「{q}」的项目</li>}
+                  {matched.slice(0, FIND_LIMIT).map((it) => (
+                    <li key={it.id} className="flex flex-wrap items-center gap-2 px-3 py-1.5 text-[13px]">
+                      <span className="min-w-0 flex-1 truncate">
+                        {it.name} <span className="text-ink-3">{it.category}</span>
+                      </span>
+                      {(it.prices ?? []).map((p) => (
+                        <Button
+                          key={p.tier}
+                          size="sm"
+                          onClick={() => add({ kind: 'item', refId: it.id, tier: p.tier, name: lineName(it.name, it.prices ?? [], p.tier), unitCents: p.price })}
+                          data-testid="group-package-add-item"
+                        >
+                          ＋ {(it.prices ?? []).length > 1 ? `${PRICE_TIER_LABELS[p.tier]} ` : ''}
+                          <span className="num">{formatYuan(p.price)}</span>
+                        </Button>
+                      ))}
+                    </li>
+                  ))}
+                  {matched.length > FIND_LIMIT && <li className="px-3 py-1.5 text-[12px] text-ink-3">还有 {matched.length - FIND_LIMIT} 个，搜得再细一点</li>}
+                </ul>
+              )}
+              {hint && <p className="text-[12.5px] text-clay">{hint}</p>}
+              <p className="flex flex-wrap items-baseline justify-between gap-2 border-t border-line pt-2 text-[13px]">
+                <span className="text-ink-3">
+                  {tickets.length === 0 ? '清单里没有门票：发牌用默认票种' : tickets.length > 1 ? `发牌用第一种门票「${tickets[0]!.name}」` : '按现在的价目表算；建预订时照这一份记下'}
+                </span>
+                <span>
+                  每人套餐价{' '}
+                  <b className="num text-[15px]" data-testid="group-package-total">
+                    {formatYuan(total)}
+                  </b>
+                </span>
+              </p>
+            </>
+          )}
+        </div>
+        <Field label="默认买单方式" className="sm:col-span-2" hint={d.defaultPayMode === 'partial_self' ? '清单里的份数挂主手牌，超出的、清单里没有的各自付' : '团员在店的消费都记在主手牌上'}>
           <Segmented
             value={d.defaultPayMode}
             onChange={(v) => set('defaultPayMode', v)}
@@ -522,61 +647,6 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
             ariaLabel="默认买单方式"
           />
         </Field>
-        {d.defaultPayMode === 'partial_self' && (
-          <div className="grid gap-2 sm:col-span-2" data-testid="group-package-rules">
-            <ConfirmCheck checked={d.rules.coverTicket} onChange={(v) => setD((x) => ({ ...x, rules: { ...x.rules, coverTicket: v } }))}>
-              门票由主手牌付
-            </ConfirmCheck>
-            <p className="text-[13px] font-semibold text-ink-2">主手牌付的分类</p>
-            <div className="flex flex-wrap gap-1.5">
-              {(opts.data?.categories ?? []).map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => toggleCat(c)}
-                  className={cn(
-                    'tap relative rounded-full border px-2.5 py-1 text-[12.5px]',
-                    d.rules.includedCategories.includes(c) ? 'border-pine bg-pine/10 font-semibold text-pine' : 'border-line',
-                  )}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
-            {mixed.length > 0 && (
-              <Notice tone="warning" title="这几个分类里有几个价位：按分类挂主会把贵的那一档也挂上" data-testid="group-package-mixed">
-                {mixed.map((m) => `${m.category}（${m.prices.map((x) => formatYuan(x)).join(' / ')}）`).join('；')}。要按档位固定的，取消这个分类，在下面按价位点「这一档全挂主」或挑单个项目。
-              </Notice>
-            )}
-            <p className="text-[13px] font-semibold text-ink-2">单个项目（「挂主」主手牌付；「自付」就算在上面的分类里也自付）· 按分类、价位分档</p>
-            <Input value={find} onChange={(e) => setFind(e.target.value)} placeholder="搜项目名或分类" />
-            <ul className="scroll-thin max-h-56 overflow-y-auto rounded-md border border-line" data-testid="group-package-items">
-              {priceTiers(items).flatMap((tier) => [
-                <li key={`${tier.category}-${tier.price}`} className="flex items-center gap-2 bg-paper-2 px-3 py-1 text-[12.5px] font-semibold text-ink-2" data-testid="group-package-tier">
-                  <span className="flex-1">
-                    {tier.category} · {formatYuan(tier.price)} 一档（{tier.items.length} 项）
-                  </span>
-                  <Button size="sm" variant="ghost" onClick={() => coverTier(tier.items.map((i) => i.id))}>
-                    这一档全挂主
-                  </Button>
-                </li>,
-                ...tier.items.map((i) => (
-                  <li key={i.id} className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-[13px] last:border-0">
-                    <span className="flex-1 truncate">
-                      {i.name} <span className="num text-ink-3">{formatYuan(i.price)}</span>
-                    </span>
-                    <Button size="sm" variant={d.rules.includedItemIds.includes(i.id) ? 'primary' : 'ghost'} onClick={() => toggle('includedItemIds', i.id)}>
-                      挂主
-                    </Button>
-                    <Button size="sm" variant={d.rules.selfPayItemIds.includes(i.id) ? 'danger' : 'ghost'} onClick={() => toggle('selfPayItemIds', i.id)}>
-                      自付
-                    </Button>
-                  </li>
-                )),
-              ])}
-            </ul>
-          </div>
-        )}
         <Field label="备注" className="sm:col-span-2">
           <Input value={d.note} maxLength={200} onChange={(e) => set('note', e.target.value)} />
         </Field>

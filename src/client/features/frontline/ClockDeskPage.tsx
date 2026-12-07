@@ -36,7 +36,7 @@ import {
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import { spaceLabel } from '@shared/spaces';
 import { LEAVE_TYPE_LABELS, shiftTimeText, type LeaveType } from '@shared/technician-admin';
-import { CALL_TYPE_LABELS, gradeLabel, type CallType } from '@shared/technicians';
+import { CALL_TYPE_LABELS, gradeLabel, skillsLimited, skillsText, type CallType } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
@@ -219,7 +219,7 @@ export function ClockDeskPage() {
     t.name,
     t.nickname,
     kindOf(t),
-    ...(t.skills.length ? t.skills : ['全部']),
+    ...(skillsLimited(t) ? [...t.skills, ...t.skillItems.map((x) => x.name)] : ['全部']),
     TECH_FILTER_LABELS[stateOf(t)],
     genderText(t),
     gradeLabel(t.grade),
@@ -869,7 +869,7 @@ export function ClockDeskPage() {
         </>
       ),
     },
-    { key: 'skills', header: '会做', cellClassName: 'max-w-[180px] truncate text-ink-2', cell: (t) => (t.skills.length ? t.skills.join('、') : '全部') },
+    { key: 'skills', header: '会做', cellClassName: 'max-w-[180px] truncate text-ink-2', cell: (t) => (skillsLimited(t) ? skillsText(t) : '全部') },
     { key: 'shift', header: '班次', cellClassName: 'text-ink-2', cell: (t) => (t.restToday ? '今天排休' : (t.shiftToday?.name ?? '—')) },
     {
       key: 'state',
@@ -1091,7 +1091,7 @@ export function ClockDeskPage() {
                   {genderText(sel)} · {gradeLabel(sel.grade)}
                   {sel.rejectStreak ? <span className="font-semibold text-clay"> · {streakText(sel)}</span> : ''}
                 </li>
-                <li>会做：{sel.skills.length ? sel.skills.join('、') : '全部'}</li>
+                <li>会做：{skillsLimited(sel) ? skillsText(sel) : '全部'}</li>
                 {selSession && (
                   <li className="font-semibold text-ink">
                     {sel.busy?.status === 'serving' ? '在钟上' : '已派钟，还没到房'}：手牌 {selSession.tagCode} · {selSession.itemName}

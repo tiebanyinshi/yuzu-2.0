@@ -43,6 +43,8 @@ export interface CostCardOptions {
   /** 按岗位推出来的默认板块；推不出为空 */
   myBoard: CostBoard | null;
   canAll: boolean;
+  /** 能改参考价（供应链：「维护物料、供应商、部门档案」） */
+  canEditPrice: boolean;
 }
 
 export interface CostCardLine {
@@ -55,6 +57,10 @@ export interface CostCardLine {
   unitCostE4: number;
   costKnown: boolean;
   lineCents: number;
+  /** 第二批：物料现在的单价（每库存单位，1/10000 分）；现在还没有成本为空 */
+  currentUnitCostE4: number | null;
+  /** 按现在的单价算的这一行（分） */
+  currentLineCents: number;
 }
 
 export interface CostCard {
@@ -71,6 +77,8 @@ export interface CostCard {
   baseTotalCents: number;
   /** 有物料还没有成本（合计偏低） */
   costIncomplete: boolean;
+  /** 第二批：按原料现在的单价重算的合计（分）；与 baseTotalCents 不同就是涨了或跌了 */
+  currentTotalCents: number;
   createdById: number;
   createdBy: string;
   createdAt: string;
@@ -110,3 +118,82 @@ export function lineCostCents(qtyMilli: number, lossBp: number, unitCostE4: numb
 }
 
 export const cardStatus = (c: Pick<CostCard, 'issue' | 'voided'>): 'draft' | 'issued' | 'voided' => (c.voided ? 'voided' : c.issue ? 'issued' : 'draft');
+
+// ───────────────────────── 第二批：价格浮动 ─────────────────────────
+
+export type PriceChangeKind = 'initial' | 'ref_price' | 'avg_cost';
+export const PRICE_CHANGE_LABELS: Record<PriceChangeKind, string> = { initial: '起点', ref_price: '改参考价', avg_cost: '入库改了平均成本' };
+
+export interface PriceRow {
+  materialId: number;
+  code: string;
+  name: string;
+  category: string;
+  unit: string;
+  purchaseUnit: string;
+  /** 1 个采购单位 = 多少库存单位（千分之一） */
+  purchaseFactorMilli: number;
+  /** 参考价（分，每采购单位） */
+  refPriceCents: number | null;
+  /** 现在的折算单价（每库存单位，1/10000 分）；还没有成本为空 */
+  unitCostE4: number | null;
+  /** 最近一次变价（改参考价，或入库让单价变了；不含起点） */
+  lastChange: { at: string; oldCostE4: number | null; newCostE4: number | null } | null;
+  /** 近 30 天变了几次 */
+  changes30d: number;
+}
+
+export interface PricePoint {
+  at: string;
+  kind: PriceChangeKind;
+  costE4: number | null;
+  oldCostE4: number | null;
+  refCents: number | null;
+  by: string | null;
+}
+
+export interface PriceHistory {
+  material: PriceRow;
+  points: PricePoint[];
+}
+
+/** 涨跌（万分比）：没有前值或前值为 0 时为空 */
+export function changeBp(oldE4: number | null, newE4: number | null): number | null {
+  if (oldE4 === null || newE4 === null || oldE4 === 0) return null;
+  return Math.round(((newE4 - oldE4) * 10000) / oldE4);
+}
+
+// ───────────────────────── 第三批：管理者看板 ─────────────────────────
+
+export interface BoardCell {
+  count: number;
+  cents: number;
+}
+
+export interface CostBoardDay {
+  date: string;
+  byBoard: Record<CostBoard, BoardCell>;
+  totalCents: number;
+  count: number;
+  /** 比前一天（万分比）：前一天是 0 为空 */
+  changeBp: number | null;
+}
+
+export interface CostBoardReport {
+  from: string;
+  to: string;
+  days: CostBoardDay[];
+  totals: Record<CostBoard, BoardCell>;
+  totalCents: number;
+  count: number;
+  /** 已出单的成本（分，按出单时的快照） */
+  issuedCents: number;
+  /** 这段时间的卡按原料现价重算的合计（分）；与 totalCents 比就是原料涨跌带来的差 */
+  currentCents: number;
+}
+
+/** 两个合计比（万分比）；前值为 0 为空 */
+export function totalChangeBp(prev: number, cur: number): number | null {
+  if (prev === 0) return null;
+  return Math.round(((cur - prev) * 10000) / prev);
+}

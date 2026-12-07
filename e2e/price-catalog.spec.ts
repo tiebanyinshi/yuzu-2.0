@@ -65,7 +65,9 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
     });
     await root.getByTestId('price-catalog-preview').click();
     const result = root.getByTestId('price-catalog-preview-result');
-    await expect(result).toContainText('没有问题：8 项（表格应有 224 项）');
+    // 1206-03：门票两行跳过并提示（门票只在「门票」页配），不挡导入
+    await expect(result).toContainText('没有问题：6 项（表格应有 215 项）');
+    await expect(result.getByTestId('price-catalog-issues')).toContainText('「门票」这一行没有导入');
     await expect(result.getByTestId('price-catalog-issues')).toContainText('「蚝皇扣鲍鱼」暂无售价');
     await expect(result.getByTestId('price-count-massage')).toContainText('康疗 1/4');
     await root.getByTestId('price-catalog-apply').click();
@@ -73,8 +75,9 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
 
     // 条数对照与列表
     await expect(root.getByTestId('price-catalog-meta')).toContainText('草稿不参与开单');
-    await expect(root.getByTestId('price-count-total')).toContainText('8');
-    await expect(root.getByTestId('price-catalog-shown')).toContainText('共 9 项');
+    await expect(root.getByTestId('price-count-total')).toContainText('6');
+    await expect(root.getByTestId('price-catalog-shown')).toContainText('共 7 项');
+    await expect(root.getByTestId('price-catalog-moved')).toContainText('「价目与套餐 → 门票」');
     // 只看按摩、康疗板块
     await root.getByRole('radio', { name: '按摩及助浴' }).click();
     await root.getByTestId('price-catalog-section').selectOption('康疗');
@@ -213,6 +216,8 @@ test.describe('价目表录入 第四批：对接收银项目', () => {
     }
     const links = root.getByTestId('price-links');
     await expect(links).toBeVisible();
+    // 1206-03：切换生效时已自动对上 / 建好收银项目，默认只列没同步上的；改对接到「全部」里
+    await links.getByRole('radio', { name: '全部' }).click();
 
     // 对接：新建一个收银项目（名称每次不同），把价目表的「台球」对上它；它的价换成价目表的 ¥39.00
     const name = `演练台球${Date.now() % 100000}`;
@@ -285,8 +290,8 @@ test.describe('价目表模板替换（店主 2026-11-24）：各模块单独导
     await expect(root.getByTestId('price-catalog-done')).toContainText('房间价格已导入草稿');
     const after = await (await page.request.get(`/api/admin/price-catalog/sets/${(await (await page.request.get('/api/admin/price-catalog')).json()).draft.id}`)).json();
     expect(after.entries.find((e: { name: string }) => e.name === 'spa房').priceCents).toBe(42900);
-    // 别的表照原样：门店、娱乐、零点、按摩都还在
-    for (const name of ['12H 不含餐', '台球', '生滚牛肉粥', '古法中式']) expect(after.entries.some((e: { name: string }) => e.name === name)).toBe(true);
+    // 别的表照原样：门店（服务费）、娱乐、零点、按摩都还在
+    for (const name of ['服务费', '台球', '生滚牛肉粥', '古法中式']) expect(after.entries.some((e: { name: string }) => e.name === name)).toBe(true);
     // 按模板格式导出的几个入口
     await expect(root.getByTestId('price-catalog-export-sheets')).toBeVisible();
     await expect(root.getByTestId('price-export-dish')).toHaveAttribute('href', /export-sheets\?sheet=dish/);

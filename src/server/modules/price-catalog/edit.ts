@@ -18,7 +18,9 @@ import {
   PRICE_VARIANTS_MAX,
   PRICE_CHANGE_LABELS,
   PRICE_KIND_LABELS,
+  PRICE_MOVED_HINT,
   PRICE_SHEET_KINDS,
+  priceKindMoved,
   PRICE_SHEET_NAMES,
   PRICE_SHEETS,
   countMismatches,
@@ -219,6 +221,7 @@ async function logChange(
 
 export async function createPriceEntry(deps: Deps, setId: number, raw: unknown, ctx: OpContext): Promise<PriceCatalogEntry> {
   const f = parse(CreateInput, raw);
+  if (priceKindMoved(f.kind)) throw unprocessable('PRICE_INVALID', PRICE_MOVED_HINT);
   if (!PRICE_SHEET_KINDS[f.sheet].includes(f.kind)) throw unprocessable('PRICE_INVALID', `${PRICE_SHEET_NAMES[f.sheet]}里不能新增「${PRICE_KIND_LABELS[f.kind]}」`);
   return deps.sql.begin(async (tx) => {
     const again = await replayed(tx, f.opKey);
@@ -300,6 +303,8 @@ export async function setPriceEntryActive(deps: Deps, entryId: number, raw: unkn
     if (again) return again;
     const { set, before } = await lockEntry(tx, entryId, f.version);
     if (before.active === f.active) return before;
+    // 门票、夜间票、餐票（1206-03）不在价目表里管：读条目时已略过，这里只防旧页面把它启用回来（停用照常）
+    if (f.active && priceKindMoved(before.kind)) throw unprocessable('PRICE_INVALID', PRICE_MOVED_HINT);
     if (f.active) await assertUniqueName(tx, set.id, { ...before, active: true }, entryId);
     await tx`UPDATE price_catalog_entries SET active = ${f.active}, version = version + 1, updated_at = now() WHERE id = ${entryId}`;
     const after = await readEntry(tx, entryId);

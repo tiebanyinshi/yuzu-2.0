@@ -35,8 +35,6 @@ export interface PriceAuditReport {
   standardOnDual: PriceAuditItem[];
   /** 只列出：价目表里在用、收银项目却停用了的 */
   linkedButInactive: PriceAuditItem[];
-  /** 只列出：价目表的门票价与「门票」票种对不上（票价要在 价目与套餐 → 门票 里照价目表改） */
-  ticketTypeMismatch: string[];
   /** 「开单即占用」规则在用的项目，不停用 */
   protectedIds: number[];
   /** --apply 时实际停用了几个 */
@@ -98,9 +96,8 @@ export async function priceAudit(sql: Sql, opts: { apply: boolean; staffId: numb
       const linked = live.filter((i) => i.linkKey !== null);
       const linkedByName = new Map(linked.map((i) => [nameKey(i.name), i]));
 
-      // 价目表建的门票项目：按它的价目表条目认（门票、夜间票）；条目已不在生效的那份里的，按价目表建门票时用的类别「入场」认
-      const isTicketKind = (k: string | undefined) => k === 'ticket' || k === 'night_ticket';
-      const ticketItems = live.filter((i) => i.catalogManaged && (isTicketKind(entryByKey.get(i.catalogKey ?? '')?.kind) || (!entryByKey.has(i.catalogKey ?? '') && i.category === '入场')));
+      // 价目表建的门票项目：1206-03 起门票、夜间票不在价目表里管（读条目时略过），条目不在生效的那份里，按价目表建门票时用的类别「入场」认
+      const ticketItems = live.filter((i) => i.catalogManaged && !entryByKey.has(i.catalogKey ?? '') && i.category === '入场');
       const duplicates = live
         .filter((i) => i.linkKey === null && !ticketItems.includes(i))
         .flatMap((i) => {
@@ -115,15 +112,7 @@ export async function priceAudit(sql: Sql, opts: { apply: boolean; staffId: numb
       });
       const linkedButInactive = items.filter((i) => !i.active && i.linkKey !== null && entryByKey.get(i.linkKey)?.active && !i.isDish);
 
-      // 门票：价目表「门店价格」里不含餐的 12H / 24H 与默认票种的两档价比一比（含餐、夜间票票种对应由店主在门票页里定）
-      const ticketTypeMismatch: string[] = [];
-      const tickets = entries.filter((e) => e.kind === 'ticket' && e.active && !e.includesMeal && e.priceCents !== null);
-      const t12 = tickets.find((e) => e.durationMinutes === 720)?.priceCents ?? null;
-      const t24 = tickets.find((e) => e.durationMinutes === 1440)?.priceCents ?? null;
-      const [def] = await tx<{ name: string; price12h: number; price24h: number }[]>`
-        SELECT name, price_12h, price_24h FROM ticket_types WHERE is_default AND active LIMIT 1`;
-      if (def && t12 !== null && Number(def.price12h) !== t12) ticketTypeMismatch.push(`默认票种「${def.name}」12 小时 ${Number(def.price12h) / 100} 元，价目表不含餐 12H ${t12 / 100} 元`);
-      if (def && t24 !== null && Number(def.price24h) !== t24) ticketTypeMismatch.push(`默认票种「${def.name}」24 小时 ${Number(def.price24h) / 100} 元，价目表不含餐 24H ${t24 / 100} 元`);
+      // 门票票价与价目表的比对（8.1.34）1206-03 起去掉：门票只在「门票」页配，价目表里没有门票了
 
       let deactivated = 0;
       const toOff = [...flagged].filter((id) => !protectedIds.has(id)).sort((a, b) => a - b);
@@ -154,7 +143,6 @@ export async function priceAudit(sql: Sql, opts: { apply: boolean; staffId: numb
         unlinked: unlinked.map(view),
         standardOnDual: standardOnDual.map(view),
         linkedButInactive: linkedButInactive.map(view),
-        ticketTypeMismatch,
         protectedIds: [...protectedIds].sort((a, b) => a - b),
         deactivated,
       };

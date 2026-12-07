@@ -20,7 +20,7 @@ import type { useFrontdeskOp } from '../frontdesk/pending';
 import { roomOrderTarget } from './roomOutlets';
 import type { useAsk } from './deskKit';
 import { cartText, orderLinesOf, type CartLine as Line } from './roomDeskMerge';
-import { askNote, askTag, askTier, byTechNo, cantServe, dispatchable, dualTierOf, priceFor, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';
+import { askNote, askTag, askTier, byTechNo, canDo, cantServe, dispatchable, dualTierOf, priceFor, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';
 
 export interface ExtrasCtx {
   kit: ReturnType<typeof useAsk>;
@@ -271,7 +271,10 @@ export function useRoomExtras(c: ExtrasCtx) {
     const tv = await kit.askFor({
       title: `补单 · ${item.name} · 哪位技师做的`,
       prompt: '按数字键选，或敲工号（补单不动排位）',
-      options: techs.slice(0, 9).map((t) => ({ label: techLabel(t), sub: cantServe(t, item, rules, dualTier) ?? (dispatchable(t) ? '在牌上' : '不在牌上'), value: String(t.id) })),
+      options: techs
+        .filter(canDo(item, rules, dualTier))
+        .slice(0, 9)
+        .map((t) => ({ label: techLabel(t), sub: dispatchable(t) ? '在牌上' : '不在牌上', value: String(t.id) })),
       placeholder: '工号',
     });
     if (!tv) return;

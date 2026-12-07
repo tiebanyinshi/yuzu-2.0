@@ -135,12 +135,14 @@ describe('加钟换别的项目：档次与单价（照旧版加钟框）', () =
     ]);
     expect(extendPrice(old, tech('premium'), rules(true), null).unit).toBeNull();
   });
-  it('1205-10：标准技师加钟换成只有专业、资深两档的项目，按专业价', () => {
+  // 1205-10 原来按专业价（RD10）；店主 2026-12-06（1206-04，RE04）改为标准技师做不了只有专业、优选两档的项目
+  it('1206-04：标准技师加钟换成只有专业、优选两档的项目：没有这一档，单价为空（页面拦下）', () => {
     const dual = item([
       { tier: 'professional', price: 12800 },
       { tier: 'premium', price: 16800 },
     ]);
-    expect(extendPrice(dual, tech('standard'), rules(true), null)).toEqual({ tier: 'professional', unit: 12800, sendTier: undefined });
+    expect(extendPrice(dual, tech('standard'), rules(true), null)).toEqual({ tier: 'standard', unit: null, sendTier: undefined });
+    expect(extendPrice(dual, tech('professional'), rules(true), null)).toEqual({ tier: 'professional', unit: 12800, sendTier: undefined });
   });
 });
 

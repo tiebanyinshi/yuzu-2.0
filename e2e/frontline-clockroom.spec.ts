@@ -162,6 +162,7 @@ function fakeTech(id: number, techNo: string, p: Partial<BoardTechnician>): Boar
     gender: 'male',
     grade: 'standard',
     skills: [],
+    skillItems: [],
     active: true,
     sortOrder: 0,
     note: '',

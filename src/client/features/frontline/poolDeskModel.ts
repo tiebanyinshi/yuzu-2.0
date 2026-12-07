@@ -69,9 +69,9 @@ export const isFree = (t: FreeTech) => t.state === 'on' && t.listed !== false &&
  * 轮到谁（第三步直接回车按轮钟派给他）：这一队排位里第一位空闲、会做这个项目的。
  * 和服务端派轮钟的核对同一个算法（clockroom.ts：同工种、在岗、不在钟上、没停牌、没约、canServe），轮不到的服务端会拦下并说该派谁
  */
-export function rotationPick<T extends Pick<BoardTechnician, 'position' | 'skills' | 'grade' | 'active'> & FreeTech>(
+export function rotationPick<T extends Pick<BoardTechnician, 'position' | 'skills' | 'skillItems' | 'grade' | 'active'> & FreeTech>(
   list: readonly T[],
-  item: Pick<ServiceItem, 'category' | 'prices'> | null,
+  item: Pick<ServiceItem, 'id' | 'category' | 'prices'> | null,
   tierByGrade: boolean,
 ): T | null {
   return [...list].filter((t) => t.position !== null && isFree(t) && (!item || !canServe(t, item, tierByGrade))).sort((a, b) => a.position! - b.position!)[0] ?? null;

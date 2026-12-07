@@ -20,6 +20,9 @@ import {
   GROUP_PHONE_PATTERN,
   MAX_GROUP_SIZE,
   MAX_IMPORT_ROWS,
+  MAX_PACKAGE_LINES,
+  MAX_PACKAGE_QTY,
+  quotaTotal,
   MAX_SIGNATURE_PATH,
   SIGNATURE_PATH_PATTERN,
   SIGNATURE_SIZE,
@@ -31,7 +34,9 @@ import {
   type GroupPackage,
   type GroupPackageOptions,
   type GroupPayMode,
+  type GroupQuotaLine,
 } from '@shared/group-reception';
+import { lineName, PRICE_TIERS, PRICE_TIER_LABELS, sortTiers, type PriceTier } from '@shared/catalog';
 import { can } from '@shared/permissions';
 import { guard, guardAny } from '../../auth/guard';
 import { isUniqueViolation, type Db, type Fragment, type Tx } from '../../db';
@@ -44,6 +49,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { businessDate, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
 import { derivedKey } from './guest-tx';
 import { teamCardOf } from './group-team-card';
+import { pricesColumn } from '../pricing';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 
@@ -61,6 +67,14 @@ const normRules = (r: z.output<typeof RulesInput>): GroupCoverRules => ({
   selfPayItemIds: [...new Set(r.selfPayItemIds)].sort((a, b) => a - b),
 });
 
+/** 套餐清单的一行（1206-10）：页面只发种类、编号、档位、数量；名字与单价由服务端按价目表填 */
+const LineInput = z.object({
+  kind: z.enum(['ticket', 'item'], '清单的一行要么是门票、要么是项目'),
+  refId: z.number().int().positive(),
+  tier: z.enum(PRICE_TIERS).nullable().default(null),
+  qty: z.number('请填数量').int('数量要是整数').min(1, '数量至少 1').max(MAX_PACKAGE_QTY, `数量最多 ${MAX_PACKAGE_QTY}`),
+});
+
 export const PackageInput = z.object({
   code: z.string('请填写套餐编号').trim().regex(GROUP_PACKAGE_CODE_PATTERN, '套餐编号 1–16 位：字母、数字、- 或 _'),
   name: z.string('请填写套餐名称').trim().min(1, '请填写套餐名称').max(32, '套餐名称最多 32 个字'),
@@ -70,6 +84,8 @@ export const PackageInput = z.object({
   perPersonPriceCents: z.number().int().min(0).max(100_000_000).nullable().default(null),
   note: z.string().trim().max(200, '备注最多 200 字').default(''),
   active: z.boolean().default(true),
+  /** 套餐清单（1206-10）：带了就存成清单套餐（上面的票种、rules、每人参考价不看，按清单定）；升级前的页面不带，照旧 */
+  lines: z.array(LineInput).min(1, '清单是空的：至少加一张门票或一个项目').max(MAX_PACKAGE_LINES, `清单最多 ${MAX_PACKAGE_LINES} 行`).optional(),
 });
 
 const teamName = z.string('请填写团队名称').trim().min(1, '请填写团队名称').max(32, '团队名称最多 32 个字');
@@ -145,6 +161,73 @@ const ImportInput = z.object({
 
 // ───────────────────────── 套餐 ─────────────────────────
 
+type QuotaInput = Pick<GroupQuotaLine, 'kind' | 'refId' | 'tier' | 'qty'> & Partial<Pick<GroupQuotaLine, 'name' | 'unitCents'>>;
+
+/**
+ * 按现在的价目表给套餐清单填名字与单价（分；门票按 12 小时档，项目按所选档位；只有一个价的项目不看档位），顺序不变（1206-10）。
+ * strict（存套餐时）：不存在、停用、没有这一档、多档项目没选档、同一张票 / 同一个项目同一档写了两行的都拒绝；
+ * 不 strict（列套餐、按套餐建预订时）：对不上的照存的时候那一份（项目停用了、价目改了档也能把预订建出来，结账照账单算）
+ */
+async function quotaOf(db: Db, lines: readonly QuotaInput[], strict: boolean): Promise<GroupQuotaLine[]> {
+  const ticketIds = [...new Set(lines.filter((l) => l.kind === 'ticket').map((l) => l.refId))];
+  const itemIds = [...new Set(lines.filter((l) => l.kind === 'item').map((l) => l.refId))];
+  const tickets = ticketIds.length
+    ? await db<{ id: number; name: string; active: boolean; price12h: number }[]>`SELECT id, name, active, price_12h FROM ticket_types WHERE id IN ${db(ticketIds)}`
+    : [];
+  const items = itemIds.length
+    ? await db<{ id: number; name: string; active: boolean; prices: { tier: PriceTier; price: number }[] }[]>`
+        SELECT i.id, i.name, i.active, ${pricesColumn(db)} AS prices FROM service_items i WHERE i.id IN ${db(itemIds)}`
+    : [];
+  const bad = (why: string) => {
+    throw unprocessable('PACKAGE_LINE_INVALID', why);
+  };
+  const seen = new Set<string>();
+  return lines.map((l): GroupQuotaLine => {
+    const stored = (): GroupQuotaLine => ({ kind: l.kind, refId: l.refId, tier: l.tier, name: l.name ?? (l.kind === 'ticket' ? '门票' : '项目'), qty: l.qty, unitCents: l.unitCents ?? 0 });
+    let line: GroupQuotaLine | null = null;
+    if (l.kind === 'ticket') {
+      const t = tickets.find((x) => Number(x.id) === l.refId);
+      if (t && (t.active || !strict)) line = { kind: 'ticket', refId: l.refId, tier: null, name: t.name, qty: l.qty, unitCents: Number(t.price12h) };
+      else if (strict) bad(t ? `票种「${t.name}」已停用，从清单里拿掉或换一种` : '清单里有一种门票已经不在了，请刷新后重新选');
+    } else {
+      const it = items.find((x) => Number(x.id) === l.refId);
+      const prices = it ? sortTiers(it.prices.map((p) => ({ tier: p.tier, price: Number(p.price) }))) : [];
+      const tier = prices.length === 1 ? prices[0]!.tier : l.tier;
+      const price = prices.find((p) => p.tier === tier);
+      if (it && price && (it.active || !strict)) line = { kind: 'item', refId: l.refId, tier, name: lineName(it.name, prices, tier!), qty: l.qty, unitCents: price.price };
+      else if (strict) {
+        if (!it) bad('清单里有一个项目已经不在了，请刷新后重新选');
+        else if (!it.active) bad(`项目「${it.name}」已停用，从清单里拿掉或换一个`);
+        else bad(tier ? `项目「${it.name}」没有${PRICE_TIER_LABELS[tier]}档价格，换一档` : `项目「${it.name}」有几档价格，选一档`);
+      }
+    }
+    const out = line ?? stored();
+    const key = `${out.kind}:${out.refId}:${out.tier ?? ''}`;
+    if (strict && seen.has(key)) bad(`清单里「${out.name}」写了两行，改数量就行`);
+    seen.add(key);
+    return out;
+  });
+}
+
+/** 存着的清单（jsonb）读出来：格式不对的行不认 */
+const storedQuota = (raw: unknown): QuotaInput[] | null =>
+  Array.isArray(raw)
+    ? raw.flatMap((x: Partial<GroupQuotaLine>) =>
+        (x?.kind === 'ticket' || x?.kind === 'item') && Number(x.refId) > 0 && Number(x.qty) > 0
+          ? [
+              {
+                kind: x.kind,
+                refId: Number(x.refId),
+                tier: (PRICE_TIERS as readonly string[]).includes(x.tier ?? '') ? x.tier! : null,
+                qty: Number(x.qty),
+                name: String(x.name ?? ''),
+                unitCents: Number(x.unitCents ?? 0),
+              },
+            ]
+          : [],
+      )
+    : null;
+
 interface PackageRow {
   id: number;
   code: string;
@@ -161,9 +244,24 @@ interface PackageRow {
   active: boolean;
   updatedAt: string;
   updatedByName: string;
+  lines: unknown;
 }
 
-const toPackage = (r: PackageRow): GroupPackage => ({
+const toPackage = (r: PackageRow, quota: GroupQuotaLine[] | null): GroupPackage => {
+  const base = toOldPackage(r);
+  if (!quota) return base;
+  const ticket = quota.find((l) => l.kind === 'ticket') ?? null;
+  return {
+    ...base,
+    ticketTypeId: ticket?.refId ?? null,
+    ticketTypeName: ticket?.name ?? null,
+    rules: { ...EMPTY_COVER_RULES, lines: quota },
+    perPersonPriceCents: quotaTotal(quota),
+    listed: true,
+  };
+};
+
+const toOldPackage = (r: PackageRow): GroupPackage => ({
   id: Number(r.id),
   code: r.code,
   name: r.name,
@@ -176,27 +274,52 @@ const toPackage = (r: PackageRow): GroupPackage => ({
   active: r.active,
   updatedAt: r.updatedAt,
   updatedByName: r.updatedByName,
+  listed: false,
 });
+
+/** 一批套餐的清单按现在的价目表一起算（列套餐、按套餐建预订用，不 strict） */
+async function currentQuotas(db: Db, rows: readonly { lines: unknown }[]): Promise<(GroupQuotaLine[] | null)[]> {
+  const stored = rows.map((r) => storedQuota(r.lines));
+  const flat = await quotaOf(
+    db,
+    stored.flatMap((x) => x ?? []),
+    false,
+  );
+  let at = 0;
+  return stored.map((x) => {
+    if (!x) return null;
+    const part = flat.slice(at, at + x.length);
+    at += x.length;
+    return part;
+  });
+}
 
 export async function listPackages(db: Db, all: boolean): Promise<GroupPackage[]> {
   const rows = await db<PackageRow[]>`
     SELECT p.id, p.code, p.name, p.ticket_type_id, tt.name AS ticket_type_name, p.default_pay_mode, p.cover_ticket,
            p.included_item_ids, p.included_categories, p.self_pay_item_ids, p.per_person_price_cents, p.note, p.active,
-           p.updated_at, s.display_name AS updated_by_name
+           p.updated_at, s.display_name AS updated_by_name, p.lines
     FROM group_packages p LEFT JOIN ticket_types tt ON tt.id = p.ticket_type_id JOIN staff s ON s.id = p.updated_by
     WHERE p.store_id = ${currentStoreId()} ${all ? db`` : db`AND p.active`}
     ORDER BY p.active DESC, p.code`;
-  return rows.map(toPackage);
+  const quotas = await currentQuotas(db, rows);
+  return rows.map((r, i) => toPackage(r, quotas[i]!));
 }
 
 export async function packageOptions(db: Db): Promise<GroupPackageOptions> {
-  const items = await db<{ id: number; name: string; category: string; price: number }[]>`
-    SELECT id, name, category, price FROM service_items WHERE active ORDER BY category, price, sort_order, id`;
-  const ticketTypes = await db<{ id: number; name: string }[]>`SELECT id, name FROM ticket_types WHERE active ORDER BY sort_order, id`;
+  const items = await db<{ id: number; name: string; category: string; price: number; prices: { tier: PriceTier; price: number }[] }[]>`
+    SELECT i.id, i.name, i.category, i.price, ${pricesColumn(db)} AS prices FROM service_items i WHERE i.active ORDER BY i.category, i.price, i.sort_order, i.id`;
+  const ticketTypes = await db<{ id: number; name: string; price12h: number }[]>`SELECT id, name, price_12h FROM ticket_types WHERE active ORDER BY sort_order, id`;
   return {
-    items: items.map((x) => ({ id: Number(x.id), name: x.name, category: x.category, price: Number(x.price) })),
+    items: items.map((x) => ({
+      id: Number(x.id),
+      name: x.name,
+      category: x.category,
+      price: Number(x.price),
+      prices: sortTiers(x.prices.map((p) => ({ tier: p.tier, price: Number(p.price) }))),
+    })),
     categories: [...new Set(items.map((x) => x.category).filter(Boolean))],
-    ticketTypes: ticketTypes.map((t) => ({ id: Number(t.id), name: t.name })),
+    ticketTypes: ticketTypes.map((t) => ({ id: Number(t.id), name: t.name, price12h: Number(t.price12h) })),
   };
 }
 
@@ -209,30 +332,37 @@ async function assertTicketType(tx: Tx, id: number | null) {
 
 export async function savePackage(deps: Deps, id: number | null, raw: unknown, ctx: OpContext): Promise<GroupPackage[]> {
   const input = parse(PackageInput, raw);
-  const rules = normRules(input.rules);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
-    await assertTicketType(tx, input.ticketTypeId);
+    // 清单套餐（1206-10）：票种、每人价按清单定，旧的「主手牌付哪些」清空（清单就是主手牌付的）
+    const quota = input.lines ? await quotaOf(tx, input.lines, true) : null;
+    const rules = quota ? EMPTY_COVER_RULES : normRules(input.rules);
+    const ticketTypeId = quota ? (quota.find((l) => l.kind === 'ticket')?.refId ?? null) : input.ticketTypeId;
+    const perPerson = quota ? quotaTotal(quota) : input.perPersonPriceCents;
+    if (!quota) await assertTicketType(tx, ticketTypeId);
     const at = ctx.at ?? new Date();
     let refId = id;
     try {
       if (id === null) {
         const [row] = await tx<{ id: number }[]>`
           INSERT INTO group_packages (code, name, ticket_type_id, default_pay_mode, cover_ticket, included_item_ids, included_categories, self_pay_item_ids,
-                                      per_person_price_cents, note, active, created_by, created_at, updated_by, updated_at)
-          VALUES (${input.code}, ${input.name}, ${input.ticketTypeId}, ${input.defaultPayMode}, ${rules.coverTicket}, ${rules.includedItemIds}::bigint[],
-                  ${rules.includedCategories}::text[], ${rules.selfPayItemIds}::bigint[], ${input.perPersonPriceCents}, ${input.note}, ${input.active},
-                  ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
+                                      per_person_price_cents, note, active, lines, created_by, created_at, updated_by, updated_at)
+          VALUES (${input.code}, ${input.name}, ${ticketTypeId}, ${input.defaultPayMode}, ${rules.coverTicket}, ${rules.includedItemIds}::bigint[],
+                  ${rules.includedCategories}::text[], ${rules.selfPayItemIds}::bigint[], ${perPerson}, ${input.note}, ${input.active},
+                  ${quota ? tx.json(quota as never) : null}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
           RETURNING id`;
         refId = Number(row!.id);
       } else {
-        const [cur] = await tx<{ id: number }[]>`SELECT id FROM group_packages WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+        const [cur] = await tx<{ id: number; listed: boolean }[]>`
+          SELECT id, lines IS NOT NULL AS listed FROM group_packages WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
         if (!cur) throw notFound('套餐不存在，请刷新');
+        // 升级前打开的页面不带清单：别把清单套餐改回旧规则
+        if (cur.listed && !quota) throw conflict('STALE_PAGE', '这个套餐已经是清单了，页面是旧版的：请刷新页面后再改');
         await tx`
-          UPDATE group_packages SET code = ${input.code}, name = ${input.name}, ticket_type_id = ${input.ticketTypeId}, default_pay_mode = ${input.defaultPayMode},
+          UPDATE group_packages SET code = ${input.code}, name = ${input.name}, ticket_type_id = ${ticketTypeId}, default_pay_mode = ${input.defaultPayMode},
                  cover_ticket = ${rules.coverTicket}, included_item_ids = ${rules.includedItemIds}::bigint[], included_categories = ${rules.includedCategories}::text[],
-                 self_pay_item_ids = ${rules.selfPayItemIds}::bigint[], per_person_price_cents = ${input.perPersonPriceCents}, note = ${input.note},
-                 active = ${input.active}, updated_by = ${ctx.actor.id}, updated_at = ${at}
+                 self_pay_item_ids = ${rules.selfPayItemIds}::bigint[], per_person_price_cents = ${perPerson}, note = ${input.note},
+                 active = ${input.active}, lines = ${quota ? tx.json(quota as never) : null}, updated_by = ${ctx.actor.id}, updated_at = ${at}
           WHERE id = ${id}`;
       }
     } catch (e) {
@@ -244,7 +374,7 @@ export async function savePackage(deps: Deps, id: number | null, raw: unknown, c
       action: 'group_package_saved',
       targetType: 'group_package',
       targetId: refId!,
-      detail: { ...input, rules },
+      detail: { ...input, rules, ...(quota ? { lines: quota, perPersonPriceCents: perPerson } : {}) },
       ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
@@ -281,12 +411,17 @@ interface BookingRow {
   closeReason: string | null;
 }
 
-export const rulesOf = (r: Partial<GroupCoverRules> | null | undefined): GroupCoverRules => ({
-  coverTicket: r?.coverTicket ?? true,
-  includedItemIds: (r?.includedItemIds ?? []).map(Number),
-  includedCategories: r?.includedCategories ?? [],
-  selfPayItemIds: (r?.selfPayItemIds ?? []).map(Number),
-});
+export const rulesOf = (r: Partial<GroupCoverRules> | null | undefined): GroupCoverRules => {
+  const lines = storedQuota(r?.lines);
+  return {
+    coverTicket: r?.coverTicket ?? true,
+    includedItemIds: (r?.includedItemIds ?? []).map(Number),
+    includedCategories: r?.includedCategories ?? [],
+    selfPayItemIds: (r?.selfPayItemIds ?? []).map(Number),
+    // 清单套餐抄来的（1206-10）：名字、单价是建预订时的
+    ...(lines ? { lines: lines.map((l) => ({ kind: l.kind, refId: l.refId, tier: l.tier, name: l.name ?? '', qty: l.qty, unitCents: l.unitCents ?? 0 })) } : {}),
+  };
+};
 
 const toSummary = (r: BookingRow): GroupBookingSummary => ({
   id: Number(r.id),
@@ -472,18 +607,24 @@ async function resolvePackage(tx: Tx, id: number | null) {
       includedItemIds: number[];
       includedCategories: string[];
       selfPayItemIds: number[];
+      lines: unknown;
     }[]
   >`
-    SELECT id, name, active, ticket_type_id, default_pay_mode, cover_ticket, included_item_ids, included_categories, self_pay_item_ids
+    SELECT id, name, active, ticket_type_id, default_pay_mode, cover_ticket, included_item_ids, included_categories, self_pay_item_ids, lines
     FROM group_packages WHERE id = ${id} AND store_id = ${currentStoreId()}`;
   if (!p) throw unprocessable('PACKAGE_NOT_FOUND', '选的套餐不存在，请刷新后重选');
+  // 清单套餐（1206-10）：按现在的价目表抄一份（预订建好以后就不再变）
+  const [quota] = await currentQuotas(tx, [p]);
   return {
     id: Number(p.id),
     name: p.name,
     active: p.active,
     ticketTypeId: p.ticketTypeId === null ? null : Number(p.ticketTypeId),
     payMode: p.defaultPayMode,
-    rules: rulesOf({ coverTicket: p.coverTicket, includedItemIds: p.includedItemIds, includedCategories: p.includedCategories, selfPayItemIds: p.selfPayItemIds }),
+    listed: !!quota,
+    rules: quota
+      ? { ...EMPTY_COVER_RULES, lines: quota }
+      : rulesOf({ coverTicket: p.coverTicket, includedItemIds: p.includedItemIds, includedCategories: p.includedCategories, selfPayItemIds: p.selfPayItemIds }),
   };
 }
 
@@ -519,7 +660,8 @@ async function insertBooking(tx: Tx, b: NewBooking, ctx: OpContext, at: Date): P
   await assertTicketType(tx, ticketTypeId);
   await assertButler(tx, b.butlerId);
   const payMode = b.payMode ?? pkg?.payMode ?? 'all_master';
-  const rules = b.rules ?? pkg?.rules ?? EMPTY_COVER_RULES;
+  // 清单套餐（1206-10）照套餐抄（服务端按价目表算的那一份，页面发来的不认）；旧套餐照旧
+  const rules = pkg?.listed ? pkg.rules : (b.rules ?? pkg?.rules ?? EMPTY_COVER_RULES);
   const bookingNo = await nextDocNo(tx, 'group_booking', 'TD', b.businessDate);
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO group_bookings (booking_no, business_date, team_name, leader_name, leader_phone, expected_count, package_id, ticket_type_id, pay_mode,
@@ -574,19 +716,27 @@ export async function createBooking(deps: Deps, raw: unknown, ctx: OpContext): P
 /** 改预订：还没发牌的什么都能改；发过牌的买单方式、套餐、票种不能改（同行组已照它记下），人数不能少于已发的 */
 export async function updateBooking(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<GroupBookingDetail> {
   const input = parse(UpdateBookingInput, raw);
-  const rules = normRules(input.rules);
+  let rules = normRules(input.rules);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const b = await lockGroupBooking(tx, id);
     if (b.status === 'completed' || b.status === 'cancelled') throw conflict('GROUP_BOOKING_CLOSED', `这张预订${b.status === 'completed' ? '已结束接待' : '已取消'}，不能再改`);
     const [cur] = await tx<{ packageId: number | null; ticketTypeId: number | null }[]>`SELECT package_id, ticket_type_id FROM group_bookings WHERE id = ${id}`;
+    const curPackageId = cur!.packageId === null ? null : Number(cur!.packageId);
+    const pkgNow = await resolvePackage(tx, input.packageId);
     const issued = await issuedCountOf(tx, id);
+    // 清单套餐（1206-10；页面发来的规则不认）：还是这个套餐、预订上已经抄了清单的照旧用抄好的那一份；换了套餐的、还没发牌的照套餐现在的清单抄；
+    // 发过牌以后套餐才改成清单的，照旧按当初抄的规则（页面发来的就是那一份，下面「发过牌不能改」照常核对）
+    if (pkgNow?.listed) {
+      if (input.packageId === curPackageId && b.rules.lines) rules = b.rules;
+      else if (input.packageId !== curPackageId || issued === 0) rules = pkgNow.rules;
+    }
     const at = ctx.at ?? new Date();
     if (issued > 0) {
       const same =
         input.payMode === b.payMode &&
         JSON.stringify(rules) === JSON.stringify(b.rules) &&
-        (input.packageId ?? null) === (cur!.packageId === null ? null : Number(cur!.packageId)) &&
+        (input.packageId ?? null) === curPackageId &&
         (input.ticketTypeId ?? null) === (cur!.ticketTypeId === null ? null : Number(cur!.ticketTypeId));
       if (!same) throw conflict('GROUP_BOOKING_ISSUED', '已经发过牌，买单方式、套餐、票种不能再改（同行组已照它记下）；只改人数、负责人、特殊要求');
       if (input.businessDate !== b.businessDate) throw conflict('GROUP_BOOKING_ISSUED', '已经发过牌，日期不能再改');
@@ -594,8 +744,7 @@ export async function updateBooking(deps: Deps, id: number, raw: unknown, ctx: O
     } else {
       const today = await businessDate(tx, deps, at);
       if (input.businessDate < today) throw badRequest('不能改到今天以前');
-      const pkg = await resolvePackage(tx, input.packageId);
-      if (pkg && !pkg.active && pkg.id !== (cur!.packageId === null ? null : Number(cur!.packageId))) throw unprocessable('PACKAGE_INACTIVE', `套餐「${pkg.name}」已停用，请换一个`);
+      if (pkgNow && !pkgNow.active && pkgNow.id !== curPackageId) throw unprocessable('PACKAGE_INACTIVE', `套餐「${pkgNow.name}」已停用，请换一个`);
       await assertTicketType(tx, input.ticketTypeId);
     }
     await assertButler(tx, input.butlerId);

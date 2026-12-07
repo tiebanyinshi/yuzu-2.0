@@ -4,6 +4,58 @@
 
 import type { PriceCatalogEntry } from './price-catalog';
 
+/**
+ * 门票（1206-03 起不在价目表里管，只在「价目与套餐 → 门票」配）：试算里每个票种的 12 小时、24 小时档各算一项，与价目表的项目一起搜、一起算。
+ * 停用的、这一档是 0 元（免票）的不列。id 用负数，与价目表的条目分开
+ */
+export function ticketQuoteEntries(types: readonly { id: number; name: string; price12h: number; price24h: number; active: boolean }[]): PriceCatalogEntry[] {
+  const out: PriceCatalogEntry[] = [];
+  for (const t of types) {
+    if (!t.active) continue;
+    for (const [hours, cents] of [
+      [12, t.price12h],
+      [24, t.price24h],
+    ] as const) {
+      if (!(cents > 0)) continue;
+      out.push({
+        id: -(t.id * 2 + (hours === 24 ? 1 : 0)),
+        sheet: 'store',
+        kind: 'ticket',
+        section: '门票',
+        category: '门票',
+        code: '',
+        name: `${t.name} ${hours} 小时`,
+        priceMode: 'single',
+        priceCents: cents,
+        price2Cents: null,
+        rateBp: null,
+        unit: '张',
+        durationMinutes: hours * 60,
+        extraPriceCents: null,
+        extraMinutes: null,
+        capCents: null,
+        unitsCount: null,
+        roomNumbers: [],
+        windowStart: null,
+        windowEnd: null,
+        includesMeal: null,
+        venues: [],
+        gender: null,
+        audience: '',
+        content: '',
+        highlight: '',
+        note: '',
+        variants: [],
+        orderable: true,
+        active: true,
+        sourceRow: null,
+        sortOrder: 0,
+      });
+    }
+  }
+  return out;
+}
+
 /** 双价取哪一档：专业价 / 资深价（PC7：专业价 → 专业技师、资深价 → 优选技师） */
 export type QuoteTier = 'pro' | 'senior';
 
