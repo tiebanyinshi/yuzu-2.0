@@ -152,6 +152,8 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
   const moved = draft.filter((d) => parentBefore.get(d.key) !== d.parentKey);
   const dirty = draft.some((d, i) => d.key !== initial[i]?.key || d.parentKey !== initial[i]?.parentKey);
   const apply = (key: string, how: Parameters<typeof moveOrgDept>[2]) => {
+    // 保存请求在路上时草稿锁住，不改（R37）
+    if (saving) return;
     const r = moveOrgDept(draft, key, how);
     if (typeof r === 'string') setError(r);
     else {
@@ -171,7 +173,12 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
       toast({ tone: 'success', title: moved.length ? `已调整层级：移动了 ${moved.length} 个部门` : '已保存部门顺序' });
       onClose();
     } catch (e) {
-      setError(errorMessage(e));
+      // 超时、断网、服务器出错：不知道存没存上。草稿留着；保存是整棵树写成这个样子，再点一次「保存」按同样的层级提交，已经生效的不会重复改
+      setError(
+        e instanceof UncertainError || (e instanceof ApiError && e.status >= 500)
+          ? '没收到保存结果，不确定存上没有：草稿还在，再点一次「保存」会按同样的层级提交（已经存上的不会重复改）'
+          : errorMessage(e),
+      );
     } finally {
       setSaving(false);
     }
@@ -200,7 +207,7 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
           return (
             <li
               key={node.key}
-              draggable={!company}
+              draggable={!company && !saving}
               onDragStart={(e) => {
                 setDragging(node.key);
                 e.dataTransfer.effectAllowed = 'move';
@@ -238,20 +245,21 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
               {changed && <Badge tone="yuzu">已移动</Badge>}
               {!company && (
                 <div className="flex items-center gap-1">
-                  <IconBtn label={`上移「${node.name}」`} onClick={() => apply(node.key, 'up')} testId={`org-arrange-up-${node.key}`}>
+                  <IconBtn label={`上移「${node.name}」`} disabled={saving} onClick={() => apply(node.key, 'up')} testId={`org-arrange-up-${node.key}`}>
                     <ArrowUp className="size-4" />
                   </IconBtn>
-                  <IconBtn label={`下移「${node.name}」`} onClick={() => apply(node.key, 'down')} testId={`org-arrange-down-${node.key}`}>
+                  <IconBtn label={`下移「${node.name}」`} disabled={saving} onClick={() => apply(node.key, 'down')} testId={`org-arrange-down-${node.key}`}>
                     <ArrowDown className="size-4" />
                   </IconBtn>
-                  <IconBtn label={`「${node.name}」升一级`} onClick={() => apply(node.key, 'outdent')} testId={`org-arrange-out-${node.key}`}>
+                  <IconBtn label={`「${node.name}」升一级`} disabled={saving} onClick={() => apply(node.key, 'outdent')} testId={`org-arrange-out-${node.key}`}>
                     <IndentDecrease className="size-4" />
                   </IconBtn>
-                  <IconBtn label={`「${node.name}」降一级（放进上面那个部门）`} onClick={() => apply(node.key, 'indent')} testId={`org-arrange-in-${node.key}`}>
+                  <IconBtn label={`「${node.name}」降一级（放进上面那个部门）`} disabled={saving} onClick={() => apply(node.key, 'indent')} testId={`org-arrange-in-${node.key}`}>
                     <IndentIncrease className="size-4" />
                   </IconBtn>
                   <Select
                     value=""
+                    disabled={saving}
                     fullWidth={false}
                     className="h-8 w-24 text-[12.5px]"
                     aria-label={`把「${node.name}」移到…`}
@@ -278,14 +286,15 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
   );
 }
 
-function IconBtn({ label, onClick, testId, children }: { label: string; onClick: () => void; testId: string; children: React.ReactNode }) {
+function IconBtn({ label, onClick, testId, children, disabled }: { label: string; onClick: () => void; testId: string; children: React.ReactNode; disabled?: boolean }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       title={label}
       aria-label={label}
       onClick={onClick}
-      className="tap relative flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink"
+      className="tap relative flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink disabled:opacity-40"
       data-testid={testId}
     >
       {children}
