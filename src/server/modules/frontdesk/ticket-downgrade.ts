@@ -9,7 +9,6 @@
 
 import { z } from 'zod';
 import { can } from '@shared/permissions';
-import { ticketPrice } from '@shared/checkout';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { consumeTicketDowngradeGrant } from '../../auth/grants';
 import type { Tx } from '../../db';
@@ -60,9 +59,9 @@ export async function downgradeTicket(deps: Deps, visitId: number, raw: unknown,
     if (ticket.segments !== input.fromSegments) throw conflict('TICKET_CHANGED', `手牌 ${tagCode} 的门票此刻按 ${ticket.segments} 档算，与页面上的不一致，请刷新后再降`);
     const delta = (ticket.segmentsDelta ?? 0) - 1;
     if (delta < -MAX_TICKET_DOWNGRADE) throw conflict('TICKET_LOWEST', `一位客人最多降 ${MAX_TICKET_DOWNGRADE} 档`);
-    const prices = { price12h: ticket.price12h, price24h: ticket.price24h };
-    const listAmount = ticket.amount;
-    const saved = listAmount - ticketPrice(prices, ticket.segments - 1);
+    // 1206-06 / 07 / 08：按实际定票种算，降一档以后票种、随票餐费都可能变——原价、省下的都按合计（门票 + 随票餐费）
+    const listAmount = ticket.amount + (ticket.pick?.mealAmount ?? 0);
+    const saved = listAmount - (ticket.pick?.downgradeTotal ?? listAmount);
     if (saved <= 0) throw conflict('TICKET_NO_SAVING', `手牌 ${tagCode} 的门票降一档价钱不变，不用降`);
     // 授权（D2）：开关打开，或降完累计超过一档；值班经理以上自己就能降。
     // 店主 2026-12-04「免票和降档也放开」：8.3.50 起（TICKET_AUTH_ENABLED 关着）一律写原因就降，带来的授权编号也不核销

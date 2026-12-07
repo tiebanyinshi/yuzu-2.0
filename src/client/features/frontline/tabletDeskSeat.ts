@@ -48,8 +48,8 @@ export interface SeatCtx {
 const chargeText = (p: MealEntryPreview) =>
   !p.period
     ? `${p.tagCode} 现在不是供餐时间`
-    : p.notSold
-      ? `${p.tagCode} ${p.notSold}`
+    : p.kind === 'ticket'
+      ? `${p.tagCode} 随门票结（结账时按吃了哪几餐定票种）`
       : p.kind === 'included'
         ? `${p.tagCode} 含餐折 0（${p.ticketName ?? '票'}含 ${p.allowance} 餐，这是第 ${p.used + 1} 餐）`
         : `${p.tagCode} 照价 ${formatYuan(p.period.price)}（${p.allowance ? `含的 ${p.allowance} 餐用完了` : noMealText(p.ticketName)}）`;
@@ -245,7 +245,7 @@ export async function seatFlow(c: SeatCtx, preset: { table: string | null; tags:
           const r = await c.register(p);
           if (r === 'pending') return c.say(`结果待确认：手牌 ${p.tagCode} 登记进餐`, '网络断了，没收到结果。查回、按原内容重提、确认作废，都在右下；处理完再按 F2 开台', null, 'warn');
           if (r !== true) return c.say(`${table} 没开台：手牌 ${p.tagCode} 登记进餐没成`, [r, reg.length ? `已经登记了 ${reg.join('、')}` : ''].filter(Boolean).join('；'), null, 'error');
-          reg.push(p.kind === 'included' ? `${p.tagCode} 含餐折 0` : `${p.tagCode} 照价 ${formatYuan(p.period!.price)}`);
+          reg.push(p.kind === 'included' ? `${p.tagCode} 含餐折 0` : p.kind === 'ticket' ? `${p.tagCode} 随门票结` : `${p.tagCode} 照价 ${formatYuan(p.period!.price)}`);
         }
       } finally {
         c.setBusy(null);

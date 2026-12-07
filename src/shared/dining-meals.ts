@@ -8,8 +8,8 @@ export const MEAL_PERIOD_LABELS: Record<MealPeriodKey, string> = { breakfast: '�
 
 /**
  * 一个餐段：起止是一天里的第几分钟（end 小于 start 的跨过午夜），price 是这一段的餐费（分，0 = 这一段不供餐；含餐抵扣时记的原价）。
- * sellAlone（1205-00）：票不含这一餐（或含的吃满了）的客人能不能照 price 单买；false =「不单独计费」，只有票里含的能吃
- * （票种上单写了这一餐价钱的照票种的价收，见 mealCharge）
+ * sellAlone（1205-00）：票不含这一餐（或含的吃满了）的客人能不能照 price 单买；false =「不单独计费」。
+ * 1206-07 起入口不再拦：按实际定票种时先找含这一段的票（@shared/ticket-pick），不参与的照 price 收
  */
 export interface MealPeriod {
   key: MealPeriodKey;
@@ -51,24 +51,24 @@ export interface TicketMealRule {
   mealPrices: Partial<Record<MealPeriodKey, number>>;
 }
 
-/** 这一餐怎么收：含餐（记 price、折成 0）、照价（price）、不能吃（这一段不单独卖，reason 是给门口看的一句） */
-export type MealCharge = { kind: 'included' | 'paid'; price: number } | { kind: 'blocked'; reason: string };
+/**
+ * 这一餐怎么收：含餐（记 price、折成 0）、照价（price）、随门票结（1206-07：记 price、折成 0，结账时按实际定票种，票里没含的另收「随票餐费」）。
+ * 1206-07 起入口不再拦：以前「不单独卖、票又不含」不能吃的，照这一段的价收
+ */
+export type MealCharge = { kind: 'included' | 'paid' | 'ticket'; price: number };
 
 /**
- * 入口登记这一餐怎么收（1205-00，店主 2026-12-05 新规则；服务端登记、预览与测试共用）：
+ * 不参与按实际定票种的客人，入口登记这一餐怎么收（1205-00，店主 2026-12-05 新规则；服务端登记、预览与测试共用）：
  *   · 票含这一段（没限餐段的哪一段都算）、含的还没吃满 → 含餐，记这一段的原价、自动折成 0；
- *   · 不然照价：票种单写了这一段的价照它（含餐门票晚餐 299、非餐门票晚餐 399），没写的照这一段的价——这一段不单独卖的不能吃
+ *   · 不然照价：票种单写了这一段的价照它（含餐门票晚餐 299、非餐门票晚餐 399），没写的照这一段的价
+ *     （1206-07 起这一段不单独卖的也照这一段的价收，不再拦）
  */
 export function mealCharge(period: MealPeriod, ticket: TicketMealRule | null, allowance: number, used: number): MealCharge {
-  const label = MEAL_PERIOD_LABELS[period.key];
   const covers = !!ticket && (ticket.mealPeriods.length === 0 || ticket.mealPeriods.includes(period.key));
   if (covers && used < allowance) return { kind: 'included', price: period.price };
   const own = ticket?.mealPrices[period.key];
   if (own !== undefined && own > 0) return { kind: 'paid', price: own };
-  if (period.sellAlone) return { kind: 'paid', price: period.price };
-  if (!ticket) return { kind: 'blocked', reason: `${label}不单独卖：这位客人还没选票种；要吃请先选含${label}的票种` };
-  if (covers && allowance > 0) return { kind: 'blocked', reason: `${label}不单独卖：这位客人的票（${ticket.name}）含的 ${allowance} 餐已经吃满；要吃请先改含餐更多的票种` };
-  return { kind: 'blocked', reason: `${label}不单独卖：这位客人的票（${ticket.name}）不含${label}；要吃请先改含${label}的票种` };
+  return { kind: 'paid', price: period.price };
 }
 
 /** 餐段的时间写成「06:00–10:30」 */
@@ -92,10 +92,8 @@ export interface MealEntryPreview {
   used: number;
   /** 这一餐已经登记过了 */
   entered: boolean;
-  /** 登记会怎么收：含餐抵扣（0 元）还是裸票照价；不在供餐时间、这一餐不能吃（notSold）为 null */
-  kind: 'included' | 'paid' | null;
-  /** 1205-00：这一段不单独卖、这位客人的票又不含（或已吃满）——给门口看的原因，登记会被拒（MEAL_NOT_SOLD）；能吃为 null */
-  notSold: string | null;
+  /** 登记会怎么收：含餐抵扣（0 元）、裸票照价，或随门票结（1206-07，0 元、结账时按实际定票种）；不在供餐时间为 null。1206-07 起入口不再拦人 */
+  kind: 'included' | 'paid' | 'ticket' | null;
   /** 8.3.47（入2）：客人锁牌外出时锁到几点（lockUntil 为 null = 不限时）；没锁为 null。只是提示，登记时照旧由挂账拦（TAG_AWAY_LOCKED） */
   awayLock: AwayLockBrief | null;
 }
@@ -109,7 +107,8 @@ export interface MealEntryRow {
   tagCode: string;
   guest: string;
   period: MealPeriodKey;
-  kind: 'included' | 'paid';
+  /** ticket：随门票结（1206-07） */
+  kind: 'included' | 'paid' | 'ticket';
   price: number;
   staffName: string;
   at: string;

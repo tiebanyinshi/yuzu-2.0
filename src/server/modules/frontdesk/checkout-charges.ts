@@ -4,6 +4,8 @@
 //     不进会员折扣、券、次卡的明细（coupon-checkout.ts couponLines 排除），部门营业额快照里归「其他」；
 //   · 自动抹零：会员折扣、券、次卡、团购券都记好以后，记成那一行的自动折扣（规则 round_off、档 auto、没有授权人），
 //     随单项打折一起进「单项折扣」那一笔（报表、日结算优惠）；反结账撤下、服务费那一行作废，重新结账按那时重算。
+//   · 随票餐费（1206-07，charge_kind meal_extra）：按实际定票种以后票里没含、另收的餐，结账时每位客人一行（餐饮），与服务费一样随结账挂、
+//     反结账作废；算服务费（全场消费加 10%，与原来入口照价收的餐一样），不进会员折扣、券、次卡的明细（couponLines 排除，核对时它还没挂上）。
 // 都在结账已有的锁里（班次 → 同行组 → 来访 → 账单）读写，不另加锁（docs/LOCKING.md 第 1 节）。
 
 import { checkoutRoundOff, serviceFeeOf, type RoundOffCandidate, type RoundOffMode, type RoundOffPlan } from '@shared/frontdesk-billing';
@@ -20,10 +22,10 @@ import { insertAutoDiscount } from './line-discounts';
 const LOST_TAG_LINE = '手牌丢失赔偿%';
 
 /**
- * 每位客人的服务费：已挂的明细（扣掉单项打折；服务费、丢牌赔偿不算）+ 门票（扣掉门票打折）+ 房费，乘比例。
+ * 每位客人的服务费：已挂的明细（扣掉单项打折；服务费、丢牌赔偿不算）+ 门票（扣掉门票打折）+ 房费 + 随票餐费（1206-07，结账时才挂），乘比例。
  * 比例为 0（默认）时不查库、一个都没有
  */
-export async function serviceFeesOf(db: Db, bp: number, visits: { visitId: number; billId: number; ticketNet: number; roomFee: number }[]): Promise<Map<number, number>> {
+export async function serviceFeesOf(db: Db, bp: number, visits: { visitId: number; billId: number; ticketNet: number; roomFee: number; mealExtra?: number }[]): Promise<Map<number, number>> {
   const out = new Map<number, number>();
   if (bp <= 0 || visits.length === 0) return out;
   const rows = await db<{ billId: number; net: number }[]>`
@@ -36,7 +38,7 @@ export async function serviceFeesOf(db: Db, bp: number, visits: { visitId: numbe
     GROUP BY l.bill_id`;
   const net = new Map(rows.map((r) => [Number(r.billId), Number(r.net)]));
   for (const v of visits) {
-    const fee = serviceFeeOf((net.get(Number(v.billId)) ?? 0) + v.ticketNet + v.roomFee, bp);
+    const fee = serviceFeeOf((net.get(Number(v.billId)) ?? 0) + v.ticketNet + v.roomFee + (v.mealExtra ?? 0), bp);
     if (fee > 0) out.set(Number(v.visitId), fee);
   }
   return out;
@@ -46,7 +48,7 @@ export async function serviceFeesOf(db: Db, bp: number, visits: { visitId: numbe
 export async function checkoutServiceFees(
   db: Db,
   bp: number,
-  priced: { id: number; billId: number; ticket: { amount: number } }[],
+  priced: { id: number; billId: number; ticket: { amount: number }; pick?: { mealAmount: number } }[],
   ticketDiscounts: Map<number, { discount: number }>,
   roomFees: { visitId: number; quote: { amount: number } }[],
 ): Promise<Map<number, number>> {
@@ -56,6 +58,7 @@ export async function checkoutServiceFees(
     priced.map((r) => ({
       visitId: Number(r.id),
       billId: Number(r.billId),
+      mealExtra: r.pick?.mealAmount ?? 0,
       ticketNet: r.ticket.amount - (ticketDiscounts.get(Number(r.id))?.discount ?? 0),
       roomFee: roomFees.filter((f) => f.visitId === Number(r.id)).reduce((n, f) => n + f.quote.amount, 0),
     })),
@@ -129,6 +132,16 @@ export async function insertServiceFeeLine(tx: Tx, a: { billId: number; amount: 
   return line!.id;
 }
 
+/** 随票餐费那一行（1206-07，charge_kind meal_extra，与本次结账共用操作编号）：返回明细编号 */
+export async function insertMealExtraLine(tx: Tx, a: { billId: number; amount: number; name: string; key: string; date: string; staffId: number; at: Date }): Promise<number> {
+  const [line] = await tx<{ id: number }[]>`
+    INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, charge_kind)
+    VALUES (${a.billId}, 'dining', NULL, ${a.name}, ${a.amount}, 1, ${a.amount}, ${a.key}, ${a.date}, ${a.staffId}, ${a.at}, 'meal_extra')
+    RETURNING id`;
+  await tx`UPDATE bills SET amount_cents = amount_cents + ${a.amount}, line_count = line_count + 1 WHERE id = ${a.billId}`;
+  return line!.id;
+}
+
 /**
  * 记自动抹零（会员折扣、券、次卡、团购券都记好以后，账单还没结束）：记成那一行的自动折扣，那一行收 原价 − 抹零。
  * 返回记在了哪一行（没记为 null）
@@ -167,12 +180,13 @@ export function lineDiscountRef(lines: number, roundOff: number): string {
 }
 
 /**
- * 反结账（账单已恢复在店、已锁）：这张结账单挂的服务费那几行作废（下次结账按届时重算），记的自动抹零撤下（那一行回到原价）
+ * 反结账（账单已恢复在店、已锁）：这张结账单挂的服务费、随票餐费那几行作废（下次结账按届时重算），记的自动抹零撤下（那一行回到原价）
  */
 export async function voidCheckoutCharges(tx: Tx, a: { clientKey: string; billIds: number[]; voidText: string; staffId: number; at: Date }): Promise<void> {
   const fees = await tx<{ id: number; billId: number; amount: number }[]>`
     SELECT id, bill_id, amount FROM bill_lines
-    WHERE post_key = ${a.clientKey} AND charge_kind = 'service_fee' AND source = 'other' AND status = 'active' AND bill_id IN ${tx(a.billIds)}
+    WHERE post_key = ${a.clientKey} AND status = 'active' AND bill_id IN ${tx(a.billIds)}
+      AND ((charge_kind = 'service_fee' AND source = 'other') OR (charge_kind = 'meal_extra' AND source = 'dining'))
     ORDER BY id FOR UPDATE`;
   for (const l of fees) {
     await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${a.voidText}, voided_by = ${a.staffId}, voided_at = ${a.at} WHERE id = ${l.id}`;

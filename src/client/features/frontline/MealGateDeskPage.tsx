@@ -306,7 +306,7 @@ export function MealGateDeskPage() {
       for (const m of list) {
         const p = m.preview;
         if (!p.period || !p.kind) {
-          bad.push({ m, why: `手牌 ${m.code}：${p.notSold ?? '现在不是供餐时间'}` });
+          bad.push({ m, why: `手牌 ${m.code}：现在不是供餐时间` });
           continue;
         }
         await focusOn(p.visitId);
@@ -444,7 +444,7 @@ export function MealGateDeskPage() {
     const mine = line.postedById === session.staff.id && (Date.now() - Date.parse(line.postedAt)) / 60_000 <= selfMinutes;
     const direct = small || can('frontdesk.correct') || mine;
     const reason = await kit.askFor({
-      title: `作废登记 · 手牌 ${e.tagCode} ${MEAL_PERIOD_LABELS[e.period]}${e.kind === 'paid' ? ` ${formatYuan(e.price)}` : '（含餐）'}`,
+      title: `作废登记 · 手牌 ${e.tagCode} ${MEAL_PERIOD_LABELS[e.period]}${e.kind === 'paid' ? ` ${formatYuan(e.price)}` : e.kind === 'ticket' ? '（随门票结）' : '（含餐）'}`,
       prompt: `写一下原因（至少 2 个字），回车。${
         direct
           ? small
@@ -491,7 +491,7 @@ export function MealGateDeskPage() {
     lastGo.current = { visitId: v.e.visitId, period: v.e.period };
     say({
       title: `手牌 ${v.e.tagCode} 的${MEAL_PERIOD_LABELS[v.e.period]}登记作废了（${v.reason}）`,
-      body: `${v.e.kind === 'paid' ? `手牌上不再收 ${formatYuan(v.e.price)}` : '含的那一餐还回去了'}；这以后在点单页点的餐厅菜不再按自助折 0。要重新登记就再刷一次牌${grantId ? '（当场授权）' : ''}`,
+      body: `${v.e.kind === 'paid' ? `手牌上不再收 ${formatYuan(v.e.price)}` : v.e.kind === 'ticket' ? '结账定票种时不再算这一餐' : '含的那一餐还回去了'}；这以后在点单页点的餐厅菜不再按自助折 0。要重新登记就再刷一次牌${grantId ? '（当场授权）' : ''}`,
       tone: 'ok',
       go,
       marks: [go],
@@ -658,8 +658,8 @@ export function MealGateDeskPage() {
               <span className="rounded-full bg-paper-3 px-2.5 py-0.5">
                 {period ? '这一餐登记' : '今天登记'} <b className="num">{stats.count} 位</b>
               </span>
-              <span className="rounded-full bg-pine-tint px-2.5 py-0.5 text-pine">
-                含餐 <b className="num">{stats.included}</b>
+              <span className="rounded-full bg-pine-tint px-2.5 py-0.5 text-pine" title="含餐的与随门票结的（结账时按票算）">
+                折 0 <b className="num">{stats.included}</b>
               </span>
               <span className="rounded-full bg-paper-3 px-2.5 py-0.5">
                 照价{' '}
@@ -826,7 +826,7 @@ export function MealGateDeskPage() {
         lines={
           voidAuth
             ? [
-                `作废登记 · 手牌 ${voidAuth.e.tagCode}「${voidAuth.line.name}」${formatYuan(voidAuth.line.amount)}${voidAuth.e.kind === 'included' ? '（含餐，折 0）' : ''}`,
+                `作废登记 · 手牌 ${voidAuth.e.tagCode}「${voidAuth.line.name}」${formatYuan(voidAuth.line.amount)}${voidAuth.e.kind === 'included' ? '（含餐，折 0）' : voidAuth.e.kind === 'ticket' ? '（随门票结，折 0）' : ''}`,
                 `${voidAuth.e.staffName} ${formatTime(voidAuth.e.at)} 登记 · 原因：${voidAuth.reason}`,
               ]
             : []

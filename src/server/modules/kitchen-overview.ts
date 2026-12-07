@@ -25,7 +25,7 @@ export async function kitchenHeadcount(db: Db, deps: Deps, now = new Date()): Pr
   const periods = rules.mealPeriods.filter((p) => p.price > 0).sort((a, b) => a.start - b.start);
   const rows = await db<{ period: MealPeriodKey; included: number; paid: number }[]>`
     SELECT e.period,
-           count(DISTINCT e.visit_id) FILTER (WHERE e.kind = 'included')::int AS included,
+           count(DISTINCT e.visit_id) FILTER (WHERE e.kind IN ('included', 'ticket'))::int AS included,
            count(DISTINCT e.visit_id) FILTER (WHERE e.kind = 'paid')::int AS paid
     FROM meal_entries e JOIN bill_lines l ON l.id = e.line_id
     WHERE e.store_id = ${currentStoreId()} AND e.business_date = ${date} AND l.status = 'active'
