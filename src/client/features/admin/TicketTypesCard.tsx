@@ -1,10 +1,12 @@
 // 后台「项目与价格 → 门票」（店主 #31：男女宾、普通柜与 VIP 柜统一一套票价，每 12 小时跳一档）。
 // 1205-00（店主 2026-12-05 新规则）：票种加「含哪几餐」「这张票吃这一餐的价」「时段票」；卡片上「按 2026-12-05 新规则设置」一键照规则表改
 // （ticketRulesPreset.ts 算改哪几样，这里按顺序走现有接口，每一步照旧核权限、记审计）。
+// 店主 2026-12-07：12 小时、24 小时拆成两种票种单独配置——每种票选「时长」（12 小时 / 24 小时 / 夜间时段），只填一个价、一个含几餐；
+// 升级前的两档票种照旧，改它时选一种时长就拆开（另一种时长新增一个票种）。已经拆开配了的，不再给「按 2026-12-05 新规则设置」（它按两档写，会改回去）。
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { ticketWindowText, type TicketType } from '@shared/checkout';
+import { ticketFace, ticketPriceText, ticketWindowText, type TicketType } from '@shared/checkout';
 import { MEAL_PERIOD_KEYS, MEAL_PERIOD_LABELS, type MealPeriodKey } from '@shared/dining-meals';
 import type { DiningAdmin } from '@shared/dining';
 import type { FrontdeskRules } from '@shared/frontdesk';
@@ -14,10 +16,9 @@ import { api, errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { useTicketTypes } from '../frontdesk/queries';
 import { cn } from '../../lib/utils';
-import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
 import { rulesPresetPlan, type PresetStep } from './ticketRulesPreset';
 
 const toTime = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -31,8 +32,9 @@ export function TicketTypesCard() {
   const can = useCan();
   const [editing, setEditing] = useState<TicketType | 'new' | null>(null);
   const [preset, setPreset] = useState(false);
-  // 新规则要改票种（价目）、餐饮规则与前台规则（店铺设置）：两样权限都有的人才给按钮
-  const canPreset = can('catalog.manage') && can('settings.manage');
+  // 新规则要改票种（价目）、餐饮规则与前台规则（店铺设置）：两样权限都有的人才给按钮；已经按 12 / 24 小时拆开配了的不给（它按两档写）
+  const split = !!types.data?.some((t) => t.hours);
+  const canPreset = can('catalog.manage') && can('settings.manage') && !split;
   return (
     <Card className="p-5 lg:col-span-2" data-testid="ticket-types">
       <SectionTitle
@@ -53,9 +55,9 @@ export function TicketTypesCard() {
           门票 <PendingBadge title="票价为店主 2026-10-27 #31 确认，2026-12-05 新规则见「按 2026-12-05 新规则设置」；1 米以下儿童免票为默认做法，含四餐门票的 24 小时档价待确认" />
         </span>
       </SectionTitle>
-      <p className="mt-1 text-[12.5px] text-ink-3">
-        接待时为每位客人选票种，留存当时的票价；离店结账按在店时长计算：每 12 小时一段，票价 = 24 小时档 × 整天数 + 剩余半天时再加一个 12 小时档（例：499 → 599 → 1098 →
-        1198）。时段票（夜间票）只能在时段里入场，第一段到时段结束为止。跳档宽限在「手牌 → 前台规则」设置。
+      <p className="mt-1 text-[12.5px] text-ink-3" data-testid="ticket-types-hours-help">
+        每种票选时长：12 小时票、24 小时票分开配，各填一个价。接待时为每位客人选票种，留存当时的票价；结账时 12 小时票只管在店 12 小时以内，超过换成 24
+        小时票（参与按实际定票种的里取应收最少的，没有就按两张 12 小时算），满 24 小时另起一张。夜间票只能在时段里入场。跳档宽限在「手牌 → 前台规则」设置。
       </p>
       {/* 1206-03（店主 2026-12-06）：门票只在这里配，保存就是收银规则；全品类价目表不再管门票、夜间票、餐票，原来到「门店价格」的入口去掉 */}
       <p className="mt-1 text-[12.5px] font-semibold text-ink-2" data-testid="ticket-types-only-here">
@@ -78,7 +80,7 @@ export function TicketTypesCard() {
                 {t.autoPick && (t.price12h > 0 || t.price24h > 0) && <Badge tone="pine">按实际定票</Badge>}
                 {t.meals12h > 0 && (
                   <Badge tone="yuzu">
-                    含餐 {t.meals12h} / {t.meals24h}
+                    {t.hours || t.meals12h === t.meals24h ? `含 ${ticketFace(t)?.meals ?? t.meals12h} 餐` : `含餐 ${t.meals12h} / ${t.meals24h}`}
                     {t.mealPeriods.length > 0 && `（${t.mealPeriods.map((k) => MEAL_PERIOD_LABELS[k]).join('、')}）`}
                   </Badge>
                 )}
@@ -89,14 +91,8 @@ export function TicketTypesCard() {
                   </Badge>
                 ))}
                 <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-3">{t.note}</span>
-                <span className="num text-[13px] text-ink-2">
-                  {t.price12h || t.price24h ? (
-                    <>
-                      12 小时 <Money cents={t.price12h} className="font-bold" /> · 24 小时 <Money cents={t.price24h} className="font-bold" />
-                    </>
-                  ) : (
-                    '免票'
-                  )}
+                <span className="num text-[13px] font-bold text-ink-2" data-testid="ticket-type-price">
+                  {ticketPriceText(t)}
                 </span>
               </button>
             </li>
@@ -109,19 +105,37 @@ export function TicketTypesCard() {
   );
 }
 
+/** 时长：12 / 24 小时票、夜间时段票；legacy 是升级前的两档票种（只在改它时出现） */
+type Kind = '12' | '24' | 'window' | 'legacy';
+const KIND_LABELS: Record<Kind, string> = { '12': '12 小时', '24': '24 小时', window: '夜间时段', legacy: '两档（原来的）' };
+
+/** 已有票种是哪一种：记了时长的照它；时段票；两档一样的（免票、原来按一个价卖的）当 24 小时票；别的是升级前的两档 */
+function kindOf(t: TicketType | null): Kind {
+  if (!t) return '12';
+  if (t.hours) return String(t.hours) as Kind;
+  if (t.windowStart !== null && t.windowEnd !== null) return 'window';
+  return t.price12h === t.price24h && t.meals12h === t.meals24h ? '24' : 'legacy';
+}
+
 function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const t = editing === 'new' ? null : editing;
+  const legacy = kindOf(t) === 'legacy';
+  const [kind, setKind] = useState<Kind>(kindOf(t));
   const [name, setName] = useState(t?.name ?? '');
+  // 一个价、一个含几餐（12 / 24 小时票、夜间票）；两档的照旧两个价、两个含几餐
+  const face = t ? (ticketFace(t) ?? { price: t.price12h, meals: t.meals12h }) : null;
+  const [price, setPrice] = useState(face && !legacy ? centsToInput(face.price) : '');
+  const [meals, setMeals] = useState(String(face && !legacy ? face.meals : 0));
   const [p12, setP12] = useState(t ? centsToInput(t.price12h) : '');
   const [p24, setP24] = useState(t ? centsToInput(t.price24h) : '');
   const [note, setNote] = useState(t?.note ?? '');
   const [active, setActive] = useState(t?.active ?? true);
   const [isDefault, setIsDefault] = useState(t?.isDefault ?? false);
   const [sort, setSort] = useState(String(t?.sortOrder ?? 50));
-  // 1206-07：参与「按实际定票种」
-  const [autoPick, setAutoPick] = useState(t?.autoPick ?? false);
+  // 1206-07：参与「按实际定票种」；新增的默认勾上（12 小时票超时要有 24 小时票可换）
+  const [autoPick, setAutoPick] = useState(t ? (t.autoPick ?? false) : true);
   // 8.2.8：含几餐（餐厅入口登记时抵扣）
   const [m12, setM12] = useState(String(t?.meals12h ?? 0));
   const [m24, setM24] = useState(String(t?.meals24h ?? 0));
@@ -131,40 +145,53 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
     const m = t?.mealPrices ?? {};
     return Object.fromEntries(MEAL_PERIOD_KEYS.map((k) => [k, m[k] !== undefined ? centsToInput(m[k]) : ''])) as Record<MealPeriodKey, string>;
   });
-  const [windowed, setWindowed] = useState(t?.windowStart !== null && t?.windowStart !== undefined);
   const [wStart, setWStart] = useState(t?.windowStart ?? 21 * 60);
   const [wEnd, setWEnd] = useState(t?.windowEnd ?? 11 * 60);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const windowed = kind === 'window';
+  const one = kind !== 'legacy';
+  const cOne = parseYuan(price || '0');
   const c12 = parseYuan(p12 || '0');
   const c24 = parseYuan(p24 || '0');
   const ownCents = MEAL_PERIOD_KEYS.map((k) => [k, own[k].trim() ? parseYuan(own[k]) : undefined] as const);
+  // 两档的改成一种时长：价与含几餐照原来那一档填上（已经是一种时长的不动）
+  const pickKind = (k: Kind) => {
+    if (kind === 'legacy' && k !== 'legacy') {
+      setPrice(k === '24' ? p24 : p12);
+      setMeals(k === '24' ? m24 : m12);
+    }
+    setKind(k);
+  };
+  const priceProblem = one ? (cOne === null ? '价格格式不正确' : null) : c12 === null || c24 === null ? '价格格式不正确' : c24 < c12 ? '24 小时档不能低于 12 小时档' : null;
   const problem = !name.trim()
     ? '请填写名称'
-    : c12 === null || c24 === null
-      ? '价格格式不正确'
-      : c24 < c12
-        ? '24 小时档不能低于 12 小时档'
-        : ownCents.some(([, c]) => c === null || c === 0)
-          ? '这张票吃这一餐的价要填大于 0 的金额（不另定价的留空）'
-          : windowed && (Number.isNaN(wStart) || Number.isNaN(wEnd) || wStart === wEnd)
-            ? '时段票的开始和结束要填好，且不能是同一时间'
-            : null;
+    : (priceProblem ??
+      (ownCents.some(([, c]) => c === null || c === 0)
+        ? '这张票吃这一餐的价要填大于 0 的金额（不另定价的留空）'
+        : windowed && (Number.isNaN(wStart) || Number.isNaN(wEnd) || wStart === wEnd)
+          ? '夜间时段的开始和结束要填好，且不能是同一时间'
+          : null));
   const togglePeriod = (k: MealPeriodKey) => setPeriods((ps) => (ps.includes(k) ? ps.filter((x) => x !== k) : MEAL_PERIOD_KEYS.filter((x) => x === k || ps.includes(x))));
   const save = async () => {
     setBusy(true);
     setError(null);
     try {
+      const mealsOne = Math.min(9, Number(meals) || 0);
+      // 12 / 24 小时票只给一个价、一个含几餐（服务端照 ticketTiers 存两档）；夜间票两档一样；两档的照旧
+      const prices =
+        kind === '12' || kind === '24'
+          ? { hours: Number(kind), price: cOne, meals: mealsOne }
+          : kind === 'window'
+            ? { hours: null, price12h: cOne, price24h: cOne, meals12h: mealsOne, meals24h: mealsOne }
+            : { hours: null, price12h: c12, price24h: c24, meals12h: Math.min(9, Number(m12) || 0), meals24h: Math.min(9, Number(m24) || 0) };
       const body = {
         name: name.trim(),
-        price12h: c12,
-        price24h: c24,
+        ...prices,
         note: note.trim(),
         active,
         isDefault: active && isDefault,
         sortOrder: Number(sort) || 0,
-        meals12h: Math.min(9, Number(m12) || 0),
-        meals24h: Math.min(9, Number(m24) || 0),
         mealPeriods: periods,
         mealPrices: Object.fromEntries(ownCents.filter(([, c]) => c !== undefined)),
         windowStart: windowed ? wStart : null,
@@ -182,6 +209,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
       setBusy(false);
     }
   };
+  const kinds: Kind[] = legacy ? ['12', '24', 'window', 'legacy'] : ['12', '24', 'window'];
   return (
     <Dialog
       open
@@ -204,38 +232,76 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
         <Field label="名称" className="sm:col-span-2">
           <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={32} aria-label="票种名称" />
         </Field>
-        <Field label="12 小时档（元）" hint="免票填 0">
-          <MoneyInput value={p12} onChange={(e) => setP12(e.target.value)} aria-label="12 小时档价格" />
+        <Field
+          label="时长"
+          className="sm:col-span-2"
+          hint={
+            kind === '12'
+              ? '只管在店 12 小时以内；超过换成 24 小时票（参与按实际定票种的里取应收最少的，没有就按两张 12 小时算）'
+              : kind === '24'
+                ? '不满 12 小时也是这个价；满 24 小时另起一张'
+                : kind === 'window'
+                  ? '只能在时段里入场；入场、离场都在时段里按一口价，过了时段按别的票算'
+                  : `升级前的两档票种（12 小时 ${formatYuan(t?.price12h ?? 0)} · 24 小时 ${formatYuan(t?.price24h ?? 0)}）；选 12 或 24 小时就拆开，另一种时长再新增一个票种`
+          }
+        >
+          <Segmented<Kind> value={kind} onChange={pickKind} ariaLabel="时长" options={kinds.map((k) => ({ value: k, label: KIND_LABELS[k] }))} className="w-full sm:w-auto" />
         </Field>
-        <Field label="24 小时档（元）">
-          <MoneyInput value={p24} onChange={(e) => setP24(e.target.value)} aria-label="24 小时档价格" />
-        </Field>
+        {one ? (
+          <>
+            <Field label={windowed ? '一口价（元）' : '票价（元）'} hint="免票填 0">
+              <MoneyInput value={price} onChange={(e) => setPrice(e.target.value)} aria-label="票价" data-testid="ticket-price" />
+            </Field>
+            <Field label="含几餐" hint="餐厅入口登记时抵扣成 0；0 = 不含餐">
+              <Input value={meals} onChange={(e) => setMeals(e.target.value.replace(/\D/g, '').slice(0, 1))} inputMode="numeric" className="num w-16" aria-label="含几餐" data-testid="ticket-meals" />
+            </Field>
+          </>
+        ) : (
+          <>
+            <Field label="12 小时档（元）" hint="免票填 0">
+              <MoneyInput value={p12} onChange={(e) => setP12(e.target.value)} aria-label="12 小时档价格" />
+            </Field>
+            <Field label="24 小时档（元）">
+              <MoneyInput value={p24} onChange={(e) => setP24(e.target.value)} aria-label="24 小时档价格" />
+            </Field>
+            <Field label="含几餐（12 小时档 / 24 小时档）" hint="餐厅入口登记时抵扣成 0；0 = 不含餐" className="sm:col-span-2">
+              <span className="flex items-center gap-2">
+                <Input
+                  value={m12}
+                  onChange={(e) => setM12(e.target.value.replace(/\D/g, '').slice(0, 1))}
+                  inputMode="numeric"
+                  className="num w-16"
+                  aria-label="12 小时档含几餐"
+                  data-testid="ticket-meals-12h"
+                />
+                <span className="text-ink-3">/</span>
+                <Input
+                  value={m24}
+                  onChange={(e) => setM24(e.target.value.replace(/\D/g, '').slice(0, 1))}
+                  inputMode="numeric"
+                  className="num w-16"
+                  aria-label="24 小时档含几餐"
+                  data-testid="ticket-meals-24h"
+                />
+              </span>
+            </Field>
+          </>
+        )}
+        {windowed && (
+          <Field label="夜间时段" className="sm:col-span-2">
+            <div className="flex flex-wrap items-center gap-2" data-testid="ticket-window">
+              <Input type="time" value={Number.isNaN(wStart) ? '' : toTime(wStart)} onChange={(e) => setWStart(fromTime(e.target.value))} className="num h-9 w-28" aria-label="时段票开始" />
+              <span className="text-ink-3">–</span>
+              <Input type="time" value={Number.isNaN(wEnd) ? '' : toTime(wEnd)} onChange={(e) => setWEnd(fromTime(e.target.value))} className="num h-9 w-28" aria-label="时段票结束" />
+              {!Number.isNaN(wStart) && !Number.isNaN(wEnd) && wStart !== wEnd && <span className="text-[12.5px] text-ink-3">{ticketWindowText({ start: wStart, end: wEnd })}</span>}
+            </div>
+          </Field>
+        )}
         <Field label="说明（选填）" className="sm:col-span-2">
           <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={100} aria-label="说明" />
         </Field>
         <Field label="排序">
           <Input value={sort} onChange={(e) => setSort(e.target.value.replace(/\D/g, ''))} inputMode="numeric" className="num" aria-label="排序" />
-        </Field>
-        <Field label="含几餐（12 小时档 / 24 小时档）" hint="餐厅入口登记时抵扣成 0；0 = 不含餐">
-          <span className="flex items-center gap-2">
-            <Input
-              value={m12}
-              onChange={(e) => setM12(e.target.value.replace(/\D/g, '').slice(0, 1))}
-              inputMode="numeric"
-              className="num w-16"
-              aria-label="12 小时档含几餐"
-              data-testid="ticket-meals-12h"
-            />
-            <span className="text-ink-3">/</span>
-            <Input
-              value={m24}
-              onChange={(e) => setM24(e.target.value.replace(/\D/g, '').slice(0, 1))}
-              inputMode="numeric"
-              className="num w-16"
-              aria-label="24 小时档含几餐"
-              data-testid="ticket-meals-24h"
-            />
-          </span>
         </Field>
         <Field label="含哪几餐" hint="含的那几餐只能在这几段里吃；都不选 = 哪一餐都算" className="sm:col-span-2">
           <div className="flex flex-wrap gap-2" data-testid="ticket-meal-periods">
@@ -275,17 +341,6 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
         </Field>
       </div>
       <div className="mt-3 space-y-2">
-        <ConfirmCheck checked={windowed} onChange={setWindowed}>
-          时段票（例如夜间票）：只能在这段时间里入场、开票；门票第一段到结束的那一刻为止，之后每 12 小时一段
-        </ConfirmCheck>
-        {windowed && (
-          <div className="flex flex-wrap items-center gap-2 pl-1" data-testid="ticket-window">
-            <Input type="time" value={Number.isNaN(wStart) ? '' : toTime(wStart)} onChange={(e) => setWStart(fromTime(e.target.value))} className="num h-9 w-28" aria-label="时段票开始" />
-            <span className="text-ink-3">–</span>
-            <Input type="time" value={Number.isNaN(wEnd) ? '' : toTime(wEnd)} onChange={(e) => setWEnd(fromTime(e.target.value))} className="num h-9 w-28" aria-label="时段票结束" />
-            {!Number.isNaN(wStart) && !Number.isNaN(wEnd) && wStart !== wEnd && <span className="text-[12.5px] text-ink-3">{ticketWindowText({ start: wStart, end: wEnd })}</span>}
-          </div>
-        )}
         <ConfirmCheck checked={autoPick} onChange={setAutoPick}>
           参与按实际定票种：结账时在勾了的票种里，按吃了哪几餐、在店多久、几点进出取应收最少的那一种（免票勾了也不参与）
         </ConfirmCheck>

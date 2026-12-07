@@ -12,7 +12,7 @@ import { FrontdeskTabs } from './FrontdeskTabs';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { areaLabel, areaStatuses } from '@shared/desk-areas';
 import type { CashierMemberHit } from '@shared/cashier-member';
-import { isFreeTicket } from '@shared/checkout';
+import { isFreeTicket, ticketPriceText } from '@shared/checkout';
 import {
   isPlaceholderTag,
   matchTags,
@@ -412,7 +412,7 @@ export function IssueDeskPage() {
         prompt: `手牌 ${code}：选票种`,
         options: types.map((t) => ({
           label: t.name,
-          sub: isFreeTicket(t) ? (TICKET_AUTH_ENABLED ? '免票 · 发牌时要经理授权' : '免票') : `12 小时 ${formatYuan(t.price12h)} · 24 小时 ${formatYuan(t.price24h)}`,
+          sub: isFreeTicket(t) ? (TICKET_AUTH_ENABLED ? '免票 · 发牌时要经理授权' : '免票') : ticketPriceText(t),
           value: String(t.id),
         })),
       });

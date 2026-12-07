@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import { AUTH_CODE_PATTERN, type PayProvider, type PayTxView } from '@shared/integrations';
-import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, type CheckoutDetail, type CheckoutMethod, type CheckoutPreview } from '@shared/checkout';
+import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, ticketPriceText, type CheckoutDetail, type CheckoutMethod, type CheckoutPreview } from '@shared/checkout';
 import { AWAY_LOCK_MAX_HOURS, AWAY_LOCK_MINUTE_OPTIONS, awayUntilText } from '@shared/away-lock';
 import { splitDeduction } from '@shared/deduction';
 import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_REASONS, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
@@ -605,12 +605,12 @@ export function cashierDeskCommands({
     const picked = await askFor({
       title: '改票种',
       prompt: `手牌 ${x.tag.code} 现在是「${x.ticket?.name ?? '还没选'}」，改成哪一种？`,
-      options: types.map((t) => ({ label: t.name, sub: `12 小时 ${formatYuan(t.price12h)} · 24 小时 ${formatYuan(t.price24h)}`, value: String(t.id) })),
+      options: types.map((t) => ({ label: t.name, sub: ticketPriceText(t), value: String(t.id) })),
     });
     const type = types.find((t) => String(t.id) === picked);
     if (!type) return;
     if (type.id === x.ticket?.typeId) return toast({ tone: 'info', title: '已经是这个票种了' });
-    if (ticketChangeNeedsGrant(type, x.ticket ? { price12h: x.ticket.price12h, price24h: x.ticket.price24h } : null)) {
+    if (ticketChangeNeedsGrant(type, x.ticket ? { price12h: x.ticket.price12h, price24h: x.ticket.price24h, hours: x.ticket.hours ?? null } : null)) {
       toast({ tone: 'info', title: '改成更便宜的票种要经理授权' });
       return setTicketDlg(true);
     }
