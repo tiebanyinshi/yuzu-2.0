@@ -7,6 +7,7 @@ import { KITCHEN_REPRINT_TITLES } from '../src/shared/kitchen-print';
 const meta = { instanceLabel: '演示库', production: false, timeZone: 'Asia/Shanghai' };
 const doc = (p: Partial<KitchenTicketDoc> = {}): KitchenTicketDoc => ({
   stationName: '中厨',
+  title: '厨房单',
   where: '桌 A08',
   guest: '手牌 A8060',
   orderNo: 'CD20261206-0012',

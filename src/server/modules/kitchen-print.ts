@@ -8,6 +8,8 @@
 // · 发了一半、重启时还在发的（DEVICE_INTERRUPTED）自动重打一次（单头写「上一次可能没打完」）；还不行进横幅等人处理。
 // · 横幅（kitchenPrintAlerts，跟着厨房看板 5 秒取一次）：没打出来的厨房单与档口打印机的问题；每张只有「补打」「不用打了」两个键（ZB9）。
 // · 档口是全公司一套的分类，打印机按店分：出单打印机配在「门店 + 档口」上（kitchen_station_printers），两家店各配各的（Codex #275 第 1 轮）。
+// · 第 2 批（docs/DINING_BUFFET_ROOM.md 第 5 节）：总档口出总单、分档口一道菜一张；传菜方案「传菜口」「区域」各多出一张（kitchen_pass_*、kitchen_area_printers）；
+//   退菜、加急、起菜给打过这道菜的每张原单补一张小单（registerKitchenChanges，ZB17）。每种单都走上面同一套：登记、派发、等恢复、缺纸回补、横幅。
 // 锁的顺序（docs/LOCKING.md 第 1、5 节）：厨房单一行（FOR UPDATE）→ 打印机（FOR SHARE，几台按 id 升序）→ 原来的打印任务（FOR UPDATE，
 // 与发送线程「打印机 FOR SHARE → 任务」同序，按锁住以后的状态决定取消还是拒绝）→ 插入打印任务与打印记录。
 
@@ -17,17 +19,25 @@ import { z } from 'zod';
 import { DEVICE_ERROR_LABELS, NETWORK_CONNECTIONS, PRINT_PAYLOAD_MAX_BYTES, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
 import { INSTANCE_LABELS } from '@shared/instance';
 import {
+  KITCHEN_AREA_OTHER,
+  KITCHEN_AREA_OTHER_LABEL,
   KITCHEN_TICKET_SCAN_MS,
   KITCHEN_TICKET_STATE_LABELS,
   KITCHEN_TICKET_STUCK_MS,
   KITCHEN_TICKET_UNSENT_MS,
+  kitchenTicketHeading,
   kitchenTicketRef,
+  kitchenTicketTitle,
   PAPER_OUT_LOOKBACK_MS,
+  type KitchenChangeKind,
+  type KitchenPassMode,
   type KitchenPrintAlerts,
   type KitchenPrintReason,
   type KitchenPrinterIssue,
   type KitchenPrinterOption,
   type KitchenTicketAlert,
+  type KitchenTicketKind,
+  type KitchenTicketRoute,
   type KitchenTicketState,
 } from '@shared/kitchen-print';
 import { guardAny } from '../auth/guard';
@@ -45,46 +55,273 @@ type Log = (msg: string, err: unknown) => void;
 
 // ───────────────────────── 下单时登记 ─────────────────────────
 
+/** 这一单在这家店要登记的一张厨房单 */
+interface TicketPlan {
+  kind: Exclude<KitchenTicketKind, 'change'>;
+  route: KitchenTicketRoute;
+  stationId: number | null;
+  stationIds: number[] | null;
+  itemId: number | null;
+  kitchenItemId: number | null;
+  area: string | null;
+}
+
 /**
- * 下单的事务里（出品单写完以后）：这一单进了哪几个档口，配了出单打印机的各登记一张厨房单。
- * 打印方式是「本机打印」的不登记（ZB11：厨房单只走网口打印机）。只读档口、设置，不锁打印机。
+ * 下单的事务里（出品单写完以后）：这一单要出哪几张厨房单，配了打印机的各登记一张（第 1 批：独立档口一单一张；第 2 批：
+ * 总档口出总单——它和它管着的分档口的菜；分档口一道菜一张，同一单同一道菜 1 张写份数（ZB12）；传菜方案「传菜口」再给总档口的传菜口打印机一张总单，
+ * 「区域」给这桌所在区域的打印机一张整单（ZB15，没桌号、没分区或区域没配的打到「其他」，ZB16））。
+ * 打印方式是「本机打印」的不登记（ZB11）。只读档口、设置、出品单，不锁打印机；档口的上下级、传菜方案按下单这一刻的算，之后改了只影响新下的单。
  */
-export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; stationIds: number[]; date: string; at: Date; actorId: number }) {
-  const ids = [...new Set(a.stationIds)].sort((x, y) => x - y);
-  if (ids.length === 0) return;
-  // 这家店（与厨房单 store_id 的默认值同一个 yuzu_store()）给哪几个档口配了出单打印机
-  const stations = await tx<{ id: number }[]>`
-    SELECT station_id AS id FROM kitchen_station_printers WHERE store_id = yuzu_store() AND station_id IN ${tx(ids)} ORDER BY station_id`;
-  if (stations.length === 0) return;
+export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date: string; at: Date; actorId: number }) {
+  // 这一单的菜（套餐在别的档口单独出的子项也算那个档口的一道菜）；临时项目没有菜品，按出品单算一道
+  const dishes = await tx<{ kitchenItemId: number; itemId: number | null; stationId: number }[]>`
+    SELECT k.id AS kitchen_item_id, k.item_id, k.station_id FROM kitchen_items k WHERE k.order_no = ${a.orderNo} AND k.store_id = yuzu_store()
+    UNION ALL
+    SELECT k.id, p.item_id, p.station_id FROM kitchen_item_parts p JOIN kitchen_items k ON k.id = p.kitchen_item_id
+    WHERE k.order_no = ${a.orderNo} AND k.store_id = yuzu_store() AND p.split
+    ORDER BY 1`;
+  if (dishes.length === 0) return;
+  // 这家店（与厨房单 store_id 的默认值同一个 yuzu_store()）配的打印机：档口的出单打印机、传菜方案与传菜口、区域打印机
+  const [stationPrinters, [pass], passPrinters, [head]] = await Promise.all([
+    tx<{ stationId: number }[]>`SELECT station_id FROM kitchen_station_printers WHERE store_id = yuzu_store()`,
+    tx<{ mode: KitchenPassMode }[]>`SELECT mode FROM kitchen_pass_settings WHERE store_id = yuzu_store()`,
+    tx<{ stationId: number }[]>`SELECT station_id FROM kitchen_pass_printers WHERE store_id = yuzu_store()`,
+    tx<{ area: string }[]>`
+      SELECT coalesce(dt.area, '') AS area FROM kitchen_items k
+      LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id
+      WHERE k.order_no = ${a.orderNo} AND k.store_id = yuzu_store() ORDER BY k.id LIMIT 1`,
+  ]);
+  const mode = pass?.mode ?? 'none';
+  const area = head?.area ?? KITCHEN_AREA_OTHER;
+  const [areaPrinter] = mode === 'area' ? await tx<{ area: string }[]>`SELECT area FROM kitchen_area_printers WHERE store_id = yuzu_store() AND area IN ${tx([area, KITCHEN_AREA_OTHER])} LIMIT 1` : [];
+  const printing = new Set(stationPrinters.map((r) => Number(r.stationId)));
+  const passing = new Set(mode === 'pass' ? passPrinters.map((r) => Number(r.stationId)) : []);
+  if (printing.size === 0 && passing.size === 0 && !areaPrinter) return;
   if ((await loadSettings(tx)).printMode === 'local') return;
-  for (const s of stations) {
+  // 档口的上下级（全公司几十行）；总档口停用了，它下面的分档口照独立档口出
+  const parentOf = new Map<number, number | null>();
+  for (const s of await tx<{ id: number; parentId: number | null }[]>`
+    SELECT s.id, CASE WHEN p.active THEN s.parent_id END AS parent_id FROM kitchen_stations s LEFT JOIN kitchen_stations p ON p.id = s.parent_id`) {
+    parentOf.set(Number(s.id), s.parentId === null ? null : Number(s.parentId));
+  }
+  const hasChildren = new Set([...parentOf.values()].filter((p): p is number => p !== null));
+  const topOf = (s: number) => parentOf.get(s) ?? s;
+  const plans: TicketPlan[] = [];
+  const base = { stationIds: null, itemId: null, kitchenItemId: null, area: null };
+  // 总档口（没有上级的）：这一单落到它和它管着的分档口的，出一张总单（独立档口出第 1 批那样的一单一张）
+  const tops = new Map<number, Set<number>>();
+  for (const d of dishes) {
+    const s = Number(d.stationId);
+    const top = topOf(s);
+    tops.set(top, (tops.get(top) ?? new Set([top])).add(s));
+  }
+  for (const [top, members] of [...tops].sort((x, y) => x[0] - y[0])) {
+    const master = hasChildren.has(top);
+    const scope = master ? { kind: 'master' as const, stationIds: [...members].sort((x, y) => x - y) } : { kind: 'station' as const, stationIds: null };
+    if (printing.has(top)) plans.push({ ...base, ...scope, route: 'station', stationId: top });
+    // 传菜口：一样的总单
+    if (passing.has(top)) plans.push({ ...base, kind: 'master', stationIds: [...members].sort((x, y) => x - y), route: 'pass', stationId: top });
+  }
+  // 分档口（有上级的）：一道菜一张
+  const seen = new Set<string>();
+  for (const d of dishes) {
+    const s = Number(d.stationId);
+    if (parentOf.get(s) == null || !printing.has(s)) continue;
+    const key = d.itemId === null ? `k${d.kitchenItemId}` : `i${d.itemId}`;
+    if (seen.has(`${s}:${key}`)) continue;
+    seen.add(`${s}:${key}`);
+    plans.push({
+      ...base,
+      kind: 'dish',
+      route: 'station',
+      stationId: s,
+      itemId: d.itemId === null ? null : Number(d.itemId),
+      kitchenItemId: d.itemId === null ? Number(d.kitchenItemId) : null,
+    });
+  }
+  // 区域：一单全部的菜合成一张（区域记桌台当时的，打的时候区域没配就打到「其他」）
+  if (areaPrinter) plans.push({ ...base, kind: 'order', route: 'area', stationId: null, area });
+  for (const p of plans) {
     await tx`
-      INSERT INTO kitchen_tickets (order_no, station_id, business_date, created_by, created_at)
-      VALUES (${a.orderNo}, ${s.id}, ${a.date}, ${a.actorId}, ${a.at})`;
+      INSERT INTO kitchen_tickets (order_no, station_id, business_date, created_by, created_at, kind, route, station_ids, item_id, kitchen_item_id, area)
+      VALUES (${a.orderNo}, ${p.stationId}, ${a.date}, ${a.actorId}, ${a.at}, ${p.kind}, ${p.route},
+              ${p.stationIds === null ? null : tx`${p.stationIds}::bigint[]`}, ${p.itemId}, ${p.kitchenItemId}, ${p.area})`;
   }
 }
 
+/**
+ * 退菜、加急、起菜以后（ZB17）：这几道菜打到过的每张原单（做它的档口、总档口、传菜口、区域）各补一张小单，内容是这一刻的快照。
+ * 打到原单实际交出去过的那几台（Codex #288 第 1 轮）：按原单的打印任务记下打印机（device_id），不按现在的配置找——原单打出去以后后台改了打印机、
+ * 或者原单补打到了别台，小单照样到原来出纸的那台；一张原单交给过几台就补几张，同一单在同一台上内容一样的只出一张（一次传进几单的，各单各出）。
+ * 原单还没交给打印机的不补（原单打出来就是最新的）。在调用方的事务里、出品单已锁住以后：原单按 id 升序 FOR SHARE——派发、补打正锁着它的等它们交完，
+ * 这样「派发按旧内容排好了单」与「这里看到原单还没交出去」不会同时发生。
+ */
+export async function registerKitchenChanges(tx: Tx, a: { kitchenItemIds: number[]; kind: KitchenChangeKind; note?: string | null; at: Date; actorId: number }): Promise<number> {
+  const ids = [...new Set(a.kitchenItemIds)].sort((x, y) => x - y);
+  if (ids.length === 0) return 0;
+  const items = await tx<{ id: number; orderNo: string; itemId: number | null; stationId: number; name: string; quantity: number; note: string; storeId: number }[]>`
+    SELECT k.id, k.order_no, k.item_id, k.station_id, bl.name, k.quantity, k.note, k.store_id
+    FROM kitchen_items k JOIN bill_lines bl ON bl.id = k.bill_line_id WHERE k.id IN ${tx(ids)} ORDER BY k.id`;
+  if (items.length === 0) return 0;
+  const parts = await tx<{ kitchenItemId: number; itemId: number; stationId: number; name: string; quantity: number }[]>`
+    SELECT kitchen_item_id, item_id, station_id, name, quantity FROM kitchen_item_parts WHERE kitchen_item_id IN ${tx(ids)} AND split ORDER BY id`;
+  const orders = [...new Set(items.map((k) => k.orderNo))].sort();
+  const refs = await tx<
+    {
+      id: number;
+      orderNo: string;
+      storeId: number;
+      kind: KitchenTicketKind;
+      route: KitchenTicketRoute;
+      stationId: number | null;
+      stationIds: number[] | null;
+      itemId: number | null;
+      kitchenItemId: number | null;
+      area: string | null;
+      businessDate: string;
+    }[]
+  >`
+    SELECT t.id, t.order_no, t.store_id, t.kind, t.route, t.station_id, t.station_ids, t.item_id, t.kitchen_item_id, t.area, t.business_date::text AS business_date
+    FROM kitchen_tickets t
+    WHERE t.order_no IN ${tx(orders)} AND t.kind <> 'change' AND t.dismissed_at IS NULL
+    ORDER BY t.id FOR SHARE`;
+  if (refs.length === 0) return 0;
+  // 原单交出去过的打印机：没取消的打印任务（排着、等恢复的打出来也是当时的内容；人点补打改打到的别台也算）
+  const sentTo = new Map<number, number[]>();
+  for (const p of await tx<{ ticketId: number; deviceId: number }[]>`
+    SELECT DISTINCT p.ticket_id, j.device_id FROM kitchen_ticket_prints p JOIN device_jobs j ON j.id = p.job_id
+    WHERE p.ticket_id IN ${tx(refs.map((r) => r.id))} AND j.status <> 'canceled' ORDER BY p.ticket_id, j.device_id`) {
+    sentTo.set(Number(p.ticketId), [...(sentTo.get(Number(p.ticketId)) ?? []), Number(p.deviceId)]);
+  }
+  const seen = new Set<string>();
+  let made = 0;
+  for (const r of refs) {
+    // 原单已经交给打印机了（打出来的是当时的内容），才需要补一张
+    const devices = sentTo.get(Number(r.id)) ?? [];
+    if (devices.length === 0) continue;
+    const scope = r.stationIds?.map(Number) ?? [];
+    const lines: KitchenChangeLine[] = [];
+    for (const k of items.filter((x) => x.orderNo === r.orderNo && Number(x.storeId) === Number(r.storeId))) {
+      const s = Number(k.stationId);
+      const direct =
+        r.kind === 'order' ||
+        (r.kind === 'master' && scope.includes(s)) ||
+        (r.kind === 'station' && s === Number(r.stationId)) ||
+        (r.kind === 'dish' && s === Number(r.stationId) && (r.itemId !== null ? Number(k.itemId) === Number(r.itemId) : Number(k.id) === Number(r.kitchenItemId)));
+      if (direct) lines.push({ name: k.name, quantity: k.quantity, note: k.note });
+      // 套餐在别的档口单独出的子项：那个档口的单子上是单独一行
+      if (r.kind === 'order') continue;
+      for (const p of parts.filter((x) => Number(x.kitchenItemId) === Number(k.id))) {
+        const ps = Number(p.stationId);
+        const hit =
+          (r.kind === 'master' && scope.includes(ps)) ||
+          (r.kind === 'station' && ps === Number(r.stationId)) ||
+          (r.kind === 'dish' && ps === Number(r.stationId) && Number(p.itemId) === Number(r.itemId));
+        if (hit) lines.push({ name: p.name, quantity: p.quantity, note: k.note, comboOf: k.name });
+      }
+    }
+    if (lines.length === 0) continue;
+    for (const deviceId of devices) {
+      // 同一单在同一台打印机上内容一样的只出一张（总单和区域单配了同一台之类）；内容不一样的各出一张，宁多不漏。
+      // 键里带门店和单号：整桌起菜、批量加急一次传进几单，两单点了一样的菜也各出各的（Codex #288 第 3 轮）
+      const key = `${r.storeId}:${r.orderNo}:${deviceId}:${JSON.stringify(lines)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      await tx`
+        INSERT INTO kitchen_tickets (store_id, order_no, station_id, business_date, created_by, created_at, kind, route, area, ref_ticket_id, change_kind, change_lines, change_note, device_id)
+        VALUES (${r.storeId}, ${r.orderNo}, ${r.stationId}, ${r.businessDate}, ${a.actorId}, ${a.at}, 'change', ${r.route}, ${r.area}, ${r.id}, ${a.kind},
+                ${tx.json(lines as never)}, ${a.note ? a.note.slice(0, 200) : null}, ${deviceId})`;
+      made += 1;
+    }
+  }
+  return made;
+}
+
 // ───────────────────────── 排单子的内容 ─────────────────────────
+
+/** 小单（退菜、加急、起菜）里的一行：登记时的快照 */
+interface KitchenChangeLine {
+  name: string;
+  quantity: number;
+  note: string;
+  comboOf?: string;
+}
 
 interface TicketRow {
   id: number;
   storeId: number;
   orderNo: string;
-  stationId: number;
-  stationName: string;
+  kind: KitchenTicketKind;
+  route: KitchenTicketRoute;
+  stationId: number | null;
+  stationName: string | null;
+  stationIds: number[] | null;
+  itemId: number | null;
+  kitchenItemId: number | null;
+  area: string | null;
+  changeKind: KitchenChangeKind | null;
+  changeLines: KitchenChangeLine[] | null;
+  changeNote: string | null;
   printerDeviceId: number | null;
   createdBy: number;
   dismissedAt: Date | null;
 }
 
-/** 厨房单与它的档口、这家店给档口配的出单打印机（锁的时候 FOR UPDATE OF t） */
-const ticketSelect = (db: Db) => db`
-  SELECT t.id, t.store_id, t.order_no, t.station_id, s.name AS station_name, sp.device_id AS printer_device_id, t.created_by, t.dismissed_at
-  FROM kitchen_tickets t JOIN kitchen_stations s ON s.id = t.station_id
-  LEFT JOIN kitchen_station_printers sp ON sp.store_id = t.store_id AND sp.station_id = t.station_id`;
+/**
+ * 这张厨房单现在该打到哪台（别名 t）：小单打到登记时记下的那台（原单交出去过的）；别的按路线现查这家店配的——
+ * 档口的出单打印机 / 总档口的传菜口打印机 / 区域打印机（这个区域没配的用「其他」那台）。后台改了打印机，还没交出去的单打到新配的那台
+ */
+const printerOf = (db: Db) => db`
+  coalesce(t.device_id, CASE t.route
+     WHEN 'station' THEN (SELECT x.device_id FROM kitchen_station_printers x WHERE x.store_id = t.store_id AND x.station_id = t.station_id)
+     WHEN 'pass' THEN (SELECT x.device_id FROM kitchen_pass_printers x WHERE x.store_id = t.store_id AND x.station_id = t.station_id)
+     ELSE coalesce((SELECT x.device_id FROM kitchen_area_printers x WHERE x.store_id = t.store_id AND x.area = t.area),
+                   (SELECT x.device_id FROM kitchen_area_printers x WHERE x.store_id = t.store_id AND x.area = ''))
+   END)`;
 
-/** 一张厨房单的内容：这一单在这个档口的菜（退了的不打），加上套餐在这个档口单独出的几样。没有可打的返回 null */
-export async function kitchenTicketDoc(db: Db, t: Pick<TicketRow, 'storeId' | 'orderNo' | 'stationId' | 'stationName'>, reason: KitchenPrintReason): Promise<KitchenTicketDoc | null> {
+/** 厨房单与它的档口、这会儿该打到哪台（锁的时候 FOR UPDATE OF t） */
+const ticketSelect = (db: Db) => db`
+  SELECT t.id, t.store_id, t.order_no, t.kind, t.route, t.station_id, s.name AS station_name, t.station_ids, t.item_id, t.kitchen_item_id, t.area,
+         t.change_kind, t.change_lines, t.change_note, ${printerOf(db)} AS printer_device_id, t.created_by, t.dismissed_at
+  FROM kitchen_tickets t LEFT JOIN kitchen_stations s ON s.id = t.station_id`;
+
+/** 横幅、打印任务上写的这一张：中厨 · 总单（第 1 批的独立档口只写档口名） */
+function ticketLabel(t: Pick<TicketRow, 'kind' | 'route' | 'stationName' | 'area' | 'changeKind'>): string {
+  const heading = kitchenTicketHeading(t);
+  return t.kind === 'station' && t.route === 'station' ? heading : `${heading} · ${kitchenTicketTitle(t)}`;
+}
+
+/** 这张单管的出品单（别名 k）：独立档口按档口、总单按下单时算进来的档口、分单按档口 + 菜、整单全部 */
+const scopeOfItems = (db: Db, t: Pick<TicketRow, 'kind' | 'stationId' | 'stationIds' | 'itemId' | 'kitchenItemId'>) =>
+  t.kind === 'order'
+    ? db`true`
+    : t.kind === 'master'
+      ? db`k.station_id IN ${db((t.stationIds ?? []).map(Number))}`
+      : t.kind === 'dish'
+        ? t.itemId !== null
+          ? db`k.station_id = ${t.stationId} AND k.item_id = ${t.itemId}`
+          : db`k.station_id = ${t.stationId} AND k.id = ${t.kitchenItemId}`
+        : db`k.station_id = ${t.stationId}`;
+
+/** 这张单管的、套餐在别的档口单独出的子项（别名 p，单独一行）：整单把套餐整份列着（含的几样全写上），子项不另列 */
+const scopeOfParts = (db: Db, t: Pick<TicketRow, 'kind' | 'stationId' | 'stationIds' | 'itemId'>) =>
+  t.kind === 'order'
+    ? db`false`
+    : t.kind === 'master'
+      ? db`p.station_id IN ${db((t.stationIds ?? []).map(Number))}`
+      : t.kind === 'dish'
+        ? t.itemId !== null
+          ? db`p.station_id = ${t.stationId} AND p.item_id = ${t.itemId}`
+          : db`false`
+        : db`p.station_id = ${t.stationId}`;
+
+type DocTicket = Pick<
+  TicketRow,
+  'storeId' | 'orderNo' | 'kind' | 'route' | 'stationId' | 'stationName' | 'stationIds' | 'itemId' | 'kitchenItemId' | 'area' | 'changeKind' | 'changeLines' | 'changeNote'
+>;
+
+/** 一张厨房单的内容：这张单管的菜（退了的不打），加上套餐在这个档口单独出的几样；小单是登记时的快照。没有可打的返回 null */
+export async function kitchenTicketDoc(db: Db, t: DocTicket, reason: KitchenPrintReason): Promise<KitchenTicketDoc | null> {
   const [head] = await db<{ tagCode: string | null; tableName: string | null; deliverRoom: string; deliverTo: string; guest: string | null; postedBy: string; orderedAt: Date; orderNote: string }[]>`
     SELECT h.code AS tag_code, dt.name AS table_name, k.deliver_room, k.deliver_to,
            coalesce(m.name, nullif(v.guest_label, ''), tm.name, nullif(ts.guest_label, '')) AS guest,
@@ -94,20 +331,36 @@ export async function kitchenTicketDoc(db: Db, t: Pick<TicketRow, 'storeId' | 'o
     LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id LEFT JOIN members tm ON tm.id = ts.member_id
     WHERE k.order_no = ${t.orderNo} AND k.store_id = ${t.storeId} ORDER BY k.id LIMIT 1`;
   if (!head) return null;
+  const common = {
+    stationName: kitchenTicketHeading(t),
+    title: kitchenTicketTitle(t),
+    where: kitchenWhere(head),
+    guest: head.guest,
+    orderNo: t.orderNo,
+    orderedAt: new Date(head.orderedAt),
+    postedBy: head.postedBy,
+    orderNote: head.orderNote,
+    reason,
+  };
+  if (t.kind === 'change') {
+    const lines = (t.changeLines ?? []).map((l) => ({ name: l.name, quantity: l.quantity, note: l.note, urgent: false, hold: false, takeaway: false, parts: [], comboOf: l.comboOf }));
+    if (lines.length === 0) return null;
+    return { ...common, change: { kind: t.changeKind ?? 'void', note: t.changeNote ?? '' }, lines };
+  }
   const items = await db<{ id: number; name: string; quantity: number; note: string; urgent: boolean; hold: boolean; takeaway: boolean }[]>`
     SELECT k.id, bl.name, k.quantity, k.note, k.urgent, k.hold, k.takeaway
     FROM kitchen_items k JOIN bill_lines bl ON bl.id = k.bill_line_id
-    WHERE k.order_no = ${t.orderNo} AND k.store_id = ${t.storeId} AND k.station_id = ${t.stationId} AND k.status <> 'cancelled'
+    WHERE k.order_no = ${t.orderNo} AND k.store_id = ${t.storeId} AND ${scopeOfItems(db, t)} AND k.status <> 'cancelled'
     ORDER BY k.id`;
   const parts = items.length
     ? await db<{ kitchenItemId: number; name: string; quantity: number }[]>`
         SELECT kitchen_item_id, name, quantity FROM kitchen_item_parts
-        WHERE kitchen_item_id IN ${db(items.map((i) => i.id))} AND NOT split AND status <> 'cancelled' ORDER BY id`
+        WHERE kitchen_item_id IN ${db(items.map((i) => i.id))} AND (NOT split OR ${t.kind === 'order'}) AND status <> 'cancelled' ORDER BY id`
     : [];
   const splits = await db<{ name: string; quantity: number; comboName: string; note: string; urgent: boolean; hold: boolean; takeaway: boolean }[]>`
     SELECT p.name, p.quantity, bl.name AS combo_name, k.note, k.urgent, k.hold, k.takeaway
     FROM kitchen_item_parts p JOIN kitchen_items k ON k.id = p.kitchen_item_id JOIN bill_lines bl ON bl.id = k.bill_line_id
-    WHERE k.order_no = ${t.orderNo} AND k.store_id = ${t.storeId} AND p.split AND p.station_id = ${t.stationId} AND p.status <> 'cancelled'
+    WHERE k.order_no = ${t.orderNo} AND k.store_id = ${t.storeId} AND p.split AND ${scopeOfParts(db, t)} AND p.status <> 'cancelled'
     ORDER BY p.id`;
   const lines: KitchenTicketLine[] = [
     ...items.map((i) => ({
@@ -122,17 +375,7 @@ export async function kitchenTicketDoc(db: Db, t: Pick<TicketRow, 'storeId' | 'o
     ...splits.map((p) => ({ name: p.name, quantity: p.quantity, note: p.note, urgent: p.urgent, hold: p.hold, takeaway: p.takeaway, parts: [], comboOf: p.comboName })),
   ];
   if (lines.length === 0) return null;
-  return {
-    stationName: t.stationName,
-    where: kitchenWhere(head),
-    guest: head.guest,
-    orderNo: t.orderNo,
-    orderedAt: new Date(head.orderedAt),
-    postedBy: head.postedBy,
-    orderNote: head.orderNote,
-    reason,
-    lines,
-  };
+  return { ...common, lines };
 }
 
 // ───────────────────────── 交给打印机 ─────────────────────────
@@ -192,7 +435,7 @@ async function insertPrint(
   if (payload.length > PRINT_PAYLOAD_MAX_BYTES) throw unprocessable('PRINT_TOO_LONG', '这张厨房单太长，打不到小票机上');
   const waiting = d.status === 'offline' || d.status === 'error';
   const waitCode: DeviceErrorCode | null = waiting ? (d.statusCode ?? (d.status === 'offline' ? 'DEVICE_OFFLINE' : 'DEVICE_FAULT')) : null;
-  const label = `厨房单 ${t.stationName} ${doc.where}`.slice(0, 60);
+  const label = `${ticketLabel(t)} ${doc.where}`.slice(0, 60);
   const [job] = await tx<{ id: number }[]>`
     INSERT INTO device_jobs (store_id, device_id, kind, status, client_key, created_by, doc_ref, doc_label, payload, first_waited_at, wait_code)
     VALUES (${t.storeId}, ${d.id}, 'kitchen_ticket', ${waiting ? 'waiting' : 'queued'}, ${by.clientKey ?? randomUUID()}, ${by.staffId ?? t.createdBy},
@@ -220,11 +463,24 @@ interface Candidate {
   deviceId: number | null;
 }
 
-/** 还有可打的菜（没全退）：这个档口的菜，或套餐在这个档口单独出的 */
+/** 还有可打的菜（没全退）：这张单管的出品单，或套餐在它管的档口单独出的子项（与 kitchenTicketDoc 的 scopeOfItems、scopeOfParts 同一套）；小单是快照，总能打 */
 const liveSql = (db: Db) => db`
-  (EXISTS (SELECT 1 FROM kitchen_items k WHERE k.order_no = t.order_no AND k.store_id = t.store_id AND k.station_id = t.station_id AND k.status <> 'cancelled')
+  (t.kind = 'change'
+   OR EXISTS (SELECT 1 FROM kitchen_items k WHERE k.order_no = t.order_no AND k.store_id = t.store_id AND k.status <> 'cancelled'
+              AND CASE t.kind
+                    WHEN 'order' THEN true
+                    WHEN 'master' THEN k.station_id = ANY (t.station_ids)
+                    WHEN 'dish' THEN k.station_id = t.station_id AND (k.item_id = t.item_id OR k.id = t.kitchen_item_id)
+                    ELSE k.station_id = t.station_id
+                  END)
    OR EXISTS (SELECT 1 FROM kitchen_item_parts p JOIN kitchen_items k ON k.id = p.kitchen_item_id
-              WHERE k.order_no = t.order_no AND k.store_id = t.store_id AND p.split AND p.station_id = t.station_id AND p.status <> 'cancelled'))`;
+              WHERE k.order_no = t.order_no AND k.store_id = t.store_id AND p.split AND p.status <> 'cancelled'
+              AND CASE t.kind
+                    WHEN 'order' THEN false
+                    WHEN 'master' THEN p.station_id = ANY (t.station_ids)
+                    WHEN 'dish' THEN p.station_id = t.station_id AND p.item_id = t.item_id
+                    ELSE p.station_id = t.station_id
+                  END))`;
 
 /** 一页最多几张：不能派发的（打印机停用、没配好）不进候选，每一轮按厨房单 id 往后翻页扫完，不会被同一批旧单占满 */
 export const KITCHEN_DISPATCH_PAGE = 200;
@@ -249,11 +505,10 @@ async function findCandidates(sql: Sql, now: Date, after: number, limit: number)
       WHERE t.id > ${after} AND t.created_at > ${since} AND t.dismissed_at IS NULL
       ORDER BY p.ticket_id, p.id DESC)
     SELECT * FROM (
-      -- 还没交出去的：交给这家店给档口配的那台
-      SELECT t.id AS ticket_id, t.store_id, NULL::bigint AS latest_print_id, sp.device_id, 'first' AS reason
+      -- 还没交出去的：交给这家店按路线配的那台（档口、传菜口、区域）
+      SELECT t.id AS ticket_id, t.store_id, NULL::bigint AS latest_print_id, d.id AS device_id, 'first' AS reason
       FROM kitchen_tickets t
-      JOIN kitchen_station_printers sp ON sp.store_id = t.store_id AND sp.station_id = t.station_id
-      JOIN devices d ON d.id = sp.device_id
+      JOIN devices d ON d.id = ${printerOf(sql)}
       WHERE t.id > ${after} AND t.created_at > ${since} AND t.dismissed_at IS NULL AND ${printerReady(sql)}
         AND NOT EXISTS (SELECT 1 FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id) AND ${liveSql(sql)}
       UNION ALL
@@ -333,10 +588,22 @@ export async function dispatchKitchenTickets(deps: Deps, opts: { now?: Date; log
 export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<KitchenPrintAlerts> {
   const storeId = currentStoreId();
   const since = new Date(now.getTime() - KITCHEN_TICKET_SCAN_MS);
+  // 这家店配的打印机：档口的出单打印机；第 2 批按现在的传菜方案，加上传菜口、区域打印机（横幅里「影响哪几个」写成 传菜口 · 中厨、区域 · 散桌）
   const stationPrinters = await db<{ stationName: string; deviceId: number; name: string; enabled: boolean; status: DeviceStatus; statusCode: DeviceErrorCode | null }[]>`
-    SELECT s.name AS station_name, d.id AS device_id, d.name, d.enabled, d.status, d.status_code
-    FROM kitchen_station_printers sp JOIN kitchen_stations s ON s.id = sp.station_id JOIN devices d ON d.id = sp.device_id
-    WHERE s.active AND sp.store_id = ${storeId} ORDER BY s.sort_order, s.id`;
+    SELECT station_name, device_id, name, enabled, status, status_code FROM (
+      SELECT s.name AS station_name, d.id AS device_id, d.name, d.enabled, d.status, d.status_code, 0 AS grp, s.sort_order AS ord, s.id AS ord2
+      FROM kitchen_station_printers sp JOIN kitchen_stations s ON s.id = sp.station_id JOIN devices d ON d.id = sp.device_id
+      WHERE s.active AND sp.store_id = ${storeId}
+      UNION ALL
+      SELECT '传菜口 · ' || s.name, d.id, d.name, d.enabled, d.status, d.status_code, 1, s.sort_order, s.id
+      FROM kitchen_pass_printers pp JOIN kitchen_pass_settings ps ON ps.store_id = pp.store_id AND ps.mode = 'pass'
+      JOIN kitchen_stations s ON s.id = pp.station_id JOIN devices d ON d.id = pp.device_id
+      WHERE s.active AND s.parent_id IS NULL AND pp.store_id = ${storeId}
+      UNION ALL
+      SELECT '区域 · ' || CASE WHEN ap.area = '' THEN ${KITCHEN_AREA_OTHER_LABEL} ELSE ap.area END, d.id, d.name, d.enabled, d.status, d.status_code, 2, 0, 0
+      FROM kitchen_area_printers ap JOIN kitchen_pass_settings ps ON ps.store_id = ap.store_id AND ps.mode = 'area' JOIN devices d ON d.id = ap.device_id
+      WHERE ap.store_id = ${storeId}) x
+    ORDER BY grp, ord, ord2, station_name`;
   const localMode = stationPrinters.length > 0 && (await loadSettings(db)).printMode === 'local';
   const issues = new Map<number, KitchenPrinterIssue>();
   for (const p of stationPrinters) {
@@ -351,11 +618,7 @@ export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<Kitc
     }
   }
   const rows = await db<
-    {
-      ticketId: number;
-      orderNo: string;
-      stationId: number;
-      stationName: string;
+    (TicketRow & {
       createdAt: Date;
       prints: number;
       jobStatus: string | null;
@@ -364,15 +627,13 @@ export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<Kitc
       errorCode: DeviceErrorCode | null;
       deviceId: number | null;
       deviceName: string | null;
-      storeId: number;
-      printerDeviceId: number | null;
-    }[]
+    })[]
   >`
-    SELECT t.id AS ticket_id, t.order_no, t.station_id, s.name AS station_name, t.created_at, t.store_id, sp.device_id AS printer_device_id,
+    SELECT t.id, t.store_id, t.order_no, t.kind, t.route, t.station_id, s.name AS station_name, t.station_ids, t.item_id, t.kitchen_item_id, t.area,
+           t.change_kind, t.change_lines, t.change_note, ${printerOf(db)} AS printer_device_id, t.created_by, t.dismissed_at, t.created_at,
            (SELECT count(*) FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id)::int AS prints,
            j.status AS job_status, j.created_at AS job_created_at, j.wait_code, j.error_code, j.device_id, d.name AS device_name
-    FROM kitchen_tickets t JOIN kitchen_stations s ON s.id = t.station_id
-    LEFT JOIN kitchen_station_printers sp ON sp.store_id = t.store_id AND sp.station_id = t.station_id
+    FROM kitchen_tickets t LEFT JOIN kitchen_stations s ON s.id = t.station_id
     LEFT JOIN LATERAL (SELECT job_id FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id ORDER BY p.id DESC LIMIT 1) lp ON true
     LEFT JOIN device_jobs j ON j.id = lp.job_id LEFT JOIN devices d ON d.id = j.device_id
     WHERE t.store_id = ${storeId} AND t.created_at > ${since} AND t.dismissed_at IS NULL AND ${liveSql(db)}
@@ -389,23 +650,27 @@ export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<Kitc
       state = 'stuck';
     } else state = r.jobStatus as KitchenTicketState;
     const code = state === 'waiting' ? r.waitCode : state === 'failed' ? r.errorCode : null;
-    const doc = await kitchenTicketDoc(db, { storeId: Number(r.storeId), orderNo: r.orderNo, stationId: Number(r.stationId), stationName: r.stationName }, 'first');
+    const doc = await kitchenTicketDoc(db, { ...r, storeId: Number(r.storeId) }, 'first');
     if (!doc) continue;
     const why =
       state === 'unsent'
         ? localMode
           ? '打印方式是本机打印'
           : r.printerDeviceId === null
-            ? '档口已经不出纸单'
+            ? r.route === 'station'
+              ? '档口已经不出纸单'
+              : r.route === 'pass'
+                ? '传菜口已经不配打印机'
+                : '区域已经不配打印机'
             : (issues.get(Number(r.printerDeviceId))?.label ?? '打印机还没准备好')
         : code
           ? DEVICE_ERROR_LABELS[code]
           : null;
     tickets.push({
-      ticketId: Number(r.ticketId),
+      ticketId: Number(r.id),
       orderNo: r.orderNo,
-      stationId: Number(r.stationId),
-      stationName: r.stationName,
+      stationId: r.stationId === null ? null : Number(r.stationId),
+      stationName: ticketLabel(r),
       where: doc.where,
       dishes: doc.lines.length,
       portions: doc.lines.reduce((s, l) => s + l.quantity, 0),

@@ -1,8 +1,9 @@
 // 餐厅第 1 批（店主 2026-12-06，docs/DINING_BUFFET_ROOM.md 第 4 节）：厨房单的 ESC/POS 版式。
 // 一张单一个档口、一次下单：档口名（大字）、送到哪（大字）、单号与下单时间、一道道菜（份数大字，加急、等叫、打包写明，套餐写含什么）、整单备注。
 // 补打的单头写为什么补（缺纸前后可能重复、上一次可能没打完、人点的补打）；末尾的走纸、切纸与「打印机恢复后补打」在发送时补上（finishSlip）。
+// 第 2 批：单头小字写哪一种单（厨房单 / 总单 / 分单 / 传菜单 / 区域单 / 退菜单 / 加急单 / 起菜单）；小单（退菜、加急、起菜）单头加粗，写原因。
 
-import { KITCHEN_REPRINT_TITLES, type KitchenPrintReason } from '@shared/kitchen-print';
+import { KITCHEN_CHANGE_LABELS, KITCHEN_REPRINT_TITLES, type KitchenChangeKind, type KitchenPrintReason } from '@shared/kitchen-print';
 import { columnsOf, EscPos, textWidth } from './escpos';
 import { slipStamp, wrapByWidth } from './slips';
 
@@ -20,7 +21,12 @@ export interface KitchenTicketLine {
 }
 
 export interface KitchenTicketDoc {
+  /** 单头大字：档口名（区域单是区域名） */
   stationName: string;
+  /** 单头小字：哪一种单（第 1 批的独立档口是「厨房单」） */
+  title: string;
+  /** 退菜、加急、起菜的小单（第 2 批，ZB17）：为什么出、原因（退菜写退菜原因） */
+  change?: { kind: KitchenChangeKind; note: string };
   where: string;
   guest: string | null;
   orderNo: string;
@@ -59,8 +65,12 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
   p.align(1).bold(true).size(2, 2);
   for (const l of wrapByWidth(d.stationName, Math.floor(cols / 2))) p.line(l);
   p.size(1, 1);
-  if (d.reason === 'first') p.bold(false).line('厨 房 单');
-  else p.line(`【${KITCHEN_REPRINT_TITLES[d.reason]}】`).bold(false);
+  const spaced = [...d.title].join(' ');
+  if (d.change) p.size(2, 1).line(`【${spaced}】`).size(1, 1);
+  // 第 1 批的独立档口单补打时只写为什么补（同第 1 批）；第 2 批的几种单补打时也写是哪一种
+  else if (d.reason === 'first' || d.title !== '厨房单') p.bold(false).line(spaced).bold(true);
+  if (d.reason !== 'first') p.line(`【${KITCHEN_REPRINT_TITLES[d.reason]}】`);
+  p.bold(false);
   if (!meta.production) p.bold(true).line(`【${meta.instanceLabel} · 不是正式服】`).bold(false);
   p.align(0);
   // 送到哪：大字
@@ -71,6 +81,12 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
   text(`单号 ${d.orderNo}`);
   text(`下单 ${time(d.orderedAt, meta.timeZone)} · ${d.postedBy}`);
   p.rule(cols, '-');
+  if (d.change) {
+    p.bold(true);
+    text(d.change.kind === 'void' ? '下面这几样退了，不用做了' : d.change.kind === 'urgent' ? '下面这几样加急，先做' : '下面这几样起菜，可以做了');
+    if (d.change.note) text(`${KITCHEN_CHANGE_LABELS[d.change.kind]}原因：${d.change.note}`);
+    p.bold(false);
+  }
   for (const l of d.lines) {
     const qty = `×${l.quantity}`;
     const name = `${l.urgent ? '【加急】' : ''}${l.comboOf ? `（${l.comboOf}）` : ''}${l.name}`;

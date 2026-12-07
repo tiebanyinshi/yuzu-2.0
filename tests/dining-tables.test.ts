@@ -127,7 +127,9 @@ describe('开台、点单、转台、退菜、撤台', () => {
     const both = await Promise.all([open(table['A3']!), open(table['A3']!, {}, duty)]);
     expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
     const won = both.find((r) => r.status === 200)!.body;
-    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${won.id}/cancel`, { reason: '测试并发' })).status).toBe(200);
+    // 谁先抢到不一定：由开台的那个人撤（店员撤不了值班经理开的台）
+    const opener = both[0]!.status === 200 ? ctx.clerk : duty;
+    expect((await api(ctx.app, opener, 'POST', `/api/dining/tables/sessions/${won.id}/cancel`, { reason: '测试并发' })).status).toBe(200);
   });
 
   it('点单到桌台：记在这桌的账单（餐饮），出品单显示桌号；只能点进厨房的菜；沽清同样扣减；同一编号只下一次', async () => {

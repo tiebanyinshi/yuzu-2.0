@@ -18,7 +18,7 @@ import type { ComboPartOption, DishAddonOption, DishMethodGroup, DishMethodOptio
 import type { DishWindow } from './dining-v8139';
 import { DEFAULT_MEAL_PERIODS } from './dining-meals';
 import type { DeviceErrorCode, DeviceStatus } from './devices';
-import type { KitchenPrintAlerts, KitchenPrinterOption } from './kitchen-print';
+import type { KitchenPassMode, KitchenPrintAlerts, KitchenPrinterOption } from './kitchen-print';
 
 export interface DiningRules {
   /** 餐饮功能：关闭时前台挂账与升级前完全一样，主导航没有「餐饮」（默认关闭） */
@@ -242,6 +242,8 @@ export interface KitchenStation {
   active: boolean;
   /** 挂在这个档口的在售菜品数 */
   itemCount: number;
+  /** 餐厅第 2 批：上级档口（只一层：总档口下面挂分档口；空为没有上级） */
+  parentId?: number | null;
   /** 餐厅第 1 批：这家店给档口配的出单打印机（空为不出纸单；档口全公司一套、打印机各店各配）与它现在怎样 */
   printerDeviceId?: number | null;
   printerName?: string | null;
@@ -477,6 +479,23 @@ export interface DiningAdmin {
   /** 餐厅第 1 批：档口可以选的出单打印机；打印方式是不是「本机打印」（是的话厨房单不出，ZB11） */
   printers?: KitchenPrinterOption[];
   printMode?: 'local' | 'network';
+  /** 餐厅第 2 批：这家店的传菜方案与各自配的打印机 */
+  pass?: KitchenPassConfig;
+}
+
+/** 餐厅第 2 批（ZB3、ZB15、ZB16）：这家店的传菜方案；打印机现在怎样看 printers 里同一台 */
+export interface KitchenPassConfig {
+  mode: KitchenPassMode;
+  /** 方案「传菜口」：总档口（没有上级的档口）各配哪台 */
+  passPrinters: { stationId: number; deviceId: number }[];
+  /** 方案「区域」：各区域配哪台（area 为空串是「其他」） */
+  areaPrinters: { area: string; deviceId: number }[];
+  /** 可以配的区域：四个分区，加上本店桌台还在用的别的区域（「其他」另列） */
+  areas: string[];
+  /** 每存一次加 1：存的时候带上，对不上（别人先存了）拒绝 */
+  version: number;
+  updatedAt: string | null;
+  updatedBy: string | null;
 }
 
 export const kitchenElapsed = (from: string, now: number) => Math.max(0, Math.floor((now - new Date(from).getTime()) / 60_000));
