@@ -579,6 +579,8 @@ export interface VisitDetail {
     name: string;
     price12h: number;
     price24h: number;
+    /** 票种的时长（店主 2026-12-07）：12 / 24 小时票；两档的为 null，升级前的服务端没有这一项 */
+    hours?: import('./checkout').TicketHours | null;
     segments: number;
     tierLabel: string;
     amount: number;

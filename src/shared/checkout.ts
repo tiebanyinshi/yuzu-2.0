@@ -6,10 +6,13 @@
 // 跳档宽限（❓6，默认 0）：每个 12 小时的分界点之后多少分钟内不跳档。
 // 时段票（1205-00 夜间票，店主 2026-12-05）：只能在票种的时段里入场；第一段到入场以后第一次到时段结束的那一刻为止，之后照旧每 12 小时一段，
 //   宽限照旧加在每个分界点上。前后端、结账、看板都经这里的 priceTicket 算（R36：页面与服务端同一个数）。
+// 12 / 24 小时拆成两种票（店主 2026-12-07，docs/TICKET_PICK.md 第 12 节）：票种记「时长」hours，只填一个价、一个含几餐，
+//   照 ticketTiers 存成两档：24 小时票两档一样（不满 12 小时也是这个价）；12 小时票的 24 小时档记两张 12 小时（超过 12 小时、
+//   又没有 24 小时的票可换时才按它收，见 @shared/ticket-pick）。hours 为空的是升级前的两档票种与时段票，照旧。
 
 import { minuteOfDay } from './business-date';
 import type { MealPeriodKey } from './dining-meals';
-import { parseYuan } from './money';
+import { formatYuan, parseYuan } from './money';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from './labels';
 import type { BackfillMark } from './backfill';
 import { normalizeTagCode, type BillAdjustmentView, type TagZone } from './frontdesk';
@@ -18,10 +21,15 @@ import { TICKET_AUTH_ENABLED } from './grants';
 
 export const TICKET_SEGMENT_MS = 12 * 3_600_000;
 
+/** 票种的时长（店主 2026-12-07）：12 小时票、24 小时票 */
+export type TicketHours = 12 | 24;
+
 export interface TicketType {
   id: number;
   name: string;
-  /** 12 小时档 / 24 小时档（分）；免票两档都为 0 */
+  /** 时长（店主 2026-12-07 拆成两种票）：12 / 24 小时；null = 升级前的两档票种或时段票（12 小时档、24 小时档各一个价）。升级前的服务端没有这一项 */
+  hours?: TicketHours | null;
+  /** 12 小时档 / 24 小时档（分）；免票两档都为 0。12 / 24 小时票照 ticketTiers 存（24 小时票两档一样，12 小时票的 24 小时档是两张的价） */
   price12h: number;
   price24h: number;
   note: string;
@@ -40,6 +48,29 @@ export interface TicketType {
   windowEnd: number | null;
   /** 1206-07：参与结账时按实际定票种（在勾了的在用票种里取应收最少的）；免票勾了也不参与。升级前的服务端没有这一项 */
   autoPick?: boolean;
+}
+
+/**
+ * 12 / 24 小时票存成两档的价与含几餐（服务端保存票种、页面预览都经这里；库里有同样的 CHECK）：
+ * 24 小时票两档一样；12 小时票的 24 小时档 = 两张 12 小时（超过 12 小时、又没有 24 小时的票可换时按它收），含几餐也是两张的（最多 9）
+ */
+export function ticketTiers(hours: TicketHours, price: number, meals: number): Pick<TicketType, 'price12h' | 'price24h' | 'meals12h' | 'meals24h'> {
+  return hours === 12 ? { price12h: price, price24h: price * 2, meals12h: meals, meals24h: Math.min(9, meals * 2) } : { price12h: price, price24h: price, meals12h: meals, meals24h: meals };
+}
+
+/** 12 / 24 小时票的票价与含几餐（只有一个价）；两档的（升级前的票种、时段票）为 null */
+export function ticketFace(t: Pick<TicketType, 'hours' | 'price12h' | 'price24h' | 'meals12h' | 'meals24h'>): { price: number; meals: number } | null {
+  if (t.hours === 12) return { price: t.price12h, meals: t.meals12h };
+  if (t.hours === 24) return { price: t.price24h, meals: t.meals24h };
+  return null;
+}
+
+/** 选票种、票种列表上那一句价：「12 小时 ¥499」「24 小时 ¥599」「夜间一口价 ¥599」（时段票两档一样的）「12 小时 ¥499 · 24 小时 ¥599」「免票」 */
+export function ticketPriceText(t: Pick<TicketType, 'hours' | 'price12h' | 'price24h' | 'windowStart' | 'windowEnd'>): string {
+  if (isFreeTicket(t)) return '免票';
+  if (t.hours) return `${t.hours} 小时 ${formatYuan(t.hours === 12 ? t.price12h : t.price24h)}`;
+  if (t.windowStart !== null && t.windowEnd !== null && t.price12h === t.price24h) return `夜间一口价 ${formatYuan(t.price12h)}`;
+  return `12 小时 ${formatYuan(t.price12h)} · 24 小时 ${formatYuan(t.price24h)}`;
 }
 
 /** 时段票的时段（一天里的第几分钟，end ≤ start 的跨过午夜），timeZone 是门店时区 */
@@ -108,21 +139,26 @@ export function nextTicketJumpAt(checkedInAt: string | Date, segments: number, g
 /** 免票：两档票价都为 0（例如「儿童免票（1 米以下）」） */
 export const isFreeTicket = (t: Pick<TicketType, 'price12h' | 'price24h'>) => t.price12h === 0 && t.price24h === 0;
 
+/** 比票价用的：价钱两档，hours 是 12 的那种 24 小时档只是「两张 12 小时」，不拿来比 */
+type TicketCutPrices = Pick<TicketType, 'price12h' | 'price24h'> & { hours?: TicketHours | null };
+
 /**
  * 这次选票种算不算「往便宜改」（R1.2，店主 2026-10-29 签认）：免票（接待时直接选也算），
  * 或比客人现在留存的票价便宜（任一档更低）。current 为 null 表示客人还没有票种（接待时）。
+ * 12 小时票（2026-12-07）的 24 小时档是两张 12 小时的价，两边有一边是 12 小时票时只比 12 小时档（12 小时票换成 24 小时票不算往便宜改）。
  * 不管要不要授权，这一类都进日结异常与每日敏感操作汇总（8.3.50）。
  */
-export function isTicketCut(type: Pick<TicketType, 'price12h' | 'price24h'>, current: Pick<TicketType, 'price12h' | 'price24h'> | null): boolean {
+export function isTicketCut(type: TicketCutPrices, current: TicketCutPrices | null): boolean {
   if (isFreeTicket(type)) return true;
-  return current !== null && (type.price12h < current.price12h || type.price24h < current.price24h);
+  if (current === null) return false;
+  return type.price12h < current.price12h || (type.hours !== 12 && current.hours !== 12 && type.price24h < current.price24h);
 }
 
 /**
  * 选这个票种是否需要值班经理及以上当场授权：往便宜改（isTicketCut）就要。
  * 店主 2026-12-04「免票和降档也放开」：8.3.50 起 TICKET_AUTH_ENABLED 关着，一律不用授权（照旧进日结异常）。
  */
-export function ticketChangeNeedsGrant(type: Pick<TicketType, 'price12h' | 'price24h'>, current: Pick<TicketType, 'price12h' | 'price24h'> | null): boolean {
+export function ticketChangeNeedsGrant(type: TicketCutPrices, current: TicketCutPrices | null): boolean {
   return TICKET_AUTH_ENABLED && isTicketCut(type, current);
 }
 

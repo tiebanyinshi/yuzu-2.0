@@ -15,7 +15,17 @@
 // 优惠 / 免单与降档 / 免票授权在资金轨 R1.2 合并后加入异常清单。
 
 import { businessDateOf, businessDayStart } from '@shared/business-date';
-import { businessBreakdown, CHECKOUT_METHOD_LABELS, CHECKOUT_METHODS, COUPON_PLATFORM_LABELS, type CheckoutMethod, type CouponPlatform, type ShiftRecord } from '@shared/checkout';
+import {
+  businessBreakdown,
+  CHECKOUT_METHOD_LABELS,
+  CHECKOUT_METHODS,
+  COUPON_PLATFORM_LABELS,
+  ticketPriceText,
+  type CheckoutMethod,
+  type CouponPlatform,
+  type ShiftRecord,
+  type TicketHours,
+} from '@shared/checkout';
 import { COUPON_ISSUE_KIND_LABELS, maskStoreCouponCode } from '@shared/coupons';
 import { INSTANCE_LABELS } from '@shared/instance';
 import { REFUND_SOURCE_LABELS } from '@shared/member-refunds';
@@ -230,18 +240,21 @@ async function readDay(tx: Tx, date: string, today: string, from: Date, to: Date
       toName: string;
       price12h: number;
       price24h: number;
+      toHours: TicketHours | null;
       approverName: string | null;
       reason: string | null;
       cut: boolean;
     }[]
   >`
     SELECT c.created_at AS at, v.visit_no, t.code AS tag, coalesce(m.name, nullif(v.guest_label, ''), '散客') AS guest, s.display_name AS staff,
-           ft.name AS from_name, tt.name AS to_name, c.price_12h, c.price_24h, ap.display_name AS approver_name, c.reason,
-           -- 8.3.50：改便宜的不用授权以后，按改之前那一次留存的票价（之前没改过的按原票种此刻的票价）看是不是往便宜改
+           ft.name AS from_name, tt.name AS to_name, c.price_12h, c.price_24h, tt.hours AS to_hours, ap.display_name AS approver_name, c.reason,
+           -- 8.3.50：改便宜的不用授权以后，按改之前那一次留存的票价（之前没改过的按原票种此刻的票价）看是不是往便宜改；
+           -- 两边有一边是 12 小时票（2026-12-07）只比 12 小时档（它的 24 小时档是两张的价），同 @shared/checkout 的 isTicketCut
            coalesce(
-             (SELECT p.price_12h > c.price_12h OR p.price_24h > c.price_24h FROM visit_ticket_changes p
+             (SELECT p.price_12h > c.price_12h OR (pt.hours IS DISTINCT FROM 12 AND tt.hours IS DISTINCT FROM 12 AND p.price_24h > c.price_24h)
+              FROM visit_ticket_changes p JOIN ticket_types pt ON pt.id = p.to_type_id
               WHERE p.visit_id = c.visit_id AND (p.created_at, p.id) < (c.created_at, c.id) ORDER BY p.created_at DESC, p.id DESC LIMIT 1),
-             ft.price_12h > c.price_12h OR ft.price_24h > c.price_24h) AS cut
+             ft.price_12h > c.price_12h OR (ft.hours IS DISTINCT FROM 12 AND tt.hours IS DISTINCT FROM 12 AND ft.price_24h > c.price_24h)) AS cut
     FROM visit_ticket_changes c JOIN visits v ON v.id = c.visit_id JOIN hand_tags t ON t.id = v.tag_id LEFT JOIN members m ON m.id = v.member_id
     JOIN staff s ON s.id = c.operator_id JOIN ticket_types ft ON ft.id = c.from_type_id JOIN ticket_types tt ON tt.id = c.to_type_id
     LEFT JOIN staff ap ON ap.id = c.approved_by
@@ -591,7 +604,7 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
       guest: c.guest,
       staff: c.staff,
       amount: null,
-      description: `${c.fromName} → ${c.toName}（12 小时档 ${formatYuan(c.price12h)} / 24 小时档 ${formatYuan(c.price24h)}）${c.cut || (c.price12h === 0 && c.price24h === 0) ? cutText(c.approverName, c.reason) : authText(c.approverName, c.reason)}`,
+      description: `${c.fromName} → ${c.toName}（${c.toHours ? ticketPriceText({ hours: c.toHours, price12h: c.price12h, price24h: c.price24h, windowStart: null, windowEnd: null }) : `12 小时档 ${formatYuan(c.price12h)} / 24 小时档 ${formatYuan(c.price24h)}`}）${c.cut || (c.price12h === 0 && c.price24h === 0) ? cutText(c.approverName, c.reason) : authText(c.approverName, c.reason)}`,
     })),
     ...day.freeEntries.map((v) => ({
       kind: '免票入场',
