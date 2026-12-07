@@ -1,7 +1,7 @@
 import { SUPPLIER_SETTLEMENT_LABELS, type SupplierSettlement } from '@shared/expenses';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { FileText, Plus, Search, Upload } from 'lucide-react';
 import {
   RECONCILE_CYCLE_LABELS,
@@ -31,9 +31,10 @@ import { SimRule } from './parts';
 import { useDepartments, useInvalidateInventory, useMaterials, useSuppliers } from './queries';
 import { AdmissionBadges, AdmissionSection } from './SupplierAdmission';
 import { SupplierBankSection } from './SupplierBank';
+import { ShelvesSection } from './ShelvesSection';
 import { usePurchaseRules } from '../purchasing/queries';
 
-type Section = 'materials' | 'suppliers' | 'departments';
+type Section = 'materials' | 'suppliers' | 'departments' | 'shelves';
 
 export function MasterTab() {
   const can = useCan();
@@ -51,6 +52,7 @@ export function MasterTab() {
             { value: 'materials', label: '物料' },
             { value: 'suppliers', label: '供应商' },
             { value: 'departments', label: '部门' },
+            { value: 'shelves', label: '货架' },
           ]}
         />
         <p className="text-[12.5px] text-ink-3">档案停用而不删除，历史单据始终可追溯。{!editable && '维护档案需要采购经办职责。'}</p>
@@ -59,6 +61,7 @@ export function MasterTab() {
         {section === 'materials' && <Materials editable={editable} />}
         {section === 'suppliers' && <Suppliers editable={editable} />}
         {section === 'departments' && <Departments editable={editable} />}
+        {section === 'shelves' && <ShelvesSection editable={editable} />}
       </div>
     </>
   );
@@ -70,6 +73,17 @@ function Materials({ editable }: { editable: boolean }) {
   const materials = useMaterials(true);
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState<Material | 'new' | null>(null);
+  // 入库页「物品未建档 → 去建档」（docs/INBOUND.md 第 3 节，IB10）：?new=1&name=|barcode=&return= 打开新增并预填，建好回到入库页
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const [fromInbound, setFromInbound] = useState<{ name: string; barcode: string; returnTo: string } | null>(null);
+  useEffect(() => {
+    if (params.get('new') !== '1' || !editable) return;
+    const back = params.get('return') ?? '';
+    setFromInbound({ name: params.get('name') ?? '', barcode: params.get('barcode') ?? '', returnTo: back.startsWith('/') && !back.startsWith('//') ? back : '' });
+    setEditing('new');
+    setParams({}, { replace: true });
+  }, [params, editable, setParams]);
   const list = (materials.data ?? []).filter(
     (m) => !q.trim() || `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase()),
   );
@@ -185,7 +199,23 @@ function Materials({ editable }: { editable: boolean }) {
           },
         ]}
       />
-      <MaterialDialog editing={editing} onClose={() => setEditing(null)} />
+      <MaterialDialog
+        editing={editing}
+        onClose={() => {
+          setEditing(null);
+          setFromInbound(null);
+        }}
+        initial={fromInbound ? { name: fromInbound.name, barcode: fromInbound.barcode } : undefined}
+        onSaved={
+          fromInbound?.returnTo
+            ? () => {
+                const back = fromInbound.returnTo;
+                setFromInbound(null);
+                void navigate(back);
+              }
+            : undefined
+        }
+      />
     </>
   );
 }
@@ -199,7 +229,7 @@ export function MaterialDialog({
 }: {
   editing: Material | 'new' | null;
   onClose: () => void;
-  initial?: Partial<Pick<ReturnType<typeof toForm>, 'name' | 'specification' | 'inventoryUnit' | 'purchaseUnit' | 'supplierId'>>;
+  initial?: Partial<Pick<ReturnType<typeof toForm>, 'name' | 'barcode' | 'specification' | 'inventoryUnit' | 'purchaseUnit' | 'supplierId'>>;
   onSaved?: (m: Material) => void;
 }) {
   const toast = useToast();

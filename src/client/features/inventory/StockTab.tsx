@@ -21,7 +21,8 @@ import { EmptyState } from '../../components/EmptyState';
 import { Sheet } from '../../components/Overlay';
 import { Badge, Button, IconButton, Notice, Skeleton, Spinner } from '../../components/ui';
 import { DOC_VISUAL, MoveIcon, PackHint, Qty, StockMeter } from './parts';
-import { useInvSettings, useMaterials, useOverview, usePendingReissues, useStockCard, useWarehouseStock, useWarehouses } from './queries';
+import { useInvSettings, useMaterials, useOverview, usePendingReissues, useShelfStock, useShelves, useStockCard, useWarehouseStock, useWarehouses } from './queries';
+import { shelfLabel } from '@shared/inbound';
 import { useMedia } from './useMedia';
 import type { StocktakeProgress } from '@shared/cycles';
 import { useStocktakeReminders } from '../cycles/queries';
@@ -46,6 +47,22 @@ export function StockTab() {
   const overview = useOverview();
   const warehouses = useWarehouses();
   const deptStock = useWarehouseStock(dept ? warehouseId : null);
+  // 按货架查库存（2026-12-07 库存入库优化 P02，docs/INBOUND.md 第 5 节）：?shelf=货架 id，none = 未指定货架；数量按入库记录推算（IB6）
+  const shelfParam = params.get('shelf') ?? '';
+  const shelves = useShelves(true);
+  const whShelves = useMemo(() => (shelves.data ?? []).filter((x) => x.warehouseId === warehouseId), [shelves.data, warehouseId]);
+  const shelfStock = useShelfStock(warehouseId, !!shelfParam);
+  const shelfQty = useMemo(() => {
+    if (!shelfParam || !shelfStock.data) return null;
+    const want = shelfParam === 'none' ? null : Number(shelfParam);
+    return new Map(shelfStock.data.filter((r) => r.shelfId === want && r.qtyMilli > 0).map((r) => [r.materialId, r.qtyMilli]));
+  }, [shelfParam, shelfStock.data]);
+  const chooseShelf = (v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set('shelf', v);
+    else next.delete('shelf');
+    setParams(next, { replace: true });
+  };
   const wide = useMedia('(min-width: 1280px)');
   const session = useSession();
   // 每月盘点提醒（#23，v0.7.13）：总仓给仓库，所有部门小仓给成本核算与负责人
@@ -69,10 +86,11 @@ export function StockTab() {
       if (filter === 'low' && !m.isLow) return false;
       if (filter === 'empty' && m.hasMoves) return false;
       if (category !== null && (m.category || '未分类') !== category) return false;
+      if (shelfQty && !shelfQty.has(m.id)) return false;
       const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase();
       return words.every((w) => text.includes(w));
     });
-  }, [tracked, q, filter, category]);
+  }, [tracked, q, filter, category, shelfQty]);
   const inCategory = category === null ? tracked : tracked.filter((m) => (m.category || '未分类') === category);
   const noOpening = tracked.filter((m) => !m.hasMoves).length;
 
@@ -86,12 +104,13 @@ export function StockTab() {
     const next = new URLSearchParams(params);
     if (id === CENTRAL_WAREHOUSE_ID) next.delete('wh');
     else next.set('wh', String(id));
+    next.delete('shelf');
     setParams(next, { replace: true });
   };
   const deptRows = useMemo(() => {
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return (deptStock.data ?? []).filter((r) => words.every((w) => `${r.code} ${r.name} ${r.specification} ${r.category}`.toLowerCase().includes(w)));
-  }, [deptStock.data, q]);
+    return (deptStock.data ?? []).filter((r) => (!shelfQty || shelfQty.has(r.materialId)) && words.every((w) => `${r.code} ${r.name} ${r.specification} ${r.category}`.toLowerCase().includes(w)));
+  }, [deptStock.data, q, shelfQty]);
 
   const canAct = (t: InvDocType) => (t === 'supplier_return' ? can('supplierReturn.create') : can('inventory.operate'));
   // 库管入库（8.1.9，KR1、KR6）：库存设置里开着、有收货权限才显示
@@ -216,6 +235,25 @@ export function StockTab() {
               ))}
             </select>
           )}
+          {(whShelves.length > 0 || shelfParam) && (
+            <select
+              value={shelfParam}
+              onChange={(e) => chooseShelf(e.target.value)}
+              aria-label="货架"
+              data-testid="shelf-select"
+              title="按入库记录推算：出库不记货架，先进先出从最早入库的货架扣"
+              className="h-9 rounded-md border border-line-strong bg-card px-2.5 text-[13px] font-semibold outline-none focus:border-pine"
+            >
+              <option value="">全部货架</option>
+              {whShelves.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {shelfLabel(x)}
+                  {!x.active ? '（已停用）' : ''}
+                </option>
+              ))}
+              <option value="none">未指定货架</option>
+            </select>
+          )}
           <div className="relative min-w-[200px] flex-1 md:max-w-xs">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
             <input
@@ -248,6 +286,7 @@ export function StockTab() {
               ))}
             </>
           )}
+          {shelfParam && <span className="text-[12.5px] text-ink-3">货架上的数量按入库记录推算：出库不记货架，按先进先出从最早入库的货架扣（只读，不影响账面）</span>}
           {dept && <span className="text-[12.5px] text-ink-3">部门小仓的东西由部门登记耗用、盘点；仓库在这里看结存，领料与退回照常登记</span>}
         </div>
 
@@ -267,7 +306,7 @@ export function StockTab() {
             ) : (
               <ul className="overflow-hidden rounded-lg border border-line bg-card shadow-card" aria-label="部门小仓结存">
                 {deptRows.map((r) => (
-                  <DeptRow key={r.materialId} r={r} selected={r.materialId === selectedId} onSelect={() => select(r.materialId)} />
+                  <DeptRow key={r.materialId} r={r} shelfQty={shelfQty?.get(r.materialId)} selected={r.materialId === selectedId} onSelect={() => select(r.materialId)} />
                 ))}
               </ul>
             )
@@ -298,7 +337,7 @@ export function StockTab() {
           ) : (
             <ul className="overflow-hidden rounded-lg border border-line bg-card shadow-card" aria-label="物料库存">
               {list.map((m) => (
-                <MaterialRow key={m.id} m={m} selected={m.id === selectedId} onSelect={() => select(m.id)} />
+                <MaterialRow key={m.id} m={m} shelfQty={shelfQty?.get(m.id)} selected={m.id === selectedId} onSelect={() => select(m.id)} />
               ))}
             </ul>
           )}
@@ -352,7 +391,7 @@ function FilterChip({ active, onClick, children, tone, testId }: { active: boole
   );
 }
 
-function MaterialRow({ m, selected, onSelect }: { m: Material; selected: boolean; onSelect: () => void }) {
+function MaterialRow({ m, shelfQty, selected, onSelect }: { m: Material; shelfQty?: number; selected: boolean; onSelect: () => void }) {
   return (
     <li className="border-b border-line/70 last:border-0">
       <button
@@ -384,7 +423,11 @@ function MaterialRow({ m, selected, onSelect }: { m: Material; selected: boolean
         <span className="text-right">
           <Qty milli={m.stockMilli} unit={m.inventoryUnit} className={cn('text-[17px] font-bold', m.isLow && 'text-clay')} />
           <span className="block text-[12px] text-ink-3">
-            {m.deptStockMilli > 0 ? (
+            {shelfQty !== undefined ? (
+              <span data-testid="shelf-qty">
+                这个货架 <Qty milli={shelfQty} unit={m.inventoryUnit} className="font-semibold text-pine" />
+              </span>
+            ) : m.deptStockMilli > 0 ? (
               <>
                 部门小仓 <Qty milli={m.deptStockMilli} unit={m.inventoryUnit} />
               </>
@@ -399,7 +442,7 @@ function MaterialRow({ m, selected, onSelect }: { m: Material; selected: boolean
 }
 
 /** 部门小仓里的一项物料（v0.7.11） */
-function DeptRow({ r, selected, onSelect }: { r: WarehouseStockRow; selected: boolean; onSelect: () => void }) {
+function DeptRow({ r, shelfQty, selected, onSelect }: { r: WarehouseStockRow; shelfQty?: number; selected: boolean; onSelect: () => void }) {
   return (
     <li className="border-b border-line/70 last:border-0">
       <button
@@ -423,7 +466,15 @@ function DeptRow({ r, selected, onSelect }: { r: WarehouseStockRow; selected: bo
         <span className="text-right">
           <Qty milli={r.stockMilli} unit={r.inventoryUnit} className={cn('text-[17px] font-bold', r.isLow && 'text-clay')} />
           <span className="block text-[12px] text-ink-3">
-            {r.daysOfCover !== null ? `可用 ${r.daysOfCover} 天${r.coverDays !== null ? ` · 提醒 ${r.coverDays} 天` : ''}` : relativeTime(r.lastMoveAt)}
+            {shelfQty !== undefined ? (
+              <span data-testid="shelf-qty">
+                这个货架 <Qty milli={shelfQty} unit={r.inventoryUnit} className="font-semibold text-pine" />
+              </span>
+            ) : r.daysOfCover !== null ? (
+              `可用 ${r.daysOfCover} 天${r.coverDays !== null ? ` · 提醒 ${r.coverDays} 天` : ''}`
+            ) : (
+              relativeTime(r.lastMoveAt)
+            )}
           </span>
         </span>
       </button>

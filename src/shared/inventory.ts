@@ -479,6 +479,10 @@ export interface InvDocLine {
   expiresOn: string | null;
   /** 收货的计量方式（8.3.13 FR-02）：旧行为空（按物料推断，见 measureOf） */
   measure?: ReceiptMeasure | null;
+  /** 收货行入到哪个货架（2026-12-07 库存入库优化，docs/INBOUND.md）：仓库是货架所属的仓；别的单据与旧行为空 */
+  shelfId?: number | null;
+  shelfCode?: string | null;
+  shelfName?: string | null;
   expiryTracked: boolean;
   note: string;
   /** 收货行：与此前同口径成交价的比较 */

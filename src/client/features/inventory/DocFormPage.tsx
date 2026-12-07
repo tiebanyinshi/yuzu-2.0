@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, CircleAlert, CircleCheck, CloudOff, Eraser, ListPlus, RotateCw, Search, Trash2 } from 'lucide-react';
 import {
+  CENTRAL_WAREHOUSE_ID,
   COUNT_REASON_LABELS,
   COUNT_REASONS,
   DEFAULT_COUNT_BIG_CENTS,
@@ -39,7 +40,9 @@ import { DOC_VISUAL, Qty, SimRule, StatusChip } from './parts';
 import type { PoLine } from '@shared/purchasing';
 import { usePo, usePos } from '../purchasing/queries';
 import { useDeptDoc, useDeptMeta, useDeptStock, useInvalidateDept } from '../dept-stock/queries';
-import { useDepartments, useInvDoc, useInvDocs, useInvSettings, useInvalidateInventory, useMaterials, useSuppliers, useUsual } from './queries';
+import { useDepartments, useInvDoc, useInvDocs, useInvSettings, useInvalidateInventory, useMaterials, useShelves, useSuppliers, useUsual, useWarehouses } from './queries';
+import { InboundPicker, readPendingQuery, useScanCapture, type InboundPickerHandle } from './InboundPicker';
+import { shelfLabel, type Shelf } from '@shared/inbound';
 import { DeliveryNoticesHint } from '../purchasing/SupplierLinks';
 import { ReissueReceiptHint } from '../purchasing/PoLineReject';
 import { CoAcceptorSelect } from './CoAcceptorSelect';
@@ -70,8 +73,12 @@ interface LineDraft {
   /** 每采购单位价格（元） */
   price: string;
   sourceLineId: number | null;
-  /** 按采购单收货：对应的采购单行 */
+  /** 按采购单收货：对应的采购单行（按采购单收货时另加的物料为空，2026-12-07 IB7） */
   poLineId: number | null;
+  /** 收货放在哪个货架（2026-12-07 库存入库优化 P02，docs/INBOUND.md）；仓库就是这张单进的仓 */
+  shelfId?: number | null;
+  /** 扫码带入时扫到的条形码：保存时服务端核对与物料档案一致（IB12），不另存 */
+  barcode?: string | null;
   /** 盘点：已记下的账面数（编辑草稿时） */
   bookMilli: number | null;
   stale: boolean;
@@ -259,6 +266,8 @@ function useScopeData(scope: FormScope) {
     urgentCapCents: central ? settingsQ.data?.urgentCapCents : meta.data?.urgentCapCents,
     /** 称重收货容差（%，v0.7.13）：按采购单收货只在总仓 */
     weighTolerancePct: central ? (settingsQ.data?.weighTolerancePct ?? 10) : 10,
+    /** 库管入库开着（8.1.9）：总仓收货可以不关联采购单（2026-12-07 P02，IB8） */
+    directReceipt: central ? settingsQ.data?.directReceipt === true : false,
     /** 耗用经办人能选的员工（8.0.7 2.3，部门小仓；总仓的耗用默认是自己） */
     staff: central ? undefined : meta.data?.staff,
     /** 盘点大差异（v0.7.30，A8） */
@@ -325,6 +334,7 @@ function formFromDoc(doc: InvDoc, materials: Map<number, Material>): FormState {
         price: l.priceCents === null ? '' : centsToInput(l.priceCents),
         sourceLineId: l.sourceLineId,
         poLineId: l.poLineId,
+        shelfId: l.shelfId ?? null,
         bookMilli: l.bookMilli,
         stale: l.stale,
         note: l.note,
@@ -533,6 +543,23 @@ function DocForm({
 
   const materials = useMemo(() => new Map((data.materials ?? []).map((m) => [m.id, m])), [data.materials]);
 
+  // ── 入库的仓库与货架（2026-12-07 库存入库优化 P02，docs/INBOUND.md 第 2 节） ──
+  // 每行的仓库就是这张单进的仓（IB4：收货进总仓，急采进给哪个部门买的那个小仓）；货架从这个仓的货架档案里选，这个仓有货架时必选（IB5）
+  const receiptForm = type === 'receipt';
+  const location = useLocation();
+  const warehouses = useWarehouses(receiptForm && urgent);
+  const shelvesQ = useShelves(false, receiptForm && scope.kind !== 'dept');
+  const docWarehouse = urgent ? (warehouses.data?.find((w) => w.kind === 'department' && w.departmentId === form.departmentId) ?? null) : { id: CENTRAL_WAREHOUSE_ID, name: '总仓' };
+  const whShelves = useMemo(() => (shelvesQ.data ?? []).filter((x) => x.active && x.warehouseId === docWarehouse?.id), [shelvesQ.data, docWarehouse?.id]);
+  const shelfRequired = whShelves.length > 0;
+  /** 勾选了要批量指定货架的行 */
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const inboundRef = useRef<InboundPickerHandle>(null);
+  const [pendingQuery] = useState(() => (receiptForm ? readPendingQuery() : ''));
+  // 扫码防串（P01、IB11）：焦点在数量、单价等框里时扫进来的码撤回原样，交给物品输入栏查
+  useScanCapture((code) => inboundRef.current?.scan(code), receiptForm && !locked);
+  const setShelf = (keys: Set<string>, shelfId: number | null) => setForm((f) => ({ ...f, lines: f.lines.map((l) => (keys.has(l.key) ? { ...l, shelfId } : l)) }));
+
   // 新建单据的内容随手保存在本机：刷新或误关页面后可以接着填，操作编号不变
   useEffect(() => {
     if (editing || phase.kind === 'done') return;
@@ -606,12 +633,19 @@ function DocForm({
     central && type === 'receipt' && (!!form.supplierId || selfReceipt),
   );
   const poLines = useMemo(() => new Map((po.data?.lines ?? []).map((l) => [l.id, l])), [po.data]);
-  const choosePo = (poId: number | null) => patch({ purchaseOrderId: poId, lines: [] });
+  // 换采购单时清掉上一张带出的行，手工加的行留着（2026-12-07 P02：关联采购单后还能另加物料）
+  const filledPo = useRef<number | null>(initial.lines.length > 0 ? initial.purchaseOrderId : null);
+  const choosePo = (poId: number | null) => {
+    filledPo.current = null;
+    setForm((f) => ({ ...f, purchaseOrderId: poId, lines: f.lines.filter((l) => l.poLineId === null) }));
+  };
   useEffect(() => {
     if (!po.data || po.data.id !== form.purchaseOrderId) return;
     // 自购（8.2.13）的采购单没有供应商：收货单也不选供应商
     if (!form.supplierId && po.data.supplier) patch({ supplierId: po.data.supplier.id });
-    if (form.lines.length > 0) return;
+    // 每张采购单只带出一次：删掉的行不会因为重新取回采购单又冒出来
+    if (filledPo.current === po.data.id || form.lines.some((l) => l.poLineId !== null)) return;
+    filledPo.current = po.data.id;
     // 带出未到齐的行：送达默认按剩余数量（能整箱时按箱），单价取采购单
     const lines = po.data.lines
       .filter((l) => l.baseQtyMilli > l.receivedMilli)
@@ -620,7 +654,7 @@ function DocForm({
         const remaining = qtyEntryFromMilli(l.baseQtyMilli - l.receivedMilli, m, 'pack');
         return blankLine(l.materialId, { poLineId: l.id, delivered: remaining, accepted: remaining, price: l.priceCents == null ? '' : centsToInput(l.priceCents) });
       });
-    if (lines.length) patch({ lines });
+    if (lines.length) setForm((f) => ({ ...f, lines: [...lines, ...f.lines] }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [po.data, form.purchaseOrderId]);
 
@@ -720,6 +754,9 @@ function DocForm({
             errorText = errorText ?? `按数量登记要填整数（${m.inventoryUnit}）；有小数的请选按重量`;
           after = m.stockMilli + accepted.milli;
         }
+        // 货架（P02、P03）：这个仓有货架档案时每行必选；选的货架停用了或不属于这个仓要重选（服务端同样逐行核对）
+        if (l.shelfId && !whShelves.some((x) => x.id === l.shelfId)) errorText = errorText ?? '这个货架已停用或不属于这个仓，请重选';
+        else if (!l.shelfId && shelfRequired) errorText = errorText ?? '请选货架';
         if (!pl && l.price.trim() && price === null) errorText = errorText ?? '单价格式不正确';
         if (!pl && !l.price.trim()) errorText = errorText ?? `请填写单价（元/${m.purchaseUnit}）`;
         if (accepted.milli !== null && price !== null) amount = lineAmountCents(accepted.milli, price, pl ? pl.factorMilli : m.purchaseFactorMilli);
@@ -751,12 +788,15 @@ function DocForm({
   });
 
   const isReturn = type === 'issue_return' || type === 'supplier_return';
-  // 总仓的收货一律按采购单（#19）：明细由采购单带出，不能另加物料
-  const poReceipt = type === 'receipt' && central;
+  // 总仓收货（#19）原来一律按采购单；2026-12-07 起库管入库开着时可以不关联采购单（按库管入库登记，IB8），关联了也能另加物料（IB7）
+  const noPoDirect = type === 'receipt' && central && !form.purchaseOrderId && data.directReceipt;
+  const poReceipt = type === 'receipt' && central && !data.directReceipt;
   // 退回类单据：没填数量的行不提交
   const activeRows = isReturn ? rows.filter((r) => r.line.qty.text.trim() !== '') : rows;
   const lineErrors = activeRows.filter((r) => r.error);
   const unfilled = activeRows.filter((r) => !r.ready && !r.error);
+  /** 有问题的是第几行（P03：整单保存前逐行核对，列出行号） */
+  const rowNumbers = (list: Row[]) => list.map((r) => rows.indexOf(r) + 1).join('、');
   const totalAmount = activeRows.reduce((sum, r) => sum + (r.amount ?? 0), 0);
   const countDiffs = type === 'count' ? rows.filter((r) => r.diff != null && r.diff !== 0).length : 0;
 
@@ -786,8 +826,8 @@ function DocForm({
       ? '请选择供应商'
       : urgent && !form.departmentId
         ? '请选给哪个部门买的'
-        : type === 'receipt' && central && !form.purchaseOrderId
-          ? '请选择采购单（没有采购单不能收货；没有采购单的临时采购由采购在「采购 → 急采」登记）'
+        : type === 'receipt' && central && !form.purchaseOrderId && !data.directReceipt
+          ? '请选择采购单（库管入库已在库存设置里关掉，没有采购单不能收货；没有采购单的临时采购由采购在「采购 → 急采」登记）'
           : urgentOver
             ? `急采合计超过上限 ¥${((data.urgentCapCents ?? 0) / 100).toFixed(2)}，请先开采购单`
             : type === 'issue' && !form.departmentId
@@ -821,11 +861,15 @@ function DocForm({
         ? '请至少填写一行退回数量'
         : '请至少添加一项物料'
       : lineErrors.length
-        ? `有 ${lineErrors.length} 行需要修改`
+        ? type === 'receipt'
+          ? `第 ${rowNumbers(lineErrors)} 行需要修改：${lineErrors[0]!.error}${lineErrors.length > 1 ? ' 等' : ''}`
+          : `有 ${lineErrors.length} 行需要修改`
         : unfilled.length
-          ? type === 'count'
-            ? `还有 ${unfilled.length} 项没填实盘数`
-            : `还有 ${unfilled.length} 行没填完整`
+          ? type === 'receipt'
+            ? `第 ${rowNumbers(unfilled)} 行没填完整`
+            : type === 'count'
+              ? `还有 ${unfilled.length} 项没填实盘数`
+              : `还有 ${unfilled.length} 行没填完整`
           : photosShort
             ? `请拍至少 ${photosMin} 张验收照片`
             : null);
@@ -876,16 +920,19 @@ function DocForm({
         return {
           ...base,
           supplierId: form.supplierId,
-          purchaseOrderId: urgent || direct ? null : form.purchaseOrderId,
+          purchaseOrderId: urgent || direct || noPoDirect ? null : form.purchaseOrderId,
           coAcceptorId: urgent ? null : form.coAcceptorId,
           ...(urgent ? { urgent: true, departmentId: form.departmentId } : {}),
-          ...(direct ? { direct: true } : {}),
+          ...(direct || noPoDirect ? { direct: true } : {}),
           arrivedOn: form.arrivedOn || null,
           photoImageIds: (form.photos ?? []).map((p) => p.id),
           handler: form.handler.trim(),
           lines: lines.map((r) => ({
             materialId: r.line.materialId,
             poLineId: form.purchaseOrderId ? r.line.poLineId : null,
+            warehouseId: docWarehouse?.id ?? null,
+            shelfId: r.line.shelfId ?? null,
+            barcode: r.line.barcode ?? null,
             deliveredMilli: r.delivered!.milli,
             acceptedMilli: r.accepted!.milli,
             rejectReason: r.rejected && r.rejected > 0 ? r.line.rejectReason.trim() : '',
@@ -1092,9 +1139,19 @@ function DocForm({
                   </Select>
                 </Field>
                 {central && (
-                  <Field label="采购单" htmlFor="po" hint={form.supplierId || selfReceipt ? '没有采购单不能收货' : '先选供应商'}>
-                    <Select id="po" value={form.purchaseOrderId ?? ''} disabled={locked || (!form.supplierId && !selfReceipt) || !!editing} onChange={(e) => choosePo(Number(e.target.value) || null)}>
-                      <option value="">请选择采购单</option>
+                  <Field
+                    label={data.directReceipt ? '关联采购单（选填）' : '采购单'}
+                    htmlFor="po"
+                    hint={data.directReceipt ? '不选按库管入库登记，直接加物品；选了带出采购单的明细' : form.supplierId || selfReceipt ? '没有采购单不能收货' : '先选供应商'}
+                  >
+                    <Select
+                      id="po"
+                      value={form.purchaseOrderId ?? ''}
+                      disabled={locked || (!form.supplierId && !selfReceipt) || !!editing}
+                      onChange={(e) => choosePo(Number(e.target.value) || null)}
+                      data-testid="receipt-po"
+                    >
+                      <option value="">{data.directReceipt ? '不关联采购单' : '请选择采购单'}</option>
                       {form.purchaseOrderId && !openPos.data?.some((p) => p.id === form.purchaseOrderId) && po.data && <option value={po.data.id}>{po.data.docNo}</option>}
                       {openPos.data
                         ?.filter((p) => p.receiving !== 'full')
@@ -1225,7 +1282,7 @@ function DocForm({
           )}
           {type === 'receipt' && po.data && form.purchaseOrderId === po.data.id && (
             <Notice tone="info" title={`按采购单 ${po.data.docNo} 收货`}>
-              单价与包装换算以采购单为准；本次合格实收不能超过未到数量，拒收部分不入库、不计货款。
+              单价与包装换算以采购单为准；本次合格实收不能超过未到数量，拒收部分不入库、不计货款。数量可以按实际改，没到的行可以删掉；采购单以外另加的物品按手填的单价入库，不算这张采购单的到货。
               {po.data.lines.some((l) => l.weighed) && <> 称重的物料按实际称重填，可以比订购数量多出 {data.weighTolerancePct}%，货款按实收重量算。</>}
             </Notice>
           )}
@@ -1249,6 +1306,18 @@ function DocForm({
                   onAdd={(list) => setForm((f) => ({ ...f, lines: [...f.lines, ...list.map((m) => blankLine(m.id))] }))}
                 />
               )}
+              {receiptForm && !locked && whShelves.length > 0 && rows.length > 0 && (
+                <BatchShelf
+                  shelves={whShelves}
+                  total={rows.length}
+                  picked={rows.filter((r) => picked.has(r.line.key)).length}
+                  onPickAll={(all) => setPicked(all ? new Set(rows.map((r) => r.line.key)) : new Set())}
+                  onApply={(shelfId) => {
+                    setShelf(picked, shelfId);
+                    setPicked(new Set());
+                  }}
+                />
+              )}
               {type === 'count' && editing && form.lines.some((l) => l.stale) && (
                 <Button size="sm" variant="accent" icon={<RotateCw className="size-4" />} onClick={refreshBook}>
                   按最新账面重新核对
@@ -1266,8 +1335,10 @@ function DocForm({
                   isReturn
                     ? '选好原单后，这里会列出可退的物料与数量上限。'
                     : poReceipt
-                      ? '收货必须按已确认的采购单；选好采购单后，这里会列出还没到齐的物料。'
-                      : '在下方搜索框输入编码或名称，回车加入；可以连续录入多行。'
+                      ? '收货必须按已确认的采购单；选好采购单后，这里会列出还没到齐的物料，也可以在下方另加物品。'
+                      : receiptForm
+                        ? '在下方输入名称 / 编号查找，或直接扫条形码：每扫一次加一行，整单一起保存。'
+                        : '在下方搜索框输入编码或名称，回车加入；可以连续录入多行。'
                 }
                 className="py-8"
               />
@@ -1279,7 +1350,7 @@ function DocForm({
             )}
 
             <ul className="divide-y divide-line/70">
-              {rows.map((r) => (
+              {rows.map((r, i) => (
                 <LineRow
                   key={r.line.key}
                   type={type}
@@ -1288,19 +1359,50 @@ function DocForm({
                   qtyRef={(el) => qtyRefs.current.set(r.line.key, el)}
                   onPatch={(p) => patchLine(r.line.key, p)}
                   onRemove={isReturn ? undefined : () => removeLine(r.line.key)}
+                  place={
+                    receiptForm
+                      ? {
+                          index: i + 1,
+                          warehouseName: docWarehouse?.name ?? (urgent ? '先选部门' : '总仓'),
+                          shelves: whShelves,
+                          required: shelfRequired,
+                          picked: picked.has(r.line.key),
+                          onPick: (on) =>
+                            setPicked((cur) => {
+                              const next = new Set(cur);
+                              if (on) next.add(r.line.key);
+                              else next.delete(r.line.key);
+                              return next;
+                            }),
+                        }
+                      : undefined
+                  }
                 />
               ))}
             </ul>
 
-            {!isReturn && !locked && !poReceipt && (
+            {receiptForm && !locked && (!poReceipt || !!form.purchaseOrderId) && (
+              <div className="border-t border-line px-5 py-3.5">
+                <InboundPicker
+                  ref={inboundRef}
+                  materials={data.materials ?? []}
+                  countOf={(id) => form.lines.filter((l) => l.materialId === id).length}
+                  canCreate={can('inventory.master')}
+                  returnTo={location.pathname + location.search}
+                  initialQuery={pendingQuery}
+                  onPick={(m, o) => addMaterial(m, { barcode: o.barcode, shelfId: whShelves.length === 1 ? whShelves[0]!.id : null })}
+                />
+              </div>
+            )}
+            {!isReturn && !locked && !receiptForm && (
               <div className="border-t border-line px-5 py-3.5">
                 <MaterialPicker
                   ref={pickerRef}
                   materials={data.materials ?? []}
                   taken={takenMaterials}
                   disabledReason={(m) => {
-                    // 台面日耗品领到部门即算耗用，部门小仓不登记它的期初、耗用、报损、盘点（急采照常，v0.7.13）
-                    if (!central && m.counterUse && type !== 'receipt') return '台面日耗品，领到即耗用';
+                    // 台面日耗品领到部门即算耗用，部门小仓不登记它的期初、耗用、报损、盘点（急采是收货，走上面的物品输入栏，v0.7.13）
+                    if (!central && m.counterUse) return '台面日耗品，领到即耗用';
                     if (type === 'opening') return m.hasMoves ? '已有库存记录' : null;
                     if (OUTBOUND.includes(type)) return m.stockMilli <= 0 ? '无库存' : null;
                     return null;
@@ -1504,6 +1606,7 @@ function LineRow({
   qtyRef,
   onPatch,
   onRemove,
+  place,
 }: {
   type: InvDocType;
   row: Row;
@@ -1511,6 +1614,8 @@ function LineRow({
   qtyRef: (el: HTMLInputElement | null) => void;
   onPatch: (p: Partial<LineDraft>) => void;
   onRemove?: () => void;
+  /** 收货：第几行、仓库与货架（2026-12-07 P02） */
+  place?: Place;
 }) {
   const { line, m } = row;
   if (!m) return <li className="px-5 py-3 text-[13px] text-clay">物料不存在（可能已删除档案）</li>;
@@ -1525,7 +1630,7 @@ function LineRow({
   return (
     <li className={cn('grid grid-cols-1 items-start gap-x-3 gap-y-2 px-5 py-3', type !== 'receipt' && '@lg:grid-cols-2', GRID[type], row.error && line.qty.text && 'bg-clay-soft/25')}>
       {type === 'receipt' ? (
-        <ReceiptCells row={row} locked={locked} qtyRef={qtyRef} onPatch={onPatch} remove={remove} />
+        <ReceiptCells row={row} locked={locked} qtyRef={qtyRef} onPatch={onPatch} remove={remove} place={place} />
       ) : (
         <>
           <div className="flex items-start justify-between gap-2 @lg:col-span-2 @3xl:col-span-1">
@@ -1647,24 +1752,120 @@ function LineRow({
   );
 }
 
+/** 收货行的存放位置（2026-12-07 库存入库优化 P02、P03，docs/INBOUND.md 第 2 节） */
+interface Place {
+  /** 第几行（整单核对不过时按行号提示） */
+  index: number;
+  warehouseName: string;
+  /** 这个仓在用的货架 */
+  shelves: Shelf[];
+  /** 这个仓有货架档案：必选 */
+  required: boolean;
+  picked: boolean;
+  onPick: (on: boolean) => void;
+}
+
+/** 表头的「批量指定货架」：勾选几行后一起指定；也可以每行单独选 */
+function BatchShelf({ shelves, total, picked, onPickAll, onApply }: { shelves: Shelf[]; total: number; picked: number; onPickAll: (all: boolean) => void; onApply: (shelfId: number) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2" data-testid="batch-shelf">
+      <label className="flex cursor-pointer items-center gap-1.5 text-[12.5px] font-semibold text-ink-2">
+        <input
+          type="checkbox"
+          className="size-4 accent-[var(--color-pine)]"
+          checked={picked > 0 && picked === total}
+          ref={(el) => {
+            if (el) el.indeterminate = picked > 0 && picked < total;
+          }}
+          onChange={(e) => onPickAll(e.target.checked)}
+          aria-label="全选明细行"
+        />
+        {picked > 0 ? `已选 ${picked} 行` : '全选'}
+      </label>
+      <Select
+        fullWidth={false}
+        value=""
+        disabled={picked === 0}
+        onChange={(e) => Number(e.target.value) && onApply(Number(e.target.value))}
+        className="h-9 w-44 text-[13px]"
+        aria-label="给选中的行指定货架"
+        data-testid="batch-shelf-select"
+      >
+        <option value="">{picked === 0 ? '先勾选行，再批量指定货架' : '批量指定货架'}</option>
+        {shelves.map((x) => (
+          <option key={x.id} value={x.id}>
+            {shelfLabel(x)}
+          </option>
+        ))}
+      </Select>
+    </div>
+  );
+}
+
 function ReceiptCells({
   row,
   locked,
   qtyRef,
   onPatch,
   remove,
+  place,
 }: {
   row: Row;
   locked: boolean;
   qtyRef: (el: HTMLInputElement | null) => void;
   onPatch: (p: Partial<LineDraft>) => void;
   remove: ReactNode;
+  place?: Place;
 }) {
   const { line, m } = row;
   if (!m) return null;
   const caption = (text: string) => <span className="mb-1 block text-[12px] font-semibold text-ink-3 @5xl:hidden">{text}</span>;
+  const shelfMissing = !!place && place.required && !line.shelfId;
   return (
     <>
+      {place && (
+        <div className="flex flex-wrap items-center gap-2 @lg:col-span-3 @5xl:col-span-full" data-testid="receipt-place">
+          <label className="flex cursor-pointer items-center gap-1.5 text-[12px] font-bold text-ink-3">
+            <input
+              type="checkbox"
+              className="size-4 accent-[var(--color-pine)]"
+              checked={place.picked}
+              disabled={locked}
+              onChange={(e) => place.onPick(e.target.checked)}
+              aria-label={`选中第 ${place.index} 行`}
+            />
+            第 {place.index} 行
+          </label>
+          <span className="text-[12px] font-semibold text-ink-3">入库位置</span>
+          {/* 仓库就是这张单进的仓（IB4），只有这一项 */}
+          <Select fullWidth={false} value="0" disabled className="h-9 w-32 text-[13px]" aria-label="仓库" data-testid="receipt-warehouse">
+            <option value="0">{place.warehouseName}</option>
+          </Select>
+          <Select
+            fullWidth={false}
+            value={line.shelfId ?? ''}
+            disabled={locked || place.shelves.length === 0}
+            onChange={(e) => onPatch({ shelfId: Number(e.target.value) || null })}
+            className={cn('h-9 w-44 text-[13px]', shelfMissing && 'border-clay')}
+            aria-label="货架"
+            aria-invalid={shelfMissing || undefined}
+            data-testid="receipt-shelf"
+          >
+            <option value="">{place.shelves.length === 0 ? '这个仓还没有货架档案' : '选择货架'}</option>
+            {line.shelfId && !place.shelves.some((x) => x.id === line.shelfId) && <option value={line.shelfId}>已停用的货架</option>}
+            {place.shelves.map((x) => (
+              <option key={x.id} value={x.id}>
+                {shelfLabel(x)}
+              </option>
+            ))}
+          </Select>
+          {line.barcode && (
+            <span className="text-[12px] text-ink-3">
+              扫码 <span className="num">{line.barcode}</span>
+            </span>
+          )}
+        </div>
+      )}
       <div className="flex items-start justify-between gap-2 @lg:col-span-3 @5xl:col-span-1">
         <MaterialCell
           m={m}
