@@ -152,7 +152,7 @@ describe('正式标签的同提交全量 CI', () => {
     const folder = scratch();
     const mocked = [
       'git() { printf "\\n"; }',
-      'node() { printf \'%s|%s|%s\\n\' "\${TEST_PLAN_FULL:-}" "\${TEST_PLAN_DRAFT:-}" "\${TEST_PLAN_SKIP_TABLET:-}"; }',
+      'node() { printf \'%s|%s|%s\\n\' "${TEST_PLAN_FULL:-}" "${TEST_PLAN_DRAFT:-}" "${TEST_PLAN_SKIP_TABLET:-}"; }',
       step(ci, '算测试计划（改了什么、风险多高、跑哪些、怎么分组）'),
     ].join('\n');
     const planEnv = (event: string, draft: boolean, label = false) => {
