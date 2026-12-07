@@ -231,7 +231,8 @@ describe('包房结单', () => {
     const result = await close(session);
     expect(result.status).toBe(409);
     expect(result.body.error).toMatchObject({
-      code: 'ROOM_UNSERVED', message: expect.stringContaining('清蒸鱼×1'),
+      code: 'ROOM_UNSERVED',
+      message: expect.stringContaining('清蒸鱼×1'),
       details: { dishes: [{ name: '清蒸鱼', quantity: 1, status: 'done' }] },
     });
     expect(await detail(session)).toMatchObject({ status: 'open', parkedAt: null, amount: 17600 });
