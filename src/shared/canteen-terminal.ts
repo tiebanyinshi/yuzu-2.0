@@ -114,11 +114,12 @@ export const CANTEEN_FACE_AUTO = {
 /** 认不出的原因 */
 export type CanteenFaceMiss = 'no_face' | 'many_faces' | 'unsteady' | 'unreadable' | 'no_match' | 'ambiguous';
 export const CANTEEN_FACE_MISS_LABELS: Record<CanteenFaceMiss, string> = {
-  no_face: '没看清脸：请正对摄像头',
+  no_face: '没看清脸：请正对镜头、摘下口罩',
   many_faces: '画面里不止一个人：请一个一个来',
-  unsteady: '画面晃了：请站定再刷',
+  unsteady: '画面晃了：请站稳别动',
   unreadable: '画面读不出来：请再刷一次',
-  no_match: '没认出来：请扫饭卡码',
+  // 门店系统分不出「没录脸」和「认不出」（只拿录了脸、同意了的人比），所以一起提示（店主 2026-12-07 FV25）
+  no_match: '没认出来：没录脸的请扫饭卡码',
   ambiguous: '没认准：请扫饭卡码',
 };
 
