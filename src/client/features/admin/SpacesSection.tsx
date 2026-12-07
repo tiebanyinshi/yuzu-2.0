@@ -131,12 +131,7 @@ function SpacesBody() {
         <>
           {/* 新模版「房型台账」在前（店主 2026-12-07）；空间清单、区域清单的旧导入留在下面 */}
           <RoomTypeImportCard />
-          <details className="rounded-lg border border-line bg-card px-4 py-3" data-testid="space-import-legacy">
-            <summary className="cursor-pointer text-[13px] font-semibold text-ink-2">旧模版：空间清单、区域清单（逐个空间，CSV）</summary>
-            <div className="mt-3">
-              <SpaceImportCard />
-            </div>
-          </details>
+          <LegacySpaceImport />
         </>
       ) : !ledger.data ? (
         <Skeleton className="h-64" />
@@ -1047,5 +1042,25 @@ function ZoneDialog({ target, ledger, onClose }: { target: Zone | { floorId: num
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * 旧模版（空间清单、区域清单）：点开才渲染。不用 <details>：收起的 <details> 里的内容不推进动画，
+ * 里面卡片的入场动画一直结束不了（量页面宽度的用例等动画结束时会卡住）
+ */
+function LegacySpaceImport() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-lg border border-line bg-card px-4 py-3" data-testid="space-import-legacy">
+      <button type="button" className="text-[13px] font-semibold text-ink-2 hover:text-ink" aria-expanded={open} onClick={() => setOpen((o) => !o)} data-testid="space-import-legacy-toggle">
+        {open ? '收起' : '展开'}旧模版：空间清单、区域清单（逐个空间，CSV）
+      </button>
+      {open && (
+        <div className="mt-3">
+          <SpaceImportCard />
+        </div>
+      )}
+    </div>
   );
 }
