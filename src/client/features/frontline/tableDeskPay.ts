@@ -9,7 +9,7 @@
 import type { CheckoutMember } from '@shared/checkout';
 import { normalizeStoreCouponCode, STORE_COUPON_CODE_PATTERN, type CheckoutCouponOption } from '@shared/coupons';
 import { splitDeduction } from '@shared/deduction';
-import { MAX_TABLES_PER_CHECKOUT, type TableCheckoutPreview, type TableSessionDetail } from '@shared/dining';
+import { MAX_TABLES_PER_CHECKOUT, type PendingDish, type TableCheckoutPreview, type TableSessionDetail } from '@shared/dining';
 import type { ReturnableSession } from '@shared/dining-v8224';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
@@ -275,10 +275,16 @@ export async function parkFlow(c: FlowCtx, t: Tile) {
  * 包房结单（餐厅第 4 批，ZB4、ZB14）：用完餐，账单到收银台结，包房变待清台；还有没上的菜先上或退掉（服务端也拦）。
  * 带操作编号，与清台同一个「结果待确认」
  */
-export async function roomCloseFlow(c: FlowCtx, t: Tile) {
+export async function roomCloseFlow(c: FlowCtx, t: Tile, pending: readonly PendingDish[]) {
   if (c.blocked()) return;
   const s = t.session!;
-  if (s.pendingDishes > 0) return c.no(`${t.name} 还有 ${s.pendingDishes} 份菜没上，先不能结单`, '先去上菜；不要了的选中那道按 Del 退掉，再结单');
+  if (s.pendingDishes > 0) {
+    const listed = pending.reduce((sum, dish) => sum + dish.quantity, 0);
+    const remaining = pending.reduce((sum, dish) => sum + Math.max(0, dish.quantity - (dish.servedQty ?? 0)), 0);
+    // 明细还没读到或两份数据不同步时，仍拦结单，别拿看板的原始份数冒充余量。
+    const warning = listed === s.pendingDishes && remaining > 0 ? `还有 ${remaining} 份菜没上` : '还有菜没上';
+    return c.no(`${t.name} ${warning}，先不能结单`, '先去上菜；不要了的选中那道按 Del 退掉，再结单');
+  }
   const v = await c.kit.askFor({
     title: `结单 · ${t.name} · ${formatYuan(s.amount)}`,
     prompt: '客人用完餐了？结单以后包房变待清台，账单到收银台结（低消没够的结账时补足）；客人还要加菜，先 F8「撤销结单」',
