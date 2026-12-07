@@ -1,6 +1,7 @@
 // OA-01 组织架构与员工档案（docs/OA.md 第 4 节，OA1–OA5）：部门上级与主管、员工档案、办理离职与复职。
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { OrgOverview } from '../src/shared/oa';
+import { randomUUID } from 'node:crypto';
+import { flattenOrgTree, type OrgOverview } from '../src/shared/oa';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -166,5 +167,76 @@ describe('OA-01 组织架构与员工档案', () => {
     // 本店员工照常能改
     r = await api(ctx.app, hrLead.cookie, 'PUT', `/api/oa/employees/${mine.id}/profile`, { empNo: 'A001', phone: null, hireDate: null, version: 0 });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
+  });
+});
+
+describe('调整层级（店主 2026-12-07：WCP 里手动分组、整组移动排布）', () => {
+  const layout = (o: OrgOverview, items: { key: string; parentKey: string | null }[], cookie = ctx.owner) =>
+    api(ctx.app, cookie, 'PUT', '/api/oa/org/layout', { items, versions: Object.fromEntries(o.departments.map((d) => [d.key, d.version])) });
+  /** 现在的整棵树（先序），可以改几个部门的上级、把某一项挪到某一项前面 */
+  const current = (o: OrgOverview) => flattenOrgTree(o.departments).map(({ dept }) => ({ key: dept.key, parentKey: dept.parentKey }));
+
+  it('建一个「汤泉生活」，把前厅部整组移进去、排在最前；顺序与上级一起保存；原样重提算成功；别人先改过拒绝；成环、公司不在最上面、缺部门都拒绝', async () => {
+    const made = await api(ctx.app, ctx.owner, 'POST', '/api/oa/org/departments', { clientKey: randomUUID(), name: '汤泉生活', parentKey: 'company' });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    let o = await org();
+    const life = o.departments.find((d) => d.name === '汤泉生活')!.key;
+    // 前厅部移到汤泉生活下面；汤泉生活排到公司下面第一个
+    const items = current(o).map((i) => (i.key === 'front' ? { ...i, parentKey: life } : i));
+    const reordered = [items.find((i) => i.key === 'company')!, items.find((i) => i.key === life)!, ...items.filter((i) => i.key !== 'company' && i.key !== life)];
+    const r = await layout(o, reordered);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    o = r.body as OrgOverview;
+    expect(o.departments.find((d) => d.key === 'front')!.parentKey).toBe(life);
+    const tree = flattenOrgTree(o.departments).map(({ dept, depth }) => `${depth}:${dept.key}`);
+    expect(tree.slice(0, 3)).toEqual(['0:company', `1:${life}`, '2:front']);
+    // 原样重提（版本是旧的，但已经是这个样子）：成功、不再改
+    const again = await api(ctx.app, ctx.owner, 'PUT', '/api/oa/org/layout', {
+      items: reordered,
+      versions: Object.fromEntries((r.body as OrgOverview).departments.map((d) => [d.key, 1])),
+    });
+    expect(again.status).toBe(200);
+    // 别人先改过（拿旧版本去改别的）：拒绝
+    const stale = await api(ctx.app, ctx.owner, 'PUT', '/api/oa/org/layout', {
+      items: current(o).map((i) => (i.key === 'male' ? { ...i, parentKey: life } : i)),
+      versions: Object.fromEntries(o.departments.map((d) => [d.key, d.key === 'male' ? d.version + 5 : d.version])),
+    });
+    expect(stale.status).toBe(409);
+    // 成环、公司挂到别处、岗位体系的部门没有上级、缺了部门
+    expect(
+      (
+        await layout(
+          o,
+          current(o).map((i) => (i.key === life ? { ...i, parentKey: 'front' } : i)),
+        )
+      ).status,
+    ).toBe(422);
+    expect(
+      (
+        await layout(
+          o,
+          current(o).map((i) => (i.key === 'company' ? { ...i, parentKey: life } : i)),
+        )
+      ).status,
+    ).toBe(422);
+    expect(
+      (
+        await layout(
+          o,
+          current(o).map((i) => (i.key === 'male' ? { ...i, parentKey: null } : i)),
+        )
+      ).status,
+    ).toBe(422);
+    expect(
+      (
+        await layout(
+          o,
+          current(o).filter((i) => i.key !== 'male'),
+        )
+      ).status,
+    ).toBe(409);
+    // 只有能管组织架构的人能调
+    const front = await hire('oa_layout_front', 'front.staff');
+    expect((await layout(o, current(o), front.cookie)).status).toBe(403);
   });
 });

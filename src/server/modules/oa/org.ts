@@ -96,6 +96,18 @@ const DeptCreateInput = z.object({
   headStaffId: z.number().int().positive().nullable().default(null),
 });
 const DeptDeleteInput = z.object({ version: z.number().int().positive() });
+/**
+ * 调整层级（店主 2026-12-07「需要支持在 WCP 模块进行手动分组更改，需要支持整组移动排布」）：页面上拖动、上移下移、升降级、移到别的部门下面，
+ * 一次保存整棵树——全部部门按先序（父部门后面紧跟它的子部门）排成一列、各写上级；整组移动就是只改那一个部门的上级，下面的跟着走。
+ * versions 是页面打开时每个部门的版本：有变动的部门要对得上（别人先改过就拒绝）；与此刻已经一样的（原样重提）直接算成功
+ */
+const LayoutInput = z.object({
+  items: z
+    .array(z.object({ key: z.string().regex(/^[a-z]+$/, '部门不正确'), parentKey: parentKeyInput }))
+    .min(1, '没有部门')
+    .max(500, '部门太多'),
+  versions: z.record(z.string(), z.number().int().positive()),
+});
 const StaffSearchQuery = z.object({ q: z.string().trim().max(40, '搜索词最多 40 个字').default('') });
 /** 岗位体系里的 15 个部门：下设岗位，员工按岗位归属，不能删；公司必须在最上面，其余要有上级（与以前一样） */
 const BUILTIN = new Set<string>(ORG_DEPARTMENTS.map((d) => d.key));
@@ -334,6 +346,54 @@ export function registerOaOrgRoutes(app: FastifyInstance, { sql }: Deps) {
         detail: { key, before, after: { name, parentKey: input.parentKey, headStaffId: input.headStaffId } },
         ip: req.ip,
       });
+    });
+    return loadOrg(sql, scope);
+  });
+
+  // 调整层级（店主 2026-12-07）：整棵树一次保存；锁顺序与改上级一样（按 key 锁全部部门）
+  app.put('/api/oa/org/layout', { preHandler: canManage }, async (req) => {
+    const input = parse(LayoutInput, req.body);
+    const scope = await orgScope(sql, req.actor);
+    await sql.begin(async (tx) => {
+      const rows = await lockDepartments(tx);
+      const sorts = new Map((await tx<{ key: string; sort: number }[]>`SELECT key, sort FROM org_departments`).map((r) => [r.key, Number(r.sort)]));
+      const keys = input.items.map((i) => i.key);
+      if (new Set(keys).size !== keys.length || keys.length !== rows.length || rows.some((r) => !keys.includes(r.key))) {
+        throw conflict('LAYOUT_STALE', '部门刚有人新建或删除过，请刷新后再调整');
+      }
+      const finalParents = new Map(input.items.map((i) => [i.key, i.parentKey]));
+      for (const item of input.items) {
+        // 公司在最上面、岗位体系的部门要有上级、上级要存在、不能成环——按调整以后的整棵树核对
+        checkParent(
+          rows.map((r) => ({ ...r, parentKey: finalParents.get(r.key) ?? null })),
+          item.key,
+          item.parentKey,
+        );
+      }
+      const before = new Map(rows.map((r) => [r.key, r]));
+      const changed = input.items.map((item, i) => ({ ...item, sort: i + 1, row: before.get(item.key)! })).filter((x) => x.row.parentKey !== x.parentKey || sorts.get(x.key) !== x.sort);
+      if (changed.some((x) => input.versions[x.key] !== x.row.version)) {
+        throw conflict('VERSION_CONFLICT', '有部门刚被别人改过，请刷新后再调整');
+      }
+      for (const x of [...changed].sort((a, b) => (a.key < b.key ? -1 : 1))) {
+        await tx`UPDATE org_departments SET parent_key = ${x.parentKey}, sort = ${x.sort}, version = version + 1 WHERE key = ${x.key}`;
+      }
+      const moved = changed.filter((x) => x.row.parentKey !== x.parentKey);
+      if (changed.length) {
+        const name = (k: string | null) => (k ? (before.get(k)?.name ?? k) : '最上层');
+        await writeAudit(tx, {
+          staffId: req.actor.id,
+          action: 'org_department_updated',
+          targetType: 'org_department',
+          detail: {
+            summary: `调整组织架构层级：${moved.length ? moved.map((x) => `「${x.row.name}」从「${name(x.row.parentKey)}」移到「${name(x.parentKey)}」`).join('；') : '只调了顺序'}`,
+            kind: 'layout',
+            moves: moved.map((x) => ({ key: x.key, from: x.row.parentKey, to: x.parentKey })),
+            reordered: changed.length,
+          },
+          ip: req.ip,
+        });
+      }
     });
     return loadOrg(sql, scope);
   });
