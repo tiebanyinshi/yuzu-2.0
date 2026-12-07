@@ -113,7 +113,7 @@ export function CashierDeskTeam({
         {v && open && (
           <span className="flex items-center gap-1.5">
             {mates.length > 1 && (
-              // 全选 / 全不选（I06，Ctrl+A 在两者之间切）
+              // 全组离场 / 全部不管（I06 的全选 / 全不选，CX59 G4 改叫法；Ctrl+A 在两者之间切）
               <>
                 <button
                   type="button"
@@ -122,7 +122,7 @@ export function CashierDeskTeam({
                   className="h-7 rounded-full border border-line px-2 text-[12px] font-semibold whitespace-nowrap text-ink-2 disabled:opacity-40"
                   data-testid="team-all"
                 >
-                  全选
+                  全组离场
                 </button>
                 <button
                   type="button"
@@ -131,7 +131,7 @@ export function CashierDeskTeam({
                   className="h-7 rounded-full border border-line px-2 text-[12px] font-semibold whitespace-nowrap text-ink-2 disabled:opacity-40"
                   data-testid="team-none"
                 >
-                  全不选
+                  全部不管
                 </button>
               </>
             )}

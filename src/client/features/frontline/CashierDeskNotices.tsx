@@ -5,8 +5,10 @@
  * ③ 还住着客房：有客房权限的就地退房（柚子的退房框：补挂房费、押金原路退）；
  * ④ 开着的房间使用单：按时长收费的就地「结束使用并挂房费」，不计费的结账后自动结束。
  * 退房、结束使用的接口、操作编号与「结果待确认」都在柚子原来的两个框里（CloseStayById、EndUsageById），这里只负责打开、完了重新核对。
+ * 有两类以上时合成一条「提醒（N）」，默认收起、只写每类一个短名，点开再看（CX59 G3：提醒一多，中栏明细被挤没）；展开时限高、自己滚。
  */
 import { useEffect, useState, type ReactNode } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { LogOut } from 'lucide-react';
 import { minutesText } from '@shared/benefits';
 import type { CheckoutPreview } from '@shared/checkout';
@@ -14,6 +16,7 @@ import { KITCHEN_STATUS_LABELS } from '@shared/dining';
 import { formatYuan } from '@shared/money';
 import { useCan } from '../../lib/session';
 import { Button, Notice } from '../../components/ui';
+import { cn } from '../../lib/utils';
 import { CloseStayById } from './CloseStayDialog';
 import { EndUsageById } from './CloseUsageDialog';
 
@@ -62,6 +65,7 @@ export function CashierDeskNotices({
   const roomOk = can('room.operate');
   const [stayId, setStayId] = useState<number | null>(null);
   const [usageId, setUsageId] = useState<number | null>(null);
+  const [unfold, setUnfold] = useState(false);
   const dialogOpen = stayId !== null || usageId !== null;
   useEffect(() => {
     onDialog(dialogOpen);
@@ -82,113 +86,141 @@ export function CashierDeskNotices({
     setUsageId(null);
     onRoomDone();
   };
-  if (!sessions.length && !rooms.length && !priced.length && !plain.length && !dishes.length) return null;
+  const kinds = [
+    sessions.length > 0 && (waitingKey ? '技师没上钟' : '技师在钟上'),
+    dishes.length > 0 && '菜没上齐',
+    rooms.length > 0 && '客房没退',
+    priced.length > 0 && '计时房间没结束',
+    plain.length > 0 && '派对房开着',
+  ].filter((k): k is string => !!k);
+  if (!kinds.length) return null;
+  const folded = kinds.length > 1 && !unfold;
   return (
-    <div className="space-y-2 border-b border-line px-5 py-3" data-testid="bill-notices" data-no-swipe>
-      {sessions.length > 0 && (
-        <NoticeList
-          testId="checkout-sessions"
-          tone="warning"
-          title={waitingKey ? '有技师还没上钟：客人没做的项目先退项（选中那一行按 Del，派钟随着取消）再结账' : '有技师还在钟上：结账时自动下钟'}
-          items={sessions.map((s) => ({
-            key: s.sessionNo,
-            text: (
-              <>
-                <Code>{s.tagCode}</Code> · {s.techNo} 号 {s.techName} · {s.itemName} × {s.clocks} · {s.status === 'waiting' ? '还没上钟' : '在钟上（结账时下钟）'}
-              </>
-            ),
-          }))}
+    <div className={cn('space-y-2 border-b border-line px-5 py-3', !folded && kinds.length > 1 && 'max-h-[45dvh] overflow-y-auto')} data-testid="bill-notices" data-no-swipe>
+      {kinds.length > 1 && (
+        <button
+          type="button"
+          onClick={() => setUnfold((x) => !x)}
+          aria-expanded={!folded}
+          className="flex min-h-9 w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[10px] border border-ember bg-ember-soft px-3 py-1.5 text-left text-[13px]"
+          data-testid="bill-notices-toggle"
         >
-          {waitingKey && (
-            <label className="mt-2 flex cursor-pointer items-center gap-2 text-[13px] font-semibold">
-              <input
-                type="checkbox"
-                className="size-4 accent-pine"
-                checked={unstartedOk === waitingKey}
-                disabled={locked}
-                onChange={(e) => setUnstartedOk(e.target.checked ? waitingKey : '')}
-                data-testid="checkout-sessions-confirm"
-              />
-              没上钟的这几钟客人确实做完了：按已做完收费、记技师钟数
-            </label>
+          <span className="font-bold text-ember-deep">提醒（{kinds.length}）</span>
+          <span className="text-ink-2">{kinds.join(' · ')}</span>
+          <span className="ml-auto flex items-center gap-1 font-semibold text-ink-3">
+            {folded ? '展开' : '收起'}
+            <ChevronDown className={cn('size-4 transition-transform', !folded && 'rotate-180')} />
+          </span>
+        </button>
+      )}
+      {!folded && (
+        <>
+          {sessions.length > 0 && (
+            <NoticeList
+              testId="checkout-sessions"
+              tone="warning"
+              title={waitingKey ? '有技师还没上钟：客人没做的项目先退项（选中那一行按 Del，派钟随着取消）再结账' : '有技师还在钟上：结账时自动下钟'}
+              items={sessions.map((s) => ({
+                key: s.sessionNo,
+                text: (
+                  <>
+                    <Code>{s.tagCode}</Code> · {s.techNo} 号 {s.techName} · {s.itemName} × {s.clocks} · {s.status === 'waiting' ? '还没上钟' : '在钟上（结账时下钟）'}
+                  </>
+                ),
+              }))}
+            >
+              {waitingKey && (
+                <label className="mt-2 flex cursor-pointer items-center gap-2 text-[13px] font-semibold">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-pine"
+                    checked={unstartedOk === waitingKey}
+                    disabled={locked}
+                    onChange={(e) => setUnstartedOk(e.target.checked ? waitingKey : '')}
+                    data-testid="checkout-sessions-confirm"
+                  />
+                  没上钟的这几钟客人确实做完了：按已做完收费、记技师钟数
+                </label>
+              )}
+            </NoticeList>
           )}
-        </NoticeList>
-      )}
-      {dishes.length > 0 && (
-        <NoticeList
-          testId="checkout-dishes"
-          tone="warning"
-          title="客人点的菜还没上齐：先问客人还要不要，不要的先退菜再结账"
-          items={dishes.map((d, i) => ({
-            key: i,
-            text: (
-              <>
-                <Code>{d.tagCode}</Code> · {d.name} × {d.quantity} · {KITCHEN_STATUS_LABELS[d.status]}
-              </>
-            ),
-          }))}
-        />
-      )}
-      {rooms.length > 0 && (
-        <NoticeList
-          testId="checkout-rooms"
-          tone="warning"
-          title="有客人还住着客房：先退房，房费挂到手牌账单上再一起结账"
-          items={rooms.map((r) => ({
-            key: r.stayId,
-            text: (
-              <>
-                <Code>{r.tagCode}</Code> · 客房 <Code>{r.roomNo}</Code>（{r.stayNo}）
-              </>
-            ),
-            action: roomOk ? (
-              <Button size="sm" variant="secondary" icon={<LogOut className="size-3.5" />} onClick={() => setStayId(r.stayId)} data-testid={`checkout-room-close-${r.roomNo}`}>
-                退房
-              </Button>
-            ) : (
-              noRoomRight
-            ),
-          }))}
-        />
-      )}
-      {priced.length > 0 && (
-        <NoticeList
-          testId="checkout-usages"
-          tone="warning"
-          title="有客人还在用按时长收费的房间：先结束使用，房费挂到手牌账单上再一起结账"
-          items={priced.map((u) => ({
-            key: u.usageId,
-            text: (
-              <>
-                <Code>{u.tagCode}</Code> · <Code>{u.spaceCode}</Code> {u.spaceName}
-                {u.minutes !== undefined ? `，已用 ${minutesText(u.minutes)}` : ''}
-                {u.estimate != null ? `，房费约 ${formatYuan(u.estimate)}` : ''}
-              </>
-            ),
-            action: roomOk ? (
-              <Button size="sm" variant="secondary" icon={<LogOut className="size-3.5" />} onClick={() => setUsageId(u.usageId)} data-testid={`checkout-usage-end-${u.spaceCode}`}>
-                结束使用并挂房费
-              </Button>
-            ) : (
-              noRoomRight
-            ),
-          }))}
-        />
-      )}
-      {plain.length > 0 && (
-        <NoticeList
-          testId="checkout-usages-plain"
-          tone="info"
-          title="有客人开着派对房等的使用单：结账后自动结束；场次费请先挂到手牌账单上"
-          items={plain.map((u) => ({
-            key: u.usageId,
-            text: (
-              <>
-                <Code>{u.tagCode}</Code> · <Code>{u.spaceCode}</Code> {u.spaceName}（{u.usageNo}）
-              </>
-            ),
-          }))}
-        />
+          {dishes.length > 0 && (
+            <NoticeList
+              testId="checkout-dishes"
+              tone="warning"
+              title="客人点的菜还没上齐：先问客人还要不要，不要的先退菜再结账"
+              items={dishes.map((d, i) => ({
+                key: i,
+                text: (
+                  <>
+                    <Code>{d.tagCode}</Code> · {d.name} × {d.quantity} · {KITCHEN_STATUS_LABELS[d.status]}
+                  </>
+                ),
+              }))}
+            />
+          )}
+          {rooms.length > 0 && (
+            <NoticeList
+              testId="checkout-rooms"
+              tone="warning"
+              title="有客人还住着客房：先退房，房费挂到手牌账单上再一起结账"
+              items={rooms.map((r) => ({
+                key: r.stayId,
+                text: (
+                  <>
+                    <Code>{r.tagCode}</Code> · 客房 <Code>{r.roomNo}</Code>（{r.stayNo}）
+                  </>
+                ),
+                action: roomOk ? (
+                  <Button size="sm" variant="secondary" icon={<LogOut className="size-3.5" />} onClick={() => setStayId(r.stayId)} data-testid={`checkout-room-close-${r.roomNo}`}>
+                    退房
+                  </Button>
+                ) : (
+                  noRoomRight
+                ),
+              }))}
+            />
+          )}
+          {priced.length > 0 && (
+            <NoticeList
+              testId="checkout-usages"
+              tone="warning"
+              title="有客人还在用按时长收费的房间：先结束使用，房费挂到手牌账单上再一起结账"
+              items={priced.map((u) => ({
+                key: u.usageId,
+                text: (
+                  <>
+                    <Code>{u.tagCode}</Code> · <Code>{u.spaceCode}</Code> {u.spaceName}
+                    {u.minutes !== undefined ? `，已用 ${minutesText(u.minutes)}` : ''}
+                    {u.estimate != null ? `，房费约 ${formatYuan(u.estimate)}` : ''}
+                  </>
+                ),
+                action: roomOk ? (
+                  <Button size="sm" variant="secondary" icon={<LogOut className="size-3.5" />} onClick={() => setUsageId(u.usageId)} data-testid={`checkout-usage-end-${u.spaceCode}`}>
+                    结束使用并挂房费
+                  </Button>
+                ) : (
+                  noRoomRight
+                ),
+              }))}
+            />
+          )}
+          {plain.length > 0 && (
+            <NoticeList
+              testId="checkout-usages-plain"
+              tone="info"
+              title="有客人开着派对房等的使用单：结账后自动结束；场次费请先挂到手牌账单上"
+              items={plain.map((u) => ({
+                key: u.usageId,
+                text: (
+                  <>
+                    <Code>{u.tagCode}</Code> · <Code>{u.spaceCode}</Code> {u.spaceName}（{u.usageNo}）
+                  </>
+                ),
+              }))}
+            />
+          )}
+        </>
       )}
       {stayId !== null && <CloseStayById stayId={stayId} onClose={() => setStayId(null)} onDone={done} />}
       {usageId !== null && <EndUsageById usageId={usageId} onClose={() => setUsageId(null)} onDone={done} />}

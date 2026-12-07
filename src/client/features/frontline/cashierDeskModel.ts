@@ -10,64 +10,71 @@ import type { VisitRemark } from '@shared/frontdesk-remarks';
 import type { GiftMemberOption } from '@shared/gifts';
 import { overstayOf } from '@shared/frontdesk-risk';
 import type { ServiceItem } from '@shared/types';
+import { pinyinInitials } from '@shared/pinyin-initials';
 import { stayMinutes } from '../frontdesk/queries';
 
 /**
- * 命令（照 demo 收银台的顺序与键位）：前 12 个在 F1–F12 上，其余在「更多」和「/」命令里。
- * st：ok = 已接上；todo = 柚子有现成接口、新版面还没接（收银台功能对照表「我来补」）；wait = 要等主线加接口。
+ * 命令（照 demo 收银台的顺序与键位）：带 F 键的默认放在快捷栏上，其余在「更多」和「/」命令里。
+ * 还没接上的（促销、附加费、审批中心、操作日志）藏起来了，F2 空着（CX59 G1）。
+ * alias：改名以前的叫法（CX59 G4 统一成 同行 / 加入本单 / 移出同行 / 全组离场 / 全部不管），「/」敲旧名字或旧拼音首字母照样找得到。
  */
-type CmdState = 'ok' | 'todo' | 'wait';
-export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
-  { id: 'member', name: '会员', key: 'F1', st: 'ok' },
-  { id: 'promo', name: '促销', key: 'F2', st: 'wait' },
-  { id: 'discount', name: '打折', key: 'F3', st: 'ok' },
-  { id: 'reduce', name: '减免', key: 'F4', st: 'ok' },
-  { id: 'comp', name: '赠送', key: 'F5', st: 'ok' },
-  { id: 'price', name: '改价', key: 'F6', st: 'ok' },
-  { id: 'proxy', name: '代付', key: 'F7', st: 'ok' },
-  { id: 'prepay', name: '预付当前消费', key: 'F8', st: 'ok' },
-  { id: 'print', name: '打单并锁单', key: 'F9', st: 'ok' },
-  { id: 'layout', name: '布局', key: 'F10', st: 'ok' },
-  { id: 'coupon', name: '团购券', key: 'F11', st: 'ok' },
-  { id: 'checkout', name: '结账', key: 'F12', st: 'ok' },
-  { id: 'single', name: '单独结账', key: '', st: 'ok' },
-  { id: 'together', name: '合并结账', key: '', st: 'ok' },
-  { id: 'leave', name: '本人买单（团队先离场）', key: '', st: 'ok' },
-  { id: 'printonly', name: '仅打单', key: '', st: 'ok' },
-  { id: 'void', name: '退项', key: 'Del', st: 'ok' },
-  { id: 'undo', name: '操作记录', key: '', st: 'ok' }, // Ctrl+Z 去掉了（CX46）
-  { id: 'history', name: '历史账单', key: '', st: 'ok' },
-  { id: 'records', name: '结账记录', key: '', st: 'ok' },
-  { id: 'trial', name: '价目试算', key: '', st: 'ok' },
-  { id: 'checks', name: '自检', key: '', st: 'ok' },
-  { id: 'risk', name: '风险手牌', key: '', st: 'ok' },
-  { id: 'find', name: '找客人', key: '', st: 'ok' },
-  { id: 'add', name: '补单', key: '', st: 'ok' },
-  { id: 'buy', name: '买角', key: '', st: 'ok' },
-  { id: 'backfill', name: '补录纸质单', key: '', st: 'ok' },
-  { id: 'merge', name: '并单', key: '', st: 'ok' },
-  { id: 'remove', name: '移除手牌', key: '', st: 'ok' },
-  { id: 'note', name: '备注', key: '', st: 'ok' },
-  { id: 'unnote', name: '撤下备注', key: '', st: 'ok' },
-  { id: 'swap', name: '换手牌', key: '', st: 'ok' },
-  { id: 'move', name: '转项', key: '', st: 'ok' },
-  { id: 'ticket', name: '改票种', key: '', st: 'ok' },
-  { id: 'deposit', name: '押金', key: '', st: 'ok' },
-  { id: 'away', name: '锁牌外出', key: '', st: 'ok' },
-  { id: 'stay', name: '买单不离场', key: '⇧空格', st: 'ok' },
-  { id: 'benefit', name: '权益', key: '', st: 'ok' },
-  { id: 'gift', name: '发放签赠', key: '', st: 'ok' },
-  { id: 'complain', name: '客诉', key: '', st: 'ok' },
-  { id: 'care', name: '关照', key: '', st: 'ok' },
-  { id: 'refund', name: '退预付 / 退押金', key: '', st: 'ok' },
-  { id: 'round', name: '抹零', key: '', st: 'ok' },
-  { id: 'log', name: '操作日志', key: '', st: 'todo' },
-  { id: 'handover', name: '交班', key: '', st: 'ok' },
-  { id: 'fee', name: '附加费', key: '', st: 'wait' },
-  { id: 'lock', name: '锁单', key: '', st: 'ok' },
-  { id: 'unlock', name: '解锁', key: '', st: 'ok' },
-  { id: 'approve', name: '审批中心', key: '', st: 'wait' },
+export type Cmd = { id: string; name: string; key: string; alias?: readonly string[] };
+export const CMDS: readonly Cmd[] = [
+  { id: 'member', name: '会员', key: 'F1' },
+  { id: 'discount', name: '打折', key: 'F3' },
+  { id: 'reduce', name: '减免', key: 'F4' },
+  { id: 'comp', name: '赠送', key: 'F5' },
+  { id: 'price', name: '改价', key: 'F6' },
+  { id: 'proxy', name: '代付', key: 'F7' },
+  { id: 'prepay', name: '预付当前消费', key: 'F8' },
+  { id: 'print', name: '打单并锁单', key: 'F9' },
+  { id: 'layout', name: '布局', key: 'F10' },
+  { id: 'coupon', name: '团购券', key: 'F11' },
+  { id: 'checkout', name: '结账', key: 'F12' },
+  { id: 'single', name: '单独结账', key: '' },
+  { id: 'together', name: '全组离场', key: '', alias: ['合并结账', '全选'] },
+  { id: 'none', name: '全部不管', key: '', alias: ['全不选'] },
+  { id: 'leave', name: '本人买单（团队先离场）', key: '' },
+  { id: 'printonly', name: '仅打单', key: '' },
+  { id: 'void', name: '退项', key: 'Del' },
+  { id: 'undo', name: '操作记录', key: '' }, // Ctrl+Z 去掉了（CX46）
+  { id: 'keys', name: '快捷键表', key: '?' },
+  { id: 'history', name: '历史账单', key: '' },
+  { id: 'records', name: '结账记录', key: '' },
+  { id: 'trial', name: '价目试算', key: '' },
+  { id: 'checks', name: '自检', key: '' },
+  { id: 'risk', name: '风险手牌', key: '' },
+  { id: 'find', name: '找客人', key: '' },
+  { id: 'add', name: '补单', key: '' },
+  { id: 'buy', name: '买角', key: '' },
+  { id: 'backfill', name: '补录纸质单', key: '' },
+  { id: 'merge', name: '加入本单', key: '', alias: ['并单'] },
+  { id: 'remove', name: '移出同行', key: '', alias: ['移除手牌'] },
+  { id: 'note', name: '备注', key: '' },
+  { id: 'unnote', name: '撤下备注', key: '' },
+  { id: 'swap', name: '换手牌', key: '' },
+  { id: 'move', name: '转项', key: '' },
+  { id: 'ticket', name: '改票种', key: '' },
+  { id: 'deposit', name: '押金', key: '' },
+  { id: 'away', name: '锁牌外出', key: '' },
+  { id: 'stay', name: '买单不离场', key: '⇧空格' },
+  { id: 'benefit', name: '权益', key: '' },
+  { id: 'gift', name: '发放签赠', key: '' },
+  { id: 'complain', name: '客诉', key: '' },
+  { id: 'care', name: '关照', key: '' },
+  { id: 'refund', name: '退预付 / 退押金', key: '' },
+  { id: 'round', name: '抹零', key: '' },
+  { id: 'handover', name: '交班', key: '' },
+  { id: 'lock', name: '锁单', key: '' },
+  { id: 'unlock', name: '解锁', key: '' },
 ];
+
+/** 「/」敲的字配不配这个命令：名字里有，或者名字、旧叫法的拼音首字母以它开头，或者就是它的键 */
+export function cmdHit(c: Cmd, raw: string, word: string): boolean {
+  if (!raw) return true;
+  if ([c.name, ...(c.alias ?? [])].some((n) => n.includes(raw) || (!!word && pinyinInitials(n).startsWith(word)))) return true;
+  return !!word && c.key.toLowerCase() === word;
+}
 
 /** 这一单结账结果待确认时不能用的命令：都会再收（或退）客人的钱（CX47：先查回，不要再收钱） */
 export const LOCKED_CMDS: ReadonlySet<string> = new Set(['deposit', 'prepay', 'stay', 'refund', 'away', 'single', 'leave']);
