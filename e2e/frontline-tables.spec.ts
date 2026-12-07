@@ -892,8 +892,8 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.25）', (
       // 全上齐后正常结单。包房待清台，单子在挂账中标「已结单」。
       await send(page, 'post', `/api/kitchen/items/${item!.id}/serve`, { from: 'done', quantity: 1, servedQty: 1 });
       await page.reload();
-      await typeEnter(page, C2);
       await expect(page.getByTestId(`tables-tile-${C2}`)).toContainText('上齐了', { timeout: 25_000 });
+      await typeEnter(page, C2);
       await expect(line).toContainText('已上', { timeout: 25_000 });
       await more(page, /^\d\s*结单/);
       await expect(ask).toContainText(`结单 · ${C2} · ${formatYuan(dish.price * 2)}`);
