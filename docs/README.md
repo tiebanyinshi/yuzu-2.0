@@ -454,6 +454,7 @@
 - [`releases/v8.4.31.md`](releases/v8.4.31.md)：v8.4.31 · 餐厅第 3 批（3b）：平板断网应急——单先存在平板上，网通了自动补发
 - [`releases/v8.4.33.md`](releases/v8.4.33.md)：v8.4.33 · 收银台改版第 1 批：服务费一律折后算、预付建议按结账的算法
 - [`releases/v8.4.34.md`](releases/v8.4.34.md)：v8.4.34 · 收银台改版第 2 批（2a）：防误操作
+- [`releases/v8.4.35.md`](releases/v8.4.35.md)：v8.4.35 · 餐厅第 4 批：包房结单——用完餐结单，包房待清台，账单到收银台结
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
