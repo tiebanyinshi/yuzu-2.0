@@ -75,3 +75,20 @@
 | `tests/frontdesk-billing.test.ts`      | 各类优惠扣不扣、整单打折、全抵掉、分摊零头                                                            |
 | `tests/money-properties.test.ts`       | 属性用例：分摊加起来等于合计、优惠越多服务费不越多                                                    |
 | `tests/checkout-fee-round-off.test.ts` | 会员折扣 + 团购券以后的服务费与抹零；**整单打折不再打到服务费**（H1）；页面按原口径带来的应收合计被拒 |
+
+## 2. 防误操作（第 2 批 2a：CX40、CX42–CX44、CX46、CX47）
+
+第 2 批拆成两个 PR：2a 是下面几项防误操作，2b 是结账前汇总（CX41）、人工到账多确认一次（CX48）、收款方式下拉（CX50）、界面（CX59）、预付单与已预付的显示（CX07、CX08）。
+
+| 编号 | 改成什么                                                                                                                                     | 在哪                                                                                     |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| CX40 | 结账中滴到、敲到、找客人选到别组的在店手牌：问一句「X 是别组的手牌，加入这次结账？」，回车加入、Esc 不加；问的时候换了一组就不加。左栏标橙色 | `cashierDeskBackfill.ts` 的 `confirmMerge`，`CashierDeskPage` 的 `addScanned`            |
+| CX42 | 对话框（`role="dialog"`）、补单台、问一句开着时 F1–F12 一律 `preventDefault`，提示先关掉对话框；不穿透到收银台                               | `CashierDeskPage` 全页按键的开头                                                         |
+| CX43 | 输入法组字时（`isComposing` 或 `keyCode` 229）全页按键与命令栏都不管：回车选字不加项目、不进收款、不确定问一句                               | 同上，公共的 `lib/keymap.tsx` 的 `composing`                                             |
+| CX44 | 补录纸质单每结完一单自动关；补录条（含补单）开着时换了一组手牌问一句（回车 = 退出）；条改成橙色整条，写单号与时间                            | `cashierDeskBackfill.ts` 的 `useBackfillGuard`，`frontdesk/backfill.tsx`                 |
+| CX46 | Ctrl+Z 不再打开操作记录；「操作记录」命令不挂快捷键                                                                                          | `CashierDeskPage`、`cashierDeskModel` 的 `CMDS`                                          |
+| CX47 | 这一单结账结果待确认时：收款按钮换成大字「先查回，不要再收钱」；会收、退客人钱的命令（`LOCKED_CMDS`）与退押金按钮都锁住                      | `CashierDeskFooter`、`cashierDeskModel` 的 `LOCKED_CMDS`、`CashierDeskBill` 的退押金按钮 |
+
+结果待确认时照旧能按回车进收款：「结果待确认」那一块在收款区里，查回、作废都在那里做。
+
+用例：`tests/frontline-cashier-pay.test.ts`（锁住哪些命令、Ctrl+Z 去掉）；`e2e/frontline-cashier.spec.ts` 的滴别组手牌（Esc 不加、回车加入）、慢读卡器滴别组的牌、补录纸质单（结完自动关）三条改了步骤。

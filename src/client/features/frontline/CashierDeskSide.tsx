@@ -157,7 +157,7 @@ export function CashierDeskTeam({
                     <span className="min-w-0 flex-1">
                       <span className="num block text-[18px] leading-tight font-bold">{m.tagCode}</span>
                       <span className="block truncate text-[12px] text-ink-3">
-                        {m.merged && <span className="mr-1 rounded-sm bg-yuzu-soft px-1 font-bold text-yuzu-deep">加入本单</span>}
+                        {m.merged && <span className="mr-1 rounded-sm bg-ember px-1 font-bold text-on-bright">加入本单</span>}
                         {inStore.find((t) => t.visit?.id === m.visitId)?.visit?.awaySince && <span className="mr-1 rounded-sm bg-clay-soft px-1 font-bold text-clay">外出</span>}
                         {payByMap[m.visitId] && <span className="mr-1 rounded-sm bg-yuzu-soft px-1 font-bold text-yuzu-deep">由 {codeOf(payByMap[m.visitId]!)} 代付</span>}
                         {m.label} · {m.lineCount > 0 ? `${m.lineCount} 项` : '只有门票'}
