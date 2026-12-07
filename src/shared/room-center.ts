@@ -7,6 +7,7 @@
 //   · 大厅类（hall）：没有业务单据，只有待清、维修两样手动的状态。
 // 这里是页面与服务端共用的名称、状态口径与接口返回的形状。
 
+import type { RoomWaitView } from './room-waits';
 import type { PriceTier } from './catalog';
 import type { CallType } from './technicians';
 import type { RoomBoardRoom } from './rooms';
@@ -313,6 +314,8 @@ export interface RoomCenterBoard {
   awaitTechAlertMinutes: number;
   /** 到房核对的异常（手牌填错了、还没处理的），前台与管理端看 */
   tagAlerts: RoomTagAlert[];
+  /** 排队等房（1206-05）：还排着的、留了房的客人，按排队先后 */
+  waits: RoomWaitView[];
 }
 
 /** 技师到房核对手牌的一条异常（8.2.37 第五项：填的手牌号与钟单的客人对不上） */

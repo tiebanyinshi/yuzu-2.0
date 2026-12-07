@@ -20,6 +20,7 @@ import { dishPriceState, recordPriceChanges, recordStorePriceChange } from './di
 import { assertNotPriceLinked } from './price-catalog/linked';
 import { MAX_STORE_PRICE_REASON } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
+import { MAX_ITEM_ROOMS } from '@shared/room-waits';
 
 const PlanInput = z.object({
   name: z.string().trim().min(1, '请填写套餐名称').max(32, '名称最多 32 个字'),
@@ -63,6 +64,9 @@ const ItemInput = z
     note: z.string().trim().max(100, '说明最多 100 字').default(''),
     active: z.boolean().default(true),
     sortOrder: z.number().int().default(0),
+    /** 可用房型、可用房间（1206-05）：两样都空 = 不限房；不带时新建为空、编辑时保持原值（旧页面不带这两项） */
+    roomCategoryIds: z.array(z.number().int().positive()).max(MAX_ITEM_ROOMS, `可用房型最多 ${MAX_ITEM_ROOMS} 个`).optional(),
+    roomSpaceIds: z.array(z.number().int().positive()).max(MAX_ITEM_ROOMS, `可用房间最多 ${MAX_ITEM_ROOMS} 间`).optional(),
   })
   .transform(({ price, prices, ...rest }) => ({
     ...rest,
@@ -73,7 +77,7 @@ type ItemData = z.output<typeof ItemInput>;
 
 const ITEM_COLUMNS = (db: Db, base = false) => db`
   i.id, i.name, i.category, i.price, i.duration_minutes, i.gender, i.strength, i.essential_oil, i.heat_therapy, i.popular,
-  i.technician_required, i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
+  i.technician_required, i.room_category_ids, i.room_space_ids, i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
   EXISTS (SELECT 1 FROM price_catalog_links l WHERE l.item_id = i.id AND l.store_id = ${DEFAULT_STORE_ID}) AS catalog_linked, ${pricesColumn(db, { base })} AS prices,
   CASE WHEN i.catalog_category_code IS NULL THEN NULL
        ELSE json_build_object('code', i.catalog_category_code, 'name', i.catalog_category_name, 'group', coalesce(i.catalog_group, ''), 'sort', coalesce(i.catalog_sort, 0)) END AS catalog_category`;
@@ -83,7 +87,7 @@ export async function loadItems(db: Db, includeInactive = false, base = false): 
   const rows = await db<ServiceItem[]>`
     SELECT ${ITEM_COLUMNS(db, base)} FROM service_items i
     ${includeInactive ? db`` : db`WHERE i.active`} ORDER BY i.active DESC, i.sort_order, i.id`;
-  return rows.map((r) => ({ ...r, prices: sortTiers(r.prices) }));
+  return rows.map((r) => ({ ...r, prices: sortTiers(r.prices), roomCategoryIds: (r.roomCategoryIds ?? []).map(Number), roomSpaceIds: (r.roomSpaceIds ?? []).map(Number) }));
 }
 
 export async function loadCatalog(db: Db, includeInactive = false, base = includeInactive): Promise<Catalog> {
@@ -100,9 +104,10 @@ async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'tiers'> &
   if (itemId === null) {
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO service_items (name, category, price, duration_minutes, gender, strength, essential_oil, heat_therapy, popular,
-                                 technician_required, note, active, sort_order, catalog_code)
+                                 technician_required, note, active, sort_order, catalog_code, room_category_ids, room_space_ids)
       VALUES (${i.name}, ${i.category}, ${price}, ${i.durationMinutes}, ${i.gender}, ${i.strength}, ${i.essentialOil},
-              ${i.heatTherapy}, ${i.popular}, ${i.technicianRequired ?? isCareItem(i.category, i.name)}, ${i.note}, ${i.active}, ${i.sortOrder}, ${i.code ?? null})
+              ${i.heatTherapy}, ${i.popular}, ${i.technicianRequired ?? isCareItem(i.category, i.name)}, ${i.note}, ${i.active}, ${i.sortOrder}, ${i.code ?? null},
+              ${i.roomCategoryIds ?? []}::bigint[], ${i.roomSpaceIds ?? []}::bigint[])
       RETURNING id`;
     itemId = row!.id;
   } else {
@@ -111,6 +116,8 @@ async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'tiers'> &
              gender = ${i.gender}, strength = ${i.strength}, essential_oil = ${i.essentialOil}, heat_therapy = ${i.heatTherapy},
              popular = ${i.popular}, ${i.technicianRequired === undefined ? tx`` : tx`technician_required = ${i.technicianRequired},`}
              ${i.code === undefined ? tx`` : tx`catalog_code = ${i.code},`}
+             ${i.roomCategoryIds === undefined ? tx`` : tx`room_category_ids = ${i.roomCategoryIds}::bigint[],`}
+             ${i.roomSpaceIds === undefined ? tx`` : tx`room_space_ids = ${i.roomSpaceIds}::bigint[],`}
              note = ${i.note}, active = ${i.active}, sort_order = ${i.sortOrder}, updated_at = now()
       WHERE id = ${itemId} RETURNING id`;
     if (rows.length === 0) throw notFound('项目不存在');
@@ -120,6 +127,31 @@ async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'tiers'> &
     INSERT INTO service_item_prices (item_id, tier, price)
     SELECT ${itemId}, unnest(${i.tiers.map((t) => t.tier)}::text[]), unnest(${i.tiers.map((t) => t.price)}::bigint[])`;
   return itemId;
+}
+
+/**
+ * 可用房型、可用房间（1206-05）：房型要是本店在用的、房间要是本店在用的空间，去重。项目是全公司的、房型与房间按店分：
+ * 页面只列本店的，保存时别的店勾的照旧留着（多门店时互不覆盖）。改 i 里的两个数组（调用方接着写库）
+ */
+async function assertItemRooms(tx: Tx, i: { roomCategoryIds?: number[]; roomSpaceIds?: number[] }, itemId: number | null) {
+  const store = currentStoreId();
+  const [cur] = itemId === null ? [] : await tx<{ roomCategoryIds: number[]; roomSpaceIds: number[] }[]>`SELECT room_category_ids, room_space_ids FROM service_items WHERE id = ${itemId}`;
+  if (i.roomCategoryIds) {
+    const ids = [...new Set(i.roomCategoryIds)];
+    const found = ids.length ? await tx<{ id: number }[]>`SELECT id FROM room_categories WHERE id IN ${tx(ids)} AND active AND store_id = ${store}` : [];
+    if (found.length !== ids.length) throw badRequest('可用房型里有已经停用或删掉的房型，请刷新页面后重新勾选', { field: 'roomCategoryIds' });
+    const old = (cur?.roomCategoryIds ?? []).map(Number);
+    const others = old.length ? await tx<{ id: number }[]>`SELECT id FROM room_categories WHERE id IN ${tx(old)} AND store_id <> ${store}` : [];
+    i.roomCategoryIds = [...others.map((r) => Number(r.id)), ...ids];
+  }
+  if (i.roomSpaceIds) {
+    const ids = [...new Set(i.roomSpaceIds)];
+    const found = ids.length ? await tx<{ id: number }[]>`SELECT id FROM spaces WHERE id IN ${tx(ids)} AND active AND store_id = ${store}` : [];
+    if (found.length !== ids.length) throw badRequest('可用房间里有已经停用或不在本店的房间，请刷新页面后重新勾选', { field: 'roomSpaceIds' });
+    const old = (cur?.roomSpaceIds ?? []).map(Number);
+    const others = old.length ? await tx<{ id: number }[]>`SELECT id FROM spaces WHERE id IN ${tx(old)} AND store_id <> ${store}` : [];
+    i.roomSpaceIds = [...others.map((r) => Number(r.id)), ...ids];
+  }
 }
 
 /**
@@ -167,6 +199,7 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
     const i = parse(ItemInput, req.body);
     await sql.begin(async (tx) => {
       await assertCodeFree(tx, i.code, null, i.active);
+      await assertItemRooms(tx, i, null);
       const id = await writeItem(tx, null, i);
       await writeAudit(tx, { staffId: req.actor.id, action: 'item_saved', targetType: 'item', targetId: id, detail: i, ip: req.ip });
     });
@@ -186,6 +219,7 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
         await assertNotPriceLinked(tx, [id], { what: '编号', managedOnly: true });
       }
       await assertCodeFree(tx, i.code === undefined ? cur?.catalogCode : i.code, id, i.active);
+      await assertItemRooms(tx, i, id);
       if (cur && !samePrices(cur.prices, i.tiers)) await assertNotPriceLinked(tx, [id]);
       // 8.1.34：对接了的项目，名称、分类、时长、性别限定也以价目表为准（力道、精油、说明、排序、停用照常能改）
       if (cur && (cur.name !== i.name || cur.category !== i.category || cur.durationMinutes !== i.durationMinutes || cur.gender !== i.gender)) {

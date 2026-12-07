@@ -202,6 +202,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   session_amend: { label: '房态中心 · 改已做完的安排', tone: 'clay' },
   room_center_overnight_photo: { label: '房态中心 · 留宿确认单', tone: 'lake' },
   room_center_add_item: { label: '房态中心 · 加项目', tone: 'lake' },
+  room_wait: { label: '房态中心 · 排队等房', tone: 'lake' },
   room_center_goods: { label: '房态中心 · 零售与杂项', tone: 'yuzu' },
   room_center_wormhole: { label: '房态中心 · 虫洞', tone: 'lake' },
   hall_zone_saved: { label: '休息大厅分区', tone: 'neutral' },

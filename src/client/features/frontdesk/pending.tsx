@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Hourglass } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
+import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
 import type { FrontdeskOpLookup } from '@shared/frontdesk';
 import { api, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
 import { onReconnect } from '../../lib/connection';
@@ -83,7 +84,9 @@ export type FrontdeskOpType =
   | 'group_buy_hold_remove'
   /** 团队成员先离场（8.3.39 I09，对象是离场的那张来访，在收银台） */
   | 'team_leave'
-  | 'group_master';
+  | 'group_master'
+  /** 排队等房（1206-05，对象是那位客人的来访，在房态中心；查回、作废在 /api/room-center/wait-ops） */
+  | 'room_wait';
 
 export interface FrontdeskPendingOp {
   key: string;
@@ -198,13 +201,14 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   group_buy_hold_remove: '撤掉团购券',
   team_leave: '团队成员离场',
   group_master: '团队换主手牌',
+  room_wait: '排队等房',
 };
 
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */
 export const isTableOp = (type: FrontdeskOpType) =>
   type === 'table_open' || type === 'table_post' || type === 'table_checkout' || type === 'table_state' || type === 'table_merge' || type === 'table_return';
-/** 客房的操作（S7）：对象是房间或入住单，在房态处理 */
-export const isRoomOp = (type: FrontdeskOpType) => type.startsWith('room_');
+/** 客房的操作（S7）：对象是房间或入住单，在房态处理（排队等房的对象是客人的来访，不算） */
+export const isRoomOp = (type: FrontdeskOpType) => type.startsWith('room_') && type !== 'room_wait';
 /** 派对房等的使用单（v0.7.19）：对象是空间或使用单，在房态处理 */
 export const isUsageOp = (type: FrontdeskOpType) => type.startsWith('usage_');
 /** 预约（v0.7.28）：在「预约」页处理 */
@@ -218,6 +222,38 @@ const roomOrderUrl = (roomKey: string) => `/api/room-center/rooms/${roomKey}/ord
 export const isSpaceOp = (type: FrontdeskOpType) => type === 'space_state' || type === 'space_dispatch';
 /** 「收银申请」页的批准（8.2.30）：批准退款申请（记作退款单）、批准反结账申请，回到那一页处理 */
 export const isCashierApproval = (op: { type: FrontdeskOpType; url: string }) => /^\/api\/cashier-requests\/\d+\/approve$/.test(op.url);
+
+/**
+ * 排队等房（1206-05）的请求只有一种样子：发到固定地址，只带操作编号、来访、项目、档位（Codex 安全审查 #291）。
+ * 待确认记录存在浏览器里，同一台终端上别人改得到：地址、编号、内容对不上的记录不认（不列、不查回、不重提）；
+ * 重提也按这几样重新拼，不照记录里存的地址发——免得被改成别的操作，借下一位处理的同事的权限发出去
+ */
+export const ROOM_WAIT_URL = '/api/room-center/waits';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function roomWaitRequest(op: {
+  key: unknown;
+  url: unknown;
+  body: unknown;
+  visitId: unknown;
+}): { url: string; body: { clientKey: string; visitId: number; itemId: number; tier: PriceTier | null } } | null {
+  const b = op.body;
+  if (op.url !== ROOM_WAIT_URL || typeof op.key !== 'string' || !UUID_RE.test(op.key) || !b || typeof b !== 'object' || Array.isArray(b)) return null;
+  const r = b as Record<string, unknown>;
+  if (Object.keys(r).some((k) => !['clientKey', 'visitId', 'itemId', 'tier'].includes(k))) return null;
+  const isId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+  if (r.clientKey !== op.key || !isId(r.visitId) || r.visitId !== op.visitId || !isId(r.itemId)) return null;
+  const tier = r.tier ?? null;
+  if (tier !== null && !(PRICE_TIERS as readonly unknown[]).includes(tier)) return null;
+  return { url: ROOM_WAIT_URL, body: { clientKey: op.key, visitId: r.visitId, itemId: r.itemId, tier: tier as PriceTier | null } };
+}
+
+/** 真正发出去的请求：排队等房按固定的样子重新拼（对不上的不发），其余照记录 */
+function requestOf(op: FrontdeskPendingOp): { url: string; body: unknown } | null {
+  return op.type === 'room_wait' ? roomWaitRequest(op) : { url: op.url, body: op.body };
+}
+
+/** 本机记录认不认：排队等房的要对得上固定的样子（见 roomWaitRequest） */
+export const isTrustedPending = (p: FrontdeskPendingOp) => !!p && typeof p === 'object' && (p.type !== 'room_wait' || roomWaitRequest(p) !== null);
 
 const STORAGE_KEY = 'yuzu.frontdeskPending.v1';
 const listeners = new Set<() => void>();
@@ -243,7 +279,7 @@ function readAll(): FrontdeskPendingOp[] {
   cachedRaw = raw;
   try {
     const parsed = raw ? (JSON.parse(raw) as FrontdeskPendingOp[]) : [];
-    cachedList = (Array.isArray(parsed) ? parsed : []).filter((p) => !settled.has(p.key));
+    cachedList = (Array.isArray(parsed) ? parsed : []).filter((p) => isTrustedPending(p) && !settled.has(p.key));
   } catch {
     cachedList = [];
   }
@@ -419,6 +455,8 @@ export function opsPath(op: { key: string; type: FrontdeskPendingOp['type']; url
   }
   // 房态中心的房间动作（8.1.16）走房态中心的：按原业务的权限，只管打扫的后勤（没有前台权限）也能处理改房态的那一笔
   if (isSpaceOp(op.type)) return `/api/room-center/ops/${op.key}`;
+  // 排队等房（1206-05）：编号记在排队上，按排队的权限查回、作废
+  if (op.type === 'room_wait') return `/api/room-center/wait-ops/${op.key}`;
   return `/api/frontdesk/ops/${op.key}`;
 }
 
@@ -534,6 +572,11 @@ export function useFrontdeskOp<T>(opts: {
 
   const send = useCallback(
     async (op: FrontdeskPendingOp, isRetry = false): Promise<T | null> => {
+      const req = requestOf(op);
+      if (!req) {
+        setState({ phase: 'error', message: '这笔的内容对不上，没有提交：请重新填写', code: 'PENDING_RECORD_INVALID' });
+        return null;
+      }
       // 记录存不进本机：一旦响应丢失就无法查回原编号，所以这笔不提交
       if (!save(op)) {
         setState({ phase: 'error', message: PENDING_STORE_FAILED, code: 'PENDING_STORE_FAILED' });
@@ -542,7 +585,7 @@ export function useFrontdeskOp<T>(opts: {
       setState({ phase: 'busy' });
       setInFlight(op.key, true);
       try {
-        const result = await api.post<T>(op.url, op.body);
+        const result = await api.post<T>(req.url, req.body);
         removeFrontdeskPending(op.key);
         setState({ phase: 'idle' });
         return result;

@@ -197,6 +197,10 @@ export interface ServiceItem {
   popular: boolean;
   /** 需要技师（v0.7.0）：技师功能开启时，挂这个项目要选技师与点钟 / 轮钟 */
   technicianRequired: boolean;
+  /** 可用房型（1206-05，room_categories.id）：与 roomSpaceIds 都空 = 不限房 */
+  roomCategoryIds: number[];
+  /** 可用房间（1206-05，spaces.id）：单独勾的房间、床位 */
+  roomSpaceIds: number[];
   note: string;
   active: boolean;
   sortOrder: number;
