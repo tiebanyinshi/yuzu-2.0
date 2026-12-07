@@ -200,7 +200,7 @@ describe('日报的完整清单与按经办人（CX71）', () => {
     expect(r.byStaff.reduce((n, p) => n + p.count, 0)).toBe(r.count);
     const wang = r.byStaff.find((p) => p.name === '值班小王')!;
     expect(wang.kinds.find((k) => k.kind === 'pay_refund_back')).toEqual({ kind: 'pay_refund_back', label: '收款中原路退回', count: 2 });
-    expect(r.byStaff.map((p) => p.count)).toEqual([...r.byStaff.map((p) => p.count)].sort((a, b) => b - a));
+    expect(r.byStaff.map((p) => p.count)).toEqual(r.byStaff.map((p) => p.count).sort((a, b) => b - a));
     expect(r).toEqual(sensitiveOpsOf(today, await anomalies()));
   });
 
