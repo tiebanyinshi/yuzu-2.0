@@ -140,7 +140,13 @@ function DepartmentTree({ org, onArrange }: { org: OrgOverview; onArrange: () =>
 function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const initial = useMemo(() => orgLayoutOf(org.departments), [org.departments]);
+  // 打开时的层级与版本一起定格（Codex 审查 #295 P1）：页面后台刷新拿到别人保存后的版本，也不能拿来配这份旧草稿提交，
+  // 否则版本核对通过、把别人的调整整棵覆盖掉；用打开时的版本，别人先改过服务端就拒绝
+  const [snapshot] = useState(() => ({
+    initial: orgLayoutOf(org.departments),
+    versions: Object.fromEntries(org.departments.map((d) => [d.key, d.version])) as Record<string, number>,
+  }));
+  const initial = snapshot.initial;
   const [draft, setDraft] = useState<OrgLayoutItem[]>(initial);
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
@@ -167,7 +173,7 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
     try {
       const next = await api.put<OrgOverview>('/api/oa/org/layout', {
         items: flattenOrgTree(draft.map((d) => ({ ...d, name: '' }))).map(({ dept }) => ({ key: dept.key, parentKey: dept.parentKey })),
-        versions: Object.fromEntries(org.departments.map((d) => [d.key, d.version])),
+        versions: snapshot.versions,
       });
       qc.setQueryData(ORG_KEY, next);
       toast({ tone: 'success', title: moved.length ? `已调整层级：移动了 ${moved.length} 个部门` : '已保存部门顺序' });

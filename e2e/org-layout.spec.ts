@@ -34,6 +34,36 @@ test.describe('组织架构：调整层级', () => {
       // 树里男宾部比前厅部多缩进一级
       const pad = async (key: string) => page.getByTestId(`org-dept-${key}`).evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
       expect((await pad('male')) - (await pad('front'))).toBe(18);
+
+      // Codex 审查 #295 P1：调整页开着时别人先保存了层级，页面后台刷新（切回窗口）以后再保存，要被拒绝，不能整棵覆盖别人的
+      await page.getByTestId('org-arrange').click();
+      await page.getByTestId('org-arrange-move-female').selectOption('front');
+      const other = (await (await page.request.get('/api/oa/org')).json()) as Org;
+      const theirs = other.departments.map((d) => ({ key: d.key, parentKey: d.key === 'male' ? 'gmo' : d.parentKey }));
+      const saved = await page.request.put('/api/oa/org/layout', { data: { items: theirs, versions: Object.fromEntries(other.departments.map((d) => [d.key, d.version])) } });
+      expect(saved.ok(), await saved.text()).toBe(true);
+      // 页面数据 5 秒内算新鲜，切回窗口不重取：一直模拟切回窗口，直到真的重新取了组织架构
+      let refetched = false;
+      page.on('response', (r) => {
+        if (r.url().endsWith('/api/oa/org') && r.request().method() === 'GET') refetched = true;
+      });
+      await expect
+        .poll(
+          async () => {
+            await page.evaluate(() => {
+              window.dispatchEvent(new Event('visibilitychange'));
+              window.dispatchEvent(new Event('focus'));
+            });
+            return refetched;
+          },
+          { timeout: 20_000, intervals: [1000] },
+        )
+        .toBe(true);
+      await page.getByTestId('org-arrange-save').click();
+      await expect(page.getByTestId('org-arrange-tree')).toContainText('刚被别人改过');
+      const kept = (await (await page.request.get('/api/oa/org')).json()) as Org;
+      expect(kept.departments.find((d) => d.key === 'male')!.parentKey).toBe('gmo');
+      await page.getByTestId('org-arrange-cancel').click();
     } finally {
       // 恢复原来的层级（顺序按原来的列表）
       const now = (await (await page.request.get('/api/oa/org')).json()) as Org;
