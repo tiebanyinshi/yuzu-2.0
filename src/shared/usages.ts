@@ -19,6 +19,28 @@ export interface UsagePricing {
    * 起步以后每个计费单位按加钟价另记（价目表「39/2h，加钟/19.9」）；不设（旧数据没有这一项）照每小时价算
    */
   extraPrice?: number | null;
+  /**
+   * 手填的房费价格（分，2026-12-07 店主）：填了就按它算（每小时价，或设了加钟价时的基础价），房费项目只决定记到哪个部门；
+   * 不填（旧数据没有这一项）按房费项目的价格
+   */
+  hourPrice?: number | null;
+}
+
+/** 餐饮这几个部门的项目不能当房费（店主 2026-12-07：计费只列对应的项目，不出现餐饮） */
+export const DINING_CATEGORY_RE = /餐|饮|出品|厨|酒水|茶点|小吃/;
+
+/**
+ * 房费、开台费可以选哪些项目：不要技师的、不是餐饮部门的；和这个业态对得上的（名称或价目表分类里有业态名，去掉末尾「房」「室」也算）排在前面。
+ * 返回 [对应的, 其余可选的]
+ */
+export function usageFeeItems<T extends { name: string; category: string; technicianRequired: boolean; catalogCategory?: { name: string } | null }>(
+  items: readonly T[],
+  businessType: string,
+): [T[], T[]] {
+  const ok = items.filter((i) => !i.technicianRequired && !DINING_CATEGORY_RE.test(i.category));
+  const stem = businessType.replace(/[房室]$/, '');
+  const hit = (i: T) => [i.name, i.category, i.catalogCategory?.name ?? ''].some((t) => t.includes(businessType) || (stem.length >= 2 && t.includes(stem)));
+  return [ok.filter(hit), ok.filter((i) => !hit(i))];
 }
 
 export interface UsageRules {

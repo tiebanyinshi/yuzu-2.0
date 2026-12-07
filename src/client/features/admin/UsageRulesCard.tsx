@@ -12,6 +12,7 @@ import {
   MAX_USAGE_MIN_MINUTES,
   pricingText,
   USAGE_STEP_OPTIONS,
+  usageFeeItems,
   type UsagePricing,
   type UsageRules,
 } from '@shared/usages';
@@ -36,13 +37,15 @@ export function UsageRulesCard() {
   const [pricingDraft, setPricingDraft] = useState<Record<string, UsagePricing> | null>(null);
   const catalog = useCatalog(true);
   const [extra, setExtra] = useState('');
+  /** 哪几个业态展开了「其他项目」（默认只列对应的） */
+  const [showAll, setShowAll] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!rules.data) return <Skeleton className="h-28" />;
   const current = draft ?? rules.data.businessTypes;
   const pricing = pricingDraft ?? rules.data.pricing ?? {};
   const dirty = draft !== null || pricingDraft !== null;
-  const items = (catalog.data?.items ?? []).filter((i) => !i.technicianRequired);
+  const items = catalog.data?.items ?? [];
   const setPricing = (type: string, p: UsagePricing | null) => {
     const next = { ...pricing };
     if (p) next[type] = p;
@@ -98,6 +101,11 @@ export function UsageRulesCard() {
           const p = pricing[t];
           const item = p ? items.find((i) => i.id === p.feeItemId) : undefined;
           const open = p?.openFeeItemId ? items.find((i) => i.id === p.openFeeItemId) : undefined;
+          // 店主 2026-12-07：只列对应的项目（名称或分类里有这个业态），不出现餐饮、技师项目；要别的点「其他项目」；已选的总在
+          const [matched, others] = usageFeeItems(items, t);
+          const all = showAll.has(t) || matched.length === 0;
+          const listed = [...matched, ...(all ? others : []), ...[item, open].filter((x): x is NonNullable<typeof x> => !!x && !matched.includes(x) && !(all && others.includes(x)))];
+          const hourPrice = p?.hourPrice ?? item?.price ?? 0;
           return (
             <div key={t} className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-2 text-[13px]" data-testid={`usage-pricing-${t}`}>
               <span className="w-24 font-semibold">{t}</span>
@@ -117,12 +125,54 @@ export function UsageRulesCard() {
                 className="w-52"
               >
                 <option value="">不计费</option>
-                {items.map((i) => (
+                {listed.map((i) => (
                   <option key={i.id} value={i.id}>
                     {i.name}（{formatYuan(i.price)}/小时 · {i.category || '未分类'}）
                   </option>
                 ))}
               </Select>
+              {matched.length > 0 && others.length > 0 && (
+                <label className="flex items-center gap-1 text-[12px] text-ink-3">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-pine"
+                    checked={showAll.has(t)}
+                    onChange={() =>
+                      setShowAll((cur) => {
+                        const next = new Set(cur);
+                        if (next.has(t)) next.delete(t);
+                        else next.add(t);
+                        return next;
+                      })
+                    }
+                    data-testid={`usage-pricing-all-${t}`}
+                  />
+                  其他项目
+                </label>
+              )}
+              {p && (
+                <label className="flex items-center gap-1">
+                  {p.extraPrice != null ? '基础价' : '每小时'}
+                  <Input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    inputMode="decimal"
+                    value={p.hourPrice == null ? '' : String(p.hourPrice / 100)}
+                    placeholder={item ? String(item.price / 100) : ''}
+                    disabled={!editable || busy}
+                    onChange={(e) => {
+                      const v = e.target.value.trim();
+                      const cents = Math.round(Number(v) * 100);
+                      setPricing(t, { ...p, hourPrice: v === '' || !Number.isFinite(cents) || cents < 0 ? null : cents });
+                    }}
+                    className="w-24"
+                    aria-label={`${t} 手填房费价格`}
+                    data-testid={`usage-pricing-price-${t}`}
+                  />
+                  元<span className="text-[12px] text-ink-3">（空着按项目价）</span>
+                </label>
+              )}
               {p?.extraPrice != null && (
                 <span className="text-[12px] font-semibold text-pine" data-testid={`usage-pricing-block-${t}`}>
                   基础价含起步时长，之后每 {p.stepMinutes} 分钟加钟 {formatYuan(p.extraPrice)}
@@ -169,23 +219,23 @@ export function UsageRulesCard() {
                     className="w-44"
                   >
                     <option value="">不收开台费</option>
-                    {items.map((i) => (
+                    {listed.map((i) => (
                       <option key={i.id} value={i.id}>
                         开台费：{i.name}（{formatYuan(i.price)}）
                       </option>
                     ))}
                   </Select>
                   {item && (
-                    <span className="w-full text-[12px] text-ink-3">
-                      {pricingText({ hourPrice: item.price, minMinutes: p.minMinutes, stepMinutes: p.stepMinutes, openFee: open?.price ?? 0 }, formatYuan)}
-                    </span>
+                    <span className="w-full text-[12px] text-ink-3">{pricingText({ hourPrice, minMinutes: p.minMinutes, stepMinutes: p.stepMinutes, openFee: open?.price ?? 0 }, formatYuan)}</span>
                   )}
                 </>
               )}
             </div>
           );
         })}
-        <p className="text-[12px] text-ink-3">房费项目在后台「价目表」里建：价格填每小时多少，分类就是部门营业额里的部门（例如「派对房」）。</p>
+        <p className="text-[12px] text-ink-3">
+          只列名称或分类里有这个业态的项目（不列餐饮、技师项目），要用别的勾「其他项目」。价格可以直接手填，空着按项目的价格；项目决定房费记到哪个部门。房费项目在后台「价目表」里建。
+        </p>
       </div>
       {editable && (
         <div className="flex flex-wrap items-center gap-2">
