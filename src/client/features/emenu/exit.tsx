@@ -223,8 +223,9 @@ const SHEET_W = 440;
 export interface LeaveSheetProps {
   /** 在哪一屏打开的：起始页没有「结束点餐」 */
   phase: 'start' | 'menu';
-  /** 这一次点餐的手牌（菜单页） */
+  /** 这一次点餐的手牌（菜单页）；只填桌号的（餐厅第 3 批）是桌号，byTable 为真 */
   tagCode: string | null;
+  byTable?: boolean;
   /** 还没下单的份数 */
   cartCount: number;
   /** 有一单结果待确认（记在平板上，重新进来还在） */
@@ -247,7 +248,7 @@ export interface LeaveSheetProps {
 /** 一段小字：切到英文时英文在上、中文在下（给员工看的，QZ6） */
 const staffText = (pick: (t: Messages) => string, lang: 'zh' | 'en') => bothText(both(pick), lang);
 
-export function LeaveSheet({ phase, tagCode, cartCount, pending, staffName, hasHome, preview, requirePin, onClose, onEnd, onLeave }: LeaveSheetProps) {
+export function LeaveSheet({ phase, tagCode, byTable = false, cartCount, pending, staffName, hasHome, preview, requirePin, onClose, onEnd, onLeave }: LeaveSheetProps) {
   const m = useM();
   const lang = useLang();
   const en = lang === 'en';
@@ -331,7 +332,7 @@ export function LeaveSheet({ phase, tagCode, cartCount, pending, staffName, hasH
                 {m.leaveEnd}
               </ModalButton>
               <Lines y={172} mute small>
-                {tagCode ? m.leaveEndNote(tagCode, cartCount) : ''}
+                {tagCode ? m.leaveEndNote(tagCode, cartCount, byTable) : ''}
               </Lines>
             </>
           )}

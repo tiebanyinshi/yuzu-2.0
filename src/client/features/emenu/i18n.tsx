@@ -43,6 +43,9 @@ const ZH = {
   startOrdering: '开始点单',
   askHint: '手牌只输数字就行，例如 A8060 输 8060',
   needTag: '请输入手牌号',
+  /** 餐厅第 3 批：自助餐区的桌手牌可以不填；别的桌照旧要 */
+  tagOptionalHint: '这张桌在自助餐区：手牌可以不填，菜记在这张桌上',
+  needTagHere: '这张桌不在自助餐区，请输入手牌号',
   needTable: '请输入桌号',
   needGuests: `请输入人数（1–${EMENU_MAX_GUESTS}）`,
   needPin: `请服务员输入 ${EMENU_PIN_LENGTH} 位点单密码`,
@@ -54,7 +57,9 @@ const ZH = {
   // 顶栏
   search: '搜索',
   tagPill: '手牌',
-  tagAria: (code: string) => `手牌 ${code}，点这里结束点餐`,
+  /** 只填桌号的这一次点餐（餐厅第 3 批）：顶栏那一块写桌号 */
+  tablePill: '桌',
+  tagAria: (code: string, table = false) => `${table ? '桌' : '手牌'} ${code}，点这里结束点餐`,
   orderAria: (count: number) => `订单（未下单 ${count} 份）`,
   orderPendingAria: '订单（有一单结果待确认）',
   langAria: '切换到英文',
@@ -112,7 +117,7 @@ const ZH = {
   // 确认下单、下单成功、结束点餐
   placeOrder: '下单',
   placing: '正在下单…',
-  endBody: (code: string): [string, string, string] => ['手牌 ', code, ' 的这次点餐到这里结束，回到起始页。'],
+  endBody: (code: string, table = false): [string, string, string] => [table ? '桌 ' : '手牌 ', code, ' 的这次点餐到这里结束，回到起始页。'],
   endCart: (n: number) => `未下单的 ${n} 份菜会清掉；已经下单的不受影响。`,
   endNoCart: '已经下单的菜不受影响。',
   keepOrdering: '接着点',
@@ -148,7 +153,8 @@ const ZH = {
   leaveKeyPreview: '退出预览',
   leaveStay: '留在这里',
   leaveEnd: '结束点餐 · 回到起始页',
-  leaveEndNote: (code: string, n: number) => (n > 0 ? `手牌 ${code}：没下单的 ${n} 份会清掉，已经下单的不受影响` : `手牌 ${code}：已经下单的不受影响`),
+  leaveEndNote: (code: string, n: number, table = false) =>
+    n > 0 ? `${table ? '桌' : '手牌'} ${code}：没下单的 ${n} 份会清掉，已经下单的不受影响` : `${table ? '桌' : '手牌'} ${code}：已经下单的不受影响`,
   leaveHome: '返回工作台',
   signOutFull: '退出登录',
   leaveHolding: '继续按住…',
@@ -205,6 +211,8 @@ const EN: typeof ZH = {
   startOrdering: 'Start ordering',
   askHint: 'Just the digits on your wristband tag — e.g. 8060 for A8060',
   needTag: 'Please enter your tag number',
+  tagOptionalHint: 'Buffet table — the tag is optional; your order goes on this table',
+  needTagHere: 'This table is not in the buffet area — please enter your tag number',
   needTable: 'Please enter the table number',
   needGuests: `Please enter the number of guests (1–${EMENU_MAX_GUESTS})`,
   needPin: `Staff: please enter the ${EMENU_PIN_LENGTH}-digit order PIN`,
@@ -215,7 +223,8 @@ const EN: typeof ZH = {
   keyBack: 'Backspace',
   search: 'Search',
   tagPill: 'Tag',
-  tagAria: (code) => `Tag ${code} — tap to finish ordering`,
+  tablePill: 'Table',
+  tagAria: (code, table = false) => `${table ? 'Table' : 'Tag'} ${code} — tap to finish ordering`,
   orderAria: (count) => `Your order (${count} in cart)`,
   orderPendingAria: 'Your order (one order is being confirmed)',
   langAria: 'Switch to Chinese',
@@ -267,7 +276,7 @@ const EN: typeof ZH = {
   remarkDone: 'Done',
   placeOrder: 'Place order',
   placing: 'Placing order…',
-  endBody: (code) => ['This ends ordering for tag ', code, ' and returns to the start screen.'],
+  endBody: (code, table = false) => [table ? 'This ends ordering for table ' : 'This ends ordering for tag ', code, ' and returns to the start screen.'],
   endCart: (n) => `${n} item${n === 1 ? '' : 's'} in your cart will be cleared; placed orders are not affected.`,
   endNoCart: 'Placed orders are not affected.',
   keepOrdering: 'Keep ordering',
@@ -301,7 +310,10 @@ const EN: typeof ZH = {
   leaveKeyPreview: 'Leave preview',
   leaveStay: 'Stay here',
   leaveEnd: 'Finish ordering · back to start',
-  leaveEndNote: (code, n) => (n > 0 ? `Tag ${code}: ${n} item${n === 1 ? '' : 's'} in the cart will be cleared; placed orders are not affected` : `Tag ${code}: placed orders are not affected`),
+  leaveEndNote: (code, n, table = false) =>
+    n > 0
+      ? `${table ? 'Table' : 'Tag'} ${code}: ${n} item${n === 1 ? '' : 's'} in the cart will be cleared; placed orders are not affected`
+      : `${table ? 'Table' : 'Tag'} ${code}: placed orders are not affected`,
   leaveHome: 'Back to workspace',
   signOutFull: 'Sign out',
   leaveHolding: 'Keep holding…',
