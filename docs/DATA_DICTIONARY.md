@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 544 张表、6498 列。
+共 544 张表、6501 列。
 
 ## 目录
 
@@ -2598,7 +2598,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | --- | --- | --- | --- | --- | --- | --- |
 | id | bigint | PK |  | nextval('emenu_orders_id_seq'::regclass) |  |  |
 | client_key | uuid |  |  |  |  | 这次下单的操作编号，也是这次挂账的编号（bill_lines.post_key、idempotency_keys.key） |
-| visit_id | bigint |  |  |  | visits |  |
+| visit_id | bigint |  | 是 |  | visits | 填了手牌的单：记在这位客人的来访上（与 table_session_id 有且只有一个） |
 | tag_code | text |  |  |  |  |  |
 | table_name | text |  |  | ''::text |  | 送到哪张桌（桌台名称；没建桌台时是输入的桌号；没填为空） |
 | guests | integer |  |  |  |  |  |
@@ -2615,6 +2615,8 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | business_date | date |  |  |  |  |  |
 | created_at | timestamp with time zone |  |  |  |  |  |
 | store_id | bigint |  |  | yuzu_store() | stores |  |
+| table_session_id | bigint |  | 是 |  | table_sessions | 只填桌号、没填手牌的单：记在这张桌的这次开台上（自助桌，ZB1） |
+| placed_at | timestamp with time zone |  | 是 |  |  | 平板上点「下单」的那一刻（平板的时钟）；比门店系统收到早得多的是断网存在平板上、网通后补发的单。老的单为空 |
 
 ### emenu_page_dishes
 
@@ -6897,6 +6899,7 @@ v0.7.32（主线）付款流 第二部分（docs/PAYMENTS.md 第 4 节，默认 
 | parked_by | bigint |  | 是 |  | staff |  |
 | park_reason | text |  | 是 |  |  |  |
 | shared | boolean |  |  | false |  |  |
+| kind | text |  |  | 'regular'::text |  | 收费台 regular / 自助桌 buffet：开台时按桌所在区域是不是自助餐区定，之后不变；自助桌的菜同一笔里自动折成 0，清台时结束、不进收银 |
 
 ### tag_deposits
 
