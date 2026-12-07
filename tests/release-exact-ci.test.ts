@@ -72,6 +72,8 @@ const run = (script: string, cwd: string, extra: NodeJS.ProcessEnv = {}) =>
     env: { PATH: process.env.PATH, HOME: cwd, LANG: 'C', GIT_CONFIG_NOSYSTEM: '1', ...extra },
   });
 
+const checkRef = (cwd: string, ref: string, sha: string, expected = sha) => spawnSync('bash', [join(root, 'scripts/ci/check-release-ref.sh'), ref, sha, expected], { cwd, encoding: 'utf8' });
+
 describe('正式标签的同提交全量 CI', () => {
   it('自动版本提交用原子推送，向同一标签和完整 SHA 派发；重复的父提交或标签完成事件不会再打标', () => {
     const { folder, work, git } = fixture();
@@ -127,7 +129,8 @@ describe('正式标签的同提交全量 CI', () => {
     git('checkout', '--detach', releaseSha);
     git('tag', 'v1.2.4', releaseSha);
     git('tag', '-a', 'v1.2.5', '-m', 'version mismatch');
-    const guard = (ref: string, sha: string, expected: string) => spawnSync('bash', [join(root, 'scripts/ci/check-release-ref.sh'), ref, sha, expected], { cwd: work, encoding: 'utf8' });
+    git('push', 'origin', 'refs/tags/v1.2.4', 'refs/tags/v1.2.5');
+    const guard = (ref: string, sha: string, expected: string) => checkRef(work, ref, sha, expected);
     expect(guard('refs/tags/v1.2.3', releaseSha, releaseSha).status).toBe(0);
     for (const [ref, sha, expected, hint] of [
       ['refs/heads/main', releaseSha, releaseSha, '只接受正式版本'],
@@ -144,8 +147,43 @@ describe('正式标签的同提交全量 CI', () => {
     git('checkout', '-b', 'unpublished');
     git('commit', '--allow-empty', '-m', 'unpublished change');
     git('tag', '-fa', 'v1.2.3', '-m', 'off main testing');
+    git('push', 'origin', '+refs/tags/v1.2.3');
     const unpublished = git('rev-parse', 'HEAD');
     expect(guard('refs/tags/v1.2.3', unpublished, unpublished).stdout).toContain('main 第一父历史');
+  });
+
+  it('检出步骤把本地标签覆盖成提交时，仍使用 origin 的注解对象校验', () => {
+    const { work, git } = fixture();
+    const ref = 'refs/tags/v1.2.3';
+    const annotated = git('rev-parse', ref);
+    const sha = git('rev-parse', ref + '^{}');
+    git('fetch', '--prune', '--no-recurse-submodules', 'origin', '+refs/heads/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*');
+    git('fetch', '--no-tags', '--prune', '--no-recurse-submodules', 'origin', '+' + sha + ':' + ref);
+    git('checkout', '--detach', ref);
+    expect(git('cat-file', '-t', ref)).toBe('commit');
+    expect(git('ls-remote', 'origin', ref)).toBe(annotated + '\t' + ref);
+
+    const result = checkRef(work, ref, sha);
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+    expect(git('cat-file', '-t', ref)).toBe('commit');
+    expect(git('ls-remote', 'origin', ref)).toBe(annotated + '\t' + ref);
+  });
+
+  it('本地注解不能掩盖远端标签缺失、轻量或改指向', () => {
+    const { work, git } = fixture();
+    const ref = 'refs/tags/v1.2.3';
+    const sha = git('rev-parse', ref + '^{}');
+    git('checkout', '--detach', sha);
+    git('push', 'origin', ':' + ref);
+    expect(checkRef(work, ref, sha).stdout).toContain('无法从 origin 读取正式标签');
+
+    git('push', 'origin', sha + ':' + ref);
+    expect(checkRef(work, ref, sha).stdout).toContain('需要注解标签');
+
+    git('tag', '-a', 'v1.2.4', 'main', '-m', 'changed target');
+    git('push', 'origin', '+refs/tags/v1.2.4:' + ref);
+    expect(checkRef(work, ref, sha).stdout).toContain('标签解引用');
+    expect(git('cat-file', '-t', ref)).toBe('tag');
   });
 
   it('正式标签选择与 main 一致的全量范围，Ready、Draft 和纯后端规则的环境输入照旧', () => {
