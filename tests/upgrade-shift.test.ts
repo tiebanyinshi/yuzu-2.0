@@ -136,6 +136,8 @@ beforeAll(async () => {
   // 结账时按实际定票种（1206-07，867 才有）：现版本读票种带「参与按实际定票种」、结账单记定票明细，写入期间临时加列（都不参与），迁移前删掉
   await sql`ALTER TABLE ticket_types ADD COLUMN auto_pick boolean NOT NULL DEFAULT false`;
   await sql`ALTER TABLE checkout_bills ADD COLUMN ticket_detail jsonb`;
+  // 票种的时长（店主 2026-12-07 拆成 12 / 24 小时两种票，869 才有）：现版本读票种带上，写入期间临时加列（都是空 = 两档），迁移前删掉
+  await sql`ALTER TABLE ticket_types ADD COLUMN hours smallint`;
   // 团队预订来的客人只补不退（同行组的团队预订，8.3.43 才有这一列）：写入期间临时加列（都不是），迁移前删掉
   await sql`ALTER TABLE visit_groups ADD COLUMN group_booking_id bigint`;
   // 现版本结账时取用整单打折、减免（8.3.30，806 才有）：写入期间临时建最小的空表，迁移前删掉
@@ -210,7 +212,7 @@ beforeAll(async () => {
   await sql`DROP TABLE meal_entries`;
   await sql`ALTER TABLE ticket_types DROP COLUMN meals_12h, DROP COLUMN meals_24h`;
   await sql`ALTER TABLE ticket_types DROP COLUMN meal_periods, DROP COLUMN meal_prices, DROP COLUMN window_start, DROP COLUMN window_end`;
-  await sql`ALTER TABLE ticket_types DROP COLUMN auto_pick`;
+  await sql`ALTER TABLE ticket_types DROP COLUMN auto_pick, DROP COLUMN hours`;
   await sql`ALTER TABLE checkout_bills DROP COLUMN ticket_detail`;
   await sql`ALTER TABLE visit_groups DROP COLUMN group_booking_id`;
   await sql`DROP TABLE tag_deposits`;
