@@ -4,7 +4,8 @@
 //      扫进来的字不落在数量框里，而是另加一行（P01 扫码防串、P03 每扫一次一行）；
 //   ③ 没选货架时整单不能提交，提示第几行；勾选两行批量指定货架，再单独改第 2 行，确认入库；
 //   ④ 库存 → 按货架筛：第 1 个货架上有这次入的数量。
-// 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据、加货架，只在门店电脑尺寸执行；
+// 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。只收别的用例不用的棉签小包（M006）、一次性内裤（M007），
+// 不改别的用例要看的「上次价格」。会登记单据、加货架，只在门店电脑尺寸执行；
 // 结束时（含失败）把这次加的货架停用：总仓没有在用的货架时收货不要求选货架，别的用例照旧。
 import { expect, test, type Page } from '@playwright/test';
 import { swipe } from './card-reader';
@@ -60,15 +61,15 @@ test.describe('库存入库优化（2026-12-07）', () => {
       await picker.fill(`没有这个物品${tag}`);
       await expect(page.getByTestId('inbound-not-found')).toContainText('物品未建档，请先到物品档案建档');
       await expect(page.getByTestId('inbound-create-material')).toBeVisible();
-      await picker.fill('抽纸');
-      await expect(page.getByTestId('inbound-option').first()).toContainText('M013');
+      await picker.fill('棉签');
+      await expect(page.getByTestId('inbound-option').first()).toContainText('M006');
       await page.keyboard.press('Enter');
       // 焦点已经在第 1 行的送达数量（填数量用 fill：不发按键，不会和后面的扫码连成一串）
       const qty = page.getByRole('textbox', { name: /^送达数量/ });
       await expect(qty.first()).toBeFocused();
       await qty.first().fill('3');
       // 扫码枪：焦点在数量框里扫物料编号。扫进去的字要撤回，改成另加一行，焦点到新行的数量
-      await swipe(page, 'M016');
+      await swipe(page, 'M007');
       await expect(page.getByTestId('receipt-place')).toHaveCount(2);
       await expect(qty.first()).toHaveValue('3');
       await expect(qty.nth(1)).toBeFocused();
@@ -103,10 +104,10 @@ test.describe('库存入库优化（2026-12-07）', () => {
       await expect(page.getByTestId('shelf-select')).toHaveValue(String(s1.id));
       const list = page.getByRole('list', { name: '物料库存' });
       await expect(list.getByRole('button')).toHaveCount(1);
-      await expect(list).toContainText('抽纸');
+      await expect(list).toContainText('棉签小包');
       await expect(list.getByTestId('shelf-qty')).toContainText('这个货架');
       await page.getByTestId('shelf-select').selectOption(String(s2.id));
-      await expect(list).toContainText('一次性护理床单');
+      await expect(list).toContainText('一次性内裤');
     } finally {
       const all = (await (await page.request.get('/api/inventory/shelves?all=1')).json()) as ShelfJson[];
       for (const s of all.filter((x) => codes.includes(x.code) && x.active)) {
