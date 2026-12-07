@@ -59,6 +59,8 @@ import { askReason, askUntil, voidFlow, type FlowCtx, type ViewLine } from './ta
 import { idleMoreFlow, moreFlow } from './tableDeskMore';
 import {
   asTagCode,
+  BUFFET_MODE_TEXT,
+  BUFFET_VOID_WHY,
   guestOf,
   lineState,
   mainTagLabel,
@@ -124,6 +126,9 @@ export function TableDeskPage() {
   const dirtyAlert = rules?.dirtyAlertMinutes ?? DEFAULT_DINING_RULES.dirtyAlertMinutes;
   const shift = useShiftReady(on && can('frontdesk.checkout'));
   const tables = useMemo(() => boardQ.data?.tables ?? [], [boardQ.data]);
+  /** 餐厅第 3 批：自助餐区（后台电子菜单「自助餐」勾的）——这些区开的台是自助桌 */
+  const buffetAreas = useMemo(() => boardQ.data?.buffetAreas ?? [], [boardQ.data]);
+  const inBuffetArea = (t: Tile) => buffetAreas.includes(t.area);
   const zones = useMemo(() => zonesOf(tables), [tables]);
   const [zone, setZone] = useState<string | null>(null);
   const shown = zone ? zones.filter((z) => z.key === zone) : zones;
@@ -473,10 +478,11 @@ export function TableDeskPage() {
     if (t.state === 'maintenance') return no(`${t.name} 维修中（${t.maintenanceReason ?? '没写原因'}），不能开台`, '修好了按 F8 选「恢复使用」');
     if (t.state === 'dirty') return no(`${t.name} 待清台：收拾好按 F9 清台，再开台`);
     const mode = payModeOf(t.area);
+    const buffet = inBuffetArea(t);
     const n = await askUntil(
       ctx,
       {
-        title: `开台 ${t.name} · ${t.area || '未分区'}（${mode === 'tag' ? '挂手牌' : '不用手牌，桌台结账'}）`,
+        title: `开台 ${t.name} · ${t.area || '未分区'}（${buffet ? '自助，不用手牌、不结账' : mode === 'tag' ? '挂手牌' : '不用手牌，桌台结账'}）`,
         prompt: `几位？输数字；直接回车按 ${t.seats} 座`,
         placeholder: String(t.seats),
         fallback: '',
@@ -486,7 +492,8 @@ export function TableDeskPage() {
     if (n === null) return;
     const guests = n.trim() ? Number(n.trim()) : Math.min(99, Math.max(1, t.seats));
     let main: string | null = null;
-    if (mode === 'tag') {
+    // 自助桌不问主牌：菜不收钱，平板上只填桌号就能点
+    if (mode === 'tag' && !buffet) {
       let err = '';
       for (;;) {
         askingTag.current = true;
@@ -527,6 +534,7 @@ export function TableDeskPage() {
       const d = await submitOpen(t.id, { tableId: t.id, guests, guestLabel: main ? mainTagLabel(main) : '' }, `开台 ${guests} 位${main ? `（主牌 ${main}）` : ''}`);
       if (!d) return;
       locate(t);
+      if (d.kind === 'buffet') return say(`${t.name} 已开台（自助），${guests} 位`, '自助桌的菜不收钱、不结账；平板上只填桌号就能点 · 吃完按 F9 清台', t.id);
       say(
         `${t.name} 已开台，${guests} 位`,
         main
@@ -719,14 +727,19 @@ export function TableDeskPage() {
     if (!t || parkedNo('转台') || blocked() || !needOrder()) return;
     if (t.session!.mergedInto || subsOf(t).length) return no(`${t.name} 并着台，先 F8 拆台再转`);
     const mode = payModeOf(t.area);
-    const to = await askTable(`转台：${t.name} →`, '输要转去的空桌（例如 A06）', (x) =>
+    const buffet = t.session!.kind === 'buffet';
+    const to = await askTable(`转台：${t.name} →`, buffet ? '输要转去的自助餐区空桌（例如 A06）' : '输要转去的空桌（例如 A06）', (x) =>
       x.id === t.id
         ? '不能选同一张桌'
         : x.session || x.state !== 'available' || !x.active
           ? `${x.name} 不是空桌（${TILE_META[stOf(x)].label}）`
-          : payModeOf(x.area) !== mode
-            ? `${x.name} 在${x.area || '未分区'}，结账方式和 ${t.name} 不一样，不能转过去`
-            : null,
+          : inBuffetArea(x) !== buffet
+            ? buffet
+              ? `${x.name} 不在自助餐区：自助桌只能转到自助餐区的空桌`
+              : `${x.name} 在自助餐区：收费的桌不能转过去`
+            : !buffet && payModeOf(x.area) !== mode
+              ? `${x.name} 在${x.area || '未分区'}，结账方式和 ${t.name} 不一样，不能转过去`
+              : null,
     );
     if (!to) return;
     const reason = await askReason(ctx, `转台：${t.name} → ${to.name}`, '写原因（必填）', MOVE_WHY);
@@ -740,6 +753,7 @@ export function TableDeskPage() {
     const t = needSession(sel);
     if (!t || parkedNo('并台') || blocked() || !needOrder()) return;
     const s = t.session!;
+    if (s.kind === 'buffet') return no(`${t.name} 是自助桌，不用并台`, '自助桌不结账：各桌吃完各自按 F9 清台');
     if (s.mergedInto) return no(`${t.name} 已经并入 ${nameOfSession(s.mergedInto) ?? '别的桌'}，到那边去并`);
     const subs = subsOf(t);
     const mode = payModeOf(t.area);
@@ -748,13 +762,15 @@ export function TableDeskPage() {
         ? '不能选同一张桌'
         : !x.session
           ? `${x.name} 没有在用餐，不能并台`
-          : x.session.mergedInto || subsOf(x).length
-            ? `${x.name} 自己并着台，先拆开`
-            : payModeOf(x.area) !== mode
-              ? `${x.name} 的结账方式和 ${t.name} 不一样，不能并台`
-              : subs.length + 2 > 10
-                ? '一组最多 10 桌'
-                : null,
+          : x.session.kind === 'buffet'
+            ? `${x.name} 是自助桌，不用并台`
+            : x.session.mergedInto || subsOf(x).length
+              ? `${x.name} 自己并着台，先拆开`
+              : payModeOf(x.area) !== mode
+                ? `${x.name} 的结账方式和 ${t.name} 不一样，不能并台`
+                : subs.length + 2 > 10
+                  ? '一组最多 10 桌'
+                  : null,
     );
     if (!sub) return;
     const r = await submitMerge(s.id, `/api/dining/tables/sessions/${s.id}/merge`, { subSessionIds: [sub.session!.id] }, `并台：桌 ${sub.name} 并入桌 ${t.name}`);
@@ -774,6 +790,7 @@ export function TableDeskPage() {
     const s = t.session;
     if (s?.mergedInto) return no(`${t.name} 并入了 ${nameOfSession(s.mergedInto) ?? '主台'}，在主台结账、清台`, '要分开按 F8 拆台');
     if (s) {
+      if (s.kind === 'buffet') return buffetClear(t);
       if (payModeOf(t.area) === 'tag') return no('挂手牌的桌不等结账直接清台暂未开放', `现在照旧先按 F8 结账（${formatYuan(s.amount)}），结完再清台`);
       if (s.lineCount === 0) return no(`${t.name} 还没点菜：开错台按 F8 选「撤台」`);
       return no(`${t.name} 还没结账（${formatYuan(s.amount)}）：这一桌不用手牌，先按 F8 结账，再清台`);
@@ -782,6 +799,31 @@ export function TableDeskPage() {
     if (t.state !== 'dirty') return no(`${t.name} 空着，不用清台`);
     const r = await submitState(t.id, `/api/dining/tables/${t.id}/clear`, {}, '清台');
     if (r) say(`${t.name} 已清台，可以接下一桌`, undefined, t.id);
+  };
+  /**
+   * 自助桌清台（餐厅第 3 批）：不结账，账单与开台一起结束，桌子直接空出来。
+   * 还有没上的菜先问：Esc 先去上菜；写原因就全部退掉（厨房出退菜单）再清台。都上齐了的问一句「客人走了吗」，免得按错把还在吃的桌清掉
+   */
+  const buffetClear = async (t: Tile) => {
+    const s = t.session!;
+    let voidReason: string | null = null;
+    if (s.pendingDishes > 0) {
+      voidReason = await askReason(ctx, `清台 ${t.name}：还有 ${s.pendingDishes} 份没上`, '先去上菜按 Esc；要全部退掉再清台，写原因', BUFFET_VOID_WHY);
+      if (voidReason === null) return;
+      voidReason = voidReason.trim();
+    } else {
+      const ok = await kit.askFor({
+        title: `清台 ${t.name}（自助）`,
+        prompt: '客人吃完走了？清台以后这张桌直接空出来，平板上这桌的「已下单」也清空',
+        options: [
+          { label: '清台', value: 'yes' },
+          { label: '还在吃', value: 'no' },
+        ],
+      });
+      if (ok !== 'yes') return;
+    }
+    const r = await submitState(t.id, `/api/dining/tables/sessions/${s.id}/buffet-clear`, voidReason ? { voidReason } : {}, voidReason ? `自助桌清台，退了没上的菜：${voidReason}` : '自助桌清台');
+    if (r) say(`${t.name} 已清台，可以接下一桌`, voidReason ? `没上的 ${s.pendingDishes} 份已退、厨房出了退菜单 · 原因：${voidReason}` : '自助桌不结账，桌子直接空出来', t.id);
   };
   const restore = async () => {
     const t = sel;
@@ -792,7 +834,7 @@ export function TableDeskPage() {
   const more = async () => {
     if (blocked()) return;
     if (!sel) return idleMoreFlow(ctx);
-    await moreFlow(ctx, sel, { cur, pending: detail?.pending ?? [], mainName: nameOfSession(sel.session?.mergedInto), subs: subsOf(sel), tablesOff, host, split, restore });
+    await moreFlow(ctx, sel, { cur, pending: detail?.pending ?? [], mainName: nameOfSession(sel.session?.mergedInto), subs: subsOf(sel), tablesOff, host, split, restore, clear });
   };
 
   // ── 认刷卡（共用部件 deskCard.ts，需求方 2026-12-01）：键盘式读卡器光标在不在输入框里都认，本机设备服务报的读卡也收 ──
@@ -1037,7 +1079,13 @@ export function TableDeskPage() {
         ? [
             parkedSel ? `${formatDateTime(parkedSel.parkedAt)} ${parkedSel.parkedByName}转挂账：${parkedSel.reason}；桌台已空出来，只能结账、退菜、催菜、划菜（F8 结账、返台补低消）` : '',
             `${s.guests} 位 · ${s.openedByName ? `${s.openedByName} ` : ''}开台 ${Math.max(0, Math.floor((now - new Date(s.openedAt).getTime()) / 60_000))} 分钟`,
-            mainTag ? `主牌 ${mainTag}${canGroup ? '（同组的牌刷卡也认这桌）' : ''}` : payModeOf(sel.area) === 'bill' ? '不用手牌，吃完 F8 结账' : '',
+            s.kind === 'buffet'
+              ? '自助桌：菜不收钱、不结账，吃完 F9 清台'
+              : mainTag
+                ? `主牌 ${mainTag}${canGroup ? '（同组的牌刷卡也认这桌）' : ''}`
+                : payModeOf(sel.area) === 'bill'
+                  ? '不用手牌，吃完 F8 结账'
+                  : '',
             s.memberName ? `会员 ${s.memberName}${detail?.member ? `（${detail.member.memberNo}）` : ''}` : s.guestLabel && !mainTag ? s.guestLabel : '',
             subs.length ? `并着 ${subs.map((x) => x.name).join('、')}` : '',
             mainName ? `并入了 ${mainName}，在那边结账、清台` : '',
@@ -1049,7 +1097,7 @@ export function TableDeskPage() {
           ? `${sel.maintenanceReason ?? '没写原因'}，预计 ${sel.maintenanceUntil ? formatDateTime(sel.maintenanceUntil) : '不清楚'} 恢复${sel.maintenanceUntil && new Date(sel.maintenanceUntil).getTime() < now ? '（已过预计恢复时间）' : ''}；修好了按 F8 选「恢复使用」`
           : sel.state === 'dirty'
             ? '上一桌结完账还没收拾：收拾好按 F9 清台，之前不能开台、不能转过来'
-            : `${sel.area || '未分区'} · ${sel.seats} 座 · ${PAY_MODE_TEXT[payModeOf(sel.area)]}；回车开台，F8 可以设为维修、看桌台历史`;
+            : `${sel.area || '未分区'} · ${sel.seats} 座 · ${inBuffetArea(sel) ? BUFFET_MODE_TEXT : PAY_MODE_TEXT[payModeOf(sel.area)]}；回车开台，F8 可以设为维修、看桌台历史`;
   const acts = !sel
     ? []
     : parkedSel
@@ -1069,8 +1117,8 @@ export function TableDeskPage() {
             { key: 'Delete', label: 'Del', name: '退菜', on: canOrder },
             { key: 'F5', name: '人数备注', on: canOrder },
             { key: 'F6', name: '转台', on: canOrder },
-            { key: 'F7', name: '并台', on: canOrder },
-            { key: 'F8', name: '结账 / 更多', on: true },
+            { key: 'F7', name: '并台', on: canOrder && s.kind !== 'buffet', why: s.kind === 'buffet' ? '自助桌不用并台' : undefined },
+            { key: 'F8', name: s.kind === 'buffet' ? '更多' : '结账 / 更多', on: true },
             { key: 'F9', name: '清台', on: canOrder },
           ]
         : sel.state === 'dirty'
@@ -1162,7 +1210,7 @@ export function TableDeskPage() {
             ) : (
               shown.map((z) => (
                 <section key={z.key} aria-label={z.label} data-testid={`tables-zone-${z.label}`}>
-                  <ZoneHead label={z.label} area={z.tables[0]?.area ?? ''} stats={zoneStats(z.tables)} />
+                  <ZoneHead label={z.label} area={z.tables[0]?.area ?? ''} stats={zoneStats(z.tables)} buffet={buffetAreas.includes(z.tables[0]?.area ?? '')} />
                   <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2.5">
                     {z.tables.map((t) => (
                       <TableTile

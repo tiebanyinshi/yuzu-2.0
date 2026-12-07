@@ -102,6 +102,7 @@ describe('后台设置', () => {
     const a = await admin();
     expect(a.rules).toMatchObject({ buffetEnabled: true, buffetAreas: [] });
     expect((await api<EmenuMenu>(ctx.app, pad, 'GET', '/api/emenu/menu')).body.rules.buffetAreas).toEqual([]);
+    expect((await api(ctx.app, ctx.clerk, 'GET', '/api/dining/tables')).body.buffetAreas).toEqual([]);
     const r = await open(table.Z3!);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.kind).toBe('regular');
@@ -135,8 +136,10 @@ describe('开台与点菜', () => {
     const p = await open(table.P1!);
     expect(p.body.kind).toBe('regular');
     expect((await openSessionOf(table.Z3!))[0]!.kind).toBe('regular');
-    const board = (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/tables')).body as { tables: { name: string; session: { kind: string } | null }[] };
+    const board = (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/tables')).body as { buffetAreas: string[]; tables: { name: string; session: { kind: string } | null }[] };
     expect(board.tables.find((t) => t.name === 'Z1')!.session!.kind).toBe('buffet');
+    // 桌台页靠它给自助餐区的空桌写「自助」、开台不问主牌
+    expect(board.buffetAreas).toEqual(['自助区']);
     // 种类开台以后不能改
     await expect(ctx.sql`UPDATE table_sessions SET kind = 'regular' WHERE id = ${z.body.id}`).rejects.toThrow(/不可修改/);
   });

@@ -94,13 +94,19 @@ export async function moreFlow(
     host: Tile | null;
     split: (main: Tile, sub: Tile) => Promise<void>;
     restore: () => Promise<void>;
+    /** F9 清台（自助桌在 F8 里也列一条，餐厅第 3 批） */
+    clear: () => Promise<void>;
   },
 ) {
   const s = t.session;
   const order = canOrder(c);
   const parked = !!s && c.parked.some((p) => p.id === s.id);
   const { opts, add } = builder();
-  if (s && !s.mergedInto) {
+  // 餐厅第 3 批：自助桌不结账、不转挂账，吃完清台
+  const buffet = s?.kind === 'buffet';
+  if (s && !s.mergedInto && buffet) {
+    if (order) add('清台', '自助桌不结账：吃完清台，桌子直接空出来（同 F9）', () => ctx.clear());
+  } else if (s && !s.mergedInto) {
     if (c.can('frontdesk.checkout')) {
       add('结账', parked ? '转挂账的单：在这里收钱' : payModeOf(t.area) === 'tag' ? '挂手牌在收银台结暂未开放：现在照旧在这里收钱' : '这一桌不用手牌，在这里收钱', () => checkoutFlow(c, t));
       add('合并结账', '和别的桌一张结账单（敲桌号，一次最多 10 桌）', () => mergeCheckoutFlow(c, t));
@@ -131,7 +137,7 @@ export async function moreFlow(
       );
     if (!s.mergedInto && !ctx.subs.length) {
       if (s.lineCount === 0) add('撤台', '开错台、还没点菜时用（原因必填）', () => cancelFlow(c, t));
-      else add('转挂账', '低消没结清、之后跟进的：单子挂起，桌台空出来', () => parkFlow(c, t));
+      else if (!buffet) add('转挂账', '低消没结清、之后跟进的：单子挂起，桌台空出来', () => parkFlow(c, t));
     }
     if (!ctx.tablesOff) add('拼台', '另一拨客人坐这张桌，另开一张单', () => shareFlow(c, t));
   }

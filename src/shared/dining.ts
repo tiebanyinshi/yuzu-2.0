@@ -558,6 +558,8 @@ export interface TableSessionBrief {
 export interface TablesBoard {
   serverTime: string;
   businessDate: string;
+  /** 餐厅第 3 批：现在生效的自助餐区（后台电子菜单「自助餐」勾的、电子菜单与桌台点单都开着）；这些区开的台是自助桌 */
+  buffetAreas?: string[];
   /** shared：拼台（8.1.39）——同一张桌上另外几拨客人的单（各点各的、各结各的）；没拼台的为空 */
   tables: (DiningTable & TableStateInfo & { session: TableSessionBrief | null; shared?: { id: number; sessionNo: string; guests: number; guestLabel: string; amount: number }[] })[];
 }

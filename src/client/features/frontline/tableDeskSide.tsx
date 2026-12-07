@@ -7,7 +7,21 @@ import { formatYuan } from '@shared/money';
 import { cn, formatDateTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
-import { guestOf, LINE_TONE_TEXT, mainTagOf, minutesLabel, PAY_MODE_TEXT, payModeOf, TILE_META, waitedMinutes, type LineTone, type Tile, type TileState, type ZoneStats } from './tableDeskModel';
+import {
+  BUFFET_MODE_TEXT,
+  guestOf,
+  LINE_TONE_TEXT,
+  mainTagOf,
+  minutesLabel,
+  PAY_MODE_TEXT,
+  payModeOf,
+  TILE_META,
+  waitedMinutes,
+  type LineTone,
+  type Tile,
+  type TileState,
+  type ZoneStats,
+} from './tableDeskModel';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
 /** 矮屏（1280×720 这种）把长句藏起来，给菜的明细留地方 */
@@ -48,13 +62,16 @@ export function TableTile({
   let late = false;
   if (s) {
     const who = tag ? `手牌 ${tag}` : s.memberName || s.guestLabel ? guestOf(s) : '';
-    line1 = [payModeOf(t.area) === 'bill' ? '桌台结账' : '', who, subCount ? `并着 ${subCount} 桌` : ''].filter(Boolean).join(' · ') || '散客';
+    const buffet = s.kind === 'buffet';
+    line1 = [buffet ? '自助' : payModeOf(t.area) === 'bill' ? '桌台结账' : '', who, subCount ? `并着 ${subCount} 桌` : ''].filter(Boolean).join(' · ') || '散客';
     const w = waitedMinutes(t, now);
     if (mainName) line2 = `并入 ${mainName}，在那边结账`;
     else if (st === 'late') {
       late = true;
       line2 = `待催 ${w} 分钟 · 待上 ${s.pendingDishes}`;
     } else if (s.lineCount === 0) line2 = '回车加菜';
+    // 自助桌的菜不收钱：不写消费，上齐了提示吃完清台
+    else if (buffet) line2 = s.pendingDishes ? `待上 ${s.pendingDishes}` : '上齐了 · 吃完 F9 清台';
     else line2 = s.pendingDishes ? `待上 ${s.pendingDishes} · ${formatYuan(s.amount)}` : `上齐了 · ${formatYuan(s.amount)}`;
   } else if (t.state === 'maintenance') {
     line1 = t.maintenanceReason ?? '没写原因';
@@ -97,7 +114,7 @@ export function TableTile({
 }
 
 /** 分区标题：几桌在用、几人、待上几份、消费，空闲、待清台、维修各几桌（8.3.25 照旧版分区卡片），以及这一区怎么结账 */
-export function ZoneHead({ label, area, stats }: { label: string; area: string; stats: ZoneStats }) {
+export function ZoneHead({ label, area, stats, buffet = false }: { label: string; area: string; stats: ZoneStats; /** 自助餐区（餐厅第 3 批） */ buffet?: boolean }) {
   return (
     <h3 className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[14px] font-bold" data-testid={`tables-zone-head-${label}`}>
       {label}
@@ -110,7 +127,7 @@ export function ZoneHead({ label, area, stats }: { label: string; area: string; 
         ]
           .filter(Boolean)
           .join(' · ') || '都空着'}{' '}
-        · {PAY_MODE_TEXT[payModeOf(area)]}
+        · {buffet ? BUFFET_MODE_TEXT : PAY_MODE_TEXT[payModeOf(area)]}
       </span>
     </h3>
   );
@@ -323,6 +340,7 @@ const RULES = [
   '结账：每桌写服务费、房费、低消；低消不够的选「补足低消」一起收，或转挂账；收款可以人民币现金、POS机、会员储值、用券（会员的券或敲券码，一单 1 张，余下的再选）；没点菜、菜都退了的能结 ¥0。组合收款、优惠、免单、扫码打开柚子的结账面板。补打结账单、反结账在页头「结账记录」。',
   '挂账中（右栏）：转了挂账的单桌台已经空出来，只能结账、退菜、催菜、划菜、改标记；低消没够的可以返台补低消（要「返台」权限）。待清台的桌刚补了低消结账的，返台同时反结账那张结账单（还要「反结账」权限）。',
   'F9 清台：结了账的桌（待清台）收拾好清台。挂手牌的桌不等结账直接清暂未开放。',
+  '自助桌（后台「电子菜单 → 自助餐」勾的自助餐区开的台，格子上写「自助」）：只能点餐厅的菜、自动不收钱，平板上只填桌号就能点；不结账、不并台、不转挂账，转台只能转到自助餐区的空桌。吃完按 F9 清台，桌子直接空出来；还有没上的菜会先问：按 Esc 先去上菜，或写原因全部退掉（厨房出退菜单）再清台。',
   '读卡器刷卡等于敲了这个牌号，光标在不在输入框里都认；开台问主牌时刷卡就填进去；同一次开台再刷这一张只提示「本次已刷」；问人数、桌号、原因时刷卡不读。卡没绑手牌的到后台「手牌与前台 → 手牌池」绑定，这一次先手输牌号。',
   '开台、清台、维修、恢复、并台、拆台、结账、返台带操作编号：网络断了没收到结果的，右下「结果待确认」查回、按原内容重提或确认作废，处理完之前不能做别的写操作；顶上提醒的「去处理」也回到这里。',
 ];

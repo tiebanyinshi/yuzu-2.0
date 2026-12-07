@@ -54,7 +54,7 @@ import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { lockAddonLines, pendingAddonsColumn, voidAddonLines, WithAddonsField } from './dish-addon-void';
 import type { TableState } from '@shared/dining-v8115';
 import { assertRoomTypeUsable, roomTypesOf } from './tables-v8224';
-import { assertBuffetDishes, assertNotBuffet, assertSameKindTable, sessionKindFor, zeroBuffetLines, type SessionKind } from './buffet-tables';
+import { activeBuffetAreas, assertBuffetDishes, assertNotBuffet, assertSameKindTable, sessionKindFor, zeroBuffetLines, type SessionKind } from './buffet-tables';
 
 // ───────────────────────── 后台：桌台 ─────────────────────────
 
@@ -156,6 +156,7 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
   return {
     serverTime: now.toISOString(),
     businessDate: await businessDate(db as Tx, deps, now),
+    buffetAreas: await activeBuffetAreas(db),
     tables: rows.map(({ sessionId, ...t }) => ({
       ...t,
       maintenanceUntil: t.maintenanceUntil ? new Date(t.maintenanceUntil).toISOString() : null,

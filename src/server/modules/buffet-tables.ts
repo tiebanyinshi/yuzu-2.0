@@ -23,8 +23,7 @@ import { settingRow } from '../lib/store-settings';
 import { idParam, parse } from '../lib/validate';
 import { cancelKitchenItem, loadDiningRules, lockKitchenForVoid } from './dining';
 import { loadDiningOutlets } from './dining-v8139';
-import { businessDate } from './frontdesk/common';
-import { insertAutoDiscount } from './frontdesk/line-discounts';
+import { businessDate, insertAutoDiscount } from './frontdesk';
 import { actionResult, assertSessionsStayed, insertEvent, lockTablesOfSessions, runTableOp } from './tables-v8115';
 
 export type SessionKind = 'regular' | 'buffet';
