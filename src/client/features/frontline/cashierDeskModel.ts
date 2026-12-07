@@ -63,7 +63,6 @@ export const CMDS: { id: string; name: string; key: string; st: CmdState }[] = [
   { id: 'round', name: '抹零', key: '', st: 'ok' },
   { id: 'log', name: '操作日志', key: '', st: 'todo' },
   { id: 'handover', name: '交班', key: '', st: 'ok' },
-  { id: 'service', name: '服务费', key: '', st: 'wait' },
   { id: 'fee', name: '附加费', key: '', st: 'wait' },
   { id: 'lock', name: '锁单', key: '', st: 'ok' },
   { id: 'unlock', name: '解锁', key: '', st: 'ok' },

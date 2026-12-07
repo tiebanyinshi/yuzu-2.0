@@ -47,6 +47,7 @@
 - [`CASHIER.md`](CASHIER.md)：收银完善（v0.7.6 起）
 - [`CASHIER_MERGE.md`](CASHIER_MERGE.md)：收银合并：把同事做的收银员工作台对照进柚子
 - [`CASHIER_RESCUE.md`](CASHIER_RESCUE.md)：收银台抢救（店主 2026-12-05）
+- [`CASHIER_REVAMP.md`](CASHIER_REVAMP.md)：收银台改版（店主 2026-12-07，CX00–CX77）
 - [`CASHIER_V8326.md`](CASHIER_V8326.md)：发卡台与收银台优化（8.3.26 起，收银台测试提需 I01–I24）
 - [`CONCIERGE.md`](CONCIERGE.md)：管家部 · 8.0.12
 - [`CONCIERGE_LINKS.md`](CONCIERGE_LINKS.md)：管家部与会员、资源系统联动

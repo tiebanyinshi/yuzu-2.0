@@ -21,6 +21,7 @@
 // （id 升序 FOR UPDATE）；不碰账单、会员、班次（离场不收钱，预付是另一笔收押金的操作）。分账在锁住以后用同一个事务重算（与结账核对同一个口径），
 // 页面看到的不算数。
 
+import { previewPayable } from '@shared/checkout-payable';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { masterCovers, quotaCover, type GroupCoverRules, type GroupPayMode, type QuotaCharge, type TeamPendingItem, type TeamSplit, type TeamSplitLine } from '@shared/group-reception';
@@ -210,7 +211,7 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
   const [usage] = await openUsagesOf(tx, [visitId], at);
   if (usage) blockers.push(`手牌 ${team.tagCode} 还开着 ${usage.spaceName} 的使用单，先结束使用`);
 
-  // 主手牌先走：全团此刻应收（在店的都算，单项打折、团购券扣过；整单调整结账时再减）与全团押着的现金类预付
+  // 主手牌先走：全团此刻应收（在店的都算，按结账同一套算法：单项打折、团购券、整单调整、会员折扣扣过，加折后的服务费，CX06）与全团押着的现金类预付
   let teamDue: number | null = null;
   let teamPrepaid: number | null = null;
   let needPrepay = 0;
@@ -220,7 +221,7 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
     const tp = await previewCheckout(deps, ids, at, tx);
     // 还没选票种的成员：门票不在全团应收里（CQ15 由最后结账的人补），只告诉收银员、不拦（收银台排查 2026-12-05 #11）
     noTicketTags = tp.visits.filter((x) => x.needsTicket && x.visitId !== visitId).map((x) => x.tagCode);
-    const due = tp.discountBase ?? tp.totalAmount - (tp.lineDiscountAmount ?? 0);
+    const due = previewPayable(tp).payable;
     const paid = offsetOf(await depositsOf(tx, ids, true), ['current_bill_prepay', 'group_master_prepay']);
     teamDue = due;
     teamPrepaid = paid;
@@ -234,7 +235,7 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
     if (masterLeft && needPrepay > 0) {
       const ids = members.map((m) => Number(m.visitId));
       const tp = await previewCheckout(deps, ids, at, tx);
-      const due = tp.discountBase ?? tp.totalAmount - (tp.lineDiscountAmount ?? 0);
+      const due = previewPayable(tp).payable;
       const paid = offsetOf(await depositsOf(tx, ids, true), ['current_bill_prepay', 'group_master_prepay']);
       needPrepay = Math.min(needPrepay, Math.max(0, due - paid));
     }

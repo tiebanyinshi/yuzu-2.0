@@ -1,8 +1,8 @@
 // 门店需求 1205-00「服务费 10%」、1205-18「自动抹零」：前后端共用的算法（@shared/frontdesk-billing）与收银台带上的几笔。秒级，不连数据库。
 
 import { describe, expect, it } from 'vitest';
-import { checkoutRoundOff, roundOffOf, serviceFeeOf, visitServiceFee, type RoundOffPlan } from '../src/shared/frontdesk-billing';
-import { seedPresetsFor, stagedRoundOff } from '../src/client/features/frontline/cashierDeskPay';
+import { checkoutRoundOff, checkoutServiceFee, roundOffOf, serviceFeeOf, visitFeeBase, withServiceFees, type RoundOffPlan, type ServiceFeePlan } from '../src/shared/frontdesk-billing';
+import { seedPresetsFor, stagedCharges } from '../src/client/features/frontline/cashierDeskPay';
 import type { TagDeposit } from '../src/shared/tag-deposit';
 
 describe('serviceFeeOf：基数 × 比例，四舍五入到分', () => {
@@ -16,8 +16,73 @@ describe('serviceFeeOf：基数 × 比例，四舍五入到分', () => {
     expect(serviceFeeOf(0, 1000)).toBe(0);
     expect(serviceFeeOf(-500, 1000)).toBe(0);
   });
-  it('一位客人：明细净额 + 门票净额 + 房费一起算', () => {
-    expect(visitServiceFee({ lineNet: 10_000, ticketNet: 8_800, roomFee: 1_200 }, 1000)).toBe(2_000);
+  it('一位客人的基数：明细净额 + 门票净额 + 房费 + 随票餐费', () => {
+    expect(visitFeeBase({ lineNet: 10_000, ticketNet: 8_800, roomFee: 1_200 })).toBe(20_000);
+    expect(visitFeeBase({ lineNet: 10_000, ticketNet: 8_800, roomFee: 1_200, mealExtra: 3_000 })).toBe(23_000);
+  });
+});
+
+// 店主 2026-12-07 CX01–CX03：服务费一律折后——会员折扣、店内券、次卡、团购券、优惠 / 整单打折都先扣，再乘比例；服务费不再被打折
+describe('checkoutServiceFee：优惠都扣完以后再算（CX03）', () => {
+  const plan: ServiceFeePlan = {
+    bp: 1000,
+    visits: [
+      { visitId: 1, base: 30_000 },
+      { visitId: 2, base: 10_000 },
+    ],
+  };
+  it('没有优惠：基数 ¥400 → ¥40，按基数 3 : 1 分到两位客人', () => {
+    const f = checkoutServiceFee(plan, []);
+    expect([f.amount, f.base]).toEqual([4_000, 40_000]);
+    expect([...f.byVisit]).toEqual([
+      [1, 3_000],
+      [2, 1_000],
+    ]);
+  });
+  it('会员折扣、团购券（CX01）、店内券、次卡、整单打折都从基数里扣；现金、储值、挂账不扣', () => {
+    const pays = [
+      { method: 'member_discount', amount: 2_000 },
+      { method: 'coupon', amount: 5_000 },
+      { method: 'store_coupon', amount: 1_000 },
+      { method: 'count_card', amount: 1_000 },
+      { method: 'discount', amount: 1_000 },
+      { method: 'cash', amount: 99_999 },
+      { method: 'wallet', amount: 99_999 },
+      { method: 'on_account', amount: 99_999 },
+    ];
+    const f = checkoutServiceFee(plan, pays);
+    expect([f.base, f.amount]).toEqual([30_000, 3_000]);
+  });
+  it('整单打折不再打到服务费上：九折后基数 ¥360、服务费 ¥36（原来按 ¥400 收 ¥40 再连服务费一起打九折）', () => {
+    const f = checkoutServiceFee(plan, [{ method: 'discount', amount: 4_000 }]);
+    expect(f.amount).toBe(3_600);
+  });
+  it('团购券把全部抵掉、免单：服务费 0', () => {
+    expect(checkoutServiceFee(plan, [{ method: 'coupon', amount: 40_000 }]).amount).toBe(0);
+    expect(checkoutServiceFee(plan, [{ method: 'discount', amount: 50_000 }]).amount).toBe(0);
+  });
+  it('分摊的零头：合计四舍五入一次，按余数大的先给，各人加起来正好是合计', () => {
+    const three: ServiceFeePlan = { bp: 1000, visits: [1, 2, 3].map((visitId) => ({ visitId, base: 3_335 })) };
+    const f = checkoutServiceFee(three, []);
+    expect(f.amount).toBe(1_001);
+    expect([...f.byVisit.values()]).toEqual([334, 334, 333]);
+  });
+  it('比例 0 或没有核对：不收', () => {
+    expect(checkoutServiceFee({ bp: 0, visits: plan.visits }, []).amount).toBe(0);
+    expect(checkoutServiceFee(undefined, []).amount).toBe(0);
+  });
+  it('withServiceFees：抹零能记的行换成这次各人的服务费那一行', () => {
+    const r: RoundOffPlan = {
+      mode: 'jiao',
+      candidates: [
+        { ref: 'line:9', amount: 500, coverable: true },
+        { ref: 'fee:1', amount: 1, coverable: false },
+      ],
+    };
+    expect(withServiceFees(r, new Map([[1, 3_000]]))!.candidates).toEqual([
+      { ref: 'line:9', amount: 500, coverable: true },
+      { ref: 'fee:1', amount: 3_000, coverable: false },
+    ]);
   });
 });
 
@@ -91,12 +156,22 @@ describe('收银台：收款前的应收与自动带上的押金按抹零以后�
   const none = { autoDiscount: null, countCard: null, reduce: null, perkCoupon: null, coupons: [] };
   const dep = (amount: number) => ({ id: 1, depositNo: 'D1', method: 'cash', amount }) as unknown as TagDeposit;
 
-  it('stagedRoundOff：按会自动带上的会员折扣算（与结账同一个算法）', () => {
-    expect(stagedRoundOff(plan, 10_055, none)).toBe(55);
-    expect(stagedRoundOff(plan, 10_055, { ...none, autoDiscount: { amount: 1_000 } })).toBe(55);
-    expect(stagedRoundOff(plan, 10_055, { ...none, autoDiscount: { amount: 1_020 } })).toBe(35);
-    expect(stagedRoundOff(undefined, 10_055, none)).toBe(0);
-    expect(stagedRoundOff(plan, null, none)).toBe(0);
+  it('stagedCharges：抹零按会自动带上的会员折扣算（与结账同一个算法）', () => {
+    const p = { roundOff: plan };
+    expect(stagedCharges(p, 10_055, none).roundOff).toBe(55);
+    expect(stagedCharges(p, 10_055, { ...none, autoDiscount: { amount: 1_000 } }).roundOff).toBe(55);
+    expect(stagedCharges(p, 10_055, { ...none, autoDiscount: { amount: 1_020 } }).roundOff).toBe(35);
+    expect(stagedCharges({}, 10_055, none).roundOff).toBe(0);
+    expect(stagedCharges(p, null, none).roundOff).toBe(0);
+  });
+  it('stagedCharges：服务费按会自动带上的会员折扣、团购券扣完以后算', () => {
+    const p = { serviceFee: { bp: 1000, visits: [{ visitId: 1, base: 10_000 }] } };
+    expect(stagedCharges(p, 10_000, none).serviceFee).toBe(1_000);
+    expect(stagedCharges(p, 10_000, { ...none, autoDiscount: { amount: 1_200 } })).toEqual({ serviceFee: 880, serviceFeeBase: 8_800, roundOff: 0 });
+  });
+  it('seedPresetsFor：押金抵到应收 + 折后的服务费', () => {
+    const p = { deposits: [dep(20_000)], serviceFee: { bp: 1000, visits: [{ visitId: 1, base: 10_000 }] } };
+    expect(seedPresetsFor(p, 10_000, { ...none, autoDiscount: { amount: 1_200 } }).map(([m, a]) => [m, a])).toEqual([['cash', 9_680]]);
   });
   it('seedPresetsFor：押金 ¥200 只抵到抹零以后的 ¥100（不抹的话带 ¥100.55）', () => {
     expect(seedPresetsFor({ deposits: [dep(20_000)], roundOff: plan }, 10_055, none).map(([m, a]) => [m, a])).toEqual([['cash', 10_000]]);

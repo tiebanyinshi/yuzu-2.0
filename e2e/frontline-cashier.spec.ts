@@ -1635,8 +1635,8 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
     const ids = r.visits.map((v) => v.id);
     const closeShift = await tempShift(page, 'E2E：预付两张临时开的班');
     try {
-      const dues = await Promise.all(ids.map((id) => getJson<{ currentDueCents: number }>(page, `/api/frontdesk/visits/${id}/prepay-quote`)));
-      const sum = dues.reduce((n, d) => n + d.currentDueCents, 0);
+      // 两张一起结算一次（Codex #306：会员折扣、抹零按整单，不是每张算好再相加）
+      const sum = (await getJson<{ currentDueCents: number }>(page, `/api/frontdesk/visits/${ids[0]}/prepay-quote?also=${ids[1]}`)).currentDueCents;
       await openDesk(page);
       await openTag(page, pair[0]!);
       const ask = page.getByTestId('ask-panel');
