@@ -449,6 +449,7 @@
 - [`releases/v8.4.27.md`](releases/v8.4.27.md)：v8.4.27 · 餐厅第 2 批：总档口与分档口、传菜单，退菜加急起菜出小单
 - [`releases/v8.4.29.md`](releases/v8.4.29.md)：v8.4.29 · 饭堂终端：摄像头打不开时写清原因，加「重新打开摄像头」
 - [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
+- [`releases/v8.4.30.md`](releases/v8.4.30.md)：v8.4.30 · 餐厅第 3 批（3a）：自助桌——手牌选填、自助餐区、自助折 0、清台
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
