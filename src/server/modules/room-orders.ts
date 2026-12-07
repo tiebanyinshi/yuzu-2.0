@@ -109,12 +109,15 @@ async function resolveRoom(db: Db, key: string): Promise<{ ref: RoomRef; code: s
 
 /** 这间房开放的点单（8.2.37 第六项：单间覆盖 → 房型 → 默认）；客房按客房房型 */
 async function switchesOf(db: Db, ref: RoomRef): Promise<OrderSwitch[]> {
-  const catOf = (bt: string) => db<{ orderOutlets: OrderSwitch[] | null }[]>`
-    SELECT order_outlets FROM room_categories WHERE store_id = ${currentStoreId()} AND active AND ${bt} = ANY(business_types) ORDER BY sort_order, id LIMIT 1`;
+  // 房型台账按房号直接指定的房型（在用）在先，没指定的按业态（迁移 910）
+  const catOf = (bt: string, categoryId: number | null = null) => db<{ orderOutlets: OrderSwitch[] | null }[]>`
+    SELECT order_outlets FROM room_categories WHERE store_id = ${currentStoreId()} AND active AND (id = ${categoryId} OR ${bt} = ANY(business_types))
+    ORDER BY (id = ${categoryId}) IS TRUE DESC, sort_order, id LIMIT 1`;
   if ('spaceId' in ref) {
-    const [sp] = await db<{ businessType: string; orderOutlets: OrderSwitch[] | null }[]>`SELECT business_type, order_outlets FROM spaces WHERE id = ${ref.spaceId}`;
+    const [sp] = await db<{ businessType: string; orderOutlets: OrderSwitch[] | null; roomCategoryId: number | null }[]>`
+      SELECT business_type, order_outlets, room_category_id FROM spaces WHERE id = ${ref.spaceId}`;
     if (!sp) return [];
-    const [c] = await catOf(sp.businessType);
+    const [c] = await catOf(sp.businessType, sp.roomCategoryId === null ? null : Number(sp.roomCategoryId));
     return effectiveOrderSwitches(c?.orderOutlets ?? null, sp.orderOutlets, sp.businessType);
   }
   const [c] = await catOf(ROOM_BUSINESS_TYPE);

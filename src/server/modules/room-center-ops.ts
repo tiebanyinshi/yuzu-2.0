@@ -107,10 +107,16 @@ export function assertOpenable(x: { room: RoomFacts; st: RoomStatusFacts; label:
 
 const tagsOf = (guests: GuestFact[]) => guests.map((g) => g.visit.tagCode);
 
-/** 这种业态归在哪个房型（启用的房态中心房型；没归房型的按业态本身算一类）：换房只能换同类型的（福田店 FT-11） */
-export async function roomCategoryOf(db: Db, businessType: string): Promise<{ key: string; name: string }> {
+/**
+ * 这间房归在哪个房型（启用的房态中心房型；没归房型的按业态本身算一类）：换房只能换同类型的（福田店 FT-11）。
+ * 房型台账按房号直接指定的房型（那个房型在用）在先，没指定的按业态（迁移 910）
+ */
+export async function roomCategoryOf(db: Db, space: { businessType: string; roomCategoryId: number | null }): Promise<{ key: string; name: string }> {
+  const businessType = space.businessType;
   const [c] = await db<{ id: number; name: string }[]>`
-    SELECT id, name FROM room_categories WHERE store_id = ${currentStoreId()} AND active AND ${businessType} = ANY(business_types) ORDER BY sort_order, id LIMIT 1`;
+    SELECT id, name FROM room_categories WHERE store_id = ${currentStoreId()} AND active
+      AND (id = ${space.roomCategoryId === null ? null : Number(space.roomCategoryId)} OR ${businessType} = ANY(business_types))
+    ORDER BY (id = ${space.roomCategoryId === null ? null : Number(space.roomCategoryId)}) IS TRUE DESC, sort_order, id LIMIT 1`;
   return c ? { key: `c${c.id}`, name: c.name } : { key: `t:${businessType}`, name: businessType };
 }
 
@@ -581,7 +587,7 @@ export async function moveRoom(deps: Deps, spaceId: number, raw: unknown, ctx: O
     }
     if (from.room.guests.length === 0) throw conflict('ROOM_NOT_IN_USE', `${from.label} 现在没有客人，不用换房，请刷新`);
     // 福田店 FT-11：只能换到同类型（同一个房态中心房型；没归房型的按业态）的房间
-    const [fromCat, toCat] = [await roomCategoryOf(tx, from.room.space.businessType), await roomCategoryOf(tx, to.room.space.businessType)];
+    const [fromCat, toCat] = [await roomCategoryOf(tx, from.room.space), await roomCategoryOf(tx, to.room.space)];
     if (fromCat.key !== toCat.key) {
       throw unprocessable('MOVE_OTHER_TYPE', `${from.label} 是「${fromCat.name}」，${to.label} 是「${toCat.name}」：换房只能换同类型的房间，请换一间「${fromCat.name}」`);
     }

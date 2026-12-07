@@ -26,6 +26,8 @@ export interface SpaceRow {
   sellable: boolean;
   floorCode: string;
   createdAt: string;
+  /** 直接指定的房型（房型台账导入按房号写，迁移 910）；空 = 按业态归 */
+  roomCategoryId: number | null;
 }
 
 export interface StateRow {
@@ -138,7 +140,8 @@ export async function loadRoomFacts(db: Db, today: string, spaceIds?: number[]):
   const only = (col: string) => (ids ? db`AND ${db(col)} IN ${db(ids)}` : db``);
   const store = currentStoreId();
   const spaces = await db<SpaceRow[]>`
-    SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name, sp.business_type, sp.capacity, sp.active, sp.sellable, f.code AS floor_code, sp.created_at
+    SELECT sp.id, coalesce(sp.bed_no, sp.code) AS code, sp.display_name, sp.business_type, sp.capacity, sp.active, sp.sellable, f.code AS floor_code, sp.created_at,
+           sp.room_category_id
     FROM spaces sp JOIN floors f ON f.id = sp.floor_id
     WHERE sp.store_id = ${store} ${only('sp.id')}
     ORDER BY f.sort_order, f.code, coalesce(sp.bed_no, sp.code)`;

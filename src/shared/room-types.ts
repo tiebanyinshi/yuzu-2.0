@@ -305,7 +305,16 @@ export function parseRoomTypeSheet(header: readonly string[], rows: readonly { r
   return { rows: out, issues };
 }
 
-// ───────────────────────── 预览（服务端与系统里已有的比对后返回） ─────────────────────────
+// ───────────────────────── 预览与写入（服务端与系统里已有的比对后返回） ─────────────────────────
+
+/** 两种写入方式：更替所有房型（停用现有的、只留文件里的）、覆盖房型（文件里的新建或更新，别的不动） */
+export const ROOM_TYPE_MODES = ['overlay', 'replace'] as const;
+export type RoomTypeMode = (typeof ROOM_TYPE_MODES)[number];
+export const ROOM_TYPE_MODE_LABELS: Record<RoomTypeMode, string> = { overlay: '覆盖房型', replace: '更替所有房型' };
+export const ROOM_TYPE_MODE_HINTS: Record<RoomTypeMode, string> = {
+  overlay: '文件里的房型：一样的不动，有变化的更新，没有的新建；文件里没写的房型与房间不动',
+  replace: '现有的房型与房间全部停用，只留文件里的（客房、大厅类房型不动）',
+};
 
 /** 一间房在预览里的状态：新建、已有（同一房型）、要从别的房型挪过来、台账里有但停用了（会重新启用） */
 export const ROOM_TYPE_ROOM_STATES = ['new', 'same', 'moved', 'inactive'] as const;
@@ -318,18 +327,36 @@ export interface RoomTypePreviewRoom {
   label: string;
   capacity: number | null;
   state: RoomTypeRoomState;
-  /** 现在归哪个房型（按业态归的，或没有） */
+  /** 现在归哪个房型（直接指定的，或按业态归的；没有为空） */
   currentType: string | null;
   /** 楼层：已有的房间是台账里的；新房间按房号第一位数字推（SL2），推不出为空 */
   floor: string | null;
+  /** 覆盖时这一间要改什么（换房型、几人房、容量、启用）；空 = 不用改 */
+  changes: string[];
 }
 
-export interface RoomTypePreviewRow extends Omit<RoomTypeRow, 'groups'> {
-  groups: RoomTypeGroup[];
-  /** 系统里没有这个房型（按名字，不分大小写） */
+/** 覆盖房型时这一行：新建、更新、未变 */
+export type RoomTypeChange = 'new' | 'updated' | 'unchanged';
+
+export interface RoomTypePreviewRow extends RoomTypeRow {
+  /** 系统里没有这个在用的房型（按名字，不分大小写） */
   isNew: boolean;
   categoryId: number | null;
   rooms: RoomTypePreviewRoom[];
+  change: RoomTypeChange;
+  /** 房型本身要改的（收费参考、费用备注、区域、板块、其他备注） */
+  changes: string[];
+}
+
+export interface RoomTypeReplacePlan {
+  /** 「更替所有房型」管的范围里现在有几个房型、几间房（二次确认写「将删除现有全部 N 个房型 / M 个房间」，提交时带回核对） */
+  types: number;
+  rooms: number;
+  /** 文件里没有、会停用的房型与间数 */
+  removeTypes: string[];
+  removeRooms: number;
+  /** 要停用的房间里有人用着的：按房型列出，整份不能写 */
+  blockers: { type: string; rooms: string[] }[];
 }
 
 export interface RoomTypePreview {
@@ -337,9 +364,27 @@ export interface RoomTypePreview {
   fileSha256: string;
   rows: RoomTypePreviewRow[];
   issues: RoomTypeIssue[];
-  summary: { types: number; newTypes: number; existingTypes: number; rooms: number; newRooms: number; movedRooms: number };
-  /** 系统里现在的房型与房间（「更替所有房型」二次确认时写「将删除现有全部 N 个房型 / M 个房间」） */
+  summary: { types: number; newTypes: number; existingTypes: number; rooms: number; newRooms: number; movedRooms: number; updated: number; unchanged: number };
+  /** 系统里现在的房型与房间（更替的范围：技师服务、开单即占用两类房型） */
   current: { types: number; rooms: number };
+  replace: RoomTypeReplacePlan;
+}
+
+export interface RoomTypeImportRecord {
+  id: number;
+  mode: RoomTypeMode;
+  fileName: string;
+  typeCount: number;
+  createdTypes: number;
+  updatedTypes: number;
+  unchangedTypes: number;
+  removedTypes: number;
+  createdRooms: number;
+  updatedRooms: number;
+  removedRooms: number;
+  skippedTypes: string[];
+  createdByName: string;
+  createdAt: string;
 }
 
 /** 新房间按房号推楼层：字母后面第一位数字（S310 → 3 层，楼层编码 L3）；推不出为空 */
