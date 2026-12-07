@@ -436,6 +436,7 @@
 - [`releases/v8.4.13.md`](releases/v8.4.13.md)：v8.4.13 · 成本卡系统第一批：原料货架、建卡、一键出单、历史回溯
 - [`releases/v8.4.14.md`](releases/v8.4.14.md)：v8.4.14 · 《1206 需求》第二批：技师能做的项目按单项勾、团队套餐改成清单
 - [`releases/v8.4.17.md`](releases/v8.4.17.md)：v8.4.17 · 成本卡系统第二批：原料价格浮动、供应链换价、按现价重算
+- [`releases/v8.4.18.md`](releases/v8.4.18.md)：v8.4.18 · 成本卡系统第三批：管理者看板（四个板块每日成本、涨跌曲线、导出）
 - [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时
