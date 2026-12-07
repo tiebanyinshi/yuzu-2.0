@@ -227,9 +227,6 @@ export function CashierDeskBill({
             {count !== null && <span className="num ml-1.5 opacity-70">{count}</span>}
           </button>
         ))}
-        <span className="ml-auto hidden text-[12px] text-ink-3 md:inline">
-          <Kbd>Ctrl</Kbd> <Kbd>Z</Kbd> 打开操作记录
-        </span>
       </div>
 
       {tab === 'hist' ? (
