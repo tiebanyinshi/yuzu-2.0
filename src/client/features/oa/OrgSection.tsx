@@ -40,7 +40,7 @@ import { ResultDialog, StaffImportDialog } from './StaffImportDialog';
 import { JobTitlesCard, StaffOverwriteDialog, useJobTitles } from './OrgJobs';
 
 const ORG_KEY = ['oa', 'org'] as const;
-const ORG_PENDING_TYPES = ['oa_staff_import', 'oa_org_dept_create'] as const;
+const ORG_PENDING_TYPES = ['oa_staff_import', 'oa_org_dept_create', 'oa_org_layout'] as const;
 const localToday = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -167,24 +167,39 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
       setDraft(r);
     }
   };
+  const session = useSession();
+  // 上一次保存结果待确认时先不能再存（页面上方查回、按原内容重新提交或作废）
+  const pending = useErpPending(['oa_org_layout']);
   const save = async () => {
+    if (pending.length) return setError('上一次调整层级结果待确认：请先在页面上方查回、按原内容重新提交或作废');
     setSaving(true);
     setError(null);
+    // 带操作编号（Codex 审查 #295 P1）：先存本机并读回核对（存不了就不发），没收到结果时记在页面上方，查回、原样重提或确认作废
+    const clientKey = uuid();
     try {
-      const next = await api.put<OrgOverview>('/api/oa/org/layout', {
-        items: flattenOrgTree(draft.map((d) => ({ ...d, name: '' }))).map(({ dept }) => ({ key: dept.key, parentKey: dept.parentKey })),
-        versions: snapshot.versions,
+      const next = await sendErpOp<OrgOverview>({
+        key: clientKey,
+        type: 'oa_org_layout',
+        url: '/api/oa/org/layout',
+        method: 'PUT',
+        body: {
+          clientKey,
+          items: flattenOrgTree(draft.map((d) => ({ ...d, name: '' }))).map(({ dept }) => ({ key: dept.key, parentKey: dept.parentKey })),
+          versions: snapshot.versions,
+        },
+        summary: moved.length ? `调整组织架构层级：移动 ${moved.map((d) => `「${byKey.get(d.key)?.name ?? d.key}」`).join('、')}` : '调整组织架构的部门顺序',
+        staffName: session.staff.displayName,
+        staffId: session.staff.id,
       });
       qc.setQueryData(ORG_KEY, next);
       toast({ tone: 'success', title: moved.length ? `已调整层级：移动了 ${moved.length} 个部门` : '已保存部门顺序' });
       onClose();
     } catch (e) {
-      // 超时、断网、服务器出错：不知道存没存上。草稿留着；保存是整棵树写成这个样子，再点一次「保存」按同样的层级提交，已经生效的不会重复改
-      setError(
-        e instanceof UncertainError || (e instanceof ApiError && e.status >= 500)
-          ? '没收到保存结果，不确定存上没有：草稿还在，再点一次「保存」会按同样的层级提交（已经存上的不会重复改）'
-          : errorMessage(e),
-      );
+      if (e instanceof UncertainError) {
+        // 原请求记在本机：页面上方查回、按原内容重新提交或确认作废；草稿不再留着改（免得和在途的那次冲突）
+        toast({ tone: 'info', title: '调整层级结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，先不要再调整' });
+        onClose();
+      } else setError(errorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -197,7 +212,7 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
         <Button size="sm" variant="ghost" disabled={saving} onClick={onClose} data-testid="org-arrange-cancel">
           放弃
         </Button>
-        <Button size="sm" variant="primary" loading={saving} disabled={!dirty} onClick={save} data-testid="org-arrange-save">
+        <Button size="sm" variant="primary" loading={saving} disabled={!dirty || pending.length > 0} onClick={save} data-testid="org-arrange-save">
           保存
         </Button>
       </h2>
@@ -205,6 +220,7 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
         把一个部门拖到另一个部门上，就整组移到它下面；也可以用每行的按钮上移、下移、升一级、降一级，或「移到…」。保存以后通讯录、审批找主管都按新的层级。
         {moved.length > 0 && <span className="ml-1 font-semibold text-ink-2">已移动 {moved.length} 个部门</span>}
       </p>
+      {pending.length > 0 && <Notice tone="warning" title="上一次调整层级结果待确认：请先在页面上方处理，再保存新的调整" className="mb-3" />}
       {error && <Notice tone="error" title={error} className="mb-3" />}
       <ul className="space-y-1">
         {rows.map(({ dept: node, depth }) => {

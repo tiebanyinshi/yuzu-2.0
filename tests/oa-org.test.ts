@@ -171,8 +171,8 @@ describe('OA-01 组织架构与员工档案', () => {
 });
 
 describe('调整层级（店主 2026-12-07：WCP 里手动分组、整组移动排布）', () => {
-  const layout = (o: OrgOverview, items: { key: string; parentKey: string | null }[], cookie = ctx.owner) =>
-    api(ctx.app, cookie, 'PUT', '/api/oa/org/layout', { items, versions: Object.fromEntries(o.departments.map((d) => [d.key, d.version])) });
+  const layout = (o: OrgOverview, items: { key: string; parentKey: string | null }[], cookie = ctx.owner, clientKey = randomUUID()) =>
+    api(ctx.app, cookie, 'PUT', '/api/oa/org/layout', { clientKey, items, versions: Object.fromEntries(o.departments.map((d) => [d.key, d.version])) });
   /** 现在的整棵树（先序），可以改几个部门的上级、把某一项挪到某一项前面 */
   const current = (o: OrgOverview) => flattenOrgTree(o.departments).map(({ dept }) => ({ key: dept.key, parentKey: dept.parentKey }));
 
@@ -184,20 +184,33 @@ describe('调整层级（店主 2026-12-07：WCP 里手动分组、整组移动�
     // 前厅部移到汤泉生活下面；汤泉生活排到公司下面第一个
     const items = current(o).map((i) => (i.key === 'front' ? { ...i, parentKey: life } : i));
     const reordered = [items.find((i) => i.key === 'company')!, items.find((i) => i.key === life)!, ...items.filter((i) => i.key !== 'company' && i.key !== life)];
-    const r = await layout(o, reordered);
+    const key = randomUUID();
+    const before = o;
+    const r = await layout(before, reordered, ctx.owner, key);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     o = r.body as OrgOverview;
     expect(o.departments.find((d) => d.key === 'front')!.parentKey).toBe(life);
     const tree = flattenOrgTree(o.departments).map(({ dept, depth }) => `${depth}:${dept.key}`);
     expect(tree.slice(0, 3)).toEqual(['0:company', `1:${life}`, '2:front']);
-    // 原样重提（版本是旧的，但已经是这个样子）：成功、不再改
-    const again = await api(ctx.app, ctx.owner, 'PUT', '/api/oa/org/layout', {
-      items: reordered,
-      versions: Object.fromEntries((r.body as OrgOverview).departments.map((d) => [d.key, 1])),
-    });
+    // 同一编号原样重提（版本是旧的）：返回结果、不再改；同一编号换内容：拒绝
+    const again = await layout(before, reordered, ctx.owner, key);
     expect(again.status).toBe(200);
+    expect((await layout(before, current(o), ctx.owner, key)).status).toBe(409);
+    // 页面上确认作废过的编号，原请求晚到不生效
+    const fenced = randomUUID();
+    const ab = await api(ctx.app, ctx.owner, 'POST', `/api/erp/ops/${fenced}/abandon`, { type: 'oa_org_layout', summary: '调整组织架构层级' });
+    expect(ab.status, JSON.stringify(ab.body)).toBe(200);
+    const late = await layout(
+      o,
+      current(o).map((i) => (i.key === 'male' ? { ...i, parentKey: life } : i)),
+      ctx.owner,
+      fenced,
+    );
+    expect(late.status).toBe(409);
+    expect((await org()).departments.find((d) => d.key === 'male')!.parentKey).not.toBe(life);
     // 别人先改过（拿旧版本去改别的）：拒绝
     const stale = await api(ctx.app, ctx.owner, 'PUT', '/api/oa/org/layout', {
+      clientKey: randomUUID(),
       items: current(o).map((i) => (i.key === 'male' ? { ...i, parentKey: life } : i)),
       versions: Object.fromEntries(o.departments.map((d) => [d.key, d.key === 'male' ? d.version + 5 : d.version])),
     });
