@@ -124,7 +124,7 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
   const now = new Date();
   // 停用的桌台还有没结的开台时照样显示，结完为止
   const rows = await db<(TablesBoard['tables'][number] & { sessionId: number | null })[]>`
-    SELECT t.id, t.name, t.area, t.seats, t.sort_order, t.active, s.id AS session_id,
+    SELECT t.id, t.name, t.area, t.seats, t.sort_order, t.active, t.room_type_id, s.id AS session_id,
            t.state, t.maintenance_reason, t.maintenance_until, t.state_since
     FROM dining_tables t
     -- 一张桌一个格子：没拼台的那一张（拼台的先开的主单结了以后，按先开的拼台单）；8.1.39 转挂账的不算
@@ -173,7 +173,7 @@ export async function getTableSession(db: Db, id: number): Promise<TableSessionD
   >`
     SELECT s.id, s.session_no, s.status, s.table_id, t.name AS table_name, t.area, s.guests, s.guest_label, s.member_id, m.member_no,
            m.name AS member_name, s.opened_at, st.display_name AS opened_by_name, s.closed_at, s.close_reason, s.bill_id, b.bill_no,
-           b.amount_cents AS amount, s.merged_into, s.parked_at, s.park_reason, s.kind
+           b.amount_cents AS amount, s.merged_into, s.parked_at, s.park_reason, s.park_kind, s.kind
     FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id JOIN bills b ON b.id = s.bill_id JOIN staff st ON st.id = s.opened_by
     LEFT JOIN members m ON m.id = s.member_id
     WHERE s.id = ${id} AND s.store_id = ${currentStoreId()}`;
@@ -215,6 +215,8 @@ interface LockedSession {
   mergedInto: number | null;
   /** 转挂账（8.1.39）的时间；没转的为空 */
   parkedAt: Date | null;
+  /** 餐厅第 4 批：转挂账的是哪一种——park 转挂账 / close 包房结单（结单时包房已经待清台） */
+  parkKind: 'park' | 'close';
   /** 餐厅第 3 批：自助桌 / 收费台（开台时定，之后不变） */
   kind: SessionKind;
 }
@@ -224,7 +226,7 @@ export async function lockSessions(tx: Tx, ids: number[]): Promise<Map<number, L
   const unique = [...new Set(ids)].sort((a, b) => a - b);
   if (unique.length === 0) return new Map();
   const rows = await tx<LockedSession[]>`
-    SELECT id, session_no, bill_id, table_id, guests, member_id, status, opened_by, opened_at, merged_into, parked_at, kind
+    SELECT id, session_no, bill_id, table_id, guests, member_id, status, opened_by, opened_at, merged_into, parked_at, park_kind, kind
     FROM table_sessions WHERE id IN ${tx(unique)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
   // 别家店的开台（8.0.22）：与不存在一样
   if (rows.length !== unique.length) throw notFound('开台记录不存在，请刷新后重试');
@@ -235,9 +237,11 @@ export function assertSessionOpen(s: LockedSession) {
   if (s.status !== 'open') throw conflict('TABLE_CLOSED', `开台 ${s.sessionNo} 已${s.status === 'settled' ? '结账' : '撤台'}，不能再操作`);
 }
 
-/** 转挂账的单（8.1.39）：桌台已经空出来给别人了，不能再点菜、改人数、换台、撤台，只能结账（退菜照常） */
+/** 转挂账的单（8.1.39）、包房结单（餐厅第 4 批，ZB4）：桌台已经空出来了，不能再点菜、改人数、换台、撤台，只能结账（退菜照常） */
 export function assertNotParked(s: LockedSession) {
-  if (s.parkedAt) throw conflict('TABLE_PARKED', `开台 ${s.sessionNo} 已经转挂账，桌台空出来了；挂账的单只能结账`);
+  if (!s.parkedAt) return;
+  if (s.parkKind === 'close') throw conflict('TABLE_PARKED', `开台 ${s.sessionNo} 已经结单，账单到收银台结；客人还要加菜，先在桌台页「撤销结单」`);
+  throw conflict('TABLE_PARKED', `开台 ${s.sessionNo} 已经转挂账，桌台空出来了；挂账的单只能结账`);
 }
 
 async function assertDiningEnabled(db: Db) {
@@ -934,8 +938,9 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     // 结清：账单与开台结束，桌台空出来
     await tx`UPDATE bills SET status = 'settled', closed_at = ${at} WHERE id IN ${tx(billIds)}`;
     await tx`UPDATE table_sessions SET status = 'settled', closed_at = ${at}, closed_by = ${ctx.actor.id} WHERE id IN ${tx(ids)}`;
-    // 8.1.15（块 B1）：桌台先待清台（餐饮规则可以关：关了结账后直接可用，与原来一样）
-    await markTablesDirty(tx, [...new Set([...locked.values()].map((s) => s.tableId))], at);
+    // 8.1.15（块 B1）：桌台先待清台（餐饮规则可以关：关了结账后直接可用，与原来一样）。
+    // 餐厅第 4 批：包房结单的单在结单时包房就待清台了，之后清过台、开给下一拨客人的不再标回待清台
+    await markTablesDirty(tx, [...new Set([...locked.values()].filter((s) => s.parkKind !== 'close').map((s) => s.tableId))], at);
     await saveKey(tx, key, 'table_checkout', requestHash, checkoutId, ctx.actor.id);
     await writeAudit(tx, {
       staffId: ctx.actor.id,

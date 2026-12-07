@@ -451,6 +451,7 @@
 - [`releases/v8.4.29.md`](releases/v8.4.29.md)：v8.4.29 · 饭堂终端：摄像头打不开时写清原因，加「重新打开摄像头」
 - [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
 - [`releases/v8.4.30.md`](releases/v8.4.30.md)：v8.4.30 · 餐厅第 3 批（3a）：自助桌——手牌选填、自助餐区、自助折 0、清台
+- [`releases/v8.4.31.md`](releases/v8.4.31.md)：v8.4.31 · 餐厅第 3 批（3b）：平板断网应急——单先存在平板上，网通了自动补发
 - [`releases/v8.4.33.md`](releases/v8.4.33.md)：v8.4.33 · 收银台改版第 1 批：服务费一律折后算、预付建议按结账的算法
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）

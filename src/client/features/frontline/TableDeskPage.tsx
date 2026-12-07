@@ -334,7 +334,7 @@ export function TableDeskPage() {
   useEffect(() => {
     for (const [name, o] of [
       ['开台', openOp],
-      ['清台、维修或恢复', stateOp],
+      ['清台、维修、恢复或结单', stateOp],
       ['并台或拆台', mergeOp],
       ['结账', payOp],
       ['返台', returnOp],
@@ -453,7 +453,8 @@ export function TableDeskPage() {
   /** 转挂账的单：桌台已经空出来，只能结账、退菜、催菜、划菜、改标记（照旧版）；别的提示一句，返回 true */
   const parkedNo = (what: string) => {
     if (!parkedSel) return false;
-    no(`转挂账的单不能${what}`, '桌台已经空出来；这张单只能结账、退菜、催菜、划菜，低消没够的按 F8「返台补低消」回到桌台再点');
+    if (parkedSel.parkKind === 'close') no(`已结单的包房不能${what}`, '这张单只能结账、退菜、催菜、划菜；客人还要加菜，按 F8「撤销结单」回到用餐中再点');
+    else no(`转挂账的单不能${what}`, '桌台已经空出来；这张单只能结账、退菜、催菜、划菜，低消没够的按 F8「返台补低消」回到桌台再点');
     return true;
   };
   const needOrder = () => {
@@ -791,6 +792,8 @@ export function TableDeskPage() {
     if (s?.mergedInto) return no(`${t.name} 并入了 ${nameOfSession(s.mergedInto) ?? '主台'}，在主台结账、清台`, '要分开按 F8 拆台');
     if (s) {
       if (s.kind === 'buffet') return buffetClear(t);
+      // 餐厅第 4 批：包房用完餐先结单（包房变待清台，账单到收银台结），收拾好再清台
+      if (t.roomTypeId && s.lineCount > 0) return no(`${t.name} 还没结单（${formatYuan(s.amount)}）`, '包房用完餐按 F8「结单」：包房变待清台、账单到收银台结，收拾好再按 F9 清台');
       if (payModeOf(t.area) === 'tag') return no('挂手牌的桌不等结账直接清台暂未开放', `现在照旧先按 F8 结账（${formatYuan(s.amount)}），结完再清台`);
       if (s.lineCount === 0) return no(`${t.name} 还没点菜：开错台按 F8 选「撤台」`);
       return no(`${t.name} 还没结账（${formatYuan(s.amount)}）：这一桌不用手牌，先按 F8 结账，再清台`);
@@ -1077,7 +1080,11 @@ export function TableDeskPage() {
       ? `正在取这张单的明细（${s.sessionNo}）…`
       : s
         ? [
-            parkedSel ? `${formatDateTime(parkedSel.parkedAt)} ${parkedSel.parkedByName}转挂账：${parkedSel.reason}；桌台已空出来，只能结账、退菜、催菜、划菜（F8 结账、返台补低消）` : '',
+            parkedSel
+              ? parkedSel.parkKind === 'close'
+                ? `${formatDateTime(parkedSel.parkedAt)} ${parkedSel.parkedByName}结单；包房待清台，这张单只能结账、退菜、催菜、划菜（F8 结账；客人还要加菜 F8 撤销结单）`
+                : `${formatDateTime(parkedSel.parkedAt)} ${parkedSel.parkedByName}转挂账：${parkedSel.reason}；桌台已空出来，只能结账、退菜、催菜、划菜（F8 结账、返台补低消）`
+              : '',
             `${s.guests} 位 · ${s.openedByName ? `${s.openedByName} ` : ''}开台 ${Math.max(0, Math.floor((now - new Date(s.openedAt).getTime()) / 60_000))} 分钟`,
             s.kind === 'buffet'
               ? '自助桌：菜不收钱、不结账，吃完 F9 清台'
@@ -1106,7 +1113,7 @@ export function TableDeskPage() {
           { key: 'F3', name: '催菜', on: can('dining.order') },
           { key: 'F4', name: '划菜', on: can('dining.order') },
           { key: 'Delete', label: 'Del', name: '退菜', on: canOrder },
-          { key: 'F8', name: '结账 / 返台 / 更多', on: true },
+          { key: 'F8', name: parkedSel.parkKind === 'close' ? '结账 / 撤销结单 / 更多' : '结账 / 返台 / 更多', on: true },
         ]
       : s
         ? [
@@ -1249,7 +1256,7 @@ export function TableDeskPage() {
           />
           {sel ? (
             <DetailBox
-              title={`${sel.name} · ${parkedSel ? '挂账中' : isShared ? `拼台 · ${guestOf(s!)}` : mainName ? `并入 ${mainName}` : TILE_META[selState!].label}`}
+              title={`${sel.name} · ${parkedSel ? (parkedSel.parkKind === 'close' ? '已结单' : '挂账中') : isShared ? `拼台 · ${guestOf(s!)}` : mainName ? `并入 ${mainName}` : TILE_META[selState!].label}`}
               amount={s ? s.amount + (detail?.merged.reduce((n, m) => n + m.amount, 0) ?? 0) : null}
               info={info}
               lines={s ? (detail ? detailLines : null) : null}

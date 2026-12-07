@@ -180,9 +180,11 @@ async function returnParked(deps: Deps, sessionId: number, input: z.output<typeo
     const [peek] = await tx<{ tableId: number }[]>`SELECT table_id FROM table_sessions WHERE id = ${sessionId}`;
     const [t] = await tx<{ id: number; name: string; active: boolean; state: string; maintenanceReason: string | null }[]>`
       SELECT id, name, active, state, maintenance_reason FROM dining_tables WHERE id = ${peek!.tableId} FOR UPDATE`;
-    const [s] = await tx<{ sessionNo: string; status: string; tableId: number; parkedAt: Date | null; shared: boolean }[]>`
-      SELECT session_no, status, table_id, parked_at, shared FROM table_sessions WHERE id = ${sessionId} FOR UPDATE`;
+    const [s] = await tx<{ sessionNo: string; status: string; tableId: number; parkedAt: Date | null; parkKind: string; shared: boolean }[]>`
+      SELECT session_no, status, table_id, parked_at, park_kind, shared FROM table_sessions WHERE id = ${sessionId} FOR UPDATE`;
     if (s!.status !== 'open' || !s!.parkedAt) throw conflict('RETURN_NOT_ALLOWED', '这桌已经不是转挂账的单了，请刷新');
+    // 餐厅第 4 批：包房结单的单回来加菜用「撤销结单」（room-close.ts），不走返台
+    if (s!.parkKind === 'close') throw conflict('RETURN_NOT_ALLOWED', `${s!.sessionNo} 是包房结单的单：客人还要加菜，在桌台页「撤销结单」`);
     if (s!.tableId !== t!.id) throw conflict('TABLE_MOVED', '这桌刚刚换了台，请刷新后再返台');
     if (!t!.active) throw conflict('TABLE_INACTIVE', `桌台「${t!.name}」已停用，不能返台`);
     if (t!.state === 'maintenance') throw conflict('TABLE_MAINTENANCE', `桌台「${t!.name}」在维修（${t!.maintenanceReason ?? ''}），不能返台`);
