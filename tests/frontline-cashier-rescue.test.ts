@@ -9,7 +9,7 @@ import { dropPayees } from '../src/client/features/frontline/cashierDeskTeam';
 import { addPlan } from '../src/client/features/frontline/cashierDeskTeamLeave';
 import { creditedOf, overPaidNotice, payByNote, rechargeNeedOf, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
 import type { TagDeposit } from '../src/shared/tag-deposit';
-import { stayShortOf } from '../src/client/features/frontline/cashierDeskPrepay';
+import { prepaidNote, settleDeltaNote, stayShortOf } from '../src/client/features/frontline/cashierDeskPrepay';
 import { refreshRowMembers, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
 
 const now = Date.parse('2026-12-05T12:00:00+08:00');
@@ -53,6 +53,12 @@ describe('seedPresets：押金自动抵扣不超过扣掉会员折扣、次卡�
   it('没有自动带上的优惠时照旧：押金按应收带，储值押金不自动抵', () => {
     expect(seedPresets({ deposits: [dep(4_000), dep(20_000)] }, 10_000, null, null, []).map(([, a]) => a)).toEqual([4_000, 6_000]);
     expect(seedPresets({ deposits: [dep(10_000, 'wallet')] }, 10_000, null, null, [])).toEqual([]);
+  });
+
+  it('押金抵扣的那一笔记着押金单号：收款方式下拉不给它（Codex #309 P1：改成微信就成了凭空的退现金、收微信）', () => {
+    const [[method, , patch]] = seedPresets({ deposits: [dep(5_000)] }, 10_000, null, null, []) as [[string, number, { deposit?: string; ref?: string }]];
+    expect(method).toBe('cash');
+    expect(patch).toMatchObject({ deposit: 'D1', ref: '押金 D1 抵扣' });
   });
 });
 
@@ -166,5 +172,21 @@ describe('stayShortOf：买单不离场要收全额（店主 2026-12-05 定简�
     expect(stayShortOf(5000, 8800)).toBe('买单不离场要收全额 ¥88.00，还差 ¥38.00');
     expect(stayShortOf(8800, 8800)).toBeNull();
     expect(stayShortOf(10000, 8800)).toBeNull();
+  });
+});
+
+describe('prepaidNote / settleDeltaNote：已预付与本次补退（收银需求 CX08）', () => {
+  const d = (o: Partial<TagDeposit>) => ({ id: 1, visitId: 7, amount: 1000, kind: 'deposit', status: 'held', createdAt: '2026-12-07T02:30:00.000Z', ...o }) as TagDeposit;
+  it('只算押着的；全是押金写「押金」，有预付写「已预付」；时间取最后一笔', () => {
+    expect(prepaidNote(undefined)).toBeNull();
+    expect(prepaidNote([d({ status: 'refunded' })])).toBeNull();
+    expect(prepaidNote([d({}), d({ amount: 500 })])).toMatch(/^押金 ¥15\.00 · \d{2}:\d{2}$/);
+    expect(prepaidNote([d({}), d({ kind: 'current_bill_prepay', createdAt: '2026-12-07T03:00:00.000Z' })])).toMatch(/^已预付 ¥20\.00 · /);
+    expect(prepaidNote([d({}), d({ visitId: 8, amount: 300 })], 8)).toMatch(/^押金 ¥3\.00 · /);
+  });
+  it('应收减去抵的：补、退、正好抵完', () => {
+    expect(settleDeltaNote(8800, 5000)).toBe('本次补 ¥38.00');
+    expect(settleDeltaNote(3000, 5000)).toBe('本次退 ¥20.00');
+    expect(settleDeltaNote(5000, 5000)).toBe('已预付正好抵完，不用补');
   });
 });

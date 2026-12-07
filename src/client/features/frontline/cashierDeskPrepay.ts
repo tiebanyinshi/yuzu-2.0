@@ -7,8 +7,9 @@
 import type { VisitDetail } from '@shared/frontdesk';
 import { splitDeduction, type DeductionRule } from '@shared/deduction';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { MAX_TAG_DEPOSIT, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, type PrepayQuote, type TagDepositMethod } from '@shared/tag-deposit';
+import { MAX_TAG_DEPOSIT, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, type PrepayQuote, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
 import { api, errorMessage } from '../../lib/api';
+import { formatTime } from '../../lib/utils';
 import type { useToast } from '../../components/Toast';
 import type { Ask } from './cashierDeskModel';
 
@@ -148,4 +149,23 @@ export async function askPrepay(o: {
     return { amount, method, payerNote, expectedSplit: { principal: sp.principal, bonus: sp.bonus } };
   }
   return { amount, method, payerNote };
+}
+
+/**
+ * 已预付的显示（收银台改版 CX08 / P4）：押着的押金、预付合计与最后一笔的时间，左栏每张手牌、顶栏都写；
+ * 全是押金写「押金」，有预付当前消费、团队主牌预付的写「已预付」。visitId 不传就是这几张一起
+ */
+export function prepaidNote(deposits: readonly TagDeposit[] | undefined, visitId?: number): string | null {
+  const held = (deposits ?? []).filter((d) => d.status === 'held' && (visitId === undefined || d.visitId === visitId));
+  if (!held.length) return null;
+  const amount = held.reduce((a, d) => a + d.amount, 0);
+  const last = held.reduce((a, d) => (d.createdAt > a ? d.createdAt : a), held[0]!.createdAt);
+  const word = held.every((d) => (d.kind ?? 'deposit') === 'deposit') ? '押金' : '已预付';
+  return `${word} ${formatYuan(amount)} · ${formatTime(last)}`;
+}
+
+/** 结账区「本次补 / 退」（CX08）：应收减去结账时抵的押金、预付；正好抵完写「不用补」 */
+export function settleDeltaNote(dueShown: number, offset: number): string {
+  const d = dueShown - offset;
+  return d > 0 ? `本次补 ${formatYuan(d)}` : d < 0 ? `本次退 ${formatYuan(-d)}` : '已预付正好抵完，不用补';
 }

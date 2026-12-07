@@ -117,7 +117,7 @@ export function seedPresets(
     if (d.method === 'wallet') continue;
     const amount = Math.min(d.amount, left);
     if (amount <= 0) break;
-    take(d.method, amount, { ref: `押金 ${d.depositNo} 抵扣` });
+    take(d.method, amount, { ref: `押金 ${d.depositNo} 抵扣`, deposit: d.depositNo }); // deposit：这一笔的收款方式不能改（Codex #309）
   }
   return out;
 }
