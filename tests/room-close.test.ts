@@ -77,7 +77,7 @@ beforeAll(async () => {
   const rt = await api(ctx.app, boss, 'POST', '/api/admin/dining/room-types', { name: '中房', chargeMode: 'min_spend', minSpend: 50000 });
   expect(rt.status, JSON.stringify(rt.body)).toBe(200);
   const roomTypeId = rt.body.roomTypes.find((r: { name: string }) => r.name === '中房').id;
-  for (const name of ['V1', 'V2', 'V3', 'A1']) {
+  for (const name of ['V1', 'V2', 'V3', 'V4', 'A1']) {
     const t = await api(ctx.app, boss, 'POST', '/api/admin/dining/tables', { name, area: name === 'A1' ? '大厅' : '包间', seats: 8 });
     expect(t.status, JSON.stringify(t.body)).toBe(200);
     table[name] = t.body.tables.find((x: { name: string }) => x.name === name).id;
@@ -217,6 +217,28 @@ describe('包房结单', () => {
     expect(await tableState(table.V2!)).toBe('available');
     expect((await detail(next)).status).toBe('open');
     expect((await parkedList()).some((x) => x.id === v2)).toBe(false);
+  });
+
+  it('部分上菜时结单提示只列未上的份数，结单及清台仍被拦', async () => {
+    const session = await open(table.V4!);
+    expect((await order(session, [{ itemId: item['清蒸鱼']!, quantity: 2 }], 17600)).status).toBe(200);
+    const [dish] = await ctx.sql<{ id: number }[]>`SELECT id FROM kitchen_items WHERE table_session_id = ${session}`;
+    for (const step of ['start', 'done']) {
+      expect((await api(ctx.app, ctx.owner, 'POST', `/api/kitchen/items/${dish!.id}/${step}`, {})).status).toBe(200);
+    }
+    const served = await api(ctx.app, ctx.owner, 'POST', `/api/kitchen/items/${dish!.id}/serve`, { from: 'done', quantity: 1, servedQty: 0 });
+    expect(served.status).toBe(200);
+    const result = await close(session);
+    expect(result.status).toBe(409);
+    expect(result.body.error).toMatchObject({
+      code: 'ROOM_UNSERVED',
+      message: expect.stringContaining('清蒸鱼×1'),
+      details: { dishes: [{ name: '清蒸鱼', quantity: 1, status: 'done' }] },
+    });
+    expect(await detail(session)).toMatchObject({ status: 'open', parkedAt: null, amount: 17600 });
+    expect(await tableState(table.V4!)).toBe('available');
+    const clear = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/${table.V4}/clear`, { clientKey: randomUUID() });
+    expect(code(clear)).toBe('TABLE_NOT_DIRTY');
   });
 
   it('结单的单不能改成别的样子：库里约束拦住没转挂账却标着结单的开台', async () => {
