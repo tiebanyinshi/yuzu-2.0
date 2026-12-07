@@ -2,6 +2,7 @@
  * 收银台（CashierDeskPage）两边的两栏：左「团队手牌 · 本次结账」（没打开手牌时是在店手牌 / 对上的手牌 / 风险手牌）、右「小票」。
  * 只管画：状态、处理函数、按键都在 CashierDeskPage 里，这里全靠 props。
  */
+import type { TagDeposit } from '@shared/tag-deposit';
 import type { Dispatch, SetStateAction } from 'react';
 import { COUPON_PLATFORM_LABELS, type CheckoutDetail, type CheckoutPreview, type MemberDiscountOption } from '@shared/checkout';
 import type { CheckoutCouponOption } from '@shared/coupons';
@@ -21,6 +22,7 @@ import { ticketDiscountTag } from '@shared/ticket-discount';
 import { mealExtraLine } from '@shared/ticket-pick';
 import { serviceFeeText } from '@shared/table-charges';
 import { stagedCharges } from './cashierDeskPay';
+import { prepaidNote } from './cashierDeskPrepay';
 
 /** 一张在店手牌的风险：「挂账多」的门槛跟后台「客人规则」走（收银台抢救 2026-12-05，原来写死 ¥2,000）；取不到时按默认规则 */
 export function useRiskOf(now: number) {
@@ -43,6 +45,7 @@ export function CashierDeskTeam({
   payByMap,
   codeOf,
   nowAmount,
+  deposits,
   board,
   matches,
   inStore,
@@ -69,6 +72,8 @@ export function CashierDeskTeam({
   payByMap: Record<number, number>;
   codeOf: (id: number) => string;
   nowAmount: (id: number) => number | null;
+  /** 这次结账的手牌押着的押金、预付（左栏写「已预付 ¥x · 时:分」，CX08） */
+  deposits: readonly TagDeposit[] | undefined;
   /** 放下这一组（这次不买单），和按两次 Esc 一样 */
   onDrop: () => void;
   /** 全选 / 全不选（I06） */
@@ -160,6 +165,11 @@ export function CashierDeskTeam({
                         {m.merged && <span className="mr-1 rounded-sm bg-ember px-1 font-bold text-on-bright">加入本单</span>}
                         {inStore.find((t) => t.visit?.id === m.visitId)?.visit?.awaySince && <span className="mr-1 rounded-sm bg-clay-soft px-1 font-bold text-clay">外出</span>}
                         {payByMap[m.visitId] && <span className="mr-1 rounded-sm bg-yuzu-soft px-1 font-bold text-yuzu-deep">由 {codeOf(payByMap[m.visitId]!)} 代付</span>}
+                        {prepaidNote(deposits, m.visitId) && (
+                          <span className="mr-1 rounded-sm bg-lake-soft px-1 font-bold text-lake" data-testid={`mate-prepaid-${m.tagCode}`}>
+                            {prepaidNote(deposits, m.visitId)}
+                          </span>
+                        )}
                         {m.label} · {m.lineCount > 0 ? `${m.lineCount} 项` : '只有门票'}
                       </span>
                     </span>

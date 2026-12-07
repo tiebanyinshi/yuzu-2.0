@@ -100,6 +100,11 @@ export interface PayRow {
   adjustmentId?: number | null;
   /** 团购券（8.3.34 I19）：收款前登记在账单上的那一张；平台、券码、项目、金额都锁定（抵多少由服务端按此刻的账单算） */
   holdId?: number | null;
+  /**
+   * 押金 / 预付抵扣：这一笔是哪一笔押着的押金抵的（押金单号）。收款方式跟着那笔押金，不能改：结账时押金按原方式退、
+   * 这一笔按这里的方式记收款，改了就成了凭空的「退现金、收微信」（Codex #309 P1）
+   */
+  deposit?: string;
 }
 
 let paySeq = 1;
@@ -599,6 +604,9 @@ function MemberDiscountRow({ offered, applied }: { offered: MemberDiscountOption
   );
 }
 
+/** 手工收款行能互相改的收款方式（CX50） */
+const MANUAL_METHODS: readonly CheckoutMethod[] = ['cash', 'wechat', 'alipay', 'bank_card'];
+
 function PayRowEditor({
   row,
   cents,
@@ -644,18 +652,37 @@ function PayRowEditor({
   return (
     <li className={cn('rounded-lg border bg-card p-3', problem ? 'border-clay/40' : 'border-line')} data-testid={`pay-row-${row.method}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <Badge tone={row.method === 'wallet' ? 'pine' : row.method === 'coupon' || row.method === 'discount' || row.method === 'store_coupon' ? 'yuzu' : 'neutral'} className="h-7 px-3 text-[13px]">
-          {row.method === 'wallet' ? (
-            <WalletCards className="size-3.5" />
-          ) : row.method === 'coupon' ? (
-            <Ticket className="size-3.5" />
-          ) : row.method === 'discount' ? (
-            <BadgePercent className="size-3.5" />
-          ) : row.method === 'store_coupon' ? (
-            <TicketCheck className="size-3.5" />
-          ) : null}
-          {CHECKOUT_METHOD_LABELS[row.method]}
-        </Badge>
+        {/* 手工收款行（现金、微信、支付宝、POS机）收款方式是下拉，记错了能改（收银台改版 CX50）；扫码到账的、收港元的、押金抵扣的不能改 */}
+        {MANUAL_METHODS.includes(row.method) && !row.payTx && !row.hkd && !row.deposit ? (
+          <Select
+            value={row.method}
+            onChange={(e) => onChange({ method: e.target.value as CheckoutMethod, ref: '', tendered: '' })}
+            disabled={locked}
+            fullWidth={false}
+            className="h-10 w-[120px]"
+            aria-label="收款方式"
+            data-testid="pay-row-method"
+          >
+            {MANUAL_METHODS.map((m) => (
+              <option key={m} value={m}>
+                {CHECKOUT_METHOD_LABELS[m]}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <Badge tone={row.method === 'wallet' ? 'pine' : row.method === 'coupon' || row.method === 'discount' || row.method === 'store_coupon' ? 'yuzu' : 'neutral'} className="h-7 px-3 text-[13px]">
+            {row.method === 'wallet' ? (
+              <WalletCards className="size-3.5" />
+            ) : row.method === 'coupon' ? (
+              <Ticket className="size-3.5" />
+            ) : row.method === 'discount' ? (
+              <BadgePercent className="size-3.5" />
+            ) : row.method === 'store_coupon' ? (
+              <TicketCheck className="size-3.5" />
+            ) : null}
+            {CHECKOUT_METHOD_LABELS[row.method]}
+          </Badge>
+        )}
         <div className="w-[150px]">
           <MoneyInput
             value={row.amount}

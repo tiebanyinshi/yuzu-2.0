@@ -70,11 +70,14 @@ function PrepaySlip({ d, depositId }: { d: CheckoutPreview; depositId: number })
       <Row left="单号" right={dep.depositNo} />
       <Row left="方式" right={TAG_DEPOSIT_METHOD_LABELS[dep.method]} />
       {dep.ref && <Row left="收款备注" right={dep.ref} />}
-      {dep.payerNote && <Row left="付款人" right={dep.payerNote} />}
+      {/* 付款人、手牌在哪、发票什么时候开（收银台改版 CX07）：没写付款人的就是客人本人 */}
+      <Row left="付款人" right={dep.payerNote || '客人本人'} />
+      <Row left="手牌保管" right="在客人手上，离场时交回" />
       <Row left="收款时间" right={stamp(dep.createdAt, tz)} />
       <Row left="收银" right={dep.staffName} />
       <Rule double />
       <p className="mt-1">手牌还没离场：之后新增的消费、超时跳档的门票照常计费，离场结账时这笔预付照押金抵扣，多退少补（照原方式退）。</p>
+      <p className="mt-1 font-bold">发票离场结账时开，按实际结账金额。</p>
       {v.ticket?.nextJumpAt && <p className="mt-1">门票下一次跳档：{stamp(v.ticket.nextJumpAt, tz)}</p>}
       <SignLine label="客人签字" />
       <PrintedAt />

@@ -39,7 +39,7 @@ import { CashierDeskNotices } from './CashierDeskNotices';
 import { MemberPayStrip, useMateStream, type MateStream } from './CashierDeskMates';
 import { BillLockStrip } from './cashierDeskBillLock';
 import { CashierTrail, type ReduceDraft } from './cashierDeskAdjust';
-import { openPrepayReceipt } from './cashierDeskPrepay';
+import { openPrepayReceipt, prepaidNote } from './cashierDeskPrepay';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
@@ -473,6 +473,11 @@ export function CashierDeskBill({
               入场 {formatTime(v.checkedInAt)} · 在店 {stayText(v.checkedInAt, now)}
             </span>
             {v.group && <GroupMark groupNo={v.group.groupNo} count={mates.filter((m) => !m.merged).length} />}
+            {open && prepaidNote(v.deposits) && (
+              <span className="rounded-sm bg-lake-soft px-1.5 text-[12px] font-bold text-lake" data-testid="bill-prepaid">
+                {prepaidNote(v.deposits)}
+              </span>
+            )}
             {!open &&
               (v.checkout && viewCheckout ? (
                 // 已结的手牌：直接去历史账单看这张结账单（同旧版账单上的「结账单」按钮）

@@ -53,6 +53,7 @@ import { stagedHolds, useGroupBuy } from './cashierDeskGroupBuy';
 import { addPlan, useLeftTeamGroups, useTeamLeave } from './cashierDeskTeamLeave';
 import { confirmMerge, useBackfillGuard } from './cashierDeskBackfill';
 import { useQuickbar } from './cashierDeskQuickbar';
+import { confirmArrived, useSettleAuto, useSettleReview } from './cashierDeskSettle';
 import { useTicketDowngrade } from './cashierDeskTicket';
 import { useAskPick, useCashierDeskCard, useLaterFocus } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
@@ -591,8 +592,10 @@ export function CashierDeskPage() {
   const payIdx = payMs.resolve(payM);
   const payMethod = payMs.list[payIdx]!;
   const payThis = payTyped === null ? payRemain : Math.min(payTyped, payRemain);
+  const settle = useSettleReview(paying && payRemain <= 0);
   const payEsc = () => {
     if (op.locked) return;
+    if (settle.reviewing) return void (settle.close(), setShowRows(true)); // 结清汇总按 Esc：回去改收款，收款明细展开着（CX41）
     if (payStep?.kind === 'scan' && scanWaiting)
       return toast({ tone: 'info', title: scan.uncertain ? '这一笔结果还不确定' : '正在等支付结果', body: scan.uncertain ? '先点「查回」或「确认作废」，再换方式' : '出结果以后再退' });
     autoSubmit.current = false;
@@ -607,6 +610,7 @@ export function CashierDeskPage() {
   const { scan, setScan, scanWaiting, scanCharge, scanLookup, scanAbandon } = useCashierDeskScan({ qc, toast, pay, payRemain, autoSubmit, setPayStep, setPayText });
   // 通道变成没开时退回能用的收款方式（换走了扫码支付的，第一次回车先确认：payHold）；收款时 ⌥数字 选第几种收款方式、不跳页（cashierDeskActions.ts）
   const { payHold } = useCashierDeskPayKeys({ paying, methods: payMs, payM, setPayM, payStep, setPayStep, setPayText, scanOn, scanWaiting, busy: op.busy, locked: op.locked, ask, askPick, toast });
+  const arrived = (label: string, amount: number, add: () => void) => void confirmArrived(askFor, toast, label, formatYuan(amount), add); // CX48，cashierDeskSettle.ts
   const payGo = () => {
     if (!paying || op.locked) return;
     if (!shiftReady.ready) return toast({ tone: 'error', title: '还没开班', body: '在中间先开班，开完接着收' });
@@ -627,14 +631,17 @@ export function CashierDeskPage() {
       if (code && !/^[0-9A-Za-z]{6,20}$/.test(code))
         return toast({ tone: 'error', title: '交易号要 6–20 位', body: payStep.refRequired ? '照支付凭证上的输' : '照 POS 小票上的输；不记参考号的清空输入框再按 Enter' });
       // 参考号栏只放参考号本身（原来写成「星POS 123456」，收款明细的校验只认 4–20 位字母数字、当天查重也按原样比，带了名字就结不了账）
-      pay.addPreset('bank_card', payStep.amount, { ref: code.toUpperCase() });
-      autoSubmit.current = payStep.amount >= payRemain;
-      setPayStep(null);
-      setPayText('');
-      return;
+      const step = payStep;
+      return arrived(step.label, step.amount, () => {
+        pay.addPreset('bank_card', step.amount, { ref: code.toUpperCase() });
+        autoSubmit.current = step.amount >= payRemain;
+        setPayStep(null);
+        setPayText('');
+      });
     }
     // 2026-12-04 收银需求 08：应收 ¥0（全赠送、全退）不用再选方式、不加一笔 ¥0 的现金（原来加了以后「请填写金额」结不了），回车直接结
-    if (payRemain <= 0 && (pay.rows.length > 0 || (due === 0 && pay.remaining === 0))) return void submit();
+    // 收齐了：先出结清汇总，停一下再按回车才结清（CX41）
+    if (payRemain <= 0 && (pay.rows.length > 0 || (due === 0 && pay.remaining === 0))) return settle.reviewing ? void (settle.ripe && submit()) : settle.open();
     if (payHold(payText)) return;
     if (payText.trim() && (payTyped === null || payTyped <= 0)) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 100 或 99.5' });
     const m = payMethod.id;
@@ -657,8 +664,11 @@ export function CashierDeskPage() {
       return;
     } else if (m === 'wechat' || m === 'alipay') {
       // 通道没开时用收款机或扫码牌收：到账以后登记一笔（同旧版手动选微信 / 支付宝）
-      pay.addPreset(m, payThis, {});
-      autoSubmit.current = payThis >= payRemain;
+      return arrived(payMethod.label, payThis, () => {
+        pay.addPreset(m, payThis, {});
+        autoSubmit.current = payThis >= payRemain;
+        setPayText('');
+      });
     } else if (m === 'wallet') {
       if (backfill.state.active) return toast({ tone: 'error', title: '补录的结账不能用会员储值', body: '按纸质单上的实际收款方式登记' });
       if (!(p?.members.length && can('consume.create'))) return toast({ tone: 'info', title: '这几张手牌上没有能用储值的会员', body: '先按 F1 把会员记到手牌上' });
@@ -681,18 +691,7 @@ export function CashierDeskPage() {
     setPayText('');
   };
   useSeedPresets(paying, p, due, { reduce: activeReduce, perkCoupon, coupons: activeCoupons, autoDiscount, countCard }, pay);
-  // 这一笔收完正好收齐：不用再按一次，直接结清（和 demo 一样）
-  useEffect(() => {
-    if (!autoSubmit.current || !paying) return;
-    if ((pay.remaining ?? 0) > 0) {
-      autoSubmit.current = false;
-      return;
-    }
-    if (ready && !op.busy) {
-      autoSubmit.current = false;
-      void submit();
-    }
-  });
+  useSettleAuto(settle, { autoSubmit, paying, remaining: pay.remaining, ready: ready && !op.busy }); // 这一笔收完正好收齐：先出结清汇总（CX41）
   // 收款中应收变了：不再「收齐就结清」，已登记的几笔留着、展开给收银员核对（2026-12-04 收银需求 09，cashierDeskActions.ts）
   usePayDueGuard({
     paying,
@@ -703,6 +702,7 @@ export function CashierDeskPage() {
     toast,
     stop: () => {
       autoSubmit.current = false;
+      settle.close();
       setPayStep(null);
       setPayText('');
       setShowRows(true);
@@ -1274,6 +1274,7 @@ export function CashierDeskPage() {
           payByMap={payByMap}
           codeOf={codeOf}
           nowAmount={nowAmount}
+          deposits={(skipIds.length > 0 ? allPreview.data : p)?.deposits}
           board={board}
           matches={matches}
           inStore={inStore}
@@ -1455,6 +1456,8 @@ export function CashierDeskPage() {
           payStep={payStep}
           payGo={payGo}
           payEsc={payEsc}
+          reviewing={settle.reviewing && (settle.ripe ? 'ripe' : 'wait')}
+          depositOffset={depositOffset}
           showRows={showRows}
           setShowRows={setShowRows}
           scanOn={scanOn}

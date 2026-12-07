@@ -129,6 +129,12 @@ async function openTag(page: Page, code: string) {
   await expect(page.getByTestId('bill-tag')).toHaveText(code);
 }
 
+/** 收齐以后先出结清汇总（CX41），停够了（汇总上 data-ripe）再按回车才结清 */
+async function settleNow(page: Page) {
+  await expect(page.getByTestId('settle-summary')).toHaveAttribute('data-ripe', 'true');
+  await page.keyboard.press('Enter');
+}
+
 /** 结账区的应收（关键金额） */
 const dueKey = (page: Page) => page.getByTestId('checkout-due').locator('[data-money="key"]');
 
@@ -924,8 +930,25 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await expect(page.getByTestId('pay-methods').locator('[aria-pressed="true"]')).toContainText('人民币现金');
       await expect(page.getByTestId('pay-go')).toContainText(`人民币现金 收 ${total}`);
 
-      // 直接回车 = 收刚好：这一笔正好收齐，不用再按一次就结清
+      // 直接回车 = 收刚好：这一笔正好收齐，先出结清汇总（CX41）——马上再按回车不结清（连按几下不会结了账）
       await page.keyboard.press('Enter');
+      const summary = page.getByTestId('settle-summary');
+      await expect(summary).toContainText('收齐了，核对一下再结清');
+      await expect(summary).toContainText(total);
+      await expect(page.getByTestId('pay-go')).toContainText(`结清 ${total}`);
+      await page.keyboard.press('Enter');
+      // 刚出来的回车不算：等到停够了（data-ripe）也还没结
+      await expect(summary).toHaveAttribute('data-ripe', 'true');
+      await expect(page.getByTestId('checkout-done')).toHaveCount(0);
+      // Esc 回去改收款：收款明细展开着、那一笔还在；再回车回到汇总
+      await page.keyboard.press('Escape');
+      await expect(summary).toHaveCount(0);
+      await expect(page.getByTestId('pay-row-cash')).toBeVisible();
+      // 手工收款行的收款方式是下拉（CX50）：记错了能改
+      await expect(page.getByTestId('pay-row-cash').getByTestId('pay-row-method')).toHaveValue('cash');
+      await page.getByTestId('cashier-search').focus();
+      await page.keyboard.press('Enter');
+      await settleNow(page);
       const done = page.getByTestId('checkout-done');
       await expect(done).toContainText('已结清', { timeout: 30_000 });
       await expect(done).toContainText(`手牌 ${tag} 已释放`);
@@ -1383,6 +1406,7 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       await page.keyboard.press('ArrowUp');
       await expect(page.getByTestId('pay-methods').locator('[aria-pressed="true"]')).toContainText('人民币现金');
       await page.keyboard.press('Enter');
+      await settleNow(page);
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
       // 结账单按纸质单 1 小时前离店记营业日：营业日切换后一小时内跑，它记在上一个营业日，所以今天、上一天两天都查
       const slips: (string | null)[] = [];
@@ -1564,9 +1588,13 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(page.getByText('先输第三方支付的交易号').first()).toBeVisible();
       await expect(page.getByTestId('pay-wait')).toBeVisible();
       await expect(page.getByTestId('checkout-done')).toHaveCount(0);
-      // 输了交易号再回车：记下这一笔，收齐了直接结清
+      // 输了交易号再回车：记下这一笔，收齐了出结清汇总，再回车结清
       await page.keyboard.type('TP20261205', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
+      await expect(page.getByTestId('ask-panel')).toContainText('第三方支付 到账');
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      await settleNow(page);
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
     } finally {
       await prep.cleanup();
@@ -1591,6 +1619,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(page.getByTestId('pay-dock')).toBeVisible();
       await expect(page.getByTestId('pay-go')).toContainText('确认结账 ¥0.00');
       await page.keyboard.press('Enter');
+      await settleNow(page);
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
       await expect(page.getByTestId('pay-row-cash')).toHaveCount(0);
     } finally {
@@ -1642,6 +1671,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
     });
     const ids = r.visits.map((v) => v.id);
     const closeShift = await tempShift(page, 'E2E：预付两张临时开的班');
+    let depositId = 0;
     try {
       // 两张一起结算一次（Codex #306：会员折扣、抹零按整单，不是每张算好再相加）
       const sum = (await getJson<{ currentDueCents: number }>(page, `/api/frontdesk/visits/${ids[0]}/prepay-quote?also=${ids[1]}`)).currentDueCents;
@@ -1654,7 +1684,30 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(ask).toContainText(`此刻应收 ¥${(sum / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`);
       await page.keyboard.press('Escape');
       await expect(ask).toHaveCount(0);
+
+      // 记一笔 ¥10 预付在第一张上（CX08）：顶栏、左栏写「已预付 ¥10.00 · 时:分」，结账区写本次补多少
+      const after = await postJson<{ deposits: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${ids[0]}/deposits`, {
+        clientKey: randomUUID(),
+        method: 'cash',
+        amount: 1000,
+        reason: '预付当前消费',
+        ref: '',
+        kind: 'current_bill_prepay',
+      });
+      depositId = after.deposits.find((d) => d.status === 'held')!.id;
+      await openDesk(page);
+      await openTag(page, pair[0]!);
+      await expect(page.getByTestId('bill-prepaid')).toContainText(/已预付 ¥10\.00 · \d{2}:\d{2}/);
+      await expect(page.getByTestId(`mate-prepaid-${pair[0]}`)).toContainText('已预付 ¥10.00');
+      await expect(page.getByTestId('checkout-delta')).toContainText('本次补');
+      // 预付确认单（CX07）：付款人没写就是客人本人、手牌在客人手上、发票离场时开
+      await page.goto(`/print/prepay/${ids[0]}/${depositId}`);
+      const slip = page.getByTestId('print-prepay');
+      await expect(slip).toContainText('客人本人');
+      await expect(slip).toContainText('在客人手上，离场时交回');
+      await expect(slip).toContainText('发票离场结账时开');
     } finally {
+      if (depositId) await page.request.post(`/api/frontdesk/deposits/${depositId}/refund`, { data: { clientKey: randomUUID() } });
       for (const id of ids) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：预付两张收尾' } });
       await closeShift();
     }
@@ -1737,6 +1790,17 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(pickedPay(page)).toContainText('微信');
       await expect(page.getByTestId('pay-go')).toContainText(/微信 到账登记 ¥[\d,]+\.\d{2}/);
       await page.keyboard.type('1', { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      // 人工登记先问一句到账了没有（CX48）：直接回车 = 还没到账，不记
+      const ask = page.getByTestId('ask-panel');
+      await expect(ask).toContainText('已看到到账 ¥1.00');
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('微信 这一笔没记').first()).toBeVisible();
+      await expect(page.getByTestId('pay-got')).toHaveCount(0);
+      // 再回车、选「已看到到账」才记下
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('已看到到账 ¥1.00');
+      await page.keyboard.press('ArrowDown');
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('pay-got')).toContainText('微信 ¥1.00');
       await expect(page.getByTestId('pay-wait')).toHaveCount(0);

@@ -17,6 +17,7 @@ import type { CashierDeskScan } from './cashierDeskActions';
 import { itemDirect, rowLabel, type Ask, type CMDS, type Mate, type PayMethod, type PayMethods, type PayStep } from './cashierDeskModel';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
+import { settleDeltaNote } from './cashierDeskPrepay';
 
 type Cmd = (typeof CMDS)[number];
 
@@ -313,6 +314,8 @@ export function CashierDeskCheckout({
   payStep,
   payGo,
   payEsc,
+  reviewing,
+  depositOffset,
   showRows,
   setShowRows,
   scanOn,
@@ -353,6 +356,10 @@ export function CashierDeskCheckout({
   payStep: PayStep | null;
   payGo: () => void;
   payEsc: () => void;
+  /** 收齐了、正在看结清汇总（CX41）：再按一次回车才结清；wait 是刚出来、回车还不算，ripe 是停够了 */
+  reviewing: false | 'wait' | 'ripe';
+  /** 结账时抵的押金、预付（现金类）合计 */
+  depositOffset: number;
   showRows: boolean;
   setShowRows: Dispatch<SetStateAction<boolean>>;
   scanOn: boolean;
@@ -484,7 +491,33 @@ export function CashierDeskCheckout({
                   {payMs.scanOff}
                 </p>
               )}
-              {pay.rows.length > 0 && (
+              {reviewing && (
+                <div role="status" className="mb-2 rounded-[14px] border border-pine bg-pine-tint px-3.5 py-3" data-testid="settle-summary" data-ripe={reviewing === 'ripe'}>
+                  <p className="text-[14px] font-bold text-ink">收齐了，核对一下再结清</p>
+                  <dl className="mt-1.5 space-y-0.5 text-[13px] text-ink-2">
+                    <div className="flex justify-between gap-3">
+                      <dt>应收</dt>
+                      <dd className="num font-semibold text-ink">{formatYuan(dueShown ?? 0)}</dd>
+                    </div>
+                    {pay.rows.map((r, i) => (
+                      <div key={r.id} className="flex justify-between gap-3">
+                        <dt>{rowLabel(r)}</dt>
+                        <dd className="num">{formatYuan(pay.rowCents[i] ?? 0)}</dd>
+                      </div>
+                    ))}
+                    {change > 0 && (
+                      <div className="flex justify-between gap-3 font-bold text-ink" data-testid="settle-change">
+                        <dt>找零</dt>
+                        <dd className="num">{formatYuan(change)}</dd>
+                      </div>
+                    )}
+                  </dl>
+                  <p className="mt-1.5 text-[12px] text-ink-3">
+                    <Kbd>Enter</Kbd> 结清 · <Kbd>Esc</Kbd> 回去改收款
+                  </p>
+                </div>
+              )}
+              {pay.rows.length > 0 && !reviewing && (
                 <p className="mb-2 flex flex-wrap items-center gap-x-2 text-[12.5px] text-ink-3" data-testid="pay-got">
                   已收：
                   {pay.rows.map((r, i) => (
@@ -507,13 +540,15 @@ export function CashierDeskCheckout({
                 <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={payGo} disabled={op.busy} data-testid="pay-go">
                   {op.busy
                     ? '正在结账…'
-                    : payRemain <= 0 && (pay.rows.length > 0 || due === 0)
-                      ? `确认结账 ${dueShown !== null ? formatYuan(dueShown) : ''}`
-                      : payMethod.id === 'cash' && payTyped !== null && payTyped > payRemain
-                        ? `人民币现金 收 ${formatYuan(payTyped)} · 找零 ${formatYuan(payTyped - payRemain)}`
-                        : payMethod.id === 'wechat' || payMethod.id === 'alipay'
-                          ? `${payMethod.label} 到账登记 ${formatYuan(payThis)}`
-                          : `${payMethod.label} 收 ${formatYuan(payThis)}`}{' '}
+                    : reviewing
+                      ? `结清 ${dueShown !== null ? formatYuan(dueShown) : ''}`
+                      : payRemain <= 0 && (pay.rows.length > 0 || due === 0)
+                        ? `确认结账 ${dueShown !== null ? formatYuan(dueShown) : ''}`
+                        : payMethod.id === 'cash' && payTyped !== null && payTyped > payRemain
+                          ? `人民币现金 收 ${formatYuan(payTyped)} · 找零 ${formatYuan(payTyped - payRemain)}`
+                          : payMethod.id === 'wechat' || payMethod.id === 'alipay'
+                            ? `${payMethod.label} 到账登记 ${formatYuan(payThis)}`
+                            : `${payMethod.label} 收 ${formatYuan(payThis)}`}{' '}
                   <Kbd>Enter</Kbd>
                 </Button>
               )}
@@ -544,6 +579,12 @@ export function CashierDeskCheckout({
             )}
           </div>
           {v && open && serviceFee && <ServiceFeeNote fee={serviceFee} />}
+          {/* 押着押金、预付的：写清这次还要补多少、退多少（CX08） */}
+          {v && open && dueShown !== null && depositOffset > 0 && (
+            <p className="mb-2 text-right text-[13px] font-bold text-lake" data-testid="checkout-delta">
+              {settleDeltaNote(dueShown, depositOffset)}
+            </p>
+          )}
           {block && v && open && <p className="mb-2 text-[12.5px] font-semibold text-clay">{block}</p>}
           {v && !open && viewCheckout ? (
             <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={viewCheckout} data-testid="checkout-view">
