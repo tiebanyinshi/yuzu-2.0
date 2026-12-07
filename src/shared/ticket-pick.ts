@@ -13,9 +13,12 @@
 //   · 不自动判定的（auto = false：入场选了免票、自定义的这类不参与的票种，或升级前就按老规矩在入口收过餐的）：
 //     只按入场选的票种算；meals 只放随门票结的那几餐（在入口已经收过的不放），照这张票含不含算另收。
 //   · 另收的餐（mealAmount）结账时另记一行「随票餐费」（餐饮），不并进门票那一行：服务费、门票打折、团购抵票照旧只按门票（ticketAmount）。
+//   · 12 / 24 小时拆成两种票（店主 2026-12-07，docs/TICKET_PICK.md 第 12 节）：24 小时票哪一张都能用（不满 12 小时也是这个价）；
+//     12 小时票只用在 12 小时以内的那一张——超过 12 小时换成能取的 24 小时票里应收最少的，一种都没有（不自动判定、没有 24 小时的票）
+//     才按两张 12 小时收（ticketTiers 存的 24 小时档）。只补不退时 12 小时票的底价照它的 12 小时价比。
 
 import { MEAL_PERIOD_LABELS, type MealPeriodKey } from './dining-meals';
-import { effectiveSegments, firstSegmentMs, inTicketWindow, nextTicketJumpAt, ticketSegments, ticketTierLabel, ticketWindowText, type TicketWindow } from './checkout';
+import { effectiveSegments, firstSegmentMs, inTicketWindow, nextTicketJumpAt, ticketSegments, ticketTierLabel, ticketWindowText, type TicketHours, type TicketWindow } from './checkout';
 
 const DAY_MS = 24 * 3_600_000;
 
@@ -23,6 +26,8 @@ const DAY_MS = 24 * 3_600_000;
 export interface PickTicketType {
   id: number;
   name: string;
+  /** 12 / 24 小时票（2026-12-07）；null / 不带 = 两档的（升级前的票种、时段票） */
+  hours?: TicketHours | null;
   price12h: number;
   price24h: number;
   meals12h: number;
@@ -78,7 +83,9 @@ export interface PickMealLine {
 export interface PickCard {
   typeId: number;
   name: string;
-  /** 1 = 12 小时档、2 = 24 小时档；夜间票记 1 */
+  /** 这张票是 12 / 24 小时票（2026-12-07）；两档的为 null，升级前记的结账明细没有这一项 */
+  hours?: TicketHours | null;
+  /** 1 = 12 小时档、2 = 24 小时档；夜间票记 1。12 小时票记 2 的是超过 12 小时又没有 24 小时的票可换、按两张收 */
   segments: 1 | 2;
   night: boolean;
   /** 档位价（分） */
@@ -188,7 +195,7 @@ export function cardOf(t: PickTicketType, segments: 1 | 2, night: boolean, meals
   const base = baseOf(t, segments, night);
   return {
     t,
-    card: { typeId: t.id, name: t.name, segments, night, base, meals: lines, amount: base + lines.reduce((n, l) => n + l.price, 0) },
+    card: { typeId: t.id, name: t.name, hours: t.hours ?? null, segments, night, base, meals: lines, amount: base + lines.reduce((n, l) => n + l.price, 0) },
     included: take.size,
     notCovered: lines.filter((l) => l.notCovered).length,
   };
@@ -211,6 +218,19 @@ function cheapest(pool: readonly PickTicketType[], segments: 1 | 2, night: boole
   return scored[0]!;
 }
 
+/** 这一张（按 12 / 24 小时档）能不能用这种票：12 小时票只用在 12 小时档（2026-12-07） */
+const fits = (t: PickTicketType, segments: 1 | 2) => t.hours !== 12 || segments === 1;
+
+/** 卡片上的档：「24 小时票」「12 小时票」「12 小时票 × 2」（12 / 24 小时票），两档的照旧「24 小时档」「12 小时档」 */
+const cardTier = (c: PickCard) =>
+  c.night ? '夜间一口价' : c.hours === 24 ? '24 小时票' : c.hours === 12 ? (c.segments === 2 ? '12 小时票 × 2' : '12 小时票') : c.segments === 2 ? '24 小时档' : '12 小时档';
+
+/** 几张票的档：一样的并成「24 小时票 × 3」，不一样的用「 + 」连 */
+function tiersOf(cards: readonly PickCard[]): string {
+  const labels = cards.map(cardTier);
+  return labels.every((l) => l === labels[0]) && labels.length > 1 ? `${labels[0]} × ${labels.length}` : labels.join(' + ');
+}
+
 /** 夜间票成立：入场在时段里，离场不晚于这一次时段结束 + 宽限 */
 export function nightHolds(w: TicketWindow, checkedInAt: string | Date, end: Date, graceMinutes: number): boolean {
   const inAt = new Date(checkedInAt);
@@ -228,8 +248,9 @@ function compute(input: PickInput) {
   const pool = input.auto ? [input.booked, ...input.candidates.filter((t) => t.id !== input.booked.id)] : [input.booked];
   const holds = (t: PickTicketType) => !!t.window && nightHolds(t.window, inAt, input.end, input.graceMinutes);
   const bookedNight = holds(input.booked);
-  // 只补不退：档位价不比原票便宜的才能取（原票自己总能取）
-  const allowed = (t: PickTicketType, segs: 1 | 2, night: boolean) => !input.floor || t.id === input.booked.id || baseOf(t, segs, night) >= baseOf(input.booked, segs, bookedNight);
+  // 只补不退：档位价不比原票便宜的才能取（原票自己总能取）；原票是 12 小时票的，照它一张的价比（24 小时档是两张的价，不拿来比）
+  const floorOf = (segs: 1 | 2) => (input.booked.hours === 12 && !bookedNight ? input.booked.price12h : baseOf(input.booked, segs, bookedNight));
+  const allowed = (t: PickTicketType, segs: 1 | 2, night: boolean) => !input.floor || t.id === input.booked.id || baseOf(t, segs, night) >= floorOf(segs);
 
   // 按 12 / 24 小时档：时段票不参与（入场选了时段票又过了时段的、不自动判定的，照这张票的 12 / 24 小时档算）
   const days = pool.filter((t) => !t.window);
@@ -248,7 +269,9 @@ function compute(input: PickInput) {
     });
     const ok = dayPool.filter((t) => allowed(t, segs, false));
     if (ok.length < dayPool.length) floored = true;
-    day.push(cheapest(ok.length ? ok : [input.booked], segs, false, own, input));
+    // 12 小时票只用在 12 小时档；能用的一种都没有时（不自动判定、没有 24 小时的票）才按两张 12 小时收
+    const fit = ok.filter((t) => fits(t, segs));
+    day.push(cheapest(fit.length ? fit : ok.length ? ok : [input.booked], segs, false, own, input));
   }
   const dayTotal: Score = {
     amount: day.reduce((n, c) => n + c.card.amount, 0),
@@ -292,7 +315,8 @@ export function pickTicket(input: PickInput): PickedTicket {
   points.sort((a, b) => a - b);
   const after = points.map((at) => ({ at, ...compute({ ...input, end: new Date(at + 1000) }) }));
   const nx = after.find((p) => p.amount !== r.amount) ?? after[0]!;
-  const tierLabel = r.useNight ? '夜间一口价' : sameType ? ticketTierLabel(r.segments) : r.cards.map((c) => (c.segments === 2 ? '24 小时档' : '12 小时档')).join(' + ');
+  const legacy = r.cards.every((c) => !c.hours);
+  const tierLabel = r.useNight ? '夜间一口价' : sameType && legacy ? ticketTierLabel(r.segments) : tiersOf(r.cards);
   return {
     typeId: first.typeId,
     name: sameType ? first.name : r.cards.map((c) => c.name).join(' + '),
@@ -319,14 +343,18 @@ function reasonOf(input: PickInput, r: ReturnType<typeof compute>): string {
   const w = input.booked.window;
   const broken = r.bookedNightBroken && w ? `过了夜间时段（${ticketWindowText(w)}）还没走，不算夜间票` : '';
   const extraOf = (cards: readonly PickCard[]) => cards.flatMap((c) => c.meals.filter((m) => !m.included).map((m) => m.period));
+  // 12 小时票超过 12 小时（2026-12-07）：换成了 24 小时的票，或没有能换的、按两张 12 小时收
+  const twice = r.cards.some((c) => c.hours === 12 && c.segments === 2);
+  const over12 = !r.useNight && input.booked.hours === 12 && r.cards.some((c) => c.segments === 2);
   if (!input.auto) {
     const extra = extraOf(r.cards);
-    const tail = extra.length ? `；另收${labels(extra)}` : '';
+    const tail = (twice ? '；超过 12 小时，按两张 12 小时算' : '') + (extra.length ? `；另收${labels(extra)}` : '');
     if (r.useNight && w) return `入场、离场都在夜间时段（${ticketWindowText(w)}），按「${input.booked.name}」一口价${tail}`;
     return (broken ? `${broken}，按「${input.booked.name}」的 12 / 24 小时档算` : `按入场选的「${input.booked.name}」算（不参与自动判定）`) + tail;
   }
   const parts: string[] = [];
   if (broken) parts.push(broken);
+  if (over12) parts.push(twice ? `超过 12 小时，没有能换的 24 小时票，「${input.booked.name}」按两张 12 小时算` : `超过 12 小时，「${input.booked.name}」是 12 小时票，换成 24 小时的票`);
   const ate = r.meals.length ? `吃了${labels(r.meals.map((m) => m.period))}` : '没吃餐';
   if (r.cards.length > 1) {
     parts.push(`在店超过 24 小时，每 24 小时一张：${r.cards.map((c, i) => `第 ${i + 1} 张「${c.name}」`).join('、')}（各按那一段吃的餐）`);

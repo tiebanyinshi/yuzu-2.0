@@ -6,7 +6,7 @@
 //   · 随门票结的餐：进餐登记 kind = ticket、那一行没作废的；
 //   · 只补不退（floor）：团队预订来的（同行组按团队预订建的），或登记了抵门票的团购券（收款前登记着的）。
 
-import { isFreeTicket, ticketWindowOf, type TicketWindow } from '@shared/checkout';
+import { isFreeTicket, ticketWindowOf, type TicketHours, type TicketWindow } from '@shared/checkout';
 import type { MealPeriodKey } from '@shared/dining-meals';
 import { pickTicket, type PickedTicket, type PickPeriods, type PickTicketType, type TicketPickView } from '@shared/ticket-pick';
 import type { Db } from '../../db';
@@ -15,6 +15,7 @@ import { loadDiningRules } from '../dining';
 interface TypeRow {
   id: number;
   name: string;
+  hours: TicketHours | null;
   price12h: number;
   price24h: number;
   meals12h: number;
@@ -50,6 +51,7 @@ export interface TicketPickContext {
 const toType = (t: TypeRow, window: TicketWindow | null): PickTicketType => ({
   id: Number(t.id),
   name: t.name,
+  hours: t.hours === null ? null : (Number(t.hours) as TicketHours),
   price12h: Number(t.price12h),
   price24h: Number(t.price24h),
   meals12h: Number(t.meals12h),
@@ -64,7 +66,7 @@ const toType = (t: TypeRow, window: TicketWindow | null): PickTicketType => ({
 export async function loadTicketPick(db: Db, visitIds: number[], timeZone: string): Promise<TicketPickContext> {
   const ids = [...new Set(visitIds.map(Number))];
   const types = await db<TypeRow[]>`
-    SELECT id, name, price_12h, price_24h, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, sort_order, active, auto_pick
+    SELECT id, name, hours, price_12h, price_24h, meals_12h, meals_24h, meal_periods, meal_prices, window_start, window_end, sort_order, active, auto_pick
     FROM ticket_types ORDER BY sort_order, id`;
   const rules = await loadDiningRules(db);
   const periods: PickPeriods = {};
@@ -105,7 +107,7 @@ export function isAutoPick(ctx: TicketPickContext, v: Pick<PickVisit, 'id' | 'ti
 export function pickVisitTicket(ctx: TicketPickContext, v: PickVisit, end: Date, graceMinutes: number, segmentsDelta = v.ticketSegmentsDelta): PickedTicket | null {
   if (v.ticketTypeId === null || v.price12h === null || v.price24h === null) return null;
   const row = ctx.types.get(Number(v.ticketTypeId));
-  // 入场选的票种：票价用接待时留存的，含餐、时段等用票种现在的设置（与原来一样）
+  // 入场选的票种：票价用接待时留存的，含餐、时段、时长等用票种现在的设置（与原来一样）
   const booked: PickTicketType = row
     ? { ...toType(row, ticketWindowOf(row, ctx.timeZone)), name: v.ticketName ?? row.name, price12h: Number(v.price12h), price24h: Number(v.price24h) }
     : {
