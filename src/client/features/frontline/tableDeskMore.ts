@@ -154,7 +154,7 @@ export async function moreFlow(
     if (!s.mergedInto && !ctx.subs.length) {
       if (s.lineCount === 0) add('撤台', '开错台、还没点菜时用（原因必填）', () => cancelFlow(c, t));
       // 餐厅第 4 批（ZB28）：包房（后台挂了房型的桌）的转挂账叫「结单」，结单以后包房待清台
-      else if (!buffet && t.roomTypeId) add('结单', '用完餐：包房变待清台，账单到收银台结（有没上的菜先上或退掉）', () => roomCloseFlow(c, t));
+      else if (!buffet && t.roomTypeId) add('结单', '用完餐：包房变待清台，账单到收银台结（有没上的菜先上或退掉）', () => roomCloseFlow(c, t, ctx.pending));
       else if (!buffet) add('转挂账', '低消没结清、之后跟进的：单子挂起，桌台空出来', () => parkFlow(c, t));
     }
     if (!ctx.tablesOff) add('拼台', '另一拨客人坐这张桌，另开一张单', () => shareFlow(c, t));

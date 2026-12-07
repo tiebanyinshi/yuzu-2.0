@@ -853,7 +853,7 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.25）', (
       const t = (await getJson<TablesAdmin>(page, '/api/admin/dining/tables')).tables.find((x) => x.name === C2)!;
       await send(page, 'put', `/api/admin/dining/tables/${t.id}`, { name: t.name, area: t.area, seats: t.seats, sortOrder: t.sortOrder, active: true, minSpend: 0, roomTypeId });
       const s = await openVia(page, C2);
-      await orderVia(page, s.id, dish);
+      await orderVia(page, s.id, dish, 2);
       await page.goto(NEW_URL);
       const ask = page.getByTestId('tables-ask');
       const recent = page.getByTestId('tables-recent');
@@ -871,23 +871,39 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.25）', (
       await expect(panel.getByRole('button', { name: /^\d\s*结单/ })).toBeVisible();
       await expect(panel.getByRole('button', { name: /转挂账/ })).toHaveCount(0);
       await panel.getByRole('button', { name: /^\d\s*结单/ }).click();
-      await expect(page.getByText(`${C2} 还有 1 份菜没上，先不能结单`).first()).toBeVisible();
+      await expect(page.getByText(`${C2} 还有 2 份菜没上，先不能结单`).first()).toBeVisible();
       expect((await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`)).parkKind ?? 'park').toBe('park');
 
-      // 厨房出餐、上桌以后结单：包房待清台（餐饮规则「结账后待清台」关着的直接空闲），单子在挂账中标「已结单」
-      for (const k of (await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`)).pending) {
-        for (const action of ['start', 'done', 'serve']) await send(page, 'post', `/api/kitchen/items/${k.id}/${action}`, {});
-      }
+      // 先上一份，再用正常 F8 入口核对包房余量。仍停在提示，不发结单请求。
+      const sessionPath = `/api/dining/tables/sessions/${s.id}`;
+      const [item] = (await getJson<TableSessionDetail>(page, sessionPath)).pending;
+      for (const action of ['start', 'done']) await send(page, 'post', `/api/kitchen/items/${item!.id}/${action}`, {});
+      await send(page, 'post', `/api/kitchen/items/${item!.id}/serve`, { from: 'done', quantity: 1, servedQty: 0 });
+      await expect(line).toContainText('已上 1/2', { timeout: 25_000 });
+      let closeRequests = 0;
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && request.url().endsWith(`${sessionPath}/room-close`)) closeRequests += 1;
+      });
+      await more(page, /^\d\s*结单/);
+      await expect(page.getByText(`${C2} 还有 1 份菜没上，先不能结单`).first()).toBeVisible();
+      expect(closeRequests).toBe(0);
+      expect(await getJson<TableSessionDetail>(page, sessionPath)).toMatchObject({ status: 'open', parkKind: 'park', amount: dish.price * 2 });
+
+      // 全上齐后正常结单。包房待清台，单子在挂账中标「已结单」。
+      await send(page, 'post', `/api/kitchen/items/${item!.id}/serve`, { from: 'done', quantity: 1, servedQty: 1 });
+      await page.reload();
+      await expect(page.getByTestId(`tables-tile-${C2}`)).toContainText('上齐了', { timeout: 25_000 });
+      await typeEnter(page, C2);
       await expect(line).toContainText('已上', { timeout: 25_000 });
       await more(page, /^\d\s*结单/);
-      await expect(ask).toContainText(`结单 · ${C2} · ${formatYuan(dish.price)}`);
+      await expect(ask).toContainText(`结单 · ${C2} · ${formatYuan(dish.price * 2)}`);
       await page.keyboard.press('1');
       await expect(recent).toContainText(`${C2} 已结单，包房待清台`);
       await expect(page.getByTestId(`tables-tile-${C2}`)).toHaveAttribute('data-state', /^(dirty|free)$/, { timeout: 15_000 });
       expect(await sessionOf(page, C2)).toBeNull();
       const row = page.getByTestId(`tables-parked-${s.sessionNo}`);
       await expect(row).toBeVisible({ timeout: 15_000 });
-      await expect(row).toContainText(formatYuan(dish.price));
+      await expect(row).toContainText(formatYuan(dish.price * 2));
       await expect(page.getByTestId(`tables-parked-closed-${s.sessionNo}`)).toHaveText('已结单');
       expect(await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`)).toMatchObject({ status: 'open', parkKind: 'close' });
 
