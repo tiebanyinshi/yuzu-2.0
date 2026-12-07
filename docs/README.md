@@ -440,6 +440,7 @@
 - [`releases/v8.4.17.md`](releases/v8.4.17.md)：v8.4.17 · 成本卡系统第二批：原料价格浮动、供应链换价、按现价重算
 - [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
+- [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
 - [`releases/v8.4.7.md`](releases/v8.4.7.md)：v8.4.7 · 后厨完善第二步：损耗快记、备菜到期倒计时
 - [`releases/v8.4.8.md`](releases/v8.4.8.md)：v8.4.8 · 员工小程序 1.17.0：头像、会话置顶 / 免打扰 / 删除、引用回复、个人资料（CH1–CH7）
 

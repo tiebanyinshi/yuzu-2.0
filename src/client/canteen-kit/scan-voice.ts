@@ -17,6 +17,13 @@ export const SCAN_VOICE = {
   // 门口终端刷脸（8.3.87）：认出来、认不出（请扫码）
   faceOk: '刷脸成功，可以开饭！',
   faceMiss: '没认出来，请扫饭卡码！',
+  // 门口终端自动刷脸分情况播报（店主 2026-12-07 FV25：不念员工名字）：没看清、画面晃、不止一个人时提醒一句再认一次；
+  // 刷脸用不了（连不上、忙不过来）、发出去没收到结果时请先扫码
+  faceLook: '请正对镜头，摘下口罩。',
+  faceSteady: '请站稳别动。',
+  faceOne: '请一个一个来。',
+  faceDown: '刷脸暂时用不了，请扫饭卡码！',
+  faceUncertain: '没收到结果，请先扫饭卡码！',
 } as const;
 export type ScanVoiceKey = keyof typeof SCAN_VOICE;
 
@@ -56,3 +63,25 @@ const RECORDED = import.meta.glob('./scan-voice/*.{mp3,m4a,ogg,wav}', { eager: t
 export const SCAN_VOICE_RECORDED: readonly (string | undefined)[] = SCAN_VOICE_KEYS.map(
   (k) => Object.entries(RECORDED).find(([path]) => path.endsWith(`/${k}.mp3`) || new RegExp(`/${k}\\.(m4a|ogg|wav)$`).test(path))?.[1],
 );
+
+/** 刷脸没认出来的原因（与 @shared/canteen-terminal 的 CanteenFaceMiss 同一组） */
+type FaceMissReason = 'no_face' | 'many_faces' | 'unsteady' | 'unreadable' | 'no_match' | 'ambiguous';
+/** 能照着改的几种：提醒一句，再认一次 */
+const FACE_GUIDE: Partial<Record<FaceMissReason, ScanVoiceKey>> = { no_face: 'faceLook', unsteady: 'faceSteady', many_faces: 'faceOne' };
+
+/**
+ * 刷脸没认出来念哪一句（店主 2026-12-07 FV22 改、FV25）：
+ * retry 自动刷脸还要再认一次——能照着改的提醒一句（请正对镜头……），别的不出声，免得没认完就叫人去扫码；
+ * final 自动刷脸认完了还是认不出——「没认出来，请扫饭卡码」；
+ * manual 手动点的——能照着改的提醒一句（再点一次），别的请扫码
+ */
+export function faceMissVoice(reason: FaceMissReason, phase: 'retry' | 'final' | 'manual'): ScanVoiceKey | null {
+  if (phase === 'final') return 'faceMiss';
+  return FACE_GUIDE[reason] ?? (phase === 'manual' ? 'faceMiss' : null);
+}
+
+/** 刷脸被门店系统拒绝（不是认不出）念哪一句：不在开饭时间；这个人刚停用或撤回了同意（当认不出）；别的都是刷脸暂时用不了 */
+export function faceErrorVoice(code: string): ScanVoiceKey {
+  if (code === 'NOT_MEAL_TIME') return 'closed';
+  return code === 'FACE_CHANGED' ? 'faceMiss' : 'faceDown';
+}

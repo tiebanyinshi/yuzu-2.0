@@ -9,11 +9,11 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CheckCircle2, CircleAlert, Clock3, ScanLine, Volume2, VolumeX } from 'lucide-react';
-import { MEAL_LABELS, mealWindowText, type CanteenCheckinRow, type CheckinResult } from '@shared/canteen';
+import { MEAL_LABELS, mealWindowText, validMealWindow, type CanteenCheckinRow, type CheckinResult, type MealWindow } from '@shared/canteen';
 import { CANTEEN_FACE_AUTO, normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenFaceAbandon, type CanteenFaceResult, type CanteenTerminalMe } from '@shared/canteen-terminal';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { cn, uuid } from '../../lib/utils';
-import { SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../canteen-kit/scan-voice';
+import { faceErrorVoice, faceMissVoice, SCAN_VOICE_LINES, SCAN_VOICE_PREF, SCAN_VOICE_RECORDED, scanVoiceIndex, scanVoiceKey, type ScanVoiceKey } from '../../canteen-kit/scan-voice';
 import { useScannerHead } from '../../canteen-kit/scanner-head';
 import { useYuzuVoice } from '../../canteen-kit/voice';
 import { FacePanel, type FaceOutcome, type FaceShown } from './FacePanel';
@@ -329,6 +329,17 @@ export function faceQuiet(status: 'ok' | 'already', auto: boolean, lastAt: numbe
   return auto && status === 'already' && lastAt !== undefined && now - lastAt < CANTEEN_FACE_AUTO.quietMs;
 }
 
+/**
+ * 不在开饭时间时刷脸那一块写的字（纯函数，用例里核对）：带上下一餐几点开始，例如「现在不是开饭时间 · 下一餐 午餐 10:30 开始」。
+ * minute 是终端本机的「一天里第几分钟」（终端就在店里）；没有开着的开饭时间只写前半句
+ */
+export function closedTextOf(meals: readonly MealWindow[], minute: number): string {
+  const start = (w: MealWindow) => Number(w.start.slice(0, 2)) * 60 + Number(w.start.slice(3, 5));
+  const on = meals.filter((w) => w.enabled && validMealWindow(w)).sort((a, b) => start(a) - start(b));
+  const next = on.find((w) => start(w) > minute) ?? on[0];
+  return next ? `现在不是开饭时间 · 下一餐 ${MEAL_LABELS[next.meal]} ${next.start} 开始` : '现在不是开饭时间';
+}
+
 function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUnpaired: () => void; onRefresh: () => void }) {
   const [entries, setEntries] = useState<ScanEntry[]>(() => [...readPending().map(pendingEntry), ...readFacePending().map((p) => facePendingEntry(p)), ...me.recent.map(fromRow)]);
   const [faceBusy, setFaceBusy] = useState(false);
@@ -417,10 +428,9 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     const key = `f${p.clientKey}`;
     if (!writeFacePending([...readFacePending(), p])) {
       const message = '这台终端存不了数据，不能刷脸：请扫饭卡码';
-      if (!auto) {
-        put(entryOf({ error: { code: 'STORAGE', message } }, p.at));
-        say('faceMiss');
-      }
+      if (!auto) put(entryOf({ error: { code: 'STORAGE', message } }, p.at));
+      // 自动的出错以后歇一阵（errorPauseMs）才再认，所以只念这一次
+      say('faceDown');
       return { kind: 'error', shown: { tone: 'error', text: message } };
     }
     setFaceBusy(true);
@@ -430,11 +440,12 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
       writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
       const shown = faceShownOf(result);
       if (result.status === 'unrecognized') {
+        // 自动的不进名单；念哪一句由刷脸那一块按「还认不认」定（faceMissVoice）
         if (!auto) {
           put(faceEntryOf(result, p.at, key));
-          say('faceMiss');
+          say(faceMissVoice(result.reason, 'manual') ?? 'faceMiss');
         }
-        return { kind: 'miss', shown };
+        return { kind: 'miss', shown, reason: result.reason };
       }
       const now = Date.now();
       const quiet = faceQuiet(result.status, auto, seen.current.get(result.checkin.employeeId), now);
@@ -448,7 +459,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
     } catch (e) {
       if (e instanceof UncertainError) {
         put(facePendingEntry(p));
-        say('faceMiss');
+        say('faceUncertain');
         return { kind: 'error', shown: { tone: 'error', text: '刷脸没收到回复：请先扫饭卡码' } };
       }
       writeFacePending(readFacePending().filter((x) => x.clientKey !== p.clientKey));
@@ -457,10 +468,9 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
         return { kind: 'error', shown: null };
       }
       const err = e instanceof ApiError ? { code: e.code, message: e.message } : { code: 'NETWORK', message: errorMessage(e) };
-      if (!auto) {
-        put({ ...entryOf({ error: err }, p.at), key, sub: '刷脸没登记上' });
-        say(err.code === 'NOT_MEAL_TIME' ? 'closed' : 'faceMiss');
-      }
+      if (!auto) put({ ...entryOf({ error: err }, p.at), key, sub: '刷脸没登记上' });
+      // 自动的也念（店主 2026-12-07）：出错以后歇一阵才再认，不会一直念
+      say(faceErrorVoice(err.code));
       return { kind: 'error', shown: { tone: 'error', text: err.message } };
     } finally {
       // 回复到了（或确定没收到）：结果待确认的那笔从这里起交给定时核对去作废
@@ -568,7 +578,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
 
       {voice.on && voice.blocked && (
         <p className="shrink-0 bg-yuzu-soft py-3 text-center text-[20px] font-semibold" data-testid="terminal-sound-hint">
-          点一下屏幕，柚子才能播报扫码结果
+          点一下屏幕，打开语音播报（扫码、刷脸的结果才会念出来）
         </p>
       )}
 
@@ -601,7 +611,7 @@ function ScanScreen({ me, onUnpaired, onRefresh }: { me: CanteenTerminalMe; onUn
             </>
           )}
         </main>
-        {me.face && <FacePanel busy={faceBusy} open={!!current} onFrames={recordFace} />}
+        {me.face && <FacePanel busy={faceBusy} open={!!current} closedText={closedTextOf(me.meals, new Date(now).getHours() * 60 + new Date(now).getMinutes())} onFrames={recordFace} onSay={say} />}
       </div>
     </div>
   );
