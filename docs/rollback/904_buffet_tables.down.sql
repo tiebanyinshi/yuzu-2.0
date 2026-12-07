@@ -36,6 +36,8 @@ ALTER TABLE emenu_orders DROP CONSTRAINT emenu_orders_owner_check;
 ALTER TABLE emenu_orders DROP CONSTRAINT emenu_orders_table_session_id_fkey;
 ALTER TABLE emenu_orders DROP COLUMN table_session_id;
 ALTER TABLE emenu_orders ALTER COLUMN visit_id SET NOT NULL;
+-- visit_id 是 904 以前就有的列，904 给它加的注释要还原成没有（drop 掉的列注释跟着没了）
+COMMENT ON COLUMN emenu_orders.visit_id IS NULL;
 ALTER TABLE table_sessions DROP CONSTRAINT table_sessions_kind_check;
 ALTER TABLE table_sessions DROP COLUMN kind;
 DELETE FROM schema_migrations WHERE version = '904_buffet_tables.sql';
