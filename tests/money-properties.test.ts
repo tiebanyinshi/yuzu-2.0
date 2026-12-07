@@ -7,6 +7,7 @@ import { discountAmountOf } from '../src/shared/bill-adjust';
 import { priceTicket, TICKET_SEGMENT_MS, ticketPrice, ticketSegments } from '../src/shared/checkout';
 import { DEDUCTION_RULES, splitDeduction, type DeductionRule } from '../src/shared/deduction';
 import type { PriceTier } from '../src/shared/catalog';
+import { checkoutServiceFee, serviceFeeOf } from '../src/shared/frontdesk-billing';
 import { allocate } from '../src/shared/govflow-hr';
 import { quotaCover, type GroupQuotaLine, type QuotaCharge } from '../src/shared/group-reception';
 import { allocateRefund, attributeBalance, refundBonus, type RefundSourceRow } from '../src/shared/member-refunds';
@@ -517,6 +518,43 @@ describe('团队套餐清单的分账（src/shared/group-reception.ts quotaCover
       const [m] = quotaCover(quota, [{ kind: 'item', refId: 1, tier: 'premium', quantity, amount }]);
       expect(m).toBeLessThanOrEqual(unitCents * Math.min(qty, quantity));
       expect(m).toBeLessThanOrEqual(amount);
+    });
+  });
+});
+
+describe('手牌结账的服务费（src/shared/frontdesk-billing.ts checkoutServiceFee，店主 2026-12-07 CX03 一律折后）', () => {
+  const bases = fc.array(fc.integer({ min: 0, max: 10_000_000 }), { minLength: 1, maxLength: 8 });
+  const bp = fc.integer({ min: 0, max: 3000 });
+  const benefit = fc.integer({ min: 0, max: 100_000_000 });
+
+  it('分到各人的加起来正好是合计；都是非负整数分；合计 = (基数合计 − 优惠) × 比例，优惠超过基数时为 0', () => {
+    forAll([bases, bp, benefit], (bs, rate, off) => {
+      const plan = { bp: rate, visits: bs.map((base, i) => ({ visitId: i + 1, base })) };
+      const f = checkoutServiceFee(plan, [{ method: 'member_discount', amount: off }]);
+      expect(isCents(f.amount)).toBe(true);
+      expect(f.amount).toBe(serviceFeeOf(Math.max(0, sum(bs) - off), rate));
+      expect(sum([...f.byVisit.values()])).toBe(f.amount);
+      for (const [id, cents] of f.byVisit) {
+        expect(isCents(cents)).toBe(true);
+        // 基数是 0 的客人分不到
+        expect(bs[id - 1]).toBeGreaterThan(0);
+      }
+    });
+  });
+
+  it('优惠越多服务费不会越多；不算优惠的收款（现金、储值、挂账）不影响服务费', () => {
+    forAll([bases, bp, benefit, benefit], (bs, rate, a, b) => {
+      const plan = { bp: rate, visits: bs.map((base, i) => ({ visitId: i + 1, base })) };
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      expect(checkoutServiceFee(plan, [{ method: 'discount', amount: hi }]).amount).toBeLessThanOrEqual(checkoutServiceFee(plan, [{ method: 'discount', amount: lo }]).amount);
+      expect(
+        checkoutServiceFee(plan, [
+          { method: 'cash', amount: a },
+          { method: 'wallet', amount: b },
+          { method: 'on_account', amount: a },
+        ]).amount,
+      ).toBe(checkoutServiceFee(plan, []).amount);
     });
   });
 });

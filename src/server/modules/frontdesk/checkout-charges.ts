@@ -1,14 +1,15 @@
 // 手牌结账的服务费与自动抹零（门店需求 1205-00「服务费 10%：全场消费加 10%」、1205-18「开启后所有账单自动抹零」）：
 // 结账核对（checkout-preview.ts）、结账（checkout.ts）、反结账（checkout-void.ts）共用；算法在 @shared/frontdesk-billing，页面也用它。
 //   · 服务费：每位客人一行「服务费 10%」（charge_kind service_fee，与结账共用操作编号），在门票挂上账单的同一处挂；算进应收，
-//     不进会员折扣、券、次卡的明细（coupon-checkout.ts couponLines 排除），部门营业额快照里归「其他」；
+//     不进会员折扣、券、次卡的明细（coupon-checkout.ts couponLines 排除），部门营业额快照里归「其他」。店主 2026-12-07 CX01–CX03：
+//     一律折后——收款里的会员折扣、券、次卡、团购券、优惠 / 整单打折都先扣，再乘比例（@shared/frontdesk-billing checkoutServiceFee）；
 //   · 自动抹零：会员折扣、券、次卡、团购券都记好以后，记成那一行的自动折扣（规则 round_off、档 auto、没有授权人），
 //     随单项打折一起进「单项折扣」那一笔（报表、日结算优惠）；反结账撤下、服务费那一行作废，重新结账按那时重算。
 //   · 随票餐费（1206-07，charge_kind meal_extra）：按实际定票种以后票里没含、另收的餐，结账时每位客人一行（餐饮），与服务费一样随结账挂、
 //     反结账作废；算服务费（全场消费加 10%，与原来入口照价收的餐一样），不进会员折扣、券、次卡的明细（couponLines 排除，核对时它还没挂上）。
 // 都在结账已有的锁里（班次 → 同行组 → 来访 → 账单）读写，不另加锁（docs/LOCKING.md 第 1 节）。
 
-import { checkoutRoundOff, serviceFeeOf, type RoundOffCandidate, type RoundOffMode, type RoundOffPlan } from '@shared/frontdesk-billing';
+import { checkoutRoundOff, visitFeeBase, withServiceFees, type RoundOffCandidate, type RoundOffMode, type RoundOffPlan, type ServiceFeePlan } from '@shared/frontdesk-billing';
 import { formatYuan } from '@shared/money';
 import { serviceFeeText } from '@shared/table-charges';
 import type { Db, Tx } from '../../db';
@@ -22,12 +23,11 @@ import { insertAutoDiscount } from './line-discounts';
 const LOST_TAG_LINE = '手牌丢失赔偿%';
 
 /**
- * 每位客人的服务费：已挂的明细（扣掉单项打折；服务费、丢牌赔偿不算）+ 门票（扣掉门票打折）+ 房费 + 随票餐费（1206-07，结账时才挂），乘比例。
- * 比例为 0（默认）时不查库、一个都没有
+ * 服务费的算法输入：每位客人的计费基数 = 已挂的明细（扣掉单项打折；服务费、丢牌赔偿不算）+ 门票（扣掉门票打折）+ 房费 + 随票餐费
+ * （1206-07，结账时才挂）。收款里的优惠由 checkoutServiceFee 再扣（CX03）。比例为 0（默认）时不查库、visits 为空
  */
-export async function serviceFeesOf(db: Db, bp: number, visits: { visitId: number; billId: number; ticketNet: number; roomFee: number; mealExtra?: number }[]): Promise<Map<number, number>> {
-  const out = new Map<number, number>();
-  if (bp <= 0 || visits.length === 0) return out;
+export async function serviceFeePlanOf(db: Db, bp: number, visits: { visitId: number; billId: number; ticketNet: number; roomFee: number; mealExtra?: number }[]): Promise<ServiceFeePlan> {
+  if (bp <= 0 || visits.length === 0) return { bp: Math.max(0, bp), visits: [] };
   const rows = await db<{ billId: number; net: number }[]>`
     SELECT l.bill_id, sum(l.amount - coalesce((SELECT d.list_amount - d.final_amount FROM bill_line_discounts d
                                                WHERE d.line_id = l.id AND d.status = 'active' ORDER BY d.id DESC LIMIT 1), 0))::bigint AS net
@@ -37,22 +37,24 @@ export async function serviceFeesOf(db: Db, bp: number, visits: { visitId: numbe
       AND NOT (l.source = 'other' AND l.item_id IS NULL AND l.name LIKE ${LOST_TAG_LINE})
     GROUP BY l.bill_id`;
   const net = new Map(rows.map((r) => [Number(r.billId), Number(r.net)]));
-  for (const v of visits) {
-    const fee = serviceFeeOf((net.get(Number(v.billId)) ?? 0) + v.ticketNet + v.roomFee + (v.mealExtra ?? 0), bp);
-    if (fee > 0) out.set(Number(v.visitId), fee);
-  }
-  return out;
+  return {
+    bp,
+    visits: visits.map((v) => ({
+      visitId: Number(v.visitId),
+      base: visitFeeBase({ lineNet: net.get(Number(v.billId)) ?? 0, ticketNet: v.ticketNet, roomFee: v.roomFee, mealExtra: v.mealExtra ?? 0 }),
+    })),
+  };
 }
 
-/** 结账时的服务费：按结账这一刻的门票（门票打折以后）与房费，与结账核对同一个算法 */
-export async function checkoutServiceFees(
+/** 结账时的服务费基数：按结账这一刻的门票（门票打折以后）与房费，与结账核对同一个算法 */
+export async function checkoutServiceFeePlan(
   db: Db,
   bp: number,
   priced: { id: number; billId: number; ticket: { amount: number }; pick?: { mealAmount: number } }[],
   ticketDiscounts: Map<number, { discount: number }>,
   roomFees: { visitId: number; quote: { amount: number } }[],
-): Promise<Map<number, number>> {
-  return serviceFeesOf(
+): Promise<ServiceFeePlan> {
+  return serviceFeePlanOf(
     db,
     bp,
     priced.map((r) => ({
@@ -69,18 +71,18 @@ export async function checkoutServiceFees(
  * 自动抹零能记在哪几行（结账核对给页面、结账时再按同样的算一遍）：已挂的明细里会员折扣、券、次卡能用到的那些（没打过折、没被团购券抵掉），
  * 结账时挂上的门票（没打折、没被团购券抵掉的；ticket 为 0 = 不算），服务费那一行。不抹零时不查库
  */
-export async function roundOffPlanOf(db: Db, mode: RoundOffMode, billIds: number[], visits: { visitId: number; ticket: number; fee: number }[]): Promise<RoundOffPlan> {
+export async function roundOffPlanOf(db: Db, mode: RoundOffMode, billIds: number[], visits: { visitId: number; ticket: number }[], fees = new Map<number, number>()): Promise<RoundOffPlan> {
   if (mode === 'none') return { mode, candidates: [] };
   const lines = await couponLines(db, billIds);
   const candidates: RoundOffCandidate[] = [
     ...lines.filter((l) => l.amount > 0).map((l) => ({ ref: `line:${l.id}`, amount: Number(l.amount), coverable: true })),
     ...visits.filter((v) => v.ticket > 0).map((v) => ({ ref: `ticket:${v.visitId}`, amount: v.ticket, coverable: true })),
-    ...visits.filter((v) => v.fee > 0).map((v) => ({ ref: `fee:${v.visitId}`, amount: v.fee, coverable: false })),
   ];
-  return { mode, candidates };
+  // 服务费那几行（CX03 按收款里的优惠算，结账核对时还不知道）：页面与结账都按这次的服务费用 withServiceFees 补上
+  return withServiceFees({ mode, candidates }, fees) ?? { mode, candidates };
 }
 
-/** 结账时这次抹掉多少、记在哪一行（在挂门票、服务费之前算，与结账核对时账单的样子一致） */
+/** 结账时这次抹掉多少、记在哪一行（在挂门票、服务费之前算，与结账核对时账单的样子一致；serviceFees 是这次按收款算出的各人服务费） */
 export async function checkoutRoundOffOf(
   db: Db,
   mode: RoundOffMode,
@@ -103,8 +105,9 @@ export async function checkoutRoundOffOf(
     a.priced.map((r) => {
       const id = Number(r.id);
       const coverable = !a.ticketDiscounts.has(id) && !holds.some((h) => h.coverTicket && h.visitId === id);
-      return { visitId: id, ticket: coverable ? r.ticket.amount : 0, fee: a.serviceFees.get(id) ?? 0 };
+      return { visitId: id, ticket: coverable ? r.ticket.amount : 0 };
     }),
+    a.serviceFees,
   );
   return checkoutRoundOff(a.due, a.payments, plan);
 }

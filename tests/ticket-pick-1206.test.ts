@@ -4,6 +4,7 @@
 //   · 反结账作废随票餐费；满 24 小时另起一张；这次来访以前按老规矩收过餐的不参与。
 // 拦的是：入口还在拦「不单独卖」的餐；结账核对与入账不是一个数；随票餐费没记账、没进服务费、反结账没作废；24 小时以后没分张。
 
+import { checkoutServiceFee } from '../src/shared/frontdesk-billing';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { businessDateOf, businessDayStart } from '../src/shared/business-date';
@@ -41,8 +42,10 @@ const eat = async (g: { id: number; tagCode: string }, at: Date) => {
 };
 const settle = async (id: number, at: Date) => {
   const p = await previewCheckout(deps, [id], at);
-  const due = p.totalAmount - (p.lineDiscountAmount ?? 0);
-  return checkout(deps, { clientKey: randomUUID(), visitIds: [id], expectedTotal: p.totalAmount, payments: [{ method: 'cash', amount: due }] }, { actor: owner, at });
+  // 服务费按收款里的优惠扣完以后算（CX03）：这里只收现金，不扣
+  const fee = checkoutServiceFee(p.serviceFee, []).amount;
+  const due = p.totalAmount + fee - (p.lineDiscountAmount ?? 0);
+  return checkout(deps, { clientKey: randomUUID(), visitIds: [id], expectedTotal: p.totalAmount + fee, payments: [{ method: 'cash', amount: due }] }, { actor: owner, at });
 };
 const linesOf = (id: number) =>
   ctx.sql<{ name: string; amount: number; source: string; chargeKind: string | null; status: string; ticketTypeId: number | null }[]>`
@@ -112,7 +115,7 @@ describe('餐厅入口不拦人、随门票结', () => {
     const t = p.visits[0]!.ticket!;
     expect(t).toMatchObject({ typeId: type['非餐门票'], amount: 49900 });
     expect(t.pick).toMatchObject({ auto: true, mealAmount: 39900 });
-    expect(p.visits[0]!.serviceFee).toBe(8980);
+    expect(checkoutServiceFee(p.serviceFee, []).amount).toBe(8980);
     const c = await settle(g.id, at);
     const lines = await linesOf(g.id);
     expect(lines.find((l) => l.chargeKind === 'meal_extra')).toEqual({ name: '随票餐费 · 晚餐', amount: 39900, source: 'dining', chargeKind: 'meal_extra', status: 'active', ticketTypeId: null });

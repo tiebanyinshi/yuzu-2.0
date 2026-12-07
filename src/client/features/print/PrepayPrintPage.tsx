@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
 import type { CheckoutPreview } from '@shared/checkout';
+import { previewPayable } from '@shared/checkout-payable';
 import { serviceFeeText } from '@shared/table-charges';
 import { mealExtraLine } from '@shared/ticket-pick';
 import { TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS } from '@shared/tag-deposit';
@@ -37,7 +38,8 @@ function PrepaySlip({ d, depositId }: { d: CheckoutPreview; depositId: number })
   const tz = session.timezone;
   const v = d.visits[0]!;
   const dep = d.deposits!.find((x) => x.id === depositId)!;
-  const lineDiscount = v.lineDiscount ?? 0;
+  // 此刻结要付多少：与预付建议同一个算法（CX06：团购券、整单调整、会员折扣扣过，服务费按扣完以后算）
+  const pay = previewPayable(d);
   const otherHeld = (d.deposits ?? []).filter((x) => x.status === 'held' && x.id !== dep.id).reduce((n, x) => n + x.amount, 0);
   return (
     <div data-testid="print-prepay">
@@ -54,8 +56,13 @@ function PrepaySlip({ d, depositId }: { d: CheckoutPreview; depositId: number })
         ))}
         {v.ticket && <Row left={`门票 · ${v.ticket.name}（${v.ticket.tierLabel}）`} right={yuan(v.ticket.amount)} />}
         {mealExtraLine(v.ticket) && <Row left={mealExtraLine(v.ticket)!.name} right={yuan(mealExtraLine(v.ticket)!.amount)} />}
-        {(v.serviceFee ?? 0) > 0 && <Row left={serviceFeeText(d.serviceFeeBp ?? 0)} right={yuan(v.serviceFee!)} />}
-        {lineDiscount > 0 && <Row left="单项打折" right={`−${yuan(lineDiscount)}`} />}
+        {pay.lineDiscount > 0 && <Row left="单项打折" right={`−${yuan(pay.lineDiscount)}`} />}
+        {pay.groupBuy > 0 && <Row left="团购券" right={`−${yuan(pay.groupBuy)}`} />}
+        {pay.adjustment > 0 && <Row left="整单调整" right={`−${yuan(pay.adjustment)}`} />}
+        {pay.memberDiscount > 0 && <Row left="会员折扣" right={`−${yuan(pay.memberDiscount)}`} />}
+        {pay.serviceFee > 0 && <Row left={`${serviceFeeText(d.serviceFeeBp ?? 0)}（基数 ${yuan(pay.serviceFeeBase)}）`} right={yuan(pay.serviceFee)} />}
+        {pay.roundOff > 0 && <Row left="自动抹零" right={`−${yuan(pay.roundOff)}`} />}
+        <Row left="此刻应付" right={yuan(pay.payable)} strong />
         {otherHeld > 0 && <Row left="之前已预付 / 押金" right={`−${yuan(otherHeld)}`} />}
       </div>
       <Rule />

@@ -22,7 +22,7 @@ import { memberTicketExtensions } from '../ticket-extensions';
 import { openUsagesOf } from '../usages';
 import { assertNotReused } from './backfill';
 import { activeAdjustmentsOf } from './bill-adjustments';
-import { roundOffPlanOf, serviceFeesOf } from './checkout-charges';
+import { roundOffPlanOf, serviceFeePlanOf } from './checkout-charges';
 import { businessDate, loadFrontdeskRules } from './common';
 import { groupBuyHoldsOf, lineNetsOf } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
@@ -172,7 +172,6 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
         needsTicket: r.ticketTypeId === null,
         roomFees: fees.map((f) => ({ room: f.label, chargedMinutes: f.quote.chargedMinutes, amount: f.quote.amount })),
         lineDiscount: lineDiscounts.byBill.get(Number(r.billId)) ?? 0,
-        serviceFee: 0,
         // 随票餐费（1206-07）结账时另记一行，算进这位客人的应收
         amount: r.linesAmount + (t?.amount ?? 0) + feeAmount,
       };
@@ -187,8 +186,10 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       v.lineDiscount += v.ticket.discount.discount;
       ticketDiscountTotal += v.ticket.discount.discount;
     }
-    // 门店需求 1205-00：手牌结账的服务费（结账时每位客人挂一行），按门票打折以后的算，算进这位客人的应收（checkout-charges.ts）
-    const serviceFees = await serviceFeesOf(
+    // 门店需求 1205-00：手牌结账的服务费（结账时每位客人挂一行）。店主 2026-12-07 CX03 一律折后：这里只给每位客人的计费基数，
+    // 收款里的会员折扣、券、次卡、团购券、优惠扣完以后再乘比例（页面与结账都用 @shared/frontdesk-billing checkoutServiceFee），
+    // 所以 amount、totalAmount 不含服务费
+    const serviceFee = await serviceFeePlanOf(
       tx,
       rules.serviceFeeBp,
       visits.map((v) => ({
@@ -199,10 +200,6 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
         mealExtra: v.ticket?.pick?.mealAmount ?? 0,
       })),
     );
-    for (const v of visits) {
-      v.serviceFee = serviceFees.get(Number(v.visitId)) ?? 0;
-      v.amount += v.serviceFee;
-    }
     // 团购券收款前登记（8.3.34 I19）：按此刻的明细算每张抵多少；抵掉的明细由 couponLines 排除，抵掉的门票在下面排除
     const holds = await groupBuyHoldsOf(tx, ids);
     const lineNet = await lineNetsOf(
@@ -219,7 +216,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       tx,
       rules.roundOff,
       rows.map((r) => Number(r.billId)),
-      visits.map((v) => ({ visitId: Number(v.visitId), ticket: couponTicket(v)?.amount ?? 0, fee: v.serviceFee })),
+      visits.map((v) => ({ visitId: Number(v.visitId), ticket: couponTicket(v)?.amount ?? 0 })),
     );
     // 会员的券（v0.7.20）：按已挂的明细加上此刻的门票算能抵多少（打过折的门票、团购券抵掉的门票不再用券、次卡、会员折扣）
     const memberIds = members.map((m) => m.id);
@@ -272,6 +269,7 @@ export async function previewCheckout(deps: Deps, visitIds: number[], at = new D
       totalAmount: visits.reduce((s, v) => s + v.amount, 0),
       lineDiscountAmount: lineDiscounts.total + ticketDiscountTotal,
       serviceFeeBp: rules.serviceFeeBp,
+      serviceFee,
       roundOff,
       billAdjustments: await activeAdjustmentsOf(tx, ids),
       groupBuys: groupBuys.items,
