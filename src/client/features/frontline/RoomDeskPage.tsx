@@ -31,7 +31,7 @@ import type { RoomOrderOutlet } from '@shared/room-orders';
 import { ROOM_STATUS_LABELS, type RoomCard as Room, type RoomCenterBoard, type RoomGuestLookup, type RoomSellerLookup, type RoomTagAlert } from '@shared/room-center';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { MAX_ROOM_TIMELINE_DAYS } from '@shared/rooms';
-import { api, ApiError, errorMessage } from '../../lib/api';
+import { api, ApiError, errorMessage, isRejected } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
@@ -56,7 +56,7 @@ import { useHotelOps } from './roomDeskHotel';
 import { useRoomOps } from './roomDeskOps';
 import { useRoomExtras } from './roomDeskExtras';
 import { newOrder, useArrange } from './roomDeskArrange';
-import { WaitsBar } from './RoomDeskWaits';
+import { WaitPendings, WaitsBar } from './RoomDeskWaits';
 import type { RoomWaitView } from '@shared/room-waits';
 import { hallOrder } from './roomDeskHall';
 import { RoomOrdersBox, useOrderVoid } from './roomDeskOrders';
@@ -192,7 +192,7 @@ export function RoomDeskPage() {
     refresh,
     cleared: () => setText(''),
   });
-  const { order, setOrder, item, op } = arrange;
+  const { order, setOrder, item, op, waitOp } = arrange;
 
   // 按预约入住（R-20，照旧版房态）：预约页「去开房」带 ?booking=；认过就从地址上去掉（筛选写回地址时），到第一个客房页签、标出同房型的空房
   const qc = useQueryClient();
@@ -293,7 +293,10 @@ export function RoomDeskPage() {
       refresh(await api.post<RoomCenterBoard>(`/api/room-center/waits/${w.id}/cancel`, {}));
       no(`手牌 ${w.tagCode} 不再排队等房`);
     } catch (e) {
-      fail('排队没取消成', e);
+      if (isRejected(e)) return fail('排队没取消成', e);
+      // 超时、断网、服务器出错：取消上没有不确定（取消是按这一行的，取消过的再点一次照样答取消了，不会出错）
+      refresh();
+      no(`手牌 ${w.tagCode} 的排队取消上没有还不确定（${errorMessage(e)}）`, '看页面上方「排队等房」里还有没有这一位；还在的再点一次「取消」');
     } finally {
       setWaitBusy(null);
     }
@@ -1018,6 +1021,7 @@ export function RoomDeskPage() {
               {board && (
                 <WaitsBar waits={board.waits} rooms={rooms} now={now} busyId={waitBusy} readOnly={board.statusOnly} onArrange={(w, r) => void arrangeWait(w, r)} onCancel={(w) => void cancelWait(w)} />
               )}
+              {board && !board.statusOnly && <WaitPendings exceptVisitId={order?.guest.visitId ?? null} staffName={session.staff.displayName} onResolved={() => refresh()} />}
               <LooseClocksBar loose={loose} now={now} />
               <div className="min-h-0 flex-1 overflow-y-auto p-3" ref={gridRef} data-testid="room-grid">
                 {boardQ.isPending ? (
@@ -1083,7 +1087,23 @@ export function RoomDeskPage() {
                 }}
               />
               {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-2" />}
-              <Button variant="primary" size="lg" className="mt-3 h-14 w-full gap-2 px-3 text-[15px]" onClick={() => void mainAct()} disabled={op.busy || op.locked} data-testid="room-go">
+              <PendingPanel
+                op={waitOp}
+                onResolved={() => {
+                  refresh();
+                  setOrder(null);
+                  say(`手牌 ${order.guest.tagCode} 的排队等房核对过了：已经排上`, '看页面上方「排队等房」', null);
+                }}
+              />
+              {waitOp.state.phase === 'error' && <Notice tone="error" title={`排队没排上：${waitOp.state.message}`} className="mt-2" />}
+              <Button
+                variant="primary"
+                size="lg"
+                className="mt-3 h-14 w-full gap-2 px-3 text-[15px]"
+                onClick={() => void mainAct()}
+                disabled={op.busy || op.locked || waitOp.busy}
+                data-testid="room-go"
+              >
                 <span className="min-w-0 truncate">{op.busy ? '正在派钟…' : mainText}</span>
                 {!need && <Kbd className="shrink-0">Enter</Kbd>}
               </Button>

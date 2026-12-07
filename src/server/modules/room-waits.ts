@@ -8,17 +8,22 @@
 // 加锁顺序（docs/LOCKING.md「房态中心」）：
 //   登记、安排休息 = 房态行 →（这位客人在别处的登记单）→ 排队行（这间房留给谁、这一位的排队）→ 来访 → 账单 →（照原来的顺序）；
 //   换房 = 房态行（两间）→ 排队行（换去的那间留给谁）→ 钟单 →（照原来的顺序）；
-//   留房、放回排队 = 房态行（一间）→ 排队行，一间房一笔事务；排队 = 新插入一行（不锁来访）；取消、离店 = 只锁排队行。
+//   留房、放回排队 = 房态行（一间）→ 排队行，一间房一笔事务；排队 = 操作编号（咨询锁，与「确认作废」串行）→ 新插入一行（不锁来访）；
+//   取消、离店 = 只锁排队行；确认作废 = 只取操作编号的咨询锁。
+// 「结果待确认」（Codex #291 第 1 轮）：页面提交前本机保存原编号与原请求；超时、断网、服务器出错时按编号查回（/api/room-center/wait-ops/:key）、
+//   按原内容重提或确认作废（作废登记 room_wait，原请求之后即使到达也整笔不做，OP_ABANDONED）。
 
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
 import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
+import type { FrontdeskOpLookup } from '@shared/frontdesk';
 import { isLobbyBusinessType, roomKindOf } from '@shared/room-center';
 import { itemFitsRoom, itemRoomLimited, planHolds, type ItemRoomOptions, type ItemRooms, type RoomSlot, type RoomWaitView } from '@shared/room-waits';
 import type { Db, Sql, Tx } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
+import { assertNotFenced, fenceKey, isFenced } from '../lib/fences';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { currentStoreId, forEachStore } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
@@ -105,6 +110,8 @@ export async function createWait(deps: Deps, raw: unknown, ctx: OpContext): Prom
   const store = currentStoreId();
   const id = await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
+    // 先按编号取咨询锁、核对没被作废（与「确认作废」串行）：作废先登记的整笔不做；先排上的，作废那边只查回
+    await assertNotFenced(tx, input.clientKey, 'room_wait', abandoned);
     const [dup] = await tx<{ id: number; visitId: number; itemId: number }[]>`SELECT id, visit_id, item_id FROM room_waits WHERE client_key = ${input.clientKey}`;
     if (dup) {
       if (Number(dup.visitId) !== input.visitId || Number(dup.itemId) !== input.itemId) throw conflict('IDEMPOTENCY_MISMATCH', '这个操作编号已经用在另一次排队上，请刷新页面后重新排');
@@ -146,6 +153,37 @@ export async function createWait(deps: Deps, raw: unknown, ctx: OpContext): Prom
   });
   await settleQuietly(deps, at);
   return id;
+}
+
+const abandoned = () => conflict('OP_ABANDONED', '这次排队已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新排队');
+
+/** 「结果待确认」查回：这个编号排上了没有（只认本店的排队；别的业务、别家店的编号答「没查到」） */
+export async function lookupWaitOp(db: Db, key: string): Promise<FrontdeskOpLookup> {
+  const [w] = await db<{ visitId: number }[]>`SELECT visit_id FROM room_waits WHERE client_key = ${key} AND store_id = ${currentStoreId()}`;
+  if (w) return { found: true, type: 'room_wait', visitId: Number(w.visitId) };
+  return { found: false, abandoned: await isFenced(db, key, ['room_wait']) };
+}
+
+/** 「结果待确认」确认作废：已经排上的只查回、不作废；没排上的登记作废（原请求之后即使到达也整笔不做），写审计 */
+export async function abandonWaitOp(deps: Deps, key: string, ctx: OpContext): Promise<FrontdeskOpLookup> {
+  const at = ctx.at ?? new Date();
+  const out = await deps.sql.begin(async (tx) => {
+    await setTxTimeouts(tx);
+    const r = await fenceKey(tx, key, 'room_wait', ctx.actor.id);
+    if ('inserted' in r && r.inserted) {
+      await writeAudit(tx, {
+        staffId: ctx.actor.id,
+        action: 'frontdesk_abandon',
+        targetType: 'operation',
+        targetId: key,
+        detail: { key, type: 'room_wait' },
+        ip: ctx.ip,
+        businessDate: await businessDate(tx, deps, at),
+      });
+    }
+    return r;
+  });
+  return 'existingOpType' in out ? lookupWaitOp(deps.sql, key) : { found: false, abandoned: true };
 }
 
 /** 取消排队（前台）：排着的、留了房的都能取消；已经结束的原样返回。留着的房间接着留给下一位 */
@@ -299,5 +337,9 @@ export function registerRoomWaitRoutes(app: FastifyInstance, deps: Deps, h: { po
     await cancelWait(deps, parse(idParam, req.params).id, ctxOf(req));
     return h.board(req);
   });
+  // 「结果待确认」：按排队的编号只读查回、确认作废（与排队同一组权限）
+  const OpKey = z.object({ key: z.uuid('操作编号格式不正确') });
+  app.get('/api/room-center/wait-ops/:key', { preHandler: h.post }, async (req) => lookupWaitOp(deps.sql, parse(OpKey, req.params).key));
+  app.post('/api/room-center/wait-ops/:key/abandon', { preHandler: h.post }, async (req) => abandonWaitOp(deps, parse(OpKey, req.params).key, ctxOf(req)));
   app.get('/api/items/room-options', { preHandler: guard('catalog.manage') }, async () => itemRoomOptions(deps.sql));
 }

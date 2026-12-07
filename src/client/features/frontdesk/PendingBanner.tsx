@@ -53,7 +53,7 @@ export function FrontdeskPendingBanner() {
           void qc.invalidateQueries({ queryKey: ['frontdesk'] });
           if (isTableOp(op.type)) void qc.invalidateQueries({ queryKey: ['dining'] });
           if (isRoomOp(op.type) || isUsageOp(op.type)) void qc.invalidateQueries({ queryKey: ['rooms'] });
-          if (isRoomOp(op.type) || isUsageOp(op.type) || isSpaceOp(op.type) || op.type === 'room_order') void qc.invalidateQueries({ queryKey: ['room-center'] });
+          if (isRoomOp(op.type) || isUsageOp(op.type) || isSpaceOp(op.type) || op.type === 'room_order' || op.type === 'room_wait') void qc.invalidateQueries({ queryKey: ['room-center'] });
           if (isTechOp(op.type)) void qc.invalidateQueries({ queryKey: ['clockroom'] });
           if (out.kind === 'found') {
             toast({ tone: 'success', title: `已查回：${op.tagCodes.join('、')} 的${FRONTDESK_OP_LABELS[op.type]}已生效`, body: '只生效了一次，无需重新操作。' });
@@ -102,6 +102,11 @@ export function FrontdeskPendingBanner() {
       const m = /\/rooms\/([sr]\d+)\/orders$/.exec(op.url);
       if (m) params.set('rk', m[1]!);
       navigate(`${MERGE_PAGES.rooms.orig}?${params}`);
+      return;
+    }
+    // 排队等房（1206-05）到房态中心处理：页面上方「排队等房」那一条下面列着待确认的排队，在那里查回、重提或作废
+    if (op.type === 'room_wait') {
+      navigate(MERGE_PAGES.rooms.orig);
       return;
     }
     // 客房的操作到房态中心处理（8.1.16 客房页并进了房态中心）：入住回到那间房的入住对话框，其余回到那张入住单

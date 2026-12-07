@@ -90,6 +90,8 @@ export const canHost = (r: RoomCard) => isServiceRoom(r) && (r.status === 'free'
 /** 这个项目能不能在这间房做（1206-05：项目配了可用房型、房间的只在这些房间做；与服务端同一个判断） */
 export const fitsItem = (item: ItemRooms | null, r: Pick<RoomCard, 'spaceId' | 'categoryKey'>) =>
   !item || r.spaceId === null || itemFitsRoom(item, { spaceId: r.spaceId, categoryId: categoryIdOfKey(r.categoryKey) });
+/** 排队等房的「结果待确认」查回到了（1206-05）：只说排上了，看板上读得到排在第几位 */
+export const waitFound = () => true as const;
 /** 这间房留给了哪位排队等房的客人（1206-05）；没留为 null */
 export const heldFor = (waits: readonly RoomWaitView[] | undefined, r: Pick<RoomCard, 'spaceId'>) =>
   r.spaceId === null ? null : (waits?.find((w) => w.status === 'held' && w.heldSpaceId === r.spaceId) ?? null);

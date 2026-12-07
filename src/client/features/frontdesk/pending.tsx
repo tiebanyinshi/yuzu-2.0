@@ -83,7 +83,9 @@ export type FrontdeskOpType =
   | 'group_buy_hold_remove'
   /** 团队成员先离场（8.3.39 I09，对象是离场的那张来访，在收银台） */
   | 'team_leave'
-  | 'group_master';
+  | 'group_master'
+  /** 排队等房（1206-05，对象是那位客人的来访，在房态中心；查回、作废在 /api/room-center/wait-ops） */
+  | 'room_wait';
 
 export interface FrontdeskPendingOp {
   key: string;
@@ -198,13 +200,14 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   group_buy_hold_remove: '撤掉团购券',
   team_leave: '团队成员离场',
   group_master: '团队换主手牌',
+  room_wait: '排队等房',
 };
 
 /** 餐饮桌台的操作：对象是桌台或开台，不是手牌 */
 export const isTableOp = (type: FrontdeskOpType) =>
   type === 'table_open' || type === 'table_post' || type === 'table_checkout' || type === 'table_state' || type === 'table_merge' || type === 'table_return';
-/** 客房的操作（S7）：对象是房间或入住单，在房态处理 */
-export const isRoomOp = (type: FrontdeskOpType) => type.startsWith('room_');
+/** 客房的操作（S7）：对象是房间或入住单，在房态处理（排队等房的对象是客人的来访，不算） */
+export const isRoomOp = (type: FrontdeskOpType) => type.startsWith('room_') && type !== 'room_wait';
 /** 派对房等的使用单（v0.7.19）：对象是空间或使用单，在房态处理 */
 export const isUsageOp = (type: FrontdeskOpType) => type.startsWith('usage_');
 /** 预约（v0.7.28）：在「预约」页处理 */
@@ -419,6 +422,8 @@ export function opsPath(op: { key: string; type: FrontdeskPendingOp['type']; url
   }
   // 房态中心的房间动作（8.1.16）走房态中心的：按原业务的权限，只管打扫的后勤（没有前台权限）也能处理改房态的那一笔
   if (isSpaceOp(op.type)) return `/api/room-center/ops/${op.key}`;
+  // 排队等房（1206-05）：编号记在排队上，按排队的权限查回、作废
+  if (op.type === 'room_wait') return `/api/room-center/wait-ops/${op.key}`;
   return `/api/frontdesk/ops/${op.key}`;
 }
 

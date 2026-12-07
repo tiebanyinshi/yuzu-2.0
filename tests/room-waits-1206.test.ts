@@ -2,7 +2,8 @@
 //   · 项目存可用房型、房间（停用的房型、别处的房间不收）；登记、换房进不在里面的房间被拒；
 //   · 没有能做的空房时排队（同一编号原样重提是同一行，一位只排一个）；房间清洁完成以后按排队先后留给项目对得上的那位，
 //     别的客人登记、安排休息、换房都进不了留着的房间，留给的那位进去排队就结束；取消排队、房间又不空了，留着的房间接着给下一位；客人结账离店从队里拿掉。
-// 拦的是：配了可用房间的项目照样派进别的房、空出来的房间被后到的人占了、一间房留给两位、离店的客人一直占着队。全部是合成数据。
+// 拦的是：配了可用房间的项目照样派进别的房、空出来的房间被后到的人占了、一间房留给两位、离店的客人一直占着队、
+// 排队结果待确认时作废了原请求晚到又排上。全部是合成数据。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -206,5 +207,31 @@ describe('休息大厅的床位', () => {
     expect(other.body.error.code).toBe('ROOM_HELD');
     expect((await rest(e.tagCode)).status).toBe(200);
     expect(await waitsOf()).toEqual([]);
+  });
+});
+
+describe('排队的结果待确认（Codex #291）', () => {
+  // 拦的是：排队请求超时以后员工确认作废了，原请求晚到又排上（作废等于没用）；已经排上的被当成没排上作废掉（查回与作废说的不一样）
+  it('先确认作废：原请求晚到整笔不做（OP_ABANDONED）；排上了的只查回、不作废', async () => {
+    const g = await enter();
+    const ops = (key: string) => `/api/room-center/wait-ops/${key}`;
+    const key = randomUUID();
+    expect((await api(ctx.app, ctx.clerk, 'GET', ops(key))).body).toEqual({ found: false, abandoned: false });
+    const fenced = await api(ctx.app, ctx.clerk, 'POST', `${ops(key)}/abandon`, { type: 'room_wait' });
+    expect(fenced.status).toBe(200);
+    expect(fenced.body).toEqual({ found: false, abandoned: true });
+    const late = await wait(g.visitId, spa, key);
+    expect(late.status).toBe(409);
+    expect(late.body.error.code).toBe('OP_ABANDONED');
+    expect((await waitsOf()).some((w) => w.visitId === g.visitId)).toBe(false);
+    expect((await api(ctx.app, ctx.clerk, 'GET', ops(key))).body).toEqual({ found: false, abandoned: true });
+    // 作废以后换个编号重新排：排上了；查回、再作废都答「排上了」，不登记作废
+    const again = randomUUID();
+    expect((await wait(g.visitId, spa, again)).status).toBe(200);
+    const found = { found: true, type: 'room_wait', visitId: g.visitId };
+    expect((await api(ctx.app, ctx.clerk, 'GET', ops(again))).body).toEqual(found);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `${ops(again)}/abandon`, { type: 'room_wait' })).body).toEqual(found);
+    const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM op_fences WHERE key = ${again}`;
+    expect(n!.n).toBe(0);
   });
 });

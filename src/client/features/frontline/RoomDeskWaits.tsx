@@ -2,10 +2,12 @@
 // 房间空出来时服务端按排队先后把房间留给项目对得上的那位：留了房的排在前面、标出是哪间，点「安排」就带上客人、项目和这间房接着派钟；
 // 「取消」把这一位从队里拿掉（留着的房间接着留给下一位）。客人结账离店的服务端自己拿掉。
 // 排的人多时这一条最多占 7rem、里面滚动，不把房间卡片挤没（手机竖屏上筛选已经占了大半屏）。
+// 排队请求结果待确认的（超时、断网、服务器出错；Codex #291）列在这一条下面（WaitPendings）：查回、按原内容重新提交或确认作废。
 
-import type { RoomCard } from '@shared/room-center';
+import type { RoomCard, RoomCenterBoard } from '@shared/room-center';
 import { waitText, type RoomWaitView } from '@shared/room-waits';
-import { roomName } from './roomDeskModel';
+import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
+import { roomName, waitFound } from './roomDeskModel';
 
 const link = 'tap relative font-bold underline underline-offset-2 hover:text-pine disabled:opacity-50';
 
@@ -74,4 +76,25 @@ export function WaitsBar({
       )}
     </div>
   );
+}
+
+/**
+ * 排队等房结果待确认的（本机记着原编号与原请求）：一位一个处理框，进来先自动查回一次。
+ * 正在给这位客人下单时在下单框里处理（exceptVisitId，不重复列）；只看房态的岗位不列（查回、作废要排队的权限）
+ */
+export function WaitPendings({ exceptVisitId, staffName, onResolved }: { exceptVisitId: number | null; staffName: string; onResolved: () => void }) {
+  const list = useFrontdeskPending().filter((p) => p.type === 'room_wait' && p.visitId !== null && p.visitId !== exceptVisitId);
+  if (!list.length) return null;
+  return (
+    <div className="max-h-64 shrink-0 overflow-y-auto overscroll-contain border-b border-line px-4 pt-3" data-testid="room-wait-pendings">
+      {list.map((p) => (
+        <WaitPending key={p.key} visitId={p.visitId!} staffName={staffName} onResolved={onResolved} />
+      ))}
+    </div>
+  );
+}
+
+function WaitPending({ visitId, staffName, onResolved }: { visitId: number; staffName: string; onResolved: () => void }) {
+  const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'room_wait', visitId, staffName, pick: waitFound });
+  return <PendingPanel op={op} onResolved={onResolved} />;
 }

@@ -5,7 +5,7 @@
  * 8.3.23 照旧版登记框补的（docs/FRONTLINE_ROOMS.md 第 2.10 节）：选了双价项目问专业价 / 资深价（跟技师等级走时只派这一档的技师）、
  * 选填的备注（F7）、开始时间（F6）。
  */
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { PriceTier } from '@shared/catalog';
 import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
@@ -22,9 +22,9 @@ import {
 } from '@shared/room-center';
 import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
-import { api, errorMessage, isRejected } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
-import { formatTime, uuid } from '../../lib/utils';
+import { formatTime } from '../../lib/utils';
 import { stayLabel } from '../../components/GuestStay';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { foundPosted, roomUrl } from './roomQueries';
@@ -49,6 +49,7 @@ import {
   techLabel,
   tierAsked,
   tierLabel,
+  waitFound,
 } from './roomDeskModel';
 
 /** 正在安排的这一单：手牌、项目、房间、技师。没点名时轮钟自动定；awaitTech 是没技师时先开房候排 */
@@ -128,11 +129,20 @@ export function useArrange(c: ArrangeCtx) {
   const askNight = !!room && asksOvernight(room.kind, room.businessType);
   const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: order?.guest.visitId ?? null, staffName: c.staffName, pick: foundPosted });
 
-  /** 排队等房用的操作编号：同一位客人、同一个项目没收到结果再点一次「排队」按原编号重提（服务端同一编号返回同一行，看板上读得回） */
-  const waitKeys = useRef(new Map<string, string>());
+  /**
+   * 排队等房的提交（1206-05；Codex #291 第 1 轮）：照前台写操作的「结果待确认」——提交前本机保存原编号与原请求（保存不了就不发），
+   * 超时、断网、服务器出错时这位客人的下单框里查回、按原内容重新提交或确认作废；处理前这位客人不能另排、不能派钟
+   */
+  const waitOp = useFrontdeskOp<RoomCenterBoard | true>({ type: 'room_wait', visitId: order?.guest.visitId ?? null, staffName: c.staffName, pick: waitFound });
+  // 换了一位客人（或派掉、退回了）：上一位「排队没排上」的提示不带过来
+  const visitNow = order?.guest.visitId ?? null;
+  const clearWaitError = waitOp.clearError;
+  useEffect(() => clearWaitError(), [visitNow, clearWaitError]);
+  const waitPendingHint = (tag: string) => no(`手牌 ${tag} 上一笔排队等房结果待确认`, '先在下面查回结果、按原内容重新提交或确认作废，再接着安排（原来那一笔可能已经排上了）');
   /** 没有能做这个项目的空房：问要不要排队等房（1206-05）；排进去以后房间空出来按排队先后留给这位客人，页面上方提醒 */
   const offerWait = async (cur: Order, it: ServiceItem | null) => {
     if (!it) return no('现在没有空着的技师房、床位', '先等房间清出来，或先选项目再排队等房');
+    if (waitOp.pending) return waitPendingHint(cur.guest.tagCode);
     const waits = c.board?.waits ?? [];
     const mine = waits.find((w) => w.visitId === cur.guest.visitId);
     if (mine) return no(`手牌 ${cur.guest.tagCode} 已经在排队等房（第 ${mine.position} 位 · ${mine.itemName}）`, '要换项目，先在页面上方「排队等房」里取消原来的');
@@ -143,31 +153,25 @@ export function useArrange(c: ArrangeCtx) {
       options: [{ label: '排队等房', sub: '房间空出来按排队先后留给这位客人，页面上方提醒你去安排；技师照旧到时候派', value: 'wait' }],
     });
     if (v !== 'wait') return;
-    const k = `${cur.guest.visitId}:${it.id}`;
-    const key = waitKeys.current.get(k) ?? uuid();
-    waitKeys.current.set(k, key);
-    try {
-      const board = await api.post<RoomCenterBoard>('/api/room-center/waits', { clientKey: key, visitId: cur.guest.visitId, itemId: it.id, tier: cur.tier });
-      waitKeys.current.delete(k);
-      c.refresh(board);
-      setOrder(null);
-      c.cleared();
-      const w = board.waits.find((x) => x.visitId === cur.guest.visitId);
-      const held = w?.heldSpaceId ? rooms.find((r) => r.spaceId === w.heldSpaceId) : null;
-      c.say(
-        held ? `${roomName(held)} 刚好空出来，留给手牌 ${cur.guest.tagCode}` : `手牌 ${cur.guest.tagCode} 排队等房：第 ${w?.position ?? waits.length + 1} 位 · ${it.name}`,
-        held ? '在页面上方「排队等房」里点「安排」' : '能做的房间空出来就留给这位客人，页面上方会提醒',
-        held?.key ?? null,
-      );
-    } catch (e) {
-      if (isRejected(e)) {
-        waitKeys.current.delete(k);
-        return c.fail('排队没排上', e);
-      }
-      // 超时、断网、服务器出错：排没排上不确定。编号留着，再点「排队」按原编号重提（同一编号是同一行；一位客人也只能排一个，不会排两次）
-      c.refresh();
-      c.no(`手牌 ${cur.guest.tagCode} 排没排上还不确定（${errorMessage(e)}）`, '看页面上方「排队等房」里有没有这一位；没有就再刷手牌、点一次「排队」（按原编号重提，不会排两次）');
-    }
+    const board = await waitOp.submit((key) => ({
+      url: '/api/room-center/waits',
+      body: { clientKey: key, visitId: cur.guest.visitId, itemId: it.id, tier: cur.tier },
+      tagCodes: [cur.guest.tagCode],
+      summary: `排队等房 · ${it.name}`,
+      amount: null,
+    }));
+    // 没排上（明确拒绝）、结果待确认的都在下单框里（waitOp 的状态与待确认面板），这里不再说
+    if (!board || board === true) return;
+    c.refresh(board);
+    setOrder(null);
+    c.cleared();
+    const w = board.waits.find((x) => x.visitId === cur.guest.visitId);
+    const held = w?.heldSpaceId ? rooms.find((r) => r.spaceId === w.heldSpaceId) : null;
+    c.say(
+      held ? `${roomName(held)} 刚好空出来，留给手牌 ${cur.guest.tagCode}` : `手牌 ${cur.guest.tagCode} 排队等房：第 ${w?.position ?? waits.length + 1} 位 · ${it.name}`,
+      held ? '在页面上方「排队等房」里点「安排」' : '能做的房间空出来就留给这位客人，页面上方会提醒',
+      held?.key ?? null,
+    );
   };
 
   /** 选房间（就地问）：只列项目能做的空房（1206-05：项目配了可用房型、房间的只列这些）；留给这位客人的排第一，再是选中的那间，其余按房号 */
@@ -409,6 +413,7 @@ export function useArrange(c: ArrangeCtx) {
   /** 回车（输入框空着）：往下走一步——还差项目、房间、技师的先补上，都齐了派钟 */
   const step = async () => {
     if (!order) return;
+    if (waitOp.pending) return waitPendingHint(order.guest.tagCode);
     if (!item) return no('敲项目名或首字母，回车', `手牌 ${order.guest.tagCode} 要做什么项目？`);
     if (!room) return pickRoom(order);
     if (!tech && !order.awaitTech) {
@@ -499,5 +504,5 @@ export function useArrange(c: ArrangeCtx) {
         { k: '备注', v: order.note || '没写（选填：F7 写，例如客人的偏好）', ok: true },
       ];
 
-  return { order, setOrder, item, op, sellerNow, rows, need, mainText, pickItem, chooseTech, pickTech, step, back, fkey };
+  return { order, setOrder, item, op, waitOp, sellerNow, rows, need, mainText, pickItem, chooseTech, pickTech, step, back, fkey };
 }

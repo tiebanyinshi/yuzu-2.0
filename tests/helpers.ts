@@ -575,6 +575,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '869_ticket_hours.sql',
   '870_ticket_hours_validate.sql',
   '871_item_rooms.sql',
+  '872_room_wait_fence.sql',
+  '873_room_wait_fence_validate.sql',
   '880_cost_cards.sql',
   '881_cost_cards_validate.sql',
   '882_material_price_changes.sql',
