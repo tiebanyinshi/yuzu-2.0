@@ -9,6 +9,7 @@ export { assertVisitWritable, awayLockBriefOf, sweepAwayLocks } from './away-loc
 export { registerCashierRequestRoutes, sweepCashierRequests } from './cashier-requests';
 export { insertAutoDiscount } from './line-discounts';
 export { visitTicket } from './tickets';
+export { isAutoPick, loadTicketPick, pickVisitTicket } from './ticket-pick';
 
 /** 前台挂账（bills.ts）按需加载：钟房的派钟、加钟、换项目要用，静态引用会与钟房绕成环 */
 export const loadBills = () => import('./bills');

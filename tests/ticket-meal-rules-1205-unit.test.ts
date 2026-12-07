@@ -1,5 +1,5 @@
 // 1205-00 门票与餐票新规则（店主 2026-12-05）的纯函数：时段票（夜间票）的分段与价钱、不是时段票的照原来一样；
-// 餐厅入口这一餐怎么收（含哪几段、吃满了、票种单定的价、不单独计费的不能吃）；「按 2026-12-05 新规则设置」要改哪几样。秒级，不要数据库。
+// 餐厅入口这一餐怎么收（含哪几段、吃满了、票种单定的价；1206-07 起不单独计费的也不拦，照餐段价收）；「按 2026-12-05 新规则设置」要改哪几样。秒级，不要数据库。
 
 import { describe, expect, it } from 'vitest';
 import { firstSegmentMs, inTicketWindow, nextTicketJumpAt, priceTicket, TICKET_SEGMENT_MS, ticketSegments, ticketWindowText, type TicketType, type TicketWindow } from '../src/shared/checkout';
@@ -61,23 +61,20 @@ describe('餐厅入口这一餐怎么收（mealCharge）', () => {
   const meal3 = { name: '含餐门票（晚餐另付）', mealPeriods: ['breakfast', 'lunch', 'supper'] as const, mealPrices: { dinner: 29900 } };
   const noMeal = { name: '非餐门票', mealPeriods: [] as const, mealPrices: { dinner: 39900 } };
 
-  it('含的那几段含餐；吃满了、不含的照票种的价，不单独计费的不能吃', () => {
+  it('含的那几段含餐；吃满了、不含的照票种的价，不单独计费的照餐段价（1206-07 起不拦）', () => {
     expect(mealCharge(breakfast, meal3, 3, 0)).toEqual({ kind: 'included', price: 9900 });
     expect(mealCharge(breakfast, meal3, 3, 2)).toEqual({ kind: 'included', price: 9900 });
-    const full = mealCharge(breakfast, meal3, 3, 3);
-    expect(full.kind).toBe('blocked');
-    expect(full.kind === 'blocked' && full.reason).toBe('早餐不单独卖：这位客人的票（含餐门票（晚餐另付））含的 3 餐已经吃满；要吃请先改含餐更多的票种');
+    expect(mealCharge(breakfast, meal3, 3, 3)).toEqual({ kind: 'paid', price: 9900 });
     // 晚餐不在含的那几段里：照票种单定的 299（不是餐段的 399）
     expect(mealCharge(dinner, meal3, 3, 0)).toEqual({ kind: 'paid', price: 29900 });
-    // 非餐门票：早餐不能吃、晚餐 399
-    const no = mealCharge(breakfast, noMeal, 0, 0);
-    expect(no.kind === 'blocked' && no.reason).toBe('早餐不单独卖：这位客人的票（非餐门票）不含早餐；要吃请先改含早餐的票种');
+    // 非餐门票：早餐照餐段价 99、晚餐 399
+    expect(mealCharge(breakfast, noMeal, 0, 0)).toEqual({ kind: 'paid', price: 9900 });
     expect(mealCharge(dinner, noMeal, 0, 0)).toEqual({ kind: 'paid', price: 39900 });
     // 含四餐（没限餐段）：晚餐也含
     expect(mealCharge(dinner, { name: '含四餐门票', mealPeriods: [], mealPrices: {} }, 4, 3)).toEqual({ kind: 'included', price: 39900 });
     // 还没选票种
     expect(mealCharge(dinner, null, 0, 0)).toEqual({ kind: 'paid', price: 39900 });
-    expect(mealCharge(breakfast, null, 0, 0).kind).toBe('blocked');
+    expect(mealCharge(breakfast, null, 0, 0)).toEqual({ kind: 'paid', price: 9900 });
   });
 
   it('以前的做法照旧：没限餐段、没单定价、都能单买——含的用完照餐段价收', () => {
@@ -173,6 +170,7 @@ describe('按 2026-12-05 新规则设置（要改哪几样）', () => {
         mealPrices: { ...s.mealPrices },
         windowStart: s.window?.start ?? null,
         windowEnd: s.window?.end ?? null,
+        autoPick: true,
       }),
     );
     const periods = rulesPresetPlan(state).steps.find((s) => s.url === '/api/admin/dining/rules')!.body.mealPeriods as MealPeriod[];

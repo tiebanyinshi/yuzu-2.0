@@ -127,11 +127,17 @@ beforeAll(async () => {
   await sql`CREATE TABLE bill_supplements (op_key uuid, visit_id bigint, issuer_id bigint, actual_at timestamptz, created_by bigint)`;
   // 锁牌外出（8.2.7，590 才有）：挂账核对牌锁没锁、结账时解锁，写入期间临时建最小的空表，迁移前删掉
   // 餐厅入口登记（8.2.8，600 才有）：前台自检核对餐费明细不进厨房，写入期间临时建最小的空表，迁移前删掉
-  await sql`CREATE TABLE meal_entries (id bigint, line_id bigint, visit_id bigint)`;
+  // 结账时按实际定票种（1206-07）还要读这位客人吃了哪几餐：多建 period、kind、created_at 三列（都是空表）
+  await sql`CREATE TABLE meal_entries (id bigint, line_id bigint, visit_id bigint, period text, kind text, created_at timestamptz)`;
   // 票种含几餐（8.2.8，600 才有）：现版本读票种时带上，写入期间临时加列，迁移前删掉
   await sql`ALTER TABLE ticket_types ADD COLUMN meals_12h smallint NOT NULL DEFAULT 0, ADD COLUMN meals_24h smallint NOT NULL DEFAULT 0`;
   // 票种含哪几餐、每餐价、时段票（1205-00，852 才有）：现版本读票种时带上，写入期间临时加列（都是空 = 以前的做法），迁移前删掉
   await sql`ALTER TABLE ticket_types ADD COLUMN meal_periods text[] NOT NULL DEFAULT '{}', ADD COLUMN meal_prices jsonb NOT NULL DEFAULT '{}', ADD COLUMN window_start smallint, ADD COLUMN window_end smallint`;
+  // 结账时按实际定票种（1206-07，867 才有）：现版本读票种带「参与按实际定票种」、结账单记定票明细，写入期间临时加列（都不参与），迁移前删掉
+  await sql`ALTER TABLE ticket_types ADD COLUMN auto_pick boolean NOT NULL DEFAULT false`;
+  await sql`ALTER TABLE checkout_bills ADD COLUMN ticket_detail jsonb`;
+  // 团队预订来的客人只补不退（同行组的团队预订，8.3.43 才有这一列）：写入期间临时加列（都不是），迁移前删掉
+  await sql`ALTER TABLE visit_groups ADD COLUMN group_booking_id bigint`;
   // 现版本结账时取用整单打折、减免（8.3.30，806 才有）：写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE visit_bill_adjustments (id bigint, visit_id bigint, visit_ids bigint[], kind text, rate_bp integer, base_cents integer, amount_cents integer, reason text, status text, operator_id bigint, approved_by bigint, grant_id uuid, checkout_id bigint, created_at timestamptz)`;
   // 现版本结账按门票降了几档计价（8.3.31，808 才有）：写入期间临时加列（都不降），迁移前删掉
@@ -204,6 +210,9 @@ beforeAll(async () => {
   await sql`DROP TABLE meal_entries`;
   await sql`ALTER TABLE ticket_types DROP COLUMN meals_12h, DROP COLUMN meals_24h`;
   await sql`ALTER TABLE ticket_types DROP COLUMN meal_periods, DROP COLUMN meal_prices, DROP COLUMN window_start, DROP COLUMN window_end`;
+  await sql`ALTER TABLE ticket_types DROP COLUMN auto_pick`;
+  await sql`ALTER TABLE checkout_bills DROP COLUMN ticket_detail`;
+  await sql`ALTER TABLE visit_groups DROP COLUMN group_booking_id`;
   await sql`DROP TABLE tag_deposits`;
   await sql`DROP TABLE bill_supplements`;
   await sql`ALTER TABLE hand_tags DROP COLUMN service_status, DROP COLUMN service_note`;

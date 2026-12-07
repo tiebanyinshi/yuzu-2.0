@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
 import type { CheckoutPreview } from '@shared/checkout';
 import { serviceFeeText } from '@shared/table-charges';
+import { mealExtraLine } from '@shared/ticket-pick';
 import { TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS } from '@shared/tag-deposit';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -52,6 +53,7 @@ function PrepaySlip({ d, depositId }: { d: CheckoutPreview; depositId: number })
           <Row key={l.id} left={`${l.name} × ${l.quantity}`} right={yuan(l.amount)} />
         ))}
         {v.ticket && <Row left={`门票 · ${v.ticket.name}（${v.ticket.tierLabel}）`} right={yuan(v.ticket.amount)} />}
+        {mealExtraLine(v.ticket) && <Row left={mealExtraLine(v.ticket)!.name} right={yuan(mealExtraLine(v.ticket)!.amount)} />}
         {(v.serviceFee ?? 0) > 0 && <Row left={serviceFeeText(d.serviceFeeBp ?? 0)} right={yuan(v.serviceFee!)} />}
         {lineDiscount > 0 && <Row left="单项打折" right={`−${yuan(lineDiscount)}`} />}
         {otherHeld > 0 && <Row left="之前已预付 / 押金" right={`−${yuan(otherHeld)}`} />}
