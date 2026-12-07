@@ -31,7 +31,19 @@ export interface PrepayQuote {
   lineDiscountCents: number;
   ticketCents: number;
   roomFeeCents: number;
+  /** CX06：结账时默认会带的优惠（登记着的团购券、整单调整、省得最多的会员折扣）、折后的服务费与抹零（@shared/checkout-payable） */
+  groupBuyCents: number;
+  adjustmentCents: number;
+  memberDiscountCents: number;
+  serviceFeeCents: number;
+  /** 服务费的基数（优惠都扣完以后）与比例（万分之几） */
+  serviceFeeBaseCents: number;
+  serviceFeeBp: number;
+  roundOffCents: number;
+  /** 现在结要付多少（还没减押着的预付） */
+  payableCents: number;
   heldPrepayCents: number;
+  /** 还要收多少：payableCents − 押着的押金 / 预付，不小于 0 */
   currentDueCents: number;
   /** 此刻的门票下一次跳档的时刻（没有门票为 null）：确认单上写「之后新增与超时门票照常计费」 */
   nextJumpAt: string | null;

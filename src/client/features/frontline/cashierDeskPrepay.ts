@@ -20,20 +20,28 @@ interface PrepayAnswer {
   expectedSplit?: { principal: number; bonus: number };
 }
 
-/** 建议金额怎么来的：已挂 − 单项打折 + 门票 + 房费 − 已预付 = 此刻应收（金额是 0 的那几项不写） */
+/**
+ * 建议金额怎么来的（CX06 按结账同一套算法）：已挂 − 单项打折 + 门票 + 房费 − 团购券 / 整单调整 / 会员折扣 + 服务费（折后）− 抹零
+ * − 已预付 = 此刻应收（金额是 0 的那几项不写）
+ */
 function prepayBreakdown(q: PrepayQuote): string {
   const parts = [
     `已挂 ${formatYuan(q.billTotalCents)}`,
     q.lineDiscountCents > 0 ? `− 单项打折 ${formatYuan(q.lineDiscountCents)}` : '',
     q.ticketCents > 0 ? `+ 门票 ${formatYuan(q.ticketCents)}` : '',
     q.roomFeeCents > 0 ? `+ 房费 ${formatYuan(q.roomFeeCents)}` : '',
+    q.groupBuyCents > 0 ? `− 团购券 ${formatYuan(q.groupBuyCents)}` : '',
+    q.adjustmentCents > 0 ? `− 整单调整 ${formatYuan(q.adjustmentCents)}` : '',
+    q.memberDiscountCents > 0 ? `− 会员折扣 ${formatYuan(q.memberDiscountCents)}` : '',
+    q.serviceFeeCents > 0 ? `+ 服务费 ${formatYuan(q.serviceFeeCents)}（基数 ${formatYuan(q.serviceFeeBaseCents)}）` : '',
+    q.roundOffCents > 0 ? `− 抹零 ${formatYuan(q.roundOffCents)}` : '',
     q.heldPrepayCents > 0 ? `− 已预付 / 押金 ${formatYuan(q.heldPrepayCents)}` : '',
   ].filter(Boolean);
   return `${parts.join(' ')} = 此刻应收 ${formatYuan(q.currentDueCents)}`;
 }
 
-/** 一张手牌此刻的消费（还没减押着的预付）：已挂 − 单项打折 + 门票 + 房费 */
-const gross = (a: PrepayQuote) => a.billTotalCents - a.lineDiscountCents + a.ticketCents + a.roomFeeCents;
+/** 一张手牌此刻结要付多少（还没减押着的预付；CX06 服务端按结账同一套算法算好的） */
+const gross = (a: PrepayQuote) => a.payableCents;
 
 /**
  * 几张一起预付的此刻应收（2026-12-04 收银需求 07）：几张的消费合计减去这几张押着的预付，最后才不到 0。

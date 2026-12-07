@@ -2,6 +2,7 @@
  * 收银台（CashierDeskPage）底部的两块：左边命令栏（项目 / 命令匹配、就地问一句、输入框、F 键一排、更多），右边结账区（主按钮跟着步骤走）。
  * 只管画：状态、处理函数、按键（连输入框里的按键）都在 CashierDeskPage 里，这里全靠 props。
  */
+import { serviceFeeText } from '@shared/table-charges';
 import type { ChangeEvent, Dispatch, KeyboardEvent as ReactKeyboardEvent, RefObject, SetStateAction } from 'react';
 import { Hash } from 'lucide-react';
 import type { CheckoutDetail } from '@shared/checkout';
@@ -289,6 +290,7 @@ export function CashierDeskCheckout({
   payIds,
   due,
   dueShown,
+  serviceFee,
   block,
   startPay,
   result,
@@ -326,6 +328,8 @@ export function CashierDeskCheckout({
   payIds: number[];
   due: number | null;
   dueShown: number | null;
+  /** 服务费（CX04：结账区常显「服务费 10%（自动）」；按优惠扣完以后算，收款中随登记的优惠变）；不收为 null */
+  serviceFee: { bp: number; amount: number; base: number } | null;
   block: string | null;
   startPay: () => void;
   result: CheckoutDetail | null;
@@ -448,6 +452,7 @@ export function CashierDeskCheckout({
                   <Money cents={payRemain} className="text-[26px] leading-none font-bold" />
                 </span>
               </div>
+              {v && open && serviceFee && <ServiceFeeNote fee={serviceFee} />}
               <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pay-methods">
                 {payMs.list.map((m, i) => (
                   <button
@@ -530,6 +535,7 @@ export function CashierDeskCheckout({
               </span>
             )}
           </div>
+          {v && open && serviceFee && <ServiceFeeNote fee={serviceFee} />}
           {block && v && open && <p className="mb-2 text-[12.5px] font-semibold text-clay">{block}</p>}
           {v && !open && viewCheckout ? (
             <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={viewCheckout} data-testid="checkout-view">
@@ -543,5 +549,17 @@ export function CashierDeskCheckout({
         </>
       )}
     </div>
+  );
+}
+
+/** 结账区常显的服务费（CX04、CX05）：「服务费 10%（自动）¥x · 基数 ¥y」，基数是优惠都扣完以后的消费（CX03） */
+function ServiceFeeNote({ fee }: { fee: { bp: number; amount: number; base: number } }) {
+  return (
+    <p className="mb-2 flex justify-between gap-2 text-[12.5px] text-ink-3" data-testid="checkout-service-fee">
+      <span>
+        {serviceFeeText(fee.bp)}（自动）· 基数 {formatYuan(fee.base)}
+      </span>
+      <Money cents={fee.amount} />
+    </p>
   );
 }

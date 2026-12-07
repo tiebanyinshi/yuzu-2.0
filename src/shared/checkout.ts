@@ -417,13 +417,18 @@ export interface CheckoutPreview {
     roomFees: { room: string; chargedMinutes: number; amount: number }[];
     /** 这位客人账单上单项打折折掉的钱（8.2.1）；amount 照旧是原价算的 */
     lineDiscount?: number;
-    /** 手牌结账的服务费（门店需求 1205-00，前台规则配了才有；结账时挂一行「服务费 10%」）：已算进 amount；升级前的服务端没有这一项 */
-    serviceFee?: number;
+    /** 这位客人的应收（不含服务费：服务费按收款里的优惠算，见 serviceFee） */
     amount: number;
   }[];
+  /** 应收合计（不含服务费）；页面收的是 totalAmount + 服务费 − 单项打折 − 抹零 */
   totalAmount: number;
   /** 服务费的比例（万分之几，0 = 不收）；升级前的服务端没有这一项 */
   serviceFeeBp?: number;
+  /**
+   * 服务费（门店需求 1205-00；店主 2026-12-07 CX01–CX03 一律折后）：每位客人的计费基数。页面按收款里的会员折扣、券、次卡、团购券、优惠
+   * 用 @shared/frontdesk-billing 的 checkoutServiceFee 算这次收多少（与结账同一个算法），结账时每位客人挂一行「服务费 10%」
+   */
+  serviceFee?: import('./frontdesk-billing').ServiceFeePlan;
   /**
    * 自动抹零（门店需求 1205-18）：抹零的档与能记的行；页面按收款里的会员折扣、券、团购券、优惠用 @shared/frontdesk-billing 的 checkoutRoundOff
    * 算这次抹多少（与结账同一个算法），收款只要收 totalAmount − lineDiscountAmount − 抹零。升级前的服务端没有这一项（不抹）
@@ -446,7 +451,7 @@ export interface CheckoutPreview {
   groupBuys?: import('./group-buy').GroupBuyHoldView[];
   /** 登记的团购券一共抵多少 */
   groupBuyAmount?: number;
-  /** 整单打折、减免的基数：应收 − 单项打折 − 团购券抵掉的（团购券抵过的不再打折、减免） */
+  /** 整单打折、减免的基数：应收（不含服务费，CX03）− 单项打折 − 团购券抵掉的（团购券抵过的不再打折、减免） */
   discountBase?: number;
   /**
    * 这几张手牌上押着的押金（8.2.1）：结账时一起退掉（会员储值扣的退回原卡，其余按原方式退）；

@@ -44,7 +44,7 @@ import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter'
 import { CMDS, countCardOf, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
 import { remainingAfter, skipAll, useAnchoredTeam, useMateChoices } from './cashierDeskTeam';
-import { notifyOverPaid, payByNote, rechargeNeedOf, stagedRoundOff, walletLeftOf, walletPick } from './cashierDeskPay';
+import { notifyOverPaid, payByNote, rechargeNeedOf, serviceFeeView, stagedCharges, walletLeftOf, walletPick } from './cashierDeskPay';
 import { CashierDeskWalletDialogs, TopUpButton, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { reduceOf, useBillAdjust } from './cashierDeskAdjust';
@@ -199,7 +199,8 @@ export function CashierDeskPage() {
   // 应收不扣押金（需求方 2026-12-01：收押金不等于结清）；押金在小票上另写「结账时抵」，收款时照旧自动抵
   const offsets = (activeReduce?.amount ?? 0) + (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0) + activeCoupons.reduce((a, c) => a + c.amount, 0);
   // 自动抹零（门店需求 1205-18）：按收款开始时会带上的优惠算，与结账同一个算法；收款中照登记的几笔算（usePayRows 的 roundOff）
-  const dueShown = due === null ? null : Math.max(0, due - offsets - stagedRoundOff(p?.roundOff, due, { autoDiscount, countCard, reduce: activeReduce, perkCoupon, coupons: activeCoupons }));
+  const staged = stagedCharges(p, due, { autoDiscount, countCard, reduce: activeReduce, perkCoupon, coupons: activeCoupons });
+  const dueShown = due === null ? null : Math.max(0, due + staged.serviceFee - offsets - staged.roundOff);
   /** 押金比应收还多：多出来的结账时当面退给客人 */
   const depositSurplus = dueShown === null ? 0 : Math.max(0, depositOffset - dueShown);
   const nowAmount = (id: number): number | null => (skipIds.length > 0 ? allPreview.data : p)?.visits.find((x) => x.visitId === id)?.amount ?? null;
@@ -258,6 +259,7 @@ export function CashierDeskPage() {
     memberDiscount: p?.memberDiscounts?.[0] ?? null,
     countCard,
     roundOff: p?.roundOff ?? null,
+    serviceFee: p?.serviceFee ?? null,
   });
 
   // 不能直接收款的几种情况：写清为什么、先去做什么（cashierDeskActions.ts）
@@ -315,8 +317,8 @@ export function CashierDeskPage() {
       return;
     }
     // 现金找零特别大，多半是把实给敲错了一位：再按一次回车才结
-    const bigKey = `${change}:${due}`;
-    if (bigChange(change, due ?? 0, cashRules.bigChangeCents) && bigOk !== bigKey) {
+    const bigKey = `${change}:${pay.due}`;
+    if (bigChange(change, pay.due ?? 0, cashRules.bigChangeCents) && bigOk !== bigKey) {
       setBigOk(bigKey);
       toast({ tone: 'error', title: `找零 ${formatYuan(change)}，比平时大很多`, body: '确认没把客人给的钱敲错，再按一次回车' });
       return;
@@ -330,7 +332,7 @@ export function CashierDeskPage() {
         clientKey: key,
         visitIds,
         tickets: [],
-        expectedTotal: total!,
+        expectedTotal: total! + pay.serviceFee.amount, // 含这次的服务费（CX03 按收款里的优惠算，服务端同样算、对不上拒绝）
         payments,
         ...(p.lineDiscountAmount !== undefined ? { expectedLineDiscount: p.lineDiscountAmount } : {}),
         note: payByNote(payByMap, codeOf),
@@ -339,7 +341,7 @@ export function CashierDeskPage() {
       },
       tagCodes,
       summary: `结账 ${tagCodes.length} 张（${pay.methods.join(' + ') || '免收'}）${backfillSummary(backfill)}`,
-      amount: due!,
+      amount: pay.due!,
       visitIds,
     }));
     if (detail) {
@@ -1437,6 +1439,7 @@ export function CashierDeskPage() {
           payIds={payIds}
           due={due}
           dueShown={dueShown}
+          serviceFee={serviceFeeView(p?.serviceFee, paying ? pay.serviceFee : staged)}
           block={block}
           startPay={payKey}
           result={result}
