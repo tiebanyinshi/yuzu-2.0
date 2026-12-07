@@ -3,7 +3,8 @@
 //   菜名、英文名、价格、单位、加号……各自选中，改菜名字号画布上马上变、元素恢复默认（验收 1、2、9）→
 //   只改这一页：第 2 页不受影响；「应用到同版式的所有页」先列出三页，确认后第 3 页也变（验收 4）→
 //   拖到安全边附近出「安全边」吸附提示（验收 3）；拖出安全边，画布与检查都说出是哪一块、哪个方向，点检查选中那一块，这一页恢复默认（验收 8、9）→
-//   两档联动：原样一档挪 20，放大一档也挪 20（验收 5）→ 图片定裁切焦点与放大，铺满不拉伸（验收 7）→ 顶栏一键等距，两档都等距（验收 6）。
+//   两档联动：原样一档挪 20，放大一档也挪 20（验收 5）→ 图片定裁切焦点与放大，铺满不拉伸（验收 7）→ 顶栏一键等距，两档都等距（验收 6）→
+//   字标拉下边等比放大、输宽高按比例跟着（《工作台需求汇总 1.3》需求 2）。
 // 会写工作台的草稿（用完放回内置的默认版面，不发布）；专用分类用完停用。只在独立演示库。可重复执行。
 import { expect, test, type Page } from '@playwright/test';
 import type { EmenuAdmin } from '../src/shared/emenu';
@@ -241,6 +242,33 @@ test.describe('8.4.x 工作台元素自由编辑', () => {
       await page.getByTestId('studio-text-size').click();
       await expect.poll(spread).toBeLessThanOrEqual(0.2);
       await page.getByTestId('studio-text-size').click();
+
+      // 《工作台需求汇总 1.3》需求 2：字标拉下边等比放大（上沿、左边不动，字形不变形）；编辑栏有宽、高，改一个另一个按比例跟着
+      await page.getByTestId('studio-slot-item-logo').click();
+      const logoW = page.getByTestId('studio-slot-w');
+      const logoH = page.getByTestId('studio-slot-h');
+      const w0 = Number(await logoW.inputValue());
+      const h0 = Number(await logoH.inputValue());
+      const ratio = w0 / h0;
+      const svgRatio = () =>
+        page
+          .getByTestId('studio-template-canvas')
+          .getByTestId('emenu-logo')
+          .locator('svg')
+          .evaluate((e) => e.getBoundingClientRect().width / e.getBoundingClientRect().height);
+      const handle = (await page.getByTestId('studio-slot-handle-s').boundingBox())!;
+      const lk = (await page.getByTestId('studio-template-layer').boundingBox())!.width / 1024;
+      await page.mouse.move(handle.x + 5, handle.y + 5);
+      await page.mouse.down();
+      await page.mouse.move(handle.x + 5, handle.y + 5 + 10 * lk, { steps: 5 });
+      await page.mouse.up();
+      await expect.poll(async () => Number(await logoH.inputValue())).toBeCloseTo(h0 + 10, 0);
+      expect(Number(await logoW.inputValue()) / Number(await logoH.inputValue())).toBeCloseTo(ratio, 1);
+      expect(await svgRatio()).toBeCloseTo(ratio, 1);
+      await logoW.fill(String(Math.round(w0 * 1.5)));
+      await logoW.press('Enter');
+      await expect.poll(async () => Number(await logoH.inputValue())).toBeCloseTo(h0 * 1.5, 0);
+      expect(await svgRatio()).toBeCloseTo(ratio, 1);
       await expect(page.getByTestId('studio-save-status')).toHaveAttribute('data-status', 'saved', { timeout: 15_000 });
     } finally {
       // 先离开编辑器（不再自动保存），再把草稿放回默认、停用专用分类。路上那次自动保存的版本号旧了，落不到放回默认之后

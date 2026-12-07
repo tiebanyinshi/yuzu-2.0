@@ -1,7 +1,7 @@
 // 工作台卡片模板的吸附、距离与对齐（8.4.x，《工作台元素自由编辑需求》需求六，docs/STUDIO_FREE_EDIT.md 第 5 节）
 import { describe, expect, it } from 'vitest';
 import { EMENU_HEADER_MID, EMENU_SAFE } from '@shared/studio';
-import { alignMid, alignPlan, isSafeLine, safeOverflow, SAFE_BOX, sideGaps, spacingSnap } from '../src/client/features/studio/snapping';
+import { alignMid, alignPlan, isSafeLine, ratioResize, ratioSize, safeOverflow, SAFE_BOX, sideGaps, spacingSnap } from '../src/client/features/studio/snapping';
 
 const box = (x: number, y: number, w: number, h: number) => ({ x, y, w, h });
 
@@ -107,5 +107,47 @@ describe('安全边：设计稿原来就压着一点的不算', () => {
     const base = box(500, 200, 487.1, 40); // 原来就超出右边 3.1
     expect(safeOverflow(box(500, 260, 487.1, 40), SAFE_BOX, base)).toBeNull();
     expect(safeOverflow(box(520, 260, 487.1, 40), SAFE_BOX, base)).toBe('右 23.1');
+  });
+});
+
+describe('字标上下拉伸、输宽高都等比（《工作台需求汇总 1.3》需求 2）', () => {
+  const ratio = 5;
+  const spot = { x: 40, y: 50, w: 100, h: 20 };
+  const close = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => {
+    for (const k of ['x', 'y', 'w', 'h'] as const) expect(a[k], k).toBeCloseTo(b[k], 6);
+  };
+
+  it('拉下边：只看竖着拉的量，宽按比例跟着，上沿与左边不动；横着晃不影响', () => {
+    close(ratioResize(spot, 20, ratio, 's', 0, 10), { x: 40, y: 50, w: 150, h: 30 });
+    close(ratioResize(spot, 20, ratio, 's', 80, 10), { x: 40, y: 50, w: 150, h: 30 });
+  });
+
+  it('拉上边：往上拉放大、往下拉缩小，下沿不动', () => {
+    close(ratioResize(spot, 20, ratio, 'n', 0, -10), { x: 40, y: 40, w: 150, h: 30 });
+    close(ratioResize(spot, 20, ratio, 'n', 0, 6), { x: 40, y: 56, w: 70, h: 14 });
+  });
+
+  it('拉角照旧：按拉得多的方向，对角不动；宽高比始终不变', () => {
+    close(ratioResize(spot, 20, ratio, 'nw', -50, -2), { x: -10, y: 40, w: 150, h: 30 });
+    for (const [h, dx, dy] of [
+      ['se', 13, 7],
+      ['n', 3, -9],
+      ['sw', -40, 1],
+    ] as const) {
+      const r = ratioResize(spot, 20, ratio, h, dx, dy);
+      expect(r.w / r.h).toBeCloseTo(ratio, 6);
+    }
+  });
+
+  it('最小一半、最大两倍半', () => {
+    expect(ratioResize(spot, 20, ratio, 's', 0, -100).h).toBe(10);
+    expect(ratioResize(spot, 20, ratio, 'n', 0, -500).h).toBe(50);
+  });
+
+  it('面板输宽或高：另一边按比例跟着，同样限在 0.5–2.5 倍', () => {
+    expect(ratioSize('h', 30, 20, ratio)).toEqual({ w: 150, h: 30 });
+    expect(ratioSize('w', 120, 20, ratio)).toEqual({ w: 120, h: 24 });
+    expect(ratioSize('h', 1, 20, ratio)).toEqual({ w: 50, h: 10 });
+    expect(ratioSize('w', 9999, 20, ratio)).toEqual({ w: 250, h: 50 });
   });
 });
