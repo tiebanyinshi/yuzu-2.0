@@ -551,6 +551,8 @@ export interface TableSessionBrief {
   mergedInto: number | null;
   /** 8.2.30 待催：最早一道下了单、还没出餐的菜的下单时刻（等叫的不算）；没有为 null。超过「多少分钟没出餐标红」就标待催 */
   oldestWaitingAt?: string | null;
+  /** 餐厅第 3 批：buffet 自助桌（菜不收钱、吃完清台不经收银），regular 收费台 */
+  kind?: 'regular' | 'buffet';
 }
 
 export interface TablesBoard {
@@ -587,6 +589,8 @@ export interface TableSessionDetail {
   /** 转挂账（8.1.39）：几点、原因；没转的为空。转了的桌台已空出来，只能结账 */
   parkedAt?: string | null;
   parkReason?: string | null;
+  /** 餐厅第 3 批：buffet 自助桌（菜不收钱、吃完清台不经收银），regular 收费台 */
+  kind?: 'regular' | 'buffet';
 }
 
 /** 桌台结账前核对（只读） */

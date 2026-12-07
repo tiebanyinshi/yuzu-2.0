@@ -151,10 +151,12 @@ export async function parkTableSession(deps: Deps, id: number, raw: unknown, ctx
     if (!peek) throw notFound('这次开台不存在');
     // 桌台 → 开台
     await tx`SELECT id FROM dining_tables WHERE id = ${peek.tableId} FOR UPDATE`;
-    const [s] = await tx<{ sessionNo: string; status: string; tableId: number; parkedAt: Date | null; mergedInto: number | null; tableName: string }[]>`
-      SELECT s.session_no, s.status, s.table_id, s.parked_at, s.merged_into, t.name AS table_name
+    const [s] = await tx<{ sessionNo: string; status: string; tableId: number; parkedAt: Date | null; mergedInto: number | null; tableName: string; kind: string }[]>`
+      SELECT s.session_no, s.status, s.table_id, s.parked_at, s.merged_into, t.name AS table_name, s.kind
       FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id WHERE s.id = ${id} FOR UPDATE OF s`;
     if (s!.status !== 'open') throw conflict('TABLE_CLOSED', '这桌已经结账或撤台了，请刷新');
+    // 餐厅第 3 批（ZB23）：自助桌不收钱，没有账可挂，吃完清台
+    if (s!.kind === 'buffet') throw conflict('BUFFET_TABLE', `${s!.sessionNo} 是自助桌，不能转挂账：自助桌的菜不收钱，吃完在桌台页点「清台」就行`);
     if (s!.parkedAt) throw conflict('TABLE_PARKED', '这桌已经转挂账了');
     if (s!.tableId !== peek.tableId) throw conflict('TABLE_MOVED', '这桌刚刚换了台，请刷新后再转');
     const [sub] = await tx<{ id: number }[]>`SELECT id FROM table_sessions WHERE merged_into = ${id} AND status = 'open' LIMIT 1`;

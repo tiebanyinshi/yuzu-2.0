@@ -1,0 +1,306 @@
+// 餐厅第 3 批（docs/DINING_BUFFET_ROOM.md 第 5.2 节）· 自助桌：后台「自助餐」开关与自助餐区、开台定种类、只点餐厅的菜与自动折 0、
+// 平板只填桌号下单（自动开台、结果待确认的查回与作废）、换台并台结账转挂账的限制、清台（没上的菜先上或写原因全部退掉）。
+// 全部是合成数据。
+
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { EmenuAdmin, EmenuMenu, EmenuTableCheck } from '../src/shared/emenu';
+import { createStaff } from '../src/server/modules/staff';
+import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+
+let ctx: TestContext;
+let pad: string;
+const item: Record<string, number> = {};
+const table: Record<string, number> = {};
+const visit: Record<string, number> = {};
+
+const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
+const admin = async () => (await api<EmenuAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/emenu')).body;
+const rules = async (patch: Record<string, unknown>) => api<EmenuAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/emenu/rules', { rev: (await admin()).rulesRev, ...patch });
+const open = (tableId: number, body: Record<string, unknown> = {}) => api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/open', { clientKey: randomUUID(), tableId, guests: 2, ...body });
+const post = (sessionId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number, cookie = ctx.clerk) =>
+  api(ctx.app, cookie, 'POST', `/api/dining/tables/sessions/${sessionId}/orders`, { clientKey: randomUUID(), lines, expectedTotal });
+const detail = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/dining/tables/sessions/${id}`)).body;
+const clear = (sessionId: number, body: Record<string, unknown> = {}) => api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${sessionId}/buffet-clear`, { clientKey: randomUUID(), ...body });
+/** 平板下单：不给手牌是只填桌号 */
+const tabletOrder = (o: { table: string; lines: { itemId: number; quantity: number }[]; total: number; key?: string; tag?: string; guests?: number }) =>
+  api(ctx.app, pad, 'POST', '/api/emenu/orders', {
+    clientKey: o.key ?? randomUUID(),
+    visitId: o.tag ? visit[o.tag] : 0,
+    tagCode: o.tag ?? '',
+    tableName: o.table,
+    guests: o.guests ?? 3,
+    lines: o.lines,
+    avoid: [],
+    serve: null,
+    customNote: '',
+    expectedTotal: o.total,
+  });
+const openSessionOf = async (tableId: number) =>
+  (await ctx.sql<{ id: number; kind: string }[]>`SELECT id, kind FROM table_sessions WHERE table_id = ${tableId} AND status = 'open' ORDER BY id`).map((r) => ({ id: Number(r.id), kind: r.kind }));
+const zeroed = async (billId: number) =>
+  ctx.sql<{ name: string; amount: number; final: number | null; rule: string | null }[]>`
+    SELECT l.name, l.amount, d.final_amount AS final, d.rule FROM bill_lines l
+    LEFT JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active'
+    WHERE l.bill_id = ${billId} AND l.status = 'active' ORDER BY l.id`;
+
+beforeAll(async () => {
+  ctx = await setup();
+  await createStaff(ctx.sql, { username: 'pad1', displayName: '自助区平板', role: 'tablet', password: PASSWORD, mustChangePassword: false });
+  pad = await login(ctx.app, 'pad1');
+  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, tablesEnabled: true, clearAfterCheckout: false })).status).toBe(200);
+  expect((await rules({ enabled: true })).status).toBe(200);
+  const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '中厨' });
+  const stationId = st.body.stations.find((s: { name: string }) => s.name === '中厨').id;
+  for (const [name, category, price] of [
+    ['小炒肉', '热菜', 5800],
+    ['清蒸鱼', '热菜', 8800],
+    ['杨枝甘露', '饮品', 3800],
+  ] as const) {
+    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
+    item[name] = c.body.items.find((i: { name: string }) => i.name === name).id;
+  }
+  const set = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/items', {
+    items: [
+      { id: item['小炒肉'], stationId, slot: 'restaurant:餐饮' },
+      { id: item['清蒸鱼'], stationId, slot: 'restaurant:餐饮' },
+      { id: item['杨枝甘露'], stationId, slot: 'water:手作饮料' },
+    ],
+  });
+  expect(set.status, JSON.stringify(set.body)).toBe(200);
+  for (const [name, area] of [
+    ['Z1', '自助区'],
+    ['Z2', '自助区'],
+    ['Z3', '自助区'],
+    ['P1', '大厅'],
+    ['P2', '大厅'],
+  ] as const) {
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/tables', { name, area, seats: 4 });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    table[name] = r.body.tables.find((t: { name: string }) => t.name === name).id;
+  }
+  // 电子菜单：三道菜都排在一页上（平板下单要在菜单上）
+  const dishIds: number[] = [];
+  for (const name of ['小炒肉', '清蒸鱼', '杨枝甘露']) {
+    const r = await api<EmenuAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/dishes', { name, specs: [{ itemId: item[name] }] });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    dishIds.push(r.body.dishes.find((d) => d.name === name)!.id);
+  }
+  const cat = await api<EmenuAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/categories', { name: '全天' });
+  const c = cat.body.categories.find((x) => x.name === '全天')!;
+  const pages = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/emenu/categories/${c.id}/pages`, { version: c.version, pages: [{ layout: 'trio_row', dishIds }] });
+  expect(pages.status, JSON.stringify(pages.body)).toBe(200);
+  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'B', from: 1, to: 9, width: 3, zone: 'male' })).status).toBe(200);
+  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'B001', zone: 'male' }] });
+  expect(r.status, JSON.stringify(r.body)).toBe(201);
+  visit.B001 = r.body.visits[0].id;
+});
+afterAll(async () => ctx.close());
+
+describe('后台设置', () => {
+  it('默认开着、一个区域都没勾：什么都不变（开台是收费台，平板只填桌号要手牌）', async () => {
+    const a = await admin();
+    expect(a.rules).toMatchObject({ buffetEnabled: true, buffetAreas: [] });
+    expect((await api<EmenuMenu>(ctx.app, pad, 'GET', '/api/emenu/menu')).body.rules.buffetAreas).toEqual([]);
+    const r = await open(table.Z3!);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.kind).toBe('regular');
+    const t = await api(ctx.app, pad, 'GET', '/api/emenu/table?table=Z1');
+    expect(t.body).toEqual({ tableName: 'Z1' });
+    const o = await tabletOrder({ table: 'Z1', lines: [{ itemId: item['小炒肉']!, quantity: 1 }], total: 5800 });
+    expect(o.status).toBe(422);
+    expect(code(o)).toBe('TAG_REQUIRED');
+  });
+
+  it('勾自助餐区：只能勾有的区域、不能重复；关掉开关就不生效', async () => {
+    expect(code(await rules({ buffetAreas: ['没有的区'] }))).toBe('BUFFET_AREA_NOT_FOUND');
+    expect((await rules({ buffetAreas: ['自助区', '自助区'] })).status).toBe(400);
+    const ok = await rules({ buffetAreas: ['自助区'] });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body.rules.buffetAreas).toEqual(['自助区']);
+    expect((await api<EmenuMenu>(ctx.app, pad, 'GET', '/api/emenu/menu')).body.rules.buffetAreas).toEqual(['自助区']);
+    expect((await rules({ buffetEnabled: false })).status).toBe(200);
+    expect((await api<EmenuMenu>(ctx.app, pad, 'GET', '/api/emenu/menu')).body.rules.buffetAreas).toEqual([]);
+    expect((await rules({ buffetEnabled: true })).status).toBe(200);
+    // 规则总表有这一项
+    const catalog = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/rules')).body as { key: string; value: string }[];
+    expect(catalog.find((x) => x.key === 'emenu_rules.buffet')!.value).toBe('自助餐区：自助区');
+  });
+});
+
+describe('开台与点菜', () => {
+  it('自助区开台就是自助桌、大厅是收费台；打开以前开着的收费台照旧（ZB24）', async () => {
+    const z = await open(table.Z1!);
+    expect(z.body.kind).toBe('buffet');
+    const p = await open(table.P1!);
+    expect(p.body.kind).toBe('regular');
+    expect((await openSessionOf(table.Z3!))[0]!.kind).toBe('regular');
+    const board = (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/tables')).body as { tables: { name: string; session: { kind: string } | null }[] };
+    expect(board.tables.find((t) => t.name === 'Z1')!.session!.kind).toBe('buffet');
+    // 种类开台以后不能改
+    await expect(ctx.sql`UPDATE table_sessions SET kind = 'regular' WHERE id = ${z.body.id}`).rejects.toThrow(/不可修改/);
+  });
+
+  it('自助桌只点餐厅的菜，照价记、同一笔里折成 0「自助」；收费台照价收', async () => {
+    const [z] = await openSessionOf(table.Z1!);
+    const drink = await post(z!.id, [{ itemId: item['杨枝甘露']!, quantity: 1 }], 3800);
+    expect(drink.status).toBe(422);
+    expect(code(drink)).toBe('BUFFET_DISH_NOT_RESTAURANT');
+    const ok = await post(z!.id, [{ itemId: item['小炒肉']!, quantity: 2 }], 11600);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(await zeroed(ok.body.billId)).toEqual([{ name: '小炒肉', amount: 11600, final: 0, rule: 'buffet' }]);
+    const [p] = await openSessionOf(table.P1!);
+    const paid = await post(p!.id, [{ itemId: item['杨枝甘露']!, quantity: 1 }], 3800);
+    expect(paid.status, JSON.stringify(paid.body)).toBe(200);
+    expect(await zeroed(paid.body.billId)).toEqual([{ name: '杨枝甘露', amount: 3800, final: null, rule: null }]);
+  });
+
+  it('自助桌不能结账、不能转挂账、不能并台；换台只换到同一种区域', async () => {
+    const [z] = await openSessionOf(table.Z1!);
+    const [p] = await openSessionOf(table.P1!);
+    const preview = await api(ctx.app, ctx.clerk, 'GET', `/api/dining/tables/checkout-preview?ids=${z!.id}`);
+    expect(code(preview)).toBe('BUFFET_TABLE');
+    const pay = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/checkout', { clientKey: randomUUID(), sessionIds: [z!.id], expectedTotal: 0, payments: [] });
+    expect(code(pay)).toBe('BUFFET_TABLE');
+    expect(code(await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${z!.id}/park`, { reason: '测试转挂账' }))).toBe('BUFFET_TABLE');
+    expect(code(await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${p!.id}/merge`, { clientKey: randomUUID(), subSessionIds: [z!.id] }))).toBe('BUFFET_TABLE');
+    expect(code(await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${z!.id}/move`, { toTableId: table.P2, reason: '客人想换' }))).toBe('BUFFET_TABLE');
+    expect(code(await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${p!.id}/move`, { toTableId: table.Z2, reason: '客人想换' }))).toBe('BUFFET_TABLE');
+    // 收费台照常结账
+    const pv = await api(ctx.app, ctx.clerk, 'GET', `/api/dining/tables/checkout-preview?ids=${p!.id}`);
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+  });
+});
+
+describe('平板只填桌号', () => {
+  it('核对桌号：自助区的桌带 buffet 与这桌已经点了的；没开台的是空单', async () => {
+    const z1 = await api<EmenuTableCheck>(ctx.app, pad, 'GET', '/api/emenu/table?table=Z1');
+    expect(z1.body.buffet).toBe(true);
+    expect(z1.body.guest).toMatchObject({ visitId: 0, tagCode: '', table: { name: 'Z1' }, ordered: [{ name: '小炒肉', quantity: 2 }] });
+    const z2 = await api<EmenuTableCheck>(ctx.app, pad, 'GET', '/api/emenu/table?table=Z2');
+    expect(z2.body).toMatchObject({ buffet: true, guest: { ordered: [], table: { name: 'Z2', sessionNo: null } } });
+    // 大厅的桌、开着收费台的自助区的桌（ZB24）都要手牌
+    expect((await api(ctx.app, pad, 'GET', '/api/emenu/table?table=P2')).body).toEqual({ tableName: 'P2' });
+    expect((await api(ctx.app, pad, 'GET', '/api/emenu/table?table=Z3')).body).toEqual({ tableName: 'Z3' });
+  });
+
+  it('没开台的自助桌：自动开一张自助桌、人数照填的记，菜折 0；同一个编号重提返回第一次的结果', async () => {
+    const key = randomUUID();
+    const body = { table: 'Z2', lines: [{ itemId: item['清蒸鱼']!, quantity: 1 }], total: 8800, key, guests: 4 };
+    const r = await tabletOrder(body);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body).toMatchObject({ tableName: 'Z2', guests: 4, total: 8800, replayed: false, guest: { visitId: 0, table: { name: 'Z2' }, ordered: [{ name: '清蒸鱼' }] } });
+    const [s] = await openSessionOf(table.Z2!);
+    expect(s!.kind).toBe('buffet');
+    const d = await detail(s!.id);
+    expect(d).toMatchObject({ guests: 4, kind: 'buffet' });
+    expect(await zeroed(d.billId)).toEqual([{ name: '清蒸鱼', amount: 8800, final: 0, rule: 'buffet' }]);
+    const [o] = await ctx.sql<{ visitId: number | null; tableSessionId: number }[]>`SELECT visit_id, table_session_id FROM emenu_orders WHERE client_key = ${key}`;
+    expect(o).toMatchObject({ visitId: null, tableSessionId: s!.id });
+    const again = await tabletOrder(body);
+    expect(again.status).toBe(200);
+    expect(again.body.replayed).toBe(true);
+    expect((await detail(s!.id)).lines).toHaveLength(1);
+    // 查回：按编号查到这一单
+    const found = await api(ctx.app, pad, 'GET', `/api/emenu/orders/by-key/${key}`);
+    expect(found.body).toMatchObject({ found: true, order: { tableName: 'Z2', guest: { table: { name: 'Z2' } } } });
+  });
+
+  it('已经开着的自助桌接着记；水吧的拒绝；大厅的桌、开着收费台的桌拒绝', async () => {
+    const r = await tabletOrder({ table: 'Z1', lines: [{ itemId: item['清蒸鱼']!, quantity: 1 }], total: 8800 });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.guest.ordered.map((l: { name: string }) => l.name)).toEqual(['小炒肉', '清蒸鱼']);
+    expect(await openSessionOf(table.Z1!)).toHaveLength(1);
+    expect(code(await tabletOrder({ table: 'Z1', lines: [{ itemId: item['杨枝甘露']!, quantity: 1 }], total: 3800 }))).toBe('BUFFET_DISH_NOT_RESTAURANT');
+    expect(code(await tabletOrder({ table: 'P2', lines: [{ itemId: item['小炒肉']!, quantity: 1 }], total: 5800 }))).toBe('TAG_REQUIRED');
+    expect(code(await tabletOrder({ table: 'Z3', lines: [{ itemId: item['小炒肉']!, quantity: 1 }], total: 5800 }))).toBe('TABLE_NOT_BUFFET');
+    // 手牌与来访要么都带、要么都不带
+    const half = await api(ctx.app, pad, 'POST', '/api/emenu/orders', {
+      clientKey: randomUUID(),
+      visitId: 0,
+      tagCode: 'B001',
+      tableName: 'Z1',
+      guests: 2,
+      lines: [{ itemId: item['小炒肉'], quantity: 1 }],
+      avoid: [],
+      serve: null,
+      customNote: '',
+      expectedTotal: 5800,
+    });
+    expect(half.status).toBe(400);
+    // 填了手牌的照旧记在客人身上
+    const tagged = await tabletOrder({ table: 'Z1', tag: 'B001', lines: [{ itemId: item['杨枝甘露']!, quantity: 1 }], total: 3800 });
+    expect(tagged.status, JSON.stringify(tagged.body)).toBe(200);
+    expect(tagged.body.guest).toMatchObject({ visitId: visit.B001, tagCode: 'B001' });
+  });
+
+  it('结果待确认的作废：两类都登记上才答已作废，晚到的原请求（只填桌号）不生效', async () => {
+    const key = randomUUID();
+    const ab = await api(ctx.app, pad, 'POST', `/api/emenu/orders/by-key/${key}/abandon`, {});
+    expect(ab.body).toEqual({ found: false, abandoned: true });
+    const fences = await ctx.sql<{ opType: string }[]>`SELECT op_type FROM op_fences WHERE key = ${key} ORDER BY op_type`;
+    expect(fences.map((f) => f.opType)).toEqual(['bill_post', 'table_post']);
+    expect((await api(ctx.app, pad, 'GET', `/api/emenu/orders/by-key/${key}`)).body).toEqual({ found: false, abandoned: true });
+    const late = await tabletOrder({ table: 'Z1', key, lines: [{ itemId: item['小炒肉']!, quantity: 1 }], total: 5800 });
+    expect(code(late)).toBe('OP_ABANDONED');
+    // 只登记了一类（作废做到一半）：不算作废
+    const half = randomUUID();
+    await ctx.sql`INSERT INTO op_fences (key, op_type, staff_id) VALUES (${half}, 'bill_post', ${ctx.ownerId})`;
+    expect((await api(ctx.app, pad, 'GET', `/api/emenu/orders/by-key/${half}`)).body).toEqual({ found: false, abandoned: false });
+    // 已经生效的：作废时照常查回
+    const done = randomUUID();
+    expect((await tabletOrder({ table: 'Z1', key: done, lines: [{ itemId: item['小炒肉']!, quantity: 1 }], total: 5800 })).status).toBe(200);
+    const back = await api(ctx.app, pad, 'POST', `/api/emenu/orders/by-key/${done}/abandon`, {});
+    expect(back.body).toMatchObject({ found: true, order: { tableName: 'Z1' } });
+  });
+});
+
+describe('清台', () => {
+  it('还有没上的菜：拒绝并列出来；写原因全部退掉再清（出品单已退、不用授权），桌台直接可用', async () => {
+    const [z] = await openSessionOf(table.Z1!);
+    const before = await detail(z!.id);
+    expect(before.pending.length).toBeGreaterThan(0);
+    const r = await clear(z!.id);
+    expect(r.status).toBe(409);
+    expect(code(r)).toBe('BUFFET_UNSERVED');
+    expect(r.body.error.details.dishes.map((d: { name: string }) => d.name)).toEqual(before.pending.map((p: { name: string }) => p.name));
+    expect((await clear(z!.id, { voidReason: '客' })).status).toBe(400);
+    const ok = await clear(z!.id, { voidReason: '客人吃饱了' });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body.kind).toBe('clear');
+    const after = await detail(z!.id);
+    expect(after).toMatchObject({ status: 'settled', closeReason: '自助桌清台', pending: [] });
+    expect(after.lines.every((l: { status: string }) => l.status === 'voided')).toBe(true);
+    const ks = await ctx.sql<{ status: string }[]>`SELECT status FROM kitchen_items WHERE table_session_id = ${z!.id}`;
+    expect(ks.every((k) => k.status === 'cancelled')).toBe(true);
+    const [bill] = await ctx.sql<{ status: string; amountCents: number }[]>`SELECT status, amount_cents FROM bills WHERE id = ${after.billId}`;
+    expect(bill).toMatchObject({ status: 'settled', amountCents: 0 });
+    // 不生成结账单；桌台可用，能再开台
+    expect(await ctx.sql`SELECT 1 FROM checkout_bills WHERE bill_id = ${after.billId}`).toHaveLength(0);
+    expect((await open(table.Z1!)).body.kind).toBe('buffet');
+    // 收费台不能这样清
+    const [p] = await openSessionOf(table.P1!);
+    expect(code(await clear(p!.id))).toBe('NOT_BUFFET_TABLE');
+  });
+
+  it('菜都上了：直接清台；同一个编号重提返回第一次的那条', async () => {
+    const [z] = await openSessionOf(table.Z2!);
+    // 厨房做好、服务员上菜（走真的出品接口）
+    for (const k of await ctx.sql<{ id: number }[]>`SELECT id FROM kitchen_items WHERE table_session_id = ${z!.id} AND status <> 'cancelled' ORDER BY id`) {
+      for (const action of ['start', 'done', 'serve']) {
+        const r = await api(ctx.app, ctx.owner, 'POST', `/api/kitchen/items/${k.id}/${action}`, {});
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+      }
+    }
+    const key = randomUUID();
+    const r = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${z!.id}/buffet-clear`, { clientKey: key });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const again = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${z!.id}/buffet-clear`, { clientKey: key });
+    expect(again.body).toMatchObject({ eventId: r.body.eventId, replayed: true });
+    const d = await detail(z!.id);
+    expect(d.status).toBe('settled');
+    // 上了的菜照价留在台账上（折 0）
+    expect(await zeroed(d.billId)).toEqual([{ name: '清蒸鱼', amount: 8800, final: 0, rule: 'buffet' }]);
+    expect(code(await clear(z!.id))).toBe('TABLE_CLOSED');
+  });
+});
