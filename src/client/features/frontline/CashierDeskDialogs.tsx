@@ -13,7 +13,7 @@ import { PriceTrialDialog } from '../frontdesk/PriceTrialDialog';
 import { ChecksDialog, FindGuestDialog } from '../frontdesk/ToolDialogs';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
 import { GiftIssueDialog } from '../gifts/GiftIssueDialog';
-import { CashierDeskKeys } from './CashierDeskKeys';
+import { CashierDeskKeys } from './CashierDeskKeysDialog';
 
 export function CashierDeskDialogs({
   v,
