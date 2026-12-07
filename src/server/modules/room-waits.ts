@@ -71,19 +71,27 @@ export async function takeHeldRoom(tx: Tx, a: { spaceId: number; label: string; 
   await tx`UPDATE room_waits SET status = 'done', ended_at = ${a.at}, ended_by = ${a.actorId} WHERE id = ${held.id}`;
 }
 
+/** 这几个项目都能在这间房做（登记、换房都调）：项目配了可用房型 / 房间、这间不在里面的拒绝（ROOM_NOT_FOR_ITEM） */
+export async function assertItemsFitRoom(tx: Tx, a: { spaceId: number; businessType: string; label: string; itemIds: readonly number[] }) {
+  const ids = [...new Set(a.itemIds)];
+  if (!ids.length) return;
+  const items = await tx<{ name: string; roomCategoryIds: number[] | null; roomSpaceIds: number[] | null }[]>`
+    SELECT name, room_category_ids, room_space_ids FROM service_items WHERE id IN ${tx(ids)} ORDER BY id`;
+  const limited = items.filter((i) => itemRoomLimited(roomsOf(i)));
+  if (!limited.length) return;
+  const categoryId = (await categoryByType(tx)).get(a.businessType) ?? null;
+  const bad = limited.find((i) => !itemFitsRoom(roomsOf(i), { spaceId: a.spaceId, categoryId }));
+  if (bad) {
+    throw unprocessable('ROOM_NOT_FOR_ITEM', `「${bad.name}」只在配好的房型、房间里做，${a.label} 不在里面：请换一间（项目的可用房间在后台「价目与套餐 → 消费项目」里配）`);
+  }
+}
+
 /**
  * 登记进一间房以前（房态行已锁）：项目能不能在这间房做、这间房是不是留给了别人；登记的是留给自己的房间、或排队时要做的项目的，这一位的排队结束。
  * 在 registerRoom 里、挂账（锁来访）以前调
  */
 export async function claimRoomForItem(tx: Tx, a: { spaceId: number; businessType: string; label: string; itemId: number; visitId: number; at: Date; actorId: number }) {
-  const [item] = await tx<{ name: string; roomCategoryIds: number[] | null; roomSpaceIds: number[] | null }[]>`
-    SELECT name, room_category_ids, room_space_ids FROM service_items WHERE id = ${a.itemId}`;
-  if (item && itemRoomLimited(roomsOf(item))) {
-    const categoryId = (await categoryByType(tx)).get(a.businessType) ?? null;
-    if (!itemFitsRoom(roomsOf(item), { spaceId: a.spaceId, categoryId })) {
-      throw unprocessable('ROOM_NOT_FOR_ITEM', `「${item.name}」只在配好的房型、房间里做，${a.label} 不在里面：请换一间（项目的可用房间在后台「价目与套餐 → 消费项目」里配）`);
-    }
-  }
+  await assertItemsFitRoom(tx, { spaceId: a.spaceId, businessType: a.businessType, label: a.label, itemIds: [a.itemId] });
   await takeHeldRoom(tx, { spaceId: a.spaceId, label: a.label, visitIds: [a.visitId], at: a.at, actorId: a.actorId });
   await tx`
     UPDATE room_waits SET status = 'done', ended_at = ${a.at}, ended_by = ${a.actorId}

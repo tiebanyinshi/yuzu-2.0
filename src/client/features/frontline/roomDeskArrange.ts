@@ -22,7 +22,7 @@ import {
 } from '@shared/room-center';
 import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, isRejected } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
 import { formatTime, uuid } from '../../lib/utils';
 import { stayLabel } from '../../components/GuestStay';
@@ -160,7 +160,13 @@ export function useArrange(c: ArrangeCtx) {
         held?.key ?? null,
       );
     } catch (e) {
-      c.fail('排队没排上', e);
+      if (isRejected(e)) {
+        waitKeys.current.delete(k);
+        return c.fail('排队没排上', e);
+      }
+      // 超时、断网、服务器出错：排没排上不确定。编号留着，再点「排队」按原编号重提（同一编号是同一行；一位客人也只能排一个，不会排两次）
+      c.refresh();
+      c.no(`手牌 ${cur.guest.tagCode} 排没排上还不确定（${errorMessage(e)}）`, '看页面上方「排队等房」里有没有这一位；没有就再刷手牌、点一次「排队」（按原编号重提，不会排两次）');
     }
   };
 

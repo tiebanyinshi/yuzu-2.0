@@ -59,7 +59,7 @@ import {
 } from './room-center-core';
 import { getUsage, loadUsageRules, OpenUsageInput, openUsageTx } from './usages';
 import { loadRoomCenterRules, quoteRoomFee } from './room-center-fees';
-import { claimRoomForItem, takeHeldRoom } from './room-waits';
+import { assertItemsFitRoom, claimRoomForItem, takeHeldRoom } from './room-waits';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const expectedVersion = z.number('缺少房态版本号，请刷新页面后重试').int().min(0);
@@ -589,7 +589,12 @@ export async function moveRoom(deps: Deps, spaceId: number, raw: unknown, ctx: O
       throw unprocessable('MOVE_OTHER_TYPE', `${from.label} 是「${fromCat.name}」，${to.label} 是「${toCat.name}」：换房只能换同类型的房间，请换一间「${fromCat.name}」`);
     }
     assertOpenable(to, false);
-    // 1206-05：换去的房间留给了排队的别的客人的不能换（留给的就是这几位客人的，这一位的排队结束）
+    // 1206-05：还没做完的项目（在钟上、派了没上、候排的）都要能在换去的房间做；换去的房间留给了排队的别的客人的不能换（留给的就是这几位客人的，这一位的排队结束）
+    const itemIds = from.room.guests.flatMap((g) => [
+      ...g.sessions.filter((s) => Number(s.spaceId) === spaceId && s.status !== 'done').map((s) => Number(s.itemId)),
+      ...(g.registration?.pendingItemId ? [Number(g.registration.pendingItemId)] : []),
+    ]);
+    await assertItemsFitRoom(tx, { spaceId: input.toSpaceId, businessType: to.room.space.businessType, label: to.label, itemIds });
     await takeHeldRoom(tx, { spaceId: input.toSpaceId, label: to.label, visitIds: from.room.guests.map((g) => Number(g.visit.id)), at, actorId: ctx.actor.id });
     // 钟单：在这间房里还没结束的几张，按编号一张张换（钟单一行 → 新房间共享锁 → 位置）
     const moving = from.room.guests.flatMap((g) => g.sessions).filter((s) => Number(s.spaceId) === spaceId && s.status !== 'done');

@@ -1,5 +1,5 @@
 // 1206-05 项目配可用房型与房间号、排队等房（店主 2026-12-06《1206 需求》第 5 条；RE05；docs/ROOM_WAITS.md），接上数据库走一遍：
-//   · 项目存可用房型、房间（停用的房型、别处的房间不收）；登记进不在里面的房间被拒；
+//   · 项目存可用房型、房间（停用的房型、别处的房间不收）；登记、换房进不在里面的房间被拒；
 //   · 没有能做的空房时排队（同一编号原样重提是同一行，一位只排一个）；房间清洁完成以后按排队先后留给项目对得上的那位，
 //     别的客人登记、安排休息、换房都进不了留着的房间，留给的那位进去排队就结束；取消排队、房间又不空了，留着的房间接着给下一位；客人结账离店从队里拿掉。
 // 拦的是：配了可用房间的项目照样派进别的房、空出来的房间被后到的人占了、一间房留给两位、离店的客人一直占着队。全部是合成数据。
@@ -94,12 +94,16 @@ describe('项目配可用房型与房间', () => {
     expect(opts.body.groups.find((g) => g.categoryId === spaCategory)?.rooms.map((r) => r.code)).toEqual(['S301', 'S302']);
   });
 
-  it('登记进不在可用房间里的被拒（ROOM_NOT_FOR_ITEM）；在里面的照常登记', async () => {
+  it('登记、换房进不在可用房间里的被拒（ROOM_NOT_FOR_ITEM）；在里面的照常登记', async () => {
     const g = await enter();
     const bad = await register('F312', g.tagCode, foot);
     expect(bad.status).toBe(422);
     expect(bad.body.error.code).toBe('ROOM_NOT_FOR_ITEM');
     expect((await register('F311', g.tagCode, foot)).status).toBe(200);
+    // 换房也一样：候排的项目只在 F311 做，换不到 F312
+    const move = await act('F311', 'move', { toSpaceId: spaceId.F312 });
+    expect(move.status).toBe(422);
+    expect(move.body.error.code).toBe('ROOM_NOT_FOR_ITEM');
     await vacate('F311');
     expect((await act('F311', 'cleaned')).status).toBe(200);
   });
