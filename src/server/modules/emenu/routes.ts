@@ -4,11 +4,12 @@
 //   · 点单密码：店主给人生成、收回（「管理员工账号」）；本人自己重新生成（要「餐饮点单」）。
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import { guard, guardAny } from '../../auth/guard';
 import { readSnapshot } from '../../db';
 import { ctxOf, type Deps } from '../../lib/context';
 import { csvReply } from '../../lib/csv';
-import { notFound } from '../../lib/errors';
+import { conflict, notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { idParam, parse } from '../../lib/validate';
 import {
@@ -29,6 +30,19 @@ import { brandFontStatus, readBrandFont } from './fonts';
 import type { BrandFontStatus } from '@shared/emenu-brand-font';
 import { slotVersion } from '../design';
 
+const OrderOriginQuery = z.object({
+  pendingStoreId: z.coerce.number().int().positive().optional(),
+  pendingStaffId: z.coerce.number().int().positive().optional(),
+});
+
+function assertOrderOrigin(req: FastifyRequest) {
+  const { pendingStoreId, pendingStaffId } = parse(OrderOriginQuery, req.query ?? {});
+  if (pendingStoreId === undefined && pendingStaffId === undefined) return;
+  if (pendingStoreId !== currentStoreId() || pendingStaffId !== req.actor.id) {
+    throw conflict('EMENU_PENDING_CONTEXT_CHANGED', '待确认单的门店或账号已切换，请回到原门店和账号处理');
+  }
+}
+
 export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const tablet = guard('emenu.view');
@@ -41,15 +55,24 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/emenu/menu', { preHandler: guardAny('emenu.view', 'emenu.manage', 'studio.edit') }, async (req) => readSnapshot(sql, (tx) => emenuMenu(tx, deps, undefined, req.actor)));
   app.get('/api/emenu/guest', { preHandler: tablet }, async (req) => emenuGuest(sql, req.query ?? {}));
   app.get('/api/emenu/table', { preHandler: tablet }, async (req) => checkEmenuTable(sql, req.query ?? {}));
-  app.post('/api/emenu/orders', { preHandler: tablet }, async (req) => placeEmenuOrder(deps, req.body, req.actor, req.ip));
+  app.post('/api/emenu/orders', { preHandler: tablet }, async (req) => {
+    assertOrderOrigin(req);
+    return placeEmenuOrder(deps, req.body, req.actor, req.ip);
+  });
   // 离开电子菜单前核对一位点单的同事（8.1.15，TC5）：后台开了「点单密码」时，平板上的「返回工作台」「退出登录」先过这一步。
   // 与下单同一套密码、同一份限次（错多了锁，按这台平板登录的账号记）；只核对、不写业务数据
   app.post('/api/emenu/staff-check', { preHandler: tablet }, async (req) => {
     const waiter = await resolveWaiter(deps, (req.body as { pin?: unknown } | null)?.pin, req.actor, req.ip);
     return { ok: true, displayName: waiter.displayName };
   });
-  app.get('/api/emenu/orders/by-key/:key', { preHandler: tablet }, async (req) => emenuOpLookup(sql, req.params));
-  app.post('/api/emenu/orders/by-key/:key/abandon', { preHandler: tablet }, async (req) => abandonEmenuOrder(deps, req.params, req.body, req.actor, req.ip));
+  app.get('/api/emenu/orders/by-key/:key', { preHandler: tablet }, async (req) => {
+    assertOrderOrigin(req);
+    return emenuOpLookup(sql, req.params);
+  });
+  app.post('/api/emenu/orders/by-key/:key/abandon', { preHandler: tablet }, async (req) => {
+    assertOrderOrigin(req);
+    return abandonEmenuOrder(deps, req.params, req.body, req.actor, req.ip);
+  });
   // 图片的内容不会变（按内容去重、只追加）：浏览器长期缓存
   // 设计师在工作台里画菜单页也要看菜品图（8.1.1）
   app.get('/api/emenu/images/:id', { preHandler: guardAny('emenu.view', 'emenu.manage', 'studio.edit') }, async (req, reply) => {
