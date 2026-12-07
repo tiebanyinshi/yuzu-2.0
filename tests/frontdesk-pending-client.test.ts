@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { CLIENT_ERROR_CODES } from '../src/shared/error-codes';
-import { CASH_RULES_STALE_CODES, isCashierApproval, opsPath, pendingFor, type FrontdeskPendingOp } from '../src/client/features/frontdesk/pending';
+import { CASH_RULES_STALE_CODES, isCashierApproval, isTrustedPending, opsPath, pendingFor, ROOM_WAIT_URL, roomWaitRequest, type FrontdeskPendingOp } from '../src/client/features/frontdesk/pending';
 
 describe('结果待确认的查回、作废地址', () => {
   it('点单页的下单走 /api/dining/ops；前台加项目、桌台点单、发牌照旧走 /api/frontdesk/ops', () => {
@@ -42,5 +42,48 @@ describe('结果待确认的查回、作废地址', () => {
   it('结账因港元规则变了被拒（汇率改了、停收港元）：重新取收银台规则（8.2.30 Codex 审查 1d6d77e）', () => {
     expect([...CASH_RULES_STALE_CODES].sort()).toEqual(['HKD_DISABLED', 'HKD_RATE_CHANGED']);
     for (const c of CASH_RULES_STALE_CODES) expect(CLIENT_ERROR_CODES).toHaveProperty(c);
+  });
+});
+
+describe('排队等房的待确认记录只认固定的样子（Codex 安全审查 #291）', () => {
+  // 拦的是：同一台终端上有人改了浏览器里存的记录（换成反结账之类的地址、别的内容），下一位有权限的同事点「按原内容重新提交」就借他的权限发出去
+  const key = '0d4c6a52-9a1e-4c3b-8f5e-2b7d9c1a4e60';
+  const op = (patch: Partial<FrontdeskPendingOp> & { body?: unknown } = {}): FrontdeskPendingOp => ({
+    key,
+    type: 'room_wait',
+    url: ROOM_WAIT_URL,
+    body: { clientKey: key, visitId: 12, itemId: 7, tier: 'standard' },
+    visitId: 12,
+    tagCodes: ['H012'],
+    summary: '排队等房 · 足疗',
+    amount: null,
+    staffName: '前台',
+    createdAt: '2026-12-07T08:00:00.000Z',
+    ...patch,
+  });
+  it('对得上的照认，发出去的按这几样重新拼', () => {
+    expect(roomWaitRequest(op())).toEqual({ url: ROOM_WAIT_URL, body: { clientKey: key, visitId: 12, itemId: 7, tier: 'standard' } });
+    expect(roomWaitRequest(op({ body: { clientKey: key, visitId: 12, itemId: 7 } }))?.body.tier).toBeNull();
+    expect(isTrustedPending(op())).toBe(true);
+  });
+  it('地址、编号、来访、内容有一样对不上就不认（不列、不重提）', () => {
+    const bad = [
+      op({ url: '/api/frontdesk/checkouts/9/void' }),
+      op({ key: '../../frontdesk/checkouts/9/void', body: { clientKey: '../../frontdesk/checkouts/9/void', visitId: 12, itemId: 7, tier: null } }),
+      op({ body: { clientKey: '11111111-1111-4111-8111-111111111111', visitId: 12, itemId: 7, tier: null } }),
+      op({ visitId: 13 }),
+      op({ body: { clientKey: key, visitId: 12, itemId: 7, tier: null, reason: '反结账' } }),
+      op({ body: { clientKey: key, visitId: 12, itemId: 7, tier: 'vip' } }),
+      op({ body: { clientKey: key, visitId: 12, itemId: '7', tier: null } }),
+      op({ body: [key] }),
+      op({ body: null }),
+    ];
+    for (const b of bad) {
+      expect(roomWaitRequest(b)).toBeNull();
+      expect(isTrustedPending(b)).toBe(false);
+    }
+  });
+  it('别的业务类型照旧（这一条只管排队等房）', () => {
+    expect(isTrustedPending(op({ type: 'checkout', url: '/api/frontdesk/checkouts', body: { clientKey: key } }))).toBe(true);
   });
 });

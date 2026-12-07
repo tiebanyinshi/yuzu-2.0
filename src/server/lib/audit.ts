@@ -502,6 +502,8 @@ export type AuditAction =
   | 'session_amend'
   | 'room_center_overnight_photo'
   | 'room_center_add_item'
+  // 1206-05：排队等房（排进去、取消）
+  | 'room_wait'
   | 'room_center_goods'
   | 'room_center_wormhole'
   | 'hall_zone_saved'

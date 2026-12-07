@@ -1,7 +1,7 @@
 # 自动测试（店主 2026-11-20 改成「按改动与风险挑选」，见 docs/TESTING.md 第 6 节）。只使用合成数据与一次性的 CI 数据库，不连接任何门店环境。
 #
 # 先由「测试计划」job 看这次改了什么（scripts/test-plan.mjs）：
-#   · main 上的推送（每次合并）：全量——集成测试、浏览器验收、演示数据、从上一发布版本升级都跑；版本标签只打在全量通过的提交上。
+#   · main 上的推送（每次合并）和正式标签的同提交复核：全量——集成测试、浏览器验收、演示数据、从上一发布版本升级都跑。
 #   · PR：按风险。改到资金、账本、加锁、权限、迁移、演示数据、测试与 CI 本身就全量；其余只跑受影响的用例 + 每次都跑的核心回归；
 #     只改文档不跑运行时用例。要全量：PR 加 ci:full 标签，或提交信息里写 [ci full]。
 # 静态检查（代码规范、类型、文档、治理基线、排版、迁移数据风险、秒级用例、构建、打包体积）每次都跑。
@@ -38,6 +38,12 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: 正式版本标签解引用后的完整提交 SHA
+        required: true
+        type: string
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -65,6 +71,13 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # 要比对这次改动、读提交信息
+      - name: 核对正式标签和本次运行的提交
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          bash scripts/ci/check-release-ref.sh "$GITHUB_REF" "$GITHUB_SHA" "$RELEASE_SHA"
+          echo "正式标签 ${GITHUB_REF#refs/tags/} · 本次全量 CI 提交 $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.github/actions/npm-ci
       - name: 算测试计划（改了什么、风险多高、跑哪些、怎么分组）
         id: plan
@@ -75,7 +88,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           # PR 上 HEAD 是合并提交、main 上是刚合并的提交：第一父提交就是合并前的目标分支，两者之差就是这次的改动
-          if [ "$EVENT" != "pull_request" ]; then export TEST_PLAN_FULL="main 上的推送：每次合并后全量（版本标签只打在全量通过的提交上）"; fi
+          if [ "$EVENT" = "push" ]; then export TEST_PLAN_FULL="main 上的推送：每次合并后全量"; fi
+          if [ "$EVENT" = "workflow_dispatch" ]; then export TEST_PLAN_FULL="正式标签 ${GITHUB_REF#refs/tags/}：同提交全量"; fi
           if [ "$FULL_LABEL" = "true" ]; then export TEST_PLAN_FULL="PR 带 ci:full 标签：全量"; fi
           if git log -1 --format=%B "$HEAD_SHA" | grep -qiF '[ci full]'; then export TEST_PLAN_FULL="提交信息写了 [ci full]：全量"; fi
           if [ "$EVENT" = "pull_request" ] && [ -z "${TEST_PLAN_FULL:-}" ]; then

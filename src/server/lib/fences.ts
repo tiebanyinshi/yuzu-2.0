@@ -201,6 +201,8 @@ export const FENCED_OPS = [
   'team_leave',
   // 1205-06（迁移 857）：团队换主手牌（编号记在 idempotency_keys，ref_id 是新的主手牌来访）
   'group_master',
+  // 1206-05（迁移 872，Codex #291 第 1 轮）：排队等房（编号记在排队上 room_waits.client_key，不进 idempotency_keys）
+  'room_wait',
   // 8.2.8（迁移 600）：餐厅入口登记进餐（编号记在 idempotency_keys，ref_id 是那次来访，也记在 meal_entries.client_key）
   'meal_entry',
   // 8.2.30（迁移 760）：收银申请（编号记在 idempotency_keys，ref_id 是那张申请，也记在 cashier_requests.client_key）
@@ -252,6 +254,8 @@ export const FENCED_OPS = [
   'po_reject_followup',
   // WCP RD-04 新建部门（迁移 772，Codex 审查 4acb976 的 P1）：编号记在 idempotency_keys（ref_id 是新部门的 org_departments.id）
   'oa_org_dept_create',
+  // WCP 组织架构调整层级（迁移 920，Codex 审查 #295 P1）：编号记在 idempotency_keys（ref_id 是这次改了几个部门）
+  'oa_org_layout',
   // 8.2.46 业财法审批的发起与处理（员工小程序线要的「确认作废」，迁移 782）
   'gf_create',
   'gf_act',
@@ -321,6 +325,8 @@ export async function fenceKey(tx: Tx, key: string, opType: FencedOp, staffId: n
   if (opType === 'gf_act' && (await tx`SELECT 1 FROM gf_flow_actions WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
   if (opType === 'oa_template_create' && (await tx`SELECT 1 FROM oa_approval_templates WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
   if (opType === 'oa_staff_overwrite' && (await tx`SELECT 1 FROM oa_staff_overwrites WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
+  // 1206-05 排队等房：已经排上的（不管哪家店）查回，不登记作废
+  if (opType === 'room_wait' && (await tx`SELECT 1 FROM room_waits WHERE client_key = ${key}`).length) return { existingOpType: opType };
   const rows = await tx`
     INSERT INTO op_fences (key, op_type, staff_id) VALUES (${key}, ${opType}, ${staffId})
     ON CONFLICT (key, op_type) DO NOTHING RETURNING key`;

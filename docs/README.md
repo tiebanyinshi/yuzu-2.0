@@ -156,6 +156,7 @@
 - [`ROOMS.md`](ROOMS.md)：S7 客房（v0.7.4）
 - [`ROOM_CENTER_V8115.md`](ROOM_CENTER_V8115.md)：8.1.15 / 8.1.16 · 房态中心（《浴族系统需求汇总》房态中心 1–4）
 - [`ROOM_FL_V8357.md`](ROOM_FL_V8357.md)：8.3.57 一线几条按需求方（店主 2026-12-04 FL2–FL6）
+- [`ROOM_WAITS.md`](ROOM_WAITS.md)：项目配可用房间、排队等房（《1206 需求》第五批：1206-05）
 - [`SPACES.md`](SPACES.md)：空间台账（RQ-004 第一段，v0.7.14）
 - [`STAFF_MP.md`](STAFF_MP.md)：员工小程序 · 汤崎 WCP（店主 2026-11-27 立项）
 - [`STOCK_CYCLES.md`](STOCK_CYCLES.md)：台面日耗品、称重与盘点 / 对账提醒（v0.7.13，Batch 4 收尾）
@@ -442,6 +443,9 @@
 - [`releases/v8.4.18.md`](releases/v8.4.18.md)：v8.4.18 · 成本卡系统第三批：管理者看板（四个板块每日成本、涨跌曲线、导出）
 - [`releases/v8.4.20.md`](releases/v8.4.20.md)：v8.4.20 · 《1206 需求》第四批：结账时按实际定票种（夜间票按时段、满 24 小时另起一张），餐厅入口不拦人
 - [`releases/v8.4.21.md`](releases/v8.4.21.md)：v8.4.21 · 餐厅第 1 批：厨房单出纸，缺纸、断网不漏单
+- [`releases/v8.4.22.md`](releases/v8.4.22.md)：v8.4.22 · 门票 12 小时、24 小时拆成两种票种单独配置，买单自动推荐票种跟着调整
+- [`releases/v8.4.23.md`](releases/v8.4.23.md)：v8.4.23 · 空间台账新模版第一批：房型台账的模版、预览与导出
+- [`releases/v8.4.24.md`](releases/v8.4.24.md)：v8.4.24 · 空间台账新模版第二批：房型台账写入（覆盖 / 更替）；客房计费只列对应项目、可手填价格
 - [`releases/v8.4.3.md`](releases/v8.4.3.md)：v8.4.3 · WCP 聊天与个人资料：头像、置顶 / 免打扰 / 删除 / 清空、引用回复、个人资料（CH1–CH7）
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）

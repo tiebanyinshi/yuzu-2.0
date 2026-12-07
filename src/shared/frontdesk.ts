@@ -667,7 +667,9 @@ export type FrontdeskOpLookup =
   /** 餐厅入口登记进餐（8.2.8，`/api/dining/meal-entry-ops`）：只说登上了、记在哪次来访上（平板没有前台读的权限） */
   | { found: true; type: 'meal_entered'; visitId: number }
   /** 房态点单（回测整改 P07，`/api/room-center/order-ops`）：生效了、记在哪次来访上 */
-  | { found: true; type: 'room_order'; visitId: number };
+  | { found: true; type: 'room_order'; visitId: number }
+  /** 排队等房（1206-05，`/api/room-center/wait-ops`）：排上了、是哪次来访（排着、留了房还是已经结束看房态中心看板） */
+  | { found: true; type: 'room_wait'; visitId: number };
 
 export interface CheckinResult {
   replayed: boolean;

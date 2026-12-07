@@ -574,6 +574,9 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '868_ticket_pick_validate.sql',
   '869_ticket_hours.sql',
   '870_ticket_hours_validate.sql',
+  '871_item_rooms.sql',
+  '872_room_wait_fence.sql',
+  '873_room_wait_fence_validate.sql',
   '880_cost_cards.sql',
   '881_cost_cards_validate.sql',
   '882_material_price_changes.sql',
@@ -585,6 +588,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '909_kitchen_pass_review_validate.sql',
   '910_room_type_import.sql',
   '911_room_type_import_validate.sql',
+  '920_org_layout_op.sql',
+  '921_org_layout_op_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
