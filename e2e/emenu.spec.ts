@@ -1527,9 +1527,9 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     expect(posts[0]).toMatchObject({ clientKey: saved[0]!.key, queuedAt: saved[0]!.body.queuedAt, visitId: 0, tagCode: '' });
     expect(posts[0]).not.toHaveProperty('pin');
     await expect(page.getByTestId('emenu-queue-bar')).toHaveCount(0);
-    await page.waitForTimeout(1000);
+    // 本账号那一单删掉了，这一轮补发就走完了（一轮只发本账号的）：另外两条原样留着、没有发
+    await expect.poll(async () => (await queue()).map((q) => q.key)).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']);
     expect(posts).toHaveLength(1);
-    expect((await queue()).map((q) => q.key)).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']);
     await page.evaluate(() => localStorage.removeItem('yuzu.emenu.queue.v1'));
 
     // ④ 补发被门店系统拒绝（存下以后这张桌清过台）：转进「结果待确认」，上方写补发没成，点一下打开、写着原因
