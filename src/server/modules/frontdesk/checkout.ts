@@ -20,7 +20,8 @@
 // 拆分（收银台抢救 2026-12-05）：请求格式 checkout-input.ts、结账前核对 checkout-preview.ts、收款入账 checkout-payments.ts、
 // 反结账 checkout-void.ts、查询 checkout-read.ts；这里只留结账本身。
 
-import { isFreeTicket, priceTicket, ticketTierLabel, ticketWindowOf, type CheckoutDetail } from '@shared/checkout';
+import { isFreeTicket, type CheckoutDetail } from '@shared/checkout';
+import { mealExtraName } from '@shared/ticket-pick';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { applyGroupBuys } from '@shared/group-buy';
 import { formatYuan } from '@shared/money';
@@ -46,7 +47,8 @@ import { CheckoutInput, type CheckoutInputData } from './checkout-input';
 import { recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './checkout-payments';
 import { loadVisitRows, openRoomsOf, ticketEnd } from './checkout-preview';
 import { getCheckout } from './checkout-read';
-import { applyAutoRoundOff, assertRoundedSettled, checkoutRoundOffOf, checkoutServiceFees, insertServiceFeeLine, lineDiscountRef } from './checkout-charges';
+import { applyAutoRoundOff, assertRoundedSettled, checkoutRoundOffOf, checkoutServiceFees, insertMealExtraLine, insertServiceFeeLine, lineDiscountRef } from './checkout-charges';
+import { loadTicketPick, pickVisitTicket, ticketDetailOf } from './ticket-pick';
 import { assertOpen, businessDate, closeGroupIfEmpty, hashRequest, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey } from './common';
 import { assertHoldPayments, groupBuyHoldsOf, lineNetsOf, settleGroupBuyHolds } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
@@ -220,17 +222,14 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       rows.map((r) => r.memberId),
       date,
     );
+    // 1206-06 / 07 / 08：门票按实际定票种（来访已锁，读到的进餐登记、票种就是这一刻的；与核对同一个算法）。
+    // ticket.amount 是门票（几张票的档位价），随票餐费 meal 另记一行，两样都算进应收
+    const pickCtx = await loadTicketPick(tx, ids, deps.config.timezone);
     const priced = rows.map((r) => {
       const extension = r.memberId ? (extensions.get(Number(r.memberId)) ?? null) : null;
-      const t = priceTicket(
-        { price12h: r.price12h!, price24h: r.price24h! },
-        r.checkedInAt,
-        ticketEnd(r, at),
-        rules.overtimeGraceMinutes + (extension?.minutes ?? 0),
-        r.ticketSegmentsDelta,
-        ticketWindowOf(r, deps.config.timezone),
-      );
-      return { ...r, ticket: t, extension, amount: r.linesAmount + t.amount };
+      const p = pickVisitTicket(pickCtx, r, ticketEnd(r, at), rules.overtimeGraceMinutes + (extension?.minutes ?? 0))!;
+      const t = { segments: p.segments, segmentsDelta: p.segmentsDelta, amount: p.ticketAmount, stayMinutes: p.stayMinutes };
+      return { ...r, ticket: t, pick: p, extension, amount: r.linesAmount + p.amount };
     });
     // 房费（福田店：只在收银台收）：钟已在上面收尾，按结账这一刻算（与预览同一个算法），算进各自的应收
     const roomFees = await cashierRoomFees(tx, ids, at);
@@ -243,7 +242,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     if (total !== input.expectedTotal) {
       throw conflict('PRICE_CHANGED', `应收合计刚刚变为 ${formatYuan(total)}（门票可能刚刚跳档，或账单明细有变化），请核对后重新确认`, {
         total,
-        tickets: priced.map((r) => ({ tagCode: r.tagCode, segments: r.ticket.segments, amount: r.ticket.amount })),
+        tickets: priced.map((r) => ({ tagCode: r.tagCode, segments: r.ticket.segments, amount: r.ticket.amount, mealAmount: r.pick.mealAmount })),
       });
     }
     // 单项打折（8.2.1）：这几张账单上有效的折扣合计，结账时记一笔「单项折扣」（不是收款）；收款只要收到 应收 − 单项折扣
@@ -305,13 +304,13 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const feeLineOf = new Map<number, number>();
     for (const r of priced) {
       if (r.ticket.amount > 0) {
-        // 8.3.31 一键降档的在名字上写明降了几档（结账单、日结看得到）
-        const name = `门票 · ${r.ticketName}（${ticketTierLabel(r.ticket.segments)}${r.ticket.segmentsDelta < 0 ? `，降 ${-r.ticket.segmentsDelta} 档` : ''}）`.slice(0, 48);
+        // 8.3.31 一键降档的在名字上写明降了几档（结账单、日结看得到）；1206-06 / 07 / 08 写定出来的票种（几张票的写「A + B」）与档
+        const name = `门票 · ${r.pick.name}（${r.pick.tierLabel}${r.ticket.segmentsDelta < 0 ? `，降 ${-r.ticket.segmentsDelta} 档` : ''}）`.slice(0, 48);
         const [line] = await tx<{ id: number }[]>`
           INSERT INTO bill_lines (bill_id, source, item_id, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at,
                                   ticket_type_id, ticket_segments)
           VALUES (${r.billId}, 'bath', NULL, ${name}, ${r.ticket.amount}, 1, ${r.ticket.amount}, ${key}, ${date}, ${ctx.actor.id}, ${at},
-                  ${r.ticketTypeId}, ${r.ticket.segments})
+                  ${r.pick.typeId}, ${r.ticket.segments})
           RETURNING id`;
         ticketLineOf.set(Number(r.id), line!.id);
         await tx`UPDATE bills SET amount_cents = amount_cents + ${r.ticket.amount}, line_count = line_count + 1 WHERE id = ${r.billId}`;
@@ -322,14 +321,16 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
           lineDiscount.lineIds.add(line!.id);
         }
       }
+      // 1206-07：随票餐费另记一行（餐饮；与服务费一样随结账挂、反结账作废，不打会员折扣、不用券，见 couponLines）
+      if (r.pick.mealAmount > 0) await insertMealExtraLine(tx, { billId: r.billId, amount: r.pick.mealAmount, name: mealExtraName(r.pick.cards), key, date, staffId: ctx.actor.id, at });
       // 门店需求 1205-00：服务费那一行与门票一起挂上（与本次结账共用操作编号）
       const fee = serviceFees.get(Number(r.id)) ?? 0;
       if (fee > 0) feeLineOf.set(Number(r.id), await insertServiceFeeLine(tx, { billId: r.billId, amount: fee, bp: rules.serviceFeeBp, key, date, staffId: ctx.actor.id, at }));
       await tx`
         INSERT INTO checkout_bills (checkout_id, bill_id, visit_id, amount, stay_minutes, ticket_type_id, ticket_name, ticket_segments, ticket_amount,
-                                    ticket_extension_minutes, ticket_extension_benefit_id)
-        VALUES (${checkoutId}, ${r.billId}, ${r.id}, ${r.amount}, ${r.ticket.stayMinutes}, ${r.ticketTypeId}, ${r.ticketName}, ${r.ticket.segments},
-                ${r.ticket.amount}, ${r.extension?.minutes ?? 0}, ${r.extension?.benefitId ?? null})`;
+                                    ticket_extension_minutes, ticket_extension_benefit_id, ticket_detail)
+        VALUES (${checkoutId}, ${r.billId}, ${r.id}, ${r.amount}, ${r.ticket.stayMinutes}, ${r.pick.typeId}, ${r.pick.name.slice(0, 64)}, ${r.ticket.segments},
+                ${r.ticket.amount}, ${r.extension?.minutes ?? 0}, ${r.extension?.benefitId ?? null}, ${tx.json(ticketDetailOf(r.pick) as never)})`;
     }
 
     // 团购券收款前登记（8.3.34）：门票挂上以后、会员折扣之前写成团购券记录、记上抵的明细（会员折扣、券、次卡按它排除这几行）

@@ -211,7 +211,7 @@ export function TabletDeskPage() {
 
   /** 登记一位进餐（平板开台时就地登记）：每位一个操作编号，走「结果待确认」 */
   const register = async (p: MealEntryPreview): Promise<true | string | 'pending'> => {
-    if (!p.period || !p.kind) return `手牌 ${p.tagCode}：${p.notSold ?? '现在不是供餐时间'}`;
+    if (!p.period || !p.kind) return `手牌 ${p.tagCode}：现在不是供餐时间`;
     await focusOn(p.visitId);
     const r = await live.current.op.submit((k) => ({
       url: '/api/dining/meal-entries',
