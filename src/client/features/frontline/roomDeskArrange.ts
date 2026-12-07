@@ -26,7 +26,7 @@ import { api, errorMessage } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
 import { formatTime } from '../../lib/utils';
 import { stayLabel } from '../../components/GuestStay';
-import { useFrontdeskOp } from '../frontdesk/pending';
+import { ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pending';
 import { foundPosted, roomUrl } from './roomQueries';
 import type { useAsk } from './deskKit';
 import { START_AGO_CHOICES, startModeOf, startProblem, startText, startedAtOf } from './roomDeskMerge';
@@ -154,7 +154,7 @@ export function useArrange(c: ArrangeCtx) {
     });
     if (v !== 'wait') return;
     const board = await waitOp.submit((key) => ({
-      url: '/api/room-center/waits',
+      url: ROOM_WAIT_URL,
       body: { clientKey: key, visitId: cur.guest.visitId, itemId: it.id, tier: cur.tier },
       tagCodes: [cur.guest.tagCode],
       summary: `排队等房 · ${it.name}`,
