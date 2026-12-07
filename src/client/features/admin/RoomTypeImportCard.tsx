@@ -1,28 +1,53 @@
 // 空间台账的新导入模版「房型台账」（店主 2026-12-07，docs/SPACES.md 第 13 节）：一行一个房型，房间备注里逐行写几人房与房号。
-// 下载模版 → 选文件 → 预览（每个房型的间数、区域 / 板块、房号清单、新 / 旧标记，逐行的问题）；按新模版导出现有房型。
-// 第一批只做到预览；写入（更替所有房型 / 覆盖房型、新房型逐个确认）在第二批。
+// 下载模版 → 选文件 → 预览（每个房型的间数、区域 / 板块、房号清单、新 / 旧标记，逐行的问题）→ 选写入方式 → 写入；按新模版导出现有房型。
+//   · 覆盖房型：一样的不动、有变化的更新、没有的新建，写明「更新 N / 新建 M / 未变 K」；
+//   · 更替所有房型：二次确认「将删除现有全部 N 个房型 / M 个房间，替换为导入的 X 个房型」；有人用着的房间拦下、列出房型；
+//   · 系统里没有的房型「该房型系统中不存在，是否确定创建？」逐个或全部确认，没确认的不建、不挡别的行。
+// 写入带操作编号：先存本机再发，结果不明时在页面上方查回、按原内容重新提交或作废（与空间清单导入同一套）。
 
 import { useRef, useState } from 'react';
-import { Download, FileSearch, FileUp } from 'lucide-react';
-import { ROOM_TYPE_COLUMNS, ROOM_TYPE_ROOM_STATE_LABELS, type RoomTypePreview, type RoomTypePreviewRow } from '@shared/room-types';
-import { api, errorMessage } from '../../lib/api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
+import {
+  ROOM_TYPE_COLUMNS,
+  ROOM_TYPE_MODE_HINTS,
+  ROOM_TYPE_MODE_LABELS,
+  ROOM_TYPE_MODES,
+  ROOM_TYPE_ROOM_STATE_LABELS,
+  type RoomTypeImportRecord,
+  type RoomTypeMode,
+  type RoomTypePreview,
+  type RoomTypePreviewRow,
+} from '@shared/room-types';
+import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
 import { loadTableFile, type LoadedTable } from '../../lib/import-file';
-import { Badge, Button, Card, Notice, SectionTitle } from '../../components/ui';
+import { useSession } from '../../lib/session';
+import { formatDateTime, uuid } from '../../lib/utils';
+import { Dialog } from '../../components/Overlay';
+import { useToast } from '../../components/Toast';
+import { Badge, Button, Card, ConfirmCheck, Notice, SectionTitle, Segmented, Skeleton } from '../../components/ui';
+import { useInvalidateSpaces } from '../spaces/queries';
 
 const STATE_TONE = { new: 'pine', same: 'neutral', moved: 'yuzu', inactive: 'ember' } as const;
+const CHANGE_LABEL = { new: '新建', updated: '更新', unchanged: '未变' } as const;
+const CHANGE_TONE = { new: 'pine', updated: 'yuzu', unchanged: 'neutral' } as const;
+const importsKey = ['admin', 'spaces', 'room-type-imports'] as const;
 
-function RoomTypeRowView({ row }: { row: RoomTypePreviewRow }) {
+function RoomTypeRowView({ row, confirmed, onConfirm }: { row: RoomTypePreviewRow; confirmed: boolean; onConfirm: (v: boolean) => void }) {
   return (
     <li className="space-y-2 px-4 py-3" data-testid={`room-type-row-${row.name}`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
         <span className="num text-[12px] text-ink-3">第 {row.row} 行</span>
         <span className="text-[14px] font-semibold text-ink">{row.name || '（房型没填）'}</span>
         {row.isNew ? <Badge tone="pine">新</Badge> : <Badge>旧</Badge>}
+        <Badge tone={CHANGE_TONE[row.change]}>{CHANGE_LABEL[row.change]}</Badge>
         <span className="num">{row.total} 间</span>
         <span className="text-ink-2">
           区域 {row.area || '—'} · 板块 {row.module}
         </span>
         {row.feeRef && <span className="text-ink-2">收费 {row.feeRef}</span>}
+        {row.changes.length > 0 && <span className="text-[12px] text-ink-3">改：{row.changes.join('、')}</span>}
       </div>
       {(row.feeNote || row.otherNote) && (
         <p className="whitespace-pre-line text-[12.5px] text-ink-3">
@@ -51,21 +76,41 @@ function RoomTypeRowView({ row }: { row: RoomTypePreviewRow }) {
           </div>
         ))}
       </div>
+      {row.isNew && (
+        <div className="max-w-md" data-testid={`room-type-confirm-${row.name}`}>
+          <ConfirmCheck checked={confirmed} onChange={onConfirm}>
+            该房型系统中不存在，是否确定创建？
+          </ConfirmCheck>
+        </div>
+      )}
     </li>
   );
 }
 
 export function RoomTypeImportCard() {
+  const session = useSession();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const invalidateSpaces = useInvalidateSpaces();
+  const pending = useErpPending(['space_import']);
+  const history = useQuery({ queryKey: importsKey, queryFn: () => api.get<RoomTypeImportRecord[]>('/api/admin/spaces/room-types/imports') });
   const [file, setFile] = useState<LoadedTable | null>(null);
   const [preview, setPreview] = useState<RoomTypePreview | null>(null);
+  const [mode, setMode] = useState<RoomTypeMode>('overlay');
+  const [confirmNew, setConfirmNew] = useState<Set<string>>(new Set());
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [replaceChecked, setReplaceChecked] = useState(false);
   const selection = useRef(0);
-  const [busy, setBusy] = useState<'read' | 'preview' | null>(null);
+  const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const reset = () => {
     selection.current += 1;
     setFile(null);
     setPreview(null);
+    setConfirmNew(new Set());
+    setReplaceOpen(false);
+    setReplaceChecked(false);
     setError(null);
   };
 
@@ -91,7 +136,10 @@ export function RoomTypeImportCard() {
     setError(null);
     try {
       const result = await api.post<RoomTypePreview>('/api/admin/spaces/room-types/preview', { fileName: file.fileName, csv: file.csv, xlsxBase64: file.xlsxBase64 });
-      if (selection.current === ticket) setPreview(result);
+      if (selection.current === ticket) {
+        setPreview(result);
+        setConfirmNew(new Set());
+      }
     } catch (e) {
       if (selection.current === ticket) setError(errorMessage(e));
     } finally {
@@ -99,7 +147,59 @@ export function RoomTypeImportCard() {
     }
   };
 
+  const newRows = preview?.rows.filter((r) => r.isNew) ?? [];
+  const kept = preview?.rows.filter((r) => !r.isNew || confirmNew.has(r.name)) ?? [];
+  const replace = preview?.replace;
+  const blocked = mode === 'replace' && !!replace?.blockers.length;
+  const canApply = !!preview && preview.issues.length === 0 && kept.length > 0 && pending.length === 0 && !blocked;
+
+  const apply = async () => {
+    if (!file || !preview) return;
+    if (pending.length > 0) return setError('上一次导入结果待确认：请先在页面上方查回、按原内容重新提交或作废');
+    const clientKey = uuid();
+    setBusy('apply');
+    setError(null);
+    try {
+      const r = await sendErpOp<{ import: RoomTypeImportRecord; replayed: boolean }>({
+        key: clientKey,
+        type: 'space_import',
+        url: '/api/admin/spaces/room-types/imports',
+        body: {
+          fileName: file.fileName,
+          csv: file.csv,
+          xlsxBase64: file.xlsxBase64,
+          mode,
+          confirmNew: [...confirmNew],
+          replaceCount: mode === 'replace' ? { types: preview.replace.types, rooms: preview.replace.rooms } : null,
+          clientKey,
+        },
+        summary: `房型台账 · ${ROOM_TYPE_MODE_LABELS[mode]} · ${file.fileName} · ${kept.length} 个房型`,
+        staffName: session.staff.displayName,
+      });
+      await Promise.all([invalidateSpaces(), qc.invalidateQueries({ queryKey: importsKey }), qc.invalidateQueries({ queryKey: ['room-center'] })]);
+      const i = r.import;
+      toast({
+        tone: 'success',
+        title: r.replayed ? '这次导入之前已经写过了' : i.mode === 'replace' ? `已更替：现在 ${i.typeCount} 个房型` : `更新 ${i.updatedTypes} / 新建 ${i.createdTypes} / 未变 ${i.unchangedTypes}`,
+        body: `${i.fileName}${i.removedTypes || i.removedRooms ? `；停用 ${i.removedTypes} 个房型 / ${i.removedRooms} 间` : ''}${i.skippedTypes.length ? `；没确认、没建：${i.skippedTypes.join('、')}` : ''}`,
+      });
+      reset();
+    } catch (e) {
+      if (e instanceof UncertainError) {
+        toast({ tone: 'info', title: '导入结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要改了文件再导入。' });
+        reset();
+      } else if (e instanceof ErpPendingStoreError) setError(`${e.message} 文件较大时也可以拆成几份分批导入。`);
+      else {
+        setReplaceOpen(false);
+        setError(e instanceof ApiError ? e.message : errorMessage(e));
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const s = preview?.summary;
+  const confirmedNew = newRows.filter((r) => confirmNew.has(r.name)).length;
   return (
     <div className="space-y-4">
       <Card className="space-y-3 p-5" data-testid="room-type-import">
@@ -138,6 +238,7 @@ export function RoomTypeImportCard() {
             预览
           </Button>
         </div>
+        {pending.length > 0 && <Notice tone="warning" title="上一次导入结果待确认：请先在页面上方处理，再写入新的一份" />}
         {error && <Notice tone="error" title={error} />}
       </Card>
 
@@ -174,13 +275,137 @@ export function RoomTypeImportCard() {
               ))}
             </ul>
           )}
+          {newRows.length > 0 && preview.issues.length === 0 && (
+            <div className="flex flex-wrap items-center gap-3 text-[13px]">
+              <span>
+                {newRows.length} 个房型系统中不存在，已确认创建 <b className="num">{confirmedNew}</b> 个；没确认的不建、它的房间不动
+              </span>
+              <Button size="sm" variant="ghost" onClick={() => setConfirmNew(new Set(newRows.map((r) => r.name)))} data-testid="room-type-confirm-all">
+                全部确认创建
+              </Button>
+            </div>
+          )}
           <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card shadow-card" data-testid="room-type-rows">
             {preview.rows.map((r) => (
-              <RoomTypeRowView key={r.row} row={r} />
+              <RoomTypeRowView
+                key={r.row}
+                row={r}
+                confirmed={confirmNew.has(r.name)}
+                onConfirm={(v) =>
+                  setConfirmNew((cur) => {
+                    const next = new Set(cur);
+                    if (v) next.add(r.name);
+                    else next.delete(r.name);
+                    return next;
+                  })
+                }
+              />
             ))}
           </ul>
+
+          {preview.issues.length === 0 && (
+            <Card className="space-y-3 p-5" data-testid="room-type-apply-card">
+              <SectionTitle>写入</SectionTitle>
+              <Segmented<RoomTypeMode>
+                size="sm"
+                value={mode}
+                onChange={setMode}
+                ariaLabel="写入方式"
+                options={ROOM_TYPE_MODES.map((m) => ({ value: m, label: ROOM_TYPE_MODE_LABELS[m], disabled: busy !== null }))}
+              />
+              <p className="text-[12.5px] text-ink-3">{ROOM_TYPE_MODE_HINTS[mode]}</p>
+              {mode === 'overlay' ? (
+                <p className="text-[13px]" data-testid="room-type-overlay-summary">
+                  更新 <b className="num">{kept.filter((r) => r.change === 'updated').length}</b> / 新建 <b className="num">{confirmedNew}</b> / 未变{' '}
+                  <b className="num">{kept.filter((r) => r.change === 'unchanged').length}</b>
+                </p>
+              ) : (
+                replace && (
+                  <div className="space-y-2 text-[13px]" data-testid="room-type-replace-summary">
+                    <p>
+                      将删除（停用）现有全部 <b className="num">{replace.types}</b> 个房型 / <b className="num">{replace.rooms}</b> 个房间，替换为导入的 <b className="num">{kept.length}</b> 个房型
+                    </p>
+                    {replace.removeTypes.length > 0 && <p className="text-ink-3">文件里没有、会停用的房型：{replace.removeTypes.join('、')}</p>}
+                    {replace.blockers.length > 0 && (
+                      <Notice tone="error" title="有人用着的房间不能停用，请先处理再更替" data-testid="room-type-blockers">
+                        {replace.blockers.map((b) => `${b.type}（${b.rooms.join('、')}）`).join('；')}
+                      </Notice>
+                    )}
+                  </div>
+                )
+              )}
+              <Button
+                variant={mode === 'replace' ? 'danger' : 'primary'}
+                disabled={!canApply}
+                loading={busy === 'apply' && !replaceOpen}
+                icon={<CircleCheck className="size-4" />}
+                onClick={() => {
+                  if (mode === 'replace') {
+                    setReplaceChecked(false);
+                    setReplaceOpen(true);
+                  } else void apply();
+                }}
+                data-testid="room-type-apply"
+              >
+                {mode === 'replace' ? '更替所有房型…' : '写入（覆盖房型）'}
+              </Button>
+              {kept.length === 0 && <p className="text-[12.5px] text-ink-3">文件里都是新房型，至少确认创建一个才能写入。</p>}
+            </Card>
+          )}
         </section>
       )}
+
+      {preview && replace && (
+        <Dialog
+          open={replaceOpen}
+          onClose={() => busy !== 'apply' && setReplaceOpen(false)}
+          title="更替所有房型"
+          description="停用以后房型与房间不再出现在房态中心；历史单据不受影响"
+          footer={
+            <>
+              <Button variant="ghost" disabled={busy === 'apply'} onClick={() => setReplaceOpen(false)}>
+                取消
+              </Button>
+              <Button variant="danger" disabled={!replaceChecked} loading={busy === 'apply'} onClick={() => void apply()} data-testid="room-type-replace-confirm">
+                确认更替
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-[13.5px]" data-testid="room-type-replace-dialog">
+            <p className="font-semibold">
+              将删除现有全部 {replace.types} 个房型 / {replace.rooms} 个房间，替换为导入的 {kept.length} 个房型
+            </p>
+            {replace.removeTypes.length > 0 && <p className="text-ink-2">会停用：{replace.removeTypes.join('、')}</p>}
+            <ConfirmCheck checked={replaceChecked} onChange={setReplaceChecked} tone="clay">
+              我已核对：现有房型与房间会全部停用，只留文件里的
+            </ConfirmCheck>
+          </div>
+        </Dialog>
+      )}
+
+      <section>
+        <h2 className="mb-2 text-[13px] font-bold text-ink-2">房型台账导入记录</h2>
+        {history.isPending ? (
+          <Skeleton className="h-16" />
+        ) : !history.data?.length ? (
+          <p className="rounded-lg border border-dashed border-line-strong px-4 py-6 text-center text-[13px] text-ink-3">还没有导入过。</p>
+        ) : (
+          <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card shadow-card" data-testid="room-type-history">
+            {history.data.map((h) => (
+              <li key={h.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]">
+                <Badge tone={h.mode === 'replace' ? 'clay' : 'pine'}>{ROOM_TYPE_MODE_LABELS[h.mode]}</Badge>
+                <span className="font-semibold">{h.fileName}</span>
+                <span className="text-ink-3">
+                  {h.typeCount} 个房型 · 更新 {h.updatedTypes} / 新建 {h.createdTypes} / 未变 {h.unchangedTypes}
+                  {h.removedTypes || h.removedRooms ? ` · 停用 ${h.removedTypes} 个房型 / ${h.removedRooms} 间` : ''} · 房间新建 {h.createdRooms}、更新 {h.updatedRooms} · {h.createdByName} ·{' '}
+                  {formatDateTime(h.createdAt)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }
