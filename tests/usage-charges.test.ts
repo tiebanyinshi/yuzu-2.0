@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { discountLines } from '../src/shared/benefits';
 import type { CouponLine } from '../src/shared/coupons';
 import type { FloorMapData } from '../src/shared/floormap';
-import { chargedUsageMinutes, usageFee, type UsageDetail, type UsageRules } from '../src/shared/usages';
+import { chargedUsageMinutes, usageFee, usageFeeItems, type UsageDetail, type UsageRules } from '../src/shared/usages';
 import type { Deps, OpContext } from '../src/server/lib/context';
 import { couponLines } from '../src/server/modules/coupon-checkout';
 import { previewCheckout } from '../src/server/modules/frontdesk/checkout';
@@ -83,6 +83,7 @@ beforeAll(async () => {
     ['派对房房费', '派对房', 30000],
     ['派对房开台费', '派对房', 5000],
     ['停用的房费', '派对房', 10000],
+    ['生滚牛肉粥', '餐饮', 3800],
   ] as const) {
     const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -249,5 +250,31 @@ describe('包房房费折扣：派对房只在周一至周四（M44）', () => {
     const friday = await endAt('2026-11-06T04:00:00Z');
     expect(friday.map((l) => l.usageCharge)).toEqual(['fee', 'open_fee']);
     expect(discountLines('room', friday)).toEqual([]);
+  });
+});
+
+describe('计费只列对应的项目、可以手填价格（店主 2026-12-07）', () => {
+  it('餐饮项目不能当房费；对应业态的项目排在前面；手填价格按手填的收、部门照旧是项目的分类', async () => {
+    const catalog = (await api(ctx.app, ctx.owner, 'GET', '/api/catalog?all=1')).body as { items: { id: number; name: string; category: string; technicianRequired: boolean }[] };
+    const [matched, others] = usageFeeItems(catalog.items, '派对房');
+    expect(matched.map((i) => i.name)).toEqual(expect.arrayContaining(['派对房房费', '派对房开台费']));
+    expect([...matched, ...others].some((i) => i.name === '生滚牛肉粥')).toBe(false);
+    const dining = await rules({ pricing: { 派对房: { feeItemId: item['生滚牛肉粥']!, minMinutes: 60, stepMinutes: 30, openFeeItemId: null } } });
+    expect(dining.status).toBe(422);
+    expect(dining.body.error.message).toContain('餐饮');
+
+    const ok = await rules({ pricing: { 派对房: { feeItemId: item['派对房房费']!, minMinutes: 60, stepMinutes: 60, openFeeItemId: null, hourPrice: 12800 } } });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body.pricing['派对房'].hourPrice).toBe(12800);
+    const g = await enter();
+    const u = await open('X302', g.tagCode);
+    expect(u.pricing).toMatchObject({ hourPrice: 12800 });
+    const r = await endAfter(u, 120);
+    expect(r).toBeTruthy();
+    const lines = await linesOf(g.billId);
+    expect(lines.filter((l) => l.source === 'usage' || l.name.includes('房费')).map((l) => [l.amount, l.category])).toEqual([[25600, '派对房']]);
+    // 清空手填价：又按项目价
+    const back = await rules({ pricing: { 派对房: { feeItemId: item['派对房房费']!, minMinutes: 60, stepMinutes: 30, openFeeItemId: item['派对房开台费']! } } });
+    expect(back.body.pricing['派对房'].hourPrice).toBeUndefined();
   });
 });

@@ -25,6 +25,7 @@ import {
   MAX_USAGE_GUESTS,
   MAX_USAGE_MIN_MINUTES,
   MAX_USAGE_NOTE,
+  DINING_CATEGORY_RE,
   USAGE_STEP_OPTIONS,
   usageEstimate,
   usageFee,
@@ -91,8 +92,10 @@ const RulesInput = z.object({
           openFeeItemId: z.number().int().positive().nullable().default(null),
           // 8.2.20 加钟价（分，每个计费单位）：设了就是「基础价含起步时长 + 加钟」
           extraPrice: z.number('加钟价不正确').int('加钟价不正确').min(1, '加钟价要大于 0').max(10_000_000, '加钟价太大').nullable().default(null),
+          // 手填的房费价格（分，2026-12-07）：填了按它算，房费项目只决定记到哪个部门
+          hourPrice: z.number('房费价格不正确').int('房费价格不正确').min(0, '房费价格不能是负数').max(10_000_000, '房费价格太大').nullable().default(null),
         })
-        .transform(({ extraPrice, ...p }) => (extraPrice === null ? p : { ...p, extraPrice })),
+        .transform(({ extraPrice, hourPrice, ...p }) => ({ ...p, ...(extraPrice === null ? {} : { extraPrice }), ...(hourPrice === null ? {} : { hourPrice }) })),
     )
     .optional(),
   /** 8.2.20 在「休闲娱乐」页上的业态；不带时保留原来的 */
@@ -110,6 +113,7 @@ async function saveUsageRules(deps: Deps, raw: unknown, ctx: OpContext) {
         const item = items.get(id);
         if (!item || !item.active) throw unprocessable('USAGE_PRICE_ITEM', `「${type}」选的${id === p.feeItemId ? '房费' : '开台费'}项目不存在或已停用，请重新选择`);
         if (item.technicianRequired) throw unprocessable('USAGE_PRICE_ITEM', `「${item.name}」是技师项目，不能当房费`);
+        if (DINING_CATEGORY_RE.test(item.category)) throw unprocessable('USAGE_PRICE_ITEM', `「${item.name}」是${item.category}的项目，不能当房费`);
       }
     }
   }
@@ -149,8 +153,9 @@ export async function usagePricingViews(db: Db, rules: UsageRules): Promise<Map<
   };
   const out = new Map<string, UsagePricingView>();
   for (const [type, p] of entries) {
-    const hourPrice = price(p.feeItemId);
-    if (hourPrice === null) continue;
+    const itemPrice = price(p.feeItemId);
+    if (itemPrice === null) continue;
+    const hourPrice = p.hourPrice ?? itemPrice;
     out.set(type, {
       itemName: items.get(p.feeItemId)!.name,
       hourPrice,
@@ -456,7 +461,9 @@ async function chargeUsage(
     }
     return { item, tier, price };
   };
-  const feeItem = priceOf(pricing.feeItemId, '房费');
+  const fromItem = priceOf(pricing.feeItemId, '房费');
+  // 手填的房费价格（2026-12-07）在先；项目只决定记到哪个部门
+  const feeItem = { ...fromItem, price: pricing.hourPrice ?? fromItem.price };
   const lines: { kind: 'fee' | 'open_fee' | 'extra'; itemId: number; tier: string; name: string; unitPrice: number; quantity: number; amount: number; charged: number }[] = [];
   // 8.2.20 基础价 + 加钟：基础价一条（含起步时长），起步以后的加钟另一条（数量 = 几个计费单位，超过 99 合成一行）
   const block = pricing.extraPrice != null ? blockUsageFee(minutes, pricing, feeItem.price, pricing.extraPrice) : null;
