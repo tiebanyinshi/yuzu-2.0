@@ -65,8 +65,9 @@ import type { ComboPartPlan, KitchenFlags } from './dish-lines';
 import { pendingAddonsColumn } from './dish-addon-void';
 import { dishLimitChanges } from './dining-limit-log';
 import { loadSettings } from './settings';
-import { assertStationPrinter, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenTickets } from './kitchen-print';
+import { assertStationPrinter, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenChanges, registerKitchenTickets } from './kitchen-print';
 import { MEAL_PERIOD_KEYS } from '@shared/dining-meals';
+import { kitchenPassConfig, lockStationForParent, saveKitchenPass } from './kitchen-pass';
 
 export async function loadDiningRules(db: Db): Promise<DiningRules> {
   const row = await settingRow<Partial<DiningRules>>(db, 'dining_rules');
@@ -240,10 +241,9 @@ export async function createKitchenItems(
     await recordRecipeUsage(tx, made);
     await recordPartUsage(tx, madeParts);
   } else {
-    // 餐厅第 1 批（docs/DINING_BUFFET_ROOM.md 第 4 节）：这一单进了哪几个档口（含套餐在别的档口单独出的），配了出单打印机的各登记一张厨房单；
-    // 补录纸质单的菜早已上过，不出单
-    const stationIds = args.lines.flatMap((l) => [l.stationId, ...(l.parts ?? []).map((p) => p.stationId ?? l.stationId)]);
-    await registerKitchenTickets(tx, { orderNo, stationIds, date: args.date, at: args.at, actorId: args.actor.id });
+    // 餐厅第 1、2 批（docs/DINING_BUFFET_ROOM.md 第 4、5 节）：这一单要出的厨房单（独立档口、总单、分档口一道菜一张、传菜口、区域），
+    // 配了打印机的各登记一张；补录纸质单的菜早已上过，不出单
+    await registerKitchenTickets(tx, { orderNo, date: args.date, at: args.at, actorId: args.actor.id });
   }
   return orderNo;
 }
@@ -288,6 +288,8 @@ export async function cancelKitchenItem(tx: Tx, billLineId: number, reason: stri
   if (parts.length) {
     await tx`UPDATE kitchen_item_parts SET status = 'cancelled', cancelled_at = ${at}, cancelled_by = ${actor.id} WHERE id IN ${tx(parts.map((p) => p.id))}`;
   }
+  // 餐厅第 2 批（ZB17）：这道菜打到过的每张厨房单各补一张退菜单（出品单已锁；原单还没交给打印机的不补）
+  await registerKitchenChanges(tx, { kitchenItemIds: [Number(k.id)], kind: 'void', note: reason.replace(/^退菜：/, ''), at, actorId: actor.id });
 }
 
 /** 结账前核对（只读）：这几位客人还没上的菜，结账页列出来提醒 */
@@ -317,7 +319,7 @@ async function setStationPrinter(tx: Tx, stationId: number, deviceId: number, st
 async function stationsWithCount(db: Db): Promise<KitchenStation[]> {
   // 餐厅第 1 批：带上这家店给档口配的出单打印机与它现在怎样（后台档口页、厨房屏用；档口全公司一套，打印机各店各配）
   return db<KitchenStation[]>`
-    SELECT s.id, s.name, s.sort_order, s.active,
+    SELECT s.id, s.name, s.sort_order, s.active, s.parent_id,
            (SELECT count(*) FROM service_items i WHERE i.station_id = s.id AND i.active)::int AS item_count,
            sp.device_id AS printer_device_id, d.name AS printer_name, d.enabled AS printer_enabled, d.status AS printer_status, d.status_code AS printer_status_code
     FROM kitchen_stations s
@@ -773,6 +775,8 @@ export async function diningAdmin(db: Db): Promise<DiningAdmin> {
     rulesUpdatedAt: meta?.updatedAt ? new Date(meta.updatedAt).toISOString() : null,
     rulesUpdatedBy: meta?.updatedBy ?? null,
     stations: await stationsWithCount(db),
+    // 餐厅第 2 批：这家店的传菜方案与传菜口、区域打印机
+    pass: await kitchenPassConfig(db),
     items: items.map(({ prices, stationName, diningOutlet, diningGroup, ...r }) => {
       const { assigned, ...slot } = diningSlotOf({ outlet: diningOutlet, group: diningGroup, category: r.category, stationName }, outlets);
       return { ...r, price: defaultPrice(prices), slot, slotAssigned: assigned };
@@ -826,6 +830,8 @@ const StationInput = z.object({
   active: z.boolean().default(true),
   /** 餐厅第 1 批：出单打印机（null 为不出纸单；不带为不改） */
   printerDeviceId: z.number().int().positive().nullable().optional(),
+  /** 餐厅第 2 批：上级档口（只一层；null 为没有上级；不带为不改） */
+  parentId: z.number().int().positive().nullable().optional(),
 });
 /**
  * 菜品的出品档口与点单分类（8.1.7）：两样都可以不带（不带的不改），至少带一样。
@@ -884,9 +890,12 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
     await sql.begin(async (tx) => {
       const [dup] = await tx<{ id: number }[]>`SELECT id FROM kitchen_stations WHERE lower(btrim(name)) = lower(${s.name})`;
       if (dup) throw conflict('STATION_NAME_TAKEN', `已有档口「${s.name}」`);
+      // 餐厅第 2 批：挂到哪个总档口下面（先锁住上级，核对只一层）
+      await lockStationForParent(tx, null, s.parentId ?? null);
       await assertStationPrinter(tx, s.printerDeviceId ?? null);
       const [row] = await tx<{ id: number }[]>`
-        INSERT INTO kitchen_stations (name, sort_order, active, created_by) VALUES (${s.name}, ${s.sortOrder}, ${s.active}, ${req.actor.id}) RETURNING id`;
+        INSERT INTO kitchen_stations (name, sort_order, active, created_by, parent_id)
+        VALUES (${s.name}, ${s.sortOrder}, ${s.active}, ${req.actor.id}, ${s.parentId ?? null}) RETURNING id`;
       if (s.printerDeviceId) await setStationPrinter(tx, row!.id, s.printerDeviceId, req.actor.id);
       await writeAudit(tx, { staffId: req.actor.id, action: 'kitchen_station_saved', targetType: 'kitchen_station', targetId: row!.id, detail: { summary: `新建出品档口「${s.name}」` }, ip: req.ip });
     });
@@ -897,8 +906,11 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     const s = parse(StationInput, req.body);
     await sql.begin(async (tx) => {
-      const [cur] = await tx<{ name: string }[]>`SELECT name FROM kitchen_stations WHERE id = ${id} FOR UPDATE`;
+      // 档口行（自己和新的上级，按 id 升序）锁住以后核对只一层（餐厅第 2 批）
+      const { parentId: curParent } = await lockStationForParent(tx, id, s.parentId ?? null);
+      const [cur] = await tx<{ name: string }[]>`SELECT name FROM kitchen_stations WHERE id = ${id}`;
       if (!cur) throw notFound('档口不存在');
+      const parent = s.parentId === undefined ? curParent : s.parentId;
       // 这家店给这个档口配的出单打印机（档口行锁住以后读；各店各一行）
       const [had] = await tx<{ deviceId: number; printerName: string }[]>`
         SELECT sp.device_id, d.name AS printer_name FROM kitchen_station_printers sp JOIN devices d ON d.id = sp.device_id
@@ -914,18 +926,29 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
         if (printer === null) await tx`DELETE FROM kitchen_station_printers WHERE store_id = ${currentStoreId()} AND station_id = ${id}`;
         else await setStationPrinter(tx, id, printer, req.actor.id);
       }
-      await tx`UPDATE kitchen_stations SET name = ${s.name}, sort_order = ${s.sortOrder}, active = ${s.active}, updated_at = now() WHERE id = ${id}`;
+      await tx`
+        UPDATE kitchen_stations SET name = ${s.name}, sort_order = ${s.sortOrder}, active = ${s.active}, parent_id = ${parent}, updated_at = now() WHERE id = ${id}`;
       const [next] = printerChanged && printer !== null ? await tx<{ name: string }[]>`SELECT name FROM devices WHERE id = ${printer}` : [];
       const printerText = printerChanged ? `，本店出单打印机 ${had?.printerName ?? '不出纸单'} → ${next?.name ?? '不出纸单'}` : '';
+      const parentNames = new Map(
+        (await tx<{ id: number; name: string }[]>`SELECT id, name FROM kitchen_stations WHERE id IN ${tx([curParent ?? 0, parent ?? 0])}`).map((r) => [Number(r.id), r.name]),
+      );
+      const parentText = parent !== curParent ? `，上级档口 ${curParent ? parentNames.get(curParent) : '没有'} → ${parent ? parentNames.get(parent) : '没有'}` : '';
       await writeAudit(tx, {
         staffId: req.actor.id,
         action: 'kitchen_station_saved',
         targetType: 'kitchen_station',
         targetId: id,
-        detail: { summary: `修改出品档口「${cur.name}」${cur.name !== s.name ? ` → 「${s.name}」` : ''}${s.active ? '' : '（停用）'}${printerText}` },
+        detail: { summary: `修改出品档口「${cur.name}」${cur.name !== s.name ? ` → 「${s.name}」` : ''}${s.active ? '' : '（停用）'}${printerText}${parentText}`.slice(0, 200) },
         ip: req.ip,
       });
     });
+    return diningAdmin(sql);
+  });
+
+  // 餐厅第 2 批：这家店的传菜方案（不出 / 传菜口 / 区域）与各自配的打印机，整份换掉（与档口的出单打印机同一个权限）
+  app.put('/api/admin/dining/pass', { preHandler: guard('catalog.manage') }, async (req) => {
+    await sql.begin(async (tx) => saveKitchenPass(tx, req.body, ctxOf(req)));
     return diningAdmin(sql);
   });
 

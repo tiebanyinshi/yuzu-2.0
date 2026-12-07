@@ -28,7 +28,6 @@ import {
 } from '@shared/dining';
 import { MAX_DIRTY_ALERT_MINUTES } from '@shared/frontdesk-v8117';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { DEVICE_ERROR_LABELS, DEVICE_STATUS_LABELS } from '@shared/devices';
 import { api, errorMessage } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { useCan } from '../../lib/session';
@@ -47,6 +46,7 @@ import { MAX_RETURN_WINDOW_MINUTES } from '@shared/dining-v8224';
 import { MealPeriodsEditor, mealPeriodsProblem } from './MealPeriodsEditor';
 import { BuffetTraysCard } from './BuffetTraysCard';
 import { PrepItemsCard } from './PrepItemsCard';
+import { KitchenPassCard, printerOptionText, printerStateText } from './KitchenPassCard';
 
 const adminKey = ['admin', 'dining'] as const;
 const useDiningAdmin = () => useQuery({ queryKey: adminKey, queryFn: () => api.get<DiningAdmin>('/api/admin/dining') });
@@ -68,6 +68,7 @@ export function DiningSection() {
       </SubPane>
       <SubPane tab="stations" className="space-y-5">
         <StationsCard />
+        <KitchenPassSection />
         <GroupStationsSection />
         <ItemsCard />
         <BuffetTraysCard />
@@ -80,6 +81,14 @@ export function DiningSection() {
       </SubPane>
     </AdminPage>
   );
+}
+
+/** 餐厅第 2 批：传菜单（不出 / 传菜口 / 区域） */
+function KitchenPassSection() {
+  const can = useCan();
+  const admin = useDiningAdmin();
+  if (!admin.data) return <Skeleton className="h-32" />;
+  return <KitchenPassCard data={admin.data} queryKey={adminKey} editable={can('catalog.manage')} />;
 }
 
 /** 8.2.4：菜单分组的默认档口与核对列表 */
@@ -408,7 +417,7 @@ function StationsCard() {
   const [editing, setEditing] = useState<KitchenStation | 'new' | null>(null);
   if (!admin.data) return <Skeleton className="h-40" />;
   const editable = can('catalog.manage');
-  const stations = admin.data.stations;
+  const stations = stationTree(admin.data.stations);
   const printing = stations.some((s) => s.active && s.printerDeviceId);
   return (
     <Card className="p-5" data-testid="dining-stations">
@@ -455,8 +464,16 @@ function StationsCard() {
       ) : (
         <ul className="mt-3 divide-y divide-line/70 rounded-lg border border-line">
           {stations.map((s) => (
-            <li key={s.id} className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5', !s.active && 'bg-paper-2/50 opacity-70')} data-testid={`dining-station-${s.name}`}>
-              <span className="min-w-[96px] flex-1 text-[14.5px] font-bold">{s.name}</span>
+            <li
+              key={s.id}
+              className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5', s.parentId && 'pl-8', !s.active && 'bg-paper-2/50 opacity-70')}
+              data-testid={`dining-station-${s.name}`}
+            >
+              <span className="min-w-[96px] flex-1 text-[14.5px] font-bold">
+                {s.parentId ? <span className="mr-1 font-normal text-ink-4">└</span> : null}
+                {s.name}
+              </span>
+              <StationRole s={s} all={admin.data.stations} />
               <span className="text-[12.5px] text-ink-3">{s.itemCount} 道菜</span>
               <span className="num text-[12px] text-ink-4">排序 {s.sortOrder}</span>
               <StationPrinter s={s} />
@@ -475,12 +492,30 @@ function StationsCard() {
   );
 }
 
-/** 出单打印机现在怎样：已停用 / 缺纸 / 离线 / 在线 */
-function printerStateText(p: { enabled: boolean; status: KitchenStation['printerStatus']; statusCode: KitchenStation['printerStatusCode'] }): { text: string; ok: boolean } {
-  if (!p.enabled) return { text: '已停用', ok: false };
-  if (p.status === 'error') return { text: (p.statusCode && DEVICE_ERROR_LABELS[p.statusCode]) || DEVICE_STATUS_LABELS.error, ok: false };
-  if (!p.status) return { text: DEVICE_STATUS_LABELS.unknown, ok: false };
-  return { text: DEVICE_STATUS_LABELS[p.status], ok: p.status === 'online' };
+/** 档口排成上下级：总档口后面跟着它的分档口（各自按排序） */
+function stationTree(list: KitchenStation[]): KitchenStation[] {
+  const ids = new Set(list.map((s) => s.id));
+  const out: KitchenStation[] = [];
+  for (const s of list) {
+    if (s.parentId && ids.has(s.parentId)) continue;
+    out.push(s, ...list.filter((c) => c.parentId === s.id));
+  }
+  return out;
+}
+
+/** 总档口出总单、分档口一道菜一张（餐厅第 2 批） */
+function StationRole({ s, all }: { s: KitchenStation; all: KitchenStation[] }) {
+  const parent = s.parentId ? all.find((x) => x.id === s.parentId) : undefined;
+  const children = all.filter((x) => x.parentId === s.id && x.active).length;
+  if (parent)
+    return (
+      <Badge tone="neutral">
+        分档口 · 属于{parent.name}
+        {parent.active ? '' : '（已停用，照独立档口出）'}
+      </Badge>
+    );
+  if (children > 0) return <Badge tone="pine">总档口 · 管 {children} 个分档口</Badge>;
+  return null;
 }
 
 /** 档口一行里的出单打印机：没配写「不出纸单」，有问题的标出来（缺纸、离线、停用） */
@@ -500,10 +535,14 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
   const toast = useToast();
   const admin = useDiningAdmin();
   const printers = admin.data?.printers ?? [];
+  const all = admin.data?.stations ?? [];
+  const selfId = target && target !== 'new' ? target.id : null;
+  const hasChildren = selfId !== null && all.some((s) => s.parentId === selfId);
   const [name, setName] = useState('');
   const [sortOrder, setSortOrder] = useState('0');
   const [active, setActive] = useState(true);
   const [printer, setPrinter] = useState('');
+  const [parent, setParent] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [opened, setOpened] = useState<typeof target>(null);
@@ -513,8 +552,11 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
     setSortOrder(target && target !== 'new' ? String(target.sortOrder) : '0');
     setActive(target && target !== 'new' ? target.active : true);
     setPrinter(target && target !== 'new' && target.printerDeviceId ? String(target.printerDeviceId) : '');
+    setParent(target && target !== 'new' && target.parentId ? String(target.parentId) : '');
     setError(null);
   }
+  // 能当上级的：启用的、自己没有上级的别的档口（只分一层）；已经选着的照旧列出
+  const parents = all.filter((s) => s.id !== selfId && !s.parentId && (s.active || String(s.id) === parent));
   const order = Number(sortOrder);
   const ok = name.trim().length >= 1 && name.trim().length <= MAX_STATION_NAME && Number.isInteger(order) && order >= 0 && order <= 9999;
 
@@ -522,7 +564,7 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
     setBusy(true);
     setError(null);
     try {
-      const body = { name: name.trim(), sortOrder: order, active, printerDeviceId: printer ? Number(printer) : null };
+      const body = { name: name.trim(), sortOrder: order, active, printerDeviceId: printer ? Number(printer) : null, parentId: parent ? Number(parent) : null };
       const next = target === 'new' ? await api.post<DiningAdmin>('/api/admin/dining/stations', body) : await api.put<DiningAdmin>(`/api/admin/dining/stations/${target!.id}`, body);
       qc.setQueryData(adminKey, next);
       void qc.invalidateQueries({ queryKey: ['dining'] });
@@ -565,16 +607,25 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
         >
           <Select id="station-printer" value={printer} onChange={(e) => setPrinter(e.target.value)} data-testid="dining-station-printer">
             <option value="">不出纸单（只在厨房屏上）</option>
-            {printers.map((p) => {
-              const st = printerStateText(p);
-              return (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                  {p.area ? ` · ${p.area}` : ''}
-                  {st.ok ? '' : `（${st.text}）`}
-                </option>
-              );
-            })}
+            {printers.map((p) => (
+              <option key={p.id} value={p.id}>
+                {printerOptionText(p)}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field
+          label="上级档口"
+          htmlFor="station-parent"
+          hint={hasChildren ? '这个档口下面挂着分档口，是总档口，不能再挂到别的档口下面（只分一层）' : '选了上级就是分档口：一道菜出一张分单；上级（总档口）出一张总单，列它和分档口的菜'}
+        >
+          <Select id="station-parent" value={parent} disabled={hasChildren} onChange={(e) => setParent(e.target.value)} data-testid="dining-station-parent">
+            <option value="">没有（独立档口或总档口）</option>
+            {parents.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
           </Select>
         </Field>
         {target !== 'new' && (

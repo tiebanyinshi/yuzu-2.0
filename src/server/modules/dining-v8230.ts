@@ -15,6 +15,7 @@ import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { businessDate, setTxTimeouts } from './frontdesk/index';
 import { kitchenBoard, resolveItemOutlet } from './dining';
+import { registerKitchenChanges } from './kitchen-print';
 import { loadDiningOutlets } from './dining-v8139';
 
 const FlagsInput = z
@@ -38,8 +39,8 @@ export async function setKitchenFlags(deps: Deps, raw: unknown, ctx: OpContext):
   return deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const at = ctx.at ?? new Date();
-    const rows = await tx<{ id: number; status: string; name: string }[]>`
-      SELECT k.id, k.status, l.name FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
+    const rows = await tx<{ id: number; status: string; name: string; hold: boolean; urgent: boolean }[]>`
+      SELECT k.id, k.status, l.name, k.hold, k.urgent FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
       WHERE k.id IN ${tx(ids)} AND k.store_id = ${currentStoreId()} ORDER BY k.id FOR UPDATE OF k`;
     if (rows.length !== ids.length) throw conflict('DISH_CHANGED', '有菜已经不在了，请刷新');
     const done = rows.find((r) => r.status === 'served' || r.status === 'cancelled');
@@ -58,6 +59,16 @@ export async function setKitchenFlags(deps: Deps, raw: unknown, ctx: OpContext):
         urgent = ${input.urgent ?? tx`urgent`},
         takeaway = ${input.takeaway ?? tx`takeaway`}
       WHERE id IN ${tx(ids)}`;
+    // 餐厅第 2 批（ZB17）：新加急的、等叫起菜的，给打过这几道的每张厨房单各补一张小单（出品单已锁；原单还没交给打印机的不补）
+    const actor = ctx.actor.id;
+    if (input.urgent === true) {
+      const fresh = rows.filter((r) => !r.urgent).map((r) => Number(r.id));
+      if (fresh.length) await registerKitchenChanges(tx, { kitchenItemIds: fresh, kind: 'urgent', at, actorId: actor });
+    }
+    if (input.hold === false) {
+      const fired = rows.filter((r) => r.hold).map((r) => Number(r.id));
+      if (fired.length) await registerKitchenChanges(tx, { kitchenItemIds: fired, kind: 'fire', at, actorId: actor });
+    }
     const what = (Object.keys(FLAG_LABELS) as (keyof typeof FLAG_LABELS)[])
       .filter((k) => input[k] !== undefined)
       .map((k) => (k === 'hold' && input.hold === false ? '起菜' : `${input[k] ? '' : '取消'}${FLAG_LABELS[k]}`));
