@@ -77,9 +77,11 @@ export function BackfillBar() {
   if (state.mode === 'supplement') return <SupplementBar />;
   const now = new Date();
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border border-yuzu-deep/30 bg-yuzu-tint px-3.5 py-2.5" data-testid="backfill-bar">
-      <span className="flex items-center gap-1.5 text-[14px] font-bold text-yuzu-deep">
-        <FilePenLine className="size-4" /> 补录纸质单
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border-2 border-ember bg-ember-soft px-3.5 py-2.5" data-testid="backfill-bar">
+      {/* 橙色整条常显（CX44）：开着时每一笔都按纸质单的时间入账，一眼看得出还开着 */}
+      <span className="flex items-center gap-1.5 text-[14px] font-bold text-ember-deep">
+        <FilePenLine className="size-4" /> 正在补录纸质单{state.slipNo.trim() ? ` ${state.slipNo.trim()}` : ''}
+        {state.at ? ` · ${state.at.slice(11, 16)}` : ''}
       </span>
       <label className="flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">
         纸质单号
@@ -124,9 +126,9 @@ function SupplementBar() {
   const issuers = useQuery({ queryKey: ['frontdesk', 'supplement-issuers'], queryFn: () => api.get<SupplementIssuer[]>('/api/frontdesk/supplement/issuers'), staleTime: 60_000 });
   const now = new Date();
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border border-lake/30 bg-lake-soft/50 px-3.5 py-2.5" data-testid="supplement-bar">
-      <span className="flex items-center gap-1.5 text-[14px] font-bold text-lake">
-        <NotebookPen className="size-4" /> 补单
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border-2 border-ember bg-ember-soft px-3.5 py-2.5" data-testid="supplement-bar">
+      <span className="flex items-center gap-1.5 text-[14px] font-bold text-ember-deep">
+        <NotebookPen className="size-4" /> 正在补单{state.at ? ` · ${state.at.slice(11, 16)}` : ''}
       </span>
       <label className="flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">
         实际时间

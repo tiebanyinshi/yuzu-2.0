@@ -291,9 +291,17 @@ test.describe('前端线 · 收银台（新版）', () => {
     await page.keyboard.press('Backspace');
     expect(page.url()).toBe(url);
 
-    // 滴一张别组的在店手牌：加进这次结账，不换组
+    // 滴一张别组的在店手牌：先问一句（CX40），Esc 不加；再滴一次回车加进这次结账，不换组
     if (other) {
       await page.keyboard.type(other.code, { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('ask-panel')).toContainText(`${other.code} 是别组的手牌`);
+      await page.keyboard.press('Escape');
+      await expect(page.getByText(`没有加 ${other.code}`)).toBeVisible();
+      await expect(page.getByTestId(`team-tag-${other.code}`)).toHaveCount(0);
+      await page.keyboard.type(other.code, { delay: HAND_DELAY });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('ask-panel')).toContainText(`${other.code} 是别组的手牌`);
       await page.keyboard.press('Enter');
       await expect(page.getByText(`手牌 ${other.code} 加入这次结账`)).toBeVisible();
       await expect(page.getByTestId(`team-tag-${other.code}`)).toContainText('加入本单');
@@ -1385,9 +1393,9 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       }
       expect(slips).toContain(slip);
 
-      // 退出补录
-      await bar.getByTestId('backfill-exit').click();
+      // 结完这一单补录条自动关（CX44）
       await expect(page.getByTestId('backfill-bar')).toHaveCount(0);
+      await expect(page.getByText('补录条关了').first()).toBeVisible();
     } finally {
       await cancelIfOpen(page, visitId, 'E2E：前端线补录收尾');
       await closeShift();
@@ -1936,6 +1944,8 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
 
       // 慢的读卡器滴 B（别组的在店牌）：照敲牌号的规矩加入本单；回车没跑「在店的手牌里没有」
       await slowReader(page, cards[b!]!);
+      await expect(page.getByTestId('ask-panel')).toContainText(`${b} 是别组的手牌`);
+      await page.keyboard.press('Enter');
       await expect(page.getByText(`手牌 ${b} 加入这次结账`).first()).toBeVisible();
       await expect(page.getByTestId(`team-tag-${b}`)).toContainText('加入本单');
       await expect(page.getByTestId('bill-tag')).toHaveText(a!);
@@ -1987,6 +1997,8 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
       await swipeCard(page, cards[a!]!, 8);
       await expect(page.getByTestId('bill-tag')).toHaveText(a!);
       await swipeCard(page, cards[b!]!, 8);
+      await expect(page.getByTestId('ask-panel')).toContainText(`${b} 是别组的手牌`);
+      await page.keyboard.press('Enter');
       await expect(page.getByTestId(`team-tag-${b}`)).toContainText('加入本单');
 
       // 单项操作展开时：快读卡器卡号第 3 位是 1、慢读卡器卡号最后一位是 1（10 位十进制，不绑牌，这一步本来就不读）——都不选操作

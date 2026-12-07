@@ -6,7 +6,7 @@
 // ③ 收款中通道状态变了（payChannelShift，审稿 2026-12-01）：实际用的从扫码支付换走了（默认选着的也算）要提示、第一次回车先确认。秒级，不连数据库。
 
 import { describe, expect, it } from 'vitest';
-import { payAltKey, payChannelShift, payMethodsOf, type PayStep } from '../src/client/features/frontline/cashierDeskModel';
+import { CMDS, LOCKED_CMDS, payAltKey, payChannelShift, payMethodsOf, type PayStep } from '../src/client/features/frontline/cashierDeskModel';
 
 const ids = (scan: Parameters<typeof payMethodsOf>[0]) => payMethodsOf(scan).list.map((m) => m.id);
 
@@ -141,5 +141,24 @@ describe('收款中扫码通道状态变了（payChannelShift）', () => {
   it('还在查通道状态：标出来（没自己选过方式就先不收）', () => {
     expect(payMethodsOf('loading').loading).toBe(true);
     expect(payMethodsOf('off').loading).toBe(false);
+  });
+});
+
+describe('结果待确认时锁住的命令（LOCKED_CMDS，收银台改版 CX47）', () => {
+  it('F8 预付、⇧空格 买单不离场、押金、退押金、锁牌外出、先离场都锁住；都是收银台真有的命令', () => {
+    const key = (id: string) => CMDS.find((c) => c.id === id)?.key;
+    expect(key('prepay')).toBe('F8');
+    expect(key('stay')).toBe('⇧空格');
+    for (const id of ['prepay', 'stay', 'deposit', 'refund', 'away', 'single', 'leave']) expect(LOCKED_CMDS.has(id), id).toBe(true);
+    for (const id of LOCKED_CMDS)
+      expect(
+        CMDS.some((c) => c.id === id),
+        id,
+      ).toBe(true);
+    // 看操作记录、打单不碰钱：照常能用
+    for (const id of ['undo', 'printonly', 'history']) expect(LOCKED_CMDS.has(id), id).toBe(false);
+  });
+  it('操作记录不再挂 Ctrl+Z（CX46）', () => {
+    expect(CMDS.find((c) => c.id === 'undo')?.key).toBe('');
   });
 });

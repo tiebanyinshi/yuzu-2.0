@@ -774,7 +774,7 @@ export function CashierDeskBill({
                         确认单
                       </Button>
                     )}
-                    <Button variant="secondary" size="sm" disabled={paying || refundOp.busy} onClick={() => void refundDeposit(v, d)}>
+                    <Button variant="secondary" size="sm" disabled={paying || refundOp.busy || op.locked} onClick={() => void refundDeposit(v, d)}>
                       {d.kind && d.kind !== 'deposit' ? '退预付' : '退押金'}
                     </Button>
                   </div>

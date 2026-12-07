@@ -497,18 +497,26 @@ export function CashierDeskCheckout({
                   </button>
                 </p>
               )}
-              <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={payGo} disabled={op.busy} data-testid="pay-go">
-                {op.busy
-                  ? '正在结账…'
-                  : payRemain <= 0 && (pay.rows.length > 0 || due === 0)
-                    ? `确认结账 ${dueShown !== null ? formatYuan(dueShown) : ''}`
-                    : payMethod.id === 'cash' && payTyped !== null && payTyped > payRemain
-                      ? `人民币现金 收 ${formatYuan(payTyped)} · 找零 ${formatYuan(payTyped - payRemain)}`
-                      : payMethod.id === 'wechat' || payMethod.id === 'alipay'
-                        ? `${payMethod.label} 到账登记 ${formatYuan(payThis)}`
-                        : `${payMethod.label} 收 ${formatYuan(payThis)}`}{' '}
-                <Kbd>Enter</Kbd>
-              </Button>
+              {/* 结果待确认时收款锁住，大字写清（CX47）：查回或确认作废以后才放开 */}
+              {op.locked ? (
+                <div role="alert" className="rounded-[14px] border border-clay bg-clay-soft px-3.5 py-3 text-center" data-testid="pay-locked">
+                  <p className="text-[18px] font-bold text-clay">先查回，不要再收钱</p>
+                  <p className="mt-1 text-[12.5px] text-ink-2">这一单结账结果待确认：在上面「结果待确认」里查回或确认作废以后才能再收</p>
+                </div>
+              ) : (
+                <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={payGo} disabled={op.busy} data-testid="pay-go">
+                  {op.busy
+                    ? '正在结账…'
+                    : payRemain <= 0 && (pay.rows.length > 0 || due === 0)
+                      ? `确认结账 ${dueShown !== null ? formatYuan(dueShown) : ''}`
+                      : payMethod.id === 'cash' && payTyped !== null && payTyped > payRemain
+                        ? `人民币现金 收 ${formatYuan(payTyped)} · 找零 ${formatYuan(payTyped - payRemain)}`
+                        : payMethod.id === 'wechat' || payMethod.id === 'alipay'
+                          ? `${payMethod.label} 到账登记 ${formatYuan(payThis)}`
+                          : `${payMethod.label} 收 ${formatYuan(payThis)}`}{' '}
+                  <Kbd>Enter</Kbd>
+                </Button>
+              )}
             </>
           )}
         </div>
