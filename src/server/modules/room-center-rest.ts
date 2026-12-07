@@ -2,7 +2,7 @@
 //   · 发卡台发牌后、或房态里点一张空床位，把客人安排在床位上休息：写一张「休息」登记单（kind = rest），不挂账、不派钟，床位算在用；
 //   · 就地加项目：走房态的「加项目」（addRoomItem），加出来的钟补到这张登记单上；钟下了客人还在床位上（不按 FT-12「下钟即空」）；
 //   · 离开床位：走这张床位的「退房」（checkoutRoom，与别的房间同一套核对）；客人去别处登记、结账离店也一起收尾。之后床位转待清。
-// 锁：房态行 → 登记单（这位客人在别处的，id 升序）→ 来访（与登记、候排同一顺序，docs/LOCKING.md「房态中心」）。
+// 锁：房态行 → 登记单（这位客人在别处的，id 升序）→ 排队等房的一行（1206-05）→ 来访（与登记、候排同一顺序，docs/LOCKING.md「房态中心」）。
 
 import { z } from 'zod';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
@@ -15,6 +15,7 @@ import { parse } from '../lib/validate';
 import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk';
 import { bumpRoomVersion, logRoomEvent } from './room-center-core';
 import { assertNotRegistered, assertOpenable, openRooms, roomOf } from './room-center-ops';
+import { takeHeldRoom } from './room-waits';
 
 export const RestInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
@@ -48,6 +49,8 @@ export async function restOnBed(deps: Deps, spaceId: number, raw: unknown, ctx: 
     const visitId = Number(guest.id);
     // 一位客人同时只登记在一个地方：在别的床位上钟都下了（或也是休息）的，那张收尾（离开那张床位）；别的房间里的拒绝
     await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
+    // 1206-05：床位留给了排队等房的别的客人的不能安排（留给的就是这位客人的，这一位的排队结束）
+    await takeHeldRoom(tx, { spaceId, label: x.label, visitIds: [visitId], at, actorId: ctx.actor.id });
     assertOpen((await lockVisits(tx, [visitId])).get(visitId)!);
     await saveKey(tx, key, 'bill_post', requestHash, visitId, ctx.actor.id);
     const [reg] = await tx<{ id: number }[]>`

@@ -42,6 +42,8 @@ import {
   cantServe,
   dispatchable,
   dualTierOf,
+  fitsItem,
+  heldFor,
   isDual,
   isServiceRoom,
   minutesSince,
@@ -765,8 +767,12 @@ export function useRoomOps(c: RoomOpsCtx) {
       if (all !== 'all') return;
     }
     const same = (x: Room) => x.categoryKey === r.categoryKey && (x.categoryKey !== OTHER_CATEGORY_KEY || x.businessType === r.businessType);
-    const targets = c.rooms.filter((x) => x.kind === 'service' && x.spaceId !== r.spaceId && (x.status === 'free' || x.status === 'booked') && same(x));
-    if (!targets.length) return no(`没有同类的空房可以换`, '柚子现在只能换到同一房型的空房');
+    // 1206-05：客人还没做完的项目（含候排的）都要能在那间做；留给了排队等房的别的客人的不列（服务端同样核对）
+    const openItems = [...openSessionsOf(r).map((x) => x.s.itemId), ...r.guests.flatMap((g) => (g.pending ? [g.pending.itemId] : []))].map(itemOf);
+    const ours = new Set(r.guests.map((g) => g.visitId));
+    const fits = (x: Room) => openItems.every((i) => fitsItem(i, x)) && !(heldFor(c.board?.waits, x) && !ours.has(heldFor(c.board?.waits, x)!.visitId));
+    const targets = c.rooms.filter((x) => x.kind === 'service' && x.spaceId !== r.spaceId && (x.status === 'free' || x.status === 'booked') && same(x) && fits(x));
+    if (!targets.length) return no(`没有同类的空房可以换`, '柚子现在只能换到同一房型的空房；项目配了能在哪些房间做的，只列那几间');
     const v = await kit.askFor({
       title: `换房 · ${roomName(r)}`,
       prompt: '换去哪间？钟和计时不变',

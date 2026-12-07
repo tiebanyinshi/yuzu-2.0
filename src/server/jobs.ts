@@ -42,6 +42,7 @@ import { runBlobGcScheduled } from './modules/blob-gc';
 import { sweepReturnedPhoneLockers } from './modules/lockers';
 import { sweepLeaveReturns } from './modules/technician-leave-return';
 import { sweepQueuedClocks } from './modules/room-center-queue';
+import { sweepRoomWaits } from './modules/room-waits';
 
 export interface JobLog {
   info: (msg: string) => void;
@@ -204,6 +205,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('排队的钟', '排队的钟没派完，下一分钟重试', async () => {
     const n = await sweepQueuedClocks({ sql, config });
     if (n > 0) log.info(`排队的钟：派出 ${n} 个`);
+  });
+  // 排队等房（1206-05）：空出来的房间按排队先后留给项目对得上的客人；客人离店的从队里拿掉；留着的房间不空了放回排队
+  await step('排队等房', '排队等房没留完，下一分钟重试', async () => {
+    const n = await sweepRoomWaits({ sql, config }, now);
+    if (n > 0) log.info(`排队等房：留了 ${n} 间房`);
   });
   // 超时提醒（8.1.17 BW-1）：在店到了 12 / 24 / 72 小时的客人，在「异常待办」里记一条（每一级只记一次，经办人「系统」）
   await step('超时提醒', '超时提醒没记完，下一分钟重试', async () => {

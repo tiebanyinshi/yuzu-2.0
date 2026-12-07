@@ -2,6 +2,7 @@
  * 前端线第二波：房态新版（RoomDeskPage）用到的、不带界面的小工具。
  * 规矩都是柚子现有的（看板字段见 src/shared/room-center.ts），这里只做页面上的挑选与写法。
  */
+import { categoryIdOfKey, itemFitsRoom, type ItemRooms, type RoomWaitView } from '@shared/room-waits';
 import { PRICE_TIER_LABELS, tierPrice, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
 import { TAG_CODE_PATTERN, normalizeTagCode } from '@shared/frontdesk';
@@ -85,6 +86,15 @@ export const tagLike = (s: string) => TAG_CODE_PATTERN.test(normalizeTagCode(s))
 export const isServiceRoom = (r: RoomCard) => r.spaceId !== null && (r.kind === 'service' || (r.kind === 'hall' && isLobbyBusinessType(r.businessType)));
 /** 能安排项目、而且现在空着的（已预订的也能排，照柚子现在的规矩） */
 export const canHost = (r: RoomCard) => isServiceRoom(r) && (r.status === 'free' || r.status === 'booked');
+
+/** 这个项目能不能在这间房做（1206-05：项目配了可用房型、房间的只在这些房间做；与服务端同一个判断） */
+export const fitsItem = (item: ItemRooms | null, r: Pick<RoomCard, 'spaceId' | 'categoryKey'>) =>
+  !item || r.spaceId === null || itemFitsRoom(item, { spaceId: r.spaceId, categoryId: categoryIdOfKey(r.categoryKey) });
+/** 排队等房的「结果待确认」查回到了（1206-05）：只说排上了，看板上读得到排在第几位 */
+export const waitFound = () => true as const;
+/** 这间房留给了哪位排队等房的客人（1206-05）；没留为 null */
+export const heldFor = (waits: readonly RoomWaitView[] | undefined, r: Pick<RoomCard, 'spaceId'>) =>
+  r.spaceId === null ? null : (waits?.find((w) => w.status === 'held' && w.heldSpaceId === r.spaceId) ?? null);
 
 /** 房里的钟单，带是哪位客人的 */
 export type GuestSession = { g: RoomGuestView; s: RoomSessionView };

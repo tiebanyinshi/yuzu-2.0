@@ -426,6 +426,7 @@ export const RoomGrid = memo(function RoomGrid({
   selKey,
   awaitAlert,
   bookingType,
+  heldTags,
   onPick,
   onMenu,
 }: {
@@ -437,6 +438,8 @@ export const RoomGrid = memo(function RoomGrid({
   selKey: string | null;
   awaitAlert: number;
   bookingType: string | null;
+  /** 留给排队等房客人的房间（1206-05）：空间编号 → 手牌号 */
+  heldTags: ReadonlyMap<number, string>;
   onPick: (key: string, open: boolean) => void;
   onMenu: (key: string) => void;
 }) {
@@ -447,7 +450,7 @@ export const RoomGrid = memo(function RoomGrid({
           <RoomCard
             room={r}
             now={now}
-            hint={orderRoom === r.key ? '这一单排在这间' : recentRoom === r.key ? '刚派钟' : null}
+            hint={orderRoom === r.key ? '这一单排在这间' : recentRoom === r.key ? '刚派钟' : r.spaceId !== null && heldTags.has(r.spaceId) ? `留给 ${heldTags.get(r.spaceId)}（排队等房）` : null}
             area={cats.find((c) => c.key === r.categoryKey)?.name}
             selected={r.key === selKey}
             highlight={orderRoom === r.key || (bookingType !== null && bookingFits(r, bookingType))}

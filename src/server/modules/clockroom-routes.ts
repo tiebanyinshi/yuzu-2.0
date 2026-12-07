@@ -17,6 +17,7 @@ import { parseRollMode, shiftRoll, shiftRollView, signInAll } from './clockroom-
 import { clockEvents } from './clockroom-events';
 import { changeSessionItem } from './clockroom-change';
 import { setLeaveDays } from './technician-leave-return';
+import { settleQuietly } from './room-waits';
 import {
   assignLine,
   changeState,
@@ -70,7 +71,12 @@ export function registerClockroomRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/clockroom/sessions/:id/arrive', { preHandler: guardAny('technician.dispatch', 'room.operate') }, async (req) =>
     arriveSession(deps, parse(idParam, req.params).id, req.body, ctxOf(req)),
   );
-  app.post('/api/clockroom/sessions/:id/finish', { preHandler: guard('technician.dispatch') }, async (req) => finishSession(deps, parse(idParam, req.params).id, ctxOf(req)));
+  // 下钟以后（1206-05）：大厅床位下钟就空了，接着按排队等房的先后留一次房（留不成不影响下钟，每分钟还会再留）
+  app.post('/api/clockroom/sessions/:id/finish', { preHandler: guard('technician.dispatch') }, async (req) => {
+    const done = await finishSession(deps, parse(idParam, req.params).id, ctxOf(req));
+    await settleQuietly(deps);
+    return done;
+  });
   app.post('/api/clockroom/sessions/:id/void', { preHandler: guard('technician.dispatch', 'frontdesk.operate') }, async (req) =>
     voidSession(deps, parse(idParam, req.params).id, req.body, ctxOf(req)),
   );
