@@ -51,7 +51,7 @@ import { cn } from '../../lib/utils';
 import { frameBatcher, round1, screenOf, snapBox, type Box, type Guide } from './model';
 import { pageInState } from './templateModel';
 import { neighborGaps } from './headerGaps';
-import { isSafeLine, safeOverflow, SAFE_BOX, sideGaps, spacingSnap } from './snapping';
+import { isSafeLine, ratioResize, safeOverflow, SAFE_BOX, sideGaps, spacingSnap } from './snapping';
 import type { PartInfo, TplSelectOpts } from './tplEditor';
 
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -65,10 +65,11 @@ const MIN_W = { photo: 24, text: 80 } as const;
 /** 顶栏（8.1.6）：左右页边之间那一条、各块对齐的中线（挪的时候往上吸） */
 const HEAD_AREA: Box = { x: 40, y: 0, w: 944, h: EMENU_HEADER_H };
 const HEAD_MID: Box = { x: 0, y: EMENU_HEADER_MID, w: 1024, h: 0 };
-/** 顶栏里等比缩放的块最小、最大到默认的几倍；分类那一块最窄多少 */
-const HEAD_SCALE = { min: 0.5, max: 2.5 } as const;
+/** 顶栏分类那一块最窄多少 */
 const HEAD_CATS_MIN = 120;
 const CORNERS: Handle[] = ['nw', 'ne', 'se', 'sw'];
+/** 字标（《工作台需求汇总 1.3》需求 2）：四角之外还能拉上下边，照样等比、字形不变形 */
+const LOGO_HANDLES: Handle[] = [...CORNERS, 'n', 's'];
 /** 元素：字号最小、最大（块里面的像素），改宽最窄 */
 const PART_SIZE = { min: 4, max: 120 } as const;
 const PART_MIN_W = 12;
@@ -436,20 +437,12 @@ export function TemplateCanvas({
     const can = resizable(s);
     const h = d.handle!;
     const put = (next: Partial<EmenuSlotSpot>) => live.push(editSlot(d.before, scope, d.key, (o) => syncedSpotEdit(s.def, o, mode, next, sync)));
-    // 顶栏的字标、图标、手牌：拉角等比缩放（对角不动），最小一半、最大两倍半
+    // 顶栏的字标、图标、手牌：拉角等比缩放（对角不动）；字标还能拉上下边（对边不动），宽跟着按比例。最小一半、最大两倍半
     const ratio = headerSlotRatio(s.def);
     if (ratio !== null) {
-      const def0 = resolveSlot(s.def, undefined);
-      const base = slotSpot(def0, mode);
-      // 横着拉按宽换算成高，竖着拉按高；哪个方向拉得多按哪个
-      const byX = (h.includes('e') ? dx : -dx) / ratio;
-      const byY = h.includes('s') ? dy : -dy;
-      const grow = Math.abs(byX) > Math.abs(byY) ? byX : byY;
-      const nh = Math.max(base.h * HEAD_SCALE.min, Math.min(base.h * HEAD_SCALE.max, d.spot.h + grow));
-      const nw = nh * ratio;
-      const nx = h.includes('w') ? d.spot.x + d.spot.w - nw : d.spot.x;
-      const ny = h.includes('n') ? d.spot.y + d.spot.h - nh : d.spot.y;
-      put({ x: round1(nx), y: round1(ny), w: round1(nw), h: round1(nh) });
+      const base = slotSpot(resolveSlot(s.def, undefined), mode);
+      const n = ratioResize(d.spot, base.h, ratio, h, dx, dy);
+      put({ x: round1(n.x), y: round1(n.y), w: round1(n.w), h: round1(n.h) });
       return;
     }
     const min = s.def.kind === 'photo' ? MIN_W.photo : s.def.kind === 'cats' ? HEAD_CATS_MIN : MIN_W.text;
@@ -505,7 +498,17 @@ export function TemplateCanvas({
   const selBox = sel ? boxOf(sel) : null;
   const can = sel ? resizable(sel) : null;
   const handles: Handle[] =
-    !sel || sel.hidden || sel.locked || !can || selPart ? [] : headerSlotRatio(sel.def) !== null ? CORNERS : can.h ? ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] : can.w ? ['w', 'e'] : [];
+    !sel || sel.hidden || sel.locked || !can || selPart
+      ? []
+      : headerSlotRatio(sel.def) !== null
+        ? sel.def.kind === 'logo'
+          ? LOGO_HANDLES
+          : CORNERS
+        : can.h
+          ? ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+          : can.w
+            ? ['w', 'e']
+            : [];
   const selPartInfo = selPart && part ? partBoxes.get(part) : undefined;
   const partHandles: Handle[] =
     !sel || !selPart || !selPartInfo || partLocked(sel, part!) ? [] : [...(selPart.text || selPart.key === 'plus' ? CORNERS : []), ...(selPart.width ? (['w', 'e'] as Handle[]) : [])];

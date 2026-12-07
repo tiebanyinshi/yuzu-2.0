@@ -38,10 +38,13 @@ import { cn } from '../../lib/utils';
 import { Button } from '../../components/ui';
 import { ColorField, NumberInput, PanelTitle, Row } from './panels';
 import { round1, type Box } from './model';
+import { ratioSize } from './snapping';
 import { pagesWithLayout } from './templateModel';
 import { CATS_MIN_W, editHeaderGap, headerGaps } from './headerGaps';
 import { AlignPanel, HeaderQuick, ownOverride, PartPanel, ScopeBar, SlotExtras } from './elementPanel';
 import type { TplEditor } from './tplEditor';
+
+const roundSize = (z: { w: number; h: number }) => ({ w: round1(z.w), h: round1(z.h) });
 
 type TplLayout = EmenuLayout | typeof EMENU_HEADER_LAYOUT;
 const HEAD_LABEL = '顶栏';
@@ -420,7 +423,7 @@ export function SlotPanel({
     coverTitle: '分类大标题（分类的名字）：只能挪，中英文两行一起挪；两行的字样子在「里面的元素」里改。',
     row: '文字陈列的一行（名称、英文名、属性、价格）：只能挪；里面每一项也能单独改。',
     photo: '照片位：可以挪、改宽高（图按比例铺满、多出来的裁掉），可以定裁切焦点、放大、藏起来。',
-    logo: '汤崎横排字标：可以挪、等比改大小。',
+    logo: '汤崎横排字标：可以挪、等比改大小——拉四角或上下边，或输宽、高（另一边按比例跟着，字形不变形）。',
     cats: '分类页签排开的范围：可以挪、改宽。分类多时页签在这个范围里排开，放不下时整排缩小一点。',
     icon: '可以挪、等比改大小（点按的范围跟着变）。客人随时要用，不能删、不能藏。',
     tag: '手牌色块：可以挪、等比改大小。原样一档左边贴住、字长了往右长；放大一档右边贴住、往左长。',
@@ -452,6 +455,17 @@ export function SlotPanel({
             <Row label="Y" narrow>
               <NumberInput value={p.y} onChange={(v) => set({ y: round1(v) }, 'y')} testId="studio-slot-y" />
             </Row>
+          )}
+          {ratio !== null && def.kind === 'logo' && (
+            <>
+              {/* 字标的宽、高（《工作台需求汇总 1.3》需求 2）：改一个另一个按比例跟着，字形不变形 */}
+              <Row label="宽" narrow>
+                <NumberInput value={p.w} onChange={(v) => set(roundSize(ratioSize('w', v, base.h, ratio)), 'size')} testId="studio-slot-w" />
+              </Row>
+              <Row label="高" narrow>
+                <NumberInput value={p.h} onChange={(v) => set(roundSize(ratioSize('h', v, base.h, ratio)), 'size')} testId="studio-slot-h" />
+              </Row>
+            </>
           )}
           {ratio !== null ? (
             <Row label="大小" narrow>
