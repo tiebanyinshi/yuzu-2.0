@@ -42,6 +42,7 @@ import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Sel
 import { useInvalidateSpaces, useSpaceLedger } from '../spaces/queries';
 import { AdminPage } from './AdminShell';
 import { SpaceImportCard } from './SpaceImportCard';
+import { RoomTypeImportCard } from './RoomTypeImportCard';
 import { FloorplanCard } from './FloorplanCard';
 import { LocationsCard, useInvalidateLocations } from './LocationsCard';
 import { RoomCategoriesCard } from './RoomCategoriesCard';
@@ -127,7 +128,16 @@ function SpacesBody() {
       ) : tab === 'plans' ? (
         <FloorplanCard />
       ) : tab === 'import' ? (
-        <SpaceImportCard />
+        <>
+          {/* 新模版「房型台账」在前（店主 2026-12-07）；空间清单、区域清单的旧导入留在下面 */}
+          <RoomTypeImportCard />
+          <details className="rounded-lg border border-line bg-card px-4 py-3" data-testid="space-import-legacy">
+            <summary className="cursor-pointer text-[13px] font-semibold text-ink-2">旧模版：空间清单、区域清单（逐个空间，CSV）</summary>
+            <div className="mt-3">
+              <SpaceImportCard />
+            </div>
+          </details>
+        </>
       ) : !ledger.data ? (
         <Skeleton className="h-64" />
       ) : tab === 'spaces' ? (

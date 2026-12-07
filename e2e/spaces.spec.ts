@@ -75,6 +75,8 @@ test.describe('空间台账（v0.7.14）', () => {
       await page.goto('/admin/spaces');
       await expect(page.getByRole('heading', { name: '空间台账' })).toBeVisible();
       await page.getByTestId('subnav-import').click();
+      // 2026-12-07 起主入口是新模版「房型台账」，空间清单、区域清单收在「旧模版」里
+      await page.getByTestId('space-import-legacy').locator('summary').click();
 
       // 区域清单
       await chooseCsv(page, `区域清单-${s}.csv`, ['楼层,区域名(中文),区域名(英文),备注', `L3,${zoneSpa},E2E SPA,合成样例`, `L3,${zoneRoom},E2E Rooms,`].join('\r\n'));
