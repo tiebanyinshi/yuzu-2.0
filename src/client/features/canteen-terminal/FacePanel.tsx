@@ -1,16 +1,20 @@
 // 门口终端的刷脸（8.3.87，店主 2026-12-05「先扫码打卡和人脸都有」，docs/FACE_V2.md 第 11 节）：扫码名单右边一块摄像头画面。
 // 8.4.x 自动刷脸（店主 2026-12-06「怎么还要点击，能改成自动检测人脸自动打卡吗」，第 11.2 节）：
 //   · 浏览器里跑找脸模型（face-detector.ts），有人站到跟前、站定了就自己抓几帧交给门店系统认人，不用点；
-//     认出来和扫码一样进名单、播报；自动的没认出来只在这一块写「请扫饭卡码」，不进名单、不播报（没录脸的同事本来就是来扫码的）。
+//     认出来和扫码一样进名单、播报；自动的没认出来不进名单（没录脸的同事本来就是来扫码的），只在这一块写一条字。
+//   · 分情况播报（店主 2026-12-07「分不同情况提示和播报不同语音提醒」，FV22 改、FV25、FV26，第 11.3 节）：没看清、画面晃、
+//     不止一个人时提醒一句再认一次；认完还是认不出念「没认出来，请扫饭卡码」；不在开饭时间照样找脸，有人站到跟前念一次
+//     「现在不是开饭时间」。每个人每种结果只念一次，路过、太远的不念；不念员工名字。
 //   · 找脸加载不了（老浏览器）、或在这台终端上把「自动」关了：照旧点「刷脸」。自动开着时按钮还在（「手动刷脸」）。
 //   · 插了不止一个摄像头（双目摄像头的彩色、红外两个镜头会是两个）：「换摄像头」挑彩色的那个，这台终端记住。
 // 画面只交给门店系统、终端上不存。摄像头要 https（或本机）才能开；打不开时这一块写明原因，扫码照旧。
 
 import { useEffect, useRef, useState } from 'react';
 import { Camera, ScanFace, SwitchCamera } from 'lucide-react';
-import { CANTEEN_FACE, CANTEEN_FACE_AUTO } from '@shared/canteen-terminal';
+import { CANTEEN_FACE, CANTEEN_FACE_AUTO, type CanteenFaceMiss } from '@shared/canteen-terminal';
 import { cn } from '../../lib/utils';
-import { autoResult, autoSettle, autoStart, autoStep, type AutoHint, type AutoOutcome } from './face-auto';
+import { faceMissVoice, type ScanVoiceKey } from '../../canteen-kit/scan-voice';
+import { autoResult, autoRetrying, autoSettle, autoStart, autoStep, type AutoHint, type AutoOutcome } from './face-auto';
 import { startFaceDetector } from './face-detector';
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -39,6 +43,8 @@ export interface FaceShown {
 export interface FaceOutcome {
   kind: AutoOutcome;
   shown: FaceShown | null;
+  /** 没认出来的原因（kind 为 miss 时）：自动刷脸据此决定提醒哪一句 */
+  reason?: CanteenFaceMiss;
 }
 
 /** 这台终端记住的两样：自动刷脸开没开（默认开）、用哪个摄像头 */
@@ -95,7 +101,7 @@ const HINT_TEXT: Record<AutoHint, string> = {
   far: '请靠近一点',
   many: '画面里不止一个人：请一个一个来',
   hold: '请看镜头…',
-  busy: '正在认…',
+  busy: '正在认，请看镜头…',
   done: '认不出就扫饭卡码',
 };
 const TONE_STYLE: Record<FaceShown['tone'], string> = {
@@ -106,10 +112,23 @@ const TONE_STYLE: Record<FaceShown['tone'], string> = {
 };
 
 /**
- * busy：上一笔还在认；open：现在是开饭时间（不是的话不自动刷）；
- * onFrames 交帧（auto 为真是自动抓的），由页面发请求、进名单、播报，回这一块要写的结果
+ * busy：上一笔还在认；open：现在是开饭时间（不是的话照样找脸、不抓帧，有人站到跟前念一次）；closedText：不在开饭时间写的那条字；
+ * onFrames 交帧（auto 为真是自动抓的），由页面发请求、进名单、播报，回这一块要写的结果；
+ * onSay：自动刷脸要念的一句（不在开饭时间、不止一个人、没认出来的几种）
  */
-export function FacePanel({ busy, open, onFrames }: { busy: boolean; open: boolean; onFrames: (frames: string[], auto: boolean) => Promise<FaceOutcome> }) {
+export function FacePanel({
+  busy,
+  open,
+  closedText,
+  onFrames,
+  onSay,
+}: {
+  busy: boolean;
+  open: boolean;
+  closedText: string;
+  onFrames: (frames: string[], auto: boolean) => Promise<FaceOutcome>;
+  onSay: (key: ScanVoiceKey) => void;
+}) {
   const video = useRef<HTMLVideoElement | null>(null);
   const [cam, setCam] = useState<CamState>('starting');
   const [capturing, setCapturing] = useState(false);
@@ -124,8 +143,8 @@ export function FacePanel({ busy, open, onFrames }: { busy: boolean; open: boole
   const auto = useRef(autoStart());
   const pausedUntil = useRef(0);
   // 找脸的循环只起一次，里面要读最新的值
-  const live = useRef({ busy, capturing, onFrames });
-  live.current = { busy, capturing, onFrames };
+  const live = useRef({ busy, capturing, open, onFrames, onSay });
+  live.current = { busy, capturing, open, onFrames, onSay };
 
   useEffect(() => {
     if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
@@ -221,8 +240,8 @@ export function FacePanel({ busy, open, onFrames }: { busy: boolean; open: boole
     }
   };
 
-  // 自动刷脸：找脸 → 站定 → 抓帧。不在开饭时间、自动关着、摄像头没好时不起找脸（省电、省内存）
-  const detecting = cam === 'ready' && autoOn && open;
+  // 自动刷脸：找脸 → 站定 → 抓帧。自动关着、摄像头没好时不起找脸（省电、省内存）；不在开饭时间照样找脸（有人来了念一次），不抓帧
+  const detecting = cam === 'ready' && autoOn;
   useEffect(() => {
     if (!detecting) {
       setDetector((d) => (d === 'failed' ? d : 'off'));
@@ -256,6 +275,11 @@ export function FacePanel({ busy, open, onFrames }: { busy: boolean; open: boole
         if (kind === 'error') pausedUntil.current = now + CANTEEN_FACE_AUTO.errorPauseMs;
         const mine = auto.current.subject?.id === subjectId;
         auto.current = autoResult(auto.current, subjectId, kind, now);
+        // 没认出来：还要再认的，能照着改的提醒一句；认完了还是认不出，请扫饭卡码。人已经走了的不念
+        if (kind === 'miss' && mine && outcome?.reason) {
+          const key = faceMissVoice(outcome.reason, autoRetrying(auto.current, subjectId) ? 'retry' : 'final');
+          if (key) live.current.onSay(key);
+        }
         // 人已经走了、换了下一位：上一位的结果不写在这一块（认出来的在名单里）
         if (mine || kind === 'error') setShown(outcome?.shown ?? null);
       };
@@ -271,8 +295,9 @@ export function FacePanel({ busy, open, onFrames }: { busy: boolean; open: boole
           if (frame) {
             const now = Date.now();
             const before = auto.current.subject?.id;
-            const step = autoStep(auto.current, frame, now, !live.current.busy && !live.current.capturing && now >= pausedUntil.current);
+            const step = autoStep(auto.current, frame, now, !live.current.busy && !live.current.capturing && now >= pausedUntil.current, live.current.open);
             auto.current = step.state;
+            if (step.say) live.current.onSay(step.say === 'closed' ? 'closed' : 'faceOne');
             // 换了人、人走了：上一位的结果收起来（出错歇着的那条留着）
             if (step.state.subject?.id !== before && now >= pausedUntil.current) setShown(null);
             setHint(step.hint);
@@ -339,13 +364,13 @@ export function FacePanel({ busy, open, onFrames }: { busy: boolean; open: boole
         : !autoOn
           ? null
           : !open
-            ? { text: '现在不是开饭时间', style: 'bg-ink/70 text-paper' }
+            ? { text: closedText, style: 'bg-ink/70 text-paper' }
             : detector === 'loading'
               ? { text: '自动刷脸准备中…', style: 'bg-ink/70 text-paper' }
               : autoRunning
                 ? { text: working ? HINT_TEXT.busy : HINT_TEXT[hint], style: 'bg-ink/70 text-paper' }
                 : null;
-  const ring = shown?.tone === 'ok' ? 'border-pine' : autoRunning && (hint === 'hold' || hint === 'busy') ? 'border-yuzu' : 'border-paper/70';
+  const ring = shown?.tone === 'ok' ? 'border-pine' : autoRunning && open && (hint === 'hold' || hint === 'busy') ? 'border-yuzu' : 'border-paper/70';
 
   return (
     <aside

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CANTEEN_FACE, CANTEEN_FACE_AUTO } from '../src/shared/canteen-terminal';
 import { frontFaces, mainFaceFirst, type FaceBox } from '../src/shared/face-detect';
-import { autoResult, autoSettle, autoStart, autoStep, type AutoFrame, type AutoState } from '../src/client/features/canteen-terminal/face-auto';
+import { autoResult, autoRetrying, autoSettle, autoStart, autoStep, type AutoFrame, type AutoState } from '../src/client/features/canteen-terminal/face-auto';
 
 const W = 640;
 const box = (w: number, cx = 320, cy = 240): FaceBox => ({ x: cx - w / 2, y: cy - w * 0.6, w, h: w * 1.2 });
@@ -319,6 +319,90 @@ describe('自动刷脸什么时候抓帧（face-auto）', () => {
     expect(run(settled, [[100 + R.rearmMs, frame(NEAR)]]).out).toEqual([{ hint: 'busy', fire: 1 }]);
     const empty = autoStart();
     expect(autoSettle(empty, 100)).toBe(empty);
+  });
+});
+
+describe('分情况播报（店主 2026-12-07，FV22 改、FV25、FV26）', () => {
+  /** 一步一步喂（open 是不是开饭时间），回每一步要念的与要不要抓 */
+  function say(start: AutoState, steps: [at: number, f: AutoFrame, open: boolean][]) {
+    let state = start;
+    const out: { say: string | null; fire: number | null }[] = [];
+    for (const [at, f, open] of steps) {
+      const r = autoStep(state, f, at, true, open);
+      state = r.state;
+      out.push({ say: r.say, fire: r.fire });
+    }
+    return { state, out };
+  }
+
+  it('不在开饭时间：照样找脸、不抓；站定了念一次「现在不是开饭时间」，人不走不再念；走开换下一位再念', () => {
+    const { out } = say(autoStart(), [
+      [0, frame(NEAR), false],
+      [R.steadyMs, frame(NEAR), false],
+      [R.steadyMs + 3000, frame(NEAR), false],
+      [R.steadyMs + 3000 + R.leaveMs, frame(), false],
+      [R.steadyMs * 2 + 5000, frame(NEAR), false],
+      [R.steadyMs * 3 + 5000, frame(NEAR), false],
+    ]);
+    expect(out).toEqual([
+      { say: null, fire: null },
+      { say: 'closed', fire: null },
+      { say: null, fire: null },
+      { say: null, fire: null },
+      { say: null, fire: null },
+      { say: 'closed', fire: null },
+    ]);
+  });
+
+  it('不在开饭时间：路过的（一直在动）、太远的不念', () => {
+    const steps: [number, AutoFrame, boolean][] = [0, 1, 2, 3, 4].map((i) => [i * 200, frame(box(200, 120 + i * 200 * (R.steadyMove + 0.1))), false]);
+    expect(say(autoStart(), steps).out.every((o) => o.say === null)).toBe(true);
+    const far = box(R.minFaceRatio * W - 10);
+    expect(
+      say(autoStart(), [
+        [0, frame(far), false],
+        [R.steadyMs * 3, frame(far), false],
+      ]).out.every((o) => o.say === null),
+    ).toBe(true);
+  });
+
+  it('站在跟前时开饭了：接着自动认', () => {
+    const { out } = say(autoStart(), [
+      [0, frame(NEAR), false],
+      [R.steadyMs, frame(NEAR), false],
+      [R.steadyMs + 200, frame(NEAR), true],
+    ]);
+    expect(out.map((o) => o.fire)).toEqual([null, null, 1]);
+  });
+
+  it('跟前站了两个人一会儿：开饭时间念一次「请一个一个来」，不在开饭时间念一次「现在不是开饭时间」；刚凑过来的不念', () => {
+    const beside = box(180, 520);
+    const open = say(autoStart(), [
+      [0, frame(NEAR, beside), true],
+      [R.steadyMs - 100, frame(NEAR, beside), true],
+      [R.steadyMs, frame(NEAR, beside), true],
+      [R.steadyMs + 2000, frame(NEAR, beside), true],
+    ]);
+    expect(open.out.map((o) => o.say)).toEqual([null, null, 'many', null]);
+    const closed = say(autoStart(), [
+      [0, frame(NEAR, beside), false],
+      [R.steadyMs, frame(NEAR, beside), false],
+      [R.steadyMs + 400, frame(NEAR), false],
+      [R.steadyMs * 3, frame(NEAR), false],
+    ]);
+    expect(closed.out.map((o) => o.say)).toEqual([null, 'closed', null, null]);
+  });
+
+  it('没认出来以后还认不认（autoRetrying）：第一次没认出来还认（先提醒）；再没认出来、认出来、出错、换了人都不认了', () => {
+    const f = fired();
+    const miss1 = autoResult(f.state, f.id, 'miss', f.at + 500);
+    expect(autoRetrying(miss1, f.id)).toBe(true);
+    expect(autoRetrying(miss1, f.id + 1)).toBe(false);
+    const again = run(miss1, [[f.at + 500 + R.retryMs, frame(NEAR)]]);
+    expect(again.out[0]!.fire).toBe(f.id);
+    expect(autoRetrying(autoResult(again.state, f.id, 'miss', f.at + 5000), f.id)).toBe(false);
+    expect(autoRetrying(autoResult(f.state, f.id, 'recognized', f.at + 500), f.id)).toBe(false);
+    expect(autoRetrying(autoResult(f.state, f.id, 'error', f.at + 500), f.id)).toBe(false);
   });
 });
 

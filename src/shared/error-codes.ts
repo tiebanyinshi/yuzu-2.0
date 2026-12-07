@@ -51,6 +51,7 @@ export const CLIENT_ERROR_CODES = {
   DEPOSIT_INSUFFICIENT: '押金不够',
   DISH_METHOD_REQUIRED: '菜品要先选做法（共享代码在页面上先核对）',
   FACE_MISMATCH: '人脸比对没通过',
+  FACE_CHANGED: '食堂刷脸：这位同事的人脸刚停用或撤回了同意（门口终端当「没认出来」播报）',
   INSUFFICIENT_STOCK: '库存不够',
   ITEM_UNAVAILABLE: '这一档价格没有这道菜或项目',
   LOCATION_OUT: '定位不在门店范围内',
