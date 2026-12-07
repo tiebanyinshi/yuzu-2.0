@@ -175,11 +175,25 @@ export async function parkTableSession(deps: Deps, id: number, raw: unknown, ctx
   return parkedTableSessions(deps.sql);
 }
 
-/** 挂账中的单（还没结的）：哪张桌转过来的、几点、谁、原因、多少钱 */
+/** 挂账中的单（还没结的）：哪张桌转过来的、几点、谁、原因、多少钱；parkKind 为 close 的是包房结单（餐厅第 4 批，页面标「已结单」） */
 export async function parkedTableSessions(db: Db) {
-  const rows = await db<{ id: number; sessionNo: string; tableName: string; guestLabel: string; memberName: string | null; amount: number; parkedAt: Date; parkedByName: string; reason: string }[]>`
-    SELECT s.id, s.session_no, t.name AS table_name, s.guest_label, m.name AS member_name, b.amount_cents AS amount,
-           s.parked_at, st.display_name AS parked_by_name, s.park_reason AS reason
+  const rows = await db<
+    {
+      id: number;
+      sessionNo: string;
+      tableId: number;
+      tableName: string;
+      guestLabel: string;
+      memberName: string | null;
+      amount: number;
+      parkedAt: Date;
+      parkedByName: string;
+      reason: string;
+      parkKind: 'park' | 'close';
+    }[]
+  >`
+    SELECT s.id, s.session_no, s.table_id, t.name AS table_name, s.guest_label, m.name AS member_name, b.amount_cents AS amount,
+           s.parked_at, st.display_name AS parked_by_name, s.park_reason AS reason, s.park_kind
     FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id JOIN bills b ON b.id = s.bill_id
     JOIN staff st ON st.id = s.parked_by LEFT JOIN members m ON m.id = s.member_id
     WHERE s.status = 'open' AND s.parked_at IS NOT NULL AND s.store_id = ${currentStoreId()} ORDER BY s.parked_at, s.id`;

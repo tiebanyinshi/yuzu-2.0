@@ -211,6 +211,8 @@ export const FIX_WHY = ['桌椅坏了', '漏水 / 空调', '灯坏了', '留给�
 export const NOTE_WORDS = ['生日', '不吃辣', '要儿童椅', '有老人，菜做软一点'] as const;
 export const PARK_WHY = ['低消没结清，客户经理跟进', '签单，月结'] as const;
 export const RETURN_WHY = ['客人还要点，补到低消', '低消没够，回桌继续点'] as const;
+/** 餐厅第 4 批：撤销包房结单的原因 */
+export const REOPEN_WHY = ['客人还要加菜', '结单按早了，客人还没走'] as const;
 
 // ───────────── 维修的预计恢复时间 ─────────────
 

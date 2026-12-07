@@ -178,6 +178,9 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   table_merge: { label: '并台', tone: 'lake' },
   table_split: { label: '拆台', tone: 'lake' },
   table_park: { label: '包房转挂账', tone: 'ember' },
+  // 餐厅第 4 批（docs/DINING_BUFFET_ROOM.md 第 5.3 节）
+  table_room_close: { label: '包房结单', tone: 'ember' },
+  table_room_reopen: { label: '撤销结单', tone: 'clay' },
   // 8.2.4 餐饮（docs/V8224_DINING.md）
   items_station_pinned: { label: '菜品单独设档口', tone: 'neutral' },
   dining_room_type_saved: { label: '保存包房房型', tone: 'neutral' },

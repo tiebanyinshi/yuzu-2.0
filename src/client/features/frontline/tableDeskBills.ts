@@ -15,6 +15,8 @@ import { guestOf, matchTable, payModeOf, type Tile } from './tableDeskModel';
 export interface ParkedBill {
   id: number;
   sessionNo: string;
+  /** 餐厅第 4 批起带上：原来那张桌（待清台的包房上按 F8 撤销结单用） */
+  tableId?: number;
   tableName: string;
   guestLabel: string;
   memberName: string | null;
@@ -22,6 +24,8 @@ export interface ParkedBill {
   parkedAt: string;
   parkedByName: string;
   reason: string;
+  /** 餐厅第 4 批：close 是包房结单（标「已结单」，客人还要加菜按 F8「撤销结单」）；park 是转挂账 */
+  parkKind?: 'park' | 'close';
 }
 export const PARKED_KEY = ['dining', 'tables-parked'] as const;
 

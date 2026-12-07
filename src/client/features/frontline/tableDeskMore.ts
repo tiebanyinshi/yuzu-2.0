@@ -11,9 +11,11 @@ import { formatDateTime, formatTime } from '../../lib/utils';
 import { markOptions, sameTableBills } from './tableDeskBills';
 import { cancelFlow, canOrder, fixFlow, histFlow, ORDER_PERM, shareFlow, voidFlow, type FlowCtx, type ViewLine } from './tableDeskFlows';
 import { payModeOf, type Tile } from './tableDeskModel';
-import { checkoutFlow, mergeCheckoutFlow, parkFlow, returnFlow } from './tableDeskPay';
+import { checkoutFlow, mergeCheckoutFlow, parkFlow, returnFlow, roomCloseFlow, roomReopenFlow } from './tableDeskPay';
 
 type Opt = { label: string; sub?: string; value: string; run: () => unknown };
+
+const REOPEN_SUB = '客人还要加菜：回到用餐中（包房还没开给下一拨客人时；原因必填）';
 
 async function choose(c: FlowCtx, title: string, prompt: string, opts: Opt[]) {
   const v = await c.kit.askFor({ title, prompt, options: opts.slice(0, 9).map(({ label, sub, value }) => ({ label, sub, value })) });
@@ -59,10 +61,10 @@ async function parkedFlow(c: FlowCtx) {
   const rows = c.parked.slice(0, 9);
   const v = await c.kit.askFor({
     title: `挂账中 · ${c.parked.length} 张`,
-    prompt: '选一张看明细；转挂账的桌台已经空出来了，这张单只能结账、退菜（低消没够的可以返台）',
+    prompt: '选一张看明细；桌台已经空出来了，这张单只能结账、退菜（转挂账的低消没够可以返台，已结单的包房客人还要加菜可以撤销结单）',
     options: rows.map((p) => ({
-      label: `桌 ${p.tableName} · ${formatYuan(p.amount)}`,
-      sub: `${p.memberName ?? (p.guestLabel || '散客')} · ${formatDateTime(p.parkedAt)} ${p.parkedByName}：${p.reason}`,
+      label: `${p.parkKind === 'close' ? '已结单 · ' : ''}桌 ${p.tableName} · ${formatYuan(p.amount)}`,
+      sub: `${p.memberName ?? (p.guestLabel || '散客')} · ${formatDateTime(p.parkedAt)} ${p.parkedByName}${p.parkKind === 'close' ? '结单' : `：${p.reason}`}`,
       value: String(p.id),
     })),
   });
@@ -100,7 +102,10 @@ export async function moreFlow(
 ) {
   const s = t.session;
   const order = canOrder(c);
-  const parked = !!s && c.parked.some((p) => p.id === s.id);
+  const parkedRow = s ? c.parked.find((p) => p.id === s.id) : undefined;
+  const parked = !!parkedRow;
+  /** 餐厅第 4 批：包房结单的单（挂账中标「已结单」） */
+  const closed = parkedRow?.parkKind === 'close';
   const { opts, add } = builder();
   // 餐厅第 3 批：自助桌不结账、不转挂账，吃完清台
   const buffet = s?.kind === 'buffet';
@@ -108,7 +113,17 @@ export async function moreFlow(
     if (order) add('清台', '自助桌不结账：吃完清台，桌子直接空出来（同 F9）', () => ctx.clear());
   } else if (s && !s.mergedInto) {
     if (c.can('frontdesk.checkout')) {
-      add('结账', parked ? '转挂账的单：在这里收钱' : payModeOf(t.area) === 'tag' ? '挂手牌在收银台结暂未开放：现在照旧在这里收钱' : '这一桌不用手牌，在这里收钱', () => checkoutFlow(c, t));
+      add(
+        '结账',
+        closed
+          ? '已结单的包房：在这里收钱（低消没够的结账时补足）'
+          : parked
+            ? '转挂账的单：在这里收钱'
+            : payModeOf(t.area) === 'tag'
+              ? '挂手牌在收银台结暂未开放：现在照旧在这里收钱'
+              : '这一桌不用手牌，在这里收钱',
+        () => checkoutFlow(c, t),
+      );
       add('合并结账', '和别的桌一张结账单（敲桌号，一次最多 10 桌）', () => mergeCheckoutFlow(c, t));
     } else add('结账（没有权限）', '要收银员或值班经理来结（结账收款权限）', () => c.say(`${c.postName}没有结账收款权限`, '要收银员或值班经理来结（结账收款权限）', t.id, 'error'));
   }
@@ -121,7 +136,8 @@ export async function moreFlow(
   }
   if (s && c.can('dining.order') && markOptions(ctx.cur?.line.status === 'active' ? ctx.cur.p : undefined, ctx.pending).length)
     add('这道菜的标记', '等叫 / 起菜、加急、打包；整单等叫（只是标记，不动金额）', () => marksFlow(c, t, ctx.cur, ctx.pending));
-  if (parked && c.can('dining.returnTable')) add('返台补低消', '低消没够：回到原来的桌继续点（那张桌要空着，原因必填）', () => returnFlow(c, t));
+  if (closed && order) add('撤销结单', REOPEN_SUB, () => roomReopenFlow(c, t, s!.id));
+  if (parked && !closed && c.can('dining.returnTable')) add('返台补低消', '低消没够：回到原来的桌继续点（那张桌要空着，原因必填）', () => returnFlow(c, t));
   if (s && !parked && order) {
     const main = s.mergedInto ? c.tables.find((x) => x.session?.id === s.mergedInto) : undefined;
     if (main) add('拆台', `从 ${main.name} 分出来，各结各的`, () => ctx.split(main, t));
@@ -137,6 +153,8 @@ export async function moreFlow(
       );
     if (!s.mergedInto && !ctx.subs.length) {
       if (s.lineCount === 0) add('撤台', '开错台、还没点菜时用（原因必填）', () => cancelFlow(c, t));
+      // 餐厅第 4 批（ZB28）：包房（后台挂了房型的桌）的转挂账叫「结单」，结单以后包房待清台
+      else if (!buffet && t.roomTypeId) add('结单', '用完餐：包房变待清台，账单到收银台结（有没上的菜先上或退掉）', () => roomCloseFlow(c, t));
       else if (!buffet) add('转挂账', '低消没结清、之后跟进的：单子挂起，桌台空出来', () => parkFlow(c, t));
     }
     if (!ctx.tablesOff) add('拼台', '另一拨客人坐这张桌，另开一张单', () => shareFlow(c, t));
@@ -144,6 +162,9 @@ export async function moreFlow(
   const bills = sameTableBills(ctx.host);
   if (s && !parked && ctx.host && bills.length > 1) add('换到同桌另一张单', `这张桌拼台：${bills.length} 张单，各点各的、各结各的`, () => billsFlow(c, ctx.host!, s.id));
   if (s) add('看小票', '点菜单小票：每道菜上了没有（在右栏，Esc 关掉）', () => c.showReceipt(s.id));
+  // 餐厅第 4 批：结了单、还没开给下一拨客人的包房（待清台或清过台），在包房上直接撤销结单（最近结的那一张）
+  const closedHere = !s ? c.parked.filter((p) => p.parkKind === 'close' && p.tableId === t.id).at(-1) : undefined;
+  if (closedHere && order && t.state !== 'maintenance') add(`撤销结单（${closedHere.sessionNo}）`, REOPEN_SUB, () => roomReopenFlow(c, t, closedHere.id));
   if (!s && t.state === 'dirty') {
     if (c.can('dining.returnTable') && c.can('frontdesk.checkoutVoid')) add('返台补低消', '刚结了账、补了低消的：反结账那张结账单，这桌回到用餐中', () => returnFlow(c, t));
     if (c.can('frontdesk.read')) {
@@ -155,16 +176,18 @@ export async function moreFlow(
   if (!s && order && t.state === 'maintenance') add('恢复使用', `${t.maintenanceReason ?? ''} · 预计 ${t.maintenanceUntil ? formatDateTime(t.maintenanceUntil) : '不清楚'}`, () => ctx.restore());
   add('桌台历史', '这张桌的开台、转台、并台、清台、维修', () => histFlow(c, t));
   if (!order && opts.length < 3) c.no(`只能看：开台、点单、退菜、转台这些${ORDER_PERM}`);
-  const state = parked
-    ? '挂账中'
-    : s
-      ? ctx.mainName
-        ? `并入 ${ctx.mainName}`
-        : `${s.guests} 位 · ${formatTime(s.openedAt)} 开台`
-      : t.state === 'maintenance'
-        ? '维修中'
-        : t.state === 'dirty'
-          ? '待清台'
-          : '空闲';
+  const state = closed
+    ? '已结单'
+    : parked
+      ? '挂账中'
+      : s
+        ? ctx.mainName
+          ? `并入 ${ctx.mainName}`
+          : `${s.guests} 位 · ${formatTime(s.openedAt)} 开台`
+        : t.state === 'maintenance'
+          ? '维修中'
+          : t.state === 'dirty'
+            ? '待清台'
+            : '空闲';
   await choose(c, `${t.name} · ${state} · 更多`, '按数字键选', opts);
 }
