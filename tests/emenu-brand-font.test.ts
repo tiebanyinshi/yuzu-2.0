@@ -20,7 +20,7 @@ describe('电子菜单的英文都先用品牌字体（8.1.19）', () => {
     expect(stackOf('--em-en').slice(0, 2)).toEqual(['Em Box En', 'Tangqi Brand En']);
     // 衬线展示体（菜品英文名、顶栏分类英文）8.3.9 起统一是随应用打包的 Lusitana，排在品牌字体前面（PE1）
     expect(stackOf('--em-en-display').slice(0, 4)).toEqual(['Em Box En', 'Lusitana', 'Tangqi Brand En', 'Playfair Display']);
-    // 品牌部《工作台需求汇总 1.31》（ZF1）：没放授权文件时，中文里的数字、字母落到 Em Zh Num（Average Sans），再往后才是朱雀仿宋
+    // 品牌部《工作台需求汇总 1.31》（ZF1）：没放授权文件时，中文里的数字落到 Em Zh Num（Average Sans），字母照旧是朱雀仿宋
     expect(stackOf('--em-zh').slice(0, 4)).toEqual(['Em Box Zh', 'Tangqi Brand Latin', 'Em Zh Num', 'Zhuque Fangsong']);
   });
 
@@ -44,11 +44,11 @@ describe('菜品英文名、分类英文用 Lusitana（8.3.9，PE1）', () => {
   });
 });
 
-describe('中文里的数字、字母与手牌号同一款（《工作台需求汇总 1.31》，ZF1）', () => {
-  it('Em Zh Num 就是随应用打包的 Average Sans，只管数字与大小写字母；顶栏量字宽的中文字体串也带上它', () => {
+describe('中文里的数字与手牌号同一款，英文字母不变（《工作台需求汇总 1.31》，ZF1；店主 2026-12-07）', () => {
+  it('Em Zh Num 就是随应用打包的 Average Sans，只管 0–9、不碰英文字母；顶栏量字宽的中文字体串也带上它', () => {
     const face = /@font-face \{\s*font-family: 'Em Zh Num';([\s\S]*?)\}/.exec(css)?.[1] ?? '';
     expect(face).toContain("url('@fontsource/average-sans/files/average-sans-latin-400-normal.woff2')");
-    expect(face).toMatch(/unicode-range: U\+0030-0039, U\+0041-005A, U\+0061-007A;/);
+    expect(face).toMatch(/unicode-range: U\+0030-0039;/);
     const header = readFileSync(new URL('../src/client/features/emenu/header.tsx', import.meta.url), 'utf8');
     const measured = split(/const ZH_FONTS = "([^"]+)"/.exec(header)![1]!);
     expect(measured.slice(0, 3)).toEqual(stackOf('--em-zh').slice(1, 4));
