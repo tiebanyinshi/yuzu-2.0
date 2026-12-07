@@ -99,6 +99,8 @@ export interface PendingOrder {
   /** 展示用：几份、多少钱 */
   quantity: number;
   createdAt: string;
+  /** 断网时存在平板上、补发时门店系统明确拒绝了转过来的（餐厅第 3b 批）：拒绝的原因（中文） */
+  refused?: string;
 }
 
 const listeners = new Set<() => void>();
@@ -167,4 +169,90 @@ function subscribe(fn: () => void) {
 /** 这台平板上结果待确认的那一单（没有为 null）。没处理完之前这台平板不能再下新的一单 */
 export function usePendingOrder(): PendingOrder | null {
   return useSyncExternalStore(subscribe, current, () => null);
+}
+
+// ───────────────────────── 断网存在平板上的单（餐厅第 3b 批） ─────────────────────────
+//
+// 平板连不上门店系统时，只填桌号的单先存在这里（存不下不让下），回到起始页给下一位；网通了按存下的先后自动补发（不再输点单密码，ZB20）。
+// 补发成功才删；门店系统明确拒绝的转进「结果待确认」（那里由服务员查回、作废），那一格被占着的先留在这里、标上拒绝的原因。
+// 断网期间别刷新页面：菜单在页面里，刷新就没了；存下的单还在，网通了打开页面照样补发。
+
+export interface QueuedOrder {
+  key: string;
+  /** 原请求（带 queuedAt：平板上点下单的那一刻）：补发时原样发 */
+  body: EmenuOrderBody;
+  /** 展示用：几份 */
+  quantity: number;
+  createdAt: string;
+  /** 门店系统明确拒绝了、「结果待确认」那一格又被占着：拒绝的原因（中文）。有这一项的不再补发，等那一格空出来转过去 */
+  refused?: string;
+}
+
+const QUEUE_KEY = 'yuzu.emenu.queue.v1';
+let queueRaw: string | null | undefined;
+let queueCache: QueuedOrder[] = [];
+
+/** 存着的单（按存下的先后） */
+export function queuedOrders(): QueuedOrder[] {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(QUEUE_KEY);
+  } catch {
+    raw = null;
+  }
+  if (raw === queueRaw) return queueCache;
+  queueRaw = raw;
+  try {
+    const list = raw ? (JSON.parse(raw) as QueuedOrder[]) : [];
+    queueCache = Array.isArray(list) ? list.filter((q) => q && typeof q.key === 'string' && q.body && !settled.has(q.key)) : [];
+  } catch {
+    queueCache = [];
+  }
+  return queueCache;
+}
+
+function writeQueue(list: QueuedOrder[]): boolean {
+  const ok = write(QUEUE_KEY, list.length ? list : null);
+  queueRaw = undefined;
+  listeners.forEach((fn) => fn());
+  return ok;
+}
+
+/** 存下一单：存进去并读回核对过才算（false 的不得当作下了单） */
+export function enqueueOrder(q: QueuedOrder): boolean {
+  if (queuedOrders().some((x) => x.key === q.key)) return true;
+  return writeQueue([...queuedOrders(), q]);
+}
+
+/** 补发有了结论（成功、转进了结果待确认）：删掉；删不掉的本页先当它没有 */
+export function dequeueOrder(key: string) {
+  if (!queuedOrders().some((x) => x.key === key)) return;
+  if (!writeQueue(queuedOrders().filter((x) => x.key !== key))) settled.add(key);
+}
+
+/** 门店系统拒绝了、结果待确认那一格又被占着：标上原因，先不补发 */
+export function markQueuedRefused(key: string, reason: string) {
+  writeQueue(queuedOrders().map((x) => (x.key === key ? { ...x, refused: reason } : x)));
+}
+
+function subscribeQueue(fn: () => void) {
+  listeners.add(fn);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === QUEUE_KEY) {
+      queueRaw = undefined;
+      fn();
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    listeners.delete(fn);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+const NO_QUEUE: QueuedOrder[] = [];
+
+/** 这台平板上存着、还没补发的单 */
+export function useQueuedOrders(): QueuedOrder[] {
+  return useSyncExternalStore(subscribeQueue, queuedOrders, () => NO_QUEUE);
 }

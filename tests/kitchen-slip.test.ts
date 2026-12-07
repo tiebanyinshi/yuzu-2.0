@@ -24,6 +24,12 @@ const doc = (p: Partial<KitchenTicketDoc> = {}): KitchenTicketDoc => ({
 const text = (d: KitchenTicketDoc, m: Partial<typeof meta & { production: boolean; paperWidth: 58 | 80 }> = {}) => decodePrintedText(buildKitchenTicket(d, { ...meta, ...m }));
 
 describe('厨房单版式', () => {
+  it('断网补单（第 3b 批）：单头写「断网补单 · 平板 12:03 下的」；当场下的单不写', () => {
+    expect(text(doc({ offlineAt: new Date('2026-12-06T11:41:00+08:00') }))).toContain('【断网补单 · 平板 11:41 下的】');
+    expect(text(doc())).not.toContain('断网补单');
+    expect(text(doc({ offlineAt: null }))).not.toContain('断网补单');
+  });
+
   it('档口、送到哪、单号与下单时间、一道道菜（×份数）、加急等叫打包、套餐含什么、合计', () => {
     const t = text(doc());
     for (const s of [

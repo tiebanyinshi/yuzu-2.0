@@ -1419,4 +1419,115 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     expect(writes).toEqual([]);
     await clearEmenuStorage(page);
   });
+
+  test('餐厅第 3b 批 断网应急：起始页只填桌号（手牌灰掉）、不要点单密码，单存在平板上、上方写几单待补发；网通了自动补发（带平板下单的时刻、不带密码）；补发被拒的转进「结果待确认」（合成接口，只读）', async ({
+    page,
+  }, info) => {
+    test.skip(info.project.name !== '门店电脑', '这一条看的是断网与补发的先后，与屏幕尺寸无关，只跑一次');
+    await page.setViewportSize({ width: 1024, height: 768 });
+    // 开着点单密码的店：断网时也不要密码（补发时不核对，ZB20）；A01 在自助餐区
+    const menu: EmenuMenu = { ...syntheticMenu({ requirePin: true, buffetAreas: ['自助区'] }), tables: [{ name: 'A01', area: '自助区' }] };
+    const posts: Record<string, unknown>[] = [];
+    let net: 'up' | 'down' = 'up';
+    let answer: 'ok' | 'cleared' = 'ok';
+    await page.route('**/api/ping', (route) => (net === 'down' ? route.abort('internetdisconnected') : route.continue()));
+    await page.route('**/api/emenu/**', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (net === 'down') return route.abort('internetdisconnected');
+      if (url.pathname === '/api/emenu/menu') return route.fulfill({ json: menu });
+      if (url.pathname === '/api/emenu/table') return route.fulfill({ json: { tableName: 'A01', buffet: true, guest: null } });
+      if (url.pathname === '/api/emenu/orders' && req.method() === 'POST') {
+        const body = req.postDataJSON() as Record<string, unknown> & { expectedTotal: number };
+        posts.push(body);
+        if (answer === 'cleared') {
+          return route.fulfill({ status: 409, json: { error: { code: 'OFFLINE_TABLE_CLEARED', message: '桌 A01 12:10 清过台，平板 12:03 存的这一单没有发给厨房' } } });
+        }
+        const guest = { visitId: 0, tagCode: '', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0, table: { name: 'A01', sessionNo: 'T0001' } };
+        return route.fulfill({ json: { orderNo: 'D0001', tableName: 'A01', guests: 2, total: body.expectedTotal, quantity: 1, waiterName: '一号桌平板', replayed: false, guest } });
+      }
+      if (url.pathname.startsWith('/api/emenu/orders/by-key/')) return route.fulfill({ json: { found: false, abandoned: false } });
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '没有' } } });
+    });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await loginStaff(page, 'linlan');
+    await clearEmenuStorage(page);
+    await page.goto('/emenu');
+    await expect(page.getByTestId('emenu-start')).toBeVisible();
+    await expect(page.getByTestId('emenu-queue-bar')).toHaveCount(0);
+    const queue = () => page.evaluate(() => JSON.parse(localStorage.getItem('yuzu.emenu.queue.v1') ?? '[]') as { key: string; body: Record<string, unknown> }[]);
+    const goOffline = async () => {
+      net = 'down';
+      await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+      await expect(page.getByTestId('emenu-queue-bar')).toContainText('断网了', { timeout: 15_000 });
+    };
+    const goOnline = async () => {
+      net = 'up';
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    };
+    /** 断网时点一单：起始页只填桌号 → 加一道菜 → 下单（没有密码那一项）→「已存在平板上」→ 回到起始页 */
+    const orderOffline = async () => {
+      await page.getByTestId('emenu-start').click();
+      await expect(page.getByTestId('emenu-field-tag')).toBeDisabled();
+      await expect(page.getByTestId('emenu-ask')).toContainText('断网了：只填桌号');
+      await page.getByTestId('emenu-field-table').click();
+      await page.getByTestId('emenu-key-clear').click();
+      for (const d of '01') await page.getByTestId(`emenu-key-${d}`).click();
+      await page.getByTestId('emenu-field-guests').click();
+      await page.getByTestId('emenu-key-clear').click();
+      await page.getByTestId('emenu-key-2').click();
+      await page.getByTestId('emenu-ask-go').click();
+      await expect(page.getByTestId('emenu-header')).toBeVisible();
+      await page.getByTestId('emenu-add-1').click();
+      await page.getByTestId('emenu-order-open').click();
+      await page.getByTestId('emenu-submit').click();
+      await expect(page.getByTestId('emenu-field-pin')).toHaveCount(0);
+      await expect(page.getByTestId('emenu-confirm').getByTestId('emenu-field-tag')).toBeDisabled();
+      await page.getByTestId('emenu-confirm-go').click();
+      await expect(page.getByTestId('emenu-queued')).toBeVisible();
+      await expect(page.getByTestId('emenu-start')).toBeVisible({ timeout: 10_000 });
+    };
+
+    // ① 断网：上方写着断网了；不是自助餐区的桌不能点
+    await goOffline();
+    await expect(page.getByTestId('emenu-queue-bar')).toContainText('自助餐区的桌只填桌号照样能点');
+    await page.getByTestId('emenu-start').click();
+    await page.getByTestId('emenu-field-table').click();
+    await page.getByTestId('emenu-key-clear').click();
+    for (const d of '99') await page.getByTestId(`emenu-key-${d}`).click();
+    await page.getByTestId('emenu-field-guests').click();
+    await page.getByTestId('emenu-key-2').click();
+    await page.getByTestId('emenu-ask-go').click();
+    await expect(page.getByTestId('emenu-ask')).toContainText('只有自助餐区的桌能先点');
+    await page.getByTestId('emenu-ask-cancel').click();
+
+    // ② 点一单：存在平板上，上方写 1 单；还没发出去
+    await orderOffline();
+    await expect(page.getByTestId('emenu-queue-bar')).toContainText('1 单存在这台平板上');
+    const saved = await queue();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.body).toMatchObject({ visitId: 0, tagCode: '', tableName: 'A01', guests: 2 });
+    expect(typeof saved[0]!.body.queuedAt).toBe('string');
+    expect(posts).toHaveLength(0);
+
+    // ③ 网通了：自动补发（同一个编号、带平板下单的时刻、不带密码），发完上方那一条没了
+    await goOnline();
+    await expect.poll(() => posts.length, { timeout: 20_000 }).toBe(1);
+    expect(posts[0]).toMatchObject({ clientKey: saved[0]!.key, queuedAt: saved[0]!.body.queuedAt, visitId: 0, tagCode: '' });
+    expect(posts[0]).not.toHaveProperty('pin');
+    await expect(page.getByTestId('emenu-queue-bar')).toHaveCount(0);
+    expect(await queue()).toEqual([]);
+
+    // ④ 补发被门店系统拒绝（存下以后这张桌清过台）：转进「结果待确认」，上方写补发没成，点一下打开、写着原因
+    await goOffline();
+    await orderOffline();
+    answer = 'cleared';
+    await goOnline();
+    await expect(page.getByTestId('emenu-queue-bar')).toContainText('1 单补发没成，请服务员处理', { timeout: 20_000 });
+    expect(await queue()).toEqual([]);
+    await page.getByTestId('emenu-queue-bar').click();
+    await expect(page.getByTestId('emenu-pending')).toContainText('补发时门店系统没收');
+    await expect(page.getByTestId('emenu-pending')).toContainText('清过台');
+    await clearEmenuStorage(page);
+  });
 });
