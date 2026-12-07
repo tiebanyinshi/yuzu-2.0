@@ -456,6 +456,7 @@
 - [`releases/v8.4.34.md`](releases/v8.4.34.md)：v8.4.34 · 收银台改版第 2 批（2a）：防误操作
 - [`releases/v8.4.35.md`](releases/v8.4.35.md)：v8.4.35 · 餐厅第 4 批：包房结单——用完餐结单，包房待清台，账单到收银台结
 - [`releases/v8.4.36.md`](releases/v8.4.36.md)：v8.4.36 · 收银台改版第 2 批（2b-1）：结账前汇总、到账确认、收款方式下拉、已预付
+- [`releases/v8.4.38.md`](releases/v8.4.38.md)：v8.4.38 · 收银台改版第 2 批（2b-2）：命令改名与补齐、状态条、提醒折叠、快捷键表
 - [`releases/v8.4.4.md`](releases/v8.4.4.md)：v8.4.4 · WCP 考勤补上班卡入口（AT5）；聊天列表带 lastMessageId
 - [`releases/v8.4.5.md`](releases/v8.4.5.md)：v8.4.5 · 食堂自动刷脸：站到摄像头前自己认，不用点（FV20–FV24）
 - [`releases/v8.4.6.md`](releases/v8.4.6.md)：v8.4.6 · Design 工作台电子菜单：每个元素都能单独改（品牌部两份需求，ZF1、FE1–FE9）
