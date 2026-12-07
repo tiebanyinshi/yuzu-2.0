@@ -124,10 +124,12 @@ export async function clearBuffetSession(deps: Deps, sessionId: number, raw: unk
     if (s.kind !== 'buffet') throw conflict('NOT_BUFFET_TABLE', `${s.sessionNo} 是收费台，要到收银台结账`);
     // ③ 账单
     await tx`SELECT id FROM bills WHERE id = ${s.billId} FOR UPDATE`;
+    // 没上的菜按出品单算：排队、在做、出了没上桌的都算。赠送的那一行明细已作废、菜照出（tables.ts 退菜的 gift），也算——
+    // 只按有效明细找会漏掉它，清台以后它还在厨房屏上、出餐时挂到下一桌的同一个桌号上（Codex 审查 #300）
     const unserved = await tx<{ lineId: number; name: string; quantity: number; status: string }[]>`
       SELECT k.bill_line_id AS line_id, l.name, k.quantity, k.status
       FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
-      WHERE k.table_session_id = ${s.id} AND k.status IN ('queued', 'cooking', 'done') AND l.status = 'active' ORDER BY k.id`;
+      WHERE k.table_session_id = ${s.id} AND k.status IN ('queued', 'cooking', 'done') ORDER BY k.id`;
     if (unserved.length && !input.voidReason) {
       throw conflict('BUFFET_UNSERVED', `还有 ${unserved.length} 道菜没上：先去上菜，或者写原因全部退掉再清台`, {
         dishes: unserved.map((d) => ({ name: d.name, quantity: d.quantity, status: d.status })),
@@ -137,19 +139,23 @@ export async function clearBuffetSession(deps: Deps, sessionId: number, raw: unk
     if (unserved.length) {
       // ④ 明细（id 升序）→ ⑤ 出品单、子项单、沽清（与退菜同一个顺序）
       const lineIds = [...new Set(unserved.map((d) => Number(d.lineId)))].sort((a, b) => a - b);
-      const lines = await tx<{ id: number; amount: number }[]>`
-        SELECT id, amount FROM bill_lines WHERE id IN ${tx(lineIds)} AND status = 'active' ORDER BY id FOR UPDATE`;
+      const lines = await tx<{ id: number; amount: number; status: string }[]>`
+        SELECT id, amount, status FROM bill_lines WHERE id IN ${tx(lineIds)} ORDER BY id FOR UPDATE`;
       await lockKitchenForVoid(
         tx,
         lines.map((l) => l.id),
       );
       const reason = `清台退菜：${input.voidReason!}`;
+      // 有效的明细作废、冲减账单；赠送的那几行明细早已作废、账单早已冲减，只撤出品单
+      const active = lines.filter((l) => l.status === 'active');
       for (const l of lines) {
-        await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${reason}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${l.id}`;
+        if (l.status === 'active') await tx`UPDATE bill_lines SET status = 'voided', void_reason = ${reason}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${l.id}`;
         await cancelKitchenItem(tx, l.id, `退菜：${input.voidReason!}（清台）`, ctx.actor, at);
       }
-      const sum = lines.reduce((n, l) => n + Number(l.amount), 0);
-      await tx`UPDATE bills SET amount_cents = amount_cents - ${sum}, line_count = line_count - ${lines.length} WHERE id = ${s.billId}`;
+      if (active.length) {
+        const sum = active.reduce((n, l) => n + Number(l.amount), 0);
+        await tx`UPDATE bills SET amount_cents = amount_cents - ${sum}, line_count = line_count - ${active.length} WHERE id = ${s.billId}`;
+      }
     }
     await tx`UPDATE bills SET status = 'settled', closed_at = ${at} WHERE id = ${s.billId}`;
     await tx`UPDATE table_sessions SET status = 'settled', closed_at = ${at}, closed_by = ${ctx.actor.id}, close_reason = '自助桌清台' WHERE id = ${s.id}`;

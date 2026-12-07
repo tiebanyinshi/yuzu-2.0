@@ -47,7 +47,8 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
     LEFT JOIN (SELECT group_id, count(*) AS n FROM visits WHERE status = 'open' GROUP BY group_id) o ON o.group_id = g.id
     WHERE (g.status = 'open' AND coalesce(o.n, 0) = 0) OR (g.status = 'closed' AND coalesce(o.n, 0) > 0)`;
 
-  // ⑤ 结账单：合计 = 所含账单合计 = 收款合计；每张已结账单恰好属于一张有效结账单且金额一致
+  // ⑤ 结账单：合计 = 所含账单合计 = 收款合计；每张已结账单恰好属于一张有效结账单且金额一致。
+  //   餐厅第 3 批：自助桌清台结束的账单（开台种类 buffet、开台已结）不经收银，反过来不能出现在任何有效结账单里
   const checkoutDiff = await db<{ checkoutNo: string }[]>`
     SELECT c.checkout_no FROM checkouts c
     LEFT JOIN (SELECT checkout_id, sum(amount) AS s FROM checkout_bills GROUP BY checkout_id) b ON b.checkout_id = c.id
@@ -59,7 +60,11 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
       SELECT cb.bill_id, count(*) AS n, max(cb.amount) AS amount FROM checkout_bills cb JOIN checkouts c ON c.id = cb.checkout_id
       WHERE c.status = 'completed' GROUP BY cb.bill_id
     ) k ON k.bill_id = b.id
-    WHERE (b.status = 'settled' AND (coalesce(k.n, 0) <> 1 OR k.amount <> b.amount_cents))
+    LEFT JOIN LATERAL (
+      SELECT true AS cleared FROM table_sessions ts WHERE ts.bill_id = b.id AND ts.kind = 'buffet' AND ts.status = 'settled' LIMIT 1
+    ) bf ON true
+    WHERE (b.status = 'settled' AND bf.cleared IS NULL AND (coalesce(k.n, 0) <> 1 OR k.amount <> b.amount_cents))
+       OR (b.status = 'settled' AND bf.cleared AND coalesce(k.n, 0) > 0)
        OR (b.status <> 'settled' AND coalesce(k.n, 0) > 0)`;
   const [paid] = await db<{ checkouts: number; total: number }[]>`
     SELECT count(*) AS checkouts, coalesce(sum(total_amount), 0) AS total FROM checkouts WHERE status = 'completed'`;
@@ -248,7 +253,7 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
       detail:
         checkoutDiff.length || settledDiff.length
           ? `${checkoutDiff.length} 张结账单合计不符，${settledDiff.length} 张账单的结账状态不符（如 ${checkoutDiff[0]?.checkoutNo ?? settledDiff[0]?.billNo}）`
-          : `有效结账单 ${paid!.checkouts} 张共 ${formatYuan(paid!.total)}，每张已结账单都对应一张结账单且金额一致`,
+          : `有效结账单 ${paid!.checkouts} 张共 ${formatYuan(paid!.total)}，每张已结账单都对应一张结账单且金额一致（自助桌清台的不经收银）`,
     },
     {
       key: 'checkout_wallet',

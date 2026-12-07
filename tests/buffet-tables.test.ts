@@ -306,4 +306,27 @@ describe('清台', () => {
     expect(await zeroed(d.billId)).toEqual([{ name: '清蒸鱼', amount: 8800, final: 0, rule: 'buffet' }]);
     expect(code(await clear(z!.id))).toBe('TABLE_CLOSED');
   });
+
+  it('赠送了还没上的菜也拦下、清台时一起撤掉出品单（账单不重复冲减）；清过的桌前台自检照样全过', async () => {
+    // 拦的缺陷（Codex 审查 #300）：赠送的那一行明细已作废、菜照出，只按有效明细找会漏掉它——清台以后它还在厨房屏上，出餐挂到下一桌
+    expect((await tabletOrder({ table: 'Z1', lines: [{ itemId: item['小炒肉']!, quantity: 1 }], total: 5800 })).status).toBe(200);
+    const [z] = await openSessionOf(table.Z1!);
+    const line = (await detail(z!.id)).lines.find((l: { name: string; status: string }) => l.name === '小炒肉' && l.status === 'active');
+    const gift = await api(ctx.app, ctx.owner, 'POST', `/api/dining/tables/lines/${line.id}/void`, { reason: '店长送的', gift: true });
+    expect(gift.status, JSON.stringify(gift.body)).toBe(200);
+    const [billBefore] = await ctx.sql<{ amountCents: number; lineCount: number }[]>`SELECT amount_cents, line_count FROM bills WHERE id = (SELECT bill_id FROM table_sessions WHERE id = ${z!.id})`;
+    const r = await clear(z!.id);
+    expect(code(r)).toBe('BUFFET_UNSERVED');
+    expect(r.body.error.details.dishes.map((d: { name: string }) => d.name)).toEqual(['小炒肉']);
+    expect((await clear(z!.id, { voidReason: '客人走了' })).status).toBe(200);
+    const [k] = await ctx.sql<{ status: string }[]>`SELECT status FROM kitchen_items WHERE bill_line_id = ${line.id}`;
+    expect(k!.status).toBe('cancelled');
+    const [l] = await ctx.sql<{ voidReason: string }[]>`SELECT void_reason FROM bill_lines WHERE id = ${line.id}`;
+    expect(l!.voidReason).toBe('赠送：店长送的');
+    const [billAfter] = await ctx.sql<{ amountCents: number; lineCount: number }[]>`SELECT amount_cents, line_count FROM bills WHERE id = (SELECT bill_id FROM table_sessions WHERE id = ${z!.id})`;
+    expect(billAfter).toEqual(billBefore);
+    // 拦的缺陷（Codex 审查 #300）：自助桌清台的账单已结、没有结账单，结账自检不能因此报错；反过来它也不能出现在结账单里
+    const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; detail: string }[];
+    expect(checks.filter((c) => !c.ok)).toEqual([]);
+  });
 });
