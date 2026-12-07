@@ -16,7 +16,7 @@ import {
   type UsagePricing,
   type UsageRules,
 } from '@shared/usages';
-import { formatYuan } from '@shared/money';
+import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { useCatalog } from '../../lib/queries';
 import { isTechnicianBusinessType, ROOM_BUSINESS_TYPE, SPACE_BUSINESS_TYPES } from '@shared/spaces';
 import { api, errorMessage } from '../../lib/api';
@@ -39,12 +39,16 @@ export function UsageRulesCard() {
   const [extra, setExtra] = useState('');
   /** 哪几个业态展开了「其他项目」（默认只列对应的） */
   const [showAll, setShowAll] = useState<Set<string>>(new Set());
+  /** 手填价格输入框里的文字（按业态）；保存后清掉 */
+  const [priceText, setPriceText] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!rules.data) return <Skeleton className="h-28" />;
   const current = draft ?? rules.data.businessTypes;
   const pricing = pricingDraft ?? rules.data.pricing ?? {};
   const dirty = draft !== null || pricingDraft !== null;
+  /** 有价格写得不对（不是金额）的不能保存 */
+  const priceInvalid = Object.values(priceText).some((v) => !!v.trim() && parseYuan(v) === null);
   const items = catalog.data?.items ?? [];
   const setPricing = (type: string, p: UsagePricing | null) => {
     const next = { ...pricing };
@@ -67,6 +71,7 @@ export function UsageRulesCard() {
       qc.setQueryData(key, next);
       setDraft(null);
       setPricingDraft(null);
+      setPriceText({});
       await qc.invalidateQueries({ queryKey: ['rooms'] });
       toast({ tone: 'success', title: '开单即占用的业态与计费已保存' });
     } catch (e) {
@@ -155,17 +160,18 @@ export function UsageRulesCard() {
                 <label className="flex items-center gap-1 whitespace-nowrap">
                   {p.extraPrice != null ? '基础价' : '每小时'}
                   <Input
-                    type="number"
-                    min={0}
-                    step="0.01"
                     inputMode="decimal"
-                    value={p.hourPrice == null ? '' : String(p.hourPrice / 100)}
-                    placeholder={item ? String(item.price / 100) : ''}
+                    value={priceText[t] ?? (p.hourPrice == null ? '' : centsToInput(p.hourPrice))}
+                    placeholder={item ? centsToInput(item.price) : ''}
+                    invalid={!!priceText[t]?.trim() && parseYuan(priceText[t]!) === null}
                     disabled={!editable || busy}
                     onChange={(e) => {
-                      const v = e.target.value.trim();
-                      const cents = Math.round(Number(v) * 100);
-                      setPricing(t, { ...p, hourPrice: v === '' || !Number.isFinite(cents) || cents < 0 ? null : cents });
+                      // 元 → 分用 parseYuan（不经浮点）；写到一半（「12.」）先留着文字，能解析时才记进计费
+                      const v = e.target.value;
+                      setPriceText((cur) => ({ ...cur, [t]: v }));
+                      const cents = parseYuan(v);
+                      if (!v.trim()) setPricing(t, { ...p, hourPrice: null });
+                      else if (cents !== null) setPricing(t, { ...p, hourPrice: cents });
                     }}
                     className="w-24"
                     fullWidth={false}
@@ -256,7 +262,7 @@ export function UsageRulesCard() {
             加上
           </Button>
           <span className="flex-1" />
-          <Button size="sm" variant="primary" loading={busy} disabled={!dirty} onClick={save} data-testid="usage-rules-save">
+          <Button size="sm" variant="primary" loading={busy} disabled={!dirty || priceInvalid} onClick={save} data-testid="usage-rules-save">
             保存
           </Button>
         </div>
