@@ -307,13 +307,23 @@ const defaultPrice = (prices: TierPrice[]) => {
   return prices.find((p) => p.tier === tier)?.price ?? prices[0]!.price;
 };
 
+/** 这家店给档口配出单打印机（一店一档口一行；已核对过是本店能用的小票机） */
+async function setStationPrinter(tx: Tx, stationId: number, deviceId: number, staffId: number) {
+  await tx`
+    INSERT INTO kitchen_station_printers (store_id, station_id, device_id, updated_by) VALUES (${currentStoreId()}, ${stationId}, ${deviceId}, ${staffId})
+    ON CONFLICT (store_id, station_id) DO UPDATE SET device_id = EXCLUDED.device_id, updated_by = EXCLUDED.updated_by, updated_at = now()`;
+}
+
 async function stationsWithCount(db: Db): Promise<KitchenStation[]> {
-  // 餐厅第 1 批：带上出单打印机与它现在怎样（后台档口页、厨房屏用）
+  // 餐厅第 1 批：带上这家店给档口配的出单打印机与它现在怎样（后台档口页、厨房屏用；档口全公司一套，打印机各店各配）
   return db<KitchenStation[]>`
     SELECT s.id, s.name, s.sort_order, s.active,
            (SELECT count(*) FROM service_items i WHERE i.station_id = s.id AND i.active)::int AS item_count,
-           s.printer_device_id, d.name AS printer_name, d.enabled AS printer_enabled, d.status AS printer_status, d.status_code AS printer_status_code
-    FROM kitchen_stations s LEFT JOIN devices d ON d.id = s.printer_device_id ORDER BY s.sort_order, s.id`;
+           sp.device_id AS printer_device_id, d.name AS printer_name, d.enabled AS printer_enabled, d.status AS printer_status, d.status_code AS printer_status_code
+    FROM kitchen_stations s
+    LEFT JOIN kitchen_station_printers sp ON sp.station_id = s.id AND sp.store_id = ${currentStoreId()}
+    LEFT JOIN devices d ON d.id = sp.device_id
+    ORDER BY s.sort_order, s.id`;
 }
 
 /**
@@ -876,8 +886,8 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
       if (dup) throw conflict('STATION_NAME_TAKEN', `已有档口「${s.name}」`);
       await assertStationPrinter(tx, s.printerDeviceId ?? null);
       const [row] = await tx<{ id: number }[]>`
-        INSERT INTO kitchen_stations (name, sort_order, active, created_by, printer_device_id)
-        VALUES (${s.name}, ${s.sortOrder}, ${s.active}, ${req.actor.id}, ${s.printerDeviceId ?? null}) RETURNING id`;
+        INSERT INTO kitchen_stations (name, sort_order, active, created_by) VALUES (${s.name}, ${s.sortOrder}, ${s.active}, ${req.actor.id}) RETURNING id`;
+      if (s.printerDeviceId) await setStationPrinter(tx, row!.id, s.printerDeviceId, req.actor.id);
       await writeAudit(tx, { staffId: req.actor.id, action: 'kitchen_station_saved', targetType: 'kitchen_station', targetId: row!.id, detail: { summary: `新建出品档口「${s.name}」` }, ip: req.ip });
     });
     return diningAdmin(sql);
@@ -887,18 +897,26 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     const s = parse(StationInput, req.body);
     await sql.begin(async (tx) => {
-      const [cur] = await tx<{ name: string; printerDeviceId: number | null; printerName: string | null }[]>`
-        SELECT s.name, s.printer_device_id, d.name AS printer_name FROM kitchen_stations s LEFT JOIN devices d ON d.id = s.printer_device_id WHERE s.id = ${id} FOR UPDATE OF s`;
+      const [cur] = await tx<{ name: string }[]>`SELECT name FROM kitchen_stations WHERE id = ${id} FOR UPDATE`;
       if (!cur) throw notFound('档口不存在');
+      // 这家店给这个档口配的出单打印机（档口行锁住以后读；各店各一行）
+      const [had] = await tx<{ deviceId: number; printerName: string }[]>`
+        SELECT sp.device_id, d.name AS printer_name FROM kitchen_station_printers sp JOIN devices d ON d.id = sp.device_id
+        WHERE sp.store_id = ${currentStoreId()} AND sp.station_id = ${id} FOR UPDATE OF sp`;
+      const curPrinter = had ? Number(had.deviceId) : null;
       const [dup] = await tx<{ id: number }[]>`SELECT id FROM kitchen_stations WHERE lower(btrim(name)) = lower(${s.name}) AND id <> ${id}`;
       if (dup) throw conflict('STATION_NAME_TAKEN', `已有档口「${s.name}」`);
       // 餐厅第 1 批：出单打印机（不带的不改）
-      const printer = s.printerDeviceId === undefined ? (cur.printerDeviceId === null ? null : Number(cur.printerDeviceId)) : s.printerDeviceId;
-      const printerChanged = printer !== (cur.printerDeviceId === null ? null : Number(cur.printerDeviceId));
-      if (printerChanged) await assertStationPrinter(tx, printer);
-      await tx`UPDATE kitchen_stations SET name = ${s.name}, sort_order = ${s.sortOrder}, active = ${s.active}, printer_device_id = ${printer}, updated_at = now() WHERE id = ${id}`;
+      const printer = s.printerDeviceId === undefined ? curPrinter : s.printerDeviceId;
+      const printerChanged = printer !== curPrinter;
+      if (printerChanged) {
+        await assertStationPrinter(tx, printer);
+        if (printer === null) await tx`DELETE FROM kitchen_station_printers WHERE store_id = ${currentStoreId()} AND station_id = ${id}`;
+        else await setStationPrinter(tx, id, printer, req.actor.id);
+      }
+      await tx`UPDATE kitchen_stations SET name = ${s.name}, sort_order = ${s.sortOrder}, active = ${s.active}, updated_at = now() WHERE id = ${id}`;
       const [next] = printerChanged && printer !== null ? await tx<{ name: string }[]>`SELECT name FROM devices WHERE id = ${printer}` : [];
-      const printerText = printerChanged ? `，出单打印机 ${cur.printerName ?? '不出纸单'} → ${next?.name ?? '不出纸单'}` : '';
+      const printerText = printerChanged ? `，本店出单打印机 ${had?.printerName ?? '不出纸单'} → ${next?.name ?? '不出纸单'}` : '';
       await writeAudit(tx, {
         staffId: req.actor.id,
         action: 'kitchen_station_saved',

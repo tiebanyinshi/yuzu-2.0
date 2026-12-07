@@ -561,7 +561,7 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
         <Field
           label="出单打印机"
           htmlFor="station-printer"
-          hint={printers.length === 0 ? '还没有小票打印机：先在「设备」里添加网口打印机' : '下单后自动出这个档口的厨房单；缺纸、离线时等恢复后自动补打'}
+          hint={printers.length === 0 ? '还没有小票打印机：先在「设备」里添加网口打印机' : '本店的打印机（各店各配）：下单后自动出这个档口的厨房单；缺纸、离线时等恢复后自动补打'}
         >
           <Select id="station-printer" value={printer} onChange={(e) => setPrinter(e.target.value)} data-testid="dining-station-printer">
             <option value="">不出纸单（只在厨房屏上）</option>

@@ -348,3 +348,120 @@ describe('横幅里的补打与「不用打了」', () => {
     await expect(ctx.sql`UPDATE kitchen_tickets SET dismissed_at = now() - interval '1 hour' WHERE id = ${d!.id}`).rejects.toThrow();
   });
 });
+
+describe('Codex #275 第 1 轮', () => {
+  /** 打印机当成离线（不动模拟打印机），派发出一张「等打印机恢复」的厨房单，返回厨房单与那一次打印任务 */
+  const waitingTicket = async () => {
+    await ctx.sql`UPDATE devices SET status = 'offline' WHERE id = ${printer['中厨打印机']!}`;
+    const o = await order([{ itemId: item['宫保鸡丁']!, quantity: 1 }], 4800);
+    const t = await ticketAt(o.orderNo, '中厨');
+    await dispatch();
+    const [p] = await prints(t.id);
+    expect(p?.status).toBe('waiting');
+    return { t, jobId: Number(p!.jobId) };
+  };
+  /** 模拟发送线程：打印机 FOR SHARE → 任务改成发送中，锁着不放；返回放手的函数 */
+  const claimBySender = async (jobId: number) => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let claimed!: () => void;
+    const ready = new Promise<void>((r) => (claimed = r));
+    const holder = ctx.sql.begin(async (tx) => {
+      await tx`SELECT 1 FROM devices WHERE id = ${printer['中厨打印机']!} FOR SHARE`;
+      await tx`UPDATE device_jobs SET status = 'sending', started_at = now() WHERE id = ${jobId}`;
+      claimed();
+      await gate;
+    });
+    await ready;
+    return async () => {
+      release();
+      await holder;
+    };
+  };
+  const finishSending = (jobId: number) =>
+    ctx.sql`UPDATE device_jobs SET status = 'failed', error_code = 'DEVICE_FAULT', error_message = '用例收尾', finished_at = now() WHERE id = ${jobId} AND status = 'sending'`;
+
+  it('补打与发送线程同时：等发送线程放手后按锁住的状态（发送中）拒绝，不多出一张', async () => {
+    const { t, jobId } = await waitingTicket();
+    const release = await claimBySender(jobId);
+    const pending = api(ctx.app, cook, 'POST', `/api/kitchen/tickets/${t.id}/reprint`, { clientKey: randomUUID() });
+    await new Promise((r) => setTimeout(r, 300));
+    await release();
+    const r = await pending;
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect(r.body.error.code).toBe('TICKET_PRINTING');
+    expect((await prints(t.id)).map((p) => p.status)).toEqual(['sending']);
+    await finishSending(jobId);
+    await checkDevicesOnce(ctx);
+  });
+
+  it('「不用打了」与发送线程同时：正在发的不让点（发不成会回到等恢复、照样打出来），没记「不用打了」', async () => {
+    const { t, jobId } = await waitingTicket();
+    const release = await claimBySender(jobId);
+    const pending = api(ctx.app, cook, 'POST', `/api/kitchen/tickets/${t.id}/dismiss`, { clientKey: randomUUID() });
+    await new Promise((r) => setTimeout(r, 300));
+    await release();
+    const r = await pending;
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect(r.body.error.code).toBe('TICKET_PRINTING');
+    const [row] = await ctx.sql<{ dismissedAt: Date | null }[]>`SELECT dismissed_at FROM kitchen_tickets WHERE id = ${t.id}`;
+    expect(row!.dismissedAt).toBeNull();
+    await finishSending(jobId);
+    await checkDevicesOnce(ctx);
+  });
+
+  it('派不出去的旧单不占满一页：停用的打印机攒了一页以上的单，别的档口新下的照样派出去；启用后旧单补上', async () => {
+    await checkDevicesOnce(ctx);
+    await ctx.sql`UPDATE devices SET enabled = false WHERE id = ${printer['西厨打印机']!}`;
+    const stuck = [];
+    for (let i = 0; i < 3; i += 1) stuck.push(await order([{ itemId: item['黑椒牛排']!, quantity: 1 }], 8800));
+    const fresh = await order([{ itemId: item['宫保鸡丁']!, quantity: 1 }], 4800);
+    // 一页两张：停用的那台的单子要是进了候选，就会每一轮占满一页，后下的中厨单永远轮不到
+    await dispatchKitchenTickets(deps(), { pageSize: 2 });
+    await settle();
+    expect((await prints((await ticketAt(fresh.orderNo, '中厨')).id)).map((p) => p.status)).toEqual(['done']);
+    for (const o of stuck) expect(await prints((await ticketAt(o.orderNo, '西厨')).id)).toEqual([]);
+    await ctx.sql`UPDATE devices SET enabled = true WHERE id = ${printer['西厨打印机']!}`;
+    await dispatchKitchenTickets(deps(), { pageSize: 2 });
+    await settle();
+    for (const o of stuck) expect((await prints((await ticketAt(o.orderNo, '西厨')).id)).map((p) => p.status)).toEqual(['done']);
+  });
+
+  it('出单打印机按门店配：第二家店给同一个档口配自己的打印机，不覆盖本店的；本店下的单照旧打到本店那台', async () => {
+    const entity = await api(ctx.app, ctx.owner, 'POST', '/api/admin/entities', { name: '厨房单二店主体' });
+    expect(entity.status, JSON.stringify(entity.body)).toBe(201);
+    const store2 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/stores', { code: 'KT2', name: '厨房单二店', entityId: entity.body.id });
+    expect(store2.status, JSON.stringify(store2.body)).toBe(201);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: store2.body.id })).status).toBe(200);
+    try {
+      const dev = await api(ctx.app, ctx.owner, 'POST', '/api/devices', {
+        clientKey: randomUUID(),
+        code: 'PRN-ZC-02',
+        name: '二店中厨打印机',
+        kind: 'printer',
+        area: '后厨',
+        connection: 'network',
+        host: '10.0.0.20',
+        port: 9100,
+      });
+      expect(dev.status, JSON.stringify(dev.body)).toBe(200);
+      // 本店的打印机在二店选不了
+      const other = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/stations/${station['中厨']}`, { name: '中厨', sortOrder: 0, active: true, printerDeviceId: printer['中厨打印机'] });
+      expect(other.status, JSON.stringify(other.body)).toBe(404);
+      const put = await api<DiningAdmin>(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/stations/${station['中厨']}`, { name: '中厨', sortOrder: 0, active: true, printerDeviceId: dev.body.id });
+      expect(put.status, JSON.stringify(put.body)).toBe(200);
+      expect(put.body.stations.find((s) => s.name === '中厨')).toMatchObject({ printerDeviceId: dev.body.id, printerName: '二店中厨打印机' });
+      // 西厨在二店没配：不出纸单（本店配的不带过来）
+      expect(put.body.stations.find((s) => s.name === '西厨')?.printerDeviceId).toBeNull();
+    } finally {
+      expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: 1 })).status).toBe(200);
+    }
+    const mine = await api<DiningAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining');
+    expect(mine.body.stations.find((s) => s.name === '中厨')).toMatchObject({ printerDeviceId: printer['中厨打印机'], printerName: '中厨打印机' });
+    const o = await order([{ itemId: item['宫保鸡丁']!, quantity: 1 }], 4800);
+    const t = await ticketAt(o.orderNo, '中厨');
+    await dispatch();
+    await settle();
+    expect((await prints(t.id)).map((p) => [Number(p.deviceId), p.status])).toEqual([[printer['中厨打印机'], 'done']]);
+  });
+});

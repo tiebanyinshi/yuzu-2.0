@@ -7,7 +7,9 @@
 // · 缺纸回补（ZB6）：打印机收下了不等于打出来了——某台打印机变成缺纸时，它前 2 分钟内打完的厨房单再排一次，换好纸一起补打，单头写「可能重复」。
 // · 发了一半、重启时还在发的（DEVICE_INTERRUPTED）自动重打一次（单头写「上一次可能没打完」）；还不行进横幅等人处理。
 // · 横幅（kitchenPrintAlerts，跟着厨房看板 5 秒取一次）：没打出来的厨房单与档口打印机的问题；每张只有「补打」「不用打了」两个键（ZB9）。
-// 锁的顺序（docs/LOCKING.md 第 1、5 节）：厨房单一行（FOR UPDATE）→ 打印机（FOR SHARE，几台按 id 升序）→ 原来的打印任务（取消时）→ 插入打印任务与打印记录。
+// · 档口是全公司一套的分类，打印机按店分：出单打印机配在「门店 + 档口」上（kitchen_station_printers），两家店各配各的（Codex #275 第 1 轮）。
+// 锁的顺序（docs/LOCKING.md 第 1、5 节）：厨房单一行（FOR UPDATE）→ 打印机（FOR SHARE，几台按 id 升序）→ 原来的打印任务（FOR UPDATE，
+// 与发送线程「打印机 FOR SHARE → 任务」同序，按锁住以后的状态决定取消还是拒绝）→ 插入打印任务与打印记录。
 
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -50,7 +52,9 @@ type Log = (msg: string, err: unknown) => void;
 export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; stationIds: number[]; date: string; at: Date; actorId: number }) {
   const ids = [...new Set(a.stationIds)].sort((x, y) => x - y);
   if (ids.length === 0) return;
-  const stations = await tx<{ id: number }[]>`SELECT id FROM kitchen_stations WHERE id IN ${tx(ids)} AND printer_device_id IS NOT NULL ORDER BY id`;
+  // 这家店（与厨房单 store_id 的默认值同一个 yuzu_store()）给哪几个档口配了出单打印机
+  const stations = await tx<{ id: number }[]>`
+    SELECT station_id AS id FROM kitchen_station_printers WHERE store_id = yuzu_store() AND station_id IN ${tx(ids)} ORDER BY station_id`;
   if (stations.length === 0) return;
   if ((await loadSettings(tx)).printMode === 'local') return;
   for (const s of stations) {
@@ -73,8 +77,11 @@ interface TicketRow {
   dismissedAt: Date | null;
 }
 
-const ticketHead = (db: Db) => db`
-  t.id, t.store_id, t.order_no, t.station_id, s.name AS station_name, s.printer_device_id, t.created_by, t.dismissed_at`;
+/** 厨房单与它的档口、这家店给档口配的出单打印机（锁的时候 FOR UPDATE OF t） */
+const ticketSelect = (db: Db) => db`
+  SELECT t.id, t.store_id, t.order_no, t.station_id, s.name AS station_name, sp.device_id AS printer_device_id, t.created_by, t.dismissed_at
+  FROM kitchen_tickets t JOIN kitchen_stations s ON s.id = t.station_id
+  LEFT JOIN kitchen_station_printers sp ON sp.store_id = t.store_id AND sp.station_id = t.station_id`;
 
 /** 一张厨房单的内容：这一单在这个档口的菜（退了的不打），加上套餐在这个档口单独出的几样。没有可打的返回 null */
 export async function kitchenTicketDoc(db: Db, t: Pick<TicketRow, 'storeId' | 'orderNo' | 'stationId' | 'stationName'>, reason: KitchenPrintReason): Promise<KitchenTicketDoc | null> {
@@ -219,22 +226,38 @@ const liveSql = (db: Db) => db`
    OR EXISTS (SELECT 1 FROM kitchen_item_parts p JOIN kitchen_items k ON k.id = p.kitchen_item_id
               WHERE k.order_no = t.order_no AND k.store_id = t.store_id AND p.split AND p.station_id = t.station_id AND p.status <> 'cancelled'))`;
 
-/** 派发任务要处理的：还没交出去的、缺纸回补的、上次没打完要自动重打的（只看最近 24 小时下的单） */
-async function findCandidates(sql: Sql, now: Date): Promise<Candidate[]> {
+/** 一页最多几张：不能派发的（打印机停用、没配好）不进候选，每一轮按厨房单 id 往后翻页扫完，不会被同一批旧单占满 */
+export const KITCHEN_DISPATCH_PAGE = 200;
+/** 一轮最多翻几页（2 秒一轮；正常一页都用不满） */
+const KITCHEN_DISPATCH_MAX_PAGES = 20;
+
+/**
+ * 打印机现在能收厨房单（与 printerProblem 同一套条件，事务里锁住以后还会再核对一遍）：
+ * 停用的、不是小票机、没配好地址的、不是这家店的不进候选——不然它们每一轮都被选中又被跳过，占满一页，后面的单子轮不到（Codex #275 第 1 轮）。
+ * 离线、缺纸照样进：交给打印机的「等恢复」队列。
+ */
+const printerReady = (db: Db) => db`
+  (d.enabled AND d.kind = 'printer' AND d.connection IN ${db([...NETWORK_CONNECTIONS])} AND d.host IS NOT NULL AND d.port IS NOT NULL AND d.store_id = t.store_id)`;
+
+/** 派发任务要处理的一页（厨房单 id 大于 after）：还没交出去的、缺纸回补的、上次没打完要自动重打的（只看最近 24 小时下的单） */
+async function findCandidates(sql: Sql, now: Date, after: number, limit: number): Promise<Candidate[]> {
   const since = new Date(now.getTime() - KITCHEN_TICKET_SCAN_MS);
-  const fresh = await sql<{ ticketId: number; storeId: number; deviceId: number }[]>`
-    SELECT t.id AS ticket_id, t.store_id, s.printer_device_id AS device_id
-    FROM kitchen_tickets t JOIN kitchen_stations s ON s.id = t.station_id
-    WHERE t.created_at > ${since} AND t.dismissed_at IS NULL AND s.printer_device_id IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id) AND ${liveSql(sql)}
-    ORDER BY t.id LIMIT 200`;
-  const again = await sql<{ ticketId: number; storeId: number; latestPrintId: number; deviceId: number; reason: 'paper_out' | 'interrupted' }[]>`
+  const rows = await sql<{ ticketId: number; storeId: number; latestPrintId: number | null; deviceId: number; reason: Exclude<KitchenPrintReason, 'manual'> }[]>`
     WITH latest AS (
       SELECT DISTINCT ON (p.ticket_id) p.ticket_id, p.id, p.reason, p.job_id
       FROM kitchen_ticket_prints p JOIN kitchen_tickets t ON t.id = p.ticket_id
-      WHERE t.created_at > ${since} AND t.dismissed_at IS NULL
+      WHERE t.id > ${after} AND t.created_at > ${since} AND t.dismissed_at IS NULL
       ORDER BY p.ticket_id, p.id DESC)
     SELECT * FROM (
+      -- 还没交出去的：交给这家店给档口配的那台
+      SELECT t.id AS ticket_id, t.store_id, NULL::bigint AS latest_print_id, sp.device_id, 'first' AS reason
+      FROM kitchen_tickets t
+      JOIN kitchen_station_printers sp ON sp.store_id = t.store_id AND sp.station_id = t.station_id
+      JOIN devices d ON d.id = sp.device_id
+      WHERE t.id > ${after} AND t.created_at > ${since} AND t.dismissed_at IS NULL AND ${printerReady(sql)}
+        AND NOT EXISTS (SELECT 1 FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id) AND ${liveSql(sql)}
+      UNION ALL
+      -- 打过的：补打打回上一次那台
       SELECT l.ticket_id, t.store_id, l.id AS latest_print_id, j.device_id,
              CASE
                -- 发了一半、重启时还在发的：自动重打一次（上一次就是自动重打的不再打，等人处理）
@@ -245,20 +268,22 @@ async function findCandidates(sql: Sql, now: Date): Promise<Candidate[]> {
                  THEN 'paper_out'
              END AS reason
       FROM latest l JOIN kitchen_tickets t ON t.id = l.ticket_id JOIN device_jobs j ON j.id = l.job_id JOIN devices d ON d.id = j.device_id
-      WHERE ${liveSql(sql)}) x
+      WHERE ${printerReady(sql)} AND ${liveSql(sql)}) x
     WHERE reason IS NOT NULL
-    ORDER BY ticket_id LIMIT 200`;
-  return [
-    ...fresh.map((r) => ({ ticketId: Number(r.ticketId), storeId: Number(r.storeId), reason: 'first' as const, latestPrintId: null, deviceId: Number(r.deviceId) })),
-    ...again.map((r) => ({ ticketId: Number(r.ticketId), storeId: Number(r.storeId), reason: r.reason, latestPrintId: Number(r.latestPrintId), deviceId: Number(r.deviceId) })),
-  ].sort((a, b) => a.ticketId - b.ticketId);
+    ORDER BY ticket_id LIMIT ${limit}`;
+  return rows.map((r) => ({
+    ticketId: Number(r.ticketId),
+    storeId: Number(r.storeId),
+    reason: r.reason,
+    latestPrintId: r.latestPrintId === null ? null : Number(r.latestPrintId),
+    deviceId: Number(r.deviceId),
+  }));
 }
 
 /** 处理一张：锁住厨房单，核对还是那个情况（没被点「不用打了」、最近一次打印没变），再交给打印机 */
 async function dispatchOne(deps: Deps, c: Candidate): Promise<{ jobId: number; deviceId: number; queued: boolean } | null> {
   return deps.sql.begin(async (tx) => {
-    const [t] = await tx<TicketRow[]>`
-      SELECT ${ticketHead(tx)} FROM kitchen_tickets t JOIN kitchen_stations s ON s.id = t.station_id WHERE t.id = ${c.ticketId} FOR UPDATE OF t`;
+    const [t] = await tx<TicketRow[]>`${ticketSelect(tx)} WHERE t.id = ${c.ticketId} FOR UPDATE OF t`;
     if (!t || t.dismissedAt !== null) return null;
     const latest = await latestPrint(tx, t.id);
     if ((latest?.printId ?? null) !== c.latestPrintId) return null;
@@ -277,19 +302,27 @@ async function dispatchOne(deps: Deps, c: Candidate): Promise<{ jobId: number; d
  * 派发任务（跟在每 2 秒的设备心跳后面）：还没交出去的厨房单交给打印机，缺纸回补、上次没打完的自动再排一次。
  * 一张出错不挡别的；按厨房单 id 升序（下单的先后）交，同一台打印机按交的顺序打。
  */
-export async function dispatchKitchenTickets(deps: Deps, opts: { now?: Date; log?: Log } = {}): Promise<number> {
-  const list = await findCandidates(deps.sql, opts.now ?? new Date());
+export async function dispatchKitchenTickets(deps: Deps, opts: { now?: Date; log?: Log; pageSize?: number } = {}): Promise<number> {
+  const now = opts.now ?? new Date();
+  const pageSize = opts.pageSize ?? KITCHEN_DISPATCH_PAGE;
   let made = 0;
-  for (const c of list) {
-    try {
-      const r = await runInStore(c.storeId, () => dispatchOne(deps, c));
-      if (r) {
-        made += 1;
-        if (r.queued) enqueueJob(deps, r.jobId, r.deviceId, opts.log);
+  let after = 0;
+  for (let page = 0; page < KITCHEN_DISPATCH_MAX_PAGES; page += 1) {
+    const list = await findCandidates(deps.sql, now, after, pageSize);
+    for (const c of list) {
+      try {
+        const r = await runInStore(c.storeId, () => dispatchOne(deps, c));
+        if (r) {
+          made += 1;
+          if (r.queued) enqueueJob(deps, r.jobId, r.deviceId, opts.log);
+        }
+      } catch (error) {
+        opts.log?.(`厨房单 ${c.ticketId} 派发失败，2 秒后再试`, error);
       }
-    } catch (error) {
-      opts.log?.(`厨房单 ${c.ticketId} 派发失败，2 秒后再试`, error);
     }
+    // 这一页里没派成的（别人刚处理过、打印方式是本机打印……）不挡后面的：接着往后翻
+    if (list.length < pageSize) break;
+    after = list[list.length - 1]!.ticketId;
   }
   return made;
 }
@@ -302,8 +335,8 @@ export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<Kitc
   const since = new Date(now.getTime() - KITCHEN_TICKET_SCAN_MS);
   const stationPrinters = await db<{ stationName: string; deviceId: number; name: string; enabled: boolean; status: DeviceStatus; statusCode: DeviceErrorCode | null }[]>`
     SELECT s.name AS station_name, d.id AS device_id, d.name, d.enabled, d.status, d.status_code
-    FROM kitchen_stations s JOIN devices d ON d.id = s.printer_device_id
-    WHERE s.active AND d.store_id = ${storeId} ORDER BY s.sort_order, s.id`;
+    FROM kitchen_station_printers sp JOIN kitchen_stations s ON s.id = sp.station_id JOIN devices d ON d.id = sp.device_id
+    WHERE s.active AND sp.store_id = ${storeId} ORDER BY s.sort_order, s.id`;
   const localMode = stationPrinters.length > 0 && (await loadSettings(db)).printMode === 'local';
   const issues = new Map<number, KitchenPrinterIssue>();
   for (const p of stationPrinters) {
@@ -335,10 +368,11 @@ export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<Kitc
       printerDeviceId: number | null;
     }[]
   >`
-    SELECT t.id AS ticket_id, t.order_no, t.station_id, s.name AS station_name, t.created_at, t.store_id, s.printer_device_id,
+    SELECT t.id AS ticket_id, t.order_no, t.station_id, s.name AS station_name, t.created_at, t.store_id, sp.device_id AS printer_device_id,
            (SELECT count(*) FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id)::int AS prints,
            j.status AS job_status, j.created_at AS job_created_at, j.wait_code, j.error_code, j.device_id, d.name AS device_name
     FROM kitchen_tickets t JOIN kitchen_stations s ON s.id = t.station_id
+    LEFT JOIN kitchen_station_printers sp ON sp.store_id = t.store_id AND sp.station_id = t.station_id
     LEFT JOIN LATERAL (SELECT job_id FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id ORDER BY p.id DESC LIMIT 1) lp ON true
     LEFT JOIN device_jobs j ON j.id = lp.job_id LEFT JOIN devices d ON d.id = j.device_id
     WHERE t.store_id = ${storeId} AND t.created_at > ${since} AND t.dismissed_at IS NULL AND ${liveSql(db)}
@@ -397,19 +431,25 @@ const ReprintInput = z.object({
 });
 
 async function lockTicket(tx: Tx, id: number): Promise<TicketRow> {
-  const [t] = await tx<TicketRow[]>`
-    SELECT ${ticketHead(tx)} FROM kitchen_tickets t JOIN kitchen_stations s ON s.id = t.station_id
-    WHERE t.id = ${id} AND t.store_id = ${currentStoreId()} FOR UPDATE OF t`;
+  const [t] = await tx<TicketRow[]>`${ticketSelect(tx)} WHERE t.id = ${id} AND t.store_id = ${currentStoreId()} FOR UPDATE OF t`;
   if (!t) throw notFound('这张厨房单不存在');
   return t;
 }
 
-/** 取消还没打的那一次（排队、等恢复的）：给人点补打（改打别台）、「不用打了」用 */
-async function cancelOpen(tx: Tx, jobId: number, staffId: number) {
-  await tx`UPDATE device_jobs SET status = 'canceled', canceled_by = ${staffId}, finished_at = now() WHERE id = ${jobId} AND status IN ('queued', 'waiting')`;
+/**
+ * 人点补打、「不用打了」时处理上一次的打印任务（打印机已 FOR SHARE）：锁住任务行、按锁住以后的状态决定——
+ * 排着、等恢复的取消（取消不到一行就报错，不另打一张）；正在发的拒绝（发送线程先锁了任务、改成发送中的，补打就会多出一张）。
+ * 发送线程的顺序是「打印机 FOR SHARE → 任务 FOR UPDATE」，这里同序（Codex #275 第 1 轮）。
+ */
+async function settleLatestJob(tx: Tx, jobId: number, staffId: number, busy: string) {
+  const [j] = await tx<{ status: string }[]>`SELECT status FROM device_jobs WHERE id = ${jobId} FOR UPDATE`;
+  if (j?.status === 'sending') throw conflict('TICKET_PRINTING', busy);
+  if (j?.status !== 'queued' && j?.status !== 'waiting') return;
+  const done = await tx`UPDATE device_jobs SET status = 'canceled', canceled_by = ${staffId}, finished_at = now() WHERE id = ${jobId} AND status IN ('queued', 'waiting') RETURNING id`;
+  if (done.length !== 1) throw conflict('TICKET_PRINTING', busy);
 }
 
-/** 人点「补打」（ZB9）：同一个操作编号只打一张；正在发送的不能补；排着、等恢复的那一次先取消，再按选的打印机打 */
+/** 人点「补打」（ZB9）：同一个操作编号只打一张；正在发送的不能补（锁住任务以后看）；排着、等恢复的那一次先取消，再按选的打印机打 */
 export async function reprintKitchenTicket(deps: Deps, id: number, raw: unknown, ctx: OpContext, log?: Log) {
   const input = parse(ReprintInput, raw);
   // 同一个编号原样重提返回成功、不多打；用在别的厨房单、改打到别台的拒绝
@@ -428,13 +468,12 @@ export async function reprintKitchenTicket(deps: Deps, id: number, raw: unknown,
     if (t.dismissedAt !== null) throw conflict('TICKET_DISMISSED', '这张已经点过「不用打了」');
     if ((await loadSettings(tx)).printMode === 'local') throw unprocessable('PRINT_MODE_LOCAL', DEVICE_ERROR_LABELS.PRINT_MODE_LOCAL);
     const latest = await latestPrint(tx, t.id);
-    if (latest?.status === 'sending') throw conflict('TICKET_PRINTING', '这张正在打，等一下再看');
     const target = input.deviceId ?? latest?.deviceId ?? t.printerDeviceId;
     if (!target) throw unprocessable('DEVICE_NOT_CONFIGURED', '这个档口没配出单打印机，请选一台打印机');
     const printers = await sharePrinters(tx, latest ? [Number(target), Number(latest.deviceId)] : [Number(target)]);
     const problem = printerProblem(printers.get(Number(target)), Number(t.storeId));
     if (problem) throw unprocessable('DEVICE_UNAVAILABLE', problem);
-    if (latest && (latest.status === 'queued' || latest.status === 'waiting')) await cancelOpen(tx, latest.jobId, ctx.actor.id);
+    if (latest) await settleLatestJob(tx, latest.jobId, ctx.actor.id, '这张正在打，等打完（或没打成）再看');
     const r = await insertPrint(tx, deps, t, printers.get(Number(target))!, 'manual', { staffId: ctx.actor.id, clientKey: input.clientKey });
     if (!r) throw conflict('TICKET_EMPTY', '这张单上的菜都退了，不用再打');
     await writeAudit(tx, {
@@ -455,7 +494,7 @@ const DismissInput = z.object({ clientKey: z.uuid('缺少有效的操作编号�
 
 /**
  * 「不用打了」（厨房已照屏做了）：带操作编号，同一个编号原样重提照样成功，用在别的厨房单拒绝；
- * 只记一次（别人先点过的也算成功）；排着、等恢复的那一次一起取消。
+ * 只记一次（别人先点过的也算成功）；排着、等恢复的那一次一起取消，正在发的不让点（锁住任务以后看）。
  */
 export async function dismissKitchenTicket(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
   const input = parse(DismissInput, raw);
@@ -467,7 +506,8 @@ export async function dismissKitchenTicket(deps: Deps, id: number, raw: unknown,
     const latest = await latestPrint(tx, t.id);
     if (latest) {
       await sharePrinters(tx, [Number(latest.deviceId)]);
-      if (latest.status === 'queued' || latest.status === 'waiting') await cancelOpen(tx, latest.jobId, ctx.actor.id);
+      // 正在发的不让点：发不成会回到「等打印机恢复」，记了「不用打了」却照样打出来
+      await settleLatestJob(tx, latest.jobId, ctx.actor.id, '这张正在打，等打完（或没打成）再点「不用打了」');
     }
     await tx`UPDATE kitchen_tickets SET dismissed_by = ${ctx.actor.id}, dismissed_at = now(), dismissed_key = ${input.clientKey} WHERE id = ${t.id}`;
     await writeAudit(tx, {

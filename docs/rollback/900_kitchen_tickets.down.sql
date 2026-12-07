@@ -13,8 +13,6 @@ DROP FUNCTION yuzu_kitchen_ticket_guard();
 ALTER TABLE device_jobs DROP CONSTRAINT device_jobs_kind_check;
 ALTER TABLE device_jobs ADD CONSTRAINT device_jobs_kind_check
   CHECK (kind IN ('test_page', 'label_test', 'checkout_slip', 'refund_slip', 'shift_slip', 'settlement_slip'));
-DROP INDEX kitchen_stations_printer_device_idx;
-ALTER TABLE kitchen_stations DROP CONSTRAINT kitchen_stations_printer_device_fk;
-ALTER TABLE kitchen_stations DROP COLUMN printer_device_id;
+DROP TABLE kitchen_station_printers;
 DELETE FROM schema_migrations WHERE version = '900_kitchen_tickets.sql';
 COMMIT;

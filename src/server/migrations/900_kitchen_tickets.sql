@@ -1,17 +1,26 @@
 -- 餐厅第 1 批（店主 2026-12-06，docs/DINING_BUFFET_ROOM.md 第 4 节）：厨房打印与防漏单。
---   kitchen_stations.printer_device_id：档口的出单打印机（可空：不出纸单，照旧看屏）；
+--   kitchen_station_printers：档口在这家店的出单打印机（门店 + 档口一行；没有的不出纸单，照旧看屏）。档口是全公司一套的分类（MULTISTORE MD21），
+--     打印机按店分，所以配在「门店 + 档口」上，两家店各配各的（Codex #275 第 1 轮）；
 --   kitchen_tickets：要打的厨房单（先登记、后派发）：下单的同一个事务里给有打印机的档口各插一行（一次下单一个档口一张），
 --     之后重启、打印机离线、断网都只会晚打不会丢；「不用打了」只能记一次。菜不另存，打的时候按出品单号、档口从出品单现读；
 --   kitchen_ticket_prints：每一次打印（第一次、缺纸回补、上次没打完自动重打、人点的补打），只追加；现在怎样看最近一次的打印任务；
 --   打印任务（device_jobs）的种类在当时的表达式上追加 kitchen_ticket。
 -- 新外键、新约束先 NOT VALID，901 再单独 VALIDATE。
--- 风险已知：新建两张表；档口加一列（可空）；换一条 CHECK。不改已有的行。
+-- 风险已知：新建三张表；换一条 CHECK。不改已有的行。
 -- 回滚：docs/rollback/901_kitchen_tickets_validate.down.sql、docs/rollback/900_kitchen_tickets.down.sql。
 
-ALTER TABLE kitchen_stations ADD COLUMN printer_device_id bigint;
-ALTER TABLE kitchen_stations ADD CONSTRAINT kitchen_stations_printer_device_fk FOREIGN KEY (printer_device_id) REFERENCES devices (id) NOT VALID;
-CREATE INDEX kitchen_stations_printer_device_idx ON kitchen_stations (printer_device_id) WHERE printer_device_id IS NOT NULL;
-COMMENT ON COLUMN kitchen_stations.printer_device_id IS '餐厅第 1 批：档口的出单打印机（小票机）；空为不出纸单，照旧看屏';
+CREATE TABLE kitchen_station_printers (
+  store_id    bigint NOT NULL DEFAULT yuzu_store() REFERENCES stores (id),
+  station_id  bigint NOT NULL REFERENCES kitchen_stations (id),
+  device_id   bigint NOT NULL REFERENCES devices (id),
+  updated_by  bigint NOT NULL REFERENCES staff (id),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (store_id, station_id)
+);
+CREATE INDEX kitchen_station_printers_station_idx ON kitchen_station_printers (station_id);
+CREATE INDEX kitchen_station_printers_device_idx ON kitchen_station_printers (device_id);
+CREATE INDEX kitchen_station_printers_updated_by_idx ON kitchen_station_printers (updated_by);
+COMMENT ON TABLE kitchen_station_printers IS '餐厅第 1 批：档口在这家店的出单打印机（小票机，本店的设备）；没有这一行的不出纸单，照旧看屏；不存金额';
 
 DO $$
 DECLARE def text;

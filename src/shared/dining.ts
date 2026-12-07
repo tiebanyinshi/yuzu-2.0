@@ -242,7 +242,7 @@ export interface KitchenStation {
   active: boolean;
   /** 挂在这个档口的在售菜品数 */
   itemCount: number;
-  /** 餐厅第 1 批：出单打印机（空为不出纸单）与它现在怎样 */
+  /** 餐厅第 1 批：这家店给档口配的出单打印机（空为不出纸单；档口全公司一套、打印机各店各配）与它现在怎样 */
   printerDeviceId?: number | null;
   printerName?: string | null;
   printerEnabled?: boolean | null;
