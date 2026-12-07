@@ -103,7 +103,7 @@ export function UsageRulesCard() {
           const open = p?.openFeeItemId ? items.find((i) => i.id === p.openFeeItemId) : undefined;
           // 店主 2026-12-07：只列对应的项目（名称或分类里有这个业态），不出现餐饮、技师项目；要别的点「其他项目」；已选的总在
           const [matched, others] = usageFeeItems(items, t);
-          const all = showAll.has(t) || matched.length === 0;
+          const all = showAll.has(t);
           const listed = [...matched, ...(all ? others : []), ...[item, open].filter((x): x is NonNullable<typeof x> => !!x && !matched.includes(x) && !(all && others.includes(x)))];
           const hourPrice = p?.hourPrice ?? item?.price ?? 0;
           return (
@@ -131,7 +131,8 @@ export function UsageRulesCard() {
                   </option>
                 ))}
               </Select>
-              {matched.length > 0 && others.length > 0 && (
+              {matched.length === 0 && !all && !p && <span className="text-[12px] text-ink-3">价目里没有名称或分类带「{t}」的项目</span>}
+              {others.length > 0 && (
                 <label className="flex items-center gap-1 text-[12px] text-ink-3">
                   <input
                     type="checkbox"
@@ -151,7 +152,7 @@ export function UsageRulesCard() {
                 </label>
               )}
               {p && (
-                <label className="flex items-center gap-1">
+                <label className="flex items-center gap-1 whitespace-nowrap">
                   {p.extraPrice != null ? '基础价' : '每小时'}
                   <Input
                     type="number"
@@ -167,6 +168,7 @@ export function UsageRulesCard() {
                       setPricing(t, { ...p, hourPrice: v === '' || !Number.isFinite(cents) || cents < 0 ? null : cents });
                     }}
                     className="w-24"
+                    fullWidth={false}
                     aria-label={`${t} 手填房费价格`}
                     data-testid={`usage-pricing-price-${t}`}
                   />
@@ -180,7 +182,7 @@ export function UsageRulesCard() {
               )}
               {p && (
                 <>
-                  <label className="flex items-center gap-1">
+                  <label className="flex items-center gap-1 whitespace-nowrap">
                     起步
                     <Input
                       type="number"
@@ -190,11 +192,12 @@ export function UsageRulesCard() {
                       disabled={!editable || busy}
                       onChange={(e) => setPricing(t, { ...p, minMinutes: Math.max(0, Math.min(MAX_USAGE_MIN_MINUTES, Math.round(Number(e.target.value) || 0))) })}
                       className="w-20"
+                      fullWidth={false}
                       aria-label={`${t} 起步分钟`}
                     />
                     分钟
                   </label>
-                  <label className="flex items-center gap-1">
+                  <label className="flex items-center gap-1 whitespace-nowrap">
                     每
                     <Select
                       value={String(p.stepMinutes)}
@@ -202,6 +205,7 @@ export function UsageRulesCard() {
                       onChange={(e) => setPricing(t, { ...p, stepMinutes: Number(e.target.value) })}
                       aria-label={`${t} 计费单位`}
                       className="w-20"
+                      fullWidth={false}
                     >
                       {USAGE_STEP_OPTIONS.map((m) => (
                         <option key={m} value={m}>
