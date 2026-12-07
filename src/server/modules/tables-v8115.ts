@@ -141,7 +141,7 @@ const replayOf = async (db: Db, key: string, opType: TableOp, requestHash: strin
  * 桌台动作的幂等外壳：先取操作编号的咨询锁（同一编号的两次提交排队），编号已有结果的照原样返回第一次记下的那条，
  * 否则做这一笔、最后写编号（ref_id 是这一笔记下的第一条 table_events）
  */
-async function runTableOp(deps: Deps, ctx: OpContext, opts: { key: string; opType: TableOp; requestHash: string }, body: (tx: Tx, at: Date) => Promise<number>) {
+export async function runTableOp(deps: Deps, ctx: OpContext, opts: { key: string; opType: TableOp; requestHash: string }, body: (tx: Tx, at: Date) => Promise<number>) {
   const at = ctx.at ?? new Date();
   try {
     return await deps.sql.begin(async (tx) => {
@@ -166,7 +166,7 @@ async function runTableOp(deps: Deps, ctx: OpContext, opts: { key: string; opTyp
 /** 「结果待确认」按编号查回（frontdesk/visits.ts 的 lookupFrontdeskOp）：编号记下的那一条桌台记录 */
 export const tableActionOf = (db: Db, eventId: number) => actionResult(db, { eventId, replayed: true });
 
-async function actionResult(db: Db, run: { eventId: number; replayed: boolean }): Promise<TableActionResult> {
+export async function actionResult(db: Db, run: { eventId: number; replayed: boolean }): Promise<TableActionResult> {
   const [e] = await db<{ id: number; tableId: number; kind: TableEventKind; createdAt: string }[]>`SELECT id, table_id, kind, created_at FROM table_events WHERE id = ${run.eventId}`;
   if (!e) throw notFound('这条桌台记录不存在');
   return { eventId: e.id, tableId: e.tableId, kind: e.kind, at: new Date(e.createdAt).toISOString(), replayed: run.replayed };
@@ -183,7 +183,7 @@ interface EventRow {
   expectedBackAt?: Date;
 }
 
-async function insertEvent(tx: Tx, e: EventRow, meta: { key: string; actorId: number; date: string; at: Date }): Promise<number> {
+export async function insertEvent(tx: Tx, e: EventRow, meta: { key: string; actorId: number; date: string; at: Date }): Promise<number> {
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO table_events (table_id, kind, session_id, other_table_id, other_session_id, role, reason, expected_back_at, op_key, operator_id, business_date, created_at)
     VALUES (${e.tableId}, ${e.kind}, ${e.sessionId ?? null}, ${e.otherTableId ?? null}, ${e.otherSessionId ?? null}, ${e.role ?? null}, ${e.reason ?? ''},
@@ -296,6 +296,8 @@ interface LockedSessionRow {
   tableName: string;
   status: string;
   mergedInto: number | null;
+  /** 餐厅第 3 批：自助桌不用并台（不经收银） */
+  kind: string;
 }
 
 /** 桌台（id 升序）→ 开台（id 升序），锁住以后核对开台没被转到别的桌 */
@@ -303,7 +305,7 @@ async function lockGroup(tx: Tx, ids: number[]): Promise<Map<number, LockedSessi
   const seen = await lockTablesOfSessions(tx, ids);
   const unique = [...new Set(ids)].sort((a, b) => a - b);
   const rows = await tx<LockedSessionRow[]>`
-    SELECT s.id, s.session_no, s.table_id, '' AS table_name, s.status, s.merged_into FROM table_sessions s
+    SELECT s.id, s.session_no, s.table_id, '' AS table_name, s.status, s.merged_into, s.kind FROM table_sessions s
     WHERE s.id IN ${tx(unique)} AND s.store_id = ${currentStoreId()} ORDER BY s.id FOR UPDATE`;
   if (rows.length !== unique.length) throw notFound('开台记录不存在，请刷新后重试');
   assertSessionsStayed(seen, rows);
@@ -335,6 +337,9 @@ export async function mergeTables(deps: Deps, mainId: number, raw: unknown, ctx:
     const locked = await lockGroup(tx, [mainId, ...subs]);
     const main = locked.get(mainId)!;
     for (const s of locked.values()) assertOpen(s);
+    // 餐厅第 3 批（ZB23）：自助桌不经收银，不用并台（与 buffet-tables.ts 的 assertNotBuffet 同一句话）
+    const buffet = [...locked.values()].find((s) => s.kind === 'buffet');
+    if (buffet) throw conflict('BUFFET_TABLE', `${buffet.sessionNo} 是自助桌，不能并台：自助桌不用并台`);
     if (main.mergedInto !== null) throw conflict('TABLE_MERGED', `桌 ${main.tableName} 已并入别的桌，不能当主台；请先拆台`);
     for (const id of subs) {
       const s = locked.get(id)!;

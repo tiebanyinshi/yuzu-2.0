@@ -19,12 +19,17 @@ async function login(page: Page, username = 'linlan') {
 
 /** 用接口建一张卡，返回卡号 */
 async function makeCard(page: Page, name: string): Promise<string> {
+  return (await makeCardOn(page, name)).cardNo;
+}
+
+/** 用接口建一张卡，返回卡号与它记在哪个营业日 */
+async function makeCardOn(page: Page, name: string): Promise<{ cardNo: string; businessDate: string }> {
   const opts = (await (await page.request.get('/api/erp/cost-cards/options')).json()) as { materials: { id: number }[] };
   const r = await page.request.post('/api/erp/cost-cards', {
     data: { clientKey: randomUUID(), board: 'daily', name, lines: [{ materialId: opts.materials[0]!.id, qtyMilli: 1000 }] },
   });
   expect(r.ok()).toBe(true);
-  return ((await r.json()) as { card: { cardNo: string } }).card.cardNo;
+  return ((await r.json()) as { card: { cardNo: string; businessDate: string } }).card;
 }
 
 async function startVoid(page: Page, cardNo: string, reason: string) {
@@ -37,13 +42,14 @@ async function startVoid(page: Page, cardNo: string, reason: string) {
 test('成本卡历史只显示当前日期范围内的单据', async ({ page, viewport }) => {
   test.skip((viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
   await login(page);
-  const cardNo = await makeCard(page, `历史日期${stamp}`);
+  const { cardNo, businessDate } = await makeCardOn(page, `历史日期${stamp}`);
   await page.goto('/erp/cost-cards/history');
   const from = page.getByLabel('从', { exact: true });
   const to = page.getByLabel('到', { exact: true });
   const currentFrom = await from.inputValue();
   const currentTo = await to.inputValue();
-  const selected = page.getByRole('button', { name: new RegExp(currentTo) });
+  // 卡记在营业日上，「到」默认是自然日：零点到营业日切换（默认 6 点）之间两者差一天，按卡的营业日点
+  const selected = page.getByRole('button', { name: new RegExp(businessDate) });
   await selected.click();
   await expect(page.getByTestId(`cc-row-${cardNo}`)).toBeVisible();
   await to.fill('2020-01-02');

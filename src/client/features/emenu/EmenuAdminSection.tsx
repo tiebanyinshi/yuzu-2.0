@@ -1716,6 +1716,28 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
           true,
         )}
         {row(
+          '自助餐',
+          <>
+            勾了的区域是自助餐区：这些区域的桌开台就是<b>自助桌</b>——平板上只填桌号、手牌可以不填，餐厅的菜照价记、自动折成
+            0（水吧、果吧的要收钱，请记到手牌上），吃完在桌台页点「清台」，不用到收银台。没勾的区域照旧收费结账。区域是「餐饮 → 桌台」里建桌时填的。
+            {draft.buffetEnabled && draft.buffetAreas.length === 0 && <b className="text-clay"> 还没勾自助餐区：现在什么都不变。</b>}
+          </>,
+          <div className="flex w-full max-w-[420px] flex-col gap-2.5" data-testid="emenu-admin-buffet">
+            <Segmented
+              ariaLabel="自助餐"
+              value={draft.buffetEnabled ? 'on' : 'off'}
+              onChange={(v) => set({ buffetEnabled: v === 'on' })}
+              options={[
+                { value: 'off', label: '关闭' },
+                { value: 'on', label: '开启' },
+              ]}
+            />
+            {draft.buffetEnabled && <BuffetAreas tables={data.tables} value={draft.buffetAreas} onChange={(buffetAreas) => set({ buffetAreas })} />}
+          </div>,
+          true,
+          true,
+        )}
+        {row(
           '起始页的氛围大图',
           '平板待机时整屏的那张图（设计稿「起始页」）。没传时是浅灰底。建议横图、4:3。',
           <div className="w-full max-w-[420px]">
@@ -1889,5 +1911,24 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
         </Button>
       </div>
     </Card>
+  );
+}
+
+/** 自助餐区（餐厅第 3 批）：勾桌台的区域；之前勾过、现在没有桌在这个区域的照列出来，标「没有桌了」，可以取消 */
+function BuffetAreas({ tables, value, onChange }: { tables: { name: string; area: string }[]; value: string[]; onChange: (v: string[]) => void }) {
+  const areas = [...new Set(tables.map((t) => t.area).filter(Boolean))];
+  const gone = value.filter((a) => !areas.includes(a));
+  const toggle = (a: string) => onChange(value.includes(a) ? value.filter((x) => x !== a) : [...value, a]);
+  if (areas.length + gone.length === 0) return <p className="text-[13px] text-ink-3">桌台都没填区域：先在「餐饮 → 桌台」里给桌填区域，再回来勾。</p>;
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-2">
+      {[...areas, ...gone].map((a) => (
+        <label key={a} className="flex min-h-9 items-center gap-2 text-[13.5px] font-semibold">
+          <input type="checkbox" className="size-4 accent-pine" checked={value.includes(a)} onChange={() => toggle(a)} data-testid={`emenu-admin-buffet-area-${a}`} />
+          {a}
+          <span className="text-[12px] font-normal text-ink-3">{gone.includes(a) ? '没有桌了' : `${tables.filter((t) => t.area === a).length} 张桌`}</span>
+        </label>
+      ))}
+    </div>
   );
 }

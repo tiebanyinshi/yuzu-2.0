@@ -16,6 +16,7 @@ import {
   EMENU_MAX_LINES,
   EMENU_PIN_LENGTH,
   formatWindow,
+  matchTable,
   periodWindow,
   type EmenuCategoryView,
   type EmenuDishView,
@@ -26,6 +27,7 @@ import {
   type EmenuOrderResult,
   type EmenuPageView,
   type EmenuSpecView,
+  type EmenuTableCheck,
 } from '@shared/emenu';
 import { api, ApiError, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
 import { homeIsEmenu } from '../../lib/landing';
@@ -93,7 +95,11 @@ function reasonOf(error: unknown): Both {
 }
 
 const MENU_KEY = ['emenu', 'menu'] as const;
-const guestKey = (visitId: number | null) => ['emenu', 'guest', visitId] as const;
+/** 「已下单」的缓存：手牌按来访；自助餐区的桌只填桌号的（餐厅第 3 批，visitId 为 0）按桌号 */
+const guestKey = (visitId: number | null, tableName = '') => ['emenu', 'guest', visitId, visitId === 0 ? tableName : ''] as const;
+const guestKeyOf = (g: EmenuGuest) => guestKey(g.visitId, g.table?.name ?? '');
+/** 现在生效的自助餐区里的桌（餐厅第 3 批）：这些桌手牌可以不填 */
+const buffetTablesOf = (menu: EmenuMenu | null) => (menu ? menu.tables.filter((t) => (menu.rules.buffetAreas ?? []).includes(t.area)) : []);
 /** 页面被系统刷新以后，这么久之内的那一次点餐接着用（之后再按设置的「多久没人动」核对） */
 const RESTORE_MS = 3 * 3600_000;
 const PIN_ERRORS = ['PIN_INVALID', 'PIN_LOCKED', 'PIN_NO_PERMISSION', 'BAD_REQUEST'];
@@ -413,14 +419,18 @@ export function EmenuPage() {
   // ───────────── 已下单 ─────────────
   const drawerOrdered = overlay?.kind === 'drawer' && overlay.tab === 'ordered';
   const guestQ = useQuery({
-    queryKey: guestKey(session?.visitId ?? null),
-    queryFn: () => api.get<EmenuGuest>(`/api/emenu/guest?tag=${encodeURIComponent(session!.tagCode)}`),
+    queryKey: guestKey(session?.visitId ?? null, session?.tableName),
+    queryFn: async () =>
+      session!.visitId > 0
+        ? api.get<EmenuGuest>(`/api/emenu/guest?tag=${encodeURIComponent(session!.tagCode)}`)
+        : // 只填桌号的：这张桌这次开台已经点了的
+          ((await api.get<EmenuTableCheck>(`/api/emenu/table?table=${encodeURIComponent(session!.tableName)}`)).guest ?? null),
     // 工作台的预览不找真的客人（「已下单」一页是空的）
-    enabled: !!session && drawerOrdered && session.visitId > 0,
+    enabled: !!session && drawerOrdered && session.visitId >= 0,
     refetchInterval: drawerOrdered ? 15_000 : false,
     retry: false,
   });
-  const guest = guestQ.data && session && guestQ.data.visitId === session.visitId ? guestQ.data : null;
+  const guest = guestQ.data && session && guestQ.data.visitId === session.visitId && (session.visitId > 0 || guestQ.data.table?.name === session.tableName) ? guestQ.data : null;
 
   // ───────────── 下单与结果待确认 ─────────────
   // 几件事在办（下单、查回、作废）：用计数，一件办完不会把另一件还没办完的也当成办完
@@ -436,7 +446,7 @@ export function EmenuPage() {
 
   const finish = useCallback(
     (order: EmenuOrderResult) => {
-      qc.setQueryData(guestKey(order.guest.visitId), order.guest);
+      qc.setQueryData(guestKeyOf(order.guest), order.guest);
       void qc.invalidateQueries({ queryKey: MENU_KEY });
       rememberTable(order.tableName);
       setCart([]);
@@ -642,7 +652,8 @@ export function EmenuPage() {
       {overlay?.kind === 'leave' && (
         <LeaveSheet
           phase={where}
-          tagCode={session?.tagCode ?? null}
+          tagCode={session ? session.tagCode || session.tableName : null}
+          byTable={session?.visitId === 0}
           cartCount={count}
           pending={!!pending}
           staffName={staff.displayName}
@@ -799,7 +810,8 @@ export function EmenuPage() {
                             // 直接到那个分类的第一页（不横向滚过中间的页），那一页轻微放大缓入
                             if (i >= 0) goTo(i, 'zoom');
                           }}
-                          tagCode={session.tagCode}
+                          tagCode={session.tagCode || session.tableName}
+                          byTable={session.visitId === 0}
                           count={count}
                           bump={bump}
                           pending={!!pending}
@@ -842,7 +854,7 @@ export function EmenuPage() {
               onStart={() => setPhase('input')}
               onCancel={() => setPhase('start')}
               onReady={(s, g) => {
-                qc.setQueryData(guestKey(s.visitId), g);
+                qc.setQueryData(guestKeyOf(g), g);
                 setSession(s);
                 setCart([]);
                 setRemark(EMPTY_REMARK);
@@ -920,6 +932,7 @@ export function EmenuPage() {
             <ConfirmOrder
               session={session}
               requirePin={requirePin}
+              tagOptional={buffetTablesOf(menu).length > 0}
               busy={opBusy}
               note={noteText(opNote, shown)}
               onCancel={() => {
@@ -1019,9 +1032,9 @@ export function EmenuPage() {
               }
             >
               <span className={shown === 'en' ? 'em-en' : undefined}>
-                {m.endBody(session.tagCode)[0]}
-                <span className="em-en">{session.tagCode}</span>
-                {m.endBody(session.tagCode)[2]}
+                {m.endBody(session.tagCode || session.tableName, session.visitId === 0)[0]}
+                <span className="em-en">{session.tagCode || session.tableName}</span>
+                {m.endBody(session.tagCode || session.tableName, session.visitId === 0)[2]}
                 <br />
                 {count > 0 ? m.endCart(count) : m.endNoCart}
               </span>
@@ -1113,7 +1126,7 @@ function StartPage({
         <StudioNodes nodes={screen.nodes} ctx={ctx} layer="content" />
         <StudioVersionMark version={version} tone={tone} />
       </div>
-      {asking && <AskInfo onCancel={onCancel} onReady={onReady} />}
+      {asking && <AskInfo buffetTables={buffetTablesOf(menu)} onCancel={onCancel} onReady={onReady} />}
       <StudioNodes nodes={screen.nodes} ctx={ctx} layer="top" />
     </>
   );
@@ -1140,9 +1153,26 @@ const inStudioPreview = () => {
   }
 };
 
-/** 向门店系统核对手牌与桌号：对上了返回这一次点餐；数字重了返回候选让客人点选 */
-async function resolveInfo(tag: string, table: string, m: Messages): Promise<{ guest: EmenuGuest; tableName: string } | { pick: 'tag' | 'table'; candidates: string[]; text: string }> {
+/**
+ * 向门店系统核对手牌与桌号：对上了返回这一次点餐；数字重了返回候选让客人点选。
+ * 手牌没填（餐厅第 3 批）：自助餐区的桌只填桌号也行（guest 是这张桌）；别的桌返回 needTag，请客人填手牌
+ */
+async function resolveInfo(
+  tag: string,
+  table: string,
+  m: Messages,
+): Promise<{ guest: EmenuGuest; tableName: string } | { pick: 'tag' | 'table'; candidates: string[]; text: string } | { needTag: true }> {
   if (inStudioPreview()) return { guest: { visitId: -1, tagCode: tag.toUpperCase() || 'A8060', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0 }, tableName: table || 'A01' };
+  if (!tag) {
+    try {
+      const r = await api.get<EmenuTableCheck>(`/api/emenu/table?table=${encodeURIComponent(table)}`);
+      return r.buffet && r.guest ? { guest: r.guest, tableName: r.tableName } : { needTag: true };
+    } catch (error) {
+      const c = candidatesOf(error);
+      if (c) return { pick: 'table', candidates: c, text: m.pickTable };
+      throw error;
+    }
+  }
   let guest: EmenuGuest;
   try {
     guest = await api.get<EmenuGuest>(`/api/emenu/guest?tag=${encodeURIComponent(tag)}`);
@@ -1162,10 +1192,21 @@ async function resolveInfo(tag: string, table: string, m: Messages): Promise<{ g
 }
 
 /** 设计稿「起始页——输入手牌号、桌号、人数」 */
-function AskInfo({ onCancel, onReady }: { onCancel: () => void; onReady: (session: TableSession, guest: EmenuGuest) => void }) {
+function AskInfo({
+  buffetTables,
+  onCancel,
+  onReady,
+}: {
+  /** 现在生效的自助餐区里的桌（餐厅第 3 批）：这些桌手牌可以不填；空的是都要填 */
+  buffetTables: { name: string; area: string }[];
+  onCancel: () => void;
+  onReady: (session: TableSession, guest: EmenuGuest) => void;
+}) {
   const lang = useLang();
   const m = useM();
   const [values, setValues] = useState({ tag: '', table: lastTable(), guests: '' });
+  // 填的桌号是自助餐区的一张桌：提示手牌可以不填
+  const tagOptional = buffetTables.length > 0 && !!values.table && matchTable(buffetTables, values.table).length === 1;
   const [active, setActive] = useState('tag');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ error?: string; hint?: string; pick?: 'tag' | 'table'; candidates?: string[] } | null>(null);
@@ -1177,7 +1218,8 @@ function AskInfo({ onCancel, onReady }: { onCancel: () => void; onReady: (sessio
   const go = async (v = values) => {
     if (busy) return;
     const guests = parseGuests(v.guests);
-    const missing = !v.tag ? ['tag', m.needTag] : !v.table ? ['table', m.needTable] : guests === null ? ['guests', m.needGuests] : null;
+    // 店里有自助餐区时手牌先不拦：没填的拿桌号去问门店系统（自助餐区的桌只填桌号也行）
+    const missing = !v.tag && buffetTables.length === 0 ? ['tag', m.needTag] : !v.table ? ['table', m.needTable] : guests === null ? ['guests', m.needGuests] : null;
     if (missing) {
       setActive(missing[0]!);
       setNote({ error: missing[1] });
@@ -1187,7 +1229,10 @@ function AskInfo({ onCancel, onReady }: { onCancel: () => void; onReady: (sessio
     setNote(null);
     try {
       const r = await resolveInfo(v.tag, v.table, m);
-      if ('pick' in r) {
+      if ('needTag' in r) {
+        setActive('tag');
+        setNote({ error: m.needTagHere });
+      } else if ('pick' in r) {
         setActive(r.pick);
         setNote({ hint: r.text, pick: r.pick, candidates: r.candidates });
       } else {
@@ -1230,7 +1275,7 @@ function AskInfo({ onCancel, onReady }: { onCancel: () => void; onReady: (sessio
             </ModalButton>
             <ModalNote
               error={note?.error}
-              hint={note ? note.hint : m.askHint}
+              hint={note ? note.hint : tagOptional ? m.tagOptionalHint : m.askHint}
               candidates={note?.candidates}
               onPick={(c) => {
                 const next = { ...values, [note!.pick!]: c };
@@ -1254,6 +1299,7 @@ function AskInfo({ onCancel, onReady }: { onCancel: () => void; onReady: (sessio
 function ConfirmOrder({
   session,
   requirePin,
+  tagOptional,
   busy,
   note,
   onCancel,
@@ -1262,6 +1308,8 @@ function ConfirmOrder({
 }: {
   session: TableSession;
   requirePin: boolean;
+  /** 店里有自助餐区（餐厅第 3 批）：手牌没填时拿桌号去问门店系统，自助餐区的桌只填桌号也行 */
+  tagOptional: boolean;
   busy: boolean;
   note: { error?: string; hint?: string } | null;
   onCancel: () => void;
@@ -1288,15 +1336,16 @@ function ConfirmOrder({
   const go = async (v = values) => {
     if (off) return;
     const guests = parseGuests(v.guests);
-    const missing = !v.tag
-      ? ['tag', staff((t) => t.needTag)]
-      : !v.table
-        ? ['table', staff((t) => t.needTable)]
-        : guests === null
-          ? ['guests', staff((t) => t.needGuests)]
-          : requirePin && v.pin.length !== EMENU_PIN_LENGTH
-            ? ['pin', staff((t) => t.needPin)]
-            : null;
+    const missing =
+      !v.tag && !tagOptional
+        ? ['tag', staff((t) => t.needTag)]
+        : !v.table
+          ? ['table', staff((t) => t.needTable)]
+          : guests === null
+            ? ['guests', staff((t) => t.needGuests)]
+            : requirePin && v.pin.length !== EMENU_PIN_LENGTH
+              ? ['pin', staff((t) => t.needPin)]
+              : null;
     if (missing) {
       setActive(missing[0]!);
       setLocal({ error: missing[1] });
@@ -1309,6 +1358,11 @@ function ConfirmOrder({
       setChecking(true);
       try {
         const r = await resolveInfo(v.tag, v.table, m);
+        if ('needTag' in r) {
+          setActive('tag');
+          setLocal({ error: staff((t) => t.needTagHere) });
+          return;
+        }
         if ('pick' in r) {
           setActive(r.pick);
           setLocal({ hint: staff((t) => (r.pick === 'tag' ? t.pickTag : t.pickTable)), pick: r.pick, candidates: r.candidates });
@@ -1421,7 +1475,7 @@ function PendingOrderModal({
     );
   const body = (
     <>
-      {info(m.fieldTag, pending.body.tagCode, 0)}
+      {info(m.fieldTag, pending.body.tagCode || '—', 0)}
       {info(m.fieldTable, pending.body.tableName, 1)}
       {info(m.thisOrder, m.pendingAmount(pending.quantity, yuan(pending.body.expectedTotal)), 2)}
       <ModalButton x={21.4} y={423.8} w={119} onClick={onCheck} disabled={busy} testId="emenu-pending-check">

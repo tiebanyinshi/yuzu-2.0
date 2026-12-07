@@ -299,6 +299,7 @@ describe('后台「电子菜单」', () => {
       'emenu_rules.idleMinutes',
       'emenu_rules.offHours',
       'emenu_rules.periods',
+      'emenu_rules.buffet',
     ]);
     expect(catalog.find((r) => r.key === 'emenu_rules.idleMinutes')).toMatchObject({ isDefault: false, value: '5 分钟没人动回到起始页、清掉没下单的菜', section: 'emenu' });
     expect(catalog.find((r) => r.key === 'emenu_rules.idleMinutes')!.updatedBy).not.toBeNull();

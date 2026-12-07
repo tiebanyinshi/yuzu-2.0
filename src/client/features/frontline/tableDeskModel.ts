@@ -202,6 +202,10 @@ export function voidTier(rules: Pick<DiningRules, 'voidFreeCents'> | undefined, 
 export const VOID_WHY = ['上错菜', '菜品质量', '等太久不要了', '点错了', '客人不要了'] as const;
 export const GIFT_WHY = ['等太久，送一道', '菜品有问题，补偿', '生日 / 纪念日', '客户经理招待'] as const;
 export const MOVE_WHY = ['客人要求', '换大桌', '位置不合适（空调、过道）', '原桌要维修'] as const;
+/** 餐厅第 3 批：自助餐区（后台电子菜单「自助餐」勾的）开的台——菜不收钱、不结账，吃完清台 */
+export const BUFFET_MODE_TEXT = '自助：菜不收钱、不结账，吃完 F9 清台';
+/** 自助桌清台时还有没上的菜、要全部退掉的原因 */
+export const BUFFET_VOID_WHY = ['客人吃饱走了', '点多了', '厨房做不出来', '点错了'] as const;
 export const CANCEL_WHY = ['开错台', '客人没点就走了', '换到别的桌了'] as const;
 export const FIX_WHY = ['桌椅坏了', '漏水 / 空调', '灯坏了', '留给预订'] as const;
 export const NOTE_WORDS = ['生日', '不吃辣', '要儿童椅', '有老人，菜做软一点'] as const;
