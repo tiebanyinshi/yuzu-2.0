@@ -59,6 +59,7 @@ import { monthDayTime, readBookings } from './bookings';
 import { businessDate, FRONTDESK_OP_PERMISSIONS, setTxTimeouts } from './frontdesk/common';
 import { memberGradeBadges } from './membership';
 import { queuedClocksOf, queueEventText, registerQueueRoutes } from './room-center-queue';
+import { loadWaitViews, registerRoomWaitRoutes, settleQuietly } from './room-waits';
 import { registerAmendRoutes } from './room-center-amend';
 import { guestName, loadRoomFacts, roomLabel, statusOfFacts, type GuestFact, type SessionFact } from './room-center-core';
 import {
@@ -630,6 +631,8 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
     tagCheck: rules.tagCheck,
     awaitTechAlertMinutes: rules.awaitTechAlertMinutes,
     tagAlerts: fullRead && !statusOnly ? await openTagAlerts(db) : [],
+    // 1206-05 排队等房：只看房态的岗位看得到哪间留给了谁（手牌号），看不到客人称呼
+    waits: fullRead ? await loadWaitViews(db, !statusOnly && showGuests) : [],
   };
 }
 
@@ -949,6 +952,7 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
   });
   // 8.3.57 FL3（房2）排队的钟：排进去、退掉、现在就派
   registerQueueRoutes(app, deps, { post, board, space });
+  registerRoomWaitRoutes(app, deps, { post, board });
   // 8.3.57 FL4（房4 / 房5）安排记录、改已做完的安排
   registerAmendRoutes(app, deps);
   app.post('/api/room-center/rooms/:id/goods', { preHandler: guard('frontdesk.operate') }, async (req) => {
@@ -1027,6 +1031,8 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
   });
   app.post('/api/room-center/rooms/:id/cleaned', { preHandler: housekeep }, async (req) => {
     await markCleaned(deps, await space(req), req.body, ctxOf(req));
+    // 1206-05：清洁完成就空了，接着按排队等房的先后留一次房（留不成不影响清洁完成，每分钟还会再留）
+    await settleQuietly(deps);
     return board(req);
   });
   // 福田店整改（2026-11-26，docs/FUTIAN_1126.md）：撤房（FT-09，调度那一类）、换技师（FT-06，就是转钟：挂账那一类）、补单（FT-19，补录纸质单的权限）

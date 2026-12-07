@@ -19,6 +19,8 @@ import { useSession } from '../../lib/session';
 import { StorePricesCard } from './StorePricesCard';
 import { PriceCatalogPane } from './PriceCatalogPane';
 import { TicketTypesCard } from './TicketTypesCard';
+import { ItemRoomsPicker, roomOptionsError, useItemRoomOptions } from './ItemRoomsPicker';
+import type { ItemRooms } from '@shared/room-waits';
 
 type Editing = { kind: 'plan'; data: RechargePlan | null } | { kind: 'item'; data: ServiceItem | null } | null;
 
@@ -319,6 +321,8 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
   const [popular, setPopular] = useState(false);
   /** null：新建项目、还没手动选过，按名称或分类含「护理」默认需要技师（8.0.8，A01）；手动选过或编辑已有项目时是选定的值 */
   const [technicianRequired, setTechnicianRequired] = useState<boolean | null>(null);
+  /** 能在哪些房间做（1206-05）：都空 = 不限房 */
+  const [rooms, setRooms] = useState<ItemRooms>({ roomCategoryIds: [], roomSpaceIds: [] });
   const [note, setNote] = useState('');
   /** 项目编号（福田店 FT-02）：前台开单输编号直接带出 */
   const [code, setCode] = useState('');
@@ -351,6 +355,7 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
     setHeatTherapy(i?.heatTherapy ?? false);
     setPopular(i?.popular ?? false);
     setTechnicianRequired(i ? i.technicianRequired : null);
+    setRooms({ roomCategoryIds: i?.roomCategoryIds ?? [], roomSpaceIds: i?.roomSpaceIds ?? [] });
     setNote(i?.note ?? '');
     setCode(i?.catalogCode ?? '');
     setActive(i?.active ?? true);
@@ -360,6 +365,7 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
 
   const careDefault = technicianRequired === null && isCareItem(category.trim(), name.trim());
   const needsTechnician = technicianRequired ?? careDefault;
+  const roomOptions = useItemRoomOptions(!!editing && needsTechnician);
 
   const save = async () => {
     if (!name.trim()) return setError('请填写名称');
@@ -391,6 +397,8 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
         heatTherapy,
         popular,
         technicianRequired: needsTechnician,
+        // 能在哪些房间做：要技师、取到了房间列表才带（不带 = 保持原值）
+        ...(needsTechnician && roomOptions.data ? rooms : {}),
         // 对接了价目表的编号以价目表为准，不带（保持原值）
         ...(fromCatalog ? {} : { code: code.trim() }),
         note,
@@ -498,6 +506,17 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
             ]}
           />
         </Field>
+        {needsTechnician && (
+          <Field label="能在哪些房间做" hint="都不勾 = 哪间技师房、床位都能做；勾了的，房态中心只推荐这些房间，没有空的就排队等房">
+            {roomOptions.error ? (
+              <Notice tone="error" title={roomOptionsError(roomOptions.error)} />
+            ) : roomOptions.data ? (
+              <ItemRoomsPicker groups={roomOptions.data.groups} value={rooms} onChange={setRooms} />
+            ) : (
+              <Skeleton className="h-20" />
+            )}
+          </Field>
+        )}
         <Field label="项目属性" hint="只用于展示与筛选，不影响计价">
           <div className="space-y-2.5">
             <Segmented

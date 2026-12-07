@@ -56,6 +56,8 @@ import { useHotelOps } from './roomDeskHotel';
 import { useRoomOps } from './roomDeskOps';
 import { useRoomExtras } from './roomDeskExtras';
 import { newOrder, useArrange } from './roomDeskArrange';
+import { WaitsBar } from './RoomDeskWaits';
+import type { RoomWaitView } from '@shared/room-waits';
 import { hallOrder } from './roomDeskHall';
 import { RoomOrdersBox, useOrderVoid } from './roomDeskOrders';
 import { LooseClocksBar, useLooseClocks } from './roomDeskLoose';
@@ -128,6 +130,9 @@ export function RoomDeskPage() {
   const [text, setText] = useState('');
   const [recent, setRecent] = useState<{ text: string; roomKey: string | null; at: number } | null>(null);
   const [alertBusy, setAlertBusy] = useState<number | null>(null);
+  const [waitBusy, setWaitBusy] = useState<number | null>(null);
+  /** 留给排队等房客人的房间（1206-05）：房间卡片上写「留给 H012」 */
+  const heldTags = useMemo(() => new Map((board?.waits ?? []).flatMap((w) => (w.heldSpaceId === null ? [] : [[w.heldSpaceId, w.tagCode] as const]))), [board?.waits]);
   const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
   const fail = (title: string, e: unknown) => toast({ tone: 'error', title, body: errorMessage(e) });
 
@@ -256,6 +261,43 @@ export function RoomDeskPage() {
   };
   const openGuestNow = useRef(openGuest);
   openGuestNow.current = openGuest;
+
+  /** 排队等房（1206-05）：留了房的点「安排」——带上客人、排队时的项目和留的这间房，接着按回车派钟（技师照旧轮钟或点名） */
+  const arrangeWait = async (w: RoomWaitView, r: Room) => {
+    if (order && order.guest.visitId !== w.visitId) return no(`正在给手牌 ${order.guest.tagCode} 安排`, '一次排一位：先回车派掉这一单，或 Esc 退回');
+    setWaitBusy(w.id);
+    try {
+      const g = await api.get<RoomGuestLookup>(`/api/room-center/guest?tag=${encodeURIComponent(w.tagCode)}`);
+      if (g.registeredIn) return no(`手牌 ${g.tagCode} 还在 ${g.registeredIn}`, '先给这位客人退房（或换到留的这间），再安排');
+      setSelKey(r.key);
+      setOrder({ ...newOrder(g, r.key), itemId: w.itemId, tier: w.tier });
+      inputRef.current?.focus();
+      void clock.refetch();
+    } catch (e) {
+      fail('取不到这位客人', e);
+    } finally {
+      setWaitBusy(null);
+    }
+  };
+  /** 取消排队：留给这位客人的房间接着留给下一位 */
+  const cancelWait = async (w: RoomWaitView) => {
+    const v = await kit.askFor({
+      title: `取消手牌 ${w.tagCode} 的排队等房？`,
+      prompt: '回车取消；Esc 不取消',
+      confirmDigit: true,
+      options: [{ label: '取消排队', sub: w.heldSpaceId ? '留给这位客人的房间接着留给下一位' : w.itemName, value: 'yes' }],
+    });
+    if (v !== 'yes') return;
+    setWaitBusy(w.id);
+    try {
+      refresh(await api.post<RoomCenterBoard>(`/api/room-center/waits/${w.id}/cancel`, {}));
+      no(`手牌 ${w.tagCode} 不再排队等房`);
+    } catch (e) {
+      fail('排队没取消成', e);
+    } finally {
+      setWaitBusy(null);
+    }
+  };
 
   /** 输入框里的一样东西：手牌、房号、技师、项目都查一遍；只对上一个直接用，对上不止一个就地问（需求方 2026-11-30 定） */
   const take = async (tok: string): Promise<boolean> => {
@@ -973,6 +1015,9 @@ export function RoomDeskPage() {
             <>
               {board && <TagAlertsBar alerts={board.tagAlerts} onOpen={openAlertRoom} onHandle={(a) => void handleAlert(a)} busyId={alertBusy} />}
               <AwaitLateBar rooms={awaitLate} minutes={board?.awaitTechAlertMinutes ?? 0} onOpen={(key) => openRoom(rooms.find((r) => r.key === key))} />
+              {board && (
+                <WaitsBar waits={board.waits} rooms={rooms} now={now} busyId={waitBusy} readOnly={board.statusOnly} onArrange={(w, r) => void arrangeWait(w, r)} onCancel={(w) => void cancelWait(w)} />
+              )}
               <LooseClocksBar loose={loose} now={now} />
               <div className="min-h-0 flex-1 overflow-y-auto p-3" ref={gridRef} data-testid="room-grid">
                 {boardQ.isPending ? (
@@ -987,6 +1032,7 @@ export function RoomDeskPage() {
                     selKey={sel?.key ?? null}
                     awaitAlert={board?.awaitTechAlertMinutes ?? 0}
                     bookingType={forBooking ? forBooking.roomTypeName : null}
+                    heldTags={heldTags}
                     onPick={pickCard}
                     onMenu={menuCard}
                   />
