@@ -66,7 +66,10 @@ const isPassBody = (b: unknown): b is PassBody =>
   b.areaPrinters.length <= 100 &&
   b.areaPrinters.every((p) => isObj(p) && keysOf(p) === 'area,deviceId' && typeof p.area === 'string' && p.area.length <= 12 && posInt(p.deviceId));
 
-/** 只认存传菜方案这一种请求（本机存储谁都能改，见 lib/localOps.ts）；列表上的说明照内容重新生成 */
+/**
+ * 只认存传菜方案这一种请求（本机存储谁都能改，见 lib/localOps.ts）。卡片上列的说明不用存着的 summary：
+ * 照内容、用服务端取回的档口名与打印机名重新写出要存的每一项，本人看清了再点「按原内容重提」
+ */
 const passOps = createLocalOps('yuzu.kitchenPass.v1', {
   accept: (op) => op.method === 'PUT' && op.url === PASS_URL && isPassBody(op.body) && op.body.clientKey === op.key,
 });
@@ -95,6 +98,19 @@ export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmi
   const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
   const printers = data.printers ?? [];
   const printerById = new Map(printers.map((p) => [p.id, p]));
+  const stationName = new Map(data.stations.map((s) => [s.id, s.name]));
+  /** 一次保存要存的内容：方案和它配的每一台（名字按服务端取回的现查） */
+  const describe = (b: unknown) => {
+    if (!isPassBody(b)) return '存传菜方案';
+    const pn = (id: number) => printerById.get(id)?.name ?? `打印机 #${id}`;
+    const list =
+      b.mode === 'pass'
+        ? b.passPrinters.map((p) => `${stationName.get(p.stationId) ?? `档口 #${p.stationId}`}的传菜口→${pn(p.deviceId)}`)
+        : b.mode === 'area'
+          ? b.areaPrinters.map((p) => `${p.area || KITCHEN_AREA_OTHER_LABEL}→${pn(p.deviceId)}`)
+          : [];
+    return `传菜方案改成「${KITCHEN_PASS_MODE_LABELS[b.mode]}」${b.mode === 'none' ? '' : list.length ? `：${list.join('、')}` : '（没配打印机）'}`;
+  };
   // 传菜口只配总档口（没有上级的）；停用的不列，但已配的照旧留着
   const tops = data.stations.filter((s) => !s.parentId);
   const topIds = new Set(tops.map((s) => String(s.id)));
@@ -237,7 +253,9 @@ export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmi
           <ul className="mt-1.5 space-y-1.5">
             {pending.map((op) => (
               <li key={op.key} className="flex flex-wrap items-center gap-2 text-[13px]">
-                <span className="min-w-0 flex-1">{passSummary(op.body)}</span>
+                <span className="min-w-0 flex-1" data-testid="dining-pass-pending-detail">
+                  {describe(op.body)}
+                </span>
                 <Button size="sm" variant="secondary" loading={resending === op.key} disabled={resending !== null} onClick={() => void resend(op)} data-testid="dining-pass-resend">
                   按原内容重提
                 </Button>

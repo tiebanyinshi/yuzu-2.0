@@ -94,6 +94,8 @@ test.describe('餐厅第 2 批 · 总档口与传菜单', () => {
       await card.getByRole('radio', { name: label }).click();
       await page.getByTestId('dining-pass-save').click();
       await expect(page.getByTestId('dining-pass-pending')).toBeVisible();
+      // 待重提的那一笔照内容写出要存的方案（不用本机存着的说明）
+      await expect(page.getByTestId('dining-pass-pending-detail')).toContainText(`传菜方案改成「${label}」`);
       await expect(page.getByTestId('dining-pass-save')).toBeDisabled();
       expect((await admin(page)).pass).toMatchObject({ mode: target, version: original.version + 1 });
       await page.getByTestId('dining-pass-resend').click();
