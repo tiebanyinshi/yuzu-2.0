@@ -107,7 +107,7 @@ export function TicketTypesCard() {
 
 /** 时长：12 / 24 小时票、夜间时段票；legacy 是升级前的两档票种（只在改它时出现） */
 type Kind = '12' | '24' | 'window' | 'legacy';
-const KIND_LABELS: Record<Kind, string> = { '12': '12 小时', '24': '24 小时', window: '夜间时段', legacy: '两档（原来的）' };
+const KIND_LABELS: Record<Kind, string> = { '12': '12 小时', '24': '24 小时', window: '夜间时段', legacy: '原两档' };
 
 /** 已有票种是哪一种：记了时长的照它；时段票；两档一样的（免票、原来按一个价卖的）当 24 小时票；别的是升级前的两档 */
 function kindOf(t: TicketType | null): Kind {
